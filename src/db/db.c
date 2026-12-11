@@ -305,9 +305,10 @@ int db_user_count(db *d, int *out)
     return rc == SQLITE_ROW ? 0 : -1;
 }
 
+/* CID prefix by substr, not LIKE: '%' and '_' in a query are literal. */
 #define USER_FILTER                                                                                            \
-    " WHERE ?1 = '' OR CAST(cid AS TEXT) LIKE ?1 || '%' OR instr(lower(first_name || ' ' || last_name), lower(?1)) " \
-    "OR instr(lower(email), lower(?1))"
+    " WHERE ?1 = '' OR substr(CAST(cid AS TEXT), 1, length(?1)) = ?1 "                                        \
+    "OR instr(lower(first_name || ' ' || last_name), lower(?1)) OR instr(lower(email), lower(?1))"
 
 int db_user_list(db *d, const char *query, int offset, db_user *out, int cap, int *n, int *total)
 {

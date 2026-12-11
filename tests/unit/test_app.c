@@ -361,6 +361,17 @@ static void test_db_and_auth(void)
     T_EQ_INT(db_user_list(d, "100", 0, list, 4, &n, &total), 0);
     T_EQ_INT(total, 1);
     T_EQ_INT(list[0].cid, 1000);
+    T_CASE("user search treats % and _ literally");
+    T_EQ_INT(db_user_list(d, "%", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 0);
+    T_EQ_INT(db_user_list(d, "1_0", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 0);
+    T_EQ_INT(db_user_list(d, "_", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 0);
+    T_EQ_INT(db_user_list(d, "1000", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 1);
+    T_EQ_INT(db_user_list(d, "10000", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 0);
 
     T_CASE("web sessions");
     memset(h, 7, sizeof h);
