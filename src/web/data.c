@@ -476,7 +476,7 @@ static void serve_live(web *w, http_req *r)
     char ip[64];
     const live_sub *o;
     size_t same_ip = 0;
-    client_ip(w, r, ip);
+    client_key(w, r, ip);
     for (o = w->subs; o; o = o->next)
         if (strcmp(o->ip, ip) == 0)
             same_ip++;

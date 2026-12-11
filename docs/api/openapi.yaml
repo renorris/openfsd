@@ -28,9 +28,11 @@ info:
       connections per client address and 1024 in total; extra connections are closed on accept.
     * **Password attempts.** Endpoints that check a password (`/api/v1/fsd-jwt`, `/j`,
       `/api/v1/auth/login` and the web sign-in and password forms) allow a burst of 10 attempts per client
-      address, refilled at 10 per minute. Over the limit they answer `429` with `Retry-After: 60`, and
-      `503` while 16 password checks are already running. Behind a reverse proxy, start the server with
-      `--trusted-proxy <proxy address>` so the limit applies to the address in `X-Forwarded-For`.
+      address (per /64 for IPv6), refilled at 10 per minute. Over the limit they answer `429` with
+      `Retry-After: 60`, and `503` while 16 password checks are already running. When more addresses are
+      active than the server tracks (2048), the extra ones share a single budget. Behind a reverse
+      proxy, start the server with `--trusted-proxy <proxy address>` so the limit applies to the last
+      address in `X-Forwarded-For`.
     * **Revocation.** Changing a password, or lowering a rating, invalidates every JWT issued for that
       account (access, refresh and FSD tokens) and signs it out of the web. A password change also deletes
       the account's API tokens. Rotating the JWT secret invalidates every JWT on the server.

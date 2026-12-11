@@ -15,6 +15,7 @@
 #include "net/sock.h"
 #include "net/workers.h"
 #include "suites.h"
+#include "web/internal.h"
 #include "web/web.h"
 
 typedef struct {
@@ -81,6 +82,7 @@ static int stack_start(stack *st)
     deps.s = st->s;
     deps.a = &st->a;
     deps.version = "test";
+    deps.trusted_proxy = "127.0.0.1"; /* lets tests pose as many clients via X-Forwarded-For */
     st->wb = web_new(&deps);
     http_config_defaults(&hc);
     hc.listen_addr = "127.0.0.1:0";
@@ -576,6 +578,66 @@ void suite_web(void)
         req(&st, "POST", "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=1&password=adminpass",
             resp, sizeof resp);
         T_EQ_INT(status_of(resp), 429);
+    }
+
+    T_CASE("security: rate limiter keys: IPv6 by /64, mapped IPv4 as IPv4");
+    {
+        char k1[64], k2[64];
+        ip_key("2001:db8:1:2::a", k1);
+        ip_key("2001:0DB8:0001:0002:ffff:1:2:3", k2);
+        T_EQ_STR(k1, "2001:0db8:0001:0002::/64");
+        T_EQ_STR(k2, k1);
+        ip_key("::ffff:192.0.2.9", k1);
+        T_EQ_STR(k1, "192.0.2.9");
+        ip_key("192.0.2.9", k1);
+        T_EQ_STR(k1, "192.0.2.9");
+        ip_key("::1", k1);
+        T_EQ_STR(k1, "0000:0000:0000:0000::/64");
+        ip_key("fe80::1%en0", k1);
+        T_EQ_STR(k1, "fe80:0000:0000:0000::/64");
+        ip_key("1:2:3", k1); /* not an address: used as is */
+        T_EQ_STR(k1, "1:2:3");
+        ip_key("1::2::3", k1);
+        T_EQ_STR(k1, "1::2::3");
+    }
+
+    T_CASE("security: X-Forwarded-For from the trusted proxy keys the limit (IPv6 per /64)");
+    {
+        int k, n429 = 0;
+        for (k = 0; k < 11; k++) {
+            req(&st, "POST", "/j", "X-Forwarded-For: 203.0.113.50, 2001:db8:77:1::a\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+                "x=1", resp, sizeof resp);
+            n429 += status_of(resp) == 429;
+        }
+        T_EQ_INT(n429, 1);
+        req(&st, "POST", "/j", "X-Forwarded-For: 2001:db8:77:1::b\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+            "x=1", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 429);
+        req(&st, "POST", "/j", "X-Forwarded-For: 2001:db8:77:2::b\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+            "x=1", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+    }
+
+    T_CASE("security: cycling more addresses than slots does not refill the budget");
+    {
+        long long now = loop_now_ms();
+        char key[64];
+        int i, k, again = 0;
+        for (i = 0; i <= RATE_SLOTS; i++) {
+            snprintf(key, sizeof key, "10.%d.%d.%d", i >> 16, (i >> 8) & 255, i & 255);
+            for (k = 0; k < 10; k++)
+                rate_allow_key(st.wb, key, now);
+        }
+        for (k = 0; k < 2; k++) {
+            for (i = 0; i <= RATE_SLOTS; i++) {
+                snprintf(key, sizeof key, "10.%d.%d.%d", i >> 16, (i >> 8) & 255, i & 255);
+                again += rate_allow_key(st.wb, key, now + 100);
+            }
+        }
+        T_EQ_INT(again, 0);
+        /* Slots come back once their bucket would be full again (60 s). */
+        T_EQ_INT(rate_allow_key(st.wb, "192.0.2.200", now + 61000), 1);
+        T_EQ_INT(rate_allow_key(st.wb, "10.0.0.1", now + 61000), 1);
     }
 
     stack_stop(&st);
