@@ -119,6 +119,14 @@ workers *workers_start(loop *l, unsigned n)
 void workers_submit(workers *w, job *j)
 {
     mutex_lock(&w->mu);
+    if (w->stopping) {
+        /* The threads are leaving (or gone): a queued job would never run
+         * and its owner would wait forever. Run it here instead. */
+        mutex_unlock(&w->mu);
+        j->run(j);
+        j->done(j);
+        return;
+    }
     push(&w->todo_head, &w->todo_tail, j);
     cond_broadcast(&w->cv);
     mutex_unlock(&w->mu);

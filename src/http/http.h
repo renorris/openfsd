@@ -29,10 +29,18 @@ typedef struct {
     size_t max_head;           /* default 16 KiB */
     size_t max_body;           /* default 1 MiB */
     size_t out_limit;          /* per connection, default 32 MiB */
-    int idle_timeout_ms;       /* keep-alive idle, default 30 s */
+    int idle_timeout_ms;       /* keep-alive idle, and how long queued output may
+                                  make no progress; default 30 s */
     int head_timeout_ms;       /* time to receive a full request, default 10 s */
-    size_t max_conns;          /* default 1024; extra connections are closed at accept */
-    size_t max_conns_per_ip;   /* default 64 */
+    int handler_timeout_ms;    /* close if a handler has not answered, default 60 s;
+                                  0 = never (streams are exempt) */
+    size_t stream_out_limit;   /* how far a stream subscriber may fall behind,
+                                  default 1 MiB; overflow closes it */
+    size_t max_conns;          /* default 1024, at most half the fd limit; extra
+                                  connections are closed at accept */
+    size_t max_conns_per_ip;   /* default 64; IPv6 clients count per /64 */
+    const char *trusted_proxy; /* peer IP exempt from max_conns_per_ip (a reverse
+                                  proxy); NULL = none */
     http_handler handler;
     void *ctx;
 } http_config;
@@ -51,6 +59,9 @@ slice http_path(const http_req *r);   /* raw, without the query */
 slice http_query(const http_req *r);  /* after '?', raw */
 slice http_body(const http_req *r);
 slice http_header(const http_req *r, const char *name); /* case-insensitive; empty if absent */
+/* The last header of that name. Use it for headers a proxy appends as a new
+ * line (X-Forwarded-For): earlier ones are the client's own. */
+slice http_header_last(const http_req *r, const char *name);
 const char *http_peer_ip(const http_req *r);
 int http_is_head(const http_req *r);
 /* Per-request pointer for the handler's own use. */
@@ -58,13 +69,17 @@ void http_set_user(http_req *r, void *user);
 void *http_user(const http_req *r);
 
 /* ---- response ---- */
-/* extra_headers: zero or more "Name: value\r\n" lines, or NULL. */
+/* extra_headers: zero or more "Name: value\r\n" lines, or NULL. A
+ * content_type or header line with CR, LF or other control characters is
+ * refused: the client gets a 500 instead (no header injection). */
 void http_respond(http_req *r, int status, const char *content_type, const char *extra_headers, const void *body,
                   size_t n);
 void http_respond_buf(http_req *r, int status, const char *content_type, const char *extra_headers, const buf *b);
 
-/* Streaming (Server-Sent Events). on_close runs if the client disconnects or
- * overflows its output; after it the request is gone (do not end it). */
+/* Streaming (Server-Sent Events). on_close runs if the client disconnects,
+ * stops reading, or falls stream_out_limit behind; after it the request is
+ * gone (do not end it). Returns -1 (r still yours to answer) if the client
+ * already left or the headers are malformed. */
 int http_stream_begin(http_req *r, const char *content_type, const char *extra_headers,
                       void (*on_close)(void *ud), void *ud);
 /* 0, or -1 if the connection is gone (on_close has run or will run). */
@@ -73,9 +88,12 @@ void http_stream_end(http_req *r);
 
 /* ---- helpers ---- */
 /* Value of `key` in an application/x-www-form-urlencoded string (query or
- * body), percent-decoded into out. 0 if present, -1 if absent or too long. */
+ * body), percent-decoded into out ('+' is a space). The first occurrence
+ * wins. 0 if present; -1 if absent, too long, badly encoded or containing
+ * NUL, and then out is "" (if cap > 0). */
 int http_form_get(slice form, const char *key, char *out, size_t cap);
-/* Cookie value by name. 0 if present. */
+/* Cookie value by name, raw (not decoded); the first occurrence wins. 0 if
+ * present; -1 if absent or too long, and then out is "" (if cap > 0). */
 int http_cookie_get(const http_req *r, const char *name, char *out, size_t cap);
 /* Append HTML-escaped text. */
 void html_put(buf *b, const char *s);

@@ -1,6 +1,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef _WIN32
+#include <poll.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+
 #include "harness.h"
 #include "suites.h"
 
@@ -135,10 +142,341 @@ static void test_workers(void)
     loop_free(l);
 }
 
+typedef struct {
+    int a_calls, b_calls, c_calls;
+    sock_t b, b_peer, c, c_peer;
+    unsigned last_ev;
+} reuse_state;
+
+static void on_count_b(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    (void)l;
+    (void)s;
+    (void)ev;
+    ((reuse_state *)ud)->b_calls++;
+}
+
+static void on_count_c(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    (void)l;
+    (void)s;
+    (void)ev;
+    ((reuse_state *)ud)->c_calls++;
+}
+
+/* A closes B and opens a new socket, which the OS gives B's old number. */
+static void on_a_reuses_b(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    reuse_state *st = ud;
+    sock_t p[2];
+    (void)s;
+    (void)ev;
+    st->a_calls++;
+    if (st->a_calls > 1)
+        return;
+    loop_remove(l, st->b);
+    sock_close(st->b);
+    if (sock_pair(p) != 0)
+        return;
+    st->c = p[0];
+    st->c_peer = p[1];
+    sock_send(st->c_peer, "x", 1);
+    loop_add(l, st->c, LOOP_READ, on_count_c, st);
+}
+
+static void on_record(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    (void)l;
+    (void)s;
+    ((reuse_state *)ud)->a_calls++;
+    ((reuse_state *)ud)->last_ev = ev;
+}
+
+static void test_loop_lifetimes(void)
+{
+    loop *l = loop_new();
+    reuse_state st;
+    sock_t pa[2], pb[2];
+
+    T_CASE("a socket closed and reused mid-dispatch gets no stale callback");
+    memset(&st, 0, sizeof st);
+    T_EQ_INT(sock_pair(pa), 0);
+    T_EQ_INT(sock_pair(pb), 0);
+    st.b = pb[0];
+    st.b_peer = pb[1];
+    sock_send(pa[1], "x", 1);
+    sock_send(pb[1], "x", 1);
+    loop_add(l, pa[0], LOOP_READ, on_a_reuses_b, &st);
+    loop_add(l, st.b, LOOP_READ, on_count_b, &st);
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_EQ_INT(st.a_calls, 1);
+    T_EQ_INT(st.b_calls, 0); /* B was ready but removed */
+    T_EQ_INT(st.c_calls, 0); /* C (maybe B's number) waits for the next pass */
+    loop_remove(l, pa[0]);
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_EQ_INT(st.b_calls, 0);
+    T_EQ_INT(st.c_calls, 1);
+    loop_remove(l, st.c);
+    sock_close(st.c);
+    sock_close(st.c_peer);
+    sock_close(st.b_peer);
+    sock_close(pa[0]);
+    sock_close(pa[1]);
+
+    T_CASE("a socket closed without loop_remove is dropped, not polled forever");
+    memset(&st, 0, sizeof st);
+    T_EQ_INT(sock_pair(pa), 0);
+    loop_add(l, pa[0], LOOP_READ, on_record, &st);
+    sock_close(pa[0]); /* the caller's bug: no loop_remove */
+    T_EQ_INT(loop_run_once(l, 100), 1);
+    T_ASSERT(st.last_ev & LOOP_ERROR);
+    T_EQ_INT(loop_run_once(l, 0), 0);
+    T_EQ_INT(st.a_calls, 1);
+    sock_close(pa[1]);
+    loop_free(l);
+}
+
+typedef struct {
+    job base; /* must be first */
+    workers *w;
+    int *delivered, *chained;
+} chain_job;
+
+static void chain_run(job *j) { (void)j; }
+
+static void chain_done2(job *j)
+{
+    chain_job *c = (chain_job *)j;
+    (*c->chained)++;
+    free(c);
+}
+
+/* A completion that queues follow-up work, as a handler might. */
+static void chain_done(job *j)
+{
+    chain_job *c = (chain_job *)j;
+    chain_job *next = calloc(1, sizeof *next);
+    (*c->delivered)++;
+    if (next != NULL) {
+        next->base.run = chain_run;
+        next->base.done = chain_done2;
+        next->chained = c->chained;
+        workers_submit(c->w, &next->base);
+    }
+    free(c);
+}
+
+static void test_workers_stop_in_flight(void)
+{
+    loop *l = loop_new();
+    workers *w = workers_start(l, 8);
+    int delivered = 0, chained = 0, i, n = 2000;
+    T_CASE("workers_stop with jobs in flight delivers each exactly once");
+    T_ASSERT(w != NULL);
+    if (w == NULL) {
+        loop_free(l);
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        chain_job *c = calloc(1, sizeof *c);
+        c->base.run = chain_run;
+        c->base.done = chain_done;
+        c->w = w;
+        c->delivered = &delivered;
+        c->chained = &chained;
+        workers_submit(w, &c->base);
+        if (i % 500 == 0)
+            loop_run_once(l, 0); /* deliver some while others still run */
+    }
+    workers_stop(w); /* the rest, plus their follow-ups, complete here */
+    T_EQ_INT(delivered, n);
+    T_EQ_INT(chained, n);
+    loop_free(l);
+}
+
+static void test_listen_addr(void)
+{
+    static const char *bad[] = {"8000", ":", "127.0.0.1:", ":http", ":99999", ":65536", ":-1", ":+80",
+                                ": 80", ":80 ", ":0x10", "[]:0", "[::1]0", "[::1", "::1:0", "fe80::1:80",
+                                "127.0.0.1:0:0"};
+    size_t i;
+    sock_t s;
+    int port = 0;
+    T_CASE("sock_listen refuses malformed addresses");
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        s = sock_listen(bad[i], 4, NULL);
+        if (s != SOCK_INVALID) {
+            t_fail(__FILE__, __LINE__, "sock_listen(\"%s\") succeeded", bad[i]);
+            sock_close(s);
+        }
+        t_checks++;
+    }
+    T_CASE("sock_listen accepts host:port and :port");
+    s = sock_listen("127.0.0.1:0", 4, &port);
+    T_ASSERT(s != SOCK_INVALID && port > 0);
+    sock_close(s);
+    s = sock_listen(":0", 4, &port);
+    T_ASSERT(s != SOCK_INVALID && port > 0);
+    sock_close(s);
+}
+
+static void on_flag(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    (void)l;
+    (void)s;
+    *(unsigned *)ud |= ev;
+}
+
+/* Wait up to ms for s to become readable (portable: uses the loop). */
+static int wait_readable(sock_t s, int ms)
+{
+    loop *l = loop_new();
+    unsigned ev = 0;
+    loop_add(l, s, LOOP_READ, on_flag, &ev);
+    loop_run_once(l, ms);
+    loop_free(l);
+    return (ev & LOOP_READ) != 0;
+}
+
+static void test_dual_stack(void)
+{
+    int port = 0;
+    sock_t l = sock_listen("[::]:0", 4, &port), c, a = SOCK_INVALID;
+    char ip[64] = "";
+    T_CASE("[::] listens on both families and reports IPv4 peers as IPv4");
+    if (l == SOCK_INVALID)
+        return; /* no IPv6 on this host */
+    c = sock_connect_loopback(port);
+    T_ASSERT(c != SOCK_INVALID);
+    if (wait_readable(l, 2000))
+        a = sock_accept(l, ip, sizeof ip);
+    T_ASSERT(a != SOCK_INVALID);
+    T_EQ_STR(ip, "127.0.0.1");
+    sock_close(a);
+    sock_close(c);
+    sock_close(l);
+}
+
+static void test_ip_group(void)
+{
+    char out[64];
+    T_CASE("sock_ip_group: IPv4 as is, IPv6 by /64");
+    sock_ip_group("192.0.2.7", out, sizeof out);
+    T_EQ_STR(out, "192.0.2.7");
+    sock_ip_group("2001:db8:1:2:3:4:5:6", out, sizeof out);
+    T_EQ_STR(out, "2001:db8:1:2::/64");
+    sock_ip_group("2001:db8:1:2:ffff:ffff:ffff:ffff", out, sizeof out);
+    T_EQ_STR(out, "2001:db8:1:2::/64");
+    sock_ip_group("not-an-ip", out, sizeof out);
+    T_EQ_STR(out, "not-an-ip");
+    sock_ip_group("192.0.2.7", out, 4);
+    T_EQ_STR(out, "192");
+}
+
+#ifndef _WIN32
+static int readable_now(sock_t s)
+{
+    struct pollfd p;
+    p.fd = s;
+    p.events = POLLIN;
+    p.revents = 0;
+    return poll(&p, 1, 0) > 0 && (p.revents & POLLIN);
+}
+
+/* Linux keeps a connection queued when accept() fails with EMFILE, so the
+ * listener stays readable and a poll loop spins at 100% CPU, starving the
+ * other listener. sock_accept must drop that connection instead. */
+static void test_accept_emfile(void)
+{
+    struct rlimit old, low;
+    int port = 0, i, n = 0, fds[256], got_eof = 0;
+    sock_t l = sock_listen("127.0.0.1:0", 8, &port), c, a;
+    char ip[64], b;
+    T_CASE("accept out of descriptors drops the connection (no spin)");
+    T_ASSERT(l != SOCK_INVALID);
+    c = sock_connect_loopback(port);
+    T_ASSERT(c != SOCK_INVALID);
+    for (i = 0; i < 100 && !readable_now(l); i++)
+        poll(NULL, 0, 10);
+    T_ASSERT(readable_now(l));
+    if (getrlimit(RLIMIT_NOFILE, &old) != 0)
+        return;
+    /* Lower the soft limit just above what is open, then use up the rest. */
+    low = old;
+    low.rlim_cur = (rlim_t)(dup(0) + 4);
+    close((int)low.rlim_cur - 4);
+    T_EQ_INT(setrlimit(RLIMIT_NOFILE, &low), 0);
+    while (n < 256) {
+        int fd = dup(0);
+        if (fd < 0)
+            break;
+        fds[n++] = fd;
+    }
+    T_ASSERT(n < 256);
+    a = sock_accept(l, ip, sizeof ip);
+    T_ASSERT(a == SOCK_INVALID);
+    T_ASSERT(!readable_now(l)); /* the queued connection was consumed */
+    while (n > 0)
+        close(fds[--n]);
+    T_EQ_INT(setrlimit(RLIMIT_NOFILE, &old), 0);
+    sock_set_nonblocking(c);
+    for (i = 0; i < 100; i++) {
+        long r = sock_recv(c, &b, 1);
+        if (r == 0 || r == -2) {
+            got_eof = 1;
+            break;
+        }
+        poll(NULL, 0, 10);
+    }
+    T_ASSERT(got_eof); /* the client was told, not left hanging */
+    T_CASE("accept works again once descriptors are free");
+    sock_close(c);
+    c = sock_connect_loopback(port);
+    for (i = 0, a = SOCK_INVALID; i < 100 && a == SOCK_INVALID; i++) {
+        a = sock_accept(l, ip, sizeof ip);
+        if (a == SOCK_INVALID)
+            poll(NULL, 0, 10);
+    }
+    T_ASSERT(a != SOCK_INVALID);
+    sock_close(a);
+    sock_close(c);
+    sock_close(l);
+}
+
+/* Even with SIGPIPE back at its default, a send to a closed peer must fail
+ * with an error, not kill the process. */
+static void test_no_sigpipe(void)
+{
+    sock_t p[2];
+    long r = 0;
+    int i;
+    char big[4096];
+    T_CASE("send to a closed peer does not raise SIGPIPE");
+    T_EQ_INT(sock_pair(p), 0);
+    sock_close(p[0]);
+    signal(SIGPIPE, SIG_DFL);
+    memset(big, 'x', sizeof big);
+    for (i = 0; i < 64 && r >= 0; i++)
+        r = sock_send(p[1], big, sizeof big);
+    signal(SIGPIPE, SIG_IGN);
+    T_EQ_INT(r, -2);
+    sock_close(p[1]);
+}
+#endif
+
 void suite_net(void)
 {
     T_CASE("sock_global_init");
     T_EQ_INT(sock_global_init(), 0);
     test_loop_echo();
     test_workers();
+    test_workers_stop_in_flight();
+    test_loop_lifetimes();
+    test_listen_addr();
+    test_dual_stack();
+    test_ip_group();
+#ifndef _WIN32
+    test_accept_emfile();
+    test_no_sigpipe();
+#endif
 }

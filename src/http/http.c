@@ -33,9 +33,16 @@ struct conn {
     int close_after;   /* close once output drains */
     int dead;
     int in_process;    /* process() is on the stack: do not re-enter */
+    int more;          /* complete requests left over by the dispatch budget */
+    size_t scanned;    /* bytes of the next head already searched for its end */
+    size_t need;       /* bytes the next request needs (head known), or 0 */
     unsigned events;   /* LOOP_READ/LOOP_WRITE currently registered */
     long long last_ms, head_start_ms;
+    long long req_ms;      /* when the current request was dispatched */
+    long long write_ms;    /* last write progress, or when output got queued */
+    long long pending_ms;  /* when output last went from empty to queued */
     char ip[64];
+    char group[64];    /* per-address key: the IP, or an IPv6 /64 */
     conn *next, *prev, *grave_next;
 };
 
@@ -50,6 +57,19 @@ struct http_server {
 
 /* Stop parsing further pipelined requests while this much output is queued. */
 #define OUT_BACKPRESSURE (256u * 1024)
+/* Requests dispatched per connection per loop pass. One client pipelining
+ * small requests must not hold the loop thread (and so FSD) for long. */
+#define DISPATCH_BUDGET 16
+/* Connections accepted per listener callback. With a level-triggered loop
+ * the rest wait for the next pass, so a connect flood cannot keep this
+ * callback (and the loop) busy forever. */
+#define ACCEPT_BATCH 64
+/* Bytes read per connection per loop pass. */
+#define READ_BUDGET (256u * 1024)
+/* Idle buffers bigger than this are released (a 1 MiB POST must not pin
+ * 1 MiB for the life of a keep-alive connection). */
+#define IN_KEEP (64u * 1024)
+#define OUT_KEEP (256u * 1024)
 
 void http_config_defaults(http_config *c)
 {
@@ -62,6 +82,8 @@ void http_config_defaults(http_config *c)
     c->head_timeout_ms = 10000;
     c->max_conns = 1024;
     c->max_conns_per_ip = 64;
+    c->handler_timeout_ms = 60000;
+    c->stream_out_limit = 1024u * 1024;
 }
 
 static const char *reason(int status)
@@ -130,13 +152,35 @@ static void conn_close(conn *c)
 
 static size_t in_cap(const conn *c) { return c->srv->cfg.max_head + c->srv->cfg.max_body; }
 
-/* Poll for writes while output is queued, and for reads while the input
- * buffer has room. A full buffer always holds a complete request waiting
- * on a handler or on backpressure (anything else was rejected with 431 or
- * 413), so pausing lets TCP flow control hold a pipelining client back. */
+/* No further request will be read: input is drained and dropped (so a
+ * client cannot park a megabyte behind an event stream, and a FIN is still
+ * seen). */
+static int discarding(const conn *c) { return c->close_after || (c->req != NULL && c->req->streaming); }
+
+/* Room for more input. While a request is with its handler, buffer at most
+ * one more head; otherwise a full request. A full buffer with no request
+ * pending always holds a complete request (anything else got 431 or 413)
+ * that waits on backpressure or the dispatch budget, both of which poll for
+ * writability, so pausing reads lets TCP flow control hold a client back
+ * without ever leaving the connection with nothing to wait for. */
+static size_t in_room(const conn *c)
+{
+    size_t lim = c->req != NULL ? c->srv->cfg.max_head : in_cap(c);
+    return c->in.len < lim ? lim - c->in.len : 0;
+}
+
+/* Note that output is about to be queued (starts the stall clocks). */
+static void out_queue(conn *c)
+{
+    if (c->out.len == 0)
+        c->pending_ms = c->write_ms = loop_now_ms();
+}
+
 static void arm(conn *c)
 {
-    unsigned want = (c->out.len > 0 ? LOOP_WRITE : 0u) | (c->in.len < in_cap(c) ? LOOP_READ : 0u);
+    /* Leftover requests (c->more) poll for writability too: the socket is
+     * almost always writable, so the next pass resumes them. */
+    unsigned want = (c->out.len > 0 || c->more ? LOOP_WRITE : 0u) | (discarding(c) || in_room(c) > 0 ? LOOP_READ : 0u);
     if (c->dead)
         return;
     if (want != c->events) {
@@ -155,8 +199,12 @@ static void try_write(conn *c)
             conn_close(c);
             return;
         }
+        if (n > 0)
+            c->write_ms = loop_now_ms();
         buf_consume(&c->out, (size_t)n);
     }
+    if (c->out.len == 0 && c->out.cap > OUT_KEEP)
+        buf_free(&c->out);
     if (c->out.len == 0 && c->close_after) {
         conn_close(c);
         return;
@@ -199,6 +247,7 @@ static slice trim(slice s)
 static void reply_error_close(conn *c, int status)
 {
     buf *o = &c->out;
+    out_queue(c);
     buf_puts(o, "HTTP/1.1 ");
     buf_put_i64(o, status);
     buf_putc(o, ' ');
@@ -217,35 +266,76 @@ static int header_count(const http_req *r, const char *name)
     return n;
 }
 
-/* Find "\r\n\r\n" in the input. Returns head length including it, or 0. */
-static size_t head_len(const buf *b)
+/* Is `tok` in the comma-separated lists of every `name` header? */
+static int has_token(const http_req *r, const char *name, const char *tok)
+{
+    int h;
+    for (h = 0; h < r->nh; h++) {
+        slice v;
+        size_t i = 0;
+        if (!ieq(r->hname[h], name))
+            continue;
+        v = r->hval[h];
+        while (i <= v.n) {
+            size_t j = i;
+            while (j < v.n && v.p[j] != ',')
+                j++;
+            if (ieq(trim(slice_make(v.p + i, j - i)), tok))
+                return 1;
+            i = j + 1;
+        }
+    }
+    return 0;
+}
+
+/* Find "\r\n\r\n" in p[0..n). Returns the head length including it, or 0.
+ * Bytes before `from` were already searched, so a head that arrives a byte
+ * at a time costs O(n), not O(n^2). */
+static size_t head_len(const char *p, size_t n, size_t from)
 {
     size_t i;
-    for (i = 3; i < b->len; i++)
-        if (b->p[i] == '\n' && b->p[i - 1] == '\r' && b->p[i - 2] == '\n' && b->p[i - 3] == '\r')
+    for (i = from > 3 ? from : 3; i < n; i++)
+        if (p[i] == '\n' && p[i - 1] == '\r' && p[i - 2] == '\n' && p[i - 3] == '\r')
             return i + 1;
     return 0;
 }
 
+/* RFC 9110 token character. */
+static int is_tchar(char ch)
+{
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+           (ch != '\0' && strchr("!#$%&'*+-.^_`|~", ch) != NULL);
+}
+
 static int parse_head(http_req *r, size_t hlen, int *version_minor)
 {
-    const char *p = r->data.p, *end = p + hlen - 2, *line_end, *sp1, *sp2, *q;
+    const char *p = r->data.p, *end = p + hlen - 2, *line_end, *sp1, *sp2, *q, *k;
     line_end = memchr(p, '\r', (size_t)(end - p));
-    if (line_end == NULL)
+    if (line_end == NULL || line_end[1] != '\n')
         return -1;
     sp1 = memchr(p, ' ', (size_t)(line_end - p));
-    if (sp1 == NULL)
+    if (sp1 == NULL || sp1 == p)
         return -1;
     sp2 = memchr(sp1 + 1, ' ', (size_t)(line_end - sp1 - 1));
     if (sp2 == NULL)
         return -1;
     r->method = slice_make(p, (size_t)(sp1 - p));
-    if ((size_t)(line_end - sp2 - 1) != 8 || memcmp(sp2 + 1, "HTTP/1.", 7) != 0)
+    for (k = p; k < sp1; k++)
+        if (!is_tchar(*k))
+            return -1;
+    /* "HTTP/1.x": any 1.x minor above 0 is served as 1.1 (RFC 9110 2.5). */
+    if ((size_t)(line_end - sp2 - 1) != 8 || memcmp(sp2 + 1, "HTTP/1.", 7) != 0 || sp2[8] < '0' || sp2[8] > '9')
         return -1;
-    *version_minor = sp2[8] == '1' ? 1 : 0;
+    *version_minor = sp2[8] == '0' ? 0 : 1;
     r->path = slice_make(sp1 + 1, (size_t)(sp2 - sp1 - 1));
     if (r->path.n == 0 || r->path.p[0] != '/')
         return -1;
+    /* The target is visible ASCII: no NUL, CR, bare LF, other controls,
+     * DEL or 8-bit bytes (clients percent-encode those), so nothing odd
+     * reaches routing, file lookup or the logs. */
+    for (k = r->path.p; k < r->path.p + r->path.n; k++)
+        if (*k < 0x21 || *k > 0x7e)
+            return -1;
     q = memchr(r->path.p, '?', r->path.n);
     if (q) {
         r->query = slice_make(q + 1, (size_t)(r->path.p + r->path.n - q - 1));
@@ -263,9 +353,8 @@ static int parse_head(http_req *r, size_t hlen, int *version_minor)
         /* Strict: header names are tokens (no whitespace before ':'), values
          * have no control characters other than tab (no bare LF). */
         {
-            const char *k;
             for (k = p; k < colon; k++)
-                if (*k <= ' ' || *k >= 0x7f || strchr("()<>@,;:\\\"/[]?={}", *k))
+                if (!is_tchar(*k))
                     return -1;
             for (k = colon + 1; k < line_end; k++)
                 if (((unsigned char)*k < 0x20 && *k != '\t') || *k == 0x7f)
@@ -279,18 +368,31 @@ static int parse_head(http_req *r, size_t hlen, int *version_minor)
     return 0;
 }
 
-static void process_inner(conn *c)
+/* Parse and dispatch buffered requests from c->in starting at *off. */
+static void dispatch(conn *c, size_t *off)
 {
     http_server *srv = c->srv;
-    while (!c->dead && c->req == NULL && !c->close_after && c->in.len > 0 && c->out.len < OUT_BACKPRESSURE) {
-        size_t hlen = head_len(&c->in);
+    int budget = DISPATCH_BUDGET;
+    while (!c->dead && c->req == NULL && !c->close_after && *off < c->in.len && c->out.len < OUT_BACKPRESSURE) {
+        const char *in = c->in.p + *off;
+        size_t avail = c->in.len - *off, hlen;
         http_req *r;
         int minor = 1;
         uint64_t clen = 0;
         slice v;
 
+        if (budget == 0) {
+            c->more = 1; /* resume on the next pass */
+            return;
+        }
+        if (c->head_start_ms == 0)
+            c->head_start_ms = loop_now_ms(); /* leftover bytes of a pipelined request */
+        if (c->need && avail < c->need)
+            return; /* the body is still arriving */
+        hlen = head_len(in, avail, c->scanned);
         if (hlen == 0) {
-            if (c->in.len > srv->cfg.max_head)
+            c->scanned = avail;
+            if (avail > srv->cfg.max_head)
                 reply_error_close(c, 431);
             return;
         }
@@ -304,7 +406,7 @@ static void process_inner(conn *c)
             return;
         }
         buf_init(&r->data, hlen + srv->cfg.max_body);
-        buf_put(&r->data, c->in.p, hlen);
+        buf_put(&r->data, in, hlen);
         if (r->data.err || parse_head(r, hlen, &minor) != 0) {
             free_req(r);
             reply_error_close(c, 400);
@@ -316,7 +418,8 @@ static void process_inner(conn *c)
             return;
         }
         v = http_header(r, "Content-Length");
-        if ((v.n && slice_to_u64(v, 10, &clen) != 0) || header_count(r, "Content-Length") > 1 ||
+        if (header_count(r, "Content-Length") > 1 ||
+            (header_count(r, "Content-Length") == 1 && slice_to_u64(v, 10, &clen) != 0) ||
             header_count(r, "Host") > 1) {
             free_req(r);
             reply_error_close(c, 400);
@@ -327,8 +430,9 @@ static void process_inner(conn *c)
             reply_error_close(c, 413);
             return;
         }
-        if (c->in.len < hlen + clen) {
-            free_req(r); /* wait for the rest of the body */
+        if (avail < hlen + clen) {
+            free_req(r); /* wait for the rest of the body without reparsing */
+            c->need = hlen + (size_t)clen;
             return;
         }
         {
@@ -341,7 +445,7 @@ static void process_inner(conn *c)
                 ho[i] = (size_t)(r->hname[i].p - r->data.p);
                 vo[i] = (size_t)(r->hval[i].p - r->data.p);
             }
-            buf_put(&r->data, c->in.p + hlen, (size_t)clen);
+            buf_put(&r->data, in + hlen, (size_t)clen);
             if (r->data.err) {
                 free_req(r);
                 reply_error_close(c, 413);
@@ -356,18 +460,36 @@ static void process_inner(conn *c)
             }
             r->body = slice_make(r->data.p + hlen, (size_t)clen);
         }
-        buf_consume(&c->in, hlen + (size_t)clen);
+        /* Consumed once per pass by process_inner: a memmove per request made
+         * a buffer of tiny pipelined requests cost O(n^2). */
+        *off += hlen + (size_t)clen;
+        c->scanned = 0;
+        c->need = 0;
+        budget--;
 
-        v = http_header(r, "Connection");
-        c->keepalive = minor == 1 ? !ieq(v, "close") : ieq(v, "keep-alive");
+        c->keepalive = minor == 1 ? !has_token(r, "Connection", "close")
+                                  : has_token(r, "Connection", "keep-alive") && !has_token(r, "Connection", "close");
         r->head_only = slice_eq_cstr(r->method, "HEAD");
         memcpy(r->ip, c->ip, sizeof r->ip);
         r->c = c;
         c->req = r;
         c->head_start_ms = 0;
+        c->req_ms = loop_now_ms();
         srv->cfg.handler(srv->cfg.ctx, r);
         /* The handler may have answered synchronously (c->req cleared). */
     }
+}
+
+static void process_inner(conn *c)
+{
+    size_t off = 0;
+    c->more = 0;
+    dispatch(c, &off);
+    /* Handlers never touch c->in, and the connection's memory lives until
+     * http_flush, so this is safe even if c died meanwhile. */
+    buf_consume(&c->in, off);
+    if (c->in.len == 0 && c->in.cap > IN_KEEP)
+        buf_free(&c->in);
 }
 
 /* Dispatch buffered requests. Never re-entered: a handler that answers
@@ -380,6 +502,7 @@ static void process(conn *c)
     c->in_process = 1;
     process_inner(c);
     c->in_process = 0; /* c may be dead, but stays allocated until http_flush */
+    arm(c);            /* c->more may need a wakeup */
 }
 
 /* ---- loop callbacks ---- */
@@ -404,8 +527,10 @@ static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
     }
     if (ev & (LOOP_READ | LOOP_ERROR)) {
         char tmp[16384];
-        for (;;) {
-            size_t room = in_cap(c) - c->in.len;
+        size_t total = 0;
+        while (total < READ_BUDGET) {
+            int discard = discarding(c);
+            size_t room = discard ? sizeof tmp : in_room(c);
             long n;
             if (room == 0)
                 break; /* paused until process() drains the buffer */
@@ -416,7 +541,10 @@ static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
                 conn_close(c);
                 return;
             }
+            total += (size_t)n;
             c->last_ms = loop_now_ms();
+            if (discard)
+                continue;
             if (c->head_start_ms == 0 && c->req == NULL)
                 c->head_start_ms = c->last_ms;
             buf_put(&c->in, tmp, (size_t)n);
@@ -431,12 +559,13 @@ static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
         arm(c);
 }
 
-static size_t per_ip(const http_server *srv, const char *ip)
+/* O(connections), at most max_conns string compares per accept. */
+static size_t per_ip(const http_server *srv, const char *group)
 {
     const conn *c;
     size_t n = 0;
     for (c = srv->all; c; c = c->next)
-        if (strcmp(c->ip, ip) == 0)
+        if (strcmp(c->group, group) == 0)
             n++;
     return n;
 }
@@ -444,14 +573,20 @@ static size_t per_ip(const http_server *srv, const char *ip)
 static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
 {
     http_server *srv = ud;
+    int i;
     (void)ev;
-    for (;;) {
-        char ip[64];
+    for (i = 0; i < ACCEPT_BATCH; i++) {
+        char ip[64], group[64];
         sock_t s = sock_accept(ls, ip, sizeof ip);
         conn *c;
         if (s == SOCK_INVALID)
             return;
-        if (srv->n_conns >= srv->cfg.max_conns || per_ip(srv, ip) >= srv->cfg.max_conns_per_ip) {
+        sock_ip_group(ip, group, sizeof group);
+        /* A trusted reverse proxy carries everyone's connections: only the
+         * global cap applies to it. */
+        if (srv->n_conns >= srv->cfg.max_conns ||
+            (!(srv->cfg.trusted_proxy && strcmp(ip, srv->cfg.trusted_proxy) == 0) &&
+             per_ip(srv, group) >= srv->cfg.max_conns_per_ip)) {
             sock_close(s); /* over the cap: refuse without reading */
             continue;
         }
@@ -463,6 +598,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         c->srv = srv;
         c->sock = s;
         memcpy(c->ip, ip, sizeof c->ip);
+        memcpy(c->group, group, sizeof c->group);
         buf_init(&c->in, srv->cfg.max_head + srv->cfg.max_body);
         buf_init(&c->out, srv->cfg.out_limit);
         c->last_ms = loop_now_ms();
@@ -489,6 +625,15 @@ http_server *http_start(const http_config *cfg, loop *l, int *bound_port)
         return NULL;
     srv->cfg = *cfg;
     srv->l = l;
+    {
+        /* HTTP alone must not use up the descriptors FSD and SQLite need. */
+        size_t fds = sock_fd_limit();
+        if (fds > 0 && srv->cfg.max_conns > fds / 2) {
+            log_warn("http: max_conns %lu is over half the descriptor limit %lu; using %lu",
+                     (unsigned long)srv->cfg.max_conns, (unsigned long)fds, (unsigned long)(fds / 2));
+            srv->cfg.max_conns = fds / 2;
+        }
+    }
     srv->listener = sock_listen(cfg->listen_addr, 128, bound_port);
     if (srv->listener == SOCK_INVALID || loop_add(l, srv->listener, LOOP_READ, on_accept, srv) != 0) {
         log_error("http: cannot listen on %s", cfg->listen_addr);
@@ -518,8 +663,28 @@ void http_tick(http_server *srv)
     conn *c, *next;
     for (c = srv->all; c; c = next) {
         next = c->next;
-        if (c->req != NULL)
-            continue; /* handler or stream owns the timing */
+        if (c->dead)
+            continue; /* closed by an on_close callback in this sweep */
+        /* Slow readers: no write progress for a whole idle period, or (for a
+         * stream, whose output never ends) output that has not drained for
+         * that long. Applies even while a handler or stream owns the
+         * connection. */
+        if (c->out.len > 0 && (now - c->write_ms > srv->cfg.idle_timeout_ms ||
+                               (c->req && c->req->streaming && now - c->pending_ms > srv->cfg.idle_timeout_ms))) {
+            log_info("http: %s is not reading its output; closing", c->ip);
+            conn_close(c);
+            continue;
+        }
+        if (c->req != NULL) {
+            /* A handler that never answers must not hold the connection (and
+             * its per-address slot) forever. A late answer just frees r. */
+            if (!c->req->streaming && srv->cfg.handler_timeout_ms > 0 &&
+                now - c->req_ms > srv->cfg.handler_timeout_ms) {
+                log_warn("http: %s request unanswered after %d ms; closing", c->ip, srv->cfg.handler_timeout_ms);
+                conn_close(c);
+            }
+            continue;
+        }
         if (c->head_start_ms && now - c->head_start_ms > srv->cfg.head_timeout_ms)
             conn_close(c);
         else if (now - c->last_ms > srv->cfg.idle_timeout_ms)
@@ -551,6 +716,15 @@ int http_is_head(const http_req *r) { return r->head_only; }
 void http_set_user(http_req *r, void *user) { r->user = user; }
 void *http_user(const http_req *r) { return r->user; }
 
+slice http_header_last(const http_req *r, const char *name)
+{
+    int i;
+    for (i = r->nh - 1; i >= 0; i--)
+        if (ieq(r->hname[i], name))
+            return r->hval[i];
+    return slice_make("", 0);
+}
+
 slice http_header(const http_req *r, const char *name)
 {
     int i;
@@ -561,6 +735,36 @@ slice http_header(const http_req *r, const char *name)
 }
 
 /* ---- responses ---- */
+
+/* A header value: no CR, LF or other controls except tab. */
+static int value_ok(const char *v)
+{
+    for (; *v; v++)
+        if (((unsigned char)*v < 0x20 && *v != '\t') || *v == 0x7f)
+            return 0;
+    return 1;
+}
+
+/* extra_headers: whole "Name: value\r\n" lines with token names. A value
+ * that carried CR or LF (say, from user input) would otherwise split the
+ * response or inject headers. */
+static int headers_ok(const char *h)
+{
+    while (*h) {
+        const char *p = h;
+        while (is_tchar(*p))
+            p++;
+        if (p == h || *p != ':')
+            return 0;
+        for (p++; *p != '\r'; p++)
+            if (*p == '\0' || *p == '\n' || ((unsigned char)*p < 0x20 && *p != '\t') || *p == 0x7f)
+                return 0;
+        if (p[1] != '\n')
+            return 0;
+        h = p + 2;
+    }
+    return 1;
+}
 
 static void put_status(buf *o, int status)
 {
@@ -579,6 +783,16 @@ void http_respond(http_req *r, int status, const char *content_type, const char 
         free_req(r);
         return;
     }
+    if ((content_type && !value_ok(content_type)) || (extra_headers && !headers_ok(extra_headers))) {
+        log_error("http: handler built a malformed response header for %.*s; sending 500", (int)r->path.n,
+                  r->path.p);
+        status = 500;
+        content_type = "text/plain";
+        extra_headers = NULL;
+        body = "bad response header\n";
+        n = 20;
+    }
+    out_queue(c);
     put_status(&c->out, status);
     if (content_type) {
         buf_puts(&c->out, "Content-Type: ");
@@ -622,10 +836,15 @@ int http_stream_begin(http_req *r, const char *content_type, const char *extra_h
     conn *c = r->c;
     if (c == NULL || c->dead)
         return -1;
+    if (content_type == NULL || !value_ok(content_type) || (extra_headers && !headers_ok(extra_headers))) {
+        log_error("http: malformed stream header for %.*s", (int)r->path.n, r->path.p);
+        return -1; /* the caller still owns r and answers it */
+    }
     r->streaming = 1;
     r->on_close = on_close;
     r->ud = ud;
     c->keepalive = 0;
+    out_queue(c);
     put_status(&c->out, 200);
     buf_puts(&c->out, "Content-Type: ");
     buf_puts(&c->out, content_type);
@@ -644,6 +863,15 @@ int http_stream_write(http_req *r, const void *p, size_t n)
     conn *c = r->c;
     if (c == NULL || c->dead)
         return -1;
+    /* A subscriber that is behind (output still queued) may lag by at most
+     * stream_out_limit. One write while caught up may be bigger (a full
+     * snapshot), bounded by out_limit. */
+    if (c->out.len > 0 && c->out.len + n > c->srv->cfg.stream_out_limit) {
+        log_warn("http: %s stream fell %lu bytes behind; closing", c->ip, (unsigned long)c->out.len);
+        conn_close(c); /* runs on_close and frees r */
+        return -1;
+    }
+    out_queue(c);
     buf_put(&c->out, p, n);
     if (c->out.err) {
         log_warn("http: %s stream overflow; closing", c->ip);
@@ -676,26 +904,37 @@ static int hexv(char ch)
     return -1;
 }
 
+/* Percent-decode v into out. On any failure out is "" (never a truncated or
+ * unterminated value a caller could mistake for the real one). */
 static int decode_into(slice v, char *out, size_t cap)
 {
     size_t i, o = 0;
+    if (cap == 0)
+        return -1;
+    out[0] = '\0';
     for (i = 0; i < v.n; i++) {
         char ch = v.p[i];
         if (ch == '+') {
             ch = ' ';
         } else if (ch == '%') {
             int hi, lo;
-            if (i + 2 >= v.n)
+            if (i + 2 >= v.n) {
+                out[0] = '\0';
                 return -1;
+            }
             hi = hexv(v.p[i + 1]);
             lo = hexv(v.p[i + 2]);
-            if (hi < 0 || lo < 0)
+            if (hi < 0 || lo < 0) {
+                out[0] = '\0';
                 return -1;
+            }
             ch = (char)(hi * 16 + lo);
             i += 2;
         }
-        if (ch == '\0' || o + 1 >= cap)
+        if (ch == '\0' || o + 1 >= cap) {
+            out[0] = '\0';
             return -1;
+        }
         out[o++] = ch;
     }
     out[o] = '\0';
@@ -705,6 +944,8 @@ static int decode_into(slice v, char *out, size_t cap)
 int http_form_get(slice form, const char *key, char *out, size_t cap)
 {
     size_t klen = strlen(key), i = 0;
+    if (cap > 0)
+        out[0] = '\0';
     if (form.p == NULL)
         return -1;
     while (i <= form.n) {
@@ -726,6 +967,8 @@ int http_cookie_get(const http_req *r, const char *name, char *out, size_t cap)
 {
     int h;
     size_t nlen = strlen(name);
+    if (cap > 0)
+        out[0] = '\0'; /* also the result when absent or too long */
     for (h = 0; h < r->nh; h++) {
         slice v;
         size_t i = 0;

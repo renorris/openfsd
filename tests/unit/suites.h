@@ -8,6 +8,7 @@
     X(proto)        \
     X(crypto)       \
     X(net)          \
+    X(http)         \
     X(fsd)          \
     X(fsd_sec)      \
     X(app)          \

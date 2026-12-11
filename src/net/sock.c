@@ -4,6 +4,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/log.h"
+#include "core/slice.h"
+
 #ifdef _WIN32
 #include <ws2tcpip.h>
 #define sock_errno() WSAGetLastError()
@@ -15,11 +18,13 @@
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -30,6 +35,61 @@
 #define NTOPLEN(n) ((socklen_t)(n))
 #endif
 
+/* Linux: never raise SIGPIPE from send(), even if the process-wide SIG_IGN
+ * set by sock_global_init was undone. BSD/macOS use SO_NOSIGPIPE instead. */
+#ifdef MSG_NOSIGNAL
+#define SEND_FLAGS MSG_NOSIGNAL
+#else
+#define SEND_FLAGS 0
+#endif
+
+static void no_sigpipe(sock_t s)
+{
+#ifdef SO_NOSIGPIPE
+    int on = 1;
+    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&on, sizeof on);
+#else
+    (void)s;
+#endif
+}
+
+#ifndef _WIN32
+/* A descriptor held in reserve. When accept() fails for lack of descriptors
+ * the pending connection stays queued and the listener stays readable, so a
+ * level-triggered loop would spin at 100% CPU (and starve the other
+ * listener). Releasing the spare lets us accept and drop that connection.
+ * Only the loop thread calls sock_accept. */
+static int spare_fd = -1;
+
+static void spare_open(void)
+{
+    if (spare_fd < 0)
+        spare_fd = open("/dev/null", O_RDONLY);
+}
+
+/* Raise the soft descriptor limit to the hard one (as Go does at startup).
+ * macOS poll() refuses more than OPEN_MAX descriptors, so cap it there. */
+static void raise_fd_limit(void)
+{
+    struct rlimit rl;
+    rlim_t want;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
+        return;
+    want = rl.rlim_max;
+#if defined(__APPLE__) && defined(OPEN_MAX)
+    if (want == RLIM_INFINITY || want > (rlim_t)OPEN_MAX)
+        want = (rlim_t)OPEN_MAX;
+#endif
+    if (want == RLIM_INFINITY || want > (rlim_t)1048576)
+        want = (rlim_t)1048576;
+    if (want <= rl.rlim_cur)
+        return;
+    rl.rlim_cur = want;
+    if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+        log_debug("sock: could not raise the descriptor limit");
+}
+#endif
+
 int sock_global_init(void)
 {
 #ifdef _WIN32
@@ -37,6 +97,8 @@ int sock_global_init(void)
     return WSAStartup(MAKEWORD(2, 2), &wsa) == 0 ? 0 : -1;
 #else
     signal(SIGPIPE, SIG_IGN);
+    raise_fd_limit();
+    spare_open();
     return 0;
 #endif
 }
@@ -45,6 +107,23 @@ void sock_global_cleanup(void)
 {
 #ifdef _WIN32
     WSACleanup();
+#else
+    if (spare_fd >= 0) {
+        close(spare_fd);
+        spare_fd = -1;
+    }
+#endif
+}
+
+size_t sock_fd_limit(void)
+{
+#ifdef _WIN32
+    return 0;
+#else
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY)
+        return 0;
+    return rl.rlim_cur > (rlim_t)((size_t)-1) ? 0 : (size_t)rl.rlim_cur;
 #endif
 }
 
@@ -70,17 +149,22 @@ void sock_close(sock_t s)
 #endif
 }
 
-/* Split "host:port" / ":port" / "[v6]:port". host is "" for wildcard. */
+/* Split "host:port" / ":port" / "[v6]:port". host is "" for wildcard. The
+ * port must be decimal 0..65535: no service names, signs or spaces. A bare
+ * IPv6 host must be bracketed ("fe80::1:80" is ambiguous). */
 static int split_addr(const char *addr, char *host, size_t hostlen, char *port, size_t portlen)
 {
     const char *colon;
-    size_t hl;
+    size_t hl, i;
+    int pn;
+    if (addr == NULL)
+        return -1;
     if (addr[0] == '[') {
         const char *rb = strchr(addr, ']');
         if (rb == NULL || rb[1] != ':')
             return -1;
         hl = (size_t)(rb - addr - 1);
-        if (hl >= hostlen)
+        if (hl == 0 || hl >= hostlen)
             return -1;
         memcpy(host, addr + 1, hl);
         host[hl] = '\0';
@@ -90,13 +174,18 @@ static int split_addr(const char *addr, char *host, size_t hostlen, char *port, 
         if (colon == NULL)
             return -1;
         hl = (size_t)(colon - addr);
-        if (hl >= hostlen)
+        if (hl >= hostlen || memchr(addr, ':', hl) != NULL)
             return -1;
         memcpy(host, addr, hl);
         host[hl] = '\0';
     }
     hl = strlen(colon + 1);
     if (hl == 0 || hl >= portlen)
+        return -1;
+    for (i = 0; i < hl; i++)
+        if (colon[1 + i] < '0' || colon[1 + i] > '9')
+            return -1;
+    if (slice_to_int(slice_make(colon + 1, hl), 0, 65535, &pn) != 0)
         return -1;
     memcpy(port, colon + 1, hl + 1u);
     return 0;
@@ -113,6 +202,9 @@ sock_t sock_listen(const char *addr, int backlog, int *bound_port)
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_PASSIVE;
+#ifdef AI_NUMERICSERV
+    hints.ai_flags |= AI_NUMERICSERV;
+#endif
     if (getaddrinfo(host[0] ? host : NULL, port, &hints, &res) != 0)
         return SOCK_INVALID;
     /* Prefer IPv4 for the wildcard, matching main (tcp4). */
@@ -123,7 +215,22 @@ sock_t sock_listen(const char *addr, int backlog, int *bound_port)
         s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s == SOCK_INVALID)
             continue;
+#ifdef _WIN32
+        /* No SO_REUSEADDR on Windows: there it lets another socket bind the
+         * very port we listen on and steal connections. Windows rebinds over
+         * TIME_WAIT by default, and its default socket security already keeps
+         * other accounts off the port (SO_EXCLUSIVEADDRUSE would also block
+         * restarts while old connections linger). Same choice as Go. */
+        (void)on;
+#else
         setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof on);
+#endif
+        if (ai->ai_family == AF_INET6 && strcmp(host, "::") == 0) {
+            /* "[::]" means both families on every OS (Windows defaults to
+             * IPv6 only, Linux follows a sysctl). */
+            int off = 0;
+            setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&off, sizeof off);
+        }
         if (bind(s, ai->ai_addr, ADDRLEN(ai->ai_addrlen)) == 0 && listen(s, backlog) == 0 &&
             sock_set_nonblocking(s) == 0)
             break;
@@ -145,35 +252,97 @@ sock_t sock_listen(const char *addr, int backlog, int *bound_port)
     return s;
 }
 
+static int is_v4_mapped(const unsigned char *a)
+{
+    static const unsigned char prefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    return memcmp(a, prefix, sizeof prefix) == 0;
+}
+
+#ifndef _WIN32
+/* Out of descriptors: accept the head of the queue on the spare descriptor
+ * and drop it, so the listener is not readable forever. */
+static void drop_one(sock_t listener)
+{
+    static unsigned long dropped;
+    int c;
+    if (spare_fd < 0)
+        return;
+    close(spare_fd);
+    spare_fd = -1;
+    c = accept(listener, NULL, NULL);
+    if (c >= 0)
+        close(c);
+    spare_open();
+    if (dropped++ % 1000u == 0)
+        log_warn("sock: out of file descriptors; dropping new connections (%lu so far)", dropped);
+}
+#endif
+
 sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len)
 {
     struct sockaddr_storage ss;
-    socklen_t sl = sizeof ss;
+    socklen_t sl;
     sock_t c;
     int on = 1;
     for (;;) {
+        sl = sizeof ss;
         c = accept(listener, (struct sockaddr *)&ss, &sl);
         if (c != SOCK_INVALID || !INTERRUPTED(sock_errno()))
             break;
     }
-    if (c == SOCK_INVALID)
+    if (c == SOCK_INVALID) {
+#ifndef _WIN32
+        if (errno == EMFILE || errno == ENFILE)
+            drop_one(listener);
+#endif
         return SOCK_INVALID;
+    }
     if (sock_set_nonblocking(c) != 0) {
         sock_close(c);
         return SOCK_INVALID;
     }
     setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
-#ifdef SO_NOSIGPIPE
-    setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&on, sizeof on);
-#endif
+    no_sigpipe(c);
     if (peer_ip != NULL && peer_ip_len > 0) {
         peer_ip[0] = '\0';
-        if (ss.ss_family == AF_INET)
+        if (ss.ss_family == AF_INET) {
             inet_ntop(AF_INET, &((struct sockaddr_in *)&ss)->sin_addr, peer_ip, NTOPLEN(peer_ip_len));
-        else if (ss.ss_family == AF_INET6)
-            inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&ss)->sin6_addr, peer_ip, NTOPLEN(peer_ip_len));
+        } else if (ss.ss_family == AF_INET6) {
+            const unsigned char *a = (const unsigned char *)&((struct sockaddr_in6 *)&ss)->sin6_addr;
+            /* A dual-stack listener sees IPv4 clients as ::ffff:a.b.c.d. Report
+             * them as IPv4 so per-address limits and proxy matching agree. */
+            if (is_v4_mapped(a))
+                inet_ntop(AF_INET, a + 12, peer_ip, NTOPLEN(peer_ip_len));
+            else
+                inet_ntop(AF_INET6, a, peer_ip, NTOPLEN(peer_ip_len));
+        }
     }
     return c;
+}
+
+void sock_ip_group(const char *ip, char *out, size_t out_len)
+{
+    unsigned char a[16];
+    size_t n;
+    if (out_len == 0)
+        return;
+    if (strchr(ip, ':') != NULL && inet_pton(AF_INET6, ip, a) == 1) {
+        char tmp[64];
+        memset(a + 8, 0, 8);
+        if (inet_ntop(AF_INET6, a, tmp, NTOPLEN(sizeof tmp)) != NULL) {
+            n = strlen(tmp);
+            if (n + 4 < out_len) {
+                memcpy(out, tmp, n);
+                memcpy(out + n, "/64", 4);
+                return;
+            }
+        }
+    }
+    n = strlen(ip);
+    if (n >= out_len)
+        n = out_len - 1;
+    memcpy(out, ip, n);
+    out[n] = '\0';
 }
 
 sock_t sock_connect_loopback(int port)
@@ -195,6 +364,7 @@ sock_t sock_connect_loopback(int port)
         int on = 1;
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
     }
+    no_sigpipe(s);
     return s;
 }
 
@@ -222,7 +392,7 @@ long sock_send(sock_t s, const void *buf, size_t n)
 #ifdef _WIN32
         int r = send(s, buf, n > 0x7fffffff ? 0x7fffffff : (int)n, 0);
 #else
-        ssize_t r = send(s, buf, n, 0);
+        ssize_t r = send(s, buf, n, SEND_FLAGS);
 #endif
         if (r >= 0)
             return (long)r;
@@ -235,16 +405,33 @@ long sock_send(sock_t s, const void *buf, size_t n)
 int sock_pair(sock_t out[2])
 {
 #ifdef _WIN32
-    /* Winsock has no socketpair: connect through a loopback listener. */
-    int port = 0;
-    sock_t l = sock_listen("127.0.0.1:0", 1, &port), a, b = SOCK_INVALID;
+    /* Winsock has no socketpair: connect through a loopback listener. Another
+     * local process can connect to that port before we do, so accept only
+     * the connection whose peer is our own client socket; anything else is
+     * closed. */
+    int port = 0, tries;
+    sock_t l = sock_listen("127.0.0.1:0", 8, &port), a, b = SOCK_INVALID;
+    struct sockaddr_in want;
+    int wl = (int)sizeof want;
     u_long off = 0;
     if (l == SOCK_INVALID)
         return -1;
     ioctlsocket(l, FIONBIO_L, &off);
     a = sock_connect_loopback(port);
-    if (a != SOCK_INVALID)
-        b = accept(l, NULL, NULL);
+    if (a != SOCK_INVALID && getsockname(a, (struct sockaddr *)&want, &wl) == 0) {
+        for (tries = 0; tries < 16; tries++) {
+            struct sockaddr_in got;
+            int gl = (int)sizeof got;
+            b = accept(l, (struct sockaddr *)&got, &gl);
+            if (b == SOCK_INVALID)
+                break;
+            if (gl == (int)sizeof got && got.sin_family == AF_INET && got.sin_port == want.sin_port &&
+                got.sin_addr.s_addr == want.sin_addr.s_addr)
+                break;
+            closesocket(b);
+            b = SOCK_INVALID;
+        }
+    }
     sock_close(l);
     if (a == SOCK_INVALID || b == SOCK_INVALID) {
         sock_close(a);
@@ -262,6 +449,8 @@ int sock_pair(sock_t out[2])
         return -1;
     sock_set_nonblocking(fds[0]);
     sock_set_nonblocking(fds[1]);
+    no_sigpipe(fds[0]);
+    no_sigpipe(fds[1]);
     out[0] = fds[0];
     out[1] = fds[1];
     return 0;
