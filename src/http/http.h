@@ -59,6 +59,9 @@ slice http_path(const http_req *r);   /* raw, without the query */
 slice http_query(const http_req *r);  /* after '?', raw */
 slice http_body(const http_req *r);
 slice http_header(const http_req *r, const char *name); /* case-insensitive; empty if absent */
+/* The last header of that name. Use it for headers a proxy appends as a new
+ * line (X-Forwarded-For): earlier ones are the client's own. */
+slice http_header_last(const http_req *r, const char *name);
 const char *http_peer_ip(const http_req *r);
 int http_is_head(const http_req *r);
 /* Per-request pointer for the handler's own use. */

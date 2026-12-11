@@ -38,6 +38,15 @@ static void handler(void *ctx, http_req *r)
         h->held = r;
         return;
     }
+    if (slice_eq_cstr(p, "/xff")) {
+        buf_init(&b, 1024);
+        buf_put_slice(&b, http_header(r, "X-Forwarded-For"));
+        buf_putc(&b, '|');
+        buf_put_slice(&b, http_header_last(r, "X-Forwarded-For"));
+        http_respond_buf(r, 200, "text/plain", NULL, &b);
+        buf_free(&b);
+        return;
+    }
     if (slice_eq_cstr(p, "/stream")) {
         if (http_stream_begin(r, "text/event-stream", NULL, on_stream_close, h) == 0)
             h->stream = r;
@@ -310,7 +319,7 @@ static void test_trusted_proxy_cap(void)
     T_CASE("a trusted proxy is exempt from the per-address cap, not the global one");
     T_EQ_INT(hs_start(&h, &cfg), 0);
     a = client(&h);
-    send_all(&h, a, "GET /p HTTP/1.1\r\n\r\n", 19);
+    send_all(&h, a, "GET /p HTTP/1.1\r\n\r\n", strlen("GET /p HTTP/1.1\r\n\r\n"));
     read_until(&h, a, got, sizeof got, "GET /p", 1, 2000, &closed);
     T_ASSERT(strstr(got, "200 OK") != NULL);
     b = client(&h);
@@ -425,7 +434,7 @@ static void test_handler_timeout(void)
     T_CASE("a request its handler never answers is closed, and a late answer is safe");
     T_EQ_INT(hs_start(&h, &cfg), 0);
     c = client(&h);
-    send_all(&h, c, "GET /hold HTTP/1.1\r\n\r\n", 22);
+    send_all(&h, c, "GET /hold HTTP/1.1\r\n\r\n", strlen("GET /hold HTTP/1.1\r\n\r\n"));
     pass(&h, 50);
     T_ASSERT(h.held != NULL);
     pass(&h, 200);
@@ -450,7 +459,7 @@ static void test_pipelined_behind_held(void)
     T_CASE("a request pipelined behind a slow one is answered after it");
     T_EQ_INT(hs_start(&h, &cfg), 0);
     c = client(&h);
-    send_all(&h, c, "GET /hold HTTP/1.1\r\n\r\nGET /next HTTP/1.1\r\n\r\n", 44);
+    send_all(&h, c, "GET /hold HTTP/1.1\r\n\r\nGET /next HTTP/1.1\r\n\r\n", strlen("GET /hold HTTP/1.1\r\n\r\nGET /next HTTP/1.1\r\n\r\n"));
     pass(&h, 50);
     T_EQ_INT(h.calls, 1);
     if (h.held) {
@@ -459,6 +468,102 @@ static void test_pipelined_behind_held(void)
     }
     read_until(&h, c, got, sizeof got, "GET /next", 1, 2000, NULL);
     T_ASSERT(strstr(got, "held") != NULL && strstr(got, "GET /next") > strstr(got, "held"));
+    sock_close(c);
+    hs_stop(&h);
+}
+
+/* ---- parsing ---- */
+
+typedef struct {
+    const char *req;
+    size_t n; /* 0 = strlen */
+    const char *status;
+} bad_case;
+
+static void test_bad_requests(void)
+{
+    static const bad_case cases[] = {
+        {"GET /a\rX HTTP/1.1\r\n\r\n", 0, " 400 "},           /* bare CR in request line */
+        {"GET /a\nb HTTP/1.1\r\n\r\n", 0, " 400 "},           /* bare LF in target */
+        {"GET /a\0b HTTP/1.1\r\n\r\n", 21, " 400 "},          /* NUL in target */
+        {"GET /\x7f HTTP/1.1\r\n\r\n", 0, " 400 "},           /* DEL */
+        {"GET /\xc3\xa9 HTTP/1.1\r\n\r\n", 0, " 400 "},       /* raw 8-bit */
+        {"G\x01T / HTTP/1.1\r\n\r\n", 0, " 400 "},            /* control in method */
+        {"G(T / HTTP/1.1\r\n\r\n", 0, " 400 "},               /* separator in method */
+        {" / HTTP/1.1\r\n\r\n", 0, " 400 "},                  /* empty method */
+        {"GET / HTTP/1.x\r\n\r\n", 0, " 400 "},
+        {"GET / HTTP/2.0\r\n\r\n", 0, " 400 "},
+        {"GET http://h/ HTTP/1.1\r\n\r\n", 0, " 400 "},       /* absolute form */
+        {"GET * HTTP/1.1\r\n\r\n", 0, " 400 "},
+        {"POST / HTTP/1.1\r\nContent-Length:\r\n\r\n", 0, " 400 "},
+        {"POST / HTTP/1.1\r\nContent-Length: +1\r\n\r\nx", 0, " 400 "},
+        {"POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx", 0, " 400 "},
+        {"GET / HTTP/1.1\r\nX: a\r\n b\r\n\r\n", 0, " 400 "}, /* obs-fold */
+        {"GET / HTTP/1.1\r\nX : a\r\n\r\n", 0, " 400 "},
+        {"GET / HTTP/1.1\r\nX: a\nY: b\r\n\r\n", 0, " 400 "}, /* bare LF in a value */
+        {"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", 0, " 400 "},
+        {"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 0, " 411 "},
+    };
+    hs h;
+    http_config cfg;
+    size_t i;
+    http_config_defaults(&cfg);
+    T_CASE("malformed requests are refused and never reach the handler");
+    T_EQ_INT(hs_start(&h, &cfg), 0);
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        sock_t c = client(&h);
+        char got[1024];
+        int closed;
+        size_t n = cases[i].n ? cases[i].n : strlen(cases[i].req);
+        send_all(&h, c, cases[i].req, n);
+        read_until(&h, c, got, sizeof got, NULL, 0, 2000, &closed);
+        if (strstr(got, cases[i].status) == NULL || !closed)
+            t_fail(__FILE__, __LINE__, "case %lu: got \"%.40s\" closed=%d", (unsigned long)i, got, closed);
+        t_checks++;
+        sock_close(c);
+    }
+    T_EQ_INT(h.calls, 0);
+    hs_stop(&h);
+}
+
+static void test_connection_tokens(void)
+{
+    hs h;
+    http_config cfg;
+    sock_t c;
+    char got[2048];
+    int closed;
+    http_config_defaults(&cfg);
+    T_EQ_INT(hs_start(&h, &cfg), 0);
+
+    T_CASE("HTTP/1.1 'Connection: foo, close' closes");
+    c = client(&h);
+    send_all(&h, c, "GET /a HTTP/1.1\r\nConnection: foo, close\r\n\r\n", strlen("GET /a HTTP/1.1\r\nConnection: foo, close\r\n\r\n"));
+    read_until(&h, c, got, sizeof got, NULL, 0, 2000, &closed);
+    T_ASSERT(strstr(got, "Connection: close") != NULL);
+    T_EQ_INT(closed, 1);
+    sock_close(c);
+
+    T_CASE("HTTP/1.0 keep-alive is honored; HTTP/1.0 without it closes");
+    c = client(&h);
+    send_all(&h, c, "GET /b HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\nGET /c HTTP/1.0\r\n\r\n", strlen("GET /b HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\nGET /c HTTP/1.0\r\n\r\n"));
+    read_until(&h, c, got, sizeof got, NULL, 0, 2000, &closed);
+    T_ASSERT(strstr(got, "GET /b") != NULL && strstr(got, "GET /c") != NULL);
+    T_EQ_INT(closed, 1);
+    sock_close(c);
+
+    T_CASE("HTTP/1.2 is served as 1.1");
+    c = client(&h);
+    send_all(&h, c, "GET /d HTTP/1.2\r\n\r\n", strlen("GET /d HTTP/1.2\r\n\r\n"));
+    read_until(&h, c, got, sizeof got, "GET /d", 1, 2000, NULL);
+    T_ASSERT(strstr(got, "200 OK") != NULL && strstr(got, "keep-alive") != NULL);
+    sock_close(c);
+
+    T_CASE("http_header_last returns the proxy's own (last) line");
+    c = client(&h);
+    send_all(&h, c, "GET /xff HTTP/1.1\r\nX-Forwarded-For: 6.6.6.6\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n", strlen("GET /xff HTTP/1.1\r\nX-Forwarded-For: 6.6.6.6\r\nX-Forwarded-For: 192.0.2.1\r\n\r\n"));
+    read_until(&h, c, got, sizeof got, "192.0.2.1", 1, 2000, NULL);
+    T_ASSERT(strstr(got, "6.6.6.6|192.0.2.1") != NULL);
     sock_close(c);
     hs_stop(&h);
 }
@@ -474,4 +579,6 @@ void suite_http(void)
     test_stream_slow_reader();
     test_handler_timeout();
     test_pipelined_behind_held();
+    test_bad_requests();
+    test_connection_tokens();
 }

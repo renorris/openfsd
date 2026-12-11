@@ -266,6 +266,28 @@ static int header_count(const http_req *r, const char *name)
     return n;
 }
 
+/* Is `tok` in the comma-separated lists of every `name` header? */
+static int has_token(const http_req *r, const char *name, const char *tok)
+{
+    int h;
+    for (h = 0; h < r->nh; h++) {
+        slice v;
+        size_t i = 0;
+        if (!ieq(r->hname[h], name))
+            continue;
+        v = r->hval[h];
+        while (i <= v.n) {
+            size_t j = i;
+            while (j < v.n && v.p[j] != ',')
+                j++;
+            if (ieq(trim(slice_make(v.p + i, j - i)), tok))
+                return 1;
+            i = j + 1;
+        }
+    }
+    return 0;
+}
+
 /* Find "\r\n\r\n" in p[0..n). Returns the head length including it, or 0.
  * Bytes before `from` were already searched, so a head that arrives a byte
  * at a time costs O(n), not O(n^2). */
@@ -278,25 +300,42 @@ static size_t head_len(const char *p, size_t n, size_t from)
     return 0;
 }
 
+/* RFC 9110 token character. */
+static int is_tchar(char ch)
+{
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+           (ch != '\0' && strchr("!#$%&'*+-.^_`|~", ch) != NULL);
+}
+
 static int parse_head(http_req *r, size_t hlen, int *version_minor)
 {
-    const char *p = r->data.p, *end = p + hlen - 2, *line_end, *sp1, *sp2, *q;
+    const char *p = r->data.p, *end = p + hlen - 2, *line_end, *sp1, *sp2, *q, *k;
     line_end = memchr(p, '\r', (size_t)(end - p));
-    if (line_end == NULL)
+    if (line_end == NULL || line_end[1] != '\n')
         return -1;
     sp1 = memchr(p, ' ', (size_t)(line_end - p));
-    if (sp1 == NULL)
+    if (sp1 == NULL || sp1 == p)
         return -1;
     sp2 = memchr(sp1 + 1, ' ', (size_t)(line_end - sp1 - 1));
     if (sp2 == NULL)
         return -1;
     r->method = slice_make(p, (size_t)(sp1 - p));
-    if ((size_t)(line_end - sp2 - 1) != 8 || memcmp(sp2 + 1, "HTTP/1.", 7) != 0)
+    for (k = p; k < sp1; k++)
+        if (!is_tchar(*k))
+            return -1;
+    /* "HTTP/1.x": any 1.x minor above 0 is served as 1.1 (RFC 9110 2.5). */
+    if ((size_t)(line_end - sp2 - 1) != 8 || memcmp(sp2 + 1, "HTTP/1.", 7) != 0 || sp2[8] < '0' || sp2[8] > '9')
         return -1;
-    *version_minor = sp2[8] == '1' ? 1 : 0;
+    *version_minor = sp2[8] == '0' ? 0 : 1;
     r->path = slice_make(sp1 + 1, (size_t)(sp2 - sp1 - 1));
     if (r->path.n == 0 || r->path.p[0] != '/')
         return -1;
+    /* The target is visible ASCII: no NUL, CR, bare LF, other controls,
+     * DEL or 8-bit bytes (clients percent-encode those), so nothing odd
+     * reaches routing, file lookup or the logs. */
+    for (k = r->path.p; k < r->path.p + r->path.n; k++)
+        if (*k < 0x21 || *k > 0x7e)
+            return -1;
     q = memchr(r->path.p, '?', r->path.n);
     if (q) {
         r->query = slice_make(q + 1, (size_t)(r->path.p + r->path.n - q - 1));
@@ -314,9 +353,8 @@ static int parse_head(http_req *r, size_t hlen, int *version_minor)
         /* Strict: header names are tokens (no whitespace before ':'), values
          * have no control characters other than tab (no bare LF). */
         {
-            const char *k;
             for (k = p; k < colon; k++)
-                if (*k <= ' ' || *k >= 0x7f || strchr("()<>@,;:\\\"/[]?={}", *k))
+                if (!is_tchar(*k))
                     return -1;
             for (k = colon + 1; k < line_end; k++)
                 if (((unsigned char)*k < 0x20 && *k != '\t') || *k == 0x7f)
@@ -380,7 +418,8 @@ static void dispatch(conn *c, size_t *off)
             return;
         }
         v = http_header(r, "Content-Length");
-        if ((v.n && slice_to_u64(v, 10, &clen) != 0) || header_count(r, "Content-Length") > 1 ||
+        if (header_count(r, "Content-Length") > 1 ||
+            (header_count(r, "Content-Length") == 1 && slice_to_u64(v, 10, &clen) != 0) ||
             header_count(r, "Host") > 1) {
             free_req(r);
             reply_error_close(c, 400);
@@ -428,8 +467,8 @@ static void dispatch(conn *c, size_t *off)
         c->need = 0;
         budget--;
 
-        v = http_header(r, "Connection");
-        c->keepalive = minor == 1 ? !ieq(v, "close") : ieq(v, "keep-alive");
+        c->keepalive = minor == 1 ? !has_token(r, "Connection", "close")
+                                  : has_token(r, "Connection", "keep-alive") && !has_token(r, "Connection", "close");
         r->head_only = slice_eq_cstr(r->method, "HEAD");
         memcpy(r->ip, c->ip, sizeof r->ip);
         r->c = c;
@@ -676,6 +715,15 @@ const char *http_peer_ip(const http_req *r) { return r->ip; }
 int http_is_head(const http_req *r) { return r->head_only; }
 void http_set_user(http_req *r, void *user) { r->user = user; }
 void *http_user(const http_req *r) { return r->user; }
+
+slice http_header_last(const http_req *r, const char *name)
+{
+    int i;
+    for (i = r->nh - 1; i >= 0; i--)
+        if (ieq(r->hname[i], name))
+            return r->hval[i];
+    return slice_make("", 0);
+}
 
 slice http_header(const http_req *r, const char *name)
 {
