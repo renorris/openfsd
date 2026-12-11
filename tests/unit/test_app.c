@@ -367,6 +367,17 @@ static void test_db_and_auth(void)
     T_EQ_INT(settings_set(st, SETTINGS_KEY_WELCOME, "hello\nworld"), 0);
     T_EQ_INT(settings_set(st, "NOPE", "x"), -2);
     T_EQ_INT(settings_set(st, SETTINGS_KEY_JWT_SECRET, "short"), -2);
+    {
+        /* Not even a strong one: only rotation sets the secret. */
+        char before[129];
+        settings_jwt_secret(st, before);
+        T_EQ_INT(settings_set(st, SETTINGS_KEY_JWT_SECRET, "attacker-chosen-secret-0123456789abcdef"), -2);
+        settings_get(st, &sd);
+        T_ASSERT(strcmp(sd.jwt_secret, before) == 0);
+        T_EQ_INT(settings_rotate_secret(st), 0);
+        settings_get(st, &sd);
+        T_ASSERT(strcmp(sd.jwt_secret, before) != 0 && strlen(sd.jwt_secret) == 64);
+    }
     settings_get(st, &sd);
     T_ASSERT(strcmp(sd.welcome_message, "hello\nworld") == 0);
 

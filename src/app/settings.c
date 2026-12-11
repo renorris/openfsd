@@ -136,19 +136,15 @@ void settings_jwt_secret(settings *s, char out[129])
     mutex_unlock(&s->mu);
 }
 
-int settings_set(settings *s, const char *key, const char *value)
+static int store(settings *s, const char *key, const char *value)
 {
     settings_data tmp;
-    int rc;
     mutex_lock(&s->mu);
     tmp = s->cur;
     mutex_unlock(&s->mu);
     if (put(&tmp, key, value) != 0)
         return -2;
-    if (strcmp(key, SETTINGS_KEY_JWT_SECRET) == 0 && strlen(value) < SETTINGS_JWT_SECRET_MIN)
-        return -2; /* too weak to sign tokens with */
-    rc = db_config_set(s->d, key, value);
-    if (rc != 0)
+    if (db_config_set(s->d, key, value) != 0)
         return -1;
     mutex_lock(&s->mu);
     put(&s->cur, key, value);
@@ -156,11 +152,25 @@ int settings_set(settings *s, const char *key, const char *value)
     return 0;
 }
 
+int settings_set(settings *s, const char *key, const char *value)
+{
+    /* The JWT secret only changes by rotation to a fresh random value: a
+     * caller-chosen secret would let whoever set it (say, a stolen admin
+     * session) keep minting tokens after that session is revoked. */
+    if (strcmp(key, SETTINGS_KEY_JWT_SECRET) == 0)
+        return -2;
+    return store(s, key, value);
+}
+
 int settings_rotate_secret(settings *s)
 {
     char secret[65];
+    int rc;
     if (random_secret(secret) != 0)
         return -1;
-    log_info("settings: JWT secret rotated; existing tokens are now invalid");
-    return settings_set(s, SETTINGS_KEY_JWT_SECRET, secret);
+    rc = store(s, SETTINGS_KEY_JWT_SECRET, secret);
+    memset(secret, 0, sizeof secret);
+    if (rc == 0)
+        log_info("settings: JWT secret rotated; existing tokens are now invalid");
+    return rc;
 }
