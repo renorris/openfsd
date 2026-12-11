@@ -39,7 +39,49 @@ void web_free(web *w)
     free(w);
 }
 
-void web_tick(web *w) { live_tick(w); }
+/* Expired web sessions were purged only at sign-in; do it hourly too. */
+typedef struct {
+    job j; /* must stay first */
+    web *w;
+} purge_job;
+
+static void purge_run(job *j)
+{
+    purge_job *p = (purge_job *)j;
+    db_session_purge(p->w->dep.d, now_unix());
+    /* TODO(merge): db_token_purge(p->w->dep.d, now_unix()) once db has it;
+     * expired API tokens are refused but never deleted. */
+}
+
+static void purge_done(job *j)
+{
+    purge_job *p = (purge_job *)j;
+    p->w->purge_inflight = 0;
+    free(p);
+}
+
+void web_tick(web *w)
+{
+    long long now = loop_now_ms();
+    live_tick(w);
+    if (!w->purge_inflight && (w->last_purge_ms == 0 || now - w->last_purge_ms >= PURGE_EVERY_MS)) {
+        purge_job *p = calloc(1, sizeof *p);
+        if (p) {
+            p->j.run = purge_run;
+            p->j.done = purge_done;
+            p->w = w;
+            w->purge_inflight = 1;
+            w->last_purge_ms = now;
+            workers_submit(w->dep.w, &p->j);
+        }
+    }
+}
+
+const char *password_problem(const char *pw)
+{
+    size_t n = strlen(pw);
+    return n < AUTH_MIN_PASSWORD || n > WEB_MAX_PASSWORD ? "password must be 8-72 bytes" : NULL;
+}
 
 void web_handle(void *ctx, http_req *r)
 {

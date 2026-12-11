@@ -221,7 +221,7 @@ paths:
               required: [cid]
               properties:
                 cid: { type: integer, minimum: 1 }
-                password: { type: string, minLength: 8, maxLength: 255 }
+                password: { type: string, minLength: 8, maxLength: 72, description: "8 to 72 bytes (bcrypt's limit); otherwise 400." }
                 first_name: { type: string, maxLength: 63 }
                 last_name: { type: string, maxLength: 63 }
                 email: { type: string, maxLength: 127, description: New. }
@@ -248,7 +248,7 @@ paths:
               type: object
               required: [password, network_rating]
               properties:
-                password: { type: string, minLength: 8, maxLength: 255 }
+                password: { type: string, minLength: 8, maxLength: 72, description: "8 to 72 bytes (bcrypt's limit); otherwise 400." }
                 first_name: { type: string, maxLength: 63 }
                 last_name: { type: string, maxLength: 63 }
                 email: { type: string, maxLength: 127 }
@@ -340,8 +340,9 @@ paths:
       summary: Change runtime settings (ADM)
       description: |
         Takes effect immediately (no restart). The next FSD login sees a new welcome message.
-        Only the keys `config/load` returns can be set; the JWT signing secret cannot (v1.0 accepted any
-        key, which let a stolen administrator token install a known secret and forge tokens). Every pair
+        Only the keys `config/load` returns can be set. `JWT_SECRET_KEY` is refused with `400`; use
+        `POST /api/v1/config/resetsecretkey` to replace it with a random one (v1.0 accepted any key,
+        which let a stolen administrator token install a known secret and forge tokens). Every pair
         is checked before any is applied: `FSD_SERVER_IDENT`, `FSD_SERVER_HOSTNAME` and
         `FSD_SERVER_LOCATION` are one line without `:`; `WELCOME_MESSAGE` may span lines;
         `API_SERVER_BASE_URL` is empty or an `http://`/`https://` URL. Anything else is a `400`.

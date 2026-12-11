@@ -18,6 +18,10 @@
 #define RATE_PER_SEC (10.0 / 60) /* ... refilled at 10 per minute */
 #define MAX_PASSWORD_JOBS 16     /* bcrypt requests in flight from the web */
 #define LIVE_MAX_PER_IP 8
+/* bcrypt uses at most 72 bytes. TODO(merge): use auth_password_problem()
+ * and AUTH_MAX_PASSWORD from app/auth.h once dev's auth changes are in. */
+#define WEB_MAX_PASSWORD 72
+#define PURGE_EVERY_MS (3600LL * 1000) /* expired sessions (and tokens) */
 
 /* Sent with every response the web layer makes. */
 #define NOSNIFF "X-Content-Type-Options: nosniff\r\n"
@@ -57,6 +61,9 @@ struct web {
     rate_slot rate[RATE_SLOTS];
     rate_slot rate_overflow; /* shared by keys that find the table full */
     int pw_inflight;
+    /* periodic purge of expired rows */
+    long long last_purge_ms;
+    int purge_inflight;
 };
 
 /* The viewer: who is making the request. */
@@ -103,6 +110,8 @@ wreq *wreq_new(web *w, http_req *r, wreq_fn work, wreq_fn finish);
 void wreq_submit(wreq *q);
 void wreq_free(wreq *q);
 int viewer_at_least(const viewer *v, int rating);
+/* NULL if pw fits the password policy (8 to 72 bytes), else a message. */
+const char *password_problem(const char *pw);
 /* May the viewer edit/delete target? Admins: anyone. Others: themselves or
  * users rated strictly below them. */
 int viewer_can_manage(const viewer *v, const db_user *target);

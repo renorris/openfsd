@@ -55,7 +55,7 @@ static const char *const flashes[] = {
     "You cannot delete a user at or above your rating.", "Could not delete the user.",
     "Secret rotated. Everyone has been signed out.", "A value was too long or not allowed.",
     "Tick the confirmation box to rotate.", "Token revoked.", "No such token.", "Password changed.",
-    "Fill in both fields.", "Passwords need at least 8 characters.", "Your current password is wrong.",
+    "Fill in both fields.", "Passwords need 8 to 72 bytes.", "Your current password is wrong.",
     "Could not save the password."};
 
 static int known_flash(const char *m)
@@ -536,7 +536,7 @@ static void user_form(wreq *q, const db_user *u, int is_new)
     } else {
         buf_puts(b, "<label>");
         buf_puts(b, is_new ? "Password" : "New password (leave empty to keep)");
-        buf_puts(b, " <input name=\"password\" type=\"password\" autocomplete=\"new-password\" minlength=\"8\"");
+        buf_puts(b, " <input name=\"password\" type=\"password\" autocomplete=\"new-password\" minlength=\"8\" maxlength=\"72\"");
         if (is_new)
             buf_puts(b, " required");
         buf_puts(b, "></label>");
@@ -609,8 +609,8 @@ static int read_user_form(wreq *q, db_user *u, int is_new, int *pw_changed)
         return -1;
     }
     if (pw[0] || is_new) {
-        if (strlen(pw) < AUTH_MIN_PASSWORD) {
-            memcpy(q->msg, "Passwords need at least 8 characters.", 38);
+        if (password_problem(pw) != NULL) {
+            memcpy(q->msg, "Passwords need 8 to 72 bytes.", 30);
             return -1;
         }
         if (auth_hash_password(slice_cstr(pw), u->password_hash) != 0) {
@@ -943,7 +943,7 @@ static void account_finish(wreq *q)
     csrf_field(b, &q->v);
     buf_puts(b, "<label>Current password <input name=\"current\" type=\"password\" autocomplete=\"current-password\" "
                 "required></label><label>New password <input name=\"password\" type=\"password\" "
-                "autocomplete=\"new-password\" minlength=\"8\" required></label><button>Change password</button>"
+                "autocomplete=\"new-password\" minlength=\"8\" maxlength=\"72\" required></label><button>Change password</button>"
                 "</form>");
     page_end(q, NULL);
     send_page(q, 200);
@@ -958,8 +958,8 @@ static void password_work(wreq *q)
     if (http_form_get(http_body(q->r), "current", cur, sizeof cur) != 0 ||
         http_form_get(http_body(q->r), "password", pw, sizeof pw) != 0) {
         memcpy(q->msg, "Fill in both fields.", 21);
-    } else if (strlen(pw) < AUTH_MIN_PASSWORD) {
-        memcpy(q->msg, "Passwords need at least 8 characters.", 38);
+    } else if (password_problem(pw) != NULL) {
+        memcpy(q->msg, "Passwords need 8 to 72 bytes.", 30);
     } else if (auth_check_password(q->w->dep.a, q->v.u.cid, slice_cstr(cur), &u) != 0) {
         memcpy(q->msg, "Your current password is wrong.", 32);
     } else if (auth_hash_password(slice_cstr(pw), u.password_hash) != 0) {

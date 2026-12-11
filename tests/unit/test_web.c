@@ -703,6 +703,43 @@ void suite_web(void)
         T_EQ_INT(status_of(resp), 400);
     }
 
+    T_CASE("passwords over 72 bytes are a 400, not a server error");
+    {
+        char admin[2048], body[400], csrf[65];
+        T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+        snprintf(body, sizeof body, "{\"network_rating\":1,\"password\":\"%073d\"}", 0);
+        req(&st, "POST", "/api/v1/user/create", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        T_ASSERT(strstr(resp, "password must be 8-72 bytes") != NULL);
+        snprintf(body, sizeof body, "{\"network_rating\":1,\"password\":\"%072d\"}", 0);
+        req(&st, "POST", "/api/v1/user/create", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 201);
+        snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
+        req(&st, "GET", "/users/new", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(csrf_of(resp, csrf) == 0);
+        snprintf(body, sizeof body, "csrf=%s&network_rating=1&password=%073d", csrf, 0);
+        req(&st, "POST", "/users/new", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        T_ASSERT(strstr(resp, "Passwords need 8 to 72 bytes.") != NULL);
+    }
+
+    T_CASE("expired web sessions are purged by the periodic job");
+    {
+        unsigned char h[32], c[32];
+        int cid;
+        long long exp;
+        memset(h, 7, sizeof h);
+        memset(c, 1, sizeof c);
+        T_EQ_INT(db_session_create(st.d, h, 2, c, 1000), 0);
+        T_EQ_INT(db_session_get(st.d, h, &cid, c, &exp), 0);
+        st.wb->last_purge_ms = 0;
+        web_tick(st.wb);
+        pump(&st, 20);
+        T_ASSERT(db_session_get(st.d, h, &cid, c, &exp) != 0);
+        T_EQ_INT(st.wb->purge_inflight, 0);
+    }
+
     T_CASE("security: API tokens are capped per user");
     {
         char t64[64];
@@ -874,6 +911,10 @@ void suite_web(void)
         long long now = loop_now_ms();
         char key[64];
         int i, k, again = 0;
+        /* Start from an empty table: slots left by earlier cases may turn idle
+         * (and so rightly reusable) while this case runs. */
+        memset(st.wb->rate, 0, sizeof st.wb->rate);
+        memset(&st.wb->rate_overflow, 0, sizeof st.wb->rate_overflow);
         for (i = 0; i <= RATE_SLOTS; i++) {
             snprintf(key, sizeof key, "10.%d.%d.%d", i >> 16, (i >> 8) & 255, i & 255);
             for (k = 0; k < 10; k++)

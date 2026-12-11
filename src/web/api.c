@@ -271,8 +271,8 @@ static int apply_user_fields(wreq *q, const json_tok *t, db_user *u, int *pw_cha
         return -1;
     }
     if (rc == 0) {
-        if (strlen(pw) < AUTH_MIN_PASSWORD) {
-            fail(q, 400, "password must be at least 8 characters");
+        if (password_problem(pw) != NULL) {
+            fail(q, 400, password_problem(pw));
             return -1;
         }
         if (auth_hash_password(slice_cstr(pw), u->password_hash) != 0) {
