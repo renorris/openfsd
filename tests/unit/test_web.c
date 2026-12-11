@@ -72,6 +72,7 @@ static int stack_start(stack *st)
     st->fsd = fsd_server_start(&fc, st->l, st->w, &st->fsd_port);
     if (!st->fsd)
         return -1;
+    memset(&deps, 0, sizeof deps); /* trusted_proxy and any later fields: NULL */
     deps.l = st->l;
     deps.w = st->w;
     deps.fsd = st->fsd;
