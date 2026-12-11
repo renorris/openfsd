@@ -806,6 +806,7 @@ void fsd_server_tick(fsd_server *srv)
 void fsd_server_stop(fsd_server *srv)
 {
     size_t i;
+    session *s;
     if (srv == NULL)
         return;
     srv->stopping = 1;
@@ -817,6 +818,8 @@ void fsd_server_stop(fsd_server *srv)
     }
     /* Checks that never reached a worker hold a reference to their session. */
     auth_purge(srv, 1);
+    for (s = srv->dirty; s; s = s->dirty_next)
+        s->dirty = 0;
     srv->dirty = NULL;
     fsd_server_flush(srv);
     /* Sessions still referenced by in-flight jobs are freed by the job's
