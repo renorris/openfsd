@@ -6,6 +6,7 @@
 
 #include "app/auth.h"
 #include "app/settings.h"
+#include "core/json.h"
 #include "db/db.h"
 #include "fsd/server.h"
 #include "harness.h"
@@ -45,6 +46,7 @@ static int stack_start(stack *st)
     web_deps deps;
     db_user u;
     memset(st, 0, sizeof *st);
+    memset(&deps, 0, sizeof deps);
     st->d = db_open(":memory:");
     st->s = st->d ? settings_load(st->d) : NULL;
     if (!st->s)
@@ -184,6 +186,46 @@ static void count_feed(stream_counter *sc, const char *pat, const char *p, size_
             sc->count++;
     sc->carry_n = w < pl - 1 ? w : pl - 1;
     memcpy(sc->carry, win + w - sc->carry_n, sc->carry_n);
+}
+
+/* Log an FSD client in (lines: $ID + #AP/#AA) and wait until it is online. */
+static sock_t fsd_login(stack *st, const char *lines)
+{
+    char tmp[4096];
+    size_t before = fsd_count(st->fsd);
+    int round;
+    sock_t c = sock_connect_loopback(st->fsd_port);
+    sock_set_nonblocking(c);
+    pump(st, 3);
+    while (sock_recv(c, tmp, sizeof tmp) > 0)
+        ;
+    sock_send(c, lines, strlen(lines));
+    for (round = 0; round < 2000 && fsd_count(st->fsd) == before; round++) {
+        pump(st, 1);
+        while (sock_recv(c, tmp, sizeof tmp) > 0)
+            ;
+    }
+    return c;
+}
+
+static void fsd_send(stack *st, sock_t c, const char *lines)
+{
+    char tmp[4096];
+    int round;
+    sock_send(c, lines, strlen(lines));
+    for (round = 0; round < 20; round++) {
+        pump(st, 1);
+        while (sock_recv(c, tmp, sizeof tmp) > 0)
+            ;
+    }
+}
+
+/* Body of an HTTP response, and whether it parses as JSON. */
+static int body_is_valid_json(const char *resp)
+{
+    static json_tok t[4096];
+    const char *b = strstr(resp, "\r\n\r\n");
+    return b && json_parse(slice_cstr(b + 4), t, 4096) > 0;
 }
 
 static int api_login(stack *st, int cid, const char *pw, char *access, char *refresh, size_t cap)
@@ -487,6 +529,21 @@ void suite_web(void)
         snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", t64);
         req(&st, "POST", "/api/v1/tokens", hdr, "{\"name\":\"one-more\"}", resp, sizeof resp);
         T_EQ_INT(status_of(resp), 409);
+    }
+
+    T_CASE("security: FSD flight-plan fields cannot break the JSON feeds");
+    {
+        sock_t pc = fsd_login(&st, "$IDPIL1:SERVER:de1e:Test:1:0:1:1\r\n#APPIL1:SERVER:2:pilotpass:1:101:2:Pilot One\r\n");
+        T_EQ_INT((int)fsd_count(st.fsd), 1);
+        fsd_send(&st, pc, "@N:PIL1:2000:1:47.44900:-122.30900:400:0:0:0\r\n"
+                          "$FPPIL1:*A:I:B738:450:KSEA:1800:0:FL350:KJFK:\"\\:5:1x:\\\":KBOS:rmk \"q\":DCT\r\n");
+        req(&st, "GET", "/api/v1/online", NULL, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        T_ASSERT(body_is_valid_json(resp));
+        T_ASSERT(strstr(resp, "\"enroute_time\":\"0005\",\"fuel_time\":\"0100\"") != NULL);
+        T_ASSERT(strstr(resp, "\"remarks\":\"rmk \\\"q\\\"\"") != NULL);
+        sock_close(pc);
+        pump(&st, 10);
     }
 
     T_CASE("security: password endpoints are rate limited per IP");

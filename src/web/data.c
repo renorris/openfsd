@@ -13,6 +13,23 @@
 
 /* ---- JSON for one client ---- */
 
+/* Hours or minutes from a pilot-supplied $FP field as exactly two digits.
+ * The field is client text: anything but digits is dropped (it goes inside a
+ * JSON string unescaped), and only the first two digits count. */
+static void put_two_digits(buf *b, slice f)
+{
+    char d[2] = {'0', '0'};
+    size_t i, n = 0;
+    for (i = 0; i < f.n && n < 2; i++)
+        if (f.p[i] >= '0' && f.p[i] <= '9')
+            d[n++] = f.p[i];
+    if (n == 1) {
+        d[1] = d[0];
+        d[0] = '0';
+    }
+    buf_put(b, d, 2);
+}
+
 /* $FP fields after the recipient: rules:aircraft:tas:dep:deptime:actdeptime:
  * alt:dest:hrs_enroute:min_enroute:hrs_fuel:min_fuel:altn:remarks:route */
 static void put_flight_plan(buf *b, const char *fp, const char *transponder)
@@ -56,15 +73,11 @@ static void put_flight_plan(buf *b, const char *fp, const char *transponder)
         json_put_string_n(b, t.p, t.n);
     }
     buf_puts(b, ",\"enroute_time\":\"");
-    if (f[8].n == 1) buf_putc(b, '0');
-    buf_put(b, f[8].p, f[8].n < 2 ? f[8].n : 2);
-    if (f[9].n == 1) buf_putc(b, '0');
-    buf_put(b, f[9].p, f[9].n < 2 ? f[9].n : 2);
+    put_two_digits(b, f[8]);
+    put_two_digits(b, f[9]);
     buf_puts(b, "\",\"fuel_time\":\"");
-    if (f[10].n == 1) buf_putc(b, '0');
-    buf_put(b, f[10].p, f[10].n < 2 ? f[10].n : 2);
-    if (f[11].n == 1) buf_putc(b, '0');
-    buf_put(b, f[11].p, f[11].n < 2 ? f[11].n : 2);
+    put_two_digits(b, f[10]);
+    put_two_digits(b, f[11]);
     buf_puts(b, "\",\"route\":");
     json_put_string_n(b, f[14].p, f[14].n);
     buf_puts(b, ",\"revision_id\":0,\"assigned_transponder\":");
