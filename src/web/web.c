@@ -17,6 +17,7 @@ web *web_new(const web_deps *deps)
         return NULL;
     w->dep = *deps;
     buf_init(&w->feed, 64u * 1024 * 1024);
+    buf_init(&w->snap, 64u * 1024 * 1024);
     w->dirty = calloc(LIVE_MAX_DIRTY, sizeof *w->dirty);
     w->gone = calloc(LIVE_MAX_DIRTY, sizeof *w->gone);
     if (w->dirty == NULL || w->gone == NULL || fsd_subscribe(deps->fsd, live_on_event, w) != 0) {
@@ -32,6 +33,7 @@ void web_free(web *w)
         return;
     live_free(w);
     buf_free(&w->feed);
+    buf_free(&w->snap);
     free(w->dirty);
     free(w->gone);
     free(w);

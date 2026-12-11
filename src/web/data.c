@@ -10,6 +10,7 @@
 #define FEED_MIN_AGE_MS 5000
 #define LIVE_MAX_SUBS 256
 #define LIVE_PING_MS 15000
+#define SNAP_MIN_AGE_MS 1000
 
 /* ---- JSON for one client ---- */
 
@@ -469,13 +470,41 @@ static void build_snapshot(web *w, buf *b, int sse)
         buf_puts(b, "\n\n");
 }
 
+/* The cached snapshot JSON, rebuilt only when needed. Building it walks
+ * every client, so it is shared rather than rebuilt per request:
+ * /api/v1/online may be up to SNAP_MIN_AGE_MS old. A new live subscriber
+ * needs a snapshot that the deltas it will receive continue from: one built
+ * since the last delta went out, with no change dropped since. */
+static const buf *live_snapshot(web *w, int for_stream)
+{
+    long long now = loop_now_ms();
+    unsigned long gen = fsd_generation(w->dep.fsd);
+    int ok = w->snap_valid && gen == w->snap_gen;
+    if (!ok && w->snap_valid)
+        ok = for_stream ? w->snap_tracked : now - w->snap_ms < SNAP_MIN_AGE_MS;
+    if (!ok) {
+        buf_reset(&w->snap);
+        build_snapshot(w, &w->snap, 0);
+        w->snap_gen = gen;
+        w->snap_ms = now;
+        w->snap_valid = !w->snap.err;
+        w->snap_tracked = w->n_subs > 0;
+    }
+    return w->snap_valid ? &w->snap : NULL;
+}
+
 static void serve_live(web *w, http_req *r)
 {
     live_sub *s;
-    buf b;
+    const buf *snap;
     char ip[64];
     const live_sub *o;
     size_t same_ip = 0;
+    static const char head[] = "retry: 3000\nevent: snapshot\ndata: ";
+    if (http_is_head(r)) {
+        http_respond(r, 200, "text/event-stream", "Cache-Control: no-cache\r\n", NULL, 0);
+        return;
+    }
     client_key(w, r, ip);
     for (o = w->subs; o; o = o->next)
         if (strcmp(o->ip, ip) == 0)
@@ -501,12 +530,10 @@ static void serve_live(web *w, http_req *r)
     s->next = w->subs;
     w->subs = s;
     w->n_subs++;
-    buf_init(&b, 64u * 1024 * 1024);
-    buf_puts(&b, "retry: 3000\n");
-    build_snapshot(w, &b, 1);
-    if (!b.err)
-        http_stream_write(r, b.p, b.len); /* on failure on_close already unlinked s */
-    buf_free(&b);
+    snap = live_snapshot(w, 1);
+    /* On a failed write on_close has already unlinked and freed s. */
+    if (snap && http_stream_write(r, head, sizeof head - 1) == 0 && http_stream_write(r, snap->p, snap->len) == 0)
+        http_stream_write(r, "\n\n", 2);
 }
 
 static int find_cs(char (*list)[16], size_t n, const char *cs)
@@ -523,8 +550,10 @@ void live_on_event(void *ctx, fsd_event ev, const fsd_online *o)
     web *w = ctx;
     int i;
     size_t n = strlen(o->callsign);
-    if (w->n_subs == 0 || w->overflow || n >= 16)
+    if (w->n_subs == 0 || w->overflow || n >= 16) {
+        w->snap_tracked = 0; /* this change is not queued for anyone */
         return;
+    }
     if (ev == FSD_EVENT_LOGOUT) {
         i = find_cs(w->dirty, w->n_dirty, o->callsign);
         if (i >= 0)
@@ -601,6 +630,8 @@ void live_tick(web *w)
         w->last_ping_ms = now;
     }
     buf_free(&b);
+    if (w->overflow || w->n_dirty || w->n_gone)
+        w->snap_tracked = 0; /* those changes went out; the snapshot predates them */
     w->n_dirty = w->n_gone = 0;
     w->overflow = 0;
 }
@@ -637,11 +668,11 @@ int data_route(web *w, http_req *r)
     else if (slice_eq_cstr(p, "/api/v1/data/sweatbox-servers.json"))
         serve_servers_json(w, r, 1);
     else if (slice_eq_cstr(p, "/api/v1/online")) {
-        buf b;
-        buf_init(&b, 64u * 1024 * 1024);
-        build_snapshot(w, &b, 0);
-        http_respond_buf(r, 200, "application/json", "Cache-Control: no-store\r\n", &b);
-        buf_free(&b);
+        const buf *snap = live_snapshot(w, 0);
+        if (snap)
+            http_respond_buf(r, 200, "application/json", "Cache-Control: no-store\r\n", snap);
+        else
+            respond_text(r, 500, "snapshot unavailable\n");
     } else if (slice_eq_cstr(p, "/api/v1/live"))
         serve_live(w, r);
     else

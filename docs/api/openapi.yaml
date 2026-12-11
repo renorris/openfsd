@@ -556,7 +556,9 @@ paths:
       tags: [data]
       operationId: online
       summary: Live snapshot of every connected client (new)
-      description: Read directly from the FSD registry on each request (not cached).
+      description: |
+        Read from the FSD registry. The JSON is shared between requests and rebuilt when something has
+        changed and the last build is at least one second old, so it can lag by up to a second.
       responses:
         "200":
           description: Snapshot.
@@ -572,7 +574,8 @@ paths:
         `text/event-stream`. The first event is `snapshot` (data: `LiveSnapshot`). After that, at most one
         `delta` event per second (data: `LiveDelta`) when something changed, and a `: ping` comment every
         15 seconds otherwise. If changes overflow the server's buffer, a fresh `snapshot` is sent instead.
-        At most 256 concurrent subscribers (`503` beyond that).
+        At most 256 concurrent subscribers, and 8 per client address (per /64 for IPv6); `503` beyond
+        that. `HEAD` answers with the headers only and does not subscribe.
       responses:
         "200":
           description: Event stream.

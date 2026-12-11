@@ -35,6 +35,12 @@ struct web {
     unsigned long feed_gen;
     long long feed_ms;
     int feed_valid;
+    /* live snapshot cache: /api/v1/online and each new live subscriber */
+    buf snap;
+    unsigned long snap_gen;
+    long long snap_ms;
+    int snap_valid;
+    int snap_tracked; /* every change since the snapshot is still queued below */
     /* live stream */
     live_sub *subs;
     size_t n_subs;

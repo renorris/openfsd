@@ -222,6 +222,38 @@ static void fsd_send(stack *st, sock_t c, const char *lines)
     }
 }
 
+/* Pump until /api/v1/online's cache (1 s) has expired. */
+static void settle(stack *st)
+{
+    long long until = loop_now_ms() + 1100;
+    while (loop_now_ms() < until)
+        pump(st, 1);
+}
+
+/* Open /api/v1/live and read until the first snapshot is in. */
+static sock_t live_open(stack *st, char *out, size_t cap)
+{
+    sock_t c = sock_connect_loopback(st->http_port);
+    size_t n = 0;
+    int round;
+    const char *rq = "GET /api/v1/live HTTP/1.1\r\nHost: t\r\n\r\n";
+    out[0] = '\0';
+    sock_set_nonblocking(c);
+    sock_send(c, rq, strlen(rq));
+    for (round = 0; round < 400 && n < cap - 1; round++) {
+        long r;
+        pump(st, 1);
+        r = sock_recv(c, out + n, cap - 1 - n);
+        if (r > 0) {
+            n += (size_t)r;
+            out[n] = '\0';
+            if (strstr(out, "event: snapshot\ndata: {") && strstr(strstr(out, "event: snapshot"), "\n\n"))
+                break;
+        }
+    }
+    return c;
+}
+
 /* Body of an HTTP response, and whether it parses as JSON. */
 static int body_is_valid_json(const char *resp)
 {
@@ -539,6 +571,7 @@ void suite_web(void)
         T_EQ_INT((int)fsd_count(st.fsd), 1);
         fsd_send(&st, pc, "@N:PIL1:2000:1:47.44900:-122.30900:400:0:0:0\r\n"
                           "$FPPIL1:*A:I:B738:450:KSEA:1800:0:FL350:KJFK:\"\\:5:1x:\\\":KBOS:rmk \"q\":DCT\r\n");
+        settle(&st);
         req(&st, "GET", "/api/v1/online", NULL, NULL, resp, sizeof resp);
         T_EQ_INT(status_of(resp), 200);
         T_ASSERT(body_is_valid_json(resp));
@@ -552,6 +585,7 @@ void suite_web(void)
     {
         sock_t ac = fsd_login(&st, "$IDADM1:SERVER:de1e:Test:1:0:1:1\r\n#APADM1:SERVER:1:adminpass:1:101:2:Admin\r\n");
         T_EQ_INT((int)fsd_count(st.fsd), 1);
+        settle(&st);
         req(&st, "GET", "/api/v1/online", NULL, NULL, resp, sizeof resp);
         T_ASSERT(strstr(resp, "\"callsign\":\"ADM1\"") != NULL);
         T_ASSERT(strstr(resp, "max_network_rating") == NULL);
@@ -561,6 +595,32 @@ void suite_web(void)
         sock_close(ac);
         pump(&st, 10);
     }
+
+    T_CASE("live snapshot cache: a new subscriber never gets a snapshot older than the last delta");
+    {
+        sock_t a = live_open(&st, resp, sizeof resp), b;
+        sock_t pc = fsd_login(&st, "$IDGHOST:SERVER:de1e:Test:1:0:1:1\r\n#APGHOST:SERVER:2:pilotpass:1:101:2:Ghost\r\n");
+        web_tick(st.wb);
+        settle(&st);
+        req(&st, "GET", "/api/v1/online", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "\"callsign\":\"GHOST\"") != NULL); /* cached now */
+        sock_close(pc);
+        pump(&st, 10);
+        web_tick(st.wb); /* the removal goes out to a */
+        b = live_open(&st, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "event: snapshot\ndata: {") != NULL);
+        T_ASSERT(strstr(resp, "GHOST") == NULL);
+        sock_close(a);
+        sock_close(b);
+        pump(&st, 5);
+        web_tick(st.wb);
+    }
+
+    T_CASE("security: HEAD /api/v1/live answers without streaming");
+    req(&st, "HEAD", "/api/v1/live", NULL, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    T_ASSERT(strstr(resp, "text/event-stream") != NULL);
+    T_ASSERT(strstr(resp, "\r\n\r\n") != NULL && strstr(resp, "\r\n\r\n")[4] == '\0');
 
     T_CASE("security: password endpoints are rate limited per IP");
     {
