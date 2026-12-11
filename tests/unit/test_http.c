@@ -47,6 +47,22 @@ static void handler(void *ctx, http_req *r)
         buf_free(&b);
         return;
     }
+    if (slice_eq_cstr(p, "/inject")) {
+        /* A handler that let user input into a header. */
+        http_respond(r, 302, "text/html", "Location: /x\r\nSet-Cookie: evil=1\nX: y\r\n", "", 0);
+        return;
+    }
+    if (slice_eq_cstr(p, "/inject-ct")) {
+        http_respond(r, 200, "text/html\r\nSet-Cookie: evil=1", NULL, "", 0);
+        return;
+    }
+    if (slice_eq_cstr(p, "/stream-bad")) {
+        if (http_stream_begin(r, "text/event-stream", "X: a\r\n\r\nInjected", on_stream_close, h) == 0)
+            h->stream = r;
+        else
+            http_respond(r, 503, "text/plain", NULL, "", 0);
+        return;
+    }
     if (slice_eq_cstr(p, "/stream")) {
         if (http_stream_begin(r, "text/event-stream", NULL, on_stream_close, h) == 0)
             h->stream = r;
@@ -568,6 +584,34 @@ static void test_connection_tokens(void)
     hs_stop(&h);
 }
 
+static void test_header_injection(void)
+{
+    static const char *paths[] = {"/inject", "/inject-ct", "/stream-bad"};
+    static const char *want[] = {" 500 ", " 500 ", " 503 "};
+    hs h;
+    http_config cfg;
+    size_t i;
+    http_config_defaults(&cfg);
+    T_CASE("CR/LF in response headers is refused, not sent");
+    T_EQ_INT(hs_start(&h, &cfg), 0);
+    for (i = 0; i < 3; i++) {
+        sock_t c = client(&h);
+        char req[64], got[2048];
+        size_t n;
+        memcpy(req, "GET ", 4);
+        n = 4 + strlen(paths[i]);
+        memcpy(req + 4, paths[i], n - 4);
+        memcpy(req + n, " HTTP/1.1\r\n\r\n", 14);
+        send_all(&h, c, req, strlen(req));
+        read_until(&h, c, got, sizeof got, "\r\n\r\n", 1, 2000, NULL);
+        T_ASSERT(strstr(got, want[i]) != NULL);
+        T_ASSERT(strstr(got, "evil") == NULL && strstr(got, "Injected") == NULL);
+        sock_close(c);
+    }
+    T_ASSERT(h.stream == NULL);
+    hs_stop(&h);
+}
+
 void suite_http(void)
 {
     test_dispatch_budget();
@@ -581,4 +625,5 @@ void suite_http(void)
     test_pipelined_behind_held();
     test_bad_requests();
     test_connection_tokens();
+    test_header_injection();
 }

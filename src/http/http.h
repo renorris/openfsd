@@ -69,13 +69,17 @@ void http_set_user(http_req *r, void *user);
 void *http_user(const http_req *r);
 
 /* ---- response ---- */
-/* extra_headers: zero or more "Name: value\r\n" lines, or NULL. */
+/* extra_headers: zero or more "Name: value\r\n" lines, or NULL. A
+ * content_type or header line with CR, LF or other control characters is
+ * refused: the client gets a 500 instead (no header injection). */
 void http_respond(http_req *r, int status, const char *content_type, const char *extra_headers, const void *body,
                   size_t n);
 void http_respond_buf(http_req *r, int status, const char *content_type, const char *extra_headers, const buf *b);
 
-/* Streaming (Server-Sent Events). on_close runs if the client disconnects or
- * overflows its output; after it the request is gone (do not end it). */
+/* Streaming (Server-Sent Events). on_close runs if the client disconnects,
+ * stops reading, or falls stream_out_limit behind; after it the request is
+ * gone (do not end it). Returns -1 (r still yours to answer) if the client
+ * already left or the headers are malformed. */
 int http_stream_begin(http_req *r, const char *content_type, const char *extra_headers,
                       void (*on_close)(void *ud), void *ud);
 /* 0, or -1 if the connection is gone (on_close has run or will run). */

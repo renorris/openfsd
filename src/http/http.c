@@ -736,6 +736,36 @@ slice http_header(const http_req *r, const char *name)
 
 /* ---- responses ---- */
 
+/* A header value: no CR, LF or other controls except tab. */
+static int value_ok(const char *v)
+{
+    for (; *v; v++)
+        if (((unsigned char)*v < 0x20 && *v != '\t') || *v == 0x7f)
+            return 0;
+    return 1;
+}
+
+/* extra_headers: whole "Name: value\r\n" lines with token names. A value
+ * that carried CR or LF (say, from user input) would otherwise split the
+ * response or inject headers. */
+static int headers_ok(const char *h)
+{
+    while (*h) {
+        const char *p = h;
+        while (is_tchar(*p))
+            p++;
+        if (p == h || *p != ':')
+            return 0;
+        for (p++; *p != '\r'; p++)
+            if (*p == '\0' || *p == '\n' || ((unsigned char)*p < 0x20 && *p != '\t') || *p == 0x7f)
+                return 0;
+        if (p[1] != '\n')
+            return 0;
+        h = p + 2;
+    }
+    return 1;
+}
+
 static void put_status(buf *o, int status)
 {
     buf_puts(o, "HTTP/1.1 ");
@@ -752,6 +782,15 @@ void http_respond(http_req *r, int status, const char *content_type, const char 
     if (c == NULL || c->dead) {
         free_req(r);
         return;
+    }
+    if ((content_type && !value_ok(content_type)) || (extra_headers && !headers_ok(extra_headers))) {
+        log_error("http: handler built a malformed response header for %.*s; sending 500", (int)r->path.n,
+                  r->path.p);
+        status = 500;
+        content_type = "text/plain";
+        extra_headers = NULL;
+        body = "bad response header\n";
+        n = 20;
     }
     out_queue(c);
     put_status(&c->out, status);
@@ -797,6 +836,10 @@ int http_stream_begin(http_req *r, const char *content_type, const char *extra_h
     conn *c = r->c;
     if (c == NULL || c->dead)
         return -1;
+    if (content_type == NULL || !value_ok(content_type) || (extra_headers && !headers_ok(extra_headers))) {
+        log_error("http: malformed stream header for %.*s", (int)r->path.n, r->path.p);
+        return -1; /* the caller still owns r and answers it */
+    }
     r->streaming = 1;
     r->on_close = on_close;
     r->ud = ud;
