@@ -11,6 +11,11 @@ build-and-push.sh
 # Reverse-engineering inputs (third-party client binaries). Never commit.
 .research/
 
+# Local working notes: design, research and security reviews. Never commit.
+/docs/design/
+/docs/research/
+/docs/security/
+
 # Leftovers from the archived Go dev line / local runs
 *.db-shm
 *.db-wal

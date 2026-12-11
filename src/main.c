@@ -1,6 +1,4 @@
-/* openfsd: one process, one event loop. FSD on :6809, web on :8000, SQLite.
- * See docs/design/c99-rewrite.md and docs/design/fsd-web-interface.md.
- */
+/* openfsd: one process, one event loop. FSD on :6809, web on :8000, SQLite. */
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>

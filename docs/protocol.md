@@ -37,8 +37,7 @@
 ## Server enforcement (openfsd)
 
 openfsd relays most packets verbatim, but it refuses or limits some input to protect other clients and
-the server. Real clients (vPilot, xPilot, VRC, vatSys) never trigger these rules in normal use; see
-[`docs/security/codebase-security-review.md`](security/codebase-security-review.md) for the reasons.
+the server. Real clients (vPilot, xPilot, VRC, vatSys) never trigger these rules in normal use.
 
 | Rule | Server behavior |
 |---|---|

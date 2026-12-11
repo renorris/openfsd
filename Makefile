@@ -96,8 +96,8 @@ contract: $(BIN)
 	python3 tests/contract/openapi_check.py ./$(BIN)
 
 hygiene:
-	@! git ls-files | grep -E '\.(exe|dll|db|db-wal|db-shm|db-journal|sqlite3?|pem|key|p12)$$|^\.research/|(^|/)\.env(\..*)?$$' || \
-	    (echo "hygiene: binaries, databases, secrets or .research tracked" && false)
+	@! git ls-files | grep -E '\.(exe|dll|db|db-wal|db-shm|db-journal|sqlite3?|pem|key|p12)$$|^\.research/|^docs/(design|research|security)/|(^|/)\.env(\..*)?$$' || \
+	    (echo "hygiene: binaries, databases, secrets, .research or private docs tracked" && false)
 	@! grep -nE '\b(strcpy|strcat|sprintf|vsprintf|gets|atoi|atol|strtok)\s*\(' $(LIB_SRC) src/main.c || \
 	    (echo "hygiene: banned libc call (see AGENTS.md)" && false)
 

@@ -1,5 +1,5 @@
 /* The FSD control API: the only FSD header the web layer includes.
- * See docs/design/fsd-web-interface.md. Every call runs on the loop thread.
+ * Every call runs on the loop thread.
  */
 #ifndef OPENFSD_FSD_CONTROL_H
 #define OPENFSD_FSD_CONTROL_H

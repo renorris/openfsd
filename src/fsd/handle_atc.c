@@ -1,8 +1,8 @@
 /* Client queries ($CQ/$CR), controller shared state (#PC), flight plans,
  * handoffs and secondary visibility centres.
  *
- * Permissions follow main's fsd/handler.go. Differences come from the client
- * research in docs/research/packet-inventory.md ("Gaps vs server").
+ * Permissions follow main's fsd/handler.go. Differences come from studying
+ * what vPilot, xPilot, VRC and vatSys send and expect.
  */
 #include <stdlib.h>
 #include <string.h>

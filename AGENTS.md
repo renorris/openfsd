@@ -1,7 +1,10 @@
 # openfsd — rules for agents and contributors
 
 openfsd is being rewritten as **one C99 binary** (FSD server + HTTP API + web UI + SQLite). The plan of
-record is [`docs/design/c99-rewrite.md`](docs/design/c99-rewrite.md); read it before structural changes.
+record is `docs/design/c99-rewrite.md`; read it before structural changes when you have it.
+
+`docs/design/`, `docs/research/` and `docs/security/` are local working notes: they are gitignored and
+must never be committed (`make hygiene` fails if they are). Don't link to them from tracked files.
 The Go code (`fsd/`, `web/`, `db/`, `main.go`) is the behavior reference until phase P8 deletes it.
 Do not extend it.
 
@@ -50,8 +53,8 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 ## Wire-format changes
 
 - Golden fixture under `tests/fixtures/packets/` plus a unit test in `tests/unit/test_proto*.c`.
-- Update the matching page under `docs/` with field table, server behavior, and evidence (see
-  `docs/research/evidence.md`). Examples in docs must be copied from fixtures.
+- Update the matching page under `docs/` with field table, server behavior, and evidence (record the
+  evidence in the local `docs/research/evidence.md`). Examples in docs must be copied from fixtures.
 - Never reorder or silently change bytes the server forwards; the server relays lines verbatim
   unless the docs say it rewrites them.
 
