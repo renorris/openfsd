@@ -1,0 +1,621 @@
+/* Public data: VATSIM-style status/servers files, the v3 datafeed, a live
+ * snapshot (/api/v1/online) and the Server-Sent Events stream (/api/v1/live).
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/json.h"
+#include "web/internal.h"
+
+#define FEED_MIN_AGE_MS 5000
+#define LIVE_MAX_SUBS 256
+#define LIVE_PING_MS 15000
+
+/* ---- JSON for one client ---- */
+
+/* $FP fields after the recipient: rules:aircraft:tas:dep:deptime:actdeptime:
+ * alt:dest:hrs_enroute:min_enroute:hrs_fuel:min_fuel:altn:remarks:route */
+static void put_flight_plan(buf *b, const char *fp, const char *transponder)
+{
+    slice f[15];
+    size_t nf = 0;
+    const char *p = fp, *colon;
+    static const char *const names[] = {"flight_rules", "aircraft", "cruise_tas", "departure", "deptime",
+                                        NULL,           "altitude", "arrival",    NULL,        NULL,
+                                        NULL,           NULL,       "alternate",  "remarks"};
+    size_t i;
+    while (nf < 14 && (colon = strchr(p, ':')) != NULL) {
+        f[nf++] = slice_make(p, (size_t)(colon - p));
+        p = colon + 1;
+    }
+    f[nf++] = slice_cstr(p); /* route: the rest, colons and all */
+    if (nf < 15)
+        return;
+    buf_puts(b, ",\"flight_plan\":{");
+    for (i = 0; i < 14; i++) {
+        if (names[i] == NULL)
+            continue;
+        json_put_string(b, names[i]);
+        buf_putc(b, ':');
+        json_put_string_n(b, f[i].p, f[i].n);
+        buf_putc(b, ',');
+    }
+    {
+        /* aircraft_short: type without equipment suffixes, e.g. "H/B744/L" -> "B744" */
+        slice ac = f[1];
+        const char *slash = memchr(ac.p, '/', ac.n);
+        slice t = ac;
+        if (slash && ac.n > 2 && ac.p[1] == '/')
+            t = slice_drop(ac, 2);
+        slash = memchr(t.p, '/', t.n);
+        if (slash)
+            t.n = (size_t)(slash - t.p);
+        buf_puts(b, "\"aircraft_faa\":");
+        json_put_string_n(b, ac.p, ac.n);
+        buf_puts(b, ",\"aircraft_short\":");
+        json_put_string_n(b, t.p, t.n);
+    }
+    buf_puts(b, ",\"enroute_time\":\"");
+    if (f[8].n == 1) buf_putc(b, '0');
+    buf_put(b, f[8].p, f[8].n < 2 ? f[8].n : 2);
+    if (f[9].n == 1) buf_putc(b, '0');
+    buf_put(b, f[9].p, f[9].n < 2 ? f[9].n : 2);
+    buf_puts(b, "\",\"fuel_time\":\"");
+    if (f[10].n == 1) buf_putc(b, '0');
+    buf_put(b, f[10].p, f[10].n < 2 ? f[10].n : 2);
+    if (f[11].n == 1) buf_putc(b, '0');
+    buf_put(b, f[11].p, f[11].n < 2 ? f[11].n : 2);
+    buf_puts(b, "\",\"route\":");
+    json_put_string_n(b, f[14].p, f[14].n);
+    buf_puts(b, ",\"revision_id\":0,\"assigned_transponder\":");
+    json_put_string(b, transponder ? transponder : "0000");
+    buf_putc(b, '}');
+}
+
+void put_online_json(buf *b, const fsd_online *o, const char *server_ident)
+{
+    buf_puts(b, "{\"kind\":");
+    buf_puts(b, o->is_atc ? "\"atc\"" : "\"pilot\"");
+    buf_puts(b, ",\"callsign\":");
+    json_put_string(b, o->callsign);
+    buf_puts(b, ",\"cid\":");
+    buf_put_i64(b, o->cid);
+    buf_puts(b, ",\"name\":");
+    json_put_string(b, o->real_name);
+    buf_puts(b, ",\"network_rating\":");
+    buf_put_i64(b, o->rating);
+    buf_puts(b, ",\"max_network_rating\":");
+    buf_put_i64(b, o->max_rating);
+    buf_puts(b, ",\"latitude\":");
+    buf_put_fixed(b, o->lat, 5);
+    buf_puts(b, ",\"longitude\":");
+    buf_put_fixed(b, o->lon, 5);
+    buf_puts(b, ",\"logon_time\":\"");
+    put_rfc3339(b, o->logon_unix);
+    buf_puts(b, "\",\"last_updated\":\"");
+    put_rfc3339(b, o->last_update_unix);
+    buf_puts(b, "\",\"server\":");
+    json_put_string(b, server_ident);
+    if (o->is_atc) {
+        buf_puts(b, ",\"frequency\":");
+        json_put_string(b, o->frequency[0] ? o->frequency : "199.998");
+        buf_puts(b, ",\"facility\":");
+        buf_put_i64(b, o->facility);
+        buf_puts(b, ",\"visual_range\":");
+        buf_put_i64(b, o->vis_range_nm);
+        buf_puts(b, ",\"text_atis\":[]");
+    } else {
+        buf_puts(b, ",\"altitude\":");
+        buf_put_i64(b, o->altitude);
+        buf_puts(b, ",\"groundspeed\":");
+        buf_put_i64(b, o->groundspeed);
+        buf_puts(b, ",\"heading\":");
+        buf_put_i64(b, o->heading);
+        buf_puts(b, ",\"transponder\":");
+        json_put_string(b, o->transponder);
+        buf_puts(b, ",\"pilot_rating\":0,\"military_rating\":0,\"qnh_i_hg\":29.92,\"qnh_mb\":1013");
+        if (o->flight_plan)
+            put_flight_plan(b, o->flight_plan, o->transponder);
+    }
+    buf_putc(b, '}');
+}
+
+/* ---- datafeed ---- */
+
+typedef struct {
+    buf *b;
+    const char *ident;
+    int want_atc;
+    int first;
+    int *cids;
+    size_t n_cids, cap_cids;
+} feed_ctx;
+
+static void feed_each(void *ctx, const fsd_online *o)
+{
+    feed_ctx *f = ctx;
+    if (o->is_atc != f->want_atc)
+        return;
+    if (!f->first)
+        buf_putc(f->b, ',');
+    f->first = 0;
+    put_online_json(f->b, o, f->ident);
+    if (f->n_cids < f->cap_cids)
+        f->cids[f->n_cids++] = o->cid;
+}
+
+static int cmp_int(const void *a, const void *b)
+{
+    int x = *(const int *)a, y = *(const int *)b;
+    return (x > y) - (x < y);
+}
+
+static void build_feed(web *w, buf *b)
+{
+    settings_data sd;
+    feed_ctx f;
+    size_t i, unique = 0, total = fsd_count(w->dep.fsd);
+    settings_get(w->dep.s, &sd);
+    memset(&f, 0, sizeof f);
+    f.b = b;
+    f.ident = sd.server_ident;
+    f.cap_cids = total;
+    f.cids = total ? malloc(total * sizeof *f.cids) : NULL;
+    if (f.cids == NULL)
+        f.cap_cids = 0;
+
+    buf_reset(b);
+    buf_puts(b, "{\"general\":{\"version\":3,\"update_timestamp\":\"");
+    put_rfc3339(b, now_unix());
+    buf_puts(b, "\",\"connected_clients\":");
+    buf_put_u64(b, total);
+    buf_puts(b, ",\"unique_users\":");
+    /* Render the client lists into tmp first: unique_users comes before them. */
+    {
+        buf tmp;
+        buf_init(&tmp, b->limit);
+        f.b = &tmp;
+        f.first = 1;
+        f.want_atc = 0;
+        buf_puts(&tmp, "},\"pilots\":[");
+        fsd_each_online(w->dep.fsd, feed_each, &f);
+        buf_puts(&tmp, "],\"controllers\":[");
+        f.first = 1;
+        f.want_atc = 1;
+        fsd_each_online(w->dep.fsd, feed_each, &f);
+        buf_puts(&tmp, "]}");
+        if (f.n_cids)
+            qsort(f.cids, f.n_cids, sizeof *f.cids, cmp_int);
+        for (i = 0; i < f.n_cids; i++)
+            if (i == 0 || f.cids[i] != f.cids[i - 1])
+                unique++;
+        buf_put_u64(b, unique);
+        buf_put(b, tmp.p, tmp.len);
+        if (tmp.err)
+            b->err = 1;
+        buf_free(&tmp);
+    }
+    free(f.cids);
+}
+
+static void serve_feed(web *w, http_req *r)
+{
+    long long now = loop_now_ms();
+    unsigned long gen = fsd_generation(w->dep.fsd);
+    buf etag, h;
+    if (!w->feed_valid || (gen != w->feed_gen && now - w->feed_ms >= FEED_MIN_AGE_MS)) {
+        build_feed(w, &w->feed);
+        w->feed_gen = gen;
+        w->feed_ms = now;
+        w->feed_valid = !w->feed.err;
+    }
+    if (!w->feed_valid) {
+        respond_text(r, 500, "datafeed unavailable\n");
+        return;
+    }
+    buf_init(&etag, 32);
+    buf_putc(&etag, '"');
+    buf_put_u64(&etag, w->feed_gen);
+    buf_putc(&etag, '"');
+    buf_init(&h, 256);
+    buf_puts(&h, "Cache-Control: public, max-age=5\r\nAccess-Control-Allow-Origin: *\r\nETag: ");
+    buf_put(&h, etag.p, etag.len);
+    buf_puts(&h, "\r\n");
+    buf_putc(&h, '\0');
+    if (slice_eq(http_header(r, "If-None-Match"), buf_slice(&etag)))
+        http_respond(r, 304, NULL, h.p, NULL, 0);
+    else
+        http_respond_buf(r, 200, "application/json", h.p, &w->feed);
+    buf_free(&etag);
+    buf_free(&h);
+}
+
+/* ---- status and servers files ---- */
+
+static void base_url(const http_req *r, const settings_data *sd, buf *out)
+{
+    slice host, proto;
+    if (sd->api_base_url[0]) {
+        size_t n = strlen(sd->api_base_url);
+        while (n > 0 && sd->api_base_url[n - 1] == '/')
+            n--;
+        buf_put(out, sd->api_base_url, n);
+        return;
+    }
+    host = http_header(r, "Host");
+    proto = http_header(r, "X-Forwarded-Proto");
+    buf_puts(out, slice_eq_cstr(proto, "https") ? "https://" : "http://");
+    if (host.n == 0)
+        host = slice_cstr("localhost");
+    /* Host is client-controlled: keep only hostname characters. */
+    {
+        size_t i;
+        for (i = 0; i < host.n && i < 255; i++) {
+            char c = host.p[i];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+                c == '-' || c == ':' || c == '[' || c == ']')
+                buf_putc(out, c);
+        }
+    }
+}
+
+static void serve_status_txt(web *w, http_req *r)
+{
+    settings_data sd;
+    buf b, u;
+    settings_get(w->dep.s, &sd);
+    buf_init(&u, 1024);
+    base_url(r, &sd, &u);
+    buf_putc(&u, '\0');
+    buf_init(&b, 8192);
+    buf_puts(&b, "; IMPORTANT NOTE: This file can change as data sources change. Please check at regular intervals.\r\n"
+                 ";\r\n; PEOPLE UTILISING THIS FEED ARE STRONGLY ENCOURAGED TO MIGRATE TO ");
+    buf_puts(&b, u.p);
+    buf_puts(&b, "/api/v1/data/status.json\r\n;\r\n; Data formats are:\r\n;\r\n"
+                 "; 120128:NOTCP - used by WhazzUp only\r\n; json3        - JSON Data Version 3\r\n"
+                 "; url1         - URLs where servers list data files are available. Please choose one randomly "
+                 "every time\r\n;\r\n;\r\n120218:NOTCP\r\n;\r\njson3=");
+    buf_puts(&b, u.p);
+    buf_puts(&b, "/api/v1/data/openfsd-data.json\r\n;\r\nurl1=");
+    buf_puts(&b, u.p);
+    buf_puts(&b, "/api/v1/data/openfsd-servers.txt\r\n;\r\nservers.live=");
+    buf_puts(&b, u.p);
+    buf_puts(&b, "/api/v1/data/openfsd-servers.txt\r\n;\r\nvoice0=afv\r\n;\r\n; END\r\n");
+    http_respond_buf(r, 200, "text/plain; charset=utf-8", NULL, &b);
+    buf_free(&b);
+    buf_free(&u);
+}
+
+static void serve_status_json(web *w, http_req *r)
+{
+    settings_data sd;
+    buf b, u;
+    static const char *const keys[] = {"v3", "servers", "servers_sweatbox", "servers_all"};
+    static const char *const paths[] = {"openfsd-data.json", "openfsd-servers.json", "sweatbox-servers.json",
+                                        "all-servers.json"};
+    size_t i;
+    settings_get(w->dep.s, &sd);
+    buf_init(&u, 1024);
+    base_url(r, &sd, &u);
+    buf_init(&b, 4096);
+    buf_puts(&b, "{\"data\":{");
+    for (i = 0; i < 4; i++) {
+        if (i)
+            buf_putc(&b, ',');
+        json_put_string(&b, keys[i]);
+        buf_puts(&b, ":[\"");
+        buf_put(&b, u.p, u.len);
+        buf_puts(&b, "/api/v1/data/");
+        buf_puts(&b, paths[i]);
+        buf_puts(&b, "\"]");
+    }
+    buf_puts(&b, "}}");
+    http_respond_buf(r, 200, "application/json", "Access-Control-Allow-Origin: *\r\n", &b);
+    buf_free(&b);
+    buf_free(&u);
+}
+
+static void put_server_json(buf *b, const settings_data *sd, const char *ident, int sweatbox)
+{
+    buf_puts(b, "{\"ident\":");
+    json_put_string(b, ident);
+    buf_puts(b, ",\"hostname_or_ip\":");
+    json_put_string(b, sd->server_hostname);
+    buf_puts(b, ",\"location\":");
+    json_put_string(b, sd->server_location);
+    buf_puts(b, ",\"name\":");
+    json_put_string(b, sd->server_ident);
+    buf_puts(b, ",\"clients_connection_allowed\":99,\"client_connections_allowed\":true,\"is_sweatbox\":");
+    buf_puts(b, sweatbox ? "true}" : "false}");
+}
+
+static void serve_servers_json(web *w, http_req *r, int sweatbox)
+{
+    settings_data sd;
+    buf b;
+    settings_get(w->dep.s, &sd);
+    buf_init(&b, 4096);
+    buf_putc(&b, '[');
+    put_server_json(&b, &sd, sd.server_ident, sweatbox);
+    buf_putc(&b, ',');
+    put_server_json(&b, &sd, "AUTOMATIC", sweatbox);
+    buf_putc(&b, ']');
+    http_respond_buf(r, 200, "application/json", "Access-Control-Allow-Origin: *\r\n", &b);
+    buf_free(&b);
+}
+
+static void put_server_txt(buf *b, const settings_data *sd, const char *ident)
+{
+    buf_puts(b, ident);
+    buf_putc(b, ':');
+    buf_puts(b, sd->server_hostname);
+    buf_putc(b, ':');
+    buf_puts(b, sd->server_location);
+    buf_putc(b, ':');
+    buf_puts(b, sd->server_ident);
+    buf_puts(b, ":99:");
+}
+
+static void serve_servers_txt(web *w, http_req *r)
+{
+    settings_data sd;
+    buf b;
+    char stamp[32];
+    size_t i, k = 0;
+    settings_get(w->dep.s, &sd);
+    buf_init(&b, 4096);
+    {
+        buf t;
+        buf_init(&t, 64);
+        put_rfc3339(&t, now_unix()); /* 2026-12-11T22:15:24Z -> 20261211221524 */
+        for (i = 0; i < t.len && k < sizeof stamp - 1; i++)
+            if (t.p[i] >= '0' && t.p[i] <= '9')
+                stamp[k++] = t.p[i];
+        stamp[k] = '\0';
+        buf_free(&t);
+    }
+    buf_puts(&b, "!GENERAL:\r\nVERSION = 8\r\nRELOAD = 2\r\nUPDATE = ");
+    buf_puts(&b, stamp);
+    buf_puts(&b, "\r\nATIS ALLOW MIN = 5\r\nCONNECTED CLIENTS = ");
+    buf_put_u64(&b, fsd_count(w->dep.fsd));
+    buf_puts(&b, "\r\n;\r\n;\r\n!SERVERS:\r\n");
+    put_server_txt(&b, &sd, sd.server_ident);
+    buf_puts(&b, "\r\n");
+    put_server_txt(&b, &sd, "AUTOMATIC");
+    buf_puts(&b, "\r\n;\r\n;   END\r\n");
+    http_respond_buf(r, 200, "text/plain; charset=utf-8", NULL, &b);
+    buf_free(&b);
+}
+
+/* ---- live stream ---- */
+
+struct live_sub {
+    web *w;
+    http_req *r;
+    live_sub *next;
+};
+
+static void live_unlink(web *w, live_sub *s)
+{
+    live_sub **pp;
+    for (pp = &w->subs; *pp; pp = &(*pp)->next) {
+        if (*pp == s) {
+            *pp = s->next;
+            w->n_subs--;
+            break;
+        }
+    }
+}
+
+static void live_on_close(void *ud)
+{
+    live_sub *s = ud;
+    live_unlink(s->w, s);
+    free(s);
+}
+
+typedef struct {
+    buf *b;
+    const char *ident;
+    int first;
+} snap_ctx;
+
+static void snap_each(void *ctx, const fsd_online *o)
+{
+    snap_ctx *c = ctx;
+    if (!c->first)
+        buf_putc(c->b, ',');
+    c->first = 0;
+    put_online_json(c->b, o, c->ident);
+}
+
+static void build_snapshot(web *w, buf *b, int sse)
+{
+    settings_data sd;
+    snap_ctx c;
+    settings_get(w->dep.s, &sd);
+    c.b = b;
+    c.ident = sd.server_ident;
+    c.first = 1;
+    if (sse)
+        buf_puts(b, "event: snapshot\ndata: ");
+    buf_puts(b, "{\"server\":");
+    json_put_string(b, sd.server_ident);
+    buf_puts(b, ",\"time\":\"");
+    put_rfc3339(b, now_unix());
+    buf_puts(b, "\",\"clients\":[");
+    fsd_each_online(w->dep.fsd, snap_each, &c);
+    buf_puts(b, "]}");
+    if (sse)
+        buf_puts(b, "\n\n");
+}
+
+static void serve_live(web *w, http_req *r)
+{
+    live_sub *s;
+    buf b;
+    if (w->n_subs >= LIVE_MAX_SUBS) {
+        respond_text(r, 503, "too many live subscribers\n");
+        return;
+    }
+    s = calloc(1, sizeof *s);
+    if (s == NULL) {
+        respond_text(r, 503, "out of memory\n");
+        return;
+    }
+    s->w = w;
+    s->r = r;
+    if (http_stream_begin(r, "text/event-stream", "X-Accel-Buffering: no\r\n", live_on_close, s) != 0) {
+        free(s); /* connection already gone; the request was freed with it */
+        return;
+    }
+    s->next = w->subs;
+    w->subs = s;
+    w->n_subs++;
+    buf_init(&b, 64u * 1024 * 1024);
+    buf_puts(&b, "retry: 3000\n");
+    build_snapshot(w, &b, 1);
+    if (!b.err)
+        http_stream_write(r, b.p, b.len); /* on failure on_close already unlinked s */
+    buf_free(&b);
+}
+
+static int find_cs(char (*list)[16], size_t n, const char *cs)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (strcmp(list[i], cs) == 0)
+            return (int)i;
+    return -1;
+}
+
+void live_on_event(void *ctx, fsd_event ev, const fsd_online *o)
+{
+    web *w = ctx;
+    int i;
+    size_t n = strlen(o->callsign);
+    if (w->n_subs == 0 || w->overflow || n >= 16)
+        return;
+    if (ev == FSD_EVENT_LOGOUT) {
+        i = find_cs(w->dirty, w->n_dirty, o->callsign);
+        if (i >= 0)
+            memcpy(w->dirty[i], w->dirty[--w->n_dirty], 16);
+        if (find_cs(w->gone, w->n_gone, o->callsign) < 0) {
+            if (w->n_gone >= LIVE_MAX_DIRTY) {
+                w->overflow = 1;
+                return;
+            }
+            memcpy(w->gone[w->n_gone++], o->callsign, n + 1);
+        }
+        return;
+    }
+    i = find_cs(w->gone, w->n_gone, o->callsign);
+    if (i >= 0)
+        memcpy(w->gone[i], w->gone[--w->n_gone], 16);
+    if (find_cs(w->dirty, w->n_dirty, o->callsign) < 0) {
+        if (w->n_dirty >= LIVE_MAX_DIRTY) {
+            w->overflow = 1;
+            return;
+        }
+        memcpy(w->dirty[w->n_dirty++], o->callsign, n + 1);
+    }
+}
+
+static void broadcast(web *w, const buf *b)
+{
+    live_sub *s, *next;
+    for (s = w->subs; s; s = next) {
+        next = s->next;
+        http_stream_write(s->r, b->p, b->len);
+    }
+}
+
+void live_tick(web *w)
+{
+    long long now = loop_now_ms();
+    buf b;
+    size_t i;
+    if (w->n_subs == 0) {
+        w->n_dirty = w->n_gone = 0;
+        w->overflow = 0;
+        return;
+    }
+    buf_init(&b, 64u * 1024 * 1024);
+    if (w->overflow) {
+        build_snapshot(w, &b, 1);
+    } else if (w->n_dirty || w->n_gone) {
+        settings_data sd;
+        int first = 1;
+        settings_get(w->dep.s, &sd);
+        buf_puts(&b, "event: delta\ndata: {\"upsert\":[");
+        for (i = 0; i < w->n_dirty; i++) {
+            fsd_online o;
+            if (fsd_find(w->dep.fsd, slice_cstr(w->dirty[i]), &o) != 0)
+                continue;
+            if (!first)
+                buf_putc(&b, ',');
+            first = 0;
+            put_online_json(&b, &o, sd.server_ident);
+        }
+        buf_puts(&b, "],\"remove\":[");
+        for (i = 0; i < w->n_gone; i++) {
+            if (i)
+                buf_putc(&b, ',');
+            json_put_string(&b, w->gone[i]);
+        }
+        buf_puts(&b, "]}\n\n");
+    } else if (now - w->last_ping_ms >= LIVE_PING_MS) {
+        buf_puts(&b, ": ping\n\n");
+    }
+    if (b.len && !b.err) {
+        broadcast(w, &b);
+        w->last_ping_ms = now;
+    }
+    buf_free(&b);
+    w->n_dirty = w->n_gone = 0;
+    w->overflow = 0;
+}
+
+void live_free(web *w)
+{
+    live_sub *s = w->subs, *next;
+    for (; s; s = next) {
+        next = s->next;
+        s->r = NULL;
+        free(s);
+    }
+    w->subs = NULL;
+    w->n_subs = 0;
+}
+
+/* ---- routing ---- */
+
+int data_route(web *w, http_req *r)
+{
+    slice m = http_method(r), p = http_path(r);
+    if (!slice_eq_cstr(m, "GET") && !slice_eq_cstr(m, "HEAD"))
+        return 0;
+    if (slice_eq_cstr(p, "/api/v1/data/openfsd-data.json"))
+        serve_feed(w, r);
+    else if (slice_eq_cstr(p, "/api/v1/data/status.txt"))
+        serve_status_txt(w, r);
+    else if (slice_eq_cstr(p, "/api/v1/data/status.json"))
+        serve_status_json(w, r);
+    else if (slice_eq_cstr(p, "/api/v1/data/openfsd-servers.txt"))
+        serve_servers_txt(w, r);
+    else if (slice_eq_cstr(p, "/api/v1/data/openfsd-servers.json") || slice_eq_cstr(p, "/api/v1/data/all-servers.json"))
+        serve_servers_json(w, r, 0);
+    else if (slice_eq_cstr(p, "/api/v1/data/sweatbox-servers.json"))
+        serve_servers_json(w, r, 1);
+    else if (slice_eq_cstr(p, "/api/v1/online")) {
+        buf b;
+        buf_init(&b, 64u * 1024 * 1024);
+        build_snapshot(w, &b, 0);
+        http_respond_buf(r, 200, "application/json", "Cache-Control: no-store\r\n", &b);
+        buf_free(&b);
+    } else if (slice_eq_cstr(p, "/api/v1/live"))
+        serve_live(w, r);
+    else
+        return 0;
+    return 1;
+}

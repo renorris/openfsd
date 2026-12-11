@@ -1,0 +1,980 @@
+/* Server-rendered web UI. Works without JavaScript; the overview map and
+ * live table are an optional enhancement (static/live.js).
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include "crypto/crypto.h"
+#include "web/internal.h"
+
+#define HTML_HEADERS                                                                                            \
+    "Cache-Control: no-store\r\n"                                                                               \
+    "X-Content-Type-Options: nosniff\r\n"                                                                       \
+    "X-Frame-Options: DENY\r\n"                                                                                 \
+    "Referrer-Policy: same-origin\r\n"                                                                          \
+    "Content-Security-Policy: default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' "       \
+    "https://unpkg.com; img-src 'self' data: https://*.tile.openstreetmap.org https://unpkg.com; "              \
+    "connect-src 'self'; frame-ancestors 'none'; form-action 'self'\r\n"
+
+static const char *const rating_names[] = {"Inactive", "Suspended", "OBS", "S1", "S2", "S3", "C1",
+                                           "C2",       "C3",        "I1",  "I2", "I3", "SUP", "ADM"};
+static const char *const facility_names[] = {"OBS", "FSS", "DEL", "GND", "TWR", "APP", "CTR"};
+
+static const char *rating_name(int r) { return r >= -1 && r <= 12 ? rating_names[r + 1] : "?"; }
+static const char *facility_name(int f) { return f >= 0 && f <= 6 ? facility_names[f] : "?"; }
+
+/* ---- layout ---- */
+
+static void nav_link(buf *b, const char *href, const char *label)
+{
+    buf_puts(b, "<a href=\"");
+    buf_puts(b, href);
+    buf_puts(b, "\">");
+    buf_puts(b, label);
+    buf_puts(b, "</a>");
+}
+
+static void csrf_field(buf *b, const viewer *v)
+{
+    buf_puts(b, "<input type=\"hidden\" name=\"csrf\" value=\"");
+    buf_puts(b, v->csrf);
+    buf_puts(b, "\">");
+}
+
+static void page_start(wreq *q, const char *title)
+{
+    buf *b = &q->out;
+    settings_data sd;
+    char flash[256];
+    settings_get(q->w->dep.s, &sd);
+    buf_puts(b, "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+                "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+                "<link rel=\"stylesheet\" href=\"/static/app.css\"><title>");
+    html_put(b, title);
+    buf_puts(b, " · ");
+    html_put(b, sd.server_ident);
+    buf_puts(b, "</title></head><body><header><a class=\"brand\" href=\"/\">");
+    html_put(b, sd.server_ident);
+    buf_puts(b, "</a><nav>");
+    nav_link(b, "/", "Overview");
+    if (viewer_at_least(&q->v, FSD_RATING_SUPERVISOR))
+        nav_link(b, "/users", "Users");
+    if (viewer_at_least(&q->v, FSD_RATING_ADMINISTRATOR))
+        nav_link(b, "/settings", "Settings");
+    if (q->v.authed) {
+        nav_link(b, "/tokens", "API tokens");
+        nav_link(b, "/account", "Account");
+        buf_puts(b, "<form method=\"post\" action=\"/logout\" class=\"inline\">");
+        csrf_field(b, &q->v);
+        buf_puts(b, "<button class=\"link\">Sign out ");
+        buf_put_i64(b, q->v.u.cid);
+        buf_puts(b, "</button></form>");
+    } else {
+        nav_link(b, "/login", "Sign in");
+    }
+    buf_puts(b, "</nav></header><main>");
+    if (http_form_get(http_query(q->r), "msg", flash, sizeof flash) == 0 && flash[0]) {
+        buf_puts(b, "<p class=\"flash\">");
+        html_put(b, flash);
+        buf_puts(b, "</p>");
+    }
+    if (q->msg[0]) {
+        buf_puts(b, "<p class=\"flash error\">");
+        html_put(b, q->msg);
+        buf_puts(b, "</p>");
+    }
+}
+
+static void page_end(wreq *q, const char *script)
+{
+    buf_puts(&q->out, "</main><footer>openfsd ");
+    html_put(&q->out, q->w->dep.version);
+    buf_puts(&q->out, "</footer>");
+    if (script) {
+        buf_puts(&q->out, "<script src=\"");
+        buf_puts(&q->out, script);
+        buf_puts(&q->out, "\" defer></script>");
+    }
+    buf_puts(&q->out, "</body></html>");
+}
+
+static void send_page(wreq *q, int status)
+{
+    http_respond_buf(q->r, status, "text/html; charset=utf-8", HTML_HEADERS, &q->out);
+    wreq_free(q);
+}
+
+static void redirect_msg(wreq *q, const char *path, const char *msg, const char *extra_headers)
+{
+    buf loc;
+    buf_init(&loc, 1024);
+    buf_puts(&loc, path);
+    if (msg && msg[0]) {
+        buf_puts(&loc, strchr(path, '?') ? "&msg=" : "?msg=");
+        url_put(&loc, msg);
+    }
+    buf_putc(&loc, '\0');
+    respond_redirect(q->r, loc.err ? "/" : loc.p, extra_headers);
+    buf_free(&loc);
+    wreq_free(q);
+}
+
+/* Gate for pages: redirect anonymous users to /login, others get 403. */
+static int gate(wreq *q, int rating)
+{
+    if (!q->v.authed) {
+        redirect_msg(q, "/login", q->msg[0] ? q->msg : "Please sign in.", NULL);
+        return 0;
+    }
+    if (q->v.u.network_rating < rating) {
+        page_start(q, "Forbidden");
+        buf_puts(&q->out, "<h1>Forbidden</h1><p>Your rating does not allow this page.</p>");
+        page_end(q, NULL);
+        send_page(q, 403);
+        return 0;
+    }
+    return 1;
+}
+
+static void put_rating_select(buf *b, const char *name, int selected, int max)
+{
+    int r;
+    buf_puts(b, "<select name=\"");
+    buf_puts(b, name);
+    buf_puts(b, "\">");
+    for (r = -1; r <= max; r++) {
+        buf_puts(b, "<option value=\"");
+        buf_put_i64(b, r);
+        buf_putc(b, '"');
+        if (r == selected)
+            buf_puts(b, " selected");
+        buf_putc(b, '>');
+        buf_puts(b, rating_name(r));
+        buf_puts(b, "</option>");
+    }
+    buf_puts(b, "</select>");
+}
+
+/* ---- overview ---- */
+
+typedef struct {
+    wreq *q;
+    int atc;
+    int n;
+    int can_kick;
+} table_ctx;
+
+static void row(void *ctx, const fsd_online *o)
+{
+    table_ctx *t = ctx;
+    buf *b = &t->q->out;
+    if (o->is_atc != t->atc)
+        return;
+    t->n++;
+    buf_puts(b, "<tr data-cs=\"");
+    html_put(b, o->callsign);
+    buf_puts(b, "\"><td class=\"cs\">");
+    html_put(b, o->callsign);
+    buf_puts(b, "</td><td>");
+    html_put(b, o->real_name);
+    buf_puts(b, " <span class=\"muted\">");
+    buf_put_i64(b, o->cid);
+    buf_puts(b, "</span></td><td>");
+    buf_puts(b, rating_name(o->rating));
+    buf_puts(b, "</td>");
+    if (t->atc) {
+        buf_puts(b, "<td>");
+        html_put(b, o->frequency[0] ? o->frequency : "—");
+        buf_puts(b, "</td><td>");
+        buf_puts(b, facility_name(o->facility));
+        buf_puts(b, "</td><td>");
+        buf_put_i64(b, o->vis_range_nm);
+        buf_puts(b, " nm</td>");
+    } else {
+        buf_puts(b, "<td>");
+        buf_put_i64(b, o->altitude);
+        buf_puts(b, " ft</td><td>");
+        buf_put_i64(b, o->groundspeed);
+        buf_puts(b, " kt</td><td>");
+        html_put(b, o->transponder);
+        buf_puts(b, "</td>");
+    }
+    buf_puts(b, "<td>");
+    html_put(b, o->client_name[0] ? o->client_name : "—");
+    buf_puts(b, "</td>");
+    if (t->can_kick) {
+        buf_puts(b, "<td><form method=\"post\" action=\"/online/kick\" class=\"inline\">");
+        csrf_field(b, &t->q->v);
+        buf_puts(b, "<input type=\"hidden\" name=\"callsign\" value=\"");
+        html_put(b, o->callsign);
+        buf_puts(b, "\"><input name=\"reason\" placeholder=\"Reason\" size=\"12\">"
+                    "<button class=\"danger\">Kick</button></form></td>");
+    }
+    buf_puts(b, "</tr>");
+}
+
+static void overview_finish(wreq *q)
+{
+    buf *b = &q->out;
+    table_ctx t;
+    int sup = viewer_at_least(&q->v, FSD_RATING_SUPERVISOR);
+    page_start(q, "Overview");
+    buf_puts(b, "<section class=\"stats\"><div><strong id=\"n-total\">");
+    buf_put_u64(b, fsd_count(q->w->dep.fsd));
+    buf_puts(b, "</strong> online</div><div class=\"muted\">Live map and tables update automatically when "
+                "JavaScript is on. <a href=\"/\">Refresh</a></div></section>"
+                "<div id=\"map\" class=\"map\" hidden></div>");
+    if (sup) {
+        buf_puts(b, "<details class=\"panel\"><summary>Send a server message</summary>"
+                    "<form method=\"post\" action=\"/online/broadcast\" class=\"row\">");
+        csrf_field(b, &q->v);
+        buf_puts(b, "<input name=\"text\" placeholder=\"Message to everyone online\" required maxlength=\"400\">"
+                    "<button>Broadcast</button></form>"
+                    "<form method=\"post\" action=\"/online/message\" class=\"row\">");
+        csrf_field(b, &q->v);
+        buf_puts(b, "<input name=\"callsign\" placeholder=\"Callsign\" required size=\"10\">"
+                    "<input name=\"text\" placeholder=\"Message\" required maxlength=\"400\">"
+                    "<button>Send</button></form></details>");
+    }
+    memset(&t, 0, sizeof t);
+    t.q = q;
+    t.can_kick = sup;
+    buf_puts(b, "<h2>Controllers</h2><table id=\"atc\"><thead><tr><th>Callsign</th><th>Name</th><th>Rating</th>"
+                "<th>Frequency</th><th>Facility</th><th>Range</th><th>Client</th>");
+    if (sup)
+        buf_puts(b, "<th></th>");
+    buf_puts(b, "</tr></thead><tbody>");
+    t.atc = 1;
+    fsd_each_online(q->w->dep.fsd, row, &t);
+    if (t.n == 0)
+        buf_puts(b, "<tr class=\"empty\"><td colspan=\"8\">No controllers online.</td></tr>");
+    buf_puts(b, "</tbody></table><h2>Pilots</h2><table id=\"pilots\"><thead><tr><th>Callsign</th><th>Name</th>"
+                "<th>Rating</th><th>Altitude</th><th>Speed</th><th>Squawk</th><th>Client</th>");
+    if (sup)
+        buf_puts(b, "<th></th>");
+    buf_puts(b, "</tr></thead><tbody>");
+    t.atc = 0;
+    t.n = 0;
+    fsd_each_online(q->w->dep.fsd, row, &t);
+    if (t.n == 0)
+        buf_puts(b, "<tr class=\"empty\"><td colspan=\"8\">No pilots online.</td></tr>");
+    buf_puts(b, "</tbody></table>");
+    page_end(q, "/static/live.js");
+    send_page(q, 200);
+}
+
+/* ---- online actions ---- */
+
+static void online_action_work(wreq *q)
+{
+    if (!q->v.authed || q->v.u.network_rating < FSD_RATING_SUPERVISOR)
+        return;
+    http_form_get(http_body(q->r), "callsign", q->str2, sizeof q->str2);
+    if (http_form_get(http_body(q->r), "text", q->str, sizeof q->str) != 0)
+        http_form_get(http_body(q->r), "reason", q->str, sizeof q->str);
+    q->status = 1;
+}
+
+static void online_action_finish(wreq *q)
+{
+    slice p = http_path(q->r);
+    const char *msg;
+    if (q->status != 1) {
+        if (!gate(q, FSD_RATING_SUPERVISOR))
+            return;
+    }
+    if (slice_eq_cstr(p, "/online/kick"))
+        msg = fsd_kick(q->w->dep.fsd, slice_cstr(q->str2), q->str[0] ? q->str : "Disconnected by a supervisor") == 0
+                  ? "Disconnected."
+                  : "That callsign is not online.";
+    else if (slice_eq_cstr(p, "/online/message"))
+        msg = q->str[0] && fsd_message(q->w->dep.fsd, slice_cstr(q->str2), q->str) == 0 ? "Message sent."
+                                                                                        : "That callsign is not online.";
+    else {
+        if (q->str[0])
+            fsd_broadcast(q->w->dep.fsd, q->str);
+        msg = q->str[0] ? "Broadcast sent." : "Nothing to send.";
+    }
+    redirect_msg(q, "/", msg, NULL);
+}
+
+/* ---- login / logout ---- */
+
+static void login_form(wreq *q, int status)
+{
+    buf *b = &q->out;
+    page_start(q, "Sign in");
+    buf_puts(b, "<h1>Sign in</h1><form method=\"post\" action=\"/login\" class=\"card\">"
+                "<label>CID <input name=\"cid\" inputmode=\"numeric\" autocomplete=\"username\" required></label>"
+                "<label>Password <input name=\"password\" type=\"password\" autocomplete=\"current-password\" "
+                "required></label><button>Sign in</button></form>");
+    page_end(q, NULL);
+    send_page(q, status);
+}
+
+static void login_get_finish(wreq *q)
+{
+    if (q->v.authed) {
+        redirect_msg(q, "/", NULL, NULL);
+        return;
+    }
+    login_form(q, 200);
+}
+
+static void login_post_work(wreq *q)
+{
+    char cid_s[32], pw[256], sid[48];
+    unsigned char raw[32], csrf[32], h[32];
+    int cid;
+    q->status = 0;
+    if (http_form_get(http_body(q->r), "cid", cid_s, sizeof cid_s) != 0 ||
+        http_form_get(http_body(q->r), "password", pw, sizeof pw) != 0 ||
+        slice_to_int(slice_cstr(cid_s), 1, 2147483647, &cid) != 0 ||
+        auth_check_password(q->w->dep.a, cid, slice_cstr(pw), &q->user) != 0 ||
+        q->user.network_rating < FSD_RATING_OBSERVER) {
+        memcpy(q->msg, "Wrong CID or password.", 23);
+        return;
+    }
+    if (crypto_random(raw, 32) != 0 || crypto_random(csrf, 32) != 0)
+        return;
+    sha256(raw, 32, h);
+    if (db_session_create(q->w->dep.d, h, cid, csrf, now_unix() + SESSION_TTL) != 0)
+        return;
+    db_session_purge(q->w->dep.d, now_unix());
+    sid[base64_encode(raw, 32, sid, 1)] = '\0';
+    memcpy(q->str2, sid, strlen(sid) + 1);
+    q->status = 1;
+}
+
+static void login_post_finish(wreq *q)
+{
+    buf h;
+    settings_data sd;
+    if (q->status != 1) {
+        if (!q->msg[0])
+            memcpy(q->msg, "Sign-in failed. Try again.", 27);
+        q->v.authed = 0;
+        login_form(q, 401);
+        return;
+    }
+    settings_get(q->w->dep.s, &sd);
+    buf_init(&h, 512);
+    buf_puts(&h, "Set-Cookie: " SESSION_COOKIE "=");
+    buf_puts(&h, q->str2);
+    buf_puts(&h, "; Path=/; HttpOnly; SameSite=Lax; Max-Age=");
+    buf_put_i64(&h, SESSION_TTL);
+    if (strncmp(sd.api_base_url, "https://", 8) == 0 || slice_eq_cstr(http_header(q->r, "X-Forwarded-Proto"), "https"))
+        buf_puts(&h, "; Secure");
+    buf_puts(&h, "\r\n");
+    buf_putc(&h, '\0');
+    redirect_msg(q, "/", "Signed in.", h.p);
+    buf_free(&h);
+}
+
+static void logout_work(wreq *q)
+{
+    if (q->v.via_session)
+        db_session_delete(q->w->dep.d, q->v.sid_hash);
+}
+
+static void logout_finish(wreq *q)
+{
+    redirect_msg(q, "/", "Signed out.", "Set-Cookie: " SESSION_COOKIE "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0\r\n");
+}
+
+/* ---- users ---- */
+
+static void users_work(wreq *q)
+{
+    char query[128] = "", page_s[16] = "";
+    if (!viewer_at_least(&q->v, FSD_RATING_SUPERVISOR))
+        return;
+    http_form_get(http_query(q->r), "q", query, sizeof query);
+    memcpy(q->str2, query, strlen(query) + 1);
+    q->page = 1;
+    if (http_form_get(http_query(q->r), "page", page_s, sizeof page_s) == 0)
+        slice_to_int(slice_cstr(page_s), 1, 1000000, &q->page);
+    q->rc = db_user_list(q->w->dep.d, query, (q->page - 1) * LIST_PAGE, q->users, LIST_PAGE, &q->n, &q->total);
+}
+
+static void page_link(buf *b, const char *query, int page, const char *label)
+{
+    buf_puts(b, "<a href=\"/users?q=");
+    {
+        buf tmp;
+        buf_init(&tmp, 512);
+        url_put(&tmp, query);
+        buf_putc(&tmp, '\0');
+        html_put(b, tmp.p);
+        buf_free(&tmp);
+    }
+    buf_puts(b, "&amp;page=");
+    buf_put_i64(b, page);
+    buf_puts(b, "\">");
+    buf_puts(b, label);
+    buf_puts(b, "</a>");
+}
+
+static void users_finish(wreq *q)
+{
+    buf *b = &q->out;
+    int i, pages;
+    if (!gate(q, FSD_RATING_SUPERVISOR))
+        return;
+    page_start(q, "Users");
+    buf_puts(b, "<h1>Users</h1><form method=\"get\" action=\"/users\" class=\"row\">"
+                "<input name=\"q\" placeholder=\"CID, name or email\" value=\"");
+    html_put(b, q->str2);
+    buf_puts(b, "\"><button>Search</button><a class=\"button\" href=\"/users/new\">New user</a></form>");
+    buf_puts(b, "<table><thead><tr><th>CID</th><th>Name</th><th>Email</th><th>Rating</th><th></th></tr></thead><tbody>");
+    for (i = 0; i < q->n; i++) {
+        db_user *u = &q->users[i];
+        buf_puts(b, "<tr><td>");
+        buf_put_i64(b, u->cid);
+        buf_puts(b, "</td><td>");
+        html_put(b, u->first_name);
+        buf_putc(b, ' ');
+        html_put(b, u->last_name);
+        buf_puts(b, "</td><td>");
+        html_put(b, u->email);
+        buf_puts(b, "</td><td>");
+        buf_puts(b, rating_name(u->network_rating));
+        buf_puts(b, "</td><td><a href=\"/users/");
+        buf_put_i64(b, u->cid);
+        buf_puts(b, "\">Edit</a></td></tr>");
+    }
+    if (q->n == 0)
+        buf_puts(b, "<tr class=\"empty\"><td colspan=\"5\">No users found.</td></tr>");
+    buf_puts(b, "</tbody></table><p class=\"muted\">");
+    buf_put_i64(b, q->total);
+    buf_puts(b, " users. ");
+    pages = (q->total + LIST_PAGE - 1) / LIST_PAGE;
+    if (q->page > 1)
+        page_link(b, q->str2, q->page - 1, "← Previous");
+    if (q->page < pages) {
+        buf_putc(b, ' ');
+        page_link(b, q->str2, q->page + 1, "Next →");
+    }
+    buf_puts(b, "</p>");
+    page_end(q, NULL);
+    send_page(q, 200);
+}
+
+static void user_form(wreq *q, const db_user *u, int is_new)
+{
+    buf *b = &q->out;
+    page_start(q, is_new ? "New user" : "Edit user");
+    if (is_new) {
+        buf_puts(b, "<h1>New user</h1><form method=\"post\" action=\"/users/new\" class=\"card\">");
+    } else {
+        buf_puts(b, "<h1>User ");
+        buf_put_i64(b, u->cid);
+        buf_puts(b, "</h1><form method=\"post\" action=\"/users/");
+        buf_put_i64(b, u->cid);
+        buf_puts(b, "\" class=\"card\">");
+    }
+    csrf_field(b, &q->v);
+    buf_puts(b, "<label>First name <input name=\"first_name\" maxlength=\"63\" value=\"");
+    html_put(b, u->first_name);
+    buf_puts(b, "\"></label><label>Last name <input name=\"last_name\" maxlength=\"63\" value=\"");
+    html_put(b, u->last_name);
+    buf_puts(b, "\"></label><label>Email <input name=\"email\" type=\"email\" maxlength=\"127\" value=\"");
+    html_put(b, u->email);
+    buf_puts(b, "\"></label><label>Network rating ");
+    put_rating_select(b, "network_rating", u->network_rating, q->v.u.network_rating);
+    buf_puts(b, "</label><label>Pilot rating <input name=\"pilot_rating\" inputmode=\"numeric\" value=\"");
+    buf_put_i64(b, u->pilot_rating);
+    buf_puts(b, "\"></label><label>");
+    buf_puts(b, is_new ? "Password" : "New password (leave empty to keep)");
+    buf_puts(b, " <input name=\"password\" type=\"password\" autocomplete=\"new-password\" minlength=\"8\"");
+    if (is_new)
+        buf_puts(b, " required");
+    buf_puts(b, "></label><button>");
+    buf_puts(b, is_new ? "Create user" : "Save changes");
+    buf_puts(b, "</button></form>");
+    if (!is_new) {
+        buf_puts(b, "<form method=\"post\" action=\"/users/");
+        buf_put_i64(b, u->cid);
+        buf_puts(b, "/delete\" class=\"card danger-zone\">");
+        csrf_field(b, &q->v);
+        buf_puts(b, "<p>Deleting a user disconnects them and cannot be undone.</p>"
+                    "<label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" required> I am sure</label>"
+                    "<button class=\"danger\">Delete user</button></form>");
+    }
+    page_end(q, NULL);
+}
+
+static void user_get_work(wreq *q)
+{
+    if (!viewer_at_least(&q->v, FSD_RATING_SUPERVISOR))
+        return;
+    q->rc = q->cid ? db_user_get(q->w->dep.d, q->cid, &q->user) : 0;
+    if (!q->cid) {
+        memset(&q->user, 0, sizeof q->user);
+        q->user.network_rating = FSD_RATING_OBSERVER;
+    }
+}
+
+static void user_get_finish(wreq *q)
+{
+    if (!gate(q, FSD_RATING_SUPERVISOR))
+        return;
+    if (q->rc != 0) {
+        redirect_msg(q, "/users", "No such user.", NULL);
+        return;
+    }
+    user_form(q, &q->user, q->cid == 0);
+    send_page(q, 200);
+}
+
+/* Read the user form into u; returns 0 or sets q->msg. */
+static int read_user_form(wreq *q, db_user *u, int is_new, int *pw_changed)
+{
+    slice body = http_body(q->r);
+    char pw[256] = "", num[16];
+    int rating;
+    *pw_changed = 0;
+    http_form_get(body, "first_name", u->first_name, sizeof u->first_name);
+    http_form_get(body, "last_name", u->last_name, sizeof u->last_name);
+    http_form_get(body, "email", u->email, sizeof u->email);
+    if (http_form_get(body, "network_rating", num, sizeof num) != 0 ||
+        slice_to_int(slice_cstr(num), -1, 12, &rating) != 0) {
+        memcpy(q->msg, "Pick a network rating.", 23);
+        return -1;
+    }
+    if (rating > q->v.u.network_rating) {
+        memcpy(q->msg, "You cannot grant a rating above your own.", 42);
+        return -1;
+    }
+    u->network_rating = rating;
+    if (http_form_get(body, "pilot_rating", num, sizeof num) == 0 && num[0])
+        slice_to_int(slice_cstr(num), 0, 255, &u->pilot_rating);
+    http_form_get(body, "password", pw, sizeof pw);
+    if (pw[0] || is_new) {
+        if (strlen(pw) < AUTH_MIN_PASSWORD) {
+            memcpy(q->msg, "Passwords need at least 8 characters.", 38);
+            return -1;
+        }
+        if (auth_hash_password(slice_cstr(pw), u->password_hash) != 0) {
+            memcpy(q->msg, "Could not hash the password.", 29);
+            return -1;
+        }
+        *pw_changed = 1;
+    }
+    return 0;
+}
+
+static void user_post_work(wreq *q)
+{
+    int pw_changed, old_rating;
+    if (!viewer_at_least(&q->v, FSD_RATING_SUPERVISOR))
+        return;
+    q->status = 0;
+    if (q->cid == 0) {
+        memset(&q->user, 0, sizeof q->user);
+        if (read_user_form(q, &q->user, 1, &pw_changed) != 0)
+            return;
+        if (db_user_create(q->w->dep.d, &q->user) != 0) {
+            memcpy(q->msg, "Could not create the user.", 27);
+            return;
+        }
+        q->status = 1;
+        return;
+    }
+    if (db_user_get(q->w->dep.d, q->cid, &q->user) != 0) {
+        memcpy(q->msg, "No such user.", 14);
+        return;
+    }
+    if (q->user.network_rating > q->v.u.network_rating) {
+        memcpy(q->msg, "You cannot edit a user rated above you.", 40);
+        return;
+    }
+    old_rating = q->user.network_rating;
+    if (read_user_form(q, &q->user, 0, &pw_changed) != 0)
+        return;
+    if (db_user_update(q->w->dep.d, &q->user) != 0) {
+        memcpy(q->msg, "Could not save the user.", 25);
+        return;
+    }
+    if (pw_changed || q->user.network_rating < old_rating) {
+        if (q->user.cid != q->v.u.cid)
+            db_session_delete_cid(q->w->dep.d, q->user.cid);
+        q->disconnect_cid = q->user.cid;
+    }
+    q->status = 1;
+}
+
+static void user_post_finish(wreq *q)
+{
+    buf loc;
+    if (!gate(q, FSD_RATING_SUPERVISOR))
+        return;
+    if (q->status != 1) {
+        user_form(q, &q->user, q->cid == 0);
+        send_page(q, 400);
+        return;
+    }
+    if (q->disconnect_cid)
+        fsd_disconnect_cid(q->w->dep.fsd, q->disconnect_cid, "Your account was changed by a supervisor");
+    buf_init(&loc, 64);
+    buf_puts(&loc, "/users/");
+    buf_put_i64(&loc, q->user.cid);
+    buf_putc(&loc, '\0');
+    redirect_msg(q, loc.p, q->cid ? "Saved." : "User created.", NULL);
+    buf_free(&loc);
+}
+
+static void user_delete_work(wreq *q)
+{
+    char confirm[8];
+    if (!viewer_at_least(&q->v, FSD_RATING_SUPERVISOR))
+        return;
+    q->status = 0;
+    if (http_form_get(http_body(q->r), "confirm", confirm, sizeof confirm) != 0 || strcmp(confirm, "yes") != 0)
+        memcpy(q->msg, "Tick the confirmation box to delete.", 37);
+    else if (q->cid == q->v.u.cid)
+        memcpy(q->msg, "You cannot delete yourself.", 28);
+    else if (db_user_get(q->w->dep.d, q->cid, &q->user) != 0)
+        memcpy(q->msg, "No such user.", 14);
+    else if (q->user.network_rating > q->v.u.network_rating)
+        memcpy(q->msg, "You cannot delete a user rated above you.", 42);
+    else if (db_user_delete(q->w->dep.d, q->cid) != 0)
+        memcpy(q->msg, "Could not delete the user.", 27);
+    else
+        q->status = 1;
+}
+
+static void user_delete_finish(wreq *q)
+{
+    if (!gate(q, FSD_RATING_SUPERVISOR))
+        return;
+    if (q->status == 1) {
+        fsd_disconnect_cid(q->w->dep.fsd, q->cid, "Account deleted");
+        redirect_msg(q, "/users", "User deleted.", NULL);
+    } else {
+        redirect_msg(q, "/users", q->msg, NULL);
+    }
+}
+
+/* ---- settings ---- */
+
+static void settings_finish(wreq *q)
+{
+    buf *b = &q->out;
+    settings_data sd;
+    static const struct {
+        const char *key, *label, *help;
+    } f[] = {
+        {SETTINGS_KEY_IDENT, "Server name", "Shown in the server list and the datafeed."},
+        {SETTINGS_KEY_HOSTNAME, "Public hostname or IP", "What clients connect to."},
+        {SETTINGS_KEY_LOCATION, "Location", "Shown in the server list."},
+        {SETTINGS_KEY_BASE_URL, "Public web URL", "e.g. https://fsd.example.org. Empty: taken from each request."},
+    };
+    size_t i;
+    if (!gate(q, FSD_RATING_ADMINISTRATOR))
+        return;
+    settings_get(q->w->dep.s, &sd);
+    page_start(q, "Settings");
+    buf_puts(b, "<h1>Settings</h1><form method=\"post\" action=\"/settings\" class=\"card\">");
+    csrf_field(b, &q->v);
+    for (i = 0; i < sizeof f / sizeof f[0]; i++) {
+        buf_puts(b, "<label>");
+        buf_puts(b, f[i].label);
+        buf_puts(b, " <input name=\"");
+        buf_puts(b, f[i].key);
+        buf_puts(b, "\" value=\"");
+        html_put(b, settings_field(&sd, f[i].key, NULL));
+        buf_puts(b, "\"><small>");
+        buf_puts(b, f[i].help);
+        buf_puts(b, "</small></label>");
+    }
+    buf_puts(b, "<label>Welcome message <textarea name=\"" SETTINGS_KEY_WELCOME "\" rows=\"4\" maxlength=\"2000\">");
+    html_put(b, sd.welcome_message);
+    buf_puts(b, "</textarea><small>Sent to every client at login, one line per row.</small></label>"
+                "<button>Save</button></form><form method=\"post\" action=\"/settings/rotate\" class=\"card "
+                "danger-zone\">");
+    csrf_field(b, &q->v);
+    buf_puts(b, "<p>Rotating the signing secret signs everyone out and invalidates every login token. "
+                "Opaque API tokens keep working.</p><label><input type=\"checkbox\" name=\"confirm\" value=\"yes\" "
+                "required> I am sure</label><button class=\"danger\">Rotate secret</button></form>");
+    page_end(q, NULL);
+    send_page(q, 200);
+}
+
+static void settings_post_work(wreq *q)
+{
+    static const char *const keys[] = {SETTINGS_KEY_IDENT, SETTINGS_KEY_HOSTNAME, SETTINGS_KEY_LOCATION,
+                                       SETTINGS_KEY_BASE_URL, SETTINGS_KEY_WELCOME};
+    size_t i;
+    if (!viewer_at_least(&q->v, FSD_RATING_ADMINISTRATOR))
+        return;
+    q->status = 1;
+    for (i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        if (http_form_get(http_body(q->r), keys[i], q->str, sizeof q->str) != 0)
+            continue;
+        /* Browsers send CRLF in textareas; FSD welcome lines split on LF. */
+        {
+            char *s = q->str, *d = q->str;
+            for (; *s; s++)
+                if (*s != '\r')
+                    *d++ = *s;
+            *d = '\0';
+        }
+        if (settings_set(q->w->dep.s, keys[i], q->str) != 0) {
+            memcpy(q->msg, "A value was too long or could not be saved.", 44);
+            q->status = 0;
+            return;
+        }
+    }
+}
+
+static void settings_rotate_work(wreq *q)
+{
+    char confirm[8];
+    if (!viewer_at_least(&q->v, FSD_RATING_ADMINISTRATOR))
+        return;
+    if (http_form_get(http_body(q->r), "confirm", confirm, sizeof confirm) != 0 || strcmp(confirm, "yes") != 0) {
+        memcpy(q->msg, "Tick the confirmation box to rotate.", 37);
+        return;
+    }
+    if (settings_rotate_secret(q->w->dep.s) == 0) {
+        db_session_purge(q->w->dep.d, 1LL << 62);
+        q->status = 1;
+    }
+}
+
+static void settings_post_finish(wreq *q)
+{
+    if (!gate(q, FSD_RATING_ADMINISTRATOR))
+        return;
+    if (slice_eq_cstr(http_path(q->r), "/settings/rotate") && q->status == 1)
+        redirect_msg(q, "/login", "Secret rotated. Everyone has been signed out.", NULL);
+    else
+        redirect_msg(q, "/settings", q->status == 1 ? "Saved." : q->msg, NULL);
+}
+
+/* ---- API tokens ---- */
+
+static void tokens_work(wreq *q)
+{
+    if (!q->v.authed)
+        return;
+    q->rc = db_token_list(q->w->dep.d, q->v.u.cid, q->toks, MAX_TOKENS, &q->n);
+}
+
+static void tokens_render(wreq *q, const char *new_token)
+{
+    buf *b = &q->out;
+    int i;
+    page_start(q, "API tokens");
+    buf_puts(b, "<h1>API tokens</h1><p class=\"muted\">Tokens act as you in the JSON API "
+                "(<code>Authorization: Bearer …</code>). Revoke any you no longer use.</p>");
+    if (new_token) {
+        buf_puts(b, "<div class=\"card\"><p>Copy this token now; it is not shown again.</p><code class=\"token\">");
+        html_put(b, new_token);
+        buf_puts(b, "</code></div>");
+    }
+    buf_puts(b, "<table><thead><tr><th>Name</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr>"
+                "</thead><tbody>");
+    for (i = 0; i < q->n; i++) {
+        db_token *t = &q->toks[i];
+        buf_puts(b, "<tr><td>");
+        html_put(b, t->name);
+        buf_puts(b, "</td><td>");
+        put_rfc3339(b, t->created_at);
+        buf_puts(b, "</td><td>");
+        if (t->expires_at)
+            put_rfc3339(b, t->expires_at);
+        else
+            buf_puts(b, "never");
+        buf_puts(b, "</td><td>");
+        if (t->last_used_at)
+            put_rfc3339(b, t->last_used_at);
+        else
+            buf_puts(b, "never");
+        buf_puts(b, "</td><td><form method=\"post\" class=\"inline\" action=\"/tokens/");
+        buf_put_i64(b, t->id);
+        buf_puts(b, "/delete\">");
+        csrf_field(b, &q->v);
+        buf_puts(b, "<button class=\"danger\">Revoke</button></form></td></tr>");
+    }
+    if (q->n == 0)
+        buf_puts(b, "<tr class=\"empty\"><td colspan=\"5\">No tokens.</td></tr>");
+    buf_puts(b, "</tbody></table><form method=\"post\" action=\"/tokens\" class=\"card row\">");
+    csrf_field(b, &q->v);
+    buf_puts(b, "<input name=\"name\" placeholder=\"Token name\" required maxlength=\"60\">"
+                "<input name=\"days\" placeholder=\"Expires in days (empty: never)\" inputmode=\"numeric\">"
+                "<button>Create token</button></form>");
+    page_end(q, NULL);
+}
+
+static void tokens_finish(wreq *q)
+{
+    if (!gate(q, FSD_RATING_INACTIVE))
+        return;
+    tokens_render(q, NULL);
+    send_page(q, 200);
+}
+
+static void tokens_post_work(wreq *q)
+{
+    char name[DB_NAME_MAX], days_s[16] = "";
+    int days = 0;
+    if (!q->v.authed)
+        return;
+    if (http_form_get(http_body(q->r), "name", name, sizeof name) != 0 || name[0] == '\0') {
+        memcpy(q->msg, "Give the token a name.", 23);
+    } else {
+        http_form_get(http_body(q->r), "days", days_s, sizeof days_s);
+        if (days_s[0] && slice_to_int(slice_cstr(days_s), 1, 3650, &days) != 0) {
+            memcpy(q->msg, "Expiry must be 1 to 3650 days.", 31);
+        } else if (auth_api_token_create(q->w->dep.a, q->v.u.cid, name, days ? now_unix() + days * 86400LL : 0,
+                                         q->str2, &q->id) == 0) {
+            q->status = 1;
+        }
+    }
+    q->rc = db_token_list(q->w->dep.d, q->v.u.cid, q->toks, MAX_TOKENS, &q->n);
+}
+
+static void tokens_post_finish(wreq *q)
+{
+    if (!gate(q, FSD_RATING_INACTIVE))
+        return;
+    /* Render directly (no redirect) so the new token is shown once. */
+    tokens_render(q, q->status == 1 ? q->str2 : NULL);
+    send_page(q, q->status == 1 ? 201 : 400);
+}
+
+static void token_delete_work(wreq *q)
+{
+    if (q->v.authed)
+        q->status = db_token_delete(q->w->dep.d, q->cid, q->v.u.cid) == 0;
+}
+
+static void token_delete_finish(wreq *q)
+{
+    if (!gate(q, FSD_RATING_INACTIVE))
+        return;
+    redirect_msg(q, "/tokens", q->status ? "Token revoked." : "No such token.", NULL);
+}
+
+/* ---- account ---- */
+
+static void account_finish(wreq *q)
+{
+    buf *b = &q->out;
+    if (!gate(q, FSD_RATING_INACTIVE))
+        return;
+    page_start(q, "Account");
+    buf_puts(b, "<h1>");
+    html_put(b, q->v.u.first_name);
+    buf_putc(b, ' ');
+    html_put(b, q->v.u.last_name);
+    buf_puts(b, "</h1><dl class=\"card\"><dt>CID</dt><dd>");
+    buf_put_i64(b, q->v.u.cid);
+    buf_puts(b, "</dd><dt>Network rating</dt><dd>");
+    buf_puts(b, rating_name(q->v.u.network_rating));
+    buf_puts(b, "</dd><dt>Email</dt><dd>");
+    html_put(b, q->v.u.email[0] ? q->v.u.email : "—");
+    buf_puts(b, "</dd></dl><form method=\"post\" action=\"/account/password\" class=\"card\"><h2>Change password</h2>");
+    csrf_field(b, &q->v);
+    buf_puts(b, "<label>Current password <input name=\"current\" type=\"password\" autocomplete=\"current-password\" "
+                "required></label><label>New password <input name=\"password\" type=\"password\" "
+                "autocomplete=\"new-password\" minlength=\"8\" required></label><button>Change password</button>"
+                "</form>");
+    page_end(q, NULL);
+    send_page(q, 200);
+}
+
+static void password_work(wreq *q)
+{
+    char cur[256], pw[256];
+    db_user u;
+    if (!q->v.authed)
+        return;
+    if (http_form_get(http_body(q->r), "current", cur, sizeof cur) != 0 ||
+        http_form_get(http_body(q->r), "password", pw, sizeof pw) != 0) {
+        memcpy(q->msg, "Fill in both fields.", 21);
+    } else if (strlen(pw) < AUTH_MIN_PASSWORD) {
+        memcpy(q->msg, "Passwords need at least 8 characters.", 38);
+    } else if (auth_check_password(q->w->dep.a, q->v.u.cid, slice_cstr(cur), &u) != 0) {
+        memcpy(q->msg, "Your current password is wrong.", 32);
+    } else if (auth_hash_password(slice_cstr(pw), u.password_hash) != 0 || db_user_update(q->w->dep.d, &u) != 0) {
+        memcpy(q->msg, "Could not save the password.", 29);
+    } else {
+        q->status = 1;
+    }
+}
+
+static void password_finish(wreq *q)
+{
+    if (!gate(q, FSD_RATING_INACTIVE))
+        return;
+    if (q->status == 1)
+        fsd_disconnect_cid(q->w->dep.fsd, q->v.u.cid, "Password changed");
+    redirect_msg(q, "/account", q->status == 1 ? "Password changed." : q->msg, NULL);
+}
+
+/* ---- routing ---- */
+
+static int start(web *w, http_req *r, wreq_fn work, wreq_fn finish, int cid)
+{
+    wreq *q = wreq_new(w, r, work, finish);
+    if (q) {
+        q->cid = cid;
+        wreq_submit(q);
+    }
+    return 1;
+}
+
+int pages_route(web *w, http_req *r)
+{
+    slice m = http_method(r), p = http_path(r);
+    int get = slice_eq_cstr(m, "GET") || slice_eq_cstr(m, "HEAD"), post = slice_eq_cstr(m, "POST"), id = 0;
+
+    if (get && slice_eq_cstr(p, "/"))
+        return start(w, r, NULL, overview_finish, 0);
+    if (get && slice_eq_cstr(p, "/login"))
+        return start(w, r, NULL, login_get_finish, 0);
+    if (post && slice_eq_cstr(p, "/login"))
+        return start(w, r, login_post_work, login_post_finish, 0);
+    if (post && slice_eq_cstr(p, "/logout"))
+        return start(w, r, logout_work, logout_finish, 0);
+    if (post && (slice_eq_cstr(p, "/online/kick") || slice_eq_cstr(p, "/online/message") ||
+                 slice_eq_cstr(p, "/online/broadcast")))
+        return start(w, r, online_action_work, online_action_finish, 0);
+    if (get && slice_eq_cstr(p, "/users"))
+        return start(w, r, users_work, users_finish, 0);
+    if (get && slice_eq_cstr(p, "/users/new"))
+        return start(w, r, user_get_work, user_get_finish, 0);
+    if (post && slice_eq_cstr(p, "/users/new"))
+        return start(w, r, user_post_work, user_post_finish, 0);
+    if (path_param_int(p, "/users/", &id) == 0) {
+        slice rest = slice_drop(p, 7);
+        while (rest.n && rest.p[0] != '/')
+            rest = slice_drop(rest, 1);
+        if (get && rest.n == 0)
+            return start(w, r, user_get_work, user_get_finish, id);
+        if (post && rest.n == 0)
+            return start(w, r, user_post_work, user_post_finish, id);
+        if (post && slice_eq_cstr(rest, "/delete"))
+            return start(w, r, user_delete_work, user_delete_finish, id);
+    }
+    if (get && slice_eq_cstr(p, "/settings"))
+        return start(w, r, NULL, settings_finish, 0);
+    if (post && (slice_eq_cstr(p, "/settings")))
+        return start(w, r, settings_post_work, settings_post_finish, 0);
+    if (post && slice_eq_cstr(p, "/settings/rotate"))
+        return start(w, r, settings_rotate_work, settings_post_finish, 0);
+    if (get && slice_eq_cstr(p, "/tokens"))
+        return start(w, r, tokens_work, tokens_finish, 0);
+    if (post && slice_eq_cstr(p, "/tokens"))
+        return start(w, r, tokens_post_work, tokens_post_finish, 0);
+    if (post && path_param_int(p, "/tokens/", &id) == 0)
+        return start(w, r, token_delete_work, token_delete_finish, id);
+    if (get && slice_eq_cstr(p, "/account"))
+        return start(w, r, NULL, account_finish, 0);
+    if (post && slice_eq_cstr(p, "/account/password"))
+        return start(w, r, password_work, password_finish, 0);
+    return 0;
+}

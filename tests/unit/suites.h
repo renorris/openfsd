@@ -9,7 +9,8 @@
     X(crypto)       \
     X(net)          \
     X(fsd)          \
-    X(app)
+    X(app)          \
+    X(web)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

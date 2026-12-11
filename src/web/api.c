@@ -1,0 +1,736 @@
+/* JSON API v1. Request/response shapes match main's web/ handlers so existing
+ * tools keep working; new endpoints are documented in docs/http-api.md.
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/json.h"
+#include "web/internal.h"
+
+#define MAX_TOKS 256
+
+/* ---- shared plumbing ---- */
+
+static void api_finish(wreq *q)
+{
+    if (q->disconnect_cid > 0)
+        fsd_disconnect_cid(q->w->dep.fsd, q->disconnect_cid, q->str2[0] ? q->str2 : "Account changed");
+    if (q->status >= 200 && q->status < 300)
+        respond_api_ok(q->r, q->status, q->out.len ? &q->out : NULL);
+    else
+        respond_api_error(q->r, q->status ? q->status : 500, q->msg[0] ? q->msg : "internal server error");
+    wreq_free(q);
+}
+
+static void fail(wreq *q, int status, const char *msg)
+{
+    size_t n = strlen(msg);
+    q->status = status;
+    if (n >= sizeof q->msg)
+        n = sizeof q->msg - 1;
+    memcpy(q->msg, msg, n);
+    q->msg[n] = '\0';
+}
+
+/* Bearer auth gate, with main's messages. */
+static int require(wreq *q, int rating)
+{
+    if (q->bearer[0] == '\0') {
+        fail(q, 400, "bad bearer token");
+        return 0;
+    }
+    if (!q->v.authed) {
+        fail(q, 401, "invalid bearer token");
+        return 0;
+    }
+    if (q->v.u.network_rating < rating) {
+        fail(q, 403, "forbidden");
+        return 0;
+    }
+    return 1;
+}
+
+static int parse_body(wreq *q, json_tok *t)
+{
+    if (json_parse(http_body(q->r), t, MAX_TOKS) < 0 || t[0].kind != JSON_OBJECT) {
+        fail(q, 400, "invalid JSON body");
+        return -1;
+    }
+    return 0;
+}
+
+static int get_int(const json_tok *t, const char *key, int64_t min, int64_t max, int64_t *out)
+{
+    int i = json_get(t, 0, key);
+    return i < 0 ? 1 : json_int(&t[i], min, max, out) == 0 ? 0 : -1; /* 1 = absent, -1 = bad */
+}
+
+static int get_str(const json_tok *t, const char *key, char *out, size_t cap)
+{
+    int i = json_get(t, 0, key);
+    if (i < 0 || t[i].kind == JSON_NULL)
+        return 1;
+    return json_string(&t[i], out, cap) == 0 ? 0 : -1;
+}
+
+static void put_user(buf *b, const db_user *u, int with_meta)
+{
+    buf_puts(b, "{\"cid\":");
+    buf_put_i64(b, u->cid);
+    buf_puts(b, ",\"first_name\":");
+    json_put_string(b, u->first_name);
+    buf_puts(b, ",\"last_name\":");
+    json_put_string(b, u->last_name);
+    buf_puts(b, ",\"network_rating\":");
+    buf_put_i64(b, u->network_rating);
+    if (with_meta) {
+        buf_puts(b, ",\"email\":");
+        json_put_string(b, u->email);
+        buf_puts(b, ",\"pilot_rating\":");
+        buf_put_i64(b, u->pilot_rating);
+        buf_puts(b, ",\"created_at\":\"");
+        put_rfc3339(b, u->created_at);
+        buf_puts(b, "\",\"updated_at\":\"");
+        put_rfc3339(b, u->updated_at);
+        buf_putc(b, '"');
+    }
+    buf_putc(b, '}');
+}
+
+static int sign(wreq *q, const char *type, const db_user *u, long long ttl, buf *out)
+{
+    char key[129];
+    auth_claims c;
+    memset(&c, 0, sizeof c);
+    memcpy(c.token_type, type, strlen(type) + 1);
+    c.cid = u->cid;
+    memcpy(c.first_name, u->first_name, sizeof c.first_name);
+    memcpy(c.last_name, u->last_name, sizeof c.last_name);
+    c.network_rating = u->network_rating;
+    settings_jwt_secret(q->w->dep.s, key);
+    return auth_jwt_sign(key, &c, now_unix(), ttl, out);
+}
+
+/* ---- POST /api/v1/fsd-jwt (and /j): FSD login token ---- */
+
+static void fsdjwt_finish(wreq *q)
+{
+    buf b;
+    buf_init(&b, 4096);
+    if (q->status == 200) {
+        buf_puts(&b, "{\"success\":true,\"token\":");
+        buf_put(&b, q->out.p, q->out.len);
+        buf_putc(&b, '}');
+    } else {
+        buf_puts(&b, "{\"success\":false,\"error_msg\":");
+        json_put_string(&b, q->msg);
+        buf_putc(&b, '}');
+    }
+    respond_json(q->r, q->status, &b);
+    buf_free(&b);
+    wreq_free(q);
+}
+
+static void fsdjwt_work(wreq *q)
+{
+    char cid_s[32], pw[256];
+    int cid;
+    buf tok;
+    if (form_or_json(q->r, "cid", cid_s, sizeof cid_s) != 0 || form_or_json(q->r, "password", pw, sizeof pw) != 0 ||
+        slice_to_int(slice_cstr(cid_s), 1, 2147483647, &cid) != 0) {
+        fail(q, 400, "Invalid CID");
+        return;
+    }
+    /* main issued this token without checking the password; we check it. */
+    if (auth_check_password(q->w->dep.a, cid, slice_cstr(pw), &q->user) != 0) {
+        fail(q, 401, "Invalid CID and/or password");
+        return;
+    }
+    if (q->user.network_rating <= FSD_RATING_SUSPENDED) {
+        fail(q, 403, "Certificate suspended or inactive");
+        return;
+    }
+    buf_init(&tok, 4096);
+    if (sign(q, "fsd", &q->user, 300, &tok) != 0) {
+        buf_free(&tok);
+        fail(q, 500, "Internal server error");
+        return;
+    }
+    json_put_string_n(&q->out, tok.p, tok.len);
+    buf_free(&tok);
+    q->status = 200;
+}
+
+/* ---- POST /api/v1/auth/login, /auth/refresh ---- */
+
+static void login_work(wreq *q)
+{
+    json_tok t[MAX_TOKS];
+    int64_t cid;
+    char pw[256];
+    int remember = 0, i;
+    buf a, rf;
+    if (parse_body(q, t) != 0)
+        return;
+    if (get_int(t, "cid", 1, 2147483647, &cid) != 0 || get_str(t, "password", pw, sizeof pw) != 0) {
+        fail(q, 400, "invalid JSON body");
+        return;
+    }
+    i = json_get(t, 0, "remember_me");
+    if (i >= 0)
+        json_bool(&t[i], &remember);
+    if (auth_check_password(q->w->dep.a, (int)cid, slice_cstr(pw), &q->user) != 0 ||
+        q->user.network_rating < FSD_RATING_OBSERVER) {
+        fail(q, 401, "Bad CID and/or password");
+        return;
+    }
+    buf_init(&a, 4096);
+    buf_init(&rf, 4096);
+    if (sign(q, "access", &q->user, 15 * 60, &a) != 0 ||
+        sign(q, "refresh", &q->user, remember ? 30LL * 24 * 3600 : 24LL * 3600, &rf) != 0) {
+        fail(q, 500, "internal server error");
+    } else {
+        buf_puts(&q->out, "{\"access_token\":");
+        json_put_string_n(&q->out, a.p, a.len);
+        buf_puts(&q->out, ",\"refresh_token\":");
+        json_put_string_n(&q->out, rf.p, rf.len);
+        buf_putc(&q->out, '}');
+        q->status = 200;
+    }
+    buf_free(&a);
+    buf_free(&rf);
+}
+
+static void refresh_work(wreq *q)
+{
+    json_tok t[MAX_TOKS];
+    char tok[2048], key[129];
+    auth_claims c;
+    buf a;
+    if (parse_body(q, t) != 0)
+        return;
+    if (get_str(t, "refresh_token", tok, sizeof tok) != 0) {
+        fail(q, 400, "invalid JSON body");
+        return;
+    }
+    settings_jwt_secret(q->w->dep.s, key);
+    if (auth_jwt_verify(key, slice_cstr(tok), now_unix(), &c) != 0 || strcmp(c.token_type, "refresh") != 0 ||
+        db_user_get(q->w->dep.d, c.cid, &q->user) != 0 || q->user.network_rating < FSD_RATING_OBSERVER) {
+        fail(q, 401, "bad token");
+        return;
+    }
+    buf_init(&a, 4096);
+    if (sign(q, "access", &q->user, 15 * 60, &a) != 0) {
+        fail(q, 500, "internal server error");
+    } else {
+        buf_puts(&q->out, "{\"access_token\":");
+        json_put_string_n(&q->out, a.p, a.len);
+        buf_putc(&q->out, '}');
+        q->status = 200;
+    }
+    buf_free(&a);
+}
+
+/* ---- users ---- */
+
+static void user_load_work(wreq *q)
+{
+    json_tok t[MAX_TOKS];
+    int64_t cid;
+    if (!require(q, FSD_RATING_INACTIVE) || parse_body(q, t) != 0)
+        return;
+    if (get_int(t, "cid", 1, 2147483647, &cid) != 0) {
+        fail(q, 400, "invalid JSON body");
+        return;
+    }
+    if (cid != q->v.u.cid && q->v.u.network_rating < FSD_RATING_SUPERVISOR) {
+        fail(q, 403, "forbidden");
+        return;
+    }
+    if (db_user_get(q->w->dep.d, (int)cid, &q->user) != 0) {
+        fail(q, 404, "not found");
+        return;
+    }
+    put_user(&q->out, &q->user, 0);
+    q->status = 200;
+}
+
+/* Apply optional fields from t to u. Returns 0, or fails q. Sets
+ * *pw_changed. Enforces: an editor cannot grant more than their rating. */
+static int apply_user_fields(wreq *q, const json_tok *t, db_user *u, int *pw_changed)
+{
+    char pw[256];
+    int64_t rating;
+    int rc;
+    *pw_changed = 0;
+    rc = get_str(t, "password", pw, sizeof pw);
+    if (rc < 0) {
+        fail(q, 400, "invalid JSON body");
+        return -1;
+    }
+    if (rc == 0) {
+        if (strlen(pw) < AUTH_MIN_PASSWORD) {
+            fail(q, 400, "password must be at least 8 characters");
+            return -1;
+        }
+        if (auth_hash_password(slice_cstr(pw), u->password_hash) != 0) {
+            fail(q, 500, "internal server error");
+            return -1;
+        }
+        *pw_changed = 1;
+    }
+    if (get_str(t, "first_name", u->first_name, sizeof u->first_name) < 0 ||
+        get_str(t, "last_name", u->last_name, sizeof u->last_name) < 0 ||
+        get_str(t, "email", u->email, sizeof u->email) < 0) {
+        fail(q, 400, "invalid JSON body");
+        return -1;
+    }
+    rc = get_int(t, "network_rating", -1, 12, &rating);
+    if (rc < 0) {
+        fail(q, 400, "invalid JSON body");
+        return -1;
+    }
+    if (rc == 0) {
+        if (rating > q->v.u.network_rating) {
+            fail(q, 403, "cannot grant a network rating higher than your own");
+            return -1;
+        }
+        u->network_rating = (int)rating;
+    }
+    rc = get_int(t, "pilot_rating", 0, 255, &rating);
+    if (rc == 0)
+        u->pilot_rating = (int)rating;
+    return 0;
+}
+
+static void user_update_work(wreq *q)
+{
+    json_tok t[MAX_TOKS];
+    int64_t cid;
+    int pw_changed, old_rating;
+    if (!require(q, FSD_RATING_SUPERVISOR) || parse_body(q, t) != 0)
+        return;
+    if (get_int(t, "cid", 1, 2147483647, &cid) != 0) {
+        fail(q, 400, "invalid JSON body");
+        return;
+    }
+    if (db_user_get(q->w->dep.d, (int)cid, &q->user) != 0) {
+        fail(q, 404, "not found");
+        return;
+    }
+    if (q->user.network_rating > q->v.u.network_rating) {
+        fail(q, 403, "cannot update user with higher network rating");
+        return;
+    }
+    old_rating = q->user.network_rating;
+    if (apply_user_fields(q, t, &q->user, &pw_changed) != 0)
+        return;
+    if (db_user_update(q->w->dep.d, &q->user) != 0) {
+        fail(q, 500, "internal server error");
+        return;
+    }
+    if (pw_changed || q->user.network_rating < old_rating) {
+        db_session_delete_cid(q->w->dep.d, q->user.cid);
+        q->disconnect_cid = q->user.cid;
+        memcpy(q->str2, "Your account was changed by a supervisor", 41);
+    }
+    put_user(&q->out, &q->user, 0);
+    q->status = 200;
+}
+
+static void user_create_work(wreq *q)
+{
+    json_tok t[MAX_TOKS];
+    int pw_changed;
+    int64_t rating;
+    if (!require(q, FSD_RATING_SUPERVISOR) || parse_body(q, t) != 0)
+        return;
+    memset(&q->user, 0, sizeof q->user);
+    if (get_int(t, "network_rating", -1, 12, &rating) != 0 || json_get(t, 0, "password") < 0) {
+        fail(q, 400, "invalid JSON body");
+        return;
+    }
+    if (apply_user_fields(q, t, &q->user, &pw_changed) != 0)
+        return;
+    if (db_user_create(q->w->dep.d, &q->user) != 0) {
+        fail(q, 500, "internal server error");
+        return;
+    }
+    put_user(&q->out, &q->user, 0);
+    q->status = 201;
+}
+
+/* GET /api/v1/users?query=&page= */
+static void users_list_work(wreq *q)
+{
+    char query[128] = "", page_s[16] = "";
+    int i;
+    if (!require(q, FSD_RATING_SUPERVISOR))
+        return;
+    http_form_get(http_query(q->r), "query", query, sizeof query);
+    q->page = 1;
+    if (http_form_get(http_query(q->r), "page", page_s, sizeof page_s) == 0)
+        slice_to_int(slice_cstr(page_s), 1, 1000000, &q->page);
+    if (db_user_list(q->w->dep.d, query, (q->page - 1) * LIST_PAGE, q->users, LIST_PAGE, &q->n, &q->total) != 0) {
+        fail(q, 500, "internal server error");
+        return;
+    }
+    buf_puts(&q->out, "{\"users\":[");
+    for (i = 0; i < q->n; i++) {
+        if (i)
+            buf_putc(&q->out, ',');
+        put_user(&q->out, &q->users[i], 1);
+    }
+    buf_puts(&q->out, "],\"total\":");
+    buf_put_i64(&q->out, q->total);
+    buf_puts(&q->out, ",\"page\":");
+    buf_put_i64(&q->out, q->page);
+    buf_puts(&q->out, ",\"page_size\":");
+    buf_put_i64(&q->out, LIST_PAGE);
+    buf_putc(&q->out, '}');
+    q->status = 200;
+}
+
+/* DELETE /api/v1/user/{cid} */
+static void user_delete_work(wreq *q)
+{
+    if (!require(q, FSD_RATING_SUPERVISOR))
+        return;
+    if (q->cid == q->v.u.cid) {
+        fail(q, 400, "cannot delete yourself");
+        return;
+    }
+    if (db_user_get(q->w->dep.d, q->cid, &q->user) != 0) {
+        fail(q, 404, "not found");
+        return;
+    }
+    if (q->user.network_rating > q->v.u.network_rating) {
+        fail(q, 403, "cannot delete user with higher network rating");
+        return;
+    }
+    if (db_user_delete(q->w->dep.d, q->cid) != 0) {
+        fail(q, 500, "internal server error");
+        return;
+    }
+    q->disconnect_cid = q->cid;
+    memcpy(q->str2, "Account deleted", 16);
+    q->status = 200;
+}
+
+/* ---- config ---- */
+
+static void config_load_work(wreq *q)
+{
+    settings_data sd;
+    static const char *const keys[] = {SETTINGS_KEY_WELCOME, SETTINGS_KEY_IDENT, SETTINGS_KEY_HOSTNAME,
+                                       SETTINGS_KEY_LOCATION, SETTINGS_KEY_BASE_URL};
+    size_t i;
+    if (!require(q, FSD_RATING_ADMINISTRATOR))
+        return;
+    settings_get(q->w->dep.s, &sd);
+    buf_puts(&q->out, "{\"key_value_pairs\":[");
+    for (i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+        if (i)
+            buf_putc(&q->out, ',');
+        buf_puts(&q->out, "{\"key\":");
+        json_put_string(&q->out, keys[i]);
+        buf_puts(&q->out, ",\"value\":");
+        json_put_string(&q->out, settings_field(&sd, keys[i], NULL));
+        buf_putc(&q->out, '}');
+    }
+    buf_puts(&q->out, "]}");
+    q->status = 200;
+}
+
+static void config_update_work(wreq *q)
+{
+    json_tok t[MAX_TOKS];
+    int arr, i;
+    char key[64];
+    if (!require(q, FSD_RATING_ADMINISTRATOR) || parse_body(q, t) != 0)
+        return;
+    arr = json_get(t, 0, "key_value_pairs");
+    if (arr < 0 || t[arr].kind != JSON_ARRAY) {
+        fail(q, 400, "invalid JSON body");
+        return;
+    }
+    for (i = 0; i < t[arr].size; i++) {
+        int kv = json_at(t, arr, i), ki = json_get(t, kv, "key"), vi = json_get(t, kv, "value"), rc;
+        if (ki < 0 || vi < 0 || json_string(&t[ki], key, sizeof key) != 0 ||
+            json_string(&t[vi], q->str, sizeof q->str) != 0) {
+            fail(q, 400, "invalid JSON body");
+            return;
+        }
+        rc = settings_set(q->w->dep.s, key, q->str);
+        if (rc == -2) {
+            fail(q, 400, "unknown key or value too long");
+            return;
+        }
+        if (rc != 0) {
+            fail(q, 500, "Error writing key/value into persistent storage");
+            return;
+        }
+    }
+    q->status = 200;
+}
+
+static void config_rotate_work(wreq *q)
+{
+    if (!require(q, FSD_RATING_ADMINISTRATOR))
+        return;
+    if (settings_rotate_secret(q->w->dep.s) != 0) {
+        fail(q, 500, "internal server error");
+        return;
+    }
+    db_session_purge(q->w->dep.d, 1LL << 62); /* sign everyone out of the web too */
+    q->status = 200;
+}
+
+/* Parse "YYYY-MM-DDTHH:MM:SS[.fff]Z" to unix seconds. */
+static int parse_rfc3339(const char *s, long long *out)
+{
+    int y, mo, d, h, mi, se;
+    long long days;
+    if (strlen(s) < 20)
+        return -1;
+    if (slice_to_int(slice_make(s, 4), 1970, 9999, &y) != 0 || s[4] != '-' ||
+        slice_to_int(slice_make(s + 5, 2), 1, 12, &mo) != 0 || s[7] != '-' ||
+        slice_to_int(slice_make(s + 8, 2), 1, 31, &d) != 0 || (s[10] != 'T' && s[10] != ' ') ||
+        slice_to_int(slice_make(s + 11, 2), 0, 23, &h) != 0 || s[13] != ':' ||
+        slice_to_int(slice_make(s + 14, 2), 0, 59, &mi) != 0 || s[16] != ':' ||
+        slice_to_int(slice_make(s + 17, 2), 0, 60, &se) != 0)
+        return -1;
+    /* days from civil (Howard Hinnant) */
+    {
+        int yy = y - (mo <= 2);
+        int era = yy / 400;
+        int yoe = yy - era * 400;
+        int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+        int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        days = (long long)era * 146097 + doe - 719468;
+    }
+    *out = days * 86400 + h * 3600 + mi * 60 + se;
+    return 0;
+}
+
+/* main's createtoken: now returns a revocable API token. */
+static void config_createtoken_work(wreq *q)
+{
+    json_tok t[MAX_TOKS];
+    char when[64], tok[64];
+    long long exp;
+    if (!require(q, FSD_RATING_ADMINISTRATOR) || parse_body(q, t) != 0)
+        return;
+    if (get_str(t, "expiry_date_time", when, sizeof when) != 0 || parse_rfc3339(when, &exp) != 0) {
+        fail(q, 400, "invalid JSON body");
+        return;
+    }
+    if (exp <= now_unix()) {
+        fail(q, 400, "expiry_date_time cannot be in the past");
+        return;
+    }
+    if (auth_api_token_create(q->w->dep.a, q->v.u.cid, "api (config/createtoken)", exp, tok, &q->id) != 0) {
+        fail(q, 500, "internal server error");
+        return;
+    }
+    buf_puts(&q->out, "{\"token\":");
+    json_put_string(&q->out, tok);
+    buf_putc(&q->out, '}');
+    q->status = 200;
+}
+
+/* ---- API tokens (own) ---- */
+
+static void tokens_list_work(wreq *q)
+{
+    int i;
+    if (!require(q, FSD_RATING_OBSERVER))
+        return;
+    if (db_token_list(q->w->dep.d, q->v.u.cid, q->toks, MAX_TOKENS, &q->n) != 0) {
+        fail(q, 500, "internal server error");
+        return;
+    }
+    buf_puts(&q->out, "{\"tokens\":[");
+    for (i = 0; i < q->n; i++) {
+        db_token *k = &q->toks[i];
+        if (i)
+            buf_putc(&q->out, ',');
+        buf_puts(&q->out, "{\"id\":");
+        buf_put_i64(&q->out, k->id);
+        buf_puts(&q->out, ",\"name\":");
+        json_put_string(&q->out, k->name);
+        buf_puts(&q->out, ",\"created_at\":\"");
+        put_rfc3339(&q->out, k->created_at);
+        buf_puts(&q->out, "\",\"expires_at\":");
+        if (k->expires_at) {
+            buf_putc(&q->out, '"');
+            put_rfc3339(&q->out, k->expires_at);
+            buf_putc(&q->out, '"');
+        } else {
+            buf_puts(&q->out, "null");
+        }
+        buf_puts(&q->out, ",\"last_used_at\":");
+        if (k->last_used_at) {
+            buf_putc(&q->out, '"');
+            put_rfc3339(&q->out, k->last_used_at);
+            buf_putc(&q->out, '"');
+        } else {
+            buf_puts(&q->out, "null");
+        }
+        buf_putc(&q->out, '}');
+    }
+    buf_puts(&q->out, "]}");
+    q->status = 200;
+}
+
+static void tokens_create_work(wreq *q)
+{
+    json_tok t[MAX_TOKS];
+    char name[DB_NAME_MAX], tok[64];
+    int64_t days = 0;
+    if (!require(q, FSD_RATING_OBSERVER) || parse_body(q, t) != 0)
+        return;
+    if (get_str(t, "name", name, sizeof name) != 0 || name[0] == '\0' ||
+        get_int(t, "expires_in_days", 1, 3650, &days) < 0) {
+        fail(q, 400, "invalid JSON body (need name, optional expires_in_days)");
+        return;
+    }
+    if (auth_api_token_create(q->w->dep.a, q->v.u.cid, name, days ? now_unix() + days * 86400 : 0, tok, &q->id) !=
+        0) {
+        fail(q, 500, "internal server error");
+        return;
+    }
+    buf_puts(&q->out, "{\"id\":");
+    buf_put_i64(&q->out, q->id);
+    buf_puts(&q->out, ",\"token\":");
+    json_put_string(&q->out, tok);
+    buf_putc(&q->out, '}');
+    q->status = 201;
+}
+
+static void tokens_delete_work(wreq *q)
+{
+    if (!require(q, FSD_RATING_OBSERVER))
+        return;
+    if (db_token_delete(q->w->dep.d, q->cid, q->v.u.cid) != 0) {
+        fail(q, 404, "not found");
+        return;
+    }
+    q->status = 200;
+}
+
+/* ---- FSD connection control (loop side does the work) ---- */
+
+static void fsdconn_work(wreq *q)
+{
+    char field[64];
+    if (!require(q, FSD_RATING_SUPERVISOR))
+        return;
+    /* str2 = callsign (if any), str = text/reason */
+    if (form_or_json(q->r, "callsign", field, sizeof field) == 0) {
+        memcpy(q->str2, field, strlen(field) + 1);
+    }
+    if (form_or_json(q->r, "reason", q->str, sizeof q->str) != 0 &&
+        form_or_json(q->r, "text", q->str, sizeof q->str) != 0)
+        q->str[0] = '\0';
+    q->status = 200;
+}
+
+static void kick_finish(wreq *q)
+{
+    if (q->status == 200) {
+        if (q->str2[0] == '\0') {
+            fail(q, 400, "invalid JSON body");
+        } else if (fsd_kick(q->w->dep.fsd, slice_cstr(q->str2), q->str[0] ? q->str : "Disconnected by a supervisor") !=
+                   0) {
+            fail(q, 404, "Callsign not found");
+        }
+        q->str2[0] = '\0';
+    }
+    api_finish(q);
+}
+
+static void message_finish(wreq *q)
+{
+    if (q->status == 200) {
+        if (q->str2[0] == '\0' || q->str[0] == '\0')
+            fail(q, 400, "need callsign and text");
+        else if (fsd_message(q->w->dep.fsd, slice_cstr(q->str2), q->str) != 0)
+            fail(q, 404, "Callsign not found");
+        q->str2[0] = '\0';
+    }
+    api_finish(q);
+}
+
+static void broadcast_finish(wreq *q)
+{
+    if (q->status == 200) {
+        if (q->str[0] == '\0')
+            fail(q, 400, "need text");
+        else
+            fsd_broadcast(q->w->dep.fsd, q->str);
+        q->str2[0] = '\0';
+    }
+    api_finish(q);
+}
+
+/* ---- routing ---- */
+
+static int start(web *w, http_req *r, wreq_fn work, wreq_fn finish, int cid)
+{
+    wreq *q = wreq_new(w, r, work, finish);
+    if (q) {
+        q->cid = cid;
+        wreq_submit(q);
+    }
+    return 1;
+}
+
+int api_route(web *w, http_req *r)
+{
+    slice m = http_method(r), p = http_path(r);
+    int post = slice_eq_cstr(m, "POST"), get = slice_eq_cstr(m, "GET"), id = 0;
+
+    if (!slice_has_prefix(p, "/api/v1/") && !slice_eq_cstr(p, "/j"))
+        return 0;
+    if (post && (slice_eq_cstr(p, "/api/v1/fsd-jwt") || slice_eq_cstr(p, "/j")))
+        return start(w, r, fsdjwt_work, fsdjwt_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/auth/login"))
+        return start(w, r, login_work, api_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/auth/refresh"))
+        return start(w, r, refresh_work, api_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/user/load"))
+        return start(w, r, user_load_work, api_finish, 0);
+    if (slice_eq_cstr(m, "PATCH") && slice_eq_cstr(p, "/api/v1/user/update"))
+        return start(w, r, user_update_work, api_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/user/create"))
+        return start(w, r, user_create_work, api_finish, 0);
+    if (get && slice_eq_cstr(p, "/api/v1/users"))
+        return start(w, r, users_list_work, api_finish, 0);
+    if (slice_eq_cstr(m, "DELETE") && path_param_int(p, "/api/v1/user/", &id) == 0)
+        return start(w, r, user_delete_work, api_finish, id);
+    if (get && slice_eq_cstr(p, "/api/v1/config/load"))
+        return start(w, r, config_load_work, api_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/config/update"))
+        return start(w, r, config_update_work, api_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/config/resetsecretkey"))
+        return start(w, r, config_rotate_work, api_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/config/createtoken"))
+        return start(w, r, config_createtoken_work, api_finish, 0);
+    if (get && slice_eq_cstr(p, "/api/v1/tokens"))
+        return start(w, r, tokens_list_work, api_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/tokens"))
+        return start(w, r, tokens_create_work, api_finish, 0);
+    if (slice_eq_cstr(m, "DELETE") && path_param_int(p, "/api/v1/tokens/", &id) == 0)
+        return start(w, r, tokens_delete_work, api_finish, id);
+    if (post && slice_eq_cstr(p, "/api/v1/fsdconn/kickuser"))
+        return start(w, r, fsdconn_work, kick_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/fsdconn/message"))
+        return start(w, r, fsdconn_work, message_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/fsdconn/broadcast"))
+        return start(w, r, fsdconn_work, broadcast_finish, 0);
+    if (slice_has_prefix(p, "/api/v1/data/") || slice_eq_cstr(p, "/api/v1/online") || slice_eq_cstr(p, "/api/v1/live"))
+        return 0; /* data_route handles GET; other methods fall through to 404 */
+    respond_api_error(r, 404, "not found");
+    return 1;
+}

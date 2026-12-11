@@ -1,0 +1,84 @@
+/* HTTP/1.1 server on the shared event loop.
+ *
+ * One request per connection at a time (keep-alive, no pipelined dispatch).
+ * The handler runs on the loop thread and must call http_respond() exactly
+ * once, either before returning or later (after a worker job finishes), or
+ * start a stream with http_stream_begin() and end it with http_stream_end().
+ * If the client goes away first, a later http_respond() just frees the
+ * request. Request data stays valid until the request is answered.
+ *
+ * Limits: request head (line + headers), body and queued output are all
+ * bounded; chunked request bodies are refused with 411.
+ */
+#ifndef OPENFSD_HTTP_HTTP_H
+#define OPENFSD_HTTP_HTTP_H
+
+#include <stddef.h>
+
+#include "core/buf.h"
+#include "core/slice.h"
+#include "net/loop.h"
+
+typedef struct http_server http_server;
+typedef struct http_req http_req;
+
+typedef void (*http_handler)(void *ctx, http_req *r);
+
+typedef struct {
+    const char *listen_addr;   /* ":8000" */
+    size_t max_head;           /* default 16 KiB */
+    size_t max_body;           /* default 1 MiB */
+    size_t out_limit;          /* per connection, default 32 MiB */
+    int idle_timeout_ms;       /* keep-alive idle, default 30 s */
+    int head_timeout_ms;       /* time to receive a full request, default 10 s */
+    http_handler handler;
+    void *ctx;
+} http_config;
+
+void http_config_defaults(http_config *c);
+http_server *http_start(const http_config *cfg, loop *l, int *bound_port);
+/* Free closed connections. Call after every loop iteration. */
+void http_flush(http_server *s);
+/* Timeouts. Call about once a second. */
+void http_tick(http_server *s);
+void http_stop(http_server *s);
+
+/* ---- request ---- */
+slice http_method(const http_req *r);
+slice http_path(const http_req *r);   /* raw, without the query */
+slice http_query(const http_req *r);  /* after '?', raw */
+slice http_body(const http_req *r);
+slice http_header(const http_req *r, const char *name); /* case-insensitive; empty if absent */
+const char *http_peer_ip(const http_req *r);
+int http_is_head(const http_req *r);
+/* Per-request pointer for the handler's own use. */
+void http_set_user(http_req *r, void *user);
+void *http_user(const http_req *r);
+
+/* ---- response ---- */
+/* extra_headers: zero or more "Name: value\r\n" lines, or NULL. */
+void http_respond(http_req *r, int status, const char *content_type, const char *extra_headers, const void *body,
+                  size_t n);
+void http_respond_buf(http_req *r, int status, const char *content_type, const char *extra_headers, const buf *b);
+
+/* Streaming (Server-Sent Events). on_close runs if the client disconnects or
+ * overflows its output; after it the request is gone (do not end it). */
+int http_stream_begin(http_req *r, const char *content_type, const char *extra_headers,
+                      void (*on_close)(void *ud), void *ud);
+/* 0, or -1 if the connection is gone (on_close has run or will run). */
+int http_stream_write(http_req *r, const void *p, size_t n);
+void http_stream_end(http_req *r);
+
+/* ---- helpers ---- */
+/* Value of `key` in an application/x-www-form-urlencoded string (query or
+ * body), percent-decoded into out. 0 if present, -1 if absent or too long. */
+int http_form_get(slice form, const char *key, char *out, size_t cap);
+/* Cookie value by name. 0 if present. */
+int http_cookie_get(const http_req *r, const char *name, char *out, size_t cap);
+/* Append HTML-escaped text. */
+void html_put(buf *b, const char *s);
+void html_put_n(buf *b, const char *s, size_t n);
+/* Append URL-encoded (form) text. */
+void url_put(buf *b, const char *s);
+
+#endif
