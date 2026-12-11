@@ -321,6 +321,148 @@ static void test_trusted_proxy_cap(void)
     hs_stop(&h);
 }
 
+/* ---- slow and stuck clients ---- */
+
+static sock_t open_stream(hs *h)
+{
+    sock_t c = client(h);
+    char got[1024];
+    send_all(h, c, "GET /stream HTTP/1.1\r\n\r\n", 24);
+    read_until(h, c, got, sizeof got, "\r\n\r\n", 1, 2000, NULL);
+    return c;
+}
+
+static void test_stream_discards_input(void)
+{
+    hs h;
+    http_config cfg;
+    sock_t c;
+    static char junk[64 * 1024];
+    char got[256];
+    size_t sent = 0;
+    long long end;
+    http_config_defaults(&cfg);
+    T_CASE("input after an event stream starts is drained, not buffered");
+    T_EQ_INT(hs_start(&h, &cfg), 0);
+    c = open_stream(&h);
+    T_ASSERT(h.stream != NULL);
+    memset(junk, 'j', sizeof junk);
+    end = loop_now_ms() + 5000;
+    while (sent < 8u * 1024 * 1024 && loop_now_ms() < end) {
+        long w = sock_send(c, junk, sizeof junk);
+        if (w > 0)
+            sent += (size_t)w;
+        else
+            pass(&h, 1);
+    }
+    /* Before: reads paused once ~1 MiB was buffered, so this stalled. */
+    T_ASSERT(sent >= 8u * 1024 * 1024);
+    T_EQ_INT(h.stream_closed, 0);
+    if (h.stream)
+        T_EQ_INT(http_stream_write(h.stream, "data: x\n\n", 9), 0);
+    read_until(&h, c, got, sizeof got, "data: x", 1, 2000, NULL);
+    T_ASSERT(strstr(got, "data: x") != NULL);
+    sock_close(c);
+    end = loop_now_ms() + 3000;
+    while (h.stream_closed == 0 && loop_now_ms() < end)
+        pass(&h, 10); /* drains what is left, then sees the FIN */
+    T_EQ_INT(h.stream_closed, 1);
+    hs_stop(&h);
+}
+
+/* Write to the stream until the client (which never reads) is behind. */
+static void fill_stream(hs *h, size_t total)
+{
+    static char chunk[64 * 1024];
+    size_t w = 0;
+    memset(chunk, 'd', sizeof chunk);
+    while (w < total && h->stream != NULL) {
+        if (http_stream_write(h->stream, chunk, sizeof chunk) != 0)
+            break;
+        w += sizeof chunk;
+    }
+}
+
+static void test_stream_slow_reader(void)
+{
+    hs h;
+    http_config cfg;
+    sock_t c;
+    http_config_defaults(&cfg);
+    cfg.idle_timeout_ms = 200;
+    cfg.stream_out_limit = 64u * 1024 * 1024;
+    T_CASE("a stream subscriber that stops reading is closed by the timer");
+    T_EQ_INT(hs_start(&h, &cfg), 0);
+    c = open_stream(&h);
+    fill_stream(&h, 16u * 1024 * 1024);
+    T_EQ_INT(h.stream_closed, 0);
+    pass(&h, 300);
+    http_tick(h.srv);
+    T_EQ_INT(h.stream_closed, 1); /* before: held until 32 MiB queued */
+    sock_close(c);
+    hs_stop(&h);
+
+    T_CASE("a stream subscriber may fall behind by at most stream_out_limit");
+    http_config_defaults(&cfg);
+    cfg.stream_out_limit = 256u * 1024;
+    T_EQ_INT(hs_start(&h, &cfg), 0);
+    c = open_stream(&h);
+    fill_stream(&h, 31u * 1024 * 1024);
+    T_EQ_INT(h.stream_closed, 1);
+    sock_close(c);
+    hs_stop(&h);
+}
+
+static void test_handler_timeout(void)
+{
+    hs h;
+    http_config cfg;
+    sock_t c;
+    char got[256];
+    int closed;
+    http_config_defaults(&cfg);
+    cfg.handler_timeout_ms = 100;
+    T_CASE("a request its handler never answers is closed, and a late answer is safe");
+    T_EQ_INT(hs_start(&h, &cfg), 0);
+    c = client(&h);
+    send_all(&h, c, "GET /hold HTTP/1.1\r\n\r\n", 22);
+    pass(&h, 50);
+    T_ASSERT(h.held != NULL);
+    pass(&h, 200);
+    http_tick(h.srv);
+    read_until(&h, c, got, sizeof got, NULL, 0, 1000, &closed);
+    T_EQ_INT(closed, 1);
+    if (h.held) {
+        http_respond(h.held, 200, "text/plain", NULL, "late", 4); /* frees the request */
+        h.held = NULL;
+    }
+    sock_close(c);
+    hs_stop(&h);
+}
+
+static void test_pipelined_behind_held(void)
+{
+    hs h;
+    http_config cfg;
+    sock_t c;
+    char got[4096];
+    http_config_defaults(&cfg);
+    T_CASE("a request pipelined behind a slow one is answered after it");
+    T_EQ_INT(hs_start(&h, &cfg), 0);
+    c = client(&h);
+    send_all(&h, c, "GET /hold HTTP/1.1\r\n\r\nGET /next HTTP/1.1\r\n\r\n", 44);
+    pass(&h, 50);
+    T_EQ_INT(h.calls, 1);
+    if (h.held) {
+        http_respond(h.held, 200, "text/plain", NULL, "held", 4);
+        h.held = NULL;
+    }
+    read_until(&h, c, got, sizeof got, "GET /next", 1, 2000, NULL);
+    T_ASSERT(strstr(got, "held") != NULL && strstr(got, "GET /next") > strstr(got, "held"));
+    sock_close(c);
+    hs_stop(&h);
+}
+
 void suite_http(void)
 {
     test_dispatch_budget();
@@ -328,4 +470,8 @@ void suite_http(void)
     test_trickled_body();
     test_accept_batch();
     test_trusted_proxy_cap();
+    test_stream_discards_input();
+    test_stream_slow_reader();
+    test_handler_timeout();
+    test_pipelined_behind_held();
 }

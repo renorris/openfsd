@@ -38,6 +38,9 @@ struct conn {
     size_t need;       /* bytes the next request needs (head known), or 0 */
     unsigned events;   /* LOOP_READ/LOOP_WRITE currently registered */
     long long last_ms, head_start_ms;
+    long long req_ms;      /* when the current request was dispatched */
+    long long write_ms;    /* last write progress, or when output got queued */
+    long long pending_ms;  /* when output last went from empty to queued */
     char ip[64];
     char group[64];    /* per-address key: the IP, or an IPv6 /64 */
     conn *next, *prev, *grave_next;
@@ -61,6 +64,12 @@ struct http_server {
  * the rest wait for the next pass, so a connect flood cannot keep this
  * callback (and the loop) busy forever. */
 #define ACCEPT_BATCH 64
+/* Bytes read per connection per loop pass. */
+#define READ_BUDGET (256u * 1024)
+/* Idle buffers bigger than this are released (a 1 MiB POST must not pin
+ * 1 MiB for the life of a keep-alive connection). */
+#define IN_KEEP (64u * 1024)
+#define OUT_KEEP (256u * 1024)
 
 void http_config_defaults(http_config *c)
 {
@@ -73,6 +82,8 @@ void http_config_defaults(http_config *c)
     c->head_timeout_ms = 10000;
     c->max_conns = 1024;
     c->max_conns_per_ip = 64;
+    c->handler_timeout_ms = 60000;
+    c->stream_out_limit = 1024u * 1024;
 }
 
 static const char *reason(int status)
@@ -141,15 +152,35 @@ static void conn_close(conn *c)
 
 static size_t in_cap(const conn *c) { return c->srv->cfg.max_head + c->srv->cfg.max_body; }
 
-/* Poll for writes while output is queued, and for reads while the input
- * buffer has room. A full buffer always holds a complete request waiting
- * on a handler or on backpressure (anything else was rejected with 431 or
- * 413), so pausing lets TCP flow control hold a pipelining client back. */
+/* No further request will be read: input is drained and dropped (so a
+ * client cannot park a megabyte behind an event stream, and a FIN is still
+ * seen). */
+static int discarding(const conn *c) { return c->close_after || (c->req != NULL && c->req->streaming); }
+
+/* Room for more input. While a request is with its handler, buffer at most
+ * one more head; otherwise a full request. A full buffer with no request
+ * pending always holds a complete request (anything else got 431 or 413)
+ * that waits on backpressure or the dispatch budget, both of which poll for
+ * writability, so pausing reads lets TCP flow control hold a client back
+ * without ever leaving the connection with nothing to wait for. */
+static size_t in_room(const conn *c)
+{
+    size_t lim = c->req != NULL ? c->srv->cfg.max_head : in_cap(c);
+    return c->in.len < lim ? lim - c->in.len : 0;
+}
+
+/* Note that output is about to be queued (starts the stall clocks). */
+static void out_queue(conn *c)
+{
+    if (c->out.len == 0)
+        c->pending_ms = c->write_ms = loop_now_ms();
+}
+
 static void arm(conn *c)
 {
     /* Leftover requests (c->more) poll for writability too: the socket is
      * almost always writable, so the next pass resumes them. */
-    unsigned want = (c->out.len > 0 || c->more ? LOOP_WRITE : 0u) | (c->in.len < in_cap(c) ? LOOP_READ : 0u);
+    unsigned want = (c->out.len > 0 || c->more ? LOOP_WRITE : 0u) | (discarding(c) || in_room(c) > 0 ? LOOP_READ : 0u);
     if (c->dead)
         return;
     if (want != c->events) {
@@ -168,8 +199,12 @@ static void try_write(conn *c)
             conn_close(c);
             return;
         }
+        if (n > 0)
+            c->write_ms = loop_now_ms();
         buf_consume(&c->out, (size_t)n);
     }
+    if (c->out.len == 0 && c->out.cap > OUT_KEEP)
+        buf_free(&c->out);
     if (c->out.len == 0 && c->close_after) {
         conn_close(c);
         return;
@@ -212,6 +247,7 @@ static slice trim(slice s)
 static void reply_error_close(conn *c, int status)
 {
     buf *o = &c->out;
+    out_queue(c);
     buf_puts(o, "HTTP/1.1 ");
     buf_put_i64(o, status);
     buf_putc(o, ' ');
@@ -311,6 +347,8 @@ static void dispatch(conn *c, size_t *off)
             c->more = 1; /* resume on the next pass */
             return;
         }
+        if (c->head_start_ms == 0)
+            c->head_start_ms = loop_now_ms(); /* leftover bytes of a pipelined request */
         if (c->need && avail < c->need)
             return; /* the body is still arriving */
         hlen = head_len(in, avail, c->scanned);
@@ -397,6 +435,7 @@ static void dispatch(conn *c, size_t *off)
         r->c = c;
         c->req = r;
         c->head_start_ms = 0;
+        c->req_ms = loop_now_ms();
         srv->cfg.handler(srv->cfg.ctx, r);
         /* The handler may have answered synchronously (c->req cleared). */
     }
@@ -410,6 +449,8 @@ static void process_inner(conn *c)
     /* Handlers never touch c->in, and the connection's memory lives until
      * http_flush, so this is safe even if c died meanwhile. */
     buf_consume(&c->in, off);
+    if (c->in.len == 0 && c->in.cap > IN_KEEP)
+        buf_free(&c->in);
 }
 
 /* Dispatch buffered requests. Never re-entered: a handler that answers
@@ -447,8 +488,10 @@ static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
     }
     if (ev & (LOOP_READ | LOOP_ERROR)) {
         char tmp[16384];
-        for (;;) {
-            size_t room = in_cap(c) - c->in.len;
+        size_t total = 0;
+        while (total < READ_BUDGET) {
+            int discard = discarding(c);
+            size_t room = discard ? sizeof tmp : in_room(c);
             long n;
             if (room == 0)
                 break; /* paused until process() drains the buffer */
@@ -459,7 +502,10 @@ static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
                 conn_close(c);
                 return;
             }
+            total += (size_t)n;
             c->last_ms = loop_now_ms();
+            if (discard)
+                continue;
             if (c->head_start_ms == 0 && c->req == NULL)
                 c->head_start_ms = c->last_ms;
             buf_put(&c->in, tmp, (size_t)n);
@@ -578,8 +624,28 @@ void http_tick(http_server *srv)
     conn *c, *next;
     for (c = srv->all; c; c = next) {
         next = c->next;
-        if (c->req != NULL)
-            continue; /* handler or stream owns the timing */
+        if (c->dead)
+            continue; /* closed by an on_close callback in this sweep */
+        /* Slow readers: no write progress for a whole idle period, or (for a
+         * stream, whose output never ends) output that has not drained for
+         * that long. Applies even while a handler or stream owns the
+         * connection. */
+        if (c->out.len > 0 && (now - c->write_ms > srv->cfg.idle_timeout_ms ||
+                               (c->req && c->req->streaming && now - c->pending_ms > srv->cfg.idle_timeout_ms))) {
+            log_info("http: %s is not reading its output; closing", c->ip);
+            conn_close(c);
+            continue;
+        }
+        if (c->req != NULL) {
+            /* A handler that never answers must not hold the connection (and
+             * its per-address slot) forever. A late answer just frees r. */
+            if (!c->req->streaming && srv->cfg.handler_timeout_ms > 0 &&
+                now - c->req_ms > srv->cfg.handler_timeout_ms) {
+                log_warn("http: %s request unanswered after %d ms; closing", c->ip, srv->cfg.handler_timeout_ms);
+                conn_close(c);
+            }
+            continue;
+        }
         if (c->head_start_ms && now - c->head_start_ms > srv->cfg.head_timeout_ms)
             conn_close(c);
         else if (now - c->last_ms > srv->cfg.idle_timeout_ms)
@@ -639,6 +705,7 @@ void http_respond(http_req *r, int status, const char *content_type, const char 
         free_req(r);
         return;
     }
+    out_queue(c);
     put_status(&c->out, status);
     if (content_type) {
         buf_puts(&c->out, "Content-Type: ");
@@ -686,6 +753,7 @@ int http_stream_begin(http_req *r, const char *content_type, const char *extra_h
     r->on_close = on_close;
     r->ud = ud;
     c->keepalive = 0;
+    out_queue(c);
     put_status(&c->out, 200);
     buf_puts(&c->out, "Content-Type: ");
     buf_puts(&c->out, content_type);
@@ -704,6 +772,15 @@ int http_stream_write(http_req *r, const void *p, size_t n)
     conn *c = r->c;
     if (c == NULL || c->dead)
         return -1;
+    /* A subscriber that is behind (output still queued) may lag by at most
+     * stream_out_limit. One write while caught up may be bigger (a full
+     * snapshot), bounded by out_limit. */
+    if (c->out.len > 0 && c->out.len + n > c->srv->cfg.stream_out_limit) {
+        log_warn("http: %s stream fell %lu bytes behind; closing", c->ip, (unsigned long)c->out.len);
+        conn_close(c); /* runs on_close and frees r */
+        return -1;
+    }
+    out_queue(c);
     buf_put(&c->out, p, n);
     if (c->out.err) {
         log_warn("http: %s stream overflow; closing", c->ip);

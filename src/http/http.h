@@ -29,8 +29,13 @@ typedef struct {
     size_t max_head;           /* default 16 KiB */
     size_t max_body;           /* default 1 MiB */
     size_t out_limit;          /* per connection, default 32 MiB */
-    int idle_timeout_ms;       /* keep-alive idle, default 30 s */
+    int idle_timeout_ms;       /* keep-alive idle, and how long queued output may
+                                  make no progress; default 30 s */
     int head_timeout_ms;       /* time to receive a full request, default 10 s */
+    int handler_timeout_ms;    /* close if a handler has not answered, default 60 s;
+                                  0 = never (streams are exempt) */
+    size_t stream_out_limit;   /* how far a stream subscriber may fall behind,
+                                  default 1 MiB; overflow closes it */
     size_t max_conns;          /* default 1024, at most half the fd limit; extra
                                   connections are closed at accept */
     size_t max_conns_per_ip;   /* default 64; IPv6 clients count per /64 */
