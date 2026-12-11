@@ -63,6 +63,10 @@ int crypto_random(void *out, size_t n);
 
 #define BCRYPT_HASH_LEN 60   /* "$2b$10$" + 22 salt + 31 hash */
 #define BCRYPT_DEFAULT_COST 10
+/* bcrypt_verify refuses stored hashes above this cost. Each step doubles the
+ * work: cost 16 is ~2.5 s, cost 31 would be ~a day per login attempt, so a
+ * planted or imported hash could pin every worker thread. */
+#define BCRYPT_MAX_VERIFY_COST 16
 
 /* Hash `password` with a fresh random salt. Writes a NUL-terminated
  * "$2b$<cost>$..." string into out[BCRYPT_HASH_LEN + 1]. 0 on success. */
@@ -70,8 +74,12 @@ int bcrypt_hash(slice password, int cost, char out[BCRYPT_HASH_LEN + 1]);
 /* Hash with a given 16-byte salt and version letter ('a', 'b' or 'y'). */
 int bcrypt_hash_with_salt(slice password, int cost, const unsigned char salt[16], char minor,
                           char out[BCRYPT_HASH_LEN + 1]);
-/* 1 if `password` matches a $2a$/$2b$/$2y$ hash; 0 otherwise or if the hash is malformed. */
+/* 1 if `password` matches a $2a$/$2b$/$2y$ hash; 0 otherwise, if the hash is
+ * malformed, or if its cost exceeds BCRYPT_MAX_VERIFY_COST. Passwords longer
+ * than 72 bytes are truncated, as every bcrypt implementation does. */
 int bcrypt_verify(slice password, slice hash);
+/* Cost field of a well-formed bcrypt hash, or -1. */
+int bcrypt_cost(slice hash);
 
 /* ---- VATSIM client authentication (challenge/response) ------------------ */
 

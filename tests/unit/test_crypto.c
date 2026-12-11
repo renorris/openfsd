@@ -163,6 +163,16 @@ static void test_bcrypt(void)
     T_ASSERT(!bcrypt_verify(slice_cstr(""), slice_cstr("$2a$04$v/Rr4wNgNlSwb6.c1/wWU!urwwbZl5.KgyRarSQoBm23JYHJN7TBi")));
     T_ASSERT(!bcrypt_verify(slice_cstr(""), slice_cstr("$2a$04$v/Rr4wNgNlSwb6.c1/wWU.urwwbZl5.KgyRarSQoBm23JYHJN7TB")));
 
+    T_CASE("bcrypt refuses stored hashes above the verify cost cap (DoS)");
+    /* Same salt and checksum as V[0], with cost 17 and 31. Uncapped, cost 31
+     * is 2^27 times the cost-4 work: about a day of CPU per login attempt. */
+    T_EQ_INT(bcrypt_cost(slice_cstr("$2a$31$v/Rr4wNgNlSwb6.c1/wWU.urwwbZl5.KgyRarSQoBm23JYHJN7TBi")), 31);
+    T_EQ_INT(bcrypt_cost(slice_cstr(V[3].hash)), 10);
+    T_EQ_INT(bcrypt_cost(slice_cstr("nope")), -1);
+    T_ASSERT(!bcrypt_verify(slice_cstr(""), slice_cstr("$2a$31$v/Rr4wNgNlSwb6.c1/wWU.urwwbZl5.KgyRarSQoBm23JYHJN7TBi")));
+    T_ASSERT(!bcrypt_verify(slice_cstr(""), slice_cstr("$2b$17$v/Rr4wNgNlSwb6.c1/wWU.urwwbZl5.KgyRarSQoBm23JYHJN7TBi")));
+    T_ASSERT(!bcrypt_verify(slice_cstr(""), slice_cstr("$2y$39$v/Rr4wNgNlSwb6.c1/wWU.urwwbZl5.KgyRarSQoBm23JYHJN7TBi")));
+
     T_CASE("bcrypt hash roundtrip");
     T_EQ_INT(bcrypt_hash(slice_cstr("s3cret"), 4, h), 0);
     T_EQ_INT(strlen(h), BCRYPT_HASH_LEN);

@@ -4,6 +4,7 @@
 #include <time.h>
 
 #include "core/json.h"
+#include "core/log.h"
 #include "crypto/crypto.h"
 
 static const char JWT_HEADER[] = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
@@ -188,6 +189,9 @@ int auth_check_password(auth *a, int cid, slice password, db_user *u)
         bcrypt_verify(password, slice_cstr(DUMMY_HASH));
         return -1;
     }
+    if (bcrypt_cost(slice_cstr(u->password_hash)) > BCRYPT_MAX_VERIFY_COST)
+        log_warn("auth: CID %d has a bcrypt cost above %d; set a new password for this account", cid,
+                 BCRYPT_MAX_VERIFY_COST);
     return bcrypt_verify(password, slice_cstr(u->password_hash)) == 1 ? 0 : -1;
 }
 
