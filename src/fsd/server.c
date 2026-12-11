@@ -489,7 +489,11 @@ static void process_input(session *s)
         }
         if (line.n > 0 && line.p[line.n - 1] == '\0') /* xPilot/vPilot tolerate one trailing NUL */
             line.n--;
-        if (line.n > 0 && fsd_parse(line, &pkt) == 0) {
+        if (memchr(line.p, '\r', line.n) != NULL || memchr(line.p, '\0', line.n) != NULL) {
+            /* Relayed verbatim, a bare CR would split the line for clients
+             * that frame on CR, letting it carry a forged packet. */
+            sess_error(s, FSD_ERR_SYNTAX, "", "Invalid character in packet");
+        } else if (line.n > 0 && fsd_parse(line, &pkt) == 0) {
             if (s->state == SESS_IDENT) {
                 if (!s->got_ident)
                     handle_ident(s, &pkt);

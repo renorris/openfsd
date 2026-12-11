@@ -9,6 +9,7 @@
     X(crypto)       \
     X(net)          \
     X(fsd)          \
+    X(fsd_sec)      \
     X(app)          \
     X(web)
 
