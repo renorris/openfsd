@@ -659,9 +659,12 @@ static void fsdconn_work(wreq *q)
 
 static void kick_finish(wreq *q)
 {
+    fsd_online o;
     if (q->status == 200) {
         if (q->str2[0] == '\0') {
             fail(q, 400, "invalid JSON body");
+        } else if (fsd_find(q->w->dep.fsd, slice_cstr(q->str2), &o) == 0 && !viewer_can_kick(&q->v, o.cid, o.max_rating)) {
+            fail(q, 403, "cannot kick a user with equal or higher network rating");
         } else if (fsd_kick(q->w->dep.fsd, slice_cstr(q->str2), q->str[0] ? q->str : "Disconnected by a supervisor") !=
                    0) {
             fail(q, 404, "Callsign not found");

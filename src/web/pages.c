@@ -202,13 +202,15 @@ static void row(void *ctx, const fsd_online *o)
     buf_puts(b, "<td>");
     html_put(b, o->client_name[0] ? o->client_name : "—");
     buf_puts(b, "</td>");
-    if (t->can_kick) {
+    if (t->can_kick && viewer_can_kick(&t->q->v, o->cid, o->max_rating)) {
         buf_puts(b, "<td><form method=\"post\" action=\"/online/kick\" class=\"inline\">");
         csrf_field(b, &t->q->v);
         buf_puts(b, "<input type=\"hidden\" name=\"callsign\" value=\"");
         html_put(b, o->callsign);
         buf_puts(b, "\"><input name=\"reason\" placeholder=\"Reason\" size=\"12\">"
                     "<button class=\"danger\">Kick</button></form></td>");
+    } else if (t->can_kick) {
+        buf_puts(b, "<td></td>");
     }
     buf_puts(b, "</tr>");
 }
@@ -279,11 +281,15 @@ static void online_action_finish(wreq *q)
 {
     slice p = http_path(q->r);
     const char *msg;
+    fsd_online o;
     if (q->status != 1) {
         if (!gate(q, FSD_RATING_SUPERVISOR))
             return;
     }
-    if (slice_eq_cstr(p, "/online/kick"))
+    if (slice_eq_cstr(p, "/online/kick") && fsd_find(q->w->dep.fsd, slice_cstr(q->str2), &o) == 0 &&
+        !viewer_can_kick(&q->v, o.cid, o.max_rating))
+        msg = "You cannot disconnect a user at or above your rating.";
+    else if (slice_eq_cstr(p, "/online/kick"))
         msg = fsd_kick(q->w->dep.fsd, slice_cstr(q->str2), q->str[0] ? q->str : "Disconnected by a supervisor") == 0
                   ? "Disconnected."
                   : "That callsign is not online.";

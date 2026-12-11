@@ -496,7 +496,10 @@ paths:
       tags: [fsd]
       operationId: kickUser
       summary: Disconnect a callsign (SUP+)
-      description: The client receives `$!!SERVER:<callsign>:<reason>` before the socket closes.
+      description: |
+        The client receives `$!!SERVER:<callsign>:<reason>` before the socket closes. As with user edits,
+        supervisors can disconnect their own sessions and clients whose account is rated below them;
+        administrators can disconnect anyone. Otherwise `403` (v1.0 let a supervisor kick anyone).
       security: [{ bearer: [] }]
       requestBody:
         required: true

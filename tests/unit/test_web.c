@@ -279,9 +279,15 @@ static int body_is_valid_json(const char *resp)
 static int api_login(stack *st, int cid, const char *pw, char *access, char *refresh, size_t cap)
 {
     static char resp[16384];
-    char body[160];
+    static int n_logins;
+    char body[160], h[128];
+    /* Each login from its own forwarded address, so the per-address password
+     * budget that other cases test is left alone. */
+    snprintf(h, sizeof h, "Content-Type: application/json\r\nX-Forwarded-For: 198.18.%d.%d\r\n", n_logins / 250,
+             n_logins % 250 + 1);
+    n_logins++;
     snprintf(body, sizeof body, "{\"cid\":%d,\"password\":\"%s\"}", cid, pw);
-    req(st, "POST", "/api/v1/auth/login", "Content-Type: application/json\r\n", body, resp, sizeof resp);
+    req(st, "POST", "/api/v1/auth/login", h, body, resp, sizeof resp);
     if (status_of(resp) != 200 || json_field(resp, "access_token", access, cap) != 0)
         return -1;
     return refresh ? json_field(resp, "refresh_token", refresh, cap) : 0;
@@ -565,6 +571,59 @@ void suite_web(void)
         snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", tok);
         req(&st, "POST", "/api/v1/user/load", hdr, "{\"cid\":4}", resp, sizeof resp);
         T_EQ_INT(status_of(resp), 401);
+    }
+
+    T_CASE("security: supervisors cannot kick peers or administrators off FSD");
+    {
+        char sup[2048], admin[2048], csrf[65], body[300];
+        sock_t ac = fsd_login(&st, "$IDADM2:SERVER:de1e:Test:1:0:1:1\r\n#APADM2:SERVER:1:adminpass:1:101:2:Admin\r\n");
+        sock_t pc = fsd_login(&st, "$IDPIL2:SERVER:de1e:Test:1:0:1:1\r\n#APPIL2:SERVER:2:pilotpass:1:101:2:Pilot\r\n");
+        T_EQ_INT((int)fsd_count(st.fsd), 2);
+        T_ASSERT(api_login(&st, 5, "suppass1", sup, NULL, sizeof sup) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", sup);
+        req(&st, "POST", "/api/v1/fsdconn/kickuser", hdr, "{\"callsign\":\"ADM2\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 403);
+        pump(&st, 5);
+        T_EQ_INT((int)fsd_count(st.fsd), 2);
+        req(&st, "POST", "/api/v1/fsdconn/kickuser", hdr, "{\"callsign\":\"PIL2\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        pump(&st, 10);
+        T_EQ_INT((int)fsd_count(st.fsd), 1);
+        /* The overview page offers no kick for ADM2, and refuses one. */
+        T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\n", sup);
+        req(&st, "GET", "/", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "name=\"callsign\" value=\"ADM2\"") == NULL);
+        req(&st, "POST", "/login", "Content-Type: application/x-www-form-urlencoded\r\nX-Forwarded-For: 198.18.99.1\r\n",
+            "cid=5&password=suppass1", resp, sizeof resp);
+        {
+            const char *c = strstr(resp, "Set-Cookie: ");
+            char ck[128];
+            size_t k = 0;
+            T_ASSERT(c != NULL);
+            if (c) {
+                c += 12;
+                while (c[k] && c[k] != ';' && k < sizeof ck - 1)
+                    k++;
+                memcpy(ck, c, k);
+                ck[k] = '\0';
+                snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", ck);
+                req(&st, "GET", "/", hdr, NULL, resp, sizeof resp);
+                T_ASSERT(csrf_of(resp, csrf) == 0);
+                snprintf(body, sizeof body, "csrf=%s&callsign=ADM2&reason=x", csrf);
+                req(&st, "POST", "/online/kick", hdr, body, resp, sizeof resp);
+                T_EQ_INT(status_of(resp), 303);
+                pump(&st, 5);
+                T_EQ_INT((int)fsd_count(st.fsd), 1);
+            }
+        }
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+        req(&st, "POST", "/api/v1/fsdconn/kickuser", hdr, "{\"callsign\":\"ADM2\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        pump(&st, 10);
+        T_EQ_INT((int)fsd_count(st.fsd), 0);
+        sock_close(ac);
+        sock_close(pc);
     }
 
     T_CASE("security: API tokens are capped per user");

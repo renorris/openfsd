@@ -103,6 +103,9 @@ int viewer_at_least(const viewer *v, int rating);
 /* May the viewer edit/delete target? Admins: anyone. Others: themselves or
  * users rated strictly below them. */
 int viewer_can_manage(const viewer *v, const db_user *target);
+/* May the viewer disconnect this online client? Same rule as
+ * viewer_can_manage, by the account's highest rating. */
+int viewer_can_kick(const viewer *v, int cid, int max_rating);
 /* Client address, honoring the trusted proxy. */
 void client_ip(const web *w, const http_req *r, char out[64]);
 /* The key per-client limits use: the address for IPv4, its /64 for IPv6

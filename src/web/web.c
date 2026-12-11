@@ -191,6 +191,13 @@ int viewer_can_manage(const viewer *v, const db_user *t)
            t->network_rating < v->u.network_rating;
 }
 
+int viewer_can_kick(const viewer *v, int cid, int max_rating)
+{
+    if (!v->authed || v->u.network_rating < FSD_RATING_SUPERVISOR)
+        return 0;
+    return cid == v->u.cid || v->u.network_rating >= FSD_RATING_ADMINISTRATOR || max_rating < v->u.network_rating;
+}
+
 /* An address as a proxy would write it: hex digits, dots and colons. */
 static int looks_like_ip(const char *p, size_t n)
 {
