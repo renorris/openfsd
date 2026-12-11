@@ -3,6 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#include <sys/types.h>
+#endif
 
 #include "app/auth.h"
 #include "app/settings.h"
@@ -261,6 +265,36 @@ static void cfg_count(void *ctx, const char *k, const char *v)
     (*(int *)ctx)++;
 }
 
+/* The DB holds password hashes and the JWT secret: owner-only on POSIX,
+ * for the main file and the -wal/-shm files SQLite creates beside it. */
+static void test_db_file_mode(void)
+{
+#ifndef _WIN32
+    static const char *const files[] = {"build/unit-dbmode.db", "build/unit-dbmode.db-wal", "build/unit-dbmode.db-shm"};
+    mode_t old = umask(022); /* the common default; would leave 0644 */
+    db *d;
+    size_t i;
+    T_CASE("db files are created 0600 under umask 022");
+    for (i = 0; i < 3; i++)
+        remove(files[i]);
+    d = db_open(files[0]);
+    T_ASSERT(d != NULL);
+    for (i = 0; d && i < 3; i++) {
+        struct stat sb;
+        if (stat(files[i], &sb) != 0) {
+            t_fail(__FILE__, __LINE__, "%s missing", files[i]);
+            continue;
+        }
+        if ((sb.st_mode & 0077) != 0)
+            t_fail(__FILE__, __LINE__, "%s has mode %o", files[i], (unsigned)(sb.st_mode & 0777));
+    }
+    db_close(d);
+    for (i = 0; i < 3; i++)
+        remove(files[i]);
+    umask(old);
+#endif
+}
+
 static void test_db_and_auth(void)
 {
     db *d = db_open(":memory:");
@@ -400,5 +434,6 @@ void suite_app(void)
     test_jwt_strict();
     test_settings_weak_secret();
     test_password_policy();
+    test_db_file_mode();
     test_db_and_auth();
 }
