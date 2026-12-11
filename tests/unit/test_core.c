@@ -60,6 +60,22 @@ void suite_slice(void)
     T_EQ_INT(slice_to_double(slice_cstr("."), &d), -1);
     T_EQ_INT(slice_to_double(slice_cstr("-"), &d), -1);
     T_EQ_INT(slice_to_double(slice_cstr(""), &d), -1);
+
+    T_CASE("slice_to_double rejects overflow to infinity");
+    {
+        char big[400];
+        memset(big, '9', sizeof big);
+        T_EQ_INT(slice_to_double(slice_make(big, sizeof big), &d), -1);
+        big[0] = '-';
+        T_EQ_INT(slice_to_double(slice_make(big, sizeof big), &d), -1);
+        T_EQ_INT(slice_to_double(slice_make(big + 100, 300), &d), 0); /* 9.99e299 is finite */
+        T_EQ_INT(slice_to_double(slice_cstr("inf"), &d), -1);
+        T_EQ_INT(slice_to_double(slice_cstr("-nan"), &d), -1);
+        T_EQ_INT(slice_to_double(slice_cstr("0x10"), &d), -1);
+        T_EQ_INT(slice_to_double(slice_cstr(" 1"), &d), -1);
+        T_EQ_INT(slice_to_double(slice_cstr("1 "), &d), -1);
+        T_EQ_INT(slice_to_double(slice_cstr("1,5"), &d), -1); /* no locale decimal comma */
+    }
 }
 
 static void test_json_hardening(void)
@@ -146,6 +162,23 @@ void suite_buf(void)
     buf_reset(&b);
     buf_put_fixed(&b, 0.5, 1);
     T_EQ_MEM(b.p, b.len, "0.5");
+
+    T_CASE("buf fixed near the range limit");
+    buf_reset(&b);
+    buf_put_fixed(&b, 8.9999999999e15, 9); /* fraction used to go negative: UB */
+    T_EQ_MEM(b.p, b.len, "8999999999900000.000000000");
+    buf_reset(&b);
+    buf_put_fixed(&b, -8999999999999999.0, 9);
+    T_EQ_MEM(b.p, b.len, "-8999999999999999.000000000");
+    buf_reset(&b);
+    buf_put_fixed(&b, 0.9999999999, 9);
+    T_EQ_MEM(b.p, b.len, "1.000000000");
+    buf_reset(&b);
+    buf_put_fixed(&b, -179.999999, 5);
+    T_EQ_MEM(b.p, b.len, "-180.00000");
+    buf_reset(&b);
+    buf_put_fixed(&b, 1e300, 5);
+    T_EQ_MEM(b.p, b.len, "0");
 
     T_CASE("buf consume");
     buf_reset(&b);

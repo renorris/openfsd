@@ -1,5 +1,6 @@
 #include "core/slice.h"
 
+#include <float.h>
 #include <string.h>
 
 slice slice_cstr(const char *s)
@@ -130,7 +131,9 @@ int slice_to_double(slice s, double *out)
             any = 1;
         }
     }
-    if (!any || i != s.n)
+    /* Enough integer digits overflow to infinity; callers range-check, but
+     * a non-finite value must never escape (it would poison comparisons). */
+    if (!any || i != s.n || ip > DBL_MAX)
         return -1;
     ip += fp / scale;
     *out = neg ? -ip : ip;
