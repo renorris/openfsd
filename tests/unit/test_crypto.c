@@ -70,6 +70,46 @@ static void test_sha256(void)
         check_hex(d, 32, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
         hmac_sha256(k6, sizeof k6, "Test Using Larger Than Block-Size Key - Hash Key First", 54, d);
         check_hex(d, 32, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+        hmac_sha256(k6, sizeof k6,
+                    "This is a test using a larger than block-size key and a larger than block-size data. The key "
+                    "needs to be hashed before being used by the HMAC algorithm.",
+                    152, d);
+        check_hex(d, 32, "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2");
+    }
+
+    /* Padding boundaries and key lengths around the 64-byte block (Python
+     * hashlib/hmac). */
+    T_CASE("sha256 padding boundaries");
+    {
+        static const struct {
+            size_t n;
+            const char *hex;
+        } B[] = {
+            {55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"},
+            {56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"},
+            {63, "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"},
+            {64, "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"},
+            {65, "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"},
+            {119, "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb"},
+            {120, "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c"},
+        };
+        char as[120];
+        memset(as, 'a', sizeof as);
+        for (i = 0; i < sizeof B / sizeof B[0]; i++) {
+            sha256(as, B[i].n, d);
+            check_hex(d, 32, B[i].hex);
+        }
+    }
+    T_CASE("hmac-sha256 key of 0, 64 and 65 bytes");
+    {
+        char k[65];
+        memset(k, 'k', sizeof k);
+        hmac_sha256("", 0, "msg", 3, d);
+        check_hex(d, 32, "5f576a8d68fe4fb7eb823227246353c0870c3b0e878997341db1226b4bd88d61");
+        hmac_sha256(k, 64, "msg", 3, d);
+        check_hex(d, 32, "d62ad25bb128e96ab6ef43464aaf2bb91b5b85f013381e9ba6be747e8d0911b2");
+        hmac_sha256(k, 65, "msg", 3, d);
+        check_hex(d, 32, "c65585780e821bd312cfaa440c33cb28d6af6b323d4977ae83934834ce589e38");
     }
 }
 
@@ -111,6 +151,14 @@ static void test_base64(void)
     T_ASSERT(base64_decode(slice_cstr("Zm9v!"), dec, sizeof dec) == (size_t)-1);
     T_ASSERT(base64_decode(slice_cstr("Zg==="), dec, sizeof dec) == (size_t)-1);
     T_ASSERT(base64_decode(slice_cstr("Zm9vYmFy"), dec, 5) == (size_t)-1);
+    T_ASSERT(base64_decode(slice_cstr("Zm9vYmFy"), dec, 6) == 6);  /* exact capacity */
+    T_ASSERT(base64_decode(slice_cstr("Zm=9v"), dec, sizeof dec) == (size_t)-1); /* '=' inside */
+    T_ASSERT(base64_decode(slice_cstr("Zm9v\n"), dec, sizeof dec) == (size_t)-1);
+    T_ASSERT(base64_decode(slice_cstr("Zm8"), dec, 1) == (size_t)-1); /* 2 bytes into 1 */
+    T_ASSERT(base64_decode(slice_cstr("Zm9"), dec, sizeof dec) == (size_t)-1); /* stray bits */
+    T_ASSERT(base64_decode(slice_cstr("==="), dec, sizeof dec) == (size_t)-1);
+    T_ASSERT(base64_decode(slice_cstr("=="), dec, sizeof dec) == 0);
+    T_ASSERT(base64_decode(slice_make("Zg\0=", 4), dec, sizeof dec) == (size_t)-1);
 }
 
 static void test_misc(void)
