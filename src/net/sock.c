@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/log.h"
+
 #ifdef _WIN32
 #include <ws2tcpip.h>
 #define sock_errno() WSAGetLastError()
@@ -15,11 +17,13 @@
 #else
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <signal.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -30,6 +34,43 @@
 #define NTOPLEN(n) ((socklen_t)(n))
 #endif
 
+#ifndef _WIN32
+/* A descriptor held in reserve. When accept() fails for lack of descriptors
+ * the pending connection stays queued and the listener stays readable, so a
+ * level-triggered loop would spin at 100% CPU (and starve the other
+ * listener). Releasing the spare lets us accept and drop that connection.
+ * Only the loop thread calls sock_accept. */
+static int spare_fd = -1;
+
+static void spare_open(void)
+{
+    if (spare_fd < 0)
+        spare_fd = open("/dev/null", O_RDONLY);
+}
+
+/* Raise the soft descriptor limit to the hard one (as Go does at startup).
+ * macOS poll() refuses more than OPEN_MAX descriptors, so cap it there. */
+static void raise_fd_limit(void)
+{
+    struct rlimit rl;
+    rlim_t want;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
+        return;
+    want = rl.rlim_max;
+#if defined(__APPLE__) && defined(OPEN_MAX)
+    if (want == RLIM_INFINITY || want > (rlim_t)OPEN_MAX)
+        want = (rlim_t)OPEN_MAX;
+#endif
+    if (want == RLIM_INFINITY || want > (rlim_t)1048576)
+        want = (rlim_t)1048576;
+    if (want <= rl.rlim_cur)
+        return;
+    rl.rlim_cur = want;
+    if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
+        log_debug("sock: could not raise the descriptor limit");
+}
+#endif
+
 int sock_global_init(void)
 {
 #ifdef _WIN32
@@ -37,6 +78,8 @@ int sock_global_init(void)
     return WSAStartup(MAKEWORD(2, 2), &wsa) == 0 ? 0 : -1;
 #else
     signal(SIGPIPE, SIG_IGN);
+    raise_fd_limit();
+    spare_open();
     return 0;
 #endif
 }
@@ -45,6 +88,23 @@ void sock_global_cleanup(void)
 {
 #ifdef _WIN32
     WSACleanup();
+#else
+    if (spare_fd >= 0) {
+        close(spare_fd);
+        spare_fd = -1;
+    }
+#endif
+}
+
+size_t sock_fd_limit(void)
+{
+#ifdef _WIN32
+    return 0;
+#else
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY)
+        return 0;
+    return rl.rlim_cur > (rlim_t)((size_t)-1) ? 0 : (size_t)rl.rlim_cur;
 #endif
 }
 
@@ -145,19 +205,45 @@ sock_t sock_listen(const char *addr, int backlog, int *bound_port)
     return s;
 }
 
+#ifndef _WIN32
+/* Out of descriptors: accept the head of the queue on the spare descriptor
+ * and drop it, so the listener is not readable forever. */
+static void drop_one(sock_t listener)
+{
+    static unsigned long dropped;
+    int c;
+    if (spare_fd < 0)
+        return;
+    close(spare_fd);
+    spare_fd = -1;
+    c = accept(listener, NULL, NULL);
+    if (c >= 0)
+        close(c);
+    spare_open();
+    if (dropped++ % 1000u == 0)
+        log_warn("sock: out of file descriptors; dropping new connections (%lu so far)", dropped);
+}
+#endif
+
 sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len)
 {
     struct sockaddr_storage ss;
-    socklen_t sl = sizeof ss;
+    socklen_t sl;
     sock_t c;
     int on = 1;
     for (;;) {
+        sl = sizeof ss;
         c = accept(listener, (struct sockaddr *)&ss, &sl);
         if (c != SOCK_INVALID || !INTERRUPTED(sock_errno()))
             break;
     }
-    if (c == SOCK_INVALID)
+    if (c == SOCK_INVALID) {
+#ifndef _WIN32
+        if (errno == EMFILE || errno == ENFILE)
+            drop_one(listener);
+#endif
         return SOCK_INVALID;
+    }
     if (sock_set_nonblocking(c) != 0) {
         sock_close(c);
         return SOCK_INVALID;

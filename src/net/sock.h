@@ -13,14 +13,19 @@ typedef int sock_t;
 #define SOCK_INVALID (-1)
 #endif
 
-/* Process-wide setup (WSAStartup; ignore SIGPIPE). Call once before use. */
+/* Process-wide setup (WSAStartup; ignore SIGPIPE; raise the soft fd limit to
+ * the hard one; keep a spare fd for EMFILE). Call once before use. */
 int sock_global_init(void);
 void sock_global_cleanup(void);
+/* Soft limit on open descriptors, or 0 if there is none (Windows). */
+size_t sock_fd_limit(void);
 
 /* Listen on "host:port", ":port" or "[v6]:port". Non-blocking, SO_REUSEADDR.
  * Writes the bound port to *bound_port if non-NULL (useful with port 0). */
 sock_t sock_listen(const char *addr, int backlog, int *bound_port);
-/* Accept one connection (non-blocking). SOCK_INVALID when none is pending. */
+/* Accept one connection (non-blocking). SOCK_INVALID when none is pending.
+ * When the process is out of descriptors, the pending connection is accepted
+ * and dropped so the listener does not stay readable forever. */
 sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len);
 /* Connect to 127.0.0.1:port (blocking). Used by tests and the Windows wakeup pair. */
 sock_t sock_connect_loopback(int port);

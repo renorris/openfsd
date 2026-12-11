@@ -1,6 +1,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef _WIN32
+#include <poll.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+
 #include "harness.h"
 #include "suites.h"
 
@@ -135,10 +141,84 @@ static void test_workers(void)
     loop_free(l);
 }
 
+#ifndef _WIN32
+static int readable_now(sock_t s)
+{
+    struct pollfd p;
+    p.fd = s;
+    p.events = POLLIN;
+    p.revents = 0;
+    return poll(&p, 1, 0) > 0 && (p.revents & POLLIN);
+}
+
+/* Linux keeps a connection queued when accept() fails with EMFILE, so the
+ * listener stays readable and a poll loop spins at 100% CPU, starving the
+ * other listener. sock_accept must drop that connection instead. */
+static void test_accept_emfile(void)
+{
+    struct rlimit old, low;
+    int port = 0, i, n = 0, fds[256], got_eof = 0;
+    sock_t l = sock_listen("127.0.0.1:0", 8, &port), c, a;
+    char ip[64], b;
+    T_CASE("accept out of descriptors drops the connection (no spin)");
+    T_ASSERT(l != SOCK_INVALID);
+    c = sock_connect_loopback(port);
+    T_ASSERT(c != SOCK_INVALID);
+    for (i = 0; i < 100 && !readable_now(l); i++)
+        poll(NULL, 0, 10);
+    T_ASSERT(readable_now(l));
+    if (getrlimit(RLIMIT_NOFILE, &old) != 0)
+        return;
+    /* Lower the soft limit just above what is open, then use up the rest. */
+    low = old;
+    low.rlim_cur = (rlim_t)(dup(0) + 4);
+    close((int)low.rlim_cur - 4);
+    T_EQ_INT(setrlimit(RLIMIT_NOFILE, &low), 0);
+    while (n < 256) {
+        int fd = dup(0);
+        if (fd < 0)
+            break;
+        fds[n++] = fd;
+    }
+    T_ASSERT(n < 256);
+    a = sock_accept(l, ip, sizeof ip);
+    T_ASSERT(a == SOCK_INVALID);
+    T_ASSERT(!readable_now(l)); /* the queued connection was consumed */
+    while (n > 0)
+        close(fds[--n]);
+    T_EQ_INT(setrlimit(RLIMIT_NOFILE, &old), 0);
+    sock_set_nonblocking(c);
+    for (i = 0; i < 100; i++) {
+        long r = sock_recv(c, &b, 1);
+        if (r == 0 || r == -2) {
+            got_eof = 1;
+            break;
+        }
+        poll(NULL, 0, 10);
+    }
+    T_ASSERT(got_eof); /* the client was told, not left hanging */
+    T_CASE("accept works again once descriptors are free");
+    sock_close(c);
+    c = sock_connect_loopback(port);
+    for (i = 0, a = SOCK_INVALID; i < 100 && a == SOCK_INVALID; i++) {
+        a = sock_accept(l, ip, sizeof ip);
+        if (a == SOCK_INVALID)
+            poll(NULL, 0, 10);
+    }
+    T_ASSERT(a != SOCK_INVALID);
+    sock_close(a);
+    sock_close(c);
+    sock_close(l);
+}
+#endif
+
 void suite_net(void)
 {
     T_CASE("sock_global_init");
     T_EQ_INT(sock_global_init(), 0);
     test_loop_echo();
     test_workers();
+#ifndef _WIN32
+    test_accept_emfile();
+#endif
 }
