@@ -34,6 +34,33 @@
 | [Plane Information](#plane-information-sb)                               | `#SB`      | Pilot-specific data exchange                                                                    |
 | [Text Message](#text-message-tm)                                         | `#TM`      | Send a text message                                                                             |
 
+## Server enforcement (openfsd)
+
+openfsd relays most packets verbatim, but it refuses or limits some input to protect other clients and
+the server. Real clients (vPilot, xPilot, VRC, vatSys) never trigger these rules in normal use; see
+[`docs/security/codebase-security-review.md`](security/codebase-security-review.md) for the reasons.
+
+| Rule | Server behavior |
+|---|---|
+| A CR or NUL inside a line (one trailing NUL is tolerated) | `$ER` 004 "Invalid character in packet"; the line is dropped. A bare CR would let a client forge packets to clients that frame on CR. |
+| Line longer than the input limit | `$ER` 004 "Line too long", then disconnect |
+| `$CQ`/`$CR` addressed to `*` | Controllers only (VRC uses it for `NEWINFO`); pilots get `$ER` 014 |
+| `$CQ`/`$CR` of type `ATC` or `IP` | Answered by the server only, never relayed between clients |
+| `^`, `#SL`, `#ST` from a controller | Ignored, as `@` from a controller already is |
+| ATC visibility range (`%` field 4) | Clamped to 1500 nm; not refused |
+| ATC frequency | Stored only if it is five digits (`28550`) or digits and dots; anything else is stored empty |
+| Client name (`$ID`) and real name | Control bytes (below 0x20 and DEL) are dropped; Latin-1 is kept |
+| Connections | 1024 in total and 16 per address (IPv6 grouped by /64); extra connections get `$ER` 012 and are closed |
+| Login attempts | 10 per address per minute, as a burst and refill; a successful login gives its attempt back. Over the limit: `$ER` 012 |
+| Credential checks | At most 8 bcrypt checks on the worker pool at once; further logins wait |
+| Input rate | 16 KiB/s per client with a 128 KiB burst. Over it, the server stops reading that socket (TCP pushes back); nothing is dropped |
+| `$AX` METAR requests | At most 8 in flight per client and 32 in total; extras get `$ER` 009 |
+| Server-built packets over 8 KiB (for example a very long MOTD line) | Dropped with a warning in the log, never sent truncated |
+
+The connection and login limits can be changed with `--fsd-max-clients`, `--fsd-max-per-ip` and
+`--fsd-logins-per-min` (or `OPENFSD_FSD_MAX_CLIENTS`, `OPENFSD_FSD_MAX_PER_IP`, `OPENFSD_FSD_LOGINS_PER_MIN`);
+0 disables a limit. Raise the per-address limit for events where many pilots share one NAT address.
+
 <br>
 
 ## Server Identification (`$DI`)
