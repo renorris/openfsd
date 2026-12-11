@@ -107,6 +107,6 @@ int assets_route(http_req *r)
     } else {
         return 0;
     }
-    http_respond(r, 200, type, "Cache-Control: public, max-age=3600\r\nX-Content-Type-Options: nosniff\r\n", body, n);
+    http_respond(r, 200, type, "Cache-Control: public, max-age=3600\r\n" NOSNIFF, body, n);
     return 1;
 }

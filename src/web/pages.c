@@ -7,14 +7,17 @@
 #include "crypto/crypto.h"
 #include "web/internal.h"
 
+/* Leaflet (overview map) is the only third-party code: allow exactly its
+ * files, not all of unpkg.com, so an injection could not load any other
+ * package from there. */
+#define LEAFLET "https://unpkg.com/leaflet@1.9.4/dist/"
 #define HTML_HEADERS                                                                                            \
-    "Cache-Control: no-store\r\n"                                                                               \
-    "X-Content-Type-Options: nosniff\r\n"                                                                       \
+    "Cache-Control: no-store\r\n" NOSNIFF                                                                       \
     "X-Frame-Options: DENY\r\n"                                                                                 \
     "Referrer-Policy: same-origin\r\n"                                                                          \
-    "Content-Security-Policy: default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' "       \
-    "https://unpkg.com; img-src 'self' data: https://*.tile.openstreetmap.org https://unpkg.com; "              \
-    "connect-src 'self'; frame-ancestors 'none'; form-action 'self'\r\n"
+    "Content-Security-Policy: default-src 'self'; script-src 'self' " LEAFLET "leaflet.js; style-src 'self' "    \
+    LEAFLET "leaflet.css; img-src 'self' data: https://*.tile.openstreetmap.org " LEAFLET "images/; "         \
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\r\n"
 
 static const char *const rating_names[] = {"Inactive", "Suspended", "OBS", "S1", "S2", "S3", "C1",
                                            "C2",       "C3",        "I1",  "I2", "I3", "SUP", "ADM"};
@@ -100,7 +103,14 @@ static void page_end(wreq *q, const char *script)
 
 static void send_page(wreq *q, int status)
 {
-    http_respond_buf(q->r, status, "text/html; charset=utf-8", HTML_HEADERS, &q->out);
+    settings_data sd;
+    settings_get(q->w->dep.s, &sd);
+    /* HSTS only when the operator says the site is served over https. */
+    http_respond_buf(q->r, status, "text/html; charset=utf-8",
+                     strncmp(sd.api_base_url, "https://", 8) == 0
+                         ? HTML_HEADERS "Strict-Transport-Security: max-age=31536000\r\n"
+                         : HTML_HEADERS,
+                     &q->out);
     wreq_free(q);
 }
 

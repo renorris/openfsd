@@ -234,7 +234,7 @@ static void serve_feed(web *w, http_req *r)
     buf_put_u64(&etag, w->feed_gen);
     buf_putc(&etag, '"');
     buf_init(&h, 256);
-    buf_puts(&h, "Cache-Control: public, max-age=5\r\nAccess-Control-Allow-Origin: *\r\nETag: ");
+    buf_puts(&h, "Cache-Control: public, max-age=5\r\nAccess-Control-Allow-Origin: *\r\n" NOSNIFF "ETag: ");
     buf_put(&h, etag.p, etag.len);
     buf_puts(&h, "\r\n");
     buf_putc(&h, '\0');
@@ -297,7 +297,7 @@ static void serve_status_txt(web *w, http_req *r)
     buf_puts(&b, "/api/v1/data/openfsd-servers.txt\r\n;\r\nservers.live=");
     buf_puts(&b, u.p);
     buf_puts(&b, "/api/v1/data/openfsd-servers.txt\r\n;\r\nvoice0=afv\r\n;\r\n; END\r\n");
-    http_respond_buf(r, 200, "text/plain; charset=utf-8", sd.api_base_url[0] ? NULL : "Vary: Host\r\n", &b);
+    http_respond_buf(r, 200, "text/plain; charset=utf-8", sd.api_base_url[0] ? NOSNIFF : NOSNIFF "Vary: Host\r\n", &b);
     buf_free(&b);
     buf_free(&u);
 }
@@ -329,8 +329,8 @@ static void serve_status_json(web *w, http_req *r)
     }
     buf_puts(&b, "}}");
     http_respond_buf(r, 200, "application/json",
-                     sd.api_base_url[0] ? "Access-Control-Allow-Origin: *\r\n"
-                                        : "Access-Control-Allow-Origin: *\r\nVary: Host\r\n",
+                     sd.api_base_url[0] ? "Access-Control-Allow-Origin: *\r\n" NOSNIFF
+                                        : "Access-Control-Allow-Origin: *\r\n" NOSNIFF "Vary: Host\r\n",
                      &b);
     buf_free(&b);
     buf_free(&u);
@@ -361,7 +361,7 @@ static void serve_servers_json(web *w, http_req *r, int sweatbox)
     buf_putc(&b, ',');
     put_server_json(&b, &sd, "AUTOMATIC", sweatbox);
     buf_putc(&b, ']');
-    http_respond_buf(r, 200, "application/json", "Access-Control-Allow-Origin: *\r\n", &b);
+    http_respond_buf(r, 200, "application/json", "Access-Control-Allow-Origin: *\r\n" NOSNIFF, &b);
     buf_free(&b);
 }
 
@@ -404,7 +404,7 @@ static void serve_servers_txt(web *w, http_req *r)
     buf_puts(&b, "\r\n");
     put_server_txt(&b, &sd, "AUTOMATIC");
     buf_puts(&b, "\r\n;\r\n;   END\r\n");
-    http_respond_buf(r, 200, "text/plain; charset=utf-8", NULL, &b);
+    http_respond_buf(r, 200, "text/plain; charset=utf-8", NOSNIFF, &b);
     buf_free(&b);
 }
 
@@ -504,7 +504,7 @@ static void serve_live(web *w, http_req *r)
     size_t same_ip = 0;
     static const char head[] = "retry: 3000\nevent: snapshot\ndata: ";
     if (http_is_head(r)) {
-        http_respond(r, 200, "text/event-stream", "Cache-Control: no-cache\r\n", NULL, 0);
+        http_respond(r, 200, "text/event-stream", "Cache-Control: no-cache\r\n" NOSNIFF, NULL, 0);
         return;
     }
     client_key(w, r, ip);
@@ -524,7 +524,7 @@ static void serve_live(web *w, http_req *r)
     s->r = r;
     memcpy(s->ip, ip, sizeof ip);
     /* stream_begin never writes, so on_close cannot run before we link s. */
-    if (http_stream_begin(r, "text/event-stream", "X-Accel-Buffering: no\r\n", live_on_close, s) != 0) {
+    if (http_stream_begin(r, "text/event-stream", "X-Accel-Buffering: no\r\n" NOSNIFF, live_on_close, s) != 0) {
         free(s); /* on_close was not installed */
         respond_text(r, 503, "connection closed\n"); /* frees r */
         return;
@@ -672,7 +672,7 @@ int data_route(web *w, http_req *r)
     else if (slice_eq_cstr(p, "/api/v1/online")) {
         const buf *snap = live_snapshot(w, 0);
         if (snap)
-            http_respond_buf(r, 200, "application/json", "Cache-Control: no-store\r\n", snap);
+            http_respond_buf(r, 200, "application/json", "Cache-Control: no-store\r\n" NOSNIFF, snap);
         else
             respond_text(r, 500, "snapshot unavailable\n");
     } else if (slice_eq_cstr(p, "/api/v1/live"))

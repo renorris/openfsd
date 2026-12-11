@@ -53,12 +53,16 @@ void web_handle(void *ctx, http_req *r)
 
 void respond_text(http_req *r, int status, const char *text)
 {
-    http_respond(r, status, "text/plain; charset=utf-8", NULL, text, strlen(text));
+    http_respond(r, status, "text/plain; charset=utf-8", NOSNIFF, text, strlen(text));
 }
 
 void respond_json(http_req *r, int status, const buf *b)
 {
-    http_respond_buf(r, status, "application/json", "Cache-Control: no-store\r\n", b);
+    /* JSON is never a document: no sniffing, no framing, nothing to load. */
+    http_respond_buf(r, status, "application/json",
+                     "Cache-Control: no-store\r\n" NOSNIFF
+                     "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n",
+                     b);
 }
 
 void respond_api_ok(http_req *r, int status, const buf *data)
@@ -95,6 +99,7 @@ void respond_redirect(http_req *r, const char *location, const char *extra_heade
     buf_puts(&h, "\r\n");
     if (extra_headers)
         buf_puts(&h, extra_headers);
+    buf_puts(&h, NOSNIFF);
     buf_putc(&h, '\0');
     http_respond(r, 303, NULL, h.err ? NULL : h.p, NULL, 0);
     buf_free(&h);
@@ -440,9 +445,9 @@ int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, const 
     wreq *q;
     if (!rate_allow(w, r)) {
         if (json_429)
-            http_respond(r, 429, "application/json", "Retry-After: 60\r\n", json_429, strlen(json_429));
+            http_respond(r, 429, "application/json", "Retry-After: 60\r\n" NOSNIFF, json_429, strlen(json_429));
         else
-            http_respond(r, 429, "text/plain; charset=utf-8", "Retry-After: 60\r\n",
+            http_respond(r, 429, "text/plain; charset=utf-8", "Retry-After: 60\r\n" NOSNIFF,
                          "Too many sign-in attempts. Wait a minute and try again.\n", 56);
         return 0;
     }

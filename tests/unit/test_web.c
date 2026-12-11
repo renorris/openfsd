@@ -626,6 +626,38 @@ void suite_web(void)
         sock_close(pc);
     }
 
+    T_CASE("security: response headers (CSP, nosniff, HSTS under https)");
+    {
+        char admin[2048];
+        req(&st, "GET", "/login", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "script-src 'self' https://unpkg.com/leaflet@1.9.4/dist/leaflet.js;") != NULL);
+        T_ASSERT(strstr(resp, "base-uri 'none'") != NULL);
+        T_ASSERT(strstr(resp, "frame-ancestors 'none'") != NULL);
+        T_ASSERT(strstr(resp, "Strict-Transport-Security") == NULL);
+        req(&st, "GET", "/api/v1/users", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "X-Content-Type-Options: nosniff") != NULL);
+        T_ASSERT(strstr(resp, "Content-Security-Policy: default-src 'none'") != NULL);
+        T_ASSERT(strstr(resp, "Access-Control-Allow-Origin") == NULL);
+        req(&st, "GET", "/api/v1/data/openfsd-data.json", "Origin: https://evil.example\r\n", NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "X-Content-Type-Options: nosniff") != NULL);
+        T_ASSERT(strstr(resp, "Access-Control-Allow-Origin: *") != NULL);
+        req(&st, "GET", "/nope", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "X-Content-Type-Options: nosniff") != NULL);
+        T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"API_SERVER_BASE_URL\",\"value\":\"https://fsd.example\"}]}", resp,
+            sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        req(&st, "GET", "/login", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "Strict-Transport-Security: max-age=31536000") != NULL);
+        req(&st, "GET", "/api/v1/data/status.json", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "\"v3\":[\"https://fsd.example/api/v1/data/openfsd-data.json\"]") != NULL);
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"API_SERVER_BASE_URL\",\"value\":\"\"}]}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+    }
+
     T_CASE("security: API tokens are capped per user");
     {
         char t64[64];

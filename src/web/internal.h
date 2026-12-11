@@ -19,6 +19,9 @@
 #define MAX_PASSWORD_JOBS 16     /* bcrypt requests in flight from the web */
 #define LIVE_MAX_PER_IP 8
 
+/* Sent with every response the web layer makes. */
+#define NOSNIFF "X-Content-Type-Options: nosniff\r\n"
+
 typedef struct live_sub live_sub;
 
 /* One client key's password-attempt budget (token bucket). */
