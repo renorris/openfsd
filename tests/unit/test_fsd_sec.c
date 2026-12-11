@@ -218,6 +218,22 @@ static void case_metar_no_backend(fixture *f)
     T_ASSERT(tc_expect(&f->e, &f->p1, "$ERserver:CRA1:009:KSAN:", NULL, 0) == 0);
 }
 
+static void case_pipelined(fixture *f)
+{
+    static char batch[8192 + 100 * 23];
+    size_t n = 0;
+    int i;
+    T_CASE("sec: a large pipelined batch is parsed in one pass, every line answered");
+    for (i = 0; i < 8192; i++) /* empty lines: skipped, but used to cost a memmove each */
+        batch[n++] = '\n';
+    for (i = 0; i < 100; i++) {
+        memcpy(batch + n, "$PICRA1:SERVER:000000\r\n", 23);
+        n += 23;
+    }
+    raw(&f->e, &f->p1, batch, n);
+    T_EQ_INT(count_lines(&f->e, &f->p1, "$POSERVER:CRA1:000000", 30), 100);
+}
+
 static void relay_cases(void)
 {
     fixture f;
@@ -241,6 +257,7 @@ static void relay_cases(void)
     case_vis_range(&f);
     case_oversize(&f);
     case_metar_no_backend(&f);
+    case_pipelined(&f);
 
     tc_close(&f.p1);
     tc_close(&f.p2);

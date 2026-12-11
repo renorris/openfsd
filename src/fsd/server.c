@@ -616,21 +616,25 @@ static void handle_online(session *s, const fsd_packet *p)
     handle_packet(s->srv, s, p);
 }
 
+/* Handle every complete line in the input buffer, then drop them in one
+ * move. Consuming per line would memmove the rest of the buffer each time:
+ * a stream of empty lines cost kilobytes of copying per byte received. */
 static void process_input(session *s)
 {
+    size_t off = 0;
     for (;;) {
         slice line;
         size_t used;
         fsd_packet pkt;
         int r;
-        if (s->dead || s->state == SESS_AUTH || s->state == SESS_CLOSING)
-            return;
-        r = fsd_next_line(buf_slice(&s->in), &line, &used);
+        if (s->dead || s->state == SESS_AUTH || s->state == SESS_CLOSING || off >= s->in.len)
+            break;
+        r = fsd_next_line(slice_make(s->in.p + off, s->in.len - off), &line, &used);
         if (r == 0)
-            return;
+            break;
         if (r < 0) {
             sess_fail(s, FSD_ERR_SYNTAX, "Line too long");
-            return;
+            break;
         }
         if (line.n > 0 && line.p[line.n - 1] == '\0') /* xPilot/vPilot tolerate one trailing NUL */
             line.n--;
@@ -648,8 +652,9 @@ static void process_input(session *s)
                 handle_online(s, &pkt);
             }
         }
-        buf_consume(&s->in, used);
+        off += used;
     }
+    buf_consume(&s->in, off);
 }
 
 /* Input budget: a token bucket of bytes. Refilled lazily. */
