@@ -18,6 +18,14 @@ jobs:
       - run: make CC=${{ matrix.cc }} asan
       - run: make hygiene
 
+  api-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install openapi-spec-validator==0.7.1 jsonschema pyyaml
+      - run: openapi-spec-validator docs/api/openapi.yaml
+      - run: make && make contract
+
   macos:
     runs-on: macos-latest
     steps:

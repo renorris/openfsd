@@ -55,6 +55,12 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 - Never reorder or silently change bytes the server forwards; the server relays lines verbatim
   unless the docs say it rewrites them.
 
+## HTTP API changes
+
+- `docs/api/openapi.yaml` is the contract. Change it in the same commit as the handler, and keep
+  `make contract` (validates a running binary's responses against it) passing.
+- Endpoints that existed in v1.0 (Go) keep their request/response shapes.
+
 ## Research inputs
 
 Client binaries (vPilot, VRC, vatSys) live in the gitignored `.research/clients/`. xPilot is open

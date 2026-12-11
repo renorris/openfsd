@@ -4,6 +4,8 @@
 #   make test       build and run unit tests
 #   make asan       unit tests under AddressSanitizer + UBSan
 #   make windows    cross-compile openfsd.exe with mingw-w64
+#   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
+#                   (needs python3 with jsonschema and pyyaml)
 #   make clean
 #
 # Works with GNU make 3.81+ and any C99 compiler (cc/gcc/clang/mingw).
@@ -41,7 +43,7 @@ LIB_OBJ += $(SQLITE_OBJ)
 TEST_SRC = $(sort $(wildcard tests/unit/*.c))
 TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 
-.PHONY: all test asan windows clean format-check hygiene
+.PHONY: all test asan windows clean format-check hygiene contract
 
 all: $(BIN)
 
@@ -69,6 +71,9 @@ $(SQLITE_OBJ): third_party/sqlite/sqlite3.c
 $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) -MMD -MP -c -o $@ $<
+
+contract: $(BIN)
+	python3 tests/contract/openapi_check.py ./$(BIN)
 
 hygiene:
 	@! git ls-files | grep -E '\.(exe|dll)$$|^\.research/' || (echo "hygiene: binaries or .research tracked" && false)
