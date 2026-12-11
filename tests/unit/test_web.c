@@ -529,6 +529,7 @@ void suite_web(void)
     T_CASE("security: logout requires the CSRF token");
     snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
     req(&st, "POST", "/logout", hdr, "", resp, sizeof resp);
+    T_ASSERT(strstr(resp, "Max-Age=0") == NULL); /* and the cookie is kept */
     req(&st, "GET", "/users", hdr, NULL, resp, sizeof resp);
     T_EQ_INT(status_of(resp), 200); /* session survived */
 
@@ -656,6 +657,50 @@ void suite_web(void)
         req(&st, "POST", "/api/v1/config/update", hdr,
             "{\"key_value_pairs\":[{\"key\":\"API_SERVER_BASE_URL\",\"value\":\"\"}]}", resp, sizeof resp);
         T_EQ_INT(status_of(resp), 200);
+    }
+
+    T_CASE("security: cross-site form posts (login CSRF) are refused");
+    {
+        static const char form[] = "Content-Type: application/x-www-form-urlencoded\r\nX-Forwarded-For: 198.18.98.1\r\n";
+        char h2[400];
+        snprintf(h2, sizeof h2, "%sOrigin: https://evil.example\r\n", form);
+        req(&st, "POST", "/login", h2, "cid=2&password=pilotpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 403);
+        T_ASSERT(strstr(resp, "Set-Cookie") == NULL);
+        snprintf(h2, sizeof h2, "%sOrigin: null\r\n", form);
+        req(&st, "POST", "/login", h2, "cid=2&password=pilotpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 403);
+        snprintf(h2, sizeof h2, "%sOrigin: http://TEST\r\n", form); /* Host: test */
+        req(&st, "POST", "/login", h2, "cid=2&password=pilotpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303);
+        snprintf(h2, sizeof h2, "%sOrigin: https://fsd.example\r\nX-Forwarded-Host: fsd.example\r\n", form);
+        req(&st, "POST", "/login", h2, "cid=2&password=pilotpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303);
+        req(&st, "POST", "/login", form, "cid=2&password=pilotpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303); /* no Origin: non-browser client */
+    }
+
+    T_CASE("security: ?msg= shows only the server's own messages");
+    req(&st, "GET", "/login?msg=Server%20moved%3A%20sign%20in%20at%20evil.example", NULL, NULL, resp, sizeof resp);
+    T_ASSERT(strstr(resp, "evil.example") == NULL);
+    req(&st, "GET", "/login?msg=Signed%20out.", NULL, NULL, resp, sizeof resp);
+    T_ASSERT(strstr(resp, "<p class=\"flash\">Signed out.</p>") != NULL);
+
+    T_CASE("security: own password changes need the current password");
+    {
+        char admin[2048], csrf[65], body[400];
+        snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
+        req(&st, "GET", "/users/1", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        T_ASSERT(strstr(resp, "name=\"password\"") == NULL);
+        T_ASSERT(csrf_of(resp, csrf) == 0);
+        snprintf(body, sizeof body, "csrf=%s&network_rating=12&password=hijacked1", csrf);
+        req(&st, "POST", "/users/1", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+        req(&st, "POST", "/api/v1/user/create", hdr, "{\"network_rating\":1,\"password\":null}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
     }
 
     T_CASE("security: API tokens are capped per user");

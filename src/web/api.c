@@ -350,7 +350,8 @@ static void user_create_work(wreq *q)
     if (!require(q, FSD_RATING_SUPERVISOR) || parse_body(q, t) != 0)
         return;
     memset(&q->user, 0, sizeof q->user);
-    if (get_int(t, "network_rating", -1, 12, &rating) != 0 || json_get(t, 0, "password") < 0) {
+    if (get_int(t, "network_rating", -1, 12, &rating) != 0 || json_get(t, 0, "password") < 0 ||
+        t[json_get(t, 0, "password")].kind != JSON_STRING) {
         fail(q, 400, "invalid JSON body");
         return;
     }
