@@ -30,6 +30,7 @@ struct session {
     int overflow;       /* output queue exceeded the limit: close on next flush */
     long long close_deadline_ms; /* SESS_CLOSING: force close after this */
     int pending_jobs;
+    int metar_jobs;     /* METAR requests on the worker pool */
     int write_armed;    /* LOOP_WRITE registered */
     int dirty;          /* in the flush list */
     buf in, out;
@@ -124,6 +125,7 @@ struct fsd_server {
     unsigned long generation;
     struct { fsd_event_fn fn; void *ctx; } subs[8];
     size_t n_subs;
+    unsigned metar_inflight;
 };
 
 /* control.c */
