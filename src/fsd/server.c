@@ -53,6 +53,12 @@ void sess_send(session *s, const char *p, size_t n)
 
 void sess_send_buf(session *s, const buf *b)
 {
+    if (b->err) {
+        /* A server-built packet that did not fit: sending the truncated
+         * prefix would glue the next packet onto it. */
+        log_warn("fsd: dropped an oversized packet for %s", s->callsign_len ? s->callsign : s->ip);
+        return;
+    }
     sess_send(s, b->p, b->len);
 }
 

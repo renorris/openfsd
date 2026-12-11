@@ -128,6 +128,17 @@ static void case_vis_range(fixture *f)
     T_EQ_INT(v.vis_range_nm, 600);
 }
 
+static void case_oversize(fixture *f)
+{
+    static char big[9001];
+    T_CASE("sec: a server message too long to build is dropped whole");
+    memset(big, 'A', sizeof big - 1);
+    T_EQ_INT(fsd_message(f->e.srv, slice_cstr("CRA1"), big), 0);
+    tc_send(&f->e, &f->p1, "$PICRA1:SERVER:after");
+    T_ASSERT(tc_expect(&f->e, &f->p1, "$POSERVER:CRA1:after", NULL, 0) == 0);
+    T_ASSERT(tc_none(&f->e, &f->p1, "#TMserver:CRA1:"));
+}
+
 static void relay_cases(void)
 {
     fixture f;
@@ -149,6 +160,7 @@ static void relay_cases(void)
     case_frequency(&f);
     case_names(&f);
     case_vis_range(&f);
+    case_oversize(&f);
 
     tc_close(&f.p1);
     tc_close(&f.p2);
