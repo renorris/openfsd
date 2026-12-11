@@ -15,6 +15,10 @@
 #define SETTINGS_KEY_LOCATION "FSD_SERVER_LOCATION"
 #define SETTINGS_KEY_BASE_URL "API_SERVER_BASE_URL"
 
+/* Shortest JWT secret accepted, at load or when set. main generated 32 hex
+ * characters (128 bits); we generate 64. */
+#define SETTINGS_JWT_SECRET_MIN 32
+
 typedef struct {
     char jwt_secret[129];
     char welcome_message[2048];
@@ -26,7 +30,8 @@ typedef struct {
 
 typedef struct settings settings;
 
-/* Load from the DB, filling and persisting defaults (random JWT secret). */
+/* Load from the DB, filling and persisting defaults (random JWT secret). A
+ * stored JWT secret shorter than SETTINGS_JWT_SECRET_MIN is replaced. */
 settings *settings_load(db *d);
 void settings_free(settings *s);
 
@@ -38,7 +43,8 @@ void settings_jwt_secret(settings *s, char out[129]);
 /* Look up a value by its config key; NULL if the key is unknown. */
 const char *settings_field(const settings_data *d, const char *key, size_t *cap);
 /* Set one key in memory and in the DB. Worker threads (writes the DB).
- * Returns 0, -1 on DB error, or -2 for an unknown key or a value too long. */
+ * Returns 0, -1 on DB error, or -2 for an unknown key, a value too long, or
+ * the JWT secret (which only settings_rotate_secret changes). */
 int settings_set(settings *s, const char *key, const char *value);
 /* New random JWT secret: invalidates every issued token. Worker threads. */
 int settings_rotate_secret(settings *s);

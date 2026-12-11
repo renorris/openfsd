@@ -79,6 +79,16 @@ settings *settings_load(db *d)
         int rc = db_config_get(d, key, field_mut(&s->cur, i), fields[i].cap);
         if (rc < 0)
             goto fail;
+        if (rc == 0 && strcmp(key, SETTINGS_KEY_JWT_SECRET) == 0 &&
+            strlen(field_mut(&s->cur, i)) < SETTINGS_JWT_SECRET_MIN) {
+            /* main's config update accepted any value, so a migrated DB may
+             * hold an empty or guessable key that would let anyone mint
+             * admin tokens. Replace it (the value itself is never logged). */
+            log_warn("settings: stored JWT secret is shorter than %d characters; generated a new one, "
+                     "existing tokens are now invalid",
+                     SETTINGS_JWT_SECRET_MIN);
+            rc = DB_NOT_FOUND;
+        }
         if (rc == DB_NOT_FOUND) {
             const char *def = "";
             char secret[65];
@@ -126,19 +136,15 @@ void settings_jwt_secret(settings *s, char out[129])
     mutex_unlock(&s->mu);
 }
 
-int settings_set(settings *s, const char *key, const char *value)
+static int store(settings *s, const char *key, const char *value)
 {
     settings_data tmp;
-    int rc;
     mutex_lock(&s->mu);
     tmp = s->cur;
     mutex_unlock(&s->mu);
     if (put(&tmp, key, value) != 0)
         return -2;
-    if (strcmp(key, SETTINGS_KEY_JWT_SECRET) == 0 && strlen(value) < 32)
-        return -2; /* too weak to sign tokens with */
-    rc = db_config_set(s->d, key, value);
-    if (rc != 0)
+    if (db_config_set(s->d, key, value) != 0)
         return -1;
     mutex_lock(&s->mu);
     put(&s->cur, key, value);
@@ -146,11 +152,25 @@ int settings_set(settings *s, const char *key, const char *value)
     return 0;
 }
 
+int settings_set(settings *s, const char *key, const char *value)
+{
+    /* The JWT secret only changes by rotation to a fresh random value: a
+     * caller-chosen secret would let whoever set it (say, a stolen admin
+     * session) keep minting tokens after that session is revoked. */
+    if (strcmp(key, SETTINGS_KEY_JWT_SECRET) == 0)
+        return -2;
+    return store(s, key, value);
+}
+
 int settings_rotate_secret(settings *s)
 {
     char secret[65];
+    int rc;
     if (random_secret(secret) != 0)
         return -1;
-    log_info("settings: JWT secret rotated; existing tokens are now invalid");
-    return settings_set(s, SETTINGS_KEY_JWT_SECRET, secret);
+    rc = store(s, SETTINGS_KEY_JWT_SECRET, secret);
+    memset(secret, 0, sizeof secret);
+    if (rc == 0)
+        log_info("settings: JWT secret rotated; existing tokens are now invalid");
+    return rc;
 }

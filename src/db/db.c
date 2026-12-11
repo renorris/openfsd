@@ -7,6 +7,7 @@
 #include "core/buf.h"
 #include "core/log.h"
 #include "core/thread.h"
+#include "crypto/crypto.h"
 #include "sqlite3.h"
 
 struct db {
@@ -44,6 +45,10 @@ static const char *const migrations[] = {
     "CREATE INDEX api_tokens_cid ON api_tokens(cid);",
     /* 2: per-user token epoch (JWT revocation on password change/demotion) */
     "ALTER TABLE users ADD COLUMN token_epoch INTEGER NOT NULL DEFAULT 0;",
+    /* 3: CIDs are read as C int; refuse any that would not fit (an AFTER
+     * trigger, because an AUTOINCREMENT rowid is not known before insert) */
+    ("CREATE TRIGGER users_cid_range AFTER INSERT ON users "
+     "WHEN NEW.cid < 1 OR NEW.cid > 2147483647 BEGIN SELECT RAISE(ABORT, 'cid out of range'); END;"),
 };
 
 static long long now_unix(void) { return (long long)time(NULL); }
@@ -117,7 +122,7 @@ db *db_open(const char *path)
     mutex_init(&d->mu);
     sqlite3_busy_timeout(d->h, 5000);
     if (exec(d, "PRAGMA journal_mode = WAL") != 0 || exec(d, "PRAGMA synchronous = NORMAL") != 0 ||
-        exec(d, "PRAGMA foreign_keys = ON") != 0 || migrate(d) != 0) {
+        exec(d, "PRAGMA foreign_keys = ON") != 0 || exec(d, "PRAGMA secure_delete = ON") != 0 || migrate(d) != 0) {
         db_close(d);
         return NULL;
     }
@@ -215,9 +220,19 @@ int db_user_create(db *d, db_user *u)
 {
     sqlite3_stmt *st;
     int rc;
+    if (u->token_epoch == 0) {
+        /* Start at a random nonzero epoch: 0 is what Go-issued tokens carry,
+         * and a CID recreated after deletion (first-boot admin, migration)
+         * must not accept the old account's unexpired tokens. */
+        unsigned char r[4];
+        if (crypto_random(r, sizeof r) != 0)
+            return -1;
+        u->token_epoch = (int)(((uint32_t)r[0] << 24 | (uint32_t)r[1] << 16 | (uint32_t)r[2] << 8 | r[3]) &
+                               0x3fffffffu) + 1;
+    }
     LOCK(d);
     st = prep(d, "INSERT INTO users (cid, password_hash, first_name, last_name, email, network_rating, "
-                 "pilot_rating, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                 "pilot_rating, created_at, updated_at, token_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if (st == NULL) {
         UNLOCK(d);
         return -1;
@@ -235,6 +250,7 @@ int db_user_create(db *d, db_user *u)
     sqlite3_bind_int(st, 7, u->pilot_rating);
     sqlite3_bind_int64(st, 8, u->created_at);
     sqlite3_bind_int64(st, 9, u->updated_at);
+    sqlite3_bind_int(st, 10, u->token_epoch);
     rc = step_done(d, st);
     if (rc == 0)
         u->cid = (int)sqlite3_last_insert_rowid(d->h);
@@ -305,9 +321,10 @@ int db_user_count(db *d, int *out)
     return rc == SQLITE_ROW ? 0 : -1;
 }
 
+/* CID prefix by substr, not LIKE: '%' and '_' in a query are literal. */
 #define USER_FILTER                                                                                            \
-    " WHERE ?1 = '' OR CAST(cid AS TEXT) LIKE ?1 || '%' OR instr(lower(first_name || ' ' || last_name), lower(?1)) " \
-    "OR instr(lower(email), lower(?1))"
+    " WHERE ?1 = '' OR substr(CAST(cid AS TEXT), 1, length(?1)) = ?1 "                                        \
+    "OR instr(lower(first_name || ' ' || last_name), lower(?1)) OR instr(lower(email), lower(?1))"
 
 int db_user_list(db *d, const char *query, int offset, db_user *out, int cap, int *n, int *total)
 {

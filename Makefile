@@ -34,8 +34,11 @@ LIB_OBJ  = $(LIB_SRC:%.c=$(BUILD)/%.o)
 MAIN_OBJ = $(BUILD)/src/main.o
 
 # Vendored SQLite amalgamation: its own flags, never -Werror or our warnings.
+# The database holds password hashes and the JWT secret, so SQLite creates it
+# (and its -wal/-shm files, which copy its mode) owner-only on POSIX.
 SQLITE_OBJ   = $(BUILD)/third_party/sqlite/sqlite3.o
 SQLITE_FLAGS = -DSQLITE_THREADSAFE=1 -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0 \
+               -DSQLITE_DEFAULT_FILE_PERMISSIONS=0600 \
                -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1 -DSQLITE_LIKE_DOESNT_MATCH_BLOBS \
                -DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_SHARED_CACHE \
                -DSQLITE_USE_ALLOCA
@@ -76,7 +79,7 @@ fuzz:
 	        LDFLAGS="-fsanitize=address,undefined" build/fuzz/fuzz
 	./build/fuzz/fuzz -t $(FUZZ_SECONDS) -o build/fuzz $(wildcard tests/fixtures/packets/*.tsv)
 
-$(SQLITE_OBJ): third_party/sqlite/sqlite3.c
+$(SQLITE_OBJ): third_party/sqlite/sqlite3.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) $(SQLITE_FLAGS) $(CFLAGS) -w -c -o $@ $<
 

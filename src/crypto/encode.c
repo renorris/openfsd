@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <bcrypt.h>
 #else
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -114,12 +115,19 @@ int crypto_random(void *out, size_t n)
         return -1;
     return BCryptGenRandom(NULL, out, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0 ? 0 : -1;
 #else
+    /* Fails closed: any error other than EINTR returns -1 and callers refuse
+     * to mint secrets. There is no fallback to a weaker source. */
     unsigned char *p = out;
-    int fd = open("/dev/urandom", O_RDONLY);
+    int fd;
+    do
+        fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    while (fd < 0 && errno == EINTR);
     if (fd < 0)
         return -1;
     while (n > 0) {
         ssize_t r = read(fd, p, n);
+        if (r < 0 && errno == EINTR)
+            continue;
         if (r <= 0) {
             close(fd);
             return -1;

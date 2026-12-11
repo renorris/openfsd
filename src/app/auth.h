@@ -18,6 +18,10 @@
 
 #define AUTH_BCRYPT_COST 10
 #define AUTH_MIN_PASSWORD 8
+/* bcrypt reads only the first 72 bytes; longer passwords would be silently
+ * truncated, so new passwords are refused above this (Go's x/crypto does the
+ * same). Existing hashes still verify with any length, truncated. */
+#define AUTH_MAX_PASSWORD 72
 #define AUTH_API_TOKEN_PREFIX "ofsd_"
 
 typedef struct {
@@ -45,7 +49,11 @@ int auth_looks_like_jwt(slice token);
 /* Password check against the DB (worker thread: bcrypt takes ~40 ms).
  * Returns 0 and fills *u on success. Spends the same time on unknown CIDs. */
 int auth_check_password(auth *a, int cid, slice password, db_user *u);
-/* bcrypt hash for storage. Worker thread. */
+/* NULL if `password` is acceptable as a new password (AUTH_MIN_PASSWORD to
+ * AUTH_MAX_PASSWORD bytes), else a message to show the user. */
+const char *auth_password_problem(slice password);
+/* bcrypt hash for storage. Worker thread. Fails (-1) if auth_password_problem
+ * objects, so callers should check that first to give a useful message. */
 int auth_hash_password(slice password, char out[DB_HASH_MAX]);
 
 /* Create an opaque API token for cid: writes "ofsd_<43 chars>" into out. */

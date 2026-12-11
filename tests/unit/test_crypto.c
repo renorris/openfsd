@@ -70,6 +70,46 @@ static void test_sha256(void)
         check_hex(d, 32, "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
         hmac_sha256(k6, sizeof k6, "Test Using Larger Than Block-Size Key - Hash Key First", 54, d);
         check_hex(d, 32, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+        hmac_sha256(k6, sizeof k6,
+                    "This is a test using a larger than block-size key and a larger than block-size data. The key "
+                    "needs to be hashed before being used by the HMAC algorithm.",
+                    152, d);
+        check_hex(d, 32, "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2");
+    }
+
+    /* Padding boundaries and key lengths around the 64-byte block (Python
+     * hashlib/hmac). */
+    T_CASE("sha256 padding boundaries");
+    {
+        static const struct {
+            size_t n;
+            const char *hex;
+        } B[] = {
+            {55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"},
+            {56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"},
+            {63, "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"},
+            {64, "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"},
+            {65, "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"},
+            {119, "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb"},
+            {120, "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c"},
+        };
+        char as[120];
+        memset(as, 'a', sizeof as);
+        for (i = 0; i < sizeof B / sizeof B[0]; i++) {
+            sha256(as, B[i].n, d);
+            check_hex(d, 32, B[i].hex);
+        }
+    }
+    T_CASE("hmac-sha256 key of 0, 64 and 65 bytes");
+    {
+        char k[65];
+        memset(k, 'k', sizeof k);
+        hmac_sha256("", 0, "msg", 3, d);
+        check_hex(d, 32, "5f576a8d68fe4fb7eb823227246353c0870c3b0e878997341db1226b4bd88d61");
+        hmac_sha256(k, 64, "msg", 3, d);
+        check_hex(d, 32, "d62ad25bb128e96ab6ef43464aaf2bb91b5b85f013381e9ba6be747e8d0911b2");
+        hmac_sha256(k, 65, "msg", 3, d);
+        check_hex(d, 32, "c65585780e821bd312cfaa440c33cb28d6af6b323d4977ae83934834ce589e38");
     }
 }
 
@@ -111,6 +151,14 @@ static void test_base64(void)
     T_ASSERT(base64_decode(slice_cstr("Zm9v!"), dec, sizeof dec) == (size_t)-1);
     T_ASSERT(base64_decode(slice_cstr("Zg==="), dec, sizeof dec) == (size_t)-1);
     T_ASSERT(base64_decode(slice_cstr("Zm9vYmFy"), dec, 5) == (size_t)-1);
+    T_ASSERT(base64_decode(slice_cstr("Zm9vYmFy"), dec, 6) == 6);  /* exact capacity */
+    T_ASSERT(base64_decode(slice_cstr("Zm=9v"), dec, sizeof dec) == (size_t)-1); /* '=' inside */
+    T_ASSERT(base64_decode(slice_cstr("Zm9v\n"), dec, sizeof dec) == (size_t)-1);
+    T_ASSERT(base64_decode(slice_cstr("Zm8"), dec, 1) == (size_t)-1); /* 2 bytes into 1 */
+    T_ASSERT(base64_decode(slice_cstr("Zm9"), dec, sizeof dec) == (size_t)-1); /* stray bits */
+    T_ASSERT(base64_decode(slice_cstr("==="), dec, sizeof dec) == (size_t)-1);
+    T_ASSERT(base64_decode(slice_cstr("=="), dec, sizeof dec) == 0);
+    T_ASSERT(base64_decode(slice_make("Zg\0=", 4), dec, sizeof dec) == (size_t)-1);
 }
 
 static void test_misc(void)
@@ -124,6 +172,25 @@ static void test_misc(void)
     T_EQ_INT(crypto_random(a, sizeof a), 0);
     T_EQ_INT(crypto_random(b, sizeof b), 0);
     T_ASSERT(memcmp(a, b, sizeof a) != 0);
+    T_CASE("crypto_random: no fd leak, large and empty requests");
+    {
+        int i, bad = 0;
+        unsigned char *big = malloc(1u << 20);
+        size_t k, zeros = 0;
+        for (i = 0; i < 4096; i++) /* above any default RLIMIT_NOFILE */
+            bad |= crypto_random(a, 1) != 0;
+        T_EQ_INT(bad, 0);
+        T_EQ_INT(crypto_random(a, 0), 0);
+        T_ASSERT(big != NULL);
+        if (big) {
+            memset(big, 0, 1u << 20);
+            T_EQ_INT(crypto_random(big, 1u << 20), 0);
+            for (k = 0; k < (1u << 20); k++)
+                zeros += big[k] == 0;
+            T_ASSERT(zeros < 8192); /* ~4096 expected */
+            free(big);
+        }
+    }
 }
 
 static void test_bcrypt(void)
@@ -147,13 +214,49 @@ static void test_bcrypt(void)
         {"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
          "$2a$05$abcdefghijklmnopqrstuu5s2v8.iXieOjg/.AySBTTZIIVFJeBui"},
     };
-    char h[BCRYPT_HASH_LEN + 1];
+    /* Generated and checked with golang.org/x/crypto v0.38.0 (main's go.mod):
+     * passwords are byte strings, so an embedded NUL counts; CompareHashAndPassword
+     * truncates at 72 bytes; a salt whose last char sets the 4 unused bits
+     * ('v' instead of 'u') still verifies. */
+    static const char NUL_HASH[] = "$2a$04$9Pcp3JCX9X2vsGZx/sw6J.g4l.3.p0BpHsrQI/ZNhl0Yog37/wqle"; /* "pass\0word" */
+    static const char X72_HASH[] = "$2a$04$3SLjl7UcOrEGa.w7Nj.JbeqtMr7XnM/959.xbVWgDZfDRxr0.aEjq"; /* 72 x */
+    static const char SALTY[] = "$2a$04$K7TtZQKiFKK8o9gC/YNwHuCDXKJPzF8Oz36/plTvIQHUcMDvDKINi";
+    static const char SALTY_NONCANON[] = "$2a$04$K7TtZQKiFKK8o9gC/YNwHvCDXKJPzF8Oz36/plTvIQHUcMDvDKINi";
+    static const char COST12[] = "$2a$12$D3Syqj9PdQDvrF0IyEaF.ef9jOcVXbBjyAY.5IERtoatXeeR0BqdK"; /* "cost12" */
+    static const char FF72[] = "$2a$04$fXJ9y/7kG5OP4q4Y2ltUEeXHdrOIBHVGZ52xqoiO.gpK49.m3AmqW"; /* 72 x 0xff */
+    char h[BCRYPT_HASH_LEN + 1], x73[73], ff[72];
     size_t i;
     T_CASE("bcrypt known vectors");
     for (i = 0; i < sizeof V / sizeof V[0]; i++) {
         if (!bcrypt_verify(slice_cstr(V[i].pw), slice_cstr(V[i].hash)))
             t_fail(__FILE__, __LINE__, "bcrypt vector %u did not verify", (unsigned)i);
     }
+
+    T_CASE("bcrypt matches Go x/crypto on NUL bytes, 72-byte truncation, high bytes, cost 12");
+    T_ASSERT(bcrypt_verify(slice_make("pass\0word", 9), slice_cstr(NUL_HASH)));
+    T_ASSERT(!bcrypt_verify(slice_cstr("pass"), slice_cstr(NUL_HASH)));
+    T_ASSERT(!bcrypt_verify(slice_make("pass\0wore", 9), slice_cstr(NUL_HASH)));
+    memset(x73, 'x', sizeof x73);
+    T_ASSERT(bcrypt_verify(slice_make(x73, 72), slice_cstr(X72_HASH)));
+    T_ASSERT(bcrypt_verify(slice_make(x73, 73), slice_cstr(X72_HASH))); /* Go agrees: byte 73 ignored */
+    T_ASSERT(!bcrypt_verify(slice_make(x73, 71), slice_cstr(X72_HASH)));
+    memset(ff, 0xff, sizeof ff);
+    T_ASSERT(bcrypt_verify(slice_make(ff, sizeof ff), slice_cstr(FF72)));
+    T_ASSERT(bcrypt_verify(slice_cstr("cost12"), slice_cstr(COST12)));
+    T_ASSERT(!bcrypt_verify(slice_cstr("cost13"), slice_cstr(COST12)));
+
+    T_CASE("bcrypt $2a$/$2b$/$2y$ compute identically; non-canonical salt verifies like Go");
+    T_ASSERT(bcrypt_verify(slice_cstr("salty"), slice_cstr(SALTY)));
+    memcpy(h, SALTY, sizeof SALTY);
+    h[2] = 'b';
+    T_ASSERT(bcrypt_verify(slice_cstr("salty"), slice_cstr(h)));
+    h[2] = 'y';
+    T_ASSERT(bcrypt_verify(slice_cstr("salty"), slice_cstr(h)));
+    T_ASSERT(bcrypt_verify(slice_cstr("salty"), slice_cstr(SALTY_NONCANON)));
+    T_ASSERT(!bcrypt_verify(slice_cstr("salti"), slice_cstr(SALTY_NONCANON)));
+    memcpy(h, SALTY, sizeof SALTY);
+    h[45] = h[45] == 'A' ? 'B' : 'A'; /* checksum byte: still rejected */
+    T_ASSERT(!bcrypt_verify(slice_cstr("salty"), slice_cstr(h)));
     T_CASE("bcrypt rejects wrong password and bad hashes");
     T_ASSERT(!bcrypt_verify(slice_cstr("passwore"), slice_cstr(V[3].hash)));
     T_ASSERT(!bcrypt_verify(slice_cstr("U*U*"), slice_cstr(V[7].hash)));
@@ -162,6 +265,16 @@ static void test_bcrypt(void)
     T_ASSERT(!bcrypt_verify(slice_cstr(""), slice_cstr("$2a$03$v/Rr4wNgNlSwb6.c1/wWU.urwwbZl5.KgyRarSQoBm23JYHJN7TBi")));
     T_ASSERT(!bcrypt_verify(slice_cstr(""), slice_cstr("$2a$04$v/Rr4wNgNlSwb6.c1/wWU!urwwbZl5.KgyRarSQoBm23JYHJN7TBi")));
     T_ASSERT(!bcrypt_verify(slice_cstr(""), slice_cstr("$2a$04$v/Rr4wNgNlSwb6.c1/wWU.urwwbZl5.KgyRarSQoBm23JYHJN7TB")));
+
+    T_CASE("bcrypt refuses stored hashes above the verify cost cap (DoS)");
+    /* Same salt and checksum as V[0], with cost 17 and 31. Uncapped, cost 31
+     * is 2^27 times the cost-4 work: about a day of CPU per login attempt. */
+    T_EQ_INT(bcrypt_cost(slice_cstr("$2a$31$v/Rr4wNgNlSwb6.c1/wWU.urwwbZl5.KgyRarSQoBm23JYHJN7TBi")), 31);
+    T_EQ_INT(bcrypt_cost(slice_cstr(V[3].hash)), 10);
+    T_EQ_INT(bcrypt_cost(slice_cstr("nope")), -1);
+    T_ASSERT(!bcrypt_verify(slice_cstr(""), slice_cstr("$2a$31$v/Rr4wNgNlSwb6.c1/wWU.urwwbZl5.KgyRarSQoBm23JYHJN7TBi")));
+    T_ASSERT(!bcrypt_verify(slice_cstr(""), slice_cstr("$2b$17$v/Rr4wNgNlSwb6.c1/wWU.urwwbZl5.KgyRarSQoBm23JYHJN7TBi")));
+    T_ASSERT(!bcrypt_verify(slice_cstr(""), slice_cstr("$2y$39$v/Rr4wNgNlSwb6.c1/wWU.urwwbZl5.KgyRarSQoBm23JYHJN7TBi")));
 
     T_CASE("bcrypt hash roundtrip");
     T_EQ_INT(bcrypt_hash(slice_cstr("s3cret"), 4, h), 0);

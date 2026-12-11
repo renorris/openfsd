@@ -204,18 +204,27 @@ int bcrypt_hash(slice password, int cost, char out[BCRYPT_HASH_LEN + 1])
     return bcrypt_hash_with_salt(password, cost, salt, 'b', out);
 }
 
+int bcrypt_cost(slice hash)
+{
+    if (hash.n != BCRYPT_HASH_LEN || hash.p[0] != '$' || hash.p[1] != '2' || hash.p[3] != '$' ||
+        hash.p[6] != '$' || hash.p[4] < '0' || hash.p[4] > '3' || hash.p[5] < '0' || hash.p[5] > '9')
+        return -1;
+    return (hash.p[4] - '0') * 10 + (hash.p[5] - '0');
+}
+
 int bcrypt_verify(slice password, slice hash)
 {
     unsigned char salt[16];
     char computed[BCRYPT_HASH_LEN + 1];
-    int cost;
-    if (hash.n != BCRYPT_HASH_LEN || hash.p[0] != '$' || hash.p[1] != '2' || hash.p[3] != '$' ||
-        hash.p[6] != '$' || hash.p[4] < '0' || hash.p[4] > '3' || hash.p[5] < '0' || hash.p[5] > '9')
+    int cost = bcrypt_cost(hash);
+    if (cost < 0 || cost > BCRYPT_MAX_VERIFY_COST)
         return 0;
-    cost = (hash.p[4] - '0') * 10 + (hash.p[5] - '0');
     if (bc64_decode(hash.p + 7, 22, salt, 16) != 0)
         return 0;
     if (bcrypt_hash_with_salt(password, cost, salt, hash.p[2], computed) != 0)
         return 0;
-    return crypto_equal(computed, hash.p, BCRYPT_HASH_LEN);
+    /* Compare only the 31-char checksum. The salt's last character carries 4
+     * unused bits; Go (and OpenBSD) accept a hash whose salt sets them, but
+     * re-encoding the salt clears them, so a full-string compare would not. */
+    return crypto_equal(computed + 29, hash.p + 29, BCRYPT_HASH_LEN - 29);
 }

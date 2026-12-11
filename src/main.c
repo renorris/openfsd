@@ -79,7 +79,11 @@ static int bootstrap_admin(db *d)
     memcpy(u.first_name, "Admin", 6);
     if (db_user_create(d, &u) != 0)
         return -1;
-    log_warn("created administrator: CID 1, password %s (change it under Account)", pw);
+    /* This line is the only copy of the password (only its hash is
+     * stored), so it must survive --log-level error. */
+    log_msg(log_get_level() > LOG_WARN ? LOG_ERROR : LOG_WARN,
+            "created administrator: CID 1, password %s (change it under Account)", pw);
+    memset(pw, 0, sizeof pw);
     return 0;
 }
 
