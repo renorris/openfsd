@@ -54,7 +54,9 @@ static int parse_string_raw(parser *ps, const char **start, size_t *len)
                         return -1;
                 }
                 ps->p += 4;
-            } else if (!strchr("\"\\/bfnrt", *ps->p)) {
+            } else if (*ps->p == '\0' || !strchr("\"\\/bfnrt", *ps->p)) {
+                /* strchr matches the terminator, so test NUL first: an
+                 * escaped NUL would decode to an embedded '\0'. */
                 return -1;
             }
         }
@@ -113,6 +115,40 @@ static int parse_container(parser *ps, int depth, int is_obj)
     return idx;
 }
 
+static int is_digit_at(const parser *ps)
+{
+    return ps->p < ps->end && *ps->p >= '0' && *ps->p <= '9';
+}
+
+/* RFC 8259 number: -? (0 | [1-9][0-9]*) (.[0-9]+)? ([eE][+-]?[0-9]+)? */
+static int parse_number(parser *ps)
+{
+    if (ps->p < ps->end && *ps->p == '-')
+        ps->p++;
+    if (!is_digit_at(ps))
+        return -1;
+    if (*ps->p++ != '0')
+        while (is_digit_at(ps))
+            ps->p++;
+    if (ps->p < ps->end && *ps->p == '.') {
+        ps->p++;
+        if (!is_digit_at(ps))
+            return -1;
+        while (is_digit_at(ps))
+            ps->p++;
+    }
+    if (ps->p < ps->end && (*ps->p == 'e' || *ps->p == 'E')) {
+        ps->p++;
+        if (ps->p < ps->end && (*ps->p == '+' || *ps->p == '-'))
+            ps->p++;
+        if (!is_digit_at(ps))
+            return -1;
+        while (is_digit_at(ps))
+            ps->p++;
+    }
+    return 0;
+}
+
 static int parse_value(parser *ps, int depth)
 {
     const char *s;
@@ -144,12 +180,8 @@ static int parse_value(parser *ps, int depth)
         return new_tok(ps, JSON_NULL, ps->p - 4, 4);
     default:
         s = ps->p;
-        if (*ps->p == '-')
-            ps->p++;
-        if (ps->p >= ps->end || *ps->p < '0' || *ps->p > '9')
+        if (parse_number(ps) != 0)
             return -1;
-        while (ps->p < ps->end && strchr("0123456789.eE+-", *ps->p))
-            ps->p++;
         return new_tok(ps, JSON_NUMBER, s, (size_t)(ps->p - s));
     }
 }
@@ -298,6 +330,36 @@ int json_bool(const json_tok *t, int *out)
     return 0;
 }
 
+/* Length of the well-formed UTF-8 sequence at p (RFC 3629 table 3-7: no
+ * overlongs, no surrogates, nothing above U+10FFFF), or 0 if it is not one. */
+static size_t utf8_seq_len(const unsigned char *p, size_t avail)
+{
+    unsigned char c = p[0], lo = 0x80, hi = 0xBF;
+    size_t need, k;
+    if (c >= 0xC2 && c <= 0xDF)
+        need = 2;
+    else if (c >= 0xE0 && c <= 0xEF)
+        need = 3;
+    else if (c >= 0xF0 && c <= 0xF4)
+        need = 4;
+    else
+        return 0;
+    if (c == 0xE0)
+        lo = 0xA0;
+    else if (c == 0xED)
+        hi = 0x9F;
+    else if (c == 0xF0)
+        lo = 0x90;
+    else if (c == 0xF4)
+        hi = 0x8F;
+    if (avail < need || p[1] < lo || p[1] > hi)
+        return 0;
+    for (k = 2; k < need; k++)
+        if ((p[k] & 0xC0) != 0x80)
+            return 0;
+    return need;
+}
+
 void json_put_string_n(buf *b, const char *s, size_t n)
 {
     static const char hex[] = "0123456789abcdef";
@@ -320,14 +382,10 @@ void json_put_string_n(buf *b, const char *s, size_t n)
             } else if (c >= 0x80) {
                 /* FSD text is Latin-1; re-encode bytes that are not valid
                  * UTF-8 so the output is always valid JSON. */
-                size_t need = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC2 ? 1 : 0, k;
-                int ok = need > 0 && c < 0xF5 && i + need < n + 0;
-                for (k = 1; ok && k <= need; k++)
-                    if (i + k >= n || ((unsigned char)s[i + k] & 0xC0) != 0x80)
-                        ok = 0;
-                if (ok) {
-                    buf_put(b, s + i, need + 1);
-                    i += need;
+                size_t need = utf8_seq_len((const unsigned char *)s + i, n - i);
+                if (need > 0) {
+                    buf_put(b, s + i, need);
+                    i += need - 1u;
                 } else {
                     buf_putc(b, (char)(0xC0 | (c >> 6)));
                     buf_putc(b, (char)(0x80 | (c & 0x3F)));
