@@ -20,7 +20,9 @@ typedef struct workers workers;
 
 /* Start n threads and register the completion socket with the loop. */
 workers *workers_start(loop *l, unsigned n);
-/* Queue a job. Thread-safe, but normally called from the loop thread. */
+/* Queue a job. Thread-safe, but normally called from the loop thread. Once
+ * workers_stop has begun (e.g. from a done() it delivers), the job runs
+ * synchronously in the caller instead. */
 void workers_submit(workers *w, job *j);
 /* Stop threads after the queue drains; completed-but-undelivered jobs get
  * their done() run here. Unregisters from the loop. */

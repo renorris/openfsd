@@ -236,6 +236,64 @@ static void test_loop_lifetimes(void)
     loop_free(l);
 }
 
+typedef struct {
+    job base; /* must be first */
+    workers *w;
+    int *delivered, *chained;
+} chain_job;
+
+static void chain_run(job *j) { (void)j; }
+
+static void chain_done2(job *j)
+{
+    chain_job *c = (chain_job *)j;
+    (*c->chained)++;
+    free(c);
+}
+
+/* A completion that queues follow-up work, as a handler might. */
+static void chain_done(job *j)
+{
+    chain_job *c = (chain_job *)j;
+    chain_job *next = calloc(1, sizeof *next);
+    (*c->delivered)++;
+    if (next != NULL) {
+        next->base.run = chain_run;
+        next->base.done = chain_done2;
+        next->chained = c->chained;
+        workers_submit(c->w, &next->base);
+    }
+    free(c);
+}
+
+static void test_workers_stop_in_flight(void)
+{
+    loop *l = loop_new();
+    workers *w = workers_start(l, 8);
+    int delivered = 0, chained = 0, i, n = 2000;
+    T_CASE("workers_stop with jobs in flight delivers each exactly once");
+    T_ASSERT(w != NULL);
+    if (w == NULL) {
+        loop_free(l);
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        chain_job *c = calloc(1, sizeof *c);
+        c->base.run = chain_run;
+        c->base.done = chain_done;
+        c->w = w;
+        c->delivered = &delivered;
+        c->chained = &chained;
+        workers_submit(w, &c->base);
+        if (i % 500 == 0)
+            loop_run_once(l, 0); /* deliver some while others still run */
+    }
+    workers_stop(w); /* the rest, plus their follow-ups, complete here */
+    T_EQ_INT(delivered, n);
+    T_EQ_INT(chained, n);
+    loop_free(l);
+}
+
 static void test_listen_addr(void)
 {
     static const char *bad[] = {"8000", ":", "127.0.0.1:", ":http", ":99999", ":65536", ":-1", ":+80",
@@ -412,6 +470,7 @@ void suite_net(void)
     T_EQ_INT(sock_global_init(), 0);
     test_loop_echo();
     test_workers();
+    test_workers_stop_in_flight();
     test_loop_lifetimes();
     test_listen_addr();
     test_dual_stack();
