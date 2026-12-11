@@ -38,6 +38,12 @@ static void usage(FILE *out)
           "                    (env OPENFSD_TRUSTED_PROXY)\n"
           "  --db PATH         SQLite database (default openfsd.db; env OPENFSD_DB)\n"
           "  --workers N       worker threads for bcrypt/SQLite (default 4)\n"
+          "  --fsd-max-clients N      FSD connections in total (default 1024; env OPENFSD_FSD_MAX_CLIENTS)\n"
+          "  --fsd-max-per-ip N       FSD connections per address, IPv6 per /64 (default 16;\n"
+          "                           env OPENFSD_FSD_MAX_PER_IP). Raise for shared NAT at events.\n"
+          "  --fsd-logins-per-min N   FSD login attempts per address per minute, also the burst\n"
+          "                           (default 10; env OPENFSD_FSD_LOGINS_PER_MIN)\n"
+          "  Limits accept 0 to disable.\n"
           "  --log-level LVL   debug|info|warn|error (default info)\n"
           "  --version, --help\n",
           out);
@@ -93,6 +99,10 @@ int main(int argc, char **argv)
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
     const char *db_path = env_or("OPENFSD_DB", "openfsd.db");
     const char *trusted_proxy = env_or("OPENFSD_TRUSTED_PROXY", "");
+    const char *fsd_max_clients = env_or("OPENFSD_FSD_MAX_CLIENTS", "");
+    const char *fsd_max_per_ip = env_or("OPENFSD_FSD_MAX_PER_IP", "");
+    const char *fsd_logins = env_or("OPENFSD_FSD_LOGINS_PER_MIN", "");
+    int lim;
     int n_workers = 4, i, rc = 1;
     loop *l = NULL;
     workers *w = NULL;
@@ -122,6 +132,15 @@ int main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--trusted-proxy") == 0) {
             trusted_proxy = val;
+            i++;
+        } else if (val && strcmp(arg, "--fsd-max-clients") == 0) {
+            fsd_max_clients = val;
+            i++;
+        } else if (val && strcmp(arg, "--fsd-max-per-ip") == 0) {
+            fsd_max_per_ip = val;
+            i++;
+        } else if (val && strcmp(arg, "--fsd-logins-per-min") == 0) {
+            fsd_logins = val;
             i++;
         } else if (val && strcmp(arg, "--db") == 0) {
             db_path = val;
@@ -170,6 +189,28 @@ int main(int argc, char **argv)
         goto out;
 
     fsd_config_defaults(&fc);
+    if (fsd_max_clients[0]) {
+        if (slice_to_int(slice_cstr(fsd_max_clients), 0, 1000000, &lim) != 0) {
+            log_error("bad FSD max clients: %s", fsd_max_clients);
+            goto out;
+        }
+        fc.max_clients = (size_t)lim;
+    }
+    if (fsd_max_per_ip[0]) {
+        if (slice_to_int(slice_cstr(fsd_max_per_ip), 0, 1000000, &lim) != 0) {
+            log_error("bad FSD max per IP: %s", fsd_max_per_ip);
+            goto out;
+        }
+        fc.max_clients_per_ip = (size_t)lim;
+    }
+    if (fsd_logins[0]) {
+        if (slice_to_int(slice_cstr(fsd_logins), 0, 100000, &lim) != 0) {
+            log_error("bad FSD logins per minute: %s", fsd_logins);
+            goto out;
+        }
+        fc.login_burst = (unsigned)lim;
+        fc.login_per_minute = (unsigned)lim;
+    }
     fc.listen_addrs[0] = fsd_addr;
     fc.n_listen = 1;
     fc.server_version = "openfsd " OPENFSD_VERSION;
