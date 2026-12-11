@@ -234,6 +234,36 @@ static void case_pipelined(fixture *f)
     T_EQ_INT(count_lines(&f->e, &f->p1, "$POSERVER:CRA1:000000", 30), 100);
 }
 
+static void case_lifetime(fixture *f)
+{
+    static const char dp_then_more[] = "#DPDPX1:1000\r\n#TMDPX1:CRA1:after delete\r\n";
+    tclient t;
+
+    T_CASE("sec: kill needs SUP; a supervisor may kill itself");
+    login_pilot(&f->e, &t, "SUP1", 1000, 101); /* rating field 1: not a SUP */
+    T_ASSERT(online(&f->e, &t, "SUP1"));
+    tc_send(&f->e, &t, "$!!SUP1:CRA1:nope");
+    T_ASSERT(tc_none(&f->e, &f->p1, "$!!SUP1"));
+    tc_close(&t);
+    tc_connect(&f->e, &t);
+    T_ASSERT(tc_expect(&f->e, &t, "$DI", NULL, 0) == 0);
+    tc_send(&f->e, &t, "$IDSUP2:SERVER:de1e:Test:1:0:1000:1");
+    tc_send(&f->e, &t, "#APSUP2:SERVER:1000:pw:11:101:2:Sup");
+    T_ASSERT(online(&f->e, &t, "SUP2"));
+    tc_send(&f->e, &t, "$!!SUP2:SUP2:self");
+    T_ASSERT(tc_expect(&f->e, &t, "$!!SUP2:SUP2:self", NULL, 0) == 0);
+    T_ASSERT(tc_closed(&f->e, &t));
+    tc_close(&t);
+
+    T_CASE("sec: #DP followed by more input in the same read");
+    login_pilot(&f->e, &t, "DPX1", 1000, 101);
+    T_ASSERT(online(&f->e, &t, "DPX1"));
+    raw(&f->e, &t, dp_then_more, sizeof dp_then_more - 1);
+    T_ASSERT(tc_closed(&f->e, &t));
+    T_ASSERT(tc_none(&f->e, &f->p1, "#TMDPX1"));
+    tc_close(&t);
+}
+
 static void relay_cases(void)
 {
     fixture f;
@@ -258,6 +288,7 @@ static void relay_cases(void)
     case_oversize(&f);
     case_metar_no_backend(&f);
     case_pipelined(&f);
+    case_lifetime(&f);
 
     tc_close(&f.p1);
     tc_close(&f.p2);
