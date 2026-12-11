@@ -147,13 +147,49 @@ static void test_bcrypt(void)
         {"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
          "$2a$05$abcdefghijklmnopqrstuu5s2v8.iXieOjg/.AySBTTZIIVFJeBui"},
     };
-    char h[BCRYPT_HASH_LEN + 1];
+    /* Generated and checked with golang.org/x/crypto v0.38.0 (main's go.mod):
+     * passwords are byte strings, so an embedded NUL counts; CompareHashAndPassword
+     * truncates at 72 bytes; a salt whose last char sets the 4 unused bits
+     * ('v' instead of 'u') still verifies. */
+    static const char NUL_HASH[] = "$2a$04$9Pcp3JCX9X2vsGZx/sw6J.g4l.3.p0BpHsrQI/ZNhl0Yog37/wqle"; /* "pass\0word" */
+    static const char X72_HASH[] = "$2a$04$3SLjl7UcOrEGa.w7Nj.JbeqtMr7XnM/959.xbVWgDZfDRxr0.aEjq"; /* 72 x */
+    static const char SALTY[] = "$2a$04$K7TtZQKiFKK8o9gC/YNwHuCDXKJPzF8Oz36/plTvIQHUcMDvDKINi";
+    static const char SALTY_NONCANON[] = "$2a$04$K7TtZQKiFKK8o9gC/YNwHvCDXKJPzF8Oz36/plTvIQHUcMDvDKINi";
+    static const char COST12[] = "$2a$12$D3Syqj9PdQDvrF0IyEaF.ef9jOcVXbBjyAY.5IERtoatXeeR0BqdK"; /* "cost12" */
+    static const char FF72[] = "$2a$04$fXJ9y/7kG5OP4q4Y2ltUEeXHdrOIBHVGZ52xqoiO.gpK49.m3AmqW"; /* 72 x 0xff */
+    char h[BCRYPT_HASH_LEN + 1], x73[73], ff[72];
     size_t i;
     T_CASE("bcrypt known vectors");
     for (i = 0; i < sizeof V / sizeof V[0]; i++) {
         if (!bcrypt_verify(slice_cstr(V[i].pw), slice_cstr(V[i].hash)))
             t_fail(__FILE__, __LINE__, "bcrypt vector %u did not verify", (unsigned)i);
     }
+
+    T_CASE("bcrypt matches Go x/crypto on NUL bytes, 72-byte truncation, high bytes, cost 12");
+    T_ASSERT(bcrypt_verify(slice_make("pass\0word", 9), slice_cstr(NUL_HASH)));
+    T_ASSERT(!bcrypt_verify(slice_cstr("pass"), slice_cstr(NUL_HASH)));
+    T_ASSERT(!bcrypt_verify(slice_make("pass\0wore", 9), slice_cstr(NUL_HASH)));
+    memset(x73, 'x', sizeof x73);
+    T_ASSERT(bcrypt_verify(slice_make(x73, 72), slice_cstr(X72_HASH)));
+    T_ASSERT(bcrypt_verify(slice_make(x73, 73), slice_cstr(X72_HASH))); /* Go agrees: byte 73 ignored */
+    T_ASSERT(!bcrypt_verify(slice_make(x73, 71), slice_cstr(X72_HASH)));
+    memset(ff, 0xff, sizeof ff);
+    T_ASSERT(bcrypt_verify(slice_make(ff, sizeof ff), slice_cstr(FF72)));
+    T_ASSERT(bcrypt_verify(slice_cstr("cost12"), slice_cstr(COST12)));
+    T_ASSERT(!bcrypt_verify(slice_cstr("cost13"), slice_cstr(COST12)));
+
+    T_CASE("bcrypt $2a$/$2b$/$2y$ compute identically; non-canonical salt verifies like Go");
+    T_ASSERT(bcrypt_verify(slice_cstr("salty"), slice_cstr(SALTY)));
+    memcpy(h, SALTY, sizeof SALTY);
+    h[2] = 'b';
+    T_ASSERT(bcrypt_verify(slice_cstr("salty"), slice_cstr(h)));
+    h[2] = 'y';
+    T_ASSERT(bcrypt_verify(slice_cstr("salty"), slice_cstr(h)));
+    T_ASSERT(bcrypt_verify(slice_cstr("salty"), slice_cstr(SALTY_NONCANON)));
+    T_ASSERT(!bcrypt_verify(slice_cstr("salti"), slice_cstr(SALTY_NONCANON)));
+    memcpy(h, SALTY, sizeof SALTY);
+    h[45] = h[45] == 'A' ? 'B' : 'A'; /* checksum byte: still rejected */
+    T_ASSERT(!bcrypt_verify(slice_cstr("salty"), slice_cstr(h)));
     T_CASE("bcrypt rejects wrong password and bad hashes");
     T_ASSERT(!bcrypt_verify(slice_cstr("passwore"), slice_cstr(V[3].hash)));
     T_ASSERT(!bcrypt_verify(slice_cstr("U*U*"), slice_cstr(V[7].hash)));

@@ -223,5 +223,8 @@ int bcrypt_verify(slice password, slice hash)
         return 0;
     if (bcrypt_hash_with_salt(password, cost, salt, hash.p[2], computed) != 0)
         return 0;
-    return crypto_equal(computed, hash.p, BCRYPT_HASH_LEN);
+    /* Compare only the 31-char checksum. The salt's last character carries 4
+     * unused bits; Go (and OpenBSD) accept a hash whose salt sets them, but
+     * re-encoding the salt clears them, so a full-string compare would not. */
+    return crypto_equal(computed + 29, hash.p + 29, BCRYPT_HASH_LEN - 29);
 }
