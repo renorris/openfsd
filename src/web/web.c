@@ -153,6 +153,34 @@ int form_or_json(const http_req *r, const char *key, char *out, size_t cap)
     return http_form_get(http_body(r), key, out, cap);
 }
 
+int setting_allowed(const char *key, const char *value)
+{
+    const unsigned char *p = (const unsigned char *)value;
+    int multiline = strcmp(key, SETTINGS_KEY_WELCOME) == 0, url = strcmp(key, SETTINGS_KEY_BASE_URL) == 0;
+    if (!multiline && !url && strcmp(key, SETTINGS_KEY_IDENT) != 0 && strcmp(key, SETTINGS_KEY_HOSTNAME) != 0 &&
+        strcmp(key, SETTINGS_KEY_LOCATION) != 0)
+        return -1;
+    if (url && *p) {
+        size_t skip = strncmp(value, "https://", 8) == 0 ? 8 : strncmp(value, "http://", 7) == 0 ? 7 : 0;
+        if (skip == 0 || p[skip] == '\0' || p[skip] == '/')
+            return -1;
+        for (; *p; p++)
+            if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+                  strchr("-._~:/[]@%", *p) != NULL))
+                return -1;
+        return 0;
+    }
+    for (; *p; p++) {
+        if (*p == '\n' || *p == '\t') {
+            if (!multiline)
+                return -1;
+        } else if (*p < 0x20 || *p == 0x7f || (*p == ':' && !multiline)) {
+            return -1; /* ':' separates FSD and servers.txt fields */
+        }
+    }
+    return 0;
+}
+
 int viewer_at_least(const viewer *v, int rating) { return v->authed && v->u.network_rating >= rating; }
 
 int viewer_can_manage(const viewer *v, const db_user *t)

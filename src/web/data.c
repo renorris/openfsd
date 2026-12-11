@@ -316,14 +316,16 @@ static void serve_status_json(web *w, http_req *r)
     buf_init(&b, 4096);
     buf_puts(&b, "{\"data\":{");
     for (i = 0; i < 4; i++) {
+        size_t base = u.len;
         if (i)
             buf_putc(&b, ',');
         json_put_string(&b, keys[i]);
-        buf_puts(&b, ":[\"");
-        buf_put(&b, u.p, u.len);
-        buf_puts(&b, "/api/v1/data/");
-        buf_puts(&b, paths[i]);
-        buf_puts(&b, "\"]");
+        buf_puts(&b, ":[");
+        buf_puts(&u, "/api/v1/data/");
+        buf_puts(&u, paths[i]);
+        json_put_string_n(&b, u.p, u.len);
+        u.len = base;
+        buf_putc(&b, ']');
     }
     buf_puts(&b, "}}");
     http_respond_buf(r, 200, "application/json",

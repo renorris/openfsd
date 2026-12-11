@@ -458,13 +458,23 @@ static void config_update_work(wreq *q)
         fail(q, 400, "invalid JSON body");
         return;
     }
+    /* Validate every pair before changing anything. */
     for (i = 0; i < t[arr].size; i++) {
-        int kv = json_at(t, arr, i), ki = json_get(t, kv, "key"), vi = json_get(t, kv, "value"), rc;
+        int kv = json_at(t, arr, i), ki = json_get(t, kv, "key"), vi = json_get(t, kv, "value");
         if (ki < 0 || vi < 0 || json_string(&t[ki], key, sizeof key) != 0 ||
             json_string(&t[vi], q->str, sizeof q->str) != 0) {
             fail(q, 400, "invalid JSON body");
             return;
         }
+        if (setting_allowed(key, q->str) != 0) {
+            fail(q, 400, "unknown key or value not allowed");
+            return;
+        }
+    }
+    for (i = 0; i < t[arr].size; i++) {
+        int kv = json_at(t, arr, i), ki = json_get(t, kv, "key"), vi = json_get(t, kv, "value"), rc;
+        json_string(&t[ki], key, sizeof key);
+        json_string(&t[vi], q->str, sizeof q->str);
         rc = settings_set(q->w->dep.s, key, q->str);
         if (rc == -2) {
             fail(q, 400, "unknown key or value too long");

@@ -109,6 +109,10 @@ void client_ip(const web *w, const http_req *r, char out[64]);
  * (one subscriber usually holds a whole /64). */
 void client_key(const web *w, const http_req *r, char out[64]);
 void ip_key(const char *ip, char out[64]);
+/* 0 if an administrator may store value under key: only the documented
+ * settings (never the JWT secret), single-line where the value ends up in
+ * FSD or servers.txt fields, and an http(s) base URL. */
+int setting_allowed(const char *key, const char *value);
 /* Password endpoints: 1 if this client may try now (consumes a token). */
 int rate_allow(web *w, const http_req *r);
 int rate_allow_key(web *w, const char *key, long long now_ms);

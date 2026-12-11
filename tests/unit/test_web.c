@@ -222,6 +222,20 @@ static void fsd_send(stack *st, sock_t c, const char *lines)
     }
 }
 
+/* The CSRF token from a rendered form. */
+static int csrf_of(const char *resp, char out[65])
+{
+    const char *p = strstr(resp, "name=\"csrf\" value=\"");
+    if (!p)
+        return -1;
+    p += strlen("name=\"csrf\" value=\"");
+    if (strlen(p) < 64)
+        return -1;
+    memcpy(out, p, 64);
+    out[64] = '\0';
+    return 0;
+}
+
 /* Pump until /api/v1/online's cache (1 s) has expired. */
 static void settle(stack *st)
 {
@@ -621,6 +635,47 @@ void suite_web(void)
     T_EQ_INT(status_of(resp), 200);
     T_ASSERT(strstr(resp, "text/event-stream") != NULL);
     T_ASSERT(strstr(resp, "\r\n\r\n") != NULL && strstr(resp, "\r\n\r\n")[4] == '\0');
+
+    T_CASE("security: settings: no JWT secret via config/update; values validated");
+    {
+        char admin[2048], csrf[65], body[400];
+        T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"JWT_SECRET_KEY\",\"value\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}]}",
+            resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "GET", "/api/v1/config/load", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200); /* the secret did not change */
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"FSD_SERVER_LOCATION\",\"value\":\"Here\"},"
+            "{\"key\":\"FSD_SERVER_IDENT\",\"value\":\"A\\r\\nB\"}]}",
+            resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "GET", "/api/v1/config/load", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "\"Here\"") == NULL); /* nothing applied */
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"API_SERVER_BASE_URL\",\"value\":\"https://x.example/\\\"]}\"}]}", resp,
+            sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"API_SERVER_BASE_URL\",\"value\":\"javascript:alert(1)\"}]}", resp,
+            sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"WELCOME_MESSAGE\",\"value\":\"line one\\nline: two\"}]}", resp,
+            sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        /* The settings page applies the same rules. */
+        snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
+        req(&st, "GET", "/settings", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(csrf_of(resp, csrf) == 0);
+        snprintf(body, sizeof body, "csrf=%s&FSD_SERVER_IDENT=EV%%3AIL", csrf);
+        req(&st, "POST", "/settings", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303);
+        req(&st, "GET", "/api/v1/data/openfsd-servers.txt", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "EV:IL") == NULL);
+    }
 
     T_CASE("security: password endpoints are rate limited per IP");
     {

@@ -724,8 +724,8 @@ static void settings_post_work(wreq *q)
                     *d++ = *s;
             *d = '\0';
         }
-        if (settings_set(q->w->dep.s, keys[i], q->str) != 0) {
-            memcpy(q->msg, "A value was too long or could not be saved.", 44);
+        if (setting_allowed(keys[i], q->str) != 0 || settings_set(q->w->dep.s, keys[i], q->str) != 0) {
+            memcpy(q->msg, "A value was too long or not allowed.", 37);
             q->status = 0;
             return;
         }

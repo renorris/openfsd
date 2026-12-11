@@ -338,7 +338,13 @@ paths:
       tags: [config]
       operationId: updateConfig
       summary: Change runtime settings (ADM)
-      description: Takes effect immediately (no restart). The next FSD login sees a new welcome message.
+      description: |
+        Takes effect immediately (no restart). The next FSD login sees a new welcome message.
+        Only the keys `config/load` returns can be set; the JWT signing secret cannot (v1.0 accepted any
+        key, which let a stolen administrator token install a known secret and forge tokens). Every pair
+        is checked before any is applied: `FSD_SERVER_IDENT`, `FSD_SERVER_HOSTNAME` and
+        `FSD_SERVER_LOCATION` are one line without `:`; `WELCOME_MESSAGE` may span lines;
+        `API_SERVER_BASE_URL` is empty or an `http://`/`https://` URL. Anything else is a `400`.
       security: [{ bearer: [] }]
       requestBody:
         required: true
