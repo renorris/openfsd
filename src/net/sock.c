@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "core/slice.h"
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
@@ -130,17 +131,22 @@ void sock_close(sock_t s)
 #endif
 }
 
-/* Split "host:port" / ":port" / "[v6]:port". host is "" for wildcard. */
+/* Split "host:port" / ":port" / "[v6]:port". host is "" for wildcard. The
+ * port must be decimal 0..65535: no service names, signs or spaces. A bare
+ * IPv6 host must be bracketed ("fe80::1:80" is ambiguous). */
 static int split_addr(const char *addr, char *host, size_t hostlen, char *port, size_t portlen)
 {
     const char *colon;
-    size_t hl;
+    size_t hl, i;
+    int pn;
+    if (addr == NULL)
+        return -1;
     if (addr[0] == '[') {
         const char *rb = strchr(addr, ']');
         if (rb == NULL || rb[1] != ':')
             return -1;
         hl = (size_t)(rb - addr - 1);
-        if (hl >= hostlen)
+        if (hl == 0 || hl >= hostlen)
             return -1;
         memcpy(host, addr + 1, hl);
         host[hl] = '\0';
@@ -150,13 +156,18 @@ static int split_addr(const char *addr, char *host, size_t hostlen, char *port, 
         if (colon == NULL)
             return -1;
         hl = (size_t)(colon - addr);
-        if (hl >= hostlen)
+        if (hl >= hostlen || memchr(addr, ':', hl) != NULL)
             return -1;
         memcpy(host, addr, hl);
         host[hl] = '\0';
     }
     hl = strlen(colon + 1);
     if (hl == 0 || hl >= portlen)
+        return -1;
+    for (i = 0; i < hl; i++)
+        if (colon[1 + i] < '0' || colon[1 + i] > '9')
+            return -1;
+    if (slice_to_int(slice_make(colon + 1, hl), 0, 65535, &pn) != 0)
         return -1;
     memcpy(port, colon + 1, hl + 1u);
     return 0;
@@ -173,6 +184,9 @@ sock_t sock_listen(const char *addr, int backlog, int *bound_port)
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_PASSIVE;
+#ifdef AI_NUMERICSERV
+    hints.ai_flags |= AI_NUMERICSERV;
+#endif
     if (getaddrinfo(host[0] ? host : NULL, port, &hints, &res) != 0)
         return SOCK_INVALID;
     /* Prefer IPv4 for the wildcard, matching main (tcp4). */
@@ -184,6 +198,12 @@ sock_t sock_listen(const char *addr, int backlog, int *bound_port)
         if (s == SOCK_INVALID)
             continue;
         setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof on);
+        if (ai->ai_family == AF_INET6 && strcmp(host, "::") == 0) {
+            /* "[::]" means both families on every OS (Windows defaults to
+             * IPv6 only, Linux follows a sysctl). */
+            int off = 0;
+            setsockopt(s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&off, sizeof off);
+        }
         if (bind(s, ai->ai_addr, ADDRLEN(ai->ai_addrlen)) == 0 && listen(s, backlog) == 0 &&
             sock_set_nonblocking(s) == 0)
             break;
@@ -203,6 +223,12 @@ sock_t sock_listen(const char *addr, int backlog, int *bound_port)
         }
     }
     return s;
+}
+
+static int is_v4_mapped(const unsigned char *a)
+{
+    static const unsigned char prefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
+    return memcmp(a, prefix, sizeof prefix) == 0;
 }
 
 #ifndef _WIN32
@@ -254,12 +280,44 @@ sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len)
 #endif
     if (peer_ip != NULL && peer_ip_len > 0) {
         peer_ip[0] = '\0';
-        if (ss.ss_family == AF_INET)
+        if (ss.ss_family == AF_INET) {
             inet_ntop(AF_INET, &((struct sockaddr_in *)&ss)->sin_addr, peer_ip, NTOPLEN(peer_ip_len));
-        else if (ss.ss_family == AF_INET6)
-            inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&ss)->sin6_addr, peer_ip, NTOPLEN(peer_ip_len));
+        } else if (ss.ss_family == AF_INET6) {
+            const unsigned char *a = (const unsigned char *)&((struct sockaddr_in6 *)&ss)->sin6_addr;
+            /* A dual-stack listener sees IPv4 clients as ::ffff:a.b.c.d. Report
+             * them as IPv4 so per-address limits and proxy matching agree. */
+            if (is_v4_mapped(a))
+                inet_ntop(AF_INET, a + 12, peer_ip, NTOPLEN(peer_ip_len));
+            else
+                inet_ntop(AF_INET6, a, peer_ip, NTOPLEN(peer_ip_len));
+        }
     }
     return c;
+}
+
+void sock_ip_group(const char *ip, char *out, size_t out_len)
+{
+    unsigned char a[16];
+    size_t n;
+    if (out_len == 0)
+        return;
+    if (strchr(ip, ':') != NULL && inet_pton(AF_INET6, ip, a) == 1) {
+        char tmp[64];
+        memset(a + 8, 0, 8);
+        if (inet_ntop(AF_INET6, a, tmp, NTOPLEN(sizeof tmp)) != NULL) {
+            n = strlen(tmp);
+            if (n + 4 < out_len) {
+                memcpy(out, tmp, n);
+                memcpy(out + n, "/64", 4);
+                return;
+            }
+        }
+    }
+    n = strlen(ip);
+    if (n >= out_len)
+        n = out_len - 1;
+    memcpy(out, ip, n);
+    out[n] = '\0';
 }
 
 sock_t sock_connect_loopback(int port)

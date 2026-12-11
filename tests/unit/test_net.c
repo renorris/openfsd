@@ -141,6 +141,85 @@ static void test_workers(void)
     loop_free(l);
 }
 
+static void test_listen_addr(void)
+{
+    static const char *bad[] = {"8000", ":", "127.0.0.1:", ":http", ":99999", ":65536", ":-1", ":+80",
+                                ": 80", ":80 ", ":0x10", "[]:0", "[::1]0", "[::1", "::1:0", "fe80::1:80",
+                                "127.0.0.1:0:0"};
+    size_t i;
+    sock_t s;
+    int port = 0;
+    T_CASE("sock_listen refuses malformed addresses");
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        s = sock_listen(bad[i], 4, NULL);
+        if (s != SOCK_INVALID) {
+            t_fail(__FILE__, __LINE__, "sock_listen(\"%s\") succeeded", bad[i]);
+            sock_close(s);
+        }
+        t_checks++;
+    }
+    T_CASE("sock_listen accepts host:port and :port");
+    s = sock_listen("127.0.0.1:0", 4, &port);
+    T_ASSERT(s != SOCK_INVALID && port > 0);
+    sock_close(s);
+    s = sock_listen(":0", 4, &port);
+    T_ASSERT(s != SOCK_INVALID && port > 0);
+    sock_close(s);
+}
+
+static void on_flag(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    (void)l;
+    (void)s;
+    *(unsigned *)ud |= ev;
+}
+
+/* Wait up to ms for s to become readable (portable: uses the loop). */
+static int wait_readable(sock_t s, int ms)
+{
+    loop *l = loop_new();
+    unsigned ev = 0;
+    loop_add(l, s, LOOP_READ, on_flag, &ev);
+    loop_run_once(l, ms);
+    loop_free(l);
+    return (ev & LOOP_READ) != 0;
+}
+
+static void test_dual_stack(void)
+{
+    int port = 0;
+    sock_t l = sock_listen("[::]:0", 4, &port), c, a = SOCK_INVALID;
+    char ip[64] = "";
+    T_CASE("[::] listens on both families and reports IPv4 peers as IPv4");
+    if (l == SOCK_INVALID)
+        return; /* no IPv6 on this host */
+    c = sock_connect_loopback(port);
+    T_ASSERT(c != SOCK_INVALID);
+    if (wait_readable(l, 2000))
+        a = sock_accept(l, ip, sizeof ip);
+    T_ASSERT(a != SOCK_INVALID);
+    T_EQ_STR(ip, "127.0.0.1");
+    sock_close(a);
+    sock_close(c);
+    sock_close(l);
+}
+
+static void test_ip_group(void)
+{
+    char out[64];
+    T_CASE("sock_ip_group: IPv4 as is, IPv6 by /64");
+    sock_ip_group("192.0.2.7", out, sizeof out);
+    T_EQ_STR(out, "192.0.2.7");
+    sock_ip_group("2001:db8:1:2:3:4:5:6", out, sizeof out);
+    T_EQ_STR(out, "2001:db8:1:2::/64");
+    sock_ip_group("2001:db8:1:2:ffff:ffff:ffff:ffff", out, sizeof out);
+    T_EQ_STR(out, "2001:db8:1:2::/64");
+    sock_ip_group("not-an-ip", out, sizeof out);
+    T_EQ_STR(out, "not-an-ip");
+    sock_ip_group("192.0.2.7", out, 4);
+    T_EQ_STR(out, "192");
+}
+
 #ifndef _WIN32
 static int readable_now(sock_t s)
 {
@@ -218,6 +297,9 @@ void suite_net(void)
     T_EQ_INT(sock_global_init(), 0);
     test_loop_echo();
     test_workers();
+    test_listen_addr();
+    test_dual_stack();
+    test_ip_group();
 #ifndef _WIN32
     test_accept_emfile();
 #endif

@@ -20,13 +20,18 @@ void sock_global_cleanup(void);
 /* Soft limit on open descriptors, or 0 if there is none (Windows). */
 size_t sock_fd_limit(void);
 
-/* Listen on "host:port", ":port" or "[v6]:port". Non-blocking, SO_REUSEADDR.
+/* Listen on "host:port", ":port" or "[v6]:port" (port: decimal 0..65535).
+ * ":port" is IPv4 only; "[::]:port" is dual-stack. Non-blocking, SO_REUSEADDR.
  * Writes the bound port to *bound_port if non-NULL (useful with port 0). */
 sock_t sock_listen(const char *addr, int backlog, int *bound_port);
 /* Accept one connection (non-blocking). SOCK_INVALID when none is pending.
- * When the process is out of descriptors, the pending connection is accepted
- * and dropped so the listener does not stay readable forever. */
+ * IPv4-mapped IPv6 peers are reported in dotted IPv4 form. When the process
+ * is out of descriptors, the pending connection is accepted and dropped so
+ * the listener does not stay readable forever. */
 sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len);
+/* Key for per-address accounting: an IPv4 address as is, an IPv6 address
+ * truncated to its /64 (one subscriber usually holds a whole /64). */
+void sock_ip_group(const char *ip, char *out, size_t out_len);
 /* Connect to 127.0.0.1:port (blocking). Used by tests and the Windows wakeup pair. */
 sock_t sock_connect_loopback(int port);
 
