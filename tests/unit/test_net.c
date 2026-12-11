@@ -3,6 +3,7 @@
 
 #ifndef _WIN32
 #include <poll.h>
+#include <signal.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
@@ -289,6 +290,26 @@ static void test_accept_emfile(void)
     sock_close(c);
     sock_close(l);
 }
+
+/* Even with SIGPIPE back at its default, a send to a closed peer must fail
+ * with an error, not kill the process. */
+static void test_no_sigpipe(void)
+{
+    sock_t p[2];
+    long r = 0;
+    int i;
+    char big[4096];
+    T_CASE("send to a closed peer does not raise SIGPIPE");
+    T_EQ_INT(sock_pair(p), 0);
+    sock_close(p[0]);
+    signal(SIGPIPE, SIG_DFL);
+    memset(big, 'x', sizeof big);
+    for (i = 0; i < 64 && r >= 0; i++)
+        r = sock_send(p[1], big, sizeof big);
+    signal(SIGPIPE, SIG_IGN);
+    T_EQ_INT(r, -2);
+    sock_close(p[1]);
+}
 #endif
 
 void suite_net(void)
@@ -302,5 +323,6 @@ void suite_net(void)
     test_ip_group();
 #ifndef _WIN32
     test_accept_emfile();
+    test_no_sigpipe();
 #endif
 }

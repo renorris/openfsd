@@ -35,6 +35,24 @@
 #define NTOPLEN(n) ((socklen_t)(n))
 #endif
 
+/* Linux: never raise SIGPIPE from send(), even if the process-wide SIG_IGN
+ * set by sock_global_init was undone. BSD/macOS use SO_NOSIGPIPE instead. */
+#ifdef MSG_NOSIGNAL
+#define SEND_FLAGS MSG_NOSIGNAL
+#else
+#define SEND_FLAGS 0
+#endif
+
+static void no_sigpipe(sock_t s)
+{
+#ifdef SO_NOSIGPIPE
+    int on = 1;
+    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&on, sizeof on);
+#else
+    (void)s;
+#endif
+}
+
 #ifndef _WIN32
 /* A descriptor held in reserve. When accept() fails for lack of descriptors
  * the pending connection stays queued and the listener stays readable, so a
@@ -275,9 +293,7 @@ sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len)
         return SOCK_INVALID;
     }
     setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
-#ifdef SO_NOSIGPIPE
-    setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&on, sizeof on);
-#endif
+    no_sigpipe(c);
     if (peer_ip != NULL && peer_ip_len > 0) {
         peer_ip[0] = '\0';
         if (ss.ss_family == AF_INET) {
@@ -339,6 +355,7 @@ sock_t sock_connect_loopback(int port)
         int on = 1;
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
     }
+    no_sigpipe(s);
     return s;
 }
 
@@ -366,7 +383,7 @@ long sock_send(sock_t s, const void *buf, size_t n)
 #ifdef _WIN32
         int r = send(s, buf, n > 0x7fffffff ? 0x7fffffff : (int)n, 0);
 #else
-        ssize_t r = send(s, buf, n, 0);
+        ssize_t r = send(s, buf, n, SEND_FLAGS);
 #endif
         if (r >= 0)
             return (long)r;
@@ -406,6 +423,8 @@ int sock_pair(sock_t out[2])
         return -1;
     sock_set_nonblocking(fds[0]);
     sock_set_nonblocking(fds[1]);
+    no_sigpipe(fds[0]);
+    no_sigpipe(fds[1]);
     out[0] = fds[0];
     out[1] = fds[1];
     return 0;
