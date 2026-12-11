@@ -2,6 +2,9 @@
 .idea
 .vscode
 *.db
+*.db-journal
+*.sqlite
+*.sqlite3
 **tmp**
 build-and-push.sh
 
@@ -19,4 +22,14 @@ build-and-push.sh
 # C build outputs
 /build/
 /openfsd
-/openfsd.exe
+*.exe
+*.dll
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+
+__pycache__/
