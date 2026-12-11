@@ -190,6 +190,11 @@ sock_t sock_connect_loopback(int port)
         sock_close(s);
         return SOCK_INVALID;
     }
+    {
+        /* Small writes must not wait for delayed ACKs (wakeups, tests). */
+        int on = 1;
+        setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
+    }
     return s;
 }
 

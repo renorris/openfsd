@@ -136,10 +136,10 @@ static size_t raw_http(stack *st, const char *req, size_t req_len, char *out, si
 static size_t req(stack *st, const char *method, const char *path, const char *headers, const char *body, char *out,
                   size_t cap)
 {
-    char buf[8192];
-    int len = snprintf(buf, sizeof buf, "%s %s HTTP/1.1\r\nHost: test\r\nConnection: close\r\n%sContent-Length: %u\r\n\r\n%s",
+    char rq[8192];
+    int len = snprintf(rq, sizeof rq, "%s %s HTTP/1.1\r\nHost: test\r\nConnection: close\r\n%sContent-Length: %u\r\n\r\n%s",
                        method, path, headers ? headers : "", (unsigned)(body ? strlen(body) : 0), body ? body : "");
-    return raw_http(st, buf, (size_t)len, out, cap);
+    return raw_http(st, rq, (size_t)len, out, cap);
 }
 
 static int status_of(const char *resp)
