@@ -4,3 +4,19 @@
 *.db
 **tmp**
 build-and-push.sh
+
+# Reverse-engineering inputs (third-party client binaries). Never commit.
+.research/
+
+# Leftovers from the archived Go dev line / local runs
+*.db-shm
+*.db-wal
+/dist/
+/generated-apt/
+/xp12-aptdat/
+/openfsd-migrate-to-rqlite
+
+# C build outputs
+/build/
+/openfsd
+/openfsd.exe
