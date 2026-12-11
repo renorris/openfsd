@@ -3,6 +3,7 @@
 
 #include "core/buf.h"
 #include "core/json.h"
+#include "core/log.h"
 #include "core/slice.h"
 
 void suite_slice(void)
@@ -126,6 +127,22 @@ static void test_json_hardening(void)
     buf_free(&b);
 }
 
+static void test_log_escape(void)
+{
+    char out[64];
+    static const char in[] = "N1 a\r\n2026 INFO  fake\x1b[31m\x7f\x9b\0z";
+
+    T_CASE("log escapes control bytes");
+    T_EQ_INT(log_escape(out, sizeof out, in, sizeof in - 1u), 44);
+    T_EQ_STR(out, "N1 a\\r\\n2026 INFO  fake\\x1b[31m\\x7f\\x9b\\x00z");
+    T_EQ_INT(log_escape(out, 8, "abc\ndef", 7), 7);
+    T_EQ_STR(out, "abc\\nde");
+    T_EQ_INT(log_escape(out, 6, "abc\ndef", 7), 5);
+    T_EQ_STR(out, "abc\\n");
+    T_EQ_INT(log_escape(out, 5, "abc\ndef", 7), 3); /* never splits an escape */
+    T_EQ_STR(out, "abc");
+}
+
 void suite_buf(void)
 {
     buf b;
@@ -203,4 +220,5 @@ void suite_buf(void)
     buf_free(&b);
 
     test_json_hardening();
+    test_log_escape();
 }
