@@ -474,7 +474,8 @@ static void test_db_and_auth(void)
         T_EQ_INT(auth_api_token_create(&a, cid, "old", (long long)time(NULL) - 1, tok2, &id2), 0);
         T_ASSERT(auth_api_token_check(&a, slice_cstr(tok2), &got) != 0); /* expired */
         T_ASSERT(strcmp(tok, tok2) != 0);
-        T_EQ_INT(db_token_delete(d, id2, cid), 0);
+        /* The hourly purge removes the expired token and keeps the other. */
+        T_EQ_INT(db_token_purge(d, (long long)time(NULL)), 0);
     }
     T_EQ_INT(db_token_list(d, cid, toks, 4, &n), 0);
     T_EQ_INT(n, 1);

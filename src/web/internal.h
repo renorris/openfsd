@@ -18,9 +18,6 @@
 #define RATE_PER_SEC (10.0 / 60) /* ... refilled at 10 per minute */
 #define MAX_PASSWORD_JOBS 16     /* bcrypt requests in flight from the web */
 #define LIVE_MAX_PER_IP 8
-/* bcrypt uses at most 72 bytes. TODO(merge): use auth_password_problem()
- * and AUTH_MAX_PASSWORD from app/auth.h once dev's auth changes are in. */
-#define WEB_MAX_PASSWORD 72
 #define PURGE_EVERY_MS (3600LL * 1000) /* expired sessions (and tokens) */
 
 /* Sent with every response the web layer makes. */

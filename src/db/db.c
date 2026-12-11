@@ -590,6 +590,11 @@ int db_token_delete(db *d, long long id, int cid)
     return rc;
 }
 
+int db_token_purge(db *d, long long now)
+{
+    return delete_where(d, "DELETE FROM api_tokens WHERE expires_at > 0 AND expires_at < ?", NULL, now);
+}
+
 int db_token_delete_cid(db *d, int cid) { return delete_where(d, "DELETE FROM api_tokens WHERE cid = ?", NULL, cid); }
 
 int db_token_count(db *d, int cid, int *out)

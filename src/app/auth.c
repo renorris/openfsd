@@ -258,6 +258,12 @@ int auth_check_password(auth *a, int cid, slice password, db_user *u)
         bcrypt_verify(password, slice_cstr(DUMMY_HASH));
         return -1;
     }
+    if (bcrypt_cost(slice_cstr(u->password_hash)) < 0) {
+        /* No usable hash (e.g. created without a password): spend the same
+         * time as a real check so timing does not reveal such accounts. */
+        bcrypt_verify(password, slice_cstr(DUMMY_HASH));
+        return -1;
+    }
     if (bcrypt_cost(slice_cstr(u->password_hash)) > BCRYPT_MAX_VERIFY_COST)
         log_warn("auth: CID %d has a bcrypt cost above %d; set a new password for this account", cid,
                  BCRYPT_MAX_VERIFY_COST);

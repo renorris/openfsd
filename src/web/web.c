@@ -49,8 +49,7 @@ static void purge_run(job *j)
 {
     purge_job *p = (purge_job *)j;
     db_session_purge(p->w->dep.d, now_unix());
-    /* TODO(merge): db_token_purge(p->w->dep.d, now_unix()) once db has it;
-     * expired API tokens are refused but never deleted. */
+    db_token_purge(p->w->dep.d, now_unix());
 }
 
 static void purge_done(job *j)
@@ -80,7 +79,7 @@ void web_tick(web *w)
 const char *password_problem(const char *pw)
 {
     size_t n = strlen(pw);
-    return n < AUTH_MIN_PASSWORD || n > WEB_MAX_PASSWORD ? "password must be 8-72 bytes" : NULL;
+    return n < AUTH_MIN_PASSWORD || n > AUTH_MAX_PASSWORD ? "password must be 8-72 bytes" : NULL;
 }
 
 void web_handle(void *ctx, http_req *r)

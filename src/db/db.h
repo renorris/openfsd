@@ -77,6 +77,8 @@ int db_token_find(db *d, const unsigned char hash[32], long long now, db_token *
 int db_token_list(db *d, int cid, db_token *out, int cap, int *n);
 int db_token_delete(db *d, long long id, int cid);
 int db_token_delete_cid(db *d, int cid);
+/* Delete tokens whose expiry has passed (expires_at 0 = never). */
+int db_token_purge(db *d, long long now);
 int db_token_count(db *d, int cid, int *out);
 /* Delete a user's sessions except `keep` (may be NULL). */
 int db_session_delete_cid_except(db *d, int cid, const unsigned char keep[32]);
