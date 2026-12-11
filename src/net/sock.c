@@ -215,7 +215,16 @@ sock_t sock_listen(const char *addr, int backlog, int *bound_port)
         s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s == SOCK_INVALID)
             continue;
+#ifdef _WIN32
+        /* No SO_REUSEADDR on Windows: there it lets another socket bind the
+         * very port we listen on and steal connections. Windows rebinds over
+         * TIME_WAIT by default, and its default socket security already keeps
+         * other accounts off the port (SO_EXCLUSIVEADDRUSE would also block
+         * restarts while old connections linger). Same choice as Go. */
+        (void)on;
+#else
         setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof on);
+#endif
         if (ai->ai_family == AF_INET6 && strcmp(host, "::") == 0) {
             /* "[::]" means both families on every OS (Windows defaults to
              * IPv6 only, Linux follows a sysctl). */
@@ -396,16 +405,33 @@ long sock_send(sock_t s, const void *buf, size_t n)
 int sock_pair(sock_t out[2])
 {
 #ifdef _WIN32
-    /* Winsock has no socketpair: connect through a loopback listener. */
-    int port = 0;
-    sock_t l = sock_listen("127.0.0.1:0", 1, &port), a, b = SOCK_INVALID;
+    /* Winsock has no socketpair: connect through a loopback listener. Another
+     * local process can connect to that port before we do, so accept only
+     * the connection whose peer is our own client socket; anything else is
+     * closed. */
+    int port = 0, tries;
+    sock_t l = sock_listen("127.0.0.1:0", 8, &port), a, b = SOCK_INVALID;
+    struct sockaddr_in want;
+    int wl = (int)sizeof want;
     u_long off = 0;
     if (l == SOCK_INVALID)
         return -1;
     ioctlsocket(l, FIONBIO_L, &off);
     a = sock_connect_loopback(port);
-    if (a != SOCK_INVALID)
-        b = accept(l, NULL, NULL);
+    if (a != SOCK_INVALID && getsockname(a, (struct sockaddr *)&want, &wl) == 0) {
+        for (tries = 0; tries < 16; tries++) {
+            struct sockaddr_in got;
+            int gl = (int)sizeof got;
+            b = accept(l, (struct sockaddr *)&got, &gl);
+            if (b == SOCK_INVALID)
+                break;
+            if (gl == (int)sizeof got && got.sin_family == AF_INET && got.sin_port == want.sin_port &&
+                got.sin_addr.s_addr == want.sin_addr.s_addr)
+                break;
+            closesocket(b);
+            b = SOCK_INVALID;
+        }
+    }
     sock_close(l);
     if (a == SOCK_INVALID || b == SOCK_INVALID) {
         sock_close(a);

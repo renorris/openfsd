@@ -21,7 +21,8 @@ void sock_global_cleanup(void);
 size_t sock_fd_limit(void);
 
 /* Listen on "host:port", ":port" or "[v6]:port" (port: decimal 0..65535).
- * ":port" is IPv4 only; "[::]:port" is dual-stack. Non-blocking, SO_REUSEADDR.
+ * ":port" is IPv4 only; "[::]:port" is dual-stack. Non-blocking; SO_REUSEADDR
+ * on POSIX only (on Windows it would let another socket share the port).
  * Writes the bound port to *bound_port if non-NULL (useful with port 0). */
 sock_t sock_listen(const char *addr, int backlog, int *bound_port);
 /* Accept one connection (non-blocking). SOCK_INVALID when none is pending.
