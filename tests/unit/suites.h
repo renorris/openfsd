@@ -6,7 +6,8 @@
     X(slice)        \
     X(buf)          \
     X(proto)        \
-    X(crypto)
+    X(crypto)       \
+    X(net)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

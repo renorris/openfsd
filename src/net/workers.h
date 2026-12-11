@@ -1,0 +1,29 @@
+/* Worker pool for blocking jobs (bcrypt, METAR HTTP, slow DB writes).
+ *
+ * job->run executes on a worker thread and must touch only the job's own
+ * memory. job->done then runs on the loop thread, from the loop callback the
+ * pool registers, where it may touch server state and free the job.
+ */
+#ifndef OPENFSD_NET_WORKERS_H
+#define OPENFSD_NET_WORKERS_H
+
+#include "net/loop.h"
+
+typedef struct job job;
+struct job {
+    void (*run)(job *j);   /* worker thread */
+    void (*done)(job *j);  /* loop thread */
+    job *next;             /* internal */
+};
+
+typedef struct workers workers;
+
+/* Start n threads and register the completion socket with the loop. */
+workers *workers_start(loop *l, unsigned n);
+/* Queue a job. Thread-safe, but normally called from the loop thread. */
+void workers_submit(workers *w, job *j);
+/* Stop threads after the queue drains; completed-but-undelivered jobs get
+ * their done() run here. Unregisters from the loop. */
+void workers_stop(workers *w);
+
+#endif

@@ -34,3 +34,16 @@ jobs:
         with:
           name: openfsd-windows
           path: openfsd.exe
+
+  windows-native:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: make git mingw-w64-x86_64-gcc
+      - run: make CC=gcc LDLIBS="-lws2_32 -lbcrypt" test

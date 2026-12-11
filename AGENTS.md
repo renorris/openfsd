@@ -21,7 +21,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 
 | Path | Owns | May include |
 |---|---|---|
-| `src/core/` | slices, buffers, logging, platform compat | libc only |
+| `src/core/` | slices, buffers, logging, threads (POSIX/Win32) | libc only |
 | `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
 | `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG | `core/` |
 | `src/net/` | event loop backends, sockets, timers, worker pool | `core/` |
@@ -34,7 +34,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 ## C rules
 
 - C99, `-std=c99 -Wpedantic`. No VLAs, no GNU extensions outside `#if` guards, no C11 headers.
-- Platform code (Win32 vs POSIX) only in `src/core/compat*` and `src/net/`. Everything else is portable.
+- Platform code (Win32 vs POSIX) only in `src/core/thread.c`, `src/crypto/encode.c` (CSPRNG) and `src/net/`. Everything else is portable.
 - Every buffer that holds network input has a size limit. Use `buf` (sticky `err`) and `slice`; never
   `strcpy`/`sprintf`/`strcat`/`gets`. `snprintf` only for logs.
 - Parse numbers with `slice_to_*`, not `atoi`/`strtod` (locale and error handling).

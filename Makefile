@@ -22,7 +22,7 @@ CFLAGS  ?=
 WERROR  ?= -Werror
 ALL_CFLAGS = $(STD) $(OPT) $(WARN) $(WERROR) $(DEFS) -Isrc $(CFLAGS)
 LDFLAGS ?=
-LDLIBS  ?= -lm
+LDLIBS  ?= -lm -lpthread
 BIN     ?= openfsd
 
 # First-party library sources (everything except the process entry point).

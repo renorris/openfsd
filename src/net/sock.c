@@ -1,0 +1,263 @@
+#include "net/sock.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#include <ws2tcpip.h>
+#define sock_errno() WSAGetLastError()
+#define WOULD_BLOCK(e) ((e) == WSAEWOULDBLOCK)
+#define INTERRUPTED(e) ((e) == WSAEINTR)
+#define ADDRLEN(n) ((int)(n))
+#define NTOPLEN(n) ((size_t)(n))
+#define FIONBIO_L ((long)FIONBIO)
+#else
+#include <errno.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <arpa/inet.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <unistd.h>
+#define sock_errno() errno
+#define WOULD_BLOCK(e) ((e) == EAGAIN || (e) == EWOULDBLOCK)
+#define INTERRUPTED(e) ((e) == EINTR)
+#define ADDRLEN(n) ((socklen_t)(n))
+#define NTOPLEN(n) ((socklen_t)(n))
+#endif
+
+int sock_global_init(void)
+{
+#ifdef _WIN32
+    WSADATA wsa;
+    return WSAStartup(MAKEWORD(2, 2), &wsa) == 0 ? 0 : -1;
+#else
+    signal(SIGPIPE, SIG_IGN);
+    return 0;
+#endif
+}
+
+void sock_global_cleanup(void)
+{
+#ifdef _WIN32
+    WSACleanup();
+#endif
+}
+
+int sock_set_nonblocking(sock_t s)
+{
+#ifdef _WIN32
+    u_long on = 1;
+    return ioctlsocket(s, FIONBIO_L, &on) == 0 ? 0 : -1;
+#else
+    int fl = fcntl(s, F_GETFL, 0);
+    return fl >= 0 && fcntl(s, F_SETFL, fl | O_NONBLOCK) == 0 ? 0 : -1;
+#endif
+}
+
+void sock_close(sock_t s)
+{
+    if (s == SOCK_INVALID)
+        return;
+#ifdef _WIN32
+    closesocket(s);
+#else
+    close(s);
+#endif
+}
+
+/* Split "host:port" / ":port" / "[v6]:port". host is "" for wildcard. */
+static int split_addr(const char *addr, char *host, size_t hostlen, char *port, size_t portlen)
+{
+    const char *colon;
+    size_t hl;
+    if (addr[0] == '[') {
+        const char *rb = strchr(addr, ']');
+        if (rb == NULL || rb[1] != ':')
+            return -1;
+        hl = (size_t)(rb - addr - 1);
+        if (hl >= hostlen)
+            return -1;
+        memcpy(host, addr + 1, hl);
+        host[hl] = '\0';
+        colon = rb + 1;
+    } else {
+        colon = strrchr(addr, ':');
+        if (colon == NULL)
+            return -1;
+        hl = (size_t)(colon - addr);
+        if (hl >= hostlen)
+            return -1;
+        memcpy(host, addr, hl);
+        host[hl] = '\0';
+    }
+    if (strlen(colon + 1) == 0 || strlen(colon + 1) >= portlen)
+        return -1;
+    strcpy(port, colon + 1);
+    return 0;
+}
+
+sock_t sock_listen(const char *addr, int backlog, int *bound_port)
+{
+    char host[256], port[16];
+    struct addrinfo hints, *res = NULL, *ai;
+    sock_t s = SOCK_INVALID;
+    if (split_addr(addr, host, sizeof host, port, sizeof port) != 0)
+        return SOCK_INVALID;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+    if (getaddrinfo(host[0] ? host : NULL, port, &hints, &res) != 0)
+        return SOCK_INVALID;
+    /* Prefer IPv4 for the wildcard, matching main (tcp4). */
+    for (ai = res; ai != NULL; ai = ai->ai_next) {
+        int on = 1;
+        if (!host[0] && ai->ai_family != AF_INET)
+            continue;
+        s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (s == SOCK_INVALID)
+            continue;
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof on);
+        if (bind(s, ai->ai_addr, ADDRLEN(ai->ai_addrlen)) == 0 && listen(s, backlog) == 0 &&
+            sock_set_nonblocking(s) == 0)
+            break;
+        sock_close(s);
+        s = SOCK_INVALID;
+    }
+    freeaddrinfo(res);
+    if (s != SOCK_INVALID && bound_port != NULL) {
+        struct sockaddr_storage ss;
+        socklen_t sl = sizeof ss;
+        *bound_port = 0;
+        if (getsockname(s, (struct sockaddr *)&ss, &sl) == 0) {
+            if (ss.ss_family == AF_INET)
+                *bound_port = ntohs(((struct sockaddr_in *)&ss)->sin_port);
+            else if (ss.ss_family == AF_INET6)
+                *bound_port = ntohs(((struct sockaddr_in6 *)&ss)->sin6_port);
+        }
+    }
+    return s;
+}
+
+sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len)
+{
+    struct sockaddr_storage ss;
+    socklen_t sl = sizeof ss;
+    sock_t c;
+    int on = 1;
+    for (;;) {
+        c = accept(listener, (struct sockaddr *)&ss, &sl);
+        if (c != SOCK_INVALID || !INTERRUPTED(sock_errno()))
+            break;
+    }
+    if (c == SOCK_INVALID)
+        return SOCK_INVALID;
+    if (sock_set_nonblocking(c) != 0) {
+        sock_close(c);
+        return SOCK_INVALID;
+    }
+    setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
+#ifdef SO_NOSIGPIPE
+    setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, (const char *)&on, sizeof on);
+#endif
+    if (peer_ip != NULL && peer_ip_len > 0) {
+        peer_ip[0] = '\0';
+        if (ss.ss_family == AF_INET)
+            inet_ntop(AF_INET, &((struct sockaddr_in *)&ss)->sin_addr, peer_ip, NTOPLEN(peer_ip_len));
+        else if (ss.ss_family == AF_INET6)
+            inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&ss)->sin6_addr, peer_ip, NTOPLEN(peer_ip_len));
+    }
+    return c;
+}
+
+sock_t sock_connect_loopback(int port)
+{
+    struct sockaddr_in sa;
+    sock_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == SOCK_INVALID)
+        return SOCK_INVALID;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((unsigned short)port);
+    sa.sin_addr.s_addr = htonl(0x7f000001u); /* 127.0.0.1 */
+    if (connect(s, (struct sockaddr *)&sa, sizeof sa) != 0) {
+        sock_close(s);
+        return SOCK_INVALID;
+    }
+    return s;
+}
+
+long sock_recv(sock_t s, void *buf, size_t n)
+{
+    for (;;) {
+#ifdef _WIN32
+        int r = recv(s, buf, n > 0x7fffffff ? 0x7fffffff : (int)n, 0);
+#else
+        ssize_t r = recv(s, buf, n, 0);
+#endif
+        if (r > 0)
+            return (long)r;
+        if (r == 0)
+            return 0;
+        if (INTERRUPTED(sock_errno()))
+            continue;
+        return WOULD_BLOCK(sock_errno()) ? -1 : -2;
+    }
+}
+
+long sock_send(sock_t s, const void *buf, size_t n)
+{
+    for (;;) {
+#ifdef _WIN32
+        int r = send(s, buf, n > 0x7fffffff ? 0x7fffffff : (int)n, 0);
+#else
+        ssize_t r = send(s, buf, n, 0);
+#endif
+        if (r >= 0)
+            return (long)r;
+        if (INTERRUPTED(sock_errno()))
+            continue;
+        return WOULD_BLOCK(sock_errno()) ? -1 : -2;
+    }
+}
+
+int sock_pair(sock_t out[2])
+{
+#ifdef _WIN32
+    /* Winsock has no socketpair: connect through a loopback listener. */
+    int port = 0;
+    sock_t l = sock_listen("127.0.0.1:0", 1, &port), a, b = SOCK_INVALID;
+    u_long off = 0;
+    if (l == SOCK_INVALID)
+        return -1;
+    ioctlsocket(l, FIONBIO_L, &off);
+    a = sock_connect_loopback(port);
+    if (a != SOCK_INVALID)
+        b = accept(l, NULL, NULL);
+    sock_close(l);
+    if (a == SOCK_INVALID || b == SOCK_INVALID) {
+        sock_close(a);
+        sock_close(b);
+        return -1;
+    }
+    sock_set_nonblocking(a);
+    sock_set_nonblocking(b);
+    out[0] = a;
+    out[1] = b;
+    return 0;
+#else
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0)
+        return -1;
+    sock_set_nonblocking(fds[0]);
+    sock_set_nonblocking(fds[1]);
+    out[0] = fds[0];
+    out[1] = fds[1];
+    return 0;
+#endif
+}
