@@ -281,7 +281,7 @@ static void serve_status_txt(web *w, http_req *r)
     buf_puts(&b, "/api/v1/data/openfsd-servers.txt\r\n;\r\nservers.live=");
     buf_puts(&b, u.p);
     buf_puts(&b, "/api/v1/data/openfsd-servers.txt\r\n;\r\nvoice0=afv\r\n;\r\n; END\r\n");
-    http_respond_buf(r, 200, "text/plain; charset=utf-8", NULL, &b);
+    http_respond_buf(r, 200, "text/plain; charset=utf-8", sd.api_base_url[0] ? NULL : "Vary: Host\r\n", &b);
     buf_free(&b);
     buf_free(&u);
 }
@@ -310,7 +310,10 @@ static void serve_status_json(web *w, http_req *r)
         buf_puts(&b, "\"]");
     }
     buf_puts(&b, "}}");
-    http_respond_buf(r, 200, "application/json", "Access-Control-Allow-Origin: *\r\n", &b);
+    http_respond_buf(r, 200, "application/json",
+                     sd.api_base_url[0] ? "Access-Control-Allow-Origin: *\r\n"
+                                        : "Access-Control-Allow-Origin: *\r\nVary: Host\r\n",
+                     &b);
     buf_free(&b);
     buf_free(&u);
 }
@@ -392,6 +395,7 @@ static void serve_servers_txt(web *w, http_req *r)
 struct live_sub {
     web *w;
     http_req *r;
+    char ip[64];
     live_sub *next;
 };
 
@@ -454,7 +458,14 @@ static void serve_live(web *w, http_req *r)
 {
     live_sub *s;
     buf b;
-    if (w->n_subs >= LIVE_MAX_SUBS) {
+    char ip[64];
+    const live_sub *o;
+    size_t same_ip = 0;
+    client_ip(w, r, ip);
+    for (o = w->subs; o; o = o->next)
+        if (strcmp(o->ip, ip) == 0)
+            same_ip++;
+    if (w->n_subs >= LIVE_MAX_SUBS || same_ip >= LIVE_MAX_PER_IP) {
         respond_text(r, 503, "too many live subscribers\n");
         return;
     }
@@ -465,8 +476,11 @@ static void serve_live(web *w, http_req *r)
     }
     s->w = w;
     s->r = r;
+    memcpy(s->ip, ip, sizeof ip);
+    /* stream_begin never writes, so on_close cannot run before we link s. */
     if (http_stream_begin(r, "text/event-stream", "X-Accel-Buffering: no\r\n", live_on_close, s) != 0) {
-        free(s); /* connection already gone; the request was freed with it */
+        free(s); /* on_close was not installed */
+        respond_text(r, 503, "connection closed\n"); /* frees r */
         return;
     }
     s->next = w->subs;

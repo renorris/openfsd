@@ -373,7 +373,8 @@ static void login_post_finish(wreq *q)
 
 static void logout_work(wreq *q)
 {
-    if (q->v.via_session)
+    /* authed is cleared when the CSRF field is missing or wrong. */
+    if (q->v.via_session && q->v.authed)
         db_session_delete(q->w->dep.d, q->v.sid_hash);
 }
 
@@ -585,20 +586,23 @@ static void user_post_work(wreq *q)
         memcpy(q->msg, "No such user.", 14);
         return;
     }
-    if (q->user.network_rating > q->v.u.network_rating) {
-        memcpy(q->msg, "You cannot edit a user rated above you.", 40);
+    if (!viewer_can_manage(&q->v, &q->user)) {
+        memcpy(q->msg, "You cannot edit a user at or above your rating.", 48);
         return;
     }
     old_rating = q->user.network_rating;
     if (read_user_form(q, &q->user, 0, &pw_changed) != 0)
         return;
+    if (pw_changed || q->user.network_rating < old_rating)
+        q->user.token_epoch++; /* invalidates the user's JWTs */
     if (db_user_update(q->w->dep.d, &q->user) != 0) {
         memcpy(q->msg, "Could not save the user.", 25);
         return;
     }
     if (pw_changed || q->user.network_rating < old_rating) {
-        if (q->user.cid != q->v.u.cid)
-            db_session_delete_cid(q->w->dep.d, q->user.cid);
+        /* Keep the editor's own session when they edit themselves. */
+        auth_revoke_sessions(q->w->dep.a, q->user.cid,
+                             q->user.cid == q->v.u.cid && q->v.via_session ? q->v.sid_hash : NULL, pw_changed);
         q->disconnect_cid = q->user.cid;
     }
     q->status = 1;
@@ -636,8 +640,8 @@ static void user_delete_work(wreq *q)
         memcpy(q->msg, "You cannot delete yourself.", 28);
     else if (db_user_get(q->w->dep.d, q->cid, &q->user) != 0)
         memcpy(q->msg, "No such user.", 14);
-    else if (q->user.network_rating > q->v.u.network_rating)
-        memcpy(q->msg, "You cannot delete a user rated above you.", 42);
+    else if (!viewer_can_manage(&q->v, &q->user))
+        memcpy(q->msg, "You cannot delete a user at or above your rating.", 50);
     else if (db_user_delete(q->w->dep.d, q->cid) != 0)
         memcpy(q->msg, "Could not delete the user.", 27);
     else
@@ -824,6 +828,8 @@ static void tokens_post_work(wreq *q)
         return;
     if (http_form_get(http_body(q->r), "name", name, sizeof name) != 0 || name[0] == '\0') {
         memcpy(q->msg, "Give the token a name.", 23);
+    } else if (db_token_count(q->w->dep.d, q->v.u.cid, &q->n) != 0 || q->n >= MAX_TOKENS_PER_USER) {
+        memcpy(q->msg, "Token limit reached. Delete an unused token first.", 51);
     } else {
         http_form_get(http_body(q->r), "days", days_s, sizeof days_s);
         if (days_s[0] && slice_to_int(slice_cstr(days_s), 1, 3650, &days) != 0) {
@@ -899,9 +905,13 @@ static void password_work(wreq *q)
         memcpy(q->msg, "Passwords need at least 8 characters.", 38);
     } else if (auth_check_password(q->w->dep.a, q->v.u.cid, slice_cstr(cur), &u) != 0) {
         memcpy(q->msg, "Your current password is wrong.", 32);
-    } else if (auth_hash_password(slice_cstr(pw), u.password_hash) != 0 || db_user_update(q->w->dep.d, &u) != 0) {
+    } else if (auth_hash_password(slice_cstr(pw), u.password_hash) != 0) {
+        memcpy(q->msg, "Could not save the password.", 29);
+    } else if (u.token_epoch++, db_user_update(q->w->dep.d, &u) != 0) {
         memcpy(q->msg, "Could not save the password.", 29);
     } else {
+        /* Sign out everywhere else; API tokens go too. */
+        auth_revoke_sessions(q->w->dep.a, u.cid, q->v.via_session ? q->v.sid_hash : NULL, 1);
         q->status = 1;
     }
 }
@@ -936,8 +946,10 @@ int pages_route(web *w, http_req *r)
         return start(w, r, NULL, overview_finish, 0);
     if (get && slice_eq_cstr(p, "/login"))
         return start(w, r, NULL, login_get_finish, 0);
-    if (post && slice_eq_cstr(p, "/login"))
-        return start(w, r, login_post_work, login_post_finish, 0);
+    if (post && slice_eq_cstr(p, "/login")) {
+        start_password_job(w, r, login_post_work, login_post_finish, NULL);
+        return 1;
+    }
     if (post && slice_eq_cstr(p, "/logout"))
         return start(w, r, logout_work, logout_finish, 0);
     if (post && (slice_eq_cstr(p, "/online/kick") || slice_eq_cstr(p, "/online/message") ||
@@ -974,7 +986,9 @@ int pages_route(web *w, http_req *r)
         return start(w, r, token_delete_work, token_delete_finish, id);
     if (get && slice_eq_cstr(p, "/account"))
         return start(w, r, NULL, account_finish, 0);
-    if (post && slice_eq_cstr(p, "/account/password"))
-        return start(w, r, password_work, password_finish, 0);
+    if (post && slice_eq_cstr(p, "/account/password")) {
+        start_password_job(w, r, password_work, password_finish, NULL);
+        return 1;
+    }
     return 0;
 }

@@ -23,7 +23,17 @@ info:
     * **Compatibility.** Request and response shapes for every endpoint that existed in openfsd v1.0
       (Go) are unchanged. JWTs are interchangeable with v1.0 (HS256, issuer `openfsd`, same claims).
       Endpoints marked *new* did not exist in v1.0.
-    * **Limits.** Request head ≤ 16 KiB, body ≤ 1 MiB, no chunked request bodies (`411`).
+    * **Limits.** Request head ≤ 16 KiB, body ≤ 1 MiB, no chunked request bodies (`411`). Header names
+      must be tokens and duplicate `Content-Length` or `Host` headers are rejected (`400`). At most 64
+      connections per client address and 1024 in total; extra connections are closed on accept.
+    * **Password attempts.** Endpoints that check a password (`/api/v1/fsd-jwt`, `/j`,
+      `/api/v1/auth/login` and the web sign-in and password forms) allow a burst of 10 attempts per client
+      address, refilled at 10 per minute. Over the limit they answer `429` with `Retry-After: 60`, and
+      `503` while 16 password checks are already running. Behind a reverse proxy, start the server with
+      `--trusted-proxy <proxy address>` so the limit applies to the address in `X-Forwarded-For`.
+    * **Revocation.** Changing a password, or lowering a rating, invalidates every JWT issued for that
+      account (access, refresh and FSD tokens) and signs it out of the web. A password change also deletes
+      the account's API tokens. Rotating the JWT secret invalidates every JWT on the server.
   license:
     name: MIT
 servers:
@@ -72,7 +82,9 @@ paths:
         "400": { $ref: "#/components/responses/FsdJwtError" }
         "401": { $ref: "#/components/responses/FsdJwtError" }
         "403": { $ref: "#/components/responses/FsdJwtError" }
+        "429": { $ref: "#/components/responses/FsdJwtError" }
         "500": { $ref: "#/components/responses/FsdJwtError" }
+        "503": { $ref: "#/components/responses/Busy" }
   /j:
     post:
       tags: [auth]
@@ -94,6 +106,8 @@ paths:
         "400": { $ref: "#/components/responses/FsdJwtError" }
         "401": { $ref: "#/components/responses/FsdJwtError" }
         "403": { $ref: "#/components/responses/FsdJwtError" }
+        "429": { $ref: "#/components/responses/FsdJwtError" }
+        "503": { $ref: "#/components/responses/Busy" }
 
   /api/v1/auth/login:
     post:
@@ -129,6 +143,8 @@ paths:
                           refresh_token: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyAttempts" }
+        "503": { $ref: "#/components/responses/Busy" }
   /api/v1/auth/refresh:
     post:
       tags: [auth]
@@ -188,9 +204,11 @@ paths:
       operationId: updateUser
       summary: Update a user (SUP+)
       description: |
-        Only fields present are changed. You cannot edit a user rated above you or grant a rating above
-        your own. Changing the password or lowering the rating disconnects the user's FSD sessions and
-        signs them out of the web.
+        Only fields present are changed. Supervisors can edit themselves and users rated below them;
+        administrators can edit anyone. Nobody can grant a rating above their own. Changing the password
+        or lowering the rating disconnects the user's FSD sessions, invalidates their JWTs and signs them
+        out of the web; a password change also deletes their API tokens. (v1.0 let a supervisor edit
+        another supervisor, including resetting their password.)
       security: [{ bearer: [] }]
       requestBody:
         required: true
@@ -244,7 +262,7 @@ paths:
       tags: [users]
       operationId: deleteUser
       summary: Delete a user (SUP+, new)
-      description: Disconnects the user's FSD sessions. You cannot delete yourself or a user rated above you.
+      description: Disconnects the user's FSD sessions. You cannot delete yourself; supervisors can delete only users rated below them.
       security: [{ bearer: [] }]
       parameters:
         - { name: cid, in: path, required: true, schema: { type: integer, minimum: 1 } }
@@ -414,7 +432,9 @@ paths:
       tags: [tokens]
       operationId: createToken
       summary: Create an API token (new)
-      description: The token acts as you with your current rating. The secret is shown only in this response.
+      description: |
+        The token acts as you with your current rating. The secret is shown only in this response.
+        Each account can hold at most 50 tokens (`409` beyond that). Changing your password deletes them.
       security: [{ bearer: [] }]
       requestBody:
         required: true
@@ -443,6 +463,12 @@ paths:
                           token: { $ref: "#/components/schemas/ApiTokenSecret" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "409":
+          description: You already hold 50 tokens.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { version: v1, err: "token limit reached; delete an unused token first", data: null }
   /api/v1/tokens/{id}:
     delete:
       tags: [tokens]
@@ -698,6 +724,19 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    TooManyAttempts:
+      description: Too many password attempts from this address. Retry after the `Retry-After` seconds.
+      headers:
+        Retry-After: { schema: { type: integer, example: 60 } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { version: v1, err: "too many attempts; try again later", data: null }
+    Busy:
+      description: Too many password checks in progress. Try again shortly.
+      content:
+        text/plain:
+          schema: { type: string }
     FsdJwtError:
       description: Failure, in /fsd-jwt's own shape.
       content:

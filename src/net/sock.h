@@ -32,6 +32,8 @@ long sock_send(sock_t s, const void *buf, size_t n);
 
 int sock_set_nonblocking(sock_t s);
 void sock_close(sock_t s);
+/* Close with an RST instead of a FIN (SO_LINGER 0). For tests. */
+void sock_abort(sock_t s);
 
 /* A connected pair for waking the loop from other threads. */
 int sock_pair(sock_t out[2]);

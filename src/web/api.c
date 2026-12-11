@@ -107,6 +107,7 @@ static int sign(wreq *q, const char *type, const db_user *u, long long ttl, buf 
     memcpy(c.first_name, u->first_name, sizeof c.first_name);
     memcpy(c.last_name, u->last_name, sizeof c.last_name);
     c.network_rating = u->network_rating;
+    c.epoch = u->token_epoch;
     settings_jwt_secret(q->w->dep.s, key);
     return auth_jwt_sign(key, &c, now_unix(), ttl, out);
 }
@@ -215,7 +216,8 @@ static void refresh_work(wreq *q)
     }
     settings_jwt_secret(q->w->dep.s, key);
     if (auth_jwt_verify(key, slice_cstr(tok), now_unix(), &c) != 0 || strcmp(c.token_type, "refresh") != 0 ||
-        db_user_get(q->w->dep.d, c.cid, &q->user) != 0 || q->user.network_rating < FSD_RATING_OBSERVER) {
+        db_user_get(q->w->dep.d, c.cid, &q->user) != 0 || q->user.token_epoch != c.epoch ||
+        q->user.network_rating < FSD_RATING_OBSERVER) {
         fail(q, 401, "bad token");
         return;
     }
@@ -318,19 +320,21 @@ static void user_update_work(wreq *q)
         fail(q, 404, "not found");
         return;
     }
-    if (q->user.network_rating > q->v.u.network_rating) {
-        fail(q, 403, "cannot update user with higher network rating");
+    if (!viewer_can_manage(&q->v, &q->user)) {
+        fail(q, 403, "cannot update user with equal or higher network rating");
         return;
     }
     old_rating = q->user.network_rating;
     if (apply_user_fields(q, t, &q->user, &pw_changed) != 0)
         return;
+    if (pw_changed || q->user.network_rating < old_rating)
+        q->user.token_epoch++; /* invalidates the user's JWTs */
     if (db_user_update(q->w->dep.d, &q->user) != 0) {
         fail(q, 500, "internal server error");
         return;
     }
     if (pw_changed || q->user.network_rating < old_rating) {
-        db_session_delete_cid(q->w->dep.d, q->user.cid);
+        auth_revoke_sessions(q->w->dep.a, q->user.cid, NULL, pw_changed);
         q->disconnect_cid = q->user.cid;
         memcpy(q->str2, "Your account was changed by a supervisor", 41);
     }
@@ -404,8 +408,8 @@ static void user_delete_work(wreq *q)
         fail(q, 404, "not found");
         return;
     }
-    if (q->user.network_rating > q->v.u.network_rating) {
-        fail(q, 403, "cannot delete user with higher network rating");
+    if (!viewer_can_manage(&q->v, &q->user)) {
+        fail(q, 403, "cannot delete user with equal or higher network rating");
         return;
     }
     if (db_user_delete(q->w->dep.d, q->cid) != 0) {
@@ -595,6 +599,13 @@ static void tokens_create_work(wreq *q)
         fail(q, 400, "invalid JSON body (need name, optional expires_in_days)");
         return;
     }
+    {
+        int n = 0;
+        if (db_token_count(q->w->dep.d, q->v.u.cid, &n) != 0 || n >= MAX_TOKENS_PER_USER) {
+            fail(q, 409, "token limit reached; delete an unused token first");
+            return;
+        }
+    }
     if (auth_api_token_create(q->w->dep.a, q->v.u.cid, name, days ? now_unix() + days * 86400 : 0, tok, &q->id) !=
         0) {
         fail(q, 500, "internal server error");
@@ -693,10 +704,16 @@ int api_route(web *w, http_req *r)
 
     if (!slice_has_prefix(p, "/api/v1/") && !slice_eq_cstr(p, "/j"))
         return 0;
-    if (post && (slice_eq_cstr(p, "/api/v1/fsd-jwt") || slice_eq_cstr(p, "/j")))
-        return start(w, r, fsdjwt_work, fsdjwt_finish, 0);
-    if (post && slice_eq_cstr(p, "/api/v1/auth/login"))
-        return start(w, r, login_work, api_finish, 0);
+    if (post && (slice_eq_cstr(p, "/api/v1/fsd-jwt") || slice_eq_cstr(p, "/j"))) {
+        start_password_job(w, r, fsdjwt_work, fsdjwt_finish,
+                           "{\"success\":false,\"error_msg\":\"Too many attempts; try again later\"}");
+        return 1;
+    }
+    if (post && slice_eq_cstr(p, "/api/v1/auth/login")) {
+        start_password_job(w, r, login_work, api_finish,
+                           "{\"version\":\"v1\",\"err\":\"too many attempts; try again later\",\"data\":null}");
+        return 1;
+    }
     if (post && slice_eq_cstr(p, "/api/v1/auth/refresh"))
         return start(w, r, refresh_work, api_finish, 0);
     if (post && slice_eq_cstr(p, "/api/v1/user/load"))

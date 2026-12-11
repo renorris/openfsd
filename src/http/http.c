@@ -31,8 +31,9 @@ struct conn {
     http_req *req;     /* in progress */
     int keepalive;
     int close_after;   /* close once output drains */
-    int write_armed;
     int dead;
+    int in_process;    /* process() is on the stack: do not re-enter */
+    unsigned events;   /* LOOP_READ/LOOP_WRITE currently registered */
     long long last_ms, head_start_ms;
     char ip[64];
     conn *next, *prev, *grave_next;
@@ -43,8 +44,12 @@ struct http_server {
     loop *l;
     sock_t listener;
     conn *all;
+    size_t n_conns;
     conn *graveyard;
 };
+
+/* Stop parsing further pipelined requests while this much output is queued. */
+#define OUT_BACKPRESSURE (256u * 1024)
 
 void http_config_defaults(http_config *c)
 {
@@ -55,6 +60,8 @@ void http_config_defaults(http_config *c)
     c->out_limit = 32u * 1024 * 1024;
     c->idle_timeout_ms = 30000;
     c->head_timeout_ms = 10000;
+    c->max_conns = 1024;
+    c->max_conns_per_ip = 64;
 }
 
 static const char *reason(int status)
@@ -105,6 +112,7 @@ static void conn_close(conn *c)
         srv->all = c->next;
     if (c->next)
         c->next->prev = c->prev;
+    srv->n_conns--;
     if (c->req) {
         http_req *r = c->req;
         c->req = NULL;
@@ -120,12 +128,20 @@ static void conn_close(conn *c)
     srv->graveyard = c;
 }
 
+static size_t in_cap(const conn *c) { return c->srv->cfg.max_head + c->srv->cfg.max_body; }
+
+/* Poll for writes while output is queued, and for reads while the input
+ * buffer has room. A full buffer always holds a complete request waiting
+ * on a handler or on backpressure (anything else was rejected with 431 or
+ * 413), so pausing lets TCP flow control hold a pipelining client back. */
 static void arm(conn *c)
 {
-    int want = c->out.len > 0;
-    if (want != c->write_armed) {
-        loop_set_events(c->srv->l, c->sock, want ? LOOP_READ | LOOP_WRITE : LOOP_READ);
-        c->write_armed = want;
+    unsigned want = (c->out.len > 0 ? LOOP_WRITE : 0u) | (c->in.len < in_cap(c) ? LOOP_READ : 0u);
+    if (c->dead)
+        return;
+    if (want != c->events) {
+        loop_set_events(c->srv->l, c->sock, want);
+        c->events = want;
     }
 }
 
@@ -192,6 +208,15 @@ static void reply_error_close(conn *c, int status)
     try_write(c);
 }
 
+static int header_count(const http_req *r, const char *name)
+{
+    int i, n = 0;
+    for (i = 0; i < r->nh; i++)
+        if (ieq(r->hname[i], name))
+            n++;
+    return n;
+}
+
 /* Find "\r\n\r\n" in the input. Returns head length including it, or 0. */
 static size_t head_len(const buf *b)
 {
@@ -235,6 +260,17 @@ static int parse_head(http_req *r, size_t hlen, int *version_minor)
         colon = memchr(p, ':', (size_t)(line_end - p));
         if (colon == NULL || colon == p || r->nh >= MAX_HEADERS)
             return -1;
+        /* Strict: header names are tokens (no whitespace before ':'), values
+         * have no control characters other than tab (no bare LF). */
+        {
+            const char *k;
+            for (k = p; k < colon; k++)
+                if (*k <= ' ' || *k >= 0x7f || strchr("()<>@,;:\\\"/[]?={}", *k))
+                    return -1;
+            for (k = colon + 1; k < line_end; k++)
+                if (((unsigned char)*k < 0x20 && *k != '\t') || *k == 0x7f)
+                    return -1;
+        }
         r->hname[r->nh] = slice_make(p, (size_t)(colon - p));
         r->hval[r->nh] = trim(slice_make(colon + 1, (size_t)(line_end - colon - 1)));
         r->nh++;
@@ -243,10 +279,10 @@ static int parse_head(http_req *r, size_t hlen, int *version_minor)
     return 0;
 }
 
-static void process(conn *c)
+static void process_inner(conn *c)
 {
     http_server *srv = c->srv;
-    while (!c->dead && c->req == NULL && !c->close_after && c->in.len > 0) {
+    while (!c->dead && c->req == NULL && !c->close_after && c->in.len > 0 && c->out.len < OUT_BACKPRESSURE) {
         size_t hlen = head_len(&c->in);
         http_req *r;
         int minor = 1;
@@ -280,7 +316,8 @@ static void process(conn *c)
             return;
         }
         v = http_header(r, "Content-Length");
-        if (v.n && (slice_to_u64(v, 10, &clen) != 0)) {
+        if ((v.n && slice_to_u64(v, 10, &clen) != 0) || header_count(r, "Content-Length") > 1 ||
+            header_count(r, "Host") > 1) {
             free_req(r);
             reply_error_close(c, 400);
             return;
@@ -333,6 +370,18 @@ static void process(conn *c)
     }
 }
 
+/* Dispatch buffered requests. Never re-entered: a handler that answers
+ * synchronously returns here and the loop above takes the next request, so
+ * pipelining cannot grow the stack. */
+static void process(conn *c)
+{
+    if (c->in_process)
+        return;
+    c->in_process = 1;
+    process_inner(c);
+    c->in_process = 0; /* c may be dead, but stays allocated until http_flush */
+}
+
 /* ---- loop callbacks ---- */
 
 static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
@@ -344,11 +393,23 @@ static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
         try_write(c);
         if (c->dead)
             return;
+        if (c->req == NULL && c->in.len > 0)
+            process(c); /* backpressure released */
+        if (c->dead)
+            return;
+    }
+    if ((ev & LOOP_ERROR) && !(c->events & LOOP_READ)) {
+        conn_close(c); /* hangup while reads are paused */
+        return;
     }
     if (ev & (LOOP_READ | LOOP_ERROR)) {
         char tmp[16384];
         for (;;) {
-            long n = sock_recv(c->sock, tmp, sizeof tmp);
+            size_t room = in_cap(c) - c->in.len;
+            long n;
+            if (room == 0)
+                break; /* paused until process() drains the buffer */
+            n = sock_recv(c->sock, tmp, room < sizeof tmp ? room : sizeof tmp);
             if (n == -1)
                 break;
             if (n <= 0) {
@@ -358,20 +419,26 @@ static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
             c->last_ms = loop_now_ms();
             if (c->head_start_ms == 0 && c->req == NULL)
                 c->head_start_ms = c->last_ms;
-            if (c->in.len + (size_t)n > c->srv->cfg.max_head + c->srv->cfg.max_body) {
-                conn_close(c);
-                return;
-            }
             buf_put(&c->in, tmp, (size_t)n);
             if (c->in.err) {
                 conn_close(c);
                 return;
             }
-            if ((size_t)n < sizeof tmp)
-                break;
         }
         process(c);
     }
+    if (!c->dead)
+        arm(c);
+}
+
+static size_t per_ip(const http_server *srv, const char *ip)
+{
+    const conn *c;
+    size_t n = 0;
+    for (c = srv->all; c; c = c->next)
+        if (strcmp(c->ip, ip) == 0)
+            n++;
+    return n;
 }
 
 static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
@@ -384,6 +451,10 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         conn *c;
         if (s == SOCK_INVALID)
             return;
+        if (srv->n_conns >= srv->cfg.max_conns || per_ip(srv, ip) >= srv->cfg.max_conns_per_ip) {
+            sock_close(s); /* over the cap: refuse without reading */
+            continue;
+        }
         c = calloc(1, sizeof *c);
         if (c == NULL) {
             sock_close(s);
@@ -395,6 +466,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         buf_init(&c->in, srv->cfg.max_head + srv->cfg.max_body);
         buf_init(&c->out, srv->cfg.out_limit);
         c->last_ms = loop_now_ms();
+        c->events = LOOP_READ;
         if (loop_add(l, s, LOOP_READ, on_conn, c) != 0) {
             sock_close(s);
             buf_free(&c->in);
@@ -406,6 +478,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         if (srv->all)
             srv->all->prev = c;
         srv->all = c;
+        srv->n_conns++;
     }
 }
 
@@ -560,8 +633,10 @@ int http_stream_begin(http_req *r, const char *content_type, const char *extra_h
     if (extra_headers)
         buf_puts(&c->out, extra_headers);
     buf_puts(&c->out, "\r\n");
-    try_write(c);
-    return c->dead ? -1 : 0;
+    /* Do not write here: a failed send would close the connection and run
+     * on_close before the caller has finished setting up. */
+    arm(c);
+    return 0;
 }
 
 int http_stream_write(http_req *r, const void *p, size_t n)

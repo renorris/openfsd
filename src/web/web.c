@@ -153,6 +153,94 @@ int form_or_json(const http_req *r, const char *key, char *out, size_t cap)
 
 int viewer_at_least(const viewer *v, int rating) { return v->authed && v->u.network_rating >= rating; }
 
+int viewer_can_manage(const viewer *v, const db_user *t)
+{
+    if (!v->authed)
+        return 0;
+    return t->cid == v->u.cid || v->u.network_rating >= FSD_RATING_ADMINISTRATOR ||
+           t->network_rating < v->u.network_rating;
+}
+
+void client_ip(const web *w, const http_req *r, char out[64])
+{
+    const char *peer = http_peer_ip(r);
+    size_t n = strlen(peer);
+    if (w->dep.trusted_proxy && strcmp(peer, w->dep.trusted_proxy) == 0) {
+        slice x = http_header(r, "X-Forwarded-For");
+        if (x.n) {
+            /* The last hop is the one the proxy itself saw. */
+            size_t i = x.n;
+            while (i > 0 && x.p[i - 1] != ',')
+                i--;
+            while (i < x.n && x.p[i] == ' ')
+                i++;
+            if (x.n - i > 0 && x.n - i < 64) {
+                memcpy(out, x.p + i, x.n - i);
+                out[x.n - i] = '\0';
+                return;
+            }
+        }
+    }
+    if (n > 63)
+        n = 63;
+    memcpy(out, peer, n);
+    out[n] = '\0';
+}
+
+int rate_allow(web *w, const http_req *r)
+{
+    char ip[64];
+    long long now = loop_now_ms();
+    int i, slot = -1, oldest = 0;
+    client_ip(w, r, ip);
+    for (i = 0; i < RATE_SLOTS; i++) {
+        if (strcmp(w->rate[i].ip, ip) == 0) {
+            slot = i;
+            break;
+        }
+        if (w->rate[i].last_ms < w->rate[oldest].last_ms)
+            oldest = i;
+    }
+    if (slot < 0) {
+        slot = oldest; /* evict the least recently seen address */
+        memcpy(w->rate[slot].ip, ip, sizeof ip);
+        w->rate[slot].tokens = RATE_BURST;
+    } else {
+        w->rate[slot].tokens += (double)(now - w->rate[slot].last_ms) / 1000.0 * RATE_PER_SEC;
+        if (w->rate[slot].tokens > RATE_BURST)
+            w->rate[slot].tokens = RATE_BURST;
+    }
+    w->rate[slot].last_ms = now;
+    if (w->rate[slot].tokens < 1.0)
+        return 0;
+    w->rate[slot].tokens -= 1.0;
+    return 1;
+}
+
+int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, const char *json_429)
+{
+    wreq *q;
+    if (!rate_allow(w, r)) {
+        if (json_429)
+            http_respond(r, 429, "application/json", "Retry-After: 60\r\n", json_429, strlen(json_429));
+        else
+            http_respond(r, 429, "text/plain; charset=utf-8", "Retry-After: 60\r\n",
+                         "Too many sign-in attempts. Wait a minute and try again.\n", 56);
+        return 0;
+    }
+    if (w->pw_inflight >= MAX_PASSWORD_JOBS) {
+        respond_text(r, 503, "Server busy. Try again shortly.\n");
+        return 0;
+    }
+    q = wreq_new(w, r, work, finish);
+    if (q == NULL)
+        return 0;
+    q->pw_job = 1;
+    w->pw_inflight++;
+    wreq_submit(q);
+    return 1;
+}
+
 /* ---- async requests ---- */
 
 static void resolve_viewer(wreq *q)
@@ -168,7 +256,7 @@ static void resolve_viewer(wreq *q)
             auth_claims c;
             settings_jwt_secret(q->w->dep.s, key);
             if (auth_jwt_verify(key, tok, now, &c) == 0 && strcmp(c.token_type, "access") == 0 &&
-                db_user_get(q->w->dep.d, c.cid, &v->u) == 0) {
+                db_user_get(q->w->dep.d, c.cid, &v->u) == 0 && v->u.token_epoch == c.epoch) {
                 /* The account's current rating wins over the token's. */
                 if (c.network_rating < v->u.network_rating)
                     v->u.network_rating = c.network_rating;
@@ -247,6 +335,8 @@ void wreq_submit(wreq *q) { workers_submit(q->w->dep.w, &q->j); }
 
 void wreq_free(wreq *q)
 {
+    if (q->pw_job)
+        q->w->pw_inflight--;
     buf_free(&q->out);
     free(q);
 }

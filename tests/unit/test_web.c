@@ -165,6 +165,38 @@ static int json_field(const char *resp, const char *key, char *out, size_t cap)
     return 0;
 }
 
+/* Count occurrences of pat across a stream fed in chunks. */
+typedef struct {
+    char carry[32];
+    size_t carry_n;
+    long count;
+} stream_counter;
+
+static void count_feed(stream_counter *sc, const char *pat, const char *p, size_t n)
+{
+    static char win[65536 + 32];
+    size_t pl = strlen(pat), i, w;
+    memcpy(win, sc->carry, sc->carry_n);
+    memcpy(win + sc->carry_n, p, n);
+    w = sc->carry_n + n;
+    for (i = 0; i + pl <= w; i++)
+        if (memcmp(win + i, pat, pl) == 0)
+            sc->count++;
+    sc->carry_n = w < pl - 1 ? w : pl - 1;
+    memcpy(sc->carry, win + w - sc->carry_n, sc->carry_n);
+}
+
+static int api_login(stack *st, int cid, const char *pw, char *access, char *refresh, size_t cap)
+{
+    static char resp[16384];
+    char body[160];
+    snprintf(body, sizeof body, "{\"cid\":%d,\"password\":\"%s\"}", cid, pw);
+    req(st, "POST", "/api/v1/auth/login", "Content-Type: application/json\r\n", body, resp, sizeof resp);
+    if (status_of(resp) != 200 || json_field(resp, "access_token", access, cap) != 0)
+        return -1;
+    return refresh ? json_field(resp, "refresh_token", refresh, cap) : 0;
+}
+
 void suite_web(void)
 {
     stack st;
@@ -315,6 +347,164 @@ void suite_web(void)
         sock_close(c);
         pump(&st, 5);
         web_tick(st.wb); /* the closed subscriber must be gone, not written to */
+    }
+
+    T_CASE("security: deep pipelining neither recurses nor buffers without bound");
+    {
+        static const char one[] = "GET /nope HTTP/1.1\r\nHost: t\r\n\r\n";
+        const size_t one_n = sizeof one - 1, n_req = 20000;
+        char *all = malloc(n_req * one_n), chunk[65536];
+        size_t sent = 0, i;
+        stream_counter sc;
+        int round;
+        sock_t c = sock_connect_loopback(st.http_port);
+        memset(&sc, 0, sizeof sc);
+        T_ASSERT(all != NULL);
+        for (i = 0; all && i < n_req; i++)
+            memcpy(all + i * one_n, one, one_n);
+        sock_set_nonblocking(c);
+        for (round = 0; all && round < 20000 && sc.count < (long)n_req; round++) {
+            long r;
+            if (sent < n_req * one_n) {
+                r = sock_send(c, all + sent, n_req * one_n - sent);
+                if (r > 0)
+                    sent += (size_t)r;
+            }
+            pump(&st, 1);
+            while ((r = sock_recv(c, chunk, sizeof chunk)) > 0)
+                count_feed(&sc, "HTTP/1.1 404", chunk, (size_t)r);
+            if (r == 0 || r == -2)
+                break;
+        }
+        T_EQ_INT((int)sc.count, (int)n_req);
+        sock_close(c);
+        free(all);
+        req(&st, "GET", "/nope", NULL, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 404); /* still alive */
+    }
+
+    T_CASE("security: live stream torn down by RST before the first write");
+    {
+        int k;
+        for (k = 0; k < 20; k++) {
+            sock_t c = sock_connect_loopback(st.http_port);
+            const char *rq = "GET /api/v1/live HTTP/1.1\r\nHost: t\r\n\r\n";
+            sock_send(c, rq, strlen(rq));
+            sock_abort(c);
+            pump(&st, 3);
+        }
+        web_tick(st.wb);
+        req(&st, "GET", "/nope", NULL, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 404);
+    }
+
+    T_CASE("security: strict header parsing (smuggling)");
+    raw_http(&st, "GET / HTTP/1.1\r\nHost : x\r\n\r\n", 28, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 400);
+    raw_http(&st, "GET / HTTP/1.1\r\nTransfer-Encoding : chunked\r\n\r\n", 47, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 400);
+    {
+        static const char dup[] = "POST /j HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 40\r\n\r\n{}";
+        raw_http(&st, dup, sizeof dup - 1, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+    }
+    {
+        static const char lf[] = "GET / HTTP/1.1\r\nX: a\nInjected: b\r\n\r\n";
+        raw_http(&st, lf, sizeof lf - 1, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+    }
+
+    T_CASE("security: per-IP connection cap");
+    {
+        sock_t cs[64];
+        int k;
+        for (k = 0; k < 64; k++)
+            cs[k] = sock_connect_loopback(st.http_port);
+        pump(&st, 5);
+        req(&st, "GET", "/nope", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(resp[0] == '\0'); /* 65th connection refused */
+        for (k = 0; k < 64; k++)
+            sock_close(cs[k]);
+        pump(&st, 5);
+        req(&st, "GET", "/nope", NULL, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 404);
+    }
+
+    T_CASE("security: logout requires the CSRF token");
+    snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
+    req(&st, "POST", "/logout", hdr, "", resp, sizeof resp);
+    req(&st, "GET", "/users", hdr, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200); /* session survived */
+
+    T_CASE("security: supervisors cannot manage peers; password change revokes tokens");
+    {
+        db_user u;
+        char admin[2048], sup[2048], sup_rf[2048], body[2300];
+        int k;
+        static const int sups[2] = {4, 5};
+        for (k = 0; k < 2; k++) {
+            memset(&u, 0, sizeof u);
+            u.cid = sups[k];
+            u.network_rating = 11;
+            auth_hash_password(slice_cstr("suppass1"), u.password_hash);
+            db_user_create(st.d, &u);
+        }
+        T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+        T_ASSERT(api_login(&st, 4, "suppass1", sup, sup_rf, sizeof sup) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", sup);
+        req(&st, "PATCH", "/api/v1/user/update", hdr, "{\"cid\":5,\"password\":\"takeover1\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 403);
+        req(&st, "DELETE", "/api/v1/user/5", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 403);
+        req(&st, "POST", "/api/v1/user/load", hdr, "{\"cid\":4}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        req(&st, "POST", "/api/v1/tokens", hdr, "{\"name\":\"ci\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 201);
+        json_field(resp, "token", tok, sizeof tok);
+
+        /* Admin resets 4's password: 4's JWTs and API tokens stop working. */
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+        req(&st, "PATCH", "/api/v1/user/update", hdr, "{\"cid\":4,\"password\":\"newpass12\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", sup);
+        req(&st, "POST", "/api/v1/user/load", hdr, "{\"cid\":4}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 401);
+        snprintf(body, sizeof body, "{\"refresh_token\":\"%s\"}", sup_rf);
+        req(&st, "POST", "/api/v1/auth/refresh", "Content-Type: application/json\r\n", body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 401);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", tok);
+        req(&st, "POST", "/api/v1/user/load", hdr, "{\"cid\":4}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 401);
+    }
+
+    T_CASE("security: API tokens are capped per user");
+    {
+        char t64[64];
+        long long tid;
+        int k;
+        for (k = 0; k < 50; k++)
+            auth_api_token_create(&st.a, 2, "bulk", 0, t64, &tid);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", t64);
+        req(&st, "POST", "/api/v1/tokens", hdr, "{\"name\":\"one-more\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 409);
+    }
+
+    T_CASE("security: password endpoints are rate limited per IP");
+    {
+        int k, first_429 = 0;
+        for (k = 1; k <= 20 && !first_429; k++) {
+            req(&st, "POST", "/j", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=1&password=nope", resp,
+                sizeof resp);
+            if (status_of(resp) == 429)
+                first_429 = k;
+            else
+                T_EQ_INT(status_of(resp), 401);
+        }
+        T_ASSERT(first_429 >= 1 && first_429 <= 10);
+        T_ASSERT(strstr(resp, "Retry-After: 60") != NULL);
+        req(&st, "POST", "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=1&password=adminpass",
+            resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 429);
     }
 
     stack_stop(&st);

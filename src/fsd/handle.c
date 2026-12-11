@@ -151,7 +151,11 @@ static void store_frequency(session *s, slice f)
         memcpy(s->frequency + 4, f.p + 2, 3);
         s->frequency[7] = '\0';
     } else {
-        size_t n = f.n < sizeof s->frequency - 1u ? f.n : sizeof s->frequency - 1u;
+        /* Anything else is shown as-is, so keep only digits and dots. */
+        size_t i, n = f.n < sizeof s->frequency - 1u ? f.n : sizeof s->frequency - 1u;
+        for (i = 0; i < n; i++)
+            if (!((f.p[i] >= '0' && f.p[i] <= '9') || f.p[i] == '.'))
+                n = 0;
         memcpy(s->frequency, f.p, n);
         s->frequency[n] = '\0';
     }

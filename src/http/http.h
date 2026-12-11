@@ -31,6 +31,8 @@ typedef struct {
     size_t out_limit;          /* per connection, default 32 MiB */
     int idle_timeout_ms;       /* keep-alive idle, default 30 s */
     int head_timeout_ms;       /* time to receive a full request, default 10 s */
+    size_t max_conns;          /* default 1024; extra connections are closed at accept */
+    size_t max_conns_per_ip;   /* default 64 */
     http_handler handler;
     void *ctx;
 } http_config;

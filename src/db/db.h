@@ -15,7 +15,7 @@
 #define DB_NAME_MAX 64
 #define DB_EMAIL_MAX 128
 #define DB_HASH_MAX 64
-#define DB_SCHEMA_VERSION 1
+#define DB_SCHEMA_VERSION 2
 
 typedef struct db db;
 
@@ -27,6 +27,7 @@ typedef struct {
     char email[DB_EMAIL_MAX];
     int network_rating;
     int pilot_rating;
+    int token_epoch;     /* bump to invalidate every JWT issued for this user */
     long long created_at, updated_at;
 } db_user;
 
@@ -74,5 +75,9 @@ int db_token_create(db *d, int cid, const char *name, const unsigned char hash[3
 int db_token_find(db *d, const unsigned char hash[32], long long now, db_token *out);
 int db_token_list(db *d, int cid, db_token *out, int cap, int *n);
 int db_token_delete(db *d, long long id, int cid);
+int db_token_delete_cid(db *d, int cid);
+int db_token_count(db *d, int cid, int *out);
+/* Delete a user's sessions except `keep` (may be NULL). */
+int db_session_delete_cid_except(db *d, int cid, const unsigned char keep[32]);
 
 #endif

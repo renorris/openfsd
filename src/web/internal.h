@@ -12,6 +12,12 @@
 #define LIST_PAGE 50
 #define MAX_TOKENS 64
 #define LIVE_MAX_DIRTY 2048
+#define MAX_TOKENS_PER_USER 50
+#define RATE_SLOTS 512
+#define RATE_BURST 10.0          /* password attempts per IP ... */
+#define RATE_PER_SEC (10.0 / 60) /* ... refilled at 10 per minute */
+#define MAX_PASSWORD_JOBS 16     /* bcrypt requests in flight from the web */
+#define LIVE_MAX_PER_IP 8
 
 typedef struct live_sub live_sub;
 
@@ -31,6 +37,13 @@ struct web {
     size_t n_gone;
     int overflow;
     long long last_ping_ms;
+    /* password rate limiting (loop thread) */
+    struct {
+        char ip[64];
+        double tokens;
+        long long last_ms;
+    } rate[RATE_SLOTS];
+    int pw_inflight;
 };
 
 /* The viewer: who is making the request. */
@@ -55,6 +68,7 @@ struct wreq {
     char bearer[2048];         /* raw bearer token, if any */
     wreq_fn work;              /* worker: after auth resolution */
     wreq_fn finish;            /* loop: render and respond */
+    int pw_job;                /* counted in web.pw_inflight */
     /* scratch shared by endpoints */
     int status;
     int rc;
@@ -76,6 +90,17 @@ wreq *wreq_new(web *w, http_req *r, wreq_fn work, wreq_fn finish);
 void wreq_submit(wreq *q);
 void wreq_free(wreq *q);
 int viewer_at_least(const viewer *v, int rating);
+/* May the viewer edit/delete target? Admins: anyone. Others: themselves or
+ * users rated strictly below them. */
+int viewer_can_manage(const viewer *v, const db_user *target);
+/* Client address, honoring the trusted proxy. */
+void client_ip(const web *w, const http_req *r, char out[64]);
+/* Password endpoints: 1 if this IP may try now (consumes a token). */
+int rate_allow(web *w, const http_req *r);
+/* Start a job that verifies a password: rate limited per client IP and
+ * capped in flight. When refused it responds itself (429 with json_429 as
+ * the body, or plain text if NULL; 503 when busy) and returns 0. */
+int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, const char *json_429);
 void respond_json(http_req *r, int status, const buf *b);
 void respond_api_error(http_req *r, int status, const char *msg);
 void respond_api_ok(http_req *r, int status, const buf *data); /* data = JSON value, or NULL for null */

@@ -61,6 +61,10 @@ int auth_jwt_sign(const char *secret, const auth_claims *c, long long now, long 
     }
     buf_puts(&payload, ",\"network_rating\":");
     buf_put_i64(&payload, c->network_rating);
+    if (c->epoch) {
+        buf_puts(&payload, ",\"epoch\":");
+        buf_put_i64(&payload, c->epoch);
+    }
     buf_putc(&payload, '}');
 
     put_b64url(out, JWT_HEADER, sizeof JWT_HEADER - 1);
@@ -163,6 +167,8 @@ int auth_jwt_verify(const char *secret, slice token, long long now, auth_claims 
     if (claim_int(t, 0, "network_rating", -1, 12, &v) != 0)
         return -1;
     out->network_rating = (int)v;
+    if (claim_int(t, 0, "epoch", 0, 2147483647, &v) == 0)
+        out->epoch = (int)v;
     i = json_get(t, 0, "first_name");
     if (i >= 0 && json_string(&t[i], out->first_name, sizeof out->first_name) != 0)
         out->first_name[0] = '\0';
@@ -247,7 +253,7 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
             return;
         /* Unlike main, re-read the account: a token minted before a
          * suspension or demotion must not outlive it. */
-        if (db_user_get(a->d, cid, &u) != 0)
+        if (db_user_get(a->d, cid, &u) != 0 || u.token_epoch != c.epoch)
             return;
         out->ok = 1;
         out->max_rating = u.network_rating < c.network_rating ? u.network_rating : c.network_rating;
@@ -259,4 +265,11 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
     out->ok = 1;
     out->max_rating = u.network_rating;
     fill_name(out, &u);
+}
+
+void auth_revoke_sessions(auth *a, int cid, const unsigned char *keep_session, int revoke_api_tokens)
+{
+    db_session_delete_cid_except(a->d, cid, keep_session);
+    if (revoke_api_tokens)
+        db_token_delete_cid(a->d, cid);
 }

@@ -34,6 +34,8 @@ static void usage(FILE *out)
     fputs("usage: openfsd [options]\n"
           "  --fsd ADDR        FSD listen address (default :6809; env OPENFSD_FSD_ADDR)\n"
           "  --http ADDR       web listen address, empty to disable (default :8000; env OPENFSD_HTTP_ADDR)\n"
+          "  --trusted-proxy IP  reverse proxy whose X-Forwarded-For is believed for rate limits\n"
+          "                    (env OPENFSD_TRUSTED_PROXY)\n"
           "  --db PATH         SQLite database (default openfsd.db; env OPENFSD_DB)\n"
           "  --workers N       worker threads for bcrypt/SQLite (default 4)\n"
           "  --log-level LVL   debug|info|warn|error (default info)\n"
@@ -86,6 +88,7 @@ int main(int argc, char **argv)
     const char *fsd_addr = env_or("OPENFSD_FSD_ADDR", ":6809");
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
     const char *db_path = env_or("OPENFSD_DB", "openfsd.db");
+    const char *trusted_proxy = env_or("OPENFSD_TRUSTED_PROXY", "");
     int n_workers = 4, i, rc = 1;
     loop *l = NULL;
     workers *w = NULL;
@@ -112,6 +115,9 @@ int main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--http") == 0) {
             http_addr = val;
+            i++;
+        } else if (val && strcmp(arg, "--trusted-proxy") == 0) {
+            trusted_proxy = val;
             i++;
         } else if (val && strcmp(arg, "--db") == 0) {
             db_path = val;
@@ -181,6 +187,7 @@ int main(int argc, char **argv)
         deps.s = st;
         deps.a = &a;
         deps.version = OPENFSD_VERSION;
+        deps.trusted_proxy = trusted_proxy[0] ? trusted_proxy : NULL;
         wb = web_new(&deps);
         if (wb == NULL)
             goto out;

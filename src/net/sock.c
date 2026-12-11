@@ -267,3 +267,13 @@ int sock_pair(sock_t out[2])
     return 0;
 #endif
 }
+
+void sock_abort(sock_t s)
+{
+    struct linger lg;
+    memset(&lg, 0, sizeof lg);
+    lg.l_onoff = 1;
+    lg.l_linger = 0;
+    setsockopt(s, SOL_SOCKET, SO_LINGER, (const char *)&lg, sizeof lg);
+    sock_close(s);
+}

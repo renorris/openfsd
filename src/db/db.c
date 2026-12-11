@@ -42,6 +42,8 @@ static const char *const migrations[] = {
     "  expires_at   INTEGER,"
     "  last_used_at INTEGER);"
     "CREATE INDEX api_tokens_cid ON api_tokens(cid);",
+    /* 2: per-user token epoch (JWT revocation on password change/demotion) */
+    "ALTER TABLE users ADD COLUMN token_epoch INTEGER NOT NULL DEFAULT 0;",
 };
 
 static long long now_unix(void) { return (long long)time(NULL); }
@@ -171,7 +173,9 @@ static int step_done(db *d, sqlite3_stmt *st)
 
 /* ---- users ---- */
 
-#define USER_COLS "cid, password_hash, first_name, last_name, email, network_rating, pilot_rating, created_at, updated_at"
+#define USER_COLS                                                                                         \
+    "cid, password_hash, first_name, last_name, email, network_rating, pilot_rating, created_at, updated_at, " \
+    "token_epoch"
 
 static void read_user(sqlite3_stmt *st, db_user *u)
 {
@@ -185,6 +189,7 @@ static void read_user(sqlite3_stmt *st, db_user *u)
     u->pilot_rating = sqlite3_column_int(st, 6);
     u->created_at = sqlite3_column_int64(st, 7);
     u->updated_at = sqlite3_column_int64(st, 8);
+    u->token_epoch = sqlite3_column_int(st, 9);
 }
 
 int db_user_get(db *d, int cid, db_user *out)
@@ -243,7 +248,7 @@ int db_user_update(db *d, const db_user *u)
     int rc;
     LOCK(d);
     st = prep(d, "UPDATE users SET password_hash = ?, first_name = ?, last_name = ?, email = ?, "
-                 "network_rating = ?, pilot_rating = ?, updated_at = ? WHERE cid = ?");
+                 "network_rating = ?, pilot_rating = ?, updated_at = ?, token_epoch = ? WHERE cid = ?");
     if (st == NULL) {
         UNLOCK(d);
         return -1;
@@ -255,7 +260,8 @@ int db_user_update(db *d, const db_user *u)
     sqlite3_bind_int(st, 5, u->network_rating);
     sqlite3_bind_int(st, 6, u->pilot_rating);
     sqlite3_bind_int64(st, 7, now_unix());
-    sqlite3_bind_int(st, 8, u->cid);
+    sqlite3_bind_int(st, 8, u->token_epoch);
+    sqlite3_bind_int(st, 9, u->cid);
     rc = step_done(d, st);
     if (rc == 0 && sqlite3_changes(d->h) == 0)
         rc = DB_NOT_FOUND;
@@ -563,6 +569,45 @@ int db_token_delete(db *d, long long id, int cid)
     rc = step_done(d, st);
     if (rc == 0 && sqlite3_changes(d->h) == 0)
         rc = DB_NOT_FOUND;
+    UNLOCK(d);
+    return rc;
+}
+
+int db_token_delete_cid(db *d, int cid) { return delete_where(d, "DELETE FROM api_tokens WHERE cid = ?", NULL, cid); }
+
+int db_token_count(db *d, int cid, int *out)
+{
+    sqlite3_stmt *st;
+    int rc;
+    LOCK(d);
+    st = prep(d, "SELECT count(*) FROM api_tokens WHERE cid = ?");
+    if (st == NULL) {
+        UNLOCK(d);
+        return -1;
+    }
+    sqlite3_bind_int(st, 1, cid);
+    rc = sqlite3_step(st);
+    if (rc == SQLITE_ROW)
+        *out = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+    UNLOCK(d);
+    return rc == SQLITE_ROW ? 0 : -1;
+}
+
+int db_session_delete_cid_except(db *d, int cid, const unsigned char keep[32])
+{
+    static const unsigned char none[32];
+    sqlite3_stmt *st;
+    int rc;
+    LOCK(d);
+    st = prep(d, "DELETE FROM web_sessions WHERE cid = ? AND id_hash != ?");
+    if (st == NULL) {
+        UNLOCK(d);
+        return -1;
+    }
+    sqlite3_bind_int(st, 1, cid);
+    sqlite3_bind_blob(st, 2, keep ? keep : none, 32, SQLITE_STATIC);
+    rc = step_done(d, st);
     UNLOCK(d);
     return rc;
 }

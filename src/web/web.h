@@ -23,6 +23,9 @@ typedef struct {
     settings *s;
     auth *a;
     const char *version;
+    /* If set, requests from this peer IP (a reverse proxy) are attributed to
+     * the last X-Forwarded-For address for rate limiting and caps. */
+    const char *trusted_proxy;
 } web_deps;
 
 web *web_new(const web_deps *deps);

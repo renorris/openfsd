@@ -26,6 +26,7 @@ typedef struct {
     char first_name[DB_NAME_MAX];
     char last_name[DB_NAME_MAX];
     int network_rating;
+    int epoch;           /* users.token_epoch when issued; absent (Go tokens) = 0 */
     long long exp;
 } auth_claims;
 
@@ -54,6 +55,11 @@ int auth_api_token_check(auth *a, slice token, db_user *u);
 
 /* fsd_auth_fn for fsd_config.auth: accepts an "fsd" JWT or a password. */
 void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len, fsd_auth_result *out);
+
+/* After a password change or demotion: bump u->token_epoch before saving
+ * (callers do that), then drop web sessions except `keep_session` (may be
+ * NULL) and, if revoke_api_tokens, the user's API tokens. Worker thread. */
+void auth_revoke_sessions(auth *a, int cid, const unsigned char *keep_session, int revoke_api_tokens);
 
 /* Random URL-safe string of `bytes` random bytes; out needs 4*bytes/3+2. */
 int auth_random_string(size_t bytes, char *out, size_t cap);
