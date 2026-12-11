@@ -34,6 +34,7 @@ typedef struct {
     int login_timeout_ms;        /* time to send $ID + #AA/#AP and finish auth */
     int idle_timeout_ms;         /* disconnect after this long with no input */
     double pilot_range_nm;       /* visibility range assumed for pilots */
+    double max_vis_range_nm;     /* ATC visibility ranges above this are clamped */
 
     fsd_auth_fn auth;
     void *auth_ctx;

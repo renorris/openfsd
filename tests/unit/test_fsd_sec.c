@@ -116,6 +116,18 @@ static void case_names(fixture *f)
     tc_close(&t);
 }
 
+static void case_vis_range(fixture *f)
+{
+    fsd_online v;
+    T_CASE("sec: ATC visibility range is clamped to max_vis_range_nm");
+    tc_send(&f->e, &f->a1, "%SEC_CTR:28550:6:4000:5:-40.00000:-100.00000:0");
+    T_ASSERT(fsd_find(f->e.srv, slice_cstr("SEC_CTR"), &v) == 0);
+    T_EQ_INT(v.vis_range_nm, 1500);
+    tc_send(&f->e, &f->a1, "%SEC_CTR:28550:6:600:5:-40.00000:-100.00000:0");
+    T_ASSERT(fsd_find(f->e.srv, slice_cstr("SEC_CTR"), &v) == 0);
+    T_EQ_INT(v.vis_range_nm, 600);
+}
+
 static void relay_cases(void)
 {
     fixture f;
@@ -136,6 +148,7 @@ static void relay_cases(void)
     case_relay(&f);
     case_frequency(&f);
     case_names(&f);
+    case_vis_range(&f);
 
     tc_close(&f.p1);
     tc_close(&f.p2);

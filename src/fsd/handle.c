@@ -196,6 +196,10 @@ void handle_atc_position(fsd_server *srv, session *s, const fsd_packet *p)
         sess_error(s, FSD_ERR_SYNTAX, "", "Invalid visibility range");
         return;
     }
+    /* Clamped, not refused: every range-limited send scans the grid cells
+     * the range covers, so a huge range costs a full-grid scan per packet. */
+    if (srv->cfg.max_vis_range_nm > 0 && range_nm > srv->cfg.max_vis_range_nm)
+        range_nm = srv->cfg.max_vis_range_nm;
     s->facility = facility;
     s->has_position = 1;
     store_frequency(s, fsd_field(p, 1));

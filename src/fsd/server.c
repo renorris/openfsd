@@ -25,6 +25,7 @@ void fsd_config_defaults(fsd_config *c)
     c->login_timeout_ms = 15000;
     c->idle_timeout_ms = 300000;
     c->pilot_range_nm = 50.0;
+    c->max_vis_range_nm = 1500.0;
 }
 
 static long long unix_now(void) { return (long long)time(NULL); }
