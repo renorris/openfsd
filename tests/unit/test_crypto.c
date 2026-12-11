@@ -124,6 +124,25 @@ static void test_misc(void)
     T_EQ_INT(crypto_random(a, sizeof a), 0);
     T_EQ_INT(crypto_random(b, sizeof b), 0);
     T_ASSERT(memcmp(a, b, sizeof a) != 0);
+    T_CASE("crypto_random: no fd leak, large and empty requests");
+    {
+        int i, bad = 0;
+        unsigned char *big = malloc(1u << 20);
+        size_t k, zeros = 0;
+        for (i = 0; i < 4096; i++) /* above any default RLIMIT_NOFILE */
+            bad |= crypto_random(a, 1) != 0;
+        T_EQ_INT(bad, 0);
+        T_EQ_INT(crypto_random(a, 0), 0);
+        T_ASSERT(big != NULL);
+        if (big) {
+            memset(big, 0, 1u << 20);
+            T_EQ_INT(crypto_random(big, 1u << 20), 0);
+            for (k = 0; k < (1u << 20); k++)
+                zeros += big[k] == 0;
+            T_ASSERT(zeros < 8192); /* ~4096 expected */
+            free(big);
+        }
+    }
 }
 
 static void test_bcrypt(void)
