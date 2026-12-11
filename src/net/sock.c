@@ -327,7 +327,15 @@ void sock_ip_group(const char *ip, char *out, size_t out_len)
     if (out_len == 0)
         return;
     if (strchr(ip, ':') != NULL && inet_pton(AF_INET6, ip, a) == 1) {
+        static const unsigned char mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
         char tmp[64];
+        if (memcmp(a, mapped, sizeof mapped) == 0) {
+            /* IPv4-mapped: the IPv4 address itself, not a shared /64. */
+            if (inet_ntop(AF_INET, a + 12, tmp, NTOPLEN(sizeof tmp)) != NULL && strlen(tmp) < out_len) {
+                memcpy(out, tmp, strlen(tmp) + 1);
+                return;
+            }
+        }
         memset(a + 8, 0, 8);
         if (inet_ntop(AF_INET6, a, tmp, NTOPLEN(sizeof tmp)) != NULL) {
             n = strlen(tmp);

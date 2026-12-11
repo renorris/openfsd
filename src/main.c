@@ -240,6 +240,8 @@ int main(int argc, char **argv)
         hc.listen_addr = http_addr;
         hc.handler = web_handle;
         hc.ctx = wb;
+        /* Exempt the reverse proxy from the per-address connection cap. */
+        hc.trusted_proxy = trusted_proxy[0] ? trusted_proxy : NULL;
         http = http_start(&hc, l, NULL);
         if (http == NULL)
             goto out;

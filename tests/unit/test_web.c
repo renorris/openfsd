@@ -933,5 +933,27 @@ void suite_web(void)
         T_EQ_INT(rate_allow_key(st.wb, "10.0.0.1", now + 61000), 1);
     }
 
+    T_CASE("security: rate limit keys on the proxy's own X-Forwarded-For line");
+    /* Fresh stack: earlier cases have used up the limiter's shared buckets. */
+    stack_stop(&st);
+    if (stack_start(&st) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    {
+        int k, limited = 0;
+        char h[256];
+        for (k = 0; k < 15 && !limited; k++) {
+            /* The client varies its own line; the proxy appends the real one last. */
+            snprintf(h, sizeof h,
+                     "Content-Type: application/x-www-form-urlencoded\r\nX-Forwarded-For: 10.9.%d.1\r\n"
+                     "X-Forwarded-For: 203.0.113.77\r\n",
+                     k);
+            req(&st, "POST", "/j", h, "cid=1&password=nope", resp, sizeof resp);
+            limited = status_of(resp) == 429;
+        }
+        T_ASSERT(limited);
+    }
+
     stack_stop(&st);
 }

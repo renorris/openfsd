@@ -367,6 +367,10 @@ static void test_ip_group(void)
     T_EQ_STR(out, "2001:db8:1:2::/64");
     sock_ip_group("2001:db8:1:2:ffff:ffff:ffff:ffff", out, sizeof out);
     T_EQ_STR(out, "2001:db8:1:2::/64");
+    sock_ip_group("::ffff:192.0.2.9", out, sizeof out);
+    T_EQ_STR(out, "192.0.2.9"); /* mapped IPv4 keeps its own key */
+    sock_ip_group("::ffff:198.51.100.1", out, sizeof out);
+    T_EQ_STR(out, "198.51.100.1");
     sock_ip_group("not-an-ip", out, sizeof out);
     T_EQ_STR(out, "not-an-ip");
     sock_ip_group("192.0.2.7", out, 4);

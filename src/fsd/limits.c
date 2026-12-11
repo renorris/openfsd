@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "fsd/internal.h"
+#include "net/sock.h"
 
 #define ADDR_BUCKETS 1024u
 
@@ -40,85 +41,11 @@ void addr_table_free(addr_table *t)
     free(t);
 }
 
-static int hexval(char c)
-{
-    if (c >= '0' && c <= '9')
-        return c - '0';
-    if (c >= 'a' && c <= 'f')
-        return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F')
-        return c - 'A' + 10;
-    return -1;
-}
-
-static size_t put_hex16(char *o, unsigned v)
-{
-    static const char digits[] = "0123456789abcdef";
-    char t[4];
-    size_t n = 0, i;
-    do {
-        t[n++] = digits[v & 15u];
-        v >>= 4;
-    } while (v != 0 && n < 4);
-    for (i = 0; i < n; i++)
-        o[i] = t[n - 1 - i];
-    return n;
-}
-
 void addr_key(const char *ip, char out[ADDR_KEY_MAX])
 {
-    unsigned head[8], tail[8], g[8];
-    size_t nh = 0, nt = 0, i, o = 0;
-    int in_tail = 0;
-    const char *p = ip;
-
-    if (strchr(ip, ':') == NULL || strchr(ip, '.') != NULL) {
-        /* IPv4, or IPv4-mapped IPv6 ("::ffff:192.0.2.1"): the IPv4 part. */
-        const char *last = strrchr(ip, ':');
-        if (last)
-            p = last + 1;
-        for (i = 0; p[i] && p[i] != '%' && i < ADDR_KEY_MAX - 1u; i++)
-            out[i] = p[i];
-        out[i] = '\0';
-        return;
-    }
-    while (*p && *p != '%') {
-        unsigned v = 0;
-        size_t digits = 0;
-        if (p[0] == ':' && p[1] == ':') {
-            in_tail = 1;
-            p += 2;
-            continue;
-        }
-        if (*p == ':') {
-            p++;
-            continue;
-        }
-        while (hexval(*p) >= 0) {
-            v = (v << 4 | (unsigned)hexval(*p)) & 0xffffu;
-            digits++;
-            p++;
-        }
-        if (digits == 0)
-            break; /* not an address inet_ntop would write; key on what we have */
-        if (in_tail) {
-            if (nt < 8)
-                tail[nt++] = v;
-        } else if (nh < 8) {
-            head[nh++] = v;
-        }
-    }
-    memset(g, 0, sizeof g);
-    for (i = 0; i < nh; i++)
-        g[i] = head[i];
-    for (i = 0; i < nt; i++)
-        if (8u - nt + i >= nh)
-            g[8u - nt + i] = tail[i];
-    for (i = 0; i < 4; i++) {
-        o += put_hex16(out + o, g[i]);
-        out[o++] = ':';
-    }
-    memcpy(out + o, ":/64", 5);
+    /* One rule for FSD and HTTP: IPv4 as is (IPv4-mapped IPv6 unwrapped),
+     * IPv6 grouped by /64. */
+    sock_ip_group(ip, out, ADDR_KEY_MAX);
 }
 
 static unsigned key_hash(const char *k)

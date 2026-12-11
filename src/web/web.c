@@ -263,7 +263,9 @@ void client_ip(const web *w, const http_req *r, char out[64])
     const char *peer = http_peer_ip(r);
     size_t n = strlen(peer);
     if (w->dep.trusted_proxy && strcmp(peer, w->dep.trusted_proxy) == 0) {
-        slice x = http_header(r, "X-Forwarded-For");
+        /* The proxy's own line is the last one; earlier lines (and earlier
+         * hops within a line) are whatever the client sent. */
+        slice x = http_header_last(r, "X-Forwarded-For");
         /* The last hop is the one the proxy itself saw. */
         size_t i = x.n, end = x.n;
         while (i > 0 && x.p[i - 1] != ',')

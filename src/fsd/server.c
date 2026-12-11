@@ -249,8 +249,11 @@ static void refuse(sock_t c, const char *why)
 static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
 {
     fsd_server *srv = ud;
+    int batch;
     (void)ev;
-    for (;;) {
+    /* Bounded so a connect flood cannot hold the loop; poll is
+     * level-triggered and calls back for the rest. */
+    for (batch = 0; batch < 64; batch++) {
         char ip[64];
         unsigned char rnd[8];
         char chal[16];
@@ -681,9 +684,15 @@ static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
             return;
     }
     if (s->state == SESS_CLOSING) {
+        /* Drain and ignore input while the goodbye flushes; once the peer
+         * is gone there is nothing left to flush, and leaving the socket
+         * registered would make poll report it on every pass. */
         char sink[512];
-        while (sock_recv(s->sock, sink, sizeof sink) > 0)
+        long r;
+        while ((r = sock_recv(s->sock, sink, sizeof sink)) > 0)
             ;
+        if (r == 0 || r == -2 || (ev & LOOP_ERROR))
+            sess_close(s, "peer closed");
         return;
     }
     if (s->read_paused) {
