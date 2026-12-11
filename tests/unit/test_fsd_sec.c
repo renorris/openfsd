@@ -99,6 +99,23 @@ static void case_frequency(fixture *f)
     T_ASSERT(strcmp(v.frequency, "") == 0);
 }
 
+static void case_names(fixture *f)
+{
+    fsd_online v;
+    tclient t;
+    T_CASE("sec: control bytes are dropped from the client name and real name");
+    tc_connect(&f->e, &t);
+    T_ASSERT(tc_expect(&f->e, &t, "$DI", NULL, 0) == 0);
+    tc_send(&f->e, &t, "$IDNAM1:SERVER:de1e:Bad\x1b[2JClient:1:0:1000:1");
+    tc_send(&f->e, &t, "#APNAM1:SERVER:1000:pw:1:101:2:Real\x07 Name\x1b");
+    T_ASSERT(online(&f->e, &t, "NAM1"));
+    T_ASSERT(fsd_find(f->e.srv, slice_cstr("NAM1"), &v) == 0);
+    T_ASSERT(strcmp(v.client_name, "Bad[2JClient") == 0);
+    T_ASSERT(strcmp(v.real_name, "Real Name") == 0);
+    T_ASSERT(tc_expect(&f->e, &f->p1, "#APNAM1:SERVER:1000::1:101:2:Real Name", NULL, 0) == 0);
+    tc_close(&t);
+}
+
 static void relay_cases(void)
 {
     fixture f;
@@ -118,6 +135,7 @@ static void relay_cases(void)
     case_cr_nul(&f);
     case_relay(&f);
     case_frequency(&f);
+    case_names(&f);
 
     tc_close(&f.p1);
     tc_close(&f.p2);

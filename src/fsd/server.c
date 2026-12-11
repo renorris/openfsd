@@ -336,6 +336,19 @@ static void copy_field(char *dst, size_t cap, slice v)
     dst[n] = '\0';
 }
 
+/* Like copy_field, minus control bytes: names end up in logs, the web UI
+ * and packets the server builds. Bytes >= 0x80 (Latin-1/ANSI) are kept. */
+static void copy_name(char *dst, size_t cap, slice v)
+{
+    size_t i, n = 0;
+    for (i = 0; i < v.n && n < cap - 1u; i++) {
+        unsigned char c = (unsigned char)v.p[i];
+        if (c >= 0x20 && c != 0x7f)
+            dst[n++] = (char)c;
+    }
+    dst[n] = '\0';
+}
+
 static void handle_ident(session *s, const fsd_packet *p)
 {
     uint64_t id;
@@ -344,7 +357,7 @@ static void handle_ident(session *s, const fsd_packet *p)
         return;
     }
     s->got_ident = 1;
-    copy_field(s->client_name, sizeof s->client_name, fsd_field(p, 3));
+    copy_name(s->client_name, sizeof s->client_name, fsd_field(p, 3));
     /* Clients that support VATSIM auth send 9 fields: id(hex) in 2, challenge in 8. */
     if (p->nf >= 9) {
         if (slice_to_u64(fsd_field(p, 2), 16, &id) != 0 || id > 0xffffu) {
@@ -369,7 +382,7 @@ static void handle_add(session *s, const fsd_packet *p)
              slice_to_int(fsd_field(p, 6), 0, 1000, &s->proto_rev) == 0;
         token = fsd_field(p, 4);
         if (ok)
-            copy_field(s->real_name, sizeof s->real_name, fsd_field(p, 2));
+            copy_name(s->real_name, sizeof s->real_name, fsd_field(p, 2));
         s->is_atc = 1;
     } else if (p->type == FSD_ADD_PILOT) {
         ok = p->nf == 8 && slice_to_int(fsd_field(p, 2), 1, 2147483647, &s->cid) == 0 &&
@@ -379,7 +392,7 @@ static void handle_add(session *s, const fsd_packet *p)
             s->sim_type = 0;
         token = fsd_field(p, 3);
         if (ok)
-            copy_field(s->real_name, sizeof s->real_name, fsd_rest(p, 7));
+            copy_name(s->real_name, sizeof s->real_name, fsd_rest(p, 7));
     } else {
         sess_fail(s, FSD_ERR_SYNTAX, "Expected add packet");
         return;
