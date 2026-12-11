@@ -9,7 +9,17 @@ import jsonschema, yaml
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SPEC = yaml.safe_load(open(os.path.join(ROOT, "docs/api/openapi.yaml")))
-FSD, HTTP = 26819, 28010
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+# Free ports, so parallel runs (and other local servers) do not collide.
+FSD, HTTP = (int(os.environ[k]) if os.environ.get(k) else free_port()
+             for k in ("CONTRACT_FSD_PORT", "CONTRACT_HTTP_PORT"))
 B = f"http://127.0.0.1:{HTTP}"
 failures = 0
 
@@ -90,6 +100,10 @@ def main():
         check("config load", "/api/v1/config/load", "get", 200, s, b)
         s, b = call("POST", "/api/v1/config/update", {"key_value_pairs": [{"key": "FSD_SERVER_IDENT", "value": "CT"}]}, at)
         check("config update", "/api/v1/config/update", "post", 200, s, b)
+        s, b = call("POST", "/api/v1/config/update", {"key_value_pairs": [{"key": "JWT_SECRET_KEY", "value": "x" * 40}]}, at)
+        check("config update refuses the JWT secret", "/api/v1/config/update", "post", 400, s, b)
+        s, b = call("POST", "/api/v1/user/create", {"password": "p" * 73, "network_rating": 1}, at)
+        check("user create, password over 72 bytes", "/api/v1/user/create", "post", 400, s, b)
         s, b = call("POST", "/api/v1/tokens", {"name": "ct", "expires_in_days": 2}, at)
         check("token create", "/api/v1/tokens", "post", 201, s, b)
         tok, tid = b["data"]["token"], b["data"]["id"]
