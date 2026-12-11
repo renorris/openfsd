@@ -1,0 +1,61 @@
+/* Accounts and credentials, shared by FSD login, web login and the API.
+ *
+ * Tokens are HS256 JWTs with main's claim names (iss "openfsd", token_type,
+ * cid, first_name, last_name, network_rating), so tokens issued by either
+ * server verify on the other. API tokens are opaque random strings whose
+ * SHA-256 is stored, so they can be listed and revoked.
+ */
+#ifndef OPENFSD_APP_AUTH_H
+#define OPENFSD_APP_AUTH_H
+
+#include <stddef.h>
+
+#include "app/settings.h"
+#include "core/buf.h"
+#include "core/slice.h"
+#include "db/db.h"
+#include "fsd/server.h"
+
+#define AUTH_BCRYPT_COST 10
+#define AUTH_MIN_PASSWORD 8
+#define AUTH_API_TOKEN_PREFIX "ofsd_"
+
+typedef struct {
+    char token_type[16]; /* "fsd", "access", "refresh" */
+    int cid;
+    char first_name[DB_NAME_MAX];
+    char last_name[DB_NAME_MAX];
+    int network_rating;
+    long long exp;
+} auth_claims;
+
+typedef struct {
+    db *d;
+    settings *s;
+} auth;
+
+/* Append a signed token to out. ttl in seconds. */
+int auth_jwt_sign(const char *secret, const auth_claims *c, long long now, long long ttl, buf *out);
+/* Verify signature, issuer, exp and nbf. 0 if valid. */
+int auth_jwt_verify(const char *secret, slice token, long long now, auth_claims *out);
+/* Heuristic used by main: three base64url parts, header starting "eyJ". */
+int auth_looks_like_jwt(slice token);
+
+/* Password check against the DB (worker thread: bcrypt takes ~40 ms).
+ * Returns 0 and fills *u on success. Spends the same time on unknown CIDs. */
+int auth_check_password(auth *a, int cid, slice password, db_user *u);
+/* bcrypt hash for storage. Worker thread. */
+int auth_hash_password(slice password, char out[DB_HASH_MAX]);
+
+/* Create an opaque API token for cid: writes "ofsd_<43 chars>" into out. */
+int auth_api_token_create(auth *a, int cid, const char *name, long long expires_at, char out[64], long long *id);
+/* Resolve an opaque API token to its user. Worker thread. */
+int auth_api_token_check(auth *a, slice token, db_user *u);
+
+/* fsd_auth_fn for fsd_config.auth: accepts an "fsd" JWT or a password. */
+void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len, fsd_auth_result *out);
+
+/* Random URL-safe string of `bytes` random bytes; out needs 4*bytes/3+2. */
+int auth_random_string(size_t bytes, char *out, size_t cap);
+
+#endif

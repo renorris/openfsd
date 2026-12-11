@@ -21,14 +21,16 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 
 | Path | Owns | May include |
 |---|---|---|
-| `src/core/` | slices, buffers, logging, threads (POSIX/Win32) | libc only |
+| `src/core/` | slices, buffers, JSON, logging, threads (POSIX/Win32) | libc only |
 | `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
 | `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG | `core/` |
 | `src/net/` | event loop backends, sockets, timers, worker pool | `core/` |
 | `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
 | `src/db/` | SQLite access, schema, migrations | `core/ crypto/`, `third_party/sqlite` |
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
-| `src/web/` | pages, API v1, datafeed | everything above **except** `fsd/` internals (use `fsd/registry.h` only) |
+| `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback | `core/ crypto/ db/`, `fsd/server.h` |
+| `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` internals (use `fsd/control.h` only) |
+| `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `tests/unit/` | unit tests (`suites.h` registers suites) | anything |
 
 ## C rules

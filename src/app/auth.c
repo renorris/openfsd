@@ -1,0 +1,262 @@
+#include "app/auth.h"
+
+#include <string.h>
+#include <time.h>
+
+#include "core/json.h"
+#include "crypto/crypto.h"
+
+static const char JWT_HEADER[] = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
+static const char ISSUER[] = "openfsd";
+
+static void put_b64url(buf *b, const void *p, size_t n)
+{
+    size_t need = base64_encoded_len(n, 1);
+    if (buf_reserve(b, need + 1) != 0)
+        return;
+    b->len += base64_encode(p, n, b->p + b->len, 1);
+}
+
+int auth_random_string(size_t bytes, char *out, size_t cap)
+{
+    unsigned char raw[64];
+    if (bytes > sizeof raw || base64_encoded_len(bytes, 1) + 1 > cap || crypto_random(raw, bytes) != 0)
+        return -1;
+    out[base64_encode(raw, bytes, out, 1)] = '\0';
+    return 0;
+}
+
+int auth_jwt_sign(const char *secret, const auth_claims *c, long long now, long long ttl, buf *out)
+{
+    buf payload;
+    unsigned char jti[16], mac[32];
+    char jti_hex[33];
+    size_t start = out->len;
+
+    if (crypto_random(jti, sizeof jti) != 0)
+        return -1;
+    hex_encode(jti, sizeof jti, jti_hex);
+    jti_hex[32] = '\0';
+
+    buf_init(&payload, 4096);
+    buf_puts(&payload, "{\"iss\":\"openfsd\",\"exp\":");
+    buf_put_i64(&payload, now + ttl);
+    buf_puts(&payload, ",\"nbf\":");
+    buf_put_i64(&payload, now - 30);
+    buf_puts(&payload, ",\"iat\":");
+    buf_put_i64(&payload, now);
+    buf_puts(&payload, ",\"jti\":\"");
+    buf_puts(&payload, jti_hex);
+    buf_puts(&payload, "\",\"token_type\":");
+    json_put_string(&payload, c->token_type);
+    buf_puts(&payload, ",\"cid\":");
+    buf_put_i64(&payload, c->cid);
+    if (c->first_name[0]) {
+        buf_puts(&payload, ",\"first_name\":");
+        json_put_string(&payload, c->first_name);
+    }
+    if (c->last_name[0]) {
+        buf_puts(&payload, ",\"last_name\":");
+        json_put_string(&payload, c->last_name);
+    }
+    buf_puts(&payload, ",\"network_rating\":");
+    buf_put_i64(&payload, c->network_rating);
+    buf_putc(&payload, '}');
+
+    put_b64url(out, JWT_HEADER, sizeof JWT_HEADER - 1);
+    buf_putc(out, '.');
+    put_b64url(out, payload.p, payload.len);
+    if (payload.err || out->err) {
+        buf_free(&payload);
+        return -1;
+    }
+    hmac_sha256(secret, strlen(secret), out->p + start, out->len - start, mac);
+    buf_putc(out, '.');
+    put_b64url(out, mac, sizeof mac);
+    buf_free(&payload);
+    return out->err ? -1 : 0;
+}
+
+int auth_looks_like_jwt(slice t)
+{
+    size_t i, dots = 0;
+    if (t.n < 20 || !slice_has_prefix(t, "eyJ"))
+        return 0;
+    for (i = 0; i < t.n; i++) {
+        char c = t.p[i];
+        if (c == '.')
+            dots++;
+        else if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' ||
+                   c == '_' || c == '='))
+            return 0;
+    }
+    return dots == 2;
+}
+
+static int claim_int(const json_tok *t, int obj, const char *key, int64_t min, int64_t max, int64_t *out)
+{
+    int i = json_get(t, obj, key);
+    if (i < 0)
+        return -1;
+    if (t[i].kind == JSON_NUMBER) {
+        /* Go encodes NumericDate as an integer, but accept "123.0" too. */
+        slice r = t[i].raw;
+        size_t k;
+        for (k = 0; k < r.n; k++)
+            if (r.p[k] == '.') {
+                json_tok tmp = t[i];
+                tmp.raw.n = k;
+                return json_int(&tmp, min, max, out);
+            }
+    }
+    return json_int(&t[i], min, max, out);
+}
+
+int auth_jwt_verify(const char *secret, slice token, long long now, auth_claims *out)
+{
+    const char *dot1, *dot2;
+    unsigned char mac[32], sig[40], payload[2048], header[256];
+    size_t sig_n, pay_n, hdr_n;
+    json_tok t[64];
+    int nt, i;
+    int64_t v;
+    char iss[16], alg[16];
+
+    if (!auth_looks_like_jwt(token))
+        return -1;
+    dot1 = memchr(token.p, '.', token.n);
+    dot2 = memchr(dot1 + 1, '.', token.n - (size_t)(dot1 + 1 - token.p));
+
+    hmac_sha256(secret, strlen(secret), token.p, (size_t)(dot2 - token.p), mac);
+    sig_n = base64_decode(slice_make(dot2 + 1, token.n - (size_t)(dot2 + 1 - token.p)), sig, sizeof sig);
+    if (sig_n != 32 || !crypto_equal(mac, sig, 32))
+        return -1;
+
+    /* Header must say HS256 (reject alg confusion). */
+    hdr_n = base64_decode(slice_make(token.p, (size_t)(dot1 - token.p)), header, sizeof header);
+    if (hdr_n == 0 || hdr_n == (size_t)-1 || (nt = json_parse(slice_make((char *)header, hdr_n), t, 64)) < 0)
+        return -1;
+    i = json_get(t, 0, "alg");
+    if (i < 0 || json_string(&t[i], alg, sizeof alg) != 0 || strcmp(alg, "HS256") != 0)
+        return -1;
+
+    pay_n = base64_decode(slice_make(dot1 + 1, (size_t)(dot2 - dot1 - 1)), payload, sizeof payload);
+    if (pay_n == 0 || pay_n == (size_t)-1 || (nt = json_parse(slice_make((char *)payload, pay_n), t, 64)) < 0 ||
+        t[0].kind != JSON_OBJECT)
+        return -1;
+
+    memset(out, 0, sizeof *out);
+    i = json_get(t, 0, "iss");
+    if (i < 0 || json_string(&t[i], iss, sizeof iss) != 0 || strcmp(iss, ISSUER) != 0)
+        return -1;
+    if (claim_int(t, 0, "exp", 0, INT64_MAX, &v) != 0 || v <= now)
+        return -1;
+    out->exp = v;
+    if (claim_int(t, 0, "nbf", 0, INT64_MAX, &v) == 0 && v > now)
+        return -1;
+    i = json_get(t, 0, "token_type");
+    if (i < 0 || json_string(&t[i], out->token_type, sizeof out->token_type) != 0)
+        return -1;
+    if (claim_int(t, 0, "cid", -1, 2147483647, &v) != 0)
+        return -1;
+    out->cid = (int)v;
+    if (claim_int(t, 0, "network_rating", -1, 12, &v) != 0)
+        return -1;
+    out->network_rating = (int)v;
+    i = json_get(t, 0, "first_name");
+    if (i >= 0 && json_string(&t[i], out->first_name, sizeof out->first_name) != 0)
+        out->first_name[0] = '\0';
+    i = json_get(t, 0, "last_name");
+    if (i >= 0 && json_string(&t[i], out->last_name, sizeof out->last_name) != 0)
+        out->last_name[0] = '\0';
+    return 0;
+}
+
+/* A fixed bcrypt hash used to spend the same time on unknown CIDs. */
+static const char DUMMY_HASH[] = "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
+
+int auth_check_password(auth *a, int cid, slice password, db_user *u)
+{
+    int rc = cid > 0 ? db_user_get(a->d, cid, u) : DB_NOT_FOUND;
+    if (rc != 0) {
+        bcrypt_verify(password, slice_cstr(DUMMY_HASH));
+        return -1;
+    }
+    return bcrypt_verify(password, slice_cstr(u->password_hash)) == 1 ? 0 : -1;
+}
+
+int auth_hash_password(slice password, char out[DB_HASH_MAX])
+{
+    char h[BCRYPT_HASH_LEN + 1];
+    if (bcrypt_hash(password, AUTH_BCRYPT_COST, h) != 0)
+        return -1;
+    memcpy(out, h, sizeof h);
+    return 0;
+}
+
+int auth_api_token_create(auth *a, int cid, const char *name, long long expires_at, char out[64], long long *id)
+{
+    unsigned char hash[32];
+    size_t plen = sizeof AUTH_API_TOKEN_PREFIX - 1;
+    memcpy(out, AUTH_API_TOKEN_PREFIX, plen);
+    if (auth_random_string(32, out + plen, 64 - plen) != 0)
+        return -1;
+    sha256(out, strlen(out), hash);
+    return db_token_create(a->d, cid, name, hash, expires_at, id);
+}
+
+int auth_api_token_check(auth *a, slice token, db_user *u)
+{
+    unsigned char hash[32];
+    db_token t;
+    if (!slice_has_prefix(token, AUTH_API_TOKEN_PREFIX) || token.n > 128)
+        return -1;
+    sha256(token.p, token.n, hash);
+    if (db_token_find(a->d, hash, (long long)time(NULL), &t) != 0)
+        return -1;
+    return db_user_get(a->d, t.cid, u) == 0 ? 0 : -1;
+}
+
+static void fill_name(fsd_auth_result *out, const db_user *u)
+{
+    size_t n = strlen(u->first_name);
+    if (n >= sizeof out->first_name)
+        n = sizeof out->first_name - 1;
+    memcpy(out->first_name, u->first_name, n);
+    out->first_name[n] = '\0';
+    n = strlen(u->last_name);
+    if (n >= sizeof out->last_name)
+        n = sizeof out->last_name - 1;
+    memcpy(out->last_name, u->last_name, n);
+    out->last_name[n] = '\0';
+}
+
+void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len, fsd_auth_result *out)
+{
+    auth *a = ctx;
+    slice cred = slice_make(secret, secret_len);
+    db_user u;
+
+    memset(out, 0, sizeof *out);
+    if (auth_looks_like_jwt(cred)) {
+        char key[129];
+        auth_claims c;
+        settings_jwt_secret(a->s, key);
+        if (auth_jwt_verify(key, cred, (long long)time(NULL), &c) != 0 || strcmp(c.token_type, "fsd") != 0 ||
+            c.cid != cid)
+            return;
+        /* Unlike main, re-read the account: a token minted before a
+         * suspension or demotion must not outlive it. */
+        if (db_user_get(a->d, cid, &u) != 0)
+            return;
+        out->ok = 1;
+        out->max_rating = u.network_rating < c.network_rating ? u.network_rating : c.network_rating;
+        fill_name(out, &u);
+        return;
+    }
+    if (auth_check_password(a, cid, cred, &u) != 0)
+        return;
+    out->ok = 1;
+    out->max_rating = u.network_rating;
+    fill_name(out, &u);
+}

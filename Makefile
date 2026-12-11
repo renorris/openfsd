@@ -20,7 +20,7 @@ DEFS    = -D_POSIX_C_SOURCE=200809L -DOPENFSD_VERSION='"$(VERSION)"'
 OPT     ?= -O2 -g
 CFLAGS  ?=
 WERROR  ?= -Werror
-ALL_CFLAGS = $(STD) $(OPT) $(WARN) $(WERROR) $(DEFS) -Isrc $(CFLAGS)
+ALL_CFLAGS = $(STD) $(OPT) $(WARN) $(WERROR) $(DEFS) -Isrc -Ithird_party/sqlite $(CFLAGS)
 LDFLAGS ?=
 LDLIBS  ?= -lm -lpthread
 BIN     ?= openfsd
@@ -29,6 +29,14 @@ BIN     ?= openfsd
 LIB_SRC  = $(sort $(wildcard src/*/*.c src/*/*/*.c))
 LIB_OBJ  = $(LIB_SRC:%.c=$(BUILD)/%.o)
 MAIN_OBJ = $(BUILD)/src/main.o
+
+# Vendored SQLite amalgamation: its own flags, never -Werror or our warnings.
+SQLITE_OBJ   = $(BUILD)/third_party/sqlite/sqlite3.o
+SQLITE_FLAGS = -DSQLITE_THREADSAFE=1 -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0 \
+               -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1 -DSQLITE_LIKE_DOESNT_MATCH_BLOBS \
+               -DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_SHARED_CACHE \
+               -DSQLITE_USE_ALLOCA
+LIB_OBJ += $(SQLITE_OBJ)
 
 TEST_SRC = $(sort $(wildcard tests/unit/*.c))
 TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
@@ -54,14 +62,20 @@ windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
 	        LDLIBS="-lws2_32 -lbcrypt" openfsd.exe
 
+$(SQLITE_OBJ): third_party/sqlite/sqlite3.c
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(SQLITE_FLAGS) $(CFLAGS) -w -c -o $@ $<
+
 $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) -MMD -MP -c -o $@ $<
 
 hygiene:
 	@! git ls-files | grep -E '\.(exe|dll)$$|^\.research/' || (echo "hygiene: binaries or .research tracked" && false)
+	@! grep -nE '\b(strcpy|strcat|sprintf|vsprintf|gets|atoi|atol|strtok)\s*\(' $(LIB_SRC) src/main.c || \
+	    (echo "hygiene: banned libc call (see AGENTS.md)" && false)
 
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe
 
--include $(LIB_OBJ:.o=.d) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
+-include $(filter-out $(SQLITE_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
