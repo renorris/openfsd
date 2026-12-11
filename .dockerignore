@@ -1,7 +1,5 @@
-docker-compose.yml
-.gitignore
-mkdocs.yml
-README.md
-docs
-**tmp**
-build-and-push.sh
+*
+!Makefile
+!src
+!third_party
+!tests
