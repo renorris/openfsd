@@ -2,7 +2,11 @@
  *
  * Callbacks may add or remove any socket, including their own, while the
  * loop is dispatching. A removed socket gets no further callbacks in that
- * iteration.
+ * iteration, and a socket added during dispatch (even one reusing a just
+ * closed descriptor number) is first polled in the next iteration.
+ *
+ * Always loop_remove before closing a socket. An entry whose socket was
+ * closed anyway (POLLNVAL) gets one LOOP_ERROR callback and is removed.
  */
 #ifndef OPENFSD_NET_LOOP_H
 #define OPENFSD_NET_LOOP_H

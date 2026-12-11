@@ -142,6 +142,100 @@ static void test_workers(void)
     loop_free(l);
 }
 
+typedef struct {
+    int a_calls, b_calls, c_calls;
+    sock_t b, b_peer, c, c_peer;
+    unsigned last_ev;
+} reuse_state;
+
+static void on_count_b(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    (void)l;
+    (void)s;
+    (void)ev;
+    ((reuse_state *)ud)->b_calls++;
+}
+
+static void on_count_c(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    (void)l;
+    (void)s;
+    (void)ev;
+    ((reuse_state *)ud)->c_calls++;
+}
+
+/* A closes B and opens a new socket, which the OS gives B's old number. */
+static void on_a_reuses_b(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    reuse_state *st = ud;
+    sock_t p[2];
+    (void)s;
+    (void)ev;
+    st->a_calls++;
+    if (st->a_calls > 1)
+        return;
+    loop_remove(l, st->b);
+    sock_close(st->b);
+    if (sock_pair(p) != 0)
+        return;
+    st->c = p[0];
+    st->c_peer = p[1];
+    sock_send(st->c_peer, "x", 1);
+    loop_add(l, st->c, LOOP_READ, on_count_c, st);
+}
+
+static void on_record(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    (void)l;
+    (void)s;
+    ((reuse_state *)ud)->a_calls++;
+    ((reuse_state *)ud)->last_ev = ev;
+}
+
+static void test_loop_lifetimes(void)
+{
+    loop *l = loop_new();
+    reuse_state st;
+    sock_t pa[2], pb[2];
+
+    T_CASE("a socket closed and reused mid-dispatch gets no stale callback");
+    memset(&st, 0, sizeof st);
+    T_EQ_INT(sock_pair(pa), 0);
+    T_EQ_INT(sock_pair(pb), 0);
+    st.b = pb[0];
+    st.b_peer = pb[1];
+    sock_send(pa[1], "x", 1);
+    sock_send(pb[1], "x", 1);
+    loop_add(l, pa[0], LOOP_READ, on_a_reuses_b, &st);
+    loop_add(l, st.b, LOOP_READ, on_count_b, &st);
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_EQ_INT(st.a_calls, 1);
+    T_EQ_INT(st.b_calls, 0); /* B was ready but removed */
+    T_EQ_INT(st.c_calls, 0); /* C (maybe B's number) waits for the next pass */
+    loop_remove(l, pa[0]);
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_EQ_INT(st.b_calls, 0);
+    T_EQ_INT(st.c_calls, 1);
+    loop_remove(l, st.c);
+    sock_close(st.c);
+    sock_close(st.c_peer);
+    sock_close(st.b_peer);
+    sock_close(pa[0]);
+    sock_close(pa[1]);
+
+    T_CASE("a socket closed without loop_remove is dropped, not polled forever");
+    memset(&st, 0, sizeof st);
+    T_EQ_INT(sock_pair(pa), 0);
+    loop_add(l, pa[0], LOOP_READ, on_record, &st);
+    sock_close(pa[0]); /* the caller's bug: no loop_remove */
+    T_EQ_INT(loop_run_once(l, 100), 1);
+    T_ASSERT(st.last_ev & LOOP_ERROR);
+    T_EQ_INT(loop_run_once(l, 0), 0);
+    T_EQ_INT(st.a_calls, 1);
+    sock_close(pa[1]);
+    loop_free(l);
+}
+
 static void test_listen_addr(void)
 {
     static const char *bad[] = {"8000", ":", "127.0.0.1:", ":http", ":99999", ":65536", ":-1", ":+80",
@@ -318,6 +412,7 @@ void suite_net(void)
     T_EQ_INT(sock_global_init(), 0);
     test_loop_echo();
     test_workers();
+    test_loop_lifetimes();
     test_listen_addr();
     test_dual_stack();
     test_ip_group();

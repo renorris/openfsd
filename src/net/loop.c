@@ -132,8 +132,13 @@ int loop_run_once(loop *l, int timeout_ms)
         return 0;
     r = do_poll(l->fds, l->n, timeout_ms);
     if (r < 0) {
-#ifndef _WIN32
-        if (errno == EINTR)
+        /* Transient: a signal, or the kernel briefly out of memory. The
+         * caller treats -1 as fatal and stops both servers. */
+#ifdef _WIN32
+        if (WSAGetLastError() == WSAENOBUFS)
+            return 0;
+#else
+        if (errno == EINTR || errno == EAGAIN || errno == ENOMEM)
             return 0;
 #endif
         return -1;
@@ -157,6 +162,14 @@ int loop_run_once(loop *l, int timeout_ms)
             ev |= LOOP_ERROR | LOOP_READ;
         l->ents[i].cb(l, l->fds[i].fd, ev, l->ents[i].ud);
         ran++;
+        /* POLLNVAL: the socket was closed without loop_remove. poll would
+         * report it on every pass (a busy loop), and its number may be
+         * reused, so drop the entry whatever the callback did. */
+        if ((re & POLLNVAL) && l->ents[i].live) {
+            l->ents[i].live = 0;
+            l->fds[i].events = 0;
+            l->dirty = 1;
+        }
     }
     return ran;
 }
