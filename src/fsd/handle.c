@@ -10,6 +10,10 @@
 #include "proto/build.h"
 
 #define SEND_FAST_NM 5.0
+/* METAR lookups on the worker pool, per client and in total. Over either,
+ * the request is answered at once with $ER 9 (no weather profile). */
+#define METAR_MAX_PER_CLIENT 8
+#define METAR_MAX_TOTAL 32u
 #define RECIPIENT_ATC_CHAT "@49999"
 
 /* The received line plus CRLF, in the server scratch buffer. */
@@ -137,14 +141,26 @@ void handle_pilot_position(fsd_server *srv, session *s, const fsd_packet *p)
 
 void handle_fast_position(fsd_server *srv, session *s, const fsd_packet *p)
 {
-    const buf *b = fwd(srv, p);
+    const buf *b;
+    if (s->is_atc) /* like @: controllers do not fly */
+        return;
+    b = fwd(srv, p);
     route_ranged(srv, s, TO_VELOCITY, b->p, b->len);
+}
+
+static int all_digits(slice f)
+{
+    size_t i;
+    for (i = 0; i < f.n; i++)
+        if (f.p[i] < '0' || f.p[i] > '9')
+            return 0;
+    return 1;
 }
 
 static void store_frequency(session *s, slice f)
 {
     /* "28550" means 128.550 MHz. */
-    if (f.n == 5) {
+    if (f.n == 5 && all_digits(f)) {
         s->frequency[0] = '1';
         memcpy(s->frequency + 1, f.p, 2);
         s->frequency[3] = '.';
@@ -184,6 +200,10 @@ void handle_atc_position(fsd_server *srv, session *s, const fsd_packet *p)
         sess_error(s, FSD_ERR_SYNTAX, "", "Invalid visibility range");
         return;
     }
+    /* Clamped, not refused: every range-limited send scans the grid cells
+     * the range covers, so a huge range costs a full-grid scan per packet. */
+    if (srv->cfg.max_vis_range_nm > 0 && range_nm > srv->cfg.max_vis_range_nm)
+        range_nm = srv->cfg.max_vis_range_nm;
     s->facility = facility;
     s->has_position = 1;
     store_frequency(s, fsd_field(p, 1));
@@ -260,23 +280,30 @@ static void metar_run(job *j)
     m->ok = srv->cfg.metar && srv->cfg.metar(srv->cfg.metar_ctx, m->icao, m->metar, sizeof m->metar) == 0;
 }
 
+static void metar_error(session *s, const char *icao)
+{
+    char msg[64];
+    size_t n = strlen(icao);
+    memcpy(msg, "Error fetching METAR for ", 25);
+    memcpy(msg + 25, icao, n + 1u);
+    sess_error(s, FSD_ERR_NO_WEATHER_PROFILE, icao, msg);
+}
+
 static void metar_done(job *j)
 {
     metar_job *m = (metar_job *)j;
     session *s = m->s;
+    fsd_server *srv = s->srv;
     s->pending_jobs--;
+    s->metar_jobs--;
+    srv->metar_inflight--;
     if (!s->dead && s->state == SESS_ONLINE) {
-        fsd_server *srv = s->srv;
         if (m->ok) {
             buf_reset(&srv->scratch);
             fsd_build_metar(&srv->scratch, slice_make(s->callsign, s->callsign_len), slice_cstr(m->metar));
             sess_send_buf(s, &srv->scratch);
         } else {
-            char msg[64];
-            size_t n = strlen(m->icao);
-            memcpy(msg, "Error fetching METAR for ", 25);
-            memcpy(msg + 25, m->icao, n + 1u);
-            sess_error(s, FSD_ERR_NO_WEATHER_PROFILE, m->icao, msg);
+            metar_error(s, m->icao);
         }
     }
     free(m);
@@ -286,6 +313,7 @@ void handle_metar(fsd_server *srv, session *s, const fsd_packet *p)
 {
     slice icao = fsd_field(p, 3);
     metar_job *m;
+    char up[8];
     size_t i;
     if (!slice_eq_cstr(fsd_field(p, 1), "SERVER") || !slice_eq_cstr(fsd_field(p, 2), "METAR"))
         return;
@@ -300,17 +328,27 @@ void handle_metar(fsd_server *srv, session *s, const fsd_packet *p)
             return;
         }
     }
+    for (i = 0; i < icao.n; i++) {
+        char c = icao.p[i];
+        up[i] = (char)(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+    }
+    up[icao.n] = '\0';
+    /* No backend, or too many lookups queued: answer now rather than queue
+     * unbounded jobs on the pool that also runs logins. */
+    if (srv->cfg.metar == NULL || s->metar_jobs >= METAR_MAX_PER_CLIENT || srv->metar_inflight >= METAR_MAX_TOTAL) {
+        metar_error(s, up);
+        return;
+    }
     m = calloc(1, sizeof *m);
     if (m == NULL)
         return;
     m->base.run = metar_run;
     m->base.done = metar_done;
     m->s = s;
-    for (i = 0; i < icao.n; i++) {
-        char c = icao.p[i];
-        m->icao[i] = (char)(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
-    }
+    memcpy(m->icao, up, icao.n + 1u);
     s->pending_jobs++;
+    s->metar_jobs++;
+    srv->metar_inflight++;
     workers_submit(srv->w, &m->base);
 }
 

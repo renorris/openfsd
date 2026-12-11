@@ -34,6 +34,16 @@ typedef struct {
     int login_timeout_ms;        /* time to send $ID + #AA/#AP and finish auth */
     int idle_timeout_ms;         /* disconnect after this long with no input */
     double pilot_range_nm;       /* visibility range assumed for pilots */
+    double max_vis_range_nm;     /* ATC visibility ranges above this are clamped */
+
+    /* Abuse limits. 0 disables a limit. "Address" groups IPv6 by /64. */
+    size_t max_clients;          /* connections in total */
+    size_t max_clients_per_ip;   /* connections per address */
+    unsigned login_burst;        /* login attempts per address without waiting */
+    unsigned login_per_minute;   /* refill; a successful login gives its attempt back */
+    unsigned auth_concurrency;   /* credential checks on the worker pool at once */
+    size_t in_rate;              /* input bytes per second per client */
+    size_t in_burst;             /* input bytes a client may send at once */
 
     fsd_auth_fn auth;
     void *auth_ctx;

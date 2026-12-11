@@ -4,25 +4,9 @@
 #include <string.h>
 
 #include "fsd/control.h"
-#include "fsd/server.h"
+#include "fsd_client.h"
 #include "harness.h"
 #include "suites.h"
-#include "net/loop.h"
-#include "net/sock.h"
-#include "net/workers.h"
-
-typedef struct {
-    loop *l;
-    workers *w;
-    fsd_server *srv;
-    int port;
-} env;
-
-typedef struct {
-    sock_t s;
-    char in[16384];
-    size_t n;
-} tclient;
 
 static void test_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
 {
@@ -48,7 +32,7 @@ static const char *test_motd(void *ctx)
     return "Welcome\nSecond line";
 }
 
-static void pump(env *e, int rounds)
+void pump(env *e, int rounds)
 {
     int i;
     for (i = 0; i < rounds; i++) {
@@ -57,40 +41,50 @@ static void pump(env *e, int rounds)
     }
 }
 
-static int env_start(env *e)
+void env_config(fsd_config *c)
 {
-    fsd_config c;
+    fsd_config_defaults(c);
+    c->listen_addrs[0] = "127.0.0.1:0";
+    c->n_listen = 1;
+    c->server_version = "openfsd-test";
+    c->auth = test_auth;
+    c->motd = test_motd;
+    c->out_limit = 64 * 1024;
+}
+
+int env_start_cfg(env *e, const fsd_config *c)
+{
     memset(e, 0, sizeof *e);
-    fsd_config_defaults(&c);
-    c.listen_addrs[0] = "127.0.0.1:0";
-    c.n_listen = 1;
-    c.server_version = "openfsd-test";
-    c.auth = test_auth;
-    c.motd = test_motd;
-    c.out_limit = 64 * 1024;
     e->l = loop_new();
     e->w = workers_start(e->l, 2);
     if (!e->l || !e->w)
         return -1;
-    e->srv = fsd_server_start(&c, e->l, e->w, &e->port);
+    e->srv = fsd_server_start(c, e->l, e->w, &e->port);
     return e->srv ? 0 : -1;
 }
 
-static void env_stop(env *e)
+int env_start(env *e)
+{
+    fsd_config c;
+    env_config(&c);
+    return env_start_cfg(e, &c);
+}
+
+void env_stop(env *e)
 {
     fsd_server_stop(e->srv);
     workers_stop(e->w);
     loop_free(e->l);
 }
 
-static void tc_connect(env *e, tclient *c)
+void tc_connect(env *e, tclient *c)
 {
     memset(c, 0, sizeof *c);
     c->s = sock_connect_loopback(e->port);
     sock_set_nonblocking(c->s);
 }
 
-static void tc_send(env *e, tclient *c, const char *line)
+void tc_send(env *e, tclient *c, const char *line)
 {
     size_t n = strlen(line);
     sock_send(c->s, line, n);
@@ -98,7 +92,7 @@ static void tc_send(env *e, tclient *c, const char *line)
     pump(e, 3);
 }
 
-static void tc_drain(tclient *c)
+void tc_drain(tclient *c)
 {
     for (;;) {
         long r;
@@ -113,7 +107,7 @@ static void tc_drain(tclient *c)
 
 /* Wait for a line starting with `prefix`; copy it (without CRLF) into out and
  * consume everything up to and including it. Returns 0 if found. */
-static int tc_expect(env *e, tclient *c, const char *prefix, char *out, size_t cap)
+int tc_expect(env *e, tclient *c, const char *prefix, char *out, size_t cap)
 {
     int round;
     size_t plen = strlen(prefix);
@@ -142,7 +136,7 @@ static int tc_expect(env *e, tclient *c, const char *prefix, char *out, size_t c
 }
 
 /* True if nothing starting with prefix arrives within a few rounds. */
-static int tc_none(env *e, tclient *c, const char *prefix)
+int tc_none(env *e, tclient *c, const char *prefix)
 {
     size_t i, start = 0, plen = strlen(prefix);
     pump(e, 10);
@@ -157,7 +151,7 @@ static int tc_none(env *e, tclient *c, const char *prefix)
     return 1;
 }
 
-static int tc_closed(env *e, tclient *c)
+int tc_closed(env *e, tclient *c)
 {
     int round;
     for (round = 0; round < 400; round++) {
@@ -171,7 +165,7 @@ static int tc_closed(env *e, tclient *c)
     return 0;
 }
 
-static void login_pilot(env *e, tclient *c, const char *cs, int cid, int rev)
+void login_pilot(env *e, tclient *c, const char *cs, int cid, int rev)
 {
     char line[256];
     tc_connect(e, c);
@@ -182,7 +176,7 @@ static void login_pilot(env *e, tclient *c, const char *cs, int cid, int rev)
     tc_send(e, c, line);
 }
 
-static void login_atc(env *e, tclient *c, const char *cs, int cid, int rating)
+void login_atc(env *e, tclient *c, const char *cs, int cid, int rating)
 {
     char line[256];
     tc_connect(e, c);
@@ -193,7 +187,7 @@ static void login_atc(env *e, tclient *c, const char *cs, int cid, int rating)
     tc_send(e, c, line);
 }
 
-static void tc_close(tclient *c) { sock_close(c->s); }
+void tc_close(tclient *c) { sock_close(c->s); }
 
 static void count_cb(void *ctx, const fsd_online *o)
 {

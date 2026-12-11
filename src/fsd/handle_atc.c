@@ -37,13 +37,19 @@ static int in_list(slice v, const char *const *list)
 static slice self_cs(const session *s) { return slice_make(s->callsign, s->callsign_len); }
 
 /* Routing for queries: @94835 = ATC in range, @94836 (and xPilot's unused
- * @94386) = everyone in range, * = everyone, otherwise one callsign. */
+ * @94386) = everyone in range, * = everyone, otherwise one callsign.
+ * Only controllers may use * (VRC's NEWINFO): no pilot client sends it, and
+ * it fans one line out to every client on the server. */
 static void forward_query(fsd_server *srv, session *s, const fsd_packet *p)
 {
     slice to = fsd_field(p, 1);
     const buf *b;
     if (to.n == 0) {
         sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, "", "Invalid recipient");
+        return;
+    }
+    if (slice_eq_cstr(to, "*") && !s->is_atc) {
+        sess_error(s, FSD_ERR_INVALID_CONTROL, "", "Invalid control");
         return;
     }
     b = fwd(srv, p);
@@ -129,7 +135,9 @@ void handle_client_query(fsd_server *srv, session *s, const fsd_packet *p)
 {
     static const char *const atc_open[] = {"BY", "HI", "HLP", "NOHLP", "WH", "NEWATIS", "NEWINFO", NULL};
     static const char *const atc_active[] = {"IT", "DR", "HT", "TA", "FA", "BC", "SC", "VT", "EST", "GD", "IPC", NULL};
-    static const char *const anyone[] = {"ACC", "CAPS", "C?", "RN", "ATIS", "SV", "ATC", "IP", NULL};
+    /* ATC and IP are answered by the server only (handled above); relayed
+     * between clients they would let anyone forge the server's answer. */
+    static const char *const anyone[] = {"ACC", "CAPS", "C?", "RN", "ATIS", "SV", NULL};
     slice to = fsd_field(p, 1), type = fsd_field(p, 2);
 
     if (slice_eq_cstr(to, "SERVER")) {

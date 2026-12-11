@@ -29,14 +29,19 @@ struct registry {
     session *list;
     size_t count;
     double pilot_range_m; /* largest pilot range ever registered */
+    uint32_t seed;        /* per-process hash key: callsigns can't be picked to collide */
     unsigned stamp;       /* visit de-duplication across multiple centres */
 };
 
 registry *registry_new(double pilot_range_m)
 {
     registry *r = calloc(1, sizeof *r);
-    if (r)
-        r->pilot_range_m = pilot_range_m;
+    unsigned char k[4];
+    if (r == NULL)
+        return NULL;
+    r->pilot_range_m = pilot_range_m;
+    if (crypto_random(k, sizeof k) == 0)
+        r->seed = (uint32_t)k[0] | (uint32_t)k[1] << 8 | (uint32_t)k[2] << 16 | (uint32_t)k[3] << 24;
     return r;
 }
 
@@ -44,12 +49,15 @@ void registry_free(registry *r) { free(r); }
 size_t registry_count(const registry *r) { return r->count; }
 double registry_max_pilot_range(const registry *r) { return r->pilot_range_m; }
 
-static unsigned hash_cs(slice cs)
+static unsigned hash_cs(const registry *r, slice cs)
 {
-    uint32_t h = 2166136261u;
+    uint32_t h = 2166136261u ^ r->seed;
     size_t i;
     for (i = 0; i < cs.n; i++)
         h = (h ^ (unsigned char)cs.p[i]) * 16777619u;
+    h ^= h >> 16; /* FNV's low bits depend only on low bits: mix the high ones in */
+    h *= 0x7feb352du;
+    h ^= h >> 15;
     return (unsigned)(h % HASH_BUCKETS);
 }
 
@@ -94,7 +102,7 @@ static void cell_remove(registry *r, session *s)
 session *registry_find(registry *r, slice cs)
 {
     session *s;
-    for (s = r->buckets[hash_cs(cs)]; s; s = s->hash_next)
+    for (s = r->buckets[hash_cs(r, cs)]; s; s = s->hash_next)
         if (s->callsign_len == cs.n && memcmp(s->callsign, cs.p, cs.n) == 0)
             return s;
     return NULL;
@@ -103,7 +111,7 @@ session *registry_find(registry *r, slice cs)
 int registry_add(registry *r, session *s)
 {
     slice cs = slice_make(s->callsign, s->callsign_len);
-    unsigned b = hash_cs(cs);
+    unsigned b = hash_cs(r, cs);
     if (registry_find(r, cs))
         return -1;
     s->hash_next = r->buckets[b];
@@ -135,7 +143,7 @@ void registry_remove(registry *r, session *s)
     session **pp;
     if (!s->registered)
         return;
-    for (pp = &r->buckets[hash_cs(slice_make(s->callsign, s->callsign_len))]; *pp; pp = &(*pp)->hash_next) {
+    for (pp = &r->buckets[hash_cs(r, slice_make(s->callsign, s->callsign_len))]; *pp; pp = &(*pp)->hash_next) {
         if (*pp == s) {
             *pp = s->hash_next;
             break;
