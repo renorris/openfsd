@@ -19,6 +19,14 @@ typedef struct {
     int stream_closed;  /* on_close ran */
 } hs;
 
+static size_t strnlen_(const char *s, size_t max)
+{
+    size_t n = 0;
+    while (n < max && s[n])
+        n++;
+    return n;
+}
+
 static void on_stream_close(void *ud)
 {
     hs *h = ud;
@@ -43,6 +51,18 @@ static void handler(void *ctx, http_req *r)
         buf_put_slice(&b, http_header(r, "X-Forwarded-For"));
         buf_putc(&b, '|');
         buf_put_slice(&b, http_header_last(r, "X-Forwarded-For"));
+        http_respond_buf(r, 200, "text/plain", NULL, &b);
+        buf_free(&b);
+        return;
+    }
+    if (slice_eq_cstr(p, "/cookie")) {
+        char v[8];
+        int rc;
+        memset(v, 'Q', sizeof v);
+        rc = http_cookie_get(r, "sid", v, sizeof v);
+        buf_init(&b, 64);
+        buf_puts(&b, rc == 0 ? "ok:" : "absent:");
+        buf_put(&b, v, strnlen_(v, sizeof v));
         http_respond_buf(r, 200, "text/plain", NULL, &b);
         buf_free(&b);
         return;
@@ -612,6 +632,75 @@ static void test_header_injection(void)
     hs_stop(&h);
 }
 
+/* ---- helpers ---- */
+
+static void test_form_get(void)
+{
+    char out[8];
+    slice f = slice_cstr("a=1&b=x+y%21&c=%zz&d=%4&e=%00&long=0123456789&a=2&flag");
+    T_CASE("http_form_get decodes, takes the first key, and clears out on failure");
+    T_EQ_INT(http_form_get(f, "a", out, sizeof out), 0);
+    T_EQ_STR(out, "1");
+    T_EQ_INT(http_form_get(f, "b", out, sizeof out), 0);
+    T_EQ_STR(out, "x y!");
+    T_EQ_INT(http_form_get(f, "flag", out, sizeof out), 0);
+    T_EQ_STR(out, "");
+    memset(out, 'Q', sizeof out);
+    T_EQ_INT(http_form_get(f, "long", out, sizeof out), -1);
+    T_EQ_STR(out, ""); /* before: "0123456" without a terminator */
+    memset(out, 'Q', sizeof out);
+    T_EQ_INT(http_form_get(f, "c", out, sizeof out), -1);
+    T_EQ_STR(out, "");
+    memset(out, 'Q', sizeof out);
+    T_EQ_INT(http_form_get(f, "d", out, sizeof out), -1);
+    T_EQ_STR(out, "");
+    memset(out, 'Q', sizeof out);
+    T_EQ_INT(http_form_get(f, "e", out, sizeof out), -1);
+    T_EQ_STR(out, "");
+    memset(out, 'Q', sizeof out);
+    T_EQ_INT(http_form_get(f, "missing", out, sizeof out), -1);
+    T_EQ_STR(out, "");
+    out[0] = 'Q';
+    T_EQ_INT(http_form_get(f, "a", out, 0), -1); /* must not write */
+    T_EQ_INT(out[0], 'Q');
+}
+
+static void test_cookie_get(void)
+{
+    static const char *reqs[] = {"Cookie: a=1; sid=abc\r\n", "Cookie: sid=0123456789\r\n", "Cookie: x=1\r\n"};
+    static const char *want[] = {"ok:abc", "absent:\r", "absent:\r"};
+    hs h;
+    http_config cfg;
+    size_t i;
+    http_config_defaults(&cfg);
+    T_CASE("http_cookie_get: a too-long value reads as absent and empty");
+    T_EQ_INT(hs_start(&h, &cfg), 0);
+    for (i = 0; i < 3; i++) {
+        sock_t c = client(&h);
+        char req[128], got[1024];
+        size_t n = 0;
+        memcpy(req, "GET /cookie HTTP/1.1\r\n", 22);
+        n = 22;
+        memcpy(req + n, reqs[i], strlen(reqs[i]));
+        n += strlen(reqs[i]);
+        memcpy(req + n, "\r\n", 2);
+        n += 2;
+        send_all(&h, c, req, n);
+        read_until(&h, c, got, sizeof got, want[i][0] == 'o' ? "ok:" : "absent:", 1, 2000, NULL);
+        {
+            /* Body is at the end; append \r to mark "nothing after". */
+            size_t gl = strlen(got);
+            if (gl + 1 < sizeof got) {
+                got[gl] = '\r';
+                got[gl + 1] = '\0';
+            }
+        }
+        T_ASSERT(strstr(got, want[i]) != NULL);
+        sock_close(c);
+    }
+    hs_stop(&h);
+}
+
 void suite_http(void)
 {
     test_dispatch_budget();
@@ -626,4 +715,6 @@ void suite_http(void)
     test_bad_requests();
     test_connection_tokens();
     test_header_injection();
+    test_form_get();
+    test_cookie_get();
 }

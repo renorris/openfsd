@@ -88,9 +88,12 @@ void http_stream_end(http_req *r);
 
 /* ---- helpers ---- */
 /* Value of `key` in an application/x-www-form-urlencoded string (query or
- * body), percent-decoded into out. 0 if present, -1 if absent or too long. */
+ * body), percent-decoded into out ('+' is a space). The first occurrence
+ * wins. 0 if present; -1 if absent, too long, badly encoded or containing
+ * NUL, and then out is "" (if cap > 0). */
 int http_form_get(slice form, const char *key, char *out, size_t cap);
-/* Cookie value by name. 0 if present. */
+/* Cookie value by name, raw (not decoded); the first occurrence wins. 0 if
+ * present; -1 if absent or too long, and then out is "" (if cap > 0). */
 int http_cookie_get(const http_req *r, const char *name, char *out, size_t cap);
 /* Append HTML-escaped text. */
 void html_put(buf *b, const char *s);

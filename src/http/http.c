@@ -904,26 +904,37 @@ static int hexv(char ch)
     return -1;
 }
 
+/* Percent-decode v into out. On any failure out is "" (never a truncated or
+ * unterminated value a caller could mistake for the real one). */
 static int decode_into(slice v, char *out, size_t cap)
 {
     size_t i, o = 0;
+    if (cap == 0)
+        return -1;
+    out[0] = '\0';
     for (i = 0; i < v.n; i++) {
         char ch = v.p[i];
         if (ch == '+') {
             ch = ' ';
         } else if (ch == '%') {
             int hi, lo;
-            if (i + 2 >= v.n)
+            if (i + 2 >= v.n) {
+                out[0] = '\0';
                 return -1;
+            }
             hi = hexv(v.p[i + 1]);
             lo = hexv(v.p[i + 2]);
-            if (hi < 0 || lo < 0)
+            if (hi < 0 || lo < 0) {
+                out[0] = '\0';
                 return -1;
+            }
             ch = (char)(hi * 16 + lo);
             i += 2;
         }
-        if (ch == '\0' || o + 1 >= cap)
+        if (ch == '\0' || o + 1 >= cap) {
+            out[0] = '\0';
             return -1;
+        }
         out[o++] = ch;
     }
     out[o] = '\0';
@@ -933,6 +944,8 @@ static int decode_into(slice v, char *out, size_t cap)
 int http_form_get(slice form, const char *key, char *out, size_t cap)
 {
     size_t klen = strlen(key), i = 0;
+    if (cap > 0)
+        out[0] = '\0';
     if (form.p == NULL)
         return -1;
     while (i <= form.n) {
@@ -954,6 +967,8 @@ int http_cookie_get(const http_req *r, const char *name, char *out, size_t cap)
 {
     int h;
     size_t nlen = strlen(name);
+    if (cap > 0)
+        out[0] = '\0'; /* also the result when absent or too long */
     for (h = 0; h < r->nh; h++) {
         slice v;
         size_t i = 0;
