@@ -295,6 +295,46 @@ static void test_db_file_mode(void)
 #endif
 }
 
+/* Deleted password hashes and token hashes must not linger in free pages. */
+static void test_db_secure_delete(void)
+{
+    static const char path[] = "build/unit-securedel.db";
+    static const char marker[] = "$2b$10$DELETEDACCOUNTMARKERxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+    db *d;
+    db_user u;
+    FILE *f;
+    char *data;
+    long n;
+    size_t i, mlen = sizeof marker - 1, found = 0;
+    T_CASE("db: a deleted user's password hash is zeroed in the file");
+    remove(path);
+    d = db_open(path);
+    T_ASSERT(d != NULL);
+    if (d == NULL)
+        return;
+    memset(&u, 0, sizeof u);
+    memcpy(u.password_hash, marker, sizeof marker);
+    u.network_rating = 1;
+    T_EQ_INT(db_user_create(d, &u), 0);
+    T_EQ_INT(db_user_delete(d, u.cid), 0);
+    db_close(d); /* checkpoints the WAL into the main file */
+    f = fopen(path, "rb");
+    T_ASSERT(f != NULL);
+    if (f == NULL)
+        return;
+    fseek(f, 0, SEEK_END);
+    n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    data = malloc((size_t)n);
+    T_ASSERT(data != NULL && fread(data, 1, (size_t)n, f) == (size_t)n);
+    fclose(f);
+    for (i = 0; data && i + mlen <= (size_t)n; i++)
+        found += memcmp(data + i, marker, mlen) == 0;
+    T_EQ_INT(found, 0);
+    free(data);
+    remove(path);
+}
+
 static void test_db_and_auth(void)
 {
     db *d = db_open(":memory:");
@@ -483,5 +523,6 @@ void suite_app(void)
     test_settings_weak_secret();
     test_password_policy();
     test_db_file_mode();
+    test_db_secure_delete();
     test_db_and_auth();
 }

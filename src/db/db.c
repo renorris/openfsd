@@ -118,7 +118,7 @@ db *db_open(const char *path)
     mutex_init(&d->mu);
     sqlite3_busy_timeout(d->h, 5000);
     if (exec(d, "PRAGMA journal_mode = WAL") != 0 || exec(d, "PRAGMA synchronous = NORMAL") != 0 ||
-        exec(d, "PRAGMA foreign_keys = ON") != 0 || migrate(d) != 0) {
+        exec(d, "PRAGMA foreign_keys = ON") != 0 || exec(d, "PRAGMA secure_delete = ON") != 0 || migrate(d) != 0) {
         db_close(d);
         return NULL;
     }
