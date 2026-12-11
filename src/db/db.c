@@ -7,6 +7,7 @@
 #include "core/buf.h"
 #include "core/log.h"
 #include "core/thread.h"
+#include "crypto/crypto.h"
 #include "sqlite3.h"
 
 struct db {
@@ -215,9 +216,19 @@ int db_user_create(db *d, db_user *u)
 {
     sqlite3_stmt *st;
     int rc;
+    if (u->token_epoch == 0) {
+        /* Start at a random nonzero epoch: 0 is what Go-issued tokens carry,
+         * and a CID recreated after deletion (first-boot admin, migration)
+         * must not accept the old account's unexpired tokens. */
+        unsigned char r[4];
+        if (crypto_random(r, sizeof r) != 0)
+            return -1;
+        u->token_epoch = (int)(((uint32_t)r[0] << 24 | (uint32_t)r[1] << 16 | (uint32_t)r[2] << 8 | r[3]) &
+                               0x3fffffffu) + 1;
+    }
     LOCK(d);
     st = prep(d, "INSERT INTO users (cid, password_hash, first_name, last_name, email, network_rating, "
-                 "pilot_rating, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                 "pilot_rating, created_at, updated_at, token_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     if (st == NULL) {
         UNLOCK(d);
         return -1;
@@ -235,6 +246,7 @@ int db_user_create(db *d, db_user *u)
     sqlite3_bind_int(st, 7, u->pilot_rating);
     sqlite3_bind_int64(st, 8, u->created_at);
     sqlite3_bind_int64(st, 9, u->updated_at);
+    sqlite3_bind_int(st, 10, u->token_epoch);
     rc = step_done(d, st);
     if (rc == 0)
         u->cid = (int)sqlite3_last_insert_rowid(d->h);

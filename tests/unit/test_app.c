@@ -415,6 +415,8 @@ static void test_db_and_auth(void)
     memcpy(c.token_type, "fsd", 4);
     c.cid = cid;
     c.network_rating = 12;
+    T_EQ_INT(db_user_get(d, cid, &got), 0);
+    c.epoch = got.token_epoch; /* as web's sign() does */
     buf_init(&jb, 4096);
     settings_get(st, &sd);
     T_ASSERT(auth_jwt_sign(sd.jwt_secret, &c, (long long)time(NULL), 300, &jb) == 0);
@@ -427,6 +429,41 @@ static void test_db_and_auth(void)
     auth_fsd_callback(&a, cid, jb.p, jb.len, &r);
     T_EQ_INT(r.ok, 0);
     buf_free(&jb);
+
+    T_CASE("a recreated CID does not inherit the deleted account's tokens");
+    {
+        db_user v;
+        int e1;
+        memset(&v, 0, sizeof v);
+        v.cid = 777;
+        v.network_rating = 12;
+        T_ASSERT(auth_hash_password(slice_cstr("first owner"), v.password_hash) == 0);
+        T_EQ_INT(db_user_create(d, &v), 0);
+        T_EQ_INT(db_user_get(d, 777, &got), 0);
+        e1 = got.token_epoch;
+        T_ASSERT(e1 > 0);           /* new accounts never share the Go-token epoch 0 */
+        T_EQ_INT(v.token_epoch, e1); /* written back */
+        memset(&c, 0, sizeof c);
+        memcpy(c.token_type, "fsd", 4);
+        c.cid = 777;
+        c.network_rating = 12;
+        c.epoch = e1;
+        buf_init(&jb, 4096);
+        settings_get(st, &sd);
+        T_ASSERT(auth_jwt_sign(sd.jwt_secret, &c, (long long)time(NULL), 300, &jb) == 0);
+        auth_fsd_callback(&a, 777, jb.p, jb.len, &r);
+        T_EQ_INT(r.ok, 1);
+        T_EQ_INT(db_user_delete(d, 777), 0);
+        memset(&v, 0, sizeof v);
+        v.cid = 777;
+        v.network_rating = 1;
+        T_ASSERT(auth_hash_password(slice_cstr("second owner"), v.password_hash) == 0);
+        T_EQ_INT(db_user_create(d, &v), 0);
+        auth_fsd_callback(&a, 777, jb.p, jb.len, &r);
+        T_EQ_INT(r.ok, 0);
+        buf_free(&jb);
+        T_EQ_INT(db_user_delete(d, 777), 0);
+    }
 
     T_CASE("deleting a user cascades");
     T_EQ_INT(db_session_create(d, h, cid, csrf, 1LL << 40), 0);

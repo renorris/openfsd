@@ -37,7 +37,8 @@ void db_close(db *d);
 
 /* ---- users ---- */
 int db_user_get(db *d, int cid, db_user *out);
-/* Inserts; if u->cid == 0 a new CID is assigned and written back. */
+/* Inserts; if u->cid == 0 a new CID is assigned and written back. If
+ * u->token_epoch == 0 a random nonzero epoch is chosen and written back. */
 int db_user_create(db *d, db_user *u);
 /* Updates every column except cid and created_at. */
 int db_user_update(db *d, const db_user *u);
