@@ -20,23 +20,119 @@ int log_parse_level(const char *s, log_level *out)
     return 0;
 }
 
+size_t log_escape(char *out, size_t cap, const char *in, size_t n)
+{
+    static const char hex[] = "0123456789abcdef";
+    size_t i, o = 0;
+    if (cap == 0)
+        return 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)in[i];
+        char e[4];
+        size_t k = 2;
+        e[0] = '\\';
+        if (c == '\r')
+            e[1] = 'r';
+        else if (c == '\n')
+            e[1] = 'n';
+        else if (c == '\t')
+            e[1] = 't';
+        else if (c < 0x20 || c >= 0x7f) {
+            e[1] = 'x';
+            e[2] = hex[c >> 4];
+            e[3] = hex[c & 15];
+            k = 4;
+        } else {
+            e[0] = (char)c;
+            k = 1;
+        }
+        if (k > cap - 1u - o)
+            break;
+        memcpy(out + o, e, k);
+        o += k;
+    }
+    out[o] = '\0';
+    return o;
+}
+
+static size_t put_digits(char *out, long long v, int width)
+{
+    int i;
+    for (i = width - 1; i >= 0; i--) {
+        out[i] = (char)('0' + (int)(v % 10));
+        v /= 10;
+    }
+    return (size_t)width;
+}
+
+/* "YYYY-MM-DDTHH:MM:SSZ" (20 bytes, no NUL) computed without gmtime(),
+ * whose static result is not thread-safe (days-to-civil, proleptic
+ * Gregorian). Years outside 0..9999 are clamped. */
+static size_t utc_format(char *out, long long t)
+{
+    long long days = t / 86400, secs = t % 86400, z, era, doe, yoe, doy, mp, y, m, d;
+    size_t o = 0;
+    if (secs < 0) {
+        secs += 86400;
+        days--;
+    }
+    z = days + 719468;
+    era = (z >= 0 ? z : z - 146096) / 146097;
+    doe = z - era * 146097;
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    mp = (5 * doy + 2) / 153;
+    d = doy - (153 * mp + 2) / 5 + 1;
+    m = mp < 10 ? mp + 3 : mp - 9;
+    y = yoe + era * 400 + (m <= 2);
+    if (y < 0)
+        y = 0;
+    if (y > 9999)
+        y = 9999;
+    o += put_digits(out + o, y, 4);
+    out[o++] = '-';
+    o += put_digits(out + o, m, 2);
+    out[o++] = '-';
+    o += put_digits(out + o, d, 2);
+    out[o++] = 'T';
+    o += put_digits(out + o, secs / 3600, 2);
+    out[o++] = ':';
+    o += put_digits(out + o, secs / 60 % 60, 2);
+    out[o++] = ':';
+    o += put_digits(out + o, secs % 60, 2);
+    out[o++] = 'Z';
+    return o;
+}
+
 void log_msg(log_level lvl, const char *fmt, ...)
 {
     static const char *const names[] = {"DEBUG", "INFO ", "WARN ", "ERROR"};
-    char ts[32];
-    time_t now;
-    struct tm *tm;
+    char msg[LOG_MAX_MSG];
+    char line[48 + 4u * LOG_MAX_MSG];
+    size_t n, len;
+    int r;
     va_list ap;
 
     if (lvl < g_level)
         return;
-    now = time(NULL);
-    tm = gmtime(&now); /* single-threaded logger; see AGENTS.md */
-    if (tm == NULL || strftime(ts, sizeof ts, "%Y-%m-%dT%H:%M:%SZ", tm) == 0)
-        ts[0] = '\0';
-    fprintf(stderr, "%s %s ", ts, names[lvl]);
+    if ((unsigned)lvl > (unsigned)LOG_ERROR)
+        lvl = LOG_ERROR;
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    r = vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    msg[sizeof msg - 1u] = '\0'; /* pre-C99 runtimes may not terminate on truncation */
+    n = r < 0 ? strlen(msg) : (size_t)r < sizeof msg ? (size_t)r : sizeof msg - 1u;
+
+    len = utc_format(line, (long long)time(NULL));
+    line[len++] = ' ';
+    memcpy(line + len, names[lvl], 5);
+    len += 5;
+    line[len++] = ' ';
+    len += log_escape(line + len, sizeof line - len - 4u, msg, n);
+    if (r < 0 || (size_t)r >= sizeof msg) {
+        memcpy(line + len, "...", 3);
+        len += 3;
+    }
+    line[len++] = '\n';
+    fwrite(line, 1, len, stderr);
 }

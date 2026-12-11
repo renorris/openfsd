@@ -4,6 +4,7 @@
 #   make test       build and run unit tests
 #   make asan       unit tests under AddressSanitizer + UBSan
 #   make windows    cross-compile openfsd.exe with mingw-w64
+#   make fuzz       mutation-fuzz the parsers under ASan+UBSan (FUZZ_SECONDS, default 60)
 #   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
 #                   (needs python3 with jsonschema and pyyaml)
 #   make clean
@@ -43,7 +44,7 @@ LIB_OBJ += $(SQLITE_OBJ)
 TEST_SRC = $(sort $(wildcard tests/unit/*.c))
 TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 
-.PHONY: all test asan windows clean format-check hygiene contract
+.PHONY: all test asan windows clean format-check hygiene contract fuzz
 
 all: $(BIN)
 
@@ -63,6 +64,17 @@ asan:
 windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
 	        LDLIBS="-lws2_32 -lbcrypt" openfsd.exe
+
+FUZZ_SECONDS ?= 60
+FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/%,$(LIB_OBJ))
+
+$(BUILD)/fuzz: $(FUZZ_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+fuzz:
+	$(MAKE) BUILD=build/fuzz OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" \
+	        LDFLAGS="-fsanitize=address,undefined" build/fuzz/fuzz
+	./build/fuzz/fuzz -t $(FUZZ_SECONDS) -o build/fuzz $(wildcard tests/fixtures/packets/*.tsv)
 
 $(SQLITE_OBJ): third_party/sqlite/sqlite3.c
 	@mkdir -p $(dir $@)

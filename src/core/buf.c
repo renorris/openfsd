@@ -99,10 +99,10 @@ void buf_put_i64(buf *b, int64_t v)
 void buf_put_fixed(buf *b, double v, int decimals)
 {
     static const double pow10[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9};
-    double scaled, ip;
+    double ip, scaled;
     uint64_t whole, frac;
     char digits[9];
-    int i;
+    int i, neg;
     if (decimals < 0)
         decimals = 0;
     if (decimals > 9)
@@ -111,17 +111,22 @@ void buf_put_fixed(buf *b, double v, int decimals)
         buf_putc(b, '0');
         return;
     }
-    if (v < 0) {
+    neg = v < 0;
+    if (neg)
         v = -v;
-        scaled = floor(v * pow10[decimals] + 0.5);
-        if (scaled != 0.0)
-            buf_putc(b, '-');
-    } else {
-        scaled = floor(v * pow10[decimals] + 0.5);
-    }
-    ip = floor(scaled / pow10[decimals]);
+    /* Split first: v - floor(v) is exact, and the scaled fraction stays in
+     * [0, 1e9], so neither part can go negative or overflow uint64. Scaling
+     * the whole value instead loses the fraction (and can wrap) near 9e15. */
+    ip = floor(v);
     whole = (uint64_t)ip;
-    frac = (uint64_t)(scaled - ip * pow10[decimals]);
+    scaled = floor((v - ip) * pow10[decimals] + 0.5);
+    frac = (uint64_t)scaled;
+    if (frac >= (uint64_t)pow10[decimals]) { /* rounded up into the next unit */
+        frac -= (uint64_t)pow10[decimals];
+        whole++;
+    }
+    if (neg && (whole != 0 || frac != 0))
+        buf_putc(b, '-');
     buf_put_u64(b, whole);
     if (decimals == 0)
         return;

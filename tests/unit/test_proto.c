@@ -198,6 +198,38 @@ static void test_pbh(void)
     a.heading = 720.0;
     fsd_pbh_unpack(fsd_pbh_pack(&a), &b);
     T_ASSERT(b.heading < 0.36);
+
+    T_CASE("pbh pack tolerates non-finite and huge angles");
+    a.pitch = NAN;
+    a.bank = HUGE_VAL;
+    a.heading = 1e300; /* (long) of this was UB; long is 32-bit on Windows */
+    a.on_ground = 1;
+    packed = fsd_pbh_pack(&a);
+    fsd_pbh_unpack(packed, &b);
+    T_ASSERT(b.heading >= 0.0 && b.heading < 360.0);
+    T_EQ_INT(b.on_ground, 1);
+    a.pitch = -HUGE_VAL;
+    a.bank = -1e300;
+    a.heading = NAN;
+    T_EQ_INT(fsd_pbh_pack(&a) >> 1, 1);
+    a.heading = 5e9; /* > LONG_MAX on LLP64 */
+    a.pitch = 0;
+    a.bank = 0;
+    fsd_pbh_unpack(fsd_pbh_pack(&a), &b);
+    T_ASSERT(b.heading >= 0.0 && b.heading < 360.0);
+
+    T_CASE("pbh unpack/pack roundtrip for every 10-bit value");
+    {
+        uint32_t v;
+        int bad = 0;
+        for (v = 0; v < 1024u; v++) {
+            uint32_t x = (v << 22) | (((v * 7u) & 0x3FFu) << 12) | (((v * 13u) & 0x3FFu) << 2) | ((v & 1u) << 1);
+            fsd_pbh_unpack(x, &b);
+            if (fsd_pbh_pack(&b) != x)
+                bad++;
+        }
+        T_EQ_INT(bad, 0);
+    }
 }
 
 static void test_build(void)

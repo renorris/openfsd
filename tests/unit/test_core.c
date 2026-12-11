@@ -2,6 +2,8 @@
 #include "suites.h"
 
 #include "core/buf.h"
+#include "core/json.h"
+#include "core/log.h"
 #include "core/slice.h"
 
 void suite_slice(void)
@@ -59,6 +61,86 @@ void suite_slice(void)
     T_EQ_INT(slice_to_double(slice_cstr("."), &d), -1);
     T_EQ_INT(slice_to_double(slice_cstr("-"), &d), -1);
     T_EQ_INT(slice_to_double(slice_cstr(""), &d), -1);
+
+    T_CASE("slice_to_double rejects overflow to infinity");
+    {
+        char big[400];
+        memset(big, '9', sizeof big);
+        T_EQ_INT(slice_to_double(slice_make(big, sizeof big), &d), -1);
+        big[0] = '-';
+        T_EQ_INT(slice_to_double(slice_make(big, sizeof big), &d), -1);
+        T_EQ_INT(slice_to_double(slice_make(big + 100, 300), &d), 0); /* 9.99e299 is finite */
+        T_EQ_INT(slice_to_double(slice_cstr("inf"), &d), -1);
+        T_EQ_INT(slice_to_double(slice_cstr("-nan"), &d), -1);
+        T_EQ_INT(slice_to_double(slice_cstr("0x10"), &d), -1);
+        T_EQ_INT(slice_to_double(slice_cstr(" 1"), &d), -1);
+        T_EQ_INT(slice_to_double(slice_cstr("1 "), &d), -1);
+        T_EQ_INT(slice_to_double(slice_cstr("1,5"), &d), -1); /* no locale decimal comma */
+    }
+}
+
+static void test_json_hardening(void)
+{
+    json_tok t[16];
+    buf b;
+    static const char esc_nul[] = "\"ad\\\0min\"";
+    static const char num_nul[] = "[1\0\0]";
+
+    T_CASE("json rejects an escaped NUL byte");
+    T_EQ_INT(json_parse(slice_make(esc_nul, sizeof esc_nul - 1u), t, 16), -1);
+    T_EQ_INT(json_parse(slice_make(num_nul, sizeof num_nul - 1u), t, 16), -1);
+    T_EQ_INT(json_parse(slice_cstr("\"\\u0000\""), t, 16), 1); /* tokenizes ... */
+    {
+        char out[8];
+        T_EQ_INT(json_string(&t[0], out, sizeof out), -1);      /* ... but never decodes */
+    }
+
+    T_CASE("json numbers follow the RFC 8259 grammar");
+    T_EQ_INT(json_parse(slice_cstr("[0, -0, 12, -3.25, 1e5, 2E-3, 6.02e+23]"), t, 16), 8);
+    T_EQ_INT(json_parse(slice_cstr("[01]"), t, 16), -1);
+    T_EQ_INT(json_parse(slice_cstr("[1.]"), t, 16), -1);
+    T_EQ_INT(json_parse(slice_cstr("[.5]"), t, 16), -1);
+    T_EQ_INT(json_parse(slice_cstr("[1e]"), t, 16), -1);
+    T_EQ_INT(json_parse(slice_cstr("[1e+]"), t, 16), -1);
+    T_EQ_INT(json_parse(slice_cstr("[-]"), t, 16), -1);
+    T_EQ_INT(json_parse(slice_cstr("[1.2.3]"), t, 16), -1);
+    T_EQ_INT(json_parse(slice_cstr("[1-2]"), t, 16), -1);
+    T_EQ_INT(json_parse(slice_cstr("[+1]"), t, 16), -1);
+
+    T_CASE("json output is always valid UTF-8");
+    buf_init(&b, 256);
+#define JW(in, want)                                    \
+    do {                                                \
+        buf_reset(&b);                                  \
+        json_put_string_n(&b, in, sizeof in - 1u);      \
+        T_EQ_MEM(b.p, b.len, want);                     \
+    } while (0)
+    JW("\xf0\x9f\x98\x80", "\"\xf0\x9f\x98\x80\"");             /* U+1F600 kept */
+    JW("\xed\x9f\xbf", "\"\xed\x9f\xbf\"");                     /* U+D7FF kept */
+    JW("\xf4\x8f\xbf\xbf", "\"\xf4\x8f\xbf\xbf\"");             /* U+10FFFF kept */
+    JW("\xed\xa0\x80", "\"\xc3\xad\xc2\xa0\xc2\x80\"");          /* surrogate: Latin-1 */
+    JW("\xe0\x80\x80", "\"\xc3\xa0\xc2\x80\xc2\x80\"");          /* overlong 3-byte */
+    JW("\xf0\x80\x80\x80", "\"\xc3\xb0\xc2\x80\xc2\x80\xc2\x80\""); /* overlong 4-byte */
+    JW("\xf4\x90\x80\x80", "\"\xc3\xb4\xc2\x90\xc2\x80\xc2\x80\""); /* > U+10FFFF */
+    JW("\xc3", "\"\xc3\x83\"");                                 /* truncated */
+#undef JW
+    buf_free(&b);
+}
+
+static void test_log_escape(void)
+{
+    char out[64];
+    static const char in[] = "N1 a\r\n2026 INFO  fake\x1b[31m\x7f\x9b\0z";
+
+    T_CASE("log escapes control bytes");
+    T_EQ_INT(log_escape(out, sizeof out, in, sizeof in - 1u), 44);
+    T_EQ_STR(out, "N1 a\\r\\n2026 INFO  fake\\x1b[31m\\x7f\\x9b\\x00z");
+    T_EQ_INT(log_escape(out, 8, "abc\ndef", 7), 7);
+    T_EQ_STR(out, "abc\\nde");
+    T_EQ_INT(log_escape(out, 6, "abc\ndef", 7), 5);
+    T_EQ_STR(out, "abc\\n");
+    T_EQ_INT(log_escape(out, 5, "abc\ndef", 7), 3); /* never splits an escape */
+    T_EQ_STR(out, "abc");
 }
 
 void suite_buf(void)
@@ -98,6 +180,23 @@ void suite_buf(void)
     buf_put_fixed(&b, 0.5, 1);
     T_EQ_MEM(b.p, b.len, "0.5");
 
+    T_CASE("buf fixed near the range limit");
+    buf_reset(&b);
+    buf_put_fixed(&b, 8.9999999999e15, 9); /* fraction used to go negative: UB */
+    T_EQ_MEM(b.p, b.len, "8999999999900000.000000000");
+    buf_reset(&b);
+    buf_put_fixed(&b, -8999999999999999.0, 9);
+    T_EQ_MEM(b.p, b.len, "-8999999999999999.000000000");
+    buf_reset(&b);
+    buf_put_fixed(&b, 0.9999999999, 9);
+    T_EQ_MEM(b.p, b.len, "1.000000000");
+    buf_reset(&b);
+    buf_put_fixed(&b, -179.999999, 5);
+    T_EQ_MEM(b.p, b.len, "-180.00000");
+    buf_reset(&b);
+    buf_put_fixed(&b, 1e300, 5);
+    T_EQ_MEM(b.p, b.len, "0");
+
     T_CASE("buf consume");
     buf_reset(&b);
     buf_puts(&b, "line1\r\nline2");
@@ -119,4 +218,7 @@ void suite_buf(void)
     buf_reset(&b);
     T_EQ_INT(b.err, 0);
     buf_free(&b);
+
+    test_json_hardening();
+    test_log_escape();
 }

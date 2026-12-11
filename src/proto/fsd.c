@@ -1,5 +1,6 @@
 #include "proto/fsd.h"
 
+#include <math.h>
 #include <string.h>
 
 /* Prefix table. Single-char prefixes are matched only when no 3-char prefix
@@ -191,13 +192,22 @@ static double angle_from_bits(uint32_t v)
     return a;
 }
 
-static uint32_t angle_to_bits(double deg)
+/* Fraction of a turn in [0, 1]. fmod folds whole turns exactly like the
+ * old (long) truncation did, but is defined for every input: a cast of NaN,
+ * infinity or anything beyond LONG_MAX (32-bit on Windows) is undefined. */
+static double turn_fraction(double turns)
 {
-    double f = deg / -360.0;
-    f -= (double)(long)f;   /* fold whole turns */
+    double f = fmod(turns, 1.0);
+    if (!(f == f)) /* NaN or infinite input */
+        return 0.0;
     if (f < 0.0)
         f += 1.0;
-    return (uint32_t)(f * 1024.0) & 0x3FFu;
+    return f;
+}
+
+static uint32_t angle_to_bits(double deg)
+{
+    return (uint32_t)(turn_fraction(deg / -360.0) * 1024.0) & 0x3FFu;
 }
 
 void fsd_pbh_unpack(uint32_t packed, fsd_pbh *out)
@@ -210,11 +220,7 @@ void fsd_pbh_unpack(uint32_t packed, fsd_pbh *out)
 
 uint32_t fsd_pbh_pack(const fsd_pbh *in)
 {
-    double h = in->heading - 360.0 * (double)(long)(in->heading / 360.0);
-    uint32_t hb;
-    if (h < 0.0)
-        h += 360.0;
-    hb = (uint32_t)(h / 360.0 * 1024.0) & 0x3FFu;
+    uint32_t hb = (uint32_t)(turn_fraction(in->heading / 360.0) * 1024.0) & 0x3FFu;
     return (angle_to_bits(in->pitch) << 22) | (angle_to_bits(in->bank) << 12) | (hb << 2) |
            ((in->on_ground ? 1u : 0u) << 1);
 }

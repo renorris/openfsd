@@ -32,7 +32,8 @@ int slice_to_int(slice s, int min, int max, int *out);
 int slice_to_u64(slice s, unsigned base, uint64_t *out);
 
 /* Decimal floating point as FSD clients write it: [-+]digits[.digits].
- * Exponents, "inf" and "nan" are rejected. Locale-independent. */
+ * Exponents, "inf", "nan" and values too large for a double are rejected,
+ * so a success is always finite. Locale-independent. */
 int slice_to_double(slice s, double *out);
 
 #endif
