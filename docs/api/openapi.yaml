@@ -28,9 +28,11 @@ info:
       connections per client address and 1024 in total; extra connections are closed on accept.
     * **Password attempts.** Endpoints that check a password (`/api/v1/fsd-jwt`, `/j`,
       `/api/v1/auth/login` and the web sign-in and password forms) allow a burst of 10 attempts per client
-      address, refilled at 10 per minute. Over the limit they answer `429` with `Retry-After: 60`, and
-      `503` while 16 password checks are already running. Behind a reverse proxy, start the server with
-      `--trusted-proxy <proxy address>` so the limit applies to the address in `X-Forwarded-For`.
+      address (per /64 for IPv6), refilled at 10 per minute. Over the limit they answer `429` with
+      `Retry-After: 60`, and `503` while 16 password checks are already running. When more addresses are
+      active than the server tracks (2048), the extra ones share a single budget. Behind a reverse
+      proxy, start the server with `--trusted-proxy <proxy address>` so the limit applies to the last
+      address in `X-Forwarded-For`.
     * **Revocation.** Changing a password, or lowering a rating, invalidates every JWT issued for that
       account (access, refresh and FSD tokens) and signs it out of the web. A password change also deletes
       the account's API tokens. Rotating the JWT secret invalidates every JWT on the server.
@@ -219,7 +221,7 @@ paths:
               required: [cid]
               properties:
                 cid: { type: integer, minimum: 1 }
-                password: { type: string, minLength: 8, maxLength: 255 }
+                password: { type: string, minLength: 8, maxLength: 72, description: "8 to 72 bytes (bcrypt's limit); otherwise 400." }
                 first_name: { type: string, maxLength: 63 }
                 last_name: { type: string, maxLength: 63 }
                 email: { type: string, maxLength: 127, description: New. }
@@ -246,7 +248,7 @@ paths:
               type: object
               required: [password, network_rating]
               properties:
-                password: { type: string, minLength: 8, maxLength: 255 }
+                password: { type: string, minLength: 8, maxLength: 72, description: "8 to 72 bytes (bcrypt's limit); otherwise 400." }
                 first_name: { type: string, maxLength: 63 }
                 last_name: { type: string, maxLength: 63 }
                 email: { type: string, maxLength: 127 }
@@ -336,7 +338,14 @@ paths:
       tags: [config]
       operationId: updateConfig
       summary: Change runtime settings (ADM)
-      description: Takes effect immediately (no restart). The next FSD login sees a new welcome message.
+      description: |
+        Takes effect immediately (no restart). The next FSD login sees a new welcome message.
+        Only the keys `config/load` returns can be set. `JWT_SECRET_KEY` is refused with `400`; use
+        `POST /api/v1/config/resetsecretkey` to replace it with a random one (v1.0 accepted any key,
+        which let a stolen administrator token install a known secret and forge tokens). Every pair
+        is checked before any is applied: `FSD_SERVER_IDENT`, `FSD_SERVER_HOSTNAME` and
+        `FSD_SERVER_LOCATION` are one line without `:`; `WELCOME_MESSAGE` may span lines;
+        `API_SERVER_BASE_URL` is empty or an `http://`/`https://` URL. Anything else is a `400`.
       security: [{ bearer: [] }]
       requestBody:
         required: true
@@ -488,7 +497,10 @@ paths:
       tags: [fsd]
       operationId: kickUser
       summary: Disconnect a callsign (SUP+)
-      description: The client receives `$!!SERVER:<callsign>:<reason>` before the socket closes.
+      description: |
+        The client receives `$!!SERVER:<callsign>:<reason>` before the socket closes. As with user edits,
+        supervisors can disconnect their own sessions and clients whose account is rated below them;
+        administrators can disconnect anyone. Otherwise `403` (v1.0 let a supervisor kick anyone).
       security: [{ bearer: [] }]
       requestBody:
         required: true
@@ -554,7 +566,9 @@ paths:
       tags: [data]
       operationId: online
       summary: Live snapshot of every connected client (new)
-      description: Read directly from the FSD registry on each request (not cached).
+      description: |
+        Read from the FSD registry. The JSON is shared between requests and rebuilt when something has
+        changed and the last build is at least one second old, so it can lag by up to a second.
       responses:
         "200":
           description: Snapshot.
@@ -570,7 +584,8 @@ paths:
         `text/event-stream`. The first event is `snapshot` (data: `LiveSnapshot`). After that, at most one
         `delta` event per second (data: `LiveDelta`) when something changed, and a `: ping` comment every
         15 seconds otherwise. If changes overflow the server's buffer, a fresh `snapshot` is sent instead.
-        At most 256 concurrent subscribers (`503` beyond that).
+        At most 256 concurrent subscribers, and 8 per client address (per /64 for IPv6); `503` beyond
+        that. `HEAD` answers with the headers only and does not subscribe.
       responses:
         "200":
           description: Event stream.
@@ -831,15 +846,20 @@ components:
         last_used_at: { type: [string, "null"], format: date-time }
     ClientBase:
       type: object
-      required: [kind, callsign, cid, name, network_rating, max_network_rating, latitude, longitude, logon_time,
-                 last_updated, server]
+      description: |
+        One connected client. The fields mirror VATSIM's public datafeed: CID, name and the rating the
+        client connected with. v1.0 also published `max_network_rating`, the account's highest rating;
+        it was removed because it revealed which CIDs belong to supervisors and administrators, even
+        when they connect as pilots or observers. IP addresses are never published.
+      required: [kind, callsign, cid, name, network_rating, latitude, longitude, logon_time, last_updated, server]
       properties:
         kind: { type: string, enum: [pilot, atc], description: New. }
         callsign: { $ref: "#/components/schemas/Callsign" }
         cid: { type: integer }
         name: { type: string }
-        network_rating: { $ref: "#/components/schemas/NetworkRating" }
-        max_network_rating: { $ref: "#/components/schemas/NetworkRating" }
+        network_rating:
+          allOf: [{ $ref: "#/components/schemas/NetworkRating" }]
+          description: The rating the client connected with (pilot clients normally send 1).
         latitude: { type: number }
         longitude: { type: number }
         logon_time: { type: string, format: date-time }

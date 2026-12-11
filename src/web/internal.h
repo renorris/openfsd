@@ -13,13 +13,27 @@
 #define MAX_TOKENS 64
 #define LIVE_MAX_DIRTY 2048
 #define MAX_TOKENS_PER_USER 50
-#define RATE_SLOTS 512
+#define RATE_SLOTS 2048
 #define RATE_BURST 10.0          /* password attempts per IP ... */
 #define RATE_PER_SEC (10.0 / 60) /* ... refilled at 10 per minute */
 #define MAX_PASSWORD_JOBS 16     /* bcrypt requests in flight from the web */
 #define LIVE_MAX_PER_IP 8
+/* bcrypt uses at most 72 bytes. TODO(merge): use auth_password_problem()
+ * and AUTH_MAX_PASSWORD from app/auth.h once dev's auth changes are in. */
+#define WEB_MAX_PASSWORD 72
+#define PURGE_EVERY_MS (3600LL * 1000) /* expired sessions (and tokens) */
+
+/* Sent with every response the web layer makes. */
+#define NOSNIFF "X-Content-Type-Options: nosniff\r\n"
 
 typedef struct live_sub live_sub;
+
+/* One client key's password-attempt budget (token bucket). */
+typedef struct {
+    char ip[64];
+    double tokens;
+    long long last_ms;
+} rate_slot;
 
 struct web {
     web_deps dep;
@@ -28,6 +42,12 @@ struct web {
     unsigned long feed_gen;
     long long feed_ms;
     int feed_valid;
+    /* live snapshot cache: /api/v1/online and each new live subscriber */
+    buf snap;
+    unsigned long snap_gen;
+    long long snap_ms;
+    int snap_valid;
+    int snap_tracked; /* every change since the snapshot is still queued below */
     /* live stream */
     live_sub *subs;
     size_t n_subs;
@@ -38,12 +58,12 @@ struct web {
     int overflow;
     long long last_ping_ms;
     /* password rate limiting (loop thread) */
-    struct {
-        char ip[64];
-        double tokens;
-        long long last_ms;
-    } rate[RATE_SLOTS];
+    rate_slot rate[RATE_SLOTS];
+    rate_slot rate_overflow; /* shared by keys that find the table full */
     int pw_inflight;
+    /* periodic purge of expired rows */
+    long long last_purge_ms;
+    int purge_inflight;
 };
 
 /* The viewer: who is making the request. */
@@ -90,13 +110,27 @@ wreq *wreq_new(web *w, http_req *r, wreq_fn work, wreq_fn finish);
 void wreq_submit(wreq *q);
 void wreq_free(wreq *q);
 int viewer_at_least(const viewer *v, int rating);
+/* NULL if pw fits the password policy (8 to 72 bytes), else a message. */
+const char *password_problem(const char *pw);
 /* May the viewer edit/delete target? Admins: anyone. Others: themselves or
  * users rated strictly below them. */
 int viewer_can_manage(const viewer *v, const db_user *target);
+/* May the viewer disconnect this online client? Same rule as
+ * viewer_can_manage, by the account's highest rating. */
+int viewer_can_kick(const viewer *v, int cid, int max_rating);
 /* Client address, honoring the trusted proxy. */
 void client_ip(const web *w, const http_req *r, char out[64]);
-/* Password endpoints: 1 if this IP may try now (consumes a token). */
+/* The key per-client limits use: the address for IPv4, its /64 for IPv6
+ * (one subscriber usually holds a whole /64). */
+void client_key(const web *w, const http_req *r, char out[64]);
+void ip_key(const char *ip, char out[64]);
+/* 0 if an administrator may store value under key: only the documented
+ * settings (never the JWT secret), single-line where the value ends up in
+ * FSD or servers.txt fields, and an http(s) base URL. */
+int setting_allowed(const char *key, const char *value);
+/* Password endpoints: 1 if this client may try now (consumes a token). */
 int rate_allow(web *w, const http_req *r);
+int rate_allow_key(web *w, const char *key, long long now_ms);
 /* Start a job that verifies a password: rate limited per client IP and
  * capped in flight. When refused it responds itself (429 with json_429 as
  * the body, or plain text if NULL; 503 when busy) and returns 0. */

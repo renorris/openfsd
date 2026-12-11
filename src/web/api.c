@@ -271,8 +271,8 @@ static int apply_user_fields(wreq *q, const json_tok *t, db_user *u, int *pw_cha
         return -1;
     }
     if (rc == 0) {
-        if (strlen(pw) < AUTH_MIN_PASSWORD) {
-            fail(q, 400, "password must be at least 8 characters");
+        if (password_problem(pw) != NULL) {
+            fail(q, 400, password_problem(pw));
             return -1;
         }
         if (auth_hash_password(slice_cstr(pw), u->password_hash) != 0) {
@@ -350,7 +350,8 @@ static void user_create_work(wreq *q)
     if (!require(q, FSD_RATING_SUPERVISOR) || parse_body(q, t) != 0)
         return;
     memset(&q->user, 0, sizeof q->user);
-    if (get_int(t, "network_rating", -1, 12, &rating) != 0 || json_get(t, 0, "password") < 0) {
+    if (get_int(t, "network_rating", -1, 12, &rating) != 0 || json_get(t, 0, "password") < 0 ||
+        t[json_get(t, 0, "password")].kind != JSON_STRING) {
         fail(q, 400, "invalid JSON body");
         return;
     }
@@ -458,13 +459,23 @@ static void config_update_work(wreq *q)
         fail(q, 400, "invalid JSON body");
         return;
     }
+    /* Validate every pair before changing anything. */
     for (i = 0; i < t[arr].size; i++) {
-        int kv = json_at(t, arr, i), ki = json_get(t, kv, "key"), vi = json_get(t, kv, "value"), rc;
+        int kv = json_at(t, arr, i), ki = json_get(t, kv, "key"), vi = json_get(t, kv, "value");
         if (ki < 0 || vi < 0 || json_string(&t[ki], key, sizeof key) != 0 ||
             json_string(&t[vi], q->str, sizeof q->str) != 0) {
             fail(q, 400, "invalid JSON body");
             return;
         }
+        if (setting_allowed(key, q->str) != 0) {
+            fail(q, 400, "unknown key or value not allowed");
+            return;
+        }
+    }
+    for (i = 0; i < t[arr].size; i++) {
+        int kv = json_at(t, arr, i), ki = json_get(t, kv, "key"), vi = json_get(t, kv, "value"), rc;
+        json_string(&t[ki], key, sizeof key);
+        json_string(&t[vi], q->str, sizeof q->str);
         rc = settings_set(q->w->dep.s, key, q->str);
         if (rc == -2) {
             fail(q, 400, "unknown key or value too long");
@@ -649,9 +660,12 @@ static void fsdconn_work(wreq *q)
 
 static void kick_finish(wreq *q)
 {
+    fsd_online o;
     if (q->status == 200) {
         if (q->str2[0] == '\0') {
             fail(q, 400, "invalid JSON body");
+        } else if (fsd_find(q->w->dep.fsd, slice_cstr(q->str2), &o) == 0 && !viewer_can_kick(&q->v, o.cid, o.max_rating)) {
+            fail(q, 403, "cannot kick a user with equal or higher network rating");
         } else if (fsd_kick(q->w->dep.fsd, slice_cstr(q->str2), q->str[0] ? q->str : "Disconnected by a supervisor") !=
                    0) {
             fail(q, 404, "Callsign not found");

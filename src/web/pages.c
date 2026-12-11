@@ -7,14 +7,17 @@
 #include "crypto/crypto.h"
 #include "web/internal.h"
 
+/* Leaflet (overview map) is the only third-party code: allow exactly its
+ * files, not all of unpkg.com, so an injection could not load any other
+ * package from there. */
+#define LEAFLET "https://unpkg.com/leaflet@1.9.4/dist/"
 #define HTML_HEADERS                                                                                            \
-    "Cache-Control: no-store\r\n"                                                                               \
-    "X-Content-Type-Options: nosniff\r\n"                                                                       \
+    "Cache-Control: no-store\r\n" NOSNIFF                                                                       \
     "X-Frame-Options: DENY\r\n"                                                                                 \
     "Referrer-Policy: same-origin\r\n"                                                                          \
-    "Content-Security-Policy: default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' "       \
-    "https://unpkg.com; img-src 'self' data: https://*.tile.openstreetmap.org https://unpkg.com; "              \
-    "connect-src 'self'; frame-ancestors 'none'; form-action 'self'\r\n"
+    "Content-Security-Policy: default-src 'self'; script-src 'self' " LEAFLET "leaflet.js; style-src 'self' "    \
+    LEAFLET "leaflet.css; img-src 'self' data: https://*.tile.openstreetmap.org " LEAFLET "images/; "         \
+    "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\r\n"
 
 static const char *const rating_names[] = {"Inactive", "Suspended", "OBS", "S1", "S2", "S3", "C1",
                                            "C2",       "C3",        "I1",  "I2", "I3", "SUP", "ADM"};
@@ -39,6 +42,29 @@ static void csrf_field(buf *b, const viewer *v)
     buf_puts(b, "<input type=\"hidden\" name=\"csrf\" value=\"");
     buf_puts(b, v->csrf);
     buf_puts(b, "\">");
+}
+
+/* Messages a redirect may carry in ?msg=. Only these are shown, so a link
+ * cannot put words of an attacker's choosing on our pages. Add any new
+ * message passed to redirect_msg (directly or via q->msg) here. */
+static const char *const flashes[] = {
+    "Please sign in.", "Your session form expired. Please try again.", "Signed in.", "Signed out.",
+    "Disconnected.", "That callsign is not online.", "Message sent.", "Broadcast sent.", "Nothing to send.",
+    "You cannot disconnect a user at or above your rating.", "No such user.", "Saved.", "User created.",
+    "User deleted.", "Tick the confirmation box to delete.", "You cannot delete yourself.",
+    "You cannot delete a user at or above your rating.", "Could not delete the user.",
+    "Secret rotated. Everyone has been signed out.", "A value was too long or not allowed.",
+    "Tick the confirmation box to rotate.", "Token revoked.", "No such token.", "Password changed.",
+    "Fill in both fields.", "Passwords need 8 to 72 bytes.", "Your current password is wrong.",
+    "Could not save the password."};
+
+static int known_flash(const char *m)
+{
+    size_t i;
+    for (i = 0; i < sizeof flashes / sizeof flashes[0]; i++)
+        if (strcmp(flashes[i], m) == 0)
+            return 1;
+    return 0;
 }
 
 static void page_start(wreq *q, const char *title)
@@ -73,7 +99,7 @@ static void page_start(wreq *q, const char *title)
         nav_link(b, "/login", "Sign in");
     }
     buf_puts(b, "</nav></header><main>");
-    if (http_form_get(http_query(q->r), "msg", flash, sizeof flash) == 0 && flash[0]) {
+    if (http_form_get(http_query(q->r), "msg", flash, sizeof flash) == 0 && known_flash(flash)) {
         buf_puts(b, "<p class=\"flash\">");
         html_put(b, flash);
         buf_puts(b, "</p>");
@@ -100,7 +126,14 @@ static void page_end(wreq *q, const char *script)
 
 static void send_page(wreq *q, int status)
 {
-    http_respond_buf(q->r, status, "text/html; charset=utf-8", HTML_HEADERS, &q->out);
+    settings_data sd;
+    settings_get(q->w->dep.s, &sd);
+    /* HSTS only when the operator says the site is served over https. */
+    http_respond_buf(q->r, status, "text/html; charset=utf-8",
+                     strncmp(sd.api_base_url, "https://", 8) == 0
+                         ? HTML_HEADERS "Strict-Transport-Security: max-age=31536000\r\n"
+                         : HTML_HEADERS,
+                     &q->out);
     wreq_free(q);
 }
 
@@ -202,13 +235,15 @@ static void row(void *ctx, const fsd_online *o)
     buf_puts(b, "<td>");
     html_put(b, o->client_name[0] ? o->client_name : "—");
     buf_puts(b, "</td>");
-    if (t->can_kick) {
+    if (t->can_kick && viewer_can_kick(&t->q->v, o->cid, o->max_rating)) {
         buf_puts(b, "<td><form method=\"post\" action=\"/online/kick\" class=\"inline\">");
         csrf_field(b, &t->q->v);
         buf_puts(b, "<input type=\"hidden\" name=\"callsign\" value=\"");
         html_put(b, o->callsign);
         buf_puts(b, "\"><input name=\"reason\" placeholder=\"Reason\" size=\"12\">"
                     "<button class=\"danger\">Kick</button></form></td>");
+    } else if (t->can_kick) {
+        buf_puts(b, "<td></td>");
     }
     buf_puts(b, "</tr>");
 }
@@ -279,11 +314,15 @@ static void online_action_finish(wreq *q)
 {
     slice p = http_path(q->r);
     const char *msg;
+    fsd_online o;
     if (q->status != 1) {
         if (!gate(q, FSD_RATING_SUPERVISOR))
             return;
     }
-    if (slice_eq_cstr(p, "/online/kick"))
+    if (slice_eq_cstr(p, "/online/kick") && fsd_find(q->w->dep.fsd, slice_cstr(q->str2), &o) == 0 &&
+        !viewer_can_kick(&q->v, o.cid, o.max_rating))
+        msg = "You cannot disconnect a user at or above your rating.";
+    else if (slice_eq_cstr(p, "/online/kick"))
         msg = fsd_kick(q->w->dep.fsd, slice_cstr(q->str2), q->str[0] ? q->str : "Disconnected by a supervisor") == 0
                   ? "Disconnected."
                   : "That callsign is not online.";
@@ -380,6 +419,12 @@ static void logout_work(wreq *q)
 
 static void logout_finish(wreq *q)
 {
+    /* A valid session with a missing or wrong CSRF token (a cross-site post)
+     * keeps its cookie too. */
+    if (q->v.via_session && !q->v.authed) {
+        redirect_msg(q, "/", q->msg, NULL);
+        return;
+    }
     redirect_msg(q, "/", "Signed out.", "Set-Cookie: " SESSION_COOKIE "=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0\r\n");
 }
 
@@ -485,12 +530,18 @@ static void user_form(wreq *q, const db_user *u, int is_new)
     put_rating_select(b, "network_rating", u->network_rating, q->v.u.network_rating);
     buf_puts(b, "</label><label>Pilot rating <input name=\"pilot_rating\" inputmode=\"numeric\" value=\"");
     buf_put_i64(b, u->pilot_rating);
-    buf_puts(b, "\"></label><label>");
-    buf_puts(b, is_new ? "Password" : "New password (leave empty to keep)");
-    buf_puts(b, " <input name=\"password\" type=\"password\" autocomplete=\"new-password\" minlength=\"8\"");
-    if (is_new)
-        buf_puts(b, " required");
-    buf_puts(b, "></label><button>");
+    buf_puts(b, "\"></label>");
+    if (!is_new && u->cid == q->v.u.cid) {
+        buf_puts(b, "<p class=\"muted\">Change your own password on the <a href=\"/account\">Account</a> page.</p>");
+    } else {
+        buf_puts(b, "<label>");
+        buf_puts(b, is_new ? "Password" : "New password (leave empty to keep)");
+        buf_puts(b, " <input name=\"password\" type=\"password\" autocomplete=\"new-password\" minlength=\"8\" maxlength=\"72\"");
+        if (is_new)
+            buf_puts(b, " required");
+        buf_puts(b, "></label>");
+    }
+    buf_puts(b, "<button>");
     buf_puts(b, is_new ? "Create user" : "Save changes");
     buf_puts(b, "</button></form>");
     if (!is_new) {
@@ -551,9 +602,15 @@ static int read_user_form(wreq *q, db_user *u, int is_new, int *pw_changed)
     if (http_form_get(body, "pilot_rating", num, sizeof num) == 0 && num[0])
         slice_to_int(slice_cstr(num), 0, 255, &u->pilot_rating);
     http_form_get(body, "password", pw, sizeof pw);
+    if (pw[0] && !is_new && u->cid == q->v.u.cid) {
+        /* The Account page asks for the current password; a stolen session
+         * must not be able to skip that here. */
+        memcpy(q->msg, "Change your own password on the Account page.", 46);
+        return -1;
+    }
     if (pw[0] || is_new) {
-        if (strlen(pw) < AUTH_MIN_PASSWORD) {
-            memcpy(q->msg, "Passwords need at least 8 characters.", 38);
+        if (password_problem(pw) != NULL) {
+            memcpy(q->msg, "Passwords need 8 to 72 bytes.", 30);
             return -1;
         }
         if (auth_hash_password(slice_cstr(pw), u->password_hash) != 0) {
@@ -724,8 +781,8 @@ static void settings_post_work(wreq *q)
                     *d++ = *s;
             *d = '\0';
         }
-        if (settings_set(q->w->dep.s, keys[i], q->str) != 0) {
-            memcpy(q->msg, "A value was too long or could not be saved.", 44);
+        if (setting_allowed(keys[i], q->str) != 0 || settings_set(q->w->dep.s, keys[i], q->str) != 0) {
+            memcpy(q->msg, "A value was too long or not allowed.", 37);
             q->status = 0;
             return;
         }
@@ -886,7 +943,7 @@ static void account_finish(wreq *q)
     csrf_field(b, &q->v);
     buf_puts(b, "<label>Current password <input name=\"current\" type=\"password\" autocomplete=\"current-password\" "
                 "required></label><label>New password <input name=\"password\" type=\"password\" "
-                "autocomplete=\"new-password\" minlength=\"8\" required></label><button>Change password</button>"
+                "autocomplete=\"new-password\" minlength=\"8\" maxlength=\"72\" required></label><button>Change password</button>"
                 "</form>");
     page_end(q, NULL);
     send_page(q, 200);
@@ -901,8 +958,8 @@ static void password_work(wreq *q)
     if (http_form_get(http_body(q->r), "current", cur, sizeof cur) != 0 ||
         http_form_get(http_body(q->r), "password", pw, sizeof pw) != 0) {
         memcpy(q->msg, "Fill in both fields.", 21);
-    } else if (strlen(pw) < AUTH_MIN_PASSWORD) {
-        memcpy(q->msg, "Passwords need at least 8 characters.", 38);
+    } else if (password_problem(pw) != NULL) {
+        memcpy(q->msg, "Passwords need 8 to 72 bytes.", 30);
     } else if (auth_check_password(q->w->dep.a, q->v.u.cid, slice_cstr(cur), &u) != 0) {
         memcpy(q->msg, "Your current password is wrong.", 32);
     } else if (auth_hash_password(slice_cstr(pw), u.password_hash) != 0) {
@@ -937,10 +994,82 @@ static int start(web *w, http_req *r, wreq_fn work, wreq_fn finish, int cid)
     return 1;
 }
 
+static int ieq(slice a, slice b)
+{
+    size_t i;
+    if (a.n != b.n)
+        return 0;
+    for (i = 0; i < a.n; i++) {
+        char x = a.p[i], y = b.p[i];
+        if (x >= 'A' && x <= 'Z')
+            x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z')
+            y = (char)(y - 'A' + 'a');
+        if (x != y)
+            return 0;
+    }
+    return a.n > 0;
+}
+
+/* host[:port] without the scheme's default port. */
+static slice authority(slice a, int https)
+{
+    const char *def = https ? ":443" : ":80";
+    size_t n = strlen(def);
+    while (a.n && (a.p[a.n - 1] == ' ' || a.p[a.n - 1] == '\t'))
+        a.n--;
+    if (a.n > n && memcmp(a.p + a.n - n, def, n) == 0)
+        a.n -= n;
+    return a;
+}
+
+/* Is a form post from one of our own pages? Browsers send Origin with every
+ * POST; it must name this site as the request's Host, the proxy's
+ * X-Forwarded-Host or API_SERVER_BASE_URL. A cross-site page cannot set
+ * any of those. No Origin (non-browser clients) passes; the CSRF token
+ * still applies to signed-in forms. This also stops login CSRF, where the
+ * CSRF token cannot help because there is no session yet. */
+static int same_origin(web *w, const http_req *r)
+{
+    slice o = http_header(r, "Origin"), x = http_header(r, "X-Forwarded-Host");
+    settings_data sd;
+    int https;
+    size_t i;
+    if (o.n == 0)
+        return 1;
+    if (slice_has_prefix(o, "https://"))
+        https = 1;
+    else if (slice_has_prefix(o, "http://"))
+        https = 0;
+    else
+        return 0; /* "null" (sandboxed frames, data: URLs) and anything else */
+    o = authority(slice_drop(o, https ? 8 : 7), https);
+    if (ieq(o, authority(http_header(r, "Host"), https)))
+        return 1;
+    for (i = 0; i < x.n && x.p[i] != ','; i++)
+        ;
+    if (ieq(o, authority(slice_make(x.p, i), https)))
+        return 1;
+    settings_get(w->dep.s, &sd);
+    if (strncmp(sd.api_base_url, "https://", 8) == 0 || strncmp(sd.api_base_url, "http://", 7) == 0) {
+        slice b = slice_drop(slice_cstr(sd.api_base_url), sd.api_base_url[4] == 's' ? 8 : 7);
+        for (i = 0; i < b.n && b.p[i] != '/'; i++)
+            ;
+        if (ieq(o, authority(slice_make(b.p, i), sd.api_base_url[4] == 's')))
+            return 1;
+    }
+    return 0;
+}
+
 int pages_route(web *w, http_req *r)
 {
     slice m = http_method(r), p = http_path(r);
     int get = slice_eq_cstr(m, "GET") || slice_eq_cstr(m, "HEAD"), post = slice_eq_cstr(m, "POST"), id = 0;
+
+    if (post && !same_origin(w, r)) {
+        respond_text(r, 403, "Cross-site form submission refused.\n");
+        return 1;
+    }
 
     if (get && slice_eq_cstr(p, "/"))
         return start(w, r, NULL, overview_finish, 0);

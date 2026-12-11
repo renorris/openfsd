@@ -6,6 +6,7 @@
 
 #include "app/auth.h"
 #include "app/settings.h"
+#include "core/json.h"
 #include "db/db.h"
 #include "fsd/server.h"
 #include "harness.h"
@@ -14,6 +15,7 @@
 #include "net/sock.h"
 #include "net/workers.h"
 #include "suites.h"
+#include "web/internal.h"
 #include "web/web.h"
 
 typedef struct {
@@ -45,6 +47,7 @@ static int stack_start(stack *st)
     web_deps deps;
     db_user u;
     memset(st, 0, sizeof *st);
+    memset(&deps, 0, sizeof deps);
     st->d = db_open(":memory:");
     st->s = st->d ? settings_load(st->d) : NULL;
     if (!st->s)
@@ -80,6 +83,7 @@ static int stack_start(stack *st)
     deps.s = st->s;
     deps.a = &st->a;
     deps.version = "test";
+    deps.trusted_proxy = "127.0.0.1"; /* lets tests pose as many clients via X-Forwarded-For */
     st->wb = web_new(&deps);
     http_config_defaults(&hc);
     hc.listen_addr = "127.0.0.1:0";
@@ -187,12 +191,104 @@ static void count_feed(stream_counter *sc, const char *pat, const char *p, size_
     memcpy(sc->carry, win + w - sc->carry_n, sc->carry_n);
 }
 
+/* Log an FSD client in (lines: $ID + #AP/#AA) and wait until it is online. */
+static sock_t fsd_login(stack *st, const char *lines)
+{
+    char tmp[4096];
+    size_t before = fsd_count(st->fsd);
+    int round;
+    sock_t c = sock_connect_loopback(st->fsd_port);
+    sock_set_nonblocking(c);
+    pump(st, 3);
+    while (sock_recv(c, tmp, sizeof tmp) > 0)
+        ;
+    sock_send(c, lines, strlen(lines));
+    for (round = 0; round < 2000 && fsd_count(st->fsd) == before; round++) {
+        pump(st, 1);
+        while (sock_recv(c, tmp, sizeof tmp) > 0)
+            ;
+    }
+    return c;
+}
+
+static void fsd_send(stack *st, sock_t c, const char *lines)
+{
+    char tmp[4096];
+    int round;
+    sock_send(c, lines, strlen(lines));
+    for (round = 0; round < 20; round++) {
+        pump(st, 1);
+        while (sock_recv(c, tmp, sizeof tmp) > 0)
+            ;
+    }
+}
+
+/* The CSRF token from a rendered form. */
+static int csrf_of(const char *resp, char out[65])
+{
+    const char *p = strstr(resp, "name=\"csrf\" value=\"");
+    if (!p)
+        return -1;
+    p += strlen("name=\"csrf\" value=\"");
+    if (strlen(p) < 64)
+        return -1;
+    memcpy(out, p, 64);
+    out[64] = '\0';
+    return 0;
+}
+
+/* Pump until /api/v1/online's cache (1 s) has expired. */
+static void settle(stack *st)
+{
+    long long until = loop_now_ms() + 1100;
+    while (loop_now_ms() < until)
+        pump(st, 1);
+}
+
+/* Open /api/v1/live and read until the first snapshot is in. */
+static sock_t live_open(stack *st, char *out, size_t cap)
+{
+    sock_t c = sock_connect_loopback(st->http_port);
+    size_t n = 0;
+    int round;
+    const char *rq = "GET /api/v1/live HTTP/1.1\r\nHost: t\r\n\r\n";
+    out[0] = '\0';
+    sock_set_nonblocking(c);
+    sock_send(c, rq, strlen(rq));
+    for (round = 0; round < 400 && n < cap - 1; round++) {
+        long r;
+        pump(st, 1);
+        r = sock_recv(c, out + n, cap - 1 - n);
+        if (r > 0) {
+            n += (size_t)r;
+            out[n] = '\0';
+            if (strstr(out, "event: snapshot\ndata: {") && strstr(strstr(out, "event: snapshot"), "\n\n"))
+                break;
+        }
+    }
+    return c;
+}
+
+/* Body of an HTTP response, and whether it parses as JSON. */
+static int body_is_valid_json(const char *resp)
+{
+    static json_tok t[4096];
+    const char *b = strstr(resp, "\r\n\r\n");
+    return b && json_parse(slice_cstr(b + 4), t, 4096) > 0;
+}
+
 static int api_login(stack *st, int cid, const char *pw, char *access, char *refresh, size_t cap)
 {
     static char resp[16384];
-    char body[160];
+    static int n_logins;
+    char body[160], h[128];
+    /* Each login from its own forwarded address, so the per-address password
+     * budget that other cases test is left alone. */
+    snprintf(h, sizeof h, "Content-Type: application/json\r\nX-Forwarded-For: 198.18.%d.%d\r\n", n_logins / 250,
+             n_logins % 250 + 1);
+    n_logins++;
     snprintf(body, sizeof body, "{\"cid\":%d,\"password\":\"%s\"}", cid, pw);
-    req(st, "POST", "/api/v1/auth/login", "Content-Type: application/json\r\n", body, resp, sizeof resp);
+    req(st, "POST", "/api/v1/auth/login", h, body, resp, sizeof resp);
     if (status_of(resp) != 200 || json_field(resp, "access_token", access, cap) != 0)
         return -1;
     return refresh ? json_field(resp, "refresh_token", refresh, cap) : 0;
@@ -434,6 +530,7 @@ void suite_web(void)
     T_CASE("security: logout requires the CSRF token");
     snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
     req(&st, "POST", "/logout", hdr, "", resp, sizeof resp);
+    T_ASSERT(strstr(resp, "Max-Age=0") == NULL); /* and the cookie is kept */
     req(&st, "GET", "/users", hdr, NULL, resp, sizeof resp);
     T_EQ_INT(status_of(resp), 200); /* session survived */
 
@@ -478,6 +575,172 @@ void suite_web(void)
         T_EQ_INT(status_of(resp), 401);
     }
 
+    T_CASE("security: supervisors cannot kick peers or administrators off FSD");
+    {
+        char sup[2048], admin[2048], csrf[65], body[300];
+        sock_t ac = fsd_login(&st, "$IDADM2:SERVER:de1e:Test:1:0:1:1\r\n#APADM2:SERVER:1:adminpass:1:101:2:Admin\r\n");
+        sock_t pc = fsd_login(&st, "$IDPIL2:SERVER:de1e:Test:1:0:1:1\r\n#APPIL2:SERVER:2:pilotpass:1:101:2:Pilot\r\n");
+        T_EQ_INT((int)fsd_count(st.fsd), 2);
+        T_ASSERT(api_login(&st, 5, "suppass1", sup, NULL, sizeof sup) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", sup);
+        req(&st, "POST", "/api/v1/fsdconn/kickuser", hdr, "{\"callsign\":\"ADM2\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 403);
+        pump(&st, 5);
+        T_EQ_INT((int)fsd_count(st.fsd), 2);
+        req(&st, "POST", "/api/v1/fsdconn/kickuser", hdr, "{\"callsign\":\"PIL2\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        pump(&st, 10);
+        T_EQ_INT((int)fsd_count(st.fsd), 1);
+        /* The overview page offers no kick for ADM2, and refuses one. */
+        T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\n", sup);
+        req(&st, "GET", "/", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "name=\"callsign\" value=\"ADM2\"") == NULL);
+        req(&st, "POST", "/login", "Content-Type: application/x-www-form-urlencoded\r\nX-Forwarded-For: 198.18.99.1\r\n",
+            "cid=5&password=suppass1", resp, sizeof resp);
+        {
+            const char *c = strstr(resp, "Set-Cookie: ");
+            char ck[128];
+            size_t k = 0;
+            T_ASSERT(c != NULL);
+            if (c) {
+                c += 12;
+                while (c[k] && c[k] != ';' && k < sizeof ck - 1)
+                    k++;
+                memcpy(ck, c, k);
+                ck[k] = '\0';
+                snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", ck);
+                req(&st, "GET", "/", hdr, NULL, resp, sizeof resp);
+                T_ASSERT(csrf_of(resp, csrf) == 0);
+                snprintf(body, sizeof body, "csrf=%s&callsign=ADM2&reason=x", csrf);
+                req(&st, "POST", "/online/kick", hdr, body, resp, sizeof resp);
+                T_EQ_INT(status_of(resp), 303);
+                pump(&st, 5);
+                T_EQ_INT((int)fsd_count(st.fsd), 1);
+            }
+        }
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+        req(&st, "POST", "/api/v1/fsdconn/kickuser", hdr, "{\"callsign\":\"ADM2\"}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        pump(&st, 10);
+        T_EQ_INT((int)fsd_count(st.fsd), 0);
+        sock_close(ac);
+        sock_close(pc);
+    }
+
+    T_CASE("security: response headers (CSP, nosniff, HSTS under https)");
+    {
+        char admin[2048];
+        req(&st, "GET", "/login", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "script-src 'self' https://unpkg.com/leaflet@1.9.4/dist/leaflet.js;") != NULL);
+        T_ASSERT(strstr(resp, "base-uri 'none'") != NULL);
+        T_ASSERT(strstr(resp, "frame-ancestors 'none'") != NULL);
+        T_ASSERT(strstr(resp, "Strict-Transport-Security") == NULL);
+        req(&st, "GET", "/api/v1/users", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "X-Content-Type-Options: nosniff") != NULL);
+        T_ASSERT(strstr(resp, "Content-Security-Policy: default-src 'none'") != NULL);
+        T_ASSERT(strstr(resp, "Access-Control-Allow-Origin") == NULL);
+        req(&st, "GET", "/api/v1/data/openfsd-data.json", "Origin: https://evil.example\r\n", NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "X-Content-Type-Options: nosniff") != NULL);
+        T_ASSERT(strstr(resp, "Access-Control-Allow-Origin: *") != NULL);
+        req(&st, "GET", "/nope", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "X-Content-Type-Options: nosniff") != NULL);
+        T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"API_SERVER_BASE_URL\",\"value\":\"https://fsd.example\"}]}", resp,
+            sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        req(&st, "GET", "/login", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "Strict-Transport-Security: max-age=31536000") != NULL);
+        req(&st, "GET", "/api/v1/data/status.json", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "\"v3\":[\"https://fsd.example/api/v1/data/openfsd-data.json\"]") != NULL);
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"API_SERVER_BASE_URL\",\"value\":\"\"}]}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+    }
+
+    T_CASE("security: cross-site form posts (login CSRF) are refused");
+    {
+        static const char form[] = "Content-Type: application/x-www-form-urlencoded\r\nX-Forwarded-For: 198.18.98.1\r\n";
+        char h2[400];
+        snprintf(h2, sizeof h2, "%sOrigin: https://evil.example\r\n", form);
+        req(&st, "POST", "/login", h2, "cid=2&password=pilotpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 403);
+        T_ASSERT(strstr(resp, "Set-Cookie") == NULL);
+        snprintf(h2, sizeof h2, "%sOrigin: null\r\n", form);
+        req(&st, "POST", "/login", h2, "cid=2&password=pilotpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 403);
+        snprintf(h2, sizeof h2, "%sOrigin: http://TEST\r\n", form); /* Host: test */
+        req(&st, "POST", "/login", h2, "cid=2&password=pilotpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303);
+        snprintf(h2, sizeof h2, "%sOrigin: https://fsd.example\r\nX-Forwarded-Host: fsd.example\r\n", form);
+        req(&st, "POST", "/login", h2, "cid=2&password=pilotpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303);
+        req(&st, "POST", "/login", form, "cid=2&password=pilotpass", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303); /* no Origin: non-browser client */
+    }
+
+    T_CASE("security: ?msg= shows only the server's own messages");
+    req(&st, "GET", "/login?msg=Server%20moved%3A%20sign%20in%20at%20evil.example", NULL, NULL, resp, sizeof resp);
+    T_ASSERT(strstr(resp, "evil.example") == NULL);
+    req(&st, "GET", "/login?msg=Signed%20out.", NULL, NULL, resp, sizeof resp);
+    T_ASSERT(strstr(resp, "<p class=\"flash\">Signed out.</p>") != NULL);
+
+    T_CASE("security: own password changes need the current password");
+    {
+        char admin[2048], csrf[65], body[400];
+        snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
+        req(&st, "GET", "/users/1", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        T_ASSERT(strstr(resp, "name=\"password\"") == NULL);
+        T_ASSERT(csrf_of(resp, csrf) == 0);
+        snprintf(body, sizeof body, "csrf=%s&network_rating=12&password=hijacked1", csrf);
+        req(&st, "POST", "/users/1", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+        req(&st, "POST", "/api/v1/user/create", hdr, "{\"network_rating\":1,\"password\":null}", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+    }
+
+    T_CASE("passwords over 72 bytes are a 400, not a server error");
+    {
+        char admin[2048], body[400], csrf[65];
+        T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+        snprintf(body, sizeof body, "{\"network_rating\":1,\"password\":\"%073d\"}", 0);
+        req(&st, "POST", "/api/v1/user/create", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        T_ASSERT(strstr(resp, "password must be 8-72 bytes") != NULL);
+        snprintf(body, sizeof body, "{\"network_rating\":1,\"password\":\"%072d\"}", 0);
+        req(&st, "POST", "/api/v1/user/create", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 201);
+        snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
+        req(&st, "GET", "/users/new", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(csrf_of(resp, csrf) == 0);
+        snprintf(body, sizeof body, "csrf=%s&network_rating=1&password=%073d", csrf, 0);
+        req(&st, "POST", "/users/new", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        T_ASSERT(strstr(resp, "Passwords need 8 to 72 bytes.") != NULL);
+    }
+
+    T_CASE("expired web sessions are purged by the periodic job");
+    {
+        unsigned char h[32], c[32];
+        int cid;
+        long long exp;
+        memset(h, 7, sizeof h);
+        memset(c, 1, sizeof c);
+        T_EQ_INT(db_session_create(st.d, h, 2, c, 1000), 0);
+        T_EQ_INT(db_session_get(st.d, h, &cid, c, &exp), 0);
+        st.wb->last_purge_ms = 0;
+        web_tick(st.wb);
+        pump(&st, 20);
+        T_ASSERT(db_session_get(st.d, h, &cid, c, &exp) != 0);
+        T_EQ_INT(st.wb->purge_inflight, 0);
+    }
+
     T_CASE("security: API tokens are capped per user");
     {
         char t64[64];
@@ -488,6 +751,104 @@ void suite_web(void)
         snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", t64);
         req(&st, "POST", "/api/v1/tokens", hdr, "{\"name\":\"one-more\"}", resp, sizeof resp);
         T_EQ_INT(status_of(resp), 409);
+    }
+
+    T_CASE("security: FSD flight-plan fields cannot break the JSON feeds");
+    {
+        sock_t pc = fsd_login(&st, "$IDPIL1:SERVER:de1e:Test:1:0:1:1\r\n#APPIL1:SERVER:2:pilotpass:1:101:2:Pilot One\r\n");
+        T_EQ_INT((int)fsd_count(st.fsd), 1);
+        fsd_send(&st, pc, "@N:PIL1:2000:1:47.44900:-122.30900:400:0:0:0\r\n"
+                          "$FPPIL1:*A:I:B738:450:KSEA:1800:0:FL350:KJFK:\"\\:5:1x:\\\":KBOS:rmk \"q\":DCT\r\n");
+        settle(&st);
+        req(&st, "GET", "/api/v1/online", NULL, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        T_ASSERT(body_is_valid_json(resp));
+        T_ASSERT(strstr(resp, "\"enroute_time\":\"0005\",\"fuel_time\":\"0100\"") != NULL);
+        T_ASSERT(strstr(resp, "\"remarks\":\"rmk \\\"q\\\"\"") != NULL);
+        sock_close(pc);
+        pump(&st, 10);
+    }
+
+    T_CASE("security: public feeds do not reveal account ratings (staff CIDs)");
+    {
+        sock_t ac = fsd_login(&st, "$IDADM1:SERVER:de1e:Test:1:0:1:1\r\n#APADM1:SERVER:1:adminpass:1:101:2:Admin\r\n");
+        T_EQ_INT((int)fsd_count(st.fsd), 1);
+        settle(&st);
+        req(&st, "GET", "/api/v1/online", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "\"callsign\":\"ADM1\"") != NULL);
+        T_ASSERT(strstr(resp, "max_network_rating") == NULL);
+        T_ASSERT(strstr(resp, "\"network_rating\":1") != NULL);
+        req(&st, "GET", "/api/v1/data/openfsd-data.json", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "max_network_rating") == NULL);
+        sock_close(ac);
+        pump(&st, 10);
+    }
+
+    T_CASE("live snapshot cache: a new subscriber never gets a snapshot older than the last delta");
+    {
+        sock_t a = live_open(&st, resp, sizeof resp), b;
+        sock_t pc = fsd_login(&st, "$IDGHOST:SERVER:de1e:Test:1:0:1:1\r\n#APGHOST:SERVER:2:pilotpass:1:101:2:Ghost\r\n");
+        web_tick(st.wb);
+        settle(&st);
+        req(&st, "GET", "/api/v1/online", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "\"callsign\":\"GHOST\"") != NULL); /* cached now */
+        sock_close(pc);
+        pump(&st, 10);
+        web_tick(st.wb); /* the removal goes out to a */
+        b = live_open(&st, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "event: snapshot\ndata: {") != NULL);
+        T_ASSERT(strstr(resp, "GHOST") == NULL);
+        sock_close(a);
+        sock_close(b);
+        pump(&st, 5);
+        web_tick(st.wb);
+    }
+
+    T_CASE("security: HEAD /api/v1/live answers without streaming");
+    req(&st, "HEAD", "/api/v1/live", NULL, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    T_ASSERT(strstr(resp, "text/event-stream") != NULL);
+    T_ASSERT(strstr(resp, "\r\n\r\n") != NULL && strstr(resp, "\r\n\r\n")[4] == '\0');
+
+    T_CASE("security: settings: no JWT secret via config/update; values validated");
+    {
+        char admin[2048], csrf[65], body[400];
+        T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", admin);
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"JWT_SECRET_KEY\",\"value\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}]}",
+            resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "GET", "/api/v1/config/load", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200); /* the secret did not change */
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"FSD_SERVER_LOCATION\",\"value\":\"Here\"},"
+            "{\"key\":\"FSD_SERVER_IDENT\",\"value\":\"A\\r\\nB\"}]}",
+            resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "GET", "/api/v1/config/load", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "\"Here\"") == NULL); /* nothing applied */
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"API_SERVER_BASE_URL\",\"value\":\"https://x.example/\\\"]}\"}]}", resp,
+            sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"API_SERVER_BASE_URL\",\"value\":\"javascript:alert(1)\"}]}", resp,
+            sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "POST", "/api/v1/config/update", hdr,
+            "{\"key_value_pairs\":[{\"key\":\"WELCOME_MESSAGE\",\"value\":\"line one\\nline: two\"}]}", resp,
+            sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        /* The settings page applies the same rules. */
+        snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", sid);
+        req(&st, "GET", "/settings", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(csrf_of(resp, csrf) == 0);
+        snprintf(body, sizeof body, "csrf=%s&FSD_SERVER_IDENT=EV%%3AIL", csrf);
+        req(&st, "POST", "/settings", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303);
+        req(&st, "GET", "/api/v1/data/openfsd-servers.txt", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "EV:IL") == NULL);
     }
 
     T_CASE("security: password endpoints are rate limited per IP");
@@ -506,6 +867,70 @@ void suite_web(void)
         req(&st, "POST", "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=1&password=adminpass",
             resp, sizeof resp);
         T_EQ_INT(status_of(resp), 429);
+    }
+
+    T_CASE("security: rate limiter keys: IPv6 by /64, mapped IPv4 as IPv4");
+    {
+        char k1[64], k2[64];
+        ip_key("2001:db8:1:2::a", k1);
+        ip_key("2001:0DB8:0001:0002:ffff:1:2:3", k2);
+        T_EQ_STR(k1, "2001:0db8:0001:0002::/64");
+        T_EQ_STR(k2, k1);
+        ip_key("::ffff:192.0.2.9", k1);
+        T_EQ_STR(k1, "192.0.2.9");
+        ip_key("192.0.2.9", k1);
+        T_EQ_STR(k1, "192.0.2.9");
+        ip_key("::1", k1);
+        T_EQ_STR(k1, "0000:0000:0000:0000::/64");
+        ip_key("fe80::1%en0", k1);
+        T_EQ_STR(k1, "fe80:0000:0000:0000::/64");
+        ip_key("1:2:3", k1); /* not an address: used as is */
+        T_EQ_STR(k1, "1:2:3");
+        ip_key("1::2::3", k1);
+        T_EQ_STR(k1, "1::2::3");
+    }
+
+    T_CASE("security: X-Forwarded-For from the trusted proxy keys the limit (IPv6 per /64)");
+    {
+        int k, n429 = 0;
+        for (k = 0; k < 11; k++) {
+            req(&st, "POST", "/j", "X-Forwarded-For: 203.0.113.50, 2001:db8:77:1::a\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+                "x=1", resp, sizeof resp);
+            n429 += status_of(resp) == 429;
+        }
+        T_EQ_INT(n429, 1);
+        req(&st, "POST", "/j", "X-Forwarded-For: 2001:db8:77:1::b\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+            "x=1", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 429);
+        req(&st, "POST", "/j", "X-Forwarded-For: 2001:db8:77:2::b\r\nContent-Type: application/x-www-form-urlencoded\r\n",
+            "x=1", resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+    }
+
+    T_CASE("security: cycling more addresses than slots does not refill the budget");
+    {
+        long long now = loop_now_ms();
+        char key[64];
+        int i, k, again = 0;
+        /* Start from an empty table: slots left by earlier cases may turn idle
+         * (and so rightly reusable) while this case runs. */
+        memset(st.wb->rate, 0, sizeof st.wb->rate);
+        memset(&st.wb->rate_overflow, 0, sizeof st.wb->rate_overflow);
+        for (i = 0; i <= RATE_SLOTS; i++) {
+            snprintf(key, sizeof key, "10.%d.%d.%d", i >> 16, (i >> 8) & 255, i & 255);
+            for (k = 0; k < 10; k++)
+                rate_allow_key(st.wb, key, now);
+        }
+        for (k = 0; k < 2; k++) {
+            for (i = 0; i <= RATE_SLOTS; i++) {
+                snprintf(key, sizeof key, "10.%d.%d.%d", i >> 16, (i >> 8) & 255, i & 255);
+                again += rate_allow_key(st.wb, key, now + 100);
+            }
+        }
+        T_EQ_INT(again, 0);
+        /* Slots come back once their bucket would be full again (60 s). */
+        T_EQ_INT(rate_allow_key(st.wb, "192.0.2.200", now + 61000), 1);
+        T_EQ_INT(rate_allow_key(st.wb, "10.0.0.1", now + 61000), 1);
     }
 
     stack_stop(&st);

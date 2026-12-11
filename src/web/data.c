@@ -10,8 +10,26 @@
 #define FEED_MIN_AGE_MS 5000
 #define LIVE_MAX_SUBS 256
 #define LIVE_PING_MS 15000
+#define SNAP_MIN_AGE_MS 1000
 
 /* ---- JSON for one client ---- */
+
+/* Hours or minutes from a pilot-supplied $FP field as exactly two digits.
+ * The field is client text: anything but digits is dropped (it goes inside a
+ * JSON string unescaped), and only the first two digits count. */
+static void put_two_digits(buf *b, slice f)
+{
+    char d[2] = {'0', '0'};
+    size_t i, n = 0;
+    for (i = 0; i < f.n && n < 2; i++)
+        if (f.p[i] >= '0' && f.p[i] <= '9')
+            d[n++] = f.p[i];
+    if (n == 1) {
+        d[1] = d[0];
+        d[0] = '0';
+    }
+    buf_put(b, d, 2);
+}
 
 /* $FP fields after the recipient: rules:aircraft:tas:dep:deptime:actdeptime:
  * alt:dest:hrs_enroute:min_enroute:hrs_fuel:min_fuel:altn:remarks:route */
@@ -56,15 +74,11 @@ static void put_flight_plan(buf *b, const char *fp, const char *transponder)
         json_put_string_n(b, t.p, t.n);
     }
     buf_puts(b, ",\"enroute_time\":\"");
-    if (f[8].n == 1) buf_putc(b, '0');
-    buf_put(b, f[8].p, f[8].n < 2 ? f[8].n : 2);
-    if (f[9].n == 1) buf_putc(b, '0');
-    buf_put(b, f[9].p, f[9].n < 2 ? f[9].n : 2);
+    put_two_digits(b, f[8]);
+    put_two_digits(b, f[9]);
     buf_puts(b, "\",\"fuel_time\":\"");
-    if (f[10].n == 1) buf_putc(b, '0');
-    buf_put(b, f[10].p, f[10].n < 2 ? f[10].n : 2);
-    if (f[11].n == 1) buf_putc(b, '0');
-    buf_put(b, f[11].p, f[11].n < 2 ? f[11].n : 2);
+    put_two_digits(b, f[10]);
+    put_two_digits(b, f[11]);
     buf_puts(b, "\",\"route\":");
     json_put_string_n(b, f[14].p, f[14].n);
     buf_puts(b, ",\"revision_id\":0,\"assigned_transponder\":");
@@ -72,6 +86,10 @@ static void put_flight_plan(buf *b, const char *fp, const char *transponder)
     buf_putc(b, '}');
 }
 
+/* One client for the public feeds. Fields follow VATSIM's public datafeed:
+ * CID, name and the rating the client connected with are public there too.
+ * The account's maximum rating (and so which CIDs are supervisors or
+ * administrators) is not, and neither is the client's IP address. */
 void put_online_json(buf *b, const fsd_online *o, const char *server_ident)
 {
     buf_puts(b, "{\"kind\":");
@@ -84,8 +102,6 @@ void put_online_json(buf *b, const fsd_online *o, const char *server_ident)
     json_put_string(b, o->real_name);
     buf_puts(b, ",\"network_rating\":");
     buf_put_i64(b, o->rating);
-    buf_puts(b, ",\"max_network_rating\":");
-    buf_put_i64(b, o->max_rating);
     buf_puts(b, ",\"latitude\":");
     buf_put_fixed(b, o->lat, 5);
     buf_puts(b, ",\"longitude\":");
@@ -218,7 +234,7 @@ static void serve_feed(web *w, http_req *r)
     buf_put_u64(&etag, w->feed_gen);
     buf_putc(&etag, '"');
     buf_init(&h, 256);
-    buf_puts(&h, "Cache-Control: public, max-age=5\r\nAccess-Control-Allow-Origin: *\r\nETag: ");
+    buf_puts(&h, "Cache-Control: public, max-age=5\r\nAccess-Control-Allow-Origin: *\r\n" NOSNIFF "ETag: ");
     buf_put(&h, etag.p, etag.len);
     buf_puts(&h, "\r\n");
     buf_putc(&h, '\0');
@@ -281,7 +297,7 @@ static void serve_status_txt(web *w, http_req *r)
     buf_puts(&b, "/api/v1/data/openfsd-servers.txt\r\n;\r\nservers.live=");
     buf_puts(&b, u.p);
     buf_puts(&b, "/api/v1/data/openfsd-servers.txt\r\n;\r\nvoice0=afv\r\n;\r\n; END\r\n");
-    http_respond_buf(r, 200, "text/plain; charset=utf-8", sd.api_base_url[0] ? NULL : "Vary: Host\r\n", &b);
+    http_respond_buf(r, 200, "text/plain; charset=utf-8", sd.api_base_url[0] ? NOSNIFF : NOSNIFF "Vary: Host\r\n", &b);
     buf_free(&b);
     buf_free(&u);
 }
@@ -300,19 +316,21 @@ static void serve_status_json(web *w, http_req *r)
     buf_init(&b, 4096);
     buf_puts(&b, "{\"data\":{");
     for (i = 0; i < 4; i++) {
+        size_t base = u.len;
         if (i)
             buf_putc(&b, ',');
         json_put_string(&b, keys[i]);
-        buf_puts(&b, ":[\"");
-        buf_put(&b, u.p, u.len);
-        buf_puts(&b, "/api/v1/data/");
-        buf_puts(&b, paths[i]);
-        buf_puts(&b, "\"]");
+        buf_puts(&b, ":[");
+        buf_puts(&u, "/api/v1/data/");
+        buf_puts(&u, paths[i]);
+        json_put_string_n(&b, u.p, u.len);
+        u.len = base;
+        buf_putc(&b, ']');
     }
     buf_puts(&b, "}}");
     http_respond_buf(r, 200, "application/json",
-                     sd.api_base_url[0] ? "Access-Control-Allow-Origin: *\r\n"
-                                        : "Access-Control-Allow-Origin: *\r\nVary: Host\r\n",
+                     sd.api_base_url[0] ? "Access-Control-Allow-Origin: *\r\n" NOSNIFF
+                                        : "Access-Control-Allow-Origin: *\r\n" NOSNIFF "Vary: Host\r\n",
                      &b);
     buf_free(&b);
     buf_free(&u);
@@ -343,7 +361,7 @@ static void serve_servers_json(web *w, http_req *r, int sweatbox)
     buf_putc(&b, ',');
     put_server_json(&b, &sd, "AUTOMATIC", sweatbox);
     buf_putc(&b, ']');
-    http_respond_buf(r, 200, "application/json", "Access-Control-Allow-Origin: *\r\n", &b);
+    http_respond_buf(r, 200, "application/json", "Access-Control-Allow-Origin: *\r\n" NOSNIFF, &b);
     buf_free(&b);
 }
 
@@ -386,7 +404,7 @@ static void serve_servers_txt(web *w, http_req *r)
     buf_puts(&b, "\r\n");
     put_server_txt(&b, &sd, "AUTOMATIC");
     buf_puts(&b, "\r\n;\r\n;   END\r\n");
-    http_respond_buf(r, 200, "text/plain; charset=utf-8", NULL, &b);
+    http_respond_buf(r, 200, "text/plain; charset=utf-8", NOSNIFF, &b);
     buf_free(&b);
 }
 
@@ -454,14 +472,42 @@ static void build_snapshot(web *w, buf *b, int sse)
         buf_puts(b, "\n\n");
 }
 
+/* The cached snapshot JSON, rebuilt only when needed. Building it walks
+ * every client, so it is shared rather than rebuilt per request:
+ * /api/v1/online may be up to SNAP_MIN_AGE_MS old. A new live subscriber
+ * needs a snapshot that the deltas it will receive continue from: one built
+ * since the last delta went out, with no change dropped since. */
+static const buf *live_snapshot(web *w, int for_stream)
+{
+    long long now = loop_now_ms();
+    unsigned long gen = fsd_generation(w->dep.fsd);
+    int ok = w->snap_valid && gen == w->snap_gen;
+    if (!ok && w->snap_valid)
+        ok = for_stream ? w->snap_tracked : now - w->snap_ms < SNAP_MIN_AGE_MS;
+    if (!ok) {
+        buf_reset(&w->snap);
+        build_snapshot(w, &w->snap, 0);
+        w->snap_gen = gen;
+        w->snap_ms = now;
+        w->snap_valid = !w->snap.err;
+        w->snap_tracked = w->n_subs > 0;
+    }
+    return w->snap_valid ? &w->snap : NULL;
+}
+
 static void serve_live(web *w, http_req *r)
 {
     live_sub *s;
-    buf b;
+    const buf *snap;
     char ip[64];
     const live_sub *o;
     size_t same_ip = 0;
-    client_ip(w, r, ip);
+    static const char head[] = "retry: 3000\nevent: snapshot\ndata: ";
+    if (http_is_head(r)) {
+        http_respond(r, 200, "text/event-stream", "Cache-Control: no-cache\r\n" NOSNIFF, NULL, 0);
+        return;
+    }
+    client_key(w, r, ip);
     for (o = w->subs; o; o = o->next)
         if (strcmp(o->ip, ip) == 0)
             same_ip++;
@@ -478,7 +524,7 @@ static void serve_live(web *w, http_req *r)
     s->r = r;
     memcpy(s->ip, ip, sizeof ip);
     /* stream_begin never writes, so on_close cannot run before we link s. */
-    if (http_stream_begin(r, "text/event-stream", "X-Accel-Buffering: no\r\n", live_on_close, s) != 0) {
+    if (http_stream_begin(r, "text/event-stream", "X-Accel-Buffering: no\r\n" NOSNIFF, live_on_close, s) != 0) {
         free(s); /* on_close was not installed */
         respond_text(r, 503, "connection closed\n"); /* frees r */
         return;
@@ -486,12 +532,10 @@ static void serve_live(web *w, http_req *r)
     s->next = w->subs;
     w->subs = s;
     w->n_subs++;
-    buf_init(&b, 64u * 1024 * 1024);
-    buf_puts(&b, "retry: 3000\n");
-    build_snapshot(w, &b, 1);
-    if (!b.err)
-        http_stream_write(r, b.p, b.len); /* on failure on_close already unlinked s */
-    buf_free(&b);
+    snap = live_snapshot(w, 1);
+    /* On a failed write on_close has already unlinked and freed s. */
+    if (snap && http_stream_write(r, head, sizeof head - 1) == 0 && http_stream_write(r, snap->p, snap->len) == 0)
+        http_stream_write(r, "\n\n", 2);
 }
 
 static int find_cs(char (*list)[16], size_t n, const char *cs)
@@ -508,8 +552,10 @@ void live_on_event(void *ctx, fsd_event ev, const fsd_online *o)
     web *w = ctx;
     int i;
     size_t n = strlen(o->callsign);
-    if (w->n_subs == 0 || w->overflow || n >= 16)
+    if (w->n_subs == 0 || w->overflow || n >= 16) {
+        w->snap_tracked = 0; /* this change is not queued for anyone */
         return;
+    }
     if (ev == FSD_EVENT_LOGOUT) {
         i = find_cs(w->dirty, w->n_dirty, o->callsign);
         if (i >= 0)
@@ -586,6 +632,8 @@ void live_tick(web *w)
         w->last_ping_ms = now;
     }
     buf_free(&b);
+    if (w->overflow || w->n_dirty || w->n_gone)
+        w->snap_tracked = 0; /* those changes went out; the snapshot predates them */
     w->n_dirty = w->n_gone = 0;
     w->overflow = 0;
 }
@@ -622,11 +670,11 @@ int data_route(web *w, http_req *r)
     else if (slice_eq_cstr(p, "/api/v1/data/sweatbox-servers.json"))
         serve_servers_json(w, r, 1);
     else if (slice_eq_cstr(p, "/api/v1/online")) {
-        buf b;
-        buf_init(&b, 64u * 1024 * 1024);
-        build_snapshot(w, &b, 0);
-        http_respond_buf(r, 200, "application/json", "Cache-Control: no-store\r\n", &b);
-        buf_free(&b);
+        const buf *snap = live_snapshot(w, 0);
+        if (snap)
+            http_respond_buf(r, 200, "application/json", "Cache-Control: no-store\r\n" NOSNIFF, snap);
+        else
+            respond_text(r, 500, "snapshot unavailable\n");
     } else if (slice_eq_cstr(p, "/api/v1/live"))
         serve_live(w, r);
     else

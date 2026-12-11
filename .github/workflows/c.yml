@@ -5,14 +5,24 @@ on:
     branches: [dev, main]
   pull_request:
 
+# Read-only token for every job; nothing here publishes or writes.
+permissions:
+  contents: read
+
+# Third-party actions are pinned to full commit SHAs (tag in the comment).
+# To update: gh api repos/<owner>/<repo>/git/ref/tags/<tag> --jq .object.sha
+
 jobs:
   linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       matrix:
         cc: [gcc, clang]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: make CC=${{ matrix.cc }}
       - run: make CC=${{ matrix.cc }} test
       - run: make CC=${{ matrix.cc }} asan
@@ -20,37 +30,50 @@ jobs:
 
   api-contract:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - run: pip install openapi-spec-validator==0.7.1 jsonschema pyyaml
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: pip install openapi-spec-validator==0.7.1 jsonschema==4.25.1 pyyaml==6.0.3
       - run: openapi-spec-validator docs/api/openapi.yaml
       - run: make && make contract
 
   macos:
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: make && make test && make asan
 
   windows-cross:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y mingw-w64
       - run: make windows
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: openfsd-windows
           path: openfsd.exe
+          if-no-files-found: error
 
   windows-native:
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         shell: msys2 {0}
     steps:
-      - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: MINGW64
           install: make git mingw-w64-x86_64-gcc

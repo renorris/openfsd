@@ -17,6 +17,7 @@ web *web_new(const web_deps *deps)
         return NULL;
     w->dep = *deps;
     buf_init(&w->feed, 64u * 1024 * 1024);
+    buf_init(&w->snap, 64u * 1024 * 1024);
     w->dirty = calloc(LIVE_MAX_DIRTY, sizeof *w->dirty);
     w->gone = calloc(LIVE_MAX_DIRTY, sizeof *w->gone);
     if (w->dirty == NULL || w->gone == NULL || fsd_subscribe(deps->fsd, live_on_event, w) != 0) {
@@ -32,12 +33,55 @@ void web_free(web *w)
         return;
     live_free(w);
     buf_free(&w->feed);
+    buf_free(&w->snap);
     free(w->dirty);
     free(w->gone);
     free(w);
 }
 
-void web_tick(web *w) { live_tick(w); }
+/* Expired web sessions were purged only at sign-in; do it hourly too. */
+typedef struct {
+    job j; /* must stay first */
+    web *w;
+} purge_job;
+
+static void purge_run(job *j)
+{
+    purge_job *p = (purge_job *)j;
+    db_session_purge(p->w->dep.d, now_unix());
+    /* TODO(merge): db_token_purge(p->w->dep.d, now_unix()) once db has it;
+     * expired API tokens are refused but never deleted. */
+}
+
+static void purge_done(job *j)
+{
+    purge_job *p = (purge_job *)j;
+    p->w->purge_inflight = 0;
+    free(p);
+}
+
+void web_tick(web *w)
+{
+    long long now = loop_now_ms();
+    live_tick(w);
+    if (!w->purge_inflight && (w->last_purge_ms == 0 || now - w->last_purge_ms >= PURGE_EVERY_MS)) {
+        purge_job *p = calloc(1, sizeof *p);
+        if (p) {
+            p->j.run = purge_run;
+            p->j.done = purge_done;
+            p->w = w;
+            w->purge_inflight = 1;
+            w->last_purge_ms = now;
+            workers_submit(w->dep.w, &p->j);
+        }
+    }
+}
+
+const char *password_problem(const char *pw)
+{
+    size_t n = strlen(pw);
+    return n < AUTH_MIN_PASSWORD || n > WEB_MAX_PASSWORD ? "password must be 8-72 bytes" : NULL;
+}
 
 void web_handle(void *ctx, http_req *r)
 {
@@ -51,12 +95,16 @@ void web_handle(void *ctx, http_req *r)
 
 void respond_text(http_req *r, int status, const char *text)
 {
-    http_respond(r, status, "text/plain; charset=utf-8", NULL, text, strlen(text));
+    http_respond(r, status, "text/plain; charset=utf-8", NOSNIFF, text, strlen(text));
 }
 
 void respond_json(http_req *r, int status, const buf *b)
 {
-    http_respond_buf(r, status, "application/json", "Cache-Control: no-store\r\n", b);
+    /* JSON is never a document: no sniffing, no framing, nothing to load. */
+    http_respond_buf(r, status, "application/json",
+                     "Cache-Control: no-store\r\n" NOSNIFF
+                     "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n",
+                     b);
 }
 
 void respond_api_ok(http_req *r, int status, const buf *data)
@@ -93,6 +141,7 @@ void respond_redirect(http_req *r, const char *location, const char *extra_heade
     buf_puts(&h, "\r\n");
     if (extra_headers)
         buf_puts(&h, extra_headers);
+    buf_puts(&h, NOSNIFF);
     buf_putc(&h, '\0');
     http_respond(r, 303, NULL, h.err ? NULL : h.p, NULL, 0);
     buf_free(&h);
@@ -151,6 +200,34 @@ int form_or_json(const http_req *r, const char *key, char *out, size_t cap)
     return http_form_get(http_body(r), key, out, cap);
 }
 
+int setting_allowed(const char *key, const char *value)
+{
+    const unsigned char *p = (const unsigned char *)value;
+    int multiline = strcmp(key, SETTINGS_KEY_WELCOME) == 0, url = strcmp(key, SETTINGS_KEY_BASE_URL) == 0;
+    if (!multiline && !url && strcmp(key, SETTINGS_KEY_IDENT) != 0 && strcmp(key, SETTINGS_KEY_HOSTNAME) != 0 &&
+        strcmp(key, SETTINGS_KEY_LOCATION) != 0)
+        return -1;
+    if (url && *p) {
+        size_t skip = strncmp(value, "https://", 8) == 0 ? 8 : strncmp(value, "http://", 7) == 0 ? 7 : 0;
+        if (skip == 0 || p[skip] == '\0' || p[skip] == '/')
+            return -1;
+        for (; *p; p++)
+            if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
+                  strchr("-._~:/[]@%", *p) != NULL))
+                return -1;
+        return 0;
+    }
+    for (; *p; p++) {
+        if (*p == '\n' || *p == '\t') {
+            if (!multiline)
+                return -1;
+        } else if (*p < 0x20 || *p == 0x7f || (*p == ':' && !multiline)) {
+            return -1; /* ':' separates FSD and servers.txt fields */
+        }
+    }
+    return 0;
+}
+
 int viewer_at_least(const viewer *v, int rating) { return v->authed && v->u.network_rating >= rating; }
 
 int viewer_can_manage(const viewer *v, const db_user *t)
@@ -161,24 +238,45 @@ int viewer_can_manage(const viewer *v, const db_user *t)
            t->network_rating < v->u.network_rating;
 }
 
+int viewer_can_kick(const viewer *v, int cid, int max_rating)
+{
+    if (!v->authed || v->u.network_rating < FSD_RATING_SUPERVISOR)
+        return 0;
+    return cid == v->u.cid || v->u.network_rating >= FSD_RATING_ADMINISTRATOR || max_rating < v->u.network_rating;
+}
+
+/* An address as a proxy would write it: hex digits, dots and colons. */
+static int looks_like_ip(const char *p, size_t n)
+{
+    size_t i;
+    if (n == 0 || n > 63)
+        return 0;
+    for (i = 0; i < n; i++) {
+        char c = p[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == '.' || c == ':'))
+            return 0;
+    }
+    return 1;
+}
+
 void client_ip(const web *w, const http_req *r, char out[64])
 {
     const char *peer = http_peer_ip(r);
     size_t n = strlen(peer);
     if (w->dep.trusted_proxy && strcmp(peer, w->dep.trusted_proxy) == 0) {
         slice x = http_header(r, "X-Forwarded-For");
-        if (x.n) {
-            /* The last hop is the one the proxy itself saw. */
-            size_t i = x.n;
-            while (i > 0 && x.p[i - 1] != ',')
-                i--;
-            while (i < x.n && x.p[i] == ' ')
-                i++;
-            if (x.n - i > 0 && x.n - i < 64) {
-                memcpy(out, x.p + i, x.n - i);
-                out[x.n - i] = '\0';
-                return;
-            }
+        /* The last hop is the one the proxy itself saw. */
+        size_t i = x.n, end = x.n;
+        while (i > 0 && x.p[i - 1] != ',')
+            i--;
+        while (i < end && (x.p[i] == ' ' || x.p[i] == '\t'))
+            i++;
+        while (end > i && (x.p[end - 1] == ' ' || x.p[end - 1] == '\t'))
+            end--;
+        if (looks_like_ip(x.p + i, end - i)) {
+            memcpy(out, x.p + i, end - i);
+            out[end - i] = '\0';
+            return;
         }
     }
     if (n > 63)
@@ -187,34 +285,201 @@ void client_ip(const web *w, const http_req *r, char out[64])
     out[n] = '\0';
 }
 
-int rate_allow(web *w, const http_req *r)
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+static int parse_ipv4(const char *s, size_t n, unsigned char out[4])
+{
+    size_t i = 0;
+    int part;
+    for (part = 0; part < 4; part++) {
+        unsigned v = 0, digits = 0;
+        while (i < n && s[i] >= '0' && s[i] <= '9' && digits < 3) {
+            v = v * 10 + (unsigned)(s[i++] - '0');
+            digits++;
+        }
+        if (digits == 0 || v > 255)
+            return -1;
+        out[part] = (unsigned char)v;
+        if (part < 3) {
+            if (i >= n || s[i] != '.')
+                return -1;
+            i++;
+        }
+    }
+    return i == n ? 0 : -1;
+}
+
+/* Textual IPv6 (with "::", an IPv4 tail, or a %zone) to 8 groups. */
+static int parse_ipv6(const char *s, unsigned g[8])
+{
+    unsigned part[8];
+    int n = 0, gap = -1, k;
+    size_t i = 0, len = strlen(s);
+    const char *zone = strchr(s, '%');
+    if (zone)
+        len = (size_t)(zone - s);
+    if (len >= 2 && s[0] == ':' && s[1] == ':') {
+        gap = 0;
+        i = 2;
+    } else if (len == 0 || s[0] == ':') {
+        return -1;
+    }
+    while (i < len) {
+        size_t j = i, e = i;
+        unsigned v = 0;
+        while (e < len && s[e] != ':')
+            e++;
+        if (memchr(s + i, '.', e - i)) {
+            unsigned char v4[4];
+            if (e != len || n > 6 || parse_ipv4(s + i, e - i, v4) != 0)
+                return -1;
+            part[n++] = (unsigned)v4[0] << 8 | v4[1];
+            part[n++] = (unsigned)v4[2] << 8 | v4[3];
+            break;
+        }
+        if (e == i || e - i > 4 || n >= 8)
+            return -1;
+        for (j = i; j < e; j++) {
+            int h = hex_digit(s[j]);
+            if (h < 0)
+                return -1;
+            v = v * 16 + (unsigned)h;
+        }
+        part[n++] = v;
+        i = e;
+        if (i < len) {
+            i++; /* ':' */
+            if (i < len && s[i] == ':') {
+                if (gap >= 0)
+                    return -1;
+                gap = n;
+                i++;
+            } else if (i == len) {
+                return -1;
+            }
+        }
+    }
+    if (gap < 0 ? n != 8 : n > 7)
+        return -1;
+    for (k = 0; k < 8; k++)
+        g[k] = 0;
+    if (gap < 0)
+        gap = n;
+    for (k = 0; k < gap; k++)
+        g[k] = part[k];
+    for (k = gap; k < n; k++)
+        g[8 - (n - k)] = part[k];
+    return 0;
+}
+
+void ip_key(const char *ip, char out[64])
+{
+    static const char hex[] = "0123456789abcdef";
+    unsigned g[8];
+    size_t n = strlen(ip), o = 0;
+    int k;
+    if (strchr(ip, ':') == NULL || parse_ipv6(ip, g) != 0) {
+        if (n > 63)
+            n = 63;
+        memcpy(out, ip, n);
+        out[n] = '\0';
+        return;
+    }
+    if (g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 && g[4] == 0 && g[5] == 0xffff) {
+        /* IPv4-mapped: the IPv4 address itself. */
+        buf b;
+        buf_init(&b, 64);
+        for (k = 0; k < 4; k++) {
+            if (k)
+                buf_putc(&b, '.');
+            buf_put_u64(&b, (g[6 + k / 2] >> (k % 2 ? 0 : 8)) & 0xff);
+        }
+        memcpy(out, b.p, b.len);
+        out[b.len] = '\0';
+        buf_free(&b);
+        return;
+    }
+    for (k = 0; k < 4; k++) {
+        int shift;
+        for (shift = 12; shift >= 0; shift -= 4)
+            out[o++] = hex[(g[k] >> shift) & 15];
+        out[o++] = ':';
+    }
+    memcpy(out + o, ":/64", 5);
+}
+
+void client_key(const web *w, const http_req *r, char out[64])
 {
     char ip[64];
-    long long now = loop_now_ms();
-    int i, slot = -1, oldest = 0;
     client_ip(w, r, ip);
+    ip_key(ip, out);
+}
+
+static void rate_refill(rate_slot *s, long long now)
+{
+    if (now > s->last_ms)
+        s->tokens += (double)(now - s->last_ms) / 1000.0 * RATE_PER_SEC;
+    if (s->tokens > RATE_BURST)
+        s->tokens = RATE_BURST;
+    s->last_ms = now;
+}
+
+int rate_allow_key(web *w, const char *key, long long now)
+{
+    int i, slot = -1, idle = -1;
+    rate_slot *s;
     for (i = 0; i < RATE_SLOTS; i++) {
-        if (strcmp(w->rate[i].ip, ip) == 0) {
+        rate_slot *c = &w->rate[i];
+        if (c->ip[0] && strcmp(c->ip, key) == 0) {
             slot = i;
             break;
         }
-        if (w->rate[i].last_ms < w->rate[oldest].last_ms)
-            oldest = i;
+        /* A slot may be reused only once its bucket would be full again:
+         * reusing a slot then loses nothing. Evicting a busy slot would hand
+         * a fresh burst to whoever cycles through more keys than slots. */
+        if (!c->ip[0] || c->tokens + (double)(now - c->last_ms) / 1000.0 * RATE_PER_SEC >= RATE_BURST) {
+            if (idle < 0 || c->last_ms < w->rate[idle].last_ms)
+                idle = i;
+        }
     }
-    if (slot < 0) {
-        slot = oldest; /* evict the least recently seen address */
-        memcpy(w->rate[slot].ip, ip, sizeof ip);
-        w->rate[slot].tokens = RATE_BURST;
+    if (slot >= 0) {
+        s = &w->rate[slot];
+        rate_refill(s, now);
+    } else if (idle >= 0) {
+        s = &w->rate[idle];
+        memset(s, 0, sizeof *s);
+        memcpy(s->ip, key, strlen(key) + 1);
+        s->tokens = RATE_BURST;
+        s->last_ms = now;
     } else {
-        w->rate[slot].tokens += (double)(now - w->rate[slot].last_ms) / 1000.0 * RATE_PER_SEC;
-        if (w->rate[slot].tokens > RATE_BURST)
-            w->rate[slot].tokens = RATE_BURST;
+        /* Every slot is busy: newcomers share one bucket. */
+        s = &w->rate_overflow;
+        if (s->last_ms == 0) {
+            s->tokens = RATE_BURST;
+            s->last_ms = now;
+        }
+        rate_refill(s, now);
     }
-    w->rate[slot].last_ms = now;
-    if (w->rate[slot].tokens < 1.0)
+    if (s->tokens < 1.0)
         return 0;
-    w->rate[slot].tokens -= 1.0;
+    s->tokens -= 1.0;
     return 1;
+}
+
+int rate_allow(web *w, const http_req *r)
+{
+    char key[64];
+    client_key(w, r, key);
+    return rate_allow_key(w, key, loop_now_ms());
 }
 
 int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, const char *json_429)
@@ -222,9 +487,9 @@ int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, const 
     wreq *q;
     if (!rate_allow(w, r)) {
         if (json_429)
-            http_respond(r, 429, "application/json", "Retry-After: 60\r\n", json_429, strlen(json_429));
+            http_respond(r, 429, "application/json", "Retry-After: 60\r\n" NOSNIFF, json_429, strlen(json_429));
         else
-            http_respond(r, 429, "text/plain; charset=utf-8", "Retry-After: 60\r\n",
+            http_respond(r, 429, "text/plain; charset=utf-8", "Retry-After: 60\r\n" NOSNIFF,
                          "Too many sign-in attempts. Wait a minute and try again.\n", 56);
         return 0;
     }
