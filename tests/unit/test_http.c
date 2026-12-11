@@ -225,9 +225,107 @@ static void test_trickled_body(void)
     hs_stop(&h);
 }
 
+/* ---- accept ---- */
+
+static void on_ready(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    (void)l;
+    (void)s;
+    (void)ev;
+    *(int *)ud = 1;
+}
+
+/* Wait up to ms for s alone to become readable. */
+static void wait_sock(sock_t s, int ms)
+{
+    loop *l = loop_new();
+    int ready = 0;
+    loop_add(l, s, LOOP_READ, on_ready, &ready);
+    loop_run_once(l, ms);
+    loop_free(l);
+}
+
+static void test_accept_batch(void)
+{
+    hs h;
+    http_config cfg;
+    sock_t cs[100];
+    int i, closed = 0, done[100];
+    char b;
+    http_config_defaults(&cfg);
+    cfg.max_conns_per_ip = 0; /* refuse everyone: each accept closes */
+    T_CASE("a connect flood is accepted in bounded batches");
+    T_EQ_INT(hs_start(&h, &cfg), 0);
+    for (i = 0; i < 100; i++) {
+        cs[i] = sock_connect_loopback(h.port);
+        sock_set_nonblocking(cs[i]);
+        done[i] = 0;
+    }
+    pass(&h, 500);
+    for (i = 0; i < 100; i++) {
+        long r;
+        int k;
+        for (k = 0; k < 20; k++) { /* the FIN may take a moment */
+            r = sock_recv(cs[i], &b, 1);
+            if (r != -1)
+                break;
+            wait_sock(cs[i], 5); /* without running the server's loop */
+        }
+        if (r == 0 || r == -2) {
+            done[i] = 1;
+            closed++;
+        }
+    }
+    T_ASSERT(closed >= 1 && closed <= 64);
+    for (i = 0; i < 20; i++)
+        pass(&h, 50);
+    for (i = 0; i < 100; i++) {
+        int k;
+        for (k = 0; k < 50 && !done[i]; k++) {
+            long r = sock_recv(cs[i], &b, 1);
+            if (r == 0 || r == -2) {
+                done[i] = 1;
+                closed++;
+            } else {
+                pass(&h, 5);
+            }
+        }
+        sock_close(cs[i]);
+    }
+    T_EQ_INT(closed, 100);
+    hs_stop(&h);
+}
+
+static void test_trusted_proxy_cap(void)
+{
+    hs h;
+    http_config cfg;
+    sock_t a, b;
+    char got[1024];
+    int closed;
+    http_config_defaults(&cfg);
+    cfg.max_conns_per_ip = 0;
+    cfg.max_conns = 1;
+    cfg.trusted_proxy = "127.0.0.1";
+    T_CASE("a trusted proxy is exempt from the per-address cap, not the global one");
+    T_EQ_INT(hs_start(&h, &cfg), 0);
+    a = client(&h);
+    send_all(&h, a, "GET /p HTTP/1.1\r\n\r\n", 19);
+    read_until(&h, a, got, sizeof got, "GET /p", 1, 2000, &closed);
+    T_ASSERT(strstr(got, "200 OK") != NULL);
+    b = client(&h);
+    read_until(&h, b, got, sizeof got, NULL, 0, 1000, &closed);
+    T_EQ_INT(closed, 1); /* max_conns = 1 */
+    sock_close(a);
+    sock_close(b);
+    hs_stop(&h);
+}
+
 void suite_http(void)
 {
     test_dispatch_budget();
     test_pipelined_bodies();
     test_trickled_body();
+    test_accept_batch();
+    test_trusted_proxy_cap();
 }

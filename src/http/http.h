@@ -31,8 +31,11 @@ typedef struct {
     size_t out_limit;          /* per connection, default 32 MiB */
     int idle_timeout_ms;       /* keep-alive idle, default 30 s */
     int head_timeout_ms;       /* time to receive a full request, default 10 s */
-    size_t max_conns;          /* default 1024; extra connections are closed at accept */
-    size_t max_conns_per_ip;   /* default 64 */
+    size_t max_conns;          /* default 1024, at most half the fd limit; extra
+                                  connections are closed at accept */
+    size_t max_conns_per_ip;   /* default 64; IPv6 clients count per /64 */
+    const char *trusted_proxy; /* peer IP exempt from max_conns_per_ip (a reverse
+                                  proxy); NULL = none */
     http_handler handler;
     void *ctx;
 } http_config;

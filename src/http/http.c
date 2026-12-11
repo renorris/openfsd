@@ -39,6 +39,7 @@ struct conn {
     unsigned events;   /* LOOP_READ/LOOP_WRITE currently registered */
     long long last_ms, head_start_ms;
     char ip[64];
+    char group[64];    /* per-address key: the IP, or an IPv6 /64 */
     conn *next, *prev, *grave_next;
 };
 
@@ -56,6 +57,10 @@ struct http_server {
 /* Requests dispatched per connection per loop pass. One client pipelining
  * small requests must not hold the loop thread (and so FSD) for long. */
 #define DISPATCH_BUDGET 16
+/* Connections accepted per listener callback. With a level-triggered loop
+ * the rest wait for the next pass, so a connect flood cannot keep this
+ * callback (and the loop) busy forever. */
+#define ACCEPT_BATCH 64
 
 void http_config_defaults(http_config *c)
 {
@@ -469,12 +474,13 @@ static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
         arm(c);
 }
 
-static size_t per_ip(const http_server *srv, const char *ip)
+/* O(connections), at most max_conns string compares per accept. */
+static size_t per_ip(const http_server *srv, const char *group)
 {
     const conn *c;
     size_t n = 0;
     for (c = srv->all; c; c = c->next)
-        if (strcmp(c->ip, ip) == 0)
+        if (strcmp(c->group, group) == 0)
             n++;
     return n;
 }
@@ -482,14 +488,20 @@ static size_t per_ip(const http_server *srv, const char *ip)
 static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
 {
     http_server *srv = ud;
+    int i;
     (void)ev;
-    for (;;) {
-        char ip[64];
+    for (i = 0; i < ACCEPT_BATCH; i++) {
+        char ip[64], group[64];
         sock_t s = sock_accept(ls, ip, sizeof ip);
         conn *c;
         if (s == SOCK_INVALID)
             return;
-        if (srv->n_conns >= srv->cfg.max_conns || per_ip(srv, ip) >= srv->cfg.max_conns_per_ip) {
+        sock_ip_group(ip, group, sizeof group);
+        /* A trusted reverse proxy carries everyone's connections: only the
+         * global cap applies to it. */
+        if (srv->n_conns >= srv->cfg.max_conns ||
+            (!(srv->cfg.trusted_proxy && strcmp(ip, srv->cfg.trusted_proxy) == 0) &&
+             per_ip(srv, group) >= srv->cfg.max_conns_per_ip)) {
             sock_close(s); /* over the cap: refuse without reading */
             continue;
         }
@@ -501,6 +513,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         c->srv = srv;
         c->sock = s;
         memcpy(c->ip, ip, sizeof c->ip);
+        memcpy(c->group, group, sizeof c->group);
         buf_init(&c->in, srv->cfg.max_head + srv->cfg.max_body);
         buf_init(&c->out, srv->cfg.out_limit);
         c->last_ms = loop_now_ms();
@@ -527,6 +540,15 @@ http_server *http_start(const http_config *cfg, loop *l, int *bound_port)
         return NULL;
     srv->cfg = *cfg;
     srv->l = l;
+    {
+        /* HTTP alone must not use up the descriptors FSD and SQLite need. */
+        size_t fds = sock_fd_limit();
+        if (fds > 0 && srv->cfg.max_conns > fds / 2) {
+            log_warn("http: max_conns %lu is over half the descriptor limit %lu; using %lu",
+                     (unsigned long)srv->cfg.max_conns, (unsigned long)fds, (unsigned long)(fds / 2));
+            srv->cfg.max_conns = fds / 2;
+        }
+    }
     srv->listener = sock_listen(cfg->listen_addr, 128, bound_port);
     if (srv->listener == SOCK_INVALID || loop_add(l, srv->listener, LOOP_READ, on_accept, srv) != 0) {
         log_error("http: cannot listen on %s", cfg->listen_addr);
