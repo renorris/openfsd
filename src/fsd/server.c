@@ -9,6 +9,7 @@
 #include "proto/build.h"
 
 #define IN_LIMIT (FSD_MAX_LINE * 4u)
+#define READ_SLICE (64u * 1024u) /* bytes per readable callback, for fairness */
 #define CLOSE_GRACE_MS 2000
 #define DEFAULT_MOTD "Connected to openfsd"
 
@@ -31,6 +32,8 @@ void fsd_config_defaults(fsd_config *c)
     c->login_burst = 10;
     c->login_per_minute = 10;
     c->auth_concurrency = 8;
+    c->in_rate = 16u * 1024u;
+    c->in_burst = 128u * 1024u;
 }
 
 static long long unix_now(void) { return (long long)time(NULL); }
@@ -90,6 +93,20 @@ static int try_write(session *s)
         buf_consume(&s->out, (size_t)w);
     }
     return 0;
+}
+
+/* Poll for reading unless out of input budget (or flushing a close), and
+ * for writing while output is pending. */
+static void update_events(session *s)
+{
+    unsigned ev = 0;
+    if (s->dead)
+        return;
+    if (!s->read_paused && !(s->state == SESS_CLOSING && s->write_armed))
+        ev |= LOOP_READ;
+    if (s->write_armed)
+        ev |= LOOP_WRITE;
+    loop_set_events(s->srv->l, s->sock, ev);
 }
 
 /* ---- close ----------------------------------------------------------------- */
@@ -194,12 +211,12 @@ void fsd_server_flush(fsd_server *srv)
                 if (s->state == SESS_CLOSING) {
                     sess_close(s, "flushed");
                 } else if (s->write_armed) {
-                    loop_set_events(srv->l, s->sock, LOOP_READ);
                     s->write_armed = 0;
+                    update_events(s);
                 }
             } else if (!s->write_armed) {
-                loop_set_events(srv->l, s->sock, s->state == SESS_CLOSING ? LOOP_WRITE : LOOP_READ | LOOP_WRITE);
                 s->write_armed = 1;
+                update_events(s);
             }
         }
     }
@@ -262,7 +279,8 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         memcpy(s->ip, ip, sizeof s->ip);
         s->state = SESS_IDENT;
         s->cell = -1;
-        s->login_at_ms = s->last_rx_ms = loop_now_ms();
+        s->login_at_ms = s->last_rx_ms = s->in_ms = loop_now_ms();
+        s->in_tokens = (double)srv->cfg.in_burst;
         buf_init(&s->in, IN_LIMIT);
         buf_init(&s->out, srv->cfg.out_limit);
         s->all_next = srv->all;
@@ -634,9 +652,22 @@ static void process_input(session *s)
     }
 }
 
+/* Input budget: a token bucket of bytes. Refilled lazily. */
+static void in_refill(session *s, long long now)
+{
+    const fsd_config *c = &s->srv->cfg;
+    if (now > s->in_ms) {
+        s->in_tokens += (double)(now - s->in_ms) * (double)c->in_rate / 1000.0;
+        if (s->in_tokens > (double)c->in_burst)
+            s->in_tokens = (double)c->in_burst;
+    }
+    s->in_ms = now;
+}
+
 static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
 {
     session *s = ud;
+    size_t total = 0;
     (void)l;
     (void)sock;
     if (ev & LOOP_WRITE) {
@@ -650,19 +681,41 @@ static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
             ;
         return;
     }
-    for (;;) {
+    if (s->read_paused) {
+        /* Only a hang-up or error is reported while paused. */
+        if (ev & LOOP_ERROR)
+            sess_close(s, "hang-up while throttled");
+        return;
+    }
+    /* Read at most READ_SLICE per callback so one fast sender cannot hold
+     * the loop; poll is level-triggered and calls back for the rest. */
+    while (total < READ_SLICE) {
         long r;
+        size_t want;
         if (buf_reserve(&s->in, 4096) != 0) {
             /* A full input buffer without a complete line. */
             sess_fail(s, FSD_ERR_SYNTAX, "Line too long");
             return;
         }
-        r = sock_recv(s->sock, s->in.p + s->in.len, s->in.cap - s->in.len);
+        want = s->in.cap - s->in.len;
+        if (s->srv->cfg.in_rate) {
+            in_refill(s, loop_now_ms());
+            if (s->in_tokens < 1.0) {
+                s->read_paused = 1; /* resumed by fsd_server_tick */
+                update_events(s);
+                return;
+            }
+            if ((double)want > s->in_tokens)
+                want = (size_t)s->in_tokens;
+        }
+        r = sock_recv(s->sock, s->in.p + s->in.len, want);
         if (r > 0) {
             s->in.len += (size_t)r;
+            s->in_tokens -= (double)r;
+            total += (size_t)r;
             s->last_rx_ms = loop_now_ms();
             process_input(s);
-            if (s->dead)
+            if (s->dead || s->state == SESS_CLOSING)
                 return;
             continue;
         }
@@ -731,6 +784,13 @@ void fsd_server_tick(fsd_server *srv)
             if (now > s->close_deadline_ms)
                 sess_close(s, "close deadline");
             break;
+        }
+        if (!s->dead && s->read_paused) {
+            in_refill(s, now);
+            if (s->in_tokens >= 1.0) {
+                s->read_paused = 0;
+                update_events(s);
+            }
         }
     }
     auth_purge(srv, 0);

@@ -42,6 +42,8 @@ typedef struct {
     unsigned login_burst;        /* login attempts per address without waiting */
     unsigned login_per_minute;   /* refill; a successful login gives its attempt back */
     unsigned auth_concurrency;   /* credential checks on the worker pool at once */
+    size_t in_rate;              /* input bytes per second per client */
+    size_t in_burst;             /* input bytes a client may send at once */
 
     fsd_auth_fn auth;
     void *auth_ctx;

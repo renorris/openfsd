@@ -446,10 +446,52 @@ static void login_cases(void)
     mutex_destroy(&counter_mu);
 }
 
+/* ---- input throttle ---- */
+
+static void throttle_cases(void)
+{
+    env e;
+    fsd_config c;
+    tclient p;
+    static char flood[400 * 24];
+    size_t n = 0;
+    int i, got, total;
+    long long deadline;
+
+    T_CASE("sec: input is throttled to in_rate after in_burst, then resumes");
+    env_config(&c);
+    c.in_rate = 4000;
+    c.in_burst = 4000;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    login_pilot(&e, &p, "THR1", 1000, 101);
+    T_ASSERT(online(&e, &p, "THR1"));
+    for (i = 0; i < 400; i++) {
+        memcpy(flood + n, "$PITHR1:SERVER:0000000\r\n", 24);
+        n += 24;
+    }
+    raw(&e, &p, flood, n);
+    got = count_lines(&e, &p, "$POSERVER:THR1:", 30);
+    T_ASSERT(got > 0);
+    T_ASSERT(got < 400); /* 9600 bytes against a 4000-byte burst */
+    total = got;
+    deadline = loop_now_ms() + 8000;
+    while (total < 400 && loop_now_ms() < deadline) {
+        fsd_server_tick(e.srv);
+        total += count_lines(&e, &p, "$POSERVER:THR1:", 10);
+    }
+    T_EQ_INT(total, 400);
+    tc_close(&p);
+    env_stop(&e);
+}
+
 void suite_fsd_sec(void)
 {
     relay_cases();
     metar_cases();
     conn_cap_cases();
     login_cases();
+    throttle_cases();
 }
