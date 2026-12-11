@@ -14,6 +14,7 @@
 #include "crypto/crypto.h"
 #include "db/db.h"
 #include "harness.h"
+#include "sqlite3.h"
 #include "suites.h"
 
 #define GO_SECRET "test-secret-0123456789abcdef0123456789"
@@ -335,6 +336,22 @@ static void test_db_secure_delete(void)
     remove(path);
 }
 
+static void test_db_newer_schema(void)
+{
+    static const char path[] = "build/unit-newer.db";
+    sqlite3 *h = NULL;
+    db *d;
+    T_CASE("db: a schema newer than the binary is refused, not reused");
+    remove(path);
+    T_ASSERT(sqlite3_open(path, &h) == SQLITE_OK &&
+             sqlite3_exec(h, "PRAGMA user_version = 99", NULL, NULL, NULL) == SQLITE_OK);
+    sqlite3_close(h);
+    d = db_open(path);
+    T_ASSERT(d == NULL);
+    db_close(d);
+    remove(path);
+}
+
 static void test_db_and_auth(void)
 {
     db *d = db_open(":memory:");
@@ -444,6 +461,21 @@ static void test_db_and_auth(void)
     T_EQ_INT(auth_api_token_check(&a, slice_cstr(tok), &got), 0);
     T_EQ_INT(got.cid, cid);
     T_ASSERT(auth_api_token_check(&a, slice_cstr("ofsd_nope"), &got) != 0);
+    T_CASE("api tokens: prefix, length and expiry");
+    {
+        char tok2[64], big[200];
+        long long id2;
+        T_ASSERT(auth_api_token_check(&a, slice_cstr("ofsd_"), &got) != 0);
+        T_ASSERT(auth_api_token_check(&a, slice_cstr(tok + 5), &got) != 0); /* without prefix */
+        T_ASSERT(auth_api_token_check(&a, slice_make(tok, strlen(tok) - 1), &got) != 0);
+        memset(big, 'A', sizeof big);
+        memcpy(big, tok, strlen(tok));
+        T_ASSERT(auth_api_token_check(&a, slice_make(big, sizeof big), &got) != 0);
+        T_EQ_INT(auth_api_token_create(&a, cid, "old", (long long)time(NULL) - 1, tok2, &id2), 0);
+        T_ASSERT(auth_api_token_check(&a, slice_cstr(tok2), &got) != 0); /* expired */
+        T_ASSERT(strcmp(tok, tok2) != 0);
+        T_EQ_INT(db_token_delete(d, id2, cid), 0);
+    }
     T_EQ_INT(db_token_list(d, cid, toks, 4, &n), 0);
     T_EQ_INT(n, 1);
     T_ASSERT(toks[0].last_used_at > 0);
@@ -554,5 +586,6 @@ void suite_app(void)
     test_password_policy();
     test_db_file_mode();
     test_db_secure_delete();
+    test_db_newer_schema();
     test_db_and_auth();
 }
