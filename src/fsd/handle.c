@@ -144,10 +144,19 @@ void handle_fast_position(fsd_server *srv, session *s, const fsd_packet *p)
     route_ranged(srv, s, TO_VELOCITY, b->p, b->len);
 }
 
+static int all_digits(slice f)
+{
+    size_t i;
+    for (i = 0; i < f.n; i++)
+        if (f.p[i] < '0' || f.p[i] > '9')
+            return 0;
+    return 1;
+}
+
 static void store_frequency(session *s, slice f)
 {
     /* "28550" means 128.550 MHz. */
-    if (f.n == 5) {
+    if (f.n == 5 && all_digits(f)) {
         s->frequency[0] = '1';
         memcpy(s->frequency + 1, f.p, 2);
         s->frequency[3] = '.';

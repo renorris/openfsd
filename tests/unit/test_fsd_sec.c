@@ -88,6 +88,17 @@ static void case_relay(fixture *f)
     T_ASSERT(tc_none(&f->e, &f->p2, "^SEC_CTR"));
 }
 
+static void case_frequency(fixture *f)
+{
+    fsd_online v;
+    T_CASE("sec: a five-character frequency must be digits");
+    T_ASSERT(fsd_find(f->e.srv, slice_cstr("SEC_CTR"), &v) == 0);
+    T_ASSERT(strcmp(v.frequency, "128.550") == 0);
+    tc_send(&f->e, &f->a1, "%SEC_CTR:1<b>2:6:100:5:-40.00000:-100.00000:0");
+    T_ASSERT(fsd_find(f->e.srv, slice_cstr("SEC_CTR"), &v) == 0);
+    T_ASSERT(strcmp(v.frequency, "") == 0);
+}
+
 static void relay_cases(void)
 {
     fixture f;
@@ -106,6 +117,7 @@ static void relay_cases(void)
 
     case_cr_nul(&f);
     case_relay(&f);
+    case_frequency(&f);
 
     tc_close(&f.p1);
     tc_close(&f.p2);
