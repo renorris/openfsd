@@ -7,6 +7,7 @@
 #include "app/auth.h"
 #include "app/settings.h"
 #include "core/json.h"
+#include "crypto/crypto.h"
 #include "db/db.h"
 #include "harness.h"
 #include "suites.h"
@@ -69,6 +70,81 @@ static int read_fixture(const char *path, char *out, size_t cap)
         n--;
     out[n] = '\0';
     return 0;
+}
+
+/* Sign arbitrary header/payload JSON with GO_SECRET, so the parser sees
+ * exactly these bytes behind a valid signature. pad appends '='. */
+static const char *signed_jwt(const char *hdr, const char *pay, int pad)
+{
+    static char tok[2048];
+    unsigned char mac[32];
+    size_t o = 0;
+    o += base64_encode((const unsigned char *)hdr, strlen(hdr), tok + o, 1);
+    tok[o++] = '.';
+    o += base64_encode((const unsigned char *)pay, strlen(pay), tok + o, 1);
+    hmac_sha256(GO_SECRET, strlen(GO_SECRET), tok, o, mac);
+    tok[o++] = '.';
+    o += base64_encode(mac, 32, tok + o, 1);
+    if (pad)
+        tok[o++] = '=';
+    tok[o] = '\0';
+    return tok;
+}
+
+static void test_jwt_strict(void)
+{
+#define H "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"
+#define P0 "{\"iss\":\"openfsd\",\"exp\":2000,\"token_type\":\"access\",\"cid\":5,\"network_rating\":1"
+    static const struct {
+        const char *why, *hdr, *pay;
+    } BAD[] = {
+        /* Go's encoding/json keeps the last duplicate; we used to keep the first. */
+        {"duplicate cid", H, P0 ",\"cid\":6}"},
+        {"duplicate token_type", H, P0 ",\"token_type\":\"refresh\"}"},
+        {"escaped key Go would decode", H, P0 ",\"t\\u006fken_type\":\"refresh\"}"},
+        {"duplicate alg", "{\"alg\":\"HS256\",\"alg\":\"none\"}", P0 "}"},
+        {"crit header", "{\"alg\":\"HS256\",\"crit\":[\"b64\"],\"b64\":false}", P0 "}"},
+        {"header not an object", "[\"HS256\"]", P0 "}"},
+        /* Malformed optional claims used to be ignored. */
+        {"nbf as string", H, P0 ",\"nbf\":\"1500\"}"},
+        {"nbf with exponent", H, P0 ",\"nbf\":1.5e3}"},
+        {"nbf fraction in the future", H, P0 ",\"nbf\":1000.5}"},
+        {"iat as string", H, P0 ",\"iat\":\"x\"}"},
+        {"jti as number", H, P0 ",\"jti\":7}"},
+        {"epoch as string", H, P0 ",\"epoch\":\"7\"}"},
+        {"epoch negative", H, P0 ",\"epoch\":-1}"},
+        {"first_name as number", H, P0 ",\"first_name\":5}"},
+        /* Go's int fields refuse fractions; we used to truncate. */
+        {"cid with fraction", H, "{\"iss\":\"openfsd\",\"exp\":2000,\"token_type\":\"access\",\"cid\":5.9,\"network_rating\":1}"},
+        {"cid as string", H, "{\"iss\":\"openfsd\",\"exp\":2000,\"token_type\":\"access\",\"cid\":\"5\",\"network_rating\":1}"},
+        {"exp missing", H, "{\"iss\":\"openfsd\",\"token_type\":\"access\",\"cid\":5,\"network_rating\":1}"},
+        {"exp beyond int64", H, "{\"iss\":\"openfsd\",\"exp\":99999999999999999999,\"token_type\":\"access\",\"cid\":5,\"network_rating\":1}"},
+        {"exp as string", H, "{\"iss\":\"openfsd\",\"exp\":\"2000\",\"token_type\":\"access\",\"cid\":5,\"network_rating\":1}"},
+        {"empty token_type", H, "{\"iss\":\"openfsd\",\"exp\":2000,\"token_type\":\"\",\"cid\":5,\"network_rating\":1}"},
+        {"payload array", H, "[1]"},
+    };
+    auth_claims got;
+    size_t i;
+    T_CASE("jwt: ambiguous or mistyped claims are rejected even when signed");
+    for (i = 0; i < sizeof BAD / sizeof BAD[0]; i++)
+        if (auth_jwt_verify(GO_SECRET, slice_cstr(signed_jwt(BAD[i].hdr, BAD[i].pay, 0)), 1000, &got) == 0)
+            t_fail(__FILE__, __LINE__, "accepted: %s", BAD[i].why);
+
+    T_CASE("jwt: padded signature segment rejected (golang-jwt is unpadded)");
+    T_ASSERT(auth_jwt_verify(GO_SECRET, slice_cstr(signed_jwt(H, P0 "}", 0)), 1000, &got) == 0);
+    T_ASSERT(auth_jwt_verify(GO_SECRET, slice_cstr(signed_jwt(H, P0 "}", 1)), 1000, &got) != 0);
+
+    T_CASE("jwt: valid optional claims still accepted");
+    T_ASSERT(auth_jwt_verify(GO_SECRET, slice_cstr(signed_jwt(H, P0 ",\"nbf\":999.5,\"iat\":999,\"jti\":\"x\",\"epoch\":3}", 0)),
+                             1000, &got) == 0);
+    T_EQ_INT(got.epoch, 3);
+    T_ASSERT(auth_jwt_verify(GO_SECRET, slice_cstr(signed_jwt(H, "{\"iss\":\"openfsd\",\"exp\":1000.25,\"token_type\":\"fsd\",\"cid\":5,\"network_rating\":1}", 0)),
+                             1000, &got) == 0); /* 1000.25 > 1000 */
+    T_EQ_INT(got.exp, 1001);
+    T_ASSERT(auth_jwt_verify(GO_SECRET, slice_cstr(signed_jwt(H, P0 ",\"kid\":\"k1\",\"aud\":[\"x\"]}", 0)), 1000, &got) == 0);
+    T_EQ_INT(got.epoch, 0); /* absent, as in Go tokens */
+#undef H
+#undef P0
 }
 
 static void test_jwt(void)
@@ -260,5 +336,6 @@ void suite_app(void)
 {
     test_json();
     test_jwt();
+    test_jwt_strict();
     test_db_and_auth();
 }

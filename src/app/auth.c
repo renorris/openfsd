@@ -98,23 +98,76 @@ int auth_looks_like_jwt(slice t)
     return dots == 2;
 }
 
+/* golang-jwt decodes claims with encoding/json, which lets the last of
+ * duplicate keys win and unescapes key names; json_get takes the first and
+ * compares raw bytes. Refuse objects where the two could disagree. */
+static int keys_unambiguous(const json_tok *t, int obj)
+{
+    int i = obj + 1, j, k, m;
+    for (k = 0; k < t[obj].size; k++) {
+        if (t[i].raw.n && memchr(t[i].raw.p, '\\', t[i].raw.n))
+            return 0;
+        for (j = obj + 1, m = 0; m < k; m++) {
+            if (slice_eq(t[j].raw, t[i].raw))
+                return 0;
+            j = t[j + 1].end;
+        }
+        i = t[i + 1].end;
+    }
+    return 1;
+}
+
+/* Claim readers: 0 = present and valid, 1 = absent, -1 = present but the
+ * wrong type or out of range (the token is then rejected, as Go would). */
 static int claim_int(const json_tok *t, int obj, const char *key, int64_t min, int64_t max, int64_t *out)
 {
     int i = json_get(t, obj, key);
     if (i < 0)
+        return 1;
+    return json_int(&t[i], min, max, out) == 0 ? 0 : -1;
+}
+
+/* NumericDate (exp, nbf, iat). Go writes integers; a decimal fraction is
+ * accepted and rounded up, so nbf never opens early. Exponents are refused. */
+static int claim_time(const json_tok *t, int obj, const char *key, int64_t *out)
+{
+    int i = json_get(t, obj, key), frac = 0;
+    json_tok n;
+    size_t k, f;
+    if (i < 0)
+        return 1;
+    n = t[i];
+    if (n.kind != JSON_NUMBER)
         return -1;
-    if (t[i].kind == JSON_NUMBER) {
-        /* Go encodes NumericDate as an integer, but accept "123.0" too. */
-        slice r = t[i].raw;
-        size_t k;
-        for (k = 0; k < r.n; k++)
-            if (r.p[k] == '.') {
-                json_tok tmp = t[i];
-                tmp.raw.n = k;
-                return json_int(&tmp, min, max, out);
-            }
+    for (k = 0; k < n.raw.n; k++) {
+        if (n.raw.p[k] != '.')
+            continue;
+        for (f = k + 1; f < n.raw.n; f++) {
+            if (n.raw.p[f] < '0' || n.raw.p[f] > '9')
+                return -1;
+            frac |= n.raw.p[f] != '0';
+        }
+        n.raw.n = k;
+        break;
     }
-    return json_int(&t[i], min, max, out);
+    if (json_int(&n, 0, INT64_MAX - 1, out) != 0)
+        return -1;
+    *out += frac;
+    return 0;
+}
+
+/* String claim. Overlong values read as empty (names are display-only). */
+static int claim_str(const json_tok *t, int obj, const char *key, char *out, size_t cap)
+{
+    int i = json_get(t, obj, key);
+    out[0] = '\0';
+    if (i < 0)
+        return 1;
+    if (t[i].kind != JSON_STRING)
+        return -1;
+    if (json_string(&t[i], out, cap) != 0)
+        out[0] = '\0';
+    return 0;
 }
 
 int auth_jwt_verify(const char *secret, slice token, long long now, auth_claims *out)
@@ -123,11 +176,13 @@ int auth_jwt_verify(const char *secret, slice token, long long now, auth_claims 
     unsigned char mac[32], sig[40], payload[2048], header[256];
     size_t sig_n, pay_n, hdr_n;
     json_tok t[64];
-    int nt, i;
+    int i;
     int64_t v;
-    char iss[16], alg[16];
+    char iss[16], alg[16], scratch[DB_NAME_MAX];
 
-    if (!auth_looks_like_jwt(token))
+    /* golang-jwt uses unpadded base64url; '=' would let several strings
+     * carry the same signature. */
+    if (!auth_looks_like_jwt(token) || memchr(token.p, '=', token.n))
         return -1;
     dot1 = memchr(token.p, '.', token.n);
     dot2 = memchr(dot1 + 1, '.', token.n - (size_t)(dot1 + 1 - token.p));
@@ -137,30 +192,40 @@ int auth_jwt_verify(const char *secret, slice token, long long now, auth_claims 
     if (sig_n != 32 || !crypto_equal(mac, sig, 32))
         return -1;
 
-    /* Header must say HS256 (reject alg confusion). */
+    /* Header must say HS256 (reject alg confusion) and carry no critical
+     * extensions we would be obliged to understand (RFC 7515 4.1.11). */
     hdr_n = base64_decode(slice_make(token.p, (size_t)(dot1 - token.p)), header, sizeof header);
-    if (hdr_n == 0 || hdr_n == (size_t)-1 || (nt = json_parse(slice_make((char *)header, hdr_n), t, 64)) < 0)
+    if (hdr_n == 0 || hdr_n == (size_t)-1 || json_parse(slice_make((char *)header, hdr_n), t, 64) < 0 ||
+        t[0].kind != JSON_OBJECT || !keys_unambiguous(t, 0) || json_get(t, 0, "crit") >= 0)
         return -1;
     i = json_get(t, 0, "alg");
     if (i < 0 || json_string(&t[i], alg, sizeof alg) != 0 || strcmp(alg, "HS256") != 0)
         return -1;
 
     pay_n = base64_decode(slice_make(dot1 + 1, (size_t)(dot2 - dot1 - 1)), payload, sizeof payload);
-    if (pay_n == 0 || pay_n == (size_t)-1 || (nt = json_parse(slice_make((char *)payload, pay_n), t, 64)) < 0 ||
-        t[0].kind != JSON_OBJECT)
+    if (pay_n == 0 || pay_n == (size_t)-1 || json_parse(slice_make((char *)payload, pay_n), t, 64) < 0 ||
+        t[0].kind != JSON_OBJECT || !keys_unambiguous(t, 0))
         return -1;
 
     memset(out, 0, sizeof *out);
-    i = json_get(t, 0, "iss");
-    if (i < 0 || json_string(&t[i], iss, sizeof iss) != 0 || strcmp(iss, ISSUER) != 0)
+    if (claim_str(t, 0, "iss", iss, sizeof iss) != 0 || strcmp(iss, ISSUER) != 0)
         return -1;
-    if (claim_int(t, 0, "exp", 0, INT64_MAX, &v) != 0 || v <= now)
+    if (claim_time(t, 0, "exp", &v) != 0 || v <= now)
         return -1;
     out->exp = v;
-    if (claim_int(t, 0, "nbf", 0, INT64_MAX, &v) == 0 && v > now)
+    switch (claim_time(t, 0, "nbf", &v)) {
+    case 0:
+        if (v > now)
+            return -1;
+        break;
+    case 1:
+        break;
+    default:
         return -1;
-    i = json_get(t, 0, "token_type");
-    if (i < 0 || json_string(&t[i], out->token_type, sizeof out->token_type) != 0)
+    }
+    if (claim_time(t, 0, "iat", &v) < 0 || claim_str(t, 0, "jti", scratch, sizeof scratch) < 0)
+        return -1;
+    if (claim_str(t, 0, "token_type", out->token_type, sizeof out->token_type) != 0 || !out->token_type[0])
         return -1;
     if (claim_int(t, 0, "cid", -1, 2147483647, &v) != 0)
         return -1;
@@ -168,14 +233,18 @@ int auth_jwt_verify(const char *secret, slice token, long long now, auth_claims 
     if (claim_int(t, 0, "network_rating", -1, 12, &v) != 0)
         return -1;
     out->network_rating = (int)v;
-    if (claim_int(t, 0, "epoch", 0, 2147483647, &v) == 0)
+    switch (claim_int(t, 0, "epoch", 0, 2147483647, &v)) {
+    case 0:
         out->epoch = (int)v;
-    i = json_get(t, 0, "first_name");
-    if (i >= 0 && json_string(&t[i], out->first_name, sizeof out->first_name) != 0)
-        out->first_name[0] = '\0';
-    i = json_get(t, 0, "last_name");
-    if (i >= 0 && json_string(&t[i], out->last_name, sizeof out->last_name) != 0)
-        out->last_name[0] = '\0';
+        break;
+    case 1:
+        break; /* Go tokens: epoch 0 */
+    default:
+        return -1;
+    }
+    if (claim_str(t, 0, "first_name", out->first_name, sizeof out->first_name) < 0 ||
+        claim_str(t, 0, "last_name", out->last_name, sizeof out->last_name) < 0)
+        return -1;
     return 0;
 }
 
