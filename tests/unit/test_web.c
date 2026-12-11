@@ -633,6 +633,9 @@ void suite_web(void)
         char admin[2048];
         req(&st, "GET", "/login", NULL, NULL, resp, sizeof resp);
         T_ASSERT(strstr(resp, "script-src 'self' https://unpkg.com/leaflet@1.9.4/dist/leaflet.js;") != NULL);
+        /* OSM's tile servers refuse requests without a referer: send the origin. */
+        T_ASSERT(strstr(resp, "Referrer-Policy: strict-origin-when-cross-origin\r\n") != NULL);
+        T_ASSERT(strstr(resp, "img-src 'self' data: https://tile.openstreetmap.org ") != NULL);
         T_ASSERT(strstr(resp, "base-uri 'none'") != NULL);
         T_ASSERT(strstr(resp, "frame-ancestors 'none'") != NULL);
         T_ASSERT(strstr(resp, "Strict-Transport-Security") == NULL);

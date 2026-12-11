@@ -14,9 +14,9 @@
 #define HTML_HEADERS                                                                                            \
     "Cache-Control: no-store\r\n" NOSNIFF                                                                       \
     "X-Frame-Options: DENY\r\n"                                                                                 \
-    "Referrer-Policy: same-origin\r\n"                                                                          \
-    "Content-Security-Policy: default-src 'self'; script-src 'self' " LEAFLET "leaflet.js; style-src 'self' "    \
-    LEAFLET "leaflet.css; img-src 'self' data: https://*.tile.openstreetmap.org " LEAFLET "images/; "         \
+    "Referrer-Policy: strict-origin-when-cross-origin\r\n" /* OSM tiles require a referer */                    \
+    "Content-Security-Policy: default-src 'self'; script-src 'self' " LEAFLET "leaflet.js; style-src 'self' "   \
+    LEAFLET "leaflet.css; img-src 'self' data: https://tile.openstreetmap.org " LEAFLET "images/; "             \
     "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\r\n"
 
 static const char *const rating_names[] = {"Inactive", "Suspended", "OBS", "S1", "S2", "S3", "C1",

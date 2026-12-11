@@ -57,7 +57,7 @@ static const char LIVE_JS[] =
     "s.integrity='sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';s.crossOrigin='';"
     "s.onload=function(){var d=document.getElementById('map');d.hidden=false;"
     "map=L.map(d,{worldCopyJump:true}).setView([30,-40],2);"
-    "L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:12,"
+    "L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:12,referrerPolicy:'strict-origin-when-cross-origin',"
     "attribution:'&copy; OpenStreetMap contributors'}).addTo(map);clients.forEach(draw)};"
     "document.head.appendChild(s)}\n"
     "function draw(c){if(!map)return;var m=markers.get(c.callsign);var ll=[c.latitude,c.longitude];"
