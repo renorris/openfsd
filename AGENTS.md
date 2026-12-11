@@ -1,0 +1,65 @@
+# openfsd — rules for agents and contributors
+
+openfsd is being rewritten as **one C99 binary** (FSD server + HTTP API + web UI + SQLite). The plan of
+record is [`docs/design/c99-rewrite.md`](docs/design/c99-rewrite.md); read it before structural changes.
+The Go code (`fsd/`, `web/`, `db/`, `main.go`) is the behavior reference until phase P8 deletes it.
+Do not extend it.
+
+## Build and test
+
+```bash
+make            # ./openfsd
+make test       # unit tests
+make asan       # unit tests under AddressSanitizer + UBSan
+make windows    # mingw-w64 cross build → openfsd.exe
+make hygiene    # no binaries or .research/ tracked
+```
+
+A change is done when `make test`, `make asan` and `make windows` all pass with `-Werror`.
+
+## Layout and dependency direction
+
+| Path | Owns | May include |
+|---|---|---|
+| `src/core/` | slices, buffers, logging, platform compat | libc only |
+| `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
+| `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG | `core/` |
+| `src/net/` | event loop backends, sockets, timers, worker pool | `core/` |
+| `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
+| `src/db/` | SQLite access, schema, migrations | `core/ crypto/`, `third_party/sqlite` |
+| `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
+| `src/web/` | pages, API v1, datafeed | everything above **except** `fsd/` internals (use `fsd/registry.h` only) |
+| `tests/unit/` | unit tests (`suites.h` registers suites) | anything |
+
+## C rules
+
+- C99, `-std=c99 -Wpedantic`. No VLAs, no GNU extensions outside `#if` guards, no C11 headers.
+- Platform code (Win32 vs POSIX) only in `src/core/compat*` and `src/net/`. Everything else is portable.
+- Every buffer that holds network input has a size limit. Use `buf` (sticky `err`) and `slice`; never
+  `strcpy`/`sprintf`/`strcat`/`gets`. `snprintf` only for logs.
+- Parse numbers with `slice_to_*`, not `atoi`/`strtod` (locale and error handling).
+- No `abort()`/`assert()` on input-dependent paths; return an error. `assert` is fine for internal invariants.
+- One event-loop thread owns all session and registry state. Worker threads touch only their job struct
+  and hand results back through the loop's wakeup queue. No locks around the registry.
+- A slow client must never block the loop: sends append to a bounded per-client output buffer, and
+  overflow disconnects that client.
+- Log with `log_*`; no `printf` outside `main.c` and tests.
+
+## Wire-format changes
+
+- Golden fixture under `tests/fixtures/packets/` plus a unit test in `tests/unit/test_proto*.c`.
+- Update the matching page under `docs/` with field table, server behavior, and evidence (see
+  `docs/research/evidence.md`). Examples in docs must be copied from fixtures.
+- Never reorder or silently change bytes the server forwards; the server relays lines verbatim
+  unless the docs say it rewrites them.
+
+## Research inputs
+
+Client binaries (vPilot, VRC, vatSys) live in the gitignored `.research/clients/`. xPilot is open
+source, so read its source rather than a binary. Never commit binaries, decompiled output, or
+`.research/`. Describe what decompiled code does in our own words; don't paste it. Never run client
+binaries or installers.
+
+## Commits
+
+Conventional prefixes (`feat(proto):`, `fix(fsd):`, `docs:`, `build:`, `test:`). One logical change per commit.

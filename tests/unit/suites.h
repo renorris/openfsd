@@ -1,0 +1,13 @@
+/* Register test suites here: one X(name) per tests/unit/test_<name>.c. */
+#ifndef OPENFSD_TEST_SUITES_H
+#define OPENFSD_TEST_SUITES_H
+
+#define TEST_SUITES \
+    X(slice)        \
+    X(buf)
+
+#define X(name) void suite_##name(void);
+TEST_SUITES
+#undef X
+
+#endif

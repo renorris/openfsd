@@ -1,0 +1,36 @@
+name: c
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+      - run: make CC=${{ matrix.cc }}
+      - run: make CC=${{ matrix.cc }} test
+      - run: make CC=${{ matrix.cc }} asan
+      - run: make hygiene
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: make && make test && make asan
+
+  windows-cross:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - run: make windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openfsd-windows
+          path: openfsd.exe
