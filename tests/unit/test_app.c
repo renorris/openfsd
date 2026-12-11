@@ -193,6 +193,51 @@ static void test_jwt(void)
     T_ASSERT(!auth_looks_like_jwt(slice_cstr("hunter22")));
 }
 
+static void test_settings_weak_secret(void)
+{
+    static const char *const weak[] = {"", "x", "0123456789abcdef0123456789abcde"}; /* 0, 1, 31 chars */
+    static const char go_secret[] = "0123456789abcdef0123456789abcdef";             /* main: 32 hex */
+    settings_data sd;
+    char stored[129];
+    size_t i;
+    T_CASE("settings: an empty or short stored JWT secret is replaced at load");
+    for (i = 0; i < sizeof weak / sizeof weak[0]; i++) {
+        db *d = db_open(":memory:");
+        settings *st;
+        T_ASSERT(d != NULL);
+        if (d == NULL)
+            return;
+        T_EQ_INT(db_config_set(d, SETTINGS_KEY_JWT_SECRET, weak[i]), 0);
+        st = settings_load(d);
+        T_ASSERT(st != NULL);
+        if (st) {
+            settings_get(st, &sd);
+            T_EQ_INT(strlen(sd.jwt_secret), 64);
+            T_EQ_INT(db_config_get(d, SETTINGS_KEY_JWT_SECRET, stored, sizeof stored), 0);
+            T_ASSERT(strcmp(stored, sd.jwt_secret) == 0); /* persisted */
+            settings_free(st);
+        }
+        db_close(d);
+    }
+    T_CASE("settings: main's 32-character secret is kept (its tokens keep verifying)");
+    {
+        db *d = db_open(":memory:");
+        settings *st;
+        T_ASSERT(d != NULL);
+        if (d == NULL)
+            return;
+        T_EQ_INT(db_config_set(d, SETTINGS_KEY_JWT_SECRET, go_secret), 0);
+        st = settings_load(d);
+        T_ASSERT(st != NULL);
+        if (st) {
+            settings_get(st, &sd);
+            T_ASSERT(strcmp(sd.jwt_secret, go_secret) == 0);
+            settings_free(st);
+        }
+        db_close(d);
+    }
+}
+
 static void cfg_count(void *ctx, const char *k, const char *v)
 {
     (void)k;
@@ -337,5 +382,6 @@ void suite_app(void)
     test_json();
     test_jwt();
     test_jwt_strict();
+    test_settings_weak_secret();
     test_db_and_auth();
 }

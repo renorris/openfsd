@@ -15,6 +15,10 @@
 #define SETTINGS_KEY_LOCATION "FSD_SERVER_LOCATION"
 #define SETTINGS_KEY_BASE_URL "API_SERVER_BASE_URL"
 
+/* Shortest JWT secret accepted, at load or when set. main generated 32 hex
+ * characters (128 bits); we generate 64. */
+#define SETTINGS_JWT_SECRET_MIN 32
+
 typedef struct {
     char jwt_secret[129];
     char welcome_message[2048];
@@ -26,7 +30,8 @@ typedef struct {
 
 typedef struct settings settings;
 
-/* Load from the DB, filling and persisting defaults (random JWT secret). */
+/* Load from the DB, filling and persisting defaults (random JWT secret). A
+ * stored JWT secret shorter than SETTINGS_JWT_SECRET_MIN is replaced. */
 settings *settings_load(db *d);
 void settings_free(settings *s);
 
