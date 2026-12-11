@@ -8,6 +8,7 @@
     X(proto)        \
     X(crypto)       \
     X(net)          \
+    X(http)         \
     X(fsd)          \
     X(app)          \
     X(web)

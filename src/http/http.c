@@ -33,6 +33,9 @@ struct conn {
     int close_after;   /* close once output drains */
     int dead;
     int in_process;    /* process() is on the stack: do not re-enter */
+    int more;          /* complete requests left over by the dispatch budget */
+    size_t scanned;    /* bytes of the next head already searched for its end */
+    size_t need;       /* bytes the next request needs (head known), or 0 */
     unsigned events;   /* LOOP_READ/LOOP_WRITE currently registered */
     long long last_ms, head_start_ms;
     char ip[64];
@@ -50,6 +53,9 @@ struct http_server {
 
 /* Stop parsing further pipelined requests while this much output is queued. */
 #define OUT_BACKPRESSURE (256u * 1024)
+/* Requests dispatched per connection per loop pass. One client pipelining
+ * small requests must not hold the loop thread (and so FSD) for long. */
+#define DISPATCH_BUDGET 16
 
 void http_config_defaults(http_config *c)
 {
@@ -136,7 +142,9 @@ static size_t in_cap(const conn *c) { return c->srv->cfg.max_head + c->srv->cfg.
  * 413), so pausing lets TCP flow control hold a pipelining client back. */
 static void arm(conn *c)
 {
-    unsigned want = (c->out.len > 0 ? LOOP_WRITE : 0u) | (c->in.len < in_cap(c) ? LOOP_READ : 0u);
+    /* Leftover requests (c->more) poll for writability too: the socket is
+     * almost always writable, so the next pass resumes them. */
+    unsigned want = (c->out.len > 0 || c->more ? LOOP_WRITE : 0u) | (c->in.len < in_cap(c) ? LOOP_READ : 0u);
     if (c->dead)
         return;
     if (want != c->events) {
@@ -217,12 +225,14 @@ static int header_count(const http_req *r, const char *name)
     return n;
 }
 
-/* Find "\r\n\r\n" in the input. Returns head length including it, or 0. */
-static size_t head_len(const buf *b)
+/* Find "\r\n\r\n" in p[0..n). Returns the head length including it, or 0.
+ * Bytes before `from` were already searched, so a head that arrives a byte
+ * at a time costs O(n), not O(n^2). */
+static size_t head_len(const char *p, size_t n, size_t from)
 {
     size_t i;
-    for (i = 3; i < b->len; i++)
-        if (b->p[i] == '\n' && b->p[i - 1] == '\r' && b->p[i - 2] == '\n' && b->p[i - 3] == '\r')
+    for (i = from > 3 ? from : 3; i < n; i++)
+        if (p[i] == '\n' && p[i - 1] == '\r' && p[i - 2] == '\n' && p[i - 3] == '\r')
             return i + 1;
     return 0;
 }
@@ -279,18 +289,29 @@ static int parse_head(http_req *r, size_t hlen, int *version_minor)
     return 0;
 }
 
-static void process_inner(conn *c)
+/* Parse and dispatch buffered requests from c->in starting at *off. */
+static void dispatch(conn *c, size_t *off)
 {
     http_server *srv = c->srv;
-    while (!c->dead && c->req == NULL && !c->close_after && c->in.len > 0 && c->out.len < OUT_BACKPRESSURE) {
-        size_t hlen = head_len(&c->in);
+    int budget = DISPATCH_BUDGET;
+    while (!c->dead && c->req == NULL && !c->close_after && *off < c->in.len && c->out.len < OUT_BACKPRESSURE) {
+        const char *in = c->in.p + *off;
+        size_t avail = c->in.len - *off, hlen;
         http_req *r;
         int minor = 1;
         uint64_t clen = 0;
         slice v;
 
+        if (budget == 0) {
+            c->more = 1; /* resume on the next pass */
+            return;
+        }
+        if (c->need && avail < c->need)
+            return; /* the body is still arriving */
+        hlen = head_len(in, avail, c->scanned);
         if (hlen == 0) {
-            if (c->in.len > srv->cfg.max_head)
+            c->scanned = avail;
+            if (avail > srv->cfg.max_head)
                 reply_error_close(c, 431);
             return;
         }
@@ -304,7 +325,7 @@ static void process_inner(conn *c)
             return;
         }
         buf_init(&r->data, hlen + srv->cfg.max_body);
-        buf_put(&r->data, c->in.p, hlen);
+        buf_put(&r->data, in, hlen);
         if (r->data.err || parse_head(r, hlen, &minor) != 0) {
             free_req(r);
             reply_error_close(c, 400);
@@ -327,8 +348,9 @@ static void process_inner(conn *c)
             reply_error_close(c, 413);
             return;
         }
-        if (c->in.len < hlen + clen) {
-            free_req(r); /* wait for the rest of the body */
+        if (avail < hlen + clen) {
+            free_req(r); /* wait for the rest of the body without reparsing */
+            c->need = hlen + (size_t)clen;
             return;
         }
         {
@@ -341,7 +363,7 @@ static void process_inner(conn *c)
                 ho[i] = (size_t)(r->hname[i].p - r->data.p);
                 vo[i] = (size_t)(r->hval[i].p - r->data.p);
             }
-            buf_put(&r->data, c->in.p + hlen, (size_t)clen);
+            buf_put(&r->data, in + hlen, (size_t)clen);
             if (r->data.err) {
                 free_req(r);
                 reply_error_close(c, 413);
@@ -356,7 +378,12 @@ static void process_inner(conn *c)
             }
             r->body = slice_make(r->data.p + hlen, (size_t)clen);
         }
-        buf_consume(&c->in, hlen + (size_t)clen);
+        /* Consumed once per pass by process_inner: a memmove per request made
+         * a buffer of tiny pipelined requests cost O(n^2). */
+        *off += hlen + (size_t)clen;
+        c->scanned = 0;
+        c->need = 0;
+        budget--;
 
         v = http_header(r, "Connection");
         c->keepalive = minor == 1 ? !ieq(v, "close") : ieq(v, "keep-alive");
@@ -370,6 +397,16 @@ static void process_inner(conn *c)
     }
 }
 
+static void process_inner(conn *c)
+{
+    size_t off = 0;
+    c->more = 0;
+    dispatch(c, &off);
+    /* Handlers never touch c->in, and the connection's memory lives until
+     * http_flush, so this is safe even if c died meanwhile. */
+    buf_consume(&c->in, off);
+}
+
 /* Dispatch buffered requests. Never re-entered: a handler that answers
  * synchronously returns here and the loop above takes the next request, so
  * pipelining cannot grow the stack. */
@@ -380,6 +417,7 @@ static void process(conn *c)
     c->in_process = 1;
     process_inner(c);
     c->in_process = 0; /* c may be dead, but stays allocated until http_flush */
+    arm(c);            /* c->more may need a wakeup */
 }
 
 /* ---- loop callbacks ---- */
