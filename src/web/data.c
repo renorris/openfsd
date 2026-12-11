@@ -85,6 +85,10 @@ static void put_flight_plan(buf *b, const char *fp, const char *transponder)
     buf_putc(b, '}');
 }
 
+/* One client for the public feeds. Fields follow VATSIM's public datafeed:
+ * CID, name and the rating the client connected with are public there too.
+ * The account's maximum rating (and so which CIDs are supervisors or
+ * administrators) is not, and neither is the client's IP address. */
 void put_online_json(buf *b, const fsd_online *o, const char *server_ident)
 {
     buf_puts(b, "{\"kind\":");
@@ -97,8 +101,6 @@ void put_online_json(buf *b, const fsd_online *o, const char *server_ident)
     json_put_string(b, o->real_name);
     buf_puts(b, ",\"network_rating\":");
     buf_put_i64(b, o->rating);
-    buf_puts(b, ",\"max_network_rating\":");
-    buf_put_i64(b, o->max_rating);
     buf_puts(b, ",\"latitude\":");
     buf_put_fixed(b, o->lat, 5);
     buf_puts(b, ",\"longitude\":");

@@ -546,6 +546,20 @@ void suite_web(void)
         pump(&st, 10);
     }
 
+    T_CASE("security: public feeds do not reveal account ratings (staff CIDs)");
+    {
+        sock_t ac = fsd_login(&st, "$IDADM1:SERVER:de1e:Test:1:0:1:1\r\n#APADM1:SERVER:1:adminpass:1:101:2:Admin\r\n");
+        T_EQ_INT((int)fsd_count(st.fsd), 1);
+        req(&st, "GET", "/api/v1/online", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "\"callsign\":\"ADM1\"") != NULL);
+        T_ASSERT(strstr(resp, "max_network_rating") == NULL);
+        T_ASSERT(strstr(resp, "\"network_rating\":1") != NULL);
+        req(&st, "GET", "/api/v1/data/openfsd-data.json", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "max_network_rating") == NULL);
+        sock_close(ac);
+        pump(&st, 10);
+    }
+
     T_CASE("security: password endpoints are rate limited per IP");
     {
         int k, first_429 = 0;

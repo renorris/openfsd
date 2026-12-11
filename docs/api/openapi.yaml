@@ -831,15 +831,20 @@ components:
         last_used_at: { type: [string, "null"], format: date-time }
     ClientBase:
       type: object
-      required: [kind, callsign, cid, name, network_rating, max_network_rating, latitude, longitude, logon_time,
-                 last_updated, server]
+      description: |
+        One connected client. The fields mirror VATSIM's public datafeed: CID, name and the rating the
+        client connected with. v1.0 also published `max_network_rating`, the account's highest rating;
+        it was removed because it revealed which CIDs belong to supervisors and administrators, even
+        when they connect as pilots or observers. IP addresses are never published.
+      required: [kind, callsign, cid, name, network_rating, latitude, longitude, logon_time, last_updated, server]
       properties:
         kind: { type: string, enum: [pilot, atc], description: New. }
         callsign: { $ref: "#/components/schemas/Callsign" }
         cid: { type: integer }
         name: { type: string }
-        network_rating: { $ref: "#/components/schemas/NetworkRating" }
-        max_network_rating: { $ref: "#/components/schemas/NetworkRating" }
+        network_rating:
+          allOf: [{ $ref: "#/components/schemas/NetworkRating" }]
+          description: The rating the client connected with (pilot clients normally send 1).
         latitude: { type: number }
         longitude: { type: number }
         logon_time: { type: string, format: date-time }
