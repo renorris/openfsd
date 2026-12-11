@@ -264,10 +264,19 @@ int auth_check_password(auth *a, int cid, slice password, db_user *u)
     return bcrypt_verify(password, slice_cstr(u->password_hash)) == 1 ? 0 : -1;
 }
 
+const char *auth_password_problem(slice password)
+{
+    if (password.n < AUTH_MIN_PASSWORD)
+        return "password must be at least 8 characters";
+    if (password.n > AUTH_MAX_PASSWORD)
+        return "password must be at most 72 bytes";
+    return NULL;
+}
+
 int auth_hash_password(slice password, char out[DB_HASH_MAX])
 {
     char h[BCRYPT_HASH_LEN + 1];
-    if (bcrypt_hash(password, AUTH_BCRYPT_COST, h) != 0)
+    if (auth_password_problem(password) != NULL || bcrypt_hash(password, AUTH_BCRYPT_COST, h) != 0)
         return -1;
     memcpy(out, h, sizeof h);
     return 0;

@@ -238,6 +238,22 @@ static void test_settings_weak_secret(void)
     }
 }
 
+static void test_password_policy(void)
+{
+    char pw[80], h[DB_HASH_MAX];
+    memset(pw, 'p', sizeof pw);
+    T_CASE("password policy: 8..72 bytes, so bcrypt never silently truncates a new password");
+    T_ASSERT(auth_password_problem(slice_make(pw, 7)) != NULL);
+    T_ASSERT(auth_password_problem(slice_make(pw, 8)) == NULL);
+    T_ASSERT(auth_password_problem(slice_make(pw, 72)) == NULL);
+    T_ASSERT(auth_password_problem(slice_make(pw, 73)) != NULL);
+    T_EQ_INT(auth_hash_password(slice_make(pw, 73), h), -1);
+    T_EQ_INT(auth_hash_password(slice_make(pw, 7), h), -1);
+    T_EQ_INT(auth_hash_password(slice_make(pw, 72), h), 0);
+    /* The truncation the cap prevents: byte 73+ never mattered. */
+    T_ASSERT(bcrypt_verify(slice_make(pw, 80), slice_cstr(h)));
+}
+
 static void cfg_count(void *ctx, const char *k, const char *v)
 {
     (void)k;
@@ -383,5 +399,6 @@ void suite_app(void)
     test_jwt();
     test_jwt_strict();
     test_settings_weak_secret();
+    test_password_policy();
     test_db_and_auth();
 }
