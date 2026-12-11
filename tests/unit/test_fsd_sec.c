@@ -53,7 +53,7 @@ static int count_lines(env *e, tclient *c, const char *prefix, int rounds)
 
 /* A gate the worker-side callbacks block on, and call counters. */
 static mutex_t gate, counter_mu;
-static int metar_calls;
+static int metar_calls, auth_calls;
 
 static int read_counter(int *v)
 {
@@ -75,6 +75,32 @@ static int gated_metar(void *ctx, const char *icao, char *out, size_t cap)
     mutex_unlock(&gate);
     memcpy(out, icao, 5);
     return 0;
+}
+
+static void gated_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
+{
+    (void)ctx;
+    mutex_lock(&counter_mu);
+    auth_calls++;
+    mutex_unlock(&counter_mu);
+    mutex_lock(&gate);
+    mutex_unlock(&gate);
+    memset(out, 0, sizeof *out);
+    if (cid == 1000 && len == 2 && memcmp(secret, "pw", 2) == 0) {
+        out->ok = 1;
+        out->max_rating = 12;
+    }
+}
+
+static void bad_login(env *e, tclient *c, const char *cs, const char *pw)
+{
+    char line[128];
+    tc_connect(e, c);
+    T_ASSERT(tc_expect(e, c, "$DI", NULL, 0) == 0);
+    snprintf(line, sizeof line, "$ID%s:SERVER:de1e:Test:1:0:1000:1", cs);
+    tc_send(e, c, line);
+    snprintf(line, sizeof line, "#AP%s:SERVER:1000:%s:1:101:2:X", cs, pw);
+    tc_send(e, c, line);
 }
 
 /* ---- relay, permission and framing cases (default limits) ---- */
@@ -272,8 +298,158 @@ static void metar_cases(void)
     mutex_destroy(&counter_mu);
 }
 
+/* ---- connection caps ---- */
+
+static void conn_cap_cases(void)
+{
+    env e;
+    fsd_config c;
+    tclient t[4];
+    char line[256];
+    int i;
+
+    T_CASE("sec: per-address connection cap");
+    env_config(&c);
+    c.max_clients_per_ip = 3;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    for (i = 0; i < 3; i++) {
+        tc_connect(&e, &t[i]);
+        T_ASSERT(tc_expect(&e, &t[i], "$DISERVER:CLIENT:", NULL, 0) == 0);
+    }
+    tc_connect(&e, &t[3]);
+    T_ASSERT(tc_expect(&e, &t[3], "$ERserver:unknown:012:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, "Too many connections") != NULL);
+    T_ASSERT(tc_closed(&e, &t[3]));
+    tc_close(&t[3]);
+    tc_close(&t[0]);
+    pump(&e, 10); /* server notices the close */
+    tc_connect(&e, &t[0]);
+    T_ASSERT(tc_expect(&e, &t[0], "$DISERVER:CLIENT:", NULL, 0) == 0);
+    for (i = 0; i < 3; i++)
+        tc_close(&t[i]);
+    env_stop(&e);
+
+    T_CASE("sec: total connection cap");
+    env_config(&c);
+    c.max_clients = 2;
+    c.max_clients_per_ip = 0;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    tc_connect(&e, &t[0]);
+    tc_connect(&e, &t[1]);
+    T_ASSERT(tc_expect(&e, &t[0], "$DI", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &t[1], "$DI", NULL, 0) == 0);
+    tc_connect(&e, &t[2]);
+    T_ASSERT(tc_expect(&e, &t[2], "$ERserver:unknown:012::Server full", NULL, 0) == 0);
+    for (i = 0; i < 3; i++)
+        tc_close(&t[i]);
+    env_stop(&e);
+}
+
+/* ---- login rate limit and the credential-check queue ---- */
+
+static void login_cases(void)
+{
+    env e;
+    fsd_config c;
+    tclient t[4];
+    char line[256];
+    int i;
+
+    mutex_init(&gate);
+    mutex_init(&counter_mu);
+
+    T_CASE("sec: login rate limit per address; successes give their attempt back");
+    env_config(&c);
+    c.auth = gated_auth;
+    c.login_burst = 2;
+    c.login_per_minute = 1;
+    auth_calls = 0;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    for (i = 0; i < 3; i++) { /* three good logins in a row: all refunded */
+        login_pilot(&e, &t[0], "RL1", 1000, 101);
+        T_ASSERT(online(&e, &t[0], "RL1"));
+        tc_close(&t[0]);
+        pump(&e, 10);
+    }
+    bad_login(&e, &t[0], "RL2", "nope");
+    T_ASSERT(tc_expect(&e, &t[0], "$ERserver:RL2:006:", NULL, 0) == 0);
+    tc_close(&t[0]);
+    bad_login(&e, &t[0], "RL3", "nope");
+    T_ASSERT(tc_expect(&e, &t[0], "$ERserver:RL3:006:", NULL, 0) == 0);
+    tc_close(&t[0]);
+    T_EQ_INT(read_counter(&auth_calls), 5);
+    bad_login(&e, &t[0], "RL4", "nope");
+    T_ASSERT(tc_expect(&e, &t[0], "$ERserver:RL4:012:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, "Too many login attempts") != NULL);
+    T_ASSERT(tc_closed(&e, &t[0]));
+    tc_close(&t[0]);
+    login_pilot(&e, &t[0], "RL5", 1000, 101); /* the right password waits too */
+    T_ASSERT(tc_expect(&e, &t[0], "$ERserver:RL5:012:", NULL, 0) == 0);
+    tc_close(&t[0]);
+    T_EQ_INT(read_counter(&auth_calls), 5); /* no bcrypt for refused attempts */
+    env_stop(&e);
+
+    T_CASE("sec: at most auth_concurrency credential checks on the workers");
+    env_config(&c);
+    c.auth = gated_auth;
+    c.auth_concurrency = 1;
+    auth_calls = 0;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    mutex_lock(&gate);
+    login_pilot(&e, &t[0], "AQ1", 1000, 101);
+    login_pilot(&e, &t[1], "AQ2", 1000, 101);
+    login_pilot(&e, &t[2], "AQ3", 1000, 101);
+    login_pilot(&e, &t[3], "AQ4", 1000, 101);
+    for (i = 0; i < 200 && read_counter(&auth_calls) == 0; i++)
+        pump(&e, 1);
+    pump(&e, 20);
+    T_EQ_INT(read_counter(&auth_calls), 1);
+    tc_close(&t[3]); /* gives up while queued */
+    pump(&e, 10);
+    fsd_server_tick(e.srv); /* purges the dead waiter */
+    mutex_unlock(&gate);
+    T_ASSERT(online(&e, &t[0], "AQ1"));
+    T_ASSERT(online(&e, &t[1], "AQ2"));
+    T_ASSERT(online(&e, &t[2], "AQ3"));
+    T_EQ_INT(read_counter(&auth_calls), 3);
+    for (i = 0; i < 3; i++)
+        tc_close(&t[i]);
+
+    T_CASE("sec: queued login still waiting at shutdown is freed");
+    mutex_lock(&gate);
+    login_pilot(&e, &t[0], "AQ5", 1000, 101);
+    login_pilot(&e, &t[1], "AQ6", 1000, 101);
+    for (i = 0; i < 200 && read_counter(&auth_calls) < 4; i++)
+        pump(&e, 1);
+    mutex_unlock(&gate);
+    /* AQ6 is still queued: stop must release it (checked by ASan). main.c's
+     * order: workers first, whose completions must not queue new work. */
+    workers_stop(e.w);
+    fsd_server_stop(e.srv);
+    loop_free(e.l);
+    tc_close(&t[0]);
+    tc_close(&t[1]);
+
+    mutex_destroy(&gate);
+    mutex_destroy(&counter_mu);
+}
+
 void suite_fsd_sec(void)
 {
     relay_cases();
     metar_cases();
+    conn_cap_cases();
+    login_cases();
 }

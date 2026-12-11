@@ -36,6 +36,13 @@ typedef struct {
     double pilot_range_nm;       /* visibility range assumed for pilots */
     double max_vis_range_nm;     /* ATC visibility ranges above this are clamped */
 
+    /* Abuse limits. 0 disables a limit. "Address" groups IPv6 by /64. */
+    size_t max_clients;          /* connections in total */
+    size_t max_clients_per_ip;   /* connections per address */
+    unsigned login_burst;        /* login attempts per address without waiting */
+    unsigned login_per_minute;   /* refill; a successful login gives its attempt back */
+    unsigned auth_concurrency;   /* credential checks on the worker pool at once */
+
     fsd_auth_fn auth;
     void *auth_ctx;
     fsd_metar_fn metar;          /* may be NULL: METAR requests get $ER 9 */

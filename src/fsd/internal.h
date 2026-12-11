@@ -12,6 +12,34 @@
 #define CALLSIGN_MAX 10
 #define NAME_MAX_LEN 96
 #define FSD_MAX_SEC_CENTERS 4
+#define ADDR_KEY_MAX 48
+
+/* ---- per-address limits (limits.c) -------------------------------------- */
+
+/* Connection count and login token bucket for one peer address. IPv6
+ * addresses are grouped by /64, since one host usually holds a whole /64. */
+typedef struct addr_ent addr_ent;
+struct addr_ent {
+    char key[ADDR_KEY_MAX];
+    size_t conns;
+    double login_tokens;
+    long long login_ms;
+    addr_ent *next;
+};
+
+typedef struct addr_table addr_table;
+addr_table *addr_table_new(size_t max_entries);
+void addr_table_free(addr_table *t);
+/* The entry for `ip`, created with a full login bucket if new. When the
+ * table is full an idle entry is recycled; NULL if none is idle. */
+addr_ent *addr_lookup(addr_table *t, const char *ip, double login_burst);
+/* Take one login token (refilling first). 1 if allowed. */
+int addr_login_take(addr_ent *e, long long now_ms, double burst, double per_minute);
+void addr_login_refund(addr_ent *e, double burst);
+/* Free entries with no connections whose login bucket has refilled. */
+void addr_sweep(addr_table *t, long long now_ms, double burst, double per_minute);
+/* "192.0.2.1" stays as is; IPv6 becomes its /64 ("2001:db8:0:1::/64"). */
+void addr_key(const char *ip, char out[ADDR_KEY_MAX]);
 
 typedef enum {
     SESS_IDENT,   /* waiting for $ID and #AA/#AP */
@@ -31,6 +59,7 @@ struct session {
     long long close_deadline_ms; /* SESS_CLOSING: force close after this */
     int pending_jobs;
     int metar_jobs;     /* METAR requests on the worker pool */
+    addr_ent *addr;     /* per-address counters; holds one of addr->conns */
     int write_armed;    /* LOOP_WRITE registered */
     int dirty;          /* in the flush list */
     buf in, out;
@@ -125,7 +154,14 @@ struct fsd_server {
     unsigned long generation;
     struct { fsd_event_fn fn; void *ctx; } subs[8];
     size_t n_subs;
+    size_t n_clients;      /* sessions in `all` */
+    addr_table *addrs;
+    /* Password checks: at most cfg.auth_concurrency on the workers, the
+     * rest wait here in arrival order. */
+    unsigned auth_inflight;
+    struct auth_job *auth_wait, *auth_wait_tail;
     unsigned metar_inflight;
+    int stopping;
 };
 
 /* control.c */
