@@ -1,0 +1,378 @@
+/* End-to-end FSD tests: a real server on loopback, driven by test clients
+ * that speak the wire protocol. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "fsd/control.h"
+#include "fsd/server.h"
+#include "harness.h"
+#include "suites.h"
+#include "net/loop.h"
+#include "net/sock.h"
+#include "net/workers.h"
+
+typedef struct {
+    loop *l;
+    workers *w;
+    fsd_server *srv;
+    int port;
+} env;
+
+typedef struct {
+    sock_t s;
+    char in[16384];
+    size_t n;
+} tclient;
+
+static void test_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
+{
+    (void)ctx;
+    memset(out, 0, sizeof *out);
+    if (len != 2 || memcmp(secret, "pw", 2) != 0)
+        return;
+    if (cid == 1000) {
+        out->ok = 1;
+        out->max_rating = 12;
+    } else if (cid == 1001) {
+        out->ok = 1;
+        out->max_rating = 1;
+    } else if (cid == 1002) {
+        out->ok = 1;
+        out->max_rating = 0; /* suspended */
+    }
+}
+
+static const char *test_motd(void *ctx)
+{
+    (void)ctx;
+    return "Welcome\nSecond line";
+}
+
+static void pump(env *e, int rounds)
+{
+    int i;
+    for (i = 0; i < rounds; i++) {
+        loop_run_once(e->l, 5);
+        fsd_server_flush(e->srv);
+    }
+}
+
+static int env_start(env *e)
+{
+    fsd_config c;
+    memset(e, 0, sizeof *e);
+    fsd_config_defaults(&c);
+    c.listen_addrs[0] = "127.0.0.1:0";
+    c.n_listen = 1;
+    c.server_version = "openfsd-test";
+    c.auth = test_auth;
+    c.motd = test_motd;
+    c.out_limit = 64 * 1024;
+    e->l = loop_new();
+    e->w = workers_start(e->l, 2);
+    if (!e->l || !e->w)
+        return -1;
+    e->srv = fsd_server_start(&c, e->l, e->w, &e->port);
+    return e->srv ? 0 : -1;
+}
+
+static void env_stop(env *e)
+{
+    fsd_server_stop(e->srv);
+    workers_stop(e->w);
+    loop_free(e->l);
+}
+
+static void tc_connect(env *e, tclient *c)
+{
+    memset(c, 0, sizeof *c);
+    c->s = sock_connect_loopback(e->port);
+    sock_set_nonblocking(c->s);
+}
+
+static void tc_send(env *e, tclient *c, const char *line)
+{
+    size_t n = strlen(line);
+    sock_send(c->s, line, n);
+    sock_send(c->s, "\r\n", 2);
+    pump(e, 3);
+}
+
+static void tc_drain(tclient *c)
+{
+    for (;;) {
+        long r;
+        if (c->n >= sizeof c->in - 1)
+            return;
+        r = sock_recv(c->s, c->in + c->n, sizeof c->in - 1 - c->n);
+        if (r <= 0)
+            return;
+        c->n += (size_t)r;
+    }
+}
+
+/* Wait for a line starting with `prefix`; copy it (without CRLF) into out and
+ * consume everything up to and including it. Returns 0 if found. */
+static int tc_expect(env *e, tclient *c, const char *prefix, char *out, size_t cap)
+{
+    int round;
+    size_t plen = strlen(prefix);
+    for (round = 0; round < 400; round++) {
+        size_t start = 0, i;
+        tc_drain(c);
+        for (i = 0; i + 1 < c->n; i++) {
+            if (c->in[i] == '\r' && c->in[i + 1] == '\n') {
+                size_t len = i - start;
+                if (len >= plen && memcmp(c->in + start, prefix, plen) == 0) {
+                    if (out) {
+                        size_t k = len < cap - 1 ? len : cap - 1;
+                        memcpy(out, c->in + start, k);
+                        out[k] = '\0';
+                    }
+                    memmove(c->in, c->in + i + 2, c->n - (i + 2));
+                    c->n -= i + 2;
+                    return 0;
+                }
+                start = i + 2;
+            }
+        }
+        pump(e, 1);
+    }
+    return -1;
+}
+
+/* True if nothing starting with prefix arrives within a few rounds. */
+static int tc_none(env *e, tclient *c, const char *prefix)
+{
+    size_t i, start = 0, plen = strlen(prefix);
+    pump(e, 10);
+    tc_drain(c);
+    for (i = 0; i + 1 < c->n; i++) {
+        if (c->in[i] == '\r' && c->in[i + 1] == '\n') {
+            if (i - start >= plen && memcmp(c->in + start, prefix, plen) == 0)
+                return 0;
+            start = i + 2;
+        }
+    }
+    return 1;
+}
+
+static int tc_closed(env *e, tclient *c)
+{
+    int round;
+    for (round = 0; round < 400; round++) {
+        long r;
+        char tmp[4096];
+        pump(e, 1);
+        r = sock_recv(c->s, tmp, sizeof tmp);
+        if (r == 0 || r == -2)
+            return 1;
+    }
+    return 0;
+}
+
+static void login_pilot(env *e, tclient *c, const char *cs, int cid, int rev)
+{
+    char line[256];
+    tc_connect(e, c);
+    T_ASSERT(tc_expect(e, c, "$DISERVER:CLIENT:openfsd-test:", NULL, 0) == 0);
+    snprintf(line, sizeof line, "$ID%s:SERVER:de1e:Test:1:0:%d:12345", cs, cid);
+    tc_send(e, c, line);
+    snprintf(line, sizeof line, "#AP%s:SERVER:%d:pw:1:%d:2:Test Pilot", cs, cid, rev);
+    tc_send(e, c, line);
+}
+
+static void login_atc(env *e, tclient *c, const char *cs, int cid, int rating)
+{
+    char line[256];
+    tc_connect(e, c);
+    T_ASSERT(tc_expect(e, c, "$DISERVER:CLIENT:openfsd-test:", NULL, 0) == 0);
+    snprintf(line, sizeof line, "$ID%s:SERVER:5fc3:VATSYS:0:1:%d:12345", cs, cid);
+    tc_send(e, c, line);
+    snprintf(line, sizeof line, "#AA%s:SERVER:Test ATC:%d:pw:%d:100", cs, cid, rating);
+    tc_send(e, c, line);
+}
+
+static void tc_close(tclient *c) { sock_close(c->s); }
+
+static void count_cb(void *ctx, const fsd_online *o)
+{
+    (void)o;
+    (*(int *)ctx)++;
+}
+
+typedef struct {
+    int logins, logouts, updates;
+} ev_counts;
+
+static void ev_cb(void *ctx, fsd_event ev, const fsd_online *o)
+{
+    ev_counts *c = ctx;
+    (void)o;
+    if (ev == FSD_EVENT_LOGIN) c->logins++;
+    else if (ev == FSD_EVENT_LOGOUT) c->logouts++;
+    else c->updates++;
+}
+
+void suite_fsd(void)
+{
+    env e;
+    tclient p1, p2, a1, bad;
+    char line[1024];
+    ev_counts evc = {0, 0, 0};
+    fsd_online view;
+    int n;
+
+    if (env_start(&e) != 0) {
+        T_CASE("fsd start");
+        T_ASSERT(0);
+        return;
+    }
+    fsd_subscribe(e.srv, ev_cb, &evc);
+
+    T_CASE("pilot login + MOTD");
+    login_pilot(&e, &p1, "AAL1", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p1, "#TMserver:AAL1:Welcome", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p1, "#TMserver:AAL1:Second line", NULL, 0) == 0);
+    T_EQ_INT(fsd_count(e.srv), 1);
+    T_EQ_INT(evc.logins, 1);
+
+    T_CASE("bad password -> $ER 006 and close");
+    tc_connect(&e, &bad);
+    T_ASSERT(tc_expect(&e, &bad, "$DI", NULL, 0) == 0);
+    tc_send(&e, &bad, "$IDBAD1:SERVER:de1e:Test:1:0:1000:1");
+    tc_send(&e, &bad, "#APBAD1:SERVER:1000:nope:1:101:2:X");
+    T_ASSERT(tc_expect(&e, &bad, "$ERserver:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, ":006:") != NULL);
+    T_ASSERT(tc_closed(&e, &bad));
+    tc_close(&bad);
+
+    T_CASE("suspended -> $ER 013");
+    tc_connect(&e, &bad);
+    T_ASSERT(tc_expect(&e, &bad, "$DI", NULL, 0) == 0);
+    tc_send(&e, &bad, "$IDBAD2:SERVER:de1e:Test:1:0:1002:1");
+    tc_send(&e, &bad, "#APBAD2:SERVER:1002:pw:1:101:2:X");
+    T_ASSERT(tc_expect(&e, &bad, "$ERserver:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, ":013:") != NULL);
+    tc_close(&bad);
+
+    T_CASE("observer requesting S1 -> $ER 011");
+    tc_connect(&e, &bad);
+    T_ASSERT(tc_expect(&e, &bad, "$DI", NULL, 0) == 0);
+    tc_send(&e, &bad, "$IDBAD3:SERVER:de1e:Test:1:0:1001:1");
+    tc_send(&e, &bad, "#AABAD3:SERVER:X:1001:pw:2:100");
+    T_ASSERT(tc_expect(&e, &bad, "$ERserver:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, ":011:") != NULL);
+    tc_close(&bad);
+
+    T_CASE("rev 9 accepted (vatSys LocalHost)");
+    login_pilot(&e, &bad, "REV9", 1000, 9);
+    T_ASSERT(tc_expect(&e, &bad, "#TMserver:REV9:Welcome", NULL, 0) == 0);
+    tc_close(&bad);
+    T_ASSERT(tc_expect(&e, &p1, "#DPREV9:1000", NULL, 0) == 0);
+
+    T_CASE("callsign in use -> $ER 001");
+    login_pilot(&e, &bad, "AAL1", 1000, 101);
+    T_ASSERT(tc_expect(&e, &bad, "$ERserver:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, ":001:") != NULL);
+    tc_close(&bad);
+
+    T_CASE("ATC login; valid-ATC query before first position answers Y");
+    login_atc(&e, &a1, "SAN_TWR", 1000, 5);
+    T_ASSERT(tc_expect(&e, &a1, "#TMserver:SAN_TWR:Welcome", NULL, 0) == 0);
+    tc_send(&e, &a1, "$CQSAN_TWR:SERVER:ATC:SAN_TWR");
+    T_ASSERT(tc_expect(&e, &a1, "$CRSERVER:SAN_TWR:ATC:Y:SAN_TWR", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p1, "#AASAN_TWR:SERVER:Test ATC:1000::5:100", NULL, 0) == 0);
+
+    T_CASE("SERVER CAPS and IP");
+    tc_send(&e, &a1, "$CQSAN_TWR:SERVER:CAPS");
+    T_ASSERT(tc_expect(&e, &a1, "$CRSERVER:SAN_TWR:CAPS:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, "SECPOS=1") != NULL);
+    tc_send(&e, &a1, "$CQSAN_TWR:SERVER:IP");
+    T_ASSERT(tc_expect(&e, &a1, "$CRSERVER:SAN_TWR:IP:127.0.0.1", NULL, 0) == 0);
+
+    T_CASE("positions route in range");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:32.73000:-117.19000:400:120:0:0");
+    tc_send(&e, &a1, "%SAN_TWR:18700:4:50:5:32.73356:-117.18967:0");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0");
+    T_ASSERT(tc_expect(&e, &a1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p1, "%SAN_TWR:18700:4:50:5:32.73356:-117.18967:0", NULL, 0) == 0);
+    T_ASSERT(fsd_find(e.srv, slice_cstr("SAN_TWR"), &view) == 0);
+    T_ASSERT(strcmp(view.frequency, "118.700") == 0);
+    T_EQ_INT(view.facility, 4);
+    T_ASSERT(fsd_find(e.srv, slice_cstr("AAL1"), &view) == 0);
+    T_EQ_INT(view.altitude, 500);
+    T_ASSERT(evc.updates >= 2);
+
+    T_CASE("far pilot does not see local traffic");
+    login_pilot(&e, &p2, "DAL2", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:Welcome", NULL, 0) == 0);
+    tc_send(&e, &p2, "@N:DAL2:1200:1:51.47000:-0.45000:500:120:0:0");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:32.74100:-117.19000:600:120:0:0");
+    T_ASSERT(tc_none(&e, &p2, "@N:AAL1"));
+
+    T_CASE("radio text on frequency reaches tuned ATC only in range");
+    tc_send(&e, &p1, "#TMAAL1:@18700:hello tower");
+    T_ASSERT(tc_expect(&e, &a1, "#TMAAL1:@18700:hello tower", NULL, 0) == 0);
+    T_ASSERT(tc_none(&e, &p2, "#TMAAL1:@18700"));
+
+    T_CASE("private message, unknown callsign -> $ER 007");
+    tc_send(&e, &p1, "#TMAAL1:DAL2:hi there: colons kept");
+    T_ASSERT(tc_expect(&e, &p2, "#TMAAL1:DAL2:hi there: colons kept", NULL, 0) == 0);
+    tc_send(&e, &p1, "#TMAAL1:NOBODY:hi");
+    T_ASSERT(tc_expect(&e, &p1, "$ERserver:AAL1:007:", NULL, 0) == 0);
+
+    T_CASE("source spoofing -> $ER 005");
+    tc_send(&e, &p1, "#TMDAL2:AAL1:spoof");
+    T_ASSERT(tc_expect(&e, &p1, "$ERserver:AAL1:005:", NULL, 0) == 0);
+
+    T_CASE("flight plan: no plan -> $ER 008 with param, then plan relayed");
+    tc_send(&e, &a1, "$CQSAN_TWR:SERVER:FP:AAL1");
+    T_ASSERT(tc_expect(&e, &a1, "$ERserver:SAN_TWR:008:AAL1:", NULL, 0) == 0);
+    tc_send(&e, &p1, "$FPAAL1:*A:I:B738/L:450:KSAN:1800:0:35000:KJFK:5:0:6:30:KBOS:remarks:ROUTE");
+    T_ASSERT(tc_expect(&e, &a1, "$FPAAL1:*A:I:B738/L:450:KSAN:1800:0:35000:KJFK:5:0:6:30:KBOS:remarks:ROUTE", NULL,
+                       0) == 0);
+    tc_send(&e, &a1, "$CQSAN_TWR:SERVER:FP:AAL1");
+    T_ASSERT(tc_expect(&e, &a1, "$FPAAL1:*A:I:B738/L", NULL, 0) == 0);
+
+    T_CASE("ping SERVER -> pong");
+    tc_send(&e, &p1, "$PIAAL1:SERVER:12345");
+    T_ASSERT(tc_expect(&e, &p1, "$POSERVER:AAL1:12345", NULL, 0) == 0);
+
+    T_CASE("unknown packet type -> $ER 004 but stays connected");
+    tc_send(&e, &p1, "!!garbage");
+    T_ASSERT(tc_expect(&e, &p1, "$ERserver:AAL1:004:", NULL, 0) == 0);
+
+    T_CASE("control API: count, message, broadcast");
+    n = 0;
+    fsd_each_online(e.srv, count_cb, &n);
+    T_EQ_INT(n, 3);
+    T_EQ_INT(fsd_message(e.srv, slice_cstr("AAL1"), "direct note"), 0);
+    T_ASSERT(tc_expect(&e, &p1, "#TMserver:AAL1:direct note", NULL, 0) == 0);
+    fsd_broadcast(e.srv, "maintenance soon");
+    pump(&e, 3);
+    T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:maintenance soon", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &a1, "#TMserver:SAN_TWR:maintenance soon", NULL, 0) == 0);
+
+    T_CASE("control API: kick sends $!! with reason, delete broadcast");
+    T_EQ_INT(fsd_kick(e.srv, slice_cstr("DAL2"), "behave"), 0);
+    pump(&e, 3);
+    T_ASSERT(tc_expect(&e, &p2, "$!!SERVER:DAL2:behave", NULL, 0) == 0);
+    T_ASSERT(tc_closed(&e, &p2));
+    T_EQ_INT(fsd_count(e.srv), 2);
+    T_ASSERT(fsd_kick(e.srv, slice_cstr("NOBODY"), "x") != 0);
+
+    T_CASE("control API: disconnect by CID");
+    T_EQ_INT(fsd_disconnect_cid(e.srv, 1000, "account suspended"), 2);
+    pump(&e, 3);
+    T_ASSERT(tc_expect(&e, &p1, "$!!SERVER:AAL1:account suspended", NULL, 0) == 0);
+    T_ASSERT(tc_closed(&e, &p1));
+    T_ASSERT(tc_closed(&e, &a1));
+    T_EQ_INT(fsd_count(e.srv), 0);
+    T_ASSERT(evc.logouts >= 3);
+
+    tc_close(&p1);
+    tc_close(&p2);
+    tc_close(&a1);
+    env_stop(&e);
+}

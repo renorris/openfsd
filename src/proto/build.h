@@ -16,7 +16,7 @@ void fsd_put_text(buf *b, slice s);
 
 /* $DISERVER:CLIENT:<version>:<challenge> */
 void fsd_build_server_ident(buf *b, slice version, slice initial_challenge);
-/* $ERserver:<to>:<code>:<param>:<message> */
+/* $ERserver:<to>:<code, 3 digits>:<param>:<message> */
 void fsd_build_error(buf *b, slice to, int code, slice param, slice message);
 /* #TM<from>:<to>:<message> */
 void fsd_build_text(buf *b, slice from, slice to, slice message);
@@ -32,6 +32,8 @@ void fsd_build_send_fast(buf *b, slice to, int enabled);
 void fsd_build_metar(buf *b, slice to, slice metar);
 /* $CRSERVER:<to>:ATC:<Y|N>:<callsign> */
 void fsd_build_cr_atc(buf *b, slice to, int valid, slice callsign);
+/* $CRSERVER:<to>:<type>:<payload> (payload may contain ':') */
+void fsd_build_cr(buf *b, slice to, const char *type, slice payload);
 /* $CRSERVER:<to>:IP:<ip> */
 void fsd_build_cr_ip(buf *b, slice to, slice ip);
 /* $ZRSERVER:<to>:<response> */

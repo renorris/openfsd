@@ -31,10 +31,17 @@ void fsd_build_server_ident(buf *b, slice version, slice initial_challenge)
 
 void fsd_build_error(buf *b, slice to, int code, slice param, slice message)
 {
+    char digits[3];
     buf_puts(b, "$ERserver:");
     fsd_put_field(b, to);
     sep(b);
-    buf_put_i64(b, code);
+    /* FSD formats the code as three digits (%03d); VRC and vatSys expect it. */
+    if (code < 0 || code > 999)
+        code = 0;
+    digits[0] = (char)('0' + code / 100);
+    digits[1] = (char)('0' + code / 10 % 10);
+    digits[2] = (char)('0' + code % 10);
+    buf_put(b, digits, 3);
     sep(b);
     fsd_put_field(b, param);
     sep(b);
@@ -116,6 +123,17 @@ void fsd_build_cr_atc(buf *b, slice to, int valid, slice callsign)
     fsd_put_field(b, to);
     buf_puts(b, valid ? ":ATC:Y:" : ":ATC:N:");
     fsd_put_field(b, callsign);
+    buf_puts(b, CRLF);
+}
+
+void fsd_build_cr(buf *b, slice to, const char *type, slice payload)
+{
+    buf_puts(b, "$CRSERVER:");
+    fsd_put_field(b, to);
+    sep(b);
+    buf_puts(b, type);
+    sep(b);
+    fsd_put_text(b, payload);
     buf_puts(b, CRLF);
 }
 

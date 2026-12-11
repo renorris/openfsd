@@ -7,7 +7,8 @@
     X(buf)          \
     X(proto)        \
     X(crypto)       \
-    X(net)
+    X(net)          \
+    X(fsd)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

@@ -1,0 +1,64 @@
+/* FSD server: public interface used by main.c, the web layer and tests. */
+#ifndef OPENFSD_FSD_SERVER_H
+#define OPENFSD_FSD_SERVER_H
+
+#include <stddef.h>
+
+#include "core/slice.h"
+#include "net/loop.h"
+#include "net/workers.h"
+
+/* ---- authentication backend (runs on worker threads) -------------------- */
+
+typedef struct {
+    int ok;               /* 1 if credentials are valid */
+    int max_rating;       /* highest network rating the account holds */
+    char first_name[64];
+    char last_name[64];
+} fsd_auth_result;
+
+/* Verify `secret` (a plaintext password or a login token) for `cid`.
+ * Called on a worker thread: must be thread-safe and may block. */
+typedef void (*fsd_auth_fn)(void *ctx, int cid, const char *secret, size_t secret_len,
+                            fsd_auth_result *out);
+
+/* Fetch a METAR for `icao` into out (NUL-terminated). Worker thread.
+ * Return 0 on success. */
+typedef int (*fsd_metar_fn)(void *ctx, const char *icao, char *out, size_t out_len);
+
+typedef struct {
+    const char *listen_addrs[8]; /* e.g. ":6809" */
+    size_t n_listen;
+    const char *server_version;  /* sent in $DI, e.g. "openfsd" */
+    size_t out_limit;            /* bytes queued per client before it is dropped */
+    int login_timeout_ms;        /* time to send $ID + #AA/#AP and finish auth */
+    int idle_timeout_ms;         /* disconnect after this long with no input */
+    double pilot_range_nm;       /* visibility range assumed for pilots */
+
+    fsd_auth_fn auth;
+    void *auth_ctx;
+    fsd_metar_fn metar;          /* may be NULL: METAR requests get $ER 9 */
+    void *metar_ctx;
+    /* Welcome text (lines separated by \n), read on the loop thread at login.
+     * NULL or empty sends "Connected to openfsd". */
+    const char *(*motd)(void *ctx);
+    void *motd_ctx;
+} fsd_config;
+
+void fsd_config_defaults(fsd_config *c);
+
+#include "fsd/control.h" /* fsd_server typedef */
+
+/* Bind listeners and register with the loop. Returns NULL on failure.
+ * If bound_ports is non-NULL it receives the actual port per listener. */
+fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bound_ports);
+/* Periodic housekeeping (timeouts, deferred closes). Call about once a second. */
+void fsd_server_tick(fsd_server *s);
+/* Flush queued output. Call after every loop iteration. */
+void fsd_server_flush(fsd_server *s);
+/* Disconnect everyone and free. */
+void fsd_server_stop(fsd_server *s);
+
+/* The web layer uses fsd/control.h for reads, commands and events. */
+
+#endif

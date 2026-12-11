@@ -216,7 +216,9 @@ static void test_build(void)
     EXPECT(fsd_build_server_ident(&b, slice_cstr("openfsd"), slice_cstr("6f70656e667364")),
            "$DISERVER:CLIENT:openfsd:6f70656e667364\r\n");
     EXPECT(fsd_build_error(&b, slice_cstr("unknown"), 6, slice_cstr(""), slice_cstr("Invalid CID/password")),
-           "$ERserver:unknown:6::Invalid CID/password\r\n");
+           "$ERserver:unknown:006::Invalid CID/password\r\n");
+    EXPECT(fsd_build_error(&b, slice_cstr("SAN_GND"), 8, slice_cstr("AAL1"), slice_cstr("No flightplan")),
+           "$ERserver:SAN_GND:008:AAL1:No flightplan\r\n");
     EXPECT(fsd_build_add_pilot(&b, slice_cstr("N7938C"), 100000, 1, 101, 2, slice_cstr("John Doe")),
            "#APN7938C:SERVER:100000::1:101:2:John Doe\r\n");
     EXPECT(fsd_build_add_atc(&b, slice_cstr("RN_OBS"), slice_cstr("John Doe"), 100000, 2, 100),

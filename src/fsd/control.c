@@ -1,0 +1,142 @@
+#include <string.h>
+
+#include "core/log.h"
+#include "fsd/control.h"
+#include "fsd/internal.h"
+#include "proto/build.h"
+
+void fsd_view(const session *s, fsd_online *o)
+{
+    memset(o, 0, sizeof *o);
+    o->callsign = s->callsign;
+    o->cid = s->cid;
+    o->real_name = s->real_name;
+    o->rating = s->rating;
+    o->max_rating = s->max_rating;
+    o->is_atc = s->is_atc;
+    o->proto_rev = s->proto_rev;
+    o->client_name = s->client_name;
+    o->ip = s->ip;
+    o->lat = s->lat;
+    o->lon = s->lon;
+    o->logon_unix = s->logon_unix;
+    o->last_update_unix = s->last_update_unix;
+    o->altitude = s->altitude;
+    o->groundspeed = s->groundspeed;
+    o->heading = s->heading;
+    o->transponder = s->transponder;
+    o->flight_plan = s->flight_plan;
+    o->facility = s->facility;
+    o->vis_range_nm = (int)(s->range_m / METERS_PER_NM + 0.5);
+    o->frequency = s->frequency;
+}
+
+void fsd_emit(fsd_server *srv, fsd_event ev, const session *s)
+{
+    fsd_online o;
+    size_t i;
+    srv->generation++;
+    if (srv->n_subs == 0)
+        return;
+    fsd_view(s, &o);
+    for (i = 0; i < srv->n_subs; i++)
+        srv->subs[i].fn(srv->subs[i].ctx, ev, &o);
+}
+
+void fsd_each_online(fsd_server *srv, fsd_online_fn fn, void *ctx)
+{
+    session *s;
+    for (s = srv->all; s; s = s->all_next) {
+        fsd_online o;
+        if (s->state != SESS_ONLINE)
+            continue;
+        fsd_view(s, &o);
+        fn(ctx, &o);
+    }
+}
+
+int fsd_find(fsd_server *srv, slice callsign, fsd_online *out)
+{
+    session *s = registry_find(srv->reg, callsign);
+    if (s == NULL || s->state != SESS_ONLINE)
+        return -1;
+    fsd_view(s, out);
+    return 0;
+}
+
+size_t fsd_count(fsd_server *srv) { return registry_count(srv->reg); }
+unsigned long fsd_generation(fsd_server *srv) { return srv->generation; }
+
+static void kill_session(fsd_server *srv, session *s, const char *reason)
+{
+    buf_reset(&srv->scratch);
+    buf_puts(&srv->scratch, "$!!SERVER:");
+    fsd_put_field(&srv->scratch, slice_make(s->callsign, s->callsign_len));
+    buf_putc(&srv->scratch, ':');
+    fsd_put_text(&srv->scratch, slice_cstr(reason ? reason : ""));
+    buf_puts(&srv->scratch, "\r\n");
+    sess_send_buf(s, &srv->scratch);
+    sess_close_after_flush(s, "kicked");
+}
+
+int fsd_kick(fsd_server *srv, slice callsign, const char *reason)
+{
+    session *s = registry_find(srv->reg, callsign);
+    if (s == NULL || s->state != SESS_ONLINE)
+        return -1;
+    log_info("fsd: kicking %s: %s", s->callsign, reason ? reason : "");
+    kill_session(srv, s, reason);
+    return 0;
+}
+
+int fsd_disconnect_cid(fsd_server *srv, int cid, const char *reason)
+{
+    session *s, *next;
+    int n = 0;
+    for (s = srv->all; s; s = next) {
+        next = s->all_next;
+        if (s->cid == cid && (s->state == SESS_ONLINE || s->state == SESS_AUTH)) {
+            if (s->state == SESS_ONLINE)
+                kill_session(srv, s, reason);
+            else
+                sess_close(s, reason);
+            n++;
+        }
+    }
+    return n;
+}
+
+static void send_text(fsd_server *srv, session *s, const char *text)
+{
+    buf_reset(&srv->scratch);
+    fsd_build_text(&srv->scratch, slice_cstr("server"), slice_make(s->callsign, s->callsign_len),
+                   slice_cstr(text));
+    sess_send_buf(s, &srv->scratch);
+}
+
+void fsd_broadcast(fsd_server *srv, const char *text)
+{
+    session *s;
+    for (s = srv->all; s; s = s->all_next)
+        if (s->state == SESS_ONLINE)
+            send_text(srv, s, text);
+}
+
+int fsd_message(fsd_server *srv, slice callsign, const char *text)
+{
+    session *s = registry_find(srv->reg, callsign);
+    if (s == NULL || s->state != SESS_ONLINE)
+        return -1;
+    send_text(srv, s, text);
+    return 0;
+}
+
+int fsd_subscribe(fsd_server *srv, fsd_event_fn fn, void *ctx)
+{
+    if (srv->n_subs >= sizeof srv->subs / sizeof srv->subs[0])
+        return -1;
+    srv->subs[srv->n_subs].fn = fn;
+    srv->subs[srv->n_subs].ctx = ctx;
+    srv->n_subs++;
+    return 0;
+}
