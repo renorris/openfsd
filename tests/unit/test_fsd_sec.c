@@ -61,6 +61,33 @@ static void case_cr_nul(fixture *f)
     T_ASSERT(tc_expect(&f->e, &f->p2, "#TMCRA1:CRB1:still fine", NULL, 0) == 0);
 }
 
+static void case_relay(fixture *f)
+{
+    T_CASE("sec: a pilot's $CQ to * is refused; a controller's NEWINFO to * is relayed");
+    tc_send(&f->e, &f->p1, "$CQCRA1:*:ACC:{\"config\":{\"lights\":1}}");
+    T_ASSERT(tc_expect(&f->e, &f->p1, "$ERserver:CRA1:014:", NULL, 0) == 0);
+    T_ASSERT(tc_none(&f->e, &f->p2, "$CQCRA1:*"));
+    login_atc(&f->e, &f->a1, "SEC_CTR", 1000, 5);
+    T_ASSERT(online(&f->e, &f->a1, "SEC_CTR"));
+    tc_send(&f->e, &f->a1, "$CQSEC_CTR:*:NEWINFO");
+    T_ASSERT(tc_expect(&f->e, &f->p2, "$CQSEC_CTR:*:NEWINFO", NULL, 0) == 0);
+
+    T_CASE("sec: ATC and IP answers are not relayed between clients");
+    tc_send(&f->e, &f->p1, "$CRCRA1:CRB1:ATC:Y:FAKE_CTR");
+    tc_send(&f->e, &f->p1, "$CRCRA1:CRB1:IP:203.0.113.9");
+    tc_send(&f->e, &f->p1, "$CQCRA1:CRB1:ATC:FAKE_CTR");
+    T_ASSERT(tc_none(&f->e, &f->p2, "$CRCRA1"));
+    T_ASSERT(tc_none(&f->e, &f->p2, "$CQCRA1"));
+    tc_send(&f->e, &f->p1, "$CQCRA1:CRB1:RN"); /* ordinary relays still work */
+    T_ASSERT(tc_expect(&f->e, &f->p2, "$CQCRA1:CRB1:RN", NULL, 0) == 0);
+
+    T_CASE("sec: controllers' fast positions are not relayed");
+    tc_send(&f->e, &f->a1, "%SEC_CTR:28550:6:100:5:-40.00000:-100.00000:0");
+    T_ASSERT(tc_expect(&f->e, &f->p2, "%SEC_CTR", NULL, 0) == 0);
+    tc_send(&f->e, &f->a1, "^SEC_CTR:-40.0:-100.0:100.00:0.00:0:0:0:0:0:0:0:0.00");
+    T_ASSERT(tc_none(&f->e, &f->p2, "^SEC_CTR"));
+}
+
 static void relay_cases(void)
 {
     fixture f;
@@ -78,9 +105,11 @@ static void relay_cases(void)
     tc_send(&f.e, &f.p2, "@N:CRB1:1200:1:-40.00000:-100.00000:100:0:0:0");
 
     case_cr_nul(&f);
+    case_relay(&f);
 
     tc_close(&f.p1);
     tc_close(&f.p2);
+    tc_close(&f.a1);
     env_stop(&f.e);
 }
 

@@ -137,7 +137,10 @@ void handle_pilot_position(fsd_server *srv, session *s, const fsd_packet *p)
 
 void handle_fast_position(fsd_server *srv, session *s, const fsd_packet *p)
 {
-    const buf *b = fwd(srv, p);
+    const buf *b;
+    if (s->is_atc) /* like @: controllers do not fly */
+        return;
+    b = fwd(srv, p);
     route_ranged(srv, s, TO_VELOCITY, b->p, b->len);
 }
 
