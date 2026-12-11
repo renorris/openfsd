@@ -343,7 +343,7 @@ static void test_db_and_auth(void)
     settings_data sd;
     auth a;
     unsigned char h[32], csrf[32], csrf2[32];
-    int cid, n, total, count = 0;
+    int cid, n, total, i, count = 0;
     long long exp, id;
     char tok[64];
     db_token toks[4];
@@ -503,6 +503,25 @@ static void test_db_and_auth(void)
         T_EQ_INT(r.ok, 0);
         buf_free(&jb);
         T_EQ_INT(db_user_delete(d, 777), 0);
+    }
+
+    T_CASE("CIDs past INT_MAX are refused, not truncated");
+    {
+        db_user v;
+        memset(&v, 0, sizeof v);
+        v.cid = 2147483647;
+        v.network_rating = 1;
+        memcpy(v.password_hash, "x", 2);
+        T_EQ_INT(db_user_create(d, &v), 0); /* the largest CID that fits */
+        memset(&v, 0, sizeof v);           /* auto-assign: would be 2^31 */
+        v.network_rating = 1;
+        memcpy(v.password_hash, "x", 2);
+        T_ASSERT(db_user_create(d, &v) != 0);
+        T_ASSERT(v.cid >= 0);
+        T_EQ_INT(db_user_list(d, "", 0, list, 4, &n, &total), 0);
+        for (i = 0; i < n; i++)
+            T_ASSERT(list[i].cid > 0);
+        T_EQ_INT(db_user_delete(d, 2147483647), 0);
     }
 
     T_CASE("deleting a user cascades");

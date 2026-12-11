@@ -45,6 +45,10 @@ static const char *const migrations[] = {
     "CREATE INDEX api_tokens_cid ON api_tokens(cid);",
     /* 2: per-user token epoch (JWT revocation on password change/demotion) */
     "ALTER TABLE users ADD COLUMN token_epoch INTEGER NOT NULL DEFAULT 0;",
+    /* 3: CIDs are read as C int; refuse any that would not fit (an AFTER
+     * trigger, because an AUTOINCREMENT rowid is not known before insert) */
+    ("CREATE TRIGGER users_cid_range AFTER INSERT ON users "
+     "WHEN NEW.cid < 1 OR NEW.cid > 2147483647 BEGIN SELECT RAISE(ABORT, 'cid out of range'); END;"),
 };
 
 static long long now_unix(void) { return (long long)time(NULL); }

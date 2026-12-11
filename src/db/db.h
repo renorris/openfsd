@@ -15,7 +15,7 @@
 #define DB_NAME_MAX 64
 #define DB_EMAIL_MAX 128
 #define DB_HASH_MAX 64
-#define DB_SCHEMA_VERSION 2
+#define DB_SCHEMA_VERSION 3
 
 typedef struct db db;
 
