@@ -95,9 +95,10 @@ static int split_addr(const char *addr, char *host, size_t hostlen, char *port, 
         memcpy(host, addr, hl);
         host[hl] = '\0';
     }
-    if (strlen(colon + 1) == 0 || strlen(colon + 1) >= portlen)
+    hl = strlen(colon + 1);
+    if (hl == 0 || hl >= portlen)
         return -1;
-    strcpy(port, colon + 1);
+    memcpy(port, colon + 1, hl + 1u);
     return 0;
 }
 
