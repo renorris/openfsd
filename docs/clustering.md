@@ -1,10 +1,10 @@
-# Clustering: the Raft core
+# Clustering
 
 openfsd's cluster mode keeps its shared state (accounts, settings, sector
-claims) in a replicated log. This page describes the consensus layer in
-`src/cluster/`: what it guarantees, how it is used, its wire and disk formats,
-and the simulation suite that tests it. Nothing in the FSD server uses it yet;
-the transport and the replicated SQLite backend build on it.
+claims, token-signing keys) in a replicated log. This page describes how to
+run a group ([Operating a group](#operating-a-group)), the group services the
+servers use, and then the consensus layer in `src/cluster/`: what it
+guarantees, its wire and disk formats, and the simulation suite that tests it.
 
 | File | What it is |
 |---|---|
@@ -13,6 +13,11 @@ the transport and the replicated SQLite backend build on it.
 | `raft_store.h`, `raft_store.c` | Durable log, hard state and snapshot files; an in-memory filesystem for tests |
 | `raft_node.h`, `raft_node.c` | A node: the core driven against storage and a replicated state machine |
 | `kv.h`, `kv.c` | A small key-value state machine used by the tests and the simulation |
+| `rsm.h`, `rsm.c` | The replicated SQLite state machine: operation records, apply, snapshots, the member directory and token keys |
+| `group.h`, `group.c` | A group node on its own thread: Raft over the v2 transport, request forwarding, membership upkeep, the group services |
+| `cnet.h`, `cnet.c` | Cluster message framing, the connection hello, peer lists |
+| `replstore.c` | The replicated store backend (`store_ops`) on top of a group |
+| `admin.h`, `admin.c` | Client side of the admin commands (`openfsd cluster`, the drill driver) |
 
 The implementation is our own and follows the Raft paper and Ongaro's thesis
 ("Consensus: Bridging Theory and Practice", 2014), referred to below as
@@ -20,6 +25,191 @@ The implementation is our own and follows the Raft paper and Ongaro's thesis
 (canonical/raft) is LGPL, and the permissively licensed ones are unmaintained.
 A small in-tree core lets the simulation suite below exercise every line we
 ship.
+
+## Operating a group
+
+A group is three or more members that each run openfsd with the same
+`--cluster-id` and `--peers` list. Every full member serves clients and keeps
+a complete copy of the store; the group stays writable while a majority of
+the voters can reach each other.
+
+| Role | Votes | Store copy | Serves clients | Size |
+|---|---|---|---|---|
+| `voter` | yes | yes | yes (FSD, web, API) | a full server |
+| `witness` | yes | no | no | 1 vCPU, 512 MB: it only stores the log's metadata and votes |
+| `spare` | no (a Raft learner) | yes | yes | a full server; takes a dead voter's vote after `--cluster-spare-after` (5 min) |
+
+Typical shapes: three voters (any one may fail), or two voters and a witness
+(either voter may fail; the witness keeps the tie broken), optionally with a
+spare that replaces a voter that stays dead.
+
+### Flags
+
+| Flag | Default | |
+|---|---|---|
+| `--cluster-id ID` | | the group's name (up to 64 bytes); members of other groups are refused |
+| `--node-id N` | | this member's id; ids are never reused (a member that lost its disk rejoins under a new id) |
+| `--peers LIST` | | `id@ip:port#key[/voter\|/witness\|/spare]`, comma-separated, this node included; numeric addresses, IPv6 in brackets |
+| `--cluster-listen ADDR` | own `--peers` entry | the UDP address the cluster transport binds |
+| `--cluster-dir DIR` | `cluster` | `raft.log`, `raft.snap`, `store.db` (rebuilt at every start), `node.key` |
+| `--cluster-key PATH` | `DIR/node.key` | this member's X25519 key, created on first use |
+| `--cluster-bootstrap` | | found the group (first start of each founder; ignored once the log exists) |
+| `--cluster-spare-after D` | `5m` | `90s`, `10m`, `off` |
+| `--cluster-heartbeat-ms`, `--cluster-election-ms` | 250, 1000 | Raft timing: heartbeats every 250 ms, election timeouts random in 1-2 s |
+
+All have `OPENFSD_CLUSTER_*` environment equivalents (`OPENFSD_CLUSTER_ID`,
+`_NODE_ID`, `_PEERS`, `_LISTEN`, `_DIR`, `_KEY`, `_SPARE_AFTER`). In cluster
+mode `--db` is not used.
+
+Members talk over the v2 transport (`docs/protocol-v2-transport.md`): one
+UDP port per member, Noise IK with every member's static key pinned by
+`--peers`, reliable ordered messages. A connection is accepted only from a key
+the directory lists for the node id it claims. The admin commands use the
+same port and are accepted from any member's key.
+
+### Founding a group
+
+1. On each host, create the key and note the public key:
+
+   ```
+   openfsd cluster key --cluster-dir /var/lib/openfsd/cluster
+   ```
+
+2. Write the peer list once, for example
+   `1@10.0.0.1:7100#<key1>,2@10.0.0.2:7100#<key2>,3@10.0.0.3:7100#<key3>/witness`.
+3. Start every founder with the same `--cluster-id` and `--peers` and
+   `--cluster-bootstrap`. The founders agree on the configuration (the
+   listed voters and witnesses, spares as learners), elect a leader, record
+   the peer list as the member directory, and the leader creates the
+   token-signing key and the first administrator (its password is logged
+   once, on the node that created it).
+4. Later starts need no `--cluster-bootstrap` (it is harmless: a node with a
+   log ignores it).
+
+A member waits at startup until its copy has every committed write
+(a linearizable barrier) before it opens its FSD and web ports.
+
+### Adding, removing, replacing
+
+```
+openfsd cluster status   [--node N]          # the group as N sees it (JSON)
+openfsd cluster add      4@10.0.0.4:7100#<key4>/voter
+openfsd cluster remove   2
+openfsd cluster transfer 3                   # hand leadership to 3
+openfsd cluster rotate-key                   # new token-signing key
+```
+
+Every command takes `--cluster-id`, `--peers` and `--cluster-key` (or
+`--cluster-dir`) like the server and runs on any member's host; it finds a
+member that answers and follows "not leader" answers to the leader.
+
+- **Add:** start the new node first (with the group's `--peers` plus its
+  own entry, no `--cluster-bootstrap`); it waits. `cluster add` records it in
+  the directory; the leader adds it as a learner, sends it a snapshot and the
+  log, and promotes it to voter (or witness) once it has caught up. A spare
+  stays a learner.
+- **Remove:** `cluster remove ID` takes it out of the directory; the leader
+  demotes and removes it one step at a time, and hands leadership away first
+  if it is the one leaving. Removing voters below a majority of what is left
+  is refused by Raft's single-server rule, so remove one at a time.
+- **Disk loss:** a member whose directory is gone must not rejoin under its
+  old id (it could vote twice in a term). Remove the old id, give the host a
+  new id and add it as above.
+- **Spares:** a spare is a learner kept up to date. When a voter or witness
+  has been silent for `--cluster-spare-after`, the leader gives its vote to a
+  caught-up live spare in one directory change: the spare becomes a voter, a
+  dead voter becomes a spare (it catches up as a learner when it returns), a
+  dead witness leaves.
+
+### Failure behaviour
+
+- **One member fails** (three voters, or two voters and a witness): a new
+  leader is elected within one to two election timeouts if the leader was
+  lost; writes in flight are retried by the member that made them and applied
+  once. Clients of the failed member reconnect to another one.
+- **Majority lost: read-only.** Members that cannot reach a majority keep
+  serving what they hold: live traffic, lists, the web pages. They refuse
+  everything that needs the group's authority: new FSD logins ("Logins are
+  paused (server cluster read-only); try again shortly"), API logins and
+  writes (`503` with the reason), sector claims, settings changes. `/readyz` is
+  not ready with the reason `cluster: no leader known (read-only)`, and its
+  `cluster` object shows `"writable": false`. When the majority returns, a
+  leader is elected and writes resume; nothing needs restarting.
+- **A paused or partitioned leader** loses its lease after one election
+  timeout and stops granting authority (Check Quorum), so the other side can
+  elect a new leader without two members acting as leader in one term.
+- **Storage failure** on a member (a failed write or fsync of its log) stops
+  that member from taking part until it is restarted.
+
+`/readyz` carries the group's state on every member:
+
+```json
+{"ready":true,"status":"ready",...,"cluster":{"node":1,"role":"voter","leader":2,"term":7,"writable":true},"reasons":[]}
+```
+
+and `/metrics` adds `openfsd_cluster_*`: term, leader, `is_leader`,
+`writable`, seconds without a leader, elections won, leader and term changes,
+commit and applied index and the apply lag, snapshots saved, restored and
+chunks sent, writes committed, failed and retried, forwarded writes served,
+linearizable reads, and on the leader `openfsd_cluster_replication_lag{node}`
+(entries behind) and `openfsd_cluster_member_last_ack_seconds{node}`.
+
+### Group services (`group.h`)
+
+What the servers build on, callable from any thread (the blocking ones from
+worker threads only):
+
+| Call | |
+|---|---|
+| `group_store` | the replicated store (`store.h`): writes through the log, authority reads linearizable, display reads local |
+| `group_leader`, `group_lease_term` | the leader and term; the fencing term while this node leads with a valid lease (0 otherwise) |
+| `group_sector_claim/hold/release/get` | sector ownership: at most one owner, the sector's `term` is its fencing token and rises on every change of owner; `hold` keeps it for a grace period after its owner disconnected |
+| `group_token_keys`, `group_token_key_rotate` | the token-signing keys (resume tokens, peering tickets), newest first: identical on every member, so tokens survive leader changes |
+| `group_member_add/remove`, `group_transfer` | membership |
+| `group_ready`, `group_metrics`, `group_status_get` | health |
+| `group_propose`, `group_barrier` | a raw operation record; a linearizable read barrier |
+
+### Failure drills
+
+`tests/cluster/drill.sh` runs each failure against real processes: it founds a
+fresh group, writes continuously through it with `build/cluster-driver` (one
+write at a time, retried at the next member after 500 ms without an answer),
+injects the failure, heals it, and verifies that every acknowledged write is
+present exactly once on every member and that all members' copies have the
+same table digests. The longest gap between two acknowledged writes is the
+outage a client saw, including the driver's 500 ms detection time.
+
+Measured on two 16- and 8-vCPU VMs on one host (0.4 ms between them), default
+timing (heartbeat 250 ms, election timeout 1-2 s), 25-30 s of back-to-back
+writes per run (about 2,500-4,000 acknowledged writes a second from one
+writer), December 2026:
+
+| Scenario | What happens | Longest write gap | Verified |
+|---|---|---|---|
+| `kill-leader` | `kill -9` the leader, restart it 10 s later | 1.50 s, 1.54 s; 1.49 s with the leader on the other VM | no acknowledged write lost, copies identical |
+| `kill-follower` | `kill -9` a follower, restart it 10 s later | 0.50 s (the driver's detection time: no outage) | same |
+| `pause-leader` | `SIGSTOP` the leader for 10 s, then `SIGCONT` | 1.70 s | same; the resumed leader steps down |
+| `partition-leader` | nftables drops the leader's cluster traffic for 10 s | 1.20 s; 1.71 s with the leader cut off on the other VM | same; the isolated node reports read-only |
+| `disk-loss` | `kill -9` a follower, wipe its directory, `remove` it, `add` it under a new id | 0.50 s | the new member caught up from a snapshot, copies identical |
+| `spare` | 3 voters + spare, `--cluster-spare-after 10s`: `kill -9` a voter | 0.50 s | spare promoted 11.1 s after the kill, the dead voter demoted at 11.5 s; a second voter then killed, the group kept writing |
+| `witness` | 2 voters + witness: `kill -9` the leader, later the witness too | 1.71 s for the leader; read-only while both were down | the survivor refused writes and linearizable reads, served local reads, `/readyz` not ready; writing again 1.6 s after the restart |
+| `readonly` | 3 voters: `kill -9` two | read-only until they return | API login `503` with the reason, probe as above; writing again within 2 s of the restart |
+
+Failover (a client's write stalled by the loss of the leader) is 1.2-1.7 s
+against a target of 5 s: one election timeout to notice, a PreVote and vote
+round, and up to 0.5 s of the driver's own detection. The deterministic
+simulation adds sweeps across thousands of seeds: 30,000 seeds of the
+key-value model and 9,000 of the replicated SQLite state machine (`-S`) at
+4,000 steps each passed with no failures.
+
+Rerun them with:
+
+```
+make openfsd build/cluster-driver
+tests/cluster/drill.sh all                 # sudo for nftables (partition-leader)
+REMOTE=user@other IP=<this host> REMOTE_IP=<other host> REMOTE_DIR=<checkout> \
+  tests/cluster/drill.sh partition-leader  # node 3 on another machine
+```
 
 ## The core (`raft.h`)
 
@@ -403,14 +593,14 @@ and no socket of its own. Every input takes the current time:
 Output goes through callbacks: `send` (encoded bytes for a peer),
 `proposal_done` and `read_done`.
 
-The state machine interface (`raft_sm`) is what the replicated SQLite backend
-will implement:
+The state machine interface (`raft_sm`) is what the replicated SQLite state
+machine (`rsm.c`) implements:
 
 - `apply(ctx, entry, result)`: called for every committed entry, in log
   order, with its index. NORMAL entries carry opaque bytes. It may write a
   result for the proposer.
-- `save(ctx, out)`: serialize the whole state as of the last applied entry.
-  SQLite will use the online backup API.
+- `save(ctx, out)`: serialize the whole state as of the last applied entry
+  (for SQLite, the serialized database).
 - `restore(ctx, bytes, n)`: replace the whole state.
 
 A node opened with `sm == NULL` is a witness host.
@@ -424,10 +614,28 @@ Proposal outcomes:
 | `RAFT_EUNKNOWN` | no outcome within `request_ms` (default 10E), or a snapshot covered the index; the caller must not assume either way |
 
 
+## The replicated store's state machine (`rsm.c`)
+
+Each NORMAL entry is an operation record: a version byte, an operation code,
+the proposer's id and sequence number, then the operation's arguments with
+every value already computed (times, ids from the front end, random tokens).
+`apply` runs it against the member's own SQLite copy inside one transaction
+and writes the result (a return code, then any rows or ids) for the proposer.
+Results of each proposer's recent records (128 per proposer, 64 proposers)
+are remembered, so a record proposed again after a leader change returns the
+first result instead of applying twice. The same records carry the member
+directory (`MEMBER_SET`, `MEMBER_DEL`, `MEMBER_REPLACE`) and the token-signing
+keys (`KEY_ADD`, at most three kept).
+
+A snapshot is the applied index, a running hash of everything applied, the
+directory, the keys, the retry memory and the serialized database. Restoring
+checks the image (`quick_check`) in memory before it replaces the copy.
+
 ## Simulation suite (`tests/sim/`)
 
 The simulation runs whole clusters of `raft_node`s with the KV state machine
-in one process. A simulated network, simulated clocks and an in-memory disk
+in one process (or, with `-S`, the replicated SQLite state machine on
+temporary files). A simulated network, simulated clocks and an in-memory disk
 are all driven by one seed. Events sit in a heap ordered by (time, sequence),
 so a seed replays exactly on any machine and with any compiler. The code
 therefore draws at most one random number per statement, because C leaves
@@ -480,6 +688,12 @@ Every value written is unique.
   outcomes as possibly-applied) is checked with a Wing–Gong search plus Lowe's
   memoization (`lincheck.c`). A final read of every key closes the history.
 
+With `-S` (store mode), keys are config rows and sectors of the real SQLite
+state machine, audit writes are re-proposed after random delays to exercise
+the retry memory, and the run also checks that at most one session owns a
+sector in any term, that every acknowledged audit write is applied exactly
+once, and that every member's copy has identical table digests at the end.
+
 ### Liveness
 
 After the chaos phase, every partition heals, crashed nodes restart and the
@@ -494,8 +708,8 @@ network becomes reliable. Then:
 
 | Command | What it runs |
 |---|---|
-| `make test` | 300 seeds × 4000 steps, as part of the unit tests |
-| `make sim SIM_SEEDS=N SIM_STEPS=M [SIM_START=S]` | a long sweep |
+| `make test` | 300 seeds × 4000 steps, plus 40 store-mode seeds × 3000 steps, as part of the unit tests |
+| `make sim SIM_SEEDS=N SIM_STEPS=M [SIM_START=S] [SIM_STORE=1]` | a long sweep (`SIM_STORE=1`: the replicated SQLite state machine) |
 | `build/sim -s SEED -n 1 -t STEPS -v` | replay one seed with an event trace; `-vv` traces every message; `-k` keeps going after a failure |
 
 A failure prints its seed and the reason; replaying the seed reproduces it

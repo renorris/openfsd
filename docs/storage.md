@@ -2,12 +2,13 @@
 
 openfsd keeps everything it persists (accounts, settings and the JWT secret, web sessions,
 API tokens, flight plans, sector ownership, ATC bookings, bans and the audit log) behind
-one storage interface, `src/store/store.h`. Two backends implement it:
+one storage interface, `src/store/store.h`. Three backends implement it:
 
 | Backend | Build | `--db` / `--store` value | Use it when |
 |---|---|---|---|
 | SQLite | always (vendored) | a file path, default `openfsd.db` | one server; the default, nothing to run beside openfsd |
 | PostgreSQL wire | `make PG=1` (links libpq) | `postgres://…` or `postgresql://…` URL, or `pg:` + a key=value conninfo | the database must outlive or be shared beyond one host; you already run PostgreSQL; you want YugabyteDB's replicated storage |
+| Replicated SQLite | always | none: `--cluster-id` and the other cluster flags ([clustering](clustering.md#operating-a-group)) | several openfsd servers share accounts, settings and sector ownership and must keep working when one host fails, with nothing to run beside them |
 
 SQLite is the right choice for almost every deployment: it is fast, needs no setup and is
 backed up by copying a file (stop the server, or use `sqlite3 openfsd.db ".backup x.db"`).
@@ -20,6 +21,38 @@ PostgreSQL URL with:
 ```
 store: this openfsd was built without PostgreSQL support; rebuild it with "make PG=1" or use a SQLite file
 ```
+
+### Replicated SQLite
+
+A clustered openfsd (`--cluster-id`) keeps a full SQLite copy on every member and keeps the
+copies identical through the group's Raft log (`src/cluster/replstore.c`, `rsm.c`):
+
+- **Writes** become operation records with every value already computed (the front end
+  fixes the clock and random values before a backend sees a write, so applying a record twice
+  gives the same rows). The record is committed on a majority of the voters (each fsyncs its
+  log), then every member applies it to its own copy in log order. The call returns once the
+  write is committed and applied on the node that made it. A follower forwards its writes to
+  the leader. A write whose outcome a leader change hid is proposed again and applied once:
+  each record carries its proposer's id and sequence number, and the state machine remembers
+  recent results.
+- **Reads** that grant authority (an account by CID, for logins and token checks; a ban
+  check; a sector's owner) first pass a linearizable barrier: a lease read on the leader,
+  ReadIndex elsewhere. Lists, counts, settings, web sessions and flight plans come from the
+  local copy and may trail the leader by the replication delay.
+- **Read-only without a majority.** Writes and authority reads fail with -1 and
+  `store_unavailable()` gives the reason; local reads keep working. FSD logins are refused
+  with "Logins are paused (server cluster read-only)", the API answers `503` with the reason,
+  and `/readyz` is not ready.
+- **Durability** is the Raft log's. The SQLite copy runs with `synchronous=OFF` and is
+  rebuilt at every start from the latest snapshot plus the log, so a crash mid-write never
+  leaves it half-applied. A new or lagging member catches up from a snapshot (the whole
+  database, serialized, sent in chunks) and then the log.
+- Transactions spanning several calls are not atomic across the group: each write is its own
+  entry. Nothing in openfsd relies on that except `openfsd migrate`, which loads into a
+  single-server SQLite file; start a group from such a file's contents by migrating into one
+  member before it founds the group (see clustering).
+- Backups (`--backup-dir`) copy the member's local copy; any voter's copy is the whole
+  database.
 
 ## Configuration
 
