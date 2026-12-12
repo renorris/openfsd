@@ -5,10 +5,13 @@
 #include "core/thread.h"
 #include "db/db.h"
 #include "sqlite3.h"
+#include "store/backend.h"
 
-struct db {
+typedef struct db {
+    store base; /* first: a store * of the SQLite backend is a db * */
     sqlite3 *h;
     mutex_t mu; /* one statement at a time on h */
-};
+    int readonly;
+} db;
 
 #endif

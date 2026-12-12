@@ -11,7 +11,7 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
-#include "db/db.h"
+#include "store/store.h"
 #include "db/legacy.h"
 
 #define LINE_MAX_BYTES (1u << 20) /* one export line; a welcome message is the largest field */
@@ -19,7 +19,7 @@
 #define DETAIL_MAX 100 /* per-account notes listed before "... and N more" */
 
 typedef struct {
-    db_user u;
+    store_user u;
     size_t seq; /* source order, to keep the first of duplicate CIDs */
 } user_rec;
 
@@ -168,7 +168,7 @@ static int add_user(void *ctx, const legacy_user *lu)
 {
     mig *m = ctx;
     user_rec *r;
-    db_user *u;
+    store_user *u;
     char hash[sizeof lu->password];
     const char *src;
     size_t hn;
@@ -489,35 +489,35 @@ static int cmp_rec(const void *a, const void *b)
 
 static int write_target(mig *m)
 {
-    db *d = db_open(m->o->target);
+    store *d = store_open(m->o->target);
     size_t i;
     if (d == NULL)
         goto fail;
-    if (db_begin(d) != 0)
+    if (store_begin(d) != 0)
         goto fail;
     for (i = 0; i < m->n_users; i++) {
         if (i > 0 && m->users[i].u.cid == m->users[i - 1].u.cid)
             continue;
-        if (db_user_import(d, &m->users[i].u) != 0) {
+        if (store_user_import(d, &m->users[i].u) != 0) {
             log_error("migrate: writing CID %d failed", m->users[i].u.cid);
-            db_rollback(d);
+            store_rollback(d);
             goto fail;
         }
     }
     for (i = 0; i < N_KNOWN; i++) {
-        if (m->config[i] != NULL && db_config_set(d, known_keys[i].key, m->config[i]) != 0) {
-            db_rollback(d);
+        if (m->config[i] != NULL && store_config_set(d, known_keys[i].key, m->config[i]) != 0) {
+            store_rollback(d);
             goto fail;
         }
     }
-    if (db_commit(d) != 0) {
-        db_rollback(d);
+    if (store_commit(d) != 0) {
+        store_rollback(d);
         goto fail;
     }
-    db_close(d);
+    store_close(d);
     return 0;
 fail:
-    db_close(d);
+    store_close(d);
     remove_db(m->o->target);
     return -1;
 }
@@ -537,7 +537,7 @@ static void summary(mig *m, buf *r, size_t imported)
     }
     buf_putc(r, '\n');
     for (i = 0; i < m->n_users; i++) {
-        const db_user *u = &m->users[i].u;
+        const store_user *u = &m->users[i].u;
         if (u->network_rating >= 12 && (i == 0 || u->cid != m->users[i - 1].u.cid)) {
             buf_puts(r, "  administrator: CID ");
             buf_put_i64(r, u->cid);

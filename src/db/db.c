@@ -1,15 +1,21 @@
+/* The SQLite storage backend: implements store/backend.h. */
 #include "db/db.h"
 
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #include "core/buf.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
 #include "db/internal.h"
 
-/* Migrations: index i upgrades user_version i -> i+1. Append only. */
+#define D(s) ((db *)(void *)(s))
+#define LOCK(d) mutex_lock(&(d)->mu)
+#define UNLOCK(d) mutex_unlock(&(d)->mu)
+
+/* Migrations: index i upgrades user_version i -> i+1. Append only. Keep
+ * src/store/pg.c's migrations in step (same tables and columns). */
 static const char *const migrations[] = {
     "CREATE TABLE users ("
     "  cid            INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -43,9 +49,59 @@ static const char *const migrations[] = {
      * trigger, because an AUTOINCREMENT rowid is not known before insert) */
     ("CREATE TRIGGER users_cid_range AFTER INSERT ON users "
      "WHEN NEW.cid < 1 OR NEW.cid > 2147483647 BEGIN SELECT RAISE(ABORT, 'cid out of range'); END;"),
+    /* 4: network v2 data: flight plans, sectors, bookings, bans, audit log */
+    "CREATE TABLE flight_plans ("
+    "  id         INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "  cid        INTEGER NOT NULL REFERENCES users(cid) ON DELETE CASCADE,"
+    "  session_id INTEGER NOT NULL UNIQUE,"
+    "  callsign   TEXT    NOT NULL,"
+    "  revision   INTEGER NOT NULL,"
+    "  plan       TEXT    NOT NULL,"
+    "  filed_at   INTEGER NOT NULL,"
+    "  updated_at INTEGER NOT NULL);"
+    "CREATE INDEX flight_plans_cid ON flight_plans(cid, updated_at);"
+    "CREATE INDEX flight_plans_updated ON flight_plans(updated_at);"
+    "CREATE TABLE sectors ("
+    "  name          TEXT    PRIMARY KEY,"
+    "  owner_cid     INTEGER NOT NULL,"
+    "  owner_session INTEGER NOT NULL,"
+    "  callsign      TEXT    NOT NULL,"
+    "  claimed_at    INTEGER NOT NULL,"
+    "  lease_until   INTEGER NOT NULL,"
+    "  term          INTEGER NOT NULL) WITHOUT ROWID;"
+    "CREATE TABLE bookings ("
+    "  id         INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "  cid        INTEGER NOT NULL REFERENCES users(cid) ON DELETE CASCADE,"
+    "  callsign   TEXT    NOT NULL,"
+    "  starts_at  INTEGER NOT NULL,"
+    "  ends_at    INTEGER NOT NULL,"
+    "  created_at INTEGER NOT NULL,"
+    "  CHECK (ends_at > starts_at));"
+    "CREATE INDEX bookings_callsign ON bookings(callsign, starts_at);"
+    "CREATE INDEX bookings_starts ON bookings(starts_at);"
+    "CREATE TABLE bans ("
+    "  id         INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "  kind       TEXT    NOT NULL,"
+    "  target     TEXT    NOT NULL,"
+    "  reason     TEXT    NOT NULL,"
+    "  by_cid     INTEGER NOT NULL,"
+    "  created_at INTEGER NOT NULL,"
+    "  expires_at INTEGER NOT NULL);"
+    "CREATE INDEX bans_target ON bans(kind, target);"
+    "CREATE TABLE audit_log ("
+    "  id        INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "  at        INTEGER NOT NULL,"
+    "  actor_cid INTEGER NOT NULL,"
+    "  action    TEXT    NOT NULL,"
+    "  target    TEXT    NOT NULL,"
+    "  detail    TEXT    NOT NULL);",
 };
 
-static long long now_unix(void) { return (long long)time(NULL); }
+typedef char migrations_match_version[(sizeof migrations / sizeof migrations[0]) == DB_SCHEMA_VERSION ? 1 : -1];
+
+static const store_ops sqlite_ops;
+
+/* ---- helpers ---- */
 
 static int exec(db *d, const char *sql)
 {
@@ -57,6 +113,143 @@ static int exec(db *d, const char *sql)
     }
     return 0;
 }
+
+static sqlite3_stmt *prep(db *d, const char *sql)
+{
+    sqlite3_stmt *st = NULL;
+    if (sqlite3_prepare_v2(d->h, sql, -1, &st, NULL) != SQLITE_OK) {
+        log_error("db: prepare: %s", sqlite3_errmsg(d->h));
+        return NULL;
+    }
+    return st;
+}
+
+/* Prepare sql and bind its parameters, one per character of `types`:
+ *   i int   I long long   t text (NUL-terminated)   h 32-byte blob
+ *   z long long, bound as NULL when 0 */
+static sqlite3_stmt *q(db *d, const char *sql, const char *types, ...)
+{
+    sqlite3_stmt *st = prep(d, sql);
+    va_list ap;
+    int i;
+    if (st == NULL)
+        return NULL;
+    va_start(ap, types);
+    for (i = 0; types[i]; i++) {
+        int k = i + 1, rc;
+        long long v;
+        switch (types[i]) {
+        case 'i':
+            rc = sqlite3_bind_int(st, k, va_arg(ap, int));
+            break;
+        case 'I':
+            rc = sqlite3_bind_int64(st, k, va_arg(ap, long long));
+            break;
+        case 't':
+            rc = sqlite3_bind_text(st, k, va_arg(ap, const char *), -1, SQLITE_TRANSIENT);
+            break;
+        case 'h':
+            rc = sqlite3_bind_blob(st, k, va_arg(ap, const unsigned char *), 32, SQLITE_TRANSIENT);
+            break;
+        case 'z':
+            v = va_arg(ap, long long);
+            rc = v ? sqlite3_bind_int64(st, k, v) : sqlite3_bind_null(st, k);
+            break;
+        default:
+            rc = SQLITE_MISUSE;
+        }
+        if (rc != SQLITE_OK) {
+            va_end(ap);
+            log_error("db: bind: %s", sqlite3_errmsg(d->h));
+            sqlite3_finalize(st);
+            return NULL;
+        }
+    }
+    va_end(ap);
+    return st;
+}
+
+/* Step a write to completion and finalize: 0, STORE_CONFLICT, or -1. */
+static int done(db *d, sqlite3_stmt *st)
+{
+    int rc;
+    if (st == NULL)
+        return -1;
+    rc = sqlite3_step(st);
+    sqlite3_finalize(st);
+    if (rc == SQLITE_DONE)
+        return 0;
+    if (rc == SQLITE_CONSTRAINT)
+        return STORE_CONFLICT;
+    log_error("db: %s", sqlite3_errmsg(d->h));
+    return -1;
+}
+
+/* done(), then STORE_NOT_FOUND if no row changed. */
+static int done_changed(db *d, sqlite3_stmt *st)
+{
+    int rc = done(d, st);
+    return rc == 0 && sqlite3_changes(d->h) == 0 ? STORE_NOT_FOUND : rc;
+}
+
+/* A single-value count. */
+static int count(db *d, sqlite3_stmt *st, int *out)
+{
+    int rc;
+    if (st == NULL)
+        return -1;
+    rc = sqlite3_step(st);
+    if (rc == SQLITE_ROW)
+        *out = sqlite3_column_int(st, 0);
+    sqlite3_finalize(st);
+    if (rc != SQLITE_ROW)
+        log_error("db: %s", sqlite3_errmsg(d->h));
+    return rc == SQLITE_ROW ? 0 : -1;
+}
+
+/* After stepping a one-row read: 0, STORE_NOT_FOUND or -1; finalizes. */
+static int one(db *d, sqlite3_stmt *st, int rc)
+{
+    sqlite3_finalize(st);
+    if (rc == SQLITE_ROW)
+        return 0;
+    if (rc == SQLITE_DONE)
+        return STORE_NOT_FOUND;
+    log_error("db: %s", sqlite3_errmsg(d->h));
+    return -1;
+}
+
+/* After a multi-row read loop. */
+static int rows_end(db *d, sqlite3_stmt *st, int rc)
+{
+    sqlite3_finalize(st);
+    if (rc == SQLITE_DONE || rc == SQLITE_ROW)
+        return 0;
+    log_error("db: %s", sqlite3_errmsg(d->h));
+    return -1;
+}
+
+static void col_text(sqlite3_stmt *st, int i, char *out, size_t cap)
+{
+    const char *t = (const char *)sqlite3_column_text(st, i);
+    store_copy_text(out, cap, t, t ? (size_t)sqlite3_column_bytes(st, i) : 0);
+}
+
+/* A compound write: atomic on its own, or nested in store_begin's
+ * transaction. Call with the lock held. */
+static int sp_begin(db *d) { return exec(d, "SAVEPOINT op"); }
+
+static int sp_end(db *d, int rc)
+{
+    if (rc < 0 || rc == STORE_CONFLICT) {
+        exec(d, "ROLLBACK TO op");
+        exec(d, "RELEASE op");
+        return rc;
+    }
+    return exec(d, "RELEASE op") == 0 ? rc : -1;
+}
+
+/* ---- open ---- */
 
 static int user_version(db *d)
 {
@@ -72,13 +265,15 @@ static int user_version(db *d)
 
 static int migrate(db *d)
 {
-    int v = user_version(d), n = (int)(sizeof migrations / sizeof migrations[0]);
+    int v = user_version(d), n = DB_SCHEMA_VERSION;
     if (v < 0)
         return -1;
     if (v > n) {
         log_error("db: schema version %d is newer than this binary (%d)", v, n);
         return -1;
     }
+    if (d->readonly)
+        return 0;
     for (; v < n; v++) {
         buf pragma;
         int bad;
@@ -125,13 +320,26 @@ static int refuse_legacy(db *d, const char *path)
     return -1;
 }
 
-db *db_open(const char *path)
+static void sq_close(store *s)
 {
+    db *d = D(s);
+    if (d == NULL)
+        return;
+    sqlite3_close(d->h);
+    mutex_destroy(&d->mu);
+    free(d);
+}
+
+store *sqlite_store_open(const store_options *o)
+{
+    const char *path = o->spec;
+    int flags = o->readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
     db *d = calloc(1, sizeof *d);
     if (d == NULL)
         return NULL;
-    if (sqlite3_open_v2(path, &d->h, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, NULL) !=
-        SQLITE_OK) {
+    d->base.ops = &sqlite_ops;
+    d->readonly = o->readonly;
+    if (sqlite3_open_v2(path, &d->h, flags | SQLITE_OPEN_FULLMUTEX, NULL) != SQLITE_OK) {
         log_error("db: open %s: %s", path, d->h ? sqlite3_errmsg(d->h) : "out of memory");
         sqlite3_close(d->h);
         free(d);
@@ -140,8 +348,20 @@ db *db_open(const char *path)
     mutex_init(&d->mu);
     sqlite3_busy_timeout(d->h, 5000);
     if (refuse_legacy(d, path) != 0) {
-        db_close(d);
+        sq_close(&d->base);
         return NULL;
+    }
+    if (o->readonly) {
+        if (user_version(d) == 0) {
+            log_error("db: %s holds no openfsd data", path);
+            sq_close(&d->base);
+            return NULL;
+        }
+        if (exec(d, "PRAGMA query_only = ON") != 0 || migrate(d) != 0) {
+            sq_close(&d->base);
+            return NULL;
+        }
+        return &d->base;
     }
     /* WAL with synchronous=FULL: every commit (account, password, token
      * changes) is on disk before the call returns, so a crash or power loss
@@ -149,58 +369,35 @@ db *db_open(const char *path)
      * cost is one WAL fsync per write transaction. */
     if (exec(d, "PRAGMA journal_mode = WAL") != 0 || exec(d, "PRAGMA synchronous = FULL") != 0 ||
         exec(d, "PRAGMA foreign_keys = ON") != 0 || exec(d, "PRAGMA secure_delete = ON") != 0 || migrate(d) != 0) {
-        db_close(d);
+        sq_close(&d->base);
         return NULL;
     }
-    return d;
+    return &d->base;
 }
 
-void db_close(db *d)
+/* The readiness probe: a trivial query under the connection lock. */
+static int sq_ping(store *s)
 {
-    if (d == NULL)
-        return;
-    sqlite3_close(d->h);
-    mutex_destroy(&d->mu);
-    free(d);
-}
-
-/* ---- helpers ---- */
-
-static sqlite3_stmt *prep(db *d, const char *sql)
-{
-    sqlite3_stmt *st = NULL;
-    if (sqlite3_prepare_v2(d->h, sql, -1, &st, NULL) != SQLITE_OK) {
-        log_error("db: prepare: %s", sqlite3_errmsg(d->h));
-        return NULL;
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    LOCK(d);
+    if (sqlite3_prepare_v2(d->h, "SELECT count(*) FROM config", -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW)
+            rc = 0;
+        sqlite3_finalize(st);
     }
-    return st;
+    if (rc != 0)
+        log_warn("db: health probe failed: %s", sqlite3_errmsg(d->h));
+    UNLOCK(d);
+    return rc;
 }
 
-static void col_text(sqlite3_stmt *st, int i, char *out, size_t cap)
-{
-    const unsigned char *t = sqlite3_column_text(st, i);
-    size_t n = t ? (size_t)sqlite3_column_bytes(st, i) : 0;
-    if (n >= cap)
-        n = cap - 1;
-    if (n)
-        memcpy(out, t, n);
-    out[n] = '\0';
-}
-
-static int step_done(db *d, sqlite3_stmt *st)
-{
-    int rc = sqlite3_step(st);
-    sqlite3_finalize(st);
-    if (rc == SQLITE_DONE)
-        return 0;
-    if (rc == SQLITE_CONSTRAINT)
-        return DB_CONFLICT;
-    log_error("db: %s", sqlite3_errmsg(d->h));
-    return -1;
-}
-
-#define LOCK(d) mutex_lock(&(d)->mu)
-#define UNLOCK(d) mutex_unlock(&(d)->mu)
+/* store_begin: other threads' calls would join it (see store.h). A
+ * read-only store takes a read snapshot. */
+static int sq_begin(store *s) { return exec(D(s), D(s)->readonly ? "BEGIN" : "BEGIN IMMEDIATE"); }
+static int sq_commit(store *s) { return exec(D(s), "COMMIT"); }
+static int sq_rollback(store *s) { return exec(D(s), "ROLLBACK"); }
 
 /* ---- users ---- */
 
@@ -208,7 +405,7 @@ static int step_done(db *d, sqlite3_stmt *st)
     "cid, password_hash, first_name, last_name, email, network_rating, pilot_rating, created_at, updated_at, " \
     "token_epoch"
 
-static void read_user(sqlite3_stmt *st, db_user *u)
+static void read_user(sqlite3_stmt *st, store_user *u)
 {
     memset(u, 0, sizeof *u);
     u->cid = sqlite3_column_int(st, 0);
@@ -223,147 +420,73 @@ static void read_user(sqlite3_stmt *st, db_user *u)
     u->token_epoch = sqlite3_column_int(st, 9);
 }
 
-int db_user_get(db *d, int cid, db_user *out)
+static int sq_user_get(store *s, int cid, store_user *out)
 {
+    db *d = D(s);
     sqlite3_stmt *st;
-    int rc;
+    int rc = -1;
     LOCK(d);
-    st = prep(d, "SELECT " USER_COLS " FROM users WHERE cid = ?");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
+    st = q(d, "SELECT " USER_COLS " FROM users WHERE cid = ?", "i", cid);
+    if (st) {
+        rc = sqlite3_step(st);
+        if (rc == SQLITE_ROW)
+            read_user(st, out);
+        rc = one(d, st, rc);
     }
-    sqlite3_bind_int(st, 1, cid);
-    rc = sqlite3_step(st);
-    if (rc == SQLITE_ROW)
-        read_user(st, out);
-    sqlite3_finalize(st);
     UNLOCK(d);
-    return rc == SQLITE_ROW ? 0 : rc == SQLITE_DONE ? DB_NOT_FOUND : -1;
+    return rc;
 }
 
-static int user_insert(db *d, db_user *u, int keep);
-
-int db_user_create(db *d, db_user *u) { return user_insert(d, u, 0); }
-
-int db_user_import(db *d, const db_user *u)
+static int sq_user_insert(store *s, store_user *u)
 {
-    db_user copy = *u;
-    if (u->cid <= 0)
-        return -1;
-    return user_insert(d, &copy, 1);
-}
-
-int db_begin(db *d) { return exec(d, "BEGIN IMMEDIATE"); }
-int db_commit(db *d) { return exec(d, "COMMIT"); }
-int db_rollback(db *d) { return exec(d, "ROLLBACK"); }
-
-/* keep: insert cid, timestamps and token epoch exactly as given (import);
- * otherwise stamp the times and pick a random epoch. */
-static int user_insert(db *d, db_user *u, int keep)
-{
+    db *d = D(s);
     sqlite3_stmt *st;
     int rc;
-    if (!keep && u->token_epoch == 0) {
-        /* Start at a random nonzero epoch: 0 is what Go-issued tokens carry,
-         * and a CID recreated after deletion (first-boot admin, migration)
-         * must not accept the old account's unexpired tokens. */
-        unsigned char r[4];
-        if (crypto_random(r, sizeof r) != 0)
-            return -1;
-        u->token_epoch = (int)(((uint32_t)r[0] << 24 | (uint32_t)r[1] << 16 | (uint32_t)r[2] << 8 | r[3]) &
-                               0x3fffffffu) + 1;
-    }
     LOCK(d);
-    st = prep(d, "INSERT INTO users (cid, password_hash, first_name, last_name, email, network_rating, "
-                 "pilot_rating, created_at, updated_at, token_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    if (!keep)
-        u->created_at = u->updated_at = now_unix();
-    if (u->cid > 0)
-        sqlite3_bind_int(st, 1, u->cid);
-    else
-        sqlite3_bind_null(st, 1);
-    sqlite3_bind_text(st, 2, u->password_hash, -1, SQLITE_STATIC);
-    sqlite3_bind_text(st, 3, u->first_name, -1, SQLITE_STATIC);
-    sqlite3_bind_text(st, 4, u->last_name, -1, SQLITE_STATIC);
-    sqlite3_bind_text(st, 5, u->email, -1, SQLITE_STATIC);
-    sqlite3_bind_int(st, 6, u->network_rating);
-    sqlite3_bind_int(st, 7, u->pilot_rating);
-    sqlite3_bind_int64(st, 8, u->created_at);
-    sqlite3_bind_int64(st, 9, u->updated_at);
-    sqlite3_bind_int(st, 10, u->token_epoch);
-    rc = step_done(d, st);
+    st = q(d,
+           "INSERT INTO users (cid, password_hash, first_name, last_name, email, network_rating, pilot_rating, "
+           "created_at, updated_at, token_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+           "zttttiiIIi", (long long)u->cid, u->password_hash, u->first_name, u->last_name, u->email,
+           u->network_rating, u->pilot_rating, u->created_at, u->updated_at, u->token_epoch);
+    rc = done(d, st);
     if (rc == 0)
         u->cid = (int)sqlite3_last_insert_rowid(d->h);
     UNLOCK(d);
     return rc;
 }
 
-int db_user_update(db *d, const db_user *u)
+static int sq_user_update(store *s, const store_user *u)
 {
-    sqlite3_stmt *st;
+    db *d = D(s);
     int rc;
     LOCK(d);
-    st = prep(d, "UPDATE users SET password_hash = ?, first_name = ?, last_name = ?, email = ?, "
-                 "network_rating = ?, pilot_rating = ?, updated_at = ?, token_epoch = ? WHERE cid = ?");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    sqlite3_bind_text(st, 1, u->password_hash, -1, SQLITE_STATIC);
-    sqlite3_bind_text(st, 2, u->first_name, -1, SQLITE_STATIC);
-    sqlite3_bind_text(st, 3, u->last_name, -1, SQLITE_STATIC);
-    sqlite3_bind_text(st, 4, u->email, -1, SQLITE_STATIC);
-    sqlite3_bind_int(st, 5, u->network_rating);
-    sqlite3_bind_int(st, 6, u->pilot_rating);
-    sqlite3_bind_int64(st, 7, now_unix());
-    sqlite3_bind_int(st, 8, u->token_epoch);
-    sqlite3_bind_int(st, 9, u->cid);
-    rc = step_done(d, st);
-    if (rc == 0 && sqlite3_changes(d->h) == 0)
-        rc = DB_NOT_FOUND;
+    rc = done_changed(d, q(d,
+                           "UPDATE users SET password_hash = ?, first_name = ?, last_name = ?, email = ?, "
+                           "network_rating = ?, pilot_rating = ?, updated_at = ?, token_epoch = ? WHERE cid = ?",
+                           "ttttiiIii", u->password_hash, u->first_name, u->last_name, u->email, u->network_rating,
+                           u->pilot_rating, u->updated_at, u->token_epoch, u->cid));
     UNLOCK(d);
     return rc;
 }
 
-int db_user_delete(db *d, int cid)
+static int sq_user_delete(store *s, int cid)
 {
-    sqlite3_stmt *st;
+    db *d = D(s);
     int rc;
     LOCK(d);
-    st = prep(d, "DELETE FROM users WHERE cid = ?");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    sqlite3_bind_int(st, 1, cid);
-    rc = step_done(d, st);
-    if (rc == 0 && sqlite3_changes(d->h) == 0)
-        rc = DB_NOT_FOUND;
+    rc = done_changed(d, q(d, "DELETE FROM users WHERE cid = ?", "i", cid));
     UNLOCK(d);
     return rc;
 }
 
-int db_user_count(db *d, int *out)
+static int sq_user_count(store *s, int *out)
 {
-    sqlite3_stmt *st;
+    db *d = D(s);
     int rc;
     LOCK(d);
-    st = prep(d, "SELECT count(*) FROM users");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    rc = sqlite3_step(st);
-    if (rc == SQLITE_ROW)
-        *out = sqlite3_column_int(st, 0);
-    sqlite3_finalize(st);
+    rc = count(d, q(d, "SELECT count(*) FROM users", ""), out);
     UNLOCK(d);
-    return rc == SQLITE_ROW ? 0 : -1;
+    return rc;
 }
 
 /* CID prefix by substr, not LIKE: '%' and '_' in a query are literal. */
@@ -371,199 +494,167 @@ int db_user_count(db *d, int *out)
     " WHERE ?1 = '' OR substr(CAST(cid AS TEXT), 1, length(?1)) = ?1 "                                        \
     "OR instr(lower(first_name || ' ' || last_name), lower(?1)) OR instr(lower(email), lower(?1))"
 
-int db_user_list(db *d, const char *query, int offset, db_user *out, int cap, int *n, int *total)
+static int sq_user_list(store *s, const char *query, int offset, store_user *out, int cap, int *n, int *total)
 {
+    db *d = D(s);
     sqlite3_stmt *st;
-    int rc;
-    *n = 0;
-    *total = 0;
+    int rc = -1;
     LOCK(d);
-    st = prep(d, "SELECT count(*) FROM users" USER_FILTER);
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
+    if (count(d, q(d, "SELECT count(*) FROM users" USER_FILTER, "t", query), total) == 0 &&
+        (st = q(d, "SELECT " USER_COLS " FROM users" USER_FILTER " ORDER BY cid LIMIT ?2 OFFSET ?3", "tii", query,
+                cap, offset)) != NULL) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW && *n < cap)
+            read_user(st, &out[(*n)++]);
+        rc = rows_end(d, st, rc);
     }
-    sqlite3_bind_text(st, 1, query, -1, SQLITE_STATIC);
-    if (sqlite3_step(st) == SQLITE_ROW)
-        *total = sqlite3_column_int(st, 0);
-    sqlite3_finalize(st);
-    st = prep(d, "SELECT " USER_COLS " FROM users" USER_FILTER " ORDER BY cid LIMIT ?2 OFFSET ?3");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    sqlite3_bind_text(st, 1, query, -1, SQLITE_STATIC);
-    sqlite3_bind_int(st, 2, cap);
-    sqlite3_bind_int(st, 3, offset);
-    while ((rc = sqlite3_step(st)) == SQLITE_ROW && *n < cap)
-        read_user(st, &out[(*n)++]);
-    sqlite3_finalize(st);
     UNLOCK(d);
-    return rc == SQLITE_DONE || rc == SQLITE_ROW ? 0 : -1;
+    return rc;
 }
 
 /* ---- config ---- */
 
-int db_config_get(db *d, const char *key, char *out, size_t cap)
+static int sq_config_get(store *s, const char *key, char *out, size_t cap)
 {
+    db *d = D(s);
     sqlite3_stmt *st;
-    int rc;
+    int rc = -1;
     LOCK(d);
-    st = prep(d, "SELECT value FROM config WHERE key = ?");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
+    st = q(d, "SELECT value FROM config WHERE key = ?", "t", key);
+    if (st) {
+        rc = sqlite3_step(st);
+        if (rc == SQLITE_ROW)
+            col_text(st, 0, out, cap);
+        rc = one(d, st, rc);
     }
-    sqlite3_bind_text(st, 1, key, -1, SQLITE_STATIC);
-    rc = sqlite3_step(st);
-    if (rc == SQLITE_ROW)
-        col_text(st, 0, out, cap);
-    sqlite3_finalize(st);
-    UNLOCK(d);
-    return rc == SQLITE_ROW ? 0 : rc == SQLITE_DONE ? DB_NOT_FOUND : -1;
-}
-
-int db_config_set(db *d, const char *key, const char *value)
-{
-    sqlite3_stmt *st;
-    int rc;
-    LOCK(d);
-    st = prep(d, "INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    sqlite3_bind_text(st, 1, key, -1, SQLITE_STATIC);
-    sqlite3_bind_text(st, 2, value, -1, SQLITE_STATIC);
-    rc = step_done(d, st);
     UNLOCK(d);
     return rc;
 }
 
-int db_config_each(db *d, void (*fn)(void *ctx, const char *key, const char *value), void *ctx)
+static int sq_config_set(store *s, const char *key, const char *value)
 {
-    sqlite3_stmt *st;
+    db *d = D(s);
     int rc;
     LOCK(d);
-    st = prep(d, "SELECT key, value FROM config ORDER BY key");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    while ((rc = sqlite3_step(st)) == SQLITE_ROW)
-        fn(ctx, (const char *)sqlite3_column_text(st, 0), (const char *)sqlite3_column_text(st, 1));
-    sqlite3_finalize(st);
+    rc = done(d, q(d, "INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = "
+                      "excluded.value",
+                   "tt", key, value));
     UNLOCK(d);
-    return rc == SQLITE_DONE ? 0 : -1;
+    return rc;
+}
+
+static int sq_config_each(store *s, void (*fn)(void *ctx, const char *key, const char *value), void *ctx)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    LOCK(d);
+    st = q(d, "SELECT key, value FROM config ORDER BY key", "");
+    if (st) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW)
+            fn(ctx, (const char *)sqlite3_column_text(st, 0), (const char *)sqlite3_column_text(st, 1));
+        rc = rows_end(d, st, rc);
+    }
+    UNLOCK(d);
+    return rc;
 }
 
 /* ---- web sessions ---- */
 
-int db_session_create(db *d, const unsigned char id_hash[32], int cid, const unsigned char csrf[32],
-                      long long expires_at)
+static int sq_session_create(store *s, const unsigned char id_hash[32], int cid, const unsigned char csrf[32],
+                             long long expires_at)
 {
-    sqlite3_stmt *st;
+    db *d = D(s);
     int rc;
     LOCK(d);
-    st = prep(d, "INSERT INTO web_sessions (id_hash, cid, csrf, expires_at) VALUES (?, ?, ?, ?)");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    sqlite3_bind_blob(st, 1, id_hash, 32, SQLITE_STATIC);
-    sqlite3_bind_int(st, 2, cid);
-    sqlite3_bind_blob(st, 3, csrf, 32, SQLITE_STATIC);
-    sqlite3_bind_int64(st, 4, expires_at);
-    rc = step_done(d, st);
+    rc = done(d, q(d, "INSERT INTO web_sessions (id_hash, cid, csrf, expires_at) VALUES (?, ?, ?, ?)", "hihI",
+                   id_hash, cid, csrf, expires_at));
     UNLOCK(d);
     return rc;
 }
 
-int db_session_get(db *d, const unsigned char id_hash[32], int *cid, unsigned char csrf[32], long long *expires_at)
+static int sq_session_get(store *s, const unsigned char id_hash[32], int *cid, unsigned char csrf[32],
+                          long long *expires_at)
 {
+    db *d = D(s);
     sqlite3_stmt *st;
-    int rc;
+    int rc = -1;
     LOCK(d);
-    st = prep(d, "SELECT cid, csrf, expires_at FROM web_sessions WHERE id_hash = ?");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
+    st = q(d, "SELECT cid, csrf, expires_at FROM web_sessions WHERE id_hash = ?", "h", id_hash);
+    if (st) {
+        rc = sqlite3_step(st);
+        if (rc == SQLITE_ROW) {
+            *cid = sqlite3_column_int(st, 0);
+            if (sqlite3_column_bytes(st, 1) == 32)
+                memcpy(csrf, sqlite3_column_blob(st, 1), 32);
+            else
+                memset(csrf, 0, 32);
+            *expires_at = sqlite3_column_int64(st, 2);
+        }
+        rc = one(d, st, rc);
     }
-    sqlite3_bind_blob(st, 1, id_hash, 32, SQLITE_STATIC);
-    rc = sqlite3_step(st);
-    if (rc == SQLITE_ROW) {
-        *cid = sqlite3_column_int(st, 0);
-        if (sqlite3_column_bytes(st, 1) == 32)
-            memcpy(csrf, sqlite3_column_blob(st, 1), 32);
-        else
-            memset(csrf, 0, 32);
-        *expires_at = sqlite3_column_int64(st, 2);
-    }
-    sqlite3_finalize(st);
-    UNLOCK(d);
-    return rc == SQLITE_ROW ? 0 : rc == SQLITE_DONE ? DB_NOT_FOUND : -1;
-}
-
-static int delete_where(db *d, const char *sql, const void *blob, long long v)
-{
-    sqlite3_stmt *st;
-    int rc;
-    LOCK(d);
-    st = prep(d, sql);
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    if (blob)
-        sqlite3_bind_blob(st, 1, blob, 32, SQLITE_STATIC);
-    else
-        sqlite3_bind_int64(st, 1, v);
-    rc = step_done(d, st);
     UNLOCK(d);
     return rc;
 }
 
-int db_session_delete(db *d, const unsigned char id_hash[32])
+static int sq_session_delete(store *s, const unsigned char id_hash[32])
 {
-    return delete_where(d, "DELETE FROM web_sessions WHERE id_hash = ?", id_hash, 0);
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done(d, q(d, "DELETE FROM web_sessions WHERE id_hash = ?", "h", id_hash));
+    UNLOCK(d);
+    return rc;
 }
 
-int db_session_delete_cid(db *d, int cid) { return delete_where(d, "DELETE FROM web_sessions WHERE cid = ?", NULL, cid); }
-
-int db_session_purge(db *d, long long now)
+static int sq_session_delete_cid(store *s, int cid)
 {
-    return delete_where(d, "DELETE FROM web_sessions WHERE expires_at < ?", NULL, now);
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done(d, q(d, "DELETE FROM web_sessions WHERE cid = ?", "i", cid));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_session_delete_cid_except(store *s, int cid, const unsigned char keep[32])
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done(d, q(d, "DELETE FROM web_sessions WHERE cid = ? AND id_hash != ?", "ih", cid, keep));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_session_purge(store *s, long long now)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done(d, q(d, "DELETE FROM web_sessions WHERE expires_at < ?", "I", now));
+    UNLOCK(d);
+    return rc;
 }
 
 /* ---- API tokens ---- */
 
-int db_token_create(db *d, int cid, const char *name, const unsigned char hash[32], long long expires_at,
-                    long long *id)
+static int sq_token_create(store *s, int cid, const char *name, const unsigned char hash[32], long long created_at,
+                           long long expires_at, long long *id)
 {
-    sqlite3_stmt *st;
+    db *d = D(s);
     int rc;
     LOCK(d);
-    st = prep(d, "INSERT INTO api_tokens (cid, name, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    sqlite3_bind_int(st, 1, cid);
-    sqlite3_bind_text(st, 2, name, -1, SQLITE_STATIC);
-    sqlite3_bind_blob(st, 3, hash, 32, SQLITE_STATIC);
-    sqlite3_bind_int64(st, 4, now_unix());
-    if (expires_at > 0)
-        sqlite3_bind_int64(st, 5, expires_at);
-    else
-        sqlite3_bind_null(st, 5);
-    rc = step_done(d, st);
-    if (rc == 0 && id)
+    rc = done(d, q(d, "INSERT INTO api_tokens (cid, name, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
+                   "ithIz", cid, name, hash, created_at, expires_at));
+    if (rc == 0)
         *id = sqlite3_last_insert_rowid(d->h);
     UNLOCK(d);
     return rc;
 }
 
-static void read_token(sqlite3_stmt *st, db_token *t)
+#define TOKEN_COLS "id, cid, name, created_at, expires_at, last_used_at"
+
+static void read_token(sqlite3_stmt *st, store_token *t)
 {
     memset(t, 0, sizeof *t);
     t->id = sqlite3_column_int64(st, 0);
@@ -574,107 +665,630 @@ static void read_token(sqlite3_stmt *st, db_token *t)
     t->last_used_at = sqlite3_column_int64(st, 5);
 }
 
-int db_token_find(db *d, const unsigned char hash[32], long long now, db_token *out)
+static int sq_token_find(store *s, const unsigned char hash[32], long long now, store_token *out)
 {
+    db *d = D(s);
     sqlite3_stmt *st;
-    int rc;
+    int rc = -1;
     LOCK(d);
-    st = prep(d, "UPDATE api_tokens SET last_used_at = ?2 WHERE token_hash = ?1 AND "
-                 "(expires_at IS NULL OR expires_at > ?2) "
-                 "RETURNING id, cid, name, created_at, expires_at, last_used_at");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
+    st = q(d,
+           "UPDATE api_tokens SET last_used_at = ?2 WHERE token_hash = ?1 AND "
+           "(expires_at IS NULL OR expires_at > ?2) RETURNING " TOKEN_COLS,
+           "hI", hash, now);
+    if (st) {
+        rc = sqlite3_step(st);
+        if (rc == SQLITE_ROW)
+            read_token(st, out);
+        rc = one(d, st, rc);
     }
-    sqlite3_bind_blob(st, 1, hash, 32, SQLITE_STATIC);
-    sqlite3_bind_int64(st, 2, now);
-    rc = sqlite3_step(st);
-    if (rc == SQLITE_ROW)
-        read_token(st, out);
-    sqlite3_finalize(st);
-    UNLOCK(d);
-    return rc == SQLITE_ROW ? 0 : rc == SQLITE_DONE ? DB_NOT_FOUND : -1;
-}
-
-int db_token_list(db *d, int cid, db_token *out, int cap, int *n)
-{
-    sqlite3_stmt *st;
-    int rc;
-    *n = 0;
-    LOCK(d);
-    st = prep(d, "SELECT id, cid, name, created_at, expires_at, last_used_at FROM api_tokens "
-                 "WHERE cid = ? ORDER BY id");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    sqlite3_bind_int(st, 1, cid);
-    while ((rc = sqlite3_step(st)) == SQLITE_ROW && *n < cap)
-        read_token(st, &out[(*n)++]);
-    sqlite3_finalize(st);
-    UNLOCK(d);
-    return rc == SQLITE_DONE || rc == SQLITE_ROW ? 0 : -1;
-}
-
-int db_token_delete(db *d, long long id, int cid)
-{
-    sqlite3_stmt *st;
-    int rc;
-    LOCK(d);
-    st = prep(d, "DELETE FROM api_tokens WHERE id = ? AND cid = ?");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    sqlite3_bind_int64(st, 1, id);
-    sqlite3_bind_int(st, 2, cid);
-    rc = step_done(d, st);
-    if (rc == 0 && sqlite3_changes(d->h) == 0)
-        rc = DB_NOT_FOUND;
     UNLOCK(d);
     return rc;
 }
 
-int db_token_purge(db *d, long long now)
+static int sq_token_list(store *s, int cid, store_token *out, int cap, int *n)
 {
-    return delete_where(d, "DELETE FROM api_tokens WHERE expires_at > 0 AND expires_at < ?", NULL, now);
-}
-
-int db_token_delete_cid(db *d, int cid) { return delete_where(d, "DELETE FROM api_tokens WHERE cid = ?", NULL, cid); }
-
-int db_token_count(db *d, int cid, int *out)
-{
+    db *d = D(s);
     sqlite3_stmt *st;
-    int rc;
+    int rc = -1;
     LOCK(d);
-    st = prep(d, "SELECT count(*) FROM api_tokens WHERE cid = ?");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
+    st = q(d, "SELECT " TOKEN_COLS " FROM api_tokens WHERE cid = ? ORDER BY id", "i", cid);
+    if (st) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW && *n < cap)
+            read_token(st, &out[(*n)++]);
+        rc = rows_end(d, st, rc);
     }
-    sqlite3_bind_int(st, 1, cid);
-    rc = sqlite3_step(st);
-    if (rc == SQLITE_ROW)
-        *out = sqlite3_column_int(st, 0);
-    sqlite3_finalize(st);
-    UNLOCK(d);
-    return rc == SQLITE_ROW ? 0 : -1;
-}
-
-int db_session_delete_cid_except(db *d, int cid, const unsigned char keep[32])
-{
-    static const unsigned char none[32];
-    sqlite3_stmt *st;
-    int rc;
-    LOCK(d);
-    st = prep(d, "DELETE FROM web_sessions WHERE cid = ? AND id_hash != ?");
-    if (st == NULL) {
-        UNLOCK(d);
-        return -1;
-    }
-    sqlite3_bind_int(st, 1, cid);
-    sqlite3_bind_blob(st, 2, keep ? keep : none, 32, SQLITE_STATIC);
-    rc = step_done(d, st);
     UNLOCK(d);
     return rc;
 }
+
+static int sq_token_delete(store *s, long long id, int cid)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done_changed(d, q(d, "DELETE FROM api_tokens WHERE id = ? AND cid = ?", "Ii", id, cid));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_token_delete_cid(store *s, int cid)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done(d, q(d, "DELETE FROM api_tokens WHERE cid = ?", "i", cid));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_token_purge(store *s, long long now)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done(d, q(d, "DELETE FROM api_tokens WHERE expires_at > 0 AND expires_at < ?", "I", now));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_token_count(store *s, int cid, int *out)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = count(d, q(d, "SELECT count(*) FROM api_tokens WHERE cid = ?", "i", cid), out);
+    UNLOCK(d);
+    return rc;
+}
+
+/* ---- flight plans ---- */
+
+#define FP_COLS "id, cid, session_id, callsign, revision, plan, filed_at, updated_at"
+
+static void read_fp(sqlite3_stmt *st, store_flightplan *fp)
+{
+    memset(fp, 0, sizeof *fp);
+    fp->id = sqlite3_column_int64(st, 0);
+    fp->cid = sqlite3_column_int(st, 1);
+    fp->session_id = sqlite3_column_int64(st, 2);
+    col_text(st, 3, fp->callsign, sizeof fp->callsign);
+    fp->revision = sqlite3_column_int(st, 4);
+    col_text(st, 5, fp->plan, sizeof fp->plan);
+    fp->filed_at = sqlite3_column_int64(st, 6);
+    fp->updated_at = sqlite3_column_int64(st, 7);
+}
+
+/* Lock held. */
+static int fp_get_locked(db *d, long long session_id, store_flightplan *out)
+{
+    sqlite3_stmt *st = q(d, "SELECT " FP_COLS " FROM flight_plans WHERE session_id = ?", "I", session_id);
+    int rc;
+    if (st == NULL)
+        return -1;
+    rc = sqlite3_step(st);
+    if (rc == SQLITE_ROW)
+        read_fp(st, out);
+    return one(d, st, rc);
+}
+
+static int sq_fp_put(store *s, store_flightplan *fp, long long now)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    if (sp_begin(d) != 0) {
+        UNLOCK(d);
+        return -1;
+    }
+    rc = done_changed(d, q(d,
+                           "UPDATE flight_plans SET callsign = ?, plan = ?, revision = revision + 1, updated_at = ? "
+                           "WHERE session_id = ?",
+                           "ttII", fp->callsign, fp->plan, now, fp->session_id));
+    if (rc == STORE_NOT_FOUND)
+        rc = done(d, q(d,
+                       "INSERT INTO flight_plans (cid, session_id, callsign, revision, plan, filed_at, updated_at) "
+                       "VALUES (?, ?, ?, 1, ?, ?, ?)",
+                       "iIttII", fp->cid, fp->session_id, fp->callsign, fp->plan, now, now));
+    if (rc == 0)
+        rc = fp_get_locked(d, fp->session_id, fp) == 0 ? 0 : -1;
+    rc = sp_end(d, rc);
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_fp_get(store *s, long long session_id, store_flightplan *out)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = fp_get_locked(d, session_id, out);
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_fp_list_cid(store *s, int cid, int offset, store_flightplan *out, int cap, int *n)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    LOCK(d);
+    st = q(d, "SELECT " FP_COLS " FROM flight_plans WHERE cid = ? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+           "iii", cid, cap, offset);
+    if (st) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW && *n < cap)
+            read_fp(st, &out[(*n)++]);
+        rc = rows_end(d, st, rc);
+    }
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_fp_delete(store *s, long long session_id)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done_changed(d, q(d, "DELETE FROM flight_plans WHERE session_id = ?", "I", session_id));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_fp_purge(store *s, long long before)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done(d, q(d, "DELETE FROM flight_plans WHERE updated_at < ?", "I", before));
+    UNLOCK(d);
+    return rc;
+}
+
+/* ---- sectors ---- */
+
+#define SECTOR_COLS "name, owner_cid, owner_session, callsign, claimed_at, lease_until, term"
+
+static void read_sector(sqlite3_stmt *st, store_sector *x)
+{
+    memset(x, 0, sizeof *x);
+    col_text(st, 0, x->name, sizeof x->name);
+    x->owner_cid = sqlite3_column_int(st, 1);
+    x->owner_session = sqlite3_column_int64(st, 2);
+    col_text(st, 3, x->callsign, sizeof x->callsign);
+    x->claimed_at = sqlite3_column_int64(st, 4);
+    x->lease_until = sqlite3_column_int64(st, 5);
+    x->term = sqlite3_column_int64(st, 6);
+}
+
+static int sector_get_locked(db *d, const char *name, store_sector *out)
+{
+    sqlite3_stmt *st = q(d, "SELECT " SECTOR_COLS " FROM sectors WHERE name = ?", "t", name);
+    int rc;
+    if (st == NULL)
+        return -1;
+    rc = sqlite3_step(st);
+    if (rc == SQLITE_ROW)
+        read_sector(st, out);
+    return one(d, st, rc);
+}
+
+static int sq_sector_claim(store *s, const store_sector *c, long long now, store_sector *out)
+{
+    db *d = D(s);
+    store_sector cur;
+    int rc;
+    LOCK(d);
+    if (sp_begin(d) != 0) {
+        UNLOCK(d);
+        return -1;
+    }
+    rc = sector_get_locked(d, c->name, &cur);
+    if (rc == STORE_NOT_FOUND) {
+        rc = done(d, q(d, "INSERT INTO sectors (" SECTOR_COLS ") VALUES (?, ?, ?, ?, ?, ?, 1)", "tiItII", c->name,
+                       c->owner_cid, c->owner_session, c->callsign, now, c->lease_until));
+    } else if (rc == 0 && cur.owner_cid == c->owner_cid && cur.owner_session == c->owner_session) {
+        rc = done(d, q(d, "UPDATE sectors SET callsign = ?, lease_until = ? WHERE name = ?", "tIt", c->callsign,
+                       c->lease_until, c->name));
+    } else if (rc == 0 && (cur.owner_cid == 0 || cur.lease_until <= now)) {
+        rc = done(d, q(d,
+                       "UPDATE sectors SET owner_cid = ?, owner_session = ?, callsign = ?, claimed_at = ?, "
+                       "lease_until = ?, term = term + 1 WHERE name = ?",
+                       "iItIIt", c->owner_cid, c->owner_session, c->callsign, now, c->lease_until, c->name));
+    } else if (rc == 0) {
+        *out = cur;
+        rc = STORE_CONFLICT;
+    }
+    if (rc == 0)
+        rc = sector_get_locked(d, c->name, out) == 0 ? 0 : -1;
+    rc = sp_end(d, rc);
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_sector_release(store *s, const char *name, long long session)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done_changed(d, q(d,
+                           "UPDATE sectors SET owner_cid = 0, owner_session = 0, callsign = '', lease_until = 0 "
+                           "WHERE name = ? AND owner_session = ? AND owner_cid != 0",
+                           "tI", name, session));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_sector_get(store *s, const char *name, store_sector *out)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = sector_get_locked(d, name, out);
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_sector_list(store *s, store_sector *out, int cap, int *n)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    LOCK(d);
+    st = q(d, "SELECT " SECTOR_COLS " FROM sectors ORDER BY name LIMIT ?", "i", cap);
+    if (st) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW && *n < cap)
+            read_sector(st, &out[(*n)++]);
+        rc = rows_end(d, st, rc);
+    }
+    UNLOCK(d);
+    return rc;
+}
+
+/* ---- bookings ---- */
+
+#define BOOKING_COLS "id, cid, callsign, starts_at, ends_at, created_at"
+
+static void read_booking(sqlite3_stmt *st, store_booking *b)
+{
+    memset(b, 0, sizeof *b);
+    b->id = sqlite3_column_int64(st, 0);
+    b->cid = sqlite3_column_int(st, 1);
+    col_text(st, 2, b->callsign, sizeof b->callsign);
+    b->starts_at = sqlite3_column_int64(st, 3);
+    b->ends_at = sqlite3_column_int64(st, 4);
+    b->created_at = sqlite3_column_int64(st, 5);
+}
+
+static int sq_booking_create(store *s, store_booking *b)
+{
+    db *d = D(s);
+    int rc, clash = 0;
+    LOCK(d);
+    if (sp_begin(d) != 0) {
+        UNLOCK(d);
+        return -1;
+    }
+    rc = count(d,
+               q(d, "SELECT count(*) FROM bookings WHERE callsign = ? AND starts_at < ? AND ends_at > ?", "tII",
+                 b->callsign, b->ends_at, b->starts_at),
+               &clash);
+    if (rc == 0 && clash)
+        rc = STORE_CONFLICT;
+    if (rc == 0)
+        rc = done(d, q(d, "INSERT INTO bookings (cid, callsign, starts_at, ends_at, created_at) VALUES (?, ?, ?, ?, ?)",
+                       "itIII", b->cid, b->callsign, b->starts_at, b->ends_at, b->created_at));
+    if (rc == 0)
+        b->id = sqlite3_last_insert_rowid(d->h);
+    rc = sp_end(d, rc);
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_booking_delete(store *s, long long id, int cid)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done_changed(d, q(d, "DELETE FROM bookings WHERE id = ?1 AND (?2 = 0 OR cid = ?2)", "Ii", id, cid));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_booking_list(store *s, long long from, long long to, store_booking *out, int cap, int *n)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    LOCK(d);
+    st = q(d,
+           "SELECT " BOOKING_COLS " FROM bookings WHERE starts_at < ? AND ends_at > ? ORDER BY starts_at, id LIMIT ?",
+           "IIi", to, from, cap);
+    if (st) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW && *n < cap)
+            read_booking(st, &out[(*n)++]);
+        rc = rows_end(d, st, rc);
+    }
+    UNLOCK(d);
+    return rc;
+}
+
+/* ---- bans ---- */
+
+#define BAN_COLS "id, kind, target, reason, by_cid, created_at, expires_at"
+
+static void read_ban(sqlite3_stmt *st, store_ban *b)
+{
+    memset(b, 0, sizeof *b);
+    b->id = sqlite3_column_int64(st, 0);
+    col_text(st, 1, b->kind, sizeof b->kind);
+    col_text(st, 2, b->target, sizeof b->target);
+    col_text(st, 3, b->reason, sizeof b->reason);
+    b->by_cid = sqlite3_column_int(st, 4);
+    b->created_at = sqlite3_column_int64(st, 5);
+    b->expires_at = sqlite3_column_int64(st, 6);
+}
+
+static int sq_ban_add(store *s, store_ban *b)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done(d, q(d,
+                   "INSERT INTO bans (kind, target, reason, by_cid, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)",
+                   "tttiII", b->kind, b->target, b->reason, b->by_cid, b->created_at, b->expires_at));
+    if (rc == 0)
+        b->id = sqlite3_last_insert_rowid(d->h);
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_ban_lift(store *s, long long id)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done_changed(d, q(d, "DELETE FROM bans WHERE id = ?", "I", id));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_ban_find(store *s, const char *kind, const char *target, long long now, store_ban *out)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    LOCK(d);
+    st = q(d,
+           "SELECT " BAN_COLS " FROM bans WHERE kind = ? AND target = ? AND (expires_at = 0 OR expires_at > ?) "
+           "ORDER BY CASE WHEN expires_at = 0 THEN 1 ELSE 0 END DESC, expires_at DESC, id DESC LIMIT 1",
+           "ttI", kind, target, now);
+    if (st) {
+        rc = sqlite3_step(st);
+        if (rc == SQLITE_ROW)
+            read_ban(st, out);
+        rc = one(d, st, rc);
+    }
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_ban_list(store *s, int offset, store_ban *out, int cap, int *n, int *total)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    LOCK(d);
+    if (count(d, q(d, "SELECT count(*) FROM bans", ""), total) == 0 &&
+        (st = q(d, "SELECT " BAN_COLS " FROM bans ORDER BY id DESC LIMIT ? OFFSET ?", "ii", cap, offset)) != NULL) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW && *n < cap)
+            read_ban(st, &out[(*n)++]);
+        rc = rows_end(d, st, rc);
+    }
+    UNLOCK(d);
+    return rc;
+}
+
+/* ---- audit log ---- */
+
+#define AUDIT_COLS "id, at, actor_cid, action, target, detail"
+
+static int sq_audit_append(store *s, store_audit *a)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done(d, q(d, "INSERT INTO audit_log (at, actor_cid, action, target, detail) VALUES (?, ?, ?, ?, ?)", "Iittt",
+                   a->at, a->actor_cid, a->action, a->target, a->detail));
+    if (rc == 0)
+        a->id = sqlite3_last_insert_rowid(d->h);
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_audit_list(store *s, long long before_id, store_audit *out, int cap, int *n)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    LOCK(d);
+    st = q(d, "SELECT " AUDIT_COLS " FROM audit_log WHERE ?1 = 0 OR id < ?1 ORDER BY id DESC LIMIT ?2", "Ii",
+           before_id, cap);
+    if (st) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW && *n < cap) {
+            store_audit *a = &out[(*n)++];
+            memset(a, 0, sizeof *a);
+            a->id = sqlite3_column_int64(st, 0);
+            a->at = sqlite3_column_int64(st, 1);
+            a->actor_cid = sqlite3_column_int(st, 2);
+            col_text(st, 3, a->action, sizeof a->action);
+            col_text(st, 4, a->target, sizeof a->target);
+            col_text(st, 5, a->detail, sizeof a->detail);
+        }
+        rc = rows_end(d, st, rc);
+    }
+    UNLOCK(d);
+    return rc;
+}
+
+/* ---- whole tables ---- */
+
+static void put_cols(buf *b, const store_table *t)
+{
+    size_t i;
+    for (i = 0; i < t->n_cols; i++) {
+        if (i)
+            buf_puts(b, ", ");
+        buf_puts(b, t->cols[i].name);
+    }
+}
+
+static int table_exists(db *d, const char *name)
+{
+    int n = 0;
+    return count(d, q(d, "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?", "t", name), &n) ==
+                   0
+               ? n > 0
+               : -1;
+}
+
+static int sq_dump(store *s, const store_table *t, int (*fn)(void *ctx, const store_value *row), void *ctx)
+{
+    db *d = D(s);
+    store_value v[16];
+    sqlite3_stmt *st = NULL;
+    buf sql;
+    int rc = -1, ex;
+    size_t i;
+    if (t->n_cols > 16)
+        return -1;
+    buf_init(&sql, 1024);
+    buf_puts(&sql, "SELECT ");
+    put_cols(&sql, t);
+    buf_puts(&sql, " FROM ");
+    buf_puts(&sql, t->name);
+    buf_puts(&sql, " ORDER BY ");
+    buf_puts(&sql, t->cols[0].name);
+    buf_putc(&sql, '\0');
+    LOCK(d);
+    ex = table_exists(d, t->name);
+    if (ex == 0) {
+        rc = 0;
+        goto out;
+    }
+    if (ex < 0 || sql.err || (st = prep(d, sql.p)) == NULL)
+        goto out;
+    while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+        for (i = 0; i < t->n_cols; i++) {
+            int c = (int)i;
+            memset(&v[i], 0, sizeof v[i]);
+            v[i].null = sqlite3_column_type(st, c) == SQLITE_NULL;
+            if (t->cols[i].type == STORE_INT) {
+                v[i].i = sqlite3_column_int64(st, c);
+            } else if (t->cols[i].type == STORE_TEXT) {
+                v[i].p = (const char *)sqlite3_column_text(st, c);
+                v[i].n = (size_t)sqlite3_column_bytes(st, c);
+            } else {
+                v[i].p = sqlite3_column_blob(st, c);
+                v[i].n = (size_t)sqlite3_column_bytes(st, c);
+            }
+        }
+        if (fn(ctx, v) != 0) {
+            sqlite3_finalize(st);
+            rc = -1;
+            goto out;
+        }
+    }
+    rc = rows_end(d, st, rc);
+out:
+    UNLOCK(d);
+    buf_free(&sql);
+    return rc;
+}
+
+static int sq_load(store *s, const store_table *t, const store_value *row)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    buf sql;
+    int rc = -1;
+    size_t i;
+    buf_init(&sql, 1024);
+    buf_puts(&sql, "INSERT INTO ");
+    buf_puts(&sql, t->name);
+    buf_puts(&sql, " (");
+    put_cols(&sql, t);
+    buf_puts(&sql, ") VALUES (");
+    for (i = 0; i < t->n_cols; i++)
+        buf_puts(&sql, i ? ", ?" : "?");
+    buf_puts(&sql, ")");
+    buf_putc(&sql, '\0');
+    LOCK(d);
+    if (!sql.err && (st = prep(d, sql.p)) != NULL) {
+        for (i = 0; i < t->n_cols; i++) {
+            int k = (int)i + 1;
+            if (row[i].null)
+                sqlite3_bind_null(st, k);
+            else if (t->cols[i].type == STORE_INT)
+                sqlite3_bind_int64(st, k, row[i].i);
+            else if (t->cols[i].type == STORE_TEXT)
+                sqlite3_bind_text(st, k, row[i].p ? row[i].p : "", (int)row[i].n, SQLITE_TRANSIENT);
+            else
+                sqlite3_bind_blob(st, k, row[i].p ? (const void *)row[i].p : (const void *)"", (int)row[i].n,
+                                  SQLITE_TRANSIENT);
+        }
+        rc = done(d, st);
+    }
+    UNLOCK(d);
+    buf_free(&sql);
+    return rc;
+}
+
+static const store_ops sqlite_ops = {
+    .name = "sqlite",
+    .close = sq_close,
+    .ping = sq_ping,
+    .begin = sq_begin,
+    .commit = sq_commit,
+    .rollback = sq_rollback,
+    .user_get = sq_user_get,
+    .user_insert = sq_user_insert,
+    .user_update = sq_user_update,
+    .user_delete = sq_user_delete,
+    .user_count = sq_user_count,
+    .user_list = sq_user_list,
+    .config_get = sq_config_get,
+    .config_set = sq_config_set,
+    .config_each = sq_config_each,
+    .session_create = sq_session_create,
+    .session_get = sq_session_get,
+    .session_delete = sq_session_delete,
+    .session_delete_cid = sq_session_delete_cid,
+    .session_delete_cid_except = sq_session_delete_cid_except,
+    .session_purge = sq_session_purge,
+    .token_create = sq_token_create,
+    .token_find = sq_token_find,
+    .token_list = sq_token_list,
+    .token_delete = sq_token_delete,
+    .token_delete_cid = sq_token_delete_cid,
+    .token_purge = sq_token_purge,
+    .token_count = sq_token_count,
+    .fp_put = sq_fp_put,
+    .fp_get = sq_fp_get,
+    .fp_list_cid = sq_fp_list_cid,
+    .fp_delete = sq_fp_delete,
+    .fp_purge = sq_fp_purge,
+    .sector_claim = sq_sector_claim,
+    .sector_release = sq_sector_release,
+    .sector_get = sq_sector_get,
+    .sector_list = sq_sector_list,
+    .booking_create = sq_booking_create,
+    .booking_delete = sq_booking_delete,
+    .booking_list = sq_booking_list,
+    .ban_add = sq_ban_add,
+    .ban_lift = sq_ban_lift,
+    .ban_find = sq_ban_find,
+    .ban_list = sq_ban_list,
+    .audit_append = sq_audit_append,
+    .audit_list = sq_audit_list,
+    .dump = sq_dump,
+    .load = sq_load,
+};

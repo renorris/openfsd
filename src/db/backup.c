@@ -205,12 +205,18 @@ static sqlite3 *open_ro(const char *path, char *err, size_t cap)
     return h;
 }
 
-int db_backup(db *d, const char *dest, int (*cancel)(void *ctx), void *ctx, long long *bytes, char *err,
+int db_backup(store *s, const char *dest, int (*cancel)(void *ctx), void *ctx, long long *bytes, char *err,
               size_t err_cap)
 {
-    const char *path = sqlite3_db_filename(d->h, "main");
+    db *d = (db *)(void *)s;
+    const char *path;
     sqlite3 *src;
     int rc;
+    if (strcmp(store_backend(s), "sqlite") != 0) {
+        set_err(err, err_cap, "backups are for SQLite stores; back up PostgreSQL with its own tools (pg_dump)", NULL);
+        return -1;
+    }
+    path = sqlite3_db_filename(d->h, "main");
     if (path == NULL || path[0] == '\0') /* in memory: copy through the shared connection */
         return backup_from(d->h, &d->mu, dest, cancel, ctx, bytes, err, err_cap);
     /* A connection of our own: in WAL mode its reads never block the
@@ -250,21 +256,5 @@ int db_check_file(const char *path, char *msg, size_t cap)
         return -1;
     rc = pragma_ok(h, "PRAGMA integrity_check", msg, cap);
     sqlite3_close(h);
-    return rc;
-}
-
-int db_ping(db *d)
-{
-    sqlite3_stmt *st;
-    int rc = -1;
-    mutex_lock(&d->mu);
-    if (sqlite3_prepare_v2(d->h, "SELECT count(*) FROM config", -1, &st, NULL) == SQLITE_OK) {
-        if (sqlite3_step(st) == SQLITE_ROW)
-            rc = 0;
-        sqlite3_finalize(st);
-    }
-    if (rc != 0)
-        log_warn("db: health probe failed: %s", sqlite3_errmsg(d->h));
-    mutex_unlock(&d->mu);
     return rc;
 }

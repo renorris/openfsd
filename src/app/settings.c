@@ -9,7 +9,7 @@
 #include "crypto/crypto.h"
 
 struct settings {
-    db *d;
+    store *d;
     mutex_t mu;
     settings_data cur;
 };
@@ -66,7 +66,7 @@ static int random_secret(char out[65])
     return 0;
 }
 
-settings *settings_load(db *d)
+settings *settings_load(store *d)
 {
     settings *s = calloc(1, sizeof *s);
     size_t i;
@@ -76,7 +76,7 @@ settings *settings_load(db *d)
     mutex_init(&s->mu);
     for (i = 0; i < N_FIELDS; i++) {
         const char *key = fields[i].key;
-        int rc = db_config_get(d, key, field_mut(&s->cur, i), fields[i].cap);
+        int rc = store_config_get(d, key, field_mut(&s->cur, i), fields[i].cap);
         if (rc < 0)
             goto fail;
         if (rc == 0 && strcmp(key, SETTINGS_KEY_JWT_SECRET) == 0 &&
@@ -87,9 +87,9 @@ settings *settings_load(db *d)
             log_warn("settings: stored JWT secret is shorter than %d characters; generated a new one, "
                      "existing tokens are now invalid",
                      SETTINGS_JWT_SECRET_MIN);
-            rc = DB_NOT_FOUND;
+            rc = STORE_NOT_FOUND;
         }
-        if (rc == DB_NOT_FOUND) {
+        if (rc == STORE_NOT_FOUND) {
             const char *def = "";
             char secret[65];
             if (strcmp(key, SETTINGS_KEY_JWT_SECRET) == 0) {
@@ -104,7 +104,7 @@ settings *settings_load(db *d)
                 def = "Earth";
             }
             put(&s->cur, key, def);
-            if (db_config_set(d, key, def) != 0)
+            if (store_config_set(d, key, def) != 0)
                 goto fail;
         }
     }
@@ -136,7 +136,7 @@ void settings_jwt_secret(settings *s, char out[129])
     mutex_unlock(&s->mu);
 }
 
-static int store(settings *s, const char *key, const char *value)
+static int store_value_set(settings *s, const char *key, const char *value)
 {
     settings_data tmp;
     mutex_lock(&s->mu);
@@ -144,7 +144,7 @@ static int store(settings *s, const char *key, const char *value)
     mutex_unlock(&s->mu);
     if (put(&tmp, key, value) != 0)
         return -2;
-    if (db_config_set(s->d, key, value) != 0)
+    if (store_config_set(s->d, key, value) != 0)
         return -1;
     mutex_lock(&s->mu);
     put(&s->cur, key, value);
@@ -159,7 +159,7 @@ int settings_set(settings *s, const char *key, const char *value)
      * session) keep minting tokens after that session is revoked. */
     if (strcmp(key, SETTINGS_KEY_JWT_SECRET) == 0)
         return -2;
-    return store(s, key, value);
+    return store_value_set(s, key, value);
 }
 
 int settings_rotate_secret(settings *s)
@@ -168,7 +168,7 @@ int settings_rotate_secret(settings *s)
     int rc;
     if (random_secret(secret) != 0)
         return -1;
-    rc = store(s, SETTINGS_KEY_JWT_SECRET, secret);
+    rc = store_value_set(s, SETTINGS_KEY_JWT_SECRET, secret);
     memset(secret, 0, sizeof secret);
     if (rc == 0)
         log_info("settings: JWT secret rotated; existing tokens are now invalid");

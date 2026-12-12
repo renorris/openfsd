@@ -22,7 +22,7 @@ struct backup_job {
     job base; /* must stay first */
     backup_sched *sched;      /* loop thread only (done) */
     /* in: copied at submit, read on the worker */
-    db *d;
+    store *d;
     char dir[PATH_MAX_LEN];
     char due_before[NAME_LEN + 1]; /* back up unless a backup at least this new exists */
     long long now_unix;
@@ -43,7 +43,7 @@ struct backup_job {
 struct backup_sched {
     backup_config cfg;
     char dir[PATH_MAX_LEN];
-    db *d;
+    store *d;
     workers *w;
     backup_job *running;
     long long next_ms;
@@ -221,7 +221,7 @@ static void job_done(job *base)
     free(j);
 }
 
-backup_sched *backup_new(const backup_config *cfg, db *d, workers *w)
+backup_sched *backup_new(const backup_config *cfg, store *d, workers *w)
 {
     backup_sched *b;
     size_t n = cfg->dir ? strlen(cfg->dir) : 0;

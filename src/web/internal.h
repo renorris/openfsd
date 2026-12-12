@@ -69,7 +69,7 @@ struct web {
 /* The viewer: who is making the request. */
 typedef struct {
     int authed;
-    db_user u;
+    store_user u;
     int via_session;           /* cookie session (CSRF applies) */
     unsigned char sid_hash[32];
     char csrf[65];             /* hex of the session's CSRF secret */
@@ -98,10 +98,10 @@ struct wreq {
     char msg[256];
     char str[2048];
     char str2[256];
-    db_user user;
-    db_user users[LIST_PAGE];
+    store_user user;
+    store_user users[LIST_PAGE];
     int n, total, page;
-    db_token toks[MAX_TOKENS];
+    store_token toks[MAX_TOKENS];
     buf out;
 };
 
@@ -114,7 +114,7 @@ int viewer_at_least(const viewer *v, int rating);
 const char *password_problem(const char *pw);
 /* May the viewer edit/delete target? Admins: anyone. Others: themselves or
  * users rated strictly below them. */
-int viewer_can_manage(const viewer *v, const db_user *target);
+int viewer_can_manage(const viewer *v, const store_user *target);
 /* May the viewer disconnect this online client? Same rule as
  * viewer_can_manage, by the account's highest rating. */
 int viewer_can_kick(const viewer *v, int cid, int max_rating);

@@ -1,0 +1,689 @@
+/* The storage interface, run on every configured backend (see
+ * store_env.h): SQLite always, PostgreSQL with PG=1 and OPENFSD_TEST_PG. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "app/auth.h"
+#include "app/settings.h"
+#include "core/thread.h"
+#include "crypto/crypto.h"
+#include "harness.h"
+#include "store/store.h"
+#include "store_env.h"
+#include "suites.h"
+
+static store_user mkuser(int cid, int rating)
+{
+    store_user u;
+    memset(&u, 0, sizeof u);
+    u.cid = cid;
+    u.network_rating = rating;
+    memcpy(u.password_hash, "x", 2);
+    return u;
+}
+
+static void cfg_count(void *ctx, const char *k, const char *v)
+{
+    (void)k;
+    (void)v;
+    (*(int *)ctx)++;
+}
+
+static void test_accounts_and_auth(store *d)
+{
+    store_user u, got, list[4];
+    settings *st;
+    settings_data sd;
+    auth a;
+    unsigned char h[32], csrf[32], csrf2[32];
+    int cid, n, total, i, count = 0;
+    long long exp, id;
+    char tok[64];
+    store_token toks[4];
+    fsd_auth_result r;
+    buf jb;
+    auth_claims c;
+
+    T_CASE("settings defaults persisted");
+    st = settings_load(d);
+    T_ASSERT(st != NULL);
+    settings_get(st, &sd);
+    T_EQ_INT(strlen(sd.jwt_secret), 64);
+    T_ASSERT(strcmp(sd.server_ident, "OPENFSD") == 0);
+    T_ASSERT(store_config_each(d, cfg_count, &count) == 0);
+    T_EQ_INT(count, 6);
+    T_EQ_INT(settings_set(st, SETTINGS_KEY_WELCOME, "hello\nworld"), 0);
+    T_EQ_INT(settings_set(st, "NOPE", "x"), -2);
+    T_EQ_INT(settings_set(st, SETTINGS_KEY_JWT_SECRET, "short"), -2);
+    {
+        /* Not even a strong one: only rotation sets the secret. */
+        char before[129];
+        settings_jwt_secret(st, before);
+        T_EQ_INT(settings_set(st, SETTINGS_KEY_JWT_SECRET, "attacker-chosen-secret-0123456789abcdef"), -2);
+        settings_get(st, &sd);
+        T_ASSERT(strcmp(sd.jwt_secret, before) == 0);
+        T_EQ_INT(settings_rotate_secret(st), 0);
+        settings_get(st, &sd);
+        T_ASSERT(strcmp(sd.jwt_secret, before) != 0 && strlen(sd.jwt_secret) == 64);
+    }
+    settings_get(st, &sd);
+    T_ASSERT(strcmp(sd.welcome_message, "hello\nworld") == 0);
+
+    T_CASE("users CRUD and search");
+    memset(&u, 0, sizeof u);
+    T_ASSERT(auth_hash_password(slice_cstr("correct horse"), u.password_hash) == 0);
+    memcpy(u.first_name, "Ada", 4);
+    memcpy(u.last_name, "Lovelace", 9);
+    u.network_rating = 5;
+    T_EQ_INT(store_user_create(d, &u), 0);
+    T_ASSERT(u.cid > 0);
+    cid = u.cid;
+    memset(&u, 0, sizeof u);
+    u.cid = 1000;
+    memcpy(u.password_hash, "x", 2);
+    u.network_rating = 1;
+    T_EQ_INT(store_user_create(d, &u), 0);
+    T_EQ_INT(store_user_create(d, &u), STORE_CONFLICT);
+    T_EQ_INT(store_user_get(d, cid, &got), 0);
+    T_ASSERT(strcmp(got.last_name, "Lovelace") == 0);
+    T_EQ_INT(store_user_get(d, 99999, &got), STORE_NOT_FOUND);
+    got.network_rating = 7;
+    T_EQ_INT(store_user_update(d, &got), 0);
+    T_EQ_INT(store_user_get(d, cid, &got), 0);
+    T_EQ_INT(got.network_rating, 7);
+    T_EQ_INT(store_user_list(d, "love", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(n, 1);
+    T_EQ_INT(total, 1);
+    T_EQ_INT(store_user_list(d, "", 0, list, 1, &n, &total), 0);
+    T_EQ_INT(n, 1);
+    T_EQ_INT(total, 2);
+    T_EQ_INT(store_user_list(d, "100", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 1);
+    T_EQ_INT(list[0].cid, 1000);
+    T_CASE("user search treats % and _ literally");
+    T_EQ_INT(store_user_list(d, "%", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 0);
+    T_EQ_INT(store_user_list(d, "1_0", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 0);
+    T_EQ_INT(store_user_list(d, "_", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 0);
+    T_EQ_INT(store_user_list(d, "1000", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 1);
+    T_EQ_INT(store_user_list(d, "10000", 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 0);
+
+    T_CASE("web sessions");
+    memset(h, 7, sizeof h);
+    memset(csrf, 9, sizeof csrf);
+    T_EQ_INT(store_session_create(d, h, cid, csrf, 100), 0);
+    T_EQ_INT(store_session_get(d, h, &n, csrf2, &exp), 0);
+    T_EQ_INT(n, cid);
+    T_EQ_INT(exp, 100);
+    T_ASSERT(memcmp(csrf, csrf2, 32) == 0);
+    T_EQ_INT(store_session_purge(d, 101), 0);
+    T_EQ_INT(store_session_get(d, h, &n, csrf2, &exp), STORE_NOT_FOUND);
+
+    a.d = d;
+    a.s = st;
+
+    T_CASE("api tokens: create, check, list, revoke");
+    T_EQ_INT(auth_api_token_create(&a, cid, "ci", 0, tok, &id), 0);
+    T_ASSERT(strncmp(tok, "ofsd_", 5) == 0 && strlen(tok) == 48);
+    T_EQ_INT(auth_api_token_check(&a, slice_cstr(tok), &got), 0);
+    T_EQ_INT(got.cid, cid);
+    T_ASSERT(auth_api_token_check(&a, slice_cstr("ofsd_nope"), &got) != 0);
+    T_CASE("api tokens: prefix, length and expiry");
+    {
+        char tok2[64], big[200];
+        long long id2;
+        T_ASSERT(auth_api_token_check(&a, slice_cstr("ofsd_"), &got) != 0);
+        T_ASSERT(auth_api_token_check(&a, slice_cstr(tok + 5), &got) != 0); /* without prefix */
+        T_ASSERT(auth_api_token_check(&a, slice_make(tok, strlen(tok) - 1), &got) != 0);
+        memset(big, 'A', sizeof big);
+        memcpy(big, tok, strlen(tok));
+        T_ASSERT(auth_api_token_check(&a, slice_make(big, sizeof big), &got) != 0);
+        T_EQ_INT(auth_api_token_create(&a, cid, "old", (long long)time(NULL) - 1, tok2, &id2), 0);
+        T_ASSERT(auth_api_token_check(&a, slice_cstr(tok2), &got) != 0); /* expired */
+        T_ASSERT(strcmp(tok, tok2) != 0);
+        /* The hourly purge removes the expired token and keeps the other. */
+        T_EQ_INT(store_token_purge(d, (long long)time(NULL)), 0);
+    }
+    T_EQ_INT(store_token_list(d, cid, toks, 4, &n), 0);
+    T_EQ_INT(n, 1);
+    T_ASSERT(toks[0].last_used_at > 0);
+    T_EQ_INT(store_token_delete(d, id, cid + 1), STORE_NOT_FOUND);
+    T_EQ_INT(store_token_delete(d, id, cid), 0);
+    T_ASSERT(auth_api_token_check(&a, slice_cstr(tok), &got) != 0);
+
+    T_CASE("fsd auth: password");
+    auth_fsd_callback(&a, cid, "correct horse", 13, &r);
+    T_EQ_INT(r.ok, 1);
+    T_EQ_INT(r.max_rating, 7);
+    T_ASSERT(strcmp(r.first_name, "Ada") == 0);
+    auth_fsd_callback(&a, cid, "wrong horse", 11, &r);
+    T_EQ_INT(r.ok, 0);
+    auth_fsd_callback(&a, 424242, "correct horse", 13, &r);
+    T_EQ_INT(r.ok, 0);
+
+    T_CASE("fsd auth: token capped by current account rating");
+    memset(&c, 0, sizeof c);
+    memcpy(c.token_type, "fsd", 4);
+    c.cid = cid;
+    c.network_rating = 12;
+    T_EQ_INT(store_user_get(d, cid, &got), 0);
+    c.epoch = got.token_epoch; /* as web's sign() does */
+    buf_init(&jb, 4096);
+    settings_get(st, &sd);
+    T_ASSERT(auth_jwt_sign(sd.jwt_secret, &c, (long long)time(NULL), 300, &jb) == 0);
+    auth_fsd_callback(&a, cid, jb.p, jb.len, &r);
+    T_EQ_INT(r.ok, 1);
+    T_EQ_INT(r.max_rating, 7);
+    auth_fsd_callback(&a, cid + 1, jb.p, jb.len, &r); /* cid mismatch */
+    T_EQ_INT(r.ok, 0);
+    T_EQ_INT(settings_rotate_secret(st), 0); /* rotation invalidates */
+    auth_fsd_callback(&a, cid, jb.p, jb.len, &r);
+    T_EQ_INT(r.ok, 0);
+    buf_free(&jb);
+
+    T_CASE("a recreated CID does not inherit the deleted account's tokens");
+    {
+        store_user v;
+        int e1;
+        memset(&v, 0, sizeof v);
+        v.cid = 777;
+        v.network_rating = 12;
+        T_ASSERT(auth_hash_password(slice_cstr("first owner"), v.password_hash) == 0);
+        T_EQ_INT(store_user_create(d, &v), 0);
+        T_EQ_INT(store_user_get(d, 777, &got), 0);
+        e1 = got.token_epoch;
+        T_ASSERT(e1 > 0);           /* new accounts never share the Go-token epoch 0 */
+        T_EQ_INT(v.token_epoch, e1); /* written back */
+        memset(&c, 0, sizeof c);
+        memcpy(c.token_type, "fsd", 4);
+        c.cid = 777;
+        c.network_rating = 12;
+        c.epoch = e1;
+        buf_init(&jb, 4096);
+        settings_get(st, &sd);
+        T_ASSERT(auth_jwt_sign(sd.jwt_secret, &c, (long long)time(NULL), 300, &jb) == 0);
+        auth_fsd_callback(&a, 777, jb.p, jb.len, &r);
+        T_EQ_INT(r.ok, 1);
+        T_EQ_INT(store_user_delete(d, 777), 0);
+        memset(&v, 0, sizeof v);
+        v.cid = 777;
+        v.network_rating = 1;
+        T_ASSERT(auth_hash_password(slice_cstr("second owner"), v.password_hash) == 0);
+        T_EQ_INT(store_user_create(d, &v), 0);
+        auth_fsd_callback(&a, 777, jb.p, jb.len, &r);
+        T_EQ_INT(r.ok, 0);
+        buf_free(&jb);
+        T_EQ_INT(store_user_delete(d, 777), 0);
+    }
+
+    T_CASE("CIDs past INT_MAX are refused, not truncated");
+    {
+        store_user v;
+        memset(&v, 0, sizeof v);
+        v.cid = 2147483647;
+        v.network_rating = 1;
+        memcpy(v.password_hash, "x", 2);
+        T_EQ_INT(store_user_create(d, &v), 0); /* the largest CID that fits */
+        memset(&v, 0, sizeof v);           /* auto-assign: would be 2^31 */
+        v.network_rating = 1;
+        memcpy(v.password_hash, "x", 2);
+        T_ASSERT(store_user_create(d, &v) != 0);
+        T_ASSERT(v.cid >= 0);
+        T_EQ_INT(store_user_list(d, "", 0, list, 4, &n, &total), 0);
+        for (i = 0; i < n; i++)
+            T_ASSERT(list[i].cid > 0);
+        T_EQ_INT(store_user_delete(d, 2147483647), 0);
+    }
+
+    T_CASE("deleting a user cascades");
+    T_EQ_INT(store_session_create(d, h, cid, csrf, 1LL << 40), 0);
+    T_EQ_INT(store_user_delete(d, cid), 0);
+    T_EQ_INT(store_session_get(d, h, &n, csrf2, &exp), STORE_NOT_FOUND);
+    T_EQ_INT(store_user_delete(d, cid), STORE_NOT_FOUND);
+
+    settings_free(st);
+}
+
+
+static void test_flight_plans(store *d)
+{
+    store_user u = mkuser(0, 1);
+    store_flightplan fp, got, list[4];
+    int n;
+    T_CASE("flight plans: file, amend (revision), list by account, cascade");
+    T_EQ_INT(store_user_create(d, &u), 0);
+    memset(&fp, 0, sizeof fp);
+    fp.cid = u.cid;
+    fp.session_id = (long long)0x8000000000000001ULL; /* a 64-bit session ID with the top bit set */
+    memcpy(fp.callsign, "BAW123", 7);
+    memcpy(fp.plan, "I:B738/L:450:EGLL:1200:1200:350:LFPG:1:5:2:0:LFPO:/V/:BPK Q295", 63);
+    T_EQ_INT(store_fp_put(d, &fp, 1000), 0);
+    T_ASSERT(fp.id > 0);
+    T_EQ_INT(fp.revision, 1);
+    T_EQ_INT(fp.filed_at, 1000);
+    T_EQ_INT(fp.updated_at, 1000);
+    memcpy(fp.plan, "I:B738/L:450:EGLL:1200:1200:370:LFPG:1:5:2:0:LFPO:/V/:BPK Q295", 63);
+    T_EQ_INT(store_fp_put(d, &fp, 1100), 0);
+    T_EQ_INT(fp.revision, 2);
+    T_EQ_INT(fp.filed_at, 1000);
+    T_EQ_INT(fp.updated_at, 1100);
+    T_EQ_INT(store_fp_get(d, (long long)0x8000000000000001ULL, &got), 0);
+    T_EQ_INT(got.id, fp.id);
+    T_EQ_INT(got.cid, u.cid);
+    T_EQ_STR(got.callsign, "BAW123");
+    T_ASSERT(strstr(got.plan, ":370:") != NULL);
+    T_EQ_INT(got.session_id, (long long)0x8000000000000001ULL);
+    T_EQ_INT(store_fp_get(d, 42, &got), STORE_NOT_FOUND);
+    fp.session_id = 2;
+    fp.revision = 0;
+    T_EQ_INT(store_fp_put(d, &fp, 1200), 0);
+    T_EQ_INT(fp.revision, 1);
+    T_EQ_INT(store_fp_list_cid(d, u.cid, 0, list, 4, &n), 0);
+    T_EQ_INT(n, 2);
+    T_EQ_INT(list[0].session_id, 2); /* most recent first */
+    T_EQ_INT(store_fp_list_cid(d, u.cid, 1, list, 4, &n), 0);
+    T_EQ_INT(n, 1);
+    T_EQ_INT(store_fp_purge(d, 1150), 0);
+    T_EQ_INT(store_fp_get(d, (long long)0x8000000000000001ULL, &got), STORE_NOT_FOUND);
+    T_EQ_INT(store_fp_delete(d, 2), 0);
+    T_EQ_INT(store_fp_delete(d, 2), STORE_NOT_FOUND);
+    fp.session_id = 3;
+    T_EQ_INT(store_fp_put(d, &fp, 1300), 0);
+    T_EQ_INT(store_user_delete(d, u.cid), 0);
+    T_EQ_INT(store_fp_get(d, 3, &got), STORE_NOT_FOUND);
+    T_CASE("flight plans: bad input");
+    fp.cid = 0;
+    T_EQ_INT(store_fp_put(d, &fp, 1), -1);
+}
+
+static store_sector claim(const char *name, int cid, long long session, long long until)
+{
+    store_sector c;
+    memset(&c, 0, sizeof c);
+    memcpy(c.name, name, strlen(name) + 1);
+    c.owner_cid = cid;
+    c.owner_session = session;
+    memcpy(c.callsign, "EGTT_CTR", 9);
+    c.lease_until = until;
+    return c;
+}
+
+static void test_sectors(store *d)
+{
+    store_sector c, out, list[4];
+    int n;
+    T_CASE("sectors: claim, conflict, renew, lapse, release, fencing term");
+    c = claim("EGTT_N", 100, 11, 200);
+    T_EQ_INT(store_sector_claim(d, &c, 100, &out), 0);
+    T_EQ_INT(out.term, 1);
+    T_EQ_INT(out.owner_cid, 100);
+    T_EQ_INT(out.claimed_at, 100);
+    c = claim("EGTT_N", 101, 12, 300);
+    T_EQ_INT(store_sector_claim(d, &c, 150, &out), STORE_CONFLICT);
+    T_EQ_INT(out.owner_cid, 100); /* who holds it */
+    c = claim("EGTT_N", 100, 11, 400);
+    T_EQ_INT(store_sector_claim(d, &c, 190, &out), 0); /* renewal */
+    T_EQ_INT(out.term, 1);
+    T_EQ_INT(out.lease_until, 400);
+    T_EQ_INT(out.claimed_at, 100);
+    c = claim("EGTT_N", 101, 12, 500);
+    T_EQ_INT(store_sector_claim(d, &c, 400, &out), 0); /* lease ended at 400 */
+    T_EQ_INT(out.term, 2);
+    T_EQ_INT(out.owner_cid, 101);
+    T_EQ_INT(store_sector_release(d, "EGTT_N", 11), STORE_NOT_FOUND); /* no longer the holder */
+    T_EQ_INT(store_sector_release(d, "EGTT_N", 12), 0);
+    T_EQ_INT(store_sector_get(d, "EGTT_N", &out), 0);
+    T_EQ_INT(out.owner_cid, 0);
+    T_EQ_INT(out.term, 2);
+    c = claim("EGTT_N", 100, 13, 600);
+    T_EQ_INT(store_sector_claim(d, &c, 450, &out), 0);
+    T_EQ_INT(out.term, 3);
+    c = claim("EGTT_E", 102, 14, 600);
+    T_EQ_INT(store_sector_claim(d, &c, 450, &out), 0);
+    T_EQ_INT(store_sector_list(d, list, 4, &n), 0);
+    T_EQ_INT(n, 2);
+    T_EQ_STR(list[0].name, "EGTT_E");
+    T_EQ_INT(store_sector_get(d, "NOPE", &out), STORE_NOT_FOUND);
+    T_CASE("sectors: bad input");
+    c = claim("EGTT_N", 100, 13, 10);
+    T_EQ_INT(store_sector_claim(d, &c, 450, &out), -1); /* lease already over */
+}
+
+static store_booking booking(int cid, const char *cs, long long a, long long b)
+{
+    store_booking x;
+    memset(&x, 0, sizeof x);
+    x.cid = cid;
+    memcpy(x.callsign, cs, strlen(cs) + 1);
+    x.starts_at = a;
+    x.ends_at = b;
+    x.created_at = 1;
+    return x;
+}
+
+static void test_bookings(store *d)
+{
+    store_user u = mkuser(0, 5);
+    store_booking b, list[8];
+    long long first, second;
+    int n;
+    T_CASE("bookings: create, overlap, adjacent, list, delete, IDs never reused");
+    T_EQ_INT(store_user_create(d, &u), 0);
+    b = booking(u.cid, "EGLL_TWR", 1000, 2000);
+    T_EQ_INT(store_booking_create(d, &b), 0);
+    first = b.id;
+    T_ASSERT(first > 0);
+    b = booking(u.cid, "EGLL_TWR", 1500, 2500);
+    T_EQ_INT(store_booking_create(d, &b), STORE_CONFLICT);
+    b = booking(u.cid, "EGLL_TWR", 500, 1001);
+    T_EQ_INT(store_booking_create(d, &b), STORE_CONFLICT);
+    b = booking(u.cid, "EGLL_TWR", 2000, 3000); /* starts as the other ends */
+    T_EQ_INT(store_booking_create(d, &b), 0);
+    second = b.id;
+    T_ASSERT(second > first);
+    b = booking(u.cid, "EGLL_GND", 1000, 2000);
+    T_EQ_INT(store_booking_create(d, &b), 0);
+    T_EQ_INT(store_booking_list(d, 1500, 2100, list, 8, &n), 0);
+    T_EQ_INT(n, 3);
+    T_EQ_INT(list[0].starts_at, 1000);
+    T_EQ_INT(list[2].starts_at, 2000);
+    T_EQ_INT(store_booking_list(d, 3000, 4000, list, 8, &n), 0);
+    T_EQ_INT(n, 0);
+    T_EQ_INT(store_booking_delete(d, b.id, u.cid + 1), STORE_NOT_FOUND);
+    T_EQ_INT(store_booking_delete(d, b.id, u.cid), 0);
+    T_EQ_INT(store_booking_delete(d, second, 0), 0); /* an administrator's delete */
+    b = booking(u.cid, "EGLL_APP", 1, 2);
+    T_EQ_INT(store_booking_create(d, &b), 0);
+    T_ASSERT(b.id > second); /* the newest ID was deleted, and is not handed out again */
+    T_CASE("bookings: bad input");
+    b = booking(u.cid, "EGLL_APP", 5, 5);
+    T_EQ_INT(store_booking_create(d, &b), -1);
+    b = booking(u.cid + 1000, "EGLL_APP", 5, 6); /* no such account */
+    T_ASSERT(store_booking_create(d, &b) != 0);
+    T_EQ_INT(store_user_delete(d, u.cid), 0);
+    T_EQ_INT(store_booking_list(d, 0, 1LL << 40, list, 8, &n), 0);
+    T_EQ_INT(n, 0);
+}
+
+static void test_bans(store *d)
+{
+    store_ban b, got, list[4];
+    long long forever;
+    int n, total;
+    T_CASE("bans: add, find the one in force, lift, expiry, list");
+    memset(&b, 0, sizeof b);
+    memcpy(b.kind, "cid", 4);
+    memcpy(b.target, "1234567", 8);
+    memcpy(b.reason, "abuse", 6);
+    b.by_cid = 1;
+    b.created_at = 100;
+    b.expires_at = 1000;
+    T_EQ_INT(store_ban_add(d, &b), 0);
+    b.expires_at = 0;
+    T_EQ_INT(store_ban_add(d, &b), 0);
+    forever = b.id;
+    memcpy(b.kind, "ip", 3);
+    memcpy(b.target, "192.0.2.7", 10);
+    b.expires_at = 50;
+    T_EQ_INT(store_ban_add(d, &b), 0);
+    T_EQ_INT(store_ban_find(d, "cid", "1234567", 500, &got), 0);
+    T_EQ_INT(got.id, forever);
+    T_EQ_INT(got.expires_at, 0);
+    T_EQ_STR(got.reason, "abuse");
+    T_EQ_INT(store_ban_lift(d, forever), 0);
+    T_EQ_INT(store_ban_lift(d, forever), STORE_NOT_FOUND);
+    T_EQ_INT(store_ban_find(d, "cid", "1234567", 500, &got), 0);
+    T_EQ_INT(got.expires_at, 1000);
+    T_EQ_INT(store_ban_find(d, "cid", "1234567", 1000, &got), STORE_NOT_FOUND);
+    T_EQ_INT(store_ban_find(d, "ip", "192.0.2.7", 10, &got), 0);
+    T_EQ_INT(store_ban_find(d, "ip", "192.0.2.7", 60, &got), STORE_NOT_FOUND);
+    T_EQ_INT(store_ban_list(d, 0, list, 4, &n, &total), 0);
+    T_EQ_INT(total, 2);
+    T_EQ_INT(n, 2);
+    T_EQ_STR(list[0].kind, "ip"); /* newest first */
+    T_CASE("bans: bad input");
+    memcpy(b.kind, "dns", 4);
+    T_EQ_INT(store_ban_add(d, &b), -1);
+}
+
+static void test_audit(store *d)
+{
+    static const char detail[] = "network_rating 1 -> 5 'quoted' \\\\ \xc3\xa9";
+    store_audit a, list[8];
+    long long ids[5];
+    int i, n;
+    T_CASE("audit log: append in order, page newest first");
+    for (i = 0; i < 5; i++) {
+        memset(&a, 0, sizeof a);
+        a.at = 1000 + i;
+        a.actor_cid = 1;
+        memcpy(a.action, "user.update", 12);
+        snprintf(a.target, sizeof a.target, "cid:%d", 100 + i);
+        memcpy(a.detail, detail, sizeof detail);
+        T_EQ_INT(store_audit_append(d, &a), 0);
+        ids[i] = a.id;
+        T_ASSERT(i == 0 || ids[i] > ids[i - 1]);
+    }
+    T_EQ_INT(store_audit_list(d, 0, list, 3, &n), 0);
+    T_EQ_INT(n, 3);
+    T_EQ_INT(list[0].id, ids[4]);
+    T_EQ_STR(list[0].target, "cid:104");
+    T_EQ_STR(list[0].detail, detail);
+    T_EQ_INT(store_audit_list(d, list[2].id, list, 8, &n), 0);
+    T_EQ_INT(n, 2);
+    T_EQ_INT(list[0].id, ids[1]);
+    T_CASE("audit log: bad input");
+    a.action[0] = '\0';
+    T_EQ_INT(store_audit_append(d, &a), -1);
+}
+
+/* ---- many threads at once (the worker pool's view) ---- */
+
+#define CONC_THREADS 4
+#define CONC_EACH 15
+
+typedef struct {
+    store *d;
+    int cids[CONC_EACH];
+    int fails;
+} conc_arg;
+
+static void conc_worker(void *p)
+{
+    conc_arg *a = p;
+    int i;
+    for (i = 0; i < CONC_EACH; i++) {
+        store_user u = mkuser(0, 1);
+        store_audit e;
+        a->cids[i] = 0;
+        if (store_user_create(a->d, &u) != 0) {
+            a->fails++;
+            continue;
+        }
+        a->cids[i] = u.cid;
+        memset(&e, 0, sizeof e);
+        e.at = 1;
+        memcpy(e.action, "user.create", 12);
+        if (store_audit_append(a->d, &e) != 0)
+            a->fails++;
+    }
+}
+
+static int cmp_int(const void *x, const void *y)
+{
+    int a = *(const int *)x, b = *(const int *)y;
+    return a < b ? -1 : a > b;
+}
+
+static void test_concurrent(store *d)
+{
+    thread_t th[CONC_THREADS];
+    conc_arg args[CONC_THREADS];
+    int all[CONC_THREADS * CONC_EACH], i, j, n = 0, dup = 0, count0 = 0, count1 = 0, got;
+    store_audit list[CONC_THREADS * CONC_EACH + 1];
+    T_CASE("concurrent creates from several threads: distinct CIDs, nothing lost");
+    T_EQ_INT(store_user_count(d, &count0), 0);
+    for (i = 0; i < CONC_THREADS; i++) {
+        memset(&args[i], 0, sizeof args[i]);
+        args[i].d = d;
+        T_EQ_INT(thread_start(&th[i], conc_worker, &args[i]), 0);
+    }
+    for (i = 0; i < CONC_THREADS; i++)
+        thread_join(th[i]);
+    for (i = 0; i < CONC_THREADS; i++) {
+        T_EQ_INT(args[i].fails, 0);
+        for (j = 0; j < CONC_EACH; j++)
+            all[n++] = args[i].cids[j];
+    }
+    qsort(all, (size_t)n, sizeof all[0], cmp_int);
+    for (i = 1; i < n; i++)
+        dup += all[i] == all[i - 1];
+    T_EQ_INT(dup, 0);
+    T_ASSERT(all[0] > 0);
+    T_EQ_INT(store_user_count(d, &count1), 0);
+    T_EQ_INT(count1 - count0, CONC_THREADS * CONC_EACH);
+    T_EQ_INT(store_audit_list(d, 0, list, CONC_THREADS * CONC_EACH + 1, &got), 0);
+    T_ASSERT(got >= CONC_THREADS * CONC_EACH);
+}
+
+/* ---- whole tables ---- */
+
+static void fill(store *d)
+{
+    store_user u = mkuser(0, 3);
+    unsigned char h[32], c[32];
+    store_flightplan fp;
+    store_booking b;
+    store_ban ban;
+    store_audit a;
+    store_sector sc, out;
+    long long id;
+    memcpy(u.first_name, "Zo\xc3\xab", 5);
+    memcpy(u.email, "zoe@example.org", 16);
+    store_user_create(d, &u);
+    store_config_set(d, "WELCOME_MESSAGE", "line one\nline two \xe2\x9c\x88");
+    store_config_set(d, "A_KEY", "a");
+    store_config_set(d, "b_key", "b"); /* key order must not depend on collation */
+    memset(h, 0xa5, sizeof h);
+    memset(c, 0x00, sizeof c);
+    store_session_create(d, h, u.cid, c, 1LL << 40);
+    h[0] = 0x01;
+    store_session_create(d, h, u.cid, c, 1);
+    store_token_create(d, u.cid, "ci", h, 0, &id);
+    h[0] = 0xff;
+    store_token_create(d, u.cid, "deploy", h, 1LL << 40, &id);
+    memset(&fp, 0, sizeof fp);
+    fp.cid = u.cid;
+    fp.session_id = -5;
+    memcpy(fp.callsign, "DLH4", 5);
+    memcpy(fp.plan, "plan", 5);
+    store_fp_put(d, &fp, 10);
+    b = booking(u.cid, "EDDF_TWR", 10, 20);
+    store_booking_create(d, &b);
+    memset(&ban, 0, sizeof ban);
+    memcpy(ban.kind, "ip", 3);
+    memcpy(ban.target, "2001:db8::/64", 14);
+    store_ban_add(d, &ban);
+    memset(&a, 0, sizeof a);
+    memcpy(a.action, "x", 2);
+    store_audit_append(d, &a);
+    sc = claim("EDGG_X", u.cid, 9, 100);
+    store_sector_claim(d, &sc, 1, &out);
+}
+
+static void test_copy(store *src, store *dst, const char *what)
+{
+    long long rows[32];
+    store_booking b;
+    T_CASE(what);
+    T_EQ_INT(store_copy(src, dst, rows), 0);
+    T_EQ_INT(rows[0], 1); /* users */
+    T_EQ_INT(rows[1], 3); /* config */
+    T_EQ_INT(store_compare(src, dst, NULL), 0);
+    /* counters moved past the copied IDs */
+    b = booking(0, "EDDF_GND", 1, 2);
+    {
+        store_user list[1];
+        int n, total;
+        T_EQ_INT(store_user_list(dst, "Zo", 0, list, 1, &n, &total), 0);
+        T_EQ_INT(n, 1);
+        if (n == 1) {
+            b.cid = list[0].cid;
+            T_EQ_STR(list[0].first_name, "Zo\xc3\xab");
+        }
+    }
+    T_EQ_INT(store_booking_create(dst, &b), 0);
+    T_ASSERT(b.id > 1);
+    {
+        size_t which = 99;
+        T_EQ_INT(store_compare(src, dst, &which), 1); /* and now they differ */
+        T_EQ_STR(store_tables[which].name, "bookings");
+    }
+}
+
+static void run_backend(int backend)
+{
+    tstore t, t2;
+    char label[96];
+    store *d = tstore_open(&t, backend);
+    snprintf(label, sizeof label, "store[%s]: open + migrate", tstore_name(backend));
+    T_CASE(label);
+    T_ASSERT(d != NULL);
+    if (d == NULL)
+        return;
+    T_EQ_STR(store_backend(d), tstore_name(backend));
+    test_accounts_and_auth(d); /* leaves the CID counter at its limit: a fresh store for the rest */
+    tstore_close(&t);
+    d = tstore_open(&t, backend);
+    if (d == NULL)
+        return;
+    test_flight_plans(d);
+    test_sectors(d);
+    test_bookings(d);
+    test_bans(d);
+    test_audit(d);
+    test_concurrent(d);
+    tstore_close(&t);
+
+    /* whole-table copy into a second store of the same backend */
+    d = tstore_open(&t, backend);
+    if (d && tstore_open(&t2, backend)) {
+        fill(d);
+        test_copy(d, t2.s, "store: copy and verify, same backend");
+        tstore_close(&t2);
+    }
+    tstore_close(&t);
+}
+
+/* SQLite -> PostgreSQL -> SQLite: identical, row for row. */
+static void run_round_trip(void)
+{
+    tstore a, p, b;
+    T_CASE("store: SQLite -> PostgreSQL -> SQLite round trip is identical");
+    T_ASSERT(tstore_open(&a, 0) != NULL && tstore_open(&p, 1) != NULL && tstore_open(&b, 0) != NULL);
+    if (a.s && p.s && b.s) {
+        fill(a.s);
+        T_EQ_INT(store_copy(a.s, p.s, NULL), 0);
+        T_EQ_INT(store_copy(p.s, b.s, NULL), 0);
+        T_EQ_INT(store_compare(a.s, b.s, NULL), 0);
+        T_EQ_INT(store_compare(a.s, p.s, NULL), 0);
+    }
+    tstore_close(&a);
+    tstore_close(&p);
+    tstore_close(&b);
+}
+
+void suite_store(void)
+{
+    int i;
+    for (i = 0; i < tstore_backends(); i++)
+        run_backend(i);
+    if (tstore_backends() > 1)
+        run_round_trip();
+}

@@ -73,7 +73,7 @@ static int get_str(const json_tok *t, const char *key, char *out, size_t cap)
     return json_string(&t[i], out, cap) == 0 ? 0 : -1;
 }
 
-static void put_user(buf *b, const db_user *u, int with_meta)
+static void put_user(buf *b, const store_user *u, int with_meta)
 {
     buf_puts(b, "{\"cid\":");
     buf_put_i64(b, u->cid);
@@ -97,7 +97,7 @@ static void put_user(buf *b, const db_user *u, int with_meta)
     buf_putc(b, '}');
 }
 
-static int sign(wreq *q, const char *type, const db_user *u, long long ttl, buf *out)
+static int sign(wreq *q, const char *type, const store_user *u, long long ttl, buf *out)
 {
     char key[129];
     auth_claims c;
@@ -216,7 +216,7 @@ static void refresh_work(wreq *q)
     }
     settings_jwt_secret(q->w->dep.s, key);
     if (auth_jwt_verify(key, slice_cstr(tok), now_unix(), &c) != 0 || strcmp(c.token_type, "refresh") != 0 ||
-        db_user_get(q->w->dep.d, c.cid, &q->user) != 0 || q->user.token_epoch != c.epoch ||
+        store_user_get(q->w->dep.d, c.cid, &q->user) != 0 || q->user.token_epoch != c.epoch ||
         q->user.network_rating < FSD_RATING_OBSERVER) {
         fail(q, 401, "bad token");
         return;
@@ -249,7 +249,7 @@ static void user_load_work(wreq *q)
         fail(q, 403, "forbidden");
         return;
     }
-    if (db_user_get(q->w->dep.d, (int)cid, &q->user) != 0) {
+    if (store_user_get(q->w->dep.d, (int)cid, &q->user) != 0) {
         fail(q, 404, "not found");
         return;
     }
@@ -259,7 +259,7 @@ static void user_load_work(wreq *q)
 
 /* Apply optional fields from t to u. Returns 0, or fails q. Sets
  * *pw_changed. Enforces: an editor cannot grant more than their rating. */
-static int apply_user_fields(wreq *q, const json_tok *t, db_user *u, int *pw_changed)
+static int apply_user_fields(wreq *q, const json_tok *t, store_user *u, int *pw_changed)
 {
     char pw[256];
     int64_t rating;
@@ -316,7 +316,7 @@ static void user_update_work(wreq *q)
         fail(q, 400, "invalid JSON body");
         return;
     }
-    if (db_user_get(q->w->dep.d, (int)cid, &q->user) != 0) {
+    if (store_user_get(q->w->dep.d, (int)cid, &q->user) != 0) {
         fail(q, 404, "not found");
         return;
     }
@@ -329,7 +329,7 @@ static void user_update_work(wreq *q)
         return;
     if (pw_changed || q->user.network_rating < old_rating)
         q->user.token_epoch++; /* invalidates the user's JWTs */
-    if (db_user_update(q->w->dep.d, &q->user) != 0) {
+    if (store_user_update(q->w->dep.d, &q->user) != 0) {
         fail(q, 500, "internal server error");
         return;
     }
@@ -357,7 +357,7 @@ static void user_create_work(wreq *q)
     }
     if (apply_user_fields(q, t, &q->user, &pw_changed) != 0)
         return;
-    if (db_user_create(q->w->dep.d, &q->user) != 0) {
+    if (store_user_create(q->w->dep.d, &q->user) != 0) {
         fail(q, 500, "internal server error");
         return;
     }
@@ -376,7 +376,7 @@ static void users_list_work(wreq *q)
     q->page = 1;
     if (http_form_get(http_query(q->r), "page", page_s, sizeof page_s) == 0)
         slice_to_int(slice_cstr(page_s), 1, 1000000, &q->page);
-    if (db_user_list(q->w->dep.d, query, (q->page - 1) * LIST_PAGE, q->users, LIST_PAGE, &q->n, &q->total) != 0) {
+    if (store_user_list(q->w->dep.d, query, (q->page - 1) * LIST_PAGE, q->users, LIST_PAGE, &q->n, &q->total) != 0) {
         fail(q, 500, "internal server error");
         return;
     }
@@ -405,7 +405,7 @@ static void user_delete_work(wreq *q)
         fail(q, 400, "cannot delete yourself");
         return;
     }
-    if (db_user_get(q->w->dep.d, q->cid, &q->user) != 0) {
+    if (store_user_get(q->w->dep.d, q->cid, &q->user) != 0) {
         fail(q, 404, "not found");
         return;
     }
@@ -413,7 +413,7 @@ static void user_delete_work(wreq *q)
         fail(q, 403, "cannot delete user with equal or higher network rating");
         return;
     }
-    if (db_user_delete(q->w->dep.d, q->cid) != 0) {
+    if (store_user_delete(q->w->dep.d, q->cid) != 0) {
         fail(q, 500, "internal server error");
         return;
     }
@@ -497,7 +497,7 @@ static void config_rotate_work(wreq *q)
         fail(q, 500, "internal server error");
         return;
     }
-    db_session_purge(q->w->dep.d, 1LL << 62); /* sign everyone out of the web too */
+    store_session_purge(q->w->dep.d, 1LL << 62); /* sign everyone out of the web too */
     q->status = 200;
 }
 
@@ -561,13 +561,13 @@ static void tokens_list_work(wreq *q)
     int i;
     if (!require(q, FSD_RATING_OBSERVER))
         return;
-    if (db_token_list(q->w->dep.d, q->v.u.cid, q->toks, MAX_TOKENS, &q->n) != 0) {
+    if (store_token_list(q->w->dep.d, q->v.u.cid, q->toks, MAX_TOKENS, &q->n) != 0) {
         fail(q, 500, "internal server error");
         return;
     }
     buf_puts(&q->out, "{\"tokens\":[");
     for (i = 0; i < q->n; i++) {
-        db_token *k = &q->toks[i];
+        store_token *k = &q->toks[i];
         if (i)
             buf_putc(&q->out, ',');
         buf_puts(&q->out, "{\"id\":");
@@ -601,7 +601,7 @@ static void tokens_list_work(wreq *q)
 static void tokens_create_work(wreq *q)
 {
     json_tok t[MAX_TOKS];
-    char name[DB_NAME_MAX], tok[64];
+    char name[STORE_NAME_MAX], tok[64];
     int64_t days = 0;
     if (!require(q, FSD_RATING_OBSERVER) || parse_body(q, t) != 0)
         return;
@@ -612,7 +612,7 @@ static void tokens_create_work(wreq *q)
     }
     {
         int n = 0;
-        if (db_token_count(q->w->dep.d, q->v.u.cid, &n) != 0 || n >= MAX_TOKENS_PER_USER) {
+        if (store_token_count(q->w->dep.d, q->v.u.cid, &n) != 0 || n >= MAX_TOKENS_PER_USER) {
             fail(q, 409, "token limit reached; delete an unused token first");
             return;
         }
@@ -634,7 +634,7 @@ static void tokens_delete_work(wreq *q)
 {
     if (!require(q, FSD_RATING_OBSERVER))
         return;
-    if (db_token_delete(q->w->dep.d, q->cid, q->v.u.cid) != 0) {
+    if (store_token_delete(q->w->dep.d, q->cid, q->v.u.cid) != 0) {
         fail(q, 404, "not found");
         return;
     }

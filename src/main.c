@@ -9,7 +9,7 @@
 #include "app/settings.h"
 #include "core/log.h"
 #include "db/backup.h"
-#include "db/db.h"
+#include "store/store.h"
 #include "fsd/server.h"
 #include "http/http.h"
 #include "net/fs.h"
@@ -169,6 +169,10 @@ static int backup_main(int argc, char **argv)
         usage(stderr);
         return 2;
     }
+    if (!check && store_spec_is_pg(db_path)) {
+        fprintf(stderr, "openfsd backup: backups are for SQLite databases; back up PostgreSQL with pg_dump\n");
+        return 2;
+    }
     log_set_level(LOG_WARN);
     if (check) {
         if (db_check_file(file, err, sizeof err) != 0) {
@@ -247,7 +251,7 @@ static int opt_int(const char *what, const char *v, int min, int max, int *out)
     return 0;
 }
 
-static int store_ping(void *ctx) { return db_ping(ctx); }
+static int probe_store(void *ctx) { return store_ping(ctx); }
 
 static void on_overload(void *ctx, int on) { fsd_set_login_shed(ctx, on); }
 
@@ -275,12 +279,12 @@ static void put_status(fsd_server *fsd, health *h)
 }
 
 /* First boot: create an administrator with a random password, shown once. */
-static int bootstrap_admin(db *d)
+static int bootstrap_admin(store *d)
 {
     int n;
-    db_user u;
+    store_user u;
     char pw[32];
-    if (db_user_count(d, &n) != 0)
+    if (store_user_count(d, &n) != 0)
         return -1;
     if (n > 0)
         return 0;
@@ -290,7 +294,7 @@ static int bootstrap_admin(db *d)
     u.cid = 1;
     u.network_rating = 12;
     memcpy(u.first_name, "Admin", 6);
-    if (db_user_create(d, &u) != 0)
+    if (store_user_create(d, &u) != 0)
         return -1;
     /* This line is the only copy of the password (only its hash is
      * stored), so it must survive --log-level error. */
@@ -331,7 +335,7 @@ static int server_main(int argc, char **argv)
     long long drain_deadline = 0, drain_start = 0;
     loop *l = NULL;
     workers *w = NULL;
-    db *d = NULL;
+    store *d = NULL;
     settings *st = NULL;
     fsd_server *fsd = NULL;
     http_server *http = NULL;
@@ -483,9 +487,16 @@ static int server_main(int argc, char **argv)
     signal(SIGTERM, on_signal);
     svc_init();
 
-    d = db_open(db_path);
+    {
+        store_options so;
+        memset(&so, 0, sizeof so);
+        so.spec = db_path;
+        so.pool = n_workers + 2; /* every worker, plus startup */
+        d = store_open_ex(&so);
+    }
     if (d == NULL)
         goto out;
+    log_info("store: %s", store_backend(d));
     st = settings_load(d);
     if (st == NULL || bootstrap_admin(d) != 0)
         goto out;
@@ -547,7 +558,7 @@ static int server_main(int argc, char **argv)
     if (fsd == NULL)
         goto out;
 
-    hc_cfg.store_ping = store_ping;
+    hc_cfg.store_ping = probe_store;
     hc_cfg.store_ctx = d;
     hc_cfg.on_overload = on_overload;
     hc_cfg.overload_ctx = fsd;
@@ -555,7 +566,9 @@ static int server_main(int argc, char **argv)
     if (hl == NULL)
         goto out;
 
-    if (backup_dir[0] && interval_s > 0) {
+    if (backup_dir[0] && interval_s > 0 && strcmp(store_backend(d), "sqlite") != 0) {
+        log_warn("backup: scheduled backups are for SQLite stores; back up PostgreSQL with its own tools (pg_dump)");
+    } else if (backup_dir[0] && interval_s > 0) {
         backup_config bc;
         bc.dir = backup_dir;
         bc.interval_s = interval_s;
@@ -679,7 +692,7 @@ out:
     if (l)
         loop_free(l);
     settings_free(st);
-    db_close(d);
+    store_close(d);
     sock_global_cleanup();
     if (rc == 0)
         log_info("stopped");

@@ -12,7 +12,7 @@
 #include "app/settings.h"
 #include "core/json.h"
 #include "crypto/crypto.h"
-#include "db/db.h"
+#include "store/store.h"
 #include "harness.h"
 #include "sqlite3.h"
 #include "suites.h"
@@ -207,31 +207,31 @@ static void test_settings_weak_secret(void)
     size_t i;
     T_CASE("settings: an empty or short stored JWT secret is replaced at load");
     for (i = 0; i < sizeof weak / sizeof weak[0]; i++) {
-        db *d = db_open(":memory:");
+        store *d = store_open(":memory:");
         settings *st;
         T_ASSERT(d != NULL);
         if (d == NULL)
             return;
-        T_EQ_INT(db_config_set(d, SETTINGS_KEY_JWT_SECRET, weak[i]), 0);
+        T_EQ_INT(store_config_set(d, SETTINGS_KEY_JWT_SECRET, weak[i]), 0);
         st = settings_load(d);
         T_ASSERT(st != NULL);
         if (st) {
             settings_get(st, &sd);
             T_EQ_INT(strlen(sd.jwt_secret), 64);
-            T_EQ_INT(db_config_get(d, SETTINGS_KEY_JWT_SECRET, stored, sizeof stored), 0);
+            T_EQ_INT(store_config_get(d, SETTINGS_KEY_JWT_SECRET, stored, sizeof stored), 0);
             T_ASSERT(strcmp(stored, sd.jwt_secret) == 0); /* persisted */
             settings_free(st);
         }
-        db_close(d);
+        store_close(d);
     }
     T_CASE("settings: main's 32-character secret is kept (its tokens keep verifying)");
     {
-        db *d = db_open(":memory:");
+        store *d = store_open(":memory:");
         settings *st;
         T_ASSERT(d != NULL);
         if (d == NULL)
             return;
-        T_EQ_INT(db_config_set(d, SETTINGS_KEY_JWT_SECRET, go_secret), 0);
+        T_EQ_INT(store_config_set(d, SETTINGS_KEY_JWT_SECRET, go_secret), 0);
         st = settings_load(d);
         T_ASSERT(st != NULL);
         if (st) {
@@ -239,13 +239,13 @@ static void test_settings_weak_secret(void)
             T_ASSERT(strcmp(sd.jwt_secret, go_secret) == 0);
             settings_free(st);
         }
-        db_close(d);
+        store_close(d);
     }
 }
 
 static void test_password_policy(void)
 {
-    char pw[80], h[DB_HASH_MAX];
+    char pw[80], h[STORE_HASH_MAX];
     memset(pw, 'p', sizeof pw);
     T_CASE("password policy: 8..72 bytes, so bcrypt never silently truncates a new password");
     T_ASSERT(auth_password_problem(slice_make(pw, 7)) != NULL);
@@ -259,12 +259,6 @@ static void test_password_policy(void)
     T_ASSERT(bcrypt_verify(slice_make(pw, 80), slice_cstr(h)));
 }
 
-static void cfg_count(void *ctx, const char *k, const char *v)
-{
-    (void)k;
-    (void)v;
-    (*(int *)ctx)++;
-}
 
 /* The DB holds password hashes and the JWT secret: owner-only on POSIX,
  * for the main file and the -wal/-shm files SQLite creates beside it. */
@@ -273,12 +267,12 @@ static void test_db_file_mode(void)
 #ifndef _WIN32
     static const char *const files[] = {"build/unit-dbmode.db", "build/unit-dbmode.db-wal", "build/unit-dbmode.db-shm"};
     mode_t old = umask(022); /* the common default; would leave 0644 */
-    db *d;
+    store *d;
     size_t i;
     T_CASE("db files are created 0600 under umask 022");
     for (i = 0; i < 3; i++)
         remove(files[i]);
-    d = db_open(files[0]);
+    d = store_open(files[0]);
     T_ASSERT(d != NULL);
     for (i = 0; d && i < 3; i++) {
         struct stat sb;
@@ -289,7 +283,7 @@ static void test_db_file_mode(void)
         if ((sb.st_mode & 0077) != 0)
             t_fail(__FILE__, __LINE__, "%s has mode %o", files[i], (unsigned)(sb.st_mode & 0777));
     }
-    db_close(d);
+    store_close(d);
     for (i = 0; i < 3; i++)
         remove(files[i]);
     umask(old);
@@ -301,24 +295,24 @@ static void test_db_secure_delete(void)
 {
     static const char path[] = "build/unit-securedel.db";
     static const char marker[] = "$2b$10$DELETEDACCOUNTMARKERxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
-    db *d;
-    db_user u;
+    store *d;
+    store_user u;
     FILE *f;
     char *data;
     long n;
     size_t i, mlen = sizeof marker - 1, found = 0;
     T_CASE("db: a deleted user's password hash is zeroed in the file");
     remove(path);
-    d = db_open(path);
+    d = store_open(path);
     T_ASSERT(d != NULL);
     if (d == NULL)
         return;
     memset(&u, 0, sizeof u);
     memcpy(u.password_hash, marker, sizeof marker);
     u.network_rating = 1;
-    T_EQ_INT(db_user_create(d, &u), 0);
-    T_EQ_INT(db_user_delete(d, u.cid), 0);
-    db_close(d); /* checkpoints the WAL into the main file */
+    T_EQ_INT(store_user_create(d, &u), 0);
+    T_EQ_INT(store_user_delete(d, u.cid), 0);
+    store_close(d); /* checkpoints the WAL into the main file */
     f = fopen(path, "rb");
     T_ASSERT(f != NULL);
     if (f == NULL)
@@ -340,242 +334,16 @@ static void test_db_newer_schema(void)
 {
     static const char path[] = "build/unit-newer.db";
     sqlite3 *h = NULL;
-    db *d;
+    store *d;
     T_CASE("db: a schema newer than the binary is refused, not reused");
     remove(path);
     T_ASSERT(sqlite3_open(path, &h) == SQLITE_OK &&
              sqlite3_exec(h, "PRAGMA user_version = 99", NULL, NULL, NULL) == SQLITE_OK);
     sqlite3_close(h);
-    d = db_open(path);
+    d = store_open(path);
     T_ASSERT(d == NULL);
-    db_close(d);
+    store_close(d);
     remove(path);
-}
-
-static void test_db_and_auth(void)
-{
-    db *d = db_open(":memory:");
-    db_user u, got, list[4];
-    settings *st;
-    settings_data sd;
-    auth a;
-    unsigned char h[32], csrf[32], csrf2[32];
-    int cid, n, total, i, count = 0;
-    long long exp, id;
-    char tok[64];
-    db_token toks[4];
-    fsd_auth_result r;
-    buf jb;
-    auth_claims c;
-
-    T_CASE("db open + migrate");
-    T_ASSERT(d != NULL);
-    if (d == NULL)
-        return;
-
-    T_CASE("settings defaults persisted");
-    st = settings_load(d);
-    T_ASSERT(st != NULL);
-    settings_get(st, &sd);
-    T_EQ_INT(strlen(sd.jwt_secret), 64);
-    T_ASSERT(strcmp(sd.server_ident, "OPENFSD") == 0);
-    T_ASSERT(db_config_each(d, cfg_count, &count) == 0);
-    T_EQ_INT(count, 6);
-    T_EQ_INT(settings_set(st, SETTINGS_KEY_WELCOME, "hello\nworld"), 0);
-    T_EQ_INT(settings_set(st, "NOPE", "x"), -2);
-    T_EQ_INT(settings_set(st, SETTINGS_KEY_JWT_SECRET, "short"), -2);
-    {
-        /* Not even a strong one: only rotation sets the secret. */
-        char before[129];
-        settings_jwt_secret(st, before);
-        T_EQ_INT(settings_set(st, SETTINGS_KEY_JWT_SECRET, "attacker-chosen-secret-0123456789abcdef"), -2);
-        settings_get(st, &sd);
-        T_ASSERT(strcmp(sd.jwt_secret, before) == 0);
-        T_EQ_INT(settings_rotate_secret(st), 0);
-        settings_get(st, &sd);
-        T_ASSERT(strcmp(sd.jwt_secret, before) != 0 && strlen(sd.jwt_secret) == 64);
-    }
-    settings_get(st, &sd);
-    T_ASSERT(strcmp(sd.welcome_message, "hello\nworld") == 0);
-
-    T_CASE("users CRUD and search");
-    memset(&u, 0, sizeof u);
-    T_ASSERT(auth_hash_password(slice_cstr("correct horse"), u.password_hash) == 0);
-    memcpy(u.first_name, "Ada", 4);
-    memcpy(u.last_name, "Lovelace", 9);
-    u.network_rating = 5;
-    T_EQ_INT(db_user_create(d, &u), 0);
-    T_ASSERT(u.cid > 0);
-    cid = u.cid;
-    memset(&u, 0, sizeof u);
-    u.cid = 1000;
-    memcpy(u.password_hash, "x", 2);
-    u.network_rating = 1;
-    T_EQ_INT(db_user_create(d, &u), 0);
-    T_EQ_INT(db_user_create(d, &u), DB_CONFLICT);
-    T_EQ_INT(db_user_get(d, cid, &got), 0);
-    T_ASSERT(strcmp(got.last_name, "Lovelace") == 0);
-    T_EQ_INT(db_user_get(d, 99999, &got), DB_NOT_FOUND);
-    got.network_rating = 7;
-    T_EQ_INT(db_user_update(d, &got), 0);
-    T_EQ_INT(db_user_get(d, cid, &got), 0);
-    T_EQ_INT(got.network_rating, 7);
-    T_EQ_INT(db_user_list(d, "love", 0, list, 4, &n, &total), 0);
-    T_EQ_INT(n, 1);
-    T_EQ_INT(total, 1);
-    T_EQ_INT(db_user_list(d, "", 0, list, 1, &n, &total), 0);
-    T_EQ_INT(n, 1);
-    T_EQ_INT(total, 2);
-    T_EQ_INT(db_user_list(d, "100", 0, list, 4, &n, &total), 0);
-    T_EQ_INT(total, 1);
-    T_EQ_INT(list[0].cid, 1000);
-    T_CASE("user search treats % and _ literally");
-    T_EQ_INT(db_user_list(d, "%", 0, list, 4, &n, &total), 0);
-    T_EQ_INT(total, 0);
-    T_EQ_INT(db_user_list(d, "1_0", 0, list, 4, &n, &total), 0);
-    T_EQ_INT(total, 0);
-    T_EQ_INT(db_user_list(d, "_", 0, list, 4, &n, &total), 0);
-    T_EQ_INT(total, 0);
-    T_EQ_INT(db_user_list(d, "1000", 0, list, 4, &n, &total), 0);
-    T_EQ_INT(total, 1);
-    T_EQ_INT(db_user_list(d, "10000", 0, list, 4, &n, &total), 0);
-    T_EQ_INT(total, 0);
-
-    T_CASE("web sessions");
-    memset(h, 7, sizeof h);
-    memset(csrf, 9, sizeof csrf);
-    T_EQ_INT(db_session_create(d, h, cid, csrf, 100), 0);
-    T_EQ_INT(db_session_get(d, h, &n, csrf2, &exp), 0);
-    T_EQ_INT(n, cid);
-    T_EQ_INT(exp, 100);
-    T_ASSERT(memcmp(csrf, csrf2, 32) == 0);
-    T_EQ_INT(db_session_purge(d, 101), 0);
-    T_EQ_INT(db_session_get(d, h, &n, csrf2, &exp), DB_NOT_FOUND);
-
-    a.d = d;
-    a.s = st;
-
-    T_CASE("api tokens: create, check, list, revoke");
-    T_EQ_INT(auth_api_token_create(&a, cid, "ci", 0, tok, &id), 0);
-    T_ASSERT(strncmp(tok, "ofsd_", 5) == 0 && strlen(tok) == 48);
-    T_EQ_INT(auth_api_token_check(&a, slice_cstr(tok), &got), 0);
-    T_EQ_INT(got.cid, cid);
-    T_ASSERT(auth_api_token_check(&a, slice_cstr("ofsd_nope"), &got) != 0);
-    T_CASE("api tokens: prefix, length and expiry");
-    {
-        char tok2[64], big[200];
-        long long id2;
-        T_ASSERT(auth_api_token_check(&a, slice_cstr("ofsd_"), &got) != 0);
-        T_ASSERT(auth_api_token_check(&a, slice_cstr(tok + 5), &got) != 0); /* without prefix */
-        T_ASSERT(auth_api_token_check(&a, slice_make(tok, strlen(tok) - 1), &got) != 0);
-        memset(big, 'A', sizeof big);
-        memcpy(big, tok, strlen(tok));
-        T_ASSERT(auth_api_token_check(&a, slice_make(big, sizeof big), &got) != 0);
-        T_EQ_INT(auth_api_token_create(&a, cid, "old", (long long)time(NULL) - 1, tok2, &id2), 0);
-        T_ASSERT(auth_api_token_check(&a, slice_cstr(tok2), &got) != 0); /* expired */
-        T_ASSERT(strcmp(tok, tok2) != 0);
-        /* The hourly purge removes the expired token and keeps the other. */
-        T_EQ_INT(db_token_purge(d, (long long)time(NULL)), 0);
-    }
-    T_EQ_INT(db_token_list(d, cid, toks, 4, &n), 0);
-    T_EQ_INT(n, 1);
-    T_ASSERT(toks[0].last_used_at > 0);
-    T_EQ_INT(db_token_delete(d, id, cid + 1), DB_NOT_FOUND);
-    T_EQ_INT(db_token_delete(d, id, cid), 0);
-    T_ASSERT(auth_api_token_check(&a, slice_cstr(tok), &got) != 0);
-
-    T_CASE("fsd auth: password");
-    auth_fsd_callback(&a, cid, "correct horse", 13, &r);
-    T_EQ_INT(r.ok, 1);
-    T_EQ_INT(r.max_rating, 7);
-    T_ASSERT(strcmp(r.first_name, "Ada") == 0);
-    auth_fsd_callback(&a, cid, "wrong horse", 11, &r);
-    T_EQ_INT(r.ok, 0);
-    auth_fsd_callback(&a, 424242, "correct horse", 13, &r);
-    T_EQ_INT(r.ok, 0);
-
-    T_CASE("fsd auth: token capped by current account rating");
-    memset(&c, 0, sizeof c);
-    memcpy(c.token_type, "fsd", 4);
-    c.cid = cid;
-    c.network_rating = 12;
-    T_EQ_INT(db_user_get(d, cid, &got), 0);
-    c.epoch = got.token_epoch; /* as web's sign() does */
-    buf_init(&jb, 4096);
-    settings_get(st, &sd);
-    T_ASSERT(auth_jwt_sign(sd.jwt_secret, &c, (long long)time(NULL), 300, &jb) == 0);
-    auth_fsd_callback(&a, cid, jb.p, jb.len, &r);
-    T_EQ_INT(r.ok, 1);
-    T_EQ_INT(r.max_rating, 7);
-    auth_fsd_callback(&a, cid + 1, jb.p, jb.len, &r); /* cid mismatch */
-    T_EQ_INT(r.ok, 0);
-    T_EQ_INT(settings_rotate_secret(st), 0); /* rotation invalidates */
-    auth_fsd_callback(&a, cid, jb.p, jb.len, &r);
-    T_EQ_INT(r.ok, 0);
-    buf_free(&jb);
-
-    T_CASE("a recreated CID does not inherit the deleted account's tokens");
-    {
-        db_user v;
-        int e1;
-        memset(&v, 0, sizeof v);
-        v.cid = 777;
-        v.network_rating = 12;
-        T_ASSERT(auth_hash_password(slice_cstr("first owner"), v.password_hash) == 0);
-        T_EQ_INT(db_user_create(d, &v), 0);
-        T_EQ_INT(db_user_get(d, 777, &got), 0);
-        e1 = got.token_epoch;
-        T_ASSERT(e1 > 0);           /* new accounts never share the Go-token epoch 0 */
-        T_EQ_INT(v.token_epoch, e1); /* written back */
-        memset(&c, 0, sizeof c);
-        memcpy(c.token_type, "fsd", 4);
-        c.cid = 777;
-        c.network_rating = 12;
-        c.epoch = e1;
-        buf_init(&jb, 4096);
-        settings_get(st, &sd);
-        T_ASSERT(auth_jwt_sign(sd.jwt_secret, &c, (long long)time(NULL), 300, &jb) == 0);
-        auth_fsd_callback(&a, 777, jb.p, jb.len, &r);
-        T_EQ_INT(r.ok, 1);
-        T_EQ_INT(db_user_delete(d, 777), 0);
-        memset(&v, 0, sizeof v);
-        v.cid = 777;
-        v.network_rating = 1;
-        T_ASSERT(auth_hash_password(slice_cstr("second owner"), v.password_hash) == 0);
-        T_EQ_INT(db_user_create(d, &v), 0);
-        auth_fsd_callback(&a, 777, jb.p, jb.len, &r);
-        T_EQ_INT(r.ok, 0);
-        buf_free(&jb);
-        T_EQ_INT(db_user_delete(d, 777), 0);
-    }
-
-    T_CASE("CIDs past INT_MAX are refused, not truncated");
-    {
-        db_user v;
-        memset(&v, 0, sizeof v);
-        v.cid = 2147483647;
-        v.network_rating = 1;
-        memcpy(v.password_hash, "x", 2);
-        T_EQ_INT(db_user_create(d, &v), 0); /* the largest CID that fits */
-        memset(&v, 0, sizeof v);           /* auto-assign: would be 2^31 */
-        v.network_rating = 1;
-        memcpy(v.password_hash, "x", 2);
-        T_ASSERT(db_user_create(d, &v) != 0);
-        T_ASSERT(v.cid >= 0);
-        T_EQ_INT(db_user_list(d, "", 0, list, 4, &n, &total), 0);
-        for (i = 0; i < n; i++)
-            T_ASSERT(list[i].cid > 0);
-        T_EQ_INT(db_user_delete(d, 2147483647), 0);
-    }
-
-    T_CASE("deleting a user cascades");
-    T_EQ_INT(db_session_create(d, h, cid, csrf, 1LL << 40), 0);
-    T_EQ_INT(db_user_delete(d, cid), 0);
-    T_EQ_INT(db_session_get(d, h, &n, csrf2, &exp), DB_NOT_FOUND);
-    T_EQ_INT(db_user_delete(d, cid), DB_NOT_FOUND);
-
-    settings_free(st);
-    db_close(d);
 }
 
 void suite_app(void)
@@ -588,5 +356,4 @@ void suite_app(void)
     test_db_file_mode();
     test_db_secure_delete();
     test_db_newer_schema();
-    test_db_and_auth();
 }

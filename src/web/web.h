@@ -7,7 +7,7 @@
 
 #include "app/auth.h"
 #include "app/settings.h"
-#include "db/db.h"
+#include "store/store.h"
 #include "fsd/control.h"
 #include "http/http.h"
 #include "net/loop.h"
@@ -21,7 +21,7 @@ typedef struct {
     loop *l;
     workers *w;
     fsd_server *fsd;
-    db *d;
+    store *d;
     settings *s;
     auth *a;
     const char *version;

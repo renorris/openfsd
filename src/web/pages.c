@@ -379,9 +379,9 @@ static void login_post_work(wreq *q)
     if (crypto_random(raw, 32) != 0 || crypto_random(csrf, 32) != 0)
         return;
     sha256(raw, 32, h);
-    if (db_session_create(q->w->dep.d, h, cid, csrf, now_unix() + SESSION_TTL) != 0)
+    if (store_session_create(q->w->dep.d, h, cid, csrf, now_unix() + SESSION_TTL) != 0)
         return;
-    db_session_purge(q->w->dep.d, now_unix());
+    store_session_purge(q->w->dep.d, now_unix());
     sid[base64_encode(raw, 32, sid, 1)] = '\0';
     memcpy(q->str2, sid, strlen(sid) + 1);
     q->status = 1;
@@ -416,7 +416,7 @@ static void logout_work(wreq *q)
 {
     /* authed is cleared when the CSRF field is missing or wrong. */
     if (q->v.via_session && q->v.authed)
-        db_session_delete(q->w->dep.d, q->v.sid_hash);
+        store_session_delete(q->w->dep.d, q->v.sid_hash);
 }
 
 static void logout_finish(wreq *q)
@@ -442,7 +442,7 @@ static void users_work(wreq *q)
     q->page = 1;
     if (http_form_get(http_query(q->r), "page", page_s, sizeof page_s) == 0)
         slice_to_int(slice_cstr(page_s), 1, 1000000, &q->page);
-    q->rc = db_user_list(q->w->dep.d, query, (q->page - 1) * LIST_PAGE, q->users, LIST_PAGE, &q->n, &q->total);
+    q->rc = store_user_list(q->w->dep.d, query, (q->page - 1) * LIST_PAGE, q->users, LIST_PAGE, &q->n, &q->total);
 }
 
 static void page_link(buf *b, const char *query, int page, const char *label)
@@ -476,7 +476,7 @@ static void users_finish(wreq *q)
     buf_puts(b, "\"><button>Search</button><a class=\"button\" href=\"/users/new\">New user</a></form>");
     buf_puts(b, "<table><thead><tr><th>CID</th><th>Name</th><th>Email</th><th>Rating</th><th></th></tr></thead><tbody>");
     for (i = 0; i < q->n; i++) {
-        db_user *u = &q->users[i];
+        store_user *u = &q->users[i];
         buf_puts(b, "<tr><td>");
         buf_put_i64(b, u->cid);
         buf_puts(b, "</td><td>");
@@ -508,7 +508,7 @@ static void users_finish(wreq *q)
     send_page(q, 200);
 }
 
-static void user_form(wreq *q, const db_user *u, int is_new)
+static void user_form(wreq *q, const store_user *u, int is_new)
 {
     buf *b = &q->out;
     page_start(q, is_new ? "New user" : "Edit user");
@@ -562,7 +562,7 @@ static void user_get_work(wreq *q)
 {
     if (!viewer_at_least(&q->v, FSD_RATING_SUPERVISOR))
         return;
-    q->rc = q->cid ? db_user_get(q->w->dep.d, q->cid, &q->user) : 0;
+    q->rc = q->cid ? store_user_get(q->w->dep.d, q->cid, &q->user) : 0;
     if (!q->cid) {
         memset(&q->user, 0, sizeof q->user);
         q->user.network_rating = FSD_RATING_OBSERVER;
@@ -582,7 +582,7 @@ static void user_get_finish(wreq *q)
 }
 
 /* Read the user form into u; returns 0 or sets q->msg. */
-static int read_user_form(wreq *q, db_user *u, int is_new, int *pw_changed)
+static int read_user_form(wreq *q, store_user *u, int is_new, int *pw_changed)
 {
     slice body = http_body(q->r);
     char pw[256] = "", num[16];
@@ -634,14 +634,14 @@ static void user_post_work(wreq *q)
         memset(&q->user, 0, sizeof q->user);
         if (read_user_form(q, &q->user, 1, &pw_changed) != 0)
             return;
-        if (db_user_create(q->w->dep.d, &q->user) != 0) {
+        if (store_user_create(q->w->dep.d, &q->user) != 0) {
             memcpy(q->msg, "Could not create the user.", 27);
             return;
         }
         q->status = 1;
         return;
     }
-    if (db_user_get(q->w->dep.d, q->cid, &q->user) != 0) {
+    if (store_user_get(q->w->dep.d, q->cid, &q->user) != 0) {
         memcpy(q->msg, "No such user.", 14);
         return;
     }
@@ -654,7 +654,7 @@ static void user_post_work(wreq *q)
         return;
     if (pw_changed || q->user.network_rating < old_rating)
         q->user.token_epoch++; /* invalidates the user's JWTs */
-    if (db_user_update(q->w->dep.d, &q->user) != 0) {
+    if (store_user_update(q->w->dep.d, &q->user) != 0) {
         memcpy(q->msg, "Could not save the user.", 25);
         return;
     }
@@ -697,11 +697,11 @@ static void user_delete_work(wreq *q)
         memcpy(q->msg, "Tick the confirmation box to delete.", 37);
     else if (q->cid == q->v.u.cid)
         memcpy(q->msg, "You cannot delete yourself.", 28);
-    else if (db_user_get(q->w->dep.d, q->cid, &q->user) != 0)
+    else if (store_user_get(q->w->dep.d, q->cid, &q->user) != 0)
         memcpy(q->msg, "No such user.", 14);
     else if (!viewer_can_manage(&q->v, &q->user))
         memcpy(q->msg, "You cannot delete a user at or above your rating.", 50);
-    else if (db_user_delete(q->w->dep.d, q->cid) != 0)
+    else if (store_user_delete(q->w->dep.d, q->cid) != 0)
         memcpy(q->msg, "Could not delete the user.", 27);
     else
         q->status = 1;
@@ -801,7 +801,7 @@ static void settings_rotate_work(wreq *q)
         return;
     }
     if (settings_rotate_secret(q->w->dep.s) == 0) {
-        db_session_purge(q->w->dep.d, 1LL << 62);
+        store_session_purge(q->w->dep.d, 1LL << 62);
         q->status = 1;
     }
 }
@@ -822,7 +822,7 @@ static void tokens_work(wreq *q)
 {
     if (!q->v.authed)
         return;
-    q->rc = db_token_list(q->w->dep.d, q->v.u.cid, q->toks, MAX_TOKENS, &q->n);
+    q->rc = store_token_list(q->w->dep.d, q->v.u.cid, q->toks, MAX_TOKENS, &q->n);
 }
 
 static void tokens_render(wreq *q, const char *new_token)
@@ -840,7 +840,7 @@ static void tokens_render(wreq *q, const char *new_token)
     buf_puts(b, "<table><thead><tr><th>Name</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr>"
                 "</thead><tbody>");
     for (i = 0; i < q->n; i++) {
-        db_token *t = &q->toks[i];
+        store_token *t = &q->toks[i];
         buf_puts(b, "<tr><td>");
         html_put(b, t->name);
         buf_puts(b, "</td><td>");
@@ -881,13 +881,13 @@ static void tokens_finish(wreq *q)
 
 static void tokens_post_work(wreq *q)
 {
-    char name[DB_NAME_MAX], days_s[16] = "";
+    char name[STORE_NAME_MAX], days_s[16] = "";
     int days = 0;
     if (!q->v.authed)
         return;
     if (http_form_get(http_body(q->r), "name", name, sizeof name) != 0 || name[0] == '\0') {
         memcpy(q->msg, "Give the token a name.", 23);
-    } else if (db_token_count(q->w->dep.d, q->v.u.cid, &q->n) != 0 || q->n >= MAX_TOKENS_PER_USER) {
+    } else if (store_token_count(q->w->dep.d, q->v.u.cid, &q->n) != 0 || q->n >= MAX_TOKENS_PER_USER) {
         memcpy(q->msg, "Token limit reached. Delete an unused token first.", 51);
     } else {
         http_form_get(http_body(q->r), "days", days_s, sizeof days_s);
@@ -898,7 +898,7 @@ static void tokens_post_work(wreq *q)
             q->status = 1;
         }
     }
-    q->rc = db_token_list(q->w->dep.d, q->v.u.cid, q->toks, MAX_TOKENS, &q->n);
+    q->rc = store_token_list(q->w->dep.d, q->v.u.cid, q->toks, MAX_TOKENS, &q->n);
 }
 
 static void tokens_post_finish(wreq *q)
@@ -913,7 +913,7 @@ static void tokens_post_finish(wreq *q)
 static void token_delete_work(wreq *q)
 {
     if (q->v.authed)
-        q->status = db_token_delete(q->w->dep.d, q->cid, q->v.u.cid) == 0;
+        q->status = store_token_delete(q->w->dep.d, q->cid, q->v.u.cid) == 0;
 }
 
 static void token_delete_finish(wreq *q)
@@ -954,7 +954,7 @@ static void account_finish(wreq *q)
 static void password_work(wreq *q)
 {
     char cur[256], pw[256];
-    db_user u;
+    store_user u;
     if (!q->v.authed)
         return;
     if (http_form_get(http_body(q->r), "current", cur, sizeof cur) != 0 ||
@@ -966,7 +966,7 @@ static void password_work(wreq *q)
         memcpy(q->msg, "Your current password is wrong.", 32);
     } else if (auth_hash_password(slice_cstr(pw), u.password_hash) != 0) {
         memcpy(q->msg, "Could not save the password.", 29);
-    } else if (u.token_epoch++, db_user_update(q->w->dep.d, &u) != 0) {
+    } else if (u.token_epoch++, store_user_update(q->w->dep.d, &u) != 0) {
         memcpy(q->msg, "Could not save the password.", 29);
     } else {
         /* Sign out everywhere else; API tokens go too. */
