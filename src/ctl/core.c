@@ -487,7 +487,9 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
         link_close(l, "bad registration");
         return;
     }
-    if (!k->leader) {
+    if (!k->leader && l->kind != LK_LOCAL) {
+        /* Remote edges register with the group's leader. This node's own
+         * edge stays with its local core (its store is the group's). */
         send_not_leader(k, l);
         link_close(l, "not leader");
         return;
