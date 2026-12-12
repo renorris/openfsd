@@ -1,6 +1,14 @@
-# openfsd: one container. FSD on 6809, web UI and HTTP API on 8000, SQLite in
-# the openfsd-data volume. The first start logs the administrator password
-# once: docker compose logs openfsd
+# openfsd: one container. v2 (encrypted UDP) on 6810, web UI and HTTP API on
+# 8000, SQLite and the v2 key in the openfsd-data volume. The first start logs
+# the administrator password once, and every start the v2 join link:
+# docker compose logs openfsd
+#
+# Set OPENFSD_V2_PUBLIC_HOST to the name clients reach this host by, so the
+# join link names it (inside the container the server cannot know it).
+#
+# Plaintext FSD (vPilot, VRC, ... without the link adapter) is off: it would
+# carry passwords and traffic unencrypted. To enable it anyway, uncomment the
+# two FSD lines below; the server warns at startup and on the staff pages.
 #
 # Behind a reverse proxy (recommended, for TLS): publish 8000 only to the
 # proxy, set OPENFSD_TRUSTED_PROXY to the proxy's address as this container
@@ -11,11 +19,14 @@ services:
     image: openfsd:local
     restart: unless-stopped
     ports:
-      - "6809:6809/tcp"
+      - "6810:6810/udp"
       - "8000:8000/tcp"
+      # - "6809:6809/tcp"
     environment:
       OPENFSD_DB: /data/openfsd.db
-      OPENFSD_FSD_ADDR: ":6809"
+      OPENFSD_V2_LISTEN: ":6810"
+      OPENFSD_V2_PUBLIC_HOST: ""
+      # OPENFSD_FSD_LEGACY: ":6809"
       OPENFSD_HTTP_ADDR: ":8000"
       OPENFSD_TRUSTED_PROXY: ""
     volumes:

@@ -23,6 +23,13 @@ def free_port():
 # Free ports, so parallel runs (and other local servers) do not collide.
 FSD, HTTP = (int(os.environ[k]) if os.environ.get(k) else free_port()
              for k in ("CONTRACT_FSD_PORT", "CONTRACT_HTTP_PORT"))
+def free_udp_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+V2 = int(os.environ["CONTRACT_V2_PORT"]) if os.environ.get("CONTRACT_V2_PORT") else free_udp_port()
 B = f"http://127.0.0.1:{HTTP}"
 failures = 0
 
@@ -75,7 +82,8 @@ def main():
     log = open(os.path.join(tmp, "log"), "w+")
     db = os.environ.get("CONTRACT_DB") or os.path.join(tmp, "t.db")
     proc = subprocess.Popen([sys.argv[1], "--db", db, "--fsd", f"127.0.0.1:{FSD}",
-                             "--http", f"127.0.0.1:{HTTP}"], stdout=log, stderr=log)
+                             "--http", f"127.0.0.1:{HTTP}", "--v2-listen", f"127.0.0.1:{V2}"],
+                            stdout=log, stderr=log)
     try:
         time.sleep(0.7)
         log.seek(0)
@@ -152,7 +160,13 @@ def main():
         time.sleep(0.5)
 
         r = urllib.request.urlopen(B + "/api/v1/online")
-        check("online", "/api/v1/online", "get", 200, r.status, json.load(r))
+        online = json.load(r)
+        check("online", "/api/v1/online", "get", 200, r.status, online)
+        twr = [c["id"] for c in online["clients"] if c["callsign"] == "SEA_TWR"]
+        s, b = call("POST", "/api/v1/fsdconn/message", {"id": twr[0] if twr else "0", "text": "by id"}, at)
+        check("message by id", "/api/v1/fsdconn/message", "post", 200, s, b)
+        s, b = call("POST", "/api/v1/fsdconn/message", {"id": "00000000000000ff", "text": "x"}, at)
+        check("message unknown id", "/api/v1/fsdconn/message", "post", 404, s, b)
         time.sleep(5.2)  # let the datafeed cache expire
         r = urllib.request.urlopen(B + "/api/v1/data/openfsd-data.json")
         feed = json.load(r)

@@ -9,6 +9,8 @@ One C99 binary runs the FSD server, the web interface, the HTTP API and an embed
 database. It builds with `make` on Linux, macOS and Windows.
 
 - **Compatible** with the modern VATSIM protocol spoken by vPilot, xPilot, VRC and vatSys.
+- **Encrypted v2 protocol** over UDP beside it: pilots and controllers join with a link that pins
+  the server's key; plaintext FSD clients and v2 clients share one world ([v2 server](docs/v2-server.md)).
 - **Live** web overview: a traffic map and tables streamed as clients move.
 - **API** for users, settings, tokens and online clients, specified in OpenAPI.
 - **Datafeed** in VATSIM's formats (`status.txt`, `status.json`, `openfsd-data.json`).
@@ -29,14 +31,25 @@ make
 ./openfsd
 ```
 
-FSD listens on `:6809` and the web interface on `:8000`. On first start the server creates
-an administrator and prints its password once.
+The v2 server listens on UDP `:6810`, the web interface on `:8000`, and plaintext FSD on
+`127.0.0.1:6809` (local link adapters only). On first start the server creates an
+administrator and prints its password once, creates its v2 key beside the database, and
+prints the **join link** v2 clients connect with (it is also on the web overview).
+
+Plaintext FSD sends passwords and traffic unencrypted. To let FSD clients connect from other
+machines anyway, set `--fsd-legacy 0.0.0.0:6809`; the server then warns at startup and on the
+staff web pages. See [the v2 server](docs/v2-server.md).
 
 ## Options
 
 | Flag | Environment | Default |  |
 |---|---|---|---|
-| `--fsd ADDR` | `OPENFSD_FSD_ADDR` | `:6809` | FSD listen address |
+| `--v2-listen ADDR` | `OPENFSD_V2_LISTEN` | `0.0.0.0:6810` | v2 (encrypted UDP) listen address; `off` disables |
+| `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database | the server's static key, created on first run; clients pin it, so back it up |
+| `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | the listen address, else this machine's address | host named in the join link |
+| `--edge-id N` | `OPENFSD_EDGE_ID` | `1` | this server's edge number (top 16 bits of session ids), `1`–`65535` |
+| `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables. Any non-loopback address warns |
+| `--fsd ADDR` | `OPENFSD_FSD_ADDR` |  | the same as `--fsd-legacy` (kept for compatibility) |
 | `--http ADDR` | `OPENFSD_HTTP_ADDR` | `:8000` | web and API listen address; empty disables |
 | `--db PATH\|URL` | `OPENFSD_DB` | `openfsd.db` | SQLite database file, or with a `PG=1` build a `postgres://` URL ([storage](docs/storage.md)) |
 | `--store URL` | `OPENFSD_STORE` |  | the same as `--db`; the environment variable wins over `OPENFSD_DB` |
