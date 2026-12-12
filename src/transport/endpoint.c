@@ -1042,3 +1042,5 @@ void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now)
     }
     ep_gc(ep);
 }
+
+uint64_t tp_endpoint_now(const tp_endpoint *ep) { return ep->now; }

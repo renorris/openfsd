@@ -188,6 +188,9 @@ uint64_t tp_endpoint_next_timeout(const tp_endpoint *ep);
 /* Run every timer due at `now` (harmless to call early or often). */
 void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now);
 void tp_endpoint_get_stats(const tp_endpoint *ep, tp_endpoint_stats *st);
+/* The `now` of the latest call into the endpoint (event handlers use it:
+ * events carry no time of their own). */
+uint64_t tp_endpoint_now(const tp_endpoint *ep);
 
 /* Client role: open a connection to servers[0], failing over in order. The
  * hello payload (<= TP_MAX_HELLO) and resume token (<= TP_MAX_RESUME, may be
