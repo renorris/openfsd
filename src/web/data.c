@@ -86,6 +86,20 @@ static void put_flight_plan(buf *b, const char *fp, const char *transponder)
     buf_putc(b, '}');
 }
 
+/* A session id as JSON: 16 lowercase hex digits, a string (it does not fit
+ * a double). */
+static void put_session_id(buf *b, unsigned long long id)
+{
+    static const char hex[] = "0123456789abcdef";
+    char t[18];
+    int k;
+    t[0] = '"';
+    for (k = 0; k < 16; k++)
+        t[1 + k] = hex[(id >> (60 - 4 * k)) & 15u];
+    t[17] = '"';
+    buf_put(b, t, sizeof t);
+}
+
 /* One client for the public feeds. Fields follow VATSIM's public datafeed:
  * CID, name and the rating the client connected with are public there too.
  * The account's maximum rating (and so which CIDs are supervisors or
@@ -94,6 +108,8 @@ void put_online_json(buf *b, const fsd_online *o, const char *server_ident)
 {
     buf_puts(b, "{\"kind\":");
     buf_puts(b, o->is_atc ? "\"atc\"" : "\"pilot\"");
+    buf_puts(b, ",\"id\":");
+    put_session_id(b, o->id);
     buf_puts(b, ",\"callsign\":");
     json_put_string(b, o->callsign);
     buf_puts(b, ",\"cid\":");
@@ -538,15 +554,25 @@ static void serve_live(web *w, http_req *r)
         http_stream_write(r, "\n\n", 2);
 }
 
-static int find_cs(char (*list)[16], size_t n, const char *cs)
+static int find_id(const unsigned long long *list, size_t n, unsigned long long id)
 {
     size_t i;
     for (i = 0; i < n; i++)
-        if (strcmp(list[i], cs) == 0)
+        if (list[i] == id)
             return (int)i;
     return -1;
 }
 
+static int find_gone(const live_gone *list, size_t n, unsigned long long id)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (list[i].id == id)
+            return (int)i;
+    return -1;
+}
+
+/* Changes are keyed by session id: two v2 sessions may share a callsign. */
 void live_on_event(void *ctx, fsd_event ev, const fsd_online *o)
 {
     web *w = ctx;
@@ -557,27 +583,29 @@ void live_on_event(void *ctx, fsd_event ev, const fsd_online *o)
         return;
     }
     if (ev == FSD_EVENT_LOGOUT) {
-        i = find_cs(w->dirty, w->n_dirty, o->callsign);
+        i = find_id(w->dirty, w->n_dirty, o->id);
         if (i >= 0)
-            memcpy(w->dirty[i], w->dirty[--w->n_dirty], 16);
-        if (find_cs(w->gone, w->n_gone, o->callsign) < 0) {
+            w->dirty[i] = w->dirty[--w->n_dirty];
+        if (find_gone(w->gone, w->n_gone, o->id) < 0) {
             if (w->n_gone >= LIVE_MAX_DIRTY) {
                 w->overflow = 1;
                 return;
             }
-            memcpy(w->gone[w->n_gone++], o->callsign, n + 1);
+            w->gone[w->n_gone].id = o->id;
+            memcpy(w->gone[w->n_gone].callsign, o->callsign, n + 1);
+            w->n_gone++;
         }
         return;
     }
-    i = find_cs(w->gone, w->n_gone, o->callsign);
+    i = find_gone(w->gone, w->n_gone, o->id);
     if (i >= 0)
-        memcpy(w->gone[i], w->gone[--w->n_gone], 16);
-    if (find_cs(w->dirty, w->n_dirty, o->callsign) < 0) {
+        w->gone[i] = w->gone[--w->n_gone];
+    if (find_id(w->dirty, w->n_dirty, o->id) < 0) {
         if (w->n_dirty >= LIVE_MAX_DIRTY) {
             w->overflow = 1;
             return;
         }
-        memcpy(w->dirty[w->n_dirty++], o->callsign, n + 1);
+        w->dirty[w->n_dirty++] = o->id;
     }
 }
 
@@ -610,7 +638,7 @@ void live_tick(web *w)
         buf_puts(&b, "event: delta\ndata: {\"upsert\":[");
         for (i = 0; i < w->n_dirty; i++) {
             fsd_online o;
-            if (fsd_find(w->dep.fsd, slice_cstr(w->dirty[i]), &o) != 0)
+            if (fsd_find_id(w->dep.fsd, w->dirty[i], &o) != 0)
                 continue;
             if (!first)
                 buf_putc(&b, ',');
@@ -621,7 +649,13 @@ void live_tick(web *w)
         for (i = 0; i < w->n_gone; i++) {
             if (i)
                 buf_putc(&b, ',');
-            json_put_string(&b, w->gone[i]);
+            json_put_string(&b, w->gone[i].callsign);
+        }
+        buf_puts(&b, "],\"remove_ids\":[");
+        for (i = 0; i < w->n_gone; i++) {
+            if (i)
+                buf_putc(&b, ',');
+            put_session_id(&b, w->gone[i].id);
         }
         buf_puts(&b, "]}\n\n");
     } else if (now - w->last_ping_ms >= LIVE_PING_MS) {

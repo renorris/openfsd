@@ -31,11 +31,15 @@
   /* Top-down airliner, nose up, in a 24x24 box. */
   var AIRCRAFT = new Path2D('M12 1.8c.8 0 1.3.9 1.3 2.2v5l7.9 4.6v1.8l-7.9-2.4v5.3l2.5 1.8v1.5L12 20.6l-3.8 1v-1.5l2.5-1.8v-5.3l-7.9 2.4v-1.8l7.9-4.6V4c0-1.3.5-2.2 1.3-2.2z');
 
-  var clients = new Map(); /* callsign -> {c, wx, wy, tr} */
+  /* Callsigns are not unique (two v2 sessions may share a label): clients
+   * are keyed by session id, falling back to the callsign for older servers. */
+  function key(c) { return c.id || c.callsign; }
+
+  var clients = new Map(); /* key -> {c, wx, wy, tr} */
   var dirtyRows = new Set();
   var selected = null;
   var frame = 0;
-  var hits = { x: [], y: [], cs: [] };
+  var hits = { x: [], y: [], cs: [], k: [] };
   var pointer = null;
   var map = null, canvas = null, ctx = null, tip = null, card = null;
   var sprites = null, spriteDpr = 0;
@@ -84,15 +88,15 @@
   /* ---------- data ---------- */
 
   function upsert(c) {
-    var e = clients.get(c.callsign);
+    var e = clients.get(key(c));
     if (!e) {
       e = { c: c, wx: 0, wy: 0, tr: null };
-      clients.set(c.callsign, e);
+      clients.set(key(c), e);
     }
     e.c = c;
     e.gone = false;
     project(e);
-    dirtyRows.add(c.callsign);
+    dirtyRows.add(key(c));
   }
 
   function remove(cs) {
@@ -105,7 +109,7 @@
     var seen = new Set();
     synced = true;
     d.clients.forEach(function (c) {
-      seen.add(c.callsign);
+      seen.add(key(c));
       upsert(c);
     });
     clients.forEach(function (e, cs) {
@@ -117,7 +121,7 @@
 
   function onDelta(d) {
     d.upsert.forEach(upsert);
-    d.remove.forEach(remove);
+    (d.remove_ids || d.remove).forEach(remove);
     schedule();
   }
 
@@ -136,7 +140,7 @@
     var empty = tb.querySelector('tr.empty');
     if (empty) empty.remove();
     var tr = el('tr');
-    tr.dataset.cs = e.c.callsign;
+    tr.dataset.cs = key(e.c);
     var n = tb.closest('table').tHead.rows[0].cells.length;
     for (var i = 0; i < n; i++) tr.appendChild(el('td'));
     tr.cells[0].className = 'cs';
@@ -164,7 +168,7 @@
       setText(tr.cells[4], c.groundspeed + ' kt');
       setText(tr.cells[5], c.transponder);
     }
-    tr.classList.toggle('sel', c.callsign === selected);
+    tr.classList.toggle('sel', key(c) === selected);
   }
 
   function flushRows() {
@@ -313,7 +317,7 @@
     var sel = null, n = 0;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cw, chh);
-    hits.x.length = hits.y.length = hits.cs.length = 0;
+    hits.x.length = hits.y.length = hits.cs.length = hits.k.length = 0;
 
     /* A client is drawn once per world copy in view. */
     function each(e, fn) {
@@ -325,7 +329,8 @@
         hits.x.push(x + tl.x);
         hits.y.push(y + tl.y);
         hits.cs.push(e.c.callsign);
-        if (e.c.callsign === selected && !sel) sel = { e: e, x: x, y: y };
+        hits.k.push(key(e.c));
+        if (key(e.c) === selected && !sel) sel = { e: e, x: x, y: y };
       }
     }
 
@@ -386,7 +391,7 @@
     var all = map.getZoom() >= LABEL_ZOOM || inView <= LABEL_MAX;
     var grid = new Map(), order = [];
     for (var i = 0; i < hits.cs.length; i++) {
-      if (hits.cs[i] === selected) order.unshift(i);
+      if (hits.k[i] === selected) order.unshift(i);
       else if (all) order.push(i);
     }
     ctx.font = '600 11px system-ui, -apple-system, "Segoe UI", sans-serif';
@@ -442,7 +447,7 @@
       var dx = hits.x[i] - p.x, dy = hits.y[i] - p.y, d = dx * dx + dy * dy;
       if (d <= bd) {
         bd = d;
-        best = hits.cs[i];
+        best = hits.k[i];
       }
     }
     return best;

@@ -14,6 +14,7 @@
 #include "net/workers.h"
 #include "ops/backup.h"
 #include "ops/health.h"
+#include "v2srv/v2srv.h"
 
 typedef struct web web;
 
@@ -39,6 +40,11 @@ typedef struct {
     void (*cluster_json)(void *ctx, buf *out);
     void (*cluster_metrics)(void *ctx, buf *out);
     void *cluster_ctx;
+    /* The v2 server (optional): join link on the overview, v2 in /readyz
+     * and /metrics. Its sessions are listed through fsd/control.h. */
+    v2srv *v2;
+    /* Plaintext FSD listens on a non-loopback address: staff pages say so. */
+    int fsd_plaintext_public;
 } web_deps;
 
 web *web_new(const web_deps *deps);

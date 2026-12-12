@@ -656,10 +656,9 @@ static void fsdconn_work(wreq *q)
     char field[64];
     if (!require(q, FSD_RATING_SUPERVISOR))
         return;
-    /* str2 = callsign (if any), str = text/reason */
-    if (form_or_json(q->r, "callsign", field, sizeof field) == 0) {
+    /* str2 = the target (callsign or "#" session id), str = text/reason */
+    if (target_read(q->r, field, sizeof field) == 0)
         memcpy(q->str2, field, strlen(field) + 1);
-    }
     if (form_or_json(q->r, "reason", q->str, sizeof q->str) != 0 &&
         form_or_json(q->r, "text", q->str, sizeof q->str) != 0)
         q->str[0] = '\0';
@@ -672,10 +671,9 @@ static void kick_finish(wreq *q)
     if (q->status == 200) {
         if (q->str2[0] == '\0') {
             fail(q, 400, "invalid JSON body");
-        } else if (fsd_find(q->w->dep.fsd, slice_cstr(q->str2), &o) == 0 && !viewer_can_kick(&q->v, o.cid, o.max_rating)) {
+        } else if (target_find(q->w, q->str2, &o) == 0 && !viewer_can_kick(&q->v, o.cid, o.max_rating)) {
             fail(q, 403, "cannot kick a user with equal or higher network rating");
-        } else if (fsd_kick(q->w->dep.fsd, slice_cstr(q->str2), q->str[0] ? q->str : "Disconnected by a supervisor") !=
-                   0) {
+        } else if (target_kick(q->w, q->str2, q->str[0] ? q->str : "Disconnected by a supervisor") != 0) {
             fail(q, 404, "Callsign not found");
         }
         q->str2[0] = '\0';
@@ -688,7 +686,7 @@ static void message_finish(wreq *q)
     if (q->status == 200) {
         if (q->str2[0] == '\0' || q->str[0] == '\0')
             fail(q, 400, "need callsign and text");
-        else if (fsd_message(q->w->dep.fsd, slice_cstr(q->str2), q->str) != 0)
+        else if (target_message(q->w, q->str2, q->str) != 0)
             fail(q, 404, "Callsign not found");
         q->str2[0] = '\0';
     }

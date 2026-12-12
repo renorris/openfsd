@@ -510,9 +510,12 @@ paths:
           application/json:
             schema:
               type: object
-              required: [callsign]
+              description: Name the client by `callsign` or by `id` (new; wins when both are given). A callsign
+                that several v2 sessions share names the first of them.
+              anyOf: [{ required: [callsign] }, { required: [id] }]
               properties:
                 callsign: { $ref: "#/components/schemas/Callsign" }
+                id: { $ref: "#/components/schemas/SessionId" }
                 reason: { type: string, maxLength: 2000, description: New. Defaults to "Disconnected by a supervisor". }
       responses:
         "200": { $ref: "#/components/responses/Ok" }
@@ -532,9 +535,12 @@ paths:
           application/json:
             schema:
               type: object
-              required: [callsign, text]
+              description: Name the client by `callsign` or by `id` (wins when both are given).
+              required: [text]
+              anyOf: [{ required: [callsign] }, { required: [id] }]
               properties:
                 callsign: { $ref: "#/components/schemas/Callsign" }
+                id: { $ref: "#/components/schemas/SessionId" }
                 text: { type: string, minLength: 1, maxLength: 2000 }
       responses:
         "200": { $ref: "#/components/responses/Ok" }
@@ -874,6 +880,13 @@ components:
       minimum: -1
       maximum: 12
       description: -1 inactive, 0 suspended, 1 OBS, 2–4 S1–S3, 5–7 C1–C3, 8–10 I1–I3, 11 SUP, 12 ADM.
+    SessionId:
+      type: string
+      pattern: "^[0-9a-f]{16}$"
+      description: |
+        New. The session id, 16 hex digits: the edge number (top 16 bits, 1 on a single server) and 48
+        random bits. Unique while the session lives; a resumed v2 session keeps its id across reconnects
+        and server restarts.
     Callsign:
       type: string
       minLength: 2
@@ -940,10 +953,16 @@ components:
         client connected with. v1.0 also published `max_network_rating`, the account's highest rating;
         it was removed because it revealed which CIDs belong to supervisors and administrators, even
         when they connect as pilots or observers. IP addresses are never published.
-      required: [kind, callsign, cid, name, network_rating, latitude, longitude, logon_time, last_updated, server]
+
+        `callsign` is not unique: two v2 sessions may use the same label (plaintext FSD clients see the
+        second as `<label>_2`). Use `id` to tell clients apart.
+      required: [kind, id, callsign, cid, name, network_rating, latitude, longitude, logon_time, last_updated, server]
       properties:
         kind: { type: string, enum: [pilot, atc], description: New. }
-        callsign: { $ref: "#/components/schemas/Callsign" }
+        id: { $ref: "#/components/schemas/SessionId" }
+        callsign:
+          allOf: [{ $ref: "#/components/schemas/Callsign" }]
+          description: The FSD callsign or v2 label. Not unique among v2 sessions.
         cid: { type: integer }
         name: { type: string }
         network_rating:
@@ -1034,7 +1053,11 @@ components:
       required: [upsert, remove]
       properties:
         upsert: { type: array, items: { $ref: "#/components/schemas/Client" } }
-        remove: { type: array, items: { $ref: "#/components/schemas/Callsign" } }
+        remove:
+          type: array
+          items: { $ref: "#/components/schemas/Callsign" }
+          description: Callsigns of clients that left (v1.0). Ambiguous when v2 labels repeat; prefer remove_ids.
+        remove_ids: { type: array, items: { $ref: "#/components/schemas/SessionId" }, description: New. The same clients by id. }
     Server:
       type: object
       required: [ident, hostname_or_ip, location, name, clients_connection_allowed, client_connections_allowed, is_sweatbox]
@@ -1081,3 +1104,18 @@ components:
             leader: { type: integer, description: The group leader's node id; 0 while none is known. }
             term: { type: integer, description: Raft term (the fencing term while this node leads). }
             writable: { type: boolean, description: A leader with a majority is known; false means read-only. }
+        v2:
+          type: object
+          description: New. Present while the v2 (encrypted UDP) server runs.
+          required: [port, sessions, connections, rx_pps, tx_pps, rx_bytes_per_s, tx_bytes_per_s, snapshot_build_ms, tick_ms, resumes]
+          properties:
+            port: { type: integer }
+            sessions: { type: integer, description: v2 sessions online. }
+            connections: { type: integer, description: Transport connections, logged in or not. }
+            rx_pps: { type: number, description: UDP packets received per second, over the last second or so. }
+            tx_pps: { type: number }
+            rx_bytes_per_s: { type: number }
+            tx_bytes_per_s: { type: number }
+            snapshot_build_ms: { type: number, description: The last tick's snapshot build and send step. }
+            tick_ms: { type: number, description: The last snapshot tick, end to end. }
+            resumes: { type: integer, description: Sessions resumed with a resume token since start. }
