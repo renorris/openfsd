@@ -1,12 +1,10 @@
 # openfsd — rules for agents and contributors
 
-openfsd is being rewritten as **one C99 binary** (FSD server + HTTP API + web UI + SQLite). The plan of
+openfsd is **one C99 binary** (FSD server + HTTP API + web UI + SQLite). The plan of
 record is `docs/design/c99-rewrite.md`; read it before structural changes when you have it.
 
 `docs/design/`, `docs/research/` and `docs/security/` are local working notes: they are gitignored and
 must never be committed (`make hygiene` fails if they are). Don't link to them from tracked files.
-The Go code (`fsd/`, `web/`, `db/`, `main.go`) is the behavior reference until phase P8 deletes it.
-Do not extend it.
 
 ## Build and test
 
@@ -33,6 +31,8 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
 | `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback | `core/ crypto/ db/`, `fsd/server.h` |
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` internals (use `fsd/control.h` only) |
+| `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
+| `tools/` | build-time host tools (`embed.c`) | libc only |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `tests/unit/` | unit tests (`suites.h` registers suites) | anything |
 
@@ -62,7 +62,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 
 - `docs/api/openapi.yaml` is the contract. Change it in the same commit as the handler, and keep
   `make contract` (validates a running binary's responses against it) passing.
-- Endpoints that existed in v1.0 (Go) keep their request/response shapes.
+- Endpoints that existed in v1.0 keep their request/response shapes.
 
 ## Research inputs
 
