@@ -57,7 +57,7 @@ static void test_cnet(void)
     T_EQ_STR(peers[1].host, "::1");
     T_EQ_INT(peers[1].role, CNET_ROLE_WITNESS);
     T_ASSERT(peers[2].id == 30 && peers[2].role == CNET_ROLE_SPARE);
-    T_EQ_MEM(peers[0].pub, 32, (const char *)pub);
+    T_ASSERT(memcmp(peers[0].pub, pub, 32) == 0);
     snprintf(spec, sizeof spec, "1@10.0.0.1:7000#%s,1@10.0.0.2:7000#%s", key, key);
     T_EQ_INT(cnet_parse_peers(spec, peers, 4, &n, err, sizeof err), -1); /* duplicate id */
     T_EQ_INT(cnet_parse_peers("1@host.example:7000#abc", peers, 4, &n, err, sizeof err), -1);

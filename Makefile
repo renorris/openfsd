@@ -11,6 +11,7 @@
 #   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
 #   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds])
 #   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
+#   make build/cluster-driver writes, outage timing and verifier for cluster drills (tests/cluster/)
 #   make windows    cross-compile openfsd.exe with mingw-w64
 #   make motion-replay   build the v2 motion replay tool (tools/motion-replay.c)
 #   make motion-check    replay the synthetic corpus and assert the motion acceptance rule
@@ -179,6 +180,12 @@ WRITER_OBJ = $(BUILD)/tests/store/store_writer.o
 $(BUILD)/store-writer: $(WRITER_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
+# Cluster drills (tests/cluster/drill.sh).
+CDRV_OBJ = $(BUILD)/tests/cluster/driver.o
+
+$(BUILD)/cluster-driver: $(CDRV_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
 windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
 	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32" openfsd.exe
@@ -244,4 +251,5 @@ clean:
 	rm -rf $(BUILD) openfsd openfsd.exe
 
 -include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
-         $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d)
+         $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
+         $(CDRV_OBJ:.o=.d)
