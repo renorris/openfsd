@@ -338,7 +338,7 @@ typedef struct {
     tp_endpoint *ep;
     tp_hs_job *job[OFF_MAX];
     uint64_t ready_at[OFF_MAX];
-    size_t n, offered;
+    size_t n, offered, max_n;
     uint64_t delay_us;
 } offq;
 
@@ -351,6 +351,8 @@ static int off_fn(void *ud, tp_hs_job *j)
     q->job[q->n] = j;
     q->ready_at[q->n] = tp_endpoint_now(q->ep) + q->delay_us;
     q->n++;
+    if (q->n > q->max_n)
+        q->max_n = q->n;
     return 0;
 }
 
@@ -464,6 +466,152 @@ static void test_handshake_offload(void)
     pair_free(&p); /* the waiting connection goes with the endpoint */
     off_run_job(q.job[0]);
     tp_hs_job_discard(q.job[0]);
+}
+
+/* A storm of new connections against an endpoint whose handshake workers
+ * are slow and few: the connections already up keep exchanging datagrams
+ * undisturbed, the key work out stays within its bound, the rest of the
+ * storm is shed and gets in later. */
+#define FLOOD_UP 8
+#define FLOOD_STORM 30
+#define FLOOD_EACH 10
+
+typedef struct {
+    tp_conn *c;
+    uint64_t next_at, sent;
+} flood_cli;
+
+static uint64_t flood_pump(sim *s, sim_node *n, uint64_t now)
+{
+    flood_cli *f = n->ud;
+    uint8_t body[64];
+    (void)s;
+    if (!tp_conn_established(f->c))
+        return now + 10 * MS;
+    while (now >= f->next_at) {
+        memset(body, (int)f->sent, sizeof body);
+        if (tp_conn_queue_datagram(f->c, 7, body, sizeof body, 0, f->sent) == 0)
+            f->sent++;
+        f->next_at += 50 * MS;
+    }
+    return f->next_at;
+}
+
+static void test_handshake_flood(void)
+{
+    sim s;
+    tp_config scfg, ccfg;
+    tp_endpoint *srv, *up[FLOOD_UP], *storm[FLOOD_STORM];
+    app sa, ua[FLOOD_UP], stormapp;
+    flood_cli fc[FLOOD_UP];
+    tp_conn *sc[FLOOD_STORM * FLOOD_EACH];
+    tp_peer peer;
+    tp_endpoint_stats st;
+    offq q;
+    sim_node *ns;
+    uint64_t sent = 0, dgrams_before;
+    int i, j, ok_up = 0, storm_up = 0, closed = 0;
+    tp_addr saddr = sim_addr4(10, 3, 0, 1, 4000);
+    T_CASE("handshake flood: established connections keep flowing, key work bounded, storm shed then admitted");
+    sim_init(&s, 141);
+    memset(&sa, 0, sizeof sa);
+    memset(&stormapp, 0, sizeof stormapp);
+    tp_config_default(&scfg);
+    key_from(&scfg.static_key, 1);
+    scfg.accept_incoming = 1;
+    scfg.random = sim_random_cb;
+    scfg.random_ud = &s;
+    scfg.on_event = on_event;
+    scfg.on_accept = on_accept;
+    scfg.ud = &sa;
+    scfg.handshake_rate = 0.0; /* one address may open many: the storm */
+    scfg.max_half_open = 4096;
+    srv = tp_endpoint_new(&scfg, s.now);
+    ns = sim_add(&s, srv, &saddr, 0);
+    memset(&q, 0, sizeof q);
+    q.ep = srv;
+    q.delay_us = 20 * MS; /* each handshake takes the workers 20 ms */
+    tp_endpoint_set_offload(srv, off_fn, &q, 4);
+    ns->pump = off_pump;
+    ns->ud = &q;
+    peer.addr = saddr;
+    memcpy(peer.pub, scfg.static_key.pub, 32);
+    for (i = 0; i < FLOOD_UP; i++) {
+        tp_addr a = sim_addr4(10, 4, 0, (uint8_t)(i + 1), 5000);
+        sim_node *n;
+        memset(&ua[i], 0, sizeof ua[i]);
+        ccfg = scfg;
+        ccfg.accept_incoming = 0;
+        ccfg.on_accept = NULL;
+        key_from(&ccfg.static_key, (uint8_t)(20 + i));
+        ccfg.ud = &ua[i];
+        up[i] = tp_endpoint_new(&ccfg, s.now);
+        n = sim_add(&s, up[i], &a, 0);
+        n->out.delay_us = 5 * MS;
+        memset(&fc[i], 0, sizeof fc[i]);
+        fc[i].c = tp_endpoint_connect(up[i], s.now, &peer, 1, NULL, 0, NULL, 0, &ua[i]);
+        n->pump = flood_pump;
+        n->ud = &fc[i];
+    }
+    ns->out.delay_us = 5 * MS;
+    sim_run(&s, s.now + 3 * SEC, NULL, NULL);
+    for (i = 0; i < FLOOD_UP; i++) {
+        ok_up += tp_conn_established(fc[i].c);
+        fc[i].next_at = s.now;
+    }
+    T_EQ_INT(ok_up, FLOOD_UP);
+    dgrams_before = (uint64_t)sa.dgrams;
+    for (i = 0; i < FLOOD_UP; i++)
+        sent += fc[i].sent;
+    /* The storm: 300 connections at once from 30 addresses. */
+    for (i = 0; i < FLOOD_STORM; i++) {
+        tp_addr a = sim_addr4(10, 5, 0, (uint8_t)(i + 1), 6000);
+        sim_node *n;
+        ccfg = scfg;
+        ccfg.accept_incoming = 0;
+        ccfg.on_accept = NULL;
+        ccfg.max_conns = 64;
+        ccfg.max_half_open = 64;
+        key_from(&ccfg.static_key, (uint8_t)(100 + i));
+        ccfg.ud = &stormapp;
+        storm[i] = tp_endpoint_new(&ccfg, s.now);
+        n = sim_add(&s, storm[i], &a, 0);
+        n->out.delay_us = 5 * MS;
+        for (j = 0; j < FLOOD_EACH; j++)
+            sc[i * FLOOD_EACH + j] = tp_endpoint_connect(storm[i], s.now, &peer, 1, NULL, 0, NULL, 0, NULL);
+    }
+    sim_run(&s, s.now + 4 * SEC, NULL, NULL);
+    tp_endpoint_get_stats(srv, &st);
+    T_ASSERT(q.max_n <= 4);
+    T_ASSERT(st.rx_shed > 0);
+    for (i = 0; i < FLOOD_UP; i++) {
+        T_ASSERT(tp_conn_established(fc[i].c));
+        closed += ua[i].closed + ua[i].failovers;
+    }
+    T_EQ_INT(closed, 0);
+    /* Every datagram of the 4 s storm arrived (no loss on these links). */
+    {
+        uint64_t now_sent = 0;
+        for (i = 0; i < FLOOD_UP; i++)
+            now_sent += fc[i].sent;
+        T_ASSERT(now_sent - sent >= (uint64_t)FLOOD_UP * 70u);
+        T_ASSERT((uint64_t)sa.dgrams - dgrams_before + (uint64_t)FLOOD_UP >= now_sent - sent);
+    }
+    /* The storm gets in as the workers keep up (50 per second here). */
+    sim_run(&s, s.now + 20 * SEC, NULL, NULL);
+    for (i = 0; i < FLOOD_STORM * FLOOD_EACH; i++)
+        storm_up += tp_conn_established(sc[i]);
+    T_ASSERT(storm_up >= FLOOD_STORM * FLOOD_EACH * 9 / 10);
+    for (i = 0; i < FLOOD_UP; i++)
+        T_ASSERT(tp_conn_established(fc[i].c));
+    for (i = 0; i < FLOOD_UP; i++)
+        tp_endpoint_free(up[i]);
+    for (i = 0; i < FLOOD_STORM; i++)
+        tp_endpoint_free(storm[i]);
+    tp_endpoint_free(srv);
+    while (q.n > 0)
+        tp_hs_job_discard(q.job[--q.n]);
+    sim_free(&s);
 }
 
 static void test_handshake_loss(void)
@@ -1848,6 +1996,7 @@ void suite_transport(void)
     test_handshake_basic();
     test_handshake_loss();
     test_handshake_offload();
+    test_handshake_flood();
     test_reliable();
     test_stream_limits();
     test_datagram_reports();
