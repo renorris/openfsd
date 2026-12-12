@@ -1,0 +1,786 @@
+/* v2 server: the reliable catalog. Every message from a client is checked
+ * (state, `from`, role, rate), then routed natively to v2 sessions and,
+ * through the session's FSD peer, to plaintext clients. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "v2srv/internal.h"
+
+#define MSG_RATE_PER_S 20.0
+#define MSG_BURST 100.0
+#define SEARCH_RATE_PER_S 1.0
+#define SEARCH_BURST 5.0
+#define LABEL_SET_MIN_MS 5000
+#define BAD_LIMIT 50 /* refused or malformed messages (decaying 1/s) before the session is dropped */
+
+/* ---- helpers ------------------------------------------------------------------- */
+
+static int is_supervisor(const v2s_sess *s) { return s->rating >= FSD_RATING_SUPERVISOR; }
+static int is_atc(const v2s_sess *s) { return s->role == V2_ROLE_ATC; }
+
+static void strike(v2s_sess *s, int n)
+{
+    v2srv *v = s->srv;
+    if (s->bad == 0)
+        s->bad_t = v2s_wall_ms(v);
+    s->bad += n;
+    if (s->bad > BAD_LIMIT && s->state != VS_CLOSING) {
+        v->st.abuse_closes++;
+        log_warn("v2: %s (%016llx) from %s dropped: too many refused messages", s->label, (unsigned long long)s->id,
+                 s->ip);
+        v2s_fatal(s, V2_EC_RATE_LIMITED, 0, "Too many refused messages");
+    }
+}
+
+static void refuse(v2s_sess *s, uint8_t code, uint32_t type, uint64_t subject, const char *msg)
+{
+    v2s_error(s, code, type, subject, NULL, msg);
+    strike(s, 1);
+}
+
+/* The `from` a client wrote: its own id or 0. 1 ok (now its id), 0 refused. */
+static int fix_from(v2s_sess *s, uint64_t *from, uint32_t type)
+{
+    if (*from != 0 && *from != s->id) {
+        refuse(s, V2_EC_SOURCE_INVALID, type, 0, "Source invalid");
+        return 0;
+    }
+    *from = s->id;
+    return 1;
+}
+
+static int rate_ok(double *tokens, long long *t, long long now, double per_s, double burst)
+{
+    *tokens += (double)(now - *t) * per_s / 1000.0;
+    if (*tokens > burst)
+        *tokens = burst;
+    *t = now;
+    if (*tokens < 1.0)
+        return 0;
+    *tokens -= 1.0;
+    return 1;
+}
+
+int v2s_deliver(v2srv *v, uint64_t to, const v2_msg *m)
+{
+    v2s_sess *t = v2s_find(v, to);
+    if (t == NULL || !v2s_online(t))
+        return -1;
+    return v2s_send(t, m);
+}
+
+/* v2 sessions this one sees (its visible table): the radio and "nearby"
+ * audience. need_atc: controllers only. */
+static void deliver_in_view(v2s_sess *s, const v2_msg *m, int need_atc)
+{
+    v2srv *v = s->srv;
+    world_ent *e = s->slot != WORLD_NONE ? world_get(v->wd, s->slot) : NULL;
+    uint32_t i;
+    if (e == NULL || e->obs == NULL)
+        return;
+    for (i = 0; i < e->obs->nsorted; i++) {
+        const world_vis *vis = &e->obs->v[e->obs->sorted[i]];
+        world_ent *x = world_get(v->wd, vis->slot);
+        v2s_sess *t;
+        if (x == NULL || !(x->flags & WE_V2) || x->gen != vis->gen)
+            continue;
+        t = x->user;
+        if (t == NULL || !v2s_online(t) || (need_atc && !is_atc(t)))
+            continue;
+        (void)v2s_send(t, m);
+    }
+}
+
+enum { ALL_ANY, ALL_ATC, ALL_PILOTS, ALL_SUP };
+
+static void deliver_all(v2s_sess *from, const v2_msg *m, int who)
+{
+    v2s_sess *t;
+    for (t = from->srv->all; t; t = t->all_next) {
+        if (t == from || !v2s_online(t))
+            continue;
+        if ((who == ALL_ATC && !is_atc(t)) || (who == ALL_PILOTS && t->role != V2_ROLE_PILOT) ||
+            (who == ALL_SUP && !is_supervisor(t)))
+            continue;
+        (void)v2s_send(t, m);
+    }
+}
+
+/* A message for one session: a v2 session gets it here, a plaintext
+ * client through FSD. -1 if nobody has that id. */
+static int to_session(v2s_sess *s, uint64_t to, const v2_msg *m)
+{
+    v2srv *v = s->srv;
+    if (v2s_find(v, to) != NULL)
+        return v2s_deliver(v, to, m) == 0 ? 0 : -1;
+    if (v2s_is_fsd(v, to)) {
+        v2s_bridge_send(s, m);
+        return 0;
+    }
+    return -1;
+}
+
+/* Route by dest (TEXT, QUERY, REPLY, ATC_DATA, TUNNEL). 0, or an error
+ * code already sent. */
+static int route_dest(v2s_sess *s, const v2_dest *d, const v2_msg *m)
+{
+    switch (d->kind) {
+    case V2_DEST_SERVER:
+        return 0;
+    case V2_DEST_SESSION:
+        if (to_session(s, d->session, m) != 0) {
+            v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, d->session, NULL, "No such session");
+            return V2_EC_NO_SUCH_SESSION;
+        }
+        return 0;
+    case V2_DEST_ALL:
+        if (!is_supervisor(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Broadcasts need a supervisor");
+            return V2_EC_NOT_AUTHORIZED;
+        }
+        deliver_all(s, m, ALL_ANY);
+        break;
+    case V2_DEST_SUPERVISORS:
+        deliver_all(s, m, ALL_SUP);
+        break;
+    case V2_DEST_ALL_ATC:
+        if (m->type != V2_MSG_TEXT && !is_atc(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+            return V2_EC_NOT_AUTHORIZED;
+        }
+        deliver_all(s, m, ALL_ATC);
+        break;
+    case V2_DEST_ALL_PILOTS:
+        if (!is_atc(s) && !is_supervisor(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+            return V2_EC_NOT_AUTHORIZED;
+        }
+        deliver_all(s, m, ALL_PILOTS);
+        break;
+    case V2_DEST_ATC_CHAT:
+        if (!is_atc(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+            return V2_EC_NOT_AUTHORIZED;
+        }
+        deliver_in_view(s, m, 1);
+        break;
+    case V2_DEST_ATC_NEARBY:
+        deliver_in_view(s, m, 1);
+        break;
+    case V2_DEST_FREQUENCY:
+    case V2_DEST_NEARBY:
+        deliver_in_view(s, m, 0);
+        break;
+    default:
+        return 0;
+    }
+    v2s_bridge_send(s, m);
+    return 0;
+}
+
+/* ---- handlers ------------------------------------------------------------------------ */
+
+static void on_text(v2s_sess *s, v2_msg *m)
+{
+    if (!fix_from(s, &m->u.text.from, m->type))
+        return;
+    (void)route_dest(s, &m->u.text.to, m);
+}
+
+static void on_query(v2s_sess *s, v2_msg *m)
+{
+    v2_query *q = &m->u.query;
+    if (!fix_from(s, &q->from, m->type))
+        return;
+    if (q->to.kind == V2_DEST_SERVER) {
+        v2srv *v = s->srv;
+        if (m->type == V2_MSG_QUERY && q->kind == V2_Q_FP) {
+            v2_msg fq;
+            v2s_sess *t = v2s_find(v, q->target);
+            v2_msg_init(&fq, V2_MSG_FLIGHT_PLAN_QUERY);
+            fq.u.fp_query.from = s->id;
+            fq.u.fp_query.subject = q->target;
+            if (t == NULL && v2s_is_fsd(v, q->target)) {
+                v2s_bridge_send(s, m);
+                return;
+            }
+            if (t == NULL || t->fp == NULL) {
+                v2s_error(s, V2_EC_NO_FLIGHT_PLAN, m->type, q->target, NULL, "No flightplan");
+                return;
+            }
+            {
+                v2_msg fp;
+                if (v2_msg_decode(slice_make((const char *)t->fp, t->fp_len), &fp) == V2_MSG_OK) {
+                    fp.u.fp.op = V2_FP_RESULT;
+                    fp.u.fp.to.kind = V2_DEST_SESSION;
+                    fp.u.fp.to.session = s->id;
+                    (void)v2s_send(s, &fp);
+                }
+            }
+            return;
+        }
+        if (m->type == V2_MSG_QUERY && q->kind == V2_Q_ATC) {
+            /* Is the target an active controller? */
+            v2s_sess *t = v2s_find(v, q->target);
+            v2_msg r = *m;
+            r.type = V2_MSG_REPLY;
+            r.u.query.from = 0;
+            r.u.query.to.kind = V2_DEST_SESSION;
+            r.u.query.to.session = s->id;
+            r.u.query.argc = 1;
+            r.u.query.argv[0] = slice_cstr(t != NULL && is_atc(t) && t->facility > 0 ? "Y" : "N");
+            if (t != NULL || !v2s_is_fsd(v, q->target)) {
+                (void)v2s_send(s, &r);
+                return;
+            }
+        }
+        v2s_bridge_send(s, m); /* the FSD server answers the rest */
+        return;
+    }
+    if (q->to.kind == V2_DEST_ALL && m->type == V2_MSG_QUERY && !is_atc(s)) {
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+        return;
+    }
+    if (q->to.kind == V2_DEST_ALL && m->type == V2_MSG_QUERY) {
+        deliver_all(s, m, ALL_ANY);
+        v2s_bridge_send(s, m);
+        return;
+    }
+    (void)route_dest(s, &q->to, m);
+}
+
+static void on_peer_to_peer(v2s_sess *s, v2_msg *m, uint64_t *from, uint64_t to)
+{
+    if (!fix_from(s, from, m->type))
+        return;
+    if (to_session(s, to, m) != 0)
+        v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, to, NULL, "No such session");
+}
+
+static void on_atc_config(v2s_sess *s, v2_msg *m)
+{
+    v2srv *v = s->srv;
+    v2_atc_config *c = &m->u.atc_config;
+    world_scope sc;
+    uint32_t range = c->range_nm;
+    if (!fix_from(s, &c->from, m->type))
+        return;
+    if (s->role == V2_ROLE_PILOT) {
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+        return;
+    }
+    if (!fsd_facility_allowed(s->rating, c->facility)) {
+        v2s_fatal(s, V2_EC_POSITION_NOT_ALLOWED, m->type, "Invalid position for rating");
+        return;
+    }
+    if (range > (uint32_t)v->cfg.max_vis_range_nm)
+        range = (uint32_t)v->cfg.max_vis_range_nm;
+    c->range_nm = range;
+    s->facility = c->facility;
+    s->range_nm = range;
+    s->nfreq = c->nfreq;
+    memcpy(s->freq_khz, c->freq_khz, sizeof s->freq_khz);
+    world_scope_default(&sc, c->facility, range * V2_NM_CM);
+    if (s->slot != WORLD_NONE)
+        world_set_scope(v->wd, s->slot, &sc);
+    /* Controllers in view hear of it (the rest when they bind). */
+    deliver_in_view(s, m, 0);
+    v2s_bridge_send(s, m);
+}
+
+static void on_vis_center(v2s_sess *s, v2_msg *m)
+{
+    v2_vis_center *c = &m->u.vis_center;
+    if (!fix_from(s, &c->from, m->type))
+        return;
+    if (s->role == V2_ROLE_PILOT) {
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+        return;
+    }
+    if (c->index >= WORLD_MAX_VIS) {
+        v2s_error(s, V2_EC_SYNTAX, m->type, 0, NULL, "Visibility centre index out of range");
+        return;
+    }
+    if (s->slot != WORLD_NONE) {
+        int64_t la = ((int64_t)c->lat_e7 + 900000000) * 4294967296LL / 3600000000LL;
+        int64_t lo = (int64_t)c->lon_e7 * 4294967296LL / 3600000000LL;
+        world_set_vis(s->srv->wd, s->slot, c->index, (uint32_t)la, (uint32_t)(int32_t)lo);
+    }
+    v2s_bridge_send(s, m);
+}
+
+static void on_flight_plan(v2s_sess *s, v2_msg *m)
+{
+    v2srv *v = s->srv;
+    v2_flight_plan *fp = &m->u.fp;
+    v2s_sess *subj;
+    if (!fix_from(s, &fp->from, m->type))
+        return;
+    if (fp->op == V2_FP_FILE) {
+        if (s->role != V2_ROLE_PILOT || (fp->subject != 0 && fp->subject != s->id)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, fp->subject, "Only the pilot files a plan");
+            return;
+        }
+        fp->subject = s->id;
+        subj = s;
+    } else if (fp->op == V2_FP_AMEND) {
+        if (!is_atc(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m->type, fp->subject, "Amendments need a controller");
+            return;
+        }
+        subj = v2s_find(v, fp->subject);
+        if (subj == NULL) {
+            if (v2s_is_fsd(v, fp->subject)) {
+                v2s_bridge_send(s, m); /* the FSD server keeps that plan */
+                return;
+            }
+            v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, fp->subject, NULL, "No such session");
+            return;
+        }
+    } else {
+        refuse(s, V2_EC_SYNTAX, m->type, 0, "Clients file or amend");
+        return;
+    }
+    fp->revision = ++subj->fp_rev;
+    fp->to.kind = V2_DEST_ALL_ATC;
+    buf_reset(&v->mb);
+    if (v2_msg_encode(&v->mb, m) == V2_MSG_OK && !v->mb.err) {
+        uint8_t *copy = malloc(v->mb.len);
+        if (copy != NULL) {
+            memcpy(copy, v->mb.p, v->mb.len);
+            free(subj->fp);
+            subj->fp = copy;
+            subj->fp_len = v->mb.len;
+            v2s_fp_store(subj);
+        }
+    }
+    if (subj->slot != WORLD_NONE) {
+        /* The aircraft type rides in HANDLE_BIND. */
+        const char *a = fp->plan.aircraft.p;
+        size_t n = fp->plan.aircraft.n, i, start = 0, end = n;
+        char ac[17];
+        world_info in;
+        for (i = 0; i < n; i++)
+            if (a[i] == '/') {
+                if (start == 0 && i <= 2)
+                    start = i + 1u;
+                else {
+                    end = i;
+                    break;
+                }
+            }
+        if (end > start && end - start < sizeof ac) {
+            size_t k, ok = 1;
+            for (k = start; k < end; k++)
+                ok &= (a[k] >= 'A' && a[k] <= 'Z') || (a[k] >= '0' && a[k] <= '9');
+            if (ok) {
+                memcpy(ac, a + start, end - start);
+                ac[end - start] = '\0';
+                if (strcmp(ac, subj->aircraft) != 0) {
+                    memcpy(subj->aircraft, ac, sizeof ac);
+                    v2s_world_info(subj, &in);
+                    world_set_info(v->wd, subj->slot, &in);
+                }
+            }
+        }
+    }
+    deliver_all(s, m, ALL_ATC);
+    v2s_bridge_send(s, m);
+}
+
+static void on_fp_query(v2s_sess *s, v2_msg *m)
+{
+    v2srv *v = s->srv;
+    v2_fp_query *q = &m->u.fp_query;
+    v2s_sess *t;
+    if (!fix_from(s, &q->from, m->type))
+        return;
+    t = v2s_find(v, q->subject);
+    if (t == NULL && v2s_is_fsd(v, q->subject)) {
+        v2s_bridge_send(s, m); /* FSD answers through the peer */
+        return;
+    }
+    if (t == NULL || t->fp == NULL) {
+        v2s_error(s, V2_EC_NO_FLIGHT_PLAN, m->type, q->subject, NULL, "No flightplan");
+        return;
+    }
+    {
+        v2_msg fp;
+        if (v2_msg_decode(slice_make((const char *)t->fp, t->fp_len), &fp) == V2_MSG_OK) {
+            fp.u.fp.op = V2_FP_RESULT;
+            fp.u.fp.to.kind = V2_DEST_SESSION;
+            fp.u.fp.to.session = s->id;
+            (void)v2s_send(s, &fp);
+        }
+    }
+}
+
+static void on_kill(v2s_sess *s, v2_msg *m)
+{
+    v2srv *v = s->srv;
+    v2_kill *k = &m->u.kill;
+    v2s_sess *t;
+    if (!fix_from(s, &k->from, m->type))
+        return;
+    if (!is_supervisor(s)) {
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, k->target, "Kills need a supervisor");
+        return;
+    }
+    t = v2s_find(v, k->target);
+    if (t != NULL && v2s_online(t)) {
+        log_info("v2: %s (%016llx) killed %s (%016llx)", s->label, (unsigned long long)s->id, t->label,
+                 (unsigned long long)t->id);
+        (void)v2s_send(t, m);
+        v->st.kicks++;
+        v2s_close(t, V2_UNBIND_KILLED, "killed");
+        return;
+    }
+    if (v2s_is_fsd(v, k->target)) {
+        v2s_bridge_send(s, m);
+        return;
+    }
+    v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, k->target, NULL, "No such session");
+}
+
+typedef struct {
+    uint64_t id;
+    uint8_t kind;
+    uint32_t dist;
+    char label[V2_LABEL_MAX + 1];
+} cand;
+
+static int cand_cmp(const void *a, const void *b)
+{
+    const cand *x = a, *y = b;
+    return x->dist < y->dist ? -1 : x->dist > y->dist;
+}
+
+static void fsd_candidate(void *ctx, const fsd_online *o);
+
+typedef struct {
+    v2s_sess *s;
+    slice label;
+    cand *c;
+    size_t n, cap;
+    uint32_t lat, lon;
+    int have_pos;
+} search_ctx;
+
+static uint32_t dnm_to(const search_ctx *sc, uint32_t lat, uint32_t lon)
+{
+    uint32_t cm;
+    if (!sc->have_pos)
+        return 0xffffffffu;
+    cm = world_dist_cm(sc->lat, sc->lon, 0, lat, lon, 0);
+    return cm == UINT32_MAX ? 0xfffffffeu : cm / (V2_NM_CM / 10u);
+}
+
+static void add_cand(search_ctx *sc, uint64_t id, uint8_t kind, uint32_t dist, const char *label)
+{
+    if (sc->n == sc->cap) {
+        size_t ncap = sc->cap ? sc->cap * 2u : 16u;
+        cand *nc = realloc(sc->c, ncap * sizeof *nc);
+        if (nc == NULL)
+            return;
+        sc->c = nc;
+        sc->cap = ncap;
+    }
+    sc->c[sc->n].id = id;
+    sc->c[sc->n].kind = kind;
+    sc->c[sc->n].dist = dist;
+    memcpy(sc->c[sc->n].label, label, strlen(label) + 1u);
+    sc->n++;
+}
+
+static void fsd_candidate(void *ctx, const fsd_online *o)
+{
+    search_ctx *sc = ctx;
+    int64_t la, lo;
+    if (o->v2 || !slice_eq_cstr(sc->label, o->callsign))
+        return;
+    la = (int64_t)((o->lat + 90.0) * 4294967296.0 / 360.0);
+    lo = (int64_t)(o->lon * 4294967296.0 / 360.0);
+    add_cand(sc, o->id, o->is_atc ? V2_ROLE_ATC : V2_ROLE_PILOT,
+             (o->lat != 0.0 || o->lon != 0.0) ? dnm_to(sc, (uint32_t)la, (uint32_t)(int32_t)lo) : 0xffffffffu,
+             o->callsign);
+}
+
+static void on_label_search(v2s_sess *s, v2_msg *m)
+{
+    v2srv *v = s->srv;
+    v2_label_search *q = &m->u.search;
+    search_ctx sc;
+    v2s_sess *t;
+    v2_msg r;
+    size_t i;
+    int32_t alt;
+    if (!rate_ok(&s->search_tokens, &s->search_t, v2s_wall_ms(v), SEARCH_RATE_PER_S, SEARCH_BURST)) {
+        v->st.rate_limited++;
+        refuse(s, V2_EC_RATE_LIMITED, m->type, 0, "Too many searches");
+        return;
+    }
+    memset(&sc, 0, sizeof sc);
+    sc.s = s;
+    sc.label = q->label;
+    sc.have_pos = s->slot != WORLD_NONE && world_pass_pos(v->wd, s->slot, &sc.lat, &sc.lon, &alt);
+    for (t = v->all; t; t = t->all_next) {
+        uint32_t la, lo;
+        int32_t al;
+        if (t->state != VS_ONLINE || !slice_eq_cstr(q->label, t->label))
+            continue;
+        add_cand(&sc, t->id, t->role,
+                 t->slot != WORLD_NONE && world_pass_pos(v->wd, t->slot, &la, &lo, &al) ? dnm_to(&sc, la, lo)
+                                                                                         : 0xffffffffu,
+                 t->label);
+    }
+    if (v->fsd)
+        fsd_each_online(v->fsd, fsd_candidate, &sc);
+    if (sc.n > 1)
+        qsort(sc.c, sc.n, sizeof *sc.c, cand_cmp);
+    v2_msg_init(&r, V2_MSG_LABEL_RESULT);
+    r.u.result.query_id = q->query_id;
+    for (i = 0; i < sc.n && i < q->max && i < V2_MAX_CANDIDATES; i++) {
+        r.u.result.c[i].session = sc.c[i].id;
+        r.u.result.c[i].kind = sc.c[i].kind;
+        r.u.result.c[i].distance_dnm = sc.c[i].dist;
+        r.u.result.c[i].label = slice_cstr(sc.c[i].label);
+    }
+    r.u.result.count = (uint8_t)i;
+    (void)v2s_send(s, &r);
+    free(sc.c);
+}
+
+static void on_label_set(v2s_sess *s, v2_msg *m)
+{
+    v2srv *v = s->srv;
+    long long now = v2s_wall_ms(v);
+    world_info in;
+    if (s->label_t != 0 && now - s->label_t < LABEL_SET_MIN_MS) {
+        v->st.rate_limited++;
+        refuse(s, V2_EC_RATE_LIMITED, m->type, 0, "Label changed too recently");
+        return;
+    }
+    s->label_t = now;
+    memcpy(s->label, m->u.label_set.label.p, m->u.label_set.label.n);
+    s->label[m->u.label_set.label.n] = '\0';
+    v2s_world_info(s, &in);
+    if (s->slot != WORLD_NONE)
+        world_set_info(v->wd, s->slot, &in);
+    if (s->peer)
+        (void)fsd_peer_relabel(s->peer, s->label);
+    (void)v2s_send(s, m); /* the accepted label */
+}
+
+static void on_metar_done(v2s_sess *s, const char *station, int ok, const char *text);
+
+typedef struct {
+    job base;
+    v2s_sess *s;
+    fsd_metar_fn fn;
+    void *ctx;
+    char station[16];
+    char out[2048];
+    int ok;
+} metar_job;
+
+static void metar_run(job *j)
+{
+    metar_job *mj = (metar_job *)j;
+    mj->ok = mj->fn && mj->fn(mj->ctx, mj->station, mj->out, sizeof mj->out) == 0;
+}
+
+static void metar_done(job *j)
+{
+    metar_job *mj = (metar_job *)j;
+    v2s_sess *s = mj->s;
+    s->pending_jobs--;
+    s->metar_jobs--;
+    s->srv->metar_inflight--;
+    if (v2s_online(s))
+        on_metar_done(s, mj->station, mj->ok, mj->out);
+    free(mj);
+}
+
+static void on_metar_done(v2s_sess *s, const char *station, int ok, const char *text)
+{
+    v2_msg m;
+    if (!ok || !v2_text_valid(slice_cstr(text))) {
+        v2s_error(s, V2_EC_NO_WEATHER, V2_MSG_METAR_REQUEST, 0, station, "No weather profile");
+        return;
+    }
+    v2_msg_init(&m, V2_MSG_METAR);
+    m.u.metar.station = slice_cstr(station);
+    m.u.metar.text = slice_cstr(text);
+    (void)v2s_send(s, &m);
+}
+
+static void on_metar_request(v2s_sess *s, v2_msg *m)
+{
+    v2srv *v = s->srv;
+    metar_job *mj;
+    char st[16];
+    size_t n = m->u.metar_request.station.n < sizeof st - 1u ? m->u.metar_request.station.n : sizeof st - 1u;
+    memcpy(st, m->u.metar_request.station.p, n);
+    st[n] = '\0';
+    if (v->cfg.metar == NULL || s->metar_jobs >= V2S_METAR_PER_SESSION || v->metar_inflight >= V2S_METAR_TOTAL) {
+        v2s_error(s, V2_EC_NO_WEATHER, m->type, 0, st, "No weather profile");
+        return;
+    }
+    mj = calloc(1, sizeof *mj);
+    if (mj == NULL)
+        return;
+    mj->base.run = metar_run;
+    mj->base.done = metar_done;
+    mj->s = s;
+    mj->fn = v->cfg.metar;
+    mj->ctx = v->cfg.metar_ctx;
+    memcpy(mj->station, st, n + 1u);
+    s->pending_jobs++;
+    s->metar_jobs++;
+    v->metar_inflight++;
+    if (v->w) {
+        workers_submit(v->w, &mj->base);
+    } else {
+        metar_run(&mj->base);
+        metar_done(&mj->base);
+    }
+}
+
+static void on_logoff(v2s_sess *s)
+{
+    s->release_sectors = 1;
+    v2s_close(s, V2_UNBIND_LOGOFF, "logoff");
+}
+
+/* ---- dispatch -------------------------------------------------------------------------------- */
+
+void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
+{
+    v2srv *v = s->srv;
+    v2_msg m;
+    int r;
+    v->st.messages_in++;
+    if (n > V2_MSG_MAX) {
+        refuse(s, V2_EC_TOO_LARGE, 0, 0, "Message too large");
+        return;
+    }
+    r = v2_msg_decode(slice_make((const char *)p, n), &m);
+    if (r == V2_MSG_UNKNOWN) {
+        refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Unknown message");
+        return;
+    }
+    if (r != V2_MSG_OK) {
+        refuse(s, V2_EC_SYNTAX, 0, 0, v2_status_name(r));
+        return;
+    }
+    if (s->state == VS_HELLO) {
+        if (m.type == V2_MSG_CLIENT_INFO) {
+            size_t k = m.u.client_info.name.n < sizeof s->client_name - 1u ? m.u.client_info.name.n
+                                                                            : sizeof s->client_name - 1u;
+            memcpy(s->client_name, m.u.client_info.name.p, k);
+            s->client_name[k] = '\0';
+            return;
+        }
+        if (m.type == V2_MSG_LOGIN) {
+            v2s_login(s, &m);
+            return;
+        }
+        refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Log in first");
+        return;
+    }
+    if (s->state == VS_AUTH) {
+        /* Nothing but LOGIN is meaningful before the answer; a second one is refused. */
+        if (m.type == V2_MSG_LOGIN)
+            v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, m.type, "Already logged in");
+        return;
+    }
+    if (s->state != VS_ONLINE)
+        return;
+    if (!rate_ok(&s->msg_tokens, &s->msg_t, v2s_wall_ms(v), MSG_RATE_PER_S, MSG_BURST)) {
+        v->st.rate_limited++;
+        refuse(s, V2_EC_RATE_LIMITED, m.type, 0, "Slow down");
+        return;
+    }
+    switch (m.type) {
+    case V2_MSG_CLIENT_INFO: break;
+    case V2_MSG_LOGIN: v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, m.type, "Already logged in"); break;
+    case V2_MSG_LOGOFF: on_logoff(s); break;
+    case V2_MSG_LABEL_SET: on_label_set(s, &m); break;
+    case V2_MSG_LABEL_SEARCH: on_label_search(s, &m); break;
+    case V2_MSG_TEXT: on_text(s, &m); break;
+    case V2_MSG_QUERY:
+    case V2_MSG_REPLY: on_query(s, &m); break;
+    case V2_MSG_PLANE_INFO_REQUEST: on_peer_to_peer(s, &m, &m.u.pir.from, m.u.pir.to); break;
+    case V2_MSG_PLANE_INFO: on_peer_to_peer(s, &m, &m.u.plane_info.from, m.u.plane_info.to); break;
+    case V2_MSG_ATIS: on_peer_to_peer(s, &m, &m.u.atis.from, m.u.atis.to); break;
+    case V2_MSG_ATC_CONFIG: on_atc_config(s, &m); break;
+    case V2_MSG_VIS_CENTER: on_vis_center(s, &m); break;
+    case V2_MSG_SECTOR_CLAIM:
+        if (!is_atc(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            break;
+        }
+        v2s_sector_claim(s, &m.u.sector_claim);
+        break;
+    case V2_MSG_SECTOR_RELEASE: {
+        char name[V2S_SECTOR_MAX + 1];
+        size_t k = m.u.sector_release.sector.n < V2S_SECTOR_MAX ? m.u.sector_release.sector.n : V2S_SECTOR_MAX;
+        memcpy(name, m.u.sector_release.sector.p, k);
+        name[k] = '\0';
+        v2s_sector_release(s, name, 1);
+        break;
+    }
+    case V2_MSG_HANDOFF:
+        if (!is_atc(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            break;
+        }
+        on_peer_to_peer(s, &m, &m.u.handoff.from, m.u.handoff.to);
+        break;
+    case V2_MSG_POINTOUT:
+        if (!is_atc(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            break;
+        }
+        on_peer_to_peer(s, &m, &m.u.pointout.from, m.u.pointout.to);
+        break;
+    case V2_MSG_SQUAWK_ASSIGN:
+        if (!is_atc(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            break;
+        }
+        on_peer_to_peer(s, &m, &m.u.squawk.from, m.u.squawk.to);
+        break;
+    case V2_MSG_ATC_DATA:
+        if (!is_atc(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            break;
+        }
+        if (fix_from(s, &m.u.atc_data.from, m.type))
+            (void)route_dest(s, &m.u.atc_data.to, &m);
+        break;
+    case V2_MSG_FLIGHT_PLAN: on_flight_plan(s, &m); break;
+    case V2_MSG_FLIGHT_PLAN_QUERY: on_fp_query(s, &m); break;
+    case V2_MSG_METAR_REQUEST: on_metar_request(s, &m); break;
+    case V2_MSG_KILL: on_kill(s, &m); break;
+    case V2_MSG_TUNNEL:
+        if (fix_from(s, &m.u.tunnel.from, m.type)) {
+            /* Native receivers get the tunnel as is; plaintext clients the
+             * line, checked by FSD like one of their own. */
+            if (m.u.tunnel.to.kind == V2_DEST_SESSION) {
+                if (v2s_find(v, m.u.tunnel.to.session) != NULL)
+                    (void)v2s_deliver(v, m.u.tunnel.to.session, &m);
+                else
+                    v2s_bridge_send(s, &m);
+            } else {
+                (void)route_dest(s, &m.u.tunnel.to, &m);
+            }
+        }
+        break;
+    default:
+        /* Server-to-client types, and the P2P family this server does not offer. */
+        refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Not supported by this server");
+        break;
+    }
+}

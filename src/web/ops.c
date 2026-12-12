@@ -68,7 +68,33 @@ static void serve_readyz(web *w, http_req *r)
             buf_putc(&b, ',');
         json_put_string(&b, rep.reasons[i]);
     }
-    buf_puts(&b, "]}");
+    buf_putc(&b, ']');
+    if (w->dep.v2) {
+        v2srv_stats vs;
+        v2srv_get_stats(w->dep.v2, &vs);
+        buf_puts(&b, ",\"v2\":{\"port\":");
+        buf_put_u64(&b, v2srv_port(w->dep.v2));
+        buf_puts(&b, ",\"sessions\":");
+        buf_put_u64(&b, vs.sessions);
+        buf_puts(&b, ",\"connections\":");
+        buf_put_u64(&b, vs.connections);
+        buf_puts(&b, ",\"rx_pps\":");
+        buf_put_fixed(&b, vs.rx_pps, 1);
+        buf_puts(&b, ",\"tx_pps\":");
+        buf_put_fixed(&b, vs.tx_pps, 1);
+        buf_puts(&b, ",\"rx_bytes_per_s\":");
+        buf_put_fixed(&b, vs.rx_bytes_per_s, 0);
+        buf_puts(&b, ",\"tx_bytes_per_s\":");
+        buf_put_fixed(&b, vs.tx_bytes_per_s, 0);
+        buf_puts(&b, ",\"snapshot_build_ms\":");
+        buf_put_fixed(&b, vs.build_ms, 3);
+        buf_puts(&b, ",\"tick_ms\":");
+        buf_put_fixed(&b, vs.tick_ms, 3);
+        buf_puts(&b, ",\"resumes\":");
+        buf_put_u64(&b, vs.resumes);
+        buf_putc(&b, '}');
+    }
+    buf_putc(&b, '}');
     http_respond_buf(r, rep.ready ? 200 : 503, "application/json", OPS_HEADERS, &b);
     buf_free(&b);
 }
@@ -185,6 +211,45 @@ static void render_fsd(web *w, buf *b)
                   f.write_helper_items);
 }
 
+static void render_v2(web *w, buf *b)
+{
+    v2srv_stats v;
+    if (w->dep.v2 == NULL)
+        return;
+    v2srv_get_stats(w->dep.v2, &v);
+    prom_gauge1(b, "openfsd_v2_connections", "v2 transport connections, logged in or not.", (double)v.connections);
+    prom_head(b, "openfsd_v2_sessions", "gauge", "v2 sessions online.");
+    labeled(b, "openfsd_v2_sessions", "role", "pilot", v.pilots);
+    labeled(b, "openfsd_v2_sessions", "role", "atc", v.controllers);
+    labeled(b, "openfsd_v2_sessions", "role", "observer", v.observers);
+    prom_counter1(b, "openfsd_v2_logins_total", "Successful v2 logins (resumes included).", v.logins);
+    prom_counter1(b, "openfsd_v2_login_failures_total", "Refused v2 logins.", v.login_failures);
+    prom_counter1(b, "openfsd_v2_resumes_total", "Sessions resumed with a resume token.", v.resumes);
+    prom_counter1(b, "openfsd_v2_resume_failures_total", "Resume tokens refused (expired, replayed, bad).",
+                  v.resume_failures);
+    prom_counter1(b, "openfsd_v2_kicks_total", "v2 sessions killed by a supervisor or administrator.", v.kicks);
+    prom_counter1(b, "openfsd_v2_abuse_disconnects_total", "v2 sessions closed for abuse (rates, invalid input).",
+                  v.abuse_closes);
+    prom_counter1(b, "openfsd_v2_rate_limited_total", "v2 messages refused by a rate limit.", v.rate_limited);
+    prom_counter1(b, "openfsd_v2_received_packets_total", "UDP packets received by the v2 transport.", v.rx_packets);
+    prom_counter1(b, "openfsd_v2_sent_packets_total", "UDP packets sent by the v2 transport.", v.tx_packets);
+    prom_counter1(b, "openfsd_v2_received_bytes_total", "UDP bytes received by the v2 transport.", v.rx_bytes);
+    prom_counter1(b, "openfsd_v2_sent_bytes_total", "UDP bytes sent by the v2 transport.", v.tx_bytes);
+    prom_counter1(b, "openfsd_v2_states_received_total", "STATE records accepted.", v.states_in);
+    prom_counter1(b, "openfsd_v2_states_rejected_total", "STATE records the validator refused.", v.states_rejected);
+    prom_counter1(b, "openfsd_v2_state_records_sent_total", "STATE records sent in snapshots.", v.state_records_out);
+    prom_counter1(b, "openfsd_v2_demands_sent_total", "DEMAND datagrams sent.", v.demands_out);
+    prom_counter1(b, "openfsd_v2_messages_received_total", "Reliable messages received.", v.messages_in);
+    prom_counter1(b, "openfsd_v2_messages_sent_total", "Reliable messages sent.", v.messages_out);
+    prom_gauge1(b, "openfsd_v2_snapshot_threads", "Threads building snapshots (the loop thread included).",
+                v.build_threads);
+    prom_gauge1(b, "openfsd_v2_tick_seconds", "Last snapshot tick, end to end.", v.tick_ms / 1000.0);
+    prom_gauge1(b, "openfsd_v2_snapshot_build_seconds", "Last snapshot build and send step.", v.build_ms / 1000.0);
+    prom_gauge1(b, "openfsd_v2_interest_pass_seconds", "Last interest (tier) pass.", v.pass_ms / 1000.0);
+    prom_gauge1(b, "openfsd_v2_tick_max_seconds", "Longest tick since the last scrape.", v.tick_ms_max / 1000.0);
+    prom_gauge1(b, "openfsd_v2_visible_pairs", "Observer-aircraft pairs in visible tables.", (double)v.visible_pairs);
+}
+
 static void render_http(web *w, buf *b)
 {
     http_stats hs;
@@ -249,6 +314,7 @@ static void serve_metrics(web *w, http_req *r)
     prom_gauge1(&b, "openfsd_worker_jobs_running", "Jobs running on workers.", ws.running);
     prom_counter1(&b, "openfsd_worker_jobs_total", "Jobs the workers finished.", ws.completed);
     render_fsd(w, &b);
+    render_v2(w, &b);
     render_http(w, &b);
     render_backup(w, &b);
     if (w->dep.cluster_metrics)

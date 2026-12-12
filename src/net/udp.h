@@ -17,7 +17,9 @@
  * IPv6, so callers never see the difference.
  *
  * Register the socket with the loop like any other (loop_add with
- * LOOP_READ). Only the loop thread uses a udp_sock.
+ * LOOP_READ). Only the loop thread uses a udp_sock, except that v2 snapshot
+ * builders call udp_send_batch on it inside a fork-join (AGENTS.md), while
+ * the loop thread waits for them.
  */
 #ifndef OPENFSD_NET_UDP_H
 #define OPENFSD_NET_UDP_H
@@ -126,6 +128,12 @@ void udp_xdp_counts(const udp_sock *u, uint64_t *rx, uint64_t *tx);
 
 /* "1.2.3.4" or "::1" plus a port into an address. 0 ok, -1 bad text. */
 int udp_addr_parse(udp_addr *a, const char *ip, uint16_t port);
+/* The IPv4 address this host would use to reach the internet (no packet is
+ * sent), as text. 0 ok, -1 none (no route). */
+int udp_guess_local_ip(char *out, size_t cap);
+/* An address literal, or a host name looked up with the system resolver
+ * (blocking: at startup or on a worker thread). IPv4 first. 0 ok, -1 none. */
+int udp_resolve(udp_addr *a, const char *host, uint16_t port);
 /* "1.2.3.4:5" or "[::1]:5" for logs. */
 void udp_addr_format(const udp_addr *a, char *out, size_t cap);
 

@@ -236,6 +236,7 @@ struct tp_conn {
     size_t token_len;
     unsigned retries;
     uint64_t hs_next_send;
+    uint64_t hs_rto;        /* client: next INITIAL retransmit delay; 0 = start over */
     int hs_send_now;
     int in_eph_tab;
     uint8_t eph[32]; /* server: client's ephemeral, for duplicate INITIALs */
@@ -265,6 +266,9 @@ struct tp_conn {
     uint8_t resume[TP_MAX_RESUME];
     uint8_t rtok[TP_MAX_RESUME];
     char close_reason[V2_MAX_CLOSE_REASON];
+    /* Packets built off the loop thread (tp_conn_packet_begin_mt), booked into
+     * the endpoint by tp_conn_packet_settle. */
+    uint64_t mt_packets, mt_bytes, mt_now;
 };
 
 /* ---- endpoint ------------------------------------------------------------------ */
@@ -302,6 +306,8 @@ struct tp_endpoint {
     tp_conn *graveyard;
     tp_stateless stl[TP_STATELESS_Q];
     size_t stl_head, stl_n;
+    double hs_tokens;     /* handshakes_per_s bucket */
+    uint64_t hs_refill;
     uint8_t ck_secret[2][32];
     uint8_t ck_kid[2];
     uint64_t ck_rotated;

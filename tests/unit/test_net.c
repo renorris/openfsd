@@ -12,6 +12,7 @@
 #include "suites.h"
 
 #include "net/loop.h"
+#include "net/fjpool.h"
 #include "net/sendpool.h"
 #include "net/sock.h"
 #include "net/workers.h"
@@ -689,6 +690,76 @@ static void test_sendpool(void)
     free(rx);
 }
 
+/* Generic fork-join: every task runs exactly once, each worker index is used
+ * by one thread at a time, and the caller sees every result after fj_run. */
+typedef struct {
+    int *hits;
+    unsigned *owner; /* worker that ran each task */
+    int busy[FJ_MAX_HELPERS + 1];
+    int overlap;
+} fj_ctx;
+
+static void fj_task(void *vctx, size_t a, size_t b, unsigned worker)
+{
+    fj_ctx *c = vctx;
+    size_t i;
+    if (worker > FJ_MAX_HELPERS) {
+        c->overlap = 1;
+        return;
+    }
+    if (c->busy[worker]++ != 0)
+        c->overlap = 1; /* two threads with one index */
+    for (i = a; i < b; i++) {
+        c->hits[i]++;
+        c->owner[i] = worker;
+    }
+    c->busy[worker]--;
+}
+
+static void test_fjpool(void)
+{
+    enum { N = 5000 };
+    static int hits[N];
+    static unsigned owner[N];
+    unsigned helpers;
+    T_CASE("fjpool: every task once, distinct worker indices, NULL pool inline");
+    for (helpers = 0; helpers <= 4; helpers += 2) {
+        fjpool *p = fj_start(helpers);
+        fj_ctx c;
+        int round, ok = 1;
+        size_t i;
+        T_ASSERT(p != NULL);
+        T_EQ_INT((int)fj_helpers(p), (int)helpers);
+        for (round = 0; round < 40; round++) {
+            memset(&c, 0, sizeof c);
+            memset(hits, 0, sizeof hits);
+            c.hits = hits;
+            c.owner = owner;
+            fj_run(p, fj_task, &c, N, round % 2 ? 1u : 16u);
+            for (i = 0; i < N; i++)
+                if (hits[i] != 1 || owner[i] > helpers)
+                    ok = 0;
+            if (c.overlap)
+                ok = 0;
+        }
+        T_ASSERT(ok);
+        fj_run(p, fj_task, &c, 0, 1); /* empty: nothing runs */
+        fj_stop(p);
+    }
+    {
+        fj_ctx c;
+        memset(&c, 0, sizeof c);
+        memset(hits, 0, sizeof hits);
+        c.hits = hits;
+        c.owner = owner;
+        fj_run(NULL, fj_task, &c, 10, 1);
+        T_EQ_INT(hits[9], 1);
+        T_EQ_INT(owner[0], 0);
+    }
+    T_ASSERT(fj_auto_helpers(7) <= 7);
+    T_EQ_INT(fj_auto_helpers(0), 0);
+}
+
 void suite_net(void)
 {
     T_CASE("sock_global_init");
@@ -696,6 +767,7 @@ void suite_net(void)
     test_loop_echo();
     test_workers();
     test_workers_stop_in_flight();
+    test_fjpool();
     test_sendpool();
     test_loop_lifetimes();
     test_loop_events();

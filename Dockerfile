@@ -1,6 +1,11 @@
 # openfsd: one static C binary (FSD + web + SQLite) in one container.
 #   docker build -t openfsd .
-#   docker run -p 6809:6809 -p 8000:8000 -v openfsd:/data openfsd
+#   docker run -p 6810:6810/udp -p 8000:8000 -v openfsd:/data openfsd
+# v2 clients connect over UDP 6810 with the join link the server logs (and
+# shows on the web overview). Plaintext FSD is off in the container (it
+# listens on the container's own loopback); to accept FSD clients over the
+# network anyway, add -e OPENFSD_FSD_LEGACY=:6809 -p 6809:6809: passwords and
+# traffic then cross the network unencrypted.
 # The first start logs the administrator password once (docker logs).
 #
 # Base image pinned by digest (alpine 3.21.10, multi-arch index). To update:
@@ -29,8 +34,9 @@ COPY --from=build /src/openfsd /usr/local/bin/openfsd
 USER 10001:10001
 WORKDIR /data
 VOLUME /data
-ENV OPENFSD_DB=/data/openfsd.db OPENFSD_FSD_ADDR=:6809 OPENFSD_HTTP_ADDR=:8000
-EXPOSE 6809 8000
+# The v2 key is created beside the database: /data/openfsd-v2.key.
+ENV OPENFSD_DB=/data/openfsd.db OPENFSD_HTTP_ADDR=:8000 OPENFSD_V2_LISTEN=:6810
+EXPOSE 6810/udp 8000
 # /healthz answers from the event loop: no answer within the timeout means
 # the loop is stuck. (/readyz is for load balancers; see docs/operations.md.)
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \

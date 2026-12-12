@@ -11,6 +11,7 @@
 #   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
 #   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds],
 #                         or server/client on two machines)
+#   make bench-v2load     v2 server load test: build/bench_v2load serve | load LINK (tests/bench/bench_v2load.c)
 #   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
 #   make build/cluster-driver writes, outage timing and verifier for cluster drills (tests/cluster/)
 #   make windows    cross-compile openfsd.exe with mingw-w64
@@ -103,7 +104,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: FORCE all test asan tsan poll bench sim windows clean format-check hygiene contract crash-test fuzz \
+.PHONY: FORCE all test asan tsan poll bench bench-v2load sim windows clean format-check hygiene contract crash-test fuzz \
         motion-replay motion-check motion-vectors
 
 all: $(BIN)
@@ -162,6 +163,14 @@ UDPB_OBJ = $(BUILD)/tests/bench/bench_udp.o
 
 $(BUILD)/bench_udp: $(UDPB_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+# v2 load test: simulated v2 clients and a bench server (tests/bench/bench_v2load.c).
+V2LOAD_OBJ = $(BUILD)/tests/bench/bench_v2load.o
+
+$(BUILD)/bench_v2load: $(V2LOAD_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+bench-v2load: $(BUILD)/bench_v2load
 
 # End-to-end load test over loopback: see tests/bench/bench_load.c.
 LOAD_OBJ = $(BUILD)/tests/bench/bench_load.o

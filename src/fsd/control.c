@@ -8,7 +8,10 @@
 void fsd_view(const session *s, fsd_online *o)
 {
     memset(o, 0, sizeof *o);
-    o->callsign = s->callsign;
+    o->id = s->id;
+    o->v2 = s->is_peer;
+    o->callsign = s->is_peer ? s->label : s->callsign;
+    o->alias = s->callsign;
     o->cid = s->cid;
     o->real_name = s->real_name;
     o->rating = s->rating;
@@ -64,6 +67,15 @@ int fsd_find(fsd_server *srv, slice callsign, fsd_online *out)
     return 0;
 }
 
+int fsd_find_id(fsd_server *srv, unsigned long long id, fsd_online *out)
+{
+    session *s = peer_ids_find(srv, (uint64_t)id);
+    if (s == NULL || s->state != SESS_ONLINE)
+        return -1;
+    fsd_view(s, out);
+    return 0;
+}
+
 size_t fsd_count(fsd_server *srv) { return registry_count(srv->reg); }
 unsigned long fsd_generation(fsd_server *srv) { return srv->generation; }
 
@@ -85,6 +97,17 @@ int fsd_kick(fsd_server *srv, slice callsign, const char *reason)
     if (s == NULL || s->state != SESS_ONLINE)
         return -1;
     log_info("fsd: kicking %s: %s", s->callsign, reason ? reason : "");
+    srv->st.kicks++;
+    kill_session(srv, s, reason);
+    return 0;
+}
+
+int fsd_kick_id(fsd_server *srv, unsigned long long id, const char *reason)
+{
+    session *s = peer_ids_find(srv, (uint64_t)id);
+    if (s == NULL || s->state != SESS_ONLINE)
+        return -1;
+    log_info("fsd: kicking %s (%016llx): %s", s->callsign, id, reason ? reason : "");
     srv->st.kicks++;
     kill_session(srv, s, reason);
     return 0;
@@ -133,6 +156,15 @@ int fsd_message(fsd_server *srv, slice callsign, const char *text)
     return 0;
 }
 
+int fsd_message_id(fsd_server *srv, unsigned long long id, const char *text)
+{
+    session *s = peer_ids_find(srv, (uint64_t)id);
+    if (s == NULL || s->state != SESS_ONLINE)
+        return -1;
+    send_text(srv, s, text);
+    return 0;
+}
+
 int fsd_subscribe(fsd_server *srv, fsd_event_fn fn, void *ctx)
 {
     if (srv->n_subs >= sizeof srv->subs / sizeof srv->subs[0])
@@ -151,7 +183,7 @@ void fsd_get_stats(fsd_server *srv, fsd_stats *out)
     out->max_clients = srv->cfg.max_clients;
     out->pilots = out->controllers = 0;
     for (s = srv->all; s; s = s->all_next) {
-        if (s->state != SESS_ONLINE)
+        if (s->state != SESS_ONLINE || s->is_peer)
             continue;
         if (s->is_atc)
             out->controllers++;
@@ -182,6 +214,8 @@ void fsd_drain(fsd_server *srv, const char *text)
     srv->n_listeners = 0;
     for (s = srv->all; s; s = next) {
         next = s->all_next;
+        if (s->is_peer)
+            continue; /* the v2 server drains its own sessions */
         if (s->state == SESS_ONLINE) {
             if (text && *text)
                 send_text(srv, s, text);

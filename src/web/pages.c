@@ -101,6 +101,9 @@ static void page_start(wreq *q, const char *title)
         nav_link(b, "/login", "Sign in");
     }
     buf_puts(b, "</nav></header><main>");
+    if (q->w->dep.fsd_plaintext_public && viewer_at_least(&q->v, FSD_RATING_SUPERVISOR))
+        buf_puts(b, "<p class=\"flash error\" id=\"plaintext-fsd\">plaintext FSD is enabled: passwords and traffic are "
+                    "readable on the network</p>");
     if (http_form_get(http_query(q->r), "msg", flash, sizeof flash) == 0 && known_flash(flash)) {
         buf_puts(b, "<p class=\"flash\">");
         html_put(b, flash);
@@ -199,17 +202,29 @@ typedef struct {
     int can_kick;
 } table_ctx;
 
+static void hex_id(char out[17], unsigned long long id)
+{
+    int k;
+    for (k = 0; k < 16; k++)
+        out[k] = "0123456789abcdef"[(id >> (60 - 4 * k)) & 15u];
+    out[16] = '\0';
+}
+
 static void row(void *ctx, const fsd_online *o)
 {
     table_ctx *t = ctx;
     buf *b = &t->q->out;
+    char id[17];
     if (o->is_atc != t->atc)
         return;
     t->n++;
+    hex_id(id, o->id);
     buf_puts(b, "<tr data-cs=\"");
-    html_put(b, o->callsign);
+    buf_puts(b, id);
     buf_puts(b, "\"><td class=\"cs\">");
     html_put(b, o->callsign);
+    if (o->v2)
+        buf_puts(b, " <span class=\"muted\" title=\"v2 session\">v2</span>");
     buf_puts(b, "</td><td>");
     html_put(b, o->real_name);
     buf_puts(b, " <span class=\"muted\">");
@@ -240,8 +255,8 @@ static void row(void *ctx, const fsd_online *o)
     if (t->can_kick && viewer_can_kick(&t->q->v, o->cid, o->max_rating)) {
         buf_puts(b, "<td><form method=\"post\" action=\"/online/kick\" class=\"inline\">");
         csrf_field(b, &t->q->v);
-        buf_puts(b, "<input type=\"hidden\" name=\"callsign\" value=\"");
-        html_put(b, o->callsign);
+        buf_puts(b, "<input type=\"hidden\" name=\"id\" value=\"");
+        buf_puts(b, id);
         buf_puts(b, "\"><input name=\"reason\" placeholder=\"Reason\" size=\"12\">"
                     "<button class=\"danger\">Kick</button></form></td>");
     } else if (t->can_kick) {
@@ -261,6 +276,11 @@ static void overview_finish(wreq *q)
     buf_puts(b, "</strong> online</div><div class=\"muted\">Live map and tables update automatically when "
                 "JavaScript is on. <a href=\"/\">Refresh</a></div></section>"
                 "<div id=\"map\" class=\"map\" hidden></div>");
+    if (q->w->dep.v2 && v2srv_join_link(q->w->dep.v2)[0]) {
+        buf_puts(b, "<p class=\"muted\">v2 clients join with <code id=\"join-link\">");
+        html_put(b, v2srv_join_link(q->w->dep.v2));
+        buf_puts(b, "</code></p>");
+    }
     if (sup) {
         buf_puts(b, "<details class=\"panel\"><summary>Send a server message</summary>"
                     "<form method=\"post\" action=\"/online/broadcast\" class=\"row\">");
@@ -306,7 +326,8 @@ static void online_action_work(wreq *q)
 {
     if (!q->v.authed || q->v.u.network_rating < FSD_RATING_SUPERVISOR)
         return;
-    http_form_get(http_body(q->r), "callsign", q->str2, sizeof q->str2);
+    if (target_read(q->r, q->str2, sizeof q->str2) != 0)
+        q->str2[0] = '\0';
     if (http_form_get(http_body(q->r), "text", q->str, sizeof q->str) != 0)
         http_form_get(http_body(q->r), "reason", q->str, sizeof q->str);
     q->status = 1;
@@ -321,15 +342,15 @@ static void online_action_finish(wreq *q)
         if (!gate(q, FSD_RATING_SUPERVISOR))
             return;
     }
-    if (slice_eq_cstr(p, "/online/kick") && fsd_find(q->w->dep.fsd, slice_cstr(q->str2), &o) == 0 &&
+    if (slice_eq_cstr(p, "/online/kick") && target_find(q->w, q->str2, &o) == 0 &&
         !viewer_can_kick(&q->v, o.cid, o.max_rating))
         msg = "You cannot disconnect a user at or above your rating.";
     else if (slice_eq_cstr(p, "/online/kick"))
-        msg = fsd_kick(q->w->dep.fsd, slice_cstr(q->str2), q->str[0] ? q->str : "Disconnected by a supervisor") == 0
+        msg = target_kick(q->w, q->str2, q->str[0] ? q->str : "Disconnected by a supervisor") == 0
                   ? "Disconnected."
                   : "That callsign is not online.";
     else if (slice_eq_cstr(p, "/online/message"))
-        msg = q->str[0] && fsd_message(q->w->dep.fsd, slice_cstr(q->str2), q->str) == 0 ? "Message sent."
+        msg = q->str[0] && target_message(q->w, q->str2, q->str) == 0 ? "Message sent."
                                                                                         : "That callsign is not online.";
     else {
         if (q->str[0])

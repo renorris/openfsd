@@ -169,6 +169,37 @@ static void tab_remove(tp_endpoint *ep, tp_conn **tab, key_fn kf, tp_conn *c)
     tab[i] = NULL;
 }
 
+/* Keep the tables at most half full: double both (rehashing) before a new
+ * connection would pass that. They start small, so a server sized for a
+ * million connections does not touch (with transparent huge pages,
+ * dirty) tens of megabytes for its first few. 0 ok, -1 out of memory. */
+static int tab_fit(tp_endpoint *ep)
+{
+    tp_conn **oc = ep->cid_tab, **oe = ep->eph_tab, **nc, **ne;
+    size_t ocap = ep->tab_cap, ncap = ocap * 2u, i;
+    if ((ep->nconns + 1u) * 2u <= ocap)
+        return 0;
+    nc = calloc(ncap, sizeof *nc);
+    ne = calloc(ncap, sizeof *ne);
+    if (nc == NULL || ne == NULL) {
+        free(nc);
+        free(ne);
+        return -1;
+    }
+    ep->cid_tab = nc;
+    ep->eph_tab = ne;
+    ep->tab_cap = ncap;
+    for (i = 0; i < ocap; i++) {
+        if (oc[i] != NULL)
+            tab_insert(ep, nc, key_cid, oc[i]);
+        if (oe[i] != NULL)
+            tab_insert(ep, ne, key_eph, oe[i]);
+    }
+    free(oc);
+    free(oe);
+    return 0;
+}
+
 static tp_conn *find_cid(const tp_endpoint *ep, uint64_t cid)
 {
     size_t i = home(ep, cid);
@@ -499,8 +530,8 @@ tp_endpoint *tp_endpoint_new(const tp_config *cfg, uint64_t now)
     ep->cfg = *cfg;
     if (ep->cfg.max_ack_threshold > V2_MAX_ACK_THRESHOLD)
         ep->cfg.max_ack_threshold = V2_MAX_ACK_THRESHOLD;
-    while (cap < 2u * cfg->max_conns + 2u)
-        cap *= 2u;
+    while (cap < 2u * cfg->max_conns + 2u && cap < 1024u)
+        cap *= 2u; /* tab_fit grows them */
     ep->tab_cap = cap;
     ep->cid_tab = calloc(cap, sizeof *ep->cid_tab);
     ep->eph_tab = calloc(cap, sizeof *ep->eph_tab);
@@ -654,7 +685,7 @@ tp_conn *tp_endpoint_connect(tp_endpoint *ep, uint64_t now, const tp_peer *serve
 {
     tp_conn *c;
     if (ep == NULL || servers == NULL || nservers == 0 || nservers > 64 || hello_len > TP_MAX_HELLO ||
-        resume_len > TP_MAX_RESUME || ep->nconns >= ep->cfg.max_conns)
+        resume_len > TP_MAX_RESUME || ep->nconns >= ep->cfg.max_conns || tab_fit(ep) != 0)
         return NULL;
     if (now > ep->now)
         ep->now = now;
@@ -713,6 +744,7 @@ static void client_handshake(tp_conn *c, uint64_t now, const v2_header *h)
     c->remote_cid = load_be64(pl);
     memcpy(c->remote_static, c->servers[c->server_idx].pub, 32);
     c->state = CS_ESTABLISHED;
+    c->hs_rto = 0; /* a later failover starts its handshake at the fast rate */
     c->last_rx = now;
     c->ping_pending = 1;
     c->time_next_req = now;
@@ -730,6 +762,26 @@ static void client_handshake(tp_conn *c, uint64_t now, const v2_header *h)
 }
 
 /* ---- server handshake ------------------------------------------------------------------- */
+
+/* The endpoint-wide handshake bucket (handshakes_per_s). */
+static int global_rate_ok(tp_endpoint *ep, uint64_t now)
+{
+    double burst = ep->cfg.handshakes_burst > 1.0 ? ep->cfg.handshakes_burst : 1.0;
+    if (ep->cfg.handshakes_per_s <= 0.0)
+        return 1;
+    if (ep->hs_refill == 0) {
+        ep->hs_tokens = burst;
+    } else if (now > ep->hs_refill) {
+        ep->hs_tokens += (double)(now - ep->hs_refill) / 1e6 * ep->cfg.handshakes_per_s;
+        if (ep->hs_tokens > burst)
+            ep->hs_tokens = burst;
+    }
+    ep->hs_refill = now;
+    if (ep->hs_tokens < 1.0)
+        return 0;
+    ep->hs_tokens -= 1.0;
+    return 1;
+}
 
 static void send_retry(tp_endpoint *ep, uint64_t now, const tp_addr *from, const v2_header *h)
 {
@@ -785,12 +837,16 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
         ep->st.rx_replayed++;
         return;
     }
-    if (ep->nconns >= ep->cfg.max_conns || ep->nhalf >= ep->cfg.max_half_open) {
+    if (ep->nconns >= ep->cfg.max_conns || ep->nhalf >= ep->cfg.max_half_open || tab_fit(ep) != 0) {
         ep->st.rx_refused++;
         return;
     }
     if (!rate_ok(ep, now, from)) {
         ep->st.rx_rate_limited++;
+        return;
+    }
+    if (!global_rate_ok(ep, now)) {
+        ep->st.rx_shed++;
         return;
     }
     ep->st.handshakes_started++;
@@ -1051,3 +1107,5 @@ void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now)
     }
     ep_gc(ep);
 }
+
+uint64_t tp_endpoint_now(const tp_endpoint *ep) { return ep->now; }

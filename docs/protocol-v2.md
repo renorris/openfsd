@@ -38,7 +38,8 @@ Callsigns are not identities in v2. Two aircraft may both be `BAW123`, and nothi
 ### Sessions
 
 - Every connection gets a **session ID**: 64 bits, assigned by the server at login. The top 16 bits
-  are the **edge number** of the server the client first connected to (0 on an all-in-one server);
+  are the **edge number** of the server the client first connected to (1 by default on an all-in-one
+  server, set with `--edge-id`; 0 is never an edge number);
   the low 48 bits come from the server's CSPRNG, so IDs cannot be guessed or enumerated.
 - The edge number is a **routing hint**: any server can route to a session without a lookup while
   the session stays on its first edge. The ID does not change when the session moves to another
@@ -236,7 +237,7 @@ First message from the server after the handshake (the v2 `$DI`). Direction: Sâ†
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
 | 1 | `version` | vu | Application protocol version, 1..255. This document is version 1. |
-| 2 | `edge` | u16 | Edge number of the server the client is connected to (0 in all-in-one). |
+| 2 | `edge` | u16 | Edge number of the server the client is connected to (1 by default in all-in-one). |
 | 3 | `caps` | vu64 | Capability bits the server supports (see Capabilities). |
 | 4 | `software` | str TEXT, 0..64 bytes | Server software and version. |
 | 5 | `network` | str TEXT, 0..64 bytes | Network name for display. |

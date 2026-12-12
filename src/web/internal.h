@@ -23,6 +23,12 @@
 /* Sent with every response the web layer makes. */
 #define NOSNIFF "X-Content-Type-Options: nosniff\r\n"
 
+/* A client that left: the delta names it by callsign (v1.0) and by id. */
+typedef struct {
+    unsigned long long id;
+    char callsign[16];
+} live_gone;
+
 typedef struct live_sub live_sub;
 
 /* One client key's password-attempt budget (token bucket). */
@@ -48,9 +54,9 @@ struct web {
     /* live stream */
     live_sub *subs;
     size_t n_subs;
-    char (*dirty)[16];
+    unsigned long long *dirty; /* session ids: callsigns are not unique */
     size_t n_dirty;
-    char (*gone)[16];
+    live_gone *gone;
     size_t n_gone;
     int overflow;
     long long last_ping_ms;
@@ -145,6 +151,13 @@ long long now_unix(void);
 int path_param_int(slice path, const char *prefix, int *out);
 int body_is_json(const http_req *r);
 int form_or_json(const http_req *r, const char *key, char *out, size_t cap);
+/* Kick and message targets: a callsign, or "#" and a session id in hex (an
+ * "id" field, which wins over "callsign": v2 callsigns are not unique).
+ * Reads both fields into out (cap >= 18). 0 if one was given. */
+int target_read(const http_req *r, char *out, size_t cap);
+int target_find(web *w, const char *target, fsd_online *o);
+int target_kick(web *w, const char *target, const char *reason);
+int target_message(web *w, const char *target, const char *text);
 
 /* api.c */
 int api_route(web *w, http_req *r);

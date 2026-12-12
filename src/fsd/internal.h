@@ -10,6 +10,7 @@
 #include "net/sendpool.h"
 #include "crypto/crypto.h"
 #include "fsd/control.h"
+#include "fsd/peer.h"
 #include "fsd/server.h"
 #include "proto/fsd.h"
 
@@ -138,6 +139,13 @@ struct session {
     size_t out_peak;    /* most output queued at a flush since the last tick */
 
     /* identity */
+    uint64_t id;        /* session id (edge << 48 | 48 random bits), set at login */
+    unsigned char is_peer;     /* a v2 session's stand-in (peer.c): no socket */
+    unsigned char peer_closing;/* queued for closing after the flush (peer.c) */
+    unsigned char peer_quiet;  /* closed by its owner: no closed hook */
+    void *peer_user;
+    session *peer_next;        /* srv->peer_close list */
+    char label[CALLSIGN_MAX + 1]; /* peers: the v2 label (callsign holds the FSD alias) */
     char callsign[CALLSIGN_MAX + 1];
     size_t callsign_len;
     int cid;
@@ -188,6 +196,7 @@ typedef char session_head_fits_a_line[offsetof(session, dirty) < 64 ? 1 : -1];
 #define REG_ATC 1u        /* controllers */
 #define REG_VELOCITY 2u   /* protocol revision 101 */
 #define REG_SUPERVISOR 4u /* rating >= SUP */
+#define REG_REAL 8u       /* a plaintext FSD client, not a v2 session's peer */
 
 #define REG_ERR_IN_USE (-1) /* callsign taken */
 #define REG_ERR_NOMEM (-2)
@@ -281,7 +290,26 @@ struct fsd_server {
     int draining;
     int shed;              /* refuse new logins (overload) */
     fsd_stats st;          /* counters; the gauges are filled in by fsd_get_stats */
+    /* v2 interop (peer.c) */
+    fsd_peer_hooks hooks;
+    size_t n_peers;        /* peers in `all` (not counted in n_clients) */
+    size_t n_real_online;  /* plaintext clients online */
+    session *peer_close;   /* peers to close after this flush round */
+    struct id_map *ids;    /* session id -> online session */
+    uint64_t id_ctr;       /* ids when the CSPRNG fails */
 };
+
+/* peer.c */
+int peer_ids_add(fsd_server *srv, session *s);
+void peer_ids_remove(fsd_server *srv, session *s);
+session *peer_ids_find(fsd_server *srv, uint64_t id);
+void peer_ids_free(fsd_server *srv);
+/* A fresh session id for this server's edge (never 0, never in use). */
+uint64_t peer_new_id(fsd_server *srv);
+/* Hand a peer's queued output to its owner (from the flush). */
+void peer_drain(fsd_server *srv, session *s);
+/* Close the peers queued by peer_drain (after a flush round). */
+void peer_close_pending(fsd_server *srv);
 
 /* control.c */
 void fsd_view(const session *s, fsd_online *o);
@@ -334,6 +362,9 @@ void sess_send_buf(session *s, const buf *b);
 void sess_error(session *s, int code, const char *param, const char *msg);
 /* Queue a final error and close after flushing (used during login). */
 void sess_fail(session *s, int code, const char *msg);
+/* Peers (peer.c). */
+session *sess_new_peer(fsd_server *srv);
+void sess_input_line(session *s, slice line);
 /* Close now: unregister (broadcasting the delete), drop the socket. */
 void sess_close(session *s, const char *why);
 /* Unregister now and close once queued output is flushed (or 2 s pass). */

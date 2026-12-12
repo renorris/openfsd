@@ -1,5 +1,5 @@
-/* openfsd: one process, one event loop. FSD on :6809, web on :8000, SQLite
- * (or PostgreSQL with make PG=1). */
+/* openfsd: one process, one event loop. v2 (UDP) on :6810, plaintext FSD on
+ * 127.0.0.1:6809, web on :8000, SQLite (or PostgreSQL with make PG=1). */
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -7,6 +7,8 @@
 
 #include "app/auth.h"
 #include "app/cluster_cmd.h"
+#include "app/keys.h"
+#include "crypto/crypto.h"
 #include "app/migrate.h"
 #include "app/settings.h"
 #include "core/log.h"
@@ -22,6 +24,7 @@
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 #include "ops/backup.h"
 #include "ops/health.h"
+#include "v2srv/v2srv.h"
 #include "web/web.h"
 
 #ifndef OPENFSD_VERSION
@@ -48,7 +51,25 @@ static void on_signal(int sig)
 static void usage(FILE *out)
 {
     fputs("usage: openfsd [options]\n"
-          "  --fsd ADDR        FSD listen address (default :6809; env OPENFSD_FSD_ADDR)\n"
+          "  --v2-listen ADDR  v2 (encrypted UDP) listen address, off to disable\n"
+          "                    (default 0.0.0.0:6810; env OPENFSD_V2_LISTEN)\n"
+          "  --v2-key PATH     the server's static key, created on first run (default: beside\n"
+          "                    the database, openfsd-v2.key; env OPENFSD_V2_KEY)\n"
+          "  --v2-public-host HOST  host named in the join link (default: the listen address,\n"
+          "                    or this machine's address; env OPENFSD_V2_PUBLIC_HOST)\n"
+          "  --edge-id N       this server's edge number, the top 16 bits of session ids\n"
+          "                    (1..65535, default 1, in a cluster the node id; env OPENFSD_EDGE_ID)\n"
+          "  --v2-logins-per-min N  v2 logins per address per minute, also the burst (default 10;\n"
+          "                    0 also lifts the per-address handshake limit: load tests only;\n"
+          "                    env OPENFSD_V2_LOGINS_PER_MIN)\n"
+          "  --v2-handshakes-per-s N  new v2 connections per second in all (default 500; 0 = no\n"
+          "                    limit; env OPENFSD_V2_HANDSHAKES_PER_S): the rest retry, so a\n"
+          "                    reconnect storm cannot starve the sessions already up\n"
+          "  --fsd-legacy ADDR plaintext FSD listen address, off to disable (default\n"
+          "                    127.0.0.1:6809: local link adapters only; env OPENFSD_FSD_LEGACY).\n"
+          "                    On another address passwords and traffic cross the network\n"
+          "                    unencrypted, and the server warns.\n"
+          "  --fsd ADDR        the same as --fsd-legacy (env OPENFSD_FSD_ADDR)\n"
           "  --http ADDR       web listen address, empty to disable (default :8000; env OPENFSD_HTTP_ADDR)\n"
           "  --trusted-proxy IP  reverse proxy whose X-Forwarded-For is believed for rate limits\n"
           "                    (env OPENFSD_TRUSTED_PROXY)\n"
@@ -158,6 +179,19 @@ static int config_watch_take(config_watch *cw)
 }
 
 static int cluster_ready_cb(void *ctx, char *why, size_t cap) { return group_ready(ctx, why, cap); }
+
+/* v2 resume tokens signed with the group's replicated keys verify on every node. */
+static size_t cluster_token_keys(void *ctx, uint8_t (*out)[32], size_t cap)
+{
+    rsm_key k[RSM_MAX_KEYS];
+    size_t n = group_token_keys(ctx, k, RSM_MAX_KEYS), i;
+    if (n > cap)
+        n = cap;
+    for (i = 0; i < n; i++)
+        memcpy(out[i], k[i].key, 32);
+    crypto_wipe_mem(k, sizeof k);
+    return n;
+}
 static void cluster_json_cb(void *ctx, buf *out) { group_ready_json(ctx, out); }
 static void cluster_metrics_cb(void *ctx, buf *out) { group_metrics(ctx, out); }
 
@@ -339,6 +373,51 @@ static int opt_int(const char *what, const char *v, int min, int max, int *out)
 
 static int probe_store(void *ctx) { return store_ping(ctx); }
 
+/* 1 if a listen address binds loopback only ("127.0.0.1:6809", "[::1]:6809",
+ * "localhost:6809"); "" or ":6809" bind every interface. */
+static int addr_is_loopback(const char *addr)
+{
+    const char *colon = strrchr(addr, ':');
+    size_t n = colon ? (size_t)(colon - addr) : strlen(addr);
+    if (n >= 2 && addr[0] == '[' && addr[n - 1u] == ']') {
+        addr++;
+        n -= 2;
+    }
+    if (n == 9 && strncmp(addr, "localhost", 9) == 0)
+        return 1;
+    if (n == 3 && strncmp(addr, "::1", 3) == 0)
+        return 1;
+    return n >= 4 && strncmp(addr, "127.", 4) == 0;
+}
+
+/* The v2 key file: --v2-key, else beside a SQLite database, else here. */
+static int v2_key_path(char *out, size_t cap, const char *opt, const char *db_path)
+{
+    static const char name[] = "openfsd-v2.key";
+    const char *slash, *bs;
+    size_t dir = 0;
+    if (opt[0]) {
+        if (strlen(opt) >= cap)
+            return -1;
+        memcpy(out, opt, strlen(opt) + 1);
+        return 0;
+    }
+    if (!store_spec_is_pg(db_path) && strcmp(db_path, ":memory:") != 0) {
+        /* Either separator: Windows paths use both. */
+        slash = strrchr(db_path, '/');
+        bs = strrchr(db_path, '\\');
+        if (bs && (!slash || bs > slash))
+            slash = bs;
+        if (slash)
+            dir = (size_t)(slash - db_path) + 1u; /* with the separator */
+    }
+    if (dir + sizeof name > cap)
+        return -1;
+    memcpy(out, db_path, dir);
+    memcpy(out + dir, name, sizeof name);
+    return 0;
+}
+
 static void on_overload(void *ctx, int on) { fsd_set_login_shed(ctx, on); }
 
 static void put_status(fsd_server *fsd, health *h)
@@ -398,7 +477,15 @@ static int bootstrap_admin(store *d)
 
 static int server_main(int argc, char **argv)
 {
-    const char *fsd_addr = env_or("OPENFSD_FSD_ADDR", ":6809");
+    const char *fsd_addr = env_or("OPENFSD_FSD_LEGACY", env_or("OPENFSD_FSD_ADDR", "127.0.0.1:6809"));
+    const char *v2_listen = env_or("OPENFSD_V2_LISTEN", "0.0.0.0:6810");
+    const char *v2_key_opt = env_or("OPENFSD_V2_KEY", "");
+    const char *v2_host = env_or("OPENFSD_V2_PUBLIC_HOST", "");
+    const char *edge_opt = env_or("OPENFSD_EDGE_ID", "");
+    const char *v2_logins = env_or("OPENFSD_V2_LOGINS_PER_MIN", "");
+    const char *v2_hs = env_or("OPENFSD_V2_HANDSHAKES_PER_S", "");
+    int edge_id = 1, fsd_public = 0;
+    v2srv *v2 = NULL;
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
     const char *db_path = env_or("OPENFSD_STORE", env_or("OPENFSD_DB", "openfsd.db"));
     const char *trusted_proxy = env_or("OPENFSD_TRUSTED_PROXY", "");
@@ -457,8 +544,20 @@ static int server_main(int argc, char **argv)
             return 0;
         } else if (strcmp(arg, "--service") == 0) {
             continue; /* handled in main */
-        } else if (val && strcmp(arg, "--fsd") == 0) {
+        } else if (val && (strcmp(arg, "--fsd") == 0 || strcmp(arg, "--fsd-legacy") == 0)) {
             fsd_addr = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-listen") == 0) {
+            v2_listen = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-key") == 0) {
+            v2_key_opt = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-public-host") == 0) {
+            v2_host = val;
+            i++;
+        } else if (val && strcmp(arg, "--edge-id") == 0) {
+            edge_opt = val;
             i++;
         } else if (val && strcmp(arg, "--http") == 0) {
             http_addr = val;
@@ -471,6 +570,12 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--fsd-max-per-ip") == 0) {
             fsd_max_per_ip = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-handshakes-per-s") == 0) {
+            v2_hs = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-logins-per-min") == 0) {
+            v2_logins = val;
             i++;
         } else if (val && strcmp(arg, "--fsd-logins-per-min") == 0) {
             fsd_logins = val;
@@ -558,7 +663,8 @@ static int server_main(int argc, char **argv)
         opt_int("overload store deadline", ov_store, 0, 600000, &hc_cfg.store_ms) != 0 ||
         opt_int("overload worker queue", ov_queue, 0, 1000000, &queue) != 0 ||
         opt_int("overload backlog", ov_backlog, 0, 1000000, &backlog_mb) != 0 ||
-        opt_int("backup keep", backup_keep, 1, 100000, &keep) != 0)
+        opt_int("backup keep", backup_keep, 1, 100000, &keep) != 0 ||
+        opt_int("edge id", edge_opt, 1, 65535, &edge_id) != 0)
         return 2;
     if (queue >= 0)
         hc_cfg.worker_queue = (unsigned)queue;
@@ -683,8 +789,14 @@ static int server_main(int argc, char **argv)
         }
         fc.write_threads = lim;
     }
-    fc.listen_addrs[0] = fsd_addr;
-    fc.n_listen = 1;
+    if (fsd_addr[0] && strcmp(fsd_addr, "off") != 0) {
+        fc.listen_addrs[0] = fsd_addr;
+        fc.n_listen = 1;
+        fsd_public = !addr_is_loopback(fsd_addr);
+    } else {
+        fc.n_listen = 0;
+    }
+    fc.edge_id = (unsigned)edge_id;
     fc.server_version = "openfsd " OPENFSD_VERSION;
     fc.auth = auth_fsd_callback;
     fc.auth_ctx = &a;
@@ -693,6 +805,68 @@ static int server_main(int argc, char **argv)
     fsd = fsd_server_start(&fc, l, w, NULL);
     if (fsd == NULL)
         goto out;
+    if (fsd_public)
+        log_warn("plaintext FSD is enabled on %s: passwords and traffic are readable on the network "
+                 "(v2 clients and the link adapter are encrypted; see docs/v2-server.md)",
+                 fsd_addr);
+
+    if (v2_listen[0] && strcmp(v2_listen, "off") != 0) {
+        v2srv_config vc;
+        char key_path[1024];
+        int created = 0;
+        v2srv_config_defaults(&vc);
+        if (v2_key_path(key_path, sizeof key_path, v2_key_opt, db_path) != 0) {
+            log_error("v2: the key path is too long");
+            goto out;
+        }
+        if (keys_load_or_create_static(key_path, &vc.key, &created) != 0)
+            goto out;
+        if (created)
+            log_info("v2: created the server key %s (back it up: clients pin it)", key_path);
+        vc.listen = v2_listen;
+        vc.join_host = v2_host[0] ? v2_host : NULL;
+        vc.edge_id = (unsigned)edge_id;
+        if (grp) {
+            /* Sessions are unique across the group (each node is an edge,
+             * numbered by its node id unless --edge-id says otherwise) and
+             * resume on any node: tokens are signed with the group's keys,
+             * sectors are claimed through its replicated store (vc.db). */
+            group_status gs;
+            group_status_get(grp, &gs);
+            if (!edge_opt[0] && gs.id >= 1 && gs.id <= 65535)
+                vc.edge_id = (unsigned)gs.id;
+            vc.token_keys = cluster_token_keys;
+            vc.token_keys_ud = grp;
+        }
+        vc.server_version = "openfsd " OPENFSD_VERSION;
+        vc.auth = auth_fsd_callback;
+        vc.auth_ctx = &a;
+        vc.motd = motd;
+        vc.motd_ctx = &mc;
+        vc.db = d;
+        if (v2_logins[0]) {
+            if (slice_to_int(slice_cstr(v2_logins), 0, 100000, &lim) != 0) {
+                log_error("bad v2 logins per minute: %s", v2_logins);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.login_burst = (unsigned)lim;
+        }
+        if (v2_hs[0]) {
+            if (slice_to_int(slice_cstr(v2_hs), 0, 1000000, &lim) != 0) {
+                log_error("bad v2 handshakes per second: %s", v2_hs);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.handshakes_per_s = (double)lim;
+        }
+        v2 = v2srv_start(&vc, l, w, fsd);
+        crypto_wipe_mem(&vc.key, sizeof vc.key);
+        if (v2 == NULL)
+            goto out;
+        /* The join link is what users paste into their client: always shown. */
+        log_msg(log_get_level() > LOG_WARN ? LOG_ERROR : LOG_WARN, "v2 join link: %s", v2srv_join_link(v2));
+    }
 
     hc_cfg.store_ping = probe_store;
     hc_cfg.store_ctx = d;
@@ -752,6 +926,8 @@ static int server_main(int argc, char **argv)
             deps.cluster_metrics = cluster_metrics_cb;
             deps.cluster_ctx = grp;
         }
+        deps.v2 = v2;
+        deps.fsd_plaintext_public = fsd_public;
         wb = web_new(&deps);
         if (wb == NULL)
             goto out;
@@ -783,10 +959,13 @@ static int server_main(int argc, char **argv)
             health_set_draining(hl, 1);
             backup_cancel(bk);
             fsd_drain(fsd, DRAIN_TEXT);
+            v2srv_drain(v2, DRAIN_TEXT);
         }
         if (draining && ((fsd_connections(fsd) == 0 && !backup_busy(bk)) || now >= drain_deadline))
             break;
         wait = health_wait_ms(hl, now, fsd_server_wait_ms(fsd, 250));
+        if (v2)
+            wait = v2srv_timeout_ms(v2, wait);
         wd = svc_watchdog(now);
         if (wd >= 0 && wd < wait)
             wait = wd;
@@ -799,6 +978,8 @@ static int server_main(int argc, char **argv)
         now = loop_now_ms();
         health_poll(hl, now);
         (void)svc_watchdog(now);
+        if (v2)
+            v2srv_service(v2);
         fsd_server_flush(fsd);
         if (http)
             http_flush(http);
@@ -842,6 +1023,7 @@ out:
     backup_cancel(bk);
     if (w)
         workers_stop(w);
+    v2srv_stop(v2); /* after the workers: their completions may still use it */
     health_free(hl);
     backup_free(bk);
     web_free(wb);

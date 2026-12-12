@@ -1,0 +1,159 @@
+# The v2 server
+
+`./openfsd` runs two protocols side by side in one process:
+
+- **v2**: encrypted UDP on port 6810 ([protocol](protocol-v2.md), [motion](protocol-v2-motion.md),
+  [transport](protocol-v2-transport.md), [crypto](crypto.md)). Clients pin the server's key, so
+  nobody on the path can read passwords or traffic or pretend to be the server.
+- **Plaintext FSD**: the classic TCP protocol ([protocol](protocol.md)) on port 6809. By default
+  it listens on `127.0.0.1` only, for a link adapter running on the same machine.
+
+Both kinds of client share one world. A plaintext FSD pilot sees v2 aircraft as ordinary position
+lines, and a v2 controller sees FSD aircraft on its scope. Text, flight plans and ATC messages pass
+between the two kinds of client.
+
+## Deployment levels
+
+| Level | Who | What to run |
+|---|---|---|
+| **0. LAN / local** | friends on one network, a training room, tests | `./openfsd`. If clients connect without an adapter, also pass `--fsd-legacy 0.0.0.0:6809`. That sends their passwords unencrypted. |
+| **1. Small community** | a group on the internet, on one small VPS or a home PC | `./openfsd` with no options. Users open the join link in the adapter or in a v2 client. |
+| **2. One big box** | a large community or an event | The same command. Snapshot and write threads size themselves to the CPU. |
+
+Every level runs the same binary with the same defaults: the embedded SQLite store, the web
+interface and the v2 listener. Level 1 needs no configuration, certificates or DNS name. It runs
+on 1 vCPU and 512 MB, and an idle server uses about no CPU. On one CPU the server starts no extra
+threads.
+
+## Join links
+
+On first start the server creates its static key (X25519) and stores it beside the database as
+`openfsd-v2.key`, readable by its owner only. It loads that key on every later start. The server
+logs the **join link** at each start, and the web overview shows it:
+
+```
+openfsd://fsd.example.org:6810#qPnKiWkKfxvWZkcwaHbsYGzhBabVM___Udy7B-QixnE
+```
+
+The link holds the host, the UDP port and the server's public key ([format](crypto.md)). A
+client that opens it connects only to a server that proves it holds that key. A wrong key fails
+the handshake and the client sees an error; nothing falls back to plaintext.
+
+- **Back up the key file.** If you lose it, every user needs a new link.
+- The host in the link comes from `--v2-public-host`. Without it, the server uses the listen
+  address, or this machine's own address when it listens on all interfaces. In containers and
+  behind NAT, set `--v2-public-host` to the name clients use.
+
+## Options
+
+| Flag | Environment | Default | |
+|---|---|---|---|
+| `--v2-listen ADDR` | `OPENFSD_V2_LISTEN` | `0.0.0.0:6810` | UDP listen address; `off` disables v2 |
+| `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database | the static key, created if missing |
+| `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
+| `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
+| `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
+| `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes included; use it only for load tests |
+| `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it |
+| `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
+
+Why port 6810: it is next to FSD's 6809, so one firewall rule covers both, and no common service
+uses it.
+
+### Plaintext FSD
+
+Plaintext FSD sends the password, private messages and every position unencrypted. It is
+therefore off the network by default and listens on `127.0.0.1:6809`, where only a link adapter
+on the same machine can reach it. Any other address works, `--fsd-legacy 0.0.0.0:6809` for
+example, but then:
+
+- the server logs at startup: `plaintext FSD is enabled on ADDR: passwords and traffic are
+  readable on the network`
+- supervisors and administrators see a notice on every web page: *plaintext FSD is enabled:
+  passwords and traffic are readable on the network*
+
+`--fsd` and `OPENFSD_FSD_ADDR` keep working. A deployment that sets them to a public address gets
+the same warning.
+
+## Sessions and labels
+
+- Each session has a 64-bit **id**: the 16-bit edge number, then 48 random bits from the CSPRNG.
+  The web pages, `/api/v1/online`, the live stream and the datafeed all show it as `id`, 16 hex
+  digits. Use the id to tell clients apart.
+- A v2 session's **label** (its callsign) is **not unique**. Two v2 sessions may both call
+  themselves `DLH123`. v2 clients address each other by session id, so this never causes a
+  mix-up.
+- Plaintext FSD clients need unique callsigns, so the server gives them **aliases**. The first
+  `DLH123` keeps its label, and later ones appear to FSD clients as `DLH123_2`, `DLH123_3` and so
+  on. Text an FSD client sends to `DLH123_2` reaches that session. An alias stays fixed for the
+  whole session.
+- Supervisors can kick or message by id in the web interface (the forms do this) and in the API
+  (`{"id": "…"}`).
+
+## Login
+
+A v2 client logs in over the reliable channel with its CID and its password or API token. The
+server checks it the same way as an FSD login: the same accounts, ratings, suspensions and bans,
+with bcrypt run on worker threads. Failed logins are rate-limited per address. A refused login
+gets a catalog error code, such as `AUTH_FAILED` or `SUSPENDED`, and the connection closes.
+
+## How traffic flows
+
+- Each sender's own client filters its aircraft's motion. The server tells each pilot, through
+  **Demand**, how close its nearest observer is (tiers A–E, from under 0.5 nm out to 50 nm, plus
+  controller scopes). A pilot nobody can see sends almost nothing.
+- The server keeps the latest motion model of every aircraft. For each tier it also keeps the
+  model it last forwarded, and it forwards only when that tier's view changes beyond the tier's
+  budget, on a discrete change (transponder, lights, on-ground), or at the tier's refresh
+  interval. A receiver promoted to a closer tier gets the full current state at once.
+- Snapshots are built every tick (30 Hz) on several threads and sent as STATE datagrams. Lost
+  datagrams are replaced with the newest state rather than resent (latest-state reliability).
+- Plaintext FSD clients get v2 aircraft as `@` lines every 5 s, and as `^` fast lines every
+  200 ms once they ask for them with `$SF`. Their own positions enter the world through a filter
+  on the server, so v2 clients see them like any other aircraft.
+
+## Resume and restarts
+
+When a client connects, the server gives it a **resume token**. The server signs the token with
+a key derived from its static key, so tokens stay valid across restarts. A token lasts 2 minutes
+after the connection drops. A client that reconnects with it, after a network change or a
+server restart, gets back:
+
+- the same session id and label
+- its sectors, which the server holds for it for 2 minutes after a drop
+- its flight plan, which is stored against its account and session
+
+The server leases sectors in the store and renews each lease every 30 s while the owner is
+online. A crash therefore keeps a sector for the rest of its grace period, and a controller who
+comes back within that time gets it again. Every change of owner raises the sector's **fencing
+term**, so an older owner's claim cannot win. Each token works once on a given server.
+
+### In a cluster
+
+On a node of a cluster (see [clustering](clustering.md)), the v2 server uses the group:
+
+- Resume tokens are signed with the group's replicated token keys, so a token verifies on every
+  node. A client whose node fails resumes on another one with the same session id.
+- Sectors are claimed through the replicated store, so the sector's term is the group's fencing
+  token. When a controller resumes, the node looks up the sectors the session held in the store.
+- Each node is an edge. Without `--edge-id`, its edge number is its node id, so session ids are
+  unique across the group.
+
+Single-use tokens are tracked per node, so a stolen token could be replayed once on each node
+within its 2-minute lifetime.
+
+## Operations
+
+- `/readyz` includes a `v2` object: sessions, connections, packets and bytes per second, the
+  last snapshot build time, and resumes.
+- `/metrics` has `openfsd_v2_*` series: sessions by role, logins, failures, resumes, abuse
+  disconnects, packets, bytes, STATE records, tick and build times, and visible pairs.
+- Abuse handling: messages are rate-limited per session, label searches and label changes have
+  their own limits, and invalid STATE records are refused. A session that keeps breaking these
+  rules is disconnected with `RATE_LIMITED`.
+
+## Not yet
+
+- Peer-to-peer motion between clients. The server refuses P2P messages with `UNKNOWN`.
+- Edges and a core on separate machines (levels 3 and 4). Every node of a cluster serves its own
+  clients today; a client sees only the aircraft on its node.

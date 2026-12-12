@@ -65,6 +65,7 @@ typedef struct {
     int idle_timeout_ms;         /* disconnect after this long with no input */
     double pilot_range_nm;       /* visibility range assumed for pilots */
     double max_vis_range_nm;     /* ATC visibility ranges above this are clamped */
+    unsigned edge_id;            /* top 16 bits of every session id (default 1) */
 
     /* Abuse limits. 0 disables a limit. "Address" groups IPv6 by /64. */
     size_t max_clients;          /* connections in total */

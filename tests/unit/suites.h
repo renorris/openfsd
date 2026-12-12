@@ -34,7 +34,9 @@
     X(v2_fsdmotion) \
     X(raft)         \
     X(raft_sim)     \
-    X(cluster)
+    X(cluster)      \
+    X(world)        \
+    X(v2srv)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

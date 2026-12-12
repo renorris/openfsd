@@ -144,6 +144,12 @@ typedef struct {
     size_t max_half_open;
     double handshake_rate;        /* new connections per second per address (IPv6: per /64) */
     double handshake_burst;
+    /* Server: new handshakes per second from everyone together (0: no
+     * limit). Each costs several X25519 operations on the loop thread; past
+     * this rate INITIALs are dropped (clients retry), so a reconnect storm
+     * cannot starve the connections already up. */
+    double handshakes_per_s;
+    double handshakes_burst;
     uint64_t idle_timeout_us;     /* server: close after this much silence (default 10 s) */
     uint64_t handshake_timeout_us;/* server: forget a half-open connection (default 5 s) */
     uint64_t keepalive_us;        /* send something at least this often (default 1 s) */
@@ -173,6 +179,7 @@ typedef struct {
     uint64_t rx_packets, rx_bytes, tx_packets, tx_bytes;
     uint64_t rx_malformed, rx_unknown_cid, rx_auth_failed, rx_replayed, rx_bad_version;
     uint64_t rx_bad_cookie, rx_rate_limited, rx_refused, aead_opens;
+    uint64_t rx_shed;             /* INITIALs dropped by handshakes_per_s */
     uint64_t retries_sent, versions_sent, stateless_dropped;
     uint64_t handshakes_started, handshakes_completed, conns_closed;
     size_t conns, half_open;
@@ -191,6 +198,9 @@ uint64_t tp_endpoint_next_timeout(const tp_endpoint *ep);
 /* Run every timer due at `now` (harmless to call early or often). */
 void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now);
 void tp_endpoint_get_stats(const tp_endpoint *ep, tp_endpoint_stats *st);
+/* The `now` of the latest call into the endpoint (event handlers use it:
+ * events carry no time of their own). */
+uint64_t tp_endpoint_now(const tp_endpoint *ep);
 
 /* Client role: open a connection to servers[0], failing over in order. The
  * hello payload (<= TP_MAX_HELLO) and resume token (<= TP_MAX_RESUME, may be
@@ -269,6 +279,7 @@ typedef struct {
     uint64_t dg_first;
     unsigned dg_count;
     int has_ackf; /* carries ACK_FREQUENCY */
+    int mt; /* begun with tp_conn_packet_begin_mt */
 } tp_packet;
 
 /* 0: begun; -1: nothing can be sent now (not established, or nothing owed
@@ -280,6 +291,17 @@ int tp_packet_add_datagram(tp_packet *p, uint8_t type, const void *body, size_t 
 /* Encrypt into out (cap >= V2_MAX_PACKET). Returns the length, or 0 if the
  * packet is empty (no packet number used). *to is the destination. */
 size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to);
+/* Snapshot builders: the same as tp_conn_packet_begin, but it touches only
+ * the connection, never the endpoint (no clock, statistics or timer
+ * updates), so builders on several threads may each build packets for
+ * different connections of one endpoint at once (fork-join: the thread that
+ * owns the endpoint waits meanwhile and runs no transport code). Finish the
+ * packet with tp_conn_packet_finish as usual. Afterwards, on the owning
+ * thread, call tp_conn_packet_settle once for every connection built this
+ * way to book the packets and reschedule its timers. */
+int tp_conn_packet_begin_mt(tp_conn *c, uint64_t now, tp_packet *p);
+void tp_conn_packet_settle(tp_conn *c);
+
 /* When congestion control will next allow a data packet: now if it does, a
  * later time for pacing/budget, UINT64_MAX while the window is full. */
 uint64_t tp_conn_data_ready_at(tp_conn *c, uint64_t now);

@@ -37,7 +37,9 @@ void route_ranged(fsd_server *srv, session *from, audience who, const char *p, s
     c.p = p;
     c.n = n;
     c.count = 0;
-    registry_each_in_range(srv->reg, from, need_of(who), deliver, &c);
+    /* A peer's lines reach plaintext clients only: v2 sessions got the
+     * message from the v2 server already. */
+    registry_each_in_range(srv->reg, from, need_of(who) | (from->is_peer ? REG_REAL : 0u), deliver, &c);
     srv->st.relayed += c.count;
 }
 
@@ -48,7 +50,7 @@ void route_ranged_tiers(fsd_server *srv, session *from, audience who, tier_query
     c.p = p;
     c.n = n;
     c.count = 0;
-    registry_each_in_range_tiers(srv->reg, from, need_of(who), tq, deliver, &c);
+    registry_each_in_range_tiers(srv->reg, from, need_of(who) | (from->is_peer ? REG_REAL : 0u), tq, deliver, &c);
     srv->st.relayed += c.count;
 }
 
@@ -59,7 +61,7 @@ void route_all(fsd_server *srv, session *from, audience who, const char *p, size
     c.p = p;
     c.n = n;
     c.count = 0;
-    registry_each(srv->reg, from, need_of(who), deliver, &c);
+    registry_each(srv->reg, from, need_of(who) | (from->is_peer ? REG_REAL : 0u), deliver, &c);
     srv->st.relayed += c.count;
 }
 
@@ -70,6 +72,8 @@ void route_direct(fsd_server *srv, session *from, slice to, const char *p, size_
         sess_error(from, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
         return;
     }
+    if (from->is_peer && t->is_peer)
+        return; /* v2 to v2: delivered by the v2 server */
     srv->st.relayed++;
     sess_send(t, p, n);
 }

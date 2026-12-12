@@ -202,6 +202,56 @@ int form_or_json(const http_req *r, const char *key, char *out, size_t cap)
     return http_form_get(http_body(r), key, out, cap);
 }
 
+int target_read(const http_req *r, char *out, size_t cap)
+{
+    char id[32];
+    uint64_t v;
+    if (cap < 18)
+        return -1;
+    if (form_or_json(r, "id", id, sizeof id) == 0 && id[0]) {
+        if (strlen(id) > 16 || slice_to_u64(slice_cstr(id), 16, &v) != 0)
+            return -1;
+        out[0] = '#';
+        memcpy(out + 1, id, strlen(id) + 1);
+        return 0;
+    }
+    out[0] = '\0';
+    return form_or_json(r, "callsign", out, cap) == 0 && out[0] ? 0 : -1;
+}
+
+static int target_id(const char *target, unsigned long long *id)
+{
+    uint64_t v;
+    if (target[0] != '#' || slice_to_u64(slice_cstr(target + 1), 16, &v) != 0)
+        return 0;
+    *id = (unsigned long long)v;
+    return 1;
+}
+
+int target_find(web *w, const char *target, fsd_online *o)
+{
+    unsigned long long id;
+    if (target_id(target, &id))
+        return fsd_find_id(w->dep.fsd, id, o);
+    return fsd_find(w->dep.fsd, slice_cstr(target), o);
+}
+
+int target_kick(web *w, const char *target, const char *reason)
+{
+    unsigned long long id;
+    if (target_id(target, &id))
+        return fsd_kick_id(w->dep.fsd, id, reason);
+    return fsd_kick(w->dep.fsd, slice_cstr(target), reason);
+}
+
+int target_message(web *w, const char *target, const char *text)
+{
+    unsigned long long id;
+    if (target_id(target, &id))
+        return fsd_message_id(w->dep.fsd, id, text);
+    return fsd_message(w->dep.fsd, slice_cstr(target), text);
+}
+
 int setting_allowed(const char *key, const char *value)
 {
     const unsigned char *p = (const unsigned char *)value;
