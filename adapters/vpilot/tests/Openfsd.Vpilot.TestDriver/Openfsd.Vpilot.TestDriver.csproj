@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- TEST ONLY. Drives the end-to-end tests in the Windows test VM: vPilot's UI through UI
+       Automation (System.Windows.Automation, part of .NET Framework), and scripted FSD clients
+       that join the same network through `openfsd link`. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Openfsd.Vpilot.TestDriver</AssemblyName>
+    <RootNamespace>Openfsd.Vpilot.TestDriver</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="UIAutomationClient" />
+    <Reference Include="UIAutomationTypes" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
+</Project>
