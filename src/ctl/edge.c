@@ -202,7 +202,12 @@ static void on_edgelist(ctl_edge *e, cr *r)
     v2srv_set_edge_list(e->v, n ? p : NULL, n);
 }
 
-static void on_moved(ctl_edge *e, cr *r)
+/* Where sessions live now. CT_MOVED (close = 1) closes a copy here of a
+ * session the core placed on another edge. The list at registration
+ * (CT_MOVED_ALL) only routes: it was made before the core heard of the
+ * sessions here (registering, we tell it again), and a copy here may be
+ * the newer one; if it is not, the core says so with a CT_MOVED. */
+static void on_moved(ctl_edge *e, cr *r, int close)
 {
     unsigned n = cr_u16(r), i;
     for (i = 0; i < n && !r->err; i++) {
@@ -215,7 +220,7 @@ static void on_moved(ctl_edge *e, cr *r)
         else
             (void)ctl_map_put(&e->loc, id, edge);
         /* Resumed elsewhere while its connection here lingers: close it. */
-        if (edge != 0 && edge != e->c->cfg.id && e->v != NULL)
+        if (close && edge != 0 && edge != e->c->cfg.id && e->v != NULL)
             (void)v2srv_moved(e->v, id);
     }
 }
@@ -1051,7 +1056,8 @@ void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n)
     case CT_DIR: plane_on_dir(e, &r); break;
     case CT_EDGELIST: on_edgelist(e, &r); break;
     case CT_SUBS_PUSH: plane_on_subs(e, &r); break;
-    case CT_MOVED: on_moved(e, &r); break;
+    case CT_MOVED: on_moved(e, &r, 1); break;
+    case CT_MOVED_ALL: on_moved(e, &r, 0); break;
     case CT_KILL: on_kill(e, &r); break;
     case CT_P2P_TICKET: on_p2p_ticket(e, &r); break;
     case CT_P2P_REVOKE: {

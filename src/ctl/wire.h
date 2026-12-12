@@ -79,7 +79,7 @@ enum {
     CT_DIR = 33,       /* u32 serial, u8 n, n x dir entry */
     CT_EDGELIST = 34,  /* bytes: an encoded v2 EDGE_LIST message for clients */
     CT_SUBS_PUSH = 35, /* u8 reset, u16 n, n x (u16 cell, u16 edge, u8 on) */
-    CT_MOVED = 36,     /* u16 n, n x (u64 session, u16 edge (0: gone)) */
+    CT_MOVED = 36,     /* u16 n, n x (u64 session, u16 edge (0: gone)): a copy on another edge is closed */
     CT_AUTH_R = 37,    /* u32 req, u8 result (V2SRV_LOGIN_*), i32 max_rating */
     CT_CLAIM_R = 38,   /* u32 req, i32 rc, sector row */
     CT_HELD_R = 39,    /* u32 req, u8 n, n x sector row */
@@ -95,6 +95,8 @@ enum {
     CT_P2P_TICKET = 47,/* u64 ticket, u64 mine, u64 other, bytes signed PEER_TICKET */
     CT_P2P_REVOKE = 48,/* u64 ticket, u8 reason: the other party's edge ended it */
     CT_P2P_BLOCKS_R = 49, /* u32 req, i32 rc, u16 n, n x i32 cid (BLOCK: rc only) */
+    CT_MOVED_ALL = 50, /* as CT_MOVED, every moved session at registration: routes only (a copy on the
+                          edge stays until the core has compared it with the one it knows) */
     /* edge <-> edge, inside CT_E2E */
     CT_E2E = 64,       /* u32 inc32, u32 seq, u32 ack, inner message */
     CT_RELAY = 65,     /* u16 edge (to the relay: destination; from it: source), payload */

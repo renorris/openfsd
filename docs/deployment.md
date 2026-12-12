@@ -203,7 +203,9 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
   addresses, keys and regions) to edges, and a signed `EDGE_LIST` that edges hand to their
   clients.
 - **Locations.** When a session moves to another edge (failover), the core publishes its new
-  location, so messages addressed to it find it.
+  location, so messages addressed to it find it, and the old edge closes the copy still lingering
+  there. An edge that registers gets every location, but closes a copy of its own only when the
+  core, having heard the sessions the edge holds, finds the copy elsewhere newer.
 - **Peer-to-peer tickets** for pilots on different edges ([P2P](p2p.md)).
 
 If the core leader changes, edges connect to the next core node and **re-register** every session

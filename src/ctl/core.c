@@ -381,7 +381,7 @@ static void send_moved_full(ctl_core *k, ctl_link *l)
     unsigned n = 0;
     size_t count_at;
     buf_reset(b);
-    cw_u8(b, CT_MOVED);
+    cw_u8(b, CT_MOVED_ALL);
     count_at = b->len;
     cw_u16(b, 0);
     for (i = 0; i < k->ns; i++) {
@@ -393,7 +393,7 @@ static void send_moved_full(ctl_core *k, ctl_link *l)
             b->p[count_at + 1u] = (char)n;
             (void)link_send_buf(l, b);
             buf_reset(b);
-            cw_u8(b, CT_MOVED);
+            cw_u8(b, CT_MOVED_ALL);
             count_at = b->len;
             cw_u16(b, 0);
             n = 0;
