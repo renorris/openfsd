@@ -158,7 +158,8 @@ typedef struct {
     unsigned long long messages_in, messages_out, rate_limited;
     unsigned long long binds_deferred;    /* binds held back for a full reliable backlog */
     unsigned build_threads;
-    double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass */
+    double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass (all its steps) */
+    double pass_step_ms;                  /* the longest step of the last interest pass */
     double tick_ms_max;                   /* largest since the last read */
     size_t visible_pairs;
     /* peer to peer */

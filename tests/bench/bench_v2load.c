@@ -168,12 +168,12 @@ static int serve(int argc, char **argv)
             double cpu = cpu_s(), t = now_s();
             v2srv_get_stats(v, &s);
             printf("t=%.0f sessions=%lu conns=%lu rx=%.0f pps tx=%.0f pps rx=%.2f MB/s tx=%.2f MB/s "
-                   "tick=%.2f ms (max %.2f) build=%.2f ms pass=%.2f ms pairs=%lu states_in=%llu "
+                   "tick=%.2f ms (max %.2f) build=%.2f ms pass=%.2f ms (step max %.2f) pairs=%lu states_in=%llu "
                    "records_out=%llu binds_deferred=%llu hs_pending=%lu hs_shed=%llu rx_busy=%llu kdrops=%llu "
                    "rxq=%luK cpu=%.0f%% "
                    "rss=%.0f MiB threads=%u+%u rxs=%u\n",
                    t - t0, (unsigned long)s.sessions, (unsigned long)s.connections, s.rx_pps, s.tx_pps,
-                   s.rx_bytes_per_s / 1e6, s.tx_bytes_per_s / 1e6, s.tick_ms, s.tick_ms_max, s.build_ms, s.pass_ms,
+                   s.rx_bytes_per_s / 1e6, s.tx_bytes_per_s / 1e6, s.tick_ms, s.tick_ms_max, s.build_ms, s.pass_ms, s.pass_step_ms,
                    (unsigned long)s.visible_pairs, s.states_in, s.state_records_out, s.binds_deferred,
                    (unsigned long)s.hs_pending, s.hs_shed, s.rx_busy, s.rx_kernel_drops,
                    (unsigned long)(s.rx_queued / 1024u), 100.0 * (cpu - cpu0) / (t - (next - stats)),

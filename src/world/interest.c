@@ -12,27 +12,47 @@ long long world_clock_us(void) { return loop_now_us(); }
 
 /* ---- geometry of a pair ---------------------------------------------------------- */
 
-/* Distance from a to b (3D, cm) and closing speed (cm/s, > 0 approaching). */
+/* How far a position has to be extrapolated to the step's time (ms): the
+ * positions are evaluated once per round. Capped, so a stalled round never
+ * flings anything far. */
+#define AGE_MAX_MS 4000
+
+static int64_t pos_age(const world *w, uint32_t s)
+{
+    int32_t a = v2_time_diff(w->geom_now, w->ptime[s]);
+    return a < 0 ? 0 : a > AGE_MAX_MS ? AGE_MAX_MS : a;
+}
+
+/* Distance from a to b (3D, cm) and closing speed (cm/s, > 0 approaching),
+ * both at the step's time: each position moves on with its velocity for
+ * its age. */
 static uint32_t pair_geom(const world *w, uint32_t a, uint32_t b, int32_t *closing)
 {
-    uint32_t d = world_dist_cm(w->plat[a], w->plon[a], w->palt[a], w->plat[b], w->plon[b], w->palt[b]);
+    int64_t dn, de, du, ta = pos_age(w, a), tb = pos_age(w, b);
+    int64_t vn = (int64_t)w->pvn[b] - w->pvn[a], ve = (int64_t)w->pve[b] - w->pve[a];
+    int64_t vu = (int64_t)w->pvu[b] - w->pvu[a];
+    uint64_t r;
+    uint32_t d;
+    if (world_delta_cm(w->plat[a], w->plon[a], w->palt[a], w->plat[b], w->plon[b], w->palt[b], &dn, &de, &du) != 0) {
+        if (closing != NULL)
+            *closing = 0;
+        return UINT32_MAX;
+    }
+    if (ta != 0 || tb != 0) {
+        dn += ((int64_t)w->pvn[b] * tb - (int64_t)w->pvn[a] * ta) / 1000;
+        de += ((int64_t)w->pve[b] * tb - (int64_t)w->pve[a] * ta) / 1000;
+        du += ((int64_t)w->pvu[b] * tb - (int64_t)w->pvu[a] * ta) / 1000;
+    }
+    r = world_isqrt((uint64_t)(dn * dn) + (uint64_t)(de * de) + (uint64_t)(du * du));
+    d = r > UINT32_MAX ? UINT32_MAX : (uint32_t)r;
     if (closing != NULL) {
         /* Offset b - a on the local plane, velocity b - a: closing is minus
          * the rate of change of the distance. */
-        int64_t dn = (int64_t)(((int64_t)w->plat[b] - (int64_t)w->plat[a]) * 4003017359LL >> 32);
-        int64_t de = (int64_t)((int64_t)(int32_t)(w->plon[b] - w->plon[a]) * 4003017359LL >> 32);
-        int64_t du = (int64_t)w->palt[b] - (int64_t)w->palt[a];
-        int64_t vn = (int64_t)w->pvn[b] - w->pvn[a], ve = (int64_t)w->pve[b] - w->pve[a];
-        int64_t vu = (int64_t)w->pvu[b] - w->pvu[a];
-        int64_t dot;
-        de = de * v2_cos(w->plat[a] - V2_LAT_EQUATOR) >> 30;
         if (d == 0 || d == UINT32_MAX || dn > 0x3fffffff || dn < -0x3fffffff || de > 0x3fffffff ||
-            de < -0x3fffffff) {
+            de < -0x3fffffff || du > 0x3fffffff || du < -0x3fffffff) {
             *closing = 0;
         } else {
-            int64_t c;
-            dot = dn * vn + de * ve + du * vu;
-            c = -dot / (int64_t)d;
+            int64_t c = -(dn * vn + de * ve + du * vu) / (int64_t)d;
             *closing = c > 0x7fffffff ? 0x7fffffff : c < -0x7fffffff ? -0x7fffffff : (int32_t)c;
         }
     }
@@ -66,7 +86,7 @@ static uint32_t hyst(const world *w, uint32_t r) { return (uint32_t)((uint64_t)r
 typedef struct {
     world *w;
     uint32_t now;
-    uint32_t pairs[FJ_MAX_HELPERS + 1];
+    uint32_t pairs[FJ_MAX_HELPERS + 1]; /* pairs looked at, in turn (priority tables not counted) */
 } pass_ctx;
 
 static void eval_task(void *vctx, size_t a, size_t b, unsigned worker)
@@ -83,6 +103,7 @@ static void eval_task(void *vctx, size_t a, size_t b, unsigned worker)
             continue;
         }
         v2_model(&w->latest[s], c->now, &p);
+        w->ptime[s] = c->now;
         w->plat[s] = p.lat;
         w->plon[s] = p.lon;
         w->palt[s] = p.alt;
@@ -138,9 +159,10 @@ static void demand_task(void *vctx, size_t a, size_t b, unsigned worker)
 {
     pass_ctx *c = vctx;
     const world *w = c->w;
-    size_t s;
+    size_t k;
     (void)worker;
-    for (s = a; s < b; s++) {
+    for (k = a; k < b; k++) {
+        uint32_t s = w->dlist[k];
         const world_ent *e = &w->e[s];
         world_dres *r = &w->dres[s];
         near_ctx n;
@@ -150,7 +172,7 @@ static void demand_task(void *vctx, size_t a, size_t b, unsigned worker)
         if (!(e->flags & WE_USED) || (e->flags & WE_DYING) || !w->phave[s])
             continue;
         n.w = w;
-        n.self = (uint32_t)s;
+        n.self = s;
         n.best = UINT32_MAX;
         n.closing = 0;
         n.range = hyst(w, w->cfg.pilot_range_cm);
@@ -167,7 +189,7 @@ static void demand_task(void *vctx, size_t a, size_t b, unsigned worker)
             const world_ent *ae = &w->e[at];
             if (at == s)
                 continue;
-            if (scope_dist(w, at, (uint32_t)s) < ae->scope.range_cm) {
+            if (scope_dist(w, at, s) < ae->scope.range_cm) {
                 if (ae->scope.ceiling_mhz > ceil)
                     ceil = ae->scope.ceiling_mhz;
                 if (ae->scope.resolution_cm < res)
@@ -209,8 +231,9 @@ static void demand_task(void *vctx, size_t a, size_t b, unsigned worker)
 /* Loop thread, after the join: the results become the entities' state. */
 static void demand_apply(world *w, uint32_t now)
 {
-    uint32_t s;
-    for (s = 0; s < w->used; s++) {
+    uint32_t k;
+    for (k = 0; k < w->ndlist; k++) {
+        uint32_t s = w->dlist[k];
         world_ent *e = &w->e[s];
         const world_dres *r = &w->dres[s];
         if (!r->valid || !(e->flags & WE_USED) || (e->flags & WE_DYING))
@@ -324,7 +347,7 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
     world_scratch *sc = &w->scratch[worker];
     size_t k;
     for (k = a; k < b; k++) {
-        uint32_t os = w->obs[k], i, j, nn = 0, t;
+        uint32_t os = w->olist[k], i, j, nn = 0, t;
         world_ent *oe = &w->e[os];
         world_obs *o = oe->obs;
         collect_ctx cc;
@@ -418,7 +441,7 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
             if (es == cs) {
                 world_vis *v = &o->v[ei];
                 int tr = vis_tier(w, os, cs, v->tier);
-                c->pairs[worker]++;
+                c->pairs[worker] += k >= w->nolist_prio;
                 if (tr < 0) {
                     mark_gone(o, ei, V2_UNBIND_OUT_OF_VIEW);
                 } else {
@@ -443,7 +466,7 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
                 uint32_t ni;
                 world_vis *v;
                 i++;
-                c->pairs[worker]++;
+                c->pairs[worker] += k >= w->nolist_prio;
                 if (tr < 0)
                     continue;
                 ni = world_obs_alloc(o, c->now);
@@ -576,17 +599,28 @@ static int push(uint32_t **arr, uint32_t *n, uint32_t *cap, uint32_t v)
     return 0;
 }
 
-void world_pass(world *w, fjpool *pool, uint32_t now)
+void world_prio(world *w, uint32_t slot)
+{
+    if (slot >= w->used || (w->pflag[slot] & PF_PRIO))
+        return;
+    if (push(&w->prio, &w->nprio, &w->capprio, slot) == 0)
+        w->pflag[slot] |= PF_PRIO;
+    /* else: its turn in the round comes anyway */
+}
+
+/* The start of a round, on the loop thread (positions in parallel): free
+ * the slots the last round unbound everywhere, evaluate every position at
+ * now, build the grid, the lists of scopes and observers, the scope index.
+ * Entities dying now are unbound by the round's observers, which this
+ * round all are, so they are freed at the next round's start. */
+static void round_begin(world *w, fjpool *pool, uint32_t now)
 {
     pass_ctx c;
     uint32_t s;
-    unsigned i;
-    long long t0 = world_clock_us();
     memset(&c, 0, sizeof c);
     c.w = w;
     c.now = now;
     w->pass_now = now;
-    /* Free the slots unbound everywhere at the previous pass. */
     for (s = 0; s < w->used; s++) {
         world_ent *e = &w->e[s];
         if ((e->flags & WE_RETIRED) && push(&w->free_slots, &w->nfree, &w->free_cap, s) == 0) {
@@ -601,48 +635,225 @@ void world_pass(world *w, fjpool *pool, uint32_t now)
     world_grid_build(w);
     w->natc = w->nobs = 0;
     for (s = 0; s < w->used; s++) {
-        const world_ent *e = &w->e[s];
-        if (!(e->flags & WE_USED) || (e->flags & WE_DYING))
+        world_ent *e = &w->e[s];
+        if (!(e->flags & WE_USED))
             continue;
+        if (e->flags & WE_DYING) {
+            /* Dying observers still get their tables emptied (unbind
+             * reasons); the entity is unbound everywhere this round. */
+            if (!(e->flags & WE_RETIRED) && e->obs)
+                e->obs->nsorted = 0;
+            e->flags |= WE_RETIRED;
+            continue;
+        }
         if (w->phave[s] && is_scope(e))
             (void)push(&w->atc, &w->natc, &w->atc_cap, s);
         if (e->obs)
             (void)push(&w->obs, &w->nobs, &w->obs_cap, s);
     }
     scope_index_build(w);
-    /* Dying observers still get their tables emptied (unbind reasons). */
-    for (s = 0; s < w->used; s++)
-        if ((w->e[s].flags & WE_DYING) && !(w->e[s].flags & WE_RETIRED) && w->e[s].obs)
-            w->e[s].obs->nsorted = 0;
+    w->round_on = 1;
+    w->round_ever = 1;
+    w->round_t0 = now;
+    w->dcur = w->ocur = 0;
+    w->dtotal = w->used;
+    w->pairs_acc = 0;
+    w->round_acc_ms = w->round_max_ms = 0;
+}
+
+static int list_add(uint32_t **arr, uint32_t *n, uint32_t *cap, uint32_t need, uint32_t v)
+{
+    if (*n == *cap) {
+        uint32_t ncap = *cap ? *cap : 256u, *na;
+        while (ncap < need)
+            ncap *= 2u;
+        if (ncap <= *n)
+            ncap = *n * 2u;
+        na = realloc(*arr, ncap * sizeof *na);
+        if (na == NULL)
+            return -1;
+        *arr = na;
+        *cap = ncap;
+    }
+    (*arr)[(*n)++] = v;
+    return 0;
+}
+
+static void add_demand(world *w, uint32_t s, uint32_t need)
+{
+    if (s < w->used && !(w->pflag[s] & PF_D) && list_add(&w->dlist, &w->ndlist, &w->capdlist, need, s) == 0)
+        w->pflag[s] |= PF_D;
+}
+
+static void add_table(world *w, uint32_t s, uint32_t need)
+{
+    const world_ent *e;
+    if (s >= w->used || (w->pflag[s] & PF_O))
+        return;
+    e = &w->e[s];
+    if ((e->flags & (WE_USED | WE_DYING)) != WE_USED || e->obs == NULL)
+        return;
+    if (list_add(&w->olist, &w->nolist, &w->capolist, need, s) == 0)
+        w->pflag[s] |= PF_O;
+}
+
+/* One step: the priority slots (positions evaluated now, so their tables
+ * and demand are right at once), then dn entities from the demand cursor
+ * and on observers from the table cursor. */
+static void step_run(world *w, fjpool *pool, uint32_t now, uint32_t dn, uint32_t on)
+{
+    pass_ctx c;
+    uint32_t k, need;
+    unsigned i;
+    memset(&c, 0, sizeof c);
+    c.w = w;
+    c.now = now;
+    w->geom_now = now;
+    w->ndlist = w->nolist = w->nolist_prio = 0;
     if (w->dres_cap < w->used) {
         world_dres *nd = realloc(w->dres, w->cap * sizeof *nd);
-        if (nd != NULL) {
-            w->dres = nd;
-            w->dres_cap = w->cap;
-        }
+        if (nd == NULL)
+            return; /* nothing this step; the cursors stay */
+        w->dres = nd;
+        w->dres_cap = w->cap;
     }
-    if (w->dres_cap >= w->used) {
-        fj_run(pool, demand_task, &c, w->used, 512);
+    need = w->nprio + dn;
+    for (k = 0; k < w->nprio; k++) {
+        uint32_t s = w->prio[k];
+        world_ent *e;
+        if (s >= w->used)
+            continue;
+        w->pflag[s] &= (uint8_t)~PF_PRIO;
+        e = &w->e[s];
+        if ((e->flags & (WE_USED | WE_DYING | WE_HAS_STATE)) != (WE_USED | WE_HAS_STATE))
+            continue;
+        {
+            v2_pose p;
+            v2_model(&w->latest[s], now, &p);
+            w->ptime[s] = now;
+            w->plat[s] = p.lat;
+            w->plon[s] = p.lon;
+            w->palt[s] = p.alt;
+            w->pvn[s] = p.vn;
+            w->pve[s] = p.ve;
+            w->pvu[s] = p.vu;
+            w->phave[s] = 1;
+        }
+        add_demand(w, s, need);
+        add_table(w, s, w->nprio + on);
+        w->st.prio++;
+    }
+    w->nprio = 0;
+    w->nolist_prio = w->nolist;
+    for (k = 0; k < dn; k++)
+        add_demand(w, w->dcur + k, need);
+    w->dcur += dn;
+    for (k = 0; k < on; k++)
+        add_table(w, w->obs[w->ocur + k], need + on);
+    w->ocur += on;
+    if (w->ndlist) {
+        fj_run(pool, demand_task, &c, w->ndlist, 512);
         demand_apply(w, now);
     }
-    fj_run(pool, table_task, &c, w->nobs, 8);
-    w->st.pairs = 0;
+    if (w->nolist)
+        fj_run(pool, table_task, &c, w->nolist, 8);
     for (i = 0; i <= FJ_MAX_HELPERS; i++)
-        w->st.pairs += c.pairs[i];
-    /* Dying entities were unbound by this pass. */
-    for (s = 0; s < w->used; s++)
-        if (w->e[s].flags & WE_DYING)
-            w->e[s].flags |= WE_RETIRED;
+        w->pairs_acc += c.pairs[i];
+    for (k = 0; k < w->ndlist; k++)
+        w->pflag[w->dlist[k]] &= (uint8_t)~PF_D;
+    for (k = 0; k < w->nolist; k++)
+        w->pflag[w->olist[k]] &= (uint8_t)~PF_O;
+}
+
+static void round_end(world *w)
+{
+    w->round_on = 0;
+    w->round_done = 1;
+    w->st.rounds++;
+    w->st.pairs = w->pairs_acc;
     w->st.entities = w->count;
     w->st.observers = w->nobs;
-    w->st.pass_ms = (double)(world_clock_us() - t0) / 1000.0;
+    w->st.pass_ms = w->round_acc_ms;
+    w->st.step_ms_max = w->round_max_ms;
 }
+
+static void step_time(world *w, long long t0)
+{
+    double ms = (double)(world_clock_us() - t0) / 1000.0;
+    w->st.step_ms = ms;
+    w->round_acc_ms += ms;
+    if (ms > w->round_max_ms)
+        w->round_max_ms = ms;
+}
+
+void world_pass(world *w, fjpool *pool, uint32_t now)
+{
+    long long t0 = world_clock_us();
+    w->round_done = 0;
+    if (w->round_on) /* finish the round in progress: its slots are freed at the next start */
+        step_run(w, pool, now, w->dtotal - w->dcur, w->nobs - w->ocur);
+    round_begin(w, pool, now);
+    {
+        /* Everything is done in turn now: nothing is out of turn. */
+        uint32_t k;
+        for (k = 0; k < w->nprio; k++)
+            if (w->prio[k] < w->used)
+                w->pflag[w->prio[k]] &= (uint8_t)~PF_PRIO;
+        w->nprio = 0;
+    }
+    step_run(w, pool, now, w->dtotal, w->nobs);
+    step_time(w, t0);
+    round_end(w);
+}
+
+static uint32_t share(uint32_t total, uint32_t done, int32_t el, uint32_t span)
+{
+    uint64_t target = el >= (int32_t)span ? total : ((uint64_t)total * (uint64_t)el + span - 1u) / span;
+    uint32_t n = target > done ? (uint32_t)target - done : 0u, cap = total / 8u > 64u ? total / 8u : 64u;
+    if (n > cap)
+        n = cap;
+    if (n > total - done)
+        n = total - done;
+    return n;
+}
+
+void world_pass_step(world *w, fjpool *pool, uint32_t now, uint32_t period_ms)
+{
+    long long t0 = world_clock_us();
+    uint32_t span = period_ms * 9u / 10u;
+    int32_t el;
+    w->round_done = 0;
+    if (span == 0)
+        span = 1;
+    if (!w->round_on && (!w->round_ever || v2_time_diff(now, w->round_t0) >= (int32_t)period_ms))
+        round_begin(w, pool, now);
+    if (!w->round_on) {
+        if (w->nprio) {
+            step_run(w, pool, now, 0, 0);
+            w->st.step_ms = (double)(world_clock_us() - t0) / 1000.0;
+        } else {
+            w->ndlist = w->nolist = w->nolist_prio = 0;
+        }
+        return;
+    }
+    el = v2_time_diff(now, w->round_t0);
+    if (el < 0)
+        el = 0;
+    step_run(w, pool, now, share(w->dtotal, w->dcur, el, span), share(w->nobs, w->ocur, el, span));
+    step_time(w, t0);
+    if (w->dcur >= w->dtotal && w->ocur >= w->nobs)
+        round_end(w);
+}
+
+int world_round_done(const world *w) { return w->round_done; }
+
+uint32_t world_step_tables(const world *w) { return w->nolist - w->nolist_prio; }
 
 void world_each_change(world *w, world_change_fn fn, void *ud)
 {
     uint32_t k;
-    for (k = 0; k < w->nobs; k++) {
-        uint32_t os = w->obs[k], i, keep = 0;
+    for (k = 0; k < w->nolist; k++) {
+        uint32_t os = w->olist[k], i, keep = 0;
         world_obs *o = w->e[os].obs;
         if (o == NULL || o->nchanges == 0)
             continue;
@@ -659,7 +870,8 @@ void world_each_change(world *w, world_change_fn fn, void *ud)
                 w->st.rebinds++;
             fn(ud, os, o, idx, v);
         }
-        /* Whatever the owner could not send stays for the next round. */
+        /* Whatever the owner could not send stays for the observer's next
+         * turn. */
         for (i = 0; i < o->nchanges; i++) {
             uint32_t idx = o->changes[i];
             if ((o->v[idx].flags & WV_USED) && (o->v[idx].flags & (WV_NEW | WV_GONE | WV_REBIND)))
@@ -671,8 +883,9 @@ void world_each_change(world *w, world_change_fn fn, void *ud)
 
 void world_each_demand_change(world *w, world_demand_fn fn, void *ud)
 {
-    uint32_t s;
-    for (s = 0; s < w->used; s++) {
+    uint32_t k;
+    for (k = 0; k < w->ndlist; k++) {
+        uint32_t s = w->dlist[k];
         world_ent *e = &w->e[s];
         if (!(e->flags & WE_USED) || (e->flags & WE_DYING) || !e->demand_dirty)
             continue;

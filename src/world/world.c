@@ -67,7 +67,8 @@ static int world_grow(world *w)
         grow((void **)&w->palt, sizeof *w->palt, old, ncap) || grow((void **)&w->pvn, sizeof *w->pvn, old, ncap) ||
         grow((void **)&w->pve, sizeof *w->pve, old, ncap) || grow((void **)&w->pvu, sizeof *w->pvu, old, ncap) ||
         grow((void **)&w->phave, sizeof *w->phave, old, ncap) || grow((void **)&w->gnext, sizeof *w->gnext, old, ncap) ||
-        grow((void **)&w->odue, sizeof *w->odue, old, ncap) || grow((void **)&w->odue_on, sizeof *w->odue_on, old, ncap))
+        grow((void **)&w->odue, sizeof *w->odue, old, ncap) || grow((void **)&w->odue_on, sizeof *w->odue_on, old, ncap) ||
+        grow((void **)&w->ptime, sizeof *w->ptime, old, ncap) || grow((void **)&w->pflag, sizeof *w->pflag, old, ncap))
         return -1;
     w->cap = ncap;
     return 0;
@@ -135,6 +136,11 @@ void world_free(world *w)
     free(w->gnext);
     free(w->odue);
     free(w->odue_on);
+    free(w->ptime);
+    free(w->pflag);
+    free(w->prio);
+    free(w->dlist);
+    free(w->olist);
     free(w->duelist);
     free(w->cell_start);
     free(w->scell_start);
@@ -220,6 +226,7 @@ int world_obs_reset(world *w, uint32_t slot)
     world_obs_free(e->obs);
     e->obs = o;
     w->odue_on[slot] = 0;
+    world_prio(w, slot); /* bind what it sees at the next step */
     return 0;
 }
 
@@ -297,6 +304,12 @@ void world_update(world *w, uint32_t slot, const v2_motion *m)
     world_ent *e = world_get(w, slot);
     if (e == NULL)
         return;
+    if (!(e->flags & WE_HAS_STATE)) {
+        world_prio(w, slot); /* a newcomer: its table and demand at the next step */
+    } else if (w->phave[slot] &&
+               world_dist_cm(w->plat[slot], w->plon[slot], 0, m->lat, m->lon, 0) > WORLD_JUMP_CM) {
+        world_prio(w, slot); /* far from where the pass has it (a jump, a reconnect) */
+    }
     w->latest[slot] = *m;
     e->flags |= WE_HAS_STATE;
     e->updates++;
@@ -445,7 +458,7 @@ void world_get_stats(const world *w, world_stats *st) { *st = w->st; }
 /* floor(sqrt(x)), exact: the hardware square root, then corrected by one
  * either way (v2_isqrt's bit loop was a fifth of the interest pass). x is
  * below 3 * 2^62 here, so (r + 1)^2 cannot overflow. */
-static uint64_t isqrt_fast(uint64_t x)
+uint64_t world_isqrt(uint64_t x)
 {
     uint64_t r = (uint64_t)sqrt((double)x);
     while (r > 0 && r * r > x)
@@ -455,28 +468,34 @@ static uint64_t isqrt_fast(uint64_t x)
     return r;
 }
 
-uint32_t world_dist_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t lat_b, uint32_t lon_b,
-                       int32_t alt_b)
+int world_delta_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t lat_b, uint32_t lon_b, int32_t alt_b,
+                   int64_t *dn, int64_t *de, int64_t *du)
 {
     int64_t dlat = (int64_t)lat_b - (int64_t)lat_a;
     int64_t dlon = (int64_t)(int32_t)(lon_b - lon_a);
-    int64_t dn, de, du, c;
-    uint64_t sq;
+    int64_t c;
     uint32_t mid = (uint32_t)(((uint64_t)lat_a + lat_b) / 2u);
     if (dlat > 0x40000000LL || dlat < -0x40000000LL)
-        return UINT32_MAX;
-    dn = (int64_t)((dlat * (int64_t)CM_PER_UNIT_Q32) >> 32);
+        return -1;
+    *dn = (int64_t)((dlat * (int64_t)CM_PER_UNIT_Q32) >> 32);
     c = v2_cos(mid - V2_LAT_EQUATOR); /* Q30 */
-    de = (int64_t)((dlon * (int64_t)CM_PER_UNIT_Q32) >> 32);
-    de = (de * c) >> 30;
-    du = (int64_t)alt_b - (int64_t)alt_a;
-    if (dn > 0x7fffffffLL || dn < -0x7fffffffLL || de > 0x7fffffffLL || de < -0x7fffffffLL)
+    *de = (int64_t)((dlon * (int64_t)CM_PER_UNIT_Q32) >> 32);
+    *de = (*de * c) >> 30;
+    *du = (int64_t)alt_b - (int64_t)alt_a;
+    if (*dn > 0x7fffffffLL || *dn < -0x7fffffffLL || *de > 0x7fffffffLL || *de < -0x7fffffffLL)
+        return -1;
+    return 0;
+}
+
+uint32_t world_dist_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t lat_b, uint32_t lon_b,
+                       int32_t alt_b)
+{
+    int64_t dn, de, du;
+    uint64_t r;
+    if (world_delta_cm(lat_a, lon_a, alt_a, lat_b, lon_b, alt_b, &dn, &de, &du) != 0)
         return UINT32_MAX;
-    sq = (uint64_t)(dn * dn) + (uint64_t)(de * de) + (uint64_t)(du * du);
-    {
-        uint64_t r = isqrt_fast(sq);
-        return r > UINT32_MAX ? UINT32_MAX : (uint32_t)r;
-    }
+    r = world_isqrt((uint64_t)(dn * dn) + (uint64_t)(de * de) + (uint64_t)(du * du));
+    return r > UINT32_MAX ? UINT32_MAX : (uint32_t)r;
 }
 
 /* Grid: cells of 2^23 binary-angle units (0.70 degrees, 42 nm of latitude)

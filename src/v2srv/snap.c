@@ -193,14 +193,19 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
     }
 }
 
+/* A step of the interest pass, every tick: a round (pass_ms) is spread
+ * over the ticks, so the loop never stops for a whole pass. */
 void v2s_pass(v2srv *v)
 {
     world_stats ws;
-    world_pass(v->wd, v->pool, v->now_ms);
+    world_pass_step(v->wd, v->pool, v->now_ms, v->cfg.pass_ms);
     world_each_change(v->wd, on_change, v);
     world_each_demand_change(v->wd, on_demand_change, v);
+    if (!world_round_done(v->wd))
+        return;
     world_get_stats(v->wd, &ws);
     v->st.pass_ms = ws.pass_ms;
+    v->st.pass_step_ms = ws.step_ms_max;
     v->st.visible_pairs = ws.pairs;
     v2s_p2p_pass(v);
 }
@@ -430,10 +435,7 @@ void v2s_tick(v2srv *v)
 {
     long long t0 = loop_now_us();
     world_forward(v->wd, v->now_ms);
-    if (v2_time_diff(v->now_ms, v->next_pass_ms) >= 0) {
-        v2s_pass(v);
-        v->next_pass_ms = v->now_ms + v->cfg.pass_ms;
-    }
+    v2s_pass(v);
     v2s_bridge_positions(v);
     build(v);
     v->st.tick_ms = (double)(loop_now_us() - t0) / 1000.0;

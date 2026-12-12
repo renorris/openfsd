@@ -2,6 +2,7 @@
  * tiers with hysteresis and closing-speed promotion, ATC scopes, demand
  * changes, per-tier forwarding, visible tables and handles, snapshot records
  * with latest-state reliability, and a parallel pass equal to a serial one. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -643,6 +644,7 @@ static void test_build_lsr(void)
 /* ---- the due list ------------------------------------------------------------------------------------- */
 
 static void fill_random(world *w, unsigned n, uint64_t seed);
+static int fill_moving = 1;
 
 /* world_due lists exactly the observers world_obs_due says are due. */
 static int due_matches(world *w, uint32_t now)
@@ -743,7 +745,8 @@ static void fill_random(world *w, unsigned n, uint64_t seed)
         seed = seed * 6364136223846793005ull + 1442695040888963407ull;
         lo = 0.0 + (double)(seed >> 40) / 16777216.0 * 4.0;
         s = add_pilot(w, 1 + i, "P", i % 4 ? WE_V2 : WE_FSD);
-        state_at(&m, 1, 0, lat_of(la), lon_of(lo), (int32_t)(seed % 1000000u), (int32_t)(seed % 50000u) - 25000);
+        state_at(&m, 1, 0, lat_of(la), lon_of(lo), (int32_t)(seed % 1000000u),
+                 fill_moving ? (int32_t)(seed % 50000u) - 25000 : 0);
         world_update(w, s, &m);
     }
 }
@@ -793,6 +796,252 @@ static void test_parallel_pass(void)
     world_free(b);
 }
 
+/* ---- the pass in steps -------------------------------------------------------------------------- */
+
+/* Steps every 33 ms from now until a round is done; returns the time. */
+static uint32_t steps_round(world *w, fjpool *pool, uint32_t now, changes *c)
+{
+    int guard = 0;
+    do {
+        world_forward(w, now);
+        world_pass_step(w, pool, now, 1000);
+        c->now = now;
+        world_each_change(w, on_change, c);
+        world_each_demand_change(w, on_demand, NULL);
+        now += 33;
+    } while (!world_round_done(w) && ++guard < 1000);
+    return now;
+}
+
+static uint32_t tables_differ(world *a, world *b, uint32_t *pairs)
+{
+    uint32_t s, diff = 0;
+    *pairs = 0;
+    for (s = 0; s < world_cap(a); s++) {
+        world_ent *ea = world_get(a, s), *eb = world_get(b, s);
+        uint32_t i;
+        if (ea == NULL || eb == NULL) {
+            diff += ea != eb;
+            continue;
+        }
+        if (ea->demand_tier != eb->demand_tier || ea->demand.tier != eb->demand.tier)
+            diff++;
+        if (ea->obs == NULL)
+            continue;
+        if (ea->obs->visible != eb->obs->visible)
+            diff++;
+        for (i = 0; i < ea->obs->nsorted; i++) {
+            world_vis *va = &ea->obs->v[ea->obs->sorted[i]], *vb = world_obs_find_slot(eb->obs, va->slot);
+            (*pairs)++;
+            if (vb == NULL || vb->tier != va->tier)
+                diff++;
+        }
+    }
+    return diff;
+}
+
+/* A round of steps finds what one whole pass finds, a share per step. */
+static void test_steps_equal_pass(void)
+{
+    world *a = world_new(NULL), *b = world_new(NULL);
+    fjpool *pool = fj_start(3);
+    changes ca, cb;
+    uint32_t pairs = 0, now, nsteps = 1;
+    world_stats sa, sb;
+    T_CASE("world: a pass in steps equals a whole pass, an eighth of the work per step at most");
+    memset(&ca, 0, sizeof ca);
+    memset(&cb, 0, sizeof cb);
+    fill_moving = 0;
+    fill_random(a, 1500, 99);
+    fill_random(b, 1500, 99);
+    fill_moving = 1;
+    world_pass(a, pool, 1000);
+    world_each_change(a, on_change, &ca);
+    world_each_demand_change(a, on_demand, NULL);
+    /* The newcomers' first states put them all out of turn into the first
+     * step (which also starts a round); then the round in steps. */
+    world_pass_step(b, pool, 1000, 1000);
+    world_each_change(b, on_change, &cb);
+    world_each_demand_change(b, on_demand, NULL);
+    T_EQ_INT(tables_differ(a, b, &pairs), 0);
+    for (now = 1033; nsteps < 200; now += 33) {
+        world_pass_step(b, pool, now, 1000);
+        world_each_change(b, on_change, &cb);
+        world_each_demand_change(b, on_demand, NULL);
+        nsteps++;
+        T_ASSERT(world_step_tables(b) <= 1500u * 3u / 4u / 8u + 1u); /* an eighth of the observers at most */
+        if (world_round_done(b))
+            break;
+    }
+    T_ASSERT(world_round_done(b));
+    T_ASSERT(nsteps >= 20 && nsteps <= 32); /* about 0.9 s of 33 ms ticks */
+    T_EQ_INT(tables_differ(a, b, &pairs), 0);
+    T_ASSERT(pairs > 10000);
+    world_get_stats(a, &sa);
+    world_get_stats(b, &sb);
+    T_EQ_INT(sa.pairs, sb.pairs);
+    T_ASSERT(sb.rounds == 1 && sb.prio == 1500);
+    T_EQ_INT(ca.binds, cb.binds);
+    fj_stop(pool);
+    world_free(a);
+    world_free(b);
+}
+
+/* The true tier of a distance (no hysteresis, no lead). */
+static int true_tier(uint32_t d)
+{
+    int t;
+    for (t = 0; t < 5; t++)
+        if (d < V2_TIER_EDGE_CM[t])
+            return t;
+    return V2_TIER_NOBODY;
+}
+
+/* Two aircraft closing at 1,200 kt, observed at every 33 ms tick while the
+ * pass runs in steps behind 2,000 other observers (so each pair is looked at
+ * once a second, late in the round, from positions evaluated when the round
+ * began): the tier the observer gets the other at, and the Demand of the
+ * sender, are never farther than the true distance calls for, and the bind
+ * comes when the true distance (with the 10 s closing lead) says so, not up
+ * to 0.3 nm later as it would from the round's positions. Ten runs, each
+ * starting 0.11 s of closing further out, so the round's phase varies. */
+typedef struct {
+    int ticks, seen, bad_tier, bad_demand;
+    uint32_t first_seen; /* distance at the first tick it was visible */
+} closing_res;
+
+static void run_closing(int trial, closing_res *r)
+{
+    world *w = world_new(NULL);
+    fjpool *pool = fj_start(3);
+    changes c;
+    uint32_t a, b, i, la = lat_of(30.0), lo = lon_of(40.0), now, start_b;
+    int32_t v = 30866; /* 600 kt each, in cm/s */
+    double start_nm = 70.0 + (double)trial * 0.037;
+    v2_motion m;
+    memset(r, 0, sizeof *r);
+    memset(&c, 0, sizeof c);
+    for (i = 0; i < 2000; i++) { /* busy elsewhere: 2,000 observers 300 nm away and 60 nm apart */
+        uint32_t s = add_pilot(w, 100 + i, "X", WE_V2);
+        state_at(&m, 1, 0, lat_of(35.0 + (double)(i % 40)), lon_of(40.0 + (double)(i / 40) * 1.5), 100000, 0);
+        world_update(w, s, &m);
+    }
+    a = add_pilot(w, 1, "AAA", WE_V2);
+    b = add_pilot(w, 2, "BBB", WE_V2);
+    start_b = north_of(la, start_nm);
+    for (now = 0; now < 130000; now += 33) {
+        uint32_t d;
+        world_vis *vis;
+        int tt;
+        if (now % 1000 < 33) { /* fresh states once a second, as a sender would on a straight line */
+            uint32_t dl = (uint32_t)((double)v * now / 1000.0 * 4294967296.0 / (double)V2_EARTH_CIRC_CM);
+            state_at(&m, (uint16_t)(1 + now / 1000), now, la + dl, lo, 300000, v);
+            world_update(w, a, &m);
+            state_at(&m, (uint16_t)(1 + now / 1000), now, start_b - dl, lo, 300000, -v);
+            world_update(w, b, &m);
+        }
+        world_forward(w, now);
+        world_pass_step(w, pool, now, 1000);
+        c.now = now;
+        world_each_change(w, on_change, &c);
+        world_each_demand_change(w, on_demand, NULL);
+        {
+            double sep = start_nm * NM - 2.0 * v * now / 1000.0;
+            if (sep < 0)
+                break; /* passed */
+            d = (uint32_t)sep;
+        }
+        tt = true_tier(d);
+        vis = world_obs_find_slot(world_get(w, a)->obs, b);
+        r->ticks++;
+        if (vis != NULL && !(vis->flags & WV_GONE)) {
+            if (!r->seen)
+                r->first_seen = d;
+            r->seen++;
+            if (vis->tier > tt)
+                r->bad_tier++;
+        }
+        if (world_get(w, b)->demand_tier > tt)
+            r->bad_demand++;
+    }
+    fj_stop(pool);
+    world_free(w);
+}
+
+static void test_steps_closing(void)
+{
+    int trial, bad_tier = 0, bad_demand = 0, late = 0;
+    /* Visible once within range + 10 s of closing, looked at within 1.1 s. */
+    uint32_t bind_by = 50u * NM + 2u * 30866u * 10u - 2u * 30866u * 11u / 10u, worst = UINT32_MAX;
+    T_CASE("world: closing at 1,200 kt with the pass in steps, binds, tiers and Demand never lag the distance");
+    for (trial = 0; trial < 10; trial++) {
+        closing_res r;
+        run_closing(trial, &r);
+        T_ASSERT(r.ticks > 3000 && r.seen > 1000);
+        bad_tier += r.bad_tier;
+        bad_demand += r.bad_demand;
+        late += r.first_seen < bind_by;
+        if (r.first_seen < worst)
+            worst = r.first_seen;
+    }
+    T_EQ_INT(bad_tier, 0);
+    T_EQ_INT(bad_demand, 0);
+    T_EQ_INT(late, 0);
+    T_ASSERT(worst >= bind_by);
+}
+
+/* A newcomer sees its neighbours at the next step, mid-round; a removed
+ * entity is unbound everywhere within a round and its slot is reused only
+ * after that. */
+static void test_steps_join_leave(void)
+{
+    world *w = world_new(NULL);
+    changes c;
+    uint32_t i, s[40], n, x, now = 0, la = lat_of(45.0), lo = lon_of(7.0);
+    v2_motion m;
+    world_ent *e;
+    T_CASE("world: in steps, a newcomer is bound at the next step and a leaver unbound within a round");
+    memset(&c, 0, sizeof c);
+    for (i = 0; i < 40; i++) {
+        s[i] = add_pilot(w, 10 + i, "P", WE_V2);
+        state_at(&m, 1, 0, north_of(la, (double)i * 0.3), lo, 100000, 0);
+        world_update(w, s[i], &m);
+    }
+    now = steps_round(w, NULL, now, &c);
+    now = steps_round(w, NULL, now + 1000, &c); /* settled: everyone sees everyone */
+    T_EQ_INT(world_get(w, s[0])->obs->visible, 39);
+    /* Mid-round: a newcomer. */
+    world_pass_step(w, NULL, now + 1000, 1000); /* a round starts */
+    world_pass_step(w, NULL, now + 1100, 1000);
+    T_ASSERT(!world_round_done(w));
+    x = add_pilot(w, 99, "NEW", WE_V2);
+    state_at(&m, 1, now + 1100, north_of(la, 3.0), lo, 100000, 0);
+    world_update(w, x, &m);
+    c.only = x + 1u;
+    c.binds = 0;
+    world_pass_step(w, NULL, now + 1133, 1000);
+    c.now = now + 1133;
+    world_each_change(w, on_change, &c);
+    T_EQ_INT(c.binds, 40);
+    e = world_get(w, x);
+    T_EQ_INT(e->obs->visible, 40);
+    T_ASSERT(e->demand_tier == V2_TIER_B || e->demand_tier == V2_TIER_A); /* 0.3 nm from the nearest */
+    c.only = 0;
+    /* A leaver mid-round: unbound by all 40 within the next round, its slot
+     * free only after. */
+    c.unbinds = 0;
+    world_remove(w, s[5], V2_UNBIND_LOGOFF);
+    now = steps_round(w, NULL, now + 1166, &c);   /* the rest of this round */
+    now = steps_round(w, NULL, now + 1000, &c);   /* the next round: everyone unbinds */
+    T_EQ_INT(c.unbinds, 40);
+    T_EQ_INT(c.last_reason, V2_UNBIND_LOGOFF);
+    n = add_pilot(w, 98, "REUSE", WE_V2);
+    T_ASSERT(n != s[5]); /* not yet: freed when the round after starts */
+    now = steps_round(w, NULL, now + 1000, &c);
+    T_EQ_INT(add_pilot(w, 97, "REUSE2", WE_V2), s[5]);
+    world_free(w);
+}
+
 void suite_world(void)
 {
     test_geometry();
@@ -806,4 +1055,7 @@ void suite_world(void)
     test_build_lsr();
     test_due();
     test_parallel_pass();
+    test_steps_equal_pass();
+    test_steps_closing();
+    test_steps_join_leave();
 }

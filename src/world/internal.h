@@ -11,6 +11,7 @@
 #define WORLD_LAT_CELLS 256u
 #define WORLD_LON_CELLS 512u
 #define WORLD_CELLS (WORLD_LAT_CELLS * WORLD_LON_CELLS)
+#define WORLD_JUMP_CM (10u * V2_NM_CM) /* a state this far from the pass's position: done out of turn */
 
 typedef struct {
     uint32_t *c;
@@ -71,7 +72,39 @@ struct world {
     uint32_t duelist_cap;
     world_scratch scratch[FJ_MAX_HELPERS + 1];
     world_stats st;
+    /* Incremental pass (world_pass_step). A round evaluates the positions
+     * and builds the grid and the scope index once, then works through the
+     * entities' demand (slots 0..dtotal) and the observers' tables (obs[])
+     * a share per step; pair geometry extrapolates each position from its
+     * time (ptime) to the step's. Priority slots (first state, reset
+     * tables, a jump) are done at the next step, out of turn. */
+    uint32_t *ptime;          /* [slot] network ms of plat/plon/palt */
+    uint8_t *pflag;           /* [slot] PF_* */
+    uint32_t *prio;
+    uint32_t nprio, capprio;
+    uint32_t *dlist, *olist;  /* the last step's entities (demand) and observers (tables) */
+    uint32_t ndlist, nolist, capdlist, capolist;
+    uint32_t nolist_prio;     /* olist[0..nolist_prio) were priority entries */
+    int round_on, round_done, round_ever;
+    uint32_t round_t0, dcur, dtotal, ocur;
+    uint32_t geom_now;        /* the step's time (pair geometry) */
+    uint32_t pairs_acc;
+    double round_acc_ms, round_max_ms;
 };
+
+/* world.pflag */
+#define PF_PRIO 0x01u /* queued in prio */
+#define PF_D 0x02u    /* in this step's dlist */
+#define PF_O 0x04u    /* in this step's olist */
+
+/* Queue a slot for the next step (loop thread). */
+void world_prio(world *w, uint32_t slot);
+/* Offset b - a in cm on the local tangent plane at the mean latitude
+ * (north, east, up); -1 when too far apart for it (then the distance is
+ * UINT32_MAX). */
+int world_delta_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t lat_b, uint32_t lon_b, int32_t alt_b,
+                   int64_t *dn, int64_t *de, int64_t *du);
+uint64_t world_isqrt(uint64_t x);
 
 long long world_clock_us(void);
 int world_list_reserve(world *w, uint32_t n);
