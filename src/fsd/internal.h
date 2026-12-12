@@ -205,6 +205,9 @@ struct fsd_server {
     struct auth_job *auth_wait, *auth_wait_tail;
     unsigned metar_inflight;
     int stopping;
+    int draining;
+    int shed;              /* refuse new logins (overload) */
+    fsd_stats st;          /* counters; the gauges are filled in by fsd_get_stats */
 };
 
 /* control.c */

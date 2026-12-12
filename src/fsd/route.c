@@ -5,6 +5,7 @@ typedef struct {
     fsd_server *srv;
     const char *p;
     size_t n;
+    unsigned long long count;
 } deliver_ctx;
 
 /* The registry has already matched the audience. */
@@ -12,8 +13,10 @@ static void deliver(session *from, session *to, void *vctx)
 {
     deliver_ctx *c = vctx;
     (void)from;
-    if (to->state == SESS_ONLINE)
+    if (to->state == SESS_ONLINE) {
         sess_queue(c->srv, to, c->p, c->n);
+        c->count++;
+    }
 }
 
 static unsigned need_of(audience who)
@@ -33,7 +36,9 @@ void route_ranged(fsd_server *srv, session *from, audience who, const char *p, s
     c.srv = srv;
     c.p = p;
     c.n = n;
+    c.count = 0;
     registry_each_in_range(srv->reg, from, need_of(who), deliver, &c);
+    srv->st.relayed += c.count;
 }
 
 void route_all(fsd_server *srv, session *from, audience who, const char *p, size_t n)
@@ -42,7 +47,9 @@ void route_all(fsd_server *srv, session *from, audience who, const char *p, size
     c.srv = srv;
     c.p = p;
     c.n = n;
+    c.count = 0;
     registry_each(srv->reg, from, need_of(who), deliver, &c);
+    srv->st.relayed += c.count;
 }
 
 void route_direct(fsd_server *srv, session *from, slice to, const char *p, size_t n)
@@ -52,5 +59,6 @@ void route_direct(fsd_server *srv, session *from, slice to, const char *p, size_
         sess_error(from, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
         return;
     }
+    srv->st.relayed++;
     sess_send(t, p, n);
 }
