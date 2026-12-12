@@ -35,7 +35,8 @@
     X(raft)         \
     X(raft_sim)     \
     X(cluster)      \
-    X(world)
+    X(world)        \
+    X(v2srv)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES
