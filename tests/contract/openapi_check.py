@@ -141,6 +141,24 @@ def main():
         tok, tid = b["data"]["token"], b["data"]["id"]
         s, b = call("GET", "/api/v1/tokens", token=tok)
         check("token list (via API token)", "/api/v1/tokens", "get", 200, s, b)
+        plan = {"callsign": "ctp1", "flight_rules": "I", "aircraft": "B738/L", "cruise_tas": "450",
+                "departure": "KSEA", "deptime": "1800", "altitude": "FL350", "arrival": "KJFK", "route": "DCT"}
+        s, b = call("POST", "/api/v1/flightplans", plan, at)
+        check("flight plan prefile", "/api/v1/flightplans", "post", 201, s, b)
+        s, b = call("POST", "/api/v1/flightplans", dict(plan, route="J1 SEA"), at)
+        check("flight plan replace", "/api/v1/flightplans", "post", 200, s, b)
+        s, b = call("POST", "/api/v1/flightplans", dict(plan, remarks="a:b"), at)
+        check("flight plan bad field", "/api/v1/flightplans", "post", 400, s, b)
+        s, b = call("GET", "/api/v1/flightplans", token=tok)
+        check("flight plan list", "/api/v1/flightplans", "get", 200, s, b)
+        s, b = call("GET", "/api/v1/flightplans/CTP1", token=at)
+        check("flight plan get", "/api/v1/flightplans/{callsign}", "get", 200, s, b)
+        if b.get("data", {}).get("route") != "J1 SEA":
+            print("FAIL flight plan get: route", b); failures_add()
+        s, b = call("DELETE", "/api/v1/flightplans/CTP1", token=at)
+        check("flight plan delete", "/api/v1/flightplans/{callsign}", "delete", 200, s, b)
+        s, b = call("GET", "/api/v1/flightplans/CTP1", token=at)
+        check("flight plan gone", "/api/v1/flightplans/{callsign}", "get", 404, s, b)
         s, b = call("POST", "/api/v1/config/createtoken", {"expiry_date_time": "2031-01-01T00:00:00.000Z"}, at)
         check("createtoken (legacy)", "/api/v1/config/createtoken", "post", 200, s, b)
 

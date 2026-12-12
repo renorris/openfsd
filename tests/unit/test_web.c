@@ -5,6 +5,8 @@
 #include <string.h>
 
 #include "app/auth.h"
+#include "app/plans.h"
+#include "fsd/control.h"
 #include "app/settings.h"
 #include "core/json.h"
 #include "store/store.h"
@@ -26,6 +28,7 @@ typedef struct {
     tstore ts; /* SQLite, or PostgreSQL when OPENFSD_TEST_PG is set (PG=1 builds) */
     settings *s;
     auth a;
+    app_plans ap;
     fsd_server *fsd;
     web *wb;
     http_server *http;
@@ -74,6 +77,9 @@ static int stack_start(stack *st)
     fc.server_version = "test";
     fc.auth = auth_fsd_callback;
     fc.auth_ctx = &st->a;
+    st->ap.d = st->d;
+    st->ap.relink_s = 86400;
+    app_fsd_plans(&st->ap, &fc.plans);
     st->fsd = fsd_server_start(&fc, st->l, st->w, &st->fsd_port);
     if (!st->fsd)
         return -1;
@@ -86,6 +92,7 @@ static int stack_start(stack *st)
     deps.a = &st->a;
     deps.version = "test";
     deps.trusted_proxy = "127.0.0.1"; /* lets tests pose as many clients via X-Forwarded-For */
+    deps.fp_relink_s = 86400;
     st->wb = web_new(&deps);
     http_config_defaults(&hc);
     hc.listen_addr = "127.0.0.1:0";
@@ -886,6 +893,129 @@ void suite_web(void)
         snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", t64);
         req(&st, "POST", "/api/v1/tokens", hdr, "{\"name\":\"one-more\"}", resp, sizeof resp);
         T_EQ_INT(status_of(resp), 409);
+    }
+
+    T_CASE("flight plans: prefile through the API, relinked at an FSD login, deleted");
+    {
+        char tok7[2048], ck[256], csrf[65], body[512];
+        store_user u7;
+        store_flightplan fp;
+        fsd_online o;
+        sock_t pc;
+        int round, linked = 0;
+        memset(&u7, 0, sizeof u7);
+        u7.cid = 7;
+        u7.network_rating = 1;
+        T_EQ_INT(auth_hash_password(slice_cstr("plan7pass"), u7.password_hash), 0);
+        T_EQ_INT(store_user_create(st.d, &u7), 0);
+        T_ASSERT(api_login(&st, 7, "plan7pass", tok7, NULL, sizeof tok7) == 0);
+        req(&st, "GET", "/api/v1/flightplans", "Content-Type: application/json\r\n", NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        snprintf(hdr, sizeof hdr, "Authorization: Bearer %s\r\nContent-Type: application/json\r\n", tok7);
+        req(&st, "POST", "/api/v1/flightplans", hdr,
+            "{\"callsign\":\"pln7\",\"flight_rules\":\"I\",\"aircraft\":\"B738/L\",\"cruise_tas\":\"450\","
+            "\"departure\":\"KSEA\",\"altitude\":\"FL350\",\"arrival\":\"KJFK\",\"route\":\"DCT\"}",
+            resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 201);
+        T_ASSERT(strstr(resp, "\"callsign\":\"PLN7\"") != NULL);
+        T_ASSERT(strstr(resp, "\"route\":\"DCT\"") != NULL);
+        T_ASSERT(strstr(resp, "\"relink_until\":\"") != NULL);
+        T_ASSERT(body_is_valid_json(resp));
+        req(&st, "POST", "/api/v1/flightplans", hdr,
+            "{\"callsign\":\"PLN7\",\"flight_rules\":\"I\",\"departure\":\"KSEA\",\"arrival\":\"KJFK\","
+            "\"route\":\"J1 SEA\",\"remarks\":\"/V/\"}",
+            resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        T_ASSERT(strstr(resp, "\"revision\":2") != NULL);
+        T_ASSERT(store_fp_get(st.d, 7, "PLN7", &fp) == 0 && fp.session_id == 0);
+        T_ASSERT(strstr(fp.plan, ":KSEA:") != NULL && strstr(fp.plan, ":KJFK:") != NULL);
+        /* the same checks as a filed plan */
+        req(&st, "POST", "/api/v1/flightplans", hdr, "{\"callsign\":\"X\",\"departure\":\"A\",\"arrival\":\"B\"}",
+            resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "POST", "/api/v1/flightplans", hdr,
+            "{\"callsign\":\"PLN9\",\"departure\":\"KSEA\",\"arrival\":\"KJFK\",\"remarks\":\"A:B\"}", resp,
+            sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "POST", "/api/v1/flightplans", hdr, "{\"callsign\":\"PLN9\",\"departure\":\"KSEA\"}", resp,
+            sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        req(&st, "POST", "/api/v1/flightplans", hdr,
+            "{\"callsign\":\"PLN9\",\"departure\":\"KSEA\",\"arrival\":\"KJFK\",\"route\":\"a\\u0001b\"}", resp,
+            sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        T_ASSERT(store_fp_get(st.d, 7, "PLN9", &fp) != 0);
+        req(&st, "GET", "/api/v1/flightplans", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        T_ASSERT(strstr(resp, "\"flightplans\":[{\"callsign\":\"PLN7\"") != NULL);
+        T_ASSERT(body_is_valid_json(resp));
+        req(&st, "GET", "/api/v1/flightplans/pln7", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        T_ASSERT(strstr(resp, "\"route\":\"J1 SEA\"") != NULL);
+        req(&st, "GET", "/api/v1/flightplans/NONE", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 404);
+        req(&st, "GET", "/api/v1/flightplans/bad:cs", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 404);
+        /* another account's plans are not visible to it */
+        T_EQ_INT(store_fp_get(st.d, 2, "PLN7", &fp) != 0, 1);
+
+        /* An FSD login with the callsign relinks it. */
+        pc = fsd_login(&st, "$IDPLN7:SERVER:de1e:Test:1:0:7:1\r\n#APPLN7:SERVER:7:plan7pass:1:101:2:Planner\r\n");
+        for (round = 0; round < 400 && !linked; round++) {
+            pump(&st, 1);
+            linked = fsd_find(st.fsd, slice_cstr("PLN7"), &o) == 0 && o.flight_plan != NULL &&
+                     strstr(o.flight_plan, "J1 SEA") != NULL;
+        }
+        T_ASSERT(linked);
+        sock_close(pc);
+        pump(&st, 20);
+        T_ASSERT(store_fp_get(st.d, 7, "PLN7", &fp) == 0 && fp.session_id != 0);
+
+        req(&st, "DELETE", "/api/v1/flightplans/PLN7", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        req(&st, "DELETE", "/api/v1/flightplans/PLN7", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 404);
+
+        /* The web form. */
+        req(&st, "POST", "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=7&password=plan7pass",
+            resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303);
+        {
+            const char *c = strstr(resp, "Set-Cookie: ");
+            size_t k = 0;
+            T_ASSERT(c != NULL);
+            if (c) {
+                c += strlen("Set-Cookie: ");
+                while (c[k] && c[k] != ';' && k < sizeof ck - 1)
+                    k++;
+            }
+            memcpy(ck, c ? c : "", k);
+            ck[k] = '\0';
+        }
+        snprintf(hdr, sizeof hdr, "Cookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\n", ck);
+        req(&st, "GET", "/flightplans", hdr, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        T_ASSERT(strstr(resp, "<h1>Flight plans</h1>") != NULL);
+        T_EQ_INT(csrf_of(resp, csrf), 0);
+        snprintf(body, sizeof body,
+                 "csrf=%s&callsign=pln8&flight_rules=V&aircraft=C172&departure=KBFI&arrival=KPAE&route=DCT&remarks=%%3Cb%%3E",
+                 csrf);
+        req(&st, "POST", "/flightplans", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303);
+        T_ASSERT(strstr(resp, "Location: /flightplans?msg=Flight") != NULL);
+        T_ASSERT(store_fp_get(st.d, 7, "PLN8", &fp) == 0 && strstr(fp.plan, ":KPAE:") != NULL);
+        req(&st, "GET", "/flightplans", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "PLN8") != NULL && strstr(resp, "<b>") == NULL);
+        snprintf(body, sizeof body, "csrf=%s&callsign=PLN8&departure=KBFI&arrival=KP:AE", csrf);
+        req(&st, "POST", "/flightplans", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        T_ASSERT(strstr(resp, "KP:AE") != NULL); /* the form keeps what was typed */
+        snprintf(body, sizeof body, "csrf=%s&callsign=PLN8", csrf);
+        req(&st, "POST", "/flightplans/delete", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 303);
+        T_ASSERT(store_fp_get(st.d, 7, "PLN8", &fp) != 0);
+        req(&st, "POST", "/flightplans/delete", hdr, "callsign=PLN7", resp, sizeof resp);
+        T_ASSERT(strstr(resp, "Location: /login") != NULL); /* no CSRF token */
     }
 
     T_CASE("security: FSD flight-plan fields cannot break the JSON feeds");

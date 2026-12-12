@@ -13,6 +13,8 @@
 #define MAX_TOKENS 64
 #define LIVE_MAX_DIRTY 2048
 #define MAX_TOKENS_PER_USER 50
+#define WEB_PLAN_FIELDS 15       /* a flight plan's fields (plans.c) */
+#define WEB_PLANS_PER_ACCOUNT 32 /* stored plans an account may hold */
 #define RATE_SLOTS 2048
 #define RATE_BURST 10.0          /* password attempts per IP ... */
 #define RATE_PER_SEC (10.0 / 60) /* ... refilled at 10 per minute */
@@ -108,8 +110,24 @@ struct wreq {
     store_user users[LIST_PAGE];
     int n, total, page;
     store_token toks[MAX_TOKENS];
+    store_flightplan fps[WEB_PLANS_PER_ACCOUNT];
+    void *extra; /* an endpoint's own malloc'd scratch, freed with the request */
     buf out;
 };
+
+/* plans.c: prefiled flight plans. The fields of a plan, in FSD order, by
+ * their API and form names. compose: callsign and fields (each
+ * NUL-terminated) -> the stored text (store_flightplan.plan), checked with
+ * the v2 and FSD plan rules (departure and arrival required); 0, or -1
+ * with *why. fields: the stored text back, each field NUL-terminated in
+ * text (cap: 2 * STORE_PLAN_MAX + WEB_PLAN_FIELDS holds any). */
+extern const char *const web_plan_names[WEB_PLAN_FIELDS];
+int web_plan_compose(const char *callsign, const char *const fields[WEB_PLAN_FIELDS], char *out, size_t cap,
+                     const char **why);
+int web_plan_fields(const char *callsign, const char *plan, char *text, size_t cap, const char *out[WEB_PLAN_FIELDS]);
+/* The viewer's plans still within their relink window into q->fps, q->n
+ * (worker). 0 or -1. */
+int web_plans_load(wreq *q);
 
 /* web.c */
 wreq *wreq_new(web *w, http_req *r, wreq_fn work, wreq_fn finish);

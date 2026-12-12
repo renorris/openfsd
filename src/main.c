@@ -1121,6 +1121,7 @@ static int server_main(int argc, char **argv)
         }
         deps.v2 = v2;
         deps.fsd_plaintext_public = fsd_public;
+        deps.fp_relink_s = ro.role == ROLE_EDGE ? 0 : relink_s;
         wb = web_new(&deps);
         if (wb == NULL)
             goto out;
