@@ -674,8 +674,12 @@ void edge_session(ctl_edge *e, int event, const v2srv_session_info *s)
                   : s->held ? CTL_SES_HELD : CTL_SES_DOWN;
     uint32_t now = ctl_now_ms(e->c), up = now;
     if (event == V2SRV_SESSION_UP) {
-        plane_session_local(e, s->id);
         if (s->resumed || !ctl_map_get(&e->up_at, s->id, &up)) {
+            /* It came online here just now. Not when its UP is only told
+             * again (registering with a new core leader): then a copy from
+             * another edge that is shadowed here must stay, for when this
+             * one, which it may have replaced, leaves. */
+            plane_session_local(e, s->id);
             up = now; /* a resume here is the newest copy */
             (void)ctl_map_put(&e->up_at, s->id, up);
         }
