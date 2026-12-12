@@ -97,7 +97,8 @@ copies the database safely while the server runs. See [operations](docs/operatio
 
 Several servers can share one replicated store (accounts, settings, sector ownership): three
 members, or two and a small witness, keep working when one fails. `openfsd cluster
-status|add|remove|transfer|rotate-key` manages the group. See [clustering](docs/clustering.md#operating-a-group).
+status|add|remove|transfer|rotate-key` manages the group, and `openfsd cluster seed` founds one from
+an existing server's database. See [clustering](docs/clustering.md#operating-a-group).
 
 A server grows into a network by adding **edges** near the users: `./openfsd serve --role edge
 --core LINK` on each new box. The existing server becomes the core without a migration, positions

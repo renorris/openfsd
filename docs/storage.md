@@ -50,10 +50,13 @@ copies identical through the group's Raft log (`src/cluster/replstore.c`, `rsm.c
   database, serialized, sent in chunks) and then the log.
 - Transactions spanning several calls are not atomic across the group: each write is its own
   entry. Nothing in openfsd relies on that except `openfsd migrate`, which loads into a
-  single-server SQLite file. A group cannot be founded from such a file today: a member's
-  `store.db` is removed and rebuilt from the snapshot and the log at every start.
+  single-server database, never into a group. A member's `store.db` is removed and rebuilt
+  from the snapshot and the log at every start, so copying a file there does nothing.
+- A group is founded from an existing database (SQLite or PostgreSQL) with
+  `openfsd cluster seed`, which makes it the group's first snapshot
+  ([clustering](clustering.md#founding-a-group-from-an-existing-database)).
 - Backups (`--backup-dir`) copy the member's local copy; any voter's copy is the whole
-  database.
+  database, and runs as a single server with `--db`.
 
 ## Configuration
 
@@ -140,6 +143,16 @@ wrote the PostgreSQL database
 
 Earlier releases' data (v1.0, the Go dev line, legacy exports) is imported into either
 backend the same way; see the README's Upgrading section.
+
+To and from the replicated store (a cluster group):
+
+| From | To | How |
+|---|---|---|
+| SQLite or PostgreSQL | a new group | `openfsd cluster seed SOURCE` on the first member, before its first start ([clustering](clustering.md#founding-a-group-from-an-existing-database)) |
+| a group | SQLite | a member's backup (`--backup-dir`, or `openfsd backup --db CLUSTER_DIR/store.db FILE`) is the database: `openfsd --db FILE` |
+| a group | PostgreSQL | that backup, then `openfsd migrate --db URL FILE` |
+
+[Deployment](deployment.md#changing-levels) lists every move between levels and backends.
 
 ## Flight plans
 

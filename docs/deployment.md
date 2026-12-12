@@ -1,7 +1,9 @@
 # Deployment
 
 openfsd is one binary. A deployment grows by starting more copies of it in other **roles**. It
-never needs a different program, a migration, or a change on the clients.
+never needs a different program or a change on the clients. The one step that touches the data,
+turning a single server into a redundant group, is one command of the same binary
+(`openfsd cluster seed`) that takes everything along; see [changing levels](#changing-levels).
 
 | Role | `--role` | What it does |
 |---|---|---|
@@ -113,6 +115,43 @@ By default an edge (`--relay-policy auto`) reaches edges of **other** regions th
 its own region when there is one, and edges of its own region directly. `always` uses relays for
 every peer, and `never` uses none. If a relay is lost, the edge switches to another relay, or goes
 direct, within a second.
+
+## Changing levels
+
+Every move between levels and between storage backends, with the same binary. What clients see
+depends on three things:
+
+- **The join link** is `openfsd://HOST:PORT#KEY`: the v2 public host, the v2 port and the public
+  half of the v2 static key (`openfsd-v2.key`, or `--v2-key FILE`). A server that keeps all three
+  keeps its link. Keep the key file with the database when a server moves.
+- **Resume tokens** last 2 minutes after a connection drops and each works once per server. A
+  server verifies the tokens signed with its own key (derived from its v2 static key) and, in a
+  group, those signed with the group's replicated token keys. A client whose token is refused
+  logs in again with its stored password; nothing is weakened to carry tokens across.
+- **Plaintext FSD clients** (`--fsd-legacy`, or through `openfsd link`) have no tokens: they
+  reconnect after any restart. `openfsd link` does it by itself and resumes on the v2 side.
+
+| From → to | Commands | Automatic | By hand | Downtime | Clients see |
+|---|---|---|---|---|---|
+| 0 ↔ 1 (LAN ↔ internet) | restart with the public `--v2-public-host` (and without `--fsd-legacy` for the internet) | everything else | DNS, port forwarding | one restart | a new join link if the host changed; same link otherwise; sessions resume |
+| 1 ↔ 2 (bigger box, same host) | restart | threads size themselves to the CPU | none | one restart | same link; sessions resume |
+| 1/2 to another machine | `openfsd backup FILE` on the old box (or stop it and copy the file); copy `FILE` and `openfsd-v2.key`; `openfsd --db FILE --v2-key openfsd-v2.key` on the new one | all data | copy two files, move DNS | stop → start on the new box | same link if the host name and port move; tokens resume if they reach the new box within 2 minutes |
+| single server → group (redundant 1/2) | stop it; `openfsd cluster seed openfsd.db --cluster-id … --node-id 1 --peers …`; start node 1 with its old `--v2-key`, host and port; start the others with empty directories | every table, verified row for row; the snapshot to the other members; their promotion to voters | keys and `--peers` for every member ([clustering](clustering.md#founding-a-group-from-an-existing-database)) | stop → node 1 ready: 2.7 s seed for 50,000 accounts, plus its start | node 1 keeps the link, and its own sessions resume there. Tokens are refused on the other members: log in again. Each member has its own link |
+| PostgreSQL single server → group | as above with `openfsd cluster seed postgres://…` (a `make PG=1` binary) | same; an older schema is migrated in place | same | same | same |
+| group → single server (SQLite) | stop every member but the leader; when `openfsd cluster status` shows `applied` equal to `commit`, `openfsd backup --db CLUSTER_DIR/store.db FILE`; stop it; `openfsd --db FILE --v2-key KEY` | all data | the order of stops | stop → start | the link of the member whose key, host and port the server takes. Tokens are signed by the group: log in again |
+| group → PostgreSQL single server | the backup above, then `openfsd migrate --db postgres://… FILE` | every table, verified | create the empty database | as above plus the copy (1 min 51 s to a remote PostgreSQL for 50,000 accounts and 40,000 audit rows) | as above |
+| SQLite ↔ PostgreSQL (single server) | stop; `openfsd migrate --db TARGET SOURCE`; start with `--db TARGET` | every table, verified | create the empty database | the copy | same link (same key); sessions resume within 2 minutes |
+| 1/2 → 3 (edges) | restart the server with `--edge-keys`; start each edge with `--role edge --core LINK` ([above](#level-3-from-one-server-to-a-few-regions)) | edge registration, the edge list | edge keys, DNS for edges | one restart of the server | same link; sessions resume; new logins get the edge list |
+| 3 → 1/2 | stop the edges | their clients fail over | none | none | clients of a stopped edge move to another edge or the all-in-one |
+| one core → core group (3, 4) | seed the group from the core's database as above, node 1 keeping the core's key, host and port; restart each edge with every node in `--core` | as above | the edges' `--core` lists | the core's stop → node 1 ready (edges keep their clients meanwhile) | clients of an edge being restarted resume on another edge |
+| core group → one core | as group → single server; restart the edges with the one `--core` | as above | as above | as above | as above |
+| 3 → 4 (relays) | start `--role relay`; give edges `--region` | edges use relays of their region | relay keys in `--edge-keys` | none for relays; one restart per edge | clients of a restarting edge resume elsewhere |
+| 4 → 3 | stop the relays | edges go direct within a second | none | none | nothing |
+| a group that lost its majority for good → a new group | `openfsd cluster seed` from the newest backup or a survivor's copy, under a new `--cluster-id` ([runbook](runbook.md#restore-from-a-backup)) | as seeding | choose the survivor, move old directories aside | until the new group's node 1 is ready | writes after the backup are lost; tokens refused (the group's token key is new): log in again |
+
+Not supported: loading data into a group that already runs (seed founds a new group; a group
+takes writes only through its leader), and running a group on PostgreSQL (a group replicates its
+own SQLite copies; PostgreSQL's redundancy is its own, see [storage](storage.md)).
 
 ## Options
 

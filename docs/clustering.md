@@ -96,9 +96,77 @@ same port and are accepted from any member's key.
 A member waits at startup until its copy has every committed write
 (a linearizable barrier) before it opens its FSD and web ports.
 
+### Founding a group from an existing database
+
+A single server's data (SQLite, or PostgreSQL/YugabyteDB with a `PG=1`
+build), or a backup of it or of a group member, becomes a new group's first
+state with `openfsd cluster seed`. Run it once, on the first member, before
+that member's first start:
+
+```
+openfsd cluster seed /var/lib/openfsd/openfsd.db \
+    --cluster-id net --node-id 1 --peers "$PEERS" --cluster-dir /var/lib/openfsd/cluster
+```
+
+1. Create every member's key and write `--peers` as for any group (above).
+2. Stop the single server: writes it takes after the seed are not copied.
+3. Run `openfsd cluster seed SOURCE` on member 1's host with its flags. It
+   copies every table of `store_tables[]` (accounts with their CIDs and
+   password hashes, settings and the JWT secret, web sessions, API tokens,
+   flight plans, sectors, bookings, bans, blocks, the audit log) into
+   `cluster/store.db`, reads both sides back and compares every row, and
+   writes the result as the group's first snapshot (`raft.snap`), with
+   member 1 as its only voter and every `--peers` entry in the member
+   directory. It prints the row counts.
+4. Start member 1 (`--cluster-bootstrap` is harmless: the node has a log).
+   It elects itself, creates the token-signing key, and adds the other
+   members of the directory one at a time: as a learner, then the snapshot,
+   then a promotion.
+5. Start the other members with empty directories and **without**
+   `--cluster-bootstrap`. They wait until member 1 adds them, then catch up
+   from the snapshot. `openfsd cluster status` shows every member a `voter`
+   with `match` equal to `commit` when it is done.
+
+The source is only read. A SQLite source is copied with the online backup
+API first (so it may be a running server's file, though its later writes are
+lost) and an older schema is migrated on that copy; a newer schema than the
+binary's, a database of an earlier release (convert it with
+`openfsd migrate`) and a file without openfsd data are refused. A PostgreSQL
+source with an older schema is migrated in place, as starting this
+release's server on it would.
+
+The seed refuses to run when:
+
+- the member's `--cluster-dir` already holds a Raft log: a group is seeded
+  once. There is no way to load data into an existing group;
+- member 1 is running (it would race the seed);
+- another member of `--peers` answers with a log of its own: a group with
+  this `--cluster-id` exists already. Seed a new group under a new id;
+- member 1 is not a voter in `--peers`;
+- the database does not fit in a snapshot (256 MiB serialized).
+
+The snapshot is in term 2, so a member that was wrongly started with
+`--cluster-bootstrap` (whose first entry is in term 1) can never match the
+seeded log: it is refused rather than mixed in. Do not do it anyway: a
+majority of such members would found a second, empty group.
+
+Measured on an 8-vCPU VM, a single server with 50,000 accounts,
+5,000 flight plans and 5,000 audit rows (a 7.3 MB database): the seed took
+2.4-2.8 s in 5 runs, about 1 s of it waiting for the other members to answer
+(they are not running yet), at 26-28 MB peak memory; the three members were
+voters and caught up 3.3-3.8 s after member 1 started. With 500,000 accounts
+(a 73 MB database) the seed took 17 s at 154 MB peak memory, and a second
+member received the snapshot and was promoted 3 s after it was added.
+Peak memory is about twice the database size (its serialized image and the
+snapshot file's buffer), the same as any snapshot of that group.
+
+The same command founds a new group after the loss of a majority: see the
+[runbook](runbook.md#restore-from-a-backup).
+
 ### Adding, removing, replacing
 
 ```
+openfsd cluster seed     SOURCE --node-id 1  # found a group from a database (above)
 openfsd cluster status   [--node N]          # the group as N sees it (JSON)
 openfsd cluster add      4@10.0.0.4:7100#<key4>/voter
 openfsd cluster remove   2
@@ -141,7 +209,9 @@ member that answers and follows "not leader" answers to the leader.
   writes (`503` with the reason), sector claims, settings changes. `/readyz` is
   not ready with the reason `cluster: no leader known (read-only)`, and its
   `cluster` object shows `"writable": false`. When the majority returns, a
-  leader is elected and writes resume; nothing needs restarting.
+  leader is elected and writes resume; nothing needs restarting. If it never
+  returns, seed a new group from a survivor's latest backup
+  ([runbook](runbook.md#restore-from-a-backup)).
 - **A paused or partitioned leader** loses its lease after one election
   timeout and stops granting authority (Check Quorum), so the other side can
   elect a new leader without two members acting as leader in one term.
@@ -201,6 +271,13 @@ writer), December 2026:
 | `spare` | 3 voters + spare, `--cluster-spare-after 10s`: `kill -9` a voter | 0.50 s | spare promoted 11.1 s after the kill, the dead voter demoted at 11.5 s; a second voter then killed, the group kept writing |
 | `witness` | 2 voters + witness: `kill -9` the leader, later the witness too | 1.71 s for the leader; read-only while both were down | the survivor refused writes and linearizable reads, served local reads, `/readyz` not ready; writing again 1.6 s after the restart |
 | `readonly` | 3 voters: `kill -9` two | read-only until they return | API login `503` with the reason, probe as above; writing again within 2 s of the restart |
+| `seed` | a single server with 50,000 accounts, settings, sessions, tokens, flight plans, bookings, bans, blocks and audit rows; `cluster seed` from its file; 3 members; `kill -9` the leader | 1.3-2.2 s in 5 runs after the fix below (3.1-3.9 s in 4 runs before it) | every table on every member equal to the source; node 1 serves the old join link; API logins on every member; data intact on the new leader; a member's backup runs as a single server and, through `openfsd migrate`, in PostgreSQL; a group seeded from that PostgreSQL database |
+
+The `seed` drill found that members which joined as learners kept a
+learner's election timeout (three times a voter's) after their promotion,
+until their next election: the first failover of a group that grew by
+`cluster add` (or by seeding) took 3-4 s. The timeout now follows the
+member's current kind.
 
 Failover (a client's write stalled by the loss of the leader) is 1.2-1.7 s
 against a target of 5 s: one election timeout to notice, a PreVote and vote
