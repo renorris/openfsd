@@ -61,7 +61,12 @@ LDLIBS  ?= -lm -lpthread
 BIN     ?= openfsd
 
 # First-party library sources (everything except the process entry point).
-LIB_SRC  = $(sort $(wildcard src/*/*.c src/*/*/*.c))
+# src/gui/ is the GUI client's (make client): never in the server binary.
+LIB_SRC  = $(filter-out src/gui/%,$(sort $(wildcard src/*/*.c src/*/*/*.c)))
+# The GUI client's headless half (view model, settings, session, PNG): pure
+# or socket code only, so the unit tests link it; the window half is below.
+GUI_CORE_SRC = src/gui/model.c src/gui/png.c src/gui/settings.c
+GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 
 # AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
 ifeq ($(XDP),1)
@@ -126,7 +131,7 @@ $(VARIANT): FORCE
 $(BIN): $(MAIN_OBJ) $(LIB_OBJ) $(VARIANT)
 	$(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
-$(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(LIB_OBJ)
+$(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(GUI_CORE_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 test: $(BUILD)/unit-tests
@@ -332,12 +337,12 @@ crash-test: $(BIN)
 hygiene:
 	@! git ls-files | grep -E '\.(exe|dll|db|db-wal|db-shm|db-journal|sqlite3?|pem|key|p12)$$|^\.research/|^docs/(design|research|security)/|(^|/)\.env(\..*)?$$' || \
 	    (echo "hygiene: binaries, databases, secrets, .research or private docs tracked" && false)
-	@! grep -nE '\b(strcpy|strcat|sprintf|vsprintf|gets|atoi|atol|strtok)\s*\(' $(LIB_SRC) src/main.c || \
+	@! grep -nE '\b(strcpy|strcat|sprintf|vsprintf|gets|atoi|atol|strtok)\s*\(' $(LIB_SRC) src/main.c $(wildcard src/gui/*.c) || \
 	    (echo "hygiene: banned libc call (see AGENTS.md)" && false)
 
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
          $(CDRV_OBJ:.o=.d)
