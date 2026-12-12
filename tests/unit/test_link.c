@@ -6,6 +6,7 @@
  * vatSys-like sessions replayed through link -> v2 server -> link and
  * through openfsd's FSD server directly, diffing what each client receives
  * (docs/link.md, "What each client sees"). */
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -984,6 +985,87 @@ static void test_link_restart_atc(int lose_state)
     }
     T_ASSERT(lt_count(a, mark, "%EDDF_APP:20000:5:150:") >= 3);
     T_EQ_INT(lt_count(a, mark, "%EDDF_APP:99998:"), 0);
+    lh_free(&h);
+}
+
+/* The latitude of the newest "@N:<cs>:" line t received from offset k on; -1 if none. */
+static double lt_last_lat(const lt *t, size_t k, const char *cs)
+{
+    char prefix[32];
+    size_t plen;
+    double lat = -1.0;
+    snprintf(prefix, sizeof prefix, "@N:%s:", cs);
+    plen = strlen(prefix);
+    while (k < t->rx.len) {
+        const char *nl = memchr(t->rx.p + k, '\n', t->rx.len - k);
+        size_t end = nl ? (size_t)(nl - t->rx.p) : t->rx.len;
+        if (end - k > plen && memcmp(t->rx.p + k, prefix, plen) == 0) {
+            char line[128]; /* rx is not NUL-terminated */
+            size_t n = end - k - plen < sizeof line - 1u ? end - k - plen : sizeof line - 1u;
+            double la;
+            memcpy(line, t->rx.p + k + plen, n);
+            line[n] = '\0';
+            if (sscanf(line, "%*d:%*d:%lf", &la) == 1)
+                lat = la;
+        }
+        k = end + 1u;
+    }
+    return lat;
+}
+
+/* Motion across a server restart (resume): the others keep seeing a moving
+ * aircraft where it is. Network time is anchored at Unix time (net_epoch), as
+ * on every real server, so it is days from the links' own clocks. The sender's
+ * next position reaches its link while the new connection has no time sample
+ * yet; the client core used to answer with the link's own clock then, so the
+ * position was stamped days in the past and every model ran it to the
+ * 5-minute horizon (20 nm ahead at 250 kt), until the server's jump check let
+ * the truth back in about a minute later. */
+static void test_link_restart_motion(void)
+{
+    lh h;
+    lt *a, *b;
+    int i, n = 0;
+    double lat = 50.0, worst = 0.0;
+    T_CASE("link: a moving aircraft stays where it is across a server restart (Unix-epoch network time)");
+    lh_init(&h, 20u);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.cfg.net_epoch = 1;
+    lh_server(&h);
+    a = lh_link(&h, 0);
+    b = lh_link(&h, 0);
+    lt_login(a, "$IDDLH1:SERVER:de1e:vPilot:3:8:1003:12345", "#APDLH1:SERVER:1003:pw:1:101:16:Pilot A");
+    lt_login(b, "$IDBAW1:SERVER:de1e:vPilot:3:8:1004:12345", "#APBAW1:SERVER:1004:pw:1:101:16:Pilot B");
+    lh_run(&h, 3 * SEC);
+    for (i = 0; i < 32; i++) { /* north at 250 kt: 0.00578 degrees each 5 s */
+        size_t k = a->rx.len;
+        double seen;
+        pilot_at(a, "DLH1", 50.0, 8.1, 3000, 01200);
+        lt_send(b, "@N:BAW1:1201:1:%.7f:8.0000000:5000:250:0:0", lat);
+        lh_run(&h, 5 * SEC);
+        seen = lt_last_lat(a, k, "BAW1");
+        if (i > 15 && seen > 0) { /* from the first position after the restart on */
+            double d = fabs(seen - lat) * 60.0;
+            if (d > worst)
+                worst = d;
+            n++;
+        }
+        lat += 0.00578;
+        if (i == 15) { /* kill -9 and start again 3 s later */
+            h.sn->ep = NULL;
+            v2srv_stop(h.v);
+            h.v = NULL;
+            lh_run(&h, 3 * SEC);
+            lat += 0.00347;
+            lh_server(&h);
+        }
+    }
+    T_ASSERT(lnk_online(a->l) && lnk_online(b->l));
+    T_ASSERT(n >= 14);
+    if (worst >= 1.0)
+        fprintf(stderr, "  worst error after the restart: %.2f nm\n", worst);
+    T_ASSERT(worst < 1.0); /* the receiver's 5 s FSD cadence alone: up to 0.35 nm */
     lh_free(&h);
 }
 
@@ -2022,6 +2104,7 @@ void suite_link(void)
     test_link_restart(1);
     test_link_restart_atc(0);
     test_link_restart_atc(1);
+    test_link_restart_motion();
     test_resume_file();
     test_client_resume();
     test_link_resume();

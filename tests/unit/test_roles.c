@@ -906,9 +906,55 @@ static void test_failover(void)
     term = t->sector_term[0];
     T_ASSERT(b->edge_lists >= 1);
     bs = b->session;
+    {
+        int i; /* a WAN's delay, so the failover's handshake takes time */
+        for (i = 0; i < r.nn; i++)
+            r.n[i].sn->out.delay_us = 20 * MS;
+        for (i = 0; i < r.nc; i++)
+            r.c[i].n->out.delay_us = 20 * MS;
+    }
+    run_for(&r, 1 * SEC);
     crash_at = r.sm.now;
     node_crash(n2);
-    run_for(&r, 10 * SEC);
+    {
+        /* Through the failover b's network time holds, and so does where it
+         * shows a. Its new connection starts without a time sample, and its
+         * own clock is days from network time (Unix-anchored): stamped or
+         * evaluated with that, a state is minutes off (the model's 5-minute
+         * horizon) or frozen. */
+        uint64_t end = r.sm.now + 10 * SEC;
+        int64_t worst_ms = 0;
+        uint32_t worst_cm = 0;
+        int shown = 0;
+        while (r.sm.now < end) {
+            int64_t want = ((int64_t)node_clock(n1) + v2srv_net_offset_us(n1->v)) / 1000;
+            int64_t d = (int64_t)(int32_t)(v2c_network_ms(b->c, sim_node_now(b->n)) - (uint32_t)want);
+            v2c_aircraft *ac = v2c_find_session(b->c, a->session);
+            v2_pose p;
+            if (d < 0)
+                d = -d;
+            if (d > worst_ms)
+                worst_ms = d;
+            if (ac != NULL && v2c_pose(b->c, ac, sim_node_now(b->n), &p) == 0) {
+                v2_motion tm;
+                v2_pose tp;
+                uint32_t e;
+                truth_at(a, sim_node_now(a->n), &tm);
+                v2_pose_of(&tm, &tp);
+                e = v2_dist_cm(&p, &tp, 1);
+                if (e > worst_cm)
+                    worst_cm = e;
+                shown++;
+            }
+            run_for(&r, 5 * MS);
+        }
+        if (verbose())
+            fprintf(stderr, "roles: failover: network time within %lld ms, a shown within %u cm (%d samples)\n",
+                    (long long)worst_ms, (unsigned)worst_cm, shown);
+        T_ASSERT(worst_ms < 50);
+        T_ASSERT(shown > 1000);
+        T_ASSERT(worst_cm < 5000); /* a straight flight: the model keeps it to metres */
+    }
     T_ASSERT(v2c_online(b->c));
     T_EQ_INT((long long)b->session, (long long)bs); /* same session */
     T_EQ_INT(b->resumed, 1);
