@@ -101,6 +101,11 @@ typedef struct {
     uint32_t best;
     int32_t closing;
     uint32_t range;
+    /* peer to peer: observers that get self directly do not set its demand */
+    const uint32_t *direct;
+    unsigned ndirect;
+    uint32_t best_all;
+    int32_t closing_all;
 } near_ctx;
 
 static void near_visit(void *ud, uint32_t s)
@@ -110,10 +115,20 @@ static void near_visit(void *ud, uint32_t s)
     const world_ent *o = &w->e[s];
     uint32_t d;
     int32_t cl;
+    unsigned i;
     if (s == n->self || !(o->flags & (WE_V2 | WE_FSD)) || (o->flags & WE_DYING) || !w->phave[s] || is_display(o))
         return;
     d = pair_geom(w, n->self, s, &cl);
-    if (d < n->best && d < n->range) {
+    if (d >= n->range)
+        return;
+    if (d < n->best_all) {
+        n->best_all = d;
+        n->closing_all = cl;
+    }
+    for (i = 0; i < n->ndirect; i++)
+        if (n->direct[i] == s)
+            return;
+    if (d < n->best) {
         n->best = d;
         n->closing = cl;
     }
@@ -139,6 +154,10 @@ static void demand_task(void *vctx, size_t a, size_t b, unsigned worker)
         n.best = UINT32_MAX;
         n.closing = 0;
         n.range = hyst(w, w->cfg.pilot_range_cm);
+        n.direct = e->direct;
+        n.ndirect = e->direct ? e->ndirect : 0u;
+        n.best_all = UINT32_MAX;
+        n.closing_all = 0;
         world_grid_each(w, w->plat[s], w->plon[s], n.range, near_visit, &n);
         /* Scopes that see it. */
         r->atc_seen = 0;
@@ -158,6 +177,8 @@ static void demand_task(void *vctx, size_t a, size_t b, unsigned worker)
             }
         }
         tier = n.best == UINT32_MAX ? V2_TIER_NOBODY : v2_tier_select(n.best, n.closing, e->demand_tier);
+        if (n.ndirect > 0 && n.best_all < n.best && tier > V2_TIER_E)
+            tier = V2_TIER_E; /* a floor while peers are direct: the edge can spot-check them and take over */
         r->tier = (uint8_t)tier;
         r->nearest = n.best;
         v2_demand_default(tier, n.best, &r->next);
@@ -168,6 +189,13 @@ static void demand_task(void *vctx, size_t a, size_t b, unsigned worker)
             r->want |= (uint8_t)(1u << V2_TIER_ATC);
         }
         r->next.seq = e->demand.seq;
+        if (n.ndirect > 0 && n.best_all < n.best) {
+            /* A direct peer is nearer than anyone else: its tier's views are
+             * still kept (it sees the entity from what the entity sends). */
+            int vt = v2_tier_select(n.best_all, n.closing_all, V2_TIER_NOBODY);
+            if (vt < tier)
+                tier = vt;
+        }
         if (tier <= V2_TIER_E) {
             int t0 = tier > V2_TIER_A ? tier - 1 : V2_TIER_A, t;
             for (t = t0; t <= V2_TIER_E; t++)
