@@ -507,6 +507,12 @@ int gb_render(gb *b, buf *shot)
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
             glReadBuffer(GL_BACK);
             glReadPixels(0, 0, fw, fh, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            {
+                /* the window is opaque: blending leaves partial alpha in the buffer */
+                size_t k, n = (size_t)fw * (size_t)fh;
+                for (k = 0; k < n; k++)
+                    px[4u * k + 3u] = 255;
+            }
             if (gpng_encode(shot, px, (uint32_t)fw, (uint32_t)fh, 1) != 0)
                 rc = -1;
             free(px);
