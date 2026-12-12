@@ -146,6 +146,7 @@ static void usage(FILE *out)
           "  --listen ADDR            where the FSD client connects (127.0.0.1:6809);\n"
           "                           loopback addresses only\n"
           "  --p2p off|group|nearby   direct peer-to-peer traffic (asked once, then stored)\n"
+          "  --p2p-group CODE         the code your group shares, for --p2p group (stored)\n"
           "  --state DIR              device key and settings (~/.openfsd-link,\n"
           "                           %APPDATA%\\openfsd-link on Windows)\n"
           "  --device-name NAME       how this computer is listed on the server\n"
@@ -1117,6 +1118,36 @@ static int default_state_dir(char *out, size_t cap)
     return 0;
 }
 
+/* The group code for "my group" (docs/p2p.md): 1 to 32 printable
+ * characters, no spaces or colons. 0 valid. */
+static int p2p_group_ok(const char *g)
+{
+    size_t i, n = strlen(g);
+    if (n == 0 || n > 32)
+        return -1;
+    for (i = 0; i < n; i++)
+        if ((unsigned char)g[i] < 0x21 || (unsigned char)g[i] > 0x7e || g[i] == ':')
+            return -1;
+    return 0;
+}
+
+/* Ask for the group code on a terminal. 0 and out, or -1. */
+static int ask_p2p_group(char *out, size_t cap)
+{
+    char line[64];
+    fputs("Group code (the same for everyone in your group, up to 32 characters, no spaces): ", stdout);
+    fflush(stdout);
+    if (fgets(line, sizeof line, stdin) == NULL)
+        return -1;
+    line[strcspn(line, "\r\n")] = '\0';
+    if (p2p_group_ok(line) != 0 || strlen(line) >= cap) {
+        fputs("not a valid code; peer to peer stays off until you give one with --p2p-group\n", stdout);
+        return -1;
+    }
+    memcpy(out, line, strlen(line) + 1u);
+    return 0;
+}
+
 /* Ask once whether to use P2P; never assume yes. -1: no answer. */
 static int ask_p2p(void)
 {
@@ -1148,7 +1179,7 @@ static int link_main(int argc, char **argv)
     olink *k;
     lnk_state st;
     char err[256], state_dir[1024];
-    const char *listen_addr = "127.0.0.1:6809", *state = NULL;
+    const char *listen_addr = "127.0.0.1:6809", *state = NULL, *p2p_group = NULL;
     int i, p2p = OLINK_P2P_UNSET, rc = 0;
     log_level lvl = LOG_INFO;
     st.p2p = LNK_P2P_UNSET;
@@ -1170,6 +1201,13 @@ static int link_main(int argc, char **argv)
                 fputs("openfsd link: --p2p takes off, group or nearby\n", stderr);
                 return 2;
             }
+            i++;
+        } else if (val && strcmp(arg, "--p2p-group") == 0) {
+            if (p2p_group_ok(val) != 0) {
+                fputs("openfsd link: --p2p-group takes 1 to 32 printable characters, no spaces or colons\n", stderr);
+                return 2;
+            }
+            p2p_group = val;
             i++;
         } else if (val && strcmp(arg, "--state") == 0) {
             state = val;
@@ -1212,6 +1250,22 @@ static int link_main(int argc, char **argv)
         p2p = ask_p2p(); /* stored by olink_new */
     } else if (p2p == OLINK_P2P_UNSET && st.p2p == LNK_P2P_UNSET) {
         log_info("link: peer-to-peer not chosen (off); run interactively once, or pass --p2p");
+    }
+    /* "My group" needs a code: given, stored, or asked for now. */
+    if (lnk_state_load(&st, state) == 0) {
+        int mode = p2p != OLINK_P2P_UNSET ? p2p : st.p2p;
+        int changed = 0;
+        if (p2p_group != NULL && strcmp(p2p_group, st.p2p_group) != 0) {
+            memcpy(st.p2p_group, p2p_group, strlen(p2p_group) + 1u);
+            changed = 1;
+        } else if (mode == OLINK_P2P_GROUP && st.p2p_group[0] == '\0') {
+            if (stdin_is_terminal() && ask_p2p_group(st.p2p_group, sizeof st.p2p_group) == 0)
+                changed = 1;
+            else
+                log_warn("link: peer to peer \"my group\" needs a group code: pass --p2p-group CODE");
+        }
+        if (changed && lnk_state_save(&st) != 0)
+            return 1;
     }
     cfg.p2p = p2p;
     k = olink_new(&cfg, err, sizeof err);

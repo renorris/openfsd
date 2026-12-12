@@ -394,6 +394,7 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
         k->have_state = 1;
         k->lc.device_secret = k->dev;
         k->lc.device_name = cfg->device_name ? cfg->device_name : "openfsd link";
+        k->lc.p2p_group = k->st.p2p_group;
         if (cfg->p2p == OLINK_P2P_UNSET)
             k->lc.p2p = k->st.p2p;
         else if (k->st.p2p != cfg->p2p) {
