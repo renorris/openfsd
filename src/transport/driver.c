@@ -24,6 +24,8 @@ struct tp_driver {
     uint8_t rxbuf[UDP_BATCH][V2_MAX_PACKET + 1]; /* +1: anything longer is not ours */
     uint8_t *grobuf; /* GRO_MSGS x UDP_GRO_BUF when the socket coalesces (UDP_FEAT_GRO) */
     tp_driver_stats st;
+    int (*admit)(void *ud, const tp_addr *from);
+    void *admit_ud;
 };
 
 uint64_t tp_driver_now(void) { return (uint64_t)loop_now_us(); }
@@ -170,7 +172,7 @@ static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
                     size_t n = m[i].len - off < seg ? m[i].len - off : seg;
                     d->st.rx_datagrams++;
                     total++;
-                    if (n <= V2_MAX_PACKET)
+                    if (n <= V2_MAX_PACKET && (d->admit == NULL || d->admit(d->admit_ud, &from)))
                         tp_endpoint_receive(d->ep, now, &from, m[i].buf + off, n);
                     off += n;
                 }
@@ -239,6 +241,12 @@ int tp_driver_timeout_ms(const tp_driver *d)
         return 0;
     ms = (next - now + 999u) / 1000u;
     return ms > 1000u ? 1000 : (int)ms;
+}
+
+void tp_driver_set_filter(tp_driver *d, int (*admit)(void *ud, const tp_addr *from), void *ud)
+{
+    d->admit = admit;
+    d->admit_ud = ud;
 }
 
 const udp_sock *tp_driver_socket(const tp_driver *d) { return &d->sock; }
