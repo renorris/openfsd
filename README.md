@@ -130,6 +130,8 @@ On Windows, `run-windows.bat` starts `openfsd.exe` with its database alongside.
 - [openfsd link](docs/link.md): connect vPilot, xPilot, VRC or vatSys to a v2 network
   (`openfsd link openfsd://host:port#key`, then point the client at 127.0.0.1), and liblink
   (`make liblink`), the same as a library.
+- [openfsd client](docs/client.md): a desktop observer client for v2 networks (`make client`): live
+  traffic map, chat, flight plans and callsign search, in a native window.
 - [Peer to peer](docs/p2p.md): server-vetted direct links between nearby pilots who both opt in.
 - [Deployment](docs/deployment.md): from one server to edges in several regions, a core group and
   relays (`--role edge|core|relay`), failure behaviour and measured recovery times.
