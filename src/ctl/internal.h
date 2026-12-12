@@ -53,6 +53,9 @@ struct ctl_link {
     int opener;                  /* we opened it */
     int up;                      /* established */
     int dead;                    /* closed: freed at the next sweep */
+    int tp_held;                 /* accepted, not yet established: its connection (not known to
+                                  * us until then) points here, so it is not freed before the
+                                  * transport says ESTABLISHED or CLOSED */
     ctl_hello hello;             /* the far end's hello (accepted), or ours (opened) */
     uint8_t remote_key[32];
     uint64_t opened_us;
