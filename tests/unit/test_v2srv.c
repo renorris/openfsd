@@ -997,7 +997,7 @@ static void test_busy(void)
 static void test_session_limits(void)
 {
     h2 h;
-    tcl *a1, *a2, *a3, *b, *c, *w[5];
+    tcl *a1, *a2, *a3, *b, *c;
     held_logins hl;
     v2srv_stats st;
     tp_addr nat = sim_addr4(10, 0, 9, 1, 0);
@@ -1068,10 +1068,10 @@ static void test_session_limits(void)
     h_restart(&h);
     client_ip = &nat;
     for (i = 0; i < 4; i++) {
-        w[i] = h_client(&h, 1004 + i, "pw", "WAIT", V2_ROLE_PILOT, 1);
+        (void)h_client(&h, 1004 + i, "pw", "WAIT", V2_ROLE_PILOT, 1);
         run_for(&h, 1 * SEC);
     }
-    w[4] = h_client(&h, 1009, "pw", "WAIT5", V2_ROLE_PILOT, 1);
+    (void)h_client(&h, 1009, "pw", "WAIT5", V2_ROLE_PILOT, 1);
     client_ip = NULL;
     run_for(&h, 2 * SEC);
     T_EQ_INT(hl.n, 4);
