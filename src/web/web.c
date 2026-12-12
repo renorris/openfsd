@@ -657,5 +657,6 @@ void wreq_free(wreq *q)
     if (q->pw_job)
         q->w->pw_inflight--;
     buf_free(&q->out);
+    free(q->extra);
     free(q);
 }

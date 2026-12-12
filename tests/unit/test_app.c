@@ -346,6 +346,64 @@ static void test_db_newer_schema(void)
     remove(path);
 }
 
+/* Schema 6: plans by (cid, callsign). A schema 5 file with plans per
+ * session keeps the newest of each account's label, and its ID counter. */
+static void test_db_fp_migration(void)
+{
+    static const char path[] = "build/unit-fp6.db";
+    sqlite3 *h = NULL;
+    store *d;
+    store_user u;
+    store_flightplan fp;
+    int ok;
+    T_CASE("db: schema 6 keeps the newest plan of each account's label");
+    remove(path);
+    d = store_open(path);
+    T_ASSERT(d != NULL);
+    if (d == NULL)
+        return;
+    memset(&u, 0, sizeof u);
+    memcpy(u.password_hash, "x", 2);
+    u.network_rating = 1;
+    T_EQ_INT(store_user_create(d, &u), 0);
+    store_close(d);
+    ok = sqlite3_open(path, &h) == SQLITE_OK &&
+         sqlite3_exec(h,
+                      "DROP TABLE flight_plans;"
+                      "CREATE TABLE flight_plans (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                      "  cid INTEGER NOT NULL REFERENCES users(cid) ON DELETE CASCADE,"
+                      "  session_id INTEGER NOT NULL UNIQUE, callsign TEXT NOT NULL, revision INTEGER NOT NULL,"
+                      "  plan TEXT NOT NULL, filed_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);"
+                      "INSERT INTO flight_plans VALUES (1, 1, 11, 'BAW1', 1, 'old', 10, 10);"
+                      "INSERT INTO flight_plans VALUES (2, 1, 12, 'baw1', 3, 'new', 20, 30);"
+                      "INSERT INTO flight_plans VALUES (3, 1, 13, 'DLH2', 1, 'dlh', 40, 40);"
+                      "INSERT INTO flight_plans VALUES (9, 1, 19, 'GONE', 1, 'x', 1, 1);"
+                      "DELETE FROM flight_plans WHERE id = 9;"
+                      "PRAGMA user_version = 5;",
+                      NULL, NULL, NULL) == SQLITE_OK;
+    sqlite3_close(h);
+    T_ASSERT(ok);
+    d = store_open(path);
+    T_ASSERT(d != NULL);
+    if (d == NULL)
+        return;
+    T_EQ_INT(store_fp_get(d, 1, "BAW1", &fp), 0);
+    T_EQ_STR(fp.plan, "new");
+    T_EQ_INT(fp.revision, 3);
+    T_EQ_INT(fp.session_id, 12);
+    T_EQ_INT(fp.active_at, 30);
+    T_EQ_INT(store_fp_get(d, 1, "DLH2", &fp), 0);
+    T_EQ_INT(fp.id, 3);
+    memset(&fp, 0, sizeof fp);
+    fp.cid = 1;
+    memcpy(fp.callsign, "AFR3", 5);
+    memcpy(fp.plan, "p", 2);
+    T_EQ_INT(store_fp_put(d, &fp, 50), 0);
+    T_EQ_INT(fp.id, 10); /* after the highest ever used */
+    store_close(d);
+    remove(path);
+}
+
 void suite_app(void)
 {
     test_json();
@@ -356,4 +414,5 @@ void suite_app(void)
     test_db_file_mode();
     test_db_secure_delete();
     test_db_newer_schema();
+    test_db_fp_migration();
 }

@@ -2,9 +2,12 @@
  * event loop, the in-process inbox, the state directory. */
 #include "link/link.h"
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
+#include "app/keys.h"
 #include "core/buf.h"
 #include "core/log.h"
 #include "core/slice.h"
@@ -30,6 +33,8 @@ struct olink {
     lnk_config lc;
     lnk_state st;
     int have_state;
+    char resume_file[1024];
+    lnk_resume saved;
     uint8_t dev[64];
     char network[2 * 32 + 1];
     /* socket mode */
@@ -63,6 +68,7 @@ void olink_config_init(olink_config *cfg)
     cfg->abi = OLINK_ABI;
     cfg->p2p = OLINK_P2P_UNSET;
     cfg->log_level = OLINK_LOG_INFO;
+    cfg->hold_s = 60;
 }
 
 const char *olink_version(void) { return "openfsd-link " OPENFSD_VERSION; }
@@ -321,6 +327,45 @@ static void dev_remember(void *ud, const char *network, uint32_t cid, int regist
         log_info("link: device key registered; the next logins send no password");
 }
 
+/* ---- the resume state file ------------------------------------------------------- */
+
+static void resume_save(void *ud, const lnk_resume *r)
+{
+    olink *k = ud;
+    char text[LNK_RESUME_MAX];
+    int n;
+    if (k->resume_file[0] == '\0')
+        return;
+    if (r == NULL) {
+        (void)keys_private_remove(k->resume_file);
+        return;
+    }
+    n = lnk_resume_format(r, text, sizeof text);
+    if (n > 0)
+        (void)keys_private_write(k->resume_file, text, (size_t)n);
+    crypto_wipe_mem(text, sizeof text);
+}
+
+/* A token saved by an earlier run: used once if still valid, else the
+ * file goes. 1 if *out holds one. */
+static int resume_load(olink *k, lnk_resume *out)
+{
+    char text[LNK_RESUME_MAX];
+    size_t n = 0;
+    int r = keys_private_read(k->resume_file, text, sizeof text, &n), ok = 0;
+    if (r == 0) {
+        ok = lnk_resume_parse(text, n, out) == 0 && out->r.expires > (long long)time(NULL);
+        if (!ok) {
+            log_info("link: the saved session in %s has expired or is unreadable; logging in afresh",
+                     k->resume_file);
+            crypto_wipe_mem(out, sizeof *out);
+            (void)keys_private_remove(k->resume_file);
+        }
+    }
+    crypto_wipe_mem(text, sizeof text);
+    return ok;
+}
+
 static void on_wake(loop *l, sock_t s, unsigned events, void *ud);
 
 /* ---- lifecycle -------------------------------------------------------------------- */
@@ -345,8 +390,23 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
         set_err(err, err_cap, "out of memory");
         return NULL;
     }
-    k->cfg = *cfg;
+    /* An older caller's config ends before the ABI 2 fields. */
+    memcpy(&k->cfg, cfg, cfg->abi >= 2u ? sizeof *cfg : offsetof(olink_config, resume_file));
+    if (cfg->abi < 2u) {
+        k->cfg.resume_file = NULL;
+        k->cfg.hold_s = 60;
+    }
+    if (k->cfg.resume_file != NULL) {
+        size_t rn = strlen(k->cfg.resume_file);
+        if (rn >= sizeof k->resume_file) {
+            set_err(err, err_cap, "the resume file path is too long");
+            free(k);
+            return NULL;
+        }
+        memcpy(k->resume_file, k->cfg.resume_file, rn + 1u);
+    }
     k->cfg.join_link = k->cfg.server = k->cfg.server_key = k->cfg.state_dir = k->cfg.device_name = NULL;
+    k->cfg.resume_file = NULL;
     k->listener = k->client = SOCK_INVALID;
     k->wake[0] = k->wake[1] = SOCK_INVALID;
     mutex_init(&k->mu);
@@ -409,6 +469,12 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
     k->lc.ud = k;
     k->lc.v2c_created = v2_created;
     k->lc.v2c_freeing = v2_freeing;
+    k->lc.hold_ms = k->cfg.hold_s > 0 ? (uint32_t)(k->cfg.hold_s > 86400 ? 86400 : k->cfg.hold_s) * 1000u : 0u;
+    if (k->resume_file[0] != '\0') {
+        k->lc.resume_save = resume_save;
+        if (resume_load(k, &k->saved))
+            k->lc.resume = &k->saved;
+    }
     k->lp = loop_new();
     if (k->lp == NULL || sock_pair(k->wake) != 0) {
         set_err(err, err_cap, "event loop setup failed");
@@ -424,6 +490,8 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
     }
     k->core = lnk_new(&k->lc);
     crypto_wipe_mem(k->dev, sizeof k->dev); /* the core keeps its own copy */
+    crypto_wipe_mem(&k->saved, sizeof k->saved);
+    k->lc.resume = NULL;
     if (k->core == NULL) {
         set_err(err, err_cap, "out of memory");
         olink_free(k);
@@ -444,7 +512,7 @@ void olink_free(olink *k)
     if (k->core != NULL) {
         uint64_t now = tp_driver_now();
         size_t i;
-        lnk_client_close(k->core, now); /* LOGOFF */
+        lnk_logoff(k->core, now); /* LOGOFF, also of a held session */
         for (i = 0; i < k->nv2; i++)
             v2c_service(k->v2[i]);
         lnk_free(k->core);

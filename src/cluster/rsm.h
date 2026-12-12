@@ -60,9 +60,9 @@ enum {
     RSM_TOKEN_DELETE,
     RSM_TOKEN_DELETE_CID,
     RSM_TOKEN_PURGE,
-    RSM_FP_PUT,
-    RSM_FP_DELETE,
-    RSM_FP_PURGE,
+    RSM_FP_PUT,             /* flight plans by (cid, callsign) since schema 6 */
+    RSM_FP_DELETE,          /* by session: plans are no longer kept by session; applied as nothing */
+    RSM_FP_PURGE,           /* by active_at since schema 6 */
     RSM_SECTOR_CLAIM,
     RSM_SECTOR_RELEASE,
     RSM_BOOKING_CREATE,
@@ -72,7 +72,9 @@ enum {
     RSM_AUDIT_APPEND,
     RSM_LOAD,
     RSM_BLOCK_SET,          /* appended: existing logs keep their codes */
-    RSM_OP_STORE_MAX = RSM_BLOCK_SET,
+    RSM_FP_TOUCH,           /* i64 cid, str callsign, i64 session, i64 now */
+    RSM_FP_DEL,             /* i64 cid, str callsign */
+    RSM_OP_STORE_MAX = RSM_FP_DEL,
     /* group metadata */
     RSM_MEMBER_SET = 64, /* u32 n, then n x (u64 id, u8 role, str addr, 32 bytes key) */
     RSM_MEMBER_DEL,      /* u64 id */

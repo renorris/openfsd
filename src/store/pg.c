@@ -29,7 +29,7 @@
 #include "core/thread.h"
 #include "store/backend.h"
 
-#define PG_SCHEMA_VERSION 2
+#define PG_SCHEMA_VERSION 3
 #define MAX_ATTEMPTS 12
 #define MAX_PARAMS 16
 
@@ -120,6 +120,20 @@ static const char *const migrations[] = {
     "  blocked_cid INTEGER NOT NULL,"
     "  created_at  BIGINT  NOT NULL);"
     "CREATE INDEX IF NOT EXISTS user_blocks_cid ON user_blocks(cid);",
+    /* 3: flight plans by account and label (src/db/db.c migration 6): one
+     * row per (cid, callsign), keeping the most recently updated; active_at
+     * starts the relink window. */
+    "ALTER TABLE flight_plans ADD COLUMN IF NOT EXISTS active_at BIGINT NOT NULL DEFAULT 0;"
+    "UPDATE flight_plans SET active_at = updated_at WHERE active_at = 0;"
+    "UPDATE flight_plans SET callsign = upper(callsign) WHERE callsign <> upper(callsign);"
+    "DELETE FROM flight_plans f WHERE EXISTS (SELECT 1 FROM flight_plans g WHERE g.cid = f.cid AND "
+    "  g.callsign = f.callsign AND (g.updated_at > f.updated_at OR (g.updated_at = f.updated_at AND g.id > f.id)));"
+    "ALTER TABLE flight_plans DROP CONSTRAINT IF EXISTS flight_plans_session_id_key;"
+    "CREATE UNIQUE INDEX IF NOT EXISTS flight_plans_label ON flight_plans(cid, callsign);"
+    "DROP INDEX IF EXISTS flight_plans_cid;"
+    "DROP INDEX IF EXISTS flight_plans_updated;"
+    "CREATE INDEX IF NOT EXISTS flight_plans_cid_active ON flight_plans(cid, active_at);"
+    "CREATE INDEX IF NOT EXISTS flight_plans_active ON flight_plans(active_at);",
 };
 
 typedef char migrations_match_version[(sizeof migrations / sizeof migrations[0]) == PG_SCHEMA_VERSION ? 1 : -1];
@@ -1168,7 +1182,7 @@ static int pg_token_count(store *s, int cid, int *out)
 
 /* ---- flight plans ---- */
 
-#define FP_COLS "id, cid, session_id, callsign, revision, plan, filed_at, updated_at"
+#define FP_COLS "id, cid, session_id, callsign, revision, plan, filed_at, updated_at, active_at"
 
 static void read_fp(const PGresult *r, int i, store_flightplan *fp)
 {
@@ -1181,27 +1195,36 @@ static void read_fp(const PGresult *r, int i, store_flightplan *fp)
     gt(r, i, 5, fp->plan, sizeof fp->plan);
     fp->filed_at = gi(r, i, 6);
     fp->updated_at = gi(r, i, 7);
+    fp->active_at = gi(r, i, 8);
 }
 
+/* Update, else insert: two first filings of one (cid, callsign) at once
+ * conflict on the unique index, and the loser runs again as an update. */
 static int pg_fp_put(store *s, store_flightplan *fp, long long now)
 {
     PGresult *r;
     long long id;
     OP_BEGIN(s, 1)
     r = q(&o,
-          "UPDATE flight_plans SET callsign = $1, plan = $2, revision = revision + 1, updated_at = $3 "
-          "WHERE session_id = $4 RETURNING " FP_COLS,
-          "ttII", fp->callsign, fp->plan, now, fp->session_id);
+          "UPDATE flight_plans SET session_id = $1, plan = $2, revision = revision + 1, updated_at = $3, "
+          "active_at = $3 WHERE cid = $4 AND callsign = $5 RETURNING " FP_COLS,
+          "ItIit", fp->session_id, fp->plan, now, fp->cid, fp->callsign);
     if (r == NULL)
         continue;
     if (PQntuples(r) == 0) {
         PQclear(r);
         if (next_id(&o, "flight_plans", &id) != 0)
             continue;
-        r = q(&o, "INSERT INTO flight_plans (" FP_COLS ") VALUES ($1, $2, $3, $4, 1, $5, $6, $6) RETURNING " FP_COLS,
+        r = q(&o,
+              "INSERT INTO flight_plans (" FP_COLS ") VALUES ($1, $2, $3, $4, 1, $5, $6, $6, $6) "
+              "ON CONFLICT (cid, callsign) DO NOTHING RETURNING " FP_COLS,
               "IiIttI", id, fp->cid, fp->session_id, fp->callsign, fp->plan, now);
-        if (r == NULL) {
-            rc = o.fail == F_CONFLICT ? STORE_CONFLICT : -1;
+        if (r == NULL)
+            continue;
+        if (PQntuples(r) == 0) {
+            /* Filed by someone else meanwhile: once more, as an update. */
+            PQclear(r);
+            o.fail = F_RETRY;
             continue;
         }
     }
@@ -1211,11 +1234,11 @@ static int pg_fp_put(store *s, store_flightplan *fp, long long now)
     OP_END
 }
 
-static int pg_fp_get(store *s, long long session_id, store_flightplan *out)
+static int pg_fp_get(store *s, int cid, const char *callsign, store_flightplan *out)
 {
     PGresult *r;
     OP_BEGIN(s, 0)
-    r = q(&o, "SELECT " FP_COLS " FROM flight_plans WHERE session_id = $1", "I", session_id);
+    r = q(&o, "SELECT " FP_COLS " FROM flight_plans WHERE cid = $1 AND callsign = $2", "it", cid, callsign);
     if (r == NULL)
         continue;
     rc = PQntuples(r) ? 0 : STORE_NOT_FOUND;
@@ -1232,7 +1255,7 @@ static int pg_fp_list_cid(store *s, int cid, int offset, store_flightplan *out, 
     OP_BEGIN(s, 0)
     *n = 0;
     r = q(&o,
-          "SELECT " FP_COLS " FROM flight_plans WHERE cid = $1 ORDER BY updated_at DESC, id DESC LIMIT $2 OFFSET $3",
+          "SELECT " FP_COLS " FROM flight_plans WHERE cid = $1 ORDER BY active_at DESC, id DESC LIMIT $2 OFFSET $3",
           "iii", cid, cap, offset);
     if (r == NULL)
         continue;
@@ -1243,17 +1266,28 @@ static int pg_fp_list_cid(store *s, int cid, int offset, store_flightplan *out, 
     OP_END
 }
 
-static int pg_fp_delete(store *s, long long session_id)
+static int pg_fp_touch(store *s, int cid, const char *callsign, long long session, long long now)
 {
     OP_BEGIN(s, 1)
-    rc = changed(&o, run_r(&o, q(&o, "DELETE FROM flight_plans WHERE session_id = $1", "I", session_id)));
+    rc = changed(&o, run_r(&o, q(&o,
+                                 "UPDATE flight_plans SET active_at = $1, session_id = CASE WHEN $2::BIGINT = 0 "
+                                 "THEN session_id ELSE $2::BIGINT END WHERE cid = $3 AND callsign = $4",
+                                 "IIit", now, session, cid, callsign)));
+    OP_END
+}
+
+static int pg_fp_delete(store *s, int cid, const char *callsign)
+{
+    OP_BEGIN(s, 1)
+    rc = changed(&o, run_r(&o, q(&o, "DELETE FROM flight_plans WHERE cid = $1 AND callsign = $2", "it", cid,
+                                 callsign)));
     OP_END
 }
 
 static int pg_fp_purge(store *s, long long before)
 {
     OP_BEGIN(s, 1)
-    rc = run_r(&o, q(&o, "DELETE FROM flight_plans WHERE updated_at < $1", "I", before));
+    rc = run_r(&o, q(&o, "DELETE FROM flight_plans WHERE active_at < $1", "I", before));
     OP_END
 }
 
@@ -1756,6 +1790,7 @@ static const store_ops pg_ops = {
     .fp_put = pg_fp_put,
     .fp_get = pg_fp_get,
     .fp_list_cid = pg_fp_list_cid,
+    .fp_touch = pg_fp_touch,
     .fp_delete = pg_fp_delete,
     .fp_purge = pg_fp_purge,
     .sector_claim = pg_sector_claim,

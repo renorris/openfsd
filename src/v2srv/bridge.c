@@ -321,6 +321,27 @@ static void on_client_position(void *ud, uint64_t id, slice line)
     v->st.states_in++;
 }
 
+/* A plaintext controller amended a v2 pilot's plan: FSD relayed the $AM
+ * to every controller (v2 ones through their peers); the pilot's session
+ * keeps the new plan and stores it. */
+static void on_peer_plan(void *ud, void *user, slice fields)
+{
+    v2s_sess *s = user;
+    (void)ud;
+    if (s == NULL || s->state != VS_ONLINE || s->role != V2_ROLE_PILOT)
+        return;
+    if (v2s_fp_set_fields(s, fields, s->fp_rev + 1u) != 0)
+        return;
+    /* The pilot's write allowance: a flood of amendments is stored at
+     * most once a second (the latest), never refused. */
+    if (v2s_write_take(s)) {
+        s->fp_store_due = 0;
+        v2s_fp_store(s);
+    } else {
+        s->fp_store_due = 1;
+    }
+}
+
 static void add_existing(void *ctx, const fsd_online *o)
 {
     if (!o->v2)
@@ -339,6 +360,7 @@ void v2s_bridge_init(v2srv *v)
     h.client_login = on_client_login;
     h.client_logout = on_client_logout;
     h.client_position = on_client_position;
+    h.plan = on_peer_plan;
     fsd_set_peer_hooks(v->fsd, &h);
     /* Plaintext clients already online (the v2 server started late). */
     fsd_each_online(v->fsd, add_existing, v);

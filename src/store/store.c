@@ -33,6 +33,7 @@ static const store_column tokens_cols[] = {
 static const store_column fp_cols[] = {
     {"id", STORE_INT, 0},       {"cid", STORE_INT, 0},  {"session_id", STORE_INT, 0}, {"callsign", STORE_TEXT, 0},
     {"revision", STORE_INT, 0}, {"plan", STORE_TEXT, 0}, {"filed_at", STORE_INT, 0},  {"updated_at", STORE_INT, 0},
+    {"active_at", STORE_INT, 0},
 };
 static const store_column sectors_cols[] = {
     {"name", STORE_TEXT, 0},       {"owner_cid", STORE_INT, 0},   {"owner_session", STORE_INT, 0},
@@ -301,14 +302,46 @@ int store_token_count(store *s, int cid, int *out) { return s->ops->token_count(
 
 /* ---- flight plans ---- */
 
+/* The key's callsign, upper-cased, into out. 0, or -1 if empty or too long. */
+static int fp_key(const char *callsign, char out[STORE_CALLSIGN_MAX])
+{
+    size_t i;
+    if (callsign == NULL || callsign[0] == '\0' || !fits(callsign, STORE_CALLSIGN_MAX))
+        return -1;
+    for (i = 0; callsign[i]; i++)
+        out[i] = callsign[i] >= 'a' && callsign[i] <= 'z' ? (char)(callsign[i] - 32) : callsign[i];
+    out[i] = '\0';
+    return 0;
+}
+
 int store_fp_put(store *s, store_flightplan *fp, long long now)
 {
-    if (fp->cid <= 0 || !fits(fp->callsign, sizeof fp->callsign) || !fits(fp->plan, sizeof fp->plan))
+    char k[STORE_CALLSIGN_MAX];
+    if (fp->cid <= 0 || fp_key(fp->callsign, k) != 0 || !fits(fp->plan, sizeof fp->plan))
         return -1;
+    memcpy(fp->callsign, k, sizeof k);
     return s->ops->fp_put(s, fp, now);
 }
 
-int store_fp_get(store *s, long long session_id, store_flightplan *out) { return s->ops->fp_get(s, session_id, out); }
+int store_fp_get(store *s, int cid, const char *callsign, store_flightplan *out)
+{
+    char k[STORE_CALLSIGN_MAX];
+    if (cid <= 0 || fp_key(callsign, k) != 0)
+        return -1;
+    return s->ops->fp_get(s, cid, k, out);
+}
+
+int store_fp_find(store *s, int cid, const char *callsign, long long since, store_flightplan *out)
+{
+    store_flightplan fp;
+    int rc = store_fp_get(s, cid, callsign, &fp);
+    if (rc != 0)
+        return rc;
+    if (fp.active_at < since)
+        return STORE_NOT_FOUND;
+    *out = fp;
+    return 0;
+}
 
 int store_fp_list_cid(store *s, int cid, int offset, store_flightplan *out, int cap, int *n)
 {
@@ -316,7 +349,22 @@ int store_fp_list_cid(store *s, int cid, int offset, store_flightplan *out, int 
     return offset < 0 || cap < 0 ? -1 : s->ops->fp_list_cid(s, cid, offset, out, cap, n);
 }
 
-int store_fp_delete(store *s, long long session_id) { return s->ops->fp_delete(s, session_id); }
+int store_fp_touch(store *s, int cid, const char *callsign, long long session, long long now)
+{
+    char k[STORE_CALLSIGN_MAX];
+    if (cid <= 0 || fp_key(callsign, k) != 0)
+        return -1;
+    return s->ops->fp_touch(s, cid, k, session, now);
+}
+
+int store_fp_delete(store *s, int cid, const char *callsign)
+{
+    char k[STORE_CALLSIGN_MAX];
+    if (cid <= 0 || fp_key(callsign, k) != 0)
+        return -1;
+    return s->ops->fp_delete(s, cid, k);
+}
+
 int store_fp_purge(store *s, long long before) { return s->ops->fp_purge(s, before); }
 
 /* ---- sectors ---- */

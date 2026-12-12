@@ -56,7 +56,7 @@ static const char *const flashes[] = {
     "Secret rotated. Everyone has been signed out.", "A value was too long or not allowed.",
     "Tick the confirmation box to rotate.", "Token revoked.", "No such token.", "Password changed.",
     "Fill in both fields.", "Passwords need 8 to 72 bytes.", "Your current password is wrong.",
-    "Could not save the password."};
+    "Could not save the password.", "Flight plan saved.", "Flight plan deleted.", "No such flight plan."};
 
 static int known_flash(const char *m)
 {
@@ -90,6 +90,7 @@ static void page_start(wreq *q, const char *title)
     if (viewer_at_least(&q->v, FSD_RATING_ADMINISTRATOR))
         nav_link(b, "/settings", "Settings");
     if (q->v.authed) {
+        nav_link(b, "/flightplans", "Flight plans");
         nav_link(b, "/tokens", "API tokens");
         nav_link(b, "/account", "Account");
         buf_puts(b, "<form method=\"post\" action=\"/logout\" class=\"inline\">");
@@ -1005,6 +1006,172 @@ static void password_finish(wreq *q)
     redirect_msg(q, "/account", q->status == 1 ? "Password changed." : q->msg, NULL);
 }
 
+/* ---- flight plans (own, prefiled) ---- */
+
+static const char *const plan_labels[WEB_PLAN_FIELDS] = {
+    "Rules (I/V)", "Aircraft", "Cruise TAS", "Departure", "Departure time (UTC)", "Actual departure",
+    "Altitude", "Arrival", "Enroute hours", "Enroute minutes", "Fuel hours", "Fuel minutes",
+    "Alternate", "Remarks", "Route"};
+
+static void plans_work(wreq *q)
+{
+    if (q->v.authed && q->w->dep.fp_relink_s > 0)
+        q->rc = web_plans_load(q);
+}
+
+static void plans_render(wreq *q, const char *const form[WEB_PLAN_FIELDS + 1])
+{
+    buf *b = &q->out;
+    int i, k;
+    page_start(q, "Flight plans");
+    buf_puts(b, "<h1>Flight plans</h1>");
+    if (q->w->dep.fp_relink_s <= 0) {
+        buf_puts(b, "<p class=\"muted\">Flight plans are kept by the core server; prefile there.</p>");
+        page_end(q, NULL);
+        return;
+    }
+    buf_puts(b, "<p class=\"muted\">A plan filed here, or from a client, is attached when you connect with its "
+                "callsign within ");
+    buf_put_i64(b, q->w->dep.fp_relink_s / 3600);
+    buf_puts(b, " h of its last use, and controllers see it as filed.</p>"
+                "<table><thead><tr><th>Callsign</th><th>Route</th><th>Updated</th><th>Relinks until</th><th></th>"
+                "</tr></thead><tbody>");
+    for (i = 0; i < q->n; i++) {
+        store_flightplan *fp = &q->fps[i];
+        char text[2 * STORE_PLAN_MAX + WEB_PLAN_FIELDS];
+        const char *f[WEB_PLAN_FIELDS];
+        int ok = web_plan_fields(fp->callsign, fp->plan, text, sizeof text, f) == 0;
+        buf_puts(b, "<tr><td>");
+        html_put(b, fp->callsign);
+        buf_puts(b, "</td><td>");
+        if (ok) {
+            html_put(b, f[3]);
+            buf_puts(b, " → ");
+            html_put(b, f[7]);
+            buf_puts(b, ": ");
+            html_put(b, f[14]);
+        }
+        buf_puts(b, "</td><td>");
+        put_rfc3339(b, fp->updated_at);
+        buf_puts(b, "</td><td>");
+        put_rfc3339(b, fp->active_at + q->w->dep.fp_relink_s);
+        buf_puts(b, "</td><td><form method=\"post\" class=\"inline\" action=\"/flightplans/delete\">");
+        csrf_field(b, &q->v);
+        buf_puts(b, "<input type=\"hidden\" name=\"callsign\" value=\"");
+        html_put(b, fp->callsign);
+        buf_puts(b, "\"><button class=\"danger\">Delete</button></form></td></tr>");
+    }
+    if (q->n == 0)
+        buf_puts(b, "<tr class=\"empty\"><td colspan=\"5\">No flight plans.</td></tr>");
+    buf_puts(b, "</tbody></table><form method=\"post\" action=\"/flightplans\" class=\"card\"><h2>Prefile</h2>");
+    csrf_field(b, &q->v);
+    buf_puts(b, "<label>Callsign <input name=\"callsign\" required maxlength=\"10\" value=\"");
+    html_put(b, form ? form[0] : "");
+    buf_puts(b, "\"></label>");
+    for (k = 0; k < WEB_PLAN_FIELDS; k++) {
+        buf_puts(b, "<label>");
+        buf_puts(b, plan_labels[k]);
+        buf_puts(b, " <input name=\"");
+        buf_puts(b, web_plan_names[k]);
+        buf_puts(b, "\" value=\"");
+        html_put(b, form ? form[k + 1] : "");
+        buf_puts(b, k == 3 || k == 7 ? "\" required></label>" : "\"></label>");
+    }
+    buf_puts(b, "<button>Save flight plan</button></form>");
+    page_end(q, NULL);
+}
+
+static void plans_finish(wreq *q)
+{
+    if (!gate(q, FSD_RATING_OBSERVER))
+        return;
+    plans_render(q, NULL);
+    send_page(q, 200);
+}
+
+/* The form's values, kept in the request's spare room for a re-render. */
+typedef struct {
+    char v[WEB_PLAN_FIELDS + 1][STORE_PLAN_MAX];
+} plan_form;
+
+static void plan_post_page_work(wreq *q)
+{
+    plan_form *pf;
+    const char *f[WEB_PLAN_FIELDS], *why = NULL;
+    store_flightplan fp;
+    int i, have = 0;
+    if (!q->v.authed || q->v.u.network_rating < FSD_RATING_OBSERVER || q->w->dep.fp_relink_s <= 0)
+        return;
+    if ((pf = calloc(1, sizeof *pf)) == NULL)
+        return;
+    q->extra = pf;
+    if (http_form_get(http_body(q->r), "callsign", pf->v[0], STORE_CALLSIGN_MAX) != 0)
+        pf->v[0][0] = '\0';
+    for (i = 0; pf->v[0][i]; i++)
+        if (pf->v[0][i] >= 'a' && pf->v[0][i] <= 'z')
+            pf->v[0][i] = (char)(pf->v[0][i] - 'a' + 'A');
+    for (i = 0; i < WEB_PLAN_FIELDS; i++) {
+        if (http_form_get(http_body(q->r), web_plan_names[i], pf->v[i + 1], STORE_PLAN_MAX) != 0)
+            pf->v[i + 1][0] = '\0';
+        f[i] = pf->v[i + 1];
+    }
+    memset(&fp, 0, sizeof fp);
+    if (web_plan_compose(pf->v[0], f, fp.plan, sizeof fp.plan, &why) != 0) {
+        size_t n = strlen(why);
+        n = n < sizeof q->msg ? n : sizeof q->msg - 1u;
+        memcpy(q->msg, why, n);
+        q->msg[n] = '\0';
+    } else if (web_plans_load(q) != 0) {
+        memcpy(q->msg, "Could not save the flight plan.", 32);
+    } else {
+        for (i = 0; i < q->n; i++)
+            have |= strcmp(q->fps[i].callsign, pf->v[0]) == 0;
+        fp.cid = q->v.u.cid;
+        memcpy(fp.callsign, pf->v[0], strlen(pf->v[0]) + 1);
+        if (!have && q->n >= WEB_PLANS_PER_ACCOUNT)
+            memcpy(q->msg, "Flight plan limit reached. Delete one first.", 45);
+        else if (store_fp_put(q->w->dep.d, &fp, now_unix()) != 0)
+            memcpy(q->msg, "Could not save the flight plan.", 32);
+        else
+            q->status = 1;
+    }
+    if (q->status != 1)
+        plans_work(q);
+}
+
+static void plan_post_page_finish(wreq *q)
+{
+    plan_form *pf = q->extra;
+    const char *form[WEB_PLAN_FIELDS + 1];
+    int i;
+    if (!gate(q, FSD_RATING_OBSERVER))
+        return;
+    if (q->status == 1 || pf == NULL) {
+        redirect_msg(q, "/flightplans", q->status == 1 ? "Flight plan saved." : NULL, NULL);
+        return;
+    }
+    for (i = 0; i <= WEB_PLAN_FIELDS; i++)
+        form[i] = pf->v[i];
+    plans_render(q, form);
+    send_page(q, 400);
+}
+
+static void plan_delete_page_work(wreq *q)
+{
+    char cs[STORE_CALLSIGN_MAX];
+    if (!q->v.authed || q->w->dep.fp_relink_s <= 0)
+        return;
+    if (http_form_get(http_body(q->r), "callsign", cs, sizeof cs) == 0)
+        q->status = store_fp_delete(q->w->dep.d, q->v.u.cid, cs) == 0;
+}
+
+static void plan_delete_page_finish(wreq *q)
+{
+    if (!gate(q, FSD_RATING_OBSERVER))
+        return;
+    redirect_msg(q, "/flightplans", q->status ? "Flight plan deleted." : "No such flight plan.", NULL);
+}
+
 /* ---- routing ---- */
 
 static int start(web *w, http_req *r, wreq_fn work, wreq_fn finish, int cid)
@@ -1136,6 +1303,12 @@ int pages_route(web *w, http_req *r)
         return start(w, r, tokens_post_work, tokens_post_finish, 0);
     if (post && path_param_int(p, "/tokens/", &id) == 0)
         return start(w, r, token_delete_work, token_delete_finish, id);
+    if (get && slice_eq_cstr(p, "/flightplans"))
+        return start(w, r, plans_work, plans_finish, 0);
+    if (post && slice_eq_cstr(p, "/flightplans"))
+        return start(w, r, plan_post_page_work, plan_post_page_finish, 0);
+    if (post && slice_eq_cstr(p, "/flightplans/delete"))
+        return start(w, r, plan_delete_page_work, plan_delete_page_finish, 0);
     if (get && slice_eq_cstr(p, "/account"))
         return start(w, r, NULL, account_finish, 0);
     if (post && slice_eq_cstr(p, "/account/password")) {

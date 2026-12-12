@@ -241,7 +241,7 @@ windows:
 LINK_LIB_OBJ = $(filter $(BUILD)/src/link/% $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
                         $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
                         $(BUILD)/src/net/loop%.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
-                        $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o,$(LIB_OBJ)) $(MONO_OBJ)
+                        $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o $(BUILD)/src/net/fjpool.o $(BUILD)/src/net/workers.o,$(LIB_OBJ)) $(MONO_OBJ)
 LINK_LIB_LIBS ?= -lm -lpthread
 UNAME_S := $(shell uname -s)
 ifeq ($(UNAME_S),Darwin)

@@ -52,6 +52,8 @@ tags:
     description: Control live FSD connections.
   - name: tokens
     description: Revocable API tokens for the calling account.
+  - name: flightplans
+    description: The calling account's stored flight plans, by callsign (prefiling).
   - name: data
     description: Public, unauthenticated feeds compatible with VATSIM's status/datafeed formats.
   - name: operations
@@ -492,6 +494,136 @@ paths:
         "200": { $ref: "#/components/responses/Ok" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/flightplans:
+    get:
+      tags: [flightplans]
+      operationId: listFlightPlans
+      summary: List your stored flight plans (new)
+      description: |
+        Your plans still within their relink window, most recently used first: prefiled ones and those
+        filed from a client (v2 or FSD) under one of your callsigns. A plan is attached to your session
+        when you connect with its callsign before `relink_until`; every use (filing, amendment, the end
+        of a session it was attached to) moves that time to the server's relink window (default 24 h,
+        `--flight-plan-relink`) from then. `404` on an edge server, whose plans are the core's.
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: Your plans.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data:
+                        type: object
+                        required: [flightplans]
+                        properties:
+                          flightplans: { type: array, items: { $ref: "#/components/schemas/StoredFlightPlan" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [flightplans]
+      operationId: prefileFlightPlan
+      summary: Prefile (or replace) your flight plan for a callsign (new)
+      description: |
+        Stores the plan under your account and `callsign`, replacing the one stored there (`200`) or
+        adding one (`201`). It is attached when you next connect with that callsign within the relink
+        window, and controllers see it as filed. A session already online with that callsign keeps the
+        plan it has; it gets this one when it connects again. Fields follow the rules of an FSD `$FP`
+        and a v2 FLIGHT_PLAN: printable text that an FSD line can carry, no `:` except in `route`;
+        `departure` and `arrival` are required, the rest may be empty; the plan as stored is at most
+        1023 bytes. An account holds at most 32 plans (`409`).
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/FlightPlanFields"
+                - type: object
+                  required: [callsign, departure, arrival]
+            example:
+              callsign: BAW123
+              flight_rules: I
+              aircraft: B744/L
+              cruise_tas: "480"
+              departure: EGLL
+              deptime: "1200"
+              altitude: FL350
+              arrival: KJFK
+              route: DCT
+      responses:
+        "200":
+          description: The stored plan was replaced.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data: { $ref: "#/components/schemas/StoredFlightPlan" }
+        "201":
+          description: The plan was stored.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data: { $ref: "#/components/schemas/StoredFlightPlan" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: You already hold 32 plans.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { version: v1, err: "flight plan limit reached; delete one first", data: null }
+  /api/v1/flightplans/{callsign}:
+    parameters:
+      - name: callsign
+        in: path
+        required: true
+        description: 2 to 10 of A-Z, 0-9, `-` and `_` (lower case is folded to upper).
+        schema: { type: string, pattern: "^[A-Za-z0-9_-]{2,10}$" }
+    get:
+      tags: [flightplans]
+      operationId: getFlightPlan
+      summary: Your stored flight plan for a callsign (new)
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: The plan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data: { $ref: "#/components/schemas/StoredFlightPlan" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [flightplans]
+      operationId: deleteFlightPlan
+      summary: Delete your stored flight plan for a callsign (new)
+      description: A session online with the callsign keeps its plan until it leaves.
+      security: [{ bearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
 
   /api/v1/fsdconn/kickuser:
@@ -937,6 +1069,38 @@ components:
       type: string
       pattern: "^ofsd_[A-Za-z0-9_-]{43}$"
       description: Shown once. Only its SHA-256 is stored.
+    FlightPlanFields:
+      type: object
+      description: The fields of a flight plan, as in an FSD `$FP` line (missing ones are empty).
+      properties:
+        callsign: { type: string, pattern: "^[A-Za-z0-9_-]{2,10}$" }
+        flight_rules: { type: string, description: "I, V, ..." }
+        aircraft: { type: string }
+        cruise_tas: { type: string }
+        departure: { type: string }
+        deptime: { type: string }
+        actual_deptime: { type: string }
+        altitude: { type: string }
+        arrival: { type: string }
+        enroute_hours: { type: string }
+        enroute_minutes: { type: string }
+        fuel_hours: { type: string }
+        fuel_minutes: { type: string }
+        alternate: { type: string }
+        remarks: { type: string }
+        route: { type: string }
+    StoredFlightPlan:
+      allOf:
+        - $ref: "#/components/schemas/FlightPlanFields"
+        - type: object
+          required: [callsign, flight_rules, aircraft, cruise_tas, departure, deptime, actual_deptime, altitude,
+                     arrival, enroute_hours, enroute_minutes, fuel_hours, fuel_minutes, alternate, remarks, route,
+                     revision, filed_at, updated_at, relink_until]
+          properties:
+            revision: { type: integer, minimum: 1, description: "1 when first stored, one more per change." }
+            filed_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+            relink_until: { type: string, format: date-time, description: "Attached to a session that connects with its callsign before this time." }
     ApiToken:
       type: object
       required: [id, name, created_at, expires_at, last_used_at]

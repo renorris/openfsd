@@ -173,6 +173,12 @@ struct session {
     int send_fast;
 
     char *flight_plan;  /* $FP fields after the recipient, malloc'd */
+    /* its stored copy (plans.c): writes take a token (FSD_PLAN_WRITES_*),
+     * one at a time; a change while one is out is written after it */
+    double plan_tokens;
+    long long plan_t, plan_touch_ms;
+    unsigned char plan_dirty, plan_busy, plan_lookup;
+    unsigned char plan_ended; /* 1: it left, its end not yet written; 2: written */
     char beacon_code[8];
 
     long long login_at_ms, last_rx_ms;
@@ -401,6 +407,21 @@ void handle_atc_position(fsd_server *srv, session *s, const fsd_packet *p);
 void handle_client_query(fsd_server *srv, session *s, const fsd_packet *p);
 void handle_pro_controller(fsd_server *srv, session *s, const fsd_packet *p);
 void handle_flight_plan(fsd_server *srv, session *s, const fsd_packet *p);
+
+/* ---- stored flight plans (plans.c) -------------------------------------------- */
+
+/* A plaintext pilot's plan changed (filed, amended): write it (rate-limited
+ * and coalesced; the line is relayed regardless). */
+#define FSD_PLAN_WRITES_PER_S 1.0
+#define FSD_PLAN_WRITES_BURST 10.0
+void plan_changed(session *s);
+/* A plaintext pilot logged in: its stored plan, if any, is attached and
+ * announced to controllers as if just filed. */
+void plan_login(session *s);
+/* It left: the plan's relink window starts now. */
+void plan_logout(session *s);
+/* Once a second: refresh attached plans, write coalesced changes. */
+void plan_tick(fsd_server *srv);
 void handle_fp_amendment(fsd_server *srv, session *s, const fsd_packet *p);
 void handle_handoff(fsd_server *srv, session *s, const fsd_packet *p);
 void handle_kill(fsd_server *srv, session *s, const fsd_packet *p);

@@ -58,6 +58,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--p2p on\|off` | `OPENFSD_P2P` | `on` | server-vetted peer to peer between users who both opt in ([p2p.md](p2p.md)) |
 | `--p2p-range-nm N` | `OPENFSD_P2P_RANGE_NM` | `5` | close range for a peering ticket, 0.5–50 nm |
 | `--p2p-peers N` | `OPENFSD_P2P_PEERS` | `8` | direct peers per session, 1–16 |
+| `--flight-plan-relink D` | `OPENFSD_FLIGHT_PLAN_RELINK` | `24h` | how long after its last use a stored flight plan is attached again when its account connects with its label ([flight plans](#flight-plans)); `90m`, `24h`, `2d`, at least `1m`. Give the core and every edge the same value |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes and sessions per address included; use it only for load tests |
 | `--v2-max-sessions N` | `OPENFSD_V2_MAX_SESSIONS` | `20000` | sessions online at most on this server (each edge counts its own); more logins get `SERVER_FULL`. The default is below what one 8-CPU server held in the [capacity](#capacity) tests (33–57k); raise it on such a machine. `0` means no limit |
 | `--v2-max-per-ip N` | `OPENFSD_V2_MAX_PER_IP` | `16` (as `--fsd-max-per-ip`) | sessions online per address (IPv6 per /64); more get `SERVER_FULL` "Too many sessions from your address", and new connections from an address with twice as many sessions (online or logging in) are dropped before any key work. A resume that takes over a session still online is not counted twice. Raise it for shared NAT at events. `0` (or `--v2-logins-per-min 0`) means no limit |
@@ -158,7 +159,7 @@ server restart, gets back:
 
 - the same session id and label
 - its sectors, which the server holds for it for 2 minutes after a drop
-- its flight plan, which is stored against its account and session
+- its flight plan, which is stored against its account and label ([flight plans](#flight-plans))
 
 The server leases sectors in the store and renews each lease every 30 s while the owner is
 online. A crash therefore keeps a sector for the rest of its grace period, and a controller who
@@ -178,6 +179,44 @@ On a node of a cluster (see [clustering](clustering.md)), the v2 server uses the
 
 Single-use tokens are tracked per node, so a stolen token could be replayed once on each node
 within its 2-minute lifetime.
+
+## Flight plans
+
+A flight plan belongs to an **account and a label** (the callsign), not to a session. The
+store keeps one current plan per pair, so a client that crashed, or a pilot who reconnects
+later the same day, gets the plan back without filing again.
+
+- **Stored.** Filing (`FLIGHT_PLAN` op 1) and every amendment (a v2 controller's op 2, or a
+  plaintext controller's `$AM` of a v2 pilot) replace the plan stored under the pilot's account
+  and label, and raise its revision. These writes count against the session's store write limit
+  ([operations](#operations)); amendments by a plaintext controller are never refused, the
+  latest is stored once the limit allows.
+- **Relinked.** When a session goes online (a login or a resume) the server looks up the plan of
+  its account and label. If its last activity is within the relink window (`--flight-plan-relink`,
+  24 hours by default), the plan is attached to the session and announced to every controller as if
+  just filed: v2 controllers get `FLIGHT_PLAN` op 1 to `ALL_ATC`, plaintext FSD controllers an
+  `$FP` line, controllers on other edges the same through the core, and the pilot itself the plan
+  as `FLIGHT_PLAN` op 3. The log says `flight plan relinked` and
+  `openfsd_v2_flight_plans_relinked_total` counts them.
+- **Activity** is filing, prefiling, an amendment, and the end of the last session the plan was
+  attached to (logoff, a kill, or the 10 s timeout after a crash). While a plan is attached, the
+  server writes its activity again every eighth of the window (at least a minute, at most 3 hours),
+  so a plan whose server crashed still relinks for most of the window.
+- **Label changes.** `LABEL_SET` detaches the plan (it stays stored under the old label, which
+  restarts its window) and looks up the plan of the new label. A label with no stored plan leaves
+  the session without one; changing back within the window brings the old plan back.
+- **Prefiling.** A user can store a plan for a label without being connected: `POST
+  /api/v1/flightplans` ([API](api/openapi.yaml)) or the **Flight plans** page of the web
+  interface. The fields are checked as a filed plan's are. It is attached when that account
+  connects with that label within the window from prefiling. A session already online with the
+  label keeps the plan it has.
+- **Plaintext FSD pilots** on an all-in-one server get the same: an `$FP` they file and an `$AM`
+  of their plan are stored under their CID and callsign (the lines are relayed exactly as before),
+  and a login with that callsign within the window attaches the stored plan and sends controllers
+  its `$FP` after the `#AP`. Their store writes are limited the same way (1 a second, burst 10)
+  but never refused: the latest is written once the limit allows, and at logoff.
+- **Expiry.** Plans whose last activity is older than the window are deleted every hour (by the
+  core on an edge-and-core network). Until then they are simply not attached.
 
 ## Capacity
 
@@ -281,7 +320,8 @@ resident; idle, 0.2 % and 6.4 MiB.
   their own limits, and invalid STATE records are refused. Changes the server stores (flight
   plans filed or amended, sector claims) are limited to 1 a second per session with a burst of
   10; past that they are refused with `RATE_LIMITED` (`openfsd_v2_writes_limited_total`) and
-  the session stays. A session that keeps breaking these
+  the session stays. A plaintext controller's amendments of a v2 pilot's plan are not refused;
+  over the limit only the latest is stored, once the limit allows. A session that keeps breaking these
   rules is disconnected with `RATE_LIMITED`.
 
 ## Edges and a core

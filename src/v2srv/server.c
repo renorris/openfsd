@@ -39,6 +39,7 @@ void v2srv_config_defaults(v2srv_config *c)
     c->pass_ms = 1000;
     c->resume_lifetime_s = 120;
     c->sector_grace_ms = 120000;
+    c->fp_relink_s = 86400;
     c->login_timeout_ms = 15000;
     c->pilot_range_nm = 50.0;
     c->max_vis_range_nm = 1500.0;
@@ -361,8 +362,9 @@ static int finish_close(v2srv *v, v2s_sess *s)
          * orderly logoff or a kill gives them up. */
         notify_session(s, V2SRV_SESSION_DOWN, 0, !s->release_sectors && s->unbind_reason != V2_UNBIND_KILLED);
         v2s_sectors_leave(s, !s->release_sectors && s->unbind_reason != V2_UNBIND_KILLED);
-        if (s->release_sectors || s->unbind_reason == V2_UNBIND_KILLED)
-            v2s_fp_forget(s);
+        /* However it ended, its plan stays stored under its account and
+         * label, and relinks within the window from now. */
+        v2s_fp_detach(s);
         v2s_idmap_del(&v->ids, s->id, s);
     }
     if (s->pending_jobs > 0)
@@ -714,12 +716,12 @@ static void go_online(v2s_sess *s, int resumed)
     v2s_p2p_online(s);
     if (resumed) {
         v2s_sectors_resume(s);
-        v2s_fp_resume(s);
         v->st.resumes++;
     } else {
         send_motd(s);
         v->st.logins++;
     }
+    v2s_fp_lookup(s); /* its stored plan, if any, relinks */
     log_info("v2: %s %s (%016llx, cid %d, %s) from %s", s->label, resumed ? "resumed" : "logged in",
              (unsigned long long)s->id, s->cid, s->role == V2_ROLE_ATC ? "atc" : s->role == V2_ROLE_PILOT ? "pilot" : "observer",
              s->ip);
@@ -1450,6 +1452,7 @@ static void housekeep(v2srv *v)
     }
     jobgate_cancel(v->gate, v, 0); /* waiting checks of sessions that have gone */
     v2s_sectors_expire(v);
+    v2s_fp_housekeep(v);
     v2s_p2p_housekeep(v);
     {
         tp_endpoint_stats es;

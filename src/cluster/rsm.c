@@ -342,9 +342,11 @@ static void put_fp(buf *b, const store_flightplan *f)
     rsm_put_str(b, f->plan);
     rsm_put_i64(b, f->filed_at);
     rsm_put_i64(b, f->updated_at);
+    rsm_put_i64(b, f->active_at);
 }
 
-void rsm_dec_fp(rsm_rd *r, store_flightplan *f)
+/* The plan in an RSM_FP_PUT record (no active_at: the store sets it). */
+static void dec_fp_record(rsm_rd *r, store_flightplan *f)
 {
     memset(f, 0, sizeof *f);
     f->id = rsm_get_i64(r);
@@ -355,6 +357,12 @@ void rsm_dec_fp(rsm_rd *r, store_flightplan *f)
     rsm_get_str(r, f->plan, sizeof f->plan);
     f->filed_at = rsm_get_i64(r);
     f->updated_at = rsm_get_i64(r);
+}
+
+void rsm_dec_fp(rsm_rd *r, store_flightplan *f)
+{
+    dec_fp_record(r, f);
+    f->active_at = rsm_get_i64(r);
 }
 
 /* ---- opening ---- */
@@ -813,24 +821,48 @@ static void apply_store(rsm *m, int op, rsm_rd *r, buf *out)
     case RSM_FP_PUT: {
         store_flightplan f;
         long long now;
-        rsm_dec_fp(r, &f);
+        char k[STORE_CALLSIGN_MAX];
+        size_t i;
+        dec_fp_record(r, &f);
         now = rsm_get_i64(r);
+        /* Records written before schema 6 may carry a lower-case callsign:
+         * the key is upper-cased, as the front end does. */
+        for (i = 0; f.callsign[i]; i++)
+            k[i] = f.callsign[i] >= 'a' && f.callsign[i] <= 'z' ? (char)(f.callsign[i] - 32) : f.callsign[i];
+        k[i] = '\0';
+        memcpy(f.callsign, k, i + 1u);
         if (!r->err)
-            rc = o->fp_put(d, &f, now);
+            rc = f.cid > 0 && f.callsign[0] ? o->fp_put(d, &f, now) : -1;
         res_rc(out, rc);
         put_fp(out, &f);
         return;
     }
-    case RSM_FP_DELETE: {
-        long long sid = rsm_get_i64(r);
-        if (!r->err)
-            rc = o->fp_delete(d, sid);
+    case RSM_FP_DELETE:
+        (void)rsm_get_i64(r); /* a session: nothing is kept by session any more */
+        rc = 0;
         break;
-    }
     case RSM_FP_PURGE: {
         long long before = rsm_get_i64(r);
         if (!r->err)
             rc = o->fp_purge(d, before);
+        break;
+    }
+    case RSM_FP_TOUCH: {
+        char cs[STORE_CALLSIGN_MAX];
+        long long cid = rsm_get_i64(r), session, now;
+        rsm_get_str(r, cs, sizeof cs);
+        session = rsm_get_i64(r);
+        now = rsm_get_i64(r);
+        if (!r->err)
+            rc = o->fp_touch(d, (int)cid, cs, session, now);
+        break;
+    }
+    case RSM_FP_DEL: {
+        char cs[STORE_CALLSIGN_MAX];
+        long long cid = rsm_get_i64(r);
+        rsm_get_str(r, cs, sizeof cs);
+        if (!r->err)
+            rc = o->fp_delete(d, (int)cid, cs);
         break;
     }
     case RSM_SECTOR_CLAIM: {

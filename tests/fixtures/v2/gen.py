@@ -404,7 +404,7 @@ CATALOG = [
         S("code", "u16", "Code as an octal value, 0..4095 (07777)."),
         S("flags", "flags8", "Bit 0: force (set it without asking)."),
     ], "`$CQ … IPC:W:852:<code>`."),
-    Msg(0x40, "FLIGHT_PLAN", "both", "File, amend, or deliver a flight plan. Stored by the server against the subject's account and session.", [
+    Msg(0x40, "FLIGHT_PLAN", "both", "File, amend, or deliver a flight plan. The server stores it against the subject's account and label, and attaches it again (filed anew to controllers) when that account comes online with that label within the relink window.", [
         S("op", "u8", "1 file, 2 amend, 3 result (the server delivering a plan: query answer or relay)."),
         S("from", "u64", SID_FROM),
         S("to", "dest", "SERVER, a session, ALL_ATC (`*A`) or ATC_NEARBY."),

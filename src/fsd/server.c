@@ -161,6 +161,7 @@ static void unregister(session *s)
         return;
     registry_remove(srv->reg, s);
     peer_ids_remove(srv, s);
+    plan_logout(s);
     if (!s->is_peer) {
         srv->n_real_online--;
         if (srv->hooks.client_logout)
@@ -697,6 +698,7 @@ static void auth_done(job *j)
         fsd_build_add_pilot(&srv->scratch, slice_make(s->callsign, s->callsign_len), s->cid, s->rating,
                             s->proto_rev, s->sim_type, slice_cstr(s->real_name));
     route_all(srv, s, TO_ALL, srv->scratch.p, srv->scratch.len);
+    plan_login(s); /* its stored plan, if any, relinks (after the #AP) */
 
     process_input(s); /* lines that arrived while authenticating */
 }
@@ -1175,6 +1177,7 @@ void fsd_server_tick(fsd_server *srv)
             buf_free(&s->out);
         s->out_peak = 0;
     }
+    plan_tick(srv);
     srv->st.backlog_bytes = backlog;
     srv->st.backlog_max_bytes = backlog_max;
     jobgate_cancel(srv->gate, srv, 0); /* checks for sessions that left meanwhile */

@@ -41,6 +41,23 @@ typedef struct {
     int interval_ms;
 } fsd_tier;
 
+/* Flight plans of plaintext pilots kept by account and callsign (the
+ * store's flight plans; docs/v2-server.md "Flight plans"). Every call runs
+ * on a worker thread and may block; now is unix seconds, plan the $FP
+ * fields after the recipient. put: file or amend (session: the filing
+ * session). find: the plan of (cid, callsign) if it is within its relink
+ * window, into out; 0, or nonzero if there is none. touch: its activity is
+ * now (session: attached to it; 0: its session ended). NULL put: plans live
+ * as long as their session. */
+typedef struct {
+    void *ctx;
+    int (*put)(void *ctx, int cid, const char *callsign, const char *plan, unsigned long long session,
+               long long now);
+    int (*find)(void *ctx, int cid, const char *callsign, long long now, char *out, size_t cap);
+    int (*touch)(void *ctx, int cid, const char *callsign, unsigned long long session, long long now);
+    long long refresh_ms; /* an attached plan's activity is written again this often (0: not) */
+} fsd_plans;
+
 #define FSD_TIERS_DEFAULT "2:0,5:400,15:1200,*:2400"
 /* "off" (every line to every receiver in range), "default"
  * (FSD_TIERS_DEFAULT), or a list of NM:MS ending in "*:MS" with distances
@@ -89,6 +106,7 @@ typedef struct {
     void *auth_ctx;
     fsd_metar_fn metar;          /* may be NULL: METAR requests get $ER 9 */
     void *metar_ctx;
+    fsd_plans plans;
     /* Welcome text (lines separated by \n), read on the loop thread at login.
      * NULL or empty sends "Connected to openfsd". */
     const char *(*motd)(void *ctx);

@@ -11,9 +11,11 @@
 #   latency      30 s of texts and position changes: one-way latency same edge / across edges
 #   relay        the edges reach each other through the relay (--relay-policy always);
 #                kill -9 the relay half way: the edges go direct
-#   kill-edge    kill -9 edge B: b1 resumes on edge A with its token (same session)
+#   kill-edge    kill -9 edge B: b1 resumes on edge A with its token (same session), and
+#                gets its flight plan back from the core ("b1 flight plan relinked")
 #   kill-leader  kill -9 the core leader: flying and chat go on; a login during the
-#                election waits until the new leader answers
+#                election waits until the new leader answers, and gets the flight plans
+#                the first probe filed before the kill (same account and labels)
 #   partition    cut edge B off from every core for 15 s: its clients keep flying and
 #                talking to edge A's; then heal
 #
@@ -187,7 +189,7 @@ bring_up() { # [edge flags...]
 
 probe() { # seconds out
     sudo ip netns exec "${NS[p]}" runuser -u "$ME" -- timeout $(($1 + 20)) "$PROBE" --a "$(join_link ea)" \
-        --b "$(join_link eb)" --cid 1 --secret "$ADMIN_PW" --seconds "$1" > "$2" 2>&1
+        --b "$(join_link eb)" --cid 1 --secret "$ADMIN_PW" --seconds "$1" --file-plans > "$2" 2>&1
 }
 
 summary() { # scenario out
@@ -247,6 +249,8 @@ s_kill_leader() {
     wait "$p"
     summary "kill-leader (core $l killed at 10 s; core $(leader) leads after $(((t1 - t0) / 1000000)) ms)" "$BASE/probe.out"
     echo "  login started during the election: $(grep -m1 ' a1 online' "$BASE/login.out")" | tee -a "$RESULTS"
+    echo "  its flight plans: $(grep -c 'flight plan relinked' "$BASE/login.out") of 3 relinked" | tee -a "$RESULTS"
+    grep 'flight plan relinked' "$BASE/login.out" | sed 's/^/    /' | tee -a "$RESULTS"
     core_start "$l"
 }
 

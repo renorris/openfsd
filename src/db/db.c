@@ -102,6 +102,33 @@ static const char *const migrations[] = {
     "  blocked_cid INTEGER NOT NULL,"
     "  created_at  INTEGER NOT NULL);"
     "CREATE INDEX user_blocks_cid ON user_blocks(cid);",
+    /* 6: flight plans by account and label (relinked to the next session
+     * with that label): one row per (cid, callsign), keeping the most
+     * recently updated; active_at starts the relink window. The ID counter
+     * carries over, so IDs are never reused. */
+    "CREATE TABLE flight_plans_new ("
+    "  id         INTEGER PRIMARY KEY AUTOINCREMENT,"
+    "  cid        INTEGER NOT NULL REFERENCES users(cid) ON DELETE CASCADE,"
+    "  session_id INTEGER NOT NULL,"
+    "  callsign   TEXT    NOT NULL,"
+    "  revision   INTEGER NOT NULL,"
+    "  plan       TEXT    NOT NULL,"
+    "  filed_at   INTEGER NOT NULL,"
+    "  updated_at INTEGER NOT NULL,"
+    "  active_at  INTEGER NOT NULL,"
+    "  UNIQUE (cid, callsign));"
+    "INSERT INTO flight_plans_new (id, cid, session_id, callsign, revision, plan, filed_at, updated_at, active_at) "
+    "  SELECT id, cid, session_id, upper(callsign), revision, plan, filed_at, updated_at, updated_at "
+    "  FROM flight_plans f WHERE NOT EXISTS (SELECT 1 FROM flight_plans g WHERE g.cid = f.cid AND "
+    "    upper(g.callsign) = upper(f.callsign) AND (g.updated_at > f.updated_at OR "
+    "    (g.updated_at = f.updated_at AND g.id > f.id))) ORDER BY id;"
+    "DELETE FROM sqlite_sequence WHERE name = 'flight_plans_new';"
+    "INSERT INTO sqlite_sequence (name, seq) SELECT 'flight_plans_new', seq FROM sqlite_sequence "
+    "  WHERE name = 'flight_plans';"
+    "DROP TABLE flight_plans;"
+    "ALTER TABLE flight_plans_new RENAME TO flight_plans;"
+    "CREATE INDEX flight_plans_cid ON flight_plans(cid, active_at);"
+    "CREATE INDEX flight_plans_active ON flight_plans(active_at);",
 };
 
 typedef char migrations_match_version[(sizeof migrations / sizeof migrations[0]) == DB_SCHEMA_VERSION ? 1 : -1];
@@ -270,7 +297,7 @@ static int user_version(db *d)
     return v;
 }
 
-static int migrate(db *d)
+int db_migrate(db *d)
 {
     int v = user_version(d), n = DB_SCHEMA_VERSION;
     if (v < 0)
@@ -364,7 +391,7 @@ store *sqlite_store_open(const store_options *o)
             sq_close(&d->base);
             return NULL;
         }
-        if (exec(d, "PRAGMA query_only = ON") != 0 || migrate(d) != 0) {
+        if (exec(d, "PRAGMA query_only = ON") != 0 || db_migrate(d) != 0) {
             sq_close(&d->base);
             return NULL;
         }
@@ -375,7 +402,7 @@ store *sqlite_store_open(const store_options *o)
      * never loses an acknowledged write. All of this runs on workers; the
      * cost is one WAL fsync per write transaction. */
     if (exec(d, "PRAGMA journal_mode = WAL") != 0 || exec(d, "PRAGMA synchronous = FULL") != 0 ||
-        exec(d, "PRAGMA foreign_keys = ON") != 0 || exec(d, "PRAGMA secure_delete = ON") != 0 || migrate(d) != 0) {
+        exec(d, "PRAGMA foreign_keys = ON") != 0 || exec(d, "PRAGMA secure_delete = ON") != 0 || db_migrate(d) != 0) {
         sq_close(&d->base);
         return NULL;
     }
@@ -767,7 +794,7 @@ static int sq_token_count(store *s, int cid, int *out)
 
 /* ---- flight plans ---- */
 
-#define FP_COLS "id, cid, session_id, callsign, revision, plan, filed_at, updated_at"
+#define FP_COLS "id, cid, session_id, callsign, revision, plan, filed_at, updated_at, active_at"
 
 static void read_fp(sqlite3_stmt *st, store_flightplan *fp)
 {
@@ -780,12 +807,14 @@ static void read_fp(sqlite3_stmt *st, store_flightplan *fp)
     col_text(st, 5, fp->plan, sizeof fp->plan);
     fp->filed_at = sqlite3_column_int64(st, 6);
     fp->updated_at = sqlite3_column_int64(st, 7);
+    fp->active_at = sqlite3_column_int64(st, 8);
 }
 
 /* Lock held. */
-static int fp_get_locked(db *d, long long session_id, store_flightplan *out)
+static int fp_get_locked(db *d, int cid, const char *callsign, store_flightplan *out)
 {
-    sqlite3_stmt *st = q(d, "SELECT " FP_COLS " FROM flight_plans WHERE session_id = ?", "I", session_id);
+    sqlite3_stmt *st =
+        q(d, "SELECT " FP_COLS " FROM flight_plans WHERE cid = ? AND callsign = ?", "it", cid, callsign);
     int rc;
     if (st == NULL)
         return -1;
@@ -805,27 +834,27 @@ static int sq_fp_put(store *s, store_flightplan *fp, long long now)
         return -1;
     }
     rc = done_changed(d, q(d,
-                           "UPDATE flight_plans SET callsign = ?, plan = ?, revision = revision + 1, updated_at = ? "
-                           "WHERE session_id = ?",
-                           "ttII", fp->callsign, fp->plan, now, fp->session_id));
+                           "UPDATE flight_plans SET session_id = ?, plan = ?, revision = revision + 1, "
+                           "updated_at = ?, active_at = ? WHERE cid = ? AND callsign = ?",
+                           "ItIIit", fp->session_id, fp->plan, now, now, fp->cid, fp->callsign));
     if (rc == STORE_NOT_FOUND)
         rc = done(d, q(d,
-                       "INSERT INTO flight_plans (cid, session_id, callsign, revision, plan, filed_at, updated_at) "
-                       "VALUES (?, ?, ?, 1, ?, ?, ?)",
-                       "iIttII", fp->cid, fp->session_id, fp->callsign, fp->plan, now, now));
+                       "INSERT INTO flight_plans (cid, session_id, callsign, revision, plan, filed_at, updated_at, "
+                       "active_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?)",
+                       "iIttIII", fp->cid, fp->session_id, fp->callsign, fp->plan, now, now, now));
     if (rc == 0)
-        rc = fp_get_locked(d, fp->session_id, fp) == 0 ? 0 : -1;
+        rc = fp_get_locked(d, fp->cid, fp->callsign, fp) == 0 ? 0 : -1;
     rc = sp_end(d, rc);
     UNLOCK(d);
     return rc;
 }
 
-static int sq_fp_get(store *s, long long session_id, store_flightplan *out)
+static int sq_fp_get(store *s, int cid, const char *callsign, store_flightplan *out)
 {
     db *d = D(s);
     int rc;
     LOCK(d);
-    rc = fp_get_locked(d, session_id, out);
+    rc = fp_get_locked(d, cid, callsign, out);
     UNLOCK(d);
     return rc;
 }
@@ -836,7 +865,7 @@ static int sq_fp_list_cid(store *s, int cid, int offset, store_flightplan *out, 
     sqlite3_stmt *st;
     int rc = -1;
     LOCK(d);
-    st = q(d, "SELECT " FP_COLS " FROM flight_plans WHERE cid = ? ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
+    st = q(d, "SELECT " FP_COLS " FROM flight_plans WHERE cid = ? ORDER BY active_at DESC, id DESC LIMIT ? OFFSET ?",
            "iii", cid, cap, offset);
     if (st) {
         while ((rc = sqlite3_step(st)) == SQLITE_ROW && *n < cap)
@@ -847,12 +876,25 @@ static int sq_fp_list_cid(store *s, int cid, int offset, store_flightplan *out, 
     return rc;
 }
 
-static int sq_fp_delete(store *s, long long session_id)
+static int sq_fp_touch(store *s, int cid, const char *callsign, long long session, long long now)
 {
     db *d = D(s);
     int rc;
     LOCK(d);
-    rc = done_changed(d, q(d, "DELETE FROM flight_plans WHERE session_id = ?", "I", session_id));
+    rc = done_changed(d, q(d,
+                           "UPDATE flight_plans SET active_at = ?, session_id = CASE WHEN ? = 0 THEN session_id "
+                           "ELSE ? END WHERE cid = ? AND callsign = ?",
+                           "IIIit", now, session, session, cid, callsign));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_fp_delete(store *s, int cid, const char *callsign)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    rc = done_changed(d, q(d, "DELETE FROM flight_plans WHERE cid = ? AND callsign = ?", "it", cid, callsign));
     UNLOCK(d);
     return rc;
 }
@@ -862,7 +904,7 @@ static int sq_fp_purge(store *s, long long before)
     db *d = D(s);
     int rc;
     LOCK(d);
-    rc = done(d, q(d, "DELETE FROM flight_plans WHERE updated_at < ?", "I", before));
+    rc = done(d, q(d, "DELETE FROM flight_plans WHERE active_at < ?", "I", before));
     UNLOCK(d);
     return rc;
 }
@@ -1334,6 +1376,7 @@ static const store_ops sqlite_ops = {
     .fp_put = sq_fp_put,
     .fp_get = sq_fp_get,
     .fp_list_cid = sq_fp_list_cid,
+    .fp_touch = sq_fp_touch,
     .fp_delete = sq_fp_delete,
     .fp_purge = sq_fp_purge,
     .sector_claim = sq_sector_claim,

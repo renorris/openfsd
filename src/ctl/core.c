@@ -608,7 +608,7 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
 
 /* ---- store jobs ------------------------------------------------------------------------------------ */
 
-enum { JOB_AUTH = 1, JOB_CLAIM, JOB_RELEASE, JOB_HELD, JOB_FP_PUT, JOB_FP_DEL, JOB_FP_GET, JOB_DEVKEY, JOB_BLOCKS,
+enum { JOB_AUTH = 1, JOB_CLAIM, JOB_RELEASE, JOB_HELD, JOB_FP_PUT, JOB_FP_TOUCH, JOB_FP_GET, JOB_DEVKEY, JOB_BLOCKS,
        JOB_BLOCK };
 
 typedef struct {
@@ -712,11 +712,11 @@ static void job_run(job *j)
     case JOB_FP_PUT:
         a->rc = a->db ? store_fp_put(a->db, &a->fp, a->now / 1000) : -1;
         break;
-    case JOB_FP_DEL:
-        a->rc = a->db ? store_fp_delete(a->db, a->session) : -1;
+    case JOB_FP_TOUCH:
+        a->rc = a->db ? store_fp_touch(a->db, a->fp.cid, a->fp.callsign, a->session, a->now / 1000) : -1;
         break;
     case JOB_FP_GET:
-        a->rc = a->db ? store_fp_get(a->db, a->session, &a->fp) : -1;
+        a->rc = a->db ? store_fp_get(a->db, a->fp.cid, a->fp.callsign, &a->fp) : -1;
         break;
     case JOB_DEVKEY:
         a->rc = v2srv_devkey_store(a->db, a->cid, a->pub, a->name, a->now / 1000);
@@ -754,6 +754,7 @@ static void put_fp(buf *b, const store_flightplan *fp)
     cw_str(b, fp->plan);
     cw_i64(b, fp->filed_at);
     cw_i64(b, fp->updated_at);
+    cw_i64(b, fp->active_at);
 }
 
 static void job_done(job *j)
@@ -808,7 +809,7 @@ static void job_done(job *j)
             put_sector(b, &a->rows[i]);
         break;
     case JOB_FP_PUT:
-    case JOB_FP_DEL:
+    case JOB_FP_TOUCH:
     case JOB_FP_GET:
         cw_u8(b, CT_FP_R);
         cw_u32(b, a->req);
@@ -894,6 +895,7 @@ static void get_fp(cr *r, store_flightplan *fp)
     cr_str(r, fp->plan, sizeof fp->plan);
     fp->filed_at = cr_i64(r);
     fp->updated_at = cr_i64(r);
+    fp->active_at = cr_i64(r);
 }
 
 /* Shared with edge.c through these two wrappers. */
@@ -1492,18 +1494,20 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
             break;
         job_go(k, a);
         break;
-    case CT_FP_DEL:
+    case CT_FP_TOUCH:
     case CT_FP_GET:
-        a = job_new(k, e, type == CT_FP_DEL ? JOB_FP_DEL : JOB_FP_GET, cr_u32(&r));
+        a = job_new(k, e, type == CT_FP_TOUCH ? JOB_FP_TOUCH : JOB_FP_GET, cr_u32(&r));
         if (a == NULL)
             break;
-        a->session = cr_i64(&r);
+        a->fp.cid = (int)cr_u32(&r);
+        cr_str(&r, a->fp.callsign, sizeof a->fp.callsign);
+        if (type == CT_FP_TOUCH)
+            a->session = cr_i64(&r);
         if (r.err) {
             free(a);
             break;
         }
-        a->fp.session_id = a->session;
-        if (type == CT_FP_DEL && stale_writer(k, e, a, cr_u32(&r)))
+        if (type == CT_FP_TOUCH && stale_writer(k, e, a, cr_u32(&r)))
             break;
         job_go(k, a);
         break;
