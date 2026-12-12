@@ -124,7 +124,8 @@ depends on three things:
 - **The join link** is `openfsd://HOST:PORT#KEY`: the v2 public host, the v2 port and the public
   half of the v2 static key (`openfsd-v2.key`, or `--v2-key FILE`). A server that keeps all three
   keeps its link. Keep the key file with the database when a server moves.
-- **Resume tokens** last 2 minutes after a connection drops and each works once per server. A
+- **Resume tokens** last 2 minutes after a connection drops and each works once per server (the
+  client that used one may use it again from the same transport key, if the answer was lost). A
   server verifies the tokens signed with its own key (derived from its v2 static key) and, in a
   group, those signed with the group's replicated token keys. A client whose token is refused
   logs in again with its stored password; nothing is weakened to carry tokens across.

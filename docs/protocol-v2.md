@@ -58,6 +58,9 @@ connection is lost, the client reconnects (new transport session) and sends `LOG
 session ID, label, handles and sector ownership (held for resume, `SECTOR_RESULT` result 5). A token
 is single-use: every successful resume is answered with a fresh `RESUME_TOKEN`. An expired or
 reused token gets `LOGIN_RESULT` with error 38 (`RESUME_EXPIRED`), and the client logs in normally.
+One reuse is accepted: by the client that used the token, on its same transport static key. That
+client's answer and its fresh token were lost with the connection, so it asks again with the token
+it has.
 
 ### Labels
 

@@ -222,7 +222,8 @@ struct v2srv {
     int fp_purging;
     long long next_renew_ms;
     /* used resume nonces (single use) */
-    struct { uint64_t nonce; long long until; } *nonces;
+    struct { uint64_t nonce; long long until; uint8_t key[32]; uint8_t have_key; } *nonces; /* key: the
+                                 transport key of the client that used it */
     size_t nnonces, capnonces;
     v2s_addr *addrs;
     size_t naddrs, capaddrs;

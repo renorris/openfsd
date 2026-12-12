@@ -164,7 +164,9 @@ server restart, gets back:
 The server leases sectors in the store and renews each lease every 30 s while the owner is
 online. A crash therefore keeps a sector for the rest of its grace period, and a controller who
 comes back within that time gets it again. Every change of owner raises the sector's **fencing
-term**, so an older owner's claim cannot win. Each token works once on a given server.
+term**, so an older owner's claim cannot win. Each token works once on a given server, except
+for the client that used it: if the answer to its resume (with the next token) was lost, it asks
+again with the same token from the same transport key, and gets its session.
 
 ### In a cluster
 

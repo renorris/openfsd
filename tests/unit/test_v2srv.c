@@ -303,6 +303,22 @@ static void h_free(h2 *h)
 
 static const uint8_t *second_key; /* h_client_key: a second server at the same address (failover) */
 static const tp_addr *client_ip;  /* h_client_key: this address (a new port each) instead of one each */
+/* h_client_key: this transport private key instead of a random one, and this
+ * resume token to start with. */
+static const uint8_t *client_priv;
+static const v2c_resume *client_resume;
+static struct { sim *sm; const uint8_t *priv; } fixed_rng;
+
+static void fixed_first_cb(void *ud, void *out, size_t n)
+{
+    (void)ud;
+    if (fixed_rng.priv != NULL && n == 32) { /* the first call: the static key */
+        memcpy(out, fixed_rng.priv, 32);
+        fixed_rng.priv = NULL;
+        return;
+    }
+    sim_random_cb(fixed_rng.sm, out, n);
+}
 
 static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint8_t role, uint8_t rating,
                          const uint8_t *pub)
@@ -335,6 +351,11 @@ static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint
     cc.real_name = "Test User";
     cc.random = sim_random_cb;
     cc.random_ud = &h->sm;
+    if (client_priv != NULL) {
+        fixed_rng.sm = &h->sm;
+        fixed_rng.priv = client_priv;
+        cc.random = fixed_first_cb;
+    }
     cc.on_event = on_cev;
     cc.ud = t;
     t->c = v2c_new(&cc, (uint64_t)((int64_t)h->sm.now + off));
@@ -343,6 +364,8 @@ static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint
     t->n->pump = cl_pump;
     t->n->ud = t;
     t->xpdr = 01200;
+    if (client_resume != NULL)
+        T_EQ_INT(v2c_resume_set(t->c, client_resume, fake_unix(h) / 1000), 0);
     T_EQ_INT(v2c_start(t->c, sim_node_now(t->n)), 0);
     return t;
 }
@@ -1207,6 +1230,52 @@ static void test_session_limits(void)
     h_free(&h);
 }
 
+static void test_resume_reuse(void)
+{
+    h2 h;
+    tcl *a, *again, *thief;
+    v2c_resume tok;
+    uint8_t priv[32];
+    uint64_t as;
+    T_CASE("v2srv a token is used once, unless its own client asks again");
+    h_init(&h, 18);
+    memset(priv, 0x5a, sizeof priv);
+    client_priv = priv;
+    a = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    client_priv = NULL;
+    run_for(&h, 2 * SEC);
+    T_ASSERT(v2c_online(a->c));
+    as = a->session;
+    T_EQ_INT(v2c_resume_get(a->c, sim_node_now(a->n), fake_unix(&h) / 1000, &tok), 0);
+    /* a resumes with the token (it is used), then is cut off for good */
+    a->n->out.down = a->n->in_down = 1;
+    run_for(&h, 5 * SEC);
+    a->n->out.down = a->n->in_down = 0;
+    run_for(&h, 4 * SEC);
+    T_ASSERT(v2c_online(a->c));
+    T_ASSERT(a->resumed >= 1);
+    a->n->out.down = a->n->in_down = 1;
+    /* Someone else with the used token (another transport key): refused,
+     * a new session. */
+    client_resume = &tok;
+    thief = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    run_for(&h, 3 * SEC);
+    T_ASSERT(v2c_online(thief->c));
+    T_EQ_INT(thief->resumed, 0);
+    T_ASSERT(thief->session != as);
+    /* The same client (its transport key) whose answer was lost asks again
+     * with it: its session. */
+    client_priv = priv;
+    again = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    client_priv = NULL;
+    client_resume = NULL;
+    run_for(&h, 3 * SEC);
+    T_ASSERT(v2c_online(again->c));
+    T_EQ_INT(again->resumed, 1);
+    T_EQ_INT((long long)again->session, (long long)as);
+    h_free(&h);
+}
+
 static void test_restart(void)
 {
     h2 h;
@@ -1742,6 +1811,7 @@ void suite_v2srv(void)
     run_case("busy", test_busy);
     run_case("limits", test_session_limits);
     run_case("restart", test_restart);
+    run_case("resume reuse", test_resume_reuse);
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
     run_case("fsd_amend", test_fsd_amend_v2);
