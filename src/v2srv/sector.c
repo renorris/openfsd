@@ -342,7 +342,7 @@ static void claim_answer(void *vctx, const v2srv_claim_result *r)
     } else if (s != NULL && s->state == VS_ONLINE) {
         if (r->rc == STORE_CONFLICT) {
             v2s_sess *o = v2s_find(v, (uint64_t)r->row.owner_session);
-            int held = o == NULL || o->state != VS_ONLINE;
+            int held = o == NULL ? !r->owner_elsewhere : o->state != VS_ONLINE;
             cache_set(v, &r->row, held);
             result(s, c->name, held ? V2_SECTOR_HELD : V2_SECTOR_DENIED, r->row.term, (uint64_t)r->row.owner_session,
                    held ? "Held for its owner to resume" : "Sector owned by another session");

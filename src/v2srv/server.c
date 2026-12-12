@@ -1526,6 +1526,16 @@ int v2srv_has_session(v2srv *v, uint64_t id)
     return s != NULL && s->state == VS_ONLINE;
 }
 
+int v2srv_moved(v2srv *v, uint64_t id)
+{
+    v2s_sess *s = v2s_find(v, id);
+    if (s == NULL || s->state != VS_ONLINE)
+        return -1;
+    log_info("v2: %s (%016llx) resumed on another edge", s->label, (unsigned long long)s->id);
+    v2s_close(s, V2_UNBIND_TIMEOUT, "Resumed on another server");
+    return 0;
+}
+
 int v2srv_atc_of(v2srv *v, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq, uint32_t *freq_khz)
 {
     v2s_sess *s = v2s_find(v, id);

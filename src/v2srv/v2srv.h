@@ -42,6 +42,7 @@ typedef struct v2srv v2srv;
 typedef struct {
     int rc;              /* 0 granted (row: the stored claim), STORE_CONFLICT (row: the owner), -1 error */
     store_sector row;
+    int owner_elsewhere; /* STORE_CONFLICT: the owner is online on another edge (src/ctl) */
 } v2srv_claim_result;
 typedef void (*v2srv_claim_done)(void *ctx, const v2srv_claim_result *r);
 typedef struct {
@@ -283,6 +284,9 @@ void v2srv_set_edge_list(v2srv *v, const uint8_t *msg, size_t n);
 int v2srv_atc_of(v2srv *v, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq, uint32_t *freq_khz);
 /* Whether a session is online here. */
 int v2srv_has_session(v2srv *v, uint64_t id);
+/* The session resumed on another edge: close it here quietly, keeping its
+ * sectors and plan for it (its connection here is dead). 0, or -1. */
+int v2srv_moved(v2srv *v, uint64_t id);
 int v2srv_draining(const v2srv *v);
 
 #endif
