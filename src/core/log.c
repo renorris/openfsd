@@ -104,6 +104,9 @@ static size_t utc_format(char *out, long long t)
     return o;
 }
 
+static log_sink g_sink;
+static void *g_sink_ud;
+
 void log_msg(log_level lvl, const char *fmt, ...)
 {
     static const char *const names[] = {"DEBUG", "INFO ", "WARN ", "ERROR"};
@@ -134,5 +137,16 @@ void log_msg(log_level lvl, const char *fmt, ...)
         len += 3;
     }
     line[len++] = '\n';
+    if (g_sink != NULL) {
+        line[len - 1u] = '\0';
+        g_sink(g_sink_ud, lvl, line);
+        return;
+    }
     fwrite(line, 1, len, stderr);
+}
+
+void log_set_sink(log_sink fn, void *ud)
+{
+    g_sink_ud = ud;
+    g_sink = fn;
 }
