@@ -1678,6 +1678,20 @@ void *tp_conn_user(const tp_conn *c) { return c ? c->user : NULL; }
 
 int tp_conn_established(const tp_conn *c) { return c != NULL && c->state == CS_ESTABLISHED; }
 
+int tp_conn_handshake_hash(const tp_conn *c, uint8_t out[64])
+{
+    uint8_t any = 0;
+    size_t i;
+    if (c == NULL)
+        return -1;
+    for (i = 0; i < sizeof c->hs_hash; i++)
+        any |= c->hs_hash[i];
+    if (any == 0)
+        return -1; /* not computed yet (a real hash is never all zero) */
+    memcpy(out, c->hs_hash, sizeof c->hs_hash);
+    return 0;
+}
+
 int tp_conn_set_resume_token(tp_conn *c, const void *token, size_t len)
 {
     if (c == NULL || !alive(c) || c->initiator || len == 0 || len > TP_MAX_RESUME)

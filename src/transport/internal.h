@@ -241,6 +241,7 @@ struct tp_conn {
     int in_eph_tab;
     uint8_t eph[32]; /* server: client's ephemeral, for duplicate INITIALs */
     uint8_t remote_static[32];
+    uint8_t hs_hash[64]; /* Noise handshake hash h, for channel binding (tp_conn_handshake_hash) */
     uint8_t *est_payload, *est_resume;
     size_t est_payload_len, est_resume_len;
 
