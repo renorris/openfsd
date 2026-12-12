@@ -125,7 +125,7 @@ typedef struct {
 typedef struct {
     store base; /* first: a store * is a pgs * */
     char *spec;
-    char options[128]; /* "-c search_path=... -c default_transaction_read_only=on", or "" */
+    char setup[160]; /* run on every new connection: "SET search_path ...; SET default_transaction_read_only ..." */
     int readonly;
     mutex_t mu;
     cond_t cv;
@@ -156,11 +156,12 @@ static void log_pq(log_level lvl, const char *what, const char *msg)
     log_msg(lvl, "store: postgres: %s: %s", what, line);
 }
 
-static PGconn *connect_one(const char *spec, const char *options)
+static PGconn *connect_one(const char *spec, const char *setup)
 {
     /* Later keywords override earlier ones, and dbname expands to the
      * whole URL or conninfo: our defaults go first so the operator's
-     * settings win, the options last so a test schema wins. */
+     * settings (options= included) win. The schema and read-only mode are
+     * set afterwards with SET, so they never replace the operator's. */
     const char *keys[8], *vals[8];
     int n = 0;
     PGconn *c;
@@ -172,10 +173,6 @@ static PGconn *connect_one(const char *spec, const char *options)
     vals[n++] = spec;
     keys[n] = "client_encoding";
     vals[n++] = "UTF8";
-    if (options[0]) {
-        keys[n] = "options";
-        vals[n++] = options;
-    }
     keys[n] = NULL;
     vals[n] = NULL;
     c = PQconnectdbParams(keys, vals, 1);
@@ -190,6 +187,17 @@ static PGconn *connect_one(const char *spec, const char *options)
         return NULL;
     }
     PQsetNoticeProcessor(c, quiet_notice, NULL);
+    if (setup[0]) {
+        PGresult *r = PQexec(c, setup);
+        int ok = r && PQresultStatus(r) == PGRES_COMMAND_OK;
+        if (!ok)
+            log_pq(LOG_WARN, "connect", r ? PQresultErrorMessage(r) : PQerrorMessage(c));
+        PQclear(r);
+        if (!ok) {
+            PQfinish(c);
+            return NULL;
+        }
+    }
     return c;
 }
 
@@ -216,7 +224,7 @@ static int acquire(pgs *p, PGconn **out)
     p->slots[pick].busy = 1;
     mutex_unlock(&p->mu);
     if (p->slots[pick].c == NULL) {
-        PGconn *c = connect_one(p->spec, p->options);
+        PGconn *c = connect_one(p->spec, p->setup);
         if (c == NULL) {
             mutex_lock(&p->mu);
             p->slots[pick].busy = 0;
@@ -747,21 +755,23 @@ store *pg_store_open(const store_options *o)
         return NULL;
     }
     memcpy(p->spec, spec, strlen(spec) + 1);
-    buf_init(&b, sizeof p->options - 1);
+    /* The schema is created (if missing) by migrate, on the first
+     * connection, before search_path names it: harmless either way. */
+    buf_init(&b, sizeof p->setup - 1);
     if (o->pg_schema) {
-        buf_puts(&b, "-c search_path=");
-        buf_puts(&b, o->pg_schema);
+        buf_puts(&b, "SET search_path TO ");
+        buf_puts(&b, o->pg_schema); /* checked: [a-z0-9_] */
     }
     if (o->readonly)
-        buf_puts(&b, b.len ? " -c default_transaction_read_only=on" : "-c default_transaction_read_only=on");
+        buf_puts(&b, b.len ? "; SET default_transaction_read_only = on" : "SET default_transaction_read_only = on");
     if (b.err) {
         buf_free(&b);
         pg_close(&p->base);
         return NULL;
     }
     if (b.len)
-        memcpy(p->options, b.p, b.len);
-    p->options[b.len] = '\0';
+        memcpy(p->setup, b.p, b.len);
+    p->setup[b.len] = '\0';
     buf_free(&b);
     if (migrate(p, o->pg_schema) != 0) {
         pg_close(&p->base);
