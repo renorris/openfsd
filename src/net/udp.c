@@ -25,6 +25,7 @@ typedef int sa_len_t;
 #else
 #include <arpa/inet.h>
 #include <errno.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -118,6 +119,40 @@ int udp_addr_parse(udp_addr *a, const char *ip, uint16_t port)
         return -1;
     a->family = 4;
     return 0;
+}
+
+int udp_resolve(udp_addr *a, const char *host, uint16_t port)
+{
+    struct addrinfo hints, *res = NULL, *ai;
+    int rc = -1;
+    if (udp_addr_parse(a, host, port) == 0)
+        return 0;
+    if (host == NULL || host[0] == '\0')
+        return -1;
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    if (getaddrinfo(host, NULL, &hints, &res) != 0)
+        return -1;
+    for (int pass = 0; pass < 2 && rc != 0; pass++) {
+        for (ai = res; ai != NULL && rc != 0; ai = ai->ai_next) {
+            memset(a, 0, sizeof *a);
+            a->port = port;
+            if (pass == 0 && ai->ai_family == AF_INET) {
+                const struct sockaddr_in *sin = (const struct sockaddr_in *)(const void *)ai->ai_addr;
+                memcpy(a->ip, &sin->sin_addr, 4);
+                a->family = 4;
+                rc = 0;
+            } else if (pass == 1 && ai->ai_family == AF_INET6) {
+                const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)(const void *)ai->ai_addr;
+                memcpy(a->ip, &s6->sin6_addr, 16);
+                a->family = 6;
+                rc = 0;
+            }
+        }
+    }
+    freeaddrinfo(res);
+    return rc;
 }
 
 void udp_addr_format(const udp_addr *a, char *out, size_t cap)
