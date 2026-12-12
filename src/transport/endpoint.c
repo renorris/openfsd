@@ -238,12 +238,9 @@ uint64_t ep_new_cid(tp_endpoint *ep)
 
 static size_t tw_slot_of(uint64_t ms) { return (size_t)(ms & (TP_WHEEL_SLOTS - 1u)); }
 
-static void tw_unlink(tp_endpoint *ep, tp_conn *c)
+/* Take c out of slot k, the slot it is in. */
+static void tw_unlink_at(tp_endpoint *ep, tp_conn *c, size_t k)
 {
-    size_t k;
-    if (!c->in_wheel)
-        return;
-    k = tw_slot_of(c->deadline / TP_WHEEL_US < ep->tw_cursor ? ep->tw_cursor : c->deadline / TP_WHEEL_US);
     if (c->tw_prev != NULL)
         c->tw_prev->tw_next = c->tw_next;
     else
@@ -255,6 +252,14 @@ static void tw_unlink(tp_endpoint *ep, tp_conn *c)
     c->tw_next = c->tw_prev = NULL;
     c->in_wheel = 0;
     ep->ntimers--;
+}
+
+static void tw_unlink(tp_endpoint *ep, tp_conn *c)
+{
+    if (!c->in_wheel)
+        return;
+    tw_unlink_at(ep, c, tw_slot_of(c->deadline / TP_WHEEL_US < ep->tw_cursor ? ep->tw_cursor
+                                                                             : c->deadline / TP_WHEEL_US));
 }
 
 /* The slot a deadline goes in. One already past goes in the cursor's slot,
@@ -1235,12 +1240,15 @@ void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now)
         ep->now = now;
     cookie_rotate(ep, now);
     if (ep->tw_slot != NULL) {
-        uint64_t now_ms = now / TP_WHEEL_US, ms;
+        uint64_t now_ms = now / TP_WHEEL_US, ms, from = ep->tw_cursor;
         /* Visit each passed slot once (a whole round at most), taking out
-         * what is due; deadlines of later rounds stay where they are. */
-        if (now_ms >= ep->tw_cursor + TP_WHEEL_SLOTS)
-            ep->tw_cursor = now_ms + 1u - TP_WHEEL_SLOTS;
-        for (ms = ep->tw_cursor; ms <= now_ms; ms++) {
+         * what is due; deadlines of later rounds stay where they are. After
+         * a jump of more than a round (a stopped process), entries due long
+         * ago are not in the slot tw_unlink would compute from the cursor,
+         * so they are taken out of the slot being visited. */
+        if (now_ms >= from + TP_WHEEL_SLOTS)
+            from = now_ms + 1u - TP_WHEEL_SLOTS;
+        for (ms = from; ms <= now_ms; ms++) {
             size_t k = tw_slot_of(ms);
             tp_conn *x, *nx;
             if (!(ep->tw_bits[k / 64u] & ((uint64_t)1 << (k % 64u)))) {
@@ -1257,7 +1265,7 @@ void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now)
             for (x = ep->tw_slot[k]; x != NULL; x = nx) {
                 nx = x->tw_next;
                 if (x->deadline <= now) {
-                    tw_unlink(ep, x);
+                    tw_unlink_at(ep, x, k);
                     x->deadline = UINT64_MAX;
                     x->tnext = batch;
                     batch = x;

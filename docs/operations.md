@@ -93,7 +93,8 @@ the workers finish within a few seconds, nor starve the database jobs on the sam
 
 **Access.** Without a token it is served only to loopback clients that did not come through a
 proxy (no `X-Forwarded-For`, `Forwarded` or `X-Real-IP`); others get `403`. To scrape from
-another machine, set a token, preferably through the environment so it stays out of `ps`:
+another machine, set a token with `--metrics-token T`, preferably through the environment
+(`OPENFSD_METRICS_TOKEN`) so it stays out of `ps`:
 
 ```sh
 OPENFSD_METRICS_TOKEN=$(openssl rand -hex 24) openfsd ...

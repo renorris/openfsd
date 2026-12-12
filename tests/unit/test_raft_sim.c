@@ -14,6 +14,12 @@
 #define SIM_STORE_SEEDS 40
 #define SIM_STORE_STEPS 3000
 
+/* Seeds long sweeps once failed, replayed at the steps they failed at.
+ * 223653: a witness led while the only live full voter needed a snapshot it
+ * could not send; it now hands over to an up-to-date learner. */
+static const uint64_t regression_seeds[] = {223653};
+#define REGRESSION_STEPS 20000
+
 void suite_raft_sim(void)
 {
     uint64_t seed;
@@ -34,6 +40,20 @@ void suite_raft_sim(void)
                     (unsigned long long)seed, r.why, (unsigned long long)seed, SIM_UNIT_STEPS);
             break;
         }
+    }
+    T_CASE("raft simulation: regression seeds");
+    for (seed = 0; seed < sizeof regression_seeds / sizeof regression_seeds[0]; seed++) {
+        raftsim_opts o;
+        raftsim_result r;
+        o.seed = regression_seeds[seed];
+        o.steps = REGRESSION_STEPS;
+        o.verbose = 0;
+        o.store = 0;
+        raftsim_run(&o, &r);
+        T_ASSERT(r.ok);
+        if (!r.ok)
+            fprintf(stderr, "  seed %llu: %s (replay: build/sim -s %llu -n 1 -t %d -v)\n",
+                    (unsigned long long)o.seed, r.why, (unsigned long long)o.seed, REGRESSION_STEPS);
     }
     T_CASE("raft simulation: replicated SQLite store");
     for (seed = 1; seed <= SIM_STORE_SEEDS; seed++) {

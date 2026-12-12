@@ -509,7 +509,11 @@ leader:
 - transfers leadership to it as soon as that voter is caught up.
 
 It does not wait for its own term to commit, because that could need a
-snapshot only a full voter can send.
+snapshot only a full voter can send. If it has no state to send and every
+live full voter needs a snapshot (their logs end before its first entry), it
+sends TIMEOUT_NOW to a live learner that holds its whole log instead: the
+learner wins with the voters' votes, sends the snapshot, and hands leadership
+on to the voter.
 
 ### Leadership transfer
 

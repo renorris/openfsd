@@ -1536,6 +1536,81 @@ static void test_idle_far_clock(void)
     pair_free(&p);
 }
 
+/* The server's clock jumps further than the timer wheel's round in one step
+ * (the process was stopped, the machine paused): every passed timer fires
+ * once and the wheel stays consistent, so the connections carry on. */
+static void test_clock_jump(void)
+{
+    sim s;
+    tp_config scfg, ccfg;
+    tp_endpoint *srv, *cli[40];
+    app sa, *ca = calloc(40, sizeof *ca);
+    tp_conn *c[40];
+    tp_peer peer;
+    sim_link l;
+    tp_endpoint_stats st;
+    int i, up = 0;
+    tp_addr saddr = sim_addr4(10, 1, 0, 1, 4000);
+    T_CASE("timer wheel: the clock jumps past a whole round (a paused process)");
+    if (ca == NULL)
+        return;
+    sim_init(&s, 137);
+    memset(&sa, 0, sizeof sa);
+    tp_config_default(&scfg);
+    key_from(&scfg.static_key, 1);
+    scfg.accept_incoming = 1;
+    scfg.random = sim_random_cb;
+    scfg.random_ud = &s;
+    scfg.on_event = on_event;
+    scfg.ud = &sa;
+    srv = tp_endpoint_new(&scfg, s.now);
+    sim_add(&s, srv, &saddr, 0);
+    peer.addr = saddr;
+    memcpy(peer.pub, scfg.static_key.pub, 32);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 10 * MS;
+    l.jitter_us = 5 * MS;
+    s.nodes[0].out = l;
+    for (i = 0; i < 40; i++) {
+        tp_addr a = sim_addr4(10, 2, 0, (uint8_t)(i + 1), 5000);
+        sim_node *n;
+        ccfg = scfg;
+        ccfg.accept_incoming = 0;
+        key_from(&ccfg.static_key, (uint8_t)(10 + i));
+        ccfg.ud = &ca[i];
+        cli[i] = tp_endpoint_new(&ccfg, s.now);
+        n = sim_add(&s, cli[i], &a, 0);
+        n->out = l;
+        c[i] = tp_endpoint_connect(cli[i], s.now, &peer, 1, NULL, 0, NULL, 0, NULL);
+        sim_run(&s, s.now + 37 * MS, NULL, NULL); /* spread the timers over the wheel */
+    }
+    sim_run(&s, s.now + 3 * SEC, NULL, NULL);
+    s.nodes[0].clock_offset += 6 * (int64_t)SEC;
+    sim_run(&s, s.now + 20 * SEC, NULL, NULL);
+    for (i = 0; i < 40; i++)
+        up += tp_conn_established(c[i]);
+    T_EQ_INT(up, 40);
+    tp_endpoint_get_stats(srv, &st);
+    T_EQ_INT(st.conns, 40);
+    /* The clients go silent: the server closes and frees every connection
+     * on its idle timer, and its wheel holds nothing stale. */
+    for (i = 1; i <= 40; i++) {
+        s.nodes[i].out.down = 1;
+        s.nodes[i].in_down = 1;
+    }
+    sim_run(&s, s.now + 30 * SEC, NULL, NULL);
+    T_EQ_INT(sa.closed, 40);
+    tp_endpoint_get_stats(srv, &st);
+    T_EQ_INT(st.conns, 0);
+    T_ASSERT(tp_endpoint_next_timeout(srv) > sim_node_now(&s.nodes[0]));
+    sim_run(&s, s.now + 10 * SEC, NULL, NULL);
+    for (i = 0; i < 40; i++)
+        tp_endpoint_free(cli[i]);
+    tp_endpoint_free(srv);
+    sim_free(&s);
+    free(ca);
+}
+
 /* ---- network time ------------------------------------------------------------------------------ */
 
 static void test_time_sync(void)
@@ -2155,6 +2230,7 @@ void suite_transport(void)
     test_congestion();
     test_idle();
     test_idle_far_clock();
+    test_clock_jump();
     test_time_sync();
     test_failover();
     test_close();
