@@ -178,7 +178,7 @@ int auth_jwt_verify(const char *secret, slice token, long long now, auth_claims 
     json_tok t[64];
     int i;
     int64_t v;
-    char iss[16], alg[16], scratch[DB_NAME_MAX];
+    char iss[16], alg[16], scratch[STORE_NAME_MAX];
 
     /* golang-jwt uses unpadded base64url; '=' would let several strings
      * carry the same signature. */
@@ -251,9 +251,9 @@ int auth_jwt_verify(const char *secret, slice token, long long now, auth_claims 
 /* A fixed bcrypt hash used to spend the same time on unknown CIDs. */
 static const char DUMMY_HASH[] = "$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy";
 
-int auth_check_password(auth *a, int cid, slice password, db_user *u)
+int auth_check_password(auth *a, int cid, slice password, store_user *u)
 {
-    int rc = cid > 0 ? db_user_get(a->d, cid, u) : DB_NOT_FOUND;
+    int rc = cid > 0 ? store_user_get(a->d, cid, u) : STORE_NOT_FOUND;
     if (rc != 0) {
         bcrypt_verify(password, slice_cstr(DUMMY_HASH));
         return -1;
@@ -279,7 +279,7 @@ const char *auth_password_problem(slice password)
     return NULL;
 }
 
-int auth_hash_password(slice password, char out[DB_HASH_MAX])
+int auth_hash_password(slice password, char out[STORE_HASH_MAX])
 {
     char h[BCRYPT_HASH_LEN + 1];
     if (auth_password_problem(password) != NULL || bcrypt_hash(password, AUTH_BCRYPT_COST, h) != 0)
@@ -296,22 +296,22 @@ int auth_api_token_create(auth *a, int cid, const char *name, long long expires_
     if (auth_random_string(32, out + plen, 64 - plen) != 0)
         return -1;
     sha256(out, strlen(out), hash);
-    return db_token_create(a->d, cid, name, hash, expires_at, id);
+    return store_token_create(a->d, cid, name, hash, expires_at, id);
 }
 
-int auth_api_token_check(auth *a, slice token, db_user *u)
+int auth_api_token_check(auth *a, slice token, store_user *u)
 {
     unsigned char hash[32];
-    db_token t;
+    store_token t;
     if (!slice_has_prefix(token, AUTH_API_TOKEN_PREFIX) || token.n > 128)
         return -1;
     sha256(token.p, token.n, hash);
-    if (db_token_find(a->d, hash, (long long)time(NULL), &t) != 0)
+    if (store_token_find(a->d, hash, (long long)time(NULL), &t) != 0)
         return -1;
-    return db_user_get(a->d, t.cid, u) == 0 ? 0 : -1;
+    return store_user_get(a->d, t.cid, u) == 0 ? 0 : -1;
 }
 
-static void fill_name(fsd_auth_result *out, const db_user *u)
+static void fill_name(fsd_auth_result *out, const store_user *u)
 {
     size_t n = strlen(u->first_name);
     if (n >= sizeof out->first_name)
@@ -329,7 +329,7 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
 {
     auth *a = ctx;
     slice cred = slice_make(secret, secret_len);
-    db_user u;
+    store_user u;
 
     memset(out, 0, sizeof *out);
     if (auth_looks_like_jwt(cred)) {
@@ -341,7 +341,7 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
             return;
         /* Unlike main, re-read the account: a token minted before a
          * suspension or demotion must not outlive it. */
-        if (db_user_get(a->d, cid, &u) != 0 || u.token_epoch != c.epoch)
+        if (store_user_get(a->d, cid, &u) != 0 || u.token_epoch != c.epoch)
             return;
         out->ok = 1;
         out->max_rating = u.network_rating < c.network_rating ? u.network_rating : c.network_rating;
@@ -357,7 +357,7 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
 
 void auth_revoke_sessions(auth *a, int cid, const unsigned char *keep_session, int revoke_api_tokens)
 {
-    db_session_delete_cid_except(a->d, cid, keep_session);
+    store_session_delete_cid_except(a->d, cid, keep_session);
     if (revoke_api_tokens)
-        db_token_delete_cid(a->d, cid);
+        store_token_delete_cid(a->d, cid);
 }

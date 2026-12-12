@@ -9,21 +9,32 @@
 #   make bench      ranging and broadcast benchmark (BENCH_ARGS="pilots controllers event%")
 #   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
 #   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds])
+#   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
 #   make windows    cross-compile openfsd.exe with mingw-w64
 #   make motion-replay   build the v2 motion replay tool (tools/motion-replay.c)
 #   make motion-check    replay the synthetic corpus and assert the motion acceptance rule
 #   make motion-vectors  regenerate tests/fixtures/v2/motion/*.tsv (after a deliberate model change)
 #   make fuzz       mutation-fuzz the parsers under ASan+UBSan (FUZZ_SECONDS, default 60)
 #   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
-#                   (needs python3 with jsonschema and pyyaml)
+#                   (needs python3 with jsonschema and pyyaml; CONTRACT_DB=URL runs it on PostgreSQL)
 #   make crash-test SIGKILL ./openfsd mid-write, restart, check the data and time to ready
 #                   (python3, standard library only)
 #   make clean
 #
+#   PG=1            add the PostgreSQL-wire storage backend (links libpq, found with pg_config,
+#                   or set PG_CONFIG, PG_CFLAGS, PG_LIBS). Objects go to build/pg; the default
+#                   build needs nothing beyond libc. OPENFSD_TEST_PG=conninfo runs the store and
+#                   web tests on that database too (docs/storage.md).
+#
 # Works with GNU make 3.81+ and any C99 compiler (cc/gcc/clang/mingw).
 
 CC      ?= cc
+PG      ?=
+ifeq ($(PG),1)
+BUILD   ?= build/pg
+else
 BUILD   ?= build
+endif
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
 WARN    = -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion \
@@ -41,6 +52,18 @@ BIN     ?= openfsd
 
 # First-party library sources (everything except the process entry point).
 LIB_SRC  = $(sort $(wildcard src/*/*.c src/*/*/*.c))
+
+# PostgreSQL-wire backend (src/store/pg.c): only with PG=1.
+ifeq ($(PG),1)
+PG_CONFIG ?= pg_config
+PG_CFLAGS ?= -I$(shell $(PG_CONFIG) --includedir)
+PG_LIBS   ?= -L$(shell $(PG_CONFIG) --libdir) -lpq
+DEFS     += -DOPENFSD_PG
+LDLIBS   += $(PG_LIBS)
+$(BUILD)/src/store/pg.o: ALL_CFLAGS += $(PG_CFLAGS)
+else
+LIB_SRC  := $(filter-out src/store/pg.c,$(LIB_SRC))
+endif
 LIB_OBJ  = $(LIB_SRC:%.c=$(BUILD)/%.o)
 MAIN_OBJ = $(BUILD)/src/main.o
 
@@ -68,13 +91,21 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: all test asan tsan poll bench sim windows clean format-check hygiene contract crash-test fuzz \
+.PHONY: FORCE all test asan tsan poll bench sim windows clean format-check hygiene contract crash-test fuzz \
         motion-replay motion-check motion-vectors
 
 all: $(BIN)
 
-$(BIN): $(MAIN_OBJ) $(LIB_OBJ)
-	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+# ./openfsd is shared by the default and PG=1 builds: relink when the
+# variant changes, even if the other variant's objects are older.
+VARIANT = $(BUILD)/variant.stamp
+$(VARIANT): FORCE
+	@mkdir -p $(dir $@)
+	@echo '$(BIN) $(PG)' | cmp -s - $@ || echo '$(BIN) $(PG)' > $@
+	@for f in build/*variant.stamp build/*/variant.stamp; do [ "$$f" = "$@" ] || rm -f "$$f"; done
+
+$(BIN): $(MAIN_OBJ) $(LIB_OBJ) $(VARIANT)
+	$(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
 $(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -83,17 +114,17 @@ test: $(BUILD)/unit-tests
 	./$(BUILD)/unit-tests
 
 asan:
-	$(MAKE) BUILD=build/asan OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" \
+	$(MAKE) BUILD=$(BUILD)/asan OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" \
 	        LDFLAGS="-fsanitize=address,undefined" test
 
 tsan:
-	$(MAKE) BUILD=build/tsan OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=thread" \
+	$(MAKE) BUILD=$(BUILD)/tsan OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=thread" \
 	        LDFLAGS="-fsanitize=thread" test
 
 # Linux and macOS/BSD use epoll and kqueue; this runs the suite on the
 # fallback loop that other systems (and Windows, through WSAPoll) get.
 poll:
-	$(MAKE) BUILD=build/poll CFLAGS="$(CFLAGS) -DOPENFSD_LOOP_POLL" test
+	$(MAKE) BUILD=$(BUILD)/poll CFLAGS="$(CFLAGS) -DOPENFSD_LOOP_POLL" test
 
 SIM_SEEDS ?= 1000
 SIM_STEPS ?= 20000
@@ -140,6 +171,12 @@ motion-check: $(BUILD)/motion-replay
 
 motion-vectors: $(BUILD)/motion-replay
 	./$(BUILD)/motion-replay --vectors tests/fixtures/v2/motion
+
+# Storage drills (tests/store/): build with PG=1 for PostgreSQL and YugabyteDB.
+WRITER_OBJ = $(BUILD)/tests/store/store_writer.o
+
+$(BUILD)/store-writer: $(WRITER_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
@@ -206,4 +243,4 @@ clean:
 	rm -rf $(BUILD) openfsd openfsd.exe
 
 -include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
-         $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d
+         $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d)

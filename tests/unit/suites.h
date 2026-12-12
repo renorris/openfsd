@@ -19,6 +19,7 @@
     X(fsd_sec)      \
     X(app)          \
     X(migrate)      \
+    X(store)        \
     X(web)          \
     X(ops)          \
     X(v2_msg)       \

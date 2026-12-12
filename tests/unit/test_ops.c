@@ -8,7 +8,7 @@
 #include "core/metrics.h"
 #include "core/thread.h"
 #include "db/backup.h"
-#include "db/db.h"
+#include "store/store.h"
 #include "fsd/control.h"
 #include "fsd_client.h"
 #include "harness.h"
@@ -379,7 +379,7 @@ static void test_fsd_shed_drain(void)
 #ifndef _WIN32
 
 typedef struct {
-    db *d;
+    store *d;
     mutex_t mu;
     int stop;
     int written;
@@ -389,7 +389,7 @@ static void writer_main(void *arg)
 {
     writer *wr = arg;
     for (;;) {
-        db_user u;
+        store_user u;
         int stop;
         mutex_lock(&wr->mu);
         stop = wr->stop;
@@ -400,7 +400,7 @@ static void writer_main(void *arg)
         u.network_rating = 1;
         memcpy(u.password_hash, "$2a$10$x", 9);
         memcpy(u.first_name, "Writer", 7);
-        if (db_user_create(wr->d, &u) == 0) {
+        if (store_user_create(wr->d, &u) == 0) {
             mutex_lock(&wr->mu);
             wr->written++;
             mutex_unlock(&wr->mu);
@@ -485,7 +485,7 @@ static void test_backup(void)
 {
     char dir[128];
     char live[512], b1[512], b2[512], b3[512], tmp3[512], mem[512], sched[512], err[256];
-    db *d, *copy, *md;
+    store *d, *copy, *md;
     writer wr;
     thread_t t;
     long long bytes = 0;
@@ -503,16 +503,16 @@ static void test_backup(void)
     path_join(tmp3, sizeof tmp3, dir, "b3.db.tmp");
     path_join(mem, sizeof mem, dir, "mem.db");
     path_join(sched, sizeof sched, dir, "sched");
-    d = db_open(live);
+    d = store_open(live);
     T_ASSERT(d != NULL);
     if (d == NULL)
         return;
     for (i = 0; i < 50; i++) {
-        db_user u;
+        store_user u;
         memset(&u, 0, sizeof u);
         u.network_rating = 1;
         memcpy(u.password_hash, "$2a$10$x", 9);
-        T_EQ_INT(db_user_create(d, &u), 0);
+        T_EQ_INT(store_user_create(d, &u), 0);
     }
 
     T_CASE("backup: an online backup taken during writes opens and passes integrity_check");
@@ -540,12 +540,12 @@ static void test_backup(void)
     T_ASSERT(bytes > 0);
     T_EQ_INT(db_check_file(b1, err, sizeof err), 0);
     T_EQ_INT(db_check_file(b2, err, sizeof err), 0);
-    copy = db_open(b1);
+    copy = store_open(b1);
     T_ASSERT(copy != NULL);
     if (copy) {
-        T_EQ_INT(db_user_count(copy, &n), 0);
+        T_EQ_INT(store_user_count(copy, &n), 0);
         T_ASSERT(n >= 50);
-        db_close(copy);
+        store_close(copy);
     }
     T_ASSERT(!file_exists(tmp3));
 
@@ -565,13 +565,13 @@ static void test_backup(void)
     }
 
     T_CASE("backup: an in-memory store");
-    md = db_open(":memory:");
+    md = store_open(":memory:");
     T_ASSERT(md != NULL);
     if (md) {
-        T_EQ_INT(db_ping(md), 0);
+        T_EQ_INT(store_ping(md), 0);
         T_EQ_INT(db_backup(md, mem, NULL, NULL, NULL, err, sizeof err), 0);
         T_EQ_INT(db_check_file(mem, err, sizeof err), 0);
-        db_close(md);
+        store_close(md);
     }
 
     T_CASE("backup: schedule, retention and stale temp files");
@@ -652,7 +652,7 @@ static void test_backup(void)
         T_EQ_STR(out, "/");
     }
 
-    db_close(d);
+    store_close(d);
     rm_tree(dir);
 }
 

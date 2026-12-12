@@ -11,7 +11,7 @@
 #ifndef OPENFSD_OPS_BACKUP_H
 #define OPENFSD_OPS_BACKUP_H
 
-#include "db/db.h"
+#include "store/store.h"
 #include "net/workers.h"
 
 #define BACKUP_PREFIX "openfsd-"
@@ -25,7 +25,7 @@ typedef struct {
 
 typedef struct backup_sched backup_sched;
 
-backup_sched *backup_new(const backup_config *cfg, db *d, workers *w);
+backup_sched *backup_new(const backup_config *cfg, store *d, workers *w);
 /* Once a second (loop thread). Starts a check or a backup when due. */
 void backup_tick(backup_sched *b, long long now_ms);
 /* A backup (or its check) is running on a worker. */

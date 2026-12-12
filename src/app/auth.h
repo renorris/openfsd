@@ -13,7 +13,7 @@
 #include "app/settings.h"
 #include "core/buf.h"
 #include "core/slice.h"
-#include "db/db.h"
+#include "store/store.h"
 #include "fsd/server.h"
 
 #define AUTH_BCRYPT_COST 10
@@ -27,15 +27,15 @@
 typedef struct {
     char token_type[16]; /* "fsd", "access", "refresh" */
     int cid;
-    char first_name[DB_NAME_MAX];
-    char last_name[DB_NAME_MAX];
+    char first_name[STORE_NAME_MAX];
+    char last_name[STORE_NAME_MAX];
     int network_rating;
     int epoch;           /* users.token_epoch when issued; absent (Go tokens) = 0 */
     long long exp;
 } auth_claims;
 
 typedef struct {
-    db *d;
+    store *d;
     settings *s;
 } auth;
 
@@ -48,18 +48,18 @@ int auth_looks_like_jwt(slice token);
 
 /* Password check against the DB (worker thread: bcrypt takes ~40 ms).
  * Returns 0 and fills *u on success. Spends the same time on unknown CIDs. */
-int auth_check_password(auth *a, int cid, slice password, db_user *u);
+int auth_check_password(auth *a, int cid, slice password, store_user *u);
 /* NULL if `password` is acceptable as a new password (AUTH_MIN_PASSWORD to
  * AUTH_MAX_PASSWORD bytes), else a message to show the user. */
 const char *auth_password_problem(slice password);
 /* bcrypt hash for storage. Worker thread. Fails (-1) if auth_password_problem
  * objects, so callers should check that first to give a useful message. */
-int auth_hash_password(slice password, char out[DB_HASH_MAX]);
+int auth_hash_password(slice password, char out[STORE_HASH_MAX]);
 
 /* Create an opaque API token for cid: writes "ofsd_<43 chars>" into out. */
 int auth_api_token_create(auth *a, int cid, const char *name, long long expires_at, char out[64], long long *id);
 /* Resolve an opaque API token to its user. Worker thread. */
-int auth_api_token_check(auth *a, slice token, db_user *u);
+int auth_api_token_check(auth *a, slice token, store_user *u);
 
 /* fsd_auth_fn for fsd_config.auth: accepts an "fsd" JWT or a password. */
 void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len, fsd_auth_result *out);

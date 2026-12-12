@@ -46,4 +46,8 @@ int file_sync(FILE *f);
  * `from` must already be synced. 0 ok, -1 on error. */
 int file_replace(const char *from, const char *to);
 
+/* Block the calling thread for about ms milliseconds (worker threads only:
+ * the storage backends back off with it between retries). */
+void thread_sleep_ms(unsigned ms);
+
 #endif

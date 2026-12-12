@@ -2,6 +2,9 @@
 """Contract test: run a real openfsd and validate its responses against docs/api/openapi.yaml.
 
 usage: python3 tests/contract/openapi_check.py ./openfsd      (needs: pip install jsonschema pyyaml)
+
+CONTRACT_DB=URL runs the server on that database instead of a new SQLite file (a PG=1 build and
+an empty database or schema, e.g. postgres://...?options=-csearch_path%3Dmy_schema).
 """
 import json, os, re, socket, subprocess, sys, tempfile, time, urllib.error, urllib.request
 
@@ -70,7 +73,8 @@ def call(method, path, body=None, token=None, form=False):
 def main():
     tmp = tempfile.mkdtemp()
     log = open(os.path.join(tmp, "log"), "w+")
-    proc = subprocess.Popen([sys.argv[1], "--db", os.path.join(tmp, "t.db"), "--fsd", f"127.0.0.1:{FSD}",
+    db = os.environ.get("CONTRACT_DB") or os.path.join(tmp, "t.db")
+    proc = subprocess.Popen([sys.argv[1], "--db", db, "--fsd", f"127.0.0.1:{FSD}",
                              "--http", f"127.0.0.1:{HTTP}"], stdout=log, stderr=log)
     try:
         time.sleep(0.7)

@@ -6,7 +6,7 @@
 #ifndef OPENFSD_APP_SETTINGS_H
 #define OPENFSD_APP_SETTINGS_H
 
-#include "db/db.h"
+#include "store/store.h"
 
 #define SETTINGS_KEY_JWT_SECRET "JWT_SECRET_KEY"
 #define SETTINGS_KEY_WELCOME "WELCOME_MESSAGE"
@@ -32,7 +32,7 @@ typedef struct settings settings;
 
 /* Load from the DB, filling and persisting defaults (random JWT secret). A
  * stored JWT secret shorter than SETTINGS_JWT_SECRET_MIN is replaced. */
-settings *settings_load(db *d);
+settings *settings_load(store *d);
 void settings_free(settings *s);
 
 /* Copy the current values. Any thread. */

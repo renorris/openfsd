@@ -16,6 +16,7 @@ make windows    # mingw-w64 cross build → openfsd.exe
 make crash-test # SIGKILL mid-write, restart, check data and time to ready
 make hygiene    # no binaries or .research/ tracked
 make sim SIM_SEEDS=N SIM_STEPS=M   # seeded Raft cluster simulation (long sweeps: not on a workstation)
+make PG=1 test  # also build the PostgreSQL backend (libpq); OPENFSD_TEST_PG=conninfo tests it
 ```
 
 A change is done when `make test`, `make asan` and `make windows` all pass with `-Werror`.
@@ -31,11 +32,12 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/net/` | event loop backends, sockets, UDP sockets (`udp.h`), timers, worker pool, fork-join write pool, service-manager notify (`svc.c`), file helpers for backups (`fs.c`) | `core/` |
 | `src/transport/` | v2 connections: cookies, Noise handshake, packet protection, ACKs and loss recovery, reliable stream, datagrams, network time, migration, failover, congestion control. **Pure and time-injected** (no I/O, no clocks; allocation bounded per connection); `driver.c` alone runs an endpoint on a UDP socket from the loop. See `docs/protocol-v2-transport.md` | `core/ crypto/ v2/`; `driver.c` also `net/` |
 | `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
-| `src/db/` | SQLite access, schema, migrations | `core/ crypto/`, `third_party/sqlite` |
+| `src/store/` | the storage interface (`store.h`) every caller uses; the PostgreSQL-wire backend (`pg.c`, `make PG=1` only) | `core/ crypto/ db/`, libpq (`pg.c` only) |
+| `src/db/` | the SQLite backend of `store/backend.h`: schema, migrations, legacy import | `core/ crypto/ store/`, `third_party/sqlite` |
 | `src/cluster/` | Raft consensus: pure core and wire format, durable log store, node driver, replicated state machine interface | `core/ crypto/` |
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
-| `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback, key files (`keys.c`) | `core/ crypto/ db/`, `fsd/server.h` |
-| `src/ops/` | health monitor (readiness, load shedding), backup schedule and retention | `core/ net/ db/` |
+| `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback, key files (`keys.c`) | `core/ crypto/ store/`, `db/legacy.h` (migrate), `fsd/server.h` |
+| `src/ops/` | health monitor (readiness, load shedding), backup schedule and retention | `core/ net/ store/`, `db/backup.h` (SQLite backups) |
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` internals (use `fsd/control.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
 | `tools/` | build-time host tools (`embed.c`), `legacy-export.sh` for `openfsd migrate`, `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract) | libc only; `motion-replay.c` also `core/` and `v2/` |
@@ -44,6 +46,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tests/unit/` | unit tests (`suites.h` registers suites; `sim.c` is the simulated network for the transport) | anything |
 | `tests/sim/` | deterministic Raft cluster simulation and linearizability checker (`make sim`) | anything |
 | `tests/fuzz/`, `tests/bench/` | the mutation fuzzer (`make fuzz`) and benchmarks | anything |
+| `tests/store/` | storage drills: failover write loop, migration round trip | anything |
 
 ## C rules
 
@@ -75,6 +78,16 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 - A slow client must never block the loop: sends append to a bounded per-client output buffer, and
   overflow disconnects that client.
 - Log with `log_*`; no `printf` outside `main.c` and tests.
+
+## Storage
+
+- Everything persistent goes through `store/store.h`; `app/` and `web/` never run SQL.
+  docs/storage.md has the rules; in short: a write never reads the clock or the CSPRNG
+  in SQL (the caller passes values in), IDs come from `AUTOINCREMENT`/`id_counters`
+  (no sequences), and a new table is added to both backends' migrations and to
+  `store_tables[]`.
+- The default build must not need libpq: PostgreSQL code stays in `src/store/pg.c` or
+  behind `#ifdef OPENFSD_PG`.
 
 ## Wire-format changes
 

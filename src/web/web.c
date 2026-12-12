@@ -49,8 +49,8 @@ typedef struct {
 static void purge_run(job *j)
 {
     purge_job *p = (purge_job *)j;
-    db_session_purge(p->w->dep.d, now_unix());
-    db_token_purge(p->w->dep.d, now_unix());
+    store_session_purge(p->w->dep.d, now_unix());
+    store_token_purge(p->w->dep.d, now_unix());
 }
 
 static void purge_done(job *j)
@@ -232,7 +232,7 @@ int setting_allowed(const char *key, const char *value)
 
 int viewer_at_least(const viewer *v, int rating) { return v->authed && v->u.network_rating >= rating; }
 
-int viewer_can_manage(const viewer *v, const db_user *t)
+int viewer_can_manage(const viewer *v, const store_user *t)
 {
     if (!v->authed)
         return 0;
@@ -525,7 +525,7 @@ static void resolve_viewer(wreq *q)
             auth_claims c;
             settings_jwt_secret(q->w->dep.s, key);
             if (auth_jwt_verify(key, tok, now, &c) == 0 && strcmp(c.token_type, "access") == 0 &&
-                db_user_get(q->w->dep.d, c.cid, &v->u) == 0 && v->u.token_epoch == c.epoch) {
+                store_user_get(q->w->dep.d, c.cid, &v->u) == 0 && v->u.token_epoch == c.epoch) {
                 /* The account's current rating wins over the token's. */
                 if (c.network_rating < v->u.network_rating)
                     v->u.network_rating = c.network_rating;
@@ -539,8 +539,8 @@ static void resolve_viewer(wreq *q)
         size_t n = base64_decode(slice_cstr(q->cookie_sid), raw, sizeof raw);
         if (n == 32) {
             sha256(raw, 32, v->sid_hash);
-            if (db_session_get(q->w->dep.d, v->sid_hash, &cid, csrf, &exp) == 0 && exp > now &&
-                db_user_get(q->w->dep.d, cid, &v->u) == 0) {
+            if (store_session_get(q->w->dep.d, v->sid_hash, &cid, csrf, &exp) == 0 && exp > now &&
+                store_user_get(q->w->dep.d, cid, &v->u) == 0) {
                 v->authed = 1;
                 v->via_session = 1;
                 hex_encode(csrf, 32, v->csrf);

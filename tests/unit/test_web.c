@@ -7,13 +7,14 @@
 #include "app/auth.h"
 #include "app/settings.h"
 #include "core/json.h"
-#include "db/db.h"
+#include "store/store.h"
 #include "fsd/server.h"
 #include "harness.h"
 #include "http/http.h"
 #include "net/loop.h"
 #include "net/sock.h"
 #include "net/workers.h"
+#include "store_env.h"
 #include "suites.h"
 #include "web/internal.h"
 #include "web/web.h"
@@ -21,7 +22,8 @@
 typedef struct {
     loop *l;
     workers *w;
-    db *d;
+    store *d;
+    tstore ts; /* SQLite, or PostgreSQL when OPENFSD_TEST_PG is set (PG=1 builds) */
     settings *s;
     auth a;
     fsd_server *fsd;
@@ -45,10 +47,10 @@ static int stack_start(stack *st)
     fsd_config fc;
     http_config hc;
     web_deps deps;
-    db_user u;
+    store_user u;
     memset(st, 0, sizeof *st);
     memset(&deps, 0, sizeof deps);
-    st->d = db_open(":memory:");
+    st->d = tstore_open(&st->ts, tstore_backends() - 1);
     st->s = st->d ? settings_load(st->d) : NULL;
     if (!st->s)
         return -1;
@@ -57,12 +59,12 @@ static int stack_start(stack *st)
     memset(&u, 0, sizeof u);
     u.cid = 1;
     u.network_rating = 12;
-    if (auth_hash_password(slice_cstr("adminpass"), u.password_hash) != 0 || db_user_create(st->d, &u) != 0)
+    if (auth_hash_password(slice_cstr("adminpass"), u.password_hash) != 0 || store_user_create(st->d, &u) != 0)
         return -1;
     memset(&u, 0, sizeof u);
     u.cid = 2;
     u.network_rating = 1;
-    if (auth_hash_password(slice_cstr("pilotpass"), u.password_hash) != 0 || db_user_create(st->d, &u) != 0)
+    if (auth_hash_password(slice_cstr("pilotpass"), u.password_hash) != 0 || store_user_create(st->d, &u) != 0)
         return -1;
     st->l = loop_new();
     st->w = workers_start(st->l, 2);
@@ -102,7 +104,7 @@ static void stack_stop(stack *st)
     fsd_server_stop(st->fsd);
     loop_free(st->l);
     settings_free(st->s);
-    db_close(st->d);
+    tstore_close(&st->ts);
 }
 
 /* Send raw bytes, read until the server closes or `want` bytes arrive or
@@ -476,13 +478,13 @@ void suite_web(void)
 
     T_CASE("XSS: user-controlled text is escaped");
     {
-        db_user u;
+        store_user u;
         memset(&u, 0, sizeof u);
         u.cid = 3;
         u.network_rating = 1;
         memcpy(u.password_hash, "x", 2);
         memcpy(u.first_name, "<script>alert(1)</script>", 26);
-        db_user_create(st.d, &u);
+        store_user_create(st.d, &u);
         req(&st, "GET", "/users?q=script", hdr, NULL, resp, sizeof resp);
         T_ASSERT(strstr(resp, "<script>alert") == NULL);
         T_ASSERT(strstr(resp, "&lt;script&gt;alert(1)") != NULL);
@@ -632,7 +634,7 @@ void suite_web(void)
 
     T_CASE("security: supervisors cannot manage peers; password change revokes tokens");
     {
-        db_user u;
+        store_user u;
         char admin[2048], sup[2048], sup_rf[2048], body[2300];
         int k;
         static const int sups[2] = {4, 5};
@@ -641,7 +643,7 @@ void suite_web(void)
             u.cid = sups[k];
             u.network_rating = 11;
             auth_hash_password(slice_cstr("suppass1"), u.password_hash);
-            db_user_create(st.d, &u);
+            store_user_create(st.d, &u);
         }
         T_ASSERT(api_login(&st, 1, "adminpass", admin, NULL, sizeof admin) == 0);
         T_ASSERT(api_login(&st, 4, "suppass1", sup, sup_rf, sizeof sup) == 0);
@@ -859,16 +861,18 @@ void suite_web(void)
     T_CASE("expired web sessions are purged by the periodic job");
     {
         unsigned char h[32], c[32];
-        int cid;
+        int cid, k;
         long long exp;
         memset(h, 7, sizeof h);
         memset(c, 1, sizeof c);
-        T_EQ_INT(db_session_create(st.d, h, 2, c, 1000), 0);
-        T_EQ_INT(db_session_get(st.d, h, &cid, c, &exp), 0);
+        T_EQ_INT(store_session_create(st.d, h, 2, c, 1000), 0);
+        T_EQ_INT(store_session_get(st.d, h, &cid, c, &exp), 0);
         st.wb->last_purge_ms = 0;
         web_tick(st.wb);
         pump(&st, 20);
-        T_ASSERT(db_session_get(st.d, h, &cid, c, &exp) != 0);
+        for (k = 0; k < 400 && st.wb->purge_inflight; k++) /* a networked database takes longer */
+            pump(&st, 1);
+        T_ASSERT(store_session_get(st.d, h, &cid, c, &exp) != 0);
         T_EQ_INT(st.wb->purge_inflight, 0);
     }
 

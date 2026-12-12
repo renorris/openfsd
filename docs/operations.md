@@ -270,6 +270,12 @@ write.
 
 ## Backups
 
+Everything here is for the SQLite store. With PostgreSQL or YugabyteDB
+([storage](storage.md)) use the database's own backups (`pg_dump`, point-in-time recovery,
+YugabyteDB snapshots): `--backup-dir` is ignored with a warning and `openfsd backup` refuses
+a PostgreSQL URL. The `/readyz` store probe works with every backend (with PostgreSQL it is
+one `SELECT 1` round trip).
+
 ### Scheduled
 
 ```sh

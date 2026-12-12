@@ -1,4 +1,5 @@
-/* openfsd: one process, one event loop. FSD on :6809, web on :8000, SQLite. */
+/* openfsd: one process, one event loop. FSD on :6809, web on :8000, SQLite
+ * (or PostgreSQL with make PG=1). */
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,7 +10,7 @@
 #include "app/settings.h"
 #include "core/log.h"
 #include "db/backup.h"
-#include "db/db.h"
+#include "store/store.h"
 #include "fsd/server.h"
 #include "http/http.h"
 #include "net/fs.h"
@@ -49,8 +50,10 @@ static void usage(FILE *out)
           "  --http ADDR       web listen address, empty to disable (default :8000; env OPENFSD_HTTP_ADDR)\n"
           "  --trusted-proxy IP  reverse proxy whose X-Forwarded-For is believed for rate limits\n"
           "                    (env OPENFSD_TRUSTED_PROXY)\n"
-          "  --db PATH         SQLite database (default openfsd.db; env OPENFSD_DB)\n"
-          "  --workers N       worker threads for bcrypt/SQLite (default 4)\n"
+          "  --db PATH|URL     database: a SQLite file (default openfsd.db), or with a PG=1 build\n"
+          "                    a postgres:// URL (env OPENFSD_DB)\n"
+          "  --store URL       the same as --db (env OPENFSD_STORE, which wins over OPENFSD_DB)\n"
+          "  --workers N       worker threads for bcrypt and the database (default 4)\n"
           "  --fsd-max-clients N      FSD connections in total (default 1024; env OPENFSD_FSD_MAX_CLIENTS)\n"
           "  --fsd-max-per-ip N       FSD connections per address, IPv6 per /64 (default 16;\n"
           "                           env OPENFSD_FSD_MAX_PER_IP). Raise for shared NAT at events.\n"
@@ -71,8 +74,9 @@ static void usage(FILE *out)
           "                           0 = the loop writes alone; env OPENFSD_FSD_WRITE_THREADS)\n"
           "  --log-level LVL   debug|info|warn|error (default info)\n"
           "  --log-file PATH   append the log to PATH instead of stderr (env OPENFSD_LOG_FILE)\n"
-          "\n"
-          "Operations (see docs/operations.md):\n"
+          "\n",
+          out);
+    fputs("Operations (see docs/operations.md):\n"
           "  --metrics-token T  /metrics needs \"Authorization: Bearer T\"; without it /metrics is\n"
           "                     served to loopback only (env OPENFSD_METRICS_TOKEN, preferred)\n"
           "  --backup-dir DIR   scheduled online backups into DIR (env OPENFSD_BACKUP_DIR)\n"
@@ -93,13 +97,17 @@ static void usage(FILE *out)
 #endif
           "  --version, --help\n"
           "\n"
-          "       openfsd migrate [--dry-run] [--password fsd|web] --db NEW.db SOURCE\n"
-          "  Convert an earlier openfsd release's data into a new database. SOURCE is its\n"
-          "  SQLite database (v1.0, the Go dev line, an rqlite backup) or an export made\n"
-          "  by tools/legacy-export.sh (PostgreSQL, MySQL), or - for an export on stdin.\n"
+          "       openfsd migrate [--dry-run] [--password fsd|web] --db TARGET SOURCE\n"
+          "  Copy data into a new, empty database. TARGET is a SQLite file that must not\n"
+          "  exist, or a postgres:// URL whose database holds no openfsd data yet. SOURCE\n"
+          "  is this release's database (SQLite file or postgres:// URL: copied row for\n"
+          "  row and verified), an earlier release's SQLite database (v1.0, the Go dev\n"
+          "  line, an rqlite backup), an export made by tools/legacy-export.sh\n"
+          "  (PostgreSQL, MySQL), or - for an export on stdin.\n"
           "\n"
           "       openfsd backup [--db PATH] FILE\n"
-          "  Copy the database (safe while the server runs) to FILE, checked, as one file.\n"
+          "  Copy the SQLite database (safe while the server runs) to FILE, checked, as one\n"
+          "  file. PostgreSQL is backed up with its own tools (pg_dump).\n"
           "       openfsd backup --check FILE\n"
           "  Run SQLite's integrity check on a database or backup file.\n",
           out);
@@ -112,13 +120,13 @@ static int migrate_main(int argc, char **argv)
     int i, rc;
     memset(&o, 0, sizeof o);
     log_set_level(LOG_WARN); /* the report is the output; schema steps are noise here */
-    o.target = getenv("OPENFSD_DB");
+    o.target = getenv("OPENFSD_STORE") ? getenv("OPENFSD_STORE") : getenv("OPENFSD_DB");
     o.password = MIGRATE_PW_FSD;
     for (i = 1; i < argc; i++) {
         const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
         if (strcmp(arg, "--dry-run") == 0) {
             o.dry_run = 1;
-        } else if (val && strcmp(arg, "--db") == 0) {
+        } else if (val && (strcmp(arg, "--db") == 0 || strcmp(arg, "--store") == 0)) {
             o.target = val;
             i++;
         } else if (val && strcmp(arg, "--password") == 0 && (strcmp(val, "fsd") == 0 || strcmp(val, "web") == 0)) {
@@ -148,7 +156,7 @@ static int migrate_main(int argc, char **argv)
 
 static int backup_main(int argc, char **argv)
 {
-    const char *db_path = getenv("OPENFSD_DB"), *file = NULL;
+    const char *db_path = getenv("OPENFSD_STORE") ? getenv("OPENFSD_STORE") : getenv("OPENFSD_DB"), *file = NULL;
     char err[512], dir[4096];
     long long bytes = 0;
     int i, check = 0;
@@ -158,7 +166,7 @@ static int backup_main(int argc, char **argv)
         const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
         if (strcmp(arg, "--check") == 0) {
             check = 1;
-        } else if (val && strcmp(arg, "--db") == 0) {
+        } else if (val && (strcmp(arg, "--db") == 0 || strcmp(arg, "--store") == 0)) {
             db_path = val;
             i++;
         } else if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
@@ -173,6 +181,10 @@ static int backup_main(int argc, char **argv)
     }
     if (file == NULL) {
         usage(stderr);
+        return 2;
+    }
+    if (!check && store_spec_is_pg(db_path)) {
+        fprintf(stderr, "openfsd backup: backups are for SQLite databases; back up PostgreSQL with pg_dump\n");
         return 2;
     }
     log_set_level(LOG_WARN);
@@ -253,7 +265,7 @@ static int opt_int(const char *what, const char *v, int min, int max, int *out)
     return 0;
 }
 
-static int store_ping(void *ctx) { return db_ping(ctx); }
+static int probe_store(void *ctx) { return store_ping(ctx); }
 
 static void on_overload(void *ctx, int on) { fsd_set_login_shed(ctx, on); }
 
@@ -281,12 +293,12 @@ static void put_status(fsd_server *fsd, health *h)
 }
 
 /* First boot: create an administrator with a random password, shown once. */
-static int bootstrap_admin(db *d)
+static int bootstrap_admin(store *d)
 {
     int n;
-    db_user u;
+    store_user u;
     char pw[32];
-    if (db_user_count(d, &n) != 0)
+    if (store_user_count(d, &n) != 0)
         return -1;
     if (n > 0)
         return 0;
@@ -296,7 +308,7 @@ static int bootstrap_admin(db *d)
     u.cid = 1;
     u.network_rating = 12;
     memcpy(u.first_name, "Admin", 6);
-    if (db_user_create(d, &u) != 0)
+    if (store_user_create(d, &u) != 0)
         return -1;
     /* This line is the only copy of the password (only its hash is
      * stored), so it must survive --log-level error. */
@@ -313,7 +325,7 @@ static int server_main(int argc, char **argv)
 {
     const char *fsd_addr = env_or("OPENFSD_FSD_ADDR", ":6809");
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
-    const char *db_path = env_or("OPENFSD_DB", "openfsd.db");
+    const char *db_path = env_or("OPENFSD_STORE", env_or("OPENFSD_DB", "openfsd.db"));
     const char *trusted_proxy = env_or("OPENFSD_TRUSTED_PROXY", "");
     const char *fsd_max_clients = env_or("OPENFSD_FSD_MAX_CLIENTS", "");
     const char *fsd_max_per_ip = env_or("OPENFSD_FSD_MAX_PER_IP", "");
@@ -339,7 +351,7 @@ static int server_main(int argc, char **argv)
     long long drain_deadline = 0, drain_start = 0;
     loop *l = NULL;
     workers *w = NULL;
-    db *d = NULL;
+    store *d = NULL;
     settings *st = NULL;
     fsd_server *fsd = NULL;
     http_server *http = NULL;
@@ -392,7 +404,7 @@ static int server_main(int argc, char **argv)
         } else if (val && strcmp(arg, "--fsd-write-threads") == 0) {
             fsd_writers = val;
             i++;
-        } else if (val && strcmp(arg, "--db") == 0) {
+        } else if (val && (strcmp(arg, "--db") == 0 || strcmp(arg, "--store") == 0)) {
             db_path = val;
             i++;
         } else if (val && strcmp(arg, "--log-file") == 0) {
@@ -497,9 +509,16 @@ static int server_main(int argc, char **argv)
     signal(SIGTERM, on_signal);
     svc_init();
 
-    d = db_open(db_path);
+    {
+        store_options so;
+        memset(&so, 0, sizeof so);
+        so.spec = db_path;
+        so.pool = n_workers + 2; /* every worker, plus startup */
+        d = store_open_ex(&so);
+    }
     if (d == NULL)
         goto out;
+    log_info("store: %s", store_backend(d));
     st = settings_load(d);
     if (st == NULL || bootstrap_admin(d) != 0)
         goto out;
@@ -572,7 +591,7 @@ static int server_main(int argc, char **argv)
     if (fsd == NULL)
         goto out;
 
-    hc_cfg.store_ping = store_ping;
+    hc_cfg.store_ping = probe_store;
     hc_cfg.store_ctx = d;
     hc_cfg.on_overload = on_overload;
     hc_cfg.overload_ctx = fsd;
@@ -580,7 +599,9 @@ static int server_main(int argc, char **argv)
     if (hl == NULL)
         goto out;
 
-    if (backup_dir[0] && interval_s > 0) {
+    if (backup_dir[0] && interval_s > 0 && strcmp(store_backend(d), "sqlite") != 0) {
+        log_warn("backup: scheduled backups are for SQLite stores; back up PostgreSQL with its own tools (pg_dump)");
+    } else if (backup_dir[0] && interval_s > 0) {
         backup_config bc;
         bc.dir = backup_dir;
         bc.interval_s = interval_s;
@@ -704,7 +725,7 @@ out:
     if (l)
         loop_free(l);
     settings_free(st);
-    db_close(d);
+    store_close(d);
     sock_global_cleanup();
     if (rc == 0)
         log_info("stopped");

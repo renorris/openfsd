@@ -74,8 +74,12 @@ int file_replace(const char *from, const char *to)
     return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : -1;
 }
 
+void thread_sleep_ms(unsigned ms) { Sleep(ms); }
+
 #else
 
+#include <errno.h>
+#include <time.h>
 #include <unistd.h>
 
 static void *thread_trampoline(void *p)
@@ -156,6 +160,15 @@ int file_replace(const char *from, const char *to)
     rc = fsync(fd);
     close(fd);
     return rc == 0 ? 0 : -1;
+}
+
+void thread_sleep_ms(unsigned ms)
+{
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000);
+    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
+        ;
 }
 
 #endif
