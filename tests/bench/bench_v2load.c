@@ -1,7 +1,7 @@
 /* v2 load test: many simulated v2 clients from one process, and a server to
  * point them at.
  *
- *   bench_v2load serve [--listen ADDR] [--threads N] [--stats S]
+ *   bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--stats S] [--verbose]
  *       The v2 server (src/v2srv) on a real UDP socket, with an auth callback
  *       that takes any CID with the secret "bench", no per-address limits
  *       and no FSD side: what is measured is the v2 path (handshakes,
@@ -22,8 +22,9 @@
  *         --hz F           simulator frames per second per client (5)
  *         --cid C --secret S   credentials (any CID with "bench" for serve)
  *         --stats S        print interval (5)
- *     Scenarios: global spreads pilots over hubs and routes (tests/bench/
- *     world.h); event puts 1,300 of them at one airport (parked, taxiing,
+ *     Scenarios: global spreads pilots over airports (the hubs of tests/bench/
+ *     world.h plus one random airport per 100 clients) and the routes
+ *     between them; event puts 1,300 of them at one airport (parked, taxiing,
  *     arriving and departing within 30 nm) and the rest global; parked puts
  *     70% on the ground at hubs, not moving.
  *
@@ -102,7 +103,7 @@ static volatile int stop_flag;
 static int serve(int argc, char **argv)
 {
     const char *listen = "0.0.0.0:6810";
-    double threads = -1, stats = 5;
+    double threads = -1, stats = 5, hs = 500;
     v2srv_config c;
     loop *l;
     workers *w;
@@ -116,6 +117,10 @@ static int serve(int argc, char **argv)
             ;
         else if (strcmp(argv[i], "--stats") == 0 && arg_num(argc, argv, &i, &stats) == 0)
             ;
+        else if (strcmp(argv[i], "--hs-rate") == 0 && arg_num(argc, argv, &i, &hs) == 0)
+            ;
+        else if (strcmp(argv[i], "--verbose") == 0)
+            log_set_level(LOG_INFO);
         else {
             fprintf(stderr, "bench_v2load serve: bad argument %s\n", argv[i]);
             return 2;
@@ -129,6 +134,7 @@ static int serve(int argc, char **argv)
     c.login_burst = 0;
     c.auth_concurrency = 64;
     c.build_threads = (int)threads;
+    c.handshakes_per_s = hs;
     c.server_version = "bench_v2load";
     l = loop_new();
     w = workers_start(l, 4);
@@ -151,10 +157,10 @@ static int serve(int argc, char **argv)
             v2srv_get_stats(v, &s);
             printf("t=%.0f sessions=%lu conns=%lu rx=%.0f pps tx=%.0f pps rx=%.2f MB/s tx=%.2f MB/s "
                    "tick=%.2f ms (max %.2f) build=%.2f ms pass=%.2f ms pairs=%lu states_in=%llu "
-                   "records_out=%llu cpu=%.0f%% rss=%.0f MiB threads=%u\n",
+                   "records_out=%llu binds_deferred=%llu cpu=%.0f%% rss=%.0f MiB threads=%u\n",
                    t - t0, (unsigned long)s.sessions, (unsigned long)s.connections, s.rx_pps, s.tx_pps,
                    s.rx_bytes_per_s / 1e6, s.tx_bytes_per_s / 1e6, s.tick_ms, s.tick_ms_max, s.build_ms, s.pass_ms,
-                   (unsigned long)s.visible_pairs, s.states_in, s.state_records_out,
+                   (unsigned long)s.visible_pairs, s.states_in, s.state_records_out, s.binds_deferred,
                    100.0 * (cpu - cpu0) / (t - (next - stats)), rss_mib(), s.build_threads);
             fflush(stdout);
             cpu0 = cpu;
@@ -257,11 +263,11 @@ static void truth_at(const bclient *b, uint64_t now, v2_motion *m)
         m->alt = (int32_t)((alt < 300 ? 300 : alt > 12500 ? 12500 : alt) * 100.0);
         m->vu = alt < 300 || alt > 12500 ? 0 : (int32_t)(b->vs_ms * 100.0);
     }
-    m->disc.lights = b->ground ? V2_LIGHT_NAV : (V2_LIGHT_NAV | V2_LIGHT_BEACON | V2_LIGHT_STROBE);
+    m->disc.lights = (uint8_t)(b->ground ? V2_LIGHT_NAV : (V2_LIGHT_NAV | V2_LIGHT_BEACON | V2_LIGHT_STROBE));
     m->disc.engines = b->ground && b->gs_ms == 0.0 ? 0 : 3;
-    m->disc.config = b->ground || b->alt_m < 1000 ? V2_CFG_GEAR_DOWN : 0;
+    m->disc.config = (uint8_t)(b->ground || b->alt_m < 1000 ? V2_CFG_GEAR_DOWN : 0u);
     m->disc.xpdr_code = 02000;
-    m->disc.xpdr_mode = b->ground ? V2_XPDR_STANDBY : V2_XPDR_MODE_C;
+    m->disc.xpdr_mode = (uint8_t)(b->ground ? V2_XPDR_STANDBY : V2_XPDR_MODE_C);
     v2_motion_canon(m);
 }
 
@@ -288,6 +294,45 @@ static void maneuver(bclient *b, uint64_t now)
     b->alt_m = (double)m.alt / 100.0;
     b->turn_dps = uniform() < 0.3 ? (uniform() < 0.5 ? -3 : 3) : 0;
     b->vs_ms = uniform() < 0.6 ? 0 : uniform() < 0.5 ? -6 : 6;
+}
+
+/* Airports for the global spread: the real hubs of world.h first, then
+ * random ones between 55 S and 70 N, one per 100 clients, so traffic is
+ * spread like the real world's (a busy terminal area holds a few hundred
+ * aircraft, not thousands); an event concentrates it on purpose. */
+static hub *airports;
+static size_t n_airports;
+
+static int airports_init(size_t clients)
+{
+    size_t i;
+    n_airports = clients / 100u > N_HUBS ? clients / 100u : N_HUBS;
+    airports = calloc(n_airports, sizeof *airports);
+    if (airports == NULL)
+        return -1;
+    for (i = 0; i < n_airports; i++) {
+        if (i < N_HUBS) {
+            airports[i] = HUBS[i];
+        } else {
+            airports[i].lat = -55.0 + uniform() * 125.0;
+            airports[i].lon = -180.0 + uniform() * 360.0;
+        }
+    }
+    return 0;
+}
+
+static const hub *pick_airport(void) { return &airports[(size_t)(uniform() * (double)n_airports) % n_airports]; }
+
+static void route_point(double *lat, double *lon)
+{
+    const hub *a = pick_airport(), *b = pick_airport();
+    double t = uniform(), dlon = b->lon - a->lon;
+    if (dlon > 180.0)
+        dlon -= 360.0;
+    if (dlon < -180.0)
+        dlon += 360.0;
+    *lat = clamp_lat(a->lat + (b->lat - a->lat) * t + gauss() * 0.3);
+    *lon = wrap_lon(a->lon + dlon * t + gauss() * 0.3);
 }
 
 static void place(bclient *b, size_t gi, int sc)
@@ -318,19 +363,19 @@ static void place(bclient *b, size_t gi, int sc)
         return;
     }
     if (sc == SC_PARKED && u < 0.7) {
-        near_hub(pick_hub(), 0.02, &b->lat0, &b->lon0);
+        near_hub(pick_airport(), 0.02, &b->lat0, &b->lon0);
         b->ground = 1;
         b->gs_ms = 0;
         return;
     }
-    if (uniform() < 0.6) {
-        near_hub(pick_hub(), 0.5, &b->lat0, &b->lon0);
+    if (uniform() < 0.55) {
+        near_hub(pick_airport(), 0.25, &b->lat0, &b->lon0);
         b->ground = uniform() < 0.3;
         b->alt_m = b->ground ? 0 : 500 + uniform() * 3000;
         b->gs_ms = b->ground ? (uniform() < 0.5 ? 0 : 8) : 90 + uniform() * 60;
         b->vs_ms = b->ground ? 0 : (uniform() < 0.5 ? -5 : 8);
     } else {
-        en_route(&b->lat0, &b->lon0);
+        route_point(&b->lat0, &b->lon0);
         b->ground = 0;
         b->alt_m = 9000 + uniform() * 3000;
         b->gs_ms = 220 + uniform() * 30;
@@ -525,6 +570,9 @@ static int load(int argc, char **argv)
     if (nt > (size_t)clients)
         nt = (size_t)clients;
     hubs_init();
+    (void)en_route; /* world.h's own spread is for the FSD benchmarks */
+    if (airports_init((size_t)clients) != 0)
+        return 1;
     th = calloc(nt, sizeof *th);
     if (th == NULL)
         return 1;
@@ -667,7 +715,7 @@ int main(int argc, char **argv)
         return serve(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "load") == 0)
         return load(argc, argv);
-    fprintf(stderr, "usage: bench_v2load serve [--listen ADDR] [--threads N] [--stats S]\n"
+    fprintf(stderr, "usage: bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--stats S] [--verbose]\n"
                     "       bench_v2load load LINK [--clients N] [--sockets K] [--threads T]\n"
                     "                    [--scenario global|event|parked] [--atc F] [--ramp R] [--duration S]\n"
                     "                    [--hz F] [--cid C] [--secret S] [--stats S]\n");
