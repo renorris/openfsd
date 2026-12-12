@@ -809,6 +809,37 @@ static void test_core_membership(void)
         }
     }
     tn_free(&t);
+
+    T_CASE("raft core: a promoted learner campaigns on a voter's timeout, not a learner's");
+    /* A group of one grows by learners that are promoted (how a seeded
+     * group fills up). Their timers were set while they were learners
+     * (three election timeouts); heartbeats restart a timer but keep its
+     * length, so the length must follow the node's kind. */
+    tn_init(&t, 1, 0);
+    tn_elect(&t, 1);
+    {
+        int k;
+        for (k = 2; k <= 3; k++) {
+            raft_options_default(&o, (raft_id)k, 11u * (unsigned)k);
+            o.heartbeat_ms = 10;
+            o.election_ms = TN_E;
+            t.r[k] = raft_new(&o, &st, NULL, 0);
+            T_EQ_INT(raft_propose_conf(t.r[1], RAFT_CONF_ADD_LEARNER, (raft_id)k, NULL, NULL), RAFT_OK);
+            tn_run(&t);
+            tn_tick(&t, 1, 10);
+            T_EQ_INT(tn_status(&t, k).self_kind, RAFT_LEARNER);
+            T_EQ_INT(raft_propose_conf(t.r[1], RAFT_CONF_PROMOTE, (raft_id)k, NULL, NULL), RAFT_OK);
+            tn_run(&t);
+            tn_tick(&t, 1, 10);
+            T_EQ_INT(tn_status(&t, k).self_kind, RAFT_VOTER);
+        }
+        tn_tick(&t, 1, 10); /* a heartbeat: 2's timer restarts at its clock */
+        t.cut[1] = 1;
+        for (k = 0; k < 2 * TN_E / 10 && tn_status(&t, 2).role == RAFT_FOLLOWER; k++)
+            tn_tick(&t, 2, 10);
+        T_ASSERT(tn_status(&t, 2).role != RAFT_FOLLOWER); /* within two timeouts, not three */
+    }
+    tn_free(&t);
 }
 
 /* ------------------------------------------------------------------ */
