@@ -1,0 +1,267 @@
+/* The FSD position <-> motion seam (src/v2/fsdmotion.c). */
+#include <string.h>
+
+#include "harness.h"
+#include "suites.h"
+
+#include "proto/fsd.h"
+#include "v2/filter.h"
+#include "v2/fsdmotion.h"
+
+static uint32_t pbh(double pitch, double bank, double hdg, int ground)
+{
+    fsd_pbh a;
+    a.pitch = pitch;
+    a.bank = bank;
+    a.heading = hdg;
+    a.on_ground = ground;
+    return fsd_pbh_pack(&a);
+}
+
+static int32_t iabs(int32_t v) { return v < 0 ? -v : v; }
+
+static void fast(v2_fsd_position *p)
+{
+    memset(p, 0, sizeof *p);
+    p->kind = V2_POS_FAST;
+    p->lat_e7 = 375000000;   /* 37.5 N */
+    p->lon_e7 = -1220000000; /* 122 W */
+    p->alt_ft_e2 = 350000;   /* 3,500 ft */
+    p->pbh = pbh(5.0, -10.0, 90.0, 0);
+    p->vel_e4[0] = 1000000; /* 100 m/s east */
+    p->vel_e4[1] = -50000;  /* -5 m/s */
+    p->vel_e4[2] = 0;
+    p->rot_e4[0] = 500;   /* pitch 0.05 rad/s */
+    p->rot_e4[1] = 524;   /* heading 0.0524 rad/s = 3 deg/s */
+    p->rot_e4[2] = -1000; /* bank -0.1 rad/s */
+}
+
+static void test_from_fsd(void)
+{
+    v2_fsd_position p;
+    v2_motion m, keep;
+
+    T_CASE("v2 fsd seam: fast position");
+    fast(&p);
+    memset(&m, 0, sizeof m);
+    m.disc.lights = V2_LIGHT_NAV;
+    T_EQ_INT(v2_motion_from_fsd(&p, 12345, &m), 0);
+    T_EQ_INT(m.t0, 12345);
+    T_EQ_INT(m.kind, V2_MODEL_FULL);
+    T_EQ_INT(m.flags, 0);
+    T_EQ_INT(m.lat, 1521134251u);
+    T_EQ_INT(m.lon, 2839450601u);
+    T_EQ_INT(m.alt, 106680);
+    T_EQ_INT(m.hdg, 16384);
+    T_ASSERT(iabs(m.pitch - 910) <= 64);
+    T_ASSERT(iabs(m.bank + 1820) <= 64);
+    T_EQ_INT(m.ve, 10000);
+    T_EQ_INT(m.vu, -500);
+    T_EQ_INT(m.vn, 0);
+    T_EQ_INT(m.yaw_rate, 4372);
+    T_EQ_INT(m.pitch_rate, 4172);
+    T_EQ_INT(m.roll_rate, -8344);
+    T_EQ_INT(m.disc.lights, V2_LIGHT_NAV); /* kept */
+    T_ASSERT(v2_motion_valid(&m));
+
+    T_CASE("v2 fsd seam: on ground, stopped, slow");
+    p.pbh = pbh(0.0, 0.0, 270.0, 1);
+    p.kind = V2_POS_STOPPED;
+    T_EQ_INT(v2_motion_from_fsd(&p, 1, &m), 0);
+    T_EQ_INT(m.flags, V2_MF_ON_GROUND);
+    T_ASSERT(m.vn == 0 && m.ve == 0 && m.vu == 0 && m.yaw_rate == 0 && m.roll_rate == 0);
+    T_EQ_INT(m.hdg, 49152);
+    p.kind = V2_POS_SLOW;
+    T_EQ_INT(v2_motion_from_fsd(&p, 2, &m), 0);
+    T_EQ_INT(m.ve, 10000);
+    T_EQ_INT(m.vu, 0); /* on the ground: vertical dropped */
+
+    T_CASE("v2 fsd seam: pilot position");
+    memset(&p, 0, sizeof p);
+    p.kind = V2_POS_PILOT;
+    p.lat_e7 = -337000000;
+    p.lon_e7 = 1510000000;
+    p.alt_ft_e2 = 3700000;
+    p.pbh = pbh(0.0, 0.0, 90.0, 0);
+    p.groundspeed_kt = 250;
+    p.squawk = 01200;
+    p.xpdr_mode = 'N';
+    T_EQ_INT(v2_motion_from_fsd(&p, 3, &m), 0);
+    T_EQ_INT(m.ve, 12861);
+    T_ASSERT(iabs(m.vn) <= 1);
+    T_EQ_INT(m.vu, 0);
+    T_EQ_INT(m.disc.xpdr_code, 01200);
+    T_EQ_INT(m.disc.xpdr_mode, V2_XPDR_MODE_C);
+    p.xpdr_mode = 'Y';
+    v2_motion_from_fsd(&p, 3, &m);
+    T_EQ_INT(m.disc.xpdr_mode, V2_XPDR_IDENT);
+    p.xpdr_mode = 'S';
+    p.squawk = 0xffff;
+    v2_motion_from_fsd(&p, 3, &m);
+    T_EQ_INT(m.disc.xpdr_mode, V2_XPDR_STANDBY);
+    T_EQ_INT(m.disc.xpdr_code, 07777);
+    T_EQ_INT(m.disc.lights, V2_LIGHT_NAV);
+
+    T_CASE("v2 fsd seam: ATC position");
+    memset(&p, 0, sizeof p);
+    p.kind = V2_POS_ATC;
+    p.lat_e7 = 900000000;
+    p.lon_e7 = 1800000000;
+    T_EQ_INT(v2_motion_from_fsd(&p, 4, &m), 0);
+    T_EQ_INT(m.kind, V2_MODEL_STATIC);
+    T_EQ_INT(m.flags, V2_MF_ON_GROUND);
+    T_EQ_INT(m.lat, V2_LAT_MAX);
+    T_EQ_INT(m.lon, 0x80000000u);
+    T_ASSERT(v2_motion_valid(&m));
+
+    T_CASE("v2 fsd seam: invalid and extreme input");
+    keep = m;
+    p.kind = 0;
+    T_EQ_INT(v2_motion_from_fsd(&p, 5, &m), -1);
+    p.kind = 6;
+    T_EQ_INT(v2_motion_from_fsd(&p, 5, &m), -1);
+    p.kind = V2_POS_FAST;
+    p.lat_e7 = 900000001;
+    T_EQ_INT(v2_motion_from_fsd(&p, 5, &m), -1);
+    p.lat_e7 = -900000001;
+    T_EQ_INT(v2_motion_from_fsd(&p, 5, &m), -1);
+    T_EQ_INT(m.t0, keep.t0);
+    p.lat_e7 = -900000000;
+    p.lon_e7 = INT32_MIN;
+    p.alt_ft_e2 = INT32_MAX;
+    p.vel_e4[0] = INT32_MAX;
+    p.vel_e4[1] = INT32_MIN;
+    p.vel_e4[2] = INT32_MIN;
+    p.rot_e4[0] = INT32_MIN;
+    p.rot_e4[1] = INT32_MAX;
+    p.rot_e4[2] = INT32_MAX;
+    p.pbh = 0xffffffffu;
+    T_EQ_INT(v2_motion_from_fsd(&p, 5, &m), 0);
+    T_EQ_INT(m.lat, 0);
+    T_EQ_INT(m.alt, V2_ALT_MAX);
+    T_EQ_INT(m.ve, V2_VEL_H_MAX);
+    T_EQ_INT(m.yaw_rate, V2_RATE_MAX);
+    T_EQ_INT(m.pitch_rate, -V2_RATE_MAX);
+    T_ASSERT(v2_motion_valid(&m));
+    p.kind = V2_POS_PILOT;
+    p.groundspeed_kt = INT32_MAX;
+    p.alt_ft_e2 = INT32_MIN;
+    T_EQ_INT(v2_motion_from_fsd(&p, 5, &m), 0);
+    T_EQ_INT(m.alt, V2_ALT_MIN);
+    T_ASSERT(v2_motion_valid(&m));
+
+    T_CASE("v2 fsd seam: 5 Hz fast positions drive the filter");
+    {
+        v2_filter f;
+        int k, sends = 0;
+        v2_filter_init(&f, NULL);
+        fast(&p);
+        p.rot_e4[0] = p.rot_e4[1] = p.rot_e4[2] = 0;
+        p.pbh = pbh(0.0, 0.0, 90.0, 0);
+        p.vel_e4[1] = 0;
+        memset(&m, 0, sizeof m);
+        for (k = 0; k < 150; k++) { /* 30 s straight east at 100 m/s */
+            v2_motion out;
+            p.lon_e7 = -1220000000 + (int32_t)(k * 20 * 1000000000LL / (111195LL * 79335 / 100000) / 100);
+            v2_motion_from_fsd(&p, (uint32_t)k * 200u, &m);
+            if (v2_filter_step(&f, &m, &out)) {
+                out.seq = (uint16_t)(sends + 1);
+                v2_filter_commit(&f, &out);
+                sends++;
+            }
+        }
+        T_ASSERT(sends >= 1 && sends <= 20);
+    }
+}
+
+static void test_to_fsd(void)
+{
+    v2_motion m, back;
+    v2_fsd_position p;
+    int i;
+    T_CASE("v2 fsd seam: rendering a state");
+    memset(&m, 0, sizeof m);
+    m.kind = V2_MODEL_TURN;
+    m.t0 = 1000;
+    m.lat = 1521134251u;
+    m.lon = 2839450601u;
+    m.alt = 106680;
+    m.hdg = 16384;
+    m.pitch = 910;
+    m.bank = -1820;
+    m.ve = 10000;
+    m.vu = -500;
+    m.yaw_rate = 4372;
+    m.disc.xpdr_code = 07700;
+    m.disc.xpdr_mode = V2_XPDR_IDENT;
+    T_EQ_INT(v2_fsd_from_motion(&m, 1000, V2_POS_FAST, &p), 0);
+    T_EQ_INT(p.kind, V2_POS_FAST);
+    T_EQ_INT(p.lat_e7, 375000000);
+    T_EQ_INT(p.lon_e7, -1220000000);
+    T_EQ_INT(p.alt_ft_e2, 350000);
+    T_EQ_INT(p.vel_e4[0], 1000000);
+    T_EQ_INT(p.vel_e4[1], -50000);
+    T_EQ_INT(p.rot_e4[1], 524);
+    {
+        fsd_pbh a;
+        fsd_pbh_unpack(p.pbh, &a);
+        T_ASSERT(a.heading > 89.6 && a.heading < 90.4);
+        T_ASSERT(a.pitch > 4.6 && a.pitch < 5.4);
+        T_ASSERT(a.bank > -10.4 && a.bank < -9.6);
+        T_EQ_INT(a.on_ground, 0);
+    }
+    T_EQ_INT(v2_fsd_from_motion(&m, 1000, V2_POS_PILOT, &p), 0);
+    T_EQ_INT(p.groundspeed_kt, 194);
+    T_EQ_INT(p.squawk, 07700);
+    T_EQ_INT(p.xpdr_mode, 'Y');
+    T_EQ_INT(p.vel_e4[0], 0);
+    T_EQ_INT(v2_fsd_from_motion(&m, 1000, V2_POS_ATC, &p), -1);
+    T_EQ_INT(v2_fsd_from_motion(&m, 1000, 0, &p), -1);
+    m.flags = V2_MF_ON_GROUND;
+    m.vu = 0;
+    T_EQ_INT(v2_fsd_from_motion(&m, 1000, V2_POS_STOPPED, &p), 0);
+    T_EQ_INT(p.pbh & 2u, 2u);
+    m.disc.xpdr_mode = V2_XPDR_STANDBY;
+    v2_fsd_from_motion(&m, 1000, V2_POS_PILOT, &p);
+    T_EQ_INT(p.xpdr_mode, 'S');
+    m.disc.xpdr_mode = V2_XPDR_MODE_C;
+    v2_fsd_from_motion(&m, 1000, V2_POS_PILOT, &p);
+    T_EQ_INT(p.xpdr_mode, 'N');
+
+    T_CASE("v2 fsd seam: round trips");
+    for (i = 0; i < 5000; i++) {
+        uint32_t r1 = (uint32_t)i * 2654435761u, r2 = r1 * 2246822519u + 3266489917u;
+        v2_pose want;
+        memset(&m, 0, sizeof m);
+        m.kind = V2_MODEL_LINEAR;
+        m.t0 = r1;
+        m.lat = r2 % (V2_LAT_MAX + 1u);
+        m.lon = r1 ^ r2;
+        m.alt = (int32_t)(r2 % 1000000u) - 100000;
+        m.hdg = (uint16_t)r1;
+        m.pitch = (int16_t)((int32_t)(r2 & 0x3fffu) - 0x2000);
+        m.bank = (int16_t)(uint16_t)(r2 >> 7);
+        m.vn = (int32_t)(r1 % 50000u) - 25000;
+        m.ve = (int32_t)(r2 % 50000u) - 25000;
+        m.vu = (int32_t)(r1 % 4000u) - 2000;
+        v2_motion_canon(&m);
+        v2_pose_of(&m, &want);
+        v2_fsd_from_motion(&m, m.t0, V2_POS_FAST, &p);
+        memset(&back, 0, sizeof back);
+        T_EQ_INT(v2_motion_from_fsd(&p, m.t0, &back), 0);
+        if (back.lat + 1u < want.lat || back.lat > want.lat + 1u || (uint32_t)(back.lon - want.lon + 1u) > 2u ||
+            iabs(back.alt - want.alt) > 1 || iabs(v2_ang16_diff(back.hdg, want.hdg)) > 64 ||
+            iabs(v2_ang16_diff((uint16_t)back.pitch, (uint16_t)want.pitch)) > 64 ||
+            iabs(v2_ang16_diff((uint16_t)back.bank, (uint16_t)want.bank)) > 64 || back.vn != want.vn ||
+            back.ve != want.ve || back.vu != want.vu) {
+            t_fail(__FILE__, __LINE__, "round trip %d differs", i);
+            break;
+        }
+    }
+}
+
+void suite_v2_fsdmotion(void)
+{
+    test_from_fsd();
+    test_to_fsd();
+}

@@ -9,6 +9,9 @@
 #   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
 #   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds])
 #   make windows    cross-compile openfsd.exe with mingw-w64
+#   make motion-replay   build the v2 motion replay tool (tools/motion-replay.c)
+#   make motion-check    replay the synthetic corpus and assert the motion acceptance rule
+#   make motion-vectors  regenerate tests/fixtures/v2/motion/*.tsv (after a deliberate model change)
 #   make fuzz       mutation-fuzz the parsers under ASan+UBSan (FUZZ_SECONDS, default 60)
 #   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
 #                   (needs python3 with jsonschema and pyyaml)
@@ -61,7 +64,8 @@ LIB_OBJ += $(MONO_OBJ)
 TEST_SRC = $(sort $(wildcard tests/unit/*.c))
 TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 
-.PHONY: all test asan tsan poll bench windows clean format-check hygiene contract crash-test fuzz
+.PHONY: all test asan tsan poll bench windows clean format-check hygiene contract crash-test fuzz \
+        motion-replay motion-check motion-vectors
 
 all: $(BIN)
 
@@ -108,6 +112,21 @@ LOAD_OBJ = $(BUILD)/tests/bench/bench_load.o
 $(BUILD)/loadtest: $(LOAD_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
+# v2 motion contract: synthetic corpus replay (tools/motion-replay.c).
+MR_OBJ = $(BUILD)/tools/motion-replay.o $(filter $(BUILD)/src/core/% $(BUILD)/src/v2/motion.o $(BUILD)/src/v2/filter.o \
+         $(BUILD)/src/v2/state.o,$(LIB_OBJ))
+
+$(BUILD)/motion-replay: $(MR_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+motion-replay: $(BUILD)/motion-replay
+
+motion-check: $(BUILD)/motion-replay
+	./$(BUILD)/motion-replay --check
+
+motion-vectors: $(BUILD)/motion-replay
+	./$(BUILD)/motion-replay --vectors tests/fixtures/v2/motion
+
 windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
 	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32" openfsd.exe
@@ -125,7 +144,7 @@ fuzz:
 	$(MAKE) BUILD=build/fuzz OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" \
 	        LDFLAGS="-fsanitize=address,undefined" build/fuzz/fuzz
 	./build/fuzz/fuzz -t $(FUZZ_SECONDS) -o build/fuzz $(wildcard tests/fixtures/packets/*.tsv) \
-	    $(wildcard tests/fixtures/v2/messages/*.txt)
+	    $(wildcard tests/fixtures/v2/messages/*.txt) $(wildcard tests/fixtures/v2/state/*.tsv)
 
 # Web assets (src/web/static/) are compiled in by a small host tool. HOST_CC
 # stays the native compiler when CC is a cross compiler.
@@ -171,4 +190,5 @@ hygiene:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d)
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
+         $(BUILD)/tools/motion-replay.d

@@ -1,0 +1,18 @@
+# v2 STATE and DEMAND golden bodies (docs/protocol-v2-motion.md).
+# name<TAB>body (state|demand)<TAB>hex bytes
+# Produced by an independent encoder written from the spec, not by src/v2/state.c;
+# tests/unit/test_v2_state.c holds the field values and checks the C encoder and
+# decoder against these bytes in both directions.
+parked-full	state	40420f00010110010027f0d83a5d35ab85cbb0040000400000
+parked-full-discrete	state	40420f00010118010027f0d83a5d35ab85cbb0040000400000030100008002
+parked-delta	state	40420f000101140200010000
+taxi-full	state	40420f0001ac021a070041f0d83a5d35ab85cbb0040030756328e807d704c22d130114035119
+cruise-full	state	40420f00010201e80363f0d83a5d35ab85cb40be10c8af8e0713b0ea01bfb80200
+maneuver-full	state	40420f00010303ffffc701f0d83a5d35ab85cbf04902e02eb817bf3e807de05de8078727ac029f01c5e301a01f
+cruise-delta	state	40420f00010205eb0303634b0e05184f
+maneuver-delta	state	40420f00010307020003c701a020880ee271
+teleport-full	state	40420f000104410a0000f0d83a5d35ab85cb50c300000000008f4e00d704
+paused-full	state	40420f000105200b0003f0d83a5d35ab85cb90d003ffffffff03feff03
+three-records	state	40420f0003011402000100000205eb0303634b0e05184f0303ffffc701f0d83a5d35ab85cbf04902e02eb817bf3e807de05de8078727ac029f01c5e301a01f
+demand-tier-a	demand	010101000000b0ea0128a103b00b1e9875
+demand-two	demand	020102000301e807c4139c0e835bfa01b0ea01ac0209000600e807e8070000008827

@@ -25,7 +25,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 |---|---|---|
 | `src/core/` | slices, buffers, JSON, logging, threads (POSIX/Win32) | libc only |
 | `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
-| `src/v2/` | v2 wire format (`docs/protocol-v2*.md`): application message catalog, FSD ↔ v2 translation, transport packets and frames (`packet.h`). **Pure** like `proto/` | `core/ proto/` |
+| `src/v2/` | v2 wire format (`docs/protocol-v2*.md`): application message catalog, FSD ↔ v2 translation, transport packets and frames (`packet.h`); the motion contract (`motion.c` model, `filter.c` sender filter/tiers/validator, `state.c` STATE/DEMAND bodies, `fsdmotion.c` FSD positions). **Pure** like `proto/`; the motion files use no floating point | `core/ proto/` |
 | `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG; ChaCha20-Poly1305, X25519, Ed25519, BLAKE2b (`aead.h`), Noise IK (`noise.h`), key text and join links (`keytext.h`). See `docs/crypto.md` | `core/`; `third_party/monocypher` from `aead.c` only |
 | `src/net/` | event loop backends, sockets, UDP sockets (`udp.h`), timers, worker pool, fork-join write pool, service-manager notify (`svc.c`), file helpers for backups (`fs.c`) | `core/` |
 | `src/transport/` | v2 connections: cookies, Noise handshake, packet protection, ACKs and loss recovery, reliable stream, datagrams, network time, migration, failover, congestion control. **Pure and time-injected** (no I/O, no clocks; allocation bounded per connection); `driver.c` alone runs an endpoint on a UDP socket from the loop. See `docs/protocol-v2-transport.md` | `core/ crypto/ v2/`; `driver.c` also `net/` |
@@ -36,7 +36,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/ops/` | health monitor (readiness, load shedding), backup schedule and retention | `core/ net/ db/` |
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` internals (use `fsd/control.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
-| `tools/` | build-time host tools (`embed.c`), `legacy-export.sh` for `openfsd migrate` | libc only |
+| `tools/` | build-time host tools (`embed.c`), `legacy-export.sh` for `openfsd migrate`, `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract) | libc only; `motion-replay.c` also `core/` and `v2/` |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `third_party/monocypher/` | vendored Monocypher 4.0.3 + its Ed25519 option (see its README); own flags, no `-Werror` | — |
 | `tests/unit/` | unit tests (`suites.h` registers suites; `sim.c` is the simulated network for the transport) | anything |
@@ -75,6 +75,10 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 - v2 application messages: fixtures in `tests/fixtures/v2/messages/` come from `tests/fixtures/v2/gen.py`
   (an independent encoder), which also writes the catalog in `docs/protocol-v2.md`; run it after a
   catalog change, and `gen.py --check` must pass. Unit tests in `tests/unit/test_v2_*.c`.
+- v2 motion (`docs/protocol-v2-motion.md`): STATE/DEMAND golden bodies in `tests/fixtures/v2/state/bodies.tsv`
+  come from `tests/fixtures/v2/state/gen.py` (an independent encoder; `--check` must pass). The model and filter
+  conformance vectors in `tests/fixtures/v2/motion/` are written by `make motion-vectors`; regenerate them only
+  for a deliberate change to the model or filter, and keep `make motion-check` passing.
 - Update the matching page under `docs/` with field table, server behavior, and evidence (record the
   evidence in the local `docs/research/evidence.md`). Examples in docs must be copied from fixtures.
 - v2 transport changes: fixture in `tests/fixtures/v2/transport.tsv` (from an encoder independent of the C
