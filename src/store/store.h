@@ -7,6 +7,8 @@
  *
  * Backends:
  *   - SQLite (src/db/), the default: a file path, or ":memory:".
+ *   - Replicated SQLite (src/cluster/rstore.c): a cluster group's store,
+ *     from group_store() (cluster/group.h), not from a spec.
  *   - PostgreSQL wire protocol (src/store/pg.c, built with `make PG=1`):
  *     "postgres://..." or "postgresql://..." URLs, or "pg:" followed by a
  *     libpq key=value conninfo. Works with PostgreSQL and YugabyteDB.
@@ -80,6 +82,10 @@ int store_have_pg(void);
 /* A trivial query, for the readiness probe: its time is the store's
  * latency as callers see it. 0 if the store answered. */
 int store_ping(store *s);
+/* Why writes (and authority reads) fail right now, or NULL if they do not:
+ * a replicated store without a majority is read-only. A caller that got -1
+ * shows this text instead of a generic error. */
+const char *store_unavailable(store *s);
 
 /* An explicit transaction around several calls, for tools that own the
  * store (openfsd migrate). Single-threaded use only: while it is open, no
