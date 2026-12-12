@@ -144,17 +144,31 @@ static void send_error(lnk *l, int code, const char *param, const char *msg)
     send_buf(l);
 }
 
+static void free_peer(void *ctx, v2c_aircraft *a)
+{
+    (void)ctx;
+    free(a->user);
+    a->user = NULL;
+}
+
+/* v2c_free drops the view without UNBIND events: free our per-aircraft
+ * state first. */
+static void free_v2c(lnk *l, v2c *c)
+{
+    if (l->cfg.v2c_freeing)
+        l->cfg.v2c_freeing(l->cfg.ud, c);
+    v2c_each(c, free_peer, NULL);
+    v2c_free(c);
+}
+
 static void stop_v2(lnk *l, int logoff)
 {
     if (l->c == NULL)
         return;
     if (logoff)
         v2c_stop(l->c, l->now);
-    if (l->dying != NULL) {
-        if (l->cfg.v2c_freeing)
-            l->cfg.v2c_freeing(l->cfg.ud, l->dying);
-        v2c_free(l->dying);
-    }
+    if (l->dying != NULL)
+        free_v2c(l, l->dying);
     l->dying = l->c;
     l->dying_at = l->now + DYING_US;
     l->c = NULL;
@@ -270,16 +284,10 @@ void lnk_free(lnk *l)
 {
     if (l == NULL)
         return;
-    if (l->c) {
-        if (l->cfg.v2c_freeing)
-            l->cfg.v2c_freeing(l->cfg.ud, l->c);
-        v2c_free(l->c);
-    }
-    if (l->dying) {
-        if (l->cfg.v2c_freeing)
-            l->cfg.v2c_freeing(l->cfg.ud, l->dying);
-        v2c_free(l->dying);
-    }
+    if (l->c)
+        free_v2c(l, l->c);
+    if (l->dying)
+        free_v2c(l, l->dying);
     reset_client(l);
     lnk_alias_free(&l->al);
     buf_free(&l->in);
@@ -1178,9 +1186,7 @@ uint64_t lnk_poll(lnk *l, uint64_t now)
     if (l->dying != NULL) {
         (void)v2c_poll(l->dying, now);
         if (now >= l->dying_at) {
-            if (l->cfg.v2c_freeing)
-                l->cfg.v2c_freeing(l->cfg.ud, l->dying);
-            v2c_free(l->dying);
+            free_v2c(l, l->dying);
             l->dying = NULL;
         } else {
             next = l->dying_at;
