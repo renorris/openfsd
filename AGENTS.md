@@ -58,6 +58,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tests/contract/`, `tests/crash/` | `make contract` (`openapi_check.py`: a running binary against `docs/api/openapi.yaml`) and `make crash-test` (`crash_restart.py`) | python3 |
 | `tests/ops/` | `check-metrics.sh` (every metric the alert rules and dashboard use is served by a running binary) and `promtool test rules` cases for the alerts | — |
 | `deploy/` | systemd unit, launchd plist, Prometheus alert rules, Grafana dashboard | — |
+| `adapters/vpilot/` | the vPilot 3.12.1 adapter (`docs/adapters.md`): C# for .NET Framework 4.7.2/x86, Harmony hooks into vPilot's FSD session that hand its lines to liblink in-process, and the launcher that loads it; `tests/` has the test-only synthetic simulator, the UI Automation driver and the end-to-end script. Not C99 and outside the C rules below; built on Windows with `build.ps1`, never by the default build | liblink (`link.dll`, P/Invoke), Harmony (NuGet, pinned, locked) |
 
 ## C rules
 
@@ -149,7 +150,10 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 Client binaries (vPilot, VRC, vatSys) live in the gitignored `.research/clients/`. xPilot is open
 source, so read its source rather than a binary. Never commit binaries, decompiled output, or
 `.research/`. Describe what decompiled code does in our own words; don't paste it. Never run client
-binaries or installers.
+binaries or installers, with one exception the owner approved (2026-12-12): vPilot (its installer
+and the injected adapter) may run only inside the dedicated Windows test VM on the test
+host, connected only to openfsd test servers, with outbound firewall rules that keep it off VATSIM.
+Nothing else runs any client binary, anywhere.
 
 ## Commits
 
