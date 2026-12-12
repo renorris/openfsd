@@ -14,6 +14,11 @@
 #define TIME_BURST 8u
 #define TIME_BURST_US 250000u
 #define PTO_MAX_SHIFT 6u
+/* The least room the PTO leaves for the variation of the round trip. More
+ * than RFC 9002's 1 ms: an acknowledgment is often a few ms later than the
+ * peer's max ACK delay (its timers run on a busy event loop), and a probe
+ * that fires just before it costs a packet each way for nothing. */
+#define PTO_GRANULARITY_US 10000u
 
 static uint64_t min64(uint64_t a, uint64_t b) { return a < b ? a : b; }
 static uint64_t max64(uint64_t a, uint64_t b) { return a > b ? a : b; }
@@ -147,7 +152,7 @@ void conn_free(tp_conn *c)
 
 uint64_t conn_pto(const tp_conn *c)
 {
-    uint64_t base = c->has_rtt ? c->srtt + max64(4u * c->rttvar, 1000u) : 2u * DEFAULT_RTT_US;
+    uint64_t base = c->has_rtt ? c->srtt + max64(4u * c->rttvar, PTO_GRANULARITY_US) : 2u * DEFAULT_RTT_US;
     return base + c->ep->cfg.max_ack_delay_us;
 }
 
@@ -1146,7 +1151,22 @@ static uint64_t keepalive_due(const tp_conn *c, uint64_t now)
      * not a few lost keepalives. */
     if (c->initiator && now > c->last_rx + cfg->keepalive_us)
         return min64(c->last_tx + cfg->keepalive_us, max64(c->last_tx, c->last_probe) + TP_PATH_PROBE_US);
+    /* The responder answers the initiator's keepalive (an eliciting
+     * TIME_REQUEST, every keepalive), and that answer is its own keepalive.
+     * Its timer runs a quarter longer, so it fires only when the
+     * initiator's keepalive went missing: due at the same moment, the two
+     * would race on a short path and cost a PING and the ACK of it. */
+    if (!c->initiator)
+        return c->last_tx + cfg->keepalive_us + cfg->keepalive_us / 4u;
     return c->last_tx + cfg->keepalive_us;
+}
+
+/* A client's TIME_REQUEST needs a packet of its own only during the burst
+ * after the handshake. Later ones ride on the next packet that goes out
+ * anyway (an ACK, data, or the keepalive, which always carries one). */
+static int time_req_due(const tp_conn *c, uint64_t now)
+{
+    return c->initiator && c->time_reqs < TIME_BURST && now >= c->time_next_req;
 }
 
 static int packet_begin(tp_conn *c, uint64_t now, tp_packet *p, int mt);
@@ -1475,8 +1495,10 @@ static int control_pending(const tp_conn *c)
 {
     if (amp_blocked(c))
         return 0;
-    return c->path_resp_pending || c->path_chal_pending || c->rtok_state == 1 || c->time_resp_pending ||
-           c->ping_pending || c->probe_pending;
+    /* A TIME_RESPONSE is not urgent: its request was eliciting, so it goes
+     * out with that ACK (within the max ACK delay), and t3 says when. */
+    return c->path_resp_pending || c->path_chal_pending || c->rtok_state == 1 || c->ping_pending ||
+           c->probe_pending;
 }
 
 int conn_wants_send(tp_conn *c, uint64_t now)
@@ -1495,7 +1517,7 @@ int conn_wants_send(tp_conn *c, uint64_t now)
             return 1;
         if (control_pending(c))
             return 1;
-        if (c->initiator && now >= c->time_next_req)
+        if (time_req_due(c, now))
             return 1;
         if (now >= keepalive_due(c, now))
             return 1;
@@ -1540,7 +1562,7 @@ uint64_t conn_deadline(tp_conn *c, uint64_t now)
         d = min64(d, c->last_eliciting_sent + (conn_pto(c) << min64(c->pto_count, PTO_MAX_SHIFT)));
     d = min64(d, keepalive_due(c, now));
     d = min64(d, c->last_rx + (c->initiator ? cfg->failover_us : cfg->idle_timeout_us));
-    if (c->initiator)
+    if (c->initiator && c->time_reqs < TIME_BURST)
         d = min64(d, c->time_next_req);
     if (c->nlive) {
         size_t i;

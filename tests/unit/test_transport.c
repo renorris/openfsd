@@ -1453,6 +1453,45 @@ static void test_idle(void)
     T_ASSERT((p.nc->sent_bytes - cb0) / (p.nc->sent_pkts - cs0) <= 48);
     T_ASSERT((p.ns->sent_bytes - sb0) / (p.ns->sent_pkts - ss0) <= 64);
     T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    pair_free(&p);
+
+    /* A short path with jitter: the client's keepalive and the server's own
+     * would fall due together; the server's answer is its keepalive, so
+     * neither side sends a second packet (no PING and no ACK of it). */
+    T_CASE("idle on a short jittery path: still one packet per second each way");
+    pair_init(&p, 73);
+    pair_start(&p, 0);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 300;
+    l.jitter_us = 3 * MS;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+    sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL);
+    cs0 = p.nc->sent_pkts;
+    ss0 = p.ns->sent_pkts;
+    sim_run(&p.s, p.s.now + 60 * SEC, NULL, NULL);
+    T_ASSERT(p.nc->sent_pkts - cs0 >= 58 && p.nc->sent_pkts - cs0 <= 61);
+    T_ASSERT(p.ns->sent_pkts - ss0 >= 58 && p.ns->sent_pkts - ss0 <= 61);
+    T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    T_CASE("idle: the server's keepalive still covers a client whose keepalives are lost");
+    p.nc->out.down = 1; /* the client's packets vanish; the server's still arrive */
+    ss0 = p.ns->sent_pkts;
+    sim_run(&p.s, p.s.now + 8 * SEC, NULL, NULL);
+    T_ASSERT(p.ns->sent_pkts - ss0 >= 5); /* every 1.25 s at most */
+    T_EQ_INT(p.ca.failovers, 0);           /* the client kept hearing the server */
+    p.nc->out.down = 0;
+    sim_run(&p.s, p.s.now + 3 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    pair_free(&p);
+
+    pair_init(&p, 71);
+    pair_start(&p, 0);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 40 * MS;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
     T_CASE("server closes a silent client after the idle timeout");
     p.nc->out.down = 1;
     p.nc->in_down = 1;
@@ -1572,7 +1611,9 @@ static void test_failover(void)
     cut = p.s.now;
     sim_run(&p.s, p.s.now + 10 * SEC, NULL, NULL);
     T_EQ_INT(p.ca.failovers, 1);
-    T_ASSERT(p.ca.failover_at - cut >= 3 * SEC && p.ca.failover_at - cut < 3 * SEC + 300 * MS);
+    /* 3 s after the last packet it heard, which came at most a keepalive
+     * (and the ACK delay) before the cut. */
+    T_ASSERT(p.ca.failover_at - cut >= 3 * SEC - 1 * SEC - 60 * MS && p.ca.failover_at - cut < 3 * SEC + 300 * MS);
     T_EQ_INT(p.ca.established, 2);
     T_EQ_INT(p.ca.server_index, 1);
     T_ASSERT(p.ca.established_at - cut < 5 * SEC);
