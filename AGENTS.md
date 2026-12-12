@@ -29,8 +29,9 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
 | `src/v2/` | v2 wire format (`docs/protocol-v2*.md`): application message catalog, FSD ↔ v2 translation, transport packets and frames (`packet.h`); the motion contract (`motion.c` model, `filter.c` sender filter/tiers/validator, `state.c` STATE/DEMAND bodies, `fsdmotion.c` FSD positions). **Pure** like `proto/`; the motion files use no floating point | `core/ proto/` |
 | `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG; ChaCha20-Poly1305, X25519, Ed25519, BLAKE2b (`aead.h`), Noise IK (`noise.h`), key text and join links (`keytext.h`). See `docs/crypto.md` | `core/`; `third_party/monocypher` from `aead.c` only |
-| `src/net/` | event loop backends, sockets, UDP sockets (`udp.h`), timers, worker pool, fork-join write pool, service-manager notify (`svc.c`), file helpers for backups (`fs.c`) | `core/` |
+| `src/net/` | event loop backends, sockets, UDP sockets (`udp.h`), timers, worker pool, fork-join pool (`fjpool.c`) and the write pool on it (`sendpool.c`), service-manager notify (`svc.c`), file helpers for backups (`fs.c`) | `core/` |
 | `src/transport/` | v2 connections: cookies, Noise handshake, packet protection, ACKs and loss recovery, reliable stream, datagrams, network time, migration, failover, congestion control. **Pure and time-injected** (no I/O, no clocks; allocation bounded per connection); `driver.c` alone runs an endpoint on a UDP socket from the loop. See `docs/protocol-v2-transport.md` | `core/ crypto/ v2/`; `driver.c` also `net/` |
+| `src/world/` | v2 server world store: latest motion model per aircraft and per-tier forwarded views, spatial grid, tiered interest (demand per sender, visible tables and handles per receiver), latest-state reliability, STATE records of each receiver's snapshot. No I/O; time passed in | `core/ v2/ net/fjpool.h` |
 | `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
 | `src/store/` | the storage interface (`store.h`) every caller uses; the PostgreSQL-wire backend (`pg.c`, `make PG=1` only) | `core/ crypto/ db/`, libpq (`pg.c` only) |
 | `src/db/` | the SQLite backend of `store/backend.h`: schema, migrations, legacy import | `core/ crypto/ store/`, `third_party/sqlite` |
@@ -67,12 +68,19 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 - One event-loop thread owns all session and registry state and the event loop. Worker threads touch
   only their job struct and hand results back through the loop's wakeup queue. No locks around the
   registry.
-- The one exception is socket writes (`src/net/sendpool.c`), and it is fork-join: inside a flush the
-  loop thread hands write threads disjoint `send_item`s (socket, pointer, length), sends its own share,
-  and waits for all of them before it touches any session again. Nothing else runs while they are out.
-  Write threads read only the queued bytes and write only the item's result; the loop thread books the
-  results, then closes or re-arms sessions (a close broadcasts, which grows other queues). Each session
-  is in a batch at most once, so its bytes keep their order. Never give write threads anything else.
+- The one exception is snapshot build and send, and it is fork-join (`src/net/fjpool.c`): the loop
+  thread hands threads disjoint work, does its own share, and waits for all of them before it touches
+  any session again. Nothing else runs while they are out.
+  - Socket writes (`src/net/sendpool.c`): inside a flush, write threads get disjoint `send_item`s
+    (socket, pointer, length), read only the queued bytes and write only the item's result; the loop
+    thread books the results, then closes or re-arms sessions (a close broadcasts, which grows other
+    queues). Each session is in a batch at most once, so its bytes keep their order.
+  - v2 snapshot builders (`src/world/`, `src/v2srv/`): they read the world store and write only their
+    own buffers and results (their observers' visible tables and snapshot state, per-entity result
+    slots, thread-local packet buffers, per-connection packet builds with `tp_conn_packet_begin_mt`);
+    the loop thread still owns all mutable state, applies the results after the join and settles the
+    connections.
+  Never give these threads anything else.
 - A cluster group (`src/cluster/group.c`) runs on a thread of its own with its own loop, Raft node,
   transport endpoint and state machine; nothing else touches them. Other threads call `group.h`, which
   queues a request under the group's mutex and waits on a condition variable, so its blocking calls

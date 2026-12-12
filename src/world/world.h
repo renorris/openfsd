@@ -1,0 +1,291 @@
+/* World store and interest management for the v2 server (network v2,
+ * phase 4): the latest motion model of every aircraft and ATC position,
+ * the model last forwarded to each distance tier, tiered interest (who sees
+ * whom, at which tier), the Demand each sender owes, per-observer visible
+ * tables bucketed by tier with per-receiver handles, latest-state
+ * reliability per receiver, and the STATE records of each receiver's
+ * snapshot.
+ *
+ * No I/O: the owner (src/v2srv/) moves messages and datagrams. Time is
+ * network time in ms (v2/motion.h), passed in.
+ *
+ * Threading. A world belongs to the loop thread. Two steps are snapshot
+ * builders (AGENTS.md: fork-join, like socket writes) and may be split over
+ * the fork-join pool (net/fjpool.h); between them everything is loop-thread
+ * state, mutated freely:
+ *   - world_pass (the interest pass, about once a second) splits its range
+ *     queries itself: builders read the world store and write only their
+ *     own scratch, per-entity result slots and their own observers' visible
+ *     tables; the loop thread applies the per-entity results (demand, views
+ *     wanted) between the phases and after the join;
+ *   - world_build_obs (each tick) is called by the owner per observer on the
+ *     pool: it reads the store and writes only that observer's snapshot
+ *     state (scan times, LSR) and the caller's per-worker sink.
+ * world_forward runs on the loop thread: its work is proportional to the
+ * updates received.
+ *
+ * Model of the plan (§3.4, §4.5.5, §4.5.8, §6.1, §9.1):
+ *   - entity: one session's aircraft or ATC position (v2 session or a
+ *     plaintext FSD client), in a stable slot with a generation;
+ *   - latest: the newest accepted state; views[t]: the state forwarded to
+ *     tier t (A..E, ATC), updated only when the latest departs from it by
+ *     more than tier t's budgets, on discrete change, or on tier t's refresh
+ *     (v2_forward_check), and kept with the view it replaced (delta bases);
+ *   - observer: a v2 session's table of the entities it sees, each with the
+ *     handle it knows it by, its tier, and LSR bookkeeping; tier buckets
+ *     are scanned at that tier's rate, so a 30 Hz tick touches only tier A;
+ *   - demand: the nearest observer's tier (pilots and plaintext clients
+ *     count, with hysteresis and closing-speed promotion) merged with the
+ *     scopes of the ATC positions that see the entity.
+ */
+#ifndef OPENFSD_WORLD_WORLD_H
+#define OPENFSD_WORLD_WORLD_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "net/fjpool.h"
+#include "v2/filter.h"
+#include "v2/msg.h"
+#include "v2/motion.h"
+#include "v2/state.h"
+
+/* Forwarding tiers: V2_TIER_A..V2_TIER_E (0..4), then V2_TIER_ATC. The
+ * NOBODY tier has no observers and no view. */
+#define WORLD_TIERS 7
+#define WORLD_NONE UINT32_MAX
+#define WORLD_MAX_VIS 4u           /* extra ATC visibility centres */
+#define WORLD_PILOT_RANGE_CM (50u * V2_NM_CM)
+#define WORLD_HANDLE_QUARANTINE_MS 10000u
+#define WORLD_BODY_MAX 1200u         /* a STATE body never exceeds this; sinks may offer less */
+
+/* world_ent.flags */
+#define WE_USED 0x01u     /* slot in use */
+#define WE_V2 0x02u       /* a v2 session: has an observer table */
+#define WE_FSD 0x04u      /* a plaintext FSD client (observes for demand, no table) */
+#define WE_HAS_STATE 0x08u
+#define WE_DYING 0x10u    /* removed; unbound everywhere at the next pass, then freed */
+#define WE_ATC_SEEN 0x20u /* inside some ATC scope at the last pass */
+
+/* Bind information a receiver needs (HANDLE_BIND fields). */
+typedef struct {
+    uint8_t kind;  /* V2_ROLE_* */
+    uint8_t flags; /* V2_BIND_* */
+    char label[V2_LABEL_MAX + 1];
+    uint32_t cid;
+    uint8_t rating;
+    uint32_t sim_type;
+    char aircraft[17];
+    char real_name[65];
+} world_info;
+
+/* ATC scope of an observer (or of a plaintext ATC client). */
+typedef struct {
+    uint8_t facility;      /* 0..6 */
+    uint32_t range_cm;     /* visibility range */
+    uint32_t ceiling_mhz;  /* scan rate of its entries */
+    uint32_t resolution_cm;/* display resolution */
+    uint32_t sweep_ms;     /* refresh */
+} world_scope;
+
+typedef struct world_obs world_obs;
+
+typedef struct {
+    uint64_t session;
+    uint32_t gen;          /* bumps whenever the slot is reused */
+    uint8_t flags;         /* WE_* */
+    uint8_t leave_reason;  /* V2_UNBIND_* once dying */
+    uint8_t demand_tier;   /* nearest-observer tier in force (v2_tier) */
+    uint8_t view_have;     /* bit t: views[t] holds a state */
+    uint8_t view_want;     /* bit t: tier t's view is maintained */
+    uint8_t demand_dirty;  /* next differs from demand (set by the pass) */
+    uint32_t info_gen;     /* bumps when info changes: receivers rebind */
+    world_info info;
+    world_scope scope;     /* ATC (info.kind == V2_ROLE_ATC) */
+    uint8_t nvis;
+    uint32_t vis_lat[WORLD_MAX_VIS], vis_lon[WORLD_MAX_VIS];
+    v2_demand demand;      /* in force: what the sender was last told */
+    v2_demand next;        /* computed by the last pass */
+    v2_demand atc;         /* tightest scope that sees it (WE_ATC_SEEN) */
+    uint32_t nearest_cm;   /* nearest observer at the last pass, UINT32_MAX none */
+    uint32_t updates;      /* accepted states */
+    world_obs *obs;        /* WE_V2 only */
+    void *user;            /* the owner's (v2srv session or FSD peer) */
+    uint32_t dirty_next;   /* forward list link */
+    uint8_t in_dirty;
+} world_ent;
+
+/* ---- observer tables ------------------------------------------------------- */
+
+/* world_vis.flags */
+#define WV_USED 0x01u
+#define WV_NEW 0x02u     /* needs HANDLE_BIND */
+#define WV_GONE 0x04u    /* needs HANDLE_UNBIND, then the entry is freed */
+#define WV_REBIND 0x08u  /* info changed: HANDLE_BIND again, same handle */
+#define WV_PROMOTED 0x10u
+
+typedef struct {
+    uint64_t session;      /* the entity's, for HANDLE_UNBIND */
+    uint32_t slot, gen;    /* the entity */
+    uint32_t handle;
+    uint32_t info_gen;     /* entity info_gen when last bound */
+    uint64_t bind_off;     /* stream offset after its HANDLE_BIND: state flows once acknowledged */
+    uint8_t tier;          /* v2_tier, V2_TIER_ATC for scopes */
+    uint8_t flags;         /* WV_* */
+    uint8_t reason;        /* V2_UNBIND_* for WV_GONE */
+    uint8_t kind;          /* entity kind when bound */
+} world_vis;
+
+typedef struct {
+    uint32_t handle;
+    uint32_t freed_ms;
+} world_handle_free;
+
+struct world_obs {
+    world_vis *v;          /* entries; an index is also the LSR slot */
+    v2_lsr_entry *le;
+    uint32_t n, cap;       /* high-water mark, capacity */
+    uint32_t *freei;       /* free entry indices */
+    uint32_t nfree;
+    uint32_t *sorted;      /* used entry indices by slot (merge order) */
+    uint32_t nsorted, capsorted;
+    uint32_t *bucket[WORLD_TIERS];
+    uint32_t nb[WORLD_TIERS], capb[WORLD_TIERS];
+    uint32_t *changes;     /* entries with WV_NEW / WV_GONE / WV_REBIND since the last apply */
+    uint32_t nchanges, capchanges;
+    v2_lsr lsr;
+    v2_lsr_rec *ring;
+    uint32_t next_scan[WORLD_TIERS]; /* network ms; a tier is scanned when due */
+    uint64_t acked_off;    /* owner: reliable stream bytes acknowledged */
+    uint64_t next_cookie;  /* owner-assigned datagram cookies (rising) */
+    uint32_t next_handle;
+    world_handle_free *hfree;
+    uint32_t nhfree, caphfree, hfree_head;
+    uint32_t visible;      /* used entries */
+    int oom;               /* a table could not grow (entities left out) */
+    uint64_t records, bytes; /* STATE records and body bytes built */
+};
+
+/* ---- the world -------------------------------------------------------------- */
+
+typedef struct world world;
+
+typedef struct {
+    uint32_t pilot_range_cm;   /* how far pilots see (50 nm) */
+    uint32_t max_range_cm;     /* ATC scope ranges are clamped to this */
+    uint32_t vis_hyst_pct;     /* a visible entity stays until this % beyond range (10) */
+} world_config;
+
+void world_config_default(world_config *c);
+
+world *world_new(const world_config *cfg);
+void world_free(world *w);
+
+/* Entities. world_add returns the slot or WORLD_NONE (out of memory). A v2
+ * session (WE_V2) gets an observer table. */
+uint32_t world_add(world *w, uint64_t session, unsigned flags, const world_info *info, void *user);
+/* Removed entities stop being forwarded at once and are unbound with
+ * `reason` (V2_UNBIND_*) at the next pass, which frees the slot. */
+void world_remove(world *w, uint32_t slot, uint8_t reason);
+world_ent *world_get(world *w, uint32_t slot);          /* NULL if not in use (or dying) */
+const v2_motion *world_latest(const world *w, uint32_t slot); /* NULL before the first state */
+uint32_t world_count(const world *w);                   /* entities in use, dying excluded */
+uint32_t world_cap(const world *w);                     /* slots (iterate 0..cap, world_get) */
+/* Change bind information (label, flags...): receivers get HANDLE_BIND again. */
+void world_set_info(world *w, uint32_t slot, const world_info *info);
+void world_set_scope(world *w, uint32_t slot, const world_scope *sc);
+void world_set_vis(world *w, uint32_t slot, unsigned index, uint32_t lat, uint32_t lon);
+/* Default scope of a facility (OBS, FSS, DEL, GND, TWR, APP, CTR) and range. */
+void world_scope_default(world_scope *sc, uint8_t facility, uint32_t range_cm);
+
+/* An accepted state (already validated by the caller): it becomes the latest
+ * and the entity is queued for world_forward. */
+void world_update(world *w, uint32_t slot, const v2_motion *m);
+/* The state with sequence `seq` this entity still holds (latest, a view or a
+ * replaced view): delta baselines. NULL if gone. */
+const v2_motion *world_find_state(const world *w, uint32_t slot, uint16_t seq);
+/* The state tier t's receivers should hold: the view, or the latest if the
+ * tier has none yet. */
+const v2_motion *world_tier_state(const world *w, uint32_t slot, unsigned t);
+
+/* Forwarding demand of tier t for this entity (tier A uses the entity's own
+ * distance-based budget when its nearest observer is in tier A). */
+void world_tier_demand(const world *w, uint32_t slot, unsigned t, v2_demand *d);
+
+/* ---- the per-tick steps (see Threading) ------------------------------------ */
+
+typedef struct {
+    uint32_t entities, observers, pairs;  /* last pass */
+    uint32_t binds, unbinds, rebinds, promotions, demand_changes;
+    double pass_ms, forward_ms;
+    uint64_t forwards;     /* view updates */
+    uint64_t forward_checks;
+} world_stats;
+
+/* Interest pass at network time now: positions, grid, ATC scopes, demand per
+ * entity, visible tables per observer (binds, unbinds, rebinds, promotions
+ * queued in each observer's `changes`), then frees dying slots. pool may be
+ * NULL. */
+void world_pass(world *w, fjpool *pool, uint32_t now);
+/* Forward every entity updated since the last call to its tiers' views
+ * (loop thread). */
+void world_forward(world *w, uint32_t now);
+
+/* The apply step after a pass, on the loop thread: for each observer with
+ * changes, the owner sends HANDLE_BIND / HANDLE_UNBIND and calls
+ * world_obs_bound / world_obs_unbound. Iterate with world_obs_changes. */
+typedef void (*world_change_fn)(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, world_vis *v);
+void world_each_change(world *w, world_change_fn fn, void *ud);
+/* The bind was written to the stream ending at byte offset off. */
+void world_obs_bound(world_obs *o, uint32_t idx, uint64_t off);
+/* The unbind was written: the entry is freed and its handle quarantined. */
+void world_obs_unbound(world_obs *o, uint32_t idx, uint32_t now);
+
+/* Entities whose demand changed at the last pass: fn for each, after which
+ * demand = next. */
+typedef void (*world_demand_fn)(void *ud, uint32_t slot, world_ent *e);
+void world_each_demand_change(world *w, world_demand_fn fn, void *ud);
+
+/* Snapshot build for one observer: the owner runs it per observer on the
+ * fork-join pool (each worker with its own sink), or directly. The owner provides the datagram sink:
+ *   begin: room for the next STATE body (0: stop, congestion control or the
+ *          per-tick cap says no);
+ *   commit: the body is complete; returns 0 and the datagram's cookie, or -1
+ *          (not sent: the records stay pending). */
+typedef struct {
+    size_t (*begin)(void *ud);
+    int (*commit)(void *ud, const uint8_t *body, size_t len, uint64_t *cookie);
+    void *ud;
+} world_sink;
+
+/* Build what observer obs_slot owes at now: due tier buckets, new views,
+ * LSR resends, promotions. Returns records written. Thread-safe for
+ * distinct observers between world_forward calls. */
+unsigned world_build_obs(const world *w, uint32_t obs_slot, uint32_t now, const world_sink *sink);
+/* 1 if observer obs_slot has a tier bucket due at now (cheap). */
+int world_obs_due(const world *w, uint32_t obs_slot, uint32_t now);
+
+/* Datagram outcome for an observer (loop thread, from the transport's
+ * DGRAM_ACKED / DGRAM_LOST events). */
+void world_obs_acked(world_obs *o, uint64_t cookie);
+void world_obs_lost(world_obs *o, uint64_t cookie);
+/* Entry of handle h (linear; tests and diagnostics), or NULL. */
+world_vis *world_obs_find_handle(world_obs *o, uint32_t h);
+/* Entry of entity slot (binary search of the sorted index), or NULL. */
+world_vis *world_obs_find_slot(world_obs *o, uint32_t slot);
+
+void world_get_stats(const world *w, world_stats *st);
+
+/* ---- geometry ----------------------------------------------------------------- */
+
+/* 3D distance in cm between two poses on the local tangent plane (fast;
+ * within 0.5% up to a few hundred km), saturating at UINT32_MAX. */
+uint32_t world_dist_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t lat_b, uint32_t lon_b,
+                       int32_t alt_b);
+/* Entities within radius_cm (2D) of a point, appended to out (at most cap);
+ * returns how many matched (may exceed cap). Uses the grid of the last pass. */
+size_t world_query(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm, uint32_t *out, size_t cap);
+/* The pose an entity had at the last pass (lat, lon, alt), 0 if none. */
+int world_pass_pos(const world *w, uint32_t slot, uint32_t *lat, uint32_t *lon, int32_t *alt);
+
+#endif

@@ -1,0 +1,588 @@
+/* World store and interest management (src/world/): geometry and the grid,
+ * tiers with hysteresis and closing-speed promotion, ATC scopes, demand
+ * changes, per-tier forwarding, visible tables and handles, snapshot records
+ * with latest-state reliability, and a parallel pass equal to a serial one. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "harness.h"
+#include "suites.h"
+
+#include "net/fjpool.h"
+#include "world/world.h"
+
+#define NM V2_NM_CM
+
+/* Binary angles from degrees (tests only). */
+static uint32_t lat_of(double deg) { return (uint32_t)((deg + 90.0) * 4294967296.0 / 360.0); }
+
+static uint32_t lon_of(double deg)
+{
+    double v = deg * 4294967296.0 / 360.0;
+    return v < 0 ? (uint32_t)(int64_t)(v + 4294967296.0) : (uint32_t)v;
+}
+
+/* A point dist_nm north of (lat, lon). */
+static uint32_t north_of(uint32_t lat, double dist_nm)
+{
+    return lat + (uint32_t)(dist_nm * (double)NM * 4294967296.0 / (double)V2_EARTH_CIRC_CM);
+}
+
+static void state_at(v2_motion *m, uint16_t seq, uint32_t t0, uint32_t lat, uint32_t lon, int32_t alt, int32_t vn)
+{
+    memset(m, 0, sizeof *m);
+    m->seq = seq;
+    m->t0 = t0;
+    m->kind = vn ? V2_MODEL_LINEAR : V2_MODEL_STATIC;
+    m->lat = lat;
+    m->lon = lon;
+    m->alt = alt;
+    m->vn = vn;
+    m->disc.lights = V2_LIGHT_NAV;
+}
+
+static uint32_t add_pilot(world *w, uint64_t id, const char *label, unsigned flags)
+{
+    world_info in;
+    memset(&in, 0, sizeof in);
+    in.kind = V2_ROLE_PILOT;
+    strncpy(in.label, label, V2_LABEL_MAX);
+    return world_add(w, id, flags, &in, NULL);
+}
+
+/* ---- change and demand bookkeeping ---------------------------------------------------------- */
+
+typedef struct {
+    int binds, unbinds, rebinds;
+    uint8_t last_reason;
+    uint64_t off;
+    uint32_t now;
+    uint32_t only; /* count only this observer's changes (0: all) */
+} changes;
+
+static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, world_vis *v)
+{
+    changes *c = ud;
+    int count = c->only == 0 || c->only == obs_slot + 1u;
+    if (v->flags & WV_GONE) {
+        c->unbinds += count;
+        if (count)
+            c->last_reason = v->reason;
+        world_obs_unbound(o, idx, c->now);
+    } else {
+        if (v->flags & WV_NEW)
+            c->binds += count;
+        else
+            c->rebinds += count;
+        world_obs_bound(o, idx, c->off);
+    }
+}
+
+static int demand_calls;
+static v2_demand demand_last;
+static uint32_t demand_slot;
+
+static void on_demand(void *ud, uint32_t slot, world_ent *e)
+{
+    (void)ud;
+    demand_calls++;
+    demand_last = e->next;
+    demand_slot = slot;
+}
+
+static void pass(world *w, uint32_t now, changes *c)
+{
+    c->now = now;
+    world_pass(w, NULL, now);
+    world_each_change(w, on_change, c);
+}
+
+/* ---- geometry ------------------------------------------------------------------------------- */
+
+static void test_geometry(void)
+{
+    uint32_t la = lat_of(51.5), lo = lon_of(-0.1), d;
+    T_CASE("world: tangent-plane distances");
+    d = world_dist_cm(la, lo, 0, north_of(la, 1.0), lo, 0);
+    T_ASSERT(d > NM - NM / 200u && d < NM + NM / 200u);
+    /* One degree of longitude at 60N is half of one at the equator. */
+    {
+        uint32_t eq = world_dist_cm(lat_of(0), lon_of(10), 0, lat_of(0), lon_of(11), 0);
+        uint32_t n60 = world_dist_cm(lat_of(60), lon_of(10), 0, lat_of(60), lon_of(11), 0);
+        T_ASSERT(eq > 11100000u && eq < 11150000u);
+        T_ASSERT(n60 > eq / 2u - eq / 200u && n60 < eq / 2u + eq / 200u);
+    }
+    /* Across the antimeridian. */
+    d = world_dist_cm(lat_of(0), lon_of(179.99), 0, lat_of(0), lon_of(-179.99), 0);
+    T_ASSERT(d > 200000u && d < 250000u);
+    /* Altitude counts. */
+    T_EQ_INT(world_dist_cm(la, lo, 0, la, lo, 300000), 300000);
+    T_EQ_INT(world_dist_cm(lat_of(-80), 0, 0, lat_of(80), 0, 0), UINT32_MAX);
+}
+
+static void test_grid_query(void)
+{
+    world *w = world_new(NULL);
+    uint32_t i, slots[600], out[600];
+    uint64_t seed = 12345;
+    int bad = 0, q;
+    T_CASE("world: grid range query equals brute force (poles, antimeridian)");
+    for (i = 0; i < 600; i++) {
+        v2_motion m;
+        double la, lo;
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        la = (i % 3 == 0) ? 85.0 + (double)(seed >> 40) / 16777216.0 * 4.9 : 48.0 + (double)(seed >> 40) / 16777216.0 * 6.0;
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        lo = (i % 5 == 0) ? 178.0 + (double)(seed >> 40) / 16777216.0 * 4.0 : -3.0 + (double)(seed >> 40) / 16777216.0 * 6.0;
+        if (lo > 180.0)
+            lo -= 360.0;
+        slots[i] = add_pilot(w, 1000 + i, "X", 0);
+        state_at(&m, 1, 0, lat_of(la), lon_of(lo), 0, 0);
+        world_update(w, slots[i], &m);
+    }
+    world_pass(w, NULL, 0);
+    for (q = 0; q < 40; q++) {
+        uint32_t c = slots[(unsigned)q * 13u % 600u], la, lo, r = (uint32_t)(q % 8 + 1) * 40u * NM;
+        int32_t al;
+        size_t n, want = 0, k;
+        T_ASSERT(world_pass_pos(w, c, &la, &lo, &al));
+        n = world_query(w, la, lo, r, out, 600);
+        for (i = 0; i < 600; i++) {
+            uint32_t a, b;
+            int32_t z;
+            (void)world_pass_pos(w, slots[i], &a, &b, &z);
+            if (world_dist_cm(la, lo, 0, a, b, 0) <= r) {
+                int found = 0;
+                want++;
+                for (k = 0; k < n && k < 600; k++)
+                    found |= out[k] == slots[i];
+                bad += !found;
+            }
+        }
+        T_EQ_INT(n, want);
+    }
+    T_EQ_INT(bad, 0);
+    world_free(w);
+}
+
+/* ---- tiers, demand, hysteresis ---------------------------------------------------------------- */
+
+static void test_tiers_demand(void)
+{
+    world *w = world_new(NULL);
+    changes c;
+    uint32_t a, b, la = lat_of(40.0), lo = lon_of(-74.0), now = 1000;
+    v2_motion m;
+    world_vis *v;
+    static const double steps[] = {60.0, 40.0, 10.0, 4.0, 1.0, 0.3};
+    static const int tiers[] = {-1, V2_TIER_E, V2_TIER_D, V2_TIER_C, V2_TIER_B, V2_TIER_A};
+    unsigned i;
+    T_CASE("world: tiers, binds and demand as an aircraft approaches and leaves");
+    memset(&c, 0, sizeof c);
+    a = add_pilot(w, 1, "AAA", WE_V2);
+    b = add_pilot(w, 2, "BBB", WE_V2);
+    state_at(&m, 1, now, la, lo, 100000, 0);
+    world_update(w, a, &m);
+    for (i = 0; i < sizeof steps / sizeof steps[0]; i++) {
+        state_at(&m, (uint16_t)(i + 1u), now, north_of(la, steps[i]), lo, 100000, 0);
+        world_update(w, b, &m);
+        demand_calls = 0;
+        pass(w, now, &c);
+        world_each_demand_change(w, on_demand, NULL);
+        v = world_obs_find_slot(world_get(w, a)->obs, b);
+        if (tiers[i] < 0) {
+            T_ASSERT(v == NULL);
+            T_EQ_INT(world_get(w, a)->demand_tier, V2_TIER_NOBODY);
+        } else {
+            T_ASSERT(v != NULL);
+            if (v != NULL)
+                T_EQ_INT(v->tier, tiers[i]);
+            T_EQ_INT(world_get(w, a)->demand_tier, tiers[i]);
+            T_EQ_INT(world_get(w, a)->demand.tier, tiers[i]);
+            /* Each tier step changed both senders' demand. */
+            T_EQ_INT(demand_calls, 2);
+        }
+        now += 1000;
+    }
+    T_EQ_INT(c.binds, 2);
+    /* Same positions again: no demand is sent twice. */
+    demand_calls = 0;
+    pass(w, now, &c);
+    world_each_demand_change(w, on_demand, NULL);
+    T_EQ_INT(demand_calls, 0);
+    /* Hysteresis: 2.1 nm keeps tier B (edge 2 nm + 10%), 2.3 nm is C. */
+    state_at(&m, 20, now, north_of(la, 2.1), lo, 100000, 0);
+    world_update(w, b, &m);
+    pass(w, now, &c);
+    T_EQ_INT(world_obs_find_slot(world_get(w, a)->obs, b)->tier, V2_TIER_B);
+    state_at(&m, 21, now, north_of(la, 2.3), lo, 100000, 0);
+    world_update(w, b, &m);
+    pass(w, now, &c);
+    T_EQ_INT(world_obs_find_slot(world_get(w, a)->obs, b)->tier, V2_TIER_C);
+    /* Visibility hysteresis: 52 nm stays visible, 56 nm is unbound. */
+    state_at(&m, 22, now, north_of(la, 52.0), lo, 100000, 0);
+    world_update(w, b, &m);
+    pass(w, now, &c);
+    T_ASSERT(world_obs_find_slot(world_get(w, a)->obs, b) != NULL);
+    state_at(&m, 23, now, north_of(la, 56.0), lo, 100000, 0);
+    world_update(w, b, &m);
+    pass(w, now, &c);
+    T_ASSERT(world_obs_find_slot(world_get(w, a)->obs, b) == NULL);
+    T_EQ_INT(c.unbinds, 2);
+    T_EQ_INT(c.last_reason, V2_UNBIND_OUT_OF_VIEW);
+    world_free(w);
+}
+
+static void test_promotion(void)
+{
+    world *w = world_new(NULL);
+    changes c;
+    uint32_t a, b, la = lat_of(10.0), lo = lon_of(20.0);
+    v2_motion m;
+    world_vis *v;
+    T_CASE("world: closing speed promotes a pair one tier early");
+    memset(&c, 0, sizeof c);
+    a = add_pilot(w, 1, "AAA", WE_V2);
+    b = add_pilot(w, 2, "BBB", WE_V2);
+    state_at(&m, 1, 0, la, lo, 100000, 0);
+    world_update(w, a, &m);
+    /* 2.6 nm out, not moving: tier C. */
+    state_at(&m, 1, 0, north_of(la, 2.6), lo, 100000, 0);
+    world_update(w, b, &m);
+    pass(w, 0, &c);
+    v = world_obs_find_slot(world_get(w, a)->obs, b);
+    T_ASSERT(v != NULL && v->tier == V2_TIER_C);
+    /* Same place, closing at 250 m/s: 10 s of lead puts it inside 2 nm. */
+    state_at(&m, 2, 0, north_of(la, 2.6), lo, 100000, -25000);
+    world_update(w, b, &m);
+    pass(w, 0, &c);
+    v = world_obs_find_slot(world_get(w, a)->obs, b);
+    T_ASSERT(v != NULL && v->tier == V2_TIER_B);
+    T_ASSERT(v != NULL && (v->flags & WV_PROMOTED));
+    T_EQ_INT(world_get(w, b)->demand_tier, V2_TIER_B);
+    /* Opening instead: back to C (2.6 nm is beyond the hysteresis band). */
+    state_at(&m, 3, 0, north_of(la, 2.6), lo, 100000, 25000);
+    world_update(w, b, &m);
+    pass(w, 0, &c);
+    v = world_obs_find_slot(world_get(w, a)->obs, b);
+    T_ASSERT(v != NULL && v->tier == V2_TIER_C);
+    world_free(w);
+}
+
+static void test_atc_scope(void)
+{
+    world *w = world_new(NULL);
+    changes c;
+    world_info in;
+    world_scope sc;
+    uint32_t atc, p, far, la = lat_of(50.0), lo = lon_of(8.0);
+    v2_motion m;
+    world_vis *v;
+    T_CASE("world: ATC scopes see by their range; pilots see the controller; demand merges");
+    memset(&c, 0, sizeof c);
+    memset(&in, 0, sizeof in);
+    in.kind = V2_ROLE_ATC;
+    strcpy(in.label, "EDDF_APP");
+    atc = world_add(w, 10, WE_V2, &in, NULL);
+    world_scope_default(&sc, 5, 120u * NM);
+    world_set_scope(w, atc, &sc);
+    state_at(&m, 1, 0, la, lo, 0, 0);
+    world_update(w, atc, &m);
+    p = add_pilot(w, 11, "DLH1", WE_V2);
+    state_at(&m, 1, 0, north_of(la, 100.0), lo, 1000000, 0);
+    world_update(w, p, &m);
+    far = add_pilot(w, 12, "DLH2", WE_V2);
+    state_at(&m, 1, 0, la - (north_of(la, 130.0) - la), lo, 1000000, 0); /* 130 nm south */
+    world_update(w, far, &m);
+    pass(w, 0, &c);
+    v = world_obs_find_slot(world_get(w, atc)->obs, p);
+    T_ASSERT(v != NULL && v->tier == V2_TIER_ATC);
+    T_ASSERT(world_obs_find_slot(world_get(w, atc)->obs, far) == NULL);
+    /* The pilot, 100 nm out, sees the controller whose scope covers it. */
+    T_ASSERT(world_obs_find_slot(world_get(w, p)->obs, atc) != NULL);
+    T_ASSERT(world_obs_find_slot(world_get(w, far)->obs, atc) == NULL);
+    /* Its demand is the scope's (no pilot near), with the ATC view kept. */
+    T_ASSERT(world_get(w, p)->flags & WE_ATC_SEEN);
+    T_EQ_INT(world_get(w, p)->demand_tier, V2_TIER_NOBODY);
+    T_EQ_INT(world_get(w, p)->next.ceiling_mhz, 1000);
+    T_ASSERT(world_get(w, p)->view_want & (1u << V2_TIER_ATC));
+    /* A second visibility centre extends the scope. */
+    world_set_vis(w, atc, 0, la - (north_of(la, 60.0) - la), lo);
+    pass(w, 0, &c);
+    T_ASSERT(world_obs_find_slot(world_get(w, atc)->obs, far) != NULL);
+    world_free(w);
+}
+
+/* ---- forwarding ---------------------------------------------------------------------------------- */
+
+static void test_forwarding(void)
+{
+    world *w = world_new(NULL);
+    changes c;
+    uint32_t a, b, la = lat_of(30.0), lo = lon_of(30.0), bl = north_of(la, 30.0), now = 5000;
+    v2_motion m;
+    const v2_motion *e;
+    T_CASE("world: a tier's view changes only beyond its budget, on discrete change, or on refresh");
+    memset(&c, 0, sizeof c);
+    a = add_pilot(w, 1, "AAA", WE_V2);
+    b = add_pilot(w, 2, "BBB", WE_V2);
+    state_at(&m, 1, now, la, lo, 100000, 0);
+    world_update(w, a, &m);
+    state_at(&m, 1, now, bl, lo, 100000, 0);
+    world_update(w, b, &m);
+    pass(w, now, &c);
+    world_forward(w, now);
+    T_EQ_INT(world_get(w, b)->demand_tier, V2_TIER_E);
+    e = world_tier_state(w, b, V2_TIER_E);
+    T_ASSERT(e != NULL && e->seq == 1);
+    /* 50 m: inside tier E's 100 m budget. */
+    state_at(&m, 2, now + 1000, bl + 5400, lo, 100000, 0);
+    world_update(w, b, &m);
+    world_forward(w, now + 1000);
+    T_EQ_INT(world_tier_state(w, b, V2_TIER_E)->seq, 1);
+    T_EQ_INT(world_latest(w, b)->seq, 2);
+    /* 300 m: beyond it. */
+    state_at(&m, 3, now + 2000, bl + 32000, lo, 100000, 0);
+    world_update(w, b, &m);
+    world_forward(w, now + 2000);
+    T_EQ_INT(world_tier_state(w, b, V2_TIER_E)->seq, 3);
+    /* The replaced view is still a delta base. */
+    T_ASSERT(world_find_state(w, b, 1) != NULL);
+    /* A discrete change goes at once. */
+    state_at(&m, 4, now + 3000, bl + 32000, lo, 100000, 0);
+    m.disc.lights |= V2_LIGHT_LANDING;
+    world_update(w, b, &m);
+    world_forward(w, now + 3000);
+    T_EQ_INT(world_tier_state(w, b, V2_TIER_E)->seq, 4);
+    /* Refresh: tier E's 60 s. */
+    state_at(&m, 5, now + 4000, bl + 32000, lo, 100000, 0);
+    m.disc.lights |= V2_LIGHT_LANDING;
+    world_update(w, b, &m);
+    world_forward(w, now + 4000);
+    T_EQ_INT(world_tier_state(w, b, V2_TIER_E)->seq, 4);
+    state_at(&m, 6, now + 64000, bl + 32000, lo, 100000, 0);
+    m.disc.lights |= V2_LIGHT_LANDING;
+    world_update(w, b, &m);
+    world_forward(w, now + 64000);
+    T_EQ_INT(world_tier_state(w, b, V2_TIER_E)->seq, 6);
+    world_free(w);
+}
+
+/* ---- snapshot records and LSR ----------------------------------------------------------------------- */
+
+typedef struct {
+    uint8_t body[16][WORLD_BODY_MAX];
+    size_t len[16];
+    uint64_t cookie[16];
+    unsigned n;
+    uint64_t next_cookie;
+    size_t room;
+} sink_rec;
+
+static size_t sk_begin(void *ud)
+{
+    sink_rec *s = ud;
+    return s->n < 16 ? s->room : 0;
+}
+
+static int sk_commit(void *ud, const uint8_t *body, size_t len, uint64_t *cookie)
+{
+    sink_rec *s = ud;
+    memcpy(s->body[s->n], body, len);
+    s->len[s->n] = len;
+    s->cookie[s->n] = s->next_cookie;
+    *cookie = s->next_cookie++;
+    s->n++;
+    return 0;
+}
+
+/* Decode everything the sink holds: records, how many were deltas, and
+ * whether every handle is one of the observer's. */
+static unsigned decode_all(sink_rec *s, world_obs *o, unsigned *deltas, int *bad_handle)
+{
+    unsigned i, total = 0;
+    *deltas = 0;
+    for (i = 0; i < s->n; i++) {
+        v2_state_reader r;
+        v2_state_rec rec;
+        int k;
+        T_EQ_INT(v2_state_open(&r, s->body[i], s->len[i]), 0);
+        while ((k = v2_state_next(&r, &rec)) == 1) {
+            total++;
+            *deltas += rec.delta;
+            if (world_obs_find_handle(o, rec.handle) == NULL)
+                *bad_handle = 1;
+        }
+        T_EQ_INT(k, 0);
+    }
+    return total;
+}
+
+static void test_build_lsr(void)
+{
+    world *w = world_new(NULL);
+    changes c;
+    sink_rec *s = calloc(1, sizeof *s);
+    world_sink sk;
+    uint32_t o, x[40], la = lat_of(45.0), lo = lon_of(5.0), now = 100000, i;
+    v2_motion m;
+    world_obs *ob;
+    unsigned recs, deltas;
+    int bad = 0;
+    T_CASE("world: snapshot records, gated by binds, resent when lost, deltas against acked states");
+    memset(&c, 0, sizeof c);
+    sk.begin = sk_begin;
+    sk.commit = sk_commit;
+    sk.ud = s;
+    s->room = 400;
+    s->next_cookie = 1;
+    o = add_pilot(w, 1, "OBS", WE_V2);
+    c.only = o + 1u;
+    state_at(&m, 1, now, la, lo, 0, 0);
+    world_update(w, o, &m);
+    for (i = 0; i < 40; i++) {
+        x[i] = add_pilot(w, 100 + i, "T", WE_V2);
+        state_at(&m, 1, now, north_of(la, 0.1 + 0.01 * i), lo, 0, 0);
+        world_update(w, x[i], &m);
+    }
+    c.off = 500; /* the binds end at stream byte 500 */
+    pass(w, now, &c);
+    world_forward(w, now);
+    ob = world_get(w, o)->obs;
+    T_EQ_INT(ob->visible, 40);
+    /* Binds not acknowledged yet: nothing flows. */
+    T_EQ_INT(world_build_obs(w, o, now, &sk), 0);
+    ob->acked_off = 500;
+    memset(ob->next_scan, 0, sizeof ob->next_scan);
+    recs = world_build_obs(w, o, now, &sk);
+    T_EQ_INT(recs, 40);
+    T_ASSERT(s->n >= 2); /* 40 full records do not fit one body */
+    T_EQ_INT(decode_all(s, ob, &deltas, &bad), 40);
+    T_EQ_INT(deltas, 0);
+    T_EQ_INT(bad, 0);
+    /* In flight: nothing to send. */
+    s->n = 0;
+    T_EQ_INT(world_build_obs(w, o, now + 100, &sk), 0);
+    /* The first body is lost, the rest acked: only its records go again. */
+    T_EQ_INT(ob->lsr.len, 40);
+    world_obs_lost(ob, 1);
+    for (i = 2; i < s->next_cookie; i++)
+        world_obs_acked(ob, i);
+    s->n = 0;
+    recs = world_build_obs(w, o, now + 200, &sk);
+    T_ASSERT(recs > 0 && recs < 40);
+    /* All acked now: a new state of one aircraft goes as a delta. */
+    for (i = 1; i < s->next_cookie; i++)
+        world_obs_acked(ob, i);
+    s->n = 0;
+    state_at(&m, 2, now + 300, north_of(la, 0.1) + 3000, lo, 0, 0);
+    world_update(w, x[0], &m);
+    world_forward(w, now + 300);
+    T_EQ_INT(world_build_obs(w, o, now + 300, &sk), 1);
+    T_EQ_INT(decode_all(s, ob, &deltas, &bad), 1);
+    T_EQ_INT(deltas, 1);
+    /* Remove one: unbound with LOGOFF, its handle quarantined. */
+    {
+        uint32_t h = world_obs_find_slot(ob, x[1])->handle;
+        world_remove(w, x[1], V2_UNBIND_LOGOFF);
+        pass(w, now + 400, &c);
+        T_EQ_INT(c.unbinds, 1);
+        T_EQ_INT(c.last_reason, V2_UNBIND_LOGOFF);
+        T_ASSERT(world_obs_find_handle(ob, h) == NULL);
+        /* A new aircraft right after does not get that handle. */
+        x[1] = add_pilot(w, 999, "NEW", WE_V2);
+        state_at(&m, 1, now, north_of(la, 0.2), lo, 0, 0);
+        world_update(w, x[1], &m);
+        pass(w, now + 500, &c);
+        pass(w, now + 600, &c);
+        T_ASSERT(world_obs_find_slot(ob, x[1]) != NULL);
+        T_ASSERT(world_obs_find_slot(ob, x[1])->handle != h);
+    }
+    /* Label change: rebind. */
+    {
+        world_info in = world_get(w, x[2])->info;
+        strcpy(in.label, "RENAMED");
+        world_set_info(w, x[2], &in);
+        c.rebinds = 0;
+        pass(w, now + 700, &c);
+        T_EQ_INT(c.rebinds, 1);
+    }
+    free(s);
+    world_free(w);
+}
+
+/* ---- parallel pass ------------------------------------------------------------------------------------ */
+
+static void fill_random(world *w, unsigned n, uint64_t seed)
+{
+    unsigned i;
+    for (i = 0; i < n; i++) {
+        v2_motion m;
+        uint32_t s;
+        double la, lo;
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        la = 50.0 + (double)(seed >> 40) / 16777216.0 * 3.0;
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        lo = 0.0 + (double)(seed >> 40) / 16777216.0 * 4.0;
+        s = add_pilot(w, 1 + i, "P", i % 4 ? WE_V2 : WE_FSD);
+        state_at(&m, 1, 0, lat_of(la), lon_of(lo), (int32_t)(seed % 1000000u), (int32_t)(seed % 50000u) - 25000);
+        world_update(w, s, &m);
+    }
+}
+
+static void test_parallel_pass(void)
+{
+    world *a = world_new(NULL), *b = world_new(NULL);
+    fjpool *pool = fj_start(3);
+    changes ca, cb;
+    uint32_t s, diff = 0, pairs = 0;
+    world_stats sa, sb;
+    T_CASE("world: a pass on four threads equals the serial pass");
+    memset(&ca, 0, sizeof ca);
+    memset(&cb, 0, sizeof cb);
+    fill_random(a, 1500, 99);
+    fill_random(b, 1500, 99);
+    world_pass(a, NULL, 1000);
+    world_pass(b, pool, 1000);
+    world_forward(a, 1000);
+    world_forward(b, 1000);
+    world_each_change(a, on_change, &ca);
+    world_each_change(b, on_change, &cb);
+    T_EQ_INT(ca.binds, cb.binds);
+    for (s = 0; s < world_cap(a); s++) {
+        world_ent *ea = world_get(a, s), *eb = world_get(b, s);
+        uint32_t i;
+        if (ea->demand_tier != eb->demand_tier || ea->demand.tier != eb->demand.tier)
+            diff++;
+        if (ea->obs == NULL)
+            continue;
+        if (ea->obs->visible != eb->obs->visible)
+            diff++;
+        for (i = 0; i < ea->obs->nsorted; i++) {
+            world_vis *va = &ea->obs->v[ea->obs->sorted[i]], *vb = world_obs_find_slot(eb->obs, va->slot);
+            pairs++;
+            if (vb == NULL || vb->tier != va->tier)
+                diff++;
+        }
+    }
+    T_EQ_INT(diff, 0);
+    T_ASSERT(pairs > 10000);
+    world_get_stats(a, &sa);
+    world_get_stats(b, &sb);
+    T_EQ_INT(sa.pairs, sb.pairs);
+    fj_stop(pool);
+    world_free(a);
+    world_free(b);
+}
+
+void suite_world(void)
+{
+    test_geometry();
+    test_grid_query();
+    test_tiers_demand();
+    test_promotion();
+    test_atc_scope();
+    test_forwarding();
+    test_build_lsr();
+    test_parallel_pass();
+}
