@@ -25,9 +25,10 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 |---|---|---|
 | `src/core/` | slices, buffers, JSON, logging, threads (POSIX/Win32) | libc only |
 | `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
-| `src/v2/` | v2 wire format (`docs/protocol-v2*.md`): application message catalog, FSD ↔ v2 translation. **Pure** like `proto/` | `core/ proto/` |
+| `src/v2/` | v2 wire format (`docs/protocol-v2*.md`): application message catalog, FSD ↔ v2 translation, transport packets and frames (`packet.h`). **Pure** like `proto/` | `core/ proto/` |
 | `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG; ChaCha20-Poly1305, X25519, Ed25519, BLAKE2b (`aead.h`), Noise IK (`noise.h`), key text and join links (`keytext.h`). See `docs/crypto.md` | `core/`; `third_party/monocypher` from `aead.c` only |
-| `src/net/` | event loop backends, sockets, timers, worker pool, fork-join write pool, service-manager notify (`svc.c`), file helpers for backups (`fs.c`) | `core/` |
+| `src/net/` | event loop backends, sockets, UDP sockets (`udp.h`), timers, worker pool, fork-join write pool, service-manager notify (`svc.c`), file helpers for backups (`fs.c`) | `core/` |
+| `src/transport/` | v2 connections: cookies, Noise handshake, packet protection, ACKs and loss recovery, reliable stream, datagrams, network time, migration, failover, congestion control. **Pure and time-injected** (no I/O, no clocks; allocation bounded per connection); `driver.c` alone runs an endpoint on a UDP socket from the loop. See `docs/protocol-v2-transport.md` | `core/ crypto/ v2/`; `driver.c` also `net/` |
 | `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
 | `src/db/` | SQLite access, schema, migrations | `core/ crypto/`, `third_party/sqlite` |
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
@@ -38,7 +39,8 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tools/` | build-time host tools (`embed.c`), `legacy-export.sh` for `openfsd migrate` | libc only |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `third_party/monocypher/` | vendored Monocypher 4.0.3 + its Ed25519 option (see its README); own flags, no `-Werror` | — |
-| `tests/unit/` | unit tests (`suites.h` registers suites) | anything |
+| `tests/unit/` | unit tests (`suites.h` registers suites; `sim.c` is the simulated network for the transport) | anything |
+| `tests/fuzz/`, `tests/bench/` | the mutation fuzzer (`make fuzz`) and benchmarks | anything |
 
 ## C rules
 
@@ -60,6 +62,9 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
   Write threads read only the queued bytes and write only the item's result; the loop thread books the
   results, then closes or re-arms sessions (a close broadcasts, which grows other queues). Each session
   is in a batch at most once, so its bytes keep their order. Never give write threads anything else.
+- The v2 transport is loop-thread state like sessions: an endpoint and its connections belong to the thread
+  that owns the loop, take time as an argument, and never touch sockets; `transport/driver.c` moves the
+  datagrams. It adds no threads.
 - A slow client must never block the loop: sends append to a bounded per-client output buffer, and
   overflow disconnects that client.
 - Log with `log_*`; no `printf` outside `main.c` and tests.
@@ -72,6 +77,8 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
   catalog change, and `gen.py --check` must pass. Unit tests in `tests/unit/test_v2_*.c`.
 - Update the matching page under `docs/` with field table, server behavior, and evidence (record the
   evidence in the local `docs/research/evidence.md`). Examples in docs must be copied from fixtures.
+- v2 transport changes: fixture in `tests/fixtures/v2/transport.tsv` (from an encoder independent of the C
+  code), a test in `tests/unit/test_v2.c` or `test_transport.c`, and `docs/protocol-v2-transport.md`.
 - Never reorder or silently change bytes the server forwards; the server relays lines verbatim
   unless the docs say it rewrites them.
 
