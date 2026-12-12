@@ -58,7 +58,8 @@ static void usage(FILE *out)
           "  --v2-listen ADDR  v2 (encrypted UDP) listen address, off to disable\n"
           "                    (default 0.0.0.0:6810; env OPENFSD_V2_LISTEN)\n"
           "  --v2-key PATH     the server's static key, created on first run (default: beside\n"
-          "                    the database, openfsd-v2.key; env OPENFSD_V2_KEY)\n"
+          "                    the database, openfsd-v2.key; on a cluster node in --cluster-dir;\n"
+          "                    env OPENFSD_V2_KEY)\n"
           "  --v2-public-host HOST  host named in the join link (default: the listen address,\n"
           "                    or this machine's address; env OPENFSD_V2_PUBLIC_HOST)\n"
           "  --edge-id N       this server's edge number, the top 16 bits of session ids\n"
@@ -429,8 +430,18 @@ static int addr_is_loopback(const char *addr)
     return n >= 4 && strncmp(addr, "127.", 4) == 0;
 }
 
-/* The v2 key file: --v2-key, else beside a SQLite database, else here. */
-static int v2_key_path(char *out, size_t cap, const char *opt, const char *db_path)
+static int file_exists(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (f == NULL)
+        return 0;
+    fclose(f);
+    return 1;
+}
+
+/* The v2 key file: --v2-key, else in the cluster directory on a node of a
+ * group (cluster_dir; NULL: none), else beside a SQLite database, else here. */
+static int v2_key_path(char *out, size_t cap, const char *opt, const char *db_path, const char *cluster_dir)
 {
     static const char name[] = "openfsd-v2.key";
     const char *slash, *bs;
@@ -439,6 +450,24 @@ static int v2_key_path(char *out, size_t cap, const char *opt, const char *db_pa
         if (strlen(opt) >= cap)
             return -1;
         memcpy(out, opt, strlen(opt) + 1);
+        return 0;
+    }
+    if (cluster_dir != NULL) {
+        /* --db is not used on a node, so "beside the database" was the
+         * working directory. A key already there (a node started before
+         * the default moved) stays this node's key: never a new one. */
+        char old[1024];
+        size_t n = strlen(cluster_dir);
+        if (v2_key_path(old, sizeof old, "", db_path, NULL) != 0 || n + 1u + sizeof name > cap)
+            return -1;
+        memcpy(out, cluster_dir, n);
+        out[n] = '/';
+        memcpy(out + n + 1u, name, sizeof name);
+        if (!file_exists(out) && file_exists(old)) {
+            log_info("v2: using the key %s; the default on a cluster node is now %s (move it there, or "
+                     "pass --v2-key)", old, out);
+            memcpy(out, old, strlen(old) + 1u);
+        }
         return 0;
     }
     if (!store_spec_is_pg(db_path) && strcmp(db_path, ":memory:") != 0) {
@@ -806,7 +835,7 @@ static int server_main(int argc, char **argv)
         noise_keypair rk;
         char key_path[1024];
         int created = 0;
-        if (v2_key_path(key_path, sizeof key_path, v2_key_opt, db_path) != 0 ||
+        if (v2_key_path(key_path, sizeof key_path, v2_key_opt, db_path, NULL) != 0 ||
             keys_load_or_create_static(key_path, &rk, &created) != 0)
             goto out;
         svc_ready("relaying");
@@ -950,7 +979,8 @@ static int server_main(int argc, char **argv)
         char key_path[1024];
         int created = 0;
         v2srv_config_defaults(&vc);
-        if (v2_key_path(key_path, sizeof key_path, v2_key_opt, db_path) != 0) {
+        if (v2_key_path(key_path, sizeof key_path, v2_key_opt, db_path,
+                        grp ? (cf.dir && cf.dir[0] ? cf.dir : "cluster") : NULL) != 0) {
             log_error("v2: the key path is too long");
             goto out;
         }

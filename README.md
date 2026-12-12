@@ -45,7 +45,7 @@ staff web pages. See [the v2 server](docs/v2-server.md).
 | Flag | Environment | Default |  |
 |---|---|---|---|
 | `--v2-listen ADDR` | `OPENFSD_V2_LISTEN` | `0.0.0.0:6810` | v2 (encrypted UDP) listen address; `off` disables |
-| `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database | the server's static key, created on first run; clients pin it, so back it up |
+| `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database (on a cluster member: in `--cluster-dir`) | the server's static key, created on first run; clients pin it, so back it up |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | the listen address, else this machine's address | host named in the join link |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | this server's edge number (top 16 bits of session ids), `1`–`65535` |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new v2 connections per second from everyone together; the rest retry, so a reconnect storm cannot starve the sessions already up |

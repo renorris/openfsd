@@ -30,7 +30,7 @@ threads.
 ## Join links
 
 On first start the server creates its static key (X25519) and stores it beside the database as
-`openfsd-v2.key`, readable by its owner only. It loads that key on every later start. The server
+`openfsd-v2.key` (on a member of a cluster, in its `--cluster-dir`), readable by its owner only. It loads that key on every later start. The server
 logs the **join link** at each start, and the web overview shows it:
 
 ```
@@ -51,7 +51,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | Flag | Environment | Default | |
 |---|---|---|---|
 | `--v2-listen ADDR` | `OPENFSD_V2_LISTEN` | `0.0.0.0:6810` | UDP listen address; `off` disables v2 |
-| `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database | the static key, created if missing |
+| `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database; on a cluster member in `--cluster-dir` ([clustering](clustering.md)) | the static key, created if missing |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` per handshake thread (`2000` on 8 CPUs), `500` on one CPU | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
