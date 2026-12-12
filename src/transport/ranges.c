@@ -1,13 +1,58 @@
-/* Fixed-capacity sets of disjoint [s, e) ranges, kept sorted ascending. */
+/* Sets of disjoint [s, e) ranges, kept sorted ascending, at most max of
+ * them: a few in the struct, more on the heap only while needed. */
+#include <stdlib.h>
 #include <string.h>
 
 #include "transport/internal.h"
 
-void rset_init(rset *rs, tp_rng *store, uint32_t cap)
+void rset_init(rset *rs, uint32_t max)
 {
-    rs->r = store;
+    rset_free(rs);
+    rs->r = rs->in;
     rs->n = 0;
-    rs->cap = cap;
+    rs->cap = TP_RSET_INLINE;
+    rs->max = max;
+}
+
+void rset_free(rset *rs)
+{
+    if (rs->r != NULL && rs->r != rs->in)
+        free(rs->r);
+    rs->r = rs->in;
+    rs->n = 0;
+    rs->cap = TP_RSET_INLINE;
+}
+
+/* Room for one more range: 0, or -1 at max (or out of memory). */
+static int grow(rset *rs)
+{
+    uint32_t ncap;
+    tp_rng *nr;
+    if (rs->n < rs->cap)
+        return 0;
+    if (rs->cap >= rs->max)
+        return -1;
+    ncap = rs->cap * 4u < rs->max ? rs->cap * 4u : rs->max;
+    nr = malloc(ncap * sizeof *nr);
+    if (nr == NULL)
+        return -1;
+    memcpy(nr, rs->r, rs->n * sizeof *nr);
+    if (rs->r != rs->in)
+        free(rs->r);
+    rs->r = nr;
+    rs->cap = ncap;
+    return 0;
+}
+
+/* Back into the struct once the ranges fit again. */
+static void shrink(rset *rs)
+{
+    if (rs->r != rs->in && rs->n <= TP_RSET_INLINE) {
+        memcpy(rs->in, rs->r, rs->n * sizeof *rs->r);
+        free(rs->r);
+        rs->r = rs->in;
+        rs->cap = TP_RSET_INLINE;
+    }
 }
 
 /* First index whose end is >= s (ranges that touch or follow [s, ..)). */
@@ -47,7 +92,7 @@ int rset_add(rset *rs, uint64_t s, uint64_t e)
     while (j < rs->n && rs->r[j].s <= e)
         j++;
     if (j == i) { /* no overlap: insert at i */
-        if (rs->n >= rs->cap)
+        if (grow(rs) != 0)
             return -1;
         memmove(rs->r + i + 1, rs->r + i, (rs->n - i) * sizeof *rs->r);
         rs->r[i].s = s;
@@ -64,6 +109,7 @@ int rset_add(rset *rs, uint64_t s, uint64_t e)
     rs->r[i].e = e;
     memmove(rs->r + i + 1, rs->r + j, (rs->n - j) * sizeof *rs->r);
     rs->n -= j - i - 1u;
+    shrink(rs);
     return 0;
 }
 
@@ -113,8 +159,9 @@ void rset_remove(rset *rs, uint64_t s, uint64_t e)
             continue;
         }
         if (r->s < s && r->e > e) { /* split */
-            if (rs->n >= rs->cap)
+            if (grow(rs) != 0)
                 return;
+            r = &rs->r[i]; /* grow may have moved it */
             memmove(rs->r + i + 2, rs->r + i + 1, (rs->n - i - 1u) * sizeof *rs->r);
             rs->r[i + 1u].s = e;
             rs->r[i + 1u].e = r->e;
@@ -128,8 +175,9 @@ void rset_remove(rset *rs, uint64_t s, uint64_t e)
             continue;
         }
         r->s = e; /* trim the head */
-        return;
+        break;
     }
+    shrink(rs);
 }
 
 int rset_contains(const rset *rs, uint64_t x)
@@ -145,4 +193,5 @@ void rset_drop_first(rset *rs)
         return;
     memmove(rs->r, rs->r + 1, (rs->n - 1u) * sizeof *rs->r);
     rs->n--;
+    shrink(rs);
 }

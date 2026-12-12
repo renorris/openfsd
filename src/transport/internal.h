@@ -7,23 +7,31 @@
 #define TP_US 1000000u
 #define TP_MSS 1200u
 
-/* ---- range sets: sorted, disjoint [s, e) of uint64, fixed capacity -------- */
+/* ---- range sets: sorted, disjoint [s, e) of uint64, at most max ---------- */
 
 typedef struct {
     uint64_t s, e;
 } tp_rng;
 
+/* Ranges kept in the struct; more go to the heap while needed (an idle
+ * connection's sets hold one range or none). */
+#define TP_RSET_INLINE 2u
+
 typedef struct {
-    tp_rng *r;
-    uint32_t n, cap;
+    tp_rng *r;      /* in, or the heap */
+    uint32_t n, cap, max;
+    tp_rng in[TP_RSET_INLINE];
 } rset;
 
-void rset_init(rset *rs, tp_rng *store, uint32_t cap);
-/* Add [s, e). -1 if it would need more than cap ranges (set unchanged). */
+/* Empty, at most max ranges (frees what the set held: also a reset). The
+ * struct must not move while the set uses its own storage. */
+void rset_init(rset *rs, uint32_t max);
+void rset_free(rset *rs);
+/* Add [s, e). -1 if it would need more than max ranges (set unchanged). */
 int rset_add(rset *rs, uint64_t s, uint64_t e);
-/* Add [s, e); on overflow merge across the smallest gaps (a superset). */
+/* Add [s, e); beyond max merge across the smallest gaps (a superset). */
 void rset_add_merge(rset *rs, uint64_t s, uint64_t e);
-/* Remove [s, e). If that would split a range and the set is full, the
+/* Remove [s, e). If that would split a range and the set is at max, the
  * range is kept whole (a superset remains). */
 void rset_remove(rset *rs, uint64_t s, uint64_t e);
 int rset_contains(const rset *rs, uint64_t x);
@@ -201,7 +209,6 @@ struct tp_conn {
 
     tp_cc cc;
 
-    tp_rng rx_pns_store[TP_RX_RANGES];
 
     /* ---- colder ---- */
     uint64_t created;
@@ -262,9 +269,7 @@ struct tp_conn {
     /* resume token (server -> client) */
     size_t rtok_len;
 
-    /* range storage and byte arrays */
-    tp_rng sacked_store[TP_STREAM_RANGES], sretx_store[TP_STREAM_RANGES];
-    tp_rng rhave_store[TP_RECV_RANGES];
+    /* byte arrays */
     uint8_t token[V2_MAX_TOKEN];
     uint8_t resume[TP_MAX_RESUME];
     uint8_t rtok[TP_MAX_RESUME];

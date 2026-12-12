@@ -5,7 +5,9 @@
 #include "world/world.h"
 
 #define WORLD_MAX_SLOTS (1u << 24)
-#define WORLD_RING_MIN 256u
+/* LSR ring of an observer: allocated by its first build, sized to what is
+ * outstanding plus what one build may add. */
+#define WORLD_RING_MIN 32u
 #define WORLD_RING_MAX 16384u
 #define WORLD_CELL_SHIFT 23u
 #define WORLD_LAT_CELLS 256u

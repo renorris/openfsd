@@ -159,12 +159,7 @@ static world_obs *obs_new(void)
     world_obs *o = calloc(1, sizeof *o);
     if (o == NULL)
         return NULL;
-    o->ring = malloc(WORLD_RING_MIN * sizeof *o->ring);
-    if (o->ring == NULL) {
-        free(o);
-        return NULL;
-    }
-    v2_lsr_init(&o->lsr, NULL, 0, o->ring, WORLD_RING_MIN);
+    v2_lsr_init(&o->lsr, NULL, 0, NULL, 0); /* the ring comes with the first build */
     o->next_handle = 1;
     o->next_cookie = 1;
     return o;

@@ -67,7 +67,7 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
     c->largest_rx = UINT64_MAX;
     c->largest_rx_time = 0;
     c->replay_floor = 0;
-    rset_init(&c->rx_pns, c->rx_pns_store, TP_RX_RANGES);
+    rset_init(&c->rx_pns, TP_RX_RANGES);
     c->ack_pending = c->ack_immediate = 0;
     c->unacked_eliciting = 0;
     c->ack_threshold = TP_ACK_THRESHOLD_DEFAULT;
@@ -90,10 +90,10 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
 
     c->scap = c->shead = c->slen = 0;
     c->sbase = c->snext = 0;
-    rset_init(&c->sacked, c->sacked_store, TP_STREAM_RANGES);
-    rset_init(&c->sretx, c->sretx_store, TP_STREAM_RANGES);
+    rset_init(&c->sacked, TP_STREAM_RANGES);
+    rset_init(&c->sretx, TP_STREAM_RANGES);
     c->rdelivered = 0;
-    rset_init(&c->rhave, c->rhave_store, TP_RECV_RANGES);
+    rset_init(&c->rhave, TP_RECV_RANGES);
     c->mhdr_len = 0;
     c->in_body = 0;
     c->mlen = c->mhave = 0;
@@ -142,6 +142,10 @@ void conn_free(tp_conn *c)
     free(c->dgrec);
     free(c->tsamp_off);
     free(c->tsamp_rtt);
+    rset_free(&c->rx_pns);
+    rset_free(&c->sacked);
+    rset_free(&c->sretx);
+    rset_free(&c->rhave);
     dgq_free_all(c);
     crypto_wipe_mem(c->tx_key, sizeof c->tx_key);
     crypto_wipe_mem(c->rx_key, sizeof c->rx_key);
@@ -201,7 +205,7 @@ static void sent_trim(tp_conn *c)
         c->sent_head = (c->sent_head + 1u) & (c->sent_cap - 1u);
         c->sent_n--;
     }
-    if (c->sent_n == 0 && c->sent_cap > TP_SENT_MIN * 4u) { /* give memory back after a burst */
+    if (c->sent_n == 0 && c->sent_cap > 0) { /* nothing in flight: an idle connection holds none */
         free(c->sent);
         c->sent = NULL;
         c->sent_cap = c->sent_head = 0;
@@ -427,7 +431,7 @@ int tp_conn_send_message(tp_conn *c, const void *data, size_t len)
             memmove(c->sbuf, c->sbuf + c->shead, c->slen);
         c->shead = 0;
         if (c->slen + need > c->scap) {
-            size_t ncap = c->scap ? c->scap : 4096u;
+            size_t ncap = c->scap ? c->scap : 256u;
             uint8_t *nb;
             while (ncap < c->slen + need)
                 ncap *= 2u;
@@ -462,8 +466,9 @@ static void stream_advance(tp_conn *c)
         c->snext = c->sbase;
     rset_remove(&c->sretx, 0, c->sbase);
     if (c->slen == 0) {
+        /* All acknowledged: an idle connection keeps no send buffer. */
         c->shead = 0;
-        if (c->scap > 16384u) {
+        if (c->scap > 0) {
             free(c->sbuf);
             c->sbuf = NULL;
             c->scap = 0;

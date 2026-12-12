@@ -227,21 +227,25 @@ int world_obs_due(const world *w, uint32_t obs_slot, uint32_t now)
     return 0;
 }
 
-/* Keep the LSR ring large enough for what one build may add. */
+/* Keep the LSR ring large enough for the records outstanding plus what one
+ * build may add (a record per visible entity), so a build never pushes out
+ * a record still in flight; give memory back once far fewer are needed. */
 static void ring_fit(world_obs *o)
 {
     v2_lsr *l = &o->lsr;
-    size_t want = (size_t)o->visible * 2u + 64u, ncap, i;
+    size_t want = l->len + (size_t)o->visible + 16u, ncap, i;
     v2_lsr_rec *nr;
-    if (want < WORLD_RING_MIN)
-        want = WORLD_RING_MIN;
     if (want > WORLD_RING_MAX)
         want = WORLD_RING_MAX;
-    if (l->cap >= want)
+    if (l->cap >= want && (l->cap <= WORLD_RING_MIN || l->cap < want * 4u))
         return;
-    ncap = l->cap;
+    ncap = WORLD_RING_MIN;
     while (ncap < want)
         ncap *= 2u;
+    if (l->cap >= want && ncap * 2u <= WORLD_RING_MAX)
+        ncap *= 2u; /* shrinking: keep room to grow again */
+    if (ncap == l->cap)
+        return;
     nr = malloc(ncap * sizeof *nr);
     if (nr == NULL)
         return;
