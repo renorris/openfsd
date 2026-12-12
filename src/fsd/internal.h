@@ -3,6 +3,8 @@
 #ifndef OPENFSD_FSD_INTERNAL_H
 #define OPENFSD_FSD_INTERNAL_H
 
+#include <string.h>
+
 #include "core/buf.h"
 #include "crypto/crypto.h"
 #include "fsd/control.h"
@@ -50,12 +52,31 @@ typedef enum {
 
 typedef struct session session;
 struct session {
+    /* What a broadcast touches, together in the first cache line. */
+    buf out;
+    session *flush_next;    /* link in srv->lazy */
+    size_t out_off;     /* bytes of `out` already written to the socket */
+    sess_state state;
+    unsigned char dead;     /* socket closed; freed once pending_jobs == 0 */
+    unsigned char overflow; /* output queue exceeded the limit: close on next flush */
+    unsigned char dirty;    /* SESS_LAZY | SESS_URGENT: the flush lists it is in */
+    unsigned char is_atc;
+
+    /* position */
+    double lat, lon;
+    double range_m;     /* visibility range (meters) */
+    int proto_rev;
+    int has_position;   /* at least one position report received */
+    /* Secondary visibility centres ("'" packets, ATC only); range = range_m.
+     * Set through registry_set_secondary. */
+    int sec_valid[FSD_MAX_SEC_CENTERS];
+    double sec_lat[FSD_MAX_SEC_CENTERS], sec_lon[FSD_MAX_SEC_CENTERS];
+    uint32_t reg_slot;  /* registry slot while registered */
+    int registered;     /* in the registry */
+
     fsd_server *srv;
     sock_t sock;
     char ip[64];
-    sess_state state;
-    int dead;           /* socket closed; freed once pending_jobs == 0 */
-    int overflow;       /* output queue exceeded the limit: close on next flush */
     long long close_deadline_ms; /* SESS_CLOSING: force close after this */
     int pending_jobs;
     int metar_jobs;     /* METAR requests on the worker pool */
@@ -64,8 +85,8 @@ struct session {
     long long in_ms;    /* last refill */
     int read_paused;    /* out of input budget: not polled for reading */
     int write_armed;    /* LOOP_WRITE registered */
-    int dirty;          /* in the flush list */
-    buf in, out;
+    buf in;             /* an incomplete line carried over between reads */
+    size_t out_peak;    /* most output queued at a flush since the last tick */
 
     /* identity */
     char callsign[CALLSIGN_MAX + 1];
@@ -73,10 +94,7 @@ struct session {
     int cid;
     char real_name[NAME_MAX_LEN];
     int rating, max_rating;
-    int proto_rev;
-    int is_atc;
     int sim_type;
-    int registered;     /* in the registry */
 
     /* from $ID */
     int got_ident;
@@ -88,14 +106,6 @@ struct session {
     int has_client_auth;
     vatsim_auth client_auth;
 
-    /* position */
-    double lat, lon;
-    double range_m;     /* visibility range (meters) */
-    int has_position;   /* at least one position report received */
-    /* Secondary visibility centres ("'" packets, ATC only); range = range_m. */
-    int sec_valid[FSD_MAX_SEC_CENTERS];
-    double sec_lat[FSD_MAX_SEC_CENTERS], sec_lon[FSD_MAX_SEC_CENTERS];
-    unsigned visit_stamp;
     int facility;       /* ATC facility type */
     char frequency[16];
 
@@ -103,7 +113,6 @@ struct session {
     int altitude, groundspeed, heading;
     char transponder[8];
     int send_fast;
-    double closest_velocity_m;
 
     char *flight_plan;  /* $FP fields after the recipient, malloc'd */
     char beacon_code[8];
@@ -111,35 +120,57 @@ struct session {
     long long login_at_ms, last_rx_ms;
     long long logon_unix, last_update_unix;
 
-    /* registry links */
-    session *hash_next;
-    session *cell_prev, *cell_next;
-    int cell;           /* grid cell index, -1 if not in the grid */
-    session *atc_prev, *atc_next;
-    session *reg_prev, *reg_next;
     session *all_prev, *all_next;
-    session *dirty_next;
+    session *urgent_next;   /* link in srv->dirty */
     session *grave_next;
 };
 
+#define SESS_LAZY 1u   /* in srv->lazy: written at the next coalesced flush */
+#define SESS_URGENT 2u /* in srv->dirty: written at the end of this loop pass */
+
 /* ---- registry (registry.c) ---------------------------------------------- */
 
+/* Audience flags: who a client is, and who a query wants. */
+#define REG_ATC 1u        /* controllers */
+#define REG_VELOCITY 2u   /* protocol revision 101 */
+#define REG_SUPERVISOR 4u /* rating >= SUP */
+
+#define REG_ERR_IN_USE (-1) /* callsign taken */
+#define REG_ERR_NOMEM (-2)
+
 typedef struct registry registry;
-registry *registry_new(double pilot_range_m);
+registry *registry_new(void);
 void registry_free(registry *r);
-/* 0 ok, -1 callsign in use. */
+/* 0, REG_ERR_IN_USE or REG_ERR_NOMEM. The client is filed at s->lat/lon
+ * with s->range_m. */
 int registry_add(registry *r, session *s);
 void registry_remove(registry *r, session *s);
 session *registry_find(registry *r, slice callsign);
-void registry_update_position(registry *r, session *s, double lat, double lon, double range_m);
+/* Move a client and set its range. 0, or REG_ERR_NOMEM with the client
+ * where it was. */
+int registry_update_position(registry *r, session *s, double lat, double lon, double range_m);
+/* Set secondary visibility centre idx (0..FSD_MAX_SEC_CENTERS-1). 0 or
+ * REG_ERR_NOMEM. */
+int registry_set_secondary(registry *r, session *s, int idx, double lat, double lon);
 size_t registry_count(const registry *r);
 
+/* Visitors must not add, remove or move clients. */
 typedef void (*visit_fn)(session *from, session *to, void *ctx);
-/* Every registered session except `from` whose visibility box intersects `from`'s. */
-void registry_each_in_range(registry *r, session *from, visit_fn fn, void *ctx);
-/* Every registered session except `from`. */
-void registry_each(registry *r, session *from, visit_fn fn, void *ctx);
-double registry_max_pilot_range(const registry *r);
+/* Every other registered client carrying all of the `need` flags whose
+ * visibility box intersects one of `from`'s. Each is visited once. */
+void registry_each_in_range(registry *r, session *from, unsigned need, visit_fn fn, void *ctx);
+/* Every registered client except `from` carrying all of the `need` flags. */
+void registry_each(registry *r, session *from, unsigned need, visit_fn fn, void *ctx);
+
+/* The range-test kernel in use ("avx2", "neon", "sse2" or "scalar"), and a
+ * way to pick one: tests compare them. -1 if this build or processor
+ * lacks it. */
+const char *registry_kernel(const registry *r);
+int registry_set_kernel(registry *r, const char *name);
+/* 0 if the index is consistent (tests). */
+int registry_check(const registry *r);
+/* Memory held by the index, in bytes. */
+size_t registry_bytes(const registry *r);
 
 /* ---- server (server.c) --------------------------------------------------- */
 
@@ -151,9 +182,13 @@ struct fsd_server {
     sock_t listeners[8];
     size_t n_listeners;
     session *all;          /* every live session, online or not */
-    session *dirty;        /* sessions with output to flush */
+    session *dirty;        /* sessions to write at the end of this pass */
+    session *lazy;         /* sessions holding broadcasts for the next coalesced flush */
+    long long lazy_deadline_ms;
+    int lazy_armed;        /* lazy_deadline_ms is set */
     session *graveyard;    /* closed sessions waiting to be freed */
     buf scratch;           /* builder for server-originated packets */
+    char *rbuf;            /* where every session's socket is read into */
     unsigned long generation;
     struct { fsd_event_fn fn; void *ctx; } subs[8];
     size_t n_subs;
@@ -171,8 +206,37 @@ struct fsd_server {
 void fsd_view(const session *s, fsd_online *o);
 void fsd_emit(fsd_server *srv, fsd_event ev, const session *s);
 
-/* Queue bytes for a session. Never blocks; drops the session if its queue
- * exceeds the configured limit. */
+/* Output is queued per session and written in batches, never blocking; a
+ * session whose queue exceeds the configured limit is dropped.
+ *
+ * sess_send is for anything a client is waiting on (replies, errors,
+ * private messages): it is written at the end of the current loop pass.
+ * sess_queue is for broadcasts: it may wait up to cfg.flush_ms so that the
+ * many lines a client in busy airspace receives share one write. Whatever
+ * is written first takes everything queued, so order is kept. */
+void sess_append_slow(session *s, const char *p, size_t n);
+static inline void sess_append(session *s, const char *p, size_t n)
+{
+    buf *o = &s->out;
+    if (n <= o->cap - o->len) {
+        memcpy(o->p + o->len, p, n);
+        o->len += n;
+    } else {
+        sess_append_slow(s, p, n); /* grow, or mark the overflow */
+    }
+}
+/* Reads and writes only the session's first cache line and the queue's tail. */
+static inline void sess_queue(fsd_server *srv, session *s, const char *p, size_t n)
+{
+    if (s->dead | s->overflow)
+        return;
+    sess_append(s, p, n);
+    if (!s->dirty) {
+        s->dirty = SESS_LAZY;
+        s->flush_next = srv->lazy;
+        srv->lazy = s;
+    }
+}
 void sess_send(session *s, const char *p, size_t n);
 void sess_send_buf(session *s, const buf *b);
 /* $ER to this session. */

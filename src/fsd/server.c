@@ -10,6 +10,9 @@
 
 #define IN_LIMIT (FSD_MAX_LINE * 4u)
 #define READ_SLICE (64u * 1024u) /* bytes per readable callback, for fairness */
+#define LISTEN_BACKLOG 1024
+/* An idle output queue larger than this is given back at the next tick. */
+#define OUT_IDLE_KEEP 2048u
 #define CLOSE_GRACE_MS 2000
 #define DEFAULT_MOTD "Connected to openfsd"
 
@@ -23,6 +26,7 @@ void fsd_config_defaults(fsd_config *c)
     c->n_listen = 1;
     c->server_version = "openfsd";
     c->out_limit = 512u * 1024u;
+    c->flush_ms = 10;
     c->login_timeout_ms = 15000;
     c->idle_timeout_ms = 300000;
     c->pilot_range_nm = 50.0;
@@ -40,22 +44,44 @@ static long long unix_now(void) { return (long long)time(NULL); }
 
 /* ---- output ---------------------------------------------------------------- */
 
+/* Have the session written (or closed) at the end of this loop pass. */
 static void mark_dirty(session *s)
 {
-    if (s->dirty)
+    if (s->dirty & SESS_URGENT)
         return;
-    s->dirty = 1;
-    s->dirty_next = s->srv->dirty;
+    s->dirty |= SESS_URGENT;
+    s->urgent_next = s->srv->dirty;
     s->srv->dirty = s;
+}
+
+/* Drop the bytes already sent from the front of the queue. */
+static void out_compact(session *s)
+{
+    if (s->out_off == 0)
+        return;
+    memmove(s->out.p, s->out.p + s->out_off, s->out.len - s->out_off);
+    s->out.len -= s->out_off;
+    s->out_off = 0;
+}
+
+/* sess_append's other case: the queue must grow, or is at its limit. */
+void sess_append_slow(session *s, const char *p, size_t n)
+{
+    /* Sent bytes stay at the front until the queue drains. Reclaim them
+     * when that is cheap (at least as much sent as waiting) or when they
+     * are what stands between this packet and the limit. */
+    if (s->out_off && (s->out_off >= s->out.len - s->out_off || n > s->out.limit - s->out.len))
+        out_compact(s);
+    buf_put(&s->out, p, n);
+    if (s->out.err)
+        s->overflow = 1; /* closed at its next flush */
 }
 
 void sess_send(session *s, const char *p, size_t n)
 {
     if (s->dead || s->overflow)
         return;
-    buf_put(&s->out, p, n);
-    if (s->out.err)
-        s->overflow = 1;
+    sess_append(s, p, n);
     mark_dirty(s);
 }
 
@@ -79,20 +105,28 @@ void sess_error(session *s, int code, const char *param, const char *msg)
     sess_send_buf(s, b);
 }
 
-/* Write without blocking. Returns 0 when the queue is empty. */
+/* Write without blocking. Returns 0 when the queue is empty, 1 when the
+ * socket takes no more, -1 on error. Sent bytes are skipped, not shifted
+ * out: a slow client's backlog is never copied down on every pass. */
 static int try_write(session *s)
 {
-    while (s->out.len > 0) {
-        long w = sock_send(s->sock, s->out.p, s->out.len);
+    size_t left = s->out.len - s->out_off;
+    if (left > s->out_peak)
+        s->out_peak = left;
+    while (left > 0) {
+        long w = sock_send(s->sock, s->out.p + s->out_off, left);
         if (w == -1)
             return 1;
-        if (w < 0) {
-            buf_reset(&s->out);
-            return -1;
-        }
-        buf_consume(&s->out, (size_t)w);
+        if (w < 0)
+            break;
+        s->out_off += (size_t)w;
+        if ((size_t)w < left)
+            return 1; /* a partial write: the socket buffer is full */
+        left = 0;
     }
-    return 0;
+    s->out_off = 0;
+    buf_reset(&s->out);
+    return left > 0 ? -1 : 0;
 }
 
 /* Poll for reading unless out of input budget (or flushing a close), and
@@ -145,7 +179,7 @@ void sess_close(session *s, const char *why)
         return;
     log_debug("fsd: close %s (%s) %s", s->callsign_len ? s->callsign : "-", s->ip, why);
     unregister(s);
-    if (s->out.len)
+    if (s->out.len > s->out_off)
         (void)try_write(s); /* best effort */
     loop_remove(s->srv->l, s->sock);
     sock_close(s->sock);
@@ -173,50 +207,98 @@ void sess_fail(session *s, int code, const char *msg)
     sess_close_after_flush(s, msg);
 }
 
+/* Sessions start on a cache-line boundary, so the fields a broadcast
+ * touches (the head of the struct) share one line. The pointer malloc
+ * returned is kept just before the session. */
+static session *session_alloc(void)
+{
+    void *raw = calloc(1, sizeof(session) + sizeof(void *) + 63u);
+    uintptr_t a;
+    if (raw == NULL)
+        return NULL;
+    a = ((uintptr_t)raw + sizeof(void *) + 63u) & ~(uintptr_t)63u;
+    ((void **)a)[-1] = raw;
+    return (session *)a;
+}
+
 static void session_free(session *s)
 {
     buf_free(&s->in);
     buf_free(&s->out);
     free(s->flight_plan);
-    free(s);
+    free(((void **)s)[-1]);
 }
 
 static void auth_pump(fsd_server *srv);
 
+/* Write what a session has queued; close it if that fails, if it
+ * overflowed, or if it was only waiting to finish. */
+static void flush_session(session *s)
+{
+    int r;
+    if (s->dead)
+        return;
+    if (s->overflow) {
+        log_warn("fsd: %s output queue full, disconnecting", s->callsign_len ? s->callsign : s->ip);
+        sess_close(s, "output overflow");
+        return;
+    }
+    r = try_write(s);
+    if (r < 0) {
+        sess_close(s, "write error");
+    } else if (r == 0) {
+        if (s->state == SESS_CLOSING) {
+            sess_close(s, "flushed");
+        } else if (s->write_armed) {
+            s->write_armed = 0;
+            update_events(s);
+        }
+    } else if (!s->write_armed) {
+        s->write_armed = 1;
+        update_events(s);
+    }
+}
+
 void fsd_server_flush(fsd_server *srv)
 {
     session *s, *next, **pp;
-    int rounds;
+    int rounds, lazy_due = 0;
     auth_pump(srv);
+    /* Broadcasts wait for the coalesced flush: the first one queued after a
+     * flush starts the clock, and everything queued until it runs out goes
+     * in the same write. */
+    if (srv->lazy != NULL) {
+        if (srv->cfg.flush_ms <= 0) {
+            lazy_due = 1;
+        } else {
+            long long now = loop_now_ms();
+            if (!srv->lazy_armed) {
+                srv->lazy_armed = 1;
+                srv->lazy_deadline_ms = now + srv->cfg.flush_ms;
+            } else if (now >= srv->lazy_deadline_ms) {
+                lazy_due = 1;
+            }
+        }
+    }
     /* Closing a session broadcasts its delete, which can dirty others; loop
      * until quiet (bounded: each pass only adds sessions not yet flushed). */
-    for (rounds = 0; srv->dirty && rounds < 8; rounds++) {
+    for (rounds = 0; (srv->dirty || lazy_due) && rounds < 8; rounds++) {
         session *list = srv->dirty;
         srv->dirty = NULL;
         for (s = list; s; s = next) {
-            int r;
-            next = s->dirty_next;
-            s->dirty = 0;
-            if (s->dead)
-                continue;
-            if (s->overflow) {
-                log_warn("fsd: %s output queue full, disconnecting", s->callsign_len ? s->callsign : s->ip);
-                sess_close(s, "output overflow");
-                continue;
-            }
-            r = try_write(s);
-            if (r < 0) {
-                sess_close(s, "write error");
-            } else if (r == 0) {
-                if (s->state == SESS_CLOSING) {
-                    sess_close(s, "flushed");
-                } else if (s->write_armed) {
-                    s->write_armed = 0;
-                    update_events(s);
-                }
-            } else if (!s->write_armed) {
-                s->write_armed = 1;
-                update_events(s);
+            next = s->urgent_next;
+            s->dirty &= (unsigned char)~SESS_URGENT;
+            flush_session(s);
+        }
+        if (lazy_due) {
+            list = srv->lazy;
+            srv->lazy = NULL;
+            srv->lazy_armed = 0;
+            lazy_due = 0;
+            for (s = list; s; s = next) {
+                next = s->flush_next;
+                s->dirty &= (unsigned char)~SESS_LAZY;
+                flush_session(s);
             }
         }
     }
@@ -229,6 +311,17 @@ void fsd_server_flush(fsd_server *srv)
             pp = &s->grave_next;
         }
     }
+}
+
+int fsd_server_wait_ms(const fsd_server *srv, int max_ms)
+{
+    long long left;
+    if (srv->lazy == NULL)
+        return max_ms;
+    if (!srv->lazy_armed)
+        return 0;
+    left = srv->lazy_deadline_ms - loop_now_ms();
+    return left <= 0 ? 0 : left < max_ms ? (int)left : max_ms;
 }
 
 /* ---- accept ---------------------------------------------------------------- */
@@ -272,7 +365,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
             refuse(c, "Too many connections from your address");
             continue;
         }
-        s = calloc(1, sizeof *s);
+        s = session_alloc();
         if (s == NULL) {
             sock_close(c);
             continue;
@@ -281,7 +374,6 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         s->sock = c;
         memcpy(s->ip, ip, sizeof s->ip);
         s->state = SESS_IDENT;
-        s->cell = -1;
         s->login_at_ms = s->last_rx_ms = s->in_ms = loop_now_ms();
         s->in_tokens = (double)srv->cfg.in_burst;
         buf_init(&s->in, IN_LIMIT);
@@ -435,8 +527,13 @@ static void auth_done(job *j)
         addr_login_refund(s->addr, (double)srv->cfg.login_burst);
     if (!s->is_atc)
         s->range_m = srv->cfg.pilot_range_nm * METERS_PER_NM;
-    if (registry_add(srv->reg, s) != 0) {
+    switch (registry_add(srv->reg, s)) {
+    case 0: break;
+    case REG_ERR_IN_USE:
         sess_fail(s, FSD_ERR_CALLSIGN_IN_USE, "Callsign already in use");
+        return;
+    default:
+        sess_fail(s, FSD_ERR_SERVER_FULL, "Server busy");
         return;
     }
     s->state = SESS_ONLINE;
@@ -619,10 +716,10 @@ static void handle_online(session *s, const fsd_packet *p)
     handle_packet(s->srv, s, p);
 }
 
-/* Handle every complete line in the input buffer, then drop them in one
- * move. Consuming per line would memmove the rest of the buffer each time:
- * a stream of empty lines cost kilobytes of copying per byte received. */
-static void process_input(session *s)
+/* Handle every complete line in p[0..n) and return the bytes they took.
+ * Stops early once the session takes no more input (closed, closing, or
+ * waiting for its credentials to be checked). */
+static size_t process_lines(session *s, const char *p, size_t n)
 {
     size_t off = 0;
     for (;;) {
@@ -630,9 +727,9 @@ static void process_input(session *s)
         size_t used;
         fsd_packet pkt;
         int r;
-        if (s->dead || s->state == SESS_AUTH || s->state == SESS_CLOSING || off >= s->in.len)
+        if (s->dead || s->state == SESS_AUTH || s->state == SESS_CLOSING || off >= n)
             break;
-        r = fsd_next_line(slice_make(s->in.p + off, s->in.len - off), &line, &used);
+        r = fsd_next_line(slice_make(p + off, n - off), &line, &used);
         if (r == 0)
             break;
         if (r < 0) {
@@ -657,7 +754,18 @@ static void process_input(session *s)
         }
         off += used;
     }
-    buf_consume(&s->in, off);
+    return off;
+}
+
+/* The same for input carried over in the session's own buffer, dropping
+ * what was handled in one move (consuming per line would shift the rest of
+ * the buffer once per line). An emptied buffer is given back: most sessions
+ * hold no input between reads. */
+static void process_input(session *s)
+{
+    buf_consume(&s->in, process_lines(s, s->in.p, s->in.len));
+    if (s->in.len == 0 && s->in.cap)
+        buf_free(&s->in);
 }
 
 /* Input budget: a token bucket of bytes. Refilled lazily. */
@@ -675,7 +783,9 @@ static void in_refill(session *s, long long now)
 static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
 {
     session *s = ud;
+    fsd_server *srv = s->srv;
     size_t total = 0;
+    long long now;
     (void)l;
     (void)sock;
     if (ev & LOOP_WRITE) {
@@ -701,19 +811,32 @@ static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
             sess_close(s, "hang-up while throttled");
         return;
     }
+    now = loop_now_ms();
     /* Read at most READ_SLICE per callback so one fast sender cannot hold
-     * the loop; poll is level-triggered and calls back for the rest. */
+     * the loop; the loop is level-triggered and calls back for the rest.
+     *
+     * Reads land in the server's one read buffer and are handled there.
+     * Only an incomplete last line is copied to the session, so a session
+     * owns an input buffer only while a line is split across reads. */
     while (total < READ_SLICE) {
+        int direct = s->in.len == 0;
+        char *dst;
         long r;
         size_t want;
-        if (buf_reserve(&s->in, 4096) != 0) {
-            /* A full input buffer without a complete line. */
-            sess_fail(s, FSD_ERR_SYNTAX, "Line too long");
-            return;
+        if (direct) {
+            dst = srv->rbuf;
+            want = READ_SLICE;
+        } else {
+            if (buf_reserve(&s->in, 4096) != 0) {
+                /* A full input buffer without a complete line. */
+                sess_fail(s, FSD_ERR_SYNTAX, "Line too long");
+                return;
+            }
+            dst = s->in.p + s->in.len;
+            want = s->in.cap - s->in.len;
         }
-        want = s->in.cap - s->in.len;
-        if (s->srv->cfg.in_rate) {
-            in_refill(s, loop_now_ms());
+        if (srv->cfg.in_rate) {
+            in_refill(s, now);
             if (s->in_tokens < 1.0) {
                 s->read_paused = 1; /* resumed by fsd_server_tick */
                 update_events(s);
@@ -722,14 +845,32 @@ static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
             if ((double)want > s->in_tokens)
                 want = (size_t)s->in_tokens;
         }
-        r = sock_recv(s->sock, s->in.p + s->in.len, want);
+        r = sock_recv(s->sock, dst, want);
         if (r > 0) {
-            s->in.len += (size_t)r;
             s->in_tokens -= (double)r;
             total += (size_t)r;
-            s->last_rx_ms = loop_now_ms();
-            process_input(s);
-            if (s->dead || s->state == SESS_CLOSING)
+            s->last_rx_ms = now;
+            if (direct) {
+                size_t used = process_lines(s, dst, (size_t)r);
+                if (s->dead || s->state == SESS_CLOSING)
+                    return;
+                if (used < (size_t)r) {
+                    buf_put(&s->in, dst + used, (size_t)r - used);
+                    if (s->in.err) {
+                        sess_fail(s, FSD_ERR_SYNTAX, "Line too long");
+                        return;
+                    }
+                }
+            } else {
+                s->in.len += (size_t)r;
+                process_input(s);
+                if (s->dead || s->state == SESS_CLOSING)
+                    return;
+            }
+            /* A short read emptied the socket: asking again would only
+             * cost a system call to hear "nothing more". After a hang-up,
+             * read on to the end. */
+            if ((size_t)r < want && !(ev & LOOP_ERROR))
                 return;
             continue;
         }
@@ -751,19 +892,22 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
     srv->cfg = *cfg;
     srv->l = l;
     srv->w = w;
-    srv->reg = registry_new(cfg->pilot_range_nm * METERS_PER_NM);
+    srv->reg = registry_new();
+    srv->rbuf = malloc(READ_SLICE);
     /* Room for every connection plus as many idle, rate-limited addresses. */
     srv->addrs = addr_table_new(cfg->max_clients ? cfg->max_clients * 2u + 1024u : 65536u);
     buf_init(&srv->scratch, FSD_MAX_LINE * 2u);
-    if (srv->reg == NULL || srv->addrs == NULL) {
+    if (srv->reg == NULL || srv->addrs == NULL || srv->rbuf == NULL) {
         registry_free(srv->reg);
         addr_table_free(srv->addrs);
+        free(srv->rbuf);
         free(srv);
         return NULL;
     }
+    log_info("fsd: range index uses %s", registry_kernel(srv->reg));
     for (i = 0; i < cfg->n_listen && i < 8; i++) {
         int port = 0;
-        sock_t ls = sock_listen(cfg->listen_addrs[i], 128, &port);
+        sock_t ls = sock_listen(cfg->listen_addrs[i], LISTEN_BACKLOG, &port);
         if (ls == SOCK_INVALID || loop_add(l, ls, LOOP_READ, on_accept, srv) != 0) {
             log_error("fsd: cannot listen on %s", cfg->listen_addrs[i]);
             sock_close(ls);
@@ -806,6 +950,11 @@ void fsd_server_tick(fsd_server *srv)
                 update_events(s);
             }
         }
+        /* An output queue sized for a burst that has passed (four times
+         * what the last second needed) is given back. */
+        if (!s->dead && s->out.len == 0 && s->out.cap > OUT_IDLE_KEEP && s->out.cap / 4u > s->out_peak)
+            buf_free(&s->out);
+        s->out_peak = 0;
     }
     auth_purge(srv, 0);
     addr_sweep(srv->addrs, now, (double)srv->cfg.login_burst, (double)srv->cfg.login_per_minute);
@@ -827,14 +976,17 @@ void fsd_server_stop(fsd_server *srv)
     }
     /* Checks that never reached a worker hold a reference to their session. */
     auth_purge(srv, 1);
-    for (s = srv->dirty; s; s = s->dirty_next)
-        s->dirty = 0;
-    srv->dirty = NULL;
+    for (s = srv->dirty; s; s = s->urgent_next)
+        s->dirty &= (unsigned char)~SESS_URGENT;
+    for (s = srv->lazy; s; s = s->flush_next)
+        s->dirty &= (unsigned char)~SESS_LAZY;
+    srv->dirty = srv->lazy = NULL;
     fsd_server_flush(srv);
     /* Sessions still referenced by in-flight jobs are freed by the job's
      * done() through the graveyard; stop the workers before calling this. */
     registry_free(srv->reg);
     addr_table_free(srv->addrs);
     buf_free(&srv->scratch);
+    free(srv->rbuf);
     free(srv);
 }

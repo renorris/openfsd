@@ -9,7 +9,9 @@
     X(crypto)       \
     X(net)          \
     X(http)         \
+    X(registry)     \
     X(fsd)          \
+    X(fsd_flush)    \
     X(fsd_sec)      \
     X(app)          \
     X(migrate)      \

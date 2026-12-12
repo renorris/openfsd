@@ -43,6 +43,9 @@ static void usage(FILE *out)
           "  --fsd-logins-per-min N   FSD login attempts per address per minute, also the burst\n"
           "                           (default 10; env OPENFSD_FSD_LOGINS_PER_MIN)\n"
           "  Limits accept 0 to disable.\n"
+          "  --fsd-flush-ms N         relayed positions and broadcasts wait up to N ms to share a\n"
+          "                           write per client; 0 writes at once (default 10; env\n"
+          "                           OPENFSD_FSD_FLUSH_MS)\n"
           "  --log-level LVL   debug|info|warn|error (default info)\n"
           "  --version, --help\n"
           "\n"
@@ -147,6 +150,7 @@ int main(int argc, char **argv)
     const char *fsd_max_clients = env_or("OPENFSD_FSD_MAX_CLIENTS", "");
     const char *fsd_max_per_ip = env_or("OPENFSD_FSD_MAX_PER_IP", "");
     const char *fsd_logins = env_or("OPENFSD_FSD_LOGINS_PER_MIN", "");
+    const char *fsd_flush = env_or("OPENFSD_FSD_FLUSH_MS", "");
     int lim;
     int n_workers = 4, i, rc = 1;
     loop *l = NULL;
@@ -189,6 +193,9 @@ int main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--fsd-logins-per-min") == 0) {
             fsd_logins = val;
+            i++;
+        } else if (val && strcmp(arg, "--fsd-flush-ms") == 0) {
+            fsd_flush = val;
             i++;
         } else if (val && strcmp(arg, "--db") == 0) {
             db_path = val;
@@ -260,6 +267,13 @@ int main(int argc, char **argv)
         fc.login_burst = (unsigned)lim;
         fc.login_per_minute = (unsigned)lim;
     }
+    if (fsd_flush[0]) {
+        if (slice_to_int(slice_cstr(fsd_flush), 0, 1000, &lim) != 0) {
+            log_error("bad FSD flush interval: %s", fsd_flush);
+            goto out;
+        }
+        fc.flush_ms = lim;
+    }
     fc.listen_addrs[0] = fsd_addr;
     fc.n_listen = 1;
     fc.server_version = "openfsd " OPENFSD_VERSION;
@@ -299,7 +313,7 @@ int main(int argc, char **argv)
     last_tick = loop_now_ms();
     while (!stop_requested) {
         long long now;
-        if (loop_run_once(l, 250) < 0) {
+        if (loop_run_once(l, fsd_server_wait_ms(fsd, 250)) < 0) {
             log_error("event loop failed");
             goto out;
         }

@@ -280,7 +280,6 @@ void handle_secondary_vis(fsd_server *srv, session *s, const fsd_packet *p)
     /* 'cs:index:lat:lon. vatSys sends up to two extra centres. */
     int idx;
     double lat, lon;
-    (void)srv;
     if (!s->is_atc || p->nf < 4)
         return;
     if (slice_to_int(fsd_field(p, 1), 0, 100, &idx) != 0 || slice_to_double(fsd_field(p, 2), &lat) != 0 ||
@@ -288,8 +287,6 @@ void handle_secondary_vis(fsd_server *srv, session *s, const fsd_packet *p)
         sess_error(s, FSD_ERR_SYNTAX, "", "Invalid secondary visibility centre");
         return;
     }
-    idx %= FSD_MAX_SEC_CENTERS;
-    s->sec_valid[idx] = 1;
-    s->sec_lat[idx] = lat;
-    s->sec_lon[idx] = lon;
+    if (registry_set_secondary(srv->reg, s, idx % FSD_MAX_SEC_CENTERS, lat, lon) != 0)
+        sess_close(s, "out of memory");
 }

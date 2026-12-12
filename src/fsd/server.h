@@ -31,6 +31,7 @@ typedef struct {
     size_t n_listen;
     const char *server_version;  /* sent in $DI, e.g. "openfsd" */
     size_t out_limit;            /* bytes queued per client before it is dropped */
+    int flush_ms;                /* broadcasts wait up to this long to share a write; 0 = none */
     int login_timeout_ms;        /* time to send $ID + #AA/#AP and finish auth */
     int idle_timeout_ms;         /* disconnect after this long with no input */
     double pilot_range_nm;       /* visibility range assumed for pilots */
@@ -66,6 +67,9 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
 void fsd_server_tick(fsd_server *s);
 /* Flush queued output. Call after every loop iteration. */
 void fsd_server_flush(fsd_server *s);
+/* How long the loop may sleep before the next flush is due: max_ms, or less
+ * while broadcasts are waiting (see flush_ms). Pass it to loop_run_once. */
+int fsd_server_wait_ms(const fsd_server *s, int max_ms);
 /* Disconnect everyone and free. */
 void fsd_server_stop(fsd_server *s);
 

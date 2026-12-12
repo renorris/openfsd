@@ -60,6 +60,12 @@ The connection and login limits can be changed with `--fsd-max-clients`, `--fsd-
 `--fsd-logins-per-min` (or `OPENFSD_FSD_MAX_CLIENTS`, `OPENFSD_FSD_MAX_PER_IP`, `OPENFSD_FSD_LOGINS_PER_MIN`);
 0 disables a limit. Raise the per-address limit for events where many pilots share one NAT address.
 
+Relayed positions and other broadcasts are written to each client in batches: a line waits up to
+10 ms (`--fsd-flush-ms` or `OPENFSD_FSD_FLUSH_MS`; 0 disables the wait) so that the many lines a
+client in busy airspace receives share one write. Lines addressed to one client (private messages,
+pings, query replies, errors) are written at once, and a client always receives lines in the order
+the server relayed them.
+
 <br>
 
 ## Server Identification (`$DI`)

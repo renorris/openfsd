@@ -47,6 +47,9 @@ void env_config(fsd_config *c)
     c->listen_addrs[0] = "127.0.0.1:0";
     c->n_listen = 1;
     c->server_version = "openfsd-test";
+    /* The suites assert on what has and has not arrived yet, so relayed
+     * packets are written at once; test_flush_coalescing covers the delay. */
+    c->flush_ms = 0;
     c->auth = test_auth;
     c->motd = test_motd;
     c->out_limit = 64 * 1024;
@@ -368,5 +371,162 @@ void suite_fsd(void)
     tc_close(&p1);
     tc_close(&p2);
     tc_close(&a1);
+    env_stop(&e);
+}
+
+/* Broadcasts wait for the coalesced flush; anything addressed to one client
+ * does not, and takes the waiting broadcasts with it, in order. */
+static void raw_send(tclient *c, const char *line)
+{
+    sock_send(c->s, line, strlen(line));
+    sock_send(c->s, "\r\n", 2);
+}
+
+/* Queue far more than the socket buffers hold for a client that is not
+ * reading, then let it read: every line must arrive, once and in order.
+ * Covers partial writes, the wait for the socket to drain, and the queue's
+ * sent-prefix bookkeeping. */
+static void backpressure(int flush_ms)
+{
+    enum { LINES = 30000 };
+    static char rx[256 * 1024];
+    env e;
+    fsd_config c;
+    tclient p1;
+    char text[400], want[32];
+    size_t have = 0;
+    int i, next = 0, rounds, bad = 0;
+
+    env_config(&c);
+    c.flush_ms = flush_ms;
+    c.out_limit = 64u * 1024u * 1024u;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    login_pilot(&e, &p1, "AAL1", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p1, "#TMserver:AAL1:Welcome", NULL, 0) == 0);
+    pump(&e, 5);
+    tc_drain(&p1);
+    p1.n = 0;
+
+    memset(text, 'x', sizeof text);
+    for (i = 0; i < LINES; i++) {
+        int n = snprintf(text, sizeof text, "seq %06d ", i);
+        text[n] = 'x';
+        text[sizeof text - 1] = '\0';
+        if (fsd_message(e.srv, slice_cstr("AAL1"), text) != 0)
+            bad++;
+        if (i % 50 == 49)
+            pump(&e, 1); /* writes until the socket is full, then queues */
+    }
+    T_EQ_INT(bad, 0);
+    T_EQ_INT(fsd_count(e.srv), 1); /* still connected: nothing overflowed */
+
+    for (rounds = 0; rounds < 20000 && next < LINES && !bad; rounds++) {
+        long r = sock_recv(p1.s, rx + have, sizeof rx - have);
+        size_t start = 0, k;
+        if (r > 0)
+            have += (size_t)r;
+        else
+            pump(&e, 1);
+        for (k = 0; k + 1 < have; k++) {
+            if (rx[k] != '\r' || rx[k + 1] != '\n')
+                continue;
+            snprintf(want, sizeof want, "#TMserver:AAL1:seq %06d x", next);
+            if (k - start != 15 + sizeof text - 1 || memcmp(rx + start, want, strlen(want)) != 0)
+                bad++;
+            next++;
+            start = k + 2;
+            k++;
+        }
+        memmove(rx, rx + start, have - start);
+        have -= start;
+    }
+    T_EQ_INT(bad, 0);
+    T_EQ_INT(next, LINES);
+    T_EQ_INT((int)have, 0);
+    /* And the connection is healthy afterwards. */
+    tc_send(&e, &p1, "$PIAAL1:SERVER:after");
+    T_ASSERT(tc_expect(&e, &p1, "$POSERVER:AAL1:after", NULL, 0) == 0);
+    tc_close(&p1);
+    env_stop(&e);
+}
+
+void suite_fsd_flush(void)
+{
+    env e;
+    fsd_config c;
+    tclient p1, p2;
+    int i;
+
+    T_CASE("flush: a client that stops reading, then resumes, misses nothing");
+    backpressure(0);
+    T_CASE("flush: the same with coalesced writes");
+    backpressure(10);
+
+    T_CASE("flush: a relayed position is held until the interval ends");
+    env_config(&c);
+    c.flush_ms = 60000; /* never, within this test */
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    login_pilot(&e, &p1, "AAL1", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p1, "#TMserver:AAL1:Welcome", NULL, 0) == 0);
+    login_pilot(&e, &p2, "DAL2", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:Welcome", NULL, 0) == 0);
+    T_EQ_INT(fsd_server_wait_ms(e.srv, 250) <= 250, 1);
+    tc_send(&e, &p2, "@N:DAL2:1200:1:32.73000:-117.19000:400:120:0:0");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:32.73000:-117.19000:400:120:0:0");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0");
+    T_ASSERT(tc_none(&e, &p2, "@N:AAL1"));
+
+    T_CASE("flush: a direct reply is written at once");
+    tc_send(&e, &p1, "$PIAAL1:SERVER:abc");
+    T_ASSERT(tc_expect(&e, &p1, "$POSERVER:AAL1:abc", NULL, 0) == 0);
+    T_ASSERT(tc_none(&e, &p2, "@N:AAL1"));
+
+    T_CASE("flush: a direct line carries the held broadcasts, in order");
+    tc_send(&e, &p1, "#TMAAL1:DAL2:hello");
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.73000", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.74000", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p2, "#TMAAL1:DAL2:hello", NULL, 0) == 0);
+
+    T_CASE("flush: a client that leaves with broadcasts held is freed cleanly");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:32.75000:-117.19000:500:120:0:0");
+    tc_send(&e, &p2, "#DPDAL2:1000");
+    T_ASSERT(tc_closed(&e, &p2));
+    T_EQ_INT(fsd_count(e.srv), 1);
+    tc_close(&p1);
+    tc_close(&p2);
+    env_stop(&e);
+
+    T_CASE("flush: held broadcasts go out when the interval ends");
+    env_config(&c);
+    c.flush_ms = 20;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    login_pilot(&e, &p1, "AAL1", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p1, "#TMserver:AAL1:Welcome", NULL, 0) == 0);
+    login_pilot(&e, &p2, "DAL2", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:Welcome", NULL, 0) == 0);
+    tc_send(&e, &p2, "@N:DAL2:1200:1:32.73000:-117.19000:400:120:0:0");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:32.73000:-117.19000:400:120:0:0");
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.73000", NULL, 0) == 0);
+    for (i = 0; i < 20; i++) /* 100 ms: nothing is left waiting */
+        pump(&e, 1);
+    T_EQ_INT(fsd_server_wait_ms(e.srv, 250), 250);
+    /* One pass reads the position and starts the clock: the loop must not
+     * sleep past it. */
+    raw_send(&p1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0");
+    for (i = 0; i < 100 && fsd_server_wait_ms(e.srv, 250) == 250; i++)
+        pump(&e, 1);
+    T_ASSERT(fsd_server_wait_ms(e.srv, 250) <= 20);
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.74000", NULL, 0) == 0);
+    tc_close(&p1);
+    tc_close(&p2);
     env_stop(&e);
 }

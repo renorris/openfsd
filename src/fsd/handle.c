@@ -70,9 +70,10 @@ void handle_text(fsd_server *srv, session *s, const fsd_packet *p)
 /* ---- positions ------------------------------------------------------------- */
 
 typedef struct {
+    fsd_server *srv;
     const buf *b;
-    int track_velocity;
-    double closest;
+    int look;    /* still looking for a protocol-101 pilot within SEND_FAST_NM */
+    double band; /* degrees of latitude that span SEND_FAST_NM */
 } pos_ctx;
 
 static void pos_visit(session *from, session *to, void *vctx)
@@ -80,19 +81,20 @@ static void pos_visit(session *from, session *to, void *vctx)
     pos_ctx *c = vctx;
     if (to->state != SESS_ONLINE)
         return;
-    sess_send(to, c->b->p, c->b->len);
-    if (c->track_velocity && !to->is_atc && to->proto_rev >= FSD_PROTO_REV_VATSIM2022) {
-        double d = geo_distance_m(from->lat, from->lon, to->lat, to->lon);
-        if (d < c->closest)
-            c->closest = d;
-    }
+    sess_queue(c->srv, to, c->b->p, c->b->len);
+    /* One pilot that close settles it, and none is that close unless it is
+     * that close in latitude alone, so few recipients need the distance. */
+    if (c->look && !to->is_atc && to->proto_rev >= FSD_PROTO_REV_VATSIM2022 &&
+        fabs(to->lat - from->lat) < c->band &&
+        geo_distance_m(from->lat, from->lon, to->lat, to->lon) < SEND_FAST_NM * METERS_PER_NM)
+        c->look = 0;
 }
 
 void handle_pilot_position(fsd_server *srv, session *s, const fsd_packet *p)
 {
     double lat, lon;
     uint64_t pbh_raw;
-    int v;
+    int v, track;
     pos_ctx c;
     if (s->is_atc)
         return;
@@ -100,13 +102,19 @@ void handle_pilot_position(fsd_server *srv, session *s, const fsd_packet *p)
         sess_error(s, FSD_ERR_SYNTAX, "", "Invalid latitude/longitude");
         return;
     }
-    registry_update_position(srv->reg, s, lat, lon, srv->cfg.pilot_range_nm * METERS_PER_NM);
+    if (registry_update_position(srv->reg, s, lat, lon, srv->cfg.pilot_range_nm * METERS_PER_NM) != 0) {
+        sess_close(s, "out of memory");
+        return;
+    }
     s->has_position = 1;
 
+    track = s->proto_rev >= FSD_PROTO_REV_VATSIM2022;
+    c.srv = srv;
     c.b = fwd(srv, p);
-    c.track_velocity = s->proto_rev >= FSD_PROTO_REV_VATSIM2022;
-    c.closest = HUGE_VAL;
-    registry_each_in_range(srv->reg, s, pos_visit, &c);
+    c.look = track;
+    /* A nautical mile is a minute of latitude; the margin covers rounding. */
+    c.band = SEND_FAST_NM / 60.0 * 1.01;
+    registry_each_in_range(srv->reg, s, 0, pos_visit, &c);
 
     {
         slice sq = fsd_field(p, 2);
@@ -128,8 +136,8 @@ void handle_pilot_position(fsd_server *srv, session *s, const fsd_packet *p)
 
     /* Send-fast: ask rev-101 pilots for high-rate updates while another
      * rev-101 pilot is within 5 nm (main's rule). */
-    if (c.track_velocity) {
-        int want = c.closest / METERS_PER_NM < SEND_FAST_NM;
+    if (track) {
+        int want = !c.look;
         if (want != s->send_fast) {
             s->send_fast = want;
             buf_reset(&srv->scratch);
@@ -200,14 +208,17 @@ void handle_atc_position(fsd_server *srv, session *s, const fsd_packet *p)
         sess_error(s, FSD_ERR_SYNTAX, "", "Invalid visibility range");
         return;
     }
-    /* Clamped, not refused: every range-limited send scans the grid cells
-     * the range covers, so a huge range costs a full-grid scan per packet. */
+    /* Clamped, not refused: a huge range puts most of the network in
+     * range, and every packet this controller sends then goes to all of it. */
     if (srv->cfg.max_vis_range_nm > 0 && range_nm > srv->cfg.max_vis_range_nm)
         range_nm = srv->cfg.max_vis_range_nm;
     s->facility = facility;
     s->has_position = 1;
     store_frequency(s, fsd_field(p, 1));
-    registry_update_position(srv->reg, s, lat, lon, range_nm * METERS_PER_NM);
+    if (registry_update_position(srv->reg, s, lat, lon, range_nm * METERS_PER_NM) != 0) {
+        sess_close(s, "out of memory");
+        return;
+    }
     b = fwd(srv, p);
     route_ranged(srv, s, TO_ALL, b->p, b->len);
     s->last_update_unix = (long long)time(NULL);
