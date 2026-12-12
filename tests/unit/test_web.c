@@ -984,7 +984,8 @@ void suite_web(void)
 
     T_CASE("security: password endpoints are rate limited per IP");
     {
-        int k, first_429 = 0;
+        int k, first_429 = 0, refilled;
+        long long t0 = loop_now_ms();
         for (k = 1; k <= 20 && !first_429; k++) {
             req(&st, "POST", "/j", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=1&password=nope", resp,
                 sizeof resp);
@@ -993,7 +994,10 @@ void suite_web(void)
             else
                 T_EQ_INT(status_of(resp), 401);
         }
-        T_ASSERT(first_429 >= 1 && first_429 <= 10);
+        /* RATE_BURST attempts, plus what the bucket refilled while they ran
+         * (each one is a bcrypt check: slow under sanitizers) */
+        refilled = (int)((double)(loop_now_ms() - t0) / 1000.0 * RATE_PER_SEC);
+        T_ASSERT(first_429 >= 1 && first_429 <= (int)RATE_BURST + refilled + 1);
         T_ASSERT(strstr(resp, "Retry-After: 60") != NULL);
         req(&st, "POST", "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "cid=1&password=adminpass",
             resp, sizeof resp);
