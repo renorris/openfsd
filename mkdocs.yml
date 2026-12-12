@@ -13,6 +13,7 @@ nav:
   - 'vatsim-auth.md'
   - 'crypto.md'
   - 'operations.md'
+  - 'runbook.md'
   - 'abuse-limits.md'
   - 'protocol-v2-transport.md'
   - 'link.md'
