@@ -69,8 +69,10 @@ IK:
 - **Replay.** Message 1 has no freshness of its own: replayed to the server, it is accepted again. The
   server answers with a new ephemeral key, so the replayed session shares no keys with the original and
   the attacker can do nothing with it, but the server must not act on a message 1 payload (such as a
-  login) until the session has proved it is live. The transport's cookie exchange and a timestamp in
-  the payload (as WireGuard does) are the planned defences; the unit tests pin this behaviour.
+  login) until the session has proved it is live. The v2 transport puts the server's address-bound,
+  expiring cookie in the prologue, so a message 1 is valid only with its own cookie, remembers recent
+  ephemerals, and reports a connection to the application only after key confirmation (see
+  [protocol-v2-transport.md](protocol-v2-transport.md)); the unit tests pin this behaviour.
 
 The unit tests run both official vectors for this protocol name, from cacophony and snow (handshake
 and transport messages, plus the handshake hash in cacophony's).
