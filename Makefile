@@ -21,6 +21,7 @@
 #   make windows    cross-compile openfsd.exe with mingw-w64
 #   make client     the GUI client ./openfsd-client (docs/client.md; macOS, Linux/BSD with X11)
 #   make client-windows  openfsd-client.exe with mingw-w64
+#   make gui-demo   build/gui-demo: a loopback v2 server with simulated traffic for the client
 #   make liblink    the FSD link library (src/link/link.h): static + shared for this host, and
 #                   link.dll + import library for Windows x64 and x86 (build/liblink*/)
 #   make motion-replay   build the v2 motion replay tool (tools/motion-replay.c)
@@ -118,7 +119,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
 .PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene contract crash-test fuzz \
-        client client-windows \
+        client client-windows gui-demo \
         motion-replay motion-check motion-vectors
 
 all: $(BIN)
@@ -350,6 +351,16 @@ $(BUILD)/third_party/glfw/src/%.o: third_party/glfw/src/%.m Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
 
+# A demo network for the client: a v2 server on loopback with simulated
+# pilots that fly, file flight plans and talk (tests/gui/demo.c).
+GUI_DEMO_OBJ = $(BUILD)/tests/gui/demo.o $(BUILD)/tests/unit/gui_world.o
+$(BUILD)/tests/gui/demo.o: ALL_CFLAGS += -Itests/unit
+
+$(BUILD)/gui-demo: $(GUI_DEMO_OBJ) $(GUI_CORE_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+gui-demo: $(BUILD)/gui-demo
+
 FUZZ_SECONDS ?= 60
 FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
            $(filter-out $(BUILD)/src/transport/driver.o, \
@@ -410,6 +421,6 @@ hygiene:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
          $(CDRV_OBJ:.o=.d)
