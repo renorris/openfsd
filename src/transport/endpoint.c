@@ -1,0 +1,981 @@
+/* The endpoint: demultiplexes datagrams by connection ID, runs the
+ * handshake (stateless cookie, then Noise IK), enforces connection limits,
+ * schedules timers and hands out packets to send. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "crypto/aead.h"
+#include "crypto/crypto.h"
+#include "transport/internal.h"
+
+#define PROLOGUE_LABEL "openfsd-v2"
+#define PROLOGUE_LEN 14u
+#define COOKIE_LEN 21u
+#define MAX_RETRIES 8u
+
+/* ---- helpers ------------------------------------------------------------------ */
+
+static uint64_t load_be64(const uint8_t *p)
+{
+    uint64_t v = 0;
+    int i;
+    for (i = 0; i < 8; i++)
+        v = (v << 8) | p[i];
+    return v;
+}
+
+static void store_be64(uint8_t *p, uint64_t v)
+{
+    int i;
+    for (i = 7; i >= 0; i--) {
+        p[i] = (uint8_t)v;
+        v >>= 8;
+    }
+}
+
+static uint64_t mix64(uint64_t x)
+{
+    x ^= x >> 30;
+    x *= 0xbf58476d1ce4e5b9ull;
+    x ^= x >> 27;
+    x *= 0x94d049bb133111ebull;
+    x ^= x >> 31;
+    return x;
+}
+
+static void prologue(uint8_t out[PROLOGUE_LEN], uint32_t version)
+{
+    memcpy(out, PROLOGUE_LABEL, 10);
+    out[10] = (uint8_t)(version >> 24);
+    out[11] = (uint8_t)(version >> 16);
+    out[12] = (uint8_t)(version >> 8);
+    out[13] = (uint8_t)version;
+}
+
+int tp_addr_eq(const tp_addr *a, const tp_addr *b)
+{
+    return a->family == b->family && a->port == b->port && memcmp(a->ip, b->ip, 16) == 0;
+}
+
+void tp_config_default(tp_config *c)
+{
+    memset(c, 0, sizeof *c);
+    c->version = V2_VERSION;
+    c->max_conns = 4096;
+    c->max_half_open = 1024;
+    c->handshake_rate = 10.0;
+    c->handshake_burst = 20.0;
+    c->idle_timeout_us = 10u * TP_US;
+    c->handshake_timeout_us = 5u * TP_US;
+    c->keepalive_us = TP_US;
+    c->failover_us = 3u * TP_US;
+    c->max_ack_delay_us = 25000u;
+    c->budget_bytes_per_s = 512u * 1024u;
+    c->dgram_max_age_us = 100000u;
+    c->dgram_queue_bytes = 8192u;
+    c->stream_send_max = 256u * 1024u;
+    c->time_sync_interval_us = 4u * TP_US;
+    c->cookie_rotate_us = 60u * TP_US;
+}
+
+void ep_random(tp_endpoint *ep, void *out, size_t n)
+{
+    if (ep->cfg.random != NULL) {
+        ep->cfg.random(ep->cfg.random_ud, out, n);
+        return;
+    }
+    if (crypto_random(out, n) != 0)
+        abort(); /* no entropy: nothing safe to do */
+}
+
+void ep_emit(tp_conn *c, tp_event *ev)
+{
+    ev->conn = c;
+    ev->user = c->user;
+    if (c->ep->cfg.on_event != NULL)
+        c->ep->cfg.on_event(c->ep->cfg.ud, ev);
+}
+
+/* ---- connection tables (linear probing, backward-shift deletion) -------------- */
+
+typedef uint64_t (*key_fn)(const tp_conn *c);
+static uint64_t key_cid(const tp_conn *c) { return c->local_cid; }
+static uint64_t key_eph(const tp_conn *c) { return load_be64(c->eph); }
+
+static size_t home(const tp_endpoint *ep, uint64_t k) { return (size_t)(mix64(k ^ ep->hash_key[0]) & (ep->tab_cap - 1u)); }
+
+static void tab_insert(tp_endpoint *ep, tp_conn **tab, key_fn kf, tp_conn *c)
+{
+    size_t i = home(ep, kf(c));
+    while (tab[i] != NULL)
+        i = (i + 1u) & (ep->tab_cap - 1u);
+    tab[i] = c;
+}
+
+static void tab_remove(tp_endpoint *ep, tp_conn **tab, key_fn kf, tp_conn *c)
+{
+    size_t mask = ep->tab_cap - 1u, i = home(ep, kf(c)), j;
+    while (tab[i] != c) {
+        if (tab[i] == NULL)
+            return;
+        i = (i + 1u) & mask;
+    }
+    j = i;
+    for (;;) {
+        size_t k;
+        j = (j + 1u) & mask;
+        if (tab[j] == NULL)
+            break;
+        k = home(ep, kf(tab[j]));
+        /* move tab[j] into the hole at i unless its home lies in (i, j] */
+        if ((j > i && (k <= i || k > j)) || (j < i && k <= i && k > j)) {
+            tab[i] = tab[j];
+            i = j;
+        }
+    }
+    tab[i] = NULL;
+}
+
+static tp_conn *find_cid(const tp_endpoint *ep, uint64_t cid)
+{
+    size_t i = home(ep, cid);
+    while (ep->cid_tab[i] != NULL) {
+        if (ep->cid_tab[i]->local_cid == cid)
+            return ep->cid_tab[i];
+        i = (i + 1u) & (ep->tab_cap - 1u);
+    }
+    return NULL;
+}
+
+static tp_conn *find_eph(const tp_endpoint *ep, const uint8_t eph[32])
+{
+    size_t i = home(ep, load_be64(eph));
+    while (ep->eph_tab[i] != NULL) {
+        if (memcmp(ep->eph_tab[i]->eph, eph, 32) == 0)
+            return ep->eph_tab[i];
+        i = (i + 1u) & (ep->tab_cap - 1u);
+    }
+    return NULL;
+}
+
+uint64_t ep_new_cid(tp_endpoint *ep)
+{
+    for (;;) {
+        uint8_t b[8];
+        uint64_t cid;
+        ep_random(ep, b, sizeof b);
+        cid = load_be64(b);
+        if (cid != 0 && find_cid(ep, cid) == NULL)
+            return cid;
+    }
+}
+
+/* ---- timer heap and ready list -------------------------------------------------- */
+
+#define NOT_IN_HEAP ((size_t)-1)
+
+static void heap_place(tp_endpoint *ep, size_t i, tp_conn *c)
+{
+    ep->heap[i] = c;
+    c->heap_idx = i;
+}
+
+static void sift_up(tp_endpoint *ep, size_t i)
+{
+    tp_conn *c = ep->heap[i];
+    while (i > 0) {
+        size_t parent = (i - 1u) / 2u;
+        if (ep->heap[parent]->deadline <= c->deadline)
+            break;
+        heap_place(ep, i, ep->heap[parent]);
+        i = parent;
+    }
+    heap_place(ep, i, c);
+}
+
+static void sift_down(tp_endpoint *ep, size_t i)
+{
+    tp_conn *c = ep->heap[i];
+    for (;;) {
+        size_t l = 2u * i + 1u, r = l + 1u, m = i;
+        uint64_t md = c->deadline;
+        if (l < ep->nheap && ep->heap[l]->deadline < md) {
+            m = l;
+            md = ep->heap[l]->deadline;
+        }
+        if (r < ep->nheap && ep->heap[r]->deadline < md)
+            m = r;
+        if (m == i)
+            break;
+        heap_place(ep, i, ep->heap[m]);
+        i = m;
+    }
+    heap_place(ep, i, c);
+}
+
+static void heap_remove(tp_endpoint *ep, tp_conn *c)
+{
+    size_t i = c->heap_idx, last;
+    if (i == NOT_IN_HEAP)
+        return;
+    last = --ep->nheap;
+    c->heap_idx = NOT_IN_HEAP;
+    if (i != last) {
+        tp_conn *m = ep->heap[last];
+        heap_place(ep, i, m);
+        sift_down(ep, i);
+        if (m->heap_idx == i)
+            sift_up(ep, i);
+    }
+}
+
+static void heap_set(tp_endpoint *ep, tp_conn *c, uint64_t d)
+{
+    if (d == UINT64_MAX) {
+        heap_remove(ep, c);
+        c->deadline = d;
+        return;
+    }
+    if (c->heap_idx != NOT_IN_HEAP) {
+        uint64_t old = c->deadline;
+        c->deadline = d;
+        if (d < old)
+            sift_up(ep, c->heap_idx);
+        else if (d > old)
+            sift_down(ep, c->heap_idx);
+        return;
+    }
+    if (ep->nheap == ep->heap_cap) {
+        size_t ncap = ep->heap_cap ? ep->heap_cap * 2u : 64u;
+        tp_conn **nh = realloc(ep->heap, ncap * sizeof *nh);
+        if (nh == NULL)
+            return; /* stays unscheduled until the next update */
+        ep->heap = nh;
+        ep->heap_cap = ncap;
+    }
+    c->deadline = d;
+    heap_place(ep, ep->nheap++, c);
+    sift_up(ep, c->heap_idx);
+}
+
+void ep_ready(tp_conn *c)
+{
+    tp_endpoint *ep = c->ep;
+    if (c->in_ready || c->state == CS_DEAD)
+        return;
+    c->in_ready = 1;
+    c->rnext = NULL;
+    c->rprev = ep->ready_tail;
+    if (ep->ready_tail != NULL)
+        ep->ready_tail->rnext = c;
+    else
+        ep->ready_head = c;
+    ep->ready_tail = c;
+}
+
+static void ready_remove(tp_conn *c)
+{
+    tp_endpoint *ep = c->ep;
+    if (!c->in_ready)
+        return;
+    if (c->rprev != NULL)
+        c->rprev->rnext = c->rnext;
+    else
+        ep->ready_head = c->rnext;
+    if (c->rnext != NULL)
+        c->rnext->rprev = c->rprev;
+    else
+        ep->ready_tail = c->rprev;
+    c->rnext = c->rprev = NULL;
+    c->in_ready = 0;
+}
+
+static void update_timer(tp_conn *c)
+{
+    if (c->state == CS_DEAD)
+        return;
+    heap_set(c->ep, c, conn_deadline(c, c->ep->now));
+}
+
+void ep_update(tp_conn *c)
+{
+    if (c->state == CS_DEAD)
+        return;
+    update_timer(c);
+    if (conn_wants_send(c, c->ep->now))
+        ep_ready(c);
+}
+
+void ep_kill(tp_conn *c)
+{
+    tp_endpoint *ep = c->ep;
+    if (c->gnext != NULL || ep->graveyard == c)
+        return; /* already queued */
+    c->state = CS_DEAD;
+    heap_remove(ep, c);
+    ready_remove(c);
+    tab_remove(ep, ep->cid_tab, key_cid, c);
+    if (c->in_eph_tab) {
+        tab_remove(ep, ep->eph_tab, key_eph, c);
+        c->in_eph_tab = 0;
+    }
+    if (c->half_open) {
+        c->half_open = 0;
+        ep->nhalf--;
+    }
+    ep->nconns--;
+    c->gnext = ep->graveyard;
+    if (c->gnext == NULL)
+        c->gnext = c; /* sentinel: marks "queued" for the last element */
+    ep->graveyard = c;
+}
+
+static void ep_gc(tp_endpoint *ep)
+{
+    while (ep->graveyard != NULL) {
+        tp_conn *c = ep->graveyard;
+        ep->graveyard = c->gnext == c ? NULL : c->gnext;
+        conn_free(c);
+    }
+}
+
+/* ---- stateless replies ------------------------------------------------------------ */
+
+static void stateless_push(tp_endpoint *ep, const tp_addr *to, const uint8_t *b, size_t n)
+{
+    tp_stateless *s;
+    if (ep->stl_n >= TP_STATELESS_Q || n > TP_STATELESS_MAX) {
+        ep->st.stateless_dropped++;
+        return;
+    }
+    s = &ep->stl[(ep->stl_head + ep->stl_n) % TP_STATELESS_Q];
+    s->to = *to;
+    s->len = (uint16_t)n;
+    memcpy(s->b, b, n);
+    ep->stl_n++;
+}
+
+/* ---- cookies -------------------------------------------------------------------------- */
+
+static void cookie_rotate(tp_endpoint *ep, uint64_t now)
+{
+    if (now - ep->ck_rotated < ep->cfg.cookie_rotate_us)
+        return;
+    memcpy(ep->ck_secret[1], ep->ck_secret[0], 32);
+    ep->ck_kid[1] = ep->ck_kid[0];
+    ep_random(ep, ep->ck_secret[0], 32);
+    ep->ck_kid[0] = (uint8_t)(ep->ck_kid[1] + 1u);
+    ep->ck_rotated = now;
+}
+
+static void cookie_input(uint8_t d[24], const tp_addr *a, uint8_t kid, uint32_t ts)
+{
+    d[0] = a->family;
+    memcpy(d + 1, a->ip, 16);
+    d[17] = (uint8_t)(a->port >> 8);
+    d[18] = (uint8_t)a->port;
+    d[19] = kid;
+    d[20] = (uint8_t)(ts >> 24);
+    d[21] = (uint8_t)(ts >> 16);
+    d[22] = (uint8_t)(ts >> 8);
+    d[23] = (uint8_t)ts;
+}
+
+static uint32_t cookie_now(const tp_endpoint *ep, uint64_t now) { return (uint32_t)((now - ep->start) / TP_US); }
+
+static void cookie_make(tp_endpoint *ep, uint64_t now, const tp_addr *a, uint8_t out[COOKIE_LEN])
+{
+    uint8_t d[24];
+    uint32_t ts = cookie_now(ep, now);
+    cookie_input(d, a, ep->ck_kid[0], ts);
+    memcpy(out, d + 19, 5); /* kid, ts */
+    cookie_mac(out + 5, ep->ck_secret[0], d, sizeof d);
+}
+
+static int cookie_valid(const tp_endpoint *ep, uint64_t now, const tp_addr *a, const uint8_t *tok, size_t len)
+{
+    uint8_t d[24], mac[16];
+    int which;
+    uint32_t ts, nows = cookie_now(ep, now);
+    uint64_t life = 2u * ep->cfg.cookie_rotate_us / TP_US;
+    if (len != COOKIE_LEN)
+        return 0;
+    which = tok[0] == ep->ck_kid[0] ? 0 : tok[0] == ep->ck_kid[1] ? 1 : -1;
+    if (which < 0)
+        return 0;
+    ts = (uint32_t)tok[1] << 24 | (uint32_t)tok[2] << 16 | (uint32_t)tok[3] << 8 | tok[4];
+    if (ts > nows || nows - ts > life)
+        return 0;
+    cookie_input(d, a, tok[0], ts);
+    cookie_mac(mac, ep->ck_secret[which], d, sizeof d);
+    return crypto_ct_equal(mac, tok + 5, 16);
+}
+
+/* ---- per-address handshake rate -------------------------------------------------------- */
+
+static int rate_ok(tp_endpoint *ep, uint64_t now, const tp_addr *a)
+{
+    uint64_t k = ep->hash_key[1] ^ a->family;
+    size_t i, n = a->family == 6 ? 8u : 4u; /* IPv6: per /64 */
+    tp_ipslot *s;
+    double dt;
+    if (ep->cfg.handshake_rate <= 0.0 || ep->iptab == NULL)
+        return 1;
+    for (i = 0; i < n; i++)
+        k = mix64(k ^ a->ip[i]);
+    if (k == 0)
+        k = 1;
+    s = &ep->iptab[k & (ep->ipcap - 1u)];
+    if (s->key != k) { /* new or evicted: start with a full bucket */
+        s->key = k;
+        s->tokens = ep->cfg.handshake_burst;
+        s->stamp = now;
+    }
+    dt = (double)(now - s->stamp) / (double)TP_US;
+    s->tokens += dt * ep->cfg.handshake_rate;
+    if (s->tokens > ep->cfg.handshake_burst)
+        s->tokens = ep->cfg.handshake_burst;
+    s->stamp = now;
+    if (s->tokens < 1.0)
+        return 0;
+    s->tokens -= 1.0;
+    return 1;
+}
+
+/* ---- endpoint lifecycle ---------------------------------------------------------------- */
+
+tp_endpoint *tp_endpoint_new(const tp_config *cfg, uint64_t now)
+{
+    tp_endpoint *ep;
+    size_t cap = 16;
+    if (cfg == NULL || cfg->max_conns == 0 || cfg->max_conns > ((size_t)1 << 26))
+        return NULL;
+    ep = calloc(1, sizeof *ep);
+    if (ep == NULL)
+        return NULL;
+    ep->cfg = *cfg;
+    while (cap < 2u * cfg->max_conns + 2u)
+        cap *= 2u;
+    ep->tab_cap = cap;
+    ep->cid_tab = calloc(cap, sizeof *ep->cid_tab);
+    ep->eph_tab = calloc(cap, sizeof *ep->eph_tab);
+    ep->ipcap = cfg->accept_incoming ? 4096u : 0u;
+    ep->iptab = ep->ipcap ? calloc(ep->ipcap, sizeof *ep->iptab) : NULL;
+    if (ep->cid_tab == NULL || ep->eph_tab == NULL || (ep->ipcap && ep->iptab == NULL)) {
+        tp_endpoint_free(ep);
+        return NULL;
+    }
+    ep->start = now;
+    ep->now = now;
+    ep_random(ep, ep->hash_key, sizeof ep->hash_key);
+    ep_random(ep, ep->ck_secret, sizeof ep->ck_secret);
+    ep_random(ep, ep->ck_kid, 1);
+    ep->ck_kid[1] = (uint8_t)(ep->ck_kid[0] - 1u);
+    ep->ck_rotated = now;
+    return ep;
+}
+
+void tp_endpoint_free(tp_endpoint *ep)
+{
+    size_t i;
+    if (ep == NULL)
+        return;
+    ep_gc(ep);
+    if (ep->cid_tab != NULL)
+        for (i = 0; i < ep->tab_cap; i++)
+            if (ep->cid_tab[i] != NULL)
+                conn_free(ep->cid_tab[i]);
+    free(ep->cid_tab);
+    free(ep->eph_tab);
+    free(ep->heap);
+    free(ep->iptab);
+    crypto_wipe_mem(ep->ck_secret, sizeof ep->ck_secret);
+    crypto_wipe_mem(&ep->cfg.static_key, sizeof ep->cfg.static_key);
+    free(ep);
+}
+
+void tp_endpoint_get_stats(const tp_endpoint *ep, tp_endpoint_stats *st)
+{
+    *st = ep->st;
+    st->conns = ep->nconns;
+    st->half_open = ep->nhalf;
+}
+
+/* ---- client handshake ---------------------------------------------------------------- */
+
+static int client_begin_handshake(tp_conn *c, uint64_t now)
+{
+    tp_endpoint *ep = c->ep;
+    const tp_peer *srv = &c->servers[c->server_idx];
+    uint8_t pro[PROLOGUE_LEN], epriv[32], pl[9 + TP_MAX_RESUME + TP_MAX_HELLO];
+    noise_keypair e;
+    size_t pll, n;
+    if (c->hs == NULL) {
+        c->hs = malloc(sizeof *c->hs);
+        if (c->hs == NULL)
+            return -1;
+    }
+    free(c->hs_blob);
+    c->hs_blob = malloc(sizeof pl + NOISE_IK_MSG1_OVERHEAD);
+    if (c->hs_blob == NULL)
+        return -1;
+    c->addr = srv->addr;
+    c->token_len = 0;
+    c->retries = 0;
+    prologue(pro, ep->cfg.version);
+    if (noise_ik_init(c->hs, NOISE_INITIATOR, &ep->cfg.static_key, srv->pub, pro, sizeof pro) != 0)
+        return -1;
+    ep_random(ep, epriv, sizeof epriv);
+    noise_keypair_from_private(&e, epriv);
+    noise_ik_set_ephemeral(c->hs, &e);
+    store_be64(pl, c->local_cid);
+    pl[8] = (uint8_t)c->resume_len;
+    memcpy(pl + 9, c->resume, c->resume_len);
+    if (c->hello_len)
+        memcpy(pl + 9 + c->resume_len, c->hello, c->hello_len);
+    pll = 9u + c->resume_len + c->hello_len;
+    n = 0;
+    if (noise_ik_write_message(c->hs, pl, pll, c->hs_blob, sizeof pl + NOISE_IK_MSG1_OVERHEAD, &n) != 0)
+        n = 0;
+    crypto_wipe_mem(epriv, sizeof epriv);
+    crypto_wipe_mem(&e, sizeof e);
+    if (n == 0)
+        return -1;
+    c->hs_blob_len = n;
+    c->state = CS_CLIENT_INITIAL;
+    c->hs_send_now = 1;
+    c->hs_next_send = now;
+    c->last_rx = now;
+    return 0;
+}
+
+size_t ep_client_initial(tp_conn *c, uint64_t now, uint8_t *out, size_t cap)
+{
+    size_t n;
+    (void)now;
+    n = v2_write_initial(out, cap, c->ep->cfg.version, 0, c->local_cid, c->token, c->token_len, c->hs_blob,
+                         c->hs_blob_len);
+    if (n) {
+        c->ep->st.tx_packets++;
+        c->ep->st.tx_bytes += n;
+    }
+    return n;
+}
+
+void ep_client_failover(tp_conn *c, uint64_t now)
+{
+    tp_endpoint *ep = c->ep;
+    tp_event ev;
+    if (c->state == CS_ESTABLISHED)
+        conn_drop_datagrams(c);
+    if (c->state != CS_ESTABLISHED && c->state != CS_CLIENT_INITIAL)
+        return; /* closed by a callback */
+    tab_remove(ep, ep->cid_tab, key_cid, c);
+    conn_reset_transport(c, now);
+    c->server_idx = (c->server_idx + 1u) % c->nservers;
+    c->local_cid = ep_new_cid(ep);
+    tab_insert(ep, ep->cid_tab, key_cid, c);
+    if (client_begin_handshake(c, now) != 0) {
+        conn_close_local(c, now, TP_CLOSE_INTERNAL, "handshake setup failed", 22);
+        return;
+    }
+    memset(&ev, 0, sizeof ev);
+    ev.type = TP_EV_FAILOVER;
+    ev.server_index = c->server_idx;
+    ev.addr = c->addr;
+    ep_emit(c, &ev);
+    ep_update(c);
+}
+
+tp_conn *tp_endpoint_connect(tp_endpoint *ep, uint64_t now, const tp_peer *servers, size_t nservers,
+                             const void *hello, size_t hello_len, const void *resume, size_t resume_len,
+                             void *user)
+{
+    tp_conn *c;
+    if (ep == NULL || servers == NULL || nservers == 0 || nservers > 64 || hello_len > TP_MAX_HELLO ||
+        resume_len > TP_MAX_RESUME || ep->nconns >= ep->cfg.max_conns)
+        return NULL;
+    if (now > ep->now)
+        ep->now = now;
+    c = conn_new(ep, 1, now);
+    if (c == NULL)
+        return NULL;
+    c->servers = malloc(nservers * sizeof *c->servers);
+    c->hello = malloc(hello_len ? hello_len : 1u);
+    if (c->servers == NULL || c->hello == NULL) {
+        conn_free(c);
+        return NULL;
+    }
+    memcpy(c->servers, servers, nservers * sizeof *servers);
+    c->nservers = nservers;
+    if (hello_len)
+        memcpy(c->hello, hello, hello_len);
+    c->hello_len = hello_len;
+    if (resume_len)
+        memcpy(c->resume, resume, resume_len);
+    c->resume_len = resume_len;
+    c->user = user;
+    c->app_knows = 1;
+    c->local_cid = ep_new_cid(ep);
+    if (client_begin_handshake(c, now) != 0) {
+        conn_free(c);
+        return NULL;
+    }
+    tab_insert(ep, ep->cid_tab, key_cid, c);
+    ep->nconns++;
+    ep->st.handshakes_started++;
+    ep_update(c);
+    return c;
+}
+
+static void client_handshake(tp_conn *c, uint64_t now, const v2_header *h)
+{
+    tp_endpoint *ep = c->ep;
+    noise_handshake tmp;
+    uint8_t pl[V2_MAX_PACKET];
+    size_t pll = 0;
+    tp_event ev;
+    tmp = *c->hs; /* a forged message must not disturb the real handshake */
+    if (noise_ik_read_message(&tmp, h->body, h->body_len, pl, sizeof pl, &pll) != 0 || pll < 8 ||
+        noise_ik_split(&tmp, c->tx_key, c->rx_key) != 0) {
+        crypto_wipe_mem(&tmp, sizeof tmp);
+        ep->st.rx_auth_failed++;
+        return;
+    }
+    crypto_wipe_mem(&tmp, sizeof tmp);
+    crypto_wipe_mem(c->hs, sizeof *c->hs);
+    free(c->hs);
+    c->hs = NULL;
+    free(c->hs_blob);
+    c->hs_blob = NULL;
+    c->hs_blob_len = 0;
+    c->remote_cid = load_be64(pl);
+    memcpy(c->remote_static, c->servers[c->server_idx].pub, 32);
+    c->state = CS_ESTABLISHED;
+    c->last_rx = now;
+    c->ping_pending = 1;
+    c->time_next_req = now;
+    c->time_reqs = 0;
+    ep->st.handshakes_completed++;
+    memset(&ev, 0, sizeof ev);
+    ev.type = TP_EV_ESTABLISHED;
+    ev.data = pl + 8;
+    ev.len = pll - 8u;
+    ev.remote_static = c->remote_static;
+    ev.addr = c->addr;
+    ev.server_index = c->server_idx;
+    ep_emit(c, &ev);
+    ep_update(c);
+}
+
+/* ---- server handshake ------------------------------------------------------------------- */
+
+static void send_retry(tp_endpoint *ep, uint64_t now, const tp_addr *from, const v2_header *h)
+{
+    uint8_t tok[COOKIE_LEN], pkt[TP_STATELESS_MAX];
+    size_t n;
+    cookie_make(ep, now, from, tok);
+    n = v2_write_retry(pkt, sizeof pkt, ep->cfg.version, h->scid, 0, tok, sizeof tok);
+    if (n) {
+        stateless_push(ep, from, pkt, n);
+        ep->st.retries_sent++;
+    }
+}
+
+static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, const v2_header *h)
+{
+    noise_handshake hs;
+    uint8_t pro[PROLOGUE_LEN], pl[V2_MAX_PACKET], reply[TP_MAX_REPLY], m2pl[8 + TP_MAX_REPLY];
+    uint8_t m2[8 + TP_MAX_REPLY + NOISE_IK_MSG2_OVERHEAD], epriv[32];
+    size_t pll = 0, rl, hello_len, reply_len = 0, m2len = 0, n;
+    const uint8_t *resume, *hello;
+    noise_keypair e;
+    tp_conn *c, *old;
+    void *user = NULL;
+    uint8_t *pkt;
+
+    if (!ep->cfg.accept_incoming)
+        return;
+    if (h->body_len < NOISE_IK_MSG1_OVERHEAD + 9u) {
+        ep->st.rx_malformed++;
+        return;
+    }
+    if (h->token_len == 0 || !cookie_valid(ep, now, from, h->token, h->token_len)) {
+        if (h->token_len)
+            ep->st.rx_bad_cookie++;
+        send_retry(ep, now, from, h);
+        return;
+    }
+    old = find_eph(ep, h->body);
+    if (old != NULL) {
+        /* A retransmitted INITIAL (our HANDSHAKE was lost): send it again.
+         * Anything else with a known ephemeral is a replay. */
+        if (old->state == CS_SERVER_HANDSHAKE && tp_addr_eq(&old->addr, from)) {
+            old->hs_send_now = 1;
+            ep_update(old);
+        } else {
+            ep->st.rx_replayed++;
+        }
+        return;
+    }
+    if (ep->nconns >= ep->cfg.max_conns || ep->nhalf >= ep->cfg.max_half_open) {
+        ep->st.rx_refused++;
+        return;
+    }
+    if (!rate_ok(ep, now, from)) {
+        ep->st.rx_rate_limited++;
+        return;
+    }
+    ep->st.handshakes_started++;
+    prologue(pro, ep->cfg.version);
+    if (noise_ik_init(&hs, NOISE_RESPONDER, &ep->cfg.static_key, NULL, pro, sizeof pro) != 0 ||
+        noise_ik_read_message(&hs, h->body, h->body_len, pl, sizeof pl, &pll) != 0) {
+        crypto_wipe_mem(&hs, sizeof hs);
+        ep->st.rx_auth_failed++;
+        return;
+    }
+    if (pll < 9 || load_be64(pl) != h->scid || pl[8] > TP_MAX_RESUME || 9u + pl[8] > pll ||
+        pll - 9u - pl[8] > TP_MAX_HELLO) {
+        crypto_wipe_mem(&hs, sizeof hs);
+        ep->st.rx_malformed++;
+        return;
+    }
+    rl = pl[8];
+    resume = pl + 9;
+    hello = pl + 9 + rl;
+    hello_len = pll - 9u - rl;
+    if (ep->cfg.on_accept != NULL) {
+        tp_accept_info info;
+        info.remote_static = noise_ik_remote_static(&hs);
+        info.addr = from;
+        info.payload = hello;
+        info.len = hello_len;
+        info.resume = resume;
+        info.resume_len = rl;
+        if (ep->cfg.on_accept(ep->cfg.ud, &info, reply, sizeof reply, &reply_len, &user) != 0 ||
+            reply_len > sizeof reply) {
+            crypto_wipe_mem(&hs, sizeof hs);
+            ep->st.rx_refused++;
+            return;
+        }
+    }
+    c = conn_new(ep, 0, now);
+    if (c == NULL) {
+        crypto_wipe_mem(&hs, sizeof hs);
+        return;
+    }
+    c->local_cid = ep_new_cid(ep);
+    c->remote_cid = h->scid;
+    c->addr = *from;
+    c->user = user;
+    c->app_knows = ep->cfg.on_accept != NULL;
+    memcpy(c->remote_static, noise_ik_remote_static(&hs), 32);
+    memcpy(c->eph, h->body, 32);
+    store_be64(m2pl, c->local_cid);
+    if (reply_len)
+        memcpy(m2pl + 8, reply, reply_len);
+    ep_random(ep, epriv, sizeof epriv);
+    noise_keypair_from_private(&e, epriv);
+    noise_ik_set_ephemeral(&hs, &e);
+    crypto_wipe_mem(epriv, sizeof epriv);
+    crypto_wipe_mem(&e, sizeof e);
+    pkt = malloc(V2_LONG_HEADER_LEN + 2u + sizeof m2);
+    c->est_payload = malloc(hello_len ? hello_len : 1u);
+    c->est_resume = malloc(rl ? rl : 1u);
+    if (pkt == NULL || c->est_payload == NULL || c->est_resume == NULL ||
+        noise_ik_write_message(&hs, m2pl, 8u + reply_len, m2, sizeof m2, &m2len) != 0 ||
+        noise_ik_split(&hs, c->tx_key, c->rx_key) != 0 ||
+        (n = v2_write_handshake(pkt, V2_LONG_HEADER_LEN + 2u + sizeof m2, ep->cfg.version, h->scid,
+                                c->local_cid, m2, m2len)) == 0) {
+        crypto_wipe_mem(&hs, sizeof hs);
+        free(pkt);
+        conn_free(c);
+        return;
+    }
+    crypto_wipe_mem(&hs, sizeof hs);
+    if (hello_len)
+        memcpy(c->est_payload, hello, hello_len);
+    c->est_payload_len = hello_len;
+    if (rl)
+        memcpy(c->est_resume, resume, rl);
+    c->est_resume_len = rl;
+    c->hs_blob = pkt;
+    c->hs_blob_len = n;
+    c->hs_send_now = 1;
+    c->state = CS_SERVER_HANDSHAKE;
+    c->half_open = 1;
+    tab_insert(ep, ep->cid_tab, key_cid, c);
+    tab_insert(ep, ep->eph_tab, key_eph, c);
+    c->in_eph_tab = 1;
+    ep->nconns++;
+    ep->nhalf++;
+    ep_update(c);
+}
+
+/* ---- datagram in ---------------------------------------------------------------------- */
+
+static int version_listed(const v2_header *h, uint32_t v)
+{
+    size_t i;
+    for (i = 0; i < h->nversions; i++)
+        if (h->versions[i] == v)
+            return 1;
+    return 0;
+}
+
+void tp_endpoint_receive(tp_endpoint *ep, uint64_t now, const tp_addr *from, const uint8_t *data, size_t len)
+{
+    v2_header h;
+    tp_conn *c;
+    if (now > ep->now)
+        ep->now = now;
+    ep->st.rx_packets++;
+    ep->st.rx_bytes += len;
+    cookie_rotate(ep, now);
+    if (len == 0 || len > V2_MAX_PACKET) {
+        ep->st.rx_malformed++;
+        return;
+    }
+    if ((data[0] & 0xC0u) == V2_FORM_SHORT) {
+        uint64_t dcid;
+        if (v2_peek_dcid(data, len, &dcid) != 0) {
+            ep->st.rx_malformed++;
+            return;
+        }
+        c = find_cid(ep, dcid); /* before any parsing or crypto */
+        if (c == NULL) {
+            ep->st.rx_unknown_cid++;
+            return;
+        }
+        if (v2_parse_header(data, len, &h) != 0) {
+            ep->st.rx_malformed++;
+            return;
+        }
+        conn_receive_short(c, now, from, data, len, &h);
+        ep_gc(ep);
+        return;
+    }
+    if (v2_parse_header(data, len, &h) != 0) {
+        ep->st.rx_malformed++;
+        return;
+    }
+    if (h.type == V2_PKT_VERSION) {
+        c = find_cid(ep, h.dcid);
+        if (c != NULL && c->initiator && c->state == CS_CLIENT_INITIAL && !version_listed(&h, ep->cfg.version))
+            conn_close_local(c, now, TP_CLOSE_VERSION, "no common version", 17);
+        ep_gc(ep);
+        return;
+    }
+    if (h.version != ep->cfg.version) {
+        ep->st.rx_bad_version++;
+        /* Answer only full-size INITIALs, and with fewer bytes. */
+        if (ep->cfg.accept_incoming && h.type == V2_PKT_INITIAL && len >= V2_INITIAL_SIZE) {
+            uint8_t pkt[TP_STATELESS_MAX];
+            uint32_t v = ep->cfg.version;
+            size_t n = v2_write_version(pkt, sizeof pkt, h.scid, h.dcid, &v, 1);
+            if (n) {
+                stateless_push(ep, from, pkt, n);
+                ep->st.versions_sent++;
+            }
+        }
+        return;
+    }
+    switch (h.type) {
+    case V2_PKT_INITIAL:
+        server_initial(ep, now, from, &h);
+        break;
+    case V2_PKT_RETRY:
+        c = find_cid(ep, h.dcid);
+        if (c != NULL && c->initiator && c->state == CS_CLIENT_INITIAL && c->retries < MAX_RETRIES) {
+            memcpy(c->token, h.token, h.token_len);
+            c->token_len = h.token_len;
+            c->retries++;
+            c->hs_send_now = 1;
+            ep_update(c);
+        }
+        break;
+    case V2_PKT_HANDSHAKE:
+        c = find_cid(ep, h.dcid);
+        if (c != NULL && c->initiator && c->state == CS_CLIENT_INITIAL && c->hs != NULL)
+            client_handshake(c, now, &h);
+        break;
+    default:
+        break;
+    }
+    ep_gc(ep);
+}
+
+/* ---- datagrams out and timers --------------------------------------------------------- */
+
+size_t tp_endpoint_send(tp_endpoint *ep, uint64_t now, uint8_t *out, size_t cap, tp_addr *to)
+{
+    if (now > ep->now)
+        ep->now = now;
+    if (cap < V2_MAX_PACKET)
+        return 0;
+    if (ep->stl_n) {
+        tp_stateless *s = &ep->stl[ep->stl_head];
+        size_t n = s->len;
+        memcpy(out, s->b, n);
+        *to = s->to;
+        ep->stl_head = (ep->stl_head + 1u) % TP_STATELESS_Q;
+        ep->stl_n--;
+        ep->st.tx_packets++;
+        ep->st.tx_bytes += n;
+        return n;
+    }
+    while (ep->ready_head != NULL) {
+        tp_conn *c = ep->ready_head;
+        int hs = c->state == CS_SERVER_HANDSHAKE;
+        size_t n = conn_produce(c, now, out, cap, to);
+        if (n) {
+            if (hs) {
+                ep->st.tx_packets++;
+                ep->st.tx_bytes += n;
+            }
+            /* round robin: let others go before this one sends again */
+            if (c->in_ready) {
+                ready_remove(c);
+                ep_ready(c);
+            }
+            update_timer(c);
+            ep_gc(ep);
+            return n;
+        }
+        ready_remove(c);
+        update_timer(c);
+    }
+    ep_gc(ep);
+    return 0;
+}
+
+uint64_t tp_endpoint_next_timeout(const tp_endpoint *ep)
+{
+    if (ep->stl_n || ep->ready_head != NULL)
+        return ep->now;
+    return ep->nheap ? ep->heap[0]->deadline : UINT64_MAX;
+}
+
+void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now)
+{
+    tp_conn *batch = NULL, *c;
+    if (now > ep->now)
+        ep->now = now;
+    cookie_rotate(ep, now);
+    while (ep->nheap && ep->heap[0]->deadline <= now) {
+        c = ep->heap[0];
+        heap_remove(ep, c);
+        c->tnext = batch;
+        batch = c;
+    }
+    while (batch != NULL) {
+        c = batch;
+        batch = c->tnext;
+        c->tnext = NULL;
+        if (c->state == CS_DEAD)
+            continue;
+        conn_on_timer(c, now);
+        ep_update(c);
+    }
+    ep_gc(ep);
+}
