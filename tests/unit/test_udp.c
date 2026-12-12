@@ -623,7 +623,7 @@ static void test_transport_loopback(unsigned flags, unsigned shards)
     done_ctx dc;
     int i, j, ok = 1;
     long long t0;
-    char what[96];
+    char what[192];
 
     snprintf(what, sizeof what, "transport over 127.0.0.1 through the %s loop: %d connections%s%s", loop_backend(),
              NCLI_EP * CONNS_PER_EP, flags & UDP_RECV_GRO ? " (GRO sockets)" : "",
