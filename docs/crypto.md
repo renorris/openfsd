@@ -1,0 +1,224 @@
+# Cryptography
+
+This page covers the primitives and the handshake behind the v2 transport: what openfsd uses, where it
+comes from, the key file and join-link formats, and notes for anyone reviewing it. The FSD (v1)
+protocol is unchanged and uses none of this.
+
+Status: the code is in `src/crypto/` and `src/app/keys.c`, with tests. Nothing on the network uses it
+yet; the UDP transport and the v2 server come later.
+
+## Primitives
+
+| Primitive | Standard | Implementation | openfsd API |
+|---|---|---|---|
+| ChaCha20-Poly1305 AEAD | RFC 8439 | Monocypher `crypto_aead_init_ietf` + `crypto_aead_write`/`read`, one message per context | `aead_seal`, `aead_open` (Noise nonce), `aead_seal_ietf`, `aead_open_ietf` (any 12-byte nonce) |
+| X25519 | RFC 7748 | Monocypher `crypto_x25519`, `crypto_x25519_public_key` | `x25519_public`, `x25519_shared` (fails on an all-zero result) |
+| Ed25519 (pure, SHA-512) | RFC 8032 | Monocypher `optional/monocypher-ed25519` | `ed25519_keypair`, `ed25519_sign`, `ed25519_verify` |
+| BLAKE2b | RFC 7693 | Monocypher `crypto_blake2b*` | `blake2b`, `blake2b_cat` |
+| HMAC-BLAKE2b | RFC 2104, block 128 | ours, over Monocypher's BLAKE2b | `hmac_blake2b`, `hmac_blake2b_cat` |
+| Noise HKDF | Noise rev. 34 section 4.3 | ours | `noise_hkdf` |
+| Cookie MAC | keyed BLAKE2b, 16-byte output | Monocypher | `cookie_mac` |
+| Randomness | OS CSPRNG | `crypto_random` (`/dev/urandom` or `BCryptGenRandom`), unchanged | `noise_keypair_generate` |
+
+Monocypher 4.0.3 is vendored in `third_party/monocypher/` (version, source, checksums and licence in its
+README). It is the only third-party crypto code, and only `src/crypto/aead.c` includes it. Version 4.0.3
+fixes a timing leak in EdDSA signing; do not go back to an older release.
+
+The AEAD nonce for `aead_seal`/`aead_open` is Noise's: 4 zero bytes followed by the 64-bit counter
+`n`, little-endian. RFC 8439's test vector in appendix A.5 uses exactly that layout and is one of the
+unit tests.
+
+## Noise handshake
+
+Protocol name: **`Noise_IK_25519_ChaChaPoly_BLAKE2b`** (Noise specification revision 34).
+
+```
+IK:
+  <- s
+  ...
+  -> e, es, s, ss
+  <- e, ee, se
+```
+
+- **BLAKE2b, not BLAKE2s.** Earlier plans named BLAKE2s. Monocypher provides BLAKE2b only, and Noise
+  defines both, so the protocol uses BLAKE2b (HASHLEN 64). Cipher keys are the first 32 bytes of each
+  HKDF output, as the specification says for 64-byte hashes. The name is 33 bytes, so `h` starts as
+  the name zero-padded to 64 bytes.
+- **Message sizes.** Message 1 is the payload plus 96 bytes (ephemeral 32, encrypted static 32+16,
+  payload tag 16). Message 2 is the payload plus 48 bytes. No message exceeds 65535 bytes. v2 packets
+  are at most 1200 bytes, so in practice the payload limit comes from the transport.
+- **Prologue.** Both sides must pass the same prologue. The transport should put its version and
+  anything else both sides already know (such as the connection IDs) there, so a mismatch fails the
+  handshake.
+- **All-zero DH results are fatal.** `x25519_shared` returns an error when the peer's key is a
+  low-order point, and the handshake fails. Noise allows this check; it rejects keys that would
+  otherwise contribute nothing to the session key.
+- **Errors.** A call rejected for its arguments (wrong role or step, a buffer too small, a message of
+  impossible length) leaves the handshake as it was. Any other failure (a tag mismatch, an all-zero DH
+  result, no randomness) wipes the handshake, which then fails every call. A failed read never leaves
+  plaintext in the caller's payload buffer.
+- **Split.** `noise_ik_split` gives each side a send and a receive key and wipes the handshake. Read
+  the handshake hash (`noise_ik_handshake_hash`) before splitting if you need it for channel binding.
+  Transport messages start at nonce 0 in each direction; the v2 transport uses the packet number as the
+  nonce, which must never repeat under one key.
+- **What IK gives.** The client must know the server's static key before it connects (from a join link
+  or a signed server list). Message 1 authenticates the client to the server and encrypts the client's
+  static key; message 2 authenticates the server. Payloads in message 1 have forward secrecy only
+  against the client's key being compromised later, not the server's (Noise section 7.7), so message 1
+  payloads should carry only what the handshake needs.
+- **Replay.** Message 1 has no freshness of its own: replayed to the server, it is accepted again. The
+  server answers with a new ephemeral key, so the replayed session shares no keys with the original and
+  the attacker can do nothing with it, but the server must not act on a message 1 payload (such as a
+  login) until the session has proved it is live. The transport's cookie exchange and a timestamp in
+  the payload (as WireGuard does) are the planned defences; the unit tests pin this behaviour.
+
+The unit tests run both official vectors for this protocol name, from cacophony and snow (handshake
+and transport messages, plus the handshake hash in cacophony's).
+
+## Stateless cookies
+
+`cookie_mac(out16, key32, data, len)` is BLAKE2b keyed with a 32-byte server secret, with a 16-byte
+output. The transport will MAC the client's address and a coarse timestamp so it can check a returned
+cookie without keeping state. Compare cookies with `crypto_ct_equal`, and rotate the secret
+periodically.
+
+## Key files
+
+Long-lived private keys live in small text files, created on first use by
+`keys_load_or_create_static` (the server's X25519 Noise key) and `keys_load_or_create_identity` (an
+Ed25519 device key):
+
+```
+# openfsd x25519 key. Keep this file secret.
+# public: <43-character public key>
+openfsd-x25519-v1 <43-character private key>
+```
+
+The Ed25519 form is the same with `ed25519`, and stores the 32-byte seed. Keys are written as
+unpadded base64url. Comment and blank lines are ignored; the `# public:` line is for people and is
+never trusted (the public key is always derived from the private one).
+
+- A new key is written to `<path>.new`, flushed to disk, then hard-linked into place, which fails if
+  the file already exists. A crash never leaves a half-written key, and two processes creating the same
+  key at once end up using one key. On filesystems without hard links it falls back to a rename.
+- On POSIX the file is created mode 0600, and a key file that group or others can read is refused,
+  as ssh does (`chmod 600` it). Container secret mounts must use mode 0400 or 0600.
+- On Windows the file inherits its directory's ACL: keep the data directory private. Moving keys to
+  DPAPI or the OS keychain is left for later.
+- A file that is malformed or holds the wrong kind of key is an error and is never overwritten.
+
+## Public key text and join links
+
+A public key in text is 43 characters of unpadded base64url (RFC 4648 section 5), in canonical form:
+`+`, `/`, `=` and non-zero spare bits in the last character are rejected, so each key has exactly one
+text form.
+
+A join link names a server and pins its Noise static key:
+
+```
+openfsd://<host>:<port>#<server public key>
+```
+
+- `host` is a DNS name, an IPv4 address, or an IPv6 address in brackets (`[2001:db8::1]`).
+- `port` (1-65535, no leading zeros) is required.
+- One `/` may come before the `#`; the scheme is case-insensitive. User info, paths, queries and
+  anything after the key are rejected.
+
+Example (the key is the bytes 0x00 to 0x1f):
+
+```
+openfsd://fsd.example.org:6809#AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8
+```
+
+Since the key sits in the fragment, browsers and proxies never send it to a server. A client that
+follows a link should refuse a server that proves a different key; it should not fall back to
+trusting the first key it sees.
+
+## Constant-time review notes
+
+C promises nothing about timing, so this is a review of the source, not a guarantee. Everything that
+handles secrets runs in time that depends only on public lengths, and secret data never selects a
+branch, a loop count or a memory address.
+
+**Monocypher** (4.0.3, as used):
+
+- ChaCha20, Poly1305 and BLAKE2b are add-rotate-xor and multiply code with no tables and no
+  data-dependent branches. Poly1305 relies on 32x32-to-64-bit multiplies being constant time, which
+  holds on x86-64 and AArch64, the platforms openfsd targets.
+- X25519 uses a Montgomery ladder with masked conditional swaps (`fe_cswap`).
+- Ed25519 signing uses a fixed-base comb whose table lookup reads every entry and selects with masks
+  (`lookup_add`, `fe_ccopy`). 4.0.3 makes those masks `volatile` and unrolls the copy because a
+  compiler was seen turning the selection into a secret-dependent branch or pointer swap.
+- Ed25519 verification (`ge_frombytes_neg_vartime`, the sliding-window double scalar multiply) is
+  variable time, which is fine because every input is public.
+- The AEAD tag check is `crypto_verify16` (xor-or, then branch-free comparison to zero), and decryption
+  only runs after it passes.
+- `crypto_wipe` zeroes through a `volatile` pointer.
+
+**Our wrappers** (`src/crypto/aead.c`, `noise.c`, `keytext.c`, `src/app/keys.c`):
+
+- `crypto_ct_equal` ORs the XOR of every byte through `volatile` loads, then turns the result into
+  0/1 arithmetically. Its time depends only on `n`.
+- `aead_open` branches on whether the tag matched, which is the public result. On failure it wipes
+  the output buffer.
+- `x25519_shared` checks for an all-zero result with `crypto_ct_equal` and branches on that. Whether
+  the result is zero depends only on the peer's public key, so this reveals nothing about the private
+  key.
+- `noise.c` branches only on role, step, lengths, DH results that are zero (public, as above) and tag
+  results (public). It uses no tables. HKDF intermediates, DH outputs, temporary cipher keys and the
+  split outputs are wiped after use. The handshake is wiped on failure and on split, and the ephemeral
+  private key as soon as both DHs that use it are done.
+- `keytext.c` has its own base64url codec for 32-byte keys, because `base64_encode`/`base64_decode` in
+  `encode.c` use alphabet tables and branches that are fine for public data but not for private keys.
+  The codec uses masks instead of tables and branches only on whether the whole text was valid. The
+  unit tests cross-check it against `base64_encode`.
+- `keys.c` parses the file by its line structure (the tag, newlines, `#`), which is public. Trimming
+  trailing whitespace compares the last key character with whitespace, and that comparison is always
+  false for a valid file. The file buffer and the decoded key are wiped once used. File I/O happens once
+  at startup, and nothing in it can be timed from the network.
+- `noise_keypair` and `noise_handshake` hold secrets inline. Callers own their copies and must wipe
+  them (`crypto_wipe_mem`) when done; the handshake wipes its own.
+
+**Limits of wiping:** the compiler may leave copies of secrets in registers or spilled to the stack.
+Memory is not locked, so secrets can reach swap, and core dumps can contain them. Turn off core dumps
+for production servers.
+
+## What an external review should check
+
+1. The constant-time properties above in **compiled code**, not just the source: `fe_cswap`,
+   `fe_ccopy`, `lookup_add`, `crypto_verify16` and our `crypto_ct_equal`, for the compilers that build
+   releases (clang on macOS, gcc on Linux, mingw-w64 gcc for Windows) at the flags in the `Makefile`.
+   Monocypher's `tests/ctgrind.c` (in the release tarball) under Valgrind is one way to do it.
+2. `noise.c` against the Noise specification, revision 34, sections 5 and 7.5: the token order, which
+   DH each side computes for `es`/`se`, MixHash of the prologue and of the pre-message `s`, nonce
+   resets in MixKey, and the Split key order.
+3. Nonce use in the transport, once it exists: one key per direction, packet numbers never reused,
+   the replay window, and what happens when the counter nears 2^64 (rekey or close; never wrap).
+4. Replay of message 1 and what the server does before the session is confirmed (see above).
+5. Ed25519 policy: Monocypher's check is cofactorless and accepts small-order and mixed-order public
+   keys (all 10 such Wycheproof cases in the fixture subset verify). Before device keys are registered
+   to accounts, decide whether to reject small-order keys at registration.
+6. Key files: creation races, the permission check, behaviour on unusual filesystems, and the Windows
+   ACL story.
+7. That nothing outside `src/crypto/aead.c` includes Monocypher, and that no code compares secrets
+   with `memcmp`.
+
+## Tests
+
+- `tests/unit/test_aead.c`: RFC 8439 2.8.2 and A.5; RFC 7748 5.2 (including 1 and 1000 iterations)
+  and 6.1, plus low-order points; RFC 8032 7.1 (TEST 1, 2, 3, 1024, SHA(abc)); RFC 7693 appendix A and
+  the appendix E self-test (keyed and unkeyed); the last keyed BLAKE2b KAT entry; HMAC-BLAKE2b and the
+  cookie MAC against Python's `hmac` and `hashlib`; every single-bit change to an AEAD ciphertext, tag
+  and AD rejected; Wycheproof subsets.
+- `tests/unit/test_noise.c`: the cacophony and snow vectors; every single-bit change to either
+  handshake message rejected with nothing left in the payload buffer; wrong server key, wrong
+  prologue, low-order ephemeral; message 1 replay; truncation to every length; the largest payload and
+  one byte over; misuse of roles and order; HKDF against its definition.
+- `tests/unit/test_keys.c`: key text and join links, key file format, creation, mode, refusal of
+  readable files, wrong kinds.
+- `tests/fuzz/fuzz.c`: targets `noise` (both handshake messages), `aead` and `link`. Anything other
+  than the original message must be rejected without leaking plaintext.
+
+Fixtures in `tests/fixtures/crypto/` record their source URL (pinned to a commit) and the SHA-256 of
+the file they were taken from. `tests/fixtures/crypto/extract.py` regenerates them: the Wycheproof files
+keep the first 5 tests for each flag (96-bit nonces only for ChaCha20-Poly1305).

@@ -15,6 +15,10 @@
  * crash exactly; -r replays the saved bytes (targets that draw extra random
  * choices, such as codec, may take a different path on replay).
  *
+ * The crypto targets feed bytes to the receiving side of a fixed Noise IK
+ * handshake (both messages), to aead_open, and to the join-link parser; the
+ * invariant is that nothing but the untouched seed message is ever accepted.
+ *
  * Fuzzing found, and the unit tests now pin: escaped NUL accepted by the JSON
  * reader, invalid UTF-8 from json_put_string, infinite slice_to_double
  * results, UB in buf_put_fixed near 9e15 and UB in fsd_pbh_pack for NaN.
@@ -29,6 +33,9 @@
 #include "core/json.h"
 #include "core/log.h"
 #include "core/slice.h"
+#include "crypto/aead.h"
+#include "crypto/keytext.h"
+#include "crypto/noise.h"
 #include "proto/build.h"
 #include "proto/fsd.h"
 
@@ -46,8 +53,8 @@ void __sanitizer_set_death_callback(void (*cb)(void));
 #define MAX_INPUT (3u * FSD_MAX_LINE + 64u)
 #define MAX_SEEDS 4096
 
-enum { T_FSD, T_JSON, T_NUMBER, T_CODEC, T_COUNT };
-static const char *const TARGET_NAMES[T_COUNT] = {"fsd", "json", "number", "codec"};
+enum { T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_COUNT };
+static const char *const TARGET_NAMES[T_COUNT] = {"fsd", "json", "number", "codec", "noise", "aead", "link"};
 
 typedef struct {
     char *p;
@@ -533,6 +540,151 @@ static void fuzz_codec(const char *data, size_t n)
     }
 }
 
+/* ---- targets: Noise IK, AEAD, join links ------------------------------------ */
+
+/* A fixed handshake, built once: the responder before message 1, the
+ * initiator before message 2, and the two genuine messages (also seeds). */
+static noise_handshake g_res0, g_ini1;
+static uint8_t g_msg1[128], g_msg2[128];
+static size_t g_msg1_n, g_msg2_n;
+static const uint8_t FUZZ_PROLOGUE[] = "openfsd fuzz";
+static const uint8_t FUZZ_P1[] = "client hello";
+static const uint8_t FUZZ_P2[] = "server hello";
+
+static const uint8_t AEAD_KEY[32] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+static const uint8_t AEAD_AD[] = "header";
+static const uint8_t AEAD_PT[] = "position report 51.4775 -0.4614 FL350";
+static uint8_t g_sealed[sizeof AEAD_PT - 1 + AEAD_TAG_LEN];
+
+static void fixed_keypair(noise_keypair *kp, uint8_t fill)
+{
+    uint8_t priv[32];
+    memset(priv, fill, sizeof priv);
+    noise_keypair_from_private(kp, priv);
+}
+
+static void crypto_setup(void)
+{
+    noise_keypair is, ie, rs, re;
+    noise_handshake ini, res;
+    uint8_t got[64];
+    size_t n;
+    fixed_keypair(&is, 0x11);
+    fixed_keypair(&ie, 0x22);
+    fixed_keypair(&rs, 0x33);
+    fixed_keypair(&re, 0x44);
+    if (noise_ik_init(&ini, NOISE_INITIATOR, &is, rs.pub, FUZZ_PROLOGUE, sizeof FUZZ_PROLOGUE) != 0 ||
+        noise_ik_init(&res, NOISE_RESPONDER, &rs, NULL, FUZZ_PROLOGUE, sizeof FUZZ_PROLOGUE) != 0)
+        fail("noise setup", __LINE__);
+    noise_ik_set_ephemeral(&ini, &ie);
+    noise_ik_set_ephemeral(&res, &re);
+    g_res0 = res;
+    if (noise_ik_write_message(&ini, FUZZ_P1, sizeof FUZZ_P1, g_msg1, sizeof g_msg1, &g_msg1_n) != 0)
+        fail("noise setup", __LINE__);
+    g_ini1 = ini;
+    if (noise_ik_read_message(&res, g_msg1, g_msg1_n, got, sizeof got, &n) != 0 ||
+        noise_ik_write_message(&res, FUZZ_P2, sizeof FUZZ_P2, g_msg2, sizeof g_msg2, &g_msg2_n) != 0 ||
+        noise_ik_read_message(&ini, g_msg2, g_msg2_n, got, sizeof got, &n) != 0)
+        fail("noise setup", __LINE__);
+    aead_seal(AEAD_KEY, 7, AEAD_AD, sizeof AEAD_AD, AEAD_PT, sizeof AEAD_PT - 1, g_sealed,
+              g_sealed + sizeof AEAD_PT - 1);
+}
+
+static int all_bytes(const uint8_t *p, size_t n, uint8_t v)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (p[i] != v)
+            return 0;
+    return 1;
+}
+
+static void fuzz_noise(const char *data, size_t n)
+{
+    static uint8_t payload[MAX_INPUT];
+    const uint8_t *msg = (const uint8_t *)data;
+    noise_handshake hs;
+    size_t cap = rnd(4) == 0 ? rnd(n + 1) : sizeof payload, plen = 12345;
+    int r, second = (int)rnd(2);
+
+    /* Message 1 to the responder, or message 2 to the initiator. */
+    hs = second ? g_ini1 : g_res0;
+    memset(payload, 0xa5, sizeof payload);
+    r = noise_ik_read_message(&hs, msg, n, payload, cap, &plen);
+    if (r == 0) {
+        const uint8_t *want = second ? g_msg2 : g_msg1;
+        size_t want_n = second ? g_msg2_n : g_msg1_n;
+        const uint8_t *want_p = second ? FUZZ_P2 : FUZZ_P1;
+        g_accept[T_NOISE]++;
+        CHECK(n == want_n && memcmp(msg, want, n) == 0);
+        CHECK(plen == want_n - (second ? NOISE_IK_MSG2_OVERHEAD : NOISE_IK_MSG1_OVERHEAD));
+        CHECK(memcmp(payload, want_p, plen) == 0);
+        CHECK(second ? noise_ik_complete(&hs) : noise_ik_remote_static(&hs) != NULL);
+    } else {
+        size_t over = second ? NOISE_IK_MSG2_OVERHEAD : NOISE_IK_MSG1_OVERHEAD;
+        CHECK(r == -1);
+        CHECK(!noise_ik_complete(&hs));
+        /* No plaintext escapes: the buffer is untouched or wiped. */
+        if (n >= over && n - over <= cap) {
+            size_t i;
+            for (i = 0; i < n - over; i++)
+                CHECK(payload[i] == 0xa5 || payload[i] == 0);
+        } else {
+            CHECK(all_bytes(payload, n < sizeof payload ? n : sizeof payload, 0xa5));
+        }
+    }
+}
+
+static void fuzz_aead(const char *data, size_t n)
+{
+    static uint8_t buf[MAX_INPUT], out[MAX_INPUT];
+    const uint8_t *in = (const uint8_t *)data;
+    size_t len;
+    int r, in_place = (int)rnd(2);
+    if (n < AEAD_TAG_LEN) {
+        uint8_t tag[AEAD_TAG_LEN] = {0};
+        memcpy(tag, in, n);
+        CHECK(aead_open(AEAD_KEY, 7, AEAD_AD, sizeof AEAD_AD, NULL, 0, tag, NULL) == -1);
+        return;
+    }
+    len = n - AEAD_TAG_LEN;
+    memcpy(buf, in, len);
+    memset(out, 0xa5, len);
+    r = aead_open(AEAD_KEY, rnd(8) == 0 ? rnd64() : 7, AEAD_AD, sizeof AEAD_AD, buf, len, in + len,
+                  in_place ? buf : out);
+    if (r == 0) {
+        g_accept[T_AEAD]++;
+        CHECK(n == sizeof g_sealed && memcmp(in, g_sealed, n) == 0);
+        CHECK(memcmp(in_place ? buf : out, AEAD_PT, len) == 0);
+    } else {
+        CHECK(r == -1);
+        CHECK(all_bytes(in_place ? buf : out, len, 0));
+    }
+}
+
+static void fuzz_link(const char *data, size_t n)
+{
+    joinlink jl, back;
+    char text[JOINLINK_MAX + 1];
+    int r = joinlink_parse(slice_make(data, n), &jl), m;
+    uint8_t key[32];
+    if (r != 0) {
+        CHECK(r == -1 && jl.port == 0 && jl.host[0] == '\0');
+    } else {
+        g_accept[T_LINK]++;
+        CHECK(jl.port > 0 && strlen(jl.host) > 0 && strlen(jl.host) <= JOINLINK_HOST_MAX);
+        m = joinlink_format(text, sizeof text, jl.host, jl.port, jl.pub);
+        CHECK(m > 0 && (size_t)m <= JOINLINK_MAX && (size_t)m <= n);
+        CHECK(joinlink_parse(slice_make(text, (size_t)m), &back) == 0);
+        CHECK(strcmp(back.host, jl.host) == 0 && back.port == jl.port && memcmp(back.pub, jl.pub, 32) == 0);
+    }
+    if (key_text_parse(slice_make(data, n), key) == 0) {
+        char kt[KEY_TEXT_LEN + 1];
+        key_text_format(kt, key);
+        CHECK(n == KEY_TEXT_LEN && memcmp(kt, data, n) == 0);
+    }
+}
+
 /* ---- corpus and mutation --------------------------------------------------- */
 
 static void add_seed(int target, const char *p, size_t n)
@@ -620,6 +772,23 @@ static void builtin_seeds(void)
         add_seed_cstr(T_CODEC, nums[i]);
     }
     add_seed_cstr(T_FSD, "$CQA:B:CAPS\r\n#TMA:B:x\n\r\n@S:N1:1200:1:40.6:-73.7:100:0:0:0\r\n");
+
+    crypto_setup();
+    add_seed(T_NOISE, (const char *)g_msg1, g_msg1_n);
+    add_seed(T_NOISE, (const char *)g_msg2, g_msg2_n);
+    add_seed(T_AEAD, (const char *)g_sealed, sizeof g_sealed);
+    {
+        char link[JOINLINK_MAX + 1];
+        noise_keypair kp;
+        static const char *const hosts[] = {"fsd.example.org", "192.0.2.1", "2001:db8::1", "a-b.c"};
+        fixed_keypair(&kp, 0x55);
+        for (i = 0; i < sizeof hosts / sizeof hosts[0]; i++) {
+            int m = joinlink_format(link, sizeof link, hosts[i], (uint16_t)(6809 + i), kp.pub);
+            if (m > 0)
+                add_seed(T_LINK, link, (size_t)m);
+        }
+        add_seed_cstr(T_LINK, "OPENFSD://[::ffff:192.0.2.1]:1/#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    }
 }
 
 static const char *const DICT[] = {
@@ -627,6 +796,7 @@ static const char *const DICT[] = {
     "{\"a\":", "[", "]", "{", "}", ",", "-", "+", ".", "e", "E", "1e999", "999999999999999999999",
     "nan", "inf", "#AP", "#AA", "$CQ", "$CR", "#TM", "$FP", "@", "%", "^", "'", "SERVER", "*S", "@49999",
     "\xff", "\xc3\xa9", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe0\x80\x80", "\x1b[31m", "true", "null",
+    "openfsd://", "[", "]:", "#", "/#", "-_", "::",
 };
 
 static const char INTERESTING[] = ":\r\n\0\\\"{}[],-+.eEu0123456789@#$%^'\x7f\x80\xc3\xff";
@@ -721,6 +891,9 @@ static void run_target(int target, const char *p, size_t n)
     case T_FSD: fuzz_fsd(p, n); break;
     case T_JSON: fuzz_json(p, n); break;
     case T_NUMBER: fuzz_number(p, n); break;
+    case T_NOISE: fuzz_noise(p, n); break;
+    case T_AEAD: fuzz_aead(p, n); break;
+    case T_LINK: fuzz_link(p, n); break;
     default: fuzz_codec(p, n); break;
     }
 }
@@ -742,7 +915,7 @@ static int replay(const char *target, const char *path)
         if (strcmp(target, TARGET_NAMES[t]) == 0)
             break;
     if (fp == NULL || t == T_COUNT) {
-        fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec <file>\n");
+        fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link <file>\n");
         if (fp)
             fclose(fp);
         return 2;
@@ -751,6 +924,7 @@ static int replay(const char *target, const char *path)
     fclose(fp);
     g_target = t;
     g_rng = 0x9E3779B97F4A7C15ull;
+    crypto_setup();
     run_target(t, g_input, g_input_n);
     printf("fuzz: replay of %s passed\n", path);
     return 0;
@@ -794,8 +968,10 @@ int main(int argc, char **argv)
 #endif
     g_seed = seed;
     g_rng = seed * 0x9E3779B97F4A7C15ull + 1u;
-    printf("fuzz: seed %llu, %llu s, %llu iterations max (0 = no limit), seeds fsd=%zu json=%zu number=%zu codec=%zu\n", seed,
-           seconds, max_iter, g_nseeds[T_FSD], g_nseeds[T_JSON], g_nseeds[T_NUMBER], g_nseeds[T_CODEC]);
+    printf("fuzz: seed %llu, %llu s, %llu iterations max (0 = no limit), seeds", seed, seconds, max_iter);
+    for (t = 0; t < T_COUNT; t++)
+        printf(" %s=%zu", TARGET_NAMES[t], g_nseeds[t]);
+    printf("\n");
     fflush(stdout);
 
     for (g_iter = 0; max_iter == 0 || g_iter < max_iter; g_iter++) {

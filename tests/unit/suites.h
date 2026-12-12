@@ -7,6 +7,9 @@
     X(buf)          \
     X(proto)        \
     X(crypto)       \
+    X(aead)         \
+    X(noise)        \
+    X(keys)         \
     X(net)          \
     X(http)         \
     X(registry)     \
