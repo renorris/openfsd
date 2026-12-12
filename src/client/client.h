@@ -1,0 +1,201 @@
+/* The v2 client core: one v2 session on top of the transport (src/transport).
+ *
+ * What it does for its owner (a pilot client, the FSD link adapter, a
+ * benchmark):
+ *   - connect to a server pinned by its static key (a join link, or an
+ *     address plus key), with failover across a list of servers;
+ *   - log in (password or token) over the reliable channel, and resume the
+ *     same session after a drop or a failover with the server's resume
+ *     token (falling back to a normal login when the token is refused);
+ *   - send the own aircraft's state: every simulator frame goes through
+ *     the sender filter (src/v2/filter.h) driven by the server's DEMAND, and
+ *     what the filter fires leaves as a STATE datagram; if the newest state
+ *     is lost, the next frame sends the current state in full (latest-state
+ *     reliability: a copy of the lost one would be stale);
+ *   - keep a local view of everyone the server binds (handle -> session id,
+ *     label, kind, models with delta baselines) and show each with
+ *     convergence blending (v2_blend);
+ *   - send and receive the reliable catalog (docs/protocol-v2.md): the
+ *     owner sends any message with v2c_send (its `from` is filled in) and
+ *     gets every message the core does not consume as V2C_EV_MESSAGE;
+ *   - network time (the server's clock, from the transport's time sync).
+ *
+ * Like the transport it is pure and time-injected: `now` is the endpoint's
+ * clock in microseconds (tp_driver_now() on a real socket). It owns no
+ * socket: drive v2c_endpoint() with a tp_driver (v2c_attach does that) or a
+ * simulated network, and call v2c_poll at the time it asks for. Several
+ * clients may share one endpoint (a benchmark): create the endpoint with
+ * v2c_dispatch as its tp_config.on_event and pass it in the config.
+ * Single thread: all calls for one client (and its endpoint) from one
+ * thread.
+ *
+ *     v2c_config cfg;
+ *     v2c_config_defaults(&cfg);
+ *     v2c_config_link(&cfg, "openfsd://host:6810#key");   (resolves the host)
+ *     cfg.cid = 1000; cfg.secret = "..."; cfg.label = "DLH123"; ...
+ *     cfg.on_event = on_event;
+ *     v2c *c = v2c_new(&cfg, now);
+ *     v2c_start(c, now);
+ *     each frame:  v2c_set_own(c, &truth, now);
+ *     each pass:   next = v2c_poll(c, now);
+ */
+#ifndef OPENFSD_CLIENT_CLIENT_H
+#define OPENFSD_CLIENT_CLIENT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "crypto/noise.h"
+#include "net/loop.h"
+#include "transport/transport.h"
+#include "v2/filter.h"
+#include "v2/motion.h"
+#include "v2/msg.h"
+#include "v2/state.h"
+
+#define V2C_MAX_SERVERS 8
+
+typedef struct v2c v2c;
+
+/* Someone in view: bound by the server (HANDLE_BIND), updated by STATE. */
+typedef struct {
+    uint32_t handle;
+    uint64_t session;
+    uint8_t kind;              /* V2_ROLE_* */
+    uint8_t flags;             /* V2_BIND_* (bit 0: verified controller) */
+    char label[V2_LABEL_MAX + 1];
+    uint32_t cid;
+    uint8_t rating;
+    uint32_t sim_type;
+    char aircraft[17];
+    char real_name[65];
+    int have_state;            /* m and blend are valid */
+    v2_motion m;               /* newest state */
+    v2_blend blend;            /* convergence from what was shown */
+    v2_hist hist;              /* delta baselines */
+    uint32_t last_ms;          /* network time of the newest state's arrival */
+    unsigned long long updates;
+    void *user;                /* the owner's */
+} v2c_aircraft;
+
+typedef enum {
+    V2C_EV_ONLINE = 1,   /* logged in (resumed: same session as before) */
+    V2C_EV_LOGIN_FAILED, /* code, text; the client stops (no retry) */
+    V2C_EV_MESSAGE,      /* msg: a reliable message the core did not consume */
+    V2C_EV_BIND,         /* ac: new, or its identity changed (label, flags, type) */
+    V2C_EV_UNBIND,       /* ac: leaving the view (freed after the event); code = V2_UNBIND_* */
+    V2C_EV_STATE,        /* ac: a newer state arrived */
+    V2C_EV_DEMAND,       /* the server changed the own aircraft's demand (v2c_demand) */
+    V2C_EV_OFFLINE,      /* connection lost; code 1 if the core will reconnect and resume */
+    V2C_EV_KILLED,       /* KILL from the server or a supervisor: text = reason; stopped */
+    V2C_EV_FAILOVER      /* the transport moved to servers[code] */
+} v2c_event_type;
+
+typedef struct {
+    v2c_event_type type;
+    const v2_msg *msg;
+    v2c_aircraft *ac;
+    uint64_t session;          /* ONLINE: own id */
+    int code;                  /* LOGIN_FAILED: V2_EC_*; UNBIND: reason; OFFLINE: will retry */
+    int resumed;               /* ONLINE */
+    const char *text;          /* LOGIN_FAILED, KILLED, OFFLINE: reason (not NUL-free guaranteed) */
+} v2c_event;
+
+typedef void (*v2c_event_fn)(void *ud, v2c *c, const v2c_event *ev);
+
+typedef struct {
+    tp_peer servers[V2C_MAX_SERVERS]; /* address + pinned static key, in failover order */
+    size_t nservers;
+    /* login */
+    uint8_t role;              /* V2_ROLE_PILOT (default), ATC, OBSERVER */
+    uint32_t cid;
+    uint8_t auth;              /* V2_AUTH_PASSWORD (default) or V2_AUTH_TOKEN */
+    const char *secret;        /* password or token (copied) */
+    const char *label;         /* callsign (copied) */
+    const char *real_name;
+    uint8_t rating;            /* requested (pilots: 1) */
+    uint32_t sim_type;
+    const char *client_name;   /* CLIENT_INFO */
+    uint32_t client_version;
+    /* behaviour */
+    int reconnect;             /* resume after a drop (1) */
+    uint64_t reconnect_min_us; /* first retry delay (500 ms), doubling */
+    uint64_t reconnect_max_us; /* (8 s) */
+    size_t max_aircraft;       /* view size limit (8192); further binds are ignored */
+    /* endpoint: shared (on_event = v2c_dispatch), or NULL for an own one */
+    tp_endpoint *endpoint;
+    const tp_config *tp;       /* own endpoint: base config (NULL: defaults) */
+    void (*random)(void *ud, void *out, size_t n); /* own endpoint (NULL: CSPRNG) */
+    void *random_ud;
+    v2c_event_fn on_event;
+    void *ud;
+} v2c_config;
+
+void v2c_config_defaults(v2c_config *c);
+/* Add the server a join link names (openfsd://host:port#key) to
+ * cfg->servers; the host is resolved here (blocking). 0, or -1 (malformed,
+ * unresolvable, or the list is full). */
+int v2c_config_link(v2c_config *cfg, const char *link);
+/* Add an address ("1.2.3.4:6810", "[::1]:6810", or a host name) with a
+ * pinned key in key text (docs/crypto.md). 0 or -1. */
+int v2c_config_server(v2c_config *cfg, const char *hostport, const char *key_text);
+
+v2c *v2c_new(const v2c_config *cfg, uint64_t now);
+void v2c_free(v2c *c);
+/* Connect and log in. 0, or -1 (no servers, or the endpoint is full). */
+int v2c_start(v2c *c, uint64_t now);
+/* Log off and close (the session ends on the server; no resume). */
+void v2c_stop(v2c *c, uint64_t now);
+
+tp_endpoint *v2c_endpoint(v2c *c);
+/* Run what is due at now (reconnects, resending the newest own state);
+ * returns when to call again (endpoint timers are the endpoint's). */
+uint64_t v2c_poll(v2c *c, uint64_t now);
+/* tp_config.on_event of an endpoint shared by several clients. */
+void v2c_dispatch(void *ud, const tp_event *ev);
+
+/* Real socket: open a UDP socket and a tp_driver on loop l for the own
+ * endpoint. Then call v2c_service after every loop pass, and wait at most
+ * v2c_timeout_ms. 0 or -1. */
+int v2c_attach(v2c *c, loop *l);
+void v2c_service(v2c *c);
+int v2c_timeout_ms(v2c *c, int max_ms);
+
+/* Online: logged in and connected. */
+int v2c_online(const v2c *c);
+uint64_t v2c_session(const v2c *c);   /* own session id (0 before the first login) */
+const char *v2c_label(const v2c *c);
+/* Network time in ms at now (the server's clock once synchronized). */
+uint32_t v2c_network_ms(const v2c *c, uint64_t now);
+int v2c_time_valid(const v2c *c);
+
+/* Send a reliable message. Fields naming the sender (from) are set by the
+ * core. 0, or -1 (offline, invalid, or the send buffer is full). */
+int v2c_send(v2c *c, v2_msg *m);
+/* Convenience: private text to a session; text to frequencies. */
+int v2c_text_to(v2c *c, uint64_t session, const char *text);
+
+/* One simulator frame of the own aircraft: truth->t0 is ignored (the core
+ * stamps network time), every other term filled in (see v2_filter_step).
+ * Returns 1 if a STATE was queued, 0 if the filter held it, -1 offline. */
+int v2c_set_own(v2c *c, const v2_motion *truth, uint64_t now);
+/* The demand in force for the own aircraft (tier A until told). */
+const v2_demand *v2c_demand(const v2c *c);
+
+/* The view. */
+v2c_aircraft *v2c_find_handle(v2c *c, uint32_t handle);
+v2c_aircraft *v2c_find_session(v2c *c, uint64_t session);
+size_t v2c_count(const v2c *c);
+/* Visit everyone in view (no binds or unbinds from fn). */
+void v2c_each(v2c *c, void (*fn)(void *ctx, v2c_aircraft *ac), void *ctx);
+/* What to show for ac at now (blended). -1 before its first state. */
+int v2c_pose(const v2c *c, const v2c_aircraft *ac, uint64_t now, v2_pose *out);
+
+typedef struct {
+    unsigned long long states_sent, states_resent, states_rx, records_rx, records_dropped;
+    unsigned long long binds, unbinds, messages_rx, messages_tx, demands_rx;
+    unsigned long long logins, resumes, reconnects;
+} v2c_stats;
+void v2c_get_stats(const v2c *c, v2c_stats *out);
+
+#endif
