@@ -476,7 +476,139 @@ static tp_endpoint *make_ep(tp_config *cfg, const noise_keypair *kp, int server,
     return tp_endpoint_new(cfg, tp_driver_now());
 }
 
-static void test_transport_loopback(void)
+/* ---- Linux offloads (GSO on send, GRO on receive) ------------------------- */
+
+static void fill_dgram(uint8_t *p, size_t n, unsigned id)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        p[i] = (uint8_t)(id * 7u + i);
+}
+
+static int check_dgram(const uint8_t *p, size_t n, unsigned id)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (p[i] != (uint8_t)(id * 7u + i))
+            return 0;
+    return 1;
+}
+
+/* Receive `want` datagrams from u, splitting coalesced buffers; checks
+ * sizes and bytes in send order. Returns how many matched. */
+static int recv_split(udp_sock *u, uint8_t *bufs, size_t cap, int nbufs, const size_t *sizes, const unsigned *ids,
+                      int want, int *coalesced)
+{
+    udp_msg m[UDP_BATCH];
+    long long until = loop_now_ms() + 2000;
+    int got = 0, ok = 0, i;
+    while (got < want && loop_now_ms() < until) {
+        int r;
+        for (i = 0; i < nbufs; i++) {
+            m[i].buf = bufs + (size_t)i * cap;
+            m[i].cap = cap;
+        }
+        r = udp_recv_batch(u, m, nbufs);
+        if (r < 0)
+            return -1;
+        for (i = 0; i < r; i++) {
+            size_t off = 0, seg = m[i].seg ? m[i].seg : m[i].len;
+            if (m[i].seg)
+                (*coalesced)++;
+            while (off < m[i].len && got < want) {
+                size_t n = m[i].len - off < seg ? m[i].len - off : seg;
+                ok += n == sizes[got] && check_dgram(m[i].buf + off, n, ids[got]);
+                got++;
+                off += n;
+            }
+        }
+    }
+    return ok;
+}
+
+static void test_offload(void)
+{
+    enum { N = 60 };
+    static uint8_t out[N][1200], big[4][UDP_GRO_BUF];
+    static udp_msg m[N];
+    size_t sizes_b[N], sizes_c[N];
+    unsigned ids_b[N], ids_c[N];
+    int nb = 0, nc = 0, i, sent = 0, coalesced = 0;
+    udp_sock a, b, c;
+    T_CASE("udp segmentation offload: runs to one address arrive as separate datagrams, in order");
+    T_EQ_INT(udp_open(&a, "127.0.0.1", 0, 0), 0);
+    T_EQ_INT(udp_open(&b, "127.0.0.1", 0, 0), 0);
+    T_EQ_INT(udp_open(&c, "127.0.0.1", 0, UDP_RECV_GRO), 0);
+#ifdef __linux__
+    T_ASSERT(a.feat & UDP_FEAT_GSO);
+    T_ASSERT(c.feat & UDP_FEAT_GRO);
+    T_ASSERT(!(b.feat & UDP_FEAT_GRO));
+#else
+    T_EQ_INT(a.feat, 0);
+    T_EQ_INT(c.feat, 0);
+#endif
+    /* Runs of equal sizes with a shorter last one, a size change, two
+     * destinations interleaved, and singles. */
+    for (i = 0; i < N; i++) {
+        size_t len = i < 20 ? 300 : i == 20 ? 120 : i < 35 ? 1200 : i < 50 ? (size_t)(i % 2 ? 200 : 64) : 500;
+        int to_c = i >= 35 && i < 50 && (i % 2) == 0;
+        fill_dgram(out[i], len, (unsigned)i);
+        m[i].buf = out[i];
+        m[i].len = len;
+        T_EQ_INT(udp_addr_parse(&m[i].addr, "127.0.0.1", udp_local_port(to_c ? &c : &b)), 0);
+        if (to_c) {
+            sizes_c[nc] = len;
+            ids_c[nc++] = (unsigned)i;
+        } else {
+            sizes_b[nb] = len;
+            ids_b[nb++] = (unsigned)i;
+        }
+    }
+    {
+        long long until = loop_now_ms() + 2000;
+        while (sent < N && loop_now_ms() < until) {
+            int r = udp_send_batch(&a, m + sent, N - sent > UDP_BATCH ? UDP_BATCH : N - sent);
+            T_ASSERT(r >= 0);
+            sent += r;
+        }
+    }
+    T_EQ_INT(sent, N);
+    T_EQ_INT(recv_split(&b, big[0], UDP_GRO_BUF, 4, sizes_b, ids_b, nb, &coalesced), nb);
+    T_EQ_INT(coalesced, 0); /* b did not ask for GRO: the kernel splits for it */
+    T_EQ_INT(recv_split(&c, big[0], UDP_GRO_BUF, 4, sizes_c, ids_c, nc, &coalesced), nc);
+
+    T_CASE("udp receive coalescing: one flow's run arrives whole and splits back exactly");
+    {
+        enum { RUN = 30 };
+        size_t sz[RUN];
+        unsigned id[RUN];
+        for (i = 0; i < RUN; i++) {
+            sz[i] = i == RUN - 1 ? 77 : 400;
+            id[i] = 100u + (unsigned)i;
+            fill_dgram(out[i], sz[i], id[i]);
+            m[i].buf = out[i];
+            m[i].len = sz[i];
+            T_EQ_INT(udp_addr_parse(&m[i].addr, "127.0.0.1", udp_local_port(&c)), 0);
+        }
+        T_EQ_INT(udp_send_batch(&a, m, RUN), RUN);
+        coalesced = 0;
+        T_EQ_INT(recv_split(&c, big[0], UDP_GRO_BUF, 4, sz, id, RUN, &coalesced), RUN);
+#ifdef __linux__
+        T_ASSERT(coalesced >= 1);
+#endif
+    }
+    {
+        int rcv = 0, snd = 0;
+        T_CASE("udp socket buffers can be set and read back");
+        (void)udp_set_buffers(&b, 1 << 20, 1 << 20, &rcv, &snd);
+        T_ASSERT(rcv > 0 && snd > 0);
+    }
+    udp_close(&a);
+    udp_close(&b);
+    udp_close(&c);
+}
+
+static void test_transport_loopback(unsigned flags)
 {
     rig r;
     noise_keypair skey, ckey;
@@ -491,8 +623,8 @@ static void test_transport_loopback(void)
     long long t0;
     char what[96];
 
-    snprintf(what, sizeof what, "transport over 127.0.0.1 through the %s loop: %d connections",
-             loop_backend(), NCLI_EP * CONNS_PER_EP);
+    snprintf(what, sizeof what, "transport over 127.0.0.1 through the %s loop: %d connections%s",
+             loop_backend(), NCLI_EP * CONNS_PER_EP, flags & UDP_RECV_GRO ? " (GRO sockets)" : "");
     T_CASE(what);
     memset(&r, 0, sizeof r);
     memset(&ss, 0, sizeof ss);
@@ -503,7 +635,7 @@ static void test_transport_loopback(void)
     T_ASSERT(r.l != NULL);
     srv = make_ep(&scfg, &skey, 1, &ss);
     T_ASSERT(srv != NULL);
-    T_EQ_INT(udp_open(&su, "127.0.0.1", 0, 0), 0);
+    T_EQ_INT(udp_open(&su, "127.0.0.1", 0, flags), 0);
     if (r.l == NULL || srv == NULL)
         return;
     memset(&peer, 0, sizeof peer);
@@ -516,7 +648,7 @@ static void test_transport_loopback(void)
     for (i = 0; i < NCLI_EP; i++) {
         udp_sock cu;
         cli[i] = make_ep(&ccfg[i], &ckey, 0, &cs[i]);
-        T_EQ_INT(udp_open(&cu, "127.0.0.1", 0, 0), 0);
+        T_EQ_INT(udp_open(&cu, "127.0.0.1", 0, flags), 0);
         r.drv[r.ndrv++] = tp_driver_new(r.l, cu, cli[i]);
         for (j = 0; j < CONNS_PER_EP; j++)
             if (tp_endpoint_connect(cli[i], tp_driver_now(), &peer, 1, "hello", 5, NULL, 0, NULL) == NULL)
@@ -624,6 +756,39 @@ static void test_failover_loopback(void)
     loop_free(r.l);
 }
 
+/* Without the build flag, permission or a willing driver, udp_xdp_attach
+ * fails and leaves the socket on the kernel path, working. (The XDP path
+ * itself needs root and a spare interface: see docs/operations.md.) */
+static void test_xdp_fallback(void)
+{
+    udp_sock a, b;
+    udp_msg m;
+    uint8_t out[32], in[64];
+    long long until;
+    int got = 0;
+    T_CASE("udp_xdp_attach: unavailable leaves the kernel path");
+    T_EQ_INT(udp_open(&a, "127.0.0.1", 0, 0), 0);
+    T_EQ_INT(udp_open(&b, "127.0.0.1", 0, 0), 0);
+    T_ASSERT(udp_xdp_fd(&a) == SOCK_INVALID);
+    T_ASSERT(udp_xdp_attach(&a, "openfsd-no-such-if", 0, 0) != 0);
+    T_ASSERT(udp_xdp_fd(&a) == SOCK_INVALID);
+    T_ASSERT(!(a.feat & UDP_FEAT_XDP));
+    fill_dgram(out, sizeof out, 7);
+    m.buf = out;
+    m.len = sizeof out;
+    T_EQ_INT(udp_addr_parse(&m.addr, "127.0.0.1", udp_local_port(&b)), 0);
+    T_EQ_INT(udp_send_batch(&a, &m, 1), 1);
+    m.buf = in;
+    m.cap = sizeof in;
+    for (until = loop_now_ms() + 2000; got == 0 && loop_now_ms() < until;)
+        got = udp_recv_batch(&b, &m, 1);
+    T_EQ_INT(got, 1);
+    T_EQ_INT((long long)m.len, (long long)sizeof out);
+    T_ASSERT(memcmp(in, out, sizeof out) == 0);
+    udp_close(&a);
+    udp_close(&b);
+}
+
 void suite_udp(void)
 {
     T_CASE("sock_global_init");
@@ -631,6 +796,9 @@ void suite_udp(void)
     test_addr();
     test_sockets();
     test_batches();
-    test_transport_loopback();
+    test_offload();
+    test_transport_loopback(0);
+    test_transport_loopback(UDP_RECV_GRO);
     test_failover_loopback();
+    test_xdp_fallback();
 }

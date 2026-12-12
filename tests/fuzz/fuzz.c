@@ -1230,6 +1230,7 @@ static void check_frame_roundtrip(const v2_frame *f)
     case V2_FRAME_TIME_RESPONSE: v2_put_time_response(&w, f->t1, f->t2, f->t3); break;
     case V2_FRAME_CLOSE: v2_put_close(&w, f->code, f->data, f->len); break;
     case V2_FRAME_RESUME_TOKEN: v2_put_resume_token(&w, f->data, f->len); break;
+    case V2_FRAME_ACK_FREQUENCY: v2_put_ack_frequency(&w, f->ack_seq, f->ack_threshold); break;
     default: v2_put_path(&w, f->type, f->data); break;
     }
     if (w.err) /* only a padding run longer than the buffer may not fit */
@@ -1255,6 +1256,7 @@ static void check_frame_roundtrip(const v2_frame *f)
         break;
     case V2_FRAME_TIME_RESPONSE: CHECK(g.t2 == f->t2 && g.t3 == f->t3); /* fall through */
     case V2_FRAME_TIME_REQUEST: CHECK(g.t1 == f->t1); break;
+    case V2_FRAME_ACK_FREQUENCY: CHECK(g.ack_seq == f->ack_seq && g.ack_threshold == f->ack_threshold); break;
     default: break;
     }
 }

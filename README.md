@@ -91,6 +91,7 @@ make test       # unit tests
 make asan       # unit tests under AddressSanitizer and UBSan
 make windows    # openfsd.exe, cross-compiled with mingw-w64
 make PG=1       # adds the PostgreSQL/YugabyteDB backend (needs libpq)
+make XDP=1      # Linux: adds the AF_XDP path for v2 UDP sockets (needs libxdp, libbpf)
 ```
 
 On Windows, `run-windows.bat` starts `openfsd.exe` with its database alongside.

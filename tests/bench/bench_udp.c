@@ -12,15 +12,30 @@
  *       THREADS loop threads, each with its own SO_REUSEPORT socket on PORT
  *       and its own endpoint (the kernel spreads clients over the sockets by
  *       address hash). The static key is fixed, so clients need no key file.
- *   bench_udp client HOST PORT THREADS CONNS RATE SECONDS
+ *   bench_udp client HOST PORT THREADS CONNS RATE SECONDS [SOCKETS]
  *       THREADS loop threads with CONNS connections each; every connection
- *       queues RATE 100-byte datagrams per second.
+ *       queues RATE 100-byte datagrams per second. Each thread spreads its
+ *       connections over SOCKETS UDP sockets (default 1), each with its own
+ *       endpoint: real clients each have their own address and port, which
+ *       matters for receive-side hashing (RSS, SO_REUSEPORT) and for GRO,
+ *       which only merges datagrams of one flow.
  *
  * The server prints what each loop thread received and the thread's CPU
  * time (user + system: recvmmsg, decrypt, frames, acks, sendmmsg), so
  * datagrams per CPU-second is the per-core rate; on Linux it also prints
  * the machine's CPU use (softirq included), since the kernel's receive
  * path partly runs outside the loop threads.
+ *
+ * Socket options for server and client, from the environment:
+ *   BENCH_GRO=1          ask for UDP GRO (Linux)
+ *   BENCH_NO_GSO=1       never use UDP GSO
+ *   BENCH_BUSY_POLL=us   SO_BUSY_POLL on each socket (usually needs CAP_NET_ADMIN)
+ *   BENCH_RCVBUF=bytes   receive buffer per socket (SO_RCVBUFFORCE if allowed)
+ *   BENCH_ACK_THRESHOLD=n  max_ack_threshold (2: never send ACK_FREQUENCY)
+ *   BENCH_VERBOSE=1      log at info level
+ *   BENCH_XDP=ifname     server: AF_XDP on that interface, thread i on queue i
+ *                        (a `make XDP=1` build, root); BENCH_XDP_GENERIC=1
+ *                        forces generic mode
  *
  * In mem mode every client connection queues one 100-byte datagram per
  * millisecond of simulated time and the server acknowledges; each side's
@@ -72,6 +87,9 @@ static void on_event(void *ud, const tp_event *ev)
     }
 }
 
+static unsigned env_flags;
+static int64_t env_busy_poll, env_rcvbuf, env_ack_threshold;
+
 static tp_endpoint *make(side *s, const noise_keypair *kp, int server, uint64_t now)
 {
     tp_config c;
@@ -83,9 +101,48 @@ static tp_endpoint *make(side *s, const noise_keypair *kp, int server, uint64_t 
     c.max_conns = 200000;
     c.max_half_open = 200000;
     c.budget_bytes_per_s = 64u * 1024u * 1024u;
+    if (env_ack_threshold > 0 && env_ack_threshold <= 64)
+        c.max_ack_threshold = (unsigned)env_ack_threshold;
     c.on_event = on_event;
     c.ud = s;
     return tp_endpoint_new(&c, now);
+}
+
+
+static int64_t env_num(const char *name)
+{
+    const char *v = getenv(name);
+    int64_t x = 0;
+    if (v == NULL || slice_to_i64(slice_cstr(v), &x) != 0)
+        return 0;
+    return x;
+}
+
+static void env_setup(void)
+{
+    env_flags = (env_num("BENCH_GRO") ? UDP_RECV_GRO : 0u) | (env_num("BENCH_NO_GSO") ? UDP_NO_GSO : 0u);
+    env_busy_poll = env_num("BENCH_BUSY_POLL");
+    env_rcvbuf = env_num("BENCH_RCVBUF");
+    env_ack_threshold = env_num("BENCH_ACK_THRESHOLD");
+}
+
+/* Options from the environment on a fresh socket; the first one reports. */
+static void sock_setup(udp_sock *u, int report)
+{
+    int rcv = 0, snd = 0, bp = -2;
+    if (env_rcvbuf > 0)
+        (void)udp_set_buffers(u, (int)env_rcvbuf, 0, NULL, NULL);
+    if (env_busy_poll > 0)
+        bp = udp_set_busy_poll(u, (unsigned)env_busy_poll);
+    if (report) {
+        (void)udp_set_buffers(u, 0, 0, &rcv, &snd);
+        printf("socket: gso %s, gro %s, busy poll %s, rcvbuf %d, sndbuf %d, xdp %s\n",
+               (u->feat & UDP_FEAT_GSO) ? "on" : "off", (u->feat & UDP_FEAT_GRO) ? "on" : "off",
+               bp == 0 ? "on" : bp == -1 ? "refused" : "off", rcv, snd,
+               !(u->feat & UDP_FEAT_XDP)          ? "off"
+               : (u->feat & UDP_FEAT_XDP_NATIVE) ? ((u->feat & UDP_FEAT_XDP_ZEROCOPY) ? "native zero-copy" : "native copy")
+                                                  : "generic");
+    }
 }
 
 static double thread_cpu_s(void)
@@ -294,7 +351,7 @@ typedef struct {
     int id, server;
     const char *host;
     uint16_t port;
-    size_t conns;
+    size_t conns, socks;
     double rate, seconds;
     /* out */
     int err;
@@ -302,7 +359,7 @@ typedef struct {
     double cpu_s, active_s;
     tp_driver_stats ds;
     tp_endpoint_stats es;
-    uint64_t queued;
+    uint64_t queued, xdp_rx, xdp_tx;
 } worker;
 
 static void server_thread(void *arg)
@@ -318,10 +375,14 @@ static void server_thread(void *arg)
     bench_server_key(&kp);
     w->s.cap = w->conns;
     w->s.conns = calloc(w->conns, sizeof *w->s.conns);
-    if (l == NULL || w->s.conns == NULL || udp_open(&u, w->host, w->port, UDP_REUSEPORT) != 0) {
+    if (l == NULL || w->s.conns == NULL || udp_open(&u, w->host, w->port, UDP_REUSEPORT | env_flags) != 0) {
         w->err = 1;
         return;
     }
+    if (getenv("BENCH_XDP") != NULL &&
+        udp_xdp_attach(&u, getenv("BENCH_XDP"), (unsigned)w->id, env_num("BENCH_XDP_GENERIC") ? UDP_XDP_GENERIC : 0u) != 0)
+        fprintf(stderr, "server[%d]: AF_XDP unavailable, kernel UDP only\n", w->id);
+    sock_setup(&u, w->id == 0);
     ep = make(&w->s, &kp, 1, tp_driver_now());
     d = ep ? tp_driver_new(l, u, ep) : NULL;
     if (d == NULL) {
@@ -345,6 +406,7 @@ static void server_thread(void *arg)
     }
     w->cpu_s = thread_cpu_s() - cpu0;
     w->active_s = first ? (double)(last - first) / 1e6 : 0.0;
+    udp_xdp_counts(tp_driver_socket(d), &w->xdp_rx, &w->xdp_tx);
     tp_driver_get_stats(d, &w->ds);
     tp_endpoint_get_stats(ep, &w->es);
     tp_driver_free(d);
@@ -352,16 +414,18 @@ static void server_thread(void *arg)
     loop_free(l);
 }
 
+#define MAX_CLIENT_SOCKS 1024
+
 static void client_thread(void *arg)
 {
     worker *w = arg;
     noise_keypair sk, ck;
-    udp_sock u;
     tp_peer peer;
     udp_addr ua;
     loop *l = loop_new();
-    tp_endpoint *ep;
-    tp_driver *d;
+    tp_endpoint **ep;
+    tp_driver **d;
+    size_t ns = w->socks, k;
     uint64_t start, end, t0;
     size_t i, next = 0;
     double owed = 0.0;
@@ -369,36 +433,47 @@ static void client_thread(void *arg)
     bench_server_key(&sk);
     w->s.cap = w->conns;
     w->s.conns = calloc(w->conns, sizeof *w->s.conns);
-    if (l == NULL || w->s.conns == NULL || noise_keypair_generate(&ck) != 0 ||
-        udp_addr_parse(&ua, w->host, w->port) != 0 ||
-        udp_open(&u, ua.family == 6 ? "::" : "0.0.0.0", 0, 0) != 0) {
+    ep = calloc(ns, sizeof *ep);
+    d = calloc(ns, sizeof *d);
+    if (l == NULL || w->s.conns == NULL || ep == NULL || d == NULL || noise_keypair_generate(&ck) != 0 ||
+        udp_addr_parse(&ua, w->host, w->port) != 0) {
         w->err = 1;
         return;
     }
-    ep = make(&w->s, &ck, 0, tp_driver_now());
-    d = ep ? tp_driver_new(l, u, ep) : NULL;
-    if (d == NULL) {
-        w->err = 1;
-        return;
+    for (k = 0; k < ns; k++) {
+        udp_sock u;
+        if (udp_open(&u, ua.family == 6 ? "::" : "0.0.0.0", 0, env_flags) != 0) {
+            w->err = 1;
+            return;
+        }
+        sock_setup(&u, w->id == 0 && k == 0);
+        ep[k] = make(&w->s, &ck, 0, tp_driver_now());
+        d[k] = ep[k] ? tp_driver_new(l, u, ep[k]) : NULL;
+        if (d[k] == NULL) {
+            w->err = 1;
+            return;
+        }
     }
     memset(&peer, 0, sizeof peer);
     tp_addr_from_udp(&peer.addr, &ua);
     memcpy(peer.pub, sk.pub, 32);
     start = tp_driver_now();
     for (i = 0; i < w->conns; i++) {
-        tp_endpoint_connect(ep, tp_driver_now(), &peer, 1, "bench", 5, NULL, 0, NULL);
+        tp_endpoint_connect(ep[i % ns], tp_driver_now(), &peer, 1, "bench", 5, NULL, 0, NULL);
         if (i % 64 == 63) {
             loop_run_once(l, 0);
-            tp_driver_service(d);
+            for (k = 0; k < ns; k++)
+                tp_driver_service(d[k]);
         }
     }
     while (w->s.n < w->conns && tp_driver_now() - start < 10000000u) {
         loop_run_once(l, 1);
-        tp_driver_service(d);
+        for (k = 0; k < ns; k++)
+            tp_driver_service(d[k]);
     }
     if (w->id == 0)
-        printf("client: thread 0 has %lu/%lu connections after %.1f ms\n", (unsigned long)w->s.n,
-               (unsigned long)w->conns, (double)(tp_driver_now() - start) / 1000.0);
+        printf("client: thread 0 has %lu/%lu connections on %lu sockets after %.1f ms\n", (unsigned long)w->s.n,
+               (unsigned long)w->conns, (unsigned long)ns, (double)(tp_driver_now() - start) / 1000.0);
     t0 = tp_driver_now();
     end = t0 + (uint64_t)(w->seconds * 1e6);
     for (;;) {
@@ -417,20 +492,34 @@ static void client_thread(void *arg)
                 w->queued++;
             next++;
         }
-        tp_driver_flush(d);
+        for (k = 0; k < ns; k++)
+            tp_driver_flush(d[k]);
         loop_run_once(l, 0);
-        tp_driver_service(d);
+        for (k = 0; k < ns; k++)
+            tp_driver_service(d[k]);
     }
-    tp_driver_get_stats(d, &w->ds);
-    tp_endpoint_get_stats(ep, &w->es);
-    tp_driver_free(d);
-    tp_endpoint_free(ep);
+    for (k = 0; k < ns; k++) {
+        tp_driver_stats ds;
+        tp_endpoint_stats es;
+        tp_driver_get_stats(d[k], &ds);
+        tp_endpoint_get_stats(ep[k], &es);
+        w->ds.rx_datagrams += ds.rx_datagrams;
+        w->ds.rx_batches += ds.rx_batches;
+        w->ds.tx_datagrams += ds.tx_datagrams;
+        w->ds.tx_batches += ds.tx_batches;
+        w->ds.tx_blocked += ds.tx_blocked;
+        w->es.conns += es.conns;
+        tp_driver_free(d[k]);
+        tp_endpoint_free(ep[k]);
+    }
+    free(d);
+    free(ep);
     loop_free(l);
 }
 
 #ifdef __linux__
 /* Busy and total jiffies over all CPUs (busy includes irq and softirq). */
-static int proc_stat(unsigned long long *busy, unsigned long long *total)
+static int proc_stat(unsigned long long *busy, unsigned long long *total, unsigned long long *soft)
 {
     unsigned long long v[8] = {0};
     FILE *f = fopen("/proc/stat", "r");
@@ -444,12 +533,13 @@ static int proc_stat(unsigned long long *busy, unsigned long long *total)
         return -1;
     *busy = v[0] + v[1] + v[2] + v[5] + v[6] + v[7];
     *total = *busy + v[3] + v[4];
+    *soft = v[5] + v[6];
     return 0;
 }
 #endif
 
 static int run_workers(int server, const char *host, uint16_t port, int threads, size_t conns, double rate,
-                       double seconds)
+                       double seconds, size_t socks)
 {
     worker *w = calloc((size_t)threads, sizeof *w);
     thread_t *th = calloc((size_t)threads, sizeof *th);
@@ -457,8 +547,8 @@ static int run_workers(int server, const char *host, uint16_t port, int threads,
     uint64_t rx = 0, tx = 0, frames = 0, txb = 0, blocked = 0, queued = 0, acked = 0, lost = 0, t0;
     double cpu = 0.0, wall;
 #ifdef __linux__
-    unsigned long long b0 = 0, tot0 = 0, b1 = 0, tot1 = 0;
-    (void)proc_stat(&b0, &tot0);
+    unsigned long long b0 = 0, tot0 = 0, b1 = 0, tot1 = 0, s0 = 0, s1 = 0;
+    (void)proc_stat(&b0, &tot0, &s0);
 #endif
     if (w == NULL || th == NULL || sock_global_init() != 0)
         return 1;
@@ -469,6 +559,7 @@ static int run_workers(int server, const char *host, uint16_t port, int threads,
         w[i].host = host;
         w[i].port = port;
         w[i].conns = conns;
+        w[i].socks = socks;
         w[i].rate = rate;
         w[i].seconds = seconds;
         if (thread_start(&th[i], server ? server_thread : client_thread, &w[i]) != 0)
@@ -479,7 +570,7 @@ static int run_workers(int server, const char *host, uint16_t port, int threads,
     wall = (double)(tp_driver_now() - t0) / 1e6;
     printf("%s: %.2f s wall\n", server ? "server" : "client", wall);
 #ifdef __linux__
-    (void)proc_stat(&b1, &tot1);
+    (void)proc_stat(&b1, &tot1, &s1);
 #endif
     for (i = 0; i < threads; i++) {
         worker *x = &w[i];
@@ -501,6 +592,9 @@ static int run_workers(int server, const char *host, uint16_t port, int threads,
                    (unsigned long long)x->ds.tx_datagrams, (unsigned long long)x->s.dgrams_rx,
                    (unsigned long)x->es.conns, x->cpu_s, x->active_s,
                    x->cpu_s > 0 ? (double)x->ds.rx_datagrams / x->cpu_s : 0.0);
+        if (server && (x->xdp_rx || x->xdp_tx))
+            printf("server[%d]: AF_XDP path: %llu datagrams in, %llu out\n", i, (unsigned long long)x->xdp_rx,
+                   (unsigned long long)x->xdp_tx);
     }
     if (server) {
         printf("server: %d threads, %llu datagrams in, %llu out, %llu datagram frames; loop threads used %.2f "
@@ -514,6 +608,15 @@ static int run_workers(int server, const char *host, uint16_t port, int threads,
             printf("server: whole machine busy %.2f cpu-s of %.0f (softirq included): %.0f datagrams in per "
                    "machine cpu-second\n",
                    busy_cpu_s, ncpu * wall, busy_cpu_s > 0 ? (double)rx / busy_cpu_s : 0.0);
+            {
+                /* irq + softirq on every CPU (the receive path that ran
+                 * outside the loop threads, plus some that interrupted
+                 * them and is already in their time: a lower bound). */
+                double soft_cpu_s = (double)(s1 - s0) / (double)(tot1 - tot0) * ncpu * wall;
+                printf("server: irq+softirq on all CPUs %.2f cpu-s; loop threads + that: %.0f datagrams in per "
+                       "cpu-second\n",
+                       soft_cpu_s, cpu + soft_cpu_s > 0 ? (double)rx / (cpu + soft_cpu_s) : 0.0);
+            }
         }
 #endif
     } else {
@@ -539,23 +642,28 @@ int main(int argc, char **argv)
 {
     int64_t conns = 100, secs = 2, port, threads, rate;
     const char *mode = argc > 1 ? argv[1] : "mem";
-    log_set_level(LOG_WARN);
+    env_setup();
+    log_set_level(env_num("BENCH_VERBOSE") ? LOG_INFO : LOG_WARN);
     if (strcmp(mode, "server") == 0) {
         if (argc != 6 || arg_num(argv[3], 1, 65535, &port) || arg_num(argv[4], 1, 256, &threads) ||
             arg_num(argv[5], 1, 3600, &secs)) {
             fprintf(stderr, "usage: bench_udp server BIND PORT THREADS SECONDS\n");
             return 2;
         }
-        return run_workers(1, argv[2], (uint16_t)port, (int)threads, 200000, 0, (double)secs);
+        return run_workers(1, argv[2], (uint16_t)port, (int)threads, 200000, 0, (double)secs, 1);
     }
     if (strcmp(mode, "client") == 0) {
-        if (argc != 8 || arg_num(argv[3], 1, 65535, &port) || arg_num(argv[4], 1, 256, &threads) ||
+        int64_t socks = 1;
+        if ((argc != 8 && argc != 9) || arg_num(argv[3], 1, 65535, &port) || arg_num(argv[4], 1, 256, &threads) ||
             arg_num(argv[5], 1, 100000, &conns) || arg_num(argv[6], 1, 1000000, &rate) ||
-            arg_num(argv[7], 1, 3600, &secs)) {
-            fprintf(stderr, "usage: bench_udp client HOST PORT THREADS CONNS RATE SECONDS\n");
+            arg_num(argv[7], 1, 3600, &secs) || (argc == 9 && arg_num(argv[8], 1, MAX_CLIENT_SOCKS, &socks))) {
+            fprintf(stderr, "usage: bench_udp client HOST PORT THREADS CONNS RATE SECONDS [SOCKETS]\n");
             return 2;
         }
-        return run_workers(0, argv[2], (uint16_t)port, (int)threads, (size_t)conns, (double)rate, (double)secs);
+        if (socks > conns)
+            socks = conns;
+        return run_workers(0, argv[2], (uint16_t)port, (int)threads, (size_t)conns, (double)rate, (double)secs,
+                           (size_t)socks);
     }
     if (argc > 2 && arg_num(argv[2], 1, 10000, &conns)) {
         fprintf(stderr, "bench_udp: conns 1..10000\n");

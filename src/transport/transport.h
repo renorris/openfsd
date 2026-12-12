@@ -149,6 +149,9 @@ typedef struct {
     uint64_t keepalive_us;        /* send something at least this often (default 1 s) */
     uint64_t failover_us;         /* client: next server after this much silence (default 3 s) */
     uint64_t max_ack_delay_us;    /* default 25 ms */
+    unsigned max_ack_threshold;   /* most ack-eliciting packets the peer may let pile up before it
+                                     acknowledges (asked with ACK_FREQUENCY as the congestion window
+                                     allows; default 16, <= 2 never asks; at most V2_MAX_ACK_THRESHOLD) */
     uint64_t budget_bytes_per_s;  /* hard per-connection send cap (default 512 KiB/s) */
     uint64_t dgram_max_age_us;    /* queued datagrams older than this are dropped (default 100 ms) */
     size_t dgram_queue_bytes;     /* queued datagram bytes per connection (default 8 KiB) */
@@ -265,6 +268,7 @@ typedef struct {
     size_t stream_len;
     uint64_t dg_first;
     unsigned dg_count;
+    int has_ackf; /* carries ACK_FREQUENCY */
 } tp_packet;
 
 /* 0: begun; -1: nothing can be sent now (not established, or nothing owed

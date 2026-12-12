@@ -41,6 +41,7 @@ typedef struct {
     /* datagram bookkeeping by cookie */
     uint8_t dg_state[DG_MAX]; /* 0 pending, 1 acked, 2 lost, 3 both/twice (error) */
     uint64_t dg_pn[DG_MAX];
+    uint64_t dg_at[DG_MAX]; /* when the report arrived (sim time) */
     int refuse;
     const char *issue_token;
 } app;
@@ -112,6 +113,7 @@ static void on_event(void *ud, const tp_event *ev)
         if (ev->cookie < DG_MAX) {
             a->dg_state[ev->cookie] = a->dg_state[ev->cookie] ? 3 : (ev->type == TP_EV_DGRAM_ACKED ? 1 : 2);
             a->dg_pn[ev->cookie] = ev->pn;
+            a->dg_at[ev->cookie] = a->s ? a->s->now : 0;
         }
         break;
     case TP_EV_ADDRESS_CHANGED:
@@ -554,6 +556,116 @@ static void test_datagram_reports(void)
     T_ASSERT(p.ca.lost > 100 && p.ca.lost < 350);
     free(d.delivered);
     pair_free(&p);
+}
+
+/* ---- ACK frequency ---------------------------------------------------------------------- */
+
+typedef struct {
+    dg_state d;
+    uint64_t sent_at[DG_MAX];
+} fast_state;
+
+static uint64_t pump_fast(sim *s, sim_node *n, uint64_t now)
+{
+    fast_state *f = n->ud;
+    dg_state *d = &f->d;
+    uint8_t body[100];
+    (void)s;
+    if (!d->p->ca.established || d->count >= d->max)
+        return UINT64_MAX;
+    while (now >= d->next_at && d->count < d->max) {
+        memset(body, (int)d->count, sizeof body);
+        T_EQ_INT(tp_conn_queue_datagram(d->p->cc, 7, body, sizeof body, 1, d->count), 0);
+        f->sent_at[d->count] = now;
+        d->count++;
+        d->next_at = now + 1 * MS;
+    }
+    return d->next_at;
+}
+
+typedef struct {
+    double acks_per_pkt;
+    uint64_t max_acked_us, max_lost_us, mean_lost_us;
+    int lost, wrong;
+} fast_result;
+
+/* 4000 datagrams at 1 kHz over 20 ms each way with 3% loss; the server
+ * only acknowledges. */
+static void run_fast(unsigned max_threshold, fast_result *r)
+{
+    pair p;
+    sim_link l;
+    fast_state *f = calloc(1, sizeof *f);
+    uint64_t i, cs0, ss0, lost_sum = 0;
+    memset(r, 0, sizeof *r);
+    pair_init(&p, 41);
+    p.ccfg.max_ack_threshold = max_threshold;
+    pair_start(&p, 0);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 20 * MS;
+    l.loss = 0.03;
+    set_links(&p, &l, &l);
+    f->d.p = &p;
+    f->d.max = 4000;
+    f->d.largest_pn = UINT64_MAX;
+    f->d.cap = 100000;
+    f->d.delivered = calloc(f->d.cap, 1);
+    p.nc->pump = pump_fast;
+    p.nc->ud = f;
+    p.s.tap = tap_pns;
+    p.s.tap_ud = &f->d;
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 5 * SEC, both_up, &p);
+    cs0 = p.nc->sent_pkts;
+    ss0 = p.ns->sent_pkts;
+    sim_run(&p.s, p.s.now + 6 * SEC, NULL, NULL);
+    T_EQ_INT(f->d.count, 4000);
+    T_EQ_INT(p.ca.acked + p.ca.lost, 4000);
+    r->acks_per_pkt = (double)(p.ns->sent_pkts - ss0) / (double)(p.nc->sent_pkts - cs0);
+    for (i = 0; i < 4000; i++) {
+        uint8_t st = p.ca.dg_state[i];
+        uint64_t lat = p.ca.dg_at[i] - f->sent_at[i];
+        if (st == 0 || st == 3 ||
+            (p.ca.dg_pn[i] != TP_PN_NONE && p.ca.dg_pn[i] < f->d.cap &&
+             (st == 1) != (f->d.delivered[p.ca.dg_pn[i]] == 1))) {
+            r->wrong++;
+            continue;
+        }
+        if (st == 1 && lat > r->max_acked_us)
+            r->max_acked_us = lat;
+        if (st == 2) {
+            r->lost++;
+            lost_sum += lat;
+            if (lat > r->max_lost_us)
+                r->max_lost_us = lat;
+        }
+    }
+    r->mean_lost_us = r->lost ? lost_sum / (uint64_t)r->lost : 0;
+    if (getenv("TP_VERBOSE"))
+        fprintf(stderr, "ackfreq max %u: %.3f acks/packet, %d lost (mean %llu us, max %llu us), acked max %llu us\n",
+                max_threshold, r->acks_per_pkt, r->lost, (unsigned long long)r->mean_lost_us,
+                (unsigned long long)r->max_lost_us, (unsigned long long)r->max_acked_us);
+    free(f->d.delivered);
+    free(f);
+    pair_free(&p);
+}
+
+static void test_ack_frequency(void)
+{
+    fast_result base, af;
+    T_CASE("ACK_FREQUENCY: a 1 kHz sender gets fewer ACKs; loss and ack reports stay prompt and exact");
+    run_fast(2, &base);  /* never asks: every second packet acknowledged */
+    run_fast(16, &af);   /* the default */
+    T_EQ_INT(base.wrong, 0);
+    T_EQ_INT(af.wrong, 0);
+    T_ASSERT(base.acks_per_pkt > 0.4);
+    T_ASSERT(af.acks_per_pkt < 0.2);
+    T_ASSERT(af.lost > 60 && af.lost < 200);
+    /* RTT 40 ms, max ACK delay 25 ms: every report within RTT + delay (+ queueing slack). */
+    T_ASSERT(af.max_acked_us < 75 * MS);
+    T_ASSERT(af.max_lost_us < 100 * MS);
+    /* Gaps are acknowledged at once, so losses are not reported later on average. */
+    T_ASSERT(af.mean_lost_us <= base.mean_lost_us + 5 * MS);
 }
 
 static void test_datagram_priority(void)
@@ -1355,6 +1467,7 @@ void suite_transport(void)
     test_stream_limits();
     test_datagram_reports();
     test_datagram_priority();
+    test_ack_frequency();
     test_replay();
     test_spoofing();
     test_amplification();

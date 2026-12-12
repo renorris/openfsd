@@ -63,7 +63,13 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
     rset_init(&c->rx_pns, c->rx_pns_store, TP_RX_RANGES);
     c->ack_pending = c->ack_immediate = 0;
     c->unacked_eliciting = 0;
+    c->ack_threshold = TP_ACK_THRESHOLD_DEFAULT;
     c->ack_deadline = 0;
+    c->avg_pkt = 0;
+    c->ackf_want = c->ackf_sent = TP_ACK_THRESHOLD_DEFAULT;
+    c->ackf_state = 0;
+    c->ackf_seq = 0;
+    c->ackf_rx_next = 0;
     c->bytes_in_flight = 0;
     c->eliciting_in_flight = 0;
     c->loss_time = 0;
@@ -670,6 +676,8 @@ static void sent_resolve(tp_conn *c, tp_sent *s, int acked, uint64_t now)
     }
     if ((s->flags & SF_TOKEN) && c->rtok_state == 2)
         c->rtok_state = acked ? 3 : 1;
+    if ((s->flags & SF_ACKFREQ) && c->ackf_state == 2) /* lost: send the current wish again */
+        c->ackf_state = !acked || c->ackf_want != c->ackf_sent ? 1u : 0u;
     if (!acked)
         c->st_lost++;
     s->flags = 0;
@@ -712,6 +720,25 @@ static void detect_lost(tp_conn *c, uint64_t now)
         sent_trim(c);
 }
 
+/* How many eliciting packets the peer may hold before acknowledging: about
+ * four acknowledgments per congestion window (so the window never waits for
+ * the ACK delay timer), a power of two so it rarely changes, at least the
+ * default 2 and at most the configured maximum. A change is sent as
+ * ACK_FREQUENCY, one request in flight at a time. */
+static void ackf_update(tp_conn *c)
+{
+    unsigned max = c->ep->cfg.max_ack_threshold, t = TP_ACK_THRESHOLD_DEFAULT;
+    uint64_t per = 4u * (uint64_t)(c->avg_pkt ? c->avg_pkt : TP_MSS), fit;
+    if (max <= TP_ACK_THRESHOLD_DEFAULT && c->ackf_sent == TP_ACK_THRESHOLD_DEFAULT)
+        return;
+    fit = c->cc.cwnd / per;
+    while (2u * t <= fit && 2u * t <= max)
+        t *= 2u;
+    c->ackf_want = (uint16_t)t;
+    if (c->ackf_state == 0 && c->ackf_want != c->ackf_sent)
+        c->ackf_state = 1;
+}
+
 static void on_ack(tp_conn *c, uint64_t now, const v2_frame *f)
 {
     size_t r;
@@ -751,6 +778,7 @@ static void on_ack(tp_conn *c, uint64_t now, const v2_frame *f)
     if (newly) {
         cc_on_ack(&c->cc, now, &newest, rtt, c->bytes_in_flight);
         c->pto_count = 0;
+        ackf_update(c);
     }
     detect_lost(c, now);
 }
@@ -890,6 +918,13 @@ static void handle_frame(tp_conn *c, uint64_t now, const v2_frame *f)
             ep_emit(c, &ev);
         }
         break;
+    case V2_FRAME_ACK_FREQUENCY:
+        /* The newest request wins; reordered older ones are ignored. */
+        if (f->ack_seq >= c->ackf_rx_next) {
+            c->ackf_rx_next = f->ack_seq + 1u;
+            c->ack_threshold = (unsigned)f->ack_threshold;
+        }
+        break;
     default: /* PADDING, PING */
         break;
     }
@@ -964,7 +999,7 @@ static void process_payload(tp_conn *c, uint64_t now, const tp_addr *from, uint6
             c->ack_deadline = now + c->ep->cfg.max_ack_delay_us;
         c->ack_pending = 1;
         c->unacked_eliciting++;
-        if (c->unacked_eliciting >= 2u || !is_largest ||
+        if (c->unacked_eliciting >= c->ack_threshold || !is_largest ||
             (prev_largest != UINT64_MAX && pn > prev_largest + 1u))
             c->ack_immediate = 1;
     }
@@ -1131,6 +1166,7 @@ int tp_conn_packet_begin(tp_conn *c, uint64_t now, tp_packet *p)
     p->hdr_len = v2_write_short_header(p->hdr, sizeof p->hdr, c->remote_cid, p->pn, p->pn_len);
     p->ack_eliciting = p->has_data = p->data_allowed = p->has_ack = p->has_token = p->has_stream = 0;
     p->has_time_req = 0;
+    p->has_ackf = 0;
     p->stream_off = 0;
     p->stream_len = 0;
     p->dg_first = 0;
@@ -1187,6 +1223,11 @@ int tp_conn_packet_begin(tp_conn *c, uint64_t now, tp_packet *p)
         if (c->rtok_state == 1) {
             v2_put_resume_token(&p->w, c->rtok, c->rtok_len);
             p->has_token = 1;
+            p->ack_eliciting = 1;
+        }
+        if (c->ackf_state == 1 && !c->path_validating) {
+            v2_put_ack_frequency(&p->w, c->ackf_seq, c->ackf_want);
+            p->has_ackf = 1;
             p->ack_eliciting = 1;
         }
         if (c->initiator && (now >= c->time_next_req || keepalive)) {
@@ -1320,7 +1361,8 @@ size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to
             memset(s, 0, sizeof *s);
             s->pn = p->pn;
             s->flags = (uint8_t)(SF_USED | SF_ELICITING | (p->has_data ? SF_DATA : 0u) |
-                                 (p->has_token ? SF_TOKEN : 0u) | (p->has_stream ? SF_STREAM : 0u));
+                                 (p->has_token ? SF_TOKEN : 0u) | (p->has_stream ? SF_STREAM : 0u) |
+                                 (p->has_ackf ? SF_ACKFREQ : 0u));
             s->stream_off = p->stream_off;
             s->stream_len = (uint32_t)p->stream_len;
             s->dg_first = p->dg_first;
@@ -1329,6 +1371,12 @@ size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to
             c->bytes_in_flight += size;
             c->eliciting_in_flight++;
             c->last_eliciting_sent = p->now;
+            c->avg_pkt = c->avg_pkt ? (uint32_t)((7u * (uint64_t)c->avg_pkt + size) / 8u) : (uint32_t)size;
+            if (p->has_ackf) {
+                c->ackf_sent = c->ackf_want;
+                c->ackf_seq++;
+                c->ackf_state = 2;
+            }
         }
     } else {
         tp_cc_pkt dummy;
@@ -1358,6 +1406,10 @@ size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to
     }
     if (p->has_token && c->rtok_state == 1)
         c->rtok_state = 2;
+    if (p->has_ackf && c->ackf_state == 1) { /* sent without a record: never resolves, so send again */
+        c->ackf_sent = c->ackf_want;
+        c->ackf_seq++;
+    }
     if (c->path_validating)
         c->path_tx += size;
     if (c->initiator && p->now > c->last_rx + c->ep->cfg.keepalive_us)

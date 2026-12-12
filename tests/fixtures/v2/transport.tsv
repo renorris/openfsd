@@ -32,3 +32,4 @@ frame-close	07410003627965	CLOSE code=0x100 reason="bye"
 frame-resume-token	0803746f6b	RESUME_TOKEN "tok"
 frame-path-challenge	090102030405060708	PATH_CHALLENGE 0102030405060708
 frame-path-response	0a0102030405060708	PATH_RESPONSE 0102030405060708
+frame-ack-frequency	0b412c10	ACK_FREQUENCY seq=300 threshold=16

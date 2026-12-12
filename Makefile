@@ -56,6 +56,15 @@ BIN     ?= openfsd
 # First-party library sources (everything except the process entry point).
 LIB_SRC  = $(sort $(wildcard src/*/*.c src/*/*/*.c))
 
+# AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
+ifeq ($(XDP),1)
+ifneq ($(shell uname -s),Linux)
+$(error XDP=1 needs Linux (AF_XDP))
+endif
+DEFS   += -DOPENFSD_XDP
+LDLIBS += -lxdp -lbpf
+endif
+
 # PostgreSQL-wire backend (src/store/pg.c): only with PG=1.
 ifeq ($(PG),1)
 PG_CONFIG ?= pg_config

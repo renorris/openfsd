@@ -431,6 +431,11 @@ int v2_frame_next(v2_reader *r, v2_frame *f)
             return -1;
         f->len = V2_PATH_DATA_LEN;
         return 1;
+    case V2_FRAME_ACK_FREQUENCY:
+        if (v2_get_varint(r, &f->ack_seq) != 0 || v2_get_varint(r, &f->ack_threshold) != 0 ||
+            f->ack_threshold == 0 || f->ack_threshold > V2_MAX_ACK_THRESHOLD)
+            return -1;
+        return 1;
     default:
         return -1;
     }
@@ -533,4 +538,15 @@ void v2_put_path(v2_writer *w, v2_frame_type type, const uint8_t data[V2_PATH_DA
     }
     v2_put_u8(w, (unsigned)type);
     v2_put_bytes(w, data, V2_PATH_DATA_LEN);
+}
+
+void v2_put_ack_frequency(v2_writer *w, uint64_t seq, uint64_t threshold)
+{
+    if (threshold == 0 || threshold > V2_MAX_ACK_THRESHOLD) {
+        w->err = 1;
+        return;
+    }
+    v2_put_u8(w, V2_FRAME_ACK_FREQUENCY);
+    v2_put_varint(w, seq);
+    v2_put_varint(w, threshold);
 }
