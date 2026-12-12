@@ -19,6 +19,8 @@ between the two kinds of client.
 | **0. LAN / local** | friends on one network, a training room, tests | `./openfsd`. If clients connect without an adapter, also pass `--fsd-legacy 0.0.0.0:6809`. That sends their passwords unencrypted. |
 | **1. Small community** | a group on the internet, on one small VPS or a home PC | `./openfsd` with no options. Users open the join link in the adapter or in a v2 client. |
 | **2. One big box** | a large community or an event | The same command. Snapshot and write threads size themselves to the CPU. |
+| **3. A few regions** | users on several continents | The existing server becomes the core; `./openfsd serve --role edge --core LINK` near the users. See [deployment](deployment.md). |
+| **4. Massive** | very large networks | A core group, edges in every region, relays per continent ([deployment](deployment.md)). |
 
 Every level runs the same binary with the same defaults: the embedded SQLite store, the web
 interface and the v2 listener. Level 1 needs no configuration, certificates or DNS name. It runs
@@ -256,7 +258,18 @@ resident; idle, 0.2 % and 6.4 MiB.
   their own limits, and invalid STATE records are refused. A session that keeps breaking these
   rules is disconnected with `RATE_LIMITED`.
 
+## Edges and a core
+
+From level 3 on, the v2 server runs as an **edge** of a **core** ([deployment](deployment.md)).
+The edge keeps everything on this page that is about clients: sessions, the world and interest,
+snapshots and resume. It asks the core, over the control plane, for what must be decided once for
+the whole network: logins, sectors, flight plans, kills and the label index. It exchanges
+positions and messages with the other edges directly. A client sees every aircraft near it,
+whichever edge the aircraft's pilot is on, and can text any session by id.
+
+Session ids carry the number of the edge that issued them (`--edge-id`). A session that fails over
+to another edge keeps its id, and the core publishes its new location.
+
 ## Not yet
 
-- Edges and a core on separate machines (levels 3 and 4). Every node of a cluster serves its own
-  clients today; a client sees only the aircraft on its node.
+- Core shards (level 4 runs one core group).

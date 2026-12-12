@@ -19,6 +19,13 @@ guarantees, its wire and disk formats, and the simulation suite that tests it.
 | `replstore.c` | The replicated store backend (`store_ops`) on top of a group |
 | `admin.h`, `admin.c` | Client side of the admin commands (`openfsd cluster`, the drill driver) |
 
+A group can also be the **core** of a network of edges: each member runs with
+`--role core` (control plane only) or as an all-in-one, and the group's leader
+serves the edges ([deployment](deployment.md)). The other members answer
+edges with the leader's address. Edges re-register with a new leader, which
+rebuilds its session registry from them, and the data plane between edges
+keeps flowing meanwhile.
+
 The implementation is our own and follows the Raft paper and Ongaro's thesis
 ("Consensus: Bridging Theory and Practice", 2014), referred to below as
 "thesis §x". We did not vendor a library. The maintained C implementation
