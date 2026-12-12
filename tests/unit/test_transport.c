@@ -1458,6 +1458,35 @@ static void test_idle(void)
     pair_free(&p);
 }
 
+static int server_closed(void *ud) { return ((pair *)ud)->sa.closed > 0; }
+
+/* Timers further out than the timer wheel's round (about 4 s) fire on
+ * time, also with an endpoint clock far from zero. */
+static void test_idle_far_clock(void)
+{
+    pair p;
+    sim_link l;
+    uint64_t cut;
+    T_CASE("idle timeout on time past the timer wheel's round, endpoint clock far from zero");
+    pair_init(&p, 72);
+    pair_start(&p, (int64_t)1 << 42);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 10 * MS;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+    sim_run(&p.s, p.s.now + 3 * SEC + 377 * MS, NULL, NULL);
+    p.nc->out.down = 1;
+    p.nc->in_down = 1;
+    cut = p.s.now;
+    sim_run(&p.s, p.s.now + 15 * SEC, server_closed, &p);
+    T_EQ_INT(p.sa.closed, 1);
+    T_EQ_INT(p.sa.close_code, TP_CLOSE_IDLE);
+    /* Silent since its last packet, at most a keepalive before the cut. */
+    T_ASSERT(p.s.now - cut >= 9 * SEC - 50 * MS && p.s.now - cut <= 10 * SEC + 5 * MS);
+    pair_free(&p);
+}
+
 /* ---- network time ------------------------------------------------------------------------------ */
 
 static void test_time_sync(void)
@@ -2008,6 +2037,7 @@ void suite_transport(void)
     test_migration();
     test_congestion();
     test_idle();
+    test_idle_far_clock();
     test_time_sync();
     test_failover();
     test_close();

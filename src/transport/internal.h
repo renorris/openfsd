@@ -146,8 +146,9 @@ struct tp_conn {
     uint64_t last_rx, last_tx, last_probe;
 
     /* bookkeeping */
-    uint64_t deadline; /* when the timer is due; its heap key may be earlier (moved later lazily) */
-    size_t heap_idx;
+    uint64_t deadline;          /* when the timer is due (UINT64_MAX: none) */
+    tp_conn *tw_next, *tw_prev; /* the timer wheel slot's list */
+    int in_wheel;
     tp_conn *rnext, *rprev;
     int in_ready;
     int half_open;  /* counted in the endpoint's nhalf */
@@ -285,10 +286,11 @@ typedef struct {
     uint8_t b[TP_STATELESS_MAX];
 } tp_stateless;
 
-typedef struct {
-    uint64_t deadline;
-    tp_conn *c;
-} tp_heap_ent;
+/* Timer wheel: one slot per millisecond of TP_WHEEL_SLOTS (about 4 s); a
+ * deadline further out waits in its slot for the wheel to come round. */
+#define TP_WHEEL_BITS 12u
+#define TP_WHEEL_SLOTS (1u << TP_WHEEL_BITS)
+#define TP_WHEEL_US 1000u
 
 typedef struct {
     uint64_t key; /* keyed hash of the address group; 0 = empty */
@@ -323,9 +325,11 @@ struct tp_endpoint {
     tp_conn **cid_tab, **eph_tab;
     size_t tab_cap;
     size_t nconns, nhalf;
-    tp_heap_ent *heap; /* timers: keys stored inline so sifting touches no connection; a key is
-                          never later than its connection's deadline */
-    size_t nheap, heap_cap;
+    /* timers: connections by deadline millisecond, O(1) to set or move */
+    tp_conn **tw_slot;                          /* TP_WHEEL_SLOTS lists */
+    uint64_t tw_bits[TP_WHEEL_SLOTS / 64u];     /* non-empty slots */
+    uint64_t tw_cursor;                         /* first millisecond not yet passed */
+    size_t ntimers;
     tp_conn *ready_head, *ready_tail;
     tp_conn *graveyard;
     tp_stateless stl[TP_STATELESS_Q];

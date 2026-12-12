@@ -34,6 +34,7 @@
  * TX_BIG datagrams, each socket of the group sending those for the
  * addresses that hash to it (so one address keeps its order). */
 #define TX_BIG 256
+#define TX_INLINE 8 /* this many or fewer go out on the loop thread's socket */
 
 typedef struct {
     udp_sock sock;
@@ -321,8 +322,8 @@ static void flush_sharded(tp_driver *d)
             set_write_interest(d, 0);
             return;
         }
-        if (n <= UDP_BATCH) {
-            /* One batch: not worth waking anyone. */
+        if (n <= TX_INLINE) {
+            /* A few: not worth waking anyone. */
             memcpy(d->out, d->bigmsg, (size_t)n * sizeof *d->out);
             d->out_head = 0;
             d->out_n = n;

@@ -234,100 +234,83 @@ uint64_t ep_new_cid(tp_endpoint *ep)
     }
 }
 
-/* ---- timer heap and ready list -------------------------------------------------- */
+/* ---- timer wheel and ready list -------------------------------------------------- */
 
-#define NOT_IN_HEAP ((size_t)-1)
+static size_t tw_slot_of(uint64_t ms) { return (size_t)(ms & (TP_WHEEL_SLOTS - 1u)); }
 
-static void heap_place(tp_endpoint *ep, size_t i, tp_heap_ent e)
+static void tw_unlink(tp_endpoint *ep, tp_conn *c)
 {
-    ep->heap[i] = e;
-    e.c->heap_idx = i;
+    size_t k;
+    if (!c->in_wheel)
+        return;
+    k = tw_slot_of(c->deadline / TP_WHEEL_US < ep->tw_cursor ? ep->tw_cursor : c->deadline / TP_WHEEL_US);
+    if (c->tw_prev != NULL)
+        c->tw_prev->tw_next = c->tw_next;
+    else
+        ep->tw_slot[k] = c->tw_next;
+    if (c->tw_next != NULL)
+        c->tw_next->tw_prev = c->tw_prev;
+    if (ep->tw_slot[k] == NULL)
+        ep->tw_bits[k / 64u] &= ~((uint64_t)1 << (k % 64u));
+    c->tw_next = c->tw_prev = NULL;
+    c->in_wheel = 0;
+    ep->ntimers--;
 }
 
-static void sift_up(tp_endpoint *ep, size_t i)
+/* The slot a deadline goes in. One already past goes in the cursor's slot,
+ * which the next tp_endpoint_on_timeout visits first; tw_unlink finds it
+ * there again because the cursor only moves on past a slot it has emptied
+ * of everything due. */
+static void tw_link(tp_endpoint *ep, tp_conn *c, uint64_t d)
 {
-    tp_heap_ent e = ep->heap[i];
-    while (i > 0) {
-        size_t parent = (i - 1u) / 2u;
-        if (ep->heap[parent].deadline <= e.deadline)
-            break;
-        heap_place(ep, i, ep->heap[parent]);
-        i = parent;
-    }
-    heap_place(ep, i, e);
+    uint64_t ms = d / TP_WHEEL_US;
+    size_t k = tw_slot_of(ms < ep->tw_cursor ? ep->tw_cursor : ms);
+    c->deadline = d;
+    c->tw_prev = NULL;
+    c->tw_next = ep->tw_slot[k];
+    if (c->tw_next != NULL)
+        c->tw_next->tw_prev = c;
+    ep->tw_slot[k] = c;
+    ep->tw_bits[k / 64u] |= (uint64_t)1 << (k % 64u);
+    c->in_wheel = 1;
+    ep->ntimers++;
 }
 
-static void sift_down(tp_endpoint *ep, size_t i)
+static void timer_set(tp_endpoint *ep, tp_conn *c, uint64_t d)
 {
-    tp_heap_ent e = ep->heap[i];
-    for (;;) {
-        size_t l = 2u * i + 1u, r = l + 1u, m = i;
-        uint64_t md = e.deadline;
-        if (l < ep->nheap && ep->heap[l].deadline < md) {
-            m = l;
-            md = ep->heap[l].deadline;
+    if (c->in_wheel) {
+        uint64_t om = c->deadline / TP_WHEEL_US, nm = d / TP_WHEEL_US;
+        if (om < ep->tw_cursor)
+            om = ep->tw_cursor;
+        if (nm < ep->tw_cursor)
+            nm = ep->tw_cursor;
+        if (d != UINT64_MAX && tw_slot_of(om) == tw_slot_of(nm)) {
+            c->deadline = d; /* same slot: nothing moves */
+            return;
         }
-        if (r < ep->nheap && ep->heap[r].deadline < md)
-            m = r;
-        if (m == i)
-            break;
-        heap_place(ep, i, ep->heap[m]);
-        i = m;
-    }
-    heap_place(ep, i, e);
-}
-
-static void heap_remove(tp_endpoint *ep, tp_conn *c)
-{
-    size_t i = c->heap_idx, last;
-    if (i == NOT_IN_HEAP)
-        return;
-    last = --ep->nheap;
-    c->heap_idx = NOT_IN_HEAP;
-    if (i != last) {
-        tp_conn *m = ep->heap[last].c;
-        heap_place(ep, i, ep->heap[last]);
-        sift_down(ep, i);
-        if (m->heap_idx == i)
-            sift_up(ep, i);
-    }
-}
-
-static void heap_set(tp_endpoint *ep, tp_conn *c, uint64_t d)
-{
-    if (d == UINT64_MAX) {
-        heap_remove(ep, c);
-        c->deadline = d;
-        return;
-    }
-    if (c->heap_idx != NOT_IN_HEAP) {
-        /* Earlier: move the entry up now. Later (most updates: a packet
-         * arrived, the idle deadline moved on): leave the entry's earlier
-         * key; tp_endpoint_on_timeout re-keys it when it comes up, so a
-         * connection pays one sift per expiry instead of one per packet. */
-        c->deadline = d;
-        if (d < ep->heap[c->heap_idx].deadline) {
-            ep->heap[c->heap_idx].deadline = d;
-            sift_up(ep, c->heap_idx);
-        }
-        return;
-    }
-    if (ep->nheap == ep->heap_cap) {
-        size_t ncap = ep->heap_cap ? ep->heap_cap * 2u : 64u;
-        tp_heap_ent *nh = realloc(ep->heap, ncap * sizeof *nh);
-        if (nh == NULL)
-            return; /* stays unscheduled until the next update */
-        ep->heap = nh;
-        ep->heap_cap = ncap;
+        tw_unlink(ep, c);
     }
     c->deadline = d;
-    {
-        tp_heap_ent e;
-        e.deadline = d;
-        e.c = c;
-        heap_place(ep, ep->nheap++, e);
+    if (d != UINT64_MAX && ep->tw_slot != NULL)
+        tw_link(ep, c, d);
+}
+
+/* The next non-empty slot at or after `from` (circular), or -1. */
+static long tw_next_slot(const tp_endpoint *ep, size_t from)
+{
+    size_t w = from / 64u, i;
+    uint64_t bits = ep->tw_bits[w] & (~(uint64_t)0 << (from % 64u));
+    for (i = 0; i <= TP_WHEEL_SLOTS / 64u; i++) {
+        if (bits != 0) {
+            size_t b = 0;
+            while (!(bits & ((uint64_t)1 << b)))
+                b++;
+            return (long)(w * 64u + b);
+        }
+        w = (w + 1u) % (TP_WHEEL_SLOTS / 64u);
+        bits = ep->tw_bits[w];
     }
-    sift_up(ep, c->heap_idx);
+    return -1;
 }
 
 void ep_ready(tp_conn *c)
@@ -366,7 +349,7 @@ static void update_timer(tp_conn *c)
 {
     if (c->state == CS_DEAD)
         return;
-    heap_set(c->ep, c, conn_deadline(c, c->ep->now));
+    timer_set(c->ep, c, conn_deadline(c, c->ep->now));
 }
 
 void ep_update(tp_conn *c)
@@ -384,7 +367,8 @@ void ep_kill(tp_conn *c)
     if (c->gnext != NULL || ep->graveyard == c)
         return; /* already queued */
     c->state = CS_DEAD;
-    heap_remove(ep, c);
+    tw_unlink(ep, c);
+    c->deadline = UINT64_MAX;
     ready_remove(c);
     tab_remove(ep, ep->cid_tab, key_cid, c);
     if (c->in_eph_tab) {
@@ -540,13 +524,15 @@ tp_endpoint *tp_endpoint_new(const tp_config *cfg, uint64_t now)
     ep->ipcap = cfg->accept_incoming ? 4096u : 0u;
     ep->iptab = ep->ipcap ? calloc(ep->ipcap, sizeof *ep->iptab) : NULL;
     ep->retired = cfg->accept_incoming ? calloc(TP_RETIRED, sizeof *ep->retired) : NULL;
-    if (ep->cid_tab == NULL || ep->eph_tab == NULL || (ep->ipcap && ep->iptab == NULL) ||
+    ep->tw_slot = calloc(TP_WHEEL_SLOTS, sizeof *ep->tw_slot);
+    if (ep->cid_tab == NULL || ep->eph_tab == NULL || ep->tw_slot == NULL || (ep->ipcap && ep->iptab == NULL) ||
         (cfg->accept_incoming && ep->retired == NULL)) {
         tp_endpoint_free(ep);
         return NULL;
     }
     ep->start = now;
     ep->now = now;
+    ep->tw_cursor = now / TP_WHEEL_US;
     ep_random(ep, ep->hash_key, sizeof ep->hash_key);
     ep_random(ep, ep->ck_secret, sizeof ep->ck_secret);
     ep_random(ep, ep->ck_kid, 1);
@@ -567,7 +553,7 @@ void tp_endpoint_free(tp_endpoint *ep)
                 conn_free(ep->cid_tab[i]);
     free(ep->cid_tab);
     free(ep->eph_tab);
-    free(ep->heap);
+    free(ep->tw_slot);
     free(ep->iptab);
     free(ep->retired);
     crypto_wipe_mem(ep->ck_secret, sizeof ep->ck_secret);
@@ -1180,7 +1166,33 @@ uint64_t tp_endpoint_next_timeout(const tp_endpoint *ep)
 {
     if (ep->stl_n || ep->ready_head != NULL)
         return ep->now;
-    return ep->nheap ? ep->heap[0].deadline : UINT64_MAX;
+    if (ep->ntimers == 0)
+        return UINT64_MAX;
+    /* Non-empty slots from the cursor on, in order; in the first with a
+     * deadline of this round of the wheel, the earliest (deadlines of later
+     * rounds wait in the same slots). */
+    {
+        size_t base = tw_slot_of(ep->tw_cursor), off = 0;
+        long k = tw_next_slot(ep, base);
+        while (k >= 0) {
+            size_t o = ((size_t)k - base) & (TP_WHEEL_SLOTS - 1u);
+            uint64_t slot_ms = ep->tw_cursor + o, best = UINT64_MAX;
+            const tp_conn *c;
+            if (o < off)
+                break; /* came round */
+            for (c = ep->tw_slot[k]; c != NULL; c = c->tw_next)
+                if (c->deadline / TP_WHEEL_US <= slot_ms && c->deadline < best)
+                    best = c->deadline;
+            if (best != UINT64_MAX)
+                return best;
+            off = o + 1u;
+            if (off >= TP_WHEEL_SLOTS)
+                break;
+            k = tw_next_slot(ep, tw_slot_of(ep->tw_cursor + off));
+        }
+    }
+    /* Only later rounds: wake when the wheel has come round once. */
+    return (ep->tw_cursor + TP_WHEEL_SLOTS - 1u) * TP_WHEEL_US;
 }
 
 void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now)
@@ -1189,16 +1201,39 @@ void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now)
     if (now > ep->now)
         ep->now = now;
     cookie_rotate(ep, now);
-    while (ep->nheap && ep->heap[0].deadline <= now) {
-        c = ep->heap[0].c;
-        if (c->deadline > now) { /* moved later since it was keyed */
-            ep->heap[0].deadline = c->deadline;
-            sift_down(ep, 0);
-            continue;
+    if (ep->tw_slot != NULL) {
+        uint64_t now_ms = now / TP_WHEEL_US, ms;
+        /* Visit each passed slot once (a whole round at most), taking out
+         * what is due; deadlines of later rounds stay where they are. */
+        if (now_ms >= ep->tw_cursor + TP_WHEEL_SLOTS)
+            ep->tw_cursor = now_ms + 1u - TP_WHEEL_SLOTS;
+        for (ms = ep->tw_cursor; ms <= now_ms; ms++) {
+            size_t k = tw_slot_of(ms);
+            tp_conn *x, *nx;
+            if (!(ep->tw_bits[k / 64u] & ((uint64_t)1 << (k % 64u)))) {
+                long nk = tw_next_slot(ep, k);
+                uint64_t skip;
+                if (nk < 0)
+                    break;
+                skip = ((size_t)nk - k) & (TP_WHEEL_SLOTS - 1u);
+                if (skip == 0 || ms + skip > now_ms)
+                    break;
+                ms += skip - 1u;
+                continue;
+            }
+            for (x = ep->tw_slot[k]; x != NULL; x = nx) {
+                nx = x->tw_next;
+                if (x->deadline <= now) {
+                    tw_unlink(ep, x);
+                    x->deadline = UINT64_MAX;
+                    x->tnext = batch;
+                    batch = x;
+                }
+            }
         }
-        heap_remove(ep, c);
-        c->tnext = batch;
-        batch = c;
+        /* Entries left in passed slots belong to later rounds and stay in
+         * their own slots; past deadlines set from now on go in now_ms's. */
+        ep->tw_cursor = now_ms;
     }
     while (batch != NULL) {
         c = batch;

@@ -113,7 +113,7 @@ tp_conn *conn_new(tp_endpoint *ep, int initiator, uint64_t now)
     c->ep = ep;
     c->initiator = initiator;
     c->created = now;
-    c->heap_idx = (size_t)-1;
+    c->in_wheel = 0;
     c->deadline = UINT64_MAX;
     conn_reset_transport(c, now);
     return c;
