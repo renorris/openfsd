@@ -335,9 +335,9 @@ void v2s_close_pending(v2srv *v)
 {
     v2s_sess **pp = &v->closing;
     while (*pp) {
-        v2s_sess *s = *pp;
-        if (finish_close(v, s))
-            *pp = s->close_next;
+        v2s_sess *s = *pp, *next = s->close_next;
+        if (finish_close(v, s)) /* freed s */
+            *pp = next;
         else
             pp = &s->close_next;
     }
