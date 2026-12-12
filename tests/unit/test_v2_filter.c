@@ -737,15 +737,31 @@ static void test_filter_static(void)
         truth.yaw_rate = 0;
         {
             v2_pose p0;
+            v2_demand db;
+            /* creep: the 15 cm budget of tier A is below the 20 cm default */
+            v2_pose_of(&park, &p0);
+            v2_pose_shift(&p0, 14, 0, 0);
+            truth.lat = p0.lat;
+            g = f;
+            T_EQ_INT(frame(&g, &truth, &s2, NULL), 0);
+            v2_pose_of(&park, &p0);
+            v2_pose_shift(&p0, 16, 0, 0);
+            truth.lat = p0.lat;
+            g = f;
+            T_ASSERT(frame(&g, &truth, &s2, NULL) & V2_TRIG_STATIC);
+            /* with a larger budget the 20 cm default applies */
+            v2_demand_default(V2_TIER_B, 0, &db);
             v2_pose_of(&park, &p0);
             v2_pose_shift(&p0, 19, 0, 0);
             truth.lat = p0.lat;
             g = f;
+            v2_filter_set_demand(&g, &db);
             T_EQ_INT(frame(&g, &truth, &s2, NULL), 0);
             v2_pose_of(&park, &p0);
             v2_pose_shift(&p0, 21, 0, 0);
             truth.lat = p0.lat;
             g = f;
+            v2_filter_set_demand(&g, &db);
             T_ASSERT(frame(&g, &truth, &s2, NULL) & V2_TRIG_STATIC);
         }
         truth = park;

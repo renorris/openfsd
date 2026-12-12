@@ -294,7 +294,8 @@ unsigned v2_filter_step(v2_filter *f, const v2_motion *truth, v2_motion *out)
             v2_pose a, b;
             v2_pose_of(&f->last, &a);
             v2_pose_of(truth, &b);
-            leave = v2_dist_cm(&a, &b, 1) >= p->creep_cm;
+            /* creep: never more than the destination's position budget */
+            leave = v2_dist_cm(&a, &b, 1) > umin(p->creep_cm, d->pos_cm);
         }
         if (leave) {
             f->is_static = 0;

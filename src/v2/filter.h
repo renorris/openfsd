@@ -35,8 +35,8 @@ extern const uint32_t V2_TIER_EDGE_CM[5];
 /* Closing traffic is promoted one tier if it would cross in this time. */
 #define V2_TIER_LEAD_MS 10000u
 
-/* Tiers A-C: the attitude budget is the angle that moves a point 15 m from
- * the centre (a wingtip of a 30 m span) by the position budget. */
+/* Tiers A-C: the attitude budget is the angle that moves a point 10 m from
+ * the reference point (a wingtip of a 20 m span) by the position budget. */
 #define V2_ATT_LEVER_CM 1000u
 #define V2_RAD_ANG16 10430u /* 16-bit angle units per radian (65536 / 2 pi) */
 
@@ -94,7 +94,8 @@ typedef struct {
     int32_t still_enter_cms;   /* ground speed under which STATIC may start (0.3 kt) */
     int32_t still_exit_cms;    /* ground speed over which STATIC ends (0.5 kt) */
     uint32_t still_ms;         /* stillness needed before STATIC (1 s) */
-    uint32_t creep_cm;         /* drift from the frozen point that ends STATIC (0.2 m) */
+    uint32_t creep_cm;         /* drift from the frozen point that ends STATIC (0.2 m, or the
+                                * position budget if smaller) */
     uint32_t static_refresh_ms;/* refresh while STATIC (30 s) */
     uint32_t lookahead_ms;     /* lookahead trigger horizon (100 ms) */
     uint32_t trigger_pct;      /* divergence/lookahead fire at this % of the budgets */
