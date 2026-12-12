@@ -32,6 +32,10 @@ typedef struct {
     const char *server_version;  /* sent in $DI, e.g. "openfsd" */
     size_t out_limit;            /* bytes queued per client before it is dropped */
     int flush_ms;                /* broadcasts wait up to this long to share a write; 0 = none */
+    /* With flush_ms: a client that has not been written to for flush_ms gets
+     * its next broadcast at the end of the loop pass; only what follows
+     * within flush_ms waits. 0 = every broadcast waits. */
+    int flush_leading;
     /* Threads that share the loop thread's socket writes at each flush.
      * -1 = one per processor beyond the first, at most 7; 0 = none. */
     int write_threads;

@@ -3,6 +3,7 @@
 #ifndef OPENFSD_FSD_INTERNAL_H
 #define OPENFSD_FSD_INTERNAL_H
 
+#include <stddef.h>
 #include <string.h>
 
 #include "core/buf.h"
@@ -55,12 +56,14 @@ typedef struct session session;
 struct session {
     /* What a broadcast touches, together in the first cache line. */
     buf out;
-    session *flush_next;    /* link in srv->lazy */
+    session *flush_next;    /* link in srv->lazy or srv->lead */
     size_t out_off;     /* bytes of `out` already written to the socket */
-    sess_state state;
+    uint32_t wrote_ms;      /* low 32 bits of srv->now_ms at the last flush that wrote it */
+    unsigned char state;    /* sess_state */
     unsigned char dead;     /* socket closed; freed once pending_jobs == 0 */
     unsigned char overflow; /* output queue exceeded the limit: close on next flush */
-    unsigned char dirty;    /* SESS_LAZY | SESS_URGENT: the flush lists it is in; SESS_BATCHED */
+    unsigned char dirty;    /* SESS_LAZY | SESS_LEAD | SESS_URGENT: the flush lists it is in; SESS_BATCHED */
+
     unsigned char is_atc;
 
     /* position */
@@ -129,6 +132,10 @@ struct session {
 #define SESS_LAZY 1u   /* in srv->lazy: written at the next coalesced flush */
 #define SESS_URGENT 2u /* in srv->dirty: written at the end of this loop pass */
 #define SESS_BATCHED 4u /* in the write batch being built (fsd_server_flush) */
+#define SESS_LEAD 8u   /* in srv->lead: a broadcast after a quiet spell, written at the end of this pass */
+
+/* sess_queue reads only the first cache line of a session. */
+typedef char session_head_fits_a_line[offsetof(session, dirty) < 64 ? 1 : -1];
 
 /* ---- registry (registry.c) ---------------------------------------------- */
 
@@ -186,8 +193,11 @@ struct fsd_server {
     session *all;          /* every live session, online or not */
     session *dirty;        /* sessions to write at the end of this pass */
     session *lazy;         /* sessions holding broadcasts for the next coalesced flush */
+    session *lead;         /* sessions to write at the end of this pass: their first broadcast after a quiet spell */
     long long lazy_deadline_ms;
     int lazy_armed;        /* lazy_deadline_ms is set */
+    uint32_t lead_ms;      /* quiet spell that makes a broadcast leading (flush_ms), 0 = never */
+    long long now_ms;      /* loop_now_ms() as of the latest read or flush */
     session *graveyard;    /* closed sessions waiting to be freed */
     sendpool *sp;          /* write threads (see fsd_server_flush) */
     send_item *batch;      /* one flush's writes */
@@ -220,8 +230,10 @@ void fsd_emit(fsd_server *srv, fsd_event ev, const session *s);
  * sess_send is for anything a client is waiting on (replies, errors,
  * private messages): it is written at the end of the current loop pass.
  * sess_queue is for broadcasts: it may wait up to cfg.flush_ms so that the
- * many lines a client in busy airspace receives share one write. Whatever
- * is written first takes everything queued, so order is kept. */
+ * many lines a client in busy airspace receives share one write, except that
+ * (with cfg.flush_leading) the first line after a client has gone a whole
+ * interval without a write is written at the end of the pass. Whatever is
+ * written first takes everything queued, so order is kept. */
 void sess_append_slow(session *s, const char *p, size_t n);
 static inline void sess_append(session *s, const char *p, size_t n)
 {
@@ -240,9 +252,17 @@ static inline void sess_queue(fsd_server *srv, session *s, const char *p, size_t
         return;
     sess_append(s, p, n);
     if (!s->dirty) {
-        s->dirty = SESS_LAZY;
-        s->flush_next = srv->lazy;
-        srv->lazy = s;
+        /* Not written for a whole interval: this line goes now, and only
+         * what follows it within the interval waits. */
+        if (srv->lead_ms && (uint32_t)srv->now_ms - s->wrote_ms >= srv->lead_ms) {
+            s->dirty = SESS_LEAD;
+            s->flush_next = srv->lead;
+            srv->lead = s;
+        } else {
+            s->dirty = SESS_LAZY;
+            s->flush_next = srv->lazy;
+            srv->lazy = s;
+        }
     }
 }
 void sess_send(session *s, const char *p, size_t n);

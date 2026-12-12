@@ -131,9 +131,11 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_fsd_lines_received_total` | counter | lines from clients |
 | `openfsd_fsd_lines_relayed_total` | counter | lines queued to other clients, one per recipient |
 | `openfsd_fsd_received_bytes_total`, `openfsd_fsd_sent_bytes_total` | counter | FSD bytes |
+| `openfsd_fsd_socket_writes_total` | counter | socket sends from output flushes, one per client with output |
+| `openfsd_fsd_leading_writes_total` | counter | of those, sent at once: a client's first output after a quiet spell (`--fsd-flush-leading`) |
 | `openfsd_fsd_output_backlog_bytes`, `openfsd_fsd_output_backlog_max_bytes` | gauge | FSD output queued: total, largest client |
 | `openfsd_fsd_shedding_logins` | gauge | 1 while new logins are refused |
-| `openfsd_fsd_flush_lag_seconds` | histogram | coalesced flush lateness |
+| `openfsd_fsd_flush_lag_seconds` | histogram | coalesced flush lateness (leading writes have no deadline and are not in it) |
 | `openfsd_fsd_flush_duration_seconds` | histogram | socket writing time per flush |
 | `openfsd_write_pool_threads` | gauge | threads sharing socket writes |
 | `openfsd_write_pool_shared_batches_total`, `openfsd_write_pool_helper_items_total` | counter | flushes shared, writes done by helpers |

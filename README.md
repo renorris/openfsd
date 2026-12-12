@@ -43,6 +43,7 @@ an administrator and prints its password once.
 | `--fsd-max-per-ip N` | `OPENFSD_FSD_MAX_PER_IP` | `16` | FSD connections per address (IPv6 per /64) |
 | `--fsd-logins-per-min N` | `OPENFSD_FSD_LOGINS_PER_MIN` | `10` | FSD login attempts per address per minute |
 | `--fsd-flush-ms N` | `OPENFSD_FSD_FLUSH_MS` | `10` | relayed positions and broadcasts wait up to N ms to share one write per client; `0` writes at once |
+| `--fsd-flush-leading 0\|1` | `OPENFSD_FSD_FLUSH_LEADING` | `1` | `1`: a client that has been written nothing for N ms gets its next relayed line at once; only the lines that follow it within N ms wait |
 | `--fsd-write-threads N` | `OPENFSD_FSD_WRITE_THREADS` | one per CPU beyond the first, at most 7 | threads that share each flush's socket writes with the event loop; `0` keeps every write on the loop thread |
 | `--workers N` |  | `4` | threads for password hashing and database work |
 | `--log-level LVL` |  | `info` | `debug`, `info`, `warn` or `error` |

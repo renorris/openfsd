@@ -60,6 +60,9 @@ static void usage(FILE *out)
           "  --fsd-flush-ms N         relayed positions and broadcasts wait up to N ms to share a\n"
           "                           write per client; 0 writes at once (default 10; env\n"
           "                           OPENFSD_FSD_FLUSH_MS)\n"
+          "  --fsd-flush-leading 0|1  1: a client written nothing for N ms gets its next line at\n"
+          "                           once; only lines that follow wait (default 1; env\n"
+          "                           OPENFSD_FSD_FLUSH_LEADING)\n"
           "  --fsd-write-threads N    threads that share socket writes with the event loop\n"
           "                           (default: one per CPU beyond the first, at most 7;\n"
           "                           0 = the loop writes alone; env OPENFSD_FSD_WRITE_THREADS)\n"
@@ -313,6 +316,7 @@ static int server_main(int argc, char **argv)
     const char *fsd_max_per_ip = env_or("OPENFSD_FSD_MAX_PER_IP", "");
     const char *fsd_logins = env_or("OPENFSD_FSD_LOGINS_PER_MIN", "");
     const char *fsd_flush = env_or("OPENFSD_FSD_FLUSH_MS", "");
+    const char *fsd_leading = env_or("OPENFSD_FSD_FLUSH_LEADING", "");
     const char *fsd_writers = env_or("OPENFSD_FSD_WRITE_THREADS", "");
     const char *log_file = env_or("OPENFSD_LOG_FILE", "");
     const char *metrics_token = env_or("OPENFSD_METRICS_TOKEN", "");
@@ -374,6 +378,9 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--fsd-flush-ms") == 0) {
             fsd_flush = val;
+            i++;
+        } else if (val && strcmp(arg, "--fsd-flush-leading") == 0) {
+            fsd_leading = val;
             i++;
         } else if (val && strcmp(arg, "--fsd-write-threads") == 0) {
             fsd_writers = val;
@@ -528,6 +535,13 @@ static int server_main(int argc, char **argv)
             goto out;
         }
         fc.flush_ms = lim;
+    }
+    if (fsd_leading[0]) {
+        if (slice_to_int(slice_cstr(fsd_leading), 0, 1, &lim) != 0) {
+            log_error("bad FSD flush leading setting (0 or 1): %s", fsd_leading);
+            goto out;
+        }
+        fc.flush_leading = lim;
     }
     if (fsd_writers[0]) {
         if (slice_to_int(slice_cstr(fsd_writers), 0, 63, &lim) != 0) {
