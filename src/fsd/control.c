@@ -67,6 +67,15 @@ int fsd_find(fsd_server *srv, slice callsign, fsd_online *out)
     return 0;
 }
 
+int fsd_find_id(fsd_server *srv, unsigned long long id, fsd_online *out)
+{
+    session *s = peer_ids_find(srv, (uint64_t)id);
+    if (s == NULL || s->state != SESS_ONLINE)
+        return -1;
+    fsd_view(s, out);
+    return 0;
+}
+
 size_t fsd_count(fsd_server *srv) { return registry_count(srv->reg); }
 unsigned long fsd_generation(fsd_server *srv) { return srv->generation; }
 
@@ -141,6 +150,15 @@ void fsd_broadcast(fsd_server *srv, const char *text)
 int fsd_message(fsd_server *srv, slice callsign, const char *text)
 {
     session *s = registry_find(srv->reg, callsign);
+    if (s == NULL || s->state != SESS_ONLINE)
+        return -1;
+    send_text(srv, s, text);
+    return 0;
+}
+
+int fsd_message_id(fsd_server *srv, unsigned long long id, const char *text)
+{
+    session *s = peer_ids_find(srv, (uint64_t)id);
     if (s == NULL || s->state != SESS_ONLINE)
         return -1;
     send_text(srv, s, text);

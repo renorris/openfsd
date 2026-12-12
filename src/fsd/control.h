@@ -43,6 +43,8 @@ typedef void (*fsd_online_fn)(void *ctx, const fsd_online *o);
 void fsd_each_online(fsd_server *s, fsd_online_fn fn, void *ctx);
 /* 0 and fills *out (valid until the next loop iteration) if online. */
 int fsd_find(fsd_server *s, slice callsign, fsd_online *out);
+/* The same by session id (unique, unlike a v2 session's callsign). */
+int fsd_find_id(fsd_server *s, unsigned long long id, fsd_online *out);
 size_t fsd_count(fsd_server *s);
 /* Increments whenever anyone logs in, logs out or reports a position. */
 unsigned long fsd_generation(fsd_server *s);
@@ -60,6 +62,8 @@ int fsd_disconnect_cid(fsd_server *s, int cid, const char *reason);
 void fsd_broadcast(fsd_server *s, const char *text);
 /* #TM from "server" to one callsign. 0 if found. */
 int fsd_message(fsd_server *s, slice callsign, const char *text);
+/* The same by session id. */
+int fsd_message_id(fsd_server *s, unsigned long long id, const char *text);
 
 /* ---- operations --------------------------------------------------------- */
 

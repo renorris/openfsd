@@ -386,11 +386,3 @@ int fsd_id_is_real(fsd_server *srv, uint64_t id)
     return s != NULL && !s->is_peer && s->state == SESS_ONLINE;
 }
 
-int fsd_find_id(fsd_server *srv, uint64_t id, fsd_online *out)
-{
-    session *s = peer_ids_find(srv, id);
-    if (s == NULL || s->state != SESS_ONLINE)
-        return -1;
-    fsd_view(s, out);
-    return 0;
-}

@@ -89,9 +89,7 @@ int fsd_id_of(fsd_server *s, slice callsign, uint64_t *id);
 int fsd_callsign_of(fsd_server *s, uint64_t id, char *out, size_t cap);
 /* 1 if id is a plaintext client. */
 int fsd_id_is_real(fsd_server *s, uint64_t id);
-/* The view of one session by id: 0 and *out (valid until the next loop
- * iteration), or -1. */
-int fsd_find_id(fsd_server *s, uint64_t id, fsd_online *out);
+/* fsd_find_id (the view of one session by id) is in fsd/control.h. */
 
 /* Internal: the position hook from the FSD handlers. */
 void fsd_peer_position_hook(fsd_server *s, struct session *from, slice line);
