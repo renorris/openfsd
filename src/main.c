@@ -139,9 +139,8 @@ static void usage(FILE *out)
           "  --auth-queue N     password checks waiting for a worker at most, FSD and v2 logins\n"
           "                     together (default 256; 8 run at once); more logins are refused\n"
           "                     \"busy\" and v2 clients retry later (env OPENFSD_AUTH_QUEUE)\n"
-#ifdef _WIN32
-          "  --service          run under the Windows Service Control Manager\n"
-#endif
+          "  --service          Windows only: run under the Service Control Manager (see\n"
+          "                     docs/operations.md)\n"
           "  --version, --help\n"
           "\n"
           "       openfsd migrate [--dry-run] [--password fsd|web] --db TARGET SOURCE\n"

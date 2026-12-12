@@ -324,7 +324,7 @@ transponder change waits for the next filter frame, interest pass and snapshot.
 ## Not yet
 
 - **Synthetic canary clients.** The core collects canary results and exports them as metrics, but
-  edges do not yet run the probe clients themselves (`--canary` is accepted and does nothing).
+  edges do not yet run the probe clients themselves.
   `tests/roles/drill.sh` and `build/roles-probe` do the same job from outside.
 - **Core shards.** Level 4 runs one core group; the shard map is not built.
 - Across edges, a direct P2P peer does not yet lower the sender's Demand, and the P2P spot check
