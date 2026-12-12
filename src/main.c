@@ -1357,6 +1357,12 @@ int main(int argc, char **argv)
         return cluster_main(argc - 1, argv + 1);
     if (argc > 1 && strcmp(argv[1], "link") == 0)
         return link_main(argc - 1, argv + 1);
+    if (argc > 1 && strcmp(argv[1], "serve") == 0) {
+        /* `openfsd serve ...` is the server, as with no command */
+        argv[1] = argv[0];
+        argc--;
+        argv++;
+    }
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--service") == 0) {
             int rc = svc_run_service(server_main, request_stop, argc, argv);
