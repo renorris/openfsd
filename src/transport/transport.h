@@ -164,6 +164,7 @@ typedef struct {
     size_t stream_send_max;       /* reliable bytes buffered per connection (default 256 KiB) */
     uint64_t time_sync_interval_us; /* client: TIME_REQUEST at least this often (default 4 s) */
     uint64_t cookie_rotate_us;    /* cookie secret lifetime (default 60 s) */
+    int64_t time_offset_us;       /* server: network time = the clock + this (TIME_RESPONSE times); 0 */
     void (*random)(void *ud, void *out, size_t n); /* NULL: crypto_random */
     void *random_ud;
     tp_event_fn on_event;

@@ -888,6 +888,12 @@ static void reply_dgram(ctl_edge *e, ctl_link *l, uint16_t src, uint8_t type, co
     (void)send_dgram_on(e, l, src, type, tmp, b->len);
 }
 
+/* Our network time minus the ctl clock (the v2 server's net_epoch). */
+static int64_t net_off(ctl_edge *e)
+{
+    return e->v != NULL ? v2srv_net_offset_us(e->v) : 0;
+}
+
 static void on_ping(ctl_edge *e, ctl_peer *p, ctl_link *l, cr *r)
 {
     uint32_t from = cr_u32(r);
@@ -903,7 +909,7 @@ static void on_ping(ctl_edge *e, ctl_peer *p, ctl_link *l, cr *r)
     cw_u32(&b, from);
     cw_u32(&b, id);
     cw_u64(&b, t);
-    cw_u64(&b, ctl_now_us(e->c));
+    cw_u64(&b, (uint64_t)((int64_t)ctl_now_us(e->c) + net_off(e))); /* our network time */
     if (!b.err)
         reply_dgram(e, l, p->id, CTD_PONG, &b);
     buf_free(&b);
@@ -925,7 +931,7 @@ static void on_pong(ctl_edge *e, ctl_peer *p, cr *r)
         p->rtt_us = rtt;
     /* Clock offset from the fastest recent answer. */
     if (!p->have_offset || rtt <= p->min_rtt_us + p->min_rtt_us / 4u || now - p->offset_at_us > 10000000u) {
-        p->offset_us = (int64_t)tr - (int64_t)(t + rtt / 2u);
+        p->offset_us = (int64_t)tr - ((int64_t)(t + rtt / 2u) + net_off(e)); /* network times */
         if (!p->have_offset || rtt < p->min_rtt_us || now - p->offset_at_us > 10000000u)
             p->min_rtt_us = rtt;
         p->offset_at_us = now;
@@ -1209,6 +1215,12 @@ int plane_remote_info(ctl_edge *e, uint64_t id, uint8_t *role, uint8_t *rating)
     *role = x->info.kind;
     *rating = x->info.rating;
     return 1;
+}
+
+uint32_t plane_remote_slot(ctl_edge *e, uint64_t id)
+{
+    ctl_rent *x = rent_by_session(e, id);
+    return x == NULL || x->gone ? WORLD_NONE : x->slot;
 }
 
 void plane_session_gone(ctl_edge *e, uint64_t id)

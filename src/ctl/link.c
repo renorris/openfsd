@@ -599,6 +599,7 @@ void ctl_v2srv_config(ctl *c, v2srv_config *vc)
     vc->hooks.event = hook_event;
     vc->hooks.tick = hook_tick;
     vc->hooks.pass = hook_pass;
+    vc->net_epoch = 1; /* clients on different edges share network time (P2P, failover) */
     if (c->core)
         vc->hooks.each = hook_each;
     if (c->edge)

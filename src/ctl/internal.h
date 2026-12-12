@@ -240,7 +240,7 @@ typedef struct {
     int have_pos;
     uint32_t lat, lon;
 } ctl_pending;
-enum { PQ_AUTH = 1, PQ_CLAIM, PQ_HELD, PQ_FP, PQ_SEARCH, PQ_DEVKEY };
+enum { PQ_AUTH = 1, PQ_CLAIM, PQ_HELD, PQ_FP, PQ_SEARCH, PQ_DEVKEY, PQ_BLOCKS, PQ_BLOCK };
 
 typedef struct ctl_edge ctl_edge;
 ctl_edge *edge_new(struct ctl *c);

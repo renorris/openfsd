@@ -68,6 +68,12 @@ enum {
     CT_KILL_REQ = 14,  /* u64 target, str reason: a supervisor elsewhere kicks a session (web, API) */
     CT_DEVKEY = 16,    /* u32 req, u32 cid, fix32 key, str name: DEVICE_KEY_REGISTER (proof checked at the edge) */
     CT_CANARY = 15,    /* str path ("a>b"), u8 ok, u32 latency_ms (canary results, for the core's metrics) */
+    /* peer to peer across edges (docs/p2p.md): the core issues, each edge rendezvous */
+    CT_P2P_WANT = 17,  /* u64 session (here), u64 other (elsewhere), u64 ticket (0: new; else renew),
+                          i32 cid, fix32 transport key, u8 mode, str group, u8 tickets held */
+    CT_P2P_END = 18,   /* u64 ticket, u64 other, u8 reason (V2_REVOKE_* for the other) */
+    CT_P2P_BLOCKS = 19,/* u32 req, i32 cid: the accounts cid blocked */
+    CT_P2P_BLOCK = 20, /* u32 req, i32 cid, i32 blocked, u8 on */
     /* core -> edge */
     CT_WELCOME = 32,   /* u64 term, u32 lease_ms, u16 id, u8 nkeys, nkeys x fix32 token key, u8 writable */
     CT_DIR = 33,       /* u32 serial, u8 n, n x dir entry */
@@ -84,6 +90,9 @@ enum {
     CT_CORES = 44,     /* u8 n, n x str join link: every core node, for failover */
     CT_DEVKEY_R = 46,  /* u32 req, u32 V2_EC_* */
     CT_KEYS = 45,      /* u8 nkeys, nkeys x fix32: token keys rotated */
+    CT_P2P_TICKET = 47,/* u64 ticket, u64 mine, u64 other, bytes signed PEER_TICKET */
+    CT_P2P_REVOKE = 48,/* u64 ticket, u8 reason: the other party's edge ended it */
+    CT_P2P_BLOCKS_R = 49, /* u32 req, i32 rc, u16 n, n x i32 cid (BLOCK: rc only) */
     /* edge <-> edge, inside CT_E2E */
     CT_E2E = 64,       /* u32 inc32, u32 seq, u32 ack, inner message */
     CT_RELAY = 65,     /* u16 edge (to the relay: destination; from it: source), payload */

@@ -197,6 +197,42 @@ family.
 direct again after 30 s (`p2p_retry_us`). The relay needs no code of its own: it is the edge's
 normal state path.
 
+### Peers on different edges
+
+When the two pilots are on different edges ([deployment](deployment.md)), the halves run on
+different nodes:
+
+1. Each edge sees the other pilot as a remote aircraft (the edge-to-edge data plane). After its
+   interest pass, an edge checks **its own** party: in good standing, a device key, P2P on, not
+   blocking the other's account, in range, under the cap. Then it asks the core for a ticket
+   (`CT_P2P_WANT`: session, the other session, its transport key, its choice and group, tickets
+   held). It asks at most 4 times per session per pass, and once per 2 s per pair.
+2. The core keeps a table of cross-edge pairs. When **both** edges have asked within 5 s, it checks
+   the rules neither edge can check alone: both choices allow the pair, and both are under the cap.
+   Then it signs the ticket with the newest token key and sends it to both edges
+   (`CT_P2P_TICKET`).
+3. Each edge verifies the signature, the validity, and its own party's key, and gives the ticket
+   to its client. Then it releases **its own party's** candidates to the other party. These are
+   routed by session id, like any message between sessions on different edges. If an edge refuses
+   a ticket, it tells the core (`CT_P2P_END`), and the core tells the other edge (`CT_P2P_REVOKE`).
+4. Either edge can end a ticket: range exit (each edge checks the distance on its own world view),
+   a block, a setting change, a log-off or expiry. It tells the core, and the core forwards it to
+   the other edge, so both clients hear `PEER_TICKET_REVOKE`. Renewal is the same handshake with
+   the ticket id: the core renews only when both edges ask, and keeps the id.
+5. Blocks are kept in the core's store. An edge reads an account's blocks from the core when the
+   session comes online (`CT_P2P_BLOCKS`) and writes new ones through it (`CT_P2P_BLOCK`). It keeps
+   a block until the core confirms it.
+
+Two things are not done across edges yet. A direct peer on another edge does not lower the
+sender's Demand, so the edges keep forwarding the pair's state, which is the relayed path. The
+spot check also runs only for pairs on one edge.
+
+**Network time.** A peer's STATE carries the sender's network time, and the receiver checks it
+against its own. So the edges of a group must agree on network time. Each edge (and every
+`openfsd serve` that runs the control plane) uses Unix time at start-up, advancing with its
+monotonic clock. Edges must therefore run NTP. The edge-to-edge data plane measures the remaining
+offset between edges and corrects for it.
+
 ### NAT matrix
 
 These results come from `tests/bench/p2p_nat.sh` on one Linux VM. Each client sits in its own
@@ -298,7 +334,8 @@ the pair falls back to the relay, and the server again carries the formation.
 `/metrics` has these P2P series:
 
 - `openfsd_v2_p2p_tickets` and `openfsd_v2_p2p_direct` (gauges);
-- `openfsd_v2_p2p_{issued,renewed,revoked,refused,rendezvous,samples,mismatches,device_keys}_total`.
+- `openfsd_v2_p2p_{issued,renewed,revoked,refused,rendezvous,samples,mismatches,device_keys}_total`;
+- on a core, `openfsd_core_p2p_tickets_total{op="issued|renewed|ended"}` (pairs on different edges).
 
 ## For the security reviewer
 

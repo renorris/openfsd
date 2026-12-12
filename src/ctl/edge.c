@@ -412,6 +412,19 @@ static void on_reply(ctl_edge *e, unsigned type, cr *r)
             return;
         search_answer(e, p, r);
         break;
+    case CT_P2P_BLOCKS_R: {
+        int rc = (int)cr_u32(r), cids[256];
+        unsigned n = cr_u16(r), i;
+        if (p->kind != PQ_BLOCKS && p->kind != PQ_BLOCK)
+            return;
+        for (i = 0; i < n && i < 256u; i++)
+            cids[i] = (int)cr_u32(r);
+        if (r->err)
+            return;
+        if (p->kind == PQ_BLOCKS && p->done)
+            ((v2srv_blocks_done)p->done)(p->ctx, rc, cids, (int)i);
+        break;
+    }
     default:
         return;
     }
@@ -459,6 +472,10 @@ static void pending_expire(ctl_edge *e)
             break;
         case PQ_SEARCH:
             search_answer(e, p, NULL);
+            break;
+        case PQ_BLOCKS:
+            if (p->done)
+                ((v2srv_blocks_done)p->done)(p->ctx, -1, NULL, 0);
             break;
         default:
             break;
@@ -740,6 +757,89 @@ static void h_devkey_put(void *ud, int cid, const uint8_t pub[32], const char *n
     pending_commit(e, p, b);
 }
 
+/* ---- peer to peer across edges: the core issues, we rendezvous ---------------------------------- */
+
+static void h_p2p_want(void *ud, const v2srv_p2p_party *me, uint64_t other, uint64_t ticket)
+{
+    ctl_edge *e = ((ctl *)ud)->edge;
+    buf *b = &e->c->mb;
+    buf_reset(b);
+    cw_u8(b, CT_P2P_WANT);
+    cw_u64(b, me->session);
+    cw_u64(b, other);
+    cw_u64(b, ticket);
+    cw_u32(b, (uint32_t)me->cid);
+    cw_fix(b, me->tpub, 32);
+    cw_u8(b, me->mode);
+    cw_str(b, me->group);
+    cw_u8(b, me->nt);
+    core_send(e, b);
+}
+
+static void p2p_end(ctl_edge *e, uint64_t ticket, uint64_t other, uint8_t reason)
+{
+    buf *b = &e->c->mb;
+    buf_reset(b);
+    cw_u8(b, CT_P2P_END);
+    cw_u64(b, ticket);
+    cw_u64(b, other);
+    cw_u8(b, reason);
+    core_send(e, b);
+}
+
+static void h_p2p_end(void *ud, uint64_t ticket, uint64_t other, uint8_t reason)
+{
+    p2p_end(((ctl *)ud)->edge, ticket, other, reason);
+}
+
+static uint32_t h_remote_slot(void *ud, uint64_t id) { return plane_remote_slot(((ctl *)ud)->edge, id); }
+
+static void h_p2p_blocks(void *ud, int cid, v2srv_blocks_done done, void *ctx)
+{
+    ctl_edge *e = ((ctl *)ud)->edge;
+    ctl_pending *p = pending_new(e, PQ_BLOCKS, CTL_REQ_TIMEOUT_MS);
+    buf *b = &e->c->mb;
+    if (p == NULL) {
+        done(ctx, -1, NULL, 0);
+        return;
+    }
+    p->done = (void *)done;
+    p->ctx = ctx;
+    buf_reset(b);
+    cw_u8(b, CT_P2P_BLOCKS);
+    cw_u32(b, p->req);
+    cw_u32(b, (uint32_t)cid);
+    pending_commit(e, p, b);
+}
+
+static void h_p2p_block_put(void *ud, int cid, int blocked, int on)
+{
+    ctl_edge *e = ((ctl *)ud)->edge;
+    ctl_pending *p = pending_new(e, PQ_BLOCK, 0); /* kept (and resent) until the core has it */
+    buf *b = &e->c->mb;
+    if (p == NULL)
+        return;
+    buf_reset(b);
+    cw_u8(b, CT_P2P_BLOCK);
+    cw_u32(b, p->req);
+    cw_u32(b, (uint32_t)cid);
+    cw_u32(b, (uint32_t)blocked);
+    cw_u8(b, on ? 1u : 0u);
+    pending_commit(e, p, b);
+}
+
+static void on_p2p_ticket(ctl_edge *e, cr *r)
+{
+    uint64_t ticket = cr_u64(r), mine = cr_u64(r), other = cr_u64(r);
+    size_t n;
+    const uint8_t *t = cr_bytes(r, V2_MSG_MAX, &n);
+    (void)mine;
+    if (r->err || t == NULL || e->v == NULL)
+        return;
+    if (v2srv_p2p_ticket_in(e->v, t, n) != 0)
+        p2p_end(e, ticket, other, V2_REVOKE_ENDED); /* not for us now: the other side lets go too */
+}
+
 void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
 {
     e->remote_core = remote_core;
@@ -750,6 +850,9 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
     vc->hooks.remote_info = h_remote_info;
     vc->hooks.search = h_search;
     vc->hooks.kick = h_kick;
+    vc->hooks.p2p_want = h_p2p_want;
+    vc->hooks.p2p_end = h_p2p_end;
+    vc->hooks.remote_slot = h_remote_slot;
     /* Sectors always through the core (in-process for an all-in-one), which
      * knows whether an owner is online on some other edge. */
     vc->authority.ud = e->c;
@@ -763,6 +866,8 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
         vc->hooks.fp_put = h_fp_put;
         vc->hooks.fp_del = h_fp_del;
         vc->hooks.fp_get = h_fp_get;
+        vc->hooks.p2p_blocks = h_p2p_blocks;
+        vc->hooks.p2p_block_put = h_p2p_block_put;
         vc->token_keys = ctl_token_keys;
         vc->token_keys_ud = e->c->cfg.keys;
         vc->db = NULL;
@@ -956,6 +1061,14 @@ void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n)
     case CT_SUBS_PUSH: plane_on_subs(e, &r); break;
     case CT_MOVED: on_moved(e, &r); break;
     case CT_KILL: on_kill(e, &r); break;
+    case CT_P2P_TICKET: on_p2p_ticket(e, &r); break;
+    case CT_P2P_REVOKE: {
+        uint64_t t = cr_u64(&r);
+        unsigned why = cr_u8(&r);
+        if (!r.err && e->v != NULL)
+            v2srv_p2p_revoke_in(e->v, t, (uint8_t)why);
+        break;
+    }
     case CT_KEYS: {
         unsigned k = cr_u8(&r), i;
         uint8_t keys[CTL_MAX_KEYS][32];
@@ -974,6 +1087,7 @@ void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n)
     case CT_HELD_R:
     case CT_FP_R:
     case CT_DEVKEY_R:
+    case CT_P2P_BLOCKS_R:
     case CT_SEARCH_R: on_reply(e, type, &r); break;
     default: break;
     }

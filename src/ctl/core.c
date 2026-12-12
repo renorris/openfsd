@@ -11,10 +11,33 @@
 #include "crypto/keytext.h"
 #include "ctl/internal.h"
 #include "v2/msg.h"
+#include "v2/p2p.h"
 
 #define CORE_MAX_EDGES 256u
 #define CORE_MAX_CANARY 32u
 #define CORE_PUSH_MAX 1500u /* subscription changes per message */
+#define P2P_WANT_MS 5000    /* both sides' wants must be this fresh */
+#define P2P_TICKET_S 300u   /* lifetime of tickets across edges */
+#define P2P_SKEW_S 5u
+#define P2P_MAX_PEERS 16u
+
+/* A pair of sessions on different edges that asked for a ticket. */
+typedef struct {
+    uint64_t sess;
+    int cid;
+    uint8_t tpub[32];
+    uint8_t mode, nt;
+    char group[33];
+    long long at;                /* ms; 0: not asked */
+    uint64_t ticket;             /* what it holds (0: none) */
+} core_want;
+
+typedef struct {
+    uint64_t lo, hi;
+    uint64_t ticket;             /* 0: none yet */
+    uint32_t not_after;
+    core_want w[2];              /* [0]: lo, [1]: hi */
+} core_pair;
 
 typedef struct {
     char path[24];
@@ -48,6 +71,10 @@ struct ctl_core {
     core_canary_path canary[CORE_MAX_CANARY];
     size_t ncanary;
     unsigned long long expired, auth_requests, claims, moved_total;
+    core_pair *pairs;
+    size_t npairs, cappairs;
+    ctl_map pair_by_key;
+    unsigned long long p2p_issued, p2p_renewed, p2p_ended;
 };
 
 static long long now_ms(ctl_core *k) { return (long long)(ctl_now_us(k->c) / 1000u); }
@@ -576,7 +603,8 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
 
 /* ---- store jobs ------------------------------------------------------------------------------------ */
 
-enum { JOB_AUTH = 1, JOB_CLAIM, JOB_RELEASE, JOB_HELD, JOB_FP_PUT, JOB_FP_DEL, JOB_FP_GET, JOB_DEVKEY };
+enum { JOB_AUTH = 1, JOB_CLAIM, JOB_RELEASE, JOB_HELD, JOB_FP_PUT, JOB_FP_DEL, JOB_FP_GET, JOB_DEVKEY, JOB_BLOCKS,
+       JOB_BLOCK };
 
 typedef struct {
     job base;
@@ -598,6 +626,9 @@ typedef struct {
     char name[33];
     long long now, takeover, session;
     int rc, banned;
+    int blocked, on;             /* BLOCK */
+    int *cids;                   /* BLOCKS */
+    int ncids;
     fsd_auth_result ares;
     store_sector want, row;
     store_sector *rows;
@@ -685,6 +716,13 @@ static void job_run(job *j)
     case JOB_DEVKEY:
         a->rc = v2srv_devkey_store(a->db, a->cid, a->pub, a->name, a->now / 1000);
         break;
+    case JOB_BLOCKS:
+        a->cids = calloc(256, sizeof *a->cids);
+        a->rc = a->db && a->cids ? store_block_list(a->db, a->cid, a->cids, 256, &a->ncids) : -1;
+        break;
+    case JOB_BLOCK:
+        a->rc = a->db ? store_block_set(a->db, a->cid, a->blocked, a->on, a->now / 1000) : -1;
+        break;
     default:
         break;
     }
@@ -723,6 +761,7 @@ static void job_done(job *j)
     k->jobs--;
     if (e == NULL || !e->alive || e->link == NULL || e->inc != a->inc || a->req == 0) {
         free(a->rows);
+        free(a->cids);
         crypto_wipe_mem(a, sizeof *a);
         free(a);
         return;
@@ -774,12 +813,24 @@ static void job_done(job *j)
         cw_u32(b, a->req);
         cw_u32(b, (uint32_t)a->rc);
         break;
+    case JOB_BLOCKS:
+    case JOB_BLOCK:
+        cw_u8(b, CT_P2P_BLOCKS_R);
+        cw_u32(b, a->req);
+        cw_u32(b, (uint32_t)a->rc);
+        if (a->rc != 0)
+            a->ncids = 0;
+        cw_u16(b, (unsigned)a->ncids);
+        for (i = 0; i < a->ncids; i++)
+            cw_u32(b, (uint32_t)a->cids[i]);
+        break;
     default:
         break;
     }
     if (b->len > 0)
         (void)link_send_buf(e->link, b);
     free(a->rows);
+    free(a->cids);
     crypto_wipe_mem(a, sizeof *a);
     free(a);
 }
@@ -1044,6 +1095,203 @@ static void on_kill_req(ctl_core *k, cr *r)
     (void)link_send_buf(t->link, b);
 }
 
+/* ---- peer to peer across edges -------------------------------------------------------------- */
+
+static uint64_t pair_key(uint64_t lo, uint64_t hi) { return ((lo * 0x9E3779B97F4A7C15ull) ^ hi) >> 2; }
+
+static core_pair *pair_find(ctl_core *k, uint64_t lo, uint64_t hi)
+{
+    uint32_t i;
+    if (!ctl_map_get(&k->pair_by_key, pair_key(lo, hi), &i) || i >= k->npairs)
+        return NULL;
+    return k->pairs[i].lo == lo && k->pairs[i].hi == hi ? &k->pairs[i] : NULL;
+}
+
+static core_pair *pair_add(ctl_core *k, uint64_t lo, uint64_t hi)
+{
+    core_pair *p;
+    uint32_t i;
+    if (ctl_map_get(&k->pair_by_key, pair_key(lo, hi), &i))
+        return NULL; /* a different pair with the same key: no ticket for this one */
+    if (k->npairs == k->cappairs) {
+        size_t nc = k->cappairs ? k->cappairs * 2u : 64u;
+        core_pair *np = realloc(k->pairs, nc * sizeof *np);
+        if (np == NULL)
+            return NULL;
+        k->pairs = np;
+        k->cappairs = nc;
+    }
+    p = &k->pairs[k->npairs];
+    memset(p, 0, sizeof *p);
+    p->lo = lo;
+    p->hi = hi;
+    if (ctl_map_put(&k->pair_by_key, pair_key(lo, hi), (uint32_t)k->npairs) != 0)
+        return NULL;
+    k->npairs++;
+    return p;
+}
+
+static void pair_del(ctl_core *k, core_pair *p)
+{
+    size_t i = (size_t)(p - k->pairs);
+    ctl_map_del(&k->pair_by_key, pair_key(p->lo, p->hi));
+    if (i + 1u < k->npairs) {
+        k->pairs[i] = k->pairs[k->npairs - 1u];
+        (void)ctl_map_put(&k->pair_by_key, pair_key(k->pairs[i].lo, k->pairs[i].hi), (uint32_t)i);
+    }
+    k->npairs--;
+}
+
+static ctl_link *link_of_session(ctl_core *k, uint64_t id)
+{
+    core_sess *s = sess_get(k, id);
+    core_edge *t = s != NULL && !s->orphan ? edge_by_id(k, s->edge) : NULL;
+    return t != NULL && t->alive ? t->link : NULL;
+}
+
+static void p2p_forget(ctl_core *k, uint64_t ticket, uint64_t tell, uint8_t reason);
+
+static void p2p_issue(ctl_core *k, core_pair *p)
+{
+    uint8_t keys[CTL_MAX_KEYS][32];
+    uint32_t now = (uint32_t)(ctl_unix_ms(k->c) / 1000);
+    buf tb;
+    v2_msg m;
+    size_t nk = core_token_keys(k->c, keys, CTL_MAX_KEYS);
+    unsigned side;
+    int fresh = 0;
+    if (nk == 0)
+        return;
+    if (p->ticket == 0) {
+        do
+            if (crypto_random(&p->ticket, sizeof p->ticket) != 0)
+                p->ticket = 0;
+        while (p->ticket <= 1u);
+        fresh = 1;
+    }
+    p->not_after = now + P2P_TICKET_S;
+    v2_msg_init(&m, V2_MSG_PEER_TICKET);
+    m.u.ticket.ticket_id = p->ticket;
+    m.u.ticket.not_before = now > P2P_SKEW_S ? now - P2P_SKEW_S : 0u;
+    m.u.ticket.not_after = p->not_after;
+    m.u.ticket.session_a = p->lo;
+    m.u.ticket.key_a = slice_make((const char *)p->w[0].tpub, 32);
+    m.u.ticket.session_b = p->hi;
+    m.u.ticket.key_b = slice_make((const char *)p->w[1].tpub, 32);
+    m.u.ticket.allowed = V2_P2P_ALLOWED_STATE;
+    buf_init(&tb, V2_MSG_MAX);
+    if (v2srv_ticket_sign(keys[0], &m, &tb) == 0 && !tb.err) {
+        for (side = 0; side < 2u; side++) {
+            ctl_link *l = link_of_session(k, p->w[side].sess);
+            buf *b = &k->c->mb;
+            if (l == NULL)
+                continue;
+            buf_reset(b);
+            cw_u8(b, CT_P2P_TICKET);
+            cw_u64(b, p->ticket);
+            cw_u64(b, p->w[side].sess);
+            cw_u64(b, p->w[side ^ 1u].sess);
+            cw_bytes(b, tb.p, tb.len);
+            (void)link_send_buf(l, b);
+        }
+        if (fresh)
+            k->p2p_issued++;
+        else
+            k->p2p_renewed++;
+    }
+    buf_free(&tb);
+    crypto_wipe_mem(keys, sizeof keys);
+    p->w[0].at = p->w[1].at = 0;
+}
+
+/* An edge's session would peer with one elsewhere: when both sides asked,
+ * every rule the two edges cannot check alone holds (both choices, the cap,
+ * both on live edges), and nothing changed, the core signs the ticket. Each
+ * edge checks its own party's standing, blocks and range first. */
+static void on_p2p_want(ctl_core *k, core_edge *e, cr *r)
+{
+    core_want w;
+    uint64_t other;
+    core_sess *s, *o;
+    core_pair *p;
+    unsigned side;
+    long long now = now_ms(k);
+    memset(&w, 0, sizeof w);
+    w.sess = cr_u64(r);
+    other = cr_u64(r);
+    w.ticket = cr_u64(r);
+    w.cid = (int)cr_u32(r);
+    cr_fix(r, w.tpub, 32);
+    w.mode = (uint8_t)cr_u8(r);
+    cr_str(r, w.group, sizeof w.group);
+    w.nt = (uint8_t)cr_u8(r);
+    w.at = now;
+    if (r->err || !k->leader || w.sess == other || (s = sess_get(k, w.sess)) == NULL || s->orphan ||
+        s->edge != e->id || (o = sess_get(k, other)) == NULL || o->orphan || o->edge == e->id)
+        return;
+    p = w.sess < other ? pair_find(k, w.sess, other) : pair_find(k, other, w.sess);
+    if (p == NULL) {
+        if (w.ticket != 0)
+            return; /* renewing a ticket the core no longer knows (it restarted): ask again */
+        p = w.sess < other ? pair_add(k, w.sess, other) : pair_add(k, other, w.sess);
+        if (p == NULL)
+            return;
+    }
+    if (w.ticket != p->ticket) {
+        if (w.ticket != 0)
+            return; /* an old ticket's renewal */
+        /* It holds none any more (its edge ended it, or it resumed with a new
+         * transport key): the old one ends for the other side too. */
+        p2p_forget(k, p->ticket, w.sess == p->lo ? p->hi : p->lo, V2_REVOKE_ENDED);
+        p = w.sess < other ? pair_add(k, w.sess, other) : pair_add(k, other, w.sess);
+        if (p == NULL)
+            return;
+    }
+    side = w.sess == p->lo ? 0u : 1u;
+    p->w[side] = w;
+    if (!p->w[side ^ 1u].at || now - p->w[side ^ 1u].at > P2P_WANT_MS || p->w[0].ticket != p->w[1].ticket)
+        return;
+    if (!v2_p2p_pair_allowed(p->w[0].mode, slice_cstr(p->w[0].group), p->w[1].mode, slice_cstr(p->w[1].group)) ||
+        (p->ticket == 0 && (p->w[0].nt >= P2P_MAX_PEERS || p->w[1].nt >= P2P_MAX_PEERS)))
+        return;
+    p2p_issue(k, p);
+}
+
+static void p2p_forget(ctl_core *k, uint64_t ticket, uint64_t tell, uint8_t reason)
+{
+    size_t i;
+    for (i = 0; i < k->npairs; i++)
+        if (k->pairs[i].ticket == ticket && ticket != 0) {
+            ctl_link *l = (k->pairs[i].lo == tell || k->pairs[i].hi == tell) ? link_of_session(k, tell) : NULL;
+            if (l != NULL) {
+                buf *b = &k->c->mb;
+                buf_reset(b);
+                cw_u8(b, CT_P2P_REVOKE);
+                cw_u64(b, ticket);
+                cw_u8(b, reason);
+                (void)link_send_buf(l, b);
+            }
+            pair_del(k, &k->pairs[i]);
+            k->p2p_ended++;
+            return;
+        }
+}
+
+static void p2p_expire(ctl_core *k)
+{
+    uint32_t now = (uint32_t)(ctl_unix_ms(k->c) / 1000);
+    long long nms = now_ms(k);
+    size_t i = 0;
+    while (i < k->npairs) {
+        core_pair *p = &k->pairs[i];
+        int asked = (p->w[0].at && nms - p->w[0].at <= P2P_WANT_MS) || (p->w[1].at && nms - p->w[1].at <= P2P_WANT_MS);
+        if ((p->ticket != 0 && now >= p->not_after) || (p->ticket == 0 && !asked))
+            pair_del(k, p);
+        else
+            i++;
+    }
+}
+
 void core_canary(ctl_core *k, const char *path, int ok, unsigned latency_ms)
 {
     size_t i, n = strlen(path);
@@ -1107,6 +1355,30 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
         break;
     case CT_SEARCH: on_search(k, e, &r); break;
     case CT_KILL_REQ: on_kill_req(k, &r); break;
+    case CT_P2P_WANT: on_p2p_want(k, e, &r); break;
+    case CT_P2P_END: {
+        uint64_t t = cr_u64(&r), other = cr_u64(&r);
+        unsigned why = cr_u8(&r);
+        if (!r.err)
+            p2p_forget(k, t, other, (uint8_t)why);
+        break;
+    }
+    case CT_P2P_BLOCKS:
+    case CT_P2P_BLOCK:
+        a = job_new(k, e, type == CT_P2P_BLOCKS ? JOB_BLOCKS : JOB_BLOCK, cr_u32(&r));
+        if (a == NULL)
+            break;
+        a->cid = (int)cr_u32(&r);
+        if (type == CT_P2P_BLOCK) {
+            a->blocked = (int)cr_u32(&r);
+            a->on = cr_u8(&r) != 0;
+        }
+        if (r.err || a->cid <= 0) {
+            free(a);
+            break;
+        }
+        job_go(k, a);
+        break;
     case CT_CANARY: {
         char path[24];
         unsigned ok, lat;
@@ -1304,6 +1576,7 @@ void core_tick(ctl_core *k, uint64_t now_us)
         k->el_dirty = 0;
     }
     flush_push(k);
+    p2p_expire(k);
 }
 
 /* ---- lifecycle and status ---------------------------------------------------------------------------- */
@@ -1351,6 +1624,8 @@ void core_free(ctl_core *k)
     free(k->s);
     free(k->sfree);
     ctl_map_free(&k->by_id);
+    ctl_map_free(&k->pair_by_key);
+    free(k->pairs);
     buf_free(&k->subs_push);
     buf_free(&k->moved);
     crypto_wipe_mem(k->ed_secret, sizeof k->ed_secret);
@@ -1397,6 +1672,10 @@ void core_stats(ctl_core *k, ctl_stats *st)
     st->auth_requests = k->auth_requests;
     st->claims = k->claims;
     st->moved = k->moved_total;
+    st->p2p_pairs = (unsigned)k->npairs;
+    st->p2p_issued = k->p2p_issued;
+    st->p2p_renewed = k->p2p_renewed;
+    st->p2p_ended = k->p2p_ended;
 }
 
 static void put_u(buf *b, unsigned long long v)
@@ -1430,6 +1709,12 @@ void core_metrics(ctl_core *k, buf *out)
     put_u(out, st.orphans);
     buf_puts(out, "\n# TYPE openfsd_core_edges_expired_total counter\nopenfsd_core_edges_expired_total ");
     put_u(out, st.edges_expired);
+    buf_puts(out, "\n# TYPE openfsd_core_p2p_tickets_total counter\nopenfsd_core_p2p_tickets_total{op=\"issued\"} ");
+    put_u(out, st.p2p_issued);
+    buf_puts(out, "\nopenfsd_core_p2p_tickets_total{op=\"renewed\"} ");
+    put_u(out, st.p2p_renewed);
+    buf_puts(out, "\nopenfsd_core_p2p_tickets_total{op=\"ended\"} ");
+    put_u(out, st.p2p_ended);
     buf_puts(out, "\n# TYPE openfsd_core_edge_sessions gauge\n");
     for (i = 0; i < k->ne; i++) {
         if (!k->e[i].used || !k->e[i].alive || k->e[i].role != CTL_ROLE_EDGE)

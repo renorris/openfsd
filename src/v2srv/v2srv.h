@@ -29,6 +29,7 @@
 #include "net/workers.h"
 #include "store/store.h"
 #include "transport/transport.h"
+#include "v2/msg.h"
 
 #define V2SRV_DEFAULT_PORT 6810
 
@@ -86,6 +87,17 @@ typedef struct {
 typedef void (*v2srv_login_done)(void *ctx, const v2srv_login_res *r);
 typedef void (*v2srv_fp_done)(void *ctx, int rc, const store_flightplan *fp);
 typedef void (*v2srv_held_done)(void *ctx, const store_sector *rows, int n);
+/* Peer to peer across edges: this server's party of a pair whose other
+ * party is on another edge (the core issues those tickets). */
+typedef struct {
+    uint64_t session;
+    int cid;
+    uint8_t tpub[32];        /* its transport static key */
+    uint8_t mode;            /* V2_P2P_* */
+    char group[33];
+    unsigned nt;             /* tickets it holds */
+} v2srv_p2p_party;
+typedef void (*v2srv_blocks_done)(void *ctx, int rc, const int *cids, int n);
 
 /* A session on this server, as the control plane registers it. */
 typedef struct {
@@ -142,6 +154,17 @@ typedef struct {
      * the proof is checked here; done gets a V2_EC_* code. */
     void (*devkey_put)(void *ud, int cid, const uint8_t pub[32], const char *name, void (*done)(void *ctx, int rc),
                        void *ctx);
+    /* Peer to peer with sessions on other edges (docs/p2p.md). want: mine
+     * is in standing and in range of other (a WE_REMOTE entity) and holds no
+     * ticket with it (ticket 0), or holds one that needs renewing. end: a
+     * ticket with a remote party ended here; reason is the other's. */
+    void (*p2p_want)(void *ud, const v2srv_p2p_party *mine, uint64_t other, uint64_t ticket);
+    void (*p2p_end)(void *ud, uint64_t ticket, uint64_t other, uint8_t reason);
+    /* The world slot of a session elsewhere (WORLD_NONE if not seen here). */
+    uint32_t (*remote_slot)(void *ud, uint64_t id);
+    /* Blocks kept elsewhere (the core's store): read an account's, write one. */
+    void (*p2p_blocks)(void *ud, int cid, v2srv_blocks_done done, void *ctx);
+    void (*p2p_block_put)(void *ud, int cid, int blocked, int on);
     /* LABEL_SEARCH: local candidates are found here (sorted, nearest
      * first); the hook adds the rest and answers with v2srv_label_result. */
     void (*search)(void *ud, uint64_t session, uint32_t query_id, const char *label, uint8_t max,
@@ -209,6 +232,11 @@ typedef struct {
     void *unix_ud;
     /* Transport limits (0: transport defaults). */
     size_t max_conns;
+    /* 1: network time (what clients sync to, the times in STATE) is Unix
+     * time when the server started, advancing with its monotonic clock, so
+     * every server of a group agrees to within their clocks' sync (P2P
+     * between clients on different edges needs it). 0: the clock itself. */
+    int net_epoch;
     /* Tests: no socket; the caller drives v2srv_endpoint() and calls
      * v2srv_poll. Snapshot packets go to emit (loop thread, after the
      * builders join); clock gives the endpoint's microseconds. */
@@ -307,6 +335,8 @@ struct world *v2srv_world(v2srv *v);
 const v2srv_config *v2srv_cfg(const v2srv *v);
 /* The endpoint clock (us) and network time (ms) of the last service call. */
 uint64_t v2srv_now_us(const v2srv *v);
+/* Network time minus the clock (net_epoch), microseconds. */
+int64_t v2srv_net_offset_us(const v2srv *v);
 /* A message from a session on another edge: to a session here (to != 0),
  * or to an audience here (to == 0, who = V2SRV_TO_*). 0, or -1 (no such
  * session here, or undecodable). */
@@ -331,6 +361,15 @@ int v2srv_moved(v2srv *v, uint64_t id);
 int v2srv_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t hash[64], const uint8_t sig[64],
                        fsd_auth_result *res);
 int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *name, long long now_s);
+/* Peer to peer across edges. ticket_in: a signed PEER_TICKET from the core
+ * for a pair with one party here: verified, given to that party, and its
+ * addresses released to the other (through hooks.route). 0 or -1 (then the
+ * caller ends it). revoke_in: the other party's edge ended it. */
+int v2srv_p2p_ticket_in(v2srv *v, const uint8_t *ticket, size_t n);
+void v2srv_p2p_revoke_in(v2srv *v, uint64_t ticket, uint8_t reason);
+/* The core: sign a PEER_TICKET (its sig is ignored) with the ticket key of
+ * token_key into out. 0 or -1. */
+int v2srv_ticket_sign(const uint8_t token_key[32], v2_msg *m, buf *out);
 int v2srv_draining(const v2srv *v);
 
 #endif

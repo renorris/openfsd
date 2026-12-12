@@ -152,6 +152,8 @@ typedef struct {
     /* core */
     unsigned edges, edges_alive, sessions, orphans;
     unsigned long long edges_expired, auth_requests, claims, moved;
+    unsigned p2p_pairs;          /* cross-edge pairs asking or holding a ticket */
+    unsigned long long p2p_issued, p2p_renewed, p2p_ended;
     /* relay */
     unsigned long long relayed_msgs, relayed_dgrams, relay_drops;
 } ctl_stats;

@@ -28,6 +28,8 @@ struct v2s_ticket {
     uint8_t key_a[32], key_b[32];
     uint32_t not_before, not_after;
     uint8_t path_a, path_b;        /* PEER_STATUS from a (b): how it receives the other */
+    uint8_t remote;                /* the other party is on another edge (the core issued it) */
+    long long renew_asked;         /* remote: when renewal was last asked for (wall ms) */
 };
 
 struct v2s_p2p_sess {
@@ -55,6 +57,9 @@ struct v2s_p2p_sess {
     uint64_t reporters[SUSPEND_REPORTERS];
     uint8_t nreporters;
     uint8_t suspended;
+    /* remote candidates asked for (hooks.p2p_want), at most once per 2 s each */
+    uint64_t asked[8];
+    long long asked_t[8];
 };
 
 typedef struct {
@@ -71,6 +76,8 @@ struct v2s_p2p {
 };
 
 typedef struct v2s_p2p_sess psess;
+
+static void send_candidates_remote(v2srv *v, uint64_t to, v2s_sess *from, uint64_t id);
 
 /* ---- small helpers ------------------------------------------------------------------ */
 
@@ -103,6 +110,28 @@ static int take(double *tok, long long *t, long long now, double per_s, double b
 static psess *ps(const v2s_sess *s) { return s ? s->p2p : NULL; }
 
 static uint64_t other_of(const v2s_ticket *t, uint64_t id) { return t->a == id ? t->b : t->a; }
+
+/* The world slot of a session: ours, or one another edge publishes here. */
+static uint32_t slot_of(v2srv *v, uint64_t id)
+{
+    v2s_sess *o = v2s_find(v, id);
+    if (o != NULL)
+        return o->slot;
+    return v->cfg.hooks.remote_slot ? v->cfg.hooks.remote_slot(v->cfg.hooks.ud, id) : WORLD_NONE;
+}
+
+/* The account of a session here or elsewhere (0: unknown). */
+static int cid_of(v2srv *v, uint64_t id)
+{
+    v2s_sess *o = v2s_find(v, id);
+    uint32_t slot;
+    world_ent *e;
+    if (o != NULL)
+        return o->cid;
+    slot = slot_of(v, id);
+    e = slot != WORLD_NONE ? world_get(v->wd, slot) : NULL;
+    return e != NULL ? (int)e->info.cid : 0;
+}
 
 static uint32_t range_cm(const v2srv *v)
 {
@@ -291,6 +320,17 @@ static void edge_release(v2srv *v, const uint8_t *tp, size_t tn, uint64_t which)
     }
     a = v2s_find(v, m.u.ticket.session_a);
     b = v2s_find(v, m.u.ticket.session_b);
+    if ((a == NULL) != (b == NULL)) {
+        /* The other party is on another edge: ours goes there, its comes
+         * from its own edge (which verified the same ticket). */
+        v2s_sess *mine = a ? a : b;
+        const slice *key = a ? &m.u.ticket.key_a : &m.u.ticket.key_b;
+        uint64_t other = a ? m.u.ticket.session_b : m.u.ticket.session_a;
+        if (v2s_online(mine) && ps(mine) != NULL && memcmp(ps(mine)->tpub, key->p, 32) == 0 &&
+            (which == 0 || which == mine->id))
+            send_candidates_remote(v, other, mine, m.u.ticket.ticket_id);
+        return;
+    }
     if (a == NULL || b == NULL || !v2s_online(a) || !v2s_online(b) || ps(a) == NULL || ps(b) == NULL ||
         memcmp(ps(a)->tpub, m.u.ticket.key_a.p, 32) != 0 || memcmp(ps(b)->tpub, m.u.ticket.key_b.p, 32) != 0)
         return;
@@ -298,6 +338,33 @@ static void edge_release(v2srv *v, const uint8_t *tp, size_t tn, uint64_t which)
         send_candidates(v, b, a, m.u.ticket.ticket_id);
     if (which == 0 || which == b->id)
         send_candidates(v, a, b, m.u.ticket.ticket_id);
+}
+
+/* A remote party's edge gets `from`'s candidates (routed to the session). */
+static void send_candidates_remote(v2srv *v, uint64_t to, v2s_sess *from, uint64_t id)
+{
+    psess *f = ps(from);
+    v2_msg m;
+    unsigned i;
+    if (v->cfg.hooks.route == NULL)
+        return;
+    v2_msg_init(&m, V2_MSG_RENDEZVOUS);
+    m.u.rendezvous.ticket_id = id;
+    for (i = 0; i < f->nlocal; i++)
+        if (f->local[i].family == 6)
+            put_addr(&m.u.rendezvous, &f->local[i]);
+    if (f->have_refl && f->refl.family == 6)
+        put_addr(&m.u.rendezvous, &f->refl);
+    if (f->have_refl && f->refl.family == 4)
+        put_addr(&m.u.rendezvous, &f->refl);
+    for (i = 0; i < f->nlocal; i++)
+        if (f->local[i].family == 4)
+            put_addr(&m.u.rendezvous, &f->local[i]);
+    buf_reset(&v->mb);
+    if (v2_msg_encode(&v->mb, &m) != V2_MSG_OK || v->mb.err)
+        return;
+    if (v->cfg.hooks.route(v->cfg.hooks.ud, to, (const uint8_t *)v->mb.p, v->mb.len) == 0)
+        v->st.p2p_rendezvous++;
 }
 
 /* ---- direct peers and Demand -------------------------------------------------------------- */
@@ -344,12 +411,15 @@ static void send_revoke(v2s_sess *s, uint64_t id, uint8_t reason)
     (void)v2s_send(s, &m);
 }
 
-/* End t: tell a and b (each its own reason), forget it. */
-static void revoke(v2srv *v, v2s_ticket *t, uint8_t reason_a, uint8_t reason_b)
+/* End t: tell a and b (each its own reason), forget it. A remote party
+ * hears through its edge (notify: not when its edge ended it). */
+static void revoke_ex(v2srv *v, v2s_ticket *t, uint8_t reason_a, uint8_t reason_b, int notify)
 {
     v2s_sess *a = v2s_find(v, t->a), *b = v2s_find(v, t->b);
     send_revoke(a, t->id, reason_a);
     send_revoke(b, t->id, reason_b);
+    if (t->remote && notify && v->cfg.hooks.p2p_end != NULL)
+        v->cfg.hooks.p2p_end(v->cfg.hooks.ud, t->id, a ? t->b : t->a, a ? reason_b : reason_a);
     detach(ps(a), t);
     detach(ps(b), t);
     v->st.p2p_direct -= (size_t)(t->path_a == V2_PATH_DIRECT) + (size_t)(t->path_b == V2_PATH_DIRECT);
@@ -359,6 +429,11 @@ static void revoke(v2srv *v, v2s_ticket *t, uint8_t reason_a, uint8_t reason_b)
     free(t);
     refresh_direct(v, a);
     refresh_direct(v, b);
+}
+
+static void revoke(v2srv *v, v2s_ticket *t, uint8_t reason_a, uint8_t reason_b)
+{
+    revoke_ex(v, t, reason_a, reason_b, 1);
 }
 
 /* Revoke t because s did something: s hears `why`, the other only ENDED. */
@@ -403,6 +478,27 @@ static int dist_cm(v2srv *v, const v2s_sess *a, const v2s_sess *b, uint32_t *d)
         return -1;
     *d = world_dist_cm(la, oa, aa, lb, ob, ab);
     return 0;
+}
+
+static int dist_slot_cm(v2srv *v, uint32_t sa, uint32_t sb, uint32_t *d)
+{
+    uint32_t la, oa, lb, ob;
+    int32_t aa, ab;
+    if (sa == WORLD_NONE || sb == WORLD_NONE || !world_pass_pos(v->wd, sa, &la, &oa, &aa) ||
+        !world_pass_pos(v->wd, sb, &lb, &ob, &ab))
+        return -1;
+    *d = world_dist_cm(la, oa, aa, lb, ob, ab);
+    return 0;
+}
+
+static v2s_ticket *find_with(const v2s_sess *a, uint64_t other)
+{
+    const psess *p = ps(a);
+    unsigned i;
+    for (i = 0; p && i < p->nt; i++)
+        if (other_of(p->t[i], a->id) == other)
+            return p->t[i];
+    return NULL;
 }
 
 static v2s_ticket *find_pair(const v2s_sess *a, const v2s_sess *b)
@@ -502,6 +598,15 @@ static void recheck(v2srv *v, v2s_sess *s, uint8_t why)
     while (p && i < p->nt) {
         v2s_ticket *t = p->t[i];
         v2s_sess *o = v2s_find(v, other_of(t, s->id));
+        if (t->remote) {
+            /* the other side's rules are its edge's and the core's */
+            int ocid = cid_of(v, other_of(t, s->id));
+            if (!standing_ok(s) || p->mode == V2_P2P_OFF || (ocid > 0 && has_blocked(p, ocid)))
+                revoke_by(v, t, s, why);
+            else
+                i++;
+            continue;
+        }
         if (o == NULL || !standing_ok(s) || !standing_ok(o) || !settings_ok(s, o))
             revoke_by(v, t, s, why); /* p->t[i] now holds another ticket */
         else
@@ -593,6 +698,29 @@ static void blocks_done(v2s_job *vj)
     free(b);
 }
 
+typedef struct {
+    v2srv *v;
+    uint64_t session;
+    int cid;
+} blocks_hook;
+
+static void blocks_hook_done(void *ctx, int rc, const int *cids, int n)
+{
+    blocks_hook *h = ctx;
+    v2s_sess *s = v2s_find(h->v, h->session);
+    if (s != NULL && ps(s) != NULL && s->cid == h->cid) {
+        if (rc == 0 && n >= 0 && n <= (int)V2S_P2P_MAX_BLOCKS) {
+            memcpy(ps(s)->blocks, cids, (size_t)n * sizeof cids[0]);
+            ps(s)->nblocks = (size_t)n;
+            ps(s)->blocks_loaded = 1;
+        } else {
+            log_warn("v2: p2p: cannot read the blocks of cid %d from the core; no tickets for %016llx", h->cid,
+                     (unsigned long long)h->session);
+        }
+    }
+    free(h);
+}
+
 void v2s_p2p_online(v2s_sess *s)
 {
     v2srv *v = s->srv;
@@ -601,6 +729,17 @@ void v2s_p2p_online(v2s_sess *s)
         s->p2p = calloc(1, sizeof *s->p2p);
     if (s->p2p == NULL || !v->cfg.p2p || s->role != V2_ROLE_PILOT)
         return;
+    if (v->cfg.hooks.p2p_blocks != NULL) {
+        /* An edge: the core's store has them. */
+        blocks_hook *h = calloc(1, sizeof *h);
+        if (h == NULL)
+            return;
+        h->v = v;
+        h->session = s->id;
+        h->cid = s->cid;
+        v->cfg.hooks.p2p_blocks(v->cfg.hooks.ud, s->cid, blocks_hook_done, h);
+        return;
+    }
     b = calloc(1, sizeof *b);
     if (b == NULL)
         return;
@@ -668,6 +807,38 @@ typedef struct {
     uint32_t d;
 } cand;
 
+/* Ask the core for a ticket with a session on another edge (or to renew
+ * one), at most once per 2 s per peer. 1 if asked. */
+static int want_remote(v2srv *v, v2s_sess *s, uint64_t other, uint64_t ticket)
+{
+    psess *p = ps(s);
+    v2srv_p2p_party me;
+    long long now = v2s_wall_ms(v);
+    unsigned i, slot = 0;
+    for (i = 0; i < 8u; i++) {
+        if (p->asked[i] == other) {
+            if (now - p->asked_t[i] < 2000)
+                return 0;
+            slot = i;
+            break;
+        }
+        if (p->asked_t[i] < p->asked_t[slot])
+            slot = i;
+    }
+    p->asked[slot] = other;
+    p->asked_t[slot] = now;
+    memset(&me, 0, sizeof me);
+    me.session = s->id;
+    me.cid = s->cid;
+    memcpy(me.tpub, p->tpub, 32);
+    me.mode = p->mode;
+    memcpy(me.group, p->group, sizeof me.group < sizeof p->group ? sizeof me.group : sizeof p->group);
+    me.group[sizeof me.group - 1u] = '\0';
+    me.nt = p->nt;
+    v->cfg.hooks.p2p_want(v->cfg.hooks.ud, &me, other, ticket);
+    return 1;
+}
+
 static int cand_cmp(const void *x, const void *y)
 {
     const cand *a = x, *b = y;
@@ -688,6 +859,14 @@ void v2s_p2p_pass(v2srv *v)
             v2s_ticket *t = p->t[i];
             v2s_sess *o;
             uint32_t d;
+            if (t->remote) {
+                /* ours to check: the other party's edge checks too */
+                if (dist_slot_cm(v, s->slot, slot_of(v, other_of(t, s->id)), &d) != 0 || d > keep)
+                    revoke(v, t, V2_REVOKE_RANGE, V2_REVOKE_RANGE);
+                else
+                    i++;
+                continue;
+            }
             if (t->a != s->id) {
                 i++;
                 continue;
@@ -705,7 +884,7 @@ void v2s_p2p_pass(v2srv *v)
         int32_t alt;
         cand c[QUERY_MAX];
         size_t n, i, k = 0;
-        unsigned made = 0;
+        unsigned made = 0, wanted = 0;
         if (!standing_ok(s) || ps(s)->nt >= peer_cap(v) || !world_pass_pos(v->wd, s->slot, &lat, &lon, &alt))
             continue;
         n = world_query(v->wd, lat, lon, range_cm(v), slots, QUERY_MAX);
@@ -714,6 +893,12 @@ void v2s_p2p_pass(v2srv *v)
         for (i = 0; i < n; i++) {
             world_ent *e = world_get(v->wd, slots[i]);
             v2s_sess *o;
+            uint32_t d;
+            if (e != NULL && (e->flags & WE_REMOTE) && e->info.kind == V2_ROLE_PILOT && v->cfg.p2p &&
+                v->cfg.hooks.p2p_want != NULL && wanted < NEW_PER_PASS && find_with(s, e->session) == NULL &&
+                !has_blocked(ps(s), (int)e->info.cid) && dist_slot_cm(v, s->slot, slots[i], &d) == 0 &&
+                d <= range_cm(v))
+                wanted += (unsigned)want_remote(v, s, e->session, 0);
             if (e == NULL || !(e->flags & WE_V2) || slots[i] == s->slot)
                 continue;
             o = e->user;
@@ -744,6 +929,20 @@ void v2s_p2p_housekeep(v2srv *v)
         while (p && i < p->nt) {
             v2s_ticket *t = p->t[i];
             v2s_sess *o;
+            if (t->remote) {
+                /* The core renews it (both edges ask); we expire it. */
+                if (now >= t->not_after || !v->cfg.p2p) {
+                    revoke(v, t, V2_REVOKE_EXPIRED, V2_REVOKE_EXPIRED);
+                    continue;
+                }
+                if (t->not_after - now < RENEW_LEFT_S && standing_ok(s) && v->cfg.hooks.p2p_want != NULL &&
+                    v2s_wall_ms(v) - t->renew_asked >= 5000) {
+                    t->renew_asked = v2s_wall_ms(v);
+                    (void)want_remote(v, s, other_of(t, s->id), t->id);
+                }
+                i++;
+                continue;
+            }
             if (t->a != s->id) {
                 i++;
                 continue;
@@ -958,17 +1157,18 @@ static void on_block(v2s_sess *s, const v2_user_block *ub)
 {
     v2srv *v = s->srv;
     psess *p = ps(s);
-    v2s_sess *subj = v2s_find(v, ub->subject), *x;
+    v2s_sess *x;
+    int subj_cid = cid_of(v, ub->subject);
     block_job *b;
     if (!take(&p->blk_tok, &p->blk_t, v2s_wall_ms(v), 1.0, 5.0)) {
         refuse(s, V2_EC_RATE_LIMITED, V2_MSG_USER_BLOCK);
         return;
     }
-    if (subj == NULL || subj->cid <= 0) {
+    if (subj_cid <= 0) {
         v2s_error(s, V2_EC_NO_SUCH_SESSION, V2_MSG_USER_BLOCK, ub->subject, NULL, NULL);
         return;
     }
-    if (subj->cid == s->cid)
+    if (subj_cid == s->cid)
         return;
     /* Every online session of this account learns it now. */
     for (x = v->all; x; x = x->all_next) {
@@ -976,23 +1176,27 @@ static void on_block(v2s_sess *s, const v2_user_block *ub)
         size_t i;
         if (xp == NULL || x->cid != s->cid || !x->logged_in)
             continue;
-        if (ub->block && !has_blocked(xp, subj->cid) && xp->nblocks < V2S_P2P_MAX_BLOCKS)
-            xp->blocks[xp->nblocks++] = subj->cid;
+        if (ub->block && !has_blocked(xp, subj_cid) && xp->nblocks < V2S_P2P_MAX_BLOCKS)
+            xp->blocks[xp->nblocks++] = subj_cid;
         if (!ub->block)
             for (i = 0; i < xp->nblocks; i++)
-                if (xp->blocks[i] == subj->cid) {
+                if (xp->blocks[i] == subj_cid) {
                     xp->blocks[i] = xp->blocks[--xp->nblocks];
                     break;
                 }
         if (ub->block)
             recheck(v, x, V2_REVOKE_BLOCKED);
     }
+    if (v->cfg.hooks.p2p_block_put != NULL) {
+        v->cfg.hooks.p2p_block_put(v->cfg.hooks.ud, s->cid, subj_cid, ub->block);
+        return;
+    }
     b = calloc(1, sizeof *b);
     if (b == NULL)
         return;
     b->db = v2s_db(v);
     b->cid = s->cid;
-    b->blocked = subj->cid;
+    b->blocked = subj_cid;
     b->on = ub->block;
     b->now = v2s_unix_ms(v) / 1000;
     b->j.run = block_run;
@@ -1033,4 +1237,75 @@ int v2s_p2p_on_message(v2s_sess *s, const v2_msg *m)
 void v2s_p2p_stats(const v2srv *v, v2srv_stats *out)
 {
     out->p2p_tickets = v->p2p ? v->p2p->nt : 0u;
+}
+
+/* ---- across edges (src/ctl) --------------------------------------------------------------------- */
+
+int v2srv_ticket_sign(const uint8_t token_key[32], v2_msg *m, buf *out)
+{
+    uint8_t pub[32], sec[64];
+    int rc;
+    v2s_ticket_key(token_key, pub, sec);
+    rc = v2s_ticket_sign(sec, m, out);
+    crypto_wipe_mem(sec, sizeof sec);
+    return rc;
+}
+
+int v2srv_p2p_ticket_in(v2srv *v, const uint8_t *tp, size_t tn)
+{
+    struct v2s_p2p *pp = v->p2p;
+    v2_msg m;
+    v2s_sess *a, *b, *mine;
+    const slice *key;
+    v2s_ticket *t;
+    if (pp == NULL || !v->cfg.p2p || edge_verify(v, tp, tn, &m) != 0)
+        return -1;
+    a = v2s_find(v, m.u.ticket.session_a);
+    b = v2s_find(v, m.u.ticket.session_b);
+    if ((a == NULL) == (b == NULL))
+        return -1; /* both here (we issue those) or neither */
+    mine = a ? a : b;
+    key = a ? &m.u.ticket.key_a : &m.u.ticket.key_b;
+    if (!standing_ok(mine) || memcmp(ps(mine)->tpub, key->p, 32) != 0)
+        return -1;
+    t = v2s_idmap_get(&pp->tickets, m.u.ticket.ticket_id);
+    if (t != NULL && (!t->remote || (t->a != mine->id && t->b != mine->id)))
+        return -1;
+    if (t == NULL) {
+        if (ps(mine)->nt >= peer_cap(v) || find_with(mine, a ? m.u.ticket.session_b : m.u.ticket.session_a))
+            return -1;
+        t = calloc(1, sizeof *t);
+        if (t == NULL)
+            return -1;
+        t->id = m.u.ticket.ticket_id;
+        t->a = m.u.ticket.session_a;
+        t->b = m.u.ticket.session_b;
+        memcpy(t->key_a, m.u.ticket.key_a.p, 32);
+        memcpy(t->key_b, m.u.ticket.key_b.p, 32);
+        t->remote = 1;
+        if (v2s_idmap_add(&pp->tickets, t->id, t) != 0) {
+            free(t);
+            return -1;
+        }
+        pp->nt++;
+        ps(mine)->t[ps(mine)->nt++] = t;
+        v->st.p2p_issued++;
+    } else {
+        v->st.p2p_renewed++;
+    }
+    t->not_before = m.u.ticket.not_before;
+    t->not_after = m.u.ticket.not_after;
+    (void)v2s_send(mine, &m);
+    edge_release(v, tp, tn, mine->id);
+    log_debug("v2: p2p: ticket %016llx from the core for %s (%016llx) and %016llx on another edge",
+              (unsigned long long)t->id, mine->label, (unsigned long long)mine->id,
+              (unsigned long long)other_of(t, mine->id));
+    return 0;
+}
+
+void v2srv_p2p_revoke_in(v2srv *v, uint64_t ticket, uint8_t reason)
+{
+    v2s_ticket *t = v->p2p ? v2s_idmap_get(&v->p2p->tickets, ticket) : NULL;
+    if (t != NULL && t->remote)
+        revoke_ex(v, t, reason, reason, 0);
 }

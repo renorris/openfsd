@@ -80,7 +80,7 @@ static uint64_t clock_us(const v2srv *v)
     return tp_driver_now();
 }
 
-uint32_t v2s_now_ms(const v2srv *v) { return (uint32_t)(v->now_us / 1000u); }
+uint32_t v2s_now_ms(const v2srv *v) { return (uint32_t)((uint64_t)((int64_t)v->now_us + v->net_off_us) / 1000u); }
 long long v2s_wall_ms(const v2srv *v) { return (long long)(v->now_us / 1000u); }
 
 /* ---- id maps ---------------------------------------------------------------------- */
@@ -1387,6 +1387,8 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     buf_init(&v->hb, V2_MSG_MAX + 64u);
     hmac_sha256(v->cfg.key.priv, sizeof v->cfg.key.priv, label, sizeof label - 1u, v->resume_key);
     v->now_us = clock_us(v);
+    if (v->cfg.net_epoch)
+        v->net_off_us = (int64_t)v2s_unix_ms(v) * 1000 - (int64_t)v->now_us;
     v->now_ms = v2s_now_ms(v);
     v->next_tick_us = v->now_us;
     v->next_pass_ms = v->now_ms;
@@ -1436,6 +1438,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     tc.handshakes_burst = tc.handshakes_per_s; /* a second's worth */
     tc.random = v->cfg.random ? v->cfg.random : transport_random;
     tc.random_ud = v->cfg.random_ud;
+    tc.time_offset_us = v->net_off_us;
     v->ep = tp_endpoint_new(&tc, v->now_us);
     if (v->ep == NULL) {
         log_error("v2: cannot create the transport endpoint");
@@ -1690,6 +1693,7 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
 struct world *v2srv_world(v2srv *v) { return v->wd; }
 const v2srv_config *v2srv_cfg(const v2srv *v) { return &v->cfg; }
 uint64_t v2srv_now_us(const v2srv *v) { return v->now_us; }
+int64_t v2srv_net_offset_us(const v2srv *v) { return v->net_off_us; }
 int v2srv_draining(const v2srv *v) { return v->draining; }
 
 int v2srv_has_session(v2srv *v, uint64_t id)

@@ -469,6 +469,8 @@ static cl *add_client(rn *r, node *at, int cid, const char *label, uint8_t role)
     return add_client_dev(r, at, cid, label, role, 0, NULL);
 }
 
+static uint8_t g_p2p_mode; /* V2_P2P_* for the next clients */
+
 static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t role, int device, const uint8_t *dev)
 {
     cl *t = &r->c[r->nc];
@@ -493,6 +495,7 @@ static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t r
     cc.on_event = on_cev;
     cc.ud = t;
     t->devkey_rc = -1;
+    cc.p2p_mode = g_p2p_mode;
     if (device) {
         memcpy(t->dev, dev, 64);
         cc.device_secret = t->dev;
@@ -710,6 +713,105 @@ static void test_device_and_queries(void)
     run_for(&r, 1 * SEC);
     T_EQ_INT(b->nreplies, 3);
     T_EQ_INT(strcmp(b->reply_arg, "N"), 0);
+    rn_free(&r);
+}
+
+/* Peer to peer between two pilots on different edges: the core issues the
+ * ticket, each edge verifies it and releases its own party's addresses. */
+static int peer_path(const cl *t, uint64_t session)
+{
+    v2c_peer_info pi[16];
+    size_t i, n = v2c_peers(t->c, pi, 16);
+    for (i = 0; i < n; i++)
+        if (pi[i].session == session)
+            return pi[i].path;
+    return -1;
+}
+
+static void test_p2p(void)
+{
+    rn r;
+    node *core, *n2, *n3;
+    cl *a, *b;
+    uint8_t seed[32], da[64], db[64];
+    v2c_stats sa, sb0, sb1;
+    v2srv_stats st2, st3;
+    T_CASE("roles: peer to peer across edges (ticket from the core, rendezvous at each edge)");
+    rn_init(&r, 11);
+    core = add_node(&r, NK_CORE, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    memset(seed, 0x41, sizeof seed);
+    ed25519_keypair(da + 32, da, seed);
+    memset(seed, 0x42, sizeof seed);
+    ed25519_keypair(db + 32, db, seed);
+    g_p2p_mode = V2_P2P_NEARBY;
+    a = add_client_dev(&r, n2, 1010, "P2PA", V2_ROLE_PILOT, 1, da);
+    b = add_client_dev(&r, n3, 1011, "P2PB", V2_ROLE_PILOT, 1, db);
+    g_p2p_mode = V2_P2P_OFF;
+    run_for(&r, 3 * SEC);
+    T_ASSERT(a->online && b->online);
+    T_EQ_INT(a->devkey_rc, V2_EC_OK);
+    T_EQ_INT(b->devkey_rc, V2_EC_OK);
+    fly(a, 50.0, 8.0, 3000.0, 0.0);
+    fly(b, 50.0 + 0.5 / 60.0, 8.0, 3000.0, 0.0);
+    a->wobble = b->wobble = 1; /* the model changes all the time: states flow */
+    run_for(&r, 12 * SEC);
+    T_ASSERT(sees(a, b) && sees(b, a));
+    T_EQ_INT(peer_path(a, b->session), V2_PATH_DIRECT);
+    T_EQ_INT(peer_path(b, a->session), V2_PATH_DIRECT);
+    v2c_get_stats(a->c, &sa);
+    v2c_get_stats(b->c, &sb0);
+    T_ASSERT(sa.p2p_tickets >= 1 && sb0.p2p_tickets >= 1);
+    v2srv_get_stats(n2->v, &st2);
+    v2srv_get_stats(n3->v, &st3);
+    T_ASSERT(st2.p2p_rendezvous >= 1 && st3.p2p_rendezvous >= 1); /* each edge released its own party's */
+    T_EQ_INT((long long)stats_of(core).p2p_issued, 1);              /* the core issued it */
+    run_for(&r, 3 * SEC);
+    v2c_get_stats(b->c, &sb1);
+    if (verbose())
+    {
+        v2c_stats sa1;
+        v2c_get_stats(a->c, &sa1);
+        fprintf(stderr, "  p2p: B got %llu states of A directly in 3 s; A tx %llu, B rejected %llu, A direct %llu relayed %llu, path %d\n",
+                sb1.p2p_states_rx - sb0.p2p_states_rx, sa1.p2p_states_tx, sb1.p2p_rejected, sa1.p2p_direct, sa1.p2p_relayed, peer_path(a, b->session));
+    }
+    T_ASSERT(sb1.p2p_states_rx > sb0.p2p_states_rx + 10u); /* A's state arrives directly */
+    /* C (on A's edge) pairs with B too; then B flies away: out of range,
+     * both edges end their tickets and every client hears */
+    {
+        uint8_t dc[64];
+        cl *c;
+        memset(seed, 0x43, sizeof seed);
+        ed25519_keypair(dc + 32, dc, seed);
+        g_p2p_mode = V2_P2P_NEARBY;
+        c = add_client_dev(&r, n2, 1012, "P2PC", V2_ROLE_PILOT, 1, dc);
+        g_p2p_mode = V2_P2P_OFF;
+        run_for(&r, 2 * SEC);
+        fly(c, 50.0 + 1.0 / 60.0, 8.0, 3000.0, 0.0);
+        c->wobble = 1;
+        run_for(&r, 12 * SEC);
+        T_EQ_INT(peer_path(c, b->session), V2_PATH_DIRECT);
+        T_EQ_INT(peer_path(b, c->session), V2_PATH_DIRECT);
+        /* A logs off: B's ticket with A ends, the one with C stays */
+        v2c_stop(a->c, sim_node_now(a->n));
+        run_for(&r, 1 * SEC);
+        a->n->ep = NULL;
+        v2c_free(a->c);
+        a->c = NULL;
+        run_for(&r, 5 * SEC);
+        T_EQ_INT(peer_path(b, a->session), -1);
+        T_EQ_INT(peer_path(b, c->session), V2_PATH_DIRECT);
+        fly(b, 50.0 + 0.5 / 60.0, 8.0, 3000.0, -250.0);
+        run_for(&r, 60 * SEC);
+        T_EQ_INT(peer_path(b, c->session), -1);
+        T_EQ_INT(peer_path(c, b->session), -1);
+        v2srv_get_stats(n2->v, &st2);
+        v2srv_get_stats(n3->v, &st3);
+        T_EQ_INT((long long)st2.p2p_tickets, 0);
+        T_EQ_INT((long long)st3.p2p_tickets, 0);
+    }
     rn_free(&r);
 }
 
@@ -1206,6 +1308,7 @@ void suite_roles(void)
     log_set_level(verbose() ? LOG_INFO : LOG_ERROR);
     run_case("two_edges", test_two_edges);
     run_case("device", test_device_and_queries);
+    run_case("p2p", test_p2p);
     run_case("sectors", test_sectors);
     run_case("failover", test_failover);
     run_case("drain", test_drain);

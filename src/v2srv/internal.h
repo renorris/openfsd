@@ -189,6 +189,7 @@ struct v2srv {
     /* timers (ms on the endpoint clock) */
     uint32_t now_ms;
     uint64_t now_us;
+    int64_t net_off_us;          /* network time = now_us + this (cfg.net_epoch) */
     uint64_t next_tick_us;
     uint32_t next_pass_ms;
     uint32_t next_housekeep_ms;
