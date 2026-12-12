@@ -1316,6 +1316,7 @@ void v2srv_stop(v2srv *v)
     free(v->addrs);
     free(v->list);
     free(v->slist);
+    free(v->sbuilt);
     buf_free(&v->mb);
     buf_free(&v->lb);
     buf_free(&v->vb);

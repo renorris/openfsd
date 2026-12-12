@@ -203,6 +203,7 @@ struct v2srv {
     buf vb;                 /* fsdmap verification */
     uint32_t *list;         /* builder session list (indices into slist) */
     v2s_sess **slist;
+    uint8_t *sbuilt;        /* [i]: a builder began packets for slist[i] (settle it) */
     size_t slist_cap;
     v2srv_stats st;
     double tick_ms_max;
