@@ -12,6 +12,7 @@
     X(fsd)          \
     X(fsd_sec)      \
     X(app)          \
+    X(migrate)      \
     X(web)
 
 #define X(name) void suite_##name(void);

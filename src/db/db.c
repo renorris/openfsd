@@ -107,6 +107,30 @@ static int migrate(db *d)
     return 0;
 }
 
+/* A database from an earlier release (Go openfsd) has tables but no
+ * user_version. Refuse it before anything writes to the file, even the
+ * journal mode, and say how to convert it. */
+static int refuse_legacy(db *d, const char *path)
+{
+    sqlite3_stmt *st;
+    int found;
+    if (user_version(d) != 0)
+        return 0;
+    if (sqlite3_prepare_v2(d->h, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN "
+                                 "('users', 'config', 'schema_migrations')", -1, &st, NULL) != SQLITE_OK) {
+        log_error("db: open %s: %s", path, sqlite3_errmsg(d->h));
+        return -1;
+    }
+    found = sqlite3_step(st) == SQLITE_ROW;
+    sqlite3_finalize(st);
+    if (!found)
+        return 0;
+    log_error("db: %s was written by an earlier openfsd release and was left unchanged; convert it with "
+              "\"openfsd migrate --db NEW.db %s\"",
+              path, path);
+    return -1;
+}
+
 db *db_open(const char *path)
 {
     db *d = calloc(1, sizeof *d);
@@ -121,6 +145,10 @@ db *db_open(const char *path)
     }
     mutex_init(&d->mu);
     sqlite3_busy_timeout(d->h, 5000);
+    if (refuse_legacy(d, path) != 0) {
+        db_close(d);
+        return NULL;
+    }
     if (exec(d, "PRAGMA journal_mode = WAL") != 0 || exec(d, "PRAGMA synchronous = NORMAL") != 0 ||
         exec(d, "PRAGMA foreign_keys = ON") != 0 || exec(d, "PRAGMA secure_delete = ON") != 0 || migrate(d) != 0) {
         db_close(d);
@@ -216,11 +244,29 @@ int db_user_get(db *d, int cid, db_user *out)
     return rc == SQLITE_ROW ? 0 : rc == SQLITE_DONE ? DB_NOT_FOUND : -1;
 }
 
-int db_user_create(db *d, db_user *u)
+static int user_insert(db *d, db_user *u, int keep);
+
+int db_user_create(db *d, db_user *u) { return user_insert(d, u, 0); }
+
+int db_user_import(db *d, const db_user *u)
+{
+    db_user copy = *u;
+    if (u->cid <= 0)
+        return -1;
+    return user_insert(d, &copy, 1);
+}
+
+int db_begin(db *d) { return exec(d, "BEGIN IMMEDIATE"); }
+int db_commit(db *d) { return exec(d, "COMMIT"); }
+int db_rollback(db *d) { return exec(d, "ROLLBACK"); }
+
+/* keep: insert cid, timestamps and token epoch exactly as given (import);
+ * otherwise stamp the times and pick a random epoch. */
+static int user_insert(db *d, db_user *u, int keep)
 {
     sqlite3_stmt *st;
     int rc;
-    if (u->token_epoch == 0) {
+    if (!keep && u->token_epoch == 0) {
         /* Start at a random nonzero epoch: 0 is what Go-issued tokens carry,
          * and a CID recreated after deletion (first-boot admin, migration)
          * must not accept the old account's unexpired tokens. */
@@ -237,7 +283,8 @@ int db_user_create(db *d, db_user *u)
         UNLOCK(d);
         return -1;
     }
-    u->created_at = u->updated_at = now_unix();
+    if (!keep)
+        u->created_at = u->updated_at = now_unix();
     if (u->cid > 0)
         sqlite3_bind_int(st, 1, u->cid);
     else

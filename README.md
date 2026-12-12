@@ -75,8 +75,31 @@ On Windows, `run-windows.bat` starts `openfsd.exe` with its database alongside.
 
 ## Upgrading
 
-Databases from the Go releases (v1.0 and earlier) are not read yet; a migration tool is in
-progress. Keep the existing database until it lands.
+`openfsd migrate` moves an earlier release's data into a new database. Accounts keep their
+CID, password, names and ratings; settings carry over with the JWT secret, so existing
+sessions and tokens stay valid. The old database is only read.
+
+```sh
+./openfsd migrate --db openfsd.db /path/to/old/openfsd.db       # v1.0 or the Go dev line, SQLite
+```
+
+With Docker, mount the old volume read-only:
+
+```sh
+docker compose run --rm -v openfsd_sqlite:/old:ro openfsd migrate /old/openfsd.db
+```
+
+PostgreSQL, MySQL and rqlite deployments export first:
+
+```sh
+tools/legacy-export.sh postgres -h HOST -U USER openfsd > export.jsonl   # v1.0
+tools/legacy-export.sh mysql -h HOST -u USER -p openfsd > export.jsonl   # v0.1-alpha
+tools/legacy-export.sh rqlite http://HOST:4001 > export.db               # Go dev line
+./openfsd migrate --db openfsd.db export.jsonl                         # or export.db
+```
+
+`--dry-run` reports without writing. v0.1 kept separate web and FSD passwords; the FSD
+one is kept unless `--password web` is given.
 
 ## History
 

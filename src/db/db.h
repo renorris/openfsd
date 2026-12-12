@@ -40,6 +40,9 @@ int db_user_get(db *d, int cid, db_user *out);
 /* Inserts; if u->cid == 0 a new CID is assigned and written back. If
  * u->token_epoch == 0 a random nonzero epoch is chosen and written back. */
 int db_user_create(db *d, db_user *u);
+/* Inserts a user exactly as given: cid (required), timestamps and token
+ * epoch. For migrating accounts from earlier releases. */
+int db_user_import(db *d, const db_user *u);
 /* Updates every column except cid and created_at. */
 int db_user_update(db *d, const db_user *u);
 int db_user_delete(db *d, int cid);
@@ -47,6 +50,12 @@ int db_user_count(db *d, int *out);
 /* Search by CID prefix or name/email substring (empty query = all), ordered
  * by CID. Fills up to `cap` users; *total is the full match count. */
 int db_user_list(db *d, const char *query, int offset, db_user *out, int cap, int *n, int *total);
+
+/* An explicit transaction around several calls. Single-threaded use only:
+ * other threads' calls would join it. */
+int db_begin(db *d);
+int db_commit(db *d);
+int db_rollback(db *d);
 
 /* ---- config (key/value; main's key names) ---- */
 int db_config_get(db *d, const char *key, char *out, size_t cap);

@@ -32,7 +32,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback | `core/ crypto/ db/`, `fsd/server.h` |
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` internals (use `fsd/control.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
-| `tools/` | build-time host tools (`embed.c`) | libc only |
+| `tools/` | build-time host tools (`embed.c`), `legacy-export.sh` for `openfsd migrate` | libc only |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `tests/unit/` | unit tests (`suites.h` registers suites) | anything |
 

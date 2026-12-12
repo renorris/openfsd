@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "app/auth.h"
+#include "app/migrate.h"
 #include "app/settings.h"
 #include "core/log.h"
 #include "db/db.h"
@@ -43,8 +44,54 @@ static void usage(FILE *out)
           "                           (default 10; env OPENFSD_FSD_LOGINS_PER_MIN)\n"
           "  Limits accept 0 to disable.\n"
           "  --log-level LVL   debug|info|warn|error (default info)\n"
-          "  --version, --help\n",
+          "  --version, --help\n"
+          "\n"
+          "       openfsd migrate [--dry-run] [--password fsd|web] --db NEW.db SOURCE\n"
+          "  Convert an earlier openfsd release's data into a new database. SOURCE is its\n"
+          "  SQLite database (v1.0, the Go dev line, an rqlite backup) or an export made\n"
+          "  by tools/legacy-export.sh (PostgreSQL, MySQL), or - for an export on stdin.\n",
           out);
+}
+
+static int migrate_main(int argc, char **argv)
+{
+    migrate_opts o;
+    buf report;
+    int i, rc;
+    memset(&o, 0, sizeof o);
+    log_set_level(LOG_WARN); /* the report is the output; schema steps are noise here */
+    o.target = getenv("OPENFSD_DB");
+    o.password = MIGRATE_PW_FSD;
+    for (i = 1; i < argc; i++) {
+        const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
+        if (strcmp(arg, "--dry-run") == 0) {
+            o.dry_run = 1;
+        } else if (val && strcmp(arg, "--db") == 0) {
+            o.target = val;
+            i++;
+        } else if (val && strcmp(arg, "--password") == 0 && (strcmp(val, "fsd") == 0 || strcmp(val, "web") == 0)) {
+            o.password = val[0] == 'f' ? MIGRATE_PW_FSD : MIGRATE_PW_WEB;
+            i++;
+        } else if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
+            usage(stdout);
+            return 0;
+        } else if (o.source == NULL && (arg[0] != '-' || arg[1] == '\0')) {
+            o.source = arg;
+        } else {
+            usage(stderr);
+            return 2;
+        }
+    }
+    if (o.source == NULL || (!o.dry_run && (o.target == NULL || o.target[0] == '\0'))) {
+        usage(stderr);
+        return 2;
+    }
+    buf_init(&report, 2u << 20);
+    rc = migrate_run(&o, &report);
+    if (rc == 0)
+        fwrite(report.p, 1, report.len, stdout);
+    buf_free(&report);
+    return rc == 0 ? 0 : 1;
 }
 
 typedef struct {
@@ -113,6 +160,9 @@ int main(int argc, char **argv)
     motd_ctx mc;
     fsd_config fc;
     long long last_tick;
+
+    if (argc > 1 && strcmp(argv[1], "migrate") == 0)
+        return migrate_main(argc - 1, argv + 1);
 
     for (i = 1; i < argc; i++) {
         const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
