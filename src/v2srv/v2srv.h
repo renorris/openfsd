@@ -74,13 +74,15 @@ typedef struct {
     unsigned login_burst;        /* per address, also the per-minute refill (10); 0: no per-address
                                   * limits at all, logins nor transport handshakes (load tests) */
     int build_threads;           /* snapshot builders beside the loop thread; -1 auto (cpus - 1) */
+    int hs_threads;              /* threads for the key work of new connections; -1 auto (half the
+                                  * CPUs, 1..4; none on one CPU); 0: on the loop thread */
     unsigned tick_hz;            /* snapshot ticks per second (30) */
     unsigned pass_ms;            /* interest pass period (1000) */
     uint32_t resume_lifetime_s;  /* resume tokens stay valid this long after a drop (120) */
     uint32_t sector_grace_ms;    /* sectors and plans held for resume (120000) */
     uint32_t login_timeout_ms;   /* LOGIN must arrive within (15000) */
-    double handshakes_per_s;     /* new connections per second in all (500): each costs several
-                                  * X25519 operations on the loop thread; 0 = no limit */
+    double handshakes_per_s;     /* new connections per second in all (500): each costs five
+                                  * X25519 operations (on hs_threads); 0 = no limit */
     double pilot_range_nm;       /* 50 */
     double max_vis_range_nm;     /* ATC ranges are clamped (1500) */
     store *db;                   /* flight plans, sectors, bans; NULL: nothing persists (tests) */
@@ -143,6 +145,10 @@ typedef struct {
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass */
     double tick_ms_max;                   /* largest since the last read */
     size_t visible_pairs;
+    unsigned hs_threads;                  /* 0: handshakes on the loop thread */
+    size_t hs_pending;                    /* key work out on them now */
+    unsigned long long hs_shed;           /* INITIALs dropped: rate, queue full, or receive backlog */
+    unsigned long long rx_busy;           /* receive passes that ended with the socket still full */
 } v2srv_stats;
 
 void v2srv_get_stats(v2srv *v, v2srv_stats *out);

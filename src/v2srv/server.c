@@ -6,6 +6,7 @@
 #include <time.h>
 
 #include "core/log.h"
+#include "core/thread.h"
 #include "crypto/crypto.h"
 #include "v2srv/internal.h"
 
@@ -26,6 +27,7 @@ void v2srv_config_defaults(v2srv_config *c)
     c->login_burst = 10;
     c->handshakes_per_s = 500.0;
     c->build_threads = -1;
+    c->hs_threads = -1;
     c->tick_hz = 30;
     c->pass_ms = 1000;
     c->resume_lifetime_s = 120;
@@ -1216,6 +1218,19 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             return NULL;
         }
         v->sock = *tp_driver_socket(v->drv);
+        if (v->cfg.hs_threads != 0) {
+            unsigned n = (unsigned)v->cfg.hs_threads, cpus = thread_cpu_count();
+            if (v->cfg.hs_threads < 0)
+                n = cpus < 2 ? 0u : cpus / 2u > 4u ? 4u : cpus / 2u;
+            if (n > 0)
+                v->hsw = workers_start(l, n);
+            if (v->hsw != NULL) {
+                /* A few tens of ms of key work queued at most; past that,
+                 * new INITIALs are shed and their clients retry. */
+                tp_driver_offload(v->drv, v->hsw, 128u * n);
+                v->hs_threads = n;
+            }
+        }
     } else {
         v2s_strcpy(host, sizeof host, "127.0.0.1");
         port = V2SRV_DEFAULT_PORT;
@@ -1236,8 +1251,8 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     }
     v2s_bridge_init(v);
     v2s_sectors_load(v);
-    log_info("v2: listening on UDP port %u (edge %u, %u snapshot threads)", (unsigned)v->port, v->cfg.edge_id,
-             fj_helpers(v->pool) + 1u);
+    log_info("v2: listening on UDP port %u (edge %u, %u snapshot threads, %u handshake threads)", (unsigned)v->port,
+             v->cfg.edge_id, fj_helpers(v->pool) + 1u, v->hs_threads);
     return v;
 }
 
@@ -1264,6 +1279,13 @@ void v2srv_stop(v2srv *v)
     if (v == NULL)
         return;
     v->stopping = 1;
+    /* Handshakes still out finish first (refused: we are stopping). */
+    if (v->hsw != NULL) {
+        workers_stop(v->hsw);
+        v->hsw = NULL;
+        if (v->drv)
+            tp_driver_offload(v->drv, NULL, 0);
+    }
     for (s = v->all; s; s = next) {
         next = s->all_next;
         /* Sessions are held for resume: they may come back after a restart. */
@@ -1371,6 +1393,14 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     out->rx_bytes_per_s = v->rx_bps;
     out->tx_bytes_per_s = v->tx_bps;
     out->build_threads = fj_helpers(v->pool) + 1u;
+    out->hs_threads = v->hs_threads;
+    out->hs_pending = es.hs_pending;
+    out->hs_shed = es.rx_shed;
+    if (v->drv) {
+        tp_driver_stats ds;
+        tp_driver_get_stats(v->drv, &ds);
+        out->rx_busy = ds.rx_busy;
+    }
     out->tick_ms_max = v->tick_ms_max;
     v->tick_ms_max = 0;
 }

@@ -157,6 +157,8 @@ struct v2srv {
     v2srv_config cfg;
     loop *l;
     workers *w;
+    workers *hsw;           /* handshake key work (NULL: on the loop thread) */
+    unsigned hs_threads;
     fsd_server *fsd;
     tp_endpoint *ep;
     tp_driver *drv;
