@@ -306,5 +306,9 @@ typedef struct {
     unsigned long long p2p_fresher;       /* P2P states newer than what the server path had shown */
 } v2c_stats;
 void v2c_get_stats(const v2c *c, v2c_stats *out);
+/* The server connection's transport statistics (round-trip time, packets
+ * sent and lost, the server it reached): 0, or -1 while no connection is
+ * established. */
+int v2c_conn_stats(const v2c *c, tp_conn_stats *out);
 
 #endif

@@ -1047,6 +1047,14 @@ int v2c_text_to(v2c *c, uint64_t session, const char *text)
 
 void v2c_get_stats(const v2c *c, v2c_stats *out) { *out = c->st; }
 
+int v2c_conn_stats(const v2c *c, tp_conn_stats *out)
+{
+    if (c->conn == NULL || !tp_conn_established(c->conn))
+        return -1;
+    tp_conn_get_stats(c->conn, out);
+    return 0;
+}
+
 /* ---- real sockets ---------------------------------------------------------------------- */
 
 static int attach_admit(void *ud, const tp_addr *from) { return v2c_admit(ud, from); }

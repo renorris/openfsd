@@ -1581,6 +1581,12 @@ static void test_fsd_interop(void)
     a = fx_client(&f, "DUP", 1000);
     b = fx_client(&f, "DUP", 1001);
     T_ASSERT(fx_wait_online(&f, 2));
+    {
+        /* the connection's transport statistics, for a host's status display */
+        tp_conn_stats cs;
+        T_EQ_INT(v2c_conn_stats(a, &cs), 0);
+        T_ASSERT(cs.packets_sent > 0 && cs.packets_received > 0 && cs.srtt_us > 0);
+    }
     /* two v2 sessions labelled DUP: the FSD client sees DUP and an alias */
     T_ASSERT(fx_expect(&f, &fsd1, "#APDUP:", line, sizeof line) == 0);
     T_ASSERT(fx_expect(&f, &fsd1, "#APDUP_2:", line, sizeof line) == 0);
