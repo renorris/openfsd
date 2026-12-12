@@ -86,6 +86,8 @@ void gm_view_pan(gm_view *v, float dx, float dy);
 void gm_view_zoom(gm_view *v, double factor, float ax, float ay);
 /* Distance from the centre to the farthest corner, nm. */
 double gm_view_radius_nm(const gm_view *v);
+/* From the centre to the nearer edge (what gm_view_init takes). */
+double gm_view_range_nm(const gm_view *v);
 /* Great-circle distance in nm and initial true bearing in degrees. */
 double gm_dist_nm(double lat1, double lon1, double lat2, double lon2);
 double gm_bearing_deg(double lat1, double lon1, double lat2, double lon2);

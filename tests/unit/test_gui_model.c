@@ -137,6 +137,7 @@ static void test_projection(void)
         /* range: 40 nm to the nearer edge */
         T_ASSERT(fabs(v.ppnm - 300.0 / 40.0) < 1e-9);
         T_ASSERT(fabs(gm_view_radius_nm(&v) - 500.0 / v.ppnm) < 1e-9);
+        T_ASSERT(fabs(gm_view_range_nm(&v) - 40.0) < 1e-9);
     }
     /* binary angles */
     T_EQ_INT(gm_lat_bin(-90.0), 0);

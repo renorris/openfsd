@@ -298,6 +298,11 @@ double gm_view_radius_nm(const gm_view *v)
     return sqrt(hw * hw + hh * hh) / v->ppnm;
 }
 
+double gm_view_range_nm(const gm_view *v)
+{
+    return (double)(v->w < v->h ? v->w : v->h) / 2.0 / v->ppnm;
+}
+
 double gm_dist_nm(double lat1, double lon1, double lat2, double lon2)
 {
     double p1 = lat1 * DEG, p2 = lat2 * DEG, dp = p2 - p1, dl = (lon2 - lon1) * DEG;
@@ -624,10 +629,8 @@ void gm_set_pose(gm_model *m, uint64_t session, const v2_pose *p, uint8_t mflags
         t->squawk = disc->xpdr_code;
         t->xpdr_mode = disc->xpdr_mode;
     }
-    if (!t->have_pose || t->last_ms != last_ms) {
+    if (!t->have_pose || t->last_ms != last_ms)
         t->updates++;
-        changed(m);
-    }
     t->have_pose = 1;
     t->last_ms = last_ms;
 }
@@ -1171,7 +1174,10 @@ void gm_on_event(gm_model *m, const v2c_event *ev, uint32_t t_ms)
     case V2C_EV_TOKEN: break;
     default: break;
     }
-    changed(m);
+    /* A newer state alone changes nothing on the screen: the shown pose
+     * moves with the frame (gm_set_pose), paced by gm_anim_interval_ms. */
+    if (ev->type != V2C_EV_STATE && ev->type != V2C_EV_DEMAND && ev->type != V2C_EV_TOKEN)
+        changed(m);
 }
 
 int gm_anim_interval_ms(const gm_model *m, const gm_view *v)
