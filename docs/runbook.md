@@ -231,9 +231,9 @@ this one does not, this member is cut off (firewall, routing, its own network).
   [replace it](#replace-a-cluster-member).
 - Only one member cut off: fix its network; its clients can reconnect to another member
   meanwhile.
-- There is no command to force a minority to take writes. If a majority is gone for good, run
-  the newest backup (or any surviving member's copy, see
-  [restore](#restore-from-a-backup)) as a single server and found a new group later.
+- There is no command to force a minority to take writes. If a majority is gone for good,
+  found a new group from the newest backup or a surviving member's copy, or run it as a
+  single server ([restore](#restore-from-a-backup)).
 
 ### OpenfsdClusterTermChurn
 
@@ -477,15 +477,39 @@ for every user.
 
 **PostgreSQL / YugabyteDB.** Restore with the database's own tools; openfsd needs nothing more.
 
-**Cluster.** A member's backup (`--backup-dir` on a member) is a complete SQLite database and
-runs as a single server with `--db` (checked: a member's backup opened and was ready with its
-accounts). There is no command that loads a backup into a group: a group is recovered by its
-members, not by restoring files.
+**Cluster.** A member's backup (`--backup-dir` on a member, or by hand
+`openfsd backup --db /var/lib/openfsd/cluster/store.db FILE` while it runs) is a complete
+SQLite database. It runs as a single server with `--db`, and it can found a new group. A
+running group never loads a backup: it is recovered by its members.
 
 - One member lost: [replace it](#replace-a-cluster-member); it gets the data from the others.
-- A majority lost for good: run the newest backup, or a surviving member's latest backup, as a
-  single server (`openfsd --db FILE`). Founding a new group from that data is not supported
-  today.
+- A majority lost for good: found a **new** group from the newest backup, or from a surviving
+  member's copy. Writes committed after that backup are lost.
+
+  1. If a member survived, take its copy: with it running (read-only, not ready), wait until
+     `openfsd cluster status --node N` shows `applied` equal to `commit` (a member rebuilds
+     its copy from its own log at start, up to the last commit it knew of), then
+     `openfsd backup --db /var/lib/openfsd/cluster/store.db /root/survivor.db` and
+     `openfsd backup --check /root/survivor.db`. Writes the survivor never learned were
+     committed are not in it. Then stop every surviving member.
+  2. Choose a new `--cluster-id` (for example `net-2`) and the members of the new group. A
+     surviving host may be reused, but with an **empty** `--cluster-dir` (move the old one
+     aside; never start it again under the old id). Copy the old `node.key` into the new
+     directory to keep the member's key, or run `openfsd cluster key` for a new one, and write
+     the new group's `--peers` from those keys. Node ids are the new group's own.
+  3. On the first member: `openfsd cluster seed /root/survivor.db --cluster-id net-2
+     --node-id 1 --peers "$PEERS" --cluster-dir /var/lib/openfsd/cluster`, then start it;
+     then start the others with empty directories and without `--cluster-bootstrap`
+     ([clustering](clustering.md#founding-a-group-from-an-existing-database)).
+  4. Update the environment file of every member (`OPENFSD_CLUSTER_ID`,
+     `OPENFSD_CLUSTER_PEERS`), and the edges' `--core` links for members on new hosts or with
+     new v2 keys.
+
+  Accounts, settings, web sessions, API tokens, flight plans and bans come back as they were
+  in the backup. The group's
+  token-signing key is new, so v2 resume tokens of the old group are refused (clients log in
+  again); a member started with its old `--v2-key` keeps its join link.
+- Or run the backup as a single server: `openfsd --db FILE`.
 - Never copy a member's `cluster` directory to another member or restore an old copy of it:
   its log and votes would no longer match what it promised the others.
 
