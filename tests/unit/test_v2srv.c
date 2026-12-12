@@ -1184,8 +1184,12 @@ static size_t shared_keys(void *ud, uint8_t (*out)[32], size_t cap)
     return 1;
 }
 
-static void node_switch(int shared)
+/* before/after: the servers use the group's keys; same_key: the second
+ * server has the first one's static key (a single server that became node 1
+ * of a seeded group, started with its old --v2-key). */
+static void node_switch(int before, int after, int same_key, unsigned seed)
 {
+    int resumes = after && (before || same_key);
     h2 h;
     tcl *x;
     uint64_t xs;
@@ -1195,8 +1199,8 @@ static void node_switch(int shared)
     v2srv_stats st;
     memset(priv, 0x33, sizeof priv);
     noise_keypair_from_private(&k2, priv);
-    h_init(&h, shared ? 11 : 12);
-    if (shared) { /* node 1 with the group's keys */
+    h_init(&h, seed);
+    if (before) { /* node 1 with the group's keys */
         v2srv_stop(h.v);
         h.v = NULL;
         h.cfg.token_keys = shared_keys;
@@ -1213,18 +1217,22 @@ static void node_switch(int shared)
     term = x->sector_term[0];
     xs = x->session;
 
-    /* node 1 dies; node 2 (another key, edge 2, the same replicated store) takes its address */
+    /* node 1 dies; node 2 (another key, edge 2, the same replicated store)
+     * takes its address, or the same server comes back as a group member */
     h.sn->ep = NULL;
     v2srv_stop(h.v);
     h.v = NULL;
-    h.cfg.key = k2;
-    h.cfg.edge_id = 2;
+    if (!same_key) {
+        h.cfg.key = k2;
+        h.cfg.edge_id = 2;
+    }
+    h.cfg.token_keys = after ? shared_keys : NULL;
     run_for(&h, 1 * SEC);
     h_server(&h);
     run_for(&h, 25 * SEC);
     T_ASSERT(v2c_online(x->c));
     v2srv_get_stats(h.v, &st);
-    if (shared) {
+    if (resumes) {
         T_EQ_INT(x->session, (long long)xs);
         T_EQ_INT((long long)st.resumes, 1);
         T_EQ_INT(x->sector_res[x->nsector - 1], V2_SECTOR_GRANTED); /* found in the store */
@@ -1240,9 +1248,13 @@ static void node_switch(int shared)
 static void test_node_switch(void)
 {
     T_CASE("v2srv resume on another node with the group's token keys");
-    node_switch(1);
+    node_switch(1, 1, 0, 11);
     T_CASE("v2srv resume on another node without shared keys is refused");
-    node_switch(0);
+    node_switch(0, 0, 0, 12);
+    T_CASE("v2srv a single server's token resumes on the group member that kept its key");
+    node_switch(0, 1, 1, 13);
+    T_CASE("v2srv a single server's token is refused by another group member (log in again)");
+    node_switch(0, 1, 0, 14);
 }
 
 /* ---- plaintext FSD interop over loopback ---------------------------------------------------- */
