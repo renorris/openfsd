@@ -113,6 +113,7 @@ namespace Openfsd.Vpilot.Adapter
 
                 var h = new Harmony("org.openfsd.vpilot");
                 RedirectLog(h, o);
+                Files.Install(h, vp, o.VpilotDir, o.StateDir);
                 link = new LinkHost(o, log);
                 Hooks.Install(h, s, m, link, log);
 

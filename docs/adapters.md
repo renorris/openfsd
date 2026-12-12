@@ -69,7 +69,13 @@ been checked against.
 vPilot's client challenge runs unchanged; liblink answers it as the openfsd server does. The
 adapter never reads, stores or logs VATSIM credentials or challenge keys.
 
-**Logs.** vPilot's own log file goes to the state directory instead of its install directory.
+**Files vPilot writes.** vPilot writes some files next to `vPilot.exe` while it runs. Under the
+adapter they go to the state directory instead, so the install directory stays exactly as installed:
+
+- its log;
+- its aircraft-model scan result (`ModelScanResult-<sim>.xml`);
+- updates of its model-matching data (`ModelMatchingData.bin`), which starts as a copy of the
+  installed file.
 
 ### The launcher
 
