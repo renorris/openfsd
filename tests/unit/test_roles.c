@@ -575,7 +575,7 @@ static void search(cl *t, const char *label)
 
 static int sees(cl *a, cl *b) { return v2c_find_session(a->c, b->session) != NULL; }
 
-static int verbose(void) { return getenv("ROLES_VERBOSE") != NULL; }
+static int verbose(void) { return getenv("ROLES_VERBOSE") != NULL && getenv("ROLES_VERBOSE")[0] != '\0'; }
 
 /* ---- cases ------------------------------------------------------------------------------ */
 

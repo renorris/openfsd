@@ -14,6 +14,9 @@
 #   make bench-v2load     v2 server load test: build/bench_v2load serve | load LINK (tests/bench/bench_v2load.c)
 #   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
 #   make build/cluster-driver writes, outage timing and verifier for cluster drills (tests/cluster/)
+#   make sim-roles  long seeded simulation of every role (tests/unit/test_roles.c: ROLES_SIM_SEEDS,
+#                   default 200, ROLES_SIM_SECONDS 60, ROLES_SIM_FIRST 1)
+#   make roles-probe  build/roles-probe, the client side of the role drills (tests/roles/)
 #   make windows    cross-compile openfsd.exe with mingw-w64
 #   make liblink    the FSD link library (src/link/link.h): static + shared for this host, and
 #                   link.dll + import library for Windows x64 and x86 (build/liblink*/)
@@ -106,7 +109,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: FORCE all test asan tsan poll bench bench-v2load sim windows liblink liblink-windows clean format-check hygiene contract crash-test fuzz \
+.PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene contract crash-test fuzz \
         motion-replay motion-check motion-vectors
 
 all: $(BIN)
@@ -144,6 +147,21 @@ poll:
 SIM_SEEDS ?= 1000
 SIM_STEPS ?= 20000
 SIM_START ?= 1
+
+# Seeded simulation of all roles (core, edges, relay) with drops, delays,
+# partitions, crashes and restarts; a short run is part of the unit tests.
+ROLES_SIM_SEEDS ?= 200
+ROLES_SIM_SECONDS ?= 60
+ROLES_SIM_FIRST ?= 1
+sim-roles: $(BUILD)/unit-tests
+	ROLES_TEST=sim ROLES_SIM_SEEDS=$(ROLES_SIM_SEEDS) ROLES_SIM_SECONDS=$(ROLES_SIM_SECONDS) \
+	ROLES_SIM_FIRST=$(ROLES_SIM_FIRST) ROLES_VERBOSE=$(ROLES_VERBOSE) ./$(BUILD)/unit-tests roles
+
+# The client side of the role drills (tests/roles/drill.sh).
+$(BUILD)/roles-probe: $(BUILD)/tests/roles/probe.o $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+roles-probe: $(BUILD)/roles-probe
 
 $(BUILD)/sim: $(BUILD)/tests/sim/main.o $(SIM_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
