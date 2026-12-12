@@ -588,13 +588,18 @@ typedef struct {
     long long now_s;
     char ip[64];
     int banned;
+    int device;          /* LOGIN auth 3: secret = key (32) || signature (64) over hash */
+    uint8_t hash[64];
 } auth_job;
 
 static void auth_run(job *j)
 {
     auth_job *a = (auth_job *)j;
     memset(&a->res, 0, sizeof a->res);
-    if (a->fn)
+    if (a->device)
+        (void)v2s_devkey_check(a->db, a->cid, (const uint8_t *)a->secret, a->hash, (const uint8_t *)a->secret + 32,
+                               &a->res);
+    else if (a->fn)
         a->fn(a->ctx, a->cid, a->secret, a->secret_len, &a->res);
     crypto_wipe_mem(a->secret, sizeof a->secret);
     if (a->res.ok && a->db != NULL) {
@@ -802,11 +807,12 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         resume(s, lg);
         return;
     }
-    if (lg->auth != V2_AUTH_PASSWORD && lg->auth != V2_AUTH_TOKEN) {
+    if (lg->auth != V2_AUTH_PASSWORD && lg->auth != V2_AUTH_TOKEN && lg->auth != V2_AUTH_DEVICE) {
         login_fail(s, V2_EC_AUTH_FAILED, "Login method not supported by this server");
         return;
     }
-    if (lg->secret.n == 0 || lg->secret.n >= sizeof a->secret) {
+    if (lg->secret.n == 0 || lg->secret.n >= sizeof a->secret ||
+        (lg->auth == V2_AUTH_DEVICE && lg->secret.n != 96)) {
         login_fail(s, V2_EC_AUTH_FAILED, "Invalid CID/password");
         return;
     }
@@ -837,6 +843,15 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
     }
     memcpy(a->secret, lg->secret.p, lg->secret.n);
     a->secret_len = lg->secret.n;
+    if (lg->auth == V2_AUTH_DEVICE) {
+        a->device = 1;
+        if (s->conn == NULL || tp_conn_handshake_hash(s->conn, a->hash) != 0) {
+            crypto_wipe_mem(a, sizeof *a);
+            free(a);
+            login_fail(s, V2_EC_AUTH_FAILED, "Invalid device key");
+            return;
+        }
+    }
     s->state = VS_AUTH;
     s->pending_jobs++;
     v->auth_inflight++;
@@ -925,7 +940,8 @@ static void send_server_info(v2s_sess *s)
     v2_msg_init(&m, V2_MSG_SERVER_INFO);
     m.u.server_info.version = V2_APP_VERSION;
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
-    m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS;
+    m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
+                                    V2_CAP_DEVICE_LOGIN;
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");
     (void)v2s_send(s, &m);

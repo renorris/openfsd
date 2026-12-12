@@ -708,6 +708,7 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
     case V2_MSG_LOGOFF: on_logoff(s); break;
     case V2_MSG_LABEL_SET: on_label_set(s, &m); break;
     case V2_MSG_LABEL_SEARCH: on_label_search(s, &m); break;
+    case V2_MSG_DEVICE_KEY_REGISTER: v2s_devkey_register(s, &m); break;
     case V2_MSG_TEXT: on_text(s, &m); break;
     case V2_MSG_QUERY:
     case V2_MSG_REPLY: on_query(s, &m); break;

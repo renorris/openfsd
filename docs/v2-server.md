@@ -97,6 +97,17 @@ server checks it the same way as an FSD login: the same accounts, ratings, suspe
 with bcrypt run on worker threads. Failed logins are rate-limited per address. A refused login
 gets a catalog error code, such as `AUTH_FAILED` or `SUSPENDED`, and the connection closes.
 
+**Device keys.** After a password or token login a client may register an Ed25519 device key
+(`DEVICE_KEY_REGISTER`); later logins send the key and a signature over the new connection's
+handshake hash (`LOGIN` auth 3) instead of a password. The server checks the proof of possession,
+stores the key against the account in the configuration table (`v2.devkey.<cid>.<key>`, which
+replicates with the rest of the store), and accepts a device login only while the account's
+credential epoch is the one the key was registered under: changing the password, or anything else
+that invalidates the account's tokens, also retires its device keys, and the client falls back to
+its password. Ratings, suspensions and bans are checked as for any login. There is no page to list
+or revoke device keys yet (revoking: change the password). `openfsd link` uses this
+([link](link.md)).
+
 ## How traffic flows
 
 - Each sender's own client filters its aircraft's motion. The server tells each pilot, through
