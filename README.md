@@ -1,64 +1,89 @@
 # openfsd
 
-[![license](https://img.shields.io/github/license/renorris/openfsd)](https://github.com/renorris/openfsd/blob/main/LICENSE)
+[![license](https://img.shields.io/github/license/renorris/openfsd)](LICENSE)
 
-**openfsd** is an open-source multiplayer flight simulation server implementing the modern VATSIM FSD protocol. It connects pilots and air traffic controllers in a shared virtual environment.
+An open-source FSD server: the protocol that connects flight simulators and air traffic
+control clients in one shared world, as on VATSIM.
 
-## About
+One C99 binary runs the FSD server, the web interface, the HTTP API and an embedded SQLite
+database. It builds with `make` on Linux, macOS and Windows.
 
-Flight Sim Daemon (colloquially known as FSD) is the software/protocol responsible for connecting home flight simulator clients to a single, shared multiplayer world on hobbyist networks such as [VATSIM](https://vatsim.net/docs/about/about-vatsim) and [IVAO](https://www.ivao.aero/).
-FSD was originally written in the late 90's by [Marty Bochane](https://github.com/kuroneko/fsd) for [SATCO](https://web.archive.org/web/20000619145015/http://www.satco.org/), later to be forked and taken closed-source by VATSIM in 2001.
-As of May 2025, FSD is still used to facilitate over 140,000 active members connecting their flight simulators to the [network](https://vatsim-radar.com/).
+- **Compatible** with the modern VATSIM protocol spoken by vPilot, xPilot, VRC and vatSys.
+- **Live** web overview: a traffic map and tables streamed as clients move.
+- **API** for users, settings, tokens and online clients, specified in OpenAPI.
+- **Datafeed** in VATSIM's formats (`status.txt`, `status.json`, `openfsd-data.json`).
+- **Single file** state: users, settings and sessions in one SQLite database.
 
-## Features
+## Run
 
-- Facilitate multiplayer flight simulation with VATSIM protocol compatibility.
-- Integrate web-based management for users, settings, and connections.
-- Support SQLite and PostgreSQL for persistent storage.
-
-## Quick Start with Docker
-
-The preferred way to run openfsd is using **Docker** and **Docker Compose**. See the [Deployment Wiki](https://github.com/renorris/openfsd/wiki/Deployment).
-
-### Prerequisites
-
-- [Docker](https://docs.docker.com/get-docker/)
-- [Docker Compose](https://docs.docker.com/compose/install/)
-
-### Steps
-
-1. **Clone the Repository**:
-   ```bash
-   git clone https://github.com/renorris/openfsd.git
-   cd openfsd
-   ```
-
-2. **Start with Docker Compose**:
-   ```bash
-   docker-compose up -d
-   ```
-   This launches the FSD server and web server sharing an SQLite database persisted in a named Docker volume. This setup will work great for most people running small servers.
-
-3. **Configure the Server via Web Interface**:
-    - Open `http://localhost:8000` in a browser.
-    - Log in with the default administrator credentials (printed in the FSD server logs on first startup).
-    - Navigate to the **Configure Server** menu
-    - Set configuration values. See the [Configuration](https://github.com/renorris/openfsd/wiki/Configuration) wiki.
-
-4. **Connect**:
-   See the [Client Connection Wiki](https://github.com/renorris/openfsd/wiki/Client-Connection) for client-specific instructions.
-
-## API
-
-The web server exposes APIs under `/api/v1` for authentication, user management, and configuration. Although a basic web interface is provided, users are encouraged to call this API from their own external applications. See the [API](https://github.com/renorris/openfsd/tree/main/web) documentation.
-
-## Docs
-
-Unofficial reverse-engineered protocol documentation is included in this repository:
-
+```sh
+docker compose up -d
+docker compose logs openfsd     # first start: administrator CID and password
 ```
-pip install mkdocs
-git clone git@github.com:renorris/openfsd.git
-cd openfsd/
-mkdocs serve
+
+Or build and run it directly:
+
+```sh
+make
+./openfsd
 ```
+
+FSD listens on `:6809` and the web interface on `:8000`. On first start the server creates
+an administrator and prints its password once.
+
+## Options
+
+| Flag | Environment | Default |  |
+|---|---|---|---|
+| `--fsd ADDR` | `OPENFSD_FSD_ADDR` | `:6809` | FSD listen address |
+| `--http ADDR` | `OPENFSD_HTTP_ADDR` | `:8000` | web and API listen address; empty disables |
+| `--db PATH` | `OPENFSD_DB` | `openfsd.db` | SQLite database |
+| `--trusted-proxy IP` | `OPENFSD_TRUSTED_PROXY` |  | reverse proxy whose `X-Forwarded-For` is trusted |
+| `--fsd-max-clients N` | `OPENFSD_FSD_MAX_CLIENTS` | `1024` | FSD connections in total |
+| `--fsd-max-per-ip N` | `OPENFSD_FSD_MAX_PER_IP` | `16` | FSD connections per address (IPv6 per /64) |
+| `--fsd-logins-per-min N` | `OPENFSD_FSD_LOGINS_PER_MIN` | `10` | FSD login attempts per address per minute |
+| `--workers N` |  | `4` | threads for password hashing and database work |
+| `--log-level LVL` |  | `info` | `debug`, `info`, `warn` or `error` |
+
+Limits accept `0` to disable. Raise `--fsd-max-per-ip` for events where many pilots share
+one address. Server settings such as its name, public URL and welcome message live in the
+web interface under **Settings**.
+
+TLS belongs to a reverse proxy in front of port 8000; set `--trusted-proxy` to its address.
+
+## Build
+
+Any C99 compiler and make.
+
+```sh
+make            # ./openfsd
+make test       # unit tests
+make asan       # unit tests under AddressSanitizer and UBSan
+make windows    # openfsd.exe, cross-compiled with mingw-w64
+```
+
+On Windows, `run-windows.bat` starts `openfsd.exe` with its database alongside.
+
+## Documentation
+
+- [Protocol](docs/protocol.md): the FSD wire format, packet by packet, with server behavior.
+- [Authentication](docs/authentication-token.md) and [VATSIM auth](docs/vatsim-auth.md): how clients log in.
+- [Enumerations](docs/enumerations.md): ratings, facilities and error codes.
+- [HTTP API](docs/api/openapi.yaml): the OpenAPI 3 contract.
+
+`mkdocs serve` renders the documentation as a site.
+
+## Upgrading
+
+Databases from the Go releases (v1.0 and earlier) are not read yet; a migration tool is in
+progress. Keep the existing database until it lands.
+
+## History
+
+FSD was written in the late 1990s by [Marty Bochane](https://github.com/kuroneko/fsd) for
+SATCO, then forked closed-source by VATSIM, where it still runs the network. openfsd is an
+independent implementation, written from public sources and study of the clients.
+
+## License
+
+[MIT](LICENSE)
