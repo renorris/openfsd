@@ -756,11 +756,19 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
             }
             return;
         }
-        if (o)
-            ctl_map_del(&o->rent_by_handle, x->handle);
-    }
-    if (x != NULL && x->alt_owner != 0)
         rent_drop_alt(e, x);
+        if (o != NULL && alive(o)) {
+            /* The old owner's binding is kept in turn: it may be the one
+             * that stays (the location we had was older than its resume
+             * there), and it would not bind again. */
+            x->alt_owner = o->id;
+            x->alt_handle = x->handle;
+        } else if (o != NULL) {
+            ctl_map_del(&o->rent_by_handle, x->handle);
+        }
+    } else if (x != NULL && x->alt_owner != 0) {
+        rent_drop_alt(e, x);
+    }
     if (x == NULL) {
         x = rent_new(e);
         if (x == NULL)
@@ -1559,7 +1567,15 @@ static void send_wants(ctl_edge *e)
         buf *b;
         if (!x->used || x->gone || (we = world_get(e->w, x->slot)) == NULL)
             continue;
-        tier = we->demand_tier > V2_TIER_NOBODY ? V2_TIER_NOBODY : we->demand_tier;
+        /* Without a state yet (bound but its states lost, or it entered the
+         * world only now: a copy that was shadowed here) nobody can be near
+         * it, so its demand says nobody, and the owner would never send the
+         * state that changes that. Until one arrives, ask for the owner's
+         * default (it sends its latest state when the want changes). */
+        if (!(we->flags & WE_HAS_STATE))
+            tier = V2_TIER_E;
+        else
+            tier = we->demand_tier > V2_TIER_NOBODY ? V2_TIER_NOBODY : we->demand_tier;
         atc = (we->flags & WE_ATC_SEEN) ? 1u : 0u;
         if (x->have_sent && x->sent_tier == tier && x->sent_atc == atc &&
             (!atc || !v2_demand_changed(&x->sent_atc_d, &we->atc)))

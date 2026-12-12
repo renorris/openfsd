@@ -33,7 +33,7 @@ static const store_column tokens_cols[] = {
 static const store_column fp_cols[] = {
     {"id", STORE_INT, 0},       {"cid", STORE_INT, 0},  {"session_id", STORE_INT, 0}, {"callsign", STORE_TEXT, 0},
     {"revision", STORE_INT, 0}, {"plan", STORE_TEXT, 0}, {"filed_at", STORE_INT, 0},  {"updated_at", STORE_INT, 0},
-    {"active_at", STORE_INT, 0},
+    {"active_at", STORE_INT, 0}, {"changed_ms", STORE_INT, 0},
 };
 static const store_column sectors_cols[] = {
     {"name", STORE_TEXT, 0},       {"owner_cid", STORE_INT, 0},   {"owner_session", STORE_INT, 0},
@@ -320,6 +320,8 @@ int store_fp_put(store *s, store_flightplan *fp, long long now)
     if (fp->cid <= 0 || fp_key(fp->callsign, k) != 0 || !fits(fp->plan, sizeof fp->plan))
         return -1;
     memcpy(fp->callsign, k, sizeof k);
+    if (fp->changed_ms <= 0)
+        fp->changed_ms = now * 1000;
     return s->ops->fp_put(s, fp, now);
 }
 

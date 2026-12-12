@@ -481,6 +481,7 @@ static void on_flight_plan(v2s_sess *s, v2_msg *m)
             free(subj->fp);
             subj->fp = copy;
             subj->fp_len = v->mb.len;
+            v2s_fp_changed(subj);
             v2s_fp_store(subj);
         }
     }
@@ -1067,6 +1068,7 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
                     free(t->fp);
                     t->fp = copy;
                     t->fp_len = v->mb.len;
+                    v2s_fp_changed(t);
                     v2s_fp_store(t);
                 }
             }

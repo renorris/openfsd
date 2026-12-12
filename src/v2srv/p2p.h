@@ -49,6 +49,8 @@ void v2s_p2p_free(v2srv *v);
 /* Session lifecycle (server.c). */
 void v2s_p2p_established(v2s_sess *s, const uint8_t *remote_static, const tp_addr *addr);
 void v2s_p2p_address(v2s_sess *s, const tp_addr *addr);
+/* The client's transport static key on this connection (NULL: unknown). */
+const uint8_t *v2s_p2p_conn_key(const v2s_sess *s);
 void v2s_p2p_online(v2s_sess *s);
 /* A resume took over old: the client's transport key and address are the
  * new connection's (fresh), so everything P2P starts over. */

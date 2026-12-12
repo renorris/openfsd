@@ -567,18 +567,25 @@ static void ix_added(const v2srv *v, uint32_t **ix, size_t *cap, size_t n, uint6
         ix_put(*ix, *cap, hash(v, n), n);
 }
 
-static int nonce_take(v2srv *v, uint64_t nonce, uint64_t expiry)
+/* 1 if the resume token's nonce is unused here (now taken), or was used by
+ * the same client (key: its transport key on this connection): the answer to
+ * that resume, with the token that replaced it, never reached it (the
+ * connection died first), so it asks again with the one it has. A token
+ * taken from someone else does not come with their transport key. */
+static int same_key(const uint8_t *a, int have, const uint8_t *b) { return have && b && memcmp(a, b, 32) == 0; }
+
+static int nonce_take(v2srv *v, uint64_t nonce, uint64_t expiry, const uint8_t *key)
 {
     size_t i;
     if (v->nonce_ix != NULL) {
         size_t m = v->nonce_ixcap - 1u, p = (size_t)mix64(nonce) & m;
         for (; v->nonce_ix[p] != 0; p = (p + 1u) & m)
             if (v->nonces[v->nonce_ix[p] - 1u].nonce == nonce)
-                return 0;
+                return same_key(v->nonces[v->nonce_ix[p] - 1u].key, v->nonces[v->nonce_ix[p] - 1u].have_key, key);
     } else {
         for (i = 0; i < v->nnonces; i++)
             if (v->nonces[i].nonce == nonce)
-                return 0;
+                return same_key(v->nonces[i].key, v->nonces[i].have_key, key);
     }
     if (v->nnonces == v->capnonces) {
         size_t ncap = v->capnonces ? v->capnonces * 2u : 64u;
@@ -590,6 +597,9 @@ static int nonce_take(v2srv *v, uint64_t nonce, uint64_t expiry)
     }
     v->nonces[v->nnonces].nonce = nonce;
     v->nonces[v->nnonces].until = (long long)expiry;
+    v->nonces[v->nnonces].have_key = key != NULL;
+    if (key != NULL)
+        memcpy(v->nonces[v->nnonces].key, key, 32);
     ix_added(v, &v->nonce_ix, &v->nonce_ixcap, v->nnonces, nonce_hash);
     v->nnonces++;
     return 1;
@@ -1031,7 +1041,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
      * up, so it still works elsewhere). */
     if ((old == NULL || old->state != VS_ONLINE) && over_session_limits(s))
         return;
-    if (!nonce_take(v, ti.nonce, ti.expiry)) {
+    if (!nonce_take(v, ti.nonce, ti.expiry, v2s_p2p_conn_key(s))) {
         v->st.resume_failures++;
         login_fail(s, V2_EC_RESUME_EXPIRED, "Resume token already used");
         return;

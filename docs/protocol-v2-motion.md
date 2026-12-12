@@ -256,7 +256,7 @@ A `DEMAND` tells a sender what it owes one destination.
 |---|---|
 | `tier` | A 0, B 1, C 2, D 3, E 4, nobody 5, ATC 6, custom 7 |
 | `flags` | 0x01 heading only: the attitude budget applies to heading alone |
-| `seq` | demand sequence number; a newer one replaces an older one |
+| `seq` | demand sequence number; a newer one replaces an older one. On a new connection (resume, failover) the first `DEMAND` replaces the one the sender had, whatever its number |
 | `ceiling_mhz` | rate ceiling in 1/1000 Hz, 1–60 000 |
 | `pos_cm` | position budget, 1–10 000 000 cm |
 | `att` | attitude budget in 16-bit units, 0 (none) – 32 768 |

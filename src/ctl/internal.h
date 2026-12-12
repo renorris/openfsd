@@ -53,6 +53,9 @@ struct ctl_link {
     int opener;                  /* we opened it */
     int up;                      /* established */
     int dead;                    /* closed: freed at the next sweep */
+    int tp_held;                 /* accepted, not yet established: its connection (not known to
+                                  * us until then) points here, so it is not freed before the
+                                  * transport says ESTABLISHED or CLOSED */
     ctl_hello hello;             /* the far end's hello (accepted), or ours (opened) */
     uint8_t remote_key[32];
     uint64_t opened_us;
@@ -106,8 +109,6 @@ typedef struct {
     uint64_t id;
     uint16_t edge;
     uint32_t up_ms;              /* when it came online on that edge (our ctl_now_ms) */
-    uint32_t fp_up_ms;           /* when the copy that last wrote its plan came online */
-    int have_fp_up;
     int cid;
     uint8_t role, rating, facility, has_pos, orphan, used;
     char label[11];
@@ -235,8 +236,6 @@ typedef struct {
     uint32_t deadline_ms;
     uint8_t *msg;                /* the request, resent after a reconnect */
     size_t len;
-    int has_age;                 /* plan writes: the last 4 bytes are the writer's age, set per send */
-    uint32_t up_ms;              /* ... from when its session came online here (ctl_now_ms) */
     ctl_fn done;                 /* the caller's callback, cast back by kind */
     void *ctx;
     /* search */

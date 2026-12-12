@@ -177,6 +177,7 @@ struct session {
      * one at a time; a change while one is out is written after it */
     double plan_tokens;
     long long plan_t, plan_touch_ms;
+    long long plan_changed_ms; /* when it was last filed or amended (unix ms): orders its writes */
     unsigned char plan_dirty, plan_busy, plan_lookup;
     unsigned char plan_ended; /* 1: it left, its end not yet written; 2: written */
     char beacon_code[8];

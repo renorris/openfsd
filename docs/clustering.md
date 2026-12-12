@@ -58,7 +58,7 @@ spare that replaces a voter that stays dead.
 | `--node-id N` | | this member's id; ids are never reused (a member that lost its disk rejoins under a new id) |
 | `--peers LIST` | | `id@ip:port#key[/voter\|/witness\|/spare]`, comma-separated, this node included; numeric addresses, IPv6 in brackets |
 | `--cluster-listen ADDR` | own `--peers` entry | the UDP address the cluster transport binds |
-| `--cluster-dir DIR` | `cluster` | `raft.log`, `raft.snap`, `store.db` (rebuilt at every start), `node.key` |
+| `--cluster-dir DIR` | `cluster` | `raft.log`, `raft.snap`, `store.db` (rebuilt at every start), `node.key`, and the v2 key `openfsd-v2.key` unless `--v2-key` names one |
 | `--cluster-key PATH` | `DIR/node.key` | this member's X25519 key, created on first use |
 | `--cluster-bootstrap` | | found the group (first start of each founder; ignored once the log exists) |
 | `--cluster-spare-after D` | `5m` | `90s`, `10m`, `off` |
@@ -67,6 +67,11 @@ spare that replaces a voter that stays dead.
 All have `OPENFSD_CLUSTER_*` environment equivalents (`OPENFSD_CLUSTER_ID`,
 `_NODE_ID`, `_PEERS`, `_LISTEN`, `_DIR`, `_KEY`, `_SPARE_AFTER`). In cluster
 mode `--db` is not used.
+
+The member's v2 key (its join link) defaults to `DIR/openfsd-v2.key`. Members started before that
+default kept it in the working directory: if `openfsd-v2.key` is there and not in `DIR`, the member
+goes on using it and logs where it is; move it into `DIR` (or pass `--v2-key`) when convenient. A
+member never gets a new key by this.
 
 Members talk over the v2 transport (`docs/protocol-v2-transport.md`): one
 UDP port per member, Noise IK with every member's static key pinned by

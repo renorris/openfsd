@@ -29,7 +29,7 @@
 #include "core/thread.h"
 #include "store/backend.h"
 
-#define PG_SCHEMA_VERSION 3
+#define PG_SCHEMA_VERSION 4
 #define MAX_ATTEMPTS 12
 #define MAX_PARAMS 16
 
@@ -134,6 +134,10 @@ static const char *const migrations[] = {
     "DROP INDEX IF EXISTS flight_plans_updated;"
     "CREATE INDEX IF NOT EXISTS flight_plans_cid_active ON flight_plans(cid, active_at);"
     "CREATE INDEX IF NOT EXISTS flight_plans_active ON flight_plans(active_at);",
+    /* 4: plan writes ordered by when the plan was changed (src/db/db.c
+     * migration 7). */
+    ("ALTER TABLE flight_plans ADD COLUMN IF NOT EXISTS changed_ms BIGINT NOT NULL DEFAULT 0;"
+     "UPDATE flight_plans SET changed_ms = updated_at * 1000 WHERE changed_ms = 0;"),
 };
 
 typedef char migrations_match_version[(sizeof migrations / sizeof migrations[0]) == PG_SCHEMA_VERSION ? 1 : -1];
@@ -1182,7 +1186,7 @@ static int pg_token_count(store *s, int cid, int *out)
 
 /* ---- flight plans ---- */
 
-#define FP_COLS "id, cid, session_id, callsign, revision, plan, filed_at, updated_at, active_at"
+#define FP_COLS "id, cid, session_id, callsign, revision, plan, filed_at, updated_at, active_at, changed_ms"
 
 static void read_fp(const PGresult *r, int i, store_flightplan *fp)
 {
@@ -1196,10 +1200,12 @@ static void read_fp(const PGresult *r, int i, store_flightplan *fp)
     fp->filed_at = gi(r, i, 6);
     fp->updated_at = gi(r, i, 7);
     fp->active_at = gi(r, i, 8);
+    fp->changed_ms = gi(r, i, 9);
 }
 
-/* Update, else insert: two first filings of one (cid, callsign) at once
- * conflict on the unique index, and the loser runs again as an update. */
+/* Update unless a newer change is stored, else insert: two first filings
+ * of one (cid, callsign) at once conflict on the unique index, and the
+ * loser runs again as an update. */
 static int pg_fp_put(store *s, store_flightplan *fp, long long now)
 {
     PGresult *r;
@@ -1207,18 +1213,29 @@ static int pg_fp_put(store *s, store_flightplan *fp, long long now)
     OP_BEGIN(s, 1)
     r = q(&o,
           "UPDATE flight_plans SET session_id = $1, plan = $2, revision = revision + 1, updated_at = $3, "
-          "active_at = $3 WHERE cid = $4 AND callsign = $5 RETURNING " FP_COLS,
-          "ItIit", fp->session_id, fp->plan, now, fp->cid, fp->callsign);
+          "active_at = $3, changed_ms = $4 WHERE cid = $5 AND callsign = $6 AND changed_ms <= $4 RETURNING " FP_COLS,
+          "ItIIit", fp->session_id, fp->plan, now, fp->changed_ms, fp->cid, fp->callsign);
     if (r == NULL)
         continue;
     if (PQntuples(r) == 0) {
         PQclear(r);
+        r = q(&o, "SELECT " FP_COLS " FROM flight_plans WHERE cid = $1 AND callsign = $2", "it", fp->cid,
+              fp->callsign);
+        if (r == NULL)
+            continue;
+        if (PQntuples(r) > 0) {
+            read_fp(r, 0, fp); /* a newer change is stored */
+            PQclear(r);
+            rc = STORE_CONFLICT;
+            continue;
+        }
+        PQclear(r);
         if (next_id(&o, "flight_plans", &id) != 0)
             continue;
         r = q(&o,
-              "INSERT INTO flight_plans (" FP_COLS ") VALUES ($1, $2, $3, $4, 1, $5, $6, $6, $6) "
+              "INSERT INTO flight_plans (" FP_COLS ") VALUES ($1, $2, $3, $4, 1, $5, $6, $6, $6, $7) "
               "ON CONFLICT (cid, callsign) DO NOTHING RETURNING " FP_COLS,
-              "IiIttI", id, fp->cid, fp->session_id, fp->callsign, fp->plan, now);
+              "IiIttII", id, fp->cid, fp->session_id, fp->callsign, fp->plan, now, fp->changed_ms);
         if (r == NULL)
             continue;
         if (PQntuples(r) == 0) {

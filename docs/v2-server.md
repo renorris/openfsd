@@ -30,7 +30,7 @@ threads.
 ## Join links
 
 On first start the server creates its static key (X25519) and stores it beside the database as
-`openfsd-v2.key`, readable by its owner only. It loads that key on every later start. The server
+`openfsd-v2.key` (on a member of a cluster, in its `--cluster-dir`), readable by its owner only. It loads that key on every later start. The server
 logs the **join link** at each start, and the web overview shows it:
 
 ```
@@ -51,7 +51,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | Flag | Environment | Default | |
 |---|---|---|---|
 | `--v2-listen ADDR` | `OPENFSD_V2_LISTEN` | `0.0.0.0:6810` | UDP listen address; `off` disables v2 |
-| `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database | the static key, created if missing |
+| `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database; on a cluster member in `--cluster-dir` ([clustering](clustering.md)) | the static key, created if missing |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` per handshake thread (`2000` on 8 CPUs), `500` on one CPU | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
@@ -164,7 +164,9 @@ server restart, gets back:
 The server leases sectors in the store and renews each lease every 30 s while the owner is
 online. A crash therefore keeps a sector for the rest of its grace period, and a controller who
 comes back within that time gets it again. Every change of owner raises the sector's **fencing
-term**, so an older owner's claim cannot win. Each token works once on a given server.
+term**, so an older owner's claim cannot win. Each token works once on a given server, except
+for the client that used it: if the answer to its resume (with the next token) was lost, it asks
+again with the same token from the same transport key, and gets its session.
 
 ### In a cluster
 
@@ -215,6 +217,12 @@ later the same day, gets the plan back without filing again.
   and a login with that callsign within the window attaches the stored plan and sends controllers
   its `$FP` after the `#AP`. Their store writes are limited the same way (1 a second, burst 10)
   but never refused: the latest is written once the limit allows, and at logoff.
+- **Ordering.** Each filing and amendment is stamped with the time it was made (unix ms on the
+  server that took it), and the store keeps the newest: a write that arrives late, such as one
+  queued on an edge that lost the core while the pilot moved on and filed again elsewhere, never
+  replaces a newer plan. The newest change wins whoever made it, so an amendment of the plan a
+  session still has replaces a plan prefiled for that label meanwhile, and the other way round.
+  Servers' clocks must agree to well within the few seconds a session takes to move.
 - **Expiry.** Plans whose last activity is older than the window are deleted every hour (by the
   core on an edge-and-core network). Until then they are simply not attached.
 

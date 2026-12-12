@@ -27,7 +27,7 @@ typedef struct {
     int cid;
     char callsign[CALLSIGN_MAX + 1];
     unsigned long long session_id;
-    long long now;
+    long long now, changed_ms;
     int rc;
     char plan[PLAN_TEXT_MAX];
 } plan_job;
@@ -45,7 +45,7 @@ static void pj_run(job *j)
     const fsd_plans *c = p->cfg;
     switch (p->op) {
     case PJ_PUT:
-        p->rc = c->put(c->ctx, p->cid, p->callsign, p->plan, p->session_id, p->now);
+        p->rc = c->put(c->ctx, p->cid, p->callsign, p->plan, p->session_id, p->now, p->changed_ms);
         if (p->rc != 0)
             log_warn("fsd: storing the flight plan of %s (cid %d) failed", p->callsign, p->cid);
         break;
@@ -115,6 +115,7 @@ static void submit(session *s, int op, unsigned long long session_id)
     p->callsign[s->callsign_len] = '\0';
     p->session_id = session_id;
     p->now = unix_s();
+    p->changed_ms = s->plan_changed_ms;
     if (op == PJ_PUT) {
         n = s->flight_plan ? strlen(s->flight_plan) : 0;
         if (n >= sizeof p->plan) {
@@ -178,8 +179,11 @@ static void plan_flush(session *s)
 
 void plan_changed(session *s)
 {
+    long long t = unix_s() * 1000;
     if (!enabled(s))
         return;
+    /* Later than its previous change, even within one second. */
+    s->plan_changed_ms = t > s->plan_changed_ms ? t : s->plan_changed_ms + 1;
     s->plan_dirty = 1;
     plan_flush(s);
 }

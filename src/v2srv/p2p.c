@@ -655,6 +655,13 @@ void v2s_p2p_established(v2s_sess *s, const uint8_t *remote_static, const tp_add
     }
 }
 
+const uint8_t *v2s_p2p_conn_key(const v2s_sess *s)
+{
+    const psess *p = ps(s);
+    static const uint8_t zero[32];
+    return p == NULL || memcmp(p->tpub, zero, 32) == 0 ? NULL : p->tpub;
+}
+
 void v2s_p2p_address(v2s_sess *s, const tp_addr *addr)
 {
     psess *p = ps(s);

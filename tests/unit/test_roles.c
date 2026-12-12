@@ -1291,9 +1291,15 @@ static int sim_roles_run(uint64_t seed, unsigned chaos_s)
             if (v2c_online(cs[k]->c) && cs[k]->fp_filed < 8) {
                 snprintf(route[k], sizeof route[k], "R%d.%d", k, cs[k]->fp_filed + 1);
                 if (file_plan(cs[k], route[k]) == 0) {
+                    /* The node the client is connected to (the server of its
+                     * current token): an edge it left may still hold a copy
+                     * of the session until that times out. */
                     int q, at = -1;
+                    v2c_resume rs;
+                    int have = v2c_resume_get(cs[k]->c, sim_node_now(cs[k]->n), fake_unix(&r) / 1000, &rs) == 0;
                     for (q = 0; q < 5; q++)
-                        if (nodes[q]->v && v2srv_has_session(nodes[q]->v, cs[k]->first_session))
+                        if (nodes[q]->v && v2srv_has_session(nodes[q]->v, cs[k]->first_session) &&
+                            (!have || tp_addr_eq(&rs.server.addr, &nodes[q]->addr)))
                             at = q;
                     cs[k]->fp_filed++;
                     cs[k]->fp_node[cs[k]->fp_filed] = at;

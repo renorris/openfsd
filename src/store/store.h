@@ -183,12 +183,19 @@ typedef struct {
     char plan[STORE_PLAN_MAX]; /* the $FP fields after the recipient, as the client sent them */
     long long filed_at, updated_at;
     long long active_at;   /* last activity: filed, amended, attached, refreshed, or its session ended */
+    long long changed_ms;  /* when its fields were last changed, in unix ms on the server that took the
+                              change (the filing or amendment, not the write): orders the writes */
 } store_flightplan;
 
 /* File or amend the plan of (fp->cid, fp->callsign). A new plan gets an id,
  * revision 1 and filed_at = updated_at = active_at = now; an amendment keeps
- * id and filed_at, bumps the revision and sets session_id, plan, updated_at
- * and active_at. The stored row is written back to *fp. */
+ * id and filed_at, bumps the revision and sets session_id, plan, updated_at,
+ * active_at and changed_ms. Writes are ordered by fp->changed_ms (0: now):
+ * one older than the stored plan's is refused with STORE_CONFLICT, so a
+ * change delivered late (queued on a server cut off from the store, or by a
+ * copy of the session it has since left) never replaces a newer one; equal
+ * times are the same change again and are taken. The stored row (written or
+ * refused) is written back to *fp. */
 int store_fp_put(store *s, store_flightplan *fp, long long now);
 int store_fp_get(store *s, int cid, const char *callsign, store_flightplan *out);
 /* The plan of (cid, callsign) if it was active at or after `since` (the

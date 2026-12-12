@@ -107,6 +107,8 @@ struct v2s_sess {
     uint32_t fp_rev;
     uint32_t fp_seq;         /* +1 at every label change: older lookups are ignored */
     long long fp_touch_ms;   /* last time its plan's activity was written (unix ms) */
+    long long fp_changed_ms; /* when its plan was last filed or amended (unix ms; a relinked plan keeps
+                                the stored time): orders its writes in the store */
     uint8_t fp_store_due;    /* changed by a plaintext controller while its write bucket was empty */
 };
 
@@ -220,7 +222,8 @@ struct v2srv {
     int fp_purging;
     long long next_renew_ms;
     /* used resume nonces (single use) */
-    struct { uint64_t nonce; long long until; } *nonces;
+    struct { uint64_t nonce; long long until; uint8_t key[32]; uint8_t have_key; } *nonces; /* key: the
+                                 transport key of the client that used it */
     size_t nnonces, capnonces;
     v2s_addr *addrs;
     size_t naddrs, capaddrs;
@@ -318,6 +321,9 @@ int v2s_owns_sector(const v2s_sess *s);
  * (login, resume, LABEL_SET; pilots only). housekeep: refresh attached
  * plans, purge expired ones. announce (route.c): s->fp to every
  * controller as if just filed, and to s itself as a delivery. */
+/* Its plan was filed or amended just now: stamps the change (unix ms, later
+ * than its previous change) that orders its writes in the store. */
+void v2s_fp_changed(v2s_sess *s);
 void v2s_fp_store(v2s_sess *s);
 /* s->fp from $FP fields (the store's form), as filed by s. 0 or -1. */
 int v2s_fp_set_fields(v2s_sess *s, slice fields, uint32_t revision);

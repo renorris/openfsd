@@ -659,7 +659,10 @@ static void fp_run(v2s_job *vj)
     switch (f->op) {
     case FP_PUT:
         f->rc = store_fp_put(f->db, &f->fp, f->now);
-        if (f->rc != 0)
+        if (f->rc == STORE_CONFLICT)
+            log_info("v2: the flight plan of %s (cid %d) changed since; this older change is not stored",
+                     f->fp.callsign, f->fp.cid);
+        else if (f->rc != 0)
             log_warn("v2: storing the flight plan of %s (cid %d) failed", f->fp.callsign, f->fp.cid);
         break;
     case FP_TOUCH:
@@ -742,6 +745,7 @@ static void fp_attach(v2srv *v, v2s_sess *s, const store_flightplan *fp)
         log_warn("v2: the stored flight plan of %s (cid %d) does not parse; not relinked", s->label, s->cid);
         return;
     }
+    s->fp_changed_ms = fp->changed_ms; /* unchanged: a write of it again never beats a newer change */
     v->st.fp_relinked++;
     log_info("v2: %s (%016llx, cid %d): flight plan relinked (revision %u)", s->label, (unsigned long long)s->id,
              s->cid, (unsigned)s->fp_rev);
@@ -770,6 +774,12 @@ static void fp_hook_found(void *ctx, int rc, const store_flightplan *fp)
         f->fp = *fp;
     f->j.v->jobs--;
     fp_found(&f->j);
+}
+
+void v2s_fp_changed(v2s_sess *s)
+{
+    long long t = v2s_unix_ms(s->srv);
+    s->fp_changed_ms = t > s->fp_changed_ms ? t : s->fp_changed_ms + 1;
 }
 
 void v2s_fp_store(v2s_sess *s)
@@ -810,6 +820,7 @@ void v2s_fp_store(v2s_sess *s)
     }
     memcpy(f->fp.plan, fields, n);
     f->fp.plan[n] = '\0';
+    f->fp.changed_ms = s->fp_changed_ms;
     s->fp_touch_ms = v2s_unix_ms(v);
     if (v->cfg.hooks.fp_put != NULL) {
         /* The core keeps it (src/ctl). */
@@ -856,6 +867,7 @@ void v2s_fp_detach(v2s_sess *s)
     s->fp = NULL;
     s->fp_len = 0;
     s->fp_rev = 0;
+    s->fp_changed_ms = 0;
 }
 
 void v2s_fp_lookup(v2s_sess *s)

@@ -343,9 +343,11 @@ static void put_fp(buf *b, const store_flightplan *f)
     rsm_put_i64(b, f->filed_at);
     rsm_put_i64(b, f->updated_at);
     rsm_put_i64(b, f->active_at);
+    rsm_put_i64(b, f->changed_ms);
 }
 
-/* The plan in an RSM_FP_PUT record (no active_at: the store sets it). */
+/* The plan in an RSM_FP_PUT record (no active_at: the store sets it; its
+ * changed_ms follows the record's time). */
 static void dec_fp_record(rsm_rd *r, store_flightplan *f)
 {
     memset(f, 0, sizeof *f);
@@ -363,6 +365,7 @@ void rsm_dec_fp(rsm_rd *r, store_flightplan *f)
 {
     dec_fp_record(r, f);
     f->active_at = rsm_get_i64(r);
+    f->changed_ms = rsm_get_i64(r);
 }
 
 /* ---- opening ---- */
@@ -825,6 +828,11 @@ static void apply_store(rsm *m, int op, rsm_rd *r, buf *out)
         size_t i;
         dec_fp_record(r, &f);
         now = rsm_get_i64(r);
+        /* Records written before plan writes were ordered have no change
+         * time: the write's own time stands in. */
+        f.changed_ms = !r->err && r->off < r->n ? rsm_get_i64(r) : 0;
+        if (f.changed_ms <= 0)
+            f.changed_ms = now * 1000;
         /* Records written before schema 6 may carry a lower-case callsign:
          * the key is upper-cased, as the front end does. */
         for (i = 0; f.callsign[i]; i++)

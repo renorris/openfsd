@@ -124,7 +124,8 @@ depends on three things:
 - **The join link** is `openfsd://HOST:PORT#KEY`: the v2 public host, the v2 port and the public
   half of the v2 static key (`openfsd-v2.key`, or `--v2-key FILE`). A server that keeps all three
   keeps its link. Keep the key file with the database when a server moves.
-- **Resume tokens** last 2 minutes after a connection drops and each works once per server. A
+- **Resume tokens** last 2 minutes after a connection drops and each works once per server (the
+  client that used one may use it again from the same transport key, if the answer was lost). A
   server verifies the tokens signed with its own key (derived from its v2 static key) and, in a
   group, those signed with the group's replicated token keys. A client whose token is refused
   logs in again with its stored password; nothing is weakened to carry tokens across.
@@ -190,9 +191,9 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
 - **Flight plans** are kept by the core's store under the pilot's account and label
   ([flight plans](v2-server.md#flight-plans)). An edge writes them (filing, amendments, and the
   activity of attached plans) and looks one up (at a login, a resume or a label change) through
-  the core. Each write carries how long the writer's copy of the session has been online. The core
-  refuses a write from an older copy than the last writer, so a queued write from an edge the
-  session has left cannot overwrite a newer plan. A pilot whose edge dies gets its plan back on
+  the core. Writes wait at the edge while the core is away. Each carries the time its change was
+  made, and the store keeps the newest change, so a write queued on an edge the session has left,
+  delivered late, cannot overwrite a plan filed since. A pilot whose edge dies gets its plan back on
   the edge it reconnects to. The core deletes expired plans; give it and every edge the same
   `--flight-plan-relink`. Prefiling (`/api/v1/flightplans`) works on the core's web interface;
   an edge's answers `404`.
@@ -203,7 +204,9 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
   addresses, keys and regions) to edges, and a signed `EDGE_LIST` that edges hand to their
   clients.
 - **Locations.** When a session moves to another edge (failover), the core publishes its new
-  location, so messages addressed to it find it.
+  location, so messages addressed to it find it, and the old edge closes the copy still lingering
+  there. An edge that registers gets every location, but closes a copy of its own only when the
+  core, having heard the sessions the edge holds, finds the copy elsewhere newer.
 - **Peer-to-peer tickets** for pilots on different edges ([P2P](p2p.md)).
 
 If the core leader changes, edges connect to the next core node and **re-register** every session
@@ -218,7 +221,10 @@ to the aircraft's cell, from the cached subscription map:
 
 - **Per-tier forwarding.** A receiving edge asks for each aircraft at the tightest budget any of
   its clients needs (the same Demand tiers as clients). The sending edge forwards only when that
-  view changes.
+  view changes. An aircraft it has no state for yet is asked for at tier E until a state arrives.
+- **A session that moves** may be bound by two edges for a moment. A receiving edge shows the one
+  at the location the core published (failing that, the newer binding) and keeps the other, so
+  the aircraft stays in view whichever of the two lets go first.
 - **Latest-state reliability.** Lost state datagrams are replaced by the current state, not
   resent.
 - **One path per pair of edges**, direct or through one relay, so messages between two edges keep
@@ -318,7 +324,7 @@ transponder change waits for the next filter frame, interest pass and snapshot.
 ## Not yet
 
 - **Synthetic canary clients.** The core collects canary results and exports them as metrics, but
-  edges do not yet run the probe clients themselves (`--canary` is accepted and does nothing).
+  edges do not yet run the probe clients themselves.
   `tests/roles/drill.sh` and `build/roles-probe` do the same job from outside.
 - **Core shards.** Level 4 runs one core group; the shard map is not built.
 - Across edges, a direct P2P peer does not yet lower the sender's Demand, and the P2P spot check

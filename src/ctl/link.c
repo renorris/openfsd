@@ -352,7 +352,7 @@ void link_service(ctl *c)
     /* Free closed links. */
     pp = &c->links;
     while ((l = *pp) != NULL) {
-        if (l->dead) {
+        if (l->dead && !l->tp_held) {
             *pp = l->next;
             buf_free(&l->inbox);
             free(l);
@@ -395,6 +395,7 @@ int ctl_tp_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_t c
         l->dead = 1;
         return -1;
     }
+    l->tp_held = 1;
     *user = l;
     return 0;
 }
@@ -409,8 +410,14 @@ void ctl_tp_event(void *ud, const tp_event *ev)
         c = l->c;
     switch (ev->type) {
     case TP_EV_ESTABLISHED:
-        if (l->dead)
+        l->tp_held = 0;
+        if (l->dead) {
+            /* Closed while its handshake was under way: the connection
+             * goes too, and no longer points at the link. */
+            tp_conn_set_user(ev->conn, NULL);
+            tp_conn_close(ev->conn, TP_CLOSE_APP, "closed");
             break;
+        }
         l->conn = ev->conn;
         l->up = 1;
         if (l->role == LR_CORE_EDGE) {
@@ -439,6 +446,7 @@ void ctl_tp_event(void *ud, const tp_event *ev)
         link_close(l, "silent");
         break;
     case TP_EV_CLOSED:
+        l->tp_held = 0;
         l->conn = NULL;
         if (!l->dead) {
             l->dead = 1;
