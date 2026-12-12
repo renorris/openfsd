@@ -1306,6 +1306,7 @@ their effect explicit:
 | Input: 16 KiB/s per client, 128 KiB burst | the transport stops acknowledging (flow control), nothing is dropped. Messages are not refused for volume |
 | METAR: 8 in flight per client, 32 in total | `ERROR` 9 with `ref_type` `0x48` |
 | Text and queries to broadcast destinations (`*`, `*S`, `*A`, `*P`) | role checks as today (`$CQ` to `*` is controllers only): `ERROR` 14 |
+| Changes the server stores: flight plans filed or amended and sector claims, 1 a second per session, burst 10 (openfsd's defaults) | `ERROR` 32 (`RATE_LIMITED`) with `ref_type` the refused message; the change is not made, and the sender may retry after a pause |
 | Per-message-type limits added later (text flood, label changes, searches) | `ERROR` 32 (`RATE_LIMITED`), never fatal; the message is dropped and the sender may retry after a pause |
 
 Rate limits are server configuration; clients MUST NOT assume particular values. A server never

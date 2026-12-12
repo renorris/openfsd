@@ -1325,6 +1325,8 @@ static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_
     s->msg_t = s->created_ms;
     s->search_tokens = 5.0;
     s->search_t = s->created_ms;
+    s->write_tokens = V2S_WRITE_BURST;
+    s->write_t = s->created_ms;
     addr_text(info->addr, s->ip, sizeof s->ip, s->ipkey, sizeof s->ipkey);
     if (per_ip_on(v)) {
         v2s_addr *a = addr_get(v, s->ipkey);

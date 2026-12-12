@@ -271,7 +271,10 @@ resident; idle, 0.2 % and 6.4 MiB.
 - Peer to peer ([p2p.md](p2p.md)): `openfsd_v2_p2p_*` series count tickets, direct pairs,
   revocations, refusals and spot-check mismatches.
 - Abuse handling: messages are rate-limited per session, label searches and label changes have
-  their own limits, and invalid STATE records are refused. A session that keeps breaking these
+  their own limits, and invalid STATE records are refused. Changes the server stores (flight
+  plans filed or amended, sector claims) are limited to 1 a second per session with a burst of
+  10; past that they are refused with `RATE_LIMITED` (`openfsd_v2_writes_limited_total`) and
+  the session stays. A session that keeps breaking these
   rules is disconnected with `RATE_LIMITED`.
 
 ## Edges and a core

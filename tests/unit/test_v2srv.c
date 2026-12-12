@@ -691,6 +691,79 @@ static void test_plans_sectors(void)
     h_free(&h);
 }
 
+static void amend_plan(tcl *t, uint64_t subject, const char *route)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+    m.u.fp.op = V2_FP_AMEND;
+    m.u.fp.subject = subject;
+    m.u.fp.to.kind = V2_DEST_ALL_ATC;
+    m.u.fp.plan.rules = slice_cstr("I");
+    m.u.fp.plan.aircraft = slice_cstr("H/B744/L");
+    m.u.fp.plan.dep = slice_cstr("EGLL");
+    m.u.fp.plan.dest = slice_cstr("KJFK");
+    m.u.fp.plan.route = slice_cstr(route);
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+static void test_write_rate(void)
+{
+    h2 h;
+    tcl *p, *x, *y;
+    v2srv_stats st;
+    store_flightplan fp;
+    int i, fps0;
+    T_CASE("v2srv store writes: a burst, then one a second, refused but not dropped");
+    h_init(&h, 15);
+    p = h_client(&h, 1004, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    x = h_client(&h, 1005, "pw", "EGLL_TWR", V2_ROLE_ATC, 4);
+    y = h_client(&h, 1006, "pw", "EGLL_GND", V2_ROLE_ATC, 4);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p->online && x->online && y->online);
+    file_plan(p, "CPT UL9 STU");
+    run_for(&h, 1 * SEC);
+    fps0 = y->fps;
+    /* X amends 14 times at once: the burst (10) goes through */
+    for (i = 0; i < 14; i++) {
+        char r[32];
+        snprintf(r, sizeof r, "CPT UL9 STU %d", i);
+        amend_plan(x, p->session, r);
+    }
+    run_for(&h, 500 * MS);
+    T_EQ_INT(y->fps - fps0, 10); /* V2S_WRITE_BURST */
+    T_EQ_INT(count_errors(x, V2_EC_RATE_LIMITED), 4);
+    T_ASSERT(v2c_online(x->c));
+    T_EQ_INT(store_fp_get(h.db, (long long)p->session, &fp), 0);
+    T_ASSERT(strstr(fp.plan, "CPT UL9 STU 9") != NULL);
+    /* a claim is a write too: refused while the bucket is empty */
+    claim(x, "EGLL_TWR");
+    run_for(&h, 200 * MS);
+    T_EQ_INT(count_errors(x, V2_EC_RATE_LIMITED), 5);
+    T_EQ_INT(x->nsector, 0);
+    /* one a second comes back */
+    run_for(&h, 1100 * MS);
+    claim(x, "EGLL_TWR");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->nsector, 1);
+    T_EQ_INT(x->sector_res[0], V2_SECTOR_GRANTED);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.writes_limited, 5);
+    T_EQ_INT((long long)st.abuse_closes, 0);
+
+    T_CASE("v2srv store writes: a sustained flood ends the session");
+    for (i = 0; i < 40 && v2c_online(x->c); i++) {
+        int k;
+        for (k = 0; k < 15; k++)
+            amend_plan(x, p->session, "FLOOD");
+        run_for(&h, 1 * SEC);
+    }
+    T_ASSERT(!v2c_online(x->c) || x->failed);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.abuse_closes, 1);
+    T_ASSERT(v2c_online(p->c) && v2c_online(y->c));
+    h_free(&h);
+}
+
 static void test_kill_rate(void)
 {
     h2 h;
@@ -1345,6 +1418,7 @@ void suite_v2srv(void)
     run_case("text", test_text_labels);
     run_case("plans", test_plans_sectors);
     run_case("kill", test_kill_rate);
+    run_case("writes", test_write_rate);
     run_case("busy", test_busy);
     run_case("limits", test_session_limits);
     run_case("restart", test_restart);

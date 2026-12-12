@@ -245,6 +245,10 @@ static void render_v2(web *w, buf *b)
     prom_counter1(b, "openfsd_v2_abuse_disconnects_total", "v2 sessions closed for abuse (rates, invalid input).",
                   v.abuse_closes);
     prom_counter1(b, "openfsd_v2_rate_limited_total", "v2 messages refused by a rate limit.", v.rate_limited);
+    prom_counter1(b, "openfsd_v2_writes_limited_total",
+                  "v2 flight plans and sector claims refused by the per-session store write limit (also in "
+                  "openfsd_v2_rate_limited_total).",
+                  v.writes_limited);
     prom_counter1(b, "openfsd_v2_received_packets_total", "UDP packets received by the v2 transport.", v.rx_packets);
     prom_counter1(b, "openfsd_v2_sent_packets_total", "UDP packets sent by the v2 transport.", v.tx_packets);
     prom_counter1(b, "openfsd_v2_received_bytes_total", "UDP bytes received by the v2 transport.", v.rx_bytes);

@@ -79,6 +79,8 @@ struct v2s_sess {
     long long msg_t;
     double search_tokens;
     long long search_t;
+    double write_tokens;     /* messages that write the store: flight plans, sector claims */
+    long long write_t;
     long long label_t;       /* last LABEL_SET */
     int bad;                 /* malformed or refused messages, decaying */
     long long bad_t;
@@ -302,6 +304,12 @@ void v2s_sectors_expire(v2srv *v);
 int v2s_owns_sector(const v2s_sess *s);
 /* Store s->fp (filed or amended), drop it, or (resume) load it back. */
 void v2s_fp_store(v2s_sess *s);
+/* Messages that write the store (a flight plan filed or amended, a sector
+ * claimed) take a token from the session's bucket: V2S_WRITE_PER_S, burst
+ * V2S_WRITE_BURST. 1 to go on; 0 refused (ERROR RATE_LIMITED, a strike). */
+#define V2S_WRITE_PER_S 1.0
+#define V2S_WRITE_BURST 10.0
+int v2s_write_ok(v2s_sess *s, uint32_t type, uint64_t subject);
 void v2s_fp_forget(v2s_sess *s);
 void v2s_fp_resume(v2s_sess *s);
 /* Renew the leases of online owners (housekeeping). */

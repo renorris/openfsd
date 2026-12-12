@@ -386,6 +386,8 @@ void v2s_sector_claim(v2s_sess *s, const v2_sector_claim *cl)
         if (x->cid == s->cid)
             takeover = (long long)x->owner; /* the same account came back without resuming */
     }
+    if (!v2s_write_ok(s, V2_MSG_SECTOR_CLAIM, 0))
+        return;
     c = calloc(1, sizeof *c);
     if (c == NULL) {
         result(s, name, V2_SECTOR_DENIED, 0, 0, "Server busy");

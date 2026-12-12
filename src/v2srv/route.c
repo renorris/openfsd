@@ -40,6 +40,21 @@ static void refuse(v2s_sess *s, uint8_t code, uint32_t type, uint64_t subject, c
     strike(s, 1);
 }
 
+static int rate_ok(double *tokens, long long *t, long long now, double per_s, double burst);
+
+int v2s_write_ok(v2s_sess *s, uint32_t type, uint64_t subject)
+{
+    v2srv *v = s->srv;
+    if (rate_ok(&s->write_tokens, &s->write_t, v2s_wall_ms(v), V2S_WRITE_PER_S, V2S_WRITE_BURST))
+        return 1;
+    /* Refused, not dropped: a strike each, so only a sustained flood (well
+     * over the burst, faster than strikes decay) ends the session. */
+    v->st.rate_limited++;
+    v->st.writes_limited++;
+    refuse(s, V2_EC_RATE_LIMITED, type, subject, "Too many changes; try again shortly");
+    return 0;
+}
+
 /* The `from` a client wrote: its own id or 0. 1 ok (now its id), 0 refused. */
 static int fix_from(v2s_sess *s, uint64_t *from, uint32_t type)
 {
@@ -433,6 +448,9 @@ static void on_flight_plan(v2s_sess *s, v2_msg *m)
         }
         subj = v2s_find(v, fp->subject);
         if (subj == NULL) {
+            /* Kept elsewhere, and written there: the same allowance. */
+            if (!v2s_write_ok(s, m->type, fp->subject))
+                return;
             if (v2s_is_fsd(v, fp->subject)) {
                 v2s_bridge_send(s, m); /* the FSD server keeps that plan */
                 return;
@@ -446,6 +464,8 @@ static void on_flight_plan(v2s_sess *s, v2_msg *m)
         refuse(s, V2_EC_SYNTAX, m->type, 0, "Clients file or amend");
         return;
     }
+    if (!v2s_write_ok(s, m->type, fp->subject))
+        return;
     fp->revision = ++subj->fp_rev;
     fp->to.kind = V2_DEST_ALL_ATC;
     buf_reset(&v->mb);

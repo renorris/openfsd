@@ -67,6 +67,7 @@ per address count IPv6 addresses per /64.
 | String fields | text 4096, route 2048, remarks 1024, ATIS/notice 1024, aircraft 64, label 2–10, sector 32 bytes | const tables in `src/v2/msg.c` | decoder | refused (syntax), a strike |
 | Messages per session | 20/s, burst 100 | const `MSG_RATE_PER_S`, `MSG_BURST` | `src/v2srv/route.c:v2s_on_message` | RATE_LIMITED, a strike; `openfsd_v2_rate_limited_total` |
 | Label searches; label changes | 1/s, burst 5; one per 5 s | const `SEARCH_*`, `LABEL_SET_MIN_MS` | `src/v2srv/route.c` | RATE_LIMITED |
+| Store writes per session: flight plans filed or amended (here or on another edge), sector claims | 1/s, burst 10 (a controller amends a handful of plans in a row; vatSys also creates plans with amendments) | const `V2S_WRITE_PER_S`, `V2S_WRITE_BURST` (`src/v2srv/internal.h`) | `src/v2srv/route.c:v2s_write_ok` ← `on_flight_plan`, `src/v2srv/sector.c:v2s_sector_claim` | ERROR RATE_LIMITED "Too many changes; try again shortly", a strike: only a sustained flood ends the session. `openfsd_v2_writes_limited_total`. Releases need a claim first, blocks and device keys have their own limits |
 | Strikes before disconnect | 50 (one forgiven per second) | const `BAD_LIMIT` | `src/v2srv/route.c:strike` | closed `RATE_LIMITED`; `openfsd_v2_abuse_disconnects_total` |
 | Before login | only CLIENT_INFO and LOGIN | — | `src/v2srv/route.c:v2s_on_message` | other messages are strikes |
 | STATE records | at most the rate the receivers demand (60 Hz ceiling), burst 2; 255 per datagram; time and position plausibility | const `V2_CEILING_MAX_MHZ`, `V2_STATE_MAX_RECORDS`, `V2_T0_*`, `V2_JUMP_*` | `src/v2/filter.c:v2_validate` ← `src/v2srv/snap.c:v2s_on_state` | record dropped; `openfsd_v2_states_rejected_total`; repeated → closed |
@@ -137,25 +138,22 @@ None of these has a flag; the defaults are in `src/http/http.c:http_config_defau
 
 Inputs that are not limited, or only loosely, at the time of writing:
 
-1. **Database writes from logged-in v2 users.** Filing or amending a flight plan
-   (`src/v2srv/sector.c:v2s_fp_store`) and claiming a sector each queue a store write (a Raft
-   write in a cluster). Only the 20 messages per second per session bound them.
-2. **Rows per account.** Device keys are limited per session (4), not per account, so new
+1. **Rows per account.** Device keys are limited per session (4), not per account, so new
    logins can add about 40 a minute per address. Web logins add a session row per success.
-3. **FSD has no message-count limit.** Only the 16 KiB/s input budget applies. A text message
+2. **FSD has no message-count limit.** Only the 16 KiB/s input budget applies. A text message
    to a frequency or a position goes to everyone in range, so one client can send up to
    16 KiB/s to each of them. Slow receivers are dropped at their 512 KiB output limit. v2 has
    the same fan-out, at 20 messages per second of up to 4 KiB each.
-4. **Cluster handshakes have no total rate.** The cluster port limits handshakes per address
+3. **Cluster handshakes have no total rate.** The cluster port limits handshakes per address
    (50/s) and checks the address with a cookie, but the key work runs on the group's own
    thread, and an unknown key is refused only after it. Many real addresses could slow
    heartbeats. A total rate, as on the v2 port, would let two addresses lock members out
    instead, so it was not added: keep the cluster port reachable from the members only (a
    firewall or a private network).
-5. **HTTP bodies are buffered before routing.** Any request may carry up to 1 MiB, held until
+4. **HTTP bodies are buffered before routing.** Any request may carry up to 1 MiB, held until
    the request is complete (at most 10 s): about 1 GiB at 1024 connections. Behind a
    `--trusted-proxy` there is no per-address connection limit; the proxy must apply one.
-6. **Some drops are not exported.** The transport counts handshakes refused per address,
+5. **Some drops are not exported.** The transport counts handshakes refused per address,
    refusals at the half-open and connection limits, bad cookies and dropped stateless
    replies, but `/metrics` exports only the total-rate and overload drops
    (`openfsd_v2_handshakes_shed_total`). Pauses of the FSD input budget have no counter.

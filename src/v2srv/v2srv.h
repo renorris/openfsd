@@ -310,6 +310,7 @@ typedef struct {
     double rx_pps, tx_pps, rx_bytes_per_s, tx_bytes_per_s; /* over the last second or so */
     unsigned long long states_in, states_rejected, state_records_out, demands_out;
     unsigned long long messages_in, messages_out, rate_limited;
+    unsigned long long writes_limited;    /* of rate_limited: store writes over V2S_WRITE_PER_S */
     unsigned long long binds_deferred;    /* binds held back for a full reliable backlog */
     unsigned build_threads;
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass (all its steps) */
