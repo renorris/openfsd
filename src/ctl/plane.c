@@ -756,11 +756,19 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
             }
             return;
         }
-        if (o)
-            ctl_map_del(&o->rent_by_handle, x->handle);
-    }
-    if (x != NULL && x->alt_owner != 0)
         rent_drop_alt(e, x);
+        if (o != NULL && alive(o)) {
+            /* The old owner's binding is kept in turn: it may be the one
+             * that stays (the location we had was older than its resume
+             * there), and it would not bind again. */
+            x->alt_owner = o->id;
+            x->alt_handle = x->handle;
+        } else if (o != NULL) {
+            ctl_map_del(&o->rent_by_handle, x->handle);
+        }
+    } else if (x != NULL && x->alt_owner != 0) {
+        rent_drop_alt(e, x);
+    }
     if (x == NULL) {
         x = rent_new(e);
         if (x == NULL)
