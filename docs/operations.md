@@ -160,8 +160,8 @@ Suggested alerts: `openfsd_ready == 0` for 1 min; `openfsd_overloaded == 1`;
 `time() - openfsd_backup_last_success_timestamp_seconds > 2 * interval` (after the first backup);
 `rate(openfsd_fsd_output_overflows_total[5m]) > 0`; for v2,
 `rate(openfsd_v2_receive_kernel_drops_total[5m]) > 0` together with
-`openfsd_v2_interest_pass_seconds > 0.1` (the box is near its limit, see
-[capacity](v2-server.md#capacity)).
+`openfsd_v2_tick_max_seconds > 0.03` or `openfsd_v2_interest_pass_seconds > 0.5` (the pass is
+spread over the ticks: the box is near its limit, see [capacity](v2-server.md#capacity)).
 
 ## Supervision
 
@@ -364,7 +364,7 @@ listed at the top of that file).
 |---|---|---|
 | UDP GSO (`UDP_SEGMENT`) | on when the kernel accepts it | One `sendmmsg` entry carries a run of up to 64 datagrams to the same address. Helps bulk sends to one peer; a server answering many clients rarely has such runs. Turned off for the socket for good if the kernel or NIC rejects a segmented send. `UDP_NO_GSO` disables it. |
 | UDP GRO | off (`UDP_RECV_GRO` turns it on) | The kernel coalesces back-to-back datagrams of one flow into one buffer, which the driver splits again. At one client's packet rate (tens to hundreds per second) there is nothing to coalesce, and under overload it measured slower, so it stays opt-in. |
-| Socket buffers (`udp_set_buffers`) | kernel default; the v2 server asks for 16 MiB per socket | Larger receive buffers absorb bursts (an interest pass holds the loop for up to about 200 ms at 50k clients). Tries `SO_RCVBUFFORCE` (needs `CAP_NET_ADMIN`), then `SO_RCVBUF`, which the kernel caps at `net.core.rmem_max`: raise that sysctl (for example to 64 MiB) for an unprivileged server. The kernel charges a small datagram a few KiB of buffer (more on virtual NICs), so 16 MiB holds a few thousand. Same for send buffers and `net.core.wmem_max`. `openfsd_v2_receive_kernel_drops_total` counts what overflowed. |
+| Socket buffers (`udp_set_buffers`) | kernel default; the v2 server asks for 16 MiB per socket | Larger receive buffers absorb bursts (a tick holds the loop for up to a few tens of milliseconds at 50k clients). Tries `SO_RCVBUFFORCE` (needs `CAP_NET_ADMIN`), then `SO_RCVBUF`, which the kernel caps at `net.core.rmem_max`: raise that sysctl (for example to 64 MiB) for an unprivileged server. The kernel charges a small datagram a few KiB of buffer (more on virtual NICs), so 16 MiB holds a few thousand. Same for send buffers and `net.core.wmem_max`. `openfsd_v2_receive_kernel_drops_total` counts what overflowed. |
 | Busy polling (`udp_set_busy_poll`) | off | `SO_BUSY_POLL` (and `SO_PREFER_BUSY_POLL`) make a receive spin on the NIC queue for up to the given microseconds. Raising it above `net.core.busy_read` needs `CAP_NET_ADMIN`. Costs a spinning core; only worth it on dedicated machines. |
 | Socket groups (`SO_REUSEPORT`) | the v2 server: half the CPUs, at most 4 | Several sockets on the same port; the kernel spreads clients across them by address hash. The v2 server reads and writes them from its snapshot threads in parallel (`tp_driver_shard_rx`), so the system calls leave the loop thread while every datagram is still processed there. Pair with a NIC that has several receive queues (RSS) so the softirq work spreads too. |
 | AF_XDP (`make XDP=1`) | not built | See below. |

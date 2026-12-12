@@ -168,8 +168,15 @@ One process serves every v2 client of a server. Its threads:
 | Thread | Count (8 CPUs) | Work |
 |---|---|---|
 | Loop | 1 | every received datagram (decrypt, acknowledgements, timers, sessions, messages), the interest pass's serial parts, committing handshakes, building the datagrams it sends |
-| Snapshot (fork-join) | CPUs − 1, at most 7, besides the loop thread | the interest pass and the 30 Hz snapshot builds, and the system calls that read and write the UDP sockets; the loop thread waits while they run |
+| Snapshot (fork-join) | CPUs − 1, at most 7, besides the loop thread | the interest pass (a step every tick) and the 30 Hz snapshot builds, and the system calls that read and write the UDP sockets; the loop thread waits while they run |
 | Handshake | half the CPUs, 1–4 (none on one CPU) | the X25519 work of new connections |
+
+The interest pass (who sees whom, and each sender's Demand) runs in rounds of about a second,
+spread over the ticks: a round evaluates every position and builds the grid once, then each tick
+does the share of the work its time calls for, weighted by how crowded each aircraft's
+surroundings are, so no tick holds the loop for long. Each pair is judged where both aircraft
+are at that tick (extrapolated from the round's positions), and a newcomer, a jump or a
+reconnect is handled at the next tick, out of turn.
 
 The loop thread is the limit. When it falls behind, the server protects the sessions it has:
 
@@ -187,29 +194,42 @@ On a test rig: the server on an 8-vCPU, 8 GiB virtual machine (virtio NIC, `net.
 64 MiB), clients simulated with `tests/bench/bench_v2load.c` from a second machine, logins
 ramped at 1,000 per second, aircraft at 5 Hz, controllers 1 %.
 
-| Scenario | Before (one thread for everything) | Now: sessions held | Interest pass |
+| Scenario | Sessions held | Longest tick | Memory per session |
 |---|---|---|---|
-| global: pilots spread over the world's airports and routes | collapse at 18–26k (down to 11k) | 57k, no session lost; 69k with a 2 s keepalive | 130–150 ms |
-| event: 1,300 at one airport, the rest global | 15k held (not pushed further) | 36k | 300 ms |
-| parked: 70 % on the ground at hubs | collapse at about 20k | 36k | 110 ms |
+| global: pilots spread over the world's airports and routes | 54–57k, no session lost | 30–40 ms | 13 KB |
+| event: 1,300 at one airport, the rest global | 33–39k | 35–50 ms | 20 KB |
+| parked: 70 % on the ground at hubs | 33–34k | 35–50 ms | 16 KB |
+| idle: parked alone, liveness traffic only | 75k | 40 ms | 11–12 KB |
 
-At 57k (global), per session: 1.7 datagrams per second each way (mostly the 1 s keepalive),
-about 90 B/s sent, and 20 KB of memory (the process held 1.2 GiB). The process used 2.6–3
-CPUs; the loop thread was busy 90 % of the time. Past that point new logins wait: while the
-receive queues stay full, new handshakes are shed and the clients back off, and the sessions
-already up keep working.
+Before the interest pass ran in steps (same rig and runs, the same day), the sessions held were
+the same (global 57k, event 36k, parked 35k), but the pass stopped the loop once a second
+for its 110–350 ms, and a session took 21–30 KB. (With one thread for everything, before the
+snapshot threads, global collapsed at 18–26k.)
 
-What limits it: the loop thread handles every datagram (about 100k a second each way at
-57k), and the interest pass stops it for its 100–300 ms once a second, which fills the
-receive queues. Not reached: 100k sessions on this machine.
+An idle session costs one datagram per second each way (the client's keepalive and the
+server's acknowledgement carrying its time reply), about 40 B/s received and 60 B/s sent. At
+50k idle sessions the loop thread was 62 % busy and the process held 570 MiB. In the global
+scenario (54–57k) the server received about 1.7 and sent about 1.4 datagrams per second per
+session (states, snapshots and their acknowledgements), about 85 B/s sent per session; the
+process used 2.6–2.7 CPUs.
 
-A small server (a quota of one CPU and 512 MiB, 50 clients) uses under 1 % of a CPU and 8 MiB
-resident; idle, 0.2 % and 6.3 MiB.
+Past these points new logins wait: while the receive queues stay full, new handshakes are shed
+and the clients back off, and the sessions already up keep working.
+
+What limits it: the loop thread, busy 92–94 % at every plateau. It spends about 5 µs on each
+datagram in or out (decryption and encryption are about an eighth of that; the rest is
+acknowledgements, timers, sessions and the system calls' share), so 100k sessions, at two
+datagrams per second each even when idle, need more than one loop thread can give. Where
+pilots crowd together (event, parked), the snapshot builds take most of each tick as well.
+Not reached: 100k sessions on this machine.
+
+A small server (a quota of one CPU and 512 MiB, 50 clients) uses under 1 % of a CPU and 7.6 MiB
+resident; idle, 0.2 % and 6.4 MiB.
 
 ### Tuning
 
 - **`net.core.rmem_max`.** The server asks for 16 MiB of receive buffer per socket so that a
-  long tick or interest pass (up to about 200 ms at 50k clients) does not overflow the queue. An
+  long tick (tens of milliseconds at 50k clients) does not overflow the queue. An
   unprivileged process gets at most `net.core.rmem_max`, often 208 KiB by default: raise it, for
   example `sysctl -w net.core.rmem_max=67108864`. The kernel counts each small datagram as a
   few KiB, and memory is used only while datagrams wait.
@@ -218,16 +238,18 @@ resident; idle, 0.2 % and 6.3 MiB.
   write them in parallel. Elsewhere there is one socket.
 - **Handshake rate.** Raise `--v2-handshakes-per-s` only if the handshake threads stay idle
   during a reconnect storm (`openfsd_v2_handshakes_pending` near 0 while clients wait).
-- `/readyz` and `/metrics` show the tick, build and pass times: a pass near the pass period
-  (1 s) or ticks above 100 ms mean the box is near its limit.
+- `/readyz` and `/metrics` show the tick, build and pass times: a pass (a round's steps
+  together) near the pass period (1 s), a longest step
+  (`openfsd_v2_interest_step_seconds`) or ticks above 30 ms mean the box is near its limit.
 
 ## Operations
 
 - `/readyz` includes a `v2` object: sessions, connections, packets and bytes per second, the
   last snapshot build time, and resumes.
 - `/metrics` has `openfsd_v2_*` series: sessions by role, logins, failures, resumes, abuse
-  disconnects, packets, bytes, STATE records, tick and build times, visible pairs, and the
-  handshake and receive overload counters ([capacity](#capacity)).
+  disconnects, packets, bytes, STATE records, tick, build and interest pass times (the pass and
+  its longest step), visible pairs, and the handshake and receive overload counters
+  ([capacity](#capacity)).
 - Peer to peer ([p2p.md](p2p.md)): `openfsd_v2_p2p_*` series count tickets, direct pairs,
   revocations, refusals and spot-check mismatches.
 - Abuse handling: messages are rate-limited per session, label searches and label changes have
