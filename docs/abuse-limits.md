@@ -26,6 +26,7 @@ per address count IPv6 addresses per /64.
 | Fields per packet | 48 kept | const `FSD_MAX_FIELDS` | `src/proto/fsd.c:fsd_parse` | further fields ignored; too few is a syntax `$ER` |
 | Callsign, real name, password | 10, 95 (truncated), under 512 bytes | const | `src/fsd/server.c:handle_add` | `$ER` "Callsign invalid" / "Invalid CID/password" |
 | Flight plan | one line (4096 bytes); one plan per session, replaced | via `FSD_MAX_LINE` | `src/fsd/handle_atc.c:store_plan` | — |
+| Stored flight plan writes per plaintext pilot (filed or amended) | 1/s, burst 10; the lines are relayed regardless, the store gets the latest when the limit allows and at logoff; plans over 1023 bytes are relayed but not stored | const `FSD_PLAN_WRITES_PER_S`, `FSD_PLAN_WRITES_BURST` (`src/fsd/internal.h`) | `src/fsd/plans.c:plan_flush` | — |
 | Weather lookups | 8 per client, 32 in total | const `METAR_MAX_PER_CLIENT`, `METAR_MAX_TOTAL` | `src/fsd/handle.c:handle_metar` | `$ER` "no weather profile" |
 | Output queued per client | 512 KiB | const `out_limit` | `src/fsd/server.c:sess_append_slow` | disconnected "output overflow"; `openfsd_fsd_output_overflows_total` |
 | Output queued in total | 256 MiB | `--overload-backlog-mb` | `src/ops/health.c` | not ready, logins shed |
@@ -113,6 +114,7 @@ None of these has a flag; the defaults are in `src/http/http.c:http_config_defau
 | Password checks in flight from the web | 16 | `src/web/web.c:start_password_job` | `503` |
 | Live stream subscribers | 256, 8 per address | `src/web/data.c` | `503` |
 | API tokens per user | 50 | `src/web/api.c` | refused |
+| Prefiled flight plans: plans per account (within the relink window) | 32 (`WEB_PLANS_PER_ACCOUNT`) | `src/web/api.c:plan_post_work`, `src/web/pages.c` | `409` / form error |
 | Client address for limits | the peer; `X-Forwarded-For` only from `--trusted-proxy` | `src/web/web.c:client_key` | — |
 | `/metrics` | loopback only, or `--metrics-token` | `src/web/ops.c:metrics_allowed` | `403` / `401` |
 
