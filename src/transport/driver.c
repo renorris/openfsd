@@ -30,12 +30,20 @@
 #define SHARD_BATCHES 4
 #define SHARD_MSGS (SHARD_BATCHES * UDP_BATCH)
 
+/* Sends go out the same way once a flush has more than one batch: up to
+ * TX_BIG datagrams, each socket of the group sending those for the
+ * addresses that hash to it (so one address keeps its order). */
+#define TX_BIG 256
+
 typedef struct {
     udp_sock sock;
     int got;  /* datagrams in the slab after a round */
     int full; /* the slab filled: more may be waiting */
     udp_msg m[SHARD_MSGS];
     uint8_t buf[SHARD_MSGS][V2_MAX_PACKET + 1];
+    /* this socket's share of a send round, and what became of it */
+    udp_msg tx[TX_BIG];
+    int tx_n, tx_sent, tx_batches, tx_blocked;
 } rx_shard;
 
 /* A handshake's key work on the pool (tp_driver_offload). */
@@ -53,9 +61,11 @@ struct tp_driver {
     tp_endpoint *ep;
     int want_write;
     /* datagrams pulled from the endpoint and not yet accepted by the kernel */
-    udp_msg out[UDP_BATCH];
+    udp_msg out[TX_BIG];
     int out_head, out_n;
     uint8_t txbuf[UDP_BATCH][V2_MAX_PACKET];
+    uint8_t (*bigbuf)[V2_MAX_PACKET]; /* TX_BIG, with shards */
+    udp_msg *bigmsg;                  /* TX_BIG */
     uint8_t rxbuf[UDP_BATCH][V2_MAX_PACKET + 1]; /* +1: anything longer is not ours */
     uint8_t *grobuf; /* GRO_MSGS x UDP_GRO_BUF when the socket coalesces (UDP_FEAT_GRO) */
     int full_passes;  /* receive passes in a row that ended on the budget */
@@ -98,7 +108,7 @@ static void set_write_interest(tp_driver *d, int on)
 static int push_pending(tp_driver *d)
 {
     while (d->out_n > 0) {
-        int sent = udp_send_batch(&d->sock, d->out + d->out_head, d->out_n);
+        int sent = udp_send_batch(&d->sock, d->out + d->out_head, d->out_n < UDP_BATCH ? d->out_n : UDP_BATCH);
         d->st.tx_batches++;
         if (sent <= 0) {
             d->st.tx_blocked++;
@@ -136,8 +146,14 @@ static void group_by_addr(udp_msg *m, int n)
     }
 }
 
+static void flush_sharded(tp_driver *d);
+
 void tp_driver_flush(tp_driver *d)
 {
+    if (d->nshards > 1 && d->bigbuf != NULL) {
+        flush_sharded(d);
+        return;
+    }
     for (;;) {
         uint64_t now;
         if (!push_pending(d)) {
@@ -236,6 +252,103 @@ static void shard_task(void *ctx, size_t begin, size_t end, unsigned worker)
         }
         sh->got = total;
         sh->full = k == SHARD_BATCHES;
+    }
+}
+
+static unsigned addr_hash(const udp_addr *a)
+{
+    uint32_t h = 2166136261u;
+    size_t i;
+    for (i = 0; i < sizeof a->ip; i++)
+        h = (h ^ a->ip[i]) * 16777619u;
+    h = (h ^ (a->port & 0xFFu)) * 16777619u;
+    h = (h ^ (unsigned)(a->port >> 8)) * 16777619u;
+    return (unsigned)(h ^ (h >> 16));
+}
+
+/* A fork-join task: send one socket's share. Reads only the datagrams the
+ * loop thread built and writes only that shard's counts. */
+static void send_task(void *ctx, size_t begin, size_t end, unsigned worker)
+{
+    tp_driver *d = ctx;
+    size_t i;
+    (void)worker;
+    for (i = begin; i < end; i++) {
+        rx_shard *sh = d->shards[i];
+        sh->tx_sent = sh->tx_batches = sh->tx_blocked = 0;
+        if (sh->tx_n > 1 && (sh->sock.feat & UDP_FEAT_GSO))
+            group_by_addr(sh->tx, sh->tx_n);
+        while (sh->tx_sent < sh->tx_n) {
+            int left = sh->tx_n - sh->tx_sent;
+            int r = udp_send_batch(&sh->sock, sh->tx + sh->tx_sent, left < UDP_BATCH ? left : UDP_BATCH);
+            sh->tx_batches++;
+            if (r <= 0) {
+                sh->tx_blocked = 1;
+                break;
+            }
+            sh->tx_sent += r;
+        }
+    }
+}
+
+/* tp_driver_flush with the group: build up to TX_BIG datagrams here (the
+ * endpoint is loop-thread state), send them from every socket in parallel.
+ * What a full socket did not take waits in the pending batch, in order, for
+ * the driver's own socket to become writable. */
+static void flush_sharded(tp_driver *d)
+{
+    for (;;) {
+        uint64_t now;
+        int n = 0, k;
+        unsigned i;
+        if (!push_pending(d)) {
+            set_write_interest(d, 1);
+            return;
+        }
+        now = tp_driver_now();
+        while (n < TX_BIG) {
+            tp_addr to;
+            size_t len = tp_endpoint_send(d->ep, now, d->bigbuf[n], V2_MAX_PACKET, &to);
+            if (len == 0)
+                break;
+            d->bigmsg[n].buf = d->bigbuf[n];
+            d->bigmsg[n].cap = V2_MAX_PACKET;
+            d->bigmsg[n].len = len;
+            tp_addr_to_udp(&d->bigmsg[n].addr, &to);
+            n++;
+        }
+        if (n == 0) {
+            set_write_interest(d, 0);
+            return;
+        }
+        if (n <= UDP_BATCH) {
+            /* One batch: not worth waking anyone. */
+            memcpy(d->out, d->bigmsg, (size_t)n * sizeof *d->out);
+            d->out_head = 0;
+            d->out_n = n;
+            if (d->sock.feat & UDP_FEAT_GSO)
+                group_by_addr(d->out, d->out_n);
+            continue;
+        }
+        for (i = 0; i < d->nshards; i++)
+            d->shards[i]->tx_n = 0;
+        for (k = 0; k < n; k++) {
+            rx_shard *sh = d->shards[addr_hash(&d->bigmsg[k].addr) % d->nshards];
+            sh->tx[sh->tx_n++] = d->bigmsg[k];
+        }
+        fj_run(d->rxpool, send_task, d, d->nshards, 1);
+        d->out_head = 0;
+        d->out_n = 0;
+        for (i = 0; i < d->nshards; i++) {
+            rx_shard *sh = d->shards[i];
+            d->st.tx_datagrams += (uint64_t)sh->tx_sent;
+            d->st.tx_batches += (uint64_t)sh->tx_batches;
+            d->st.tx_blocked += (uint64_t)sh->tx_blocked;
+            for (k = sh->tx_sent; k < sh->tx_n; k++)
+                d->out[d->out_n++] = sh->tx[k];
+        }
+        /* Leftovers (bigbuf stays theirs): retried at the top, then by
+         * write readiness. */
     }
 }
 
@@ -429,18 +542,35 @@ static void shards_free(tp_driver *d)
     d->shards = NULL;
     d->nshards = 0;
     d->rxpool = NULL;
+    free(d->bigbuf);
+    free(d->bigmsg);
+    d->bigbuf = NULL;
+    d->bigmsg = NULL;
 }
 
 int tp_driver_shard_rx(tp_driver *d, fjpool *pool, udp_sock *socks, unsigned n)
 {
     unsigned i;
-    if (d->nshards > 0 || n == 0 || pool == NULL || udp_xdp_fd(&d->sock) != SOCK_INVALID) {
+    if (d->nshards > 0 || n == 0 || pool == NULL || d->out_n > 0 || udp_xdp_fd(&d->sock) != SOCK_INVALID) {
         for (i = 0; i < n; i++)
             udp_close(&socks[i]);
         return n == 0 ? 0 : -1;
     }
     d->shards = calloc(n + 1u, sizeof *d->shards);
     if (d->shards == NULL) {
+        for (i = 0; i < n; i++)
+            udp_close(&socks[i]);
+        return -1;
+    }
+    d->bigbuf = malloc((size_t)TX_BIG * sizeof *d->bigbuf);
+    d->bigmsg = malloc((size_t)TX_BIG * sizeof *d->bigmsg);
+    if (d->bigbuf == NULL || d->bigmsg == NULL) {
+        free(d->bigbuf);
+        free(d->bigmsg);
+        free(d->shards);
+        d->bigbuf = NULL;
+        d->bigmsg = NULL;
+        d->shards = NULL;
         for (i = 0; i < n; i++)
             udp_close(&socks[i]);
         return -1;

@@ -54,16 +54,18 @@ void tp_driver_free(tp_driver *d);
  * queue behind those. */
 void tp_driver_offload(tp_driver *d, workers *pool, size_t max_pending);
 
-/* Read datagrams from a group of sockets in parallel: `socks` are n more
- * sockets bound to the driver's own address with UDP_REUSEPORT (the
- * driver's socket opened with it too), so the kernel spreads clients over
- * the group by address. Each receive round, fork-join tasks on `pool` read
- * one socket each into the driver's per-socket buffers (recvmmsg is most of
- * what a datagram costs); the calling loop thread then hands every datagram
- * to the endpoint itself, so the endpoint stays loop-thread state. Replies
- * go out on the driver's own socket. Takes ownership of the sockets (also
- * on failure, -1). Once, before traffic; not with AF_XDP. The pool must not
- * be running anything else when the loop dispatches socket events. */
+/* Use a group of sockets in parallel: `socks` are n more sockets bound to
+ * the driver's own address with UDP_REUSEPORT (the driver's socket opened
+ * with it too), so the kernel spreads clients over the group by address.
+ * The system calls are most of what a datagram costs, so they run as
+ * fork-join tasks on `pool`, one per socket: each receive round reads every
+ * socket into its own buffers, and the calling loop thread then hands every
+ * datagram to the endpoint itself (the endpoint stays loop-thread state); a
+ * flush with more than one batch builds the datagrams here and sends each
+ * address's share from one socket (so its order holds). Takes ownership of
+ * the sockets (also on failure, -1). Once, before traffic; not with AF_XDP.
+ * The pool must not be running anything else when the loop dispatches
+ * socket events or flushes. */
 int tp_driver_shard_rx(tp_driver *d, fjpool *pool, udp_sock *socks, unsigned n);
 
 /* Milliseconds until the driver needs tp_driver_service: 0..1000 (it wakes

@@ -83,11 +83,13 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
     slots, thread-local packet buffers, per-connection packet builds with `tp_conn_packet_begin_mt`);
     the loop thread still owns all mutable state, applies the results after the join and settles the
     connections.
-  - v2 socket reads (`tp_driver_shard_rx` in `src/transport/driver.c`): the server's port is a group of
-    `SO_REUSEPORT` sockets; each receive round, one task per socket runs `recvmmsg` on that socket into
-    that socket's own buffers and writes only its count. After the join the loop thread hands every
-    datagram to the endpoint itself (one client's datagrams arrive on one socket, so they keep their
-    order). The tasks never see the endpoint, its connections or sessions.
+  - v2 socket reads and writes (`tp_driver_shard_rx` in `src/transport/driver.c`): the server's port
+    is a group of `SO_REUSEPORT` sockets, one task per socket. Reading, a task runs `recvmmsg` on its
+    socket into that socket's own buffers and writes only its count; after the join the loop thread
+    hands every datagram to the endpoint itself (one client's datagrams arrive on one socket, so they
+    keep their order). Writing, the loop thread first builds and encrypts the datagrams and gives each
+    address to one socket; a task runs `sendmmsg` on its share and writes only how many went. The
+    tasks never see the endpoint, its connections or sessions.
   Never give these threads anything else.
 - A cluster group (`src/cluster/group.c`) runs on a thread of its own with its own loop, Raft node,
   transport endpoint and state machine; nothing else touches them. Other threads call `group.h`, which
