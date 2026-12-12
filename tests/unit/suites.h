@@ -19,12 +19,16 @@
     X(app)          \
     X(migrate)      \
     X(web)          \
-    X(ops)         \
+    X(ops)          \
     X(v2_msg)       \
     X(v2_fsdmap)    \
     X(v2)           \
     X(transport)    \
-    X(udp)
+    X(udp)          \
+    X(v2_motion)    \
+    X(v2_filter)    \
+    X(v2_state)     \
+    X(v2_replay)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES
