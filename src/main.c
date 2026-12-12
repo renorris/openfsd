@@ -63,8 +63,13 @@ static void usage(FILE *out)
           "  --edge-id N       this server's edge number, the top 16 bits of session ids\n"
           "                    (1..65535, default 1, in a cluster the node id; env OPENFSD_EDGE_ID)\n"
           "  --v2-logins-per-min N  v2 logins per address per minute, also the burst (default 10;\n"
-          "                    0 also lifts the per-address handshake limit: load tests only;\n"
-          "                    env OPENFSD_V2_LOGINS_PER_MIN)\n"
+          "                    0 also lifts the per-address handshake and session limits: load\n"
+          "                    tests only; env OPENFSD_V2_LOGINS_PER_MIN)\n"
+          "  --v2-max-sessions N    v2 sessions online in all (default 20000, 0 = none; env\n"
+          "                    OPENFSD_V2_MAX_SESSIONS): more logins get SERVER_FULL\n"
+          "  --v2-max-per-ip N      v2 sessions online per address, IPv6 per /64 (default 16, as\n"
+          "                    FSD; 0 = none; env OPENFSD_V2_MAX_PER_IP). Raise for shared NAT\n"
+          "                    at events\n"
           "  --v2-handshakes-per-s N  new v2 connections per second in all (default 500 per\n"
           "                    handshake thread, 500 on one CPU; 0 = no limit; env\n"
           "                    OPENFSD_V2_HANDSHAKES_PER_S): the rest retry, so a reconnect\n"
@@ -73,7 +78,9 @@ static void usage(FILE *out)
           "                    env OPENFSD_P2P); see docs/p2p.md\n"
           "  --p2p-range-nm N  pilots closer than this may peer (default 5, 0.5..50; env OPENFSD_P2P_RANGE_NM)\n"
           "  --p2p-peers N     direct peers per pilot at most (default 8, 1..16; env OPENFSD_P2P_PEERS)\n"
-          "  --fsd-legacy ADDR plaintext FSD listen address, off to disable (default\n"
+          ,
+          out);
+    fputs("  --fsd-legacy ADDR plaintext FSD listen address, off to disable (default\n"
           "                    127.0.0.1:6809: local link adapters only; env OPENFSD_FSD_LEGACY).\n"
           "                    On another address passwords and traffic cross the network\n"
           "                    unencrypted, and the server warns.\n"
@@ -520,6 +527,8 @@ static int server_main(int argc, char **argv)
     const char *edge_opt = env_or("OPENFSD_EDGE_ID", "");
     const char *v2_logins = env_or("OPENFSD_V2_LOGINS_PER_MIN", "");
     const char *v2_hs = env_or("OPENFSD_V2_HANDSHAKES_PER_S", "");
+    const char *v2_max = env_or("OPENFSD_V2_MAX_SESSIONS", "");
+    const char *v2_per_ip = env_or("OPENFSD_V2_MAX_PER_IP", "");
     const char *p2p_opt = env_or("OPENFSD_P2P", "on");
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
@@ -622,6 +631,12 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--v2-logins-per-min") == 0) {
             v2_logins = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-max-sessions") == 0) {
+            v2_max = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-max-per-ip") == 0) {
+            v2_per_ip = val;
             i++;
         } else if (val && strcmp(arg, "--p2p") == 0) {
             p2p_opt = val;
@@ -949,6 +964,22 @@ static int server_main(int argc, char **argv)
                 goto out;
             }
             vc.login_burst = (unsigned)lim;
+        }
+        if (v2_max[0]) {
+            if (slice_to_int(slice_cstr(v2_max), 0, 10000000, &lim) != 0) {
+                log_error("bad v2 max sessions: %s", v2_max);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.max_sessions = (size_t)lim;
+        }
+        if (v2_per_ip[0]) {
+            if (slice_to_int(slice_cstr(v2_per_ip), 0, 1000000, &lim) != 0) {
+                log_error("bad v2 max per IP: %s", v2_per_ip);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.max_per_ip = (size_t)lim;
         }
         if (v2_hs[0]) {
             if (slice_to_int(slice_cstr(v2_hs), 0, 1000000, &lim) != 0) {

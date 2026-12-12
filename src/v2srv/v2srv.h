@@ -32,6 +32,8 @@
 #include "v2/msg.h"
 
 #define V2SRV_DEFAULT_PORT 6810
+#define V2SRV_MAX_SESSIONS_DEFAULT 20000u
+#define V2SRV_MAX_PER_IP_DEFAULT 16u
 
 typedef struct v2srv v2srv;
 
@@ -193,7 +195,12 @@ typedef struct {
     void *metar_ctx;
     const char *(*motd)(void *ctx);
     void *motd_ctx;
-    size_t max_sessions;         /* 0: no limit */
+    size_t max_sessions;         /* sessions online at most (20000; 0: no limit) */
+    size_t max_per_ip;           /* sessions online per address, IPv6 per /64 (16, as FSD; 0: no
+                                  * limit, nor while login_burst is 0). New connections are dropped
+                                  * before any key work while twice as many sessions (online or
+                                  * logging in) come from that address; a resume of a session
+                                  * still here never counts twice */
     unsigned auth_concurrency;   /* credential checks at once (8) */
     unsigned auth_queue;         /* checks waiting beyond those (256); more logins are refused
                                   * UNAVAILABLE ("busy"), as are all while the gate sheds */
@@ -296,6 +303,9 @@ typedef struct {
     size_t sessions, pilots, controllers, observers, connections;
     unsigned long long logins, login_failures, resumes, resume_failures, kicks, abuse_closes;
     unsigned long long login_busy;        /* refused UNAVAILABLE: password checks full or shed */
+    unsigned long long refused_full;      /* logins refused for max_sessions */
+    unsigned long long refused_per_ip;    /* logins refused for max_per_ip */
+    unsigned long long refused_per_ip_hs; /* INITIALs dropped before key work: twice max_per_ip */
     unsigned long long rx_packets, tx_packets, rx_bytes, tx_bytes;
     double rx_pps, tx_pps, rx_bytes_per_s, tx_bytes_per_s; /* over the last second or so */
     unsigned long long states_in, states_rejected, state_records_out, demands_out;

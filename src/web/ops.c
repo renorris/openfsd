@@ -232,6 +232,12 @@ static void render_v2(web *w, buf *b)
                   "v2 logins refused UNAVAILABLE because the password checks were full or shed (included in "
                   "the failures); clients retry later.",
                   v.login_busy);
+    prom_head(b, "openfsd_v2_refused_total", "counter",
+              "v2 sessions refused for a session limit: full (--v2-max-sessions) and per_ip (--v2-max-per-ip) "
+              "at login, per_ip_handshake: new connections dropped before key work (twice the per-address limit).");
+    labeled(b, "openfsd_v2_refused_total", "reason", "full", v.refused_full);
+    labeled(b, "openfsd_v2_refused_total", "reason", "per_ip", v.refused_per_ip);
+    labeled(b, "openfsd_v2_refused_total", "reason", "per_ip_handshake", v.refused_per_ip_hs);
     prom_counter1(b, "openfsd_v2_resumes_total", "Sessions resumed with a resume token.", v.resumes);
     prom_counter1(b, "openfsd_v2_resume_failures_total", "Resume tokens refused (expired, replayed, bad).",
                   v.resume_failures);

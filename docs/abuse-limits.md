@@ -42,7 +42,8 @@ per address count IPv6 addresses per /64.
 | Handshakes waiting for key work | 128 per handshake thread | const | `src/transport/endpoint.c:server_initial` | dropped; `openfsd_v2_handshakes_shed_total` |
 | Receive backlog | new handshakes paused for 200 ms when receive queues fill | const `BUSY_*` (`src/transport/driver.c`) | `src/transport/driver.c:rx_pressure` | INITIALs dropped; `openfsd_v2_receive_overload_total` |
 | Half-open connections | 1024 | const `max_half_open` | `src/transport/endpoint.c:server_initial` | dropped |
-| Connections | 1,048,576 | const (`src/v2srv/server.c:v2srv_start`) | `src/transport/endpoint.c:server_initial` | dropped |
+| Connections | `--v2-max-sessions` + 1/8 + 64 (22,564 by default); 1,048,576 with no session limit | derived (`src/v2srv/server.c:v2srv_start`) | `src/transport/endpoint.c:server_initial` | dropped |
+| Connections per address, before key work | twice `--v2-max-per-ip` sessions from the address (any state) | derived | `src/transport/endpoint.c:server_initial` → `src/v2srv/server.c:v2s_admit`; again at `on_accept` | dropped unanswered, the client retries; `openfsd_v2_refused_total{reason="per_ip_handshake"}` |
 | Handshake payload, resume blob | 600, 128 bytes | const `TP_MAX_HELLO`, `TP_MAX_RESUME` | `src/transport/endpoint.c:tp_hs_job_run` | connection killed |
 | Handshake must finish within; idle | 5 s; 10 s | const | `src/transport/conn.c:conn_on_timer` | closed |
 | One reliable message | 16384 bytes | const `TP_MAX_MESSAGE` | `src/transport/conn.c:msg_feed` | closed "message too large" |
@@ -55,6 +56,8 @@ per address count IPv6 addresses per /64.
 
 | Limit | Default | Flag / constant | Enforced at | Past the limit |
 |---|---|---|---|---|
+| Sessions online in total | 20,000 | `--v2-max-sessions` (`OPENFSD_V2_MAX_SESSIONS`, 0 = none) | `src/v2srv/server.c:over_session_limits` (at LOGIN, again when the check answers) | `LOGIN_RESULT` `SERVER_FULL` "Server full", closed; `openfsd_v2_refused_total{reason="full"}` |
+| Sessions online per address | 16, as FSD | `--v2-max-per-ip` (`OPENFSD_V2_MAX_PER_IP`, 0 = none; also lifted by `--v2-logins-per-min 0`) | `src/v2srv/server.c:over_session_limits` | `SERVER_FULL` "Too many sessions from your address", closed; `openfsd_v2_refused_total{reason="per_ip"}`. A resume that takes over a session still online here is not counted again (it moves to the address it comes from); a resume of a session not here counts as new |
 | Logins per address (resumes included) | 10 a minute, burst 10 | `--v2-logins-per-min` (`OPENFSD_V2_LOGINS_PER_MIN`, 0 = none) | `src/v2srv/server.c:login_rate_ok` | refused, closed; `openfsd_v2_login_failures_total` |
 | Password checks (password, token, device logins) | 8 at once and 256 waiting, shared with FSD logins (above); none while overloaded. On an edge, where the core checks: 8 + 256 forwarded logins waiting for the core at most, and the core's own gate applies there | `--auth-queue`, `--overload-shed` | `src/v2srv/server.c:v2s_login` (`auth_busy`), `src/ctl/core.c` (`CT_AUTH`) | `LOGIN_RESULT` `UNAVAILABLE` (37), closed, before the address's login budget is spent (a core's busy answer gives the attempt back); resumes are not refused this way. Clients retry after 2 s, doubling to 8 s, ±50 %, at most 8 times (`src/client/client.c`). `openfsd_v2_logins_busy_total`, `openfsd_core_logins_total{result="busy"}` |
 | Login must finish within | 15 s | const `login_timeout_ms` | `src/v2srv/server.c:housekeep` | closed |
@@ -134,28 +137,25 @@ None of these has a flag; the defaults are in `src/http/http.c:http_config_defau
 
 Inputs that are not limited, or only loosely, at the time of writing:
 
-1. **No cap on v2 sessions, in total or per address.** `max_sessions` is 0 and has no flag.
-   One account on one address can open a session every 6 s with no ceiling; FSD stops at 16
-   per address and 1024 in total.
-2. **Database writes from logged-in v2 users.** Filing or amending a flight plan
+1. **Database writes from logged-in v2 users.** Filing or amending a flight plan
    (`src/v2srv/sector.c:v2s_fp_store`) and claiming a sector each queue a store write (a Raft
    write in a cluster). Only the 20 messages per second per session bound them.
-3. **Rows per account.** Device keys are limited per session (4), not per account, so new
+2. **Rows per account.** Device keys are limited per session (4), not per account, so new
    logins can add about 40 a minute per address. Web logins add a session row per success.
-4. **FSD has no message-count limit.** Only the 16 KiB/s input budget applies. A text message
+3. **FSD has no message-count limit.** Only the 16 KiB/s input budget applies. A text message
    to a frequency or a position goes to everyone in range, so one client can send up to
    16 KiB/s to each of them. Slow receivers are dropped at their 512 KiB output limit. v2 has
    the same fan-out, at 20 messages per second of up to 4 KiB each.
-5. **Cluster handshakes have no total rate.** The cluster port limits handshakes per address
+4. **Cluster handshakes have no total rate.** The cluster port limits handshakes per address
    (50/s) and checks the address with a cookie, but the key work runs on the group's own
    thread, and an unknown key is refused only after it. Many real addresses could slow
    heartbeats. A total rate, as on the v2 port, would let two addresses lock members out
    instead, so it was not added: keep the cluster port reachable from the members only (a
    firewall or a private network).
-6. **HTTP bodies are buffered before routing.** Any request may carry up to 1 MiB, held until
+5. **HTTP bodies are buffered before routing.** Any request may carry up to 1 MiB, held until
    the request is complete (at most 10 s): about 1 GiB at 1024 connections. Behind a
    `--trusted-proxy` there is no per-address connection limit; the proxy must apply one.
-7. **Some drops are not exported.** The transport counts handshakes refused per address,
+6. **Some drops are not exported.** The transport counts handshakes refused per address,
    refusals at the half-open and connection limits, bad cookies and dropped stateless
    replies, but `/metrics` exports only the total-rate and overload drops
    (`openfsd_v2_handshakes_shed_total`). Pauses of the FSD input budget have no counter.

@@ -169,7 +169,13 @@ typedef struct {
     void *random_ud;
     tp_event_fn on_event;
     tp_accept_fn on_accept;       /* NULL: accept everyone, empty reply */
-    void *ud;                     /* passed to on_event and on_accept */
+    /* Server, optional: asked for every INITIAL whose cookie checked out
+     * (the address is real), before any key work or connection state and
+     * before the per-address rate is spent. Nonzero drops it unanswered
+     * (rx_admit_refused); the client retries with backoff. For cheap limits
+     * by address, e.g. sessions per address. */
+    int (*admit)(void *ud, const tp_addr *from);
+    void *ud;                     /* passed to on_event, on_accept and admit */
 } tp_config;
 
 void tp_config_default(tp_config *c);
@@ -181,6 +187,7 @@ typedef struct {
     uint64_t rx_malformed, rx_unknown_cid, rx_auth_failed, rx_replayed, rx_bad_version;
     uint64_t rx_bad_cookie, rx_rate_limited, rx_refused, aead_opens;
     uint64_t rx_shed;             /* INITIALs dropped: handshakes_per_s, offload queue full, or busy */
+    uint64_t rx_admit_refused;    /* INITIALs the admit callback dropped */
     size_t hs_pending;            /* handshakes out on other threads (offload) */
     uint64_t retries_sent, versions_sent, stateless_dropped;
     uint64_t handshakes_started, handshakes_completed, conns_closed;

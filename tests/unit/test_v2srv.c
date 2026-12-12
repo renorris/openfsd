@@ -302,6 +302,7 @@ static void h_free(h2 *h)
 }
 
 static const uint8_t *second_key; /* h_client_key: a second server at the same address (failover) */
+static const tp_addr *client_ip;  /* h_client_key: this address (a new port each) instead of one each */
 
 static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint8_t role, uint8_t rating,
                          const uint8_t *pub)
@@ -309,6 +310,10 @@ static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint
     tcl *t = &h->cl[h->ncl];
     v2c_config cc;
     tp_addr a = sim_addr4(10, 0, 1, (uint8_t)(h->ncl + 1), 40000);
+    if (client_ip != NULL) {
+        a = *client_ip;
+        a.port = (uint16_t)(40000 + h->ncl);
+    }
     int64_t off = (int64_t)(h->ncl * 1000003);
     memset(t, 0, sizeof *t);
     t->h = h;
@@ -857,6 +862,103 @@ static void test_busy(void)
     jobgate_free(g);
 }
 
+static void test_session_limits(void)
+{
+    h2 h;
+    tcl *a1, *a2, *a3, *b, *c, *w[5];
+    held_logins hl;
+    v2srv_stats st;
+    tp_addr nat = sim_addr4(10, 0, 9, 1, 0);
+    uint64_t a1s;
+    int i;
+
+    T_CASE("v2srv sessions per address and in total");
+    h_init(&h, 13);
+    h.cfg.max_per_ip = 2;
+    h.cfg.max_sessions = 3;
+    h_restart(&h);
+    client_ip = &nat; /* three users behind one NAT address */
+    a1 = h_client(&h, 1004, "pw", "NAT1", V2_ROLE_PILOT, 1);
+    a2 = h_client(&h, 1005, "pw", "NAT2", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    a3 = h_client(&h, 1006, "pw", "NAT3", V2_ROLE_PILOT, 1);
+    client_ip = NULL;
+    run_for(&h, 2 * SEC);
+    T_ASSERT(v2c_online(a1->c) && v2c_online(a2->c));
+    T_ASSERT(!v2c_online(a3->c));
+    T_EQ_INT(a3->failed, 1);
+    T_EQ_INT(a3->fail_code, V2_EC_SERVER_FULL);
+    b = h_client(&h, 1007, "pw", "OTHER1", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(v2c_online(b->c));
+    c = h_client(&h, 1008, "pw", "OTHER2", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(!v2c_online(c->c));
+    T_EQ_INT(c->fail_code, V2_EC_SERVER_FULL);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.sessions, 3);
+    T_EQ_INT((long long)st.refused_per_ip, 1);
+    T_EQ_INT((long long)st.refused_full, 1);
+
+    T_CASE("v2srv a resume of a session still online does not count twice");
+    /* a1 loses its path long enough to give up on the connection (3 s) but
+     * not long enough for the server to time it out (10 s): it comes back on
+     * a new connection and takes its session over, though the address and
+     * the server are both at their limits. */
+    a1s = a1->session;
+    a1->n->out.down = a1->n->in_down = 1;
+    run_for(&h, 5 * SEC);
+    a1->n->out.down = a1->n->in_down = 0;
+    run_for(&h, 8 * SEC);
+    T_ASSERT(v2c_online(a1->c));
+    T_ASSERT(a1->resumed >= 1);
+    T_EQ_INT((long long)a1->session, (long long)a1s);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.sessions, 3);
+    T_EQ_INT((long long)st.refused_per_ip, 1);
+    T_EQ_INT((long long)st.refused_full, 1);
+    /* a2 leaves: its address has room again */
+    v2c_stop(a2->c, sim_node_now(a2->n));
+    run_for(&h, 3 * SEC);
+    client_ip = &nat;
+    a3 = h_client(&h, 1006, "pw", "NAT3", V2_ROLE_PILOT, 1);
+    client_ip = NULL;
+    run_for(&h, 3 * SEC);
+    T_ASSERT(v2c_online(a3->c));
+    h_free(&h);
+
+    T_CASE("v2srv new connections from an address with twice its limit are dropped before key work");
+    memset(&hl, 0, sizeof hl);
+    h_init(&h, 14);
+    h.cfg.max_per_ip = 2;
+    h.cfg.hooks.login = hold_login; /* logins wait: the sessions stay counted, not online */
+    h.cfg.hooks.ud = &hl;
+    h_restart(&h);
+    client_ip = &nat;
+    for (i = 0; i < 4; i++) {
+        w[i] = h_client(&h, 1004 + i, "pw", "WAIT", V2_ROLE_PILOT, 1);
+        run_for(&h, 1 * SEC);
+    }
+    w[4] = h_client(&h, 1009, "pw", "WAIT5", V2_ROLE_PILOT, 1);
+    client_ip = NULL;
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(hl.n, 4);
+    v2srv_get_stats(h.v, &st);
+    T_ASSERT(st.refused_per_ip_hs >= 1);
+    T_EQ_INT((long long)st.connections, 4);
+    {
+        tp_endpoint_stats es;
+        tp_endpoint_get_stats(v2srv_endpoint(h.v), &es);
+        T_ASSERT(es.rx_admit_refused >= 1);
+    }
+    /* The held logins are answered: two get in, two are over the limit. */
+    answer_logins(&hl, V2SRV_LOGIN_OK);
+    run_for(&h, 2 * SEC);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.sessions, 2);
+    h_free(&h);
+}
+
 static void test_restart(void)
 {
     h2 h;
@@ -1244,6 +1346,7 @@ void suite_v2srv(void)
     run_case("plans", test_plans_sectors);
     run_case("kill", test_kill_rate);
     run_case("busy", test_busy);
+    run_case("limits", test_session_limits);
     run_case("restart", test_restart);
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);

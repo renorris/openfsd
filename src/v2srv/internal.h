@@ -90,6 +90,8 @@ struct v2s_sess {
     uint8_t unbind_reason;   /* V2_UNBIND_* when it goes */
     uint8_t release_sectors; /* orderly logoff: sectors released, not held */
     uint8_t logged_in;
+    uint8_t counted;        /* in its address's sessions count */
+    uint8_t online_counted; /* in its address's online count */
     uint8_t closing_queued;
     const char *close_why;
     v2s_sess *close_next;
@@ -145,11 +147,15 @@ struct v2s_job {
 };
 void v2s_submit(struct v2srv *v, v2s_job *j);
 
-/* Login rate limit per address. */
+/* Per address (IPv4, or IPv6 /64): the login rate limit, and the
+ * sessions counted against cfg.max_per_ip. Kept while it has sessions or
+ * was used in the last two minutes. */
 typedef struct {
     char key[64];
     double tokens;
     long long t;
+    unsigned sessions;      /* v2s_sess objects from here, in any state (the handshake limit) */
+    unsigned online;        /* of those, logged in (the login limit) */
 } v2s_addr;
 
 /* One builder's output (snap.c). */

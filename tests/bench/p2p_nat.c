@@ -96,6 +96,7 @@ static int serve(int argc, char **argv)
     c.auth = nat_auth;
     c.db = db;
     c.login_burst = 0;
+    c.max_sessions = 0; /* load tests: no session cap (login_burst 0 lifts the per-address one) */
     c.server_version = "p2p_nat";
     c.p2p = 1;
     l = loop_new();
