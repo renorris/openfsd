@@ -5,6 +5,8 @@
 #   make asan       unit tests under AddressSanitizer + UBSan
 #   make tsan       unit tests under ThreadSanitizer (worker pool, wakeups)
 #   make poll       unit tests on the portable poll() event loop (what Windows runs)
+#   make bench      ranging and broadcast benchmark (BENCH_ARGS="pilots controllers event%")
+#   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
 #   make windows    cross-compile openfsd.exe with mingw-w64
 #   make fuzz       mutation-fuzz the parsers under ASan+UBSan (FUZZ_SECONDS, default 60)
 #   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
@@ -49,7 +51,7 @@ LIB_OBJ += $(SQLITE_OBJ)
 TEST_SRC = $(sort $(wildcard tests/unit/*.c))
 TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 
-.PHONY: all test asan tsan poll windows clean format-check hygiene contract fuzz
+.PHONY: all test asan tsan poll bench windows clean format-check hygiene contract fuzz
 
 all: $(BIN)
 
@@ -74,6 +76,21 @@ tsan:
 # fallback loop that other systems (and Windows, through WSAPoll) get.
 poll:
 	$(MAKE) BUILD=build/poll CFLAGS="$(CFLAGS) -DOPENFSD_LOOP_POLL" test
+
+BENCH_ARGS ?= 5000 600 20
+BENCH_OBJ   = $(BUILD)/tests/bench/bench_registry.o
+
+$(BUILD)/bench: $(BENCH_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+bench: $(BUILD)/bench
+	./$(BUILD)/bench $(BENCH_ARGS)
+
+# End-to-end load test over loopback: see tests/bench/bench_load.c.
+LOAD_OBJ = $(BUILD)/tests/bench/bench_load.o
+
+$(BUILD)/loadtest: $(LOAD_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
@@ -127,4 +144,4 @@ hygiene:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d)
+-include $(filter-out $(SQLITE_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d)
