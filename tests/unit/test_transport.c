@@ -10,6 +10,7 @@
 
 #include "crypto/aead.h"
 #include "crypto/noise.h"
+#include "net/fjpool.h"
 #include "transport/transport.h"
 
 #define SEC 1000000ull
@@ -1346,6 +1347,185 @@ static void test_random_frames(void)
     T_ASSERT(closed > 0);
 }
 
+/* ---- packets built on several threads (snapshot builders) ------------------------------------------- */
+
+#define MT_CLIENTS 12
+
+typedef struct {
+    tp_conn *conn[MT_CLIENTS];
+    int nconn;
+    int acked, lost, dgrams;
+} mt_srv;
+
+typedef struct {
+    mt_srv *ms;
+    uint64_t now;
+    uint64_t next_cookie[MT_CLIENTS];
+    uint8_t out[MT_CLIENTS][4][V2_MAX_PACKET];
+    size_t len[MT_CLIENTS][4];
+    tp_addr to[MT_CLIENTS][4];
+    unsigned npk[MT_CLIENTS];
+} mt_build;
+
+static void mt_srv_event(void *ud, const tp_event *ev)
+{
+    mt_srv *m = ud;
+    if (ev->type == TP_EV_ESTABLISHED && m->nconn < MT_CLIENTS)
+        m->conn[m->nconn++] = ev->conn;
+    else if (ev->type == TP_EV_DGRAM_ACKED)
+        m->acked++;
+    else if (ev->type == TP_EV_DGRAM_LOST)
+        m->lost++;
+}
+
+static int mt_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_t cap, size_t *reply_len, void **user)
+{
+    (void)info;
+    (void)reply;
+    (void)cap;
+    *reply_len = 0;
+    *user = ud;
+    return 0;
+}
+
+static void mt_build_task(void *ctx, size_t a, size_t b, unsigned worker)
+{
+    mt_build *mb = ctx;
+    size_t i;
+    (void)worker;
+    for (i = a; i < b; i++) {
+        tp_packet pk;
+        uint8_t body[300];
+        unsigned k = 0;
+        mb->npk[i] = 0;
+        /* Two packets of three datagrams each. */
+        while (k < 2 && tp_conn_packet_begin_mt(mb->ms->conn[i], mb->now, &pk) == 0) {
+            int d;
+            for (d = 0; d < 3; d++) {
+                memset(body, (int)(i + 1u), sizeof body);
+                if (tp_packet_add_datagram(&pk, 1, body, sizeof body, mb->next_cookie[i]) == 0)
+                    mb->next_cookie[i]++;
+            }
+            mb->len[i][k] = tp_conn_packet_finish(&pk, mb->out[i][k], V2_MAX_PACKET, &mb->to[i][k]);
+            if (mb->len[i][k] == 0)
+                break;
+            k++;
+        }
+        mb->npk[i] = k;
+    }
+}
+
+typedef struct {
+    mt_build *mb;
+    fjpool *pool;
+    uint64_t next_at, rounds, packets;
+} mt_pump_state;
+
+static uint64_t pump_mt(sim *s, sim_node *n, uint64_t now)
+{
+    mt_pump_state *st = n->ud;
+    mt_build *mb = st->mb;
+    int i;
+    unsigned k;
+    if (mb->ms->nconn < MT_CLIENTS || st->rounds >= 100)
+        return mb->ms->nconn < MT_CLIENTS ? now + 10 * MS : UINT64_MAX;
+    if (now < st->next_at)
+        return st->next_at;
+    mb->now = now;
+    fj_run(st->pool, mt_build_task, mb, (size_t)mb->ms->nconn, 1);
+    for (i = 0; i < mb->ms->nconn; i++) {
+        tp_conn_packet_settle(mb->ms->conn[i]);
+        for (k = 0; k < mb->npk[i]; k++) {
+            sim_transmit(s, n, &mb->to[i][k], mb->out[i][k], mb->len[i][k]);
+            st->packets++;
+        }
+    }
+    st->rounds++;
+    st->next_at = now + 50 * MS;
+    return st->next_at;
+}
+
+static void mt_cli_event(void *ud, const tp_event *ev)
+{
+    int *got = ud;
+    if (ev->type == TP_EV_DATAGRAM && ev->len == 300 && ev->data[0] == ev->data[299])
+        (*got)++;
+}
+
+static void test_packet_build_mt(void)
+{
+    sim s;
+    tp_config scfg, ccfg;
+    tp_endpoint *srv, *cli[MT_CLIENTS];
+    mt_srv ms;
+    mt_build *mb;
+    mt_pump_state ps;
+    int got[MT_CLIENTS], i, total = 0;
+    tp_peer peer;
+    tp_endpoint_stats est;
+    sim_node *ns;
+    tp_addr saddr = sim_addr4(10, 3, 0, 1, 4000);
+    T_CASE("packets built for many connections on several threads, settled on the owner");
+    sim_init(&s, 77);
+    memset(&ms, 0, sizeof ms);
+    mb = calloc(1, sizeof *mb);
+    T_ASSERT(mb != NULL);
+    if (mb == NULL)
+        return;
+    mb->ms = &ms;
+    tp_config_default(&scfg);
+    key_from(&scfg.static_key, 1);
+    scfg.accept_incoming = 1;
+    scfg.random = sim_random_cb;
+    scfg.random_ud = &s;
+    scfg.on_event = mt_srv_event;
+    scfg.on_accept = mt_accept;
+    scfg.ud = &ms;
+    srv = tp_endpoint_new(&scfg, s.now);
+    ns = sim_add(&s, srv, &saddr, 0);
+    ns->out.delay_us = 10 * MS;
+    ns->out.loss = 0.1;
+    memset(&ps, 0, sizeof ps);
+    ps.mb = mb;
+    ps.pool = fj_start(3);
+    ns->pump = pump_mt;
+    ns->ud = &ps;
+    peer.addr = saddr;
+    memcpy(peer.pub, scfg.static_key.pub, 32);
+    for (i = 0; i < MT_CLIENTS; i++) {
+        tp_addr a = sim_addr4(10, 4, 0, (uint8_t)(i + 1), 5000);
+        sim_node *n;
+        got[i] = 0;
+        ccfg = scfg;
+        ccfg.accept_incoming = 0;
+        ccfg.on_event = mt_cli_event;
+        ccfg.on_accept = NULL;
+        key_from(&ccfg.static_key, (uint8_t)(40 + i));
+        ccfg.ud = &got[i];
+        cli[i] = tp_endpoint_new(&ccfg, s.now);
+        n = sim_add(&s, cli[i], &a, 0);
+        n->out.delay_us = 10 * MS;
+        (void)tp_endpoint_connect(cli[i], s.now, &peer, 1, NULL, 0, NULL, 0, NULL);
+    }
+    sim_run(&s, s.now + 10 * SEC, NULL, NULL);
+    for (i = 0; i < MT_CLIENTS; i++)
+        total += got[i];
+    T_EQ_INT(ms.nconn, MT_CLIENTS);
+    T_EQ_INT(ps.rounds, 100);
+    /* Every datagram is reported once; about 10% are lost. */
+    T_EQ_INT(ms.acked + ms.lost, MT_CLIENTS * 100 * 6);
+    T_EQ_INT(ms.acked, total);
+    T_ASSERT(ms.lost > MT_CLIENTS * 100 * 6 / 20 && ms.lost < MT_CLIENTS * 100 * 6 / 5);
+    tp_endpoint_get_stats(srv, &est);
+    T_ASSERT(est.tx_packets >= ps.packets);
+    for (i = 0; i < MT_CLIENTS; i++)
+        tp_endpoint_free(cli[i]);
+    tp_endpoint_free(srv);
+    fj_stop(ps.pool);
+    free(mb);
+    sim_free(&s);
+}
+
 void suite_transport(void)
 {
     test_crypto_api();
@@ -1368,4 +1548,5 @@ void suite_transport(void)
     test_limits();
     test_many_clients();
     test_random_frames();
+    test_packet_build_mt();
 }

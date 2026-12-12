@@ -254,6 +254,9 @@ struct tp_conn {
     uint8_t resume[TP_MAX_RESUME];
     uint8_t rtok[TP_MAX_RESUME];
     char close_reason[V2_MAX_CLOSE_REASON];
+    /* Packets built off the loop thread (tp_conn_packet_begin_mt), booked into
+     * the endpoint by tp_conn_packet_settle. */
+    uint64_t mt_packets, mt_bytes, mt_now;
 };
 
 /* ---- endpoint ------------------------------------------------------------------ */

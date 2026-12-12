@@ -265,6 +265,7 @@ typedef struct {
     size_t stream_len;
     uint64_t dg_first;
     unsigned dg_count;
+    int mt; /* begun with tp_conn_packet_begin_mt */
 } tp_packet;
 
 /* 0: begun; -1: nothing can be sent now (not established, or nothing owed
@@ -276,6 +277,17 @@ int tp_packet_add_datagram(tp_packet *p, uint8_t type, const void *body, size_t 
 /* Encrypt into out (cap >= V2_MAX_PACKET). Returns the length, or 0 if the
  * packet is empty (no packet number used). *to is the destination. */
 size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to);
+/* Snapshot builders: the same as tp_conn_packet_begin, but it touches only
+ * the connection, never the endpoint (no clock, statistics or timer
+ * updates), so builders on several threads may each build packets for
+ * different connections of one endpoint at once (fork-join: the thread that
+ * owns the endpoint waits meanwhile and runs no transport code). Finish the
+ * packet with tp_conn_packet_finish as usual. Afterwards, on the owning
+ * thread, call tp_conn_packet_settle once for every connection built this
+ * way to book the packets and reschedule its timers. */
+int tp_conn_packet_begin_mt(tp_conn *c, uint64_t now, tp_packet *p);
+void tp_conn_packet_settle(tp_conn *c);
+
 /* When congestion control will next allow a data packet: now if it does, a
  * later time for pacing/budget, UINT64_MAX while the window is full. */
 uint64_t tp_conn_data_ready_at(tp_conn *c, uint64_t now);

@@ -1112,16 +1112,39 @@ static uint64_t keepalive_due(const tp_conn *c, uint64_t now)
     return c->last_tx + cfg->keepalive_us;
 }
 
-int tp_conn_packet_begin(tp_conn *c, uint64_t now, tp_packet *p)
+static int packet_begin(tp_conn *c, uint64_t now, tp_packet *p, int mt);
+
+int tp_conn_packet_begin(tp_conn *c, uint64_t now, tp_packet *p) { return packet_begin(c, now, p, 0); }
+
+int tp_conn_packet_begin_mt(tp_conn *c, uint64_t now, tp_packet *p) { return packet_begin(c, now, p, 1); }
+
+void tp_conn_packet_settle(tp_conn *c)
 {
     tp_endpoint *ep;
+    if (c == NULL)
+        return;
+    ep = c->ep;
+    if (c->mt_now > ep->now)
+        ep->now = c->mt_now;
+    ep->st.tx_packets += c->mt_packets;
+    ep->st.tx_bytes += c->mt_bytes;
+    c->mt_packets = c->mt_bytes = 0;
+    ep_update(c);
+}
+
+static int packet_begin(tp_conn *c, uint64_t now, tp_packet *p, int mt)
+{
     size_t room;
     int can_record;
     if (c == NULL)
         return -1;
-    ep = c->ep;
-    if (now > ep->now)
-        ep->now = now;
+    p->mt = mt;
+    if (mt) {
+        if (now > c->mt_now)
+            c->mt_now = now;
+    } else if (now > c->ep->now) {
+        c->ep->now = now;
+    }
     if (c->state != CS_ESTABLISHED && !(c->state == CS_CLOSING && c->close_send))
         return -1;
     p->c = c;
@@ -1303,7 +1326,8 @@ size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to
     if (c->state == CS_ESTABLISHED)
         add_queued(p);
     if (p->w.len == 0 || p->w.err || cap < p->hdr_len + p->w.len + V2_TAG_LEN) {
-        ep_update(c);
+        if (!p->mt)
+            ep_update(c);
         return 0;
     }
     size = p->hdr_len + p->w.len + V2_TAG_LEN;
@@ -1366,9 +1390,14 @@ size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to
     c->last_tx = p->now;
     c->st_sent++;
     c->st_bytes_sent += size;
+    *to = c->addr;
+    if (p->mt) {
+        c->mt_packets++;
+        c->mt_bytes += size;
+        return size;
+    }
     c->ep->st.tx_packets++;
     c->ep->st.tx_bytes += size;
-    *to = c->addr;
     ep_update(c);
     return size;
 }
