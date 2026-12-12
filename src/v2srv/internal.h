@@ -1,0 +1,280 @@
+/* v2 server internals shared by server.c, route.c, snap.c, bridge.c and
+ * sector.c. Loop thread, except where snap.c says otherwise. */
+#ifndef OPENFSD_V2SRV_INTERNAL_H
+#define OPENFSD_V2SRV_INTERNAL_H
+
+#include "core/buf.h"
+#include "crypto/keytext.h"
+#include "fsd/peer.h"
+#include "net/fjpool.h"
+#include "net/udp.h"
+#include "transport/driver.h"
+#include "v2/filter.h"
+#include "v2/fsdmap.h"
+#include "v2/msg.h"
+#include "v2/state.h"
+#include "v2srv/v2srv.h"
+#include "world/world.h"
+
+#define V2S_DEMAND_COOKIE (1ull << 63)  /* DEMAND datagrams; STATE cookies stay below */
+#define V2S_MAX_SECTORS 4               /* sectors one session may own */
+#define V2S_SECTOR_MAX 32
+#define V2S_TOKEN_MAX 96
+#define V2S_FSD_POS_MS 5000u            /* @ and % to plaintext clients */
+#define V2S_FSD_FAST_MS 200u            /* ^ after $SF */
+#define V2S_FSD_IDLE_POS_MS 30000u      /* peer positions while no plaintext client is online */
+#define V2S_METAR_PER_SESSION 8
+#define V2S_METAR_TOTAL 32u
+
+enum { VS_HELLO, VS_AUTH, VS_ONLINE, VS_CLOSING };
+
+typedef struct v2s_sess v2s_sess;
+struct v2s_sess {
+    struct v2srv *srv;
+    tp_conn *conn;          /* NULL once the transport closed (or before a resume attaches one) */
+    int state;
+    uint64_t id;
+    uint32_t slot;          /* world slot, WORLD_NONE before login */
+    fsd_peer *peer;         /* FSD stand-in (NULL without interop) */
+    char ip[64];
+    char ipkey[64];         /* login rate limit key */
+    /* identity */
+    char label[V2_LABEL_MAX + 1];
+    int cid, rating, max_rating;
+    uint8_t role;
+    uint32_t sim_type, fsd_rev;
+    char real_name[65];
+    char client_name[33];
+    char aircraft[17];
+    /* ATC */
+    uint8_t facility;
+    uint32_t range_nm;
+    uint8_t nfreq;
+    uint32_t freq_khz[V2_MAX_FREQS];
+    char sectors[V2S_MAX_SECTORS][V2S_SECTOR_MAX + 1];
+    /* motion */
+    v2_validator val;
+    v2_hist hist;
+    v2_discrete last_disc;
+    uint8_t have_disc;
+    uint64_t demand_cookie;  /* the DEMAND in flight (0: none) */
+    uint16_t demand_seq;
+    /* reliable stream accounting (bind gating) */
+    uint64_t written;
+    /* FSD synthesis */
+    uint32_t next_fsd_pos;
+    uint32_t next_fsd_fast;
+    uint32_t fast_until;     /* $SF 1 expires */
+    uint8_t fsd_fast;
+    /* limits */
+    double msg_tokens;       /* reliable messages */
+    long long msg_t;
+    double search_tokens;
+    long long search_t;
+    long long label_t;       /* last LABEL_SET */
+    int bad;                 /* malformed or refused messages, decaying */
+    long long bad_t;
+    int metar_jobs;
+    int pending_jobs;
+    /* lifecycle */
+    long long created_ms;
+    long long token_ms;      /* last RESUME_TOKEN */
+    uint8_t unbind_reason;   /* V2_UNBIND_* when it goes */
+    uint8_t release_sectors; /* orderly logoff: sectors released, not held */
+    uint8_t logged_in;
+    uint8_t closing_queued;
+    const char *close_why;
+    v2s_sess *close_next;
+    v2s_sess *all_prev, *all_next;
+    /* flight plan: the encoded FLIGHT_PLAN message */
+    uint8_t *fp;
+    size_t fp_len;
+    uint32_t fp_rev;
+};
+
+/* id -> pointer (open addressing; ids 0 and 1 are never keys). */
+typedef struct {
+    uint64_t *k;
+    void **v;
+    size_t cap, n, used;
+} v2s_idmap;
+
+int v2s_idmap_add(v2s_idmap *m, uint64_t id, void *p);
+void *v2s_idmap_get(const v2s_idmap *m, uint64_t id);
+void v2s_idmap_del(v2s_idmap *m, uint64_t id, const void *p);
+void v2s_idmap_free(v2s_idmap *m);
+
+/* A plaintext FSD client in the world (bridge.c). */
+typedef struct {
+    uint64_t id;
+    uint32_t slot;
+    v2_filter f;
+    v2_motion truth, sent;
+    uint16_t seq;
+    uint8_t have_truth, have_sent;
+} v2s_fsdc;
+
+/* What this server knows of a sector (the authority decides). */
+typedef struct {
+    char name[V2S_SECTOR_MAX + 1];
+    uint64_t owner;        /* session id */
+    int cid;
+    long long term;        /* fencing term of the owner's claim */
+    long long lease_until; /* unix ms */
+    uint8_t held;          /* the owner is offline: kept for its resume until lease_until */
+    uint8_t used;
+} v2s_sector;
+
+/* A job on a worker thread (store calls). done runs on the loop thread;
+ * sessions are found again by id there. */
+typedef struct v2s_job v2s_job;
+struct v2s_job {
+    job base;
+    struct v2srv *v;
+    void (*run)(v2s_job *j);
+    void (*done)(v2s_job *j);
+};
+void v2s_submit(struct v2srv *v, v2s_job *j);
+
+/* Login rate limit per address. */
+typedef struct {
+    char key[64];
+    double tokens;
+    long long t;
+} v2s_addr;
+
+/* One builder's output (snap.c). */
+typedef struct {
+    uint8_t (*pk)[V2_MAX_PACKET];
+    udp_msg *msgs;
+    size_t n, cap;
+    tp_addr *to;
+    unsigned long long records, dropped, packets, bytes;
+} v2s_out;
+
+struct v2srv {
+    v2srv_config cfg;
+    loop *l;
+    workers *w;
+    fsd_server *fsd;
+    tp_endpoint *ep;
+    tp_driver *drv;
+    udp_sock sock;          /* the driver's (copied for the builders) */
+    uint16_t port;
+    char join[JOINLINK_MAX + 1];
+    uint8_t resume_key[32];
+    world *wd;
+    fjpool *pool;
+    v2s_out out[FJ_MAX_HELPERS + 1];
+    v2s_sess *all;
+    v2s_idmap ids;
+    v2s_idmap fsdc;         /* plaintext clients by id */
+    v2_fsdmap *map;
+    uint32_t next_bridge_ms;
+    v2s_sess *closing;
+    size_t nsess, nonline;
+    /* auth */
+    unsigned auth_inflight;
+    /* timers (ms on the endpoint clock) */
+    uint32_t now_ms;
+    uint64_t now_us;
+    uint64_t next_tick_us;
+    uint32_t next_pass_ms;
+    uint32_t next_housekeep_ms;
+    int draining, stopping;
+    /* sectors and held plans */
+    v2s_sector *sectors;
+    size_t nsectors, capsectors;
+    unsigned jobs;          /* v2s_jobs out */
+    store *own_db;          /* the in-memory store opened when cfg.db is NULL */
+    long long next_renew_ms;
+    /* used resume nonces (single use) */
+    struct { uint64_t nonce; long long until; } *nonces;
+    size_t nnonces, capnonces;
+    v2s_addr *addrs;
+    size_t naddrs, capaddrs;
+    unsigned metar_inflight;
+    /* scratch */
+    buf mb;                 /* message encoding */
+    buf lb;                 /* FSD line rendering */
+    buf vb;                 /* fsdmap verification */
+    uint32_t *list;         /* builder session list (indices into slist) */
+    v2s_sess **slist;
+    size_t slist_cap;
+    v2srv_stats st;
+    double tick_ms_max;
+    /* per-second rates (housekeeping) */
+    long long rate_ms;
+    unsigned long long rate_rx_p, rate_tx_p, rate_rx_b, rate_tx_b;
+    double rx_pps, tx_pps, rx_bps, tx_bps;
+};
+
+/* server.c */
+v2s_sess *v2s_find(v2srv *v, uint64_t id);
+/* Encode and send one message to s. 0, or -1 (not sent: the session is
+ * closed if its stream is full). */
+int v2s_send(v2s_sess *s, const v2_msg *m);
+void v2s_error(v2s_sess *s, uint8_t code, uint32_t ref_type, uint64_t subject, const char *param,
+               const char *message);
+void v2s_fatal(v2s_sess *s, uint8_t code, uint32_t ref_type, const char *message);
+/* Close later (after this event): reason for unbinds, why for logs. */
+void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why);
+void v2s_close_pending(v2srv *v);
+void v2s_login(v2s_sess *s, const v2_msg *m);
+int v2s_online(const v2s_sess *s);
+/* Network time in ms (the server's clock). */
+uint32_t v2s_now_ms(const v2srv *v);
+long long v2s_wall_ms(const v2srv *v);
+
+/* route.c */
+void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n);
+/* Deliver m (from field set) to one v2 session; 0 or -1. */
+int v2s_deliver(v2srv *v, uint64_t to, const v2_msg *m);
+
+/* snap.c */
+void v2s_tick(v2srv *v);
+void v2s_pass(v2srv *v);
+void v2s_on_state(v2s_sess *s, const uint8_t *p, size_t n);
+void v2s_on_dgram_outcome(v2s_sess *s, uint64_t cookie, int acked);
+int v2s_snap_init(v2srv *v);
+void v2s_snap_free(v2srv *v);
+void v2s_world_info(const v2s_sess *s, world_info *in);
+
+/* bridge.c: plaintext FSD interop (all no-ops without an FSD server) */
+void v2s_bridge_init(v2srv *v);
+void v2s_bridge_join(v2s_sess *s);
+void v2s_bridge_leave(v2s_sess *s);
+void v2s_bridge_stop(v2srv *v);
+/* Render m (from s) for plaintext clients and hand it to FSD. */
+void v2s_bridge_send(v2s_sess *s, const v2_msg *m);
+/* Positions of v2 sessions to plaintext clients (each tick). */
+void v2s_bridge_positions(v2srv *v);
+/* Resolver for s's view (FSD callsigns <-> session ids). */
+void v2s_resolver(v2s_sess *s, v2_resolver *r);
+int v2s_is_fsd(v2srv *v, uint64_t id);
+
+/* sector.c */
+void v2s_sectors_load(v2srv *v);
+void v2s_sector_claim(v2s_sess *s, const v2_sector_claim *c);
+void v2s_sector_release(v2s_sess *s, const char *name, int notify);
+/* The owner left: hold (or release) its sectors. */
+void v2s_sectors_leave(v2s_sess *s, int hold);
+/* A resumed session takes its held sectors back. */
+void v2s_sectors_resume(v2s_sess *s);
+void v2s_sectors_expire(v2srv *v);
+int v2s_owns_sector(const v2s_sess *s);
+/* Store s->fp (filed or amended), drop it, or (resume) load it back. */
+void v2s_fp_store(v2s_sess *s);
+void v2s_fp_forget(v2s_sess *s);
+void v2s_fp_resume(v2s_sess *s);
+/* Renew the leases of online owners (housekeeping). */
+void v2s_sectors_renew(v2srv *v);
+long long v2s_unix_ms(const v2srv *v);
+/* Bounded string helpers (AGENTS.md: snprintf only for logs). Both always
+ * terminate; v2s_strcpy truncates. v2s_putu appends v in base 10 or 16
+ * (lowercase) at dst + len and returns the new length. */
+void v2s_strcpy(char *dst, size_t cap, const char *src);
+size_t v2s_putu(char *dst, size_t cap, size_t len, unsigned long long v, unsigned base);
+store *v2s_db(const v2srv *v);
+
+#endif

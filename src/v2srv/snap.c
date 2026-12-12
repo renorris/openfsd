@@ -1,0 +1,440 @@
+/* v2 server: motion. STATE from senders (validated into the world), DEMAND
+ * to senders, the interest pass with its binds and unbinds, and the
+ * per-tick snapshot builders.
+ *
+ * Snapshot builders (AGENTS.md, fork-join): each tick the loop thread lists
+ * the sessions with a tier bucket due, then the pool splits the list. A
+ * builder, for each of its sessions, starts packets with
+ * tp_conn_packet_begin_mt, fills them with STATE bodies from
+ * world_build_obs, encrypts them into its own buffer and (on a socket)
+ * sends them with udp_send_batch. It reads the world store and writes only
+ * its own buffers, its sessions' observer tables and their connections'
+ * packet state. After the join the loop thread settles every connection. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "v2srv/internal.h"
+
+#define MAX_PACKETS_PER_TICK 16 /* per session: a big first view is spread over ticks */
+
+/* ---- STATE in ----------------------------------------------------------------------- */
+
+void v2s_on_state(v2s_sess *s, const uint8_t *p, size_t n)
+{
+    v2srv *v = s->srv;
+    v2_state_reader r;
+    v2_state_rec rec;
+    int k;
+    if (s->slot == WORLD_NONE || v2_state_open(&r, p, n) != 0) {
+        v->st.states_rejected++;
+        return;
+    }
+    while ((k = v2_state_next(&r, &rec)) == 1) {
+        v2_motion m;
+        int disc = 0;
+        v2_val_result vr;
+        if (rec.handle != 0)
+            continue; /* a sender reports only its own aircraft */
+        if (rec.delta) {
+            const v2_motion *base = v2_hist_find(&s->hist, rec.base_seq);
+            if (base == NULL || v2_state_resolve(&rec, base, NULL, &m) != 0) {
+                v->st.states_rejected++;
+                continue;
+            }
+        } else if (v2_state_resolve(&rec, NULL, s->have_disc ? &s->last_disc : NULL, &m) != 0) {
+            v->st.states_rejected++;
+            continue;
+        }
+        vr = v2_validate(&s->val, &m, v2s_now_ms(v), &disc);
+        if (vr == V2_VAL_ACCEPT) {
+            v2_hist_put(&s->hist, &m);
+            s->last_disc = m.disc;
+            s->have_disc = 1;
+            world_update(v->wd, s->slot, &m);
+            v->st.states_in++;
+        } else {
+            v->st.states_rejected++;
+        }
+        if (disc) {
+            v->st.abuse_closes++;
+            log_warn("v2: %s (%016llx) from %s dropped: persistent invalid state updates", s->label,
+                     (unsigned long long)s->id, s->ip);
+            v2s_fatal(s, V2_EC_RATE_LIMITED, 0, "Too many invalid state updates");
+            return;
+        }
+    }
+    if (k < 0)
+        v->st.states_rejected++;
+}
+
+/* ---- DEMAND out ----------------------------------------------------------------------- */
+
+static void send_demand(v2s_sess *s, const v2_demand *d)
+{
+    v2srv *v = s->srv;
+    v2_demand_writer w;
+    uint8_t body[64];
+    size_t len;
+    uint64_t cookie;
+    if (!v2s_online(s))
+        return;
+    v2_demand_begin(&w, body, sizeof body);
+    if (v2_demand_put(&w, 0, d) != 0)
+        return;
+    len = v2_demand_end(&w);
+    cookie = V2S_DEMAND_COOKIE | ++s->demand_seq;
+    if (tp_conn_queue_datagram(s->conn, V2_DGRAM_DEMAND, body, len, 0, cookie) == 0) {
+        s->demand_cookie = cookie;
+        v->st.demands_out++;
+    }
+    v2_validator_set_ceiling(&s->val, d->ceiling_mhz, v2s_now_ms(v));
+}
+
+static void on_demand_change(void *ud, uint32_t slot, world_ent *e)
+{
+    (void)ud;
+    (void)slot;
+    if ((e->flags & WE_V2) && e->user != NULL)
+        send_demand(e->user, &e->next);
+}
+
+void v2s_on_dgram_outcome(v2s_sess *s, uint64_t cookie, int acked)
+{
+    v2srv *v = s->srv;
+    world_ent *e;
+    if (s->slot == WORLD_NONE || (e = world_get(v->wd, s->slot)) == NULL)
+        return;
+    if (cookie & V2S_DEMAND_COOKIE) {
+        if (cookie != s->demand_cookie)
+            return;
+        s->demand_cookie = 0;
+        if (!acked) /* the newest demand was lost: send it again */
+            send_demand(s, &e->demand);
+        return;
+    }
+    if (e->obs == NULL)
+        return;
+    if (acked)
+        world_obs_acked(e->obs, cookie);
+    else
+        world_obs_lost(e->obs, cookie);
+}
+
+/* ---- the interest pass ------------------------------------------------------------------- */
+
+static void send_atc_config(v2s_sess *to, const v2s_sess *atc)
+{
+    v2_msg m;
+    if (atc->role == V2_ROLE_PILOT || (atc->facility == 0 && atc->range_nm == 0 && atc->nfreq == 0))
+        return;
+    v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+    m.u.atc_config.from = atc->id;
+    m.u.atc_config.facility = atc->facility;
+    m.u.atc_config.range_nm = atc->range_nm;
+    m.u.atc_config.nfreq = atc->nfreq;
+    memcpy(m.u.atc_config.freq_khz, atc->freq_khz, sizeof m.u.atc_config.freq_khz);
+    (void)v2s_send(to, &m);
+}
+
+static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, world_vis *vis)
+{
+    v2srv *v = ud;
+    world_ent *oe = world_get(v->wd, obs_slot);
+    v2s_sess *s = oe ? oe->user : NULL;
+    v2_msg m;
+    if (s == NULL || !v2s_online(s)) {
+        /* Nobody to tell: keep the table consistent, nothing flows. */
+        if (vis->flags & WV_GONE)
+            world_obs_unbound(o, idx, v->now_ms);
+        else
+            world_obs_bound(o, idx, UINT64_MAX);
+        return;
+    }
+    if (vis->flags & WV_GONE) {
+        v2_msg_init(&m, V2_MSG_HANDLE_UNBIND);
+        m.u.unbind.handle = vis->handle;
+        m.u.unbind.session = vis->session;
+        m.u.unbind.reason = vis->reason ? vis->reason : V2_UNBIND_OUT_OF_VIEW;
+        m.u.unbind.kind = vis->kind ? vis->kind : V2_ROLE_PILOT;
+        if (v2s_send(s, &m) == 0)
+            world_obs_unbound(o, idx, v->now_ms);
+        return;
+    }
+    {
+        world_ent *x = world_get(v->wd, vis->slot);
+        if (x == NULL || x->gen != vis->gen)
+            return; /* gone already: the next pass unbinds it */
+        v2_msg_init(&m, V2_MSG_HANDLE_BIND);
+        m.u.bind.handle = vis->handle;
+        m.u.bind.session = x->session;
+        m.u.bind.kind = x->info.kind ? x->info.kind : V2_ROLE_PILOT;
+        m.u.bind.flags = x->info.flags;
+        m.u.bind.label = slice_cstr(x->info.label);
+        m.u.bind.cid = x->info.cid;
+        m.u.bind.rating = x->info.rating;
+        m.u.bind.sim_type = x->info.sim_type;
+        m.u.bind.aircraft = slice_cstr(x->info.aircraft);
+        m.u.bind.real_name = slice_cstr(x->info.real_name);
+        if (v2s_send(s, &m) != 0)
+            return; /* stays new: tried again after the next pass */
+        vis->info_gen = x->info_gen;
+        world_obs_bound(o, idx, s->written);
+        if ((x->flags & WE_V2) && x->user != NULL)
+            send_atc_config(s, x->user);
+    }
+}
+
+void v2s_pass(v2srv *v)
+{
+    world_stats ws;
+    world_pass(v->wd, v->pool, v->now_ms);
+    world_each_change(v->wd, on_change, v);
+    world_each_demand_change(v->wd, on_demand_change, v);
+    world_get_stats(v->wd, &ws);
+    v->st.pass_ms = ws.pass_ms;
+    v->st.visible_pairs = ws.pairs;
+}
+
+/* ---- snapshot builders ---------------------------------------------------------------------- */
+
+static int out_reserve(v2s_out *o, size_t n)
+{
+    if (n <= o->cap)
+        return 0;
+    {
+        size_t ncap = o->cap ? o->cap * 2u : 64u;
+        uint8_t(*np)[V2_MAX_PACKET];
+        udp_msg *nm;
+        tp_addr *nt;
+        while (ncap < n)
+            ncap *= 2u;
+        np = realloc(o->pk, ncap * sizeof *np);
+        if (np == NULL)
+            return -1;
+        o->pk = np;
+        nm = realloc(o->msgs, ncap * sizeof *nm);
+        if (nm == NULL)
+            return -1;
+        o->msgs = nm;
+        nt = realloc(o->to, ncap * sizeof *nt);
+        if (nt == NULL)
+            return -1;
+        o->to = nt;
+        o->cap = ncap;
+    }
+    return 0;
+}
+
+/* Builder thread: send what this builder holds (socket mode). */
+static void out_flush(v2srv *v, v2s_out *o)
+{
+    size_t i = 0;
+    if (v->cfg.external || o->n == 0)
+        return;
+    while (i < o->n) {
+        size_t k, batch = o->n - i < UDP_BATCH ? o->n - i : UDP_BATCH;
+        int sent;
+        for (k = 0; k < batch; k++) {
+            o->msgs[i + k].buf = o->pk[i + k];
+            tp_addr_to_udp(&o->msgs[i + k].addr, &o->to[i + k]);
+        }
+        sent = udp_send_batch(&v->sock, o->msgs + i, (int)batch);
+        if (sent <= 0) {
+            /* Socket buffer full: these are lost, which the transport sees
+             * and latest-state reliability repairs. */
+            o->dropped += o->n - i;
+            break;
+        }
+        i += (size_t)sent;
+    }
+    o->n = 0;
+}
+
+typedef struct {
+    v2srv *v;
+    v2s_sess *s;
+    world_obs *obs;
+    v2s_out *out;
+    tp_packet pk;
+    int open, npk;
+    uint64_t now_us;
+} build_sink;
+
+static void sink_finish(build_sink *b)
+{
+    v2s_out *o = b->out;
+    size_t len;
+    if (!b->open)
+        return;
+    b->open = 0;
+    if (out_reserve(o, o->n + 1u) != 0)
+        return; /* the packet is lost: its datagrams are reported lost */
+    len = tp_conn_packet_finish(&b->pk, o->pk[o->n], V2_MAX_PACKET, &o->to[o->n]);
+    if (len == 0)
+        return;
+    o->msgs[o->n].len = len;
+    o->n++;
+    o->packets++;
+    o->bytes += len;
+    b->npk++;
+    if (!b->v->cfg.external && o->n >= UDP_BATCH)
+        out_flush(b->v, o);
+}
+
+static size_t sink_begin(void *ud)
+{
+    build_sink *b = ud;
+    size_t room;
+    int tries;
+    for (tries = 0; tries < 2; tries++) {
+        if (!b->open) {
+            if (b->npk >= MAX_PACKETS_PER_TICK || tp_conn_packet_begin_mt(b->s->conn, b->now_us, &b->pk) != 0)
+                return 0;
+            b->open = 1;
+        }
+        room = tp_packet_room(&b->pk);
+        if (room >= 8u + V2_STATE_HEADER + V2_STATE_RECORD_MAX)
+            return room - 8u < WORLD_BODY_MAX ? room - 8u : WORLD_BODY_MAX;
+        /* Full, or congestion control allows no data now: what the packet
+         * holds goes out. */
+        sink_finish(b);
+        if (room == 0)
+            return 0;
+    }
+    return 0;
+}
+
+static int sink_commit(void *ud, const uint8_t *body, size_t len, uint64_t *cookie)
+{
+    build_sink *b = ud;
+    uint64_t c = b->obs->next_cookie;
+    if (!b->open || tp_packet_add_datagram(&b->pk, V2_DGRAM_STATE, body, len, c) != 0)
+        return -1;
+    b->obs->next_cookie++;
+    *cookie = c;
+    return 0;
+}
+
+typedef struct {
+    v2srv *v;
+    size_t n;
+    uint64_t now_us;
+    uint32_t now_ms;
+} build_ctx;
+
+static void build_task(void *vctx, size_t a, size_t bnd, unsigned worker)
+{
+    build_ctx *c = vctx;
+    v2srv *v = c->v;
+    v2s_out *o = &v->out[worker];
+    size_t i;
+    for (i = a; i < bnd; i++) {
+        v2s_sess *s = v->slist[i];
+        world_ent *e = world_get(v->wd, s->slot);
+        build_sink b;
+        world_sink sk;
+        if (e == NULL || e->obs == NULL)
+            continue;
+        memset(&b, 0, sizeof b);
+        b.v = v;
+        b.s = s;
+        b.obs = e->obs;
+        b.out = o;
+        b.now_us = c->now_us;
+        sk.begin = sink_begin;
+        sk.commit = sink_commit;
+        sk.ud = &b;
+        o->records += world_build_obs(v->wd, s->slot, c->now_ms, &sk);
+        sink_finish(&b);
+    }
+    out_flush(v, o);
+}
+
+static void build(v2srv *v)
+{
+    build_ctx c;
+    v2s_sess *s;
+    size_t n = 0, i;
+    unsigned w;
+    long long t0 = loop_now_us();
+    for (s = v->all; s; s = s->all_next) {
+        world_ent *e;
+        if (!v2s_online(s) || s->slot == WORLD_NONE || !world_obs_due(v->wd, s->slot, v->now_ms))
+            continue;
+        e = world_get(v->wd, s->slot);
+        if (e == NULL || e->obs == NULL)
+            continue;
+        if (n == v->slist_cap) {
+            size_t ncap = v->slist_cap ? v->slist_cap * 2u : 256u;
+            v2s_sess **nl = realloc(v->slist, ncap * sizeof *nl);
+            if (nl == NULL)
+                break;
+            v->slist = nl;
+            v->slist_cap = ncap;
+        }
+        /* What the client has acknowledged of the reliable stream: binds
+         * before that offset are known to it. */
+        e->obs->acked_off = s->written - tp_conn_stream_pending(s->conn);
+        v->slist[n++] = s;
+    }
+    if (n == 0)
+        return;
+    c.v = v;
+    c.n = n;
+    c.now_us = v->now_us;
+    c.now_ms = v->now_ms;
+    fj_run(v->pool, build_task, &c, n, 16);
+    /* Joined: book the packets, then (simulated network) hand them out. */
+    for (i = 0; i < n; i++)
+        tp_conn_packet_settle(v->slist[i]->conn);
+    for (w = 0; w <= FJ_MAX_HELPERS; w++) {
+        v2s_out *o = &v->out[w];
+        v->st.state_records_out += o->records;
+        o->records = 0;
+        if (v->cfg.external && v->cfg.emit) {
+            for (i = 0; i < o->n; i++)
+                v->cfg.emit(v->cfg.emit_ud, &o->to[i], o->pk[i], o->msgs[i].len);
+        }
+        o->n = 0;
+    }
+    v->st.build_ms = (double)(loop_now_us() - t0) / 1000.0;
+}
+
+void v2s_tick(v2srv *v)
+{
+    long long t0 = loop_now_us();
+    world_forward(v->wd, v->now_ms);
+    if (v2_time_diff(v->now_ms, v->next_pass_ms) >= 0) {
+        v2s_pass(v);
+        v->next_pass_ms = v->now_ms + v->cfg.pass_ms;
+    }
+    v2s_bridge_positions(v);
+    build(v);
+    v->st.tick_ms = (double)(loop_now_us() - t0) / 1000.0;
+    if (v->st.tick_ms > v->tick_ms_max)
+        v->tick_ms_max = v->st.tick_ms;
+}
+
+int v2s_snap_init(v2srv *v)
+{
+    unsigned helpers;
+    if (v->cfg.build_threads < 0)
+        helpers = fj_auto_helpers(7); /* like the FSD write pool: beyond 8 threads the loop thread is the limit */
+    else
+        helpers = (unsigned)v->cfg.build_threads;
+    v->pool = helpers ? fj_start(helpers) : NULL;
+    return 0;
+}
+
+void v2s_snap_free(v2srv *v)
+{
+    unsigned w;
+    fj_stop(v->pool);
+    v->pool = NULL;
+    for (w = 0; w <= FJ_MAX_HELPERS; w++) {
+        free(v->out[w].pk);
+        free(v->out[w].msgs);
+        free(v->out[w].to);
+    }
+}

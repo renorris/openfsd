@@ -1,0 +1,644 @@
+/* v2 server: ATC sectors and flight plans, the state that outlives a
+ * connection (and a restart).
+ *
+ * Sectors: the authority (cfg.authority; by default the store's
+ * store_sector_claim, run on worker threads) grants a claim under a fencing
+ * term and a lease. While the owner is online its leases are renewed; when
+ * it drops (or the server stops) the lease is set to end sector_grace_ms
+ * later, so the sector is held for the owner's resume, here or after a
+ * restart. This server keeps a cache of the claims it knows of, to answer
+ * the obvious cases without a round trip and to give sectors back on
+ * resume.
+ *
+ * Flight plans: kept in the store by account and session, as the FSD `$FP`
+ * fields (store_flightplan.plan), so the web layer reads one format. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "core/log.h"
+#include "v2srv/internal.h"
+
+#define RENEW_MS 30000
+
+/* ---- jobs ---------------------------------------------------------------------- */
+
+static void job_run(job *j) { ((v2s_job *)j)->run((v2s_job *)j); }
+
+static void job_done(job *j)
+{
+    v2s_job *vj = (v2s_job *)j;
+    vj->v->jobs--;
+    vj->done(vj);
+}
+
+void v2s_submit(v2srv *v, v2s_job *j)
+{
+    j->v = v;
+    j->base.run = job_run;
+    j->base.done = job_done;
+    v->jobs++;
+    if (v->w != NULL && !v->stopping) {
+        workers_submit(v->w, &j->base);
+    } else {
+        job_run(&j->base);
+        job_done(&j->base);
+    }
+}
+
+static void free_done(v2s_job *j) { free(j); }
+
+long long v2s_unix_ms(const v2srv *v)
+{
+    if (v->cfg.unix_ms)
+        return v->cfg.unix_ms(v->cfg.unix_ud);
+    return (long long)time(NULL) * 1000;
+}
+
+store *v2s_db(const v2srv *v) { return v->cfg.db ? v->cfg.db : v->own_db; }
+
+/* ---- the default authority: the store ----------------------------------------------- */
+
+typedef struct {
+    v2s_job j;
+    store *db;
+    store_sector want;
+    long long now, takeover;
+    v2srv_claim_result r;
+    v2srv_claim_done done;
+    void *ctx;
+} claim_job;
+
+static void claim_run(v2s_job *vj)
+{
+    claim_job *c = (claim_job *)vj;
+    memset(&c->r, 0, sizeof c->r);
+    c->r.rc = store_sector_claim(c->db, &c->want, c->now, &c->r.row);
+    if (c->r.rc == STORE_CONFLICT && c->takeover != 0 && c->r.row.owner_session == c->takeover &&
+        c->r.row.owner_cid == c->want.owner_cid) {
+        /* The same account's dropped session: this login replaces it. */
+        if (store_sector_release(c->db, c->want.name, c->takeover) == 0)
+            c->r.rc = store_sector_claim(c->db, &c->want, c->now, &c->r.row);
+    }
+}
+
+static void claim_fin(v2s_job *vj)
+{
+    claim_job *c = (claim_job *)vj;
+    if (c->done)
+        c->done(c->ctx, &c->r);
+    free(c);
+}
+
+static void store_claim(void *ud, const store_sector *want, long long now, long long takeover, v2srv_claim_done done,
+                        void *ctx)
+{
+    v2srv *v = ud;
+    claim_job *c = calloc(1, sizeof *c);
+    if (c == NULL) {
+        v2srv_claim_result r;
+        memset(&r, 0, sizeof r);
+        r.rc = -1;
+        if (done)
+            done(ctx, &r);
+        return;
+    }
+    c->db = v2s_db(v);
+    c->want = *want;
+    c->now = now;
+    c->takeover = takeover;
+    c->done = done;
+    c->ctx = ctx;
+    c->j.run = claim_run;
+    c->j.done = claim_fin;
+    v2s_submit(v, &c->j);
+}
+
+typedef struct {
+    v2s_job j;
+    store *db;
+    char name[STORE_SECTOR_MAX];
+    long long session;
+} release_job;
+
+static void release_run(v2s_job *vj)
+{
+    release_job *r = (release_job *)vj;
+    (void)store_sector_release(r->db, r->name, r->session);
+}
+
+static void store_release(void *ud, const char *name, long long session)
+{
+    v2srv *v = ud;
+    release_job *r = calloc(1, sizeof *r);
+    if (r == NULL)
+        return;
+    r->db = v2s_db(v);
+    v2s_strcpy(r->name, sizeof r->name, name);
+    r->session = session;
+    r->j.run = release_run;
+    r->j.done = free_done;
+    v2s_submit(v, &r->j);
+}
+
+static const v2srv_authority *authority(v2srv *v, v2srv_authority *tmp)
+{
+    if (v->cfg.authority.claim)
+        return &v->cfg.authority;
+    tmp->ud = v;
+    tmp->claim = store_claim;
+    tmp->release = store_release;
+    return tmp;
+}
+
+/* ---- the cache ---------------------------------------------------------------------- */
+
+static v2s_sector *sector_find(v2srv *v, const char *name)
+{
+    size_t i;
+    for (i = 0; i < v->nsectors; i++)
+        if (v->sectors[i].used && strcmp(v->sectors[i].name, name) == 0)
+            return &v->sectors[i];
+    return NULL;
+}
+
+static v2s_sector *sector_new(v2srv *v, const char *name)
+{
+    v2s_sector *x = NULL;
+    size_t i;
+    for (i = 0; i < v->nsectors && x == NULL; i++)
+        if (!v->sectors[i].used)
+            x = &v->sectors[i];
+    if (x == NULL) {
+        if (v->nsectors == v->capsectors) {
+            size_t ncap = v->capsectors ? v->capsectors * 2u : 16u;
+            v2s_sector *ns = realloc(v->sectors, ncap * sizeof *ns);
+            if (ns == NULL)
+                return NULL;
+            v->sectors = ns;
+            v->capsectors = ncap;
+        }
+        x = &v->sectors[v->nsectors++];
+    }
+    memset(x, 0, sizeof *x);
+    v2s_strcpy(x->name, sizeof x->name, name);
+    x->used = 1;
+    return x;
+}
+
+static void cache_set(v2srv *v, const store_sector *row, int held)
+{
+    v2s_sector *x = sector_find(v, row->name);
+    if (x == NULL && (x = sector_new(v, row->name)) == NULL)
+        return;
+    x->owner = (uint64_t)row->owner_session;
+    x->cid = row->owner_cid;
+    x->term = row->term;
+    x->lease_until = row->lease_until;
+    x->held = (uint8_t)held;
+}
+
+void v2s_sectors_load(v2srv *v)
+{
+    store_sector *rows;
+    int n = 0, i, held = 0;
+    long long now = v2s_unix_ms(v);
+    if (v->cfg.authority.claim)
+        return;
+    rows = calloc(256, sizeof *rows);
+    if (rows == NULL)
+        return;
+    if (store_sector_list(v2s_db(v), rows, 256, &n) == 0) {
+        for (i = 0; i < n; i++) {
+            if (rows[i].owner_cid == 0 || rows[i].lease_until <= now)
+                continue;
+            cache_set(v, &rows[i], 1); /* its owner may resume after the restart */
+            held++;
+        }
+    }
+    free(rows);
+    if (held)
+        log_info("v2: holding %d sectors for their owners to resume", held);
+}
+
+/* ---- sessions -------------------------------------------------------------------------- */
+
+static void result(v2s_sess *s, const char *name, uint8_t res, long long term, uint64_t owner, const char *msg)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_SECTOR_RESULT);
+    m.u.sector_result.sector = slice_cstr(name);
+    m.u.sector_result.result = res;
+    m.u.sector_result.term = (uint64_t)term;
+    m.u.sector_result.owner = owner;
+    m.u.sector_result.message = slice_cstr(msg ? msg : "");
+    (void)v2s_send(s, &m);
+}
+
+/* Verified controller: owns the sector its label names (HANDLE_BIND bit 0). */
+int v2s_owns_sector(const v2s_sess *s)
+{
+    int i;
+    for (i = 0; i < V2S_MAX_SECTORS; i++)
+        if (s->sectors[i][0] && strcmp(s->sectors[i], s->label) == 0)
+            return 1;
+    return 0;
+}
+
+/* Ownership changed: receivers see the verified flag change. */
+static void rebind(v2s_sess *s)
+{
+    world_info in;
+    if (s->slot == WORLD_NONE)
+        return;
+    v2s_world_info(s, &in);
+    world_set_info(s->srv->wd, s->slot, &in);
+}
+
+static int own_has(const v2s_sess *s, const char *name)
+{
+    int i;
+    for (i = 0; i < V2S_MAX_SECTORS; i++)
+        if (s->sectors[i][0] && strcmp(s->sectors[i], name) == 0)
+            return 1;
+    return 0;
+}
+
+static int own_add(v2s_sess *s, const char *name)
+{
+    int i;
+    if (own_has(s, name))
+        return 0;
+    for (i = 0; i < V2S_MAX_SECTORS; i++)
+        if (!s->sectors[i][0]) {
+            v2s_strcpy(s->sectors[i], sizeof s->sectors[i], name);
+            return 0;
+        }
+    return -1;
+}
+
+static void own_del(v2s_sess *s, const char *name)
+{
+    int i;
+    for (i = 0; i < V2S_MAX_SECTORS; i++)
+        if (strcmp(s->sectors[i], name) == 0)
+            s->sectors[i][0] = '\0';
+}
+
+static int own_count(const v2s_sess *s)
+{
+    int i, n = 0;
+    for (i = 0; i < V2S_MAX_SECTORS; i++)
+        n += s->sectors[i][0] != '\0';
+    return n;
+}
+
+typedef struct {
+    v2srv *v;
+    uint64_t session;
+    char name[V2S_SECTOR_MAX + 1];
+} claim_ctx;
+
+static void claim_answer(void *vctx, const v2srv_claim_result *r)
+{
+    claim_ctx *c = vctx;
+    v2srv *v = c->v;
+    v2s_sess *s = v2s_find(v, c->session);
+    v2srv_authority tmp;
+    const v2srv_authority *a = authority(v, &tmp);
+    if (r->rc == 0) {
+        if (s == NULL || s->state != VS_ONLINE || (!own_has(s, c->name) && own_count(s) >= V2S_MAX_SECTORS)) {
+            /* Gone while asking (or too many now): give it back. */
+            a->release(a->ud, c->name, (long long)c->session);
+            free(c);
+            return;
+        }
+        cache_set(v, &r->row, 0);
+        (void)own_add(s, c->name);
+        log_info("v2: %s (%016llx) owns sector %s, term %lld", s->label, (unsigned long long)s->id, c->name,
+                 r->row.term);
+        result(s, c->name, V2_SECTOR_GRANTED, r->row.term, 0, NULL);
+        rebind(s);
+    } else if (s != NULL && s->state == VS_ONLINE) {
+        if (r->rc == STORE_CONFLICT) {
+            v2s_sess *o = v2s_find(v, (uint64_t)r->row.owner_session);
+            int held = o == NULL || o->state != VS_ONLINE;
+            cache_set(v, &r->row, held);
+            result(s, c->name, held ? V2_SECTOR_HELD : V2_SECTOR_DENIED, r->row.term, (uint64_t)r->row.owner_session,
+                   held ? "Held for its owner to resume" : "Sector owned by another session");
+        } else {
+            result(s, c->name, V2_SECTOR_DENIED, 0, 0, "Sector authority unavailable");
+        }
+    }
+    free(c);
+}
+
+void v2s_sector_claim(v2s_sess *s, const v2_sector_claim *cl)
+{
+    v2srv *v = s->srv;
+    char name[V2S_SECTOR_MAX + 1];
+    v2s_sector *x;
+    v2srv_authority tmp;
+    const v2srv_authority *a = authority(v, &tmp);
+    store_sector want;
+    claim_ctx *c;
+    long long now = v2s_unix_ms(v), takeover = 0;
+    size_t n = cl->sector.n < V2S_SECTOR_MAX ? cl->sector.n : V2S_SECTOR_MAX;
+    if (n >= STORE_SECTOR_MAX)
+        n = STORE_SECTOR_MAX - 1u;
+    memcpy(name, cl->sector.p, n);
+    name[n] = '\0';
+    x = sector_find(v, name);
+    if (x != NULL && x->owner == s->id && own_has(s, name)) {
+        result(s, name, V2_SECTOR_GRANTED, x->term, 0, "Already yours");
+        return;
+    }
+    if (!own_has(s, name) && own_count(s) >= V2S_MAX_SECTORS) {
+        result(s, name, V2_SECTOR_DENIED, 0, 0, "Too many sectors");
+        return;
+    }
+    if (x != NULL && x->owner != s->id && x->lease_until > now) {
+        v2s_sess *o = v2s_find(v, x->owner);
+        if (o != NULL && o->state == VS_ONLINE) {
+            result(s, name, V2_SECTOR_DENIED, x->term, x->owner, "Sector owned by another session");
+            return;
+        }
+        if (x->cid == s->cid)
+            takeover = (long long)x->owner; /* the same account came back without resuming */
+    }
+    c = calloc(1, sizeof *c);
+    if (c == NULL) {
+        result(s, name, V2_SECTOR_DENIED, 0, 0, "Server busy");
+        return;
+    }
+    c->v = v;
+    c->session = s->id;
+    memcpy(c->name, name, n + 1u);
+    memset(&want, 0, sizeof want);
+    memcpy(want.name, name, n + 1u);
+    want.owner_cid = s->cid;
+    want.owner_session = (long long)s->id;
+    v2s_strcpy(want.callsign, sizeof want.callsign, s->label);
+    want.lease_until = now + (long long)v->cfg.sector_grace_ms;
+    a->claim(a->ud, &want, now, takeover, claim_answer, c);
+}
+
+void v2s_sector_release(v2s_sess *s, const char *name, int notify)
+{
+    v2srv *v = s->srv;
+    v2s_sector *x = sector_find(v, name);
+    v2srv_authority tmp;
+    const v2srv_authority *a = authority(v, &tmp);
+    long long term;
+    if (x == NULL || x->owner != s->id || !own_has(s, name)) {
+        if (notify)
+            result(s, name, V2_SECTOR_DENIED, x ? x->term : 0, x ? x->owner : 0, "Not your sector");
+        return;
+    }
+    term = x->term;
+    a->release(a->ud, name, (long long)s->id);
+    memset(x, 0, sizeof *x);
+    own_del(s, name);
+    if (notify) {
+        result(s, name, V2_SECTOR_RELEASED, term, 0, NULL);
+        rebind(s);
+    }
+}
+
+static void renew(v2srv *v, const v2s_sess *s, v2s_sector *x, long long until)
+{
+    v2srv_authority tmp;
+    const v2srv_authority *a = authority(v, &tmp);
+    store_sector want;
+    memset(&want, 0, sizeof want);
+    v2s_strcpy(want.name, sizeof want.name, x->name);
+    want.owner_cid = s->cid;
+    want.owner_session = (long long)s->id;
+    v2s_strcpy(want.callsign, sizeof want.callsign, s->label);
+    want.lease_until = until;
+    x->lease_until = until;
+    a->claim(a->ud, &want, v2s_unix_ms(v), 0, NULL, NULL);
+}
+
+void v2s_sectors_leave(v2s_sess *s, int hold)
+{
+    v2srv *v = s->srv;
+    long long until = v2s_unix_ms(v) + (long long)v->cfg.sector_grace_ms;
+    int i;
+    for (i = 0; i < V2S_MAX_SECTORS; i++) {
+        v2s_sector *x;
+        if (!s->sectors[i][0])
+            continue;
+        x = sector_find(v, s->sectors[i]);
+        if (x != NULL && x->owner == s->id) {
+            if (hold) {
+                renew(v, s, x, until); /* the grace starts now */
+                x->held = 1;
+            } else {
+                v2srv_authority tmp;
+                const v2srv_authority *a = authority(v, &tmp);
+                a->release(a->ud, x->name, (long long)s->id);
+                memset(x, 0, sizeof *x);
+            }
+        }
+        s->sectors[i][0] = '\0';
+    }
+}
+
+void v2s_sectors_resume(v2s_sess *s)
+{
+    v2srv *v = s->srv;
+    long long now = v2s_unix_ms(v);
+    size_t i;
+    int any = 0;
+    for (i = 0; i < v->nsectors; i++) {
+        v2s_sector *x = &v->sectors[i];
+        if (!x->used || x->owner != s->id || x->lease_until <= now)
+            continue;
+        if (own_add(s, x->name) != 0)
+            continue;
+        x->held = 0;
+        renew(v, s, x, now + (long long)v->cfg.sector_grace_ms);
+        result(s, x->name, V2_SECTOR_GRANTED, x->term, 0, "Resumed");
+        any = 1;
+    }
+    if (any)
+        rebind(s);
+}
+
+void v2s_sectors_renew(v2srv *v)
+{
+    long long now = v2s_unix_ms(v);
+    size_t i;
+    if (now < v->next_renew_ms)
+        return;
+    v->next_renew_ms = now + RENEW_MS;
+    for (i = 0; i < v->nsectors; i++) {
+        v2s_sector *x = &v->sectors[i];
+        v2s_sess *s;
+        if (!x->used || x->held)
+            continue;
+        s = v2s_find(v, x->owner);
+        if (s != NULL && s->state == VS_ONLINE)
+            renew(v, s, x, now + (long long)v->cfg.sector_grace_ms);
+    }
+}
+
+void v2s_sectors_expire(v2srv *v)
+{
+    long long now = v2s_unix_ms(v);
+    size_t i;
+    for (i = 0; i < v->nsectors; i++) {
+        v2s_sector *x = &v->sectors[i];
+        if (x->used && x->held && now >= x->lease_until) {
+            log_info("v2: sector %s released: its owner did not come back", x->name);
+            memset(x, 0, sizeof *x); /* the lease lapsed in the authority too */
+        }
+    }
+    v2s_sectors_renew(v);
+}
+
+/* ---- flight plans ----------------------------------------------------------------------- */
+
+typedef struct {
+    v2s_job j;
+    store *db;
+    store_flightplan fp;
+    long long now;
+    int op; /* 0 put, 1 delete, 2 get */
+    int rc;
+    uint64_t session;
+} fp_job;
+
+static void fp_run(v2s_job *vj)
+{
+    fp_job *f = (fp_job *)vj;
+    if (f->op == 0) {
+        f->rc = store_fp_put(f->db, &f->fp, f->now);
+        if (f->rc != 0)
+            log_warn("v2: storing the flight plan of %016llx (cid %d) failed", (unsigned long long)f->fp.session_id,
+                     f->fp.cid);
+    }
+    else if (f->op == 1)
+        f->rc = store_fp_delete(f->db, f->fp.session_id);
+    else
+        f->rc = store_fp_get(f->db, f->fp.session_id, &f->fp);
+}
+
+/* A plan read back on resume: $FP fields -> FLIGHT_PLAN. */
+static void fp_got(v2s_job *vj)
+{
+    fp_job *f = (fp_job *)vj;
+    v2srv *v = vj->v;
+    v2s_sess *s = v2s_find(v, f->session);
+    if (f->rc == 0 && s != NULL && s->state == VS_ONLINE && s->fp == NULL && f->fp.cid == s->cid) {
+        v2_fsdmap map;
+        v2_resolver r;
+        v2_fsd_result res;
+        buf_reset(&v->lb);
+        buf_puts(&v->lb, "$FP");
+        buf_puts(&v->lb, s->peer ? fsd_peer_alias(s->peer) : s->label); /* what the resolver knows it by */
+        buf_puts(&v->lb, ":*A:");
+        buf_puts(&v->lb, f->fp.plan);
+        v2s_resolver(s, &r);
+        v2_fsdmap_init(&map, &r, NULL);
+        if (!v->lb.err && v2_fsd_to_v2(&map, slice_make(v->lb.p, v->lb.len), &res) == V2_FSD_MSG &&
+            res.msg.type == V2_MSG_FLIGHT_PLAN) {
+            res.msg.u.fp.subject = s->id;
+            res.msg.u.fp.from = s->id;
+            res.msg.u.fp.revision = (uint32_t)f->fp.revision;
+            buf_reset(&v->mb);
+            if (v2_msg_encode(&v->mb, &res.msg) == V2_MSG_OK && !v->mb.err) {
+                s->fp = malloc(v->mb.len);
+                if (s->fp != NULL) {
+                    memcpy(s->fp, v->mb.p, v->mb.len);
+                    s->fp_len = v->mb.len;
+                    s->fp_rev = (uint32_t)f->fp.revision;
+                }
+            }
+        }
+    }
+    free(f);
+}
+
+void v2s_fp_store(v2s_sess *s)
+{
+    v2srv *v = s->srv;
+    v2_msg m;
+    v2_fsdmap map;
+    v2_resolver r;
+    fp_job *f;
+    const char *fields, *end, *c1, *c2;
+    size_t n;
+    if (s->fp == NULL || v2_msg_decode(slice_make((const char *)s->fp, s->fp_len), &m) != V2_MSG_OK)
+        return;
+    /* Render as $FP<label>:<to>:<fields> and keep the fields. */
+    m.u.fp.op = V2_FP_FILE;
+    m.u.fp.from = s->id;
+    m.u.fp.subject = s->id;
+    m.u.fp.to.kind = V2_DEST_ALL_ATC;
+    v2s_resolver(s, &r);
+    v2_fsdmap_init(&map, &r, NULL);
+    buf_reset(&v->lb);
+    if (v2_fsd_from_v2(&map, &m, &v->lb) != 1 || v->lb.err)
+        return;
+    end = v->lb.p + v->lb.len;
+    c1 = memchr(v->lb.p, ':', v->lb.len);
+    c2 = c1 ? memchr(c1 + 1, ':', (size_t)(end - c1 - 1)) : NULL;
+    if (c2 == NULL)
+        return;
+    fields = c2 + 1;
+    n = (size_t)(end - fields);
+    while (n > 0 && (fields[n - 1u] == '\n' || fields[n - 1u] == '\r'))
+        n--;
+    f = calloc(1, sizeof *f);
+    if (f == NULL || n >= sizeof f->fp.plan) {
+        free(f);
+        return;
+    }
+    f->db = v2s_db(v);
+    f->fp.cid = s->cid;
+    f->fp.session_id = (long long)s->id;
+    v2s_strcpy(f->fp.callsign, sizeof f->fp.callsign, s->label);
+    memcpy(f->fp.plan, fields, n);
+    f->fp.plan[n] = '\0';
+    f->now = v2s_unix_ms(v) / 1000;
+    f->op = 0;
+    f->j.run = fp_run;
+    f->j.done = free_done;
+    v2s_submit(v, &f->j);
+}
+
+void v2s_fp_forget(v2s_sess *s)
+{
+    fp_job *f;
+    if (s->fp == NULL)
+        return;
+    f = calloc(1, sizeof *f);
+    if (f == NULL)
+        return;
+    f->db = v2s_db(s->srv);
+    f->fp.session_id = (long long)s->id;
+    f->op = 1;
+    f->j.run = fp_run;
+    f->j.done = free_done;
+    v2s_submit(s->srv, &f->j);
+}
+
+void v2s_fp_resume(v2s_sess *s)
+{
+    fp_job *f;
+    if (s->fp != NULL)
+        return;
+    f = calloc(1, sizeof *f);
+    if (f == NULL)
+        return;
+    f->db = v2s_db(s->srv);
+    f->fp.session_id = (long long)s->id;
+    f->session = s->id;
+    f->op = 2;
+    f->j.run = fp_run;
+    f->j.done = fp_got;
+    v2s_submit(s->srv, &f->j);
+}
