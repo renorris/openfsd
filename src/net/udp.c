@@ -276,7 +276,10 @@ int udp_recv_batch(udp_sock *u, udp_msg *m, int n)
         if (from_sockaddr(&m[out].addr, &ss[i]) != 0)
             continue;
         if (out != i) {
-            /* Keep the datagram with its slot's buffer: move the bytes. */
+            /* An earlier one was dropped: move the bytes down into the
+             * next free slot (whose buffer may be smaller). */
+            if (mh[i].msg_len > m[out].cap)
+                continue;
             memmove(m[out].buf, m[i].buf, mh[i].msg_len);
         }
         m[out].len = mh[i].msg_len;
@@ -343,9 +346,25 @@ int udp_recv_batch(udp_sock *u, udp_msg *m, int n)
         int e;
         attempts++;
 #ifdef _WIN32
+        /* too long fails with WSAEMSGSIZE (below) */
         got = recvfrom(u->fd, (char *)m[out].buf, (int)m[out].cap, 0, (struct sockaddr *)&ss, &sl);
 #else
-        got = (long)recvfrom(u->fd, m[out].buf, m[out].cap, 0, (struct sockaddr *)&ss, &sl);
+        {
+            /* recvfrom silently cuts a datagram longer than the buffer;
+             * recvmsg says so (MSG_TRUNC), and it is dropped. */
+            struct msghdr mh;
+            struct iovec iov;
+            memset(&mh, 0, sizeof mh);
+            iov.iov_base = m[out].buf;
+            iov.iov_len = m[out].cap;
+            mh.msg_name = &ss;
+            mh.msg_namelen = sl;
+            mh.msg_iov = &iov;
+            mh.msg_iovlen = 1;
+            got = (long)recvmsg(u->fd, &mh, 0);
+            if (got >= 0 && (mh.msg_flags & MSG_TRUNC))
+                continue;
+        }
 #endif
         if (got < 0) {
             e = (int)sock_errno();

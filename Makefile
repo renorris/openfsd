@@ -8,7 +8,8 @@
 #   make sim        Raft simulation sweep (SIM_SEEDS, SIM_STEPS, SIM_START)
 #   make bench      ranging and broadcast benchmark (BENCH_ARGS="pilots controllers event%")
 #   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
-#   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds])
+#   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds],
+#                         or server/client on two machines)
 #   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
 #   make windows    cross-compile openfsd.exe with mingw-w64
 #   make motion-replay   build the v2 motion replay tool (tools/motion-replay.c)

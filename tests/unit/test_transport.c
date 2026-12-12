@@ -585,6 +585,38 @@ static void test_datagram_priority(void)
     T_EQ_INT(p.ca.acked, 4);
     T_EQ_INT(p.ca.lost, 2);
     pair_free(&p);
+
+    T_CASE("datagram queue grows to its slot limit and reports every datagram once");
+    {
+        int accepted = 0, refused = 0;
+        pair_init(&p, 12);
+        pair_start(&p, 0);
+        pair_connect(&p);
+        sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+        /* 64 live; each later one evicts the oldest, whose slot stays
+         * until its LOST is reported, so the queue fills all 128 slots */
+        for (i = 0; i < 200; i++) {
+            if (tp_conn_queue_datagram(p.cc, 1, body, 4, 1, (uint64_t)(1000 + i)) == 0)
+                accepted++;
+            else
+                refused++;
+        }
+        T_EQ_INT(accepted, 128);
+        T_EQ_INT(refused, 72);
+        T_EQ_INT(p.ca.lost, 0);
+        sim_run(&p.s, p.s.now + 2 * SEC, NULL, NULL);
+        T_ASSERT(p.ca.lost >= 64); /* the 64 evicted (plus any the sent packets lost) */
+        T_EQ_INT(p.ca.acked + p.ca.lost, accepted);
+        for (i = 0; i < accepted; i++)
+            if (p.ca.dg_state[1000 + i] != 1 && p.ca.dg_state[1000 + i] != 2)
+                break;
+        T_EQ_INT(i, accepted); /* each exactly once */
+        /* empty again: it starts small next time */
+        T_EQ_INT(tp_conn_queue_datagram(p.cc, 1, body, 4, 1, 5000), 0);
+        sim_run(&p.s, p.s.now + 2 * SEC, NULL, NULL);
+        T_EQ_INT(p.ca.acked + p.ca.lost, accepted + 1);
+        pair_free(&p);
+    }
 }
 
 /* ---- replay, spoofing, amplification ------------------------------------------------------ */

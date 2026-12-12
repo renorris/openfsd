@@ -640,8 +640,8 @@ static void test_malformed(void)
     v2_state_rec rec;
 
     T_CASE("v2 STATE: header");
-    T_EQ_INT(v2_state_open(&rd, b, 0), -1);
     memset(b, 0, sizeof b);
+    T_EQ_INT(v2_state_open(&rd, b, 0), -1);
     T_EQ_INT(v2_state_open(&rd, b, 4), -1);
     T_EQ_INT(v2_state_open(&rd, b, 5), -1); /* no records */
 

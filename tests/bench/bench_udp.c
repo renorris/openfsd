@@ -6,23 +6,41 @@
  *   bench_udp udp [conns] [seconds]   the same over 127.0.0.1 through the
  *                                     event loop and the UDP driver, one thread
  *
- * Every client connection queues one 100-byte datagram per millisecond; the
- * server acknowledges. Reported: datagram packets the server received per
- * second of wall time and the CPU cost per packet on each side (mem mode).
- * Single-threaded; keep runs short on a workstation.
+ * Two machines (or two shells), the server first:
+ *
+ *   bench_udp server BIND PORT THREADS SECONDS
+ *       THREADS loop threads, each with its own SO_REUSEPORT socket on PORT
+ *       and its own endpoint (the kernel spreads clients over the sockets by
+ *       address hash). The static key is fixed, so clients need no key file.
+ *   bench_udp client HOST PORT THREADS CONNS RATE SECONDS
+ *       THREADS loop threads with CONNS connections each; every connection
+ *       queues RATE 100-byte datagrams per second.
+ *
+ * The server prints what each loop thread received and the thread's CPU
+ * time (user + system: recvmmsg, decrypt, frames, acks, sendmmsg), so
+ * datagrams per CPU-second is the per-core rate; on Linux it also prints
+ * the machine's CPU use (softirq included), since the kernel's receive
+ * path partly runs outside the loop threads.
+ *
+ * In mem mode every client connection queues one 100-byte datagram per
+ * millisecond of simulated time and the server acknowledges; each side's
+ * work is timed separately. Keep runs short on a workstation.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "core/log.h"
 #include "core/slice.h"
+#include "core/thread.h"
 #include "net/loop.h"
 #include "net/udp.h"
 #include "transport/driver.h"
 #include "transport/transport.h"
 
 #define DGRAM_BYTES 100
+#define CHUNK 256 /* mem mode: packets moved per send/receive phase */
 
 typedef struct {
     tp_conn **conns;
@@ -41,6 +59,15 @@ static void on_event(void *ud, const tp_event *ev)
     case TP_EV_DATAGRAM: s->dgrams_rx++; break;
     case TP_EV_DGRAM_ACKED: s->acked++; break;
     case TP_EV_DGRAM_LOST: s->lost++; break;
+    case TP_EV_CLOSED: {
+        size_t i;
+        for (i = 0; i < s->n; i++)
+            if (s->conns[i] == ev->conn) {
+                s->conns[i] = s->conns[--s->n];
+                break;
+            }
+        break;
+    }
     default: break;
     }
 }
@@ -53,31 +80,57 @@ static tp_endpoint *make(side *s, const noise_keypair *kp, int server, uint64_t 
     c.accept_incoming = server;
     c.handshake_rate = 1e9;
     c.handshake_burst = 1e9;
-    c.max_conns = 100000;
-    c.max_half_open = 100000;
+    c.max_conns = 200000;
+    c.max_half_open = 200000;
     c.budget_bytes_per_s = 64u * 1024u * 1024u;
     c.on_event = on_event;
     c.ud = s;
     return tp_endpoint_new(&c, now);
 }
 
+static double thread_cpu_s(void)
+{
+#ifdef CLOCK_THREAD_CPUTIME_ID
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0)
+        return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+#endif
+    return 0.0;
+}
+
+/* ---- in memory ------------------------------------------------------------ */
+
 static const tp_addr SRV = {4, {127, 0, 0, 1}, 1}, CLI = {4, {127, 0, 0, 2}, 2};
 
-static uint64_t move(tp_endpoint *from, tp_endpoint *to, const tp_addr *src, uint64_t now, uint64_t *ns)
+static uint8_t chunk_pkt[CHUNK][V2_MAX_PACKET];
+static size_t chunk_len[CHUNK];
+
+/* Move everything `from` has to `to`, CHUNK packets at a time, timing the
+ * sender's and the receiver's work separately. */
+static uint64_t move(tp_endpoint *from, tp_endpoint *to, const tp_addr *src, uint64_t now, uint64_t *ns_send,
+                     uint64_t *ns_recv)
 {
-    static uint8_t pkt[V2_MAX_PACKET];
-    uint64_t n = 0, t0 = (uint64_t)loop_now_us(), t1;
+    uint64_t n = 0;
     for (;;) {
-        tp_addr dst;
-        size_t len = tp_endpoint_send(from, now, pkt, sizeof pkt, &dst);
-        if (len == 0)
-            break;
-        tp_endpoint_receive(to, now, src, pkt, len);
-        n++;
+        size_t k = 0, i;
+        uint64_t t0 = (uint64_t)loop_now_us(), t1, t2;
+        while (k < CHUNK) {
+            tp_addr dst;
+            chunk_len[k] = tp_endpoint_send(from, now, chunk_pkt[k], V2_MAX_PACKET, &dst);
+            if (chunk_len[k] == 0)
+                break;
+            k++;
+        }
+        t1 = (uint64_t)loop_now_us();
+        for (i = 0; i < k; i++)
+            tp_endpoint_receive(to, now, src, chunk_pkt[i], chunk_len[i]);
+        t2 = (uint64_t)loop_now_us();
+        *ns_send += (t1 - t0) * 1000u;
+        *ns_recv += (t2 - t1) * 1000u;
+        n += k;
+        if (k < CHUNK)
+            return n;
     }
-    t1 = (uint64_t)loop_now_us();
-    *ns += (t1 - t0) * 1000u;
-    return n;
 }
 
 static int bench_mem(size_t conns, double seconds)
@@ -86,7 +139,8 @@ static int bench_mem(size_t conns, double seconds)
     side ss, cs;
     tp_endpoint *srv, *cli;
     tp_peer peer;
-    uint64_t now = 1000000000ull, start, c2s = 0, s2c = 0, ns_c = 0, ns_s = 0, q0, elapsed;
+    uint64_t now = 1000000000ull, start, c2s = 0, s2c = 0, q0, elapsed;
+    uint64_t cli_tx = 0, srv_rx = 0, srv_tx = 0, cli_rx = 0, srv_timer = 0, t;
     size_t i;
     static const uint8_t body[DGRAM_BYTES];
     memset(&ss, 0, sizeof ss);
@@ -107,9 +161,9 @@ static int bench_mem(size_t conns, double seconds)
         if (tp_endpoint_connect(cli, now, &peer, 1, "bench", 5, NULL, 0, NULL) == NULL)
             return 1;
     while (cs.n < conns || ss.n < conns) {
-        uint64_t dummy = 0;
-        move(cli, srv, &CLI, now, &dummy);
-        move(srv, cli, &SRV, now, &dummy);
+        uint64_t d1 = 0, d2 = 0;
+        move(cli, srv, &CLI, now, &d1, &d2);
+        move(srv, cli, &SRV, now, &d1, &d2);
         now += 1000;
         tp_endpoint_on_timeout(srv, now);
         tp_endpoint_on_timeout(cli, now);
@@ -120,21 +174,27 @@ static int bench_mem(size_t conns, double seconds)
     do {
         for (i = 0; i < cs.n; i++)
             tp_conn_queue_datagram(cs.conns[i], 1, body, sizeof body, 0, i);
-        c2s += move(cli, srv, &CLI, now, &ns_c);
-        s2c += move(srv, cli, &SRV, now, &ns_s);
+        c2s += move(cli, srv, &CLI, now, &cli_tx, &srv_rx);
+        s2c += move(srv, cli, &SRV, now, &srv_tx, &cli_rx);
         now += 1000;
+        t = (uint64_t)loop_now_us();
         tp_endpoint_on_timeout(srv, now);
+        srv_timer += ((uint64_t)loop_now_us() - t) * 1000u;
         tp_endpoint_on_timeout(cli, now);
         elapsed = (uint64_t)loop_now_us() - start;
     } while ((double)elapsed < seconds * 1e6);
-    printf("mem: %llu packets client->server, %llu server->client in %.2f s wall\n", (unsigned long long)c2s,
-           (unsigned long long)s2c, (double)elapsed / 1e6);
-    printf("mem: %.0f packets/s through the pair (one thread doing both sides)\n",
-           (double)(c2s + s2c) / ((double)elapsed / 1e6));
+    printf("mem: %llu packets client->server, %llu server->client (acks) in %.2f s wall\n",
+           (unsigned long long)c2s, (unsigned long long)s2c, (double)elapsed / 1e6);
     printf("mem: server received %llu datagrams; client saw %llu acked, %llu lost\n",
            (unsigned long long)ss.dgrams_rx, (unsigned long long)cs.acked, (unsigned long long)cs.lost);
-    printf("mem: cost per client packet (client send + server receive) %.0f ns; per server packet %.0f ns\n",
-           c2s ? (double)ns_c / (double)c2s : 0.0, s2c ? (double)ns_s / (double)s2c : 0.0);
+    printf("mem: ns per packet: client send %.0f, server receive %.0f, server send (ack) %.0f, client receive %.0f\n",
+           c2s ? (double)cli_tx / (double)c2s : 0.0, c2s ? (double)srv_rx / (double)c2s : 0.0,
+           s2c ? (double)srv_tx / (double)s2c : 0.0, s2c ? (double)cli_rx / (double)s2c : 0.0);
+    {
+        double srv_ns = (double)(srv_rx + srv_tx + srv_timer);
+        printf("mem: server endpoint (receive + acks + timers): %.0f ns per client packet = %.0f packets/s per core\n",
+               c2s ? srv_ns / (double)c2s : 0.0, srv_ns > 0 ? (double)c2s / (srv_ns / 1e9) : 0.0);
+    }
     tp_endpoint_free(cli);
     tp_endpoint_free(srv);
     free(ss.conns);
@@ -142,7 +202,9 @@ static int bench_mem(size_t conns, double seconds)
     return 0;
 }
 
-static int bench_udp(size_t conns, double seconds)
+/* ---- one thread over loopback ------------------------------------------------ */
+
+static int bench_loopback(size_t conns, double seconds)
 {
     noise_keypair sk, ck;
     side ss, cs;
@@ -217,23 +279,296 @@ static int bench_udp(size_t conns, double seconds)
     return 0;
 }
 
+/* ---- two machines -------------------------------------------------------------- */
+
+/* Fixed server identity for benchmarks only. */
+static void bench_server_key(noise_keypair *kp)
+{
+    uint8_t priv[32];
+    memset(priv, 0x5a, sizeof priv);
+    noise_keypair_from_private(kp, priv);
+}
+
+typedef struct {
+    /* in */
+    int id, server;
+    const char *host;
+    uint16_t port;
+    size_t conns;
+    double rate, seconds;
+    /* out */
+    int err;
+    side s;
+    double cpu_s, active_s;
+    tp_driver_stats ds;
+    tp_endpoint_stats es;
+    uint64_t queued;
+} worker;
+
+static void server_thread(void *arg)
+{
+    worker *w = arg;
+    noise_keypair kp;
+    udp_sock u;
+    loop *l = loop_new();
+    tp_endpoint *ep;
+    tp_driver *d;
+    uint64_t start, end, first = 0, last = 0, prev_rx = 0;
+    double cpu0;
+    bench_server_key(&kp);
+    w->s.cap = w->conns;
+    w->s.conns = calloc(w->conns, sizeof *w->s.conns);
+    if (l == NULL || w->s.conns == NULL || udp_open(&u, w->host, w->port, UDP_REUSEPORT) != 0) {
+        w->err = 1;
+        return;
+    }
+    ep = make(&w->s, &kp, 1, tp_driver_now());
+    d = ep ? tp_driver_new(l, u, ep) : NULL;
+    if (d == NULL) {
+        w->err = 1;
+        return;
+    }
+    cpu0 = thread_cpu_s();
+    start = tp_driver_now();
+    end = start + (uint64_t)(w->seconds * 1e6);
+    while (tp_driver_now() < end) {
+        tp_driver_stats st;
+        loop_run_once(l, tp_driver_timeout_ms(d) < 100 ? tp_driver_timeout_ms(d) : 100);
+        tp_driver_service(d);
+        tp_driver_get_stats(d, &st);
+        if (st.rx_datagrams != prev_rx) {
+            if (first == 0)
+                first = tp_driver_now();
+            last = tp_driver_now();
+            prev_rx = st.rx_datagrams;
+        }
+    }
+    w->cpu_s = thread_cpu_s() - cpu0;
+    w->active_s = first ? (double)(last - first) / 1e6 : 0.0;
+    tp_driver_get_stats(d, &w->ds);
+    tp_endpoint_get_stats(ep, &w->es);
+    tp_driver_free(d);
+    tp_endpoint_free(ep);
+    loop_free(l);
+}
+
+static void client_thread(void *arg)
+{
+    worker *w = arg;
+    noise_keypair sk, ck;
+    udp_sock u;
+    tp_peer peer;
+    udp_addr ua;
+    loop *l = loop_new();
+    tp_endpoint *ep;
+    tp_driver *d;
+    uint64_t start, end, t0;
+    size_t i, next = 0;
+    double owed = 0.0;
+    static const uint8_t body[DGRAM_BYTES];
+    bench_server_key(&sk);
+    w->s.cap = w->conns;
+    w->s.conns = calloc(w->conns, sizeof *w->s.conns);
+    if (l == NULL || w->s.conns == NULL || noise_keypair_generate(&ck) != 0 ||
+        udp_addr_parse(&ua, w->host, w->port) != 0 ||
+        udp_open(&u, ua.family == 6 ? "::" : "0.0.0.0", 0, 0) != 0) {
+        w->err = 1;
+        return;
+    }
+    ep = make(&w->s, &ck, 0, tp_driver_now());
+    d = ep ? tp_driver_new(l, u, ep) : NULL;
+    if (d == NULL) {
+        w->err = 1;
+        return;
+    }
+    memset(&peer, 0, sizeof peer);
+    tp_addr_from_udp(&peer.addr, &ua);
+    memcpy(peer.pub, sk.pub, 32);
+    start = tp_driver_now();
+    for (i = 0; i < w->conns; i++) {
+        tp_endpoint_connect(ep, tp_driver_now(), &peer, 1, "bench", 5, NULL, 0, NULL);
+        if (i % 64 == 63) {
+            loop_run_once(l, 0);
+            tp_driver_service(d);
+        }
+    }
+    while (w->s.n < w->conns && tp_driver_now() - start < 10000000u) {
+        loop_run_once(l, 1);
+        tp_driver_service(d);
+    }
+    if (w->id == 0)
+        printf("client: thread 0 has %lu/%lu connections after %.1f ms\n", (unsigned long)w->s.n,
+               (unsigned long)w->conns, (double)(tp_driver_now() - start) / 1000.0);
+    t0 = tp_driver_now();
+    end = t0 + (uint64_t)(w->seconds * 1e6);
+    for (;;) {
+        uint64_t now = tp_driver_now();
+        size_t due;
+        if (now >= end)
+            break;
+        owed += (double)w->s.n * w->rate * (double)(now - t0) / 1e6;
+        t0 = now;
+        due = (size_t)owed;
+        owed -= (double)due;
+        for (i = 0; i < due && w->s.n > 0; i++) {
+            if (next >= w->s.n)
+                next = 0;
+            if (tp_conn_queue_datagram(w->s.conns[next], 1, body, sizeof body, 0, w->queued) == 0)
+                w->queued++;
+            next++;
+        }
+        tp_driver_flush(d);
+        loop_run_once(l, 0);
+        tp_driver_service(d);
+    }
+    tp_driver_get_stats(d, &w->ds);
+    tp_endpoint_get_stats(ep, &w->es);
+    tp_driver_free(d);
+    tp_endpoint_free(ep);
+    loop_free(l);
+}
+
+#ifdef __linux__
+/* Busy and total jiffies over all CPUs (busy includes irq and softirq). */
+static int proc_stat(unsigned long long *busy, unsigned long long *total)
+{
+    unsigned long long v[8] = {0};
+    FILE *f = fopen("/proc/stat", "r");
+    int n;
+    if (f == NULL)
+        return -1;
+    n = fscanf(f, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6],
+               &v[7]);
+    fclose(f);
+    if (n != 8)
+        return -1;
+    *busy = v[0] + v[1] + v[2] + v[5] + v[6] + v[7];
+    *total = *busy + v[3] + v[4];
+    return 0;
+}
+#endif
+
+static int run_workers(int server, const char *host, uint16_t port, int threads, size_t conns, double rate,
+                       double seconds)
+{
+    worker *w = calloc((size_t)threads, sizeof *w);
+    thread_t *th = calloc((size_t)threads, sizeof *th);
+    int i, err = 0;
+    uint64_t rx = 0, tx = 0, frames = 0, txb = 0, blocked = 0, queued = 0, acked = 0, lost = 0, t0;
+    double cpu = 0.0, wall;
+#ifdef __linux__
+    unsigned long long b0 = 0, tot0 = 0, b1 = 0, tot1 = 0;
+    (void)proc_stat(&b0, &tot0);
+#endif
+    if (w == NULL || th == NULL || sock_global_init() != 0)
+        return 1;
+    t0 = tp_driver_now();
+    for (i = 0; i < threads; i++) {
+        w[i].id = i;
+        w[i].server = server;
+        w[i].host = host;
+        w[i].port = port;
+        w[i].conns = conns;
+        w[i].rate = rate;
+        w[i].seconds = seconds;
+        if (thread_start(&th[i], server ? server_thread : client_thread, &w[i]) != 0)
+            return 1;
+    }
+    for (i = 0; i < threads; i++)
+        thread_join(th[i]);
+    wall = (double)(tp_driver_now() - t0) / 1e6;
+    printf("%s: %.2f s wall\n", server ? "server" : "client", wall);
+#ifdef __linux__
+    (void)proc_stat(&b1, &tot1);
+#endif
+    for (i = 0; i < threads; i++) {
+        worker *x = &w[i];
+        err |= x->err;
+        rx += x->ds.rx_datagrams;
+        txb += x->ds.tx_batches;
+        blocked += x->ds.tx_blocked;
+        tx += x->ds.tx_datagrams;
+        frames += x->s.dgrams_rx;
+        queued += x->queued;
+        acked += x->s.acked;
+        lost += x->s.lost;
+        cpu += x->cpu_s;
+        if (server)
+            printf("server[%d]: %llu datagrams in (%.1f per recvmmsg), %llu out, %llu frames, %lu conns; "
+                   "cpu %.2f s over %.2f s active: %.0f datagrams per cpu-second\n",
+                   i, (unsigned long long)x->ds.rx_datagrams,
+                   x->ds.rx_batches ? (double)x->ds.rx_datagrams / (double)x->ds.rx_batches : 0.0,
+                   (unsigned long long)x->ds.tx_datagrams, (unsigned long long)x->s.dgrams_rx,
+                   (unsigned long)x->es.conns, x->cpu_s, x->active_s,
+                   x->cpu_s > 0 ? (double)x->ds.rx_datagrams / x->cpu_s : 0.0);
+    }
+    if (server) {
+        printf("server: %d threads, %llu datagrams in, %llu out, %llu datagram frames; loop threads used %.2f "
+               "cpu-s: %.0f datagrams in per loop-thread cpu-second\n",
+               threads, (unsigned long long)rx, (unsigned long long)tx, (unsigned long long)frames, cpu,
+               cpu > 0 ? (double)rx / cpu : 0.0);
+#ifdef __linux__
+        if (tot1 > tot0) {
+            double ncpu = (double)thread_cpu_count();
+            double busy_cpu_s = (double)(b1 - b0) / (double)(tot1 - tot0) * ncpu * wall;
+            printf("server: whole machine busy %.2f cpu-s of %.0f (softirq included): %.0f datagrams in per "
+                   "machine cpu-second\n",
+                   busy_cpu_s, ncpu * wall, busy_cpu_s > 0 ? (double)rx / busy_cpu_s : 0.0);
+        }
+#endif
+    } else {
+        printf("client: %d threads x %lu conns, queued %llu datagrams (%.0f/s), sent %llu packets in %llu "
+               "sendmmsg (%llu blocked), %llu acked, %llu lost\n",
+               threads, (unsigned long)conns, (unsigned long long)queued, (double)queued / seconds,
+               (unsigned long long)tx, (unsigned long long)txb, (unsigned long long)blocked, (unsigned long long)acked,
+               (unsigned long long)lost);
+    }
+    for (i = 0; i < threads; i++)
+        free(w[i].s.conns);
+    free(w);
+    free(th);
+    return err;
+}
+
+static int arg_num(const char *s, int64_t lo, int64_t hi, int64_t *out)
+{
+    return slice_to_i64(slice_cstr(s), out) == 0 && *out >= lo && *out <= hi ? 0 : -1;
+}
+
 int main(int argc, char **argv)
 {
-    int64_t conns = 100, secs = 2;
+    int64_t conns = 100, secs = 2, port, threads, rate;
     const char *mode = argc > 1 ? argv[1] : "mem";
     log_set_level(LOG_WARN);
-    if (argc > 2 && (slice_to_i64(slice_cstr(argv[2]), &conns) != 0 || conns < 1 || conns > 10000)) {
+    if (strcmp(mode, "server") == 0) {
+        if (argc != 6 || arg_num(argv[3], 1, 65535, &port) || arg_num(argv[4], 1, 256, &threads) ||
+            arg_num(argv[5], 1, 3600, &secs)) {
+            fprintf(stderr, "usage: bench_udp server BIND PORT THREADS SECONDS\n");
+            return 2;
+        }
+        return run_workers(1, argv[2], (uint16_t)port, (int)threads, 200000, 0, (double)secs);
+    }
+    if (strcmp(mode, "client") == 0) {
+        if (argc != 8 || arg_num(argv[3], 1, 65535, &port) || arg_num(argv[4], 1, 256, &threads) ||
+            arg_num(argv[5], 1, 100000, &conns) || arg_num(argv[6], 1, 1000000, &rate) ||
+            arg_num(argv[7], 1, 3600, &secs)) {
+            fprintf(stderr, "usage: bench_udp client HOST PORT THREADS CONNS RATE SECONDS\n");
+            return 2;
+        }
+        return run_workers(0, argv[2], (uint16_t)port, (int)threads, (size_t)conns, (double)rate, (double)secs);
+    }
+    if (argc > 2 && arg_num(argv[2], 1, 10000, &conns)) {
         fprintf(stderr, "bench_udp: conns 1..10000\n");
         return 2;
     }
-    if (argc > 3 && (slice_to_i64(slice_cstr(argv[3]), &secs) != 0 || secs < 1 || secs > 60)) {
+    if (argc > 3 && arg_num(argv[3], 1, 60, &secs)) {
         fprintf(stderr, "bench_udp: seconds 1..60\n");
         return 2;
     }
     if (strcmp(mode, "mem") == 0)
         return bench_mem((size_t)conns, (double)secs);
     if (strcmp(mode, "udp") == 0)
-        return bench_udp((size_t)conns, (double)secs);
-    fprintf(stderr, "usage: bench_udp mem|udp [conns] [seconds]\n");
+        return bench_loopback((size_t)conns, (double)secs);
+    fprintf(stderr, "usage: bench_udp mem|udp [conns] [seconds] | server ... | client ...\n");
     return 2;
 }
