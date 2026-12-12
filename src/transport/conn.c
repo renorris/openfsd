@@ -31,6 +31,7 @@ static void dgq_free_all(tp_conn *c)
             free(c->dgq[i].data);
     free(c->dgq);
     c->dgq = NULL;
+    c->dgq_cap = 0;
     c->ndgq = c->nlive = c->dgq_bytes = 0;
 }
 
@@ -276,6 +277,7 @@ static void dgq_flush_dropped(tp_conn *c)
         if (c->ndgq == 0) {
             free(c->dgq);
             c->dgq = NULL;
+            c->dgq_cap = 0;
         }
         for (i = 0; i < nl; i++)
             emit_dgram(c, TP_EV_DGRAM_LOST, TP_PN_NONE, lost[i]);
@@ -339,11 +341,6 @@ int tp_conn_queue_datagram(tp_conn *c, uint8_t type, const void *body, size_t le
     if (c == NULL || !alive(c) || len > TP_MAX_DATAGRAM)
         return -1;
     ep = c->ep;
-    if (c->dgq == NULL) {
-        c->dgq = calloc(TP_DGQ_SLOTS, sizeof *c->dgq);
-        if (c->dgq == NULL)
-            return -1;
-    }
     /* Make room: drop the least important (possibly this one). */
     while (c->nlive > 0 && (c->nlive >= TP_DGQ_MAX || c->dgq_bytes + len > ep->cfg.dgram_queue_bytes)) {
         size_t v = dgq_victim(c);
@@ -353,6 +350,19 @@ int tp_conn_queue_datagram(tp_conn *c, uint8_t type, const void *body, size_t le
     }
     if (c->ndgq >= TP_DGQ_SLOTS)
         return -1; /* only reported drops occupy the slots; cannot even record */
+    if (c->ndgq == c->dgq_cap) {
+        /* Start small and double: the queue usually holds a datagram or
+         * two and is freed whenever it empties. */
+        size_t ncap = c->dgq_cap ? 2u * c->dgq_cap : TP_DGQ_FIRST;
+        tp_dgq *nq;
+        if (ncap > TP_DGQ_SLOTS)
+            ncap = TP_DGQ_SLOTS;
+        nq = realloc(c->dgq, ncap * sizeof *nq);
+        if (nq == NULL)
+            return -1;
+        c->dgq = nq;
+        c->dgq_cap = ncap;
+    }
     d = &c->dgq[c->ndgq++];
     memset(d, 0, sizeof *d);
     d->cookie = cookie;

@@ -87,6 +87,7 @@ enum {
 #define TP_RECV_RANGES 64u
 #define TP_DGQ_MAX 64u   /* live queued datagrams */
 #define TP_DGQ_SLOTS 128u /* plus dropped ones awaiting their LOST event */
+#define TP_DGQ_FIRST 8u   /* slots allocated when the queue becomes non-empty */
 #define TP_SENT_MIN 8u
 #define TP_SENT_MAX 1024u
 #define TP_DGREC_MAX 4096u
@@ -163,8 +164,8 @@ struct tp_conn {
     int has_rtt;
 
     /* datagrams */
-    tp_dgq *dgq; /* TP_DGQ_SLOTS entries, allocated while anything is queued */
-    size_t ndgq, nlive, dgq_bytes;
+    tp_dgq *dgq; /* dgq_cap (<= TP_DGQ_SLOTS) entries, allocated while anything is queued */
+    size_t ndgq, dgq_cap, nlive, dgq_bytes;
     uint64_t *dgrec;
     uint32_t dgrec_cap;
     uint64_t dg_next, dg_floor;
