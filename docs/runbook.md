@@ -139,10 +139,10 @@ kick or ban it in the web interface. One broken client: nothing to do on the ser
 **Meaning.** Many FSD connections were refused for the per-address limit (`--fsd-max-per-ip`,
 16).
 
-**Check.** The refusals are logged only at `--log-level debug` ("too many connections from
-this address"); without it, count connections per address on the host
-(`ss -tn state established '( sport = :6809 )'`). Is it an event venue or a club behind NAT, or
-one host opening connections in a loop?
+**Check.** The log's `fsd: refused ADDRESS: too many connections from this address` lines (info,
+at most 10 every 10 s, then a count of the rest) name the addresses; count connections per
+address on the host (`ss -tn state established '( sport = :6809 )'`). Is it an event venue or a
+club behind NAT, or one host opening connections in a loop?
 
 **Act.** Shared NAT: raise `--fsd-max-per-ip` for the event. Abuse: block the address in the
 firewall.
@@ -307,6 +307,32 @@ receive path is the cause. Does the number of sessions grow (real users) or not 
 spoofed addresses is stopped by the cookie and costs little; from real addresses, block them in
 the firewall. Receive path: see [OpenfsdV2ReceiveDrops](#openfsdv2receivedrops).
 
+### OpenfsdV2SessionsNearLimit
+
+**Meaning.** v2 sessions online have been above 90 % of `--v2-max-sessions` (20000) for 5
+minutes. At the limit new logins get `SERVER_FULL`; resumes of sessions still online go through.
+
+**Check.** Is it real load (`openfsd_v2_sessions` by role, a scheduled event) or many sessions
+from few addresses (`openfsd_v2_refused_total{reason="per_ip"}`)? Loop lag and the tick time
+(`openfsd_v2_tick_seconds`) say whether the machine has room.
+
+**Act.** If the machine has headroom, raise `--v2-max-sessions` and restart (one 8-CPU server
+held 33-57k in the capacity tests, see docs/v2-server.md). Otherwise add an edge.
+
+### OpenfsdV2PerIpRefusals
+
+**Meaning.** More than 50 v2 logins or new connections in 10 minutes were refused for the
+per-address session limit (`--v2-max-per-ip`, 16): `reason="per_ip"` at login,
+`reason="per_ip_handshake"` for new connections dropped before key work while an address
+already had twice the limit.
+
+**Check.** The log's `v2: login from ADDRESS ... refused: SERVER_FULL (Too many sessions from
+your address)` lines name the addresses. An event venue or club behind NAT, or one host opening
+sessions in a loop?
+
+**Act.** Shared NAT: raise `--v2-max-per-ip` for the event. Abuse: block the address in the
+firewall.
+
 ### OpenfsdV2ReceiveDrops
 
 **Meaning.** The kernel dropped v2 datagrams because a UDP receive queue was full (Linux).
@@ -345,10 +371,10 @@ release: a client bug.
 
 **Meaning.** More than one refused v2 login per second for 10 minutes.
 
-**Check.** Refused v2 logins are counted but not logged, so the metric cannot say who. Look
-at the firewall's per-address counters for UDP 6810, or capture briefly
-(`tcpdump -n -c 1000 udp port 6810`) to see which addresses open new connections. Per-address
-limiting (`--v2-logins-per-min`, 10) already applies.
+**Check.** The log's `v2: login from ADDRESS (cid N) refused: CODE (message)` lines (info, at
+most 10 every 10 s, then a count of the rest) name the addresses, accounts and reasons
+(`AUTH_FAILED`: wrong password; `SERVER_FULL`: a limit). Per-address limiting
+(`--v2-logins-per-min`, 10) already applies.
 
 **Act.** Block the addresses in the firewall if they are guessing. Password checks, FSD and v2
 together, are bounded (8 at once, `--auth-queue` waiting): past that, logins are refused as busy
@@ -360,7 +386,8 @@ going.
 **Meaning.** FSD logins are being refused by the per-address limit (`--fsd-logins-per-min`, 10)
 at more than one every 2 s.
 
-**Check.** The log's `login rate limit for ADDRESS` lines name them.
+**Check.** The log's `fsd: login from ADDRESS (CALLSIGN) refused: too many attempts from this
+address` lines (info, at most 10 every 10 s) name them.
 
 **Act.** Block an address that is guessing; behind shared NAT at an event, raise
 `--fsd-logins-per-min`.

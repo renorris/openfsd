@@ -48,6 +48,7 @@ struct v2s_sess {
     /* identity */
     char label[V2_LABEL_MAX + 1];
     int cid, rating, max_rating;
+    int asked_cid;           /* the LOGIN's cid, for logging a refusal before cid is set */
     uint8_t role;
     uint32_t sim_type, fsd_rev;
     uint8_t devkey_regs;    /* DEVICE_KEY_REGISTER messages this session sent (capped) */
@@ -197,6 +198,7 @@ struct v2srv {
     unsigned auth_inflight;  /* checks out: on the gate (waiting or running) or at the core */
     jobgate *gate;           /* cfg.auth_gate or own_gate */
     jobgate *own_gate;
+    log_limit login_log;     /* refused logins, at info */
     /* timers (ms on the endpoint clock) */
     uint32_t now_ms;
     uint64_t now_us;

@@ -287,6 +287,17 @@ static void render_v2(web *w, buf *b)
     prom_gauge1(b, "openfsd_v2_handshakes_pending", "New connections waiting for their key work.", (double)v.hs_pending);
     prom_counter1(b, "openfsd_v2_handshakes_shed_total",
                   "INITIALs dropped unanswered: handshake rate, queue full, or receive backlog.", v.hs_shed);
+    prom_head(b, "openfsd_v2_handshakes_dropped_total", "counter",
+              "INITIALs dropped unanswered, by reason: address_rate (the per-address handshake rate), limit (the "
+              "connection or half-open limit, or the hello refused), bad_cookie (a cookie not valid for the source "
+              "address), reply_budget (RETRY and VERSION replies over their budget). Total-rate and overload drops are "
+              "openfsd_v2_handshakes_shed_total; per-address session limits openfsd_v2_refused_total.");
+    labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "address_rate", v.hs_address_rate);
+    labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "limit", v.hs_refused);
+    labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "bad_cookie", v.hs_bad_cookie);
+    labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "reply_budget", v.hs_replies_dropped);
+    prom_gauge1(b, "openfsd_v2_max_sessions", "Configured limit of v2 sessions online (0 = none).",
+                (double)v.max_sessions);
     prom_counter1(b, "openfsd_v2_receive_overload_total",
                   "Receive passes that found the queues filling (new handshakes shed for a while).", v.rx_busy);
     prom_counter1(b, "openfsd_v2_receive_kernel_drops_total",

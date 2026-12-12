@@ -325,6 +325,11 @@ typedef struct {
     unsigned hs_threads;                  /* 0: handshakes on the loop thread */
     size_t hs_pending;                    /* key work out on them now */
     unsigned long long hs_shed;           /* INITIALs dropped: rate, queue full, or receive backlog */
+    unsigned long long hs_address_rate;   /* INITIALs dropped: the per-address handshake rate */
+    unsigned long long hs_refused;        /* INITIALs dropped: connection or half-open limit, or the hello refused */
+    unsigned long long hs_bad_cookie;     /* INITIALs with a cookie not valid for their address */
+    unsigned long long hs_replies_dropped;/* RETRY/VERSION replies not sent: their budget */
+    size_t max_sessions;                  /* the configured limit (0: none) */
     unsigned long long rx_busy;           /* receive passes that found the loop overloaded */
     unsigned long long rx_kernel_drops;   /* datagrams the kernel dropped for a full queue (Linux) */
     size_t rx_queued;                     /* bytes in the sockets' receive queues now (Linux) */

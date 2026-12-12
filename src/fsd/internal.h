@@ -288,6 +288,7 @@ struct fsd_server {
     jobgate *gate;
     jobgate *own_gate;
     log_limit busy_log;    /* logins refused busy */
+    log_limit addr_log;    /* connections refused: full, or too many from one address */
     unsigned metar_inflight;
     int stopping;
     int draining;

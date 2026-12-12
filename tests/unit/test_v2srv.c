@@ -25,7 +25,7 @@
 
 #define SEC 1000000ull
 #define MS 1000ull
-#define MAXC 12
+#define MAXC 28
 
 /* ---- harness --------------------------------------------------------------------------- */
 
@@ -377,13 +377,37 @@ static int send_text(tcl *from, uint8_t kind, uint64_t to, const char *text)
 
 /* ---- tests -------------------------------------------------------------------------------- */
 
+typedef struct {
+    int refusals;
+    int secret_seen;
+    char auth_failed[256];
+} login_log_seen;
+
+static void login_log_sink(void *ud, log_level lvl, const char *line)
+{
+    login_log_seen *ls = ud;
+    (void)lvl;
+    if (strstr(line, "wrong-s3cret") != NULL)
+        ls->secret_seen = 1;
+    if (strstr(line, "v2: login from ") == NULL)
+        return;
+    ls->refusals++;
+    if (strstr(line, "AUTH_FAILED") != NULL)
+        snprintf(ls->auth_failed, sizeof ls->auth_failed, "%s", line);
+}
+
 static void test_login(void)
 {
     h2 h;
     tcl *ok, *bad, *susp, *ban, *pin, *badlabel;
     uint8_t wrong[32];
     store_ban b;
+    login_log_seen ls;
+    log_level was = log_get_level();
     T_CASE("v2srv login");
+    memset(&ls, 0, sizeof ls);
+    log_set_sink(login_log_sink, &ls);
+    log_set_level(LOG_INFO);
     h_init(&h, 1);
     memset(&b, 0, sizeof b);
     snprintf(b.kind, sizeof b.kind, "cid");
@@ -392,7 +416,7 @@ static void test_login(void)
     T_EQ_INT(store_ban_add(h.db, &b), 0);
     memset(wrong, 0x5a, sizeof wrong);
     ok = h_client(&h, 1004, "pw", "DLH123", V2_ROLE_PILOT, 1);
-    bad = h_client(&h, 1004, "nope", "DLH124", V2_ROLE_PILOT, 1);
+    bad = h_client(&h, 1004, "wrong-s3cret", "DLH124", V2_ROLE_PILOT, 1);
     susp = h_client(&h, 1002, "pw", "DLH125", V2_ROLE_PILOT, 1);
     ban = h_client(&h, 1003, "pw", "DLH126", V2_ROLE_PILOT, 1);
     pin = h_client_key(&h, 1004, "pw", "DLH127", V2_ROLE_PILOT, 1, wrong);
@@ -423,6 +447,14 @@ static void test_login(void)
         T_ASSERT(st.login_failures >= 3);
     }
     h_free(&h);
+    log_set_sink(NULL, NULL);
+    log_set_level(was);
+
+    T_CASE("v2srv refused logins are logged at info, without what was sent");
+    T_ASSERT(ls.refusals >= 3);
+    T_ASSERT(strstr(ls.auth_failed, "(cid 1004) refused: AUTH_FAILED") != NULL);
+    T_ASSERT(strstr(ls.auth_failed, "10.0.1.") != NULL);
+    T_EQ_INT(ls.secret_seen, 0);
 }
 
 static int tier_seen(const tcl *t, int tier)
@@ -1056,6 +1088,20 @@ static void test_session_limits(void)
     run_for(&h, 2 * SEC);
     v2srv_get_stats(h.v, &st);
     T_EQ_INT((long long)st.sessions, 2);
+    h_free(&h);
+
+    T_CASE("v2srv handshake drops per address are counted");
+    h_init(&h, 17);
+    h.cfg.max_per_ip = 0; /* only the transport's handshake rate (10/s, burst 20) */
+    h_restart(&h);
+    client_ip = &nat;
+    for (i = 0; i < 26; i++)
+        (void)h_client(&h, 1004 + (i % 3), "pw", "MANY", V2_ROLE_PILOT, 1);
+    client_ip = NULL;
+    run_for(&h, 1 * SEC);
+    v2srv_get_stats(h.v, &st);
+    T_ASSERT(st.hs_address_rate >= 1);
+    T_EQ_INT((long long)st.max_sessions, V2SRV_MAX_SESSIONS_DEFAULT);
     h_free(&h);
 }
 

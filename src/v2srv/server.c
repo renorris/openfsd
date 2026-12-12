@@ -268,6 +268,22 @@ void v2s_fatal(v2s_sess *s, uint8_t code, uint32_t ref_type, const char *message
 static void login_fail(v2s_sess *s, uint8_t code, const char *message)
 {
     v2_msg m;
+    const char *name = v2_error_name(code);
+    char who[48];
+    int cid = s->cid > 0 ? s->cid : s->asked_cid;
+    who[0] = '\0';
+    if (cid > 0) {
+        size_t n;
+        v2s_strcpy(who, sizeof who, " (cid ");
+        n = v2s_putu(who, sizeof who, strlen(who), (unsigned long long)cid, 10);
+        if (n + 2u <= sizeof who) {
+            who[n++] = ')';
+            who[n] = '\0';
+        }
+    }
+    /* Who was refused and why, never what they sent: no secrets. */
+    log_limited_info(&s->srv->login_log, v2s_wall_ms(s->srv), "v2: login from %s%s refused: %s (%s)", s->ip, who,
+                     name ? name : "error", message);
     v2_msg_init(&m, V2_MSG_LOGIN_RESULT);
     m.u.login_result.result = code;
     m.u.login_result.message = slice_cstr(message);
@@ -1110,6 +1126,7 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, V2_MSG_LOGIN, "Already logged in");
         return;
     }
+    s->asked_cid = lg->cid <= 0x7fffffff ? (int)lg->cid : 0;
     if (v->draining || v->stopping) {
         login_fail(s, V2_EC_SERVER_FULL, "Server shutting down");
         return;
@@ -1880,6 +1897,11 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     out->rx_sockets = v->rx_sockets;
     out->hs_pending = es.hs_pending;
     out->hs_shed = es.rx_shed;
+    out->hs_address_rate = es.rx_rate_limited;
+    out->hs_refused = es.rx_refused;
+    out->hs_bad_cookie = es.rx_bad_cookie;
+    out->hs_replies_dropped = es.stateless_dropped;
+    out->max_sessions = v->cfg.max_sessions;
     if (v->drv) {
         tp_driver_stats ds;
         tp_driver_get_stats(v->drv, &ds);

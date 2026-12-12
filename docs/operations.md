@@ -154,6 +154,8 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_core_logins_total{result="checked"\|"busy"}` | counter | a core: logins its edges forwarded, checked or answered busy |
 | `openfsd_v2_handshake_threads`, `openfsd_v2_handshakes_pending` | gauge | threads for new connections' key work, connections waiting for it |
 | `openfsd_v2_handshakes_shed_total` | counter | INITIALs dropped unanswered (rate, queue full, receive backlog); clients retry |
+| `openfsd_v2_handshakes_dropped_total{reason="address_rate"\|"limit"\|"bad_cookie"\|"reply_budget"}` | counter | INITIALs dropped for the per-address handshake rate, the connection or half-open limit (or a refused hello), a cookie not valid for the address; RETRY and VERSION replies not sent over their budget |
+| `openfsd_v2_max_sessions` | gauge | `--v2-max-sessions` (0 = none) |
 | `openfsd_v2_receive_overload_total` | counter | receive passes that found the queues filling, so new handshakes were shed for 200 ms |
 | `openfsd_v2_receive_kernel_drops_total` | counter | datagrams the kernel dropped for a full receive queue (Linux) |
 | `openfsd_v2_receive_sockets` | gauge | UDP sockets the v2 port is read from |

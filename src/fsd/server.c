@@ -526,12 +526,14 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         a = addr_lookup(srv->addrs, ip, (double)srv->cfg.login_burst);
         if (a == NULL || (srv->cfg.max_clients && srv->n_clients >= srv->cfg.max_clients)) {
             srv->st.refused_full++;
+            log_limited_info(&srv->addr_log, loop_now_ms(), "fsd: refused %s: server full", ip);
             refuse(c, "Server full");
             continue;
         }
         if (srv->cfg.max_clients_per_ip && a->conns >= srv->cfg.max_clients_per_ip) {
             srv->st.refused_per_ip++;
-            log_debug("fsd: refused %s: too many connections from this address", ip);
+            log_limited_info(&srv->addr_log, loop_now_ms(), "fsd: refused %s: too many connections from this address",
+                             ip);
             refuse(c, "Too many connections from your address");
             continue;
         }
@@ -813,7 +815,8 @@ static void handle_add(session *s, const fsd_packet *p)
     if (srv->cfg.login_burst && s->addr &&
         !addr_login_take(s->addr, loop_now_ms(), (double)srv->cfg.login_burst, (double)srv->cfg.login_per_minute)) {
         srv->st.login_rate_limited++;
-        log_warn("fsd: login rate limit for %s (%s)", s->ip, s->callsign);
+        log_limited_info(&srv->addr_log, loop_now_ms(),
+                         "fsd: login from %s (%s) refused: too many attempts from this address", s->ip, s->callsign);
         sess_fail(s, FSD_ERR_SERVER_FULL, "Too many login attempts from your address; try again later");
         return;
     }

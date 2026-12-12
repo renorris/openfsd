@@ -36,13 +36,13 @@ per address count IPv6 addresses per /64.
 |---|---|---|---|---|
 | Datagram size | 1200 bytes | const `V2_MAX_PACKET` (`src/v2/packet.h`) | `src/transport/endpoint.c:tp_endpoint_receive` | dropped |
 | INITIAL size, token | exactly 1200; token ≤ 64 | const `V2_INITIAL_SIZE`, `V2_MAX_TOKEN` | `src/v2/packet.c:v2_parse_header` | dropped |
-| Address check before any key work | a cookie bound to the address, secret rotated every 60 s | const `cookie_rotate_us` | `src/transport/endpoint.c:server_initial` | RETRY (smaller than the INITIAL, so no amplification) |
-| Handshakes per address | 10/s, burst 20 | const `handshake_rate`; `--v2-logins-per-min 0` lifts it (load tests only) | `src/transport/endpoint.c:rate_ok` | dropped (counted by the transport, not exported) |
+| Address check before any key work | a cookie bound to the address, secret rotated every 60 s | const `cookie_rotate_us` | `src/transport/endpoint.c:server_initial` | RETRY (smaller than the INITIAL, so no amplification); a bad cookie `openfsd_v2_handshakes_dropped_total{reason="bad_cookie"}`, replies over their budget `{reason="reply_budget"}` |
+| Handshakes per address | 10/s, burst 20 | const `handshake_rate`; `--v2-logins-per-min 0` lifts it (load tests only) | `src/transport/endpoint.c:rate_ok` | dropped; `openfsd_v2_handshakes_dropped_total{reason="address_rate"}` |
 | Handshakes in total | 500/s per handshake thread | `--v2-handshakes-per-s` (`OPENFSD_V2_HANDSHAKES_PER_S`, 0 = none) | `src/transport/endpoint.c:global_rate_ok` | dropped, the client retries; `openfsd_v2_handshakes_shed_total` |
 | Handshakes waiting for key work | 128 per handshake thread | const | `src/transport/endpoint.c:server_initial` | dropped; `openfsd_v2_handshakes_shed_total` |
 | Receive backlog | new handshakes paused for 200 ms when receive queues fill | const `BUSY_*` (`src/transport/driver.c`) | `src/transport/driver.c:rx_pressure` | INITIALs dropped; `openfsd_v2_receive_overload_total` |
-| Half-open connections | 1024 | const `max_half_open` | `src/transport/endpoint.c:server_initial` | dropped |
-| Connections | `--v2-max-sessions` + 1/8 + 64 (22,564 by default); 1,048,576 with no session limit | derived (`src/v2srv/server.c:v2srv_start`) | `src/transport/endpoint.c:server_initial` | dropped |
+| Half-open connections | 1024 | const `max_half_open` | `src/transport/endpoint.c:server_initial` | dropped; `openfsd_v2_handshakes_dropped_total{reason="limit"}` |
+| Connections | `--v2-max-sessions` + 1/8 + 64 (22,564 by default); 1,048,576 with no session limit | derived (`src/v2srv/server.c:v2srv_start`) | `src/transport/endpoint.c:server_initial` | dropped; `openfsd_v2_handshakes_dropped_total{reason="limit"}` |
 | Connections per address, before key work | twice `--v2-max-per-ip` sessions from the address (any state) | derived | `src/transport/endpoint.c:server_initial` → `src/v2srv/server.c:v2s_admit`; again at `on_accept` | dropped unanswered, the client retries; `openfsd_v2_refused_total{reason="per_ip_handshake"}` |
 | Handshake payload, resume blob | 600, 128 bytes | const `TP_MAX_HELLO`, `TP_MAX_RESUME` | `src/transport/endpoint.c:tp_hs_job_run` | connection killed |
 | Handshake must finish within; idle | 5 s; 10 s | const | `src/transport/conn.c:conn_on_timer` | closed |
@@ -155,13 +155,8 @@ Inputs that are not limited, or only loosely, at the time of writing:
 4. **HTTP bodies are buffered before routing.** Any request may carry up to 1 MiB, held until
    the request is complete (at most 10 s): about 1 GiB at 1024 connections. Behind a
    `--trusted-proxy` there is no per-address connection limit; the proxy must apply one.
-5. **Some drops are not exported.** The transport counts handshakes refused per address,
-   refusals at the half-open and connection limits, bad cookies and dropped stateless
-   replies, but `/metrics` exports only the total-rate and overload drops
-   (`openfsd_v2_handshakes_shed_total`). Pauses of the FSD input budget have no counter.
-   Per-connection loss and round-trip time are not exported either. Refused v2 logins are
-   counted (`openfsd_v2_login_failures_total`) but not logged, so their addresses are unknown;
-   FSD per-address refusals are logged only at `--log-level debug`.
+5. **Some drops are not exported.** Pauses of the FSD input budget have no counter.
+   Per-connection loss and round-trip time are not exported either.
 
 Note for operators: v2 resumes spend the per-address login allowance like logins, and a
 successful one gives nothing back. More than 10 reconnects a minute from one NAT address are

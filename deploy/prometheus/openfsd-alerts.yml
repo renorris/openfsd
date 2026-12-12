@@ -255,6 +255,28 @@ groups:
           description: "New connections are refused by the handshake rate limit, a full handshake queue or a receive backlog for 10 minutes. Short bursts during a reconnect storm are expected; clients retry."
           runbook: "docs/runbook.md#openfsdv2handshakesshed"
 
+      - alert: OpenfsdV2SessionsNearLimit
+        expr: >
+          sum by (instance, job) (openfsd_v2_sessions)
+            / on (instance, job) openfsd_v2_max_sessions > 0.9
+          and on (instance, job) openfsd_v2_max_sessions > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} is at {{ $value | humanizePercentage }} of --v2-max-sessions"
+          description: "New v2 logins are refused (SERVER_FULL) once the limit is reached."
+          runbook: "docs/runbook.md#openfsdv2sessionsnearlimit"
+
+      - alert: OpenfsdV2PerIpRefusals
+        expr: sum by (instance, job) (increase(openfsd_v2_refused_total{reason=~"per_ip|per_ip_handshake"}[10m])) > 50
+        labels:
+          severity: info
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} refused {{ $value | humanize }} v2 connections over the per-address limit in 10 minutes"
+          description: "Either one address is opening many sessions (abuse) or many users share one address (an event behind NAT)."
+          runbook: "docs/runbook.md#openfsdv2periprefusals"
+
       - alert: OpenfsdV2ReceiveDrops
         expr: rate(openfsd_v2_receive_kernel_drops_total[5m]) > 0
         for: 5m

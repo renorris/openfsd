@@ -269,7 +269,12 @@ resident; idle, 0.2 % and 6.4 MiB.
   (`openfsd_v2_refused_total{reason}`), resumes, abuse
   disconnects, packets, bytes, STATE records, tick, build and interest pass times (the pass and
   its longest step), visible pairs, and the handshake and receive overload counters
-  ([capacity](#capacity)).
+  ([capacity](#capacity)), with handshakes dropped by reason
+  (`openfsd_v2_handshakes_dropped_total{reason}`: per-address rate, limits, bad cookies) and
+  the session limit (`openfsd_v2_max_sessions`).
+- Refused logins are logged at info with the address, the account and the reason, never what
+  was sent (at most 10 lines every 10 s, then a count of the rest):
+  `v2: login from 192.0.2.7 (cid 1004) refused: AUTH_FAILED (Invalid CID/password)`.
 - Peer to peer ([p2p.md](p2p.md)): `openfsd_v2_p2p_*` series count tickets, direct pairs,
   revocations, refusals and spot-check mismatches.
 - Abuse handling: messages are rate-limited per session, label searches and label changes have

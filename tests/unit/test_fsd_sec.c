@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/log.h"
 #include "core/thread.h"
 #include "fsd/control.h"
 #include "fsd_client.h"
@@ -348,6 +349,15 @@ static void metar_cases(void)
 
 /* ---- connection caps ---- */
 
+static int refusal_lines;
+
+static void refusal_sink(void *ud, log_level lvl, const char *line)
+{
+    (void)ud;
+    if (lvl == LOG_INFO && strstr(line, "fsd: refused 127.0.0.1: too many connections from this address") != NULL)
+        refusal_lines++;
+}
+
 static void conn_cap_cases(void)
 {
     env e;
@@ -355,8 +365,12 @@ static void conn_cap_cases(void)
     tclient t[4];
     char line[256];
     int i;
+    log_level was = log_get_level();
 
     T_CASE("sec: per-address connection cap");
+    refusal_lines = 0;
+    log_set_sink(refusal_sink, NULL);
+    log_set_level(LOG_INFO);
     env_config(&c);
     c.max_clients_per_ip = 3;
     if (env_start_cfg(&e, &c) != 0) {
@@ -371,6 +385,9 @@ static void conn_cap_cases(void)
     T_ASSERT(tc_expect(&e, &t[3], "$ERserver:unknown:012:", line, sizeof line) == 0);
     T_ASSERT(strstr(line, "Too many connections") != NULL);
     T_ASSERT(tc_closed(&e, &t[3]));
+    log_set_sink(NULL, NULL);
+    log_set_level(was);
+    T_EQ_INT(refusal_lines, 1); /* logged at info */
     tc_close(&t[3]);
     tc_close(&t[0]);
     pump(&e, 10); /* server notices the close */
