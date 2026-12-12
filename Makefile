@@ -27,7 +27,7 @@ DEFS    = -D_POSIX_C_SOURCE=200809L -DOPENFSD_VERSION='"$(VERSION)"'
 OPT     ?= -O2 -g
 CFLAGS  ?=
 WERROR  ?= -Werror
-ALL_CFLAGS = $(STD) $(OPT) $(WARN) $(WERROR) $(DEFS) -Isrc -I$(BUILD)/gen -Ithird_party/sqlite $(CFLAGS)
+ALL_CFLAGS = $(STD) $(OPT) $(WARN) $(WERROR) $(DEFS) -Isrc -I$(BUILD)/gen -Ithird_party/sqlite -Ithird_party/monocypher $(CFLAGS)
 LDFLAGS ?=
 LDLIBS  ?= -lm -lpthread
 BIN     ?= openfsd
@@ -47,6 +47,13 @@ SQLITE_FLAGS = -DSQLITE_THREADSAFE=1 -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0
                -DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_SHARED_CACHE \
                -DSQLITE_USE_ALLOCA
 LIB_OBJ += $(SQLITE_OBJ)
+
+# Vendored Monocypher (X25519, Ed25519, ChaCha20-Poly1305, BLAKE2b): also its
+# own flags, no -Werror. Only src/crypto/aead.c includes its headers.
+MONO_OBJ   = $(BUILD)/third_party/monocypher/monocypher.o \
+             $(BUILD)/third_party/monocypher/optional/monocypher-ed25519.o
+MONO_FLAGS = -std=c99 -Ithird_party/monocypher
+LIB_OBJ += $(MONO_OBJ)
 
 TEST_SRC = $(sort $(wildcard tests/unit/*.c))
 TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
@@ -128,6 +135,10 @@ $(SQLITE_OBJ): third_party/sqlite/sqlite3.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) $(SQLITE_FLAGS) $(CFLAGS) -w -c -o $@ $<
 
+$(BUILD)/third_party/monocypher/%.o: third_party/monocypher/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(MONO_FLAGS) $(CFLAGS) -w -c -o $@ $<
+
 $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(ALL_CFLAGS) -MMD -MP -c -o $@ $<
@@ -144,4 +155,4 @@ hygiene:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d)
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d)
