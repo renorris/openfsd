@@ -12,7 +12,8 @@ database. It builds with `make` on Linux, macOS and Windows.
 - **Live** web overview: a traffic map and tables streamed as clients move.
 - **API** for users, settings, tokens and online clients, specified in OpenAPI.
 - **Datafeed** in VATSIM's formats (`status.txt`, `status.json`, `openfsd-data.json`).
-- **Single file** state: users, settings and sessions in one SQLite database.
+- **Single file** state: users, settings and sessions in one SQLite database (or PostgreSQL /
+  YugabyteDB with a `PG=1` build).
 
 ## Run
 
@@ -37,7 +38,8 @@ an administrator and prints its password once.
 |---|---|---|---|
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | `:6809` | FSD listen address |
 | `--http ADDR` | `OPENFSD_HTTP_ADDR` | `:8000` | web and API listen address; empty disables |
-| `--db PATH` | `OPENFSD_DB` | `openfsd.db` | SQLite database |
+| `--db PATH\|URL` | `OPENFSD_DB` | `openfsd.db` | SQLite database file, or with a `PG=1` build a `postgres://` URL ([storage](docs/storage.md)) |
+| `--store URL` | `OPENFSD_STORE` |  | the same as `--db`; the environment variable wins over `OPENFSD_DB` |
 | `--trusted-proxy IP` | `OPENFSD_TRUSTED_PROXY` |  | reverse proxy whose `X-Forwarded-For` is trusted |
 | `--fsd-max-clients N` | `OPENFSD_FSD_MAX_CLIENTS` | `1024` | FSD connections in total |
 | `--fsd-max-per-ip N` | `OPENFSD_FSD_MAX_PER_IP` | `16` | FSD connections per address (IPv6 per /64) |
@@ -74,6 +76,7 @@ make            # ./openfsd
 make test       # unit tests
 make asan       # unit tests under AddressSanitizer and UBSan
 make windows    # openfsd.exe, cross-compiled with mingw-w64
+make PG=1       # adds the PostgreSQL/YugabyteDB backend (needs libpq)
 ```
 
 On Windows, `run-windows.bat` starts `openfsd.exe` with its database alongside.
@@ -85,6 +88,7 @@ On Windows, `run-windows.bat` starts `openfsd.exe` with its database alongside.
 - [Enumerations](docs/enumerations.md): ratings, facilities and error codes.
 - [HTTP API](docs/api/openapi.yaml): the OpenAPI 3 contract.
 - [Operations](docs/operations.md): health checks, metrics, supervision, backups and restore.
+- [Storage](docs/storage.md): SQLite and PostgreSQL backends, moving between them, rules for contributors.
 
 `mkdocs serve` renders the documentation as a site.
 
@@ -112,6 +116,10 @@ tools/legacy-export.sh mysql -h HOST -u USER -p openfsd > export.jsonl   # v0.1-
 tools/legacy-export.sh rqlite http://HOST:4001 > export.db               # Go dev line
 ./openfsd migrate --db openfsd.db export.jsonl                         # or export.db
 ```
+
+The target can also be a PostgreSQL database (`--db postgres://…`, with a `PG=1` build), and
+`openfsd migrate` copies this release's databases between SQLite and PostgreSQL in both
+directions, verified row for row; see [storage](docs/storage.md).
 
 `--dry-run` reports without writing. v0.1 kept separate web and FSD passwords; the FSD
 one is kept unless `--password web` is given.

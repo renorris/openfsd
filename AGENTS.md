@@ -15,6 +15,7 @@ make asan       # unit tests under AddressSanitizer + UBSan
 make windows    # mingw-w64 cross build → openfsd.exe
 make crash-test # SIGKILL mid-write, restart, check data and time to ready
 make hygiene    # no binaries or .research/ tracked
+make PG=1 test  # also build the PostgreSQL backend (libpq); OPENFSD_TEST_PG=conninfo tests it
 ```
 
 A change is done when `make test`, `make asan` and `make windows` all pass with `-Werror`.
@@ -29,16 +30,18 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG; ChaCha20-Poly1305, X25519, Ed25519, BLAKE2b (`aead.h`), Noise IK (`noise.h`), key text and join links (`keytext.h`). See `docs/crypto.md` | `core/`; `third_party/monocypher` from `aead.c` only |
 | `src/net/` | event loop backends, sockets, timers, worker pool, fork-join write pool, service-manager notify (`svc.c`), file helpers for backups (`fs.c`) | `core/` |
 | `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
-| `src/db/` | SQLite access, schema, migrations | `core/ crypto/`, `third_party/sqlite` |
+| `src/store/` | the storage interface (`store.h`) every caller uses; the PostgreSQL-wire backend (`pg.c`, `make PG=1` only) | `core/ crypto/ db/`, libpq (`pg.c` only) |
+| `src/db/` | the SQLite backend of `store/backend.h`: schema, migrations, legacy import | `core/ crypto/ store/`, `third_party/sqlite` |
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
-| `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback, key files (`keys.c`) | `core/ crypto/ db/`, `fsd/server.h` |
-| `src/ops/` | health monitor (readiness, load shedding), backup schedule and retention | `core/ net/ db/` |
+| `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback, key files (`keys.c`) | `core/ crypto/ store/`, `db/legacy.h` (migrate), `fsd/server.h` |
+| `src/ops/` | health monitor (readiness, load shedding), backup schedule and retention | `core/ net/ store/`, `db/backup.h` (SQLite backups) |
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` internals (use `fsd/control.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
 | `tools/` | build-time host tools (`embed.c`), `legacy-export.sh` for `openfsd migrate` | libc only |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `third_party/monocypher/` | vendored Monocypher 4.0.3 + its Ed25519 option (see its README); own flags, no `-Werror` | — |
 | `tests/unit/` | unit tests (`suites.h` registers suites) | anything |
+| `tests/store/` | storage drills: failover write loop, migration round trip | anything |
 
 ## C rules
 
@@ -63,6 +66,16 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 - A slow client must never block the loop: sends append to a bounded per-client output buffer, and
   overflow disconnects that client.
 - Log with `log_*`; no `printf` outside `main.c` and tests.
+
+## Storage
+
+- Everything persistent goes through `store/store.h`; `app/` and `web/` never run SQL.
+  docs/storage.md has the rules; in short: a write never reads the clock or the CSPRNG
+  in SQL (the caller passes values in), IDs come from `AUTOINCREMENT`/`id_counters`
+  (no sequences), and a new table is added to both backends' migrations and to
+  `store_tables[]`.
+- The default build must not need libpq: PostgreSQL code stays in `src/store/pg.c` or
+  behind `#ifdef OPENFSD_PG`.
 
 ## Wire-format changes
 
