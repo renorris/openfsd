@@ -107,7 +107,9 @@ windows:
 
 FUZZ_SECONDS ?= 60
 FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
-           $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/crypto/% $(BUILD)/src/v2/%,$(LIB_OBJ)) $(MONO_OBJ)
+           $(filter-out $(BUILD)/src/transport/driver.o, \
+             $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/crypto/% \
+                      $(BUILD)/src/v2/% $(BUILD)/src/transport/%,$(LIB_OBJ))) $(MONO_OBJ)
 
 $(BUILD)/fuzz: $(FUZZ_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
