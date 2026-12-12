@@ -49,8 +49,8 @@ struct v2c {
     /* own aircraft */
     v2_filter f;
     v2_demand demand;
-    uint16_t demand_seq;
-    int have_demand;
+    uint16_t demand_seq;     /* of the newest DEMAND on this connection */
+    int have_demand, have_demand_seq;
     v2_motion newest;        /* the newest state sent */
     int have_newest, newest_lost;
     uint16_t seq;

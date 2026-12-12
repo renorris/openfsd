@@ -338,11 +338,12 @@ static void on_demand(v2c *c, const uint8_t *p, size_t n)
     while (v2_demand_next(&r, &handle, &d) == 1) {
         if (handle != 0)
             continue;
-        if (c->have_demand && v2_seq_diff(d.seq, c->demand_seq) <= 0)
+        if (c->have_demand_seq && v2_seq_diff(d.seq, c->demand_seq) <= 0)
             continue;
         c->demand = d;
         c->demand_seq = d.seq;
         c->have_demand = 1;
+        c->have_demand_seq = 1;
         v2_filter_set_demand(&c->f, &d);
         c->st.demands_rx++;
         emit_simple(c, V2C_EV_DEMAND, 0, NULL);
@@ -528,7 +529,11 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
         c->st.resumes++;
     else
         c->st.logins++;
-    /* Tier A until told; the newest state goes again at once. */
+    /* Tier A until told; the newest state goes again at once. The demand
+     * we had stays until this server sends its own, whatever its sequence
+     * number (a new copy of the session, on another server or after this
+     * one lost it, numbers its demands afresh). */
+    c->have_demand_seq = 0;
     if (!c->have_demand) {
         v2_demand_default(V2_TIER_A, 0, &c->demand);
         v2_filter_set_demand(&c->f, &c->demand);
