@@ -87,15 +87,16 @@ typedef enum {
     V2C_EV_STATE,        /* ac: a newer state arrived */
     V2C_EV_DEMAND,       /* the server changed the own aircraft's demand (v2c_demand) */
     V2C_EV_OFFLINE,      /* connection lost; code 1 if the core will reconnect and resume */
-    V2C_EV_KILLED,       /* KILL from the server or a supervisor: text = reason; stopped */
-    V2C_EV_FAILOVER      /* the transport moved to servers[code] */
+    V2C_EV_KILLED,       /* KILL from the server or a supervisor: text = reason, msg = the KILL; stopped */
+    V2C_EV_FAILOVER,     /* the transport moved to servers[code] */
+    V2C_EV_DEVICE_REFUSED /* the server refused the device key; the core logs in with the secret next */
 } v2c_event_type;
 
 typedef struct {
     v2c_event_type type;
     const v2_msg *msg;
     v2c_aircraft *ac;
-    uint64_t session;          /* ONLINE: own id */
+    uint64_t session;          /* ONLINE: own id; ONLINE code: the V2_AUTH_* the login used */
     int code;                  /* LOGIN_FAILED: V2_EC_*; UNBIND: reason; OFFLINE: will retry */
     int resumed;               /* ONLINE */
     const char *text;          /* LOGIN_FAILED, KILLED, OFFLINE: reason (not NUL-free guaranteed) */
@@ -115,8 +116,20 @@ typedef struct {
     const char *real_name;
     uint8_t rating;            /* requested (pilots: 1) */
     uint32_t sim_type;
+    uint32_t fsd_rev;          /* LOGIN.fsd_rev: the FSD revision of a client behind an adapter, else 0 */
     const char *client_name;   /* CLIENT_INFO */
     uint32_t client_version;
+    /* Device key (Ed25519, docs/protocol-v2.md "Security model"): secret is
+     * seed || public key, 64 bytes, copied. device_login: log in with it
+     * (LOGIN auth 3, a signature over the handshake hash, no password); if
+     * the server refuses it, V2C_EV_DEVICE_REFUSED and the next connection
+     * logs in with `secret` (when there is one). device_register: after a
+     * password or token login, register the key (DEVICE_KEY_REGISTER); the
+     * answer is a V2C_EV_MESSAGE with DEVICE_KEY_RESULT. */
+    const uint8_t *device_secret;
+    const char *device_name;
+    int device_login;
+    int device_register;
     /* behaviour */
     int reconnect;             /* resume after a drop (1) */
     uint64_t reconnect_min_us; /* first retry delay (500 ms), doubling; each delay is
@@ -166,6 +179,9 @@ int v2c_timeout_ms(v2c *c, int max_ms);
 int v2c_online(const v2c *c);
 uint64_t v2c_session(const v2c *c);   /* own session id (0 before the first login) */
 const char *v2c_label(const v2c *c);
+/* Use (or stop using) a device key from now on; the same rules as the
+ * config fields. secret may be NULL (none). */
+void v2c_set_device(v2c *c, const uint8_t *secret, const char *name, int login, int reg);
 /* Network time in ms at now (the server's clock once synchronized). */
 uint32_t v2c_network_ms(const v2c *c, uint64_t now);
 int v2c_time_valid(const v2c *c);
