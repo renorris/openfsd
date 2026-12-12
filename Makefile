@@ -65,7 +65,7 @@ BIN     ?= openfsd
 LIB_SRC  = $(filter-out src/gui/%,$(sort $(wildcard src/*/*.c src/*/*/*.c)))
 # The GUI client's headless half (view model, settings, session, PNG): pure
 # or socket code only, so the unit tests link it; the window half is below.
-GUI_CORE_SRC = src/gui/model.c src/gui/png.c src/gui/settings.c
+GUI_CORE_SRC = src/gui/model.c src/gui/png.c src/gui/session.c src/gui/settings.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 
 # AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
