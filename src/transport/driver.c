@@ -75,6 +75,7 @@ struct tp_driver {
     /* Sharded receive: shard 0 reads d->sock, the others their own sockets. */
     rx_shard **shards;
     unsigned nshards;
+    int rx_last; /* datagrams the last receive pass found: few, and the loop reads alone */
     fjpool *rxpool;
     tp_driver_stats st;
 };
@@ -356,13 +357,20 @@ static void flush_sharded(tp_driver *d)
 /* Receive with the group: the sockets are read in parallel, then every
  * datagram goes through the endpoint here, shard by shard (one client's
  * datagrams arrive on one socket, so they keep their order). */
+#define RX_LIGHT 32
+
 static void receive_sharded(tp_driver *d)
 {
     int total = 0, more = 1;
     while (more && total < RX_PER_CALLBACK) {
         uint64_t now;
         unsigned i;
-        fj_run(d->rxpool, shard_task, d, d->nshards, 1);
+        /* Light load (a few datagrams last time): waking the helpers costs
+         * more than the reads. */
+        if (d->rx_last < RX_LIGHT)
+            shard_task(d, 0, d->nshards, 0);
+        else
+            fj_run(d->rxpool, shard_task, d, d->nshards, 1);
         now = tp_driver_now();
         more = 0;
         for (i = 0; i < d->nshards; i++) {
@@ -382,6 +390,7 @@ static void receive_sharded(tp_driver *d)
         }
         tp_driver_flush(d);
     }
+    d->rx_last = total;
     rx_pressure(d, more);
 }
 
