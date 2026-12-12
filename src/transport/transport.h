@@ -239,6 +239,13 @@ int tp_conn_set_resume_token(tp_conn *c, const void *token, size_t len);
  * before this returns. */
 void tp_conn_close(tp_conn *c, uint64_t code, const char *reason);
 
+/* The Noise handshake hash of this connection (64 bytes, the same on both
+ * ends): channel binding for signatures that must not be replayed on
+ * another session, such as a device key's proof (docs/protocol-v2.md,
+ * DEVICE_KEY_REGISTER and LOGIN auth 3). 0, or -1 before the handshake
+ * completed. */
+int tp_conn_handshake_hash(const tp_conn *c, uint8_t out[64]);
+
 /* Network time at `now` on this endpoint's clock: for a client the server's
  * clock (once a TIME_SAMPLE has arrived), for a server its own. */
 uint64_t tp_conn_network_time(const tp_conn *c, uint64_t now);

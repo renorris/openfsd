@@ -118,6 +118,9 @@ On Windows, `run-windows.bat` starts `openfsd.exe` with its database alongside.
 - [Enumerations](docs/enumerations.md): ratings, facilities and error codes.
 - [HTTP API](docs/api/openapi.yaml): the OpenAPI 3 contract.
 - [Operations](docs/operations.md): health checks, metrics, supervision, backups and restore.
+- [openfsd link](docs/link.md): connect vPilot, xPilot, VRC or vatSys to a v2 network
+  (`openfsd link openfsd://host:port#key`, then point the client at 127.0.0.1), and liblink
+  (`make liblink`), the same as a library.
 - [Storage](docs/storage.md): SQLite and PostgreSQL backends, moving between them, rules for contributors.
 
 `mkdocs serve` renders the documentation as a site.

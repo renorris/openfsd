@@ -729,7 +729,7 @@ static void client_handshake(tp_conn *c, uint64_t now, const v2_header *h)
     tp_event ev;
     tmp = *c->hs; /* a forged message must not disturb the real handshake */
     if (noise_ik_read_message(&tmp, h->body, h->body_len, pl, sizeof pl, &pll) != 0 || pll < 8 ||
-        noise_ik_split(&tmp, c->tx_key, c->rx_key) != 0) {
+        (noise_ik_handshake_hash(&tmp, c->hs_hash), noise_ik_split(&tmp, c->tx_key, c->rx_key)) != 0) {
         crypto_wipe_mem(&tmp, sizeof tmp);
         ep->st.rx_auth_failed++;
         return;
@@ -907,7 +907,7 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
     c->est_resume = malloc(rl ? rl : 1u);
     if (pkt == NULL || c->est_payload == NULL || c->est_resume == NULL ||
         noise_ik_write_message(&hs, m2pl, 8u + reply_len, m2, sizeof m2, &m2len) != 0 ||
-        noise_ik_split(&hs, c->tx_key, c->rx_key) != 0 ||
+        (noise_ik_handshake_hash(&hs, c->hs_hash), noise_ik_split(&hs, c->tx_key, c->rx_key)) != 0 ||
         (n = v2_write_handshake(pkt, V2_LONG_HEADER_LEN + 2u + sizeof m2, ep->cfg.version, h->scid,
                                 c->local_cid, m2, m2len)) == 0) {
         crypto_wipe_mem(&hs, sizeof hs);

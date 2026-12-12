@@ -7,6 +7,7 @@
 
 #include "core/buf.h"
 #include "core/log.h"
+#include "crypto/aead.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "net/udp.h"
@@ -37,6 +38,10 @@ struct v2c {
     uint8_t token[TP_MAX_RESUME];
     size_t token_len;
     int token_refused;       /* the last resume attempt was refused: log in normally */
+    uint8_t dev_secret[64];  /* device key: seed || public */
+    char dev_name[33];
+    int have_dev, dev_login, dev_register, dev_refused;
+    uint8_t login_auth;      /* the V2_AUTH_* of the LOGIN in flight */
     uint64_t retry_at, retry_us;
     int time_valid;
     int64_t offset_us;
@@ -468,6 +473,7 @@ static int send_msg(v2c *c, const v2_msg *m)
 static void send_login(v2c *c)
 {
     v2_msg m;
+    uint8_t hash[64], dsec[96];
     v2_msg_init(&m, V2_MSG_CLIENT_INFO);
     m.u.client_info.name = slice_cstr(c->client_name);
     m.u.client_info.version = c->cfg.client_version;
@@ -480,14 +486,25 @@ static void send_login(v2c *c)
     m.u.login.real_name = slice_cstr(c->real_name);
     m.u.login.rating = c->cfg.rating;
     m.u.login.sim_type = c->cfg.sim_type;
+    m.u.login.fsd_rev = c->cfg.fsd_rev;
     if (c->token_len > 0 && !c->token_refused) {
         m.u.login.auth = V2_AUTH_RESUME;
         m.u.login.secret = slice_make((const char *)c->token, c->token_len);
+    } else if (c->have_dev && c->dev_login && !c->dev_refused && c->conn != NULL &&
+               tp_conn_handshake_hash(c->conn, hash) == 0) {
+        /* Device key: the public key, then a signature over this
+         * connection's handshake hash (no password leaves the machine). */
+        memcpy(dsec, c->dev_secret + 32, 32);
+        ed25519_sign(dsec + 32, c->dev_secret, hash, sizeof hash);
+        m.u.login.auth = V2_AUTH_DEVICE;
+        m.u.login.secret = slice_make((const char *)dsec, sizeof dsec);
     } else {
         m.u.login.auth = c->cfg.auth;
         m.u.login.secret = slice_make(c->secret, c->secret_len);
     }
+    c->login_auth = m.u.login.auth;
     (void)send_msg(c, &m);
+    crypto_wipe_mem(dsec, sizeof dsec);
     c->state = C_LOGIN;
 }
 
@@ -545,10 +562,26 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed)
         v2_filter_set_demand(&c->f, &c->demand);
     }
     c->newest_lost = c->have_newest;
+    if (c->login_auth == V2_AUTH_DEVICE)
+        c->dev_refused = 0;
+    if (!resumed && c->have_dev && c->dev_register &&
+        (c->login_auth == V2_AUTH_PASSWORD || c->login_auth == V2_AUTH_TOKEN)) {
+        uint8_t hash[64], proof[64];
+        if (c->conn != NULL && tp_conn_handshake_hash(c->conn, hash) == 0) {
+            v2_msg m;
+            ed25519_sign(proof, c->dev_secret, hash, sizeof hash);
+            v2_msg_init(&m, V2_MSG_DEVICE_KEY_REGISTER);
+            m.u.device_key.key = slice_make((const char *)c->dev_secret + 32, 32);
+            m.u.device_key.name = slice_cstr(c->dev_name);
+            m.u.device_key.proof = slice_make((const char *)proof, sizeof proof);
+            (void)send_msg(c, &m);
+        }
+    }
     memset(&ev, 0, sizeof ev);
     ev.type = V2C_EV_ONLINE;
     ev.session = c->session;
     ev.resumed = resumed;
+    ev.code = c->login_auth;
     emit(c, &ev);
 }
 
@@ -569,6 +602,13 @@ static void on_message(v2c *c, const uint8_t *p, size_t n)
             /* Log in afresh on a new connection (the server closes this one). */
             c->token_refused = 1;
             c->token_len = 0;
+            return;
+        }
+        if (c->login_auth == V2_AUTH_DEVICE && c->secret_len > 0 && !c->dev_refused) {
+            /* The key is unknown here (or no longer valid): the password,
+             * on a new connection, and the key is registered again. */
+            c->dev_refused = 1;
+            emit_simple(c, V2C_EV_DEVICE_REFUSED, m.u.login_result.result, NULL);
             return;
         }
         c->state = C_STOPPED;
@@ -592,7 +632,12 @@ static void on_message(v2c *c, const uint8_t *p, size_t n)
             copy_slice(t, sizeof t, m.u.kill.reason);
             c->state = C_STOPPED;
             c->token_len = 0;
-            emit_simple(c, V2C_EV_KILLED, 0, t);
+            memset(&ev, 0, sizeof ev);
+            ev.type = V2C_EV_KILLED;
+            ev.text = t;
+            ev.msg = &m;
+            ev.session = c->session;
+            emit(c, &ev);
             return;
         }
         break;
@@ -702,6 +747,9 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
     copy_str(c->label, sizeof c->label, cfg->label ? cfg->label : "");
     copy_str(c->real_name, sizeof c->real_name, cfg->real_name ? cfg->real_name : "");
     copy_str(c->client_name, sizeof c->client_name, cfg->client_name ? cfg->client_name : "");
+    v2c_set_device(c, cfg->device_secret, cfg->device_name, cfg->device_login, cfg->device_register);
+    c->cfg.device_secret = NULL;
+    c->cfg.device_name = NULL;
     c->cfg.secret = NULL;
     c->cfg.label = NULL;
     c->cfg.real_name = NULL;
@@ -769,6 +817,7 @@ void v2c_free(v2c *c)
         tp_endpoint_free(c->ep);
     buf_free(&c->mb);
     crypto_wipe_mem(c->secret, sizeof c->secret);
+    crypto_wipe_mem(c->dev_secret, sizeof c->dev_secret);
     free(c);
 }
 
@@ -810,6 +859,21 @@ uint64_t v2c_poll(v2c *c, uint64_t now)
         }
     }
     return next;
+}
+
+void v2c_set_device(v2c *c, const uint8_t *secret, const char *name, int login, int reg)
+{
+    if (secret != NULL) {
+        memcpy(c->dev_secret, secret, sizeof c->dev_secret);
+        c->have_dev = 1;
+    } else {
+        crypto_wipe_mem(c->dev_secret, sizeof c->dev_secret);
+        c->have_dev = 0;
+    }
+    copy_str(c->dev_name, sizeof c->dev_name, name ? name : "");
+    c->dev_login = login;
+    c->dev_register = reg;
+    c->dev_refused = 0;
 }
 
 int v2c_online(const v2c *c) { return c->state == C_ONLINE && c->conn != NULL; }

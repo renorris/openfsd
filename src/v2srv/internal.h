@@ -43,6 +43,7 @@ struct v2s_sess {
     int cid, rating, max_rating;
     uint8_t role;
     uint32_t sim_type, fsd_rev;
+    uint8_t devkey_regs;    /* DEVICE_KEY_REGISTER messages this session sent (capped) */
     char real_name[65];
     char client_name[33];
     char aircraft[17];
@@ -280,5 +281,11 @@ long long v2s_unix_ms(const v2srv *v);
 void v2s_strcpy(char *dst, size_t cap, const char *src);
 size_t v2s_putu(char *dst, size_t cap, size_t len, unsigned long long v, unsigned base);
 store *v2s_db(const v2srv *v);
+/* devkey.c: device keys. check runs on a worker (the LOGIN auth 3 job):
+ * 0 and *res filled (ok, max_rating) if sig is pub's signature over hash
+ * and pub is registered to cid, else -1. register answers DEVICE_KEY_RESULT. */
+int v2s_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t hash[64], const uint8_t sig[64],
+                     fsd_auth_result *res);
+void v2s_devkey_register(v2s_sess *s, const v2_msg *m);
 
 #endif

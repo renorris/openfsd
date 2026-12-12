@@ -15,6 +15,8 @@
 #   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
 #   make build/cluster-driver writes, outage timing and verifier for cluster drills (tests/cluster/)
 #   make windows    cross-compile openfsd.exe with mingw-w64
+#   make liblink    the FSD link library (src/link/link.h): static + shared for this host, and
+#                   link.dll + import library for Windows x64 and x86 (build/liblink*/)
 #   make motion-replay   build the v2 motion replay tool (tools/motion-replay.c)
 #   make motion-check    replay the synthetic corpus and assert the motion acceptance rule
 #   make motion-vectors  regenerate tests/fixtures/v2/motion/*.tsv (after a deliberate model change)
@@ -104,7 +106,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: FORCE all test asan tsan poll bench bench-v2load sim windows clean format-check hygiene contract crash-test fuzz \
+.PHONY: FORCE all test asan tsan poll bench bench-v2load sim windows liblink liblink-windows clean format-check hygiene contract crash-test fuzz \
         motion-replay motion-check motion-vectors
 
 all: $(BIN)
@@ -208,6 +210,48 @@ $(BUILD)/cluster-driver: $(CDRV_OBJ) $(LIB_OBJ)
 windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
 	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32" openfsd.exe
+
+# liblink (src/link/link.h, docs/link.md): the FSD link as a library. Only
+# the olink_* functions are exported from the shared library.
+LINK_LIB_OBJ = $(filter $(BUILD)/src/link/% $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
+                        $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
+                        $(BUILD)/src/net/loop%.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
+                        $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o,$(LIB_OBJ)) $(MONO_OBJ)
+LINK_LIB_LIBS ?= -lm -lpthread
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+LINK_SHARED = liblink.dylib
+LINK_SHARED_FLAGS = -dynamiclib -install_name @rpath/liblink.dylib
+else
+LINK_SHARED = liblink.so
+LINK_SHARED_FLAGS = -shared -Wl,-soname,liblink.so.1
+endif
+
+$(BUILD)/liblink.a: $(LINK_LIB_OBJ)
+	@rm -f $@
+	$(AR) rcs $@ $^
+
+$(BUILD)/$(LINK_SHARED): $(LINK_LIB_OBJ)
+	$(CC) $(LDFLAGS) $(LINK_SHARED_FLAGS) -o $@ $^ $(LINK_LIB_LIBS)
+
+$(BUILD)/link.dll: $(LINK_LIB_OBJ)
+	$(CC) $(LDFLAGS) -shared -o $@ $^ -Wl,--out-implib,$(BUILD)/liblink.dll.a $(LINK_LIB_LIBS)
+
+LINK_LIB_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOLINK_BUILD_DLL
+
+liblink:
+	$(MAKE) BUILD=build/liblink CFLAGS="$(LINK_LIB_CFLAGS) -fPIC" build/liblink/liblink.a build/liblink/$(LINK_SHARED)
+	$(MAKE) liblink-windows
+
+# Windows x64 and x86 (mingw-w64): link.dll, its import library liblink.dll.a,
+# and the static liblink.a.
+liblink-windows:
+	$(MAKE) BUILD=build/liblink-win64 CC=x86_64-w64-mingw32-gcc AR=x86_64-w64-mingw32-ar \
+	        CFLAGS="$(LINK_LIB_CFLAGS)" LINK_LIB_LIBS="-lws2_32 -lbcrypt -ladvapi32" \
+	        build/liblink-win64/liblink.a build/liblink-win64/link.dll
+	$(MAKE) BUILD=build/liblink-win32 CC=i686-w64-mingw32-gcc AR=i686-w64-mingw32-ar \
+	        CFLAGS="$(LINK_LIB_CFLAGS)" LINK_LIB_LIBS="-lws2_32 -lbcrypt -ladvapi32" \
+	        build/liblink-win32/liblink.a build/liblink-win32/link.dll
 
 FUZZ_SECONDS ?= 60
 FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \

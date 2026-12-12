@@ -229,11 +229,47 @@ static void on_query(v2s_sess *s, v2_msg *m)
             r.u.query.to.kind = V2_DEST_SESSION;
             r.u.query.to.session = s->id;
             r.u.query.argc = 1;
-            r.u.query.argv[0] = slice_cstr(t != NULL && is_atc(t) && t->facility > 0 ? "Y" : "N");
+            /* As the FSD server: a controller rated S1 or above, staffing
+             * a facility, or not yet positioned (no ATC_CONFIG yet). */
+            r.u.query.argv[0] = slice_cstr(t != NULL && is_atc(t) && t->rating >= FSD_RATING_S1 &&
+                                                   (t->facility > 0 || (t->nfreq == 0 && t->range_nm == 0))
+                                               ? "Y"
+                                               : "N");
             if (t != NULL || !v2s_is_fsd(v, q->target)) {
                 (void)v2s_send(s, &r);
                 return;
             }
+        }
+        if (m->type == V2_MSG_QUERY && (q->kind == V2_Q_IP || q->kind == V2_Q_CAPS)) {
+            /* Answered here, as the FSD server answers them (FSD clients
+             * behind a link ask; docs/link.md). */
+            v2_msg r = *m;
+            r.type = V2_MSG_REPLY;
+            r.u.query.from = 0;
+            r.u.query.to.kind = V2_DEST_SESSION;
+            r.u.query.to.session = s->id;
+            r.u.query.target = 0;
+            if (q->kind == V2_Q_IP) {
+                /* the bare address: "1.2.3.4:5" or "[::1]:5" */
+                const char *colon = strrchr(s->ip, ':');
+                slice ip = slice_cstr(s->ip);
+                if (s->ip[0] == '[') {
+                    const char *rb = strchr(s->ip, ']');
+                    ip = slice_make(s->ip + 1, rb ? (size_t)(rb - s->ip - 1) : 0u);
+                } else if (colon != NULL) {
+                    ip = slice_make(s->ip, (size_t)(colon - s->ip));
+                }
+                r.u.query.argc = 1;
+                r.u.query.argv[0] = ip;
+            } else {
+                r.u.query.argc = 4;
+                r.u.query.argv[0] = slice_cstr("ATCINFO=1");
+                r.u.query.argv[1] = slice_cstr("SECPOS=1");
+                r.u.query.argv[2] = slice_cstr("MODELDESC=1");
+                r.u.query.argv[3] = slice_cstr("ICAOEQ=1");
+            }
+            (void)v2s_send(s, &r);
+            return;
         }
         v2s_bridge_send(s, m); /* the FSD server answers the rest */
         return;
@@ -708,6 +744,7 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
     case V2_MSG_LOGOFF: on_logoff(s); break;
     case V2_MSG_LABEL_SET: on_label_set(s, &m); break;
     case V2_MSG_LABEL_SEARCH: on_label_search(s, &m); break;
+    case V2_MSG_DEVICE_KEY_REGISTER: v2s_devkey_register(s, &m); break;
     case V2_MSG_TEXT: on_text(s, &m); break;
     case V2_MSG_QUERY:
     case V2_MSG_REPLY: on_query(s, &m); break;

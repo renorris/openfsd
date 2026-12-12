@@ -16,6 +16,8 @@
 #include "store/store.h"
 #include "fsd/server.h"
 #include "http/http.h"
+#include "link/link.h"
+#include "link/state.h"
 #include "net/fs.h"
 #include "net/loop.h"
 #include "net/sock.h"
@@ -132,7 +134,18 @@ static void usage(FILE *out)
           "  Copy the SQLite database (safe while the server runs) to FILE, checked, as one\n"
           "  file. PostgreSQL is backed up with its own tools (pg_dump).\n"
           "       openfsd backup --check FILE\n"
-          "  Run SQLite's integrity check on a database or backup file.\n\n",
+          "  Run SQLite's integrity check on a database or backup file.\n\n"
+          "       openfsd link [JOIN_LINK | --server HOST:PORT --key KEY] [options]\n"
+          "  Connect an FSD client (vPilot, xPilot, VRC, vatSys...) to a v2 network: listen\n"
+          "  for it on the loopback address and speak v2 for it (docs/link.md).\n"
+          "  JOIN_LINK                openfsd://host:port#key\n"
+          "  --listen ADDR            where the FSD client connects (127.0.0.1:6809);\n"
+          "                           loopback addresses only\n"
+          "  --p2p off|group|nearby   direct peer-to-peer traffic (asked once, then stored)\n"
+          "  --state DIR              device key and settings (~/.openfsd-link,\n"
+          "                           %APPDATA%\\openfsd-link on Windows)\n"
+          "  --device-name NAME       how this computer is listed on the server\n"
+          "  --log-level LEVEL        debug, info, warn, error\n\n",
           out);
     fputs(cluster_usage(), out);
 }
@@ -1044,6 +1057,144 @@ out:
     return rc;
 }
 
+static int default_state_dir(char *out, size_t cap)
+{
+#ifdef _WIN32
+    const char *base = getenv("APPDATA");
+    const char *leaf = "\\openfsd-link";
+#else
+    const char *base = getenv("HOME");
+    const char *leaf = "/.openfsd-link";
+#endif
+    size_t bn, ln = strlen(leaf);
+    if (base == NULL || base[0] == '\0')
+        return -1;
+    bn = strlen(base);
+    if (bn + ln + 1u > cap)
+        return -1;
+    memcpy(out, base, bn);
+    memcpy(out + bn, leaf, ln + 1u);
+    return 0;
+}
+
+/* Ask once whether to use P2P; never assume yes. -1: no answer. */
+static int ask_p2p(void)
+{
+    char line[64];
+    int p;
+    fputs("\nopenfsd link can exchange positions directly with other pilots (peer-to-peer)\n"
+          "instead of only through the server. Direct traffic shows your IP address to\n"
+          "those peers.\n"
+          "  off     never (everything goes through the server)\n"
+          "  group   only with people you fly with in a group\n"
+          "  nearby  with aircraft near you\n"
+          "Your choice is stored; change it with --p2p. [off/group/nearby, default off]: ",
+          stdout);
+    fflush(stdout);
+    if (fgets(line, sizeof line, stdin) == NULL)
+        return -1;
+    line[strcspn(line, "\r\n")] = '\0';
+    if (line[0] == '\0')
+        return 0;
+    p = lnk_p2p_parse(line);
+    if (p < 0)
+        fputs("not understood; using off\n", stdout);
+    return p < 0 ? 0 : p;
+}
+
+static int link_main(int argc, char **argv)
+{
+    olink_config cfg;
+    olink *k;
+    lnk_state st;
+    char err[256], state_dir[1024];
+    const char *listen_addr = "127.0.0.1:6809", *state = NULL;
+    int i, p2p = OLINK_P2P_UNSET, rc = 0;
+    log_level lvl = LOG_INFO;
+    st.p2p = LNK_P2P_UNSET;
+    olink_config_init(&cfg);
+    for (i = 1; i < argc; i++) {
+        const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
+        if (val && strcmp(arg, "--server") == 0) {
+            cfg.server = val;
+            i++;
+        } else if (val && strcmp(arg, "--key") == 0) {
+            cfg.server_key = val;
+            i++;
+        } else if (val && strcmp(arg, "--listen") == 0) {
+            listen_addr = val;
+            i++;
+        } else if (val && strcmp(arg, "--p2p") == 0) {
+            p2p = lnk_p2p_parse(val);
+            if (p2p < 0) {
+                fputs("openfsd link: --p2p takes off, group or nearby\n", stderr);
+                return 2;
+            }
+            i++;
+        } else if (val && strcmp(arg, "--state") == 0) {
+            state = val;
+            i++;
+        } else if (val && strcmp(arg, "--device-name") == 0) {
+            cfg.device_name = val;
+            i++;
+        } else if (val && strcmp(arg, "--log-level") == 0) {
+            if (log_parse_level(val, &lvl) != 0) {
+                usage(stderr);
+                return 2;
+            }
+            i++;
+        } else if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
+            usage(stdout);
+            return 0;
+        } else if (cfg.join_link == NULL && strncmp(arg, "openfsd://", 10) == 0) {
+            cfg.join_link = arg;
+        } else {
+            usage(stderr);
+            return 2;
+        }
+    }
+    if ((cfg.join_link == NULL) == (cfg.server == NULL || cfg.server_key == NULL)) {
+        fputs("openfsd link: give a join link (openfsd://host:port#key), or --server and --key\n", stderr);
+        return 2;
+    }
+    if (state == NULL) {
+        if (default_state_dir(state_dir, sizeof state_dir) != 0) {
+            fputs("openfsd link: no home directory; give --state DIR\n", stderr);
+            return 2;
+        }
+        state = state_dir;
+    }
+    cfg.state_dir = state;
+    cfg.log_level = (int)lvl;
+    log_set_level(lvl);
+    if (p2p == OLINK_P2P_UNSET && lnk_state_load(&st, state) == 0 && st.p2p == LNK_P2P_UNSET &&
+        stdin_is_terminal()) {
+        p2p = ask_p2p(); /* stored by olink_new */
+    } else if (p2p == OLINK_P2P_UNSET && st.p2p == LNK_P2P_UNSET) {
+        log_info("link: peer-to-peer not chosen (off); run interactively once, or pass --p2p");
+    }
+    cfg.p2p = p2p;
+    k = olink_new(&cfg, err, sizeof err);
+    if (k == NULL) {
+        fprintf(stderr, "openfsd link: %s\n", err);
+        return 1;
+    }
+    if (olink_listen(k, listen_addr) < 0) {
+        olink_free(k);
+        return 1;
+    }
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    while (!stop_requested) {
+        if (olink_run(k, 250) != 0) {
+            rc = 1;
+            break;
+        }
+    }
+    olink_free(k);
+    return rc;
+}
+
 int main(int argc, char **argv)
 {
     int i;
@@ -1053,6 +1204,8 @@ int main(int argc, char **argv)
         return backup_main(argc - 1, argv + 1);
     if (argc > 1 && strcmp(argv[1], "cluster") == 0)
         return cluster_main(argc - 1, argv + 1);
+    if (argc > 1 && strcmp(argv[1], "link") == 0)
+        return link_main(argc - 1, argv + 1);
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--service") == 0) {
             int rc = svc_run_service(server_main, request_stop, argc, argv);

@@ -975,6 +975,15 @@ hex 5f 60 61 62 63 64 65 66 67 68 69 6a 6b 6c 6d 6e 6f 70 71 72 73 74 75 76
 hex 77 78 79 7a 7b 7c 7d 7e 7f
 ```
 
+Server behavior: the proof is checked against the handshake hash of the connection the message
+arrived on; the key is stored against the account and bound to its current credential epoch (a
+password change retires it). `DEVICE_KEY_RESULT.result` is 0, `SYNTAX` (4) for a malformed key or
+name, `AUTH_FAILED` (6) for a bad proof or an account the server's store does not hold,
+`RATE_LIMITED` (32) after four registrations in one session, `UNAVAILABLE` (37) when the store
+cannot write, or `INTERNAL` (41). A later `LOGIN` with auth 3 succeeds while
+the key is stored and the epoch unchanged; otherwise it fails with `AUTH_FAILED` and the client
+logs in with its password again.
+
 ### 0x51 DEVICE_KEY_RESULT
 
 Answer to DEVICE_KEY_REGISTER. Direction: S→C.
