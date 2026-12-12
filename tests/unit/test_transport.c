@@ -676,6 +676,47 @@ static void test_replay(void)
     T_EQ_INT(after.handshakes_started, before.handshakes_started);
     T_ASSERT(after.rx_replayed > before.rx_replayed);
     T_EQ_INT(p.sa.accepts, 1);
+
+    T_CASE("a captured message 1 under someone else's valid cookie does not authenticate");
+    {
+        tp_addr evil = sim_addr4(66, 6, 6, 6, 666), to;
+        uint8_t probe[V2_MAX_PACKET], retry[V2_MAX_PACKET], forged[V2_MAX_PACKET];
+        size_t n, rn;
+        v2_header rh, ih;
+        int found = 0;
+        /* A server with the same key that has never seen this ephemeral (no
+         * replay memory to catch it): only the cookie binding protects it. */
+        tp_endpoint *fresh = tp_endpoint_new(&p.scfg, p.s.now);
+        T_ASSERT(fresh != NULL);
+        if (fresh == NULL)
+            return;
+        /* the attacker gets a genuine cookie for its own address */
+        n = v2_write_initial(probe, sizeof probe, V2_VERSION, 0, 0x4242, NULL, 0, NULL, 0);
+        tp_endpoint_receive(fresh, p.s.now, &evil, probe, n);
+        rn = tp_endpoint_send(fresh, p.s.now, retry, sizeof retry, &to);
+        T_ASSERT(rn > 0 && tp_addr_eq(&to, &evil));
+        T_EQ_INT(v2_parse_header(retry, rn, &rh), 0);
+        T_EQ_INT(rh.type, V2_PKT_RETRY);
+        /* and puts it on the client's captured INITIAL */
+        for (i = 0; i < cap->n && !found; i++) {
+            if (cap->len[i] != V2_INITIAL_SIZE || v2_parse_header(cap->pkt[i], cap->len[i], &ih) != 0 ||
+                ih.token_len == 0 || ih.token_len != rh.token_len)
+                continue;
+            memcpy(forged, cap->pkt[i], cap->len[i]);
+            memcpy(forged + (ih.token - cap->pkt[i]), rh.token, rh.token_len);
+            found = 1;
+        }
+        T_ASSERT(found);
+        tp_endpoint_get_stats(fresh, &before);
+        tp_endpoint_receive(fresh, p.s.now, &evil, forged, V2_INITIAL_SIZE);
+        tp_endpoint_get_stats(fresh, &after);
+        T_EQ_INT(after.rx_bad_cookie, before.rx_bad_cookie); /* the cookie itself is fine */
+        T_EQ_INT(after.rx_auth_failed, before.rx_auth_failed + 1);
+        T_EQ_INT(after.half_open, 0);
+        T_EQ_INT(p.sa.accepts, 1); /* the application never saw it */
+        T_EQ_INT(tp_endpoint_send(fresh, p.s.now, retry, sizeof retry, &to), 0);
+        tp_endpoint_free(fresh);
+    }
     for (i = 0; i < cap->n; i++)
         free(cap->pkt[i]);
     free(cap);

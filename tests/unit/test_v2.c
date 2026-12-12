@@ -44,7 +44,13 @@ static void load_fixtures(void)
         if (line[0] == '#' || tab == NULL)
             continue;
         *tab = '\0';
-        snprintf(f->name, sizeof f->name, "%s", line);
+        {
+            size_t nl = strlen(line);
+            if (nl >= sizeof f->name)
+                nl = sizeof f->name - 1;
+            memcpy(f->name, line, nl);
+            f->name[nl] = '\0';
+        }
         hex = tab + 1;
         f->n = 0;
         for (i = 0; hexval(hex[i]) >= 0 && hexval(hex[i + 1]) >= 0 && f->n < sizeof f->b; i += 2)
@@ -71,7 +77,7 @@ static void expect(const char *name, const uint8_t *got, size_t n)
     if (f == NULL)
         return;
     if (f->n != n || memcmp(f->b, got, n) != 0)
-        t_fail(__FILE__, __LINE__, "%s: encoder output differs from fixture (%zu vs %zu bytes)", name, n, f->n);
+        t_fail(__FILE__, __LINE__, "%s: encoder output differs from fixture (%lu vs %lu bytes)", name, (unsigned long)n, (unsigned long)f->n);
 }
 
 static void test_varints(void)
@@ -144,17 +150,18 @@ static void test_headers(void)
     T_ASSERT(h.scid == 0x5555555555555555ull);
     T_EQ_INT(h.body_len, 56);
 
-    n = v2_write_initial(out, sizeof out, V2_VERSION, 0, 0x0102030405060708ull, NULL, 0, msg, sizeof msg);
+    n = v2_write_initial(out, sizeof out, V2_VERSION, 0, 0x0102030405060708ull, NULL, 0, NULL, 0);
     T_EQ_INT(n, 1200);
     expect("initial-no-token", out, n);
     T_EQ_INT(v2_parse_header(out, n, &h), 0);
     T_EQ_INT(h.type, V2_PKT_INITIAL);
     T_EQ_INT(h.token_len, 0);
-    T_EQ_INT(h.body_len, 105);
+    T_EQ_INT(h.body_len, 0);
     n = v2_write_initial(out, sizeof out, V2_VERSION, 0, 0x0102030405060708ull, tok, sizeof tok, msg, sizeof msg);
     expect("initial-token", out, n);
     T_EQ_INT(v2_parse_header(out, n, &h), 0);
     T_EQ_INT(h.token_len, 21);
+    T_EQ_INT(h.body_len, 105);
     T_ASSERT(h.scid == 0x0102030405060708ull);
     out[1199] = 1; /* padding must be zero */
     T_EQ_INT(v2_parse_header(out, n, &h), -1);

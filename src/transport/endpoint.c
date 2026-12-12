@@ -9,7 +9,7 @@
 #include "transport/internal.h"
 
 #define PROLOGUE_LABEL "openfsd-v2"
-#define PROLOGUE_LEN 14u
+#define PROLOGUE_MAX (15u + V2_MAX_TOKEN)
 #define COOKIE_LEN 21u
 #define MAX_RETRIES 8u
 
@@ -43,13 +43,21 @@ static uint64_t mix64(uint64_t x)
     return x;
 }
 
-static void prologue(uint8_t out[PROLOGUE_LEN], uint32_t version)
+/* Noise prologue: label, version, and the cookie the INITIAL carries. A
+ * message 1 therefore authenticates only with the cookie it was written
+ * for, which names the client's address and expires: a captured message 1
+ * cannot be replayed from elsewhere or later. Returns the length. */
+static size_t prologue(uint8_t out[PROLOGUE_MAX], uint32_t version, const uint8_t *token, size_t token_len)
 {
     memcpy(out, PROLOGUE_LABEL, 10);
     out[10] = (uint8_t)(version >> 24);
     out[11] = (uint8_t)(version >> 16);
     out[12] = (uint8_t)(version >> 8);
     out[13] = (uint8_t)version;
+    out[14] = (uint8_t)token_len;
+    if (token_len)
+        memcpy(out + 15, token, token_len);
+    return 15u + token_len;
 }
 
 int tp_addr_eq(const tp_addr *a, const tp_addr *b)
@@ -534,27 +542,44 @@ void tp_endpoint_get_stats(const tp_endpoint *ep, tp_endpoint_stats *st)
 
 /* ---- client handshake ---------------------------------------------------------------- */
 
+/* Start (or restart, on failover) the handshake with the current server:
+ * INITIALs without a cookie and without message 1 until a RETRY arrives. */
 static int client_begin_handshake(tp_conn *c, uint64_t now)
+{
+    c->addr = c->servers[c->server_idx].addr;
+    c->token_len = 0;
+    c->retries = 0;
+    c->hs_blob_len = 0;
+    if (c->hs != NULL)
+        crypto_wipe_mem(c->hs, sizeof *c->hs);
+    c->state = CS_CLIENT_INITIAL;
+    c->hs_send_now = 1;
+    c->hs_next_send = now;
+    c->last_rx = now;
+    return 0;
+}
+
+/* Message 1 for the cookie in c->token (a fresh ephemeral each time). */
+static int client_write_msg1(tp_conn *c)
 {
     tp_endpoint *ep = c->ep;
     const tp_peer *srv = &c->servers[c->server_idx];
-    uint8_t pro[PROLOGUE_LEN], epriv[32], pl[9 + TP_MAX_RESUME + TP_MAX_HELLO];
+    uint8_t pro[PROLOGUE_MAX], epriv[32], pl[9 + TP_MAX_RESUME + TP_MAX_HELLO];
     noise_keypair e;
-    size_t pll, n;
+    size_t pll, n, prl;
     if (c->hs == NULL) {
         c->hs = malloc(sizeof *c->hs);
         if (c->hs == NULL)
             return -1;
     }
-    free(c->hs_blob);
-    c->hs_blob = malloc(sizeof pl + NOISE_IK_MSG1_OVERHEAD);
-    if (c->hs_blob == NULL)
-        return -1;
-    c->addr = srv->addr;
-    c->token_len = 0;
-    c->retries = 0;
-    prologue(pro, ep->cfg.version);
-    if (noise_ik_init(c->hs, NOISE_INITIATOR, &ep->cfg.static_key, srv->pub, pro, sizeof pro) != 0)
+    if (c->hs_blob == NULL) {
+        c->hs_blob = malloc(sizeof pl + NOISE_IK_MSG1_OVERHEAD);
+        if (c->hs_blob == NULL)
+            return -1;
+    }
+    c->hs_blob_len = 0;
+    prl = prologue(pro, ep->cfg.version, c->token, c->token_len);
+    if (noise_ik_init(c->hs, NOISE_INITIATOR, &ep->cfg.static_key, srv->pub, pro, prl) != 0)
         return -1;
     ep_random(ep, epriv, sizeof epriv);
     noise_keypair_from_private(&e, epriv);
@@ -573,10 +598,6 @@ static int client_begin_handshake(tp_conn *c, uint64_t now)
     if (n == 0)
         return -1;
     c->hs_blob_len = n;
-    c->state = CS_CLIENT_INITIAL;
-    c->hs_send_now = 1;
-    c->hs_next_send = now;
-    c->last_rx = now;
     return 0;
 }
 
@@ -716,7 +737,7 @@ static void send_retry(tp_endpoint *ep, uint64_t now, const tp_addr *from, const
 static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, const v2_header *h)
 {
     noise_handshake hs;
-    uint8_t pro[PROLOGUE_LEN], pl[V2_MAX_PACKET], reply[TP_MAX_REPLY], m2pl[8 + TP_MAX_REPLY];
+    uint8_t pro[PROLOGUE_MAX], pl[V2_MAX_PACKET], reply[TP_MAX_REPLY], m2pl[8 + TP_MAX_REPLY];
     uint8_t m2[8 + TP_MAX_REPLY + NOISE_IK_MSG2_OVERHEAD], epriv[32];
     size_t pll = 0, rl, hello_len, reply_len = 0, m2len = 0, n;
     const uint8_t *resume, *hello;
@@ -727,14 +748,16 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
 
     if (!ep->cfg.accept_incoming)
         return;
-    if (h->body_len < NOISE_IK_MSG1_OVERHEAD + 9u) {
-        ep->st.rx_malformed++;
-        return;
-    }
+    /* The cookie comes first: nothing in message 1 is even looked at, and
+     * no state exists, until the client has shown it receives at its address. */
     if (h->token_len == 0 || !cookie_valid(ep, now, from, h->token, h->token_len)) {
         if (h->token_len)
             ep->st.rx_bad_cookie++;
         send_retry(ep, now, from, h);
+        return;
+    }
+    if (h->body_len < NOISE_IK_MSG1_OVERHEAD + 9u) {
+        ep->st.rx_malformed++;
         return;
     }
     old = find_eph(ep, h->body);
@@ -762,8 +785,8 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
         return;
     }
     ep->st.handshakes_started++;
-    prologue(pro, ep->cfg.version);
-    if (noise_ik_init(&hs, NOISE_RESPONDER, &ep->cfg.static_key, NULL, pro, sizeof pro) != 0 ||
+    if (noise_ik_init(&hs, NOISE_RESPONDER, &ep->cfg.static_key, NULL, pro,
+                      prologue(pro, ep->cfg.version, h->token, h->token_len)) != 0 ||
         noise_ik_read_message(&hs, h->body, h->body_len, pl, sizeof pl, &pll) != 0) {
         crypto_wipe_mem(&hs, sizeof hs);
         ep->st.rx_auth_failed++;
@@ -921,17 +944,22 @@ void tp_endpoint_receive(tp_endpoint *ep, uint64_t now, const tp_addr *from, con
         break;
     case V2_PKT_RETRY:
         c = find_cid(ep, h.dcid);
-        if (c != NULL && c->initiator && c->state == CS_CLIENT_INITIAL && c->retries < MAX_RETRIES) {
+        if (c != NULL && c->initiator && c->state == CS_CLIENT_INITIAL && c->retries < MAX_RETRIES &&
+            h.token_len > 0) {
             memcpy(c->token, h.token, h.token_len);
             c->token_len = h.token_len;
             c->retries++;
-            c->hs_send_now = 1;
-            ep_update(c);
+            if (client_write_msg1(c) != 0) {
+                conn_close_local(c, now, TP_CLOSE_INTERNAL, "handshake setup failed", 22);
+            } else {
+                c->hs_send_now = 1;
+                ep_update(c);
+            }
         }
         break;
     case V2_PKT_HANDSHAKE:
         c = find_cid(ep, h.dcid);
-        if (c != NULL && c->initiator && c->state == CS_CLIENT_INITIAL && c->hs != NULL)
+        if (c != NULL && c->initiator && c->state == CS_CLIENT_INITIAL && c->hs != NULL && c->hs_blob_len)
             client_handshake(c, now, &h);
         break;
     default:
