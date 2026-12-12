@@ -210,6 +210,15 @@ tp_conn *tp_endpoint_connect(tp_endpoint *ep, uint64_t now, const tp_peer *serve
                              const void *hello, size_t hello_len, const void *resume, size_t resume_len,
                              void *user);
 
+/* Client role: replace the failover list (an EDGE_LIST from the server).
+ * The server now connected stays current if it is in the new list (same
+ * key and address), else the list starts over at its first entry on the
+ * next failover. 0, or -1 (not a client connection, or a bad list). */
+int tp_conn_set_servers(tp_conn *c, const tp_peer *servers, size_t nservers);
+/* Client role: move to the next server now, as on silence (a draining
+ * server asked its clients to migrate). TP_EV_FAILOVER follows. */
+void tp_conn_migrate(tp_conn *c, uint64_t now);
+
 /* ---- connection -------------------------------------------------------------- */
 
 void tp_conn_set_user(tp_conn *c, void *user);
