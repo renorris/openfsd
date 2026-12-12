@@ -901,17 +901,6 @@ static void test_fsd_interop(void)
     a = fx_client(&f, "DUP", 1000);
     b = fx_client(&f, "DUP", 1001);
     T_ASSERT(fx_wait_online(&f, 2));
-    {
-        tp_endpoint_stats es;
-        tp_endpoint_get_stats(v2c_endpoint(a), &es);
-        fprintf(stderr, "client: tx %llu rx %llu hs %llu/%llu conns %zu\n", (unsigned long long)es.tx_packets,
-                (unsigned long long)es.rx_packets, (unsigned long long)es.handshakes_started,
-                (unsigned long long)es.handshakes_completed, es.conns);
-        tp_endpoint_get_stats(v2srv_endpoint(f.v), &es);
-        fprintf(stderr, "server: tx %llu rx %llu hs %llu/%llu conns %zu bad %llu\n", (unsigned long long)es.tx_packets,
-                (unsigned long long)es.rx_packets, (unsigned long long)es.handshakes_started,
-                (unsigned long long)es.handshakes_completed, es.conns, (unsigned long long)es.rx_malformed);
-    }
     /* two v2 sessions labelled DUP: the FSD client sees DUP and an alias */
     T_ASSERT(tc_expect(&f.e, &fsd1, "#APDUP:", line, sizeof line) == 0);
     T_ASSERT(tc_expect(&f.e, &fsd1, "#APDUP_2:", line, sizeof line) == 0);
@@ -953,10 +942,7 @@ static void test_fsd_interop(void)
         T_EQ_INT(fsd_find(f.e.srv, slice_cstr("FSD1"), &o), 0);
         T_EQ_INT(v2c_text_to(a, o.id, "hi fsd"), 0);
         fx_pump(&f, 10);
-        if (tc_expect(&f.e, &fsd1, "#TMDUP:FSD1:hi fsd", line, sizeof line) != 0) {
-            T_ASSERT(0);
-            fprintf(stderr, "fsd1 has: %.*s\n", (int)fsd1.n, fsd1.in);
-        }
+        T_ASSERT(tc_expect(&f.e, &fsd1, "#TMDUP:FSD1:hi fsd", line, sizeof line) == 0);
     }
     /* the web view lists v2 sessions with ids and their alias */
     {
