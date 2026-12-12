@@ -105,7 +105,7 @@ static volatile int stop_flag;
 static int serve(int argc, char **argv)
 {
     const char *listen = "0.0.0.0:6810";
-    double threads = -1, stats = 5, hs = 500, hs_threads = -1, rx_sockets = -1, keepalive = 0;
+    double threads = -1, stats = 5, hs = -1, hs_threads = -1, rx_sockets = -1, keepalive = 0;
     v2srv_config c;
     loop *l;
     workers *w;

@@ -25,7 +25,7 @@ void v2srv_config_defaults(v2srv_config *c)
     c->network_name = "openfsd";
     c->auth_concurrency = 8;
     c->login_burst = 10;
-    c->handshakes_per_s = 500.0;
+    c->handshakes_per_s = -1.0;
     c->build_threads = -1;
     c->hs_threads = -1;
     c->rx_sockets = -1;
@@ -1221,6 +1221,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     world_config wc;
     char host[256];
     uint16_t port = V2SRV_DEFAULT_PORT;
+    unsigned hs_n = 0; /* handshake threads */
     static const char label[] = "openfsd-v2 resume token key";
     if (v == NULL)
         return NULL;
@@ -1275,10 +1276,16 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         tc.handshake_rate = 0.0; /* no per-address limit */
         tc.max_half_open = 1u << 16;
     }
-    tc.handshakes_per_s = v->cfg.handshakes_per_s;
+    if (v->cfg.hs_threads != 0 && !v->cfg.external) {
+        unsigned cpus = thread_cpu_count();
+        hs_n = v->cfg.hs_threads > 0 ? (unsigned)v->cfg.hs_threads : cpus < 2 ? 0u : cpus / 2u > 4u ? 4u : cpus / 2u;
+    }
+    /* Auto: 500 a second per handshake thread (each takes about 2,000),
+     * 500 on the loop thread. */
+    tc.handshakes_per_s = v->cfg.handshakes_per_s >= 0 ? v->cfg.handshakes_per_s : 500.0 * (hs_n ? hs_n : 1u);
     if (v->cfg.keepalive_ms)
         tc.keepalive_us = (uint64_t)v->cfg.keepalive_ms * 1000u;
-    tc.handshakes_burst = v->cfg.handshakes_per_s; /* a second's worth */
+    tc.handshakes_burst = tc.handshakes_per_s; /* a second's worth */
     tc.random = v->cfg.random ? v->cfg.random : transport_random;
     tc.random_ud = v->cfg.random_ud;
     v->ep = tp_endpoint_new(&tc, v->now_us);
@@ -1327,18 +1334,13 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             v->rx_sockets = nrx;
         else
             v->rx_sockets = 1;
-        if (v->cfg.hs_threads != 0) {
-            unsigned n = (unsigned)v->cfg.hs_threads, cpus = thread_cpu_count();
-            if (v->cfg.hs_threads < 0)
-                n = cpus < 2 ? 0u : cpus / 2u > 4u ? 4u : cpus / 2u;
-            if (n > 0)
-                v->hsw = workers_start(l, n);
-            if (v->hsw != NULL) {
-                /* A few tens of ms of key work queued at most; past that,
-                 * new INITIALs are shed and their clients retry. */
-                tp_driver_offload(v->drv, v->hsw, 128u * n);
-                v->hs_threads = n;
-            }
+        if (hs_n > 0)
+            v->hsw = workers_start(l, hs_n);
+        if (v->hsw != NULL) {
+            /* A few tens of ms of key work queued at most; past that, new
+             * INITIALs are shed and their clients retry. */
+            tp_driver_offload(v->drv, v->hsw, 128u * hs_n);
+            v->hs_threads = hs_n;
         }
     } else {
         v2s_strcpy(host, sizeof host, "127.0.0.1");
