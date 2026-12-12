@@ -166,7 +166,7 @@ uint32_t world_tier_period_ms(const world_ent *obs, unsigned t)
 {
     uint32_t mhz;
     if (t == V2_TIER_ATC) {
-        mhz = obs->info.kind == V2_ROLE_ATC && obs->scope.ceiling_mhz ? obs->scope.ceiling_mhz : 1000u;
+        mhz = obs->info.kind != V2_ROLE_PILOT && obs->scope.ceiling_mhz ? obs->scope.ceiling_mhz : 1000u;
     } else {
         v2_demand d;
         v2_demand_default((int)(t <= V2_TIER_E ? t : V2_TIER_E), 0, &d);

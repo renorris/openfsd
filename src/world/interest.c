@@ -54,7 +54,10 @@ static uint32_t scope_dist(const world *w, uint32_t atc, uint32_t b)
     return d;
 }
 
-static int is_scope(const world_ent *e) { return e->info.kind == V2_ROLE_ATC && e->scope.range_cm > 0; }
+/* Controllers and observers look at a scope; pilots look out of the window. */
+static int is_display(const world_ent *e) { return e->info.kind != V2_ROLE_PILOT; }
+
+static int is_scope(const world_ent *e) { return is_display(e) && e->scope.range_cm > 0; }
 
 static uint32_t hyst(const world *w, uint32_t r) { return (uint32_t)((uint64_t)r * (100u + w->cfg.vis_hyst_pct) / 100u); }
 
@@ -107,8 +110,7 @@ static void near_visit(void *ud, uint32_t s)
     const world_ent *o = &w->e[s];
     uint32_t d;
     int32_t cl;
-    if (s == n->self || !(o->flags & (WE_V2 | WE_FSD)) || (o->flags & WE_DYING) || !w->phave[s] ||
-        o->info.kind == V2_ROLE_ATC)
+    if (s == n->self || !(o->flags & (WE_V2 | WE_FSD)) || (o->flags & WE_DYING) || !w->phave[s] || is_display(o))
         return;
     d = pair_geom(w, n->self, s, &cl);
     if (d < n->best && d < n->range) {
@@ -240,7 +242,7 @@ static int vis_tier(const world *w, uint32_t o, uint32_t x, int cur)
 {
     const world_ent *oe = &w->e[o], *xe = &w->e[x];
     int was = cur != V2_TIER_NOBODY;
-    if (oe->info.kind == V2_ROLE_ATC) {
+    if (is_display(oe)) {
         uint32_t r = oe->scope.range_cm ? oe->scope.range_cm : w->cfg.pilot_range_cm;
         if (scope_dist(w, o, x) < (was ? hyst(w, r) : r))
             return V2_TIER_ATC;
@@ -290,10 +292,10 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
         cc.n = 0;
         cc.oom = 0;
         if (w->phave[os]) {
-            uint32_t r = oe->info.kind == V2_ROLE_ATC && oe->scope.range_cm ? oe->scope.range_cm : w->cfg.pilot_range_cm;
+            uint32_t r = is_display(oe) && oe->scope.range_cm ? oe->scope.range_cm : w->cfg.pilot_range_cm;
             r = hyst(w, r);
             world_grid_each(w, w->plat[os], w->plon[os], r, collect, &cc);
-            if (oe->info.kind == V2_ROLE_ATC)
+            if (is_display(oe))
                 for (i = 0; i < oe->nvis; i++)
                     world_grid_each(w, oe->vis_lat[i], oe->vis_lon[i], r, collect, &cc);
             for (i = 0; i < w->natc; i++) {

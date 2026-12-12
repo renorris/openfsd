@@ -199,6 +199,20 @@ uint32_t world_add(world *w, uint64_t session, unsigned flags, const world_info 
     return s;
 }
 
+int world_obs_reset(world *w, uint32_t slot)
+{
+    world_ent *e = world_get(w, slot);
+    world_obs *o;
+    if (e == NULL || e->obs == NULL)
+        return -1;
+    o = obs_new();
+    if (o == NULL)
+        return -1;
+    world_obs_free(e->obs);
+    e->obs = o;
+    return 0;
+}
+
 void world_remove(world *w, uint32_t slot, uint8_t reason)
 {
     world_ent *e = world_get(w, slot);

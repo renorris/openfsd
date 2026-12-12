@@ -188,6 +188,9 @@ uint32_t world_add(world *w, uint64_t session, unsigned flags, const world_info 
  * `reason` (V2_UNBIND_*) at the next pass, which frees the slot. */
 void world_remove(world *w, uint32_t slot, uint8_t reason);
 world_ent *world_get(world *w, uint32_t slot);          /* NULL if not in use (or dying) */
+/* Forget everything an observer was told (its client reconnected): the
+ * next pass binds what it sees again. 0 or -1. */
+int world_obs_reset(world *w, uint32_t slot);
 const v2_motion *world_latest(const world *w, uint32_t slot); /* NULL before the first state */
 uint32_t world_count(const world *w);                   /* entities in use, dying excluded */
 uint32_t world_cap(const world *w);                     /* slots (iterate 0..cap, world_get) */
