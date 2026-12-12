@@ -1,6 +1,7 @@
 /* World store: entities, latest states, per-tier views and forwarding, the
  * spatial grid. Interest passes are in interest.c, snapshot records in
  * build.c. See world.h. */
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -422,6 +423,19 @@ void world_get_stats(const world *w, world_stats *st) { *st = w->st; }
 /* cm per latitude unit, Q32: C / 2^32 = 0.93202 cm. */
 #define CM_PER_UNIT_Q32 4003017359ull
 
+/* floor(sqrt(x)), exact: the hardware square root, then corrected by one
+ * either way (v2_isqrt's bit loop was a fifth of the interest pass). x is
+ * below 3 * 2^62 here, so (r + 1)^2 cannot overflow. */
+static uint64_t isqrt_fast(uint64_t x)
+{
+    uint64_t r = (uint64_t)sqrt((double)x);
+    while (r > 0 && r * r > x)
+        r--;
+    while ((r + 1u) * (r + 1u) <= x)
+        r++;
+    return r;
+}
+
 uint32_t world_dist_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t lat_b, uint32_t lon_b,
                        int32_t alt_b)
 {
@@ -441,7 +455,7 @@ uint32_t world_dist_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t l
         return UINT32_MAX;
     sq = (uint64_t)(dn * dn) + (uint64_t)(de * de) + (uint64_t)(du * du);
     {
-        uint64_t r = v2_isqrt(sq);
+        uint64_t r = isqrt_fast(sq);
         return r > UINT32_MAX ? UINT32_MAX : (uint32_t)r;
     }
 }
@@ -496,7 +510,7 @@ void world_grid_build(world *w)
 size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
                        void (*fn)(void *ud, uint32_t slot), void *ud)
 {
-    uint64_t dlat = (uint64_t)radius_cm * (1ull << 32) / CM_PER_UNIT_Q32 + 1u;
+    uint64_t dlat = (uint64_t)radius_cm * ((uint64_t)1 << 32) / (uint64_t)CM_PER_UNIT_Q32 + 1u;
     int64_t lo = (int64_t)lat - (int64_t)dlat, hi = (int64_t)lat + (int64_t)dlat;
     uint32_t a0, a1, a, o0, ospan, i;
     size_t count = 0;
@@ -517,7 +531,7 @@ size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radi
         int32_t c = v2_cos(far - V2_LAT_EQUATOR);
         uint64_t dlon;
         all_lon = c < (1 << 30) / 64; /* within ~1 degree of a pole */
-        dlon = all_lon ? 0 : dlat * (1ull << 30) / (uint64_t)c;
+        dlon = all_lon ? 0 : dlat * ((uint64_t)1 << 30) / (uint64_t)c;
         if (dlon >= (1ull << 31))
             all_lon = 1;
         o0 = all_lon ? 0 : (uint32_t)(lon - (uint32_t)dlon) >> WORLD_CELL_SHIFT;
