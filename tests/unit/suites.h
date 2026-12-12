@@ -15,7 +15,8 @@
     X(fsd_sec)      \
     X(app)          \
     X(migrate)      \
-    X(web)
+    X(web)          \
+    X(ops)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

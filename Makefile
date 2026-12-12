@@ -11,6 +11,8 @@
 #   make fuzz       mutation-fuzz the parsers under ASan+UBSan (FUZZ_SECONDS, default 60)
 #   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
 #                   (needs python3 with jsonschema and pyyaml)
+#   make crash-test SIGKILL ./openfsd mid-write, restart, check the data and time to ready
+#                   (python3, standard library only)
 #   make clean
 #
 # Works with GNU make 3.81+ and any C99 compiler (cc/gcc/clang/mingw).
@@ -51,7 +53,7 @@ LIB_OBJ += $(SQLITE_OBJ)
 TEST_SRC = $(sort $(wildcard tests/unit/*.c))
 TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 
-.PHONY: all test asan tsan poll bench windows clean format-check hygiene contract fuzz
+.PHONY: all test asan tsan poll bench windows clean format-check hygiene contract crash-test fuzz
 
 all: $(BIN)
 
@@ -134,6 +136,9 @@ $(BUILD)/%.o: %.c
 
 contract: $(BIN)
 	python3 tests/contract/openapi_check.py ./$(BIN)
+
+crash-test: $(BIN)
+	python3 tests/crash/crash_restart.py ./$(BIN)
 
 hygiene:
 	@! git ls-files | grep -E '\.(exe|dll|db|db-wal|db-shm|db-journal|sqlite3?|pem|key|p12)$$|^\.research/|^docs/(design|research|security)/|(^|/)\.env(\..*)?$$' || \
