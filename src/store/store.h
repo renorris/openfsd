@@ -246,6 +246,14 @@ int store_ban_find(store *s, const char *kind, const char *target, long long now
 /* Newest first. */
 int store_ban_list(store *s, int offset, store_ban *out, int cap, int *n, int *total);
 
+/* ---- user blocks (peer to peer: no ticket between the two accounts) ---- */
+
+/* cid blocks blocked_cid (on = 1, created_at = now; already blocked is not an
+ * error) or lifts the block (on = 0; none is not an error). */
+int store_block_set(store *s, int cid, int blocked_cid, int on, long long now);
+/* The accounts cid blocked, by CID. */
+int store_block_list(store *s, int cid, int *out, int cap, int *n);
+
 /* ---- audit log (append-only) ---- */
 
 typedef struct {

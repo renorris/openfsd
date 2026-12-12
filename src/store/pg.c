@@ -29,7 +29,7 @@
 #include "core/thread.h"
 #include "store/backend.h"
 
-#define PG_SCHEMA_VERSION 1
+#define PG_SCHEMA_VERSION 2
 #define MAX_ATTEMPTS 12
 #define MAX_PARAMS 16
 
@@ -113,6 +113,13 @@ static const char *const migrations[] = {
     "CREATE TABLE IF NOT EXISTS id_counters (name TEXT PRIMARY KEY, last BIGINT NOT NULL);"
     "INSERT INTO id_counters (name, last) VALUES ('users', 0), ('api_tokens', 0), ('flight_plans', 0), "
     "  ('bookings', 0), ('bans', 0), ('audit_log', 0) ON CONFLICT (name) DO NOTHING;",
+    /* 2: peer to peer: user blocks (docs/p2p.md) */
+    "CREATE TABLE IF NOT EXISTS user_blocks ("
+    "  id          BIGINT  PRIMARY KEY,"
+    "  cid         INTEGER NOT NULL REFERENCES users(cid) ON DELETE CASCADE,"
+    "  blocked_cid INTEGER NOT NULL,"
+    "  created_at  BIGINT  NOT NULL);"
+    "CREATE INDEX IF NOT EXISTS user_blocks_cid ON user_blocks(cid);",
 };
 
 typedef char migrations_match_version[(sizeof migrations / sizeof migrations[0]) == PG_SCHEMA_VERSION ? 1 : -1];
@@ -1466,6 +1473,38 @@ static int pg_ban_list(store *s, int offset, store_ban *out, int cap, int *n, in
 
 #define AUDIT_COLS "id, at, actor_cid, action, target, detail"
 
+/* ---- user blocks ---- */
+
+static int pg_block_set(store *s, int cid, int blocked_cid, int on, long long now)
+{
+    long long id = ((long long)cid << 32) + blocked_cid;
+    OP_BEGIN(s, 1)
+    if (on)
+        rc = run_r(&o, q(&o,
+                         "INSERT INTO user_blocks (id, cid, blocked_cid, created_at) VALUES ($1, $2, $3, $4) "
+                         "ON CONFLICT (id) DO NOTHING",
+                         "IiiI", id, cid, blocked_cid, now));
+    else
+        rc = run_r(&o, q(&o, "DELETE FROM user_blocks WHERE id = $1", "I", id));
+    OP_END
+}
+
+static int pg_block_list(store *s, int cid, int *out, int cap, int *n)
+{
+    PGresult *r;
+    int i;
+    OP_BEGIN(s, 0)
+    *n = 0;
+    r = q(&o, "SELECT blocked_cid FROM user_blocks WHERE cid = $1 ORDER BY blocked_cid LIMIT $2", "ii", cid, cap);
+    if (r == NULL)
+        continue;
+    for (i = 0; i < PQntuples(r) && *n < cap; i++)
+        out[(*n)++] = (int)gi(r, i, 0);
+    PQclear(r);
+    rc = 0;
+    OP_END
+}
+
 static int pg_audit_append(store *s, store_audit *a)
 {
     long long id;
@@ -1710,6 +1749,8 @@ static const store_ops pg_ops = {
     .ban_lift = pg_ban_lift,
     .ban_find = pg_ban_find,
     .ban_list = pg_ban_list,
+    .block_set = pg_block_set,
+    .block_list = pg_block_list,
     .audit_append = pg_audit_append,
     .audit_list = pg_audit_list,
     .dump = pg_dump,

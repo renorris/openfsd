@@ -95,6 +95,13 @@ static const char *const migrations[] = {
     "  action    TEXT    NOT NULL,"
     "  target    TEXT    NOT NULL,"
     "  detail    TEXT    NOT NULL);",
+    /* 5: peer to peer: user blocks (docs/p2p.md) */
+    "CREATE TABLE user_blocks ("
+    "  id          INTEGER PRIMARY KEY," /* cid * 2^32 + blocked_cid */
+    "  cid         INTEGER NOT NULL REFERENCES users(cid) ON DELETE CASCADE,"
+    "  blocked_cid INTEGER NOT NULL,"
+    "  created_at  INTEGER NOT NULL);"
+    "CREATE INDEX user_blocks_cid ON user_blocks(cid);",
 };
 
 typedef char migrations_match_version[(sizeof migrations / sizeof migrations[0]) == DB_SCHEMA_VERSION ? 1 : -1];
@@ -1087,6 +1094,41 @@ static int sq_ban_list(store *s, int offset, store_ban *out, int cap, int *n, in
     return rc;
 }
 
+/* ---- user blocks ---- */
+
+static int sq_block_set(store *s, int cid, int blocked_cid, int on, long long now)
+{
+    db *d = D(s);
+    long long id = ((long long)cid << 32) + blocked_cid;
+    int rc;
+    LOCK(d);
+    if (on)
+        rc = done(d, q(d,
+                       "INSERT INTO user_blocks (id, cid, blocked_cid, created_at) VALUES (?, ?, ?, ?) "
+                       "ON CONFLICT(id) DO NOTHING",
+                       "IiiI", id, cid, blocked_cid, now));
+    else
+        rc = done(d, q(d, "DELETE FROM user_blocks WHERE id = ?", "I", id));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_block_list(store *s, int cid, int *out, int cap, int *n)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    LOCK(d);
+    st = q(d, "SELECT blocked_cid FROM user_blocks WHERE cid = ? ORDER BY blocked_cid LIMIT ?", "ii", cid, cap);
+    if (st) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW && *n < cap)
+            out[(*n)++] = sqlite3_column_int(st, 0);
+        rc = rows_end(d, st, rc);
+    }
+    UNLOCK(d);
+    return rc;
+}
+
 /* ---- audit log ---- */
 
 #define AUDIT_COLS "id, at, actor_cid, action, target, detail"
@@ -1287,6 +1329,8 @@ static const store_ops sqlite_ops = {
     .ban_lift = sq_ban_lift,
     .ban_find = sq_ban_find,
     .ban_list = sq_ban_list,
+    .block_set = sq_block_set,
+    .block_list = sq_block_list,
     .audit_append = sq_audit_append,
     .audit_list = sq_audit_list,
     .dump = sq_dump,

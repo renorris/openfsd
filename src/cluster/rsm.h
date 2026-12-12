@@ -71,7 +71,8 @@ enum {
     RSM_BAN_LIFT,
     RSM_AUDIT_APPEND,
     RSM_LOAD,
-    RSM_OP_STORE_MAX = RSM_LOAD,
+    RSM_BLOCK_SET,          /* appended: existing logs keep their codes */
+    RSM_OP_STORE_MAX = RSM_BLOCK_SET,
     /* group metadata */
     RSM_MEMBER_SET = 64, /* u32 n, then n x (u64 id, u8 role, str addr, 32 bytes key) */
     RSM_MEMBER_DEL,      /* u64 id */
