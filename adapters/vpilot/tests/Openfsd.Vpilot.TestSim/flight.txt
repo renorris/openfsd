@@ -1,0 +1,8 @@
+# Scripted flight for the synthetic simulator (test only).
+# start LAT LON ALT_FT HEADING_DEG GROUNDSPEED_KT
+start 42.3600 -70.9000 5000 90 250
+# seg SECONDS TURN_DEG_PER_S CLIMB_FT_PER_MIN : straight, a standard-rate turn, a climb, straight
+seg 90 0 0
+seg 60 3 0
+seg 60 0 1500
+seg 3600 0 0
