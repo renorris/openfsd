@@ -1,3 +1,9 @@
+#include "net/loop_impl.h"
+
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE /* accept4 */
+#endif
+
 #include "net/sock.h"
 
 #include <stdio.h>
@@ -68,25 +74,36 @@ static void spare_open(void)
 }
 
 /* Raise the soft descriptor limit to the hard one (as Go does at startup).
- * macOS poll() refuses more than OPEN_MAX descriptors, so cap it there. */
+ * macOS poll() refuses more than OPEN_MAX descriptors, so the poll loop
+ * stops there; kqueue has no such limit, but macOS may still refuse a
+ * soft limit above OPEN_MAX, in which case that is what we get. */
 static void raise_fd_limit(void)
 {
     struct rlimit rl;
-    rlim_t want;
+    rlim_t want, had;
     if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
         return;
+    had = rl.rlim_cur;
     want = rl.rlim_max;
-#if defined(__APPLE__) && defined(OPEN_MAX)
+#if defined(__APPLE__) && defined(OPEN_MAX) && defined(LOOP_POLL)
     if (want == RLIM_INFINITY || want > (rlim_t)OPEN_MAX)
         want = (rlim_t)OPEN_MAX;
 #endif
     if (want == RLIM_INFINITY || want > (rlim_t)1048576)
         want = (rlim_t)1048576;
-    if (want <= rl.rlim_cur)
+    if (want <= had)
         return;
     rl.rlim_cur = want;
-    if (setrlimit(RLIMIT_NOFILE, &rl) != 0)
-        log_debug("sock: could not raise the descriptor limit");
+    if (setrlimit(RLIMIT_NOFILE, &rl) == 0)
+        return;
+#if defined(__APPLE__) && defined(OPEN_MAX)
+    if (had < (rlim_t)OPEN_MAX && want > (rlim_t)OPEN_MAX) {
+        rl.rlim_cur = (rlim_t)OPEN_MAX;
+        if (setrlimit(RLIMIT_NOFILE, &rl) == 0)
+            return;
+    }
+#endif
+    log_debug("sock: could not raise the descriptor limit");
 }
 #endif
 
@@ -286,7 +303,12 @@ sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len)
     int on = 1;
     for (;;) {
         sl = sizeof ss;
+#if defined(__linux__)
+        /* Non-blocking from birth: no fcntl round trips per connection. */
+        c = accept4(listener, (struct sockaddr *)&ss, &sl, SOCK_NONBLOCK | SOCK_CLOEXEC);
+#else
         c = accept(listener, (struct sockaddr *)&ss, &sl);
+#endif
         if (c != SOCK_INVALID || !INTERRUPTED(sock_errno()))
             break;
     }
@@ -297,10 +319,12 @@ sock_t sock_accept(sock_t listener, char *peer_ip, size_t peer_ip_len)
 #endif
         return SOCK_INVALID;
     }
+#if !defined(__linux__)
     if (sock_set_nonblocking(c) != 0) {
         sock_close(c);
         return SOCK_INVALID;
     }
+#endif
     setsockopt(c, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof on);
     no_sigpipe(c);
     if (peer_ip != NULL && peer_ip_len > 0) {

@@ -4,6 +4,7 @@
 #   make test       build and run unit tests
 #   make asan       unit tests under AddressSanitizer + UBSan
 #   make tsan       unit tests under ThreadSanitizer (worker pool, wakeups)
+#   make poll       unit tests on the portable poll() event loop (what Windows runs)
 #   make windows    cross-compile openfsd.exe with mingw-w64
 #   make fuzz       mutation-fuzz the parsers under ASan+UBSan (FUZZ_SECONDS, default 60)
 #   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
@@ -48,7 +49,7 @@ LIB_OBJ += $(SQLITE_OBJ)
 TEST_SRC = $(sort $(wildcard tests/unit/*.c))
 TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 
-.PHONY: all test asan tsan windows clean format-check hygiene contract fuzz
+.PHONY: all test asan tsan poll windows clean format-check hygiene contract fuzz
 
 all: $(BIN)
 
@@ -68,6 +69,11 @@ asan:
 tsan:
 	$(MAKE) BUILD=build/tsan OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=thread" \
 	        LDFLAGS="-fsanitize=thread" test
+
+# Linux and macOS/BSD use epoll and kqueue; this runs the suite on the
+# fallback loop that other systems (and Windows, through WSAPoll) get.
+poll:
+	$(MAKE) BUILD=build/poll CFLAGS="$(CFLAGS) -DOPENFSD_LOOP_POLL" test
 
 windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \

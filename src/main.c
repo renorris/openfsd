@@ -235,6 +235,7 @@ int main(int argc, char **argv)
     w = l ? workers_start(l, (unsigned)n_workers) : NULL;
     if (w == NULL)
         goto out;
+    log_info("net: event loop uses %s", loop_backend());
 
     fsd_config_defaults(&fc);
     if (fsd_max_clients[0]) {

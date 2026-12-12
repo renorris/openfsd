@@ -228,11 +228,138 @@ static void test_loop_lifetimes(void)
     T_EQ_INT(sock_pair(pa), 0);
     loop_add(l, pa[0], LOOP_READ, on_record, &st);
     sock_close(pa[0]); /* the caller's bug: no loop_remove */
-    T_EQ_INT(loop_run_once(l, 100), 1);
-    T_ASSERT(st.last_ev & LOOP_ERROR);
+    if (strcmp(loop_backend(), "poll") == 0) {
+        /* poll is told the descriptor is invalid: one error, then gone. */
+        T_EQ_INT(loop_run_once(l, 100), 1);
+        T_ASSERT(st.last_ev & LOOP_ERROR);
+        T_EQ_INT(st.a_calls, 1);
+    } else {
+        /* epoll and kqueue forgot it when it was closed. */
+        T_EQ_INT(loop_run_once(l, 50), 0);
+        T_EQ_INT(st.a_calls, 0);
+    }
     T_EQ_INT(loop_run_once(l, 0), 0);
-    T_EQ_INT(st.a_calls, 1);
     sock_close(pa[1]);
+
+    T_CASE("a new socket with a stale entry's number works");
+    memset(&st, 0, sizeof st);
+    T_EQ_INT(sock_pair(pb), 0); /* usually reuses the numbers just closed */
+    T_EQ_INT(loop_add(l, pb[0], LOOP_READ, on_record, &st), 0);
+    T_EQ_INT(loop_run_once(l, 20), 0);
+    sock_send(pb[1], "x", 1);
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_EQ_INT(st.a_calls, 1);
+    T_ASSERT(st.last_ev & LOOP_READ);
+    loop_remove(l, pb[0]);
+    sock_close(pb[0]);
+    sock_close(pb[1]);
+    loop_free(l);
+}
+
+typedef struct {
+    int calls;
+    unsigned ev;
+} ev_state;
+
+static void on_ev(loop *l, sock_t s, unsigned ev, void *ud)
+{
+    ev_state *st = ud;
+    (void)l;
+    (void)s;
+    st->calls++;
+    st->ev |= ev;
+}
+
+#define MANY 200
+
+static void test_loop_events(void)
+{
+    loop *l = loop_new();
+    ev_state st, many[MANY];
+    sock_t p[2], pairs[MANY][2];
+    char b;
+    int i, n, want = 0, got = 0;
+
+    T_CASE("read and write readiness arrive in one callback per pass");
+    memset(&st, 0, sizeof st);
+    T_EQ_INT(sock_pair(p), 0);
+    sock_send(p[1], "x", 1);
+    T_EQ_INT(loop_add(l, p[0], LOOP_READ | LOOP_WRITE, on_ev, &st), 0);
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_EQ_INT(st.calls, 1);
+    T_EQ_INT(st.ev, LOOP_READ | LOOP_WRITE);
+    /* Level-triggered: still ready, reported again. */
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_EQ_INT(st.calls, 2);
+
+    T_CASE("loop_set_events narrows, stops and resumes callbacks");
+    memset(&st, 0, sizeof st);
+    T_EQ_INT(loop_set_events(l, p[0], LOOP_READ), 0);
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_EQ_INT(st.ev, LOOP_READ);
+    T_EQ_INT(loop_set_events(l, p[0], 0), 0);
+    T_EQ_INT(loop_run_once(l, 20), 0);
+    memset(&st, 0, sizeof st);
+    T_EQ_INT(loop_set_events(l, p[0], LOOP_WRITE), 0);
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_EQ_INT(st.ev, LOOP_WRITE);
+    T_ASSERT(loop_set_events(l, p[1], LOOP_READ) != 0); /* not registered */
+
+    T_CASE("a hang-up is reported as readable");
+    T_EQ_INT(sock_recv(p[0], &b, 1), 1);
+    T_EQ_INT(loop_set_events(l, p[0], LOOP_READ), 0);
+    T_EQ_INT(loop_run_once(l, 20), 0);
+    sock_close(p[1]);
+    memset(&st, 0, sizeof st);
+    T_EQ_INT(loop_run_once(l, 1000), 1);
+    T_ASSERT(st.ev & LOOP_READ);
+    T_EQ_INT(sock_recv(p[0], &b, 1), 0);
+    loop_remove(l, p[0]);
+    sock_close(p[0]);
+    T_EQ_INT(loop_run_once(l, 0), 0);
+
+    T_CASE("only the ready sockets among many get callbacks");
+    memset(many, 0, sizeof many);
+    for (i = 0; i < MANY; i++) {
+        T_EQ_INT(sock_pair(pairs[i]), 0);
+        T_EQ_INT(loop_add(l, pairs[i][0], LOOP_READ, on_ev, &many[i]), 0);
+    }
+    T_EQ_INT(loop_run_once(l, 20), 0);
+    for (i = 0; i < MANY; i += 7) {
+        sock_send(pairs[i][1], "x", 1);
+        want++;
+    }
+    for (n = 0; n < 50 && got < want; n++)
+        got += loop_run_once(l, 100);
+    T_EQ_INT(got, want);
+    for (i = 0; i < MANY; i++)
+        T_EQ_INT(many[i].calls, i % 7 == 0 ? 1 : 0);
+    /* Remove every other one; the rest still work. */
+    for (i = 0; i < MANY; i += 2) {
+        loop_remove(l, pairs[i][0]);
+        sock_recv(pairs[i][0], &b, 1);
+    }
+    memset(many, 0, sizeof many);
+    for (i = 0; i < MANY; i++)
+        sock_send(pairs[i][1], "y", 1);
+    for (n = 0, got = 0; n < 50 && got < MANY / 2 + (MANY / 2 + 6) / 7; n++) {
+        int r = loop_run_once(l, 100);
+        /* Drain what was reported so it is not reported again. */
+        for (i = 1; i < MANY; i += 2)
+            while (many[i].calls > 0 && sock_recv(pairs[i][0], &b, 1) > 0)
+                ;
+        if (r == 0)
+            break;
+        got += r;
+    }
+    for (i = 0; i < MANY; i++)
+        T_ASSERT(i % 2 == 0 ? many[i].calls == 0 : many[i].calls >= 1);
+    for (i = 0; i < MANY; i++) {
+        loop_remove(l, pairs[i][0]);
+        sock_close(pairs[i][0]);
+        sock_close(pairs[i][1]);
+    }
+    T_EQ_INT(loop_run_once(l, 0), 0);
     loop_free(l);
 }
 
@@ -476,6 +603,7 @@ void suite_net(void)
     test_workers();
     test_workers_stop_in_flight();
     test_loop_lifetimes();
+    test_loop_events();
     test_listen_addr();
     test_dual_stack();
     test_ip_group();
