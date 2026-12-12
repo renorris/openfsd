@@ -1109,3 +1109,100 @@ bad:
 }
 
 const raft_sm rsm_sm = {sm_apply, sm_save, sm_restore};
+
+/* ---- seeding a new group from a database ---- */
+
+/* Open a seed source at this binary's schema without changing it. A
+ * read-only open first: it refuses a schema newer than this binary, a
+ * database of an earlier release and one with no openfsd data, before
+ * anything is written. A SQLite source is then copied with the online
+ * backup API to `work` (a running server may keep writing to it) and the
+ * copy is opened read-write, which migrates an older schema; a PostgreSQL
+ * source is reopened read-write, which migrates an older schema in place
+ * (as starting this release's server on it would). */
+static store *open_seed_source(const char *source, const char *work)
+{
+    store_options o;
+    store *s;
+    char err[512];
+    memset(&o, 0, sizeof o);
+    o.spec = source;
+    o.readonly = 1;
+    o.pool = 2;
+    s = store_open_ex(&o);
+    if (s == NULL) {
+        log_error("cluster: seed: cannot read the source as a database of this openfsd release");
+        return NULL;
+    }
+    store_close(s);
+    o.readonly = 0;
+    if (store_spec_is_pg(source))
+        return store_open_ex(&o);
+    remove_db_files(work);
+    if (db_backup_file(source, work, NULL, err, sizeof err) != 0) {
+        log_error("cluster: seed: copying the source failed: %s", err);
+        return NULL;
+    }
+    o.spec = work;
+    s = store_open_ex(&o);
+    if (s == NULL)
+        remove_db_files(work);
+    return s;
+}
+
+int rsm_seed(rsm *m, const char *source, const char *work, const rsm_member *dir, size_t nd, uint64_t index,
+             long long *rows)
+{
+    store *src;
+    rsm_member sorted[RSM_MAX_MEMBERS];
+    size_t i, k, which = 0;
+    uint64_t chain = 0xcbf29ce484222325ull;
+    int rc = -1, cmp;
+
+    if (nd == 0 || nd > RSM_MAX_MEMBERS || index == 0 || m->applied != 0 || work == NULL)
+        return -1;
+    for (i = 0; i < nd; i++) {
+        if (dir[i].id == 0 || dir[i].role < RSM_ROLE_VOTER || dir[i].role > RSM_ROLE_SPARE)
+            return -1;
+        for (k = i; k > 0 && sorted[k - 1].id > dir[i].id; k--)
+            sorted[k] = sorted[k - 1];
+        if (k > 0 && sorted[k - 1].id == dir[i].id)
+            return -1;
+        sorted[k] = dir[i];
+    }
+    src = open_seed_source(source, work);
+    if (src == NULL)
+        return -1;
+    if (store_copy(src, m->db, rows) != 0) {
+        log_error("cluster: seed: copying the tables failed");
+        goto out;
+    }
+    /* Read both sides back and compare every row of every table. */
+    cmp = store_compare(src, m->db, &which);
+    if (cmp != 0) {
+        log_error("cluster: seed: the copy does not match the source%s%s", cmp > 0 ? " in table " : "",
+                  cmp > 0 ? store_tables[which].name : "");
+        goto out;
+    }
+    for (i = 0; i < store_n_tables; i++) {
+        unsigned char h[32];
+        long long n;
+        if (store_digest(m->db, &store_tables[i], h, &n) != 0)
+            goto out;
+        chain = fnv(chain, h, sizeof h);
+    }
+    mutex_lock(&m->mu);
+    memcpy(m->members, sorted, nd * sizeof *sorted);
+    m->n_members = nd;
+    m->n_keys = 0;
+    m->applied = index;
+    m->chain = chain;
+    m->meta_version++;
+    mutex_unlock(&m->mu);
+    rc = 0;
+out:
+    store_close(src);
+    if (!store_spec_is_pg(source))
+        remove_db_files(work);
+    return rc;
+}

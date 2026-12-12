@@ -130,6 +130,21 @@ size_t rsm_keys(rsm *m, rsm_key *out, size_t cap);
 /* Snapshot counters (saved, restored). */
 void rsm_snap_counts(rsm *m, uint64_t *saved, uint64_t *restored);
 
+/* Seed a new group's state (openfsd cluster seed): copy every table of
+ * store_tables[] from `source` (a SQLite file or, in a PG=1 build, a
+ * PostgreSQL URL of this release) into m's empty database, check the copy
+ * row for row, and set the member directory to dir (no token keys: the
+ * group's leader creates one) and the applied index to `index`. The source
+ * is never written: a SQLite source is copied to `work` (removed again)
+ * and an older schema migrated there; a newer schema, a database of an
+ * earlier release or one without openfsd data is refused. A PostgreSQL
+ * source with an older schema is migrated in place. rows (may be NULL)
+ * gets each table's row count in store_tables order. Then rsm_sm.save
+ * gives the group's first snapshot. Only on a fresh rsm (nothing applied).
+ * 0 or -1 (logged). */
+int rsm_seed(rsm *m, const char *source, const char *work, const rsm_member *dir, size_t nd, uint64_t index,
+             long long *rows);
+
 /* ---- operation records ---- */
 
 /* Start a record: header with origin and seq 0 (the group fills them in
