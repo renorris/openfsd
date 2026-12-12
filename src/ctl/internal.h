@@ -217,6 +217,8 @@ typedef struct {
     uint32_t handle;             /* the owner's */
     uint8_t facility, nfreq, used, gone, have_seq, sent_tier, sent_atc, have_sent;
     uint8_t shadowed;            /* the session is still online here (moving): not in the world yet */
+    uint16_t alt_owner;          /* another edge's binding, refused while the owner held it (0: none) ... */
+    uint32_t alt_handle;         /* ... adopted if the owner lets go */
     world_info info;
     uint32_t range_nm;
     uint32_t freq[V2_MAX_FREQS];

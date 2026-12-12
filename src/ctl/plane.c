@@ -93,6 +93,11 @@ static void peer_close_links(ctl_peer *p)
 static void peer_lost(ctl_edge *e, ctl_peer *p)
 {
     uint32_t i, now = ctl_now_ms(e->c);
+    for (i = 0; i < e->nrents; i++) {
+        ctl_rent *x = &e->rents[i];
+        if (x->used && x->alt_owner == p->id)
+            x->alt_owner = 0;
+    }
     for (i = 0; i < e->nrents; i++)
         if (e->rents[i].used && !e->rents[i].gone && e->rents[i].owner == p->id)
             rent_gone(e, &e->rents[i], now);
@@ -613,6 +618,37 @@ static void learn_inc(ctl_edge *e, ctl_peer *p, uint32_t inc)
 
 /* ---- remote aircraft ---------------------------------------------------------------------------- */
 
+/* A refused binding (see on_bind) is forgotten. */
+static void rent_drop_alt(ctl_edge *e, ctl_rent *r)
+{
+    ctl_peer *a;
+    if (r->alt_owner == 0)
+        return;
+    a = peer_by_id(e, r->alt_owner);
+    if (a != NULL)
+        ctl_map_del(&a->rent_by_handle, r->alt_handle);
+    r->alt_owner = 0;
+}
+
+/* The owner let go (unbound, or was lost): the edge whose binding we refused
+ * meanwhile becomes the owner, instead of the aircraft leaving the world. */
+static int rent_adopt_alt(ctl_edge *e, ctl_rent *r)
+{
+    ctl_peer *a;
+    if (r->alt_owner == 0)
+        return 0;
+    a = peer_by_id(e, r->alt_owner);
+    r->alt_owner = 0;
+    if (a == NULL || !alive(a))
+        return 0;
+    r->owner = a->id;
+    r->handle = r->alt_handle;
+    r->have_seq = 0;
+    r->have_sent = 0;
+    r->gone = 0; /* its mapping in a->rent_by_handle is already there */
+    return 1;
+}
+
 static ctl_rent *rent_by_session(ctl_edge *e, uint64_t id)
 {
     uint32_t i;
@@ -627,6 +663,7 @@ static void rent_remove(ctl_edge *e, ctl_rent *r, uint8_t reason)
     ctl_peer *p = peer_by_id(e, r->owner);
     if (p != NULL && !r->gone)
         ctl_map_del(&p->rent_by_handle, r->handle);
+    rent_drop_alt(e, r);
     if (e->w && r->slot != WORLD_NONE)
         world_remove(e->w, r->slot, reason);
     ctl_map_del(&e->rent_by_session, r->session);
@@ -642,6 +679,8 @@ static void rent_gone(ctl_edge *e, ctl_rent *r, uint32_t now)
         return;
     if (p != NULL)
         ctl_map_del(&p->rent_by_handle, r->handle);
+    if (rent_adopt_alt(e, r))
+        return;
     r->gone = 1;
     r->gone_ms = now;
 }
@@ -707,11 +746,21 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
         uint32_t at = V2_SESSION_EDGE(session);
         ctl_peer *o = peer_by_id(e, x->owner);
         (void)ctl_map_get(&e->loc, session, &at);
-        if (at == x->owner && o != NULL && alive(o))
+        if (at == x->owner && o != NULL && alive(o)) {
+            /* Kept for when the owner lets go: it will not bind again. */
+            if (x->alt_owner != p->id || x->alt_handle != handle) {
+                rent_drop_alt(e, x);
+                x->alt_owner = p->id;
+                x->alt_handle = handle;
+                (void)ctl_map_put(&p->rent_by_handle, handle, (uint32_t)(x - e->rents) + 1u);
+            }
             return;
+        }
         if (o)
             ctl_map_del(&o->rent_by_handle, x->handle);
     }
+    if (x != NULL && x->alt_owner != 0)
+        rent_drop_alt(e, x);
     if (x == NULL) {
         x = rent_new(e);
         if (x == NULL)
@@ -759,9 +808,21 @@ static void on_unbind(ctl_edge *e, ctl_peer *p, cr *r)
 {
     uint32_t handle = cr_u32(r), i;
     unsigned reason = cr_u8(r);
+    ctl_rent *x;
     if (r->err || !ctl_map_get(&p->rent_by_handle, handle, &i))
         return;
-    rent_remove(e, &e->rents[i - 1u], (uint8_t)(reason ? reason : V2_UNBIND_OUT_OF_VIEW));
+    x = &e->rents[i - 1u];
+    if (x->owner != p->id || x->gone) {
+        /* a binding we had refused */
+        if (x->alt_owner == p->id && x->alt_handle == handle)
+            rent_drop_alt(e, x);
+        return;
+    }
+    ctl_map_del(&p->rent_by_handle, handle);
+    if (rent_adopt_alt(e, x))
+        return;
+    x->gone = 1; /* rent_remove: its mapping is gone already */
+    rent_remove(e, x, (uint8_t)(reason ? reason : V2_UNBIND_OUT_OF_VIEW));
 }
 
 static void on_want(ctl_edge *e, ctl_peer *p, cr *r)
