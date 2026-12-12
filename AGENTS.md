@@ -24,22 +24,26 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 |---|---|---|
 | `src/core/` | slices, buffers, JSON, logging, threads (POSIX/Win32) | libc only |
 | `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
-| `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG | `core/` |
+| `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG; ChaCha20-Poly1305, X25519, Ed25519, BLAKE2b (`aead.h`), Noise IK (`noise.h`), key text and join links (`keytext.h`). See `docs/crypto.md` | `core/`; `third_party/monocypher` from `aead.c` only |
 | `src/net/` | event loop backends, sockets, timers, worker pool, fork-join write pool | `core/` |
 | `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
 | `src/db/` | SQLite access, schema, migrations | `core/ crypto/`, `third_party/sqlite` |
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
-| `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback | `core/ crypto/ db/`, `fsd/server.h` |
+| `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback, key files (`keys.c`) | `core/ crypto/ db/`, `fsd/server.h` |
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` internals (use `fsd/control.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
 | `tools/` | build-time host tools (`embed.c`), `legacy-export.sh` for `openfsd migrate` | libc only |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
+| `third_party/monocypher/` | vendored Monocypher 4.0.3 + its Ed25519 option (see its README); own flags, no `-Werror` | — |
 | `tests/unit/` | unit tests (`suites.h` registers suites) | anything |
 
 ## C rules
 
 - C99, `-std=c99 -Wpedantic`. No VLAs, no GNU extensions outside `#if` guards, no C11 headers.
-- Platform code (Win32 vs POSIX) only in `src/core/thread.c`, `src/crypto/encode.c` (CSPRNG) and `src/net/`. Everything else is portable.
+- Platform code (Win32 vs POSIX) only in `src/core/thread.c`, `src/crypto/encode.c` (CSPRNG), `src/app/keys.c`
+  (owner-only key files) and `src/net/`. Everything else is portable.
+- Crypto goes through `src/crypto/aead.h` and `noise.h`; never include Monocypher elsewhere. Compare secrets with
+  `crypto_ct_equal`, wipe them with `crypto_wipe_mem`, and never branch on or index by secret bytes.
 - Every buffer that holds network input has a size limit. Use `buf` (sticky `err`) and `slice`; never
   `strcpy`/`sprintf`/`strcat`/`gets`. `snprintf` only for logs.
 - Parse numbers with `slice_to_*`, not `atoi`/`strtod` (locale and error handling).
