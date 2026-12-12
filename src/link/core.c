@@ -80,11 +80,23 @@ struct lnk {
     uint32_t next_expire;
     uint64_t next_tick;
     lnk_stats st;
+    /* the own flight plan (encoded FLIGHT_PLAN), replayed on reattach */
+    uint8_t *own_fp;
+    size_t own_fp_len;
     /* resume after a restart of the link */
     lnk_resume saved;
     int have_saved;
     uint8_t pw_salt[16], pw_check[32];
     int have_check;
+    /* hold: the FSD client left, the session waits for it */
+    int hold;
+    uint64_t hold_until;
+    int hold_cid, hold_atc;
+    char hold_cs[LNK_NAME_MAX + 1];
+    v2_motion frozen;        /* the own aircraft, stopped where it was */
+    int frozen_on;
+    uint32_t frozen_next;
+    int snap_next;           /* the first position after a reattach snaps (TELEPORT) */
 };
 
 static void copy_str(char *dst, size_t cap, const char *src)
@@ -183,7 +195,7 @@ static void stop_v2(lnk *l, int logoff)
     l->c = NULL;
 }
 
-/* The FSD side: the client's login and what it sent. */
+/* The FSD side only: what a held session keeps is left alone. */
 static void reset_fsd(lnk *l)
 {
     size_t i;
@@ -203,6 +215,12 @@ static void reset_fsd(lnk *l)
 /* The v2 side: the session's view, aliases, own motion and plan. */
 static void reset_v2side(lnk *l)
 {
+    l->hold = 0;
+    l->frozen_on = 0;
+    l->snap_next = 0;
+    free(l->own_fp);
+    l->own_fp = NULL;
+    l->own_fp_len = 0;
     crypto_wipe_mem(l->pw_check, sizeof l->pw_check);
     l->have_check = 0;
     l->reconnecting = 0;
@@ -229,7 +247,8 @@ static void close_client(lnk *l, const char *why)
     if (l->state == F_NONE || l->state == F_CLOSED)
         return;
     flush_out(l);
-    stop_v2(l, 1);
+    if (!l->hold)
+        stop_v2(l, 1); /* (a client that fails its login leaves a held session alone) */
     l->state = F_CLOSED;
     log_info("link: %s disconnected: %s", l->callsign[0] ? l->callsign : "client", why);
     if (l->cfg.close_client)
@@ -330,7 +349,8 @@ void lnk_free(lnk *l)
 v2c *lnk_v2c(lnk *l) { return l->c; }
 int lnk_client_connected(const lnk *l) { return l->state != F_NONE && l->state != F_CLOSED; }
 int lnk_online(const lnk *l) { return l->state == F_ONLINE && l->c != NULL && v2c_online(l->c); }
-const char *lnk_callsign(const lnk *l) { return l->callsign; }
+int lnk_holding(const lnk *l) { return l->hold; }
+const char *lnk_callsign(const lnk *l) { return l->callsign[0] || !l->hold ? l->callsign : l->hold_cs; }
 void lnk_get_stats(const lnk *l, lnk_stats *out) { *out = l->st; }
 const char *lnk_name_of(lnk *l, uint64_t session) { return lnk_alias_name(&l->al, session); }
 
@@ -338,9 +358,13 @@ void lnk_client_open(lnk *l, uint64_t now)
 {
     unsigned char rnd[8];
     l->now = now;
-    if (l->c)
-        stop_v2(l, 1);
-    reset_client(l);
+    if (l->hold) {
+        reset_fsd(l); /* the held session waits for this client's login */
+    } else {
+        if (l->c)
+            stop_v2(l, 1);
+        reset_client(l);
+    }
     l->state = F_IDENT;
     /* $DI with a random challenge, exactly as the FSD server sends it. */
     if (l->cfg.random)
@@ -354,13 +378,34 @@ void lnk_client_open(lnk *l, uint64_t now)
     send_buf(l);
 }
 
+static void start_hold(lnk *l);
+
 void lnk_client_close(lnk *l, uint64_t now)
 {
     l->now = now;
     if (l->state == F_NONE)
         return;
+    if (l->hold) {
+        /* A client that came and went without logging in: the session
+         * still waits for its own. */
+        reset_fsd(l);
+        return;
+    }
+    if (l->state == F_ONLINE && l->c != NULL && l->cfg.hold_ms > 0) {
+        start_hold(l);
+        return;
+    }
     if (l->state != F_CLOSED)
         log_info("link: %s closed the connection", l->callsign[0] ? l->callsign : "client");
+    stop_v2(l, 1);
+    reset_client(l);
+}
+
+void lnk_logoff(lnk *l, uint64_t now)
+{
+    l->now = now;
+    if (l->c != NULL)
+        log_info("link: %s logging off", lnk_callsign(l)[0] ? lnk_callsign(l) : "client");
     stop_v2(l, 1);
     reset_client(l);
 }
@@ -505,6 +550,10 @@ static void handle_ident(lnk *l, const fsd_packet *p)
     l->state = F_ADD;
 }
 
+static int reattach_ok(lnk *l, slice token);
+static void reattach(lnk *l);
+static void end_hold(lnk *l);
+
 static void handle_add(lnk *l, const fsd_packet *p)
 {
     slice cs, token;
@@ -554,6 +603,14 @@ static void handle_add(lnk *l, const fsd_packet *p)
     if (token.n == 0 || token.n >= 2048u) {
         fsd_fail(l, FSD_ERR_INVALID_LOGON, "Invalid CID/password");
         return;
+    }
+    if (l->hold && reattach_ok(l, token)) {
+        reattach(l);
+        return;
+    }
+    if (l->hold) {
+        log_info("link: %s: another login; the held session of %s logs off", l->callsign, l->hold_cs);
+        end_hold(l);
     }
     lnk_alias_set_own(&l->al, l->callsign, 0);
     l->state = F_LOGIN;
@@ -610,6 +667,10 @@ static void handle_position(lnk *l, const v2_fsd_result *r)
         return; /* as the FSD server: controllers do not fly, pilots have no scope */
     if (lnk_up_feed(&l->up, &r->pos, net_ms(l), &truth) != 0)
         return;
+    if (l->snap_next) {
+        truth.flags |= V2_MF_TELEPORT; /* back from a hold: receivers snap to it */
+        l->snap_next = 0;
+    }
     if (r->pos.kind == V2_POS_ATC) {
         v2_msg m;
         v2_fsd_atc_config(&r->pos, 0, &m);
@@ -669,6 +730,22 @@ static void search_label(lnk *l, slice name, slice line)
 
 static void online_line(lnk *l, slice line, int retry);
 
+/* The own flight plan, as last filed, amended or delivered (replayed to a
+ * client that reattaches to a held session). */
+static void keep_own_plan(lnk *l, const v2_msg *m)
+{
+    buf b;
+    uint8_t *copy;
+    buf_init(&b, V2_MSG_MAX + 64u);
+    if (v2_msg_encode(&b, m) == V2_MSG_OK && !b.err && (copy = malloc(b.len ? b.len : 1u)) != NULL) {
+        memcpy(copy, b.p, b.len);
+        free(l->own_fp);
+        l->own_fp = copy;
+        l->own_fp_len = b.len;
+    }
+    buf_free(&b);
+}
+
 static void translate(lnk *l, slice line, int retry)
 {
     v2_fsdmap map;
@@ -678,6 +755,8 @@ static void translate(lnk *l, slice line, int retry)
     rc = v2_fsd_to_v2(&map, line, &r);
     switch (rc) {
     case V2_FSD_MSG:
+        if (r.msg.type == V2_MSG_FLIGHT_PLAN && r.msg.u.fp.op == V2_FP_FILE)
+            keep_own_plan(l, &r.msg);
         if (send_msg(l, &r.msg) != 0 && l->c != NULL && !v2c_online(l->c))
             hold_line(l, line); /* reconnecting: sent once the session is back */
         break;
@@ -1013,12 +1092,20 @@ static void on_message(lnk *l, const v2_msg *m)
     case V2_MSG_RENDEZVOUS: return;
     case V2_MSG_DEVICE_KEY_RESULT:
         if (m->u.device_key_result.result == V2_EC_OK && l->cfg.dev_remember)
-            l->cfg.dev_remember(l->cfg.ud, l->network, (uint32_t)l->cid, 1);
+            l->cfg.dev_remember(l->cfg.ud, l->network, (uint32_t)(l->hold ? l->hold_cid : l->cid), 1);
         else if (m->u.device_key_result.result == V2_EC_SERVER_FULL)
             log_info("link: the server keeps no more device keys for this account; logging in with the password "
                      "(changing the password on the server retires the old keys)");
         return;
     case V2_MSG_LABEL_RESULT: on_label_result(l, &m->u.result); return;
+    case V2_MSG_FLIGHT_PLAN:
+        if (l->c != NULL && m->u.fp.subject == v2c_session(l->c) &&
+            (m->u.fp.op == V2_FP_AMEND || m->u.fp.op == V2_FP_RESULT))
+            keep_own_plan(l, m);
+        if (l->hold)
+            return;
+        render(l, m);
+        return;
     case V2_MSG_ATC_CONFIG: {
         v2c_aircraft *a = l->c ? v2c_find_session(l->c, m->u.atc_config.from) : NULL;
         lnk_peer *pe = a ? a->user : NULL;
@@ -1058,11 +1145,17 @@ static void update_sf(lnk *l)
     send_buf(l);
 }
 
+static void on_v2_held(lnk *l, v2c *c, const v2c_event *ev);
+
 static void on_v2(void *ud, v2c *c, const v2c_event *ev)
 {
     lnk *l = ud;
     if (c != l->c)
         return; /* a logged-off session on its way out */
+    if (l->hold) {
+        on_v2_held(l, c, ev);
+        return;
+    }
     switch (ev->type) {
     case V2C_EV_ONLINE:
         lnk_alias_set_own(&l->al, l->callsign, ev->session);
@@ -1160,6 +1253,163 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         close_client(l, "killed");
         break;
     }
+    }
+}
+
+/* ---- hold: the FSD client left, the session waits for it ------------------------------- */
+
+/* Stop the own aircraft where receivers show it: the client's last truth
+ * carried forward to now, as a paused simulator sends it (STATIC with
+ * PAUSED). Without this, receivers would extrapolate the last model for up
+ * to its 5-minute horizon (docs/protocol-v2-motion.md, Time). */
+static void freeze_own(lnk *l)
+{
+    uint32_t ms = net_ms(l);
+    if (!l->frozen_on || l->c == NULL || !v2c_online(l->c))
+        return;
+    l->frozen.t0 = ms;
+    own_state(l, &l->frozen);
+    l->frozen_next = ms + OWN_REFRESH_MS; /* again until the filter had a token for it */
+}
+
+static void start_hold(lnk *l)
+{
+    l->hold = 1;
+    l->hold_until = l->now + (uint64_t)l->cfg.hold_ms * 1000u;
+    l->hold_cid = l->cid;
+    l->hold_atc = l->is_atc;
+    copy_str(l->hold_cs, sizeof l->hold_cs, l->callsign);
+    l->st.holds++;
+    log_info("link: %s: the FSD client left; holding the session for %u s", l->hold_cs,
+             (unsigned)((l->cfg.hold_ms + 999u) / 1000u));
+    if (!l->is_atc && l->up.have) {
+        lnk_up_now(&l->up, net_ms(l), &l->frozen);
+        l->frozen.flags = (uint8_t)((l->frozen.flags | V2_MF_PAUSED) & ~V2_MF_TELEPORT);
+        l->frozen_on = 1;
+        freeze_own(l);
+    }
+    reset_fsd(l);
+}
+
+/* The held session logs off (the hold ran out, another login, the server
+ * ended it). */
+static void end_hold(lnk *l)
+{
+    stop_v2(l, 1);
+    reset_v2side(l);
+}
+
+static int reattach_ok(lnk *l, slice token)
+{
+    /* The password is compared with what the session logged in with, in
+     * constant time; nothing else is kept. */
+    int pw = l->c != NULL && v2c_secret_equal(l->c, token.p, token.n);
+    return pw && l->cid == l->hold_cid && l->is_atc == l->hold_atc && strcmp(l->callsign, l->hold_cs) == 0;
+}
+
+static void rebind_one(void *ctx, v2c_aircraft *a)
+{
+    lnk *l = ctx;
+    lnk_peer *pe = a->user;
+    if (pe != NULL) {
+        pe->next_slow = net_ms(l);
+        pe->sent_any = 0;
+    }
+    on_bind(l, a);
+}
+
+/* The client logged in again as the held session: it sees what a fresh
+ * connect shows (everyone in view, positions, its plan). */
+static void reattach(lnk *l)
+{
+    uint32_t ms = net_ms(l);
+    l->hold = 0;
+    l->frozen_on = 0;
+    l->state = F_ONLINE;
+    l->st.reattaches++;
+    log_info("link: %s: the FSD client is back; the held session continues", l->callsign);
+    /* Its next position starts afresh and snaps (receivers saw it frozen). */
+    lnk_up_init(&l->up);
+    l->snap_next = 1;
+    lnk_alias_free(&l->al);
+    lnk_alias_init(&l->al, l->cfg.alias_hold_ms ? l->cfg.alias_hold_ms : 60000u,
+                   l->cfg.alias_known_ms ? l->cfg.alias_known_ms : 600000u);
+    lnk_alias_set_own(&l->al, l->callsign, v2c_session(l->c));
+    l->sweep_at = 0;
+    l->replay_at_sweep = 0;
+    v2c_each(l->c, rebind_one, l);
+    if (l->own_fp != NULL) {
+        v2_msg m;
+        if (v2_msg_decode(slice_make((const char *)l->own_fp, l->own_fp_len), &m) == V2_MSG_OK &&
+            m.type == V2_MSG_FLIGHT_PLAN) {
+            m.u.fp.op = V2_FP_FILE;
+            m.u.fp.from = m.u.fp.subject = v2c_session(l->c);
+            m.u.fp.to.kind = V2_DEST_ALL_ATC;
+            render(l, &m);
+        }
+    }
+    l->sf = 0;
+    update_sf(l);
+    l->own_refresh = ms;
+    l->next_tick = l->now;
+}
+
+/* v2 events while held: bookkeeping only, nothing reaches a client. */
+static void on_v2_held(lnk *l, v2c *c, const v2c_event *ev)
+{
+    switch (ev->type) {
+    case V2C_EV_ONLINE:
+        if (l->reconnecting) {
+            l->st.resumes += (unsigned long long)ev->resumed;
+            l->reconnecting = 0;
+        }
+        freeze_own(l);
+        break;
+    case V2C_EV_OFFLINE:
+        if (ev->code) {
+            l->reconnecting = 1;
+            break;
+        }
+        log_info("link: %s: the held session ended: %s", l->hold_cs, ev->text && ev->text[0] ? ev->text : "closed");
+        end_hold(l);
+        break;
+    case V2C_EV_LOGIN_FAILED:
+    case V2C_EV_KILLED:
+        log_info("link: %s: the held session ended (%s)", l->hold_cs,
+                 ev->type == V2C_EV_KILLED ? "killed" : "login refused");
+        end_hold(l);
+        break;
+    case V2C_EV_FAILOVER: l->reconnecting = 1; break;
+    case V2C_EV_TOKEN: save_resume(l); break;
+    case V2C_EV_DEMAND: l->have_demand = 1; break;
+    case V2C_EV_DEVICE_REFUSED:
+        if (l->cfg.dev_remember)
+            l->cfg.dev_remember(l->cfg.ud, l->network, (uint32_t)l->hold_cid, 0);
+        v2c_set_device(c, l->dev_secret, l->dev_name, 0, 1);
+        break;
+    case V2C_EV_BIND:
+        if (ev->ac->user == NULL)
+            ev->ac->user = calloc(1, sizeof(lnk_peer));
+        break;
+    case V2C_EV_UNBIND:
+        free(ev->ac->user);
+        ev->ac->user = NULL;
+        break;
+    case V2C_EV_MESSAGE:
+        switch (ev->msg->type) {
+        case V2_MSG_FLIGHT_PLAN:
+        case V2_MSG_ATC_CONFIG:
+        case V2_MSG_DEVICE_KEY_RESULT: on_message(l, ev->msg); break;
+        case V2_MSG_ERROR:
+            if (ev->msg->u.error.flags & V2_ERROR_FATAL) {
+                log_info("link: %s: the held session ended: fatal error from the server", l->hold_cs);
+                end_hold(l);
+            }
+            break;
+        default: break; /* nobody to show it to */
+        }
+        break;
+    default: break;
     }
 }
 
@@ -1272,6 +1522,21 @@ uint64_t lnk_poll(lnk *l, uint64_t now)
     w = v2c_poll(l->c, now);
     if (w < next)
         next = w;
+    if (l->hold) {
+        if (now >= l->hold_until) {
+            log_info("link: %s: the FSD client did not come back within the hold; logging off", l->hold_cs);
+            end_hold(l);
+            return l->dying != NULL && l->dying_at < next ? l->dying_at : next;
+        }
+        if (l->frozen_on && v2_time_diff(net_ms(l), l->frozen_next) >= 0)
+            freeze_own(l);
+        if (l->hold_until < next)
+            next = l->hold_until;
+        w = now + (uint64_t)OWN_REFRESH_MS * 1000u;
+        if (l->frozen_on && w < next)
+            next = w;
+        return next;
+    }
     if (l->state != F_ONLINE || l->c == NULL)
         return next;
     if (now >= l->next_tick) {

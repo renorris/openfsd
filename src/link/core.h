@@ -51,6 +51,10 @@ typedef struct {
     void (*v2c_freeing)(void *ud, v2c *c);
     /* alias timing (0: defaults, 60 s and 10 min) */
     uint32_t alias_hold_ms, alias_known_ms;
+    /* Hold: when the FSD client disconnects without logging off, keep the v2
+     * session this long for it to come back (the same CID, callsign and
+     * password reattach to it). 0: log off at once. */
+    uint32_t hold_ms;
     /* Resume after a restart of the link: a saved token (NULL: none; used
      * once, for the same CID, callsign, role and password), and where to
      * keep the current one (NULL: nowhere). save(ud, NULL): forget it (the
@@ -69,8 +73,14 @@ void lnk_free(lnk *l);
 void lnk_client_open(lnk *l, uint64_t now);
 /* Bytes from the FSD client (any split; lines end in CRLF or LF). */
 void lnk_client_input(lnk *l, const char *p, size_t n, uint64_t now);
-/* The FSD client went away: the v2 session logs off. */
+/* The FSD client went away: the v2 session logs off, or (cfg.hold_ms) is
+ * held for it: the own aircraft stops where it is (a STATE paused in
+ * place), and an FSD client that logs in with the same CID, callsign and
+ * password within the hold gets the session back as on a fresh connect
+ * (everyone in view, its own flight plan). */
 void lnk_client_close(lnk *l, uint64_t now);
+/* Log off now, held session or not (the link shuts down). */
+void lnk_logoff(lnk *l, uint64_t now);
 /* Run what is due; returns when to call again (us). */
 uint64_t lnk_poll(lnk *l, uint64_t now);
 
@@ -78,12 +88,15 @@ uint64_t lnk_poll(lnk *l, uint64_t now);
 v2c *lnk_v2c(lnk *l);
 int lnk_client_connected(const lnk *l);
 int lnk_online(const lnk *l);
+/* The v2 session is held for a client that left (cfg.hold_ms). */
+int lnk_holding(const lnk *l);
 const char *lnk_callsign(const lnk *l);
 
 typedef struct {
     unsigned long long lines_in, lines_out, positions_in, positions_out, states_sent;
     unsigned long long messages_out, messages_in, errors_out, searches, aliases;
     unsigned long long resumes, device_logins, password_logins;
+    unsigned long long holds, reattaches;   /* sessions held for a client that left; taken back */
 } lnk_stats;
 void lnk_get_stats(const lnk *l, lnk_stats *out);
 

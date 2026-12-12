@@ -68,6 +68,7 @@ void olink_config_init(olink_config *cfg)
     cfg->abi = OLINK_ABI;
     cfg->p2p = OLINK_P2P_UNSET;
     cfg->log_level = OLINK_LOG_INFO;
+    cfg->hold_s = 60;
 }
 
 const char *olink_version(void) { return "openfsd-link " OPENFSD_VERSION; }
@@ -391,8 +392,10 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
     }
     /* An older caller's config ends before the ABI 2 fields. */
     memcpy(&k->cfg, cfg, cfg->abi >= 2u ? sizeof *cfg : offsetof(olink_config, resume_file));
-    if (cfg->abi < 2u)
+    if (cfg->abi < 2u) {
         k->cfg.resume_file = NULL;
+        k->cfg.hold_s = 60;
+    }
     if (k->cfg.resume_file != NULL) {
         size_t rn = strlen(k->cfg.resume_file);
         if (rn >= sizeof k->resume_file) {
@@ -466,6 +469,7 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
     k->lc.ud = k;
     k->lc.v2c_created = v2_created;
     k->lc.v2c_freeing = v2_freeing;
+    k->lc.hold_ms = k->cfg.hold_s > 0 ? (uint32_t)(k->cfg.hold_s > 86400 ? 86400 : k->cfg.hold_s) * 1000u : 0u;
     if (k->resume_file[0] != '\0') {
         k->lc.resume_save = resume_save;
         if (resume_load(k, &k->saved))
@@ -508,7 +512,7 @@ void olink_free(olink *k)
     if (k->core != NULL) {
         uint64_t now = tp_driver_now();
         size_t i;
-        lnk_client_close(k->core, now); /* LOGOFF */
+        lnk_logoff(k->core, now); /* LOGOFF, also of a held session */
         for (i = 0; i < k->nv2; i++)
             v2c_service(k->v2[i]);
         lnk_free(k->core);

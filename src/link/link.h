@@ -83,6 +83,9 @@ typedef struct {
      * back in to the same session within the token's lifetime. Written
      * owner-only, deleted at logoff. NULL: none. */
     const char *resume_file;
+    /* Seconds the session is held for the FSD client after it disconnects
+     * without logging off (60; 0: log off at once). ABI 1 callers get 60. */
+    int hold_s;
 } olink_config;
 
 typedef struct {
@@ -93,7 +96,7 @@ typedef struct {
     unsigned long long lines_in, lines_out, positions_in, positions_out, aliases, resumes;
 } olink_status;
 
-/* Fill cfg with defaults (abi, p2p UNSET, log level INFO). */
+/* Fill cfg with defaults (abi, p2p UNSET, log level INFO, hold 60 s). */
 OLINK_API void olink_config_init(olink_config *cfg);
 /* Create a link. Resolves the server name (blocking). NULL on error; err
  * (may be NULL) gets a message. */
@@ -108,8 +111,9 @@ OLINK_API int olink_listen(olink *k, const char *addr);
 
 /* In-process mode (any thread). open: a client connected (the link answers
  * with $DI through to_client). write: bytes the client sent (any split).
- * close: the client went away. 0, or -1 (not running, or a client is
- * attached already / none is). */
+ * close: the client went away (without #DP the session is held for
+ * hold_s). 0, or -1 (not running, or a client is attached already / none
+ * is). */
 OLINK_API int olink_client_open(olink *k);
 OLINK_API int olink_client_write(olink *k, const char *data, size_t len);
 OLINK_API int olink_client_close(olink *k);

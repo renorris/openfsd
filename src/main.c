@@ -167,6 +167,8 @@ static void usage(FILE *out)
           "  --state DIR              device key and settings (~/.openfsd-link,\n"
           "                           %APPDATA%\\openfsd-link on Windows)\n"
           "  --device-name NAME       how this computer is listed on the server\n"
+          "  --hold SECONDS           keep the session this long for an FSD client that\n"
+          "                           disconnects without logging off (60; 0: log off)\n"
           "  --resume-file PATH|off   where the session's resume token is kept, so a\n"
           "                           restarted link resumes it (<state>/resume.state)\n"
           "  --log-level LEVEL        debug, info, warn, error\n\n",
@@ -1361,6 +1363,15 @@ static int link_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--device-name") == 0) {
             cfg.device_name = val;
+            i++;
+        } else if (val && strcmp(arg, "--hold") == 0) {
+            size_t vn = strlen(val);
+            if (vn > 0 && val[vn - 1u] == 's')
+                vn--;
+            if (slice_to_int(slice_make(val, vn), 0, 86400, &cfg.hold_s) != 0) {
+                fputs("openfsd link: --hold takes seconds, 0 to 86400\n", stderr);
+                return 2;
+            }
             i++;
         } else if (val && strcmp(arg, "--resume-file") == 0) {
             resume_file = val;

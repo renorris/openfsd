@@ -273,6 +273,7 @@ struct lh {
     long long unix_ms;
     int p2p_set, p2p;  /* next lh_link: the stored P2P choice */
     const char *p2p_group;
+    uint32_t hold_ms;          /* next lh_link: cfg.hold_ms */
     const lnk_resume *resume;  /* next lh_link: a saved token to resume with */
     int keep_resume;           /* next lh_link: save the token (cfg.resume_save) */
 };
@@ -486,6 +487,7 @@ static lt *lh_link(lh *h, int use_dev)
         t->cfg.p2p = h->p2p;
         t->cfg.p2p_group = h->p2p_group;
     }
+    t->cfg.hold_ms = h->hold_ms;
     t->cfg.resume = h->resume;
     t->cfg.unix_s = lt_unix_s;
     if (h->keep_resume)
@@ -1179,6 +1181,157 @@ static void test_link_resume(void)
 }
 
 
+/* ---- the hold: the FSD client goes, the session waits ------------------------------------------ */
+
+/* Latitude of the last "@N:<cs>:" line received since mark; -1000 if none. */
+static double last_lat(const lt *t, size_t mark, const char *cs)
+{
+    char prefix[32];
+    size_t i = mark, plen;
+    double lat = -1000.0;
+    snprintf(prefix, sizeof prefix, "@N:%s:", cs);
+    plen = strlen(prefix);
+    while (i < t->rx.len) {
+        const char *nl = memchr(t->rx.p + i, '\n', t->rx.len - i);
+        size_t end = nl ? (size_t)(nl - t->rx.p) : t->rx.len;
+        if (end - i > plen && memcmp(t->rx.p + i, prefix, plen) == 0) {
+            /* @N:CS:SQK:RATING:LAT:... */
+            const char *p = t->rx.p + i, *e = t->rx.p + end, *q;
+            int k;
+            double v;
+            for (k = 0; k < 4 && p < e; k++) {
+                q = memchr(p, ':', (size_t)(e - p));
+                p = q ? q + 1 : e;
+            }
+            q = memchr(p, ':', (size_t)(e - p));
+            if (k == 4 && q != NULL && slice_to_double(slice_make(p, (size_t)(q - p)), &v) == 0)
+                lat = v;
+        }
+        i = end + 1u;
+    }
+    return lat;
+}
+
+static int srv_sessions(lh *h)
+{
+    v2srv_stats st;
+    v2srv_get_stats(h->v, &st);
+    return (int)st.sessions;
+}
+
+static const char HOLD_ID[] = "$IDDLH1:SERVER:de1e:vPilot:3:8:1003:12345";
+static const char HOLD_AP[] = "#APDLH1:SERVER:1003:pw:1:101:16:Pilot A";
+
+static void test_link_hold(void)
+{
+    lh h;
+    lt *a, *b, *c;
+    size_t mark, bmark;
+    uint64_t sid;
+    double lat0, lat1, lat2;
+    int i;
+    lnk_stats st;
+    char line[512];
+    T_CASE("link hold: the FSD client drops; the session stays and stops moving");
+    lh_init(&h, 47);
+    h.hold_ms = 60000;
+    a = lh_link(&h, 0);
+    b = lh_link(&h, 0);
+    lt_login(a, HOLD_ID, HOLD_AP);
+    lt_login(b, "$IDBAW1:SERVER:de1e:vPilot:3:8:1004:12345", "#APBAW1:SERVER:1004:pw:1:101:16:Pilot B");
+    lh_run(&h, 3 * SEC);
+    lt_send(a, "$FPDLH1:SERVER:I:B738/M:420:EDDF:1200:1200:FL350:EGLL:01:15:02:30:EDDK:+VFPS+/V/PBN/A1:ANEKI");
+    /* DLH1 flies north at 432 kt (0.01 degrees in 5 s) */
+    for (i = 0; i < 6; i++) {
+        lt_send(a, "@N:DLH1:1200:1:%.7f:8.0000000:10000:432:%u:0", 50.0 + 0.01 * i, pbh_of(0, 0));
+        pilot_at(b, "BAW1", 50.0, 8.1, 10000, 01201);
+        lh_run(&h, 5 * SEC);
+    }
+    sid = v2c_session(lnk_v2c(a->l));
+    T_ASSERT(sid != 0);
+    T_EQ_INT(lt_count(b, 0, "#APDLH1:"), 1);
+    lnk_client_close(a->l, lt_now(a));
+    T_ASSERT(lnk_holding(a->l));
+    T_EQ_STR(lnk_callsign(a->l), "DLH1");
+    bmark = b->rx.len;
+    for (i = 0; i < 2; i++) {
+        pilot_at(b, "BAW1", 50.0, 8.1, 10000, 01201);
+        lh_run(&h, 5 * SEC);
+    }
+    lat0 = last_lat(b, bmark, "DLH1");
+    bmark = b->rx.len;
+    for (i = 0; i < 4; i++) {
+        pilot_at(b, "BAW1", 50.0, 8.1, 10000, 01201);
+        lh_run(&h, 5 * SEC);
+    }
+    lat1 = last_lat(b, bmark, "DLH1");
+    /* Last report 50.05 at 432 kt, 5 s before the drop: it stops near 50.06.
+     * Flown on, it would be near 50.11 by now. */
+    T_ASSERT(lat0 > 50.055 && lat0 < 50.065);
+    T_ASSERT(lat1 > lat0 - 0.0005 && lat1 < lat0 + 0.0005);
+    T_EQ_INT(lt_count(b, 0, "#DPDLH1"), 0);
+    T_ASSERT(v2c_online(lnk_v2c(a->l)));
+
+    T_CASE("link hold: the client logs in again and sees what a fresh connect shows");
+    mark = a->rx.len;
+    bmark = b->rx.len;
+    lt_login(a, HOLD_ID, HOLD_AP);
+    T_ASSERT(!lnk_holding(a->l));
+    T_ASSERT(lnk_online(a->l));
+    T_ASSERT(v2c_session(lnk_v2c(a->l)) == sid);
+    T_EQ_INT(lt_count(a, mark, "#APBAW1:"), 1);
+    T_EQ_INT(lt_count(a, mark, "$FPDLH1:"), 1);
+    a->seen = mark;
+    T_EQ_INT(lt_expect(a, "$FPDLH1:", line, sizeof line), 0);
+    T_ASSERT(strstr(line, ":EGLL:") != NULL && strstr(line, "ANEKI") != NULL);
+    for (i = 0; i < 2; i++) {
+        pilot_at(a, "DLH1", 50.2, 8.0, 10000, 01200);
+        pilot_at(b, "BAW1", 50.0, 8.1, 10000, 01201);
+        lh_run(&h, 5 * SEC);
+    }
+    T_ASSERT(lt_count(a, mark, "@N:BAW1:") >= 1);
+    lat2 = last_lat(b, bmark, "DLH1");
+    T_ASSERT(lat2 > 50.19 && lat2 < 50.21); /* a jump receivers snap to */
+    T_EQ_INT(lt_count(b, bmark, "#DPDLH1"), 0);
+    T_EQ_INT(lt_count(b, bmark, "#APDLH1"), 0);
+    lnk_get_stats(a->l, &st);
+    T_EQ_INT((int)st.holds, 1);
+    T_EQ_INT((int)st.reattaches, 1);
+
+    T_CASE("link hold: a login with another password ends the held session");
+    lnk_client_close(a->l, lt_now(a));
+    T_ASSERT(lnk_holding(a->l));
+    lt_login(a, HOLD_ID, "#APDLH1:SERVER:1003:pX:1:101:16:Pilot A");
+    T_ASSERT(!lnk_holding(a->l));
+    lh_run(&h, 3 * SEC);
+    T_EQ_INT(a->closed, 1); /* the server refused the new login */
+    T_EQ_INT(lt_count(b, bmark, "#DPDLH1"), 1);
+    T_EQ_INT(srv_sessions(&h), 1);
+
+    T_CASE("link hold: a clean logoff ends the session at once");
+    c = lh_link(&h, 0);
+    lt_login(c, "$IDDLH2:SERVER:de1e:vPilot:3:8:1005:12345", "#APDLH2:SERVER:1005:pw:1:101:16:Pilot C");
+    lh_run(&h, 3 * SEC);
+    T_EQ_INT(srv_sessions(&h), 2);
+    lt_send(c, "#DPDLH2:1005");
+    T_ASSERT(!lnk_holding(c->l));
+    lh_run(&h, 2 * SEC);
+    T_EQ_INT(srv_sessions(&h), 1);
+
+    T_CASE("link hold: the session logs off when the hold runs out");
+    lt_login(c, "$IDDLH2:SERVER:de1e:vPilot:3:8:1005:12345", "#APDLH2:SERVER:1005:pw:1:101:16:Pilot C");
+    lh_run(&h, 3 * SEC);
+    T_EQ_INT(srv_sessions(&h), 2);
+    lnk_client_close(c->l, lt_now(c));
+    lh_run(&h, 59 * SEC);
+    T_ASSERT(lnk_holding(c->l));
+    T_EQ_INT(srv_sessions(&h), 2);
+    lh_run(&h, 3 * SEC);
+    T_ASSERT(!lnk_holding(c->l));
+    T_EQ_INT(srv_sessions(&h), 1);
+    lh_free(&h);
+}
+
 /* The link's stored P2P choice reaches the client core: two FSD clients in
  * one group go direct, a third with another code does not. */
 static int link_direct_peers(lt *t)
@@ -1757,6 +1910,7 @@ static void test_olink_api(void)
 
     T_CASE("olink: ABI 2 defaults; an ABI 1 config is still accepted");
     olink_config_init(&cfg);
+    T_EQ_INT(cfg.hold_s, 60);
     T_ASSERT(cfg.resume_file == NULL);
     cfg.abi = 1;
     cfg.server = "127.0.0.1:6810";
@@ -1817,6 +1971,7 @@ void suite_link(void)
     test_resume_file();
     test_client_resume();
     test_link_resume();
+    test_link_hold();
     test_link_p2p();
     test_fidelity();
     test_olink_api();
