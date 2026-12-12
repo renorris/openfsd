@@ -1,0 +1,519 @@
+/* The GUI client's window on GLFW with OpenGL 1.1 fixed-function drawing
+ * (any OpenGL 2.1 context: macOS's legacy profile, Mesa's llvmpipe, the
+ * Windows GDI driver). The only file of the client with platform or GL
+ * code; see backend.h.
+ */
+#if defined(__APPLE__)
+#define GL_SILENCE_DEPRECATION /* OpenGL is deprecated on macOS: this file alone uses it */
+#endif
+
+#include "gui/backend.h"
+
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <GLFW/glfw3.h>
+
+#include "gui/png.h"
+
+#define FONT_PX 13.0f /* ProggyClean's design size, in logical units */
+
+struct vtx {
+    float pos[2];
+    float uv[2];
+    nk_byte col[4];
+};
+
+struct vtx_align { /* for the vertex's alignment, as NK_ALIGNOF finds it */
+    char c;
+    struct vtx v;
+};
+
+struct gb {
+    GLFWwindow *win;
+    struct nk_context ctx;
+    struct nk_font_atlas atlas;
+    int have_atlas, have_ctx;
+    struct nk_font *font;
+    struct nk_draw_null_texture null_tex;
+    GLuint tex;
+    struct nk_buffer cmds, verts, idx;
+    float force_scale;
+    float scale;      /* framebuffer pixels per logical unit */
+    float font_scale; /* the scale the font was baked for */
+    unsigned events;
+    char *clip; /* the last copied text */
+};
+
+static float window_scale(gb *b)
+{
+    int ww = 0, wh = 0, fw = 0, fh = 0;
+    float xs = 1.0f, ys = 1.0f, fb, s;
+    if (b->force_scale > 0.0f)
+        return b->force_scale;
+    glfwGetWindowSize(b->win, &ww, &wh);
+    glfwGetFramebufferSize(b->win, &fw, &fh);
+    glfwGetWindowContentScale(b->win, &xs, &ys);
+    fb = ww > 0 ? (float)fw / (float)ww : 1.0f;
+    s = xs > fb ? xs : fb;
+    return s < 1.0f ? 1.0f : s > 4.0f ? 4.0f : s;
+}
+
+static int bake_font(gb *b)
+{
+    const void *img;
+    int w = 0, h = 0;
+    float scale = window_scale(b);
+    if (b->have_atlas)
+        nk_font_atlas_clear(&b->atlas);
+    nk_font_atlas_init_default(&b->atlas);
+    b->have_atlas = 1;
+    nk_font_atlas_begin(&b->atlas);
+    b->font = nk_font_atlas_add_default(&b->atlas, FONT_PX * scale, NULL);
+    img = nk_font_atlas_bake(&b->atlas, &w, &h, NK_FONT_ATLAS_RGBA32);
+    if (b->font == NULL || img == NULL)
+        return -1;
+    if (b->tex == 0)
+        glGenTextures(1, &b->tex);
+    glBindTexture(GL_TEXTURE_2D, b->tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, img);
+    nk_font_atlas_end(&b->atlas, nk_handle_id((int)b->tex), &b->null_tex);
+    /* Baked for the pixels, measured in logical units: glyphs are drawn at
+     * FONT_PX units from a texture with `scale` times the detail. */
+    b->font->handle.height = FONT_PX;
+    b->font_scale = scale;
+    b->scale = scale;
+    if (b->have_ctx)
+        nk_style_set_font(&b->ctx, &b->font->handle);
+    return 0;
+}
+
+/* ---- input ---------------------------------------------------------------------------- */
+
+static void to_logical(gb *b, double x, double y, float *lx, float *ly)
+{
+    int ww = 0, wh = 0, fw = 0, fh = 0;
+    double r = 1.0;
+    glfwGetWindowSize(b->win, &ww, &wh);
+    glfwGetFramebufferSize(b->win, &fw, &fh);
+    if (ww > 0)
+        r = (double)fw / (double)ww;
+    *lx = (float)(x * r / (double)b->scale);
+    *ly = (float)(y * r / (double)b->scale);
+}
+
+static void on_char(GLFWwindow *w, unsigned int cp)
+{
+    gb *b = glfwGetWindowUserPointer(w);
+    b->events++;
+    nk_input_unicode(&b->ctx, (nk_rune)cp);
+}
+
+static void key(gb *b, enum nk_keys k, int action)
+{
+    if (action == GLFW_RELEASE) {
+        nk_input_key(&b->ctx, k, 0);
+    } else if (action == GLFW_REPEAT) {
+        nk_input_key(&b->ctx, k, 0); /* a repeat is a press again */
+        nk_input_key(&b->ctx, k, 1);
+    } else {
+        nk_input_key(&b->ctx, k, 1);
+    }
+}
+
+static void on_key(GLFWwindow *w, int k, int scancode, int action, int mods)
+{
+    gb *b = glfwGetWindowUserPointer(w);
+#if defined(__APPLE__)
+    int cmd = (mods & GLFW_MOD_SUPER) != 0;
+#else
+    int cmd = (mods & GLFW_MOD_CONTROL) != 0;
+#endif
+    (void)scancode;
+    b->events++;
+    switch (k) {
+    case GLFW_KEY_DELETE: key(b, NK_KEY_DEL, action); break;
+    case GLFW_KEY_ENTER:
+    case GLFW_KEY_KP_ENTER: key(b, NK_KEY_ENTER, action); break;
+    case GLFW_KEY_TAB: key(b, NK_KEY_TAB, action); break;
+    case GLFW_KEY_BACKSPACE: key(b, NK_KEY_BACKSPACE, action); break;
+    case GLFW_KEY_UP: key(b, NK_KEY_UP, action); break;
+    case GLFW_KEY_DOWN: key(b, NK_KEY_DOWN, action); break;
+    case GLFW_KEY_HOME:
+        key(b, NK_KEY_TEXT_LINE_START, action);
+        key(b, NK_KEY_SCROLL_START, action);
+        break;
+    case GLFW_KEY_END:
+        key(b, NK_KEY_TEXT_LINE_END, action);
+        key(b, NK_KEY_SCROLL_END, action);
+        break;
+    case GLFW_KEY_PAGE_UP: key(b, NK_KEY_SCROLL_UP, action); break;
+    case GLFW_KEY_PAGE_DOWN: key(b, NK_KEY_SCROLL_DOWN, action); break;
+    case GLFW_KEY_LEFT_SHIFT:
+    case GLFW_KEY_RIGHT_SHIFT: key(b, NK_KEY_SHIFT, action); break;
+    case GLFW_KEY_LEFT_CONTROL:
+    case GLFW_KEY_RIGHT_CONTROL:
+    case GLFW_KEY_LEFT_SUPER:
+    case GLFW_KEY_RIGHT_SUPER: key(b, NK_KEY_CTRL, action); break;
+    case GLFW_KEY_LEFT: key(b, cmd ? NK_KEY_TEXT_WORD_LEFT : NK_KEY_LEFT, action); break;
+    case GLFW_KEY_RIGHT: key(b, cmd ? NK_KEY_TEXT_WORD_RIGHT : NK_KEY_RIGHT, action); break;
+    case GLFW_KEY_C:
+        if (cmd)
+            key(b, NK_KEY_COPY, action);
+        break;
+    case GLFW_KEY_V:
+        if (cmd)
+            key(b, NK_KEY_PASTE, action);
+        break;
+    case GLFW_KEY_X:
+        if (cmd)
+            key(b, NK_KEY_CUT, action);
+        break;
+    case GLFW_KEY_Z:
+        if (cmd)
+            key(b, (mods & GLFW_MOD_SHIFT) ? NK_KEY_TEXT_REDO : NK_KEY_TEXT_UNDO, action);
+        break;
+    case GLFW_KEY_A:
+        if (cmd)
+            key(b, NK_KEY_TEXT_SELECT_ALL, action);
+        break;
+    default: break;
+    }
+}
+
+static void on_button(GLFWwindow *w, int button, int action, int mods)
+{
+    gb *b = glfwGetWindowUserPointer(w);
+    double x = 0, y = 0;
+    float lx, ly;
+    enum nk_buttons nb;
+    (void)mods;
+    b->events++;
+    if (button == GLFW_MOUSE_BUTTON_LEFT)
+        nb = NK_BUTTON_LEFT;
+    else if (button == GLFW_MOUSE_BUTTON_RIGHT)
+        nb = NK_BUTTON_RIGHT;
+    else if (button == GLFW_MOUSE_BUTTON_MIDDLE)
+        nb = NK_BUTTON_MIDDLE;
+    else
+        return;
+    glfwGetCursorPos(w, &x, &y);
+    to_logical(b, x, y, &lx, &ly);
+    nk_input_button(&b->ctx, nb, (int)lx, (int)ly, action == GLFW_PRESS);
+}
+
+static void on_cursor(GLFWwindow *w, double x, double y)
+{
+    gb *b = glfwGetWindowUserPointer(w);
+    float lx, ly;
+    b->events++;
+    to_logical(b, x, y, &lx, &ly);
+    nk_input_motion(&b->ctx, (int)lx, (int)ly);
+}
+
+static void on_scroll(GLFWwindow *w, double x, double y)
+{
+    gb *b = glfwGetWindowUserPointer(w);
+    b->events++;
+    nk_input_scroll(&b->ctx, nk_vec2((float)x, (float)y));
+}
+
+static void on_window(GLFWwindow *w, int a, int c)
+{
+    gb *b = glfwGetWindowUserPointer(w);
+    (void)a;
+    (void)c;
+    b->events++;
+}
+
+static void on_refresh(GLFWwindow *w)
+{
+    gb *b = glfwGetWindowUserPointer(w);
+    b->events++;
+}
+
+static void on_focus(GLFWwindow *w, int focused)
+{
+    gb *b = glfwGetWindowUserPointer(w);
+    (void)focused;
+    b->events++;
+}
+
+static void on_scale(GLFWwindow *w, float xs, float ys)
+{
+    gb *b = glfwGetWindowUserPointer(w);
+    (void)xs;
+    (void)ys;
+    b->events++;
+}
+
+static void clip_paste(nk_handle usr, struct nk_text_edit *edit)
+{
+    gb *b = usr.ptr;
+    const char *t = glfwGetClipboardString(b->win);
+    if (t != NULL)
+        nk_textedit_paste(edit, t, (int)strlen(t));
+}
+
+static void clip_copy(nk_handle usr, const char *text, int len)
+{
+    gb *b = usr.ptr;
+    char *z;
+    if (len <= 0)
+        return;
+    z = malloc((size_t)len + 1u);
+    if (z == NULL)
+        return;
+    memcpy(z, text, (size_t)len);
+    z[len] = '\0';
+    glfwSetClipboardString(b->win, z);
+    free(b->clip);
+    b->clip = z;
+}
+
+/* ---- window --------------------------------------------------------------------------- */
+
+static void on_glfw_error(int code, const char *text)
+{
+    (void)code;
+    (void)text; /* reported through gb_open's err */
+}
+
+gb *gb_open(const char *title, int w, int h, float scale, char *err, size_t err_cap)
+{
+    gb *b;
+    const char *why = NULL;
+    glfwSetErrorCallback(on_glfw_error);
+    if (!glfwInit()) {
+        (void)glfwGetError(&why);
+        goto fail_text;
+    }
+    b = calloc(1, sizeof *b);
+    if (b == NULL) {
+        why = "out of memory";
+        glfwTerminate();
+        goto fail_text;
+    }
+    b->force_scale = scale;
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
+    glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
+    glfwWindowHint(GLFW_COCOA_RETINA_FRAMEBUFFER, GLFW_TRUE);
+    b->win = glfwCreateWindow(w, h, title, NULL, NULL);
+    if (b->win == NULL) {
+        (void)glfwGetError(&why);
+        free(b);
+        glfwTerminate();
+        goto fail_text;
+    }
+    glfwSetWindowUserPointer(b->win, b);
+    glfwMakeContextCurrent(b->win);
+    glfwSwapInterval(1);
+    glfwSetWindowSizeLimits(b->win, 640, 420, GLFW_DONT_CARE, GLFW_DONT_CARE);
+    if (bake_font(b) != 0 || !nk_init_default(&b->ctx, &b->font->handle)) {
+        why = "cannot set up the font";
+        gb_close(b);
+        goto fail_text;
+    }
+    b->have_ctx = 1;
+    b->ctx.clip.copy = clip_copy;
+    b->ctx.clip.paste = clip_paste;
+    b->ctx.clip.userdata = nk_handle_ptr(b);
+    nk_buffer_init_default(&b->cmds);
+    nk_buffer_init_default(&b->verts);
+    nk_buffer_init_default(&b->idx);
+    glfwSetCharCallback(b->win, on_char);
+    glfwSetKeyCallback(b->win, on_key);
+    glfwSetMouseButtonCallback(b->win, on_button);
+    glfwSetCursorPosCallback(b->win, on_cursor);
+    glfwSetScrollCallback(b->win, on_scroll);
+    glfwSetFramebufferSizeCallback(b->win, on_window);
+    glfwSetWindowRefreshCallback(b->win, on_refresh);
+    glfwSetWindowFocusCallback(b->win, on_focus);
+    glfwSetWindowContentScaleCallback(b->win, on_scale);
+    nk_input_begin(&b->ctx);
+    b->events = 1;
+    return b;
+
+fail_text:
+    if (err != NULL && err_cap > 0) {
+        size_t n;
+        if (why == NULL)
+            why = "cannot open a window";
+        n = strlen(why);
+        if (n >= err_cap)
+            n = err_cap - 1u;
+        memcpy(err, why, n);
+        err[n] = '\0';
+    }
+    return NULL;
+}
+
+void gb_close(gb *b)
+{
+    if (b == NULL)
+        return;
+    if (b->have_ctx) {
+        nk_buffer_free(&b->cmds);
+        nk_buffer_free(&b->verts);
+        nk_buffer_free(&b->idx);
+        nk_free(&b->ctx);
+    }
+    if (b->have_atlas)
+        nk_font_atlas_clear(&b->atlas);
+    if (b->tex != 0)
+        glDeleteTextures(1, &b->tex);
+    if (b->win != NULL)
+        glfwDestroyWindow(b->win);
+    glfwTerminate();
+    free(b->clip);
+    free(b);
+}
+
+struct nk_context *gb_nk(gb *b) { return &b->ctx; }
+
+int gb_should_close(const gb *b) { return glfwWindowShouldClose(b->win); }
+
+unsigned gb_wait(gb *b, int timeout_ms)
+{
+    if (timeout_ms <= 0)
+        glfwPollEvents();
+    else
+        glfwWaitEventsTimeout((double)timeout_ms / 1000.0);
+    return b->events;
+}
+
+void gb_size(const gb *b, float *w, float *h, float *scale)
+{
+    int fw = 0, fh = 0;
+    glfwGetFramebufferSize(b->win, &fw, &fh);
+    *w = (float)fw / b->scale;
+    *h = (float)fh / b->scale;
+    if (scale != NULL)
+        *scale = b->scale;
+}
+
+double gb_time(void) { return glfwGetTime(); }
+
+void gb_input_end(gb *b)
+{
+    float s = window_scale(b);
+    nk_input_end(&b->ctx);
+    if (s != b->font_scale)
+        (void)bake_font(b); /* moved to a screen with another density */
+}
+
+static GLint clampi(float v, GLint lo, GLint hi)
+{
+    if (v < (float)lo)
+        return lo;
+    if (v > (float)hi)
+        return hi;
+    return (GLint)v;
+}
+
+int gb_render(gb *b, buf *shot)
+{
+    static const struct nk_draw_vertex_layout_element layout[] = {
+        {NK_VERTEX_POSITION, NK_FORMAT_FLOAT, offsetof(struct vtx, pos)},
+        {NK_VERTEX_TEXCOORD, NK_FORMAT_FLOAT, offsetof(struct vtx, uv)},
+        {NK_VERTEX_COLOR, NK_FORMAT_R8G8B8A8, offsetof(struct vtx, col)},
+        {NK_VERTEX_LAYOUT_END}};
+    struct nk_convert_config cfg;
+    const struct nk_draw_command *cmd;
+    const struct vtx *v;
+    const nk_draw_index *off;
+    int fw = 0, fh = 0, rc = 0;
+    float lw, lh;
+    glfwGetFramebufferSize(b->win, &fw, &fh);
+    lw = (float)fw / b->scale;
+    lh = (float)fh / b->scale;
+
+    memset(&cfg, 0, sizeof cfg);
+    cfg.vertex_layout = layout;
+    cfg.vertex_size = sizeof(struct vtx);
+    cfg.vertex_alignment = offsetof(struct vtx_align, v);
+    cfg.tex_null = b->null_tex;
+    cfg.circle_segment_count = 48;
+    cfg.curve_segment_count = 22;
+    cfg.arc_segment_count = 22;
+    cfg.global_alpha = 1.0f;
+    cfg.shape_AA = NK_ANTI_ALIASING_ON;
+    cfg.line_AA = NK_ANTI_ALIASING_ON;
+
+    glViewport(0, 0, fw, fh);
+    glClearColor(0.055f, 0.086f, 0.118f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_TRANSFORM_BIT);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_SCISSOR_TEST);
+    glEnable(GL_BLEND);
+    glEnable(GL_TEXTURE_2D);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glOrtho(0.0, (double)lw, (double)lh, 0.0, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+
+    nk_buffer_clear(&b->cmds);
+    nk_buffer_clear(&b->verts);
+    nk_buffer_clear(&b->idx);
+    if (nk_convert(&b->ctx, &b->cmds, &b->verts, &b->idx, &cfg) == NK_CONVERT_SUCCESS) {
+        v = nk_buffer_memory_const(&b->verts);
+        off = nk_buffer_memory_const(&b->idx);
+        glVertexPointer(2, GL_FLOAT, (GLsizei)sizeof *v, &v->pos[0]);
+        glTexCoordPointer(2, GL_FLOAT, (GLsizei)sizeof *v, &v->uv[0]);
+        glColorPointer(4, GL_UNSIGNED_BYTE, (GLsizei)sizeof *v, &v->col[0]);
+        nk_draw_foreach(cmd, &b->ctx, &b->cmds)
+        {
+            struct nk_rect r = cmd->clip_rect;
+            if (cmd->elem_count == 0)
+                continue;
+            glBindTexture(GL_TEXTURE_2D, (GLuint)cmd->texture.id);
+            glScissor(clampi(r.x * b->scale, 0, fw), clampi((lh - (r.y + r.h)) * b->scale, 0, fh),
+                      clampi(r.w * b->scale, 0, fw), clampi(r.h * b->scale, 0, fh));
+            glDrawElements(GL_TRIANGLES, (GLsizei)cmd->elem_count, GL_UNSIGNED_INT, off);
+            off += cmd->elem_count;
+        }
+    } else {
+        rc = -1;
+    }
+    nk_clear(&b->ctx);
+
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix();
+    glPopAttrib();
+
+    if (shot != NULL && fw > 0 && fh > 0) {
+        uint8_t *px = malloc((size_t)fw * (size_t)fh * 4u);
+        if (px == NULL) {
+            rc = -1;
+        } else {
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadBuffer(GL_BACK);
+            glReadPixels(0, 0, fw, fh, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            if (gpng_encode(shot, px, (uint32_t)fw, (uint32_t)fh, 1) != 0)
+                rc = -1;
+            free(px);
+        }
+    }
+    glfwSwapBuffers(b->win);
+    b->events = 0;
+    nk_input_begin(&b->ctx);
+    return rc;
+}

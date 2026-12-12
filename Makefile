@@ -19,6 +19,8 @@
 #                   default 200, ROLES_SIM_SECONDS 60, ROLES_SIM_FIRST 1)
 #   make roles-probe  build/roles-probe, the client side of the role drills (tests/roles/)
 #   make windows    cross-compile openfsd.exe with mingw-w64
+#   make client     the GUI client ./openfsd-client (docs/client.md; macOS, Linux/BSD with X11)
+#   make client-windows  openfsd-client.exe with mingw-w64
 #   make liblink    the FSD link library (src/link/link.h): static + shared for this host, and
 #                   link.dll + import library for Windows x64 and x86 (build/liblink*/)
 #   make motion-replay   build the v2 motion replay tool (tools/motion-replay.c)
@@ -116,6 +118,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
 .PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene contract crash-test fuzz \
+        client client-windows \
         motion-replay motion-check motion-vectors
 
 all: $(BIN)
@@ -283,6 +286,70 @@ liblink-windows:
 	        CFLAGS="$(LINK_LIB_CFLAGS)" LINK_LIB_LIBS="-lws2_32 -lbcrypt -ladvapi32" \
 	        build/liblink-win32/liblink.a build/liblink-win32/link.dll
 
+# The GUI client (make client, make client-windows; docs/client.md): the
+# headless half above (GUI_CORE_OBJ) plus the Nuklear screens, the GLFW
+# window and main. Vendored GLFW and Nuklear are compiled with their own
+# flags (no warnings, no -Werror); project files see their headers through
+# -isystem. Nothing here is in the server binary or needs a graphics library
+# to build it. GUI_OS: macos (Cocoa, NSGL), x11 (X11, GLX: Linux and the
+# BSDs; needs the X11 and GL headers) or windows (Win32, WGL).
+CLIENT_BIN ?= openfsd-client
+GUI_UI_SRC  = src/gui/ui.c src/gui/backend_glfw.c src/gui/main.c
+GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
+NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
+$(GUI_UI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear -isystem third_party/glfw/include
+ifeq ($(GUI_OS),)
+ifeq ($(UNAME_S),Darwin)
+GUI_OS = macos
+else
+GUI_OS = x11
+endif
+endif
+GLFW_COMMON = context.c init.c input.c monitor.c platform.c vulkan.c window.c egl_context.c \
+              osmesa_context.c null_init.c null_joystick.c null_monitor.c null_window.c
+ifeq ($(GUI_OS),macos)
+GLFW_PLAT = cocoa_init.m cocoa_joystick.m cocoa_monitor.m cocoa_window.m cocoa_time.c nsgl_context.m \
+            posix_module.c posix_thread.c
+GLFW_DEFS = -D_GLFW_COCOA
+GUI_LIBS  = -framework Cocoa -framework IOKit -framework CoreFoundation -framework CoreVideo \
+            -framework QuartzCore -framework OpenGL
+else ifeq ($(GUI_OS),windows)
+GLFW_PLAT = win32_init.c win32_joystick.c win32_module.c win32_monitor.c win32_thread.c win32_time.c \
+            win32_window.c wgl_context.c
+GLFW_DEFS = -D_GLFW_WIN32
+GUI_LIBS  = -lopengl32 -lgdi32 -luser32 -lshell32
+else
+GLFW_PLAT = x11_init.c x11_monitor.c x11_window.c xkb_unicode.c glx_context.c posix_module.c \
+            posix_poll.c posix_thread.c posix_time.c linux_joystick.c
+GLFW_DEFS = -D_GLFW_X11 -D_DEFAULT_SOURCE
+GUI_LIBS  = -lGL -ldl
+endif
+GLFW_OBJ   = $(patsubst %,$(BUILD)/third_party/glfw/src/%.o,$(basename $(GLFW_COMMON) $(GLFW_PLAT)))
+GLFW_FLAGS = $(GLFW_DEFS) -Ithird_party/glfw/include
+# The client needs the client core and what it stands on, not the server.
+CLIENT_LIB_OBJ = $(filter-out $(BUILD)/src/link/%,$(LINK_LIB_OBJ))
+
+$(CLIENT_BIN): $(GUI_UI_OBJ) $(NK_OBJ) $(GUI_CORE_OBJ) $(GLFW_OBJ) $(CLIENT_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(GUI_LIBS) $(LDLIBS)
+
+client: $(CLIENT_BIN)
+
+client-windows:
+	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc GUI_OS=windows CLIENT_BIN=openfsd-client.exe \
+	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32" LDFLAGS="-mwindows" openfsd-client.exe
+
+$(NK_OBJ): src/gui/nk_impl.c src/gui/nk.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) -std=c99 -Isrc -Ithird_party/nuklear $(CFLAGS) -w -c -o $@ $<
+
+$(BUILD)/third_party/glfw/src/%.o: third_party/glfw/src/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
+
+$(BUILD)/third_party/glfw/src/%.o: third_party/glfw/src/%.m Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
+
 FUZZ_SECONDS ?= 60
 FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
            $(filter-out $(BUILD)/src/transport/driver.o, \
@@ -341,8 +408,8 @@ hygiene:
 	    (echo "hygiene: banned libc call (see AGENTS.md)" && false)
 
 clean:
-	rm -rf $(BUILD) openfsd openfsd.exe
+	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
          $(CDRV_OBJ:.o=.d)
