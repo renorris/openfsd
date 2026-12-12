@@ -10,6 +10,7 @@
 #include "app/keys.h"
 #include "crypto/crypto.h"
 #include "app/migrate.h"
+#include "app/plans.h"
 #include "app/settings.h"
 #include "core/log.h"
 #include "db/backup.h"
@@ -78,6 +79,9 @@ static void usage(FILE *out)
           "                    env OPENFSD_P2P); see docs/p2p.md\n"
           "  --p2p-range-nm N  pilots closer than this may peer (default 5, 0.5..50; env OPENFSD_P2P_RANGE_NM)\n"
           "  --p2p-peers N     direct peers per pilot at most (default 8, 1..16; env OPENFSD_P2P_PEERS)\n"
+          "  --flight-plan-relink D  a stored flight plan is attached again when its account connects\n"
+          "                    with its callsign within D of its last use: 90m, 24h, 2d (default 24h,\n"
+          "                    at least 1m; env OPENFSD_FLIGHT_PLAN_RELINK)\n"
           ,
           out);
     fputs("  --fsd-legacy ADDR plaintext FSD listen address, off to disable (default\n"
@@ -532,6 +536,7 @@ static int server_main(int argc, char **argv)
     const char *p2p_opt = env_or("OPENFSD_P2P", "on");
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
+    const char *fp_relink = env_or("OPENFSD_FLIGHT_PLAN_RELINK", "");
     int edge_id = 1, fsd_public = 0;
     v2srv *v2 = NULL;
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
@@ -560,7 +565,7 @@ static int server_main(int argc, char **argv)
     jobgate *auth_gate = NULL;
     overload_ctx ovc;
     int lim, grace_ms = 5000, keep = 12, queue = -1, backlog_mb = -1;
-    long long interval_s = -1;
+    long long interval_s = -1, relink_s = APP_PLAN_RELINK_DEFAULT_S;
     int n_workers = 4, i, rc = 1, draining = 0, used;
     long long drain_deadline = 0, drain_start = 0;
     loop *l = NULL;
@@ -574,6 +579,7 @@ static int server_main(int argc, char **argv)
     backup_sched *bk = NULL;
     auth a;
     motd_ctx mc;
+    app_plans plans;
     fsd_config fc;
     health_config hc_cfg;
     long long last_tick, last_status;
@@ -646,6 +652,9 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--p2p-peers") == 0) {
             p2p_peers = val;
+            i++;
+        } else if (val && strcmp(arg, "--flight-plan-relink") == 0) {
+            fp_relink = val;
             i++;
         } else if (val && strcmp(arg, "--fsd-logins-per-min") == 0) {
             fsd_logins = val;
@@ -760,6 +769,10 @@ static int server_main(int argc, char **argv)
             return 2;
         }
         hc_cfg.shed = ov_shed[1] == 'n';
+    }
+    if (fp_relink[0] && (parse_duration(fp_relink, &relink_s) != 0 || relink_s < 60)) {
+        log_error("bad --flight-plan-relink: %s (at least 1m; e.g. 90m, 24h, 2d)", fp_relink);
+        return 2;
     }
     if (backup_interval[0] && parse_duration(backup_interval, &interval_s) != 0) {
         log_error("bad backup interval: %s (e.g. 30m, 6h, 1d, off)", backup_interval);
@@ -913,6 +926,13 @@ static int server_main(int argc, char **argv)
     fc.auth_ctx = &a;
     fc.motd = motd;
     fc.motd_ctx = &mc;
+    if (ro.role != ROLE_EDGE) {
+        /* Plaintext pilots' plans, kept as v2 sessions' are (an edge has
+         * none: plaintext FSD is off there, and plans are the core's). */
+        plans.d = d;
+        plans.relink_s = relink_s;
+        app_fsd_plans(&plans, &fc.plans);
+    }
     fsd = fsd_server_start(&fc, l, w, NULL);
     if (fsd == NULL)
         goto out;
@@ -955,6 +975,7 @@ static int server_main(int argc, char **argv)
         vc.motd = motd;
         vc.motd_ctx = &mc;
         vc.db = d;
+        vc.fp_relink_s = (uint32_t)relink_s;
         vc.auth_gate = auth_gate;
         vc.auth_queue = (unsigned)auth_queue;
         if (v2_logins[0]) {

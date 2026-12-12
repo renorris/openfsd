@@ -42,6 +42,9 @@ typedef struct {
     /* A plaintext client reported a position (@ ^ #SL #ST %), the line as
      * received without CRLF. */
     void (*client_position)(void *ud, uint64_t id, slice line);
+    /* A plaintext controller amended the plan of a peer (a v2 pilot): the
+     * $AM fields after the aircraft, as they were relayed. */
+    void (*plan)(void *ud, void *user, slice fields);
 } fsd_peer_hooks;
 
 void fsd_set_peer_hooks(fsd_server *s, const fsd_peer_hooks *h);

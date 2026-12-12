@@ -17,6 +17,7 @@
     X(fsd_flush)    \
     X(tiers)        \
     X(fsd_sec)      \
+    X(fsd_plans)    \
     X(app)          \
     X(migrate)      \
     X(store)        \

@@ -1573,6 +1573,84 @@ static void test_fsd_interop(void)
     loop_free(f.e.l);
 }
 
+/* A plaintext controller amends a v2 pilot's plan: relayed as before, and
+ * the pilot's session keeps and stores the amended plan under its account
+ * and label. */
+static void test_fsd_amend_v2(void)
+{
+    fx f;
+    fsd_config fc;
+    v2srv_config vc;
+    tclient atc;
+    noise_keypair key;
+    store *db;
+    store_flightplan fp;
+    v2c *a;
+    char line[512];
+    uint8_t priv[32];
+    long long until;
+    int i, ok;
+    T_CASE("v2srv: a plaintext controller's amendment of a v2 pilot's plan is stored");
+    memset(&f, 0, sizeof f);
+    db = store_open(":memory:");
+    T_ASSERT(db != NULL);
+    if (db == NULL)
+        return;
+    for (i = 1000; i <= 1001; i++) {
+        store_user u;
+        memset(&u, 0, sizeof u);
+        u.cid = i;
+        memcpy(u.first_name, "User", 5);
+        memcpy(u.password_hash, "x", 2);
+        u.network_rating = 5;
+        T_EQ_INT(store_user_create(db, &u), 0);
+    }
+    env_config(&fc);
+    T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
+    memset(priv, 3, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = fc.auth;
+    vc.db = db;
+    vc.build_threads = 1;
+    f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
+    T_ASSERT(f.v != NULL);
+    if (f.v == NULL) {
+        env_stop(&f.e);
+        store_close(db);
+        return;
+    }
+    login_atc(&f.e, &atc, "LON_CTR", 1000, 5);
+    pump(&f.e, 5);
+    tc_send(&f.e, &atc, "%LON_CTR:28550:6:100:5:51.47000:-0.45000:0");
+    a = fx_client(&f, "BAW9", 1001);
+    f.t[0].c = a;
+    T_ASSERT(fx_wait_online(&f, 1));
+    T_ASSERT(fx_expect(&f, &atc, "#APBAW9:", line, sizeof line) == 0);
+    file_plan(&f.t[0], "DCT");
+    T_ASSERT(fx_expect(&f, &atc, "$FPBAW9:*A:I:H/B744/L:480:EGLL:1200:", line, sizeof line) == 0);
+    tc_send(&f.e, &atc, "$AMLON_CTR:SERVER:BAW9:I:H/B744/L:480:EGLL:1200:0:FL370:KJFK:7:0:9:0:KBOS:/V/:NEWROUTE");
+    until = loop_now_ms() + FX_WAIT_MS;
+    ok = 0;
+    while (!ok && loop_now_ms() < until) {
+        fx_pump(&f, 1);
+        ok = store_fp_get(db, 1001, "BAW9", &fp) == 0 && strstr(fp.plan, "NEWROUTE") != NULL;
+    }
+    T_ASSERT(ok);
+    T_ASSERT(ok && fp.revision == 2 && strstr(fp.plan, "FL370") != NULL);
+    tc_close(&atc);
+    for (i = 0; i < f.nc; i++)
+        v2c_free(f.c[i]);
+    f.nc = 0;
+    workers_stop(f.e.w);
+    v2srv_stop(f.v);
+    fsd_server_stop(f.e.srv);
+    loop_free(f.e.l);
+    store_close(db);
+}
+
 /* V2SRV_TEST=name runs one case (debugging). */
 static void run_case(const char *name, void (*fn)(void))
 {
@@ -1601,5 +1679,6 @@ void suite_v2srv(void)
     run_case("restart", test_restart);
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
+    run_case("fsd_amend", test_fsd_amend_v2);
     log_set_level(LOG_INFO);
 }

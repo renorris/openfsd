@@ -241,6 +241,7 @@ void handle_flight_plan(fsd_server *srv, session *s, const fsd_packet *p)
         return;
     if (store_plan(s, plan) != 0)
         return;
+    plan_changed(s);
     fsd_emit(srv, FSD_EVENT_UPDATE, s);
     buf_reset(&srv->scratch);
     fsd_build_flight_plan(&srv->scratch, self_cs(s), slice_cstr("*A"), plan);
@@ -260,6 +261,10 @@ void handle_fp_amendment(fsd_server *srv, session *s, const fsd_packet *p)
     }
     if (store_plan(t, plan) != 0)
         return;
+    if (t->is_peer && srv->hooks.plan)
+        srv->hooks.plan(srv->hooks.ud, t->peer_user, plan); /* a v2 pilot: the v2 server keeps it */
+    else
+        plan_changed(t);
     fsd_emit(srv, FSD_EVENT_UPDATE, t);
     buf_reset(&srv->scratch);
     fsd_build_fp_amendment(&srv->scratch, self_cs(s), slice_cstr("*A"), target, plan);
