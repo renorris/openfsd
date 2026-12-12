@@ -93,8 +93,9 @@ typedef enum {
     V2C_EV_KILLED,       /* KILL from the server or a supervisor: text = reason, msg = the KILL; stopped */
     V2C_EV_FAILOVER,     /* the transport moved to servers[code] */
     V2C_EV_DEVICE_REFUSED, /* the server refused the device key; the core logs in with the secret next */
-    V2C_EV_PEER          /* a peer link changed: session = the peer, code = V2_PATH_* (how we receive it);
+    V2C_EV_PEER,         /* a peer link changed: session = the peer, code = V2_PATH_* (how we receive it);
                             text: "ticket", "direct", "relayed", "closed" */
+    V2C_EV_TOKEN         /* a new resume token arrived (v2c_resume_get; a host may save it) */
 } v2c_event_type;
 
 /* Logins refused UNAVAILABLE: retried this many times, the first after at
@@ -198,6 +199,39 @@ int v2c_timeout_ms(v2c *c, int max_ms);
 int v2c_online(const v2c *c);
 uint64_t v2c_session(const v2c *c);   /* own session id (0 before the first login) */
 const char *v2c_label(const v2c *c);
+/* ---- resume across a restart of the host ------------------------------------------
+ *
+ * The server's resume token lives in memory. A host that wants to resume
+ * after its own process restarts (a crash) saves it whenever it changes
+ * (V2C_EV_TOKEN) and supplies it to the next v2c before v2c_start. The
+ * client core writes no files; keep the token as secret as a password, and
+ * forget it after v2c_stop (a logoff ends the session: the token is void). */
+#define V2C_TOKEN_MAX TP_MAX_RESUME
+typedef struct {
+    uint8_t token[V2C_TOKEN_MAX];
+    size_t len;                /* 16..V2C_TOKEN_MAX */
+    tp_peer server;            /* the server that issued it (address and static key) */
+    uint64_t session;          /* the session it resumes */
+    uint32_t cid;
+    uint8_t role;              /* V2_ROLE_* */
+    char label[V2_LABEL_MAX + 1]; /* the label it was issued under */
+    long long expires;         /* unix seconds: valid until at least then (the server keeps a session this
+                                * long after its connection is lost; a token is never valid past it) */
+} v2c_resume;
+/* The current token, its server and expiry (unix_now: the wall clock, in
+ * seconds, at now). 0, or -1 if there is none (before the first login,
+ * after a logoff, a kill or a fatal error). */
+int v2c_resume_get(const v2c *c, uint64_t now, long long unix_now, v2c_resume *out);
+/* Before v2c_start: resume with a saved token. Refused (-1) if it has
+ * expired at unix_now, or its account or role are not the config's; then
+ * the core logs in normally. Its server is tried first (added in front of
+ * the configured servers if it is not one of them). A token the server
+ * refuses (RESUME_EXPIRED) also falls back to a normal login. 0 or -1. */
+int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now);
+/* 1 if secret (n bytes) is the secret this client logs in with, in time
+ * independent of where they differ; 0 otherwise (also with none). */
+int v2c_secret_equal(const v2c *c, const char *secret, size_t n);
+
 /* Use (or stop using) a device key from now on; the same rules as the
  * config fields. secret may be NULL (none). */
 void v2c_set_device(v2c *c, const uint8_t *secret, const char *name, int login, int reg);

@@ -42,7 +42,7 @@ extern "C" {
 #define OLINK_API
 #endif
 
-#define OLINK_ABI 1
+#define OLINK_ABI 2
 
 /* P2P preference sent at login (plan: none until the user chose). */
 #define OLINK_P2P_UNSET (-1)
@@ -76,6 +76,13 @@ typedef struct {
     void (*log)(void *ud, int level, const char *line);
     int log_level;               /* OLINK_LOG_* (default INFO) */
     void *ud;
+    /* ABI 2. */
+    /* The resume state: a private file where the link keeps the server's
+     * resume token while a session is up, so after a crash of the link (or
+     * of the process it lives in) the same CID, callsign and password log
+     * back in to the same session within the token's lifetime. Written
+     * owner-only, deleted at logoff. NULL: none. */
+    const char *resume_file;
 } olink_config;
 
 typedef struct {

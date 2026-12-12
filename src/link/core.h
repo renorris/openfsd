@@ -20,6 +20,7 @@
 #include <stdint.h>
 
 #include "client/client.h"
+#include "link/state.h"
 
 typedef struct lnk lnk;
 
@@ -50,6 +51,13 @@ typedef struct {
     void (*v2c_freeing)(void *ud, v2c *c);
     /* alias timing (0: defaults, 60 s and 10 min) */
     uint32_t alias_hold_ms, alias_known_ms;
+    /* Resume after a restart of the link: a saved token (NULL: none; used
+     * once, for the same CID, callsign, role and password), and where to
+     * keep the current one (NULL: nowhere). save(ud, NULL): forget it (the
+     * session ended). The token is a secret: never log it. */
+    const lnk_resume *resume;
+    void (*resume_save)(void *ud, const lnk_resume *r);
+    long long (*unix_s)(void *ud); /* the wall clock in seconds (NULL: time()) */
 } lnk_config;
 
 void lnk_config_defaults(lnk_config *c);

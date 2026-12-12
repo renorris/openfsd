@@ -521,6 +521,7 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
     c->state = C_ONLINE;
     c->retry_us = c->cfg.reconnect_min_us;
     c->token_refused = 0;
+    c->lost_at = 0;
     c->busy = 0;
     c->have_acked_disc = 0;
     if (resumed)
@@ -634,9 +635,13 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
         }
         return;
     case V2_MSG_RESUME_TOKEN:
-        if (m.u.resume_token.token.n <= sizeof c->token) {
+        if (m.u.resume_token.token.n <= sizeof c->token && m.u.resume_token.token.n > 0) {
             memcpy(c->token, m.u.resume_token.token.p, m.u.resume_token.token.n);
             c->token_len = m.u.resume_token.token.n;
+            c->token_life_s = m.u.resume_token.lifetime_s;
+            c->token_at = now;
+            c->token_peer = c->cur;
+            emit_simple(c, V2C_EV_TOKEN, 0, NULL);
         }
         return;
     case V2_MSG_HANDLE_BIND: on_bind(c, &m.u.bind); return;
@@ -711,6 +716,8 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         break; /* the transport keeps it for failover */
     case TP_EV_FAILOVER:
         /* The stream was reset: log in again (resume) once established. */
+        if (c->state == C_ONLINE && c->lost_at == 0)
+            c->lost_at = now != 0 ? now : 1u;
         v2c_p2p_offline(c);
         c->state = C_CONNECTING;
         emit_simple(c, V2C_EV_FAILOVER, (int)ev->server_index, NULL);
@@ -720,6 +727,8 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         int retry;
         c->conn = NULL;
         v2c_p2p_offline(c);
+        if (was_online && c->lost_at == 0)
+            c->lost_at = now != 0 ? now : 1u;
         if (c->state == C_STOPPED)
             break;
         retry = c->cfg.reconnect && (c->token_len > 0 || c->token_refused || !was_online);
@@ -860,6 +869,7 @@ void v2c_free(v2c *c)
     buf_free(&c->mb);
     crypto_wipe_mem(c->secret, sizeof c->secret);
     crypto_wipe_mem(c->dev_secret, sizeof c->dev_secret);
+    crypto_wipe_mem(c->token, sizeof c->token);
     free(c);
 }
 
@@ -884,6 +894,7 @@ void v2c_stop(v2c *c, uint64_t now)
     }
     c->state = C_STOPPED;
     c->token_len = 0;
+    crypto_wipe_mem(c->token, sizeof c->token);
 }
 
 tp_endpoint *v2c_endpoint(v2c *c) { return c->ep; }
@@ -941,6 +952,71 @@ void v2c_set_device(v2c *c, const uint8_t *secret, const char *name, int login, 
     c->dev_login = login;
     c->dev_register = reg;
     c->dev_refused = 0;
+}
+
+/* ---- resume across a restart of the host ------------------------------------------------ */
+
+int v2c_resume_get(const v2c *c, uint64_t now, long long unix_now, v2c_resume *out)
+{
+    uint64_t from;
+    if (c->token_len == 0 || c->token_refused || c->state == C_STOPPED || c->session == 0)
+        return -1;
+    memset(out, 0, sizeof *out);
+    memcpy(out->token, c->token, c->token_len);
+    out->len = c->token_len;
+    out->server = c->token_peer;
+    out->session = c->session;
+    out->cid = c->cfg.cid;
+    out->role = c->cfg.role;
+    copy_str(out->label, sizeof out->label, c->label);
+    /* The lifetime counts from the drop; while online, from now. */
+    from = c->lost_at != 0 && c->lost_at <= now ? c->lost_at : now;
+    out->expires = unix_now - (long long)((now - from) / 1000000u) + (long long)c->token_life_s;
+    return 0;
+}
+
+int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now)
+{
+    size_t i, at = c->cfg.nservers;
+    if (c->state != C_IDLE || r->len < 16u || r->len > sizeof c->token || r->expires <= unix_now ||
+        r->cid != c->cfg.cid || r->role != c->cfg.role || r->session == 0)
+        return -1;
+    for (i = 0; i < c->cfg.nservers; i++)
+        if (crypto_ct_equal(c->cfg.servers[i].pub, r->server.pub, 32)) {
+            at = i;
+            break;
+        }
+    if (at == c->cfg.nservers) {
+        /* Issued by a server we do not list (one we failed over to): try
+         * it first, then the configured ones. */
+        if (c->cfg.nservers == V2C_MAX_SERVERS)
+            at = --c->cfg.nservers;
+        else
+            at = c->cfg.nservers;
+        c->cfg.servers[at] = r->server;
+        c->cfg.nservers++;
+    }
+    if (at > 0) {
+        tp_peer p = c->cfg.servers[at];
+        memmove(&c->cfg.servers[1], &c->cfg.servers[0], at * sizeof c->cfg.servers[0]);
+        c->cfg.servers[0] = p;
+    }
+    memcpy(c->token, r->token, r->len);
+    c->token_len = r->len;
+    c->token_refused = 0;
+    c->token_peer = r->server;
+    c->session = r->session;
+    return 0;
+}
+
+int v2c_secret_equal(const v2c *c, const char *secret, size_t n)
+{
+    if (c->secret_len == 0 || n != c->secret_len) {
+        /* Still compare something of the same size: no early answer. */
+        (void)crypto_ct_equal(c->secret, c->secret, c->secret_len);
+        return 0;
+    }
+    return crypto_ct_equal(c->secret, secret, n);
 }
 
 int v2c_online(const v2c *c) { return c->state == C_ONLINE && c->conn != NULL; }

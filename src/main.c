@@ -167,6 +167,8 @@ static void usage(FILE *out)
           "  --state DIR              device key and settings (~/.openfsd-link,\n"
           "                           %APPDATA%\\openfsd-link on Windows)\n"
           "  --device-name NAME       how this computer is listed on the server\n"
+          "  --resume-file PATH|off   where the session's resume token is kept, so a\n"
+          "                           restarted link resumes it (<state>/resume.state)\n"
           "  --log-level LEVEL        debug, info, warn, error\n\n",
           out);
     fputs(cluster_usage(), out);
@@ -1323,8 +1325,8 @@ static int link_main(int argc, char **argv)
     olink_config cfg;
     olink *k;
     lnk_state st;
-    char err[256], state_dir[1024];
-    const char *listen_addr = "127.0.0.1:6809", *state = NULL, *p2p_group = NULL;
+    char err[256], state_dir[1024], resume_path[1100];
+    const char *listen_addr = "127.0.0.1:6809", *state = NULL, *p2p_group = NULL, *resume_file = NULL;
     int i, p2p = OLINK_P2P_UNSET, rc = 0;
     log_level lvl = LOG_INFO;
     st.p2p = LNK_P2P_UNSET;
@@ -1360,6 +1362,9 @@ static int link_main(int argc, char **argv)
         } else if (val && strcmp(arg, "--device-name") == 0) {
             cfg.device_name = val;
             i++;
+        } else if (val && strcmp(arg, "--resume-file") == 0) {
+            resume_file = val;
+            i++;
         } else if (val && strcmp(arg, "--log-level") == 0) {
             if (log_parse_level(val, &lvl) != 0) {
                 usage(stderr);
@@ -1388,6 +1393,23 @@ static int link_main(int argc, char **argv)
         state = state_dir;
     }
     cfg.state_dir = state;
+    if (resume_file == NULL) {
+        size_t sn = strlen(state);
+#ifdef _WIN32
+        static const char leaf[] = "\\resume.state";
+#else
+        static const char leaf[] = "/resume.state";
+#endif
+        if (sn + sizeof leaf > sizeof resume_path) {
+            fputs("openfsd link: the state directory's path is too long\n", stderr);
+            return 2;
+        }
+        memcpy(resume_path, state, sn);
+        memcpy(resume_path + sn, leaf, sizeof leaf);
+        cfg.resume_file = resume_path;
+    } else if (strcmp(resume_file, "off") != 0) {
+        cfg.resume_file = resume_file;
+    }
     cfg.log_level = (int)lvl;
     log_set_level(lvl);
     if (p2p == OLINK_P2P_UNSET && lnk_state_load(&st, state) == 0 && st.p2p == LNK_P2P_UNSET &&

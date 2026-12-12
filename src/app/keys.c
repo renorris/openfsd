@@ -267,6 +267,169 @@ static int write_new(const char *path, const char *data, size_t n)
 #endif
 }
 
+/* Write data to path.new and move it over path (replacing it). 0 or -1. */
+static int write_replace(const char *path, const char *data, size_t n)
+{
+    char tmp[PATH_CAP];
+    size_t pn = strlen(path);
+    if (pn + 5u > sizeof tmp) {
+        log_error("keys: path too long: %s", path);
+        return -1;
+    }
+    memcpy(tmp, path, pn);
+    memcpy(tmp + pn, ".new", 5);
+#ifdef _WIN32
+    {
+        HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        DWORD wrote = 0;
+        BOOL ok;
+        if (h == INVALID_HANDLE_VALUE) {
+            log_error("keys: cannot create %s (error %lu)", tmp, (unsigned long)GetLastError());
+            return -1;
+        }
+        ok = n <= 0xffffffffu && WriteFile(h, data, (DWORD)n, &wrote, NULL) && wrote == (DWORD)n &&
+             FlushFileBuffers(h);
+        CloseHandle(h);
+        if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            log_error("keys: cannot write %s (error %lu)", path, (unsigned long)GetLastError());
+            DeleteFileA(tmp);
+            return -1;
+        }
+        return 0;
+    }
+#else
+    {
+        size_t done = 0;
+        int fd, e;
+        if (unlink(tmp) != 0 && errno != ENOENT) {
+            log_error("keys: cannot remove stale %s: %s", tmp, strerror(errno));
+            return -1;
+        }
+        do
+            fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        while (fd < 0 && errno == EINTR);
+        if (fd < 0) {
+            log_error("keys: cannot create %s: %s", tmp, strerror(errno));
+            return -1;
+        }
+        while (done < n) {
+            ssize_t r = write(fd, data + done, n - done);
+            if (r < 0 && errno == EINTR)
+                continue;
+            if (r <= 0)
+                break;
+            done += (size_t)r;
+        }
+        if (done != n || fsync(fd) != 0) {
+            e = errno;
+            close(fd);
+            unlink(tmp);
+            log_error("keys: cannot write %s: %s", tmp, strerror(e));
+            return -1;
+        }
+        if (close(fd) != 0 || rename(tmp, path) != 0) {
+            e = errno;
+            unlink(tmp);
+            log_error("keys: cannot write %s: %s", path, strerror(e));
+            return -1;
+        }
+        return 0;
+    }
+#endif
+}
+
+int keys_private_read(const char *path, char *buf, size_t cap, size_t *n)
+{
+    if (path == NULL || path[0] == '\0' || buf == NULL || cap == 0)
+        return -1;
+    return read_file(path, buf, cap, n);
+}
+
+int keys_private_write(const char *path, const char *data, size_t n)
+{
+    if (path == NULL || path[0] == '\0')
+        return -1;
+    return write_replace(path, data, n);
+}
+
+int keys_private_remove(const char *path)
+{
+    static const char zeros[512];
+    if (path == NULL || path[0] == '\0')
+        return -1;
+#ifdef _WIN32
+    {
+        HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            DWORD err = GetLastError();
+            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+                return 0;
+            log_error("keys: cannot open %s (error %lu)", path, (unsigned long)err);
+            return -1;
+        }
+        {
+            LARGE_INTEGER sz;
+            DWORD wrote;
+            long long left = GetFileSizeEx(h, &sz) ? (long long)sz.QuadPart : 0;
+            while (left > 0) {
+                DWORD k = left > (long long)sizeof zeros ? (DWORD)sizeof zeros : (DWORD)left;
+                if (!WriteFile(h, zeros, k, &wrote, NULL) || wrote != k)
+                    break;
+                left -= (long long)k;
+            }
+            (void)FlushFileBuffers(h);
+        }
+        CloseHandle(h);
+        if (!DeleteFileA(path)) {
+            log_error("keys: cannot delete %s (error %lu)", path, (unsigned long)GetLastError());
+            return -1;
+        }
+        return 0;
+    }
+#else
+    {
+        struct stat st;
+        int fd = -1;
+        /* Zeros only into a regular file of ours, never through a link. */
+        if (lstat(path, &st) != 0) {
+            if (errno == ENOENT)
+                return 0;
+            log_error("keys: cannot read %s: %s", path, strerror(errno));
+            return -1;
+        }
+        if (S_ISREG(st.st_mode)) {
+            do
+                fd = open(path, O_WRONLY | O_CLOEXEC);
+            while (fd < 0 && errno == EINTR);
+        } else {
+            errno = EEXIST;
+        }
+        if (fd < 0 && errno == ENOENT)
+            return 0;
+        if (fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+            off_t left = st.st_size;
+            while (left > 0) {
+                size_t k = left > (off_t)sizeof zeros ? sizeof zeros : (size_t)left;
+                ssize_t r = write(fd, zeros, k);
+                if (r < 0 && errno == EINTR)
+                    continue;
+                if (r <= 0)
+                    break;
+                left -= (off_t)r;
+            }
+            (void)fsync(fd);
+        }
+        if (fd >= 0)
+            close(fd);
+        if (unlink(path) != 0 && errno != ENOENT) {
+            log_error("keys: cannot delete %s: %s", path, strerror(errno));
+            return -1;
+        }
+        return 0;
+    }
+#endif
+}
+
 /* ---- load or create -------------------------------------------------------------- */
 
 typedef void (*pub_fn)(uint8_t pub[32], const uint8_t key[32]);

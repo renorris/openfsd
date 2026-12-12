@@ -3,6 +3,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "core/buf.h"
 #include "core/log.h"
@@ -79,6 +80,11 @@ struct lnk {
     uint32_t next_expire;
     uint64_t next_tick;
     lnk_stats st;
+    /* resume after a restart of the link */
+    lnk_resume saved;
+    int have_saved;
+    uint8_t pw_salt[16], pw_check[32];
+    int have_check;
 };
 
 static void copy_str(char *dst, size_t cap, const char *src)
@@ -165,8 +171,11 @@ static void stop_v2(lnk *l, int logoff)
 {
     if (l->c == NULL)
         return;
-    if (logoff)
+    if (logoff) {
         v2c_stop(l->c, l->now);
+        if (l->cfg.resume_save)
+            l->cfg.resume_save(l->cfg.ud, NULL); /* the session ends: its token is void */
+    }
     if (l->dying != NULL)
         free_v2c(l, l->dying);
     l->dying = l->c;
@@ -174,7 +183,8 @@ static void stop_v2(lnk *l, int logoff)
     l->c = NULL;
 }
 
-static void reset_client(lnk *l)
+/* The FSD side: the client's login and what it sent. */
+static void reset_fsd(lnk *l)
 {
     size_t i;
     l->state = F_NONE;
@@ -184,6 +194,17 @@ static void reset_client(lnk *l)
     l->has_vauth = 0;
     buf_reset(&l->in);
     buf_reset(&l->held);
+    for (i = 0; i < MAX_PENDING; i++) {
+        free(l->pend[i].line);
+        memset(&l->pend[i], 0, sizeof l->pend[i]);
+    }
+}
+
+/* The v2 side: the session's view, aliases, own motion and plan. */
+static void reset_v2side(lnk *l)
+{
+    crypto_wipe_mem(l->pw_check, sizeof l->pw_check);
+    l->have_check = 0;
     l->reconnecting = 0;
     l->replay_at_sweep = 0;
     l->sweep_at = 0;
@@ -194,10 +215,12 @@ static void reset_client(lnk *l)
     lnk_alias_init(&l->al, l->cfg.alias_hold_ms ? l->cfg.alias_hold_ms : 60000u,
                    l->cfg.alias_known_ms ? l->cfg.alias_known_ms : 600000u);
     lnk_up_init(&l->up);
-    for (i = 0; i < MAX_PENDING; i++) {
-        free(l->pend[i].line);
-        memset(&l->pend[i], 0, sizeof l->pend[i]);
-    }
+}
+
+static void reset_client(lnk *l)
+{
+    reset_fsd(l);
+    reset_v2side(l);
 }
 
 /* End the FSD connection (after what was queued for it). */
@@ -271,6 +294,11 @@ lnk *lnk_new(const lnk_config *cfg)
     l->cfg.server_version = NULL;
     l->cfg.device_secret = NULL;
     l->cfg.device_name = NULL;
+    if (cfg->resume != NULL) {
+        l->saved = *cfg->resume;
+        l->have_saved = 1;
+    }
+    l->cfg.resume = NULL;
     buf_init(&l->in, IN_LIMIT);
     buf_init(&l->held, HELD_LIMIT);
     buf_init(&l->out, FSD_MAX_LINE * 2u + 64u);
@@ -295,6 +323,7 @@ void lnk_free(lnk *l)
     buf_free(&l->out);
     buf_free(&l->vb);
     crypto_wipe_mem(l->dev_secret, sizeof l->dev_secret);
+    crypto_wipe_mem(&l->saved, sizeof l->saved);
     free(l);
 }
 
@@ -354,6 +383,25 @@ static int jwt_shaped(slice s)
     return dots == 2;
 }
 
+static long long unix_s(lnk *l)
+{
+    return l->cfg.unix_s ? l->cfg.unix_s(l->cfg.ud) : (long long)time(NULL);
+}
+
+/* The current token, saved for a restart of the link (cfg.resume_save). */
+static void save_resume(lnk *l)
+{
+    lnk_resume x;
+    if (l->cfg.resume_save == NULL || l->c == NULL || !l->have_check)
+        return;
+    if (v2c_resume_get(l->c, l->now, unix_s(l), &x.r) != 0)
+        return;
+    memcpy(x.salt, l->pw_salt, sizeof x.salt);
+    memcpy(x.check, l->pw_check, sizeof x.check);
+    l->cfg.resume_save(l->cfg.ud, &x);
+    crypto_wipe_mem(&x, sizeof x);
+}
+
 static int start_v2(lnk *l, slice secret)
 {
     v2c_config cc;
@@ -390,6 +438,30 @@ static int start_v2(lnk *l, slice secret)
         cc.device_register = !registered;
     }
     l->c = v2c_new(&cc, l->now);
+    if (l->c != NULL && l->cfg.resume_save != NULL) {
+        /* What the resume file keeps instead of the password: a check that
+         * only the same password passes. */
+        if (l->cfg.random)
+            l->cfg.random(l->cfg.random_ud, l->pw_salt, sizeof l->pw_salt);
+        else
+            (void)crypto_random(l->pw_salt, sizeof l->pw_salt);
+        lnk_resume_check(l->pw_salt, secret.p, secret.n, l->pw_check);
+        l->have_check = 1;
+    }
+    if (l->c != NULL && l->have_saved) {
+        /* The session of the previous run (the link restarted): resumed if
+         * it is this account, callsign and password, and still valid. */
+        uint8_t chk[32];
+        int same;
+        lnk_resume_check(l->saved.salt, secret.p, secret.n, chk);
+        same = crypto_ct_equal(chk, l->saved.check, sizeof chk);
+        crypto_wipe_mem(chk, sizeof chk);
+        if (same && l->saved.r.cid == cc.cid && l->saved.r.role == cc.role && strcmp(l->saved.r.label, l->callsign) == 0 &&
+            v2c_resume_set(l->c, &l->saved.r, unix_s(l)) == 0)
+            log_info("link: %s: resuming the session of the previous run", l->callsign);
+        crypto_wipe_mem(&l->saved, sizeof l->saved);
+        l->have_saved = 0;
+    }
     crypto_wipe_mem(sec, sizeof sec);
     if (l->c == NULL)
         return -1;
@@ -1000,7 +1072,9 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
             l->st.password_logins++;
         if (l->state == F_LOGIN) {
             l->state = F_ONLINE;
-            log_info("link: %s online (session %016llx)", l->callsign, (unsigned long long)ev->session);
+            l->st.resumes += (unsigned long long)ev->resumed;
+            log_info("link: %s %s (session %016llx)", l->callsign, ev->resumed ? "resumed" : "online",
+                     (unsigned long long)ev->session);
             replay_held(l);
         } else if (l->reconnecting) {
             l->st.resumes += (unsigned long long)ev->resumed;
@@ -1062,6 +1136,7 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         }
         break;
     case V2C_EV_FAILOVER: l->reconnecting = 1; break;
+    case V2C_EV_TOKEN: save_resume(l); break;
     case V2C_EV_PEER:
         log_info("link: peer %016llx: %s", (unsigned long long)ev->session, ev->text ? ev->text : "");
         break;
