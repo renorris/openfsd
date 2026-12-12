@@ -97,7 +97,7 @@ windows:
 	        LDLIBS="-lws2_32 -lbcrypt" openfsd.exe
 
 FUZZ_SECONDS ?= 60
-FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/%,$(LIB_OBJ))
+FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/v2/%,$(LIB_OBJ))
 
 $(BUILD)/fuzz: $(FUZZ_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -105,7 +105,8 @@ $(BUILD)/fuzz: $(FUZZ_OBJ)
 fuzz:
 	$(MAKE) BUILD=build/fuzz OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" \
 	        LDFLAGS="-fsanitize=address,undefined" build/fuzz/fuzz
-	./build/fuzz/fuzz -t $(FUZZ_SECONDS) -o build/fuzz $(wildcard tests/fixtures/packets/*.tsv)
+	./build/fuzz/fuzz -t $(FUZZ_SECONDS) -o build/fuzz $(wildcard tests/fixtures/packets/*.tsv) \
+	    $(wildcard tests/fixtures/v2/messages/*.txt)
 
 # Web assets (src/web/static/) are compiled in by a small host tool. HOST_CC
 # stays the native compiler when CC is a cross compiler.
