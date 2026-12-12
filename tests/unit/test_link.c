@@ -264,6 +264,8 @@ struct lh {
     lt t[MAXL];
     int nt;
     long long unix_ms;
+    int p2p_set, p2p;  /* next lh_link: the stored P2P choice */
+    const char *p2p_group;
 };
 
 static void l_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
@@ -452,6 +454,10 @@ static lt *lh_link(lh *h, int use_dev)
         t->cfg.device_name = "test device";
         t->cfg.dev_registered = lt_dev_registered;
         t->cfg.dev_remember = lt_dev_remember;
+    }
+    if (h->p2p_set) {
+        t->cfg.p2p = h->p2p;
+        t->cfg.p2p_group = h->p2p_group;
     }
     t->l = lnk_new(&t->cfg);
     T_ASSERT(t->l != NULL);
@@ -892,6 +898,63 @@ static void test_link_restart(int lose_state)
         lnk_get_stats(a->l, &st);
         T_EQ_INT((int)st.resumes, lose_state ? 0 : 1);
     }
+    lh_free(&h);
+}
+
+/* The link's stored P2P choice reaches the client core: two FSD clients in
+ * one group go direct, a third with another code does not. */
+static int link_direct_peers(lt *t)
+{
+    v2c_peer_info pi[8];
+    size_t i, n = v2c_peers(lnk_v2c(t->l), pi, 8);
+    int d = 0;
+    for (i = 0; i < n; i++)
+        d += pi[i].path == V2_PATH_DIRECT;
+    return d;
+}
+
+static void test_link_p2p(void)
+{
+    lh h;
+    lt *a, *b, *c;
+    size_t mark;
+    int i;
+    T_CASE("link: the stored P2P choice (my group) gives FSD clients direct peers");
+    lh_init(&h, 23);
+    h.p2p_set = 1;
+    h.p2p = V2_P2P_GROUP;
+    h.p2p_group = "wing1";
+    a = lh_link(&h, 1);
+    b = lh_link(&h, 1);
+    h.p2p_group = "wing2";
+    c = lh_link(&h, 1);
+    lt_login(a, "$IDDLH1:SERVER:de1e:vPilot:3:8:1003:12345", "#APDLH1:SERVER:1003:pw:1:101:16:Pilot A");
+    lt_login(b, "$IDBAW1:SERVER:de1e:vPilot:3:8:1004:12345", "#APBAW1:SERVER:1004:pw:1:101:16:Pilot B");
+    lt_login(c, "$IDAFR1:SERVER:de1e:vPilot:3:8:1005:12345", "#APAFR1:SERVER:1005:pw:1:101:16:Pilot C");
+    lh_run(&h, 3 * SEC);
+    for (i = 0; i < 60; i++) {
+        pilot_at(a, "DLH1", 50.0, 8.0 + 0.00001 * i, 3000, 01200);
+        pilot_at(b, "BAW1", 50.01, 8.0, 3000, 01201);
+        pilot_at(c, "AFR1", 50.005, 8.0, 3000, 01202);
+        lh_run(&h, 200 * MS);
+    }
+    T_EQ_INT(link_direct_peers(a), 1);
+    T_EQ_INT(link_direct_peers(b), 1);
+    T_EQ_INT(link_direct_peers(c), 0);
+    T_EQ_INT(v2c_p2p_mode(lnk_v2c(a->l)), V2_P2P_GROUP);
+    mark = b->rx.len;
+    for (i = 0; i < 60; i++) {
+        pilot_at(a, "DLH1", 50.0, 8.001 + 0.0001 * i, 3000, 01200);
+        pilot_at(b, "BAW1", 50.01, 8.0, 3000, 01201);
+        lh_run(&h, 200 * MS);
+    }
+    {
+        v2c_peer_info pi[4];
+        T_EQ_INT((int)v2c_peers(lnk_v2c(b->l), pi, 4), 1);
+        T_ASSERT(pi[0].states_rx >= 5); /* a's states arrive on the direct path */
+    }
+    T_ASSERT(lt_count(b, mark, "@N:DLH1:") >= 2); /* and reach the FSD client */
+    T_ASSERT(lt_count(c, 0, "@N:DLH1:") >= 1);    /* c sees a through the server */
     lh_free(&h);
 }
 
@@ -1429,6 +1492,7 @@ void suite_link(void)
     test_link_search_kill();
     test_link_restart(0);
     test_link_restart(1);
+    test_link_p2p();
     test_fidelity();
     test_olink_api();
     log_set_level(saved);

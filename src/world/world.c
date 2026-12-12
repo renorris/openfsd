@@ -250,6 +250,15 @@ void world_set_info(world *w, uint32_t slot, const world_info *info)
     e->info_gen++;
 }
 
+void world_set_direct(world *w, uint32_t slot, const uint32_t *slots, uint8_t n)
+{
+    world_ent *e = world_get(w, slot);
+    if (e == NULL)
+        return;
+    e->direct = n ? slots : NULL;
+    e->ndirect = slots ? n : 0u;
+}
+
 void world_set_scope(world *w, uint32_t slot, const world_scope *sc)
 {
     world_ent *e = world_get(w, slot);

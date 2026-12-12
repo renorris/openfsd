@@ -370,6 +370,10 @@ static int start_v2(lnk *l, slice secret)
     cc.random_ud = l->cfg.random_ud;
     cc.on_event = on_v2;
     cc.ud = l;
+    /* Peer to peer runs in the client core (docs/p2p.md): it sends the
+     * choice at every login and carries the direct links. */
+    cc.p2p_mode = (uint8_t)(l->cfg.p2p > 0 ? l->cfg.p2p : V2_P2P_OFF);
+    cc.p2p_group = l->cfg.p2p_group;
     registered = l->have_dev && l->cfg.dev_registered && l->cfg.dev_registered(l->cfg.ud, l->network, cc.cid);
     if (l->have_dev) {
         cc.device_secret = l->dev_secret;
@@ -986,12 +990,6 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         if (l->state == F_LOGIN) {
             l->state = F_ONLINE;
             log_info("link: %s online (session %016llx)", l->callsign, (unsigned long long)ev->session);
-            if (l->cfg.p2p >= 0) {
-                v2_msg m;
-                v2_msg_init(&m, V2_MSG_P2P_PREFS);
-                m.u.p2p_prefs.mode = (uint8_t)l->cfg.p2p;
-                (void)send_msg(l, &m);
-            }
             replay_held(l);
         } else if (l->reconnecting) {
             l->st.resumes += (unsigned long long)ev->resumed;
@@ -1046,6 +1044,9 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         }
         break;
     case V2C_EV_FAILOVER: l->reconnecting = 1; break;
+    case V2C_EV_PEER:
+        log_info("link: peer %016llx: %s", (unsigned long long)ev->session, ev->text ? ev->text : "");
+        break;
     case V2C_EV_KILLED: {
         /* The victim gets the $!! before the connection closes, as from the
          * FSD server. */

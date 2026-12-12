@@ -87,6 +87,7 @@ struct v2s_sess {
     const char *close_why;
     v2s_sess *close_next;
     v2s_sess *all_prev, *all_next;
+    struct v2s_p2p_sess *p2p; /* peer to peer (p2p.c), NULL until the handshake */
     /* flight plan: the encoded FLIGHT_PLAN message */
     uint8_t *fp;
     size_t fp_len;
@@ -203,6 +204,7 @@ struct v2srv {
     v2s_sess **slist;
     size_t slist_cap;
     v2srv_stats st;
+    struct v2s_p2p *p2p;    /* peer to peer (p2p.c) */
     double tick_ms_max;
     /* per-second rates (housekeeping) */
     long long rate_ms;
@@ -226,6 +228,10 @@ int v2s_online(const v2s_sess *s);
 /* Network time in ms (the server's clock). */
 uint32_t v2s_now_ms(const v2srv *v);
 long long v2s_wall_ms(const v2srv *v);
+
+/* The resume-token keys (server.c): out[0] signs, any verifies; also the
+ * keys peering tickets are signed with (p2p.c derives Ed25519 keys). */
+size_t v2s_token_keys(v2srv *v, uint8_t (*out)[32]);
 
 /* route.c */
 void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n);

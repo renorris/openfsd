@@ -15,6 +15,7 @@
 
 #include "core/log.h"
 #include "v2srv/internal.h"
+#include "v2srv/p2p.h"
 
 #define MAX_PACKETS_PER_TICK 16 /* per session: a big first view is spread over ticks */
 
@@ -201,6 +202,7 @@ void v2s_pass(v2srv *v)
     world_get_stats(v->wd, &ws);
     v->st.pass_ms = ws.pass_ms;
     v->st.visible_pairs = ws.pairs;
+    v2s_p2p_pass(v);
 }
 
 /* ---- snapshot builders ---------------------------------------------------------------------- */

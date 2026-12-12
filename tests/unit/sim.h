@@ -59,6 +59,10 @@ struct sim {
     uint64_t seq;
     sim_tap_fn tap;
     void *tap_ud;
+    /* Optional: 0 drops a packet at delivery (firewalls, NATs, a client's
+     * address filter). */
+    int (*pass)(void *ud, const sim_node *to, const tp_addr *src, const tp_addr *dst);
+    void *pass_ud;
     uint64_t delivered, dropped;
 };
 

@@ -915,6 +915,12 @@ static void apply_store(rsm *m, int op, rsm_rd *r, buf *out)
     case RSM_LOAD:
         rc = apply_load(m, r);
         break;
+    case RSM_BLOCK_SET: {
+        long long cid = rsm_get_i64(r), blocked = rsm_get_i64(r), on = rsm_get_i64(r), now = rsm_get_i64(r);
+        if (!r->err)
+            rc = o->block_set(d, (int)cid, (int)blocked, on != 0, now);
+        break;
+    }
     case RSM_NOP:
         rc = 0;
         break;

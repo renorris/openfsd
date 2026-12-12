@@ -114,7 +114,7 @@ static void test_catalog(void)
             T_ASSERT(strcmp(v2_msg_name(v2_msg_type_at(j)), v2_msg_name(t)) != 0);
         }
     }
-    T_EQ_INT(i, 42);
+    T_EQ_INT(i, 45);
     T_ASSERT(!v2_msg_known(0));
     T_ASSERT(!v2_msg_known(0x60));
     T_ASSERT(!v2_msg_known(0x80));
@@ -754,9 +754,13 @@ static void test_framing(void)
 
     /* body-less messages: a short one is truncated */
     T_EQ_INT(DEC("\x52", &m), V2_MSG_TRUNCATED);
-    T_EQ_INT(DEC("\x52\x02", &m), 0);
+    T_EQ_INT(DEC("\x52\x02", &m), V2_MSG_TRUNCATED);
+    T_EQ_INT(DEC("\x52\x02\x00", &m), 0);
     T_EQ_INT(m.u.p2p_prefs.mode, V2_P2P_NEARBY);
-    T_EQ_INT(DEC("\x52\x03", &m), V2_MSG_RANGE);
+    T_EQ_INT(DEC("\x52\x03\x00", &m), V2_MSG_RANGE);
+    T_EQ_INT(DEC("\x52\x01\x00", &m), V2_MSG_RANGE); /* my group needs a group code */
+    T_EQ_INT(DEC("\x52\x01\x01" "G", &m), 0);
+    T_EQ_INT(DEC("\x52\x01\x01" ":", &m), V2_MSG_CHARSET);
 
     /* length prefix longer than the input; length over the field limit */
     T_EQ_INT(DEC("\x0b\x06" "BAW12", &m), V2_MSG_TRUNCATED);
@@ -794,11 +798,11 @@ static void test_framing(void)
     T_EQ_INT(enc(&b, &m), 0);
     T_ASSERT(b.len <= V2_MSG_MAX);
     /* ext counts towards the limit too */
-    v2_msg_init(&m, V2_MSG_P2P_PREFS);
-    m.ext = slice_make(big, V2_MSG_MAX - 2);
+    v2_msg_init(&m, V2_MSG_P2P_PREFS); /* type, mode, empty group: 3 bytes */
+    m.ext = slice_make(big, V2_MSG_MAX - 3);
     T_EQ_INT(enc(&b, &m), 0);
     T_EQ_INT(b.len, V2_MSG_MAX);
-    m.ext = slice_make(big, V2_MSG_MAX - 1);
+    m.ext = slice_make(big, V2_MSG_MAX - 2);
     T_EQ_INT(enc(&b, &m), V2_MSG_TOO_BIG);
     m.ext = slice_make(NULL, 1);
     T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);

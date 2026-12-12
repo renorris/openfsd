@@ -111,6 +111,10 @@ typedef struct {
     uint32_t updates;      /* accepted states */
     world_obs *obs;        /* WE_V2 only */
     void *user;            /* the owner's (v2srv session or FSD peer) */
+    /* Observers that receive this entity's state peer to peer (slots, an
+     * array the owner keeps; see world_set_direct). */
+    const uint32_t *direct;
+    uint8_t ndirect;
     uint32_t dirty_next;   /* forward list link */
     uint8_t in_dirty;
 } world_ent;
@@ -196,6 +200,12 @@ uint32_t world_count(const world *w);                   /* entities in use, dyin
 uint32_t world_cap(const world *w);                     /* slots (iterate 0..cap, world_get) */
 /* Change bind information (label, flags...): receivers get HANDLE_BIND again. */
 void world_set_info(world *w, uint32_t slot, const world_info *info);
+/* Peer to peer: the observers in slots[0..n) receive slot's state directly,
+ * so they do not count as its nearest observer for its Demand (the sender
+ * then owes the edge only what everyone else needs). They still see it, at
+ * their tier, from whatever it sends. The array stays the owner's and must
+ * stay valid (and name live slots) until the next call; NULL, 0 clears. */
+void world_set_direct(world *w, uint32_t slot, const uint32_t *slots, uint8_t n);
 void world_set_scope(world *w, uint32_t slot, const world_scope *sc);
 void world_set_vis(world *w, uint32_t slot, unsigned index, uint32_t lat, uint32_t lon);
 /* Default scope of a facility (OBS, FSS, DEL, GND, TWR, APP, CTR) and range. */

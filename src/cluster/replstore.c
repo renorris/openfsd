@@ -531,6 +531,28 @@ static int r_audit_append(store *s, store_audit *a)
     return rc;
 }
 
+/* ---- user blocks ---- */
+
+static int r_block_set(store *s, int cid, int blocked_cid, int on, long long now)
+{
+    buf op;
+    buf_init(&op, 128);
+    rsm_op_begin(&op, RSM_BLOCK_SET);
+    rsm_put_i64(&op, cid);
+    rsm_put_i64(&op, blocked_cid);
+    rsm_put_i64(&op, on);
+    rsm_put_i64(&op, now);
+    return simple(s, &op);
+}
+
+static int r_block_list(store *s, int cid, int *out, int cap, int *n)
+{
+    int rc = barrier(s); /* blocks decide who may peer: an authority read */
+    if (rc != 0)
+        return rc;
+    return LOPS(s)->block_list(LOCAL(s), cid, out, cap, n);
+}
+
 static int r_audit_list(store *s, long long before_id, store_audit *out, int cap, int *n)
 {
     return LOPS(s)->audit_list(LOCAL(s), before_id, out, cap, n);
@@ -608,6 +630,8 @@ static const store_ops repl_store_ops = {
     .ban_lift = r_ban_lift,
     .ban_find = r_ban_find,
     .ban_list = r_ban_list,
+    .block_set = r_block_set,
+    .block_list = r_block_list,
     .audit_append = r_audit_append,
     .audit_list = r_audit_list,
     .dump = r_dump,

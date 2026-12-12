@@ -37,7 +37,8 @@
     X(cluster)      \
     X(world)        \
     X(v2srv)        \
-    X(link)
+    X(link)         \
+    X(p2p)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

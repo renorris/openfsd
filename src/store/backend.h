@@ -76,6 +76,9 @@ struct store_ops {
     int (*ban_find)(store *s, const char *kind, const char *target, long long now, store_ban *out);
     int (*ban_list)(store *s, int offset, store_ban *out, int cap, int *n, int *total);
 
+    int (*block_set)(store *s, int cid, int blocked_cid, int on, long long now);
+    int (*block_list)(store *s, int cid, int *out, int cap, int *n);
+
     int (*audit_append)(store *s, store_audit *a);
     int (*audit_list)(store *s, long long before_id, store_audit *out, int cap, int *n);
 

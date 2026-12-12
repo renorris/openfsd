@@ -223,11 +223,14 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x49 | [METAR](#0x49-metar) | S→C | A METAR for this client. |
 | 0x50 | [DEVICE_KEY_REGISTER](#0x50-device_key_register) | C→S | Register a device identity key to the account (after a password or token login). |
 | 0x51 | [DEVICE_KEY_RESULT](#0x51-device_key_result) | S→C | Answer to DEVICE_KEY_REGISTER. |
-| 0x52 | [P2P_PREFS](#0x52-p2p_prefs) | C→S | The user's peer-to-peer choice (asked once, changeable). |
-| 0x53 | [PEER_TICKET_REQUEST](#0x53-peer_ticket_request) | C→S | Ask for a peering ticket with a session in close range. |
-| 0x54 | [PEER_TICKET](#0x54-peer_ticket) | S→C | A peering ticket, sent to both peers. |
+| 0x52 | [P2P_PREFS](#0x52-p2p_prefs) | C→S | The user's peer-to-peer choice (asked once, changeable at any time). |
+| 0x53 | [PEER_TICKET_REQUEST](#0x53-peer_ticket_request) | C→S | Ask for a peering ticket with a session in close range now (the server also issues tickets on its own). |
+| 0x54 | [PEER_TICKET](#0x54-peer_ticket) | S→C | A peering ticket, sent to both peers; re-sent with the same id and a later `not_after` to renew it. |
 | 0x55 | [PEER_TICKET_REVOKE](#0x55-peer_ticket_revoke) | S→C | A ticket ends early; peers drop the link. |
 | 0x56 | [RENDEZVOUS](#0x56-rendezvous) | both | Candidate addresses: a client reports its local ones (ticket 0), the server sends each peer the other's. |
+| 0x57 | [PEER_STATUS](#0x57-peer_status) | C→S | How a ticketed peer reaches this client: lets the server stop counting a directly connected peer as an observer of this client's own aircraft. |
+| 0x58 | [PEER_SAMPLE](#0x58-peer_sample) | C→S | A state a peer sent directly, reported for the server's spot check against that peer's own uplink. |
+| 0x59 | [USER_BLOCK](#0x59-user_block) | C→S | Block (or unblock) the account behind a session for peer to peer: no ticket is ever issued between the two accounts again. |
 | 0x7F | [TUNNEL](#0x7f-tunnel) | both | Legacy tunnel: an FSD line the catalog does not model, carried verbatim. |
 
 ### 0x01 SERVER_INFO
@@ -237,7 +240,7 @@ First message from the server after the handshake (the v2 `$DI`). Direction: S�
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
 | 1 | `version` | vu | Application protocol version, 1..255. This document is version 1. |
-| 2 | `edge` | u16 | Edge number of the server the client is connected to (1 by default in all-in-one). |
+| 2 | `edge` | u16 | Edge number of the server the client is connected to (0 in all-in-one). |
 | 3 | `caps` | vu64 | Capability bits the server supports (see Capabilities). |
 | 4 | `software` | str TEXT, 0..64 bytes | Server software and version. |
 | 5 | `network` | str TEXT, 0..64 bytes | Network name for display. |
@@ -478,7 +481,7 @@ A session enters this client's view: binds a per-receiver state handle and carri
 | 1 | `handle` | vu | Handle used for this session in STATE datagrams, 1..2^21-1 (at most 3 bytes). |
 | 2 | `session` | u64 | Session id. |
 | 3 | `kind` | u8 | 1 pilot, 2 ATC, 3 observer. |
-| 4 | `flags` | flags8 | Bit 0 verified ATC (owns the sector its label names), bit 1 takes part in P2P. |
+| 4 | `flags` | flags8 | Bit 0 verified ATC (owns the sector its label names). Bit 1 is reserved and never set: whether a session takes part in P2P is not disclosed. |
 | 5 | `label` | str LABEL, 2..10 bytes | Label (not unique). |
 | 6 | `cid` | vu | Account id, or 0 if the server withholds it. |
 | 7 | `rating` | u8 | Rating. |
@@ -984,6 +987,10 @@ cannot write, or `INTERNAL` (41). A later `LOGIN` with auth 3 succeeds while
 the key is stored and the epoch unchanged; otherwise it fails with `AUTH_FAILED` and the client
 logs in with its password again.
 
+A session that registered a key, or logged in with auth 3, has proven a device key: only such a
+session can take part in peer to peer ([p2p.md](p2p.md)). A client registers its key only once the
+user takes part (a client set to Off sends nothing for P2P).
+
 ### 0x51 DEVICE_KEY_RESULT
 
 Answer to DEVICE_KEY_REGISTER. Direction: S→C.
@@ -1002,21 +1009,22 @@ hex 26 27 28 29 2a 2b 2c 2d 2e 2f
 
 ### 0x52 P2P_PREFS
 
-The user's peer-to-peer choice (asked once, changeable). Direction: C→S.
+The user's peer-to-peer choice (asked once, changeable at any time). Direction: C→S.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
 | 1 | `mode` | u8 | 0 off, 1 my group, 2 nearby (vetted). |
+| 2 | `group` | str TOKEN, 0..32 bytes | Group code the user shares with the members of their group (a formation, a squadron); empty for none. Required for mode 1. |
 
-Example (`messages/52-p2p-prefs.txt`, fixture `p2p-nearby`): Nearby (vetted) peers.
+Example (`messages/52-p2p-prefs.txt`, fixture `p2p-nearby`): Nearby (vetted) peers, no group.
 
 ```text
-hex 52 02
+hex 52 02 00
 ```
 
 ### 0x53 PEER_TICKET_REQUEST
 
-Ask for a peering ticket with a session in close range. Direction: C→S.
+Ask for a peering ticket with a session in close range now (the server also issues tickets on its own). Direction: C→S.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
@@ -1030,24 +1038,24 @@ hex 53 00 02 58 63 df 36 32 95
 
 ### 0x54 PEER_TICKET
 
-A peering ticket, sent to both peers. Direction: S→C.
+A peering ticket, sent to both peers; re-sent with the same id and a later `not_after` to renew it. Direction: S→C.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
-| 1 | `ticket_id` | u64 | Ticket id. |
-| 2 | `not_before` | u32 | Valid from (network time, seconds). |
-| 3 | `not_after` | u32 | Valid until (minutes later). |
-| 4 | `session_a` | u64 | First peer. |
-| 5 | `key_a` | fix[32] | First peer's device key. |
-| 6 | `session_b` | u64 | Second peer. |
-| 7 | `key_b` | fix[32] | Second peer's device key. |
+| 1 | `ticket_id` | u64 | Ticket id (random, never 0). |
+| 2 | `not_before` | u32 | Valid from (Unix time, seconds). |
+| 3 | `not_after` | u32 | Valid until (Unix time, seconds; minutes later). |
+| 4 | `session_a` | u64 | First peer: the Noise IK initiator. |
+| 5 | `key_a` | fix[32] | First peer's transport static key (X25519), as it proved it in its own handshake with the server. |
+| 6 | `session_b` | u64 | Second peer: the responder. |
+| 7 | `key_b` | fix[32] | Second peer's transport static key (X25519). |
 | 8 | `allowed` | vu64 | Bit n set: datagram type n may flow between the peers (STATE only: 0x02). |
-| 9 | `sig` | fix[64] | Core signature over the message bytes before this field. |
+| 9 | `sig` | fix[64] | Core signature (Ed25519) over the message bytes before this field; nothing may follow it (a ticket with extension bytes is invalid). |
 
 Example (`messages/54-peer-ticket.txt`, fixture `ticket`): A 5-minute ticket for STATE datagrams only.
 
 ```text
-hex 54 11 22 33 44 55 66 77 88 00 0f 42 40 00 0f 43 6c 00 02 7a a5 53 8f c6
+hex 54 11 22 33 44 55 66 77 88 6b 49 d2 00 6b 49 d3 2c 00 02 7a a5 53 8f c6
 hex 50 10 11 12 13 14 15 16 17 18 19 1a 1b 1c 1d 1e 1f 20 21 22 23 24 25 26
 hex 27 28 29 2a 2b 2c 2d 2e 2f 00 02 58 63 df 36 32 95 a0 a1 a2 a3 a4 a5 a6
 hex a7 a8 a9 aa ab ac ad ae af b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 ba bb bc bd be
@@ -1063,7 +1071,7 @@ A ticket ends early; peers drop the link. Direction: S→C.
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
 | 1 | `ticket_id` | u64 | Ticket id. |
-| 2 | `reason` | u8 | 1 expired, 2 out of range, 3 blocked, 4 banned, 5 setting changed. |
+| 2 | `reason` | u8 | 0 ended (no reason given: what the other peer did is never disclosed), 1 expired, 2 out of range, 3 you blocked the peer, 4 you were banned, 5 your setting changed. |
 
 Example (`messages/55-peer-ticket-revoke.txt`, fixture `ticket-revoke`): Revoked: out of range.
 
@@ -1078,16 +1086,62 @@ Candidate addresses: a client reports its local ones (ticket 0), the server send
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
 | 1 | `ticket_id` | u64 | Ticket the addresses are for, 0 for the client's own report. |
-| 2 | `addrs` | list, 0..4 | Addresses: |
+| 2 | `addrs` | list, 0..4 | Addresses, IPv6 first: |
 | | `addrs.family` | u8 | 4 or 6. |
 | | `addrs.addr` | bytes, 4..16 | 4 bytes (IPv4) or 16 (IPv6), network order. |
 | | `addrs.port` | u16 | UDP port. |
 
-Example (`messages/56-rendezvous.txt`, fixture `rendezvous`): The peer's IPv4 and IPv6 candidates.
+Example (`messages/56-rendezvous.txt`, fixture `rendezvous`): The peer's IPv6 and IPv4 candidates.
 
 ```text
-hex 56 11 22 33 44 55 66 77 88 02 04 04 cb 00 71 07 c3 cb 06 10 20 01 0d b8
-hex 00 00 00 00 00 00 00 00 00 00 00 07 c3 cb
+hex 56 11 22 33 44 55 66 77 88 02 06 10 20 01 0d b8 00 00 00 00 00 00 00 00
+hex 00 00 00 07 c3 cb 04 04 cb 00 71 07 c3 cb
+```
+
+### 0x57 PEER_STATUS
+
+How a ticketed peer reaches this client: lets the server stop counting a directly connected peer as an observer of this client's own aircraft. Direction: C→S.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `ticket_id` | u64 | Ticket id. |
+| 2 | `path` | u8 | 0 connecting, 1 direct (receiving the peer's state peer to peer), 2 relayed (direct failed: the server path carries it), 3 closed. |
+
+Example (`messages/57-peer-status.txt`, fixture `peer-direct`): Receiving the peer directly.
+
+```text
+hex 57 11 22 33 44 55 66 77 88 01
+```
+
+### 0x58 PEER_SAMPLE
+
+A state a peer sent directly, reported for the server's spot check against that peer's own uplink. Direction: C→S.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `ticket_id` | u64 | Ticket id. |
+| 2 | `state` | bytes, 6..101 | A STATE body with exactly one full record, handle 0, as the peer sent it. |
+
+Example (`messages/58-peer-sample.txt`, fixture `peer-sample`): A state N172SP sent peer to peer, for the spot check.
+
+```text
+hex 58 11 22 33 44 55 66 77 88 21 40 42 0f 00 01 00 01 e8 03 63 f0 d8 3a 5d
+hex 35 ab 85 cb 40 be 10 c8 af 8e 07 13 b0 ea 01 bf b8 02 00
+```
+
+### 0x59 USER_BLOCK
+
+Block (or unblock) the account behind a session for peer to peer: no ticket is ever issued between the two accounts again. Direction: C→S.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `subject` | u64 | Session whose account is blocked. |
+| 2 | `block` | u8 | 1 block, 0 unblock. |
+
+Example (`messages/59-user-block.txt`, fixture `user-block`): Block the account flying N172SP.
+
+```text
+hex 59 00 02 58 63 df 36 32 95 01
 ```
 
 ### 0x7F TUNNEL
@@ -1299,7 +1353,8 @@ FSD's own `CAPS` exchange is unaffected: it is an ordinary `QUERY`/`REPLY` betwe
   an Ed25519 public key, a name for the user's key list, and a signature over the transport's
   handshake hash, which proves possession and binds the key to this session). Later logins use auth
   3: the secret is the public key followed by a signature over the new session's handshake hash, so
-  no password is sent at all. Resume (auth 4) uses the token from `RESUME_TOKEN`.
+  no password is sent at all. Resume (auth 4) uses the token from `RESUME_TOKEN`. Peer to peer
+  needs a session that proved a device key one of these two ways.
 - **The server sets every `from`.** A client sends its own session ID or 0 in `from`; the server
   overwrites it with the sender's session before relaying, and answers `ERROR` 5 if a client
   claims another session. Receivers trust `from` because only the server writes it.
@@ -1308,25 +1363,32 @@ FSD's own `CAPS` exchange is unaffected: it is an ordinary `QUERY`/`REPLY` betwe
   need ATC, as today.
 - **Edge lists** may be signed by the network key (`EDGE_LIST.sig`, Ed25519 over the bytes before
   the field); clients pin edge keys from a signed list or the join link.
-- **Peer to peer** is server-vetted and never authoritative:
-  1. The user chooses once: off, my group, or nearby ([`P2P_PREFS`](#0x52-p2p_prefs)). The
-     default is to ask.
-  2. A client asks for a ticket for a session in close range
-     ([`PEER_TICKET_REQUEST`](#0x53-peer_ticket_request)). The core issues one only if both
-     opted in, both are online and close, both accounts are in good standing, neither blocked the
-     other, and both are under the peer cap; otherwise `ERROR` 40, which never says which condition
-     failed.
-  3. [`PEER_TICKET`](#0x54-peer_ticket) goes to **both** peers: both session IDs and device keys,
-     a validity window of minutes, the datagram types allowed (`STATE` only), and the core's
-     signature over the bytes before the signature. Peers run Noise IK with the ticket's keys: no
-     trust on first use.
+- **Peer to peer** is server-vetted and never authoritative ([p2p.md](p2p.md) has the whole design):
+  1. The user chooses: off, my group (a group code shared by its members), or nearby
+     ([`P2P_PREFS`](#0x52-p2p_prefs)), changeable at any time. A client sends nothing about P2P
+     until the user chose something other than off, and no peer ever learns anyone's choice.
+  2. The core issues tickets on its own after each interest pass (nearest first), and
+     [`PEER_TICKET_REQUEST`](#0x53-peer_ticket_request) asks for one now. A ticket needs both
+     users' choices to allow the pair, both online and within the close range (5 nm by default),
+     both accounts in good standing with a registered device key, neither having blocked the other
+     ([`USER_BLOCK`](#0x59-user_block)), and both under the peer cap (8 by default); otherwise
+     `ERROR` 40, which never says which condition failed.
+  3. [`PEER_TICKET`](#0x54-peer_ticket) goes to **both** peers: both session IDs and both
+     transport static keys (fresh per client run, never a long-lived identity), a validity window
+     of minutes, the datagram types allowed (`STATE` only), and the core's Ed25519 signature over
+     the whole message but the signature. Peers run Noise IK with the ticket's keys: no trust on
+     first use. The core renews a ticket (same id, later `not_after`) while the rules still hold.
   4. [`RENDEZVOUS`](#0x56-rendezvous): each client reports its local candidate addresses
-     (`ticket_id` 0); the server sends each peer the other's reflexive and local candidates,
-     **only** for a valid ticket, so no address leaves without mutual opt-in.
+     (`ticket_id` 0); the edge sends each peer the other's candidates (IPv6 first) **only** for a
+     ticket whose signature, validity and parties it verified itself, so no address leaves the
+     server without mutual opt-in.
   5. [`PEER_TICKET_REVOKE`](#0x55-peer_ticket_revoke) ends a ticket early (range, block, ban,
-     setting change); peers drop the link at once.
-  6. A peer may only report its own aircraft; every client still sends its state to its edge, and
-     the server may compare the two.
+     setting change, spot-check suspension); the party whose action caused it hears why, the other
+     hears only "ended".
+  6. A peer may only report its own aircraft (one full record, handle 0, per datagram); every
+     client still sends its state to its edge at the rate everyone else needs, the peers report
+     how they receive each other ([`PEER_STATUS`](#0x57-peer_status)) and sample what they received
+     ([`PEER_SAMPLE`](#0x58-peer_sample)), which the edge compares with the sender's own uplink.
 - **Handles and session IDs** reveal nothing global: handles are per receiver, session IDs are
   random below the edge number.
 - **Tunnelled FSD** is relayed verbatim but never trusted: the server applies the same checks to a

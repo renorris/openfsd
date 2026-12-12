@@ -8,6 +8,7 @@
 #include "core/log.h"
 #include "crypto/crypto.h"
 #include "v2srv/internal.h"
+#include "v2srv/p2p.h"
 
 #define LOGIN_TOKENS_PER_MS (1.0 / 6000.0) /* 10 per minute */
 #define TOKEN_REFRESH_MS 60000
@@ -33,6 +34,10 @@ void v2srv_config_defaults(v2srv_config *c)
     c->login_timeout_ms = 15000;
     c->pilot_range_nm = 50.0;
     c->max_vis_range_nm = 1500.0;
+    c->p2p = 1;
+    c->p2p_range_nm = 5.0;
+    c->p2p_peer_cap = 8;
+    c->p2p_ticket_s = 300;
 }
 
 /* ---- clocks ----------------------------------------------------------------- */
@@ -213,6 +218,8 @@ int v2s_send(v2s_sess *s, const v2_msg *m)
                   v2_status_name(r));
         return -1;
     }
+    if (v->cfg.msg_tap)
+        v->cfg.msg_tap(v->cfg.msg_tap_ud, s->id, (const uint8_t *)v->mb.p, v->mb.len);
     before = tp_conn_stream_pending(s->conn);
     if (tp_conn_send_message(s->conn, v->mb.p, v->mb.len) != 0) {
         /* The send buffer is full: a client this far behind is gone. */
@@ -293,6 +300,7 @@ static void unlink_sess(v2srv *v, v2s_sess *s)
 
 static void sess_free(v2s_sess *s)
 {
+    v2s_p2p_sess_free(s);
     free(s->fp);
     free(s);
 }
@@ -313,6 +321,7 @@ static int finish_close(v2srv *v, v2s_sess *s)
         log_info("v2: %s (%016llx, cid %d) left: %s", s->label, (unsigned long long)s->id, s->cid,
                  s->close_why ? s->close_why : "");
         s->logged_in = 0;
+        v2s_p2p_leave(s);
         if (s->slot != WORLD_NONE)
             world_remove(v->wd, s->slot, s->unbind_reason ? s->unbind_reason : V2_UNBIND_TIMEOUT);
         s->slot = WORLD_NONE;
@@ -346,7 +355,7 @@ void v2s_close_pending(v2srv *v)
 /* ---- resume tokens --------------------------------------------------------------------- */
 
 /* The keys resume tokens are signed with (out[0]) and checked against. */
-static size_t token_keys(v2srv *v, uint8_t (*out)[32])
+size_t v2s_token_keys(v2srv *v, uint8_t (*out)[32])
 {
     size_t n = 0;
     if (v->cfg.token_keys != NULL) {
@@ -386,7 +395,7 @@ static size_t token_make(v2srv *v, const v2s_sess *s, uint8_t *out)
     n += ll;
     {
         uint8_t keys[V2S_TOKEN_KEYS][32];
-        size_t nk = token_keys(v, keys);
+        size_t nk = v2s_token_keys(v, keys);
         hmac_sha256(keys[0], sizeof keys[0], out, n, mac);
         crypto_wipe_mem(keys, sizeof keys[0] * nk);
     }
@@ -411,7 +420,7 @@ static int token_check(v2srv *v, slice t, token_info *ti)
     n = t.n - TOKEN_MAC_LEN;
     {
         uint8_t keys[V2S_TOKEN_KEYS][32];
-        size_t nk = token_keys(v, keys), k;
+        size_t nk = v2s_token_keys(v, keys), k;
         int ok = 0;
         for (k = 0; k < nk && !ok; k++) {
             hmac_sha256(keys[k], sizeof keys[k], p, n, mac);
@@ -562,6 +571,7 @@ static void go_online(v2s_sess *s, int resumed)
     (void)v2s_send(s, &m);
     send_token(s);
     v2s_bridge_join(s);
+    v2s_p2p_online(s);
     if (resumed) {
         v2s_sectors_resume(s);
         v2s_fp_resume(s);
@@ -590,12 +600,15 @@ typedef struct {
     int banned;
     int device;          /* LOGIN auth 3: secret = key (32) || signature (64) over hash */
     uint8_t hash[64];
+    uint8_t dev_pub[32]; /* the device key, kept past the secret's wipe (peer to peer) */
 } auth_job;
 
 static void auth_run(job *j)
 {
     auth_job *a = (auth_job *)j;
     memset(&a->res, 0, sizeof a->res);
+    if (a->device)
+        memcpy(a->dev_pub, a->secret, 32);
     if (a->device)
         (void)v2s_devkey_check(a->db, a->cid, (const uint8_t *)a->secret, a->hash, (const uint8_t *)a->secret + 32,
                                &a->res);
@@ -617,7 +630,9 @@ static void auth_done(job *j)
     v2s_sess *s = a->s;
     v2srv *v = s->srv;
     fsd_auth_result res = a->res;
-    int banned = a->banned;
+    int banned = a->banned, device = a->device;
+    uint8_t dev_pub[32];
+    memcpy(dev_pub, a->dev_pub, sizeof dev_pub);
     free(a);
     s->pending_jobs--;
     v->auth_inflight--;
@@ -647,6 +662,8 @@ static void auth_done(job *j)
         return;
     }
     go_online(s, 0);
+    if (device && s->state == VS_ONLINE)
+        v2s_p2p_device_ok(s, dev_pub); /* the login proved the device key */
 }
 
 static int login_rate_ok(v2srv *v, const char *key)
@@ -732,6 +749,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
         }
         old->conn = nc;
         tp_conn_set_user(nc, old);
+        v2s_p2p_takeover(old, s);
         s->conn = NULL;
         old->written = 0;
         old->demand_cookie = 0;
@@ -941,7 +959,7 @@ static void send_server_info(v2s_sess *s)
     m.u.server_info.version = V2_APP_VERSION;
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
     m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
-                                    V2_CAP_DEVICE_LOGIN;
+                                    V2_CAP_DEVICE_LOGIN | (v->cfg.p2p ? V2_CAP_P2P : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");
     (void)v2s_send(s, &m);
@@ -957,6 +975,7 @@ static void on_event(void *ud, const tp_event *ev)
     switch (ev->type) {
     case TP_EV_ESTABLISHED:
         s->conn = ev->conn;
+        v2s_p2p_established(s, ev->remote_static, &ev->addr);
         send_server_info(s);
         break;
     case TP_EV_MESSAGE:
@@ -974,6 +993,7 @@ static void on_event(void *ud, const tp_event *ev)
     case TP_EV_ADDRESS_CHANGED: {
         char key[64];
         addr_text(&ev->addr, s->ip, sizeof s->ip, key, sizeof key);
+        v2s_p2p_address(s, &ev->addr);
         break;
     }
     case TP_EV_CLOSED:
@@ -1010,6 +1030,7 @@ static void housekeep(v2srv *v)
         }
     }
     v2s_sectors_expire(v);
+    v2s_p2p_housekeep(v);
     {
         tp_endpoint_stats es;
         long long dt = now - v->rate_ms;
@@ -1167,7 +1188,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     wc.pilot_range_cm = (uint32_t)(v->cfg.pilot_range_nm * (double)V2_NM_CM);
     wc.max_range_cm = (uint32_t)(v->cfg.max_vis_range_nm * (double)V2_NM_CM);
     v->wd = world_new(&wc);
-    if (v->wd == NULL || v2s_snap_init(v) != 0) {
+    if (v->wd == NULL || v2s_snap_init(v) != 0 || v2s_p2p_init(v) != 0) {
         v2srv_stop(v);
         return NULL;
     }
@@ -1278,6 +1299,7 @@ void v2srv_stop(v2srv *v)
         udp_close(&v->sock);
     tp_endpoint_free(v->ep);
     v2s_snap_free(v);
+    v2s_p2p_free(v);
     world_free(v->wd);
     v2s_idmap_free(&v->ids);
     {
@@ -1371,6 +1393,7 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     out->rx_bytes_per_s = v->rx_bps;
     out->tx_bytes_per_s = v->tx_bps;
     out->build_threads = fj_helpers(v->pool) + 1u;
+    v2s_p2p_stats(v, out);
     out->tick_ms_max = v->tick_ms_max;
     v->tick_ms_max = 0;
 }

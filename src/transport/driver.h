@@ -48,6 +48,9 @@ void tp_driver_service(tp_driver *d);
 void tp_driver_flush(tp_driver *d);
 
 const udp_sock *tp_driver_socket(const tp_driver *d);
+/* Drop received datagrams before the endpoint sees them unless admit(ud,
+ * from) returns nonzero (a client that accepts only its peers). NULL: all. */
+void tp_driver_set_filter(tp_driver *d, int (*admit)(void *ud, const tp_addr *from), void *ud);
 void tp_driver_get_stats(const tp_driver *d, tp_driver_stats *st);
 
 /* Address conversions (the two structs have the same fields). */

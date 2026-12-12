@@ -36,6 +36,7 @@ typedef struct {
     int (*dev_registered)(void *ud, const char *network, uint32_t cid);
     void (*dev_remember)(void *ud, const char *network, uint32_t cid, int registered);
     int p2p;                     /* V2_P2P_*, or -1: not chosen (nothing is sent) */
+    const char *p2p_group;       /* group code for V2_P2P_GROUP (docs/p2p.md); NULL: none */
     const char *server_version;  /* $DI version text ("openfsd") */
     /* the FSD client */
     void (*to_client)(void *ud, const char *p, size_t n);
