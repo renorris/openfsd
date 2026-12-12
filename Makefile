@@ -7,6 +7,7 @@
 #   make poll       unit tests on the portable poll() event loop (what Windows runs)
 #   make bench      ranging and broadcast benchmark (BENCH_ARGS="pilots controllers event%")
 #   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
+#   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds])
 #   make windows    cross-compile openfsd.exe with mingw-w64
 #   make fuzz       mutation-fuzz the parsers under ASan+UBSan (FUZZ_SECONDS, default 60)
 #   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
@@ -95,6 +96,12 @@ $(BUILD)/bench: $(BENCH_OBJ) $(LIB_OBJ)
 bench: $(BUILD)/bench
 	./$(BUILD)/bench $(BENCH_ARGS)
 
+# v2 transport packets/s, in memory or over loopback: see tests/bench/bench_udp.c.
+UDPB_OBJ = $(BUILD)/tests/bench/bench_udp.o
+
+$(BUILD)/bench_udp: $(UDPB_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
 # End-to-end load test over loopback: see tests/bench/bench_load.c.
 LOAD_OBJ = $(BUILD)/tests/bench/bench_load.o
 
@@ -164,4 +171,4 @@ hygiene:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d)
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d)
