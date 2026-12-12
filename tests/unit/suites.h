@@ -40,7 +40,9 @@
     X(v2srv)        \
     X(link)         \
     X(roles)        \
-    X(p2p)
+    X(p2p)          \
+    X(gui_model)    \
+    X(gui_session)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

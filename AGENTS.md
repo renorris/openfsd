@@ -37,6 +37,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/link/` | the FSD link (`openfsd link`, liblink): one FSD client on one side, a v2 session on the other; FSD server emulation, callsign aliases, motion derivation and synthesis, device keys. Public C ABI in `link.h` (`olink_*`), engine in `core.h`. See `docs/link.md` | `core/ crypto/ proto/ net/ transport/ v2/ client/`, `app/keys.h` |
 | `src/ctl/` | multi-server roles (`ctl.h`): the edge↔core control plane (registration, leases, session registry, logins/plans/sectors forwarded to the core, subscriptions, edge list), the edge↔edge data plane (per-tier STATE forwarding with latest-state reliability, routed messages) and relays. Loop thread only; the core's store calls run on workers. See `docs/deployment.md` | `core/ crypto/ net/ transport/ v2/ world/ store/`, `v2srv/v2srv.h`, `fsd/server.h` |
 | `src/client/` | the reusable v2 client core (`client.h`): connect, login, own-aircraft sender filter, received view, reliable messages, resume, network time, peer to peer (`peer.c`). No threads | `core/ crypto/ net/ transport/ v2/` |
+| `src/gui/` | the GUI client `openfsd-client` (`make client`, `docs/client.md`): view model (`model.c`: no I/O, clock or threads), settings and device key (`settings.c`), PNG writer, session on the client core (`session.c`), Nuklear screens (`ui.c`), the window (`backend_glfw.c`: the only file with platform or OpenGL code), `main.c`. Never linked into the server | `core/ crypto/ net/ transport/ v2/ client/`, `app/keys.h`; `ui.c`, `backend_glfw.c` also `third_party/nuklear` (through `gui/nk.h`); `backend_glfw.c` also `third_party/glfw` and OpenGL |
 | `src/store/` | the storage interface (`store.h`) every caller uses; the PostgreSQL-wire backend (`pg.c`, `make PG=1` only) | `core/ crypto/ db/`, libpq (`pg.c` only) |
 | `src/db/` | the SQLite backend of `store/backend.h`: schema, migrations, legacy import | `core/ crypto/ store/`, `third_party/sqlite` |
 | `src/cluster/` | Raft consensus: pure core and wire format, durable log store, node driver, replicated state machine interface; the replicated store's state machine (`rsm.c`); a group node on its own thread over the v2 transport (`group.c`, framing in `cnet.c`), the replicated store backend (`replstore.c`), the admin client (`admin.c`) | `core/ crypto/`; `rsm.c` also `store/ db/`; `group.c`, `replstore.c`, `cnet.c`, `admin.c` also `store/ net/ transport/` |
@@ -48,8 +49,10 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tools/` | build-time host tools (`embed.c`), `legacy-export.sh` for `openfsd migrate`, `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract) | libc only; `motion-replay.c` also `core/` and `v2/` |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `third_party/monocypher/` | vendored Monocypher 4.0.3 + its Ed25519 option (see its README); own flags, no `-Werror` | — |
+| `third_party/glfw/`, `third_party/nuklear/` | vendored GLFW 3.4 and Nuklear 4.13.4 for the GUI client only (see their READMEs); own flags, no `-Werror` | — |
 | `tests/unit/` | unit tests (`suites.h` registers suites; `sim.c` is the simulated network for the transport) | anything |
 | `tests/sim/` | deterministic Raft cluster simulation and linearizability checker (`make sim`) | anything |
+| `tests/gui/` | `gui-demo`: a loopback v2 server with simulated traffic for the GUI client (`make gui-demo`) | anything |
 | `tests/fuzz/`, `tests/bench/` | the mutation fuzzer (`make fuzz`) and benchmarks | anything |
 | `tests/store/` | storage drills: failover write loop, migration round trip | anything |
 | `tests/cluster/` | cluster drills with real processes (`drill.sh`) and their driver (`make build/cluster-driver`) | anything |
@@ -63,8 +66,8 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 
 - C99, `-std=c99 -Wpedantic`. No VLAs, no GNU extensions outside `#if` guards, no C11 headers.
 - Platform code (Win32 vs POSIX) only in `src/core/thread.c` (threads, plus `file_sync`/`file_replace` for
-  durable files), `src/crypto/encode.c` (CSPRNG), `src/app/keys.c` (owner-only key files) and `src/net/`.
-  Everything else is portable.
+  durable files), `src/crypto/encode.c` (CSPRNG), `src/app/keys.c` (owner-only key files), `src/net/` and
+  `src/gui/backend_glfw.c` (the GUI client's window and OpenGL). Everything else is portable.
 - Crypto goes through `src/crypto/aead.h` and `noise.h`; never include Monocypher elsewhere. Compare secrets with
   `crypto_ct_equal`, wipe them with `crypto_wipe_mem`, and never branch on or index by secret bytes.
 - `src/cluster/raft.c` is pure and deterministic: no I/O, clock reads, threads or global state. Time and

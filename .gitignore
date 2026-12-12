@@ -27,6 +27,7 @@ build-and-push.sh
 # C build outputs
 /build/
 /openfsd
+/openfsd-client
 *.exe
 *.dll
 

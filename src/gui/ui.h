@@ -1,0 +1,64 @@
+/* The GUI client's screens, in Nuklear: the traffic map, the traffic list
+ * with label search, the selected aircraft and its flight plan, chat, the
+ * log, the status bar and the connect form. It reads the view model and
+ * calls the session for actions; it has no platform, GL or socket code
+ * (backend_glfw.c draws what it builds) and leaves connecting and
+ * disconnecting to main.c through `request`.
+ */
+#ifndef OPENFSD_GUI_UI_H
+#define OPENFSD_GUI_UI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "gui/model.h"
+#include "gui/nk.h"
+#include "gui/session.h"
+
+typedef struct {
+    char link[512];
+    char cid[16];
+    char label[V2_LABEL_MAX + 1];
+    char name[65];
+    char password[128]; /* wiped once the session has its copy */
+    char group[V2_P2P_GROUP_MAX + 1];
+    int p2p;            /* V2_P2P_* */
+    int device_ready;   /* the device key is registered for this link and CID */
+} gui_form;
+
+enum { GUI_REQ_NONE = 0, GUI_REQ_CONNECT, GUI_REQ_DISCONNECT };
+
+typedef struct {
+    gm_model *m;
+    gs *s;           /* NULL while not connected */
+    gm_view v;
+    double want_range; /* > 0: set this range once the map's size is known */
+    gui_form form;
+    int request;     /* GUI_REQ_*, for main.c to act on */
+    char form_error[160];
+    /* widgets */
+    char filter[V2_LABEL_MAX + 1];
+    char search[V2_LABEL_MAX + 1];
+    char chat[GM_TEXT_LEN];
+    char tune[12];
+    int drag;        /* a drag on the map is in progress */
+    float drag_moved;
+    unsigned chat_seen, log_seen; /* line counts at the last scroll to the end */
+    int chat_shown;  /* the channel shown when chat_seen was taken */
+    nk_uint chat_x, chat_y, log_x, log_y;
+    /* labels on the map */
+    gm_label *lab;
+    uint64_t *lab_session;
+    size_t lab_cap, nlab;
+} gui;
+
+void gui_init(gui *g, gm_model *m);
+void gui_free(gui *g);
+/* Colours and spacing. */
+void gui_style(struct nk_context *ctx);
+/* Build one frame for a window of w x h logical units. */
+void gui_draw(gui *g, struct nk_context *ctx, float w, float h);
+/* Select an aircraft (and ask for its flight plan). */
+void gui_select(gui *g, uint64_t session);
+
+#endif

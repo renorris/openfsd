@@ -1,0 +1,226 @@
+# openfsd client
+
+`openfsd-client` is a desktop program for watching a [v2](protocol-v2.md) network. You log in as an
+observer and see a live traffic map. You can also chat by private message and on frequencies, read
+flight plans, find anyone on the network by callsign, and see your connection's state, including
+peer to peer. It needs no simulator. It is one native window, written in C like the server. It uses
+[Nuklear](https://github.com/Immediate-Mode-UI/Nuklear) for the interface and
+[GLFW](https://www.glfw.org/) with OpenGL to draw it, and both are vendored under `third_party/`.
+
+```text
+openfsd-client ──UDP, Noise──▶ openfsd v2 server
+```
+
+The client connects only to the server named in the join link you give it, and it pins that
+server's key. The password is used for the first login only, to register this computer's device
+key. Later logins sign with the key, and the password is never written anywhere.
+
+## Building
+
+The client has its own build target. The default `make` and the server binary do not change: they
+need no graphics library.
+
+| Command | Builds | Needs |
+|---|---|---|
+| `make client` | `./openfsd-client` (macOS, Linux and the BSDs) | macOS: Xcode command line tools. Linux: the X11 and OpenGL headers (Debian: `libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev libgl-dev`) |
+| `make client-windows` | `openfsd-client.exe`, cross-built with mingw-w64 like `make windows` | `x86_64-w64-mingw32-gcc` |
+| `make gui-demo` | `build/gui-demo`, a demo network on loopback | nothing more |
+
+GLFW and Nuklear are compiled with their own flags, without the project's warnings, the way SQLite
+and Monocypher are. Project code is built with `-Werror`. GLFW's Wayland backend is not vendored.
+On Linux the client runs under X11, or under XWayland on a Wayland desktop. OpenGL 2.1 is enough:
+the client draws with the fixed-function pipeline, so Mesa's software renderer (llvmpipe) works too.
+
+## Running
+
+```sh
+./openfsd-client                                               # the connect form
+./openfsd-client --link 'openfsd://fsd.example.net:6810#k1Qm...' --cid 123456 --label OBS1
+```
+
+The connect form asks for the following:
+
+| Field | |
+|---|---|
+| Join link | `openfsd://host:port#key`, as the network publishes it. The key in it is the server's static key; the connection fails if the server cannot prove it holds it |
+| CID | your account |
+| Callsign | the label others see, letters, digits, `_` and `-` (uppercased) |
+| Name | your real name, shown to others |
+| Password | needed once per computer and account. The client logs in with it and registers its device key (`DEVICE_KEY_REGISTER`). The form says when the key is already registered and the field can stay empty |
+| Peer to peer | `off`, `group` (with a group code) or `nearby`, as in [peer to peer](p2p.md) |
+
+Options (`openfsd-client --help`):
+
+| Option | Meaning |
+|---|---|
+| `--link URL`, `--cid N`, `--label CALLSIGN`, `--name TEXT` | fill in the form (they override the saved settings) |
+| `--password-env VAR` | take the password from environment variable `VAR`, never from the command line |
+| `--connect` | connect at start |
+| `--p2p off\|group\|nearby`, `--group CODE` | peer-to-peer choice |
+| `--center LAT,LON`, `--range NM` | where the map looks, and its range from the centre to the nearer edge |
+| `--select CALLSIGN` | select that aircraft once it is in view (and ask for its flight plan) |
+| `--tune FREQ` | open a frequency channel, e.g. `122.800` |
+| `--config DIR` | settings directory (default `~/.openfsd-client`, `%APPDATA%\openfsd-client` on Windows) |
+| `--size WxH`, `--scale F` | window size in screen units (default `1280x800`); interface scale (default: the screen's, 2 on a Retina display) |
+| `--screenshot FILE --exit-after S` | after `S` seconds, write a PNG of the window to `FILE` and exit |
+| `--exit-after S` | exit after `S` seconds |
+| `--quiet` | no log on stderr (the log pane still shows it) |
+
+### Settings and keys
+
+The settings directory holds two files, both owner-only:
+
+- `device.key`: this computer's Ed25519 device key. The format is the one `openfsd link` uses, and
+  it is created on first start.
+- `client.conf`: one setting per line, written when you connect and when the window closes. It holds
+  the join link, CID, callsign, name, peer-to-peer choice and group code, and the map's centre and
+  range. It also lists the networks and accounts this device key is registered for, as
+  `device <network key in hex> <cid>`. There is no line for a password.
+
+If the server stops accepting the key (for example, you removed the device on the web), the next
+login without a password stops with *this device is not registered for the account: enter the
+password once*. That `device` line is then dropped.
+
+### Trying it without a network
+
+`build/gui-demo` starts a v2 server on `127.0.0.1:6810` with an in-memory database. Simulated pilots
+fly circles near Frankfurt, file flight plans, and with `--chatter` talk on 122.800. The demo prints
+the join link, and any CID logs in with the password `demo`.
+
+```sh
+make client gui-demo
+build/gui-demo --pilots 24 --chatter --link-file demo.link     # in one terminal; prints the link
+DEMO_PW=demo ./openfsd-client --link "$(cat demo.link)" --cid 2001 --label OBS1 \
+    --password-env DEMO_PW --connect --tune 122.800            # in another
+```
+
+## The window
+
+The traffic map fills the upper left. The traffic list is at the top right with the selected
+aircraft below it, chat and the log run along the bottom, and the status bar sits underneath.
+Screenshots of the demo network show:
+
+- **Connect form** over an empty map. The form shows the join link, CID, callsign and name, a
+  masked password field, a note on whether a password is needed, and the three peer-to-peer
+  choices. The status bar reads *OFFLINE, not connected*. The log pane shows where the device key
+  was created.
+- **Map**: the map is dark blue-black. It has a lat/lon grid labelled in degrees and minutes, and
+  green range rings around the centre cross labelled in nautical miles. Airborne aircraft are
+  green diamonds and aircraft on the ground are grey squares. The selected aircraft is amber.
+  Each airborne aircraft has a line showing where it will be in one minute. Each aircraft has a
+  three-line data block: callsign; altitude (`A045` below 18,000 ft, `FL350` above, `GND` on the
+  ground) with a climb `^` or descent `v` mark and the ground speed in knots; and the aircraft
+  type from its flight plan. Data blocks sit in one of eight places around their symbol, chosen
+  so they overlap little and do not jump between frames. A leader line joins block and symbol.
+  The corners show the map's range and centre, the position under the mouse, and how many
+  aircraft are on the map and in view.
+- **Traffic list**: callsign, type, altitude and ground speed for everything in view, in callsign
+  order. A filter field above it matches callsign or type. A *Network* search field below the
+  filter sends `LABEL_SEARCH` and lists the matches with their distance. Clicking a match selects
+  it if it is in view, and otherwise opens a private chat with it.
+- **Selected**: role and rating, session id, CID, name, aircraft, position, altitude, speed and
+  track, heading and vertical speed, and squawk and transponder mode. For controllers it shows
+  facility, frequencies and range. Below that are the buttons *Flight plan*
+  (`FLIGHT_PLAN_QUERY`), *Message* and *Centre*, then the flight plan: route, rules, aircraft,
+  cruise level and TAS, departure times, en route and fuel times, the route string and remarks.
+  Selecting a pilot asks for its plan once.
+- **Chat**: one tab per channel, with unread counts. The channels are *Server* (notices and
+  errors, read-only), one per private conversation, one per frequency, and Broadcast, ATC and
+  Nearby when such text arrives. Type in the field at the bottom and press Enter or *Send*. The
+  *Tune* field opens a frequency channel. The server gives a frequency message to everyone who
+  can see the sender ([v2 server](v2-server.md)), so the observer sees frequency text from the
+  traffic on its map.
+- **Status bar**: the state (*CONNECTING*, *ONLINE*, *RECONNECTING*, *FAILED*). Then the callsign,
+  server and how you logged in (password or device key), the round-trip time and packet loss of
+  the transport, and the drops, resumes and failovers. Last come the peer-to-peer mode with its
+  peer count (and how many of them are direct), the off/group/nearby switch, and *Disconnect*.
+- **Log**: the client's log lines and the session's events, such as logins, resumes, failovers,
+  refusals and errors from the server.
+
+Mouse: drag to pan, scroll to zoom about the pointer, right-click to centre the map there, and click
+an aircraft or its data block to select it.
+
+## How it works
+
+The code is in three layers under `src/gui/`. Only the window layer knows about windows or OpenGL.
+
+| File | Does | Tested by |
+|---|---|---|
+| `model.c` | The view model: everything the window shows, built from client core events. That covers status, traffic and shown positions, controller frequencies, selection, flight plans, search results, chat channels and the log. It also holds the map's math: an azimuthal equidistant projection centred on the view, pan and zoom, picking, data block placement and redraw pacing. No I/O, clock or threads | `tests/unit/test_gui_model.c` |
+| `settings.c`, `png.c` | the settings file and the device key; a PNG writer for `--screenshot` (no zlib) | `test_gui_model.c` |
+| `session.c` | One [client core](link.md) (`src/client`) on a UDP socket and an event loop. It logs in as an observer, feeds events and each frame's positions into the model, and does the window's actions | `tests/unit/test_gui_session.c`, against a real server |
+| `ui.c` | the screens, in Nuklear: reads the model, calls the session | the smoke test below |
+| `backend_glfw.c` | the window, input, HiDPI and OpenGL drawing; the only file with platform or GL code | the smoke test below |
+| `main.c` | options, settings, the main loop | |
+
+**One thread.** The client core has no threads, so the window's thread runs it. Each pass of the
+main loop does three things. It waits for window events for at most 15 ms. It runs the network loop
+without blocking. Then it draws, but only if something changed. A change is input, something the
+model shows (a message, a login, traffic entering or leaving), or motion. The motion interval is how
+long the fastest aircraft on the screen takes to move half a pixel, between 16 ms and 1 s. Frames
+are capped at 60 a second. With traffic moving at normal zoom the client draws a few frames a
+second. With nothing moving it draws once a second for the status bar. On the development Mac it
+used about 1.5 % of one core while watching 24 aircraft.
+
+**Smooth motion.** The model does not extrapolate on its own. Each frame, `session.c` asks the
+client core for every aircraft's blended pose at that instant (`v2c_pose`): the motion contract's
+model ([v2 motion](protocol-v2-motion.md)) run forward from the newest state, blended from the
+previous one. So aircraft glide between the server's snapshots rather than jump.
+
+**The observer's view.** An observer has no aircraft, but the server's interest management still
+works from its position. So the session keeps the client core's own state at the map's centre,
+standing still, and updates it at most five times a second (the client core's sender filter
+decides when it goes out). It also sends `ATC_CONFIG` with facility OBS and a range that covers
+the map's corners; the server limits the range to 1500 nm. The scope is sent again when the map's
+size changes by more than a sixth, at most every 2 s. The server's OBS sweep refreshes a scope
+every 12 s, and the blended poses keep the map moving in between.
+
+**HiDPI.** The interface works in logical units, which are framebuffer pixels divided by the
+window's scale. The font (ProggyClean, embedded in Nuklear) is baked at the real pixel density, so
+text is sharp on Retina and on scaled Windows screens. The window can be resized, down to 640×420.
+
+## Tests
+
+- `test_gui_model.c` (`make test`, `make asan`) checks the following:
+  - Projection round trips for six centres (the pole, the date line, the equator), 24 bearings
+    and six distances. True distances and north-up are checked too.
+  - Pan and zoom keep the point under the cursor in place.
+  - Labels avoid overlaps and the edges, and keep their place.
+  - Events change the state as expected. That includes login, refusal, drop and resume,
+    failover, kill, bind and unbind, flight plans, missing plans, search results, server notices
+    and controller frequencies.
+  - The session index holds through 5000 random binds and unbinds.
+  - Chat routing and channel eviction work.
+  - Picking, the filter and the redraw pacing behave correctly.
+  - The settings file round-trips, and no password appears in it.
+  - The PNG writer produces valid chunks, CRCs, stored deflate blocks and Adler-32.
+- `test_gui_session.c` (`make test`) starts a real v2 server on loopback with four simulated pilots,
+  and logs in through `session.c` with a password. It checks the following:
+  - The device key gets registered.
+  - All four pilots show on the map with their types, and an aircraft's shown position advances
+    at its ground speed.
+  - A private message reaches a pilot, a pilot's private message reaches its channel, and
+    frequency text arrives.
+  - A flight plan query returns the filed plan.
+  - A lower-case label search finds the right session.
+  - The round-trip time is reported.
+  - Logging in again without a password uses the device key.
+  - An unregistered key without a password ends in *enter the password*.
+  - Bad input to the form is refused.
+- **Headless smoke test** (Linux, by hand): on Debian 13 with Xvfb and Mesa's llvmpipe, build
+  `make client gui-demo`. Run `build/gui-demo --chatter`, then
+  `xvfb-run -s '-screen 0 1600x1000x24' ./openfsd-client --connect ... --screenshot shot.png
+  --exit-after 20`, and look at the PNG. A run covered four things: the connect form; a password
+  login with 24 aircraft, DLH100 selected with its flight plan and 122.800 chatter; a second login
+  with the device key alone; and an `xwd` capture of the X screen while the client ran. Rendering
+  20 s of that in software took 2.7 s of CPU. On macOS the same runs open a real window.
+
+## Limits
+
+- An observer only; no pilot or controller roles (use [openfsd link](link.md) with a pilot or ATC
+  client for those).
+- No map data: no coastlines, airports or airspace, only the grid and range rings.
+- ASCII and Latin-1 text: other characters show as `?` (the embedded font).
+- The password field shows stars, and copying from it copies stars. The form's copy is wiped when
+  the connection starts; the client core keeps one in memory (for reconnecting) until you
+  disconnect.
