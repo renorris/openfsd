@@ -399,6 +399,14 @@ static void on_reply(ctl_edge *e, unsigned type, cr *r)
             ((v2srv_fp_done)p->done)(p->ctx, rc, &fp);
         break;
     }
+    case CT_DEVKEY_R: {
+        int rc = (int)cr_u32(r);
+        if (p->kind != PQ_DEVKEY || r->err)
+            return;
+        if (p->done)
+            ((void (*)(void *, int))p->done)(p->ctx, rc);
+        break;
+    }
     case CT_SEARCH_R:
         if (p->kind != PQ_SEARCH)
             return;
@@ -441,6 +449,10 @@ static void pending_expire(ctl_edge *e)
             if (p->done)
                 ((v2srv_held_done)p->done)(p->ctx, NULL, 0);
             break;
+        case PQ_DEVKEY:
+            if (p->done)
+                ((void (*)(void *, int))p->done)(p->ctx, V2_EC_UNAVAILABLE);
+            break;
         case PQ_FP:
             if (p->done)
                 ((v2srv_fp_done)p->done)(p->ctx, -1, NULL);
@@ -477,6 +489,11 @@ static void h_login(void *ud, const v2srv_login_req *req, v2srv_login_done done,
     cw_u32(b, (uint32_t)req->cid);
     cw_bytes(b, req->secret, req->secret_len);
     cw_str(b, req->ip ? req->ip : "");
+    /* A device-key login: the core checks the signature over this
+     * connection's handshake hash, and that the key is registered. */
+    cw_u8(b, req->device && req->hash != NULL ? 1u : 0u);
+    if (req->device && req->hash != NULL)
+        cw_fix(b, req->hash, 64);
     pending_commit(e, p, b);
     buf_reset(b); /* the secret */
     crypto_wipe_mem(b->p, b->cap < 4096u ? b->cap : 4096u);
@@ -697,6 +714,32 @@ static int h_remote_atc(void *ud, uint64_t id, uint8_t *facility, uint32_t *rang
     return plane_remote_atc(((ctl *)ud)->edge, id, facility, range_nm, nfreq, freq_khz);
 }
 
+static int h_remote_info(void *ud, uint64_t id, uint8_t *role, uint8_t *rating)
+{
+    return plane_remote_info(((ctl *)ud)->edge, id, role, rating);
+}
+
+static void h_devkey_put(void *ud, int cid, const uint8_t pub[32], const char *name, void (*done)(void *ctx, int rc),
+                         void *ctx)
+{
+    ctl_edge *e = ((ctl *)ud)->edge;
+    ctl_pending *p = pending_new(e, PQ_DEVKEY, CTL_REQ_TIMEOUT_MS);
+    buf *b = &e->c->mb;
+    if (p == NULL) {
+        done(ctx, V2_EC_UNAVAILABLE);
+        return;
+    }
+    p->done = (void *)done;
+    p->ctx = ctx;
+    buf_reset(b);
+    cw_u8(b, CT_DEVKEY);
+    cw_u32(b, p->req);
+    cw_u32(b, (uint32_t)cid);
+    cw_fix(b, pub, 32);
+    cw_str(b, name ? name : "");
+    pending_commit(e, p, b);
+}
+
 void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
 {
     e->remote_core = remote_core;
@@ -704,6 +747,7 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
     vc->hooks.route = h_route;
     vc->hooks.broadcast = h_broadcast;
     vc->hooks.remote_atc = h_remote_atc;
+    vc->hooks.remote_info = h_remote_info;
     vc->hooks.search = h_search;
     vc->hooks.kick = h_kick;
     /* Sectors always through the core (in-process for an all-in-one), which
@@ -715,6 +759,7 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
     vc->held_ud = e->c;
     if (remote_core) {
         vc->hooks.login = h_login;
+        vc->hooks.devkey_put = h_devkey_put;
         vc->hooks.fp_put = h_fp_put;
         vc->hooks.fp_del = h_fp_del;
         vc->hooks.fp_get = h_fp_get;
@@ -928,6 +973,7 @@ void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n)
     case CT_CLAIM_R:
     case CT_HELD_R:
     case CT_FP_R:
+    case CT_DEVKEY_R:
     case CT_SEARCH_R: on_reply(e, type, &r); break;
     default: break;
     }

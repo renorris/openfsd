@@ -64,6 +64,7 @@ int plane_remote_atc(ctl_edge *e, uint64_t id, uint8_t *facility, uint32_t *rang
                      uint32_t *freq_khz);
 void plane_session_local(ctl_edge *e, uint64_t id);
 void plane_session_gone(ctl_edge *e, uint64_t id);
+int plane_remote_info(ctl_edge *e, uint64_t id, uint8_t *role, uint8_t *rating);
 int plane_peer_up(ctl_edge *e, const ctl_peer *p);
 void plane_stats(ctl_edge *e, ctl_stats *st);
 void plane_free(ctl_edge *e);

@@ -18,6 +18,7 @@
 
 #include "client/client.h"
 #include "core/log.h"
+#include "crypto/aead.h"
 #include "ctl/ctl.h"
 #include "store/store.h"
 #include "transport/driver.h"
@@ -75,6 +76,11 @@ typedef struct {
     uint64_t label_first;
     int edge_lists;
     int fp_filed;
+    int devkey_rc;               /* DEVICE_KEY_RESULT (-1: none yet) */
+    int nreplies;
+    uint8_t reply_kind;
+    char reply_arg[64];
+    uint8_t dev[64];             /* device key: seed || public key */
     int fp_node[9], fp_crashes[9]; /* per plan number: the node that took it, its crash count then */
 } cl;
 
@@ -422,6 +428,17 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             t->label_first = m->u.result.count ? m->u.result.c[0].session : 0;
         } else if (m->type == V2_MSG_EDGE_LIST) {
             t->edge_lists++;
+        } else if (m->type == V2_MSG_DEVICE_KEY_RESULT) {
+            t->devkey_rc = m->u.device_key_result.result;
+        } else if (m->type == V2_MSG_REPLY) {
+            size_t k = m->u.query.argc ? m->u.query.argv[0].n : 0;
+            if (k > sizeof t->reply_arg - 1u)
+                k = sizeof t->reply_arg - 1u;
+            t->nreplies++;
+            t->reply_kind = m->u.query.kind;
+            if (k)
+                memcpy(t->reply_arg, m->u.query.argv[0].p, k);
+            t->reply_arg[k] = '\0';
         } else if (m->type == V2_MSG_FLIGHT_PLAN) {
             /* a plan relayed to a controller: its edge accepted it */
             const char *rp = m->u.fp.plan.route.p;
@@ -443,7 +460,16 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
     }
 }
 
+/* device: 0 a password login, 1 also register a device key, 2 log in
+ * with the device key only (dev: seed || public key). */
+static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t role, int device, const uint8_t *dev);
+
 static cl *add_client(rn *r, node *at, int cid, const char *label, uint8_t role)
+{
+    return add_client_dev(r, at, cid, label, role, 0, NULL);
+}
+
+static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t role, int device, const uint8_t *dev)
 {
     cl *t = &r->c[r->nc];
     v2c_config cc;
@@ -466,6 +492,16 @@ static cl *add_client(rn *r, node *at, int cid, const char *label, uint8_t role)
     cc.random_ud = &r->sm;
     cc.on_event = on_cev;
     cc.ud = t;
+    t->devkey_rc = -1;
+    if (device) {
+        memcpy(t->dev, dev, 64);
+        cc.device_secret = t->dev;
+        cc.device_name = "test rig";
+        cc.device_register = device == 1;
+        cc.device_login = device == 2;
+        if (device == 2)
+            cc.secret = NULL;
+    }
     t->c = v2c_new(&cc, (uint64_t)((int64_t)r->sm.now + off));
     T_ASSERT(t->c != NULL);
     t->n = sim_add(&r->sm, v2c_endpoint(t->c), &a, off);
@@ -607,6 +643,73 @@ static void test_two_edges(void)
     T_EQ_INT((long long)stats_of(n2).pubs, 2);
     T_EQ_INT((long long)stats_of(n1).remote, 2);
     T_ASSERT(!sees(a, far));
+    rn_free(&r);
+}
+
+static void query_server(cl *t, uint8_t kind, uint64_t target)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_QUERY);
+    m.u.query.to.kind = V2_DEST_SERVER;
+    m.u.query.kind = kind;
+    m.u.query.target = target;
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+static void test_device_and_queries(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a, *b, *atc;
+    uint8_t seed[32], dev[64];
+    T_CASE("roles: device keys and server queries for clients on an edge");
+    rn_init(&r, 3);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    memset(seed, 0x5a, sizeof seed);
+    ed25519_keypair(dev + 32, dev, seed); /* secret: seed || public key */
+    /* register a device key on the edge: the core's store keeps it */
+    a = add_client_dev(&r, n2, 1004, "DLH1", V2_ROLE_PILOT, 1, dev);
+    atc = add_client(&r, n1, 1005, "EDDF_TWR", V2_ROLE_ATC);
+    run_for(&r, 3 * SEC);
+    T_ASSERT(a->online && atc->online);
+    T_EQ_INT(a->devkey_rc, V2_EC_OK);
+    /* and log in with it alone, on the edge */
+    b = add_client_dev(&r, n2, 1004, "DLH2", V2_ROLE_PILOT, 2, dev);
+    run_for(&r, 3 * SEC);
+    T_EQ_INT(b->online, 1);
+    T_EQ_INT(b->failed, 0);
+    /* a key the core does not know is refused */
+    {
+        uint8_t other[64];
+        cl *c;
+        memset(seed, 0x33, sizeof seed);
+        ed25519_keypair(other + 32, other, seed);
+        c = add_client_dev(&r, n2, 1006, "DLH3", V2_ROLE_PILOT, 2, other);
+        run_for(&r, 3 * SEC);
+        T_EQ_INT(c->online, 0);
+    }
+    /* IP and ATC queries from a pilot on the edge, about a controller on
+     * another edge it sees */
+    fly(b, 50.03, 8.57, 3000.0, 0.0);
+    fly(atc, 50.03, 8.57, 0.0, 0.0);
+    run_for(&r, 6 * SEC);
+    T_ASSERT(sees(b, atc));
+    query_server(b, V2_Q_IP, 0);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(b->nreplies, 1);
+    T_EQ_INT(b->reply_kind, V2_Q_IP);
+    T_EQ_INT(strcmp(b->reply_arg, "10.0.1.3"), 0); /* the third client of the run */
+    query_server(b, V2_Q_ATC, atc->session);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(b->nreplies, 2);
+    T_EQ_INT(b->reply_kind, V2_Q_ATC);
+    T_EQ_INT(strcmp(b->reply_arg, "Y"), 0);
+    query_server(b, V2_Q_ATC, a->session); /* a pilot */
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(b->nreplies, 3);
+    T_EQ_INT(strcmp(b->reply_arg, "N"), 0);
     rn_free(&r);
 }
 
@@ -1102,6 +1205,7 @@ void suite_roles(void)
 {
     log_set_level(verbose() ? LOG_INFO : LOG_ERROR);
     run_case("two_edges", test_two_edges);
+    run_case("device", test_device_and_queries);
     run_case("sectors", test_sectors);
     run_case("failover", test_failover);
     run_case("drain", test_drain);

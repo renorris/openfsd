@@ -574,7 +574,7 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
 
 /* ---- store jobs ------------------------------------------------------------------------------------ */
 
-enum { JOB_AUTH = 1, JOB_CLAIM, JOB_RELEASE, JOB_HELD, JOB_FP_PUT, JOB_FP_DEL, JOB_FP_GET };
+enum { JOB_AUTH = 1, JOB_CLAIM, JOB_RELEASE, JOB_HELD, JOB_FP_PUT, JOB_FP_DEL, JOB_FP_GET, JOB_DEVKEY };
 
 typedef struct {
     job base;
@@ -590,6 +590,10 @@ typedef struct {
     char secret[2048];
     size_t secret_len;
     char ip[64];
+    int device;                  /* AUTH with a device key: secret = key || signature over hash */
+    uint8_t hash[64];
+    uint8_t pub[32];             /* DEVKEY */
+    char name[33];
     long long now, takeover, session;
     int rc, banned;
     fsd_auth_result ares;
@@ -605,7 +609,10 @@ static void job_run(job *j)
     switch (a->kind) {
     case JOB_AUTH:
         memset(&a->ares, 0, sizeof a->ares);
-        if (a->auth)
+        if (a->device)
+            (void)v2srv_devkey_check(a->db, a->cid, (const uint8_t *)a->secret, a->hash,
+                                     (const uint8_t *)a->secret + 32, &a->ares);
+        else if (a->auth)
             a->auth(a->auth_ctx, a->cid, a->secret, a->secret_len, &a->ares);
         crypto_wipe_mem(a->secret, sizeof a->secret);
         if (a->ares.ok && a->db != NULL) {
@@ -672,6 +679,9 @@ static void job_run(job *j)
         break;
     case JOB_FP_GET:
         a->rc = a->db ? store_fp_get(a->db, a->session, &a->fp) : -1;
+        break;
+    case JOB_DEVKEY:
+        a->rc = v2srv_devkey_store(a->db, a->cid, a->pub, a->name, a->now / 1000);
         break;
     default:
         break;
@@ -756,6 +766,11 @@ static void job_done(job *j)
         cw_u32(b, a->req);
         cw_u32(b, (uint32_t)a->rc);
         put_fp(b, &a->fp);
+        break;
+    case JOB_DEVKEY:
+        cw_u8(b, CT_DEVKEY_R);
+        cw_u32(b, a->req);
+        cw_u32(b, (uint32_t)a->rc);
         break;
     default:
         break;
@@ -1109,7 +1124,11 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
         a->cid = (int)cr_u32(&r);
         sec = cr_bytes(&r, sizeof a->secret - 1u, &sn);
         cr_str(&r, a->ip, sizeof a->ip);
-        if (r.err || sec == NULL) {
+        a->device = cr_u8(&r) != 0;
+        if (a->device)
+            cr_fix(&r, a->hash, 64);
+        if (r.err || sec == NULL || (a->device && sn != 96)) {
+            crypto_wipe_mem(a, sizeof *a);
             free(a);
             break;
         }
@@ -1121,6 +1140,19 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
         job_go(k, a);
         break;
     }
+    case CT_DEVKEY:
+        a = job_new(k, e, JOB_DEVKEY, cr_u32(&r));
+        if (a == NULL)
+            break;
+        a->cid = (int)cr_u32(&r);
+        cr_fix(&r, a->pub, 32);
+        cr_str(&r, a->name, sizeof a->name);
+        if (r.err) {
+            free(a);
+            break;
+        }
+        job_go(k, a);
+        break;
     case CT_CLAIM:
         a = job_new(k, e, JOB_CLAIM, cr_u32(&r));
         if (a == NULL)

@@ -1201,6 +1201,16 @@ int plane_remote_atc(ctl_edge *e, uint64_t id, uint8_t *facility, uint32_t *rang
     return 1;
 }
 
+int plane_remote_info(ctl_edge *e, uint64_t id, uint8_t *role, uint8_t *rating)
+{
+    ctl_rent *x = rent_by_session(e, id);
+    if (x == NULL || x->gone)
+        return 0;
+    *role = x->info.kind;
+    *rating = x->info.rating;
+    return 1;
+}
+
 void plane_session_gone(ctl_edge *e, uint64_t id)
 {
     ctl_rent *x = rent_by_session(e, id);

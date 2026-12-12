@@ -66,6 +66,7 @@ enum {
     CT_LOAD = 12,      /* u32 sessions, u32 max_sessions, u32 rx_pps, u8 flags, u32 peers_up; also the lease heartbeat */
     CT_SEARCH = 13,    /* u32 req, str label, u8 max */
     CT_KILL_REQ = 14,  /* u64 target, str reason: a supervisor elsewhere kicks a session (web, API) */
+    CT_DEVKEY = 16,    /* u32 req, u32 cid, fix32 key, str name: DEVICE_KEY_REGISTER (proof checked at the edge) */
     CT_CANARY = 15,    /* str path ("a>b"), u8 ok, u32 latency_ms (canary results, for the core's metrics) */
     /* core -> edge */
     CT_WELCOME = 32,   /* u64 term, u32 lease_ms, u16 id, u8 nkeys, nkeys x fix32 token key, u8 writable */
@@ -81,6 +82,7 @@ enum {
     CT_KILL = 42,      /* u64 session, str reason: close it (ban, supervisor) */
     CT_NOT_LEADER = 43,/* str link of the leader, or empty: try another core */
     CT_CORES = 44,     /* u8 n, n x str join link: every core node, for failover */
+    CT_DEVKEY_R = 46,  /* u32 req, u32 V2_EC_* */
     CT_KEYS = 45,      /* u8 nkeys, nkeys x fix32: token keys rotated */
     /* edge <-> edge, inside CT_E2E */
     CT_E2E = 64,       /* u32 inc32, u32 seq, u32 ack, inner message */
