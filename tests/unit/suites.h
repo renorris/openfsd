@@ -24,7 +24,9 @@
     X(v2_fsdmap)    \
     X(v2)           \
     X(transport)    \
-    X(udp)
+    X(udp)          \
+    X(raft)         \
+    X(raft_sim)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

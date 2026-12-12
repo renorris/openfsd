@@ -1,0 +1,35 @@
+/* A short run of the deterministic Raft simulation (tests/sim/). Long
+ * sweeps: make sim SIM_SEEDS=N SIM_STEPS=M. */
+#include <stdio.h>
+
+#include "harness.h"
+#include "suites.h"
+
+#include "../sim/sim.h"
+#include "core/log.h"
+
+#define SIM_UNIT_SEEDS 300
+#define SIM_UNIT_STEPS 4000
+
+void suite_raft_sim(void)
+{
+    uint64_t seed;
+    log_level lvl = log_get_level();
+    T_CASE("raft simulation");
+    log_set_level(LOG_ERROR); /* torn-tail recovery warns on purpose */
+    for (seed = 1; seed <= SIM_UNIT_SEEDS; seed++) {
+        raftsim_opts o;
+        raftsim_result r;
+        o.seed = seed;
+        o.steps = SIM_UNIT_STEPS;
+        o.verbose = 0;
+        raftsim_run(&o, &r);
+        T_ASSERT(r.ok);
+        if (!r.ok) {
+            fprintf(stderr, "  seed %llu: %s (replay: build/sim -s %llu -n 1 -t %d -v)\n",
+                    (unsigned long long)seed, r.why, (unsigned long long)seed, SIM_UNIT_STEPS);
+            break;
+        }
+    }
+    log_set_level(lvl);
+}
