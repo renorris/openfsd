@@ -75,6 +75,7 @@ uint64_t cc_ready_at(tp_cc *cc, uint64_t now, uint64_t inflight);
 enum {
     CS_CLIENT_INITIAL = 1, /* client: sending INITIAL, waiting for RETRY / HANDSHAKE */
     CS_SERVER_HANDSHAKE,   /* server: sent HANDSHAKE, waiting for the first short packet */
+    CS_SERVER_PENDING,     /* server: INITIAL checked, key work out on another thread (tp_hs_job) */
     CS_ESTABLISHED,
     CS_CLOSING,            /* we closed: CLOSE sent, absorbing late packets */
     CS_DRAINING,           /* peer closed: silent until freed */
@@ -295,6 +296,27 @@ typedef struct {
     uint64_t stamp;
 } tp_ipslot;
 
+/* A server handshake's key work (see transport.h), built and finished on the
+ * endpoint's thread, run anywhere. */
+struct tp_hs_job {
+    tp_conn *conn;          /* the waiting connection: endpoint thread only */
+    /* in */
+    noise_keypair static_key;
+    uint8_t epriv[32];      /* our ephemeral (the endpoint's random source) */
+    uint32_t version;
+    uint64_t scid;
+    size_t token_len, msg_len;
+    uint8_t token[V2_MAX_TOKEN];
+    uint8_t msg[V2_MAX_PACKET]; /* Noise message 1 */
+    /* out */
+    int status;             /* TPJ_* */
+    noise_handshake hs;     /* message 1 read, message 2's keys done */
+    size_t pll;
+    uint8_t pl[V2_MAX_PACKET]; /* message 1's payload */
+};
+
+enum { TPJ_OK = 0, TPJ_AUTH = 1, TPJ_MALFORMED = 2 };
+
 struct tp_endpoint {
     tp_config cfg;
     uint64_t start, now;
@@ -318,6 +340,10 @@ struct tp_endpoint {
     uint64_t *retired; /* keyed hashes of retired client ephemerals (server role) */
     size_t retired_pos;
     tp_endpoint_stats st;
+    tp_offload_fn offload;
+    void *offload_ud;
+    size_t hs_jobs, max_hs_jobs; /* out on other threads, and the bound */
+    uint64_t busy_until;
 };
 
 /* endpoint.c services used by conn.c */

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "net/workers.h"
 
 /* Receive at most this many datagrams per readiness callback, so one busy
  * socket cannot starve the rest of the loop (level-triggered: the loop
@@ -11,6 +12,19 @@
 #define RX_PER_CALLBACK (8 * UDP_BATCH)
 /* With GRO each receive buffer may hold up to 64 datagrams of one flow. */
 #define GRO_MSGS 8
+/* A readiness callback that ends on the receive budget means the socket
+ * holds a backlog: new handshakes wait this long, so the loop's time goes to
+ * the connections already up (tp_endpoint_set_busy). */
+#define BUSY_US 100000u
+
+/* A handshake's key work on the pool (tp_driver_offload). */
+typedef struct hs_wrap hs_wrap;
+struct hs_wrap {
+    job base;
+    tp_hs_job *hj;
+    tp_driver *d; /* NULL once the driver is gone (loop thread only) */
+    hs_wrap *prev, *next;
+};
 
 struct tp_driver {
     loop *l;
@@ -23,6 +37,8 @@ struct tp_driver {
     uint8_t txbuf[UDP_BATCH][V2_MAX_PACKET];
     uint8_t rxbuf[UDP_BATCH][V2_MAX_PACKET + 1]; /* +1: anything longer is not ours */
     uint8_t *grobuf; /* GRO_MSGS x UDP_GRO_BUF when the socket coalesces (UDP_FEAT_GRO) */
+    workers *hs_pool; /* handshake key work (NULL: inline) */
+    hs_wrap *hs_out;  /* jobs out on it */
     tp_driver_stats st;
 };
 
@@ -181,6 +197,11 @@ static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
             if (got < want)
                 break;
         }
+        if (total >= RX_PER_CALLBACK) {
+            /* Still more waiting: behind. Shed new handshakes for a while. */
+            d->st.rx_busy++;
+            tp_endpoint_set_busy(d->ep, tp_driver_now() + BUSY_US);
+        }
     }
     /* Replies (acks, handshakes) and anything the events queued; also
      * drains the pending batch when this was a writable callback. */
@@ -220,10 +241,68 @@ tp_driver *tp_driver_new(loop *l, udp_sock sock, tp_endpoint *ep)
     return d;
 }
 
+/* ---- handshakes on the pool ------------------------------------------------------------- */
+
+static void hs_run(job *j) { tp_hs_job_run(((hs_wrap *)j)->hj); }
+
+static void hs_done(job *j)
+{
+    hs_wrap *w = (hs_wrap *)j;
+    tp_driver *d = w->d;
+    if (d == NULL) {
+        tp_hs_job_discard(w->hj);
+    } else {
+        if (w->prev != NULL)
+            w->prev->next = w->next;
+        else
+            d->hs_out = w->next;
+        if (w->next != NULL)
+            w->next->prev = w->prev;
+        /* The HANDSHAKE goes out with the owner's next tp_driver_service
+         * (or flush), once per wakeup rather than once per job. */
+        tp_endpoint_handshake_done(d->ep, tp_driver_now(), w->hj);
+    }
+    free(w);
+}
+
+static int hs_offload(void *ud, tp_hs_job *hj)
+{
+    tp_driver *d = ud;
+    hs_wrap *w = malloc(sizeof *w);
+    if (w == NULL)
+        return -1;
+    w->base.run = hs_run;
+    w->base.done = hs_done;
+    w->hj = hj;
+    w->d = d;
+    w->prev = NULL;
+    w->next = d->hs_out;
+    if (d->hs_out != NULL)
+        d->hs_out->prev = w;
+    d->hs_out = w;
+    workers_submit(d->hs_pool, &w->base);
+    return 0;
+}
+
+void tp_driver_offload(tp_driver *d, workers *pool, size_t max_pending)
+{
+    d->hs_pool = pool;
+    if (pool != NULL)
+        tp_endpoint_set_offload(d->ep, hs_offload, d, max_pending);
+    else
+        tp_endpoint_set_offload(d->ep, NULL, NULL, 0);
+}
+
 void tp_driver_free(tp_driver *d)
 {
+    hs_wrap *w;
     if (d == NULL)
         return;
+    /* Jobs still out finish without us: they free themselves. */
+    for (w = d->hs_out; w != NULL; w = w->next)
+        w->d = NULL;
+    if (d->hs_pool != NULL)
+        tp_endpoint_set_offload(d->ep, NULL, NULL, 0);
     if (udp_xdp_fd(&d->sock) != SOCK_INVALID)
         loop_remove(d->l, udp_xdp_fd(&d->sock));
     loop_remove(d->l, d->sock.fd);

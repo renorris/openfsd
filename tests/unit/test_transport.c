@@ -8,6 +8,7 @@
 #include "sim.h"
 #include "suites.h"
 
+#include "core/thread.h"
 #include "crypto/aead.h"
 #include "crypto/noise.h"
 #include "net/fjpool.h"
@@ -327,6 +328,142 @@ static void test_handshake_basic(void)
     /* INITIAL, RETRY, INITIAL, HANDSHAKE, first short packet: 2.5 round trips */
     T_ASSERT(p.sa.established_at - 1000000000ull <= 110 * MS);
     pair_free(&p);
+}
+
+/* ---- handshakes on other threads (tp_endpoint_set_offload) --------------------------- */
+
+#define OFF_MAX 8
+
+typedef struct {
+    tp_endpoint *ep;
+    tp_hs_job *job[OFF_MAX];
+    uint64_t ready_at[OFF_MAX];
+    size_t n, offered;
+    uint64_t delay_us;
+} offq;
+
+static int off_fn(void *ud, tp_hs_job *j)
+{
+    offq *q = ud;
+    q->offered++;
+    if (q->n == OFF_MAX)
+        return -1; /* run inline */
+    q->job[q->n] = j;
+    q->ready_at[q->n] = tp_endpoint_now(q->ep) + q->delay_us;
+    q->n++;
+    return 0;
+}
+
+static void off_thread(void *arg) { tp_hs_job_run(arg); }
+
+/* The key work on a real thread (tsan checks it touches only the job),
+ * finished on the "loop" once its delay has passed. */
+static void off_run_job(tp_hs_job *j)
+{
+    thread_t t;
+    if (thread_start(&t, off_thread, j) == 0)
+        thread_join(t);
+    else
+        tp_hs_job_run(j);
+}
+
+static uint64_t off_pump(sim *s, sim_node *n, uint64_t now)
+{
+    offq *q = n->ud;
+    uint64_t next = UINT64_MAX;
+    size_t i = 0;
+    (void)s;
+    while (i < q->n) {
+        if (q->ready_at[i] <= now) {
+            tp_hs_job *j = q->job[i];
+            q->n--;
+            q->job[i] = q->job[q->n];
+            q->ready_at[i] = q->ready_at[q->n];
+            off_run_job(j);
+            tp_endpoint_handshake_done(n->ep, now, j);
+        } else {
+            if (q->ready_at[i] < next)
+                next = q->ready_at[i];
+            i++;
+        }
+    }
+    return next;
+}
+
+static void test_handshake_offload(void)
+{
+    pair p;
+    offq q;
+    sim_link l;
+    tp_endpoint_stats st;
+    tp_conn *c2;
+    T_CASE("handshake: key work on another thread, bounded queue, retransmits absorbed");
+    pair_init(&p, 131);
+    pair_start(&p, 0);
+    memset(&q, 0, sizeof q);
+    q.ep = p.srv;
+    q.delay_us = 700 * MS; /* slow workers: the client retransmits meanwhile */
+    tp_endpoint_set_offload(p.srv, off_fn, &q, 1);
+    p.ns->pump = off_pump;
+    p.ns->ud = &q;
+    memset(&l, 0, sizeof l);
+    l.delay_us = 10 * MS;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    T_ASSERT(p.cc != NULL);
+    /* A second connection while the first job is out: the queue (1) is full. */
+    c2 = tp_endpoint_connect(p.cli, sim_node_now(p.nc), &p.peer, 1, NULL, 0, NULL, 0, NULL);
+    T_ASSERT(c2 != NULL);
+    sim_run(&p.s, p.s.now + 600 * MS, NULL, NULL);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT(q.offered, 1); /* retransmits of the first INITIAL made no second job */
+    T_EQ_INT(st.hs_pending, 1);
+    T_EQ_INT(st.half_open, 1);
+    T_ASSERT(st.rx_shed >= 1); /* the second waits its turn */
+    T_EQ_INT(st.rx_replayed, 0);
+    T_EQ_INT(p.sa.accepts, 0); /* the application hears of it only when the key work is done */
+    T_EQ_INT(sim_run(&p.s, p.s.now + 10 * SEC, both_up, &p), 1);
+    T_EQ_MEM(p.ca.est_payload, p.ca.est_payload_len, "welcome");
+    sim_run(&p.s, p.s.now + 6 * SEC, NULL, NULL);
+    T_ASSERT(tp_conn_established(c2));
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT(st.hs_pending, 0);
+    T_EQ_INT(st.half_open, 0);
+    T_EQ_INT(st.conns, 2);
+    T_EQ_INT(st.handshakes_completed, 2);
+    T_EQ_INT(q.offered, 2);
+    pair_free(&p);
+
+    T_CASE("handshake: a busy endpoint sheds new handshakes, without RETRY, then accepts");
+    pair_init(&p, 132);
+    pair_start(&p, 0);
+    set_links(&p, &l, &l);
+    tp_endpoint_set_busy(p.srv, sim_node_now(p.ns) + SEC);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 800 * MS, NULL, NULL);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT(st.retries_sent, 0);
+    T_ASSERT(st.rx_shed >= 1);
+    T_EQ_INT(st.conns, 0);
+    T_EQ_INT(sim_run(&p.s, p.s.now + 10 * SEC, both_up, &p), 1);
+    pair_free(&p);
+
+    T_CASE("handshake: a job outlives its endpoint and is discarded");
+    pair_init(&p, 133);
+    pair_start(&p, 0);
+    memset(&q, 0, sizeof q);
+    q.ep = p.srv;
+    q.delay_us = 10 * SEC;
+    tp_endpoint_set_offload(p.srv, off_fn, &q, 4);
+    p.ns->pump = off_pump;
+    p.ns->ud = &q;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 500 * MS, NULL, NULL);
+    T_EQ_INT(q.n, 1);
+    pair_free(&p); /* the waiting connection goes with the endpoint */
+    off_run_job(q.job[0]);
+    tp_hs_job_discard(q.job[0]);
 }
 
 static void test_handshake_loss(void)
@@ -1710,6 +1847,7 @@ void suite_transport(void)
     test_crypto_api();
     test_handshake_basic();
     test_handshake_loss();
+    test_handshake_offload();
     test_reliable();
     test_stream_limits();
     test_datagram_reports();

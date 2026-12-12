@@ -578,6 +578,7 @@ void tp_endpoint_get_stats(const tp_endpoint *ep, tp_endpoint_stats *st)
     *st = ep->st;
     st->conns = ep->nconns;
     st->half_open = ep->nhalf;
+    st->hs_pending = ep->hs_jobs;
 }
 
 /* ---- client handshake ---------------------------------------------------------------- */
@@ -795,20 +796,158 @@ static void send_retry(tp_endpoint *ep, uint64_t now, const tp_addr *from, const
     }
 }
 
-static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, const v2_header *h)
+/* ---- the key work, on any thread ---------------------------------------------------------- */
+
+void tp_hs_job_run(tp_hs_job *j)
 {
-    noise_handshake hs;
-    uint8_t pro[PROLOGUE_MAX], pl[V2_MAX_PACKET], reply[TP_MAX_REPLY], m2pl[8 + TP_MAX_REPLY];
-    uint8_t m2[8 + TP_MAX_REPLY + NOISE_IK_MSG2_OVERHEAD], epriv[32];
-    size_t pll = 0, rl, hello_len, reply_len = 0, m2len = 0, n;
-    const uint8_t *resume, *hello;
+    uint8_t pro[PROLOGUE_MAX];
     noise_keypair e;
-    tp_conn *c, *old;
+    size_t pll = 0;
+    j->status = TPJ_AUTH;
+    if (noise_ik_init(&j->hs, NOISE_RESPONDER, &j->static_key, NULL, pro,
+                      prologue(pro, j->version, j->token, j->token_len)) != 0 ||
+        noise_ik_read_message(&j->hs, j->msg, j->msg_len, j->pl, sizeof j->pl, &pll) != 0)
+        goto out;
+    j->pll = pll;
+    if (pll < 9 || load_be64(j->pl) != j->scid || j->pl[8] > TP_MAX_RESUME || 9u + j->pl[8] > pll ||
+        pll - 9u - j->pl[8] > TP_MAX_HELLO) {
+        j->status = TPJ_MALFORMED;
+        goto out;
+    }
+    noise_keypair_from_private(&e, j->epriv);
+    noise_ik_set_ephemeral(&j->hs, &e);
+    crypto_wipe_mem(&e, sizeof e);
+    if (noise_ik_write_prepare(&j->hs) != 0)
+        goto out;
+    j->status = TPJ_OK;
+out:
+    crypto_wipe_mem(&j->static_key, sizeof j->static_key);
+    crypto_wipe_mem(j->epriv, sizeof j->epriv);
+    if (j->status != TPJ_OK) {
+        crypto_wipe_mem(&j->hs, sizeof j->hs);
+        crypto_wipe_mem(j->pl, sizeof j->pl);
+    }
+}
+
+static void job_free(tp_hs_job *j)
+{
+    crypto_wipe_mem(j, sizeof *j);
+    free(j);
+}
+
+void tp_hs_job_discard(tp_hs_job *j)
+{
+    if (j != NULL)
+        job_free(j);
+}
+
+void tp_endpoint_set_offload(tp_endpoint *ep, tp_offload_fn fn, void *ud, size_t max_pending)
+{
+    ep->offload = fn;
+    ep->offload_ud = ud;
+    ep->max_hs_jobs = max_pending ? max_pending : 1u;
+}
+
+void tp_endpoint_set_busy(tp_endpoint *ep, uint64_t until) { ep->busy_until = until; }
+
+/* ---- server handshake: finishing, on the endpoint's thread ------------------------------------ */
+
+/* The key work is done (or failed): ask the application, write message 2,
+ * and the connection waits for the client's first short packet. */
+static void server_finish(tp_endpoint *ep, uint64_t now, tp_conn *c, tp_hs_job *j)
+{
+    uint8_t reply[TP_MAX_REPLY], m2pl[8 + TP_MAX_REPLY], m2[8 + TP_MAX_REPLY + NOISE_IK_MSG2_OVERHEAD];
+    size_t rl, hello_len, reply_len = 0, m2len = 0, n;
+    const uint8_t *resume, *hello;
     void *user = NULL;
     uint8_t *pkt;
+    (void)now;
+    if (j->status != TPJ_OK) {
+        if (j->status == TPJ_MALFORMED)
+            ep->st.rx_malformed++;
+        else
+            ep->st.rx_auth_failed++;
+        ep_kill(c);
+        return;
+    }
+    rl = j->pl[8];
+    resume = j->pl + 9;
+    hello = j->pl + 9 + rl;
+    hello_len = j->pll - 9u - rl;
+    if (ep->cfg.on_accept != NULL) {
+        tp_accept_info info;
+        info.remote_static = noise_ik_remote_static(&j->hs);
+        info.addr = &c->addr;
+        info.payload = hello;
+        info.len = hello_len;
+        info.resume = resume;
+        info.resume_len = rl;
+        if (ep->cfg.on_accept(ep->cfg.ud, &info, reply, sizeof reply, &reply_len, &user) != 0 ||
+            reply_len > sizeof reply) {
+            ep->st.rx_refused++;
+            ep_kill(c);
+            return;
+        }
+    }
+    c->user = user;
+    c->app_knows = ep->cfg.on_accept != NULL;
+    memcpy(c->remote_static, noise_ik_remote_static(&j->hs), 32);
+    store_be64(m2pl, c->local_cid);
+    if (reply_len)
+        memcpy(m2pl + 8, reply, reply_len);
+    pkt = malloc(V2_LONG_HEADER_LEN + 2u + sizeof m2);
+    c->est_payload = malloc(hello_len ? hello_len : 1u);
+    c->est_resume = malloc(rl ? rl : 1u);
+    if (pkt == NULL || c->est_payload == NULL || c->est_resume == NULL ||
+        noise_ik_write_message(&j->hs, m2pl, 8u + reply_len, m2, sizeof m2, &m2len) != 0 ||
+        (noise_ik_handshake_hash(&j->hs, c->hs_hash), noise_ik_split(&j->hs, c->tx_key, c->rx_key)) != 0 ||
+        (n = v2_write_handshake(pkt, V2_LONG_HEADER_LEN + 2u + sizeof m2, ep->cfg.version, c->remote_cid,
+                                c->local_cid, m2, m2len)) == 0) {
+        free(pkt);
+        /* The application accepted it: it hears of the end (CLOSED). */
+        conn_close_local(c, now, TP_CLOSE_INTERNAL, "handshake setup failed", 22);
+        return;
+    }
+    if (hello_len)
+        memcpy(c->est_payload, hello, hello_len);
+    c->est_payload_len = hello_len;
+    if (rl)
+        memcpy(c->est_resume, resume, rl);
+    c->est_resume_len = rl;
+    c->hs_blob = pkt;
+    c->hs_blob_len = n;
+    c->hs_send_now = 1;
+    c->state = CS_SERVER_HANDSHAKE;
+    ep_update(c);
+}
+
+void tp_endpoint_handshake_done(tp_endpoint *ep, uint64_t now, tp_hs_job *j)
+{
+    tp_conn *c = j->conn;
+    if (now > ep->now)
+        ep->now = now;
+    if (ep->hs_jobs > 0)
+        ep->hs_jobs--;
+    if (c != NULL && c->state == CS_SERVER_PENDING)
+        server_finish(ep, ep->now, c, j);
+    job_free(j);
+    ep_gc(ep);
+}
+
+/* ---- server handshake: the INITIAL ------------------------------------------------------------- */
+
+static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, const v2_header *h)
+{
+    tp_conn *c, *old;
+    tp_hs_job *j;
 
     if (!ep->cfg.accept_incoming)
         return;
+    if (now < ep->busy_until) {
+        /* Overloaded: not even a RETRY. The client backs off and retries. */
+        ep->st.rx_shed++;
+        return;
+    }
     /* The cookie comes first: nothing in message 1 is even looked at, and
      * no state exists, until the client has shown it receives at its address. */
     if (h->token_len == 0 || !cookie_valid(ep, now, from, h->token, h->token_len)) {
@@ -817,18 +956,19 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
         send_retry(ep, now, from, h);
         return;
     }
-    if (h->body_len < NOISE_IK_MSG1_OVERHEAD + 9u) {
+    if (h->body_len < NOISE_IK_MSG1_OVERHEAD + 9u || h->body_len > sizeof j->msg) {
         ep->st.rx_malformed++;
         return;
     }
     old = find_eph(ep, h->body);
     if (old != NULL) {
-        /* A retransmitted INITIAL (our HANDSHAKE was lost): send it again.
+        /* A retransmitted INITIAL (our HANDSHAKE was lost): send it again,
+         * or (key work still out) let the HANDSHAKE on its way answer it.
          * Anything else with a known ephemeral is a replay. */
         if (old->state == CS_SERVER_HANDSHAKE && tp_addr_eq(&old->addr, from)) {
             old->hs_send_now = 1;
             ep_update(old);
-        } else {
+        } else if (!(old->state == CS_SERVER_PENDING && tp_addr_eq(&old->addr, from))) {
             ep->st.rx_replayed++;
         }
         return;
@@ -841,6 +981,10 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
         ep->st.rx_refused++;
         return;
     }
+    if (ep->offload != NULL && ep->hs_jobs >= ep->max_hs_jobs) {
+        ep->st.rx_shed++; /* the handshake threads are behind */
+        return;
+    }
     if (!rate_ok(ep, now, from)) {
         ep->st.rx_rate_limited++;
         return;
@@ -849,90 +993,43 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
         ep->st.rx_shed++;
         return;
     }
-    ep->st.handshakes_started++;
-    if (noise_ik_init(&hs, NOISE_RESPONDER, &ep->cfg.static_key, NULL, pro,
-                      prologue(pro, ep->cfg.version, h->token, h->token_len)) != 0 ||
-        noise_ik_read_message(&hs, h->body, h->body_len, pl, sizeof pl, &pll) != 0) {
-        crypto_wipe_mem(&hs, sizeof hs);
-        ep->st.rx_auth_failed++;
-        return;
-    }
-    if (pll < 9 || load_be64(pl) != h->scid || pl[8] > TP_MAX_RESUME || 9u + pl[8] > pll ||
-        pll - 9u - pl[8] > TP_MAX_HELLO) {
-        crypto_wipe_mem(&hs, sizeof hs);
-        ep->st.rx_malformed++;
-        return;
-    }
-    rl = pl[8];
-    resume = pl + 9;
-    hello = pl + 9 + rl;
-    hello_len = pll - 9u - rl;
-    if (ep->cfg.on_accept != NULL) {
-        tp_accept_info info;
-        info.remote_static = noise_ik_remote_static(&hs);
-        info.addr = from;
-        info.payload = hello;
-        info.len = hello_len;
-        info.resume = resume;
-        info.resume_len = rl;
-        if (ep->cfg.on_accept(ep->cfg.ud, &info, reply, sizeof reply, &reply_len, &user) != 0 ||
-            reply_len > sizeof reply) {
-            crypto_wipe_mem(&hs, sizeof hs);
-            ep->st.rx_refused++;
-            return;
-        }
-    }
-    c = conn_new(ep, 0, now);
+    j = malloc(sizeof *j);
+    c = j != NULL ? conn_new(ep, 0, now) : NULL;
     if (c == NULL) {
-        crypto_wipe_mem(&hs, sizeof hs);
+        free(j);
         return;
     }
+    ep->st.handshakes_started++;
+    /* The connection waits (half-open, in the tables, so retransmits and
+     * replays of this INITIAL are recognized) while the key work runs. */
     c->local_cid = ep_new_cid(ep);
     c->remote_cid = h->scid;
     c->addr = *from;
-    c->user = user;
-    c->app_knows = ep->cfg.on_accept != NULL;
-    memcpy(c->remote_static, noise_ik_remote_static(&hs), 32);
     memcpy(c->eph, h->body, 32);
-    store_be64(m2pl, c->local_cid);
-    if (reply_len)
-        memcpy(m2pl + 8, reply, reply_len);
-    ep_random(ep, epriv, sizeof epriv);
-    noise_keypair_from_private(&e, epriv);
-    noise_ik_set_ephemeral(&hs, &e);
-    crypto_wipe_mem(epriv, sizeof epriv);
-    crypto_wipe_mem(&e, sizeof e);
-    pkt = malloc(V2_LONG_HEADER_LEN + 2u + sizeof m2);
-    c->est_payload = malloc(hello_len ? hello_len : 1u);
-    c->est_resume = malloc(rl ? rl : 1u);
-    if (pkt == NULL || c->est_payload == NULL || c->est_resume == NULL ||
-        noise_ik_write_message(&hs, m2pl, 8u + reply_len, m2, sizeof m2, &m2len) != 0 ||
-        (noise_ik_handshake_hash(&hs, c->hs_hash), noise_ik_split(&hs, c->tx_key, c->rx_key)) != 0 ||
-        (n = v2_write_handshake(pkt, V2_LONG_HEADER_LEN + 2u + sizeof m2, ep->cfg.version, h->scid,
-                                c->local_cid, m2, m2len)) == 0) {
-        crypto_wipe_mem(&hs, sizeof hs);
-        free(pkt);
-        conn_free(c);
-        return;
-    }
-    crypto_wipe_mem(&hs, sizeof hs);
-    if (hello_len)
-        memcpy(c->est_payload, hello, hello_len);
-    c->est_payload_len = hello_len;
-    if (rl)
-        memcpy(c->est_resume, resume, rl);
-    c->est_resume_len = rl;
-    c->hs_blob = pkt;
-    c->hs_blob_len = n;
-    c->hs_send_now = 1;
-    c->state = CS_SERVER_HANDSHAKE;
+    c->state = CS_SERVER_PENDING;
     c->half_open = 1;
     tab_insert(ep, ep->cid_tab, key_cid, c);
     tab_insert(ep, ep->eph_tab, key_eph, c);
     c->in_eph_tab = 1;
     ep->nconns++;
     ep->nhalf++;
-    ep_update(c);
+
+    j->conn = c;
+    j->static_key = ep->cfg.static_key;
+    ep_random(ep, j->epriv, sizeof j->epriv);
+    j->version = ep->cfg.version;
+    j->scid = h->scid;
+    j->token_len = h->token_len;
+    memcpy(j->token, h->token, h->token_len);
+    j->msg_len = h->body_len;
+    memcpy(j->msg, h->body, h->body_len);
+    j->status = TPJ_AUTH;
+    j->pll = 0;
+    ep->hs_jobs++;
+    if (ep->offload != NULL && ep->offload(ep->offload_ud, j) == 0)
+        return;
+    tp_hs_job_run(j);
+    tp_endpoint_handshake_done(ep, now, j);
 }
 
 /* ---- datagram in ---------------------------------------------------------------------- */

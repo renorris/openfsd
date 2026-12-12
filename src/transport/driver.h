@@ -22,12 +22,14 @@
 
 #include "net/loop.h"
 #include "net/udp.h"
+#include "net/workers.h"
 #include "transport/transport.h"
 
 typedef struct tp_driver tp_driver;
 
 typedef struct {
     uint64_t rx_datagrams, rx_batches, tx_datagrams, tx_batches, tx_blocked;
+    uint64_t rx_busy; /* receive callbacks that ended with the socket still full */
 } tp_driver_stats;
 
 /* The endpoint's clock: pass this as `now` to tp_endpoint_new and to any
@@ -37,7 +39,16 @@ uint64_t tp_driver_now(void);
 /* Takes ownership of the socket (closed by tp_driver_free), not of the
  * endpoint. NULL if the socket cannot be added to the loop. */
 tp_driver *tp_driver_new(loop *l, udp_sock sock, tp_endpoint *ep);
+/* Free the driver before its endpoint. Handshake jobs still out on the pool
+ * are then discarded when they come back. */
 void tp_driver_free(tp_driver *d);
+/* Server: run the key work of new connections (tp_hs_job) on `pool`, a
+ * worker pool on the same loop, at most max_pending at a time; NULL: inline
+ * again. Completions are committed on the loop thread as they arrive and
+ * the HANDSHAKE replies go out with the next tp_driver_service. Better a
+ * pool of its own than the one for slow jobs (bcrypt), so handshakes never
+ * queue behind those. */
+void tp_driver_offload(tp_driver *d, workers *pool, size_t max_pending);
 
 /* Milliseconds until the driver needs tp_driver_service: 0..1000 (it wakes
  * at least once a second), rounded up so the loop never wakes early. */
