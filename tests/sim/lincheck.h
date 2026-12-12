@@ -16,6 +16,7 @@ typedef struct {
     uint64_t a, b;     /* write: a = value; cas: a = expected, b = new */
     uint64_t out;      /* read: value seen; cas: value before */
     int ok;            /* cas: swapped */
+    int any_out;       /* cas that failed without reporting the value it saw (a release) */
     uint64_t call, ret; /* ret == LIN_PENDING: may or may not have taken effect */
 } lin_op;
 

@@ -5,10 +5,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "cluster/kv.h"
 #include "cluster/raft_node.h"
+#include "cluster/rsm.h"
+#include "core/slice.h"
 #include "lincheck.h"
+#include "store/store.h"
 
 #define MAX_SLOTS 16
 #define MAX_CLIENTS 8
@@ -23,9 +27,18 @@
 #define HEAL_TOTAL_MS 11000
 #define LIN_MAX_STATES 2000000
 
-enum { EV_DELIVER, EV_TICK, EV_CLIENT, EV_CTIMEOUT, EV_FAULT, EV_OPER, EV_RESTART };
+enum { EV_DELIVER, EV_TICK, EV_CLIENT, EV_CTIMEOUT, EV_FAULT, EV_OPER, EV_RESTART, EV_RETRY };
 enum { SLOT_FREE = 0, SLOT_JOINING, SLOT_MEMBER, SLOT_RETIRED };
-enum { OP_PUT, OP_CAS, OP_READ_LEASE, OP_READ_INDEX, OP_GET };
+enum { OP_PUT, OP_CAS, OP_READ_LEASE, OP_READ_INDEX, OP_GET, OP_CLAIM, OP_RELEASE, OP_AUDIT };
+
+/* Store mode: keys 1..N_KEYS/2 are config rows (registers written with
+ * config_set), the rest are sectors (claimed by unique sessions: a claim is
+ * CAS(0 -> session), a release CAS(session -> 0)). Audit appends carry a
+ * proposer id and sequence and are sometimes proposed twice, at two nodes:
+ * each acknowledged one must be in the final database exactly once. */
+#define STORE_FIRST_SECTOR (N_KEYS / 2 + 1)
+#define SECTOR_LEASE_FOREVER (1ll << 60)
+#define AUDIT_DUP_COOKIE 0xffffffffffull
 
 typedef struct {
     uint64_t t, seq;
@@ -44,6 +57,8 @@ typedef struct {
     memfs *fs;
     raft_node *node;
     kv_store kv;
+    rsm *rs;           /* store mode, full members */
+    char dbpath[512];
     uint32_t rate_pm;
     uint64_t base_sim, base_local;
     uint64_t checked_term;
@@ -71,6 +86,11 @@ typedef struct {
     int set;
     uint64_t term, hash, state, min_term;
 } oracle;
+
+typedef struct {
+    uint64_t val;
+    int acked;
+} audit_rec;
 
 struct sim {
     raftsim_opts o;
@@ -104,6 +124,13 @@ struct sim {
     uint64_t snapshot_every;
     raft_conf boot;
     buf cmd;
+    /* store mode */
+    char dbdir[400];
+    unsigned long long dbtag;
+    audit_rec *aud;
+    size_t naud, capaud;
+    long long *fence[N_KEYS + 1]; /* fence[key][term] = session that holds the sector in that term */
+    size_t nfence[N_KEYS + 1];
 };
 
 /* ------------------------------------------------------------------ */
@@ -338,6 +365,11 @@ static oracle *orc_at(sim *s, uint64_t idx)
     return &s->orc[idx];
 }
 
+static uint64_t sm_state(const snode *sn)
+{
+    return sn->rs ? rsm_chain(sn->rs) : kv_hash(&sn->kv);
+}
+
 static void sm_apply(void *ctx, const raft_entry *e, buf *result)
 {
     snode *sn = ctx;
@@ -345,13 +377,16 @@ static void sm_apply(void *ctx, const raft_entry *e, buf *result)
     oracle *o;
     raft_status st;
     uint64_t h, state;
-    kv_sm.apply(&sn->kv, e, result);
+    if (sn->rs)
+        rsm_sm.apply(sn->rs, e, result);
+    else
+        kv_sm.apply(&sn->kv, e, result);
     o = orc_at(s, e->index);
     if (o == NULL)
         return;
     raft_status_get(core(sn), &st);
     h = entry_hash(e);
-    state = kv_hash(&sn->kv);
+    state = sm_state(sn);
     if (!o->set) {
         o->set = 1;
         o->term = e->term;
@@ -374,6 +409,8 @@ static void sm_apply(void *ctx, const raft_entry *e, buf *result)
 static int sm_save(void *ctx, buf *out)
 {
     snode *sn = ctx;
+    if (sn->rs)
+        return rsm_sm.save(sn->rs, out);
     return kv_sm.save(&sn->kv, out);
 }
 
@@ -383,6 +420,16 @@ static int sm_restore(void *ctx, const unsigned char *p, size_t n)
     sim *s = sn->s;
     oracle *o;
     int rc;
+    if (sn->rs) {
+        rc = rsm_sm.restore(sn->rs, p, n);
+        if (rc != 0)
+            return rc;
+        o = orc_at(s, rsm_applied(sn->rs));
+        if (o && o->set && o->state != rsm_chain(sn->rs))
+            fail(s, "snapshot at %llu restored on node %llu differs from the applied state",
+                 (unsigned long long)rsm_applied(sn->rs), (unsigned long long)sn->id);
+        return 0;
+    }
     kv_free(&sn->kv);
     rc = kv_sm.restore(&sn->kv, p, n);
     if (rc != 0)
@@ -410,6 +457,8 @@ static void client_unknown(sim *s, int c)
     hist_op *h = &s->h[cl->hist];
     if (h->op.kind == LIN_READ)
         h->dropped = 1; /* a read that never returned constrains nothing */
+    if (s->o.store && (cl->kind == OP_CLAIM || cl->kind == OP_RELEASE))
+        cl->last[cl->key] = 0; /* we may or may not hold it: release nothing we are not sure of */
     s->res->ops_unknown++;
     client_done(s, c);
 }
@@ -435,6 +484,118 @@ static uint64_t get_u64le(const unsigned char *p)
     return v;
 }
 
+static long long *fence_at(sim *s, uint64_t key, long long term)
+{
+    if (term < 0 || term > 10000000)
+        return NULL;
+    if ((size_t)term >= s->nfence[key]) {
+        size_t nc = s->nfence[key] ? s->nfence[key] : 64;
+        long long *na;
+        while (nc <= (size_t)term)
+            nc *= 2;
+        na = realloc(s->fence[key], nc * sizeof *na);
+        if (na == NULL) {
+            fail(s, "out of memory");
+            return NULL;
+        }
+        memset(na + s->nfence[key], 0, (nc - s->nfence[key]) * sizeof *na);
+        s->fence[key] = na;
+        s->nfence[key] = nc;
+    }
+    return &s->fence[key][term];
+}
+
+/* At most one owner per sector per fencing term, over every claim result. */
+static void note_owner(sim *s, uint64_t key, const store_sector *x)
+{
+    long long *f;
+    if (x->owner_session == 0)
+        return;
+    f = fence_at(s, key, x->term);
+    if (f == NULL)
+        return;
+    if (*f == 0)
+        *f = x->owner_session;
+    else if (*f != x->owner_session)
+        fail(s, "sector %llu: sessions %llx and %llx both own fencing term %lld", (unsigned long long)key,
+             (unsigned long long)*f, (unsigned long long)x->owner_session, x->term);
+}
+
+static audit_rec *audit_find(sim *s, uint64_t val)
+{
+    size_t i;
+    for (i = 0; i < s->naud; i++)
+        if (s->aud[i].val == val)
+            return &s->aud[i];
+    return NULL;
+}
+
+static void store_prop_done(sim *s, snode *sn, client *cl, hist_op *h, const unsigned char *res, size_t n)
+{
+    rsm_rd r;
+    int rc = rsm_result_rc(&r, res, n);
+    (void)sn;
+    h->op.ret = s->now;
+    switch (cl->kind) {
+    case OP_PUT:
+        if (rc != 0)
+            fail(s, "config_set returned %d", rc);
+        cl->last[cl->key] = h->op.a;
+        break;
+    case OP_CLAIM: {
+        store_sector x;
+        rsm_dec_sector(&r, &x);
+        if (r.err) {
+            fail(s, "malformed claim result");
+            break;
+        }
+        if (rc == 0) {
+            if ((uint64_t)x.owner_session != h->op.b) {
+                fail(s, "claim by %llx returned owner %llx", (unsigned long long)h->op.b,
+                     (unsigned long long)x.owner_session);
+                break;
+            }
+            h->op.ok = 1;
+            h->op.out = 0;
+            s->res->claims_ok++;
+            cl->last[cl->key] = h->op.b;
+        } else if (rc == STORE_CONFLICT) {
+            h->op.ok = 0;
+            h->op.out = (uint64_t)x.owner_session;
+            cl->last[cl->key] = 0;
+        } else {
+            fail(s, "claim returned %d", rc);
+            break;
+        }
+        note_owner(s, cl->key, &x);
+        break;
+    }
+    case OP_RELEASE:
+        if (rc == 0) {
+            h->op.ok = 1;
+            h->op.out = h->op.a;
+        } else if (rc == STORE_NOT_FOUND) {
+            h->op.ok = 0;
+            h->op.any_out = 1;
+        } else {
+            fail(s, "release returned %d", rc);
+        }
+        cl->last[cl->key] = 0;
+        break;
+    case OP_AUDIT: {
+        audit_rec *a = audit_find(s, h->op.a);
+        if (rc != 0)
+            fail(s, "audit append returned %d", rc);
+        else if (a)
+            a->acked = 1;
+        break;
+    }
+    default:
+        fail(s, "unexpected store op %d", cl->kind);
+        break;
+    }
+}
+
 static void cb_prop(void *ctx, uint64_t cookie, int status, const unsigned char *res, size_t n)
 {
     snode *sn = ctx;
@@ -446,7 +607,13 @@ static void cb_prop(void *ctx, uint64_t cookie, int status, const unsigned char 
         return;
     c = (int)(cl - s->cl);
     h = &s->h[cl->hist];
-    if (status == RAFT_OK) {
+    if (status == RAFT_OK && s->o.store) {
+        store_prop_done(s, sn, cl, h, res, n);
+        if (s->failed)
+            return;
+        s->res->ops_ok++;
+        client_done(s, c);
+    } else if (status == RAFT_OK) {
         h->op.ret = s->now;
         if (cl->kind == OP_CAS) {
             if (n != 9) {
@@ -478,6 +645,37 @@ static void cb_prop(void *ctx, uint64_t cookie, int status, const unsigned char 
     }
 }
 
+/* A register's value in a member's local database. */
+static uint64_t store_read(sim *s, snode *sn, uint64_t key)
+{
+    store *d = rsm_local(sn->rs);
+    if (key >= STORE_FIRST_SECTOR) {
+        store_sector x;
+        char name[16];
+        int rc;
+        snprintf(name, sizeof name, "S%llu", (unsigned long long)key);
+        rc = store_sector_get(d, name, &x);
+        if (rc == STORE_NOT_FOUND)
+            return 0;
+        if (rc != 0) {
+            fail(s, "sector_get failed");
+            return 0;
+        }
+        return (uint64_t)x.owner_session;
+    } else {
+        char k[16], v[64];
+        uint64_t val = 0;
+        int rc;
+        snprintf(k, sizeof k, "k%llu", (unsigned long long)key);
+        rc = store_config_get(d, k, v, sizeof v);
+        if (rc == STORE_NOT_FOUND)
+            return 0;
+        if (rc != 0 || slice_to_u64(slice_cstr(v), 10, &val) != 0)
+            fail(s, "config_get failed");
+        return val;
+    }
+}
+
 static void cb_read(void *ctx, uint64_t cookie, int status)
 {
     snode *sn = ctx;
@@ -491,7 +689,7 @@ static void cb_read(void *ctx, uint64_t cookie, int status)
     h = &s->h[cl->hist];
     if (status == RAFT_OK) {
         h->op.ret = s->now;
-        h->op.out = kv_get(&sn->kv, cl->key);
+        h->op.out = sn->rs ? store_read(s, sn, cl->key) : kv_get(&sn->kv, cl->key);
         cl->last[cl->key] = h->op.out;
         s->res->reads_ok++;
         s->res->ops_ok++;
@@ -568,6 +766,8 @@ static void node_stop(sim *s, snode *sn, int torn)
     raft_node_close(sn->node);
     sn->node = NULL;
     kv_free(&sn->kv);
+    rsm_close(sn->rs);
+    sn->rs = NULL;
     sn->up = 0;
     sn->gen++;
     memfs_crash(sn->fs, rnd64(s), torn);
@@ -610,7 +810,7 @@ static void node_start(sim *s, snode *sn)
     o.raft.max_msg_bytes = 200;
     o.raft.max_apply_bytes = 300;
     o.snapshot_every = s->snapshot_every;
-    o.chunk_bytes = 48;
+    o.chunk_bytes = s->o.store ? 16384 : 48; /* a database image is ~100 KiB */
     o.request_ms = 3000;
     memset(&io, 0, sizeof io);
     io.ctx = sn;
@@ -619,6 +819,13 @@ static void node_start(sim *s, snode *sn)
     io.read_done = cb_read;
     io.crash_point = cb_crash;
     kv_init(&sn->kv);
+    if (s->o.store && !sn->witness) {
+        sn->rs = rsm_open(sn->dbpath, NULL);
+        if (sn->rs == NULL) {
+            fail(s, "node %llu: cannot open %s", (unsigned long long)sn->id, sn->dbpath);
+            return;
+        }
+    }
     sn->crash_where = 0;
     sn->up = 1;
     sn->checked_term = 0;
@@ -657,10 +864,26 @@ static snode *slot_new(sim *s, int witness, int want_voter)
     sn->base_sim = s->now;
     sn->base_local = 1000000 + rnd(s, 1000000);
     memcpy(sn->prefix, "node", 5);
+    if (s->o.store)
+        snprintf(sn->dbpath, sizeof sn->dbpath, "%s/openfsd-sim-%llx-%llu-%llu.db", s->dbdir, s->dbtag,
+                 (unsigned long long)s->o.seed, (unsigned long long)sn->id);
     if (sn->fs == NULL)
         fail(s, "out of memory");
     push(s, s->now + rnd(s, TICK_MS) + 1, EV_TICK, i, 0, 0, NULL, 0);
     return sn;
+}
+
+static void remove_db(snode *sn)
+{
+    static const char *const sfx[] = {"", "-wal", "-shm", "-journal"};
+    char p[600];
+    size_t i;
+    if (sn->dbpath[0] == '\0')
+        return;
+    for (i = 0; i < sizeof sfx / sizeof sfx[0]; i++) {
+        snprintf(p, sizeof p, "%s%s", sn->dbpath, sfx[i]);
+        (void)remove(p);
+    }
 }
 
 static void slot_retire(sim *s, snode *sn)
@@ -670,6 +893,7 @@ static void slot_retire(sim *s, snode *sn)
     memfs_free(sn->fs);
     sn->fs = NULL;
     sn->state = SLOT_RETIRED;
+    remove_db(sn);
 }
 
 /* ---- invariants ---- */
@@ -845,6 +1069,120 @@ static snode *pick_client_node(sim *s)
     return n ? cand[rnd(s, (uint64_t)n)] : NULL;
 }
 
+/* Store mode: one operation through the replicated SQLite state machine. */
+static void store_issue(sim *s, int c, snode *sn)
+{
+    client *cl = &s->cl[c];
+    uint64_t r = rnd(s, 100), cookie;
+    hist_op *h;
+    int rc, lin;
+    cl->key = 1 + rnd(s, N_KEYS);
+    if (r < 12) {
+        cl->kind = OP_AUDIT;
+    } else if (r < 50) {
+        cl->kind = r < 30 ? OP_READ_LEASE : OP_READ_INDEX;
+    } else if (cl->key < STORE_FIRST_SECTOR) {
+        cl->kind = OP_PUT;
+    } else {
+        cl->kind = cl->last[cl->key] && r < 80 ? OP_RELEASE : OP_CLAIM;
+    }
+    lin = cl->kind == OP_PUT ? LIN_WRITE : cl->kind == OP_CLAIM || cl->kind == OP_RELEASE ? LIN_CAS : LIN_READ;
+    cl->opseq++;
+    cl->slot = sn->slot;
+    cl->hist = hist_add(s, cl->kind == OP_AUDIT ? 0 : cl->key, lin);
+    if (s->failed)
+        return;
+    h = &s->h[cl->hist];
+    h->client = c;
+    h->mode = cl->kind;
+    h->node = sn->id;
+    cookie = ((uint64_t)c << 40) | cl->opseq;
+    cl->busy = 1;
+    buf_reset(&s->cmd);
+    switch (cl->kind) {
+    case OP_PUT: {
+        char k[16], v[32];
+        h->op.a = ((uint64_t)(c + 1) << 48) | ++s->val_seq;
+        snprintf(k, sizeof k, "k%llu", (unsigned long long)cl->key);
+        snprintf(v, sizeof v, "%llu", (unsigned long long)h->op.a);
+        rsm_enc_config_set(&s->cmd, k, v);
+        break;
+    }
+    case OP_CLAIM: {
+        store_sector x;
+        memset(&x, 0, sizeof x);
+        snprintf(x.name, sizeof x.name, "S%llu", (unsigned long long)cl->key);
+        h->op.a = 0;
+        h->op.b = ((uint64_t)(c + 1) << 48) | ++s->val_seq;
+        x.owner_cid = c + 1;
+        x.owner_session = (long long)h->op.b;
+        memcpy(x.callsign, "SIM_CTR", 8);
+        x.claimed_at = (long long)s->now;
+        x.lease_until = SECTOR_LEASE_FOREVER;
+        rsm_enc_sector_claim(&s->cmd, &x, (long long)s->now);
+        break;
+    }
+    case OP_RELEASE: {
+        char name[16];
+        snprintf(name, sizeof name, "S%llu", (unsigned long long)cl->key);
+        h->op.a = cl->last[cl->key];
+        h->op.b = 0;
+        rsm_enc_sector_release(&s->cmd, name, (long long)h->op.a);
+        break;
+    }
+    case OP_AUDIT: {
+        store_audit a;
+        audit_rec *ar;
+        memset(&a, 0, sizeof a);
+        h->op.a = ((uint64_t)(c + 1) << 48) | ++s->val_seq;
+        a.at = (long long)s->now;
+        memcpy(a.action, "sim", 4);
+        snprintf(a.detail, sizeof a.detail, "a%llu", (unsigned long long)h->op.a);
+        rsm_enc_audit(&s->cmd, &a);
+        rsm_op_set_id(&s->cmd, 100u + (uint64_t)c, h->op.a);
+        if (s->naud == s->capaud) {
+            size_t nc = s->capaud ? s->capaud * 2 : 256;
+            audit_rec *na = realloc(s->aud, nc * sizeof *na);
+            if (na == NULL) {
+                fail(s, "out of memory");
+                return;
+            }
+            s->aud = na;
+            s->capaud = nc;
+        }
+        ar = &s->aud[s->naud++];
+        ar->val = h->op.a;
+        ar->acked = 0;
+        break;
+    }
+    default:
+        break;
+    }
+    if (cl->kind == OP_READ_LEASE || cl->kind == OP_READ_INDEX) {
+        rc = raft_node_read(sn->node, cookie, cl->kind == OP_READ_LEASE, local_now(s, sn));
+    } else {
+        rc = raft_node_propose(sn->node, s->cmd.p, s->cmd.len, cookie, local_now(s, sn));
+        if (cl->kind == OP_AUDIT && rnd(s, 100) < 40) {
+            /* The same write proposed again later, at whichever node leads
+             * then, as a retry after a leader change would: it must take
+             * effect once. */
+            uint64_t later = rnd(s, 1500);
+            s->res->audit_dups++;
+            push(s, s->now + later, EV_RETRY, -1, (uint64_t)c, 0, (const unsigned char *)s->cmd.p, s->cmd.len);
+        }
+    }
+    if (rc != RAFT_OK) {
+        if (cl->busy && cl->opseq == (cookie & ((1ull << 40) - 1))) {
+            s->h[cl->hist].dropped = 1;
+            cl->busy = 0;
+            push(s, s->now + 5 + rnd(s, 40), EV_CLIENT, -1, (uint64_t)c, 0, NULL, 0);
+        }
+    } else if (cl->busy && cl->opseq == (cookie & ((1ull << 40) - 1))) {
+        push(s, s->now + CLIENT_TIMEOUT_MS, EV_CTIMEOUT, -1, (uint64_t)c, cl->opseq, NULL, 0);
+    }
+    after_call(s, sn);
+}
+
 static void client_issue(sim *s, int c)
 {
     client *cl = &s->cl[c];
@@ -861,6 +1199,10 @@ static void client_issue(sim *s, int c)
     sn = pick_client_node(s);
     if (sn == NULL) {
         push(s, s->now + 50, EV_CLIENT, -1, (uint64_t)c, 0, NULL, 0);
+        return;
+    }
+    if (s->o.store) {
+        store_issue(s, c, sn);
         return;
     }
     r = rnd(s, 100);
@@ -1238,6 +1580,14 @@ static void dispatch(sim *s, event *e)
     case EV_OPER:
         oper(s);
         break;
+    case EV_RETRY: {
+        snode *l = leader(s);
+        if (l && !l->witness) {
+            (void)raft_node_propose(l->node, e->data, e->len, (e->a << 40) | AUDIT_DUP_COOKIE, local_now(s, l));
+            after_call(s, l);
+        }
+        break;
+    }
     case EV_RESTART:
         if (!sn->up && sn->gen == e->a && (sn->state == SLOT_MEMBER || sn->state == SLOT_JOINING)) {
             s->res->restarts++;
@@ -1294,6 +1644,59 @@ static int cmp_u64(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
+static int count_audit(void *ctx, const store_value *row)
+{
+    sim *s = ctx;
+    uint64_t val;
+    audit_rec *a;
+    /* audit_log: id, at, actor_cid, action, target, detail */
+    if (row[5].n < 2 || row[5].p[0] != 'a' ||
+        slice_to_u64(slice_make(row[5].p + 1, row[5].n - 1), 10, &val) != 0)
+        return 0;
+    a = audit_find(s, val);
+    if (a == NULL) {
+        fail(s, "audit row a%llu was never written", (unsigned long long)val);
+        return 1;
+    }
+    if (a->acked < 0) {
+        fail(s, "audit write a%llu applied twice", (unsigned long long)val);
+        return 1;
+    }
+    a->acked = a->acked ? -1 : -2; /* seen: -1 acked, -2 not acked */
+    return 0;
+}
+
+/* Every full member holds the same rows; each acknowledged audit write is
+ * there exactly once, and no write is there twice. */
+static void store_final_checks(sim *s, const raft_status *ls)
+{
+    snode *ref = NULL;
+    int i;
+    size_t k, which = 0;
+    const store_table *audit = store_table_named("audit_log");
+    for (i = 0; i < s->nslots && !s->failed; i++) {
+        snode *sn = &s->n[i];
+        int rc;
+        if (!sn->up || sn->witness || sn->rs == NULL || raft_conf_find(&ls->conf, sn->id) < 0)
+            continue;
+        if (ref == NULL) {
+            ref = sn;
+            continue;
+        }
+        rc = store_compare(rsm_local(ref->rs), rsm_local(sn->rs), &which);
+        if (rc != 0)
+            fail(s, "databases of nodes %llu and %llu differ (table %s)", (unsigned long long)ref->id,
+                 (unsigned long long)sn->id, rc > 0 ? store_tables[which].name : "?");
+    }
+    if (ref == NULL || s->failed || audit == NULL)
+        return;
+    if (store_dump(rsm_local(ref->rs), audit, count_audit, s) != 0 && !s->failed)
+        fail(s, "audit dump failed");
+    for (k = 0; k < s->naud && !s->failed; k++)
+        if (s->aud[k].acked == 1)
+            fail(s, "acknowledged audit write a%llu is missing", (unsigned long long)s->aud[k].val);
+}
+
 static void final_checks(sim *s)
 {
     snode *l = leader(s);
@@ -1322,7 +1725,7 @@ static void final_checks(sim *s)
                  (unsigned long long)ls.commit);
             return;
         }
-        if (!sn->witness && !l->witness && kv_hash(&sn->kv) != kv_hash(&l->kv)) {
+        if (!sn->witness && !l->witness && sm_state(sn) != sm_state(l)) {
             fail(s, "final state differs between %llu and %llu", (unsigned long long)sn->id,
                  (unsigned long long)l->id);
             return;
@@ -1333,6 +1736,11 @@ static void final_checks(sim *s)
             fail(s, "client %d still waiting at the end", i);
             return;
         }
+    if (s->o.store) {
+        store_final_checks(s, &ls);
+        if (s->failed)
+            return;
+    }
     /* Linearizability per key, ending with a read of the final value. */
     {
         snode *full = NULL;
@@ -1369,7 +1777,7 @@ static void final_checks(sim *s)
             if (full) {
                 memset(&ops[n], 0, sizeof ops[n]);
                 ops[n].kind = LIN_READ;
-                ops[n].out = kv_get(&full->kv, key);
+                ops[n].out = full->rs ? store_read(s, full, key) : kv_get(&full->kv, key);
                 ops[n].call = s->now;
                 ops[n].ret = s->now;
                 n++;
@@ -1417,7 +1825,15 @@ int raftsim_run(const raftsim_opts *o, raftsim_result *res)
     s->rng = o->seed * 0x2545f4914f6cdd1dull + 0x1234567ull;
     s->delay_max = 10;
     s->crash_rate = 5;
-    buf_init(&s->cmd, 256);
+    buf_init(&s->cmd, 4096);
+    if (o->store) {
+        const char *t = getenv("TMPDIR");
+        snprintf(s->dbdir, sizeof s->dbdir, "%s", t && t[0] && strlen(t) < 300 ? t : "/tmp");
+        if (strlen(s->dbdir) > 1 && s->dbdir[strlen(s->dbdir) - 1] == '/')
+            s->dbdir[strlen(s->dbdir) - 1] = '\0';
+        /* Names only: unique per process and run, never part of the replay. */
+        s->dbtag = (unsigned long long)(size_t)s ^ ((unsigned long long)time(NULL) << 20);
+    }
     {
         static const uint64_t every[] = {6, 20, 64};
         s->snapshot_every = every[rnd(s, 3)];
@@ -1493,8 +1909,13 @@ int raftsim_run(const raftsim_opts *o, raftsim_result *res)
         if (s->n[i].node)
             raft_node_close(s->n[i].node);
         kv_free(&s->n[i].kv);
+        rsm_close(s->n[i].rs);
+        remove_db(&s->n[i]);
         memfs_free(s->n[i].fs);
     }
+    free(s->aud);
+    for (i = 0; i <= N_KEYS; i++)
+        free(s->fence[i]);
     while (pop(s, &e))
         free(e.data);
     free(s->heap);

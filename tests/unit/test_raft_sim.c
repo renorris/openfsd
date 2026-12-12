@@ -10,6 +10,9 @@
 
 #define SIM_UNIT_SEEDS 300
 #define SIM_UNIT_STEPS 4000
+/* The replicated SQLite state machine on temporary files (-S). */
+#define SIM_STORE_SEEDS 40
+#define SIM_STORE_STEPS 3000
 
 void suite_raft_sim(void)
 {
@@ -23,11 +26,28 @@ void suite_raft_sim(void)
         o.seed = seed;
         o.steps = SIM_UNIT_STEPS;
         o.verbose = 0;
+        o.store = 0;
         raftsim_run(&o, &r);
         T_ASSERT(r.ok);
         if (!r.ok) {
             fprintf(stderr, "  seed %llu: %s (replay: build/sim -s %llu -n 1 -t %d -v)\n",
                     (unsigned long long)seed, r.why, (unsigned long long)seed, SIM_UNIT_STEPS);
+            break;
+        }
+    }
+    T_CASE("raft simulation: replicated SQLite store");
+    for (seed = 1; seed <= SIM_STORE_SEEDS; seed++) {
+        raftsim_opts o;
+        raftsim_result r;
+        o.seed = seed;
+        o.steps = SIM_STORE_STEPS;
+        o.verbose = 0;
+        o.store = 1;
+        raftsim_run(&o, &r);
+        T_ASSERT(r.ok);
+        if (!r.ok) {
+            fprintf(stderr, "  seed %llu: %s (replay: build/sim -S -s %llu -n 1 -t %d -v)\n",
+                    (unsigned long long)seed, r.why, (unsigned long long)seed, SIM_STORE_STEPS);
             break;
         }
     }

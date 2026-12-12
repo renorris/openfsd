@@ -5,7 +5,8 @@
 #   make asan       unit tests under AddressSanitizer + UBSan
 #   make tsan       unit tests under ThreadSanitizer (worker pool, wakeups)
 #   make poll       unit tests on the portable poll() event loop (what Windows runs)
-#   make sim        Raft simulation sweep (SIM_SEEDS, SIM_STEPS, SIM_START)
+#   make sim        Raft simulation sweep (SIM_SEEDS, SIM_STEPS, SIM_START; SIM_STORE=1 runs the
+#                   replicated SQLite state machine instead of the key-value model)
 #   make bench      ranging and broadcast benchmark (BENCH_ARGS="pilots controllers event%")
 #   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
 #   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds])
@@ -134,7 +135,7 @@ $(BUILD)/sim: $(BUILD)/tests/sim/main.o $(SIM_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 sim: $(BUILD)/sim
-	./$(BUILD)/sim -s $(SIM_START) -n $(SIM_SEEDS) -t $(SIM_STEPS)
+	./$(BUILD)/sim -s $(SIM_START) -n $(SIM_SEEDS) -t $(SIM_STEPS) $(if $(filter 1,$(SIM_STORE)),-S)
 
 BENCH_ARGS ?= 5000 600 20
 BENCH_OBJ   = $(BUILD)/tests/bench/bench_registry.o

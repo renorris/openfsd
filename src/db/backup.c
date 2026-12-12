@@ -258,3 +258,91 @@ int db_check_file(const char *path, char *msg, size_t cap)
     sqlite3_close(h);
     return rc;
 }
+
+/* ---- replica snapshots ---- */
+
+static db *as_sqlite(store *s)
+{
+    if (s == NULL || strcmp(store_backend(s), "sqlite") != 0)
+        return NULL;
+    return (db *)(void *)s;
+}
+
+int db_image(store *s, buf *out)
+{
+    db *d = as_sqlite(s);
+    sqlite3_int64 sz = 0;
+    unsigned char *p;
+    if (d == NULL)
+        return -1;
+    mutex_lock(&d->mu);
+    p = sqlite3_serialize(d->h, "main", &sz, 0);
+    mutex_unlock(&d->mu);
+    if (p == NULL || sz <= 0) {
+        sqlite3_free(p);
+        log_error("db: cannot take a database image");
+        return -1;
+    }
+    buf_put(out, p, (size_t)sz);
+    sqlite3_free(p);
+    return out->err ? -1 : 0;
+}
+
+int db_replace(store *s, const void *image, size_t n)
+{
+    db *d = as_sqlite(s);
+    sqlite3 *mem = NULL;
+    sqlite3_backup *b;
+    unsigned char *copy;
+    char msg[256];
+    int rc = -1, step;
+    if (d == NULL || n < 100 || n > (size_t)1 << 31)
+        return -1;
+    copy = sqlite3_malloc64((sqlite3_uint64)n);
+    if (copy == NULL)
+        return -1;
+    memcpy(copy, image, n);
+    /* An image of a WAL database: read it as a rollback-journal one. */
+    copy[18] = 1;
+    copy[19] = 1;
+    if (sqlite3_open_v2(":memory:", &mem, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK) {
+        sqlite3_free(copy);
+        sqlite3_close(mem);
+        return -1;
+    }
+    if (sqlite3_deserialize(mem, "main", copy, (sqlite3_int64)n, (sqlite3_int64)n,
+                            SQLITE_DESERIALIZE_FREEONCLOSE | SQLITE_DESERIALIZE_READONLY) != SQLITE_OK) {
+        log_error("db: snapshot image rejected: %s", sqlite3_errmsg(mem));
+        sqlite3_close(mem);
+        return -1;
+    }
+    if (pragma_ok(mem, "PRAGMA quick_check", msg, sizeof msg) != 0) {
+        log_error("db: snapshot image fails its check: %s", msg);
+        sqlite3_close(mem);
+        return -1;
+    }
+    mutex_lock(&d->mu);
+    b = sqlite3_backup_init(d->h, "main", mem, "main");
+    if (b) {
+        step = sqlite3_backup_step(b, -1);
+        if (sqlite3_backup_finish(b) == SQLITE_OK && step == SQLITE_DONE)
+            rc = 0;
+    }
+    if (rc != 0)
+        log_error("db: restoring a snapshot image failed: %s", sqlite3_errmsg(d->h));
+    mutex_unlock(&d->mu);
+    sqlite3_close(mem);
+    return rc;
+}
+
+int db_replica_mode(store *s)
+{
+    db *d = as_sqlite(s);
+    int rc;
+    if (d == NULL)
+        return -1;
+    mutex_lock(&d->mu);
+    rc = sqlite3_exec(d->h, "PRAGMA synchronous = OFF", NULL, NULL, NULL) == SQLITE_OK ? 0 : -1;
+    mutex_unlock(&d->mu);
+    return rc;
+}
