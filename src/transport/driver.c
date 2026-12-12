@@ -9,6 +9,8 @@
  * socket cannot starve the rest of the loop (level-triggered: the loop
  * comes back). */
 #define RX_PER_CALLBACK (8 * UDP_BATCH)
+/* With GRO each receive buffer may hold up to 64 datagrams of one flow. */
+#define GRO_MSGS 8
 
 struct tp_driver {
     loop *l;
@@ -20,6 +22,7 @@ struct tp_driver {
     int out_head, out_n;
     uint8_t txbuf[UDP_BATCH][V2_MAX_PACKET];
     uint8_t rxbuf[UDP_BATCH][V2_MAX_PACKET + 1]; /* +1: anything longer is not ours */
+    uint8_t *grobuf; /* GRO_MSGS x UDP_GRO_BUF when the socket coalesces (UDP_FEAT_GRO) */
     tp_driver_stats st;
 };
 
@@ -67,6 +70,30 @@ static int push_pending(tp_driver *d)
     return 1;
 }
 
+static int addr_cmp(const udp_addr *a, const udp_addr *b)
+{
+    if (a->family != b->family)
+        return a->family < b->family ? -1 : 1;
+    if (a->port != b->port)
+        return a->port < b->port ? -1 : 1;
+    return memcmp(a->ip, b->ip, sizeof a->ip);
+}
+
+/* Put datagrams for the same address next to each other, keeping their
+ * order (a stable insertion sort of at most UDP_BATCH), so the socket can
+ * send each run with one segmentation-offload call. Order between
+ * different addresses does not matter. */
+static void group_by_addr(udp_msg *m, int n)
+{
+    int i, j;
+    for (i = 1; i < n; i++) {
+        udp_msg x = m[i];
+        for (j = i; j > 0 && addr_cmp(&m[j - 1].addr, &x.addr) > 0; j--)
+            m[j] = m[j - 1];
+        m[j] = x;
+    }
+}
+
 void tp_driver_flush(tp_driver *d)
 {
     for (;;) {
@@ -92,6 +119,8 @@ void tp_driver_flush(tp_driver *d)
             set_write_interest(d, 0);
             return;
         }
+        if (d->sock.feat & UDP_FEAT_GSO)
+            group_by_addr(d->out, d->out_n);
     }
 }
 
@@ -112,30 +141,44 @@ static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
         int total = 0;
         while (total < RX_PER_CALLBACK) {
             udp_msg m[UDP_BATCH];
-            int i, got;
+            int i, got, want = UDP_BATCH;
             uint64_t now;
-            for (i = 0; i < UDP_BATCH; i++) {
-                m[i].buf = d->rxbuf[i];
-                m[i].cap = sizeof d->rxbuf[i];
+            if (d->grobuf != NULL && (d->sock.feat & UDP_FEAT_GRO)) {
+                want = GRO_MSGS;
+                for (i = 0; i < want; i++) {
+                    m[i].buf = d->grobuf + (size_t)i * UDP_GRO_BUF;
+                    m[i].cap = UDP_GRO_BUF;
+                }
+            } else {
+                for (i = 0; i < want; i++) {
+                    m[i].buf = d->rxbuf[i];
+                    m[i].cap = sizeof d->rxbuf[i];
+                }
             }
-            got = udp_recv_batch(&d->sock, m, UDP_BATCH);
+            got = udp_recv_batch(&d->sock, m, want);
             if (got <= 0)
                 break;
             d->st.rx_batches++;
-            d->st.rx_datagrams += (uint64_t)got;
             now = tp_driver_now();
             for (i = 0; i < got; i++) {
                 tp_addr from;
-                if (m[i].len > V2_MAX_PACKET)
-                    continue;
+                size_t off = 0, seg = m[i].seg ? m[i].seg : m[i].len;
                 tp_addr_from_udp(&from, &m[i].addr);
-                tp_endpoint_receive(d->ep, now, &from, m[i].buf, m[i].len);
+                /* A coalesced buffer is several datagrams of seg bytes
+                 * (the last may be shorter). */
+                while (off < m[i].len) {
+                    size_t n = m[i].len - off < seg ? m[i].len - off : seg;
+                    d->st.rx_datagrams++;
+                    total++;
+                    if (n <= V2_MAX_PACKET)
+                        tp_endpoint_receive(d->ep, now, &from, m[i].buf + off, n);
+                    off += n;
+                }
             }
-            total += got;
             /* Answer each batch before reading the next: stateless replies
              * (retries) wait in a small fixed queue in the endpoint. */
             tp_driver_flush(d);
-            if (got < UDP_BATCH)
+            if (got < want)
                 break;
         }
     }
@@ -152,8 +195,16 @@ tp_driver *tp_driver_new(loop *l, udp_sock sock, tp_endpoint *ep)
     d->l = l;
     d->sock = sock;
     d->ep = ep;
+    if (sock.feat & UDP_FEAT_GRO) {
+        d->grobuf = malloc((size_t)GRO_MSGS * UDP_GRO_BUF);
+        if (d->grobuf == NULL) {
+            free(d);
+            return NULL;
+        }
+    }
     if (loop_add(l, sock.fd, LOOP_READ, on_socket, d) != 0) {
         log_error("transport: cannot watch the UDP socket");
+        free(d->grobuf);
         free(d);
         return NULL;
     }
@@ -166,6 +217,7 @@ void tp_driver_free(tp_driver *d)
         return;
     loop_remove(d->l, d->sock.fd);
     udp_close(&d->sock);
+    free(d->grobuf);
     free(d);
 }
 

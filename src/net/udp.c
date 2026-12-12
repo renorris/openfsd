@@ -27,6 +27,9 @@ typedef int sa_len_t;
 #include <errno.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#ifdef __linux__
+#include <netinet/udp.h>
+#endif
 #include <sys/types.h>
 #include <unistd.h>
 #define sock_errno() errno
@@ -36,6 +39,22 @@ typedef socklen_t sa_len_t;
 #endif
 
 #define UDP_SOCKBUF (4 * 1024 * 1024)
+
+#ifdef __linux__
+#ifndef SOL_UDP
+#define SOL_UDP 17
+#endif
+#ifndef UDP_SEGMENT
+#define UDP_SEGMENT 103
+#endif
+#define UDP_GRO_OPT 104 /* UDP_GRO, the kernel ABI value (older libc headers lack it) */
+#ifndef SO_BUSY_POLL
+#define SO_BUSY_POLL 46
+#endif
+#ifndef SO_PREFER_BUSY_POLL
+#define SO_PREFER_BUSY_POLL 69
+#endif
+#endif
 
 static const uint8_t v4mapped_prefix[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff};
 
@@ -149,6 +168,7 @@ int udp_open(udp_sock *u, const char *host, uint16_t port, unsigned flags)
         host = "::";
     u->fd = SOCK_INVALID;
     u->v6 = 0;
+    u->feat = 0;
     if (udp_addr_parse(&a, host, port) != 0) {
         log_error("udp: bad bind address %s", host);
         return -1;
@@ -171,6 +191,19 @@ int udp_open(udp_sock *u, const char *host, uint16_t port, unsigned flags)
     }
     set_int_opt(u->fd, SOL_SOCKET, SO_RCVBUF, UDP_SOCKBUF);
     set_int_opt(u->fd, SOL_SOCKET, SO_SNDBUF, UDP_SOCKBUF);
+    u->feat = 0;
+#ifdef __linux__
+    {
+        /* Probe: setting a 0 segment size succeeds where UDP_SEGMENT exists
+         * and changes nothing (each send gives its own size). */
+        int zero = 0, one = 1;
+        if (!(flags & UDP_NO_GSO) &&
+            setsockopt(u->fd, SOL_UDP, UDP_SEGMENT, &zero, (sa_len_t)sizeof zero) == 0)
+            u->feat |= UDP_FEAT_GSO;
+        if ((flags & UDP_RECV_GRO) && setsockopt(u->fd, SOL_UDP, UDP_GRO_OPT, &one, (sa_len_t)sizeof one) == 0)
+            u->feat |= UDP_FEAT_GRO;
+    }
+#endif
 #ifdef _WIN32
     {
         /* Without this an ICMP port-unreachable for an earlier send makes the
@@ -223,6 +256,69 @@ uint16_t udp_local_port(const udp_sock *u)
     return a.port;
 }
 
+static int get_int_opt(sock_t fd, int level, int name)
+{
+    int v = 0;
+    sa_len_t l = (sa_len_t)sizeof v;
+    if (getsockopt(fd, level, name, (char *)&v, &l) != 0)
+        return -1;
+    return v;
+}
+
+/* One buffer: the normal option, then (Linux, privileged) the one that
+ * ignores the system maximum. 1 if the kernel granted at least `want`. */
+static int set_buf(sock_t fd, int name, int force_name, int want, int *got)
+{
+    int v;
+    (void)force_name;
+    set_int_opt(fd, SOL_SOCKET, name, want);
+    v = get_int_opt(fd, SOL_SOCKET, name);
+#ifdef __linux__
+    /* Linux doubles the request for bookkeeping and caps it at [rw]mem_max. */
+    if (v >= 0 && v < want) {
+        set_int_opt(fd, SOL_SOCKET, force_name, want);
+        v = get_int_opt(fd, SOL_SOCKET, name);
+    }
+#endif
+    if (got != NULL)
+        *got = v;
+    return v >= want;
+}
+
+int udp_set_buffers(udp_sock *u, int rcv, int snd, int *rcv_out, int *snd_out)
+{
+    int ok = 1;
+#if defined(__linux__) && defined(SO_RCVBUFFORCE)
+    const int rforce = SO_RCVBUFFORCE, sforce = SO_SNDBUFFORCE;
+#else
+    const int rforce = SO_RCVBUF, sforce = SO_SNDBUF;
+#endif
+    if (rcv > 0)
+        ok &= set_buf(u->fd, SO_RCVBUF, rforce, rcv, rcv_out);
+    else if (rcv_out != NULL)
+        *rcv_out = get_int_opt(u->fd, SOL_SOCKET, SO_RCVBUF);
+    if (snd > 0)
+        ok &= set_buf(u->fd, SO_SNDBUF, sforce, snd, snd_out);
+    else if (snd_out != NULL)
+        *snd_out = get_int_opt(u->fd, SOL_SOCKET, SO_SNDBUF);
+    return ok ? 0 : -1;
+}
+
+int udp_set_busy_poll(udp_sock *u, unsigned usec)
+{
+#ifdef __linux__
+    int v = (int)usec, one = 1;
+    if (setsockopt(u->fd, SOL_SOCKET, SO_BUSY_POLL, &v, (sa_len_t)sizeof v) != 0)
+        return -1;
+    (void)setsockopt(u->fd, SOL_SOCKET, SO_PREFER_BUSY_POLL, &one, (sa_len_t)sizeof one);
+    return 0;
+#else
+    (void)u;
+    (void)usec;
+    return -1;
+#endif
+}
+
 /* Errors a datagram socket reports for an earlier datagram (ICMP) or for
  * one destination: drop that datagram and carry on. */
 static int transient_error(int e)
@@ -239,12 +335,36 @@ static int transient_error(int e)
 
 #if defined(__linux__)
 
+/* Room for one int-sized control message, aligned for cmsghdr (whose
+ * fields are at most size_t). */
+typedef union {
+    size_t align;
+    char b[CMSG_SPACE(sizeof(int))];
+} udp_cbuf;
+
+/* The GRO segment size in a received message's control data, 0 if none. */
+static size_t gro_seg(struct msghdr *h)
+{
+    struct cmsghdr *c;
+    if (h->msg_controllen == 0)
+        return 0;
+    for (c = CMSG_FIRSTHDR(h); c != NULL; c = CMSG_NXTHDR(h, c)) {
+        if (c->cmsg_level == SOL_UDP && c->cmsg_type == UDP_GRO_OPT) {
+            int v;
+            memcpy(&v, CMSG_DATA(c), sizeof v);
+            return v > 0 ? (size_t)v : 0;
+        }
+    }
+    return 0;
+}
+
 int udp_recv_batch(udp_sock *u, udp_msg *m, int n)
 {
     struct mmsghdr mh[UDP_BATCH];
     struct iovec iov[UDP_BATCH];
     struct sockaddr_storage ss[UDP_BATCH];
-    int i, got, out = 0;
+    udp_cbuf cb[UDP_BATCH];
+    int i, got, out = 0, gro = (u->feat & UDP_FEAT_GRO) != 0;
     if (n > UDP_BATCH)
         n = UDP_BATCH;
     if (n <= 0)
@@ -257,6 +377,10 @@ int udp_recv_batch(udp_sock *u, udp_msg *m, int n)
         mh[i].msg_hdr.msg_namelen = sizeof ss[i];
         mh[i].msg_hdr.msg_iov = &iov[i];
         mh[i].msg_hdr.msg_iovlen = 1;
+        if (gro) {
+            mh[i].msg_hdr.msg_control = cb[i].b;
+            mh[i].msg_hdr.msg_controllen = sizeof cb[i].b;
+        }
     }
     for (;;) {
         got = recvmmsg(u->fd, mh, (unsigned)n, MSG_DONTWAIT, NULL);
@@ -283,9 +407,28 @@ int udp_recv_batch(udp_sock *u, udp_msg *m, int n)
             memmove(m[out].buf, m[i].buf, mh[i].msg_len);
         }
         m[out].len = mh[i].msg_len;
+        m[out].seg = gro ? gro_seg(&mh[i].msg_hdr) : 0;
+        if (m[out].seg >= m[out].len)
+            m[out].seg = 0;
         out++;
     }
     return out;
+}
+
+/* Datagrams from m[i] on that can go as one GSO send: same address, the
+ * same length except a shorter last one, at most UDP_GSO_MAX_SEGS and
+ * 64 KiB, and no more than `left`. */
+static int gso_run(const udp_msg *m, int i, int n, int left)
+{
+    int k = 1;
+    size_t seg = m[i].len, total = m[i].len;
+    while (i + k < n && k < left && k < UDP_GSO_MAX_SEGS && m[i + k - 1].len == seg && m[i + k].len <= seg &&
+           m[i + k].len > 0 && total + m[i + k].len <= 65000u && m[i + k].addr.port == m[i].addr.port &&
+           m[i + k].addr.family == m[i].addr.family && memcmp(m[i + k].addr.ip, m[i].addr.ip, 16) == 0) {
+        total += m[i + k].len;
+        k++;
+    }
+    return k;
 }
 
 int udp_send_batch(udp_sock *u, const udp_msg *m, int n)
@@ -293,41 +436,74 @@ int udp_send_batch(udp_sock *u, const udp_msg *m, int n)
     struct mmsghdr mh[UDP_BATCH];
     struct iovec iov[UDP_BATCH];
     struct sockaddr_storage ss[UDP_BATCH];
+    udp_cbuf cb[UDP_BATCH];
+    int runs[UDP_BATCH];
     int done = 0;
     while (done < n) {
-        int k = 0, i, sent;
+        int k = 0, i, used = 0, sent, gso = (u->feat & UDP_FEAT_GSO) != 0;
         /* Skip destinations this socket cannot reach. */
         while (done < n && to_sockaddr(u, &m[done].addr, &ss[0]) == 0)
             done++;
-        for (i = done; i < n && k < UDP_BATCH; i++) {
+        /* Up to UDP_BATCH datagrams per call; with GSO a run of them
+         * shares one message header. */
+        for (i = done; i < n && used < UDP_BATCH;) {
             sa_len_t sl = to_sockaddr(u, &m[i].addr, &ss[k]);
+            int r = 1, j;
             if (sl == 0)
                 break;
+            if (gso)
+                r = gso_run(m, i, n, UDP_BATCH - used);
             memset(&mh[k], 0, sizeof mh[k]);
-            iov[k].iov_base = m[i].buf;
-            iov[k].iov_len = m[i].len;
+            for (j = 0; j < r; j++) {
+                iov[used + j].iov_base = m[i + j].buf;
+                iov[used + j].iov_len = m[i + j].len;
+            }
             mh[k].msg_hdr.msg_name = &ss[k];
             mh[k].msg_hdr.msg_namelen = sl;
-            mh[k].msg_hdr.msg_iov = &iov[k];
-            mh[k].msg_hdr.msg_iovlen = 1;
+            mh[k].msg_hdr.msg_iov = &iov[used];
+            mh[k].msg_hdr.msg_iovlen = (size_t)r;
+            if (r > 1) {
+                struct cmsghdr *c;
+                uint16_t segsz = (uint16_t)m[i].len;
+                memset(cb[k].b, 0, sizeof cb[k].b);
+                mh[k].msg_hdr.msg_control = cb[k].b;
+                mh[k].msg_hdr.msg_controllen = CMSG_SPACE(sizeof segsz);
+                c = CMSG_FIRSTHDR(&mh[k].msg_hdr);
+                c->cmsg_level = SOL_UDP;
+                c->cmsg_type = UDP_SEGMENT;
+                c->cmsg_len = CMSG_LEN(sizeof segsz);
+                memcpy(CMSG_DATA(c), &segsz, sizeof segsz);
+            }
+            runs[k] = r;
+            used += r;
+            i += r;
             k++;
         }
         if (k == 0)
             continue;
         sent = sendmmsg(u->fd, mh, (unsigned)k, MSG_DONTWAIT | MSG_NOSIGNAL);
         if (sent > 0) {
-            done += sent;
+            for (i = 0; i < sent; i++)
+                done += runs[i];
             continue;
         }
         if (sent < 0 && INTERRUPTED(errno))
             continue;
         if (sent < 0 && WOULD_BLOCK(errno))
             return done;
-        /* sendmmsg failed on the first datagram: drop it and go on (a
+        if (sent < 0 && runs[0] > 1 && (errno == EIO || errno == EINVAL || errno == ENOPROTOOPT ||
+                                        errno == EOPNOTSUPP || errno == ENOTSUP)) {
+            /* The kernel or device refuses segmentation offload (EIO: no
+             * checksum offload on the route): send plainly from now on. */
+            log_debug("udp: segmentation offload refused (error %d); sending datagrams one by one", errno);
+            u->feat &= ~UDP_FEAT_GSO;
+            continue;
+        }
+        /* sendmmsg failed on the first message: drop it and go on (a
          * datagram socket error belongs to one destination). */
         if (sent < 0 && !transient_error(errno))
             log_debug("udp: sendmmsg: error %d", errno);
-        done++;
+        done += runs[0];
     }
     return done;
 }
@@ -383,6 +559,7 @@ int udp_recv_batch(udp_sock *u, udp_msg *m, int n)
         if ((size_t)got > m[out].cap || from_sockaddr(&m[out].addr, &ss) != 0)
             continue;
         m[out].len = (size_t)got;
+        m[out].seg = 0;
         out++;
     }
     return out;

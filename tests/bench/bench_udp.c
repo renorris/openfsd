@@ -26,6 +26,12 @@
  * the machine's CPU use (softirq included), since the kernel's receive
  * path partly runs outside the loop threads.
  *
+ * Socket options for server and client, from the environment:
+ *   BENCH_GRO=1          ask for UDP GRO (Linux)
+ *   BENCH_NO_GSO=1       never use UDP GSO
+ *   BENCH_BUSY_POLL=us   SO_BUSY_POLL on each socket (usually needs CAP_NET_ADMIN)
+ *   BENCH_RCVBUF=bytes   receive buffer per socket (SO_RCVBUFFORCE if allowed)
+ *
  * In mem mode every client connection queues one 100-byte datagram per
  * millisecond of simulated time and the server acknowledges; each side's
  * work is timed separately. Keep runs short on a workstation.
@@ -90,6 +96,40 @@ static tp_endpoint *make(side *s, const noise_keypair *kp, int server, uint64_t 
     c.on_event = on_event;
     c.ud = s;
     return tp_endpoint_new(&c, now);
+}
+
+static unsigned env_flags;
+static int64_t env_busy_poll, env_rcvbuf;
+
+static int64_t env_num(const char *name)
+{
+    const char *v = getenv(name);
+    int64_t x = 0;
+    if (v == NULL || slice_to_i64(slice_cstr(v), &x) != 0)
+        return 0;
+    return x;
+}
+
+static void env_setup(void)
+{
+    env_flags = (env_num("BENCH_GRO") ? UDP_RECV_GRO : 0u) | (env_num("BENCH_NO_GSO") ? UDP_NO_GSO : 0u);
+    env_busy_poll = env_num("BENCH_BUSY_POLL");
+    env_rcvbuf = env_num("BENCH_RCVBUF");
+}
+
+/* Options from the environment on a fresh socket; the first one reports. */
+static void sock_setup(udp_sock *u, int report)
+{
+    int rcv = 0, snd = 0, bp = -2;
+    if (env_rcvbuf > 0)
+        (void)udp_set_buffers(u, (int)env_rcvbuf, 0, NULL, NULL);
+    if (env_busy_poll > 0)
+        bp = udp_set_busy_poll(u, (unsigned)env_busy_poll);
+    if (report) {
+        (void)udp_set_buffers(u, 0, 0, &rcv, &snd);
+        printf("socket: gso %s, gro %s, busy poll %s, rcvbuf %d, sndbuf %d\n", (u->feat & UDP_FEAT_GSO) ? "on" : "off",
+               (u->feat & UDP_FEAT_GRO) ? "on" : "off", bp == 0 ? "on" : bp == -1 ? "refused" : "off", rcv, snd);
+    }
 }
 
 static double thread_cpu_s(void)
@@ -299,7 +339,6 @@ typedef struct {
     const char *host;
     uint16_t port;
     size_t conns, socks;
-    unsigned udp_flags;
     double rate, seconds;
     /* out */
     int err;
@@ -323,10 +362,11 @@ static void server_thread(void *arg)
     bench_server_key(&kp);
     w->s.cap = w->conns;
     w->s.conns = calloc(w->conns, sizeof *w->s.conns);
-    if (l == NULL || w->s.conns == NULL || udp_open(&u, w->host, w->port, UDP_REUSEPORT) != 0) {
+    if (l == NULL || w->s.conns == NULL || udp_open(&u, w->host, w->port, UDP_REUSEPORT | env_flags) != 0) {
         w->err = 1;
         return;
     }
+    sock_setup(&u, w->id == 0);
     ep = make(&w->s, &kp, 1, tp_driver_now());
     d = ep ? tp_driver_new(l, u, ep) : NULL;
     if (d == NULL) {
@@ -385,10 +425,11 @@ static void client_thread(void *arg)
     }
     for (k = 0; k < ns; k++) {
         udp_sock u;
-        if (udp_open(&u, ua.family == 6 ? "::" : "0.0.0.0", 0, w->udp_flags) != 0) {
+        if (udp_open(&u, ua.family == 6 ? "::" : "0.0.0.0", 0, env_flags) != 0) {
             w->err = 1;
             return;
         }
+        sock_setup(&u, w->id == 0 && k == 0);
         ep[k] = make(&w->s, &ck, 0, tp_driver_now());
         d[k] = ep[k] ? tp_driver_new(l, u, ep[k]) : NULL;
         if (d[k] == NULL) {
@@ -572,6 +613,7 @@ int main(int argc, char **argv)
     int64_t conns = 100, secs = 2, port, threads, rate;
     const char *mode = argc > 1 ? argv[1] : "mem";
     log_set_level(LOG_WARN);
+    env_setup();
     if (strcmp(mode, "server") == 0) {
         if (argc != 6 || arg_num(argv[3], 1, 65535, &port) || arg_num(argv[4], 1, 256, &threads) ||
             arg_num(argv[5], 1, 3600, &secs)) {
