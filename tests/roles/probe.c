@@ -3,7 +3,7 @@
  * would see while the drill breaks things:
  *
  *   roles-probe --a LINK --b LINK --cid N --secret S [--seconds 30]
- *               [--lat 50.0 --lon 8.5] [--every-ms 200]
+ *               [--lat 50.0 --lon 8.5] [--every-ms 200] [--file-plans]
  *
  * Every --every-ms, the first client on A (a1) sends a text to the other
  * one on A (a2, same edge) and to b1 (across edges), b1 sends one to a1,
@@ -12,8 +12,13 @@
  * position path, STATE through both edges' worlds). Each client also gets
  * the other edge as a failover server, and the EDGE_LIST adds the rest.
  *
+ * With --file-plans each client files a flight plan (route "PROBE <label>")
+ * when it first comes online. Every client reports a stored plan the server
+ * attaches to it (relinked at a login or resume, docs/v2-server.md "Flight
+ * plans") as "flight plan relinked".
+ *
  * Printed: events as they happen (t=seconds: client online/resumed/offline/
- * failover), and at the end per path: samples, p50, p95, max (ms), and the
+ * failover, flight plans), and at the end per path: samples, p50, p95, max (ms), and the
  * longest gap between two deliveries (the outage a user saw). Exit 0.
  * Not part of the test suite (real sockets, real time).
  */
@@ -43,10 +48,12 @@ typedef struct {
 
 typedef struct {
     v2c *c;
-    const char *name;
-    int idx, online;
+    const char *name, *label;
+    int idx, online, filed;
     long long offline_at;
 } pcl;
+
+static int file_plans;
 
 static series S[NPATH];
 static pcl C[NCL];
@@ -80,7 +87,6 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
 {
     pcl *p = ud;
     long long now = now_us();
-    (void)c;
     switch (ev->type) {
     case V2C_EV_ONLINE:
         printf("t=%.2f %s online%s (session %016llx)", rel(now), p->name, ev->resumed ? ", resumed" : "",
@@ -90,6 +96,23 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
         printf("\n");
         p->online = 1;
         p->offline_at = 0;
+        if (file_plans && !p->filed) {
+            char route[48];
+            v2_msg m;
+            snprintf(route, sizeof route, "PROBE %s", p->label);
+            v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+            m.u.fp.op = V2_FP_FILE;
+            m.u.fp.to.kind = V2_DEST_ALL_ATC;
+            m.u.fp.plan.rules = slice_cstr("I");
+            m.u.fp.plan.aircraft = slice_cstr("B738");
+            m.u.fp.plan.dep = slice_cstr("EDDF");
+            m.u.fp.plan.dest = slice_cstr("EGLL");
+            m.u.fp.plan.route = slice_cstr(route);
+            if (v2c_send(c, &m) == 0) {
+                p->filed = 1;
+                printf("t=%.2f %s flight plan filed (%s)\n", rel(now), p->name, route);
+            }
+        }
         break;
     case V2C_EV_OFFLINE:
         printf("t=%.2f %s offline (%s)\n", rel(now), p->name, ev->code ? "resuming" : "final");
@@ -109,6 +132,12 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
         }
         break;
     case V2C_EV_MESSAGE:
+        if (ev->msg && ev->msg->type == V2_MSG_FLIGHT_PLAN && ev->msg->u.fp.op == V2_FP_RESULT &&
+            ev->msg->u.fp.subject == v2c_session(c)) {
+            slice r = ev->msg->u.fp.plan.route;
+            printf("t=%.2f %s flight plan relinked (revision %u, route %.*s)\n", rel(now), p->name,
+                   (unsigned)ev->msg->u.fp.revision, (int)r.n, r.p);
+        }
         if (ev->msg && ev->msg->type == V2_MSG_TEXT) {
             slice t = ev->msg->u.text.text;
             int64_t sent = 0;
@@ -161,7 +190,7 @@ static void own(pcl *p, double lat, double lon, uint16_t code)
 static void usage(void)
 {
     fprintf(stderr, "usage: roles-probe --a LINK --b LINK --cid N --secret S [--seconds 30] [--lat D --lon D] "
-                    "[--every-ms 200]\n");
+                    "[--every-ms 200] [--file-plans]\n");
     exit(2);
 }
 
@@ -185,6 +214,14 @@ int main(int argc, char **argv)
     loop *l;
     long long next_send = 0, end;
     uint16_t seq = 0;
+    int k = 1;
+    for (i = 1; i < argc; i++) { /* the one flag without a value */
+        if (strcmp(argv[i], "--file-plans") == 0)
+            file_plans = 1;
+        else
+            argv[k++] = argv[i];
+    }
+    argc = k;
     for (i = 1; i + 1 < argc; i += 2) {
         if (strcmp(argv[i], "--a") == 0)
             la = argv[i + 1];
@@ -232,6 +269,7 @@ int main(int argc, char **argv)
         cc.on_event = on_event;
         cc.ud = &C[i];
         C[i].name = names[i];
+        C[i].label = labels[i];
         C[i].idx = i;
         C[i].c = v2c_new(&cc, (uint64_t)now_us());
         if (C[i].c == NULL || v2c_attach(C[i].c, l) != 0 || v2c_start(C[i].c, (uint64_t)now_us()) != 0) {

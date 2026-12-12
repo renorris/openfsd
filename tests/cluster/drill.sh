@@ -9,7 +9,8 @@
 #   tests/cluster/drill.sh SCENARIO...      (or: all)
 #
 # Scenarios:
-#   kill-leader      kill -9 the leader, restart it 10 s later
+#   kill-leader      kill -9 the leader, restart it 10 s later; a flight plan prefiled on the
+#                    leader before the kill is read back from every member afterwards
 #   kill-follower    kill -9 a follower, restart it 10 s later
 #   pause-leader     SIGSTOP the leader for 10 s, then SIGCONT
 #   partition-leader drop the leader's cluster traffic with nftables for 10 s (sudo)
@@ -193,6 +194,35 @@ founding() { # start every node with --cluster-bootstrap [extra flags]
     sleep 1
 }
 
+# Flight plans through the HTTP API (as the administrator the founding node created).
+admin_pw() { grep -ho 'created administrator: CID 1, password [^ ]*' "$BASE/$CID"/n*/log 2>/dev/null | head -1 | awk '{print $NF}'; }
+api_token() { # node
+    curl -s -m 5 -H 'Content-Type: application/json' -d "{\"cid\":1,\"password\":\"$(admin_pw)\"}" \
+        "http://$(node_ip "$1"):$(hport "$1")/api/v1/auth/login" | jq -r '.data.access_token // empty'
+}
+plan_put() { # node callsign route
+    local t
+    t=$(api_token "$1")
+    [ -n "$t" ] || return 1
+    curl -s -m 5 -H "Authorization: Bearer $t" -H 'Content-Type: application/json' \
+        -d "{\"callsign\":\"$2\",\"flight_rules\":\"I\",\"departure\":\"EGLL\",\"arrival\":\"KJFK\",\"route\":\"$3\"}" \
+        "http://$(node_ip "$1"):$(hport "$1")/api/v1/flightplans" | jq -e '.data.revision >= 1' > /dev/null
+}
+plan_route() { # node callsign -> the stored route
+    local t
+    t=$(api_token "$1")
+    curl -s -m 5 -H "Authorization: Bearer $t" "http://$(node_ip "$1"):$(hport "$1")/api/v1/flightplans/$2" |
+        jq -r '.data.route // empty'
+}
+plans_check() { # callsign route: every node answers it
+    local n r ok=0
+    for n in "${NODES[@]}"; do
+        r=$(plan_route "$n" "$1")
+        if [ "$r" = "$2" ]; then echo "    flight plan $1 on node $n: $r"; else echo "    flight plan $1 on node $n: '$r' (want '$2')"; ok=1; fi
+    done
+    return $ok
+}
+
 one_follower() { local n; for n in "${NODES[@]}"; do [ "$n" != "$1" ] && [ "${ROLE[$n]}" = voter ] && { echo "$n"; return; }; done; }
 
 # ---- scenarios ----
@@ -202,15 +232,16 @@ s_kill_leader() {
     founding || return 1
     writer_start
     sleep "$FAULT_AT"
-    local l
+    local l pl=0
     l=$(leader "${NODES[@]}")
+    plan_put "$l" DRILL1 "DCT CPT UL9" || { log "prefiling on the leader failed"; pl=1; }
     log "kill -9 leader $l"
     sig KILL "$l"
     sleep "$HEAL_AFTER"
     log "restart $l"
     start "$l"
     writer_end
-    verify
+    verify && plans_check DRILL1 "DCT CPT UL9" && [ $pl = 0 ]
 }
 
 s_kill_follower() {
