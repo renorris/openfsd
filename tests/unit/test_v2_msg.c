@@ -708,6 +708,9 @@ static void test_tunnel_rules(void)
     T_EQ_INT(enc(&b, &m), V2_MSG_RANGE); /* to is a session */
     m.u.tunnel.to.kind = V2_DEST_SERVER;
     T_EQ_INT(enc(&b, &m), 0);
+    m.u.tunnel.body = slice_cstr("");
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE); /* raw mode needs a line */
+    m.u.tunnel.body = slice_cstr("#MUX:Y");
     m.u.tunnel.tag = slice_cstr("#MU");
     T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
     m.u.tunnel.tag = slice_cstr("");

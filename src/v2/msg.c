@@ -445,8 +445,8 @@ static int check_tunnel(const void *u)
         return 0;
     if (m->flags & V2_TUNNEL_HEADER)
         return m->tag.n >= 1;
-    /* raw mode: the whole line is the body, addressed to the server */
-    return m->tag.n == 0 && (m->flags & V2_TUNNEL_HAS_BODY) && m->to.kind == V2_DEST_SERVER;
+    /* raw mode: the whole (non-empty) line is the body, addressed to the server */
+    return m->tag.n == 0 && (m->flags & V2_TUNNEL_HAS_BODY) && m->body.n > 0 && m->to.kind == V2_DEST_SERVER;
 }
 
 /* ---- the catalog ----------------------------------------------------------------- */
