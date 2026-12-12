@@ -218,7 +218,7 @@ to the aircraft's cell, from the cached subscription map:
 
 - **Per-tier forwarding.** A receiving edge asks for each aircraft at the tightest budget any of
   its clients needs (the same Demand tiers as clients). The sending edge forwards only when that
-  view changes.
+  view changes. An aircraft it has no state for yet is asked for at tier E until a state arrives.
 - **Latest-state reliability.** Lost state datagrams are replaced by the current state, not
   resent.
 - **One path per pair of edges**, direct or through one relay, so messages between two edges keep
