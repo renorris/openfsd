@@ -12,15 +12,17 @@ long long world_clock_us(void) { return loop_now_us(); }
 
 /* ---- geometry of a pair ---------------------------------------------------------- */
 
-/* How far a position has to be extrapolated to the step's time (ms): the
- * positions are evaluated once per round. Capped, so a stalled round never
- * flings anything far. */
+/* How far a position has to be extrapolated to the step's time: the
+ * positions are evaluated once per round. In 1/1024 s (so the velocity
+ * products divide by a shift), capped, so a stalled round never flings
+ * anything far. */
 #define AGE_MAX_MS 4000
 
 static int64_t pos_age(const world *w, uint32_t s)
 {
     int32_t a = v2_time_diff(w->geom_now, w->ptime[s]);
-    return a < 0 ? 0 : a > AGE_MAX_MS ? AGE_MAX_MS : a;
+    a = a < 0 ? 0 : a > AGE_MAX_MS ? AGE_MAX_MS : a;
+    return ((int64_t)a * 1049) >> 10; /* ms * 1.0244: 1/1024 s, 0.04% long */
 }
 
 /* Distance from a to b (3D, cm) and closing speed (cm/s, > 0 approaching),
@@ -39,9 +41,9 @@ static uint32_t pair_geom(const world *w, uint32_t a, uint32_t b, int32_t *closi
         return UINT32_MAX;
     }
     if (ta != 0 || tb != 0) {
-        dn += ((int64_t)w->pvn[b] * tb - (int64_t)w->pvn[a] * ta) / 1000;
-        de += ((int64_t)w->pve[b] * tb - (int64_t)w->pve[a] * ta) / 1000;
-        du += ((int64_t)w->pvu[b] * tb - (int64_t)w->pvu[a] * ta) / 1000;
+        dn += ((int64_t)w->pvn[b] * tb - (int64_t)w->pvn[a] * ta) / 1024;
+        de += ((int64_t)w->pve[b] * tb - (int64_t)w->pve[a] * ta) / 1024;
+        du += ((int64_t)w->pvu[b] * tb - (int64_t)w->pvu[a] * ta) / 1024;
     }
     r = world_isqrt((uint64_t)(dn * dn) + (uint64_t)(de * de) + (uint64_t)(du * du));
     d = r > UINT32_MAX ? UINT32_MAX : (uint32_t)r;
@@ -752,7 +754,7 @@ static void step_run(world *w, fjpool *pool, uint32_t now, uint32_t dn, uint32_t
         add_table(w, w->obs[w->ocur + k], need + on);
     w->ocur += on;
     if (w->ndlist) {
-        fj_run(pool, demand_task, &c, w->ndlist, 512);
+        fj_run(pool, demand_task, &c, w->ndlist, 64); /* a step's share is small: spread it */
         demand_apply(w, now);
     }
     if (w->nolist)
