@@ -21,7 +21,7 @@
 
 #define V2_HANDLE_MAX 0x1fffffu   /* handles are varints of at most 3 bytes */
 #define V2_STATE_MAX_RECORDS 255u
-#define V2_STATE_RECORD_MAX 80u   /* no record encodes longer */
+#define V2_STATE_RECORD_MAX 96u   /* no record encodes longer (the longest possible is 90) */
 #define V2_STATE_HEADER 5u        /* tref (4) + count (1) */
 
 /* Record header byte. */

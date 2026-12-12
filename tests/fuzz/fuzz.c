@@ -21,6 +21,9 @@
  * v2 targets: "v2msg" decodes arbitrary bytes as a v2 message (seeds: the
  * hex in the tests/fixtures/v2/messages files) and "v2fsd" translates arbitrary
  * FSD lines to v2 and back (seeds: the FSD lines of both fixture sets).
+ * "v2state" and "v2demand" decode arbitrary STATE / DEMAND datagram bodies
+ * (seeds: tests/fixtures/v2/state/bodies.tsv); whatever decodes must
+ * re-encode to exactly the same bytes (one encoding per value).
  *
  * The v2 transport targets: "v2packet" parses headers and frames (decoded
  * fields must re-encode and decode the same) and feeds the bytes as a
@@ -54,6 +57,7 @@
 #include "transport/internal.h"
 #include "transport/transport.h"
 #include "v2/packet.h"
+#include "v2/state.h"
 
 #if defined(__SANITIZE_ADDRESS__)
 #define FUZZ_SANITIZER 1
@@ -69,9 +73,13 @@ void __sanitizer_set_death_callback(void (*cb)(void));
 #define MAX_INPUT (3u * FSD_MAX_LINE + 64u)
 #define MAX_SEEDS 4096
 
-enum { T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_V2PKT, T_V2FRAMES, T_COUNT };
-static const char *const TARGET_NAMES[T_COUNT] = {"fsd",   "json",  "number",   "codec",   "noise",   "aead",
-                                                  "link",  "v2msg", "v2fsd",    "v2packet", "v2frames"};
+enum {
+    T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_V2PKT, T_V2FRAMES, T_V2STATE,
+    T_V2DEMAND, T_COUNT
+};
+static const char *const TARGET_NAMES[T_COUNT] = {"fsd",   "json",  "number",   "codec",    "noise",   "aead",
+                                                  "link",  "v2msg", "v2fsd",    "v2packet", "v2frames", "v2state",
+                                                  "v2demand"};
 
 typedef struct {
     char *p;
@@ -818,6 +826,96 @@ static void fuzz_v2msg(const char *data, size_t n)
     buf_free(&b);
 }
 
+/* ---- targets: v2 STATE and DEMAND bodies ------------------------------------- */
+
+static int hexval(int c);
+
+/* A valid baseline with the given seq for a delta record. */
+static void fz_base(const v2_state_rec *rec, v2_motion *b)
+{
+    memset(b, 0, sizeof *b);
+    b->seq = rec->base_seq;
+    b->t0 = rec->m.t0 - (uint32_t)rnd(400000);
+    b->kind = (uint8_t)rnd(4);
+    b->flags = (uint8_t)(rnd(4) == 0 ? V2_MF_ON_GROUND : 0);
+    b->lat = (uint32_t)(rnd64() % 0x80000001ull);
+    b->lon = (uint32_t)rnd64();
+    b->alt = (int32_t)rnd(1000000);
+    b->hdg = (uint16_t)rnd64();
+    b->pitch = (int16_t)(int32_t)(rnd(4096) - 2048);
+    b->bank = (int16_t)(int32_t)(rnd(8192) - 4096);
+    b->vn = (int32_t)rnd(60000) - 30000;
+    b->ve = (int32_t)rnd(60000) - 30000;
+    b->vu = (int32_t)rnd(4000) - 2000;
+    b->yaw_rate = (int32_t)rnd(20000) - 10000;
+    b->acc_along = (int32_t)rnd(1000) - 500;
+    b->acc_vert = (int32_t)rnd(1000) - 500;
+    b->roll_rate = (int32_t)rnd(40000) - 20000;
+    b->pitch_rate = (int32_t)rnd(10000) - 5000;
+    b->disc.flaps = (uint8_t)rnd(101);
+    v2_motion_canon(b);
+}
+
+static void fuzz_v2state(const char *data, size_t n)
+{
+    static uint8_t again[MAX_INPUT + V2_STATE_RECORD_MAX];
+    const uint8_t *p = (const uint8_t *)data;
+    v2_state_reader rd;
+    v2_state_writer w;
+    v2_state_rec rec;
+    int r, exact = 1;
+    if (v2_state_open(&rd, p, n) != 0) {
+        CHECK(n < V2_STATE_HEADER || p[4] == 0);
+        return;
+    }
+    v2_state_begin(&w, again, sizeof again, rd.tref);
+    while ((r = v2_state_next(&rd, &rec)) == 1) {
+        v2_motion out, base;
+        CHECK(rd.pos <= n && rec.handle <= V2_HANDLE_MAX);
+        if (!rec.delta) {
+            CHECK(v2_state_resolve(&rec, NULL, NULL, &out) == 0 && v2_motion_valid(&out));
+            CHECK(v2_state_put_full(&w, rec.handle, &rec.m, rec.has_disc) == 0);
+            continue;
+        }
+        CHECK(rec.base_seq != rec.m.seq);
+        fz_base(&rec, &base);
+        CHECK(v2_state_resolve(&rec, NULL, NULL, &out) == -1);
+        if (v2_state_resolve(&rec, &base, NULL, &out) != 0) {
+            exact = 0; /* this baseline puts the result out of range */
+            continue;
+        }
+        CHECK(v2_motion_valid(&out) && out.seq == rec.m.seq && out.t0 == rec.m.t0);
+        CHECK(v2_state_put_delta(&w, rec.handle, &out, &base, rec.has_disc) == 0);
+    }
+    CHECK(r == 0 || r == -1);
+    if (r == 0 && exact) {
+        g_accept[T_V2STATE]++;
+        CHECK(v2_state_end(&w) == n && memcmp(again, p, n) == 0);
+    }
+}
+
+static void fuzz_v2demand(const char *data, size_t n)
+{
+    static uint8_t again[MAX_INPUT + V2_DEMAND_RECORD_MAX];
+    const uint8_t *p = (const uint8_t *)data;
+    v2_demand_reader rd;
+    v2_demand_writer w;
+    v2_demand d;
+    uint32_t h;
+    int r;
+    if (v2_demand_open(&rd, p, n) != 0)
+        return;
+    v2_demand_begin(&w, again, sizeof again);
+    while ((r = v2_demand_next(&rd, &h, &d)) == 1) {
+        CHECK(v2_demand_valid(&d) && h <= V2_HANDLE_MAX);
+        CHECK(v2_demand_put(&w, h, &d) == 0);
+    }
+    if (r == 0) {
+        g_accept[T_V2DEMAND]++;
+        CHECK(v2_demand_end(&w) == n && memcmp(again, p, n) == 0);
+    }
+}
+
 static int fz_canonical(fsd_type t)
 {
     switch (t) {
@@ -1283,6 +1381,27 @@ static void load_v2(const char *path)
     fclose(fp);
 }
 
+/* STATE/DEMAND body fixtures (tests/fixtures/v2/state): name, state|demand, hex body. */
+static void load_v2_bodies(const char *path)
+{
+    char line[8192], body[4096];
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        fprintf(stderr, "fuzz: cannot open %s\n", path);
+        exit(2);
+    }
+    while (fgets(line, sizeof line, fp) != NULL) {
+        char *t1 = strchr(line, '\t'), *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        size_t bn = 0;
+        if (line[0] == '#' || t2 == NULL)
+            continue;
+        for (t2++; hexval(t2[0]) >= 0 && hexval(t2[1]) >= 0 && bn < sizeof body; t2 += 2)
+            body[bn++] = (char)(hexval(t2[0]) * 16 + hexval(t2[1]));
+        add_seed(strncmp(t1 + 1, "demand", 6) == 0 ? T_V2DEMAND : T_V2STATE, body, bn);
+    }
+    fclose(fp);
+}
+
 static void builtin_seeds(void)
 {
     static const char *const json[] = {
@@ -1328,6 +1447,10 @@ static void builtin_seeds(void)
     }
     add_seed(T_V2MSG, "\x18\x00\x00\x00\x00\x00\x00\x00\x01\x02\x01x", 12);
     add_seed(T_V2MSG, "\x60\x01\x02", 3);
+    /* one parked full record, one empty delta; one tier-A demand */
+    add_seed(T_V2STATE, "\x40\x42\x0f\x00\x02\x01\x10\x01\x00\x27\xf0\xd8\x3a\x5d\x35\xab\x85\xcb\xb0\x04\x00"
+                        "\x00\x40\x00\x00\x01\x14\x02\x00\x01\x00\x00", 32);
+    add_seed(T_V2DEMAND, "\x01\x01\x01\x00\x00\x00\xb0\xea\x01\x28\xa1\x03\xb0\x0b\x1e\x98\x75", 17);
     add_seed_cstr(T_V2FSD, "#TMN1:N2:caf\xe9");
     v2_seeds();
 }
@@ -1439,6 +1562,8 @@ static void run_target(int target, const char *p, size_t n)
     case T_V2FSD: fuzz_v2fsd(p, n); break;
     case T_V2PKT: fuzz_v2packet(p, n); break;
     case T_V2FRAMES: fuzz_v2frames(p, n); break;
+    case T_V2STATE: fuzz_v2state(p, n); break;
+    case T_V2DEMAND: fuzz_v2demand(p, n); break;
     default: fuzz_codec(p, n); break;
     }
 }
@@ -1460,7 +1585,8 @@ static int replay(const char *target, const char *path)
         if (strcmp(target, TARGET_NAMES[t]) == 0)
             break;
     if (fp == NULL || t == T_COUNT) {
-        fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link|v2msg|v2fsd|v2packet|v2frames <file>\n");
+        fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link|v2msg|v2fsd|v2packet|v2frames|"
+                        "v2state|v2demand <file>\n");
         if (fp)
             fclose(fp);
         return 2;
@@ -1509,6 +1635,8 @@ int main(int argc, char **argv)
             size_t len = strlen(argv[i]);
             if (len > 4 && strcmp(argv[i] + len - 4, ".txt") == 0)
                 load_v2(argv[i]);
+            else if (strstr(argv[i], "v2/state/") != NULL)
+                load_v2_bodies(argv[i]);
             else
                 load_tsv(argv[i]);
         }
