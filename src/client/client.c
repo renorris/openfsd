@@ -502,10 +502,22 @@ static void connect_now(v2c *c, uint64_t now)
     c->state = C_CONNECTING;
 }
 
+/* A delay of d scaled by a random factor in [0.5, 1.5): clients dropped
+ * together (a server restart) must not come back together. */
+static uint64_t jitter(v2c *c, uint64_t d)
+{
+    uint32_t r = 0;
+    if (c->cfg.random)
+        c->cfg.random(c->cfg.random_ud, &r, sizeof r);
+    else
+        (void)crypto_random(&r, sizeof r);
+    return d / 2u + (uint64_t)((double)d * ((double)r / 4294967296.0));
+}
+
 static void schedule_retry(v2c *c, uint64_t now)
 {
     c->state = C_WAIT;
-    c->retry_at = now + c->retry_us;
+    c->retry_at = now + jitter(c, c->retry_us);
     c->retry_us *= 2u;
     if (c->retry_us > c->cfg.reconnect_max_us)
         c->retry_us = c->cfg.reconnect_max_us;

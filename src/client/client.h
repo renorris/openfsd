@@ -119,7 +119,8 @@ typedef struct {
     uint32_t client_version;
     /* behaviour */
     int reconnect;             /* resume after a drop (1) */
-    uint64_t reconnect_min_us; /* first retry delay (500 ms), doubling */
+    uint64_t reconnect_min_us; /* first retry delay (500 ms), doubling; each delay is
+                                * randomized by +-50% so clients dropped together spread out */
     uint64_t reconnect_max_us; /* (8 s) */
     size_t max_aircraft;       /* view size limit (8192); further binds are ignored */
     /* endpoint: shared (on_event = v2c_dispatch), or NULL for an own one */
