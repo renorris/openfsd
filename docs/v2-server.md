@@ -52,7 +52,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database | the static key, created if missing |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
-| `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
+| `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` per handshake thread (`2000` on 8 CPUs), `500` on one CPU | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
 | `--p2p on\|off` | `OPENFSD_P2P` | `on` | server-vetted peer to peer between users who both opt in ([p2p.md](p2p.md)) |
 | `--p2p-range-nm N` | `OPENFSD_P2P_RANGE_NM` | `5` | close range for a peering ticket, 0.5–50 nm |
 | `--p2p-peers N` | `OPENFSD_P2P_PEERS` | `8` | direct peers per session, 1–16 |
@@ -161,12 +161,73 @@ On a node of a cluster (see [clustering](clustering.md)), the v2 server uses the
 Single-use tokens are tracked per node, so a stolen token could be replayed once on each node
 within its 2-minute lifetime.
 
+## Capacity
+
+One process serves every v2 client of a server. Its threads:
+
+| Thread | Count (8 CPUs) | Work |
+|---|---|---|
+| Loop | 1 | every received datagram (decrypt, acknowledgements, timers, sessions, messages), the interest pass's serial parts, committing handshakes, building the datagrams it sends |
+| Snapshot (fork-join) | CPUs − 1, at most 7, besides the loop thread | the interest pass and the 30 Hz snapshot builds, and the system calls that read and write the UDP sockets; the loop thread waits while they run |
+| Handshake | half the CPUs, 1–4 (none on one CPU) | the X25519 work of new connections |
+
+The loop thread is the limit. When it falls behind, the server protects the sessions it has:
+
+- New connections queue for the handshake threads (128 per thread). Past that, and while the
+  receive queues stay more than a quarter full, new INITIALs are dropped without an answer; the
+  clients retry with backoff (300 ms doubling to 2 s, ±25 %, then the next server; reconnects 0.5 s
+  doubling to 8 s, ±50 %). Established connections are never shed.
+- `--v2-handshakes-per-s` caps new connections for everyone together.
+- The kernel drops datagrams when a receive queue is full. Lost snapshots are replaced by newer
+  state; lost reliable messages are resent.
+
+### Measured
+
+On a test rig: the server on an 8-vCPU, 8 GiB virtual machine (virtio NIC, `net.core.rmem_max`
+64 MiB), clients simulated with `tests/bench/bench_v2load.c` from a second machine, logins
+ramped at 1,000 per second, aircraft at 5 Hz, controllers 1 %.
+
+| Scenario | Before (one thread for everything) | Now: sessions held | Interest pass |
+|---|---|---|---|
+| global: pilots spread over the world's airports and routes | collapse at 18–26k (down to 11k) | 57k, no session lost; 69k with a 2 s keepalive | 130–150 ms |
+| event: 1,300 at one airport, the rest global | 15k held (not pushed further) | 36k | 300 ms |
+| parked: 70 % on the ground at hubs | collapse at about 20k | 36k | 110 ms |
+
+At 57k (global), per session: 1.7 datagrams per second each way (mostly the 1 s keepalive),
+about 90 B/s sent, and 20 KB of memory (the process held 1.2 GiB). The process used 2.6–3
+CPUs; the loop thread was busy 90 % of the time. Past that point new logins wait: while the
+receive queues stay full, new handshakes are shed and the clients back off, and the sessions
+already up keep working.
+
+What limits it: the loop thread handles every datagram (about 100k a second each way at
+57k), and the interest pass stops it for its 100–300 ms once a second, which fills the
+receive queues. Not reached: 100k sessions on this machine.
+
+A small server (a quota of one CPU and 512 MiB, 50 clients) uses under 1 % of a CPU and 8 MiB
+resident; idle, 0.2 % and 6.3 MiB.
+
+### Tuning
+
+- **`net.core.rmem_max`.** The server asks for 16 MiB of receive buffer per socket so that a
+  long tick or interest pass (up to about 200 ms at 50k clients) does not overflow the queue. An
+  unprivileged process gets at most `net.core.rmem_max`, often 208 KiB by default: raise it, for
+  example `sysctl -w net.core.rmem_max=67108864`. The kernel counts each small datagram as a
+  few KiB, and memory is used only while datagrams wait.
+- **Receive sockets.** On Linux the port is a group of `SO_REUSEPORT` sockets (half the CPUs, at
+  most 16); the kernel spreads clients over them by address, and the snapshot threads read and
+  write them in parallel. Elsewhere there is one socket.
+- **Handshake rate.** Raise `--v2-handshakes-per-s` only if the handshake threads stay idle
+  during a reconnect storm (`openfsd_v2_handshakes_pending` near 0 while clients wait).
+- `/readyz` and `/metrics` show the tick, build and pass times: a pass near the pass period
+  (1 s) or ticks above 100 ms mean the box is near its limit.
+
 ## Operations
 
 - `/readyz` includes a `v2` object: sessions, connections, packets and bytes per second, the
   last snapshot build time, and resumes.
 - `/metrics` has `openfsd_v2_*` series: sessions by role, logins, failures, resumes, abuse
-  disconnects, packets, bytes, STATE records, tick and build times, and visible pairs.
+  disconnects, packets, bytes, STATE records, tick and build times, visible pairs, and the
+  handshake and receive overload counters ([capacity](#capacity)).
 - Peer to peer ([p2p.md](p2p.md)): `openfsd_v2_p2p_*` series count tickets, direct pairs,
   revocations, refusals and spot-check mismatches.
 - Abuse handling: messages are rate-limited per session, label searches and label changes have

@@ -56,6 +56,7 @@ typedef struct noise_handshake {
     int step;  /* 0: message 1 next, 1: message 2 next, 2: complete, -1: failed */
     int has_key;
     int e_set; /* ephemeral given by noise_ik_set_ephemeral */
+    int prepared; /* responder: message 2's key work done (noise_ik_write_prepare) */
 } noise_handshake;
 
 /* Fresh X25519 key pair from the OS CSPRNG. 0 ok, -1 if no randomness. */
@@ -78,6 +79,14 @@ void noise_ik_set_ephemeral(noise_handshake *hs, const noise_keypair *e);
  * must not overlap. */
 int noise_ik_write_message(noise_handshake *hs, const uint8_t *payload, size_t len, uint8_t *out, size_t cap,
                            size_t *out_len);
+/* Responder, after reading message 1: do message 2's key work now (its
+ * ephemeral and the ee and se DH, three X25519 operations), so that the
+ * noise_ik_write_message that follows only encrypts the payload. Lets a
+ * server run the expensive part on a worker thread before it knows its
+ * reply. The message is byte for byte the same either way. 0 ok, -1 on a
+ * wrong step or role (handshake unchanged) or a DH failure (wiped). */
+int noise_ik_write_prepare(noise_handshake *hs);
+
 /* Read the next handshake message (responder: message 1, initiator: message
  * 2); its payload goes to `payload` (cap >= len - overhead). msg and payload
  * must not overlap. On failure the payload buffer holds no plaintext. */

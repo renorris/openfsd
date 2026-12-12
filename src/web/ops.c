@@ -263,6 +263,15 @@ static void render_v2(web *w, buf *b)
                   v.p2p_mismatches);
     prom_counter1(b, "openfsd_v2_p2p_device_keys_total", "Device keys registered (proof checked).",
                   v.p2p_device_keys);
+    prom_gauge1(b, "openfsd_v2_handshake_threads", "Threads for the key work of new connections.", v.hs_threads);
+    prom_gauge1(b, "openfsd_v2_handshakes_pending", "New connections waiting for their key work.", (double)v.hs_pending);
+    prom_counter1(b, "openfsd_v2_handshakes_shed_total",
+                  "INITIALs dropped unanswered: handshake rate, queue full, or receive backlog.", v.hs_shed);
+    prom_counter1(b, "openfsd_v2_receive_overload_total",
+                  "Receive passes that found the queues filling (new handshakes shed for a while).", v.rx_busy);
+    prom_counter1(b, "openfsd_v2_receive_kernel_drops_total",
+                  "Datagrams the kernel dropped because a receive queue was full (Linux).", v.rx_kernel_drops);
+    prom_gauge1(b, "openfsd_v2_receive_sockets", "UDP sockets the v2 port is read from.", v.rx_sockets);
 }
 
 static void render_http(web *w, buf *b)

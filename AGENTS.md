@@ -71,9 +71,9 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 - One event-loop thread owns all session and registry state and the event loop. Worker threads touch
   only their job struct and hand results back through the loop's wakeup queue. No locks around the
   registry.
-- The one exception is snapshot build and send, and it is fork-join (`src/net/fjpool.c`): the loop
-  thread hands threads disjoint work, does its own share, and waits for all of them before it touches
-  any session again. Nothing else runs while they are out.
+- The one exception is fork-join (`src/net/fjpool.c`): the loop thread hands threads disjoint work,
+  does its own share, and waits for all of them before it touches any session again. Nothing else runs
+  while they are out. It is used for exactly these:
   - Socket writes (`src/net/sendpool.c`): inside a flush, write threads get disjoint `send_item`s
     (socket, pointer, length), read only the queued bytes and write only the item's result; the loop
     thread books the results, then closes or re-arms sessions (a close broadcasts, which grows other
@@ -83,6 +83,13 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
     slots, thread-local packet buffers, per-connection packet builds with `tp_conn_packet_begin_mt`);
     the loop thread still owns all mutable state, applies the results after the join and settles the
     connections.
+  - v2 socket reads and writes (`tp_driver_shard_rx` in `src/transport/driver.c`): the server's port
+    is a group of `SO_REUSEPORT` sockets, one task per socket. Reading, a task runs `recvmmsg` on its
+    socket into that socket's own buffers and writes only its count; after the join the loop thread
+    hands every datagram to the endpoint itself (one client's datagrams arrive on one socket, so they
+    keep their order). Writing, the loop thread first builds and encrypts the datagrams and gives each
+    address to one socket; a task runs `sendmmsg` on its share and writes only how many went. The
+    tasks never see the endpoint, its connections or sessions.
   Never give these threads anything else.
 - A cluster group (`src/cluster/group.c`) runs on a thread of its own with its own loop, Raft node,
   transport endpoint and state machine; nothing else touches them. Other threads call `group.h`, which
@@ -91,7 +98,9 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
   metrics and the token keys are copies published under that mutex.
 - The v2 transport is loop-thread state like sessions: an endpoint and its connections belong to the thread
   that owns the loop, take time as an argument, and never touch sockets; `transport/driver.c` moves the
-  datagrams. It adds no threads.
+  datagrams. A server's handshake key work (`tp_hs_job`: copies of the static key and the INITIAL's bytes,
+  room for the result; the worker touches nothing else) may run on a worker pool; the result comes back through the
+  wakeup queue and the loop thread commits it (`tp_endpoint_handshake_done`).
 - A slow client must never block the loop: sends append to a bounded per-client output buffer, and
   overflow disconnects that client.
 - Log with `log_*`; no `printf` outside `main.c` and tests.

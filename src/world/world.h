@@ -277,6 +277,12 @@ typedef struct {
 unsigned world_build_obs(const world *w, uint32_t obs_slot, uint32_t now, const world_sink *sink);
 /* 1 if observer obs_slot has a tier bucket due at now (cheap). */
 int world_obs_due(const world *w, uint32_t obs_slot, uint32_t now);
+/* Every observer with a tier bucket due at now, in slot order: what the
+ * owner builds this tick. A scan of one word per slot (each observer's next
+ * due time is kept as its table and scans change), so the loop thread's
+ * share of a tick does not touch the observers that are not due. *slots is
+ * valid until the next call. Loop thread, outside the builders. */
+size_t world_due(world *w, uint32_t now, const uint32_t **slots);
 
 /* Datagram outcome for an observer (loop thread, from the transport's
  * DGRAM_ACKED / DGRAM_LOST events). */

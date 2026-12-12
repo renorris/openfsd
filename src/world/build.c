@@ -177,6 +177,44 @@ uint32_t world_tier_period_ms(const world_ent *obs, unsigned t)
     return (1000000u + mhz - 1u) / mhz;
 }
 
+void world_obs_redue(const world *w, uint32_t slot)
+{
+    const world_obs *o = w->e[slot].obs;
+    uint32_t due = 0;
+    unsigned t;
+    uint8_t on = 0;
+    if (o != NULL && !(w->e[slot].flags & WE_DYING)) {
+        for (t = 0; t < WORLD_TIERS; t++) {
+            if (o->nb[t] == 0)
+                continue;
+            if (!on || v2_time_diff(o->next_scan[t], due) < 0)
+                due = o->next_scan[t];
+            on = 1;
+        }
+    }
+    w->odue[slot] = due;
+    w->odue_on[slot] = on;
+}
+
+size_t world_due(world *w, uint32_t now, const uint32_t **slots)
+{
+    uint32_t s, n = 0;
+    if (w->duelist_cap < w->used) {
+        uint32_t *nl = realloc(w->duelist, w->cap * sizeof *nl);
+        if (nl == NULL) {
+            *slots = w->duelist;
+            return 0;
+        }
+        w->duelist = nl;
+        w->duelist_cap = w->cap;
+    }
+    for (s = 0; s < w->used; s++)
+        if (w->odue_on[s] && v2_time_diff(now, w->odue[s]) >= 0)
+            w->duelist[n++] = s;
+    *slots = w->duelist;
+    return n;
+}
+
 int world_obs_due(const world *w, uint32_t obs_slot, uint32_t now)
 {
     const world_obs *o;
@@ -325,8 +363,11 @@ unsigned world_build_obs(const world *w, uint32_t obs_slot, uint32_t now, const 
             o->next_scan[t] = now + period - period / 4u;
         }
     }
-    if (due == 0)
+    if (due == 0) {
+        world_obs_redue(w, obs_slot);
         return 0;
+    }
+    world_obs_redue(w, obs_slot);
     ring_fit(o);
     b.sink = sink;
     b.open = b.stop = 0;
