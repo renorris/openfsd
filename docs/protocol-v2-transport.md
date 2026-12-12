@@ -211,8 +211,11 @@ The client, on a valid HANDSHAKE, is established. It MUST then send a short pack
 a PING and a TIME_REQUEST). The server becomes established on the first short packet that
 authenticates (key confirmation); only then does the application see the connection.
 
-**Retransmission.** The client resends its INITIAL every 300 ms until it gets a HANDSHAKE; the server
-resends the HANDSHAKE whenever the same INITIAL arrives again.
+**Retransmission.** The client resends its INITIAL until it gets a HANDSHAKE, first after 300 ms,
+then doubling the delay up to 2 s, each delay randomized by ±25%. The delay keeps growing across
+failovers and starts over at 300 ms once a handshake completes, so a crowd of clients reconnecting
+together cannot flood a busy server. The server resends the HANDSHAKE whenever the same INITIAL
+arrives again.
 
 ## Frames
 

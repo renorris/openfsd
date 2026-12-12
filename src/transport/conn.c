@@ -8,7 +8,9 @@
 #include "transport/internal.h"
 
 #define DEFAULT_RTT_US 100000u
-#define HS_RETRANSMIT_US 300000u
+#define HS_RETRANSMIT_US 300000u     /* first INITIAL retransmit */
+#define HS_RETRANSMIT_MAX_US 2000000u /* doubling up to this, kept across failovers until one
+                                       * succeeds, so a crowd of clients cannot flood a busy server */
 #define TIME_BURST 8u
 #define TIME_BURST_US 250000u
 #define PTO_MAX_SHIFT 6u
@@ -1573,8 +1575,14 @@ size_t conn_produce(tp_conn *c, uint64_t now, uint8_t *out, size_t cap, tp_addr 
     case CS_CLIENT_INITIAL:
         if (c->hs_send_now || now >= c->hs_next_send) {
             size_t n = ep_client_initial(c, now, out, cap);
+            uint16_t r = 0;
+            if (c->hs_rto == 0)
+                c->hs_rto = HS_RETRANSMIT_US;
+            ep_random(c->ep, &r, sizeof r);
             c->hs_send_now = 0;
-            c->hs_next_send = now + HS_RETRANSMIT_US;
+            /* the delay, randomized by +-25% */
+            c->hs_next_send = now + c->hs_rto * 3u / 4u + (c->hs_rto / 2u) * r / 65536u;
+            c->hs_rto = c->hs_rto * 2u > HS_RETRANSMIT_MAX_US ? HS_RETRANSMIT_MAX_US : c->hs_rto * 2u;
             if (n) {
                 *to = c->addr;
                 c->last_tx = now;

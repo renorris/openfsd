@@ -704,6 +704,7 @@ static void client_handshake(tp_conn *c, uint64_t now, const v2_header *h)
     c->remote_cid = load_be64(pl);
     memcpy(c->remote_static, c->servers[c->server_idx].pub, 32);
     c->state = CS_ESTABLISHED;
+    c->hs_rto = 0; /* a later failover starts its handshake at the fast rate */
     c->last_rx = now;
     c->ping_pending = 1;
     c->time_next_req = now;

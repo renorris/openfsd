@@ -225,6 +225,7 @@ struct tp_conn {
     size_t token_len;
     unsigned retries;
     uint64_t hs_next_send;
+    uint64_t hs_rto;        /* client: next INITIAL retransmit delay; 0 = start over */
     int hs_send_now;
     int in_eph_tab;
     uint8_t eph[32]; /* server: client's ephemeral, for duplicate INITIALs */
