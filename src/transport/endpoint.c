@@ -102,6 +102,30 @@ typedef uint64_t (*key_fn)(const tp_conn *c);
 static uint64_t key_cid(const tp_conn *c) { return c->local_cid; }
 static uint64_t key_eph(const tp_conn *c) { return load_be64(c->eph); }
 
+/* A message 1 can be replayed by anyone who saw it, from a spoofed address
+ * with the cookie it carried. While its connection lives, the ephemeral
+ * table catches that; afterwards this ring does, for as long as the cookie
+ * could still be valid (unless more than TP_RETIRED connections end in that
+ * time). */
+static uint64_t retired_key(const tp_endpoint *ep, const uint8_t eph[32])
+{
+    uint64_t k = mix64(load_be64(eph) ^ ep->hash_key[1]) ^ load_be64(eph + 8);
+    return k ? k : 1;
+}
+
+static int retired_seen(const tp_endpoint *ep, const uint8_t eph[32])
+{
+    uint64_t k;
+    size_t i;
+    if (ep->retired == NULL)
+        return 0;
+    k = retired_key(ep, eph);
+    for (i = 0; i < TP_RETIRED; i++)
+        if (ep->retired[i] == k)
+            return 1;
+    return 0;
+}
+
 static size_t home(const tp_endpoint *ep, uint64_t k) { return (size_t)(mix64(k ^ ep->hash_key[0]) & (ep->tab_cap - 1u)); }
 
 static void tab_insert(tp_endpoint *ep, tp_conn **tab, key_fn kf, tp_conn *c)
@@ -318,6 +342,10 @@ void ep_kill(tp_conn *c)
     if (c->in_eph_tab) {
         tab_remove(ep, ep->eph_tab, key_eph, c);
         c->in_eph_tab = 0;
+        if (ep->retired != NULL) {
+            ep->retired[ep->retired_pos] = retired_key(ep, c->eph);
+            ep->retired_pos = (ep->retired_pos + 1u) % TP_RETIRED;
+        }
     }
     if (c->half_open) {
         c->half_open = 0;
@@ -461,7 +489,9 @@ tp_endpoint *tp_endpoint_new(const tp_config *cfg, uint64_t now)
     ep->eph_tab = calloc(cap, sizeof *ep->eph_tab);
     ep->ipcap = cfg->accept_incoming ? 4096u : 0u;
     ep->iptab = ep->ipcap ? calloc(ep->ipcap, sizeof *ep->iptab) : NULL;
-    if (ep->cid_tab == NULL || ep->eph_tab == NULL || (ep->ipcap && ep->iptab == NULL)) {
+    ep->retired = cfg->accept_incoming ? calloc(TP_RETIRED, sizeof *ep->retired) : NULL;
+    if (ep->cid_tab == NULL || ep->eph_tab == NULL || (ep->ipcap && ep->iptab == NULL) ||
+        (cfg->accept_incoming && ep->retired == NULL)) {
         tp_endpoint_free(ep);
         return NULL;
     }
@@ -489,6 +519,7 @@ void tp_endpoint_free(tp_endpoint *ep)
     free(ep->eph_tab);
     free(ep->heap);
     free(ep->iptab);
+    free(ep->retired);
     crypto_wipe_mem(ep->ck_secret, sizeof ep->ck_secret);
     crypto_wipe_mem(&ep->cfg.static_key, sizeof ep->cfg.static_key);
     free(ep);
@@ -716,6 +747,10 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
         } else {
             ep->st.rx_replayed++;
         }
+        return;
+    }
+    if (retired_seen(ep, h->body)) {
+        ep->st.rx_replayed++;
         return;
     }
     if (ep->nconns >= ep->cfg.max_conns || ep->nhalf >= ep->cfg.max_half_open) {

@@ -244,6 +244,7 @@ struct tp_conn {
 
 /* ---- endpoint ------------------------------------------------------------------ */
 
+#define TP_RETIRED 4096u /* ephemerals of ended connections, for INITIAL replays */
 #define TP_STATELESS_Q 64u
 #define TP_STATELESS_MAX 96u
 
@@ -277,6 +278,8 @@ struct tp_endpoint {
     tp_ipslot *iptab;
     size_t ipcap;
     uint64_t hash_key[2];
+    uint64_t *retired; /* keyed hashes of retired client ephemerals (server role) */
+    size_t retired_pos;
     tp_endpoint_stats st;
 };
 

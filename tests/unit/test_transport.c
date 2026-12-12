@@ -660,6 +660,22 @@ static void test_replay(void)
     T_ASSERT(after.rx_replayed > before.rx_replayed);
     /* replays never reach the AEAD: rejected on the packet number alone */
     T_EQ_INT(after.aead_opens, before.aead_opens);
+    T_CASE("a replayed INITIAL after its connection ended creates nothing");
+    tp_conn_close(p.cc, 0, NULL);
+    p.nc->out.down = p.ns->out.down = 0;
+    sim_run(&p.s, p.s.now + 2 * SEC, NULL, NULL);
+    tp_endpoint_get_stats(p.srv, &before);
+    T_EQ_INT(before.conns, 0);
+    for (i = 0; i < cap->n; i++)
+        if (cap->len[i] == V2_INITIAL_SIZE)
+            sim_inject(&p.s, &cap->src[i], &cap->dst[i], cap->pkt[i], cap->len[i], 1 * MS);
+    sim_run(&p.s, p.s.now + 100 * MS, NULL, NULL);
+    tp_endpoint_get_stats(p.srv, &after);
+    T_EQ_INT(after.conns, 0);
+    T_EQ_INT(after.half_open, 0);
+    T_EQ_INT(after.handshakes_started, before.handshakes_started);
+    T_ASSERT(after.rx_replayed > before.rx_replayed);
+    T_EQ_INT(p.sa.accepts, 1);
     for (i = 0; i < cap->n; i++)
         free(cap->pkt[i]);
     free(cap);
