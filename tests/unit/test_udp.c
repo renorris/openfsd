@@ -138,6 +138,213 @@ static void test_sockets(void)
     udp_close(&b);
 }
 
+/* Receive until n datagrams arrived or 2 s passed, asking for at most `per`
+ * per call (so a batch can be smaller than what is waiting). */
+static int recv_n(udp_sock *u, udp_msg *m, int n, int per)
+{
+    long long until = loop_now_ms() + 2000;
+    int got = 0;
+    while (got < n && loop_now_ms() < until) {
+        int want = n - got < per ? n - got : per;
+        int r = udp_recv_batch(u, m + got, want);
+        if (r < 0)
+            return -1;
+        if (r > want)
+            return -2;
+        got += r;
+    }
+    return got;
+}
+
+#define MANY (3 * UDP_BATCH + 5)
+
+static void test_batches(void)
+{
+    static uint8_t out[MANY][32], in[MANY][64], big[2000];
+    static udp_msg m[MANY], r[MANY];
+    udp_sock a, b, d6, e6;
+    udp_addr to;
+    int i, got, ok;
+
+    T_CASE("udp: more datagrams than one batch, received in order across calls");
+    T_EQ_INT(udp_open(&a, "127.0.0.1", 0, 0), 0);
+    T_EQ_INT(udp_open(&b, "127.0.0.1", 0, 0), 0);
+    udp_addr_parse(&to, "127.0.0.1", udp_local_port(&b));
+    for (i = 0; i < MANY; i++) {
+        memset(out[i], 0, sizeof out[i]);
+        out[i][0] = (uint8_t)i;
+        m[i].buf = out[i];
+        m[i].len = 1 + (size_t)(i % 31);
+        m[i].addr = to;
+        r[i].buf = in[i];
+        r[i].cap = sizeof in[i];
+    }
+    /* more than UDP_BATCH in one call: the call moves at most UDP_BATCH */
+    got = 0;
+    while (got < MANY) {
+        int s = udp_send_batch(&a, m + got, MANY - got);
+        if (s <= 0)
+            break;
+        T_ASSERT(s <= MANY - got);
+        got += s;
+    }
+    T_EQ_INT(got, MANY);
+    T_EQ_INT(udp_recv_batch(&b, r, MANY), UDP_BATCH); /* n is capped at UDP_BATCH */
+    got = UDP_BATCH + recv_n(&b, r + UDP_BATCH, MANY - UDP_BATCH, 7);
+    T_EQ_INT(got, MANY);
+    ok = 1;
+    for (i = 0; i < got; i++)
+        if (r[i].len != 1 + (size_t)(i % 31) || r[i].buf[0] != (uint8_t)i || r[i].addr.port != udp_local_port(&a))
+            ok = 0;
+    T_ASSERT(ok);
+    T_EQ_INT(udp_recv_batch(&b, r, UDP_BATCH), 0); /* drained: no block */
+    T_EQ_INT(udp_recv_batch(&b, r, 0), 0);
+
+    T_CASE("udp: a datagram longer than the buffer is dropped, its neighbours kept");
+    memset(big, 0xab, sizeof big);
+    for (i = 0; i < 6; i++) {
+        m[i].buf = i == 1 || i == 4 ? big : out[i];
+        m[i].len = i == 1 || i == 4 ? sizeof big : 3;
+        out[i][0] = (uint8_t)(100 + i);
+        r[i].cap = sizeof in[i];
+    }
+    T_EQ_INT(udp_send_batch(&a, m, 6), 6);
+    got = recv_n(&b, r, 4, UDP_BATCH);
+    T_EQ_INT(got, 4);
+    if (got == 4) {
+        T_EQ_INT(r[0].buf[0], 100);
+        T_EQ_INT(r[1].buf[0], 102);
+        T_EQ_INT(r[2].buf[0], 103);
+        T_EQ_INT(r[3].buf[0], 105);
+        T_EQ_INT(r[3].len, 3);
+        T_ASSERT(r[1].buf == in[1]); /* the bytes moved into the caller's slots */
+    }
+    /* a datagram exactly the buffer size is kept */
+    m[0].buf = big;
+    m[0].len = sizeof in[0];
+    T_EQ_INT(udp_send_batch(&a, m, 1), 1);
+    T_EQ_INT(recv_n(&b, r, 1, 1), 1);
+    T_EQ_INT(r[0].len, sizeof in[0]);
+    T_EQ_INT(udp_recv_batch(&b, r, UDP_BATCH), 0);
+
+    T_CASE("udp: a send that fails mid-batch drops that datagram and sends the rest");
+    {
+        static uint8_t huge[70000]; /* over the IPv4 UDP maximum: EMSGSIZE */
+        for (i = 0; i < 6; i++) {
+            m[i].buf = out[i];
+            m[i].len = 2;
+            m[i].addr = to;
+            out[i][0] = (uint8_t)(50 + i);
+        }
+        m[2].buf = huge;
+        m[2].len = sizeof huge;
+        udp_addr_parse(&m[4].addr, "::1", 9); /* unreachable from an IPv4 socket */
+        T_EQ_INT(udp_send_batch(&a, m, 6), 6);
+        got = recv_n(&b, r, 4, UDP_BATCH);
+        T_EQ_INT(got, 4);
+        if (got == 4) {
+            T_EQ_INT(r[0].buf[0], 50);
+            T_EQ_INT(r[1].buf[0], 51);
+            T_EQ_INT(r[2].buf[0], 53);
+            T_EQ_INT(r[3].buf[0], 55);
+        }
+        T_EQ_INT(udp_send_batch(&a, m, 0), 0);
+    }
+
+    T_CASE("udp: one dual-stack batch mixes IPv4 and IPv6 sources");
+    if (udp_open(&d6, "::", 0, 0) == 0) {
+        if (udp_open(&e6, "::1", 0, UDP_V6ONLY) == 0) {
+            int v4 = 0, v6 = 0;
+            for (i = 0; i < 2 * UDP_BATCH; i++) {
+                udp_sock *from = i % 2 ? &e6 : &a;
+                m[0].buf = out[0];
+                m[0].len = 1;
+                udp_addr_parse(&m[0].addr, i % 2 ? "::1" : "127.0.0.1", udp_local_port(&d6));
+                T_EQ_INT(udp_send_batch(from, m, 1), 1);
+            }
+            got = recv_n(&d6, r, 2 * UDP_BATCH, UDP_BATCH);
+            T_EQ_INT(got, 2 * UDP_BATCH);
+            for (i = 0; i < got; i++) {
+                if (r[i].addr.family == 4 && r[i].addr.port == udp_local_port(&a) && r[i].addr.ip[0] == 127)
+                    v4++;
+                else if (r[i].addr.family == 6 && r[i].addr.port == udp_local_port(&e6) && r[i].addr.ip[15] == 1)
+                    v6++;
+            }
+            T_EQ_INT(v4, UDP_BATCH);
+            T_EQ_INT(v6, UDP_BATCH);
+            /* replies to both families leave through the dual-stack socket */
+            for (i = 0; i < 2; i++) {
+                m[i].buf = out[i];
+                m[i].len = 1;
+            }
+            udp_addr_parse(&m[0].addr, "127.0.0.1", udp_local_port(&a));
+            udp_addr_parse(&m[1].addr, "::1", udp_local_port(&e6));
+            T_EQ_INT(udp_send_batch(&d6, m, 2), 2);
+            T_EQ_INT(recv_n(&a, r, 1, 1), 1);
+            T_EQ_INT(recv_n(&e6, r, 1, 1), 1);
+            udp_close(&e6);
+        }
+        udp_close(&d6);
+    }
+
+#ifndef _WIN32
+    T_CASE("udp: SO_REUSEPORT sockets together receive everything sent to the port");
+    {
+        udp_sock rs[4], src[16];
+        int per[4], total = 0, spread = 0, j;
+        T_EQ_INT(udp_open(&rs[0], "127.0.0.1", 0, UDP_REUSEPORT), 0);
+        for (j = 1; j < 4; j++)
+            T_EQ_INT(udp_open(&rs[j], "127.0.0.1", udp_local_port(&rs[0]), UDP_REUSEPORT), 0);
+        udp_addr_parse(&to, "127.0.0.1", udp_local_port(&rs[0]));
+        for (j = 0; j < 16; j++) {
+            T_EQ_INT(udp_open(&src[j], "127.0.0.1", 0, 0), 0);
+            for (i = 0; i < 4; i++) {
+                m[i].buf = out[i];
+                m[i].len = 4;
+                m[i].addr = to;
+            }
+            T_EQ_INT(udp_send_batch(&src[j], m, 4), 4);
+        }
+        {
+            long long until = loop_now_ms() + 2000;
+            memset(per, 0, sizeof per);
+            while (total < 64 && loop_now_ms() < until)
+                for (j = 0; j < 4; j++) {
+                    int k = udp_recv_batch(&rs[j], r, UDP_BATCH);
+                    if (k > 0) {
+                        per[j] += k;
+                        total += k;
+                    }
+                }
+        }
+        T_EQ_INT(total, 64);
+        for (j = 0; j < 4; j++)
+            if (per[j] > 0)
+                spread++;
+#ifdef __linux__
+        /* Linux hashes each source to one socket: 16 sources over 4 sockets */
+        T_ASSERT(spread >= 2);
+#else
+        T_ASSERT(spread >= 1);
+#endif
+        for (j = 0; j < 16; j++)
+            udp_close(&src[j]);
+        for (j = 0; j < 4; j++)
+            udp_close(&rs[j]);
+    }
+    T_CASE("udp: without SO_REUSEPORT a second bind to the port fails");
+    {
+        udp_sock x, y;
+        T_EQ_INT(udp_open(&x, "127.0.0.1", 0, 0), 0);
+        T_EQ_INT(udp_open(&y, "127.0.0.1", udp_local_port(&x), 0), -1);
+        T_ASSERT(y.fd == SOCK_INVALID);
+        udp_close(&x);
+    }
+#endif
+    udp_close(&a);
+    udp_close(&b);
+}
+
 /* ---- transport over the loop ---------------------------------------------- */
 
 #define NCLI_EP 4
@@ -423,6 +630,7 @@ void suite_udp(void)
     T_EQ_INT(sock_global_init(), 0);
     test_addr();
     test_sockets();
+    test_batches();
     test_transport_loopback();
     test_failover_loopback();
 }
