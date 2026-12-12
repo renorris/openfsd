@@ -22,7 +22,8 @@
 #   readonly         3 voters: kill -9 two of them: read-only on the survivor, then recover
 #
 # Environment:
-#   BIN (./openfsd), DRV (build/cluster-driver), BASE (/tmp/ofsd-drill), PORT0 (27100),
+#   BIN (./openfsd), DRV (build/cluster-driver), BASE (/tmp/ofsd-drill), PORT0 (27100: cluster
+#     ports PORT0+n, HTTP +1000, FSD +2000, v2 +3000),
 #   IP (127.0.0.1): the address local nodes listen on,
 #   REMOTE=user@host REMOTE_IP=ip REMOTE_DIR=dir: run node 3 there (cross-machine partitions;
 #     REMOTE_DIR holds a build of the same tree, REMOTE_KEY the ssh key; set IP to this
@@ -62,6 +63,7 @@ node_ip() { if is_remote "$1"; then echo "$REMOTE_IP"; else echo "$IP"; fi; }
 cport() { echo $((PORT0 + $1)); }
 hport() { echo $((PORT0 + 1000 + $1)); }
 fport() { echo $((PORT0 + 2000 + $1)); }
+vport() { echo $((PORT0 + 3000 + $1)); }
 ndir() { echo "$BASE/$CID/n$1"; }
 
 rsh() { "${SSH[@]}" "$REMOTE" "$@"; }
@@ -98,7 +100,8 @@ setup() {
 start() { # id [extra flags...]
     local n=$1
     shift
-    local web=(--fsd "$(node_ip "$n"):$(fport "$n")" --http "$(node_ip "$n"):$(hport "$n")")
+    local web=(--fsd "$(node_ip "$n"):$(fport "$n")" --http "$(node_ip "$n"):$(hport "$n")"
+        --v2-listen "$(node_ip "$n"):$(vport "$n")" --v2-key "$(ndir "$n")/v2.key")
     local args=(--cluster-id "$CID" --node-id "$n" --peers "$PEERS" --cluster-dir "$(ndir "$n")" "${web[@]}" "$@")
     if is_remote "$n"; then
         PIDS[$n]=$(rsh "cd $REMOTE_DIR && (nohup ./openfsd ${args[*]} >> $(ndir "$n")/log 2>&1 < /dev/null & echo \$!)")
