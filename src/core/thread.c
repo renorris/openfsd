@@ -6,6 +6,7 @@
 #include "core/thread.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct {
     thread_fn fn;
@@ -59,6 +60,20 @@ unsigned thread_cpu_count(void)
     return n ? (unsigned)n : 1u;
 }
 
+#include <io.h>
+
+int file_sync(FILE *f)
+{
+    if (fflush(f) != 0)
+        return -1;
+    return _commit(_fileno(f)) == 0 ? 0 : -1;
+}
+
+int file_replace(const char *from, const char *to)
+{
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : -1;
+}
+
 #else
 
 #include <unistd.h>
@@ -104,6 +119,43 @@ unsigned thread_cpu_count(void)
 #else
     return 1u;
 #endif
+}
+
+#include <fcntl.h>
+
+int file_sync(FILE *f)
+{
+    if (fflush(f) != 0)
+        return -1;
+    return fsync(fileno(f)) == 0 ? 0 : -1;
+}
+
+int file_replace(const char *from, const char *to)
+{
+    char dir[1024];
+    const char *slash = strrchr(to, '/');
+    size_t n = slash ? (size_t)(slash - to) : 0;
+    int fd, rc;
+    if (rename(from, to) != 0)
+        return -1;
+    if (slash == NULL) {
+        dir[0] = '.';
+        n = 1;
+    } else if (n == 0) {
+        dir[0] = '/';
+        n = 1;
+    } else if (n >= sizeof dir) {
+        return -1;
+    } else {
+        memcpy(dir, to, n);
+    }
+    dir[n] = '\0';
+    fd = open(dir, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    rc = fsync(fd);
+    close(fd);
+    return rc == 0 ? 0 : -1;
 }
 
 #endif

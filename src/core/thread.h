@@ -1,7 +1,10 @@
 /* Minimal threads: POSIX threads or Win32. Used by the worker pool and the
- * socket write pool (net/). */
+ * socket write pool (net/). Also the two durable-file calls that need the
+ * platform (fsync and atomic replace), since platform code lives here. */
 #ifndef OPENFSD_CORE_THREAD_H
 #define OPENFSD_CORE_THREAD_H
+
+#include <stdio.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -33,5 +36,14 @@ void cond_broadcast(cond_t *c);
 
 /* Processors this process may run on (at least 1). */
 unsigned thread_cpu_count(void);
+
+/* Flush stdio buffers and force the file's data to stable storage
+ * (fsync / _commit). 0 ok, -1 on error. */
+int file_sync(FILE *f);
+
+/* Atomically replace `to` with `from` (rename over an existing file), then
+ * make the rename itself durable (POSIX: fsync the containing directory).
+ * `from` must already be synced. 0 ok, -1 on error. */
+int file_replace(const char *from, const char *to);
 
 #endif
