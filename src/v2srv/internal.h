@@ -4,6 +4,7 @@
 #define OPENFSD_V2SRV_INTERNAL_H
 
 #include "core/buf.h"
+#include "core/log.h"
 #include "crypto/keytext.h"
 #include "fsd/peer.h"
 #include "net/fjpool.h"
@@ -47,6 +48,7 @@ struct v2s_sess {
     /* identity */
     char label[V2_LABEL_MAX + 1];
     int cid, rating, max_rating;
+    int asked_cid;           /* the LOGIN's cid, for logging a refusal before cid is set */
     uint8_t role;
     uint32_t sim_type, fsd_rev;
     uint8_t devkey_regs;    /* DEVICE_KEY_REGISTER messages this session sent (capped) */
@@ -78,6 +80,8 @@ struct v2s_sess {
     long long msg_t;
     double search_tokens;
     long long search_t;
+    double write_tokens;     /* messages that write the store: flight plans, sector claims */
+    long long write_t;
     long long label_t;       /* last LABEL_SET */
     int bad;                 /* malformed or refused messages, decaying */
     long long bad_t;
@@ -89,6 +93,8 @@ struct v2s_sess {
     uint8_t unbind_reason;   /* V2_UNBIND_* when it goes */
     uint8_t release_sectors; /* orderly logoff: sectors released, not held */
     uint8_t logged_in;
+    uint8_t counted;        /* in its address's sessions count */
+    uint8_t online_counted; /* in its address's online count */
     uint8_t closing_queued;
     const char *close_why;
     v2s_sess *close_next;
@@ -144,11 +150,15 @@ struct v2s_job {
 };
 void v2s_submit(struct v2srv *v, v2s_job *j);
 
-/* Login rate limit per address. */
+/* Per address (IPv4, or IPv6 /64): the login rate limit, and the
+ * sessions counted against cfg.max_per_ip. Kept while it has sessions or
+ * was used in the last two minutes. */
 typedef struct {
     char key[64];
     double tokens;
     long long t;
+    unsigned sessions;      /* v2s_sess objects from here, in any state (the handshake limit) */
+    unsigned online;        /* of those, logged in (the login limit) */
 } v2s_addr;
 
 /* One builder's output (snap.c). */
@@ -185,7 +195,10 @@ struct v2srv {
     v2s_sess *closing;
     size_t nsess, nonline;
     /* auth */
-    unsigned auth_inflight;
+    unsigned auth_inflight;  /* checks out: on the gate (waiting or running) or at the core */
+    jobgate *gate;           /* cfg.auth_gate or own_gate */
+    jobgate *own_gate;
+    log_limit login_log;     /* refused logins, at info */
     /* timers (ms on the endpoint clock) */
     uint32_t now_ms;
     uint64_t now_us;
@@ -293,6 +306,12 @@ void v2s_sectors_expire(v2srv *v);
 int v2s_owns_sector(const v2s_sess *s);
 /* Store s->fp (filed or amended), drop it, or (resume) load it back. */
 void v2s_fp_store(v2s_sess *s);
+/* Messages that write the store (a flight plan filed or amended, a sector
+ * claimed) take a token from the session's bucket: V2S_WRITE_PER_S, burst
+ * V2S_WRITE_BURST. 1 to go on; 0 refused (ERROR RATE_LIMITED, a strike). */
+#define V2S_WRITE_PER_S 1.0
+#define V2S_WRITE_BURST 10.0
+int v2s_write_ok(v2s_sess *s, uint32_t type, uint64_t subject);
 void v2s_fp_forget(v2s_sess *s);
 void v2s_fp_resume(v2s_sess *s);
 /* Renew the leases of online owners (housekeeping). */

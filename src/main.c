@@ -63,8 +63,13 @@ static void usage(FILE *out)
           "  --edge-id N       this server's edge number, the top 16 bits of session ids\n"
           "                    (1..65535, default 1, in a cluster the node id; env OPENFSD_EDGE_ID)\n"
           "  --v2-logins-per-min N  v2 logins per address per minute, also the burst (default 10;\n"
-          "                    0 also lifts the per-address handshake limit: load tests only;\n"
-          "                    env OPENFSD_V2_LOGINS_PER_MIN)\n"
+          "                    0 also lifts the per-address handshake and session limits: load\n"
+          "                    tests only; env OPENFSD_V2_LOGINS_PER_MIN)\n"
+          "  --v2-max-sessions N    v2 sessions online in all (default 20000, 0 = none; env\n"
+          "                    OPENFSD_V2_MAX_SESSIONS): more logins get SERVER_FULL\n"
+          "  --v2-max-per-ip N      v2 sessions online per address, IPv6 per /64 (default 16, as\n"
+          "                    FSD; 0 = none; env OPENFSD_V2_MAX_PER_IP). Raise for shared NAT\n"
+          "                    at events\n"
           "  --v2-handshakes-per-s N  new v2 connections per second in all (default 500 per\n"
           "                    handshake thread, 500 on one CPU; 0 = no limit; env\n"
           "                    OPENFSD_V2_HANDSHAKES_PER_S): the rest retry, so a reconnect\n"
@@ -73,7 +78,9 @@ static void usage(FILE *out)
           "                    env OPENFSD_P2P); see docs/p2p.md\n"
           "  --p2p-range-nm N  pilots closer than this may peer (default 5, 0.5..50; env OPENFSD_P2P_RANGE_NM)\n"
           "  --p2p-peers N     direct peers per pilot at most (default 8, 1..16; env OPENFSD_P2P_PEERS)\n"
-          "  --fsd-legacy ADDR plaintext FSD listen address, off to disable (default\n"
+          ,
+          out);
+    fputs("  --fsd-legacy ADDR plaintext FSD listen address, off to disable (default\n"
           "                    127.0.0.1:6809: local link adapters only; env OPENFSD_FSD_LEGACY).\n"
           "                    On another address passwords and traffic cross the network\n"
           "                    unencrypted, and the server warns.\n"
@@ -121,9 +128,12 @@ static void usage(FILE *out)
           "  --overload-store-ms N     store probe deadline (default 2000)\n"
           "  --overload-queue N        worker jobs waiting (default 256)\n"
           "  --overload-backlog-mb N   FSD output queued in total (default 256)\n"
-          "  --overload-shed on|off    refuse new FSD logins while overloaded (default on)\n"
+          "  --overload-shed on|off    refuse new logins (FSD and v2) while overloaded (default on)\n"
           "                     The thresholds accept 0 to disable; env OPENFSD_OVERLOAD_LOOP_LAG_MS,\n"
           "                     _STORE_MS, _QUEUE, _BACKLOG_MB, _SHED.\n"
+          "  --auth-queue N     password checks waiting for a worker at most, FSD and v2 logins\n"
+          "                     together (default 256; 8 run at once); more logins are refused\n"
+          "                     \"busy\" and v2 clients retry later (env OPENFSD_AUTH_QUEUE)\n"
 #ifdef _WIN32
           "  --service          run under the Windows Service Control Manager\n"
 #endif
@@ -439,7 +449,19 @@ static int v2_key_path(char *out, size_t cap, const char *opt, const char *db_pa
     return 0;
 }
 
-static void on_overload(void *ctx, int on) { fsd_set_login_shed(ctx, on); }
+/* Overload: new logins of every kind are refused (FSD here, v2 and the
+ * logins edges forward through the shared password-check gate). */
+typedef struct {
+    fsd_server *fsd;
+    jobgate *gate;
+} overload_ctx;
+
+static void on_overload(void *ctx, int on)
+{
+    overload_ctx *o = ctx;
+    fsd_set_login_shed(o->fsd, on);
+    jobgate_set_shed(o->gate, on);
+}
 
 static void put_status(fsd_server *fsd, health *h)
 {
@@ -505,6 +527,8 @@ static int server_main(int argc, char **argv)
     const char *edge_opt = env_or("OPENFSD_EDGE_ID", "");
     const char *v2_logins = env_or("OPENFSD_V2_LOGINS_PER_MIN", "");
     const char *v2_hs = env_or("OPENFSD_V2_HANDSHAKES_PER_S", "");
+    const char *v2_max = env_or("OPENFSD_V2_MAX_SESSIONS", "");
+    const char *v2_per_ip = env_or("OPENFSD_V2_MAX_PER_IP", "");
     const char *p2p_opt = env_or("OPENFSD_P2P", "on");
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
@@ -531,6 +555,10 @@ static int server_main(int argc, char **argv)
     const char *ov_queue = env_or("OPENFSD_OVERLOAD_QUEUE", "");
     const char *ov_backlog = env_or("OPENFSD_OVERLOAD_BACKLOG_MB", "");
     const char *ov_shed = env_or("OPENFSD_OVERLOAD_SHED", "");
+    const char *auth_queue_opt = env_or("OPENFSD_AUTH_QUEUE", "");
+    int auth_queue = (int)FSD_AUTH_QUEUE_DEFAULT;
+    jobgate *auth_gate = NULL;
+    overload_ctx ovc;
     int lim, grace_ms = 5000, keep = 12, queue = -1, backlog_mb = -1;
     long long interval_s = -1;
     int n_workers = 4, i, rc = 1, draining = 0, used;
@@ -604,6 +632,12 @@ static int server_main(int argc, char **argv)
         } else if (val && strcmp(arg, "--v2-logins-per-min") == 0) {
             v2_logins = val;
             i++;
+        } else if (val && strcmp(arg, "--v2-max-sessions") == 0) {
+            v2_max = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-max-per-ip") == 0) {
+            v2_per_ip = val;
+            i++;
         } else if (val && strcmp(arg, "--p2p") == 0) {
             p2p_opt = val;
             i++;
@@ -664,6 +698,9 @@ static int server_main(int argc, char **argv)
         } else if (val && strcmp(arg, "--overload-shed") == 0) {
             ov_shed = val;
             i++;
+        } else if (val && strcmp(arg, "--auth-queue") == 0) {
+            auth_queue_opt = val;
+            i++;
         } else if (val && strcmp(arg, "--workers") == 0) {
             if (slice_to_int(slice_cstr(val), 1, 64, &n_workers) != 0) {
                 usage(stderr);
@@ -704,6 +741,7 @@ static int server_main(int argc, char **argv)
         opt_int("overload worker queue", ov_queue, 0, 1000000, &queue) != 0 ||
         opt_int("overload backlog", ov_backlog, 0, 1000000, &backlog_mb) != 0 ||
         opt_int("backup keep", backup_keep, 1, 100000, &keep) != 0 ||
+        opt_int("auth queue", auth_queue_opt, 0, 100000, &auth_queue) != 0 ||
         opt_int("edge id", edge_opt, 1, 65535, &edge_id) != 0)
         return 2;
     if (roles_check(&ro) != 0)
@@ -802,6 +840,12 @@ static int server_main(int argc, char **argv)
     log_info("net: event loop uses %s", loop_backend());
 
     fsd_config_defaults(&fc);
+    /* One gate for every password check: FSD logins, v2 logins, and the
+     * logins edges forward to this node as their core. */
+    auth_gate = jobgate_new(w, fc.auth_concurrency, (unsigned)auth_queue);
+    if (auth_gate == NULL)
+        goto out;
+    fc.auth_gate = auth_gate;
     if (fsd_max_clients[0]) {
         if (slice_to_int(slice_cstr(fsd_max_clients), 0, 1000000, &lim) != 0) {
             log_error("bad FSD max clients: %s", fsd_max_clients);
@@ -911,6 +955,8 @@ static int server_main(int argc, char **argv)
         vc.motd = motd;
         vc.motd_ctx = &mc;
         vc.db = d;
+        vc.auth_gate = auth_gate;
+        vc.auth_queue = (unsigned)auth_queue;
         if (v2_logins[0]) {
             if (slice_to_int(slice_cstr(v2_logins), 0, 100000, &lim) != 0) {
                 log_error("bad v2 logins per minute: %s", v2_logins);
@@ -918,6 +964,22 @@ static int server_main(int argc, char **argv)
                 goto out;
             }
             vc.login_burst = (unsigned)lim;
+        }
+        if (v2_max[0]) {
+            if (slice_to_int(slice_cstr(v2_max), 0, 10000000, &lim) != 0) {
+                log_error("bad v2 max sessions: %s", v2_max);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.max_sessions = (size_t)lim;
+        }
+        if (v2_per_ip[0]) {
+            if (slice_to_int(slice_cstr(v2_per_ip), 0, 1000000, &lim) != 0) {
+                log_error("bad v2 max per IP: %s", v2_per_ip);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.max_per_ip = (size_t)lim;
         }
         if (v2_hs[0]) {
             if (slice_to_int(slice_cstr(v2_hs), 0, 1000000, &lim) != 0) {
@@ -966,8 +1028,10 @@ static int server_main(int argc, char **argv)
 
     hc_cfg.store_ping = probe_store;
     hc_cfg.store_ctx = d;
+    ovc.fsd = fsd;
+    ovc.gate = auth_gate;
     hc_cfg.on_overload = on_overload;
-    hc_cfg.overload_ctx = fsd;
+    hc_cfg.overload_ctx = &ovc;
     if (grp) {
         hc_cfg.cluster_ready = cluster_ready_cb;
         hc_cfg.cluster_ctx = grp;
@@ -1130,6 +1194,7 @@ out:
      * still use FSD, health and backups), then FSD, then storage. */
     http_stop(http);
     backup_cancel(bk);
+    jobgate_stop(auth_gate); /* password checks not started yet are dropped, not run */
     if (w)
         workers_stop(w);
     roles_stop(rl); /* its links ride on the v2 server's endpoint */
@@ -1140,6 +1205,7 @@ out:
     web_free(wb);
     if (fsd)
         fsd_server_stop(fsd);
+    jobgate_free(auth_gate);
     if (l)
         loop_free(l);
     settings_free(st);

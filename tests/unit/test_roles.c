@@ -20,6 +20,7 @@
 #include "core/log.h"
 #include "crypto/aead.h"
 #include "ctl/ctl.h"
+#include "net/gate.h"
 #include "store/store.h"
 #include "transport/driver.h"
 #include "v2/filter.h"
@@ -93,6 +94,7 @@ struct rn {
     cl c[MAXC];
     int nc;
     long long unix_ms;
+    jobgate *gate;               /* the core's password-check gate (NULL: its own) */
 };
 
 /* ---- nodes ------------------------------------------------------------------------------ */
@@ -173,6 +175,7 @@ static void node_start(node *x)
         cc.edge = x->kind == NK_AIO;
         cc.db = r->db;
         cc.auth = test_auth;
+        cc.auth_gate = r->gate;
         cc.allow_any_edge = 1;
     } else {
         cc.edge = x->kind == NK_EDGE;
@@ -218,6 +221,7 @@ static void node_start(node *x)
         if (x->kind == NK_AIO) {
             vc->db = r->db;
             vc->auth = test_auth;
+            vc->auth_gate = r->gate; /* as main: one gate for the node's own and forwarded logins */
         }
         ctl_v2srv_config(x->c, vc);
         x->v = v2srv_start(vc, NULL, NULL, NULL);
@@ -926,6 +930,38 @@ static void test_drain(void)
     rn_free(&r);
 }
 
+static void test_core_busy(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a, *b;
+    ctl_stats st;
+    T_CASE("roles: the core answers forwarded logins busy while its password-check gate sheds; clients retry");
+    rn_init(&r, 21);
+    r.gate = jobgate_new(NULL, 8, 256);
+    T_ASSERT(r.gate != NULL);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(stats_of(n2).registered, 1);
+    jobgate_set_shed(r.gate, 1);
+    a = add_client(&r, n1, 1004, "BSY1", V2_ROLE_PILOT); /* on the core's own edge */
+    b = add_client(&r, n2, 1005, "BSY2", V2_ROLE_PILOT); /* forwarded to the core */
+    run_for(&r, 3 * SEC);
+    T_EQ_INT(a->online, 0);
+    T_EQ_INT(b->online, 0);
+    T_EQ_INT(a->failed + b->failed, 0);
+    st = stats_of(n1);
+    T_ASSERT(st.auth_busy >= 1);
+    jobgate_set_shed(r.gate, 0);
+    run_for(&r, 20 * SEC);
+    T_EQ_INT(a->online, 1);
+    T_EQ_INT(b->online, 1);
+    T_EQ_INT(a->failed + b->failed, 0);
+    rn_free(&r);
+    jobgate_free(r.gate);
+}
+
 static void test_core_restart(void)
 {
     rn r;
@@ -1368,6 +1404,7 @@ void suite_roles(void)
     run_case("sectors", test_sectors);
     run_case("failover", test_failover);
     run_case("drain", test_drain);
+    run_case("core_busy", test_core_busy);
     run_case("core_restart", test_core_restart);
     run_case("partition", test_partition);
     run_case("relay", test_relay);

@@ -80,7 +80,10 @@ typedef struct {
 
 typedef enum {
     V2C_EV_ONLINE = 1,   /* logged in (resumed: same session as before) */
-    V2C_EV_LOGIN_FAILED, /* code, text; the client stops (no retry) */
+    V2C_EV_LOGIN_FAILED, /* code, text; the client stops (no retry). UNAVAILABLE (the server
+                          * busy, or its core unreachable) is retried first, after a growing
+                          * delay (V2C_BUSY_MIN_US, doubling to reconnect_max_us, up to
+                          * V2C_BUSY_TRIES times), with V2C_EV_OFFLINE code 1 meanwhile */
     V2C_EV_MESSAGE,      /* msg: a reliable message the core did not consume */
     V2C_EV_BIND,         /* ac: new, or its identity changed (label, flags, type) */
     V2C_EV_UNBIND,       /* ac: leaving the view (freed after the event); code = V2_UNBIND_* */
@@ -93,6 +96,11 @@ typedef enum {
     V2C_EV_PEER          /* a peer link changed: session = the peer, code = V2_PATH_* (how we receive it);
                             text: "ticket", "direct", "relayed", "closed" */
 } v2c_event_type;
+
+/* Logins refused UNAVAILABLE: retried this many times, the first after at
+ * least this long (doubling, randomized like reconnects). */
+#define V2C_BUSY_TRIES 8u
+#define V2C_BUSY_MIN_US 2000000u
 
 typedef struct {
     v2c_event_type type;
@@ -256,6 +264,7 @@ typedef struct {
     unsigned long long states_sent, states_resent, states_rx, records_rx, records_dropped;
     unsigned long long binds, unbinds, messages_rx, messages_tx, demands_rx;
     unsigned long long logins, resumes, reconnects;
+    unsigned long long busy_retries;      /* logins refused UNAVAILABLE and tried again later */
     /* peer to peer */
     unsigned long long p2p_tickets, p2p_revoked, p2p_direct, p2p_relayed, p2p_states_tx, p2p_states_rx;
     unsigned long long p2p_rejected;      /* datagrams from peers refused (another aircraft, a type the

@@ -1606,8 +1606,8 @@ void plane_pass(ctl_edge *e)
         for (i = 0; i < e->npeers; i++) {
             ctl_peer *p = e->peers[i];
             if (alive(p) && p->role == CTL_ROLE_EDGE && p->have_inc && p->cells &&
-                (((p->cells[cell >> 3] >> (cell & 7u)) & 1u) ||
-                 (p->cells_old != NULL && ((p->cells_old[cell >> 3] >> (cell & 7u)) & 1u))))
+                ((((unsigned)p->cells[cell >> 3] >> (cell & 7u)) & 1u) ||
+                 (p->cells_old != NULL && (((unsigned)p->cells_old[cell >> 3] >> (cell & 7u)) & 1u))))
                 publish(e, p, s, x, now);
         }
     }

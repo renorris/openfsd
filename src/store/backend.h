@@ -37,6 +37,9 @@ struct store_ops {
     int (*config_get)(store *s, const char *key, char *out, size_t cap);
     int (*config_set)(store *s, const char *key, const char *value);
     int (*config_each)(store *s, void (*fn)(void *ctx, const char *key, const char *value), void *ctx);
+    /* Rows with lo <= key < hi (bytewise), ordered by key. */
+    int (*config_range)(store *s, const char *lo, const char *hi,
+                        void (*fn)(void *ctx, const char *key, const char *value), void *ctx);
 
     int (*session_create)(store *s, const unsigned char id_hash[32], int cid, const unsigned char csrf[32],
                           long long expires_at);

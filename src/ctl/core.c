@@ -70,7 +70,9 @@ struct ctl_core {
     unsigned jobs;
     core_canary_path canary[CORE_MAX_CANARY];
     size_t ncanary;
-    unsigned long long expired, auth_requests, claims, moved_total;
+    unsigned long long expired, auth_requests, claims, moved_total, auth_busy;
+    jobgate *gate;               /* password checks (cfg.auth_gate or own_gate) */
+    jobgate *own_gate;
     core_pair *pairs;
     size_t npairs, cappairs;
     ctl_map pair_by_key;
@@ -610,7 +612,7 @@ enum { JOB_AUTH = 1, JOB_CLAIM, JOB_RELEASE, JOB_HELD, JOB_FP_PUT, JOB_FP_DEL, J
        JOB_BLOCK };
 
 typedef struct {
-    job base;
+    gate_job base;               /* the first member; password checks go through the gate */
     ctl_core *k;
     int kind;
     uint16_t edge;
@@ -773,7 +775,9 @@ static void job_done(job *j)
     switch (a->kind) {
     case JOB_AUTH: {
         int res = V2SRV_LOGIN_OK;
-        if (!a->ares.ok)
+        if (!a->base.ran) /* refused or cancelled by the gate */
+            res = V2SRV_LOGIN_BUSY;
+        else if (!a->ares.ok)
             res = a->ares.unavailable ? V2SRV_LOGIN_UNAVAILABLE : V2SRV_LOGIN_BAD;
         else if (a->banned)
             res = V2SRV_LOGIN_BANNED;
@@ -843,8 +847,9 @@ static core_job *job_new(ctl_core *k, core_edge *e, int kind, uint32_t req)
     core_job *a = calloc(1, sizeof *a);
     if (a == NULL)
         return NULL;
-    a->base.run = job_run;
-    a->base.done = job_done;
+    a->base.base.run = job_run;
+    a->base.base.done = job_done;
+    a->base.owner = k;
     a->k = k;
     a->kind = kind;
     a->edge = e->id;
@@ -859,10 +864,10 @@ static void job_go(ctl_core *k, core_job *a)
 {
     k->jobs++;
     if (k->c->cfg.w != NULL) {
-        workers_submit(k->c->cfg.w, &a->base);
+        workers_submit(k->c->cfg.w, &a->base.base);
     } else {
-        job_run(&a->base);
-        job_done(&a->base);
+        job_run(&a->base.base);
+        job_done(&a->base.base);
     }
 }
 
@@ -921,7 +926,7 @@ static int stale_writer(ctl_core *k, core_edge *e, core_job *a, uint32_t age)
     }
     a->rc = STORE_CONFLICT;
     k->jobs++;
-    job_done(&a->base); /* answers and frees */
+    job_done(&a->base.base); /* answers and frees */
     return 1;
 }
 
@@ -1035,7 +1040,7 @@ static void on_subs(ctl_core *k, core_edge *e, cr *r)
         clear_cells(k, e);
     for (i = 0; i < n && !r->err; i++) {
         unsigned cell = cr_u16(r), on = cr_u8(r);
-        unsigned has = (e->cells[cell >> 3] >> (cell & 7u)) & 1u;
+        unsigned has = ((unsigned)e->cells[cell >> 3] >> (cell & 7u)) & 1u;
         if (r->err || (on != 0) == (has != 0))
             continue;
         if (on)
@@ -1414,7 +1419,13 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
         a->auth = k->c->cfg.auth;
         a->auth_ctx = k->c->cfg.auth_ctx;
         k->auth_requests++;
-        job_go(k, a);
+        /* Through the gate the FSD and local v2 logins share: past its
+         * limit, or while overloaded, answered busy at once. */
+        k->jobs++;
+        if (jobgate_submit(k->gate, &a->base) != JOBGATE_OK) {
+            k->auth_busy++;
+            job_done(&a->base.base); /* ran == 0: answers busy and frees */
+        }
         break;
     }
     case CT_DEVKEY:
@@ -1596,6 +1607,11 @@ ctl_core *core_new(ctl *c)
     if (k == NULL)
         return NULL;
     k->c = c;
+    k->gate = c->cfg.auth_gate;
+    if (k->gate == NULL && (k->gate = k->own_gate = jobgate_new(c->cfg.w, 8u, FSD_AUTH_QUEUE_DEFAULT)) == NULL) {
+        free(k);
+        return NULL;
+    }
     buf_init(&k->subs_push, 64u << 20);
     buf_init(&k->moved, 64u << 20);
     hmac_sha256(c->cfg.key.priv, 32, "openfsd edge list key", 21, seed);
@@ -1623,6 +1639,8 @@ void core_free(ctl_core *k)
     size_t i;
     if (k == NULL)
         return;
+    jobgate_cancel(k->gate, k, 1); /* checks still waiting: answered busy (or dropped) and freed */
+    jobgate_free(k->own_gate);
     for (i = 0; i < k->ne; i++)
         free(k->e[i].cells);
     for (i = 0; i < k->n_core_links; i++)
@@ -1677,6 +1695,7 @@ void core_stats(ctl_core *k, ctl_stats *st)
     }
     st->edges_expired = k->expired;
     st->auth_requests = k->auth_requests;
+    st->auth_busy = k->auth_busy;
     st->claims = k->claims;
     st->moved = k->moved_total;
     st->p2p_pairs = (unsigned)k->npairs;
@@ -1716,6 +1735,10 @@ void core_metrics(ctl_core *k, buf *out)
     put_u(out, st.orphans);
     buf_puts(out, "\n# TYPE openfsd_core_edges_expired_total counter\nopenfsd_core_edges_expired_total ");
     put_u(out, st.edges_expired);
+    buf_puts(out, "\n# TYPE openfsd_core_logins_total counter\nopenfsd_core_logins_total{result=\"checked\"} ");
+    put_u(out, st.auth_requests - st.auth_busy);
+    buf_puts(out, "\nopenfsd_core_logins_total{result=\"busy\"} ");
+    put_u(out, st.auth_busy);
     buf_puts(out, "\n# TYPE openfsd_core_p2p_tickets_total counter\nopenfsd_core_p2p_tickets_total{op=\"issued\"} ");
     put_u(out, st.p2p_issued);
     buf_puts(out, "\nopenfsd_core_p2p_tickets_total{op=\"renewed\"} ");

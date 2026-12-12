@@ -141,6 +141,7 @@ static int serve(int argc, char **argv)
     c.listen = listen;
     c.auth = bench_auth;
     c.login_burst = 0;
+    c.max_sessions = 0; /* load tests: no session cap (login_burst 0 lifts the per-address one) */
     c.auth_concurrency = 64;
     c.build_threads = (int)threads;
     c.handshakes_per_s = hs;

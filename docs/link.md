@@ -136,6 +136,9 @@ FSD clients send the password with every login. The link uses it once: after the
 in with the key: a signature over the new connection's handshake hash, no password on the wire at
 all, even inside the encryption. If the server refuses the key (the password was changed, or the
 server was reset), the link logs in with the password the client just sent and registers again.
+A server keeps a limited number of device keys per account (openfsd: 16); when the account is at
+that limit the registration is refused, the link says so in its log and keeps logging in with the
+password. Changing the account's password retires all its keys.
 A password that looks like a JWT (`xxx.yyy.zzz`) is sent as a token.
 
 The key is in `<state>/device.key`, created on first use: owner-only (`0600`) on POSIX, and a file

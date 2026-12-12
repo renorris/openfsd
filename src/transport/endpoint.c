@@ -1002,6 +1002,10 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
         ep->st.rx_shed++; /* the handshake threads are behind */
         return;
     }
+    if (ep->cfg.admit != NULL && ep->cfg.admit(ep->cfg.ud, from) != 0) {
+        ep->st.rx_admit_refused++;
+        return;
+    }
     if (!rate_ok(ep, now, from)) {
         ep->st.rx_rate_limited++;
         return;

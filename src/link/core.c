@@ -144,17 +144,31 @@ static void send_error(lnk *l, int code, const char *param, const char *msg)
     send_buf(l);
 }
 
+static void free_peer(void *ctx, v2c_aircraft *a)
+{
+    (void)ctx;
+    free(a->user);
+    a->user = NULL;
+}
+
+/* v2c_free drops the view without UNBIND events: free our per-aircraft
+ * state first. */
+static void free_v2c(lnk *l, v2c *c)
+{
+    if (l->cfg.v2c_freeing)
+        l->cfg.v2c_freeing(l->cfg.ud, c);
+    v2c_each(c, free_peer, NULL);
+    v2c_free(c);
+}
+
 static void stop_v2(lnk *l, int logoff)
 {
     if (l->c == NULL)
         return;
     if (logoff)
         v2c_stop(l->c, l->now);
-    if (l->dying != NULL) {
-        if (l->cfg.v2c_freeing)
-            l->cfg.v2c_freeing(l->cfg.ud, l->dying);
-        v2c_free(l->dying);
-    }
+    if (l->dying != NULL)
+        free_v2c(l, l->dying);
     l->dying = l->c;
     l->dying_at = l->now + DYING_US;
     l->c = NULL;
@@ -270,16 +284,10 @@ void lnk_free(lnk *l)
 {
     if (l == NULL)
         return;
-    if (l->c) {
-        if (l->cfg.v2c_freeing)
-            l->cfg.v2c_freeing(l->cfg.ud, l->c);
-        v2c_free(l->c);
-    }
-    if (l->dying) {
-        if (l->cfg.v2c_freeing)
-            l->cfg.v2c_freeing(l->cfg.ud, l->dying);
-        v2c_free(l->dying);
-    }
+    if (l->c)
+        free_v2c(l, l->c);
+    if (l->dying)
+        free_v2c(l, l->dying);
     reset_client(l);
     lnk_alias_free(&l->al);
     buf_free(&l->in);
@@ -934,6 +942,9 @@ static void on_message(lnk *l, const v2_msg *m)
     case V2_MSG_DEVICE_KEY_RESULT:
         if (m->u.device_key_result.result == V2_EC_OK && l->cfg.dev_remember)
             l->cfg.dev_remember(l->cfg.ud, l->network, (uint32_t)l->cid, 1);
+        else if (m->u.device_key_result.result == V2_EC_SERVER_FULL)
+            log_info("link: the server keeps no more device keys for this account; logging in with the password "
+                     "(changing the password on the server retires the old keys)");
         return;
     case V2_MSG_LABEL_RESULT: on_label_result(l, &m->u.result); return;
     case V2_MSG_ATC_CONFIG: {
@@ -1033,7 +1044,14 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         update_sf(l);
         break;
     case V2C_EV_OFFLINE:
-        if (ev->code) {
+        if (ev->code && l->state == F_LOGIN) {
+            /* Not online yet: the server was busy (login refused
+             * UNAVAILABLE) or the connection dropped mid-login. The core
+             * tries again after a growing delay; the FSD client keeps
+             * waiting for its login answer. */
+            log_info("link: %s: login not answered (%s); trying again shortly", l->callsign,
+                     ev->text && ev->text[0] ? ev->text : "server busy");
+        } else if (ev->code) {
             if (!l->reconnecting)
                 log_info("link: %s: connection lost, reconnecting", l->callsign);
             l->reconnecting = 1;
@@ -1168,9 +1186,7 @@ uint64_t lnk_poll(lnk *l, uint64_t now)
     if (l->dying != NULL) {
         (void)v2c_poll(l->dying, now);
         if (now >= l->dying_at) {
-            if (l->cfg.v2c_freeing)
-                l->cfg.v2c_freeing(l->cfg.ud, l->dying);
-            v2c_free(l->dying);
+            free_v2c(l, l->dying);
             l->dying = NULL;
         } else {
             next = l->dying_at;

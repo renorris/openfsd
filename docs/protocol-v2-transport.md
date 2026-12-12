@@ -198,8 +198,9 @@ and message 2's is the server's CID (8 bytes) followed by up to 600 bytes of app
 3. A message 1 whose ephemeral key belongs to a live connection: if that connection is still waiting
    for the client's first short packet and the address matches, resend the HANDSHAKE; otherwise
    drop it (replay). A message 1 whose ephemeral belongs to a recently ended connection is dropped.
-4. Connection, half-open or per-address handshake-rate limits exceeded: drop it (the client will
-   time out and try its next server).
+4. Connection, half-open or per-address handshake-rate limits exceeded, or the application's
+   cheap check of the (now validated) source address refuses it (openfsd: twice the sessions per
+   address already there): drop it (the client will time out and try its next server).
 5. Noise processing; if it fails, drop it.
 6. The application decides from the client's static key, address and hello whether to accept, and
    writes its reply. It MUST NOT act on the hello yet (for example log a user in): the client has not

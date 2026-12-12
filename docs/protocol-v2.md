@@ -982,6 +982,8 @@ Server behavior: the proof is checked against the handshake hash of the connecti
 arrived on; the key is stored against the account and bound to its current credential epoch (a
 password change retires it). `DEVICE_KEY_RESULT.result` is 0, `SYNTAX` (4) for a malformed key or
 name, `AUTH_FAILED` (6) for a bad proof or an account the server's store does not hold,
+`SERVER_FULL` (12) for a new key when the account already holds as many as the server keeps
+(openfsd: 16 of its current credential epoch; registering one of them again is not refused),
 `RATE_LIMITED` (32) after four registrations in one session, `UNAVAILABLE` (37) when the store
 cannot write, or `INTERNAL` (41). A later `LOGIN` with auth 3 succeeds while
 the key is stored and the epoch unchanged; otherwise it fails with `AUTH_FAILED` and the client
@@ -1279,7 +1281,7 @@ can pass them through; 32 and up exist only in v2 and are rendered to FSD as the
 | 34 | `TOO_LARGE` | 004 | no | message over 8,192 bytes |
 | 35 | `AMBIGUOUS_LABEL` | 007 | no | an FSD line named a callsign that matches several sessions and no alias decides |
 | 36 | `SECTOR_TAKEN` | 014 | no | sector owned by another session |
-| 37 | `UNAVAILABLE` | 012 | no | a service (core, store) is temporarily unreachable; retry later |
+| 37 | `UNAVAILABLE` | 012 | no | a service (core, store) is temporarily unreachable, or the server is too busy to check credentials now; retry later, after a delay |
 | 38 | `RESUME_EXPIRED` | 006 | no | resume token expired or used |
 | 39 | `TICKET_INVALID` | 004 | no | bad peering ticket request |
 | 40 | `P2P_REFUSED` | 004 | no | peering not allowed for this pair (never says why) |
@@ -1300,12 +1302,13 @@ their effect explicit:
 
 | Limit | v2 behaviour |
 |---|---|
-| Connections: 1,024 total, 16 per address | the transport refuses the handshake (stateless cookie first, so a refusal costs the server nothing); an FSD adapter shows `$ER` 012 |
+| Sessions: 20,000 online in total, 16 per address (openfsd's defaults) | `LOGIN_RESULT` with 12 (`SERVER_FULL`), fatal; a resume that takes over a session still online is not counted again. New connections from an address with twice its limit are dropped before any key work (stateless cookie first, so a refusal costs the server nothing) and time out at the client; an FSD adapter shows `$ER` 012 |
 | Logins: 10 per address per minute (burst and refill; a success gives its attempt back) | `LOGIN_RESULT` with 12 (`SERVER_FULL`), fatal |
-| Credential checks: 8 at once | further `LOGIN`s wait; no error |
+| Credential checks: 8 at once, 256 waiting (shared with plaintext FSD logins); none while the server is overloaded | further `LOGIN`s wait their turn; past the queue, or while overloaded, `LOGIN_RESULT` with 37 (`UNAVAILABLE`) and the connection closes. Clients retry later, after a growing delay (openfsd's client core: 2 s, doubling to 8 s, ±50 %, up to 8 times); never at once. Resumes need no credential check and are not refused this way |
 | Input: 16 KiB/s per client, 128 KiB burst | the transport stops acknowledging (flow control), nothing is dropped. Messages are not refused for volume |
 | METAR: 8 in flight per client, 32 in total | `ERROR` 9 with `ref_type` `0x48` |
 | Text and queries to broadcast destinations (`*`, `*S`, `*A`, `*P`) | role checks as today (`$CQ` to `*` is controllers only): `ERROR` 14 |
+| Changes the server stores: flight plans filed or amended and sector claims, 1 a second per session, burst 10 (openfsd's defaults) | `ERROR` 32 (`RATE_LIMITED`) with `ref_type` the refused message; the change is not made, and the sender may retry after a pause |
 | Per-message-type limits added later (text flood, label changes, searches) | `ERROR` 32 (`RATE_LIMITED`), never fatal; the message is dropped and the sender may retry after a pause |
 
 Rate limits are server configuration; clients MUST NOT assume particular values. A server never

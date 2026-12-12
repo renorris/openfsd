@@ -107,22 +107,21 @@ static size_t utc_format(char *out, long long t)
 static log_sink g_sink;
 static void *g_sink_ud;
 
-void log_msg(log_level lvl, const char *fmt, ...)
+static void log_vmsg(log_level lvl, const char *fmt, va_list ap) OPENFSD_PRINTF(2, 0);
+
+static void log_vmsg(log_level lvl, const char *fmt, va_list ap)
 {
     static const char *const names[] = {"DEBUG", "INFO ", "WARN ", "ERROR"};
     char msg[LOG_MAX_MSG];
     char line[48 + 4u * LOG_MAX_MSG];
     size_t n, len;
     int r;
-    va_list ap;
 
     if (lvl < g_level)
         return;
     if ((unsigned)lvl > (unsigned)LOG_ERROR)
         lvl = LOG_ERROR;
-    va_start(ap, fmt);
     r = vsnprintf(msg, sizeof msg, fmt, ap);
-    va_end(ap);
     msg[sizeof msg - 1u] = '\0'; /* pre-C99 runtimes may not terminate on truncation */
     n = r < 0 ? strlen(msg) : (size_t)r < sizeof msg ? (size_t)r : sizeof msg - 1u;
 
@@ -143,6 +142,36 @@ void log_msg(log_level lvl, const char *fmt, ...)
         return;
     }
     fwrite(line, 1, len, stderr);
+}
+
+void log_msg(log_level lvl, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    log_vmsg(lvl, fmt, ap);
+    va_end(ap);
+}
+
+void log_limited(log_limit *ll, log_level lvl, long long now_ms, const char *fmt, ...)
+{
+    va_list ap;
+    if (lvl < g_level)
+        return;
+    if (now_ms - ll->window_ms >= LOG_LIMIT_WINDOW_MS || now_ms < ll->window_ms) {
+        if (ll->suppressed > 0)
+            log_msg(lvl, "(%llu more lines like these not logged)", ll->suppressed);
+        ll->window_ms = now_ms;
+        ll->lines = 0;
+        ll->suppressed = 0;
+    }
+    if (ll->lines >= LOG_LIMIT_LINES) {
+        ll->suppressed++;
+        return;
+    }
+    ll->lines++;
+    va_start(ap, fmt);
+    log_vmsg(lvl, fmt, ap);
+    va_end(ap);
 }
 
 void log_set_sink(log_sink fn, void *ud)

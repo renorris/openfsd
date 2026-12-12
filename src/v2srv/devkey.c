@@ -96,6 +96,19 @@ int v2srv_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t 
     return v2s_devkey_check(db, cid, pub, hash, sig, res);
 }
 
+typedef struct {
+    long long epoch;
+    unsigned n;
+} key_count;
+
+static void count_key(void *ctx, const char *key, const char *value)
+{
+    key_count *k = ctx;
+    (void)key;
+    if (leading_number(value) == k->epoch)
+        k->n++; /* rows of an earlier epoch are retired: they do not count */
+}
+
 int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *name, long long now_s)
 {
     char key[DEVKEY_ROW_MAX], val[DEVKEY_ROW_MAX];
@@ -105,6 +118,22 @@ int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *na
         return V2_EC_INTERNAL;
     if (store_user_get(db, cid, &u) != 0)
         return V2_EC_AUTH_FAILED; /* not an account of this server's store (e.g. an external auth backend) */
+    if (store_config_get(db, key, val, sizeof val) != 0) {
+        /* A new key: at most V2SRV_DEVKEYS_PER_ACCOUNT live ones. The rows
+         * of one account sit under one prefix: an index range, not a scan. */
+        char prefix[DEVKEY_ROW_MAX];
+        key_count kc;
+        v2s_strcpy(prefix, sizeof prefix, DEVKEY_PREFIX);
+        n = v2s_putu(prefix, sizeof prefix, strlen(prefix), (unsigned long long)cid, 10);
+        prefix[n++] = '.';
+        prefix[n] = '\0';
+        kc.epoch = (long long)(u.token_epoch > 0 ? u.token_epoch : 0);
+        kc.n = 0;
+        if (store_config_prefix(db, prefix, count_key, &kc) != 0)
+            return V2_EC_UNAVAILABLE;
+        if (kc.n >= V2SRV_DEVKEYS_PER_ACCOUNT)
+            return V2_EC_SERVER_FULL;
+    }
     n = v2s_putu(val, sizeof val, 0, (unsigned long long)(u.token_epoch > 0 ? u.token_epoch : 0), 10);
     val[n++] = ' ';
     n = v2s_putu(val, sizeof val, n, (unsigned long long)(now_s > 0 ? now_s : 0), 10);
@@ -131,6 +160,9 @@ static void reg_finish(reg_job *r)
         if (r->rc == V2_EC_OK) {
             log_info("v2: %s (cid %d) registered a device key", s->label, s->cid);
             v2s_p2p_device_ok(s, r->pub); /* proven in this session: peer to peer may use it */
+        } else if (r->rc == V2_EC_SERVER_FULL) {
+            log_info("v2: %s (cid %d) refused a device key: the account has %u already", s->label, s->cid,
+                     V2SRV_DEVKEYS_PER_ACCOUNT);
         }
     }
     free(r);

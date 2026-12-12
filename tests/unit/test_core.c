@@ -143,6 +143,50 @@ static void test_log_escape(void)
     T_EQ_STR(out, "abc");
 }
 
+typedef struct {
+    int n;
+    char last[256];
+} log_seen;
+
+static void log_collect(void *ud, log_level lvl, const char *line)
+{
+    log_seen *ls = ud;
+    (void)lvl;
+    ls->n++;
+    snprintf(ls->last, sizeof ls->last, "%s", line);
+}
+
+static void test_log_limited(void)
+{
+    log_seen ls;
+    log_limit ll;
+    log_level was = log_get_level();
+    int i;
+
+    T_CASE("rate-limited log lines");
+    memset(&ls, 0, sizeof ls);
+    memset(&ll, 0, sizeof ll);
+    log_set_sink(log_collect, &ls);
+    log_set_level(LOG_INFO);
+    for (i = 0; i < 25; i++)
+        log_limited_info(&ll, 20000 + i, "refused 10.0.0.%d", i);
+    T_EQ_INT(ls.n, LOG_LIMIT_LINES);
+    T_ASSERT(strstr(ls.last, "refused 10.0.0.9") != NULL);
+    log_limited_info(&ll, 20000 + LOG_LIMIT_WINDOW_MS - 1, "still the same window");
+    T_EQ_INT(ls.n, LOG_LIMIT_LINES);
+    /* the next window says how many were left out, then logs again */
+    log_limited_info(&ll, 20000 + LOG_LIMIT_WINDOW_MS, "refused 10.0.0.99");
+    T_EQ_INT(ls.n, LOG_LIMIT_LINES + 2);
+    T_ASSERT(strstr(ls.last, "refused 10.0.0.99") != NULL);
+    /* below the level: nothing, and nothing counted */
+    log_set_level(LOG_WARN);
+    log_limited_info(&ll, 20000 + LOG_LIMIT_WINDOW_MS + 1, "hidden");
+    T_EQ_INT(ls.n, LOG_LIMIT_LINES + 2);
+    T_EQ_INT((long long)ll.suppressed, 0);
+    log_set_sink(NULL, NULL);
+    log_set_level(was);
+}
+
 void suite_buf(void)
 {
     buf b;
@@ -221,4 +265,5 @@ void suite_buf(void)
 
     test_json_hardening();
     test_log_escape();
+    test_log_limited();
 }

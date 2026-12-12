@@ -27,6 +27,9 @@ void v2srv_config_defaults(v2srv_config *c)
     c->server_version = "openfsd";
     c->network_name = "openfsd";
     c->auth_concurrency = 8;
+    c->auth_queue = FSD_AUTH_QUEUE_DEFAULT;
+    c->max_sessions = V2SRV_MAX_SESSIONS_DEFAULT;
+    c->max_per_ip = V2SRV_MAX_PER_IP_DEFAULT;
     c->login_burst = 10;
     c->handshakes_per_s = -1.0;
     c->build_threads = -1;
@@ -265,6 +268,22 @@ void v2s_fatal(v2s_sess *s, uint8_t code, uint32_t ref_type, const char *message
 static void login_fail(v2s_sess *s, uint8_t code, const char *message)
 {
     v2_msg m;
+    const char *name = v2_error_name(code);
+    char who[48];
+    int cid = s->cid > 0 ? s->cid : s->asked_cid;
+    who[0] = '\0';
+    if (cid > 0) {
+        size_t n;
+        v2s_strcpy(who, sizeof who, " (cid ");
+        n = v2s_putu(who, sizeof who, strlen(who), (unsigned long long)cid, 10);
+        if (n + 2u <= sizeof who) {
+            who[n++] = ')';
+            who[n] = '\0';
+        }
+    }
+    /* Who was refused and why, never what they sent: no secrets. */
+    log_limited_info(&s->srv->login_log, v2s_wall_ms(s->srv), "v2: login from %s%s refused: %s (%s)", s->ip, who,
+                     name ? name : "error", message);
     v2_msg_init(&m, V2_MSG_LOGIN_RESULT);
     m.u.login_result.result = code;
     m.u.login_result.message = slice_cstr(message);
@@ -276,6 +295,8 @@ static void login_fail(v2s_sess *s, uint8_t code, const char *message)
 /* ---- closing -------------------------------------------------------------------------- */
 
 static void notify_session(v2s_sess *s, int event, int resumed, int held);
+static void count_online(v2s_sess *s, int on);
+static void count_session(v2s_sess *s, int on);
 
 void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why)
 {
@@ -287,6 +308,7 @@ void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why)
     s->close_why = why ? why : "closed";
     if (s->state == VS_ONLINE && v->nonline)
         v->nonline--;
+    count_online(s, 0);
     s->state = VS_CLOSING;
     s->created_ms = v2s_wall_ms(v); /* now the close deadline's start */
     s->close_next = v->closing;
@@ -295,6 +317,8 @@ void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why)
 
 static void unlink_sess(v2srv *v, v2s_sess *s)
 {
+    count_online(s, 0);
+    count_session(s, 0);
     if (s->all_prev)
         s->all_prev->all_next = s->all_next;
     else
@@ -672,6 +696,7 @@ static void go_online(v2s_sess *s, int resumed)
     s->state = VS_ONLINE;
     s->logged_in = 1;
     v->nonline++;
+    count_online(s, 1);
     s->next_fsd_pos = v2s_now_ms(v);
     v2_msg_init(&m, V2_MSG_LOGIN_RESULT);
     m.u.login_result.result = V2_EC_OK;
@@ -701,7 +726,7 @@ static void go_online(v2s_sess *s, int resumed)
 }
 
 typedef struct {
-    job base;
+    gate_job g; /* the first member */
     v2s_sess *s;
     int cid;
     char secret[2048];
@@ -739,20 +764,34 @@ static void auth_run(job *j)
     }
 }
 
+static int over_session_limits(v2s_sess *s);
+
+/* A waiting check whose session has gone (timed out, closed) is not run. */
+static int auth_stale(gate_job *g)
+{
+    return ((auth_job *)g)->s->state != VS_AUTH;
+}
+
 static void auth_done(job *j)
 {
     auth_job *a = (auth_job *)j;
     v2s_sess *s = a->s;
     v2srv *v = s->srv;
     fsd_auth_result res = a->res;
-    int banned = a->banned, device = a->device;
+    int banned = a->banned, device = a->device, ran = a->g.ran;
     uint8_t dev_pub[32];
     memcpy(dev_pub, a->dev_pub, sizeof dev_pub);
+    crypto_wipe_mem(a, sizeof *a); /* a check that never ran still holds the secret */
     free(a);
     s->pending_jobs--;
     v->auth_inflight--;
     if (s->state != VS_AUTH)
         return;
+    if (!ran) {
+        v->st.login_busy++;
+        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
+        return;
+    }
     if (!res.ok) {
         login_fail(s, V2_EC_AUTH_FAILED, "Invalid CID/password");
         return;
@@ -771,6 +810,8 @@ static void auth_done(job *j)
         login_fail(s, V2_EC_SERVER_FULL, "Server shutting down");
         return;
     }
+    if (over_session_limits(s)) /* again: others got in while the check ran */
+        return;
     s->id = new_session_id(v);
     if (s->id == 0) {
         login_fail(s, V2_EC_INTERNAL, "No session id");
@@ -780,6 +821,8 @@ static void auth_done(job *j)
     if (device && s->state == VS_ONLINE)
         v2s_p2p_device_ok(s, dev_pub); /* the login proved the device key */
 }
+
+static void login_rate_refund(v2srv *v, const char *key);
 
 /* The control plane checked the credentials (hooks.login). */
 typedef struct {
@@ -798,7 +841,15 @@ static void hook_login_done(void *ctx, const v2srv_login_res *r)
     if (s->state != VS_AUTH)
         return;
     if (r->result == V2SRV_LOGIN_UNAVAILABLE) {
+        login_rate_refund(v, s->ipkey);
         login_fail(s, V2_EC_UNAVAILABLE, "Login temporarily unavailable; try again shortly");
+        return;
+    }
+    if (r->result == V2SRV_LOGIN_BUSY) {
+        /* Not the address's fault: its attempt is given back. */
+        login_rate_refund(v, s->ipkey);
+        v->st.login_busy++;
+        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
         return;
     }
     if (r->result == V2SRV_LOGIN_BAD) {
@@ -818,6 +869,8 @@ static void hook_login_done(void *ctx, const v2srv_login_res *r)
         login_fail(s, V2_EC_SERVER_FULL, "Server shutting down");
         return;
     }
+    if (over_session_limits(s)) /* again: others got in while the check ran */
+        return;
     s->id = new_session_id(v);
     if (s->id == 0) {
         login_fail(s, V2_EC_INTERNAL, "No session id");
@@ -826,41 +879,57 @@ static void hook_login_done(void *ctx, const v2srv_login_res *r)
     go_online(s, 0);
 }
 
-static int login_rate_ok(v2srv *v, const char *key)
+static v2s_addr *addr_find(v2srv *v, const char *key)
 {
     size_t i;
-    long long now = v2s_wall_ms(v);
-    double burst = (double)(v->cfg.login_burst ? v->cfg.login_burst : 10u);
-    v2s_addr *a = NULL;
-    if (v->cfg.login_burst == 0)
-        return 1;
     if (v->addr_ix != NULL) {
         size_t m = v->addr_ixcap - 1u, p = (size_t)str_hash(key) & m;
-        for (; v->addr_ix[p] != 0 && a == NULL; p = (p + 1u) & m)
+        for (; v->addr_ix[p] != 0; p = (p + 1u) & m)
             if (strcmp(v->addrs[v->addr_ix[p] - 1u].key, key) == 0)
-                a = &v->addrs[v->addr_ix[p] - 1u];
-    } else {
-        for (i = 0; i < v->naddrs; i++)
-            if (strcmp(v->addrs[i].key, key) == 0)
-                a = &v->addrs[i];
+                return &v->addrs[v->addr_ix[p] - 1u];
+        return NULL;
     }
-    if (a == NULL) {
-        if (v->naddrs == v->capaddrs) {
-            size_t ncap = v->capaddrs ? v->capaddrs * 2u : 64u;
-            v2s_addr *na = realloc(v->addrs, ncap * sizeof *na);
-            if (na == NULL)
-                return 1;
-            v->addrs = na;
-            v->capaddrs = ncap;
-        }
-        a = &v->addrs[v->naddrs];
-        memset(a, 0, sizeof *a);
-        memcpy(a->key, key, strlen(key) < sizeof a->key ? strlen(key) + 1u : sizeof a->key - 1u);
-        ix_added(v, &v->addr_ix, &v->addr_ixcap, v->naddrs, addr_hash);
-        v->naddrs++;
-        a->tokens = burst;
-        a->t = now;
+    for (i = 0; i < v->naddrs; i++)
+        if (strcmp(v->addrs[i].key, key) == 0)
+            return &v->addrs[i];
+    return NULL;
+}
+
+/* The entry for key, made if missing (a full login allowance); NULL only
+ * when memory runs out. The pointer is good until the next addr_get. */
+static v2s_addr *addr_get(v2srv *v, const char *key)
+{
+    v2s_addr *a = addr_find(v, key);
+    if (a != NULL)
+        return a;
+    if (v->naddrs == v->capaddrs) {
+        size_t ncap = v->capaddrs ? v->capaddrs * 2u : 64u;
+        v2s_addr *na = realloc(v->addrs, ncap * sizeof *na);
+        if (na == NULL)
+            return NULL;
+        v->addrs = na;
+        v->capaddrs = ncap;
     }
+    a = &v->addrs[v->naddrs];
+    memset(a, 0, sizeof *a);
+    memcpy(a->key, key, strlen(key) < sizeof a->key ? strlen(key) + 1u : sizeof a->key - 1u);
+    ix_added(v, &v->addr_ix, &v->addr_ixcap, v->naddrs, addr_hash);
+    v->naddrs++;
+    a->tokens = (double)(v->cfg.login_burst ? v->cfg.login_burst : 10u);
+    a->t = v2s_wall_ms(v);
+    return a;
+}
+
+static int login_rate_ok(v2srv *v, const char *key)
+{
+    long long now = v2s_wall_ms(v);
+    double burst = (double)(v->cfg.login_burst ? v->cfg.login_burst : 10u);
+    v2s_addr *a;
+    if (v->cfg.login_burst == 0)
+        return 1;
+    a = addr_get(v, key);
+    if (a == NULL)
+        return 1;
     a->tokens += (double)(now - a->t) * burst * LOGIN_TOKENS_PER_MS / 10.0;
     if (a->tokens > burst)
         a->tokens = burst;
@@ -869,6 +938,79 @@ static int login_rate_ok(v2srv *v, const char *key)
         return 0;
     a->tokens -= 1.0;
     return 1;
+}
+
+/* Sessions per address (max_per_ip): off without a limit, and with every
+ * per-address limit lifted (login_burst 0, load tests). */
+static int per_ip_on(const v2srv *v) { return v->cfg.max_per_ip != 0 && v->cfg.login_burst != 0; }
+
+static void count_session(v2s_sess *s, int on)
+{
+    v2s_addr *a;
+    if (!s->counted == !on || (on && !per_ip_on(s->srv)))
+        return;
+    a = on ? addr_get(s->srv, s->ipkey) : addr_find(s->srv, s->ipkey);
+    if (a == NULL)
+        return;
+    if (on)
+        a->sessions++;
+    else if (a->sessions > 0)
+        a->sessions--;
+    s->counted = (uint8_t)(on != 0);
+}
+
+static void count_online(v2s_sess *s, int on)
+{
+    v2s_addr *a;
+    if (!s->online_counted == !on || (on && !per_ip_on(s->srv)))
+        return;
+    a = on ? addr_get(s->srv, s->ipkey) : addr_find(s->srv, s->ipkey);
+    if (a == NULL)
+        return;
+    if (on)
+        a->online++;
+    else if (a->online > 0)
+        a->online--;
+    s->online_counted = (uint8_t)(on != 0);
+}
+
+/* A new session online here would be over a limit: refused with
+ * SERVER_FULL (1), else 0. Not for a resume that takes over a session
+ * still here (it is already counted). */
+static int over_session_limits(v2s_sess *s)
+{
+    v2srv *v = s->srv;
+    v2s_addr *a;
+    if (v->cfg.max_sessions && v->nonline >= v->cfg.max_sessions) {
+        v->st.refused_full++;
+        login_fail(s, V2_EC_SERVER_FULL, "Server full");
+        return 1;
+    }
+    if (per_ip_on(v) && (a = addr_find(v, s->ipkey)) != NULL && a->online >= v->cfg.max_per_ip) {
+        v->st.refused_per_ip++;
+        login_fail(s, V2_EC_SERVER_FULL, "Too many sessions from your address");
+        return 1;
+    }
+    return 0;
+}
+
+/* An attempt refused for the server's sake, not the address's: given back. */
+static void login_rate_refund(v2srv *v, const char *key)
+{
+    double burst = (double)(v->cfg.login_burst ? v->cfg.login_burst : 10u);
+    v2s_addr *a = v->cfg.login_burst ? addr_find(v, key) : NULL;
+    if (a != NULL && (a->tokens += 1.0) > burst)
+        a->tokens = burst;
+}
+
+/* New password checks would be refused now (shed, or the gate full). */
+static int auth_busy(v2srv *v)
+{
+    if (jobgate_shedding(v->gate))
+        return 1;
+    if (v->cfg.hooks.login != NULL) /* the core checks: bound what waits for it */
+        return v->cfg.auth_concurrency != 0 && v->auth_inflight >= v->cfg.auth_concurrency + v->cfg.auth_queue;
+    return jobgate_check(v->gate) != JOBGATE_OK;
 }
 
 static void resume(v2s_sess *s, const v2_login *lg)
@@ -881,6 +1023,12 @@ static void resume(v2s_sess *s, const v2_login *lg)
         login_fail(s, V2_EC_RESUME_EXPIRED, "Resume token expired or invalid");
         return;
     }
+    old = v2s_find(v, ti.id);
+    /* Taking over a session still online here adds nothing; anything else
+     * is a new session here and meets the limits (before the token is used
+     * up, so it still works elsewhere). */
+    if ((old == NULL || old->state != VS_ONLINE) && over_session_limits(s))
+        return;
     if (!nonce_take(v, ti.nonce, ti.expiry)) {
         v->st.resume_failures++;
         login_fail(s, V2_EC_RESUME_EXPIRED, "Resume token already used");
@@ -918,6 +1066,18 @@ static void resume(v2s_sess *s, const v2_login *lg)
         }
         old->conn = nc;
         tp_conn_set_user(nc, old);
+        if (strcmp(old->ipkey, s->ipkey) != 0) {
+            /* It counts against the address it now comes from. */
+            int was_online = old->online_counted, was_counted = old->counted;
+            count_online(old, 0);
+            count_session(old, 0);
+            memcpy(old->ipkey, s->ipkey, sizeof old->ipkey);
+            memcpy(old->ip, s->ip, sizeof old->ip);
+            if (was_counted)
+                count_session(old, 1);
+            if (was_online)
+                count_online(old, 1);
+        }
         v2s_p2p_takeover(old, s);
         s->conn = NULL;
         old->written = 0;
@@ -966,6 +1126,7 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, V2_MSG_LOGIN, "Already logged in");
         return;
     }
+    s->asked_cid = lg->cid <= 0x7fffffff ? (int)lg->cid : 0;
     if (v->draining || v->stopping) {
         login_fail(s, V2_EC_SERVER_FULL, "Server shutting down");
         return;
@@ -978,12 +1139,23 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         login_fail(s, V2_EC_LABEL_INVALID, "Label invalid");
         return;
     }
-    if (!login_rate_ok(v, s->ipkey)) {
-        login_fail(s, V2_EC_SERVER_FULL, "Too many login attempts from your address; try again later");
+    if (lg->auth != V2_AUTH_RESUME && auth_busy(v)) {
+        /* Overloaded, or as many password checks waiting as the workers
+         * finish in a few seconds (shared with FSD logins): refused before
+         * the address's login budget, which is not this client's fault.
+         * Resumes need no password check and still go through. Clients
+         * retry UNAVAILABLE later, with backoff. */
+        v->st.login_busy++;
+        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
         return;
     }
-    if (v->cfg.max_sessions && v->nonline >= v->cfg.max_sessions) {
-        login_fail(s, V2_EC_SERVER_FULL, "Server full");
+    /* Session limits first, so a full server does not spend the address's
+     * login budget; a resume is checked once it is known whether it takes
+     * over a session still here. */
+    if (lg->auth != V2_AUTH_RESUME && over_session_limits(s))
+        return;
+    if (!login_rate_ok(v, s->ipkey)) {
+        login_fail(s, V2_EC_SERVER_FULL, "Too many login attempts from your address; try again later");
         return;
     }
     s->role = lg->role;
@@ -1011,8 +1183,10 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         login_fail(s, V2_EC_SERVER_FULL, "Server busy");
         return;
     }
-    a->base.run = auth_run;
-    a->base.done = auth_done;
+    a->g.base.run = auth_run;
+    a->g.base.done = auth_done;
+    a->g.owner = v;
+    a->g.stale = auth_stale;
     a->s = s;
     a->cid = s->cid;
     a->fn = v->cfg.auth;
@@ -1070,11 +1244,14 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
     s->state = VS_AUTH;
     s->pending_jobs++;
     v->auth_inflight++;
-    if (v->w != NULL) {
-        workers_submit(v->w, &a->base);
-    } else {
-        auth_run(&a->base);
-        auth_done(&a->base);
+    if (jobgate_submit(v->gate, &a->g) != JOBGATE_OK) {
+        /* Checked above; only a shed switched on since. */
+        s->pending_jobs--;
+        v->auth_inflight--;
+        crypto_wipe_mem(a, sizeof *a);
+        free(a);
+        v->st.login_busy++;
+        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
     }
 }
 
@@ -1115,6 +1292,26 @@ static void addr_text(const tp_addr *a, char *out, size_t cap, char *key, size_t
     }
 }
 
+/* Before any key work (tp_config.admit): a new connection from an address
+ * with twice max_per_ip sessions here (online or logging in) is dropped.
+ * The exact limit is at login (over_session_limits), where a resume of a
+ * session still here can be told apart; the headroom is for those. */
+static int v2s_admit(void *ud, const tp_addr *from)
+{
+    v2srv *v = ud;
+    char ip[80], key[64];
+    v2s_addr *a;
+    if (!per_ip_on(v))
+        return 0;
+    addr_text(from, ip, sizeof ip, key, sizeof key);
+    a = addr_find(v, key);
+    if (a != NULL && a->sessions >= 2u * v->cfg.max_per_ip) {
+        v->st.refused_per_ip_hs++;
+        return -1;
+    }
+    return 0;
+}
+
 static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_t cap, size_t *reply_len,
                      void **user)
 {
@@ -1145,7 +1342,20 @@ static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_
     s->msg_t = s->created_ms;
     s->search_tokens = 5.0;
     s->search_t = s->created_ms;
+    s->write_tokens = V2S_WRITE_BURST;
+    s->write_t = s->created_ms;
     addr_text(info->addr, s->ip, sizeof s->ip, s->ipkey, sizeof s->ipkey);
+    if (per_ip_on(v)) {
+        v2s_addr *a = addr_get(v, s->ipkey);
+        if (a != NULL && a->sessions >= 2u * v->cfg.max_per_ip) {
+            /* INITIALs that passed v2s_admit together (half-open ones are
+             * not counted there): this one is over. */
+            v->st.refused_per_ip_hs++;
+            free(s);
+            return -1;
+        }
+    }
+    count_session(s, 1);
     s->all_next = v->all;
     if (v->all)
         v->all->all_prev = s;
@@ -1238,6 +1448,7 @@ static void housekeep(v2srv *v)
             s->bad_t = now;
         }
     }
+    jobgate_cancel(v->gate, v, 0); /* waiting checks of sessions that have gone */
     v2s_sectors_expire(v);
     v2s_p2p_housekeep(v);
     {
@@ -1264,7 +1475,7 @@ static void housekeep(v2srv *v)
         ix_rebuild(v, &v->nonce_ix, &v->nonce_ixcap, k, nonce_hash);
     v->nnonces = k;
     for (i = 0, k = 0; i < v->naddrs; i++)
-        if (now - v->addrs[i].t < 120000)
+        if (now - v->addrs[i].t < 120000 || v->addrs[i].sessions > 0 || v->addrs[i].online > 0)
             v->addrs[k++] = v->addrs[i];
     if (k != v->naddrs || v->addr_ix == NULL)
         ix_rebuild(v, &v->addr_ix, &v->addr_ixcap, k, addr_hash);
@@ -1380,6 +1591,11 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     v->l = l;
     v->w = w;
     v->fsd = fsd;
+    v->gate = v->cfg.auth_gate;
+    if (v->gate == NULL && (v->gate = v->own_gate = jobgate_new(w, v->cfg.auth_concurrency, v->cfg.auth_queue)) == NULL) {
+        free(v);
+        return NULL;
+    }
     v->sock.fd = SOCK_INVALID;
     buf_init(&v->mb, V2_MSG_MAX + 64u);
     buf_init(&v->lb, FSD_MAX_LINE + 64u);
@@ -1415,6 +1631,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     tc.accept_incoming = 1;
     tc.on_event = on_event;
     tc.on_accept = on_accept;
+    tc.admit = v2s_admit;
     tc.ud = v;
     if (v->cfg.max_conns)
         tc.max_conns = v->cfg.max_conns;
@@ -1542,6 +1759,8 @@ void v2srv_stop(v2srv *v)
     if (v == NULL)
         return;
     v->stopping = 1;
+    /* Password checks that never reached a worker: done() unrun. */
+    jobgate_cancel(v->gate, v, 1);
     /* Handshakes still out finish first (refused: we are stopping). */
     if (v->hsw != NULL) {
         workers_stop(v->hsw);
@@ -1589,6 +1808,7 @@ void v2srv_stop(v2srv *v)
     buf_free(&v->hb);
     free(v->edge_list);
     crypto_wipe_mem(v->resume_key, sizeof v->resume_key);
+    jobgate_free(v->own_gate);
     free(v);
 }
 
@@ -1677,6 +1897,11 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     out->rx_sockets = v->rx_sockets;
     out->hs_pending = es.hs_pending;
     out->hs_shed = es.rx_shed;
+    out->hs_address_rate = es.rx_rate_limited;
+    out->hs_refused = es.rx_refused;
+    out->hs_bad_cookie = es.rx_bad_cookie;
+    out->hs_replies_dropped = es.stateless_dropped;
+    out->max_sessions = v->cfg.max_sessions;
     if (v->drv) {
         tp_driver_stats ds;
         tp_driver_get_stats(v->drv, &ds);

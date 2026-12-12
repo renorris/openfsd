@@ -380,9 +380,13 @@ int v2c_p2p_on_message(v2c *c, const v2_msg *m, uint64_t now)
     }
     case V2_MSG_RENDEZVOUS: on_rendezvous(c, &m->u.rendezvous, now); return 1;
     case V2_MSG_DEVICE_KEY_RESULT:
-        if (m->u.device_key_result.result != V2_EC_OK)
-            log_warn("v2: the server refused this device's key (%d): no peer to peer this session",
-                     m->u.device_key_result.result);
+        if (m->u.device_key_result.result != V2_EC_OK) {
+            const char *why = v2_error_name(m->u.device_key_result.result);
+            log_warn("v2: the server refused this device's key (%s%s): no peer to peer this session",
+                     why ? why : "error",
+                     m->u.device_key_result.result == V2_EC_SERVER_FULL ? ", the account holds the most keys it keeps"
+                                                                         : "");
+        }
         return 0; /* the owner may want to show it */
     default: return 0;
     }

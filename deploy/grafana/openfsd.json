@@ -1285,7 +1285,7 @@
     },
     {
       "type": "timeseries",
-      "title": "Handshakes shed per second",
+      "title": "Handshakes dropped per second",
       "id": 23,
       "datasource": {
         "type": "prometheus",
@@ -1327,9 +1327,27 @@
           "expr": "sum(rate(openfsd_v2_handshakes_shed_total{job=\"$job\",instance=~\"$instance\"}[$__rate_interval]))",
           "refId": "A",
           "legendFormat": "shed"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (rate(openfsd_v2_handshakes_dropped_total{job=\"$job\",instance=~\"$instance\"}[$__rate_interval]))",
+          "refId": "B",
+          "legendFormat": "{{reason}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (rate(openfsd_v2_refused_total{job=\"$job\",instance=~\"$instance\"}[$__rate_interval]))",
+          "refId": "C",
+          "legendFormat": "refused: {{reason}}"
         }
       ],
-      "description": "INITIALs dropped unanswered (rate limit, full queue, receive backlog). Clients retry."
+      "description": "INITIALs dropped unanswered: shed (total rate, full queue, receive backlog), address_rate (per-address handshake rate), limit (connection or half-open limit), bad_cookie, reply_budget; and sessions refused for --v2-max-sessions (full) and --v2-max-per-ip (per_ip at login, per_ip_handshake before key work). Clients retry."
     },
     {
       "type": "timeseries",

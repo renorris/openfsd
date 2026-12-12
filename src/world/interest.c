@@ -405,7 +405,8 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
         if (cc.oom)
             o->oom = 1;
         ncand = cc.n;
-        qsort(sc->c, ncand, sizeof *sc->c, cmp_u32);
+        if (ncand > 1) /* sc->c may still be NULL */
+            qsort(sc->c, ncand, sizeof *sc->c, cmp_u32);
         /* The new sorted index goes after the candidates in the scratch. */
         if (cc.n + o->nsorted + ncand + 1u > sc->cap) {
             size_t need = cc.n + o->nsorted + ncand + 1u, ncap = sc->cap ? sc->cap : 1024u;
@@ -521,7 +522,8 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
             o->sorted = ns;
             o->capsorted = ncap;
         }
-        memcpy(o->sorted, nsorted, nn * sizeof *nsorted);
+        if (nn > 0) /* o->sorted may still be NULL: memcpy wants a pointer even for 0 bytes */
+            memcpy(o->sorted, nsorted, nn * sizeof *nsorted);
         o->nsorted = nn;
         o->visible = nn;
         for (t = 0; t < WORLD_TIERS; t++)

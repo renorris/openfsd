@@ -32,6 +32,8 @@
 #include "v2/msg.h"
 
 #define V2SRV_DEFAULT_PORT 6810
+#define V2SRV_MAX_SESSIONS_DEFAULT 20000u
+#define V2SRV_MAX_PER_IP_DEFAULT 16u
 
 typedef struct v2srv v2srv;
 
@@ -79,7 +81,9 @@ typedef struct {
     int device;              /* LOGIN auth 3: secret = key (32) || signature (64) over hash */
     const uint8_t *hash;     /* device: the connection's handshake hash (64) */
 } v2srv_login_req;
-enum { V2SRV_LOGIN_OK = 0, V2SRV_LOGIN_BAD, V2SRV_LOGIN_BANNED, V2SRV_LOGIN_UNAVAILABLE };
+/* BUSY: the password checks are at their limit or shed (the client
+ * retries later); UNAVAILABLE: nobody can check them now (no core). */
+enum { V2SRV_LOGIN_OK = 0, V2SRV_LOGIN_BAD, V2SRV_LOGIN_BANNED, V2SRV_LOGIN_UNAVAILABLE, V2SRV_LOGIN_BUSY };
 typedef struct {
     int result;              /* V2SRV_LOGIN_* */
     int max_rating;
@@ -191,8 +195,21 @@ typedef struct {
     void *metar_ctx;
     const char *(*motd)(void *ctx);
     void *motd_ctx;
-    size_t max_sessions;         /* 0: no limit */
+    size_t max_sessions;         /* sessions online at most (20000; 0: no limit) */
+    size_t max_per_ip;           /* sessions online per address, IPv6 per /64 (16, as FSD; 0: no
+                                  * limit, nor while login_burst is 0). New connections are dropped
+                                  * before any key work while twice as many sessions (online or
+                                  * logging in) come from that address; a resume of a session
+                                  * still here never counts twice */
     unsigned auth_concurrency;   /* credential checks at once (8) */
+    unsigned auth_queue;         /* checks waiting beyond those (256); more logins are refused
+                                  * UNAVAILABLE ("busy"), as are all while the gate sheds */
+    /* The gate password checks go through (net/gate.h): the FSD server's,
+     * so v2 and FSD logins share one limit and overload shedding. NULL:
+     * the server makes its own from auth_concurrency and auth_queue. With
+     * hooks.login (an edge: the core checks) it still decides shedding, and
+     * at most auth_concurrency + auth_queue logins wait for the core. */
+    jobgate *auth_gate;
     unsigned login_burst;        /* per address, also the per-minute refill (10); 0: no per-address
                                   * limits at all, logins nor transport handshakes (load tests) */
     int build_threads;           /* snapshot builders beside the loop thread; -1 auto (cpus - 1) */
@@ -285,10 +302,15 @@ uint16_t v2srv_port(const v2srv *v);
 typedef struct {
     size_t sessions, pilots, controllers, observers, connections;
     unsigned long long logins, login_failures, resumes, resume_failures, kicks, abuse_closes;
+    unsigned long long login_busy;        /* refused UNAVAILABLE: password checks full or shed */
+    unsigned long long refused_full;      /* logins refused for max_sessions */
+    unsigned long long refused_per_ip;    /* logins refused for max_per_ip */
+    unsigned long long refused_per_ip_hs; /* INITIALs dropped before key work: twice max_per_ip */
     unsigned long long rx_packets, tx_packets, rx_bytes, tx_bytes;
     double rx_pps, tx_pps, rx_bytes_per_s, tx_bytes_per_s; /* over the last second or so */
     unsigned long long states_in, states_rejected, state_records_out, demands_out;
     unsigned long long messages_in, messages_out, rate_limited;
+    unsigned long long writes_limited;    /* of rate_limited: store writes over V2S_WRITE_PER_S */
     unsigned long long binds_deferred;    /* binds held back for a full reliable backlog */
     unsigned build_threads;
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass (all its steps) */
@@ -303,6 +325,11 @@ typedef struct {
     unsigned hs_threads;                  /* 0: handshakes on the loop thread */
     size_t hs_pending;                    /* key work out on them now */
     unsigned long long hs_shed;           /* INITIALs dropped: rate, queue full, or receive backlog */
+    unsigned long long hs_address_rate;   /* INITIALs dropped: the per-address handshake rate */
+    unsigned long long hs_refused;        /* INITIALs dropped: connection or half-open limit, or the hello refused */
+    unsigned long long hs_bad_cookie;     /* INITIALs with a cookie not valid for their address */
+    unsigned long long hs_replies_dropped;/* RETRY/VERSION replies not sent: their budget */
+    size_t max_sessions;                  /* the configured limit (0: none) */
     unsigned long long rx_busy;           /* receive passes that found the loop overloaded */
     unsigned long long rx_kernel_drops;   /* datagrams the kernel dropped for a full queue (Linux) */
     size_t rx_queued;                     /* bytes in the sockets' receive queues now (Linux) */
@@ -357,7 +384,11 @@ int v2srv_moved(v2srv *v, uint64_t id);
 /* Device keys, for a core that checks and keeps them for its edges (see
  * src/v2srv/devkey.c). check: 0 and *res if sig is pub's signature over the
  * handshake hash and pub is registered to cid, else -1. store: registers pub
- * for cid; a V2_EC_* code. Both block on the store: call from a worker. */
+ * for cid; a V2_EC_* code: SERVER_FULL when cid already holds
+ * V2SRV_DEVKEYS_PER_ACCOUNT keys of its current credential epoch (one of
+ * them again is an update, not refused). Both block on the store: call from
+ * a worker. */
+#define V2SRV_DEVKEYS_PER_ACCOUNT 16u
 int v2srv_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t hash[64], const uint8_t sig[64],
                        fsd_auth_result *res);
 int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *name, long long now_s);

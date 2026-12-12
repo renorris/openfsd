@@ -228,6 +228,16 @@ static void render_v2(web *w, buf *b)
     labeled(b, "openfsd_v2_sessions", "role", "observer", v.observers);
     prom_counter1(b, "openfsd_v2_logins_total", "Successful v2 logins (resumes included).", v.logins);
     prom_counter1(b, "openfsd_v2_login_failures_total", "Refused v2 logins.", v.login_failures);
+    prom_counter1(b, "openfsd_v2_logins_busy_total",
+                  "v2 logins refused UNAVAILABLE because the password checks were full or shed (included in "
+                  "the failures); clients retry later.",
+                  v.login_busy);
+    prom_head(b, "openfsd_v2_refused_total", "counter",
+              "v2 sessions refused for a session limit: full (--v2-max-sessions) and per_ip (--v2-max-per-ip) "
+              "at login, per_ip_handshake: new connections dropped before key work (twice the per-address limit).");
+    labeled(b, "openfsd_v2_refused_total", "reason", "full", v.refused_full);
+    labeled(b, "openfsd_v2_refused_total", "reason", "per_ip", v.refused_per_ip);
+    labeled(b, "openfsd_v2_refused_total", "reason", "per_ip_handshake", v.refused_per_ip_hs);
     prom_counter1(b, "openfsd_v2_resumes_total", "Sessions resumed with a resume token.", v.resumes);
     prom_counter1(b, "openfsd_v2_resume_failures_total", "Resume tokens refused (expired, replayed, bad).",
                   v.resume_failures);
@@ -235,6 +245,10 @@ static void render_v2(web *w, buf *b)
     prom_counter1(b, "openfsd_v2_abuse_disconnects_total", "v2 sessions closed for abuse (rates, invalid input).",
                   v.abuse_closes);
     prom_counter1(b, "openfsd_v2_rate_limited_total", "v2 messages refused by a rate limit.", v.rate_limited);
+    prom_counter1(b, "openfsd_v2_writes_limited_total",
+                  "v2 flight plans and sector claims refused by the per-session store write limit (also in "
+                  "openfsd_v2_rate_limited_total).",
+                  v.writes_limited);
     prom_counter1(b, "openfsd_v2_received_packets_total", "UDP packets received by the v2 transport.", v.rx_packets);
     prom_counter1(b, "openfsd_v2_sent_packets_total", "UDP packets sent by the v2 transport.", v.tx_packets);
     prom_counter1(b, "openfsd_v2_received_bytes_total", "UDP bytes received by the v2 transport.", v.rx_bytes);
@@ -273,6 +287,17 @@ static void render_v2(web *w, buf *b)
     prom_gauge1(b, "openfsd_v2_handshakes_pending", "New connections waiting for their key work.", (double)v.hs_pending);
     prom_counter1(b, "openfsd_v2_handshakes_shed_total",
                   "INITIALs dropped unanswered: handshake rate, queue full, or receive backlog.", v.hs_shed);
+    prom_head(b, "openfsd_v2_handshakes_dropped_total", "counter",
+              "INITIALs dropped unanswered, by reason: address_rate (the per-address handshake rate), limit (the "
+              "connection or half-open limit, or the hello refused), bad_cookie (a cookie not valid for the source "
+              "address), reply_budget (RETRY and VERSION replies over their budget). Total-rate and overload drops are "
+              "openfsd_v2_handshakes_shed_total; per-address session limits openfsd_v2_refused_total.");
+    labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "address_rate", v.hs_address_rate);
+    labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "limit", v.hs_refused);
+    labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "bad_cookie", v.hs_bad_cookie);
+    labeled(b, "openfsd_v2_handshakes_dropped_total", "reason", "reply_budget", v.hs_replies_dropped);
+    prom_gauge1(b, "openfsd_v2_max_sessions", "Configured limit of v2 sessions online (0 = none).",
+                (double)v.max_sessions);
     prom_counter1(b, "openfsd_v2_receive_overload_total",
                   "Receive passes that found the queues filling (new handshakes shed for a while).", v.rx_busy);
     prom_counter1(b, "openfsd_v2_receive_kernel_drops_total",

@@ -5,6 +5,7 @@
 #include <stddef.h>
 
 #include "core/slice.h"
+#include "net/gate.h"
 #include "net/loop.h"
 #include "net/workers.h"
 
@@ -32,6 +33,9 @@ typedef int (*fsd_metar_fn)(void *ctx, const char *icao, char *out, size_t out_l
  * (3D) get at most one line per interval_ms (0 = every line). The last tier
  * takes every receiver beyond the one before it; its max_nm is ignored. */
 #define FSD_MAX_TIERS 8
+/* Password checks waiting for a worker at most (FSD and v2 logins share
+ * them): a few seconds of bcrypt on the default workers. */
+#define FSD_AUTH_QUEUE_DEFAULT 256u
 typedef struct {
     double max_nm;
     int interval_ms;
@@ -73,6 +77,11 @@ typedef struct {
     unsigned login_burst;        /* login attempts per address without waiting */
     unsigned login_per_minute;   /* refill; a successful login gives its attempt back */
     unsigned auth_concurrency;   /* credential checks on the worker pool at once */
+    unsigned auth_queue;         /* checks waiting beyond those; more logins are refused "busy" */
+    /* The gate password checks go through (net/gate.h), shared with the v2
+     * server so both kinds of login share one limit; NULL: the server makes
+     * its own from auth_concurrency and auth_queue. */
+    jobgate *auth_gate;
     size_t in_rate;              /* input bytes per second per client */
     size_t in_burst;             /* input bytes a client may send at once */
 

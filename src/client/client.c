@@ -521,6 +521,7 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
     c->state = C_ONLINE;
     c->retry_us = c->cfg.reconnect_min_us;
     c->token_refused = 0;
+    c->busy = 0;
     c->have_acked_disc = 0;
     if (resumed)
         c->st.resumes++;
@@ -600,6 +601,16 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
     case V2_MSG_LOGIN_RESULT:
         if (m.u.login_result.result == V2_EC_OK) {
             went_online(c, &m.u.login_result, c->token_len > 0 && !c->token_refused, now);
+            return;
+        }
+        if (m.u.login_result.result == V2_EC_UNAVAILABLE && c->cfg.reconnect && c->busy < V2C_BUSY_TRIES) {
+            /* The server is busy (its password checks are full, or it is
+             * overloaded) or cannot reach its core: it closes this
+             * connection, and we try again later, never at once. */
+            c->busy++;
+            c->st.busy_retries++;
+            if (c->retry_us < V2C_BUSY_MIN_US)
+                c->retry_us = V2C_BUSY_MIN_US;
             return;
         }
         if (m.u.login_result.result == V2_EC_RESUME_EXPIRED && !c->token_refused) {

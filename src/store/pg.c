@@ -998,6 +998,25 @@ static int pg_config_each(store *s, void (*fn)(void *ctx, const char *key, const
     OP_END
 }
 
+static int pg_config_range(store *s, const char *lo, const char *hi,
+                           void (*fn)(void *ctx, const char *key, const char *value), void *ctx)
+{
+    PGresult *r;
+    int i;
+    OP_BEGIN(s, 0)
+    r = q(&o,
+          "SELECT key, value FROM config WHERE key COLLATE \"C\" >= $1 AND key COLLATE \"C\" < $2 "
+          "ORDER BY key COLLATE \"C\"",
+          "tt", lo, hi);
+    if (r == NULL)
+        continue;
+    for (i = 0; i < PQntuples(r); i++)
+        fn(ctx, PQgetvalue(r, i, 0), PQgetvalue(r, i, 1));
+    PQclear(r);
+    rc = 0;
+    OP_END
+}
+
 /* ---- web sessions ---- */
 
 static int pg_session_create(store *s, const unsigned char id_hash[32], int cid, const unsigned char csrf[32],
@@ -1720,6 +1739,7 @@ static const store_ops pg_ops = {
     .config_get = pg_config_get,
     .config_set = pg_config_set,
     .config_each = pg_config_each,
+    .config_range = pg_config_range,
     .session_create = pg_session_create,
     .session_get = pg_session_get,
     .session_delete = pg_session_delete,

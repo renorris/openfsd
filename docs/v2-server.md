@@ -58,7 +58,10 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--p2p on\|off` | `OPENFSD_P2P` | `on` | server-vetted peer to peer between users who both opt in ([p2p.md](p2p.md)) |
 | `--p2p-range-nm N` | `OPENFSD_P2P_RANGE_NM` | `5` | close range for a peering ticket, 0.5–50 nm |
 | `--p2p-peers N` | `OPENFSD_P2P_PEERS` | `8` | direct peers per session, 1–16 |
-| `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes included; use it only for load tests |
+| `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes and sessions per address included; use it only for load tests |
+| `--v2-max-sessions N` | `OPENFSD_V2_MAX_SESSIONS` | `20000` | sessions online at most on this server (each edge counts its own); more logins get `SERVER_FULL`. The default is below what one 8-CPU server held in the [capacity](#capacity) tests (33–57k); raise it on such a machine. `0` means no limit |
+| `--v2-max-per-ip N` | `OPENFSD_V2_MAX_PER_IP` | `16` (as `--fsd-max-per-ip`) | sessions online per address (IPv6 per /64); more get `SERVER_FULL` "Too many sessions from your address", and new connections from an address with twice as many sessions (online or logging in) are dropped before any key work. A resume that takes over a session still online is not counted twice. Raise it for shared NAT at events. `0` (or `--v2-logins-per-min 0`) means no limit |
+| `--auth-queue N` | `OPENFSD_AUTH_QUEUE` | `256` | password checks waiting for a worker, FSD and v2 logins together (8 run at once); more logins are refused as busy and v2 clients retry later ([login](#login)) |
 | `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
 
@@ -102,6 +105,17 @@ server checks it the same way as an FSD login: the same accounts, ratings, suspe
 with bcrypt run on worker threads. Failed logins are rate-limited per address. A refused login
 gets a catalog error code, such as `AUTH_FAILED` or `SUSPENDED`, and the connection closes.
 
+**Busy.** Password checks, FSD and v2 together, go through one gate: 8 run at once and up to
+`--auth-queue` (256) wait their turn. A login that finds the queue full, or arrives while the
+server sheds load ([operations](operations.md#load-shedding)), is refused at once with
+`UNAVAILABLE` ("Server busy; try again shortly") before any password check or per-address login
+attempt is spent; `openfsd_v2_logins_busy_total` counts these. Clients retry later: openfsd's
+client core (and so `openfsd link`) waits 2 s, then doubles the wait up to 8 s, each wait ±50 %,
+and gives up after 8 refusals in a row. Resumes need no password check and are never refused as
+busy. On an edge the core checks the passwords: the edge lets at most 8 + 256 logins wait for
+the core, and the core answers busy from its own gate the same way
+(`openfsd_core_logins_total{result="busy"}`).
+
 **Device keys.** After a password or token login a client may register an Ed25519 device key
 (`DEVICE_KEY_REGISTER`); later logins send the key and a signature over the new connection's
 handshake hash (`LOGIN` auth 3) instead of a password. The server checks the proof of possession,
@@ -110,8 +124,10 @@ replicates with the rest of the store), and accepts a device login only while th
 credential epoch is the one the key was registered under: changing the password, or anything else
 that invalidates the account's tokens, also retires its device keys, and the client falls back to
 its password. Ratings, suspensions and bans are checked as for any login. There is no page to list
-or revoke device keys yet (revoking: change the password). `openfsd link` uses this
-([link](link.md)).
+or revoke device keys yet (revoking: change the password). An account holds at most 16 keys of
+its current epoch; a 17th is refused (`DEVICE_KEY_RESULT` `SERVER_FULL`, logged at info) and the
+client keeps using its password. On an edge the core keeps the keys and applies the limit.
+`openfsd link` uses this ([link](link.md)).
 
 **Server queries.** `QUERY` to `SERVER` kinds `IP` and `CAPS` are answered by the v2 server itself,
 as the FSD server answers `$CQ…:SERVER:IP` and `CAPS`: the session's address, and
@@ -248,14 +264,24 @@ resident; idle, 0.2 % and 6.4 MiB.
 
 - `/readyz` includes a `v2` object: sessions, connections, packets and bytes per second, the
   last snapshot build time, and resumes.
-- `/metrics` has `openfsd_v2_*` series: sessions by role, logins, failures, resumes, abuse
+- `/metrics` has `openfsd_v2_*` series: sessions by role, logins, failures (busy refusals
+  also on their own, `openfsd_v2_logins_busy_total`), sessions refused for the session limits
+  (`openfsd_v2_refused_total{reason}`), resumes, abuse
   disconnects, packets, bytes, STATE records, tick, build and interest pass times (the pass and
   its longest step), visible pairs, and the handshake and receive overload counters
-  ([capacity](#capacity)).
+  ([capacity](#capacity)), with handshakes dropped by reason
+  (`openfsd_v2_handshakes_dropped_total{reason}`: per-address rate, limits, bad cookies) and
+  the session limit (`openfsd_v2_max_sessions`).
+- Refused logins are logged at info with the address, the account and the reason, never what
+  was sent (at most 10 lines every 10 s, then a count of the rest):
+  `v2: login from 192.0.2.7 (cid 1004) refused: AUTH_FAILED (Invalid CID/password)`.
 - Peer to peer ([p2p.md](p2p.md)): `openfsd_v2_p2p_*` series count tickets, direct pairs,
   revocations, refusals and spot-check mismatches.
 - Abuse handling: messages are rate-limited per session, label searches and label changes have
-  their own limits, and invalid STATE records are refused. A session that keeps breaking these
+  their own limits, and invalid STATE records are refused. Changes the server stores (flight
+  plans filed or amended, sector claims) are limited to 1 a second per session with a burst of
+  10; past that they are refused with `RATE_LIMITED` (`openfsd_v2_writes_limited_total`) and
+  the session stays. A session that keeps breaking these
   rules is disconnected with `RATE_LIMITED`.
 
 ## Edges and a core
