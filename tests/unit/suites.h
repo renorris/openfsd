@@ -19,7 +19,9 @@
     X(app)          \
     X(migrate)      \
     X(web)          \
-    X(ops)
+    X(ops)         \
+    X(v2_msg)       \
+    X(v2_fsdmap)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

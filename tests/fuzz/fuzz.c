@@ -18,6 +18,9 @@
  * The crypto targets feed bytes to the receiving side of a fixed Noise IK
  * handshake (both messages), to aead_open, and to the join-link parser; the
  * invariant is that nothing but the untouched seed message is ever accepted.
+ * v2 targets: "v2msg" decodes arbitrary bytes as a v2 message (seeds: the
+ * hex in the tests/fixtures/v2/messages files) and "v2fsd" translates arbitrary
+ * FSD lines to v2 and back (seeds: the FSD lines of both fixture sets).
  *
  * Fuzzing found, and the unit tests now pin: escaped NUL accepted by the JSON
  * reader, invalid UTF-8 from json_put_string, infinite slice_to_double
@@ -38,6 +41,8 @@
 #include "crypto/noise.h"
 #include "proto/build.h"
 #include "proto/fsd.h"
+#include "v2/fsdmap.h"
+#include "v2/msg.h"
 
 #if defined(__SANITIZE_ADDRESS__)
 #define FUZZ_SANITIZER 1
@@ -53,8 +58,8 @@ void __sanitizer_set_death_callback(void (*cb)(void));
 #define MAX_INPUT (3u * FSD_MAX_LINE + 64u)
 #define MAX_SEEDS 4096
 
-enum { T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_COUNT };
-static const char *const TARGET_NAMES[T_COUNT] = {"fsd", "json", "number", "codec", "noise", "aead", "link"};
+enum { T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_COUNT };
+static const char *const TARGET_NAMES[T_COUNT] = {"fsd", "json", "number", "codec", "noise", "aead", "link", "v2msg", "v2fsd"};
 
 typedef struct {
     char *p;
@@ -685,6 +690,201 @@ static void fuzz_link(const char *data, size_t n)
     }
 }
 
+/* ---- targets: v2 messages and the FSD mapping ------------------------------ */
+
+/* A resolver that knows every callsign it is asked about (ids are handed out
+ * in order and forgotten after each input), so mutated lines reach the
+ * mappers instead of stopping at UNRESOLVED. */
+#define FUZZ_CS_MAX 256
+static char g_cs[FUZZ_CS_MAX][16];
+static size_t g_ncs;
+
+static int fz_to_session(void *user, slice cs, uint64_t *out)
+{
+    size_t i;
+    (void)user;
+    for (i = 0; i < g_ncs; i++) {
+        if (slice_eq_cstr(cs, g_cs[i])) {
+            *out = 0x0001000000000000ull + i + 1u;
+            return 0;
+        }
+    }
+    if (rnd(32) == 0 || g_ncs >= FUZZ_CS_MAX || cs.n >= sizeof g_cs[0])
+        return -1; /* sometimes nobody has it */
+    memcpy(g_cs[g_ncs], cs.p, cs.n);
+    g_cs[g_ncs][cs.n] = '\0';
+    *out = 0x0001000000000000ull + ++g_ncs;
+    return 0;
+}
+
+static int fz_to_callsign(void *user, uint64_t sid, char *out, size_t cap)
+{
+    size_t i = (size_t)(sid - 0x0001000000000000ull), n;
+    (void)user;
+    if (sid <= 0x0001000000000000ull || i > g_ncs) {
+        /* an unknown session: invent a callsign for it, or fail */
+        if (rnd(4) == 0 || cap < 8)
+            return -1;
+        memcpy(out, "ZZ", 2);
+        for (n = 2; n < 8; n++)
+            out[n] = (char)('A' + (sid >> (4 * n)) % 26u);
+        return 8;
+    }
+    n = strlen(g_cs[i - 1]);
+    if (n > cap)
+        return -1;
+    memcpy(out, g_cs[i - 1], n);
+    return (int)n;
+}
+
+static v2_fsdmap g_map;
+static v2_fsd_result g_res;
+
+/* A rendered FSD line is one well-formed line no longer than FSD allows. */
+static void check_rendered(const buf *b, size_t start, int rc)
+{
+    slice line;
+    fsd_packet p;
+    if (rc != 1) {
+        CHECK(b->len == start);
+        CHECK(rc == 0 || rc == V2_FSD_MALFORMED || rc == V2_FSD_UNRESOLVED || rc == V2_FSD_NOSPACE);
+        return;
+    }
+    CHECK(b->len >= start + 3 && b->len - start <= FSD_MAX_LINE + 2u);
+    line = slice_make(b->p + start, b->len - start - 2);
+    CHECK(memcmp(b->p + b->len - 2, "\r\n", 2) == 0);
+    CHECK(memchr(line.p, '\r', line.n) == NULL && memchr(line.p, '\n', line.n) == NULL);
+    CHECK(memchr(line.p, '\0', line.n) == NULL);
+    CHECK(fsd_parse(line, &p) == 0);
+}
+
+static void fuzz_v2msg(const char *data, size_t n)
+{
+    static char again[V2_MSG_MAX + 16];
+    v2_msg m, m2;
+    v2_resolver r;
+    buf b;
+    size_t len = 0;
+    int st = v2_msg_decode(slice_make(data, n), &m);
+    CHECK(st <= 0 && st >= V2_MSG_NOSPACE);
+    if (st == V2_MSG_UNKNOWN) {
+        CHECK(!v2_msg_known(m.type) && m.type != 0);
+        CHECK(within(m.ext, data, n));
+        return;
+    }
+    if (st != V2_MSG_OK)
+        return;
+    g_accept[T_V2MSG]++;
+    CHECK(v2_msg_known(m.type));
+    CHECK(within(m.ext, data, n));
+    /* lossless: what decodes re-encodes to the same bytes */
+    CHECK(v2_msg_check(&m, &len) == 0 && len == n);
+    buf_init(&b, V2_MSG_MAX + 16u);
+    CHECK(v2_msg_encode(&b, &m) == 0);
+    CHECK(b.len == n && memcmp(b.p, data, n) == 0);
+    memcpy(again, b.p, b.len);
+    CHECK(v2_msg_decode(slice_make(again, b.len), &m2) == 0 && m2.type == m.type);
+    /* a short buffer: NOSPACE, nothing appended */
+    {
+        buf small;
+        buf_init(&small, rnd(n + 1));
+        st = v2_msg_encode(&small, &m);
+        CHECK(st == 0 ? small.len == n : (st == V2_MSG_NOSPACE && small.len == 0));
+        buf_free(&small);
+    }
+    /* rendering for an FSD client never breaks framing */
+    memset(&r, 0, sizeof r);
+    r.to_session = fz_to_session;
+    r.to_callsign = fz_to_callsign;
+    r.self = rnd(4) ? 0x0001000000000001ull : 0;
+    g_ncs = 0;
+    v2_fsdmap_init(&g_map, &r, NULL);
+    g_map.di_challenge = slice_cstr("0123abcd");
+    buf_reset(&b);
+    buf_puts(&b, "x");
+    check_rendered(&b, 1, v2_fsd_from_v2(&g_map, &m, &b));
+    buf_free(&b);
+}
+
+static int fz_canonical(fsd_type t)
+{
+    switch (t) {
+    case FSD_ADD_ATC: case FSD_ADD_PILOT: case FSD_DELETE_ATC: case FSD_DELETE_PILOT: case FSD_CLIENT_IDENT:
+    case FSD_SERVER_IDENT: case FSD_KILL: case FSD_SECONDARY_VIS: return 1;
+    default: return 0;
+    }
+}
+
+static void fuzz_v2fsd(const char *data, size_t n)
+{
+    static char enc[V2_MSG_MAX];
+    static buf scratch, out;
+    static int init;
+    v2_resolver r;
+    v2_msg m;
+    size_t en;
+    int rc;
+    if (!init) {
+        buf_init(&scratch, FSD_MAX_LINE + 2u);
+        buf_init(&out, 2u * FSD_MAX_LINE + 16u);
+        init = 1;
+    }
+    /* one line: the seeds end in CRLF */
+    if (n >= 2 && data[n - 2] == '\r' && data[n - 1] == '\n')
+        n -= 2;
+    memset(&r, 0, sizeof r);
+    r.to_session = fz_to_session;
+    r.to_callsign = fz_to_callsign;
+    g_ncs = 0;
+    {
+        slice src = slice_make(data, n);
+        fsd_packet p;
+        if (n <= FSD_MAX_LINE && fsd_parse(src, &p) == 0 && fz_to_session(NULL, fsd_source(&p), &r.self) != 0)
+            r.self = 0;
+    }
+    v2_fsdmap_init(&g_map, &r, rnd(8) ? &scratch : NULL);
+    rc = v2_fsd_to_v2(&g_map, slice_make(data, n), &g_res);
+    switch (rc) {
+    case V2_FSD_MSG:
+        g_accept[T_V2FSD]++;
+        CHECK(v2_msg_check(&g_res.msg, &en) == 0);
+        buf_reset(&out);
+        CHECK(v2_msg_encode(&out, &g_res.msg) == 0 && out.len == en);
+        memcpy(enc, out.p, en);
+        CHECK(v2_msg_decode(slice_make(enc, en), &m) == 0);
+        buf_reset(&out);
+        rc = v2_fsd_from_v2(&g_map, &m, &out);
+        check_rendered(&out, 0, rc);
+        /* modelled and tunnelled lines come back byte for byte */
+        if (g_map.scratch && !fz_canonical(g_res.fsd)) {
+            size_t ln = n && data[n - 1] == '\0' ? n - 1 : n; /* one trailing NUL is dropped */
+            CHECK(rc == 1 && out.len == ln + 2 && memcmp(out.p, data, ln) == 0);
+        }
+        break;
+    case V2_FSD_POSITION: {
+        v2_fsd_position p1 = g_res.pos;
+        static char cs[16];
+        CHECK(v2_label_valid(g_res.callsign));
+        memcpy(cs, g_res.callsign.p, g_res.callsign.n);
+        buf_reset(&out);
+        CHECK(v2_fsd_put_position(&out, slice_make(cs, g_res.callsign.n), &p1) == 0);
+        check_rendered(&out, 0, 1);
+        memcpy(enc, out.p, out.len - 2);
+        CHECK(v2_fsd_to_v2(&g_map, slice_make(enc, out.len - 2), &g_res) == V2_FSD_POSITION);
+        CHECK(g_res.pos.lat_e7 == p1.lat_e7 && g_res.pos.lon_e7 == p1.lon_e7 && g_res.pos.pbh == p1.pbh);
+        if (p1.kind != V2_POS_PILOT)
+            CHECK(memcmp(&g_res.pos, &p1, sizeof p1) == 0);
+        break;
+    }
+    case V2_FSD_UNRESOLVED:
+        CHECK(g_res.callsign.n > 0 && within(g_res.callsign, data, n));
+        break;
+    default:
+        CHECK(rc == V2_FSD_LOCAL || rc == V2_FSD_MALFORMED);
+        break;
+    }
+}
+
 /* ---- corpus and mutation --------------------------------------------------- */
 
 static void add_seed(int target, const char *p, size_t n)
@@ -728,6 +928,7 @@ static void load_tsv(const char *path)
         n = strcspn(raw, "\r\n");
         memcpy(raw + n, "\r\n", 2);
         add_seed(T_FSD, raw, n + 2);
+        add_seed(T_V2FSD, raw, n + 2);
         { /* every field is a number seed; the line, quoted, a JSON seed */
             char *f = raw, *end = raw + n, q[8192];
             while (f <= end) {
@@ -741,6 +942,58 @@ static void load_tsv(const char *path)
             memcpy(q + 1, raw, n);
             q[n + 1] = '"';
             add_seed(T_JSON, q, n + 2);
+        }
+    }
+    fclose(fp);
+}
+
+static int hexval(int c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/* v2 fixture files: records of `key value` lines; hex lines are concatenated
+ * into one message, fsd lines are FSD seeds. */
+static void load_v2(const char *path)
+{
+    static char line[16384];
+    static char msg[V2_MSG_MAX + 1];
+    size_t mn = 0;
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        fprintf(stderr, "fuzz: cannot open %s\n", path);
+        exit(2);
+    }
+    for (;;) {
+        char *got = fgets(line, sizeof line, fp);
+        size_t n;
+        if (got == NULL || line[0] == '\n' || line[0] == '\r') {
+            if (mn)
+                add_seed(T_V2MSG, msg, mn);
+            mn = 0;
+            if (got == NULL)
+                break;
+            continue;
+        }
+        n = strcspn(line, "\r\n");
+        line[n] = '\0';
+        if (strncmp(line, "hex ", 4) == 0) {
+            const char *h = line + 4;
+            while (*h) {
+                if (*h == ' ') {
+                    h++;
+                    continue;
+                }
+                if (hexval(h[0]) < 0 || hexval(h[1]) < 0 || mn >= V2_MSG_MAX)
+                    break;
+                msg[mn++] = (char)(hexval(h[0]) * 16 + hexval(h[1]));
+                h += 2;
+            }
+        } else if (strncmp(line, "fsd ", 4) == 0 || strncmp(line, "fsd-out ", 8) == 0) {
+            char *v = strchr(line, ' ');
+            while (*v == ' ')
+                v++;
+            add_seed(T_V2FSD, v, strlen(v)); /* \xNN escapes stay literal: still FSD text */
         }
     }
     fclose(fp);
@@ -789,6 +1042,9 @@ static void builtin_seeds(void)
         }
         add_seed_cstr(T_LINK, "OPENFSD://[::ffff:192.0.2.1]:1/#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     }
+    add_seed(T_V2MSG, "\x18\x00\x00\x00\x00\x00\x00\x00\x01\x02\x01x", 12);
+    add_seed(T_V2MSG, "\x60\x01\x02", 3);
+    add_seed_cstr(T_V2FSD, "#TMN1:N2:caf\xe9");
 }
 
 static const char *const DICT[] = {
@@ -894,6 +1150,8 @@ static void run_target(int target, const char *p, size_t n)
     case T_NOISE: fuzz_noise(p, n); break;
     case T_AEAD: fuzz_aead(p, n); break;
     case T_LINK: fuzz_link(p, n); break;
+    case T_V2MSG: fuzz_v2msg(p, n); break;
+    case T_V2FSD: fuzz_v2fsd(p, n); break;
     default: fuzz_codec(p, n); break;
     }
 }
@@ -916,6 +1174,7 @@ static int replay(const char *target, const char *path)
             break;
     if (fp == NULL || t == T_COUNT) {
         fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link <file>\n");
+        fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|v2msg|v2fsd <file>\n");
         if (fp)
             fclose(fp);
         return 2;
@@ -960,7 +1219,13 @@ int main(int argc, char **argv)
                 seed = v;
             continue;
         }
-        load_tsv(argv[i]);
+        {
+            size_t len = strlen(argv[i]);
+            if (len > 4 && strcmp(argv[i] + len - 4, ".txt") == 0)
+                load_v2(argv[i]);
+            else
+                load_tsv(argv[i]);
+        }
     }
     builtin_seeds();
 #ifdef FUZZ_SANITIZER
