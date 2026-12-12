@@ -298,6 +298,19 @@ void rsm_enc_audit(buf *b, const store_audit *a)
     rsm_put_str(b, a->detail);
 }
 
+void rsm_enc_members(buf *b, const rsm_member *m, size_t n)
+{
+    size_t i;
+    rsm_op_begin(b, RSM_MEMBER_SET);
+    rsm_put_u32(b, (uint32_t)n);
+    for (i = 0; i < n; i++) {
+        rsm_put_u64(b, m[i].id);
+        rsm_put_u8(b, m[i].role);
+        rsm_put_str(b, m[i].addr);
+        rsm_put_raw(b, m[i].pub, 32);
+    }
+}
+
 static void put_token(buf *b, const store_token *t)
 {
     rsm_put_i64(b, t->id);
@@ -566,28 +579,39 @@ static int apply_meta(rsm *m, int op, rsm_rd *r)
     int rc = 0;
     mutex_lock(&m->mu);
     if (op == RSM_MEMBER_SET) {
-        rsm_member x;
-        int at;
-        memset(&x, 0, sizeof x);
-        x.id = rsm_get_u64(r);
-        x.role = (uint8_t)rsm_get_u8(r);
-        rsm_get_str(r, x.addr, sizeof x.addr);
-        rsm_get_raw(r, x.pub, sizeof x.pub);
-        if (r->err || x.id == 0 || x.role < RSM_ROLE_VOTER || x.role > RSM_ROLE_SPARE) {
+        uint32_t n = rsm_get_u32(r), i;
+        rsm_member *xs = n <= RSM_MAX_MEMBERS ? calloc(n ? n : 1, sizeof *xs) : NULL;
+        if (xs == NULL) {
             rc = -1;
-        } else if ((at = find_member(m, x.id)) >= 0) {
-            m->members[at] = x;
-        } else if (m->n_members == RSM_MAX_MEMBERS) {
-            rc = STORE_CONFLICT;
         } else {
-            /* sorted by id */
-            size_t i = m->n_members;
-            while (i > 0 && m->members[i - 1].id > x.id) {
-                m->members[i] = m->members[i - 1];
-                i--;
+            for (i = 0; i < n; i++) {
+                xs[i].id = rsm_get_u64(r);
+                xs[i].role = (uint8_t)rsm_get_u8(r);
+                rsm_get_str(r, xs[i].addr, sizeof xs[i].addr);
+                rsm_get_raw(r, xs[i].pub, sizeof xs[i].pub);
+                if (xs[i].id == 0 || xs[i].role < RSM_ROLE_VOTER || xs[i].role > RSM_ROLE_SPARE)
+                    r->err = 1;
             }
-            m->members[i] = x;
-            m->n_members++;
+            if (r->err)
+                rc = -1;
+            for (i = 0; i < n && rc == 0; i++) {
+                int at = find_member(m, xs[i].id);
+                if (at >= 0) {
+                    m->members[at] = xs[i];
+                } else if (m->n_members == RSM_MAX_MEMBERS) {
+                    rc = STORE_CONFLICT;
+                } else {
+                    /* sorted by id */
+                    size_t k = m->n_members;
+                    while (k > 0 && m->members[k - 1].id > xs[i].id) {
+                        m->members[k] = m->members[k - 1];
+                        k--;
+                    }
+                    m->members[k] = xs[i];
+                    m->n_members++;
+                }
+            }
+            free(xs);
         }
     } else if (op == RSM_MEMBER_DEL) {
         uint64_t id = rsm_get_u64(r);
@@ -599,6 +623,24 @@ static int apply_meta(rsm *m, int op, rsm_rd *r)
         else {
             memmove(&m->members[at], &m->members[at + 1], (m->n_members - (size_t)at - 1) * sizeof m->members[0]);
             m->n_members--;
+        }
+    } else if (op == RSM_MEMBER_REPLACE) {
+        uint64_t dead = rsm_get_u64(r), spare = rsm_get_u64(r);
+        int d = find_member(m, dead), sp = find_member(m, spare);
+        if (r->err || dead == spare)
+            rc = -1;
+        else if (d < 0 || sp < 0)
+            rc = STORE_NOT_FOUND;
+        else if (m->members[sp].role != RSM_ROLE_SPARE || m->members[d].role == RSM_ROLE_SPARE)
+            rc = STORE_CONFLICT;
+        else {
+            m->members[sp].role = RSM_ROLE_VOTER;
+            if (m->members[d].role == RSM_ROLE_WITNESS) {
+                memmove(&m->members[d], &m->members[d + 1], (m->n_members - (size_t)d - 1) * sizeof m->members[0]);
+                m->n_members--;
+            } else {
+                m->members[d].role = RSM_ROLE_SPARE;
+            }
         }
     } else if (op == RSM_KEY_ADD) {
         rsm_key k;

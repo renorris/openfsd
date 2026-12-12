@@ -73,9 +73,11 @@ enum {
     RSM_LOAD,
     RSM_OP_STORE_MAX = RSM_LOAD,
     /* group metadata */
-    RSM_MEMBER_SET = 64, /* u64 id, u8 role, str addr, 32 bytes key */
+    RSM_MEMBER_SET = 64, /* u32 n, then n x (u64 id, u8 role, str addr, 32 bytes key) */
     RSM_MEMBER_DEL,      /* u64 id */
     RSM_KEY_ADD,         /* i64 created (unix s), 32 bytes key: id = newest + 1 */
+    RSM_MEMBER_REPLACE,  /* u64 dead, u64 spare: the spare takes the dead member's vote (a witness's
+                            becomes a full vote); a dead voter becomes a spare, a dead witness leaves */
     RSM_NOP              /* nothing (tests, barriers through the log) */
 };
 
@@ -171,6 +173,7 @@ void rsm_enc_sector_claim(buf *b, const store_sector *c, long long now);
 void rsm_enc_sector_release(buf *b, const char *name, long long session);
 void rsm_enc_config_set(buf *b, const char *key, const char *value);
 void rsm_enc_audit(buf *b, const store_audit *a);
+void rsm_enc_members(buf *b, const rsm_member *m, size_t n);
 /* Decoders for results with a row. */
 void rsm_dec_sector(rsm_rd *r, store_sector *out);
 void rsm_dec_token(rsm_rd *r, store_token *out);
