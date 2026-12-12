@@ -29,3 +29,12 @@ bits); the unit tests' resolver reads it.
 `tests/unit/test_v2_msg.c` decodes every record, re-encodes it byte for byte, checks that every
 truncation is rejected and that extension bytes survive. `tests/unit/test_v2_fsdmap.c` checks the
 FSD side. `make fuzz` uses the records as seeds for the `v2msg` and `v2fsd` targets.
+
+## Transport (`transport.tsv`)
+
+One encoding per line, `name<TAB>hex<TAB>description`; `#` lines are comments.
+The bytes were produced by a small Python encoder written from `docs/protocol-v2-transport.md`,
+independently of the C codec. `tests/unit/test_v2.c` builds each item with `src/v2/packet.c` and
+requires identical bytes, then decodes and re-encodes it. The examples in the protocol document are
+copied from this file. Encrypted packets are not fixtures: their bytes depend on keys; the codec
+fixtures cover everything around the AEAD.
