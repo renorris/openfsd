@@ -330,6 +330,12 @@ int db_replace(store *s, const void *image, size_t n)
     }
     if (rc != 0)
         log_error("db: restoring a snapshot image failed: %s", sqlite3_errmsg(d->h));
+    /* An image taken by an older binary: bring its schema up to date, the
+     * same way on every member (migrations are deterministic). */
+    if (rc == 0 && db_migrate(d) != 0) {
+        log_error("db: migrating a restored snapshot image failed");
+        rc = -1;
+    }
     mutex_unlock(&d->mu);
     sqlite3_close(mem);
     return rc;

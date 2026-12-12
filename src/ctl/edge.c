@@ -543,7 +543,7 @@ static void h_fp_put(void *ud, const store_flightplan *fp)
     pending_commit(e, p, b);
 }
 
-static void h_fp_del(void *ud, long long session)
+static void h_fp_touch(void *ud, int cid, const char *label, long long session)
 {
     ctl_edge *e = ((ctl *)ud)->edge;
     ctl_pending *p = pending_new(e, PQ_FP, 0);
@@ -551,14 +551,16 @@ static void h_fp_del(void *ud, long long session)
     if (p == NULL)
         return;
     buf_reset(b);
-    cw_u8(b, CT_FP_DEL);
+    cw_u8(b, CT_FP_TOUCH);
     cw_u32(b, p->req);
+    cw_u32(b, (uint32_t)cid);
+    cw_str(b, label);
     cw_i64(b, session);
     writer_age(e, p, b, (uint64_t)session);
     pending_commit(e, p, b);
 }
 
-static void h_fp_get(void *ud, long long session, v2srv_fp_done done, void *ctx)
+static void h_fp_get(void *ud, int cid, const char *label, v2srv_fp_done done, void *ctx)
 {
     ctl_edge *e = ((ctl *)ud)->edge;
     ctl_pending *p = pending_new(e, PQ_FP, CTL_REQ_TIMEOUT_MS);
@@ -572,7 +574,8 @@ static void h_fp_get(void *ud, long long session, v2srv_fp_done done, void *ctx)
     buf_reset(b);
     cw_u8(b, CT_FP_GET);
     cw_u32(b, p->req);
-    cw_i64(b, session);
+    cw_u32(b, (uint32_t)cid);
+    cw_str(b, label);
     pending_commit(e, p, b);
 }
 
@@ -864,7 +867,7 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
      * node's own included (a copy here must not overwrite a newer plan that
      * an edge it left sends late, nor the other way round). */
     vc->hooks.fp_put = h_fp_put;
-    vc->hooks.fp_del = h_fp_del;
+    vc->hooks.fp_touch = h_fp_touch;
     vc->hooks.fp_get = h_fp_get;
     if (remote_core) {
         vc->hooks.login = h_login;

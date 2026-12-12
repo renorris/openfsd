@@ -12,7 +12,7 @@
 #include "store/store.h"
 
 /* PRAGMA user_version this binary migrates to. */
-#define DB_SCHEMA_VERSION 5
+#define DB_SCHEMA_VERSION 6
 
 /* o->spec is the file path (":memory:" works). NULL on failure (logged). */
 store *sqlite_store_open(const store_options *o);

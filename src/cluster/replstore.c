@@ -347,9 +347,13 @@ static int r_fp_put(store *s, store_flightplan *fp, long long now)
     return rc;
 }
 
-static int r_fp_get(store *s, long long session_id, store_flightplan *out)
+/* A relink at login reads what the last filing wrote, wherever it was
+ * filed: a linearizable read. */
+static int r_fp_get(store *s, int cid, const char *callsign, store_flightplan *out)
 {
-    return LOPS(s)->fp_get(LOCAL(s), session_id, out);
+    if (barrier(s) != 0)
+        return -1;
+    return LOPS(s)->fp_get(LOCAL(s), cid, callsign, out);
 }
 
 static int r_fp_list_cid(store *s, int cid, int offset, store_flightplan *out, int cap, int *n)
@@ -357,12 +361,25 @@ static int r_fp_list_cid(store *s, int cid, int offset, store_flightplan *out, i
     return LOPS(s)->fp_list_cid(LOCAL(s), cid, offset, out, cap, n);
 }
 
-static int r_fp_delete(store *s, long long session_id)
+static int r_fp_touch(store *s, int cid, const char *callsign, long long session, long long now)
 {
     buf op;
-    buf_init(&op, 64);
-    rsm_op_begin(&op, RSM_FP_DELETE);
-    rsm_put_i64(&op, session_id);
+    buf_init(&op, 128);
+    rsm_op_begin(&op, RSM_FP_TOUCH);
+    rsm_put_i64(&op, cid);
+    rsm_put_str(&op, callsign);
+    rsm_put_i64(&op, session);
+    rsm_put_i64(&op, now);
+    return simple(s, &op);
+}
+
+static int r_fp_delete(store *s, int cid, const char *callsign)
+{
+    buf op;
+    buf_init(&op, 128);
+    rsm_op_begin(&op, RSM_FP_DEL);
+    rsm_put_i64(&op, cid);
+    rsm_put_str(&op, callsign);
     return simple(s, &op);
 }
 
@@ -624,6 +641,7 @@ static const store_ops repl_store_ops = {
     .fp_put = r_fp_put,
     .fp_get = r_fp_get,
     .fp_list_cid = r_fp_list_cid,
+    .fp_touch = r_fp_touch,
     .fp_delete = r_fp_delete,
     .fp_purge = r_fp_purge,
     .sector_claim = r_sector_claim,

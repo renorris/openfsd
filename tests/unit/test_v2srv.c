@@ -667,7 +667,7 @@ static void test_plans_sectors(void)
     run_for(&h, 1 * SEC);
     T_EQ_INT(x->fps, 1); /* relayed to controllers */
     T_EQ_STR(x->fp_route, "CPT UL9 STU");
-    T_EQ_INT(store_fp_get(h.db, (long long)p->session, &fp), 0);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
     T_ASSERT(strstr(fp.plan, "CPT UL9 STU") != NULL);
     T_EQ_INT(fp.cid, 1004);
     query_plan(y, p->session);
@@ -765,7 +765,7 @@ static void test_write_rate(void)
     T_EQ_INT(y->fps - fps0, 10); /* V2S_WRITE_BURST */
     T_EQ_INT(count_errors(x, V2_EC_RATE_LIMITED), 4);
     T_ASSERT(v2c_online(x->c));
-    T_EQ_INT(store_fp_get(h.db, (long long)p->session, &fp), 0);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
     T_ASSERT(strstr(fp.plan, "CPT UL9 STU 9") != NULL);
     /* a claim is a write too: refused while the bucket is empty */
     claim(x, "EGLL_TWR");
@@ -793,6 +793,108 @@ static void test_write_rate(void)
     v2srv_get_stats(h.v, &st);
     T_EQ_INT((long long)st.abuse_closes, 1);
     T_ASSERT(v2c_online(p->c) && v2c_online(y->c));
+    h_free(&h);
+}
+
+static void set_label(tcl *t, const char *label)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_LABEL_SET);
+    m.u.label_set.label = slice_cstr(label);
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+static void prefile(h2 *h, int cid, const char *label, const char *route, long long at_s)
+{
+    store_flightplan fp;
+    memset(&fp, 0, sizeof fp);
+    fp.cid = cid;
+    snprintf(fp.callsign, sizeof fp.callsign, "%s", label);
+    snprintf(fp.plan, sizeof fp.plan, "I:H/B744/L:480:EGLL:1200::FL350:KJFK:7::9::KBOS:/V/:%s", route);
+    T_EQ_INT(store_fp_put(h->db, &fp, at_s), 0);
+}
+
+static void test_plan_relink(void)
+{
+    h2 h;
+    tcl *p, *p2, *other, *old, *x;
+    store_flightplan fp;
+    v2srv_stats st;
+    long long now_s;
+    int fx;
+    T_CASE("v2srv flight plans relink to the account's next session with the label");
+    h_init(&h, 21);
+    p = h_client(&h, 1004, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    x = h_client(&h, 1005, "pw", "EGLL_TWR", V2_ROLE_ATC, 4);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p->online && x->online);
+    file_plan(p, "CPT UL9 STU");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->fps, 1);
+    /* an orderly logoff keeps the plan stored; its window starts now */
+    v2c_stop(p->c, sim_node_now(p->n));
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
+    T_EQ_INT(fp.active_at, fake_unix(&h) / 1000 - 2);
+    p2 = h_client(&h, 1004, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p2->online);
+    T_EQ_INT(x->fps, 2); /* announced as if just filed */
+    T_EQ_STR(x->fp_route, "CPT UL9 STU");
+    T_EQ_INT(p2->fps, 1); /* and delivered to the pilot itself */
+    T_EQ_STR(p2->fp_route, "CPT UL9 STU");
+    x->fp_route[0] = '\0';
+    query_plan(x, p2->session);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(x->fp_route, "CPT UL9 STU");
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
+    T_EQ_INT(fp.session_id, (long long)p2->session); /* attached to the new session */
+
+    T_CASE("v2srv flight plans: another account's label is not its plan");
+    other = h_client(&h, 1006, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(other->online);
+    T_EQ_INT(other->fps, 0);
+    T_EQ_INT(x->fps, 3); /* the query answer only */
+
+    T_CASE("v2srv flight plans: LABEL_SET takes the new label's plan, or none");
+    set_label(p2, "BAW2");
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(v2c_label(p2->c), "BAW2");
+    query_plan(x, p2->session);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(x, V2_EC_NO_FLIGHT_PLAN), 1);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0); /* still stored under the old label */
+    /* prefiled (as the web API does) for a label: it links when the pilot takes it */
+    now_s = fake_unix(&h) / 1000;
+    prefile(&h, 1004, "BAW3", "DVR UL9 KONAN", now_s);
+    run_for(&h, 5 * SEC);
+    fx = x->fps;
+    set_label(p2, "BAW3");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->fps, fx + 1);
+    T_EQ_STR(x->fp_route, "DVR UL9 KONAN");
+    T_EQ_STR(p2->fp_route, "DVR UL9 KONAN");
+    /* back to BAW1 within the window: its plan comes back */
+    run_for(&h, 5 * SEC);
+    set_label(p2, "BAW1");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->fps, fx + 2);
+    T_EQ_STR(x->fp_route, "CPT UL9 STU");
+
+    T_CASE("v2srv flight plans: past the relink window, no plan; housekeeping purges it");
+    prefile(&h, 1007, "OLD1", "OLD ROUTE", now_s - 86401);
+    old = h_client(&h, 1007, "pw", "OLD1", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(old->online);
+    T_EQ_INT(old->fps, 0);
+    T_EQ_INT(store_fp_get(h.db, 1007, "OLD1", &fp), 0);
+    h.unix_ms += 3601000LL; /* the next hourly purge */
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(store_fp_get(h.db, 1007, "OLD1", &fp), STORE_NOT_FOUND);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW3", &fp), 0); /* inside the window: kept */
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.fp_relinked, 3);
     h_free(&h);
 }
 
@@ -1492,6 +1594,7 @@ void suite_v2srv(void)
     run_case("plans", test_plans_sectors);
     run_case("kill", test_kill_rate);
     run_case("writes", test_write_rate);
+    run_case("relink", test_plan_relink);
     run_case("devkeys", test_devkeys_per_account);
     run_case("busy", test_busy);
     run_case("limits", test_session_limits);

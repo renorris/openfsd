@@ -14,4 +14,8 @@ typedef struct db {
     int readonly;
 } db;
 
+/* Bring the schema up to date (also after a snapshot image of an older
+ * schema replaced the database). Lock held or no other user yet. 0 ok. */
+int db_migrate(db *d);
+
 #endif

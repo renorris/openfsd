@@ -60,9 +60,11 @@ struct store_ops {
     int (*token_count)(store *s, int cid, int *out);
 
     int (*fp_put)(store *s, store_flightplan *fp, long long now);
-    int (*fp_get)(store *s, long long session_id, store_flightplan *out);
+    /* callsign: the key's, already upper-cased and checked (store.c) */
+    int (*fp_get)(store *s, int cid, const char *callsign, store_flightplan *out);
     int (*fp_list_cid)(store *s, int cid, int offset, store_flightplan *out, int cap, int *n);
-    int (*fp_delete)(store *s, long long session_id);
+    int (*fp_touch)(store *s, int cid, const char *callsign, long long session, long long now);
+    int (*fp_delete)(store *s, int cid, const char *callsign);
     int (*fp_purge)(store *s, long long before);
 
     int (*sector_claim)(store *s, const store_sector *c, long long now, store_sector *out);

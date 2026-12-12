@@ -83,6 +83,10 @@ typedef struct {
     char reply_arg[64];
     uint8_t dev[64];             /* device key: seed || public key */
     int fp_node[9], fp_crashes[9]; /* per plan number: the node that took it, its crash count then */
+    int cid;                     /* account and label: the key of its stored plan */
+    char label[16];
+    int own_fps;                 /* plans delivered about itself (a relink) */
+    char own_route[64];
 } cl;
 
 struct rn {
@@ -448,6 +452,12 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             const char *rp = m->u.fp.plan.route.p;
             size_t rnn = m->u.fp.plan.route.n, j;
             int k, num = 0, dot = 0;
+            if (m->u.fp.subject == t->session && m->u.fp.op == V2_FP_RESULT) {
+                size_t n = rnn < sizeof t->own_route - 1u ? rnn : sizeof t->own_route - 1u;
+                t->own_fps++;
+                memcpy(t->own_route, rp, n);
+                t->own_route[n] = '\0';
+            }
             for (j = 0; j < rnn; j++) {
                 if (rp[j] == '.')
                     dot = 1;
@@ -484,6 +494,8 @@ static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t r
     memset(t, 0, sizeof *t);
     t->r = r;
     t->idx = r->nc++;
+    t->cid = cid;
+    snprintf(t->label, sizeof t->label, "%s", label);
     v2c_config_defaults(&cc);
     cc.servers[0].addr = at->addr;
     memcpy(cc.servers[0].pub, at->key.pub, 32);
@@ -636,7 +648,7 @@ static void test_two_edges(void)
     /* a plan filed on edge 2 lands in the core's store */
     T_EQ_INT(file_plan(b, "CPT UL9 STU"), 0);
     run_for(&r, 1 * SEC);
-    T_EQ_INT(store_fp_get(r.db, (long long)b->session, &fp), 0);
+    T_EQ_INT(store_fp_get(r.db, b->cid, b->label, &fp), 0);
     T_EQ_INT(strstr(fp.plan, "CPT UL9 STU") != NULL, 1);
     /* an aircraft flies into the cells edge 1 subscribes to (range plus
      * margin around its pilot): edge 2 starts publishing it there */
@@ -650,6 +662,26 @@ static void test_two_edges(void)
     T_EQ_INT((long long)stats_of(n2).pubs, 2);
     T_EQ_INT((long long)stats_of(n1).remote, 2);
     T_ASSERT(!sees(a, far));
+    /* the pilot logs off and comes back as DLH2 on the other edge: the core
+     * finds the plan, that edge attaches it */
+    {
+        cl *b2;
+        v2c_stop(b->c, sim_node_now(b->n));
+        run_for(&r, 2 * SEC);
+        b2 = add_client(&r, n1, 1005, "DLH2", V2_ROLE_PILOT);
+        run_for(&r, 3 * SEC);
+        T_ASSERT(b2->online);
+        T_EQ_INT(b2->own_fps, 1);
+        T_EQ_STR(b2->own_route, "CPT UL9 STU");
+        v2c_stop(b2->c, sim_node_now(b2->n));
+        run_for(&r, 2 * SEC);
+        b2 = add_client(&r, n2, 1005, "DLH2", V2_ROLE_PILOT);
+        run_for(&r, 3 * SEC);
+        T_ASSERT(b2->online);
+        T_EQ_INT(b2->own_fps, 1);
+        T_EQ_INT(store_fp_get(r.db, b2->cid, b2->label, &fp), 0);
+        T_EQ_INT(fp.session_id, (long long)b2->session); /* attached: touched through the core */
+    }
     rn_free(&r);
 }
 
@@ -1315,7 +1347,7 @@ static int sim_roles_run(uint64_t seed, unsigned chaos_s)
             store_flightplan fp;
             const char *dot;
             int num = -1;
-            if (store_fp_get(r.db, (long long)t->first_session, &fp) == 0 && (dot = strstr(fp.plan, ".")) != NULL &&
+            if (store_fp_get(r.db, t->cid, t->label, &fp) == 0 && (dot = strstr(fp.plan, ".")) != NULL &&
                 strstr(fp.plan, "R") != NULL)
                 num = atoi(dot + 1);
             if (num < r.acked_fp[i]) {

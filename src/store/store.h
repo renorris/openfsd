@@ -167,28 +167,41 @@ int store_token_delete_cid(store *s, int cid);
 int store_token_purge(store *s, long long now); /* expired (expires_at 0 = never) */
 int store_token_count(store *s, int cid, int *out);
 
-/* ---- flight plans, by account and session ---- */
+/* ---- flight plans, by account and label ---- */
 
+/* A pilot's plan is kept under its account and label (the FSD callsign):
+ * one current plan per (cid, callsign). The server attaches it to a session
+ * of that account that goes online with that label within the relink
+ * window, which counts from active_at. Callsigns are compared upper-cased
+ * (the front end upper-cases them before any backend sees them). */
 typedef struct {
     long long id;          /* assigned by the store */
-    int cid;               /* the account that filed it */
-    long long session_id;  /* the session it belongs to: one plan per session */
-    char callsign[STORE_CALLSIGN_MAX];
-    int revision;          /* 1 when filed; each later put for the session adds 1 */
-    char plan[STORE_PLAN_MAX]; /* the plan's fields as the client sent them */
+    int cid;               /* the account it belongs to */
+    long long session_id;  /* the session it was last attached to (0: prefiled, never attached) */
+    char callsign[STORE_CALLSIGN_MAX]; /* the label: with cid, the key */
+    int revision;          /* 1 when first filed; each later put adds 1 */
+    char plan[STORE_PLAN_MAX]; /* the $FP fields after the recipient, as the client sent them */
     long long filed_at, updated_at;
+    long long active_at;   /* last activity: filed, amended, attached, refreshed, or its session ended */
 } store_flightplan;
 
-/* File or amend the plan of fp->session_id. A new plan gets an id,
- * revision 1 and filed_at = updated_at = now; an amendment keeps id, cid
- * and filed_at, bumps the revision and sets callsign, plan and updated_at.
- * The stored row is written back to *fp. */
+/* File or amend the plan of (fp->cid, fp->callsign). A new plan gets an id,
+ * revision 1 and filed_at = updated_at = active_at = now; an amendment keeps
+ * id and filed_at, bumps the revision and sets session_id, plan, updated_at
+ * and active_at. The stored row is written back to *fp. */
 int store_fp_put(store *s, store_flightplan *fp, long long now);
-int store_fp_get(store *s, long long session_id, store_flightplan *out);
-/* An account's plans, most recently updated first. */
+int store_fp_get(store *s, int cid, const char *callsign, store_flightplan *out);
+/* The plan of (cid, callsign) if it was active at or after `since` (the
+ * relink window's start); STORE_NOT_FOUND otherwise. A read only. */
+int store_fp_find(store *s, int cid, const char *callsign, long long since, store_flightplan *out);
+/* An account's plans, most recently active first. */
 int store_fp_list_cid(store *s, int cid, int offset, store_flightplan *out, int cap, int *n);
-int store_fp_delete(store *s, long long session_id);
-int store_fp_purge(store *s, long long before); /* not updated since `before` */
+/* Activity without a change: active_at = now, and session_id = session
+ * unless it is 0 (attached to a session, still attached, its session
+ * ended). STORE_NOT_FOUND if there is no such plan. */
+int store_fp_touch(store *s, int cid, const char *callsign, long long session, long long now);
+int store_fp_delete(store *s, int cid, const char *callsign);
+int store_fp_purge(store *s, long long before); /* not active since `before` */
 
 /* ---- sector ownership ---- */
 
