@@ -959,7 +959,8 @@ void v2srv_label_result(v2srv *v, uint64_t session, uint32_t query_id, const v2s
     sorted = malloc((n ? n : 1u) * sizeof *sorted);
     if (sorted == NULL)
         return;
-    memcpy(sorted, c, n * sizeof *c);
+    if (n > 0)
+        memcpy(sorted, c, n * sizeof *c);
     if (n > 1)
         qsort(sorted, n, sizeof *sorted, cand_cmp2);
     v2_msg_init(&r, V2_MSG_LABEL_RESULT);
