@@ -498,7 +498,7 @@ static void h_login(void *ud, const v2srv_login_req *req, v2srv_login_done done,
         done(ctx, &res);
         return;
     }
-    p->done = (void *)done;
+    p->done = (ctl_fn)done;
     p->ctx = ctx;
     buf_reset(b);
     cw_u8(b, CT_AUTH);
@@ -567,7 +567,7 @@ static void h_fp_get(void *ud, long long session, v2srv_fp_done done, void *ctx)
         done(ctx, -1, NULL);
         return;
     }
-    p->done = (void *)done;
+    p->done = (ctl_fn)done;
     p->ctx = ctx;
     buf_reset(b);
     cw_u8(b, CT_FP_GET);
@@ -591,7 +591,7 @@ static void h_claim(void *ud, const store_sector *want, long long now_ms, long l
         }
         return;
     }
-    p->done = (void *)done;
+    p->done = (ctl_fn)done;
     p->ctx = ctx;
     buf_reset(b);
     cw_u8(b, CT_CLAIM);
@@ -627,7 +627,7 @@ static void h_held(void *ud, long long session, long long now_ms, v2srv_held_don
         done(ctx, NULL, 0);
         return;
     }
-    p->done = (void *)done;
+    p->done = (ctl_fn)done;
     p->ctx = ctx;
     buf_reset(b);
     cw_u8(b, CT_HELD);
@@ -746,7 +746,7 @@ static void h_devkey_put(void *ud, int cid, const uint8_t pub[32], const char *n
         done(ctx, V2_EC_UNAVAILABLE);
         return;
     }
-    p->done = (void *)done;
+    p->done = (ctl_fn)done;
     p->ctx = ctx;
     buf_reset(b);
     cw_u8(b, CT_DEVKEY);
@@ -803,7 +803,7 @@ static void h_p2p_blocks(void *ud, int cid, v2srv_blocks_done done, void *ctx)
         done(ctx, -1, NULL, 0);
         return;
     }
-    p->done = (void *)done;
+    p->done = (ctl_fn)done;
     p->ctx = ctx;
     buf_reset(b);
     cw_u8(b, CT_P2P_BLOCKS);

@@ -1563,11 +1563,11 @@ void plane_dump(ctl_edge *e)
         uint32_t h, np = 0;
         for (h = 0; h < p->npubs; h++)
             np += p->pubs[h].used;
-        log_info("dump edge %u -> %s %u: alive %d inc %d path %d up %d out %s pubs %u unacked %zu tx %u rx %u "
+        log_info("dump edge %u -> %s %u: alive %d inc %d path %d up %d out %s pubs %u unacked %lu tx %u rx %u "
                  "cells %d pong %lld ms ago",
                  (unsigned)e->c->cfg.id, p->role == CTL_ROLE_RELAY ? "relay" : "edge", (unsigned)p->id, alive(p),
                  p->have_inc, p->path, plane_peer_up(e, p), p->out == NULL ? "none" : p->out->up ? "up" : "opening", np,
-                 p->unacked.len, p->tx_seq, p->rx_seq, p->cells != NULL,
+                 (unsigned long)p->unacked.len, p->tx_seq, p->rx_seq, p->cells != NULL,
                  p->pong_us[p->path] ? (long long)(now - p->pong_us[p->path]) / 1000 : -1LL);
     }
     for (i = 0; i < e->nrents; i++) {

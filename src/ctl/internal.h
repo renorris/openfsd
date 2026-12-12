@@ -221,6 +221,8 @@ typedef struct {
     v2_demand sent_atc_d;
 } ctl_rent;
 
+typedef void (*ctl_fn)(void); /* any callback (function pointers convert to each other) */
+
 typedef struct {
     uint32_t req;
     int kind;                    /* PQ_* */
@@ -229,7 +231,7 @@ typedef struct {
     size_t len;
     int has_age;                 /* plan writes: the last 4 bytes are the writer's age, set per send */
     uint32_t up_ms;              /* ... from when its session came online here (ctl_now_ms) */
-    void *done;
+    ctl_fn done;                 /* the caller's callback, cast back by kind */
     void *ctx;
     /* search */
     uint64_t session;
