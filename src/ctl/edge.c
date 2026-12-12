@@ -860,12 +860,15 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
     vc->authority.release = h_release;
     vc->held = h_held;
     vc->held_ud = e->c;
+    /* Plans too: the core orders writes from every copy of a session, this
+     * node's own included (a copy here must not overwrite a newer plan that
+     * an edge it left sends late, nor the other way round). */
+    vc->hooks.fp_put = h_fp_put;
+    vc->hooks.fp_del = h_fp_del;
+    vc->hooks.fp_get = h_fp_get;
     if (remote_core) {
         vc->hooks.login = h_login;
         vc->hooks.devkey_put = h_devkey_put;
-        vc->hooks.fp_put = h_fp_put;
-        vc->hooks.fp_del = h_fp_del;
-        vc->hooks.fp_get = h_fp_get;
         vc->hooks.p2p_blocks = h_p2p_blocks;
         vc->hooks.p2p_block_put = h_p2p_block_put;
         vc->token_keys = ctl_token_keys;

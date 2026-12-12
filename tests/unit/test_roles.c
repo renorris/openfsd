@@ -1232,7 +1232,8 @@ static int sim_roles_run(uint64_t seed, unsigned chaos_s)
                     cs[k]->fp_crashes[cs[k]->fp_filed] = at >= 0 ? nodes[at]->crashes : 0;
                 }
                 if (verbose())
-                    fprintf(stderr, "t=%u: client %d (%016llx) files %s\n", s, k, (unsigned long long)cs[k]->session, route[k]);
+                    fprintf(stderr, "t=%u: client %d (%016llx) files %s on node %d\n", s, k,
+                            (unsigned long long)cs[k]->session, route[k], cs[k]->fp_node[cs[k]->fp_filed]);
             }
         } else if (x < 37) {
             int k = (int)(sim_rand(&r.sm) % 2u);
