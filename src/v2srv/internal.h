@@ -17,6 +17,7 @@
 #include "world/world.h"
 
 #define RX_SOCKETS_MAX 16 /* UDP sockets the server reads in parallel (rx_sockets) */
+#define V2SRV_RCVBUF (16 * 1024 * 1024) /* receive buffer asked for, per socket */
 
 #define V2S_DEMAND_COOKIE (1ull << 63)  /* DEMAND datagrams; STATE cookies stay below */
 #define V2S_MAX_SECTORS 4               /* sectors one session may own */

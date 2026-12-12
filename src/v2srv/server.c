@@ -1312,14 +1312,15 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             v2srv_stop(v);
             return NULL;
         }
-        /* Room for a few hundred ms of datagrams while a tick or pass holds
-         * the loop (kernel memory is used only while datagrams wait; capped
-         * by net.core.rmem_max unless privileged). */
-        (void)udp_set_buffers(&v->sock, 32 * 1024 * 1024 / (int)nrx, 0, NULL, NULL);
+        /* Room for a few hundred ms of datagrams per socket while a tick or
+         * pass holds the loop: the kernel counts a small datagram as a few
+         * KiB, so 16 MiB is a few thousand. Kernel memory is used only while
+         * datagrams wait; capped by net.core.rmem_max unless privileged. */
+        (void)udp_set_buffers(&v->sock, V2SRV_RCVBUF, 0, NULL, NULL);
         for (i = 1; i < nrx; i++) {
             if (udp_open(&extra[i - 1u], host, udp_local_port(&v->sock), UDP_REUSEPORT) != 0)
                 break;
-            (void)udp_set_buffers(&extra[i - 1u], 32 * 1024 * 1024 / (int)nrx, 0, NULL, NULL);
+            (void)udp_set_buffers(&extra[i - 1u], V2SRV_RCVBUF, 0, NULL, NULL);
         }
         nrx = i;
         v->port = udp_local_port(&v->sock);
