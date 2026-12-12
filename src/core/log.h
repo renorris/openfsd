@@ -41,6 +41,21 @@ void log_set_sink(log_sink fn, void *ud);
  * of bytes written before the NUL. */
 size_t log_escape(char *out, size_t cap, const char *in, size_t n);
 
+/* Rate-limited logging for lines an attacker can cause (refused logins,
+ * connection limits): at most LOG_LIMIT_LINES per LOG_LIMIT_WINDOW_MS per
+ * limiter; the rest are counted, and the count is logged when the next
+ * window opens. One zeroed limiter per kind of line; not thread-safe (the
+ * loop thread owns its limiters). now_ms: any monotonic clock in ms. */
+#define LOG_LIMIT_LINES 10u
+#define LOG_LIMIT_WINDOW_MS 10000
+typedef struct {
+    long long window_ms;
+    unsigned lines;
+    unsigned long long suppressed;
+} log_limit;
+void log_limited(log_limit *ll, log_level lvl, long long now_ms, const char *fmt, ...) OPENFSD_PRINTF(4, 5);
+#define log_limited_info(ll, now_ms, ...) log_limited((ll), LOG_INFO, (now_ms), __VA_ARGS__)
+
 #define log_debug(...) log_msg(LOG_DEBUG, __VA_ARGS__)
 #define log_info(...) log_msg(LOG_INFO, __VA_ARGS__)
 #define log_warn(...) log_msg(LOG_WARN, __VA_ARGS__)

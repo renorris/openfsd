@@ -12,7 +12,9 @@
 #include "suites.h"
 
 #include "net/loop.h"
+#include "core/thread.h"
 #include "net/fjpool.h"
+#include "net/gate.h"
 #include "net/sendpool.h"
 #include "net/sock.h"
 #include "net/workers.h"
@@ -142,6 +144,161 @@ static void test_workers(void)
     T_EQ_INT(delivered, want);
     workers_stop(w);
     loop_free(l);
+}
+
+/* ---- the job gate (password checks) ---- */
+
+typedef struct {
+    mutex_t mu;
+    cond_t cv;
+    int open;
+} gate_latch;
+
+typedef struct {
+    gate_job g; /* must be first */
+    gate_latch *latch;
+    int id, stale, *log, *nlog;
+} held_job;
+
+static void held_run(job *j)
+{
+    held_job *h = (held_job *)j;
+    if (h->latch == NULL)
+        return;
+    mutex_lock(&h->latch->mu);
+    while (!h->latch->open)
+        cond_wait(&h->latch->cv, &h->latch->mu);
+    mutex_unlock(&h->latch->mu);
+}
+
+/* log: id if it ran, -id if not */
+static void held_done(job *j)
+{
+    held_job *h = (held_job *)j;
+    h->log[(*h->nlog)++] = h->g.ran ? h->id : -h->id;
+    free(h);
+}
+
+static int held_stale(gate_job *g) { return ((held_job *)g)->stale; }
+
+static held_job *held_new(int id, gate_latch *latch, void *owner, int *log, int *nlog)
+{
+    held_job *h = calloc(1, sizeof *h);
+    T_ASSERT(h != NULL);
+    h->g.base.run = held_run;
+    h->g.base.done = held_done;
+    h->g.owner = owner;
+    h->g.stale = held_stale;
+    h->latch = latch;
+    h->id = id;
+    h->log = log;
+    h->nlog = nlog;
+    return h;
+}
+
+static void test_gate(void)
+{
+    loop *l = loop_new();
+    workers *w = workers_start(l, 4);
+    jobgate *g;
+    jobgate_stats st;
+    gate_latch latch;
+    held_job *h[6];
+    int log[16], nlog = 0, i, o1, o2;
+    T_CASE("job gate: a limit at once, a bounded queue, the rest refused");
+    T_ASSERT(w != NULL);
+    mutex_init(&latch.mu);
+    cond_init(&latch.cv);
+    latch.open = 0;
+    g = jobgate_new(w, 2, 2);
+    T_ASSERT(g != NULL);
+    for (i = 0; i < 5; i++)
+        h[i] = held_new(i + 1, &latch, i == 3 ? (void *)&o2 : (void *)&o1, log, &nlog);
+    T_EQ_INT(jobgate_submit(g, &h[0]->g), JOBGATE_OK);
+    T_EQ_INT(jobgate_submit(g, &h[1]->g), JOBGATE_OK);
+    T_EQ_INT(jobgate_check(g), JOBGATE_OK); /* room to wait */
+    T_EQ_INT(jobgate_submit(g, &h[2]->g), JOBGATE_OK);
+    T_EQ_INT(jobgate_submit(g, &h[3]->g), JOBGATE_OK);
+    T_EQ_INT(jobgate_check(g), JOBGATE_FULL);
+    T_EQ_INT(jobgate_submit(g, &h[4]->g), JOBGATE_FULL); /* the caller keeps it */
+    jobgate_get_stats(g, &st);
+    T_EQ_INT(st.running, 2);
+    T_EQ_INT(st.waiting, 2);
+    T_EQ_INT((long long)st.refused_full, 1);
+
+    T_CASE("job gate: cancel by owner (stale only, or all); done() runs unrun");
+    h[2]->stale = 1;
+    jobgate_cancel(g, &o2, 0); /* o2's job is not stale: stays */
+    T_EQ_INT(nlog, 0);
+    jobgate_cancel(g, &o1, 0); /* job 3 is o1's and stale */
+    T_EQ_INT(nlog, 1);
+    T_EQ_INT(log[0], -3);
+    T_EQ_INT(jobgate_check(g), JOBGATE_OK);
+
+    T_CASE("job gate: shedding refuses everything new");
+    jobgate_set_shed(g, 1);
+    T_EQ_INT(jobgate_shedding(g), 1);
+    T_EQ_INT(jobgate_submit(g, &h[4]->g), JOBGATE_SHED);
+    jobgate_set_shed(g, 0);
+    T_EQ_INT(jobgate_submit(g, &h[4]->g), JOBGATE_OK);
+    jobgate_get_stats(g, &st);
+    T_EQ_INT((long long)st.refused_shed, 1);
+    T_EQ_INT(st.waiting, 2);
+
+    T_CASE("job gate: waiting jobs start in order as slots free up; a stale one is skipped");
+    h[4]->stale = 1; /* gone before its turn */
+    mutex_lock(&latch.mu);
+    latch.open = 1;
+    cond_broadcast(&latch.cv);
+    mutex_unlock(&latch.mu);
+    for (i = 0; i < 400 && nlog < 5; i++)
+        loop_run_once(l, 10);
+    T_EQ_INT(nlog, 5);
+    /* 1 and 2 ran first (either order), then 4 ran, 5 was skipped */
+    T_ASSERT((log[1] == 1 && log[2] == 2) || (log[1] == 2 && log[2] == 1));
+    T_ASSERT((log[3] == 4 && log[4] == -5) || (log[3] == -5 && log[4] == 4));
+    jobgate_get_stats(g, &st);
+    T_EQ_INT(st.running, 0);
+    T_EQ_INT(st.waiting, 0);
+    T_EQ_INT((long long)st.taken, 5);
+    T_EQ_INT((long long)st.cancelled, 2);
+
+    T_CASE("job gate: stop drops the waiting and refuses the new");
+    latch.open = 0;
+    nlog = 0;
+    for (i = 0; i < 4; i++)
+        h[i] = held_new(10 + i, &latch, &o1, log, &nlog);
+    for (i = 0; i < 4; i++)
+        T_EQ_INT(jobgate_submit(g, &h[i]->g), JOBGATE_OK);
+    jobgate_stop(g);
+    T_EQ_INT(nlog, 2);
+    T_EQ_INT(log[0], -12);
+    T_EQ_INT(log[1], -13);
+    h[4] = held_new(20, NULL, &o1, log, &nlog);
+    T_EQ_INT(jobgate_submit(g, &h[4]->g), JOBGATE_STOPPED);
+    free(h[4]);
+    mutex_lock(&latch.mu);
+    latch.open = 1;
+    cond_broadcast(&latch.cv);
+    mutex_unlock(&latch.mu);
+    for (i = 0; i < 400 && nlog < 4; i++)
+        loop_run_once(l, 10);
+    T_EQ_INT(nlog, 4); /* the two running finished */
+    jobgate_free(g);
+    workers_stop(w);
+    loop_free(l);
+
+    T_CASE("job gate: without workers jobs run inline");
+    g = jobgate_new(NULL, 1, 0);
+    nlog = 0;
+    h[0] = held_new(1, NULL, &o1, log, &nlog);
+    T_EQ_INT(jobgate_submit(g, &h[0]->g), JOBGATE_OK);
+    T_EQ_INT(nlog, 1);
+    T_EQ_INT(log[0], 1);
+    T_EQ_INT(jobgate_check(g), JOBGATE_OK);
+    jobgate_free(g);
+    mutex_destroy(&latch.mu);
+    cond_destroy(&latch.cv);
 }
 
 typedef struct {
@@ -767,6 +924,7 @@ void suite_net(void)
     test_loop_echo();
     test_workers();
     test_workers_stop_in_flight();
+    test_gate();
     test_fjpool();
     test_sendpool();
     test_loop_lifetimes();

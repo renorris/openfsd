@@ -31,6 +31,7 @@ struct v2c {
     uint8_t token[TP_MAX_RESUME];
     size_t token_len;
     int token_refused;       /* the last resume attempt was refused: log in normally */
+    unsigned busy;           /* logins refused UNAVAILABLE in a row (the server busy): retried later */
     uint8_t dev_secret[64];  /* device key: seed || public */
     char dev_name[33];
     int have_dev, dev_login, dev_register, dev_refused;

@@ -43,6 +43,7 @@ void fsd_config_defaults(fsd_config *c)
     c->login_burst = 10;
     c->login_per_minute = 10;
     c->auth_concurrency = 8;
+    c->auth_queue = FSD_AUTH_QUEUE_DEFAULT;
     c->in_rate = 16u * 1024u;
     c->in_burst = 128u * 1024u;
 }
@@ -297,8 +298,6 @@ void sess_input_line(session *s, slice line)
         handle_online(s, &pkt);
 }
 
-static void auth_pump(fsd_server *srv);
-
 /* ---- batched flush ----------------------------------------------------------
  *
  * A flush writes every listed session in three steps, all started from the
@@ -407,7 +406,6 @@ void fsd_server_flush(fsd_server *srv)
     long long t0 = 0;
     long long now = loop_now_ms();
     srv->now_ms = now;
-    auth_pump(srv);
     /* Broadcasts wait for the coalesced flush: the first one queued after a
      * flush starts the clock, and everything queued until it runs out goes
      * in the same write. (A leading broadcast, sess_queue, is in srv->lead
@@ -578,18 +576,17 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
 
 typedef struct auth_job auth_job;
 struct auth_job {
-    job base;
+    gate_job g; /* the first member: the gate's job, whose first is the workers' */
     session *s;
     int cid;
     char secret[512];
     size_t secret_len;
     fsd_auth_result res;
-    auth_job *wait_next;
 };
 
 static void auth_run(job *j)
 {
-    auth_job *a = (auth_job *)j;
+    auth_job *a = (auth_job *)j; /* the gate job's first member */
     fsd_server *srv = a->s->srv; /* cfg is immutable after start */
     memset(&a->res, 0, sizeof a->res);
     if (srv->cfg.auth)
@@ -615,60 +612,11 @@ static void send_motd(session *s)
     }
 }
 
-static void auth_drop(auth_job *a)
+/* A waiting check whose session has gone is not worth running. */
+static int auth_stale(gate_job *g)
 {
-    a->s->pending_jobs--;
-    memset(a->secret, 0, sizeof a->secret);
-    free(a);
-}
-
-/* Hand waiting checks to the workers while under the concurrency limit.
- * Checks for sessions that are gone by now are dropped unrun. Not called
- * from auth_done: workers_stop delivers completions after its threads have
- * exited, and a job submitted then would never run. */
-static void auth_pump(fsd_server *srv)
-{
-    while (!srv->stopping && srv->auth_wait &&
-           (srv->cfg.auth_concurrency == 0 || srv->auth_inflight < srv->cfg.auth_concurrency)) {
-        auth_job *a = srv->auth_wait;
-        srv->auth_wait = a->wait_next;
-        if (srv->auth_wait == NULL)
-            srv->auth_wait_tail = NULL;
-        if (a->s->dead || a->s->state != SESS_AUTH) {
-            auth_drop(a);
-            continue;
-        }
-        srv->auth_inflight++;
-        workers_submit(srv->w, &a->base);
-    }
-}
-
-static void auth_submit(fsd_server *srv, auth_job *a)
-{
-    a->wait_next = NULL;
-    if (srv->auth_wait_tail)
-        srv->auth_wait_tail->wait_next = a;
-    else
-        srv->auth_wait = a;
-    srv->auth_wait_tail = a;
-    auth_pump(srv);
-}
-
-/* Free waiting checks whose sessions have closed (tick and stop). */
-static void auth_purge(fsd_server *srv, int all)
-{
-    auth_job **pp = &srv->auth_wait, *last = NULL;
-    while (*pp) {
-        auth_job *a = *pp;
-        if (all || a->s->dead) {
-            *pp = a->wait_next;
-            auth_drop(a);
-        } else {
-            last = a;
-            pp = &a->wait_next;
-        }
-    }
-    srv->auth_wait_tail = last;
+    session *s = ((auth_job *)g)->s;
+    return s->dead || s->state != SESS_AUTH;
 }
 
 static void auth_done(job *j)
@@ -677,10 +625,11 @@ static void auth_done(job *j)
     session *s = a->s;
     fsd_server *srv = s->srv;
     fsd_auth_result res = a->res;
+    int ran = a->g.ran;
+    memset(a->secret, 0, sizeof a->secret); /* a check that never ran still holds it */
     free(a);
     s->pending_jobs--;
-    srv->auth_inflight--; /* the next waiting check starts at the next flush */
-    if (s->dead || s->state != SESS_AUTH)
+    if (!ran || s->dead || s->state != SESS_AUTH)
         return;
 
     if (!res.ok && res.unavailable) {
@@ -850,10 +799,14 @@ static void handle_add(session *s, const fsd_packet *p)
         sess_fail(s, FSD_ERR_INVALID_LOGON, "Invalid CID/password");
         return;
     }
-    if (srv->shed) {
-        /* Overloaded: refuse before spending a credential check (and before
-         * the address's login budget, which is not this client's fault). */
+    if (srv->shed || jobgate_check(srv->gate) != JOBGATE_OK) {
+        /* Overloaded, or as many password checks waiting as the workers
+         * finish in a few seconds (FSD and v2 share them): refuse before
+         * spending one (and before the address's login budget, which is
+         * not this client's fault). */
         srv->st.login_shed++;
+        log_limited_info(&srv->busy_log, loop_now_ms(), "fsd: login from %s (%s) refused: server busy", s->ip,
+                         s->callsign);
         sess_fail(s, FSD_ERR_SERVER_FULL, "Server busy; try again in a minute");
         return;
     }
@@ -870,15 +823,24 @@ static void handle_add(session *s, const fsd_packet *p)
         sess_fail(s, FSD_ERR_SERVER_FULL, "Server busy");
         return;
     }
-    a->base.run = auth_run;
-    a->base.done = auth_done;
+    a->g.base.run = auth_run;
+    a->g.base.done = auth_done;
+    a->g.owner = srv;
+    a->g.stale = auth_stale;
     a->s = s;
     a->cid = s->cid;
     memcpy(a->secret, token.p, token.n);
     a->secret_len = token.n;
     s->state = SESS_AUTH;
     s->pending_jobs++;
-    auth_submit(srv, a);
+    if (jobgate_submit(srv->gate, &a->g) != JOBGATE_OK) {
+        /* Checked above; only a shed switched on by someone else in between. */
+        s->pending_jobs--;
+        memset(a->secret, 0, sizeof a->secret);
+        free(a);
+        srv->st.login_shed++;
+        sess_fail(s, FSD_ERR_SERVER_FULL, "Server busy; try again in a minute");
+    }
 }
 
 /* ---- online packets -------------------------------------------------------- */
@@ -1103,12 +1065,16 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
     srv->w = w;
     srv->reg = registry_new();
     srv->rbuf = malloc(READ_SLICE);
+    srv->gate = cfg->auth_gate;
+    if (srv->gate == NULL)
+        srv->gate = srv->own_gate = jobgate_new(w, cfg->auth_concurrency, cfg->auth_queue);
     /* Room for every connection plus as many idle, rate-limited addresses. */
     srv->addrs = addr_table_new(cfg->max_clients ? cfg->max_clients * 2u + 1024u : 65536u);
     buf_init(&srv->scratch, FSD_MAX_LINE * 2u);
     metric_hist_init(&srv->st.flush_lag, METRIC_BUCKETS_LAG, METRIC_BUCKETS_LAG_N);
     metric_hist_init(&srv->st.flush_time, METRIC_BUCKETS_FAST, METRIC_BUCKETS_FAST_N);
-    if (srv->reg == NULL || srv->addrs == NULL || srv->rbuf == NULL) {
+    if (srv->reg == NULL || srv->addrs == NULL || srv->rbuf == NULL || srv->gate == NULL) {
+        jobgate_free(srv->own_gate);
         registry_free(srv->reg);
         addr_table_free(srv->addrs);
         free(srv->rbuf);
@@ -1208,7 +1174,7 @@ void fsd_server_tick(fsd_server *srv)
     }
     srv->st.backlog_bytes = backlog;
     srv->st.backlog_max_bytes = backlog_max;
-    auth_purge(srv, 0);
+    jobgate_cancel(srv->gate, srv, 0); /* checks for sessions that left meanwhile */
     addr_sweep(srv->addrs, now, (double)srv->cfg.login_burst, (double)srv->cfg.login_per_minute);
     fsd_server_flush(srv);
 }
@@ -1227,7 +1193,8 @@ void fsd_server_stop(fsd_server *srv)
         sock_close(srv->listeners[i]);
     }
     /* Checks that never reached a worker hold a reference to their session. */
-    auth_purge(srv, 1);
+    jobgate_cancel(srv->gate, srv, 1);
+    jobgate_free(srv->own_gate);
     for (s = srv->dirty; s; s = s->urgent_next)
         s->dirty &= (unsigned char)~SESS_URGENT;
     for (s = srv->lazy; s; s = s->flush_next)

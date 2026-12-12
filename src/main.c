@@ -121,9 +121,12 @@ static void usage(FILE *out)
           "  --overload-store-ms N     store probe deadline (default 2000)\n"
           "  --overload-queue N        worker jobs waiting (default 256)\n"
           "  --overload-backlog-mb N   FSD output queued in total (default 256)\n"
-          "  --overload-shed on|off    refuse new FSD logins while overloaded (default on)\n"
+          "  --overload-shed on|off    refuse new logins (FSD and v2) while overloaded (default on)\n"
           "                     The thresholds accept 0 to disable; env OPENFSD_OVERLOAD_LOOP_LAG_MS,\n"
           "                     _STORE_MS, _QUEUE, _BACKLOG_MB, _SHED.\n"
+          "  --auth-queue N     password checks waiting for a worker at most, FSD and v2 logins\n"
+          "                     together (default 256; 8 run at once); more logins are refused\n"
+          "                     \"busy\" and v2 clients retry later (env OPENFSD_AUTH_QUEUE)\n"
 #ifdef _WIN32
           "  --service          run under the Windows Service Control Manager\n"
 #endif
@@ -439,7 +442,19 @@ static int v2_key_path(char *out, size_t cap, const char *opt, const char *db_pa
     return 0;
 }
 
-static void on_overload(void *ctx, int on) { fsd_set_login_shed(ctx, on); }
+/* Overload: new logins of every kind are refused (FSD here, v2 and the
+ * logins edges forward through the shared password-check gate). */
+typedef struct {
+    fsd_server *fsd;
+    jobgate *gate;
+} overload_ctx;
+
+static void on_overload(void *ctx, int on)
+{
+    overload_ctx *o = ctx;
+    fsd_set_login_shed(o->fsd, on);
+    jobgate_set_shed(o->gate, on);
+}
 
 static void put_status(fsd_server *fsd, health *h)
 {
@@ -531,6 +546,10 @@ static int server_main(int argc, char **argv)
     const char *ov_queue = env_or("OPENFSD_OVERLOAD_QUEUE", "");
     const char *ov_backlog = env_or("OPENFSD_OVERLOAD_BACKLOG_MB", "");
     const char *ov_shed = env_or("OPENFSD_OVERLOAD_SHED", "");
+    const char *auth_queue_opt = env_or("OPENFSD_AUTH_QUEUE", "");
+    int auth_queue = (int)FSD_AUTH_QUEUE_DEFAULT;
+    jobgate *auth_gate = NULL;
+    overload_ctx ovc;
     int lim, grace_ms = 5000, keep = 12, queue = -1, backlog_mb = -1;
     long long interval_s = -1;
     int n_workers = 4, i, rc = 1, draining = 0, used;
@@ -664,6 +683,9 @@ static int server_main(int argc, char **argv)
         } else if (val && strcmp(arg, "--overload-shed") == 0) {
             ov_shed = val;
             i++;
+        } else if (val && strcmp(arg, "--auth-queue") == 0) {
+            auth_queue_opt = val;
+            i++;
         } else if (val && strcmp(arg, "--workers") == 0) {
             if (slice_to_int(slice_cstr(val), 1, 64, &n_workers) != 0) {
                 usage(stderr);
@@ -704,6 +726,7 @@ static int server_main(int argc, char **argv)
         opt_int("overload worker queue", ov_queue, 0, 1000000, &queue) != 0 ||
         opt_int("overload backlog", ov_backlog, 0, 1000000, &backlog_mb) != 0 ||
         opt_int("backup keep", backup_keep, 1, 100000, &keep) != 0 ||
+        opt_int("auth queue", auth_queue_opt, 0, 100000, &auth_queue) != 0 ||
         opt_int("edge id", edge_opt, 1, 65535, &edge_id) != 0)
         return 2;
     if (roles_check(&ro) != 0)
@@ -802,6 +825,12 @@ static int server_main(int argc, char **argv)
     log_info("net: event loop uses %s", loop_backend());
 
     fsd_config_defaults(&fc);
+    /* One gate for every password check: FSD logins, v2 logins, and the
+     * logins edges forward to this node as their core. */
+    auth_gate = jobgate_new(w, fc.auth_concurrency, (unsigned)auth_queue);
+    if (auth_gate == NULL)
+        goto out;
+    fc.auth_gate = auth_gate;
     if (fsd_max_clients[0]) {
         if (slice_to_int(slice_cstr(fsd_max_clients), 0, 1000000, &lim) != 0) {
             log_error("bad FSD max clients: %s", fsd_max_clients);
@@ -911,6 +940,8 @@ static int server_main(int argc, char **argv)
         vc.motd = motd;
         vc.motd_ctx = &mc;
         vc.db = d;
+        vc.auth_gate = auth_gate;
+        vc.auth_queue = (unsigned)auth_queue;
         if (v2_logins[0]) {
             if (slice_to_int(slice_cstr(v2_logins), 0, 100000, &lim) != 0) {
                 log_error("bad v2 logins per minute: %s", v2_logins);
@@ -966,8 +997,10 @@ static int server_main(int argc, char **argv)
 
     hc_cfg.store_ping = probe_store;
     hc_cfg.store_ctx = d;
+    ovc.fsd = fsd;
+    ovc.gate = auth_gate;
     hc_cfg.on_overload = on_overload;
-    hc_cfg.overload_ctx = fsd;
+    hc_cfg.overload_ctx = &ovc;
     if (grp) {
         hc_cfg.cluster_ready = cluster_ready_cb;
         hc_cfg.cluster_ctx = grp;
@@ -1130,6 +1163,7 @@ out:
      * still use FSD, health and backups), then FSD, then storage. */
     http_stop(http);
     backup_cancel(bk);
+    jobgate_stop(auth_gate); /* password checks not started yet are dropped, not run */
     if (w)
         workers_stop(w);
     roles_stop(rl); /* its links ride on the v2 server's endpoint */
@@ -1140,6 +1174,7 @@ out:
     web_free(wb);
     if (fsd)
         fsd_server_stop(fsd);
+    jobgate_free(auth_gate);
     if (l)
         loop_free(l);
     settings_free(st);

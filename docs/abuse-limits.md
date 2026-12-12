@@ -15,8 +15,9 @@ per address count IPv6 addresses per /64.
 | Connections per address | 16 | `--fsd-max-per-ip` (`OPENFSD_FSD_MAX_PER_IP`, 0 = none) | `src/fsd/server.c:on_accept` | `$ER`, closed; `openfsd_fsd_refused_total{reason="per_ip"}` |
 | Addresses tracked | 2 × max clients + 1024 (65536 without a limit) | derived | `src/fsd/limits.c:addr_lookup` | "Server full" when no idle entry can be reused |
 | Login attempts per address | 10 a minute, burst 10; a successful login gives its attempt back | `--fsd-logins-per-min` (`OPENFSD_FSD_LOGINS_PER_MIN`, 0 = none) | `src/fsd/server.c:handle_add` → `src/fsd/limits.c:addr_login_take` | `$ER`, closed; `openfsd_fsd_login_failures_total{reason="rate_limited"}` |
-| Password checks at once | 8; the rest wait (one per connection) | const `auth_concurrency` (`src/fsd/server.c:fsd_config_defaults`) | `src/fsd/server.c:auth_pump` | waits |
-| New logins while overloaded | refused | `--overload-shed`, `--overload-*` thresholds ([operations](operations.md#load-shedding)) | `src/fsd/server.c:handle_add` | `$ER` 12 "Server busy"; `openfsd_fsd_login_failures_total{reason="overloaded"}` |
+| Password checks at once | 8, shared with v2 logins (and with the logins edges forward to this node as their core) | const `auth_concurrency` (`src/fsd/server.c:fsd_config_defaults`) | `src/net/gate.c:jobgate_submit` (one gate made in `src/main.c`) | wait in the queue below |
+| Password checks waiting | 256, shared like the above; oldest first, a check whose session has gone is dropped unrun | `--auth-queue` (`OPENFSD_AUTH_QUEUE`) | `src/fsd/server.c:handle_add` → `src/net/gate.c:jobgate_check` | `$ER` 12 "Server busy", closed, before the address's login budget is spent; `openfsd_fsd_login_failures_total{reason="overloaded"}`; logged at info, rate-limited |
+| New logins while overloaded | refused, FSD and v2 alike | `--overload-shed`, `--overload-*` thresholds ([operations](operations.md#load-shedding)) | `src/fsd/server.c:handle_add`, `src/net/gate.c:jobgate_set_shed` | `$ER` 12 "Server busy"; `openfsd_fsd_login_failures_total{reason="overloaded"}` |
 | Login must finish within | 15 s | const `login_timeout_ms` | `src/fsd/server.c:fsd_server_tick` | closed "login timeout" |
 | Idle connection | 300 s | const `idle_timeout_ms` | `src/fsd/server.c:fsd_server_tick` | closed "idle timeout" |
 | Input bytes per client | 16 KiB/s, burst 128 KiB | const `in_rate`, `in_burst` | `src/fsd/server.c:on_readable` | reading pauses until the budget refills (no counter) |
@@ -55,6 +56,7 @@ per address count IPv6 addresses per /64.
 | Limit | Default | Flag / constant | Enforced at | Past the limit |
 |---|---|---|---|---|
 | Logins per address (resumes included) | 10 a minute, burst 10 | `--v2-logins-per-min` (`OPENFSD_V2_LOGINS_PER_MIN`, 0 = none) | `src/v2srv/server.c:login_rate_ok` | refused, closed; `openfsd_v2_login_failures_total` |
+| Password checks (password, token, device logins) | 8 at once and 256 waiting, shared with FSD logins (above); none while overloaded. On an edge, where the core checks: 8 + 256 forwarded logins waiting for the core at most, and the core's own gate applies there | `--auth-queue`, `--overload-shed` | `src/v2srv/server.c:v2s_login` (`auth_busy`), `src/ctl/core.c` (`CT_AUTH`) | `LOGIN_RESULT` `UNAVAILABLE` (37), closed, before the address's login budget is spent (a core's busy answer gives the attempt back); resumes are not refused this way. Clients retry after 2 s, doubling to 8 s, ±50 %, at most 8 times (`src/client/client.c`). `openfsd_v2_logins_busy_total`, `openfsd_core_logins_total{result="busy"}` |
 | Login must finish within | 15 s | const `login_timeout_ms` | `src/v2srv/server.c:housekeep` | closed |
 | Password | 1–2047 bytes (device login exactly 96) | const | `src/v2srv/server.c:v2s_login` | AUTH_FAILED |
 | Resume token | ≤ 96 bytes, single use per node, valid 120 s after the drop | const `V2S_TOKEN_MAX`, `resume_lifetime_s` | `src/v2srv/server.c:token_check` | RESUME_EXPIRED; `openfsd_v2_resume_failures_total` |
@@ -132,36 +134,28 @@ None of these has a flag; the defaults are in `src/http/http.c:http_config_defau
 
 Inputs that are not limited, or only loosely, at the time of writing:
 
-1. **v2 password checks are not throttled like FSD's.** `src/v2srv/server.c:v2s_login` sends
-   every LOGIN's password check straight to the shared worker pool; the `auth_concurrency`
-   setting (8) is not used, overload shedding applies to FSD logins only, and the worker queue
-   has no bound. The per-address login limit (10 a minute) and the total handshake rate
-   (500/s per handshake thread) are what hold it back. Someone with many addresses (an IPv6
-   /48 is 65536 /64s) can queue password checks faster than the workers finish them, which
-   also delays FSD logins and database work on the same pool. The `openfsd_worker_queue_depth`
-   gauge and `--overload-queue` show it.
-2. **No cap on v2 sessions, in total or per address.** `max_sessions` is 0 and has no flag.
+1. **No cap on v2 sessions, in total or per address.** `max_sessions` is 0 and has no flag.
    One account on one address can open a session every 6 s with no ceiling; FSD stops at 16
    per address and 1024 in total.
-3. **Database writes from logged-in v2 users.** Filing or amending a flight plan
+2. **Database writes from logged-in v2 users.** Filing or amending a flight plan
    (`src/v2srv/sector.c:v2s_fp_store`) and claiming a sector each queue a store write (a Raft
    write in a cluster). Only the 20 messages per second per session bound them.
-4. **Rows per account.** Device keys are limited per session (4), not per account, so new
+3. **Rows per account.** Device keys are limited per session (4), not per account, so new
    logins can add about 40 a minute per address. Web logins add a session row per success.
-5. **FSD has no message-count limit.** Only the 16 KiB/s input budget applies. A text message
+4. **FSD has no message-count limit.** Only the 16 KiB/s input budget applies. A text message
    to a frequency or a position goes to everyone in range, so one client can send up to
    16 KiB/s to each of them. Slow receivers are dropped at their 512 KiB output limit. v2 has
    the same fan-out, at 20 messages per second of up to 4 KiB each.
-6. **Cluster handshakes have no total rate.** The cluster port limits handshakes per address
+5. **Cluster handshakes have no total rate.** The cluster port limits handshakes per address
    (50/s) and checks the address with a cookie, but the key work runs on the group's own
    thread, and an unknown key is refused only after it. Many real addresses could slow
    heartbeats. A total rate, as on the v2 port, would let two addresses lock members out
    instead, so it was not added: keep the cluster port reachable from the members only (a
    firewall or a private network).
-7. **HTTP bodies are buffered before routing.** Any request may carry up to 1 MiB, held until
+6. **HTTP bodies are buffered before routing.** Any request may carry up to 1 MiB, held until
    the request is complete (at most 10 s): about 1 GiB at 1024 connections. Behind a
    `--trusted-proxy` there is no per-address connection limit; the proxy must apply one.
-8. **Some drops are not exported.** The transport counts handshakes refused per address,
+7. **Some drops are not exported.** The transport counts handshakes refused per address,
    refusals at the half-open and connection limits, bad cookies and dropped stateless
    replies, but `/metrics` exports only the total-rate and overload drops
    (`openfsd_v2_handshakes_shed_total`). Pauses of the FSD input budget have no counter.

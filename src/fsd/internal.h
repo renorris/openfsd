@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "core/buf.h"
+#include "core/log.h"
 #include "net/sendpool.h"
 #include "crypto/crypto.h"
 #include "fsd/control.h"
@@ -281,10 +282,12 @@ struct fsd_server {
     size_t n_subs;
     size_t n_clients;      /* sessions in `all` */
     addr_table *addrs;
-    /* Password checks: at most cfg.auth_concurrency on the workers, the
-     * rest wait here in arrival order. */
-    unsigned auth_inflight;
-    struct auth_job *auth_wait, *auth_wait_tail;
+    /* Password checks: at most cfg.auth_concurrency on the workers, a
+     * bounded number waiting (cfg.auth_gate, shared with v2 logins, or
+     * own_gate), the rest refused. */
+    jobgate *gate;
+    jobgate *own_gate;
+    log_limit busy_log;    /* logins refused busy */
     unsigned metar_inflight;
     int stopping;
     int draining;

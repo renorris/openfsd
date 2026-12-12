@@ -79,7 +79,9 @@ typedef struct {
     int device;              /* LOGIN auth 3: secret = key (32) || signature (64) over hash */
     const uint8_t *hash;     /* device: the connection's handshake hash (64) */
 } v2srv_login_req;
-enum { V2SRV_LOGIN_OK = 0, V2SRV_LOGIN_BAD, V2SRV_LOGIN_BANNED, V2SRV_LOGIN_UNAVAILABLE };
+/* BUSY: the password checks are at their limit or shed (the client
+ * retries later); UNAVAILABLE: nobody can check them now (no core). */
+enum { V2SRV_LOGIN_OK = 0, V2SRV_LOGIN_BAD, V2SRV_LOGIN_BANNED, V2SRV_LOGIN_UNAVAILABLE, V2SRV_LOGIN_BUSY };
 typedef struct {
     int result;              /* V2SRV_LOGIN_* */
     int max_rating;
@@ -193,6 +195,14 @@ typedef struct {
     void *motd_ctx;
     size_t max_sessions;         /* 0: no limit */
     unsigned auth_concurrency;   /* credential checks at once (8) */
+    unsigned auth_queue;         /* checks waiting beyond those (256); more logins are refused
+                                  * UNAVAILABLE ("busy"), as are all while the gate sheds */
+    /* The gate password checks go through (net/gate.h): the FSD server's,
+     * so v2 and FSD logins share one limit and overload shedding. NULL:
+     * the server makes its own from auth_concurrency and auth_queue. With
+     * hooks.login (an edge: the core checks) it still decides shedding, and
+     * at most auth_concurrency + auth_queue logins wait for the core. */
+    jobgate *auth_gate;
     unsigned login_burst;        /* per address, also the per-minute refill (10); 0: no per-address
                                   * limits at all, logins nor transport handshakes (load tests) */
     int build_threads;           /* snapshot builders beside the loop thread; -1 auto (cpus - 1) */
@@ -285,6 +295,7 @@ uint16_t v2srv_port(const v2srv *v);
 typedef struct {
     size_t sessions, pilots, controllers, observers, connections;
     unsigned long long logins, login_failures, resumes, resume_failures, kicks, abuse_closes;
+    unsigned long long login_busy;        /* refused UNAVAILABLE: password checks full or shed */
     unsigned long long rx_packets, tx_packets, rx_bytes, tx_bytes;
     double rx_pps, tx_pps, rx_bytes_per_s, tx_bytes_per_s; /* over the last second or so */
     unsigned long long states_in, states_rejected, state_records_out, demands_out;

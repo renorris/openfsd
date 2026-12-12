@@ -287,6 +287,7 @@ roles *roles_new(const roles_opts *o, v2srv_config *vc, store *d, workers *w, gr
         cc.w = w;
         cc.auth = auth;
         cc.auth_ctx = auth_ctx;
+        cc.auth_gate = vc->auth_gate; /* the one FSD and v2 logins share */
         cc.token_keys = vc->token_keys; /* a group's, handed out to edges */
         cc.token_keys_ud = vc->token_keys_ud;
         if (grp != NULL) {

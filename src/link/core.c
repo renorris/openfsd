@@ -1033,7 +1033,14 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         update_sf(l);
         break;
     case V2C_EV_OFFLINE:
-        if (ev->code) {
+        if (ev->code && l->state == F_LOGIN) {
+            /* Not online yet: the server was busy (login refused
+             * UNAVAILABLE) or the connection dropped mid-login. The core
+             * tries again after a growing delay; the FSD client keeps
+             * waiting for its login answer. */
+            log_info("link: %s: login not answered (%s); trying again shortly", l->callsign,
+                     ev->text && ev->text[0] ? ev->text : "server busy");
+        } else if (ev->code) {
             if (!l->reconnecting)
                 log_info("link: %s: connection lost, reconnecting", l->callsign);
             l->reconnecting = 1;

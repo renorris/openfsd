@@ -13,6 +13,7 @@
 #include "fsd_client.h"
 #include "harness.h"
 #include "net/fs.h"
+#include "net/gate.h"
 #include "net/loop.h"
 #include "net/svc.h"
 #include "net/workers.h"
@@ -301,6 +302,86 @@ static void test_health(void)
     health_free(h2);
     health_free(h3);
     loop_free(l);
+}
+
+/* ---- FSD: the password-check gate shared with v2 logins ---- */
+
+typedef struct {
+    gate_job g;
+    mutex_t mu;
+    cond_t cv;
+    int open, done;
+} blocker_job;
+
+static void blocker_run(job *j)
+{
+    blocker_job *b = (blocker_job *)j;
+    mutex_lock(&b->mu);
+    while (!b->open)
+        cond_wait(&b->cv, &b->mu);
+    mutex_unlock(&b->mu);
+}
+
+static void blocker_done(job *j) { ((blocker_job *)j)->done = 1; }
+
+static void test_fsd_auth_gate(void)
+{
+    env e;
+    fsd_config c;
+    tclient x, y;
+    char line[512];
+    fsd_stats st;
+    blocker_job b;
+    jobgate *g;
+    int i;
+    T_CASE("fsd ops: logins refused busy while the shared password-check gate is full");
+    memset(&e, 0, sizeof e);
+    memset(&b, 0, sizeof b);
+    env_config(&c);
+    e.l = loop_new();
+    e.w = workers_start(e.l, 2);
+    g = jobgate_new(e.w, 1, 0); /* one check at once, none waiting */
+    T_ASSERT(g != NULL);
+    c.auth_gate = g;
+    e.srv = fsd_server_start(&c, e.l, e.w, &e.port);
+    T_ASSERT(e.srv != NULL);
+    mutex_init(&b.mu);
+    cond_init(&b.cv);
+    b.g.base.run = blocker_run;
+    b.g.base.done = blocker_done;
+    T_EQ_INT(jobgate_submit(g, &b.g), JOBGATE_OK); /* e.g. a v2 login's check, still running */
+    login_pilot(&e, &x, "GATE1", 1000, 101);
+    T_ASSERT(tc_expect(&e, &x, "$ERserver:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, ":012::Server busy") != NULL);
+    T_ASSERT(tc_closed(&e, &x));
+    tc_close(&x);
+    fsd_get_stats(e.srv, &st);
+    T_EQ_INT(st.login_shed, 1);
+    T_EQ_INT(st.login_rate_limited, 0);
+    mutex_lock(&b.mu);
+    b.open = 1;
+    cond_broadcast(&b.cv);
+    mutex_unlock(&b.mu);
+    for (i = 0; i < 400 && !b.done; i++)
+        pump(&e, 1);
+    T_EQ_INT(b.done, 1);
+    login_pilot(&e, &y, "GATE2", 1000, 101);
+    T_ASSERT(tc_expect(&e, &y, "#TMserver:GATE2:Welcome", NULL, 0) == 0);
+    tc_close(&y);
+
+    T_CASE("fsd ops: the shared gate's shedding refuses FSD logins too");
+    jobgate_set_shed(g, 1);
+    login_pilot(&e, &x, "GATE3", 1000, 101);
+    T_ASSERT(tc_expect(&e, &x, "$ERserver:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, ":012::Server busy") != NULL);
+    tc_close(&x);
+    jobgate_set_shed(g, 0);
+    fsd_server_stop(e.srv);
+    workers_stop(e.w);
+    jobgate_free(g);
+    loop_free(e.l);
+    mutex_destroy(&b.mu);
+    cond_destroy(&b.cv);
 }
 
 /* ---- FSD: login shedding and drain ---- */
@@ -743,6 +824,7 @@ void suite_ops(void)
     test_worker_stats();
     test_health();
     test_fsd_shed_drain();
+    test_fsd_auth_gate();
 #ifndef _WIN32
     test_backup();
     test_svc_notify();

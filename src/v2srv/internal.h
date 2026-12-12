@@ -4,6 +4,7 @@
 #define OPENFSD_V2SRV_INTERNAL_H
 
 #include "core/buf.h"
+#include "core/log.h"
 #include "crypto/keytext.h"
 #include "fsd/peer.h"
 #include "net/fjpool.h"
@@ -185,7 +186,9 @@ struct v2srv {
     v2s_sess *closing;
     size_t nsess, nonline;
     /* auth */
-    unsigned auth_inflight;
+    unsigned auth_inflight;  /* checks out: on the gate (waiting or running) or at the core */
+    jobgate *gate;           /* cfg.auth_gate or own_gate */
+    jobgate *own_gate;
     /* timers (ms on the endpoint clock) */
     uint32_t now_ms;
     uint64_t now_us;

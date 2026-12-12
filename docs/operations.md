@@ -74,11 +74,18 @@ restart script.
 ### Load shedding
 
 When the load checks (lag, store, worker queue, backlog) fail for **3 seconds in a row**, the
-server logs `health: overloaded (...)` and refuses new FSD logins with `$ER` 12 "Server busy;
-try again in a minute" before any password check runs. Clients already online are not
-touched. After **5 good seconds** it logs `health: load back under the limits` and accepts
+server logs `health: overloaded (...)` and refuses new logins before any password check runs:
+FSD clients get `$ER` 12 "Server busy; try again in a minute", v2 clients `UNAVAILABLE` (they
+retry after a growing delay), and on a core the logins its edges forward are answered busy.
+v2 resumes still go through. Clients already online are not touched. After **5 good seconds** it logs `health: load back under the limits` and accepts
 logins again. The warning repeats every minute while overloaded.
 `--overload-shed off` keeps the warnings and `/readyz` but never refuses logins.
+
+Independently of the overload state, password checks have a bounded queue: 8 run on the
+workers at once, FSD and v2 logins (and a core's forwarded ones) together, and at most
+`--auth-queue N` (`OPENFSD_AUTH_QUEUE`, default 256) wait. A login that would wait beyond
+that is refused the same way at once, so a login burst can never queue more bcrypt work than
+the workers finish within a few seconds, nor starve the database jobs on the same pool.
 
 ## Metrics
 
@@ -141,6 +148,8 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_write_pool_threads` | gauge | threads sharing socket writes |
 | `openfsd_write_pool_shared_batches_total`, `openfsd_write_pool_helper_items_total` | counter | flushes shared, writes done by helpers |
 | `openfsd_v2_*` | | v2 sessions, logins, packets, ticks and pass times: see [the v2 server](v2-server.md#operations) |
+| `openfsd_v2_logins_busy_total` | counter | v2 logins refused `UNAVAILABLE`: password checks full or shed ([load shedding](#load-shedding)) |
+| `openfsd_core_logins_total{result="checked"\|"busy"}` | counter | a core: logins its edges forwarded, checked or answered busy |
 | `openfsd_v2_handshake_threads`, `openfsd_v2_handshakes_pending` | gauge | threads for new connections' key work, connections waiting for it |
 | `openfsd_v2_handshakes_shed_total` | counter | INITIALs dropped unanswered (rate, queue full, receive backlog); clients retry |
 | `openfsd_v2_receive_overload_total` | counter | receive passes that found the queues filling, so new handshakes were shed for 200 ms |

@@ -350,9 +350,10 @@ at the firewall's per-address counters for UDP 6810, or capture briefly
 (`tcpdump -n -c 1000 udp port 6810`) to see which addresses open new connections. Per-address
 limiting (`--v2-logins-per-min`, 10) already applies.
 
-**Act.** Block the addresses in the firewall if they are guessing. Note that v2 password checks share
-the worker pool with everything else (see [abuse limits](abuse-limits.md#gaps)): watch
-`openfsd_worker_queue_depth`.
+**Act.** Block the addresses in the firewall if they are guessing. Password checks, FSD and v2
+together, are bounded (8 at once, `--auth-queue` waiting): past that, logins are refused as busy
+(`openfsd_v2_logins_busy_total`) rather than queued, so the database work on the same pool keeps
+going.
 
 ### OpenfsdFsdLoginsRateLimited
 

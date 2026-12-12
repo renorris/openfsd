@@ -205,7 +205,8 @@ to the aircraft's cell, from the cached subscription map:
 - `/metrics`:
   - core: `openfsd_core_leader`, `openfsd_core_edges{state}`, `openfsd_core_sessions{state}`,
     `openfsd_core_edges_expired_total`, `openfsd_core_edge_sessions{edge}` (the load reports),
-    `openfsd_core_p2p_tickets_total{op}`;
+    `openfsd_core_p2p_tickets_total{op}`, `openfsd_core_logins_total{result}` (forwarded logins
+    checked, or answered busy by the shared password-check gate);
   - edge: `openfsd_edge_registered`, `openfsd_edge_core_down_ms`,
     `openfsd_edge_core_reconnects_total`, `openfsd_edge_peers{state}`, `openfsd_edge_relays`,
     `openfsd_edge_subscribed_cells`, `openfsd_edge_aircraft{dir}`, `openfsd_edge_states_total{dir}`,

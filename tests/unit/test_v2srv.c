@@ -16,6 +16,7 @@
 #include "client/client.h"
 #include "core/log.h"
 #include "crypto/keytext.h"
+#include "net/gate.h"
 #include "net/sock.h"
 #include "store/store.h"
 #include "transport/driver.h"
@@ -732,6 +733,130 @@ static void test_kill_rate(void)
     h_free(&h);
 }
 
+/* Stop the server and start it again with h->cfg (changed by the caller). */
+static void h_restart(h2 *h)
+{
+    h->sn->ep = NULL;
+    v2srv_stop(h->v);
+    h->v = NULL;
+    h_server(h);
+}
+
+/* hooks.login that holds every request until the test answers it. */
+typedef struct {
+    v2srv_login_done done[16];
+    void *ctx[16];
+    int n, total;
+} held_logins;
+
+static void hold_login(void *ud, const v2srv_login_req *req, v2srv_login_done done, void *ctx)
+{
+    held_logins *hl = ud;
+    (void)req;
+    hl->total++;
+    if (hl->n < 16) {
+        hl->done[hl->n] = done;
+        hl->ctx[hl->n] = ctx;
+        hl->n++;
+    }
+}
+
+static void answer_logins(held_logins *hl, int result)
+{
+    int i, n = hl->n;
+    v2srv_login_res r;
+    memset(&r, 0, sizeof r);
+    r.result = result;
+    r.max_rating = 5;
+    hl->n = 0;
+    for (i = 0; i < n; i++)
+        hl->done[i](hl->ctx[i], &r);
+}
+
+static void test_busy(void)
+{
+    h2 h;
+    tcl *a, *b, *c;
+    jobgate *g = jobgate_new(NULL, 8, 256);
+    held_logins hl;
+    v2srv_stats st;
+    v2c_stats cs;
+    int i;
+
+    T_CASE("v2srv new logins are refused busy while the password-check gate sheds; clients back off");
+    T_ASSERT(g != NULL);
+    h_init(&h, 11);
+    h.cfg.auth_gate = g; /* the gate FSD logins share */
+    h_restart(&h);
+    jobgate_set_shed(g, 1);
+    a = h_client(&h, 1004, "pw", "BUSY1", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_ASSERT(!v2c_online(a->c));
+    T_EQ_INT(a->failed, 0); /* not a failure the user sees: retried */
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.login_busy, 1);
+    T_EQ_INT((long long)st.logins, 0);
+    /* Ten seconds of refusals: the client waits 2 s, then 4, then 8 (each
+     * +-50%), never retrying at once: at most four more attempts. */
+    run_for(&h, 10 * SEC);
+    v2srv_get_stats(h.v, &st);
+    T_ASSERT(st.login_busy >= 2 && st.login_busy <= 5);
+    T_EQ_INT(a->failed, 0);
+    v2c_get_stats(a->c, &cs);
+    T_EQ_INT((long long)cs.busy_retries, (long long)st.login_busy);
+    jobgate_set_shed(g, 0);
+    run_for(&h, 20 * SEC);
+    T_ASSERT(v2c_online(a->c));
+    T_EQ_INT(a->online, 1);
+    T_EQ_INT(a->failed, 0);
+    /* a resume needs no password check: it goes through while shedding */
+    jobgate_set_shed(g, 1);
+    a->n->out.down = a->n->in_down = 1;
+    run_for(&h, 12 * SEC);
+    a->n->out.down = a->n->in_down = 0;
+    run_for(&h, 15 * SEC);
+    T_ASSERT(v2c_online(a->c));
+    T_ASSERT(a->resumed >= 1);
+    jobgate_set_shed(g, 0);
+    h_free(&h);
+
+    T_CASE("v2srv logins waiting for the core are bounded (auth_concurrency + auth_queue)");
+    memset(&hl, 0, sizeof hl);
+    h_init(&h, 12);
+    h.cfg.auth_gate = g;
+    h.cfg.hooks.login = hold_login;
+    h.cfg.hooks.ud = &hl;
+    h.cfg.auth_concurrency = 1;
+    h.cfg.auth_queue = 1;
+    h_restart(&h);
+    a = h_client(&h, 1004, "pw", "WAIT1", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    b = h_client(&h, 1005, "pw", "WAIT2", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    c = h_client(&h, 1006, "pw", "WAIT3", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(hl.n, 2); /* the third was refused busy, not queued */
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.login_busy, 1);
+    T_EQ_INT(c->failed, 0);
+    /* the core is busy too: the answer is passed on as UNAVAILABLE, retried */
+    answer_logins(&hl, V2SRV_LOGIN_BUSY);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(a->failed, 0);
+    T_EQ_INT(b->failed, 0);
+    T_ASSERT(!v2c_online(a->c));
+    for (i = 0; i < 40 && !(v2c_online(a->c) && v2c_online(b->c) && v2c_online(c->c)); i++) {
+        answer_logins(&hl, V2SRV_LOGIN_OK);
+        run_for(&h, 1 * SEC);
+    }
+    T_ASSERT(v2c_online(a->c));
+    T_ASSERT(v2c_online(b->c));
+    T_ASSERT(v2c_online(c->c));
+    T_EQ_INT(a->failed + b->failed + c->failed, 0);
+    h_free(&h);
+    jobgate_free(g);
+}
+
 static void test_restart(void)
 {
     h2 h;
@@ -1118,6 +1243,7 @@ void suite_v2srv(void)
     run_case("text", test_text_labels);
     run_case("plans", test_plans_sectors);
     run_case("kill", test_kill_rate);
+    run_case("busy", test_busy);
     run_case("restart", test_restart);
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);

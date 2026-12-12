@@ -1279,7 +1279,7 @@ can pass them through; 32 and up exist only in v2 and are rendered to FSD as the
 | 34 | `TOO_LARGE` | 004 | no | message over 8,192 bytes |
 | 35 | `AMBIGUOUS_LABEL` | 007 | no | an FSD line named a callsign that matches several sessions and no alias decides |
 | 36 | `SECTOR_TAKEN` | 014 | no | sector owned by another session |
-| 37 | `UNAVAILABLE` | 012 | no | a service (core, store) is temporarily unreachable; retry later |
+| 37 | `UNAVAILABLE` | 012 | no | a service (core, store) is temporarily unreachable, or the server is too busy to check credentials now; retry later, after a delay |
 | 38 | `RESUME_EXPIRED` | 006 | no | resume token expired or used |
 | 39 | `TICKET_INVALID` | 004 | no | bad peering ticket request |
 | 40 | `P2P_REFUSED` | 004 | no | peering not allowed for this pair (never says why) |
@@ -1302,7 +1302,7 @@ their effect explicit:
 |---|---|
 | Connections: 1,024 total, 16 per address | the transport refuses the handshake (stateless cookie first, so a refusal costs the server nothing); an FSD adapter shows `$ER` 012 |
 | Logins: 10 per address per minute (burst and refill; a success gives its attempt back) | `LOGIN_RESULT` with 12 (`SERVER_FULL`), fatal |
-| Credential checks: 8 at once | further `LOGIN`s wait; no error |
+| Credential checks: 8 at once, 256 waiting (shared with plaintext FSD logins); none while the server is overloaded | further `LOGIN`s wait their turn; past the queue, or while overloaded, `LOGIN_RESULT` with 37 (`UNAVAILABLE`) and the connection closes. Clients retry later, after a growing delay (openfsd's client core: 2 s, doubling to 8 s, ±50 %, up to 8 times); never at once. Resumes need no credential check and are not refused this way |
 | Input: 16 KiB/s per client, 128 KiB burst | the transport stops acknowledging (flow control), nothing is dropped. Messages are not refused for volume |
 | METAR: 8 in flight per client, 32 in total | `ERROR` 9 with `ref_type` `0x48` |
 | Text and queries to broadcast destinations (`*`, `*S`, `*A`, `*P`) | role checks as today (`$CQ` to `*` is controllers only): `ERROR` 14 |

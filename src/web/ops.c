@@ -228,6 +228,10 @@ static void render_v2(web *w, buf *b)
     labeled(b, "openfsd_v2_sessions", "role", "observer", v.observers);
     prom_counter1(b, "openfsd_v2_logins_total", "Successful v2 logins (resumes included).", v.logins);
     prom_counter1(b, "openfsd_v2_login_failures_total", "Refused v2 logins.", v.login_failures);
+    prom_counter1(b, "openfsd_v2_logins_busy_total",
+                  "v2 logins refused UNAVAILABLE because the password checks were full or shed (included in "
+                  "the failures); clients retry later.",
+                  v.login_busy);
     prom_counter1(b, "openfsd_v2_resumes_total", "Sessions resumed with a resume token.", v.resumes);
     prom_counter1(b, "openfsd_v2_resume_failures_total", "Resume tokens refused (expired, replayed, bad).",
                   v.resume_failures);

@@ -59,6 +59,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--p2p-range-nm N` | `OPENFSD_P2P_RANGE_NM` | `5` | close range for a peering ticket, 0.5–50 nm |
 | `--p2p-peers N` | `OPENFSD_P2P_PEERS` | `8` | direct peers per session, 1–16 |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes included; use it only for load tests |
+| `--auth-queue N` | `OPENFSD_AUTH_QUEUE` | `256` | password checks waiting for a worker, FSD and v2 logins together (8 run at once); more logins are refused as busy and v2 clients retry later ([login](#login)) |
 | `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
 
@@ -101,6 +102,17 @@ A v2 client logs in over the reliable channel with its CID and its password or A
 server checks it the same way as an FSD login: the same accounts, ratings, suspensions and bans,
 with bcrypt run on worker threads. Failed logins are rate-limited per address. A refused login
 gets a catalog error code, such as `AUTH_FAILED` or `SUSPENDED`, and the connection closes.
+
+**Busy.** Password checks, FSD and v2 together, go through one gate: 8 run at once and up to
+`--auth-queue` (256) wait their turn. A login that finds the queue full, or arrives while the
+server sheds load ([operations](operations.md#load-shedding)), is refused at once with
+`UNAVAILABLE` ("Server busy; try again shortly") before any password check or per-address login
+attempt is spent; `openfsd_v2_logins_busy_total` counts these. Clients retry later: openfsd's
+client core (and so `openfsd link`) waits 2 s, then doubles the wait up to 8 s, each wait ±50 %,
+and gives up after 8 refusals in a row. Resumes need no password check and are never refused as
+busy. On an edge the core checks the passwords: the edge lets at most 8 + 256 logins wait for
+the core, and the core answers busy from its own gate the same way
+(`openfsd_core_logins_total{result="busy"}`).
 
 **Device keys.** After a password or token login a client may register an Ed25519 device key
 (`DEVICE_KEY_REGISTER`); later logins send the key and a signature over the new connection's
@@ -248,7 +260,8 @@ resident; idle, 0.2 % and 6.4 MiB.
 
 - `/readyz` includes a `v2` object: sessions, connections, packets and bytes per second, the
   last snapshot build time, and resumes.
-- `/metrics` has `openfsd_v2_*` series: sessions by role, logins, failures, resumes, abuse
+- `/metrics` has `openfsd_v2_*` series: sessions by role, logins, failures (busy refusals
+  also on their own, `openfsd_v2_logins_busy_total`), resumes, abuse
   disconnects, packets, bytes, STATE records, tick, build and interest pass times (the pass and
   its longest step), visible pairs, and the handshake and receive overload counters
   ([capacity](#capacity)).

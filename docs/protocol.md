@@ -51,7 +51,7 @@ the server. Real clients (vPilot, xPilot, VRC, vatSys) never trigger these rules
 | Client name (`$ID`) and real name | Control bytes (below 0x20 and DEL) are dropped; Latin-1 is kept |
 | Connections | 1024 in total and 16 per address (IPv6 grouped by /64); extra connections get `$ER` 012 and are closed |
 | Login attempts | 10 per address per minute, as a burst and refill; a successful login gives its attempt back. Over the limit: `$ER` 012 |
-| Credential checks | At most 8 bcrypt checks on the worker pool at once; further logins wait |
+| Credential checks | At most 8 bcrypt checks on the worker pool at once, shared with v2 logins; up to 256 further logins wait (`--auth-queue`), more get `$ER` 012 "Server busy" and are closed |
 | Input rate | 16 KiB/s per client with a 128 KiB burst. Over it, the server stops reading that socket (TCP pushes back); nothing is dropped |
 | `$AX` METAR requests | At most 8 in flight per client and 32 in total; extras get `$ER` 009 |
 | Server-built packets over 8 KiB (for example a very long MOTD line) | Dropped with a warning in the log, never sent truncated |

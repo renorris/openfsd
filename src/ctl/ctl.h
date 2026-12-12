@@ -82,6 +82,11 @@ typedef struct {
     workers *w;                  /* store calls (NULL: inline, tests) */
     fsd_auth_fn auth;
     void *auth_ctx;
+    /* The password checks edges forward go through this gate (net/gate.h:
+     * the one FSD and v2 logins share). Past its limit, or while it sheds,
+     * the core answers busy at once (V2SRV_LOGIN_BUSY) and the client
+     * retries later. NULL: a gate of the core's own (8 at once, 256 waiting). */
+    jobgate *auth_gate;
     const uint8_t (*edge_keys)[32]; /* edges and relays allowed to register */
     size_t n_edge_keys;
     int allow_any_edge;          /* tests and labs: any key may register */
@@ -152,6 +157,7 @@ typedef struct {
     /* core */
     unsigned edges, edges_alive, sessions, orphans;
     unsigned long long edges_expired, auth_requests, claims, moved;
+    unsigned long long auth_busy;      /* forwarded logins answered busy (the gate full or shed) */
     unsigned p2p_pairs;          /* cross-edge pairs asking or holding a ticket */
     unsigned long long p2p_issued, p2p_renewed, p2p_ended;
     /* relay */

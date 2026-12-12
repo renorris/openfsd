@@ -27,6 +27,7 @@ void v2srv_config_defaults(v2srv_config *c)
     c->server_version = "openfsd";
     c->network_name = "openfsd";
     c->auth_concurrency = 8;
+    c->auth_queue = FSD_AUTH_QUEUE_DEFAULT;
     c->login_burst = 10;
     c->handshakes_per_s = -1.0;
     c->build_threads = -1;
@@ -701,7 +702,7 @@ static void go_online(v2s_sess *s, int resumed)
 }
 
 typedef struct {
-    job base;
+    gate_job g; /* the first member */
     v2s_sess *s;
     int cid;
     char secret[2048];
@@ -739,20 +740,32 @@ static void auth_run(job *j)
     }
 }
 
+/* A waiting check whose session has gone (timed out, closed) is not run. */
+static int auth_stale(gate_job *g)
+{
+    return ((auth_job *)g)->s->state != VS_AUTH;
+}
+
 static void auth_done(job *j)
 {
     auth_job *a = (auth_job *)j;
     v2s_sess *s = a->s;
     v2srv *v = s->srv;
     fsd_auth_result res = a->res;
-    int banned = a->banned, device = a->device;
+    int banned = a->banned, device = a->device, ran = a->g.ran;
     uint8_t dev_pub[32];
     memcpy(dev_pub, a->dev_pub, sizeof dev_pub);
+    crypto_wipe_mem(a, sizeof *a); /* a check that never ran still holds the secret */
     free(a);
     s->pending_jobs--;
     v->auth_inflight--;
     if (s->state != VS_AUTH)
         return;
+    if (!ran) {
+        v->st.login_busy++;
+        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
+        return;
+    }
     if (!res.ok) {
         login_fail(s, V2_EC_AUTH_FAILED, "Invalid CID/password");
         return;
@@ -781,6 +794,8 @@ static void auth_done(job *j)
         v2s_p2p_device_ok(s, dev_pub); /* the login proved the device key */
 }
 
+static void login_rate_refund(v2srv *v, const char *key);
+
 /* The control plane checked the credentials (hooks.login). */
 typedef struct {
     v2srv *v;
@@ -798,7 +813,15 @@ static void hook_login_done(void *ctx, const v2srv_login_res *r)
     if (s->state != VS_AUTH)
         return;
     if (r->result == V2SRV_LOGIN_UNAVAILABLE) {
+        login_rate_refund(v, s->ipkey);
         login_fail(s, V2_EC_UNAVAILABLE, "Login temporarily unavailable; try again shortly");
+        return;
+    }
+    if (r->result == V2SRV_LOGIN_BUSY) {
+        /* Not the address's fault: its attempt is given back. */
+        login_rate_refund(v, s->ipkey);
+        v->st.login_busy++;
+        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
         return;
     }
     if (r->result == V2SRV_LOGIN_BAD) {
@@ -826,24 +849,30 @@ static void hook_login_done(void *ctx, const v2srv_login_res *r)
     go_online(s, 0);
 }
 
-static int login_rate_ok(v2srv *v, const char *key)
+static v2s_addr *addr_find(v2srv *v, const char *key)
 {
     size_t i;
-    long long now = v2s_wall_ms(v);
-    double burst = (double)(v->cfg.login_burst ? v->cfg.login_burst : 10u);
-    v2s_addr *a = NULL;
-    if (v->cfg.login_burst == 0)
-        return 1;
     if (v->addr_ix != NULL) {
         size_t m = v->addr_ixcap - 1u, p = (size_t)str_hash(key) & m;
-        for (; v->addr_ix[p] != 0 && a == NULL; p = (p + 1u) & m)
+        for (; v->addr_ix[p] != 0; p = (p + 1u) & m)
             if (strcmp(v->addrs[v->addr_ix[p] - 1u].key, key) == 0)
-                a = &v->addrs[v->addr_ix[p] - 1u];
-    } else {
-        for (i = 0; i < v->naddrs; i++)
-            if (strcmp(v->addrs[i].key, key) == 0)
-                a = &v->addrs[i];
+                return &v->addrs[v->addr_ix[p] - 1u];
+        return NULL;
     }
+    for (i = 0; i < v->naddrs; i++)
+        if (strcmp(v->addrs[i].key, key) == 0)
+            return &v->addrs[i];
+    return NULL;
+}
+
+static int login_rate_ok(v2srv *v, const char *key)
+{
+    long long now = v2s_wall_ms(v);
+    double burst = (double)(v->cfg.login_burst ? v->cfg.login_burst : 10u);
+    v2s_addr *a;
+    if (v->cfg.login_burst == 0)
+        return 1;
+    a = addr_find(v, key);
     if (a == NULL) {
         if (v->naddrs == v->capaddrs) {
             size_t ncap = v->capaddrs ? v->capaddrs * 2u : 64u;
@@ -869,6 +898,25 @@ static int login_rate_ok(v2srv *v, const char *key)
         return 0;
     a->tokens -= 1.0;
     return 1;
+}
+
+/* An attempt refused for the server's sake, not the address's: given back. */
+static void login_rate_refund(v2srv *v, const char *key)
+{
+    double burst = (double)(v->cfg.login_burst ? v->cfg.login_burst : 10u);
+    v2s_addr *a = v->cfg.login_burst ? addr_find(v, key) : NULL;
+    if (a != NULL && (a->tokens += 1.0) > burst)
+        a->tokens = burst;
+}
+
+/* New password checks would be refused now (shed, or the gate full). */
+static int auth_busy(v2srv *v)
+{
+    if (jobgate_shedding(v->gate))
+        return 1;
+    if (v->cfg.hooks.login != NULL) /* the core checks: bound what waits for it */
+        return v->cfg.auth_concurrency != 0 && v->auth_inflight >= v->cfg.auth_concurrency + v->cfg.auth_queue;
+    return jobgate_check(v->gate) != JOBGATE_OK;
 }
 
 static void resume(v2s_sess *s, const v2_login *lg)
@@ -978,6 +1026,16 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         login_fail(s, V2_EC_LABEL_INVALID, "Label invalid");
         return;
     }
+    if (lg->auth != V2_AUTH_RESUME && auth_busy(v)) {
+        /* Overloaded, or as many password checks waiting as the workers
+         * finish in a few seconds (shared with FSD logins): refused before
+         * the address's login budget, which is not this client's fault.
+         * Resumes need no password check and still go through. Clients
+         * retry UNAVAILABLE later, with backoff. */
+        v->st.login_busy++;
+        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
+        return;
+    }
     if (!login_rate_ok(v, s->ipkey)) {
         login_fail(s, V2_EC_SERVER_FULL, "Too many login attempts from your address; try again later");
         return;
@@ -1011,8 +1069,10 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
         login_fail(s, V2_EC_SERVER_FULL, "Server busy");
         return;
     }
-    a->base.run = auth_run;
-    a->base.done = auth_done;
+    a->g.base.run = auth_run;
+    a->g.base.done = auth_done;
+    a->g.owner = v;
+    a->g.stale = auth_stale;
     a->s = s;
     a->cid = s->cid;
     a->fn = v->cfg.auth;
@@ -1070,11 +1130,14 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
     s->state = VS_AUTH;
     s->pending_jobs++;
     v->auth_inflight++;
-    if (v->w != NULL) {
-        workers_submit(v->w, &a->base);
-    } else {
-        auth_run(&a->base);
-        auth_done(&a->base);
+    if (jobgate_submit(v->gate, &a->g) != JOBGATE_OK) {
+        /* Checked above; only a shed switched on since. */
+        s->pending_jobs--;
+        v->auth_inflight--;
+        crypto_wipe_mem(a, sizeof *a);
+        free(a);
+        v->st.login_busy++;
+        login_fail(s, V2_EC_UNAVAILABLE, "Server busy; try again shortly");
     }
 }
 
@@ -1238,6 +1301,7 @@ static void housekeep(v2srv *v)
             s->bad_t = now;
         }
     }
+    jobgate_cancel(v->gate, v, 0); /* waiting checks of sessions that have gone */
     v2s_sectors_expire(v);
     v2s_p2p_housekeep(v);
     {
@@ -1380,6 +1444,11 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     v->l = l;
     v->w = w;
     v->fsd = fsd;
+    v->gate = v->cfg.auth_gate;
+    if (v->gate == NULL && (v->gate = v->own_gate = jobgate_new(w, v->cfg.auth_concurrency, v->cfg.auth_queue)) == NULL) {
+        free(v);
+        return NULL;
+    }
     v->sock.fd = SOCK_INVALID;
     buf_init(&v->mb, V2_MSG_MAX + 64u);
     buf_init(&v->lb, FSD_MAX_LINE + 64u);
@@ -1542,6 +1611,8 @@ void v2srv_stop(v2srv *v)
     if (v == NULL)
         return;
     v->stopping = 1;
+    /* Password checks that never reached a worker: done() unrun. */
+    jobgate_cancel(v->gate, v, 1);
     /* Handshakes still out finish first (refused: we are stopping). */
     if (v->hsw != NULL) {
         workers_stop(v->hsw);
@@ -1589,6 +1660,7 @@ void v2srv_stop(v2srv *v)
     buf_free(&v->hb);
     free(v->edge_list);
     crypto_wipe_mem(v->resume_key, sizeof v->resume_key);
+    jobgate_free(v->own_gate);
     free(v);
 }
 
