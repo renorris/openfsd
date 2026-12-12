@@ -266,7 +266,8 @@ int sim_run(sim *s, uint64_t t_end, int (*stop)(void *), void *ud)
         while (s->ninflight && ((sim_pkt *)s->inflight)[0].at <= s->now) {
             sim_pkt pk = heap_pop(s);
             sim_node *dst = node_at(s, &pk.dst);
-            if (dst != NULL && !dst->in_down && dst->ep != NULL) {
+            if (dst != NULL && !dst->in_down && dst->ep != NULL &&
+                (s->pass == NULL || s->pass(s->pass_ud, dst, &pk.src, &pk.dst))) {
                 if (s->tap)
                     s->tap(s->tap_ud, dst, &pk.src, &pk.dst, pk.p, pk.len, 1);
                 dst->recv_pkts++;
