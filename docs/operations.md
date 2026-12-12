@@ -343,3 +343,49 @@ release is fine: the schema is migrated on first start.
   shedding, the drain and the `sd_notify` messages.
 - On real hardware, repeat the crash test under load and with the machine's power cut, and
   restore a backup into a scratch directory now and then.
+
+## v2 UDP transport tuning (Linux)
+
+The v2 transport ([wire format](protocol-v2-transport.md)) runs on UDP sockets in `src/net/udp.c`.
+Every option below is optional: when the kernel refuses one, the socket carries on without it.
+`tests/bench/bench_udp.c` exposes each as an environment variable for measuring (`BENCH_*`,
+listed at the top of that file).
+
+| Knob | Default | What it does |
+|---|---|---|
+| UDP GSO (`UDP_SEGMENT`) | on when the kernel accepts it | One `sendmmsg` entry carries a run of up to 64 datagrams to the same address. Helps bulk sends to one peer; a server answering many clients rarely has such runs. Turned off for the socket for good if the kernel or NIC rejects a segmented send. `UDP_NO_GSO` disables it. |
+| UDP GRO | off (`UDP_RECV_GRO` turns it on) | The kernel coalesces back-to-back datagrams of one flow into one buffer, which the driver splits again. At one client's packet rate (tens to hundreds per second) there is nothing to coalesce, and under overload it measured slower, so it stays opt-in. |
+| Socket buffers (`udp_set_buffers`) | kernel default | Larger receive buffers absorb bursts (a handshake storm stalls the loop for tens of ms). Tries `SO_RCVBUFFORCE` (needs `CAP_NET_ADMIN`), then `SO_RCVBUF`, which the kernel caps at `net.core.rmem_max`: raise that sysctl (for example to 8 MiB) for an unprivileged server. Same for send buffers and `net.core.wmem_max`. |
+| Busy polling (`udp_set_busy_poll`) | off | `SO_BUSY_POLL` (and `SO_PREFER_BUSY_POLL`) make a receive spin on the NIC queue for up to the given microseconds. Raising it above `net.core.busy_read` needs `CAP_NET_ADMIN`. Costs a spinning core; only worth it on dedicated machines. |
+| Threads (`SO_REUSEPORT`) | one | Each loop thread opens its own socket on the same port and the kernel spreads clients across them by address hash. Pair with a NIC that has one receive queue per thread (RSS) so the softirq work spreads too. |
+| AF_XDP (`make XDP=1`) | not built | See below. |
+
+Kernel settings that show up in profiles: reverse-path filtering (`net.ipv4.conf.*.rp_filter`)
+costs a route lookup per received datagram (`fib_validate_source`); on a server with one
+interface and a firewall in front, `rp_filter=0` or `2` saves it. Packet steering and interrupt
+moderation are the NIC's and the hypervisor's business; on a VM most of the per-packet kernel
+cost is the virtual NIC.
+
+### AF_XDP (`make XDP=1`)
+
+A Linux build with `make XDP=1` (needs `libxdp-dev` and `libbpf-dev`, for example on Debian 13)
+adds `udp_xdp_attach(sock, ifname, queue, flags)`. It loads a small XDP program on the interface
+that hands IPv4 UDP datagrams for the socket's port arriving on receive queue `queue` to an
+AF_XDP socket, and sends replies through that socket. Everything else on the interface (other
+ports, IPv6, ARP, fragments, GSO aggregates, other queues) takes the normal kernel path, and
+peers whose link-layer address the path has not learned yet are answered through the kernel
+socket. The program is attached by a BPF link, so it disappears when the process exits.
+
+- Needs root, or `CAP_NET_ADMIN` and `CAP_BPF`. Without them, or without driver support,
+  attaching fails and the socket stays on kernel UDP.
+- Native (driver) mode is tried first. On some drivers, `virtio_net` among them, attaching an
+  XDP program in native mode resets the device's queues and turns receive offloads off while it
+  is attached: try it on a maintenance window, not on a live server's only interface.
+  `UDP_XDP_GENERIC` forces generic mode, which needs no driver support but saves little.
+- Each socket keeps 8192 frames of 2 KiB (16 MiB); 4096 of them buffer received datagrams,
+  less than a large kernel receive buffer, so a long stall drops more.
+- The gain depends on the NIC: with a driver that supports zero-copy (for example `ice`, `i40e`,
+  `mlx5`) the kernel's per-packet receive and send work mostly disappears. On a veth pair
+  (native mode, copy) the loop thread's cost per datagram measured the same as kernel UDP within
+  noise, because the copy, the wakeup syscalls and the encryption remain.
+
