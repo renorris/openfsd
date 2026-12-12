@@ -13,6 +13,7 @@ make            # ./openfsd
 make test       # unit tests
 make asan       # unit tests under AddressSanitizer + UBSan
 make windows    # mingw-w64 cross build → openfsd.exe
+make crash-test # SIGKILL mid-write, restart, check data and time to ready
 make hygiene    # no binaries or .research/ tracked
 ```
 
@@ -25,11 +26,12 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/core/` | slices, buffers, JSON, logging, threads (POSIX/Win32) | libc only |
 | `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
 | `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG | `core/` |
-| `src/net/` | event loop backends, sockets, timers, worker pool, fork-join write pool | `core/` |
+| `src/net/` | event loop backends, sockets, timers, worker pool, fork-join write pool, service-manager notify (`svc.c`), file helpers for backups (`fs.c`) | `core/` |
 | `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
 | `src/db/` | SQLite access, schema, migrations | `core/ crypto/`, `third_party/sqlite` |
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
 | `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback | `core/ crypto/ db/`, `fsd/server.h` |
+| `src/ops/` | health monitor (readiness, load shedding), backup schedule and retention | `core/ net/ db/` |
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` internals (use `fsd/control.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
 | `tools/` | build-time host tools (`embed.c`), `legacy-export.sh` for `openfsd migrate` | libc only |
