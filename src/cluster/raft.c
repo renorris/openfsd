@@ -487,6 +487,19 @@ static void pr_ack(raft *r, progress *p, uint64_t ts)
         p->ack_ts = ts + 1;
 }
 
+/* Answered within an election timeout. */
+static int pr_live(const raft *r, const progress *p)
+{
+    return r->now - p->last_ack_ms < election_base(r);
+}
+
+/* The follower's next entries are still in this log (no snapshot needed). */
+static int pr_feedable(const raft *r, const progress *p)
+{
+    uint64_t t;
+    return p->state != RAFT_PR_SNAPSHOT && p->next > r->snap.index && term_at(r, p->next - 1, &t);
+}
+
 /* Highest index every full voter holds (for witness compaction). */
 static uint64_t leader_floor(const raft *r)
 {
@@ -543,9 +556,15 @@ static int full_leader(const raft *r)
     return self_kind(r) == RAFT_VOTER && !r->o.stateless;
 }
 
+/* This node holds a state machine snapshot it can send. */
+static int can_snapshot(const raft *r)
+{
+    return self_kind(r) != RAFT_WITNESS && !r->o.stateless && r->snap.index != 0;
+}
+
 static void start_snapshot(raft *r, progress *p)
 {
-    if (self_kind(r) == RAFT_WITNESS || r->o.stateless || r->snap.index == 0)
+    if (!can_snapshot(r))
         return; /* no state to send */
     p->state = RAFT_PR_SNAPSHOT;
     p->snap_index = r->snap.index;
@@ -644,6 +663,18 @@ static void send_timeout_now(raft *r, progress *p)
     m = msg_new(r, RAFT_MSG_TIMEOUT_NOW, p->id);
     if (m != NULL)
         p->timeout_sent = 1;
+}
+
+/* Hand leadership to p once it holds the whole log (TimeoutNow). */
+static void transfer_to(raft *r, progress *p)
+{
+    r->transferee = p->id;
+    r->transfer_deadline = r->now + election_base(r);
+    p->timeout_sent = 0;
+    if (p->match == last_index(r))
+        send_timeout_now(r, p);
+    else
+        send_append(r, p, 1);
 }
 
 static void respond(raft *r, const raft_msg *req, int type, uint64_t term, int reject)
@@ -1503,7 +1534,8 @@ int raft_tick(raft *r, uint64_t now_ms)
          * may need a snapshot it cannot send. */
         if (!full_leader(r) && r->transferee == 0) {
             const raft_conf *c = conf_cur(r);
-            progress *best = NULL;
+            progress *best = NULL, *alt = NULL;
+            int fed = 0;
             for (i = 0; i < c->n; i++) {
                 progress *p;
                 if (c->m[i].kind != RAFT_VOTER || c->m[i].id == r->o.id)
@@ -1511,8 +1543,25 @@ int raft_tick(raft *r, uint64_t now_ms)
                 p = pr_find(r, c->m[i].id);
                 if (p && (best == NULL || p->match > best->match))
                     best = p;
+                if (p && pr_live(r, p) && pr_feedable(r, p))
+                    fed = 1;
             }
-            if (best)
+            /* No live full voter can be brought up to date from this log
+             * (each needs a snapshot) and this leader has no state to send:
+             * hand over to an up-to-date learner, which can send one. */
+            if (!fed && !can_snapshot(r)) {
+                for (i = 0; i < c->n && alt == NULL; i++) {
+                    progress *p;
+                    if (c->m[i].kind != RAFT_LEARNER || c->m[i].id == r->o.id)
+                        continue;
+                    p = pr_find(r, c->m[i].id);
+                    if (p && pr_live(r, p) && p->match == last_index(r))
+                        alt = p;
+                }
+            }
+            if (alt)
+                transfer_to(r, alt);
+            else if (best)
                 raft_transfer(r, best->id);
         }
         return RAFT_OK;
@@ -1593,7 +1642,8 @@ int raft_step(raft *r, const raft_msg *m)
             handle_snapshot_resp(r, m);
         break;
     case RAFT_MSG_TIMEOUT_NOW:
-        if (r->role != RAFT_LEADER && self_kind(r) == RAFT_VOTER)
+        /* a learner gets one only from a leader that has no state to send */
+        if (r->role != RAFT_LEADER && (self_kind(r) == RAFT_VOTER || self_kind(r) == RAFT_LEARNER))
             campaign(r, 0, 1);
         break;
     case RAFT_MSG_READ_INDEX:
@@ -1754,13 +1804,7 @@ int raft_transfer(raft *r, raft_id to)
         return RAFT_EINVAL;
     if (r->transferee == to)
         return RAFT_OK;
-    r->transferee = to;
-    r->transfer_deadline = r->now + election_base(r);
-    p->timeout_sent = 0;
-    if (p->match == last_index(r))
-        send_timeout_now(r, p);
-    else
-        send_append(r, p, 1);
+    transfer_to(r, p);
     return RAFT_OK;
 }
 
