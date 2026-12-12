@@ -932,16 +932,57 @@ static void fx_fly(v2c *c, double lat, double lon)
     (void)v2c_set_own(c, &m, tp_driver_now());
 }
 
+/* Everything here runs on real sockets and threads (password checks on the
+ * workers, handshakes on their own threads), so waits are for conditions,
+ * never for a number of loop passes: up to FX_WAIT_MS of wall time. */
+#define FX_WAIT_MS 15000
+
 static int fx_wait_online(fx *f, int n)
 {
-    int i, k, ok = 0;
-    for (i = 0; i < 400 && !ok; i++) {
+    long long until = loop_now_ms() + FX_WAIT_MS;
+    int k, ok = 0;
+    while (!ok && loop_now_ms() < until) {
         fx_pump(f, 1);
         ok = 1;
         for (k = 0; k < n; k++)
             ok &= v2c_online(f->c[k]);
     }
     return ok;
+}
+
+/* A line starting with prefix already received by c: copied (without
+ * CRLF) and consumed with everything before it. 0 if found. */
+static int fx_take(tclient *c, const char *prefix, char *out, size_t cap)
+{
+    size_t start = 0, i, plen = strlen(prefix);
+    tc_drain(c);
+    for (i = 0; i + 1 < c->n; i++) {
+        if (c->in[i] != '\r' || c->in[i + 1] != '\n')
+            continue;
+        if (i - start >= plen && memcmp(c->in + start, prefix, plen) == 0) {
+            size_t len = i - start, k = len < cap - 1u ? len : cap - 1u;
+            memcpy(out, c->in + start, k);
+            out[k] = '\0';
+            memmove(c->in, c->in + i + 2, c->n - (i + 2));
+            c->n -= i + 2;
+            return 0;
+        }
+        start = i + 2;
+    }
+    return -1;
+}
+
+/* Wait for a line on the FSD client while every side (FSD, v2 server, v2
+ * clients) keeps running. */
+static int fx_expect(fx *f, tclient *c, const char *prefix, char *out, size_t cap)
+{
+    long long until = loop_now_ms() + FX_WAIT_MS;
+    while (loop_now_ms() < until) {
+        if (fx_take(c, prefix, out, cap) == 0)
+            return 0;
+        fx_pump(f, 1);
+    }
+    return fx_take(c, prefix, out, cap);
 }
 
 static void test_fsd_interop(void)
@@ -951,9 +992,12 @@ static void test_fsd_interop(void)
     v2srv_config vc;
     tclient fsd1;
     noise_keypair key;
-    v2c *a, *b;
+    v2c *a, *b, *first, *second;
+    tcl *t_first, *t_second;
+    fsd_online o;
     char line[512];
     uint8_t priv[32];
+    long long until;
     int i;
     T_CASE("v2srv interop with plaintext FSD clients");
     memset(&f, 0, sizeof f);
@@ -982,61 +1026,68 @@ static void test_fsd_interop(void)
     b = fx_client(&f, "DUP", 1001);
     T_ASSERT(fx_wait_online(&f, 2));
     /* two v2 sessions labelled DUP: the FSD client sees DUP and an alias */
-    T_ASSERT(tc_expect(&f.e, &fsd1, "#APDUP:", line, sizeof line) == 0);
-    T_ASSERT(tc_expect(&f.e, &fsd1, "#APDUP_2:", line, sizeof line) == 0);
+    T_ASSERT(fx_expect(&f, &fsd1, "#APDUP:", line, sizeof line) == 0);
+    T_ASSERT(fx_expect(&f, &fsd1, "#APDUP_2:", line, sizeof line) == 0);
+    /* Which one got the alias depends on which login finished second (the
+     * password checks run side by side on the workers), not on the order
+     * the clients started. */
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("DUP_2"), &o), 0);
+    T_ASSERT(o.id == v2c_session(a) || o.id == v2c_session(b));
+    second = o.id == v2c_session(a) ? a : b;
+    first = second == a ? b : a;
+    t_first = first == a ? &f.t[0] : &f.t[1];
+    t_second = second == a ? &f.t[0] : &f.t[1];
+    T_EQ_INT(o.v2, 1);
+    T_EQ_STR(o.callsign, "DUP");
+    T_EQ_STR(o.alias, "DUP_2");
     /* v2 positions reach it as @ lines */
-    for (i = 0; i < 20; i++) {
+    until = loop_now_ms() + FX_WAIT_MS;
+    line[0] = '\0';
+    while (loop_now_ms() < until && fx_take(&fsd1, "@N:DUP", line, sizeof line) != 0) {
         fx_fly(a, 51.48, -0.45);
         fx_fly(b, 51.49, -0.45);
         fx_pump(&f, 2);
     }
-    T_ASSERT(tc_expect(&f.e, &fsd1, "@N:DUP:1200:", line, sizeof line) == 0 ||
-             tc_expect(&f.e, &fsd1, "@N:DUP_2:1200:", line, sizeof line) == 0);
+    T_ASSERT(strncmp(line, "@N:DUP:1200:", 12) == 0 || strncmp(line, "@N:DUP_2:1200:", 14) == 0);
     /* the FSD pilot is in the v2 world: a and b get it bound */
     tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:51.47000:-0.45000:1000:0:0:0");
     {
         int found = 0;
-        for (i = 0; i < 200 && !found; i++) {
-            v2c_aircraft *x;
+        long long resend = 0;
+        until = loop_now_ms() + FX_WAIT_MS;
+        while (!found && loop_now_ms() < until) {
+            v2c_aircraft *x = NULL;
+            fsd_online fo;
             fx_pump(&f, 1);
-            if (i % 50 == 0)
+            if (loop_now_ms() >= resend) {
                 tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:51.47000:-0.45000:1000:0:0:0");
-            x = NULL;
-            {
-                fsd_online o;
-                if (fsd_find(f.e.srv, slice_cstr("FSD1"), &o) == 0)
-                    x = v2c_find_session(a, o.id);
+                resend = loop_now_ms() + 250;
             }
+            if (fsd_find(f.e.srv, slice_cstr("FSD1"), &fo) == 0)
+                x = v2c_find_session(a, fo.id);
             found = x != NULL && strcmp(x->label, "FSD1") == 0;
         }
         T_ASSERT(found);
     }
     /* text FSD -> v2 (by alias) and v2 -> FSD (by session id) */
     tc_send(&f.e, &fsd1, "#TMFSD1:DUP_2:hello two");
-    for (i = 0; i < 100 && f.t[1].ntexts == 0; i++)
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (t_second->ntexts == 0 && loop_now_ms() < until)
         fx_pump(&f, 1);
-    T_EQ_STR(f.t[1].texts, "hello two|");
-    T_EQ_INT(f.t[0].ntexts, 0);
-    {
-        fsd_online o;
-        T_EQ_INT(fsd_find(f.e.srv, slice_cstr("FSD1"), &o), 0);
-        T_EQ_INT(v2c_text_to(a, o.id, "hi fsd"), 0);
-        fx_pump(&f, 10);
-        T_ASSERT(tc_expect(&f.e, &fsd1, "#TMDUP:FSD1:hi fsd", line, sizeof line) == 0);
-    }
+    fx_pump(&f, 5); /* anything misrouted would have arrived by now too */
+    T_EQ_STR(t_second->texts, "hello two|");
+    T_EQ_INT(t_first->ntexts, 0);
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("FSD1"), &o), 0);
+    T_EQ_INT(v2c_text_to(first, o.id, "hi fsd"), 0);
+    T_ASSERT(fx_expect(&f, &fsd1, "#TMDUP:FSD1:hi fsd", line, sizeof line) == 0);
+    T_EQ_INT(v2c_text_to(second, o.id, "hi again"), 0);
+    T_ASSERT(fx_expect(&f, &fsd1, "#TMDUP_2:FSD1:hi again", line, sizeof line) == 0);
     /* the web view lists v2 sessions with ids and their alias */
-    {
-        fsd_online o;
-        T_EQ_INT(fsd_find(f.e.srv, slice_cstr("DUP_2"), &o), 0);
-        T_EQ_INT(o.v2, 1);
-        T_EQ_STR(o.callsign, "DUP");
-        T_EQ_STR(o.alias, "DUP_2");
-        T_EQ_INT((long long)o.id, (long long)v2c_session(b));
-    }
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("DUP_2"), &o), 0);
+    T_EQ_INT((long long)o.id, (long long)v2c_session(second));
     /* a v2 session leaving is a #DP for the FSD client */
-    v2c_stop(b, tp_driver_now());
-    fx_pump(&f, 20);
-    T_ASSERT(tc_expect(&f.e, &fsd1, "#DPDUP_2", line, sizeof line) == 0);
+    v2c_stop(second, tp_driver_now());
+    T_ASSERT(fx_expect(&f, &fsd1, "#DPDUP_2", line, sizeof line) == 0);
     tc_close(&fsd1);
     for (i = 0; i < f.nc; i++)
         v2c_free(f.c[i]);
