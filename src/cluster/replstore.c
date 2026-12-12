@@ -159,6 +159,12 @@ static int r_config_each(store *s, void (*fn)(void *ctx, const char *key, const 
     return LOPS(s)->config_each(LOCAL(s), fn, ctx);
 }
 
+static int r_config_range(store *s, const char *lo, const char *hi,
+                          void (*fn)(void *ctx, const char *key, const char *value), void *ctx)
+{
+    return LOPS(s)->config_range(LOCAL(s), lo, hi, fn, ctx);
+}
+
 /* ---- web sessions ---- */
 
 static int r_session_create(store *s, const unsigned char id_hash[32], int cid, const unsigned char csrf[32],
@@ -601,6 +607,7 @@ static const store_ops repl_store_ops = {
     .config_get = r_config_get,
     .config_set = r_config_set,
     .config_each = r_config_each,
+    .config_range = r_config_range,
     .session_create = r_session_create,
     .session_get = r_session_get,
     .session_delete = r_session_delete,

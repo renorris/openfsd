@@ -379,7 +379,11 @@ int v2srv_moved(v2srv *v, uint64_t id);
 /* Device keys, for a core that checks and keeps them for its edges (see
  * src/v2srv/devkey.c). check: 0 and *res if sig is pub's signature over the
  * handshake hash and pub is registered to cid, else -1. store: registers pub
- * for cid; a V2_EC_* code. Both block on the store: call from a worker. */
+ * for cid; a V2_EC_* code: SERVER_FULL when cid already holds
+ * V2SRV_DEVKEYS_PER_ACCOUNT keys of its current credential epoch (one of
+ * them again is an update, not refused). Both block on the store: call from
+ * a worker. */
+#define V2SRV_DEVKEYS_PER_ACCOUNT 16u
 int v2srv_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t hash[64], const uint8_t sig[64],
                        fsd_auth_result *res);
 int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *name, long long now_s);

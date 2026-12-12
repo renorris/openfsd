@@ -565,6 +565,23 @@ static int sq_config_each(store *s, void (*fn)(void *ctx, const char *key, const
     return rc;
 }
 
+static int sq_config_range(store *s, const char *lo, const char *hi,
+                           void (*fn)(void *ctx, const char *key, const char *value), void *ctx)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = -1;
+    LOCK(d);
+    st = q(d, "SELECT key, value FROM config WHERE key >= ? AND key < ? ORDER BY key", "tt", lo, hi);
+    if (st) {
+        while ((rc = sqlite3_step(st)) == SQLITE_ROW)
+            fn(ctx, (const char *)sqlite3_column_text(st, 0), (const char *)sqlite3_column_text(st, 1));
+        rc = rows_end(d, st, rc);
+    }
+    UNLOCK(d);
+    return rc;
+}
+
 /* ---- web sessions ---- */
 
 static int sq_session_create(store *s, const unsigned char id_hash[32], int cid, const unsigned char csrf[32],
@@ -1300,6 +1317,7 @@ static const store_ops sqlite_ops = {
     .config_get = sq_config_get,
     .config_set = sq_config_set,
     .config_each = sq_config_each,
+    .config_range = sq_config_range,
     .session_create = sq_session_create,
     .session_get = sq_session_get,
     .session_delete = sq_session_delete,

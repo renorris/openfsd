@@ -124,8 +124,10 @@ replicates with the rest of the store), and accepts a device login only while th
 credential epoch is the one the key was registered under: changing the password, or anything else
 that invalidates the account's tokens, also retires its device keys, and the client falls back to
 its password. Ratings, suspensions and bans are checked as for any login. There is no page to list
-or revoke device keys yet (revoking: change the password). `openfsd link` uses this
-([link](link.md)).
+or revoke device keys yet (revoking: change the password). An account holds at most 16 keys of
+its current epoch; a 17th is refused (`DEVICE_KEY_RESULT` `SERVER_FULL`, logged at info) and the
+client keeps using its password. On an edge the core keeps the keys and applies the limit.
+`openfsd link` uses this ([link](link.md)).
 
 **Server queries.** `QUERY` to `SERVER` kinds `IP` and `CAPS` are answered by the v2 server itself,
 as the FSD server answers `$CQ…:SERVER:IP` and `CAPS`: the session's address, and

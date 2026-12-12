@@ -521,6 +521,46 @@ static int cmp_int(const void *x, const void *y)
     return a < b ? -1 : a > b;
 }
 
+typedef struct {
+    int n;
+    char keys[8][32];
+} prefix_seen;
+
+static void prefix_collect(void *ctx, const char *key, const char *value)
+{
+    prefix_seen *p = ctx;
+    (void)value;
+    if (p->n < 8)
+        snprintf(p->keys[p->n], sizeof p->keys[p->n], "%s", key);
+    p->n++;
+}
+
+static void test_config_prefix(store *d)
+{
+    prefix_seen p;
+    T_CASE("store: settings rows by key prefix");
+    T_EQ_INT(store_config_set(d, "v2.devkey.12.b", "1 2 x"), 0);
+    T_EQ_INT(store_config_set(d, "v2.devkey.12.a", "1 2 y"), 0);
+    T_EQ_INT(store_config_set(d, "v2.devkey.123.a", "1 2 z"), 0); /* another account, not a prefix match */
+    T_EQ_INT(store_config_set(d, "v2.devkey.12/", "edge"), 0);    /* the byte after '.' */
+    T_EQ_INT(store_config_set(d, "v2.devkey.12", "edge"), 0);
+    T_EQ_INT(store_config_set(d, "V2.DEVKEY.12.c", "case"), 0);
+    memset(&p, 0, sizeof p);
+    T_EQ_INT(store_config_prefix(d, "v2.devkey.12.", prefix_collect, &p), 0);
+    T_EQ_INT(p.n, 2);
+    T_EQ_STR(p.keys[0], "v2.devkey.12.a");
+    T_EQ_STR(p.keys[1], "v2.devkey.12.b");
+    memset(&p, 0, sizeof p);
+    T_EQ_INT(store_config_prefix(d, "v2.devkey.99.", prefix_collect, &p), 0);
+    T_EQ_INT(p.n, 0);
+    memset(&p, 0, sizeof p);
+    T_EQ_INT(store_config_prefix(d, "v2.devkey.12", prefix_collect, &p), 0);
+    T_EQ_INT(p.n, 5);
+    memset(&p, 0, sizeof p);
+    T_EQ_INT(store_config_prefix(d, "\xff\xff", prefix_collect, &p), 0); /* no upper bound: filtered */
+    T_EQ_INT(p.n, 0);
+}
+
 static void test_concurrent(store *d)
 {
     thread_t th[CONC_THREADS];
@@ -649,6 +689,7 @@ static void run_backend(int backend)
     test_bookings(d);
     test_bans(d);
     test_audit(d);
+    test_config_prefix(d);
     test_concurrent(d);
     tstore_close(&t);
 

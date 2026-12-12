@@ -982,6 +982,8 @@ Server behavior: the proof is checked against the handshake hash of the connecti
 arrived on; the key is stored against the account and bound to its current credential epoch (a
 password change retires it). `DEVICE_KEY_RESULT.result` is 0, `SYNTAX` (4) for a malformed key or
 name, `AUTH_FAILED` (6) for a bad proof or an account the server's store does not hold,
+`SERVER_FULL` (12) for a new key when the account already holds as many as the server keeps
+(openfsd: 16 of its current credential epoch; registering one of them again is not refused),
 `RATE_LIMITED` (32) after four registrations in one session, `UNAVAILABLE` (37) when the store
 cannot write, or `INTERNAL` (41). A later `LOGIN` with auth 3 succeeds while
 the key is stored and the epoch unchanged; otherwise it fails with `AUTH_FAILED` and the client

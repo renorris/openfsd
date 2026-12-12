@@ -934,6 +934,9 @@ static void on_message(lnk *l, const v2_msg *m)
     case V2_MSG_DEVICE_KEY_RESULT:
         if (m->u.device_key_result.result == V2_EC_OK && l->cfg.dev_remember)
             l->cfg.dev_remember(l->cfg.ud, l->network, (uint32_t)l->cid, 1);
+        else if (m->u.device_key_result.result == V2_EC_SERVER_FULL)
+            log_info("link: the server keeps no more device keys for this account; logging in with the password "
+                     "(changing the password on the server retires the old keys)");
         return;
     case V2_MSG_LABEL_RESULT: on_label_result(l, &m->u.result); return;
     case V2_MSG_ATC_CONFIG: {

@@ -764,6 +764,33 @@ static void test_write_rate(void)
     h_free(&h);
 }
 
+static void test_devkeys_per_account(void)
+{
+    h2 h;
+    uint8_t pub[32];
+    store_user u;
+    unsigned i;
+    T_CASE("v2srv device keys: at most 16 per account");
+    h_init(&h, 16);
+    memset(pub, 0, sizeof pub);
+    for (i = 0; i < V2SRV_DEVKEYS_PER_ACCOUNT; i++) {
+        pub[0] = (uint8_t)i;
+        T_EQ_INT(v2srv_devkey_store(h.db, 1004, pub, "pc", 100), V2_EC_OK);
+    }
+    pub[0] = 0xee;
+    T_EQ_INT(v2srv_devkey_store(h.db, 1004, pub, "one more", 100), V2_EC_SERVER_FULL);
+    pub[0] = 3; /* a key it holds: an update */
+    T_EQ_INT(v2srv_devkey_store(h.db, 1004, pub, "renamed", 101), V2_EC_OK);
+    pub[0] = 0xee; /* another account is not affected */
+    T_EQ_INT(v2srv_devkey_store(h.db, 1005, pub, "pc", 100), V2_EC_OK);
+    /* a password change retires them all: room again */
+    T_EQ_INT(store_user_get(h.db, 1004, &u), 0);
+    u.token_epoch++;
+    T_EQ_INT(store_user_update(h.db, &u), 0);
+    T_EQ_INT(v2srv_devkey_store(h.db, 1004, pub, "new pc", 102), V2_EC_OK);
+    h_free(&h);
+}
+
 static void test_kill_rate(void)
 {
     h2 h;
@@ -1419,6 +1446,7 @@ void suite_v2srv(void)
     run_case("plans", test_plans_sectors);
     run_case("kill", test_kill_rate);
     run_case("writes", test_write_rate);
+    run_case("devkeys", test_devkeys_per_account);
     run_case("busy", test_busy);
     run_case("limits", test_session_limits);
     run_case("restart", test_restart);

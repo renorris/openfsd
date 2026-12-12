@@ -211,6 +211,43 @@ int store_config_each(store *s, void (*fn)(void *ctx, const char *key, const cha
     return s->ops->config_each(s, fn, ctx);
 }
 
+typedef struct {
+    const char *prefix;
+    size_t n;
+    void (*fn)(void *ctx, const char *key, const char *value);
+    void *ctx;
+} prefix_filter;
+
+static void prefix_each(void *ctx, const char *key, const char *value)
+{
+    prefix_filter *f = ctx;
+    if (strncmp(key, f->prefix, f->n) == 0)
+        f->fn(f->ctx, key, value);
+}
+
+int store_config_prefix(store *s, const char *prefix, void (*fn)(void *ctx, const char *key, const char *value),
+                        void *ctx)
+{
+    char hi[256];
+    size_t n = strlen(prefix);
+    /* hi: the prefix with its last byte below 0xff raised by one (bytes
+     * after it dropped); every key with the prefix sorts below it. */
+    while (n > 0 && (unsigned char)prefix[n - 1u] == 0xffu)
+        n--;
+    if (n == 0 || n >= sizeof hi) {
+        prefix_filter f;
+        f.prefix = prefix;
+        f.n = strlen(prefix);
+        f.fn = fn;
+        f.ctx = ctx;
+        return s->ops->config_each(s, prefix_each, &f);
+    }
+    memcpy(hi, prefix, n);
+    hi[n - 1u] = (char)((unsigned char)hi[n - 1u] + 1u);
+    hi[n] = '\0';
+    return s->ops->config_range(s, prefix, hi, fn, ctx);
+}
+
 /* ---- web sessions ---- */
 
 int store_session_create(store *s, const unsigned char id_hash[32], int cid, const unsigned char csrf[32],

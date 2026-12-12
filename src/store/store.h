@@ -130,6 +130,10 @@ int store_config_get(store *s, const char *key, char *out, size_t cap);
 int store_config_set(store *s, const char *key, const char *value);
 /* Call fn for every row, ordered by key. */
 int store_config_each(store *s, void (*fn)(void *ctx, const char *key, const char *value), void *ctx);
+/* Call fn for every row whose key starts with prefix (bytewise), ordered by
+ * key; an index range, not a scan. */
+int store_config_prefix(store *s, const char *prefix, void (*fn)(void *ctx, const char *key, const char *value),
+                        void *ctx);
 
 /* ---- web sessions (id and csrf are random; only the id's hash is stored) ---- */
 

@@ -74,6 +74,7 @@ per address count IPv6 addresses per /64.
 | Weather lookups | 8 per session, 32 in total | const `V2S_METAR_PER_SESSION`, `V2S_METAR_TOTAL` | `src/v2srv/route.c:on_metar_request` | NO_WEATHER |
 | Sectors per session | 4 | const `V2S_MAX_SECTORS` | `src/v2srv/sector.c:v2s_sector_claim` | DENIED |
 | Device keys registered per session | 4 | const `DEVKEY_PER_SESSION` | `src/v2srv/devkey.c:v2s_devkey_register` | RATE_LIMITED |
+| Device keys per account | 16 of the account's current credential epoch (registering one it holds again is an update) | const `V2SRV_DEVKEYS_PER_ACCOUNT` (`src/v2srv/v2srv.h`) | `src/v2srv/devkey.c:v2srv_devkey_store` (all-in-one, and the core for its edges), counted with `store_config_prefix` | `DEVICE_KEY_RESULT` `SERVER_FULL` (12), logged at info; the client logs in with its password. A password change retires the keys (their rows stay, uncounted) |
 
 ## Peer to peer (`src/v2srv/p2p.c`)
 
@@ -138,8 +139,9 @@ None of these has a flag; the defaults are in `src/http/http.c:http_config_defau
 
 Inputs that are not limited, or only loosely, at the time of writing:
 
-1. **Rows per account.** Device keys are limited per session (4), not per account, so new
-   logins can add about 40 a minute per address. Web logins add a session row per success.
+1. **Rows per account.** Web logins add a session row per success. Device key rows of an
+   earlier credential epoch are not counted against the account's 16 and are not deleted, so
+   each password change lets 16 more be written.
 2. **FSD has no message-count limit.** Only the 16 KiB/s input budget applies. A text message
    to a frequency or a position goes to everyone in range, so one client can send up to
    16 KiB/s to each of them. Slow receivers are dropped at their 512 KiB output limit. v2 has
