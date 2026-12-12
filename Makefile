@@ -259,8 +259,10 @@ $(BUILD)/liblink.a: $(LINK_LIB_OBJ)
 $(BUILD)/$(LINK_SHARED): $(LINK_LIB_OBJ)
 	$(CC) $(LDFLAGS) $(LINK_SHARED_FLAGS) -o $@ $^ $(LINK_LIB_LIBS)
 
+# -static-libgcc: the i686 toolchain would otherwise make link.dll need
+# libgcc_s_sjlj-1.dll, which Windows does not have.
 $(BUILD)/link.dll: $(LINK_LIB_OBJ)
-	$(CC) $(LDFLAGS) -shared -o $@ $^ -Wl,--out-implib,$(BUILD)/liblink.dll.a $(LINK_LIB_LIBS)
+	$(CC) $(LDFLAGS) -shared -static-libgcc -o $@ $^ -Wl,--out-implib,$(BUILD)/liblink.dll.a $(LINK_LIB_LIBS)
 
 LINK_LIB_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOLINK_BUILD_DLL
 
