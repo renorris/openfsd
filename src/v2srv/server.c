@@ -28,6 +28,7 @@ void v2srv_config_defaults(v2srv_config *c)
     c->handshakes_per_s = 500.0;
     c->build_threads = -1;
     c->hs_threads = -1;
+    c->rx_sockets = -1;
     c->tick_hz = 30;
     c->pass_ms = 1000;
     c->resume_lifetime_s = 120;
@@ -1290,15 +1291,28 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             v2srv_stop(v);
             return NULL;
         }
-        if (udp_open(&v->sock, host, port, 0) != 0) {
+        unsigned nrx = 1, i;
+        udp_sock extra[RX_SOCKETS_MAX];
+        if (v->cfg.rx_sockets > 1 || (v->cfg.rx_sockets < 0 && thread_cpu_count() >= 4u))
+            nrx = v->cfg.rx_sockets > 1 ? (unsigned)v->cfg.rx_sockets : thread_cpu_count() / 2u;
+        if (nrx > RX_SOCKETS_MAX)
+            nrx = RX_SOCKETS_MAX;
+        if (!udp_reuseport_balances() || v->pool == NULL)
+            nrx = 1;
+        if (udp_open(&v->sock, host, port, nrx > 1 ? UDP_REUSEPORT : 0u) != 0) {
             v2srv_stop(v);
             return NULL;
         }
-        /* One socket takes every client's datagrams: room for a few hundred
-         * ms of them while a tick or pass holds the loop (kernel memory is
-         * used only while datagrams wait; capped by net.core.rmem_max unless
-         * privileged). */
-        (void)udp_set_buffers(&v->sock, 16 * 1024 * 1024, 0, NULL, NULL);
+        /* Room for a few hundred ms of datagrams while a tick or pass holds
+         * the loop (kernel memory is used only while datagrams wait; capped
+         * by net.core.rmem_max unless privileged). */
+        (void)udp_set_buffers(&v->sock, 32 * 1024 * 1024 / (int)nrx, 0, NULL, NULL);
+        for (i = 1; i < nrx; i++) {
+            if (udp_open(&extra[i - 1u], host, udp_local_port(&v->sock), UDP_REUSEPORT) != 0)
+                break;
+            (void)udp_set_buffers(&extra[i - 1u], 32 * 1024 * 1024 / (int)nrx, 0, NULL, NULL);
+        }
+        nrx = i;
         v->port = udp_local_port(&v->sock);
         v->drv = tp_driver_new(l, v->sock, v->ep);
         if (v->drv == NULL) {
@@ -1307,6 +1321,10 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             return NULL;
         }
         v->sock = *tp_driver_socket(v->drv);
+        if (nrx > 1 && tp_driver_shard_rx(v->drv, v->pool, extra, nrx - 1u) == 0)
+            v->rx_sockets = nrx;
+        else
+            v->rx_sockets = 1;
         if (v->cfg.hs_threads != 0) {
             unsigned n = (unsigned)v->cfg.hs_threads, cpus = thread_cpu_count();
             if (v->cfg.hs_threads < 0)
@@ -1340,8 +1358,8 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     }
     v2s_bridge_init(v);
     v2s_sectors_load(v);
-    log_info("v2: listening on UDP port %u (edge %u, %u snapshot threads, %u handshake threads)", (unsigned)v->port,
-             v->cfg.edge_id, fj_helpers(v->pool) + 1u, v->hs_threads);
+    log_info("v2: listening on UDP port %u (edge %u, %u snapshot threads, %u handshake threads, %u receive sockets)",
+             (unsigned)v->port, v->cfg.edge_id, fj_helpers(v->pool) + 1u, v->hs_threads, v->rx_sockets);
     return v;
 }
 
@@ -1486,6 +1504,7 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     out->tx_bytes_per_s = v->tx_bps;
     out->build_threads = fj_helpers(v->pool) + 1u;
     out->hs_threads = v->hs_threads;
+    out->rx_sockets = v->rx_sockets;
     out->hs_pending = es.hs_pending;
     out->hs_shed = es.rx_shed;
     if (v->drv) {

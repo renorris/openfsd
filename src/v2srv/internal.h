@@ -16,6 +16,8 @@
 #include "v2srv/v2srv.h"
 #include "world/world.h"
 
+#define RX_SOCKETS_MAX 16 /* UDP sockets the server reads in parallel (rx_sockets) */
+
 #define V2S_DEMAND_COOKIE (1ull << 63)  /* DEMAND datagrams; STATE cookies stay below */
 #define V2S_MAX_SECTORS 4               /* sectors one session may own */
 #define V2S_SECTOR_MAX 32
@@ -158,6 +160,7 @@ struct v2srv {
     loop *l;
     workers *w;
     workers *hsw;           /* handshake key work (NULL: on the loop thread) */
+    unsigned rx_sockets;    /* sockets the driver reads (tp_driver_shard_rx) */
     unsigned hs_threads;
     fsd_server *fsd;
     tp_endpoint *ep;

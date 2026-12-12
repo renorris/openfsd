@@ -76,6 +76,9 @@ typedef struct {
     int build_threads;           /* snapshot builders beside the loop thread; -1 auto (cpus - 1) */
     int hs_threads;              /* threads for the key work of new connections; -1 auto (half the
                                   * CPUs, 1..4; none on one CPU); 0: on the loop thread */
+    int rx_sockets;              /* UDP sockets on the port, read in parallel by the snapshot
+                                  * threads (SO_REUSEPORT, Linux); -1 auto (half the CPUs, 1..4;
+                                  * 1 elsewhere or without snapshot threads) */
     unsigned tick_hz;            /* snapshot ticks per second (30) */
     unsigned pass_ms;            /* interest pass period (1000) */
     uint32_t resume_lifetime_s;  /* resume tokens stay valid this long after a drop (120) */
@@ -150,7 +153,8 @@ typedef struct {
     unsigned long long hs_shed;           /* INITIALs dropped: rate, queue full, or receive backlog */
     unsigned long long rx_busy;           /* receive passes that found the loop overloaded */
     unsigned long long rx_kernel_drops;   /* datagrams the kernel dropped for a full queue (Linux) */
-    size_t rx_queued;                     /* bytes in the socket's receive queue now (Linux) */
+    size_t rx_queued;                     /* bytes in the sockets' receive queues now (Linux) */
+    unsigned rx_sockets;                  /* sockets read (rx_sockets) */
 } v2srv_stats;
 
 void v2srv_get_stats(v2srv *v, v2srv_stats *out);
