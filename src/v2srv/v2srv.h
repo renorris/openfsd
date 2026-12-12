@@ -71,7 +71,8 @@ typedef struct {
     void *motd_ctx;
     size_t max_sessions;         /* 0: no limit */
     unsigned auth_concurrency;   /* credential checks at once (8) */
-    unsigned login_burst;        /* per address, also the per-minute refill (10) */
+    unsigned login_burst;        /* per address, also the per-minute refill (10); 0: no per-address
+                                  * limits at all, logins nor transport handshakes (load tests) */
     int build_threads;           /* snapshot builders beside the loop thread; -1 auto (cpus - 1) */
     unsigned tick_hz;            /* snapshot ticks per second (30) */
     unsigned pass_ms;            /* interest pass period (1000) */

@@ -59,6 +59,9 @@ static void usage(FILE *out)
           "                    or this machine's address; env OPENFSD_V2_PUBLIC_HOST)\n"
           "  --edge-id N       this server's edge number, the top 16 bits of session ids\n"
           "                    (1..65535, default 1; env OPENFSD_EDGE_ID)\n"
+          "  --v2-logins-per-min N  v2 logins per address per minute, also the burst (default 10;\n"
+          "                    0 also lifts the per-address handshake limit: load tests only;\n"
+          "                    env OPENFSD_V2_LOGINS_PER_MIN)\n"
           "  --fsd-legacy ADDR plaintext FSD listen address, off to disable (default\n"
           "                    127.0.0.1:6809: local link adapters only; env OPENFSD_FSD_LEGACY).\n"
           "                    On another address passwords and traffic cross the network\n"
@@ -463,6 +466,7 @@ static int server_main(int argc, char **argv)
     const char *v2_key_opt = env_or("OPENFSD_V2_KEY", "");
     const char *v2_host = env_or("OPENFSD_V2_PUBLIC_HOST", "");
     const char *edge_opt = env_or("OPENFSD_EDGE_ID", "");
+    const char *v2_logins = env_or("OPENFSD_V2_LOGINS_PER_MIN", "");
     int edge_id = 1, fsd_public = 0;
     v2srv *v2 = NULL;
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
@@ -549,6 +553,9 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--fsd-max-per-ip") == 0) {
             fsd_max_per_ip = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-logins-per-min") == 0) {
+            v2_logins = val;
             i++;
         } else if (val && strcmp(arg, "--fsd-logins-per-min") == 0) {
             fsd_logins = val;
@@ -805,6 +812,14 @@ static int server_main(int argc, char **argv)
         vc.motd = motd;
         vc.motd_ctx = &mc;
         vc.db = d;
+        if (v2_logins[0]) {
+            if (slice_to_int(slice_cstr(v2_logins), 0, 100000, &lim) != 0) {
+                log_error("bad v2 logins per minute: %s", v2_logins);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.login_burst = (unsigned)lim;
+        }
         v2 = v2srv_start(&vc, l, w, fsd);
         crypto_wipe_mem(&vc.key, sizeof vc.key);
         if (v2 == NULL)

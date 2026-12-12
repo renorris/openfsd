@@ -1138,6 +1138,10 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         tc.max_conns = v->cfg.max_sessions + v->cfg.max_sessions / 8u + 64u;
     else
         tc.max_conns = 1u << 20;
+    if (v->cfg.login_burst == 0) {
+        tc.handshake_rate = 0.0; /* no per-address limit */
+        tc.max_half_open = 1u << 16;
+    }
     tc.random = v->cfg.random ? v->cfg.random : transport_random;
     tc.random_ud = v->cfg.random_ud;
     v->ep = tp_endpoint_new(&tc, v->now_us);
