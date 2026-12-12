@@ -68,6 +68,40 @@ lines that follow it within the interval wait (`--fsd-flush-leading 0` makes eve
 addressed to one client (private messages, pings, query replies, errors) are written at once, and a
 client always receives lines in the order the server relayed them.
 
+### Fast positions by distance
+
+Fast positions (`^`, sent five times a second while another velocity-capable pilot is within 5 nm)
+are relayed to each pilot in range at a rate set by how far apart the two aircraft are, measured in
+3D from the sender's latest position (in the `^` itself) to the receiver's latest `@`, `^`, `#SL` or
+`#ST`. The default tiers (`--fsd-tiers`, `OPENFSD_FSD_TIERS`):
+
+| Distance | Fast positions relayed |
+|---|---|
+| up to 2 nm | every line |
+| 2–5 nm | at most one per 400 ms |
+| 5–15 nm | at most one per 1.2 s |
+| beyond 15 nm (up to the 50 nm pilot range) | at most one per 2.4 s |
+
+- Lines are dropped whole; the ones that are relayed are byte-for-byte what the sender sent, and a
+  receiver gets a sender's lines in the order they were sent.
+- A tier gets the first line of each of its intervals. The intervals of each sender start at a
+  random offset, so receivers far away do not get every sender's line at the same moment.
+- A line goes to every tier when it is the first of a stream (or the first after a gap longer than
+  the interval), or when it differs from the last line every tier received by more than 5° of
+  heading, 5° of pitch, 10° of bank or 2.5 m/s of velocity, or in the on-ground bit of the
+  pitch/bank/heading field. Starting or stopping a turn, a climb, a takeoff roll or a pause therefore
+  reaches every receiver at once.
+- `@`, `#SL` and `#ST` are never thinned: they are sent every 5 s, `@` is the only position
+  controller clients read, and clients drop an aircraft they have not heard from for 10–15 s.
+- Controllers (including velocity-capable observers and tower views) get every fast position in
+  their range.
+- vPilot and xPilot move other aircraft between updates with the velocities in the fast position
+  and, when no velocity update arrives for 500 ms, hold the last reported attitude. Within 5 nm the
+  default keeps the gap between lines under that (every line, or one per 400 ms); beyond it a
+  receiver sees what it would see of a sender with nobody near (`#SL` every 5 s), only more often.
+- `--fsd-tiers off` relays every fast position to every velocity-capable client in range, as
+  before.
+
 <br>
 
 ## Server Identification (`$DI`)
@@ -212,7 +246,8 @@ Example:
 
 - Sent by pilot clients supporting protocol revision `101` at **5Hz** intervals when:<br>
 1\. A [Send Fast](#send-fast) packet flagged as `true` is received.<br>
-- Retransmitted by the server to all other clients within visibility range supporting protocol revision `101`.
+- Retransmitted by the server to all other clients within visibility range supporting protocol revision `101`;
+  openfsd relays it to distant pilots less often (see [Fast positions by distance](#fast-positions-by-distance)).
 - See [Notes on Fast Pilot Positions](#fast-pilot-positions)
 
 Example:

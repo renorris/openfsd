@@ -131,6 +131,7 @@ void handle_pilot_position(fsd_server *srv, session *s, const fsd_packet *p)
         fsd_pbh_unpack((uint32_t)pbh_raw, &pbh);
         s->heading = (int)(pbh.heading + 0.5) % 360;
     }
+    registry_set_point(srv->reg, s, lat, lon, (double)s->altitude);
     s->last_update_unix = (long long)time(NULL);
     fsd_emit(srv, FSD_EVENT_UPDATE, s);
 
@@ -147,12 +148,52 @@ void handle_pilot_position(fsd_server *srv, session *s, const fsd_packet *p)
     }
 }
 
+/* The fields of a `^` the tier rule compares: PBH (5) and the velocities
+ * (6-8: east, up, north). 0, or -1 if any does not parse. */
+static int fast_sample(const fsd_packet *p, tier_sample *smp)
+{
+    uint64_t raw;
+    fsd_pbh pbh;
+    if (slice_to_u64(fsd_field(p, 5), 10, &raw) != 0 || raw > 0xffffffffu ||
+        slice_to_double(fsd_field(p, 6), &smp->vx) != 0 || slice_to_double(fsd_field(p, 7), &smp->vy) != 0 ||
+        slice_to_double(fsd_field(p, 8), &smp->vz) != 0)
+        return -1;
+    fsd_pbh_unpack((uint32_t)raw, &pbh);
+    smp->heading = pbh.heading;
+    smp->pitch = pbh.pitch;
+    smp->bank = pbh.bank;
+    smp->on_ground = pbh.on_ground;
+    return 0;
+}
+
+/* ^, #SL and #ST, to protocol-101 clients in range. `^` (5 Hz) is thinned
+ * by distance when tiers are on (see tiers.c); a line that does not parse
+ * goes to everyone, as it always has. */
 void handle_fast_position(fsd_server *srv, session *s, const fsd_packet *p)
 {
     const buf *b;
+    double lat, lon, alt;
+    int have_point;
+    tier_sample smp;
     if (s->is_atc) /* like @: controllers do not fly */
         return;
+    have_point = parse_latlon(p, 1, 2, &lat, &lon) && slice_to_double(fsd_field(p, 3), &alt) == 0;
+    if (have_point)
+        registry_set_point(srv->reg, s, lat, lon, alt);
     b = fwd(srv, p);
+    if (p->type == FSD_FAST_POSITION && srv->cfg.n_tiers > 0 && have_point && fast_sample(p, &smp) == 0) {
+        tier_query tq;
+        tq.tiers = srv->cfg.tiers;
+        tq.n = srv->cfg.n_tiers;
+        tq.mask = tier_mask(srv->cfg.tiers, srv->cfg.n_tiers, &s->tiers, srv->now_ms, s->tier_phase, &smp);
+        tq.lat = lat;
+        tq.lon = lon;
+        tq.alt_ft = alt;
+        tq.dropped = 0;
+        route_ranged_tiers(srv, s, TO_VELOCITY, &tq, b->p, b->len);
+        srv->st.thinned += tq.dropped;
+        return;
+    }
     route_ranged(srv, s, TO_VELOCITY, b->p, b->len);
 }
 

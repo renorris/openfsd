@@ -41,6 +41,17 @@ void route_ranged(fsd_server *srv, session *from, audience who, const char *p, s
     srv->st.relayed += c.count;
 }
 
+void route_ranged_tiers(fsd_server *srv, session *from, audience who, tier_query *tq, const char *p, size_t n)
+{
+    deliver_ctx c;
+    c.srv = srv;
+    c.p = p;
+    c.n = n;
+    c.count = 0;
+    registry_each_in_range_tiers(srv->reg, from, need_of(who), tq, deliver, &c);
+    srv->st.relayed += c.count;
+}
+
 void route_all(fsd_server *srv, session *from, audience who, const char *p, size_t n)
 {
     deliver_ctx c;

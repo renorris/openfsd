@@ -131,6 +131,7 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_fsd_lines_received_total` | counter | lines from clients |
 | `openfsd_fsd_lines_relayed_total` | counter | lines queued to other clients, one per recipient |
 | `openfsd_fsd_received_bytes_total`, `openfsd_fsd_sent_bytes_total` | counter | FSD bytes |
+| `openfsd_fsd_fast_positions_thinned_total` | counter | fast positions (`^`) not relayed to a distant pilot, one per recipient (`--fsd-tiers`) |
 | `openfsd_fsd_socket_writes_total` | counter | socket sends from output flushes, one per client with output |
 | `openfsd_fsd_leading_writes_total` | counter | of those, sent at once: a client's first output after a quiet spell (`--fsd-flush-leading`) |
 | `openfsd_fsd_output_backlog_bytes`, `openfsd_fsd_output_backlog_max_bytes` | gauge | FSD output queued: total, largest client |

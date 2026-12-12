@@ -1,5 +1,6 @@
 /* Connection lifecycle: accept, framing, login, auth handoff, output queues,
  * deferred close and timeouts. All on the loop thread. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -29,6 +30,7 @@ void fsd_config_defaults(fsd_config *c)
     c->out_limit = 512u * 1024u;
     c->flush_ms = 10;
     c->flush_leading = 1;
+    (void)fsd_tiers_parse(FSD_TIERS_DEFAULT, c->tiers, &c->n_tiers);
     c->write_threads = -1;
     c->write_batch_min = 64;
     c->login_timeout_ms = 15000;
@@ -500,6 +502,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         if (crypto_random(rnd, sizeof rnd) != 0)
             memset(rnd, 0, sizeof rnd);
         hex_encode(rnd, sizeof rnd, chal);
+        s->tier_phase = (uint32_t)rnd[0] | (uint32_t)rnd[1] << 8; /* 0-65535 ms */
         buf_reset(&srv->scratch);
         fsd_build_server_ident(&srv->scratch, slice_cstr(srv->cfg.server_version), slice_make(chal, 16));
         sess_send_buf(s, &srv->scratch);
@@ -1032,6 +1035,24 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
         return NULL;
     }
     log_info("fsd: range index uses %s", registry_kernel(srv->reg));
+    if (cfg->n_tiers == 0) {
+        log_info("fsd: fast positions go to every pilot in range (tiers off)");
+    } else {
+        char desc[160];
+        size_t k, off = 0;
+        for (k = 0; k < cfg->n_tiers && off < sizeof desc; k++) {
+            int wr;
+            if (k + 1 < cfg->n_tiers)
+                wr = snprintf(desc + off, sizeof desc - off, "%s%g nm: %d ms", k ? ", " : "", cfg->tiers[k].max_nm,
+                              cfg->tiers[k].interval_ms);
+            else
+                wr = snprintf(desc + off, sizeof desc - off, "%sbeyond: %d ms", k ? ", " : "", cfg->tiers[k].interval_ms);
+            if (wr < 0)
+                break;
+            off += (size_t)wr;
+        }
+        log_info("fsd: fast positions to pilots, at most one line per interval by 3D distance: %s", desc);
+    }
     {
         int nw = cfg->write_threads;
         if (nw < 0) {
