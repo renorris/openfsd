@@ -14,7 +14,10 @@ typedef struct fsd_server fsd_server;
 /* A read-only view of one online client. Pointers are valid only during the
  * callback that received the view. */
 typedef struct {
-    const char *callsign;
+    unsigned long long id;    /* session id (edge << 48 | 48 random bits) */
+    int v2;                   /* a v2 session (all-in-one mode) */
+    const char *callsign;     /* FSD callsign, or a v2 session's label: not unique */
+    const char *alias;        /* what plaintext FSD clients call it (unique; = callsign for FSD) */
     int cid;
     const char *real_name;
     int rating, max_rating;
@@ -48,6 +51,8 @@ unsigned long fsd_generation(fsd_server *s);
 
 /* Send $!! with `reason` to the client, then disconnect. 0 if found. */
 int fsd_kick(fsd_server *s, slice callsign, const char *reason);
+/* The same by session id. */
+int fsd_kick_id(fsd_server *s, unsigned long long id, const char *reason);
 /* Disconnect every session of a CID (suspension, demotion, deletion,
  * password change). Returns how many were disconnected. */
 int fsd_disconnect_cid(fsd_server *s, int cid, const char *reason);

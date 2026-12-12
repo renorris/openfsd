@@ -425,3 +425,31 @@ int udp_send_batch(udp_sock *u, const udp_msg *m, int n)
 }
 
 #endif
+
+#ifdef _WIN32
+#define NTOP_LEN(n) (n)
+#else
+#define NTOP_LEN(n) ((socklen_t)(n))
+#endif
+
+int udp_guess_local_ip(char *out, size_t cap)
+{
+    /* Connecting a UDP socket sends nothing; it only picks the route, and
+     * with it the address this host would use to reach the internet. */
+    struct sockaddr_in to, me;
+    sa_len_t ml = (sa_len_t)sizeof me;
+    sock_t fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    int ok = -1;
+    if (fd == SOCK_INVALID)
+        return -1;
+    memset(&to, 0, sizeof to);
+    to.sin_family = AF_INET;
+    to.sin_port = htons(9);
+    (void)inet_pton(AF_INET, "192.0.2.1", &to.sin_addr); /* TEST-NET-1: never answered */
+    if (connect(fd, (struct sockaddr *)&to, (sa_len_t)sizeof to) == 0 &&
+        getsockname(fd, (struct sockaddr *)&me, &ml) == 0 && me.sin_addr.s_addr != 0 &&
+        inet_ntop(AF_INET, &me.sin_addr, out, NTOP_LEN(cap)) != NULL)
+        ok = 0;
+    sock_close(fd);
+    return ok;
+}

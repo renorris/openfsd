@@ -771,7 +771,8 @@ int registry_add(registry *r, session *s)
     r->hot[slot].stamp = 0;
     r->hot[slot].flags = (s->is_atc ? REG_ATC : 0u) |
                          (s->proto_rev >= FSD_PROTO_REV_VATSIM2022 ? REG_VELOCITY : 0u) |
-                         (s->rating >= FSD_RATING_SUPERVISOR ? REG_SUPERVISOR : 0u);
+                         (s->rating >= FSD_RATING_SUPERVISOR ? REG_SUPERVISOR : 0u) |
+                         (s->is_peer ? 0u : REG_REAL);
     memset(&r->cold[slot], 0, sizeof r->cold[slot]);
     r->hot[slot].plat = bam_lat(s->lat);
     r->hot[slot].plon = bam_lon(s->lon);

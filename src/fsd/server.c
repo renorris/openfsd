@@ -37,6 +37,7 @@ void fsd_config_defaults(fsd_config *c)
     c->idle_timeout_ms = 300000;
     c->pilot_range_nm = 50.0;
     c->max_vis_range_nm = 1500.0;
+    c->edge_id = 1;
     c->max_clients = 1024;
     c->max_clients_per_ip = 16;
     c->login_burst = 10;
@@ -158,6 +159,12 @@ static void unregister(session *s)
     if (!s->registered)
         return;
     registry_remove(srv->reg, s);
+    peer_ids_remove(srv, s);
+    if (!s->is_peer) {
+        srv->n_real_online--;
+        if (srv->hooks.client_logout)
+            srv->hooks.client_logout(srv->hooks.ud, s->id);
+    }
     fsd_emit(srv, FSD_EVENT_LOGOUT, s);
     if (srv->draining || srv->stopping)
         return; /* everyone is leaving: n deletes to n clients would only cost time */
@@ -175,7 +182,10 @@ static void unlink_all(session *s)
     if (s->all_next)
         s->all_next->all_prev = s->all_prev;
     s->all_prev = s->all_next = NULL;
-    s->srv->n_clients--;
+    if (s->is_peer)
+        s->srv->n_peers--;
+    else
+        s->srv->n_clients--;
     if (s->addr) {
         s->addr->conns--;
         s->addr = NULL;
@@ -188,6 +198,16 @@ void sess_close(session *s, const char *why)
         return;
     log_debug("fsd: close %s (%s) %s", s->callsign_len ? s->callsign : "-", s->ip, why);
     unregister(s);
+    if (s->is_peer) {
+        /* No socket. Its owner hears of it unless it asked for it. */
+        s->dead = 1;
+        unlink_all(s);
+        s->grave_next = s->srv->graveyard;
+        s->srv->graveyard = s;
+        if (!s->peer_quiet && s->srv->hooks.closed)
+            s->srv->hooks.closed(s->srv->hooks.ud, s->peer_user, why);
+        return;
+    }
     if (s->out.len > s->out_off)
         (void)try_write(s); /* best effort */
     loop_remove(s->srv->l, s->sock);
@@ -238,6 +258,45 @@ static void session_free(session *s)
     free(((void **)s)[-1]);
 }
 
+/* A peer (peer.c): no socket, no input buffer, linked into `all`. */
+session *sess_new_peer(fsd_server *srv)
+{
+    session *s = session_alloc();
+    if (s == NULL)
+        return NULL;
+    s->srv = srv;
+    s->sock = SOCK_INVALID;
+    s->is_peer = 1;
+    s->state = SESS_IDENT;
+    s->login_at_ms = s->last_rx_ms = s->in_ms = loop_now_ms();
+    buf_init(&s->out, srv->cfg.out_limit);
+    s->all_next = srv->all;
+    if (srv->all)
+        srv->all->all_prev = s;
+    srv->all = s;
+    srv->n_peers++;
+    return s;
+}
+
+static void handle_online(session *s, const fsd_packet *p);
+
+/* One line a peer "sent" (peer.c), checked like a client's. */
+void sess_input_line(session *s, slice line)
+{
+    fsd_packet pkt;
+    if (s->dead || s->state != SESS_ONLINE)
+        return;
+    s->srv->st.lines_in++;
+    s->last_rx_ms = loop_now_ms();
+    if (memchr(line.p, '\r', line.n) != NULL || memchr(line.p, '\n', line.n) != NULL ||
+        memchr(line.p, '\0', line.n) != NULL || line.n > FSD_MAX_LINE) {
+        sess_error(s, FSD_ERR_SYNTAX, "", "Invalid character in packet");
+        return;
+    }
+    if (line.n > 0 && fsd_parse(line, &pkt) == 0)
+        handle_online(s, &pkt);
+}
+
 static void auth_pump(fsd_server *srv);
 
 /* ---- batched flush ----------------------------------------------------------
@@ -264,6 +323,10 @@ static int batch_add(fsd_server *srv, size_t *n, session *s)
     size_t left;
     if (s->dead || (s->dirty & SESS_BATCHED))
         return 0;
+    if (s->is_peer) {
+        peer_drain(srv, s);
+        return 0;
+    }
     if (*n == srv->batch_cap) {
         size_t cap = srv->batch_cap ? srv->batch_cap * 2u : 256u;
         send_item *nb = realloc(srv->batch, cap * sizeof *nb);
@@ -402,6 +465,7 @@ void fsd_server_flush(fsd_server *srv)
         }
         sendpool_run(srv->sp, srv->batch, n);
         batch_apply(srv, n);
+        peer_close_pending(srv);
     }
     if (wrote)
         metric_hist_observe(&srv->st.flush_time, (double)(loop_now_us() - t0) / 1e6);
@@ -640,6 +704,7 @@ static void auth_done(job *j)
         return;
     }
     s->max_rating = res.max_rating;
+    s->id = peer_new_id(srv);
     if (s->addr) /* only failed attempts count against the address */
         addr_login_refund(s->addr, (double)srv->cfg.login_burst);
     if (!s->is_atc)
@@ -654,13 +719,24 @@ static void auth_done(job *j)
         sess_fail(s, FSD_ERR_SERVER_FULL, "Server busy");
         return;
     }
+    if (peer_ids_add(srv, s) != 0) {
+        registry_remove(srv->reg, s);
+        sess_fail(s, FSD_ERR_SERVER_FULL, "Server busy");
+        return;
+    }
     s->state = SESS_ONLINE;
+    srv->n_real_online++;
     srv->st.logins++;
     s->logon_unix = s->last_update_unix = unix_now();
     log_info("fsd: %s logged in (cid %d, %s, %s, rev %d) from %s", s->callsign, s->cid,
              s->is_atc ? "atc" : "pilot", s->client_name[0] ? s->client_name : "?", s->proto_rev, s->ip);
 
     fsd_emit(srv, FSD_EVENT_LOGIN, s);
+    if (srv->hooks.client_login) {
+        fsd_online o;
+        fsd_view(s, &o);
+        srv->hooks.client_login(srv->hooks.ud, s->id, &o);
+    }
     send_motd(s);
     buf_reset(&srv->scratch);
     if (s->is_atc)
@@ -1109,7 +1185,7 @@ void fsd_server_tick(fsd_server *srv)
                 sess_close(s, "login timeout");
             break;
         case SESS_ONLINE:
-            if (now - s->last_rx_ms > srv->cfg.idle_timeout_ms)
+            if (!s->is_peer && now - s->last_rx_ms > srv->cfg.idle_timeout_ms)
                 sess_close(s, "idle timeout");
             break;
         case SESS_CLOSING:
@@ -1163,6 +1239,7 @@ void fsd_server_stop(fsd_server *srv)
     /* Sessions still referenced by in-flight jobs are freed by the job's
      * done() through the graveyard; stop the workers before calling this. */
     registry_free(srv->reg);
+    peer_ids_free(srv);
     addr_table_free(srv->addrs);
     buf_free(&srv->scratch);
     sendpool_stop(srv->sp);

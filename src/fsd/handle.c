@@ -114,7 +114,12 @@ void handle_pilot_position(fsd_server *srv, session *s, const fsd_packet *p)
     c.look = track;
     /* A nautical mile is a minute of latitude; the margin covers rounding. */
     c.band = SEND_FAST_NM / 60.0 * 1.01;
-    registry_each_in_range(srv->reg, s, 0, pos_visit, &c);
+    if (!s->is_peer)
+        fsd_peer_position_hook(srv, s, p->line);
+    /* A peer's position goes to plaintext clients only, and nowhere if
+     * there are none. */
+    if (!s->is_peer || srv->n_real_online > 0)
+        registry_each_in_range(srv->reg, s, s->is_peer ? REG_REAL : 0u, pos_visit, &c);
 
     {
         slice sq = fsd_field(p, 2);
@@ -180,6 +185,10 @@ void handle_fast_position(fsd_server *srv, session *s, const fsd_packet *p)
     have_point = parse_latlon(p, 1, 2, &lat, &lon) && slice_to_double(fsd_field(p, 3), &alt) == 0;
     if (have_point)
         registry_set_point(srv->reg, s, lat, lon, alt);
+    if (!s->is_peer)
+        fsd_peer_position_hook(srv, s, p->line);
+    else if (srv->n_real_online == 0)
+        return;
     b = fwd(srv, p);
     if (p->type == FSD_FAST_POSITION && srv->cfg.n_tiers > 0 && have_point && fast_sample(p, &smp) == 0) {
         tier_query tq;
@@ -260,8 +269,12 @@ void handle_atc_position(fsd_server *srv, session *s, const fsd_packet *p)
         sess_close(s, "out of memory");
         return;
     }
-    b = fwd(srv, p);
-    route_ranged(srv, s, TO_ALL, b->p, b->len);
+    if (!s->is_peer)
+        fsd_peer_position_hook(srv, s, p->line);
+    if (!s->is_peer || srv->n_real_online > 0) {
+        b = fwd(srv, p);
+        route_ranged(srv, s, TO_ALL, b->p, b->len);
+    }
     s->last_update_unix = (long long)time(NULL);
     fsd_emit(srv, FSD_EVENT_UPDATE, s);
 }
