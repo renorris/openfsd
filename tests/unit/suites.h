@@ -9,6 +9,7 @@
     X(crypto)       \
     X(aead)         \
     X(noise)        \
+    X(keys)         \
     X(net)          \
     X(http)         \
     X(registry)     \
