@@ -1,0 +1,1218 @@
+/* The link core (see core.h). */
+#include "link/core.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/buf.h"
+#include "core/log.h"
+#include "crypto/crypto.h"
+#include "link/alias.h"
+#include "link/lmotion.h"
+#include "proto/build.h"
+#include "proto/fsd.h"
+#include "v2/fsdmap.h"
+
+#define IN_LIMIT (FSD_MAX_LINE * 4u)   /* as the FSD server */
+#define HELD_LIMIT (256u * 1024u)      /* lines kept while logging in or reconnecting */
+#define TICK_US 50000ull               /* position synthesis granularity */
+#define SLOW_MS 5000u                  /* @ / #SL / #ST / % for every aircraft in view */
+#define OWN_REFRESH_MS 1000u           /* the own truth goes through the filter at least this often */
+#define SWEEP_MS 5000u                 /* after a resume, who was not bound again has left */
+#define SEARCH_MS 5000u                /* a label search unanswered this long: $ER 007 */
+#define MAX_PENDING 16
+#define DYING_US 2000000ull            /* a logged-off v2 session is kept this long to send LOGOFF */
+#define NM_CM 185200u
+
+enum { F_NONE, F_IDENT, F_ADD, F_LOGIN, F_ONLINE, F_CLOSED };
+
+typedef struct {
+    uint32_t next_slow, next_fast;
+    lnk_atc atc;
+    uint8_t have_atc, sent_any;
+} lnk_peer;
+
+typedef struct {
+    uint32_t qid;
+    uint32_t t;
+    char name[LNK_NAME_MAX + 1];
+    char *line;
+    size_t n;
+} pending;
+
+struct lnk {
+    lnk_config cfg;
+    char network[300];
+    char server_version[65];
+    uint8_t dev_secret[64];
+    int have_dev;
+    char dev_name[33];
+    int state;
+    uint64_t now;
+    /* the client */
+    char challenge[17];
+    char callsign[LNK_NAME_MAX + 1];
+    int cid, rating, rev, sim_type, is_atc, got_ident;
+    char real_name[65];
+    char client_name[33];
+    uint16_t client_id;
+    char client_chal[65];
+    vatsim_auth vauth;
+    int has_vauth;
+    buf in, held, out, vb;
+    /* the v2 side */
+    v2c *c;
+    v2c *dying;
+    uint64_t dying_at;
+    int reconnecting;
+    uint32_t sweep_at;
+    int replay_at_sweep;
+    int have_demand;
+    int sf;
+    lnk_aliases al;
+    lnk_up up;
+    uint32_t own_refresh;
+    v2_atc_config atc_sent;
+    int have_atc_sent;
+    pending pend[MAX_PENDING];
+    uint32_t next_qid;
+    uint32_t next_expire;
+    uint64_t next_tick;
+    lnk_stats st;
+};
+
+static void copy_str(char *dst, size_t cap, const char *src)
+{
+    size_t n = src ? strlen(src) : 0;
+    if (n >= cap)
+        n = cap - 1u;
+    if (n)
+        memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static void copy_slice(char *dst, size_t cap, slice v)
+{
+    size_t n = v.n < cap - 1u ? v.n : cap - 1u;
+    memcpy(dst, v.p, n);
+    dst[n] = '\0';
+}
+
+void lnk_config_defaults(lnk_config *c)
+{
+    memset(c, 0, sizeof *c);
+    c->p2p = -1;
+    c->server_version = "openfsd";
+}
+
+static uint32_t net_ms(lnk *l)
+{
+    if (l->c)
+        return v2c_network_ms(l->c, l->now);
+    return (uint32_t)(l->now / 1000u);
+}
+
+/* ---- output to the FSD client ----------------------------------------------------- */
+
+static void flush_out(lnk *l)
+{
+    if (l->out.len > 0 && !l->out.err && l->cfg.to_client)
+        l->cfg.to_client(l->cfg.ud, l->out.p, l->out.len);
+    buf_reset(&l->out);
+}
+
+static void count_lines(lnk *l, const buf *b)
+{
+    size_t i;
+    for (i = 0; i < b->len; i++)
+        l->st.lines_out += b->p[i] == '\n';
+}
+
+static void send_buf(lnk *l)
+{
+    count_lines(l, &l->out);
+    flush_out(l);
+}
+
+static slice self_cs(lnk *l) { return l->callsign[0] ? slice_cstr(l->callsign) : slice_cstr("unknown"); }
+
+static void send_error(lnk *l, int code, const char *param, const char *msg)
+{
+    buf_reset(&l->out);
+    fsd_build_error(&l->out, self_cs(l), code, slice_cstr(param), slice_cstr(msg));
+    l->st.errors_out++;
+    send_buf(l);
+}
+
+static void stop_v2(lnk *l, int logoff)
+{
+    if (l->c == NULL)
+        return;
+    if (logoff)
+        v2c_stop(l->c, l->now);
+    if (l->dying != NULL) {
+        if (l->cfg.v2c_freeing)
+            l->cfg.v2c_freeing(l->cfg.ud, l->dying);
+        v2c_free(l->dying);
+    }
+    l->dying = l->c;
+    l->dying_at = l->now + DYING_US;
+    l->c = NULL;
+}
+
+static void reset_client(lnk *l)
+{
+    size_t i;
+    l->state = F_NONE;
+    l->callsign[0] = '\0';
+    l->cid = l->rating = l->rev = l->sim_type = l->is_atc = l->got_ident = 0;
+    l->real_name[0] = l->client_name[0] = l->client_chal[0] = '\0';
+    l->has_vauth = 0;
+    buf_reset(&l->in);
+    buf_reset(&l->held);
+    l->reconnecting = 0;
+    l->replay_at_sweep = 0;
+    l->sweep_at = 0;
+    l->have_demand = 0;
+    l->sf = 0;
+    l->have_atc_sent = 0;
+    lnk_alias_free(&l->al);
+    lnk_alias_init(&l->al, l->cfg.alias_hold_ms ? l->cfg.alias_hold_ms : 60000u,
+                   l->cfg.alias_known_ms ? l->cfg.alias_known_ms : 600000u);
+    lnk_up_init(&l->up);
+    for (i = 0; i < MAX_PENDING; i++) {
+        free(l->pend[i].line);
+        memset(&l->pend[i], 0, sizeof l->pend[i]);
+    }
+}
+
+/* End the FSD connection (after what was queued for it). */
+static void close_client(lnk *l, const char *why)
+{
+    if (l->state == F_NONE || l->state == F_CLOSED)
+        return;
+    flush_out(l);
+    stop_v2(l, 1);
+    l->state = F_CLOSED;
+    log_info("link: %s disconnected: %s", l->callsign[0] ? l->callsign : "client", why);
+    if (l->cfg.close_client)
+        l->cfg.close_client(l->cfg.ud, why);
+}
+
+static void fsd_fail(lnk *l, int code, const char *msg)
+{
+    send_error(l, code, "", msg);
+    close_client(l, msg);
+}
+
+/* ---- the resolver (aliases) --------------------------------------------------------- */
+
+static int r_to_session(void *user, slice callsign, uint64_t *session)
+{
+    lnk *l = user;
+    return lnk_alias_session(&l->al, callsign, session);
+}
+
+static int r_to_callsign(void *user, uint64_t session, char *out, size_t cap)
+{
+    lnk *l = user;
+    const char *n = lnk_alias_name(&l->al, session);
+    size_t k;
+    if (n == NULL && session != 0) {
+        n = lnk_alias_stranger(&l->al, session, net_ms(l));
+        l->st.aliases++;
+    }
+    if (n == NULL || (k = strlen(n)) > cap)
+        return -1;
+    memcpy(out, n, k);
+    return (int)k;
+}
+
+static void map_init(lnk *l, v2_fsdmap *m)
+{
+    v2_resolver r;
+    r.user = l;
+    r.to_session = r_to_session;
+    r.to_callsign = r_to_callsign;
+    r.self = l->c ? v2c_session(l->c) : 0;
+    v2_fsdmap_init(m, &r, &l->vb);
+}
+
+/* ---- lifecycle -------------------------------------------------------------------- */
+
+lnk *lnk_new(const lnk_config *cfg)
+{
+    lnk *l = calloc(1, sizeof *l);
+    if (l == NULL)
+        return NULL;
+    l->cfg = *cfg;
+    copy_str(l->network, sizeof l->network, cfg->network ? cfg->network : "");
+    copy_str(l->server_version, sizeof l->server_version, cfg->server_version ? cfg->server_version : "openfsd");
+    if (cfg->device_secret) {
+        memcpy(l->dev_secret, cfg->device_secret, sizeof l->dev_secret);
+        l->have_dev = 1;
+    }
+    copy_str(l->dev_name, sizeof l->dev_name, cfg->device_name ? cfg->device_name : "openfsd link");
+    l->cfg.network = NULL;
+    l->cfg.server_version = NULL;
+    l->cfg.device_secret = NULL;
+    l->cfg.device_name = NULL;
+    buf_init(&l->in, IN_LIMIT);
+    buf_init(&l->held, HELD_LIMIT);
+    buf_init(&l->out, FSD_MAX_LINE * 2u + 64u);
+    buf_init(&l->vb, FSD_MAX_LINE + 64u);
+    lnk_alias_init(&l->al, 60000u, 600000u);
+    reset_client(l);
+    return l;
+}
+
+void lnk_free(lnk *l)
+{
+    if (l == NULL)
+        return;
+    if (l->c) {
+        if (l->cfg.v2c_freeing)
+            l->cfg.v2c_freeing(l->cfg.ud, l->c);
+        v2c_free(l->c);
+    }
+    if (l->dying) {
+        if (l->cfg.v2c_freeing)
+            l->cfg.v2c_freeing(l->cfg.ud, l->dying);
+        v2c_free(l->dying);
+    }
+    reset_client(l);
+    lnk_alias_free(&l->al);
+    buf_free(&l->in);
+    buf_free(&l->held);
+    buf_free(&l->out);
+    buf_free(&l->vb);
+    crypto_wipe_mem(l->dev_secret, sizeof l->dev_secret);
+    free(l);
+}
+
+v2c *lnk_v2c(lnk *l) { return l->c; }
+int lnk_client_connected(const lnk *l) { return l->state != F_NONE && l->state != F_CLOSED; }
+int lnk_online(const lnk *l) { return l->state == F_ONLINE && l->c != NULL && v2c_online(l->c); }
+const char *lnk_callsign(const lnk *l) { return l->callsign; }
+void lnk_get_stats(const lnk *l, lnk_stats *out) { *out = l->st; }
+const char *lnk_name_of(lnk *l, uint64_t session) { return lnk_alias_name(&l->al, session); }
+
+void lnk_client_open(lnk *l, uint64_t now)
+{
+    unsigned char rnd[8];
+    l->now = now;
+    if (l->c)
+        stop_v2(l, 1);
+    reset_client(l);
+    l->state = F_IDENT;
+    /* $DI with a random challenge, exactly as the FSD server sends it. */
+    if (l->cfg.random)
+        l->cfg.random(l->cfg.random_ud, rnd, sizeof rnd);
+    else if (crypto_random(rnd, sizeof rnd) != 0)
+        memset(rnd, 0, sizeof rnd);
+    hex_encode(rnd, sizeof rnd, l->challenge);
+    l->challenge[16] = '\0';
+    buf_reset(&l->out);
+    fsd_build_server_ident(&l->out, slice_cstr(l->server_version), slice_make(l->challenge, 16));
+    send_buf(l);
+}
+
+void lnk_client_close(lnk *l, uint64_t now)
+{
+    l->now = now;
+    if (l->state == F_NONE)
+        return;
+    if (l->state != F_CLOSED)
+        log_info("link: %s closed the connection", l->callsign[0] ? l->callsign : "client");
+    stop_v2(l, 1);
+    reset_client(l);
+}
+
+/* ---- the v2 session ---------------------------------------------------------------- */
+
+static void on_v2(void *ud, v2c *c, const v2c_event *ev);
+
+static int jwt_shaped(slice s)
+{
+    size_t i, dots = 0;
+    for (i = 0; i < s.n; i++) {
+        char ch = s.p[i];
+        if (ch == '.')
+            dots++;
+        else if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' ||
+                   ch == '_'))
+            return 0;
+    }
+    return dots == 2;
+}
+
+static int start_v2(lnk *l, slice secret)
+{
+    v2c_config cc;
+    char sec[2048];
+    int registered;
+    v2c_config_defaults(&cc);
+    memcpy(cc.servers, l->cfg.servers, sizeof cc.servers);
+    cc.nservers = l->cfg.nservers;
+    cc.role = l->is_atc ? V2_ROLE_ATC : V2_ROLE_PILOT;
+    cc.cid = (uint32_t)l->cid;
+    cc.auth = jwt_shaped(secret) ? V2_AUTH_TOKEN : V2_AUTH_PASSWORD;
+    copy_slice(sec, sizeof sec, secret);
+    cc.secret = sec;
+    cc.label = l->callsign;
+    cc.real_name = l->real_name;
+    cc.rating = (uint8_t)(l->rating > 0 ? l->rating : 0);
+    cc.sim_type = (uint32_t)(l->sim_type > 0 ? l->sim_type : 0);
+    cc.fsd_rev = (uint32_t)l->rev;
+    cc.client_name = l->client_name[0] ? l->client_name : "openfsd-link";
+    cc.tp = l->cfg.tp;
+    cc.random = l->cfg.random;
+    cc.random_ud = l->cfg.random_ud;
+    cc.on_event = on_v2;
+    cc.ud = l;
+    registered = l->have_dev && l->cfg.dev_registered && l->cfg.dev_registered(l->cfg.ud, l->network, cc.cid);
+    if (l->have_dev) {
+        cc.device_secret = l->dev_secret;
+        cc.device_name = l->dev_name;
+        cc.device_login = registered;
+        cc.device_register = !registered;
+    }
+    l->c = v2c_new(&cc, l->now);
+    crypto_wipe_mem(sec, sizeof sec);
+    if (l->c == NULL)
+        return -1;
+    if (l->cfg.v2c_created)
+        l->cfg.v2c_created(l->cfg.ud, l->c);
+    if (v2c_start(l->c, l->now) != 0)
+        return -1;
+    return 0;
+}
+
+/* ---- client lines --------------------------------------------------------------------- */
+
+static void copy_name(char *dst, size_t cap, slice v)
+{
+    size_t i, n = 0;
+    for (i = 0; i < v.n && n < cap - 1u; i++) {
+        unsigned char c = (unsigned char)v.p[i];
+        if (c >= 0x20 && c != 0x7f)
+            dst[n++] = (char)c;
+    }
+    dst[n] = '\0';
+}
+
+static void handle_ident(lnk *l, const fsd_packet *p)
+{
+    uint64_t id;
+    if (p->type != FSD_CLIENT_IDENT) {
+        fsd_fail(l, FSD_ERR_SYNTAX, "Expected client identification");
+        return;
+    }
+    l->got_ident = 1;
+    copy_name(l->client_name, sizeof l->client_name, fsd_field(p, 3));
+    if (p->nf >= 9) {
+        if (slice_to_u64(fsd_field(p, 2), 16, &id) != 0 || id > 0xffffu) {
+            fsd_fail(l, FSD_ERR_SYNTAX, "Error parsing client ID");
+            return;
+        }
+        l->client_id = (uint16_t)id;
+        copy_slice(l->client_chal, sizeof l->client_chal, fsd_field(p, 8));
+    }
+    l->state = F_ADD;
+}
+
+static void handle_add(lnk *l, const fsd_packet *p)
+{
+    slice cs, token;
+    int ok;
+    if (p->type == FSD_ADD_ATC) {
+        ok = p->nf == 7 && slice_to_int(fsd_field(p, 3), 1, 2147483647, &l->cid) == 0 &&
+             slice_to_int(fsd_field(p, 5), -1, 12, &l->rating) == 0 &&
+             slice_to_int(fsd_field(p, 6), 0, 1000, &l->rev) == 0;
+        token = fsd_field(p, 4);
+        if (ok)
+            copy_name(l->real_name, sizeof l->real_name, fsd_field(p, 2));
+        l->is_atc = 1;
+    } else if (p->type == FSD_ADD_PILOT) {
+        ok = p->nf == 8 && slice_to_int(fsd_field(p, 2), 1, 2147483647, &l->cid) == 0 &&
+             slice_to_int(fsd_field(p, 4), -1, 12, &l->rating) == 0 &&
+             slice_to_int(fsd_field(p, 5), 0, 1000, &l->rev) == 0;
+        if (ok && slice_to_int(fsd_field(p, 6), 0, 1000, &l->sim_type) != 0)
+            l->sim_type = 0;
+        token = fsd_field(p, 3);
+        if (ok)
+            copy_name(l->real_name, sizeof l->real_name, fsd_rest(p, 7));
+    } else {
+        fsd_fail(l, FSD_ERR_SYNTAX, "Expected add packet");
+        return;
+    }
+    if (!ok) {
+        fsd_fail(l, FSD_ERR_SYNTAX, "Invalid add packet");
+        return;
+    }
+    if (l->rev != 9 && l->rev != FSD_PROTO_REV_CLASSIC && l->rev != FSD_PROTO_REV_VATSIM2022) {
+        fsd_fail(l, FSD_ERR_INVALID_PROTOCOL_REVISION, "Invalid protocol revision");
+        return;
+    }
+    cs = fsd_source(p);
+    if (!fsd_callsign_valid(cs)) {
+        fsd_fail(l, FSD_ERR_CALLSIGN_INVALID, "Callsign invalid");
+        return;
+    }
+    copy_slice(l->callsign, sizeof l->callsign, cs);
+    if (l->client_chal[0]) {
+        if (vatsim_auth_init(&l->vauth, l->client_id, slice_cstr(l->client_chal)) == 0)
+            l->has_vauth = 1;
+        else
+            log_warn("link: %s uses unknown client id 0x%04x; client auth unavailable", l->callsign,
+                     (unsigned)l->client_id);
+    }
+    if (token.n == 0 || token.n >= 2048u) {
+        fsd_fail(l, FSD_ERR_INVALID_LOGON, "Invalid CID/password");
+        return;
+    }
+    lnk_alias_set_own(&l->al, l->callsign, 0);
+    l->state = F_LOGIN;
+    if (start_v2(l, token) != 0)
+        fsd_fail(l, FSD_ERR_SERVER_FULL, "Server unreachable");
+}
+
+static size_t min_fields(fsd_type t)
+{
+    switch (t) {
+    case FSD_PILOT_POSITION: return 9;
+    case FSD_FAST_POSITION:
+    case FSD_SLOW_POSITION: return 13;
+    case FSD_STOPPED_POSITION: return 7;
+    case FSD_ATC_POSITION: return 7;
+    case FSD_FLIGHT_PLAN: return 17;
+    case FSD_FP_AMENDMENT: return 18;
+    case FSD_PRO_CONTROLLER:
+    case FSD_METAR_REQUEST: return 4;
+    case FSD_DELETE_ATC:
+    case FSD_DELETE_PILOT: return 1;
+    default: return 3;
+    }
+}
+
+static int send_msg(lnk *l, v2_msg *m)
+{
+    if (l->c == NULL || v2c_send(l->c, m) != 0)
+        return -1;
+    l->st.messages_out++;
+    return 0;
+}
+
+static void own_state(lnk *l, const v2_motion *truth)
+{
+    if (l->c == NULL)
+        return;
+    if (v2c_set_own(l->c, truth, l->now) == 1)
+        l->st.states_sent++;
+    l->own_refresh = net_ms(l) + OWN_REFRESH_MS;
+}
+
+static int atc_config_changed(const v2_atc_config *a, const v2_atc_config *b)
+{
+    return a->facility != b->facility || a->range_nm != b->range_nm || a->nfreq != b->nfreq ||
+           memcmp(a->freq_khz, b->freq_khz, sizeof a->freq_khz) != 0;
+}
+
+static void handle_position(lnk *l, const v2_fsd_result *r)
+{
+    v2_motion truth;
+    l->st.positions_in++;
+    if (r->pos.kind == V2_POS_ATC ? !l->is_atc : l->is_atc)
+        return; /* as the FSD server: controllers do not fly, pilots have no scope */
+    if (lnk_up_feed(&l->up, &r->pos, net_ms(l), &truth) != 0)
+        return;
+    if (r->pos.kind == V2_POS_ATC) {
+        v2_msg m;
+        v2_fsd_atc_config(&r->pos, 0, &m);
+        if (!l->have_atc_sent || atc_config_changed(&m.u.atc_config, &l->atc_sent)) {
+            if (send_msg(l, &m) == 0) {
+                l->atc_sent = m.u.atc_config;
+                l->have_atc_sent = 1;
+            }
+        }
+    }
+    own_state(l, &truth);
+}
+
+static void hold_line(lnk *l, slice line)
+{
+    buf_put_slice(&l->held, line);
+    buf_puts(&l->held, "\n");
+    if (l->held.err) {
+        buf_reset(&l->held);
+        log_warn("link: %s: too much input while offline; dropped", l->callsign);
+    }
+}
+
+static void search_label(lnk *l, slice name, slice line)
+{
+    size_t i;
+    pending *p = NULL;
+    v2_msg m;
+    for (i = 0; i < MAX_PENDING; i++)
+        if (l->pend[i].line == NULL) {
+            p = &l->pend[i];
+            break;
+        }
+    if (p == NULL || name.n > LNK_NAME_MAX || !v2_label_valid(name)) {
+        send_error(l, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
+        return;
+    }
+    p->line = malloc(line.n ? line.n : 1u);
+    if (p->line == NULL)
+        return;
+    memcpy(p->line, line.p, line.n);
+    p->n = line.n;
+    p->qid = ++l->next_qid;
+    p->t = net_ms(l);
+    copy_slice(p->name, sizeof p->name, name);
+    v2_msg_init(&m, V2_MSG_LABEL_SEARCH);
+    m.u.search.query_id = p->qid;
+    m.u.search.label = name;
+    m.u.search.max = 4;
+    l->st.searches++;
+    if (send_msg(l, &m) != 0) {
+        free(p->line);
+        memset(p, 0, sizeof *p);
+        send_error(l, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
+    }
+}
+
+static void online_line(lnk *l, slice line, int retry);
+
+static void translate(lnk *l, slice line, int retry)
+{
+    v2_fsdmap map;
+    v2_fsd_result r;
+    int rc;
+    map_init(l, &map);
+    rc = v2_fsd_to_v2(&map, line, &r);
+    switch (rc) {
+    case V2_FSD_MSG:
+        if (send_msg(l, &r.msg) != 0 && l->c != NULL && !v2c_online(l->c))
+            hold_line(l, line); /* reconnecting: sent once the session is back */
+        break;
+    case V2_FSD_POSITION: handle_position(l, &r); break;
+    case V2_FSD_LOCAL: break;
+    case V2_FSD_UNRESOLVED:
+        if (!retry && l->c != NULL && v2c_online(l->c))
+            search_label(l, r.callsign, line); /* someone out of view: ask the server */
+        else
+            send_error(l, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
+        break;
+    default:
+        if (r.fsd == FSD_PILOT_POSITION || r.fsd == FSD_FAST_POSITION || r.fsd == FSD_SLOW_POSITION ||
+            r.fsd == FSD_STOPPED_POSITION || r.fsd == FSD_ATC_POSITION)
+            send_error(l, FSD_ERR_SYNTAX, "", "Invalid latitude/longitude");
+        else
+            send_error(l, FSD_ERR_SYNTAX, "", "Invalid packet");
+        break;
+    }
+}
+
+static void online_line(lnk *l, slice line, int retry)
+{
+    fsd_packet p;
+    slice src, to;
+    if (fsd_parse(line, &p) != 0)
+        return;
+    if (p.type == FSD_UNKNOWN) {
+        send_error(l, FSD_ERR_SYNTAX, "", "Unknown packet type");
+        return;
+    }
+    src = fsd_source(&p);
+    if (!slice_eq_cstr(src, l->callsign)) {
+        send_error(l, FSD_ERR_SOURCE_INVALID, l->callsign, "Source invalid");
+        return;
+    }
+    if (p.nf < min_fields(p.type)) {
+        send_error(l, FSD_ERR_SYNTAX, "", "Minimum field count requirement not satisfied");
+        return;
+    }
+    switch (p.type) {
+    case FSD_ADD_ATC:
+    case FSD_ADD_PILOT:
+    case FSD_CLIENT_IDENT: send_error(l, FSD_ERR_ALREADY_REGISTERED, "", "Already registered"); return;
+    case FSD_DELETE_ATC:
+    case FSD_DELETE_PILOT: close_client(l, "client logoff"); return;
+    case FSD_AUTH_CHALLENGE: {
+        char resp[32];
+        if (!l->has_vauth) {
+            send_error(l, FSD_ERR_UNAUTHORIZED_SOFTWARE, "",
+                      "Cannot reply to auth challenge since no initial challenge was received");
+            return;
+        }
+        vatsim_auth_respond(&l->vauth, fsd_field(&p, 2), resp);
+        buf_reset(&l->out);
+        fsd_build_auth_response(&l->out, slice_cstr(l->callsign), slice_make(resp, 32));
+        send_buf(l);
+        return;
+    }
+    case FSD_AUTH_RESPONSE:
+    case FSD_SEND_FAST:
+    case FSD_CHANGE_SERVER: return;
+    case FSD_PING:
+    case FSD_PONG:
+        to = fsd_field(&p, 1);
+        if (slice_eq_cstr(to, "SERVER")) {
+            if (p.type == FSD_PING) {
+                buf_reset(&l->out);
+                fsd_build_pong(&l->out, slice_cstr(l->callsign), fsd_rest(&p, 2));
+                send_buf(l);
+            }
+            return;
+        }
+        break;
+    case FSD_TEXT_MESSAGE:
+        to = fsd_field(&p, 1);
+        if (slice_eq_cstr(to, "SERVER") || slice_eq_cstr(to, "FP"))
+            return; /* as the FSD server: dropped */
+        break;
+    default: break;
+    }
+    translate(l, line, retry);
+}
+
+static void client_line(lnk *l, slice line)
+{
+    fsd_packet p;
+    l->st.lines_in++;
+    if (line.n > 0 && line.p[line.n - 1] == '\0')
+        line.n--;
+    if (line.n == 0)
+        return;
+    if (memchr(line.p, '\r', line.n) != NULL || memchr(line.p, '\0', line.n) != NULL) {
+        send_error(l, FSD_ERR_SYNTAX, "", "Invalid character in packet");
+        return;
+    }
+    switch (l->state) {
+    case F_IDENT:
+        if (fsd_parse(line, &p) == 0)
+            handle_ident(l, &p);
+        break;
+    case F_ADD:
+        if (fsd_parse(line, &p) == 0)
+            handle_add(l, &p);
+        break;
+    case F_LOGIN: hold_line(l, line); break;
+    case F_ONLINE:
+        if (l->c != NULL && (!v2c_online(l->c) || l->replay_at_sweep)) {
+            fsd_type t = fsd_type_of(line);
+            /* Reconnecting: positions keep the truth current, other lines
+             * wait for the session. */
+            if (t == FSD_PILOT_POSITION || t == FSD_FAST_POSITION || t == FSD_SLOW_POSITION ||
+                t == FSD_STOPPED_POSITION || t == FSD_ATC_POSITION || t == FSD_AUTH_CHALLENGE || t == FSD_PING ||
+                t == FSD_DELETE_PILOT || t == FSD_DELETE_ATC)
+                online_line(l, line, 0);
+            else
+                hold_line(l, line);
+            break;
+        }
+        online_line(l, line, 0);
+        break;
+    default: break;
+    }
+}
+
+void lnk_client_input(lnk *l, const char *p, size_t n, uint64_t now)
+{
+    size_t off = 0;
+    l->now = now;
+    if (l->state == F_NONE || l->state == F_CLOSED)
+        return;
+    buf_put(&l->in, p, n);
+    if (l->in.err) {
+        fsd_fail(l, FSD_ERR_SYNTAX, "Line too long");
+        return;
+    }
+    for (;;) {
+        slice line;
+        size_t used;
+        int r;
+        if (l->state == F_NONE || l->state == F_CLOSED)
+            return;
+        r = fsd_next_line(slice_make(l->in.p + off, l->in.len - off), &line, &used);
+        if (r == 0)
+            break;
+        if (r < 0) {
+            fsd_fail(l, FSD_ERR_SYNTAX, "Line too long");
+            return;
+        }
+        off += used;
+        client_line(l, line);
+    }
+    if (l->state != F_NONE)
+        buf_consume(&l->in, off);
+}
+
+/* Lines that waited (login, reconnect) go now, in order. */
+static void replay_held(lnk *l)
+{
+    buf tmp = l->held;
+    size_t off = 0;
+    buf_init(&l->held, HELD_LIMIT);
+    while (off < tmp.len && l->state == F_ONLINE) {
+        const char *nl = memchr(tmp.p + off, '\n', tmp.len - off);
+        size_t k = nl ? (size_t)(nl - (tmp.p + off)) : tmp.len - off;
+        if (l->c != NULL && !v2c_online(l->c)) {
+            /* offline again: keep the rest */
+            buf_put(&l->held, tmp.p + off, tmp.len - off);
+            break;
+        }
+        online_line(l, slice_make(tmp.p + off, k), 0);
+        off += k + 1u;
+    }
+    buf_free(&tmp);
+}
+
+/* ---- v2 -> FSD -------------------------------------------------------------------------- */
+
+static void render(lnk *l, const v2_msg *m)
+{
+    v2_fsdmap map;
+    v2_msg fp;
+    int rc;
+    map_init(l, &map);
+    buf_reset(&l->out);
+    if (m->type == V2_MSG_FLIGHT_PLAN && m->u.fp.op == V2_FP_RESULT) {
+        /* The FSD server answers a plan request with $FP<cs>:*A: as when
+         * relaying a filed plan. */
+        fp = *m;
+        fp.u.fp.to.kind = V2_DEST_ALL_ATC;
+        m = &fp;
+    }
+    rc = v2_fsd_from_v2(&map, m, &l->out);
+    if (rc == 1) {
+        l->st.messages_in++;
+        send_buf(l);
+    } else {
+        buf_reset(&l->out);
+        if (rc < 0)
+            log_debug("link: %s has no FSD form for %s: %s", l->callsign, v2_msg_name(m->type),
+                      v2_fsd_result_name(rc));
+    }
+}
+
+static void announce(lnk *l, const v2c_aircraft *a, const char *name, int add)
+{
+    buf_reset(&l->out);
+    if (add) {
+        if (a->kind == V2_ROLE_PILOT)
+            fsd_build_add_pilot(&l->out, slice_cstr(name), (int)a->cid, a->rating, 101, (int)a->sim_type,
+                                slice_cstr(a->real_name));
+        else
+            fsd_build_add_atc(&l->out, slice_cstr(name), slice_cstr(a->real_name), (int)a->cid, a->rating, 100);
+    } else {
+        fsd_build_delete(&l->out, a->kind != V2_ROLE_PILOT, slice_cstr(name), (int)a->cid);
+    }
+    send_buf(l);
+}
+
+static void on_bind(lnk *l, v2c_aircraft *a)
+{
+    const char *name = NULL;
+    char old[LNK_NAME_MAX + 1];
+    lnk_peer *pe = a->user;
+    int rc;
+    if (a->session == v2c_session(l->c))
+        return; /* ourselves (never bound by the server, but be safe) */
+    if (l->sweep_at != 0 && lnk_alias_find(&l->al, a->session) == NULL) {
+        /* Just back after a reconnect that was not a resume (a server
+         * restart): everyone has a new session id. Someone shown before
+         * under this label, not bound again yet, is the same aircraft: it
+         * keeps its name and the client sees nothing. */
+        size_t i;
+        for (i = 0; i < l->al.n; i++) {
+            lnk_alias *e = &l->al.e[i];
+            if (e->state == LA_VIEW && e->session != 0 && e->kind == a->kind && strcmp(e->label, a->label) == 0 &&
+                v2c_find_session(l->c, e->session) == NULL) {
+                e->session = a->session;
+                break;
+            }
+        }
+    }
+    rc = lnk_alias_bind(&l->al, a->session, slice_cstr(a->label), a->kind, net_ms(l), &name, old);
+    if (rc == LA_FAIL) {
+        log_warn("link: %s: no name for %s (%016llx)", l->callsign, a->label, (unsigned long long)a->session);
+        return;
+    }
+    if (strcmp(name, a->label) != 0 && rc != LA_SAME)
+        l->st.aliases++;
+    if (pe == NULL) {
+        pe = calloc(1, sizeof *pe);
+        if (pe == NULL)
+            return;
+        a->user = pe;
+        pe->next_slow = net_ms(l);
+    }
+    if (rc == LA_RENAMED && old[0]) {
+        buf_reset(&l->out);
+        fsd_build_delete(&l->out, a->kind != V2_ROLE_PILOT, slice_cstr(old), (int)a->cid);
+        send_buf(l);
+    }
+    if (rc == LA_NEW || rc == LA_RENAMED)
+        announce(l, a, name, 1);
+}
+
+static void on_unbind(lnk *l, v2c_aircraft *a)
+{
+    const char *name = lnk_alias_name(&l->al, a->session);
+    free(a->user);
+    a->user = NULL;
+    if (l->reconnecting)
+        return; /* the server binds everyone again after the resume; the sweep decides */
+    if (name != NULL && lnk_alias_find(&l->al, a->session) != NULL &&
+        lnk_alias_find(&l->al, a->session)->state == LA_VIEW) {
+        announce(l, a, name, 0);
+        lnk_alias_unbind(&l->al, a->session, net_ms(l));
+    }
+}
+
+/* After a resume: whoever was in view and was not bound again has left. */
+static void sweep(lnk *l)
+{
+    size_t i;
+    for (i = 0; i < l->al.n; i++) {
+        lnk_alias *e = &l->al.e[i];
+        if (e->state != LA_VIEW || e->session == 0 || (l->c && v2c_find_session(l->c, e->session) != NULL))
+            continue;
+        buf_reset(&l->out);
+        fsd_build_delete(&l->out, e->kind != V2_ROLE_PILOT, slice_cstr(e->name), 0);
+        send_buf(l);
+        e->state = LA_KNOWN;
+        e->since = net_ms(l);
+    }
+}
+
+static void on_label_result(lnk *l, const v2_label_result *r)
+{
+    size_t i;
+    for (i = 0; i < MAX_PENDING; i++) {
+        pending *p = &l->pend[i];
+        char *line;
+        size_t n;
+        if (p->line == NULL || p->qid != r->query_id)
+            continue;
+        line = p->line;
+        n = p->n;
+        p->line = NULL;
+        if (r->count > 0) {
+            /* Nearest first: FSD has one of each callsign, so the nearest
+             * one with the label is the one the client means. */
+            (void)lnk_alias_learn(&l->al, r->c[0].session, r->c[0].label, r->c[0].kind, net_ms(l));
+            online_line(l, slice_make(line, n), 1);
+        } else {
+            send_error(l, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
+        }
+        free(line);
+        return;
+    }
+}
+
+static void on_message(lnk *l, const v2_msg *m)
+{
+    switch (m->type) {
+    case V2_MSG_LOGIN_RESULT:
+    case V2_MSG_RESUME_TOKEN:
+    case V2_MSG_EDGE_LIST:
+    case V2_MSG_SERVER_INFO:
+    case V2_MSG_LABEL_SET:
+    case V2_MSG_SECTOR_RESULT:
+    case V2_MSG_P2P_PREFS:
+    case V2_MSG_PEER_TICKET:
+    case V2_MSG_PEER_TICKET_REVOKE:
+    case V2_MSG_RENDEZVOUS: return;
+    case V2_MSG_DEVICE_KEY_RESULT:
+        if (m->u.device_key_result.result == V2_EC_OK && l->cfg.dev_remember)
+            l->cfg.dev_remember(l->cfg.ud, l->network, (uint32_t)l->cid, 1);
+        return;
+    case V2_MSG_LABEL_RESULT: on_label_result(l, &m->u.result); return;
+    case V2_MSG_ATC_CONFIG: {
+        v2c_aircraft *a = l->c ? v2c_find_session(l->c, m->u.atc_config.from) : NULL;
+        lnk_peer *pe = a ? a->user : NULL;
+        size_t i;
+        if (pe == NULL)
+            return;
+        pe->atc.facility = m->u.atc_config.facility;
+        pe->atc.range_nm = (uint16_t)(m->u.atc_config.range_nm > 65535u ? 65535u : m->u.atc_config.range_nm);
+        pe->atc.nfreq = m->u.atc_config.nfreq;
+        for (i = 0; i < V2_MAX_FREQS; i++)
+            pe->atc.freq_khz[i] = m->u.atc_config.freq_khz[i];
+        pe->have_atc = 1;
+        return;
+    }
+    case V2_MSG_ERROR:
+        render(l, m);
+        if (m->u.error.flags & V2_ERROR_FATAL)
+            close_client(l, "fatal error from the server");
+        return;
+    default: render(l, m); return;
+    }
+}
+
+static void update_sf(lnk *l)
+{
+    int want;
+    if (l->is_atc || l->rev < FSD_PROTO_REV_VATSIM2022 || l->c == NULL)
+        return;
+    /* The server's demand replaces $SF: a ceiling above 1 Hz means someone
+     * within 5 nm needs this aircraft's motion closely (tiers A-C). */
+    want = l->have_demand && v2c_demand(l->c)->ceiling_mhz > 1000u;
+    if (want == l->sf)
+        return;
+    l->sf = want;
+    buf_reset(&l->out);
+    fsd_build_send_fast(&l->out, slice_cstr(l->callsign), want);
+    send_buf(l);
+}
+
+static void on_v2(void *ud, v2c *c, const v2c_event *ev)
+{
+    lnk *l = ud;
+    if (c != l->c)
+        return; /* a logged-off session on its way out */
+    switch (ev->type) {
+    case V2C_EV_ONLINE:
+        lnk_alias_set_own(&l->al, l->callsign, ev->session);
+        if (ev->code == V2_AUTH_DEVICE)
+            l->st.device_logins++;
+        else if (ev->code == V2_AUTH_PASSWORD || ev->code == V2_AUTH_TOKEN)
+            l->st.password_logins++;
+        if (l->state == F_LOGIN) {
+            l->state = F_ONLINE;
+            log_info("link: %s online (session %016llx)", l->callsign, (unsigned long long)ev->session);
+            if (l->cfg.p2p >= 0) {
+                v2_msg m;
+                v2_msg_init(&m, V2_MSG_P2P_PREFS);
+                m.u.p2p_prefs.mode = (uint8_t)l->cfg.p2p;
+                (void)send_msg(l, &m);
+            }
+            replay_held(l);
+        } else if (l->reconnecting) {
+            l->st.resumes += (unsigned long long)ev->resumed;
+            l->reconnecting = 0;
+            l->sweep_at = net_ms(l) + SWEEP_MS;
+            log_info("link: %s %s", l->callsign, ev->resumed ? "resumed" : "logged in again");
+            /* What the client sent meanwhile goes once the others are back
+             * too (after a server restart they resume one by one, or log in
+             * again with new ids and are bound again). */
+            l->replay_at_sweep = 1;
+        }
+        break;
+    case V2C_EV_LOGIN_FAILED: {
+        /* v2 codes 1-17 are the FSD codes; the rest as fsdmap maps them. */
+        int code = ev->code >= 1 && ev->code <= 17                                           ? ev->code
+                   : ev->code == V2_EC_RATE_LIMITED || ev->code == V2_EC_UNAVAILABLE ||
+                           ev->code == V2_EC_INTERNAL                                        ? FSD_ERR_SERVER_FULL
+                   : ev->code == V2_EC_RESUME_EXPIRED                                        ? FSD_ERR_INVALID_LOGON
+                                                                                             : FSD_ERR_SYNTAX;
+        send_error(l, code, "", ev->text ? ev->text : "Login failed");
+        close_client(l, "login refused");
+        break;
+    }
+    case V2C_EV_DEVICE_REFUSED:
+        log_info("link: %s: the server does not know this device key; logging in with the password", l->callsign);
+        if (l->cfg.dev_remember)
+            l->cfg.dev_remember(l->cfg.ud, l->network, (uint32_t)l->cid, 0);
+        v2c_set_device(c, l->dev_secret, l->dev_name, 0, 1);
+        break;
+    case V2C_EV_MESSAGE: on_message(l, ev->msg); break;
+    case V2C_EV_BIND: on_bind(l, ev->ac); break;
+    case V2C_EV_UNBIND: on_unbind(l, ev->ac); break;
+    case V2C_EV_STATE: {
+        lnk_peer *pe = ev->ac->user;
+        if (pe != NULL && !pe->sent_any)
+            pe->next_slow = net_ms(l); /* show it at once */
+        break;
+    }
+    case V2C_EV_DEMAND:
+        l->have_demand = 1;
+        update_sf(l);
+        break;
+    case V2C_EV_OFFLINE:
+        if (ev->code) {
+            if (!l->reconnecting)
+                log_info("link: %s: connection lost, reconnecting", l->callsign);
+            l->reconnecting = 1;
+        } else if (l->state == F_ONLINE || l->state == F_LOGIN) {
+            if (l->state == F_LOGIN)
+                send_error(l, FSD_ERR_SERVER_FULL, "", "Server unreachable");
+            close_client(l, ev->text && ev->text[0] ? ev->text : "connection lost");
+        }
+        break;
+    case V2C_EV_FAILOVER: l->reconnecting = 1; break;
+    case V2C_EV_KILLED: {
+        /* The victim gets the $!! before the connection closes, as from the
+         * FSD server. */
+        const char *from = NULL;
+        if (ev->msg != NULL && ev->msg->u.kill.from != 0)
+            from = lnk_alias_name(&l->al, ev->msg->u.kill.from);
+        buf_reset(&l->out);
+        buf_puts(&l->out, "$!!");
+        buf_puts(&l->out, from ? from : "SERVER");
+        buf_puts(&l->out, ":");
+        buf_puts(&l->out, l->callsign);
+        if (ev->text && ev->text[0]) {
+            buf_puts(&l->out, ":");
+            fsd_put_text(&l->out, slice_cstr(ev->text));
+        }
+        buf_puts(&l->out, "\r\n");
+        send_buf(l);
+        close_client(l, "killed");
+        break;
+    }
+    }
+}
+
+/* ---- positions to the client ---------------------------------------------------------- */
+
+typedef struct {
+    lnk *l;
+    uint32_t now;
+    v2_pose own;
+    int have_own;
+} synth_ctx;
+
+/* ^ interval by distance (the FSD server's default tiers); 0 = none. */
+static uint32_t fast_interval(uint32_t dist_cm)
+{
+    if (dist_cm <= 2u * NM_CM)
+        return 200u;
+    if (dist_cm <= 5u * NM_CM)
+        return 400u;
+    if (dist_cm <= 15u * NM_CM)
+        return 1200u;
+    return 0;
+}
+
+static void emit_pos(lnk *l, const v2c_aircraft *a, const char *name, int kind, uint32_t now, const lnk_atc *atc)
+{
+    buf_reset(&l->out);
+    if (lnk_down_line(&l->out, slice_cstr(name), &a->m, now, kind, a->rating, atc) == 0) {
+        l->st.positions_out++;
+        send_buf(l);
+    }
+    buf_reset(&l->out);
+}
+
+static void synth_one(void *vctx, v2c_aircraft *a)
+{
+    synth_ctx *x = vctx;
+    lnk *l = x->l;
+    lnk_peer *pe = a->user;
+    const char *name;
+    int velocity = l->rev >= FSD_PROTO_REV_VATSIM2022;
+    if (pe == NULL || !a->have_state || (name = lnk_alias_name(&l->al, a->session)) == NULL)
+        return;
+    if (a->kind != V2_ROLE_PILOT) {
+        if (v2_time_diff(x->now, pe->next_slow) >= 0) {
+            emit_pos(l, a, name, V2_POS_ATC, x->now, pe->have_atc ? &pe->atc : NULL);
+            pe->next_slow = x->now + SLOW_MS;
+            pe->sent_any = 1;
+        }
+        return;
+    }
+    if (v2_time_diff(x->now, pe->next_slow) >= 0) {
+        /* What a pilot client sends every 5 s: @, and #SL or #ST. */
+        emit_pos(l, a, name, V2_POS_PILOT, x->now, NULL);
+        if (velocity)
+            emit_pos(l, a, name, V2_POS_SLOW, x->now, NULL);
+        pe->next_slow = x->now + SLOW_MS;
+        pe->next_fast = x->now + 200u;
+        pe->sent_any = 1;
+        return;
+    }
+    if (velocity && x->have_own && v2_time_diff(x->now, pe->next_fast) >= 0) {
+        v2_pose p;
+        uint32_t iv;
+        if (lnk_at_rest(&a->m, x->now)) {
+            pe->next_fast = x->now + 1000u;
+            return; /* parked: #ST every 5 s says it all */
+        }
+        v2_model(&a->m, x->now, &p);
+        iv = fast_interval(v2_dist_cm(&x->own, &p, 0));
+        if (iv == 0) {
+            pe->next_fast = x->now + 1000u;
+            return;
+        }
+        emit_pos(l, a, name, V2_POS_FAST, x->now, NULL);
+        pe->next_fast = x->now + iv;
+    }
+}
+
+static void synthesize(lnk *l)
+{
+    synth_ctx x;
+    v2_motion own;
+    x.l = l;
+    x.now = net_ms(l);
+    x.have_own = l->up.have;
+    if (x.have_own) {
+        lnk_up_now(&l->up, x.now, &own);
+        v2_pose_of(&own, &x.own);
+    }
+    v2c_each(l->c, synth_one, &x);
+}
+
+uint64_t lnk_poll(lnk *l, uint64_t now)
+{
+    uint64_t next = UINT64_MAX, w;
+    size_t i;
+    l->now = now;
+    if (l->dying != NULL) {
+        (void)v2c_poll(l->dying, now);
+        if (now >= l->dying_at) {
+            if (l->cfg.v2c_freeing)
+                l->cfg.v2c_freeing(l->cfg.ud, l->dying);
+            v2c_free(l->dying);
+            l->dying = NULL;
+        } else {
+            next = l->dying_at;
+        }
+    }
+    if (l->c == NULL)
+        return next;
+    w = v2c_poll(l->c, now);
+    if (w < next)
+        next = w;
+    if (l->state != F_ONLINE || l->c == NULL)
+        return next;
+    if (now >= l->next_tick) {
+        uint32_t ms = net_ms(l);
+        l->next_tick = now + TICK_US;
+        if (v2c_online(l->c)) {
+            synthesize(l);
+            if (l->up.have && v2_time_diff(ms, l->own_refresh) >= 0) {
+                v2_motion t;
+                lnk_up_now(&l->up, ms, &t);
+                own_state(l, &t);
+            }
+            if (l->sweep_at != 0 && v2_time_diff(ms, l->sweep_at) >= 0) {
+                l->sweep_at = 0;
+                sweep(l);
+                if (l->replay_at_sweep) {
+                    l->replay_at_sweep = 0;
+                    replay_held(l);
+                }
+            }
+        }
+        for (i = 0; i < MAX_PENDING; i++)
+            if (l->pend[i].line != NULL && v2_time_diff(ms, l->pend[i].t + SEARCH_MS) >= 0) {
+                free(l->pend[i].line);
+                memset(&l->pend[i], 0, sizeof l->pend[i]);
+                send_error(l, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
+            }
+        if (v2_time_diff(ms, l->next_expire) >= 0) {
+            lnk_alias_expire(&l->al, ms);
+            l->next_expire = ms + 5000u;
+        }
+    }
+    if (l->state == F_ONLINE && l->next_tick < next)
+        next = l->next_tick;
+    return next;
+}
