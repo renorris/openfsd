@@ -94,7 +94,7 @@ $(BUILD)/loadtest: $(LOAD_OBJ) $(LIB_OBJ)
 
 windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
-	        LDLIBS="-lws2_32 -lbcrypt" openfsd.exe
+	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32" openfsd.exe
 
 FUZZ_SECONDS ?= 60
 FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/%,$(LIB_OBJ))

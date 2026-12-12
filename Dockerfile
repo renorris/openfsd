@@ -31,7 +31,10 @@ WORKDIR /data
 VOLUME /data
 ENV OPENFSD_DB=/data/openfsd.db OPENFSD_FSD_ADDR=:6809 OPENFSD_HTTP_ADDR=:8000
 EXPOSE 6809 8000
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -q -O /dev/null "http://127.0.0.1:${OPENFSD_HTTP_ADDR##*:}/api/v1/data/status.json" || exit 1
+# /healthz answers from the event loop: no answer within the timeout means
+# the loop is stuck. (/readyz is for load balancers; see docs/operations.md.)
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
+    CMD wget -q -O /dev/null "http://127.0.0.1:${OPENFSD_HTTP_ADDR##*:}/healthz" || exit 1
+# SIGTERM drains for up to 5 s (--shutdown-grace-ms); docker waits 10 s.
 STOPSIGNAL SIGTERM
 ENTRYPOINT ["/usr/local/bin/openfsd"]

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  launchd job for openfsd on macOS. See docs/operations.md.
+
+    sudo install -m 0755 openfsd /usr/local/bin/openfsd
+    sudo mkdir -p /usr/local/var/openfsd && sudo chown _openfsd /usr/local/var/openfsd && sudo chmod 0700 /usr/local/var/openfsd
+    sudo install -m 0644 deploy/openfsd.plist /Library/LaunchDaemons/org.openfsd.server.plist
+    sudo launchctl bootstrap system /Library/LaunchDaemons/org.openfsd.server.plist
+
+  Create the _openfsd user first (docs/operations.md), or delete the
+  UserName key to run as root (not recommended).
+  KeepAlive restarts openfsd whenever it exits; launchd sends SIGTERM on
+  stop and SIGKILL after ExitTimeOut seconds.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>org.openfsd.server</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/local/bin/openfsd</string>
+        <string>--db</string>
+        <string>/usr/local/var/openfsd/openfsd.db</string>
+        <string>--backup-dir</string>
+        <string>/usr/local/var/openfsd/backups</string>
+    </array>
+    <key>UserName</key>
+    <string>_openfsd</string>
+    <key>WorkingDirectory</key>
+    <string>/usr/local/var/openfsd</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>2</integer>
+    <key>ExitTimeOut</key>
+    <integer>15</integer>
+    <key>Umask</key>
+    <integer>63</integer>
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key>
+        <integer>65536</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>/usr/local/var/openfsd/openfsd.log</string>
+    <key>StandardErrorPath</key>
+    <string>/usr/local/var/openfsd/openfsd.log</string>
+</dict>
+</plist>

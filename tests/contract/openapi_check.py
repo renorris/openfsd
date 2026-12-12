@@ -84,7 +84,7 @@ def main():
         r = urllib.request.urlopen(B + "/metrics")
         text = r.read().decode()
         if r.status != 200 or not r.headers.get("Content-Type", "").startswith("text/plain; version=0.0.4") \
-                or "\nopenfsd_build_info{" not in text or "# TYPE openfsd_fsd_clients gauge" not in text:
+                or "\nopenfsd_ready 1\n" not in text or "# TYPE openfsd_loop_lag_seconds histogram" not in text:
             print("FAIL metrics: unexpected response"); failures_add()
         else:
             print("ok   metrics")

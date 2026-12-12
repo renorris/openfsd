@@ -1,0 +1,74 @@
+# systemd unit for openfsd. See docs/operations.md.
+#
+#   install -m 0755 openfsd /usr/local/bin/openfsd
+#   install -m 0644 deploy/openfsd.service /etc/systemd/system/openfsd.service
+#   systemctl daemon-reload && systemctl enable --now openfsd
+#   journalctl -u openfsd        # first start: the administrator password
+#
+# Secrets (OPENFSD_METRICS_TOKEN) go in /etc/openfsd/openfsd.env (mode 0600),
+# not on the command line. Data lives in /var/lib/openfsd (StateDirectory).
+
+[Unit]
+Description=openfsd FSD server
+After=network-online.target
+Wants=network-online.target
+# Restart=always, but stop retrying if it fails 10 times in 2 minutes.
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+# openfsd sends READY=1 once it listens, STOPPING=1 when it drains, and
+# WATCHDOG=1 from its event loop: a hung loop stops the pings and systemd
+# restarts it (SIGABRT, then SIGKILL).
+Type=notify
+NotifyAccess=main
+WatchdogSec=5s
+Restart=always
+RestartSec=1s
+TimeoutStartSec=30s
+# SIGTERM drains (clients are told, queues flushed) for up to 5 s; then SIGKILL.
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+
+Environment=OPENFSD_DB=/var/lib/openfsd/openfsd.db
+Environment=OPENFSD_BACKUP_DIR=/var/lib/openfsd/backups
+Environment=OPENFSD_BACKUP_INTERVAL=6h
+Environment=OPENFSD_BACKUP_KEEP=12
+EnvironmentFile=-/etc/openfsd/openfsd.env
+ExecStart=/usr/local/bin/openfsd
+WorkingDirectory=/var/lib/openfsd
+LimitNOFILE=65536
+
+# Unprivileged, with its own writable state directory and nothing else.
+DynamicUser=yes
+StateDirectory=openfsd
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
