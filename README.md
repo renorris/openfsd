@@ -80,6 +80,9 @@ staff web pages. See [the v2 server](docs/v2-server.md).
 | `--cluster-key PATH` | `OPENFSD_CLUSTER_KEY` | `DIR/node.key` | this member's private key (created if missing; `openfsd cluster key` prints the public key) |
 | `--cluster-bootstrap` |  |  | found a new group from `--peers` (first start of each founder only) |
 | `--cluster-spare-after D` | `OPENFSD_CLUSTER_SPARE_AFTER` | `5m` | give a silent voter's vote to a spare after this long; `off` never |
+| `--role R` | `OPENFSD_ROLE` | `all` | `core`, `edge` or `relay` for a network of several servers ([deployment](docs/deployment.md)) |
+| `--core LINK` | `OPENFSD_CORE` |  | edge, relay: the core's join link (repeat for each core node) |
+| `--edge-keys KEYS` | `OPENFSD_EDGE_KEYS` |  | core: the key texts of the edges and relays that may register |
 
 Limits accept `0` to disable. Raise `--fsd-max-per-ip` for events where many pilots share
 one address. Server settings such as its name, public URL and welcome message live in the
@@ -95,6 +98,11 @@ copies the database safely while the server runs. See [operations](docs/operatio
 Several servers can share one replicated store (accounts, settings, sector ownership): three
 members, or two and a small witness, keep working when one fails. `openfsd cluster
 status|add|remove|transfer|rotate-key` manages the group. See [clustering](docs/clustering.md#operating-a-group).
+
+A server grows into a network by adding **edges** near the users: `./openfsd serve --role edge
+--core LINK` on each new box. The existing server becomes the core without a migration, positions
+flow between edges directly, and clients fail over between edges with their session. See
+[deployment](docs/deployment.md).
 
 ## Build
 
@@ -122,6 +130,9 @@ On Windows, `run-windows.bat` starts `openfsd.exe` with its database alongside.
   (`openfsd link openfsd://host:port#key`, then point the client at 127.0.0.1), and liblink
   (`make liblink`), the same as a library.
 - [Peer to peer](docs/p2p.md): server-vetted direct links between nearby pilots who both opt in.
+- [Deployment](docs/deployment.md): from one server to edges in several regions, a core group and
+  relays (`--role edge|core|relay`), failure behaviour and measured recovery times.
+- [Clustering](docs/clustering.md): redundant groups of three or more nodes.
 - [Storage](docs/storage.md): SQLite and PostgreSQL backends, moving between them, rules for contributors.
 
 `mkdocs serve` renders the documentation as a site.

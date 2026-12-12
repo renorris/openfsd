@@ -1104,6 +1104,21 @@ components:
             leader: { type: integer, description: The group leader's node id; 0 while none is known. }
             term: { type: integer, description: Raft term (the fencing term while this node leads). }
             writable: { type: boolean, description: A leader with a majority is known; false means read-only. }
+        roles:
+          type: object
+          description: >-
+            New. Only on a node started with `--role core` or `--role edge` (docs/deployment.md). An edge is
+            not ready while it cannot reach its core (logins wait); `peers_up` counts the other edges its data
+            plane reaches.
+          required: [role, id]
+          properties:
+            role: { type: string, enum: [core, edge, all-in-one, relay] }
+            id: { type: integer, description: The edge number (session ids start with it). }
+            registered: { type: boolean, description: "Edge: the core accepted it and the link is up." }
+            peers: { type: integer, description: "Edge: other edges in the core's directory." }
+            peers_up: { type: integer, description: "Edge: of those, how many answer on a data path." }
+            edges: { type: integer, description: "Core: edges with a live lease." }
+            sessions: { type: integer, description: "Core: sessions in the registry, on every edge." }
         v2:
           type: object
           description: New. Present while the v2 (encrypted UDP) server runs.

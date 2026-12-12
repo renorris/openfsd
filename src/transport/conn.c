@@ -1267,7 +1267,8 @@ static int packet_begin(tp_conn *c, uint64_t now, tp_packet *p, int mt)
     if (c->path_chal_pending)
         v2_put_path(&p->w, V2_FRAME_PATH_CHALLENGE, c->path_chal);
     if (c->time_resp_pending)
-        v2_put_time_response(&p->w, c->time_t1, c->time_t2, now);
+        v2_put_time_response(&p->w, c->time_t1, (uint64_t)((int64_t)c->time_t2 + c->ep->cfg.time_offset_us),
+                             (uint64_t)((int64_t)now + c->ep->cfg.time_offset_us));
     if (can_record) {
         int keepalive = now >= keepalive_due(c, now);
         if (c->rtok_state == 1) {

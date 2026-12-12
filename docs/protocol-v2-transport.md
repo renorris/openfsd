@@ -343,6 +343,9 @@ snapshot can be made at the last moment with exactly the room that is left.
 
 The client sends `TIME_REQUEST(t1)` with its clock; the server answers `TIME_RESPONSE(t1, t2, t3)`
 with t2 = when the request arrived and t3 = when the response was sent, both on the server's clock.
+The server's clock for this purpose is its network time. An openfsd server that runs the control
+plane (every `openfsd serve`) anchors it at Unix time when it starts, so that the edges of a group
+agree ([deployment](deployment.md)).
 On receipt at t4 the client has a sample:
 
     offset = ((t2 - t1) + (t3 - t4)) / 2        rtt = (t4 - t1) - (t3 - t2)

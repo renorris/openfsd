@@ -20,4 +20,5 @@ nav:
   - 'p2p.md'
   - 'adapters.md'
   - 'clustering.md'
+  - 'deployment.md'
   - 'storage.md'

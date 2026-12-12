@@ -29,6 +29,7 @@
 #include "net/workers.h"
 #include "store/store.h"
 #include "transport/transport.h"
+#include "v2/msg.h"
 
 #define V2SRV_DEFAULT_PORT 6810
 
@@ -42,6 +43,7 @@ typedef struct v2srv v2srv;
 typedef struct {
     int rc;              /* 0 granted (row: the stored claim), STORE_CONFLICT (row: the owner), -1 error */
     store_sector row;
+    int owner_elsewhere; /* STORE_CONFLICT: the owner is online on another edge (src/ctl) */
 } v2srv_claim_result;
 typedef void (*v2srv_claim_done)(void *ctx, const v2srv_claim_result *r);
 typedef struct {
@@ -55,6 +57,126 @@ typedef struct {
     /* Give up a sector held by session (no answer). */
     void (*release)(void *ud, const char *name, long long session);
 } v2srv_authority;
+
+/* ---- multi-server roles (src/ctl) ------------------------------------------------
+ *
+ * An edge (or the edge half of an all-in-one) is this server plus the
+ * control-plane module, which plugs in through these hooks. Every member
+ * may be NULL: a NULL hook is the all-in-one behaviour, so a server
+ * without src/ctl works exactly as before. All of them run on the loop
+ * thread and must not block. */
+
+/* A connection on this server's endpoint that is not a client: its user
+ * pointer points to a struct whose first member is a uint32_t equal to
+ * V2SRV_FOREIGN_MAGIC; its events go to hooks.event. */
+#define V2SRV_FOREIGN_MAGIC 0x4f464354u /* "OFCT" */
+
+typedef struct {
+    int cid;
+    const uint8_t *secret;
+    size_t secret_len;
+    const char *ip;          /* bare address, for bans by address */
+    int device;              /* LOGIN auth 3: secret = key (32) || signature (64) over hash */
+    const uint8_t *hash;     /* device: the connection's handshake hash (64) */
+} v2srv_login_req;
+enum { V2SRV_LOGIN_OK = 0, V2SRV_LOGIN_BAD, V2SRV_LOGIN_BANNED, V2SRV_LOGIN_UNAVAILABLE };
+typedef struct {
+    int result;              /* V2SRV_LOGIN_* */
+    int max_rating;
+} v2srv_login_res;
+typedef void (*v2srv_login_done)(void *ctx, const v2srv_login_res *r);
+typedef void (*v2srv_fp_done)(void *ctx, int rc, const store_flightplan *fp);
+typedef void (*v2srv_held_done)(void *ctx, const store_sector *rows, int n);
+/* Peer to peer across edges: this server's party of a pair whose other
+ * party is on another edge (the core issues those tickets). */
+typedef struct {
+    uint64_t session;
+    int cid;
+    uint8_t tpub[32];        /* its transport static key */
+    uint8_t mode;            /* V2_P2P_* */
+    char group[33];
+    unsigned nt;             /* tickets it holds */
+} v2srv_p2p_party;
+typedef void (*v2srv_blocks_done)(void *ctx, int rc, const int *cids, int n);
+
+/* A session on this server, as the control plane registers it. */
+typedef struct {
+    uint64_t id;
+    const char *label;
+    int cid, rating, role;   /* V2_ROLE_* */
+    uint8_t facility;
+    int resumed;             /* UP: came back with a resume token */
+    int held;                /* DOWN: dropped, may resume (sectors held) */
+} v2srv_session_info;
+enum { V2SRV_SESSION_UP = 1, V2SRV_SESSION_DOWN, V2SRV_SESSION_UPDATE };
+
+/* Audiences of a broadcast (hooks.broadcast, v2srv_route_in). */
+enum { V2SRV_TO_ALL = 1, V2SRV_TO_ATC, V2SRV_TO_PILOTS, V2SRV_TO_SUP };
+
+/* A candidate for LABEL_SEARCH (v2srv_label_result). */
+typedef struct {
+    uint64_t id;
+    uint8_t kind;
+    uint32_t dist_dnm;       /* tenths of a nm, 0xFFFFFFFF unknown */
+    char label[11];
+} v2srv_candidate;
+
+typedef struct v2srv_session_view v2srv_session_view;
+typedef void (*v2srv_each_fn)(void *ctx, const v2srv_session_view *s);
+
+typedef struct {
+    void *ud;
+    /* Foreign connections: accept returns 0 (accept, *user set) or -1
+     * (refuse) for its own hellos, -2 for anything else (a client). */
+    int (*accept)(void *ud, const tp_accept_info *info, uint8_t *reply, size_t cap, size_t *reply_len,
+                  void **user);
+    void (*event)(void *ud, const tp_event *ev);
+    /* Credentials and bans checked elsewhere (the core). */
+    void (*login)(void *ud, const v2srv_login_req *req, v2srv_login_done done, void *ctx);
+    /* Flight plans kept elsewhere (the core's store). */
+    void (*fp_put)(void *ud, const store_flightplan *fp);
+    void (*fp_del)(void *ud, long long session);
+    void (*fp_get)(void *ud, long long session, v2srv_fp_done done, void *ctx);
+    /* Sessions coming, going, changing (V2SRV_SESSION_*). */
+    void (*session)(void *ud, int event, const v2srv_session_info *s);
+    /* An encoded message for a session that is not on this server: 0 if it
+     * is routed (to the edge that has it), -1 if nobody knows it. */
+    int (*route)(void *ud, uint64_t to, const uint8_t *msg, size_t n);
+    /* An encoded message for every session elsewhere of an audience. */
+    void (*broadcast)(void *ud, int who, const uint8_t *msg, size_t n);
+    /* A session elsewhere that this server sees (world entity WE_REMOTE):
+     * its controller configuration. 1 and *out, or 0. */
+    int (*remote_atc)(void *ud, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq,
+                      uint32_t *freq_khz);
+    /* The same session's role (V2_ROLE_*) and rating. 1, or 0 if unknown. */
+    int (*remote_info)(void *ud, uint64_t id, uint8_t *role, uint8_t *rating);
+    /* DEVICE_KEY_REGISTER with the keys kept elsewhere (the core's store):
+     * the proof is checked here; done gets a V2_EC_* code. */
+    void (*devkey_put)(void *ud, int cid, const uint8_t pub[32], const char *name, void (*done)(void *ctx, int rc),
+                       void *ctx);
+    /* Peer to peer with sessions on other edges (docs/p2p.md). want: mine
+     * is in standing and in range of other (a WE_REMOTE entity) and holds no
+     * ticket with it (ticket 0), or holds one that needs renewing. end: a
+     * ticket with a remote party ended here; reason is the other's. */
+    void (*p2p_want)(void *ud, const v2srv_p2p_party *mine, uint64_t other, uint64_t ticket);
+    void (*p2p_end)(void *ud, uint64_t ticket, uint64_t other, uint8_t reason);
+    /* The world slot of a session elsewhere (WORLD_NONE if not seen here). */
+    uint32_t (*remote_slot)(void *ud, uint64_t id);
+    /* Blocks kept elsewhere (the core's store): read an account's, write one. */
+    void (*p2p_blocks)(void *ud, int cid, v2srv_blocks_done done, void *ctx);
+    void (*p2p_block_put)(void *ud, int cid, int blocked, int on);
+    /* LABEL_SEARCH: local candidates are found here (sorted, nearest
+     * first); the hook adds the rest and answers with v2srv_label_result. */
+    void (*search)(void *ud, uint64_t session, uint32_t query_id, const char *label, uint8_t max,
+                   const v2srv_candidate *local, size_t nlocal, int have_pos, uint32_t lat, uint32_t lon);
+    /* Kick a session that is not here (web, API). 0 or -1. */
+    int (*kick)(void *ud, uint64_t id, const char *reason);
+    /* Sessions on other edges for the web layer (v2srv_each). */
+    void (*each)(void *ud, v2srv_each_fn fn, void *ctx);
+    /* After every interest pass, and at the end of every tick. */
+    void (*pass)(void *ud);
+    void (*tick)(void *ud);
+} v2srv_hooks;
 
 typedef struct {
     const char *listen;          /* "host:port"; default "0.0.0.0:6810" */
@@ -100,10 +222,21 @@ typedef struct {
      * signs when there is no other). Loop thread; must not block. */
     size_t (*token_keys)(void *ud, uint8_t (*out)[32], size_t cap);
     void *token_keys_ud;
+    /* Sectors a session holds in the authority (resume on another
+     * edge): NULL to use the store. */
+    void (*held)(void *ud, long long session, long long now_ms, v2srv_held_done done, void *ctx);
+    void *held_ud;
+    v2srv_hooks hooks;           /* multi-server roles (src/ctl) */
+    int no_clients;              /* refuse client connections (a core without an edge) */
     long long (*unix_ms)(void *ud); /* wall clock for leases and token expiry; NULL: the real one */
     void *unix_ud;
     /* Transport limits (0: transport defaults). */
     size_t max_conns;
+    /* 1: network time (what clients sync to, the times in STATE) is Unix
+     * time when the server started, advancing with its monotonic clock, so
+     * every server of a group agrees to within their clocks' sync (P2P
+     * between clients on different edges needs it). 0: the clock itself. */
+    int net_epoch;
     /* Tests: no socket; the caller drives v2srv_endpoint() and calls
      * v2srv_poll. Snapshot packets go to emit (loop thread, after the
      * builders join); clock gives the endpoint's microseconds. */
@@ -178,16 +311,65 @@ typedef struct {
 
 void v2srv_get_stats(v2srv *v, v2srv_stats *out);
 
-/* Sessions and commands for the web layer (by session id). */
-typedef struct {
+/* Sessions and commands for the web layer (by session id). v2srv_each
+ * lists this server's sessions, then (hooks.each) those on other edges;
+ * v2srv_kick reaches those through hooks.kick. */
+struct v2srv_session_view {
     unsigned long long id;
     const char *label;
     int cid, rating, role;   /* V2_ROLE_* */
     double lat, lon;
     int altitude_ft, groundspeed_kt, heading;
-} v2srv_session_view;
-typedef void (*v2srv_each_fn)(void *ctx, const v2srv_session_view *s);
+    int has_pos;
+    unsigned edge;           /* the edge it is on */
+};
 void v2srv_each(v2srv *v, v2srv_each_fn fn, void *ctx);
+/* Only this server's sessions. */
+void v2srv_each_local(v2srv *v, v2srv_each_fn fn, void *ctx);
 int v2srv_kick(v2srv *v, unsigned long long id, const char *reason);
+
+/* ---- for the control plane (src/ctl) ----------------------------------------------- */
+
+struct world;
+struct world *v2srv_world(v2srv *v);
+const v2srv_config *v2srv_cfg(const v2srv *v);
+/* The endpoint clock (us) and network time (ms) of the last service call. */
+uint64_t v2srv_now_us(const v2srv *v);
+/* Network time minus the clock (net_epoch), microseconds. */
+int64_t v2srv_net_offset_us(const v2srv *v);
+/* A message from a session on another edge: to a session here (to != 0),
+ * or to an audience here (to == 0, who = V2SRV_TO_*). 0, or -1 (no such
+ * session here, or undecodable). */
+int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *msg, size_t n);
+/* Answer a LABEL_SEARCH handed to hooks.search (sorted here). */
+void v2srv_label_result(v2srv *v, uint64_t session, uint32_t query_id, const v2srv_candidate *c, size_t n,
+                        uint8_t max);
+/* The EDGE_LIST every client gets at login and whenever it changes
+ * (encoded message, NULL to clear): sent to everyone online now. */
+void v2srv_set_edge_list(v2srv *v, const uint8_t *msg, size_t n);
+/* A local session's controller configuration (for other edges). 1 or 0. */
+int v2srv_atc_of(v2srv *v, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq, uint32_t *freq_khz);
+/* Whether a session is online here. */
+int v2srv_has_session(v2srv *v, uint64_t id);
+/* The session resumed on another edge: close it here quietly, keeping its
+ * sectors and plan for it (its connection here is dead). 0, or -1. */
+int v2srv_moved(v2srv *v, uint64_t id);
+/* Device keys, for a core that checks and keeps them for its edges (see
+ * src/v2srv/devkey.c). check: 0 and *res if sig is pub's signature over the
+ * handshake hash and pub is registered to cid, else -1. store: registers pub
+ * for cid; a V2_EC_* code. Both block on the store: call from a worker. */
+int v2srv_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t hash[64], const uint8_t sig[64],
+                       fsd_auth_result *res);
+int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *name, long long now_s);
+/* Peer to peer across edges. ticket_in: a signed PEER_TICKET from the core
+ * for a pair with one party here: verified, given to that party, and its
+ * addresses released to the other (through hooks.route). 0 or -1 (then the
+ * caller ends it). revoke_in: the other party's edge ended it. */
+int v2srv_p2p_ticket_in(v2srv *v, const uint8_t *ticket, size_t n);
+void v2srv_p2p_revoke_in(v2srv *v, uint64_t ticket, uint8_t reason);
+/* The core: sign a PEER_TICKET (its sig is ignored) with the ticket key of
+ * token_key into out. 0 or -1. */
+int v2srv_ticket_sign(const uint8_t token_key[32], v2_msg *m, buf *out);
+int v2srv_draining(const v2srv *v);
 
 #endif

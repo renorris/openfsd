@@ -57,6 +57,11 @@ struct v2c {
     size_t nac, capac;
     uint32_t *hk;            /* handle -> index+1 (open addressing) */
     size_t hcap;
+    /* EDGE_LIST: the servers to fail over to */
+    uint32_t edge_serial;
+    int have_edges;
+    int migrate;             /* the current edge is draining: move at the next poll */
+    tp_peer cur;             /* the server of the established connection */
     v2c_stats st;
     /* peer to peer (peer.c) */
     uint8_t own_pub[32];     /* this client's transport static key (own endpoint) */

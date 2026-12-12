@@ -74,6 +74,8 @@ struct world {
     uint32_t duelist_cap;
     world_scratch scratch[FJ_MAX_HELPERS + 1];
     world_stats st;
+    world_forward_fn fwd_hook;
+    void *fwd_ud;
     /* Incremental pass (world_pass_step). A round evaluates the positions
      * and builds the grid and the scope index once, then works through the
      * entities' demand (slots 0..dtotal) and the observers' tables (obs[])

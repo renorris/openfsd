@@ -26,6 +26,7 @@
 #include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 #include "ops/backup.h"
 #include "ops/health.h"
+#include "app/roles.h"
 #include "v2srv/v2srv.h"
 #include "web/web.h"
 
@@ -106,6 +107,7 @@ static void usage(FILE *out)
           "  --log-file PATH   append the log to PATH instead of stderr (env OPENFSD_LOG_FILE)\n"
           "\n",
           out);
+    fputs(roles_usage, out);
     fputs("Operations (see docs/operations.md):\n"
           "  --metrics-token T  /metrics needs \"Authorization: Bearer T\"; without it /metrics is\n"
           "                     served to loopback only (env OPENFSD_METRICS_TOKEN, preferred)\n"
@@ -548,11 +550,14 @@ static int server_main(int argc, char **argv)
     health_config hc_cfg;
     long long last_tick, last_status;
     cluster_flags cf;
+    roles_opts ro;
+    roles *rl = NULL;
     group *grp = NULL;
     int cluster_role = 0;
     config_watch cw;
 
     cluster_flags_env(&cf);
+    roles_opts_env(&ro);
     mutex_init(&cw.mu);
     cw.dirty = 0;
 
@@ -667,6 +672,10 @@ static int server_main(int argc, char **argv)
             i++;
         } else if ((used = cluster_flag(&cf, arg, val)) != 0) {
             i += used - 1;
+        } else if ((used = roles_flag(&ro, arg, val)) != 0) {
+            if (used < 0)
+                return 2;
+            i += used - 1;
         } else if (val && strcmp(arg, "--log-level") == 0) {
             log_level lvl;
             if (log_parse_level(val, &lvl) != 0) {
@@ -697,6 +706,12 @@ static int server_main(int argc, char **argv)
         opt_int("backup keep", backup_keep, 1, 100000, &keep) != 0 ||
         opt_int("edge id", edge_opt, 1, 65535, &edge_id) != 0)
         return 2;
+    if (roles_check(&ro) != 0)
+        return 2;
+    if (ro.role != ROLE_ALL && (!v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
+        log_error("--role %s needs the v2 server (--v2-listen)", ro.role_text);
+        return 2;
+    }
     if (queue >= 0)
         hc_cfg.worker_queue = (unsigned)queue;
     if (backlog_mb >= 0)
@@ -730,6 +745,20 @@ static int server_main(int argc, char **argv)
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
     svc_init();
+
+    if (ro.role == ROLE_RELAY) {
+        /* Stateless: no store, no web, its own endpoint. */
+        noise_keypair rk;
+        char key_path[1024];
+        int created = 0;
+        if (v2_key_path(key_path, sizeof key_path, v2_key_opt, db_path) != 0 ||
+            keys_load_or_create_static(key_path, &rk, &created) != 0)
+            goto out;
+        svc_ready("relaying");
+        rc = roles_relay_main(&ro, v2_listen, &rk, v2_host, (unsigned)edge_id, &stop_requested);
+        crypto_wipe_mem(&rk, sizeof rk);
+        goto out;
+    }
 
     if (cluster_enabled(&cf)) {
         grp = cluster_start(&cf, on_cluster_config, &cw, &cluster_role);
@@ -819,6 +848,13 @@ static int server_main(int argc, char **argv)
             goto out;
         }
         fc.write_threads = lim;
+    }
+    if (ro.role == ROLE_EDGE || ro.role == ROLE_CORE) {
+        /* Plaintext FSD logs in against the local store: not on an edge
+         * (accounts are the core's) or a core (no clients). */
+        if (fsd_addr[0] && strcmp(fsd_addr, "off") != 0 && strcmp(fsd_addr, "127.0.0.1:6809") != 0)
+            log_warn("--fsd is off with --role %s", ro.role_text);
+        fsd_addr = "off";
     }
     if (fsd_addr[0] && strcmp(fsd_addr, "off") != 0) {
         fc.listen_addrs[0] = fsd_addr;
@@ -915,9 +951,14 @@ static int server_main(int argc, char **argv)
             }
             vc.p2p_peer_cap = (unsigned)lim;
         }
+        rl = roles_new(&ro, &vc, d, w, grp, auth_fsd_callback, &a);
+        if (rl == NULL) {
+            crypto_wipe_mem(&vc.key, sizeof vc.key);
+            goto out;
+        }
         v2 = v2srv_start(&vc, l, w, fsd);
         crypto_wipe_mem(&vc.key, sizeof vc.key);
-        if (v2 == NULL)
+        if (v2 == NULL || roles_attach(rl, v2) != 0)
             goto out;
         /* The join link is what users paste into their client: always shown. */
         log_msg(log_get_level() > LOG_WARN ? LOG_ERROR : LOG_WARN, "v2 join link: %s", v2srv_join_link(v2));
@@ -930,6 +971,10 @@ static int server_main(int argc, char **argv)
     if (grp) {
         hc_cfg.cluster_ready = cluster_ready_cb;
         hc_cfg.cluster_ctx = grp;
+    }
+    if (rl && ro.role != ROLE_ALL) {
+        hc_cfg.roles_ready = roles_ready_cb;
+        hc_cfg.roles_ctx = rl;
     }
     hl = health_new(&hc_cfg, w);
     if (hl == NULL)
@@ -981,6 +1026,14 @@ static int server_main(int argc, char **argv)
             deps.cluster_metrics = cluster_metrics_cb;
             deps.cluster_ctx = grp;
         }
+        if (rl && ro.role != ROLE_ALL) {
+            deps.roles_json = roles_json_cb;
+            deps.roles_ctx = rl;
+        }
+        if (rl) {
+            deps.roles_metrics = roles_metrics_cb;
+            deps.roles_ctx = rl;
+        }
         deps.v2 = v2;
         deps.fsd_plaintext_public = fsd_public;
         wb = web_new(&deps);
@@ -1014,6 +1067,7 @@ static int server_main(int argc, char **argv)
             health_set_draining(hl, 1);
             backup_cancel(bk);
             fsd_drain(fsd, DRAIN_TEXT);
+            roles_drain(rl); /* clients move to other edges, where there are any */
             v2srv_drain(v2, DRAIN_TEXT);
         }
         if (draining && ((fsd_connections(fsd) == 0 && !backup_busy(bk)) || now >= drain_deadline))
@@ -1078,7 +1132,9 @@ out:
     backup_cancel(bk);
     if (w)
         workers_stop(w);
+    roles_stop(rl); /* its links ride on the v2 server's endpoint */
     v2srv_stop(v2); /* after the workers: their completions may still use it */
+    roles_free(rl);
     health_free(hl);
     backup_free(bk);
     web_free(wb);
@@ -1301,6 +1357,12 @@ int main(int argc, char **argv)
         return cluster_main(argc - 1, argv + 1);
     if (argc > 1 && strcmp(argv[1], "link") == 0)
         return link_main(argc - 1, argv + 1);
+    if (argc > 1 && strcmp(argv[1], "serve") == 0) {
+        /* `openfsd serve ...` is the server, as with no command */
+        argv[1] = argv[0];
+        argc--;
+        argv++;
+    }
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--service") == 0) {
             int rc = svc_run_service(server_main, request_stop, argc, argv);

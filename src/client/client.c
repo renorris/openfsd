@@ -546,6 +546,49 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
     v2c_p2p_online(c, now);
 }
 
+/* EDGE_LIST: fail over through the nodes the network names (numeric
+ * addresses only: no blocking lookups here), skipping draining ones; leave
+ * a draining current one. The list arrives over the pinned session, which
+ * already authenticates it (the signature is for lists passed around
+ * out of band). */
+static void on_edge_list(v2c *c, const v2_edge_list *el)
+{
+    tp_peer ps[V2C_MAX_SERVERS];
+    size_t n = 0, i;
+    int cur_draining = 0;
+    if (c->have_edges && (int32_t)(el->serial - c->edge_serial) <= 0)
+        return;
+    for (i = 0; i < el->count; i++) {
+        const v2_edge *e = &el->e[i];
+        udp_addr ua;
+        char host[256];
+        if (e->key.n != 32 || e->host.n == 0 || e->host.n >= sizeof host || (e->flags & V2_EDGE_RELAY))
+            continue;
+        memcpy(host, e->host.p, e->host.n);
+        host[e->host.n] = '\0';
+        if (udp_addr_parse(&ua, host, e->port) != 0)
+            continue;
+        if (memcmp(e->key.p, c->cur.pub, 32) == 0 && (e->flags & V2_EDGE_DRAINING))
+            cur_draining = 1;
+        if ((e->flags & V2_EDGE_DRAINING) || n >= V2C_MAX_SERVERS)
+            continue;
+        memset(&ps[n], 0, sizeof ps[n]);
+        tp_addr_from_udp(&ps[n].addr, &ua);
+        memcpy(ps[n].pub, e->key.p, 32);
+        n++;
+    }
+    c->edge_serial = el->serial;
+    c->have_edges = 1;
+    if (n == 0)
+        return;
+    memcpy(c->cfg.servers, ps, n * sizeof ps[0]);
+    c->cfg.nservers = n;
+    if (c->conn != NULL)
+        (void)tp_conn_set_servers(c->conn, ps, n);
+    if (cur_draining)
+        c->migrate = 1;
+}
+
 static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
 {
     v2_msg m;
@@ -611,6 +654,9 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
     case V2_MSG_LABEL_SET:
         copy_slice(c->label, sizeof c->label, m.u.label_set.label);
         break;
+    case V2_MSG_EDGE_LIST:
+        on_edge_list(c, &m.u.edge_list);
+        break;
     default:
         /* Peer to peer; the owner sees these messages too. */
         (void)v2c_p2p_on_message(c, &m, now);
@@ -626,6 +672,11 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
 {
     switch (ev->type) {
     case TP_EV_ESTABLISHED:
+        if (ev->server_index < c->cfg.nservers)
+            c->cur = c->cfg.servers[ev->server_index];
+        if (ev->remote_static != NULL)
+            memcpy(c->cur.pub, ev->remote_static, 32);
+        c->migrate = 0;
         send_login(c);
         break;
     case TP_EV_MESSAGE:
@@ -829,6 +880,11 @@ tp_endpoint *v2c_endpoint(v2c *c) { return c->ep; }
 uint64_t v2c_poll(v2c *c, uint64_t now)
 {
     uint64_t next = v2c_p2p_poll(c, now);
+    if (c->migrate && c->conn != NULL) {
+        /* Our edge is draining: resume on the next one now. */
+        c->migrate = 0;
+        tp_conn_migrate(c->conn, now);
+    }
     if (c->state == C_WAIT) {
         if (now >= c->retry_at) {
             connect_now(c, now);

@@ -40,6 +40,11 @@ typedef struct {
     void (*cluster_json)(void *ctx, buf *out);
     void (*cluster_metrics)(void *ctx, buf *out);
     void *cluster_ctx;
+    /* The node's role in a multi-server network (optional, src/ctl):
+     * /readyz adds "roles" (a JSON object), /metrics the role's lines. */
+    void (*roles_json)(void *ctx, buf *out);
+    void (*roles_metrics)(void *ctx, buf *out);
+    void *roles_ctx;
     /* The v2 server (optional): join link on the overview, v2 in /readyz
      * and /metrics. Its sessions are listed through fsd/control.h. */
     v2srv *v2;

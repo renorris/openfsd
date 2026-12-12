@@ -38,6 +38,7 @@
     X(world)        \
     X(v2srv)        \
     X(link)         \
+    X(roles)        \
     X(p2p)
 
 #define X(name) void suite_##name(void);

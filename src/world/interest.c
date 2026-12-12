@@ -206,10 +206,25 @@ static void demand_task(void *vctx, size_t a, size_t b, unsigned worker)
             tier = V2_TIER_E; /* a floor while peers are direct: the edge can spot-check them and take over */
         r->tier = (uint8_t)tier;
         r->nearest = n.best;
-        v2_demand_default(tier, n.best, &r->next);
+        if (e->ext_tier < tier) {
+            /* An observer on another edge is closer than any here. */
+            tier = e->ext_tier;
+            v2_demand_default(tier, tier == V2_TIER_A ? V2_TIER_EDGE_CM[0] / 2u : 0u, &r->next);
+        } else {
+            v2_demand_default(tier, n.best, &r->next);
+        }
         r->want = 0;
-        if (r->atc_seen) {
+        if (r->atc_seen)
             v2_demand_atc(ceil, res, sweep, &r->atc);
+        if (e->ext_atc) {
+            /* Scopes on other edges see it (src/ctl). */
+            if (r->atc_seen)
+                v2_demand_merge(&r->atc, &e->ext_atc_d);
+            else
+                r->atc = e->ext_atc_d;
+            r->atc_seen = 1;
+        }
+        if (r->atc_seen) {
             v2_demand_merge(&r->next, &r->atc);
             r->want |= (uint8_t)(1u << V2_TIER_ATC);
         }

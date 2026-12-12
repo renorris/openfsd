@@ -668,6 +668,35 @@ void ep_client_failover(tp_conn *c, uint64_t now)
     ep_update(c);
 }
 
+int tp_conn_set_servers(tp_conn *c, const tp_peer *servers, size_t nservers)
+{
+    tp_peer *ns;
+    size_t i, cur = SIZE_MAX;
+    if (c == NULL || !c->initiator || servers == NULL || nservers == 0 || nservers > 64)
+        return -1;
+    ns = malloc(nservers * sizeof *ns);
+    if (ns == NULL)
+        return -1;
+    memcpy(ns, servers, nservers * sizeof *ns);
+    for (i = 0; i < nservers && cur == SIZE_MAX; i++)
+        if (tp_addr_eq(&ns[i].addr, &c->servers[c->server_idx].addr) &&
+            memcmp(ns[i].pub, c->servers[c->server_idx].pub, sizeof ns[i].pub) == 0)
+            cur = i;
+    free(c->servers);
+    c->servers = ns;
+    c->nservers = nservers;
+    /* Not in the list: the next failover goes to entry 0. */
+    c->server_idx = cur != SIZE_MAX ? cur : nservers - 1u;
+    return 0;
+}
+
+void tp_conn_migrate(tp_conn *c, uint64_t now)
+{
+    if (c == NULL || !c->initiator)
+        return;
+    ep_client_failover(c, now);
+}
+
 tp_conn *tp_endpoint_connect(tp_endpoint *ep, uint64_t now, const tp_peer *servers, size_t nservers,
                              const void *hello, size_t hello_len, const void *resume, size_t resume_len,
                              void *user)

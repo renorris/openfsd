@@ -31,8 +31,11 @@
 
 enum { VS_HELLO, VS_AUTH, VS_ONLINE, VS_CLOSING };
 
+#define V2S_SESS_MAGIC 0x5332u /* v2s_sess.magic (V2SRV_FOREIGN_MAGIC marks the others) */
+
 typedef struct v2s_sess v2s_sess;
 struct v2s_sess {
+    uint32_t magic;         /* V2S_SESS_MAGIC: the first member, like a foreign connection's */
     struct v2srv *srv;
     tp_conn *conn;          /* NULL once the transport closed (or before a resume attaches one) */
     int state;
@@ -186,6 +189,7 @@ struct v2srv {
     /* timers (ms on the endpoint clock) */
     uint32_t now_ms;
     uint64_t now_us;
+    int64_t net_off_us;          /* network time = now_us + this (cfg.net_epoch) */
     uint64_t next_tick_us;
     uint32_t next_pass_ms;
     uint32_t next_housekeep_ms;
@@ -211,11 +215,14 @@ struct v2srv {
     buf mb;                 /* message encoding */
     buf lb;                 /* FSD line rendering */
     buf vb;                 /* fsdmap verification */
+    buf hb;                 /* messages for the control plane (hooks.route, hooks.broadcast) */
     uint32_t *list;         /* builder session list (indices into slist) */
     v2s_sess **slist;
     uint8_t *sbuilt;        /* [i]: a builder began packets for slist[i] (settle it) */
     size_t slist_cap;
     v2srv_stats st;
+    uint8_t *edge_list;     /* the encoded EDGE_LIST for clients (src/ctl), or NULL */
+    size_t edge_list_len;
     struct v2s_p2p *p2p;    /* peer to peer (p2p.c) */
     double tick_ms_max;
     /* per-second rates (housekeeping) */
@@ -237,6 +244,8 @@ void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why);
 void v2s_close_pending(v2srv *v);
 void v2s_login(v2s_sess *s, const v2_msg *m);
 int v2s_online(const v2s_sess *s);
+/* Label or other registered fields changed (hooks.session UPDATE). */
+void v2s_session_changed(v2s_sess *s);
 /* Network time in ms (the server's clock). */
 uint32_t v2s_now_ms(const v2srv *v);
 long long v2s_wall_ms(const v2srv *v);
