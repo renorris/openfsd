@@ -1,7 +1,8 @@
 /* v2 load test: many simulated v2 clients from one process, and a server to
  * point them at.
  *
- *   bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--hs-threads N] [--rx-sockets N] [--stats S] [--verbose]
+ *   bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--hs-threads N]
+ *                      [--rx-sockets N] [--keepalive S] [--stats S] [--verbose]
  *       The v2 server (src/v2srv) on a real UDP socket, with an auth callback
  *       that takes any CID with the secret "bench", no per-address limits
  *       and no FSD side: what is measured is the v2 path (handshakes,
@@ -20,6 +21,7 @@
  *         --ramp R         logins started per second (2000)
  *         --duration S     seconds after the last login starts (60)
  *         --hz F           simulator frames per second per client (5)
+ *         --keepalive S    transport keepalive (the transport's default, 1 s)
  *         --cid C --secret S   credentials (any CID with "bench" for serve)
  *         --stats S        print interval (5)
  *     Scenarios: global spreads pilots over airports (the hubs of tests/bench/
@@ -103,7 +105,7 @@ static volatile int stop_flag;
 static int serve(int argc, char **argv)
 {
     const char *listen = "0.0.0.0:6810";
-    double threads = -1, stats = 5, hs = 500, hs_threads = -1, rx_sockets = -1;
+    double threads = -1, stats = 5, hs = 500, hs_threads = -1, rx_sockets = -1, keepalive = 0;
     v2srv_config c;
     loop *l;
     workers *w;
@@ -120,6 +122,8 @@ static int serve(int argc, char **argv)
         else if (strcmp(argv[i], "--hs-rate") == 0 && arg_num(argc, argv, &i, &hs) == 0)
             ;
         else if (strcmp(argv[i], "--rx-sockets") == 0 && arg_num(argc, argv, &i, &rx_sockets) == 0)
+            ;
+        else if (strcmp(argv[i], "--keepalive") == 0 && arg_num(argc, argv, &i, &keepalive) == 0)
             ;
         else if (strcmp(argv[i], "--hs-threads") == 0 && arg_num(argc, argv, &i, &hs_threads) == 0)
             ;
@@ -141,6 +145,7 @@ static int serve(int argc, char **argv)
     c.handshakes_per_s = hs;
     c.hs_threads = (int)hs_threads;
     c.rx_sockets = (int)rx_sockets;
+    c.keepalive_ms = (unsigned)(keepalive * 1000.0);
     c.server_version = "bench_v2load";
     l = loop_new();
     w = workers_start(l, 4);
@@ -521,7 +526,7 @@ static void lthread_run(void *arg)
 static int load(int argc, char **argv)
 {
     double clients = 1000, sockets = 0, threads = 0, atc = 0.01, ramp = 2000, duration = 60, hz = 5, stats = 5,
-           cid = 100000;
+           cid = 100000, keepalive = 0;
     const char *link = NULL, *scen = "global", *secret = "bench";
     int sc, i;
     v2c_config base;
@@ -544,6 +549,8 @@ static int load(int argc, char **argv)
         else if (strcmp(argv[i], "--duration") == 0 && arg_num(argc, argv, &i, &duration) == 0)
             ;
         else if (strcmp(argv[i], "--hz") == 0 && arg_num(argc, argv, &i, &hz) == 0)
+            ;
+        else if (strcmp(argv[i], "--keepalive") == 0 && arg_num(argc, argv, &i, &keepalive) == 0)
             ;
         else if (strcmp(argv[i], "--stats") == 0 && arg_num(argc, argv, &i, &stats) == 0)
             ;
@@ -611,6 +618,8 @@ static int load(int argc, char **argv)
             tc.max_conns = mine_c / mine_s + 16u;
             tc.max_half_open = tc.max_conns;
             tc.on_event = v2c_dispatch;
+            if (keepalive > 0)
+                tc.keepalive_us = (uint64_t)(keepalive * 1e6);
             t->ep[s] = tp_endpoint_new(&tc, tp_driver_now());
             if (t->ep[s] == NULL || udp_open(&us, G.server.addr.family == 6 ? "::" : "0.0.0.0", 0, 0) != 0)
                 return 1;
@@ -727,10 +736,10 @@ int main(int argc, char **argv)
         return serve(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "load") == 0)
         return load(argc, argv);
-    fprintf(stderr, "usage: bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--hs-threads N] [--rx-sockets N] [--stats S]\n"
-                    "                          [--verbose]\n"
+    fprintf(stderr, "usage: bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--hs-threads N] [--rx-sockets N]\n"
+                    "                          [--keepalive S] [--stats S] [--verbose]\n"
                     "       bench_v2load load LINK [--clients N] [--sockets K] [--threads T]\n"
                     "                    [--scenario global|event|parked] [--atc F] [--ramp R] [--duration S]\n"
-                    "                    [--hz F] [--cid C] [--secret S] [--stats S]\n");
+                    "                    [--hz F] [--keepalive S] [--cid C] [--secret S] [--stats S]\n");
     return 2;
 }

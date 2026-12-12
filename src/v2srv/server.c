@@ -1276,6 +1276,8 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         tc.max_half_open = 1u << 16;
     }
     tc.handshakes_per_s = v->cfg.handshakes_per_s;
+    if (v->cfg.keepalive_ms)
+        tc.keepalive_us = (uint64_t)v->cfg.keepalive_ms * 1000u;
     tc.handshakes_burst = v->cfg.handshakes_per_s; /* a second's worth */
     tc.random = v->cfg.random ? v->cfg.random : transport_random;
     tc.random_ud = v->cfg.random_ud;

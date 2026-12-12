@@ -79,6 +79,8 @@ typedef struct {
     int rx_sockets;              /* UDP sockets on the port, read in parallel by the snapshot
                                   * threads (SO_REUSEPORT, Linux); -1 auto (half the CPUs, 1..4;
                                   * 1 elsewhere or without snapshot threads) */
+    unsigned keepalive_ms;       /* transport keepalive (0: the transport's, 1000); clients
+                                  * keep their own, the quieter side sets the pace */
     unsigned tick_hz;            /* snapshot ticks per second (30) */
     unsigned pass_ms;            /* interest pass period (1000) */
     uint32_t resume_lifetime_s;  /* resume tokens stay valid this long after a drop (120) */
