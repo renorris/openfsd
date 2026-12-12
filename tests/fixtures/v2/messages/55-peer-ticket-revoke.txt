@@ -3,3 +3,7 @@
 name     ticket-revoke
 desc     Revoked: out of range.
 hex      55 11 22 33 44 55 66 77 88 02
+
+name     ticket-ended
+desc     Ended, no reason given (what the peer saw when the other side blocked it or turned P2P off).
+hex      55 11 22 33 44 55 66 77 88 00

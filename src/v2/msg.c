@@ -362,6 +362,7 @@ static const field f_device_key_result[] = {
 };
 static const field f_p2p_prefs[] = {
     D_U8(v2_p2p_prefs, mode, 0, 2),
+    D_STR(v2_p2p_prefs, group, C_TOKEN, 0, V2_P2P_GROUP_MAX),
 };
 static const field f_ticket_request[] = {
     D_U64(v2_ticket_request, peer),
@@ -379,7 +380,7 @@ static const field f_ticket[] = {
 };
 static const field f_ticket_revoke[] = {
     D_U64(v2_ticket_revoke, ticket_id),
-    D_U8(v2_ticket_revoke, reason, 1, 5),
+    D_U8(v2_ticket_revoke, reason, 0, 5),
 };
 static const field f_net_addr[] = {
     D_U8(v2_net_addr, family, 4, 6),
@@ -398,6 +399,19 @@ static const field f_tunnel[] = {
     D_DEST(v2_tunnel, to, DEST_ALL),
     D_STR(v2_tunnel, tag, C_TOKEN, 0, 3),
     D_STR(v2_tunnel, body, C_LINE, 0, 4096),
+};
+
+static const field f_peer_status[] = {
+    D_U64(v2_peer_status, ticket_id),
+    D_U8(v2_peer_status, path, 0, 3),
+};
+static const field f_peer_sample[] = {
+    D_U64(v2_peer_sample, ticket_id),
+    D_BYTES(v2_peer_sample, state, 6, 101),
+};
+static const field f_user_block[] = {
+    D_U64(v2_user_block, subject),
+    D_U8(v2_user_block, block, 0, 1),
 };
 
 /* ---- cross-field rules --------------------------------------------------------- */
@@ -436,6 +450,12 @@ static int check_rendezvous(const void *u)
             return 0;
     }
     return 1;
+}
+
+static int check_p2p_prefs(const void *u)
+{
+    const v2_p2p_prefs *m = u;
+    return m->mode != V2_P2P_GROUP || m->group.n > 0;
 }
 
 static int check_tunnel(const void *u)
@@ -489,11 +509,14 @@ static const msg_desc CATALOG[] = {
     MSG(METAR, S2C, f_metar, NULL),
     MSG(DEVICE_KEY_REGISTER, C2S, f_device_key, NULL),
     MSG(DEVICE_KEY_RESULT, S2C, f_device_key_result, NULL),
-    MSG(P2P_PREFS, C2S, f_p2p_prefs, NULL),
+    MSG(P2P_PREFS, C2S, f_p2p_prefs, check_p2p_prefs),
     MSG(PEER_TICKET_REQUEST, C2S, f_ticket_request, NULL),
     MSG(PEER_TICKET, S2C, f_ticket, NULL),
     MSG(PEER_TICKET_REVOKE, S2C, f_ticket_revoke, NULL),
     MSG(RENDEZVOUS, BOTH, f_rendezvous, check_rendezvous),
+    MSG(PEER_STATUS, C2S, f_peer_status, NULL),
+    MSG(PEER_SAMPLE, C2S, f_peer_sample, NULL),
+    MSG(USER_BLOCK, C2S, f_user_block, NULL),
     MSG(TUNNEL, BOTH, f_tunnel, check_tunnel),
 };
 #define NCATALOG (sizeof CATALOG / sizeof CATALOG[0])
