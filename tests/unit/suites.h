@@ -8,6 +8,7 @@
     X(proto)        \
     X(crypto)       \
     X(aead)         \
+    X(noise)        \
     X(net)          \
     X(http)         \
     X(registry)     \
