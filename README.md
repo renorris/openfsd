@@ -48,6 +48,7 @@ staff web pages. See [the v2 server](docs/v2-server.md).
 | `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database | the server's static key, created on first run; clients pin it, so back it up |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | the listen address, else this machine's address | host named in the join link |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` | this server's edge number (top 16 bits of session ids), `1`–`65535` |
+| `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | v2 logins per address per minute (also the burst); `0` lifts every per-address limit, for load tests only |
 | `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables. Any non-loopback address warns |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` |  | the same as `--fsd-legacy` (kept for compatibility) |
 | `--http ADDR` | `OPENFSD_HTTP_ADDR` | `:8000` | web and API listen address; empty disables |

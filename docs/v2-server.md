@@ -52,6 +52,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database | the static key, created if missing |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` | the edge number, which is the top 16 bits of every session id (1–65535) |
+| `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes included; use it only for load tests |
 | `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
 
