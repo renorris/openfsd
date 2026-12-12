@@ -89,8 +89,13 @@ struct world {
     uint32_t nolist_prio;     /* olist[0..nolist_prio) were priority entries */
     int round_on, round_done, round_ever;
     uint32_t round_t0, dcur, dtotal, ocur;
+    /* What the round's work costs up to each item, by how crowded its cell
+     * is (and how large an observer's table was): the steps take equal
+     * shares of cost, not of items, so a crowd is spread over the round. */
+    uint64_t *dcost, *ocost;  /* [dtotal + 1], [nobs + 1]: prefix sums */
+    uint32_t capdcost, capocost;
     uint32_t geom_now;        /* the step's time (pair geometry) */
-    uint32_t pairs_acc;
+    uint32_t pairs_acc, step_pairs_max;
     double round_acc_ms, round_max_ms;
 };
 

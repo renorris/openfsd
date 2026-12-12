@@ -610,6 +610,54 @@ void world_prio(world *w, uint32_t slot)
     /* else: its turn in the round comes anyway */
 }
 
+static int cost_fit(uint64_t **p, uint32_t *cap, uint32_t n)
+{
+    if (*cap < n) {
+        uint32_t ncap = *cap ? *cap : 1024u;
+        uint64_t *np;
+        while (ncap < n)
+            ncap *= 2u;
+        np = realloc(*p, (size_t)ncap * sizeof *np);
+        if (np == NULL)
+            return -1;
+        *p = np;
+        *cap = ncap;
+    }
+    return 0;
+}
+
+/* Entities in s's grid cell (the grid of this round). */
+static uint32_t cell_pop(const world *w, uint32_t s)
+{
+    uint32_t c;
+    if (!w->phave[s])
+        return 0;
+    c = w->gnext[s];
+    return w->cell_start[c + 1u] - w->cell_start[c];
+}
+
+/* Prefix sums of the round's cost estimates; without memory, every item
+ * costs 1 (dcost/ocost NULL: shares by count). */
+static void round_costs(world *w)
+{
+    uint32_t s, k;
+    if (cost_fit(&w->dcost, &w->capdcost, w->used + 1u) != 0 || cost_fit(&w->ocost, &w->capocost, w->nobs + 1u) != 0) {
+        free(w->dcost);
+        free(w->ocost);
+        w->dcost = w->ocost = NULL;
+        w->capdcost = w->capocost = 0;
+        return;
+    }
+    w->dcost[0] = 0;
+    for (s = 0; s < w->used; s++)
+        w->dcost[s + 1u] = w->dcost[s] + 1u + cell_pop(w, s);
+    w->ocost[0] = 0;
+    for (k = 0; k < w->nobs; k++) {
+        uint32_t o = w->obs[k], c = cell_pop(w, o), t = w->e[o].obs ? w->e[o].obs->nsorted : 0u;
+        w->ocost[k + 1u] = w->ocost[k] + 1u + (c > t ? c : t);
+    }
+}
+
 /* The start of a round, on the loop thread (positions in parallel): free
  * the slots the last round unbound everywhere, evaluate every position at
  * now, build the grid, the lists of scopes and observers, the scope index.
@@ -654,12 +702,13 @@ static void round_begin(world *w, fjpool *pool, uint32_t now)
             (void)push(&w->obs, &w->nobs, &w->obs_cap, s);
     }
     scope_index_build(w);
+    round_costs(w);
     w->round_on = 1;
     w->round_ever = 1;
     w->round_t0 = now;
     w->dcur = w->ocur = 0;
     w->dtotal = w->used;
-    w->pairs_acc = 0;
+    w->pairs_acc = w->step_pairs_max = 0;
     w->round_acc_ms = w->round_max_ms = 0;
 }
 
@@ -759,8 +808,14 @@ static void step_run(world *w, fjpool *pool, uint32_t now, uint32_t dn, uint32_t
     }
     if (w->nolist)
         fj_run(pool, table_task, &c, w->nolist, 8);
-    for (i = 0; i <= FJ_MAX_HELPERS; i++)
-        w->pairs_acc += c.pairs[i];
+    {
+        uint32_t sp = 0;
+        for (i = 0; i <= FJ_MAX_HELPERS; i++)
+            sp += c.pairs[i];
+        w->pairs_acc += sp;
+        if (sp > w->step_pairs_max)
+            w->step_pairs_max = sp;
+    }
     for (k = 0; k < w->ndlist; k++)
         w->pflag[w->dlist[k]] &= (uint8_t)~PF_D;
     for (k = 0; k < w->nolist; k++)
@@ -773,6 +828,7 @@ static void round_end(world *w)
     w->round_done = 1;
     w->st.rounds++;
     w->st.pairs = w->pairs_acc;
+    w->st.step_pairs_max = w->step_pairs_max;
     w->st.entities = w->count;
     w->st.observers = w->nobs;
     w->st.pass_ms = w->round_acc_ms;
@@ -808,15 +864,37 @@ void world_pass(world *w, fjpool *pool, uint32_t now)
     round_end(w);
 }
 
-static uint32_t share(uint32_t total, uint32_t done, int32_t el, uint32_t span)
+/* Items [done, done + n) for this step: the share of the round's cost the
+ * time since its start calls for (all of it by span), at most an eighth of
+ * it per step, at least one item while behind. cost: prefix sums over
+ * [0, total], or NULL (every item costs 1). */
+static uint32_t share(const uint64_t *cost, uint32_t total, uint32_t done, int32_t el, uint32_t span)
 {
-    uint64_t target = el >= (int32_t)span ? total : ((uint64_t)total * (uint64_t)el + span - 1u) / span;
-    uint32_t n = target > done ? (uint32_t)target - done : 0u, cap = total / 8u > 64u ? total / 8u : 64u;
-    if (n > cap)
-        n = cap;
-    if (n > total - done)
-        n = total - done;
-    return n;
+    uint64_t all = cost ? cost[total] : total, at = cost ? cost[done] : done, target, lim;
+    uint32_t lo, hi;
+    if (done >= total)
+        return 0;
+    target = el >= (int32_t)span ? all : (all * (uint64_t)el + span - 1u) / span;
+    if (target <= at)
+        return 0;
+    lim = at + (all / 8u > 64u ? all / 8u : 64u);
+    if (target > lim)
+        target = lim;
+    if (cost == NULL)
+        return (uint32_t)(target - at) < total - done ? (uint32_t)(target - at) : total - done;
+    /* the last k in (done, total] with cost[k] <= target */
+    lo = done + 1u;
+    hi = total;
+    if (cost[lo] > target)
+        return 1;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo + 1u) / 2u;
+        if (cost[mid] <= target)
+            lo = mid;
+        else
+            hi = mid - 1u;
+    }
+    return lo - done;
 }
 
 void world_pass_step(world *w, fjpool *pool, uint32_t now, uint32_t period_ms)
@@ -841,7 +919,7 @@ void world_pass_step(world *w, fjpool *pool, uint32_t now, uint32_t period_ms)
     el = v2_time_diff(now, w->round_t0);
     if (el < 0)
         el = 0;
-    step_run(w, pool, now, share(w->dtotal, w->dcur, el, span), share(w->nobs, w->ocur, el, span));
+    step_run(w, pool, now, share(w->dcost, w->dtotal, w->dcur, el, span), share(w->ocost, w->nobs, w->ocur, el, span));
     step_time(w, t0);
     if (w->dcur >= w->dtotal && w->ocur >= w->nobs)
         round_end(w);

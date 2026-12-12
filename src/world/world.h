@@ -230,6 +230,7 @@ void world_tier_demand(const world *w, uint32_t slot, unsigned t, v2_demand *d);
 
 typedef struct {
     uint32_t entities, observers, pairs;  /* last pass (round) */
+    uint32_t step_pairs_max;              /* the most pairs one step of it looked at */
     uint32_t binds, unbinds, rebinds, promotions, demand_changes;
     double pass_ms;        /* loop time of the last pass: a round's steps together */
     double step_ms_max;    /* the longest step of the last round (what held the loop) */
@@ -249,8 +250,10 @@ void world_pass(world *w, fjpool *pool, uint32_t now);
 /* The same pass spread over the ticks of period_ms (call every tick): a
  * round evaluates the positions at its start, then each step does the share
  * of the entities' demand and of the observers' tables that the time since
- * the round started calls for (all of it by 90% of the period; at most an
- * eighth of each per step, so a late tick does not make a long step), with
+ * the round started calls for, by estimated cost (how crowded each one's
+ * cell is), so a crowd is spread over the round (all of it by 90% of the
+ * period; at most an eighth per step, so a late tick does not make a long
+ * step), with
  * the pair geometry extrapolated from the positions to the step's time. A
  * new round starts once the last one is done and period_ms has passed since
  * it started. Entities that got their first state, had their table reset

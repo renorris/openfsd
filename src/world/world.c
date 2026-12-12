@@ -141,6 +141,8 @@ void world_free(world *w)
     free(w->prio);
     free(w->dlist);
     free(w->olist);
+    free(w->dcost);
+    free(w->ocost);
     free(w->duelist);
     free(w->cell_start);
     free(w->scell_start);

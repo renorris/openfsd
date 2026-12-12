@@ -887,6 +887,44 @@ static void test_steps_equal_pass(void)
     world_free(b);
 }
 
+/* A crowd (300 observers at one spot, each seeing all the others) after
+ * 2,000 observers alone: the steps share the round by cost, so the crowd's
+ * tables are spread over it instead of filling the last steps (by count,
+ * one step would take some 85 crowd tables, a quarter of the pairs). */
+static void test_steps_crowd(void)
+{
+    world *w = world_new(NULL);
+    fjpool *pool = fj_start(3);
+    uint32_t i, now;
+    v2_motion m;
+    world_stats st;
+    changes c;
+    T_CASE("world: in steps, a crowd's tables are spread over the round by cost");
+    memset(&c, 0, sizeof c);
+    for (i = 0; i < 2000; i++) { /* alone: 60 nm apart */
+        uint32_t s = add_pilot(w, 100 + i, "X", WE_V2);
+        state_at(&m, 1, 0, lat_of(-40.0 + (double)(i % 40)), lon_of(-30.0 + (double)(i / 40) * 1.5), 0, 0);
+        world_update(w, s, &m);
+    }
+    for (i = 0; i < 300; i++) { /* the crowd: within 1.5 nm */
+        uint32_t s = add_pilot(w, 5000 + i, "C", WE_V2);
+        state_at(&m, 1, 0, north_of(lat_of(51.0), (double)(i % 20) * 0.05), lon_of(0.01 * (double)(i / 20) / 15.0), 0, 0);
+        world_update(w, s, &m);
+    }
+    for (now = 1000; now < 3100; now += 33) {
+        world_pass_step(w, pool, now, 1000);
+        c.now = now;
+        world_each_change(w, on_change, &c);
+        world_each_demand_change(w, on_demand, NULL);
+    }
+    world_get_stats(w, &st);
+    T_ASSERT(st.rounds >= 2);
+    T_ASSERT(st.pairs >= 300u * 299u);
+    T_ASSERT(st.step_pairs_max <= st.pairs / 16u);
+    fj_stop(pool);
+    world_free(w);
+}
+
 /* The true tier of a distance (no hysteresis, no lead). */
 static int true_tier(uint32_t d)
 {
@@ -1057,5 +1095,6 @@ void suite_world(void)
     test_parallel_pass();
     test_steps_equal_pass();
     test_steps_closing();
+    test_steps_crowd();
     test_steps_join_leave();
 }
