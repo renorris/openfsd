@@ -697,35 +697,42 @@ static fp_job *fp_job_new(v2s_sess *s, int op)
 
 int v2s_fp_set_fields(v2s_sess *s, slice fields, uint32_t revision)
 {
-    v2srv *v = s->srv;
+    /* Own buffers: this runs from FSD's handlers too, possibly while the
+     * server's line and message buffers are in use further up. */
     v2_fsdmap map;
     v2_resolver r;
     v2_fsd_result res;
-    uint8_t *copy;
-    buf_reset(&v->lb);
-    buf_puts(&v->lb, "$FP");
-    buf_puts(&v->lb, s->peer ? fsd_peer_alias(s->peer) : s->label); /* what the resolver knows it by */
-    buf_puts(&v->lb, ":*A:");
-    buf_put(&v->lb, fields.p, fields.n);
+    uint8_t *copy = NULL;
+    buf line, mb;
+    int rc = -1;
+    buf_init(&line, FSD_MAX_LINE + 64u);
+    buf_init(&mb, 2u * FSD_MAX_LINE + 64u);
+    buf_puts(&line, "$FP");
+    buf_puts(&line, s->peer ? fsd_peer_alias(s->peer) : s->label); /* what the resolver knows it by */
+    buf_puts(&line, ":*A:");
+    buf_put(&line, fields.p, fields.n);
     v2s_resolver(s, &r);
     v2_fsdmap_init(&map, &r, NULL);
-    if (v->lb.err || v2_fsd_to_v2(&map, slice_make(v->lb.p, v->lb.len), &res) != V2_FSD_MSG ||
+    if (line.err || v2_fsd_to_v2(&map, slice_make(line.p, line.len), &res) != V2_FSD_MSG ||
         res.msg.type != V2_MSG_FLIGHT_PLAN)
-        return -1;
+        goto out;
     res.msg.u.fp.op = V2_FP_FILE;
     res.msg.u.fp.subject = s->id;
     res.msg.u.fp.from = s->id;
     res.msg.u.fp.to.kind = V2_DEST_ALL_ATC;
     res.msg.u.fp.revision = revision;
-    buf_reset(&v->mb);
-    if (v2_msg_encode(&v->mb, &res.msg) != V2_MSG_OK || v->mb.err || (copy = malloc(v->mb.len)) == NULL)
-        return -1;
-    memcpy(copy, v->mb.p, v->mb.len);
+    if (v2_msg_encode(&mb, &res.msg) != V2_MSG_OK || mb.err || (copy = malloc(mb.len)) == NULL)
+        goto out;
+    memcpy(copy, mb.p, mb.len);
     free(s->fp);
     s->fp = copy;
-    s->fp_len = v->mb.len;
+    s->fp_len = mb.len;
     s->fp_rev = revision;
-    return 0;
+    rc = 0;
+out:
+    buf_free(&line);
+    buf_free(&mb);
+    return rc;
 }
 
 /* A stored plan for s (a lookup's answer): attached and announced. */

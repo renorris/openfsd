@@ -1640,6 +1640,59 @@ static void test_fsd_amend_v2(void)
     }
     T_ASSERT(ok);
     T_ASSERT(ok && fp.revision == 2 && strstr(fp.plan, "FL370") != NULL);
+    /* A v2 controller's amendment is stored once by the v2 server (FSD
+     * relays it to plaintext controllers without storing it again). */
+    {
+        v2c_config cc;
+        v2c *x;
+        v2_msg m;
+        tcl *t = &f.t[f.nc];
+        memset(t, 0, sizeof *t);
+        v2c_config_defaults(&cc);
+        T_EQ_INT(v2c_config_link(&cc, v2srv_join_link(f.v)), 0);
+        cc.cid = 1000;
+        cc.secret = "pw";
+        cc.label = "LON_S_CTR";
+        cc.role = V2_ROLE_ATC;
+        cc.rating = 5;
+        cc.on_event = on_cev;
+        cc.ud = t;
+        x = v2c_new(&cc, tp_driver_now());
+        T_ASSERT(x != NULL);
+        if (x != NULL) {
+            t->c = x;
+            T_EQ_INT(v2c_attach(x, f.e.l), 0);
+            T_EQ_INT(v2c_start(x, tp_driver_now()), 0);
+            f.c[f.nc++] = x;
+            T_ASSERT(fx_wait_online(&f, 2));
+            v2_msg_init(&m, V2_MSG_ATC_CONFIG); /* a working controller to FSD */
+            m.u.atc_config.facility = 6;
+            m.u.atc_config.range_nm = 100;
+            m.u.atc_config.nfreq = 1;
+            m.u.atc_config.freq_khz[0] = 128050;
+            T_EQ_INT(v2c_send(x, &m), 0);
+            fx_pump(&f, 10);
+            v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+            m.u.fp.op = V2_FP_AMEND;
+            m.u.fp.subject = v2c_session(a);
+            m.u.fp.to.kind = V2_DEST_ALL_ATC;
+            m.u.fp.plan.rules = slice_cstr("I");
+            m.u.fp.plan.dep = slice_cstr("EGLL");
+            m.u.fp.plan.dest = slice_cstr("KJFK");
+            m.u.fp.plan.route = slice_cstr("V2ROUTE");
+            T_EQ_INT(v2c_send(x, &m), 0);
+            T_ASSERT(fx_expect(&f, &atc, "$AMLON_S_CTR:*A:BAW9:", line, sizeof line) == 0);
+            until = loop_now_ms() + FX_WAIT_MS;
+            ok = 0;
+            while (!ok && loop_now_ms() < until) {
+                fx_pump(&f, 1);
+                ok = store_fp_get(db, 1001, "BAW9", &fp) == 0 && strstr(fp.plan, "V2ROUTE") != NULL;
+            }
+            fx_pump(&f, 20);
+            T_ASSERT(store_fp_get(db, 1001, "BAW9", &fp) == 0 && strstr(fp.plan, "V2ROUTE") != NULL);
+            T_EQ_INT((int)fp.revision, 3);
+        }
+    }
     tc_close(&atc);
     for (i = 0; i < f.nc; i++)
         v2c_free(f.c[i]);

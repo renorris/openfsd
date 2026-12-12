@@ -261,10 +261,13 @@ void handle_fp_amendment(fsd_server *srv, session *s, const fsd_packet *p)
     }
     if (store_plan(t, plan) != 0)
         return;
-    if (t->is_peer && srv->hooks.plan)
-        srv->hooks.plan(srv->hooks.ud, t->peer_user, plan); /* a v2 pilot: the v2 server keeps it */
-    else
+    /* Stored where the pilot's plan lives: a v2 pilot's (a peer) by the v2
+     * server, which already has it when the amendment came from a v2
+     * controller (a peer too); a plaintext pilot's here. */
+    if (!t->is_peer)
         plan_changed(t);
+    else if (!s->is_peer && srv->hooks.plan)
+        srv->hooks.plan(srv->hooks.ud, t->peer_user, plan);
     fsd_emit(srv, FSD_EVENT_UPDATE, t);
     buf_reset(&srv->scratch);
     fsd_build_fp_amendment(&srv->scratch, self_cs(s), slice_cstr("*A"), target, plan);
