@@ -1210,6 +1210,11 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             v2srv_stop(v);
             return NULL;
         }
+        /* One socket takes every client's datagrams: room for a few hundred
+         * ms of them while a tick or pass holds the loop (kernel memory is
+         * used only while datagrams wait; capped by net.core.rmem_max unless
+         * privileged). */
+        (void)udp_set_buffers(&v->sock, 16 * 1024 * 1024, 0, NULL, NULL);
         v->port = udp_local_port(&v->sock);
         v->drv = tp_driver_new(l, v->sock, v->ep);
         if (v->drv == NULL) {
@@ -1401,6 +1406,8 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
         tp_driver_stats ds;
         tp_driver_get_stats(v->drv, &ds);
         out->rx_busy = ds.rx_busy;
+        out->rx_kernel_drops = ds.rx_kernel_drops;
+        out->rx_queued = ds.rx_queued;
     }
     out->tick_ms_max = v->tick_ms_max;
     v->tick_ms_max = 0;

@@ -148,7 +148,9 @@ typedef struct {
     unsigned hs_threads;                  /* 0: handshakes on the loop thread */
     size_t hs_pending;                    /* key work out on them now */
     unsigned long long hs_shed;           /* INITIALs dropped: rate, queue full, or receive backlog */
-    unsigned long long rx_busy;           /* receive passes that ended with the socket still full */
+    unsigned long long rx_busy;           /* receive passes that found the loop overloaded */
+    unsigned long long rx_kernel_drops;   /* datagrams the kernel dropped for a full queue (Linux) */
+    size_t rx_queued;                     /* bytes in the socket's receive queue now (Linux) */
 } v2srv_stats;
 
 void v2srv_get_stats(v2srv *v, v2srv_stats *out);

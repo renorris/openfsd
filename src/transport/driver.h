@@ -29,7 +29,9 @@ typedef struct tp_driver tp_driver;
 
 typedef struct {
     uint64_t rx_datagrams, rx_batches, tx_datagrams, tx_batches, tx_blocked;
-    uint64_t rx_busy; /* receive callbacks that ended with the socket still full */
+    uint64_t rx_busy;         /* receive passes that found the loop overloaded (handshakes shed) */
+    uint64_t rx_kernel_drops; /* datagrams the kernel dropped, its queue full (Linux; else 0) */
+    size_t rx_queued, rx_queue_cap; /* the socket's receive queue now, in kernel bytes (Linux) */
 } tp_driver_stats;
 
 /* The endpoint's clock: pass this as `now` to tp_endpoint_new and to any

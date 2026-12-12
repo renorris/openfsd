@@ -342,6 +342,29 @@ int udp_set_buffers(udp_sock *u, int rcv, int snd, int *rcv_out, int *snd_out)
     return ok ? 0 : -1;
 }
 
+int udp_rx_queue(const udp_sock *u, size_t *queued, size_t *cap, uint64_t *drops)
+{
+#ifdef __linux__
+    /* SO_MEMINFO (linux/sock_diag.h): [0] rmem_alloc, [1] rcvbuf, ...,
+     * [8] drops (kernels from 4.15 on fill all nine). */
+    uint32_t m[16];
+    socklen_t len = (socklen_t)sizeof m;
+    memset(m, 0, sizeof m);
+    if (getsockopt(u->fd, SOL_SOCKET, 55 /* SO_MEMINFO */, m, &len) != 0 || len < 2u * sizeof m[0])
+        return -1;
+    *queued = m[0];
+    *cap = m[1];
+    *drops = len >= 9u * sizeof m[0] ? m[8] : 0;
+    return 0;
+#else
+    (void)u;
+    (void)queued;
+    (void)cap;
+    (void)drops;
+    return -1;
+#endif
+}
+
 int udp_set_busy_poll(udp_sock *u, unsigned usec)
 {
 #ifdef __linux__

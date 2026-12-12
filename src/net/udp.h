@@ -91,6 +91,12 @@ int udp_send_batch(udp_sock *u, const udp_msg *m, int n);
  * *rcv_out / *snd_out when not NULL. 0 if both reached the request. */
 int udp_set_buffers(udp_sock *u, int rcv, int snd, int *rcv_out, int *snd_out);
 
+/* Receive queue of the socket now: bytes queued (kernel accounting, about
+ * a page per small datagram), the buffer they count against, and datagrams
+ * the kernel has dropped because it was full, since the socket opened. 0, or
+ * -1 where the platform cannot tell (only Linux can: SO_MEMINFO). */
+int udp_rx_queue(const udp_sock *u, size_t *queued, size_t *cap, uint64_t *drops);
+
 /* Linux busy polling for this socket (SO_BUSY_POLL, microseconds, and
  * SO_PREFER_BUSY_POLL where known). Usually needs CAP_NET_ADMIN; -1 if the
  * kernel refuses or the platform has none. */

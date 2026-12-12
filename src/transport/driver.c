@@ -12,10 +12,17 @@
 #define RX_PER_CALLBACK (8 * UDP_BATCH)
 /* With GRO each receive buffer may hold up to 64 datagrams of one flow. */
 #define GRO_MSGS 8
-/* A readiness callback that ends on the receive budget means the socket
- * holds a backlog: new handshakes wait this long, so the loop's time goes to
- * the connections already up (tp_endpoint_set_busy). */
-#define BUSY_US 100000u
+/* Overload: a receive pass that ends on its budget leaves datagrams
+ * queued. A backlog after a long tick drains in a few passes; a queue that
+ * keeps filling means the loop cannot keep up, and the kernel will soon
+ * drop datagrams of every kind. Then new handshakes are shed for BUSY_US
+ * (tp_endpoint_set_busy), so the loop's time goes to the connections already
+ * up. Where the queue can be measured (Linux), "keeps filling" is more than
+ * BUSY_QUEUE_PCT of the buffer; elsewhere, BUSY_PASSES passes in a row that
+ * end on the budget. */
+#define BUSY_US 200000u
+#define BUSY_QUEUE_PCT 25u
+#define BUSY_PASSES 4
 
 /* A handshake's key work on the pool (tp_driver_offload). */
 typedef struct hs_wrap hs_wrap;
@@ -37,6 +44,7 @@ struct tp_driver {
     uint8_t txbuf[UDP_BATCH][V2_MAX_PACKET];
     uint8_t rxbuf[UDP_BATCH][V2_MAX_PACKET + 1]; /* +1: anything longer is not ours */
     uint8_t *grobuf; /* GRO_MSGS x UDP_GRO_BUF when the socket coalesces (UDP_FEAT_GRO) */
+    int full_passes;  /* receive passes in a row that ended on the budget */
     workers *hs_pool; /* handshake key work (NULL: inline) */
     hs_wrap *hs_out;  /* jobs out on it */
     tp_driver_stats st;
@@ -198,9 +206,20 @@ static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
                 break;
         }
         if (total >= RX_PER_CALLBACK) {
-            /* Still more waiting: behind. Shed new handshakes for a while. */
-            d->st.rx_busy++;
-            tp_endpoint_set_busy(d->ep, tp_driver_now() + BUSY_US);
+            size_t queued, cap;
+            uint64_t drops;
+            int busy;
+            d->full_passes++;
+            if (udp_rx_queue(&d->sock, &queued, &cap, &drops) == 0)
+                busy = cap > 0 && queued > cap / 100u * BUSY_QUEUE_PCT;
+            else
+                busy = d->full_passes >= BUSY_PASSES;
+            if (busy) {
+                d->st.rx_busy++;
+                tp_endpoint_set_busy(d->ep, tp_driver_now() + BUSY_US);
+            }
+        } else {
+            d->full_passes = 0;
         }
     }
     /* Replies (acks, handshakes) and anything the events queued; also
@@ -322,4 +341,14 @@ int tp_driver_timeout_ms(const tp_driver *d)
 
 const udp_sock *tp_driver_socket(const tp_driver *d) { return &d->sock; }
 
-void tp_driver_get_stats(const tp_driver *d, tp_driver_stats *st) { *st = d->st; }
+void tp_driver_get_stats(const tp_driver *d, tp_driver_stats *st)
+{
+    size_t queued, cap;
+    uint64_t drops;
+    *st = d->st;
+    if (udp_rx_queue(&d->sock, &queued, &cap, &drops) == 0) {
+        st->rx_queued = queued;
+        st->rx_queue_cap = cap;
+        st->rx_kernel_drops = drops;
+    }
+}
