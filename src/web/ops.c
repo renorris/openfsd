@@ -245,7 +245,9 @@ static void render_v2(web *w, buf *b)
                 v.build_threads);
     prom_gauge1(b, "openfsd_v2_tick_seconds", "Last snapshot tick, end to end.", v.tick_ms / 1000.0);
     prom_gauge1(b, "openfsd_v2_snapshot_build_seconds", "Last snapshot build and send step.", v.build_ms / 1000.0);
-    prom_gauge1(b, "openfsd_v2_interest_pass_seconds", "Last interest (tier) pass.", v.pass_ms / 1000.0);
+    prom_gauge1(b, "openfsd_v2_interest_pass_seconds", "Loop time of the last interest (tier) pass, its steps together.", v.pass_ms / 1000.0);
+    prom_gauge1(b, "openfsd_v2_interest_step_seconds", "Longest step of the last interest pass (it is spread over the ticks).",
+                v.pass_step_ms / 1000.0);
     prom_gauge1(b, "openfsd_v2_tick_max_seconds", "Longest tick since the last scrape.", v.tick_ms_max / 1000.0);
     prom_gauge1(b, "openfsd_v2_visible_pairs", "Observer-aircraft pairs in visible tables.", (double)v.visible_pairs);
     prom_gauge1(b, "openfsd_v2_p2p_tickets", "Live peering tickets.", (double)v.p2p_tickets);

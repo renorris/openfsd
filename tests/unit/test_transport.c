@@ -12,6 +12,7 @@
 #include "crypto/aead.h"
 #include "crypto/noise.h"
 #include "net/fjpool.h"
+#include "transport/internal.h"
 #include "transport/transport.h"
 
 #define SEC 1000000ull
@@ -1453,6 +1454,45 @@ static void test_idle(void)
     T_ASSERT((p.nc->sent_bytes - cb0) / (p.nc->sent_pkts - cs0) <= 48);
     T_ASSERT((p.ns->sent_bytes - sb0) / (p.ns->sent_pkts - ss0) <= 64);
     T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    pair_free(&p);
+
+    /* A short path with jitter: the client's keepalive and the server's own
+     * would fall due together; the server's answer is its keepalive, so
+     * neither side sends a second packet (no PING and no ACK of it). */
+    T_CASE("idle on a short jittery path: still one packet per second each way");
+    pair_init(&p, 73);
+    pair_start(&p, 0);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 300;
+    l.jitter_us = 3 * MS;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+    sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL);
+    cs0 = p.nc->sent_pkts;
+    ss0 = p.ns->sent_pkts;
+    sim_run(&p.s, p.s.now + 60 * SEC, NULL, NULL);
+    T_ASSERT(p.nc->sent_pkts - cs0 >= 58 && p.nc->sent_pkts - cs0 <= 61);
+    T_ASSERT(p.ns->sent_pkts - ss0 >= 58 && p.ns->sent_pkts - ss0 <= 61);
+    T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    T_CASE("idle: the server's keepalive still covers a client whose keepalives are lost");
+    p.nc->out.down = 1; /* the client's packets vanish; the server's still arrive */
+    ss0 = p.ns->sent_pkts;
+    sim_run(&p.s, p.s.now + 8 * SEC, NULL, NULL);
+    T_ASSERT(p.ns->sent_pkts - ss0 >= 5); /* every 1.25 s at most */
+    T_EQ_INT(p.ca.failovers, 0);           /* the client kept hearing the server */
+    p.nc->out.down = 0;
+    sim_run(&p.s, p.s.now + 3 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    pair_free(&p);
+
+    pair_init(&p, 71);
+    pair_start(&p, 0);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 40 * MS;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
     T_CASE("server closes a silent client after the idle timeout");
     p.nc->out.down = 1;
     p.nc->in_down = 1;
@@ -1572,7 +1612,9 @@ static void test_failover(void)
     cut = p.s.now;
     sim_run(&p.s, p.s.now + 10 * SEC, NULL, NULL);
     T_EQ_INT(p.ca.failovers, 1);
-    T_ASSERT(p.ca.failover_at - cut >= 3 * SEC && p.ca.failover_at - cut < 3 * SEC + 300 * MS);
+    /* 3 s after the last packet it heard, which came at most a keepalive
+     * (and the ACK delay) before the cut. */
+    T_ASSERT(p.ca.failover_at - cut >= 3 * SEC - 1 * SEC - 60 * MS && p.ca.failover_at - cut < 3 * SEC + 300 * MS);
     T_EQ_INT(p.ca.established, 2);
     T_EQ_INT(p.ca.server_index, 1);
     T_ASSERT(p.ca.established_at - cut < 5 * SEC);
@@ -2028,8 +2070,74 @@ static void test_packet_build_mt(void)
     sim_free(&s);
 }
 
+/* Range sets keep two ranges in place and use the heap only beyond that,
+ * up to their maximum; at the maximum they behave as before (refuse, merge,
+ * keep a split range whole). Checked against a bitmap. */
+static void test_rset(void)
+{
+    rset rs;
+    uint8_t bits[600];
+    uint64_t rng = 7;
+    int i, bad = 0, heap = 0;
+    T_CASE("range sets: in place up to two ranges, on the heap up to the maximum, back in place after");
+    memset(&rs, 0, sizeof rs);
+    rset_init(&rs, 16);
+    T_ASSERT(rs.r == rs.in && rs.cap == TP_RSET_INLINE);
+    T_EQ_INT(rset_add(&rs, 10, 20), 0);
+    T_EQ_INT(rset_add(&rs, 30, 40), 0);
+    T_ASSERT(rs.r == rs.in);
+    T_EQ_INT(rset_add(&rs, 50, 60), 0); /* a third: the heap */
+    T_ASSERT(rs.r != rs.in && rs.n == 3);
+    T_EQ_INT(rset_add(&rs, 20, 50), 0); /* joins all three: back in place */
+    T_ASSERT(rs.r == rs.in && rs.n == 1 && rs.r[0].s == 10 && rs.r[0].e == 60);
+    for (i = 0; i < 15; i++)
+        T_EQ_INT(rset_add(&rs, 100 + 10 * (uint64_t)i, 105 + 10 * (uint64_t)i), 0);
+    T_EQ_INT(rs.n, 16);
+    T_EQ_INT(rset_add(&rs, 300, 305), -1); /* the maximum: refused, unchanged */
+    T_EQ_INT(rs.n, 16);
+    rset_add_merge(&rs, 300, 305); /* merged across the smallest gap instead */
+    T_EQ_INT(rs.n, 16);
+    T_ASSERT(rset_contains(&rs, 302) && rset_contains(&rs, 10));
+    rset_free(&rs);
+    T_ASSERT(rs.r == rs.in && rs.n == 0);
+    /* Random adds and removes against a bitmap, max 8. */
+    rset_init(&rs, 8);
+    memset(bits, 0, sizeof bits);
+    for (i = 0; i < 20000; i++) {
+        uint64_t a, b, x;
+        rng = rng * 6364136223846793005ull + 1442695040888963407ull;
+        a = (rng >> 33) % 590u;
+        b = a + 1u + (rng >> 20) % 9u;
+        if ((rng >> 60) & 1u) {
+            if (rset_add(&rs, a, b) == 0)
+                for (x = a; x < b; x++)
+                    bits[x] = 1;
+        } else {
+            rset_remove(&rs, a, b);
+            /* A split refused at the maximum keeps the range: the bitmap
+             * only loses what the set lost. */
+            for (x = a; x < b; x++)
+                if (!rset_contains(&rs, x))
+                    bits[x] = 0;
+        }
+        heap |= rs.r != rs.in;
+        T_ASSERT(rs.n <= 8 && rs.cap <= 8);
+        if (rs.n <= TP_RSET_INLINE && rs.r != rs.in)
+            bad++;
+        for (x = 0; x < 600; x++)
+            if ((uint8_t)rset_contains(&rs, x) != bits[x]) {
+                bad++;
+                break;
+            }
+    }
+    T_EQ_INT(bad, 0);
+    T_ASSERT(heap);
+    rset_free(&rs);
+}
+
 void suite_transport(void)
 {
+    test_rset();
     test_crypto_api();
     test_handshake_basic();
     test_handshake_loss();

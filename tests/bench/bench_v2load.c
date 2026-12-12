@@ -16,7 +16,7 @@
  *         --sockets K      UDP sockets, i.e. source ports (N / 2000, at least 1)
  *         --threads T      threads, each with its own loop, sockets and clients
  *                          (CPUs - 1, at least 1)
- *         --scenario S     global | event | parked (global)
+ *         --scenario S     global | event | parked | idle (global)
  *         --atc F          fraction of clients that are controllers (0.01)
  *         --ramp R         logins started per second (2000)
  *         --duration S     seconds after the last login starts (60)
@@ -28,7 +28,8 @@
  *     world.h plus one random airport per 100 clients) and the routes
  *     between them; event puts 1,300 of them at one airport (parked, taxiing,
  *     arriving and departing within 30 nm) and the rest global; parked puts
- *     70% on the ground at hubs, not moving.
+ *     70% on the ground at hubs, not moving; idle parks everyone alone
+ *     (random places, nobody in view: the traffic is liveness only).
  *
  * Keep runs on a workstation small (a few hundred clients); large runs go on
  * two machines. Not part of the test suite.
@@ -167,12 +168,12 @@ static int serve(int argc, char **argv)
             double cpu = cpu_s(), t = now_s();
             v2srv_get_stats(v, &s);
             printf("t=%.0f sessions=%lu conns=%lu rx=%.0f pps tx=%.0f pps rx=%.2f MB/s tx=%.2f MB/s "
-                   "tick=%.2f ms (max %.2f) build=%.2f ms pass=%.2f ms pairs=%lu states_in=%llu "
+                   "tick=%.2f ms (max %.2f) build=%.2f ms pass=%.2f ms (step max %.2f) pairs=%lu states_in=%llu "
                    "records_out=%llu binds_deferred=%llu hs_pending=%lu hs_shed=%llu rx_busy=%llu kdrops=%llu "
                    "rxq=%luK cpu=%.0f%% "
                    "rss=%.0f MiB threads=%u+%u rxs=%u\n",
                    t - t0, (unsigned long)s.sessions, (unsigned long)s.connections, s.rx_pps, s.tx_pps,
-                   s.rx_bytes_per_s / 1e6, s.tx_bytes_per_s / 1e6, s.tick_ms, s.tick_ms_max, s.build_ms, s.pass_ms,
+                   s.rx_bytes_per_s / 1e6, s.tx_bytes_per_s / 1e6, s.tick_ms, s.tick_ms_max, s.build_ms, s.pass_ms, s.pass_step_ms,
                    (unsigned long)s.visible_pairs, s.states_in, s.state_records_out, s.binds_deferred,
                    (unsigned long)s.hs_pending, s.hs_shed, s.rx_busy, s.rx_kernel_drops,
                    (unsigned long)(s.rx_queued / 1024u), 100.0 * (cpu - cpu0) / (t - (next - stats)),
@@ -190,7 +191,7 @@ static int serve(int argc, char **argv)
 
 /* ---- load -------------------------------------------------------------------------------- */
 
-enum { SC_GLOBAL, SC_EVENT, SC_PARKED };
+enum { SC_GLOBAL, SC_EVENT, SC_PARKED, SC_IDLE };
 
 typedef struct lthread lthread;
 
@@ -230,6 +231,7 @@ static struct {
     const char *secret;
     double hz;
     uint64_t end_us;
+    int idle; /* scenario idle: nobody moves */
 } G;
 
 static uint32_t deg_lat(double d) { return (uint32_t)((d + 90.0) / 360.0 * 4294967296.0); }
@@ -292,7 +294,7 @@ static void truth_at(const bclient *b, uint64_t now, v2_motion *m)
 static void maneuver(bclient *b, uint64_t now)
 {
     v2_motion m;
-    if (b->atc || (b->ground && b->gs_ms == 0.0 && uniform() < 0.9))
+    if (b->atc || (b->ground && b->gs_ms == 0.0 && (G.idle || uniform() < 0.9)))
         return;
     truth_at(b, now, &m);
     b->lat0 = (double)m.lat / 4294967296.0 * 360.0 - 90.0;
@@ -375,6 +377,13 @@ static void place(bclient *b, size_t gi, int sc)
             b->vs_ms = uniform() < 0.5 ? -4 : 8;
             b->turn_dps = uniform() < 0.3 ? 3 : 0;
         }
+        return;
+    }
+    if (sc == SC_IDLE) { /* parked alone: nobody in view, nothing to send but liveness */
+        b->lat0 = -60.0 + uniform() * 130.0;
+        b->lon0 = -180.0 + uniform() * 360.0;
+        b->ground = 1;
+        b->gs_ms = 0;
         return;
     }
     if (sc == SC_PARKED && u < 0.7) {
@@ -567,7 +576,10 @@ static int load(int argc, char **argv)
             return 2;
         }
     }
-    sc = strcmp(scen, "event") == 0 ? SC_EVENT : strcmp(scen, "parked") == 0 ? SC_PARKED : SC_GLOBAL;
+    sc = strcmp(scen, "event") == 0    ? SC_EVENT
+         : strcmp(scen, "parked") == 0 ? SC_PARKED
+         : strcmp(scen, "idle") == 0   ? SC_IDLE
+                                       : SC_GLOBAL;
     if (link == NULL || clients < 1 || ramp <= 0) {
         fprintf(stderr, "usage: bench_v2load load openfsd://host:port#key [options]\n");
         return 2;
@@ -581,6 +593,7 @@ static int load(int argc, char **argv)
     G.cid = (int)cid;
     G.secret = secret;
     G.hz = hz;
+    G.idle = sc == SC_IDLE;
     nt = threads >= 1 ? (size_t)threads : (thread_cpu_count() > 1 ? thread_cpu_count() - 1u : 1u);
     nsock = sockets >= 1 ? (size_t)sockets : (size_t)clients / 2000u + 1u;
     if (nsock < nt)
@@ -739,7 +752,7 @@ int main(int argc, char **argv)
     fprintf(stderr, "usage: bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--hs-threads N] [--rx-sockets N]\n"
                     "                          [--keepalive S] [--stats S] [--verbose]\n"
                     "       bench_v2load load LINK [--clients N] [--sockets K] [--threads T]\n"
-                    "                    [--scenario global|event|parked] [--atc F] [--ramp R] [--duration S]\n"
+                    "                    [--scenario global|event|parked|idle] [--atc F] [--ramp R] [--duration S]\n"
                     "                    [--hz F] [--keepalive S] [--cid C] [--secret S] [--stats S]\n");
     return 2;
 }

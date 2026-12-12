@@ -13,11 +13,12 @@
  * builders (AGENTS.md: fork-join, like socket writes) and may be split over
  * the fork-join pool (net/fjpool.h); between them everything is loop-thread
  * state, mutated freely:
- *   - world_pass (the interest pass, about once a second) splits its range
- *     queries itself: builders read the world store and write only their
- *     own scratch, per-entity result slots and their own observers' visible
- *     tables; the loop thread applies the per-entity results (demand, views
- *     wanted) between the phases and after the join;
+ *   - the interest pass (world_pass, or world_pass_step each tick with a
+ *     round about once a second) splits its range queries itself: builders
+ *     read the world store and write only their own scratch, per-entity
+ *     result slots and their own observers' visible tables; the loop thread
+ *     applies the per-entity results (demand, views wanted) between the
+ *     phases and after the join;
  *   - world_build_obs (each tick) is called by the owner per observer on the
  *     pool: it reads the store and writes only that observer's snapshot
  *     state (scan times, LSR) and the caller's per-worker sink.
@@ -228,9 +229,15 @@ void world_tier_demand(const world *w, uint32_t slot, unsigned t, v2_demand *d);
 /* ---- the per-tick steps (see Threading) ------------------------------------ */
 
 typedef struct {
-    uint32_t entities, observers, pairs;  /* last pass */
+    uint32_t entities, observers, pairs;  /* last pass (round) */
+    uint32_t step_pairs_max;              /* the most pairs one step of it looked at */
     uint32_t binds, unbinds, rebinds, promotions, demand_changes;
-    double pass_ms, forward_ms;
+    double pass_ms;        /* loop time of the last pass: a round's steps together */
+    double step_ms_max;    /* the longest step of the last round (what held the loop) */
+    double step_ms;        /* the last step */
+    uint64_t rounds;       /* rounds completed */
+    uint64_t prio;         /* entities done out of turn (first state, reset, jump) */
+    double forward_ms;
     uint64_t forwards;     /* view updates */
     uint64_t forward_checks;
 } world_stats;
@@ -240,6 +247,23 @@ typedef struct {
  * queued in each observer's `changes`), then frees dying slots. pool may be
  * NULL. */
 void world_pass(world *w, fjpool *pool, uint32_t now);
+/* The same pass spread over the ticks of period_ms (call every tick): a
+ * round evaluates the positions at its start, then each step does the share
+ * of the entities' demand and of the observers' tables that the time since
+ * the round started calls for, by estimated cost (how crowded each one's
+ * cell is), so a crowd is spread over the round (all of it by 90% of the
+ * period; at most an eighth per step, so a late tick does not make a long
+ * step), with
+ * the pair geometry extrapolated from the positions to the step's time. A
+ * new round starts once the last one is done and period_ms has passed since
+ * it started. Entities that got their first state, had their table reset
+ * (world_obs_reset) or jumped are done at the next step, out of turn.
+ * world_each_change and world_each_demand_change then see what the step
+ * did; world_round_done says whether it finished a round. */
+void world_pass_step(world *w, fjpool *pool, uint32_t now, uint32_t period_ms);
+int world_round_done(const world *w);
+/* Observer tables the last step rebuilt in turn (priority ones not counted). */
+uint32_t world_step_tables(const world *w);
 /* Forward every entity updated since the last call to its tiers' views
  * (loop thread). */
 void world_forward(world *w, uint32_t now);

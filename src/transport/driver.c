@@ -23,6 +23,11 @@
 #define BUSY_US 200000u
 #define BUSY_QUEUE_PCT 25u
 #define BUSY_PASSES 4
+/* While a receive pass leaves datagrams queued, timers wait (up to this
+ * long past due) for the rest to be read: what is queued is mostly ACKs,
+ * and a loss-probe timer that fires before its ACK is read sends a probe
+ * (and gets an ACK of that) for nothing. */
+#define RX_FIRST_US 20000u
 
 /* Sharded receive (tp_driver_shard_rx): each round, every socket of the
  * group is read by one fork-join task into its own slab of SHARD_BATCHES
@@ -70,6 +75,7 @@ struct tp_driver {
     uint8_t rxbuf[UDP_BATCH][V2_MAX_PACKET + 1]; /* +1: anything longer is not ours */
     uint8_t *grobuf; /* GRO_MSGS x UDP_GRO_BUF when the socket coalesces (UDP_FEAT_GRO) */
     int full_passes;  /* receive passes in a row that ended on the budget */
+    int rx_backlog;   /* the last receive pass ended on the budget */
     workers *hs_pool; /* handshake key work (NULL: inline) */
     hs_wrap *hs_out;  /* jobs out on it */
     /* Sharded receive: shard 0 reads d->sock, the others their own sockets. */
@@ -188,8 +194,8 @@ void tp_driver_flush(tp_driver *d)
 
 void tp_driver_service(tp_driver *d)
 {
-    uint64_t now = tp_driver_now();
-    if (tp_endpoint_next_timeout(d->ep) <= now)
+    uint64_t now = tp_driver_now(), due = tp_endpoint_next_timeout(d->ep);
+    if (due <= now && !(d->rx_backlog && now - due < RX_FIRST_US))
         tp_endpoint_on_timeout(d->ep, now);
     tp_driver_flush(d);
 }
@@ -217,6 +223,7 @@ static int rx_queue_pct(const tp_driver *d)
 static void rx_pressure(tp_driver *d, int hit_budget)
 {
     int pct, busy;
+    d->rx_backlog = hit_budget;
     if (!hit_budget) {
         d->full_passes = 0;
         return;
