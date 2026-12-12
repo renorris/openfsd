@@ -19,6 +19,11 @@
 #   witness          2 voters + 1 witness: kill -9 the leader (the witness keeps the majority);
 #                    then kill the witness too: read-only (probe, /readyz), then recover
 #   readonly         3 voters: kill -9 two of them: read-only on the survivor, then recover
+#   seed             a single server with data (SEED_USERS accounts, settings, flight plans, bans...)
+#                    -> `openfsd cluster seed` -> a 3-voter group (same v2 key and join link on node 1);
+#                    every member's tables equal the source; kill -9 the leader under writes; then a
+#                    member's backup runs as a single server again, and (PG_URL set, PG=1 build)
+#                    goes to PostgreSQL with `openfsd migrate`, and a group is seeded from there
 #
 # Environment:
 #   BIN (./openfsd), DRV (build/cluster-driver), BASE (/tmp/ofsd-drill), PORT0 (27100),
@@ -29,6 +34,8 @@
 #   DUR (30): seconds of writes per scenario; FAULT_AT (6); HEAL_AFTER (10);
 #   ATTEMPT_MS (500): the driver gives up on a member after this long and tries the next, so a
 #     measured gap includes up to this much client-side detection time.
+#   SEED_USERS (50000): accounts in the seed scenario's single server; PG_URL: a PostgreSQL
+#     database for its last steps (BIN and DRV of a PG=1 build: ./openfsd, build/pg/cluster-driver).
 #
 # Nothing is left behind: nodes are stopped and nftables rules removed on exit.
 set -u
@@ -116,7 +123,7 @@ sig() { # signal id
 
 stop_all() {
     local n
-    for n in "${NODES[@]}"; do sig CONT "$n"; sig KILL "$n"; done
+    for n in "${!PIDS[@]}"; do sig CONT "$n"; sig KILL "$n"; done
     PIDS=()
 }
 
@@ -372,6 +379,190 @@ s_readonly() {
     verify
 }
 
+# ---- seed: from a single server to a group and back ----
+
+vport() { echo $((PORT0 + 3000 + $1)); }
+
+# A single server (no cluster flags) on database $2, ports of id $1, v2 key $3.
+start_single() {
+    local n=$1 db=$2 key=$3
+    mkdir -p "$BASE/$CID/s$n"
+    "$BIN" --db "$db" --v2-key "$key" --fsd "$IP:$(fport "$n")" --http "$IP:$(hport "$n")" \
+        --v2-listen "$IP:$(vport "$n")" --v2-public-host "$IP" >> "$BASE/$CID/s$n/log" 2>&1 &
+    PIDS[$n]=$!
+    disown "${PIDS[$n]}"
+}
+
+stop_wait() { # id: SIGTERM, wait up to 30 s for the process to end
+    local p=${PIDS[$1]:-} i
+    [ -n "$p" ] || return 0
+    kill -TERM "$p" 2>/dev/null
+    for i in $(seq 1 150); do kill -0 "$p" 2>/dev/null || break; sleep 0.2; done
+    kill -KILL "$p" 2>/dev/null
+    unset "PIDS[$1]"
+}
+
+wait_ready() { # id: /readyz 200 within 30 s
+    local i
+    for i in $(seq 1 150); do
+        [ "$(readyz "$1" | jq -r '.ready // empty' 2>/dev/null)" = true ] && return 0
+        sleep 0.2
+    done
+    return 1
+}
+
+api_login() { # id cid: HTTP status of an API login with the generated password
+    curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+        -d "{\"cid\":$2,\"password\":\"drill-password\"}" "http://$(node_ip "$1"):$(hport "$1")/api/v1/auth/login"
+}
+
+quoted() { # run a command, indent its output, keep its status
+    local out rc
+    out=$("$@" 2>&1)
+    rc=$?
+    [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/    /'
+    return $rc
+}
+
+join_link() { grep -o 'v2 join link: [^ ]*' "$1" | tail -1 | sed 's/^v2 join link: //'; }
+
+same_digest() { # file file [tables to skip]: 0 if every other table matches
+    local skip=${3:-NONE}
+    if diff <(grep -vE "^($skip) " "$1") <(grep -vE "^($skip) " "$2") > /dev/null; then return 0; fi
+    diff <(grep -vE "^($skip) " "$1") <(grep -vE "^($skip) " "$2") | sed 's/^/    differs: /'
+    return 1
+}
+
+all_voters() { # leader: every member a voter and caught up
+    cli status --node "$1" 2>/dev/null |
+        jq -e '(.members | length) == 3 and all(.members[]; .raft == "voter" and .match == $c)' \
+            --argjson c "$(cli status --node "$1" 2>/dev/null | jq '.commit')" > /dev/null 2>&1
+}
+
+s_seed() {
+    setup seed 1:voter 2:voter 3:voter
+    local sd="$BASE/$CID/single" db v2key link0 link1 l t0 t1 n ok=0 m back
+    local users=${SEED_USERS:-50000}
+    mkdir -p "$sd"
+    db="$sd/openfsd.db"
+    v2key="$sd/openfsd-v2.key"
+
+    log "single server: $users accounts, settings, sessions, tokens, flight plans, sectors, bookings, bans, blocks, audit"
+    quoted "$DRV" gen --db "$db" --users "$users" || return 1
+    ROLE[9]=single
+    start_single 9 "$db" "$v2key"
+    wait_ready 9 || { log "single server not ready"; return 1; }
+    link0=$(join_link "$BASE/$CID/s9/log")
+    log "single server ready; join link $link0; API login: $(api_login 9 1000001)"
+    stop_wait 9
+    "$DRV" digest-db --db "$db" > "$BASE/$CID/source.dig" || return 1
+
+    log "seed node 1 from the single server's database"
+    t0=$(now_ms)
+    local timer=()
+    if [ -x /usr/bin/time ]; then
+        timer=(/usr/bin/time -f 'seed: %e s, max RSS %M KiB')
+    elif command -v python3 > /dev/null; then # elapsed time and peak memory of the child
+        timer=(python3 -c 'import resource, subprocess, sys, time
+t = time.time(); rc = subprocess.call(sys.argv[1:])
+print("seed: %.2f s, max RSS %d KiB" % (time.time() - t, resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss))
+sys.exit(rc)')
+    fi
+    quoted "${timer[@]}" "$BIN" cluster seed "$db" --cluster-id "$CID" --node-id 1 --peers "$PEERS" \
+        --cluster-dir "$(ndir 1)" || return 1
+    t1=$(now_ms)
+    printf '%-18s        seeded %s accounts in %d ms\n' seed "$users" $((t1 - t0)) >> "$RESULTS"
+    if "$BIN" cluster seed "$db" --cluster-id "$CID" --node-id 1 --peers "$PEERS" --cluster-dir "$(ndir 1)" \
+        > /dev/null 2>&1; then
+        log "FAIL: a second seed of node 1 was accepted"
+        return 1
+    fi
+    log "a second seed of node 1 is refused"
+
+    log "start node 1 (its old v2 key and port: the old join link) and nodes 2, 3 (empty, no bootstrap)"
+    t0=$(now_ms)
+    local -A args
+    args[1]="--cluster-bootstrap --v2-key $v2key --v2-listen $IP:$(vport 9) --v2-public-host $IP"
+    args[2]="--v2-listen $IP:$(vport 2)"
+    args[3]="--v2-listen $IP:$(vport 3)"
+    for n in 1 2 3; do
+        # shellcheck disable=SC2086 # word splitting of the flags is meant
+        start "$n" ${args[$n]}
+    done
+    l=$(wait_leader) || { log "no leader"; return 1; }
+    for _ in $(seq 1 150); do all_voters "$l" && break; sleep 0.2; done
+    all_voters "$l" || { log "members did not all become voters"; cli status --node "$l"; return 1; }
+    t1=$(now_ms)
+    log "3 voters, caught up, $((t1 - t0)) ms after the start; leader $l"
+    printf '%-18s        group of 3 voters caught up %d ms after the seeded node started\n' seed $((t1 - t0)) >> "$RESULTS"
+    link1=$(join_link "$(ndir 1)/log")
+    if [ "$link1" = "$link0" ]; then log "node 1 serves the old join link: $link1"; else log "FAIL: join link $link1 != $link0"; return 1; fi
+    for n in 1 2 3; do
+        drv digest --node "$n" > "$BASE/$CID/n$n.dig" || return 1
+        if same_digest "$BASE/$CID/source.dig" "$BASE/$CID/n$n.dig"; then log "node $n: every table equals the source"; else log "FAIL: node $n differs"; ok=1; fi
+    done
+    [ $ok = 0 ] || return 1
+    log "API login on node 3: $(api_login 3 1000002)"
+
+    writer_start
+    sleep "$FAULT_AT"
+    local old
+    old=$(leader "${NODES[@]}")
+    log "kill -9 leader $old"
+    sig KILL "$old"
+    sleep "$HEAL_AFTER"
+    l=$(leader "${NODES[@]}")
+    log "new leader $l; API login there: $(api_login "$l" 1000003)"
+    drv digest --node "$l" > "$BASE/$CID/after.dig"
+    same_digest "$BASE/$CID/source.dig" "$BASE/$CID/after.dig" audit_log || { log "FAIL: data changed on the new leader"; return 1; }
+    log "new leader: every table but the audit log (the drill writes there) equals the source"
+    log "restart $old"
+    # shellcheck disable=SC2086
+    start "$old" ${args[$old]}
+    writer_end
+    verify || return 1
+
+    m=$l
+    back="$sd/back.db"
+    log "back to a single server: backup of member $m's copy"
+    quoted "$BIN" backup --db "$(ndir "$m")/store.db" "$back" || return 1
+    quoted "$BIN" backup --check "$back" || return 1
+    drv digest --node "$m" > "$BASE/$CID/member.dig"
+    "$DRV" digest-db --db "$back" > "$BASE/$CID/back.dig"
+    same_digest "$BASE/$CID/member.dig" "$BASE/$CID/back.dig" || { log "FAIL: backup differs from the member"; return 1; }
+    stop_all
+    ROLE[8]=single
+    start_single 8 "$back" "$v2key"
+    wait_ready 8 || { log "single server on the backup not ready"; return 1; }
+    log "single server on the backup: ready, API login $(api_login 8 1000004), join link $(join_link "$BASE/$CID/s8/log")"
+    stop_wait 8
+
+    if [ -n "${PG_URL:-}" ]; then
+        local schema="ofsd_seed_$$" url
+        case "$PG_URL" in *\?*) url="$PG_URL&options=-csearch_path%3D$schema" ;; *) url="$PG_URL?options=-csearch_path%3D$schema" ;; esac
+        "$DRV" pg-schema --db "$PG_URL" --schema "$schema" || { log "cannot create schema $schema"; return 1; }
+        log "the backup to PostgreSQL (schema $schema) with openfsd migrate"
+        quoted "$BIN" migrate --db "$url" "$back" || { "$DRV" pg-schema --db "$PG_URL" --schema "$schema" --drop 1; return 1; }
+        "$DRV" digest-db --db "$url" > "$BASE/$CID/pg.dig"
+        if same_digest "$BASE/$CID/back.dig" "$BASE/$CID/pg.dig"; then log "PostgreSQL holds the same rows"; else ok=1; fi
+        log "seed a new group of one from PostgreSQL"
+        mkdir -p "$BASE/$CID/pgseed"
+        local pk
+        pk=$("$BIN" cluster key --cluster-dir "$BASE/$CID/pgseed")
+        if quoted "$BIN" cluster seed "$url" --cluster-id "$CID-pg" --node-id 1 --peers "1@$IP:$(cport 7)#$pk" \
+            --cluster-dir "$BASE/$CID/pgseed"; then
+            log "seeded from PostgreSQL"
+        else
+            ok=1
+        fi
+        "$DRV" pg-schema --db "$PG_URL" --schema "$schema" --drop 1
+        [ $ok = 0 ] || return 1
+    else
+        log "PG_URL not set: PostgreSQL steps skipped"
+    fi
+    return 0
+}
+
 run() {
     local s=$1 fn=s_${1//-/_} ok
     log "=== $s"
@@ -382,10 +573,10 @@ run() {
     record "$s" "$ok"
 }
 
-[ $# -gt 0 ] || { sed -n '2,32p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,40p' "$0"; exit 2; }
 mkdir -p "$BASE"
 [ -x "$DRV" ] || { echo "build the driver first: make build/cluster-driver"; exit 2; }
 if [ "$1" = all ]; then
-    set -- kill-leader kill-follower pause-leader partition-leader disk-loss spare witness readonly
+    set -- kill-leader kill-follower pause-leader partition-leader disk-loss spare witness readonly seed
 fi
 for s in "$@"; do run "$s"; done
