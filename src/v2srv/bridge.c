@@ -332,6 +332,7 @@ static void on_peer_plan(void *ud, void *user, slice fields)
         return;
     if (v2s_fp_set_fields(s, fields, s->fp_rev + 1u) != 0)
         return;
+    v2s_fp_changed(s);
     /* The pilot's write allowance: a flood of amendments is stored at
      * most once a second (the latest), never refused. */
     if (v2s_write_take(s)) {

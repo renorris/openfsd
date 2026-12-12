@@ -158,12 +158,24 @@ To and from the replicated store (a cluster group):
 
 `flight_plans` holds one row per account and callsign (`UNIQUE (cid, callsign)`, the
 callsign upper-cased): the plan's fields as an FSD `$FP` carries them, its revision, the
-session it was last attached to (0 for a prefiled plan), and three times: `filed_at`,
-`updated_at` and `active_at`, its last activity. The relink window is applied by the reader
-(`store_fp_find` with the oldest `active_at` still current), and `store_fp_purge` deletes
-rows older than a time the caller passes in, so neither reads a clock in SQL. The servers'
-use of it is in [v2-server.md](v2-server.md#flight-plans). Upgrading (SQLite schema 6,
-PostgreSQL 3) merges the older per-session rows, keeping the newest per account and callsign.
+session it was last attached to (0 for a prefiled plan), three times in seconds: `filed_at`,
+`updated_at` and `active_at`, its last activity, and `changed_ms`, when its fields were last
+changed (unix ms, on the server that took the filing or amendment). The relink window is
+applied by the reader (`store_fp_find` with the oldest `active_at` still current), and
+`store_fp_purge` deletes rows older than a time the caller passes in, so neither reads a
+clock in SQL.
+
+Writes of a plan are ordered by `changed_ms`, which the writer passes in (0: the write's own
+time, as for a prefiling): `store_fp_put` refuses a change older than the stored one with
+`STORE_CONFLICT` and returns the stored row, in one transaction. A write that arrives late
+(queued on an edge that was cut off from the core, run by a worker after a later one, or sent
+by a copy of the session it has since left) therefore never replaces a newer plan; the same
+change written again is taken. Upgrading to SQLite schema 7 or PostgreSQL 4 sets `changed_ms`
+of existing rows from `updated_at`.
+
+The servers' use of it is in [v2-server.md](v2-server.md#flight-plans). Upgrading to SQLite
+schema 6 (PostgreSQL 3) merged the older per-session rows, keeping the newest per account and
+callsign.
 
 ## Rules for contributors
 

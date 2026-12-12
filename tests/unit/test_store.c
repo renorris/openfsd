@@ -300,6 +300,38 @@ static void test_flight_plans(store *d)
     T_EQ_INT(store_fp_find(d, u.cid, "BAW123", 1600, &got), 0);
     T_EQ_INT(store_fp_touch(d, u.cid, "NOPLAN", 7, 1600), STORE_NOT_FOUND);
 
+    T_CASE("flight plans: writes ordered by when the plan changed");
+    /* None given at the first filing: its own time; the amendment above
+     * reused the row that came back, so the same time (taken). */
+    T_EQ_INT(got.changed_ms, 1000000);
+    memset(&fp, 0, sizeof fp);
+    fp.cid = u.cid;
+    fp.session_id = 9;
+    memcpy(fp.callsign, "DLH1", 5);
+    memcpy(fp.plan, "I:A320/L:450:EDDF:1200:1200:350:EDDM:1:5:2:0:::R.2", 52);
+    fp.changed_ms = 1650250;
+    T_EQ_INT(store_fp_put(d, &fp, 1700), 0); /* the newer change arrives first */
+    T_EQ_INT(fp.changed_ms, 1650250);
+    memcpy(fp.plan, "I:A320/L:450:EDDF:1200:1200:350:EDDM:1:5:2:0:::R.1", 52);
+    fp.changed_ms = 1650249; /* an older change, delivered late */
+    T_EQ_INT(store_fp_put(d, &fp, 1710), STORE_CONFLICT);
+    T_ASSERT(strstr(fp.plan, "R.2") != NULL); /* the stored row comes back */
+    T_EQ_INT(fp.revision, 1);
+    T_EQ_INT(fp.updated_at, 1700);
+    T_EQ_INT(store_fp_get(d, u.cid, "DLH1", &got), 0);
+    T_ASSERT(strstr(got.plan, "R.2") != NULL);
+    T_EQ_INT(got.changed_ms, 1650250);
+    memcpy(fp.plan, "I:A320/L:450:EDDF:1200:1200:370:EDDM:1:5:2:0:::R.2", 52);
+    fp.changed_ms = 1650250; /* the same change again (a retry) is taken */
+    T_EQ_INT(store_fp_put(d, &fp, 1720), 0);
+    T_EQ_INT(fp.revision, 2);
+    memcpy(fp.plan, "I:A320/L:450:EDDF:1200:1200:370:EDDM:1:5:2:0:::R.3", 52);
+    fp.changed_ms = 0; /* a prefiling: now */
+    T_EQ_INT(store_fp_put(d, &fp, 1800), 0);
+    T_EQ_INT(fp.changed_ms, 1800000);
+    T_EQ_INT(fp.revision, 3);
+    T_EQ_INT(store_fp_delete(d, u.cid, "DLH1"), 0);
+
     T_CASE("flight plans: one per label, list, purge, delete, cascade");
     memset(&fp, 0, sizeof fp);
     fp.cid = u.cid;

@@ -755,6 +755,7 @@ static void put_fp(buf *b, const store_flightplan *fp)
     cw_i64(b, fp->filed_at);
     cw_i64(b, fp->updated_at);
     cw_i64(b, fp->active_at);
+    cw_i64(b, fp->changed_ms);
 }
 
 static void job_done(job *j)
@@ -896,6 +897,7 @@ static void get_fp(cr *r, store_flightplan *fp)
     fp->filed_at = cr_i64(r);
     fp->updated_at = cr_i64(r);
     fp->active_at = cr_i64(r);
+    fp->changed_ms = cr_i64(r);
 }
 
 /* Shared with edge.c through these two wrappers. */
@@ -907,30 +909,6 @@ void ctl_put_sector(buf *b, const store_sector *s) { put_sector(b, s); }
 void ctl_get_sector(cr *r, store_sector *s) { get_sector(r, s); }
 void ctl_put_fp(buf *b, const store_flightplan *fp) { put_fp(b, fp); }
 void ctl_get_fp(cr *r, store_flightplan *fp) { get_fp(r, fp); }
-
-/* A plan write from a copy of the session older than the copy that last
- * wrote (an edge it left drained its queue late, after the session resumed
- * elsewhere and filed again): refused, so an old plan never overwrites a
- * newer one. Copies are ordered by when they came online, in our clock (the
- * write says how long ago). Kept in memory only: after a core restart the
- * first write wins. 1 if refused (and answered). */
-static int stale_writer(ctl_core *k, core_edge *e, core_job *a, uint32_t age)
-{
-    core_sess *s = sess_get(k, (uint64_t)a->session);
-    uint32_t up = ctl_now_ms(k->c) - age;
-    (void)e;
-    if (s == NULL)
-        return 0;
-    if (!s->have_fp_up || (int32_t)(up - s->fp_up_ms) >= 0) {
-        s->have_fp_up = 1;
-        s->fp_up_ms = up;
-        return 0;
-    }
-    a->rc = STORE_CONFLICT;
-    k->jobs++;
-    job_done(&a->base.base); /* answers and frees */
-    return 1;
-}
 
 /* ---- messages ----------------------------------------------------------------------------------------- */
 
@@ -1489,9 +1467,10 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
             free(a);
             break;
         }
+        /* A late write of an older change (queued on an edge that was cut
+         * off, or by a copy of the session it has left) is refused by the
+         * store: writes are ordered by fp.changed_ms (store_fp_put). */
         a->session = a->fp.session_id;
-        if (stale_writer(k, e, a, cr_u32(&r)))
-            break;
         job_go(k, a);
         break;
     case CT_FP_TOUCH:
@@ -1507,8 +1486,6 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
             free(a);
             break;
         }
-        if (type == CT_FP_TOUCH && stale_writer(k, e, a, cr_u32(&r)))
-            break;
         job_go(k, a);
         break;
     default:

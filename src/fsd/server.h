@@ -45,14 +45,15 @@ typedef struct {
  * store's flight plans; docs/v2-server.md "Flight plans"). Every call runs
  * on a worker thread and may block; now is unix seconds, plan the $FP
  * fields after the recipient. put: file or amend (session: the filing
- * session). find: the plan of (cid, callsign) if it is within its relink
+ * session; changed_ms: when it was filed or amended, unix ms, which orders
+ * the writes of one plan, store_fp_put). find: the plan of (cid, callsign) if it is within its relink
  * window, into out; 0, or nonzero if there is none. touch: its activity is
  * now (session: attached to it; 0: its session ended). NULL put: plans live
  * as long as their session. */
 typedef struct {
     void *ctx;
     int (*put)(void *ctx, int cid, const char *callsign, const char *plan, unsigned long long session,
-               long long now);
+               long long now, long long changed_ms);
     int (*find)(void *ctx, int cid, const char *callsign, long long now, char *out, size_t cap);
     int (*touch)(void *ctx, int cid, const char *callsign, unsigned long long session, long long now);
     long long refresh_ms; /* an attached plan's activity is written again this often (0: not) */

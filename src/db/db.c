@@ -129,6 +129,11 @@ static const char *const migrations[] = {
     "ALTER TABLE flight_plans_new RENAME TO flight_plans;"
     "CREATE INDEX flight_plans_cid ON flight_plans(cid, active_at);"
     "CREATE INDEX flight_plans_active ON flight_plans(active_at);",
+    /* 7: plan writes are ordered by when the plan was changed (unix ms):
+     * a late write of an older change is refused. Existing rows count from
+     * their last update. */
+    "ALTER TABLE flight_plans ADD COLUMN changed_ms INTEGER NOT NULL DEFAULT 0;"
+    "UPDATE flight_plans SET changed_ms = updated_at * 1000;",
 };
 
 typedef char migrations_match_version[(sizeof migrations / sizeof migrations[0]) == DB_SCHEMA_VERSION ? 1 : -1];
@@ -794,7 +799,7 @@ static int sq_token_count(store *s, int cid, int *out)
 
 /* ---- flight plans ---- */
 
-#define FP_COLS "id, cid, session_id, callsign, revision, plan, filed_at, updated_at, active_at"
+#define FP_COLS "id, cid, session_id, callsign, revision, plan, filed_at, updated_at, active_at, changed_ms"
 
 static void read_fp(sqlite3_stmt *st, store_flightplan *fp)
 {
@@ -808,6 +813,7 @@ static void read_fp(sqlite3_stmt *st, store_flightplan *fp)
     fp->filed_at = sqlite3_column_int64(st, 6);
     fp->updated_at = sqlite3_column_int64(st, 7);
     fp->active_at = sqlite3_column_int64(st, 8);
+    fp->changed_ms = sqlite3_column_int64(st, 9);
 }
 
 /* Lock held. */
@@ -827,21 +833,30 @@ static int fp_get_locked(db *d, int cid, const char *callsign, store_flightplan 
 static int sq_fp_put(store *s, store_flightplan *fp, long long now)
 {
     db *d = D(s);
+    store_flightplan cur;
     int rc;
     LOCK(d);
     if (sp_begin(d) != 0) {
         UNLOCK(d);
         return -1;
     }
-    rc = done_changed(d, q(d,
-                           "UPDATE flight_plans SET session_id = ?, plan = ?, revision = revision + 1, "
-                           "updated_at = ?, active_at = ? WHERE cid = ? AND callsign = ?",
-                           "ItIIit", fp->session_id, fp->plan, now, now, fp->cid, fp->callsign));
-    if (rc == STORE_NOT_FOUND)
+    rc = fp_get_locked(d, fp->cid, fp->callsign, &cur);
+    if (rc == 0 && cur.changed_ms > fp->changed_ms) {
+        *fp = cur; /* a newer change is stored */
+        rc = sp_end(d, STORE_CONFLICT);
+        UNLOCK(d);
+        return rc;
+    }
+    if (rc == 0)
+        rc = done(d, q(d,
+                       "UPDATE flight_plans SET session_id = ?, plan = ?, revision = revision + 1, "
+                       "updated_at = ?, active_at = ?, changed_ms = ? WHERE cid = ? AND callsign = ?",
+                       "ItIIIit", fp->session_id, fp->plan, now, now, fp->changed_ms, fp->cid, fp->callsign));
+    else if (rc == STORE_NOT_FOUND)
         rc = done(d, q(d,
                        "INSERT INTO flight_plans (cid, session_id, callsign, revision, plan, filed_at, updated_at, "
-                       "active_at) VALUES (?, ?, ?, 1, ?, ?, ?, ?)",
-                       "iIttIII", fp->cid, fp->session_id, fp->callsign, fp->plan, now, now, now));
+                       "active_at, changed_ms) VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?)",
+                       "iIttIIII", fp->cid, fp->session_id, fp->callsign, fp->plan, now, now, now, fp->changed_ms));
     if (rc == 0)
         rc = fp_get_locked(d, fp->cid, fp->callsign, fp) == 0 ? 0 : -1;
     rc = sp_end(d, rc);

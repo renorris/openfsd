@@ -333,8 +333,9 @@ static int r_fp_put(store *s, store_flightplan *fp, long long now)
     rsm_put_i64(&op, fp->filed_at);
     rsm_put_i64(&op, fp->updated_at);
     rsm_put_i64(&op, now);
+    rsm_put_i64(&op, fp->changed_ms);
     rc = write_op(s, &op, &res, &rd);
-    if (rc == 0) {
+    if (rc == 0 || rc == STORE_CONFLICT) { /* the row written, or the newer one kept */
         store_flightplan x;
         rsm_dec_fp(&rd, &x);
         if (rd.err)

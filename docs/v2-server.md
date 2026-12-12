@@ -215,6 +215,12 @@ later the same day, gets the plan back without filing again.
   and a login with that callsign within the window attaches the stored plan and sends controllers
   its `$FP` after the `#AP`. Their store writes are limited the same way (1 a second, burst 10)
   but never refused: the latest is written once the limit allows, and at logoff.
+- **Ordering.** Each filing and amendment is stamped with the time it was made (unix ms on the
+  server that took it), and the store keeps the newest: a write that arrives late, such as one
+  queued on an edge that lost the core while the pilot moved on and filed again elsewhere, never
+  replaces a newer plan. The newest change wins whoever made it, so an amendment of the plan a
+  session still has replaces a plan prefiled for that label meanwhile, and the other way round.
+  Servers' clocks must agree to well within the few seconds a session takes to move.
 - **Expiry.** Plans whose last activity is older than the window are deleted every hour (by the
   core on an edge-and-core network). Until then they are simply not attached.
 

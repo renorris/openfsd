@@ -248,13 +248,6 @@ static ctl_pending *pending_new(ctl_edge *e, int kind, uint32_t timeout_ms)
 /* Keep the request (sent now if the core is there, else at registration). */
 static void pending_send(ctl_edge *e, ctl_pending *p)
 {
-    if (p->has_age && p->len >= 4) {
-        uint32_t age = ctl_now_ms(e->c) - p->up_ms;
-        p->msg[p->len - 4] = (uint8_t)(age >> 24);
-        p->msg[p->len - 3] = (uint8_t)(age >> 16);
-        p->msg[p->len - 2] = (uint8_t)(age >> 8);
-        p->msg[p->len - 1] = (uint8_t)age;
-    }
     (void)link_send(e->core, p->msg, p->len);
 }
 
@@ -516,18 +509,9 @@ static void h_login(void *ud, const v2srv_login_req *req, v2srv_login_done done,
     crypto_wipe_mem(b->p, b->cap < 4096u ? b->cap : 4096u);
 }
 
-/* Plan writes carry how long the writing copy of the session has been
- * online here, so the core can tell an old edge's late write from a newer
- * one's. */
-static void writer_age(ctl_edge *e, ctl_pending *p, buf *b, uint64_t session)
-{
-    uint32_t up = ctl_now_ms(e->c);
-    (void)ctl_map_get(&e->up_at, session, &up);
-    p->has_age = 1;
-    p->up_ms = up;
-    cw_u32(b, 0);
-}
-
+/* Plan writes wait here while the core is away and go in order. A write
+ * that arrives late (after the session filed again elsewhere) carries the
+ * time of its change, and the store keeps the newer one. */
 static void h_fp_put(void *ud, const store_flightplan *fp)
 {
     ctl_edge *e = ((ctl *)ud)->edge;
@@ -539,7 +523,6 @@ static void h_fp_put(void *ud, const store_flightplan *fp)
     cw_u8(b, CT_FP_PUT);
     cw_u32(b, p->req);
     ctl_put_fp(b, fp);
-    writer_age(e, p, b, (uint64_t)fp->session_id);
     pending_commit(e, p, b);
 }
 
@@ -556,7 +539,6 @@ static void h_fp_touch(void *ud, int cid, const char *label, long long session)
     cw_u32(b, (uint32_t)cid);
     cw_str(b, label);
     cw_i64(b, session);
-    writer_age(e, p, b, (uint64_t)session);
     pending_commit(e, p, b);
 }
 
@@ -863,9 +845,9 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
     vc->authority.release = h_release;
     vc->held = h_held;
     vc->held_ud = e->c;
-    /* Plans too: the core orders writes from every copy of a session, this
-     * node's own included (a copy here must not overwrite a newer plan that
-     * an edge it left sends late, nor the other way round). */
+    /* Plans too: every copy of a session writes through the core, this
+     * node's own included, in the order the core gets them; the store keeps
+     * the newest change (store_fp_put). */
     vc->hooks.fp_put = h_fp_put;
     vc->hooks.fp_touch = h_fp_touch;
     vc->hooks.fp_get = h_fp_get;

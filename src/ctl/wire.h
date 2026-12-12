@@ -59,8 +59,8 @@ enum {
     CT_CLAIM = 5,      /* u32 req, sector want, i64 now_ms, i64 takeover */
     CT_RELEASE = 6,    /* u32 req, str name, i64 session (answered by CLAIM_R) */
     CT_HELD = 7,       /* u32 req, i64 session, i64 now_ms */
-    CT_FP_PUT = 8,     /* u32 req, flight plan, u32 writer age ms (how long its session copy is online) */
-    CT_FP_TOUCH = 9,   /* u32 req, i32 cid, str label, i64 session, u32 writer age ms: store_fp_touch */
+    CT_FP_PUT = 8,     /* u32 req, flight plan (as in CT_FP_R): store_fp_put, ordered by changed_ms */
+    CT_FP_TOUCH = 9,   /* u32 req, i32 cid, str label, i64 session: store_fp_touch */
     CT_FP_GET = 10,    /* u32 req, i32 cid, str label: the stored plan of (cid, label) */
     CT_SUBS = 11,      /* u8 reset, u16 n, n x (u16 cell, u8 on) */
     CT_LOAD = 12,      /* u32 sessions, u32 max_sessions, u32 rx_pps, u8 flags, u32 peers_up; also the lease heartbeat */
@@ -84,7 +84,8 @@ enum {
     CT_CLAIM_R = 38,   /* u32 req, i32 rc, sector row */
     CT_HELD_R = 39,    /* u32 req, u8 n, n x sector row */
     CT_FP_R = 40,      /* u32 req, i32 rc, flight plan (i64 id, u32 cid, i64 session, str callsign,
-                          u32 revision, str plan, i64 filed_at, i64 updated_at, i64 active_at) */
+                          u32 revision, str plan, i64 filed_at, i64 updated_at, i64 active_at,
+                          i64 changed_ms) */
     CT_SEARCH_R = 41,  /* u32 req, u8 n, n x (u64 id, u8 kind, str label, u16 edge, u8 has_pos, u32 lat, u32 lon) */
     CT_KILL = 42,      /* u64 session, str reason: close it (ban, supervisor) */
     CT_NOT_LEADER = 43,/* str link of the leader, or empty: try another core */

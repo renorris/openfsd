@@ -3,11 +3,13 @@
 
 #include <string.h>
 
-static int put(void *ctx, int cid, const char *callsign, const char *plan, unsigned long long session, long long now)
+static int put(void *ctx, int cid, const char *callsign, const char *plan, unsigned long long session, long long now,
+               long long changed_ms)
 {
     app_plans *p = ctx;
     store_flightplan fp;
     size_t n = strlen(plan), k = strlen(callsign);
+    int rc;
     if (n >= sizeof fp.plan || k >= sizeof fp.callsign)
         return -1;
     memset(&fp, 0, sizeof fp);
@@ -15,7 +17,9 @@ static int put(void *ctx, int cid, const char *callsign, const char *plan, unsig
     fp.session_id = (long long)session;
     memcpy(fp.callsign, callsign, k + 1u);
     memcpy(fp.plan, plan, n + 1u);
-    return store_fp_put(p->d, &fp, now);
+    fp.changed_ms = changed_ms;
+    rc = store_fp_put(p->d, &fp, now);
+    return rc == STORE_CONFLICT ? 0 : rc; /* a newer change is kept: nothing to do */
 }
 
 static int find(void *ctx, int cid, const char *callsign, long long now, char *out, size_t cap)

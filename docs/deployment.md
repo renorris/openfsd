@@ -190,9 +190,9 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
 - **Flight plans** are kept by the core's store under the pilot's account and label
   ([flight plans](v2-server.md#flight-plans)). An edge writes them (filing, amendments, and the
   activity of attached plans) and looks one up (at a login, a resume or a label change) through
-  the core. Each write carries how long the writer's copy of the session has been online. The core
-  refuses a write from an older copy than the last writer, so a queued write from an edge the
-  session has left cannot overwrite a newer plan. A pilot whose edge dies gets its plan back on
+  the core. Writes wait at the edge while the core is away. Each carries the time its change was
+  made, and the store keeps the newest change, so a write queued on an edge the session has left,
+  delivered late, cannot overwrite a plan filed since. A pilot whose edge dies gets its plan back on
   the edge it reconnects to. The core deletes expired plans; give it and every edge the same
   `--flight-plan-relink`. Prefiling (`/api/v1/flightplans`) works on the core's web interface;
   an edge's answers `404`.
