@@ -219,7 +219,7 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x36 | [POINTOUT](#0x36-pointout) | both | Point a target out to another controller. |
 | 0x37 | [ATC_DATA](#0x37-atc_data) | both | Shared ATC state about a target (tracking, labels, estimates) and controller-to-controller signals. |
 | 0x38 | [SQUAWK_ASSIGN](#0x38-squawk_assign) | both | Ask a pilot client to set its transponder code. |
-| 0x40 | [FLIGHT_PLAN](#0x40-flight_plan) | both | File, amend, or deliver a flight plan. Stored by the server against the subject's account and session. |
+| 0x40 | [FLIGHT_PLAN](#0x40-flight_plan) | both | File, amend, or deliver a flight plan. The server stores it against the subject's account and label, and attaches it again (filed anew to controllers) when that account comes online with that label within the relink window. |
 | 0x41 | [FLIGHT_PLAN_QUERY](#0x41-flight_plan_query) | C→S | Ask the server for a session's flight plan. |
 | 0x48 | [METAR_REQUEST](#0x48-metar_request) | C→S | Ask for a METAR. |
 | 0x49 | [METAR](#0x49-metar) | S→C | A METAR for this client. |
@@ -860,7 +860,7 @@ hex 38 00 01 3d 47 6d 2f 32 5d 00 02 82 1c 3c 50 5c a1 08 fa 01
 
 ### 0x40 FLIGHT_PLAN
 
-File, amend, or deliver a flight plan. Stored by the server against the subject's account and session. Direction: both.
+File, amend, or deliver a flight plan. The server stores it against the subject's account and label, and attaches it again (filed anew to controllers) when that account comes online with that label within the relink window. Direction: both.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|

@@ -667,7 +667,7 @@ static void test_plans_sectors(void)
     run_for(&h, 1 * SEC);
     T_EQ_INT(x->fps, 1); /* relayed to controllers */
     T_EQ_STR(x->fp_route, "CPT UL9 STU");
-    T_EQ_INT(store_fp_get(h.db, (long long)p->session, &fp), 0);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
     T_ASSERT(strstr(fp.plan, "CPT UL9 STU") != NULL);
     T_EQ_INT(fp.cid, 1004);
     query_plan(y, p->session);
@@ -765,7 +765,7 @@ static void test_write_rate(void)
     T_EQ_INT(y->fps - fps0, 10); /* V2S_WRITE_BURST */
     T_EQ_INT(count_errors(x, V2_EC_RATE_LIMITED), 4);
     T_ASSERT(v2c_online(x->c));
-    T_EQ_INT(store_fp_get(h.db, (long long)p->session, &fp), 0);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
     T_ASSERT(strstr(fp.plan, "CPT UL9 STU 9") != NULL);
     /* a claim is a write too: refused while the bucket is empty */
     claim(x, "EGLL_TWR");
@@ -793,6 +793,108 @@ static void test_write_rate(void)
     v2srv_get_stats(h.v, &st);
     T_EQ_INT((long long)st.abuse_closes, 1);
     T_ASSERT(v2c_online(p->c) && v2c_online(y->c));
+    h_free(&h);
+}
+
+static void set_label(tcl *t, const char *label)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_LABEL_SET);
+    m.u.label_set.label = slice_cstr(label);
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+static void prefile(h2 *h, int cid, const char *label, const char *route, long long at_s)
+{
+    store_flightplan fp;
+    memset(&fp, 0, sizeof fp);
+    fp.cid = cid;
+    snprintf(fp.callsign, sizeof fp.callsign, "%s", label);
+    snprintf(fp.plan, sizeof fp.plan, "I:H/B744/L:480:EGLL:1200::FL350:KJFK:7::9::KBOS:/V/:%s", route);
+    T_EQ_INT(store_fp_put(h->db, &fp, at_s), 0);
+}
+
+static void test_plan_relink(void)
+{
+    h2 h;
+    tcl *p, *p2, *other, *old, *x;
+    store_flightplan fp;
+    v2srv_stats st;
+    long long now_s;
+    int fx;
+    T_CASE("v2srv flight plans relink to the account's next session with the label");
+    h_init(&h, 21);
+    p = h_client(&h, 1004, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    x = h_client(&h, 1005, "pw", "EGLL_TWR", V2_ROLE_ATC, 4);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p->online && x->online);
+    file_plan(p, "CPT UL9 STU");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->fps, 1);
+    /* an orderly logoff keeps the plan stored; its window starts now */
+    v2c_stop(p->c, sim_node_now(p->n));
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
+    T_EQ_INT(fp.active_at, fake_unix(&h) / 1000 - 2);
+    p2 = h_client(&h, 1004, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p2->online);
+    T_EQ_INT(x->fps, 2); /* announced as if just filed */
+    T_EQ_STR(x->fp_route, "CPT UL9 STU");
+    T_EQ_INT(p2->fps, 1); /* and delivered to the pilot itself */
+    T_EQ_STR(p2->fp_route, "CPT UL9 STU");
+    x->fp_route[0] = '\0';
+    query_plan(x, p2->session);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(x->fp_route, "CPT UL9 STU");
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
+    T_EQ_INT(fp.session_id, (long long)p2->session); /* attached to the new session */
+
+    T_CASE("v2srv flight plans: another account's label is not its plan");
+    other = h_client(&h, 1006, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(other->online);
+    T_EQ_INT(other->fps, 0);
+    T_EQ_INT(x->fps, 3); /* the query answer only */
+
+    T_CASE("v2srv flight plans: LABEL_SET takes the new label's plan, or none");
+    set_label(p2, "BAW2");
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(v2c_label(p2->c), "BAW2");
+    query_plan(x, p2->session);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(x, V2_EC_NO_FLIGHT_PLAN), 1);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0); /* still stored under the old label */
+    /* prefiled (as the web API does) for a label: it links when the pilot takes it */
+    now_s = fake_unix(&h) / 1000;
+    prefile(&h, 1004, "BAW3", "DVR UL9 KONAN", now_s);
+    run_for(&h, 5 * SEC);
+    fx = x->fps;
+    set_label(p2, "BAW3");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->fps, fx + 1);
+    T_EQ_STR(x->fp_route, "DVR UL9 KONAN");
+    T_EQ_STR(p2->fp_route, "DVR UL9 KONAN");
+    /* back to BAW1 within the window: its plan comes back */
+    run_for(&h, 5 * SEC);
+    set_label(p2, "BAW1");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->fps, fx + 2);
+    T_EQ_STR(x->fp_route, "CPT UL9 STU");
+
+    T_CASE("v2srv flight plans: past the relink window, no plan; housekeeping purges it");
+    prefile(&h, 1007, "OLD1", "OLD ROUTE", now_s - 86401);
+    old = h_client(&h, 1007, "pw", "OLD1", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(old->online);
+    T_EQ_INT(old->fps, 0);
+    T_EQ_INT(store_fp_get(h.db, 1007, "OLD1", &fp), 0);
+    h.unix_ms += 3601000LL; /* the next hourly purge */
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(store_fp_get(h.db, 1007, "OLD1", &fp), STORE_NOT_FOUND);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW3", &fp), 0); /* inside the window: kept */
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.fp_relinked, 3);
     h_free(&h);
 }
 
@@ -1471,6 +1573,137 @@ static void test_fsd_interop(void)
     loop_free(f.e.l);
 }
 
+/* A plaintext controller amends a v2 pilot's plan: relayed as before, and
+ * the pilot's session keeps and stores the amended plan under its account
+ * and label. */
+static void test_fsd_amend_v2(void)
+{
+    fx f;
+    fsd_config fc;
+    v2srv_config vc;
+    tclient atc;
+    noise_keypair key;
+    store *db;
+    store_flightplan fp;
+    v2c *a;
+    char line[512];
+    uint8_t priv[32];
+    long long until;
+    int i, ok;
+    T_CASE("v2srv: a plaintext controller's amendment of a v2 pilot's plan is stored");
+    memset(&f, 0, sizeof f);
+    db = store_open(":memory:");
+    T_ASSERT(db != NULL);
+    if (db == NULL)
+        return;
+    for (i = 1000; i <= 1001; i++) {
+        store_user u;
+        memset(&u, 0, sizeof u);
+        u.cid = i;
+        memcpy(u.first_name, "User", 5);
+        memcpy(u.password_hash, "x", 2);
+        u.network_rating = 5;
+        T_EQ_INT(store_user_create(db, &u), 0);
+    }
+    env_config(&fc);
+    T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
+    memset(priv, 3, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = fc.auth;
+    vc.db = db;
+    vc.build_threads = 1;
+    f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
+    T_ASSERT(f.v != NULL);
+    if (f.v == NULL) {
+        env_stop(&f.e);
+        store_close(db);
+        return;
+    }
+    login_atc(&f.e, &atc, "LON_CTR", 1000, 5);
+    pump(&f.e, 5);
+    tc_send(&f.e, &atc, "%LON_CTR:28550:6:100:5:51.47000:-0.45000:0");
+    a = fx_client(&f, "BAW9", 1001);
+    f.t[0].c = a;
+    T_ASSERT(fx_wait_online(&f, 1));
+    T_ASSERT(fx_expect(&f, &atc, "#APBAW9:", line, sizeof line) == 0);
+    file_plan(&f.t[0], "DCT");
+    T_ASSERT(fx_expect(&f, &atc, "$FPBAW9:*A:I:H/B744/L:480:EGLL:1200:", line, sizeof line) == 0);
+    tc_send(&f.e, &atc, "$AMLON_CTR:SERVER:BAW9:I:H/B744/L:480:EGLL:1200:0:FL370:KJFK:7:0:9:0:KBOS:/V/:NEWROUTE");
+    until = loop_now_ms() + FX_WAIT_MS;
+    ok = 0;
+    while (!ok && loop_now_ms() < until) {
+        fx_pump(&f, 1);
+        ok = store_fp_get(db, 1001, "BAW9", &fp) == 0 && strstr(fp.plan, "NEWROUTE") != NULL;
+    }
+    T_ASSERT(ok);
+    T_ASSERT(ok && fp.revision == 2 && strstr(fp.plan, "FL370") != NULL);
+    /* A v2 controller's amendment is stored once by the v2 server (FSD
+     * relays it to plaintext controllers without storing it again). */
+    {
+        v2c_config cc;
+        v2c *x;
+        v2_msg m;
+        tcl *t = &f.t[f.nc];
+        memset(t, 0, sizeof *t);
+        v2c_config_defaults(&cc);
+        T_EQ_INT(v2c_config_link(&cc, v2srv_join_link(f.v)), 0);
+        cc.cid = 1000;
+        cc.secret = "pw";
+        cc.label = "LON_S_CTR";
+        cc.role = V2_ROLE_ATC;
+        cc.rating = 5;
+        cc.on_event = on_cev;
+        cc.ud = t;
+        x = v2c_new(&cc, tp_driver_now());
+        T_ASSERT(x != NULL);
+        if (x != NULL) {
+            t->c = x;
+            T_EQ_INT(v2c_attach(x, f.e.l), 0);
+            T_EQ_INT(v2c_start(x, tp_driver_now()), 0);
+            f.c[f.nc++] = x;
+            T_ASSERT(fx_wait_online(&f, 2));
+            v2_msg_init(&m, V2_MSG_ATC_CONFIG); /* a working controller to FSD */
+            m.u.atc_config.facility = 6;
+            m.u.atc_config.range_nm = 100;
+            m.u.atc_config.nfreq = 1;
+            m.u.atc_config.freq_khz[0] = 128050;
+            T_EQ_INT(v2c_send(x, &m), 0);
+            fx_pump(&f, 10);
+            v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+            m.u.fp.op = V2_FP_AMEND;
+            m.u.fp.subject = v2c_session(a);
+            m.u.fp.to.kind = V2_DEST_ALL_ATC;
+            m.u.fp.plan.rules = slice_cstr("I");
+            m.u.fp.plan.dep = slice_cstr("EGLL");
+            m.u.fp.plan.dest = slice_cstr("KJFK");
+            m.u.fp.plan.route = slice_cstr("V2ROUTE");
+            T_EQ_INT(v2c_send(x, &m), 0);
+            T_ASSERT(fx_expect(&f, &atc, "$AMLON_S_CTR:*A:BAW9:", line, sizeof line) == 0);
+            until = loop_now_ms() + FX_WAIT_MS;
+            ok = 0;
+            while (!ok && loop_now_ms() < until) {
+                fx_pump(&f, 1);
+                ok = store_fp_get(db, 1001, "BAW9", &fp) == 0 && strstr(fp.plan, "V2ROUTE") != NULL;
+            }
+            fx_pump(&f, 20);
+            T_ASSERT(store_fp_get(db, 1001, "BAW9", &fp) == 0 && strstr(fp.plan, "V2ROUTE") != NULL);
+            T_EQ_INT((int)fp.revision, 3);
+        }
+    }
+    tc_close(&atc);
+    for (i = 0; i < f.nc; i++)
+        v2c_free(f.c[i]);
+    f.nc = 0;
+    workers_stop(f.e.w);
+    v2srv_stop(f.v);
+    fsd_server_stop(f.e.srv);
+    loop_free(f.e.l);
+    store_close(db);
+}
+
 /* V2SRV_TEST=name runs one case (debugging). */
 static void run_case(const char *name, void (*fn)(void))
 {
@@ -1492,11 +1725,13 @@ void suite_v2srv(void)
     run_case("plans", test_plans_sectors);
     run_case("kill", test_kill_rate);
     run_case("writes", test_write_rate);
+    run_case("relink", test_plan_relink);
     run_case("devkeys", test_devkeys_per_account);
     run_case("busy", test_busy);
     run_case("limits", test_session_limits);
     run_case("restart", test_restart);
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
+    run_case("fsd_amend", test_fsd_amend_v2);
     log_set_level(LOG_INFO);
 }

@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "core/json.h"
+#include "v2/msg.h"
 #include "web/internal.h"
 
 #define MAX_TOKS 256
@@ -649,6 +650,164 @@ static void tokens_delete_work(wreq *q)
     q->status = 200;
 }
 
+/* ---- flight plans (own, by callsign) ---- */
+
+static int plans_enabled(wreq *q)
+{
+    if (q->w->dep.fp_relink_s <= 0) {
+        fail(q, 404, "flight plans are kept by the core; prefile there");
+        return 0;
+    }
+    return 1;
+}
+
+static void put_plan(wreq *q, const store_flightplan *fp)
+{
+    buf *b = &q->out;
+    char text[2 * STORE_PLAN_MAX + WEB_PLAN_FIELDS];
+    const char *f[WEB_PLAN_FIELDS];
+    int i, ok = web_plan_fields(fp->callsign, fp->plan, text, sizeof text, f) == 0;
+    buf_puts(b, "{\"callsign\":");
+    json_put_string(b, fp->callsign);
+    for (i = 0; i < WEB_PLAN_FIELDS; i++) {
+        buf_puts(b, ",\"");
+        buf_puts(b, web_plan_names[i]);
+        buf_puts(b, "\":");
+        json_put_string(b, ok ? f[i] : "");
+    }
+    buf_puts(b, ",\"revision\":");
+    buf_put_i64(b, fp->revision);
+    buf_puts(b, ",\"filed_at\":\"");
+    put_rfc3339(b, fp->filed_at);
+    buf_puts(b, "\",\"updated_at\":\"");
+    put_rfc3339(b, fp->updated_at);
+    buf_puts(b, "\",\"relink_until\":\"");
+    put_rfc3339(b, fp->active_at + q->w->dep.fp_relink_s);
+    buf_puts(b, "\"}");
+}
+
+static void plans_list_work(wreq *q)
+{
+    int i;
+    if (!require(q, FSD_RATING_OBSERVER) || !plans_enabled(q))
+        return;
+    if (web_plans_load(q) != 0) {
+        fail(q, 500, "internal server error");
+        return;
+    }
+    buf_puts(&q->out, "{\"flightplans\":[");
+    for (i = 0; i < q->n; i++) {
+        if (i)
+            buf_putc(&q->out, ',');
+        put_plan(q, &q->fps[i]);
+    }
+    buf_puts(&q->out, "]}");
+    q->status = 200;
+}
+
+static void plan_get_work(wreq *q)
+{
+    if (!require(q, FSD_RATING_OBSERVER) || !plans_enabled(q))
+        return;
+    if (store_fp_find(q->w->dep.d, q->v.u.cid, q->str2, now_unix() - q->w->dep.fp_relink_s, &q->fps[0]) != 0) {
+        fail(q, 404, "not found");
+        return;
+    }
+    put_plan(q, &q->fps[0]);
+    q->status = 200;
+}
+
+static void plan_post_work(wreq *q)
+{
+    json_tok t[MAX_TOKS];
+    char vals[WEB_PLAN_FIELDS][STORE_PLAN_MAX];
+    const char *f[WEB_PLAN_FIELDS], *why = NULL;
+    store_flightplan fp;
+    int i, have = 0, rc;
+    if (!require(q, FSD_RATING_OBSERVER) || !plans_enabled(q) || parse_body(q, t) != 0)
+        return;
+    memset(&fp, 0, sizeof fp);
+    if (get_str(t, "callsign", fp.callsign, sizeof fp.callsign) != 0) {
+        fail(q, 400, "callsign must be 2-10 of A-Z, 0-9, - and _");
+        return;
+    }
+    for (i = 0; fp.callsign[i]; i++)
+        if (fp.callsign[i] >= 'a' && fp.callsign[i] <= 'z')
+            fp.callsign[i] = (char)(fp.callsign[i] - 'a' + 'A');
+    for (i = 0; i < WEB_PLAN_FIELDS; i++) {
+        rc = get_str(t, web_plan_names[i], vals[i], sizeof vals[i]);
+        if (rc < 0) {
+            fail(q, 400, "a flight plan field is not a string or is too long");
+            return;
+        }
+        if (rc > 0)
+            vals[i][0] = '\0';
+        f[i] = vals[i];
+    }
+    if (web_plan_compose(fp.callsign, f, fp.plan, sizeof fp.plan, &why) != 0) {
+        fail(q, 400, why);
+        return;
+    }
+    if (web_plans_load(q) != 0) {
+        fail(q, 500, "internal server error");
+        return;
+    }
+    for (i = 0; i < q->n; i++)
+        have |= strcmp(q->fps[i].callsign, fp.callsign) == 0;
+    if (!have && q->n >= WEB_PLANS_PER_ACCOUNT) {
+        fail(q, 409, "flight plan limit reached; delete one first");
+        return;
+    }
+    fp.cid = q->v.u.cid;
+    if (store_fp_put(q->w->dep.d, &fp, now_unix()) != 0 || store_fp_get(q->w->dep.d, fp.cid, fp.callsign, &fp) != 0) {
+        fail(q, 500, "internal server error");
+        return;
+    }
+    put_plan(q, &fp);
+    q->status = have ? 200 : 201;
+}
+
+static void plan_delete_work(wreq *q)
+{
+    if (!require(q, FSD_RATING_OBSERVER) || !plans_enabled(q))
+        return;
+    if (store_fp_delete(q->w->dep.d, q->v.u.cid, q->str2) != 0) {
+        fail(q, 404, "not found");
+        return;
+    }
+    q->status = 200;
+}
+
+/* /api/v1/flightplans/{callsign}: the callsign into q->str2. */
+static int plan_path(slice p, char *out, size_t cap)
+{
+    static const char prefix[] = "/api/v1/flightplans/";
+    size_t i;
+    if (!slice_has_prefix(p, prefix))
+        return -1;
+    p = slice_drop(p, sizeof prefix - 1u);
+    if (p.n == 0 || p.n >= cap || p.n >= STORE_CALLSIGN_MAX)
+        return -1;
+    for (i = 0; i < p.n; i++) {
+        char c = p.p[i];
+        if (c >= 'a' && c <= 'z')
+            c = (char)(c - 'a' + 'A');
+        out[i] = c;
+    }
+    out[p.n] = '\0';
+    return v2_label_valid(slice_make(out, p.n)) ? 0 : -1;
+}
+
+static int start_plan(web *w, http_req *r, wreq_fn work, const char *cs)
+{
+    wreq *q = wreq_new(w, r, work, api_finish);
+    if (q) {
+        memcpy(q->str2, cs, strlen(cs) + 1);
+        wreq_submit(q);
+    }
+    return 1;
+}
+
 /* ---- FSD connection control (loop side does the work) ---- */
 
 static void fsdconn_work(wreq *q)
@@ -760,6 +919,21 @@ int api_route(web *w, http_req *r)
         return start(w, r, tokens_create_work, api_finish, 0);
     if (slice_eq_cstr(m, "DELETE") && path_param_int(p, "/api/v1/tokens/", &id) == 0)
         return start(w, r, tokens_delete_work, api_finish, id);
+    if (get && slice_eq_cstr(p, "/api/v1/flightplans"))
+        return start(w, r, plans_list_work, api_finish, 0);
+    if (post && slice_eq_cstr(p, "/api/v1/flightplans"))
+        return start(w, r, plan_post_work, api_finish, 0);
+    if (slice_has_prefix(p, "/api/v1/flightplans/")) {
+        char cs[STORE_CALLSIGN_MAX];
+        if (plan_path(p, cs, sizeof cs) != 0) {
+            respond_api_error(r, 404, "not found");
+            return 1;
+        }
+        if (get)
+            return start_plan(w, r, plan_get_work, cs);
+        if (slice_eq_cstr(m, "DELETE"))
+            return start_plan(w, r, plan_delete_work, cs);
+    }
     if (post && slice_eq_cstr(p, "/api/v1/fsdconn/kickuser"))
         return start(w, r, fsdconn_work, kick_finish, 0);
     if (post && slice_eq_cstr(p, "/api/v1/fsdconn/message"))

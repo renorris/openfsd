@@ -49,6 +49,12 @@ void v2s_submit(v2srv *v, v2s_job *j)
 
 static void free_done(v2s_job *j) { free(j); }
 
+static void fp_purged(v2s_job *j)
+{
+    j->v->fp_purging = 0;
+    free(j);
+}
+
 long long v2s_unix_ms(const v2srv *v)
 {
     if (v->cfg.unix_ms)
@@ -617,65 +623,153 @@ void v2s_sectors_expire(v2srv *v)
 
 /* ---- flight plans ----------------------------------------------------------------------- */
 
+/* Plans are kept by account and label (store_flightplan): one per
+ * (cid, label). A pilot session that goes online, resumes or takes a new
+ * label gets the stored plan of its account and label if that plan was
+ * active within cfg.fp_relink_s, and it is announced to controllers as if
+ * just filed. While attached, the plan's activity is refreshed every
+ * FP_TOUCH_MS (so a session that ended without notice, in a crash, still
+ * relinks for most of the window); when the session ends or changes
+ * label, its plan's window starts again from then. */
+
 typedef struct {
     v2s_job j;
     store *db;
     store_flightplan fp;
-    long long now;
-    int op; /* 0 put, 1 delete, 2 get */
+    long long now, since; /* unix s */
+    int op;               /* FP_PUT, FP_TOUCH, FP_FIND, FP_PURGE */
     int rc;
     uint64_t session;
+    uint32_t seq;         /* the session's fp_seq when asked */
 } fp_job;
+
+enum { FP_PUT, FP_TOUCH, FP_FIND, FP_PURGE };
+
+static long long relink_s(const v2srv *v) { return v->cfg.fp_relink_s ? (long long)v->cfg.fp_relink_s : 86400; }
+
+long long v2s_fp_touch_ms(const v2srv *v)
+{
+    long long ms = relink_s(v) * 1000 / 8;
+    return ms < 60000 ? 60000 : ms > 3 * 3600000LL ? 3 * 3600000LL : ms;
+}
 
 static void fp_run(v2s_job *vj)
 {
     fp_job *f = (fp_job *)vj;
-    if (f->op == 0) {
+    switch (f->op) {
+    case FP_PUT:
         f->rc = store_fp_put(f->db, &f->fp, f->now);
         if (f->rc != 0)
-            log_warn("v2: storing the flight plan of %016llx (cid %d) failed", (unsigned long long)f->fp.session_id,
-                     f->fp.cid);
+            log_warn("v2: storing the flight plan of %s (cid %d) failed", f->fp.callsign, f->fp.cid);
+        break;
+    case FP_TOUCH:
+        f->rc = store_fp_touch(f->db, f->fp.cid, f->fp.callsign, f->fp.session_id, f->now);
+        break;
+    case FP_FIND:
+        f->rc = store_fp_find(f->db, f->fp.cid, f->fp.callsign, f->since, &f->fp);
+        break;
+    default:
+        f->rc = store_fp_purge(f->db, f->since);
+        if (f->rc != 0)
+            log_warn("v2: purging expired flight plans failed");
+        break;
     }
-    else if (f->op == 1)
-        f->rc = store_fp_delete(f->db, f->fp.session_id);
-    else
-        f->rc = store_fp_get(f->db, f->fp.session_id, &f->fp);
 }
 
-/* A plan read back on resume: $FP fields -> FLIGHT_PLAN. */
-static void fp_got(v2s_job *vj)
+static fp_job *fp_job_new(v2s_sess *s, int op)
+{
+    fp_job *f = calloc(1, sizeof *f);
+    if (f == NULL)
+        return NULL;
+    f->db = v2s_db(s->srv);
+    f->op = op;
+    f->session = s->id;
+    f->seq = s->fp_seq;
+    f->fp.cid = s->cid;
+    f->fp.session_id = (long long)s->id;
+    v2s_strcpy(f->fp.callsign, sizeof f->fp.callsign, s->label);
+    f->now = v2s_unix_ms(s->srv) / 1000;
+    f->since = f->now - relink_s(s->srv);
+    f->j.run = fp_run;
+    f->j.done = free_done;
+    return f;
+}
+
+int v2s_fp_set_fields(v2s_sess *s, slice fields, uint32_t revision)
+{
+    /* Own buffers: this runs from FSD's handlers too, possibly while the
+     * server's line and message buffers are in use further up. */
+    v2_fsdmap map;
+    v2_resolver r;
+    v2_fsd_result res;
+    uint8_t *copy = NULL;
+    buf line, mb;
+    int rc = -1;
+    buf_init(&line, FSD_MAX_LINE + 64u);
+    buf_init(&mb, 2u * FSD_MAX_LINE + 64u);
+    buf_puts(&line, "$FP");
+    buf_puts(&line, s->peer ? fsd_peer_alias(s->peer) : s->label); /* what the resolver knows it by */
+    buf_puts(&line, ":*A:");
+    buf_put(&line, fields.p, fields.n);
+    v2s_resolver(s, &r);
+    v2_fsdmap_init(&map, &r, NULL);
+    if (line.err || v2_fsd_to_v2(&map, slice_make(line.p, line.len), &res) != V2_FSD_MSG ||
+        res.msg.type != V2_MSG_FLIGHT_PLAN)
+        goto out;
+    res.msg.u.fp.op = V2_FP_FILE;
+    res.msg.u.fp.subject = s->id;
+    res.msg.u.fp.from = s->id;
+    res.msg.u.fp.to.kind = V2_DEST_ALL_ATC;
+    res.msg.u.fp.revision = revision;
+    if (v2_msg_encode(&mb, &res.msg) != V2_MSG_OK || mb.err || (copy = malloc(mb.len)) == NULL)
+        goto out;
+    memcpy(copy, mb.p, mb.len);
+    free(s->fp);
+    s->fp = copy;
+    s->fp_len = mb.len;
+    s->fp_rev = revision;
+    rc = 0;
+out:
+    buf_free(&line);
+    buf_free(&mb);
+    return rc;
+}
+
+/* A stored plan for s (a lookup's answer): attached and announced. */
+static void fp_attach(v2srv *v, v2s_sess *s, const store_flightplan *fp)
+{
+    if (v2s_fp_set_fields(s, slice_cstr(fp->plan), fp->revision > 0 ? (uint32_t)fp->revision : 1u) != 0) {
+        log_warn("v2: the stored flight plan of %s (cid %d) does not parse; not relinked", s->label, s->cid);
+        return;
+    }
+    v->st.fp_relinked++;
+    log_info("v2: %s (%016llx, cid %d): flight plan relinked (revision %u)", s->label, (unsigned long long)s->id,
+             s->cid, (unsigned)s->fp_rev);
+    v2s_fp_announce(s);
+    v2s_fp_touch(s); /* attached: its window restarts, and it names this session */
+}
+
+static void fp_found(v2s_job *vj)
 {
     fp_job *f = (fp_job *)vj;
     v2srv *v = vj->v;
     v2s_sess *s = v2s_find(v, f->session);
-    if (f->rc == 0 && s != NULL && s->state == VS_ONLINE && s->fp == NULL && f->fp.cid == s->cid) {
-        v2_fsdmap map;
-        v2_resolver r;
-        v2_fsd_result res;
-        buf_reset(&v->lb);
-        buf_puts(&v->lb, "$FP");
-        buf_puts(&v->lb, s->peer ? fsd_peer_alias(s->peer) : s->label); /* what the resolver knows it by */
-        buf_puts(&v->lb, ":*A:");
-        buf_puts(&v->lb, f->fp.plan);
-        v2s_resolver(s, &r);
-        v2_fsdmap_init(&map, &r, NULL);
-        if (!v->lb.err && v2_fsd_to_v2(&map, slice_make(v->lb.p, v->lb.len), &res) == V2_FSD_MSG &&
-            res.msg.type == V2_MSG_FLIGHT_PLAN) {
-            res.msg.u.fp.subject = s->id;
-            res.msg.u.fp.from = s->id;
-            res.msg.u.fp.revision = (uint32_t)f->fp.revision;
-            buf_reset(&v->mb);
-            if (v2_msg_encode(&v->mb, &res.msg) == V2_MSG_OK && !v->mb.err) {
-                s->fp = malloc(v->mb.len);
-                if (s->fp != NULL) {
-                    memcpy(s->fp, v->mb.p, v->mb.len);
-                    s->fp_len = v->mb.len;
-                    s->fp_rev = (uint32_t)f->fp.revision;
-                }
-            }
-        }
-    }
+    /* Still the same question: online, the same label (no LABEL_SET since),
+     * and no plan filed meanwhile. */
+    if (f->rc == 0 && s != NULL && s->state == VS_ONLINE && s->fp == NULL && s->fp_seq == f->seq &&
+        f->fp.cid == s->cid && f->fp.active_at >= f->since)
+        fp_attach(v, s, &f->fp);
     free(f);
+}
+
+static void fp_hook_found(void *ctx, int rc, const store_flightplan *fp)
+{
+    fp_job *f = ctx;
+    f->rc = rc;
+    if (rc == 0 && fp != NULL)
+        f->fp = *fp;
+    f->j.v->jobs--;
+    fp_found(&f->j);
 }
 
 void v2s_fp_store(v2s_sess *s)
@@ -687,7 +781,8 @@ void v2s_fp_store(v2s_sess *s)
     fp_job *f;
     const char *fields, *end, *c1, *c2;
     size_t n;
-    if (s->fp == NULL || v2_msg_decode(slice_make((const char *)s->fp, s->fp_len), &m) != V2_MSG_OK)
+    s->fp_store_due = 0;
+    if (s->fp == NULL || s->cid <= 0 || v2_msg_decode(slice_make((const char *)s->fp, s->fp_len), &m) != V2_MSG_OK)
         return;
     /* Render as $FP<label>:<to>:<fields> and keep the fields. */
     m.u.fp.op = V2_FP_FILE;
@@ -708,82 +803,107 @@ void v2s_fp_store(v2s_sess *s)
     n = (size_t)(end - fields);
     while (n > 0 && (fields[n - 1u] == '\n' || fields[n - 1u] == '\r'))
         n--;
-    f = calloc(1, sizeof *f);
+    f = fp_job_new(s, FP_PUT);
     if (f == NULL || n >= sizeof f->fp.plan) {
         free(f);
         return;
     }
-    f->db = v2s_db(v);
-    f->fp.cid = s->cid;
-    f->fp.session_id = (long long)s->id;
-    v2s_strcpy(f->fp.callsign, sizeof f->fp.callsign, s->label);
     memcpy(f->fp.plan, fields, n);
     f->fp.plan[n] = '\0';
-    f->now = v2s_unix_ms(v) / 1000;
+    s->fp_touch_ms = v2s_unix_ms(v);
     if (v->cfg.hooks.fp_put != NULL) {
         /* The core keeps it (src/ctl). */
         f->fp.revision = (int)s->fp_rev;
         f->fp.updated_at = f->now;
+        f->fp.active_at = f->now;
         v->cfg.hooks.fp_put(v->cfg.hooks.ud, &f->fp);
         free(f);
         return;
     }
-    f->op = 0;
-    f->j.run = fp_run;
-    f->j.done = free_done;
     v2s_submit(v, &f->j);
 }
 
-void v2s_fp_forget(v2s_sess *s)
+void v2s_fp_touch(v2s_sess *s)
 {
+    v2srv *v = s->srv;
     fp_job *f;
+    if (s->cid <= 0 || s->label[0] == '\0')
+        return;
+    s->fp_touch_ms = v2s_unix_ms(v);
+    if (v->cfg.hooks.fp_touch != NULL) {
+        v->cfg.hooks.fp_touch(v->cfg.hooks.ud, s->cid, s->label, (long long)s->id);
+        return;
+    }
+    f = fp_job_new(s, FP_TOUCH);
+    if (f != NULL)
+        v2s_submit(v, &f->j);
+}
+
+void v2s_fp_detach(v2s_sess *s)
+{
     if (s->fp == NULL)
         return;
-    if (s->srv->cfg.hooks.fp_del != NULL) {
-        s->srv->cfg.hooks.fp_del(s->srv->cfg.hooks.ud, (long long)s->id);
-        return;
+    /* Its window starts now. At shutdown the last refresh stands in (no
+     * store write per session while the server stops). */
+    if (!s->srv->stopping) {
+        if (s->fp_store_due)
+            v2s_fp_store(s); /* the latest change, which is also the end's activity */
+        else
+            v2s_fp_touch(s);
     }
-    f = calloc(1, sizeof *f);
-    if (f == NULL)
-        return;
-    f->db = v2s_db(s->srv);
-    f->fp.session_id = (long long)s->id;
-    f->op = 1;
-    f->j.run = fp_run;
-    f->j.done = free_done;
-    v2s_submit(s->srv, &f->j);
+    s->fp_store_due = 0;
+    free(s->fp);
+    s->fp = NULL;
+    s->fp_len = 0;
+    s->fp_rev = 0;
 }
 
-static void fp_hook_got(void *ctx, int rc, const store_flightplan *fp)
+void v2s_fp_lookup(v2s_sess *s)
 {
-    fp_job *f = ctx;
-    f->rc = rc;
-    if (rc == 0 && fp != NULL)
-        f->fp = *fp;
-    f->j.v->jobs--;
-    fp_got(&f->j);
-}
-
-void v2s_fp_resume(v2s_sess *s)
-{
+    v2srv *v = s->srv;
     fp_job *f;
-    if (s->fp != NULL)
+    if (s->fp != NULL || s->role != V2_ROLE_PILOT || s->cid <= 0 || (v2s_db(v) == NULL && v->cfg.hooks.fp_get == NULL))
         return;
-    f = calloc(1, sizeof *f);
+    f = fp_job_new(s, FP_FIND);
     if (f == NULL)
         return;
-    if (s->srv->cfg.hooks.fp_get != NULL) {
-        f->j.v = s->srv;
-        f->session = s->id;
-        s->srv->jobs++;
-        s->srv->cfg.hooks.fp_get(s->srv->cfg.hooks.ud, (long long)s->id, fp_hook_got, f);
+    f->j.done = fp_found;
+    if (v->cfg.hooks.fp_get != NULL) {
+        f->j.v = v;
+        v->jobs++;
+        v->cfg.hooks.fp_get(v->cfg.hooks.ud, s->cid, s->label, fp_hook_found, f);
         return;
     }
-    f->db = v2s_db(s->srv);
-    f->fp.session_id = (long long)s->id;
-    f->session = s->id;
-    f->op = 2;
-    f->j.run = fp_run;
-    f->j.done = fp_got;
-    v2s_submit(s->srv, &f->j);
+    v2s_submit(v, &f->j);
+}
+
+void v2s_fp_housekeep(v2srv *v)
+{
+    long long now = v2s_unix_ms(v), every = v2s_fp_touch_ms(v);
+    v2s_sess *s;
+    for (s = v->all; s; s = s->all_next) {
+        if (s->state != VS_ONLINE || s->fp == NULL)
+            continue;
+        if (s->fp_store_due && v2s_write_take(s)) {
+            s->fp_store_due = 0;
+            v2s_fp_store(s);
+        } else if (now - s->fp_touch_ms >= every) {
+            v2s_fp_touch(s);
+        }
+    }
+    /* Expired plans go hourly, where the plans are kept (not on an edge). */
+    if (v->cfg.hooks.fp_put == NULL && v2s_db(v) != NULL && !v->fp_purging &&
+        (v->fp_purge_ms == 0 || now - v->fp_purge_ms >= 3600000LL)) {
+        fp_job *f = calloc(1, sizeof *f);
+        if (f == NULL)
+            return;
+        v->fp_purge_ms = now;
+        v->fp_purging = 1;
+        f->db = v2s_db(v);
+        f->op = FP_PURGE;
+        f->since = now / 1000 - relink_s(v);
+        f->j.run = fp_run;
+        f->j.done = fp_purged;
+        v2s_submit(v, &f->j);
+    }
 }

@@ -256,50 +256,82 @@ static void test_flight_plans(store *d)
     store_user u = mkuser(0, 1);
     store_flightplan fp, got, list[4];
     int n;
-    T_CASE("flight plans: file, amend (revision), list by account, cascade");
+    T_CASE("flight plans: file, amend (revision), keyed by account and label");
     T_EQ_INT(store_user_create(d, &u), 0);
     memset(&fp, 0, sizeof fp);
     fp.cid = u.cid;
     fp.session_id = (long long)0x8000000000000001ULL; /* a 64-bit session ID with the top bit set */
-    memcpy(fp.callsign, "BAW123", 7);
+    memcpy(fp.callsign, "baw123", 7);                  /* the key is upper-cased */
     memcpy(fp.plan, "I:B738/L:450:EGLL:1200:1200:350:LFPG:1:5:2:0:LFPO:/V/:BPK Q295", 63);
     T_EQ_INT(store_fp_put(d, &fp, 1000), 0);
     T_ASSERT(fp.id > 0);
+    T_EQ_STR(fp.callsign, "BAW123");
     T_EQ_INT(fp.revision, 1);
     T_EQ_INT(fp.filed_at, 1000);
     T_EQ_INT(fp.updated_at, 1000);
+    T_EQ_INT(fp.active_at, 1000);
+    /* Another session with the same label amends the same plan. */
+    fp.session_id = 2;
     memcpy(fp.plan, "I:B738/L:450:EGLL:1200:1200:370:LFPG:1:5:2:0:LFPO:/V/:BPK Q295", 63);
     T_EQ_INT(store_fp_put(d, &fp, 1100), 0);
     T_EQ_INT(fp.revision, 2);
     T_EQ_INT(fp.filed_at, 1000);
     T_EQ_INT(fp.updated_at, 1100);
-    T_EQ_INT(store_fp_get(d, (long long)0x8000000000000001ULL, &got), 0);
+    T_EQ_INT(store_fp_get(d, u.cid, "Baw123", &got), 0);
     T_EQ_INT(got.id, fp.id);
     T_EQ_INT(got.cid, u.cid);
     T_EQ_STR(got.callsign, "BAW123");
     T_ASSERT(strstr(got.plan, ":370:") != NULL);
-    T_EQ_INT(got.session_id, (long long)0x8000000000000001ULL);
-    T_EQ_INT(store_fp_get(d, 42, &got), STORE_NOT_FOUND);
-    fp.session_id = 2;
-    fp.revision = 0;
+    T_EQ_INT(got.session_id, 2);
+    T_EQ_INT(store_fp_get(d, u.cid, "BAW124", &got), STORE_NOT_FOUND);
+    T_EQ_INT(store_fp_get(d, u.cid + 1, "BAW123", &got), STORE_NOT_FOUND);
+
+    T_CASE("flight plans: relink window from the last activity");
+    T_EQ_INT(store_fp_find(d, u.cid, "BAW123", 1100, &got), 0);
+    T_EQ_INT(store_fp_find(d, u.cid, "BAW123", 1101, &got), STORE_NOT_FOUND);
+    T_EQ_INT(store_fp_touch(d, u.cid, "BAW123", 0, 1500), 0); /* its session ended */
+    T_EQ_INT(store_fp_get(d, u.cid, "BAW123", &got), 0);
+    T_EQ_INT(got.active_at, 1500);
+    T_EQ_INT(got.updated_at, 1100);
+    T_EQ_INT(got.session_id, 2); /* session 0 keeps the last one */
+    T_EQ_INT(store_fp_touch(d, u.cid, "BAW123", 7, 1600), 0); /* attached to session 7 */
+    T_EQ_INT(store_fp_get(d, u.cid, "BAW123", &got), 0);
+    T_EQ_INT(got.session_id, 7);
+    T_EQ_INT(store_fp_find(d, u.cid, "BAW123", 1600, &got), 0);
+    T_EQ_INT(store_fp_touch(d, u.cid, "NOPLAN", 7, 1600), STORE_NOT_FOUND);
+
+    T_CASE("flight plans: one per label, list, purge, delete, cascade");
+    memset(&fp, 0, sizeof fp);
+    fp.cid = u.cid;
+    memcpy(fp.callsign, "BAW9", 5); /* prefiled: no session */
+    memcpy(fp.plan, "V:C172:100:EGKA:0900:0:2500:EGKA:0:30:2:0::/V/:", 48);
     T_EQ_INT(store_fp_put(d, &fp, 1200), 0);
     T_EQ_INT(fp.revision, 1);
+    T_EQ_INT(fp.session_id, 0);
     T_EQ_INT(store_fp_list_cid(d, u.cid, 0, list, 4, &n), 0);
     T_EQ_INT(n, 2);
-    T_EQ_INT(list[0].session_id, 2); /* most recent first */
+    T_EQ_STR(list[0].callsign, "BAW123"); /* most recently active first */
+    T_EQ_STR(list[1].callsign, "BAW9");
     T_EQ_INT(store_fp_list_cid(d, u.cid, 1, list, 4, &n), 0);
     T_EQ_INT(n, 1);
-    T_EQ_INT(store_fp_purge(d, 1150), 0);
-    T_EQ_INT(store_fp_get(d, (long long)0x8000000000000001ULL, &got), STORE_NOT_FOUND);
-    T_EQ_INT(store_fp_delete(d, 2), 0);
-    T_EQ_INT(store_fp_delete(d, 2), STORE_NOT_FOUND);
-    fp.session_id = 3;
+    T_EQ_INT(store_fp_purge(d, 1300), 0);
+    T_EQ_INT(store_fp_get(d, u.cid, "BAW9", &got), STORE_NOT_FOUND);
+    T_EQ_INT(store_fp_get(d, u.cid, "BAW123", &got), 0);
+    T_EQ_INT(store_fp_delete(d, u.cid, "baw123"), 0);
+    T_EQ_INT(store_fp_delete(d, u.cid, "BAW123"), STORE_NOT_FOUND);
     T_EQ_INT(store_fp_put(d, &fp, 1300), 0);
+    T_ASSERT(fp.id > got.id); /* IDs are never reused */
     T_EQ_INT(store_user_delete(d, u.cid), 0);
-    T_EQ_INT(store_fp_get(d, 3, &got), STORE_NOT_FOUND);
+    T_EQ_INT(store_fp_get(d, u.cid, "BAW9", &got), STORE_NOT_FOUND);
+
     T_CASE("flight plans: bad input");
     fp.cid = 0;
     T_EQ_INT(store_fp_put(d, &fp, 1), -1);
+    fp.cid = 1;
+    fp.callsign[0] = '\0';
+    T_EQ_INT(store_fp_put(d, &fp, 1), -1);
+    T_EQ_INT(store_fp_get(d, 1, "", &got), -1);
+    T_EQ_INT(store_fp_touch(d, 1, NULL, 0, 1), -1);
 }
 
 static store_sector claim(const char *name, int cid, long long session, long long until)

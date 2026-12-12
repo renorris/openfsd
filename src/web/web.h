@@ -50,6 +50,10 @@ typedef struct {
     v2srv *v2;
     /* Plaintext FSD listens on a non-loopback address: staff pages say so. */
     int fsd_plaintext_public;
+    /* Flight plans relink within this long (s) of their last activity
+     * (--flight-plan-relink); 0: plans are not kept here (an edge: the
+     * core's store has them), so prefiling is refused. */
+    long long fp_relink_s;
 } web_deps;
 
 web *web_new(const web_deps *deps);

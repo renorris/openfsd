@@ -31,6 +31,10 @@ struct v2c {
     uint8_t token[TP_MAX_RESUME];
     size_t token_len;
     int token_refused;       /* the last resume attempt was refused: log in normally */
+    uint32_t token_life_s;   /* RESUME_TOKEN.lifetime_s: valid this long after a drop */
+    uint64_t token_at;       /* when it arrived (endpoint clock) */
+    tp_peer token_peer;      /* the server that issued it */
+    uint64_t lost_at;        /* the connection dropped (0: online, or never was) */
     unsigned busy;           /* logins refused UNAVAILABLE in a row (the server busy): retried later */
     uint8_t dev_secret[64];  /* device key: seed || public */
     char dev_name[33];

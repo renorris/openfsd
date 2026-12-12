@@ -37,8 +37,9 @@ copies identical through the group's Raft log (`src/cluster/replstore.c`, `rsm.c
   recent results.
 - **Reads** that grant authority (an account by CID, for logins and token checks; a ban
   check; a sector's owner) first pass a linearizable barrier: a lease read on the leader,
-  ReadIndex elsewhere. Lists, counts, settings, web sessions and flight plans come from the
-  local copy and may trail the leader by the replication delay.
+  ReadIndex elsewhere; so does a flight plan by account and label, which a login may attach.
+  Lists, counts, settings and web sessions come from the local copy and may trail the leader
+  by the replication delay.
 - **Read-only without a majority.** Writes and authority reads fail with -1 and
   `store_unavailable()` gives the reason; local reads keep working. FSD logins are refused
   with "Logins are paused (server cluster read-only)", the API answers `503` with the reason,
@@ -139,6 +140,17 @@ wrote the PostgreSQL database
 
 Earlier releases' data (v1.0, the Go dev line, legacy exports) is imported into either
 backend the same way; see the README's Upgrading section.
+
+## Flight plans
+
+`flight_plans` holds one row per account and callsign (`UNIQUE (cid, callsign)`, the
+callsign upper-cased): the plan's fields as an FSD `$FP` carries them, its revision, the
+session it was last attached to (0 for a prefiled plan), and three times: `filed_at`,
+`updated_at` and `active_at`, its last activity. The relink window is applied by the reader
+(`store_fp_find` with the oldest `active_at` still current), and `store_fp_purge` deletes
+rows older than a time the caller passes in, so neither reads a clock in SQL. The servers'
+use of it is in [v2-server.md](v2-server.md#flight-plans). Upgrading (SQLite schema 6,
+PostgreSQL 3) merges the older per-session rows, keeping the newest per account and callsign.
 
 ## Rules for contributors
 

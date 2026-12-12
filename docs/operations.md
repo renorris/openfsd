@@ -150,6 +150,7 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_write_pool_shared_batches_total`, `openfsd_write_pool_helper_items_total` | counter | flushes shared, writes done by helpers |
 | `openfsd_v2_*` | | v2 sessions, logins, packets, ticks and pass times: see [the v2 server](v2-server.md#operations) |
 | `openfsd_v2_writes_limited_total` | counter | v2 flight plans and sector claims refused by the per-session store write limit (1/s, burst 10) |
+| `openfsd_v2_flight_plans_relinked_total` | counter | stored flight plans attached to a v2 session at a login, resume or label change ([flight plans](v2-server.md#flight-plans)) |
 | `openfsd_v2_refused_total{reason="full"\|"per_ip"\|"per_ip_handshake"}` | counter | v2 sessions refused for `--v2-max-sessions` or `--v2-max-per-ip` at login, or new connections dropped before key work from an address at twice its limit |
 | `openfsd_v2_logins_busy_total` | counter | v2 logins refused `UNAVAILABLE`: password checks full or shed ([load shedding](#load-shedding)) |
 | `openfsd_core_logins_total{result="checked"\|"busy"}` | counter | a core: logins its edges forwarded, checked or answered busy |
@@ -334,6 +335,15 @@ and sessions live in memory), and all database work runs on worker threads, so t
 slows the event loop. Measured on an Apple-silicon laptop: an account update takes ~30 µs
 instead of ~10 µs; reads are unchanged. On disks with slow `fsync` expect about one `fsync` per
 write.
+
+## Flight plans
+
+Flight plans are kept in the store by account and callsign and attached again when the account
+connects with that callsign ([details](v2-server.md#flight-plans)).
+
+| Flag | Environment | |
+|---|---|---|
+| `--flight-plan-relink D` | `OPENFSD_FLIGHT_PLAN_RELINK` | `24h`; `90m`, `2d`, at least `1m`. A plan is attached within this long of its last use (filing, prefiling, amendment, the end of the session it was attached to); older plans are deleted hourly. On an edge-and-core network give every node the same value |
 
 ## Backups
 

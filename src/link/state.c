@@ -9,6 +9,7 @@
 #include "core/log.h"
 #include "core/slice.h"
 #include "core/thread.h"
+#include "crypto/crypto.h"
 #include "net/fs.h"
 #include "v2/msg.h"
 
@@ -224,4 +225,216 @@ int lnk_state_device_key(const lnk_state *s, uint8_t secret[64])
     if (created)
         log_info("link: new device key in %s", path);
     return 0;
+}
+
+/* ---- the resume state --------------------------------------------------------------- */
+
+#define RESUME_MAGIC "openfsd-resume-v1"
+
+void lnk_resume_check(const uint8_t salt[16], const char *pw, size_t n, uint8_t check[32])
+{
+    hmac_sha256(salt, 16, pw, n, check);
+}
+
+static void put_b64(buf *b, const uint8_t *p, size_t n)
+{
+    char tmp[256];
+    size_t k;
+    if (base64_encoded_len(n, 1) >= sizeof tmp) {
+        b->err = 1;
+        return;
+    }
+    k = base64_encode(p, n, tmp, 1);
+    buf_put(b, tmp, k);
+    crypto_wipe_mem(tmp, sizeof tmp);
+}
+
+int lnk_resume_format(const lnk_resume *x, char *out, size_t cap)
+{
+    buf b;
+    char hex[33];
+    int n;
+    const v2c_resume *r = &x->r;
+    if (r->len == 0 || r->len > sizeof r->token || cap == 0)
+        return -1;
+    buf_init(&b, cap - 1u);
+    buf_puts(&b, "# openfsd link resume state. Secret; expires by itself; deleted at logoff.\n" RESUME_MAGIC "\n");
+    buf_puts(&b, "server ");
+    buf_put_u64(&b, r->server.addr.family);
+    buf_putc(&b, ' ');
+    hex_encode(r->server.addr.ip, 16, hex);
+    buf_put(&b, hex, 32);
+    buf_putc(&b, ' ');
+    buf_put_u64(&b, r->server.addr.port);
+    buf_putc(&b, ' ');
+    put_b64(&b, r->server.pub, 32);
+    buf_puts(&b, "\nsession ");
+    {
+        uint8_t id[8];
+        size_t i;
+        for (i = 0; i < 8; i++)
+            id[i] = (uint8_t)(r->session >> (56u - 8u * i));
+        hex_encode(id, 8, hex);
+        buf_put(&b, hex, 16);
+    }
+    buf_puts(&b, "\ncid ");
+    buf_put_u64(&b, r->cid);
+    buf_puts(&b, "\nrole ");
+    buf_put_u64(&b, r->role);
+    buf_puts(&b, "\nlabel ");
+    buf_puts(&b, r->label);
+    buf_puts(&b, "\nexpires ");
+    buf_put_i64(&b, r->expires);
+    buf_puts(&b, "\ncheck ");
+    put_b64(&b, x->salt, sizeof x->salt);
+    buf_putc(&b, ' ');
+    put_b64(&b, x->check, sizeof x->check);
+    buf_puts(&b, "\ntoken ");
+    put_b64(&b, r->token, r->len);
+    buf_puts(&b, "\n");
+    if (b.err || b.len >= cap) {
+        crypto_wipe_mem(b.p, b.cap);
+        buf_free(&b);
+        return -1;
+    }
+    memcpy(out, b.p, b.len);
+    out[b.len] = '\0';
+    n = (int)b.len;
+    crypto_wipe_mem(b.p, b.cap);
+    buf_free(&b);
+    return n;
+}
+
+static int unhex(char c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+}
+
+static int hex_exact(slice s, uint8_t *out, size_t n)
+{
+    size_t i;
+    if (s.n != 2u * n)
+        return -1;
+    for (i = 0; i < n; i++) {
+        int a = unhex(s.p[2u * i]), b = unhex(s.p[2u * i + 1u]);
+        if (a < 0 || b < 0)
+            return -1;
+        out[i] = (uint8_t)(a << 4 | b);
+    }
+    return 0;
+}
+
+static int b64_exact(slice s, uint8_t *out, size_t n)
+{
+    uint8_t tmp[256];
+    size_t k = base64_decode(s, tmp, sizeof tmp);
+    int ok = k == n;
+    if (ok)
+        memcpy(out, tmp, n);
+    crypto_wipe_mem(tmp, sizeof tmp);
+    return ok ? 0 : -1;
+}
+
+/* The next space-separated word of *s. */
+static slice word(slice *s)
+{
+    size_t i = 0;
+    slice w;
+    while (i < s->n && s->p[i] != ' ')
+        i++;
+    w = slice_make(s->p, i);
+    *s = slice_drop(*s, i < s->n ? i + 1u : i);
+    return w;
+}
+
+int lnk_resume_parse(const char *text, size_t n, lnk_resume *x)
+{
+    size_t off = 0;
+    unsigned seen = 0;
+    int version = 0;
+    memset(x, 0, sizeof *x);
+    while (off < n) {
+        const char *nl = memchr(text + off, '\n', n - off);
+        size_t k = nl ? (size_t)(nl - (text + off)) : n - off;
+        slice line = slice_make(text + off, k), key;
+        off += k + (nl ? 1u : 0u);
+        if (line.n > 0 && line.p[line.n - 1u] == '\r')
+            line.n--;
+        if (line.n == 0 || line.p[0] == '#')
+            continue;
+        if (!version) {
+            if (!slice_eq_cstr(line, RESUME_MAGIC))
+                goto bad;
+            version = 1;
+            continue;
+        }
+        key = word(&line);
+        if (slice_eq_cstr(key, "server")) {
+            int fam, port;
+            if (slice_to_int(word(&line), 4, 6, &fam) != 0 || (fam != 4 && fam != 6) ||
+                hex_exact(word(&line), x->r.server.addr.ip, 16) != 0 ||
+                slice_to_int(word(&line), 1, 65535, &port) != 0 || b64_exact(word(&line), x->r.server.pub, 32) != 0 ||
+                line.n != 0)
+                goto bad;
+            x->r.server.addr.family = (uint8_t)fam;
+            x->r.server.addr.port = (uint16_t)port;
+            seen |= 1u;
+        } else if (slice_eq_cstr(key, "session")) {
+            uint8_t id[8];
+            size_t i;
+            if (hex_exact(line, id, 8) != 0)
+                goto bad;
+            for (i = 0; i < 8; i++)
+                x->r.session = x->r.session << 8 | id[i];
+            if (x->r.session == 0)
+                goto bad;
+            seen |= 2u;
+        } else if (slice_eq_cstr(key, "cid")) {
+            int cid;
+            if (slice_to_int(line, 1, 2147483647, &cid) != 0)
+                goto bad;
+            x->r.cid = (uint32_t)cid;
+            seen |= 4u;
+        } else if (slice_eq_cstr(key, "role")) {
+            int role;
+            if (slice_to_int(line, 0, 255, &role) != 0)
+                goto bad;
+            x->r.role = (uint8_t)role;
+            seen |= 8u;
+        } else if (slice_eq_cstr(key, "label")) {
+            if (line.n == 0 || line.n >= sizeof x->r.label || !v2_label_valid(line))
+                goto bad;
+            memcpy(x->r.label, line.p, line.n);
+            x->r.label[line.n] = '\0';
+            seen |= 16u;
+        } else if (slice_eq_cstr(key, "expires")) {
+            int64_t e;
+            if (slice_to_i64(line, &e) != 0)
+                goto bad;
+            x->r.expires = (long long)e;
+            seen |= 32u;
+        } else if (slice_eq_cstr(key, "check")) {
+            if (b64_exact(word(&line), x->salt, sizeof x->salt) != 0 ||
+                b64_exact(word(&line), x->check, sizeof x->check) != 0 || line.n != 0)
+                goto bad;
+            seen |= 64u;
+        } else if (slice_eq_cstr(key, "token")) {
+            uint8_t tmp[256];
+            size_t k2 = base64_decode(line, tmp, sizeof tmp);
+            if (k2 == (size_t)-1 || k2 < 16u || k2 > sizeof x->r.token) {
+                crypto_wipe_mem(tmp, sizeof tmp);
+                goto bad;
+            }
+            memcpy(x->r.token, tmp, k2);
+            x->r.len = k2;
+            crypto_wipe_mem(tmp, sizeof tmp);
+            seen |= 128u;
+        }
+        /* unknown keys: a later version's additions */
+    }
+    if (version && seen == 255u)
+        return 0;
+bad:
+    crypto_wipe_mem(x, sizeof *x);
+    return -1;
 }

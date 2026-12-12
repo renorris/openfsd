@@ -89,6 +89,7 @@ typedef struct {
     int max_rating;
 } v2srv_login_res;
 typedef void (*v2srv_login_done)(void *ctx, const v2srv_login_res *r);
+/* A stored plan (rc 0), STORE_NOT_FOUND, or -1. */
 typedef void (*v2srv_fp_done)(void *ctx, int rc, const store_flightplan *fp);
 typedef void (*v2srv_held_done)(void *ctx, const store_sector *rows, int n);
 /* Peer to peer across edges: this server's party of a pair whose other
@@ -137,10 +138,13 @@ typedef struct {
     void (*event)(void *ud, const tp_event *ev);
     /* Credentials and bans checked elsewhere (the core). */
     void (*login)(void *ud, const v2srv_login_req *req, v2srv_login_done done, void *ctx);
-    /* Flight plans kept elsewhere (the core's store). */
+    /* Flight plans kept elsewhere (the core's store), by account and label:
+     * write one (fp->session_id: the writing session), refresh its activity
+     * (store_fp_touch), read one (done: the stored row, whatever its age;
+     * the caller applies the relink window). */
     void (*fp_put)(void *ud, const store_flightplan *fp);
-    void (*fp_del)(void *ud, long long session);
-    void (*fp_get)(void *ud, long long session, v2srv_fp_done done, void *ctx);
+    void (*fp_touch)(void *ud, int cid, const char *label, long long session);
+    void (*fp_get)(void *ud, int cid, const char *label, v2srv_fp_done done, void *ctx);
     /* Sessions coming, going, changing (V2SRV_SESSION_*). */
     void (*session)(void *ud, int event, const v2srv_session_info *s);
     /* An encoded message for a session that is not on this server: 0 if it
@@ -223,7 +227,10 @@ typedef struct {
     unsigned tick_hz;            /* snapshot ticks per second (30) */
     unsigned pass_ms;            /* interest pass period (1000) */
     uint32_t resume_lifetime_s;  /* resume tokens stay valid this long after a drop (120) */
-    uint32_t sector_grace_ms;    /* sectors and plans held for resume (120000) */
+    uint32_t sector_grace_ms;    /* sectors held for resume (120000) */
+    uint32_t fp_relink_s;        /* a stored flight plan is attached to the next session of its
+                                  * account and label within this long of its last activity:
+                                  * filed, amended, or the end of its last session (86400) */
     uint32_t login_timeout_ms;   /* LOGIN must arrive within (15000) */
     double handshakes_per_s;     /* new connections per second in all; each costs five X25519
                                   * operations (on hs_threads). -1 auto: 500 per handshake thread,
@@ -311,6 +318,7 @@ typedef struct {
     unsigned long long states_in, states_rejected, state_records_out, demands_out;
     unsigned long long messages_in, messages_out, rate_limited;
     unsigned long long writes_limited;    /* of rate_limited: store writes over V2S_WRITE_PER_S */
+    unsigned long long fp_relinked;       /* stored flight plans attached to a session */
     unsigned long long binds_deferred;    /* binds held back for a full reliable backlog */
     unsigned build_threads;
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass (all its steps) */

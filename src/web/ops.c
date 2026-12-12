@@ -249,6 +249,8 @@ static void render_v2(web *w, buf *b)
                   "v2 flight plans and sector claims refused by the per-session store write limit (also in "
                   "openfsd_v2_rate_limited_total).",
                   v.writes_limited);
+    prom_counter1(b, "openfsd_v2_flight_plans_relinked_total",
+                  "Stored flight plans attached to a v2 session at login, resume or label change.", v.fp_relinked);
     prom_counter1(b, "openfsd_v2_received_packets_total", "UDP packets received by the v2 transport.", v.rx_packets);
     prom_counter1(b, "openfsd_v2_sent_packets_total", "UDP packets sent by the v2 transport.", v.tx_packets);
     prom_counter1(b, "openfsd_v2_received_bytes_total", "UDP bytes received by the v2 transport.", v.rx_bytes);

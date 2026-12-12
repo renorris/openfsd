@@ -10,6 +10,7 @@
 #include "app/keys.h"
 #include "crypto/crypto.h"
 #include "app/migrate.h"
+#include "app/plans.h"
 #include "app/settings.h"
 #include "core/log.h"
 #include "db/backup.h"
@@ -78,6 +79,9 @@ static void usage(FILE *out)
           "                    env OPENFSD_P2P); see docs/p2p.md\n"
           "  --p2p-range-nm N  pilots closer than this may peer (default 5, 0.5..50; env OPENFSD_P2P_RANGE_NM)\n"
           "  --p2p-peers N     direct peers per pilot at most (default 8, 1..16; env OPENFSD_P2P_PEERS)\n"
+          "  --flight-plan-relink D  a stored flight plan is attached again when its account connects\n"
+          "                    with its callsign within D of its last use: 90m, 24h, 2d (default 24h,\n"
+          "                    at least 1m; env OPENFSD_FLIGHT_PLAN_RELINK)\n"
           ,
           out);
     fputs("  --fsd-legacy ADDR plaintext FSD listen address, off to disable (default\n"
@@ -163,6 +167,10 @@ static void usage(FILE *out)
           "  --state DIR              device key and settings (~/.openfsd-link,\n"
           "                           %APPDATA%\\openfsd-link on Windows)\n"
           "  --device-name NAME       how this computer is listed on the server\n"
+          "  --hold SECONDS           keep the session this long for an FSD client that\n"
+          "                           disconnects without logging off (60; 0: log off)\n"
+          "  --resume-file PATH|off   where the session's resume token is kept, so a\n"
+          "                           restarted link resumes it (<state>/resume.state)\n"
           "  --log-level LEVEL        debug, info, warn, error\n\n",
           out);
     fputs(cluster_usage(), out);
@@ -532,6 +540,7 @@ static int server_main(int argc, char **argv)
     const char *p2p_opt = env_or("OPENFSD_P2P", "on");
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
+    const char *fp_relink = env_or("OPENFSD_FLIGHT_PLAN_RELINK", "");
     int edge_id = 1, fsd_public = 0;
     v2srv *v2 = NULL;
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
@@ -560,7 +569,7 @@ static int server_main(int argc, char **argv)
     jobgate *auth_gate = NULL;
     overload_ctx ovc;
     int lim, grace_ms = 5000, keep = 12, queue = -1, backlog_mb = -1;
-    long long interval_s = -1;
+    long long interval_s = -1, relink_s = APP_PLAN_RELINK_DEFAULT_S;
     int n_workers = 4, i, rc = 1, draining = 0, used;
     long long drain_deadline = 0, drain_start = 0;
     loop *l = NULL;
@@ -574,6 +583,7 @@ static int server_main(int argc, char **argv)
     backup_sched *bk = NULL;
     auth a;
     motd_ctx mc;
+    app_plans plans;
     fsd_config fc;
     health_config hc_cfg;
     long long last_tick, last_status;
@@ -646,6 +656,9 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--p2p-peers") == 0) {
             p2p_peers = val;
+            i++;
+        } else if (val && strcmp(arg, "--flight-plan-relink") == 0) {
+            fp_relink = val;
             i++;
         } else if (val && strcmp(arg, "--fsd-logins-per-min") == 0) {
             fsd_logins = val;
@@ -760,6 +773,10 @@ static int server_main(int argc, char **argv)
             return 2;
         }
         hc_cfg.shed = ov_shed[1] == 'n';
+    }
+    if (fp_relink[0] && (parse_duration(fp_relink, &relink_s) != 0 || relink_s < 60)) {
+        log_error("bad --flight-plan-relink: %s (at least 1m; e.g. 90m, 24h, 2d)", fp_relink);
+        return 2;
     }
     if (backup_interval[0] && parse_duration(backup_interval, &interval_s) != 0) {
         log_error("bad backup interval: %s (e.g. 30m, 6h, 1d, off)", backup_interval);
@@ -913,6 +930,13 @@ static int server_main(int argc, char **argv)
     fc.auth_ctx = &a;
     fc.motd = motd;
     fc.motd_ctx = &mc;
+    if (ro.role != ROLE_EDGE) {
+        /* Plaintext pilots' plans, kept as v2 sessions' are (an edge has
+         * none: plaintext FSD is off there, and plans are the core's). */
+        plans.d = d;
+        plans.relink_s = relink_s;
+        app_fsd_plans(&plans, &fc.plans);
+    }
     fsd = fsd_server_start(&fc, l, w, NULL);
     if (fsd == NULL)
         goto out;
@@ -955,6 +979,7 @@ static int server_main(int argc, char **argv)
         vc.motd = motd;
         vc.motd_ctx = &mc;
         vc.db = d;
+        vc.fp_relink_s = (uint32_t)relink_s;
         vc.auth_gate = auth_gate;
         vc.auth_queue = (unsigned)auth_queue;
         if (v2_logins[0]) {
@@ -1100,6 +1125,7 @@ static int server_main(int argc, char **argv)
         }
         deps.v2 = v2;
         deps.fsd_plaintext_public = fsd_public;
+        deps.fp_relink_s = ro.role == ROLE_EDGE ? 0 : relink_s;
         wb = web_new(&deps);
         if (wb == NULL)
             goto out;
@@ -1301,8 +1327,8 @@ static int link_main(int argc, char **argv)
     olink_config cfg;
     olink *k;
     lnk_state st;
-    char err[256], state_dir[1024];
-    const char *listen_addr = "127.0.0.1:6809", *state = NULL, *p2p_group = NULL;
+    char err[256], state_dir[1024], resume_path[1100];
+    const char *listen_addr = "127.0.0.1:6809", *state = NULL, *p2p_group = NULL, *resume_file = NULL;
     int i, p2p = OLINK_P2P_UNSET, rc = 0;
     log_level lvl = LOG_INFO;
     st.p2p = LNK_P2P_UNSET;
@@ -1338,6 +1364,18 @@ static int link_main(int argc, char **argv)
         } else if (val && strcmp(arg, "--device-name") == 0) {
             cfg.device_name = val;
             i++;
+        } else if (val && strcmp(arg, "--hold") == 0) {
+            size_t vn = strlen(val);
+            if (vn > 0 && val[vn - 1u] == 's')
+                vn--;
+            if (slice_to_int(slice_make(val, vn), 0, 86400, &cfg.hold_s) != 0) {
+                fputs("openfsd link: --hold takes seconds, 0 to 86400\n", stderr);
+                return 2;
+            }
+            i++;
+        } else if (val && strcmp(arg, "--resume-file") == 0) {
+            resume_file = val;
+            i++;
         } else if (val && strcmp(arg, "--log-level") == 0) {
             if (log_parse_level(val, &lvl) != 0) {
                 usage(stderr);
@@ -1366,6 +1404,23 @@ static int link_main(int argc, char **argv)
         state = state_dir;
     }
     cfg.state_dir = state;
+    if (resume_file == NULL) {
+        size_t sn = strlen(state);
+#ifdef _WIN32
+        static const char leaf[] = "\\resume.state";
+#else
+        static const char leaf[] = "/resume.state";
+#endif
+        if (sn + sizeof leaf > sizeof resume_path) {
+            fputs("openfsd link: the state directory's path is too long\n", stderr);
+            return 2;
+        }
+        memcpy(resume_path, state, sn);
+        memcpy(resume_path + sn, leaf, sizeof leaf);
+        cfg.resume_file = resume_path;
+    } else if (strcmp(resume_file, "off") != 0) {
+        cfg.resume_file = resume_file;
+    }
     cfg.log_level = (int)lvl;
     log_set_level(lvl);
     if (p2p == OLINK_P2P_UNSET && lnk_state_load(&st, state) == 0 && st.p2p == LNK_P2P_UNSET &&

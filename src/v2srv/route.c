@@ -42,10 +42,15 @@ static void refuse(v2s_sess *s, uint8_t code, uint32_t type, uint64_t subject, c
 
 static int rate_ok(double *tokens, long long *t, long long now, double per_s, double burst);
 
+int v2s_write_take(v2s_sess *s)
+{
+    return rate_ok(&s->write_tokens, &s->write_t, v2s_wall_ms(s->srv), V2S_WRITE_PER_S, V2S_WRITE_BURST);
+}
+
 int v2s_write_ok(v2s_sess *s, uint32_t type, uint64_t subject)
 {
     v2srv *v = s->srv;
-    if (rate_ok(&s->write_tokens, &s->write_t, v2s_wall_ms(v), V2S_WRITE_PER_S, V2S_WRITE_BURST))
+    if (v2s_write_take(s))
         return 1;
     /* Refused, not dropped: a strike each, so only a sustained flood (well
      * over the burst, faster than strikes decay) ends the session. */
@@ -713,6 +718,10 @@ static void on_label_set(v2s_sess *s, v2_msg *m)
         return;
     }
     s->label_t = now;
+    /* The plan stays stored under the old label (its window starts now);
+     * the session takes the plan of its new label, if there is one. */
+    v2s_fp_detach(s);
+    s->fp_seq++;
     memcpy(s->label, m->u.label_set.label.p, m->u.label_set.label.n);
     s->label[m->u.label_set.label.n] = '\0';
     v2s_world_info(s, &in);
@@ -722,6 +731,27 @@ static void on_label_set(v2s_sess *s, v2_msg *m)
         (void)fsd_peer_relabel(s->peer, s->label);
     v2s_session_changed(s);
     (void)v2s_send(s, m); /* the accepted label */
+    v2s_fp_lookup(s);
+}
+
+void v2s_fp_announce(v2s_sess *s)
+{
+    v2_msg m;
+    if (s->fp == NULL || v2_msg_decode(slice_make((const char *)s->fp, s->fp_len), &m) != V2_MSG_OK)
+        return;
+    /* As if just filed: every controller, here, elsewhere and plaintext. */
+    m.u.fp.op = V2_FP_FILE;
+    m.u.fp.from = s->id;
+    m.u.fp.subject = s->id;
+    m.u.fp.to.kind = V2_DEST_ALL_ATC;
+    deliver_all(s, &m, ALL_ATC);
+    v2s_bridge_send(s, &m);
+    /* And the pilot itself, as a delivery: its client may not know it. */
+    m.u.fp.op = V2_FP_RESULT;
+    m.u.fp.from = 0;
+    m.u.fp.to.kind = V2_DEST_SESSION;
+    m.u.fp.to.session = s->id;
+    (void)v2s_send(s, &m);
 }
 
 static void on_metar_done(v2s_sess *s, const char *station, int ok, const char *text);

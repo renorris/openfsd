@@ -148,10 +148,15 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
   therefore resumes even while the core is down.
 - **Sectors** are claimed through the core, which uses the group's fenced sector store. An owner
   that is online on another edge keeps its sector.
-- **Flight plans** are written and read through the core. Each write carries how long the
-  writer's copy of the session has been online. The core refuses a write from an older copy than
-  the last writer, so a queued write from an edge the session has left cannot overwrite a newer
-  plan.
+- **Flight plans** are kept by the core's store under the pilot's account and label
+  ([flight plans](v2-server.md#flight-plans)). An edge writes them (filing, amendments, and the
+  activity of attached plans) and looks one up (at a login, a resume or a label change) through
+  the core. Each write carries how long the writer's copy of the session has been online. The core
+  refuses a write from an older copy than the last writer, so a queued write from an edge the
+  session has left cannot overwrite a newer plan. A pilot whose edge dies gets its plan back on
+  the edge it reconnects to. The core deletes expired plans; give it and every edge the same
+  `--flight-plan-relink`. Prefiling (`/api/v1/flightplans`) works on the core's web interface;
+  an edge's answers `404`.
 - **Kills and bans** are pushed to the edge that has the session.
 - **Subscriptions.** Each edge subscribes to the sim-area cells its clients can see, plus a
   margin. The core pushes the subscription map to every edge.

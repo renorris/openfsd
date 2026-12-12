@@ -10,16 +10,21 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #include "fsd_client.h"
 #include "harness.h"
 #include "sim.h"
 #include "suites.h"
 
+#include "app/keys.h"
 #include "client/client.h"
 #include "core/buf.h"
 #include "core/log.h"
 #include "crypto/aead.h"
+#include "crypto/crypto.h"
 #include "link/alias.h"
 #include "link/core.h"
 #include "link/link.h"
@@ -251,6 +256,8 @@ typedef struct {
     uint8_t dev[64];
     int dev_reg;       /* what the link remembers */
     lnk_config cfg;
+    lnk_resume saved;  /* the resume state the link last saved */
+    int saves, clears;
 } lt;
 
 struct lh {
@@ -266,6 +273,9 @@ struct lh {
     long long unix_ms;
     int p2p_set, p2p;  /* next lh_link: the stored P2P choice */
     const char *p2p_group;
+    uint32_t hold_ms;          /* next lh_link: cfg.hold_ms */
+    const lnk_resume *resume;  /* next lh_link: a saved token to resume with */
+    int keep_resume;           /* next lh_link: save the token (cfg.resume_save) */
 };
 
 static void l_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
@@ -421,6 +431,24 @@ static void lt_dev_remember(void *ud, const char *network, uint32_t cid, int reg
     t->dev_reg = registered;
 }
 
+static void lt_resume_save(void *ud, const lnk_resume *r)
+{
+    lt *t = ud;
+    if (r == NULL) {
+        memset(&t->saved, 0, sizeof t->saved);
+        t->clears++;
+        return;
+    }
+    t->saved = *r;
+    t->saves++;
+}
+
+static long long lt_unix_s(void *ud)
+{
+    lt *t = ud;
+    return (t->h->unix_ms + (long long)(t->h->sm.now / 1000u)) / 1000;
+}
+
 static lt *lh_link(lh *h, int use_dev)
 {
     lt *t = &h->t[h->nt];
@@ -459,6 +487,11 @@ static lt *lh_link(lh *h, int use_dev)
         t->cfg.p2p = h->p2p;
         t->cfg.p2p_group = h->p2p_group;
     }
+    t->cfg.hold_ms = h->hold_ms;
+    t->cfg.resume = h->resume;
+    t->cfg.unix_s = lt_unix_s;
+    if (h->keep_resume)
+        t->cfg.resume_save = lt_resume_save;
     t->l = lnk_new(&t->cfg);
     T_ASSERT(t->l != NULL);
     return t;
@@ -898,6 +931,404 @@ static void test_link_restart(int lose_state)
         lnk_get_stats(a->l, &st);
         T_EQ_INT((int)st.resumes, lose_state ? 0 : 1);
     }
+    lh_free(&h);
+}
+
+
+/* ---- the resume state (part of a restart of the link) ---------------------------------------- */
+
+static void test_resume_file(void)
+{
+    lnk_resume x, y;
+    char text[LNK_RESUME_MAX], back[LNK_RESUME_MAX];
+    const char *path = "build/test-link-resume.state";
+    size_t i, n = 0;
+    int len;
+    T_CASE("link resume state: format and parse");
+    memset(&x, 0, sizeof x);
+    for (i = 0; i < 40; i++)
+        x.r.token[i] = (uint8_t)(i * 7u + 1u);
+    x.r.len = 40;
+    x.r.server.addr = sim_addr4(10, 0, 0, 1, 6810);
+    for (i = 0; i < 32; i++)
+        x.r.server.pub[i] = (uint8_t)(255u - i);
+    x.r.session = 0x0001abcdef123456ull;
+    x.r.cid = 1003;
+    x.r.role = V2_ROLE_PILOT;
+    memcpy(x.r.label, "DLH1", 5);
+    x.r.expires = 1800000120;
+    for (i = 0; i < 16; i++)
+        x.salt[i] = (uint8_t)i;
+    lnk_resume_check(x.salt, "pw", 2, x.check);
+    len = lnk_resume_format(&x, text, sizeof text);
+    T_ASSERT(len > 0);
+    T_ASSERT(strstr(text, "openfsd-resume-v1\n") != NULL);
+    T_ASSERT(strstr(text, "\nsession 0001abcdef123456\n") != NULL);
+    T_ASSERT(strstr(text, "pw") == NULL);
+    T_EQ_INT(lnk_resume_parse(text, (size_t)len, &y), 0);
+    T_ASSERT(memcmp(&x, &y, sizeof x) == 0);
+    T_CASE("link resume state: refused when malformed");
+    T_EQ_INT(lnk_resume_parse("openfsd-resume-v2\n", 18, &y), -1);
+    {
+        /* each field missing in turn */
+        static const char *const keys[] = {"server ", "session ", "cid ", "role ", "label ", "expires ", "check ",
+                                           "token "};
+        for (i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+            char cut[LNK_RESUME_MAX];
+            const char *at = strstr(text, keys[i]), *nl = strchr(at, '\n');
+            size_t a = (size_t)(at - text);
+            memcpy(cut, text, a);
+            memcpy(cut + a, nl + 1, strlen(nl + 1) + 1u);
+            T_EQ_INT(lnk_resume_parse(cut, strlen(cut), &y), -1);
+        }
+    }
+    T_CASE("link resume state: the file is owner-only, replaced, wiped and deleted");
+    (void)keys_private_remove(path);
+    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
+    T_EQ_INT(keys_private_write(path, text, (size_t)len), 0);
+    T_EQ_INT(keys_private_write(path, text, (size_t)len), 0); /* replaces */
+    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 0);
+    T_EQ_INT((int)n, len);
+    T_ASSERT(memcmp(back, text, n) == 0);
+#ifndef _WIN32
+    {
+        struct stat st;
+        T_EQ_INT(stat(path, &st), 0);
+        T_EQ_INT((int)(st.st_mode & 0777), 0600);
+        /* group or others able to read it: refused */
+        T_EQ_INT(chmod(path, 0644), 0);
+        T_EQ_INT(keys_private_read(path, back, sizeof back, &n), -1);
+        T_EQ_INT(chmod(path, 0600), 0);
+    }
+#endif
+    T_EQ_INT(keys_private_remove(path), 0);
+    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
+    T_EQ_INT(keys_private_remove(path), 0); /* none: not an error */
+}
+
+/* A raw client core on the link harness's network. */
+typedef struct {
+    int online, resumed, tokens;
+    uint64_t session;
+} raw_ev;
+
+static void raw_on_event(void *ud, v2c *c, const v2c_event *ev)
+{
+    raw_ev *r = ud;
+    (void)c;
+    if (ev->type == V2C_EV_ONLINE) {
+        r->online++;
+        r->resumed += ev->resumed;
+        r->session = ev->session;
+    } else if (ev->type == V2C_EV_TOKEN) {
+        r->tokens++;
+    }
+}
+
+static uint64_t raw_pump(sim *s, sim_node *n, uint64_t now)
+{
+    (void)s;
+    return n->ud ? v2c_poll((v2c *)n->ud, now) : UINT64_MAX;
+}
+
+static v2c *raw_client(lh *h, raw_ev *r, uint16_t port, sim_node **node)
+{
+    v2c_config cc;
+    v2c *c;
+    tp_addr a = sim_addr4(10, 0, 3, 1, port);
+    v2c_config_defaults(&cc);
+    cc.servers[0].addr = h->saddr;
+    memcpy(cc.servers[0].pub, h->key.pub, 32);
+    cc.nservers = 1;
+    cc.cid = 1006;
+    cc.secret = "pw";
+    cc.label = "RAW1";
+    cc.on_event = raw_on_event;
+    cc.ud = r;
+    cc.random = sim_random_cb;
+    cc.random_ud = &h->sm;
+    c = v2c_new(&cc, h->sm.now);
+    T_ASSERT(c != NULL);
+    *node = sim_add(&h->sm, v2c_endpoint(c), &a, 0);
+    (*node)->pump = raw_pump;
+    (*node)->ud = c;
+    return c;
+}
+
+/* The process dies: nothing more leaves its endpoint. */
+static void raw_crash(sim_node *n, v2c *c)
+{
+    n->ep = NULL;
+    n->ud = NULL;
+    v2c_free(c);
+}
+
+static void test_client_resume(void)
+{
+    lh h;
+    raw_ev r1, r2, r3;
+    sim_node *n1, *n2, *n3;
+    v2c *c1, *c2, *c3;
+    v2c_resume tok, bad;
+    long long unix_now;
+    T_CASE("client core: the resume token survives a restart of its host");
+    lh_init(&h, 41);
+    memset(&r1, 0, sizeof r1);
+    c1 = raw_client(&h, &r1, 41000, &n1);
+    T_EQ_INT(v2c_resume_get(c1, h.sm.now, 0, &tok), -1); /* none before the login */
+    T_EQ_INT(v2c_start(c1, h.sm.now), 0);
+    lh_run(&h, 3 * SEC);
+    T_EQ_INT(r1.online, 1);
+    T_ASSERT(r1.tokens >= 1);
+    unix_now = (h.unix_ms + (long long)(h.sm.now / 1000u)) / 1000;
+    T_EQ_INT(v2c_resume_get(c1, h.sm.now, unix_now, &tok), 0);
+    T_ASSERT(tok.len >= 16);
+    T_ASSERT(tok.session == r1.session);
+    T_ASSERT(memcmp(tok.server.pub, h.key.pub, 32) == 0);
+    T_ASSERT(tok.expires >= unix_now + 100 && tok.expires <= unix_now + 300);
+    T_EQ_STR(tok.label, "RAW1");
+    T_ASSERT(v2c_secret_equal(c1, "pw", 2));
+    T_ASSERT(!v2c_secret_equal(c1, "pX", 2));
+    T_ASSERT(!v2c_secret_equal(c1, "pw2", 3));
+    raw_crash(n1, c1);
+    lh_run(&h, 5 * SEC);
+
+    T_CASE("client core: refused tokens: expired, another account");
+    memset(&r2, 0, sizeof r2);
+    c2 = raw_client(&h, &r2, 41001, &n2);
+    unix_now = (h.unix_ms + (long long)(h.sm.now / 1000u)) / 1000;
+    bad = tok;
+    bad.expires = unix_now;
+    T_EQ_INT(v2c_resume_set(c2, &bad, unix_now), -1);
+    bad = tok;
+    bad.cid = 1007;
+    T_EQ_INT(v2c_resume_set(c2, &bad, unix_now), -1);
+    T_CASE("client core: a new process resumes the same session");
+    T_EQ_INT(v2c_resume_set(c2, &tok, unix_now), 0);
+    T_EQ_INT(v2c_start(c2, h.sm.now), 0);
+    lh_run(&h, 3 * SEC);
+    T_EQ_INT(r2.online, 1);
+    T_EQ_INT(r2.resumed, 1);
+    T_ASSERT(r2.session == tok.session);
+    T_CASE("client core: a used token falls back to a normal login");
+    memset(&r3, 0, sizeof r3);
+    c3 = raw_client(&h, &r3, 41002, &n3);
+    T_EQ_INT(v2c_resume_set(c3, &tok, unix_now), 0); /* the server refuses it: used */
+    T_EQ_INT(v2c_start(c3, h.sm.now), 0);
+    lh_run(&h, 5 * SEC);
+    T_EQ_INT(r3.online, 1);
+    T_EQ_INT(r3.resumed, 0);
+    T_ASSERT(r3.session != tok.session);
+    T_CASE("client core: no token after a logoff");
+    v2c_stop(c2, h.sm.now);
+    T_EQ_INT(v2c_resume_get(c2, h.sm.now, unix_now, &bad), -1);
+    lh_run(&h, 1 * SEC);
+    n2->ud = NULL;
+    n2->ep = NULL;
+    v2c_free(c2);
+    n3->ud = NULL;
+    n3->ep = NULL;
+    v2c_free(c3);
+    lh_free(&h);
+}
+
+static void test_link_resume(void)
+{
+    lh h;
+    lt *a, *a2, *a3;
+    lnk_resume saved;
+    uint64_t sid;
+    T_CASE("link: resume state saved while online");
+    lh_init(&h, 43);
+    h.keep_resume = 1;
+    a = lh_link(&h, 0);
+    lt_login(a, "$IDDLH1:SERVER:de1e:vPilot:3:8:1003:12345", "#APDLH1:SERVER:1003:pw:1:101:16:Pilot A");
+    lh_run(&h, 3 * SEC);
+    T_ASSERT(lnk_online(a->l));
+    sid = v2c_session(lnk_v2c(a->l));
+    T_ASSERT(a->saves >= 1);
+    T_ASSERT(a->saved.r.session == sid);
+    T_EQ_STR(a->saved.r.label, "DLH1");
+    saved = a->saved;
+    T_CASE("link: a restarted link resumes the session (same CID, callsign, password)");
+    lnk_free(a->l); /* a crash: no logoff (the endpoint is gone before it could send one) */
+    a->l = NULL;
+    lh_run(&h, 3 * SEC);
+    h.resume = &saved;
+    a2 = lh_link(&h, 0);
+    lt_login(a2, "$IDDLH1:SERVER:de1e:vPilot:3:8:1003:12345", "#APDLH1:SERVER:1003:pw:1:101:16:Pilot A");
+    lh_run(&h, 3 * SEC);
+    T_ASSERT(lnk_online(a2->l));
+    T_ASSERT(v2c_session(lnk_v2c(a2->l)) == sid);
+    {
+        lnk_stats st;
+        lnk_get_stats(a2->l, &st);
+        T_EQ_INT((int)st.resumes, 1);
+    }
+    T_CASE("link: the saved state is not used with another password");
+    saved = a2->saved; /* valid now: misused, it would take the session over without a password */
+    h.resume = &saved;
+    a3 = lh_link(&h, 0);
+    lt_login(a3, "$IDDLH1:SERVER:de1e:vPilot:3:8:1003:12345", "#APDLH1:SERVER:1003:pX:1:101:16:Pilot A");
+    lh_run(&h, 3 * SEC);
+    T_EQ_INT(a3->closed, 1); /* a normal login with the wrong password: refused */
+    T_ASSERT(lnk_online(a2->l));
+    T_CASE("link: clean logoff forgets the resume state");
+    lt_send(a2, "#DPDLH1:1003");
+    T_EQ_INT(a2->clears, 1);
+    h.resume = NULL;
+    lh_free(&h);
+}
+
+
+/* ---- the hold: the FSD client goes, the session waits ------------------------------------------ */
+
+/* Latitude of the last "@N:<cs>:" line received since mark; -1000 if none. */
+static double last_lat(const lt *t, size_t mark, const char *cs)
+{
+    char prefix[32];
+    size_t i = mark, plen;
+    double lat = -1000.0;
+    snprintf(prefix, sizeof prefix, "@N:%s:", cs);
+    plen = strlen(prefix);
+    while (i < t->rx.len) {
+        const char *nl = memchr(t->rx.p + i, '\n', t->rx.len - i);
+        size_t end = nl ? (size_t)(nl - t->rx.p) : t->rx.len;
+        if (end - i > plen && memcmp(t->rx.p + i, prefix, plen) == 0) {
+            /* @N:CS:SQK:RATING:LAT:... */
+            const char *p = t->rx.p + i, *e = t->rx.p + end, *q;
+            int k;
+            double v;
+            for (k = 0; k < 4 && p < e; k++) {
+                q = memchr(p, ':', (size_t)(e - p));
+                p = q ? q + 1 : e;
+            }
+            q = memchr(p, ':', (size_t)(e - p));
+            if (k == 4 && q != NULL && slice_to_double(slice_make(p, (size_t)(q - p)), &v) == 0)
+                lat = v;
+        }
+        i = end + 1u;
+    }
+    return lat;
+}
+
+static int srv_sessions(lh *h)
+{
+    v2srv_stats st;
+    v2srv_get_stats(h->v, &st);
+    return (int)st.sessions;
+}
+
+static const char HOLD_ID[] = "$IDDLH1:SERVER:de1e:vPilot:3:8:1003:12345";
+static const char HOLD_AP[] = "#APDLH1:SERVER:1003:pw:1:101:16:Pilot A";
+
+static void test_link_hold(void)
+{
+    lh h;
+    lt *a, *b, *c;
+    size_t mark, bmark;
+    uint64_t sid;
+    double lat0, lat1, lat2;
+    int i;
+    lnk_stats st;
+    char line[512];
+    T_CASE("link hold: the FSD client drops; the session stays and stops moving");
+    lh_init(&h, 47);
+    h.hold_ms = 60000;
+    a = lh_link(&h, 0);
+    b = lh_link(&h, 0);
+    lt_login(a, HOLD_ID, HOLD_AP);
+    lt_login(b, "$IDBAW1:SERVER:de1e:vPilot:3:8:1004:12345", "#APBAW1:SERVER:1004:pw:1:101:16:Pilot B");
+    lh_run(&h, 3 * SEC);
+    lt_send(a, "$FPDLH1:SERVER:I:B738/M:420:EDDF:1200:1200:FL350:EGLL:01:15:02:30:EDDK:+VFPS+/V/PBN/A1:ANEKI");
+    /* DLH1 flies north at 432 kt (0.01 degrees in 5 s) */
+    for (i = 0; i < 6; i++) {
+        lt_send(a, "@N:DLH1:1200:1:%.7f:8.0000000:10000:432:%u:0", 50.0 + 0.01 * i, pbh_of(0, 0));
+        pilot_at(b, "BAW1", 50.0, 8.1, 10000, 01201);
+        lh_run(&h, 5 * SEC);
+    }
+    sid = v2c_session(lnk_v2c(a->l));
+    T_ASSERT(sid != 0);
+    T_EQ_INT(lt_count(b, 0, "#APDLH1:"), 1);
+    lnk_client_close(a->l, lt_now(a));
+    T_ASSERT(lnk_holding(a->l));
+    T_EQ_STR(lnk_callsign(a->l), "DLH1");
+    bmark = b->rx.len;
+    for (i = 0; i < 2; i++) {
+        pilot_at(b, "BAW1", 50.0, 8.1, 10000, 01201);
+        lh_run(&h, 5 * SEC);
+    }
+    lat0 = last_lat(b, bmark, "DLH1");
+    bmark = b->rx.len;
+    for (i = 0; i < 4; i++) {
+        pilot_at(b, "BAW1", 50.0, 8.1, 10000, 01201);
+        lh_run(&h, 5 * SEC);
+    }
+    lat1 = last_lat(b, bmark, "DLH1");
+    /* Last report 50.05 at 432 kt, 5 s before the drop: it stops near 50.06.
+     * Flown on, it would be near 50.11 by now. */
+    T_ASSERT(lat0 > 50.055 && lat0 < 50.065);
+    T_ASSERT(lat1 > lat0 - 0.0005 && lat1 < lat0 + 0.0005);
+    T_EQ_INT(lt_count(b, 0, "#DPDLH1"), 0);
+    T_ASSERT(v2c_online(lnk_v2c(a->l)));
+
+    T_CASE("link hold: the client logs in again and sees what a fresh connect shows");
+    mark = a->rx.len;
+    bmark = b->rx.len;
+    lt_login(a, HOLD_ID, HOLD_AP);
+    T_ASSERT(!lnk_holding(a->l));
+    T_ASSERT(lnk_online(a->l));
+    T_ASSERT(v2c_session(lnk_v2c(a->l)) == sid);
+    T_EQ_INT(lt_count(a, mark, "#APBAW1:"), 1);
+    T_EQ_INT(lt_count(a, mark, "$FPDLH1:"), 1);
+    a->seen = mark;
+    T_EQ_INT(lt_expect(a, "$FPDLH1:", line, sizeof line), 0);
+    T_ASSERT(strstr(line, ":EGLL:") != NULL && strstr(line, "ANEKI") != NULL);
+    for (i = 0; i < 2; i++) {
+        pilot_at(a, "DLH1", 50.2, 8.0, 10000, 01200);
+        pilot_at(b, "BAW1", 50.0, 8.1, 10000, 01201);
+        lh_run(&h, 5 * SEC);
+    }
+    T_ASSERT(lt_count(a, mark, "@N:BAW1:") >= 1);
+    lat2 = last_lat(b, bmark, "DLH1");
+    T_ASSERT(lat2 > 50.19 && lat2 < 50.21); /* a jump receivers snap to */
+    T_EQ_INT(lt_count(b, bmark, "#DPDLH1"), 0);
+    T_EQ_INT(lt_count(b, bmark, "#APDLH1"), 0);
+    lnk_get_stats(a->l, &st);
+    T_EQ_INT((int)st.holds, 1);
+    T_EQ_INT((int)st.reattaches, 1);
+
+    T_CASE("link hold: a login with another password ends the held session");
+    lnk_client_close(a->l, lt_now(a));
+    T_ASSERT(lnk_holding(a->l));
+    lt_login(a, HOLD_ID, "#APDLH1:SERVER:1003:pX:1:101:16:Pilot A");
+    T_ASSERT(!lnk_holding(a->l));
+    lh_run(&h, 3 * SEC);
+    T_EQ_INT(a->closed, 1); /* the server refused the new login */
+    T_EQ_INT(lt_count(b, bmark, "#DPDLH1"), 1);
+    T_EQ_INT(srv_sessions(&h), 1);
+
+    T_CASE("link hold: a clean logoff ends the session at once");
+    c = lh_link(&h, 0);
+    lt_login(c, "$IDDLH2:SERVER:de1e:vPilot:3:8:1005:12345", "#APDLH2:SERVER:1005:pw:1:101:16:Pilot C");
+    lh_run(&h, 3 * SEC);
+    T_EQ_INT(srv_sessions(&h), 2);
+    lt_send(c, "#DPDLH2:1005");
+    T_ASSERT(!lnk_holding(c->l));
+    lh_run(&h, 2 * SEC);
+    T_EQ_INT(srv_sessions(&h), 1);
+
+    T_CASE("link hold: the session logs off when the hold runs out");
+    lt_login(c, "$IDDLH2:SERVER:de1e:vPilot:3:8:1005:12345", "#APDLH2:SERVER:1005:pw:1:101:16:Pilot C");
+    lh_run(&h, 3 * SEC);
+    T_EQ_INT(srv_sessions(&h), 2);
+    lnk_client_close(c->l, lt_now(c));
+    lh_run(&h, 59 * SEC);
+    T_ASSERT(lnk_holding(c->l));
+    T_EQ_INT(srv_sessions(&h), 2);
+    lh_run(&h, 3 * SEC);
+    T_ASSERT(!lnk_holding(c->l));
+    T_EQ_INT(srv_sessions(&h), 1);
     lh_free(&h);
 }
 
@@ -1476,6 +1907,51 @@ static void test_olink_api(void)
     olink_stop(k);
     T_EQ_INT(olink_run(k, 0), -1);
     olink_free(k);
+
+    T_CASE("olink: ABI 2 defaults; an ABI 1 config is still accepted");
+    olink_config_init(&cfg);
+    T_EQ_INT(cfg.hold_s, 60);
+    T_ASSERT(cfg.resume_file == NULL);
+    cfg.abi = 1;
+    cfg.server = "127.0.0.1:6810";
+    cfg.server_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    k = olink_new(&cfg, err, sizeof err);
+    T_ASSERT(k != NULL);
+    olink_free(k);
+
+    T_CASE("olink: an expired or unreadable resume file is deleted at start");
+    {
+        const char *path = "build/test-olink-resume.state";
+        lnk_resume x;
+        char text[LNK_RESUME_MAX], back[LNK_RESUME_MAX];
+        size_t n = 0;
+        int len;
+        memset(&x, 0, sizeof x);
+        memset(x.r.token, 7, 32);
+        x.r.len = 32;
+        x.r.server.addr = sim_addr4(127, 0, 0, 1, 6810);
+        x.r.session = 42;
+        x.r.cid = 1003;
+        x.r.role = V2_ROLE_PILOT;
+        memcpy(x.r.label, "DLH1", 5);
+        x.r.expires = 1000; /* 1970 */
+        len = lnk_resume_format(&x, text, sizeof text);
+        T_ASSERT(len > 0);
+        T_EQ_INT(keys_private_write(path, text, (size_t)len), 0);
+        olink_config_init(&cfg);
+        cfg.server = "127.0.0.1:6810";
+        cfg.server_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        cfg.resume_file = path;
+        k = olink_new(&cfg, err, sizeof err);
+        T_ASSERT(k != NULL);
+        T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
+        olink_free(k);
+        T_EQ_INT(keys_private_write(path, "openfsd-resume-v1\ngarbage\n", 26), 0);
+        k = olink_new(&cfg, err, sizeof err);
+        T_ASSERT(k != NULL);
+        T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
+        olink_free(k);
+    }
 }
 
 void suite_link(void)
@@ -1492,6 +1968,10 @@ void suite_link(void)
     test_link_search_kill();
     test_link_restart(0);
     test_link_restart(1);
+    test_resume_file();
+    test_client_resume();
+    test_link_resume();
+    test_link_hold();
     test_link_p2p();
     test_fidelity();
     test_olink_api();

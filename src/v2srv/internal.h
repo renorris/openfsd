@@ -100,10 +100,14 @@ struct v2s_sess {
     v2s_sess *close_next;
     v2s_sess *all_prev, *all_next;
     struct v2s_p2p_sess *p2p; /* peer to peer (p2p.c), NULL until the handshake */
-    /* flight plan: the encoded FLIGHT_PLAN message */
+    /* flight plan: the encoded FLIGHT_PLAN message, kept in the store under
+     * (cid, label) */
     uint8_t *fp;
     size_t fp_len;
     uint32_t fp_rev;
+    uint32_t fp_seq;         /* +1 at every label change: older lookups are ignored */
+    long long fp_touch_ms;   /* last time its plan's activity was written (unix ms) */
+    uint8_t fp_store_due;    /* changed by a plaintext controller while its write bucket was empty */
 };
 
 /* id -> pointer (open addressing; ids 0 and 1 are never keys). */
@@ -212,6 +216,8 @@ struct v2srv {
     size_t nsectors, capsectors;
     unsigned jobs;          /* v2s_jobs out */
     store *own_db;          /* the in-memory store opened when cfg.db is NULL */
+    long long fp_purge_ms;  /* last purge of expired flight plans (unix ms) */
+    int fp_purging;
     long long next_renew_ms;
     /* used resume nonces (single use) */
     struct { uint64_t nonce; long long until; } *nonces;
@@ -304,16 +310,31 @@ void v2s_sectors_leave(v2s_sess *s, int hold);
 void v2s_sectors_resume(v2s_sess *s);
 void v2s_sectors_expire(v2srv *v);
 int v2s_owns_sector(const v2s_sess *s);
-/* Store s->fp (filed or amended), drop it, or (resume) load it back. */
+/* Flight plans (sector.c), by account and label. store: write s->fp
+ * (filed or amended). touch: its activity, now (attached, refreshed).
+ * detach: the session ends or changes label: its plan's relink window
+ * starts now, and the session has no plan. lookup: the stored plan of
+ * (cid, label), if within the relink window, is attached and announced
+ * (login, resume, LABEL_SET; pilots only). housekeep: refresh attached
+ * plans, purge expired ones. announce (route.c): s->fp to every
+ * controller as if just filed, and to s itself as a delivery. */
 void v2s_fp_store(v2s_sess *s);
+/* s->fp from $FP fields (the store's form), as filed by s. 0 or -1. */
+int v2s_fp_set_fields(v2s_sess *s, slice fields, uint32_t revision);
+void v2s_fp_touch(v2s_sess *s);
+void v2s_fp_detach(v2s_sess *s);
+void v2s_fp_lookup(v2s_sess *s);
+void v2s_fp_housekeep(v2srv *v);
+void v2s_fp_announce(v2s_sess *s);
+long long v2s_fp_touch_ms(const v2srv *v);
 /* Messages that write the store (a flight plan filed or amended, a sector
  * claimed) take a token from the session's bucket: V2S_WRITE_PER_S, burst
  * V2S_WRITE_BURST. 1 to go on; 0 refused (ERROR RATE_LIMITED, a strike). */
 #define V2S_WRITE_PER_S 1.0
 #define V2S_WRITE_BURST 10.0
 int v2s_write_ok(v2s_sess *s, uint32_t type, uint64_t subject);
-void v2s_fp_forget(v2s_sess *s);
-void v2s_fp_resume(v2s_sess *s);
+/* The same without refusing anything: 1 if a token was taken. */
+int v2s_write_take(v2s_sess *s);
 /* Renew the leases of online owners (housekeeping). */
 void v2s_sectors_renew(v2srv *v);
 long long v2s_unix_ms(const v2srv *v);
