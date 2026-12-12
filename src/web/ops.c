@@ -248,6 +248,15 @@ static void render_v2(web *w, buf *b)
     prom_gauge1(b, "openfsd_v2_interest_pass_seconds", "Last interest (tier) pass.", v.pass_ms / 1000.0);
     prom_gauge1(b, "openfsd_v2_tick_max_seconds", "Longest tick since the last scrape.", v.tick_ms_max / 1000.0);
     prom_gauge1(b, "openfsd_v2_visible_pairs", "Observer-aircraft pairs in visible tables.", (double)v.visible_pairs);
+    prom_gauge1(b, "openfsd_v2_handshake_threads", "Threads for the key work of new connections.", v.hs_threads);
+    prom_gauge1(b, "openfsd_v2_handshakes_pending", "New connections waiting for their key work.", (double)v.hs_pending);
+    prom_counter1(b, "openfsd_v2_handshakes_shed_total",
+                  "INITIALs dropped unanswered: handshake rate, queue full, or receive backlog.", v.hs_shed);
+    prom_counter1(b, "openfsd_v2_receive_overload_total",
+                  "Receive passes that found the queues filling (new handshakes shed for a while).", v.rx_busy);
+    prom_counter1(b, "openfsd_v2_receive_kernel_drops_total",
+                  "Datagrams the kernel dropped because a receive queue was full (Linux).", v.rx_kernel_drops);
+    prom_gauge1(b, "openfsd_v2_receive_sockets", "UDP sockets the v2 port is read from.", v.rx_sockets);
 }
 
 static void render_http(web *w, buf *b)
