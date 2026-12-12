@@ -16,6 +16,7 @@ web *web_new(const web_deps *deps)
     if (w == NULL)
         return NULL;
     w->dep = *deps;
+    w->started_unix = now_unix();
     buf_init(&w->feed, 64u * 1024 * 1024);
     buf_init(&w->snap, 64u * 1024 * 1024);
     w->dirty = calloc(LIVE_MAX_DIRTY, sizeof *w->dirty);
@@ -76,6 +77,8 @@ void web_tick(web *w)
     }
 }
 
+void web_set_http(web *w, http_server *http) { w->http = http; }
+
 const char *password_problem(const char *pw)
 {
     size_t n = strlen(pw);
@@ -85,7 +88,7 @@ const char *password_problem(const char *pw)
 void web_handle(void *ctx, http_req *r)
 {
     web *w = ctx;
-    if (assets_route(r) || data_route(w, r) || api_route(w, r) || pages_route(w, r))
+    if (ops_route(w, r) || assets_route(r) || data_route(w, r) || api_route(w, r) || pages_route(w, r))
         return;
     respond_text(r, 404, "not found\n");
 }

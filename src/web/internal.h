@@ -61,6 +61,9 @@ struct web {
     /* periodic purge of expired rows */
     long long last_purge_ms;
     int purge_inflight;
+    /* operations */
+    http_server *http;
+    long long started_unix;
 };
 
 /* The viewer: who is making the request. */
@@ -153,6 +156,8 @@ void live_free(web *w);
 void put_online_json(buf *b, const fsd_online *o, const char *server_ident);
 /* pages.c */
 int pages_route(web *w, http_req *r);
+/* ops.c: /healthz, /readyz, /metrics */
+int ops_route(web *w, http_req *r);
 /* assets.c */
 int assets_route(http_req *r);
 const char *asset_url(const char *path); /* "/static/x" -> "/static/x?v=<hash>" */

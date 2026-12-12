@@ -302,6 +302,7 @@ int main(int argc, char **argv)
     if (http_addr[0]) {
         web_deps deps;
         http_config hc;
+        memset(&deps, 0, sizeof deps);
         deps.l = l;
         deps.w = w;
         deps.fsd = fsd;
@@ -322,6 +323,7 @@ int main(int argc, char **argv)
         http = http_start(&hc, l, NULL);
         if (http == NULL)
             goto out;
+        web_set_http(wb, http);
     }
 
     last_tick = loop_now_ms();
