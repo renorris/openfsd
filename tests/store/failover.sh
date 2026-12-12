@@ -27,7 +27,8 @@
 #   RESTART_CMD    command that brings the node back              (required)
 #   WRITER         store-writer binary       (default build/pg/store-writer)
 #   SECONDS_TOTAL  length of the write loop          (default 60)
-#   KILL_AT        seconds into the loop to kill     (default 15)
+#   KILL_AT        seconds after the first acknowledged write to kill
+#                                                    (default 15)
 #   DOWN_FOR       seconds the node stays down       (default 15)
 #   THREADS        writer threads                    (default 4)
 #   SCHEMA         schema written into, created and then dropped
@@ -54,6 +55,14 @@ trap cleanup EXIT
 echo "failover: writing for ${SECONDS_TOTAL}s with $THREADS threads into schema $SCHEMA"
 "$WRITER" write "$STORE_URL" "$SCHEMA" "$SECONDS_TOTAL" "$THREADS" "$ACK" &
 pid=$!
+# The clock starts at the first acknowledged write: creating and migrating a
+# new schema takes a minute or more on YugabyteDB.
+waited=0
+while [ ! -s "$ACK" ] && kill -0 "$pid" 2>/dev/null && [ "$waited" -lt 600 ]; do
+    sleep 1
+    waited=$((waited + 1))
+done
+echo "failover: first write acknowledged after ${waited}s"
 sleep "$KILL_AT"
 before=$(wc -l <"$ACK")
 echo "failover: $before writes acknowledged so far; killing a node"
