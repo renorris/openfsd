@@ -189,6 +189,13 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
         world_obs_bound(o, idx, s->written);
         if ((x->flags & WE_V2) && x->user != NULL)
             send_atc_config(s, x->user);
+        else if ((x->flags & WE_REMOTE) && x->info.kind != V2_ROLE_PILOT && v->cfg.hooks.remote_atc != NULL) {
+            v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+            m.u.atc_config.from = x->session;
+            if (v->cfg.hooks.remote_atc(v->cfg.hooks.ud, x->session, &m.u.atc_config.facility,
+                                        &m.u.atc_config.range_nm, &m.u.atc_config.nfreq, m.u.atc_config.freq_khz))
+                (void)v2s_send(s, &m);
+        }
     }
 }
 
@@ -201,6 +208,8 @@ void v2s_pass(v2srv *v)
     world_get_stats(v->wd, &ws);
     v->st.pass_ms = ws.pass_ms;
     v->st.visible_pairs = ws.pairs;
+    if (v->cfg.hooks.pass != NULL)
+        v->cfg.hooks.pass(v->cfg.hooks.ud);
 }
 
 /* ---- snapshot builders ---------------------------------------------------------------------- */
@@ -418,6 +427,8 @@ void v2s_tick(v2srv *v)
     }
     v2s_bridge_positions(v);
     build(v);
+    if (v->cfg.hooks.tick != NULL)
+        v->cfg.hooks.tick(v->cfg.hooks.ud);
     v->st.tick_ms = (double)(loop_now_us() - t0) / 1000.0;
     if (v->st.tick_ms > v->tick_ms_max)
         v->tick_ms_max = v->st.tick_ms;

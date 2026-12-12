@@ -62,6 +62,36 @@ static int rate_ok(double *tokens, long long *t, long long now, double per_s, do
     return 1;
 }
 
+/* The message, encoded once for the control plane (hooks.route,
+ * hooks.broadcast). NULL if it does not encode. */
+static const uint8_t *encode_for_hooks(v2srv *v, const v2_msg *m, size_t *n)
+{
+    buf_reset(&v->hb);
+    if (v2_msg_encode(&v->hb, m) != V2_MSG_OK || v->hb.err)
+        return NULL;
+    *n = v->hb.len;
+    return (const uint8_t *)v->hb.p;
+}
+
+/* A session on another edge (hooks.route). 0 routed, -1 unknown. */
+static int to_remote(v2srv *v, uint64_t to, const v2_msg *m)
+{
+    const uint8_t *p;
+    size_t n;
+    if (v->cfg.hooks.route == NULL || (p = encode_for_hooks(v, m, &n)) == NULL)
+        return -1;
+    return v->cfg.hooks.route(v->cfg.hooks.ud, to, p, n);
+}
+
+static void to_remote_all(v2srv *v, int who, const v2_msg *m)
+{
+    const uint8_t *p;
+    size_t n;
+    if (v->cfg.hooks.broadcast == NULL || (p = encode_for_hooks(v, m, &n)) == NULL)
+        return;
+    v->cfg.hooks.broadcast(v->cfg.hooks.ud, who, p, n);
+}
+
 int v2s_deliver(v2srv *v, uint64_t to, const v2_msg *m)
 {
     v2s_sess *t = v2s_find(v, to);
@@ -83,7 +113,15 @@ static void deliver_in_view(v2s_sess *s, const v2_msg *m, int need_atc)
         const world_vis *vis = &e->obs->v[e->obs->sorted[i]];
         world_ent *x = world_get(v->wd, vis->slot);
         v2s_sess *t;
-        if (x == NULL || !(x->flags & WE_V2) || x->gen != vis->gen)
+        if (x == NULL || x->gen != vis->gen)
+            continue;
+        if (x->flags & WE_REMOTE) {
+            /* Someone on another edge in view. */
+            if (!need_atc || x->info.kind == V2_ROLE_ATC)
+                (void)to_remote(v, x->session, m);
+            continue;
+        }
+        if (!(x->flags & WE_V2))
             continue;
         t = x->user;
         if (t == NULL || !v2s_online(t) || (need_atc && !is_atc(t)))
@@ -92,11 +130,25 @@ static void deliver_in_view(v2s_sess *s, const v2_msg *m, int need_atc)
     }
 }
 
-enum { ALL_ANY, ALL_ATC, ALL_PILOTS, ALL_SUP };
+enum { ALL_ANY = V2SRV_TO_ALL, ALL_ATC = V2SRV_TO_ATC, ALL_PILOTS = V2SRV_TO_PILOTS, ALL_SUP = V2SRV_TO_SUP };
+
+static void deliver_local(v2srv *v, uint64_t from, const v2_msg *m, int who)
+{
+    v2s_sess *t;
+    for (t = v->all; t; t = t->all_next) {
+        if (t->id == from || !v2s_online(t))
+            continue;
+        if ((who == ALL_ATC && !is_atc(t)) || (who == ALL_PILOTS && t->role != V2_ROLE_PILOT) ||
+            (who == ALL_SUP && !is_supervisor(t)))
+            continue;
+        (void)v2s_send(t, m);
+    }
+}
 
 static void deliver_all(v2s_sess *from, const v2_msg *m, int who)
 {
     v2s_sess *t;
+    to_remote_all(from->srv, who, m);
     for (t = from->srv->all; t; t = t->all_next) {
         if (t == from || !v2s_online(t))
             continue;
@@ -118,7 +170,7 @@ static int to_session(v2s_sess *s, uint64_t to, const v2_msg *m)
         v2s_bridge_send(s, m);
         return 0;
     }
-    return -1;
+    return to_remote(v, to, m);
 }
 
 /* Route by dest (TEXT, QUERY, REPLY, ATC_DATA, TUNNEL). 0, or an error
@@ -205,6 +257,8 @@ static void on_query(v2s_sess *s, v2_msg *m)
                 v2s_bridge_send(s, m);
                 return;
             }
+            if (t == NULL && to_remote(v, q->target, &fq) == 0)
+                return; /* the subject's edge answers */
             if (t == NULL || t->fp == NULL) {
                 v2s_error(s, V2_EC_NO_FLIGHT_PLAN, m->type, q->target, NULL, "No flightplan");
                 return;
@@ -235,6 +289,12 @@ static void on_query(v2s_sess *s, v2_msg *m)
                                                    (t->facility > 0 || (t->nfreq == 0 && t->range_nm == 0))
                                                ? "Y"
                                                : "N");
+            if (t == NULL && v->cfg.hooks.remote_atc != NULL) {
+                uint8_t fac = 0, nf = 0;
+                uint32_t rng = 0, fr[V2_MAX_FREQS];
+                if (v->cfg.hooks.remote_atc(v->cfg.hooks.ud, q->target, &fac, &rng, &nf, fr) && fac > 0)
+                    r.u.query.argv[0] = slice_cstr("Y");
+            }
             if (t != NULL || !v2s_is_fsd(v, q->target)) {
                 (void)v2s_send(s, &r);
                 return;
@@ -320,6 +380,7 @@ static void on_atc_config(v2s_sess *s, v2_msg *m)
     world_scope_default(&sc, c->facility, range * V2_NM_CM);
     if (s->slot != WORLD_NONE)
         world_set_scope(v->wd, s->slot, &sc);
+    v2s_session_changed(s);
     /* Controllers in view hear of it (the rest when they bind). */
     deliver_in_view(s, m, 0);
     v2s_bridge_send(s, m);
@@ -371,6 +432,8 @@ static void on_flight_plan(v2s_sess *s, v2_msg *m)
                 v2s_bridge_send(s, m); /* the FSD server keeps that plan */
                 return;
             }
+            if (to_remote(v, fp->subject, m) == 0)
+                return; /* the subject's edge keeps the plan and tells every controller */
             v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, fp->subject, NULL, "No such session");
             return;
         }
@@ -437,6 +500,8 @@ static void on_fp_query(v2s_sess *s, v2_msg *m)
         v2s_bridge_send(s, m); /* FSD answers through the peer */
         return;
     }
+    if (t == NULL && to_remote(v, q->subject, m) == 0)
+        return; /* the subject's edge answers */
     if (t == NULL || t->fp == NULL) {
         v2s_error(s, V2_EC_NO_FLIGHT_PLAN, m->type, q->subject, NULL, "No flightplan");
         return;
@@ -474,6 +539,12 @@ static void on_kill(v2s_sess *s, v2_msg *m)
     }
     if (v2s_is_fsd(v, k->target)) {
         v2s_bridge_send(s, m);
+        return;
+    }
+    if (to_remote(v, k->target, m) == 0) {
+        log_info("v2: %s (%016llx) killed %016llx on another edge", s->label, (unsigned long long)s->id,
+                 (unsigned long long)k->target);
+        v->st.kicks++;
         return;
     }
     v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, k->target, NULL, "No such session");
@@ -574,6 +645,25 @@ static void on_label_search(v2s_sess *s, v2_msg *m)
         fsd_each_online(v->fsd, fsd_candidate, &sc);
     if (sc.n > 1)
         qsort(sc.c, sc.n, sizeof *sc.c, cand_cmp);
+    if (v->cfg.hooks.search != NULL) {
+        /* Sessions on other edges too: the core's label index. */
+        char lb[V2_LABEL_MAX + 1];
+        v2srv_candidate *lc = calloc(sc.n ? sc.n : 1u, sizeof *lc);
+        size_t k = q->label.n < V2_LABEL_MAX ? q->label.n : V2_LABEL_MAX;
+        memcpy(lb, q->label.p, k);
+        lb[k] = '\0';
+        for (i = 0; lc != NULL && i < sc.n; i++) {
+            lc[i].id = sc.c[i].id;
+            lc[i].kind = sc.c[i].kind;
+            lc[i].dist_dnm = sc.c[i].dist;
+            memcpy(lc[i].label, sc.c[i].label, sizeof lc[i].label);
+        }
+        v->cfg.hooks.search(v->cfg.hooks.ud, s->id, q->query_id, lb, q->max, lc, lc ? sc.n : 0, sc.have_pos,
+                            sc.lat, sc.lon);
+        free(lc);
+        free(sc.c);
+        return;
+    }
     v2_msg_init(&r, V2_MSG_LABEL_RESULT);
     r.u.result.query_id = q->query_id;
     for (i = 0; i < sc.n && i < q->max && i < V2_MAX_CANDIDATES; i++) {
@@ -605,6 +695,7 @@ static void on_label_set(v2s_sess *s, v2_msg *m)
         world_set_info(v->wd, s->slot, &in);
     if (s->peer)
         (void)fsd_peer_relabel(s->peer, s->label);
+    v2s_session_changed(s);
     (void)v2s_send(s, m); /* the accepted label */
 }
 
@@ -820,4 +911,126 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
         refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Not supported by this server");
         break;
     }
+}
+
+/* ---- from other edges (src/ctl) ---------------------------------------------------------- */
+
+static int cand_cmp2(const void *a, const void *b)
+{
+    const v2srv_candidate *x = a, *y = b;
+    return x->dist_dnm < y->dist_dnm ? -1 : x->dist_dnm > y->dist_dnm;
+}
+
+void v2srv_label_result(v2srv *v, uint64_t session, uint32_t query_id, const v2srv_candidate *c, size_t n,
+                        uint8_t max)
+{
+    v2s_sess *s = v2s_find(v, session);
+    v2srv_candidate *sorted;
+    v2_msg r;
+    size_t i;
+    if (s == NULL || !v2s_online(s))
+        return;
+    sorted = malloc((n ? n : 1u) * sizeof *sorted);
+    if (sorted == NULL)
+        return;
+    memcpy(sorted, c, n * sizeof *c);
+    if (n > 1)
+        qsort(sorted, n, sizeof *sorted, cand_cmp2);
+    v2_msg_init(&r, V2_MSG_LABEL_RESULT);
+    r.u.result.query_id = query_id;
+    for (i = 0; i < n && i < max && i < V2_MAX_CANDIDATES; i++) {
+        r.u.result.c[i].session = sorted[i].id;
+        r.u.result.c[i].kind = sorted[i].kind;
+        r.u.result.c[i].distance_dnm = sorted[i].dist_dnm;
+        r.u.result.c[i].label = slice_cstr(sorted[i].label);
+    }
+    r.u.result.count = (uint8_t)i;
+    (void)v2s_send(s, &r);
+    free(sorted);
+}
+
+/* Reply on behalf of a local subject to a session elsewhere. */
+static void fp_reply_remote(v2srv *v, v2s_sess *t, uint64_t to, uint32_t ref_type)
+{
+    v2_msg fp;
+    if (t->fp == NULL || v2_msg_decode(slice_make((const char *)t->fp, t->fp_len), &fp) != V2_MSG_OK) {
+        v2_msg e;
+        v2_msg_init(&e, V2_MSG_ERROR);
+        e.u.error.code = V2_EC_NO_FLIGHT_PLAN;
+        e.u.error.ref_type = ref_type;
+        e.u.error.subject = t->id;
+        e.u.error.message = slice_cstr("No flightplan");
+        (void)to_remote(v, to, &e);
+        return;
+    }
+    fp.u.fp.op = V2_FP_RESULT;
+    fp.u.fp.to.kind = V2_DEST_SESSION;
+    fp.u.fp.to.session = to;
+    (void)to_remote(v, to, &fp);
+}
+
+int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
+{
+    v2_msg m;
+    v2s_sess *t;
+    if (n > V2_MSG_MAX || v2_msg_decode(slice_make((const char *)p, n), &m) != V2_MSG_OK)
+        return -1;
+    if (to == 0) {
+        uint64_t from = 0;
+        if (m.type == V2_MSG_TEXT)
+            from = m.u.text.from;
+        else if (m.type == V2_MSG_QUERY || m.type == V2_MSG_REPLY)
+            from = m.u.query.from;
+        else if (m.type == V2_MSG_FLIGHT_PLAN)
+            from = m.u.fp.from;
+        deliver_local(v, from, &m, who);
+        return 0;
+    }
+    t = v2s_find(v, to);
+    if (t == NULL || !v2s_online(t))
+        return -1;
+    switch (m.type) {
+    case V2_MSG_FLIGHT_PLAN_QUERY:
+        if (m.u.fp_query.subject == to) {
+            fp_reply_remote(v, t, m.u.fp_query.from, m.type);
+            return 0;
+        }
+        break;
+    case V2_MSG_FLIGHT_PLAN:
+        if (m.u.fp.op == V2_FP_AMEND && m.u.fp.subject == to) {
+            /* A controller elsewhere amends a plan this edge keeps. */
+            v2_flight_plan *fp = &m.u.fp;
+            fp->revision = ++t->fp_rev;
+            fp->to.kind = V2_DEST_ALL_ATC;
+            buf_reset(&v->mb);
+            if (v2_msg_encode(&v->mb, &m) == V2_MSG_OK && !v->mb.err) {
+                uint8_t *copy = malloc(v->mb.len);
+                if (copy != NULL) {
+                    memcpy(copy, v->mb.p, v->mb.len);
+                    free(t->fp);
+                    t->fp = copy;
+                    t->fp_len = v->mb.len;
+                    v2s_fp_store(t);
+                }
+            }
+            deliver_local(v, fp->from, &m, ALL_ATC);
+            to_remote_all(v, ALL_ATC, &m);
+            v2s_bridge_send(t, &m);
+            return 0;
+        }
+        break;
+    case V2_MSG_KILL:
+        if (m.u.kill.target == to) {
+            log_info("v2: %s (%016llx) killed from another edge by %016llx", t->label, (unsigned long long)t->id,
+                     (unsigned long long)m.u.kill.from);
+            (void)v2s_send(t, &m);
+            v->st.kicks++;
+            v2s_close(t, V2_UNBIND_KILLED, "killed");
+            return 0;
+        }
+        break;
+    default:
+        break;
+    }
+    return v2s_send(t, &m);
 }

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <time.h>
 
 #include "core/log.h"
@@ -263,6 +264,8 @@ static void login_fail(v2s_sess *s, uint8_t code, const char *message)
 
 /* ---- closing -------------------------------------------------------------------------- */
 
+static void notify_session(v2s_sess *s, int event, int resumed, int held);
+
 void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why)
 {
     v2srv *v = s->srv;
@@ -319,6 +322,7 @@ static int finish_close(v2srv *v, v2s_sess *s)
         v2s_bridge_leave(s);
         /* A dropped session may come back: its sectors and plan wait. An
          * orderly logoff or a kill gives them up. */
+        notify_session(s, V2SRV_SESSION_DOWN, 0, !s->release_sectors && s->unbind_reason != V2_UNBIND_KILLED);
         v2s_sectors_leave(s, !s->release_sectors && s->unbind_reason != V2_UNBIND_KILLED);
         if (s->release_sectors || s->unbind_reason == V2_UNBIND_KILLED)
             v2s_fp_forget(s);
@@ -527,6 +531,39 @@ static void send_motd(v2s_sess *s)
     }
 }
 
+static void notify_session(v2s_sess *s, int event, int resumed, int held)
+{
+    v2srv *v = s->srv;
+    v2srv_session_info si;
+    if (v->cfg.hooks.session == NULL)
+        return;
+    memset(&si, 0, sizeof si);
+    si.id = s->id;
+    si.label = s->label;
+    si.cid = s->cid;
+    si.rating = s->rating;
+    si.role = s->role;
+    si.facility = s->facility;
+    si.resumed = resumed;
+    si.held = held;
+    v->cfg.hooks.session(v->cfg.hooks.ud, event, &si);
+}
+
+void v2s_session_changed(v2s_sess *s) { notify_session(s, V2SRV_SESSION_UPDATE, 0, 0); }
+
+static int send_raw(v2s_sess *s, const uint8_t *p, size_t n)
+{
+    size_t before;
+    if (s->conn == NULL)
+        return -1;
+    before = tp_conn_stream_pending(s->conn);
+    if (tp_conn_send_message(s->conn, p, n) != 0)
+        return -1;
+    s->written += tp_conn_stream_pending(s->conn) - before;
+    s->srv->st.messages_out++;
+    return 0;
+}
+
 /* Online: id assigned, identity set. */
 static void go_online(v2s_sess *s, int resumed)
 {
@@ -561,7 +598,10 @@ static void go_online(v2s_sess *s, int resumed)
     m.u.login_result.message = slice_cstr(resumed ? "Resumed" : "Welcome");
     (void)v2s_send(s, &m);
     send_token(s);
+    if (v->edge_list != NULL)
+        (void)send_raw(s, v->edge_list, v->edge_list_len);
     v2s_bridge_join(s);
+    notify_session(s, V2SRV_SESSION_UP, resumed, 0);
     if (resumed) {
         v2s_sectors_resume(s);
         v2s_fp_resume(s);
@@ -637,6 +677,51 @@ static void auth_done(job *j)
         return;
     }
     s->max_rating = res.max_rating;
+    if (v->stopping || v->draining) {
+        login_fail(s, V2_EC_SERVER_FULL, "Server shutting down");
+        return;
+    }
+    s->id = new_session_id(v);
+    if (s->id == 0) {
+        login_fail(s, V2_EC_INTERNAL, "No session id");
+        return;
+    }
+    go_online(s, 0);
+}
+
+/* The control plane checked the credentials (hooks.login). */
+typedef struct {
+    v2srv *v;
+    v2s_sess *s; /* kept alive by pending_jobs */
+} hook_login;
+
+static void hook_login_done(void *ctx, const v2srv_login_res *r)
+{
+    hook_login *h = ctx;
+    v2srv *v = h->v;
+    v2s_sess *s = h->s;
+    free(h);
+    v->auth_inflight--;
+    s->pending_jobs--;
+    if (s->state != VS_AUTH)
+        return;
+    if (r->result == V2SRV_LOGIN_UNAVAILABLE) {
+        login_fail(s, V2_EC_UNAVAILABLE, "Login temporarily unavailable; try again shortly");
+        return;
+    }
+    if (r->result == V2SRV_LOGIN_BAD) {
+        login_fail(s, V2_EC_AUTH_FAILED, "Invalid CID/password");
+        return;
+    }
+    if (r->result == V2SRV_LOGIN_BANNED || r->max_rating < 1 || s->rating < 1) {
+        login_fail(s, V2_EC_SUSPENDED, "Certificate inactive or suspended");
+        return;
+    }
+    if (s->rating > r->max_rating) {
+        login_fail(s, V2_EC_RATING_TOO_HIGH, "Requested level too high");
+        return;
+    }
+    s->max_rating = r->max_rating;
     if (v->stopping || v->draining) {
         login_fail(s, V2_EC_SERVER_FULL, "Server shutting down");
         return;
@@ -757,6 +842,9 @@ static void resume(v2s_sess *s, const v2_login *lg)
             (void)v2s_send(old, &m);
         }
         send_token(old);
+        if (v->edge_list != NULL)
+            (void)send_raw(old, v->edge_list, v->edge_list_len);
+        notify_session(old, V2SRV_SESSION_UP, 1, 0);
         v2s_sectors_resume(old);
         v->st.resumes++;
         log_info("v2: %s resumed (%016llx) on a new connection", old->label, (unsigned long long)old->id);
@@ -852,6 +940,31 @@ void v2s_login(v2s_sess *s, const v2_msg *m)
             return;
         }
     }
+    if (v->cfg.hooks.login != NULL) {
+        v2srv_login_req req;
+        hook_login *h = calloc(1, sizeof *h);
+        if (h == NULL) {
+            crypto_wipe_mem(a, sizeof *a);
+            free(a);
+            login_fail(s, V2_EC_SERVER_FULL, "Server busy");
+            return;
+        }
+        h->v = v;
+        h->s = s;
+        req.cid = a->cid;
+        req.secret = (const uint8_t *)a->secret;
+        req.secret_len = a->secret_len;
+        req.ip = a->ip;
+        req.device = a->device;
+        req.hash = a->device ? a->hash : NULL;
+        s->state = VS_AUTH;
+        s->pending_jobs++;
+        v->auth_inflight++;
+        v->cfg.hooks.login(v->cfg.hooks.ud, &req, hook_login_done, h);
+        crypto_wipe_mem(a, sizeof *a);
+        free(a);
+        return;
+    }
     s->state = VS_AUTH;
     s->pending_jobs++;
     v->auth_inflight++;
@@ -908,13 +1021,20 @@ static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_
     (void)reply;
     (void)cap;
     *reply_len = 0;
-    if (v->draining || v->stopping)
+    if (v->cfg.hooks.accept != NULL) {
+        int r = v->cfg.hooks.accept(v->cfg.hooks.ud, info, reply, cap, reply_len, user);
+        if (r != -2)
+            return r;
+        *reply_len = 0;
+    }
+    if (v->draining || v->stopping || v->cfg.no_clients)
         return -1;
     if (v->cfg.max_sessions && v->nsess >= v->cfg.max_sessions + v->cfg.max_sessions / 8u + 16u)
         return -1;
     s = calloc(1, sizeof *s);
     if (s == NULL)
         return -1;
+    s->magic = V2S_SESS_MAGIC;
     s->srv = v;
     s->state = VS_HELLO;
     s->slot = WORLD_NONE;
@@ -951,9 +1071,14 @@ static void on_event(void *ud, const tp_event *ev)
 {
     v2srv *v = ud;
     v2s_sess *s = ev->user;
-    (void)v;
     if (s == NULL)
         return;
+    if (s->magic != V2S_SESS_MAGIC) {
+        /* A control-plane connection (src/ctl). */
+        if (*(const uint32_t *)ev->user == V2SRV_FOREIGN_MAGIC && v->cfg.hooks.event != NULL)
+            v->cfg.hooks.event(v->cfg.hooks.ud, ev);
+        return;
+    }
     switch (ev->type) {
     case TP_EV_ESTABLISHED:
         s->conn = ev->conn;
@@ -1149,6 +1274,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     buf_init(&v->mb, V2_MSG_MAX + 64u);
     buf_init(&v->lb, FSD_MAX_LINE + 64u);
     buf_init(&v->vb, FSD_MAX_LINE + 64u);
+    buf_init(&v->hb, V2_MSG_MAX + 64u);
     hmac_sha256(v->cfg.key.priv, sizeof v->cfg.key.priv, label, sizeof label - 1u, v->resume_key);
     v->now_us = clock_us(v);
     v->now_ms = v2s_now_ms(v);
@@ -1297,6 +1423,8 @@ void v2srv_stop(v2srv *v)
     buf_free(&v->mb);
     buf_free(&v->lb);
     buf_free(&v->vb);
+    buf_free(&v->hb);
+    free(v->edge_list);
     crypto_wipe_mem(v->resume_key, sizeof v->resume_key);
     free(v);
 }
@@ -1304,6 +1432,13 @@ void v2srv_stop(v2srv *v)
 /* ---- web ------------------------------------------------------------------------------------- */
 
 void v2srv_each(v2srv *v, v2srv_each_fn fn, void *ctx)
+{
+    v2srv_each_local(v, fn, ctx);
+    if (v->cfg.hooks.each != NULL)
+        v->cfg.hooks.each(v->cfg.hooks.ud, fn, ctx);
+}
+
+void v2srv_each_local(v2srv *v, v2srv_each_fn fn, void *ctx)
 {
     v2s_sess *s;
     for (s = v->all; s; s = s->all_next) {
@@ -1323,7 +1458,10 @@ void v2srv_each(v2srv *v, v2srv_each_fn fn, void *ctx)
             sv.lon = (double)(int32_t)m->lon * 360.0 / 4294967296.0;
             sv.altitude_ft = (int)((double)m->alt / 30.48);
             sv.heading = (int)((double)m->hdg * 360.0 / 65536.0);
+            sv.groundspeed_kt = (int)(sqrt((double)m->vn * (double)m->vn + (double)m->ve * (double)m->ve) / 51.444);
+            sv.has_pos = 1;
         }
+        sv.edge = v->cfg.edge_id;
         fn(ctx, &sv);
     }
 }
@@ -1333,7 +1471,7 @@ int v2srv_kick(v2srv *v, unsigned long long id, const char *reason)
     v2s_sess *s = v2s_find(v, (uint64_t)id);
     v2_msg m;
     if (s == NULL || s->state != VS_ONLINE)
-        return -1;
+        return v->cfg.hooks.kick != NULL ? v->cfg.hooks.kick(v->cfg.hooks.ud, (uint64_t)id, reason) : -1;
     v2_msg_init(&m, V2_MSG_KILL);
     m.u.kill.target = s->id;
     m.u.kill.reason = slice_cstr(reason ? reason : "");
@@ -1373,4 +1511,49 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     out->build_threads = fj_helpers(v->pool) + 1u;
     out->tick_ms_max = v->tick_ms_max;
     v->tick_ms_max = 0;
+}
+
+/* ---- the control plane (src/ctl) ------------------------------------------------------------- */
+
+struct world *v2srv_world(v2srv *v) { return v->wd; }
+const v2srv_config *v2srv_cfg(const v2srv *v) { return &v->cfg; }
+uint64_t v2srv_now_us(const v2srv *v) { return v->now_us; }
+int v2srv_draining(const v2srv *v) { return v->draining; }
+
+int v2srv_has_session(v2srv *v, uint64_t id)
+{
+    v2s_sess *s = v2s_find(v, id);
+    return s != NULL && s->state == VS_ONLINE;
+}
+
+int v2srv_atc_of(v2srv *v, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq, uint32_t *freq_khz)
+{
+    v2s_sess *s = v2s_find(v, id);
+    if (s == NULL || s->role == V2_ROLE_PILOT || (s->facility == 0 && s->range_nm == 0 && s->nfreq == 0))
+        return 0;
+    *facility = s->facility;
+    *range_nm = s->range_nm;
+    *nfreq = s->nfreq;
+    memcpy(freq_khz, s->freq_khz, sizeof s->freq_khz);
+    return 1;
+}
+
+void v2srv_set_edge_list(v2srv *v, const uint8_t *msg, size_t n)
+{
+    v2s_sess *s;
+    uint8_t *copy = NULL;
+    if (msg != NULL && n > 0) {
+        copy = malloc(n);
+        if (copy == NULL)
+            return;
+        memcpy(copy, msg, n);
+    }
+    free(v->edge_list);
+    v->edge_list = copy;
+    v->edge_list_len = copy ? n : 0;
+    if (copy == NULL)
+        return;
+    for (s = v->all; s; s = s->all_next)
+        if (v2s_online(s))
+            (void)send_raw(s, copy, n);
 }

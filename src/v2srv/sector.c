@@ -532,10 +532,42 @@ static void resume_fin(v2s_job *vj)
     free(r);
 }
 
+/* The authority says which sectors the session holds (cfg.held). */
+typedef struct {
+    v2srv *v;
+    uint64_t session;
+} held_ctx;
+
+static void held_answer(void *vctx, const store_sector *rows, int n)
+{
+    held_ctx *c = vctx;
+    v2srv *v = c->v;
+    v2s_sess *s = v2s_find(v, c->session);
+    int i;
+    free(c);
+    if (s == NULL || s->state != VS_ONLINE)
+        return;
+    for (i = 0; i < n; i++) {
+        v2s_sector *x = sector_find(v, rows[i].name);
+        if (rows[i].owner_session == (long long)s->id && (x == NULL || x->owner != s->id))
+            cache_set(v, &rows[i], 1);
+    }
+    sectors_resume_now(s);
+}
+
 void v2s_sectors_resume(v2s_sess *s)
 {
     v2srv *v = s->srv;
     resume_job *r;
+    if (s->role == V2_ROLE_ATC && v->cfg.held != NULL) {
+        held_ctx *c = calloc(1, sizeof *c);
+        if (c != NULL) {
+            c->v = v;
+            c->session = s->id;
+            v->cfg.held(v->cfg.held_ud, (long long)s->id, v2s_unix_ms(v), held_answer, c);
+            return;
+        }
+    }
     if (s->role != V2_ROLE_ATC || v->cfg.authority.claim != NULL || v2s_db(v) == NULL ||
         (r = calloc(1, sizeof *r)) == NULL) {
         sectors_resume_now(s);
@@ -686,6 +718,14 @@ void v2s_fp_store(v2s_sess *s)
     memcpy(f->fp.plan, fields, n);
     f->fp.plan[n] = '\0';
     f->now = v2s_unix_ms(v) / 1000;
+    if (v->cfg.hooks.fp_put != NULL) {
+        /* The core keeps it (src/ctl). */
+        f->fp.revision = (int)s->fp_rev;
+        f->fp.updated_at = f->now;
+        v->cfg.hooks.fp_put(v->cfg.hooks.ud, &f->fp);
+        free(f);
+        return;
+    }
     f->op = 0;
     f->j.run = fp_run;
     f->j.done = free_done;
@@ -697,6 +737,10 @@ void v2s_fp_forget(v2s_sess *s)
     fp_job *f;
     if (s->fp == NULL)
         return;
+    if (s->srv->cfg.hooks.fp_del != NULL) {
+        s->srv->cfg.hooks.fp_del(s->srv->cfg.hooks.ud, (long long)s->id);
+        return;
+    }
     f = calloc(1, sizeof *f);
     if (f == NULL)
         return;
@@ -708,6 +752,16 @@ void v2s_fp_forget(v2s_sess *s)
     v2s_submit(s->srv, &f->j);
 }
 
+static void fp_hook_got(void *ctx, int rc, const store_flightplan *fp)
+{
+    fp_job *f = ctx;
+    f->rc = rc;
+    if (rc == 0 && fp != NULL)
+        f->fp = *fp;
+    f->j.v->jobs--;
+    fp_got(&f->j);
+}
+
 void v2s_fp_resume(v2s_sess *s)
 {
     fp_job *f;
@@ -716,6 +770,13 @@ void v2s_fp_resume(v2s_sess *s)
     f = calloc(1, sizeof *f);
     if (f == NULL)
         return;
+    if (s->srv->cfg.hooks.fp_get != NULL) {
+        f->j.v = s->srv;
+        f->session = s->id;
+        s->srv->jobs++;
+        s->srv->cfg.hooks.fp_get(s->srv->cfg.hooks.ud, (long long)s->id, fp_hook_got, f);
+        return;
+    }
     f->db = v2s_db(s->srv);
     f->fp.session_id = (long long)s->id;
     f->session = s->id;
