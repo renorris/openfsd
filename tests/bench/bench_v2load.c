@@ -1,7 +1,7 @@
 /* v2 load test: many simulated v2 clients from one process, and a server to
  * point them at.
  *
- *   bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--stats S] [--verbose]
+ *   bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--hs-threads N] [--stats S] [--verbose]
  *       The v2 server (src/v2srv) on a real UDP socket, with an auth callback
  *       that takes any CID with the secret "bench", no per-address limits
  *       and no FSD side: what is measured is the v2 path (handshakes,
@@ -103,7 +103,7 @@ static volatile int stop_flag;
 static int serve(int argc, char **argv)
 {
     const char *listen = "0.0.0.0:6810";
-    double threads = -1, stats = 5, hs = 500;
+    double threads = -1, stats = 5, hs = 500, hs_threads = -1;
     v2srv_config c;
     loop *l;
     workers *w;
@@ -118,6 +118,8 @@ static int serve(int argc, char **argv)
         else if (strcmp(argv[i], "--stats") == 0 && arg_num(argc, argv, &i, &stats) == 0)
             ;
         else if (strcmp(argv[i], "--hs-rate") == 0 && arg_num(argc, argv, &i, &hs) == 0)
+            ;
+        else if (strcmp(argv[i], "--hs-threads") == 0 && arg_num(argc, argv, &i, &hs_threads) == 0)
             ;
         else if (strcmp(argv[i], "--verbose") == 0)
             log_set_level(LOG_INFO);
@@ -135,6 +137,7 @@ static int serve(int argc, char **argv)
     c.auth_concurrency = 64;
     c.build_threads = (int)threads;
     c.handshakes_per_s = hs;
+    c.hs_threads = (int)hs_threads;
     c.server_version = "bench_v2load";
     l = loop_new();
     w = workers_start(l, 4);
@@ -157,11 +160,15 @@ static int serve(int argc, char **argv)
             v2srv_get_stats(v, &s);
             printf("t=%.0f sessions=%lu conns=%lu rx=%.0f pps tx=%.0f pps rx=%.2f MB/s tx=%.2f MB/s "
                    "tick=%.2f ms (max %.2f) build=%.2f ms pass=%.2f ms pairs=%lu states_in=%llu "
-                   "records_out=%llu binds_deferred=%llu cpu=%.0f%% rss=%.0f MiB threads=%u\n",
+                   "records_out=%llu binds_deferred=%llu hs_pending=%lu hs_shed=%llu rx_busy=%llu kdrops=%llu "
+                   "rxq=%luK cpu=%.0f%% "
+                   "rss=%.0f MiB threads=%u+%u\n",
                    t - t0, (unsigned long)s.sessions, (unsigned long)s.connections, s.rx_pps, s.tx_pps,
                    s.rx_bytes_per_s / 1e6, s.tx_bytes_per_s / 1e6, s.tick_ms, s.tick_ms_max, s.build_ms, s.pass_ms,
                    (unsigned long)s.visible_pairs, s.states_in, s.state_records_out, s.binds_deferred,
-                   100.0 * (cpu - cpu0) / (t - (next - stats)), rss_mib(), s.build_threads);
+                   (unsigned long)s.hs_pending, s.hs_shed, s.rx_busy, s.rx_kernel_drops,
+                   (unsigned long)(s.rx_queued / 1024u), 100.0 * (cpu - cpu0) / (t - (next - stats)),
+                   rss_mib(), s.build_threads, s.hs_threads);
             fflush(stdout);
             cpu0 = cpu;
             next += stats;
@@ -717,7 +724,8 @@ int main(int argc, char **argv)
         return serve(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "load") == 0)
         return load(argc, argv);
-    fprintf(stderr, "usage: bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--stats S] [--verbose]\n"
+    fprintf(stderr, "usage: bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--hs-threads N] [--stats S]\n"
+                    "                          [--verbose]\n"
                     "       bench_v2load load LINK [--clients N] [--sockets K] [--threads T]\n"
                     "                    [--scenario global|event|parked] [--atc F] [--ramp R] [--duration S]\n"
                     "                    [--hz F] [--cid C] [--secret S] [--stats S]\n");
