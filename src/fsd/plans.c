@@ -21,7 +21,8 @@ enum { PJ_PUT, PJ_TOUCH, PJ_FIND };
 
 typedef struct {
     job base; /* first */
-    session *s;
+    session *s;           /* loop thread only */
+    const fsd_plans *cfg; /* the worker's view: immutable after start */
     int op;
     int cid;
     char callsign[CALLSIGN_MAX + 1];
@@ -41,7 +42,7 @@ static int enabled(const session *s)
 static void pj_run(job *j)
 {
     plan_job *p = (plan_job *)j;
-    const fsd_plans *c = &p->s->srv->cfg.plans; /* cfg is immutable after start */
+    const fsd_plans *c = p->cfg;
     switch (p->op) {
     case PJ_PUT:
         p->rc = c->put(c->ctx, p->cid, p->callsign, p->plan, p->session_id, p->now);
@@ -107,6 +108,7 @@ static void submit(session *s, int op, unsigned long long session_id)
     p->base.run = pj_run;
     p->base.done = pj_done;
     p->s = s;
+    p->cfg = &srv->cfg.plans;
     p->op = op;
     p->cid = s->cid;
     memcpy(p->callsign, s->callsign, s->callsign_len);
