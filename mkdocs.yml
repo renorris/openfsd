@@ -14,5 +14,7 @@ nav:
   - 'crypto.md'
   - 'operations.md'
   - 'protocol-v2-transport.md'
+  - 'link.md'
+  - 'adapters.md'
   - 'clustering.md'
   - 'storage.md'
