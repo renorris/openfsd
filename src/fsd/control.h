@@ -72,6 +72,9 @@ typedef struct {
     unsigned long long kicks;      /* kicks and per-account disconnects */
     unsigned long long overflows;  /* clients dropped for a full output queue */
     unsigned long long lines_in, bytes_in, bytes_out;
+    unsigned long long writes;     /* socket sends from flushes (one per client with output) */
+    unsigned long long lead_writes;/* of those, sent at once: the first output after a quiet spell */
+    unsigned long long thinned;    /* fast positions not relayed to a pilot in range (--fsd-tiers) */
     unsigned long long relayed;    /* copies of client lines queued to other clients */
     unsigned write_threads;
     unsigned long long write_shared_batches, write_helper_items;

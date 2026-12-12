@@ -15,6 +15,7 @@
     X(registry)     \
     X(fsd)          \
     X(fsd_flush)    \
+    X(tiers)        \
     X(fsd_sec)      \
     X(app)          \
     X(migrate)      \

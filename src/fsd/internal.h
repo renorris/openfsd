@@ -3,6 +3,7 @@
 #ifndef OPENFSD_FSD_INTERNAL_H
 #define OPENFSD_FSD_INTERNAL_H
 
+#include <stddef.h>
 #include <string.h>
 
 #include "core/buf.h"
@@ -44,6 +45,47 @@ void addr_sweep(addr_table *t, long long now_ms, double burst, double per_minute
 /* "192.0.2.1" stays as is; IPv6 becomes its /64 ("2001:db8:0:1::/64"). */
 void addr_key(const char *ip, char out[ADDR_KEY_MAX]);
 
+/* ---- fast-position tiers (tiers.c) ----------------------------------------
+ *
+ * Fast positions (`^`, 5 Hz) go to each pilot in range at a rate set by how
+ * far away it is (cfg.tiers): near receivers get every line, farther ones at
+ * most one per tier interval. Lines are dropped whole, never changed or
+ * reordered. A line that differs from the last one every tier got (heading,
+ * pitch, bank, velocity, on-ground) goes to every tier, and so does the
+ * first line of a stream. Which lines a tier gets depends only on the
+ * sender's stream, not on the receiver: no per-pair state. */
+
+/* One sender's stream, as the tier rule sees it. */
+typedef struct {
+    int valid;          /* a fast position was seen */
+    long long prev_ms;  /* when the previous one arrived */
+    /* The last line every tier received. */
+    double heading, pitch, bank;
+    double vx, vy, vz;
+    int on_ground;
+} tier_state;
+
+/* What the rule reads from one fast position. */
+typedef struct {
+    double heading, pitch, bank; /* degrees */
+    double vx, vy, vz;           /* m/s */
+    int on_ground;
+} tier_sample;
+
+/* Past any of these, a line goes to every tier. */
+#define TIER_HEADING_DEG 5.0
+#define TIER_PITCH_DEG 5.0
+#define TIER_BANK_DEG 10.0
+#define TIER_VEL_MPS 2.5
+
+/* The tiers that receive this line, bit k for tier k (nearest first). The
+ * bits run from bit 0 up: a tier that gets a line means every nearer tier
+ * does. A tier gets the first line in each of its interval-long time slots
+ * (offset by phase_ms, so senders do not all cross a slot edge together).
+ * Updates st. */
+unsigned tier_mask(const fsd_tier *tiers, size_t n, tier_state *st, long long now_ms, uint32_t phase_ms,
+                   const tier_sample *smp);
+
 typedef enum {
     SESS_IDENT,   /* waiting for $ID and #AA/#AP */
     SESS_AUTH,    /* credentials being checked on a worker */
@@ -55,13 +97,19 @@ typedef struct session session;
 struct session {
     /* What a broadcast touches, together in the first cache line. */
     buf out;
-    session *flush_next;    /* link in srv->lazy */
+    session *flush_next;    /* link in srv->lazy or srv->lead */
     size_t out_off;     /* bytes of `out` already written to the socket */
-    sess_state state;
+    uint32_t wrote_ms;      /* low 32 bits of srv->now_ms at the last flush that wrote it */
+    unsigned char state;    /* sess_state */
     unsigned char dead;     /* socket closed; freed once pending_jobs == 0 */
     unsigned char overflow; /* output queue exceeded the limit: close on next flush */
-    unsigned char dirty;    /* SESS_LAZY | SESS_URGENT: the flush lists it is in; SESS_BATCHED */
+    unsigned char dirty;    /* SESS_LAZY | SESS_LEAD | SESS_URGENT: the flush lists it is in; SESS_BATCHED */
+
     unsigned char is_atc;
+
+    /* As a sender of fast positions: where the tier rule is in its stream. */
+    tier_state tiers;
+    uint32_t tier_phase;    /* ms, random per session */
 
     /* position */
     double lat, lon;
@@ -129,6 +177,10 @@ struct session {
 #define SESS_LAZY 1u   /* in srv->lazy: written at the next coalesced flush */
 #define SESS_URGENT 2u /* in srv->dirty: written at the end of this loop pass */
 #define SESS_BATCHED 4u /* in the write batch being built (fsd_server_flush) */
+#define SESS_LEAD 8u   /* in srv->lead: a broadcast after a quiet spell, written at the end of this pass */
+
+/* sess_queue reads only the first cache line of a session. */
+typedef char session_head_fits_a_line[offsetof(session, dirty) < 64 ? 1 : -1];
 
 /* ---- registry (registry.c) ---------------------------------------------- */
 
@@ -156,11 +208,29 @@ int registry_update_position(registry *r, session *s, double lat, double lon, do
 int registry_set_secondary(registry *r, session *s, int idx, double lat, double lon);
 size_t registry_count(const registry *r);
 
+/* Where a client is, for distance tiers: its latest reported position and
+ * altitude (from @, ^, #SL or #ST). Kept beside the index, not in it, so an
+ * update is three stores. */
+void registry_set_point(registry *r, session *s, double lat, double lon, double alt_ft);
+
 /* Visitors must not add, remove or move clients. */
 typedef void (*visit_fn)(session *from, session *to, void *ctx);
+
+/* A fast position's thinning, for registry_each_in_range_tiers. */
+typedef struct {
+    const fsd_tier *tiers;
+    size_t n;
+    unsigned mask;              /* tier_mask() for this line */
+    double lat, lon, alt_ft;    /* the sender, as of this line */
+    unsigned long long dropped; /* out: receivers left out */
+} tier_query;
 /* Every other registered client carrying all of the `need` flags whose
  * visibility box intersects one of `from`'s. Each is visited once. */
 void registry_each_in_range(registry *r, session *from, unsigned need, visit_fn fn, void *ctx);
+/* The same, leaving out pilots whose tier (by 3D distance from tq's point to
+ * theirs) is not in tq->mask. Controllers are never left out. */
+void registry_each_in_range_tiers(registry *r, session *from, unsigned need, tier_query *tq, visit_fn fn,
+                                  void *ctx);
 /* Every registered client except `from` carrying all of the `need` flags. */
 void registry_each(registry *r, session *from, unsigned need, visit_fn fn, void *ctx);
 
@@ -186,8 +256,11 @@ struct fsd_server {
     session *all;          /* every live session, online or not */
     session *dirty;        /* sessions to write at the end of this pass */
     session *lazy;         /* sessions holding broadcasts for the next coalesced flush */
+    session *lead;         /* sessions to write at the end of this pass: their first broadcast after a quiet spell */
     long long lazy_deadline_ms;
     int lazy_armed;        /* lazy_deadline_ms is set */
+    uint32_t lead_ms;      /* quiet spell that makes a broadcast leading (flush_ms), 0 = never */
+    long long now_ms;      /* loop_now_ms() as of the latest read or flush */
     session *graveyard;    /* closed sessions waiting to be freed */
     sendpool *sp;          /* write threads (see fsd_server_flush) */
     send_item *batch;      /* one flush's writes */
@@ -220,8 +293,10 @@ void fsd_emit(fsd_server *srv, fsd_event ev, const session *s);
  * sess_send is for anything a client is waiting on (replies, errors,
  * private messages): it is written at the end of the current loop pass.
  * sess_queue is for broadcasts: it may wait up to cfg.flush_ms so that the
- * many lines a client in busy airspace receives share one write. Whatever
- * is written first takes everything queued, so order is kept. */
+ * many lines a client in busy airspace receives share one write, except that
+ * (with cfg.flush_leading) the first line after a client has gone a whole
+ * interval without a write is written at the end of the pass. Whatever is
+ * written first takes everything queued, so order is kept. */
 void sess_append_slow(session *s, const char *p, size_t n);
 static inline void sess_append(session *s, const char *p, size_t n)
 {
@@ -240,9 +315,17 @@ static inline void sess_queue(fsd_server *srv, session *s, const char *p, size_t
         return;
     sess_append(s, p, n);
     if (!s->dirty) {
-        s->dirty = SESS_LAZY;
-        s->flush_next = srv->lazy;
-        srv->lazy = s;
+        /* Not written for a whole interval: this line goes now, and only
+         * what follows it within the interval waits. */
+        if (srv->lead_ms && (uint32_t)srv->now_ms - s->wrote_ms >= srv->lead_ms) {
+            s->dirty = SESS_LEAD;
+            s->flush_next = srv->lead;
+            srv->lead = s;
+        } else {
+            s->dirty = SESS_LAZY;
+            s->flush_next = srv->lazy;
+            srv->lazy = s;
+        }
     }
 }
 void sess_send(session *s, const char *p, size_t n);
@@ -266,6 +349,8 @@ typedef enum {
 } audience;
 
 void route_ranged(fsd_server *srv, session *from, audience who, const char *p, size_t n);
+/* route_ranged, leaving out the pilots whose tier tq->mask lacks. */
+void route_ranged_tiers(fsd_server *srv, session *from, audience who, tier_query *tq, const char *p, size_t n);
 void route_all(fsd_server *srv, session *from, audience who, const char *p, size_t n);
 /* Send to one callsign or reply $ER 7 (no such callsign) to `from`. */
 void route_direct(fsd_server *srv, session *from, slice to, const char *p, size_t n);

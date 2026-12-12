@@ -26,12 +26,35 @@ typedef void (*fsd_auth_fn)(void *ctx, int cid, const char *secret, size_t secre
  * Return 0 on success. */
 typedef int (*fsd_metar_fn)(void *ctx, const char *icao, char *out, size_t out_len);
 
+/* One distance tier for fast positions (`^`): receivers up to max_nm away
+ * (3D) get at most one line per interval_ms (0 = every line). The last tier
+ * takes every receiver beyond the one before it; its max_nm is ignored. */
+#define FSD_MAX_TIERS 8
+typedef struct {
+    double max_nm;
+    int interval_ms;
+} fsd_tier;
+
+#define FSD_TIERS_DEFAULT "2:0,5:400,15:1200,*:2400"
+/* "off" (every line to every receiver in range), "default"
+ * (FSD_TIERS_DEFAULT), or a list of NM:MS ending in "*:MS" with distances
+ * rising and intervals not falling. 0, or -1 with out and *n unchanged. */
+int fsd_tiers_parse(const char *spec, fsd_tier *out, size_t *n);
+
 typedef struct {
     const char *listen_addrs[8]; /* e.g. ":6809" */
     size_t n_listen;
     const char *server_version;  /* sent in $DI, e.g. "openfsd" */
     size_t out_limit;            /* bytes queued per client before it is dropped */
     int flush_ms;                /* broadcasts wait up to this long to share a write; 0 = none */
+    /* With flush_ms: a client that has not been written to for flush_ms gets
+     * its next broadcast at the end of the loop pass; only what follows
+     * within flush_ms waits. 0 = every broadcast waits. */
+    int flush_leading;
+    /* Fast positions to pilots, thinned by distance (fsd_tiers_parse).
+     * n_tiers 0 = off. Controllers always get every line. */
+    fsd_tier tiers[FSD_MAX_TIERS];
+    size_t n_tiers;
     /* Threads that share the loop thread's socket writes at each flush.
      * -1 = one per processor beyond the first, at most 7; 0 = none. */
     int write_threads;

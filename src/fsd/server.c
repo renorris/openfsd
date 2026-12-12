@@ -1,5 +1,6 @@
 /* Connection lifecycle: accept, framing, login, auth handoff, output queues,
  * deferred close and timeouts. All on the loop thread. */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -27,7 +28,9 @@ void fsd_config_defaults(fsd_config *c)
     c->n_listen = 1;
     c->server_version = "openfsd";
     c->out_limit = 512u * 1024u;
-    c->flush_ms = 10;
+    c->flush_ms = 25;
+    c->flush_leading = 1;
+    (void)fsd_tiers_parse(FSD_TIERS_DEFAULT, c->tiers, &c->n_tiers);
     c->write_threads = -1;
     c->write_batch_min = 64;
     c->login_timeout_ms = 15000;
@@ -276,6 +279,8 @@ static int batch_add(fsd_server *srv, size_t *n, session *s)
     it->sock = s->sock;
     it->p = s->out.p + s->out_off;
     it->len = s->overflow ? 0 : left; /* an overflowed queue is dropped, not sent */
+    if (it->len)
+        srv->st.writes++;
     it->ud = s;
     it->sent = 0;
     it->status = SEND_DONE;
@@ -291,6 +296,8 @@ static void batch_apply(fsd_server *srv, size_t n)
         send_item *it = &srv->batch[i];
         session *s = it->ud;
         s->dirty &= (unsigned char)~SESS_BATCHED;
+        if (it->len)
+            s->wrote_ms = (uint32_t)srv->now_ms;
         s->out_off += it->sent;
         srv->st.bytes_out += it->sent;
         if (s->out_off == s->out.len) {
@@ -335,15 +342,17 @@ void fsd_server_flush(fsd_server *srv)
     session *s, *next, **pp;
     int rounds, lazy_due = 0, wrote = 0;
     long long t0 = 0;
+    long long now = loop_now_ms();
+    srv->now_ms = now;
     auth_pump(srv);
     /* Broadcasts wait for the coalesced flush: the first one queued after a
      * flush starts the clock, and everything queued until it runs out goes
-     * in the same write. */
+     * in the same write. (A leading broadcast, sess_queue, is in srv->lead
+     * instead and goes in this pass.) */
     if (srv->lazy != NULL) {
         if (srv->cfg.flush_ms <= 0) {
             lazy_due = 1;
         } else {
-            long long now = loop_now_ms();
             if (!srv->lazy_armed) {
                 srv->lazy_armed = 1;
                 srv->lazy_deadline_ms = now + srv->cfg.flush_ms;
@@ -355,13 +364,23 @@ void fsd_server_flush(fsd_server *srv)
     }
     /* Closing a session broadcasts its delete, which can dirty others; loop
      * until quiet (bounded: each pass only adds sessions not yet flushed). */
-    for (rounds = 0; (srv->dirty || lazy_due) && rounds < 8; rounds++) {
+    for (rounds = 0; (srv->dirty || srv->lead || lazy_due) && rounds < 8; rounds++) {
         session *list = srv->dirty;
         size_t n = 0;
         srv->dirty = NULL;
         for (s = list; s; s = next) {
             next = s->urgent_next;
             s->dirty &= (unsigned char)~SESS_URGENT;
+            if (batch_add(srv, &n, s) != 0)
+                mark_dirty(s);
+        }
+        list = srv->lead;
+        srv->lead = NULL;
+        for (s = list; s; s = next) {
+            next = s->flush_next;
+            s->dirty &= (unsigned char)~SESS_LEAD;
+            if (!s->dead)
+                srv->st.lead_writes++;
             if (batch_add(srv, &n, s) != 0)
                 mark_dirty(s);
         }
@@ -400,6 +419,8 @@ void fsd_server_flush(fsd_server *srv)
 int fsd_server_wait_ms(const fsd_server *srv, int max_ms)
 {
     long long left;
+    if (srv->dirty != NULL || srv->lead != NULL)
+        return 0;
     if (srv->lazy == NULL)
         return max_ms;
     if (!srv->lazy_armed)
@@ -481,6 +502,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         if (crypto_random(rnd, sizeof rnd) != 0)
             memset(rnd, 0, sizeof rnd);
         hex_encode(rnd, sizeof rnd, chal);
+        s->tier_phase = (uint32_t)rnd[0] | (uint32_t)rnd[1] << 8; /* 0-65535 ms */
         buf_reset(&srv->scratch);
         fsd_build_server_ident(&srv->scratch, slice_cstr(srv->cfg.server_version), slice_make(chal, 16));
         sess_send_buf(s, &srv->scratch);
@@ -914,6 +936,7 @@ static void on_readable(loop *l, sock_t sock, unsigned ev, void *ud)
         return;
     }
     now = loop_now_ms();
+    srv->now_ms = now;
     /* Read at most READ_SLICE per callback so one fast sender cannot hold
      * the loop; the loop is level-triggered and calls back for the rest.
      *
@@ -993,6 +1016,8 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
     if (srv == NULL)
         return NULL;
     srv->cfg = *cfg;
+    srv->lead_ms = cfg->flush_leading && cfg->flush_ms > 0 ? (uint32_t)cfg->flush_ms : 0u;
+    srv->now_ms = loop_now_ms();
     srv->l = l;
     srv->w = w;
     srv->reg = registry_new();
@@ -1010,6 +1035,24 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
         return NULL;
     }
     log_info("fsd: range index uses %s", registry_kernel(srv->reg));
+    if (cfg->n_tiers == 0) {
+        log_info("fsd: fast positions go to every pilot in range (tiers off)");
+    } else {
+        char desc[160];
+        size_t k, off = 0;
+        for (k = 0; k < cfg->n_tiers && off < sizeof desc; k++) {
+            int wr;
+            if (k + 1 < cfg->n_tiers)
+                wr = snprintf(desc + off, sizeof desc - off, "%s%g nm: %d ms", k ? ", " : "", cfg->tiers[k].max_nm,
+                              cfg->tiers[k].interval_ms);
+            else
+                wr = snprintf(desc + off, sizeof desc - off, "%sbeyond: %d ms", k ? ", " : "", cfg->tiers[k].interval_ms);
+            if (wr < 0)
+                break;
+            off += (size_t)wr;
+        }
+        log_info("fsd: fast positions to pilots, at most one line per interval by 3D distance: %s", desc);
+    }
     {
         int nw = cfg->write_threads;
         if (nw < 0) {
@@ -1108,7 +1151,9 @@ void fsd_server_stop(fsd_server *srv)
         s->dirty &= (unsigned char)~SESS_URGENT;
     for (s = srv->lazy; s; s = s->flush_next)
         s->dirty &= (unsigned char)~SESS_LAZY;
-    srv->dirty = srv->lazy = NULL;
+    for (s = srv->lead; s; s = s->flush_next)
+        s->dirty &= (unsigned char)~SESS_LEAD;
+    srv->dirty = srv->lazy = srv->lead = NULL;
     fsd_server_flush(srv);
     /* Sessions still referenced by in-flight jobs are freed by the job's
      * done() through the graveyard; stop the workers before calling this. */

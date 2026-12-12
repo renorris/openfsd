@@ -160,6 +160,11 @@ static void render_fsd(web *w, buf *b)
                   f.relayed);
     prom_counter1(b, "openfsd_fsd_received_bytes_total", "FSD bytes received.", f.bytes_in);
     prom_counter1(b, "openfsd_fsd_sent_bytes_total", "FSD bytes sent.", f.bytes_out);
+    prom_counter1(b, "openfsd_fsd_fast_positions_thinned_total",
+                  "Fast positions not relayed to a distant pilot (one per recipient, --fsd-tiers).", f.thinned);
+    prom_counter1(b, "openfsd_fsd_socket_writes_total", "Socket sends from FSD output flushes.", f.writes);
+    prom_counter1(b, "openfsd_fsd_leading_writes_total",
+                  "Flush sends that went at once: a client's first output after a quiet spell.", f.lead_writes);
     prom_gauge1(b, "openfsd_fsd_output_backlog_bytes", "FSD output queued for all clients (at the last tick).",
                 (double)f.backlog_bytes);
     prom_gauge1(b, "openfsd_fsd_output_backlog_max_bytes", "Largest single client output queue (at the last tick).",

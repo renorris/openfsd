@@ -610,6 +610,111 @@ static void threaded_overflow(void)
     env_stop(&e);
 }
 
+/* Pump until `prefix` arrives at c; the milliseconds that took, or -1. */
+static long long arrival_ms(env *e, tclient *c, const char *prefix, long long since)
+{
+    if (tc_expect(e, c, prefix, NULL, 0) != 0)
+        return -1;
+    return loop_now_ms() - since;
+}
+
+/* Leading-edge flush: a client that has had nothing written for a whole
+ * interval gets the next broadcast at the end of the pass; what follows
+ * within the interval waits for it. Bounds are loose (sanitizer builds are
+ * slow): "at once" is well under the interval, "waits" well over a pass. */
+static void leading_edge(void)
+{
+    enum { FLUSH = 400 };
+    env e;
+    fsd_config c;
+    tclient p1, p2;
+    long long t, took;
+    unsigned long long lead0;
+    fsd_stats st;
+    int i;
+
+    T_CASE("flush: after a quiet spell the first broadcast goes at once");
+    env_config(&c);
+    c.flush_ms = FLUSH;
+    c.flush_leading = 1;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    login_pilot(&e, &p1, "AAL1", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p1, "#TMserver:AAL1:Welcome", NULL, 0) == 0);
+    login_pilot(&e, &p2, "DAL2", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:Welcome", NULL, 0) == 0);
+    tc_send(&e, &p2, "@N:DAL2:1200:1:32.73000:-117.19000:400:120:0:0");
+    t = loop_now_ms();
+    while (loop_now_ms() - t < FLUSH + 100) /* a whole interval with nothing for DAL2 */
+        pump(&e, 1);
+    fsd_get_stats(e.srv, &st);
+    lead0 = st.lead_writes;
+    t = loop_now_ms();
+    raw_send(&p1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0");
+    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:32.74000", t);
+    T_ASSERT(took >= 0 && took < FLUSH / 2);
+    T_EQ_INT(fsd_server_wait_ms(e.srv, 250), 250); /* nothing held */
+    fsd_get_stats(e.srv, &st);
+    T_ASSERT(st.lead_writes > lead0); /* counted for /metrics */
+
+    T_CASE("flush: what follows within the interval waits for it, in order");
+    t = loop_now_ms();
+    raw_send(&p1, "@N:AAL1:1200:1:32.75000:-117.19000:500:120:0:0");
+    raw_send(&p1, "@N:AAL1:1200:1:32.76000:-117.19000:500:120:0:0");
+    for (i = 0; i < 100 && fsd_server_wait_ms(e.srv, 250) == 250; i++)
+        pump(&e, 1);
+    T_ASSERT(fsd_server_wait_ms(e.srv, 250) <= FLUSH);
+    T_ASSERT(tc_none(&e, &p2, "@N:AAL1"));
+    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:32.75000", t);
+    T_ASSERT(took >= FLUSH / 2);
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.76000", NULL, 0) == 0);
+
+    T_CASE("flush: a direct line still goes at once while broadcasts wait");
+    raw_send(&p1, "@N:AAL1:1200:1:32.77000:-117.19000:500:120:0:0");
+    pump(&e, 2);
+    tc_send(&e, &p1, "#TMAAL1:DAL2:hello");
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.77000", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p2, "#TMAAL1:DAL2:hello", NULL, 0) == 0);
+
+    T_CASE("flush: the next quiet spell makes the next broadcast lead again");
+    t = loop_now_ms();
+    while (loop_now_ms() - t < FLUSH + 100)
+        pump(&e, 1);
+    t = loop_now_ms();
+    raw_send(&p1, "@N:AAL1:1200:1:32.78000:-117.19000:500:120:0:0");
+    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:32.78000", t);
+    T_ASSERT(took >= 0 && took < FLUSH / 2);
+    tc_close(&p1);
+    tc_close(&p2);
+    env_stop(&e);
+
+    T_CASE("flush: without leading, the first broadcast waits too");
+    env_config(&c);
+    c.flush_ms = FLUSH;
+    c.flush_leading = 0;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    login_pilot(&e, &p1, "AAL1", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p1, "#TMserver:AAL1:Welcome", NULL, 0) == 0);
+    login_pilot(&e, &p2, "DAL2", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:Welcome", NULL, 0) == 0);
+    tc_send(&e, &p2, "@N:DAL2:1200:1:32.73000:-117.19000:400:120:0:0");
+    t = loop_now_ms();
+    while (loop_now_ms() - t < FLUSH + 100)
+        pump(&e, 1);
+    t = loop_now_ms();
+    raw_send(&p1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0");
+    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:32.74000", t);
+    T_ASSERT(took >= FLUSH / 2);
+    tc_close(&p1);
+    tc_close(&p2);
+    env_stop(&e);
+}
+
 void suite_fsd_flush(void)
 {
     env e;
@@ -668,6 +773,7 @@ void suite_fsd_flush(void)
     T_CASE("flush: held broadcasts go out when the interval ends");
     env_config(&c);
     c.flush_ms = 20;
+    c.flush_leading = 0;
     if (env_start_cfg(&e, &c) != 0) {
         T_ASSERT(0);
         return;
@@ -692,4 +798,6 @@ void suite_fsd_flush(void)
     tc_close(&p1);
     tc_close(&p2);
     env_stop(&e);
+
+    leading_edge();
 }

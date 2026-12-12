@@ -110,6 +110,10 @@ typedef struct {
     session *s; /* NULL = free */
     uint32_t stamp;
     uint32_t flags;
+    /* registry_set_point: where the client is, for distance tiers. Read
+     * with the stamp, so it costs no extra cache miss per hit. */
+    uint32_t plat, plon; /* binary angles, as box centres */
+    int32_t palt_ft;
 } slot_hot;
 
 typedef struct {
@@ -769,6 +773,9 @@ int registry_add(registry *r, session *s)
                          (s->proto_rev >= FSD_PROTO_REV_VATSIM2022 ? REG_VELOCITY : 0u) |
                          (s->rating >= FSD_RATING_SUPERVISOR ? REG_SUPERVISOR : 0u);
     memset(&r->cold[slot], 0, sizeof r->cold[slot]);
+    r->hot[slot].plat = bam_lat(s->lat);
+    r->hot[slot].plon = bam_lon(s->lon);
+    r->hot[slot].palt_ft = s->altitude;
     /* A client that has not reported a position yet sits where its fields
      * say (0, 0 after login), as it always has. */
     make_box(s->lat, s->lon, s->range_m, &b);
@@ -836,6 +843,19 @@ int registry_update_position(registry *r, session *s, double lat, double lon, do
     return 0;
 }
 
+void registry_set_point(registry *r, session *s, double lat, double lon, double alt_ft)
+{
+    slot_hot *h;
+    if (!s->registered)
+        return;
+    h = &r->hot[s->reg_slot];
+    h->plat = bam_lat(lat);
+    h->plon = bam_lon(lon);
+    if (!(alt_ft >= -100000.0 && alt_ft <= 1000000.0))
+        alt_ft = 0.0; /* also NaN */
+    h->palt_ft = (int32_t)alt_ft;
+}
+
 int registry_set_secondary(registry *r, session *s, int idx, double lat, double lon)
 {
     if (idx < 0 || idx >= FSD_MAX_SEC_CENTERS)
@@ -862,7 +882,46 @@ typedef struct {
     session *from;
     visit_fn fn;
     void *ctx;
+    /* Tiers (registry_each_in_range_tiers), else tq is NULL. */
+    tier_query *tq;
+    uint32_t tlat, tlon;          /* the sender's point */
+    double talt_m;
+    double m_per_bam_lon;         /* metres per binary angle of longitude at the sender */
+    double max_m2[FSD_MAX_TIERS]; /* squared outer distance of each tier but the last */
 } query;
+
+#define M_PER_BAM (2.0 * PI * EARTH_RADIUS_M / 4294967296.0)
+#define M_PER_FT 0.3048
+
+/* Drop the pilots among hits whose tier does not get this line; keep the
+ * rest in order. Reads only the hot slots the delivery loop reads anyway. */
+static size_t tier_filter(const query *qy, uint32_t *hits, size_t k)
+{
+    const slot_hot *hot = qy->r->hot;
+    tier_query *tq = qy->tq;
+    size_t i, m = 0, last = tq->n - 1u;
+    for (i = 0; i < k; i++) {
+        const slot_hot *h = &hot[REF_SLOT(hits[i])];
+        /* The sender and anyone already visited are skipped later anyway. */
+        if (!(h->flags & REG_ATC) && h->stamp != qy->cur) {
+            /* Equirectangular at the sender: within 50 nm it is far closer
+             * than the tier bounds need. */
+            double dy = (double)(int32_t)(h->plat - qy->tlat) * M_PER_BAM;
+            double dx = (double)(int32_t)(h->plon - qy->tlon) * qy->m_per_bam_lon;
+            double dz = (double)h->palt_ft * M_PER_FT - qy->talt_m;
+            double d2 = dx * dx + dy * dy + dz * dz;
+            size_t t = 0;
+            while (t < last && d2 > qy->max_m2[t])
+                t++;
+            if (!((tq->mask >> t) & 1u)) {
+                tq->dropped++;
+                continue;
+            }
+        }
+        hits[m++] = hits[i];
+    }
+    return m;
+}
 
 static void prefetch(const void *p)
 {
@@ -884,6 +943,8 @@ static void scan_cell(const query *qy, const cell *c)
     for (off = 0; off < c->n; off += SCAN_CHUNK) {
         uint32_t n = c->n - off < SCAN_CHUNK ? c->n - off : SCAN_CHUNK;
         size_t k = r->scan(c->v, c->cap, off, n, &qy->q, qy->need, hits), i;
+        if (qy->tq != NULL)
+            k = tier_filter(qy, hits, k);
         for (i = 0; i < k; i++) {
             slot_hot *h = &hot[REF_SLOT(hits[i])];
             /* The visitor appends to the session's output queue: load the
@@ -976,9 +1037,8 @@ static uint32_t next_stamp(registry *r)
     return r->stamp;
 }
 
-void registry_each_in_range(registry *r, session *from, unsigned need, visit_fn fn, void *ctx)
+static void each_in_range(registry *r, session *from, unsigned need, query *qy, visit_fn fn, void *ctx)
 {
-    query qy;
     box centres[NCENT];
     const slot_cold *sc;
     const grid *own;
@@ -990,19 +1050,48 @@ void registry_each_in_range(registry *r, session *from, unsigned need, visit_fn 
     for (i = 0; i < NCENT; i++)
         if (sc->c[i].used)
             cell_load(&own->lv[sc->c[i].level].cells[sc->c[i].cell], sc->c[i].pos, &centres[n++]);
-    qy.r = r;
-    qy.need = need & REF_FLAGS;
-    qy.cur = next_stamp(r);
-    qy.from = from;
-    qy.fn = fn;
-    qy.ctx = ctx;
-    r->hot[from->reg_slot].stamp = qy.cur; /* never visit the sender */
+    qy->r = r;
+    qy->need = need & REF_FLAGS;
+    qy->cur = next_stamp(r);
+    qy->from = from;
+    qy->fn = fn;
+    qy->ctx = ctx;
+    r->hot[from->reg_slot].stamp = qy->cur; /* never visit the sender */
     for (gi = (need & REG_ATC) ? 1u : 0u; gi < 2; gi++) {
         for (i = 0; i < n; i++) {
-            qy.q = centres[i];
-            grid_query(&qy, &r->g[gi]);
+            qy->q = centres[i];
+            grid_query(qy, &r->g[gi]);
         }
     }
+}
+
+void registry_each_in_range(registry *r, session *from, unsigned need, visit_fn fn, void *ctx)
+{
+    query qy;
+    qy.tq = NULL;
+    each_in_range(r, from, need, &qy, fn, ctx);
+}
+
+void registry_each_in_range_tiers(registry *r, session *from, unsigned need, tier_query *tq, visit_fn fn,
+                                  void *ctx)
+{
+    query qy;
+    size_t k;
+    qy.tq = NULL;
+    /* A line every tier gets needs no distances. */
+    if (tq->n > 0 && tq->n <= FSD_MAX_TIERS && tq->mask != (1u << tq->n) - 1u) {
+        double c = cos(tq->lat * DEG2RAD);
+        qy.tq = tq;
+        qy.tlat = bam_lat(tq->lat);
+        qy.tlon = bam_lon(tq->lon);
+        qy.talt_m = (tq->alt_ft >= -100000.0 && tq->alt_ft <= 1000000.0) ? tq->alt_ft * M_PER_FT : 0.0;
+        qy.m_per_bam_lon = M_PER_BAM * (c > 0.0 ? c : 0.0);
+        for (k = 0; k + 1u < tq->n; k++) {
+            double m = tq->tiers[k].max_nm * METERS_PER_NM;
+            qy.max_m2[k] = m * m;
+        }
+    }
+    each_in_range(r, from, need, &qy, fn, ctx);
 }
 
 void registry_each(registry *r, session *from, unsigned need, visit_fn fn, void *ctx)
