@@ -29,6 +29,7 @@ usual. Options:
 | `--server HOST:PORT --key KEY` | — | the same, as an address and the server's static key ([key text](crypto.md)) |
 | `--listen ADDR` | `127.0.0.1:6809` | where the FSD client connects. Loopback only (`127.x.x.x`, `[::1]`, `localhost`); anything else is refused, so the plaintext FSD side never leaves the computer |
 | `--p2p off\|group\|nearby` | asked once | peer-to-peer preference, stored ([below](#peer-to-peer)) |
+| `--p2p-group CODE` | asked with `group` | the code everyone in your group enters, stored |
 | `--state DIR` | `~/.openfsd-link`, `%APPDATA%\openfsd-link` | the device key and settings |
 | `--device-name NAME` | `openfsd link` | how this computer is listed against your account |
 | `--log-level LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
@@ -146,14 +147,18 @@ state directory makes the link start over with a new key.
 
 ## Peer-to-peer
 
-v2 can exchange motion directly between clients ([protocol](protocol-v2.md#0x52-p2p_prefs)).
+v2 can exchange motion directly between clients that are close to each other ([p2p.md](p2p.md)).
 Direct traffic shows your IP address to those peers, so it is never on unless you choose it. The
 first time `openfsd link` runs interactively without `--p2p`, it explains this and asks:
-`off`, `group` (only people you fly with in a group) or `nearby`; Enter means `off`. The answer is
-stored in `link.conf` and sent to the server at every login (`P2P_PREFS`); `--p2p` changes it. Run
-without a terminal and without a stored choice, the link sends nothing and the server's default
-(off) applies. The P2P transport itself is a separate piece of work; the link already carries the
-choice.
+`off`, `group` (only people you fly with in a group) or `nearby`; Enter means `off`. For `group`
+it also asks for the group code, which everyone in the group enters the same. The answers are
+stored in `link.conf`; `--p2p` and `--p2p-group` change them. Run without a terminal and without a
+stored choice, the link sends nothing and the server's default (off) applies.
+
+The link hands the choice to the client core, which does the rest: it registers the device key
+(if the login was not already made with it), receives the server's tickets, opens the direct
+links and sends your aircraft's state to those peers, falling back to the server when a direct
+path cannot be made. Your FSD client notices nothing but smoother nearby traffic.
 
 ## What each client sees
 

@@ -53,6 +53,9 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
+| `--p2p on\|off` | `OPENFSD_P2P` | `on` | server-vetted peer to peer between users who both opt in ([p2p.md](p2p.md)) |
+| `--p2p-range-nm N` | `OPENFSD_P2P_RANGE_NM` | `5` | close range for a peering ticket, 0.5–50 nm |
+| `--p2p-peers N` | `OPENFSD_P2P_PEERS` | `8` | direct peers per session, 1–16 |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes included; use it only for load tests |
 | `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
@@ -164,12 +167,13 @@ within its 2-minute lifetime.
   last snapshot build time, and resumes.
 - `/metrics` has `openfsd_v2_*` series: sessions by role, logins, failures, resumes, abuse
   disconnects, packets, bytes, STATE records, tick and build times, and visible pairs.
+- Peer to peer ([p2p.md](p2p.md)): `openfsd_v2_p2p_*` series count tickets, direct pairs,
+  revocations, refusals and spot-check mismatches.
 - Abuse handling: messages are rate-limited per session, label searches and label changes have
   their own limits, and invalid STATE records are refused. A session that keeps breaking these
   rules is disconnected with `RATE_LIMITED`.
 
 ## Not yet
 
-- Peer-to-peer motion between clients. The server refuses P2P messages with `UNKNOWN`.
 - Edges and a core on separate machines (levels 3 and 4). Every node of a cluster serves its own
   clients today; a client sees only the aircraft on its node.
