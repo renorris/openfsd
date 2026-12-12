@@ -144,6 +144,12 @@ typedef struct {
     size_t max_half_open;
     double handshake_rate;        /* new connections per second per address (IPv6: per /64) */
     double handshake_burst;
+    /* Server: new handshakes per second from everyone together (0: no
+     * limit). Each costs several X25519 operations on the loop thread; past
+     * this rate INITIALs are dropped (clients retry), so a reconnect storm
+     * cannot starve the connections already up. */
+    double handshakes_per_s;
+    double handshakes_burst;
     uint64_t idle_timeout_us;     /* server: close after this much silence (default 10 s) */
     uint64_t handshake_timeout_us;/* server: forget a half-open connection (default 5 s) */
     uint64_t keepalive_us;        /* send something at least this often (default 1 s) */
@@ -170,6 +176,7 @@ typedef struct {
     uint64_t rx_packets, rx_bytes, tx_packets, tx_bytes;
     uint64_t rx_malformed, rx_unknown_cid, rx_auth_failed, rx_replayed, rx_bad_version;
     uint64_t rx_bad_cookie, rx_rate_limited, rx_refused, aead_opens;
+    uint64_t rx_shed;             /* INITIALs dropped by handshakes_per_s */
     uint64_t retries_sent, versions_sent, stateless_dropped;
     uint64_t handshakes_started, handshakes_completed, conns_closed;
     size_t conns, half_open;

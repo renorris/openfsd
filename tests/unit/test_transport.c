@@ -1244,6 +1244,30 @@ static void test_limits(void)
     T_ASSERT(st.rx_rate_limited > 0);
     pair_free(&p);
 
+    /* The endpoint-wide handshake bucket sheds the excess, then lets the
+     * retries through. */
+    pair_init(&p, 124);
+    p.scfg.handshake_rate = 0;
+    p.scfg.handshakes_per_s = 2.0;
+    p.scfg.handshakes_burst = 2.0;
+    p.ccfg.max_conns = 16;
+    pair_start(&p, 0);
+    for (i = 0; i < 5; i++)
+        c[i] = tp_endpoint_connect(p.cli, sim_node_now(p.nc), &p.peer, 1, NULL, 0, NULL, 0, NULL);
+    sim_run(&p.s, p.s.now + 200 * MS, NULL, NULL);
+    up = 0;
+    for (i = 0; i < 5; i++)
+        up += tp_conn_established(c[i]);
+    T_EQ_INT(up, 2);
+    sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL);
+    up = 0;
+    for (i = 0; i < 5; i++)
+        up += tp_conn_established(c[i]);
+    T_EQ_INT(up, 5);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_ASSERT(st.rx_shed > 0);
+    pair_free(&p);
+
     pair_init(&p, 123);
     p.sa.refuse = 1;
     pair_start(&p, 0);

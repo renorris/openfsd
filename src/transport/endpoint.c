@@ -722,6 +722,26 @@ static void client_handshake(tp_conn *c, uint64_t now, const v2_header *h)
 
 /* ---- server handshake ------------------------------------------------------------------- */
 
+/* The endpoint-wide handshake bucket (handshakes_per_s). */
+static int global_rate_ok(tp_endpoint *ep, uint64_t now)
+{
+    double burst = ep->cfg.handshakes_burst > 1.0 ? ep->cfg.handshakes_burst : 1.0;
+    if (ep->cfg.handshakes_per_s <= 0.0)
+        return 1;
+    if (ep->hs_refill == 0) {
+        ep->hs_tokens = burst;
+    } else if (now > ep->hs_refill) {
+        ep->hs_tokens += (double)(now - ep->hs_refill) / 1e6 * ep->cfg.handshakes_per_s;
+        if (ep->hs_tokens > burst)
+            ep->hs_tokens = burst;
+    }
+    ep->hs_refill = now;
+    if (ep->hs_tokens < 1.0)
+        return 0;
+    ep->hs_tokens -= 1.0;
+    return 1;
+}
+
 static void send_retry(tp_endpoint *ep, uint64_t now, const tp_addr *from, const v2_header *h)
 {
     uint8_t tok[COOKIE_LEN], pkt[TP_STATELESS_MAX];
@@ -782,6 +802,10 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
     }
     if (!rate_ok(ep, now, from)) {
         ep->st.rx_rate_limited++;
+        return;
+    }
+    if (!global_rate_ok(ep, now)) {
+        ep->st.rx_shed++;
         return;
     }
     ep->st.handshakes_started++;

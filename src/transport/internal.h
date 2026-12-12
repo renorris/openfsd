@@ -289,6 +289,8 @@ struct tp_endpoint {
     tp_conn *graveyard;
     tp_stateless stl[TP_STATELESS_Q];
     size_t stl_head, stl_n;
+    double hs_tokens;     /* handshakes_per_s bucket */
+    uint64_t hs_refill;
     uint8_t ck_secret[2][32];
     uint8_t ck_kid[2];
     uint64_t ck_rotated;
