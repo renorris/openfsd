@@ -7,6 +7,7 @@
 #   make poll       unit tests on the portable poll() event loop (what Windows runs)
 #   make bench      ranging and broadcast benchmark (BENCH_ARGS="pilots controllers event%")
 #   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
+#   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
 #   make windows    cross-compile openfsd.exe with mingw-w64
 #   make fuzz       mutation-fuzz the parsers under ASan+UBSan (FUZZ_SECONDS, default 60)
 #   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
@@ -131,6 +132,12 @@ LOAD_OBJ = $(BUILD)/tests/bench/bench_load.o
 $(BUILD)/loadtest: $(LOAD_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
+# Storage drills (tests/store/): build with PG=1 for PostgreSQL and YugabyteDB.
+WRITER_OBJ = $(BUILD)/tests/store/store_writer.o
+
+$(BUILD)/store-writer: $(WRITER_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
 windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
 	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32" openfsd.exe
@@ -192,4 +199,4 @@ hygiene:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d)
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(WRITER_OBJ:.o=.d)

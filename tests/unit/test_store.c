@@ -629,8 +629,8 @@ static void test_copy(store *src, store *dst, const char *what)
 
 static void run_backend(int backend)
 {
+    static char label[96]; /* T_CASE keeps the pointer */
     tstore t, t2;
-    char label[96];
     store *d = tstore_open(&t, backend);
     snprintf(label, sizeof label, "store[%s]: open + migrate", tstore_name(backend));
     T_CASE(label);
