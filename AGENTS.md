@@ -35,12 +35,13 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/fsd/` | sessions, login, registry, routing, handlers; peers (`peer.h`): server-side sessions that stand for v2 sessions, so plaintext clients see them | `core/ proto/ crypto/ net/ db/` |
 | `src/v2srv/` | the v2 server (all-in-one): UDP listener and sessions, login, message routing, rate limits, sector authority (`v2srv_authority`), flight plans, resume tokens, snapshot ticks on `world/`, and the bridge to plaintext FSD through `fsd/peer.h`. See `docs/v2-server.md` | `core/ crypto/ net/ transport/ v2/ world/ store/`, `fsd/peer.h`, `fsd/server.h` |
 | `src/link/` | the FSD link (`openfsd link`, liblink): one FSD client on one side, a v2 session on the other; FSD server emulation, callsign aliases, motion derivation and synthesis, device keys. Public C ABI in `link.h` (`olink_*`), engine in `core.h`. See `docs/link.md` | `core/ crypto/ proto/ net/ transport/ v2/ client/`, `app/keys.h` |
+| `src/ctl/` | multi-server roles (`ctl.h`): the edge↔core control plane (registration, leases, session registry, logins/plans/sectors forwarded to the core, subscriptions, edge list), the edge↔edge data plane (per-tier STATE forwarding with latest-state reliability, routed messages) and relays. Loop thread only; the core's store calls run on workers. See `docs/deployment.md` | `core/ crypto/ net/ transport/ v2/ world/ store/`, `v2srv/v2srv.h`, `fsd/server.h` |
 | `src/client/` | the reusable v2 client core (`client.h`): connect, login, own-aircraft sender filter, received view, reliable messages, resume, network time. No threads | `core/ crypto/ net/ transport/ v2/` |
 | `src/store/` | the storage interface (`store.h`) every caller uses; the PostgreSQL-wire backend (`pg.c`, `make PG=1` only) | `core/ crypto/ db/`, libpq (`pg.c` only) |
 | `src/db/` | the SQLite backend of `store/backend.h`: schema, migrations, legacy import | `core/ crypto/ store/`, `third_party/sqlite` |
 | `src/cluster/` | Raft consensus: pure core and wire format, durable log store, node driver, replicated state machine interface; the replicated store's state machine (`rsm.c`); a group node on its own thread over the v2 transport (`group.c`, framing in `cnet.c`), the replicated store backend (`replstore.c`), the admin client (`admin.c`) | `core/ crypto/`; `rsm.c` also `store/ db/`; `group.c`, `replstore.c`, `cnet.c`, `admin.c` also `store/ net/ transport/` |
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
-| `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback, key files (`keys.c`), cluster flags and `openfsd cluster` (`cluster_cmd.c`) | `core/ crypto/ store/`, `db/legacy.h` (migrate), `fsd/server.h`, `cluster/group.h` `cluster/admin.h` (`cluster_cmd.c`) |
+| `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback, key files (`keys.c`), cluster flags and `openfsd cluster` (`cluster_cmd.c`), the `--role` flags and their wiring (`roles.c`) | `core/ crypto/ store/`, `db/legacy.h` (migrate), `fsd/server.h`, `cluster/group.h` `cluster/admin.h` (`cluster_cmd.c`), `ctl/ctl.h` `v2srv/v2srv.h` `transport/driver.h` (`roles.c`) |
 | `src/ops/` | health monitor (readiness, load shedding), backup schedule and retention | `core/ net/ store/`, `db/backup.h` (SQLite backups) |
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` and `v2srv/` internals (use `fsd/control.h` and `v2srv/v2srv.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
@@ -52,6 +53,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tests/fuzz/`, `tests/bench/` | the mutation fuzzer (`make fuzz`) and benchmarks | anything |
 | `tests/store/` | storage drills: failover write loop, migration round trip | anything |
 | `tests/cluster/` | cluster drills with real processes (`drill.sh`) and their driver (`make build/cluster-driver`) | anything |
+| `tests/roles/` | role drills with real processes, netem and partitions (`drill.sh`) and their client probe (`make roles-probe`) | anything |
 
 ## C rules
 

@@ -43,6 +43,10 @@ typedef struct {
      * with the reason in why. NULL = not clustered. */
     int (*cluster_ready)(void *ctx, char *why, size_t cap);
     void *cluster_ctx;
+    /* The same for the node's role in a multi-server network (an edge that
+     * cannot reach its core, a relay without a core). NULL = none. */
+    int (*roles_ready)(void *ctx, char *why, size_t cap);
+    void *roles_ctx;
 } health_config;
 
 void health_config_defaults(health_config *c);

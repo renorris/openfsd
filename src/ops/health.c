@@ -226,6 +226,12 @@ void health_check(const health *h, long long now, health_report *out)
         if (!h->cfg.cluster_ready(h->cfg.cluster_ctx, why, sizeof why))
             add_reason(out, why[0] ? why : "cluster: not ready", 0, NULL, 0, NULL);
     }
+    if (h->cfg.roles_ready) {
+        char why[HEALTH_REASON_MAX];
+        why[0] = '\0';
+        if (!h->cfg.roles_ready(h->cfg.roles_ctx, why, sizeof why))
+            add_reason(out, why[0] ? why : "roles: not ready", 0, NULL, 0, NULL);
+    }
     out->ready = out->n_reasons == 0;
 }
 

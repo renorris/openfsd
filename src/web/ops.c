@@ -62,6 +62,10 @@ static void serve_readyz(web *w, http_req *r)
         buf_puts(&b, ",\"cluster\":");
         w->dep.cluster_json(w->dep.cluster_ctx, &b);
     }
+    if (w->dep.roles_json) {
+        buf_puts(&b, ",\"roles\":");
+        w->dep.roles_json(w->dep.roles_ctx, &b);
+    }
     buf_puts(&b, ",\"reasons\":[");
     for (i = 0; i < rep.n_reasons; i++) {
         if (i)
@@ -319,6 +323,8 @@ static void serve_metrics(web *w, http_req *r)
     render_backup(w, &b);
     if (w->dep.cluster_metrics)
         w->dep.cluster_metrics(w->dep.cluster_ctx, &b);
+    if (w->dep.roles_metrics)
+        w->dep.roles_metrics(w->dep.roles_ctx, &b);
     http_respond_buf(r, 200, METRICS_TYPE, OPS_HEADERS, &b);
     buf_free(&b);
 }
