@@ -85,6 +85,13 @@ typedef struct {
     double max_vis_range_nm;     /* ATC ranges are clamped (1500) */
     store *db;                   /* flight plans, sectors, bans; NULL: nothing persists (tests) */
     v2srv_authority authority;   /* claim NULL: the store (or memory without one) */
+    /* Resume-token signing keys from elsewhere, e.g. a cluster's replicated
+     * keys (group_token_keys), so a token verifies on every node: fill out
+     * newest first and return how many; tokens are signed with out[0] and
+     * any is accepted, as is the key derived from the static key (which
+     * signs when there is no other). Loop thread; must not block. */
+    size_t (*token_keys)(void *ud, uint8_t (*out)[32], size_t cap);
+    void *token_keys_ud;
     long long (*unix_ms)(void *ud); /* wall clock for leases and token expiry; NULL: the real one */
     void *unix_ud;
     /* Transport limits (0: transport defaults). */

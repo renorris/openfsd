@@ -60,6 +60,21 @@ store *v2s_db(const v2srv *v) { return v->cfg.db ? v->cfg.db : v->own_db; }
 
 /* ---- the default authority: the store ----------------------------------------------- */
 
+/* The store keeps sector times in unix seconds (as a cluster's sector calls
+ * do); this server works in milliseconds. */
+static void want_to_s(store_sector *w, long long *now)
+{
+    w->claimed_at /= 1000;
+    w->lease_until = (w->lease_until + 999) / 1000;
+    *now /= 1000;
+}
+
+static void row_to_ms(store_sector *r)
+{
+    r->claimed_at *= 1000;
+    r->lease_until *= 1000;
+}
+
 typedef struct {
     v2s_job j;
     store *db;
@@ -74,6 +89,7 @@ static void claim_run(v2s_job *vj)
 {
     claim_job *c = (claim_job *)vj;
     memset(&c->r, 0, sizeof c->r);
+    want_to_s(&c->want, &c->now);
     c->r.rc = store_sector_claim(c->db, &c->want, c->now, &c->r.row);
     if (c->r.rc == STORE_CONFLICT && c->takeover != 0 && c->r.row.owner_session == c->takeover &&
         c->r.row.owner_cid == c->want.owner_cid) {
@@ -81,6 +97,8 @@ static void claim_run(v2s_job *vj)
         if (store_sector_release(c->db, c->want.name, c->takeover) == 0)
             c->r.rc = store_sector_claim(c->db, &c->want, c->now, &c->r.row);
     }
+    if (c->r.rc == 0 || c->r.rc == STORE_CONFLICT)
+        row_to_ms(&c->r.row);
 }
 
 static void claim_fin(v2s_job *vj)
@@ -211,6 +229,7 @@ void v2s_sectors_load(v2srv *v)
         return;
     if (store_sector_list(v2s_db(v), rows, 256, &n) == 0) {
         for (i = 0; i < n; i++) {
+            row_to_ms(&rows[i]);
             if (rows[i].owner_cid == 0 || rows[i].lease_until <= now)
                 continue;
             cache_set(v, &rows[i], 1); /* its owner may resume after the restart */
@@ -446,7 +465,7 @@ void v2s_sectors_leave(v2s_sess *s, int hold)
     }
 }
 
-void v2s_sectors_resume(v2s_sess *s)
+static void sectors_resume_now(v2s_sess *s)
 {
     v2srv *v = s->srv;
     long long now = v2s_unix_ms(v);
@@ -465,6 +484,69 @@ void v2s_sectors_resume(v2s_sess *s)
     }
     if (any)
         rebind(s);
+}
+
+/* A controller resuming: the sectors it held may be known only to the
+ * store (it resumed on another node of a cluster, whose replicated store
+ * has the claims), so look there first. */
+#define RESUME_ROWS 256
+
+typedef struct {
+    v2s_job j;
+    store *db;
+    uint64_t session;
+    long long now;
+    int n;
+    store_sector rows[RESUME_ROWS];
+} resume_job;
+
+static void resume_run(v2s_job *vj)
+{
+    resume_job *r = (resume_job *)vj;
+    int n = 0, i;
+    r->n = 0;
+    if (store_sector_list(r->db, r->rows, RESUME_ROWS, &n) != 0)
+        return;
+    for (i = 0; i < n; i++) {
+        row_to_ms(&r->rows[i]);
+        if (r->rows[i].owner_session == (long long)r->session && r->rows[i].owner_cid != 0 &&
+            r->rows[i].lease_until > r->now)
+            r->rows[r->n++] = r->rows[i];
+    }
+}
+
+static void resume_fin(v2s_job *vj)
+{
+    resume_job *r = (resume_job *)vj;
+    v2srv *v = r->j.v;
+    v2s_sess *s = v2s_find(v, r->session);
+    int i;
+    if (s != NULL && s->state == VS_ONLINE) {
+        for (i = 0; i < r->n; i++) {
+            v2s_sector *x = sector_find(v, r->rows[i].name);
+            if (x == NULL || x->owner != r->session)
+                cache_set(v, &r->rows[i], 1);
+        }
+        sectors_resume_now(s);
+    }
+    free(r);
+}
+
+void v2s_sectors_resume(v2s_sess *s)
+{
+    v2srv *v = s->srv;
+    resume_job *r;
+    if (s->role != V2_ROLE_ATC || v->cfg.authority.claim != NULL || v2s_db(v) == NULL ||
+        (r = calloc(1, sizeof *r)) == NULL) {
+        sectors_resume_now(s);
+        return;
+    }
+    r->db = v2s_db(v);
+    r->session = s->id;
+    r->now = v2s_unix_ms(v);
+    r->j.run = resume_run;
+    r->j.done = resume_fin;
+    v2s_submit(v, &r->j);
 }
 
 void v2s_sectors_renew(v2srv *v)

@@ -300,6 +300,8 @@ static void h_free(h2 *h)
     sim_free(&h->sm);
 }
 
+static const uint8_t *second_key; /* h_client_key: a second server at the same address (failover) */
+
 static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint8_t role, uint8_t rating,
                          const uint8_t *pub)
 {
@@ -314,6 +316,11 @@ static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint
     cc.servers[0].addr = h->saddr;
     memcpy(cc.servers[0].pub, pub, 32);
     cc.nservers = 1;
+    if (second_key != NULL) {
+        cc.servers[1].addr = h->saddr;
+        memcpy(cc.servers[1].pub, second_key, 32);
+        cc.nservers = 2;
+    }
     cc.cid = (uint32_t)cid;
     cc.secret = pw;
     cc.label = label;
@@ -792,6 +799,79 @@ static void test_restart(void)
     h_free(&h);
 }
 
+/* A cluster's shared token keys: a session resumes on another node (a
+ * server with another static key), sector and all, when the store is
+ * shared; without shared keys the token is refused there. */
+static size_t shared_keys(void *ud, uint8_t (*out)[32], size_t cap)
+{
+    (void)ud;
+    if (cap < 1)
+        return 0;
+    memset(out[0], 0x5a, 32);
+    return 1;
+}
+
+static void node_switch(int shared)
+{
+    h2 h;
+    tcl *x;
+    uint64_t xs;
+    long long term;
+    noise_keypair k2;
+    uint8_t priv[32];
+    v2srv_stats st;
+    memset(priv, 0x33, sizeof priv);
+    noise_keypair_from_private(&k2, priv);
+    h_init(&h, shared ? 11 : 12);
+    if (shared) { /* node 1 with the group's keys */
+        v2srv_stop(h.v);
+        h.v = NULL;
+        h.cfg.token_keys = shared_keys;
+        h_server(&h);
+    }
+    second_key = k2.pub;
+    x = h_client(&h, 1005, "pw", "LFPG_TWR", V2_ROLE_ATC, 4);
+    second_key = NULL;
+    run_for(&h, 2 * SEC);
+    fly(x, 49.01, 2.55, 0.0, 0.0);
+    claim(x, "LFPG_TWR");
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(x->sector_res[0], V2_SECTOR_GRANTED);
+    term = x->sector_term[0];
+    xs = x->session;
+
+    /* node 1 dies; node 2 (another key, edge 2, the same replicated store) takes its address */
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.v = NULL;
+    h.cfg.key = k2;
+    h.cfg.edge_id = 2;
+    run_for(&h, 1 * SEC);
+    h_server(&h);
+    run_for(&h, 25 * SEC);
+    T_ASSERT(v2c_online(x->c));
+    v2srv_get_stats(h.v, &st);
+    if (shared) {
+        T_EQ_INT(x->session, (long long)xs);
+        T_EQ_INT((long long)st.resumes, 1);
+        T_EQ_INT(x->sector_res[x->nsector - 1], V2_SECTOR_GRANTED); /* found in the store */
+        T_EQ_INT(x->sector_term[x->nsector - 1], term);
+    } else {
+        T_ASSERT(x->session != xs); /* a new session */
+        T_EQ_INT((long long)st.resumes, 0);
+        T_ASSERT(st.resume_failures >= 1);
+    }
+    h_free(&h);
+}
+
+static void test_node_switch(void)
+{
+    T_CASE("v2srv resume on another node with the group's token keys");
+    node_switch(1);
+    T_CASE("v2srv resume on another node without shared keys is refused");
+    node_switch(0);
+}
+
 /* ---- plaintext FSD interop over loopback ---------------------------------------------------- */
 
 typedef struct {
@@ -988,6 +1068,7 @@ void suite_v2srv(void)
     run_case("plans", test_plans_sectors);
     run_case("kill", test_kill_rate);
     run_case("restart", test_restart);
+    run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
     log_set_level(LOG_INFO);
 }

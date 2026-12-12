@@ -345,6 +345,21 @@ void v2s_close_pending(v2srv *v)
 
 /* ---- resume tokens --------------------------------------------------------------------- */
 
+/* The keys resume tokens are signed with (out[0]) and checked against. */
+static size_t token_keys(v2srv *v, uint8_t (*out)[32])
+{
+    size_t n = 0;
+    if (v->cfg.token_keys != NULL) {
+        n = v->cfg.token_keys(v->cfg.token_keys_ud, out, V2S_TOKEN_KEYS - 1u);
+        if (n > V2S_TOKEN_KEYS - 1u)
+            n = V2S_TOKEN_KEYS - 1u;
+    }
+    /* The key of this server's own: signs while no other is given, and
+     * still verifies what it signed before. */
+    memcpy(out[n], v->resume_key, 32);
+    return n + 1u;
+}
+
 /* version(1) id(8) cid(4) role(1) rating(1) max_rating(1) expiry_s(8) nonce(8) label_len(1) label
  * mac(16) */
 static size_t token_make(v2srv *v, const v2s_sess *s, uint8_t *out)
@@ -369,7 +384,12 @@ static size_t token_make(v2srv *v, const v2s_sess *s, uint8_t *out)
     out[n++] = (uint8_t)ll;
     memcpy(out + n, s->label, ll);
     n += ll;
-    hmac_sha256(v->resume_key, sizeof v->resume_key, out, n, mac);
+    {
+        uint8_t keys[V2S_TOKEN_KEYS][32];
+        size_t nk = token_keys(v, keys);
+        hmac_sha256(keys[0], sizeof keys[0], out, n, mac);
+        crypto_wipe_mem(keys, sizeof keys[0] * nk);
+    }
     memcpy(out + n, mac, TOKEN_MAC_LEN);
     return n + TOKEN_MAC_LEN;
 }
@@ -389,9 +409,18 @@ static int token_check(v2srv *v, slice t, token_info *ti)
     if (t.n < 33u + TOKEN_MAC_LEN || t.n > V2S_TOKEN_MAX || p[0] != TOKEN_VERSION)
         return -1;
     n = t.n - TOKEN_MAC_LEN;
-    hmac_sha256(v->resume_key, sizeof v->resume_key, p, n, mac);
-    if (!crypto_ct_equal(mac, p + n, TOKEN_MAC_LEN))
-        return -1;
+    {
+        uint8_t keys[V2S_TOKEN_KEYS][32];
+        size_t nk = token_keys(v, keys), k;
+        int ok = 0;
+        for (k = 0; k < nk && !ok; k++) {
+            hmac_sha256(keys[k], sizeof keys[k], p, n, mac);
+            ok = crypto_ct_equal(mac, p + n, TOKEN_MAC_LEN);
+        }
+        crypto_wipe_mem(keys, sizeof keys[0] * nk);
+        if (!ok)
+            return -1;
+    }
     memset(ti, 0, sizeof *ti);
     for (i = 0; i < 8; i++)
         ti->id = ti->id << 8 | p[1 + i];

@@ -58,7 +58,7 @@ static void usage(FILE *out)
           "  --v2-public-host HOST  host named in the join link (default: the listen address,\n"
           "                    or this machine's address; env OPENFSD_V2_PUBLIC_HOST)\n"
           "  --edge-id N       this server's edge number, the top 16 bits of session ids\n"
-          "                    (1..65535, default 1; env OPENFSD_EDGE_ID)\n"
+          "                    (1..65535, default 1, in a cluster the node id; env OPENFSD_EDGE_ID)\n"
           "  --v2-logins-per-min N  v2 logins per address per minute, also the burst (default 10;\n"
           "                    0 also lifts the per-address handshake limit: load tests only;\n"
           "                    env OPENFSD_V2_LOGINS_PER_MIN)\n"
@@ -179,6 +179,19 @@ static int config_watch_take(config_watch *cw)
 }
 
 static int cluster_ready_cb(void *ctx, char *why, size_t cap) { return group_ready(ctx, why, cap); }
+
+/* v2 resume tokens signed with the group's replicated keys verify on every node. */
+static size_t cluster_token_keys(void *ctx, uint8_t (*out)[32], size_t cap)
+{
+    rsm_key k[RSM_MAX_KEYS];
+    size_t n = group_token_keys(ctx, k, RSM_MAX_KEYS), i;
+    if (n > cap)
+        n = cap;
+    for (i = 0; i < n; i++)
+        memcpy(out[i], k[i].key, 32);
+    crypto_wipe_mem(k, sizeof k);
+    return n;
+}
 static void cluster_json_cb(void *ctx, buf *out) { group_ready_json(ctx, out); }
 static void cluster_metrics_cb(void *ctx, buf *out) { group_metrics(ctx, out); }
 
@@ -813,6 +826,18 @@ static int server_main(int argc, char **argv)
         vc.listen = v2_listen;
         vc.join_host = v2_host[0] ? v2_host : NULL;
         vc.edge_id = (unsigned)edge_id;
+        if (grp) {
+            /* Sessions are unique across the group (each node is an edge,
+             * numbered by its node id unless --edge-id says otherwise) and
+             * resume on any node: tokens are signed with the group's keys,
+             * sectors are claimed through its replicated store (vc.db). */
+            group_status gs;
+            group_status_get(grp, &gs);
+            if (!edge_opt[0] && gs.id >= 1 && gs.id <= 65535)
+                vc.edge_id = (unsigned)gs.id;
+            vc.token_keys = cluster_token_keys;
+            vc.token_keys_ud = grp;
+        }
         vc.server_version = "openfsd " OPENFSD_VERSION;
         vc.auth = auth_fsd_callback;
         vc.auth_ctx = &a;

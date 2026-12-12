@@ -51,7 +51,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--v2-listen ADDR` | `OPENFSD_V2_LISTEN` | `0.0.0.0:6810` | UDP listen address; `off` disables v2 |
 | `--v2-key PATH` | `OPENFSD_V2_KEY` | `openfsd-v2.key` beside the database | the static key, created if missing |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
-| `--edge-id N` | `OPENFSD_EDGE_ID` | `1` | the edge number, which is the top 16 bits of every session id (1–65535) |
+| `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes included; use it only for load tests |
 | `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it |
@@ -126,7 +126,21 @@ server restart, gets back:
 The server leases sectors in the store and renews each lease every 30 s while the owner is
 online. A crash therefore keeps a sector for the rest of its grace period, and a controller who
 comes back within that time gets it again. Every change of owner raises the sector's **fencing
-term**, so an older owner's claim cannot win. Each token works once.
+term**, so an older owner's claim cannot win. Each token works once on a given server.
+
+### In a cluster
+
+On a node of a cluster (see [clustering](clustering.md)), the v2 server uses the group:
+
+- Resume tokens are signed with the group's replicated token keys, so a token verifies on every
+  node. A client whose node fails resumes on another one with the same session id.
+- Sectors are claimed through the replicated store, so the sector's term is the group's fencing
+  token. When a controller resumes, the node looks up the sectors the session held in the store.
+- Each node is an edge. Without `--edge-id`, its edge number is its node id, so session ids are
+  unique across the group.
+
+Single-use tokens are tracked per node, so a stolen token could be replayed once on each node
+within its 2-minute lifetime.
 
 ## Operations
 
@@ -141,6 +155,5 @@ term**, so an older owner's claim cannot win. Each token works once.
 ## Not yet
 
 - Peer-to-peer motion between clients. The server refuses P2P messages with `UNKNOWN`.
-- Edges and a core on separate machines (levels 3 and 4), and Raft-backed sector authority. The
-  sector authority already sits behind its own small interface, ready to move to a replicated
-  store.
+- Edges and a core on separate machines (levels 3 and 4). Every node of a cluster serves its own
+  clients today; a client sees only the aircraft on its node.
