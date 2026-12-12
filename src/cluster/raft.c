@@ -56,7 +56,7 @@ struct raft {
 
     int role;
     raft_id lead;
-    uint64_t elect_start, elect_timeout;
+    uint64_t elect_start, elect_jitter; /* election timer: start, random part */
     uint64_t leader_contact;
     uint64_t hb_last, cq_last;
 
@@ -663,14 +663,22 @@ static void respond(raft *r, const raft_msg *req, int type, uint64_t term, int r
 
 static void reset_election_timer(raft *r)
 {
+    r->elect_start = r->now;
+    r->elect_jitter = rng_next(r) % election_base(r);
+}
+
+/* The election timeout by this node's kind now, not when the timer was set:
+ * a learner promoted to voter must not keep a learner's timeout until its
+ * next reset (a heartbeat restarts the timer but keeps its length). */
+static uint64_t election_timeout(const raft *r)
+{
     uint64_t base = election_base(r);
     int k = self_kind(r);
     if (k == RAFT_WITNESS)
         base *= 2; /* let full voters win first */
     else if (k != RAFT_VOTER)
         base *= 3; /* learners and non-members: last resort, see promotable() */
-    r->elect_start = r->now;
-    r->elect_timeout = base + rng_next(r) % election_base(r);
+    return base + r->elect_jitter;
 }
 
 static void read_reply(raft *r, raft_id from, uint64_t ctx, uint64_t index, int status)
@@ -1517,7 +1525,7 @@ int raft_tick(raft *r, uint64_t now_ms)
         }
         return RAFT_OK;
     }
-    if (promotable(r) && r->now - r->elect_start >= r->elect_timeout)
+    if (promotable(r) && r->now - r->elect_start >= election_timeout(r))
         campaign(r, 1, 0);
     return RAFT_OK;
 }

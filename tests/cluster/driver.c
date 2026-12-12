@@ -6,6 +6,10 @@
  *   cluster-driver write  COMMON --duration S [--rate N] [--acked FILE] [--attempt-ms MS]
  *   cluster-driver verify COMMON --acked FILE [--nodes 1,2,3]
  *   cluster-driver probe  COMMON --node N
+ *   cluster-driver digest COMMON --node N
+ *   cluster-driver gen       --db SPEC --users N
+ *   cluster-driver digest-db --db SPEC
+ *   cluster-driver pg-schema --db URL --schema NAME [--drop 1]   (PG=1 builds)
  *
  *   COMMON: --cluster-id ID --peers LIST --cluster-key KEYFILE
  *
@@ -22,21 +26,37 @@
  *
  * probe: on member N, a local read, a linearizable read and a write, each
  * reported as ok or refused: what read-only mode looks like.
+ *
+ * digest: member N's table digests from its own copy, one "table rows:sha256"
+ * line per table of store_tables[] (the applied index is left out).
+ *
+ * gen: fill a new database (SQLite file or, in a PG=1 build, PostgreSQL URL)
+ * as a single server would hold it: N accounts (CIDs from 1000000, password
+ * "drill-password"), settings, web sessions, API tokens, flight plans,
+ * sectors, bookings, bans, blocks and the audit log (the seed drill).
+ *
+ * digest-db: the same lines as digest, for a database.
+ *
+ * pg-schema: create an empty schema (or with --drop 1 drop it and all in it),
+ * so a drill can migrate or seed into and from a database of its own.
  */
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "app/keys.h"
 #include "cluster/admin.h"
 #include "cluster/group.h"
 #include "cluster/rsm.h"
+#include "core/log.h"
 #include "core/slice.h"
 #include "core/thread.h"
 #include "crypto/crypto.h"
 #include "net/loop.h"
 #include "net/sock.h"
+#include "store/backend.h"
 
 #define MAX_ACKED 2000000u
 
@@ -48,7 +68,8 @@ static void on_sig(int s)
 }
 
 typedef struct {
-    const char *cluster_id, *peers_spec, *key_path, *acked_path, *nodes;
+    const char *cluster_id, *peers_spec, *key_path, *acked_path, *nodes, *db, *schema;
+    int users, drop;
     noise_keypair key;
     cnet_peer peers[GROUP_MAX_PEERS];
     size_t n;
@@ -62,7 +83,8 @@ static int usage(void)
     fputs("usage: cluster-driver write|verify|probe --cluster-id ID --peers LIST --cluster-key FILE\n"
           "       write: --duration S [--rate N] [--acked FILE] [--attempt-ms MS]\n"
           "       verify: --acked FILE [--nodes 1,2,3]\n"
-          "       probe: --node N\n",
+          "       probe|digest: --node N\n"
+          "usage: cluster-driver gen --db SPEC --users N | digest-db --db SPEC\n",
           stderr);
     return 2;
 }
@@ -330,6 +352,193 @@ static int run_probe(drv *d)
     return 0;
 }
 
+/* ---- single-server databases (the seed drill) ---- */
+
+static int run_digest_db(drv *d)
+{
+    store_options o;
+    store *s;
+    size_t i, k;
+    memset(&o, 0, sizeof o);
+    o.spec = d->db;
+    o.readonly = 1;
+    o.pool = 2;
+    s = store_open_ex(&o);
+    if (s == NULL)
+        return 1;
+    for (i = 0; i < store_n_tables; i++) {
+        unsigned char h[32];
+        long long rows = 0;
+        char line[128];
+        int n;
+        if (store_digest(s, &store_tables[i], h, &rows) != 0) {
+            store_close(s);
+            return 1;
+        }
+        n = snprintf(line, sizeof line, "%lld:", rows);
+        for (k = 0; k < 32 && n > 0 && (size_t)n + 3 < sizeof line; k++)
+            n += snprintf(line + n, sizeof line - (size_t)n, "%02x", h[k]);
+        printf("%s %s\n", store_tables[i].name, line);
+    }
+    store_close(s);
+    return 0;
+}
+
+/* member N's digest JSON {"applied":N,"t":"rows:hex",...} as lines */
+static int run_digest(drv *d)
+{
+    size_t i = index_of(d, d->node);
+    cadmin *a;
+    long long status = 0;
+    buf res, args;
+    const char *p, *end;
+    if (i == d->n)
+        return usage();
+    a = conn(d, i);
+    if (a == NULL) {
+        fprintf(stderr, "node %llu: no answer\n", (unsigned long long)d->node);
+        return 1;
+    }
+    buf_init(&res, CNET_MAX_MSG);
+    buf_init(&args, 8);
+    rsm_put_u8(&args, 1);
+    if (cadmin_call(a, CNET_ADM_DIGEST, args.p, args.len, &status, &res, 60000) != 0 || status != 0) {
+        fprintf(stderr, "node %llu: digest failed\n", (unsigned long long)d->node);
+        buf_free(&res);
+        buf_free(&args);
+        return 1;
+    }
+    /* ,"name":"rows:hex" pairs after the applied index */
+    end = res.p + res.len;
+    p = memchr(res.p, ',', res.len);
+    while (p && end - p > 3) {
+        const char *k0 = p + 2, *k1 = memchr(k0, '"', (size_t)(end - k0)), *v0, *v1;
+        if (k1 == NULL || k1 + 3 >= end)
+            break;
+        v0 = k1 + 3;
+        v1 = memchr(v0, '"', (size_t)(end - v0));
+        if (v1 == NULL)
+            break;
+        printf("%.*s %.*s\n", (int)(k1 - k0), k0, (int)(v1 - v0), v0);
+        p = v1 + 1;
+        if (p >= end || *p != ',')
+            break;
+    }
+    buf_free(&res);
+    buf_free(&args);
+    return 0;
+}
+
+static int run_gen(drv *d)
+{
+    store *s = store_open(d->db);
+    char hash[BCRYPT_HASH_LEN + 1];
+    unsigned char h[32], c[32];
+    long long now = (long long)time(NULL), id;
+    int i, cnt = 0, bad = 0;
+    if (s == NULL)
+        return 1;
+    if (store_user_count(s, &cnt) != 0 || cnt != 0) {
+        fprintf(stderr, "gen: %s is not empty\n", d->db);
+        store_close(s);
+        return 1;
+    }
+    if (bcrypt_hash(slice_cstr("drill-password"), 4, hash) != 0) {
+        store_close(s);
+        return 1;
+    }
+    if (store_begin(s) != 0) {
+        store_close(s);
+        return 1;
+    }
+    for (i = 0; i < d->users && !bad; i++) {
+        store_user u;
+        memset(&u, 0, sizeof u);
+        u.cid = 1000000 + i;
+        memcpy(u.password_hash, hash, strlen(hash) + 1);
+        snprintf(u.first_name, sizeof u.first_name, "Pilot%d", i);
+        snprintf(u.last_name, sizeof u.last_name, "Drill");
+        snprintf(u.email, sizeof u.email, "p%d@example.org", i);
+        u.network_rating = i == 0 ? 12 : 1 + i % 11;
+        u.pilot_rating = i % 5;
+        u.created_at = now - 86400 + i;
+        u.updated_at = now;
+        bad |= store_user_import(s, &u) != 0;
+    }
+    bad |= store_config_set(s, "WELCOME_MESSAGE", "Welcome to the drill network") != 0;
+    bad |= store_config_set(s, "FSD_SERVER_IDENT", "drill") != 0;
+    bad |= store_config_set(s, "FSD_SERVER_LOCATION", "Seedville") != 0;
+    bad |= store_config_set(s, "JWT_SECRET", "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9") != 0;
+    for (i = 0; i < 5 && i < d->users; i++) {
+        memset(h, 0x20 + i, sizeof h);
+        memset(c, 0x40 + i, sizeof c);
+        bad |= store_session_create(s, h, 1000000 + i, c, now + 86400) != 0;
+        bad |= store_token_create(s, 1000000 + i, "drill", h, now + 86400, &id) != 0;
+    }
+    for (i = 0; i < d->users / 10 && !bad; i++) {
+        store_flightplan fp;
+        memset(&fp, 0, sizeof fp);
+        fp.cid = 1000000 + i;
+        fp.session_id = 0x10000000000LL + i;
+        snprintf(fp.callsign, sizeof fp.callsign, "DRL%d", i);
+        snprintf(fp.plan, sizeof fp.plan, "I:B738:420:EDDF:1200:EGLL:FL350:DCT N0450F350 TOBAK DCT:%d", i);
+        bad |= store_fp_put(s, &fp, now - i) != 0;
+    }
+    for (i = 0; i < 3 && !bad; i++) {
+        store_ban b;
+        memset(&b, 0, sizeof b);
+        memcpy(b.kind, i == 0 ? "ip" : "cid", i == 0 ? 3 : 4);
+        if (i == 0)
+            memcpy(b.target, "192.0.2.0/24", 13);
+        else
+            snprintf(b.target, sizeof b.target, "%d", 1000000 + d->users - i);
+        snprintf(b.reason, sizeof b.reason, "drill ban %d", i);
+        b.by_cid = 1000000;
+        b.created_at = now;
+        bad |= store_ban_add(s, &b) != 0;
+    }
+    for (i = 0; i < d->users / 100 && !bad; i++) {
+        store_booking b;
+        memset(&b, 0, sizeof b);
+        b.cid = 1000000 + i;
+        snprintf(b.callsign, sizeof b.callsign, "EDDF_%d_TWR", i);
+        b.starts_at = now + 3600 * i;
+        b.ends_at = b.starts_at + 3600;
+        b.created_at = now;
+        bad |= store_booking_create(s, &b) != 0;
+    }
+    for (i = 0; i < d->users / 10 && !bad; i++) {
+        store_audit a;
+        memset(&a, 0, sizeof a);
+        a.at = now + i;
+        a.actor_cid = 1000000;
+        memcpy(a.action, "user.update", 12);
+        snprintf(a.target, sizeof a.target, "%d", 1000000 + i);
+        bad |= store_audit_append(s, &a) != 0;
+    }
+    for (i = 1; i < 6 && i < d->users && !bad; i++)
+        bad |= store_block_set(s, 1000000, 1000000 + i, 1, now) != 0;
+    if (!bad) {
+        store_sector sc, out;
+        memset(&sc, 0, sizeof sc);
+        memcpy(sc.name, "EDGG_CTR", 9);
+        sc.owner_cid = 1000000;
+        sc.owner_session = 0x10000000001LL;
+        memcpy(sc.callsign, "EDGG_CTR", 9);
+        sc.lease_until = now + 120;
+        bad |= store_sector_claim(s, &sc, now, &out) != 0;
+    }
+    if (bad || store_commit(s) != 0) {
+        fprintf(stderr, "gen: a write failed\n");
+        store_rollback(s);
+        store_close(s);
+        return 1;
+    }
+    store_close(s);
+    printf("gen: %d accounts and the rest written\n", d->users);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     drv *d = calloc(1, sizeof *d);
@@ -356,6 +565,14 @@ int main(int argc, char **argv)
             d->acked_path = v;
         else if (strcmp(a, "--nodes") == 0)
             d->nodes = v;
+        else if (strcmp(a, "--db") == 0)
+            d->db = v;
+        else if (strcmp(a, "--schema") == 0)
+            d->schema = v;
+        else if (strcmp(a, "--drop") == 0 && slice_to_int(slice_cstr(v), 0, 1, &x) == 0)
+            d->drop = x;
+        else if (strcmp(a, "--users") == 0 && slice_to_int(slice_cstr(v), 0, 10000000, &x) == 0)
+            d->users = x;
         else if (strcmp(a, "--node") == 0 && slice_to_u64(slice_cstr(v), 10, &d->node) == 0)
             ;
         else if (strcmp(a, "--duration") == 0 && slice_to_int(slice_cstr(v), 1, 86400, &x) == 0)
@@ -366,6 +583,32 @@ int main(int argc, char **argv)
             d->attempt_ms = (unsigned)x;
         else
             return usage();
+    }
+#ifdef OPENFSD_PG
+    if (d->db && d->schema && strcmp(cmd, "pg-schema") == 0) {
+        store_options o;
+        store *s;
+        log_set_level(LOG_WARN);
+        if (d->drop) {
+            rc = pg_store_drop_schema(d->db, d->schema) == 0 ? 0 : 1;
+        } else {
+            memset(&o, 0, sizeof o);
+            o.spec = d->db;
+            o.pg_schema = d->schema;
+            o.pool = 1;
+            s = store_open_ex(&o); /* creates the schema and the tables (empty) */
+            rc = s ? 0 : 1;
+            store_close(s);
+        }
+        free(d);
+        return rc;
+    }
+#endif
+    if (d->db && (strcmp(cmd, "gen") == 0 || strcmp(cmd, "digest-db") == 0)) {
+        log_set_level(LOG_WARN);
+        rc = cmd[0] == 'g' ? run_gen(d) : run_digest_db(d);
+        free(d);
+        return rc;
     }
     if (d->cluster_id == NULL || d->peers_spec == NULL || d->key_path == NULL)
         return usage();
@@ -385,6 +628,8 @@ int main(int argc, char **argv)
         rc = run_verify(d);
     else if (strcmp(cmd, "probe") == 0 && d->node)
         rc = run_probe(d);
+    else if (strcmp(cmd, "digest") == 0 && d->node)
+        rc = run_digest(d);
     else
         rc = usage();
     for (i = 0; i < (int)d->n; i++)

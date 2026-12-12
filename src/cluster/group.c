@@ -1635,6 +1635,155 @@ static int open_node(group *g)
     return 0;
 }
 
+/* ---- seeding a new group ---- */
+
+/* The seeded snapshot's position. Index 1 is where every node that was
+ * founded with --cluster-bootstrap holds its first configuration, in term
+ * 1; the seed is in term 2, so a node founded the other way can never
+ * match the seed's log by index and term (it is refused, not mixed in). */
+#define SEED_INDEX 1u
+#define SEED_TERM 2u
+
+static int rstore_empty(const char *prefix, rfs_stdio_ctx *fsc, raft_status *out)
+{
+    rstore st;
+    rstore_state s;
+    int rc = rstore_open(&st, &rfs_stdio, fsc, prefix, &s);
+    memset(out, 0, sizeof *out);
+    if (rc == RAFT_OK) {
+        out->term = s.hs.term;
+        out->snap_index = s.snap.index;
+        out->last_index = s.snap.index + s.n_entries;
+    }
+    rstore_state_free(&s);
+    rstore_close(&st);
+    if (rc != RAFT_OK) {
+        log_error("cluster: seed: cannot read the Raft log at %s: %s", prefix, raft_strerror(rc));
+        return -1;
+    }
+    return out->term == 0 && out->snap_index == 0 && out->last_index == 0 ? 1 : 0;
+}
+
+int group_seed(const group_config *c, const char *source, long long *rows, uint64_t *bytes)
+{
+    char prefix[600], db_path[600], work[600];
+    const cnet_peer *self = NULL;
+    rsm_member *dir = NULL;
+    rsm *m = NULL;
+    raft_node_options o;
+    raft_snap_meta meta;
+    raft_hard_state hs;
+    raft_status st;
+    rfs_stdio_ctx fsc;
+    rstore rs;
+    rstore_state s;
+    buf img;
+    size_t i;
+    int rc = -1, e, wrote = 0;
+
+    raft_node_options_default(&o, c->node_id ? c->node_id : 1, 1);
+    buf_init(&img, o.max_snapshot); /* what a member accepts */
+    rfs_stdio_init(&fsc);
+    if (c->dir == NULL || strlen(c->dir) > 400 || c->n_peers == 0 || c->n_peers > GROUP_MAX_PEERS ||
+        c->n_peers > RSM_MAX_MEMBERS) {
+        log_error("cluster: seed: bad configuration (directory, peers)");
+        goto out;
+    }
+    for (i = 0; i < c->n_peers; i++)
+        if (c->peers[i].id == c->node_id)
+            self = &c->peers[i];
+    if (self == NULL || self->role != CNET_ROLE_VOTER) {
+        log_error("cluster: seed: node %llu must be a voter in --peers (the seed runs on a full member)",
+                  (unsigned long long)c->node_id);
+        goto out;
+    }
+    snprintf(prefix, sizeof prefix, "%s/raft", c->dir);
+    snprintf(db_path, sizeof db_path, "%s/store.db", c->dir);
+    snprintf(work, sizeof work, "%s/seed-source.db", c->dir);
+    if (fs_mkdir(c->dir) != 0) {
+        log_error("cluster: seed: cannot create %s", c->dir);
+        goto out;
+    }
+    e = rstore_empty(prefix, &fsc, &st);
+    if (e < 0)
+        goto out;
+    if (e == 0) {
+        log_error("cluster: seed: %s already holds a Raft log (term %llu, entries up to %llu): this node "
+                  "belongs to a group. A group is seeded once, on a new directory; to start over from a "
+                  "database, found a new group (new --cluster-id, empty --cluster-dir on every member)",
+                  c->dir, (unsigned long long)st.term, (unsigned long long)st.last_index);
+        goto out;
+    }
+
+    /* The directory: every member of --peers with its role, address and key. */
+    dir = calloc(RSM_MAX_MEMBERS, sizeof *dir);
+    if (dir == NULL)
+        goto out;
+    for (i = 0; i < c->n_peers; i++) {
+        dir[i].id = c->peers[i].id;
+        dir[i].role = (uint8_t)c->peers[i].role;
+        cnet_format_hostport(c->peers[i].host, c->peers[i].port, dir[i].addr, sizeof dir[i].addr);
+        memcpy(dir[i].pub, c->peers[i].pub, 32);
+    }
+    m = rsm_open(db_path, NULL);
+    if (m == NULL || rsm_seed(m, source, work, dir, c->n_peers, SEED_INDEX, rows) != 0)
+        goto out;
+    if (rsm_sm.save(m, &img) != 0 || img.err) {
+        log_error("cluster: seed: the database does not fit in a snapshot (at most %llu MiB)",
+                  (unsigned long long)(o.max_snapshot >> 20));
+        goto out;
+    }
+    rsm_close(m);
+    m = NULL;
+
+    /* The first snapshot: the seeded state, with this node as the only
+     * voter. Once it leads, it adds the other members of the directory as
+     * learners, sends them this snapshot and promotes them (maintenance). */
+    memset(&meta, 0, sizeof meta);
+    meta.index = SEED_INDEX;
+    meta.term = SEED_TERM;
+    meta.conf.n = 1;
+    meta.conf.m[0].id = c->node_id;
+    meta.conf.m[0].kind = RAFT_VOTER;
+    memset(&hs, 0, sizeof hs);
+    hs.term = SEED_TERM;
+    hs.commit = SEED_INDEX;
+    wrote = 1;
+    e = rstore_open(&rs, &rfs_stdio, &fsc, prefix, &s);
+    rstore_state_free(&s);
+    if (e == RAFT_OK)
+        e = rstore_save_snapshot(&rs, &meta, img.p, img.len);
+    if (e == RAFT_OK)
+        e = rstore_set_hs(&rs, &hs);
+    if (e == RAFT_OK)
+        e = rstore_sync(&rs);
+    rstore_close(&rs);
+    if (e != RAFT_OK) {
+        log_error("cluster: seed: writing the snapshot to %s failed: %s", c->dir, raft_strerror(e));
+        goto out;
+    }
+    if (bytes)
+        *bytes = img.len;
+    rc = 0;
+out:
+    rsm_close(m);
+    rfs_stdio_close(&fsc);
+    if (rc != 0) {
+        (void)remove(db_path);
+        if (wrote) {
+            /* The log was empty before: leave it empty, so the seed can be retried. */
+            char p[620];
+            snprintf(p, sizeof p, "%s.log", prefix);
+            (void)remove(p);
+            snprintf(p, sizeof p, "%s.snap", prefix);
+            (void)remove(p);
+        }
+    }
+    free(dir);
+    buf_free(&img);
+    return rc;
+}
+
 static void on_config_hook(void *ctx, const char *key)
 {
     group *g = ctx;

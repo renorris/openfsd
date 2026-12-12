@@ -73,6 +73,18 @@ group *group_start(const group_config *c);
 /* Stop the thread and close everything (the stores too). */
 void group_stop(group *g);
 
+/* Seed a new group from an existing database (openfsd cluster seed), with
+ * the node stopped: c->dir must hold no Raft log yet. Copies every table of
+ * the source (rsm_seed: a SQLite file or a PostgreSQL URL of this release,
+ * an older schema migrated, a newer one refused) and writes it as the
+ * group's first snapshot, with c->node_id (a voter in c->peers) as its only
+ * voter and every member of c->peers in the directory. Started, the node
+ * leads alone, then adds the other members (started without bootstrap) as
+ * learners, sends them the snapshot and promotes them. rows (may be NULL)
+ * gets each table's row count (store_tables order), bytes the snapshot's
+ * size. 0, or -1 (logged) with c->dir left as it was. */
+int group_seed(const group_config *c, const char *source, long long *rows, uint64_t *bytes);
+
 /* The replicated store (NULL on a witness): every write goes through the
  * log; authority reads (accounts by CID, bans, sectors) are linearizable,
  * display reads are served from the local copy. Owned by the group: do not
