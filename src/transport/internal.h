@@ -117,26 +117,116 @@ typedef struct {
 } tp_dgq;
 
 struct tp_conn {
+    /* Hot fields first: what receiving a packet, acknowledging it and
+     * building the next one touch, packed into the first cache lines (the
+     * rest is handshake, stream, migration and close state, most of it
+     * idle on a motion connection). Order affects speed only. */
     tp_endpoint *ep;
     int initiator;
     int state;
     uint64_t local_cid, remote_cid;
     tp_addr addr;
     void *user;
+
+    /* keys and packet numbers */
+    uint8_t tx_key[32], rx_key[32];
+    uint64_t next_pn, largest_acked; /* largest_acked: by the peer, UINT64_MAX none */
+    uint64_t largest_rx, largest_rx_time, replay_floor;
+    rset rx_pns;
+    int ack_pending, ack_immediate;
+    unsigned unacked_eliciting;
+    uint64_t ack_deadline;
+
+    /* liveness */
+    uint64_t last_rx, last_tx, last_probe;
+
+    /* bookkeeping */
+    uint64_t deadline;
+    size_t heap_idx;
+    tp_conn *rnext, *rprev;
+    int in_ready;
+    int half_open;  /* counted in the endpoint's nhalf */
+    tp_conn *gnext; /* graveyard */
+    tp_conn *tnext; /* expired-timer batch */
+
+    /* sent ack-eliciting packets, a deque in packet-number order */
+    tp_sent *sent;
+    uint32_t sent_cap, sent_head, sent_n;
+    uint32_t eliciting_in_flight;
+    uint64_t bytes_in_flight;
+    uint64_t loss_time, last_eliciting_sent;
+    unsigned pto_count;
+    int probe_pending, ping_pending;
+
+    /* RTT */
+    uint64_t srtt, rttvar, min_rtt, latest_rtt;
+    int has_rtt;
+
+    /* datagrams */
+    tp_dgq *dgq; /* TP_DGQ_SLOTS entries, allocated while anything is queued */
+    size_t ndgq, nlive, dgq_bytes;
+    uint64_t *dgrec;
+    uint32_t dgrec_cap;
+    uint64_t dg_next, dg_floor;
+
+    /* stats */
+    uint64_t st_sent, st_recv, st_lost, st_bytes_sent, st_bytes_recv, st_dg_dropped;
+
+    /* flags the packet builder checks on every packet */
+    int path_validating, path_chal_pending, path_resp_pending;
+    int rtok_state; /* 0 none, 1 pending, 2 in flight, 3 acknowledged */
+    int time_resp_pending;
+    int close_send, close_resends;
+    uint64_t time_next_req;
+
+    /* reliable stream, sending (the ranges' storage is further down) */
+    uint8_t *sbuf;
+    size_t scap, shead, slen;
+    uint64_t sbase, snext;
+    rset sacked, sretx;
+
+    tp_cc cc;
+
+    tp_rng rx_pns_store[TP_RX_RANGES];
+
+    /* ---- colder ---- */
     uint64_t created;
     int app_knows; /* the application has seen this connection: CLOSED is owed */
+
+    /* reliable stream, receiving */
+    uint8_t *rring;
+    uint64_t rdelivered;
+    rset rhave;
+    uint8_t mhdr[8];
+    unsigned mhdr_len;
+    int in_body;
+    uint8_t *mbuf;
+    size_t mlen, mhave;
+
+    /* network time */
+    uint64_t time_t1, time_t2;
+    unsigned time_reqs;
+    int64_t *tsamp_off;  /* TP_TIME_SAMPLES each, allocated with the first sample */
+    uint32_t *tsamp_rtt;
+    unsigned ntsamp, tsamp_pos;
+    int64_t time_offset;
+    int time_valid;
+
+    /* migration */
+    tp_addr path_old, path_resp_addr;
+    uint8_t path_chal[8], path_resp[8];
+    uint64_t path_deadline, path_resend, path_rx, path_tx;
 
     /* handshake */
     noise_handshake *hs;
     uint8_t *hs_blob; /* client: Noise msg1; server: the whole HANDSHAKE packet */
     size_t hs_blob_len;
-    uint8_t token[V2_MAX_TOKEN];
     size_t token_len;
     unsigned retries;
     uint64_t hs_next_send;
     int hs_send_now;
-    uint8_t eph[32]; /* server: client's ephemeral, for duplicate INITIALs */
     int in_eph_tab;
+    uint8_t eph[32]; /* server: client's ephemeral, for duplicate INITIALs */
     uint8_t remote_static[32];
     uint8_t *est_payload, *est_resume;
     size_t est_payload_len, est_resume_len;
@@ -146,100 +236,23 @@ struct tp_conn {
     size_t nservers, server_idx;
     uint8_t *hello;
     size_t hello_len;
-    uint8_t resume[TP_MAX_RESUME];
     size_t resume_len;
-
-    /* keys and packet numbers */
-    uint8_t tx_key[32], rx_key[32];
-    uint64_t next_pn, largest_acked; /* largest_acked: by the peer, UINT64_MAX none */
-    uint64_t largest_rx, largest_rx_time, replay_floor;
-    rset rx_pns;
-    tp_rng rx_pns_store[TP_RX_RANGES];
-    int ack_pending, ack_immediate;
-    unsigned unacked_eliciting;
-    uint64_t ack_deadline;
-
-    /* sent ack-eliciting packets, a deque in packet-number order */
-    tp_sent *sent;
-    uint32_t sent_cap, sent_head, sent_n;
-    uint64_t bytes_in_flight;
-    uint32_t eliciting_in_flight;
-    uint64_t loss_time, last_eliciting_sent;
-    unsigned pto_count;
-    int probe_pending, ping_pending;
-
-    /* RTT */
-    uint64_t srtt, rttvar, min_rtt, latest_rtt;
-    int has_rtt;
-    tp_cc cc;
-
-    /* reliable stream, sending */
-    uint8_t *sbuf;
-    size_t scap, shead, slen;
-    uint64_t sbase, snext;
-    rset sacked, sretx;
-    tp_rng sacked_store[TP_STREAM_RANGES], sretx_store[TP_STREAM_RANGES];
-
-    /* reliable stream, receiving */
-    uint8_t *rring;
-    uint64_t rdelivered;
-    rset rhave;
-    tp_rng rhave_store[TP_RECV_RANGES];
-    uint8_t mhdr[8];
-    unsigned mhdr_len;
-    int in_body;
-    uint8_t *mbuf;
-    size_t mlen, mhave;
-
-    /* datagrams */
-    tp_dgq *dgq; /* TP_DGQ_SLOTS entries, allocated while anything is queued */
-    size_t ndgq, nlive, dgq_bytes;
-    uint64_t *dgrec;
-    uint32_t dgrec_cap;
-    uint64_t dg_next, dg_floor;
-
-    /* migration */
-    int path_validating, path_chal_pending, path_resp_pending;
-    tp_addr path_old, path_resp_addr;
-    uint8_t path_chal[8], path_resp[8];
-    uint64_t path_deadline, path_resend, path_rx, path_tx;
-
-    /* resume token (server -> client) */
-    uint8_t rtok[TP_MAX_RESUME];
-    size_t rtok_len;
-    int rtok_state; /* 0 none, 1 pending, 2 in flight, 3 acknowledged */
-
-    /* network time */
-    int time_resp_pending;
-    uint64_t time_t1, time_t2, time_next_req;
-    unsigned time_reqs;
-    int64_t *tsamp_off;  /* TP_TIME_SAMPLES each, allocated with the first sample */
-    uint32_t *tsamp_rtt;
-    unsigned ntsamp, tsamp_pos;
-    int64_t time_offset;
-    int time_valid;
-
-    /* liveness */
-    uint64_t last_rx, last_tx, last_probe;
 
     /* close */
     uint64_t close_code;
-    char close_reason[V2_MAX_CLOSE_REASON];
-    size_t close_reason_len;
-    int close_send, close_resends;
     uint64_t drain_until;
+    size_t close_reason_len;
 
-    /* bookkeeping */
-    uint64_t deadline;
-    size_t heap_idx;
-    tp_conn *rnext, *rprev;
-    int in_ready;
-    tp_conn *gnext; /* graveyard */
-    tp_conn *tnext; /* expired-timer batch */
-    int half_open;  /* counted in the endpoint's nhalf */
+    /* resume token (server -> client) */
+    size_t rtok_len;
 
-    /* stats */
-    uint64_t st_sent, st_recv, st_lost, st_bytes_sent, st_bytes_recv, st_dg_dropped;
+    /* range storage and byte arrays */
+    tp_rng sacked_store[TP_STREAM_RANGES], sretx_store[TP_STREAM_RANGES];
+    tp_rng rhave_store[TP_RECV_RANGES];
+    uint8_t token[V2_MAX_TOKEN];
+    uint8_t resume[TP_MAX_RESUME];
+    uint8_t rtok[TP_MAX_RESUME];
+    char close_reason[V2_MAX_CLOSE_REASON];
 };
 
 /* ---- endpoint ------------------------------------------------------------------ */
