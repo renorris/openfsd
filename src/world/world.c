@@ -66,7 +66,8 @@ static int world_grow(world *w)
         grow((void **)&w->plat, sizeof *w->plat, old, ncap) || grow((void **)&w->plon, sizeof *w->plon, old, ncap) ||
         grow((void **)&w->palt, sizeof *w->palt, old, ncap) || grow((void **)&w->pvn, sizeof *w->pvn, old, ncap) ||
         grow((void **)&w->pve, sizeof *w->pve, old, ncap) || grow((void **)&w->pvu, sizeof *w->pvu, old, ncap) ||
-        grow((void **)&w->phave, sizeof *w->phave, old, ncap) || grow((void **)&w->gnext, sizeof *w->gnext, old, ncap))
+        grow((void **)&w->phave, sizeof *w->phave, old, ncap) || grow((void **)&w->gnext, sizeof *w->gnext, old, ncap) ||
+        grow((void **)&w->odue, sizeof *w->odue, old, ncap) || grow((void **)&w->odue_on, sizeof *w->odue_on, old, ncap))
         return -1;
     w->cap = ncap;
     return 0;
@@ -83,7 +84,8 @@ world *world_new(const world_config *cfg)
         world_config_default(&w->cfg);
     w->dirty_head = WORLD_NONE;
     w->cell_start = calloc(WORLD_CELLS + 1u, sizeof *w->cell_start);
-    if (w->cell_start == NULL || world_grow(w) != 0) {
+    w->scell_start = calloc(WORLD_CELLS + 1u, sizeof *w->scell_start);
+    if (w->cell_start == NULL || w->scell_start == NULL || world_grow(w) != 0) {
         world_free(w);
         return NULL;
     }
@@ -131,7 +133,12 @@ void world_free(world *w)
     free(w->pvu);
     free(w->phave);
     free(w->gnext);
+    free(w->odue);
+    free(w->odue_on);
+    free(w->duelist);
     free(w->cell_start);
+    free(w->scell_start);
+    free(w->sitems);
     free(w->gitems);
     free(w->free_slots);
     free(w->atc);
@@ -196,6 +203,7 @@ uint32_t world_add(world *w, uint64_t session, unsigned flags, const world_info 
     e->dirty_next = WORLD_NONE;
     w->phave[s] = 0;
     w->prev_have[s] = 0;
+    w->odue_on[s] = 0; /* nothing visible yet */
     w->count++;
     return s;
 }
@@ -211,6 +219,7 @@ int world_obs_reset(world *w, uint32_t slot)
         return -1;
     world_obs_free(e->obs);
     e->obs = o;
+    w->odue_on[slot] = 0;
     return 0;
 }
 
@@ -221,6 +230,7 @@ void world_remove(world *w, uint32_t slot, uint8_t reason)
         return;
     e->flags |= WE_DYING;
     e->leave_reason = reason;
+    w->odue_on[slot] = 0;
     w->count--;
 }
 
@@ -462,7 +472,7 @@ uint32_t world_dist_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t l
 
 /* Grid: cells of 2^23 binary-angle units (0.70 degrees, 42 nm of latitude)
  * in both axes, 256 x 512 cells, filled by a counting sort each pass. */
-static uint32_t cell_of(uint32_t lat, uint32_t lon)
+uint32_t world_cell_of(uint32_t lat, uint32_t lon)
 {
     uint32_t a = lat >> WORLD_CELL_SHIFT, o = lon >> WORLD_CELL_SHIFT;
     if (a >= WORLD_LAT_CELLS)
@@ -477,7 +487,7 @@ void world_grid_build(world *w)
     for (s = 0; s < w->used; s++) {
         if (!w->phave[s])
             continue;
-        w->gnext[s] = cell_of(w->plat[s], w->plon[s]);
+        w->gnext[s] = world_cell_of(w->plat[s], w->plon[s]);
         w->cell_start[w->gnext[s] + 1u]++;
         n++;
     }
@@ -506,25 +516,19 @@ void world_grid_build(world *w)
     w->ngitems = n;
 }
 
-/* Calls fn for every slot in the cells that cover radius_cm around a point. */
-size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
-                       void (*fn)(void *ud, uint32_t slot), void *ud)
+void world_grid_span(uint32_t lat, uint32_t lon, uint32_t radius_cm, world_span *sp)
 {
     uint64_t dlat = (uint64_t)radius_cm * ((uint64_t)1 << 32) / (uint64_t)CM_PER_UNIT_Q32 + 1u;
     int64_t lo = (int64_t)lat - (int64_t)dlat, hi = (int64_t)lat + (int64_t)dlat;
-    uint32_t a0, a1, a, o0, ospan, i;
-    size_t count = 0;
     int all_lon;
-    if (w->ngitems == 0)
-        return 0;
     if (lo < 0)
         lo = 0;
     if (hi > (int64_t)V2_LAT_MAX)
         hi = (int64_t)V2_LAT_MAX;
-    a0 = (uint32_t)lo >> WORLD_CELL_SHIFT;
-    a1 = (uint32_t)hi >> WORLD_CELL_SHIFT;
-    if (a1 >= WORLD_LAT_CELLS)
-        a1 = WORLD_LAT_CELLS - 1u;
+    sp->a0 = (uint32_t)lo >> WORLD_CELL_SHIFT;
+    sp->a1 = (uint32_t)hi >> WORLD_CELL_SHIFT;
+    if (sp->a1 >= WORLD_LAT_CELLS)
+        sp->a1 = WORLD_LAT_CELLS - 1u;
     {
         /* The longitude span at the latitude farthest from the equator. */
         uint32_t far = (uint32_t)((lo + hi) / 2 < (int64_t)V2_LAT_EQUATOR ? lo : hi);
@@ -534,12 +538,25 @@ size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radi
         dlon = all_lon ? 0 : dlat * ((uint64_t)1 << 30) / (uint64_t)c;
         if (dlon >= (1ull << 31))
             all_lon = 1;
-        o0 = all_lon ? 0 : (uint32_t)(lon - (uint32_t)dlon) >> WORLD_CELL_SHIFT;
-        ospan = all_lon ? WORLD_LON_CELLS : (((uint32_t)(lon + (uint32_t)dlon) >> WORLD_CELL_SHIFT) - o0) % WORLD_LON_CELLS + 1u;
+        sp->o0 = all_lon ? 0 : (uint32_t)(lon - (uint32_t)dlon) >> WORLD_CELL_SHIFT;
+        sp->ospan =
+            all_lon ? WORLD_LON_CELLS : (((uint32_t)(lon + (uint32_t)dlon) >> WORLD_CELL_SHIFT) - sp->o0) % WORLD_LON_CELLS + 1u;
     }
-    for (a = a0; a <= a1; a++) {
-        for (i = 0; i < ospan; i++) {
-            uint32_t cell = a * WORLD_LON_CELLS + (o0 + i) % WORLD_LON_CELLS, j;
+}
+
+/* Calls fn for every slot in the cells that cover radius_cm around a point. */
+size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
+                       void (*fn)(void *ud, uint32_t slot), void *ud)
+{
+    world_span sp;
+    uint32_t a, i;
+    size_t count = 0;
+    if (w->ngitems == 0)
+        return 0;
+    world_grid_span(lat, lon, radius_cm, &sp);
+    for (a = sp.a0; a <= sp.a1; a++) {
+        for (i = 0; i < sp.ospan; i++) {
+            uint32_t cell = a * WORLD_LON_CELLS + (sp.o0 + i) % WORLD_LON_CELLS, j;
             for (j = w->cell_start[cell]; j < w->cell_start[cell + 1u]; j++) {
                 fn(ud, w->gitems[j]);
                 count++;

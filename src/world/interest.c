@@ -129,7 +129,7 @@ static void demand_task(void *vctx, size_t a, size_t b, unsigned worker)
         const world_ent *e = &w->e[s];
         world_dres *r = &w->dres[s];
         near_ctx n;
-        uint32_t i, ceil = 0, res = UINT32_MAX, sweep = UINT32_MAX;
+        uint32_t i, cell, ceil = 0, res = UINT32_MAX, sweep = UINT32_MAX;
         int tier;
         r->valid = 0;
         if (!(e->flags & WE_USED) || (e->flags & WE_DYING) || !w->phave[s])
@@ -140,10 +140,11 @@ static void demand_task(void *vctx, size_t a, size_t b, unsigned worker)
         n.closing = 0;
         n.range = hyst(w, w->cfg.pilot_range_cm);
         world_grid_each(w, w->plat[s], w->plon[s], n.range, near_visit, &n);
-        /* Scopes that see it. */
+        /* Scopes that see it: those indexed in its cell. */
         r->atc_seen = 0;
-        for (i = 0; i < w->natc; i++) {
-            uint32_t at = w->atc[i];
+        cell = world_cell_of(w->plat[s], w->plon[s]);
+        for (i = w->scell_start[cell]; i < w->scell_start[cell + 1u]; i++) {
+            uint32_t at = w->sitems[i];
             const world_ent *ae = &w->e[at];
             if (at == s)
                 continue;
@@ -298,10 +299,13 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
             if (is_display(oe))
                 for (i = 0; i < oe->nvis; i++)
                     world_grid_each(w, oe->vis_lat[i], oe->vis_lon[i], r, collect, &cc);
-            for (i = 0; i < w->natc; i++) {
-                uint32_t at = w->atc[i];
-                if (at != os && scope_dist(w, at, os) < hyst(w, w->e[at].scope.range_cm))
-                    collect(&cc, at);
+            {
+                uint32_t cell = world_cell_of(w->plat[os], w->plon[os]);
+                for (i = w->scell_start[cell]; i < w->scell_start[cell + 1u]; i++) {
+                    uint32_t at = w->sitems[i];
+                    if (at != os && scope_dist(w, at, os) < hyst(w, w->e[at].scope.range_cm))
+                        collect(&cc, at);
+                }
             }
         }
         if (cc.oom)
@@ -364,10 +368,10 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
                 if (tr < 0) {
                     mark_gone(o, ei, V2_UNBIND_OUT_OF_VIEW);
                 } else {
-                    if (tr < v->tier) {
+                    if (tr < v->tier)
                         v->flags |= WV_PROMOTED;
-                        o->next_scan[tr] = c->now; /* the closer tier's state goes out now */
-                    }
+                    if (tr != v->tier)
+                        o->next_scan[tr] = c->now; /* the new tier's state goes out now */
                     v->tier = (uint8_t)tr;
                     if (v->info_gen != w->e[cs].info_gen && !(v->flags & (WV_NEW | WV_REBIND))) {
                         v->flags |= WV_REBIND;
@@ -402,6 +406,10 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
                 v->session = w->e[cs].session;
                 v->flags = WV_USED | WV_NEW;
                 v->bind_off = UINT64_MAX;
+                /* Scan times are relative to now: a bucket idle for weeks
+                 * (or a new table's zeros) must not look far in the future
+                 * once the 32-bit network time has passed 2^31 ms. */
+                o->next_scan[tr] = c->now;
                 world_obs_change(o, ni);
                 nsorted[nn++] = ni;
             }
@@ -438,7 +446,65 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
             }
             o->bucket[tt][o->nb[tt]++] = ei;
         }
+        world_obs_redue(w, os);
     }
+}
+
+/* ---- the scope index -------------------------------------------------------------------- */
+
+/* Calls fn for every cell a scope's range (with hysteresis) reaches around
+ * any of its centres (cells may repeat). */
+static void scope_cells(world *w, uint32_t at, void (*fn)(world *w, uint32_t cell, uint32_t at))
+{
+    const world_ent *e = &w->e[at];
+    uint32_t r = hyst(w, e->scope.range_cm), k;
+    for (k = 0; k <= e->nvis; k++) {
+        world_span sp;
+        uint32_t a, i;
+        world_grid_span(k == 0 ? w->plat[at] : e->vis_lat[k - 1u], k == 0 ? w->plon[at] : e->vis_lon[k - 1u], r, &sp);
+        for (a = sp.a0; a <= sp.a1; a++)
+            for (i = 0; i < sp.ospan; i++)
+                fn(w, a * WORLD_LON_CELLS + (sp.o0 + i) % WORLD_LON_CELLS, at);
+    }
+}
+
+static void scope_count(world *w, uint32_t cell, uint32_t at)
+{
+    (void)at;
+    w->scell_start[cell + 1u]++;
+    w->nsitems++;
+}
+
+static void scope_place(world *w, uint32_t cell, uint32_t at) { w->sitems[w->scell_start[cell]++] = at; }
+
+/* Index the scopes of the pass by cell (loop thread, before the builders):
+ * an entity then checks only the scopes listed in its own cell instead of
+ * every scope on the network. */
+static void scope_index_build(world *w)
+{
+    uint32_t i, k;
+    memset(w->scell_start, 0, (WORLD_CELLS + 1u) * sizeof *w->scell_start);
+    w->nsitems = 0;
+    for (i = 0; i < w->natc; i++)
+        scope_cells(w, w->atc[i], scope_count);
+    if (w->nsitems > w->sitems_cap) {
+        uint32_t *ns = realloc(w->sitems, (size_t)w->nsitems * 2u * sizeof *ns);
+        if (ns == NULL) {
+            /* No index: no scope sees anything this pass. */
+            memset(w->scell_start, 0, (WORLD_CELLS + 1u) * sizeof *w->scell_start);
+            w->nsitems = 0;
+            return;
+        }
+        w->sitems = ns;
+        w->sitems_cap = w->nsitems * 2u;
+    }
+    for (k = 0; k < WORLD_CELLS; k++)
+        w->scell_start[k + 1u] += w->scell_start[k];
+    for (i = 0; i < w->natc; i++)
+        scope_cells(w, w->atc[i], scope_place);
+    for (k = WORLD_CELLS; k > 0; k--)
+        w->scell_start[k] = w->scell_start[k - 1u];
+    w->scell_start[0] = 0;
 }
 
 /* ---- the pass -------------------------------------------------------------------------- */
@@ -489,6 +555,7 @@ void world_pass(world *w, fjpool *pool, uint32_t now)
         if (e->obs)
             (void)push(&w->obs, &w->nobs, &w->obs_cap, s);
     }
+    scope_index_build(w);
     /* Dying observers still get their tables emptied (unbind reasons). */
     for (s = 0; s < w->used; s++)
         if ((w->e[s].flags & WE_DYING) && !(w->e[s].flags & WE_RETIRED) && w->e[s].obs)

@@ -313,6 +313,80 @@ static void test_atc_scope(void)
     world_free(w);
 }
 
+/* Scopes found through the cell index equal a brute-force check of every
+ * scope: many scopes of mixed ranges (one with a second centre), pilots
+ * spread over Europe, the antimeridian and near a pole. */
+static void test_atc_index(void)
+{
+    world *w = world_new(NULL);
+    changes c;
+    uint32_t sl[400], nsl = 0, i, j, bad = 0, seen = 0;
+    uint64_t seed = 5;
+    static const double area[3][2] = {{50.0, 5.0}, {0.0, 179.5}, {88.5, 0.0}};
+    T_CASE("world: the ATC scope index finds exactly the scopes in range");
+    memset(&c, 0, sizeof c);
+    for (i = 0; i < 400; i++) {
+        double la, lo;
+        const double *ar = area[i % 3];
+        v2_motion m;
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        la = ar[0] + ((double)(seed >> 40) / 16777216.0 - 0.5) * 6.0;
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        lo = ar[1] + ((double)(seed >> 40) / 16777216.0 - 0.5) * 12.0;
+        if (la > 89.9)
+            la = 89.9;
+        if (lo > 180.0)
+            lo -= 360.0;
+        if (i % 10 == 0) {
+            world_info in;
+            world_scope sc;
+            memset(&in, 0, sizeof in);
+            in.kind = V2_ROLE_ATC;
+            strcpy(in.label, "X_CTR");
+            sl[nsl] = world_add(w, 1000 + i, WE_V2, &in, NULL);
+            world_scope_default(&sc, (uint8_t)(4 + i % 3), (uint32_t)(20u + (seed >> 50) % 300u) * NM);
+            world_set_scope(w, sl[nsl], &sc);
+            if (i % 30 == 0)
+                world_set_vis(w, sl[nsl], 0, lat_of(la - 1.0), lon_of(lo + 2.0));
+        } else {
+            sl[nsl] = add_pilot(w, 1000 + i, "P", WE_V2);
+        }
+        state_at(&m, 1, 0, lat_of(la), lon_of(lo), 1000000, 0);
+        world_update(w, sl[nsl], &m);
+        nsl++;
+    }
+    pass(w, 0, &c);
+    for (i = 0; i < nsl; i++) {
+        uint32_t pla, plo;
+        int32_t pal;
+        int want = 0;
+        if (!world_pass_pos(w, sl[i], &pla, &plo, &pal))
+            continue;
+        for (j = 0; j < nsl; j++) {
+            world_ent *a = world_get(w, sl[j]);
+            uint32_t ala, alo, d;
+            int32_t aal;
+            unsigned k;
+            if (j == i || a->info.kind != V2_ROLE_ATC || !world_pass_pos(w, sl[j], &ala, &alo, &aal))
+                continue;
+            d = world_dist_cm(ala, alo, 0, pla, plo, 0);
+            for (k = 0; k < a->nvis; k++) {
+                uint32_t v = world_dist_cm(a->vis_lat[k], a->vis_lon[k], 0, pla, plo, 0);
+                if (v < d)
+                    d = v;
+            }
+            if (d < a->scope.range_cm)
+                want = 1;
+        }
+        seen += (uint32_t)want;
+        if (want != !!(world_get(w, sl[i])->flags & WE_ATC_SEEN))
+            bad++;
+    }
+    T_EQ_INT(bad, 0);
+    T_ASSERT(seen > 50);
+    world_free(w);
+}
+
 /* ---- forwarding ---------------------------------------------------------------------------------- */
 
 static void test_forwarding(void)
@@ -511,6 +585,95 @@ static void test_build_lsr(void)
     world_free(w);
 }
 
+/* ---- the due list ------------------------------------------------------------------------------------- */
+
+static void fill_random(world *w, unsigned n, uint64_t seed);
+
+/* world_due lists exactly the observers world_obs_due says are due. */
+static int due_matches(world *w, uint32_t now)
+{
+    const uint32_t *d;
+    size_t n = world_due(w, now, &d), k = 0;
+    uint32_t s;
+    int ok = 1;
+    for (s = 0; s < world_cap(w); s++) {
+        int in = k < n && d[k] == s;
+        if (in)
+            k++;
+        if (in != (world_get(w, s) != NULL && world_obs_due(w, s, now)))
+            ok = 0;
+    }
+    return ok && k == n;
+}
+
+static void test_due(void)
+{
+    world *w = world_new(NULL);
+    changes c;
+    sink_rec *sk_rec = calloc(1, sizeof *sk_rec);
+    world_sink sk;
+    /* Network time past 2^31 ms: new tables must still be due. */
+    uint32_t now = 0x90000000u, o, x[3], la = lat_of(45.0), lo = lon_of(5.0), i, t;
+    const uint32_t *d;
+    v2_motion m;
+    int ok = 1;
+    T_CASE("world: the due list (each tick) agrees with the observers' buckets, also past 2^31 ms");
+    memset(&c, 0, sizeof c);
+    sk.begin = sk_begin;
+    sk.commit = sk_commit;
+    sk.ud = sk_rec;
+    sk_rec->room = 400;
+    sk_rec->next_cookie = 1;
+    o = add_pilot(w, 1, "OBS", WE_V2);
+    state_at(&m, 1, now, la, lo, 0, 0);
+    world_update(w, o, &m);
+    for (i = 0; i < 3; i++) {
+        x[i] = add_pilot(w, 10 + i, "T", WE_FSD); /* seen, not observers */
+        state_at(&m, 1, now, north_of(la, 0.1 + 0.05 * i), lo, 0, 0);
+        world_update(w, x[i], &m);
+    }
+    T_EQ_INT(world_due(w, now, &d), 0); /* nothing visible yet */
+    pass(w, now, &c);
+    world_forward(w, now);
+    T_EQ_INT(world_due(w, now, &d), 1);
+    T_EQ_INT(d[0], o);
+    T_ASSERT(due_matches(w, now));
+    world_get(w, o)->obs->acked_off = UINT64_MAX;
+    T_EQ_INT(world_build_obs(w, o, now, &sk), 3);
+    /* Scanned: due again a tier-A period later, not before. */
+    T_EQ_INT(world_due(w, now + 1, &d), 0);
+    T_ASSERT(due_matches(w, now + 1));
+    T_EQ_INT(world_due(w, now + 40, &d), 1);
+    T_ASSERT(due_matches(w, now + 40));
+    world_remove(w, o, V2_UNBIND_LOGOFF);
+    T_EQ_INT(world_due(w, now + 40, &d), 0);
+    world_free(w);
+
+    /* Many observers, some built at different times: the list stays exact. */
+    w = world_new(NULL);
+    fill_random(w, 600, 7);
+    now = 0xfffff000u; /* and across the wrap */
+    pass(w, now, &c);
+    world_forward(w, now);
+    for (t = 0; t < 4000; t += 37) {
+        for (i = 0; i < world_cap(w); i += 3) {
+            world_ent *e = world_get(w, i);
+            if (e != NULL && e->obs != NULL && (i + t) % 5 == 0) {
+                sk_rec->n = 0;
+                e->obs->acked_off = UINT64_MAX;
+                (void)world_build_obs(w, i, now + t, &sk);
+            }
+        }
+        if (!due_matches(w, now + t))
+            ok = 0;
+        if (t % 999 == 0)
+            pass(w, now + t, &c);
+    }
+    T_ASSERT(ok);
+    free(sk_rec);
+    world_free(w);
+}
+
 /* ---- parallel pass ------------------------------------------------------------------------------------ */
 
 static void fill_random(world *w, unsigned n, uint64_t seed)
@@ -582,7 +745,9 @@ void suite_world(void)
     test_tiers_demand();
     test_promotion();
     test_atc_scope();
+    test_atc_index();
     test_forwarding();
     test_build_lsr();
+    test_due();
     test_parallel_pass();
 }
