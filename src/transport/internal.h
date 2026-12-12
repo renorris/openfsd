@@ -280,6 +280,11 @@ typedef struct {
 } tp_stateless;
 
 typedef struct {
+    uint64_t deadline;
+    tp_conn *c;
+} tp_heap_ent;
+
+typedef struct {
     uint64_t key; /* keyed hash of the address group; 0 = empty */
     double tokens;
     uint64_t stamp;
@@ -291,7 +296,7 @@ struct tp_endpoint {
     tp_conn **cid_tab, **eph_tab;
     size_t tab_cap;
     size_t nconns, nhalf;
-    tp_conn **heap;
+    tp_heap_ent *heap; /* timers: deadlines stored inline so sifting touches no connection */
     size_t nheap, heap_cap;
     tp_conn *ready_head, *ready_tail;
     tp_conn *graveyard;

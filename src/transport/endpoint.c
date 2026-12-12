@@ -207,43 +207,43 @@ uint64_t ep_new_cid(tp_endpoint *ep)
 
 #define NOT_IN_HEAP ((size_t)-1)
 
-static void heap_place(tp_endpoint *ep, size_t i, tp_conn *c)
+static void heap_place(tp_endpoint *ep, size_t i, tp_heap_ent e)
 {
-    ep->heap[i] = c;
-    c->heap_idx = i;
+    ep->heap[i] = e;
+    e.c->heap_idx = i;
 }
 
 static void sift_up(tp_endpoint *ep, size_t i)
 {
-    tp_conn *c = ep->heap[i];
+    tp_heap_ent e = ep->heap[i];
     while (i > 0) {
         size_t parent = (i - 1u) / 2u;
-        if (ep->heap[parent]->deadline <= c->deadline)
+        if (ep->heap[parent].deadline <= e.deadline)
             break;
         heap_place(ep, i, ep->heap[parent]);
         i = parent;
     }
-    heap_place(ep, i, c);
+    heap_place(ep, i, e);
 }
 
 static void sift_down(tp_endpoint *ep, size_t i)
 {
-    tp_conn *c = ep->heap[i];
+    tp_heap_ent e = ep->heap[i];
     for (;;) {
         size_t l = 2u * i + 1u, r = l + 1u, m = i;
-        uint64_t md = c->deadline;
-        if (l < ep->nheap && ep->heap[l]->deadline < md) {
+        uint64_t md = e.deadline;
+        if (l < ep->nheap && ep->heap[l].deadline < md) {
             m = l;
-            md = ep->heap[l]->deadline;
+            md = ep->heap[l].deadline;
         }
-        if (r < ep->nheap && ep->heap[r]->deadline < md)
+        if (r < ep->nheap && ep->heap[r].deadline < md)
             m = r;
         if (m == i)
             break;
         heap_place(ep, i, ep->heap[m]);
         i = m;
     }
-    heap_place(ep, i, c);
+    heap_place(ep, i, e);
 }
 
 static void heap_remove(tp_endpoint *ep, tp_conn *c)
@@ -254,8 +254,8 @@ static void heap_remove(tp_endpoint *ep, tp_conn *c)
     last = --ep->nheap;
     c->heap_idx = NOT_IN_HEAP;
     if (i != last) {
-        tp_conn *m = ep->heap[last];
-        heap_place(ep, i, m);
+        tp_conn *m = ep->heap[last].c;
+        heap_place(ep, i, ep->heap[last]);
         sift_down(ep, i);
         if (m->heap_idx == i)
             sift_up(ep, i);
@@ -272,6 +272,7 @@ static void heap_set(tp_endpoint *ep, tp_conn *c, uint64_t d)
     if (c->heap_idx != NOT_IN_HEAP) {
         uint64_t old = c->deadline;
         c->deadline = d;
+        ep->heap[c->heap_idx].deadline = d;
         if (d < old)
             sift_up(ep, c->heap_idx);
         else if (d > old)
@@ -280,14 +281,19 @@ static void heap_set(tp_endpoint *ep, tp_conn *c, uint64_t d)
     }
     if (ep->nheap == ep->heap_cap) {
         size_t ncap = ep->heap_cap ? ep->heap_cap * 2u : 64u;
-        tp_conn **nh = realloc(ep->heap, ncap * sizeof *nh);
+        tp_heap_ent *nh = realloc(ep->heap, ncap * sizeof *nh);
         if (nh == NULL)
             return; /* stays unscheduled until the next update */
         ep->heap = nh;
         ep->heap_cap = ncap;
     }
     c->deadline = d;
-    heap_place(ep, ep->nheap++, c);
+    {
+        tp_heap_ent e;
+        e.deadline = d;
+        e.c = c;
+        heap_place(ep, ep->nheap++, e);
+    }
     sift_up(ep, c->heap_idx);
 }
 
@@ -1019,7 +1025,7 @@ uint64_t tp_endpoint_next_timeout(const tp_endpoint *ep)
 {
     if (ep->stl_n || ep->ready_head != NULL)
         return ep->now;
-    return ep->nheap ? ep->heap[0]->deadline : UINT64_MAX;
+    return ep->nheap ? ep->heap[0].deadline : UINT64_MAX;
 }
 
 void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now)
@@ -1028,8 +1034,8 @@ void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now)
     if (now > ep->now)
         ep->now = now;
     cookie_rotate(ep, now);
-    while (ep->nheap && ep->heap[0]->deadline <= now) {
-        c = ep->heap[0];
+    while (ep->nheap && ep->heap[0].deadline <= now) {
+        c = ep->heap[0].c;
         heap_remove(ep, c);
         c->tnext = batch;
         batch = c;
