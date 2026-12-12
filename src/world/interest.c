@@ -213,11 +213,26 @@ typedef struct {
     world_scratch *sc;
     size_t n;
     int oom;
+    /* a box around the query point that holds the range: candidates from
+     * the grid's cells outside it are dropped before sorting (box = 0: all) */
+    const world *w;
+    int box;
+    uint32_t lat, lon;
+    world_span sp;
 } collect_ctx;
+
+static uint32_t absdiff32(uint32_t a, uint32_t b) { return a > b ? a - b : b - a; }
 
 static void collect(void *ud, uint32_t s)
 {
     collect_ctx *c = ud;
+    if (c->box) {
+        uint32_t dlo = c->w->plon[s] - c->lon;
+        if (absdiff32(c->w->plat[s], c->lat) > c->sp.dlat)
+            return;
+        if (!c->sp.all_lon && (dlo < 0x80000000u ? dlo : 0u - dlo) > c->sp.dlon)
+            return;
+    }
     if (c->n == c->sc->cap) {
         size_t ncap = c->sc->cap ? c->sc->cap * 2u : 1024u;
         uint32_t *nc = realloc(c->sc->c, ncap * sizeof *nc);
@@ -292,10 +307,21 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
         cc.sc = sc;
         cc.n = 0;
         cc.oom = 0;
+        cc.w = w;
+        cc.box = 0;
         if (w->phave[os]) {
             uint32_t r = is_display(oe) && oe->scope.range_cm ? oe->scope.range_cm : w->cfg.pilot_range_cm;
             r = hyst(w, r);
+            if (!is_display(oe)) {
+                /* Pilots: one circle, so a box filter (the 3D distance is at
+                 * least the ground one); scopes keep every cell's entries. */
+                cc.box = 1;
+                cc.lat = w->plat[os];
+                cc.lon = w->plon[os];
+                world_grid_span(cc.lat, cc.lon, r, &cc.sp);
+            }
             world_grid_each(w, w->plat[os], w->plon[os], r, collect, &cc);
+            cc.box = 0;
             if (is_display(oe))
                 for (i = 0; i < oe->nvis; i++)
                     world_grid_each(w, oe->vis_lat[i], oe->vis_lon[i], r, collect, &cc);

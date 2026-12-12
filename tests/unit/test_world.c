@@ -387,6 +387,61 @@ static void test_atc_index(void)
     world_free(w);
 }
 
+/* Pilots' tables hold exactly the pilots within range (3D, nobody moving),
+ * whatever the candidate filtering: mid-latitudes, the antimeridian and
+ * close to a pole, with altitudes. */
+static void test_pilot_range_exact(void)
+{
+    world *w = world_new(NULL);
+    changes c;
+    uint32_t sl[600], nsl = 0, i, j, bad = 0, seen = 0, edge = V2_TIER_EDGE_CM[4];
+    uint64_t seed = 11;
+    static const double area[3][2] = {{47.0, 8.0}, {-10.0, 179.8}, {87.0, 40.0}};
+    T_CASE("world: pilots see exactly the pilots within range");
+    memset(&c, 0, sizeof c);
+    for (i = 0; i < 600; i++) {
+        double la, lo;
+        const double *ar = area[i % 3];
+        v2_motion m;
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        la = ar[0] + ((double)(seed >> 40) / 16777216.0 - 0.5) * 3.0;
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        lo = ar[1] + ((double)(seed >> 40) / 16777216.0 - 0.5) * (i % 3 == 2 ? 60.0 : 4.0);
+        if (la > 89.9)
+            la = 89.9;
+        if (lo > 180.0)
+            lo -= 360.0;
+        sl[nsl] = add_pilot(w, 5000 + i, "P", WE_V2);
+        state_at(&m, 1, 0, lat_of(la), lon_of(lo), (int32_t)(seed % 1200000u), 0);
+        world_update(w, sl[nsl], &m);
+        nsl++;
+    }
+    pass(w, 0, &c);
+    for (i = 0; i < nsl; i++) {
+        world_obs *o = world_get(w, sl[i])->obs;
+        uint32_t ala, alo, bla, blo;
+        int32_t aal, bal;
+        if (!world_pass_pos(w, sl[i], &ala, &alo, &aal))
+            continue;
+        for (j = 0; j < nsl; j++) {
+            uint32_t d;
+            int want, have;
+            if (j == i || !world_pass_pos(w, sl[j], &bla, &blo, &bal))
+                continue;
+            d = world_dist_cm(ala, alo, aal, bla, blo, bal);
+            want = d < edge;
+            have = world_obs_find_slot(o, sl[j]) != NULL;
+            /* Within a metre of the edge either answer is fine (rounding). */
+            if (want != have && (d > edge + 100u || d + 100u < edge))
+                bad++;
+            seen += (uint32_t)have;
+        }
+    }
+    T_EQ_INT(bad, 0);
+    T_ASSERT(seen > 1000);
+    world_free(w);
+}
+
 /* ---- forwarding ---------------------------------------------------------------------------------- */
 
 static void test_forwarding(void)
@@ -746,6 +801,7 @@ void suite_world(void)
     test_promotion();
     test_atc_scope();
     test_atc_index();
+    test_pilot_range_exact();
     test_forwarding();
     test_build_lsr();
     test_due();

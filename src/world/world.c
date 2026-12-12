@@ -538,6 +538,9 @@ void world_grid_span(uint32_t lat, uint32_t lon, uint32_t radius_cm, world_span 
         dlon = all_lon ? 0 : dlat * ((uint64_t)1 << 30) / (uint64_t)c;
         if (dlon >= (1ull << 31))
             all_lon = 1;
+        sp->dlat = dlat > UINT32_MAX ? UINT32_MAX : (uint32_t)dlat;
+        sp->dlon = all_lon ? UINT32_MAX : (uint32_t)dlon;
+        sp->all_lon = all_lon;
         sp->o0 = all_lon ? 0 : (uint32_t)(lon - (uint32_t)dlon) >> WORLD_CELL_SHIFT;
         sp->ospan =
             all_lon ? WORLD_LON_CELLS : (((uint32_t)(lon + (uint32_t)dlon) >> WORLD_CELL_SHIFT) - sp->o0) % WORLD_LON_CELLS + 1u;

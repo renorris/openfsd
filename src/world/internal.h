@@ -78,9 +78,12 @@ int world_list_reserve(world *w, uint32_t n);
 void world_forward_one(world *w, uint32_t slot, uint32_t now, uint64_t *forwards, uint64_t *checks);
 void world_grid_build(world *w);
 /* Grid cells covering radius_cm around a point: rows a0..a1, columns
- * o0..o0+ospan-1 (mod WORLD_LON_CELLS). */
+ * o0..o0+ospan-1 (mod WORLD_LON_CELLS); and the box around the point that
+ * holds the circle. */
 typedef struct {
     uint32_t a0, a1, o0, ospan;
+    uint32_t dlat, dlon; /* the box: half extents in binary-angle units (dlon only if !all_lon) */
+    int all_lon;
 } world_span;
 void world_grid_span(uint32_t lat, uint32_t lon, uint32_t radius_cm, world_span *sp);
 uint32_t world_cell_of(uint32_t lat, uint32_t lon);
