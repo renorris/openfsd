@@ -434,6 +434,15 @@ static void test_handshake_offload(void)
     T_EQ_INT(st.conns, 2);
     T_EQ_INT(st.handshakes_completed, 2);
     T_EQ_INT(q.offered, 2);
+    {
+        /* Channel binding works with the key work done elsewhere. */
+        uint8_t h1[64], h2[64], hs[64];
+        T_EQ_INT(tp_conn_handshake_hash(p.cc, h1), 0);
+        T_EQ_INT(tp_conn_handshake_hash(c2, h2), 0);
+        T_EQ_INT(tp_conn_handshake_hash(p.sa.conn, hs), 0);
+        T_ASSERT(memcmp(hs, h1, 64) == 0 || memcmp(hs, h2, 64) == 0);
+        T_ASSERT(memcmp(h1, h2, 64) != 0);
+    }
     pair_free(&p);
 
     T_CASE("handshake: a busy endpoint sheds new handshakes, without RETRY, then accepts");
