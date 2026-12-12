@@ -90,13 +90,17 @@ static void usage(FILE *out)
 #endif
           "  --version, --help\n"
           "\n"
-          "       openfsd migrate [--dry-run] [--password fsd|web] --db NEW.db SOURCE\n"
-          "  Convert an earlier openfsd release's data into a new database. SOURCE is its\n"
-          "  SQLite database (v1.0, the Go dev line, an rqlite backup) or an export made\n"
-          "  by tools/legacy-export.sh (PostgreSQL, MySQL), or - for an export on stdin.\n"
+          "       openfsd migrate [--dry-run] [--password fsd|web] --db TARGET SOURCE\n"
+          "  Copy data into a new, empty database. TARGET is a SQLite file that must not\n"
+          "  exist, or a postgres:// URL whose database holds no openfsd data yet. SOURCE\n"
+          "  is this release's database (SQLite file or postgres:// URL: copied row for\n"
+          "  row and verified), an earlier release's SQLite database (v1.0, the Go dev\n"
+          "  line, an rqlite backup), an export made by tools/legacy-export.sh\n"
+          "  (PostgreSQL, MySQL), or - for an export on stdin.\n"
           "\n"
           "       openfsd backup [--db PATH] FILE\n"
-          "  Copy the database (safe while the server runs) to FILE, checked, as one file.\n"
+          "  Copy the SQLite database (safe while the server runs) to FILE, checked, as one\n"
+          "  file. PostgreSQL is backed up with its own tools (pg_dump).\n"
           "       openfsd backup --check FILE\n"
           "  Run SQLite's integrity check on a database or backup file.\n",
           out);
@@ -109,13 +113,13 @@ static int migrate_main(int argc, char **argv)
     int i, rc;
     memset(&o, 0, sizeof o);
     log_set_level(LOG_WARN); /* the report is the output; schema steps are noise here */
-    o.target = getenv("OPENFSD_DB");
+    o.target = getenv("OPENFSD_STORE") ? getenv("OPENFSD_STORE") : getenv("OPENFSD_DB");
     o.password = MIGRATE_PW_FSD;
     for (i = 1; i < argc; i++) {
         const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
         if (strcmp(arg, "--dry-run") == 0) {
             o.dry_run = 1;
-        } else if (val && strcmp(arg, "--db") == 0) {
+        } else if (val && (strcmp(arg, "--db") == 0 || strcmp(arg, "--store") == 0)) {
             o.target = val;
             i++;
         } else if (val && strcmp(arg, "--password") == 0 && (strcmp(val, "fsd") == 0 || strcmp(val, "web") == 0)) {

@@ -185,9 +185,39 @@ static void test_v1_sqlite(buf *rep)
     T_ASSERT(d != NULL && store_user_count(d, &n) == 0 && n == 4);
     store_close(d);
 
-    T_CASE("migrate: a database of this release is not a migration source");
-    T_EQ_INT(run(dst, "build/unit-migrated-again.db", 0, MIGRATE_PW_FSD, rep), -1);
+    T_CASE("migrate: a database of this release is copied whole and verified");
+    rm_db("build/unit-migrated-again.db");
+    T_EQ_INT(run(dst, "build/unit-migrated-again.db", 1, MIGRATE_PW_FSD, rep), 0);
+    T_ASSERT(report_has(rep, "users: 4 rows"));
     T_ASSERT(!exists("build/unit-migrated-again.db"));
+    T_EQ_INT(run(dst, "build/unit-migrated-again.db", 0, MIGRATE_PW_FSD, rep), 0);
+    T_ASSERT(report_has(rep, "source: this release's database (sqlite)"));
+    T_ASSERT(report_has(rep, "verified: every table matches the source row for row"));
+    {
+        store *a = store_open(dst), *b = store_open("build/unit-migrated-again.db");
+        T_ASSERT(a != NULL && b != NULL);
+        if (a && b) {
+            T_EQ_INT(migrate_verify(a, b, NULL), 0);
+            T_ASSERT(logs_in(b, 3, "ctrl-pass-2"));
+        }
+        store_close(a);
+        store_close(b);
+    }
+    T_CASE("migrate: an existing target is refused for a copy too");
+    T_EQ_INT(run(dst, "build/unit-migrated-again.db", 0, MIGRATE_PW_FSD, rep), -1);
+    rm_db("build/unit-migrated-again.db");
+
+    T_CASE("migrate: a SQLite file without openfsd data is refused");
+    {
+        sqlite3 *h = NULL;
+        rm_db("build/unit-not-openfsd.db");
+        T_ASSERT(sqlite3_open("build/unit-not-openfsd.db", &h) == SQLITE_OK &&
+                 sqlite3_exec(h, "CREATE TABLE t (x)", NULL, NULL, NULL) == SQLITE_OK);
+        sqlite3_close(h);
+        T_EQ_INT(run("build/unit-not-openfsd.db", "build/unit-migrated-again.db", 0, MIGRATE_PW_FSD, rep), -1);
+        T_ASSERT(!exists("build/unit-migrated-again.db"));
+        rm_db("build/unit-not-openfsd.db");
+    }
 
     rm_db(src);
     rm_db(dst);

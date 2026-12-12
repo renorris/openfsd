@@ -46,6 +46,7 @@ typedef struct {
     size_t details, details_dropped;
     size_t skipped, no_password, cut_text, bad_rating, dual_hash;
     int oom;
+    int copy; /* the source is this release's database: copy it whole */
 } mig;
 
 /* ---- report ---- */
@@ -472,6 +473,8 @@ static void remove_db(const char *target)
 static int target_free(const char *target)
 {
     char p[4096];
+    if (store_spec_is_pg(target))
+        return 1; /* checked once open: see target_empty */
     if (file_exists(target))
         return 0;
     if (sidecar(target, "-wal", p, sizeof p) != 0 || file_exists(p))
@@ -487,9 +490,47 @@ static int cmp_rec(const void *a, const void *b)
     return x->seq < y->seq ? -1 : x->seq > y->seq;
 }
 
+/* A PostgreSQL target is a database (or schema) that may already exist: it
+ * must not hold any openfsd rows yet. */
+static int target_empty(store *d)
+{
+    size_t i;
+    for (i = 0; i < store_n_tables; i++) {
+        unsigned char h[32];
+        long long rows;
+        if (store_digest(d, &store_tables[i], h, &rows) != 0)
+            return 0;
+        if (rows) {
+            log_error("migrate: the target database already holds openfsd data (table %s); migrate into an empty "
+                      "one",
+                      store_tables[i].name);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static store *open_target(const char *target)
+{
+    store *d = store_open(target);
+    if (d != NULL && store_spec_is_pg(target) && !target_empty(d)) {
+        store_close(d);
+        return NULL;
+    }
+    return d;
+}
+
+/* After a failed write: a new SQLite file is removed; a PostgreSQL target
+ * was written in one transaction, rolled back. */
+static void discard_target(const char *target)
+{
+    if (!store_spec_is_pg(target))
+        remove_db(target);
+}
+
 static int write_target(mig *m)
 {
-    store *d = store_open(m->o->target);
+    store *d = open_target(m->o->target);
     size_t i;
     if (d == NULL)
         goto fail;
@@ -518,8 +559,126 @@ static int write_target(mig *m)
     return 0;
 fail:
     store_close(d);
-    remove_db(m->o->target);
+    discard_target(m->o->target);
     return -1;
+}
+
+/* ---- this release's databases, between backends ---- */
+
+int migrate_verify(store *a, store *b, buf *report)
+{
+    size_t i;
+    int same = 1;
+    for (i = 0; i < store_n_tables; i++) {
+        const store_table *t = &store_tables[i];
+        unsigned char ha[32], hb[32];
+        long long ra, rb;
+        if (store_digest(a, t, ha, &ra) != 0 || store_digest(b, t, hb, &rb) != 0)
+            return -1;
+        if (ra != rb || memcmp(ha, hb, 32) != 0) {
+            same = 0;
+            if (report) {
+                buf_puts(report, "  ");
+                buf_puts(report, t->name);
+                buf_puts(report, ": differs (");
+                buf_put_i64(report, ra);
+                buf_puts(report, " rows in the source, ");
+                buf_put_i64(report, rb);
+                buf_puts(report, " in the target)\n");
+            }
+        }
+    }
+    return same ? 0 : 1;
+}
+
+int migrate_copy(store *src, store *dst, buf *report)
+{
+    long long rows[32];
+    size_t i;
+    if (store_n_tables > sizeof rows / sizeof rows[0] || store_copy(src, dst, rows) != 0)
+        return -1;
+    for (i = 0; report && i < store_n_tables; i++) {
+        buf_puts(report, "  ");
+        buf_puts(report, store_tables[i].name);
+        buf_puts(report, ": ");
+        buf_put_i64(report, rows[i]);
+        buf_puts(report, rows[i] == 1 ? " row\n" : " rows\n");
+    }
+    /* Read both sides back in full and compare every row. */
+    if (migrate_verify(src, dst, report) != 0) {
+        log_error("migrate: the copy does not match the source");
+        return -1;
+    }
+    if (report)
+        buf_puts(report, "verified: every table matches the source row for row\n");
+    return 0;
+}
+
+static void put_target_name(buf *r, const char *target)
+{
+    if (store_spec_is_pg(target))
+        buf_puts(r, "the PostgreSQL database"); /* a URL may hold a password */
+    else
+        buf_puts(r, target);
+}
+
+static int copy_run(const migrate_opts *o, buf *report)
+{
+    store_options so;
+    store *src, *dst = NULL;
+    buf notes;
+    int rc = -1;
+    size_t i;
+    memset(&so, 0, sizeof so);
+    so.spec = o->source;
+    so.readonly = 1;
+    so.pool = 2;
+    src = store_open_ex(&so);
+    if (src == NULL) {
+        log_error("migrate: cannot read the source as an openfsd database");
+        return -1;
+    }
+    buf_init(&notes, 1u << 20);
+    if (o->dry_run) {
+        for (i = 0; i < store_n_tables; i++) {
+            unsigned char h[32];
+            long long rows;
+            if (store_digest(src, &store_tables[i], h, &rows) != 0)
+                goto out;
+            buf_puts(&notes, "  ");
+            buf_puts(&notes, store_tables[i].name);
+            buf_puts(&notes, ": ");
+            buf_put_i64(&notes, rows);
+            buf_puts(&notes, rows == 1 ? " row\n" : " rows\n");
+        }
+    } else {
+        dst = open_target(o->target);
+        if (dst == NULL)
+            goto out;
+        if (migrate_copy(src, dst, &notes) != 0) {
+            store_close(dst);
+            dst = NULL;
+            discard_target(o->target);
+            goto out;
+        }
+    }
+    buf_puts(report, "source: this release's database (");
+    buf_puts(report, store_backend(src));
+    buf_puts(report, ")\n");
+    buf_put_slice(report, buf_slice(&notes));
+    if (o->dry_run) {
+        buf_puts(report, "dry run: nothing written\n");
+    } else {
+        buf_puts(report, "wrote ");
+        put_target_name(report, o->target);
+        buf_putc(report, '\n');
+    }
+    rc = 0;
+out:
+    buf_free(&notes);
+    store_close(dst);
+    store_close(src);
+    return rc;
 }
 
 /* ---- entry ---- */
@@ -586,8 +745,10 @@ static int read_source(mig *m)
         sink.user = add_user;
         sink.config = add_config;
         rc = legacy_read_sqlite(m->o->source, &sink, m->kind, sizeof m->kind);
-        if (rc == LEGACY_NOT_LEGACY)
-            log_error("migrate: %s is not a database from an earlier openfsd release", m->o->source);
+        if (rc == LEGACY_NOT_LEGACY) {
+            m->copy = 1; /* this release's, or not openfsd's at all: copy_run tells */
+            rc = 0;
+        }
     } else {
         rc = read_export(m, f);
         if (f != stdin)
@@ -616,8 +777,16 @@ int migrate_run(const migrate_opts *o, buf *report)
         log_error("migrate: %s already exists; migrate into a new file", o->target);
         goto out;
     }
+    if (store_spec_is_pg(o->source)) {
+        rc = copy_run(o, report);
+        goto out;
+    }
     if (read_source(&m) != 0)
         goto out;
+    if (m.copy) {
+        rc = copy_run(o, report);
+        goto out;
+    }
 
     /* Duplicate CIDs (possible in an export): keep the first. */
     qsort(m.users, m.n_users, sizeof *m.users, cmp_rec);
@@ -649,7 +818,7 @@ int migrate_run(const migrate_opts *o, buf *report)
         buf_puts(report, "dry run: nothing written\n");
     } else {
         buf_puts(report, "wrote ");
-        buf_puts(report, o->target);
+        put_target_name(report, o->target);
         buf_putc(report, '\n');
     }
     rc = 0;
