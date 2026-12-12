@@ -318,6 +318,10 @@ or a snapshot record, it is preceded by a version byte.
 A whole message is at most 16 MiB. The transport frames messages; this layer
 does not.
 
+`make fuzz` includes a `raft` target. It checks that decoding never reads
+outside its input and that anything that decodes re-encodes to the same
+bytes.
+
 ## Persistence format
 
 Each node keeps two files, named from a path prefix:

@@ -130,7 +130,8 @@ FUZZ_SECONDS ?= 60
 FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
            $(filter-out $(BUILD)/src/transport/driver.o, \
              $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/crypto/% \
-                      $(BUILD)/src/v2/% $(BUILD)/src/transport/%,$(LIB_OBJ))) $(MONO_OBJ)
+                      $(BUILD)/src/v2/% $(BUILD)/src/transport/% \
+                      $(BUILD)/src/cluster/raft_wire.o,$(LIB_OBJ))) $(MONO_OBJ)
 
 $(BUILD)/fuzz: $(FUZZ_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
