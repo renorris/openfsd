@@ -1,0 +1,86 @@
+:root {
+  --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #fff; --line: #e2e2dd;
+  --accent: #1f5fbf; --danger: #b3261e; --ok: #1e7b34; --select: #fff4c2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141413; --fg: #ececea; --muted: #9a9a94; --card: #1e1e1c; --line: #33332f;
+    --accent: #7aa7ff; --danger: #ff8a80; --ok: #7bd88f; --select: #3a3420;
+  }
+}
+
+* { box-sizing: border-box }
+body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--fg) }
+header {
+  display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; justify-content: space-between;
+  padding: .75rem 1.5rem; border-bottom: 1px solid var(--line); background: var(--card);
+}
+.brand { font-weight: 700; color: var(--fg); text-decoration: none; letter-spacing: .02em }
+nav { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center }
+nav a { color: var(--fg); text-decoration: none }
+nav a:hover { color: var(--accent) }
+main { max-width: 1200px; margin: 0 auto; padding: 1.5rem }
+footer { color: var(--muted); text-align: center; padding: 2rem; font-size: .85rem }
+h1 { font-size: 1.5rem; margin: .5rem 0 1rem }
+h2 { font-size: 1.1rem; margin: 1.5rem 0 .5rem }
+a { color: var(--accent) }
+.muted { color: var(--muted) }
+
+table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 8px; overflow: hidden }
+th, td { text-align: left; padding: .45rem .7rem; border-bottom: 1px solid var(--line); vertical-align: middle }
+th { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted) }
+tr:last-child td { border-bottom: 0 }
+td.cs { font-weight: 600; font-variant-numeric: tabular-nums }
+tr.empty td { color: var(--muted); text-align: center }
+tr[data-cs] { cursor: pointer }
+tr[data-cs]:hover td { background: color-mix(in srgb, var(--accent) 6%, transparent) }
+tr.sel td { background: var(--select) }
+
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 1rem 1.25rem; margin: 1rem 0; max-width: 640px }
+.card label { display: block; margin: .6rem 0 }
+.card small { display: block; color: var(--muted) }
+input, select, textarea { font: inherit; padding: .4rem .55rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg) }
+.card input:not([type=checkbox]), .card select, .card textarea { display: block; width: 100%; margin-top: .2rem }
+button, .button {
+  font: inherit; padding: .4rem .9rem; border-radius: 6px; border: 1px solid var(--accent);
+  background: var(--accent); color: #fff; cursor: pointer; text-decoration: none; display: inline-block;
+}
+button.danger { background: var(--danger); border-color: var(--danger) }
+button.link { background: none; border: 0; color: var(--fg); padding: 0 }
+.inline { display: inline }
+.row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0 }
+.row input { flex: 1; min-width: 8rem }
+.flash { padding: .6rem 1rem; border-radius: 6px; background: var(--card); border-left: 4px solid var(--ok) }
+.flash.error { border-left-color: var(--danger) }
+.danger-zone { border-color: var(--danger) }
+.panel { margin: 1rem 0 }
+.panel summary { cursor: pointer }
+.stats { display: flex; gap: 1.5rem; align-items: baseline; margin-bottom: 1rem }
+.stats strong { font-size: 1.6rem }
+code.token { display: block; word-break: break-all; padding: .5rem; background: var(--bg); border-radius: 6px }
+dl.card dt { color: var(--muted); font-size: .85rem }
+dl.card dd { margin: 0 0 .6rem }
+
+/* Traffic map: Leaflet draws tiles, one canvas in a Leaflet pane draws all traffic. */
+.map { position: relative; height: min(62vh, 640px); min-height: 320px; border-radius: 8px; border: 1px solid var(--line); margin-bottom: 1rem; overflow: hidden }
+.map.hot { cursor: pointer }
+.map-tip, .map-card, .map-legend {
+  position: absolute; z-index: 700; background: var(--card); color: var(--fg);
+  border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 2px 10px rgb(0 0 0 / .18);
+}
+.map-tip { pointer-events: none; padding: .15rem .45rem; font-size: .8rem; font-weight: 600; white-space: nowrap; transform: translate(12px, -50%) }
+.map-card { top: .75rem; right: .75rem; width: 17rem; max-width: calc(100% - 1.5rem); padding: .75rem .9rem; font-size: .85rem }
+.map-card h3 { margin: 0 1.5rem .1rem 0; font-size: 1rem }
+.map-card .sub { color: var(--muted); margin-bottom: .5rem }
+.map-card dl { display: grid; grid-template-columns: auto 1fr; gap: .15rem .75rem; margin: 0 }
+.map-card dt { color: var(--muted) }
+.map-card dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+.map-card .route { grid-column: 1 / -1; color: var(--muted); font-family: ui-monospace, monospace; font-size: .75rem; max-height: 4.5em; overflow: auto }
+.map-card button { position: absolute; top: .4rem; right: .5rem; background: none; border: 0; color: var(--muted); font-size: 1.1rem; line-height: 1; padding: .1rem .3rem }
+.map-legend { left: .75rem; bottom: .75rem; padding: .3rem .55rem; font-size: .72rem; display: flex; gap: .6rem; align-items: center }
+.map-legend i { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .25rem; vertical-align: -1px }
+
+@media (max-width: 700px) {
+  td:nth-child(n+5), th:nth-child(n+5) { display: none }
+  .map-card { left: .75rem; width: auto }
+}

@@ -75,7 +75,9 @@ static void page_start(wreq *q, const char *title)
     settings_get(q->w->dep.s, &sd);
     buf_puts(b, "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
                 "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-                "<link rel=\"stylesheet\" href=\"/static/app.css\"><title>");
+                "<link rel=\"stylesheet\" href=\"");
+    buf_puts(b, asset_url("/static/app.css"));
+    buf_puts(b, "\"><title>");
     html_put(b, title);
     buf_puts(b, " · ");
     html_put(b, sd.server_ident);
@@ -118,7 +120,7 @@ static void page_end(wreq *q, const char *script)
     buf_puts(&q->out, "</footer>");
     if (script) {
         buf_puts(&q->out, "<script src=\"");
-        buf_puts(&q->out, script);
+        buf_puts(&q->out, asset_url(script));
         buf_puts(&q->out, "\" defer></script>");
     }
     buf_puts(&q->out, "</body></html>");

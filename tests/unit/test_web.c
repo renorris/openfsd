@@ -628,6 +628,38 @@ void suite_web(void)
         sock_close(pc);
     }
 
+    T_CASE("web: assets carry a content hash and cache by it");
+    {
+        char url[128], path[160];
+        const char *at, *end;
+        req(&st, "GET", "/login", NULL, NULL, resp, sizeof resp);
+        at = strstr(resp, "href=\"/static/app.css?v=");
+        T_ASSERT(at != NULL);
+        if (at) {
+            at += 6;
+            end = strchr(at, '"');
+            T_ASSERT(end != NULL && (size_t)(end - at) == strlen("/static/app.css?v=") + 16);
+            if (end && (size_t)(end - at) < sizeof url) {
+                memcpy(url, at, (size_t)(end - at));
+                url[end - at] = '\0';
+                req(&st, "GET", url, NULL, NULL, resp, sizeof resp);
+                T_EQ_INT(status_of(resp), 200);
+                T_ASSERT(strstr(resp, "Cache-Control: public, max-age=31536000, immutable\r\n") != NULL);
+                T_ASSERT(strstr(resp, "Content-Type: text/css") != NULL);
+            }
+        }
+        /* An old or missing hash must revalidate, so a stale copy is never pinned. */
+        req(&st, "GET", "/static/app.css", NULL, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "Cache-Control: no-cache\r\n") != NULL);
+        snprintf(path, sizeof path, "/static/live.js?v=0000000000000000");
+        req(&st, "GET", path, NULL, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 200);
+        T_ASSERT(strstr(resp, "Cache-Control: no-cache\r\n") != NULL);
+        T_ASSERT(strstr(resp, "Content-Type: text/javascript") != NULL);
+        req(&st, "GET", "/static/nope.js", NULL, NULL, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 404);
+    }
+
     T_CASE("security: response headers (CSP, nosniff, HSTS under https)");
     {
         char admin[2048];

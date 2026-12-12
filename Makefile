@@ -24,7 +24,7 @@ DEFS    = -D_POSIX_C_SOURCE=200809L -DOPENFSD_VERSION='"$(VERSION)"'
 OPT     ?= -O2 -g
 CFLAGS  ?=
 WERROR  ?= -Werror
-ALL_CFLAGS = $(STD) $(OPT) $(WARN) $(WERROR) $(DEFS) -Isrc -Ithird_party/sqlite $(CFLAGS)
+ALL_CFLAGS = $(STD) $(OPT) $(WARN) $(WERROR) $(DEFS) -Isrc -I$(BUILD)/gen -Ithird_party/sqlite $(CFLAGS)
 LDFLAGS ?=
 LDLIBS  ?= -lm -lpthread
 BIN     ?= openfsd
@@ -83,6 +83,23 @@ fuzz:
 	$(MAKE) BUILD=build/fuzz OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" \
 	        LDFLAGS="-fsanitize=address,undefined" build/fuzz/fuzz
 	./build/fuzz/fuzz -t $(FUZZ_SECONDS) -o build/fuzz $(wildcard tests/fixtures/packets/*.tsv)
+
+# Web assets (src/web/static/) are compiled in by a small host tool. HOST_CC
+# stays the native compiler when CC is a cross compiler.
+HOST_CC   ?= cc
+EMBED     = $(BUILD)/tools/embed
+ASSETS    = src/web/static/app.css src/web/static/live.js
+ASSETS_H  = $(BUILD)/gen/web_assets.h
+
+$(EMBED): tools/embed.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -std=c99 -O2 -o $@ $<
+
+$(ASSETS_H): $(EMBED) $(ASSETS)
+	@mkdir -p $(dir $@)
+	$(EMBED) $@ APP_CSS=src/web/static/app.css LIVE_JS=src/web/static/live.js
+
+$(BUILD)/src/web/assets.o: $(ASSETS_H)
 
 $(SQLITE_OBJ): third_party/sqlite/sqlite3.c Makefile
 	@mkdir -p $(dir $@)

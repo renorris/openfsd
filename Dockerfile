@@ -15,6 +15,7 @@ COPY Makefile ./
 COPY src ./src
 COPY third_party ./third_party
 COPY tests ./tests
+COPY tools ./tools
 ARG VERSION=docker
 RUN make VERSION="$VERSION" LDFLAGS=-static && make VERSION="$VERSION" test
 

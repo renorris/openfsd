@@ -155,5 +155,6 @@ void put_online_json(buf *b, const fsd_online *o, const char *server_ident);
 int pages_route(web *w, http_req *r);
 /* assets.c */
 int assets_route(http_req *r);
+const char *asset_url(const char *path); /* "/static/x" -> "/static/x?v=<hash>" */
 
 #endif
