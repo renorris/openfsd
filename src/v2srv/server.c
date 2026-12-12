@@ -463,12 +463,82 @@ static void send_token(v2s_sess *s)
 }
 
 /* 1 if the nonce was unused (and is now used). */
+/* ---- hashed lookups (resume nonces, login addresses) ------------------------------------- */
+
+static uint64_t mix64(uint64_t x)
+{
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdull;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ull;
+    return x ^ (x >> 33);
+}
+
+static uint64_t nonce_hash(const v2srv *v, size_t i) { return mix64(v->nonces[i].nonce); }
+
+static uint64_t str_hash(const char *k)
+{
+    uint64_t h = 14695981039346656037ull; /* FNV-1a, then mixed */
+    while (*k)
+        h = (h ^ (uint8_t)*k++) * 1099511628211ull;
+    return mix64(h);
+}
+
+static uint64_t addr_hash(const v2srv *v, size_t i) { return str_hash(v->addrs[i].key); }
+
+static void ix_put(uint32_t *ix, size_t cap, uint64_t h, size_t i)
+{
+    size_t m = cap - 1u, p = (size_t)h & m;
+    while (ix[p] != 0)
+        p = (p + 1u) & m;
+    ix[p] = (uint32_t)(i + 1u);
+}
+
+/* Make the index fit n entries and fill it from entries 0..n-1 (after a
+ * compaction or growth); on failure drop it (lookups then scan). */
+static void ix_rebuild(const v2srv *v, uint32_t **ix, size_t *cap, size_t n, uint64_t (*hash)(const v2srv *, size_t))
+{
+    size_t want = 64u, i;
+    while (want < 2u * n + 2u)
+        want *= 2u;
+    if (*ix == NULL || want > *cap) {
+        uint32_t *nx = realloc(*ix, want * sizeof *nx);
+        if (nx == NULL) {
+            free(*ix);
+            *ix = NULL;
+            *cap = 0;
+            return;
+        }
+        *ix = nx;
+        *cap = want;
+    }
+    memset(*ix, 0, *cap * sizeof **ix);
+    for (i = 0; i < n; i++)
+        ix_put(*ix, *cap, hash(v, i), i);
+}
+
+/* Entry n was appended: index it, growing first if the table is half full. */
+static void ix_added(const v2srv *v, uint32_t **ix, size_t *cap, size_t n, uint64_t (*hash)(const v2srv *, size_t))
+{
+    if (*ix == NULL || 2u * (n + 1u) + 2u > *cap)
+        ix_rebuild(v, ix, cap, n + 1u, hash);
+    else
+        ix_put(*ix, *cap, hash(v, n), n);
+}
+
 static int nonce_take(v2srv *v, uint64_t nonce, uint64_t expiry)
 {
     size_t i;
-    for (i = 0; i < v->nnonces; i++)
-        if (v->nonces[i].nonce == nonce)
-            return 0;
+    if (v->nonce_ix != NULL) {
+        size_t m = v->nonce_ixcap - 1u, p = (size_t)mix64(nonce) & m;
+        for (; v->nonce_ix[p] != 0; p = (p + 1u) & m)
+            if (v->nonces[v->nonce_ix[p] - 1u].nonce == nonce)
+                return 0;
+    } else {
+        for (i = 0; i < v->nnonces; i++)
+            if (v->nonces[i].nonce == nonce)
+                return 0;
+    }
     if (v->nnonces == v->capnonces) {
         size_t ncap = v->capnonces ? v->capnonces * 2u : 64u;
         void *nn = realloc(v->nonces, ncap * sizeof *v->nonces);
@@ -479,6 +549,7 @@ static int nonce_take(v2srv *v, uint64_t nonce, uint64_t expiry)
     }
     v->nonces[v->nnonces].nonce = nonce;
     v->nonces[v->nnonces].until = (long long)expiry;
+    ix_added(v, &v->nonce_ix, &v->nonce_ixcap, v->nnonces, nonce_hash);
     v->nnonces++;
     return 1;
 }
@@ -659,9 +730,16 @@ static int login_rate_ok(v2srv *v, const char *key)
     v2s_addr *a = NULL;
     if (v->cfg.login_burst == 0)
         return 1;
-    for (i = 0; i < v->naddrs; i++)
-        if (strcmp(v->addrs[i].key, key) == 0)
-            a = &v->addrs[i];
+    if (v->addr_ix != NULL) {
+        size_t m = v->addr_ixcap - 1u, p = (size_t)str_hash(key) & m;
+        for (; v->addr_ix[p] != 0 && a == NULL; p = (p + 1u) & m)
+            if (strcmp(v->addrs[v->addr_ix[p] - 1u].key, key) == 0)
+                a = &v->addrs[v->addr_ix[p] - 1u];
+    } else {
+        for (i = 0; i < v->naddrs; i++)
+            if (strcmp(v->addrs[i].key, key) == 0)
+                a = &v->addrs[i];
+    }
     if (a == NULL) {
         if (v->naddrs == v->capaddrs) {
             size_t ncap = v->capaddrs ? v->capaddrs * 2u : 64u;
@@ -671,9 +749,11 @@ static int login_rate_ok(v2srv *v, const char *key)
             v->addrs = na;
             v->capaddrs = ncap;
         }
-        a = &v->addrs[v->naddrs++];
+        a = &v->addrs[v->naddrs];
         memset(a, 0, sizeof *a);
         memcpy(a->key, key, strlen(key) < sizeof a->key ? strlen(key) + 1u : sizeof a->key - 1u);
+        ix_added(v, &v->addr_ix, &v->addr_ixcap, v->naddrs, addr_hash);
+        v->naddrs++;
         a->tokens = burst;
         a->t = now;
     }
@@ -1032,10 +1112,14 @@ static void housekeep(v2srv *v)
     for (i = 0, k = 0; i < v->nnonces; i++)
         if (v->nonces[i].until >= v2s_unix_ms(v) / 1000)
             v->nonces[k++] = v->nonces[i];
+    if (k != v->nnonces || v->nonce_ix == NULL)
+        ix_rebuild(v, &v->nonce_ix, &v->nonce_ixcap, k, nonce_hash);
     v->nnonces = k;
     for (i = 0, k = 0; i < v->naddrs; i++)
         if (now - v->addrs[i].t < 120000)
             v->addrs[k++] = v->addrs[i];
+    if (k != v->naddrs || v->addr_ix == NULL)
+        ix_rebuild(v, &v->addr_ix, &v->addr_ixcap, k, addr_hash);
     v->naddrs = k;
 }
 
@@ -1319,6 +1403,8 @@ void v2srv_stop(v2srv *v)
     free(v->sectors);
     free(v->nonces);
     free(v->addrs);
+    free(v->nonce_ix);
+    free(v->addr_ix);
     free(v->list);
     free(v->slist);
     free(v->sbuilt);

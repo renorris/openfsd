@@ -196,6 +196,11 @@ struct v2srv {
     size_t nnonces, capnonces;
     v2s_addr *addrs;
     size_t naddrs, capaddrs;
+    /* Open-addressing indexes of the two arrays (entry + 1, 0 empty; a
+     * power of two at least twice the entries), rebuilt when housekeeping
+     * compacts them. NULL: plain scans. */
+    uint32_t *nonce_ix, *addr_ix;
+    size_t nonce_ixcap, addr_ixcap;
     unsigned metar_inflight;
     /* scratch */
     buf mb;                 /* message encoding */
