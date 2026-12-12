@@ -1,4 +1,5 @@
-/* Minimal threads: POSIX threads or Win32. Used only by the worker pool. */
+/* Minimal threads: POSIX threads or Win32. Used by the worker pool and the
+ * socket write pool (net/). */
 #ifndef OPENFSD_CORE_THREAD_H
 #define OPENFSD_CORE_THREAD_H
 
@@ -27,6 +28,10 @@ void mutex_unlock(mutex_t *m);
 void cond_init(cond_t *c);
 void cond_destroy(cond_t *c);
 void cond_wait(cond_t *c, mutex_t *m);
+void cond_signal(cond_t *c);
 void cond_broadcast(cond_t *c);
+
+/* Processors this process may run on (at least 1). */
+unsigned thread_cpu_count(void);
 
 #endif

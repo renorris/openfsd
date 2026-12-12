@@ -17,15 +17,31 @@
  * Both ends of every connection share this machine's kernel buffers. On
  * macOS a 10,000-client run exhausted them (netstat -m: requests for memory
  * denied) and left the processes stuck in close() until a reboot; 5,000 was
- * fine. Run larger tests on Linux, or with the clients on another machine.
+ * fine. Run larger tests on Linux, or with the clients on another machine:
+ * BENCH_BIND sets the server's listen address (default 127.0.0.1) and
+ * BENCH_HOST the IPv4 address clients connect to (default 127.0.0.1).
+ * Over loopback the receiver's TCP work runs inside the server's send, so
+ * loopback overstates what a write costs on a real network.
+ *
+ * The server prints, per second: CPU used by the whole process and by the
+ * loop thread alone (the rest is the output writers), loop passes, clients
+ * whose socket was full, and the output queued for all of them and for the
+ * longest queue. BENCH_FLUSH_MS and BENCH_WRITERS override the coalescing
+ * interval and the number of output writer threads.
  */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "core/log.h"
 #include "fsd/internal.h"
@@ -57,6 +73,15 @@ static void cpu_ms(double *user, double *sys)
     getrusage(RUSAGE_SELF, &ru);
     *user = tv_ms(ru.ru_utime);
     *sys = tv_ms(ru.ru_stime);
+}
+
+/* CPU time of the calling thread (the loop thread), in ms. */
+static double thread_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+        return 0;
+    return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
 }
 
 /* Output waiting in the server: clients whose socket is full, the bytes
@@ -93,13 +118,15 @@ static int run_server(int base_port, int nports, int seconds)
     unsigned long passes = 0, blocked;
     int i, sec = 0, tail = 0;
     long long report_ms = getenv("BENCH_REPORT_MS") ? atoi(getenv("BENCH_REPORT_MS")) : 1000;
+    const char *bind_host = getenv("BENCH_BIND") ? getenv("BENCH_BIND") : "127.0.0.1";
+    double t0, t1, tail_loop = 0;
 
     if (w == NULL)
         return 1;
     fsd_config_defaults(&c);
     c.n_listen = 0;
     for (i = 0; i < nports && i < 8; i++) {
-        snprintf(addrs[i], sizeof addrs[i], "127.0.0.1:%d", base_port + i);
+        snprintf(addrs[i], sizeof addrs[i], "%s:%d", bind_host, base_port + i);
         c.listen_addrs[c.n_listen++] = addrs[i];
     }
     c.max_clients = 0;
@@ -111,6 +138,12 @@ static int run_server(int base_port, int nports, int seconds)
     if (getenv("BENCH_FLUSH_MS") != NULL)
         c.flush_ms = atoi(getenv("BENCH_FLUSH_MS"));
 #endif
+#ifndef BENCH_OLD
+    if (getenv("BENCH_WRITERS") != NULL)
+        c.write_threads = atoi(getenv("BENCH_WRITERS"));
+    if (getenv("BENCH_BATCH_MIN") != NULL)
+        c.write_batch_min = (size_t)atoi(getenv("BENCH_BATCH_MIN"));
+#endif
     srv = fsd_server_start(&c, l, w, NULL);
     if (srv == NULL)
         return 1;
@@ -120,11 +153,12 @@ static int run_server(int base_port, int nports, int seconds)
     printf("server: %s loop, flush every %d ms, %d listeners from port %d\n", loop_backend(), c.flush_ms, nports,
            base_port);
 #endif
-    printf("%5s %8s %9s %9s %9s %9s %8s %10s %8s\n", "sec", "clients", "user ms", "sys ms", "% core", "passes",
-           "blocked", "queued KB", "max KB");
+    printf("%5s %8s %9s %9s %9s %9s %9s %8s %10s %8s\n", "sec", "clients", "user ms", "sys ms", "cpu ms", "loop ms",
+           "passes", "blocked", "queued KB", "max KB");
     fflush(stdout);
     start = last = last_tick = loop_now_ms();
     cpu_ms(&u0, &s0);
+    t0 = thread_ms();
     while (sec < seconds) {
 #ifdef BENCH_OLD
         if (loop_run_once(l, 250) < 0)
@@ -143,26 +177,29 @@ static int run_server(int base_port, int nports, int seconds)
         if (now - last >= report_ms) {
             double wall = (double)(now - last);
             cpu_ms(&u1, &s1);
+            t1 = thread_ms();
             sec++;
             backlog(srv, &blocked, &q_kb, &max_kb);
-            printf("%5d %8lu %9.1f %9.1f %9.1f %9lu %8lu %10.0f %8.0f\n", sec, (unsigned long)fsd_count(srv),
-                   (u1 - u0) * 1000.0 / wall, (s1 - s0) * 1000.0 / wall, (u1 - u0 + s1 - s0) * 100.0 / wall, passes,
-                   blocked, q_kb, max_kb);
+            printf("%5d %8lu %9.1f %9.1f %9.1f %9.1f %9lu %8lu %10.0f %8.0f\n", sec, (unsigned long)fsd_count(srv),
+                   (u1 - u0) * 1000.0 / wall, (s1 - s0) * 1000.0 / wall, (u1 - u0 + s1 - s0) * 1000.0 / wall,
+                   (t1 - t0) * 1000.0 / wall, passes, blocked, q_kb, max_kb);
             fflush(stdout);
             if (seconds - sec < 10) {
                 tail_user += (u1 - u0) * 1000.0 / wall;
                 tail_sys += (s1 - s0) * 1000.0 / wall;
+                tail_loop += (t1 - t0) * 1000.0 / wall;
                 tail++;
             }
             u0 = u1;
             s0 = s1;
+            t0 = t1;
             last = now;
             passes = 0;
         }
     }
     if (tail)
-        printf("server: last %d s: %lu clients, %.1f ms user + %.1f ms system per second = %.1f%% of one core\n", tail,
-               (unsigned long)fsd_count(srv), tail_user / tail, tail_sys / tail, (tail_user + tail_sys) / tail / 10.0);
+        printf("server: last %d s: %lu clients, %.1f ms user + %.1f ms system per second, loop thread %.1f ms\n",
+               tail, (unsigned long)fsd_count(srv), tail_user / tail, tail_sys / tail, tail_loop / tail);
     (void)start;
     workers_stop(w);
     fsd_server_stop(srv);
@@ -213,6 +250,25 @@ static void on_data(loop *l, sock_t s, unsigned ev, void *ud)
     }
 }
 
+/* Blocking connect to BENCH_HOST (IPv4), like sock_connect_loopback. */
+static sock_t connect_to(const char *host, int port)
+{
+    struct sockaddr_in sa;
+    int on = 1;
+    sock_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == SOCK_INVALID)
+        return SOCK_INVALID;
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((unsigned short)port);
+    if (inet_pton(AF_INET, host, &sa.sin_addr) != 1 || connect(s, (struct sockaddr *)&sa, sizeof sa) != 0) {
+        close(s);
+        return SOCK_INVALID;
+    }
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    return s;
+}
+
 static void send_line(client *c, const char *line, size_t n)
 {
     /* A full socket drops the packet (a real client would queue it). */
@@ -231,6 +287,7 @@ static int run_clients(int base_port, int nports, int n, int seconds, double eve
     int i, nfast = 0, connected = 0, slow_at = 0, fast_at = 0;
     unsigned long passes = 0;
     long long report_ms = getenv("BENCH_REPORT_MS") ? atoi(getenv("BENCH_REPORT_MS")) : 5000;
+    const char *host = getenv("BENCH_HOST") ? getenv("BENCH_HOST") : "127.0.0.1";
 
     if (l == NULL || cl == NULL || fast_ix == NULL)
         return 1;
@@ -259,10 +316,12 @@ static int run_clients(int base_port, int nports, int n, int seconds, double eve
         client *c = &cl[i];
         int tries, len;
         for (tries = 0; tries < 50; tries++) {
-            c->s = sock_connect_loopback(base_port + i % nports);
+            struct timespec pause = {0, 20 * 1000000L};
+            c->s = connect_to(host, base_port + i % nports);
             if (c->s != SOCK_INVALID)
                 break;
-            loop_run_once(l, 20);
+            nanosleep(&pause, NULL); /* the loop returns at once while it has no sockets */
+            loop_run_once(l, 0);
         }
         if (c->s == SOCK_INVALID) {
             printf("clients: connect failed after %d connections\n", i);

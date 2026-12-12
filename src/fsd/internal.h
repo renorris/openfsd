@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "core/buf.h"
+#include "net/sendpool.h"
 #include "crypto/crypto.h"
 #include "fsd/control.h"
 #include "fsd/server.h"
@@ -59,7 +60,7 @@ struct session {
     sess_state state;
     unsigned char dead;     /* socket closed; freed once pending_jobs == 0 */
     unsigned char overflow; /* output queue exceeded the limit: close on next flush */
-    unsigned char dirty;    /* SESS_LAZY | SESS_URGENT: the flush lists it is in */
+    unsigned char dirty;    /* SESS_LAZY | SESS_URGENT: the flush lists it is in; SESS_BATCHED */
     unsigned char is_atc;
 
     /* position */
@@ -127,6 +128,7 @@ struct session {
 
 #define SESS_LAZY 1u   /* in srv->lazy: written at the next coalesced flush */
 #define SESS_URGENT 2u /* in srv->dirty: written at the end of this loop pass */
+#define SESS_BATCHED 4u /* in the write batch being built (fsd_server_flush) */
 
 /* ---- registry (registry.c) ---------------------------------------------- */
 
@@ -187,6 +189,9 @@ struct fsd_server {
     long long lazy_deadline_ms;
     int lazy_armed;        /* lazy_deadline_ms is set */
     session *graveyard;    /* closed sessions waiting to be freed */
+    sendpool *sp;          /* write threads (see fsd_server_flush) */
+    send_item *batch;      /* one flush's writes */
+    size_t batch_cap;
     buf scratch;           /* builder for server-originated packets */
     char *rbuf;            /* where every session's socket is read into */
     unsigned long generation;

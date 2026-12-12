@@ -453,6 +453,163 @@ static void backpressure(int flush_ms)
     env_stop(&e);
 }
 
+/* Read lines until `count` positions from AAL0 (altitudes 1000, 1001, ...)
+ * have arrived. 0 if they came in order and, when `dp` is set, a line
+ * starting with it came too (anywhere among them). */
+static int read_positions(env *e, tclient *c, int count, const char *dp)
+{
+    int next = 0, saw_dp = dp == NULL, rounds;
+    char want[96];
+    for (rounds = 0; rounds < 4000 && (next < count || !saw_dp); rounds++) {
+        size_t start = 0, i;
+        tc_drain(c);
+        for (i = 0; i + 1 < c->n; i++) {
+            if (c->in[i] != '\r' || c->in[i + 1] != '\n')
+                continue;
+            if (dp && i - start >= strlen(dp) && memcmp(c->in + start, dp, strlen(dp)) == 0) {
+                saw_dp = 1;
+            } else if (i - start > 8 && memcmp(c->in + start, "@N:AAL0:", 8) == 0) {
+                snprintf(want, sizeof want, "@N:AAL0:1200:1:32.73000:-117.19000:%d:", 1000 + next);
+                if (next >= count || memcmp(c->in + start, want, strlen(want)) != 0)
+                    return -1;
+                next++;
+            }
+            start = i + 2;
+        }
+        memmove(c->in, c->in + start, c->n - start);
+        c->n -= start;
+        pump(e, 1);
+    }
+    return next == count && saw_dp ? 0 : -1;
+}
+
+/* The flush shared with write threads (every batch, not only large ones):
+ * many clients get the same stream in order while one stops reading and
+ * resumes, and one vanishes mid-stream and is closed, its delete reaching
+ * the rest. */
+static void threaded_flush(int flush_ms)
+{
+    enum { NP = 10, LINES = 300, SLOW = 3, DEAD = 7 };
+    env e;
+    fsd_config c;
+    tclient p[NP];
+    char cs[16], line[128];
+    int i, k, order_ok = 1;
+
+    env_config(&c);
+    c.flush_ms = flush_ms;
+    c.write_threads = 3;
+    c.write_batch_min = 1;
+    c.out_limit = 8u * 1024u * 1024u;
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    for (i = 0; i < NP; i++) {
+        snprintf(cs, sizeof cs, "AAL%d", i);
+        login_pilot(&e, &p[i], cs, 1000, 101);
+        T_ASSERT(tc_expect(&e, &p[i], "#TMserver:", NULL, 0) == 0);
+        snprintf(line, sizeof line, "@N:%s:1200:1:32.73000:-117.19000:400:120:0:0", cs);
+        tc_send(&e, &p[i], line);
+    }
+    pump(&e, 20);
+    for (i = 0; i < NP; i++) {
+        tc_drain(&p[i]);
+        p[i].n = 0;
+    }
+    /* The dead client's socket resets; the server learns at its next write. */
+    sock_abort(p[DEAD].s);
+    for (k = 0; k < LINES; k++) {
+        snprintf(line, sizeof line, "@N:AAL0:1200:1:32.73000:-117.19000:%d:120:0:0\r\n", 1000 + k);
+        sock_send(p[0].s, line, strlen(line));
+        if (k % 20 == 19)
+            pump(&e, 2);
+    }
+    pump(&e, 10);
+    T_EQ_INT(fsd_count(e.srv), NP - 1);
+    snprintf(line, sizeof line, "#DPAAL%d", DEAD);
+    for (i = 1; i < NP; i++) {
+        if (i != DEAD && i != SLOW && read_positions(&e, &p[i], LINES, line) != 0)
+            order_ok = 0;
+    }
+    T_ASSERT(order_ok);
+    /* The client that was not reading gets everything, in order, now. */
+    T_EQ_INT(read_positions(&e, &p[SLOW], LINES, line), 0);
+    for (i = 0; i < NP; i++)
+        if (i != DEAD)
+            tc_close(&p[i]);
+    sock_close(p[DEAD].s);
+    env_stop(&e);
+}
+
+/* A client whose queue overflows while others share its batch is dropped;
+ * the others keep their streams. */
+static void threaded_overflow(void)
+{
+    enum { NP = 6, LINES = 200000 };
+    env e;
+    fsd_config c;
+    tclient p[NP];
+    char cs[16], line[160];
+    int i, k, ok = 1;
+
+    env_config(&c);
+    c.write_threads = 2;
+    c.write_batch_min = 1;
+    c.out_limit = 16u * 1024u;
+    c.in_rate = 0; /* the sender is not the one under test */
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    for (i = 0; i < NP; i++) {
+        snprintf(cs, sizeof cs, "DAL%d", i);
+        login_pilot(&e, &p[i], cs, 1000, 101);
+        T_ASSERT(tc_expect(&e, &p[i], "#TMserver:", NULL, 0) == 0);
+        snprintf(line, sizeof line, "@N:%s:1200:1:40.00000:-74.00000:400:120:0:0", cs);
+        tc_send(&e, &p[i], line);
+    }
+    pump(&e, 20);
+    for (i = 0; i < NP; i++) {
+        tc_drain(&p[i]);
+        p[i].n = 0;
+    }
+    /* p[1] never reads again; the rest read as they go. */
+    /* Until the socket buffers and then the queue are full. */
+    for (k = 0; k < LINES && fsd_count(e.srv) == NP; k++) {
+        snprintf(line, sizeof line, "@N:DAL0:1200:1:40.00000:-74.00000:%d:120:0:0\r\n", 10000 + k);
+        sock_send(p[0].s, line, strlen(line));
+        if (k % 10 == 9) {
+            pump(&e, 1);
+            for (i = 2; i < NP; i++) {
+                tc_drain(&p[i]);
+                p[i].n = 0; /* order is threaded_flush's job; keep up */
+            }
+        }
+    }
+    T_EQ_INT(fsd_count(e.srv), NP - 1);
+    /* Its socket buffers may hold megabytes (Linux autotunes them): read
+     * through to the end of the stream. */
+    {
+        static char sink[64 * 1024];
+        long r = 1;
+        for (k = 0; k < 20000 && r != 0 && r != -2; k++) {
+            r = sock_recv(p[1].s, sink, sizeof sink);
+            if (r == -1)
+                pump(&e, 1);
+        }
+        T_ASSERT(r == 0 || r == -2);
+    }
+    for (i = 2; i < NP; i++) {
+        if (tc_expect(&e, &p[i], "#DPDAL1", NULL, 0) != 0)
+            ok = 0;
+    }
+    T_ASSERT(ok);
+    for (i = 0; i < NP; i++)
+        tc_close(&p[i]);
+    env_stop(&e);
+}
+
 void suite_fsd_flush(void)
 {
     env e;
@@ -464,6 +621,12 @@ void suite_fsd_flush(void)
     backpressure(0);
     T_CASE("flush: the same with coalesced writes");
     backpressure(10);
+    T_CASE("flush: write threads keep order, survive a stalled and a dead client");
+    threaded_flush(0);
+    T_CASE("flush: the same with coalesced writes");
+    threaded_flush(10);
+    T_CASE("flush: write threads drop a client that overflows, others carry on");
+    threaded_overflow();
 
     T_CASE("flush: a relayed position is held until the interval ends");
     env_config(&c);

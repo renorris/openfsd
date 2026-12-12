@@ -12,6 +12,7 @@
 #include "suites.h"
 
 #include "net/loop.h"
+#include "net/sendpool.h"
 #include "net/sock.h"
 #include "net/workers.h"
 
@@ -595,6 +596,99 @@ static void test_no_sigpipe(void)
 }
 #endif
 
+/* Read everything waiting on s into dst (up to cap); returns the bytes read. */
+static size_t drain_into(sock_t s, char *dst, size_t cap)
+{
+    size_t got = 0;
+    for (;;) {
+        long r = sock_recv(s, dst + got, cap - got);
+        if (r <= 0 || got + (size_t)r >= cap)
+            return got + (r > 0 ? (size_t)r : 0u);
+        got += (size_t)r;
+    }
+}
+
+/* Fork-join writes: every item gets a result, a full socket reports how
+ * much it took and returns at once, a dead peer reports an error, and the
+ * rest arrive whole. Run with helpers and with none, and repeatedly, so the
+ * helpers see many batches (and TSan sees the hand-offs). */
+static void test_sendpool(void)
+{
+    enum { N = 24, BIG = 4 * 1024 * 1024 };
+    sock_t pairs[N][2];
+    send_item items[N];
+    char *big = malloc(BIG), *rx = malloc(BIG);
+    unsigned helpers;
+    int i, round, ok;
+
+    T_CASE("sendpool: batches with and without helpers, a full socket and a dead peer");
+    if (big == NULL || rx == NULL) {
+        T_ASSERT(0);
+        free(big);
+        free(rx);
+        return;
+    }
+    for (i = 0; i < BIG; i++)
+        big[i] = (char)('a' + i % 26);
+    for (helpers = 0; helpers <= 3; helpers += 3) {
+        sendpool *p = sendpool_start(helpers);
+        T_ASSERT(p != NULL);
+        if (p == NULL)
+            break;
+        T_EQ_INT((int)sendpool_helpers(p), (int)helpers);
+        sendpool_set_min_batch(p, 1);
+        for (i = 0; i < N; i++)
+            T_EQ_INT(sock_pair(pairs[i]), 0);
+        /* pairs[0]: nobody reads; pairs[1]: the peer is gone. */
+        sock_abort(pairs[1][1]);
+        ok = 1;
+        for (round = 0; round < 50; round++) {
+            char line[64];
+            int n = snprintf(line, sizeof line, "round %02d\r\n", round);
+            for (i = 0; i < N; i++) {
+                items[i].sock = pairs[i][0];
+                items[i].p = i == 0 ? big : line;
+                items[i].len = i == 0 ? (size_t)BIG : (size_t)n;
+                items[i].ud = &pairs[i];
+                items[i].sent = 12345;
+                items[i].status = 99;
+            }
+            sendpool_run(p, items, N);
+            if (round == 0) {
+                /* 4 MB does not fit in a socket buffer nobody reads. */
+                T_EQ_INT(items[0].status, SEND_FULL);
+                T_ASSERT(items[0].sent < (size_t)BIG);
+                T_ASSERT(items[0].ud == &pairs[0]);
+            }
+            T_EQ_INT(items[1].status, SEND_ERROR);
+            for (i = 2; i < N; i++) {
+                char got[64];
+                size_t k = drain_into(pairs[i][1], got, sizeof got);
+                if (items[i].status != SEND_DONE || items[i].sent != (size_t)n || k != (size_t)n ||
+                    memcmp(got, line, (size_t)n) != 0)
+                    ok = 0;
+            }
+        }
+        T_ASSERT(ok);
+        /* The reader that was stalled sees an intact prefix. */
+        {
+            size_t k = drain_into(pairs[0][1], rx, BIG);
+            T_ASSERT(k > 0 && memcmp(rx, big, k < 4096 ? k : 4096) == 0);
+        }
+        /* NULL pool and empty batches are fine. */
+        sendpool_run(p, items, 0);
+        sendpool_run(NULL, items, 0);
+        for (i = 0; i < N; i++) {
+            sock_close(pairs[i][0]);
+            if (i != 1)
+                sock_close(pairs[i][1]);
+        }
+        sendpool_stop(p);
+    }
+    free(big);
+    free(rx);
+}
+
 void suite_net(void)
 {
     T_CASE("sock_global_init");
@@ -602,6 +696,7 @@ void suite_net(void)
     test_loop_echo();
     test_workers();
     test_workers_stop_in_flight();
+    test_sendpool();
     test_loop_lifetimes();
     test_loop_events();
     test_listen_addr();

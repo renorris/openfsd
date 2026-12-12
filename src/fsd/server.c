@@ -5,7 +5,8 @@
 #include <time.h>
 
 #include "core/log.h"
-#include "fsd/internal.h"
+#include "fsd/internal.h" /* before core/thread.h: winsock2.h must precede windows.h */
+#include "core/thread.h"
 #include "proto/build.h"
 
 #define IN_LIMIT (FSD_MAX_LINE * 4u)
@@ -27,6 +28,8 @@ void fsd_config_defaults(fsd_config *c)
     c->server_version = "openfsd";
     c->out_limit = 512u * 1024u;
     c->flush_ms = 10;
+    c->write_threads = -1;
+    c->write_batch_min = 64;
     c->login_timeout_ms = 15000;
     c->idle_timeout_ms = 300000;
     c->pilot_range_nm = 50.0;
@@ -231,31 +234,94 @@ static void session_free(session *s)
 
 static void auth_pump(fsd_server *srv);
 
-/* Write what a session has queued; close it if that fails, if it
- * overflowed, or if it was only waiting to finish. */
-static void flush_session(session *s)
+/* ---- batched flush ----------------------------------------------------------
+ *
+ * A flush writes every listed session in three steps, all started from the
+ * loop thread:
+ *
+ *   1. collect: one send_item per session (socket, unsent bytes), each
+ *      session at most once;
+ *   2. send: sendpool_run shares the items with the write threads and waits
+ *      for all of them. Nothing else runs meanwhile, and the threads touch
+ *      only the items, the sockets and the queued bytes;
+ *   3. apply, back on the loop thread alone: first every result is booked
+ *      (out_off), then sessions are closed or re-armed. Closing broadcasts a
+ *      delete that can grow other sessions' queues, so it waits until every
+ *      result is booked. */
+
+/* Add s to the batch. 0, or -1 if the batch cannot grow: the session is
+ * then listed again for the next round (writing it here could close it, and
+ * a close may grow queues the batch already points into). */
+static int batch_add(fsd_server *srv, size_t *n, session *s)
 {
-    int r;
-    if (s->dead)
-        return;
-    if (s->overflow) {
-        log_warn("fsd: %s output queue full, disconnecting", s->callsign_len ? s->callsign : s->ip);
-        sess_close(s, "output overflow");
-        return;
+    send_item *it;
+    size_t left;
+    if (s->dead || (s->dirty & SESS_BATCHED))
+        return 0;
+    if (*n == srv->batch_cap) {
+        size_t cap = srv->batch_cap ? srv->batch_cap * 2u : 256u;
+        send_item *nb = realloc(srv->batch, cap * sizeof *nb);
+        if (nb == NULL)
+            return -1;
+        srv->batch = nb;
+        srv->batch_cap = cap;
     }
-    r = try_write(s);
-    if (r < 0) {
-        sess_close(s, "write error");
-    } else if (r == 0) {
-        if (s->state == SESS_CLOSING) {
-            sess_close(s, "flushed");
+    left = s->out.len - s->out_off;
+    if (left > s->out_peak)
+        s->out_peak = left;
+    it = &srv->batch[(*n)++];
+    it->sock = s->sock;
+    it->p = s->out.p + s->out_off;
+    it->len = s->overflow ? 0 : left; /* an overflowed queue is dropped, not sent */
+    it->ud = s;
+    it->sent = 0;
+    it->status = SEND_DONE;
+    s->dirty |= SESS_BATCHED;
+    return 0;
+}
+
+static void batch_apply(fsd_server *srv, size_t n)
+{
+    size_t i;
+    /* Book every result before anything can queue more output. */
+    for (i = 0; i < n; i++) {
+        send_item *it = &srv->batch[i];
+        session *s = it->ud;
+        s->dirty &= (unsigned char)~SESS_BATCHED;
+        s->out_off += it->sent;
+        if (s->out_off == s->out.len) {
+            s->out_off = 0;
+            buf_reset(&s->out);
+        }
+    }
+    for (i = 0; i < n; i++) {
+        send_item *it = &srv->batch[i];
+        session *s = it->ud;
+        if (s->dead)
+            continue;
+        if (s->overflow) {
+            log_warn("fsd: %s output queue full, disconnecting", s->callsign_len ? s->callsign : s->ip);
+            sess_close(s, "output overflow");
+        } else if (it->status == SEND_ERROR) {
+            sess_close(s, "write error");
+        } else if (s->out.len == s->out_off) {
+            if (s->state == SESS_CLOSING) {
+                sess_close(s, "flushed");
+            } else if (s->write_armed) {
+                s->write_armed = 0;
+                update_events(s);
+            }
+        } else if (it->status == SEND_FULL) {
+            if (!s->write_armed) {
+                s->write_armed = 1;
+                update_events(s);
+            }
         } else if (s->write_armed) {
+            /* Everything went; what is queued now arrived from a close
+             * above and waits in the lazy list. */
             s->write_armed = 0;
             update_events(s);
         }
-    } else if (!s->write_armed) {
-        s->write_armed = 1;
-        update_events(s);
     }
 }
 
@@ -284,11 +350,13 @@ void fsd_server_flush(fsd_server *srv)
      * until quiet (bounded: each pass only adds sessions not yet flushed). */
     for (rounds = 0; (srv->dirty || lazy_due) && rounds < 8; rounds++) {
         session *list = srv->dirty;
+        size_t n = 0;
         srv->dirty = NULL;
         for (s = list; s; s = next) {
             next = s->urgent_next;
             s->dirty &= (unsigned char)~SESS_URGENT;
-            flush_session(s);
+            if (batch_add(srv, &n, s) != 0)
+                mark_dirty(s);
         }
         if (lazy_due) {
             list = srv->lazy;
@@ -298,9 +366,12 @@ void fsd_server_flush(fsd_server *srv)
             for (s = list; s; s = next) {
                 next = s->flush_next;
                 s->dirty &= (unsigned char)~SESS_LAZY;
-                flush_session(s);
+                if (batch_add(srv, &n, s) != 0)
+                    mark_dirty(s);
             }
         }
+        sendpool_run(srv->sp, srv->batch, n);
+        batch_apply(srv, n);
     }
     for (pp = &srv->graveyard; *pp;) {
         s = *pp;
@@ -905,6 +976,20 @@ fsd_server *fsd_server_start(const fsd_config *cfg, loop *l, workers *w, int *bo
         return NULL;
     }
     log_info("fsd: range index uses %s", registry_kernel(srv->reg));
+    {
+        int nw = cfg->write_threads;
+        if (nw < 0) {
+            unsigned cpus = thread_cpu_count();
+            nw = cpus > 8u ? 7 : (int)cpus - 1;
+        }
+        srv->sp = sendpool_start((unsigned)nw);
+        if (srv->sp == NULL) {
+            fsd_server_stop(srv);
+            return NULL;
+        }
+        sendpool_set_min_batch(srv->sp, cfg->write_batch_min);
+        log_info("fsd: %u write threads", sendpool_helpers(srv->sp));
+    }
     for (i = 0; i < cfg->n_listen && i < 8; i++) {
         int port = 0;
         sock_t ls = sock_listen(cfg->listen_addrs[i], LISTEN_BACKLOG, &port);
@@ -987,6 +1072,8 @@ void fsd_server_stop(fsd_server *srv)
     registry_free(srv->reg);
     addr_table_free(srv->addrs);
     buf_free(&srv->scratch);
+    sendpool_stop(srv->sp);
+    free(srv->batch);
     free(srv->rbuf);
     free(srv);
 }

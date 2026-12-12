@@ -873,6 +873,9 @@ static void prefetch(const void *p)
 #endif
 }
 
+#define PF_FAR 8u  /* hits ahead to load the session */
+#define PF_NEAR 4u /* hits ahead to load the end of its output queue */
+
 static void scan_cell(const query *qy, const cell *c)
 {
     registry *r = qy->r;
@@ -883,9 +886,19 @@ static void scan_cell(const query *qy, const cell *c)
         size_t k = r->scan(c->v, c->cap, off, n, &qy->q, qy->need, hits), i;
         for (i = 0; i < k; i++) {
             slot_hot *h = &hot[REF_SLOT(hits[i])];
-            /* The session is about to be written to; start loading it. */
-            if (i + 4u < k)
-                prefetch(hot[REF_SLOT(hits[i + 4u])].s);
+            /* The visitor appends to the session's output queue: load the
+             * session eight hits ahead, and four ahead (by then the session
+             * has arrived) the end of its queue. Each is a cache miss
+             * otherwise, and in busy airspace they are most of the cost. */
+            if (i + PF_FAR < k)
+                prefetch(hot[REF_SLOT(hits[i + PF_FAR])].s);
+            if (i + PF_NEAR < k) {
+                const session *t = hot[REF_SLOT(hits[i + PF_NEAR])].s;
+                if (t->out.p != NULL) {
+                    prefetch(t->out.p + t->out.len);
+                    prefetch(t->out.p + t->out.len + 64);
+                }
+            }
             if (h->stamp == qy->cur)
                 continue; /* the sender, or already reached through another centre */
             h->stamp = qy->cur;

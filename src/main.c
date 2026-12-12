@@ -46,6 +46,9 @@ static void usage(FILE *out)
           "  --fsd-flush-ms N         relayed positions and broadcasts wait up to N ms to share a\n"
           "                           write per client; 0 writes at once (default 10; env\n"
           "                           OPENFSD_FSD_FLUSH_MS)\n"
+          "  --fsd-write-threads N    threads that share socket writes with the event loop\n"
+          "                           (default: one per CPU beyond the first, at most 7;\n"
+          "                           0 = the loop writes alone; env OPENFSD_FSD_WRITE_THREADS)\n"
           "  --log-level LVL   debug|info|warn|error (default info)\n"
           "  --version, --help\n"
           "\n"
@@ -151,6 +154,7 @@ int main(int argc, char **argv)
     const char *fsd_max_per_ip = env_or("OPENFSD_FSD_MAX_PER_IP", "");
     const char *fsd_logins = env_or("OPENFSD_FSD_LOGINS_PER_MIN", "");
     const char *fsd_flush = env_or("OPENFSD_FSD_FLUSH_MS", "");
+    const char *fsd_writers = env_or("OPENFSD_FSD_WRITE_THREADS", "");
     int lim;
     int n_workers = 4, i, rc = 1;
     loop *l = NULL;
@@ -196,6 +200,9 @@ int main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--fsd-flush-ms") == 0) {
             fsd_flush = val;
+            i++;
+        } else if (val && strcmp(arg, "--fsd-write-threads") == 0) {
+            fsd_writers = val;
             i++;
         } else if (val && strcmp(arg, "--db") == 0) {
             db_path = val;
@@ -273,6 +280,13 @@ int main(int argc, char **argv)
             goto out;
         }
         fc.flush_ms = lim;
+    }
+    if (fsd_writers[0]) {
+        if (slice_to_int(slice_cstr(fsd_writers), 0, 63, &lim) != 0) {
+            log_error("bad FSD write thread count: %s", fsd_writers);
+            goto out;
+        }
+        fc.write_threads = lim;
     }
     fc.listen_addrs[0] = fsd_addr;
     fc.n_listen = 1;

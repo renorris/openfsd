@@ -32,6 +32,10 @@ typedef struct {
     const char *server_version;  /* sent in $DI, e.g. "openfsd" */
     size_t out_limit;            /* bytes queued per client before it is dropped */
     int flush_ms;                /* broadcasts wait up to this long to share a write; 0 = none */
+    /* Threads that share the loop thread's socket writes at each flush.
+     * -1 = one per processor beyond the first, at most 7; 0 = none. */
+    int write_threads;
+    size_t write_batch_min;      /* fewest writes in a flush worth sharing (tests use 1) */
     int login_timeout_ms;        /* time to send $ID + #AA/#AP and finish auth */
     int idle_timeout_ms;         /* disconnect after this long with no input */
     double pilot_range_nm;       /* visibility range assumed for pilots */

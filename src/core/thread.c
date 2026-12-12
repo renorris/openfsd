@@ -1,3 +1,8 @@
+/* macOS hides _SC_NPROCESSORS_ONLN under strict POSIX. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+
 #include "core/thread.h"
 
 #include <stdlib.h>
@@ -45,9 +50,18 @@ void mutex_unlock(mutex_t *m) { LeaveCriticalSection(m); }
 void cond_init(cond_t *c) { InitializeConditionVariable(c); }
 void cond_destroy(cond_t *c) { (void)c; }
 void cond_wait(cond_t *c, mutex_t *m) { SleepConditionVariableCS(c, m, INFINITE); }
+void cond_signal(cond_t *c) { WakeConditionVariable(c); }
 void cond_broadcast(cond_t *c) { WakeAllConditionVariable(c); }
 
+unsigned thread_cpu_count(void)
+{
+    DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+    return n ? (unsigned)n : 1u;
+}
+
 #else
+
+#include <unistd.h>
 
 static void *thread_trampoline(void *p)
 {
@@ -79,6 +93,17 @@ void mutex_unlock(mutex_t *m) { pthread_mutex_unlock(m); }
 void cond_init(cond_t *c) { pthread_cond_init(c, NULL); }
 void cond_destroy(cond_t *c) { pthread_cond_destroy(c); }
 void cond_wait(cond_t *c, mutex_t *m) { pthread_cond_wait(c, m); }
+void cond_signal(cond_t *c) { pthread_cond_signal(c); }
 void cond_broadcast(cond_t *c) { pthread_cond_broadcast(c); }
+
+unsigned thread_cpu_count(void)
+{
+#ifdef _SC_NPROCESSORS_ONLN
+    long n = sysconf(_SC_NPROCESSORS_ONLN);
+    return n > 0 ? (unsigned)n : 1u;
+#else
+    return 1u;
+#endif
+}
 
 #endif

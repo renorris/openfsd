@@ -25,7 +25,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/core/` | slices, buffers, JSON, logging, threads (POSIX/Win32) | libc only |
 | `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
 | `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG | `core/` |
-| `src/net/` | event loop backends, sockets, timers, worker pool | `core/` |
+| `src/net/` | event loop backends, sockets, timers, worker pool, fork-join write pool | `core/` |
 | `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
 | `src/db/` | SQLite access, schema, migrations | `core/ crypto/`, `third_party/sqlite` |
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
@@ -44,8 +44,15 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
   `strcpy`/`sprintf`/`strcat`/`gets`. `snprintf` only for logs.
 - Parse numbers with `slice_to_*`, not `atoi`/`strtod` (locale and error handling).
 - No `abort()`/`assert()` on input-dependent paths; return an error. `assert` is fine for internal invariants.
-- One event-loop thread owns all session and registry state. Worker threads touch only their job struct
-  and hand results back through the loop's wakeup queue. No locks around the registry.
+- One event-loop thread owns all session and registry state and the event loop. Worker threads touch
+  only their job struct and hand results back through the loop's wakeup queue. No locks around the
+  registry.
+- The one exception is socket writes (`src/net/sendpool.c`), and it is fork-join: inside a flush the
+  loop thread hands write threads disjoint `send_item`s (socket, pointer, length), sends its own share,
+  and waits for all of them before it touches any session again. Nothing else runs while they are out.
+  Write threads read only the queued bytes and write only the item's result; the loop thread books the
+  results, then closes or re-arms sessions (a close broadcasts, which grows other queues). Each session
+  is in a batch at most once, so its bytes keep their order. Never give write threads anything else.
 - A slow client must never block the loop: sends append to a bounded per-client output buffer, and
   overflow disconnects that client.
 - Log with `log_*`; no `printf` outside `main.c` and tests.
