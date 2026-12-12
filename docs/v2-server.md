@@ -108,6 +108,11 @@ its password. Ratings, suspensions and bans are checked as for any login. There 
 or revoke device keys yet (revoking: change the password). `openfsd link` uses this
 ([link](link.md)).
 
+**Server queries.** `QUERY` to `SERVER` kinds `IP` and `CAPS` are answered by the v2 server itself,
+as the FSD server answers `$CQ…:SERVER:IP` and `CAPS`: the session's address, and
+`ATCINFO=1:SECPOS=1:MODELDESC=1:ICAOEQ=1`. `ATC` answers `Y` for a controller rated S1 or above
+who staffs a facility or has not sent its first position yet, like the FSD server.
+
 ## How traffic flows
 
 - Each sender's own client filters its aircraft's motion. The server tells each pilot, through
