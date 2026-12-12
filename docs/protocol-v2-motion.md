@@ -78,8 +78,9 @@ The pilot rating that FSD's `@` carries is not motion state. The server already 
 
 ## Time
 
-Network time is a millisecond clock that the transport keeps in step between the server and every client
-([transport](protocol-v2-transport.md)). It wraps every 2³² ms, about 49.7 days. Implementations order times only by
+Network time is the server's clock as the transport's time sync estimates it
+([network time](protocol-v2-transport.md#network-time-time_request-time_response)), in milliseconds:
+`floor(server_us / 1000)` mod 2³². A client computes it from its own clock plus the estimated offset. It wraps every 2³² ms, about 49.7 days. Implementations order times only by
 `diff(a, b)`, never with `<`, so the wrap is harmless as long as compared times are less than 24.8 days apart.
 
 - `t0` is the time of the simulator frame the state describes. It is not the time the state was sent.
@@ -303,6 +304,9 @@ merge field by field into the tighter one:
    - A lost older state is forgotten: a newer one has replaced it.
    - Records whose outcome is still unknown sit in a bounded ring; a record pushed out of a full ring counts as
      lost. (`v2_lsr` in `src/v2/state.c`.)
+   - The identifier `v2_lsr` keys on only has to rise with every datagram. The transport reports exactly one
+     acked or lost per queued datagram ([datagrams](protocol-v2-transport.md#datagrams)), so the datagram's cookie
+     serves, assigned in increasing order. A datagram dropped before it was sent counts as lost.
 2. **Deltas only against acknowledged states.** A delta record names its baseline by `seq` (1–255 back) and is coded
    against `model(baseline, t0)`.
    - A sender deltas only against an acknowledged state that is still in its last 8.
@@ -399,7 +403,8 @@ record  = handle:varint  hdr:u8  seq:u16  [back:u8 if DELTA]  t0:zz  (full | del
 - A full record without the block leaves the receiver's last discrete state for that aircraft as it was. A sender
   includes the block in every full record unless it knows the receiver holds the current discrete state.
 
-The longest possible record is 90 bytes.
+The longest possible record is 90 bytes. A body fits in one datagram (at most 1167 bytes), so a sender packs as
+many records as fit and starts another datagram for the rest.
 
 ### Examples
 

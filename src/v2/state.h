@@ -157,7 +157,10 @@ typedef struct {
 } v2_lsr_rec;
 
 /* Caller-provided storage: one entry per aircraft slot and a ring of the
- * (packet, slot, seq) records sent and not yet resolved. When the ring is
+ * (packet, slot, seq) records sent and not yet resolved. "Packet" is any
+ * identifier that rises with every datagram sent and that the transport's
+ * acked/lost report names again: the transport's datagram cookie, assigned
+ * in increasing order, serves. When the ring is
  * full the oldest record is forgotten as if its packet were lost. */
 typedef struct {
     v2_lsr_entry *ent;
