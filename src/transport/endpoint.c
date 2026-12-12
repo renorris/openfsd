@@ -168,6 +168,37 @@ static void tab_remove(tp_endpoint *ep, tp_conn **tab, key_fn kf, tp_conn *c)
     tab[i] = NULL;
 }
 
+/* Keep the tables at most half full: double both (rehashing) before a new
+ * connection would pass that. They start small, so a server sized for a
+ * million connections does not touch (with transparent huge pages,
+ * dirty) tens of megabytes for its first few. 0 ok, -1 out of memory. */
+static int tab_fit(tp_endpoint *ep)
+{
+    tp_conn **oc = ep->cid_tab, **oe = ep->eph_tab, **nc, **ne;
+    size_t ocap = ep->tab_cap, ncap = ocap * 2u, i;
+    if ((ep->nconns + 1u) * 2u <= ocap)
+        return 0;
+    nc = calloc(ncap, sizeof *nc);
+    ne = calloc(ncap, sizeof *ne);
+    if (nc == NULL || ne == NULL) {
+        free(nc);
+        free(ne);
+        return -1;
+    }
+    ep->cid_tab = nc;
+    ep->eph_tab = ne;
+    ep->tab_cap = ncap;
+    for (i = 0; i < ocap; i++) {
+        if (oc[i] != NULL)
+            tab_insert(ep, nc, key_cid, oc[i]);
+        if (oe[i] != NULL)
+            tab_insert(ep, ne, key_eph, oe[i]);
+    }
+    free(oc);
+    free(oe);
+    return 0;
+}
+
 static tp_conn *find_cid(const tp_endpoint *ep, uint64_t cid)
 {
     size_t i = home(ep, cid);
@@ -490,8 +521,8 @@ tp_endpoint *tp_endpoint_new(const tp_config *cfg, uint64_t now)
     if (ep == NULL)
         return NULL;
     ep->cfg = *cfg;
-    while (cap < 2u * cfg->max_conns + 2u)
-        cap *= 2u;
+    while (cap < 2u * cfg->max_conns + 2u && cap < 1024u)
+        cap *= 2u; /* tab_fit grows them */
     ep->tab_cap = cap;
     ep->cid_tab = calloc(cap, sizeof *ep->cid_tab);
     ep->eph_tab = calloc(cap, sizeof *ep->eph_tab);
@@ -645,7 +676,7 @@ tp_conn *tp_endpoint_connect(tp_endpoint *ep, uint64_t now, const tp_peer *serve
 {
     tp_conn *c;
     if (ep == NULL || servers == NULL || nservers == 0 || nservers > 64 || hello_len > TP_MAX_HELLO ||
-        resume_len > TP_MAX_RESUME || ep->nconns >= ep->cfg.max_conns)
+        resume_len > TP_MAX_RESUME || ep->nconns >= ep->cfg.max_conns || tab_fit(ep) != 0)
         return NULL;
     if (now > ep->now)
         ep->now = now;
@@ -797,7 +828,7 @@ static void server_initial(tp_endpoint *ep, uint64_t now, const tp_addr *from, c
         ep->st.rx_replayed++;
         return;
     }
-    if (ep->nconns >= ep->cfg.max_conns || ep->nhalf >= ep->cfg.max_half_open) {
+    if (ep->nconns >= ep->cfg.max_conns || ep->nhalf >= ep->cfg.max_half_open || tab_fit(ep) != 0) {
         ep->st.rx_refused++;
         return;
     }

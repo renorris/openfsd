@@ -1282,6 +1282,49 @@ static void test_limits(void)
 
 /* ---- many clients, random plaintext ------------------------------------------------------------------ */
 
+/* The connection tables start small and grow (rehashing) as connections come. */
+static void test_table_growth(void)
+{
+    sim s;
+    tp_config cfg;
+    tp_endpoint *ep;
+    tp_peer peer;
+    tp_endpoint_stats st;
+    tp_conn **c;
+    app a;
+    int i, n = 1500, ok = 1;
+    T_CASE("connection tables grow past their first size");
+    sim_init(&s, 141);
+    memset(&a, 0, sizeof a);
+    tp_config_default(&cfg);
+    key_from(&cfg.static_key, 3);
+    cfg.max_conns = 100000;
+    cfg.random = sim_random_cb;
+    cfg.random_ud = &s;
+    cfg.on_event = on_event;
+    cfg.ud = &a;
+    ep = tp_endpoint_new(&cfg, s.now);
+    T_ASSERT(ep != NULL);
+    memset(&peer, 0, sizeof peer);
+    peer.addr = sim_addr4(10, 9, 0, 1, 4000);
+    key_from(&cfg.static_key, 4);
+    memcpy(peer.pub, cfg.static_key.pub, 32);
+    c = calloc((size_t)n, sizeof *c);
+    T_ASSERT(c != NULL);
+    for (i = 0; i < n; i++) {
+        c[i] = tp_endpoint_connect(ep, s.now, &peer, 1, NULL, 0, NULL, 0, NULL);
+        ok &= c[i] != NULL;
+    }
+    T_ASSERT(ok);
+    tp_endpoint_get_stats(ep, &st);
+    T_EQ_INT((long long)st.conns, n);
+    for (i = 0; i < n; i += 2)
+        tp_conn_close(c[i], 0, "bye");
+    tp_endpoint_free(ep);
+    free(c);
+    sim_free(&s);
+}
+
 static void test_many_clients(void)
 {
     sim s;
@@ -1570,6 +1613,7 @@ void suite_transport(void)
     test_close();
     test_version();
     test_limits();
+    test_table_growth();
     test_many_clients();
     test_random_frames();
     test_packet_build_mt();
