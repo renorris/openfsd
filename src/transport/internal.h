@@ -146,7 +146,7 @@ struct tp_conn {
     uint64_t last_rx, last_tx, last_probe;
 
     /* bookkeeping */
-    uint64_t deadline;
+    uint64_t deadline; /* when the timer is due; its heap key may be earlier (moved later lazily) */
     size_t heap_idx;
     tp_conn *rnext, *rprev;
     int in_ready;
@@ -323,7 +323,8 @@ struct tp_endpoint {
     tp_conn **cid_tab, **eph_tab;
     size_t tab_cap;
     size_t nconns, nhalf;
-    tp_heap_ent *heap; /* timers: deadlines stored inline so sifting touches no connection */
+    tp_heap_ent *heap; /* timers: keys stored inline so sifting touches no connection; a key is
+                          never later than its connection's deadline */
     size_t nheap, heap_cap;
     tp_conn *ready_head, *ready_tail;
     tp_conn *graveyard;

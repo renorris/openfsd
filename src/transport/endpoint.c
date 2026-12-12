@@ -301,13 +301,15 @@ static void heap_set(tp_endpoint *ep, tp_conn *c, uint64_t d)
         return;
     }
     if (c->heap_idx != NOT_IN_HEAP) {
-        uint64_t old = c->deadline;
+        /* Earlier: move the entry up now. Later (most updates: a packet
+         * arrived, the idle deadline moved on): leave the entry's earlier
+         * key; tp_endpoint_on_timeout re-keys it when it comes up, so a
+         * connection pays one sift per expiry instead of one per packet. */
         c->deadline = d;
-        ep->heap[c->heap_idx].deadline = d;
-        if (d < old)
+        if (d < ep->heap[c->heap_idx].deadline) {
+            ep->heap[c->heap_idx].deadline = d;
             sift_up(ep, c->heap_idx);
-        else if (d > old)
-            sift_down(ep, c->heap_idx);
+        }
         return;
     }
     if (ep->nheap == ep->heap_cap) {
@@ -1189,6 +1191,11 @@ void tp_endpoint_on_timeout(tp_endpoint *ep, uint64_t now)
     cookie_rotate(ep, now);
     while (ep->nheap && ep->heap[0].deadline <= now) {
         c = ep->heap[0].c;
+        if (c->deadline > now) { /* moved later since it was keyed */
+            ep->heap[0].deadline = c->deadline;
+            sift_down(ep, 0);
+            continue;
+        }
         heap_remove(ep, c);
         c->tnext = batch;
         batch = c;
