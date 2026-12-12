@@ -49,8 +49,8 @@ copies identical through the group's Raft log (`src/cluster/replstore.c`, `rsm.c
   database, serialized, sent in chunks) and then the log.
 - Transactions spanning several calls are not atomic across the group: each write is its own
   entry. Nothing in openfsd relies on that except `openfsd migrate`, which loads into a
-  single-server SQLite file; start a group from such a file's contents by migrating into one
-  member before it founds the group (see clustering).
+  single-server SQLite file. A group cannot be founded from such a file today: a member's
+  `store.db` is removed and rebuilt from the snapshot and the log at every start.
 - Backups (`--backup-dir`) copy the member's local copy; any voter's copy is the whole
   database.
 
