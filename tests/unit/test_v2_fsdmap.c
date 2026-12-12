@@ -434,6 +434,11 @@ static void test_positions(void)
     T_EQ_INT(to_v2(NULL, "@N:N7938C:1200:1:nan:-73:1000:120:0"), V2_FSD_MALFORMED);
     T_EQ_INT(to_v2(NULL, "@N:n7938c:1200:1:40:-73:1000:120:0"), V2_FSD_MALFORMED);   /* callsign */
     T_EQ_INT(to_v2(NULL, "@N:N7938C:1200:1:40:-73:1000:120:99999999999"), V2_FSD_MALFORMED);
+    T_EQ_INT(to_v2(NULL, "@N:N7938C:1200:1:99999999999999.9999999:-73:1000:120:0"), V2_FSD_MALFORMED);
+    T_EQ_INT(to_v2(NULL, "@N:N7938C:1200:1:40.:-73:1000:120:0"), V2_FSD_MALFORMED);
+    T_EQ_INT(to_v2(NULL, "@N:N7938C:1200:1:.5:-73:1000:120:0"), V2_FSD_MALFORMED);
+    T_EQ_INT(to_v2(NULL, "@N:N7938C:1200:1:+40.5:-73:1000:120:0"), V2_FSD_POSITION);
+    T_EQ_INT(g_res.pos.lat_e7, 405000000);
     T_EQ_INT(to_v2(NULL, "^DAL1151:40.6:-73.7:16.81:8.10:12582828:0.0015:0.0001:0.0005:0.0001:0.0000"),
              V2_FSD_MALFORMED);
     T_EQ_INT(to_v2(NULL, "%EWR_P_APP:28550:7:150:4:40.67317:-74.18533"), V2_FSD_MALFORMED); /* facility */
@@ -704,6 +709,25 @@ static void test_render(void)
             snprintf(want, sizeof want, "$ERserver:N7938C:%s::m\r\n", codes[i].want);
             T_EQ_MEM(out.p, out.len, want);
         }
+    }
+
+    /* a v2 message too long for one FSD line has no FSD form */
+    {
+        static char big[4096];
+        memset(big, 'x', sizeof big);
+        v2_msg_init(&m, V2_MSG_TEXT);
+        m.u.text.from = v2fx_session("N172SP");
+        m.u.text.to.kind = V2_DEST_ALL;
+        m.u.text.text = slice_make(big, sizeof big);
+        buf_reset(&out);
+        T_EQ_INT(v2_fsd_from_v2(&g_map, &m, &out), V2_FSD_MALFORMED);
+        T_EQ_INT(out.len, 0);
+        m.u.text.text = slice_make(big, FSD_MAX_LINE - 12); /* "#TMN172SP:*:" is 12 */
+        T_EQ_INT(v2_fsd_from_v2(&g_map, &m, &out), 1);
+        T_EQ_INT(out.len, FSD_MAX_LINE + 2);
+        m.u.text.text = slice_make(big, FSD_MAX_LINE - 11);
+        buf_reset(&out);
+        T_EQ_INT(v2_fsd_from_v2(&g_map, &m, &out), V2_FSD_MALFORMED);
     }
 
     /* KILL with no reason, handle unbind of an ATC */

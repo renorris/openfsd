@@ -73,6 +73,8 @@ static int dec_fixed(slice s, unsigned scale, int64_t lim, int64_t *out)
     if (i < s.n && s.p[i] == '.') {
         for (i++; i < s.n && is_digit(s.p[i]); i++, fd++) {
             if (frac < scale) {
+                if (v > 100000000000000LL)
+                    return -1;
                 v = v * 10 + (s.p[i] - '0');
                 frac++;
             } else if (fd == scale) {
@@ -1667,8 +1669,12 @@ int v2_fsd_from_v2(v2_fsdmap *m, const v2_msg *msg, buf *out)
     r.err = 0;
     rc = render(&r, msg);
     if (rc == 1) {
+        /* v2 strings may be longer than an FSD line allows (a 4096-byte TEXT
+         * plus its header): such a message has no FSD form. */
+        if (!out->err && out->len - start > FSD_MAX_LINE)
+            rc = V2_FSD_MALFORMED;
         r_s(&r, "\r\n");
-        if (out->err)
+        if (rc == 1 && out->err)
             rc = V2_FSD_NOSPACE;
     }
     if (rc != 1)
