@@ -935,6 +935,58 @@ static void test_link_restart(int lose_state)
 }
 
 
+/* A controller's frequency, facility and range (its ATC_CONFIG) must survive a
+ * server restart: the restarted server knows the session again (resumed or
+ * logged in anew) but not its configuration, and the controller keeps sending
+ * the same `%`, which the link would otherwise not send on again. */
+static void test_link_restart_atc(int lose_state)
+{
+    lh h;
+    lt *a, *c;
+    size_t mark;
+    int i;
+    T_CASE(lose_state ? "link: a controller's frequency after a server restart that loses sessions"
+                      : "link: a controller's frequency after a server restart (resume)");
+    lh_init(&h, 18u + (unsigned)lose_state);
+    a = lh_link(&h, 0);
+    c = lh_link(&h, 0);
+    lt_login(a, "$IDDLH1:SERVER:de1e:vPilot:3:8:1003:12345", "#APDLH1:SERVER:1003:pw:1:101:16:Pilot A");
+    lt_login(c, "$IDEDDF_APP:SERVER:de1e:VRC:3:8:1005:12345", "#AAEDDF_APP:SERVER:Ctl C:1005:pw:5:100");
+    lh_run(&h, 3 * SEC);
+    for (i = 0; i < 2; i++) {
+        pilot_at(a, "DLH1", 50.0, 8.0, 3000, 01200);
+        lt_send(c, "%%EDDF_APP:20000:5:150:5:50.0300000:8.5700000:0");
+        lh_run(&h, 5 * SEC);
+    }
+    T_ASSERT(lt_count(a, 0, "%EDDF_APP:20000:5:150:") >= 1);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.v = NULL;
+    lh_run(&h, 3 * SEC);
+    if (lose_state) {
+        store_close(h.db);
+        h.db = lh_store();
+        h.cfg.db = h.db;
+        h.unix_ms += 86400000LL;
+    }
+    lh_server(&h);
+    for (i = 0; i < 4; i++) { /* the reconnects */
+        pilot_at(a, "DLH1", 50.0, 8.0, 3000, 01200);
+        lt_send(c, "%%EDDF_APP:20000:5:150:5:50.0300000:8.5700000:0");
+        lh_run(&h, 5 * SEC);
+    }
+    T_ASSERT(lnk_online(a->l) && lnk_online(c->l));
+    mark = a->rx.len;
+    for (i = 0; i < 4; i++) {
+        pilot_at(a, "DLH1", 50.0, 8.0, 3000, 01200);
+        lt_send(c, "%%EDDF_APP:20000:5:150:5:50.0300000:8.5700000:0");
+        lh_run(&h, 5 * SEC);
+    }
+    T_ASSERT(lt_count(a, mark, "%EDDF_APP:20000:5:150:") >= 3);
+    T_EQ_INT(lt_count(a, mark, "%EDDF_APP:99998:"), 0);
+    lh_free(&h);
+}
+
 /* ---- the resume state (part of a restart of the link) ---------------------------------------- */
 
 static void test_resume_file(void)
@@ -1968,6 +2020,8 @@ void suite_link(void)
     test_link_search_kill();
     test_link_restart(0);
     test_link_restart(1);
+    test_link_restart_atc(0);
+    test_link_restart_atc(1);
     test_resume_file();
     test_client_resume();
     test_link_resume();

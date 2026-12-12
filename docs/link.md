@@ -102,7 +102,9 @@ without a new `#AP`; whoever is not back within 5 s gets the `#DP`.
 server in the join link), the client stays connected to the link and notices nothing but a pause.
 Positions keep the truth current; text and other lines wait (up to 256 KB) and go out once the
 session and the others in view are back, about 5 s after reconnecting. The link resumes the same
-session (same id) with the server's resume token; if that is refused it logs in again.
+session (same id) with the server's resume token; if that is refused it logs in again. A
+controller's frequencies, facility and range go to the server again at once, since a restarted
+server does not have them, and the client's `%` repeats them unchanged.
 
 ## When the client goes away
 

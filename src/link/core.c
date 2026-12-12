@@ -1174,6 +1174,16 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
             l->reconnecting = 0;
             l->sweep_at = net_ms(l) + SWEEP_MS;
             log_info("link: %s %s", l->callsign, ev->resumed ? "resumed" : "logged in again");
+            /* A restarted server knows the session again but not the
+             * controller's frequencies, facility and range; the client keeps
+             * sending the same `%`, so send them on again now. */
+            if (l->have_atc_sent) {
+                v2_msg m;
+                v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+                m.u.atc_config = l->atc_sent;
+                if (send_msg(l, &m) != 0)
+                    l->have_atc_sent = 0; /* sent with the next `%` */
+            }
             /* What the client sent meanwhile goes once the others are back
              * too (after a server restart they resume one by one, or log in
              * again with new ids and are bound again). */
