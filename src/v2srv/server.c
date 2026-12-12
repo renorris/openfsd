@@ -6,9 +6,10 @@
 #include <time.h>
 
 #include "core/log.h"
-#include "core/thread.h"
 #include "crypto/crypto.h"
 #include "v2srv/internal.h"
+/* after internal.h: winsock2.h (net/) must come before windows.h */
+#include "core/thread.h"
 
 #define LOGIN_TOKENS_PER_MS (1.0 / 6000.0) /* 10 per minute */
 #define TOKEN_REFRESH_MS 60000
