@@ -136,6 +136,12 @@ typedef struct {
      * its controller configuration. 1 and *out, or 0. */
     int (*remote_atc)(void *ud, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq,
                       uint32_t *freq_khz);
+    /* The same session's role (V2_ROLE_*) and rating. 1, or 0 if unknown. */
+    int (*remote_info)(void *ud, uint64_t id, uint8_t *role, uint8_t *rating);
+    /* DEVICE_KEY_REGISTER with the keys kept elsewhere (the core's store):
+     * the proof is checked here; done gets a V2_EC_* code. */
+    void (*devkey_put)(void *ud, int cid, const uint8_t pub[32], const char *name, void (*done)(void *ctx, int rc),
+                       void *ctx);
     /* LABEL_SEARCH: local candidates are found here (sorted, nearest
      * first); the hook adds the rest and answers with v2srv_label_result. */
     void (*search)(void *ud, uint64_t session, uint32_t query_id, const char *label, uint8_t max,
@@ -287,6 +293,13 @@ int v2srv_has_session(v2srv *v, uint64_t id);
 /* The session resumed on another edge: close it here quietly, keeping its
  * sectors and plan for it (its connection here is dead). 0, or -1. */
 int v2srv_moved(v2srv *v, uint64_t id);
+/* Device keys, for a core that checks and keeps them for its edges (see
+ * src/v2srv/devkey.c). check: 0 and *res if sig is pub's signature over the
+ * handshake hash and pub is registered to cid, else -1. store: registers pub
+ * for cid; a V2_EC_* code. Both block on the store: call from a worker. */
+int v2srv_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t hash[64], const uint8_t sig[64],
+                       fsd_auth_result *res);
+int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *name, long long now_s);
 int v2srv_draining(const v2srv *v);
 
 #endif

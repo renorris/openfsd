@@ -289,10 +289,14 @@ static void on_query(v2s_sess *s, v2_msg *m)
                                                    (t->facility > 0 || (t->nfreq == 0 && t->range_nm == 0))
                                                ? "Y"
                                                : "N");
-            if (t == NULL && v->cfg.hooks.remote_atc != NULL) {
-                uint8_t fac = 0, nf = 0;
+            if (t == NULL && v->cfg.hooks.remote_info != NULL && v->cfg.hooks.remote_atc != NULL) {
+                /* A controller on another edge: the same rule, from what
+                 * this edge sees of it. */
+                uint8_t role = 0, rating = 0, fac = 0, nf = 0;
                 uint32_t rng = 0, fr[V2_MAX_FREQS];
-                if (v->cfg.hooks.remote_atc(v->cfg.hooks.ud, q->target, &fac, &rng, &nf, fr) && fac > 0)
+                if (v->cfg.hooks.remote_info(v->cfg.hooks.ud, q->target, &role, &rating) && role == V2_ROLE_ATC &&
+                    rating >= FSD_RATING_S1 &&
+                    (!v->cfg.hooks.remote_atc(v->cfg.hooks.ud, q->target, &fac, &rng, &nf, fr) || fac > 0))
                     r.u.query.argv[0] = slice_cstr("Y");
             }
             if (t != NULL || !v2s_is_fsd(v, q->target)) {

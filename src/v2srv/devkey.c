@@ -89,30 +89,37 @@ typedef struct {
     int rc;
 } reg_job;
 
-static void reg_run(v2s_job *vj)
+int v2srv_devkey_check(store *db, int cid, const uint8_t pub[32], const uint8_t hash[64], const uint8_t sig[64],
+                       fsd_auth_result *res)
 {
-    reg_job *r = (reg_job *)vj;
+    return v2s_devkey_check(db, cid, pub, hash, sig, res);
+}
+
+int v2srv_devkey_store(store *db, int cid, const uint8_t pub[32], const char *name, long long now_s)
+{
     char key[DEVKEY_ROW_MAX], val[DEVKEY_ROW_MAX];
     store_user u;
     size_t n;
-    r->rc = V2_EC_INTERNAL;
-    if (r->db == NULL || row_key(key, sizeof key, r->cid, r->pub) == 0)
-        return;
-    if (store_user_get(r->db, r->cid, &u) != 0) {
-        r->rc = V2_EC_AUTH_FAILED; /* not an account of this server's store (e.g. an external auth backend) */
-        return;
-    }
+    if (db == NULL || row_key(key, sizeof key, cid, pub) == 0)
+        return V2_EC_INTERNAL;
+    if (store_user_get(db, cid, &u) != 0)
+        return V2_EC_AUTH_FAILED; /* not an account of this server's store (e.g. an external auth backend) */
     n = v2s_putu(val, sizeof val, 0, (unsigned long long)(u.token_epoch > 0 ? u.token_epoch : 0), 10);
     val[n++] = ' ';
-    n = v2s_putu(val, sizeof val, n, (unsigned long long)(r->now_s > 0 ? r->now_s : 0), 10);
+    n = v2s_putu(val, sizeof val, n, (unsigned long long)(now_s > 0 ? now_s : 0), 10);
     val[n++] = ' ';
-    v2s_strcpy(val + n, sizeof val - n, r->name);
-    r->rc = store_config_set(r->db, key, val) == 0 ? V2_EC_OK : V2_EC_UNAVAILABLE;
+    v2s_strcpy(val + n, sizeof val - n, name);
+    return store_config_set(db, key, val) == 0 ? V2_EC_OK : V2_EC_UNAVAILABLE;
 }
 
-static void reg_done(v2s_job *vj)
+static void reg_run(v2s_job *vj)
 {
     reg_job *r = (reg_job *)vj;
+    r->rc = v2srv_devkey_store(r->db, r->cid, r->pub, r->name, r->now_s);
+}
+
+static void reg_finish(reg_job *r)
+{
     v2s_sess *s = v2s_find(r->j.v, r->session);
     if (s != NULL && v2s_online(s)) {
         v2_msg m;
@@ -124,6 +131,16 @@ static void reg_done(v2s_job *vj)
             log_info("v2: %s (cid %d) registered a device key", s->label, s->cid);
     }
     free(r);
+}
+
+static void reg_done(v2s_job *vj) { reg_finish((reg_job *)vj); }
+
+/* The keys are kept elsewhere (an edge: the core has the store). */
+static void reg_hook_done(void *ctx, int rc)
+{
+    reg_job *r = ctx;
+    r->rc = rc;
+    reg_finish(r);
 }
 
 static void reg_answer(v2s_sess *s, uint8_t code, slice key)
@@ -175,5 +192,10 @@ void v2s_devkey_register(v2s_sess *s, const v2_msg *m)
     }
     r->name[n] = '\0';
     r->now_s = v2s_unix_ms(v) / 1000;
+    if (v->cfg.hooks.devkey_put != NULL) {
+        r->j.v = v;
+        v->cfg.hooks.devkey_put(v->cfg.hooks.ud, r->cid, r->pub, r->name, reg_hook_done, r);
+        return;
+    }
     v2s_submit(v, &r->j);
 }
