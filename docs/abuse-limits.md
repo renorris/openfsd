@@ -1,0 +1,174 @@
+# Abuse limits
+
+Every limit openfsd puts on network input: what it bounds, its default, the flag that changes
+it (most are compile-time constants), where the code enforces it, and what happens past it.
+The last section lists the inputs that are **not** limited yet.
+
+Paths are `file:function`. "const" means a constant in that file with no flag. Limits taken
+per address count IPv6 addresses per /64.
+
+## Plaintext FSD (TCP, default `127.0.0.1:6809`)
+
+| Limit | Default | Flag / constant | Enforced at | Past the limit |
+|---|---|---|---|---|
+| Connections in total | 1024 | `--fsd-max-clients` (`OPENFSD_FSD_MAX_CLIENTS`, 0 = none) | `src/fsd/server.c:on_accept` | `$ER` "Server full", closed; `openfsd_fsd_refused_total{reason="full"}` |
+| Connections per address | 16 | `--fsd-max-per-ip` (`OPENFSD_FSD_MAX_PER_IP`, 0 = none) | `src/fsd/server.c:on_accept` | `$ER`, closed; `openfsd_fsd_refused_total{reason="per_ip"}` |
+| Addresses tracked | 2 × max clients + 1024 (65536 without a limit) | derived | `src/fsd/limits.c:addr_lookup` | "Server full" when no idle entry can be reused |
+| Login attempts per address | 10 a minute, burst 10; a successful login gives its attempt back | `--fsd-logins-per-min` (`OPENFSD_FSD_LOGINS_PER_MIN`, 0 = none) | `src/fsd/server.c:handle_add` → `src/fsd/limits.c:addr_login_take` | `$ER`, closed; `openfsd_fsd_login_failures_total{reason="rate_limited"}` |
+| Password checks at once | 8; the rest wait (one per connection) | const `auth_concurrency` (`src/fsd/server.c:fsd_config_defaults`) | `src/fsd/server.c:auth_pump` | waits |
+| New logins while overloaded | refused | `--overload-shed`, `--overload-*` thresholds ([operations](operations.md#load-shedding)) | `src/fsd/server.c:handle_add` | `$ER` 12 "Server busy"; `openfsd_fsd_login_failures_total{reason="overloaded"}` |
+| Login must finish within | 15 s | const `login_timeout_ms` | `src/fsd/server.c:fsd_server_tick` | closed "login timeout" |
+| Idle connection | 300 s | const `idle_timeout_ms` | `src/fsd/server.c:fsd_server_tick` | closed "idle timeout" |
+| Input bytes per client | 16 KiB/s, burst 128 KiB | const `in_rate`, `in_burst` | `src/fsd/server.c:on_readable` | reading pauses until the budget refills (no counter) |
+| Line length | 4096 bytes | const `FSD_MAX_LINE` (`src/proto/fsd.h`) | `src/proto/fsd.c:fsd_next_line`, `src/fsd/server.c:process_lines` | `$ER` "Line too long", closed |
+| Unfinished line buffered | 16 KiB | const `IN_LIMIT` (`src/fsd/server.c`) | `src/fsd/server.c:on_readable` | `$ER` "Line too long", closed |
+| Fields per packet | 48 kept | const `FSD_MAX_FIELDS` | `src/proto/fsd.c:fsd_parse` | further fields ignored; too few is a syntax `$ER` |
+| Callsign, real name, password | 10, 95 (truncated), under 512 bytes | const | `src/fsd/server.c:handle_add` | `$ER` "Callsign invalid" / "Invalid CID/password" |
+| Flight plan | one line (4096 bytes); one plan per session, replaced | via `FSD_MAX_LINE` | `src/fsd/handle_atc.c:store_plan` | — |
+| Weather lookups | 8 per client, 32 in total | const `METAR_MAX_PER_CLIENT`, `METAR_MAX_TOTAL` | `src/fsd/handle.c:handle_metar` | `$ER` "no weather profile" |
+| Output queued per client | 512 KiB | const `out_limit` | `src/fsd/server.c:sess_append_slow` | disconnected "output overflow"; `openfsd_fsd_output_overflows_total` |
+| Output queued in total | 256 MiB | `--overload-backlog-mb` | `src/ops/health.c` | not ready, logins shed |
+
+## v2 transport (UDP, default port 6810)
+
+| Limit | Default | Flag / constant | Enforced at | Past the limit |
+|---|---|---|---|---|
+| Datagram size | 1200 bytes | const `V2_MAX_PACKET` (`src/v2/packet.h`) | `src/transport/endpoint.c:tp_endpoint_receive` | dropped |
+| INITIAL size, token | exactly 1200; token ≤ 64 | const `V2_INITIAL_SIZE`, `V2_MAX_TOKEN` | `src/v2/packet.c:v2_parse_header` | dropped |
+| Address check before any key work | a cookie bound to the address, secret rotated every 60 s | const `cookie_rotate_us` | `src/transport/endpoint.c:server_initial` | RETRY (smaller than the INITIAL, so no amplification) |
+| Handshakes per address | 10/s, burst 20 | const `handshake_rate`; `--v2-logins-per-min 0` lifts it (load tests only) | `src/transport/endpoint.c:rate_ok` | dropped (counted by the transport, not exported) |
+| Handshakes in total | 500/s per handshake thread | `--v2-handshakes-per-s` (`OPENFSD_V2_HANDSHAKES_PER_S`, 0 = none) | `src/transport/endpoint.c:global_rate_ok` | dropped, the client retries; `openfsd_v2_handshakes_shed_total` |
+| Handshakes waiting for key work | 128 per handshake thread | const | `src/transport/endpoint.c:server_initial` | dropped; `openfsd_v2_handshakes_shed_total` |
+| Receive backlog | new handshakes paused for 200 ms when receive queues fill | const `BUSY_*` (`src/transport/driver.c`) | `src/transport/driver.c:rx_pressure` | INITIALs dropped; `openfsd_v2_receive_overload_total` |
+| Half-open connections | 1024 | const `max_half_open` | `src/transport/endpoint.c:server_initial` | dropped |
+| Connections | 1,048,576 | const (`src/v2srv/server.c:v2srv_start`) | `src/transport/endpoint.c:server_initial` | dropped |
+| Handshake payload, resume blob | 600, 128 bytes | const `TP_MAX_HELLO`, `TP_MAX_RESUME` | `src/transport/endpoint.c:tp_hs_job_run` | connection killed |
+| Handshake must finish within; idle | 5 s; 10 s | const | `src/transport/conn.c:conn_on_timer` | closed |
+| One reliable message | 16384 bytes | const `TP_MAX_MESSAGE` | `src/transport/conn.c:msg_feed` | closed "message too large" |
+| Reliable bytes ahead of delivery | 32 KiB, 64 out-of-order ranges | const `TP_STREAM_WINDOW`, `TP_RECV_RANGES` | `src/transport/conn.c:process_payload` | closed (beyond the window) or packet dropped (too fragmented) |
+| Reliable bytes queued to send | 256 KiB per connection | const `stream_send_max` | `src/transport/conn.c:tp_conn_send_message` | the session is closed "send buffer full" |
+| Sending on an unvalidated new path | 3 × the bytes received | const | `src/transport/conn.c:amp_blocked` | sending waits |
+| Kernel receive buffer | 16 MiB per socket asked for (capped by `net.core.rmem_max`) | const `V2SRV_RCVBUF` | `src/v2srv/server.c:v2srv_start` | kernel drops; `openfsd_v2_receive_kernel_drops_total` |
+
+## v2 server (`src/v2srv/`)
+
+| Limit | Default | Flag / constant | Enforced at | Past the limit |
+|---|---|---|---|---|
+| Logins per address (resumes included) | 10 a minute, burst 10 | `--v2-logins-per-min` (`OPENFSD_V2_LOGINS_PER_MIN`, 0 = none) | `src/v2srv/server.c:login_rate_ok` | refused, closed; `openfsd_v2_login_failures_total` |
+| Login must finish within | 15 s | const `login_timeout_ms` | `src/v2srv/server.c:housekeep` | closed |
+| Password | 1–2047 bytes (device login exactly 96) | const | `src/v2srv/server.c:v2s_login` | AUTH_FAILED |
+| Resume token | ≤ 96 bytes, single use per node, valid 120 s after the drop | const `V2S_TOKEN_MAX`, `resume_lifetime_s` | `src/v2srv/server.c:token_check` | RESUME_EXPIRED; `openfsd_v2_resume_failures_total` |
+| Message size | 8192 bytes | const `V2_MSG_MAX` (`src/v2/msg.h`) | `src/v2srv/route.c:v2s_on_message` | refused, a strike |
+| String fields | text 4096, route 2048, remarks 1024, ATIS/notice 1024, aircraft 64, label 2–10, sector 32 bytes | const tables in `src/v2/msg.c` | decoder | refused (syntax), a strike |
+| Messages per session | 20/s, burst 100 | const `MSG_RATE_PER_S`, `MSG_BURST` | `src/v2srv/route.c:v2s_on_message` | RATE_LIMITED, a strike; `openfsd_v2_rate_limited_total` |
+| Label searches; label changes | 1/s, burst 5; one per 5 s | const `SEARCH_*`, `LABEL_SET_MIN_MS` | `src/v2srv/route.c` | RATE_LIMITED |
+| Strikes before disconnect | 50 (one forgiven per second) | const `BAD_LIMIT` | `src/v2srv/route.c:strike` | closed `RATE_LIMITED`; `openfsd_v2_abuse_disconnects_total` |
+| Before login | only CLIENT_INFO and LOGIN | — | `src/v2srv/route.c:v2s_on_message` | other messages are strikes |
+| STATE records | at most the rate the receivers demand (60 Hz ceiling), burst 2; 255 per datagram; time and position plausibility | const `V2_CEILING_MAX_MHZ`, `V2_STATE_MAX_RECORDS`, `V2_T0_*`, `V2_JUMP_*` | `src/v2/filter.c:v2_validate` ← `src/v2srv/snap.c:v2s_on_state` | record dropped; `openfsd_v2_states_rejected_total`; repeated → closed |
+| Weather lookups | 8 per session, 32 in total | const `V2S_METAR_PER_SESSION`, `V2S_METAR_TOTAL` | `src/v2srv/route.c:on_metar_request` | NO_WEATHER |
+| Sectors per session | 4 | const `V2S_MAX_SECTORS` | `src/v2srv/sector.c:v2s_sector_claim` | DENIED |
+| Device keys registered per session | 4 | const `DEVKEY_PER_SESSION` | `src/v2srv/devkey.c:v2s_devkey_register` | RATE_LIMITED |
+
+## Peer to peer (`src/v2srv/p2p.c`)
+
+| Limit | Default | Flag / constant | Enforced at | Past the limit |
+|---|---|---|---|---|
+| P2P at all | on | `--p2p on\|off` | `src/v2srv/p2p.c` | refused; `openfsd_v2_p2p_refused_total` |
+| Peering range | 5 nm (0.5–50); revoked beyond 120% | `--p2p-range-nm`; const `RANGE_HYST_PCT` | `src/v2srv/p2p.c:pair_ok_new` | no ticket / revoked |
+| Direct peers per pilot | 8 (1–16) | `--p2p-peers`; hard cap `V2S_P2P_MAX_PEERS` | `src/v2srv/p2p.c:issue` | no ticket |
+| Ticket lifetime | 300 s, renewed with under 60 s left | const `p2p_ticket_s`, `RENEW_LEFT_S` | `src/v2srv/p2p.c` | expires |
+| New tickets per session per pass | 4 | const `NEW_PER_PASS` | `src/v2srv/p2p.c` | next pass |
+| Ticket requests | 2/s, burst 8 | const | `src/v2srv/p2p.c:on_ticket_request` | RATE_LIMITED |
+| Rendezvous reports | one per 5 s, burst 3; 3 public addresses kept | const `V2S_P2P_MAX_LOCAL` | `src/v2srv/p2p.c:on_rendezvous` | RATE_LIMITED |
+| Spot-check samples | one per 2 s, burst 4 | const `SAMPLE_PER_S`, `SAMPLE_BURST` | `src/v2srv/p2p.c:on_sample` | dropped |
+| Blocks | 1/s, burst 5; 256 per session | const `V2S_P2P_MAX_BLOCKS` | `src/v2srv/p2p.c:on_block` | RATE_LIMITED |
+| Good standing for tickets | fewer than 5 strikes | const `BAD_LIMIT` (p2p.c) | `src/v2srv/p2p.c` | no tickets |
+
+All P2P messages also count against the 20 messages per second above.
+
+## HTTP and web (`src/http/http.c`, `src/web/`)
+
+None of these has a flag; the defaults are in `src/http/http.c:http_config_defaults` and
+`src/web/internal.h`.
+
+| Limit | Default | Enforced at | Past the limit |
+|---|---|---|---|
+| Request line and headers | 16 KiB | `src/http/http.c:dispatch` | `431`, closed |
+| Headers | 64 | `src/http/http.c:parse_head` | `400`, closed |
+| Body | 1 MiB, `Content-Length` only | `src/http/http.c:dispatch` | `413` / `411`, closed |
+| Connections in total | 1024 (at most half the descriptor limit) | `src/http/http.c:on_accept` | closed unread |
+| Connections per address | 64; a `--trusted-proxy` address is exempt | `src/http/http.c:on_accept` | closed unread |
+| Whole request within | 10 s | `src/http/http.c:http_tick` | closed |
+| Idle keep-alive, client not reading | 30 s | `src/http/http.c:http_tick` | closed |
+| Handler answer within | 60 s | `src/http/http.c:http_tick` | closed |
+| Output per connection; live stream backlog | 32 MiB; 1 MiB | `src/http/http.c:http_stream_write` | closed |
+| Password attempts (web and API login, `/api/v1/fsd-jwt`, password change) | 10 per address, refilled at 10 a minute | `src/web/web.c:rate_allow_key` | `429` |
+| Password checks in flight from the web | 16 | `src/web/web.c:start_password_job` | `503` |
+| Live stream subscribers | 256, 8 per address | `src/web/data.c` | `503` |
+| API tokens per user | 50 | `src/web/api.c` | refused |
+| Client address for limits | the peer; `X-Forwarded-For` only from `--trusted-proxy` | `src/web/web.c:client_key` | — |
+| `/metrics` | loopback only, or `--metrics-token` | `src/web/ops.c:metrics_allowed` | `403` / `401` |
+
+## Cluster (`src/cluster/`)
+
+| Limit | Default | Constant | Enforced at | Past the limit |
+|---|---|---|---|---|
+| Who may connect | keys of members listed in the directory (and `--peers`) | — | `src/cluster/group.c:on_accept` | refused after the handshake |
+| Connections, half-open, handshakes per address | 256, 64, 50/s burst 100 | `src/cluster/group.c:group_start` | transport | dropped |
+| One cluster message | 17 MiB reassembled per connection | `CNET_MAX_MSG` (`src/cluster/cnet.h`) | `src/cluster/cnet.c:cnet_rx_feed` | closed |
+| Raft entry, entries per append, snapshot chunk, message | 4 MiB, 4096, 1 MiB, 16 MiB | `RAFT_MAX_*` (`src/cluster/raft.h`) | `src/cluster/raft_wire.c:raft_msg_decode` | dropped |
+| Appends in flight per follower; pending reads | 256; 4096 | `RAFT_MAX_INFLIGHT`, `RAFT_MAX_PENDING_READS` | `src/cluster/raft.c` | busy |
+| Members | 16 per configuration | `RAFT_MAX_MEMBERS` | `src/cluster/raft.c` | refused |
+
+## Link (`openfsd link`, `src/link/`)
+
+| Limit | Default | Enforced at | Past the limit |
+|---|---|---|---|
+| Listen address | loopback only (`--listen`) | `src/link/link.c:loopback_addr` | refuses to start |
+| FSD clients | one at a time | `src/link/link.c:on_listener` | `$ER` "one client at a time" |
+| Input, line, lines held while connecting, output | 16 KiB, 4096, 256 KiB, 1 MiB | `src/link/core.c:lnk_client_input`, `src/link/link.c:to_client` | `$ER` "Line too long" / client dropped |
+
+## Gaps
+
+Inputs that are not limited, or only loosely, at the time of writing:
+
+1. **v2 password checks are not throttled like FSD's.** `src/v2srv/server.c:v2s_login` sends
+   every LOGIN's password check straight to the shared worker pool; the `auth_concurrency`
+   setting (8) is not used, overload shedding applies to FSD logins only, and the worker queue
+   has no bound. The per-address login limit (10 a minute) and the total handshake rate
+   (500/s per handshake thread) are what hold it back. Someone with many addresses (an IPv6
+   /48 is 65536 /64s) can queue password checks faster than the workers finish them, which
+   also delays FSD logins and database work on the same pool. The `openfsd_worker_queue_depth`
+   gauge and `--overload-queue` show it.
+2. **No cap on v2 sessions, in total or per address.** `max_sessions` is 0 and has no flag.
+   One account on one address can open a session every 6 s with no ceiling; FSD stops at 16
+   per address and 1024 in total.
+3. **Database writes from logged-in v2 users.** Filing or amending a flight plan
+   (`src/v2srv/sector.c:v2s_fp_store`) and claiming a sector each queue a store write (a Raft
+   write in a cluster). Only the 20 messages per second per session bound them.
+4. **Rows per account.** Device keys are limited per session (4), not per account, so new
+   logins can add about 40 a minute per address. Web logins add a session row per success.
+5. **FSD has no message-count limit.** Only the 16 KiB/s input budget applies. A text message
+   to a frequency or a position goes to everyone in range, so one client can send up to
+   16 KiB/s to each of them. Slow receivers are dropped at their 512 KiB output limit. v2 has
+   the same fan-out, at 20 messages per second of up to 4 KiB each.
+6. **Cluster handshakes have no total rate.** The cluster port limits handshakes per address
+   (50/s) and checks the address with a cookie, but the key work runs on the group's own
+   thread, and an unknown key is refused only after it. Many real addresses could slow
+   heartbeats. A total rate, as on the v2 port, would let two addresses lock members out
+   instead, so it was not added: keep the cluster port reachable from the members only (a
+   firewall or a private network).
+7. **HTTP bodies are buffered before routing.** Any request may carry up to 1 MiB, held until
+   the request is complete (at most 10 s): about 1 GiB at 1024 connections. Behind a
+   `--trusted-proxy` there is no per-address connection limit; the proxy must apply one.
+8. **Some drops are not exported.** The transport counts handshakes refused per address,
+   refusals at the half-open and connection limits, bad cookies and dropped stateless
+   replies, but `/metrics` exports only the total-rate and overload drops
+   (`openfsd_v2_handshakes_shed_total`). Pauses of the FSD input budget have no counter.
+   Per-connection loss and round-trip time are not exported either. Refused v2 logins are
+   counted (`openfsd_v2_login_failures_total`) but not logged, so their addresses are unknown;
+   FSD per-address refusals are logged only at `--log-level debug`.
+
+Note for operators: v2 resumes spend the per-address login allowance like logins, and a
+successful one gives nothing back. More than 10 reconnects a minute from one NAT address are
+refused, resumes included; raise `--v2-logins-per-min` for events behind shared NAT.

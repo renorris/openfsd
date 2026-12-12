@@ -1,0 +1,179 @@
+# promtool test rules tests/ops/openfsd-alerts.test.yml
+# Unit tests for deploy/prometheus/openfsd-alerts.yml: the alerts whose
+# expressions combine series fire when they should and stay quiet otherwise.
+rule_files:
+  - ../../deploy/prometheus/openfsd-alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  # Not ready fires after 1 minute; draining (a shutdown) does not.
+  - interval: 15s
+    input_series:
+      - series: 'openfsd_ready{instance="a",job="openfsd"}'
+        values: '0x8'
+      - series: 'openfsd_draining{instance="a",job="openfsd"}'
+        values: '0x8'
+      - series: 'openfsd_ready{instance="b",job="openfsd"}'
+        values: '0x8'
+      - series: 'openfsd_draining{instance="b",job="openfsd"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: OpenfsdNotReady
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: OpenfsdNotReady
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: a, job: openfsd }
+            exp_annotations:
+              summary: "openfsd on a is not ready"
+              description: "/readyz has answered 503 for 1 minute while not draining. Its reasons field says why."
+              runbook: "docs/runbook.md#openfsdnotready"
+
+  # Stale backup: the last one is 15 h old (a); none since a start 16 h ago (b);
+  # none since a start 2 h ago (c, quiet); a recent one (d, quiet).
+  - interval: 1h
+    input_series:
+      - series: 'openfsd_backup_last_success_timestamp_seconds{instance="a",job="openfsd"}'
+        values: '3600x20'
+      - series: 'process_start_time_seconds{instance="a",job="openfsd"}'
+        values: '0x20'
+      - series: 'openfsd_backup_last_success_timestamp_seconds{instance="b",job="openfsd"}'
+        values: '0x20'
+      - series: 'process_start_time_seconds{instance="b",job="openfsd"}'
+        values: '0x20'
+      - series: 'openfsd_backup_last_success_timestamp_seconds{instance="c",job="openfsd"}'
+        values: '0x20'
+      - series: 'process_start_time_seconds{instance="c",job="openfsd"}'
+        values: '50400x20'
+      - series: 'openfsd_backup_last_success_timestamp_seconds{instance="d",job="openfsd"}'
+        values: '0+3600x20'
+      - series: 'process_start_time_seconds{instance="d",job="openfsd"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 16h
+        alertname: OpenfsdBackupStale
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: a, job: openfsd }
+            exp_annotations:
+              summary: "no successful backup on a for over 13 hours"
+              description: "The newest backup is older than two backup intervals (or none succeeded since the process started 13 hours ago)."
+              runbook: "docs/runbook.md#openfsdbackupstale"
+          - exp_labels: { severity: warning, instance: b, job: openfsd }
+            exp_annotations:
+              summary: "no successful backup on b for over 13 hours"
+              description: "The newest backup is older than two backup intervals (or none succeeded since the process started 13 hours ago)."
+              runbook: "docs/runbook.md#openfsdbackupstale"
+
+  # Cluster: no leader for 15 s, read-only for 30 s.
+  - interval: 5s
+    input_series:
+      - series: 'openfsd_cluster_leader{instance="n1",job="openfsd"}'
+        values: '2 2 0 0 0 0 0 0 0 0 0 0'
+      - series: 'openfsd_cluster_writable{instance="n1",job="openfsd"}'
+        values: '1 1 0 0 0 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 15s
+        alertname: OpenfsdClusterNoLeader
+        exp_alerts: []
+      - eval_time: 45s
+        alertname: OpenfsdClusterNoLeader
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: n1, job: openfsd }
+            exp_annotations:
+              summary: "cluster member n1 knows no leader"
+              description: "An election normally ends within 1-2 s. Without a leader the member is read-only."
+              runbook: "docs/runbook.md#openfsdclusternoleader"
+      - eval_time: 55s
+        alertname: OpenfsdClusterReadOnly
+        exp_alerts:
+          - exp_labels: { severity: critical, instance: n1, job: openfsd }
+            exp_annotations:
+              summary: "cluster member n1 is read-only (no quorum)"
+              description: "No leader with a majority is reachable: new logins, sector claims, API writes and settings changes are refused on this member."
+              runbook: "docs/runbook.md#openfsdclusterreadonly"
+
+  # P2P: 30 tickets, 10 directions direct -> 5/6 relayed; 30 tickets with 50
+  # direct directions is fine; 5 tickets all relayed is too few to matter.
+  - interval: 5m
+    input_series:
+      - series: 'openfsd_v2_p2p_tickets{instance="a",job="openfsd"}'
+        values: '30x8'
+      - series: 'openfsd_v2_p2p_direct{instance="a",job="openfsd"}'
+        values: '10x8'
+      - series: 'openfsd_v2_p2p_tickets{instance="b",job="openfsd"}'
+        values: '30x8'
+      - series: 'openfsd_v2_p2p_direct{instance="b",job="openfsd"}'
+        values: '50x8'
+      - series: 'openfsd_v2_p2p_tickets{instance="c",job="openfsd"}'
+        values: '5x8'
+      - series: 'openfsd_v2_p2p_direct{instance="c",job="openfsd"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: OpenfsdV2P2PMostlyRelayed
+        exp_alerts:
+          - exp_labels: { severity: info, instance: a, job: openfsd }
+            exp_annotations:
+              summary: "83.33% of P2P directions on a are relayed"
+              description: "Most ticketed peer pairs fall back to the server relay. Expected behind symmetric NAT; the server carries their traffic."
+              runbook: "docs/runbook.md#openfsdv2p2pmostlyrelayed"
+
+  # FSD connection limit: 950 of 1000 fires; 950 with no limit (0) does not.
+  - interval: 1m
+    input_series:
+      - series: 'openfsd_fsd_connections{instance="a",job="openfsd"}'
+        values: '950x8'
+      - series: 'openfsd_fsd_max_connections{instance="a",job="openfsd"}'
+        values: '1000x8'
+      - series: 'openfsd_fsd_connections{instance="b",job="openfsd"}'
+        values: '950x8'
+      - series: 'openfsd_fsd_max_connections{instance="b",job="openfsd"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: OpenfsdFsdConnectionsNearLimit
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: a, job: openfsd }
+            exp_annotations:
+              summary: "openfsd on a is at 95% of --fsd-max-clients"
+              description: "New FSD connections are refused once the limit is reached."
+              runbook: "docs/runbook.md#openfsdfsdconnectionsnearlimit"
+
+  # Resume failures: 1/s refused against 0.1/s accepted fires; the same
+  # failures against 10/s accepted do not.
+  - interval: 1m
+    input_series:
+      - series: 'openfsd_v2_resume_failures_total{instance="a",job="openfsd"}'
+        values: '0+60x40'
+      - series: 'openfsd_v2_resumes_total{instance="a",job="openfsd"}'
+        values: '0+6x40'
+      - series: 'openfsd_v2_resume_failures_total{instance="b",job="openfsd"}'
+        values: '0+60x40'
+      - series: 'openfsd_v2_resumes_total{instance="b",job="openfsd"}'
+        values: '0+600x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: OpenfsdV2ResumeFailures
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: a, job: openfsd }
+            exp_annotations:
+              summary: "most v2 resumes are refused on a"
+              description: "More than half of the resume tokens presented in 15 minutes were refused (expired, replayed or not verifiable). After a key change or a long outage this is expected."
+              runbook: "docs/runbook.md#openfsdv2resumefailures"
+
+  # Restarts: three new start times in 30 minutes.
+  - interval: 5m
+    input_series:
+      - series: 'process_start_time_seconds{instance="a",job="openfsd"}'
+        values: '100 100 400 700 1000 1000 1000'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: OpenfsdRestarting
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: a, job: openfsd }
+            exp_annotations:
+              summary: "openfsd on a restarted 3 times in 30 minutes"
+              description: "The supervisor keeps restarting the process (crash loop, watchdog kills or OOM)."
+              runbook: "docs/runbook.md#openfsdrestarting"

@@ -162,6 +162,50 @@ Suggested alerts: `openfsd_ready == 0` for 1 min; `openfsd_overloaded == 1`;
 `rate(openfsd_v2_receive_kernel_drops_total[5m]) > 0` together with
 `openfsd_v2_tick_max_seconds > 0.03` or `openfsd_v2_interest_pass_seconds > 0.5` (the pass is
 spread over the ticks: the box is near its limit, see [capacity](v2-server.md#capacity)).
+These and more are ready to load in `deploy/prometheus/openfsd-alerts.yml` (below).
+
+### Monitoring files
+
+| File | What it is |
+|---|---|
+| `deploy/prometheus/openfsd-alerts.yml` | Prometheus alerting rules: availability, overload, store, backups, cluster, v2, P2P, HTTP. Each alert's `runbook` annotation names its section in the [runbook](runbook.md). |
+| `deploy/grafana/openfsd.json` | Grafana dashboard (import it; pick the Prometheus data source, then the job and instances): clients, traffic, v2 handshakes, tick and interest times, loop and store health, P2P, cluster, backups. |
+| `tests/ops/openfsd-alerts.test.yml` | `promtool test rules` unit tests for the alerts that combine series. |
+| `tests/ops/check-metrics.sh` | Scrapes a running server and fails if a metric the rules or the dashboard use is not served. |
+
+```yaml
+# prometheus.yml
+rule_files: [/etc/prometheus/openfsd-alerts.yml]
+scrape_configs:
+  - job_name: openfsd        # OpenfsdDown matches up{job="openfsd"}
+    ...
+```
+
+Some series exist only when their feature is on, and the alerts and panels on them stay
+empty otherwise:
+
+| Series | Needs |
+|---|---|
+| `openfsd_v2_*` | the v2 listener (on by default; absent with `--v2-listen off`) |
+| `openfsd_backup*` | `--backup-dir` (SQLite store or cluster member) |
+| `openfsd_cluster_*` | cluster mode (`--cluster-id` ...) |
+| `openfsd_cluster_replication_lag`, `openfsd_cluster_member_last_ack_seconds` | the member that is leader at the time |
+
+Every name the rules and dashboard use was checked against real scrapes: a single server with
+`--v2-listen` and `--backup-dir` serves all but `openfsd_cluster_*`, and a one-member cluster
+(`--cluster-id ops --node-id 1 --peers 1@127.0.0.1:17100#KEY --cluster-bootstrap`, plus
+`--backup-dir`) serves all of them:
+
+```sh
+tests/ops/check-metrics.sh http://127.0.0.1:8000/metrics                  # cluster member, all features
+tests/ops/check-metrics.sh --allow-missing openfsd_cluster_ http://127.0.0.1:8000/metrics
+OPENFSD_METRICS_TOKEN=... tests/ops/check-metrics.sh https://fsd.example.org/metrics
+promtool check rules deploy/prometheus/openfsd-alerts.yml
+promtool test rules tests/ops/openfsd-alerts.test.yml
+```
+
+Loss and round-trip time per v2 connection are not exported yet, so no alert or panel covers
+them; the server-side drops (kernel receive drops, handshakes shed, rate-limited messages) are.
 
 ## Supervision
 
