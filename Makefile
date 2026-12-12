@@ -7,7 +7,8 @@
 #   make poll       unit tests on the portable poll() event loop (what Windows runs)
 #   make bench      ranging and broadcast benchmark (BENCH_ARGS="pilots controllers event%")
 #   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
-#   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds])
+#   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds],
+#                         or server/client on two machines)
 #   make windows    cross-compile openfsd.exe with mingw-w64
 #   make motion-replay   build the v2 motion replay tool (tools/motion-replay.c)
 #   make motion-check    replay the synthetic corpus and assert the motion acceptance rule
