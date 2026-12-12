@@ -619,6 +619,11 @@ static void auth_done(job *j)
     if (s->dead || s->state != SESS_AUTH)
         return;
 
+    if (!res.ok && res.unavailable) {
+        srv->st.login_fail_credentials++;
+        sess_fail(s, FSD_ERR_SERVER_FULL, "Logins are paused (server cluster read-only); try again shortly");
+        return;
+    }
     if (!res.ok) {
         srv->st.login_fail_credentials++;
         sess_fail(s, FSD_ERR_INVALID_LOGON, "Invalid CID/password");

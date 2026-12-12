@@ -341,15 +341,19 @@ void auth_fsd_callback(void *ctx, int cid, const char *secret, size_t secret_len
             return;
         /* Unlike main, re-read the account: a token minted before a
          * suspension or demotion must not outlive it. */
-        if (store_user_get(a->d, cid, &u) != 0 || u.token_epoch != c.epoch)
+        if (store_user_get(a->d, cid, &u) != 0 || u.token_epoch != c.epoch) {
+            out->unavailable = store_unavailable(a->d) != NULL;
             return;
+        }
         out->ok = 1;
         out->max_rating = u.network_rating < c.network_rating ? u.network_rating : c.network_rating;
         fill_name(out, &u);
         return;
     }
-    if (auth_check_password(a, cid, cred, &u) != 0)
+    if (auth_check_password(a, cid, cred, &u) != 0) {
+        out->unavailable = store_unavailable(a->d) != NULL;
         return;
+    }
     out->ok = 1;
     out->max_rating = u.network_rating;
     fill_name(out, &u);

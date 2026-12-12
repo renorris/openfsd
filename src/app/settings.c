@@ -162,6 +162,28 @@ int settings_set(settings *s, const char *key, const char *value)
     return store_value_set(s, key, value);
 }
 
+void settings_reload(settings *s)
+{
+    settings_data tmp;
+    size_t i;
+    mutex_lock(&s->mu);
+    tmp = s->cur;
+    mutex_unlock(&s->mu);
+    for (i = 0; i < N_FIELDS; i++) {
+        char *v = field_mut(&tmp, i);
+        char old[2048];
+        size_t cap = fields[i].cap < sizeof old ? fields[i].cap : sizeof old;
+        memcpy(old, v, cap);
+        if (store_config_get(s->d, fields[i].key, v, fields[i].cap) != 0)
+            memcpy(v, old, cap);
+        else if (strcmp(fields[i].key, SETTINGS_KEY_JWT_SECRET) == 0 && strlen(v) < SETTINGS_JWT_SECRET_MIN)
+            memcpy(v, old, cap);
+    }
+    mutex_lock(&s->mu);
+    s->cur = tmp;
+    mutex_unlock(&s->mu);
+}
+
 int settings_rotate_secret(settings *s)
 {
     char secret[65];

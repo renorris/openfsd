@@ -39,6 +39,10 @@ typedef struct {
     /* Loop thread, on entering (1) and leaving (0) overload when shed is on. */
     void (*on_overload)(void *ctx, int overloaded);
     void *overload_ctx;
+    /* Loop thread, cheap: a clustered node's group state. 1 ready; 0 not,
+     * with the reason in why. NULL = not clustered. */
+    int (*cluster_ready)(void *ctx, char *why, size_t cap);
+    void *cluster_ctx;
 } health_config;
 
 void health_config_defaults(health_config *c);

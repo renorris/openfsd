@@ -12,6 +12,8 @@
 
 typedef struct {
     int ok;               /* 1 if credentials are valid */
+    int unavailable;      /* not ok because the account store cannot answer now (a cluster without
+                             a majority is read-only): the client is told to retry later */
     int max_rating;       /* highest network rating the account holds */
     char first_name[64];
     char last_name[64];

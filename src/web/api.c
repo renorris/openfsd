@@ -17,6 +17,8 @@ static void api_finish(wreq *q)
         fsd_disconnect_cid(q->w->dep.fsd, q->disconnect_cid, q->str2[0] ? q->str2 : "Account changed");
     if (q->status >= 200 && q->status < 300)
         respond_api_ok(q->r, q->status, q->out.len ? &q->out : NULL);
+    else if ((q->status == 0 || q->status == 500) && store_unavailable(q->w->dep.d))
+        respond_api_error(q->r, 503, store_unavailable(q->w->dep.d)); /* a cluster without a majority */
     else
         respond_api_error(q->r, q->status ? q->status : 500, q->msg[0] ? q->msg : "internal server error");
     wreq_free(q);

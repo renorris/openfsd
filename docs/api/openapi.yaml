@@ -716,7 +716,9 @@ paths:
         shutdown; the event-loop lag over the last 5 s is above `--overload-loop-lag-ms` (500); more than
         `--overload-queue` (256) jobs wait for a worker; more than `--overload-backlog-mb` (256) MiB of
         FSD output is queued; FSD is at its connection limit. Computed from in-memory state: cheap enough
-        to poll every second. Unauthenticated. `HEAD` is supported.
+        to poll every second. Unauthenticated. `HEAD` is supported. On a node of a cluster
+        (docs/clustering.md) also not ready while the group has no leader with a majority (read-only),
+        and the response carries `cluster`.
       responses:
         "200":
           description: Ready.
@@ -1051,3 +1053,13 @@ components:
           type: array
           items: { type: string }
           description: Human-readable; empty when ready. Do not parse.
+        cluster:
+          type: object
+          description: Only on a node of a cluster (new).
+          required: [node, role, leader, term, writable]
+          properties:
+            node: { type: integer, description: This node's id. }
+            role: { type: string, enum: [voter, witness, spare] }
+            leader: { type: integer, description: The group leader's node id; 0 while none is known. }
+            term: { type: integer, description: Raft term (the fencing term while this node leads). }
+            writable: { type: boolean, description: A leader with a majority is known; false means read-only. }

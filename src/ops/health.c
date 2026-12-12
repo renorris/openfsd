@@ -220,6 +220,12 @@ void health_check(const health *h, long long now, health_report *out)
     load_reasons(h, now, out);
     if (h->load.max_connections > 0 && h->load.connections >= h->load.max_connections)
         add_reason(out, "fsd: at the connection limit (", (long long)h->load.max_connections, ")", 0, NULL);
+    if (h->cfg.cluster_ready) {
+        char why[HEALTH_REASON_MAX];
+        why[0] = '\0';
+        if (!h->cfg.cluster_ready(h->cfg.cluster_ctx, why, sizeof why))
+            add_reason(out, why[0] ? why : "cluster: not ready", 0, NULL, 0, NULL);
+    }
     out->ready = out->n_reasons == 0;
 }
 

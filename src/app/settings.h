@@ -48,5 +48,9 @@ const char *settings_field(const settings_data *d, const char *key, size_t *cap)
 int settings_set(settings *s, const char *key, const char *value);
 /* New random JWT secret: invalidates every issued token. Worker threads. */
 int settings_rotate_secret(settings *s);
+/* Re-read every key from the store (a replicated store changed them on
+ * another node). Keeps the current value of a key that cannot be read.
+ * Any thread; reads the store. */
+void settings_reload(settings *s);
 
 #endif
