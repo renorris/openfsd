@@ -7,23 +7,31 @@
 #define TP_US 1000000u
 #define TP_MSS 1200u
 
-/* ---- range sets: sorted, disjoint [s, e) of uint64, fixed capacity -------- */
+/* ---- range sets: sorted, disjoint [s, e) of uint64, at most max ---------- */
 
 typedef struct {
     uint64_t s, e;
 } tp_rng;
 
+/* Ranges kept in the struct; more go to the heap while needed (an idle
+ * connection's sets hold one range or none). */
+#define TP_RSET_INLINE 2u
+
 typedef struct {
-    tp_rng *r;
-    uint32_t n, cap;
+    tp_rng *r;      /* in, or the heap */
+    uint32_t n, cap, max;
+    tp_rng in[TP_RSET_INLINE];
 } rset;
 
-void rset_init(rset *rs, tp_rng *store, uint32_t cap);
-/* Add [s, e). -1 if it would need more than cap ranges (set unchanged). */
+/* Empty, at most max ranges (frees what the set held: also a reset). The
+ * struct must not move while the set uses its own storage. */
+void rset_init(rset *rs, uint32_t max);
+void rset_free(rset *rs);
+/* Add [s, e). -1 if it would need more than max ranges (set unchanged). */
 int rset_add(rset *rs, uint64_t s, uint64_t e);
-/* Add [s, e); on overflow merge across the smallest gaps (a superset). */
+/* Add [s, e); beyond max merge across the smallest gaps (a superset). */
 void rset_add_merge(rset *rs, uint64_t s, uint64_t e);
-/* Remove [s, e). If that would split a range and the set is full, the
+/* Remove [s, e). If that would split a range and the set is at max, the
  * range is kept whole (a superset remains). */
 void rset_remove(rset *rs, uint64_t s, uint64_t e);
 int rset_contains(const rset *rs, uint64_t x);
@@ -75,6 +83,7 @@ uint64_t cc_ready_at(tp_cc *cc, uint64_t now, uint64_t inflight);
 enum {
     CS_CLIENT_INITIAL = 1, /* client: sending INITIAL, waiting for RETRY / HANDSHAKE */
     CS_SERVER_HANDSHAKE,   /* server: sent HANDSHAKE, waiting for the first short packet */
+    CS_SERVER_PENDING,     /* server: INITIAL checked, key work out on another thread (tp_hs_job) */
     CS_ESTABLISHED,
     CS_CLOSING,            /* we closed: CLOSE sent, absorbing late packets */
     CS_DRAINING,           /* peer closed: silent until freed */
@@ -145,8 +154,9 @@ struct tp_conn {
     uint64_t last_rx, last_tx, last_probe;
 
     /* bookkeeping */
-    uint64_t deadline;
-    size_t heap_idx;
+    uint64_t deadline;          /* when the timer is due (UINT64_MAX: none) */
+    tp_conn *tw_next, *tw_prev; /* the timer wheel slot's list */
+    int in_wheel;
     tp_conn *rnext, *rprev;
     int in_ready;
     int half_open;  /* counted in the endpoint's nhalf */
@@ -199,7 +209,6 @@ struct tp_conn {
 
     tp_cc cc;
 
-    tp_rng rx_pns_store[TP_RX_RANGES];
 
     /* ---- colder ---- */
     uint64_t created;
@@ -260,9 +269,7 @@ struct tp_conn {
     /* resume token (server -> client) */
     size_t rtok_len;
 
-    /* range storage and byte arrays */
-    tp_rng sacked_store[TP_STREAM_RANGES], sretx_store[TP_STREAM_RANGES];
-    tp_rng rhave_store[TP_RECV_RANGES];
+    /* byte arrays */
     uint8_t token[V2_MAX_TOKEN];
     uint8_t resume[TP_MAX_RESUME];
     uint8_t rtok[TP_MAX_RESUME];
@@ -284,10 +291,11 @@ typedef struct {
     uint8_t b[TP_STATELESS_MAX];
 } tp_stateless;
 
-typedef struct {
-    uint64_t deadline;
-    tp_conn *c;
-} tp_heap_ent;
+/* Timer wheel: one slot per millisecond of TP_WHEEL_SLOTS (about 4 s); a
+ * deadline further out waits in its slot for the wheel to come round. */
+#define TP_WHEEL_BITS 12u
+#define TP_WHEEL_SLOTS (1u << TP_WHEEL_BITS)
+#define TP_WHEEL_US 1000u
 
 typedef struct {
     uint64_t key; /* keyed hash of the address group; 0 = empty */
@@ -295,14 +303,38 @@ typedef struct {
     uint64_t stamp;
 } tp_ipslot;
 
+/* A server handshake's key work (see transport.h), built and finished on the
+ * endpoint's thread, run anywhere. */
+struct tp_hs_job {
+    tp_conn *conn;          /* the waiting connection: endpoint thread only */
+    /* in */
+    noise_keypair static_key;
+    uint8_t epriv[32];      /* our ephemeral (the endpoint's random source) */
+    uint32_t version;
+    uint64_t scid;
+    size_t token_len, msg_len;
+    uint8_t token[V2_MAX_TOKEN];
+    uint8_t msg[V2_MAX_PACKET]; /* Noise message 1 */
+    /* out */
+    int status;             /* TPJ_* */
+    noise_handshake hs;     /* message 1 read, message 2's keys done */
+    size_t pll;
+    uint8_t pl[V2_MAX_PACKET]; /* message 1's payload */
+};
+
+enum { TPJ_OK = 0, TPJ_AUTH = 1, TPJ_MALFORMED = 2 };
+
 struct tp_endpoint {
     tp_config cfg;
     uint64_t start, now;
     tp_conn **cid_tab, **eph_tab;
     size_t tab_cap;
     size_t nconns, nhalf;
-    tp_heap_ent *heap; /* timers: deadlines stored inline so sifting touches no connection */
-    size_t nheap, heap_cap;
+    /* timers: connections by deadline millisecond, O(1) to set or move */
+    tp_conn **tw_slot;                          /* TP_WHEEL_SLOTS lists */
+    uint64_t tw_bits[TP_WHEEL_SLOTS / 64u];     /* non-empty slots */
+    uint64_t tw_cursor;                         /* first millisecond not yet passed */
+    size_t ntimers;
     tp_conn *ready_head, *ready_tail;
     tp_conn *graveyard;
     tp_stateless stl[TP_STATELESS_Q];
@@ -318,6 +350,10 @@ struct tp_endpoint {
     uint64_t *retired; /* keyed hashes of retired client ephemerals (server role) */
     size_t retired_pos;
     tp_endpoint_stats st;
+    tp_offload_fn offload;
+    void *offload_ud;
+    size_t hs_jobs, max_hs_jobs; /* out on other threads, and the bound */
+    uint64_t busy_until;
 };
 
 /* endpoint.c services used by conn.c */

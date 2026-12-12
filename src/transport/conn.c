@@ -14,6 +14,11 @@
 #define TIME_BURST 8u
 #define TIME_BURST_US 250000u
 #define PTO_MAX_SHIFT 6u
+/* The least room the PTO leaves for the variation of the round trip. More
+ * than RFC 9002's 1 ms: an acknowledgment is often a few ms later than the
+ * peer's max ACK delay (its timers run on a busy event loop), and a probe
+ * that fires just before it costs a packet each way for nothing. */
+#define PTO_GRANULARITY_US 10000u
 
 static uint64_t min64(uint64_t a, uint64_t b) { return a < b ? a : b; }
 static uint64_t max64(uint64_t a, uint64_t b) { return a > b ? a : b; }
@@ -62,7 +67,7 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
     c->largest_rx = UINT64_MAX;
     c->largest_rx_time = 0;
     c->replay_floor = 0;
-    rset_init(&c->rx_pns, c->rx_pns_store, TP_RX_RANGES);
+    rset_init(&c->rx_pns, TP_RX_RANGES);
     c->ack_pending = c->ack_immediate = 0;
     c->unacked_eliciting = 0;
     c->ack_threshold = TP_ACK_THRESHOLD_DEFAULT;
@@ -85,10 +90,10 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
 
     c->scap = c->shead = c->slen = 0;
     c->sbase = c->snext = 0;
-    rset_init(&c->sacked, c->sacked_store, TP_STREAM_RANGES);
-    rset_init(&c->sretx, c->sretx_store, TP_STREAM_RANGES);
+    rset_init(&c->sacked, TP_STREAM_RANGES);
+    rset_init(&c->sretx, TP_STREAM_RANGES);
     c->rdelivered = 0;
-    rset_init(&c->rhave, c->rhave_store, TP_RECV_RANGES);
+    rset_init(&c->rhave, TP_RECV_RANGES);
     c->mhdr_len = 0;
     c->in_body = 0;
     c->mlen = c->mhave = 0;
@@ -113,7 +118,7 @@ tp_conn *conn_new(tp_endpoint *ep, int initiator, uint64_t now)
     c->ep = ep;
     c->initiator = initiator;
     c->created = now;
-    c->heap_idx = (size_t)-1;
+    c->in_wheel = 0;
     c->deadline = UINT64_MAX;
     conn_reset_transport(c, now);
     return c;
@@ -137,6 +142,10 @@ void conn_free(tp_conn *c)
     free(c->dgrec);
     free(c->tsamp_off);
     free(c->tsamp_rtt);
+    rset_free(&c->rx_pns);
+    rset_free(&c->sacked);
+    rset_free(&c->sretx);
+    rset_free(&c->rhave);
     dgq_free_all(c);
     crypto_wipe_mem(c->tx_key, sizeof c->tx_key);
     crypto_wipe_mem(c->rx_key, sizeof c->rx_key);
@@ -147,7 +156,7 @@ void conn_free(tp_conn *c)
 
 uint64_t conn_pto(const tp_conn *c)
 {
-    uint64_t base = c->has_rtt ? c->srtt + max64(4u * c->rttvar, 1000u) : 2u * DEFAULT_RTT_US;
+    uint64_t base = c->has_rtt ? c->srtt + max64(4u * c->rttvar, PTO_GRANULARITY_US) : 2u * DEFAULT_RTT_US;
     return base + c->ep->cfg.max_ack_delay_us;
 }
 
@@ -196,7 +205,7 @@ static void sent_trim(tp_conn *c)
         c->sent_head = (c->sent_head + 1u) & (c->sent_cap - 1u);
         c->sent_n--;
     }
-    if (c->sent_n == 0 && c->sent_cap > TP_SENT_MIN * 4u) { /* give memory back after a burst */
+    if (c->sent_n == 0 && c->sent_cap > 0) { /* nothing in flight: an idle connection holds none */
         free(c->sent);
         c->sent = NULL;
         c->sent_cap = c->sent_head = 0;
@@ -422,7 +431,7 @@ int tp_conn_send_message(tp_conn *c, const void *data, size_t len)
             memmove(c->sbuf, c->sbuf + c->shead, c->slen);
         c->shead = 0;
         if (c->slen + need > c->scap) {
-            size_t ncap = c->scap ? c->scap : 4096u;
+            size_t ncap = c->scap ? c->scap : 256u;
             uint8_t *nb;
             while (ncap < c->slen + need)
                 ncap *= 2u;
@@ -457,8 +466,9 @@ static void stream_advance(tp_conn *c)
         c->snext = c->sbase;
     rset_remove(&c->sretx, 0, c->sbase);
     if (c->slen == 0) {
+        /* All acknowledged: an idle connection keeps no send buffer. */
         c->shead = 0;
-        if (c->scap > 16384u) {
+        if (c->scap > 0) {
             free(c->sbuf);
             c->sbuf = NULL;
             c->scap = 0;
@@ -1146,7 +1156,22 @@ static uint64_t keepalive_due(const tp_conn *c, uint64_t now)
      * not a few lost keepalives. */
     if (c->initiator && now > c->last_rx + cfg->keepalive_us)
         return min64(c->last_tx + cfg->keepalive_us, max64(c->last_tx, c->last_probe) + TP_PATH_PROBE_US);
+    /* The responder answers the initiator's keepalive (an eliciting
+     * TIME_REQUEST, every keepalive), and that answer is its own keepalive.
+     * Its timer runs a quarter longer, so it fires only when the
+     * initiator's keepalive went missing: due at the same moment, the two
+     * would race on a short path and cost a PING and the ACK of it. */
+    if (!c->initiator)
+        return c->last_tx + cfg->keepalive_us + cfg->keepalive_us / 4u;
     return c->last_tx + cfg->keepalive_us;
+}
+
+/* A client's TIME_REQUEST needs a packet of its own only during the burst
+ * after the handshake. Later ones ride on the next packet that goes out
+ * anyway (an ACK, data, or the keepalive, which always carries one). */
+static int time_req_due(const tp_conn *c, uint64_t now)
+{
+    return c->initiator && c->time_reqs < TIME_BURST && now >= c->time_next_req;
 }
 
 static int packet_begin(tp_conn *c, uint64_t now, tp_packet *p, int mt);
@@ -1475,8 +1500,10 @@ static int control_pending(const tp_conn *c)
 {
     if (amp_blocked(c))
         return 0;
-    return c->path_resp_pending || c->path_chal_pending || c->rtok_state == 1 || c->time_resp_pending ||
-           c->ping_pending || c->probe_pending;
+    /* A TIME_RESPONSE is not urgent: its request was eliciting, so it goes
+     * out with that ACK (within the max ACK delay), and t3 says when. */
+    return c->path_resp_pending || c->path_chal_pending || c->rtok_state == 1 || c->ping_pending ||
+           c->probe_pending;
 }
 
 int conn_wants_send(tp_conn *c, uint64_t now)
@@ -1495,7 +1522,7 @@ int conn_wants_send(tp_conn *c, uint64_t now)
             return 1;
         if (control_pending(c))
             return 1;
-        if (c->initiator && now >= c->time_next_req)
+        if (time_req_due(c, now))
             return 1;
         if (now >= keepalive_due(c, now))
             return 1;
@@ -1540,7 +1567,7 @@ uint64_t conn_deadline(tp_conn *c, uint64_t now)
         d = min64(d, c->last_eliciting_sent + (conn_pto(c) << min64(c->pto_count, PTO_MAX_SHIFT)));
     d = min64(d, keepalive_due(c, now));
     d = min64(d, c->last_rx + (c->initiator ? cfg->failover_us : cfg->idle_timeout_us));
-    if (c->initiator)
+    if (c->initiator && c->time_reqs < TIME_BURST)
         d = min64(d, c->time_next_req);
     if (c->nlive) {
         size_t i;

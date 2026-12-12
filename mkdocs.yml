@@ -15,6 +15,7 @@ nav:
   - 'operations.md'
   - 'protocol-v2-transport.md'
   - 'link.md'
+  - 'p2p.md'
   - 'adapters.md'
   - 'clustering.md'
   - 'storage.md'

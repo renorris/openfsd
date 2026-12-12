@@ -9,6 +9,9 @@
 #include "core/log.h"
 #include "crypto/crypto.h"
 #include "v2srv/internal.h"
+#include "v2srv/p2p.h"
+/* after internal.h: winsock2.h (net/) must come before windows.h */
+#include "core/thread.h"
 
 #define LOGIN_TOKENS_PER_MS (1.0 / 6000.0) /* 10 per minute */
 #define TOKEN_REFRESH_MS 60000
@@ -25,8 +28,10 @@ void v2srv_config_defaults(v2srv_config *c)
     c->network_name = "openfsd";
     c->auth_concurrency = 8;
     c->login_burst = 10;
-    c->handshakes_per_s = 500.0;
+    c->handshakes_per_s = -1.0;
     c->build_threads = -1;
+    c->hs_threads = -1;
+    c->rx_sockets = -1;
     c->tick_hz = 30;
     c->pass_ms = 1000;
     c->resume_lifetime_s = 120;
@@ -34,6 +39,10 @@ void v2srv_config_defaults(v2srv_config *c)
     c->login_timeout_ms = 15000;
     c->pilot_range_nm = 50.0;
     c->max_vis_range_nm = 1500.0;
+    c->p2p = 1;
+    c->p2p_range_nm = 5.0;
+    c->p2p_peer_cap = 8;
+    c->p2p_ticket_s = 300;
 }
 
 /* ---- clocks ----------------------------------------------------------------- */
@@ -214,6 +223,8 @@ int v2s_send(v2s_sess *s, const v2_msg *m)
                   v2_status_name(r));
         return -1;
     }
+    if (v->cfg.msg_tap)
+        v->cfg.msg_tap(v->cfg.msg_tap_ud, s->id, (const uint8_t *)v->mb.p, v->mb.len);
     before = tp_conn_stream_pending(s->conn);
     if (tp_conn_send_message(s->conn, v->mb.p, v->mb.len) != 0) {
         /* The send buffer is full: a client this far behind is gone. */
@@ -296,6 +307,7 @@ static void unlink_sess(v2srv *v, v2s_sess *s)
 
 static void sess_free(v2s_sess *s)
 {
+    v2s_p2p_sess_free(s);
     free(s->fp);
     free(s);
 }
@@ -316,6 +328,7 @@ static int finish_close(v2srv *v, v2s_sess *s)
         log_info("v2: %s (%016llx, cid %d) left: %s", s->label, (unsigned long long)s->id, s->cid,
                  s->close_why ? s->close_why : "");
         s->logged_in = 0;
+        v2s_p2p_leave(s);
         if (s->slot != WORLD_NONE)
             world_remove(v->wd, s->slot, s->unbind_reason ? s->unbind_reason : V2_UNBIND_TIMEOUT);
         s->slot = WORLD_NONE;
@@ -350,7 +363,7 @@ void v2s_close_pending(v2srv *v)
 /* ---- resume tokens --------------------------------------------------------------------- */
 
 /* The keys resume tokens are signed with (out[0]) and checked against. */
-static size_t token_keys(v2srv *v, uint8_t (*out)[32])
+size_t v2s_token_keys(v2srv *v, uint8_t (*out)[32])
 {
     size_t n = 0;
     if (v->cfg.token_keys != NULL) {
@@ -390,7 +403,7 @@ static size_t token_make(v2srv *v, const v2s_sess *s, uint8_t *out)
     n += ll;
     {
         uint8_t keys[V2S_TOKEN_KEYS][32];
-        size_t nk = token_keys(v, keys);
+        size_t nk = v2s_token_keys(v, keys);
         hmac_sha256(keys[0], sizeof keys[0], out, n, mac);
         crypto_wipe_mem(keys, sizeof keys[0] * nk);
     }
@@ -415,7 +428,7 @@ static int token_check(v2srv *v, slice t, token_info *ti)
     n = t.n - TOKEN_MAC_LEN;
     {
         uint8_t keys[V2S_TOKEN_KEYS][32];
-        size_t nk = token_keys(v, keys), k;
+        size_t nk = v2s_token_keys(v, keys), k;
         int ok = 0;
         for (k = 0; k < nk && !ok; k++) {
             hmac_sha256(keys[k], sizeof keys[k], p, n, mac);
@@ -465,12 +478,82 @@ static void send_token(v2s_sess *s)
 }
 
 /* 1 if the nonce was unused (and is now used). */
+/* ---- hashed lookups (resume nonces, login addresses) ------------------------------------- */
+
+static uint64_t mix64(uint64_t x)
+{
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdull;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ull;
+    return x ^ (x >> 33);
+}
+
+static uint64_t nonce_hash(const v2srv *v, size_t i) { return mix64(v->nonces[i].nonce); }
+
+static uint64_t str_hash(const char *k)
+{
+    uint64_t h = 14695981039346656037ull; /* FNV-1a, then mixed */
+    while (*k)
+        h = (h ^ (uint8_t)*k++) * 1099511628211ull;
+    return mix64(h);
+}
+
+static uint64_t addr_hash(const v2srv *v, size_t i) { return str_hash(v->addrs[i].key); }
+
+static void ix_put(uint32_t *ix, size_t cap, uint64_t h, size_t i)
+{
+    size_t m = cap - 1u, p = (size_t)h & m;
+    while (ix[p] != 0)
+        p = (p + 1u) & m;
+    ix[p] = (uint32_t)(i + 1u);
+}
+
+/* Make the index fit n entries and fill it from entries 0..n-1 (after a
+ * compaction or growth); on failure drop it (lookups then scan). */
+static void ix_rebuild(const v2srv *v, uint32_t **ix, size_t *cap, size_t n, uint64_t (*hash)(const v2srv *, size_t))
+{
+    size_t want = 64u, i;
+    while (want < 2u * n + 2u)
+        want *= 2u;
+    if (*ix == NULL || want > *cap) {
+        uint32_t *nx = realloc(*ix, want * sizeof *nx);
+        if (nx == NULL) {
+            free(*ix);
+            *ix = NULL;
+            *cap = 0;
+            return;
+        }
+        *ix = nx;
+        *cap = want;
+    }
+    memset(*ix, 0, *cap * sizeof **ix);
+    for (i = 0; i < n; i++)
+        ix_put(*ix, *cap, hash(v, i), i);
+}
+
+/* Entry n was appended: index it, growing first if the table is half full. */
+static void ix_added(const v2srv *v, uint32_t **ix, size_t *cap, size_t n, uint64_t (*hash)(const v2srv *, size_t))
+{
+    if (*ix == NULL || 2u * (n + 1u) + 2u > *cap)
+        ix_rebuild(v, ix, cap, n + 1u, hash);
+    else
+        ix_put(*ix, *cap, hash(v, n), n);
+}
+
 static int nonce_take(v2srv *v, uint64_t nonce, uint64_t expiry)
 {
     size_t i;
-    for (i = 0; i < v->nnonces; i++)
-        if (v->nonces[i].nonce == nonce)
-            return 0;
+    if (v->nonce_ix != NULL) {
+        size_t m = v->nonce_ixcap - 1u, p = (size_t)mix64(nonce) & m;
+        for (; v->nonce_ix[p] != 0; p = (p + 1u) & m)
+            if (v->nonces[v->nonce_ix[p] - 1u].nonce == nonce)
+                return 0;
+    } else {
+        for (i = 0; i < v->nnonces; i++)
+            if (v->nonces[i].nonce == nonce)
+                return 0;
+    }
     if (v->nnonces == v->capnonces) {
         size_t ncap = v->capnonces ? v->capnonces * 2u : 64u;
         void *nn = realloc(v->nonces, ncap * sizeof *v->nonces);
@@ -481,6 +564,7 @@ static int nonce_take(v2srv *v, uint64_t nonce, uint64_t expiry)
     }
     v->nonces[v->nnonces].nonce = nonce;
     v->nonces[v->nnonces].until = (long long)expiry;
+    ix_added(v, &v->nonce_ix, &v->nonce_ixcap, v->nnonces, nonce_hash);
     v->nnonces++;
     return 1;
 }
@@ -602,6 +686,7 @@ static void go_online(v2s_sess *s, int resumed)
         (void)send_raw(s, v->edge_list, v->edge_list_len);
     v2s_bridge_join(s);
     notify_session(s, V2SRV_SESSION_UP, resumed, 0);
+    v2s_p2p_online(s);
     if (resumed) {
         v2s_sectors_resume(s);
         v2s_fp_resume(s);
@@ -630,12 +715,15 @@ typedef struct {
     int banned;
     int device;          /* LOGIN auth 3: secret = key (32) || signature (64) over hash */
     uint8_t hash[64];
+    uint8_t dev_pub[32]; /* the device key, kept past the secret's wipe (peer to peer) */
 } auth_job;
 
 static void auth_run(job *j)
 {
     auth_job *a = (auth_job *)j;
     memset(&a->res, 0, sizeof a->res);
+    if (a->device)
+        memcpy(a->dev_pub, a->secret, 32);
     if (a->device)
         (void)v2s_devkey_check(a->db, a->cid, (const uint8_t *)a->secret, a->hash, (const uint8_t *)a->secret + 32,
                                &a->res);
@@ -657,7 +745,9 @@ static void auth_done(job *j)
     v2s_sess *s = a->s;
     v2srv *v = s->srv;
     fsd_auth_result res = a->res;
-    int banned = a->banned;
+    int banned = a->banned, device = a->device;
+    uint8_t dev_pub[32];
+    memcpy(dev_pub, a->dev_pub, sizeof dev_pub);
     free(a);
     s->pending_jobs--;
     v->auth_inflight--;
@@ -687,6 +777,8 @@ static void auth_done(job *j)
         return;
     }
     go_online(s, 0);
+    if (device && s->state == VS_ONLINE)
+        v2s_p2p_device_ok(s, dev_pub); /* the login proved the device key */
 }
 
 /* The control plane checked the credentials (hooks.login). */
@@ -742,9 +834,16 @@ static int login_rate_ok(v2srv *v, const char *key)
     v2s_addr *a = NULL;
     if (v->cfg.login_burst == 0)
         return 1;
-    for (i = 0; i < v->naddrs; i++)
-        if (strcmp(v->addrs[i].key, key) == 0)
-            a = &v->addrs[i];
+    if (v->addr_ix != NULL) {
+        size_t m = v->addr_ixcap - 1u, p = (size_t)str_hash(key) & m;
+        for (; v->addr_ix[p] != 0 && a == NULL; p = (p + 1u) & m)
+            if (strcmp(v->addrs[v->addr_ix[p] - 1u].key, key) == 0)
+                a = &v->addrs[v->addr_ix[p] - 1u];
+    } else {
+        for (i = 0; i < v->naddrs; i++)
+            if (strcmp(v->addrs[i].key, key) == 0)
+                a = &v->addrs[i];
+    }
     if (a == NULL) {
         if (v->naddrs == v->capaddrs) {
             size_t ncap = v->capaddrs ? v->capaddrs * 2u : 64u;
@@ -754,9 +853,11 @@ static int login_rate_ok(v2srv *v, const char *key)
             v->addrs = na;
             v->capaddrs = ncap;
         }
-        a = &v->addrs[v->naddrs++];
+        a = &v->addrs[v->naddrs];
         memset(a, 0, sizeof *a);
         memcpy(a->key, key, strlen(key) < sizeof a->key ? strlen(key) + 1u : sizeof a->key - 1u);
+        ix_added(v, &v->addr_ix, &v->addr_ixcap, v->naddrs, addr_hash);
+        v->naddrs++;
         a->tokens = burst;
         a->t = now;
     }
@@ -817,6 +918,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
         }
         old->conn = nc;
         tp_conn_set_user(nc, old);
+        v2s_p2p_takeover(old, s);
         s->conn = NULL;
         old->written = 0;
         old->demand_cookie = 0;
@@ -1061,7 +1163,7 @@ static void send_server_info(v2s_sess *s)
     m.u.server_info.version = V2_APP_VERSION;
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
     m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
-                                    V2_CAP_DEVICE_LOGIN;
+                                    V2_CAP_DEVICE_LOGIN | (v->cfg.p2p ? V2_CAP_P2P : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");
     (void)v2s_send(s, &m);
@@ -1082,6 +1184,7 @@ static void on_event(void *ud, const tp_event *ev)
     switch (ev->type) {
     case TP_EV_ESTABLISHED:
         s->conn = ev->conn;
+        v2s_p2p_established(s, ev->remote_static, &ev->addr);
         send_server_info(s);
         break;
     case TP_EV_MESSAGE:
@@ -1099,6 +1202,7 @@ static void on_event(void *ud, const tp_event *ev)
     case TP_EV_ADDRESS_CHANGED: {
         char key[64];
         addr_text(&ev->addr, s->ip, sizeof s->ip, key, sizeof key);
+        v2s_p2p_address(s, &ev->addr);
         break;
     }
     case TP_EV_CLOSED:
@@ -1135,6 +1239,7 @@ static void housekeep(v2srv *v)
         }
     }
     v2s_sectors_expire(v);
+    v2s_p2p_housekeep(v);
     {
         tp_endpoint_stats es;
         long long dt = now - v->rate_ms;
@@ -1155,10 +1260,14 @@ static void housekeep(v2srv *v)
     for (i = 0, k = 0; i < v->nnonces; i++)
         if (v->nonces[i].until >= v2s_unix_ms(v) / 1000)
             v->nonces[k++] = v->nonces[i];
+    if (k != v->nnonces || v->nonce_ix == NULL)
+        ix_rebuild(v, &v->nonce_ix, &v->nonce_ixcap, k, nonce_hash);
     v->nnonces = k;
     for (i = 0, k = 0; i < v->naddrs; i++)
         if (now - v->addrs[i].t < 120000)
             v->addrs[k++] = v->addrs[i];
+    if (k != v->naddrs || v->addr_ix == NULL)
+        ix_rebuild(v, &v->addr_ix, &v->addr_ixcap, k, addr_hash);
     v->naddrs = k;
 }
 
@@ -1259,6 +1368,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     world_config wc;
     char host[256];
     uint16_t port = V2SRV_DEFAULT_PORT;
+    unsigned hs_n = 0; /* handshake threads */
     static const char label[] = "openfsd-v2 resume token key";
     if (v == NULL)
         return NULL;
@@ -1293,7 +1403,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     wc.pilot_range_cm = (uint32_t)(v->cfg.pilot_range_nm * (double)V2_NM_CM);
     wc.max_range_cm = (uint32_t)(v->cfg.max_vis_range_nm * (double)V2_NM_CM);
     v->wd = world_new(&wc);
-    if (v->wd == NULL || v2s_snap_init(v) != 0) {
+    if (v->wd == NULL || v2s_snap_init(v) != 0 || v2s_p2p_init(v) != 0) {
         v2srv_stop(v);
         return NULL;
     }
@@ -1314,8 +1424,16 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         tc.handshake_rate = 0.0; /* no per-address limit */
         tc.max_half_open = 1u << 16;
     }
-    tc.handshakes_per_s = v->cfg.handshakes_per_s;
-    tc.handshakes_burst = v->cfg.handshakes_per_s; /* a second's worth */
+    if (v->cfg.hs_threads != 0 && !v->cfg.external) {
+        unsigned cpus = thread_cpu_count();
+        hs_n = v->cfg.hs_threads > 0 ? (unsigned)v->cfg.hs_threads : cpus < 2 ? 0u : cpus / 2u > 4u ? 4u : cpus / 2u;
+    }
+    /* Auto: 500 a second per handshake thread (each takes about 2,000),
+     * 500 on the loop thread. */
+    tc.handshakes_per_s = v->cfg.handshakes_per_s >= 0 ? v->cfg.handshakes_per_s : 500.0 * (hs_n ? hs_n : 1u);
+    if (v->cfg.keepalive_ms)
+        tc.keepalive_us = (uint64_t)v->cfg.keepalive_ms * 1000u;
+    tc.handshakes_burst = tc.handshakes_per_s; /* a second's worth */
     tc.random = v->cfg.random ? v->cfg.random : transport_random;
     tc.random_ud = v->cfg.random_ud;
     v->ep = tp_endpoint_new(&tc, v->now_us);
@@ -1330,10 +1448,29 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             v2srv_stop(v);
             return NULL;
         }
-        if (udp_open(&v->sock, host, port, 0) != 0) {
+        unsigned nrx = 1, i;
+        udp_sock extra[RX_SOCKETS_MAX];
+        if (v->cfg.rx_sockets > 1 || (v->cfg.rx_sockets < 0 && thread_cpu_count() >= 4u))
+            nrx = v->cfg.rx_sockets > 1 ? (unsigned)v->cfg.rx_sockets : thread_cpu_count() / 2u;
+        if (nrx > RX_SOCKETS_MAX)
+            nrx = RX_SOCKETS_MAX;
+        if (!udp_reuseport_balances() || v->pool == NULL)
+            nrx = 1;
+        if (udp_open(&v->sock, host, port, nrx > 1 ? UDP_REUSEPORT : 0u) != 0) {
             v2srv_stop(v);
             return NULL;
         }
+        /* Room for a few hundred ms of datagrams per socket while a tick or
+         * pass holds the loop: the kernel counts a small datagram as a few
+         * KiB, so 16 MiB is a few thousand. Kernel memory is used only while
+         * datagrams wait; capped by net.core.rmem_max unless privileged. */
+        (void)udp_set_buffers(&v->sock, V2SRV_RCVBUF, 0, NULL, NULL);
+        for (i = 1; i < nrx; i++) {
+            if (udp_open(&extra[i - 1u], host, udp_local_port(&v->sock), UDP_REUSEPORT) != 0)
+                break;
+            (void)udp_set_buffers(&extra[i - 1u], V2SRV_RCVBUF, 0, NULL, NULL);
+        }
+        nrx = i;
         v->port = udp_local_port(&v->sock);
         v->drv = tp_driver_new(l, v->sock, v->ep);
         if (v->drv == NULL) {
@@ -1342,6 +1479,18 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
             return NULL;
         }
         v->sock = *tp_driver_socket(v->drv);
+        if (nrx > 1 && tp_driver_shard_rx(v->drv, v->pool, extra, nrx - 1u) == 0)
+            v->rx_sockets = nrx;
+        else
+            v->rx_sockets = 1;
+        if (hs_n > 0)
+            v->hsw = workers_start(l, hs_n);
+        if (v->hsw != NULL) {
+            /* A few tens of ms of key work queued at most; past that, new
+             * INITIALs are shed and their clients retry. */
+            tp_driver_offload(v->drv, v->hsw, 128u * hs_n);
+            v->hs_threads = hs_n;
+        }
     } else {
         v2s_strcpy(host, sizeof host, "127.0.0.1");
         port = V2SRV_DEFAULT_PORT;
@@ -1362,8 +1511,8 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     }
     v2s_bridge_init(v);
     v2s_sectors_load(v);
-    log_info("v2: listening on UDP port %u (edge %u, %u snapshot threads)", (unsigned)v->port, v->cfg.edge_id,
-             fj_helpers(v->pool) + 1u);
+    log_info("v2: listening on UDP port %u (edge %u, %u snapshot threads, %u handshake threads, %u receive sockets)",
+             (unsigned)v->port, v->cfg.edge_id, fj_helpers(v->pool) + 1u, v->hs_threads, v->rx_sockets);
     return v;
 }
 
@@ -1390,6 +1539,13 @@ void v2srv_stop(v2srv *v)
     if (v == NULL)
         return;
     v->stopping = 1;
+    /* Handshakes still out finish first (refused: we are stopping). */
+    if (v->hsw != NULL) {
+        workers_stop(v->hsw);
+        v->hsw = NULL;
+        if (v->drv)
+            tp_driver_offload(v->drv, NULL, 0);
+    }
     for (s = v->all; s; s = next) {
         next = s->all_next;
         /* Sessions are held for resume: they may come back after a restart. */
@@ -1404,6 +1560,7 @@ void v2srv_stop(v2srv *v)
         udp_close(&v->sock);
     tp_endpoint_free(v->ep);
     v2s_snap_free(v);
+    v2s_p2p_free(v);
     world_free(v->wd);
     v2s_idmap_free(&v->ids);
     {
@@ -1418,8 +1575,11 @@ void v2srv_stop(v2srv *v)
     free(v->sectors);
     free(v->nonces);
     free(v->addrs);
+    free(v->nonce_ix);
+    free(v->addr_ix);
     free(v->list);
     free(v->slist);
+    free(v->sbuilt);
     buf_free(&v->mb);
     buf_free(&v->lb);
     buf_free(&v->vb);
@@ -1509,6 +1669,18 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     out->rx_bytes_per_s = v->rx_bps;
     out->tx_bytes_per_s = v->tx_bps;
     out->build_threads = fj_helpers(v->pool) + 1u;
+    v2s_p2p_stats(v, out);
+    out->hs_threads = v->hs_threads;
+    out->rx_sockets = v->rx_sockets;
+    out->hs_pending = es.hs_pending;
+    out->hs_shed = es.rx_shed;
+    if (v->drv) {
+        tp_driver_stats ds;
+        tp_driver_get_stats(v->drv, &ds);
+        out->rx_busy = ds.rx_busy;
+        out->rx_kernel_drops = ds.rx_kernel_drops;
+        out->rx_queued = ds.rx_queued;
+    }
     out->tick_ms_max = v->tick_ms_max;
     v->tick_ms_max = 0;
 }

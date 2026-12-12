@@ -15,6 +15,7 @@
 
 #include "core/log.h"
 #include "v2srv/internal.h"
+#include "v2srv/p2p.h"
 
 #define MAX_PACKETS_PER_TICK 16 /* per session: a big first view is spread over ticks */
 
@@ -199,17 +200,23 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
     }
 }
 
+/* A step of the interest pass, every tick: a round (pass_ms) is spread
+ * over the ticks, so the loop never stops for a whole pass. */
 void v2s_pass(v2srv *v)
 {
     world_stats ws;
-    world_pass(v->wd, v->pool, v->now_ms);
+    world_pass_step(v->wd, v->pool, v->now_ms, v->cfg.pass_ms);
     world_each_change(v->wd, on_change, v);
     world_each_demand_change(v->wd, on_demand_change, v);
+    if (!world_round_done(v->wd))
+        return;
     world_get_stats(v->wd, &ws);
     v->st.pass_ms = ws.pass_ms;
+    v->st.pass_step_ms = ws.step_ms_max;
     v->st.visible_pairs = ws.pairs;
     if (v->cfg.hooks.pass != NULL)
         v->cfg.hooks.pass(v->cfg.hooks.ud);
+    v2s_p2p_pass(v);
 }
 
 /* ---- snapshot builders ---------------------------------------------------------------------- */
@@ -273,7 +280,7 @@ typedef struct {
     world_obs *obs;
     v2s_out *out;
     tp_packet pk;
-    int open, npk;
+    int open, npk, began;
     uint64_t now_us;
 } build_sink;
 
@@ -308,6 +315,7 @@ static size_t sink_begin(void *ud)
             if (b->npk >= MAX_PACKETS_PER_TICK || tp_conn_packet_begin_mt(b->s->conn, b->now_us, &b->pk) != 0)
                 return 0;
             b->open = 1;
+            b->began = 1;
         }
         room = tp_packet_room(&b->pk);
         if (room >= 8u + V2_STATE_HEADER + V2_STATE_RECORD_MAX)
@@ -350,8 +358,13 @@ static void build_task(void *vctx, size_t a, size_t bnd, unsigned worker)
         world_ent *e = world_get(v->wd, s->slot);
         build_sink b;
         world_sink sk;
+        v->sbuilt[i] = 0;
         if (e == NULL || e->obs == NULL)
             continue;
+        /* What the client has acknowledged of the reliable stream: binds
+         * before that offset are known to it. (Its own observer, and the
+         * session and connection are read-only while the builders run.) */
+        e->obs->acked_off = s->written - tp_conn_stream_pending(s->conn);
         memset(&b, 0, sizeof b);
         b.v = v;
         b.s = s;
@@ -363,6 +376,7 @@ static void build_task(void *vctx, size_t a, size_t bnd, unsigned worker)
         sk.ud = &b;
         o->records += world_build_obs(v->wd, s->slot, c->now_ms, &sk);
         sink_finish(&b);
+        v->sbuilt[i] = (uint8_t)b.began;
     }
     out_flush(v, o);
 }
@@ -370,28 +384,35 @@ static void build_task(void *vctx, size_t a, size_t bnd, unsigned worker)
 static void build(v2srv *v)
 {
     build_ctx c;
-    v2s_sess *s;
-    size_t n = 0, i;
+    const uint32_t *due;
+    size_t n = 0, i, ndue;
     unsigned w;
     long long t0 = loop_now_us();
-    for (s = v->all; s; s = s->all_next) {
-        world_ent *e;
-        if (!v2s_online(s) || s->slot == WORLD_NONE || !world_obs_due(v->wd, s->slot, v->now_ms))
-            continue;
-        e = world_get(v->wd, s->slot);
-        if (e == NULL || e->obs == NULL)
-            continue;
-        if (n == v->slist_cap) {
-            size_t ncap = v->slist_cap ? v->slist_cap * 2u : 256u;
-            v2s_sess **nl = realloc(v->slist, ncap * sizeof *nl);
-            if (nl == NULL)
-                break;
+    /* Only the observers with a tier due this tick (world_due): the loop
+     * thread never walks the sessions that have nothing to build. */
+    ndue = world_due(v->wd, v->now_ms, &due);
+    if (ndue > v->slist_cap) {
+        size_t ncap = v->slist_cap ? v->slist_cap : 256u;
+        v2s_sess **nl;
+        uint8_t *nb;
+        while (ncap < ndue)
+            ncap *= 2u;
+        nl = realloc(v->slist, ncap * sizeof *nl);
+        if (nl != NULL)
             v->slist = nl;
-            v->slist_cap = ncap;
-        }
-        /* What the client has acknowledged of the reliable stream: binds
-         * before that offset are known to it. */
-        e->obs->acked_off = s->written - tp_conn_stream_pending(s->conn);
+        nb = realloc(v->sbuilt, ncap * sizeof *nb);
+        if (nb != NULL)
+            v->sbuilt = nb;
+        if (nl == NULL || nb == NULL)
+            return;
+        v->slist_cap = ncap;
+    }
+    for (i = 0; i < ndue; i++) {
+        world_ent *e = world_get(v->wd, due[i]);
+        v2s_sess *s;
+        if (e == NULL || e->obs == NULL || !(e->flags & WE_V2) || (s = e->user) == NULL || !v2s_online(s) ||
+            s->slot != due[i])
+            continue;
         v->slist[n++] = s;
     }
     if (n == 0)
@@ -401,9 +422,11 @@ static void build(v2srv *v)
     c.now_us = v->now_us;
     c.now_ms = v->now_ms;
     fj_run(v->pool, build_task, &c, n, 16);
-    /* Joined: book the packets, then (simulated network) hand them out. */
+    /* Joined: book the packets of the connections built for, then
+     * (simulated network) hand them out. */
     for (i = 0; i < n; i++)
-        tp_conn_packet_settle(v->slist[i]->conn);
+        if (v->sbuilt[i])
+            tp_conn_packet_settle(v->slist[i]->conn);
     for (w = 0; w <= FJ_MAX_HELPERS; w++) {
         v2s_out *o = &v->out[w];
         v->st.state_records_out += o->records;
@@ -421,10 +444,7 @@ void v2s_tick(v2srv *v)
 {
     long long t0 = loop_now_us();
     world_forward(v->wd, v->now_ms);
-    if (v2_time_diff(v->now_ms, v->next_pass_ms) >= 0) {
-        v2s_pass(v);
-        v->next_pass_ms = v->now_ms + v->cfg.pass_ms;
-    }
+    v2s_pass(v);
     v2s_bridge_positions(v);
     build(v);
     if (v->cfg.hooks.tick != NULL)

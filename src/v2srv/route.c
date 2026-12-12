@@ -6,6 +6,7 @@
 
 #include "core/log.h"
 #include "v2srv/internal.h"
+#include "v2srv/p2p.h"
 
 #define MSG_RATE_PER_S 20.0
 #define MSG_BURST 100.0
@@ -911,8 +912,9 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
         }
         break;
     default:
-        /* Server-to-client types, and the P2P family this server does not offer. */
-        refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Not supported by this server");
+        /* Peer to peer (p2p.c), then server-to-client types. */
+        if (!v2s_p2p_on_message(s, &m))
+            refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Not supported by this server");
         break;
     }
 }

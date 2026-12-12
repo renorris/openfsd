@@ -136,7 +136,7 @@ void workers_submit(workers *w, job *j)
     push(&w->todo_head, &w->todo_tail, j);
     w->queued++;
     w->submitted++;
-    cond_broadcast(&w->cv);
+    cond_signal(&w->cv); /* one job, one thread (stop still broadcasts) */
     mutex_unlock(&w->mu);
 }
 

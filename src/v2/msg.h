@@ -112,6 +112,9 @@ typedef enum {
     V2_MSG_PEER_TICKET = 0x54,
     V2_MSG_PEER_TICKET_REVOKE = 0x55,
     V2_MSG_RENDEZVOUS = 0x56,
+    V2_MSG_PEER_STATUS = 0x57,
+    V2_MSG_PEER_SAMPLE = 0x58,
+    V2_MSG_USER_BLOCK = 0x59,
     /* legacy tunnel */
     V2_MSG_TUNNEL = 0x7F
 } v2_msg_type;
@@ -146,11 +149,20 @@ enum {
 };
 enum { V2_ATIS_LETTER = 1, V2_ATIS_TEXT = 2, V2_ATIS_LOGOFF = 3, V2_ATIS_VOICE = 4, V2_ATIS_END = 5 };
 enum { V2_P2P_OFF = 0, V2_P2P_GROUP = 1, V2_P2P_NEARBY = 2 };
-enum { V2_REVOKE_EXPIRED = 1, V2_REVOKE_RANGE = 2, V2_REVOKE_BLOCKED = 3, V2_REVOKE_BANNED = 4, V2_REVOKE_SETTING = 5 };
+/* PEER_TICKET_REVOKE reasons. ENDED discloses nothing: the peer that did not
+ * cause the end (the other side blocked it, turned P2P off, was banned or
+ * left) always gets it. */
+enum {
+    V2_REVOKE_ENDED = 0, V2_REVOKE_EXPIRED = 1, V2_REVOKE_RANGE = 2, V2_REVOKE_BLOCKED = 3, V2_REVOKE_BANNED = 4,
+    V2_REVOKE_SETTING = 5
+};
+/* PEER_STATUS paths */
+enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_CLOSED = 3 };
+#define V2_P2P_GROUP_MAX 32u /* P2P_PREFS group code */
 
 /* HANDLE_BIND flags */
 #define V2_BIND_VERIFIED_ATC 0x01u /* the session owns the sector its label names */
-#define V2_BIND_P2P 0x02u          /* the session takes part in P2P */
+#define V2_BIND_P2P 0x02u          /* reserved: never set (P2P participation is not disclosed) */
 /* ERROR flags */
 #define V2_ERROR_FATAL 0x01u /* the server closes the session after this error */
 /* ATC_DATA flags */
@@ -169,7 +181,7 @@ enum { V2_REVOKE_EXPIRED = 1, V2_REVOKE_RANGE = 2, V2_REVOKE_BLOCKED = 3, V2_REV
 #define V2_CAP_LABEL_SEARCH (1u << 1) /* LABEL_SEARCH / LABEL_RESULT */
 #define V2_CAP_SECTORS (1u << 2)      /* SECTOR_* */
 #define V2_CAP_RESUME (1u << 3)       /* RESUME_TOKEN, LOGIN auth=resume */
-#define V2_CAP_P2P (1u << 4)          /* DEVICE_KEY_*, P2P_PREFS, PEER_TICKET*, RENDEZVOUS */
+#define V2_CAP_P2P (1u << 4)          /* DEVICE_KEY_*, P2P_PREFS, PEER_*, RENDEZVOUS, USER_BLOCK */
 #define V2_CAP_EDGE_LIST (1u << 5)    /* EDGE_LIST */
 #define V2_CAP_DEVICE_LOGIN (1u << 6) /* LOGIN auth=device */
 #define V2_CAP_VIS_CENTERS (1u << 7)  /* VIS_CENTER */
@@ -530,7 +542,8 @@ typedef struct {
 } v2_device_key_result;
 
 typedef struct {
-    uint8_t mode;
+    uint8_t mode;  /* V2_P2P_* */
+    slice group;   /* TOKEN, 0..32; required for V2_P2P_GROUP */
 } v2_p2p_prefs;
 
 typedef struct {
@@ -539,9 +552,9 @@ typedef struct {
 
 typedef struct {
     uint64_t ticket_id;
-    uint32_t not_before, not_after; /* network time, seconds */
-    uint64_t session_a;
-    slice key_a;
+    uint32_t not_before, not_after; /* Unix time, seconds */
+    uint64_t session_a;             /* the Noise IK initiator */
+    slice key_a;                    /* transport static keys (X25519) */
     uint64_t session_b;
     slice key_b;
     uint64_t allowed; /* bit n set: datagram type n may flow between the peers */
@@ -564,6 +577,21 @@ typedef struct {
     uint8_t count;
     v2_net_addr a[V2_MAX_NET_ADDRS];
 } v2_rendezvous;
+
+typedef struct {
+    uint64_t ticket_id;
+    uint8_t path; /* V2_PATH_* */
+} v2_peer_status;
+
+typedef struct {
+    uint64_t ticket_id;
+    slice state; /* a STATE body: one full record, handle 0 */
+} v2_peer_sample;
+
+typedef struct {
+    uint64_t subject;
+    uint8_t block;
+} v2_user_block;
 
 typedef struct {
     uint8_t flags;
@@ -617,6 +645,9 @@ typedef struct {
         v2_ticket ticket;
         v2_ticket_revoke ticket_revoke;
         v2_rendezvous rendezvous;
+        v2_peer_status peer_status;
+        v2_peer_sample peer_sample;
+        v2_user_block user_block;
         v2_tunnel tunnel;
     } u;
 } v2_msg;

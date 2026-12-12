@@ -137,7 +137,7 @@ int noise_ik_init(noise_handshake *hs, int role, const noise_keypair *s, const u
 void noise_ik_set_ephemeral(noise_handshake *hs, const noise_keypair *e)
 {
     /* Only before this side has sent its ephemeral. */
-    if (hs == NULL || e == NULL || hs->step < 0 || hs->step == STEP_DONE ||
+    if (hs == NULL || e == NULL || hs->step < 0 || hs->step == STEP_DONE || hs->prepared ||
         (hs->role == NOISE_INITIATOR && hs->step != STEP_MSG1))
         return;
     hs->e = *e;
@@ -149,6 +149,20 @@ static int make_ephemeral(noise_handshake *hs)
     if (hs->e_set)
         return 0;
     return noise_keypair_generate(&hs->e);
+}
+
+/* Responder's message 2 up to its payload: e, ee, se. Afterwards only the
+ * ephemeral's public half is needed (it goes into the message). */
+static int write2_keys(noise_handshake *hs)
+{
+    if (make_ephemeral(hs) != 0)
+        return -1;
+    mix_hash(hs, hs->e.pub, 32);
+    if (mix_dh(hs, hs->e.priv, hs->re) != 0 || mix_dh(hs, hs->e.priv, hs->rs) != 0)
+        return -1;
+    crypto_wipe_mem(hs->e.priv, sizeof hs->e.priv);
+    hs->prepared = 1;
+    return 0;
 }
 
 int noise_ik_write_message(noise_handshake *hs, const uint8_t *payload, size_t len, uint8_t *out, size_t cap,
@@ -169,15 +183,14 @@ int noise_ik_write_message(noise_handshake *hs, const uint8_t *payload, size_t l
     total = len + over;
     *out_len = 0;
 
-    if (make_ephemeral(hs) != 0)
-        return fail(hs);
     p = out;
-    /* e */
-    memcpy(p, hs->e.pub, 32);
-    mix_hash(hs, hs->e.pub, 32);
-    p += 32;
-
     if (hs->role == NOISE_INITIATOR) {
+        if (make_ephemeral(hs) != 0)
+            return fail(hs);
+        /* e */
+        memcpy(p, hs->e.pub, 32);
+        mix_hash(hs, hs->e.pub, 32);
+        p += 32;
         /* es, s, ss */
         if (mix_dh(hs, hs->e.priv, hs->rs) != 0)
             return fail(hs);
@@ -187,15 +200,26 @@ int noise_ik_write_message(noise_handshake *hs, const uint8_t *payload, size_t l
             return fail(hs);
         hs->step = STEP_MSG2;
     } else {
-        /* ee, se */
-        if (mix_dh(hs, hs->e.priv, hs->re) != 0 || mix_dh(hs, hs->e.priv, hs->rs) != 0)
+        /* e, ee, se (perhaps done already by noise_ik_write_prepare) */
+        if (!hs->prepared && write2_keys(hs) != 0)
             return fail(hs);
+        memcpy(p, hs->e.pub, 32);
+        p += 32;
         hs->step = STEP_DONE;
     }
     encrypt_and_hash(hs, payload, len, p);
     if (hs->step == STEP_DONE)
         crypto_wipe_mem(&hs->e, sizeof hs->e); /* both DHs with it are done */
     *out_len = total;
+    return 0;
+}
+
+int noise_ik_write_prepare(noise_handshake *hs)
+{
+    if (hs == NULL || hs->role != NOISE_RESPONDER || hs->step != STEP_MSG2 || hs->prepared)
+        return -1;
+    if (write2_keys(hs) != 0)
+        return fail(hs);
     return 0;
 }
 

@@ -13,11 +13,12 @@
  * builders (AGENTS.md: fork-join, like socket writes) and may be split over
  * the fork-join pool (net/fjpool.h); between them everything is loop-thread
  * state, mutated freely:
- *   - world_pass (the interest pass, about once a second) splits its range
- *     queries itself: builders read the world store and write only their
- *     own scratch, per-entity result slots and their own observers' visible
- *     tables; the loop thread applies the per-entity results (demand, views
- *     wanted) between the phases and after the join;
+ *   - the interest pass (world_pass, or world_pass_step each tick with a
+ *     round about once a second) splits its range queries itself: builders
+ *     read the world store and write only their own scratch, per-entity
+ *     result slots and their own observers' visible tables; the loop thread
+ *     applies the per-entity results (demand, views wanted) between the
+ *     phases and after the join;
  *   - world_build_obs (each tick) is called by the owner per observer on the
  *     pool: it reads the store and writes only that observer's snapshot
  *     state (scan times, LSR) and the caller's per-worker sink.
@@ -117,6 +118,10 @@ typedef struct {
     v2_demand ext_atc_d;
     world_obs *obs;        /* WE_V2 only */
     void *user;            /* the owner's (v2srv session or FSD peer) */
+    /* Observers that receive this entity's state peer to peer (slots, an
+     * array the owner keeps; see world_set_direct). */
+    const uint32_t *direct;
+    uint8_t ndirect;
     uint32_t dirty_next;   /* forward list link */
     uint8_t in_dirty;
 } world_ent;
@@ -202,6 +207,12 @@ uint32_t world_count(const world *w);                   /* entities in use, dyin
 uint32_t world_cap(const world *w);                     /* slots (iterate 0..cap, world_get) */
 /* Change bind information (label, flags...): receivers get HANDLE_BIND again. */
 void world_set_info(world *w, uint32_t slot, const world_info *info);
+/* Peer to peer: the observers in slots[0..n) receive slot's state directly,
+ * so they do not count as its nearest observer for its Demand (the sender
+ * then owes the edge only what everyone else needs). They still see it, at
+ * their tier, from whatever it sends. The array stays the owner's and must
+ * stay valid (and name live slots) until the next call; NULL, 0 clears. */
+void world_set_direct(world *w, uint32_t slot, const uint32_t *slots, uint8_t n);
 void world_set_scope(world *w, uint32_t slot, const world_scope *sc);
 void world_set_vis(world *w, uint32_t slot, unsigned index, uint32_t lat, uint32_t lon);
 /* Default scope of a facility (OBS, FSS, DEL, GND, TWR, APP, CTR) and range. */
@@ -236,9 +247,15 @@ void world_tier_demand(const world *w, uint32_t slot, unsigned t, v2_demand *d);
 /* ---- the per-tick steps (see Threading) ------------------------------------ */
 
 typedef struct {
-    uint32_t entities, observers, pairs;  /* last pass */
+    uint32_t entities, observers, pairs;  /* last pass (round) */
+    uint32_t step_pairs_max;              /* the most pairs one step of it looked at */
     uint32_t binds, unbinds, rebinds, promotions, demand_changes;
-    double pass_ms, forward_ms;
+    double pass_ms;        /* loop time of the last pass: a round's steps together */
+    double step_ms_max;    /* the longest step of the last round (what held the loop) */
+    double step_ms;        /* the last step */
+    uint64_t rounds;       /* rounds completed */
+    uint64_t prio;         /* entities done out of turn (first state, reset, jump) */
+    double forward_ms;
     uint64_t forwards;     /* view updates */
     uint64_t forward_checks;
 } world_stats;
@@ -248,6 +265,23 @@ typedef struct {
  * queued in each observer's `changes`), then frees dying slots. pool may be
  * NULL. */
 void world_pass(world *w, fjpool *pool, uint32_t now);
+/* The same pass spread over the ticks of period_ms (call every tick): a
+ * round evaluates the positions at its start, then each step does the share
+ * of the entities' demand and of the observers' tables that the time since
+ * the round started calls for, by estimated cost (how crowded each one's
+ * cell is), so a crowd is spread over the round (all of it by 90% of the
+ * period; at most an eighth per step, so a late tick does not make a long
+ * step), with
+ * the pair geometry extrapolated from the positions to the step's time. A
+ * new round starts once the last one is done and period_ms has passed since
+ * it started. Entities that got their first state, had their table reset
+ * (world_obs_reset) or jumped are done at the next step, out of turn.
+ * world_each_change and world_each_demand_change then see what the step
+ * did; world_round_done says whether it finished a round. */
+void world_pass_step(world *w, fjpool *pool, uint32_t now, uint32_t period_ms);
+int world_round_done(const world *w);
+/* Observer tables the last step rebuilt in turn (priority ones not counted). */
+uint32_t world_step_tables(const world *w);
 /* Forward every entity updated since the last call to its tiers' views
  * (loop thread). */
 void world_forward(world *w, uint32_t now);
@@ -285,6 +319,12 @@ typedef struct {
 unsigned world_build_obs(const world *w, uint32_t obs_slot, uint32_t now, const world_sink *sink);
 /* 1 if observer obs_slot has a tier bucket due at now (cheap). */
 int world_obs_due(const world *w, uint32_t obs_slot, uint32_t now);
+/* Every observer with a tier bucket due at now, in slot order: what the
+ * owner builds this tick. A scan of one word per slot (each observer's next
+ * due time is kept as its table and scans change), so the loop thread's
+ * share of a tick does not touch the observers that are not due. *slots is
+ * valid until the next call. Loop thread, outside the builders. */
+size_t world_due(world *w, uint32_t now, const uint32_t **slots);
 
 /* Datagram outcome for an observer (loop thread, from the transport's
  * DGRAM_ACKED / DGRAM_LOST events). */

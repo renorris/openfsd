@@ -32,7 +32,9 @@ typedef struct {
     int nmsg;
 } noise_vector;
 
-static void run_vector(const noise_vector *v)
+/* prep: the responder does message 2's key work first (noise_ik_write_prepare);
+ * the bytes must not change. */
+static void run_vector(const noise_vector *v, int prep)
 {
     noise_handshake ini, res;
     noise_keypair is, ie, rsk, re;
@@ -72,6 +74,11 @@ static void run_vector(const noise_vector *v)
             T_EQ_INT(noise_ik_write_message(&ini, pt, plen, buf, sizeof buf, &len), 0);
             T_EQ_INT(len, plen + NOISE_IK_MSG1_OVERHEAD);
         } else if (m == 1) {
+            if (prep) {
+                T_EQ_INT(noise_ik_write_prepare(&res), 0);
+                T_EQ_INT(noise_ik_write_prepare(&res), -1); /* once */
+                T_EQ_INT(noise_ik_write_prepare(&ini), -1); /* responder only */
+            }
             T_EQ_INT(noise_ik_write_message(&res, pt, plen, buf, sizeof buf, &len), 0);
             T_EQ_INT(len, plen + NOISE_IK_MSG2_OVERHEAD);
         } else {
@@ -130,7 +137,8 @@ static void test_noise_vectors(void)
     memset(&v, 0, sizeof v);
     while (text && (nf = t_next_record(&cur, f, 3)) >= 0) {
         if (nf == 1 && strcmp(f[0], "end") == 0) {
-            run_vector(&v);
+            run_vector(&v, 0);
+            run_vector(&v, 1);
             vectors++;
             with_hash += v.handshake_hash != NULL;
             memset(&v, 0, sizeof v);

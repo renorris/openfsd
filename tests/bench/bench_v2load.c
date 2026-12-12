@@ -1,7 +1,8 @@
 /* v2 load test: many simulated v2 clients from one process, and a server to
  * point them at.
  *
- *   bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--stats S] [--verbose]
+ *   bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--hs-threads N]
+ *                      [--rx-sockets N] [--keepalive S] [--stats S] [--verbose]
  *       The v2 server (src/v2srv) on a real UDP socket, with an auth callback
  *       that takes any CID with the secret "bench", no per-address limits
  *       and no FSD side: what is measured is the v2 path (handshakes,
@@ -15,18 +16,20 @@
  *         --sockets K      UDP sockets, i.e. source ports (N / 2000, at least 1)
  *         --threads T      threads, each with its own loop, sockets and clients
  *                          (CPUs - 1, at least 1)
- *         --scenario S     global | event | parked (global)
+ *         --scenario S     global | event | parked | idle (global)
  *         --atc F          fraction of clients that are controllers (0.01)
  *         --ramp R         logins started per second (2000)
  *         --duration S     seconds after the last login starts (60)
  *         --hz F           simulator frames per second per client (5)
+ *         --keepalive S    transport keepalive (the transport's default, 1 s)
  *         --cid C --secret S   credentials (any CID with "bench" for serve)
  *         --stats S        print interval (5)
  *     Scenarios: global spreads pilots over airports (the hubs of tests/bench/
  *     world.h plus one random airport per 100 clients) and the routes
  *     between them; event puts 1,300 of them at one airport (parked, taxiing,
  *     arriving and departing within 30 nm) and the rest global; parked puts
- *     70% on the ground at hubs, not moving.
+ *     70% on the ground at hubs, not moving; idle parks everyone alone
+ *     (random places, nobody in view: the traffic is liveness only).
  *
  * Keep runs on a workstation small (a few hundred clients); large runs go on
  * two machines. Not part of the test suite.
@@ -103,7 +106,7 @@ static volatile int stop_flag;
 static int serve(int argc, char **argv)
 {
     const char *listen = "0.0.0.0:6810";
-    double threads = -1, stats = 5, hs = 500;
+    double threads = -1, stats = 5, hs = -1, hs_threads = -1, rx_sockets = -1, keepalive = 0;
     v2srv_config c;
     loop *l;
     workers *w;
@@ -118,6 +121,12 @@ static int serve(int argc, char **argv)
         else if (strcmp(argv[i], "--stats") == 0 && arg_num(argc, argv, &i, &stats) == 0)
             ;
         else if (strcmp(argv[i], "--hs-rate") == 0 && arg_num(argc, argv, &i, &hs) == 0)
+            ;
+        else if (strcmp(argv[i], "--rx-sockets") == 0 && arg_num(argc, argv, &i, &rx_sockets) == 0)
+            ;
+        else if (strcmp(argv[i], "--keepalive") == 0 && arg_num(argc, argv, &i, &keepalive) == 0)
+            ;
+        else if (strcmp(argv[i], "--hs-threads") == 0 && arg_num(argc, argv, &i, &hs_threads) == 0)
             ;
         else if (strcmp(argv[i], "--verbose") == 0)
             log_set_level(LOG_INFO);
@@ -135,6 +144,9 @@ static int serve(int argc, char **argv)
     c.auth_concurrency = 64;
     c.build_threads = (int)threads;
     c.handshakes_per_s = hs;
+    c.hs_threads = (int)hs_threads;
+    c.rx_sockets = (int)rx_sockets;
+    c.keepalive_ms = (unsigned)(keepalive * 1000.0);
     c.server_version = "bench_v2load";
     l = loop_new();
     w = workers_start(l, 4);
@@ -156,12 +168,16 @@ static int serve(int argc, char **argv)
             double cpu = cpu_s(), t = now_s();
             v2srv_get_stats(v, &s);
             printf("t=%.0f sessions=%lu conns=%lu rx=%.0f pps tx=%.0f pps rx=%.2f MB/s tx=%.2f MB/s "
-                   "tick=%.2f ms (max %.2f) build=%.2f ms pass=%.2f ms pairs=%lu states_in=%llu "
-                   "records_out=%llu binds_deferred=%llu cpu=%.0f%% rss=%.0f MiB threads=%u\n",
+                   "tick=%.2f ms (max %.2f) build=%.2f ms pass=%.2f ms (step max %.2f) pairs=%lu states_in=%llu "
+                   "records_out=%llu binds_deferred=%llu hs_pending=%lu hs_shed=%llu rx_busy=%llu kdrops=%llu "
+                   "rxq=%luK cpu=%.0f%% "
+                   "rss=%.0f MiB threads=%u+%u rxs=%u\n",
                    t - t0, (unsigned long)s.sessions, (unsigned long)s.connections, s.rx_pps, s.tx_pps,
-                   s.rx_bytes_per_s / 1e6, s.tx_bytes_per_s / 1e6, s.tick_ms, s.tick_ms_max, s.build_ms, s.pass_ms,
+                   s.rx_bytes_per_s / 1e6, s.tx_bytes_per_s / 1e6, s.tick_ms, s.tick_ms_max, s.build_ms, s.pass_ms, s.pass_step_ms,
                    (unsigned long)s.visible_pairs, s.states_in, s.state_records_out, s.binds_deferred,
-                   100.0 * (cpu - cpu0) / (t - (next - stats)), rss_mib(), s.build_threads);
+                   (unsigned long)s.hs_pending, s.hs_shed, s.rx_busy, s.rx_kernel_drops,
+                   (unsigned long)(s.rx_queued / 1024u), 100.0 * (cpu - cpu0) / (t - (next - stats)),
+                   rss_mib(), s.build_threads, s.hs_threads, s.rx_sockets);
             fflush(stdout);
             cpu0 = cpu;
             next += stats;
@@ -175,7 +191,7 @@ static int serve(int argc, char **argv)
 
 /* ---- load -------------------------------------------------------------------------------- */
 
-enum { SC_GLOBAL, SC_EVENT, SC_PARKED };
+enum { SC_GLOBAL, SC_EVENT, SC_PARKED, SC_IDLE };
 
 typedef struct lthread lthread;
 
@@ -215,6 +231,7 @@ static struct {
     const char *secret;
     double hz;
     uint64_t end_us;
+    int idle; /* scenario idle: nobody moves */
 } G;
 
 static uint32_t deg_lat(double d) { return (uint32_t)((d + 90.0) / 360.0 * 4294967296.0); }
@@ -277,7 +294,7 @@ static void truth_at(const bclient *b, uint64_t now, v2_motion *m)
 static void maneuver(bclient *b, uint64_t now)
 {
     v2_motion m;
-    if (b->atc || (b->ground && b->gs_ms == 0.0 && uniform() < 0.9))
+    if (b->atc || (b->ground && b->gs_ms == 0.0 && (G.idle || uniform() < 0.9)))
         return;
     truth_at(b, now, &m);
     b->lat0 = (double)m.lat / 4294967296.0 * 360.0 - 90.0;
@@ -360,6 +377,13 @@ static void place(bclient *b, size_t gi, int sc)
             b->vs_ms = uniform() < 0.5 ? -4 : 8;
             b->turn_dps = uniform() < 0.3 ? 3 : 0;
         }
+        return;
+    }
+    if (sc == SC_IDLE) { /* parked alone: nobody in view, nothing to send but liveness */
+        b->lat0 = -60.0 + uniform() * 130.0;
+        b->lon0 = -180.0 + uniform() * 360.0;
+        b->ground = 1;
+        b->gs_ms = 0;
         return;
     }
     if (sc == SC_PARKED && u < 0.7) {
@@ -511,7 +535,7 @@ static void lthread_run(void *arg)
 static int load(int argc, char **argv)
 {
     double clients = 1000, sockets = 0, threads = 0, atc = 0.01, ramp = 2000, duration = 60, hz = 5, stats = 5,
-           cid = 100000;
+           cid = 100000, keepalive = 0;
     const char *link = NULL, *scen = "global", *secret = "bench";
     int sc, i;
     v2c_config base;
@@ -535,6 +559,8 @@ static int load(int argc, char **argv)
             ;
         else if (strcmp(argv[i], "--hz") == 0 && arg_num(argc, argv, &i, &hz) == 0)
             ;
+        else if (strcmp(argv[i], "--keepalive") == 0 && arg_num(argc, argv, &i, &keepalive) == 0)
+            ;
         else if (strcmp(argv[i], "--stats") == 0 && arg_num(argc, argv, &i, &stats) == 0)
             ;
         else if (strcmp(argv[i], "--cid") == 0 && arg_num(argc, argv, &i, &cid) == 0)
@@ -550,7 +576,10 @@ static int load(int argc, char **argv)
             return 2;
         }
     }
-    sc = strcmp(scen, "event") == 0 ? SC_EVENT : strcmp(scen, "parked") == 0 ? SC_PARKED : SC_GLOBAL;
+    sc = strcmp(scen, "event") == 0    ? SC_EVENT
+         : strcmp(scen, "parked") == 0 ? SC_PARKED
+         : strcmp(scen, "idle") == 0   ? SC_IDLE
+                                       : SC_GLOBAL;
     if (link == NULL || clients < 1 || ramp <= 0) {
         fprintf(stderr, "usage: bench_v2load load openfsd://host:port#key [options]\n");
         return 2;
@@ -564,6 +593,7 @@ static int load(int argc, char **argv)
     G.cid = (int)cid;
     G.secret = secret;
     G.hz = hz;
+    G.idle = sc == SC_IDLE;
     nt = threads >= 1 ? (size_t)threads : (thread_cpu_count() > 1 ? thread_cpu_count() - 1u : 1u);
     nsock = sockets >= 1 ? (size_t)sockets : (size_t)clients / 2000u + 1u;
     if (nsock < nt)
@@ -601,6 +631,8 @@ static int load(int argc, char **argv)
             tc.max_conns = mine_c / mine_s + 16u;
             tc.max_half_open = tc.max_conns;
             tc.on_event = v2c_dispatch;
+            if (keepalive > 0)
+                tc.keepalive_us = (uint64_t)(keepalive * 1e6);
             t->ep[s] = tp_endpoint_new(&tc, tp_driver_now());
             if (t->ep[s] == NULL || udp_open(&us, G.server.addr.family == 6 ? "::" : "0.0.0.0", 0, 0) != 0)
                 return 1;
@@ -717,9 +749,10 @@ int main(int argc, char **argv)
         return serve(argc, argv);
     if (argc >= 2 && strcmp(argv[1], "load") == 0)
         return load(argc, argv);
-    fprintf(stderr, "usage: bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--stats S] [--verbose]\n"
+    fprintf(stderr, "usage: bench_v2load serve [--listen ADDR] [--threads N] [--hs-rate R] [--hs-threads N] [--rx-sockets N]\n"
+                    "                          [--keepalive S] [--stats S] [--verbose]\n"
                     "       bench_v2load load LINK [--clients N] [--sockets K] [--threads T]\n"
-                    "                    [--scenario global|event|parked] [--atc F] [--ramp R] [--duration S]\n"
-                    "                    [--hz F] [--cid C] [--secret S] [--stats S]\n");
+                    "                    [--scenario global|event|parked|idle] [--atc F] [--ramp R] [--duration S]\n"
+                    "                    [--hz F] [--keepalive S] [--cid C] [--secret S] [--stats S]\n");
     return 2;
 }

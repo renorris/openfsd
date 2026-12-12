@@ -66,7 +66,9 @@ static int world_grow(world *w)
         grow((void **)&w->plat, sizeof *w->plat, old, ncap) || grow((void **)&w->plon, sizeof *w->plon, old, ncap) ||
         grow((void **)&w->palt, sizeof *w->palt, old, ncap) || grow((void **)&w->pvn, sizeof *w->pvn, old, ncap) ||
         grow((void **)&w->pve, sizeof *w->pve, old, ncap) || grow((void **)&w->pvu, sizeof *w->pvu, old, ncap) ||
-        grow((void **)&w->phave, sizeof *w->phave, old, ncap) || grow((void **)&w->gnext, sizeof *w->gnext, old, ncap))
+        grow((void **)&w->phave, sizeof *w->phave, old, ncap) || grow((void **)&w->gnext, sizeof *w->gnext, old, ncap) ||
+        grow((void **)&w->odue, sizeof *w->odue, old, ncap) || grow((void **)&w->odue_on, sizeof *w->odue_on, old, ncap) ||
+        grow((void **)&w->ptime, sizeof *w->ptime, old, ncap) || grow((void **)&w->pflag, sizeof *w->pflag, old, ncap))
         return -1;
     w->cap = ncap;
     return 0;
@@ -83,7 +85,8 @@ world *world_new(const world_config *cfg)
         world_config_default(&w->cfg);
     w->dirty_head = WORLD_NONE;
     w->cell_start = calloc(WORLD_CELLS + 1u, sizeof *w->cell_start);
-    if (w->cell_start == NULL || world_grow(w) != 0) {
+    w->scell_start = calloc(WORLD_CELLS + 1u, sizeof *w->scell_start);
+    if (w->cell_start == NULL || w->scell_start == NULL || world_grow(w) != 0) {
         world_free(w);
         return NULL;
     }
@@ -131,7 +134,19 @@ void world_free(world *w)
     free(w->pvu);
     free(w->phave);
     free(w->gnext);
+    free(w->odue);
+    free(w->odue_on);
+    free(w->ptime);
+    free(w->pflag);
+    free(w->prio);
+    free(w->dlist);
+    free(w->olist);
+    free(w->dcost);
+    free(w->ocost);
+    free(w->duelist);
     free(w->cell_start);
+    free(w->scell_start);
+    free(w->sitems);
     free(w->gitems);
     free(w->free_slots);
     free(w->atc);
@@ -146,12 +161,7 @@ static world_obs *obs_new(void)
     world_obs *o = calloc(1, sizeof *o);
     if (o == NULL)
         return NULL;
-    o->ring = malloc(WORLD_RING_MIN * sizeof *o->ring);
-    if (o->ring == NULL) {
-        free(o);
-        return NULL;
-    }
-    v2_lsr_init(&o->lsr, NULL, 0, o->ring, WORLD_RING_MIN);
+    v2_lsr_init(&o->lsr, NULL, 0, NULL, 0); /* the ring comes with the first build */
     o->next_handle = 1;
     o->next_cookie = 1;
     return o;
@@ -197,6 +207,7 @@ uint32_t world_add(world *w, uint64_t session, unsigned flags, const world_info 
     e->dirty_next = WORLD_NONE;
     w->phave[s] = 0;
     w->prev_have[s] = 0;
+    w->odue_on[s] = 0; /* nothing visible yet */
     w->count++;
     return s;
 }
@@ -212,6 +223,8 @@ int world_obs_reset(world *w, uint32_t slot)
         return -1;
     world_obs_free(e->obs);
     e->obs = o;
+    w->odue_on[slot] = 0;
+    world_prio(w, slot); /* bind what it sees at the next step */
     return 0;
 }
 
@@ -222,6 +235,7 @@ void world_remove(world *w, uint32_t slot, uint8_t reason)
         return;
     e->flags |= WE_DYING;
     e->leave_reason = reason;
+    w->odue_on[slot] = 0;
     w->count--;
 }
 
@@ -249,6 +263,15 @@ void world_set_info(world *w, uint32_t slot, const world_info *info)
         return;
     e->info = *info;
     e->info_gen++;
+}
+
+void world_set_direct(world *w, uint32_t slot, const uint32_t *slots, uint8_t n)
+{
+    world_ent *e = world_get(w, slot);
+    if (e == NULL)
+        return;
+    e->direct = n ? slots : NULL;
+    e->ndirect = slots ? n : 0u;
 }
 
 void world_set_scope(world *w, uint32_t slot, const world_scope *sc)
@@ -279,6 +302,12 @@ void world_update(world *w, uint32_t slot, const v2_motion *m)
     world_ent *e = world_get(w, slot);
     if (e == NULL)
         return;
+    if (!(e->flags & WE_HAS_STATE)) {
+        world_prio(w, slot); /* a newcomer: its table and demand at the next step */
+    } else if (w->phave[slot] &&
+               world_dist_cm(w->plat[slot], w->plon[slot], 0, m->lat, m->lon, 0) > WORLD_JUMP_CM) {
+        world_prio(w, slot); /* far from where the pass has it (a jump, a reconnect) */
+    }
     w->latest[slot] = *m;
     e->flags |= WE_HAS_STATE;
     e->updates++;
@@ -448,7 +477,7 @@ void world_get_stats(const world *w, world_stats *st) { *st = w->st; }
 /* floor(sqrt(x)), exact: the hardware square root, then corrected by one
  * either way (v2_isqrt's bit loop was a fifth of the interest pass). x is
  * below 3 * 2^62 here, so (r + 1)^2 cannot overflow. */
-static uint64_t isqrt_fast(uint64_t x)
+uint64_t world_isqrt(uint64_t x)
 {
     uint64_t r = (uint64_t)sqrt((double)x);
     while (r > 0 && r * r > x)
@@ -458,33 +487,39 @@ static uint64_t isqrt_fast(uint64_t x)
     return r;
 }
 
-uint32_t world_dist_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t lat_b, uint32_t lon_b,
-                       int32_t alt_b)
+int world_delta_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t lat_b, uint32_t lon_b, int32_t alt_b,
+                   int64_t *dn, int64_t *de, int64_t *du)
 {
     int64_t dlat = (int64_t)lat_b - (int64_t)lat_a;
     int64_t dlon = (int64_t)(int32_t)(lon_b - lon_a);
-    int64_t dn, de, du, c;
-    uint64_t sq;
+    int64_t c;
     uint32_t mid = (uint32_t)(((uint64_t)lat_a + lat_b) / 2u);
     if (dlat > 0x40000000LL || dlat < -0x40000000LL)
-        return UINT32_MAX;
-    dn = (int64_t)((dlat * (int64_t)CM_PER_UNIT_Q32) >> 32);
+        return -1;
+    *dn = (int64_t)((dlat * (int64_t)CM_PER_UNIT_Q32) >> 32);
     c = v2_cos(mid - V2_LAT_EQUATOR); /* Q30 */
-    de = (int64_t)((dlon * (int64_t)CM_PER_UNIT_Q32) >> 32);
-    de = (de * c) >> 30;
-    du = (int64_t)alt_b - (int64_t)alt_a;
-    if (dn > 0x7fffffffLL || dn < -0x7fffffffLL || de > 0x7fffffffLL || de < -0x7fffffffLL)
+    *de = (int64_t)((dlon * (int64_t)CM_PER_UNIT_Q32) >> 32);
+    *de = (*de * c) >> 30;
+    *du = (int64_t)alt_b - (int64_t)alt_a;
+    if (*dn > 0x7fffffffLL || *dn < -0x7fffffffLL || *de > 0x7fffffffLL || *de < -0x7fffffffLL)
+        return -1;
+    return 0;
+}
+
+uint32_t world_dist_cm(uint32_t lat_a, uint32_t lon_a, int32_t alt_a, uint32_t lat_b, uint32_t lon_b,
+                       int32_t alt_b)
+{
+    int64_t dn, de, du;
+    uint64_t r;
+    if (world_delta_cm(lat_a, lon_a, alt_a, lat_b, lon_b, alt_b, &dn, &de, &du) != 0)
         return UINT32_MAX;
-    sq = (uint64_t)(dn * dn) + (uint64_t)(de * de) + (uint64_t)(du * du);
-    {
-        uint64_t r = isqrt_fast(sq);
-        return r > UINT32_MAX ? UINT32_MAX : (uint32_t)r;
-    }
+    r = world_isqrt((uint64_t)(dn * dn) + (uint64_t)(de * de) + (uint64_t)(du * du));
+    return r > UINT32_MAX ? UINT32_MAX : (uint32_t)r;
 }
 
 /* Grid: cells of 2^23 binary-angle units (0.70 degrees, 42 nm of latitude)
  * in both axes, 256 x 512 cells, filled by a counting sort each pass. */
-static uint32_t cell_of(uint32_t lat, uint32_t lon)
+uint32_t world_cell_of(uint32_t lat, uint32_t lon)
 {
     uint32_t a = lat >> WORLD_CELL_SHIFT, o = lon >> WORLD_CELL_SHIFT;
     if (a >= WORLD_LAT_CELLS)
@@ -499,7 +534,7 @@ void world_grid_build(world *w)
     for (s = 0; s < w->used; s++) {
         if (!w->phave[s])
             continue;
-        w->gnext[s] = cell_of(w->plat[s], w->plon[s]);
+        w->gnext[s] = world_cell_of(w->plat[s], w->plon[s]);
         w->cell_start[w->gnext[s] + 1u]++;
         n++;
     }
@@ -528,25 +563,19 @@ void world_grid_build(world *w)
     w->ngitems = n;
 }
 
-/* Calls fn for every slot in the cells that cover radius_cm around a point. */
-size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
-                       void (*fn)(void *ud, uint32_t slot), void *ud)
+void world_grid_span(uint32_t lat, uint32_t lon, uint32_t radius_cm, world_span *sp)
 {
     uint64_t dlat = (uint64_t)radius_cm * ((uint64_t)1 << 32) / (uint64_t)CM_PER_UNIT_Q32 + 1u;
     int64_t lo = (int64_t)lat - (int64_t)dlat, hi = (int64_t)lat + (int64_t)dlat;
-    uint32_t a0, a1, a, o0, ospan, i;
-    size_t count = 0;
     int all_lon;
-    if (w->ngitems == 0)
-        return 0;
     if (lo < 0)
         lo = 0;
     if (hi > (int64_t)V2_LAT_MAX)
         hi = (int64_t)V2_LAT_MAX;
-    a0 = (uint32_t)lo >> WORLD_CELL_SHIFT;
-    a1 = (uint32_t)hi >> WORLD_CELL_SHIFT;
-    if (a1 >= WORLD_LAT_CELLS)
-        a1 = WORLD_LAT_CELLS - 1u;
+    sp->a0 = (uint32_t)lo >> WORLD_CELL_SHIFT;
+    sp->a1 = (uint32_t)hi >> WORLD_CELL_SHIFT;
+    if (sp->a1 >= WORLD_LAT_CELLS)
+        sp->a1 = WORLD_LAT_CELLS - 1u;
     {
         /* The longitude span at the latitude farthest from the equator. */
         uint32_t far = (uint32_t)((lo + hi) / 2 < (int64_t)V2_LAT_EQUATOR ? lo : hi);
@@ -556,12 +585,28 @@ size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radi
         dlon = all_lon ? 0 : dlat * ((uint64_t)1 << 30) / (uint64_t)c;
         if (dlon >= (1ull << 31))
             all_lon = 1;
-        o0 = all_lon ? 0 : (uint32_t)(lon - (uint32_t)dlon) >> WORLD_CELL_SHIFT;
-        ospan = all_lon ? WORLD_LON_CELLS : (((uint32_t)(lon + (uint32_t)dlon) >> WORLD_CELL_SHIFT) - o0) % WORLD_LON_CELLS + 1u;
+        sp->dlat = dlat > UINT32_MAX ? UINT32_MAX : (uint32_t)dlat;
+        sp->dlon = all_lon ? UINT32_MAX : (uint32_t)dlon;
+        sp->all_lon = all_lon;
+        sp->o0 = all_lon ? 0 : (uint32_t)(lon - (uint32_t)dlon) >> WORLD_CELL_SHIFT;
+        sp->ospan =
+            all_lon ? WORLD_LON_CELLS : (((uint32_t)(lon + (uint32_t)dlon) >> WORLD_CELL_SHIFT) - sp->o0) % WORLD_LON_CELLS + 1u;
     }
-    for (a = a0; a <= a1; a++) {
-        for (i = 0; i < ospan; i++) {
-            uint32_t cell = a * WORLD_LON_CELLS + (o0 + i) % WORLD_LON_CELLS, j;
+}
+
+/* Calls fn for every slot in the cells that cover radius_cm around a point. */
+size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radius_cm,
+                       void (*fn)(void *ud, uint32_t slot), void *ud)
+{
+    world_span sp;
+    uint32_t a, i;
+    size_t count = 0;
+    if (w->ngitems == 0)
+        return 0;
+    world_grid_span(lat, lon, radius_cm, &sp);
+    for (a = sp.a0; a <= sp.a1; a++) {
+        for (i = 0; i < sp.ospan; i++) {
+            uint32_t cell = a * WORLD_LON_CELLS + (sp.o0 + i) % WORLD_LON_CELLS, j;
             for (j = w->cell_start[cell]; j < w->cell_start[cell + 1u]; j++) {
                 fn(ud, w->gitems[j]);
                 count++;

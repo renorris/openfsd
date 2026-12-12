@@ -27,16 +27,16 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 |---|---|---|
 | `src/core/` | slices, buffers, JSON, logging, threads (POSIX/Win32) | libc only |
 | `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
-| `src/v2/` | v2 wire format (`docs/protocol-v2*.md`): application message catalog, FSD ↔ v2 translation, transport packets and frames (`packet.h`); the motion contract (`motion.c` model, `filter.c` sender filter/tiers/validator, `state.c` STATE/DEMAND bodies, `fsdmotion.c` FSD positions). **Pure** like `proto/`; the motion files use no floating point | `core/ proto/` |
+| `src/v2/` | v2 wire format (`docs/protocol-v2*.md`): application message catalog, FSD ↔ v2 translation, transport packets and frames (`packet.h`); the motion contract (`motion.c` model, `filter.c` sender filter/tiers/validator, `state.c` STATE/DEMAND bodies, `fsdmotion.c` FSD positions, `p2p.c` peer-to-peer pair and STATE rules). **Pure** like `proto/`; the motion files use no floating point | `core/ proto/` |
 | `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG; ChaCha20-Poly1305, X25519, Ed25519, BLAKE2b (`aead.h`), Noise IK (`noise.h`), key text and join links (`keytext.h`). See `docs/crypto.md` | `core/`; `third_party/monocypher` from `aead.c` only |
 | `src/net/` | event loop backends, sockets, UDP sockets (`udp.h`), timers, worker pool, fork-join pool (`fjpool.c`) and the write pool on it (`sendpool.c`), service-manager notify (`svc.c`), file helpers for backups (`fs.c`) | `core/` |
 | `src/transport/` | v2 connections: cookies, Noise handshake, packet protection, ACKs and loss recovery, reliable stream, datagrams, network time, migration, failover, congestion control. **Pure and time-injected** (no I/O, no clocks; allocation bounded per connection); `driver.c` alone runs an endpoint on a UDP socket from the loop. See `docs/protocol-v2-transport.md` | `core/ crypto/ v2/`; `driver.c` also `net/` |
 | `src/world/` | v2 server world store: latest motion model per aircraft and per-tier forwarded views, spatial grid, tiered interest (demand per sender, visible tables and handles per receiver), latest-state reliability, STATE records of each receiver's snapshot. No I/O; time passed in | `core/ v2/ net/fjpool.h` |
 | `src/fsd/` | sessions, login, registry, routing, handlers; peers (`peer.h`): server-side sessions that stand for v2 sessions, so plaintext clients see them | `core/ proto/ crypto/ net/ db/` |
-| `src/v2srv/` | the v2 server (all-in-one): UDP listener and sessions, login, message routing, rate limits, sector authority (`v2srv_authority`), flight plans, resume tokens, snapshot ticks on `world/`, and the bridge to plaintext FSD through `fsd/peer.h`. See `docs/v2-server.md` | `core/ crypto/ net/ transport/ v2/ world/ store/`, `fsd/peer.h`, `fsd/server.h` |
+| `src/v2srv/` | the v2 server (all-in-one): UDP listener and sessions, login, message routing, rate limits, sector authority (`v2srv_authority`), flight plans, resume tokens, snapshot ticks on `world/`, peer-to-peer tickets and rendezvous (`p2p.c`, core and edge halves kept apart), and the bridge to plaintext FSD through `fsd/peer.h`. See `docs/v2-server.md`, `docs/p2p.md` | `core/ crypto/ net/ transport/ v2/ world/ store/`, `fsd/peer.h`, `fsd/server.h` |
 | `src/link/` | the FSD link (`openfsd link`, liblink): one FSD client on one side, a v2 session on the other; FSD server emulation, callsign aliases, motion derivation and synthesis, device keys. Public C ABI in `link.h` (`olink_*`), engine in `core.h`. See `docs/link.md` | `core/ crypto/ proto/ net/ transport/ v2/ client/`, `app/keys.h` |
 | `src/ctl/` | multi-server roles (`ctl.h`): the edge↔core control plane (registration, leases, session registry, logins/plans/sectors forwarded to the core, subscriptions, edge list), the edge↔edge data plane (per-tier STATE forwarding with latest-state reliability, routed messages) and relays. Loop thread only; the core's store calls run on workers. See `docs/deployment.md` | `core/ crypto/ net/ transport/ v2/ world/ store/`, `v2srv/v2srv.h`, `fsd/server.h` |
-| `src/client/` | the reusable v2 client core (`client.h`): connect, login, own-aircraft sender filter, received view, reliable messages, resume, network time. No threads | `core/ crypto/ net/ transport/ v2/` |
+| `src/client/` | the reusable v2 client core (`client.h`): connect, login, own-aircraft sender filter, received view, reliable messages, resume, network time, peer to peer (`peer.c`). No threads | `core/ crypto/ net/ transport/ v2/` |
 | `src/store/` | the storage interface (`store.h`) every caller uses; the PostgreSQL-wire backend (`pg.c`, `make PG=1` only) | `core/ crypto/ db/`, libpq (`pg.c` only) |
 | `src/db/` | the SQLite backend of `store/backend.h`: schema, migrations, legacy import | `core/ crypto/ store/`, `third_party/sqlite` |
 | `src/cluster/` | Raft consensus: pure core and wire format, durable log store, node driver, replicated state machine interface; the replicated store's state machine (`rsm.c`); a group node on its own thread over the v2 transport (`group.c`, framing in `cnet.c`), the replicated store backend (`replstore.c`), the admin client (`admin.c`) | `core/ crypto/`; `rsm.c` also `store/ db/`; `group.c`, `replstore.c`, `cnet.c`, `admin.c` also `store/ net/ transport/` |
@@ -73,9 +73,9 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 - One event-loop thread owns all session and registry state and the event loop. Worker threads touch
   only their job struct and hand results back through the loop's wakeup queue. No locks around the
   registry.
-- The one exception is snapshot build and send, and it is fork-join (`src/net/fjpool.c`): the loop
-  thread hands threads disjoint work, does its own share, and waits for all of them before it touches
-  any session again. Nothing else runs while they are out.
+- The one exception is fork-join (`src/net/fjpool.c`): the loop thread hands threads disjoint work,
+  does its own share, and waits for all of them before it touches any session again. Nothing else runs
+  while they are out. It is used for exactly these:
   - Socket writes (`src/net/sendpool.c`): inside a flush, write threads get disjoint `send_item`s
     (socket, pointer, length), read only the queued bytes and write only the item's result; the loop
     thread books the results, then closes or re-arms sessions (a close broadcasts, which grows other
@@ -85,6 +85,13 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
     slots, thread-local packet buffers, per-connection packet builds with `tp_conn_packet_begin_mt`);
     the loop thread still owns all mutable state, applies the results after the join and settles the
     connections.
+  - v2 socket reads and writes (`tp_driver_shard_rx` in `src/transport/driver.c`): the server's port
+    is a group of `SO_REUSEPORT` sockets, one task per socket. Reading, a task runs `recvmmsg` on its
+    socket into that socket's own buffers and writes only its count; after the join the loop thread
+    hands every datagram to the endpoint itself (one client's datagrams arrive on one socket, so they
+    keep their order). Writing, the loop thread first builds and encrypts the datagrams and gives each
+    address to one socket; a task runs `sendmmsg` on its share and writes only how many went. The
+    tasks never see the endpoint, its connections or sessions.
   Never give these threads anything else.
 - A cluster group (`src/cluster/group.c`) runs on a thread of its own with its own loop, Raft node,
   transport endpoint and state machine; nothing else touches them. Other threads call `group.h`, which
@@ -93,7 +100,9 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
   metrics and the token keys are copies published under that mutex.
 - The v2 transport is loop-thread state like sessions: an endpoint and its connections belong to the thread
   that owns the loop, take time as an argument, and never touch sockets; `transport/driver.c` moves the
-  datagrams. It adds no threads.
+  datagrams. A server's handshake key work (`tp_hs_job`: copies of the static key and the INITIAL's bytes,
+  room for the result; the worker touches nothing else) may run on a worker pool; the result comes back through the
+  wakeup queue and the loop thread commits it (`tp_endpoint_handshake_done`).
 - A slow client must never block the loop: sends append to a bounded per-client output buffer, and
   overflow disconnects that client.
 - Log with `log_*`; no `printf` outside `main.c` and tests.

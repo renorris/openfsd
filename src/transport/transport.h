@@ -179,7 +179,8 @@ typedef struct {
     uint64_t rx_packets, rx_bytes, tx_packets, tx_bytes;
     uint64_t rx_malformed, rx_unknown_cid, rx_auth_failed, rx_replayed, rx_bad_version;
     uint64_t rx_bad_cookie, rx_rate_limited, rx_refused, aead_opens;
-    uint64_t rx_shed;             /* INITIALs dropped by handshakes_per_s */
+    uint64_t rx_shed;             /* INITIALs dropped: handshakes_per_s, offload queue full, or busy */
+    size_t hs_pending;            /* handshakes out on other threads (offload) */
     uint64_t retries_sent, versions_sent, stateless_dropped;
     uint64_t handshakes_started, handshakes_completed, conns_closed;
     size_t conns, half_open;
@@ -317,6 +318,40 @@ size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to
  * way to book the packets and reschedule its timers. */
 int tp_conn_packet_begin_mt(tp_conn *c, uint64_t now, tp_packet *p);
 void tp_conn_packet_settle(tp_conn *c);
+
+/* ---- handshakes on other threads (server role) ---------------------------------------
+ *
+ * Accepting a connection costs five X25519 operations. With an offload
+ * function set, the endpoint's thread does only the cheap part of an
+ * INITIAL (cookie, replay and limit checks, the per-address and global
+ * rates) and records a half-open connection that waits; the key work
+ * becomes a tp_hs_job handed to fn, which runs tp_hs_job_run on any thread.
+ * The job holds copies of everything it needs (the static key included,
+ * wiped when it is done) and that thread touches nothing else. Back on the
+ * endpoint's thread, tp_endpoint_handshake_done finishes the connection:
+ * the accept callback, the reply, the HANDSHAKE packet.
+ *
+ * At most max_pending jobs are out at once; INITIALs beyond that are dropped
+ * (rx_shed) like those over handshakes_per_s, and the client retries. A
+ * retransmitted INITIAL for a job still out is ignored. fn returns 0 once it
+ * has taken the job, -1 to have it run inline. Every job handed out must come
+ * back through tp_endpoint_handshake_done, or through tp_hs_job_discard if
+ * the endpoint was freed meanwhile. fn NULL (the default): handshakes run
+ * inline. */
+typedef struct tp_hs_job tp_hs_job;
+typedef int (*tp_offload_fn)(void *ud, tp_hs_job *job);
+void tp_endpoint_set_offload(tp_endpoint *ep, tp_offload_fn fn, void *ud, size_t max_pending);
+/* Any thread; touches only the job. */
+void tp_hs_job_run(tp_hs_job *job);
+/* The endpoint's thread: finish the connection and free the job. */
+void tp_endpoint_handshake_done(tp_endpoint *ep, uint64_t now, tp_hs_job *job);
+/* Free a job without its endpoint (which was freed while it was out). */
+void tp_hs_job_discard(tp_hs_job *job);
+/* Load shedding: until `until` (endpoint time), INITIALs that would start a
+ * handshake are dropped (rx_shed) and no RETRY is sent, so the time goes to
+ * the connections already up. The driver sets this while its socket has a
+ * backlog. */
+void tp_endpoint_set_busy(tp_endpoint *ep, uint64_t until);
 
 /* When congestion control will next allow a data packet: now if it does, a
  * later time for pacing/budget, UINT64_MAX while the window is full. */

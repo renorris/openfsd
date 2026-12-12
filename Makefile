@@ -12,6 +12,7 @@
 #   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds],
 #                         or server/client on two machines)
 #   make bench-v2load     v2 server load test: build/bench_v2load serve | load LINK (tests/bench/bench_v2load.c)
+#   make build/p2p_nat    peer-to-peer NAT drill (tests/bench/p2p_nat.c; run by tests/bench/p2p_nat.sh)
 #   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
 #   make build/cluster-driver writes, outage timing and verifier for cluster drills (tests/cluster/)
 #   make sim-roles  long seeded simulation of every role (tests/unit/test_roles.c: ROLES_SIM_SEEDS,
@@ -191,6 +192,12 @@ $(BUILD)/bench_v2load: $(V2LOAD_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 bench-v2load: $(BUILD)/bench_v2load
+
+# Peer-to-peer NAT drill: a server and single peers on real sockets (tests/bench/p2p_nat.c, p2p_nat.sh).
+P2PNAT_OBJ = $(BUILD)/tests/bench/p2p_nat.o
+
+$(BUILD)/p2p_nat: $(P2PNAT_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # End-to-end load test over loopback: see tests/bench/bench_load.c.
 LOAD_OBJ = $(BUILD)/tests/bench/bench_load.o

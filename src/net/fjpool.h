@@ -7,7 +7,8 @@
  * touch only what the task function gives them, and the caller does not
  * touch that state again until fj_run returns. The pool knows nothing about
  * what the tasks do; the rules about what they may touch belong to each
- * caller (net/sendpool.c: socket writes; v2srv: snapshot build and send).
+ * caller (net/sendpool.c: socket writes; v2srv: snapshot build and send;
+ * transport/driver.c: reads from a group of sockets).
  *
  * Each running thread has a worker index: 0 for the caller, 1..helpers for
  * the helpers, so a task function can use per-worker scratch memory without

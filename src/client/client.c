@@ -1,5 +1,6 @@
 /* The v2 client core. See client.h. */
 #include "client/client.h"
+#include "client/internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,63 +13,6 @@
 #include "crypto/keytext.h"
 #include "net/udp.h"
 #include "transport/driver.h"
-
-#define SENT_RING 16u /* own states remembered for acks (discrete baseline) */
-
-enum { C_IDLE, C_CONNECTING, C_LOGIN, C_ONLINE, C_WAIT, C_STOPPED };
-
-typedef struct {
-    uint16_t seq;
-    v2_discrete disc;
-} sent_rec;
-
-struct v2c {
-    v2c_config cfg;
-    char secret[2048];
-    size_t secret_len;
-    char label[V2_LABEL_MAX + 1];
-    char real_name[65];
-    char client_name[33];
-    tp_endpoint *ep;
-    int own_ep;
-    tp_driver *drv;
-    tp_conn *conn;
-    int state;
-    uint64_t session;
-    uint8_t token[TP_MAX_RESUME];
-    size_t token_len;
-    int token_refused;       /* the last resume attempt was refused: log in normally */
-    uint8_t dev_secret[64];  /* device key: seed || public */
-    char dev_name[33];
-    int have_dev, dev_login, dev_register, dev_refused;
-    uint8_t login_auth;      /* the V2_AUTH_* of the LOGIN in flight */
-    uint64_t retry_at, retry_us;
-    int time_valid;
-    int64_t offset_us;
-    buf mb;
-    /* own aircraft */
-    v2_filter f;
-    v2_demand demand;
-    uint16_t demand_seq;
-    int have_demand;
-    v2_motion newest;        /* the newest state sent */
-    int have_newest, newest_lost;
-    uint16_t seq;
-    v2_discrete acked_disc;
-    int have_acked_disc;
-    sent_rec sent[SENT_RING];
-    /* view */
-    v2c_aircraft **ac;       /* dense */
-    size_t nac, capac;
-    uint32_t *hk;            /* handle -> index+1 (open addressing) */
-    size_t hcap;
-    /* EDGE_LIST: the servers to fail over to */
-    uint32_t edge_serial;
-    int have_edges;
-    int migrate;             /* the current edge is draining: move at the next poll */
-    tp_peer cur;             /* the server of the established connection */
-    v2c_stats st;
-};
 
 /* ---- config ----------------------------------------------------------------------- */
 
@@ -148,6 +92,8 @@ static void emit(v2c *c, v2c_event *ev)
     if (c->cfg.on_event)
         c->cfg.on_event(c->cfg.ud, c, ev);
 }
+
+void v2c_emit(v2c *c, v2c_event *ev) { emit(c, ev); }
 
 static void emit_simple(v2c *c, v2c_event_type t, int code, const char *text)
 {
@@ -335,6 +281,7 @@ static void on_state(v2c *c, const uint8_t *p, size_t n, uint64_t now)
         v2c_aircraft *a = v2c_find_handle(c, rec.handle);
         v2_motion m;
         const v2_motion *newest;
+        (void)newest;
         c->st.records_rx++;
         if (a == NULL) {
             c->st.records_dropped++; /* unknown handle: dropped (its bind is on the way) */
@@ -352,27 +299,33 @@ static void on_state(v2c *c, const uint8_t *p, size_t n, uint64_t now)
         }
         newest = v2_hist_newest(&a->hist);
         v2_hist_put(&a->hist, &m);
-        if (newest != NULL && a->have_state && v2_seq_diff(m.seq, a->m.seq) <= 0)
-            continue; /* an older one (reordered): kept as a baseline only */
-        if (a->have_state) {
-            v2_pose shown;
-            v2_blend_pose(&a->blend, &a->m, nowms, &shown);
-            v2_blend_start(&a->blend, &shown, &m, nowms, 50u, 30u);
-        } else {
-            memset(&a->blend, 0, sizeof a->blend);
-        }
-        a->m = m;
-        a->have_state = 1;
-        a->last_ms = nowms;
-        a->updates++;
-        {
-            v2c_event ev;
-            memset(&ev, 0, sizeof ev);
-            ev.type = V2C_EV_STATE;
-            ev.ac = a;
-            emit(c, &ev);
-        }
+        /* An older one (reordered, or a peer sent it directly first) is
+         * kept as a baseline only. */
+        (void)v2c_apply_state(c, a, &m, nowms);
     }
+}
+
+int v2c_apply_state(v2c *c, v2c_aircraft *a, const v2_motion *m, uint32_t nowms)
+{
+    v2c_event ev;
+    if (a->have_state && v2_seq_diff(m->seq, a->m.seq) <= 0)
+        return 1;
+    if (a->have_state) {
+        v2_pose shown;
+        v2_blend_pose(&a->blend, &a->m, nowms, &shown);
+        v2_blend_start(&a->blend, &shown, m, nowms, 50u, 30u);
+    } else {
+        memset(&a->blend, 0, sizeof a->blend);
+    }
+    a->m = *m;
+    a->have_state = 1;
+    a->last_ms = nowms;
+    a->updates++;
+    memset(&ev, 0, sizeof ev);
+    ev.type = V2C_EV_STATE;
+    ev.ac = a;
+    emit(c, &ev);
+    return 0;
 }
 
 static void on_demand(v2c *c, const uint8_t *p, size_t n)
@@ -417,11 +370,24 @@ static int send_state(v2c *c, const v2_motion *m, uint64_t now)
     return 0;
 }
 
+static int own_uplink(v2c *c, const v2_motion *truth, uint64_t now);
+
 int v2c_set_own(v2c *c, const v2_motion *truth, uint64_t now)
 {
-    v2_motion t = *truth, out;
+    v2_motion t = *truth;
+    int r;
     if (!v2c_online(c))
         return -1;
+    t.t0 = v2c_network_ms(c, now);
+    r = own_uplink(c, &t, now);
+    v2c_p2p_frame(c, &t, r == 1, now); /* each peer has a filter of its own */
+    return r;
+}
+
+/* The uplink's filter (the edge is one destination; each peer another). */
+static int own_uplink(v2c *c, const v2_motion *truth, uint64_t now)
+{
+    v2_motion t = *truth, out;
     if (c->newest_lost) {
         /* Latest-state reliability: the newest state was lost and nothing
          * newer replaced it. A copy would be stale by now, so the filter
@@ -433,7 +399,6 @@ int v2c_set_own(v2c *c, const v2_motion *truth, uint64_t now)
         c->newest_lost = 0;
         c->st.states_resent++;
     }
-    t.t0 = v2c_network_ms(c, now);
     if (v2_filter_step(&c->f, &t, &out) == 0)
         return 0;
     out.seq = ++c->seq;
@@ -464,7 +429,7 @@ static void on_dgram_outcome(v2c *c, uint64_t cookie, int acked)
 
 /* ---- the connection ------------------------------------------------------------------ */
 
-static int send_msg(v2c *c, const v2_msg *m)
+int v2c_send_msg(v2c *c, const v2_msg *m)
 {
     buf_reset(&c->mb);
     if (c->conn == NULL || v2_msg_encode(&c->mb, m) != V2_MSG_OK || c->mb.err)
@@ -483,7 +448,7 @@ static void send_login(v2c *c)
     m.u.client_info.name = slice_cstr(c->client_name);
     m.u.client_info.version = c->cfg.client_version;
     m.u.client_info.cid = c->cfg.cid;
-    (void)send_msg(c, &m);
+    (void)v2c_send_msg(c, &m);
     v2_msg_init(&m, V2_MSG_LOGIN);
     m.u.login.role = c->cfg.role;
     m.u.login.cid = c->cfg.cid;
@@ -508,7 +473,7 @@ static void send_login(v2c *c)
         m.u.login.secret = slice_make(c->secret, c->secret_len);
     }
     c->login_auth = m.u.login.auth;
-    (void)send_msg(c, &m);
+    (void)v2c_send_msg(c, &m);
     crypto_wipe_mem(dsec, sizeof dsec);
     c->state = C_LOGIN;
 }
@@ -545,7 +510,7 @@ static void schedule_retry(v2c *c, uint64_t now)
         c->retry_us = c->cfg.reconnect_max_us;
 }
 
-static void went_online(v2c *c, const v2_login_result *r, int resumed)
+static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t now)
 {
     v2c_event ev;
     if (!resumed || c->session != r->session)
@@ -569,25 +534,16 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed)
     c->newest_lost = c->have_newest;
     if (c->login_auth == V2_AUTH_DEVICE)
         c->dev_refused = 0;
-    if (!resumed && c->have_dev && c->dev_register &&
-        (c->login_auth == V2_AUTH_PASSWORD || c->login_auth == V2_AUTH_TOKEN)) {
-        uint8_t hash[64], proof[64];
-        if (c->conn != NULL && tp_conn_handshake_hash(c->conn, hash) == 0) {
-            v2_msg m;
-            ed25519_sign(proof, c->dev_secret, hash, sizeof hash);
-            v2_msg_init(&m, V2_MSG_DEVICE_KEY_REGISTER);
-            m.u.device_key.key = slice_make((const char *)c->dev_secret + 32, 32);
-            m.u.device_key.name = slice_cstr(c->dev_name);
-            m.u.device_key.proof = slice_make((const char *)proof, sizeof proof);
-            (void)send_msg(c, &m);
-        }
-    }
+    c->dev_sent = 0;
+    if (!resumed && c->dev_register)
+        (void)v2c_register_device(c);
     memset(&ev, 0, sizeof ev);
     ev.type = V2C_EV_ONLINE;
     ev.session = c->session;
     ev.resumed = resumed;
     ev.code = c->login_auth;
     emit(c, &ev);
+    v2c_p2p_online(c, now);
 }
 
 /* EDGE_LIST: fail over through the nodes the network names (numeric
@@ -633,7 +589,7 @@ static void on_edge_list(v2c *c, const v2_edge_list *el)
         c->migrate = 1;
 }
 
-static void on_message(v2c *c, const uint8_t *p, size_t n)
+static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
 {
     v2_msg m;
     v2c_event ev;
@@ -643,7 +599,7 @@ static void on_message(v2c *c, const uint8_t *p, size_t n)
     switch (m.type) {
     case V2_MSG_LOGIN_RESULT:
         if (m.u.login_result.result == V2_EC_OK) {
-            went_online(c, &m.u.login_result, c->token_len > 0 && !c->token_refused);
+            went_online(c, &m.u.login_result, c->token_len > 0 && !c->token_refused, now);
             return;
         }
         if (m.u.login_result.result == V2_EC_RESUME_EXPIRED && !c->token_refused) {
@@ -701,7 +657,10 @@ static void on_message(v2c *c, const uint8_t *p, size_t n)
     case V2_MSG_EDGE_LIST:
         on_edge_list(c, &m.u.edge_list);
         break;
-    default: break;
+    default:
+        /* Peer to peer; the owner sees these messages too. */
+        (void)v2c_p2p_on_message(c, &m, now);
+        break;
     }
     memset(&ev, 0, sizeof ev);
     ev.type = V2C_EV_MESSAGE;
@@ -721,7 +680,7 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         send_login(c);
         break;
     case TP_EV_MESSAGE:
-        on_message(c, ev->data, ev->len);
+        on_message(c, ev->data, ev->len, now);
         break;
     case TP_EV_DATAGRAM:
         if (ev->dgram_type == V2_DGRAM_STATE)
@@ -741,6 +700,7 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         break; /* the transport keeps it for failover */
     case TP_EV_FAILOVER:
         /* The stream was reset: log in again (resume) once established. */
+        v2c_p2p_offline(c);
         c->state = C_CONNECTING;
         emit_simple(c, V2C_EV_FAILOVER, (int)ev->server_index, NULL);
         break;
@@ -748,6 +708,7 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         int was_online = c->state == C_ONLINE;
         int retry;
         c->conn = NULL;
+        v2c_p2p_offline(c);
         if (c->state == C_STOPPED)
             break;
         retry = c->cfg.reconnect && (c->token_len > 0 || c->token_refused || !was_online);
@@ -781,8 +742,11 @@ void v2c_dispatch(void *ud, const tp_event *ev)
 
 static void own_event(void *ud, const tp_event *ev)
 {
-    v2c *c = ev->user ? ev->user : ud;
-    handle_event(c, ev, tp_endpoint_now(c->ep));
+    v2c *c = ud;
+    if (ev->user != NULL && ev->user != (void *)c)
+        v2c_p2p_event(c, ev, tp_endpoint_now(c->ep)); /* a peer link */
+    else if (ev->user == (void *)c || ev->conn == c->conn)
+        handle_event(c, ev, tp_endpoint_now(c->ep));
 }
 
 /* ---- lifecycle -------------------------------------------------------------------- */
@@ -838,7 +802,13 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
             v2c_free(c);
             return NULL;
         }
-        tc.accept_incoming = 0;
+        /* A fresh transport key per client instance: peers see only this,
+         * never a long-lived identity. */
+        memcpy(c->own_pub, tc.static_key.pub, 32);
+        c->have_own_pub = 1;
+        /* Peers (and only ticketed ones: v2c_p2p_accept) may connect to us. */
+        tc.accept_incoming = 1;            /* refused unless a ticketed peer */
+        tc.on_accept = v2c_p2p_accept;
         tc.on_event = own_event;
         tc.ud = c;
         tc.random = cfg->random;
@@ -850,6 +820,10 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
             return NULL;
         }
     }
+    if (v2c_p2p_new(c) != 0) {
+        v2c_free(c);
+        return NULL;
+    }
     c->state = C_IDLE;
     return c;
 }
@@ -858,6 +832,7 @@ void v2c_free(v2c *c)
 {
     if (c == NULL)
         return;
+    v2c_p2p_free(c);
     if (c->conn) {
         tp_conn_set_user(c->conn, NULL);
         tp_conn_close(c->conn, TP_CLOSE_NORMAL, "bye");
@@ -894,7 +869,7 @@ void v2c_stop(v2c *c, uint64_t now)
         v2_msg_init(&m, V2_MSG_LOGOFF);
         m.u.logoff.cid = c->cfg.cid;
         m.u.logoff.role = c->cfg.role;
-        (void)send_msg(c, &m);
+        (void)v2c_send_msg(c, &m);
     }
     c->state = C_STOPPED;
     c->token_len = 0;
@@ -904,7 +879,7 @@ tp_endpoint *v2c_endpoint(v2c *c) { return c->ep; }
 
 uint64_t v2c_poll(v2c *c, uint64_t now)
 {
-    uint64_t next = UINT64_MAX;
+    uint64_t next = v2c_p2p_poll(c, now);
     if (c->migrate && c->conn != NULL) {
         /* Our edge is draining: resume on the next one now. */
         c->migrate = 0;
@@ -913,13 +888,33 @@ uint64_t v2c_poll(v2c *c, uint64_t now)
     if (c->state == C_WAIT) {
         if (now >= c->retry_at) {
             connect_now(c, now);
-            if (c->state == C_WAIT)
+            if (c->state == C_WAIT && c->retry_at < next)
                 next = c->retry_at;
-        } else {
+        } else if (c->retry_at < next) {
             next = c->retry_at;
         }
     }
+    c->next_poll = next;
     return next;
+}
+
+int v2c_register_device(v2c *c)
+{
+    uint8_t hash[64], proof[64];
+    v2_msg m;
+    if (!c->have_dev || c->dev_sent || c->conn == NULL ||
+        (c->login_auth != V2_AUTH_PASSWORD && c->login_auth != V2_AUTH_TOKEN) ||
+        tp_conn_handshake_hash(c->conn, hash) != 0)
+        return -1;
+    ed25519_sign(proof, c->dev_secret, hash, sizeof hash);
+    v2_msg_init(&m, V2_MSG_DEVICE_KEY_REGISTER);
+    m.u.device_key.key = slice_make((const char *)c->dev_secret + 32, 32);
+    m.u.device_key.name = slice_cstr(c->dev_name);
+    m.u.device_key.proof = slice_make((const char *)proof, sizeof proof);
+    if (v2c_send_msg(c, &m) != 0)
+        return -1;
+    c->dev_sent = 1;
+    return 0;
 }
 
 void v2c_set_device(v2c *c, const uint8_t *secret, const char *name, int login, int reg)
@@ -945,7 +940,7 @@ int v2c_send(v2c *c, v2_msg *m)
 {
     if (!v2c_online(c))
         return -1;
-    return send_msg(c, m);
+    return v2c_send_msg(c, m);
 }
 
 int v2c_text_to(v2c *c, uint64_t session, const char *text)
@@ -962,6 +957,8 @@ void v2c_get_stats(const v2c *c, v2c_stats *out) { *out = c->st; }
 
 /* ---- real sockets ---------------------------------------------------------------------- */
 
+static int attach_admit(void *ud, const tp_addr *from) { return v2c_admit(ud, from); }
+
 int v2c_attach(v2c *c, loop *l)
 {
     udp_sock s;
@@ -973,6 +970,19 @@ int v2c_attach(v2c *c, loop *l)
     if (c->drv == NULL) {
         udp_close(&s);
         return -1;
+    }
+    {
+        /* Strangers get no answer (only servers and ticketed peers get
+         * through); peers are offered the LAN address too. */
+        char ip[64];
+        udp_addr ua;
+        tp_driver_set_filter(c->drv, attach_admit, c);
+        if (c->cfg.servers[0].addr.family == 4 && udp_guess_local_ip(ip, sizeof ip) == 0 &&
+            udp_addr_parse(&ua, ip, udp_local_port(tp_driver_socket(c->drv))) == 0) {
+            tp_addr la;
+            tp_addr_from_udp(&la, &ua);
+            (void)v2c_p2p_set_local(c, &la, 1);
+        }
     }
     return 0;
 }
@@ -995,6 +1005,13 @@ int v2c_timeout_ms(v2c *c, int max_ms)
         int w = c->retry_at <= now ? 0 : (int)((c->retry_at - now + 999u) / 1000u);
         if (w < t)
             t = w;
+    }
+    if (c->next_poll != UINT64_MAX && c->next_poll != 0) {
+        /* reconnect retries, peer attempts' deadlines */
+        uint64_t now = tp_driver_now();
+        uint64_t w = c->next_poll <= now ? 0u : (c->next_poll - now + 999u) / 1000u;
+        if (w < (uint64_t)t)
+            t = (int)w;
     }
     return t < max_ms ? t : max_ms;
 }

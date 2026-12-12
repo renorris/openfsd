@@ -299,8 +299,11 @@ report within RTT + max ACK delay.
 
 As RFC 9002: a packet is lost when a packet sent at least 3 later is acknowledged, or when a later
 packet is acknowledged and it was sent more than 9/8 × max(smoothed RTT, latest RTT) ago. A probe
-timeout (smoothed RTT + max(4 × RTT variance, 1 ms) + max ACK delay, doubling on each expiry) sends an
-eliciting packet when acknowledgments stop. RTT samples come from the newest acknowledged eliciting
+timeout (smoothed RTT + max(4 × RTT variance, 10 ms) + max ACK delay, doubling on each expiry) sends an
+eliciting packet when acknowledgments stop. The 10 ms floor (RFC 9002 has 1 ms) leaves room for a peer
+whose timers run a few ms late: on a short path a probe that fires just before the ACK it waits for
+costs a packet each way for nothing (measured on loopback: one spurious probe for every second
+snapshot packet with 1 ms). RTT samples come from the newest acknowledged eliciting
 packet, minus the peer's reported delay.
 
 ### Reliable stream (STREAM)
@@ -345,10 +348,12 @@ On receipt at t4 the client has a sample:
     offset = ((t2 - t1) + (t3 - t4)) / 2        rtt = (t4 - t1) - (t3 - t2)
 
 `TIME_RESPONSE` is not eliciting, and a server MUST answer every request (it may combine the answer
-with an ACK). The client keeps the last 32 samples and uses the offset of the one with the smallest
+with an ACK). openfsd sends it with the ACK of the request, within the max ACK delay; t3 accounts for
+the wait. The client keeps the last 32 samples and uses the offset of the one with the smallest
 RTT: on a path with symmetric delays the sample least disturbed by queueing is the most accurate.
-openfsd clients send a burst of 8 requests 250 ms apart after the handshake, then one at least every
-4 s (and with every keepalive). On a simulated path with 40 ms delay and 0–30 ms jitter each way the
+openfsd clients send a burst of 8 requests 250 ms apart after the handshake, then one about every
+4 s in the next packet that goes out anyway (an ACK or data; the keepalive always carries one), never
+in a packet of its own. On a simulated path with 40 ms delay and 0–30 ms jitter each way the
 estimate is within 5 ms of the truth.
 
 ```
@@ -383,10 +388,15 @@ application and never sent.
 
 ## Liveness
 
-- **Keepalive.** Each side sends a packet at least once per second. The client's keepalive is a
-  `TIME_REQUEST` (eliciting); the server answers it with `TIME_RESPONSE` and `ACK` (not eliciting), so
-  an idle connection costs exactly one small packet per second in each direction (measured: 60
-  packets per minute each way, 31 bytes average from the client and 44 from the server).
+- **Keepalive.** The client sends a packet at least once per second (`keepalive`): when it has sent
+  nothing else for that long, a `TIME_REQUEST` (eliciting). The server answers it with `TIME_RESPONSE`
+  and `ACK` (not eliciting), and that answer is the server's keepalive: the server sends one of its
+  own (a `PING`) only after 1.25 × `keepalive` without sending anything, that is when the client's
+  keepalive went missing. So an idle connection costs exactly one small packet per second in each
+  direction (measured: 60 packets per minute each way, 31 bytes average from the client and 44 from
+  the server, also on a 0.3 ms path with 3 ms of jitter, where equal timers on both sides raced and
+  cost 1.3 packets per second from the client and 1.7 from the server). A busy connection needs no
+  keepalives: its data and ACKs are the packets.
 - **Silence.** A client that has heard nothing for more than 1 s probes every 200 ms; after **3 s**
   of silence it fails over (below). A server closes a connection after 10 s of silence (IDLE,
   reported locally, nothing sent).

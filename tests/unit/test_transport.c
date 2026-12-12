@@ -8,9 +8,11 @@
 #include "sim.h"
 #include "suites.h"
 
+#include "core/thread.h"
 #include "crypto/aead.h"
 #include "crypto/noise.h"
 #include "net/fjpool.h"
+#include "transport/internal.h"
 #include "transport/transport.h"
 
 #define SEC 1000000ull
@@ -327,6 +329,299 @@ static void test_handshake_basic(void)
     /* INITIAL, RETRY, INITIAL, HANDSHAKE, first short packet: 2.5 round trips */
     T_ASSERT(p.sa.established_at - 1000000000ull <= 110 * MS);
     pair_free(&p);
+}
+
+/* ---- handshakes on other threads (tp_endpoint_set_offload) --------------------------- */
+
+#define OFF_MAX 8
+
+typedef struct {
+    tp_endpoint *ep;
+    tp_hs_job *job[OFF_MAX];
+    uint64_t ready_at[OFF_MAX];
+    size_t n, offered, max_n;
+    uint64_t delay_us;
+} offq;
+
+static int off_fn(void *ud, tp_hs_job *j)
+{
+    offq *q = ud;
+    q->offered++;
+    if (q->n == OFF_MAX)
+        return -1; /* run inline */
+    q->job[q->n] = j;
+    q->ready_at[q->n] = tp_endpoint_now(q->ep) + q->delay_us;
+    q->n++;
+    if (q->n > q->max_n)
+        q->max_n = q->n;
+    return 0;
+}
+
+static void off_thread(void *arg) { tp_hs_job_run(arg); }
+
+/* The key work on a real thread (tsan checks it touches only the job),
+ * finished on the "loop" once its delay has passed. */
+static void off_run_job(tp_hs_job *j)
+{
+    thread_t t;
+    if (thread_start(&t, off_thread, j) == 0)
+        thread_join(t);
+    else
+        tp_hs_job_run(j);
+}
+
+static uint64_t off_pump(sim *s, sim_node *n, uint64_t now)
+{
+    offq *q = n->ud;
+    uint64_t next = UINT64_MAX;
+    size_t i = 0;
+    (void)s;
+    while (i < q->n) {
+        if (q->ready_at[i] <= now) {
+            tp_hs_job *j = q->job[i];
+            q->n--;
+            q->job[i] = q->job[q->n];
+            q->ready_at[i] = q->ready_at[q->n];
+            off_run_job(j);
+            tp_endpoint_handshake_done(n->ep, now, j);
+        } else {
+            if (q->ready_at[i] < next)
+                next = q->ready_at[i];
+            i++;
+        }
+    }
+    return next;
+}
+
+static void test_handshake_offload(void)
+{
+    pair p;
+    offq q;
+    sim_link l;
+    tp_endpoint_stats st;
+    tp_conn *c2;
+    T_CASE("handshake: key work on another thread, bounded queue, retransmits absorbed");
+    pair_init(&p, 131);
+    pair_start(&p, 0);
+    memset(&q, 0, sizeof q);
+    q.ep = p.srv;
+    q.delay_us = 700 * MS; /* slow workers: the client retransmits meanwhile */
+    tp_endpoint_set_offload(p.srv, off_fn, &q, 1);
+    p.ns->pump = off_pump;
+    p.ns->ud = &q;
+    memset(&l, 0, sizeof l);
+    l.delay_us = 10 * MS;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    T_ASSERT(p.cc != NULL);
+    /* A second connection while the first job is out: the queue (1) is full. */
+    c2 = tp_endpoint_connect(p.cli, sim_node_now(p.nc), &p.peer, 1, NULL, 0, NULL, 0, NULL);
+    T_ASSERT(c2 != NULL);
+    sim_run(&p.s, p.s.now + 600 * MS, NULL, NULL);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT(q.offered, 1); /* retransmits of the first INITIAL made no second job */
+    T_EQ_INT(st.hs_pending, 1);
+    T_EQ_INT(st.half_open, 1);
+    T_ASSERT(st.rx_shed >= 1); /* the second waits its turn */
+    T_EQ_INT(st.rx_replayed, 0);
+    T_EQ_INT(p.sa.accepts, 0); /* the application hears of it only when the key work is done */
+    T_EQ_INT(sim_run(&p.s, p.s.now + 10 * SEC, both_up, &p), 1);
+    T_EQ_MEM(p.ca.est_payload, p.ca.est_payload_len, "welcome");
+    sim_run(&p.s, p.s.now + 6 * SEC, NULL, NULL);
+    T_ASSERT(tp_conn_established(c2));
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT(st.hs_pending, 0);
+    T_EQ_INT(st.half_open, 0);
+    T_EQ_INT(st.conns, 2);
+    T_EQ_INT(st.handshakes_completed, 2);
+    T_EQ_INT(q.offered, 2);
+    {
+        /* Channel binding works with the key work done elsewhere. */
+        uint8_t h1[64], h2[64], hs[64];
+        T_EQ_INT(tp_conn_handshake_hash(p.cc, h1), 0);
+        T_EQ_INT(tp_conn_handshake_hash(c2, h2), 0);
+        T_EQ_INT(tp_conn_handshake_hash(p.sa.conn, hs), 0);
+        T_ASSERT(memcmp(hs, h1, 64) == 0 || memcmp(hs, h2, 64) == 0);
+        T_ASSERT(memcmp(h1, h2, 64) != 0);
+    }
+    pair_free(&p);
+
+    T_CASE("handshake: a busy endpoint sheds new handshakes, without RETRY, then accepts");
+    pair_init(&p, 132);
+    pair_start(&p, 0);
+    set_links(&p, &l, &l);
+    tp_endpoint_set_busy(p.srv, sim_node_now(p.ns) + SEC);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 800 * MS, NULL, NULL);
+    tp_endpoint_get_stats(p.srv, &st);
+    T_EQ_INT(st.retries_sent, 0);
+    T_ASSERT(st.rx_shed >= 1);
+    T_EQ_INT(st.conns, 0);
+    T_EQ_INT(sim_run(&p.s, p.s.now + 10 * SEC, both_up, &p), 1);
+    pair_free(&p);
+
+    T_CASE("handshake: a job outlives its endpoint and is discarded");
+    pair_init(&p, 133);
+    pair_start(&p, 0);
+    memset(&q, 0, sizeof q);
+    q.ep = p.srv;
+    q.delay_us = 10 * SEC;
+    tp_endpoint_set_offload(p.srv, off_fn, &q, 4);
+    p.ns->pump = off_pump;
+    p.ns->ud = &q;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 500 * MS, NULL, NULL);
+    T_EQ_INT(q.n, 1);
+    pair_free(&p); /* the waiting connection goes with the endpoint */
+    off_run_job(q.job[0]);
+    tp_hs_job_discard(q.job[0]);
+}
+
+/* A storm of new connections against an endpoint whose handshake workers
+ * are slow and few: the connections already up keep exchanging datagrams
+ * undisturbed, the key work out stays within its bound, the rest of the
+ * storm is shed and gets in later. */
+#define FLOOD_UP 8
+#define FLOOD_STORM 30
+#define FLOOD_EACH 10
+
+typedef struct {
+    tp_conn *c;
+    uint64_t next_at, sent;
+} flood_cli;
+
+static uint64_t flood_pump(sim *s, sim_node *n, uint64_t now)
+{
+    flood_cli *f = n->ud;
+    uint8_t body[64];
+    (void)s;
+    if (!tp_conn_established(f->c))
+        return now + 10 * MS;
+    while (now >= f->next_at) {
+        memset(body, (int)f->sent, sizeof body);
+        if (tp_conn_queue_datagram(f->c, 7, body, sizeof body, 0, f->sent) == 0)
+            f->sent++;
+        f->next_at += 50 * MS;
+    }
+    return f->next_at;
+}
+
+static void test_handshake_flood(void)
+{
+    sim s;
+    tp_config scfg, ccfg;
+    tp_endpoint *srv, *up[FLOOD_UP], *storm[FLOOD_STORM];
+    app sa, ua[FLOOD_UP], stormapp;
+    flood_cli fc[FLOOD_UP];
+    tp_conn *sc[FLOOD_STORM * FLOOD_EACH];
+    tp_peer peer;
+    tp_endpoint_stats st;
+    offq q;
+    sim_node *ns;
+    uint64_t sent = 0, dgrams_before;
+    int i, j, ok_up = 0, storm_up = 0, closed = 0;
+    tp_addr saddr = sim_addr4(10, 3, 0, 1, 4000);
+    T_CASE("handshake flood: established connections keep flowing, key work bounded, storm shed then admitted");
+    sim_init(&s, 141);
+    memset(&sa, 0, sizeof sa);
+    memset(&stormapp, 0, sizeof stormapp);
+    tp_config_default(&scfg);
+    key_from(&scfg.static_key, 1);
+    scfg.accept_incoming = 1;
+    scfg.random = sim_random_cb;
+    scfg.random_ud = &s;
+    scfg.on_event = on_event;
+    scfg.on_accept = on_accept;
+    scfg.ud = &sa;
+    scfg.handshake_rate = 0.0; /* one address may open many: the storm */
+    scfg.max_half_open = 4096;
+    srv = tp_endpoint_new(&scfg, s.now);
+    ns = sim_add(&s, srv, &saddr, 0);
+    memset(&q, 0, sizeof q);
+    q.ep = srv;
+    q.delay_us = 20 * MS; /* each handshake takes the workers 20 ms */
+    tp_endpoint_set_offload(srv, off_fn, &q, 4);
+    ns->pump = off_pump;
+    ns->ud = &q;
+    peer.addr = saddr;
+    memcpy(peer.pub, scfg.static_key.pub, 32);
+    for (i = 0; i < FLOOD_UP; i++) {
+        tp_addr a = sim_addr4(10, 4, 0, (uint8_t)(i + 1), 5000);
+        sim_node *n;
+        memset(&ua[i], 0, sizeof ua[i]);
+        ccfg = scfg;
+        ccfg.accept_incoming = 0;
+        ccfg.on_accept = NULL;
+        key_from(&ccfg.static_key, (uint8_t)(20 + i));
+        ccfg.ud = &ua[i];
+        up[i] = tp_endpoint_new(&ccfg, s.now);
+        n = sim_add(&s, up[i], &a, 0);
+        n->out.delay_us = 5 * MS;
+        memset(&fc[i], 0, sizeof fc[i]);
+        fc[i].c = tp_endpoint_connect(up[i], s.now, &peer, 1, NULL, 0, NULL, 0, &ua[i]);
+        n->pump = flood_pump;
+        n->ud = &fc[i];
+    }
+    ns->out.delay_us = 5 * MS;
+    sim_run(&s, s.now + 3 * SEC, NULL, NULL);
+    for (i = 0; i < FLOOD_UP; i++) {
+        ok_up += tp_conn_established(fc[i].c);
+        fc[i].next_at = s.now;
+    }
+    T_EQ_INT(ok_up, FLOOD_UP);
+    dgrams_before = (uint64_t)sa.dgrams;
+    for (i = 0; i < FLOOD_UP; i++)
+        sent += fc[i].sent;
+    /* The storm: 300 connections at once from 30 addresses. */
+    for (i = 0; i < FLOOD_STORM; i++) {
+        tp_addr a = sim_addr4(10, 5, 0, (uint8_t)(i + 1), 6000);
+        sim_node *n;
+        ccfg = scfg;
+        ccfg.accept_incoming = 0;
+        ccfg.on_accept = NULL;
+        ccfg.max_conns = 64;
+        ccfg.max_half_open = 64;
+        key_from(&ccfg.static_key, (uint8_t)(100 + i));
+        ccfg.ud = &stormapp;
+        storm[i] = tp_endpoint_new(&ccfg, s.now);
+        n = sim_add(&s, storm[i], &a, 0);
+        n->out.delay_us = 5 * MS;
+        for (j = 0; j < FLOOD_EACH; j++)
+            sc[i * FLOOD_EACH + j] = tp_endpoint_connect(storm[i], s.now, &peer, 1, NULL, 0, NULL, 0, NULL);
+    }
+    sim_run(&s, s.now + 4 * SEC, NULL, NULL);
+    tp_endpoint_get_stats(srv, &st);
+    T_ASSERT(q.max_n <= 4);
+    T_ASSERT(st.rx_shed > 0);
+    for (i = 0; i < FLOOD_UP; i++) {
+        T_ASSERT(tp_conn_established(fc[i].c));
+        closed += ua[i].closed + ua[i].failovers;
+    }
+    T_EQ_INT(closed, 0);
+    /* Every datagram of the 4 s storm arrived (no loss on these links). */
+    {
+        uint64_t now_sent = 0;
+        for (i = 0; i < FLOOD_UP; i++)
+            now_sent += fc[i].sent;
+        T_ASSERT(now_sent - sent >= (uint64_t)FLOOD_UP * 70u);
+        T_ASSERT((uint64_t)sa.dgrams - dgrams_before + (uint64_t)FLOOD_UP >= now_sent - sent);
+    }
+    /* The storm gets in as the workers keep up (50 per second here). */
+    sim_run(&s, s.now + 20 * SEC, NULL, NULL);
+    for (i = 0; i < FLOOD_STORM * FLOOD_EACH; i++)
+        storm_up += tp_conn_established(sc[i]);
+    T_ASSERT(storm_up >= FLOOD_STORM * FLOOD_EACH * 9 / 10);
+    for (i = 0; i < FLOOD_UP; i++)
+        T_ASSERT(tp_conn_established(fc[i].c));
+    for (i = 0; i < FLOOD_UP; i++)
+        tp_endpoint_free(up[i]);
+    for (i = 0; i < FLOOD_STORM; i++)
+        tp_endpoint_free(storm[i]);
+    tp_endpoint_free(srv);
+    while (q.n > 0)
+        tp_hs_job_discard(q.job[--q.n]);
+    sim_free(&s);
 }
 
 static void test_handshake_loss(void)
@@ -1159,6 +1454,45 @@ static void test_idle(void)
     T_ASSERT((p.nc->sent_bytes - cb0) / (p.nc->sent_pkts - cs0) <= 48);
     T_ASSERT((p.ns->sent_bytes - sb0) / (p.ns->sent_pkts - ss0) <= 64);
     T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    pair_free(&p);
+
+    /* A short path with jitter: the client's keepalive and the server's own
+     * would fall due together; the server's answer is its keepalive, so
+     * neither side sends a second packet (no PING and no ACK of it). */
+    T_CASE("idle on a short jittery path: still one packet per second each way");
+    pair_init(&p, 73);
+    pair_start(&p, 0);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 300;
+    l.jitter_us = 3 * MS;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+    sim_run(&p.s, p.s.now + 5 * SEC, NULL, NULL);
+    cs0 = p.nc->sent_pkts;
+    ss0 = p.ns->sent_pkts;
+    sim_run(&p.s, p.s.now + 60 * SEC, NULL, NULL);
+    T_ASSERT(p.nc->sent_pkts - cs0 >= 58 && p.nc->sent_pkts - cs0 <= 61);
+    T_ASSERT(p.ns->sent_pkts - ss0 >= 58 && p.ns->sent_pkts - ss0 <= 61);
+    T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    T_CASE("idle: the server's keepalive still covers a client whose keepalives are lost");
+    p.nc->out.down = 1; /* the client's packets vanish; the server's still arrive */
+    ss0 = p.ns->sent_pkts;
+    sim_run(&p.s, p.s.now + 8 * SEC, NULL, NULL);
+    T_ASSERT(p.ns->sent_pkts - ss0 >= 5); /* every 1.25 s at most */
+    T_EQ_INT(p.ca.failovers, 0);           /* the client kept hearing the server */
+    p.nc->out.down = 0;
+    sim_run(&p.s, p.s.now + 3 * SEC, NULL, NULL);
+    T_EQ_INT(p.sa.closed + p.ca.closed + p.ca.failovers, 0);
+    pair_free(&p);
+
+    pair_init(&p, 71);
+    pair_start(&p, 0);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 40 * MS;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
     T_CASE("server closes a silent client after the idle timeout");
     p.nc->out.down = 1;
     p.nc->in_down = 1;
@@ -1170,6 +1504,35 @@ static void test_idle(void)
         tp_endpoint_get_stats(p.srv, &st);
         T_EQ_INT(st.conns, 0);
     }
+    pair_free(&p);
+}
+
+static int server_closed(void *ud) { return ((pair *)ud)->sa.closed > 0; }
+
+/* Timers further out than the timer wheel's round (about 4 s) fire on
+ * time, also with an endpoint clock far from zero. */
+static void test_idle_far_clock(void)
+{
+    pair p;
+    sim_link l;
+    uint64_t cut;
+    T_CASE("idle timeout on time past the timer wheel's round, endpoint clock far from zero");
+    pair_init(&p, 72);
+    pair_start(&p, (int64_t)1 << 42);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 10 * MS;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    sim_run(&p.s, p.s.now + 2 * SEC, both_up, &p);
+    sim_run(&p.s, p.s.now + 3 * SEC + 377 * MS, NULL, NULL);
+    p.nc->out.down = 1;
+    p.nc->in_down = 1;
+    cut = p.s.now;
+    sim_run(&p.s, p.s.now + 15 * SEC, server_closed, &p);
+    T_EQ_INT(p.sa.closed, 1);
+    T_EQ_INT(p.sa.close_code, TP_CLOSE_IDLE);
+    /* Silent since its last packet, at most a keepalive before the cut. */
+    T_ASSERT(p.s.now - cut >= 9 * SEC - 50 * MS && p.s.now - cut <= 10 * SEC + 5 * MS);
     pair_free(&p);
 }
 
@@ -1249,7 +1612,9 @@ static void test_failover(void)
     cut = p.s.now;
     sim_run(&p.s, p.s.now + 10 * SEC, NULL, NULL);
     T_EQ_INT(p.ca.failovers, 1);
-    T_ASSERT(p.ca.failover_at - cut >= 3 * SEC && p.ca.failover_at - cut < 3 * SEC + 300 * MS);
+    /* 3 s after the last packet it heard, which came at most a keepalive
+     * (and the ACK delay) before the cut. */
+    T_ASSERT(p.ca.failover_at - cut >= 3 * SEC - 1 * SEC - 60 * MS && p.ca.failover_at - cut < 3 * SEC + 300 * MS);
     T_EQ_INT(p.ca.established, 2);
     T_EQ_INT(p.ca.server_index, 1);
     T_ASSERT(p.ca.established_at - cut < 5 * SEC);
@@ -1705,11 +2070,79 @@ static void test_packet_build_mt(void)
     sim_free(&s);
 }
 
+/* Range sets keep two ranges in place and use the heap only beyond that,
+ * up to their maximum; at the maximum they behave as before (refuse, merge,
+ * keep a split range whole). Checked against a bitmap. */
+static void test_rset(void)
+{
+    rset rs;
+    uint8_t bits[600];
+    uint64_t rng = 7;
+    int i, bad = 0, heap = 0;
+    T_CASE("range sets: in place up to two ranges, on the heap up to the maximum, back in place after");
+    memset(&rs, 0, sizeof rs);
+    rset_init(&rs, 16);
+    T_ASSERT(rs.r == rs.in && rs.cap == TP_RSET_INLINE);
+    T_EQ_INT(rset_add(&rs, 10, 20), 0);
+    T_EQ_INT(rset_add(&rs, 30, 40), 0);
+    T_ASSERT(rs.r == rs.in);
+    T_EQ_INT(rset_add(&rs, 50, 60), 0); /* a third: the heap */
+    T_ASSERT(rs.r != rs.in && rs.n == 3);
+    T_EQ_INT(rset_add(&rs, 20, 50), 0); /* joins all three: back in place */
+    T_ASSERT(rs.r == rs.in && rs.n == 1 && rs.r[0].s == 10 && rs.r[0].e == 60);
+    for (i = 0; i < 15; i++)
+        T_EQ_INT(rset_add(&rs, 100 + 10 * (uint64_t)i, 105 + 10 * (uint64_t)i), 0);
+    T_EQ_INT(rs.n, 16);
+    T_EQ_INT(rset_add(&rs, 300, 305), -1); /* the maximum: refused, unchanged */
+    T_EQ_INT(rs.n, 16);
+    rset_add_merge(&rs, 300, 305); /* merged across the smallest gap instead */
+    T_EQ_INT(rs.n, 16);
+    T_ASSERT(rset_contains(&rs, 302) && rset_contains(&rs, 10));
+    rset_free(&rs);
+    T_ASSERT(rs.r == rs.in && rs.n == 0);
+    /* Random adds and removes against a bitmap, max 8. */
+    rset_init(&rs, 8);
+    memset(bits, 0, sizeof bits);
+    for (i = 0; i < 20000; i++) {
+        uint64_t a, b, x;
+        rng = rng * 6364136223846793005ull + 1442695040888963407ull;
+        a = (rng >> 33) % 590u;
+        b = a + 1u + (rng >> 20) % 9u;
+        if ((rng >> 60) & 1u) {
+            if (rset_add(&rs, a, b) == 0)
+                for (x = a; x < b; x++)
+                    bits[x] = 1;
+        } else {
+            rset_remove(&rs, a, b);
+            /* A split refused at the maximum keeps the range: the bitmap
+             * only loses what the set lost. */
+            for (x = a; x < b; x++)
+                if (!rset_contains(&rs, x))
+                    bits[x] = 0;
+        }
+        heap |= rs.r != rs.in;
+        T_ASSERT(rs.n <= 8 && rs.cap <= 8);
+        if (rs.n <= TP_RSET_INLINE && rs.r != rs.in)
+            bad++;
+        for (x = 0; x < 600; x++)
+            if ((uint8_t)rset_contains(&rs, x) != bits[x]) {
+                bad++;
+                break;
+            }
+    }
+    T_EQ_INT(bad, 0);
+    T_ASSERT(heap);
+    rset_free(&rs);
+}
+
 void suite_transport(void)
 {
+    test_rset();
     test_crypto_api();
     test_handshake_basic();
     test_handshake_loss();
+    test_handshake_offload();
+    test_handshake_flood();
     test_reliable();
     test_stream_limits();
     test_datagram_reports();
@@ -1721,6 +2154,7 @@ void suite_transport(void)
     test_migration();
     test_congestion();
     test_idle();
+    test_idle_far_clock();
     test_time_sync();
     test_failover();
     test_close();

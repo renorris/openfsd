@@ -48,6 +48,9 @@ static const store_column bans_cols[] = {
     {"reason", STORE_TEXT, 0}, {"by_cid", STORE_INT, 0},     {"created_at", STORE_INT, 0},
     {"expires_at", STORE_INT, 0},
 };
+static const store_column user_blocks_cols[] = {
+    {"id", STORE_INT, 0}, {"cid", STORE_INT, 0}, {"blocked_cid", STORE_INT, 0}, {"created_at", STORE_INT, 0},
+};
 static const store_column audit_cols[] = {
     {"id", STORE_INT, 0},     {"at", STORE_INT, 0},     {"actor_cid", STORE_INT, 0},
     {"action", STORE_TEXT, 0}, {"target", STORE_TEXT, 0}, {"detail", STORE_TEXT, 0},
@@ -63,6 +66,7 @@ const store_table store_tables[] = {
     {"bookings", COLS(bookings_cols), "bookings"},
     {"bans", COLS(bans_cols), "bans"},
     {"audit_log", COLS(audit_cols), "audit_log"},
+    {"user_blocks", COLS(user_blocks_cols), NULL},
 };
 const size_t store_n_tables = sizeof store_tables / sizeof store_tables[0];
 
@@ -335,6 +339,21 @@ int store_ban_lift(store *s, long long id) { return s->ops->ban_lift(s, id); }
 int store_ban_find(store *s, const char *kind, const char *target, long long now, store_ban *out)
 {
     return s->ops->ban_find(s, kind, target, now, out);
+}
+
+/* ---- user blocks ---- */
+
+int store_block_set(store *s, int cid, int blocked_cid, int on, long long now)
+{
+    if (cid <= 0 || blocked_cid <= 0 || cid == blocked_cid)
+        return -1;
+    return s->ops->block_set(s, cid, blocked_cid, on != 0, now);
+}
+
+int store_block_list(store *s, int cid, int *out, int cap, int *n)
+{
+    *n = 0;
+    return cap < 0 ? -1 : s->ops->block_list(s, cid, out, cap, n);
 }
 
 int store_ban_list(store *s, int offset, store_ban *out, int cap, int *n, int *total)

@@ -3,6 +3,7 @@
  *   device.key   the device key (Ed25519; app/keys.h format, 0600 on POSIX)
  *   link.conf    settings, one per line:
  *                  p2p off|group|nearby
+ *                  p2p-group CODE             the group code for "group"
  *                  device <network> <cid>     the key is registered there
  *
  * <network> is the first server's static key in hex: the device key is
@@ -21,6 +22,7 @@
 typedef struct {
     char dir[512];
     int p2p;                  /* V2_P2P_* or LNK_P2P_UNSET */
+    char p2p_group[33];       /* group code (TOKEN, docs/p2p.md), "" if none */
     char text[LNK_STATE_MAX]; /* the file's other lines */
     size_t n;
 } lnk_state;

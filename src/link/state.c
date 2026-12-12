@@ -92,6 +92,14 @@ int lnk_state_load(lnk_state *s, const char *dir)
         off += k + 1u;
         if (line.n > 0 && line.p[line.n - 1] == '\r')
             line.n--;
+        if (slice_has_prefix(line, "p2p-group ")) {
+            slice val = slice_drop(line, 10);
+            if (val.n < sizeof s->p2p_group) {
+                memcpy(s->p2p_group, val.p, val.n);
+                s->p2p_group[val.n] = '\0';
+            }
+            continue;
+        }
         if (slice_has_prefix(line, "p2p ")) {
             char v[16];
             slice val = slice_drop(line, 4);
@@ -124,6 +132,8 @@ int lnk_state_save(const lnk_state *s)
     ok = fputs("# openfsd link settings\n", f) >= 0;
     if (s->p2p != LNK_P2P_UNSET)
         ok = ok && fputs("p2p ", f) >= 0 && fputs(lnk_p2p_name(s->p2p), f) >= 0 && fputs("\n", f) >= 0;
+    if (s->p2p_group[0])
+        ok = ok && fputs("p2p-group ", f) >= 0 && fputs(s->p2p_group, f) >= 0 && fputs("\n", f) >= 0;
     if (s->n > 0)
         ok = ok && fwrite(s->text, 1, s->n, f) == s->n;
     ok = ok && file_sync(f) == 0;

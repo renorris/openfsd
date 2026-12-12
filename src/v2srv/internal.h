@@ -16,6 +16,9 @@
 #include "v2srv/v2srv.h"
 #include "world/world.h"
 
+#define RX_SOCKETS_MAX 16 /* UDP sockets the server reads in parallel (rx_sockets) */
+#define V2SRV_RCVBUF (16 * 1024 * 1024) /* receive buffer asked for, per socket */
+
 #define V2S_DEMAND_COOKIE (1ull << 63)  /* DEMAND datagrams; STATE cookies stay below */
 #define V2S_MAX_SECTORS 4               /* sectors one session may own */
 #define V2S_SECTOR_MAX 32
@@ -90,6 +93,7 @@ struct v2s_sess {
     const char *close_why;
     v2s_sess *close_next;
     v2s_sess *all_prev, *all_next;
+    struct v2s_p2p_sess *p2p; /* peer to peer (p2p.c), NULL until the handshake */
     /* flight plan: the encoded FLIGHT_PLAN message */
     uint8_t *fp;
     size_t fp_len;
@@ -160,6 +164,9 @@ struct v2srv {
     v2srv_config cfg;
     loop *l;
     workers *w;
+    workers *hsw;           /* handshake key work (NULL: on the loop thread) */
+    unsigned rx_sockets;    /* sockets the driver reads (tp_driver_shard_rx) */
+    unsigned hs_threads;
     fsd_server *fsd;
     tp_endpoint *ep;
     tp_driver *drv;
@@ -197,6 +204,11 @@ struct v2srv {
     size_t nnonces, capnonces;
     v2s_addr *addrs;
     size_t naddrs, capaddrs;
+    /* Open-addressing indexes of the two arrays (entry + 1, 0 empty; a
+     * power of two at least twice the entries), rebuilt when housekeeping
+     * compacts them. NULL: plain scans. */
+    uint32_t *nonce_ix, *addr_ix;
+    size_t nonce_ixcap, addr_ixcap;
     unsigned metar_inflight;
     /* scratch */
     buf mb;                 /* message encoding */
@@ -205,10 +217,12 @@ struct v2srv {
     buf hb;                 /* messages for the control plane (hooks.route, hooks.broadcast) */
     uint32_t *list;         /* builder session list (indices into slist) */
     v2s_sess **slist;
+    uint8_t *sbuilt;        /* [i]: a builder began packets for slist[i] (settle it) */
     size_t slist_cap;
     v2srv_stats st;
     uint8_t *edge_list;     /* the encoded EDGE_LIST for clients (src/ctl), or NULL */
     size_t edge_list_len;
+    struct v2s_p2p *p2p;    /* peer to peer (p2p.c) */
     double tick_ms_max;
     /* per-second rates (housekeeping) */
     long long rate_ms;
@@ -234,6 +248,10 @@ void v2s_session_changed(v2s_sess *s);
 /* Network time in ms (the server's clock). */
 uint32_t v2s_now_ms(const v2srv *v);
 long long v2s_wall_ms(const v2srv *v);
+
+/* The resume-token keys (server.c): out[0] signs, any verifies; also the
+ * keys peering tickets are signed with (p2p.c derives Ed25519 keys). */
+size_t v2s_token_keys(v2srv *v, uint8_t (*out)[32]);
 
 /* route.c */
 void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n);

@@ -194,8 +194,9 @@ SID_FROM = "Sender session; 0 = the server. Clients send their own id or 0; the 
 
 
 class Msg:
-    def __init__(self, num, name, direction, purpose, fields, fsd=""):
+    def __init__(self, num, name, direction, purpose, fields, fsd="", notes=""):
         self.num, self.name, self.dir, self.purpose, self.fields, self.fsd = num, name, direction, purpose, fields, fsd
+        self.notes = notes  # markdown after the example (server behavior)
         self.fixtures = []
 
 
@@ -282,7 +283,7 @@ CATALOG = [
         S("handle", "vu", "Handle used for this session in STATE datagrams, 1..2^21-1 (at most 3 bytes)."),
         S("session", "u64", "Session id."),
         S("kind", "u8", "1 pilot, 2 ATC, 3 observer."),
-        S("flags", "flags8", "Bit 0 verified ATC (owns the sector its label names), bit 1 takes part in P2P."),
+        S("flags", "flags8", "Bit 0 verified ATC (owns the sector its label names). Bit 1 is reserved and never set: whether a session takes part in P2P is not disclosed."),
         S("label", L, "Label (not unique)."),
         S("cid", "vu", "Account id, or 0 if the server withholds it."),
         S("rating", "u8", "Rating."),
@@ -441,39 +442,63 @@ CATALOG = [
         S("key", "fix:32", "Ed25519 public key."),
         S("name", T(0, 32), "Device name for the user's key list."),
         S("proof", "fix:64", "Signature by the key over the transport handshake hash (proof of possession)."),
-    ]),
+    ], notes="""Server behavior: the proof is checked against the handshake hash of the connection the message
+arrived on; the key is stored against the account and bound to its current credential epoch (a
+password change retires it). `DEVICE_KEY_RESULT.result` is 0, `SYNTAX` (4) for a malformed key or
+name, `AUTH_FAILED` (6) for a bad proof or an account the server's store does not hold,
+`RATE_LIMITED` (32) after four registrations in one session, `UNAVAILABLE` (37) when the store
+cannot write, or `INTERNAL` (41). A later `LOGIN` with auth 3 succeeds while
+the key is stored and the epoch unchanged; otherwise it fails with `AUTH_FAILED` and the client
+logs in with its password again.
+
+A session that registered a key, or logged in with auth 3, has proven a device key: only such a
+session can take part in peer to peer ([p2p.md](p2p.md)). A client registers its key only once the
+user takes part (a client set to Off sends nothing for P2P)."""),
     Msg(0x51, "DEVICE_KEY_RESULT", "S→C", "Answer to DEVICE_KEY_REGISTER.", [
         S("result", "u8", "0 registered, else an error code."),
         S("key", "fix:32", "The key concerned."),
     ]),
-    Msg(0x52, "P2P_PREFS", "C→S", "The user's peer-to-peer choice (asked once, changeable).", [
+    Msg(0x52, "P2P_PREFS", "C→S", "The user's peer-to-peer choice (asked once, changeable at any time).", [
         S("mode", "u8", "0 off, 1 my group, 2 nearby (vetted)."),
+        S("group", K(0, 32), "Group code the user shares with the members of their group (a formation, a squadron); empty for none. Required for mode 1."),
     ]),
-    Msg(0x53, "PEER_TICKET_REQUEST", "C→S", "Ask for a peering ticket with a session in close range.", [
+    Msg(0x53, "PEER_TICKET_REQUEST", "C→S", "Ask for a peering ticket with a session in close range now (the server also issues tickets on its own).", [
         S("peer", "u64", "Session to peer with."),
     ]),
-    Msg(0x54, "PEER_TICKET", "S→C", "A peering ticket, sent to both peers.", [
-        S("ticket_id", "u64", "Ticket id."),
-        S("not_before", "u32", "Valid from (network time, seconds)."),
-        S("not_after", "u32", "Valid until (minutes later)."),
-        S("session_a", "u64", "First peer."),
-        S("key_a", "fix:32", "First peer's device key."),
-        S("session_b", "u64", "Second peer."),
-        S("key_b", "fix:32", "Second peer's device key."),
+    Msg(0x54, "PEER_TICKET", "S→C", "A peering ticket, sent to both peers; re-sent with the same id and a later `not_after` to renew it.", [
+        S("ticket_id", "u64", "Ticket id (random, never 0)."),
+        S("not_before", "u32", "Valid from (Unix time, seconds)."),
+        S("not_after", "u32", "Valid until (Unix time, seconds; minutes later)."),
+        S("session_a", "u64", "First peer: the Noise IK initiator."),
+        S("key_a", "fix:32", "First peer's transport static key (X25519), as it proved it in its own handshake with the server."),
+        S("session_b", "u64", "Second peer: the responder."),
+        S("key_b", "fix:32", "Second peer's transport static key (X25519)."),
         S("allowed", "vu64", "Bit n set: datagram type n may flow between the peers (STATE only: 0x02)."),
-        S("sig", "fix:64", "Core signature over the message bytes before this field."),
+        S("sig", "fix:64", "Core signature (Ed25519) over the message bytes before this field; nothing may follow it (a ticket with extension bytes is invalid)."),
     ]),
     Msg(0x55, "PEER_TICKET_REVOKE", "S→C", "A ticket ends early; peers drop the link.", [
         S("ticket_id", "u64", "Ticket id."),
-        S("reason", "u8", "1 expired, 2 out of range, 3 blocked, 4 banned, 5 setting changed."),
+        S("reason", "u8", "0 ended (no reason given: what the other peer did is never disclosed), 1 expired, 2 out of range, 3 you blocked the peer, 4 you were banned, 5 your setting changed."),
     ]),
     Msg(0x56, "RENDEZVOUS", "both", "Candidate addresses: a client reports its local ones (ticket 0), the server sends each peer the other's.", [
         S("ticket_id", "u64", "Ticket the addresses are for, 0 for the client's own report."),
-        S("addrs", "list:0:4", "Addresses:", [
+        S("addrs", "list:0:4", "Addresses, IPv6 first:", [
             S("family", "u8", "4 or 6."),
             S("addr", "bytes:4:16", "4 bytes (IPv4) or 16 (IPv6), network order."),
             S("port", "u16", "UDP port."),
         ]),
+    ]),
+    Msg(0x57, "PEER_STATUS", "C→S", "How a ticketed peer reaches this client: lets the server stop counting a directly connected peer as an observer of this client's own aircraft.", [
+        S("ticket_id", "u64", "Ticket id."),
+        S("path", "u8", "0 connecting, 1 direct (receiving the peer's state peer to peer), 2 relayed (direct failed: the server path carries it), 3 closed."),
+    ]),
+    Msg(0x58, "PEER_SAMPLE", "C→S", "A state a peer sent directly, reported for the server's spot check against that peer's own uplink.", [
+        S("ticket_id", "u64", "Ticket id."),
+        S("state", "bytes:6:101", "A STATE body with exactly one full record, handle 0, as the peer sent it."),
+    ]),
+    Msg(0x59, "USER_BLOCK", "C→S", "Block (or unblock) the account behind a session for peer to peer: no ticket is ever issued between the two accounts again.", [
+        S("subject", "u64", "Session whose account is blocked."),
+        S("block", "u8", "1 block, 0 unblock."),
     ]),
     Msg(0x7F, "TUNNEL", "both", "Legacy tunnel: an FSD line the catalog does not model, carried verbatim.", [
         S("flags", "flags8", "Bit 0 header mode (from/to taken out of the line), bit 1 the line had fields after `to`."),
@@ -498,6 +523,8 @@ def fx(msg, name, desc, values, fsd=None, fsd_out=None, self=None, di=None, dire
 KEY_A = bytes(range(0x10, 0x30))
 KEY_B = bytes(range(0xA0, 0xC0))
 SIG = bytes(range(0x40, 0x80))
+# cruise-full from tests/fixtures/v2/state/bodies.tsv with handle 0 (the sender's own aircraft)
+PEER_STATE = bytes.fromhex("40420f00010001e80363f0d83a5d35ab85cb40be10c8af8e0713b0ea01bfb80200")
 JWT = ("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkdW1teSI6InRydWUifQ."
        "WC-jYTEoENgaWQ9WUj9A9_-olUELBHmNOwv7UrCVn9w")
 PLAN_AAL152 = dict(rules="I", aircraft="H/B772/L", tas="487", dep="KLAX", dep_time="250", act_dep_time="250",
@@ -789,16 +816,26 @@ def build_fixtures():
        dict(station="", text=METAR_KSAN), fsd="$ARserver:SAN_GND:METAR:" + METAR_KSAN, self="SAN_GND")
     fx("DEVICE_KEY_REGISTER", "device-key", "Register a device key.", dict(key=KEY_A, name="Home PC", proof=SIG))
     fx("DEVICE_KEY_RESULT", "device-key-ok", "Registered.", dict(result=0, key=KEY_A))
-    fx("P2P_PREFS", "p2p-nearby", "Nearby (vetted) peers.", dict(mode=2))
+    fx("P2P_PREFS", "p2p-nearby", "Nearby (vetted) peers, no group.", dict(mode=2, group=""))
+    fx("P2P_PREFS", "p2p-group", "My group only: peers that share the code.", dict(mode=1, group="REDARROWS"))
+    fx("P2P_PREFS", "p2p-off", "Off.", dict(mode=0, group=""))
     fx("PEER_TICKET_REQUEST", "ticket-request", "Ask to peer with N172SP.", dict(peer="N172SP"))
     fx("PEER_TICKET", "ticket", "A 5-minute ticket for STATE datagrams only.",
-       dict(ticket_id=0x1122334455667788, not_before=1000000, not_after=1000300, session_a="N7938C", key_a=KEY_A,
+       dict(ticket_id=0x1122334455667788, not_before=1800000000, not_after=1800000300, session_a="N7938C", key_a=KEY_A,
             session_b="N172SP", key_b=KEY_B, allowed=0x02, sig=SIG))
     fx("PEER_TICKET_REVOKE", "ticket-revoke", "Revoked: out of range.", dict(ticket_id=0x1122334455667788, reason=2))
-    fx("RENDEZVOUS", "rendezvous", "The peer's IPv4 and IPv6 candidates.",
+    fx("PEER_TICKET_REVOKE", "ticket-ended", "Ended, no reason given (what the peer saw when the other side blocked it or turned P2P off).",
+       dict(ticket_id=0x1122334455667788, reason=0))
+    fx("RENDEZVOUS", "rendezvous", "The peer's IPv6 and IPv4 candidates.",
        dict(ticket_id=0x1122334455667788,
-            addrs=[dict(family=4, addr=bytes([203, 0, 113, 7]), port=50123),
-                   dict(family=6, addr=bytes.fromhex("20010db8000000000000000000000007"), port=50123)]))
+            addrs=[dict(family=6, addr=bytes.fromhex("20010db8000000000000000000000007"), port=50123),
+                   dict(family=4, addr=bytes([203, 0, 113, 7]), port=50123)]))
+    fx("RENDEZVOUS", "rendezvous-local", "A client's own report: its LAN address (the server adds what it sees).",
+       dict(ticket_id=0, addrs=[dict(family=4, addr=bytes([192, 168, 1, 20]), port=50123)]))
+    fx("PEER_STATUS", "peer-direct", "Receiving the peer directly.", dict(ticket_id=0x1122334455667788, path=1))
+    fx("PEER_SAMPLE", "peer-sample", "A state N172SP sent peer to peer, for the spot check.",
+       dict(ticket_id=0x1122334455667788, state=PEER_STATE))
+    fx("USER_BLOCK", "user-block", "Block the account flying N172SP.", dict(subject="N172SP", block=1))
     # tunnel
     fx("TUNNEL", "tunnel-wx", "`#WX` (not modelled): header mode.",
        dict(flags=3, **{"from": "AAL365"}, to="SERVER", tag="#WX", body="KDFW"),
@@ -958,6 +995,9 @@ def catalog_markdown():
             for h in hex_lines(fixture_bytes(m, ex), 24):
                 out.append("hex " + h)
             out.append("```")
+            out.append("")
+        if m.notes:
+            out.append(m.notes)
             out.append("")
     return "\n".join(out)
 
