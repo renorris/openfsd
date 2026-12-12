@@ -34,4 +34,8 @@ void cond_broadcast(cond_t *c);
 /* Processors this process may run on (at least 1). */
 unsigned thread_cpu_count(void);
 
+/* Block the calling thread for about ms milliseconds (worker threads only:
+ * the storage backends back off with it between retries). */
+void thread_sleep_ms(unsigned ms);
+
 #endif

@@ -1,4 +1,5 @@
-/* openfsd: one process, one event loop. FSD on :6809, web on :8000, SQLite. */
+/* openfsd: one process, one event loop. FSD on :6809, web on :8000, SQLite
+ * (or PostgreSQL with make PG=1). */
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,8 +50,10 @@ static void usage(FILE *out)
           "  --http ADDR       web listen address, empty to disable (default :8000; env OPENFSD_HTTP_ADDR)\n"
           "  --trusted-proxy IP  reverse proxy whose X-Forwarded-For is believed for rate limits\n"
           "                    (env OPENFSD_TRUSTED_PROXY)\n"
-          "  --db PATH         SQLite database (default openfsd.db; env OPENFSD_DB)\n"
-          "  --workers N       worker threads for bcrypt/SQLite (default 4)\n"
+          "  --db PATH|URL     database: a SQLite file (default openfsd.db), or with a PG=1 build\n"
+          "                    a postgres:// URL (env OPENFSD_DB)\n"
+          "  --store URL       the same as --db (env OPENFSD_STORE, which wins over OPENFSD_DB)\n"
+          "  --workers N       worker threads for bcrypt and the database (default 4)\n"
           "  --fsd-max-clients N      FSD connections in total (default 1024; env OPENFSD_FSD_MAX_CLIENTS)\n"
           "  --fsd-max-per-ip N       FSD connections per address, IPv6 per /64 (default 16;\n"
           "                           env OPENFSD_FSD_MAX_PER_IP). Raise for shared NAT at events.\n"
@@ -142,7 +145,7 @@ static int migrate_main(int argc, char **argv)
 
 static int backup_main(int argc, char **argv)
 {
-    const char *db_path = getenv("OPENFSD_DB"), *file = NULL;
+    const char *db_path = getenv("OPENFSD_STORE") ? getenv("OPENFSD_STORE") : getenv("OPENFSD_DB"), *file = NULL;
     char err[512], dir[4096];
     long long bytes = 0;
     int i, check = 0;
@@ -152,7 +155,7 @@ static int backup_main(int argc, char **argv)
         const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
         if (strcmp(arg, "--check") == 0) {
             check = 1;
-        } else if (val && strcmp(arg, "--db") == 0) {
+        } else if (val && (strcmp(arg, "--db") == 0 || strcmp(arg, "--store") == 0)) {
             db_path = val;
             i++;
         } else if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
@@ -311,7 +314,7 @@ static int server_main(int argc, char **argv)
 {
     const char *fsd_addr = env_or("OPENFSD_FSD_ADDR", ":6809");
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
-    const char *db_path = env_or("OPENFSD_DB", "openfsd.db");
+    const char *db_path = env_or("OPENFSD_STORE", env_or("OPENFSD_DB", "openfsd.db"));
     const char *trusted_proxy = env_or("OPENFSD_TRUSTED_PROXY", "");
     const char *fsd_max_clients = env_or("OPENFSD_FSD_MAX_CLIENTS", "");
     const char *fsd_max_per_ip = env_or("OPENFSD_FSD_MAX_PER_IP", "");
@@ -382,7 +385,7 @@ static int server_main(int argc, char **argv)
         } else if (val && strcmp(arg, "--fsd-write-threads") == 0) {
             fsd_writers = val;
             i++;
-        } else if (val && strcmp(arg, "--db") == 0) {
+        } else if (val && (strcmp(arg, "--db") == 0 || strcmp(arg, "--store") == 0)) {
             db_path = val;
             i++;
         } else if (val && strcmp(arg, "--log-file") == 0) {

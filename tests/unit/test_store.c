@@ -638,6 +638,7 @@ static void run_backend(int backend)
     if (d == NULL)
         return;
     T_EQ_STR(store_backend(d), tstore_name(backend));
+    T_EQ_INT(store_ping(d), 0);
     test_accounts_and_auth(d); /* leaves the CID counter at its limit: a fresh store for the rest */
     tstore_close(&t);
     d = tstore_open(&t, backend);
