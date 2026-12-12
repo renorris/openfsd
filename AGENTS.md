@@ -24,6 +24,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 |---|---|---|
 | `src/core/` | slices, buffers, JSON, logging, threads (POSIX/Win32) | libc only |
 | `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
+| `src/v2/` | v2 wire format (`docs/protocol-v2*.md`): application message catalog, FSD ↔ v2 translation. **Pure** like `proto/` | `core/ proto/` |
 | `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG | `core/` |
 | `src/net/` | event loop backends, sockets, timers, worker pool, fork-join write pool | `core/` |
 | `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
@@ -60,6 +61,9 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 ## Wire-format changes
 
 - Golden fixture under `tests/fixtures/packets/` plus a unit test in `tests/unit/test_proto*.c`.
+- v2 application messages: fixtures in `tests/fixtures/v2/messages/` come from `tests/fixtures/v2/gen.py`
+  (an independent encoder), which also writes the catalog in `docs/protocol-v2.md`; run it after a
+  catalog change, and `gen.py --check` must pass. Unit tests in `tests/unit/test_v2_*.c`.
 - Update the matching page under `docs/` with field table, server behavior, and evidence (record the
   evidence in the local `docs/research/evidence.md`). Examples in docs must be copied from fixtures.
 - Never reorder or silently change bytes the server forwards; the server relays lines verbatim

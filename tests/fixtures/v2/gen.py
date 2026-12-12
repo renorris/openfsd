@@ -883,8 +883,53 @@ def md_escape(s):
     return s.replace("|", "\\|")
 
 
+def annotate(m, f):
+    """Field-by-field breakdown of one fixture: (hex, field, value) rows."""
+    rows = [(varint(m.num).hex(" "), "type", "0x%02X %s" % (m.num, m.name))]
+    for fd in m.fields:
+        v = f["values"][fd.name]
+        b = enc(fd.ftype, v, fd.sub)
+        if fd.ftype.startswith("dest") and isinstance(v, tuple):
+            shown = "FREQUENCY " + ", ".join("%d kHz" % k for k in v[1])
+        elif fd.ftype.startswith("dest") and isinstance(v, str) and v in DEST_KINDS:
+            shown = DEST_NAMES[DEST_KINDS[v]]
+        elif fd.ftype.startswith("dest") or fd.ftype == "u64":
+            shown = "session 0x%016x" % sid(v) + (" (%s)" % v if isinstance(v, str) else "")
+            if fd.ftype.startswith("dest"):
+                shown = "SESSION, " + shown
+        elif isinstance(v, (str, bytes)):
+            shown = "%d bytes: \"%s\"" % (len(as_bytes(v)), as_bytes(v).decode("utf-8"))
+        else:
+            shown = str(v)
+        rows.append((b.hex(" "), fd.name, shown))
+    return rows
+
+
+def catalog_summary():
+    out = ["| Type | Name | Direction | Purpose |", "|---|---|---|---|"]
+    for m in CATALOG:
+        out.append("| 0x%02X | [%s](#0x%02x-%s) | %s | %s |" % (
+            m.num, m.name, m.num, m.name.lower(), m.dir, md_escape(m.purpose)))
+    return "\n".join(out)
+
+
 def catalog_markdown():
     out = []
+    ex = BY_NAME["TEXT"].fixtures[2]
+    assert ex["name"] == "text-radio-multi"
+    out.append("### Worked example")
+    out.append("")
+    out.append("Fixture `%s` (`messages/18-text.txt`), `%s`, field by field:" % (ex["name"], ex["fsd"]))
+    out.append("")
+    out.append("| Bytes | Field | Value |")
+    out.append("|---|---|---|")
+    for h, name, shown in annotate(BY_NAME["TEXT"], ex):
+        out.append("| `%s` | %s | %s |" % (h, name, md_escape(shown)))
+    out.append("")
+    out.append("### Summary")
+    out.append("")
+    out.append(catalog_summary())
+    out.append("")
     for m in CATALOG:
         out.append("### 0x%02X %s" % (m.num, m.name))
         out.append("")
