@@ -60,7 +60,20 @@ int plane_dir_key_ok(ctl_edge *e, uint16_t id, const uint8_t key[32])
     return p != NULL && (p->flags & CTL_DF_ALIVE) && memcmp(p->addr.pub, key, 32) == 0;
 }
 
-static int alive(const ctl_peer *p) { return p->used && (p->flags & CTL_DF_ALIVE); }
+static int alive(const ctl_peer *p) { return p->used && ((p->flags & CTL_DF_ALIVE) || p->dp_keep); }
+
+#define DP_KEEP_US 1500000u     /* a peer the core lost stays while it answered within this */
+#define CELLS_OLD_US 10000000u  /* after a full subscription push, old subscriptions count this long */
+
+/* It answered on some path lately. */
+static int dp_alive(const ctl_peer *p, uint64_t now)
+{
+    size_t i;
+    for (i = 0; i <= CTL_MAX_PEERS; i++)
+        if (p->pong_us[i] != 0 && now - p->pong_us[i] < DP_KEEP_US)
+            return 1;
+    return 0;
+}
 
 static void rent_gone(ctl_edge *e, ctl_rent *r, uint32_t now);
 static void tx_reset(ctl_edge *e, ctl_peer *p);
@@ -95,8 +108,26 @@ static void peer_forget(ctl_edge *e, ctl_peer *p)
     p->gen++;
 }
 
+/* The core says p is gone (lease expired, or a new core does not know it
+ * yet). The data plane outlives the control plane: while p still answers
+ * us, we keep exchanging with it; otherwise both sides start over. */
+static void lost_by_core(ctl_edge *e, ctl_peer *p, uint64_t now)
+{
+    if (p->role == CTL_ROLE_EDGE && dp_alive(p, now)) {
+        if (!p->dp_keep)
+            log_info("ctl: edge %u: the core lost edge %u, which still answers: keeping its data path",
+                     (unsigned)e->c->cfg.id, (unsigned)p->id);
+        p->dp_keep = 1;
+        return;
+    }
+    p->dp_keep = 0;
+    peer_close_links(p);
+    peer_forget(e, p);
+}
+
 void plane_on_dir(ctl_edge *e, cr *r)
 {
+    uint64_t now = ctl_now_us(e->c);
     uint32_t serial = cr_u32(r);
     unsigned n = cr_u8(r), i;
     size_t k;
@@ -140,25 +171,26 @@ void plane_on_dir(ctl_edge *e, cr *r)
         seen[peer_index(e, p)] = 1;
         was = alive(p);
         if (memcmp(p->addr.pub, key, 32) != 0 && was) {
+            p->dp_keep = 0;
             peer_close_links(p);
             peer_forget(e, p);
+            was = 0;
         }
         p->flags = (uint8_t)flags;
         memcpy(p->region, region, sizeof region);
         if (udp_addr_parse(&ua, host, port) == 0)
             tp_addr_from_udp(&p->addr.addr, &ua);
         memcpy(p->addr.pub, key, 32);
-        if (was && !alive(p)) {
-            peer_close_links(p);
-            peer_forget(e, p);
-        }
+        if (flags & CTL_DF_ALIVE)
+            p->dp_keep = 0;
+        else if (was)
+            lost_by_core(e, p, now);
     }
     for (k = 0; k < e->npeers; k++) {
         ctl_peer *p = e->peers[k];
         if (!seen[k] && alive(p)) {
             p->flags = 0;
-            peer_close_links(p);
-            peer_forget(e, p);
+            lost_by_core(e, p, now);
         }
     }
     e->dir_serial = serial;
@@ -168,10 +200,23 @@ void plane_on_subs(ctl_edge *e, cr *r)
 {
     unsigned reset = cr_u8(r), n = cr_u16(r), i;
     size_t k;
-    if (reset)
-        for (k = 0; k < e->npeers; k++)
-            if (e->peers[k]->cells)
-                memset(e->peers[k]->cells, 0, CTL_CELLS / 8u);
+    if (reset) {
+        /* A full map (a new core, or after a reconnect): edges that have not
+         * subscribed there yet keep what they had for a while. */
+        uint64_t now = ctl_now_us(e->c);
+        for (k = 0; k < e->npeers; k++) {
+            ctl_peer *p = e->peers[k];
+            if (p->cells == NULL)
+                continue;
+            if (p->cells_old == NULL)
+                p->cells_old = malloc(CTL_CELLS / 8u);
+            if (p->cells_old != NULL) {
+                memcpy(p->cells_old, p->cells, CTL_CELLS / 8u);
+                p->cells_old_until_us = now + CELLS_OLD_US;
+            }
+            memset(p->cells, 0, CTL_CELLS / 8u);
+        }
+    }
     for (i = 0; i < n && !r->err; i++) {
         unsigned cell = cr_u16(r), edge = cr_u16(r), on = cr_u8(r);
         ctl_peer *p;
@@ -1348,6 +1393,17 @@ void plane_tick(ctl_edge *e, uint64_t now)
         ctl_peer *p = e->peers[i];
         int opt[CTL_MAX_PATHS];
         size_t nopt, k;
+        if (p->cells_old != NULL && now >= p->cells_old_until_us) {
+            free(p->cells_old);
+            p->cells_old = NULL;
+        }
+        if (p->dp_keep && !dp_alive(p, now)) {
+            log_info("ctl: edge %u: edge %u, lost by the core, stopped answering", (unsigned)e->c->cfg.id,
+                     (unsigned)p->id);
+            p->dp_keep = 0;
+            peer_close_links(p);
+            peer_forget(e, p);
+        }
         if (!alive(p) || p->role != CTL_ROLE_EDGE)
             continue;
         nopt = path_options(e, p, opt);
@@ -1489,7 +1545,8 @@ void plane_pass(ctl_edge *e)
         for (i = 0; i < e->npeers; i++) {
             ctl_peer *p = e->peers[i];
             if (alive(p) && p->role == CTL_ROLE_EDGE && p->have_inc && p->cells &&
-                ((p->cells[cell >> 3] >> (cell & 7u)) & 1u))
+                (((p->cells[cell >> 3] >> (cell & 7u)) & 1u) ||
+                 (p->cells_old != NULL && ((p->cells_old[cell >> 3] >> (cell & 7u)) & 1u))))
                 publish(e, p, s, x, now);
         }
     }
@@ -1543,6 +1600,7 @@ void plane_free(ctl_edge *e)
         free(p->dirty);
         free(p->ring);
         free(p->cells);
+        free(p->cells_old);
         ctl_map_free(&p->pub_by_slot);
         ctl_map_free(&p->rent_by_handle);
         buf_free(&p->unacked);

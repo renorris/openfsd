@@ -95,6 +95,7 @@ typedef struct {
     uint16_t port;
     uint32_t max_sessions, sessions, rx_pps;
     long long lease_until;       /* ms (ctl clock) */
+    long long cells_until;       /* dead: its subscriptions stay until then (ms), for edges that still reach it */
     int alive;
     int used;
     int local;                   /* the in-process edge */
@@ -160,9 +161,12 @@ typedef struct {
     uint16_t id;
     uint8_t role;                /* CTL_ROLE_EDGE / RELAY */
     uint8_t flags;               /* CTL_DF_* */
+    uint8_t dp_keep;             /* the core lost it, but it still answers us: keep exchanging */
     int used;
     char region[CTL_REGION_MAX + 1];
     tp_peer addr;
+    uint8_t *cells_old;          /* its subscriptions before a full push (a new core) ... */
+    uint64_t cells_old_until_us; /* ... kept until it has subscribed again at the new core */
     ctl_link *out;               /* our link to it */
     uint64_t out_retry_us;
     uint32_t their_inc32;

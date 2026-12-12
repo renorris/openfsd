@@ -488,7 +488,9 @@ static void edge_died(ctl_core *k, core_edge *e, const char *why)
             s->orphan_until = until;
         }
     }
-    clear_cells(k, e);
+    /* Its subscriptions stay while its sessions may still be there: edges
+     * that still reach it keep sending (the data plane outlives us). */
+    e->cells_until = until;
     k->dir_serial++;
     k->dir_dirty = 1;
     k->el_serial++;
@@ -565,6 +567,7 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
     e->inc = inc;
     e->flags = (uint8_t)flags;
     e->link = l;
+    e->cells_until = 0;
     e->local = l->kind == LK_LOCAL;
     memcpy(e->key, l->remote_key, 32);
     memcpy(e->region, region, sizeof region);
@@ -1557,6 +1560,10 @@ void core_tick(ctl_core *k, uint64_t now_us)
         core_edge *e = &k->e[i];
         if (e->used && e->alive && !e->local && now > e->lease_until)
             edge_died(k, e, "lease expired");
+        if (e->used && !e->alive && e->cells_until != 0 && now > e->cells_until) {
+            clear_cells(k, e);
+            e->cells_until = 0;
+        }
     }
     for (i = 0; i < k->ns; i++) {
         core_sess *s = &k->s[i];

@@ -970,6 +970,61 @@ static void test_core_restart(void)
     rn_free(&r);
 }
 
+/* Edge B is cut off from the core (only from the core): the core expires
+ * its lease, but edge A still reaches it, so their clients keep seeing
+ * each other and talking (the data plane outlives the control plane). */
+static const tp_addr *g_cut_a, *g_cut_b;
+
+static int cut_pass(void *ud, const sim_node *to, const tp_addr *src, const tp_addr *dst)
+{
+    (void)ud;
+    (void)to;
+    return !((tp_addr_eq(src, g_cut_a) && tp_addr_eq(dst, g_cut_b)) ||
+             (tp_addr_eq(src, g_cut_b) && tp_addr_eq(dst, g_cut_a)));
+}
+
+static void test_partition(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *c, *d;
+    int before, texts;
+    ctl_stats st;
+    T_CASE("roles: an edge cut off from the core keeps its data plane to the other edges");
+    rn_init(&r, 13);
+    n1 = add_node(&r, NK_CORE, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    c = add_client(&r, n2, 1005, "DLH2", V2_ROLE_PILOT);
+    d = add_client(&r, n3, 1006, "DLH3", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    fly(c, 50.00, 8.00, 3000.0, 0.0);
+    fly(d, 50.02, 8.01, 3000.0, 0.0);
+    c->wobble = 1;
+    run_for(&r, 8 * SEC);
+    T_ASSERT(sees(d, c));
+    g_cut_a = &n1->addr;
+    g_cut_b = &n3->addr;
+    r.sm.pass = cut_pass;
+    run_for(&r, 8 * SEC); /* past the lease */
+    st = stats_of(n1);
+    T_EQ_INT((long long)st.edges_alive, 1);
+    before = d->states;
+    texts = d->ntexts;
+    T_EQ_INT(send_text(c, d->session, "still here"), 0);
+    run_for(&r, 10 * SEC);
+    T_ASSERT(d->states > before + 20);
+    T_EQ_INT(d->ntexts, texts + 1);
+    T_ASSERT(sees(d, c) && sees(c, d));
+    r.sm.pass = NULL;
+    run_for(&r, 5 * SEC);
+    st = stats_of(n1);
+    T_EQ_INT((long long)st.edges_alive, 2);
+    T_EQ_INT((long long)st.sessions, 2);
+    rn_free(&r);
+}
+
 static void test_relay(void)
 {
     rn r;
@@ -1313,6 +1368,7 @@ void suite_roles(void)
     run_case("failover", test_failover);
     run_case("drain", test_drain);
     run_case("core_restart", test_core_restart);
+    run_case("partition", test_partition);
     run_case("relay", test_relay);
     run_case("sim", test_sim);
     log_set_level(LOG_INFO);
