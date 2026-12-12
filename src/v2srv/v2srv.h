@@ -106,6 +106,16 @@ typedef struct {
     void *clock_ud;
     void (*random)(void *ud, void *out, size_t n); /* transport randomness (tests) */
     void *random_ud;
+    /* Peer to peer (docs/p2p.md): server-vetted tickets, rendezvous and spot
+     * checks. On by default; each user still chooses (off unless they opt in). */
+    int p2p;                     /* 1: offered (default); 0: off (no tickets, P2P messages refused) */
+    double p2p_range_nm;         /* tickets only within this distance (5); revoked beyond 120% of it */
+    unsigned p2p_peer_cap;       /* tickets per session (8; at most 16) */
+    uint32_t p2p_ticket_s;       /* ticket lifetime (300); renewed while under a minute is left */
+    /* Tests: every reliable message the server sends, encoded, with the
+     * session it goes to (loop thread, before it is queued). */
+    void (*msg_tap)(void *ud, uint64_t session, const uint8_t *msg, size_t n);
+    void *msg_tap_ud;
 } v2srv_config;
 
 void v2srv_config_defaults(v2srv_config *c);
@@ -143,6 +153,11 @@ typedef struct {
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass */
     double tick_ms_max;                   /* largest since the last read */
     size_t visible_pairs;
+    /* peer to peer */
+    size_t p2p_tickets, p2p_direct;      /* live tickets; directions reported direct */
+    unsigned long long p2p_issued, p2p_renewed, p2p_revoked, p2p_refused;
+    unsigned long long p2p_rendezvous;   /* address lists released (always for a verified ticket) */
+    unsigned long long p2p_samples, p2p_mismatches, p2p_device_keys;
 } v2srv_stats;
 
 void v2srv_get_stats(v2srv *v, v2srv_stats *out);

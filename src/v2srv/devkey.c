@@ -22,6 +22,7 @@
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
 #include "v2srv/internal.h"
+#include "v2srv/p2p.h"
 
 #define DEVKEY_PREFIX "v2.devkey."
 #define DEVKEY_ROW_MAX 160
@@ -120,8 +121,10 @@ static void reg_done(v2s_job *vj)
         m.u.device_key_result.result = (uint8_t)r->rc;
         m.u.device_key_result.key = slice_make((const char *)r->pub, 32);
         (void)v2s_send(s, &m);
-        if (r->rc == V2_EC_OK)
+        if (r->rc == V2_EC_OK) {
             log_info("v2: %s (cid %d) registered a device key", s->label, s->cid);
+            v2s_p2p_device_ok(s, r->pub); /* proven in this session: peer to peer may use it */
+        }
     }
     free(r);
 }

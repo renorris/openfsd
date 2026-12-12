@@ -67,6 +67,10 @@ static void usage(FILE *out)
           "  --v2-handshakes-per-s N  new v2 connections per second in all (default 500; 0 = no\n"
           "                    limit; env OPENFSD_V2_HANDSHAKES_PER_S): the rest retry, so a\n"
           "                    reconnect storm cannot starve the sessions already up\n"
+          "  --p2p on|off      server-vetted peer to peer between pilots who both opt in (default on;\n"
+          "                    env OPENFSD_P2P); see docs/p2p.md\n"
+          "  --p2p-range-nm N  pilots closer than this may peer (default 5, 0.5..50; env OPENFSD_P2P_RANGE_NM)\n"
+          "  --p2p-peers N     direct peers per pilot at most (default 8, 1..16; env OPENFSD_P2P_PEERS)\n"
           "  --fsd-legacy ADDR plaintext FSD listen address, off to disable (default\n"
           "                    127.0.0.1:6809: local link adapters only; env OPENFSD_FSD_LEGACY).\n"
           "                    On another address passwords and traffic cross the network\n"
@@ -497,6 +501,9 @@ static int server_main(int argc, char **argv)
     const char *edge_opt = env_or("OPENFSD_EDGE_ID", "");
     const char *v2_logins = env_or("OPENFSD_V2_LOGINS_PER_MIN", "");
     const char *v2_hs = env_or("OPENFSD_V2_HANDSHAKES_PER_S", "");
+    const char *p2p_opt = env_or("OPENFSD_P2P", "on");
+    const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
+    const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
     int edge_id = 1, fsd_public = 0;
     v2srv *v2 = NULL;
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
@@ -589,6 +596,15 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--v2-logins-per-min") == 0) {
             v2_logins = val;
+            i++;
+        } else if (val && strcmp(arg, "--p2p") == 0) {
+            p2p_opt = val;
+            i++;
+        } else if (val && strcmp(arg, "--p2p-range-nm") == 0) {
+            p2p_range = val;
+            i++;
+        } else if (val && strcmp(arg, "--p2p-peers") == 0) {
+            p2p_peers = val;
             i++;
         } else if (val && strcmp(arg, "--fsd-logins-per-min") == 0) {
             fsd_logins = val;
@@ -872,6 +888,30 @@ static int server_main(int argc, char **argv)
                 goto out;
             }
             vc.handshakes_per_s = (double)lim;
+        }
+        if (strcmp(p2p_opt, "on") == 0 || strcmp(p2p_opt, "off") == 0) {
+            vc.p2p = strcmp(p2p_opt, "on") == 0;
+        } else {
+            log_error("bad --p2p: %s (on or off)", p2p_opt);
+            crypto_wipe_mem(&vc.key, sizeof vc.key);
+            goto out;
+        }
+        if (p2p_range[0]) {
+            double nm;
+            if (slice_to_double(slice_cstr(p2p_range), &nm) != 0 || !(nm >= 0.5 && nm <= 50.0)) {
+                log_error("bad --p2p-range-nm: %s (0.5..50)", p2p_range);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.p2p_range_nm = nm;
+        }
+        if (p2p_peers[0]) {
+            if (slice_to_int(slice_cstr(p2p_peers), 1, 16, &lim) != 0) {
+                log_error("bad --p2p-peers: %s (1..16)", p2p_peers);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.p2p_peer_cap = (unsigned)lim;
         }
         v2 = v2srv_start(&vc, l, w, fsd);
         crypto_wipe_mem(&vc.key, sizeof vc.key);
