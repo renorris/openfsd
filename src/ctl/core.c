@@ -1040,7 +1040,7 @@ static void on_subs(ctl_core *k, core_edge *e, cr *r)
         clear_cells(k, e);
     for (i = 0; i < n && !r->err; i++) {
         unsigned cell = cr_u16(r), on = cr_u8(r);
-        unsigned has = (e->cells[cell >> 3] >> (cell & 7u)) & 1u;
+        unsigned has = ((unsigned)e->cells[cell >> 3] >> (cell & 7u)) & 1u;
         if (r->err || (on != 0) == (has != 0))
             continue;
         if (on)

@@ -920,7 +920,7 @@ static void subs_flush(ctl_edge *e, int reset)
     cw_u16(b, 0);
     for (c = 0; c < CTL_CELLS; c++) {
         int want = e->want_ms[c] != 0 && (int32_t)(now - e->want_ms[c]) <= (int32_t)CTL_CELL_KEEP_MS;
-        int has = (e->my_cells[c >> 3] >> (c & 7u)) & 1u;
+        int has = (int)(((unsigned)e->my_cells[c >> 3] >> (c & 7u)) & 1u);
         if (!want && e->want_ms[c] != 0)
             e->want_ms[c] = 0;
         if (want == has && !(reset && want))
