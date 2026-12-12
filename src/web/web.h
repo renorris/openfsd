@@ -12,6 +12,8 @@
 #include "http/http.h"
 #include "net/loop.h"
 #include "net/workers.h"
+#include "ops/backup.h"
+#include "ops/health.h"
 
 typedef struct web web;
 
@@ -26,11 +28,19 @@ typedef struct {
     /* If set, requests from this peer IP (a reverse proxy) are attributed to
      * the last X-Forwarded-For address for rate limiting and caps. */
     const char *trusted_proxy;
+    /* Operations (all optional): /readyz and /metrics read these. */
+    health *health;
+    backup_sched *backup;
+    /* /metrics needs "Authorization: Bearer <this>" when set; when NULL it is
+     * served to loopback clients only. */
+    const char *metrics_token;
 } web_deps;
 
 web *web_new(const web_deps *deps);
 /* http_handler for http_config.handler (ctx = the web). */
 void web_handle(void *ctx, http_req *r);
+/* The HTTP server serving this web, for its request counters in /metrics. */
+void web_set_http(web *w, http_server *http);
 /* Call about once a second: pushes live-stream deltas and heartbeats. */
 void web_tick(web *w);
 void web_free(web *w);

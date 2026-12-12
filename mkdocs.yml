@@ -10,3 +10,4 @@ nav:
   - 'authentication-token.md'
   - 'vatsim-auth.md'
   - 'crypto.md'
+  - 'operations.md'

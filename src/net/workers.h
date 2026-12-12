@@ -24,6 +24,16 @@ workers *workers_start(loop *l, unsigned n);
  * workers_stop has begun (e.g. from a done() it delivers), the job runs
  * synchronously in the caller instead. */
 void workers_submit(workers *w, job *j);
+typedef struct {
+    unsigned threads;
+    unsigned queued;               /* submitted, not yet started */
+    unsigned running;              /* on a thread now */
+    unsigned long long submitted;  /* since start */
+    unsigned long long completed;  /* run() finished */
+} workers_stats;
+
+/* A consistent snapshot of the counters (takes the pool's lock briefly). */
+void workers_get_stats(workers *w, workers_stats *out);
 /* Stop threads after the queue drains; completed-but-undelivered jobs get
  * their done() run here. Unregisters from the loop. */
 void workers_stop(workers *w);

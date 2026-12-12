@@ -46,12 +46,24 @@ an administrator and prints its password once.
 | `--fsd-write-threads N` | `OPENFSD_FSD_WRITE_THREADS` | one per CPU beyond the first, at most 7 | threads that share each flush's socket writes with the event loop; `0` keeps every write on the loop thread |
 | `--workers N` |  | `4` | threads for password hashing and database work |
 | `--log-level LVL` |  | `info` | `debug`, `info`, `warn` or `error` |
+| `--log-file PATH` | `OPENFSD_LOG_FILE` |  | append the log to a file instead of stderr |
+| `--metrics-token T` | `OPENFSD_METRICS_TOKEN` |  | bearer token for `/metrics`; without it, loopback only |
+| `--backup-dir DIR` | `OPENFSD_BACKUP_DIR` |  | scheduled online backups into DIR |
+| `--backup-interval D` | `OPENFSD_BACKUP_INTERVAL` | `6h` | how often (`30m`, `6h`, `1d`; `off`) |
+| `--backup-keep N` | `OPENFSD_BACKUP_KEEP` | `12` | newest backups kept |
+| `--shutdown-grace-ms N` | `OPENFSD_SHUTDOWN_GRACE_MS` | `5000` | on `SIGTERM`, how long to drain clients |
+| `--overload-*` | `OPENFSD_OVERLOAD_*` |  | readiness and login-shedding thresholds (see [operations](docs/operations.md)) |
 
 Limits accept `0` to disable. Raise `--fsd-max-per-ip` for events where many pilots share
 one address. Server settings such as its name, public URL and welcome message live in the
 web interface under **Settings**.
 
 TLS belongs to a reverse proxy in front of port 8000; set `--trusted-proxy` to its address.
+
+`GET /healthz` and `GET /readyz` are health checks for supervisors and load balancers, and
+`GET /metrics` serves Prometheus metrics. `deploy/` has a systemd unit (with watchdog) and a
+launchd job; on Windows, `openfsd.exe --service` runs as a service. `openfsd backup FILE`
+copies the database safely while the server runs. See [operations](docs/operations.md).
 
 ## Build
 
@@ -72,6 +84,7 @@ On Windows, `run-windows.bat` starts `openfsd.exe` with its database alongside.
 - [Authentication](docs/authentication-token.md) and [VATSIM auth](docs/vatsim-auth.md): how clients log in.
 - [Enumerations](docs/enumerations.md): ratings, facilities and error codes.
 - [HTTP API](docs/api/openapi.yaml): the OpenAPI 3 contract.
+- [Operations](docs/operations.md): health checks, metrics, supervision, backups and restore.
 
 `mkdocs serve` renders the documentation as a site.
 

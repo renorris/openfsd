@@ -294,6 +294,102 @@ static int api_login(stack *st, int cid, const char *pw, char *access, char *ref
     return refresh ? json_field(resp, "refresh_token", refresh, cap) : 0;
 }
 
+static int ping_ok(void *ctx)
+{
+    (void)ctx;
+    return 0;
+}
+
+/* /healthz, /readyz and /metrics: unauthenticated except /metrics, which is
+ * loopback-only unless a token is configured. */
+static void ops_endpoints(void)
+{
+    stack st;
+    static char resp[262144];
+    health_config hc;
+    health *h;
+    int i;
+    if (stack_start(&st) != 0) {
+        T_CASE("ops stack start");
+        T_ASSERT(0);
+        return;
+    }
+    T_CASE("ops: healthz and readyz without a health monitor");
+    req(&st, "GET", "/healthz", NULL, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    T_ASSERT(strstr(resp, "{\"status\":\"ok\"") != NULL);
+    req(&st, "GET", "/readyz", NULL, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    T_ASSERT(strstr(resp, "\"ready\":true") != NULL);
+    T_ASSERT(strstr(resp, "Cache-Control: no-store") != NULL);
+    req(&st, "POST", "/readyz", NULL, "", resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 404);
+
+    T_CASE("ops: readyz follows the health monitor");
+    health_config_defaults(&hc);
+    hc.store_ping = ping_ok;
+    h = health_new(&hc, st.w);
+    T_ASSERT(h != NULL);
+    st.wb->dep.health = h;
+    for (i = 0; i < 200; i++) {
+        health_report r;
+        health_check(h, loop_now_ms(), &r);
+        if (r.ready)
+            break;
+        pump(&st, 1);
+    }
+    req(&st, "GET", "/readyz", NULL, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    T_ASSERT(strstr(resp, "\"store_ms\":") != NULL && strstr(resp, "\"store_ms\":null") == NULL);
+    health_set_draining(h, 1);
+    req(&st, "GET", "/readyz", NULL, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 503);
+    T_ASSERT(strstr(resp, "\"status\":\"draining\"") != NULL);
+    T_ASSERT(strstr(resp, "\"reasons\":[\"draining: shutting down\"]") != NULL);
+    req(&st, "HEAD", "/readyz", NULL, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 503);
+    T_ASSERT(strstr(resp, "\r\n\r\n")[4] == '\0');
+    req(&st, "GET", "/healthz", NULL, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200); /* alive while draining */
+    health_set_draining(h, 0);
+
+    T_CASE("ops: metrics from loopback");
+    req(&st, "GET", "/metrics", NULL, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+    T_ASSERT(strstr(resp, "Content-Type: text/plain; version=0.0.4") != NULL);
+    T_ASSERT(strstr(resp, "# TYPE openfsd_loop_lag_seconds histogram\n") != NULL);
+    T_ASSERT(strstr(resp, "openfsd_fsd_connections 0\n") != NULL);
+    T_ASSERT(strstr(resp, "openfsd_fsd_login_failures_total{reason=\"overloaded\"} 0\n") != NULL);
+    T_ASSERT(strstr(resp, "openfsd_worker_threads 2\n") != NULL);
+    T_ASSERT(strstr(resp, "openfsd_ready 1\n") != NULL);
+    /* No http server registered with the web: no HTTP series. */
+    T_ASSERT(strstr(resp, "openfsd_http_requests_total") == NULL);
+    web_set_http(st.wb, st.http);
+    req(&st, "GET", "/metrics", NULL, NULL, resp, sizeof resp);
+    T_ASSERT(strstr(resp, "openfsd_http_requests_total{code=\"200\"} ") != NULL);
+    T_ASSERT(strstr(resp, "openfsd_http_requests_total{code=\"503\"} 2\n") != NULL);
+
+    T_CASE("ops: metrics refuse proxied and remote requests without a token");
+    req(&st, "GET", "/metrics", "X-Forwarded-For: 203.0.113.9\r\n", NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 403);
+    req(&st, "GET", "/metrics", "Forwarded: for=203.0.113.9\r\n", NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 403);
+
+    T_CASE("ops: metrics with a token");
+    st.wb->dep.metrics_token = "s3cret-metrics";
+    req(&st, "GET", "/metrics", NULL, NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 401);
+    T_ASSERT(strstr(resp, "WWW-Authenticate: Bearer") != NULL);
+    req(&st, "GET", "/metrics", "Authorization: Bearer s3cret-metric\r\n", NULL, resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 401);
+    req(&st, "GET", "/metrics", "Authorization: Bearer s3cret-metrics\r\nX-Forwarded-For: 203.0.113.9\r\n", NULL,
+        resp, sizeof resp);
+    T_EQ_INT(status_of(resp), 200);
+
+    stack_stop(&st); /* delivers a probe in flight, which points at h */
+    health_free(h);
+}
+
 void suite_web(void)
 {
     stack st;
@@ -991,4 +1087,5 @@ void suite_web(void)
     }
 
     stack_stop(&st);
+    ops_endpoints();
 }

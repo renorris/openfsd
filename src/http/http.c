@@ -53,7 +53,15 @@ struct http_server {
     conn *all;
     size_t n_conns;
     conn *graveyard;
+    unsigned long long accepted;
+    unsigned long long status_count[600]; /* responses by status code, 100..599 */
 };
+
+static void count_status(http_server *srv, int status)
+{
+    if (status >= 100 && status < 600)
+        srv->status_count[status]++;
+}
 
 /* Stop parsing further pipelined requests while this much output is queued. */
 #define OUT_BACKPRESSURE (256u * 1024)
@@ -247,6 +255,7 @@ static slice trim(slice s)
 static void reply_error_close(conn *c, int status)
 {
     buf *o = &c->out;
+    count_status(c->srv, status);
     out_queue(c);
     buf_puts(o, "HTTP/1.1 ");
     buf_put_i64(o, status);
@@ -581,6 +590,7 @@ static void on_accept(loop *l, sock_t ls, unsigned ev, void *ud)
         conn *c;
         if (s == SOCK_INVALID)
             return;
+        srv->accepted++;
         sock_ip_group(ip, group, sizeof group);
         /* A trusted reverse proxy carries everyone's connections: only the
          * global cap applies to it. */
@@ -705,6 +715,17 @@ void http_stop(http_server *srv)
     free(srv);
 }
 
+void http_get_stats(const http_server *srv, http_stats *out)
+{
+    out->connections = srv->n_conns;
+    out->accepted = srv->accepted;
+}
+
+unsigned long long http_status_count(const http_server *srv, int status)
+{
+    return status >= 100 && status < 600 ? srv->status_count[status] : 0;
+}
+
 /* ---- request accessors ---- */
 
 slice http_method(const http_req *r) { return r->method; }
@@ -792,6 +813,7 @@ void http_respond(http_req *r, int status, const char *content_type, const char 
         body = "bad response header\n";
         n = 20;
     }
+    count_status(c->srv, status);
     out_queue(c);
     put_status(&c->out, status);
     if (content_type) {
@@ -844,6 +866,7 @@ int http_stream_begin(http_req *r, const char *content_type, const char *extra_h
     r->on_close = on_close;
     r->ud = ud;
     c->keepalive = 0;
+    count_status(c->srv, 200);
     out_queue(c);
     put_status(&c->out, 200);
     buf_puts(&c->out, "Content-Type: ");

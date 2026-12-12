@@ -6,6 +6,7 @@
 
 #include <stddef.h>
 
+#include "core/metrics.h"
 #include "core/slice.h"
 
 typedef struct fsd_server fsd_server;
@@ -54,6 +55,41 @@ int fsd_disconnect_cid(fsd_server *s, int cid, const char *reason);
 void fsd_broadcast(fsd_server *s, const char *text);
 /* #TM from "server" to one callsign. 0 if found. */
 int fsd_message(fsd_server *s, slice callsign, const char *text);
+
+/* ---- operations --------------------------------------------------------- */
+
+typedef struct {
+    size_t connections;            /* sockets open, any state */
+    size_t max_clients;            /* the configured limit, 0 = none */
+    size_t pilots, controllers;    /* online */
+    size_t backlog_bytes;          /* output queued for every client, at the last tick */
+    size_t backlog_max_bytes;      /* the largest single queue, at the last tick */
+    unsigned long long accepts;
+    unsigned long long refused_full, refused_per_ip;
+    unsigned long long logins;
+    unsigned long long login_fail_credentials, login_fail_rating, login_fail_callsign;
+    unsigned long long login_rate_limited, login_shed;
+    unsigned long long kicks;      /* kicks and per-account disconnects */
+    unsigned long long overflows;  /* clients dropped for a full output queue */
+    unsigned long long lines_in, bytes_in, bytes_out;
+    unsigned long long relayed;    /* copies of client lines queued to other clients */
+    unsigned write_threads;
+    unsigned long long write_shared_batches, write_helper_items;
+    metric_hist flush_lag;         /* seconds a coalesced flush ran after its deadline */
+    metric_hist flush_time;        /* seconds spent writing per flush */
+    int shedding;                  /* new logins refused (fsd_set_login_shed) */
+    int draining;
+} fsd_stats;
+
+void fsd_get_stats(fsd_server *s, fsd_stats *out);
+/* While on, new logins are refused with "server busy" ($ER 6) before any
+ * credential check; clients already online are not affected. */
+void fsd_set_login_shed(fsd_server *s, int on);
+/* Graceful shutdown: stop listening, send `text` to everyone online, and
+ * close every connection once its queued output is written (each within
+ * 2 s). fsd_connections() reaches 0 when they are all gone. */
+void fsd_drain(fsd_server *s, const char *text);
+size_t fsd_connections(fsd_server *s);
 
 /* ---- events ------------------------------------------------------------- */
 

@@ -12,7 +12,7 @@ info:
     * **Envelope.** Most JSON endpoints answer with `{"version":"v1","err":null|string,"data":…}`
       (see `Envelope`). Exceptions, kept for compatibility with existing clients: `/api/v1/fsd-jwt`
       (its own `{success, token, error_msg}` shape), the data feeds under `/api/v1/data/`,
-      `/api/v1/online` and `/api/v1/live`.
+      `/api/v1/online`, `/api/v1/live` and the operations endpoints (`/healthz`, `/readyz`, `/metrics`).
     * **Authentication.** Send `Authorization: Bearer <token>`, where the token is either an *access* JWT
       from `POST /api/v1/auth/login` (15 minutes) or an opaque API token (`ofsd_…`) from
       `POST /api/v1/tokens`. The caller's *current* account rating is used, so a token never grants more
@@ -54,6 +54,8 @@ tags:
     description: Revocable API tokens for the calling account.
   - name: data
     description: Public, unauthenticated feeds compatible with VATSIM's status/datafeed formats.
+  - name: operations
+    description: Health checks and metrics for supervisors, load balancers and monitoring (see docs/operations.md).
 security: []
 
 paths:
@@ -687,12 +689,79 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/Servers" }
 
+  /healthz:
+    get:
+      tags: [operations]
+      operationId: healthz
+      summary: Liveness (new)
+      description: |
+        Answered by the event loop itself, so an answer means the loop is running; a hung process does not
+        answer (use a short timeout, 1–5 s). Always `200` while the process serves HTTP, draining
+        included. Unauthenticated, never touches the store. `HEAD` is supported.
+      responses:
+        "200":
+          description: Alive.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Healthz" }
+  /readyz:
+    get:
+      tags: [operations]
+      operationId: readyz
+      summary: Readiness (new)
+      description: |
+        `200` when the server should get traffic, `503` otherwise, with the reasons. Not ready while: the
+        store has not answered its first probe yet; the last store probe failed or took longer than the
+        deadline (`--overload-store-ms`, default 2000), or one is outstanding past it; draining for
+        shutdown; the event-loop lag over the last 5 s is above `--overload-loop-lag-ms` (500); more than
+        `--overload-queue` (256) jobs wait for a worker; more than `--overload-backlog-mb` (256) MiB of
+        FSD output is queued; FSD is at its connection limit. Computed from in-memory state: cheap enough
+        to poll every second. Unauthenticated. `HEAD` is supported.
+      responses:
+        "200":
+          description: Ready.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readyz" }
+        "503":
+          description: Not ready; `reasons` says why.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readyz" }
+  /metrics:
+    get:
+      tags: [operations]
+      operationId: metrics
+      summary: Prometheus metrics (new)
+      description: |
+        Prometheus text exposition format 0.0.4. Without `--metrics-token` it is served only to loopback
+        clients that did not come through a proxy (no `X-Forwarded-For`, `Forwarded` or `X-Real-IP`);
+        everyone else gets `403`. With a token, any client that sends `Authorization: Bearer <token>` gets
+        it, and others get `401`. The metric names are listed in docs/operations.md.
+      security: [{}, { metricsToken: [] }]
+      responses:
+        "200":
+          description: Metrics.
+          content:
+            text/plain:
+              schema: { type: string }
+              example: |
+                # HELP openfsd_ready 1 when /readyz would answer 200.
+                # TYPE openfsd_ready gauge
+                openfsd_ready 1
+        "401": { description: A token is configured and the request did not carry it. }
+        "403": { description: No token is configured and the client is not on loopback (or came through a proxy). }
+
 components:
   securitySchemes:
     bearer:
       type: http
       scheme: bearer
       description: An access JWT from /api/v1/auth/login, or an opaque `ofsd_…` API token.
+    metricsToken:
+      type: http
+      scheme: bearer
+      description: The value of the server's `--metrics-token` setting (`/metrics` only).
 
   responses:
     Ok:
@@ -957,3 +1026,28 @@ components:
         clients_connection_allowed: { type: integer }
         client_connections_allowed: { type: boolean }
         is_sweatbox: { type: boolean }
+    Healthz:
+      type: object
+      required: [status, uptime_s]
+      properties:
+        status: { type: string, const: ok }
+        uptime_s: { type: integer, minimum: 0 }
+        loop_lag_ms: { type: integer, minimum: 0, description: Worst event-loop lag over the last 5 s. }
+    Readyz:
+      type: object
+      required: [ready, status, draining, overloaded, loop_lag_ms, store_ms, reasons]
+      properties:
+        ready: { type: boolean }
+        status: { type: string, enum: [ready, not ready, draining] }
+        draining: { type: boolean, description: Shutting down; stays not ready until the process exits. }
+        overloaded:
+          type: boolean
+          description: Over a load threshold for 3 s or more; new FSD logins are refused while this holds (unless `--overload-shed off`).
+        loop_lag_ms: { type: integer, minimum: 0, description: Worst event-loop lag over the last 5 s. }
+        store_ms:
+          type: [integer, "null"]
+          description: The last store probe, from submit to answer (worker queue included); null before the first.
+        reasons:
+          type: array
+          items: { type: string }
+          description: Human-readable; empty when ready. Do not parse.

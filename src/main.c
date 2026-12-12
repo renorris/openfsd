@@ -8,24 +8,38 @@
 #include "app/migrate.h"
 #include "app/settings.h"
 #include "core/log.h"
+#include "db/backup.h"
 #include "db/db.h"
 #include "fsd/server.h"
 #include "http/http.h"
+#include "net/fs.h"
 #include "net/loop.h"
 #include "net/sock.h"
+#include "net/svc.h"
 #include "net/workers.h"
+#include "ops/backup.h"
+#include "ops/health.h"
 #include "web/web.h"
 
 #ifndef OPENFSD_VERSION
 #define OPENFSD_VERSION "dev"
 #endif
 
-static volatile sig_atomic_t stop_requested;
+/* The first SIGINT/SIGTERM (or service stop) starts a graceful shutdown;
+ * a second one stops at once. */
+static volatile sig_atomic_t stop_requested, force_stop;
+
+static void request_stop(void)
+{
+    if (stop_requested)
+        force_stop = 1;
+    stop_requested = 1;
+}
 
 static void on_signal(int sig)
 {
     (void)sig;
-    stop_requested = 1;
+    request_stop();
 }
 
 static void usage(FILE *out)
@@ -50,12 +64,38 @@ static void usage(FILE *out)
           "                           (default: one per CPU beyond the first, at most 7;\n"
           "                           0 = the loop writes alone; env OPENFSD_FSD_WRITE_THREADS)\n"
           "  --log-level LVL   debug|info|warn|error (default info)\n"
+          "  --log-file PATH   append the log to PATH instead of stderr (env OPENFSD_LOG_FILE)\n"
+          "\n"
+          "Operations (see docs/operations.md):\n"
+          "  --metrics-token T  /metrics needs \"Authorization: Bearer T\"; without it /metrics is\n"
+          "                     served to loopback only (env OPENFSD_METRICS_TOKEN, preferred)\n"
+          "  --backup-dir DIR   scheduled online backups into DIR (env OPENFSD_BACKUP_DIR)\n"
+          "  --backup-interval D  how often: 90s, 30m, 6h, 1d (default 6h with --backup-dir;\n"
+          "                     0 or off disables; env OPENFSD_BACKUP_INTERVAL)\n"
+          "  --backup-keep N    newest backups kept (default 12; env OPENFSD_BACKUP_KEEP)\n"
+          "  --shutdown-grace-ms N  on SIGTERM, wait up to N ms for clients to be told and\n"
+          "                     flushed (default 5000; env OPENFSD_SHUTDOWN_GRACE_MS)\n"
+          "  --overload-loop-lag-ms N  not ready above this event-loop lag (default 500)\n"
+          "  --overload-store-ms N     store probe deadline (default 2000)\n"
+          "  --overload-queue N        worker jobs waiting (default 256)\n"
+          "  --overload-backlog-mb N   FSD output queued in total (default 256)\n"
+          "  --overload-shed on|off    refuse new FSD logins while overloaded (default on)\n"
+          "                     The thresholds accept 0 to disable; env OPENFSD_OVERLOAD_LOOP_LAG_MS,\n"
+          "                     _STORE_MS, _QUEUE, _BACKLOG_MB, _SHED.\n"
+#ifdef _WIN32
+          "  --service          run under the Windows Service Control Manager\n"
+#endif
           "  --version, --help\n"
           "\n"
           "       openfsd migrate [--dry-run] [--password fsd|web] --db NEW.db SOURCE\n"
           "  Convert an earlier openfsd release's data into a new database. SOURCE is its\n"
           "  SQLite database (v1.0, the Go dev line, an rqlite backup) or an export made\n"
-          "  by tools/legacy-export.sh (PostgreSQL, MySQL), or - for an export on stdin.\n",
+          "  by tools/legacy-export.sh (PostgreSQL, MySQL), or - for an export on stdin.\n"
+          "\n"
+          "       openfsd backup [--db PATH] FILE\n"
+          "  Copy the database (safe while the server runs) to FILE, checked, as one file.\n"
+          "       openfsd backup --check FILE\n"
+          "  Run SQLite's integrity check on a database or backup file.\n",
           out);
 }
 
@@ -100,6 +140,58 @@ static int migrate_main(int argc, char **argv)
     return rc == 0 ? 0 : 1;
 }
 
+static int backup_main(int argc, char **argv)
+{
+    const char *db_path = getenv("OPENFSD_DB"), *file = NULL;
+    char err[512], dir[4096];
+    long long bytes = 0;
+    int i, check = 0;
+    if (db_path == NULL || db_path[0] == '\0')
+        db_path = "openfsd.db";
+    for (i = 1; i < argc; i++) {
+        const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
+        if (strcmp(arg, "--check") == 0) {
+            check = 1;
+        } else if (val && strcmp(arg, "--db") == 0) {
+            db_path = val;
+            i++;
+        } else if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
+            usage(stdout);
+            return 0;
+        } else if (file == NULL && arg[0] != '-') {
+            file = arg;
+        } else {
+            usage(stderr);
+            return 2;
+        }
+    }
+    if (file == NULL) {
+        usage(stderr);
+        return 2;
+    }
+    log_set_level(LOG_WARN);
+    if (check) {
+        if (db_check_file(file, err, sizeof err) != 0) {
+            fprintf(stderr, "openfsd backup: %s: %s\n", file, err);
+            return 1;
+        }
+        printf("%s: ok\n", file);
+        return 0;
+    }
+    if (strcmp(file, db_path) == 0) {
+        fprintf(stderr, "openfsd backup: the backup file must not be the database itself\n");
+        return 2;
+    }
+    if (db_backup_file(db_path, file, &bytes, err, sizeof err) != 0) {
+        fprintf(stderr, "openfsd backup: %s\n", err);
+        return 1;
+    }
+    fs_dirname(file, dir, sizeof dir);
+    (void)fs_sync_dir(dir);
+    printf("backed up %s to %s (%lld bytes)\n", db_path, file, bytes);
+    return 0;
+}
+
 typedef struct {
     settings *s;
     settings_data cur; /* MOTD storage: refreshed on each login (loop thread) */
@@ -116,6 +208,70 @@ static const char *env_or(const char *name, const char *def)
 {
     const char *v = getenv(name);
     return v ? v : def;
+}
+
+/* "90", "90s", "30m", "6h", "1d" -> seconds; "off" -> 0. */
+static int parse_duration(const char *v, long long *out)
+{
+    size_t n = strlen(v);
+    uint64_t x;
+    long long mul = 1;
+    if (strcmp(v, "off") == 0) {
+        *out = 0;
+        return 0;
+    }
+    if (n > 0) {
+        switch (v[n - 1]) {
+        case 's': mul = 1; n--; break;
+        case 'm': mul = 60; n--; break;
+        case 'h': mul = 3600; n--; break;
+        case 'd': mul = 86400; n--; break;
+        default: break;
+        }
+    }
+    if (n == 0 || slice_to_u64(slice_make(v, n), 10, &x) != 0 || x > 366u * 86400u)
+        return -1;
+    *out = (long long)x * mul;
+    return 0;
+}
+
+/* An optional numeric setting: "" keeps the default. */
+static int opt_int(const char *what, const char *v, int min, int max, int *out)
+{
+    if (v[0] == '\0')
+        return 0;
+    if (slice_to_int(slice_cstr(v), min, max, out) != 0) {
+        log_error("bad %s: %s", what, v);
+        return -1;
+    }
+    return 0;
+}
+
+static int store_ping(void *ctx) { return db_ping(ctx); }
+
+static void on_overload(void *ctx, int on) { fsd_set_login_shed(ctx, on); }
+
+static void put_status(fsd_server *fsd, health *h)
+{
+    buf line;
+    health_report rep;
+    fsd_stats st;
+    if (!svc_active())
+        return;
+    fsd_get_stats(fsd, &st);
+    health_check(h, loop_now_ms(), &rep);
+    buf_init(&line, 512);
+    buf_put_u64(&line, st.pilots);
+    buf_puts(&line, " pilots, ");
+    buf_put_u64(&line, st.controllers);
+    buf_puts(&line, " ATC online; ");
+    buf_puts(&line, rep.ready ? "ready" : "not ready: ");
+    if (!rep.ready && rep.n_reasons)
+        buf_puts(&line, rep.reasons[0]);
+    buf_putc(&line, '\0');
+    if (!line.err)
+        svc_status(line.p);
+    buf_free(&line);
 }
 
 /* First boot: create an administrator with a random password, shown once. */
@@ -144,7 +300,10 @@ static int bootstrap_admin(db *d)
     return 0;
 }
 
-int main(int argc, char **argv)
+
+#define DRAIN_TEXT "Server shutting down. Please reconnect in a minute."
+
+static int server_main(int argc, char **argv)
 {
     const char *fsd_addr = env_or("OPENFSD_FSD_ADDR", ":6809");
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
@@ -155,8 +314,21 @@ int main(int argc, char **argv)
     const char *fsd_logins = env_or("OPENFSD_FSD_LOGINS_PER_MIN", "");
     const char *fsd_flush = env_or("OPENFSD_FSD_FLUSH_MS", "");
     const char *fsd_writers = env_or("OPENFSD_FSD_WRITE_THREADS", "");
-    int lim;
-    int n_workers = 4, i, rc = 1;
+    const char *log_file = env_or("OPENFSD_LOG_FILE", "");
+    const char *metrics_token = env_or("OPENFSD_METRICS_TOKEN", "");
+    const char *backup_dir = env_or("OPENFSD_BACKUP_DIR", "");
+    const char *backup_interval = env_or("OPENFSD_BACKUP_INTERVAL", "");
+    const char *backup_keep = env_or("OPENFSD_BACKUP_KEEP", "");
+    const char *grace_opt = env_or("OPENFSD_SHUTDOWN_GRACE_MS", "");
+    const char *ov_lag = env_or("OPENFSD_OVERLOAD_LOOP_LAG_MS", "");
+    const char *ov_store = env_or("OPENFSD_OVERLOAD_STORE_MS", "");
+    const char *ov_queue = env_or("OPENFSD_OVERLOAD_QUEUE", "");
+    const char *ov_backlog = env_or("OPENFSD_OVERLOAD_BACKLOG_MB", "");
+    const char *ov_shed = env_or("OPENFSD_OVERLOAD_SHED", "");
+    int lim, grace_ms = 5000, keep = 12, queue = -1, backlog_mb = -1;
+    long long interval_s = -1;
+    int n_workers = 4, i, rc = 1, draining = 0;
+    long long drain_deadline = 0, drain_start = 0;
     loop *l = NULL;
     workers *w = NULL;
     db *d = NULL;
@@ -164,13 +336,13 @@ int main(int argc, char **argv)
     fsd_server *fsd = NULL;
     http_server *http = NULL;
     web *wb = NULL;
+    health *hl = NULL;
+    backup_sched *bk = NULL;
     auth a;
     motd_ctx mc;
     fsd_config fc;
-    long long last_tick;
-
-    if (argc > 1 && strcmp(argv[1], "migrate") == 0)
-        return migrate_main(argc - 1, argv + 1);
+    health_config hc_cfg;
+    long long last_tick, last_status;
 
     for (i = 1; i < argc; i++) {
         const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
@@ -180,6 +352,8 @@ int main(int argc, char **argv)
         } else if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
             usage(stdout);
             return 0;
+        } else if (strcmp(arg, "--service") == 0) {
+            continue; /* handled in main */
         } else if (val && strcmp(arg, "--fsd") == 0) {
             fsd_addr = val;
             i++;
@@ -207,6 +381,39 @@ int main(int argc, char **argv)
         } else if (val && strcmp(arg, "--db") == 0) {
             db_path = val;
             i++;
+        } else if (val && strcmp(arg, "--log-file") == 0) {
+            log_file = val;
+            i++;
+        } else if (val && strcmp(arg, "--metrics-token") == 0) {
+            metrics_token = val;
+            i++;
+        } else if (val && strcmp(arg, "--backup-dir") == 0) {
+            backup_dir = val;
+            i++;
+        } else if (val && strcmp(arg, "--backup-interval") == 0) {
+            backup_interval = val;
+            i++;
+        } else if (val && strcmp(arg, "--backup-keep") == 0) {
+            backup_keep = val;
+            i++;
+        } else if (val && strcmp(arg, "--shutdown-grace-ms") == 0) {
+            grace_opt = val;
+            i++;
+        } else if (val && strcmp(arg, "--overload-loop-lag-ms") == 0) {
+            ov_lag = val;
+            i++;
+        } else if (val && strcmp(arg, "--overload-store-ms") == 0) {
+            ov_store = val;
+            i++;
+        } else if (val && strcmp(arg, "--overload-queue") == 0) {
+            ov_queue = val;
+            i++;
+        } else if (val && strcmp(arg, "--overload-backlog-mb") == 0) {
+            ov_backlog = val;
+            i++;
+        } else if (val && strcmp(arg, "--overload-shed") == 0) {
+            ov_shed = val;
+            i++;
         } else if (val && strcmp(arg, "--workers") == 0) {
             if (slice_to_int(slice_cstr(val), 1, 64, &n_workers) != 0) {
                 usage(stderr);
@@ -227,13 +434,54 @@ int main(int argc, char **argv)
         }
     }
 
+    if (log_file[0] && freopen(log_file, "a", stderr) == NULL) {
+        fprintf(stdout, "openfsd: cannot open log file %s\n", log_file);
+        return 1;
+    }
     log_info("openfsd %s starting", OPENFSD_VERSION);
+
+    /* Operations settings, checked before anything starts. */
+    health_config_defaults(&hc_cfg);
+    if (opt_int("shutdown grace", grace_opt, 0, 600000, &grace_ms) != 0 ||
+        opt_int("overload loop lag", ov_lag, 0, 600000, &hc_cfg.loop_lag_ms) != 0 ||
+        opt_int("overload store deadline", ov_store, 0, 600000, &hc_cfg.store_ms) != 0 ||
+        opt_int("overload worker queue", ov_queue, 0, 1000000, &queue) != 0 ||
+        opt_int("overload backlog", ov_backlog, 0, 1000000, &backlog_mb) != 0 ||
+        opt_int("backup keep", backup_keep, 1, 100000, &keep) != 0)
+        return 2;
+    if (queue >= 0)
+        hc_cfg.worker_queue = (unsigned)queue;
+    if (backlog_mb >= 0)
+        hc_cfg.backlog_bytes = (size_t)backlog_mb * 1024u * 1024u;
+    if (ov_shed[0]) {
+        if (strcmp(ov_shed, "on") != 0 && strcmp(ov_shed, "off") != 0) {
+            log_error("bad --overload-shed: %s (on or off)", ov_shed);
+            return 2;
+        }
+        hc_cfg.shed = ov_shed[1] == 'n';
+    }
+    if (backup_interval[0] && parse_duration(backup_interval, &interval_s) != 0) {
+        log_error("bad backup interval: %s (e.g. 30m, 6h, 1d, off)", backup_interval);
+        return 2;
+    }
+    if (interval_s > 0 && interval_s < 60) {
+        log_error("backup interval must be at least 60 s");
+        return 2;
+    }
+    if (interval_s < 0)
+        interval_s = 6 * 3600;
+    if (backup_dir[0] == '\0' && backup_interval[0] && interval_s > 0) {
+        log_error("--backup-interval needs --backup-dir");
+        return 2;
+    }
+
     if (sock_global_init() != 0) {
         log_error("socket init failed");
         return 1;
     }
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
+    svc_init();
 
     d = db_open(db_path);
     if (d == NULL)
@@ -299,9 +547,31 @@ int main(int argc, char **argv)
     if (fsd == NULL)
         goto out;
 
+    hc_cfg.store_ping = store_ping;
+    hc_cfg.store_ctx = d;
+    hc_cfg.on_overload = on_overload;
+    hc_cfg.overload_ctx = fsd;
+    hl = health_new(&hc_cfg, w);
+    if (hl == NULL)
+        goto out;
+
+    if (backup_dir[0] && interval_s > 0) {
+        backup_config bc;
+        bc.dir = backup_dir;
+        bc.interval_s = interval_s;
+        bc.keep = keep;
+        bk = backup_new(&bc, d, w);
+        if (bk == NULL) {
+            log_error("bad backup directory: %s", backup_dir);
+            goto out;
+        }
+        log_info("backup: every %lld s into %s, keeping %d", interval_s, backup_dir, keep);
+    }
+
     if (http_addr[0]) {
         web_deps deps;
         http_config hc;
+        memset(&deps, 0, sizeof deps);
         deps.l = l;
         deps.w = w;
         deps.fsd = fsd;
@@ -310,6 +580,9 @@ int main(int argc, char **argv)
         deps.a = &a;
         deps.version = OPENFSD_VERSION;
         deps.trusted_proxy = trusted_proxy[0] ? trusted_proxy : NULL;
+        deps.health = hl;
+        deps.backup = bk;
+        deps.metrics_token = metrics_token[0] ? metrics_token : NULL;
         wb = web_new(&deps);
         if (wb == NULL)
             goto out;
@@ -322,37 +595,84 @@ int main(int argc, char **argv)
         http = http_start(&hc, l, NULL);
         if (http == NULL)
             goto out;
+        web_set_http(wb, http);
     }
 
-    last_tick = loop_now_ms();
-    while (!stop_requested) {
-        long long now;
-        if (loop_run_once(l, fsd_server_wait_ms(fsd, 250)) < 0) {
+    svc_ready("listening");
+    last_tick = last_status = loop_now_ms();
+    while (!force_stop) {
+        long long now = loop_now_ms();
+        int wait, wd;
+        if (stop_requested && !draining) {
+            /* Graceful: not ready at once, no new connections, tell the
+             * clients, let their queues drain, then close everything. */
+            draining = 1;
+            drain_start = now;
+            drain_deadline = now + grace_ms;
+            log_info("shutting down: draining for up to %d ms", grace_ms);
+            svc_stopping("draining");
+            health_set_draining(hl, 1);
+            backup_cancel(bk);
+            fsd_drain(fsd, DRAIN_TEXT);
+        }
+        if (draining && ((fsd_connections(fsd) == 0 && !backup_busy(bk)) || now >= drain_deadline))
+            break;
+        wait = health_wait_ms(hl, now, fsd_server_wait_ms(fsd, 250));
+        wd = svc_watchdog(now);
+        if (wd >= 0 && wd < wait)
+            wait = wd;
+        if (draining && wait > 20)
+            wait = 20;
+        if (loop_run_once(l, wait) < 0) {
             log_error("event loop failed");
             goto out;
         }
+        now = loop_now_ms();
+        health_poll(hl, now);
+        (void)svc_watchdog(now);
         fsd_server_flush(fsd);
         if (http)
             http_flush(http);
-        now = loop_now_ms();
         if (now - last_tick >= 1000) {
+            health_load load;
+            workers_stats ws;
+            fsd_stats fs;
             last_tick = now;
             fsd_server_tick(fsd);
             if (http) {
                 http_tick(http);
                 web_tick(wb);
             }
+            workers_get_stats(w, &ws);
+            fsd_get_stats(fsd, &fs);
+            load.worker_queue = ws.queued;
+            load.backlog_bytes = fs.backlog_bytes;
+            load.connections = fs.connections;
+            load.max_connections = fs.max_clients;
+            health_tick(hl, now, &load);
+            if (!draining)
+                backup_tick(bk, now);
+            if (now - last_status >= 10000) {
+                last_status = now;
+                put_status(fsd, hl);
+            }
         }
     }
+    if (draining)
+        log_info("drained in %lld ms (%lu connections left)", loop_now_ms() - drain_start,
+                 (unsigned long)fsd_connections(fsd));
     log_info("shutting down");
     rc = 0;
 
 out:
     /* Order matters: close HTTP clients, drain jobs (their completions may
-     * still use FSD), then FSD, then storage. */
+     * still use FSD, health and backups), then FSD, then storage. */
     http_stop(http);
+    backup_cancel(bk);
     if (w)
         workers_stop(w);
+    health_free(hl);
+    backup_free(bk);
     web_free(wb);
     if (fsd)
         fsd_server_stop(fsd);
@@ -361,5 +681,28 @@ out:
     settings_free(st);
     db_close(d);
     sock_global_cleanup();
+    if (rc == 0)
+        log_info("stopped");
+    svc_shutdown(rc);
     return rc;
+}
+
+int main(int argc, char **argv)
+{
+    int i;
+    if (argc > 1 && strcmp(argv[1], "migrate") == 0)
+        return migrate_main(argc - 1, argv + 1);
+    if (argc > 1 && strcmp(argv[1], "backup") == 0)
+        return backup_main(argc - 1, argv + 1);
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "--service") == 0) {
+            int rc = svc_run_service(server_main, request_stop, argc, argv);
+            if (rc == -1 && !svc_active()) {
+                fputs("openfsd: --service: not started by the Windows Service Control Manager\n", stderr);
+                return 2;
+            }
+            return rc;
+        }
+    }
+    return server_main(argc, argv);
 }

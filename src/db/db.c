@@ -6,14 +6,8 @@
 
 #include "core/buf.h"
 #include "core/log.h"
-#include "core/thread.h"
 #include "crypto/crypto.h"
-#include "sqlite3.h"
-
-struct db {
-    sqlite3 *h;
-    mutex_t mu;
-};
+#include "db/internal.h"
 
 /* Migrations: index i upgrades user_version i -> i+1. Append only. */
 static const char *const migrations[] = {
@@ -149,7 +143,11 @@ db *db_open(const char *path)
         db_close(d);
         return NULL;
     }
-    if (exec(d, "PRAGMA journal_mode = WAL") != 0 || exec(d, "PRAGMA synchronous = NORMAL") != 0 ||
+    /* WAL with synchronous=FULL: every commit (account, password, token
+     * changes) is on disk before the call returns, so a crash or power loss
+     * never loses an acknowledged write. All of this runs on workers; the
+     * cost is one WAL fsync per write transaction. */
+    if (exec(d, "PRAGMA journal_mode = WAL") != 0 || exec(d, "PRAGMA synchronous = FULL") != 0 ||
         exec(d, "PRAGMA foreign_keys = ON") != 0 || exec(d, "PRAGMA secure_delete = ON") != 0 || migrate(d) != 0) {
         db_close(d);
         return NULL;

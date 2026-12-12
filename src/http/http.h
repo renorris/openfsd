@@ -53,6 +53,16 @@ void http_flush(http_server *s);
 void http_tick(http_server *s);
 void http_stop(http_server *s);
 
+typedef struct {
+    size_t connections;          /* open now */
+    unsigned long long accepted; /* since start */
+} http_stats;
+
+void http_get_stats(const http_server *s, http_stats *out);
+/* Responses sent with this status code (100..599) since start, including
+ * the errors the server answers itself and streams (200). */
+unsigned long long http_status_count(const http_server *s, int status);
+
 /* ---- request ---- */
 slice http_method(const http_req *r);
 slice http_path(const http_req *r);   /* raw, without the query */

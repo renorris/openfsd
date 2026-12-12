@@ -48,5 +48,7 @@ int loop_run_once(loop *l, int timeout_ms);
 
 /* Monotonic clock in milliseconds. */
 long long loop_now_ms(void);
+/* The same clock in microseconds, for timing short operations. Thread-safe. */
+long long loop_now_us(void);
 
 #endif

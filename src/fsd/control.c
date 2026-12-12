@@ -85,6 +85,7 @@ int fsd_kick(fsd_server *srv, slice callsign, const char *reason)
     if (s == NULL || s->state != SESS_ONLINE)
         return -1;
     log_info("fsd: kicking %s: %s", s->callsign, reason ? reason : "");
+    srv->st.kicks++;
     kill_session(srv, s, reason);
     return 0;
 }
@@ -100,6 +101,7 @@ int fsd_disconnect_cid(fsd_server *srv, int cid, const char *reason)
                 kill_session(srv, s, reason);
             else
                 sess_close(s, reason);
+            srv->st.kicks++;
             n++;
         }
     }
@@ -139,4 +141,54 @@ int fsd_subscribe(fsd_server *srv, fsd_event_fn fn, void *ctx)
     srv->subs[srv->n_subs].ctx = ctx;
     srv->n_subs++;
     return 0;
+}
+
+void fsd_get_stats(fsd_server *srv, fsd_stats *out)
+{
+    session *s;
+    *out = srv->st;
+    out->connections = srv->n_clients;
+    out->max_clients = srv->cfg.max_clients;
+    out->pilots = out->controllers = 0;
+    for (s = srv->all; s; s = s->all_next) {
+        if (s->state != SESS_ONLINE)
+            continue;
+        if (s->is_atc)
+            out->controllers++;
+        else
+            out->pilots++;
+    }
+    out->write_threads = sendpool_helpers(srv->sp);
+    sendpool_stats(srv->sp, &out->write_shared_batches, &out->write_helper_items);
+    out->shedding = srv->shed;
+    out->draining = srv->draining;
+}
+
+void fsd_set_login_shed(fsd_server *srv, int on) { srv->shed = on != 0; }
+
+size_t fsd_connections(fsd_server *srv) { return srv->n_clients; }
+
+void fsd_drain(fsd_server *srv, const char *text)
+{
+    session *s, *next;
+    size_t i;
+    if (srv->draining)
+        return;
+    srv->draining = 1;
+    for (i = 0; i < srv->n_listeners; i++) {
+        loop_remove(srv->l, srv->listeners[i]);
+        sock_close(srv->listeners[i]);
+    }
+    srv->n_listeners = 0;
+    for (s = srv->all; s; s = next) {
+        next = s->all_next;
+        if (s->state == SESS_ONLINE) {
+            if (text && *text)
+                send_text(srv, s, text);
+            sess_close_after_flush(s, "server shutting down");
+        } else if (s->state != SESS_CLOSING) {
+            sess_fail(s, FSD_ERR_SERVER_FULL, text && *text ? text : "Server shutting down");
+        }
+    }
+    log_info("fsd: draining %lu connections", (unsigned long)srv->n_clients);
 }

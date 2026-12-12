@@ -77,6 +77,26 @@ def main():
         log.seek(0)
         pw = re.search(r"password (\S+)", log.read()).group(1)
 
+        s, b = call("GET", "/healthz")
+        check("healthz", "/healthz", "get", 200, s, b)
+        s, b = call("GET", "/readyz")
+        check("readyz", "/readyz", "get", 200, s, b)
+        r = urllib.request.urlopen(B + "/metrics")
+        text = r.read().decode()
+        if r.status != 200 or not r.headers.get("Content-Type", "").startswith("text/plain; version=0.0.4") \
+                or "\nopenfsd_ready 1\n" not in text or "# TYPE openfsd_loop_lag_seconds histogram" not in text:
+            print("FAIL metrics: unexpected response"); failures_add()
+        else:
+            print("ok   metrics")
+        try:
+            urllib.request.urlopen(urllib.request.Request(B + "/metrics", headers={"X-Forwarded-For": "203.0.113.1"}))
+            print("FAIL metrics through a proxy: served"); failures_add()
+        except urllib.error.HTTPError as e:
+            if e.code != 403:
+                print("FAIL metrics through a proxy:", e.code); failures_add()
+            else:
+                print("ok   metrics through a proxy: 403")
+
         s, b = call("POST", "/api/v1/fsd-jwt", {"cid": "1", "password": "nope"}, form=True)
         check("fsd-jwt 401", "/api/v1/fsd-jwt", "post", 401, s, b)
         s, b = call("POST", "/api/v1/auth/login", {"cid": 1, "password": pw})
@@ -154,8 +174,19 @@ def main():
         check("rotate", "/api/v1/config/resetsecretkey", "post", 200, s, b)
         s, b = call("GET", "/api/v1/users", token=at)
         check("old access token after rotate", "/api/v1/users", "get", 401, s, b)
-    finally:
+        # Graceful shutdown: SIGTERM drains (readyz 503 "draining") and exits 0.
         proc.terminate()
+        try:
+            rc = proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            rc = None
+        if rc != 0:
+            print("FAIL shutdown on SIGTERM: exit", rc); failures_add()
+        else:
+            print("ok   shutdown on SIGTERM")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
         proc.wait()
     print("contract:", "FAILED" if failures else "ok", f"({failures} failures)")
     return 1 if failures else 0
