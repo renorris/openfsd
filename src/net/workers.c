@@ -15,6 +15,8 @@ struct workers {
     job *todo_head, *todo_tail;
     job *done_head, *done_tail;
     int stopping;
+    unsigned queued, running;
+    unsigned long long submitted, completed;
     unsigned nthreads;
     thread_t threads[MAX_WORKERS];
 };
@@ -46,11 +48,15 @@ static void worker_main(void *arg)
         w->todo_head = j->next;
         if (w->todo_head == NULL)
             w->todo_tail = NULL;
+        w->queued--;
+        w->running++;
         mutex_unlock(&w->mu);
 
         j->run(j);
 
         mutex_lock(&w->mu);
+        w->running--;
+        w->completed++;
         was_empty = w->done_head == NULL;
         push(&w->done_head, &w->done_tail, j);
         mutex_unlock(&w->mu);
@@ -128,7 +134,20 @@ void workers_submit(workers *w, job *j)
         return;
     }
     push(&w->todo_head, &w->todo_tail, j);
+    w->queued++;
+    w->submitted++;
     cond_broadcast(&w->cv);
+    mutex_unlock(&w->mu);
+}
+
+void workers_get_stats(workers *w, workers_stats *out)
+{
+    mutex_lock(&w->mu);
+    out->threads = w->nthreads;
+    out->queued = w->queued;
+    out->running = w->running;
+    out->submitted = w->submitted;
+    out->completed = w->completed;
     mutex_unlock(&w->mu);
 }
 
