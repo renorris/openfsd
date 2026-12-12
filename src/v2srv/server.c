@@ -24,6 +24,7 @@ void v2srv_config_defaults(v2srv_config *c)
     c->network_name = "openfsd";
     c->auth_concurrency = 8;
     c->login_burst = 10;
+    c->handshakes_per_s = 500.0;
     c->build_threads = -1;
     c->tick_hz = 30;
     c->pass_ms = 1000;
@@ -1142,6 +1143,8 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         tc.handshake_rate = 0.0; /* no per-address limit */
         tc.max_half_open = 1u << 16;
     }
+    tc.handshakes_per_s = v->cfg.handshakes_per_s;
+    tc.handshakes_burst = v->cfg.handshakes_per_s; /* a second's worth */
     tc.random = v->cfg.random ? v->cfg.random : transport_random;
     tc.random_ud = v->cfg.random_ud;
     v->ep = tp_endpoint_new(&tc, v->now_us);

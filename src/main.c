@@ -62,6 +62,9 @@ static void usage(FILE *out)
           "  --v2-logins-per-min N  v2 logins per address per minute, also the burst (default 10;\n"
           "                    0 also lifts the per-address handshake limit: load tests only;\n"
           "                    env OPENFSD_V2_LOGINS_PER_MIN)\n"
+          "  --v2-handshakes-per-s N  new v2 connections per second in all (default 500; 0 = no\n"
+          "                    limit; env OPENFSD_V2_HANDSHAKES_PER_S): the rest retry, so a\n"
+          "                    reconnect storm cannot starve the sessions already up\n"
           "  --fsd-legacy ADDR plaintext FSD listen address, off to disable (default\n"
           "                    127.0.0.1:6809: local link adapters only; env OPENFSD_FSD_LEGACY).\n"
           "                    On another address passwords and traffic cross the network\n"
@@ -467,6 +470,7 @@ static int server_main(int argc, char **argv)
     const char *v2_host = env_or("OPENFSD_V2_PUBLIC_HOST", "");
     const char *edge_opt = env_or("OPENFSD_EDGE_ID", "");
     const char *v2_logins = env_or("OPENFSD_V2_LOGINS_PER_MIN", "");
+    const char *v2_hs = env_or("OPENFSD_V2_HANDSHAKES_PER_S", "");
     int edge_id = 1, fsd_public = 0;
     v2srv *v2 = NULL;
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
@@ -553,6 +557,9 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--fsd-max-per-ip") == 0) {
             fsd_max_per_ip = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-handshakes-per-s") == 0) {
+            v2_hs = val;
             i++;
         } else if (val && strcmp(arg, "--v2-logins-per-min") == 0) {
             v2_logins = val;
@@ -819,6 +826,14 @@ static int server_main(int argc, char **argv)
                 goto out;
             }
             vc.login_burst = (unsigned)lim;
+        }
+        if (v2_hs[0]) {
+            if (slice_to_int(slice_cstr(v2_hs), 0, 1000000, &lim) != 0) {
+                log_error("bad v2 handshakes per second: %s", v2_hs);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.handshakes_per_s = (double)lim;
         }
         v2 = v2srv_start(&vc, l, w, fsd);
         crypto_wipe_mem(&vc.key, sizeof vc.key);

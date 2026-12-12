@@ -270,6 +270,9 @@ void v2s_fp_resume(v2s_sess *s);
 /* Renew the leases of online owners (housekeeping). */
 void v2s_sectors_renew(v2srv *v);
 long long v2s_unix_ms(const v2srv *v);
+/* Reliable bytes queued for a session beyond which binds wait for a later
+ * pass (the transport's own limit, stream_send_max, is 256 KiB). */
+#define V2S_BIND_BACKLOG (64u * 1024u)
 /* Bounded string helpers (AGENTS.md: snprintf only for logs). Both always
  * terminate; v2s_strcpy truncates. v2s_putu appends v in base 10 or 16
  * (lowercase) at dst + len and returns the new length. */

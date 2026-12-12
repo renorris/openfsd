@@ -79,6 +79,8 @@ typedef struct {
     uint32_t resume_lifetime_s;  /* resume tokens stay valid this long after a drop (120) */
     uint32_t sector_grace_ms;    /* sectors and plans held for resume (120000) */
     uint32_t login_timeout_ms;   /* LOGIN must arrive within (15000) */
+    double handshakes_per_s;     /* new connections per second in all (500): each costs several
+                                  * X25519 operations on the loop thread; 0 = no limit */
     double pilot_range_nm;       /* 50 */
     double max_vis_range_nm;     /* ATC ranges are clamped (1500) */
     store *db;                   /* flight plans, sectors, bans; NULL: nothing persists (tests) */
@@ -129,6 +131,7 @@ typedef struct {
     double rx_pps, tx_pps, rx_bytes_per_s, tx_bytes_per_s; /* over the last second or so */
     unsigned long long states_in, states_rejected, state_records_out, demands_out;
     unsigned long long messages_in, messages_out, rate_limited;
+    unsigned long long binds_deferred;    /* binds held back for a full reliable backlog */
     unsigned build_threads;
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass */
     double tick_ms_max;                   /* largest since the last read */

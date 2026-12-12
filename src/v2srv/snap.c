@@ -165,6 +165,13 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
         world_ent *x = world_get(v->wd, vis->slot);
         if (x == NULL || x->gen != vis->gen)
             return; /* gone already: the next pass unbinds it */
+        /* Pace binds by the reliable backlog: an observer arriving at a busy
+         * airport has thousands to learn, and the stream must not fill (a
+         * full stream ends the session). The rest stay new for later passes. */
+        if (tp_conn_stream_pending(s->conn) > V2S_BIND_BACKLOG) {
+            v->st.binds_deferred++;
+            return;
+        }
         v2_msg_init(&m, V2_MSG_HANDLE_BIND);
         m.u.bind.handle = vis->handle;
         m.u.bind.session = x->session;
