@@ -32,10 +32,14 @@ usual. Options:
 | `--p2p-group CODE` | asked with `group` | the code everyone in your group enters, stored |
 | `--state DIR` | `~/.openfsd-link`, `%APPDATA%\openfsd-link` | the device key and settings |
 | `--device-name NAME` | `openfsd link` | how this computer is listed against your account |
+| `--hold SECONDS` | `60` | how long the session waits for an FSD client that disconnected without logging off ([below](#when-the-client-goes-away)); `0`: log off at once. Up to 86400; a trailing `s` is accepted |
+| `--resume-file PATH\|off` | `<state>/resume.state` | where the session's resume token is kept, so a restarted link resumes the session ([below](#when-the-link-itself-restarts)); `off`: nowhere |
 | `--log-level LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 
 One link serves one FSD client at a time; a second connection gets `$ERserver:unknown:012::…` and is
-closed. When the client disconnects, the link logs off; the next connection logs in again.
+closed. A client that logs off (`#DP`/`#DA`) ends the session at once. A client that just goes away
+(the simulator crashed, the client was closed without disconnecting) leaves the session held for
+`--hold` seconds, so it can come back to it ([below](#when-the-client-goes-away)).
 
 ## What the link does for the client
 
@@ -99,6 +103,73 @@ server in the join link), the client stays connected to the link and notices not
 Positions keep the truth current; text and other lines wait (up to 256 KB) and go out once the
 session and the others in view are back, about 5 s after reconnecting. The link resumes the same
 session (same id) with the server's resume token; if that is refused it logs in again.
+
+## When the client goes away
+
+An FSD client that disconnects without `#DP`/`#DA` has usually crashed, or the simulator has. The
+link does not log off then: it **holds** the session for `--hold` seconds (60 by default), and logs
+it off only when the hold runs out. Meanwhile:
+
+- **The aircraft stops where it was.** A v2 receiver keeps flying a silent sender along its last
+  model for up to the model's 5-minute horizon ([motion](protocol-v2-motion.md#time)); 60 s of that
+  at cruise speed is 15 km. So the link sends one more state for the own aircraft: the last truth
+  carried to the moment of the disconnect, as `STATIC` with `PAUSED`, which is exactly what a paused
+  simulator sends. Receivers show it standing still where it was; the link repeats the state each
+  second through the filter, which sends it only until it is delivered. Controllers sent nothing to
+  freeze.
+- **The session stays** with its id, label, sectors and flight plan; others see no `#DP`. Reconnects
+  and resumes go on as usual. What arrives for the client (text, positions) has nobody to go to and
+  is dropped; the latest own flight plan (filed by the client, amended by a controller, or attached
+  by the server) is kept.
+- **Logging in again reattaches.** A client that connects and logs in with the same CID, the same
+  callsign, the same kind (pilot or controller) and the **same password** gets the held session
+  back. The password is compared in constant time with the one the session logged in with, which
+  the client core keeps in memory anyway for reconnects; nothing more is stored. The client then
+  sees what a fresh connect shows: `#AP`/`#AA` of everyone in view, their positions at the usual
+  rates, and its own flight plan as `$FP<callsign>:*A:…`. Its first position is sent as a teleport,
+  so receivers snap to it instead of blending from the frozen spot. The server's MOTD is not
+  repeated.
+- **Anything else ends the hold:** a login with another CID, callsign or password logs the held
+  session off first and then logs in as usual (and is refused if the password is wrong); so does a
+  kill, a fatal error from the server, or the hold running out. A connection that goes away again
+  before logging in leaves the hold as it was.
+
+`--hold 0` restores the old behavior: the link logs off as soon as the client disconnects. Quitting
+the link (Ctrl-C, `olink_free`) always logs off.
+
+## When the link itself restarts
+
+If the link's process dies (a crash, or an adapter's host process with liblink inside it), the
+server keeps the session for 10 s, then marks it gone; the resume token is good for 2 minutes after
+the drop ([v2 server](v2-server.md#resume-and-restarts)). To use it, the link keeps the token in a
+**resume file** (`<state>/resume.state`, or `--resume-file`), rewritten whenever the server sends a
+fresh token (about once a minute) and on each login:
+
+```text
+# openfsd link resume state. Secret; expires by itself; deleted at logoff.
+openfsd-resume-v1
+server <4|6> <address, 32 hex digits> <port> <server key, base64url>
+session <16 hex digits>
+cid <CID>
+role <role number>
+label <callsign>
+expires <unix seconds>
+check <salt, base64url> <HMAC-SHA256(salt, password), base64url>
+token <resume token, base64url>
+```
+
+The next link to start reads it, and the first login with the same CID, callsign, role and password
+(checked against `check`) offers the token to the server, which resumes the same session: others
+see no `#DP`/`#AP`, the controller keeps its sectors, the plan stays attached. A token that is
+expired, for another server, or refused by it falls back to a normal login. The check means a
+client on the same computer that does not know the password cannot take over the session with the
+file. The token is used once and the file then follows the new session.
+
+The file is a secret (whoever holds the token can resume the session until it expires): it is
+written owner-only (`0600`, through a temporary file and a rename, as the device key is) and a
+file that group or others can read is refused. On Windows it inherits the directory's ACL. A clean
+logoff overwrites it with zeros and deletes it; so does a start that finds it expired or
+unreadable. Token bytes are never logged.
 
 ## Callsigns and aliases
 
@@ -261,22 +332,25 @@ char err[256];
 olink_config_init(&cfg);
 cfg.join_link = "openfsd://fsd.example.net:6810#k1Qm...";
 cfg.state_dir = "/home/me/.openfsd-link";      /* device key; NULL: password every time */
+cfg.resume_file = "/home/me/.openfsd-link/resume.state"; /* optional: resume after a crash */
 k = olink_new(&cfg, err, sizeof err);
 olink_listen(k, "127.0.0.1:6809");              /* socket mode */
 for (;;)
     olink_run(k, 250);                          /* or olink_start(k) for a thread of its own */
 ```
 
-**ABI rules.** `OLINK_ABI` (1) is the version of `olink_config`; it only grows at the end, and a
-newer library accepts an older `cfg.abi`. Strings are UTF-8, copied. `olink_run` and the setup calls
+**ABI rules.** `OLINK_ABI` (2) is the version of `olink_config`; it only grows at the end, and a
+newer library accepts an older `cfg.abi`. ABI 2 added `resume_file` (the [resume file](#when-the-link-itself-restarts);
+NULL: none, the default) and `hold_s` (the [hold](#when-the-client-goes-away) in seconds;
+`olink_config_init` sets 60, and an ABI 1 caller gets 60). Strings are UTF-8, copied. `olink_run` and the setup calls
 belong to one thread; `olink_client_open`, `olink_client_write`, `olink_client_close`, `olink_stop`
 and `olink_get_status` may be called from any thread. Callbacks run on the link's thread.
 
 **In-process mode** is for an adapter inside a client: instead of a socket, the adapter calls
 `olink_client_open` when the client would connect, hands the client's outgoing bytes to
 `olink_client_write` (any split; CRLF or LF line ends), receives the bytes the client should read
-through `cfg.to_client`, and calls `olink_client_close` when the client disconnects. The link ends
-the session through `cfg.client_closed` (logoff, kill, refused login). Nothing else changes: the
+through `cfg.to_client`, and calls `olink_client_close` when the client disconnects (the session is then held for `hold_s`). The
+link ends the session through `cfg.client_closed` (logoff, kill, refused login). Nothing else changes: the
 same FSD emulation, aliases, filter and synthesis. See [adapters](adapters.md).
 
 The library sets the process-wide log sink while `cfg.log` is set, and ignores `SIGPIPE` on POSIX
