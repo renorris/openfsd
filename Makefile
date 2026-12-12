@@ -104,7 +104,8 @@ windows:
 	        LDLIBS="-lws2_32 -lbcrypt" openfsd.exe
 
 FUZZ_SECONDS ?= 60
-FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/%,$(LIB_OBJ))
+FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
+           $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/crypto/%,$(LIB_OBJ)) $(MONO_OBJ)
 
 $(BUILD)/fuzz: $(FUZZ_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
