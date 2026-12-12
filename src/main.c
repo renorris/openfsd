@@ -58,7 +58,7 @@ static void usage(FILE *out)
           "                           (default 10; env OPENFSD_FSD_LOGINS_PER_MIN)\n"
           "  Limits accept 0 to disable.\n"
           "  --fsd-flush-ms N         relayed positions and broadcasts wait up to N ms to share a\n"
-          "                           write per client; 0 writes at once (default 10; env\n"
+          "                           write per client; 0 writes at once (default 25; env\n"
           "                           OPENFSD_FSD_FLUSH_MS)\n"
           "  --fsd-flush-leading 0|1  1: a client written nothing for N ms gets its next line at\n"
           "                           once; only lines that follow wait (default 1; env\n"

@@ -28,7 +28,7 @@ void fsd_config_defaults(fsd_config *c)
     c->n_listen = 1;
     c->server_version = "openfsd";
     c->out_limit = 512u * 1024u;
-    c->flush_ms = 10;
+    c->flush_ms = 25;
     c->flush_leading = 1;
     (void)fsd_tiers_parse(FSD_TIERS_DEFAULT, c->tiers, &c->n_tiers);
     c->write_threads = -1;

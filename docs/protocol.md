@@ -61,7 +61,7 @@ The connection and login limits can be changed with `--fsd-max-clients`, `--fsd-
 0 disables a limit. Raise the per-address limit for events where many pilots share one NAT address.
 
 Relayed positions and other broadcasts are written to each client in batches: a line waits up to
-10 ms (`--fsd-flush-ms` or `OPENFSD_FSD_FLUSH_MS`; 0 disables the wait) so that the many lines a
+25 ms (`--fsd-flush-ms` or `OPENFSD_FSD_FLUSH_MS`; 0 disables the wait) so that the many lines a
 client in busy airspace receives share one write. The wait applies only while a client is busy: a
 client that has been written nothing for a whole interval gets its next line at once, and only the
 lines that follow it within the interval wait (`--fsd-flush-leading 0` makes every line wait). Lines
