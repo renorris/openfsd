@@ -188,7 +188,7 @@ typedef struct {
 } bclient;
 
 typedef struct {
-    unsigned long long online, failed, offline, killed;
+    unsigned long long online, logins, failed, offline, killed;
     unsigned long long states_sent, records_rx, binds, demands;
     unsigned long long rx_dgrams, tx_dgrams;
     double lag_ms_max;
@@ -474,13 +474,14 @@ static void lthread_run(void *arg)
         if (now >= next_pub) {
             lstats s;
             memset(&s, 0, sizeof s);
-            s.online = t->online;
+            s.logins = t->online; /* ONLINE events, resumes included */
             s.failed = t->failed;
             s.offline = t->offline;
             s.killed = t->killed;
             for (i = 0; i < t->n; i++) {
                 v2c_stats cs;
                 v2c_get_stats(t->cl[i].c, &cs);
+                s.online += (unsigned long long)v2c_online(t->cl[i].c);
                 s.states_sent += cs.states_sent;
                 s.records_rx += cs.records_rx;
                 s.binds += cs.binds;
@@ -673,6 +674,7 @@ static int load(int argc, char **argv)
         for (k = 0; k < nt; k++) {
             mutex_lock(&th[k].mu);
             a.online += th[k].pub.online;
+            a.logins += th[k].pub.logins;
             a.failed += th[k].pub.failed;
             a.offline += th[k].pub.offline;
             a.killed += th[k].pub.killed;
@@ -690,10 +692,10 @@ static int load(int argc, char **argv)
         }
         cpu = cpu_s();
         t = now_s();
-        printf("t=%.0f online=%llu failed=%llu (first code %d) offline=%llu killed=%llu states_out=%.0f/s "
+        printf("t=%.0f online=%llu logins=%llu failed=%llu (first code %d) offline=%llu killed=%llu states_out=%.0f/s "
                "records_in=%.0f/s rx=%.0f pps tx=%.0f pps binds=%llu demands=%llu lag_max=%.0f ms cpu=%.0f%% "
                "rss=%.0f MiB\n",
-               t - t0, a.online, a.failed, fail_code, a.offline, a.killed,
+               t - t0, a.online, a.logins, a.failed, fail_code, a.offline, a.killed,
                (double)(a.states_sent - prev.states_sent) / stats, (double)(a.records_rx - prev.records_rx) / stats,
                (double)(a.rx_dgrams - prev.rx_dgrams) / stats, (double)(a.tx_dgrams - prev.tx_dgrams) / stats,
                a.binds, a.demands, a.lag_ms_max, 100.0 * (cpu - cpu0) / stats, rss_mib());
