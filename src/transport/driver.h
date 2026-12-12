@@ -20,6 +20,7 @@
 #ifndef OPENFSD_TRANSPORT_DRIVER_H
 #define OPENFSD_TRANSPORT_DRIVER_H
 
+#include "net/fjpool.h"
 #include "net/loop.h"
 #include "net/udp.h"
 #include "net/workers.h"
@@ -31,7 +32,8 @@ typedef struct {
     uint64_t rx_datagrams, rx_batches, tx_datagrams, tx_batches, tx_blocked;
     uint64_t rx_busy;         /* receive passes that found the loop overloaded (handshakes shed) */
     uint64_t rx_kernel_drops; /* datagrams the kernel dropped, its queue full (Linux; else 0) */
-    size_t rx_queued, rx_queue_cap; /* the socket's receive queue now, in kernel bytes (Linux) */
+    size_t rx_queued, rx_queue_cap; /* the sockets' receive queues now, in kernel bytes (Linux) */
+    unsigned rx_sockets;            /* sockets read (tp_driver_shard_rx) */
 } tp_driver_stats;
 
 /* The endpoint's clock: pass this as `now` to tp_endpoint_new and to any
@@ -51,6 +53,18 @@ void tp_driver_free(tp_driver *d);
  * pool of its own than the one for slow jobs (bcrypt), so handshakes never
  * queue behind those. */
 void tp_driver_offload(tp_driver *d, workers *pool, size_t max_pending);
+
+/* Read datagrams from a group of sockets in parallel: `socks` are n more
+ * sockets bound to the driver's own address with UDP_REUSEPORT (the
+ * driver's socket opened with it too), so the kernel spreads clients over
+ * the group by address. Each receive round, fork-join tasks on `pool` read
+ * one socket each into the driver's per-socket buffers (recvmmsg is most of
+ * what a datagram costs); the calling loop thread then hands every datagram
+ * to the endpoint itself, so the endpoint stays loop-thread state. Replies
+ * go out on the driver's own socket. Takes ownership of the sockets (also
+ * on failure, -1). Once, before traffic; not with AF_XDP. The pool must not
+ * be running anything else when the loop dispatches socket events. */
+int tp_driver_shard_rx(tp_driver *d, fjpool *pool, udp_sock *socks, unsigned n);
 
 /* Milliseconds until the driver needs tp_driver_service: 0..1000 (it wakes
  * at least once a second), rounded up so the loop never wakes early. */

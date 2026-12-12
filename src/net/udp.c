@@ -342,6 +342,15 @@ int udp_set_buffers(udp_sock *u, int rcv, int snd, int *rcv_out, int *snd_out)
     return ok ? 0 : -1;
 }
 
+int udp_reuseport_balances(void)
+{
+#if defined(__linux__) && defined(SO_REUSEPORT)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 int udp_rx_queue(const udp_sock *u, size_t *queued, size_t *cap, uint64_t *drops)
 {
 #ifdef __linux__

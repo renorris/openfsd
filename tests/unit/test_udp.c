@@ -6,6 +6,7 @@
 #include "harness.h"
 #include "suites.h"
 
+#include "net/fjpool.h"
 #include "net/loop.h"
 #include "net/udp.h"
 #include "transport/driver.h"
@@ -608,8 +609,9 @@ static void test_offload(void)
     udp_close(&c);
 }
 
-static void test_transport_loopback(unsigned flags)
+static void test_transport_loopback(unsigned flags, unsigned shards)
 {
+    fjpool *pool = NULL;
     rig r;
     noise_keypair skey, ckey;
     tp_config scfg, ccfg[NCLI_EP];
@@ -623,8 +625,9 @@ static void test_transport_loopback(unsigned flags)
     long long t0;
     char what[96];
 
-    snprintf(what, sizeof what, "transport over 127.0.0.1 through the %s loop: %d connections%s",
-             loop_backend(), NCLI_EP * CONNS_PER_EP, flags & UDP_RECV_GRO ? " (GRO sockets)" : "");
+    snprintf(what, sizeof what, "transport over 127.0.0.1 through the %s loop: %d connections%s%s", loop_backend(),
+             NCLI_EP * CONNS_PER_EP, flags & UDP_RECV_GRO ? " (GRO sockets)" : "",
+             shards > 1 ? " (server reads a group of sockets in parallel)" : "");
     T_CASE(what);
     memset(&r, 0, sizeof r);
     memset(&ss, 0, sizeof ss);
@@ -635,7 +638,7 @@ static void test_transport_loopback(unsigned flags)
     T_ASSERT(r.l != NULL);
     srv = make_ep(&scfg, &skey, 1, &ss);
     T_ASSERT(srv != NULL);
-    T_EQ_INT(udp_open(&su, "127.0.0.1", 0, flags), 0);
+    T_EQ_INT(udp_open(&su, "127.0.0.1", 0, flags | (shards > 1 ? UDP_REUSEPORT : 0u)), 0);
     if (r.l == NULL || srv == NULL)
         return;
     memset(&peer, 0, sizeof peer);
@@ -645,6 +648,14 @@ static void test_transport_loopback(unsigned flags)
     peer.addr.port = udp_local_port(&su);
     memcpy(peer.pub, skey.pub, 32);
     r.drv[r.ndrv++] = tp_driver_new(r.l, su, srv);
+    if (shards > 1) {
+        udp_sock more[8];
+        for (i = 0; i < (int)shards - 1; i++)
+            T_EQ_INT(udp_open(&more[i], "127.0.0.1", peer.addr.port, UDP_REUSEPORT), 0);
+        pool = fj_start(2);
+        T_ASSERT(pool != NULL);
+        T_EQ_INT(tp_driver_shard_rx(r.drv[0], pool, more, shards - 1u), 0);
+    }
     for (i = 0; i < NCLI_EP; i++) {
         udp_sock cu;
         cli[i] = make_ep(&ccfg[i], &ckey, 0, &cs[i]);
@@ -683,9 +694,11 @@ static void test_transport_loopback(unsigned flags)
         tp_driver_stats ds;
         tp_driver_get_stats(r.drv[0], &ds);
         T_ASSERT(ds.rx_datagrams > 0 && ds.tx_datagrams > 0);
+        T_EQ_INT(ds.rx_sockets, shards > 1 ? shards : 1u);
     }
     for (i = r.ndrv - 1; i >= 0; i--)
         tp_driver_free(r.drv[i]);
+    fj_stop(pool);
     for (i = 0; i < NCLI_EP; i++)
         tp_endpoint_free(cli[i]);
     tp_endpoint_free(srv);
@@ -797,8 +810,9 @@ void suite_udp(void)
     test_sockets();
     test_batches();
     test_offload();
-    test_transport_loopback(0);
-    test_transport_loopback(UDP_RECV_GRO);
+    test_transport_loopback(0, 1);
+    test_transport_loopback(UDP_RECV_GRO, 1);
+    test_transport_loopback(0, 4);
     test_failover_loopback();
     test_xdp_fallback();
 }

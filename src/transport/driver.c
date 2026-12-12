@@ -24,6 +24,20 @@
 #define BUSY_QUEUE_PCT 25u
 #define BUSY_PASSES 4
 
+/* Sharded receive (tp_driver_shard_rx): each round, every socket of the
+ * group is read by one fork-join task into its own slab of SHARD_BATCHES
+ * receive batches. */
+#define SHARD_BATCHES 4
+#define SHARD_MSGS (SHARD_BATCHES * UDP_BATCH)
+
+typedef struct {
+    udp_sock sock;
+    int got;  /* datagrams in the slab after a round */
+    int full; /* the slab filled: more may be waiting */
+    udp_msg m[SHARD_MSGS];
+    uint8_t buf[SHARD_MSGS][V2_MAX_PACKET + 1];
+} rx_shard;
+
 /* A handshake's key work on the pool (tp_driver_offload). */
 typedef struct hs_wrap hs_wrap;
 struct hs_wrap {
@@ -47,6 +61,10 @@ struct tp_driver {
     int full_passes;  /* receive passes in a row that ended on the budget */
     workers *hs_pool; /* handshake key work (NULL: inline) */
     hs_wrap *hs_out;  /* jobs out on it */
+    /* Sharded receive: shard 0 reads d->sock, the others their own sockets. */
+    rx_shard **shards;
+    unsigned nshards;
+    fjpool *rxpool;
     tp_driver_stats st;
 };
 
@@ -156,12 +174,111 @@ void tp_driver_service(tp_driver *d)
     tp_driver_flush(d);
 }
 
+/* The receive queue of the fullest socket, as a share of its buffer (in
+ * percent); -1 where it cannot be measured. */
+static int rx_queue_pct(const tp_driver *d)
+{
+    size_t queued, cap;
+    uint64_t drops;
+    unsigned i;
+    int worst = -1;
+    for (i = 0; i < (d->nshards ? d->nshards : 1u); i++) {
+        const udp_sock *u = i == 0 ? &d->sock : &d->shards[i]->sock;
+        if (udp_rx_queue(u, &queued, &cap, &drops) != 0 || cap == 0)
+            return -1;
+        if ((int)(queued * 100u / cap) > worst)
+            worst = (int)(queued * 100u / cap);
+    }
+    return worst;
+}
+
+/* End of a receive callback: was it cut off by the budget with the queue
+ * still filling? Then shed new handshakes for a while. */
+static void rx_pressure(tp_driver *d, int hit_budget)
+{
+    int pct, busy;
+    if (!hit_budget) {
+        d->full_passes = 0;
+        return;
+    }
+    d->full_passes++;
+    pct = rx_queue_pct(d);
+    busy = pct >= 0 ? pct > (int)BUSY_QUEUE_PCT : d->full_passes >= BUSY_PASSES;
+    if (busy) {
+        d->st.rx_busy++;
+        tp_endpoint_set_busy(d->ep, tp_driver_now() + BUSY_US);
+    }
+}
+
+/* A fork-join task: read one socket of the group into its slab. Touches
+ * only that shard (its socket, buffers and counts). */
+static void shard_task(void *ctx, size_t begin, size_t end, unsigned worker)
+{
+    tp_driver *d = ctx;
+    size_t i;
+    (void)worker;
+    for (i = begin; i < end; i++) {
+        rx_shard *sh = d->shards[i];
+        int k, total = 0;
+        sh->full = 0;
+        for (k = 0; k < SHARD_BATCHES; k++) {
+            int j, got;
+            for (j = 0; j < UDP_BATCH; j++) {
+                sh->m[total + j].buf = sh->buf[total + j];
+                sh->m[total + j].cap = sizeof sh->buf[0];
+            }
+            got = udp_recv_batch(&sh->sock, sh->m + total, UDP_BATCH);
+            if (got <= 0)
+                break;
+            total += got;
+            if (got < UDP_BATCH)
+                break;
+        }
+        sh->got = total;
+        sh->full = k == SHARD_BATCHES;
+    }
+}
+
+/* Receive with the group: the sockets are read in parallel, then every
+ * datagram goes through the endpoint here, shard by shard (one client's
+ * datagrams arrive on one socket, so they keep their order). */
+static void receive_sharded(tp_driver *d)
+{
+    int total = 0, more = 1;
+    while (more && total < RX_PER_CALLBACK) {
+        uint64_t now;
+        unsigned i;
+        fj_run(d->rxpool, shard_task, d, d->nshards, 1);
+        now = tp_driver_now();
+        more = 0;
+        for (i = 0; i < d->nshards; i++) {
+            rx_shard *sh = d->shards[i];
+            int j;
+            if (sh->got > 0)
+                d->st.rx_batches++;
+            for (j = 0; j < sh->got; j++) {
+                tp_addr from;
+                tp_addr_from_udp(&from, &sh->m[j].addr);
+                d->st.rx_datagrams++;
+                if (sh->m[j].len <= V2_MAX_PACKET)
+                    tp_endpoint_receive(d->ep, now, &from, sh->m[j].buf, sh->m[j].len);
+            }
+            total += sh->got;
+            more |= sh->full;
+        }
+        tp_driver_flush(d);
+    }
+    rx_pressure(d, more);
+}
+
 static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
 {
     tp_driver *d = ud;
     (void)l;
     (void)s;
-    if (events & (LOOP_READ | LOOP_ERROR)) {
+    if ((events & (LOOP_READ | LOOP_ERROR)) && d->nshards > 1) {
+        receive_sharded(d);
+    } else if (events & (LOOP_READ | LOOP_ERROR)) {
         int total = 0;
         while (total < RX_PER_CALLBACK) {
             udp_msg m[UDP_BATCH];
@@ -205,22 +322,7 @@ static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
             if (got < want)
                 break;
         }
-        if (total >= RX_PER_CALLBACK) {
-            size_t queued, cap;
-            uint64_t drops;
-            int busy;
-            d->full_passes++;
-            if (udp_rx_queue(&d->sock, &queued, &cap, &drops) == 0)
-                busy = cap > 0 && queued > cap / 100u * BUSY_QUEUE_PCT;
-            else
-                busy = d->full_passes >= BUSY_PASSES;
-            if (busy) {
-                d->st.rx_busy++;
-                tp_endpoint_set_busy(d->ep, tp_driver_now() + BUSY_US);
-            }
-        } else {
-            d->full_passes = 0;
-        }
+        rx_pressure(d, total >= RX_PER_CALLBACK);
     }
     /* Replies (acks, handshakes) and anything the events queued; also
      * drains the pending batch when this was a writable callback. */
@@ -312,11 +414,67 @@ void tp_driver_offload(tp_driver *d, workers *pool, size_t max_pending)
         tp_endpoint_set_offload(d->ep, NULL, NULL, 0);
 }
 
+/* ---- sharded receive ---------------------------------------------------------------------- */
+
+static void shards_free(tp_driver *d)
+{
+    unsigned i;
+    for (i = 1; i < d->nshards; i++) {
+        loop_remove(d->l, d->shards[i]->sock.fd);
+        udp_close(&d->shards[i]->sock);
+    }
+    for (i = 0; i < d->nshards; i++)
+        free(d->shards[i]);
+    free(d->shards);
+    d->shards = NULL;
+    d->nshards = 0;
+    d->rxpool = NULL;
+}
+
+int tp_driver_shard_rx(tp_driver *d, fjpool *pool, udp_sock *socks, unsigned n)
+{
+    unsigned i;
+    if (d->nshards > 0 || n == 0 || pool == NULL || udp_xdp_fd(&d->sock) != SOCK_INVALID) {
+        for (i = 0; i < n; i++)
+            udp_close(&socks[i]);
+        return n == 0 ? 0 : -1;
+    }
+    d->shards = calloc(n + 1u, sizeof *d->shards);
+    if (d->shards == NULL) {
+        for (i = 0; i < n; i++)
+            udp_close(&socks[i]);
+        return -1;
+    }
+    d->rxpool = pool;
+    d->nshards = 1;
+    d->shards[0] = malloc(sizeof *d->shards[0]);
+    if (d->shards[0] == NULL)
+        goto fail;
+    d->shards[0]->sock = d->sock;
+    for (i = 0; i < n; i++) {
+        rx_shard *sh = malloc(sizeof *sh);
+        if (sh == NULL || loop_add(d->l, socks[i].fd, LOOP_READ, on_socket, d) != 0) {
+            free(sh);
+            for (; i < n; i++)
+                udp_close(&socks[i]);
+            goto fail;
+        }
+        sh->sock = socks[i];
+        d->shards[d->nshards++] = sh;
+    }
+    return 0;
+fail:
+    log_error("transport: cannot set up the receive sockets");
+    shards_free(d);
+    return -1;
+}
+
 void tp_driver_free(tp_driver *d)
 {
     hs_wrap *w;
     if (d == NULL)
         return;
+    shards_free(d);
     /* Jobs still out finish without us: they free themselves. */
     for (w = d->hs_out; w != NULL; w = w->next)
         w->d = NULL;
@@ -345,10 +503,15 @@ void tp_driver_get_stats(const tp_driver *d, tp_driver_stats *st)
 {
     size_t queued, cap;
     uint64_t drops;
+    unsigned i;
     *st = d->st;
-    if (udp_rx_queue(&d->sock, &queued, &cap, &drops) == 0) {
-        st->rx_queued = queued;
-        st->rx_queue_cap = cap;
-        st->rx_kernel_drops = drops;
+    for (i = 0; i < (d->nshards ? d->nshards : 1u); i++) {
+        const udp_sock *u = i == 0 ? &d->sock : &d->shards[i]->sock;
+        if (udp_rx_queue(u, &queued, &cap, &drops) == 0) {
+            st->rx_queued += queued;
+            st->rx_queue_cap += cap;
+            st->rx_kernel_drops += drops;
+        }
     }
+    st->rx_sockets = d->nshards ? d->nshards : 1u;
 }

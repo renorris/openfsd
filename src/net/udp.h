@@ -91,6 +91,11 @@ int udp_send_batch(udp_sock *u, const udp_msg *m, int n);
  * *rcv_out / *snd_out when not NULL. 0 if both reached the request. */
 int udp_set_buffers(udp_sock *u, int rcv, int snd, int *rcv_out, int *snd_out);
 
+/* 1 where sockets sharing a port with UDP_REUSEPORT split incoming
+ * datagrams between them by address (Linux); elsewhere 0 (on BSD and macOS
+ * one of them gets all unicast datagrams). */
+int udp_reuseport_balances(void);
+
 /* Receive queue of the socket now: bytes queued (kernel accounting, about
  * a page per small datagram), the buffer they count against, and datagrams
  * the kernel has dropped because it was full, since the socket opened. 0, or
