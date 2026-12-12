@@ -10,7 +10,6 @@
 #include "app/migrate.h"
 #include "app/settings.h"
 #include "core/log.h"
-#include "core/thread.h"
 #include "db/backup.h"
 #include "store/store.h"
 #include "fsd/server.h"
@@ -20,6 +19,7 @@
 #include "net/sock.h"
 #include "net/svc.h"
 #include "net/workers.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 #include "ops/backup.h"
 #include "ops/health.h"
 #include "web/web.h"

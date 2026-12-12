@@ -388,7 +388,7 @@ done:
     for (i = 0; i < N3; i++)
         group_stop(g[i]);
     for (i = 0; i < N3; i++) {
-        char p[600];
+        char p[2048];
         static const char *files[] = {"raft.log", "raft.snap", "raft.snap.tmp", "raft.hs", "store.db",
                                       "store.db-wal", "store.db-shm", "store.db-journal", "raft.log.tmp"};
         size_t k;

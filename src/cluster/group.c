@@ -12,7 +12,6 @@
 #include "cluster/raft_store.h"
 #include "core/log.h"
 #include "core/metrics.h"
-#include "core/thread.h"
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
@@ -20,6 +19,7 @@
 #include "net/loop.h"
 #include "net/sock.h"
 #include "net/udp.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 #include "transport/driver.h"
 
 #define TICK_MS 25u
@@ -1549,7 +1549,12 @@ static void group_thread(void *arg)
             refresh_peers(g);
         }
         if (now >= next_maint) {
+            size_t i;
             next_maint = now + MAINT_MS;
+            /* Reopen an outgoing connection the transport closed. */
+            for (i = 0; i < g->n_peers; i++)
+                if (g->peers[i].id != g->cfg.node_id && g->peers[i].out == NULL)
+                    peer_connect(g, &g->peers[i]);
             maintenance(g, now);
         }
         run_pending(g);

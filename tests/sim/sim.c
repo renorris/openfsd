@@ -651,7 +651,7 @@ static uint64_t store_read(sim *s, snode *sn, uint64_t key)
     store *d = rsm_local(sn->rs);
     if (key >= STORE_FIRST_SECTOR) {
         store_sector x;
-        char name[16];
+        char name[32];
         int rc;
         snprintf(name, sizeof name, "S%llu", (unsigned long long)key);
         rc = store_sector_get(d, name, &x);
@@ -663,7 +663,7 @@ static uint64_t store_read(sim *s, snode *sn, uint64_t key)
         }
         return (uint64_t)x.owner_session;
     } else {
-        char k[16], v[64];
+        char k[32], v[64];
         uint64_t val = 0;
         int rc;
         snprintf(k, sizeof k, "k%llu", (unsigned long long)key);
@@ -1101,7 +1101,7 @@ static void store_issue(sim *s, int c, snode *sn)
     buf_reset(&s->cmd);
     switch (cl->kind) {
     case OP_PUT: {
-        char k[16], v[32];
+        char k[32], v[32];
         h->op.a = ((uint64_t)(c + 1) << 48) | ++s->val_seq;
         snprintf(k, sizeof k, "k%llu", (unsigned long long)cl->key);
         snprintf(v, sizeof v, "%llu", (unsigned long long)h->op.a);
@@ -1123,7 +1123,7 @@ static void store_issue(sim *s, int c, snode *sn)
         break;
     }
     case OP_RELEASE: {
-        char name[16];
+        char name[32];
         snprintf(name, sizeof name, "S%llu", (unsigned long long)cl->key);
         h->op.a = cl->last[cl->key];
         h->op.b = 0;
