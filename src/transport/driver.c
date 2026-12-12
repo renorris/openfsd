@@ -1,0 +1,183 @@
+#include "transport/driver.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+
+/* Receive at most this many datagrams per readiness callback, so one busy
+ * socket cannot starve the rest of the loop (level-triggered: the loop
+ * comes back). */
+#define RX_PER_CALLBACK (8 * UDP_BATCH)
+
+struct tp_driver {
+    loop *l;
+    udp_sock sock;
+    tp_endpoint *ep;
+    int want_write;
+    /* datagrams pulled from the endpoint and not yet accepted by the kernel */
+    udp_msg out[UDP_BATCH];
+    int out_head, out_n;
+    uint8_t txbuf[UDP_BATCH][V2_MAX_PACKET];
+    uint8_t rxbuf[UDP_BATCH][V2_MAX_PACKET + 1]; /* +1: anything longer is not ours */
+    tp_driver_stats st;
+};
+
+uint64_t tp_driver_now(void) { return (uint64_t)loop_now_us(); }
+
+void tp_addr_from_udp(tp_addr *t, const udp_addr *u)
+{
+    memset(t, 0, sizeof *t);
+    t->family = u->family;
+    memcpy(t->ip, u->ip, sizeof t->ip);
+    t->port = u->port;
+}
+
+void tp_addr_to_udp(udp_addr *u, const tp_addr *t)
+{
+    memset(u, 0, sizeof *u);
+    u->family = t->family;
+    memcpy(u->ip, t->ip, sizeof u->ip);
+    u->port = t->port;
+}
+
+static void set_write_interest(tp_driver *d, int on)
+{
+    if (d->want_write == on)
+        return;
+    d->want_write = on;
+    loop_set_events(d->l, d->sock.fd, LOOP_READ | (on ? LOOP_WRITE : 0u));
+}
+
+/* Hand the pending batch to the kernel. 1 if it all went, 0 if the socket is full. */
+static int push_pending(tp_driver *d)
+{
+    while (d->out_n > 0) {
+        int sent = udp_send_batch(&d->sock, d->out + d->out_head, d->out_n);
+        d->st.tx_batches++;
+        if (sent <= 0) {
+            d->st.tx_blocked++;
+            return 0;
+        }
+        d->st.tx_datagrams += (uint64_t)sent;
+        d->out_head += sent;
+        d->out_n -= sent;
+    }
+    d->out_head = 0;
+    return 1;
+}
+
+void tp_driver_flush(tp_driver *d)
+{
+    for (;;) {
+        uint64_t now;
+        if (!push_pending(d)) {
+            set_write_interest(d, 1);
+            return;
+        }
+        now = tp_driver_now();
+        while (d->out_n < UDP_BATCH) {
+            tp_addr to;
+            udp_msg *m = &d->out[d->out_n];
+            size_t n = tp_endpoint_send(d->ep, now, d->txbuf[d->out_n], V2_MAX_PACKET, &to);
+            if (n == 0)
+                break;
+            m->buf = d->txbuf[d->out_n];
+            m->cap = V2_MAX_PACKET;
+            m->len = n;
+            tp_addr_to_udp(&m->addr, &to);
+            d->out_n++;
+        }
+        if (d->out_n == 0) {
+            set_write_interest(d, 0);
+            return;
+        }
+    }
+}
+
+void tp_driver_service(tp_driver *d)
+{
+    uint64_t now = tp_driver_now();
+    if (tp_endpoint_next_timeout(d->ep) <= now)
+        tp_endpoint_on_timeout(d->ep, now);
+    tp_driver_flush(d);
+}
+
+static void on_socket(loop *l, sock_t s, unsigned events, void *ud)
+{
+    tp_driver *d = ud;
+    (void)l;
+    (void)s;
+    if (events & (LOOP_READ | LOOP_ERROR)) {
+        int total = 0;
+        while (total < RX_PER_CALLBACK) {
+            udp_msg m[UDP_BATCH];
+            int i, got;
+            uint64_t now;
+            for (i = 0; i < UDP_BATCH; i++) {
+                m[i].buf = d->rxbuf[i];
+                m[i].cap = sizeof d->rxbuf[i];
+            }
+            got = udp_recv_batch(&d->sock, m, UDP_BATCH);
+            if (got <= 0)
+                break;
+            d->st.rx_batches++;
+            d->st.rx_datagrams += (uint64_t)got;
+            now = tp_driver_now();
+            for (i = 0; i < got; i++) {
+                tp_addr from;
+                if (m[i].len > V2_MAX_PACKET)
+                    continue;
+                tp_addr_from_udp(&from, &m[i].addr);
+                tp_endpoint_receive(d->ep, now, &from, m[i].buf, m[i].len);
+            }
+            total += got;
+            /* Answer each batch before reading the next: stateless replies
+             * (retries) wait in a small fixed queue in the endpoint. */
+            tp_driver_flush(d);
+            if (got < UDP_BATCH)
+                break;
+        }
+    }
+    /* Replies (acks, handshakes) and anything the events queued; also
+     * drains the pending batch when this was a writable callback. */
+    tp_driver_service(d);
+}
+
+tp_driver *tp_driver_new(loop *l, udp_sock sock, tp_endpoint *ep)
+{
+    tp_driver *d = calloc(1, sizeof *d);
+    if (d == NULL)
+        return NULL;
+    d->l = l;
+    d->sock = sock;
+    d->ep = ep;
+    if (loop_add(l, sock.fd, LOOP_READ, on_socket, d) != 0) {
+        log_error("transport: cannot watch the UDP socket");
+        free(d);
+        return NULL;
+    }
+    return d;
+}
+
+void tp_driver_free(tp_driver *d)
+{
+    if (d == NULL)
+        return;
+    loop_remove(d->l, d->sock.fd);
+    udp_close(&d->sock);
+    free(d);
+}
+
+int tp_driver_timeout_ms(const tp_driver *d)
+{
+    uint64_t next = tp_endpoint_next_timeout(d->ep), now = tp_driver_now(), ms;
+    if (next <= now)
+        return 0;
+    ms = (next - now + 999u) / 1000u;
+    return ms > 1000u ? 1000 : (int)ms;
+}
+
+const udp_sock *tp_driver_socket(const tp_driver *d) { return &d->sock; }
+
+void tp_driver_get_stats(const tp_driver *d, tp_driver_stats *st) { *st = d->st; }
