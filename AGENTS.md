@@ -34,9 +34,9 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
 | `src/store/` | the storage interface (`store.h`) every caller uses; the PostgreSQL-wire backend (`pg.c`, `make PG=1` only) | `core/ crypto/ db/`, libpq (`pg.c` only) |
 | `src/db/` | the SQLite backend of `store/backend.h`: schema, migrations, legacy import | `core/ crypto/ store/`, `third_party/sqlite` |
-| `src/cluster/` | Raft consensus: pure core and wire format, durable log store, node driver, replicated state machine interface | `core/ crypto/` |
+| `src/cluster/` | Raft consensus: pure core and wire format, durable log store, node driver, replicated state machine interface; the replicated store's state machine (`rsm.c`); a group node on its own thread over the v2 transport (`group.c`, framing in `cnet.c`), the replicated store backend (`replstore.c`), the admin client (`admin.c`) | `core/ crypto/`; `rsm.c` also `store/ db/`; `group.c`, `replstore.c`, `cnet.c`, `admin.c` also `store/ net/ transport/` |
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
-| `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback, key files (`keys.c`) | `core/ crypto/ store/`, `db/legacy.h` (migrate), `fsd/server.h` |
+| `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback, key files (`keys.c`), cluster flags and `openfsd cluster` (`cluster_cmd.c`) | `core/ crypto/ store/`, `db/legacy.h` (migrate), `fsd/server.h`, `cluster/group.h` `cluster/admin.h` (`cluster_cmd.c`) |
 | `src/ops/` | health monitor (readiness, load shedding), backup schedule and retention | `core/ net/ store/`, `db/backup.h` (SQLite backups) |
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` internals (use `fsd/control.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
@@ -47,6 +47,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tests/sim/` | deterministic Raft cluster simulation and linearizability checker (`make sim`) | anything |
 | `tests/fuzz/`, `tests/bench/` | the mutation fuzzer (`make fuzz`) and benchmarks | anything |
 | `tests/store/` | storage drills: failover write loop, migration round trip | anything |
+| `tests/cluster/` | cluster drills with real processes (`drill.sh`) and their driver (`make build/cluster-driver`) | anything |
 
 ## C rules
 
@@ -72,6 +73,11 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
   Write threads read only the queued bytes and write only the item's result; the loop thread books the
   results, then closes or re-arms sessions (a close broadcasts, which grows other queues). Each session
   is in a batch at most once, so its bytes keep their order. Never give write threads anything else.
+- A cluster group (`src/cluster/group.c`) runs on a thread of its own with its own loop, Raft node,
+  transport endpoint and state machine; nothing else touches them. Other threads call `group.h`, which
+  queues a request under the group's mutex and waits on a condition variable, so its blocking calls
+  (writes, linearizable reads, sector claims) belong on worker threads, never on an event loop. Status,
+  metrics and the token keys are copies published under that mutex.
 - The v2 transport is loop-thread state like sessions: an endpoint and its connections belong to the thread
   that owns the loop, take time as an argument, and never touch sockets; `transport/driver.c` moves the
   datagrams. It adds no threads.

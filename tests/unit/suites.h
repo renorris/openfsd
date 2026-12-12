@@ -33,7 +33,8 @@
     X(v2_replay)    \
     X(v2_fsdmotion) \
     X(raft)         \
-    X(raft_sim)
+    X(raft_sim)     \
+    X(cluster)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

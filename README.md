@@ -57,6 +57,14 @@ an administrator and prints its password once.
 | `--backup-keep N` | `OPENFSD_BACKUP_KEEP` | `12` | newest backups kept |
 | `--shutdown-grace-ms N` | `OPENFSD_SHUTDOWN_GRACE_MS` | `5000` | on `SIGTERM`, how long to drain clients |
 | `--overload-*` | `OPENFSD_OVERLOAD_*` |  | readiness and login-shedding thresholds (see [operations](docs/operations.md)) |
+| `--cluster-id ID` | `OPENFSD_CLUSTER_ID` |  | run as a member of replicated group ID; the store is replicated and `--db` is not used ([clustering](docs/clustering.md#operating-a-group)) |
+| `--node-id N` | `OPENFSD_CLUSTER_NODE_ID` |  | this member's id (1 or more, never reused) |
+| `--peers LIST` | `OPENFSD_CLUSTER_PEERS` |  | `id@ip:port#key[/voter\|/witness\|/spare],…`: the members this node knows, itself included |
+| `--cluster-listen ADDR` | `OPENFSD_CLUSTER_LISTEN` | own `--peers` entry | `ip:port` for cluster traffic (UDP) |
+| `--cluster-dir DIR` | `OPENFSD_CLUSTER_DIR` | `cluster` | Raft log, snapshots, the local store copy and the node key |
+| `--cluster-key PATH` | `OPENFSD_CLUSTER_KEY` | `DIR/node.key` | this member's private key (created if missing; `openfsd cluster key` prints the public key) |
+| `--cluster-bootstrap` |  |  | found a new group from `--peers` (first start of each founder only) |
+| `--cluster-spare-after D` | `OPENFSD_CLUSTER_SPARE_AFTER` | `5m` | give a silent voter's vote to a spare after this long; `off` never |
 
 Limits accept `0` to disable. Raise `--fsd-max-per-ip` for events where many pilots share
 one address. Server settings such as its name, public URL and welcome message live in the
@@ -68,6 +76,10 @@ TLS belongs to a reverse proxy in front of port 8000; set `--trusted-proxy` to i
 `GET /metrics` serves Prometheus metrics. `deploy/` has a systemd unit (with watchdog) and a
 launchd job; on Windows, `openfsd.exe --service` runs as a service. `openfsd backup FILE`
 copies the database safely while the server runs. See [operations](docs/operations.md).
+
+Several servers can share one replicated store (accounts, settings, sector ownership): three
+members, or two and a small witness, keep working when one fails. `openfsd cluster
+status|add|remove|transfer|rotate-key` manages the group. See [clustering](docs/clustering.md#operating-a-group).
 
 ## Build
 

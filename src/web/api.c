@@ -17,6 +17,8 @@ static void api_finish(wreq *q)
         fsd_disconnect_cid(q->w->dep.fsd, q->disconnect_cid, q->str2[0] ? q->str2 : "Account changed");
     if (q->status >= 200 && q->status < 300)
         respond_api_ok(q->r, q->status, q->out.len ? &q->out : NULL);
+    else if ((q->status == 0 || q->status == 500) && store_unavailable(q->w->dep.d))
+        respond_api_error(q->r, 503, store_unavailable(q->w->dep.d)); /* a cluster without a majority */
     else
         respond_api_error(q->r, q->status ? q->status : 500, q->msg[0] ? q->msg : "internal server error");
     wreq_free(q);
@@ -144,7 +146,10 @@ static void fsdjwt_work(wreq *q)
     }
     /* main issued this token without checking the password; we check it. */
     if (auth_check_password(q->w->dep.a, cid, slice_cstr(pw), &q->user) != 0) {
-        fail(q, 401, "Invalid CID and/or password");
+        if (store_unavailable(q->w->dep.d))
+            fail(q, 503, store_unavailable(q->w->dep.d)); /* a cluster without a majority */
+        else
+            fail(q, 401, "Invalid CID and/or password");
         return;
     }
     if (q->user.network_rating <= FSD_RATING_SUSPENDED) {
@@ -182,7 +187,10 @@ static void login_work(wreq *q)
         json_bool(&t[i], &remember);
     if (auth_check_password(q->w->dep.a, (int)cid, slice_cstr(pw), &q->user) != 0 ||
         q->user.network_rating < FSD_RATING_OBSERVER) {
-        fail(q, 401, "Bad CID and/or password");
+        if (store_unavailable(q->w->dep.d))
+            fail(q, 503, store_unavailable(q->w->dep.d)); /* a cluster without a majority */
+        else
+            fail(q, 401, "Bad CID and/or password");
         return;
     }
     buf_init(&a, 4096);

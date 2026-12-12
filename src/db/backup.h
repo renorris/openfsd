@@ -7,6 +7,7 @@
 
 #include <stddef.h>
 
+#include "core/buf.h"
 #include "db/db.h"
 
 #define DB_BACKUP_CANCELLED 3
@@ -28,5 +29,18 @@ int db_backup_file(const char *src, const char *dest, long long *bytes, char *er
 /* PRAGMA integrity_check on a file, opened read-only. 0 if it reports
  * "ok"; otherwise -1 and the first problem in msg. */
 int db_check_file(const char *path, char *msg, size_t cap);
+
+/* Replicated SQLite (src/cluster/rsm.c) state machine snapshots. */
+
+/* Append an image of the whole database (one consistent read) to out.
+ * 0 ok, -1 on error or if out's limit is too small. */
+int db_image(store *s, buf *out);
+/* Replace the whole database with an image made by db_image (after a
+ * quick_check of the image). Other threads may keep using the store; they
+ * see the old contents or the new. 0 ok, -1 on error. */
+int db_replace(store *s, const void *image, size_t n);
+/* Turn off fsync for a replica whose durability comes from the Raft log
+ * (it is rebuilt from a snapshot and the log at every start). 0 ok. */
+int db_replica_mode(store *s);
 
 #endif

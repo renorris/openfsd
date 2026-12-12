@@ -81,6 +81,9 @@ struct store_ops {
 
     int (*dump)(store *s, const store_table *t, int (*fn)(void *ctx, const store_value *row), void *ctx);
     int (*load)(store *s, const store_table *t, const store_value *row);
+
+    /* Optional (NULL: always available). See store_unavailable. */
+    const char *(*unavailable)(store *s);
 };
 
 /* Backend constructors, NULL on failure (logged): sqlite_store_open is in

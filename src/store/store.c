@@ -120,6 +120,7 @@ void store_close(store *s)
 const char *store_backend(const store *s) { return s->ops->name; }
 
 int store_ping(store *s) { return s->ops->ping(s); }
+const char *store_unavailable(store *s) { return s && s->ops->unavailable ? s->ops->unavailable(s) : NULL; }
 int store_begin(store *s) { return s->ops->begin(s); }
 int store_commit(store *s) { return s->ops->commit(s); }
 int store_rollback(store *s) { return s->ops->rollback(s); }

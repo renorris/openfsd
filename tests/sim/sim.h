@@ -17,6 +17,8 @@ typedef struct {
     uint64_t seed;
     uint64_t steps;  /* events in the chaos phase */
     int verbose;     /* 1: trace events to stderr */
+    int store;       /* 1: run the replicated SQLite state machine (cluster/rsm.h) on
+                        temporary files instead of the KV model */
 } raftsim_opts;
 
 typedef struct {
@@ -28,6 +30,7 @@ typedef struct {
     uint64_t crashes, torn, wipes, restarts;
     uint64_t conf_changes, transfers, snapshots_sent;
     uint64_t lin_checked, lin_gaveup;
+    uint64_t claims_ok, audit_dups;  /* store mode */
     int voters, witness;
 } raftsim_result;
 

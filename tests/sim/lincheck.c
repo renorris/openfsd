@@ -111,7 +111,7 @@ static int step(const lin_op *op, uint64_t st, uint64_t *out)
             return pending || (op->ok && op->out == st);
         }
         *out = st;
-        return pending || (!op->ok && op->out == st);
+        return pending || (!op->ok && (op->any_out || op->out == st));
     default:
         return 0;
     }

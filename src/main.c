@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "app/auth.h"
+#include "app/cluster_cmd.h"
 #include "app/migrate.h"
 #include "app/settings.h"
 #include "core/log.h"
@@ -18,6 +19,7 @@
 #include "net/sock.h"
 #include "net/svc.h"
 #include "net/workers.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 #include "ops/backup.h"
 #include "ops/health.h"
 #include "web/web.h"
@@ -109,8 +111,78 @@ static void usage(FILE *out)
           "  Copy the SQLite database (safe while the server runs) to FILE, checked, as one\n"
           "  file. PostgreSQL is backed up with its own tools (pg_dump).\n"
           "       openfsd backup --check FILE\n"
-          "  Run SQLite's integrity check on a database or backup file.\n",
+          "  Run SQLite's integrity check on a database or backup file.\n\n",
           out);
+    fputs(cluster_usage(), out);
+}
+
+static int cluster_main(int argc, char **argv)
+{
+    buf out;
+    int rc;
+    if (sock_global_init() != 0)
+        return 1;
+    buf_init(&out, (size_t)32 << 20);
+    rc = cluster_cmd_main(argc, argv, &out);
+    if (out.len)
+        fwrite(out.p, 1, out.len, rc == 2 ? stderr : stdout);
+    buf_free(&out);
+    sock_global_cleanup();
+    return rc;
+}
+
+/* A replicated config row changed (group thread): the main loop reloads
+ * the settings cache. */
+typedef struct {
+    mutex_t mu;
+    int dirty;
+} config_watch;
+
+static void on_cluster_config(void *ctx, const char *key)
+{
+    config_watch *cw = ctx;
+    (void)key;
+    mutex_lock(&cw->mu);
+    cw->dirty = 1;
+    mutex_unlock(&cw->mu);
+}
+
+static int config_watch_take(config_watch *cw)
+{
+    int d;
+    mutex_lock(&cw->mu);
+    d = cw->dirty;
+    cw->dirty = 0;
+    mutex_unlock(&cw->mu);
+    return d;
+}
+
+static int cluster_ready_cb(void *ctx, char *why, size_t cap) { return group_ready(ctx, why, cap); }
+static void cluster_json_cb(void *ctx, buf *out) { group_ready_json(ctx, out); }
+static void cluster_metrics_cb(void *ctx, buf *out) { group_metrics(ctx, out); }
+
+/* A witness: only the group, until a signal. */
+static int witness_main(group *g)
+{
+    loop *l = loop_new();
+    long long last = 0;
+    if (l == NULL)
+        return 1;
+    svc_ready("cluster witness");
+    while (!stop_requested) {
+        long long now;
+        if (loop_run_once(l, 250) < 0)
+            break;
+        now = loop_now_ms();
+        if (now - last >= 60000) {
+            uint64_t term, leader = group_leader(g, &term);
+            last = now;
+            log_info("cluster: witness; leader %llu, term %llu", (unsigned long long)leader,
+                     (unsigned long long)term);
+        }
+    }
+    loop_free(l);
+    return 0;
 }
 
 static int migrate_main(int argc, char **argv)
@@ -295,7 +367,7 @@ static void put_status(fsd_server *fsd, health *h)
 /* First boot: create an administrator with a random password, shown once. */
 static int bootstrap_admin(store *d)
 {
-    int n;
+    int n, rc;
     store_user u;
     char pw[32];
     if (store_user_count(d, &n) != 0)
@@ -308,7 +380,10 @@ static int bootstrap_admin(store *d)
     u.cid = 1;
     u.network_rating = 12;
     memcpy(u.first_name, "Admin", 6);
-    if (store_user_create(d, &u) != 0)
+    rc = store_user_create(d, &u);
+    if (rc == STORE_CONFLICT)
+        return 0; /* another founder of the cluster created it first */
+    if (rc != 0)
         return -1;
     /* This line is the only copy of the password (only its hash is
      * stored), so it must survive --log-level error. */
@@ -347,7 +422,7 @@ static int server_main(int argc, char **argv)
     const char *ov_shed = env_or("OPENFSD_OVERLOAD_SHED", "");
     int lim, grace_ms = 5000, keep = 12, queue = -1, backlog_mb = -1;
     long long interval_s = -1;
-    int n_workers = 4, i, rc = 1, draining = 0;
+    int n_workers = 4, i, rc = 1, draining = 0, used;
     long long drain_deadline = 0, drain_start = 0;
     loop *l = NULL;
     workers *w = NULL;
@@ -363,6 +438,14 @@ static int server_main(int argc, char **argv)
     fsd_config fc;
     health_config hc_cfg;
     long long last_tick, last_status;
+    cluster_flags cf;
+    group *grp = NULL;
+    int cluster_role = 0;
+    config_watch cw;
+
+    cluster_flags_env(&cf);
+    mutex_init(&cw.mu);
+    cw.dirty = 0;
 
     for (i = 1; i < argc; i++) {
         const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
@@ -446,6 +529,8 @@ static int server_main(int argc, char **argv)
                 return 2;
             }
             i++;
+        } else if ((used = cluster_flag(&cf, arg, val)) != 0) {
+            i += used - 1;
         } else if (val && strcmp(arg, "--log-level") == 0) {
             log_level lvl;
             if (log_parse_level(val, &lvl) != 0) {
@@ -509,7 +594,25 @@ static int server_main(int argc, char **argv)
     signal(SIGTERM, on_signal);
     svc_init();
 
-    {
+    if (cluster_enabled(&cf)) {
+        grp = cluster_start(&cf, on_cluster_config, &cw, &cluster_role);
+        if (grp == NULL)
+            goto out;
+        if (cluster_role == CNET_ROLE_WITNESS) {
+            rc = witness_main(grp);
+            goto out;
+        }
+        d = group_store(grp);
+        /* Everything below reads the store: wait until this copy holds
+         * every write committed before now. */
+        while (!stop_requested && (i = group_barrier(grp)) != 0) {
+            log_info("cluster: waiting for a leader with a majority (%s)",
+                     i == GROUP_EUNAVAILABLE ? "none yet" : "not reachable");
+            thread_sleep_ms(1000);
+        }
+        if (stop_requested)
+            goto out;
+    } else {
         store_options so;
         memset(&so, 0, sizeof so);
         so.spec = db_path;
@@ -595,11 +698,26 @@ static int server_main(int argc, char **argv)
     hc_cfg.store_ctx = d;
     hc_cfg.on_overload = on_overload;
     hc_cfg.overload_ctx = fsd;
+    if (grp) {
+        hc_cfg.cluster_ready = cluster_ready_cb;
+        hc_cfg.cluster_ctx = grp;
+    }
     hl = health_new(&hc_cfg, w);
     if (hl == NULL)
         goto out;
 
-    if (backup_dir[0] && interval_s > 0 && strcmp(store_backend(d), "sqlite") != 0) {
+    if (backup_dir[0] && interval_s > 0 && grp) {
+        backup_config bc;
+        bc.dir = backup_dir;
+        bc.interval_s = interval_s;
+        bc.keep = keep;
+        bk = backup_new(&bc, group_local_store(grp), w); /* this node's copy */
+        if (bk == NULL) {
+            log_error("bad backup directory: %s", backup_dir);
+            goto out;
+        }
+        log_info("backup: every %lld s of this node's copy into %s, keeping %d", interval_s, backup_dir, keep);
+    } else if (backup_dir[0] && interval_s > 0 && strcmp(store_backend(d), "sqlite") != 0) {
         log_warn("backup: scheduled backups are for SQLite stores; back up PostgreSQL with its own tools (pg_dump)");
     } else if (backup_dir[0] && interval_s > 0) {
         backup_config bc;
@@ -629,6 +747,11 @@ static int server_main(int argc, char **argv)
         deps.health = hl;
         deps.backup = bk;
         deps.metrics_token = metrics_token[0] ? metrics_token : NULL;
+        if (grp) {
+            deps.cluster_json = cluster_json_cb;
+            deps.cluster_metrics = cluster_metrics_cb;
+            deps.cluster_ctx = grp;
+        }
         wb = web_new(&deps);
         if (wb == NULL)
             goto out;
@@ -698,6 +821,8 @@ static int server_main(int argc, char **argv)
             health_tick(hl, now, &load);
             if (!draining)
                 backup_tick(bk, now);
+            if (config_watch_take(&cw))
+                settings_reload(st);
             if (now - last_status >= 10000) {
                 last_status = now;
                 put_status(fsd, hl);
@@ -725,7 +850,11 @@ out:
     if (l)
         loop_free(l);
     settings_free(st);
-    store_close(d);
+    if (grp)
+        group_stop(grp); /* owns its store */
+    else
+        store_close(d);
+    mutex_destroy(&cw.mu);
     sock_global_cleanup();
     if (rc == 0)
         log_info("stopped");
@@ -740,6 +869,8 @@ int main(int argc, char **argv)
         return migrate_main(argc - 1, argv + 1);
     if (argc > 1 && strcmp(argv[1], "backup") == 0)
         return backup_main(argc - 1, argv + 1);
+    if (argc > 1 && strcmp(argv[1], "cluster") == 0)
+        return cluster_main(argc - 1, argv + 1);
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--service") == 0) {
             int rc = svc_run_service(server_main, request_stop, argc, argv);

@@ -34,6 +34,11 @@ typedef struct {
     /* /metrics needs "Authorization: Bearer <this>" when set; when NULL it is
      * served to loopback clients only. */
     const char *metrics_token;
+    /* A clustered node (optional): /readyz adds the group's state (a JSON
+     * object), /metrics appends the group's lines. Loop thread, cheap. */
+    void (*cluster_json)(void *ctx, buf *out);
+    void (*cluster_metrics)(void *ctx, buf *out);
+    void *cluster_ctx;
 } web_deps;
 
 web *web_new(const web_deps *deps);
