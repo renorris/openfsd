@@ -29,7 +29,9 @@
     X(v2_filter)    \
     X(v2_state)     \
     X(v2_replay)    \
-    X(v2_fsdmotion)
+    X(v2_fsdmotion) \
+    X(raft)         \
+    X(raft_sim)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

@@ -15,6 +15,7 @@ make asan       # unit tests under AddressSanitizer + UBSan
 make windows    # mingw-w64 cross build → openfsd.exe
 make crash-test # SIGKILL mid-write, restart, check data and time to ready
 make hygiene    # no binaries or .research/ tracked
+make sim SIM_SEEDS=N SIM_STEPS=M   # seeded Raft cluster simulation (long sweeps: not on a workstation)
 ```
 
 A change is done when `make test`, `make asan` and `make windows` all pass with `-Werror`.
@@ -31,6 +32,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/transport/` | v2 connections: cookies, Noise handshake, packet protection, ACKs and loss recovery, reliable stream, datagrams, network time, migration, failover, congestion control. **Pure and time-injected** (no I/O, no clocks; allocation bounded per connection); `driver.c` alone runs an endpoint on a UDP socket from the loop. See `docs/protocol-v2-transport.md` | `core/ crypto/ v2/`; `driver.c` also `net/` |
 | `src/fsd/` | sessions, login, registry, routing, handlers | `core/ proto/ crypto/ net/ db/` |
 | `src/db/` | SQLite access, schema, migrations | `core/ crypto/`, `third_party/sqlite` |
+| `src/cluster/` | Raft consensus: pure core and wire format, durable log store, node driver, replicated state machine interface | `core/ crypto/` |
 | `src/http/` | HTTP/1.1 server, router, forms, cookies, JSON | `core/ net/` |
 | `src/app/` | settings cache, accounts and credentials (JWT, passwords, API tokens), FSD auth callback, key files (`keys.c`) | `core/ crypto/ db/`, `fsd/server.h` |
 | `src/ops/` | health monitor (readiness, load shedding), backup schedule and retention | `core/ net/ db/` |
@@ -40,15 +42,20 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `third_party/monocypher/` | vendored Monocypher 4.0.3 + its Ed25519 option (see its README); own flags, no `-Werror` | — |
 | `tests/unit/` | unit tests (`suites.h` registers suites; `sim.c` is the simulated network for the transport) | anything |
+| `tests/sim/` | deterministic Raft cluster simulation and linearizability checker (`make sim`) | anything |
 | `tests/fuzz/`, `tests/bench/` | the mutation fuzzer (`make fuzz`) and benchmarks | anything |
 
 ## C rules
 
 - C99, `-std=c99 -Wpedantic`. No VLAs, no GNU extensions outside `#if` guards, no C11 headers.
-- Platform code (Win32 vs POSIX) only in `src/core/thread.c`, `src/crypto/encode.c` (CSPRNG), `src/app/keys.c`
-  (owner-only key files) and `src/net/`. Everything else is portable.
+- Platform code (Win32 vs POSIX) only in `src/core/thread.c` (threads, plus `file_sync`/`file_replace` for
+  durable files), `src/crypto/encode.c` (CSPRNG), `src/app/keys.c` (owner-only key files) and `src/net/`.
+  Everything else is portable.
 - Crypto goes through `src/crypto/aead.h` and `noise.h`; never include Monocypher elsewhere. Compare secrets with
   `crypto_ct_equal`, wipe them with `crypto_wipe_mem`, and never branch on or index by secret bytes.
+- `src/cluster/raft.c` is pure and deterministic: no I/O, clock reads, threads or global state. Time and
+  randomness come from the caller. Changes to it must keep `make sim` passing (a long sweep for anything
+  touching elections, leases, membership or snapshots).
 - Every buffer that holds network input has a size limit. Use `buf` (sticky `err`) and `slice`; never
   `strcpy`/`sprintf`/`strcat`/`gets`. `snprintf` only for logs.
 - Parse numbers with `slice_to_*`, not `atoi`/`strtod` (locale and error handling).

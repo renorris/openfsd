@@ -43,6 +43,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "cluster/raft.h"
 #include "core/buf.h"
 #include "core/json.h"
 #include "core/log.h"
@@ -75,11 +76,11 @@ void __sanitizer_set_death_callback(void (*cb)(void));
 
 enum {
     T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_V2PKT, T_V2FRAMES, T_V2STATE,
-    T_V2DEMAND, T_COUNT
+    T_V2DEMAND, T_RAFT, T_COUNT
 };
 static const char *const TARGET_NAMES[T_COUNT] = {"fsd",   "json",  "number",   "codec",    "noise",   "aead",
                                                   "link",  "v2msg", "v2fsd",    "v2packet", "v2frames", "v2state",
-                                                  "v2demand"};
+                                                  "v2demand", "raft"};
 
 typedef struct {
     char *p;
@@ -778,6 +779,42 @@ static void check_rendered(const buf *b, size_t start, int rc)
     CHECK(fsd_parse(line, &p) == 0);
 }
 
+/* Raft messages and configurations (src/cluster/raft_wire.c): decoding
+ * never reads outside the input, and whatever decodes re-encodes to the
+ * same bytes. */
+static void fuzz_raft(const char *data, size_t n)
+{
+    static raft_entry ents[64];
+    const unsigned char *u = (const unsigned char *)data;
+    raft_msg m;
+    raft_conf c;
+    buf b;
+    uint32_t i;
+    int st = raft_msg_decode(u, n, &m, ents, 1u + (size_t)rnd(64));
+    CHECK(st == RAFT_OK || st == RAFT_EINVAL || st == RAFT_ETOOBIG);
+    if (st == RAFT_OK) {
+        g_accept[T_RAFT]++;
+        for (i = 0; i < m.n_entries; i++) {
+            CHECK(m.entries[i].index == m.index + 1 + i && m.entries[i].term <= m.term);
+            if (m.entries[i].len)
+                CHECK(within(slice_make((const char *)m.entries[i].data, m.entries[i].len), data, n));
+        }
+        if (m.chunk_len)
+            CHECK(within(slice_make((const char *)m.chunk, m.chunk_len), data, n));
+        buf_init(&b, n + 16u);
+        CHECK(raft_msg_encode(&m, &b) == RAFT_OK);
+        CHECK(!b.err && b.len == n && memcmp(b.p, data, n) == 0);
+        buf_free(&b);
+    }
+    if (raft_conf_decode(u, n, &c) == RAFT_OK) {
+        CHECK(raft_conf_valid(&c));
+        buf_init(&b, n + 16u);
+        CHECK(raft_conf_encode(&c, &b) == RAFT_OK);
+        CHECK(!b.err && b.len == n && memcmp(b.p, data, n) == 0);
+        buf_free(&b);
+    }
+}
+
 static void fuzz_v2msg(const char *data, size_t n)
 {
     static char again[V2_MSG_MAX + 16];
@@ -1013,6 +1050,65 @@ static void add_seed(int target, const char *p, size_t n)
 }
 
 static void add_seed_cstr(int target, const char *s) { add_seed(target, s, strlen(s)); }
+
+static void raft_seeds(void)
+{
+    static const unsigned char payload[] = "0123456789abcdef";
+    raft_entry e[3];
+    raft_msg m;
+    raft_conf c;
+    buf b;
+    int t, i;
+    memset(&c, 0, sizeof c);
+    c.n = 3;
+    for (i = 0; i < 3; i++) {
+        c.m[i].id = 1u + (uint64_t)i;
+        c.m[i].kind = (uint8_t)i;
+    }
+    buf_init(&b, 4096);
+    if (raft_conf_encode(&c, &b) == RAFT_OK)
+        add_seed(T_RAFT, b.p, b.len);
+    for (t = RAFT_MSG_APPEND; t <= RAFT_MSG_TYPE_MAX; t++) {
+        memset(&m, 0, sizeof m);
+        m.type = (uint8_t)t;
+        m.from = 1;
+        m.to = 2;
+        m.term = 5;
+        m.index = 9;
+        m.log_term = 4;
+        m.commit = 8;
+        m.ctx = 77;
+        m.ts = 1000;
+        if (t == RAFT_MSG_APPEND) {
+            for (i = 0; i < 3; i++) {
+                e[i].index = 10u + (uint64_t)i;
+                e[i].term = 4u + (uint64_t)(i > 0);
+                e[i].type = (uint8_t)i;
+                e[i].data = payload;
+                e[i].len = (uint32_t)(5 * i);
+            }
+            m.entries = e;
+            m.n_entries = 3;
+        } else if (t == RAFT_MSG_SNAPSHOT) {
+            m.snap.index = 9;
+            m.snap.term = 4;
+            m.snap.conf = c;
+            m.offset = 4;
+            m.total = 20;
+            m.chunk = payload;
+            m.chunk_len = 16;
+            m.flags = RAFT_F_LAST;
+        } else if (t == RAFT_MSG_APPEND_RESP) {
+            m.flags = RAFT_F_REJECT;
+            m.hint_index = 7;
+            m.hint_term = 3;
+        }
+        buf_reset(&b);
+        if (raft_msg_encode(&m, &b) == RAFT_OK)
+            add_seed(T_RAFT, b.p, b.len);
+    }
+    buf_free(&b);
+}
 
 /* ---- v2 transport ------------------------------------------------------------ */
 
@@ -1453,6 +1549,7 @@ static void builtin_seeds(void)
     add_seed(T_V2DEMAND, "\x01\x01\x01\x00\x00\x00\xb0\xea\x01\x28\xa1\x03\xb0\x0b\x1e\x98\x75", 17);
     add_seed_cstr(T_V2FSD, "#TMN1:N2:caf\xe9");
     v2_seeds();
+    raft_seeds();
 }
 
 static const char *const DICT[] = {
@@ -1564,6 +1661,7 @@ static void run_target(int target, const char *p, size_t n)
     case T_V2FRAMES: fuzz_v2frames(p, n); break;
     case T_V2STATE: fuzz_v2state(p, n); break;
     case T_V2DEMAND: fuzz_v2demand(p, n); break;
+    case T_RAFT: fuzz_raft(p, n); break;
     default: fuzz_codec(p, n); break;
     }
 }
@@ -1586,7 +1684,7 @@ static int replay(const char *target, const char *path)
             break;
     if (fp == NULL || t == T_COUNT) {
         fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link|v2msg|v2fsd|v2packet|v2frames|"
-                        "v2state|v2demand <file>\n");
+                        "v2state|v2demand|raft <file>\n");
         if (fp)
             fclose(fp);
         return 2;

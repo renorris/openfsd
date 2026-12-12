@@ -5,6 +5,7 @@
 #   make asan       unit tests under AddressSanitizer + UBSan
 #   make tsan       unit tests under ThreadSanitizer (worker pool, wakeups)
 #   make poll       unit tests on the portable poll() event loop (what Windows runs)
+#   make sim        Raft simulation sweep (SIM_SEEDS, SIM_STEPS, SIM_START)
 #   make bench      ranging and broadcast benchmark (BENCH_ARGS="pilots controllers event%")
 #   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
 #   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds])
@@ -63,8 +64,11 @@ LIB_OBJ += $(MONO_OBJ)
 
 TEST_SRC = $(sort $(wildcard tests/unit/*.c))
 TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
+# Deterministic Raft simulation (tests/sim/): a short run is part of the unit
+# tests; `make sim` runs long sweeps.
+SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: all test asan tsan poll bench windows clean format-check hygiene contract crash-test fuzz \
+.PHONY: all test asan tsan poll bench sim windows clean format-check hygiene contract crash-test fuzz \
         motion-replay motion-check motion-vectors
 
 all: $(BIN)
@@ -72,7 +76,7 @@ all: $(BIN)
 $(BIN): $(MAIN_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-$(BUILD)/unit-tests: $(TEST_OBJ) $(LIB_OBJ)
+$(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 test: $(BUILD)/unit-tests
@@ -90,6 +94,16 @@ tsan:
 # fallback loop that other systems (and Windows, through WSAPoll) get.
 poll:
 	$(MAKE) BUILD=build/poll CFLAGS="$(CFLAGS) -DOPENFSD_LOOP_POLL" test
+
+SIM_SEEDS ?= 1000
+SIM_STEPS ?= 20000
+SIM_START ?= 1
+
+$(BUILD)/sim: $(BUILD)/tests/sim/main.o $(SIM_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+sim: $(BUILD)/sim
+	./$(BUILD)/sim -s $(SIM_START) -n $(SIM_SEEDS) -t $(SIM_STEPS)
 
 BENCH_ARGS ?= 5000 600 20
 BENCH_OBJ   = $(BUILD)/tests/bench/bench_registry.o
@@ -135,7 +149,8 @@ FUZZ_SECONDS ?= 60
 FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
            $(filter-out $(BUILD)/src/transport/driver.o, \
              $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/crypto/% \
-                      $(BUILD)/src/v2/% $(BUILD)/src/transport/%,$(LIB_OBJ))) $(MONO_OBJ)
+                      $(BUILD)/src/v2/% $(BUILD)/src/transport/% \
+                      $(BUILD)/src/cluster/raft_wire.o,$(LIB_OBJ))) $(MONO_OBJ)
 
 $(BUILD)/fuzz: $(FUZZ_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
@@ -191,4 +206,4 @@ clean:
 	rm -rf $(BUILD) openfsd openfsd.exe
 
 -include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
-         $(BUILD)/tools/motion-replay.d
+         $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d
