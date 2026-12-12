@@ -25,6 +25,7 @@
 #define V2_PATH_DATA_LEN 8u
 #define V2_VARINT_MAX ((uint64_t)0x3FFFFFFFFFFFFFFFull)
 #define V2_ACK_DELAY_EXPONENT 3u  /* ACK delay on the wire is microseconds >> 3 */
+#define V2_MAX_ACK_THRESHOLD 64u  /* largest threshold an ACK_FREQUENCY frame may request */
 
 /* First byte. Long headers have bit 7 set and the type in the low bits;
  * short headers have 0b01 in the top two bits and the packet number length
@@ -124,7 +125,8 @@ typedef enum {
     V2_FRAME_CLOSE = 0x07,
     V2_FRAME_RESUME_TOKEN = 0x08,
     V2_FRAME_PATH_CHALLENGE = 0x09,
-    V2_FRAME_PATH_RESPONSE = 0x0a
+    V2_FRAME_PATH_RESPONSE = 0x0a,
+    V2_FRAME_ACK_FREQUENCY = 0x0b
 } v2_frame_type;
 
 typedef struct {
@@ -150,6 +152,8 @@ typedef struct {
     uint64_t t1, t2, t3;
     /* CLOSE */
     uint64_t code;
+    /* ACK_FREQUENCY: request sequence number, ack-eliciting threshold (1..V2_MAX_ACK_THRESHOLD) */
+    uint64_t ack_seq, ack_threshold;
 } v2_frame;
 
 /* Next frame from r. 1 = frame decoded, 0 = end of input, -1 = malformed
@@ -172,5 +176,7 @@ void v2_put_time_response(v2_writer *w, uint64_t t1, uint64_t t2, uint64_t t3);
 void v2_put_close(v2_writer *w, uint64_t code, const void *reason, size_t len);
 void v2_put_resume_token(v2_writer *w, const void *token, size_t len);
 void v2_put_path(v2_writer *w, v2_frame_type type, const uint8_t data[V2_PATH_DATA_LEN]);
+/* threshold 1..V2_MAX_ACK_THRESHOLD (anything else sets w->err). */
+void v2_put_ack_frequency(v2_writer *w, uint64_t seq, uint64_t threshold);
 
 #endif

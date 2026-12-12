@@ -78,6 +78,7 @@ void tp_config_default(tp_config *c)
     c->keepalive_us = TP_US;
     c->failover_us = 3u * TP_US;
     c->max_ack_delay_us = 25000u;
+    c->max_ack_threshold = 16u;
     c->budget_bytes_per_s = 512u * 1024u;
     c->dgram_max_age_us = 100000u;
     c->dgram_queue_bytes = 8192u;
@@ -490,6 +491,8 @@ tp_endpoint *tp_endpoint_new(const tp_config *cfg, uint64_t now)
     if (ep == NULL)
         return NULL;
     ep->cfg = *cfg;
+    if (ep->cfg.max_ack_threshold > V2_MAX_ACK_THRESHOLD)
+        ep->cfg.max_ack_threshold = V2_MAX_ACK_THRESHOLD;
     while (cap < 2u * cfg->max_conns + 2u)
         cap *= 2u;
     ep->tab_cap = cap;

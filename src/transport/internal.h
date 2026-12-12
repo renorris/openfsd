@@ -93,6 +93,7 @@ enum {
 #define TP_DGREC_MAX 4096u
 #define TP_TIME_SAMPLES 32u /* min-RTT filter window (client side only) */
 #define TP_PATH_PROBE_US 200000u /* probe interval once the peer has been silent > keepalive */
+#define TP_ACK_THRESHOLD_DEFAULT 2u /* eliciting packets per immediate ACK until the peer asks otherwise */
 
 typedef struct {
     uint64_t pn;
@@ -109,6 +110,7 @@ typedef struct {
 #define SF_DATA 4u /* counted in flight for congestion control */
 #define SF_TOKEN 8u
 #define SF_STREAM 16u
+#define SF_ACKFREQ 32u
 
 typedef struct {
     uint64_t cookie, enq;
@@ -136,6 +138,7 @@ struct tp_conn {
     rset rx_pns;
     int ack_pending, ack_immediate;
     unsigned unacked_eliciting;
+    unsigned ack_threshold; /* acknowledge at once after this many eliciting packets (peer's ACK_FREQUENCY) */
     uint64_t ack_deadline;
 
     /* liveness */
@@ -162,6 +165,14 @@ struct tp_conn {
     /* RTT */
     uint64_t srtt, rttvar, min_rtt, latest_rtt;
     int has_rtt;
+
+    /* ACK_FREQUENCY we ask of the peer */
+    uint32_t avg_pkt;       /* moving average size of our eliciting packets */
+    uint16_t ackf_want;     /* threshold the congestion window calls for */
+    uint16_t ackf_sent;     /* threshold last sent (the peer's default until then) */
+    uint8_t ackf_state;     /* 0 settled, 1 to send, 2 in flight */
+    uint64_t ackf_seq;      /* next request's sequence number */
+    uint64_t ackf_rx_next;  /* lowest sequence number accepted from the peer */
 
     /* datagrams */
     tp_dgq *dgq; /* dgq_cap (<= TP_DGQ_SLOTS) entries, allocated while anything is queued */

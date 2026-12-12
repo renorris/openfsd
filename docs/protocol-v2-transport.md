@@ -234,6 +234,7 @@ receiver to acknowledge the packet.
 | 0x08 | RESUME_TOKEN | yes | length *varint* (1–128) · token |
 | 0x09 | PATH_CHALLENGE | yes | 8 random bytes |
 | 0x0a | PATH_RESPONSE | yes | the 8 bytes of the challenge |
+| 0x0b | ACK_FREQUENCY | yes | sequence *varint* · threshold *varint* (1–64) |
 
 Fixtures:
 
@@ -246,6 +247,7 @@ frame-time-request    05 bb 9a ca 7b                         t1 = 1000000123
 frame-close           07 41 00 03 62 79 65                   code 0x100, "bye"
 frame-resume-token    08 03 74 6f 6b                         "tok"
 frame-path-challenge  09 01 02 03 04 05 06 07 08
+frame-ack-frequency   0b 41 2c 10                            sequence 300, threshold 16
 ```
 
 ### ACK
@@ -263,8 +265,32 @@ frame-ack-ranges   02 43 f2 4c 35 02 0a 03 05 41 e8 00   largest 1010, delay 250
                                                          1000–1010, 990–995, 500
 ```
 
-A receiver acknowledges an eliciting packet within 25 ms (max ACK delay), and at once after every
-second eliciting packet or when packets arrive out of order. ACKs are never acknowledged themselves.
+A receiver acknowledges an eliciting packet within 25 ms (max ACK delay), and at once when
+`threshold` eliciting packets are unacknowledged (2 unless the peer asked otherwise, below) or when a
+packet arrives out of order: below the largest received, or with a gap before it. ACKs are never
+acknowledged themselves. Any packet a side sends carries an ACK when one is owed, so traffic in both
+directions needs no ACK-only packets.
+
+### ACK_FREQUENCY
+
+A sender may ask its peer to acknowledge less often: `ACK_FREQUENCY(sequence, threshold)` sets the
+number of unacknowledged eliciting packets at which the peer acknowledges at once. The receiver
+applies a request whose sequence number is at least one more than the last one it applied (the
+first may have any number) and ignores older ones, so a reordered request never undoes a newer one.
+A threshold of 0 or above 64 is malformed (PROTOCOL). The frame changes nothing else: the 25 ms max
+ACK delay, the immediate ACK on reordering or a gap, and loss detection stay as they are, so a lost
+packet is still reported about one round trip after the next one arrives, whatever the threshold.
+
+openfsd asks for about four ACKs per congestion window: the threshold is the congestion window
+divided by four times the average size of its recent eliciting packets, rounded down to a power of
+two, at least 2 and at most 16 (`max_ack_threshold`; 2 or less never sends the frame). It sends
+the frame in the next packet that goes out anyway, keeps at most one request in flight, and sends
+the current value again if the packet carrying it is lost. So a connection sending fewer than 40
+packets per second is unaffected (the 25 ms timer acknowledges each packet first), and a busy one
+gets an ACK every few packets or every 25 ms, whichever comes first. Measured on the simulated
+network at 1,000 datagrams per second, 20 ms each way and 3% loss: 0.08 ACK packets per packet
+instead of 0.50, losses reported 45 ms after sending on average (43 ms without the frame), and every
+report within RTT + max ACK delay.
 
 ### Loss detection
 
@@ -431,5 +457,6 @@ handshake cannot be downgraded.
 | Stream window | 32768 bytes beyond the lowest unacknowledged offset |
 | Datagram body | 1167 bytes |
 | ACK ranges | 32 per frame |
+| ACK_FREQUENCY threshold | 1–64 |
 | CLOSE reason | 256 bytes |
 | Server defaults | 4096 connections, 1024 half-open, 10 new handshakes per second per address (burst 20; IPv6 per /64) |
