@@ -21,7 +21,10 @@
     X(web)          \
     X(ops)         \
     X(v2_msg)       \
-    X(v2_fsdmap)
+    X(v2_fsdmap)    \
+    X(v2)           \
+    X(transport)    \
+    X(udp)
 
 #define X(name) void suite_##name(void);
 TEST_SUITES

@@ -1,0 +1,1616 @@
+/* One v2 connection after the handshake: packet protection, acknowledgments,
+ * loss detection (RFC 9002 style), the reliable stream, datagrams, network
+ * time, path validation, keepalive and close. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "crypto/aead.h"
+#include "transport/internal.h"
+
+#define DEFAULT_RTT_US 100000u
+#define HS_RETRANSMIT_US 300000u
+#define TIME_BURST 8u
+#define TIME_BURST_US 250000u
+#define PTO_MAX_SHIFT 6u
+
+static uint64_t min64(uint64_t a, uint64_t b) { return a < b ? a : b; }
+static uint64_t max64(uint64_t a, uint64_t b) { return a > b ? a : b; }
+
+static int64_t sdiff(uint64_t a, uint64_t b)
+{
+    return a >= b ? (int64_t)(a - b) : -(int64_t)(b - a);
+}
+
+/* ---- lifecycle ---------------------------------------------------------------- */
+
+static void dgq_free_all(tp_conn *c)
+{
+    size_t i;
+    if (c->dgq != NULL)
+        for (i = 0; i < c->ndgq; i++)
+            free(c->dgq[i].data);
+    free(c->dgq);
+    c->dgq = NULL;
+    c->ndgq = c->nlive = c->dgq_bytes = 0;
+}
+
+void conn_reset_transport(tp_conn *c, uint64_t now)
+{
+    tp_endpoint *ep = c->ep;
+    free(c->sent);
+    free(c->sbuf);
+    free(c->rring);
+    free(c->mbuf);
+    free(c->dgrec);
+    free(c->tsamp_off);
+    free(c->tsamp_rtt);
+    c->tsamp_off = NULL;
+    c->tsamp_rtt = NULL;
+    dgq_free_all(c);
+    c->sent = NULL;
+    c->sent_cap = c->sent_head = c->sent_n = 0;
+    c->sbuf = c->rring = c->mbuf = NULL;
+    c->dgrec = NULL;
+    c->dgrec_cap = 0;
+    c->dg_next = c->dg_floor = 0;
+
+    c->next_pn = 0;
+    c->largest_acked = UINT64_MAX;
+    c->largest_rx = UINT64_MAX;
+    c->largest_rx_time = 0;
+    c->replay_floor = 0;
+    rset_init(&c->rx_pns, c->rx_pns_store, TP_RX_RANGES);
+    c->ack_pending = c->ack_immediate = 0;
+    c->unacked_eliciting = 0;
+    c->ack_deadline = 0;
+    c->bytes_in_flight = 0;
+    c->eliciting_in_flight = 0;
+    c->loss_time = 0;
+    c->last_eliciting_sent = 0;
+    c->pto_count = 0;
+    c->probe_pending = c->ping_pending = 0;
+    c->srtt = c->rttvar = c->latest_rtt = 0;
+    c->min_rtt = UINT64_MAX;
+    c->has_rtt = 0;
+    cc_init(&c->cc, now, ep->cfg.budget_bytes_per_s);
+
+    c->scap = c->shead = c->slen = 0;
+    c->sbase = c->snext = 0;
+    rset_init(&c->sacked, c->sacked_store, TP_STREAM_RANGES);
+    rset_init(&c->sretx, c->sretx_store, TP_STREAM_RANGES);
+    c->rdelivered = 0;
+    rset_init(&c->rhave, c->rhave_store, TP_RECV_RANGES);
+    c->mhdr_len = 0;
+    c->in_body = 0;
+    c->mlen = c->mhave = 0;
+
+    c->path_validating = c->path_chal_pending = c->path_resp_pending = 0;
+    c->rtok_len = 0;
+    c->rtok_state = 0;
+    c->time_resp_pending = 0;
+    c->time_next_req = 0;
+    c->time_reqs = 0;
+    c->ntsamp = c->tsamp_pos = 0;
+    c->time_offset = 0;
+    c->time_valid = 0;
+    c->last_rx = c->last_tx = c->last_probe = now;
+}
+
+tp_conn *conn_new(tp_endpoint *ep, int initiator, uint64_t now)
+{
+    tp_conn *c = calloc(1, sizeof *c);
+    if (c == NULL)
+        return NULL;
+    c->ep = ep;
+    c->initiator = initiator;
+    c->created = now;
+    c->heap_idx = (size_t)-1;
+    c->deadline = UINT64_MAX;
+    conn_reset_transport(c, now);
+    return c;
+}
+
+void conn_free(tp_conn *c)
+{
+    if (c->hs != NULL) {
+        crypto_wipe_mem(c->hs, sizeof *c->hs);
+        free(c->hs);
+    }
+    free(c->hs_blob);
+    free(c->est_payload);
+    free(c->est_resume);
+    free(c->servers);
+    free(c->hello);
+    free(c->sent);
+    free(c->sbuf);
+    free(c->rring);
+    free(c->mbuf);
+    free(c->dgrec);
+    free(c->tsamp_off);
+    free(c->tsamp_rtt);
+    dgq_free_all(c);
+    crypto_wipe_mem(c->tx_key, sizeof c->tx_key);
+    crypto_wipe_mem(c->rx_key, sizeof c->rx_key);
+    free(c);
+}
+
+/* ---- small helpers -------------------------------------------------------------- */
+
+uint64_t conn_pto(const tp_conn *c)
+{
+    uint64_t base = c->has_rtt ? c->srtt + max64(4u * c->rttvar, 1000u) : 2u * DEFAULT_RTT_US;
+    return base + c->ep->cfg.max_ack_delay_us;
+}
+
+static void emit_dgram(tp_conn *c, tp_event_type t, uint64_t pn, uint64_t cookie)
+{
+    tp_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = t;
+    ev.pn = pn;
+    ev.cookie = cookie;
+    if (t == TP_EV_DGRAM_LOST)
+        c->st_dg_dropped += pn == TP_PN_NONE;
+    ep_emit(c, &ev);
+}
+
+static int alive(const tp_conn *c) { return c->state == CS_ESTABLISHED; }
+
+/* ---- sent-packet deque ------------------------------------------------------------ */
+
+static tp_sent *sent_at(const tp_conn *c, uint32_t i) { return &c->sent[(c->sent_head + i) & (c->sent_cap - 1u)]; }
+
+static int sent_room(tp_conn *c)
+{
+    if (c->sent_n < c->sent_cap)
+        return 0;
+    if (c->sent_cap >= TP_SENT_MAX)
+        return -1;
+    {
+        uint32_t ncap = c->sent_cap ? c->sent_cap * 2u : TP_SENT_MIN, i;
+        tp_sent *ns = malloc(ncap * sizeof *ns);
+        if (ns == NULL)
+            return -1;
+        for (i = 0; i < c->sent_n; i++)
+            ns[i] = *sent_at(c, i);
+        free(c->sent);
+        c->sent = ns;
+        c->sent_cap = ncap;
+        c->sent_head = 0;
+    }
+    return 0;
+}
+
+static void sent_trim(tp_conn *c)
+{
+    while (c->sent_n && !(sent_at(c, 0)->flags & SF_USED)) {
+        c->sent_head = (c->sent_head + 1u) & (c->sent_cap - 1u);
+        c->sent_n--;
+    }
+    if (c->sent_n == 0 && c->sent_cap > TP_SENT_MIN * 4u) { /* give memory back after a burst */
+        free(c->sent);
+        c->sent = NULL;
+        c->sent_cap = c->sent_head = 0;
+    }
+}
+
+/* First index with pn >= x. */
+static uint32_t sent_find(const tp_conn *c, uint64_t x)
+{
+    uint32_t lo = 0, hi = c->sent_n;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (sent_at(c, mid)->pn < x)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+/* ---- datagram cookie records (by sent packet) ------------------------------------- */
+
+static uint64_t dg_live_floor(const tp_conn *c, const tp_packet *p)
+{
+    uint32_t i;
+    uint64_t f = c->dg_next;
+    for (i = 0; i < c->sent_n; i++) {
+        const tp_sent *s = sent_at(c, i);
+        if ((s->flags & SF_USED) && s->dg_count) {
+            f = s->dg_first;
+            break;
+        }
+    }
+    if (p != NULL && p->dg_count && p->dg_first < f)
+        f = p->dg_first;
+    return f;
+}
+
+static int dgrec_push(tp_conn *c, const tp_packet *p, uint64_t cookie)
+{
+    if (c->dgrec_cap == 0 || c->dg_next - c->dg_floor >= c->dgrec_cap) {
+        c->dg_floor = dg_live_floor(c, p);
+        if (c->dgrec_cap == 0 || c->dg_next - c->dg_floor >= c->dgrec_cap) {
+            uint32_t ncap = c->dgrec_cap ? c->dgrec_cap * 2u : 64u;
+            uint64_t *nr, k;
+            if (ncap > TP_DGREC_MAX)
+                return -1;
+            nr = malloc(ncap * sizeof *nr);
+            if (nr == NULL)
+                return -1;
+            for (k = c->dg_floor; k < c->dg_next; k++)
+                nr[k & (ncap - 1u)] = c->dgrec[k & (c->dgrec_cap - 1u)];
+            free(c->dgrec);
+            c->dgrec = nr;
+            c->dgrec_cap = ncap;
+        }
+    }
+    c->dgrec[c->dg_next & (c->dgrec_cap - 1u)] = cookie;
+    c->dg_next++;
+    return 0;
+}
+
+static uint64_t dgrec_get(const tp_conn *c, uint64_t idx) { return c->dgrec[idx & (c->dgrec_cap - 1u)]; }
+
+/* ---- datagram queue ------------------------------------------------------------------- */
+
+static void dgq_flush_dropped(tp_conn *c)
+{
+    size_t i, j = 0;
+    if (c->dgq == NULL)
+        return;
+    /* Compact first, then report, so a callback that queues again sees a
+     * consistent queue. */
+    {
+        uint64_t lost[TP_DGQ_SLOTS];
+        size_t nl = 0;
+        for (i = 0; i < c->ndgq; i++) {
+            if (c->dgq[i].dropped) {
+                lost[nl++] = c->dgq[i].cookie;
+                free(c->dgq[i].data);
+            } else {
+                c->dgq[j++] = c->dgq[i];
+            }
+        }
+        c->ndgq = j;
+        if (c->ndgq == 0) {
+            free(c->dgq);
+            c->dgq = NULL;
+        }
+        for (i = 0; i < nl; i++)
+            emit_dgram(c, TP_EV_DGRAM_LOST, TP_PN_NONE, lost[i]);
+    }
+}
+
+static void dgq_mark_dropped(tp_conn *c, size_t i)
+{
+    tp_dgq *d = &c->dgq[i];
+    if (d->dropped)
+        return;
+    d->dropped = 1;
+    free(d->data);
+    d->data = NULL;
+    c->dgq_bytes -= d->len;
+    c->nlive--;
+}
+
+/* Least important live entry: highest priority number, then oldest. */
+static size_t dgq_victim(const tp_conn *c)
+{
+    size_t i, v = (size_t)-1;
+    for (i = 0; i < c->ndgq; i++) {
+        const tp_dgq *d = &c->dgq[i];
+        if (d->dropped)
+            continue;
+        if (v == (size_t)-1 || d->prio > c->dgq[v].prio || (d->prio == c->dgq[v].prio && d->enq < c->dgq[v].enq))
+            v = i;
+    }
+    return v;
+}
+
+void conn_drop_datagrams(tp_conn *c)
+{
+    uint32_t i;
+    if (c->dgq != NULL) {
+        size_t k;
+        for (k = 0; k < c->ndgq; k++)
+            dgq_mark_dropped(c, k);
+        dgq_flush_dropped(c);
+    }
+    for (i = 0; i < c->sent_n; i++) {
+        tp_sent *s = sent_at(c, i);
+        uint16_t k, n;
+        uint64_t first;
+        if (!(s->flags & SF_USED) || s->dg_count == 0)
+            continue;
+        n = s->dg_count;
+        first = s->dg_first;
+        s->dg_count = 0;
+        for (k = 0; k < n; k++)
+            emit_dgram(c, TP_EV_DGRAM_LOST, s->pn, dgrec_get(c, first + k));
+    }
+}
+
+int tp_conn_queue_datagram(tp_conn *c, uint8_t type, const void *body, size_t len, uint8_t priority,
+                           uint64_t cookie)
+{
+    tp_endpoint *ep;
+    tp_dgq *d;
+    if (c == NULL || !alive(c) || len > TP_MAX_DATAGRAM)
+        return -1;
+    ep = c->ep;
+    if (c->dgq == NULL) {
+        c->dgq = calloc(TP_DGQ_SLOTS, sizeof *c->dgq);
+        if (c->dgq == NULL)
+            return -1;
+    }
+    /* Make room: drop the least important (possibly this one). */
+    while (c->nlive > 0 && (c->nlive >= TP_DGQ_MAX || c->dgq_bytes + len > ep->cfg.dgram_queue_bytes)) {
+        size_t v = dgq_victim(c);
+        if (c->dgq[v].prio < priority)
+            break; /* everything queued matters more: drop the new one */
+        dgq_mark_dropped(c, v);
+    }
+    if (c->ndgq >= TP_DGQ_SLOTS)
+        return -1; /* only reported drops occupy the slots; cannot even record */
+    d = &c->dgq[c->ndgq++];
+    memset(d, 0, sizeof *d);
+    d->cookie = cookie;
+    d->enq = ep->now;
+    d->type = type;
+    d->prio = priority;
+    d->len = (uint16_t)len;
+    if (c->nlive >= TP_DGQ_MAX || c->dgq_bytes + len > ep->cfg.dgram_queue_bytes) {
+        d->dropped = 1;
+    } else {
+        d->data = malloc(len ? len : 1u);
+        if (d->data == NULL) {
+            c->ndgq--;
+            return -1;
+        }
+        if (len)
+            memcpy(d->data, body, len);
+        c->dgq_bytes += len;
+        c->nlive++;
+    }
+    ep_ready(c);
+    return 0;
+}
+
+/* ---- reliable stream: sending ---------------------------------------------------- */
+
+static int stream_has_data(const tp_conn *c)
+{
+    uint64_t end = c->sbase + c->slen, lim = c->sbase + TP_STREAM_WINDOW;
+    return c->sretx.n > 0 || (c->snext < end && c->snext < lim);
+}
+
+size_t tp_conn_stream_pending(const tp_conn *c) { return c ? c->slen : 0; }
+
+int tp_conn_send_message(tp_conn *c, const void *data, size_t len)
+{
+    size_t need;
+    uint8_t hdr[8];
+    v2_writer w;
+    if (c == NULL || !alive(c) || len > TP_MAX_MESSAGE)
+        return -1;
+    v2_writer_init(&w, hdr, sizeof hdr);
+    v2_put_varint(&w, (uint64_t)len);
+    need = w.len + len;
+    if (c->slen + need > c->ep->cfg.stream_send_max)
+        return -1;
+    if (c->shead + c->slen + need > c->scap) {
+        if (c->shead > 0 && c->slen > 0)
+            memmove(c->sbuf, c->sbuf + c->shead, c->slen);
+        c->shead = 0;
+        if (c->slen + need > c->scap) {
+            size_t ncap = c->scap ? c->scap : 4096u;
+            uint8_t *nb;
+            while (ncap < c->slen + need)
+                ncap *= 2u;
+            nb = realloc(c->sbuf, ncap);
+            if (nb == NULL)
+                return -1;
+            c->sbuf = nb;
+            c->scap = ncap;
+        }
+    }
+    memcpy(c->sbuf + c->shead + c->slen, hdr, w.len);
+    if (len)
+        memcpy(c->sbuf + c->shead + c->slen + w.len, data, len);
+    c->slen += need;
+    ep_ready(c);
+    return 0;
+}
+
+static void stream_advance(tp_conn *c)
+{
+    while (c->sacked.n && c->sacked.r[0].s <= c->sbase) {
+        uint64_t e = c->sacked.r[0].e;
+        rset_drop_first(&c->sacked);
+        if (e > c->sbase) {
+            size_t k = (size_t)(e - c->sbase);
+            c->shead += k;
+            c->slen -= k;
+            c->sbase = e;
+        }
+    }
+    if (c->snext < c->sbase)
+        c->snext = c->sbase;
+    rset_remove(&c->sretx, 0, c->sbase);
+    if (c->slen == 0) {
+        c->shead = 0;
+        if (c->scap > 16384u) {
+            free(c->sbuf);
+            c->sbuf = NULL;
+            c->scap = 0;
+        }
+    } else if (c->shead > c->scap / 2u) {
+        memmove(c->sbuf, c->sbuf + c->shead, c->slen);
+        c->shead = 0;
+    }
+}
+
+static void stream_acked(tp_conn *c, uint64_t off, uint64_t len)
+{
+    uint64_t s = max64(off, c->sbase), e = off + len;
+    if (s >= e)
+        return;
+    if (rset_add(&c->sacked, s, e) != 0) {
+        /* No room to remember it: resend instead (it will be acked again). */
+        rset_add_merge(&c->sretx, s, e);
+        return;
+    }
+    rset_remove(&c->sretx, s, e);
+    stream_advance(c);
+}
+
+static void stream_lost(tp_conn *c, uint64_t off, uint64_t len)
+{
+    uint64_t s = max64(off, c->sbase), e = off + len;
+    uint32_t i;
+    if (s >= e)
+        return;
+    rset_add_merge(&c->sretx, s, e);
+    for (i = 0; i < c->sacked.n; i++)
+        rset_remove(&c->sretx, c->sacked.r[i].s, c->sacked.r[i].e);
+}
+
+/* ---- reliable stream: receiving -------------------------------------------------- */
+
+static int deliver_message(tp_conn *c, const uint8_t *data, size_t len)
+{
+    tp_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = TP_EV_MESSAGE;
+    ev.data = data;
+    ev.len = len;
+    ep_emit(c, &ev);
+    return alive(c) ? 0 : -1;
+}
+
+/* Feed in-order stream bytes to the message parser. -1: stop (closed). */
+static int msg_feed(tp_conn *c, const uint8_t *data, size_t n)
+{
+    while (n > 0) {
+        if (!c->in_body) {
+            size_t need = (size_t)1 << ((c->mhdr_len ? c->mhdr[0] : data[0]) >> 6), take;
+            v2_reader r;
+            uint64_t l;
+            take = need - c->mhdr_len < n ? need - c->mhdr_len : n;
+            memcpy(c->mhdr + c->mhdr_len, data, take);
+            c->mhdr_len += (unsigned)take;
+            data += take;
+            n -= take;
+            if (c->mhdr_len < need)
+                return 0;
+            v2_reader_init(&r, c->mhdr, c->mhdr_len);
+            (void)v2_get_varint(&r, &l);
+            c->mhdr_len = 0;
+            if (l > TP_MAX_MESSAGE) {
+                conn_close_local(c, c->ep->now, TP_CLOSE_PROTOCOL, "message too large", 17);
+                return -1;
+            }
+            c->mlen = (size_t)l;
+            c->mhave = 0;
+            c->in_body = 1;
+            if (l == 0) {
+                c->in_body = 0;
+                if (deliver_message(c, data, 0) != 0)
+                    return -1;
+            }
+            continue;
+        }
+        if (c->mhave == 0 && n >= c->mlen) { /* whole message in hand: no copy */
+            size_t l = c->mlen;
+            c->in_body = 0;
+            if (deliver_message(c, data, l) != 0)
+                return -1;
+            data += l;
+            n -= l;
+            continue;
+        }
+        {
+            size_t take = c->mlen - c->mhave < n ? c->mlen - c->mhave : n;
+            if (c->mbuf == NULL) {
+                c->mbuf = malloc(c->mlen);
+                if (c->mbuf == NULL) {
+                    conn_close_local(c, c->ep->now, TP_CLOSE_INTERNAL, "out of memory", 13);
+                    return -1;
+                }
+            }
+            memcpy(c->mbuf + c->mhave, data, take);
+            c->mhave += take;
+            data += take;
+            n -= take;
+            if (c->mhave == c->mlen) {
+                uint8_t *m = c->mbuf;
+                int rc;
+                c->mbuf = NULL;
+                c->in_body = 0;
+                rc = deliver_message(c, m, c->mlen);
+                free(m);
+                if (rc != 0)
+                    return -1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* 0 acceptable, -1 beyond the window (protocol violation). */
+static int stream_check(const tp_conn *c, uint64_t off, size_t len)
+{
+    uint64_t end = off + len;
+    if (end <= c->rdelivered)
+        return 0;
+    return end > c->rdelivered + TP_STREAM_WINDOW ? -1 : 0;
+}
+
+static int stream_recv(tp_conn *c, uint64_t off, const uint8_t *data, size_t len)
+{
+    if (off + len <= c->rdelivered)
+        return 0;
+    if (off < c->rdelivered) {
+        size_t skip = (size_t)(c->rdelivered - off);
+        data += skip;
+        len -= skip;
+        off = c->rdelivered;
+    }
+    if (off == c->rdelivered && c->rhave.n == 0) {
+        c->rdelivered += len;
+        return msg_feed(c, data, len);
+    }
+    if (c->rring == NULL) {
+        c->rring = malloc(TP_STREAM_WINDOW);
+        if (c->rring == NULL) {
+            conn_close_local(c, c->ep->now, TP_CLOSE_INTERNAL, "out of memory", 13);
+            return -1;
+        }
+    }
+    {
+        size_t pos = (size_t)(off % TP_STREAM_WINDOW), first = TP_STREAM_WINDOW - pos;
+        if (first > len)
+            first = len;
+        memcpy(c->rring + pos, data, first);
+        if (len > first)
+            memcpy(c->rring, data + first, len - first);
+    }
+    (void)rset_add(&c->rhave, off, off + len); /* room checked before (pass 1) */
+    while (c->rhave.n && c->rhave.r[0].s <= c->rdelivered) {
+        uint64_t e = c->rhave.r[0].e;
+        rset_drop_first(&c->rhave);
+        while (c->rdelivered < e) {
+            size_t pos = (size_t)(c->rdelivered % TP_STREAM_WINDOW);
+            size_t chunk = TP_STREAM_WINDOW - pos;
+            if (chunk > e - c->rdelivered)
+                chunk = (size_t)(e - c->rdelivered);
+            c->rdelivered += chunk;
+            if (msg_feed(c, c->rring + pos, chunk) != 0)
+                return -1;
+        }
+    }
+    if (c->rhave.n == 0) {
+        free(c->rring);
+        c->rring = NULL;
+    }
+    return 0;
+}
+
+/* ---- RTT, ACK processing, loss detection -------------------------------------------- */
+
+static void rtt_update(tp_conn *c, uint64_t latest, uint64_t ack_delay)
+{
+    uint64_t adj = latest;
+    c->latest_rtt = latest;
+    if (latest < c->min_rtt)
+        c->min_rtt = latest;
+    if (ack_delay > c->ep->cfg.max_ack_delay_us)
+        ack_delay = c->ep->cfg.max_ack_delay_us;
+    if (latest >= c->min_rtt + ack_delay)
+        adj = latest - ack_delay;
+    if (!c->has_rtt) {
+        c->srtt = adj;
+        c->rttvar = adj / 2u;
+        c->has_rtt = 1;
+    } else {
+        uint64_t d = c->srtt > adj ? c->srtt - adj : adj - c->srtt;
+        c->rttvar = (3u * c->rttvar + d) / 4u;
+        c->srtt = (7u * c->srtt + adj) / 8u;
+    }
+    c->cc.srtt_hint = c->srtt;
+}
+
+/* Clear a record; returns its datagram range for reporting. */
+static void sent_resolve(tp_conn *c, tp_sent *s, int acked, uint64_t now)
+{
+    if (s->flags & SF_ELICITING) {
+        c->bytes_in_flight -= s->cc.size;
+        c->eliciting_in_flight--;
+        if (acked)
+            cc_on_packet_acked(&c->cc, now, &s->cc);
+        else
+            cc_on_lost(&c->cc, s->cc.size);
+    }
+    if (s->flags & SF_STREAM) {
+        if (acked)
+            stream_acked(c, s->stream_off, s->stream_len);
+        else
+            stream_lost(c, s->stream_off, s->stream_len);
+    }
+    if ((s->flags & SF_TOKEN) && c->rtok_state == 2)
+        c->rtok_state = acked ? 3 : 1;
+    if (!acked)
+        c->st_lost++;
+    s->flags = 0;
+}
+
+static void report_dgrams(tp_conn *c, uint64_t pn, uint64_t first, uint16_t n, int acked)
+{
+    uint16_t k;
+    for (k = 0; k < n && alive(c); k++)
+        emit_dgram(c, acked ? TP_EV_DGRAM_ACKED : TP_EV_DGRAM_LOST, pn, dgrec_get(c, first + k));
+}
+
+static void detect_lost(tp_conn *c, uint64_t now)
+{
+    uint64_t delay, rtt;
+    uint32_t i;
+    if (c->largest_acked == UINT64_MAX)
+        return;
+    rtt = c->has_rtt ? max64(c->latest_rtt, c->srtt) : DEFAULT_RTT_US;
+    delay = max64(rtt + rtt / 8u, 1000u);
+    c->loss_time = 0;
+    for (i = 0; i < c->sent_n && alive(c); i++) {
+        tp_sent *s = sent_at(c, i);
+        if (!(s->flags & SF_USED))
+            continue;
+        if (s->pn > c->largest_acked)
+            break;
+        if (s->cc.time_sent + delay <= now || c->largest_acked >= s->pn + 3u) {
+            uint64_t pn = s->pn, first = s->dg_first;
+            uint16_t n = s->dg_count;
+            sent_resolve(c, s, 0, now);
+            report_dgrams(c, pn, first, n, 0);
+        } else {
+            uint64_t t = s->cc.time_sent + delay;
+            if (c->loss_time == 0 || t < c->loss_time)
+                c->loss_time = t;
+        }
+    }
+    if (alive(c))
+        sent_trim(c);
+}
+
+static void on_ack(tp_conn *c, uint64_t now, const v2_frame *f)
+{
+    size_t r;
+    int newly = 0;
+    tp_cc_pkt newest;
+    uint64_t newest_pn = 0, rtt = 0;
+    if (c->largest_acked == UINT64_MAX || f->ranges[0].largest > c->largest_acked)
+        c->largest_acked = f->ranges[0].largest;
+    memset(&newest, 0, sizeof newest);
+    for (r = 0; r < f->nranges && alive(c); r++) {
+        uint32_t i = sent_find(c, f->ranges[r].smallest);
+        for (; i < c->sent_n && alive(c); i++) {
+            tp_sent *s = sent_at(c, i);
+            uint64_t pn = s->pn, first;
+            uint16_t n;
+            if (pn > f->ranges[r].largest)
+                break;
+            if (!(s->flags & SF_USED))
+                continue;
+            if (pn == f->ranges[0].largest && (s->flags & SF_ELICITING))
+                rtt = now > s->cc.time_sent ? now - s->cc.time_sent : 1u;
+            if (!newly || pn > newest_pn) {
+                newest = s->cc;
+                newest_pn = pn;
+            }
+            newly = 1;
+            first = s->dg_first;
+            n = s->dg_count;
+            sent_resolve(c, s, 1, now);
+            report_dgrams(c, pn, first, n, 1);
+        }
+    }
+    if (!alive(c))
+        return;
+    if (rtt)
+        rtt_update(c, rtt, f->ack_delay_us);
+    if (newly) {
+        cc_on_ack(&c->cc, now, &newest, rtt, c->bytes_in_flight);
+        c->pto_count = 0;
+    }
+    detect_lost(c, now);
+}
+
+/* ---- network time --------------------------------------------------------------------- */
+
+static void time_sample(tp_conn *c, uint64_t now, uint64_t t1, uint64_t t2, uint64_t t3)
+{
+    uint64_t rtt, best = UINT64_MAX;
+    int64_t off;
+    unsigned i;
+    tp_event ev;
+    if (t1 > now || t3 < t2 || now - t1 < t3 - t2)
+        return;
+    rtt = (now - t1) - (t3 - t2);
+    if (rtt > UINT32_MAX)
+        return;
+    if (c->tsamp_off == NULL) {
+        c->tsamp_off = malloc(TP_TIME_SAMPLES * sizeof *c->tsamp_off);
+        c->tsamp_rtt = malloc(TP_TIME_SAMPLES * sizeof *c->tsamp_rtt);
+        if (c->tsamp_off == NULL || c->tsamp_rtt == NULL)
+            return;
+    }
+    off = (sdiff(t2, t1) + sdiff(t3, now)) / 2;
+    c->tsamp_off[c->tsamp_pos] = off;
+    c->tsamp_rtt[c->tsamp_pos] = (uint32_t)rtt;
+    c->tsamp_pos = (c->tsamp_pos + 1u) % TP_TIME_SAMPLES;
+    if (c->ntsamp < TP_TIME_SAMPLES)
+        c->ntsamp++;
+    for (i = 0; i < c->ntsamp; i++) {
+        if (c->tsamp_rtt[i] < best) {
+            best = c->tsamp_rtt[i];
+            c->time_offset = c->tsamp_off[i];
+        }
+    }
+    c->time_valid = 1;
+    memset(&ev, 0, sizeof ev);
+    ev.type = TP_EV_TIME_SAMPLE;
+    ev.offset_us = c->time_offset;
+    ev.rtt_us = best;
+    ev.sample_offset_us = off;
+    ev.sample_rtt_us = rtt;
+    ep_emit(c, &ev);
+}
+
+uint64_t tp_conn_network_time(const tp_conn *c, uint64_t now)
+{
+    if (c == NULL || !c->initiator || !c->time_valid)
+        return now;
+    return c->time_offset >= 0 ? now + (uint64_t)c->time_offset : now - (uint64_t)(-c->time_offset);
+}
+
+/* ---- receiving -------------------------------------------------------------------------- */
+
+static void start_migration(tp_conn *c, uint64_t now, const tp_addr *from, size_t wire_len)
+{
+    if (c->path_validating && tp_addr_eq(from, &c->path_old)) {
+        /* Back on the validated path (the change was spurious or spoofed). */
+        c->addr = c->path_old;
+        c->path_validating = 0;
+        c->path_chal_pending = 0;
+        return;
+    }
+    if (!c->path_validating)
+        c->path_old = c->addr;
+    c->addr = *from;
+    c->path_validating = 1;
+    ep_random(c->ep, c->path_chal, sizeof c->path_chal);
+    c->path_chal_pending = 1;
+    c->path_rx = wire_len;
+    c->path_tx = 0;
+    c->path_deadline = now + max64(3u * conn_pto(c), TP_US);
+    c->path_resend = now + conn_pto(c);
+}
+
+static void handle_frame(tp_conn *c, uint64_t now, const v2_frame *f)
+{
+    tp_event ev;
+    switch (f->type) {
+    case V2_FRAME_ACK:
+        on_ack(c, now, f);
+        break;
+    case V2_FRAME_STREAM:
+        (void)stream_recv(c, f->offset, f->data, f->len);
+        break;
+    case V2_FRAME_DATAGRAM:
+        memset(&ev, 0, sizeof ev);
+        ev.type = TP_EV_DATAGRAM;
+        ev.dgram_type = f->dgram_type;
+        ev.data = f->data;
+        ev.len = f->len;
+        ep_emit(c, &ev);
+        break;
+    case V2_FRAME_TIME_REQUEST:
+        c->time_resp_pending = 1;
+        c->time_t1 = f->t1;
+        c->time_t2 = now;
+        break;
+    case V2_FRAME_TIME_RESPONSE:
+        if (c->initiator)
+            time_sample(c, now, f->t1, f->t2, f->t3);
+        break;
+    case V2_FRAME_CLOSE:
+        c->state = CS_DRAINING;
+        c->drain_until = now + 3u * conn_pto(c);
+        conn_drop_datagrams(c);
+        memset(&ev, 0, sizeof ev);
+        ev.type = TP_EV_CLOSED;
+        ev.code = f->code;
+        ev.remote = 1;
+        ev.data = f->data;
+        ev.len = f->len;
+        c->ep->st.conns_closed++;
+        if (c->app_knows)
+            ep_emit(c, &ev);
+        break;
+    case V2_FRAME_RESUME_TOKEN:
+        memcpy(c->resume, f->data, f->len);
+        c->resume_len = f->len;
+        memset(&ev, 0, sizeof ev);
+        ev.type = TP_EV_RESUME_TOKEN;
+        ev.data = f->data;
+        ev.len = f->len;
+        ep_emit(c, &ev);
+        break;
+    case V2_FRAME_PATH_CHALLENGE:
+        memcpy(c->path_resp, f->data, 8);
+        c->path_resp_pending = 1;
+        break;
+    case V2_FRAME_PATH_RESPONSE:
+        if (c->path_validating && crypto_ct_equal(f->data, c->path_chal, 8)) {
+            c->path_validating = 0;
+            c->path_chal_pending = 0;
+            memset(&ev, 0, sizeof ev);
+            ev.type = TP_EV_ADDRESS_CHANGED;
+            ev.addr = c->addr;
+            ep_emit(c, &ev);
+        }
+        break;
+    default: /* PADDING, PING */
+        break;
+    }
+}
+
+/* Process the decrypted payload of packet pn. */
+static void process_payload(tp_conn *c, uint64_t now, const tp_addr *from, uint64_t pn, const uint8_t *pt,
+                            size_t n, size_t wire_len)
+{
+    v2_reader r;
+    v2_frame f;
+    int rc, eliciting = 0, is_largest;
+    unsigned nstream = 0;
+    uint64_t prev_largest = c->largest_rx;
+
+    /* Pass 1: validate everything before acting on anything. */
+    v2_reader_init(&r, pt, n);
+    while ((rc = v2_frame_next(&r, &f)) == 1) {
+        eliciting |= v2_frame_ack_eliciting(f.type);
+        if (f.type == V2_FRAME_STREAM) {
+            if (stream_check(c, f.offset, f.len) != 0)
+                rc = -1;
+            nstream++;
+        } else if (f.type == V2_FRAME_RESUME_TOKEN && !c->initiator) {
+            rc = -1;
+        } else if (f.type == V2_FRAME_ACK && f.ranges[0].largest >= c->next_pn) {
+            rc = -1;
+        }
+        if (rc < 0)
+            break;
+    }
+    if (rc < 0 || n == 0) {
+        conn_close_local(c, now, TP_CLOSE_PROTOCOL, "malformed frame", 15);
+        return;
+    }
+    if (nstream && c->rhave.n + nstream > TP_RECV_RANGES)
+        return; /* too fragmented to buffer: drop unacknowledged, the peer resends */
+
+    /* Remember the packet number (replay protection and ACK ranges). */
+    while (rset_add(&c->rx_pns, pn, pn + 1u) != 0) {
+        if (c->rx_pns.r[0].s > pn) {
+            c->ep->st.rx_replayed++; /* older than anything we still track */
+            return;
+        }
+        c->replay_floor = c->rx_pns.r[0].e;
+        rset_drop_first(&c->rx_pns);
+    }
+    is_largest = c->largest_rx == UINT64_MAX || pn > c->largest_rx;
+    if (is_largest) {
+        c->largest_rx = pn;
+        c->largest_rx_time = now;
+    }
+    c->last_rx = now;
+    c->st_recv++;
+    c->st_bytes_recv += wire_len;
+
+    if (!tp_addr_eq(from, &c->addr)) {
+        if (!c->initiator && is_largest && c->state == CS_ESTABLISHED)
+            start_migration(c, now, from, wire_len);
+    } else if (c->path_validating) {
+        c->path_rx += wire_len;
+    }
+
+    if (c->state == CS_SERVER_HANDSHAKE) {
+        conn_set_established(c, now);
+        if (!alive(c))
+            return;
+    }
+
+    if (eliciting) {
+        if (!c->ack_pending)
+            c->ack_deadline = now + c->ep->cfg.max_ack_delay_us;
+        c->ack_pending = 1;
+        c->unacked_eliciting++;
+        if (c->unacked_eliciting >= 2u || !is_largest ||
+            (prev_largest != UINT64_MAX && pn > prev_largest + 1u))
+            c->ack_immediate = 1;
+    }
+
+    v2_reader_init(&r, pt, n);
+    while (alive(c) && v2_frame_next(&r, &f) == 1)
+        handle_frame(c, now, &f);
+}
+
+void conn_receive_short(tp_conn *c, uint64_t now, const tp_addr *from, const uint8_t *pkt, size_t len,
+                        const v2_header *h)
+{
+    tp_endpoint *ep = c->ep;
+    uint8_t pt[V2_MAX_PACKET];
+    uint64_t pn;
+    size_t ct_len;
+    if (c->state != CS_ESTABLISHED && c->state != CS_SERVER_HANDSHAKE && c->state != CS_CLOSING)
+        return;
+    pn = v2_pn_decode(c->largest_rx, h->pn_truncated, h->pn_len);
+    if (pn < c->replay_floor || rset_contains(&c->rx_pns, pn)) {
+        ep->st.rx_replayed++;
+        return;
+    }
+    ct_len = len - h->header_len - V2_TAG_LEN;
+    ep->st.aead_opens++;
+    if (aead_open(c->rx_key, pn, pkt, h->header_len, pkt + h->header_len, ct_len, pkt + len - V2_TAG_LEN, pt) != 0) {
+        ep->st.rx_auth_failed++;
+        return;
+    }
+    if (c->state == CS_CLOSING) {
+        /* The peer has not seen our CLOSE yet: repeat it a few times. */
+        if (c->close_resends < 3) {
+            c->close_resends++;
+            c->close_send = 1;
+            ep_ready(c);
+        }
+        return;
+    }
+    dgq_flush_dropped(c);
+    process_payload(c, now, from, pn, pt, ct_len, len);
+    ep_update(c);
+}
+
+int tp_conn_inject_plaintext(tp_conn *c, uint64_t now, const uint8_t *pt, size_t len)
+{
+    uint64_t pn;
+    if (c == NULL || len > V2_MAX_PACKET || !alive(c))
+        return -1;
+    if (now > c->ep->now)
+        c->ep->now = now;
+    pn = c->largest_rx == UINT64_MAX ? 0 : c->largest_rx + 1u;
+    process_payload(c, now, &c->addr, pn, pt, len, len + 29u);
+    if (alive(c))
+        ep_update(c);
+    return alive(c) ? 0 : -1;
+}
+
+/* ---- established (server) and close ----------------------------------------------------- */
+
+void conn_set_established(tp_conn *c, uint64_t now)
+{
+    tp_event ev;
+    tp_endpoint *ep = c->ep;
+    c->state = CS_ESTABLISHED;
+    if (c->half_open) {
+        c->half_open = 0;
+        ep->nhalf--;
+    }
+    free(c->hs_blob);
+    c->hs_blob = NULL;
+    c->hs_blob_len = 0;
+    c->hs_send_now = 0;
+    c->last_rx = now;
+    c->app_knows = 1;
+    ep->st.handshakes_completed++;
+    memset(&ev, 0, sizeof ev);
+    ev.type = TP_EV_ESTABLISHED;
+    ev.data = c->est_payload;
+    ev.len = c->est_payload_len;
+    ev.resume = c->est_resume;
+    ev.resume_len = c->est_resume_len;
+    ev.remote_static = c->remote_static;
+    ev.addr = c->addr;
+    ep_emit(c, &ev);
+    free(c->est_payload);
+    free(c->est_resume);
+    c->est_payload = c->est_resume = NULL;
+    c->est_payload_len = c->est_resume_len = 0;
+}
+
+void conn_close_local(tp_conn *c, uint64_t now, uint64_t code, const char *reason, size_t rlen)
+{
+    tp_event ev;
+    int was = c->state;
+    if (was == CS_DEAD || was == CS_CLOSING || was == CS_DRAINING)
+        return;
+    if (rlen > sizeof c->close_reason)
+        rlen = sizeof c->close_reason;
+    if (rlen)
+        memcpy(c->close_reason, reason, rlen);
+    c->close_reason_len = rlen;
+    c->close_code = code;
+    if (was == CS_ESTABLISHED && code != TP_CLOSE_IDLE) {
+        c->state = CS_CLOSING;
+        c->close_send = 1;
+        c->drain_until = now + 3u * conn_pto(c);
+    } else {
+        c->state = CS_DEAD;
+    }
+    conn_drop_datagrams(c);
+    c->ep->st.conns_closed++;
+    memset(&ev, 0, sizeof ev);
+    ev.type = TP_EV_CLOSED;
+    ev.code = code;
+    ev.data = (const uint8_t *)c->close_reason;
+    ev.len = rlen;
+    if (c->app_knows)
+        ep_emit(c, &ev);
+    if (c->state == CS_DEAD)
+        ep_kill(c);
+    else
+        ep_ready(c);
+}
+
+void tp_conn_close(tp_conn *c, uint64_t code, const char *reason)
+{
+    size_t n = 0;
+    if (c == NULL)
+        return;
+    if (reason != NULL)
+        while (reason[n] && n < V2_MAX_CLOSE_REASON)
+            n++;
+    conn_close_local(c, c->ep->now, code, reason, n);
+}
+
+/* ---- sending ------------------------------------------------------------------------------ */
+
+static uint64_t keepalive_due(const tp_conn *c, uint64_t now)
+{
+    const tp_config *cfg = &c->ep->cfg;
+    /* A silent server gets probed often so failover reflects real silence,
+     * not a few lost keepalives. */
+    if (c->initiator && now > c->last_rx + cfg->keepalive_us)
+        return min64(c->last_tx + cfg->keepalive_us, max64(c->last_tx, c->last_probe) + TP_PATH_PROBE_US);
+    return c->last_tx + cfg->keepalive_us;
+}
+
+int tp_conn_packet_begin(tp_conn *c, uint64_t now, tp_packet *p)
+{
+    tp_endpoint *ep;
+    size_t room;
+    int can_record;
+    if (c == NULL)
+        return -1;
+    ep = c->ep;
+    if (now > ep->now)
+        ep->now = now;
+    if (c->state != CS_ESTABLISHED && !(c->state == CS_CLOSING && c->close_send))
+        return -1;
+    p->c = c;
+    p->now = now;
+    p->pn = c->next_pn;
+    p->pn_len = v2_pn_len(p->pn, c->largest_acked);
+    p->hdr_len = v2_write_short_header(p->hdr, sizeof p->hdr, c->remote_cid, p->pn, p->pn_len);
+    p->ack_eliciting = p->has_data = p->data_allowed = p->has_ack = p->has_token = p->has_stream = 0;
+    p->has_time_req = 0;
+    p->stream_off = 0;
+    p->stream_len = 0;
+    p->dg_first = 0;
+    p->dg_count = 0;
+    p->max_pt = V2_MAX_PACKET - p->hdr_len - V2_TAG_LEN;
+    if (c->path_validating) {
+        /* Unvalidated address: at most 3x what it sent us. */
+        uint64_t allow = 3u * c->path_rx > c->path_tx ? 3u * c->path_rx - c->path_tx : 0;
+        if (allow < p->hdr_len + V2_TAG_LEN + 16u)
+            return -1;
+        if (allow < V2_MAX_PACKET)
+            p->max_pt = (size_t)allow - p->hdr_len - V2_TAG_LEN;
+    }
+    v2_writer_init(&p->w, p->pt, p->max_pt);
+
+    if (c->state == CS_CLOSING) {
+        v2_put_close(&p->w, c->close_code, c->close_reason, c->close_reason_len);
+        return 0;
+    }
+
+    can_record = sent_room(c) == 0;
+
+    if (c->ack_pending && c->rx_pns.n) {
+        v2_range rg[TP_ACK_RANGES_SENT];
+        size_t nr = 0, save = p->w.len;
+        uint32_t i = c->rx_pns.n;
+        while (i > 0 && nr < TP_ACK_RANGES_SENT) {
+            i--;
+            rg[nr].largest = c->rx_pns.r[i].e - 1u;
+            rg[nr].smallest = c->rx_pns.r[i].s;
+            nr++;
+        }
+        v2_put_ack(&p->w, rg, nr, now - c->largest_rx_time);
+        if (p->w.err) { /* not enough room for every range: just the newest */
+            p->w.err = 0;
+            p->w.len = save;
+            v2_put_ack(&p->w, rg, 1, now - c->largest_rx_time);
+        }
+        if (!p->w.err)
+            p->has_ack = 1;
+        else {
+            p->w.err = 0;
+            p->w.len = save;
+        }
+    }
+    if (c->path_resp_pending)
+        v2_put_path(&p->w, V2_FRAME_PATH_RESPONSE, c->path_resp);
+    if (c->path_chal_pending)
+        v2_put_path(&p->w, V2_FRAME_PATH_CHALLENGE, c->path_chal);
+    if (c->time_resp_pending)
+        v2_put_time_response(&p->w, c->time_t1, c->time_t2, now);
+    if (can_record) {
+        int keepalive = now >= keepalive_due(c, now);
+        if (c->rtok_state == 1) {
+            v2_put_resume_token(&p->w, c->rtok, c->rtok_len);
+            p->has_token = 1;
+            p->ack_eliciting = 1;
+        }
+        if (c->initiator && (now >= c->time_next_req || keepalive)) {
+            v2_put_time_request(&p->w, now);
+            p->ack_eliciting = 1;
+            p->has_time_req = 1;
+        }
+        if (c->path_resp_pending || c->path_chal_pending)
+            p->ack_eliciting = 1;
+        /* A responder's keepalive only has to exist: any packet will do. */
+        if (!p->ack_eliciting &&
+            (c->ping_pending || c->probe_pending || (keepalive && (c->initiator || p->w.len == 0)))) {
+            v2_put_ping(&p->w);
+            p->ack_eliciting = 1;
+        }
+        p->data_allowed = cc_can_send(&c->cc, now, c->bytes_in_flight);
+    }
+    if (p->w.err) { /* control frames never exceed the smallest allowed packet */
+        p->w.err = 0;
+        p->w.len = 0;
+        return -1;
+    }
+
+    if (p->data_allowed && stream_has_data(c)) {
+        size_t reserve = c->nlive ? 600u : 0u, budget;
+        room = p->w.cap - p->w.len;
+        if (room > reserve + 16u) {
+            uint64_t off, end;
+            size_t len;
+            budget = room - reserve - 12u; /* type + offset varint (8) + length varint (2) + 1 */
+            if (c->sretx.n) {
+                off = c->sretx.r[0].s;
+                end = c->sretx.r[0].e;
+            } else {
+                off = c->snext;
+                end = min64(c->sbase + c->slen, c->sbase + TP_STREAM_WINDOW);
+            }
+            len = end - off < budget ? (size_t)(end - off) : budget;
+            if (len > 0) {
+                v2_put_stream(&p->w, off, c->sbuf + c->shead + (size_t)(off - c->sbase), len);
+                if (c->sretx.n)
+                    rset_remove(&c->sretx, off, off + len);
+                else
+                    c->snext = off + len;
+                p->has_stream = 1;
+                p->stream_off = off;
+                p->stream_len = len;
+                p->has_data = 1;
+                p->ack_eliciting = 1;
+            }
+        }
+    }
+    if (p->w.len == 0 && !p->data_allowed)
+        return -1;
+    return 0;
+}
+
+size_t tp_packet_room(const tp_packet *p)
+{
+    if (!p->data_allowed || p->w.err)
+        return 0;
+    return p->w.cap - p->w.len;
+}
+
+int tp_packet_add_datagram(tp_packet *p, uint8_t type, const void *body, size_t len, uint64_t cookie)
+{
+    tp_conn *c = p->c;
+    if (!p->data_allowed || v2_datagram_overhead(len) + len > tp_packet_room(p) || p->dg_count >= 0xFFFFu)
+        return -1;
+    if (p->dg_count == 0)
+        p->dg_first = c->dg_next;
+    if (dgrec_push(c, p, cookie) != 0)
+        return -1;
+    v2_put_datagram(&p->w, type, body, len);
+    p->dg_count++;
+    p->has_data = 1;
+    p->ack_eliciting = 1;
+    return 0;
+}
+
+/* Add queued datagrams, most important first, while they fit. */
+static void add_queued(tp_packet *p)
+{
+    tp_conn *c = p->c;
+    while (c->nlive > 0 && p->data_allowed) {
+        size_t i, best = (size_t)-1, room = tp_packet_room(p);
+        for (i = 0; i < c->ndgq; i++) {
+            const tp_dgq *d = &c->dgq[i];
+            if (d->dropped || v2_datagram_overhead(d->len) + d->len > room)
+                continue;
+            if (best == (size_t)-1 || d->prio < c->dgq[best].prio ||
+                (d->prio == c->dgq[best].prio && d->enq < c->dgq[best].enq))
+                best = i;
+        }
+        if (best == (size_t)-1)
+            return;
+        {
+            tp_dgq d = c->dgq[best];
+            if (tp_packet_add_datagram(p, d.type, d.data, d.len, d.cookie) != 0)
+                return;
+            free(d.data);
+            c->dgq_bytes -= d.len;
+            c->nlive--;
+            memmove(c->dgq + best, c->dgq + best + 1, (c->ndgq - best - 1u) * sizeof *c->dgq);
+            c->ndgq--;
+        }
+    }
+}
+
+size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to)
+{
+    tp_conn *c = p->c;
+    size_t size, room_left;
+    if (c->state == CS_ESTABLISHED)
+        add_queued(p);
+    if (p->w.len == 0 || p->w.err || cap < p->hdr_len + p->w.len + V2_TAG_LEN) {
+        ep_update(c);
+        return 0;
+    }
+    size = p->hdr_len + p->w.len + V2_TAG_LEN;
+    memcpy(out, p->hdr, p->hdr_len);
+    aead_seal(c->tx_key, p->pn, p->hdr, p->hdr_len, p->pt, p->w.len, out + p->hdr_len, out + p->hdr_len + p->w.len);
+    room_left = p->w.cap - p->w.len;
+
+    if (p->ack_eliciting) {
+        tp_sent *s;
+        (void)sent_room(c); /* checked in begin; may still fail on OOM */
+        if (c->sent_n < c->sent_cap) {
+            s = sent_at(c, c->sent_n);
+            c->sent_n++;
+            memset(s, 0, sizeof *s);
+            s->pn = p->pn;
+            s->flags = (uint8_t)(SF_USED | SF_ELICITING | (p->has_data ? SF_DATA : 0u) |
+                                 (p->has_token ? SF_TOKEN : 0u) | (p->has_stream ? SF_STREAM : 0u));
+            s->stream_off = p->stream_off;
+            s->stream_len = (uint32_t)p->stream_len;
+            s->dg_first = p->dg_first;
+            s->dg_count = (uint16_t)p->dg_count;
+            cc_on_sent(&c->cc, p->now, (uint32_t)size, p->has_data, c->bytes_in_flight, &s->cc);
+            c->bytes_in_flight += size;
+            c->eliciting_in_flight++;
+            c->last_eliciting_sent = p->now;
+        }
+    } else {
+        tp_cc_pkt dummy;
+        cc_on_sent(&c->cc, p->now, (uint32_t)size, 0, c->bytes_in_flight, &dummy);
+    }
+    if (p->data_allowed && room_left > 200u && !stream_has_data(c) && c->nlive == 0)
+        cc_app_limited(&c->cc, c->bytes_in_flight);
+    if (p->has_ack) {
+        c->ack_pending = c->ack_immediate = 0;
+        c->unacked_eliciting = 0;
+    }
+    if (c->state == CS_CLOSING)
+        c->close_send = 0;
+    c->path_resp_pending = 0;
+    if (c->path_chal_pending) {
+        c->path_chal_pending = 0;
+        c->path_resend = p->now + conn_pto(c);
+    }
+    c->time_resp_pending = 0;
+    if (p->has_time_req) {
+        c->time_reqs++;
+        c->time_next_req = p->now + (c->time_reqs < TIME_BURST ? TIME_BURST_US : c->ep->cfg.time_sync_interval_us);
+    }
+    if (p->ack_eliciting) {
+        c->ping_pending = 0;
+        c->probe_pending = 0;
+    }
+    if (p->has_token && c->rtok_state == 1)
+        c->rtok_state = 2;
+    if (c->path_validating)
+        c->path_tx += size;
+    if (c->initiator && p->now > c->last_rx + c->ep->cfg.keepalive_us)
+        c->last_probe = p->now;
+    c->next_pn++;
+    c->last_tx = p->now;
+    c->st_sent++;
+    c->st_bytes_sent += size;
+    c->ep->st.tx_packets++;
+    c->ep->st.tx_bytes += size;
+    *to = c->addr;
+    ep_update(c);
+    return size;
+}
+
+uint64_t tp_conn_data_ready_at(tp_conn *c, uint64_t now)
+{
+    if (c == NULL || !alive(c))
+        return UINT64_MAX;
+    return cc_ready_at(&c->cc, now, c->bytes_in_flight);
+}
+
+/* ---- scheduling ----------------------------------------------------------------------------- */
+
+/* Sending to an unvalidated address has used up its 3x allowance. */
+static int amp_blocked(const tp_conn *c)
+{
+    return c->path_validating && 3u * c->path_rx < c->path_tx + 64u;
+}
+
+static int control_pending(const tp_conn *c)
+{
+    if (amp_blocked(c))
+        return 0;
+    return c->path_resp_pending || c->path_chal_pending || c->rtok_state == 1 || c->time_resp_pending ||
+           c->ping_pending || c->probe_pending;
+}
+
+int conn_wants_send(tp_conn *c, uint64_t now)
+{
+    switch (c->state) {
+    case CS_CLOSING:
+        return c->close_send;
+    case CS_CLIENT_INITIAL:
+        return c->hs_send_now || now >= c->hs_next_send;
+    case CS_SERVER_HANDSHAKE:
+        return c->hs_send_now;
+    case CS_ESTABLISHED:
+        if (amp_blocked(c))
+            return 0;
+        if (c->ack_pending && (c->ack_immediate || now >= c->ack_deadline))
+            return 1;
+        if (control_pending(c))
+            return 1;
+        if (c->initiator && now >= c->time_next_req)
+            return 1;
+        if (now >= keepalive_due(c, now))
+            return 1;
+        if ((stream_has_data(c) || c->nlive) && cc_can_send(&c->cc, now, c->bytes_in_flight))
+            return 1;
+        return 0;
+    default:
+        return 0;
+    }
+}
+
+uint64_t conn_deadline(tp_conn *c, uint64_t now)
+{
+    const tp_config *cfg = &c->ep->cfg;
+    uint64_t d = UINT64_MAX;
+    switch (c->state) {
+    case CS_CLOSING:
+    case CS_DRAINING:
+        return c->state == CS_CLOSING && c->close_send ? now : c->drain_until;
+    case CS_CLIENT_INITIAL:
+        if (c->hs_send_now)
+            return now;
+        return min64(c->hs_next_send, c->last_rx + cfg->failover_us);
+    case CS_SERVER_HANDSHAKE:
+        if (c->hs_send_now)
+            return now;
+        return c->created + cfg->handshake_timeout_us;
+    case CS_ESTABLISHED:
+        break;
+    default:
+        return UINT64_MAX;
+    }
+    if (amp_blocked(c)) /* nothing can go out until the new path sends more or validation ends */
+        return min64(c->path_deadline, c->last_rx + (c->initiator ? cfg->failover_us : cfg->idle_timeout_us));
+    if (c->ack_pending)
+        d = min64(d, c->ack_immediate ? now : c->ack_deadline);
+    if (control_pending(c))
+        d = now;
+    if (c->loss_time)
+        d = min64(d, c->loss_time);
+    if (c->eliciting_in_flight)
+        d = min64(d, c->last_eliciting_sent + (conn_pto(c) << min64(c->pto_count, PTO_MAX_SHIFT)));
+    d = min64(d, keepalive_due(c, now));
+    d = min64(d, c->last_rx + (c->initiator ? cfg->failover_us : cfg->idle_timeout_us));
+    if (c->initiator)
+        d = min64(d, c->time_next_req);
+    if (c->nlive) {
+        size_t i;
+        for (i = 0; i < c->ndgq; i++)
+            if (!c->dgq[i].dropped)
+                d = min64(d, c->dgq[i].enq + cfg->dgram_max_age_us);
+    }
+    if (c->nlive || stream_has_data(c))
+        d = min64(d, cc_ready_at(&c->cc, now, c->bytes_in_flight));
+    if (c->path_validating)
+        d = min64(d, min64(c->path_deadline, c->path_chal_pending ? now : c->path_resend));
+    if (c->ndgq > c->nlive)
+        d = now; /* dropped datagrams to report */
+    return d;
+}
+
+void conn_on_timer(tp_conn *c, uint64_t now)
+{
+    const tp_config *cfg = &c->ep->cfg;
+    switch (c->state) {
+    case CS_CLOSING:
+    case CS_DRAINING:
+        if (now >= c->drain_until)
+            ep_kill(c);
+        return;
+    case CS_CLIENT_INITIAL:
+        if (now >= c->last_rx + cfg->failover_us)
+            ep_client_failover(c, now);
+        return;
+    case CS_SERVER_HANDSHAKE:
+        if (now >= c->created + cfg->handshake_timeout_us)
+            conn_close_local(c, now, TP_CLOSE_HANDSHAKE_TIMEOUT, "handshake timeout", 17);
+        return;
+    case CS_ESTABLISHED:
+        break;
+    default:
+        return;
+    }
+    dgq_flush_dropped(c);
+    if (!alive(c))
+        return;
+    if (now >= c->last_rx + (c->initiator ? cfg->failover_us : cfg->idle_timeout_us)) {
+        if (c->initiator)
+            ep_client_failover(c, now);
+        else
+            conn_close_local(c, now, TP_CLOSE_IDLE, "idle timeout", 12);
+        return;
+    }
+    if (c->loss_time && now >= c->loss_time)
+        detect_lost(c, now);
+    if (!alive(c))
+        return;
+    if (c->eliciting_in_flight &&
+        now >= c->last_eliciting_sent + (conn_pto(c) << min64(c->pto_count, PTO_MAX_SHIFT))) {
+        if (c->pto_count < 16u)
+            c->pto_count++;
+        c->probe_pending = 1;
+        c->last_eliciting_sent = now; /* re-arm from the probe */
+    }
+    if (c->nlive) {
+        size_t i;
+        for (i = 0; i < c->ndgq; i++)
+            if (!c->dgq[i].dropped && c->dgq[i].enq + cfg->dgram_max_age_us <= now)
+                dgq_mark_dropped(c, i);
+        dgq_flush_dropped(c);
+        if (!alive(c))
+            return;
+    }
+    if (c->path_validating) {
+        if (now >= c->path_deadline) {
+            c->addr = c->path_old;
+            c->path_validating = 0;
+            c->path_chal_pending = 0;
+        } else if (!c->path_chal_pending && now >= c->path_resend) {
+            c->path_chal_pending = 1;
+        }
+    }
+}
+
+size_t conn_produce(tp_conn *c, uint64_t now, uint8_t *out, size_t cap, tp_addr *to)
+{
+    tp_packet p;
+    switch (c->state) {
+    case CS_CLIENT_INITIAL:
+        if (c->hs_send_now || now >= c->hs_next_send) {
+            size_t n = ep_client_initial(c, now, out, cap);
+            c->hs_send_now = 0;
+            c->hs_next_send = now + HS_RETRANSMIT_US;
+            if (n) {
+                *to = c->addr;
+                c->last_tx = now;
+            }
+            return n;
+        }
+        return 0;
+    case CS_SERVER_HANDSHAKE:
+        if (c->hs_send_now && c->hs_blob != NULL && cap >= c->hs_blob_len) {
+            c->hs_send_now = 0;
+            memcpy(out, c->hs_blob, c->hs_blob_len);
+            *to = c->addr;
+            c->last_tx = now;
+            return c->hs_blob_len;
+        }
+        c->hs_send_now = 0;
+        return 0;
+    case CS_ESTABLISHED:
+        dgq_flush_dropped(c);
+        if (!alive(c))
+            return 0;
+        /* fall through */
+    case CS_CLOSING:
+        if (tp_conn_packet_begin(c, now, &p) != 0)
+            return 0;
+        return tp_conn_packet_finish(&p, out, cap, to);
+    default:
+        return 0;
+    }
+}
+
+/* ---- accessors -------------------------------------------------------------------------- */
+
+void tp_conn_set_user(tp_conn *c, void *user)
+{
+    if (c != NULL)
+        c->user = user;
+}
+
+void *tp_conn_user(const tp_conn *c) { return c ? c->user : NULL; }
+
+int tp_conn_established(const tp_conn *c) { return c != NULL && c->state == CS_ESTABLISHED; }
+
+int tp_conn_set_resume_token(tp_conn *c, const void *token, size_t len)
+{
+    if (c == NULL || !alive(c) || c->initiator || len == 0 || len > TP_MAX_RESUME)
+        return -1;
+    memcpy(c->rtok, token, len);
+    c->rtok_len = len;
+    c->rtok_state = 1;
+    ep_ready(c);
+    return 0;
+}
+
+void tp_conn_get_stats(const tp_conn *c, tp_conn_stats *st)
+{
+    memset(st, 0, sizeof *st);
+    if (c == NULL)
+        return;
+    st->srtt_us = c->srtt;
+    st->rttvar_us = c->rttvar;
+    st->min_rtt_us = c->min_rtt == UINT64_MAX ? 0 : c->min_rtt;
+    st->latest_rtt_us = c->latest_rtt;
+    st->cwnd = c->cc.cwnd;
+    st->pacing_rate = c->cc.pacing_rate;
+    st->btl_bw = c->cc.btl_bw;
+    st->bytes_in_flight = c->bytes_in_flight;
+    st->packets_sent = c->st_sent;
+    st->packets_received = c->st_recv;
+    st->packets_lost = c->st_lost;
+    st->bytes_sent = c->st_bytes_sent;
+    st->bytes_received = c->st_bytes_recv;
+    st->dgrams_dropped = c->st_dg_dropped;
+    st->time_offset_us = c->time_offset;
+    st->time_valid = c->time_valid;
+    st->addr = c->addr;
+    st->server_index = c->server_idx;
+}
