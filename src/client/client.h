@@ -89,7 +89,9 @@ typedef enum {
     V2C_EV_OFFLINE,      /* connection lost; code 1 if the core will reconnect and resume */
     V2C_EV_KILLED,       /* KILL from the server or a supervisor: text = reason, msg = the KILL; stopped */
     V2C_EV_FAILOVER,     /* the transport moved to servers[code] */
-    V2C_EV_DEVICE_REFUSED /* the server refused the device key; the core logs in with the secret next */
+    V2C_EV_DEVICE_REFUSED, /* the server refused the device key; the core logs in with the secret next */
+    V2C_EV_PEER          /* a peer link changed: session = the peer, code = V2_PATH_* (how we receive it);
+                            text: "ticket", "direct", "relayed", "closed" */
 } v2c_event_type;
 
 typedef struct {
@@ -143,6 +145,15 @@ typedef struct {
     void *random_ud;
     v2c_event_fn on_event;
     void *ud;
+    /* Peer to peer (docs/p2p.md). Needs the own endpoint (not a shared one)
+     * and a device key (device_secret above, or v2c_set_device): the core
+     * registers it in each session that logged in with a password or token
+     * once the user takes part. Nothing happens until the user chose
+     * (p2p_mode here, or v2c_p2p_set later). */
+    uint8_t p2p_mode;             /* V2_P2P_OFF (default) / V2_P2P_GROUP / V2_P2P_NEARBY */
+    const char *p2p_group;        /* group code for V2_P2P_GROUP (copied) */
+    uint64_t p2p_direct_timeout_us; /* give up on a direct path after this (5 s): relayed */
+    uint64_t p2p_retry_us;        /* then try direct again after this (30 s) */
 } v2c_config;
 
 void v2c_config_defaults(v2c_config *c);
@@ -208,10 +219,48 @@ void v2c_each(v2c *c, void (*fn)(void *ctx, v2c_aircraft *ac), void *ctx);
 /* What to show for ac at now (blended). -1 before its first state. */
 int v2c_pose(const v2c *c, const v2c_aircraft *ac, uint64_t now, v2_pose *out);
 
+/* ---- peer to peer ------------------------------------------------------------------- */
+
+/* What to show the user before they choose (the link core's first-run
+ * question): plain text, one paragraph per line. */
+const char *v2c_p2p_choice_text(void);
+/* The user's choice, changeable at any time: V2_P2P_OFF, V2_P2P_GROUP (with a
+ * group code shared by the members) or V2_P2P_NEARBY. Sent at once when
+ * online, and again after every login. 0, or -1 (invalid, or no device key). */
+int v2c_p2p_set(v2c *c, uint8_t mode, const char *group);
+uint8_t v2c_p2p_mode(const v2c *c);
+/* Block (on = 1) or unblock the account behind a session: the server never
+ * pairs the two accounts again. 0 or -1 (offline). */
+int v2c_block(v2c *c, uint64_t session, int on);
+/* The owner's local addresses to offer peers (v2c_attach finds the LAN
+ * address itself). At most 3 are kept. */
+int v2c_p2p_set_local(v2c *c, const tp_addr *addrs, size_t n);
+/* Whether a datagram from `from` may reach the own endpoint: a server, or
+ * the address of a ticketed peer (any port: peers behind NAT). Everything
+ * else is dropped before the transport sees it, so the client does not
+ * answer strangers. v2c_attach applies it. */
+int v2c_admit(const v2c *c, const tp_addr *from);
+
+typedef struct {
+    uint64_t ticket_id, session;
+    int path;                 /* V2_PATH_* */
+    int initiator;            /* this side starts the Noise handshake */
+    tp_addr addr;             /* the peer's address on the direct path */
+    uint64_t established_us;  /* time from the rendezvous to the direct path, 0 if none */
+    unsigned long long states_tx, states_rx, rejected, attempts;
+    v2_demand demand;         /* what this client owes that peer (its distance) */
+} v2c_peer_info;
+size_t v2c_peers(const v2c *c, v2c_peer_info *out, size_t cap);
+
 typedef struct {
     unsigned long long states_sent, states_resent, states_rx, records_rx, records_dropped;
     unsigned long long binds, unbinds, messages_rx, messages_tx, demands_rx;
     unsigned long long logins, resumes, reconnects;
+    /* peer to peer */
+    unsigned long long p2p_tickets, p2p_revoked, p2p_direct, p2p_relayed, p2p_states_tx, p2p_states_rx;
+    unsigned long long p2p_rejected;      /* datagrams from peers refused (another aircraft, a type the
+                                           * ticket does not allow, implausible) */
+    unsigned long long p2p_fresher;       /* P2P states newer than what the server path had shown */
 } v2c_stats;
 void v2c_get_stats(const v2c *c, v2c_stats *out);
 
