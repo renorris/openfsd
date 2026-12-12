@@ -208,6 +208,15 @@ tp_driver *tp_driver_new(loop *l, udp_sock sock, tp_endpoint *ep)
         free(d);
         return NULL;
     }
+    /* An AF_XDP path is a second descriptor; either being readable means
+     * udp_recv_batch has something. */
+    if (udp_xdp_fd(&sock) != SOCK_INVALID && loop_add(l, udp_xdp_fd(&sock), LOOP_READ, on_socket, d) != 0) {
+        log_error("transport: cannot watch the AF_XDP socket");
+        loop_remove(l, sock.fd);
+        free(d->grobuf);
+        free(d);
+        return NULL;
+    }
     return d;
 }
 
@@ -215,6 +224,8 @@ void tp_driver_free(tp_driver *d)
 {
     if (d == NULL)
         return;
+    if (udp_xdp_fd(&d->sock) != SOCK_INVALID)
+        loop_remove(d->l, udp_xdp_fd(&d->sock));
     loop_remove(d->l, d->sock.fd);
     udp_close(&d->sock);
     free(d->grobuf);

@@ -756,6 +756,39 @@ static void test_failover_loopback(void)
     loop_free(r.l);
 }
 
+/* Without the build flag, permission or a willing driver, udp_xdp_attach
+ * fails and leaves the socket on the kernel path, working. (The XDP path
+ * itself needs root and a spare interface: see docs/operations.md.) */
+static void test_xdp_fallback(void)
+{
+    udp_sock a, b;
+    udp_msg m;
+    uint8_t out[32], in[64];
+    long long until;
+    int got = 0;
+    T_CASE("udp_xdp_attach: unavailable leaves the kernel path");
+    T_EQ_INT(udp_open(&a, "127.0.0.1", 0, 0), 0);
+    T_EQ_INT(udp_open(&b, "127.0.0.1", 0, 0), 0);
+    T_ASSERT(udp_xdp_fd(&a) == SOCK_INVALID);
+    T_ASSERT(udp_xdp_attach(&a, "openfsd-no-such-if", 0, 0) != 0);
+    T_ASSERT(udp_xdp_fd(&a) == SOCK_INVALID);
+    T_ASSERT(!(a.feat & UDP_FEAT_XDP));
+    fill_dgram(out, sizeof out, 7);
+    m.buf = out;
+    m.len = sizeof out;
+    T_EQ_INT(udp_addr_parse(&m.addr, "127.0.0.1", udp_local_port(&b)), 0);
+    T_EQ_INT(udp_send_batch(&a, &m, 1), 1);
+    m.buf = in;
+    m.cap = sizeof in;
+    for (until = loop_now_ms() + 2000; got == 0 && loop_now_ms() < until;)
+        got = udp_recv_batch(&b, &m, 1);
+    T_EQ_INT(got, 1);
+    T_EQ_INT((long long)m.len, (long long)sizeof out);
+    T_ASSERT(memcmp(in, out, sizeof out) == 0);
+    udp_close(&a);
+    udp_close(&b);
+}
+
 void suite_udp(void)
 {
     T_CASE("sock_global_init");
@@ -767,4 +800,5 @@ void suite_udp(void)
     test_transport_loopback(0);
     test_transport_loopback(UDP_RECV_GRO);
     test_failover_loopback();
+    test_xdp_fallback();
 }

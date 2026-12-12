@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "net/udp_xdp.h"
 
 #ifdef _WIN32
 #include <ws2tcpip.h>
@@ -169,6 +170,7 @@ int udp_open(udp_sock *u, const char *host, uint16_t port, unsigned flags)
     u->fd = SOCK_INVALID;
     u->v6 = 0;
     u->feat = 0;
+    u->xdp = NULL;
     if (udp_addr_parse(&a, host, port) != 0) {
         log_error("udp: bad bind address %s", host);
         return -1;
@@ -241,6 +243,7 @@ int udp_open(udp_sock *u, const char *host, uint16_t port, unsigned flags)
 
 void udp_close(udp_sock *u)
 {
+    udp_xdp_detach(u);
     if (u->fd != SOCK_INVALID)
         sock_close(u->fd);
     u->fd = SOCK_INVALID;
@@ -358,7 +361,28 @@ static size_t gro_seg(struct msghdr *h)
     return 0;
 }
 
+static int kernel_recv_batch(udp_sock *u, udp_msg *m, int n);
+
 int udp_recv_batch(udp_sock *u, udp_msg *m, int n)
+{
+    int got = 0, k;
+    if (n > UDP_BATCH)
+        n = UDP_BATCH;
+    if (n <= 0)
+        return 0;
+    if (u->xdp != NULL) {
+        int kernel_too = 1;
+        got = xdp_recv(u, m, n, &kernel_too);
+        if (got >= n || !kernel_too)
+            return got;
+    }
+    k = kernel_recv_batch(u, m + got, n - got);
+    if (k < 0)
+        return got > 0 ? got : -1;
+    return got + k;
+}
+
+static int kernel_recv_batch(udp_sock *u, udp_msg *m, int n)
 {
     struct mmsghdr mh[UDP_BATCH];
     struct iovec iov[UDP_BATCH];
@@ -431,7 +455,30 @@ static int gso_run(const udp_msg *m, int i, int n, int left)
     return k;
 }
 
+static int kernel_send_batch(udp_sock *u, const udp_msg *m, int n);
+
 int udp_send_batch(udp_sock *u, const udp_msg *m, int n)
+{
+    int done = 0;
+    if (u->xdp == NULL)
+        return kernel_send_batch(u, m, n);
+    while (done < n) {
+        int blocked = 0, k = xdp_send(u, m + done, n - done, &blocked);
+        done += k;
+        if (blocked)
+            return done;
+        if (done < n) {
+            /* m[done] needs the kernel path; send just that one, in order. */
+            k = kernel_send_batch(u, m + done, 1);
+            if (k <= 0)
+                return done;
+            done += k;
+        }
+    }
+    return done;
+}
+
+static int kernel_send_batch(udp_sock *u, const udp_msg *m, int n)
 {
     struct mmsghdr mh[UDP_BATCH];
     struct iovec iov[UDP_BATCH];
