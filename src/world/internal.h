@@ -58,6 +58,8 @@ struct world {
     uint32_t pass_now;
     world_scratch scratch[FJ_MAX_HELPERS + 1];
     world_stats st;
+    world_forward_fn fwd_hook;
+    void *fwd_ud;
 };
 
 long long world_clock_us(void);

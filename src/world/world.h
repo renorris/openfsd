@@ -66,6 +66,7 @@
 #define WE_HAS_STATE 0x08u
 #define WE_DYING 0x10u    /* removed; unbound everywhere at the next pass, then freed */
 #define WE_ATC_SEEN 0x20u /* inside some ATC scope at the last pass */
+#define WE_REMOTE 0x80u   /* its state comes from another edge (src/ctl): observed, never an observer */
 
 /* Bind information a receiver needs (HANDLE_BIND fields). */
 typedef struct {
@@ -109,6 +110,11 @@ typedef struct {
     v2_demand atc;         /* tightest scope that sees it (WE_ATC_SEEN) */
     uint32_t nearest_cm;   /* nearest observer at the last pass, UINT32_MAX none */
     uint32_t updates;      /* accepted states */
+    /* What other edges need of this entity (src/ctl, world_set_ext_demand):
+     * merged into its demand and kept as views like a local observer's. */
+    uint8_t ext_tier;      /* tightest tier, V2_TIER_NOBODY for none */
+    uint8_t ext_atc;       /* a scope elsewhere sees it: ext_atc_d applies */
+    v2_demand ext_atc_d;
     world_obs *obs;        /* WE_V2 only */
     void *user;            /* the owner's (v2srv session or FSD peer) */
     uint32_t dirty_next;   /* forward list link */
@@ -210,6 +216,18 @@ const v2_motion *world_find_state(const world *w, uint32_t slot, uint16_t seq);
 /* The state tier t's receivers should hold: the view, or the latest if the
  * tier has none yet. */
 const v2_motion *world_tier_state(const world *w, uint32_t slot, unsigned t);
+
+/* Demand other edges have for an entity (src/ctl): their tightest tier
+ * (V2_TIER_NOBODY: none) and the merged demand of their scopes that see it
+ * (NULL: none). The next pass merges it into the entity's demand, so the
+ * sender owes that precision, and keeps the views of those tiers. */
+void world_set_ext_demand(world *w, uint32_t slot, uint8_t tier, const v2_demand *atc);
+/* Called (loop thread) whenever views of an entity were updated, with the
+ * mask of tiers (bit t: views[t]): by world_forward, and by the pass when a
+ * tier's view starts. The edge data plane forwards those states to other
+ * edges (src/ctl). NULL: no hook. */
+typedef void (*world_forward_fn)(void *ud, uint32_t slot, unsigned tiers);
+void world_set_forward_hook(world *w, world_forward_fn fn, void *ud);
 
 /* Forwarding demand of tier t for this entity (tier A uses the entity's own
  * distance-based budget when its nearest observer is in tier A). */

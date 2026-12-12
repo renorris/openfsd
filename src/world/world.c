@@ -183,7 +183,8 @@ uint32_t world_add(world *w, uint64_t session, unsigned flags, const world_info 
         e->gen = gen;
     }
     e->session = session;
-    e->flags = (uint8_t)((flags & (WE_V2 | WE_FSD)) | WE_USED);
+    e->flags = (uint8_t)((flags & (WE_V2 | WE_FSD | WE_REMOTE)) | WE_USED);
+    e->ext_tier = V2_TIER_NOBODY;
     if (info)
         e->info = *info;
     e->info_gen = 1;
@@ -345,7 +346,7 @@ void world_forward_one(world *w, uint32_t slot, uint32_t now, uint64_t *forwards
 {
     world_ent *e = &w->e[slot];
     const v2_motion *in = &w->latest[slot];
-    unsigned t;
+    unsigned t, changed = 0;
     if (!(e->flags & WE_HAS_STATE) || (e->flags & WE_DYING))
         return;
     for (t = 0; t < WORLD_TIERS; t++) {
@@ -359,6 +360,7 @@ void world_forward_one(world *w, uint32_t slot, uint32_t now, uint64_t *forwards
             w->view_seq[k] = in->seq;
             e->view_have = (uint8_t)(e->view_have | bit);
             (*forwards)++;
+            changed |= bit;
             continue;
         }
         if (w->view_seq[k] == in->seq)
@@ -378,7 +380,27 @@ void world_forward_one(world *w, uint32_t slot, uint32_t now, uint64_t *forwards
         w->view_ms[k] = now;
         w->view_seq[k] = in->seq;
         (*forwards)++;
+        changed |= bit;
     }
+    if (changed && w->fwd_hook)
+        w->fwd_hook(w->fwd_ud, slot, changed);
+}
+
+void world_set_forward_hook(world *w, world_forward_fn fn, void *ud)
+{
+    w->fwd_hook = fn;
+    w->fwd_ud = ud;
+}
+
+void world_set_ext_demand(world *w, uint32_t slot, uint8_t tier, const v2_demand *atc)
+{
+    world_ent *e;
+    if (slot >= w->used || !((e = &w->e[slot])->flags & WE_USED))
+        return;
+    e->ext_tier = tier <= V2_TIER_E ? tier : (uint8_t)V2_TIER_NOBODY;
+    e->ext_atc = atc != NULL;
+    if (atc)
+        e->ext_atc_d = *atc;
 }
 
 int world_list_reserve(world *w, uint32_t n)
