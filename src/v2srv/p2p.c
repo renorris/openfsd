@@ -1002,6 +1002,23 @@ static void on_ticket_request(v2s_sess *s, uint64_t peer)
         }
         return;
     }
+    if (o == NULL) {
+        /* A pilot on another edge: the core issues (when its edge asks too). */
+        uint32_t d;
+        t = find_with(s, peer);
+        if (t != NULL) {
+            v2_msg m;
+            if (ticket_msg(v, t, &m) == 0)
+                (void)v2s_send(s, &m);
+            return;
+        }
+        if (v->cfg.p2p && v->cfg.hooks.p2p_want != NULL && standing_ok(s) && p->nt < peer_cap(v) &&
+            !has_blocked(p, cid_of(v, peer)) && dist_slot_cm(v, s->slot, slot_of(v, peer), &d) == 0 &&
+            d <= range_cm(v)) {
+            (void)want_remote(v, s, peer, 0);
+            return;
+        }
+    }
     if (o == NULL || !pair_ok_new(v, s, o)) {
         refuse(s, V2_EC_P2P_REFUSED, V2_MSG_PEER_TICKET_REQUEST); /* never says why */
         return;
