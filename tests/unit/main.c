@@ -1,5 +1,6 @@
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "harness.h"
 #include "suites.h"
@@ -19,9 +20,23 @@ void t_fail(const char *file, int line, const char *fmt, ...)
     fputc('\n', stderr);
 }
 
-int main(void)
+/* With arguments, run only the named suites: unit-tests v2_msg v2_fsdmap */
+static int wanted(int argc, char **argv, const char *name)
 {
-#define X(name) suite_##name();
+    int i;
+    if (argc < 2)
+        return 1;
+    for (i = 1; i < argc; i++)
+        if (strcmp(argv[i], name) == 0)
+            return 1;
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+#define X(name)                     \
+    if (wanted(argc, argv, #name))  \
+        suite_##name();
     TEST_SUITES
 #undef X
     printf("%d checks, %d failures\n", t_checks, t_failures);
