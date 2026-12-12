@@ -61,6 +61,7 @@ node_ip() { if is_remote "$1"; then echo "$REMOTE_IP"; else echo "$IP"; fi; }
 cport() { echo $((PORT0 + $1)); }
 hport() { echo $((PORT0 + 1000 + $1)); }
 fport() { echo $((PORT0 + 2000 + $1)); }
+vport() { echo $((PORT0 + 3000 + $1)); }
 ndir() { echo "$BASE/$CID/n$1"; }
 
 rsh() { "${SSH[@]}" "$REMOTE" "$@"; }
@@ -97,7 +98,10 @@ setup() {
 start() { # id [extra flags...]
     local n=$1
     shift
-    local web=(--fsd "$(node_ip "$n"):$(fport "$n")" --http "$(node_ip "$n"):$(hport "$n")")
+    # each node its own v2 port and key: by default they would share UDP 6810 and
+    # race to create openfsd-v2.key in the working directory
+    local web=(--fsd "$(node_ip "$n"):$(fport "$n")" --http "$(node_ip "$n"):$(hport "$n")"
+               --v2-listen "$(node_ip "$n"):$(vport "$n")" --v2-key "$(ndir "$n")/v2.key")
     local args=(--cluster-id "$CID" --node-id "$n" --peers "$PEERS" --cluster-dir "$(ndir "$n")" "${web[@]}" "$@")
     if is_remote "$n"; then
         PIDS[$n]=$(rsh "cd $REMOTE_DIR && (nohup ./openfsd ${args[*]} >> $(ndir "$n")/log 2>&1 < /dev/null & echo \$!)")
