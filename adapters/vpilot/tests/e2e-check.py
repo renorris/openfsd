@@ -54,9 +54,6 @@ def check(run):
     def ok(name, cond, detail=""):
         res.append((name, bool(cond), detail))
 
-    def info(name, detail):
-        res.append((name, None, detail))
-
     killed = [int(m.group(1)) for m in re.finditer(r"\[(\d{13})\] server killed", read(run / "e2e.log"))]
     restart = (killed[0], killed[0] + 90000) if killed else None  # down, back, and the minute after
 
@@ -104,8 +101,10 @@ def check(run):
     ok("positions match the flown track (before the server restart)", m >= 10 and d < 0.5 and al < 100,
        f"{m} compared, worst {d:.3f} nm / {al:.0f} ft")
     m, d, al = compare(around)
-    info("positions in the 90 s after the server restart (openfsd issue: may run up to 5 min ahead for about a minute)",
-         f"{m} compared, worst {d:.3f} nm / {al:.0f} ft")
+    # The outage is extrapolated (a turn in it shows as a small error), but never by minutes: a state
+    # stamped with a client's own clock instead of network time once ran 5 min ahead for a minute.
+    ok("positions near the flown track in the 90 s after the server restart (within 2 nm)",
+       d < 2.0 and al < 500, f"{m} compared, worst {d:.3f} nm / {al:.0f} ft")
     if later:
         m, d, al = compare(later)
         ok("positions match the flown track (from 90 s after the restart)", d < 0.5 and al < 100,

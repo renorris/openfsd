@@ -83,6 +83,14 @@ Network time is the server's clock as the transport's time sync estimates it
 `floor(server_us / 1000)` mod 2³². A client computes it from its own clock plus the estimated offset. It wraps every 2³² ms, about 49.7 days. Implementations order times only by
 `diff(a, b)`, never with `<`, so the wrap is harmless as long as compared times are less than 24.8 days apart.
 
+A client keeps its estimate across a failover, a resume or a reconnect, until the new connection's first sample
+replaces it. Its own clock is never network time.
+
+Here is what happens when a client falls back to its own clock. A state is then stamped with a time days in the
+past. Every receiver runs that state to the horizon, so a moving aircraft shows 5 minutes ahead along its track.
+The validator then takes the sender's corrected states for jumps, until enough time has passed to explain the
+distance: about a minute.
+
 - `t0` is the time of the simulator frame the state describes. It is not the time the state was sent.
 - A receiver evaluates `model(now)` at its own network time `now`. If `now` is before `t0`, it shows the state at
   `t0`.

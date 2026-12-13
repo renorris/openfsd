@@ -257,10 +257,15 @@ int v2c_pose(const v2c *c, const v2c_aircraft *a, uint64_t now, v2_pose *out)
 
 /* ---- time --------------------------------------------------------------------------- */
 
+/* The newest estimate, whichever connection made it (TP_EV_TIME_SAMPLE keeps
+ * offset_us at the current connection's). A new connection (reconnect,
+ * resume, failover) starts without a sample, and until its first one our own
+ * clock is no stand-in: network time is the server's Unix-anchored clock, days
+ * from ours, and a state stamped with ours (or a model evaluated at it) is
+ * minutes or days off. The estimate holds across connections because every
+ * server of a network anchors network time the same way. */
 uint32_t v2c_network_ms(const v2c *c, uint64_t now)
 {
-    if (c->conn != NULL && c->state != C_STOPPED)
-        return (uint32_t)(tp_conn_network_time(c->conn, now) / 1000u);
     return (uint32_t)((uint64_t)((int64_t)now + c->offset_us) / 1000u);
 }
 

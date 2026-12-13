@@ -235,7 +235,9 @@ int v2c_secret_equal(const v2c *c, const char *secret, size_t n);
 /* Use (or stop using) a device key from now on; the same rules as the
  * config fields. secret may be NULL (none). */
 void v2c_set_device(v2c *c, const uint8_t *secret, const char *name, int login, int reg);
-/* Network time in ms at now (the server's clock once synchronized). */
+/* Network time in ms at now: the server's clock once synchronized, and the
+ * newest estimate across reconnects, resumes and failovers (our own clock only
+ * before the first time sample ever; v2c_time_valid says when there was one). */
 uint32_t v2c_network_ms(const v2c *c, uint64_t now);
 int v2c_time_valid(const v2c *c);
 

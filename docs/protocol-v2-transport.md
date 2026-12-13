@@ -360,6 +360,15 @@ openfsd clients send a burst of 8 requests 250 ms apart after the handshake, the
 in a packet of its own. On a simulated path with 40 ms delay and 0–30 ms jitter each way the
 estimate is within 5 ms of the truth.
 
+A failover or a new connection (a reconnect with a resume token) starts without samples. Until its
+first sample, the client keeps the estimate it already has: the servers of a network agree on network
+time, so the old estimate is still good to a few milliseconds. The client's own clock is not a fallback,
+because it can be days from network time. Only before a client's very first sample does it have
+nothing better.
+
+A motion state stamped with the client's own clock looks days old. Every model then runs it to its
+5-minute horizon ([motion](protocol-v2-motion.md#time)).
+
 ```
 frame-time-response   06 bb 9a ca 7b c0 00 00 01 2a 05 f2 00 c0 00 00 01 2a 05 f2 96
                       t1 = 1000000123, t2 = 5000000000, t3 = 5000000150

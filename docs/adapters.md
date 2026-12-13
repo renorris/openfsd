@@ -152,7 +152,8 @@ vPilot needs a simulator to go online. The tests use a **synthetic simulator** i
 `tests/e2e-check.py RUN_DIR` evaluates a run:
 
 - vPilot is online, with no TCP on port 6809 anywhere and only UDP from vPilot's process.
-- The others see its flight where the synthetic simulator flew it, moving smoothly.
+- The others see its flight where the synthetic simulator flew it, moving smoothly, also in the
+  minute after the server restart (within 2 nm while the outage is extrapolated, then 0.5 nm).
 - Traffic appears in vPilot.
 - Text goes both ways, private and on frequency.
 - The prefiled plan reaches the controller, and the amendment is stored.
@@ -162,12 +163,6 @@ vPilot needs a simulator to go online. The tests use a **synthetic simulator** i
 
 The install directory is hashed before and after; it must not change. An unknown build (a copy of
 `vPilot.exe` with one byte changed) must be refused with exit code 3.
-
-The checker reports one open issue as information rather than as a failure, because it lies outside
-the adapter and also affects plain `openfsd link`. After a server restart (with resume), the others
-may see a moving aircraft up to 5 minutes ahead along its track for about a minute, and then where
-it is again. A unit-test reproduction needs a server with Unix-epoch network time (`net_epoch`), a
-moving sender and a restart.
 
 ### Limitations
 
