@@ -47,7 +47,21 @@ typedef struct {
     uint64_t dg_at[DG_MAX]; /* when the report arrived (sim time) */
     int refuse;
     const char *issue_token;
+    /* key log (tp_config.keylog) */
+    int keylogs;
+    uint64_t kl_cid[4];
+    uint8_t kl_key[4][32];
 } app;
+
+static void keylog_cb(void *ud, uint64_t dcid, const uint8_t key[32])
+{
+    app *a = ud;
+    if (a->keylogs < 4) {
+        a->kl_cid[a->keylogs] = dcid;
+        memcpy(a->kl_key[a->keylogs], key, 32);
+    }
+    a->keylogs++;
+}
 
 static void check_message(app *a, const uint8_t *p, size_t n)
 {
@@ -328,6 +342,38 @@ static void test_handshake_basic(void)
     T_EQ_INT(st.half_open, 0);
     /* INITIAL, RETRY, INITIAL, HANDSHAKE, first short packet: 2.5 round trips */
     T_ASSERT(p.sa.established_at - 1000000000ull <= 110 * MS);
+    pair_free(&p);
+}
+
+/* Each side reports, per destination CID, the key that protects packets sent
+ * to it: the client's send key under the server's CID is the server's receive
+ * key there, and the other way round. */
+static void test_keylog(void)
+{
+    pair p;
+    sim_link l;
+    int i;
+    T_CASE("handshake: key log reports matching keys per destination CID");
+    pair_init(&p, 7);
+    p.scfg.keylog = p.ccfg.keylog = keylog_cb;
+    pair_start(&p, 0);
+    memset(&l, 0, sizeof l);
+    l.delay_us = 10 * MS;
+    set_links(&p, &l, &l);
+    pair_connect(&p);
+    T_EQ_INT(sim_run(&p.s, p.s.now + 5 * SEC, both_up, &p), 1);
+    T_EQ_INT(p.ca.keylogs, 2);
+    T_EQ_INT(p.sa.keylogs, 2);
+    /* client: [0] its own CID + receive key, [1] the server's CID + send key;
+     * server: [0] its own CID + receive key, [1] the client's CID + send key */
+    T_ASSERT(p.ca.kl_cid[0] != 0 && p.sa.kl_cid[0] != 0 && p.ca.kl_cid[0] != p.sa.kl_cid[0]);
+    T_ASSERT(p.ca.kl_cid[1] == p.sa.kl_cid[0]);
+    T_ASSERT(p.sa.kl_cid[1] == p.ca.kl_cid[0]);
+    T_ASSERT(memcmp(p.ca.kl_key[1], p.sa.kl_key[0], 32) == 0);
+    T_ASSERT(memcmp(p.sa.kl_key[1], p.ca.kl_key[0], 32) == 0);
+    for (i = 0; i < 32 && p.ca.kl_key[0][i] == p.ca.kl_key[1][i]; i++)
+        ;
+    T_ASSERT(i < 32); /* one key per direction */
     pair_free(&p);
 }
 
@@ -2215,6 +2261,7 @@ void suite_transport(void)
     test_rset();
     test_crypto_api();
     test_handshake_basic();
+    test_keylog();
     test_handshake_loss();
     test_handshake_offload();
     test_handshake_flood();

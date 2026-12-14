@@ -175,7 +175,14 @@ typedef struct {
      * (rx_admit_refused); the client retries with backoff. For cheap limits
      * by address, e.g. sessions per address. */
     int (*admit)(void *ud, const tp_addr *from);
-    void *ud;                     /* passed to on_event, on_accept and admit */
+    /* Optional, for debugging only: told each connection's packet keys once
+     * they are derived, as "packets whose destination CID is dcid are
+     * protected with key" (twice: our CID with our receive key, the peer's
+     * CID with our send key), so a key log can decrypt a capture
+     * (OPENFSD_KEYLOG, tools/wireshark/). Whoever reads the keys can read and
+     * forge the connection's traffic. NULL: never called. */
+    void (*keylog)(void *ud, uint64_t dcid, const uint8_t key[32]);
+    void *ud;                     /* passed to on_event, on_accept, admit and keylog */
 } tp_config;
 
 void tp_config_default(tp_config *c);

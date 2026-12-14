@@ -781,6 +781,43 @@ static void own_event(void *ud, const tp_event *ev)
 
 /* ---- lifecycle -------------------------------------------------------------------- */
 
+
+/* OPENFSD_KEYLOG=<file>: append "OPENFSD_V2 <dcid> <key>" (hex) for every
+ * connection this client makes, so a packet capture of it can be decrypted
+ * (tools/wireshark/openfsd.lua). For debugging only: whoever reads the file
+ * can read and forge those sessions' traffic, so keep it private and delete
+ * it afterwards. Turned on when the client is created. */
+static void v2c_keylog(void *ud, uint64_t dcid, const uint8_t key[32])
+{
+    static const char hx[] = "0123456789abcdef";
+    const char *path = getenv("OPENFSD_KEYLOG");
+    char line[11 + 16 + 1 + 64 + 2];
+    size_t n = 0, i;
+    FILE *f;
+    (void)ud;
+    if (path == NULL || path[0] == '\0')
+        return;
+    memcpy(line, "OPENFSD_V2 ", 11);
+    n = 11;
+    for (i = 0; i < 16; i++)
+        line[n++] = hx[(dcid >> (60 - 4 * i)) & 0xf];
+    line[n++] = ' ';
+    for (i = 0; i < 32; i++) {
+        line[n++] = hx[key[i] >> 4];
+        line[n++] = hx[key[i] & 0xf];
+    }
+    line[n++] = '\n';
+    f = fopen(path, "a");
+    if (f == NULL) {
+        log_warn("OPENFSD_KEYLOG: cannot open %s", path);
+        return;
+    }
+    if (fwrite(line, 1, n, f) != n)
+        log_warn("OPENFSD_KEYLOG: cannot write %s", path);
+    fclose(f);
+    crypto_wipe_mem(line, sizeof line);
+}
+
 v2c *v2c_new(const v2c_config *cfg, uint64_t now)
 {
     v2c *c = calloc(1, sizeof *c);
@@ -843,6 +880,13 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
         tc.ud = c;
         tc.random = cfg->random;
         tc.random_ud = cfg->random_ud;
+        {
+            const char *kl = getenv("OPENFSD_KEYLOG");
+            if (kl != NULL && kl[0] != '\0') {
+                tc.keylog = v2c_keylog;
+                log_warn("OPENFSD_KEYLOG is set: writing this client's session keys to %s", kl);
+            }
+        }
         c->ep = tp_endpoint_new(&tc, now);
         c->own_ep = 1;
         if (c->ep == NULL) {

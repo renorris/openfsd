@@ -743,6 +743,16 @@ tp_conn *tp_endpoint_connect(tp_endpoint *ep, uint64_t now, const tp_peer *serve
     return c;
 }
 
+/* Report the connection's packet keys to the key log, if one is configured. */
+static void conn_keylog(tp_conn *c)
+{
+    tp_endpoint *ep = c->ep;
+    if (ep->cfg.keylog == NULL)
+        return;
+    ep->cfg.keylog(ep->cfg.ud, c->local_cid, c->rx_key);
+    ep->cfg.keylog(ep->cfg.ud, c->remote_cid, c->tx_key);
+}
+
 static void client_handshake(tp_conn *c, uint64_t now, const v2_header *h)
 {
     tp_endpoint *ep = c->ep;
@@ -766,6 +776,7 @@ static void client_handshake(tp_conn *c, uint64_t now, const v2_header *h)
     c->hs_blob_len = 0;
     c->remote_cid = load_be64(pl);
     memcpy(c->remote_static, c->servers[c->server_idx].pub, 32);
+    conn_keylog(c);
     c->state = CS_ESTABLISHED;
     c->hs_rto = 0; /* a later failover starts its handshake at the fast rate */
     c->last_rx = now;
@@ -940,6 +951,7 @@ static void server_finish(tp_endpoint *ep, uint64_t now, tp_conn *c, tp_hs_job *
     c->hs_blob_len = n;
     c->hs_send_now = 1;
     c->state = CS_SERVER_HANDSHAKE;
+    conn_keylog(c);
     ep_update(c);
 }
 
