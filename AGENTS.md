@@ -47,6 +47,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` and `v2srv/` internals (use `fsd/control.h` and `v2srv/v2srv.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
 | `tools/` | build-time host tools (`embed.c`), `legacy-export.sh` for `openfsd migrate`, `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract) | libc only; `motion-replay.c` also `core/` and `v2/` |
+| `tools/wireshark/` | `openfsd.lua`, a Wireshark dissector for v2 that decrypts with an `OPENFSD_KEYLOG` key log; its message catalog is generated from `tests/fixtures/v2/gen.py` by `gen_catalog.py` (run it after a catalog change; `--check` must pass) | Lua (Wireshark 4.6+), python3 |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `third_party/monocypher/` | vendored Monocypher 4.0.3 + its Ed25519 option (see its README); own flags, no `-Werror` | — |
 | `third_party/glfw/`, `third_party/nuklear/` | vendored GLFW 3.4 and Nuklear 4.13.4 for the GUI client only (see their READMEs); own flags, no `-Werror` | — |
