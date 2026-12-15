@@ -83,6 +83,11 @@ static void usage(FILE *out)
           "  --flight-plan-relink D  a stored flight plan is attached again when its account connects\n"
           "                    with its callsign within D of its last use: 90m, 24h, 2d (default 24h,\n"
           "                    at least 1m; env OPENFSD_FLIGHT_PLAN_RELINK)\n"
+          "  --demo-pilots N   demo traffic: N simulated aircraft (1..1000) the server flies itself,\n"
+          "                    seen by every client and the web view (default 0 = none; env\n"
+          "                    OPENFSD_DEMO_PILOTS). All-in-one only\n"
+          "  --demo-center LAT,LON  where they fly (default 50.03,8.57; latitude within 80;\n"
+          "                    env OPENFSD_DEMO_CENTER)\n"
           ,
           out);
     fputs("  --fsd-legacy ADDR plaintext FSD listen address, off to disable (default\n"
@@ -554,6 +559,27 @@ static int bootstrap_admin(store *d)
 
 #define DRAIN_TEXT "Server shutting down. Please reconnect in a minute."
 
+/* --demo-pilots N and --demo-center LAT,LON (either may be empty). 0, or
+ * -1 (logged). */
+static int parse_demo(const char *n, const char *at, int *pilots, double *lat, double *lon)
+{
+    const char *comma;
+    if (n[0] && slice_to_int(slice_cstr(n), 0, (int)V2SRV_DEMO_MAX, pilots) != 0) {
+        log_error("bad --demo-pilots: %s (0..%u)", n, V2SRV_DEMO_MAX);
+        return -1;
+    }
+    if (!at[0])
+        return 0;
+    comma = strchr(at, ',');
+    if (comma == NULL || slice_to_double(slice_make(at, (size_t)(comma - at)), lat) != 0 ||
+        slice_to_double(slice_cstr(comma + 1), lon) != 0 || !(*lat >= -80.0 && *lat <= 80.0) ||
+        !(*lon >= -180.0 && *lon <= 180.0)) {
+        log_error("bad --demo-center: %s (LAT,LON in degrees, latitude within 80)", at);
+        return -1;
+    }
+    return 0;
+}
+
 static int server_main(int argc, char **argv)
 {
     const char *fsd_addr = env_or("OPENFSD_FSD_LEGACY", env_or("OPENFSD_FSD_ADDR", "127.0.0.1:6809"));
@@ -569,6 +595,8 @@ static int server_main(int argc, char **argv)
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
     const char *fp_relink = env_or("OPENFSD_FLIGHT_PLAN_RELINK", "");
+    const char *demo_n = env_or("OPENFSD_DEMO_PILOTS", "");
+    const char *demo_at = env_or("OPENFSD_DEMO_CENTER", "");
     int edge_id = 1, fsd_public = 0;
     v2srv *v2 = NULL;
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", ":8000");
@@ -598,6 +626,8 @@ static int server_main(int argc, char **argv)
     overload_ctx ovc;
     int lim, grace_ms = 5000, keep = 12, queue = -1, backlog_mb = -1;
     long long interval_s = -1, relink_s = APP_PLAN_RELINK_DEFAULT_S;
+    int demo_pilots = 0;
+    double demo_lat = 50.03, demo_lon = 8.57;
     int n_workers = 4, i, rc = 1, draining = 0, used;
     long long drain_deadline = 0, drain_start = 0;
     loop *l = NULL;
@@ -687,6 +717,12 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--flight-plan-relink") == 0) {
             fp_relink = val;
+            i++;
+        } else if (val && strcmp(arg, "--demo-pilots") == 0) {
+            demo_n = val;
+            i++;
+        } else if (val && strcmp(arg, "--demo-center") == 0) {
+            demo_at = val;
             i++;
         } else if (val && strcmp(arg, "--fsd-logins-per-min") == 0) {
             fsd_logins = val;
@@ -789,6 +825,12 @@ static int server_main(int argc, char **argv)
         return 2;
     if (ro.role != ROLE_ALL && (!v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
         log_error("--role %s needs the v2 server (--v2-listen)", ro.role_text);
+        return 2;
+    }
+    if (parse_demo(demo_n, demo_at, &demo_pilots, &demo_lat, &demo_lon) != 0)
+        return 2;
+    if (demo_pilots > 0 && (ro.role != ROLE_ALL || !v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
+        log_error("--demo-pilots needs an all-in-one server with the v2 server on (--v2-listen)");
         return 2;
     }
     if (queue >= 0)
@@ -1067,6 +1109,9 @@ static int server_main(int argc, char **argv)
             }
             vc.p2p_peer_cap = (unsigned)lim;
         }
+        vc.demo_pilots = (unsigned)demo_pilots;
+        vc.demo_lat = demo_lat;
+        vc.demo_lon = demo_lon;
         rl = roles_new(&ro, &vc, d, w, grp, auth_fsd_callback, &a);
         if (rl == NULL) {
             crypto_wipe_mem(&vc.key, sizeof vc.key);

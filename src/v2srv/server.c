@@ -47,6 +47,8 @@ void v2srv_config_defaults(v2srv_config *c)
     c->p2p_range_nm = 5.0;
     c->p2p_peer_cap = 8;
     c->p2p_ticket_s = 300;
+    c->demo_lat = 50.03;
+    c->demo_lon = 8.57;
 }
 
 /* ---- clocks ----------------------------------------------------------------- */
@@ -184,7 +186,7 @@ void v2s_idmap_free(v2s_idmap *m)
 
 v2s_sess *v2s_find(v2srv *v, uint64_t id) { return v2s_idmap_get(&v->ids, id); }
 
-static uint64_t new_session_id(v2srv *v)
+uint64_t v2s_new_session_id(v2srv *v)
 {
     int tries;
     if (v->fsd != NULL) {
@@ -824,7 +826,7 @@ static void auth_done(job *j)
     }
     if (over_session_limits(s)) /* again: others got in while the check ran */
         return;
-    s->id = new_session_id(v);
+    s->id = v2s_new_session_id(v);
     if (s->id == 0) {
         login_fail(s, V2_EC_INTERNAL, "No session id");
         return;
@@ -883,7 +885,7 @@ static void hook_login_done(void *ctx, const v2srv_login_res *r)
     }
     if (over_session_limits(s)) /* again: others got in while the check ran */
         return;
-    s->id = new_session_id(v);
+    s->id = v2s_new_session_id(v);
     if (s->id == 0) {
         login_fail(s, V2_EC_INTERNAL, "No session id");
         return;
@@ -1744,6 +1746,11 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     }
     v2s_bridge_init(v);
     v2s_sectors_load(v);
+    if (v2s_demo_start(v) != 0) {
+        log_error("v2: cannot start the demo traffic");
+        v2srv_stop(v);
+        return NULL;
+    }
     log_info("v2: listening on UDP port %u (edge %u, %u snapshot threads, %u handshake threads, %u receive sockets)",
              (unsigned)v->port, v->cfg.edge_id, fj_helpers(v->pool) + 1u, v->hs_threads, v->rx_sockets);
     return v;
@@ -1788,6 +1795,7 @@ void v2srv_stop(v2srv *v)
     }
     v2s_close_pending(v);
     /* Sessions still waiting for a credential check are freed by its done(). */
+    v2s_demo_free(v);
     v2s_bridge_stop(v);
     if (v->drv)
         tp_driver_free(v->drv);
@@ -1883,6 +1891,7 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     v2s_sess *s;
     *out = v->st;
     out->sessions = v->nonline;
+    out->demo_pilots = v->ndemo_up;
     out->pilots = out->controllers = out->observers = 0;
     for (s = v->all; s; s = s->all_next) {
         if (s->state != VS_ONLINE)

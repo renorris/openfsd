@@ -75,15 +75,15 @@ int v2s_is_fsd(v2srv *v, uint64_t id) { return v->fsd != NULL && fsd_id_is_real(
 
 /* ---- v2 -> FSD ----------------------------------------------------------------------- */
 
-static void feed_lines(v2s_sess *s, const char *p, size_t n)
+void v2s_bridge_lines(fsd_peer *peer, const char *p, size_t n)
 {
     while (n > 0) {
         const char *nl = memchr(p, '\n', n);
         size_t k = nl ? (size_t)(nl - p) : n, line = k;
         if (line > 0 && p[line - 1u] == '\r')
             line--;
-        if (line > 0 && s->peer != NULL)
-            fsd_peer_input(s->peer, slice_make(p, line));
+        if (line > 0 && peer != NULL)
+            fsd_peer_input(peer, slice_make(p, line));
         if (nl == NULL)
             break;
         p += k + 1u;
@@ -124,7 +124,7 @@ void v2s_bridge_send(v2s_sess *s, const v2_msg *m)
                   v2_fsd_result_name(rc));
         return;
     }
-    feed_lines(s, v->lb.p, v->lb.len);
+    v2s_bridge_lines(s->peer, v->lb.p, v->lb.len);
 }
 
 static void position_line(v2srv *v, v2s_sess *s, const v2_motion *m, int fast)
@@ -150,7 +150,7 @@ static void position_line(v2srv *v, v2s_sess *s, const v2_motion *m, int fast)
     buf_reset(&v->lb);
     if (v2_fsd_put_position(&v->lb, slice_cstr(alias), &p) != 0 || v->lb.err)
         return;
-    feed_lines(s, v->lb.p, v->lb.len);
+    v2s_bridge_lines(s->peer, v->lb.p, v->lb.len);
 }
 
 void v2s_bridge_positions(v2srv *v)
@@ -197,8 +197,8 @@ static void on_peer_line(void *ud, void *user, const char *line, size_t n)
     slice l = slice_make(line, n);
     fsd_type t;
     int rc;
-    if (s == NULL || s->state != VS_ONLINE)
-        return;
+    if (s == NULL || s->magic != V2S_SESS_MAGIC || s->state != VS_ONLINE)
+        return; /* a demo aircraft (demo.c) hears nothing */
     t = fsd_type_of(l);
     switch (t) {
     case FSD_PILOT_POSITION:
@@ -233,9 +233,12 @@ static void on_peer_line(void *ud, void *user, const char *line, size_t n)
 static void on_peer_closed(void *ud, void *user, const char *why)
 {
     v2s_sess *s = user;
-    (void)ud;
     if (s == NULL)
         return;
+    if (s->magic != V2S_SESS_MAGIC) {
+        v2s_demo_peer_closed(ud, user);
+        return;
+    }
     s->peer = NULL;
     if (s->state == VS_ONLINE) {
         v2_msg m;
@@ -328,7 +331,7 @@ static void on_peer_plan(void *ud, void *user, slice fields)
 {
     v2s_sess *s = user;
     (void)ud;
-    if (s == NULL || s->state != VS_ONLINE || s->role != V2_ROLE_PILOT)
+    if (s == NULL || s->magic != V2S_SESS_MAGIC || s->state != VS_ONLINE || s->role != V2_ROLE_PILOT)
         return;
     if (v2s_fp_set_fields(s, fields, s->fp_rev + 1u) != 0)
         return;

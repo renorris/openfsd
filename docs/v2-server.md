@@ -59,6 +59,8 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--p2p-range-nm N` | `OPENFSD_P2P_RANGE_NM` | `5` | close range for a peering ticket, 0.5–50 nm |
 | `--p2p-peers N` | `OPENFSD_P2P_PEERS` | `8` | direct peers per session, 1–16 |
 | `--flight-plan-relink D` | `OPENFSD_FLIGHT_PLAN_RELINK` | `24h` | how long after its last use a stored flight plan is attached again when its account connects with its label ([flight plans](#flight-plans)); `90m`, `24h`, `2d`, at least `1m`. Give the core and every edge the same value |
+| `--demo-pilots N` | `OPENFSD_DEMO_PILOTS` | `0` | [demo traffic](#demo-traffic): N simulated aircraft (1–1000) the server flies itself. All-in-one servers only |
+| `--demo-center LAT,LON` | `OPENFSD_DEMO_CENTER` | `50.03,8.57` | where the demo traffic flies; latitude within ±80 |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes and sessions per address included; use it only for load tests |
 | `--v2-max-sessions N` | `OPENFSD_V2_MAX_SESSIONS` | `20000` | sessions online at most on this server (each edge counts its own); more logins get `SERVER_FULL`. The default is below what one 8-CPU server held in the [capacity](#capacity) tests (33–57k); raise it on such a machine. `0` means no limit |
 | `--v2-max-per-ip N` | `OPENFSD_V2_MAX_PER_IP` | `16` (as `--fsd-max-per-ip`) | sessions online per address (IPv6 per /64); more get `SERVER_FULL` "Too many sessions from your address", and new connections from an address with twice as many sessions (online or logging in) are dropped before any key work. A resume that takes over a session still online is not counted twice. Raise it for shared NAT at events. `0` (or `--v2-logins-per-min 0`) means no limit |
@@ -68,6 +70,26 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 
 Why port 6810: it is next to FSD's 6809, so one firewall rule covers both, and no common service
 uses it.
+
+### Demo traffic
+
+`--demo-pilots N` makes the server fly N aircraft of its own, so a network with nobody on it
+still has something to show. Every client sees them like any other pilot: v2 clients get them
+bound with their STATE by tier, and plaintext clients, `/api/v1/online`, the datafeed and the
+web map list them through FSD peers, which get a position every 5 s while plaintext clients are
+online and every 30 s otherwise.
+
+- They fly circles 3–9 nm across at 160–310 kt and 2,000–14,000 ft, in a square grid 9 nm apart
+  around `--demo-center`.
+- Callsigns are an airline code and a number (`DLH100`, `BAW107`, `AFR114`, ...), the real name
+  is *Demo Pilot*, and the CIDs are 999000 and up.
+- They file no flight plans and answer no messages. Nothing about them is written to the
+  database.
+- A kicked demo aircraft leaves and comes back after a minute.
+- Each one is a world entry with no connection, so it costs a few hundred bytes and no
+  bandwidth until someone is near it.
+
+The server logs at startup: `v2: demo traffic: N aircraft around LAT,LON`.
 
 ### Plaintext FSD
 

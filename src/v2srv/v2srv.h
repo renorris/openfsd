@@ -72,6 +72,7 @@ typedef struct {
  * pointer points to a struct whose first member is a uint32_t equal to
  * V2SRV_FOREIGN_MAGIC; its events go to hooks.event. */
 #define V2SRV_FOREIGN_MAGIC 0x4f464354u /* "OFCT" */
+#define V2SRV_DEMO_MAX 1000u            /* v2srv_config.demo_pilots at most */
 
 typedef struct {
     int cid;
@@ -277,6 +278,11 @@ typedef struct {
     double p2p_range_nm;         /* tickets only within this distance (5); revoked beyond 120% of it */
     unsigned p2p_peer_cap;       /* tickets per session (8; at most 16) */
     uint32_t p2p_ticket_s;       /* ticket lifetime (300); renewed while under a minute is left */
+    /* Demo traffic (demo.c): simulated aircraft the server flies itself,
+     * circling in a grid around (demo_lat, demo_lon), seen by v2 clients,
+     * plaintext clients and the web view like anyone else. 0: none. */
+    unsigned demo_pilots;        /* at most V2SRV_DEMO_MAX */
+    double demo_lat, demo_lon;   /* degrees (default 50.03, 8.57: Frankfurt) */
     /* Tests: every reliable message the server sends, encoded, with the
      * session it goes to (loop thread, before it is queued). */
     void (*msg_tap)(void *ud, uint64_t session, const uint8_t *msg, size_t n);
@@ -342,6 +348,7 @@ typedef struct {
     unsigned long long rx_kernel_drops;   /* datagrams the kernel dropped for a full queue (Linux) */
     size_t rx_queued;                     /* bytes in the sockets' receive queues now (Linux) */
     unsigned rx_sockets;                  /* sockets read (rx_sockets) */
+    size_t demo_pilots;                   /* demo aircraft flying now (cfg.demo_pilots) */
 } v2srv_stats;
 
 void v2srv_get_stats(v2srv *v, v2srv_stats *out);

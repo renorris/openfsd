@@ -16,6 +16,7 @@
 #include "client/client.h"
 #include "core/log.h"
 #include "crypto/keytext.h"
+#include "fsd/peer.h"
 #include "net/gate.h"
 #include "net/sock.h"
 #include "store/store.h"
@@ -1541,6 +1542,131 @@ static int fx_expect(fx *f, tclient *c, const char *prefix, char *out, size_t ca
     return fx_take(c, prefix, out, cap);
 }
 
+/* Demo traffic (cfg.demo_pilots): aircraft the server flies itself are
+ * bound to a pilot nearby, with demo identities, and what the pilot shows
+ * of them moves around their circles. */
+typedef struct {
+    v2c *c;
+    uint64_t now;
+    int demo, with_state;
+    uint32_t lat[16];
+    uint64_t session[16];
+} demo_seen;
+
+static void demo_each(void *ctx, v2c_aircraft *ac)
+{
+    demo_seen *ds = ctx;
+    v2_pose pose;
+    if (ac->cid < 999000u || strcmp(ac->real_name, "Demo Pilot") != 0)
+        return;
+    if (ds->demo < 16) {
+        ds->session[ds->demo] = ac->session;
+        ds->lat[ds->demo] = v2c_pose(ds->c, ac, ds->now, &pose) == 0 ? pose.lat : 0;
+    }
+    ds->demo++;
+    ds->with_state += ac->have_state != 0;
+}
+
+static void test_demo(void)
+{
+    h2 h;
+    tcl *p;
+    demo_seen a, b;
+    v2srv_stats st;
+    int i, moved = 0;
+    T_CASE("v2srv demo traffic");
+    h_init(&h, 7);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.cfg.demo_pilots = 6;
+    h.cfg.demo_lat = 51.47;
+    h.cfg.demo_lon = -0.45;
+    h_server(&h);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((int)st.demo_pilots, 6);
+    p = h_client(&h, 1004, "pw", "OBS1", V2_ROLE_PILOT, 1);
+    run_for(&h, 3 * SEC);
+    fly(p, 51.47, -0.45, 300.0, 0.0);
+    run_for(&h, 5 * SEC);
+    memset(&a, 0, sizeof a);
+    a.c = p->c;
+    a.now = sim_node_now(p->n);
+    v2c_each(p->c, demo_each, &a);
+    T_EQ_INT(a.demo, 6);
+    T_EQ_INT(a.with_state, 6);
+    run_for(&h, 5 * SEC);
+    memset(&b, 0, sizeof b);
+    b.c = p->c;
+    b.now = sim_node_now(p->n);
+    v2c_each(p->c, demo_each, &b);
+    T_EQ_INT(b.demo, 6);
+    for (i = 0; i < 6; i++)
+        moved += b.session[i] == a.session[i] && b.lat[i] != a.lat[i];
+    T_ASSERT(moved >= 4); /* circling: shown somewhere else 5 s later */
+    /* out of range bounds: the server refuses to start */
+    h.cfg.demo_pilots = V2SRV_DEMO_MAX + 1u;
+    T_ASSERT(v2srv_start(&h.cfg, NULL, NULL, NULL) == NULL);
+    h_free(&h);
+}
+
+/* Demo traffic with plaintext FSD: each demo aircraft has a peer, so a
+ * plaintext pilot sees it announced and its @ positions; a kick takes it
+ * out of the world and FSD, and it comes back later. */
+static void test_fsd_demo(void)
+{
+    fx f;
+    fsd_config fc;
+    v2srv_config vc;
+    tclient fsd1;
+    noise_keypair key;
+    v2srv_stats st;
+    fsd_online o;
+    char line[512];
+    uint8_t priv[32];
+    T_CASE("v2srv demo traffic with plaintext FSD clients");
+    memset(&f, 0, sizeof f);
+    env_config(&fc);
+    T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
+    memset(priv, 5, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = fc.auth;
+    vc.build_threads = 1;
+    vc.demo_pilots = 3;
+    vc.demo_lat = 51.47;
+    vc.demo_lon = -0.45;
+    f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
+    T_ASSERT(f.v != NULL);
+    if (f.v == NULL) {
+        env_stop(&f.e);
+        return;
+    }
+    /* listed for the web view before any plaintext client is online */
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("DLH100"), &o), 0);
+    T_EQ_INT(o.v2, 1);
+    T_EQ_INT(o.cid, 999000);
+    login_pilot(&f.e, &fsd1, "FSD1", 1001, 100);
+    pump(&f.e, 5);
+    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:51.47000:-0.45000:1000:0:0:0");
+    T_ASSERT(fx_expect(&f, &fsd1, "@N:DLH100:1000:1:", line, sizeof line) == 0);
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("BAW107"), &o), 0);
+    T_ASSERT(o.lat > 51.3 && o.lat < 51.7);
+    /* a kick: gone from FSD and the world, back after a while */
+    T_EQ_INT(fsd_kick(f.e.srv, slice_cstr("BAW107"), "test"), 0);
+    T_ASSERT(fx_expect(&f, &fsd1, "#DPBAW107", line, sizeof line) == 0);
+    v2srv_get_stats(f.v, &st);
+    T_EQ_INT((int)st.demo_pilots, 2);
+    T_ASSERT(fsd_find(f.e.srv, slice_cstr("BAW107"), &o) != 0);
+    tc_close(&fsd1);
+    workers_stop(f.e.w);
+    v2srv_stop(f.v); /* the remaining peers leave with it */
+    T_EQ_INT((int)fsd_peer_count(f.e.srv), 0);
+    fsd_server_stop(f.e.srv);
+    loop_free(f.e.l);
+}
+
 static void test_fsd_interop(void)
 {
     fx f;
@@ -1821,5 +1947,7 @@ void suite_v2srv(void)
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
     run_case("fsd_amend", test_fsd_amend_v2);
+    run_case("demo", test_demo);
+    run_case("fsd_demo", test_fsd_demo);
     log_set_level(LOG_INFO);
 }

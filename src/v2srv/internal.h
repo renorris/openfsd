@@ -33,6 +33,7 @@
 enum { VS_HELLO, VS_AUTH, VS_ONLINE, VS_CLOSING };
 
 #define V2S_SESS_MAGIC 0x5332u /* v2s_sess.magic (V2SRV_FOREIGN_MAGIC marks the others) */
+#define V2S_DEMO_MAGIC 0x444d4fu /* the first member of a demo aircraft (demo.c), an FSD peer's user */
 
 typedef struct v2s_sess v2s_sess;
 struct v2s_sess {
@@ -246,6 +247,8 @@ struct v2srv {
     uint8_t *edge_list;     /* the encoded EDGE_LIST for clients (src/ctl), or NULL */
     size_t edge_list_len;
     struct v2s_p2p *p2p;    /* peer to peer (p2p.c) */
+    struct v2s_demo *demo;  /* demo aircraft (demo.c), cfg.demo_pilots of them */
+    size_t ndemo_up;        /* of those, flying now */
     double tick_ms_max;
     /* per-second rates (housekeeping) */
     long long rate_ms;
@@ -255,6 +258,9 @@ struct v2srv {
 
 /* server.c */
 v2s_sess *v2s_find(v2srv *v, uint64_t id);
+/* An id for a new session (or demo aircraft): the edge number and 48 random
+ * bits, not in use. 0 if none was found. */
+uint64_t v2s_new_session_id(v2srv *v);
 /* Encode and send one message to s. 0, or -1 (not sent: the session is
  * closed if its stream is full). */
 int v2s_send(v2s_sess *s, const v2_msg *m);
@@ -295,6 +301,8 @@ void v2s_bridge_init(v2srv *v);
 void v2s_bridge_join(v2s_sess *s);
 void v2s_bridge_leave(v2s_sess *s);
 void v2s_bridge_stop(v2srv *v);
+/* Hand rendered FSD lines (CRLF or LF separated) to a peer as its input. */
+void v2s_bridge_lines(fsd_peer *peer, const char *p, size_t n);
 /* Render m (from s) for plaintext clients and hand it to FSD. */
 void v2s_bridge_send(v2s_sess *s, const v2_msg *m);
 /* Positions of v2 sessions to plaintext clients (each tick). */
@@ -302,6 +310,15 @@ void v2s_bridge_positions(v2srv *v);
 /* Resolver for s's view (FSD callsigns <-> session ids). */
 void v2s_resolver(v2s_sess *s, v2_resolver *r);
 int v2s_is_fsd(v2srv *v, uint64_t id);
+
+/* demo.c: demo traffic (cfg.demo_pilots). start: 0 or -1 (out of memory).
+ * step (each tick, before world_forward): fly them and send what the world
+ * and plaintext clients need. peer_closed: FSD closed a demo aircraft's
+ * peer (a kick): it leaves and comes back later. free: all leave. */
+int v2s_demo_start(v2srv *v);
+void v2s_demo_step(v2srv *v);
+void v2s_demo_peer_closed(void *v2srv_ud, void *demo);
+void v2s_demo_free(v2srv *v);
 
 /* sector.c */
 void v2s_sectors_load(v2srv *v);
