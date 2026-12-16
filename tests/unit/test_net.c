@@ -777,7 +777,7 @@ static void test_sendpool(void)
     send_item items[N];
     char *big = malloc(BIG), *rx = malloc(BIG);
     unsigned helpers;
-    int i, round, ok;
+    int i, round, ok, full;
 
     T_CASE("sendpool: batches with and without helpers, a full socket and a dead peer");
     if (big == NULL || rx == NULL) {
@@ -800,6 +800,7 @@ static void test_sendpool(void)
         /* pairs[0]: nobody reads; pairs[1]: the peer is gone. */
         sock_abort(pairs[1][1]);
         ok = 1;
+        full = 0;
         for (round = 0; round < 50; round++) {
             char line[64];
             int n = snprintf(line, sizeof line, "round %02d\r\n", round);
@@ -812,12 +813,20 @@ static void test_sendpool(void)
                 items[i].status = 99;
             }
             sendpool_run(p, items, N);
-            if (round == 0) {
-                /* 4 MB does not fit in a socket buffer nobody reads. */
+            /* 4 MB a round into a socket nobody reads: it fills. Winsock
+             * may take one whole send into its buffer first; POSIX stops
+             * inside the first. */
+#ifndef _WIN32
+            if (round == 0)
                 T_EQ_INT(items[0].status, SEND_FULL);
+#endif
+            if (items[0].status == SEND_FULL) {
+                full++;
                 T_ASSERT(items[0].sent < (size_t)BIG);
-                T_ASSERT(items[0].ud == &pairs[0]);
+            } else if (items[0].status != SEND_DONE || items[0].sent != (size_t)BIG) {
+                ok = 0;
             }
+            T_ASSERT(items[0].ud == &pairs[0]);
             T_EQ_INT(items[1].status, SEND_ERROR);
             for (i = 2; i < N; i++) {
                 char got[64];
@@ -828,6 +837,7 @@ static void test_sendpool(void)
             }
         }
         T_ASSERT(ok);
+        T_ASSERT(full > 0);
         /* The reader that was stalled sees an intact prefix. */
         {
             size_t k = drain_into(pairs[0][1], rx, BIG);
