@@ -105,5 +105,11 @@ int gupd_adapter_launch(const char *id, char *why, size_t cap);
 /* The program of an installed adapter, for a start with arguments: 0, or
  * -1 with why[] set (not for this computer, not installed, incomplete). */
 int gupd_adapter_program(const char *id, char *out, size_t out_cap, char *why, size_t cap);
+/* Outside Windows: the command that runs a Windows adapter (Wine, or a
+ * CrossOver bottle), from OPENFSD_CLIENT_WINE; NULL when not set. With it,
+ * Windows adapters count as this computer's; they start as RUNNER PROGRAM
+ * ARGS. OPENFSD_CLIENT_ADAPTERS, when set, is where installed adapters are
+ * (in place of the adapters folder beside the client). */
+const char *gupd_adapter_runner(void);
 
 #endif

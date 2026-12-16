@@ -376,8 +376,12 @@ static int launch_vpilot(app *a, char *why, size_t cap)
     }
     form_to_settings(a);
     save_settings(a);
+    (void)plat_mkdir(a->dir);
+    (void)plat_mkdir(state);
     gm_str_init(&s, cidz, sizeof cidz);
     gm_str_u64(&s, cid);
+    if (gupd_adapter_runner() != NULL)
+        argv[k++] = gupd_adapter_runner(); /* Wine, outside Windows */
     argv[k++] = prog;
     argv[k++] = "--headless";
     argv[k++] = "--no-dialogs";

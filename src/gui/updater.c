@@ -235,10 +235,23 @@ static int file_matches(const char *path, const uint8_t sha[32], uint64_t want)
 /* ---- adapters on disk ------------------------------------------------------------ */
 
 /* <client's directory>/adapters, from the running binary's path. */
+const char *gupd_adapter_runner(void)
+{
+#ifdef _WIN32
+    return NULL;
+#else
+    const char *w = getenv("OPENFSD_CLIENT_WINE");
+    return w != NULL && w[0] ? w : NULL;
+#endif
+}
+
 static int adapters_root(char *out, size_t cap)
 {
     char self[PATH_CAP];
     char *a, *b;
+    const char *env = getenv("OPENFSD_CLIENT_ADAPTERS");
+    if (env != NULL && env[0])
+        return join(out, cap, env, "", "");
     if (plat_self_path(self, sizeof self) != 0)
         return -1;
     a = strrchr(self, '/');
@@ -392,6 +405,8 @@ static int ad_index(const char *id)
 static int for_us(const gad_info *a)
 {
     const char *p = gupd_platform();
+    if (gupd_adapter_runner() != NULL && strcmp(a->platform, "windows-x86_64") == 0)
+        return 1; /* through Wine */
     return p != NULL && strcmp(a->platform, p) == 0;
 }
 
@@ -1092,13 +1107,16 @@ int gupd_adapter_program(const char *id, char *out, size_t out_cap, char *why, s
 int gupd_adapter_launch(const char *id, char *why, size_t cap)
 {
     char prog[PATH_CAP], ver[GUP_VERSION_MAX], root[PATH_CAP];
-    const char *argv[2];
+    const char *argv[3];
+    size_t k = 0;
     if (gupd_adapter_program(id, prog, sizeof prog, why, cap) != 0)
         return -1;
     if (adapters_root(root, sizeof root) != 0 || ad_version(root, id, "current", ver) != 0)
         ver[0] = '\0';
-    argv[0] = prog;
-    argv[1] = NULL;
+    if (gupd_adapter_runner() != NULL)
+        argv[k++] = gupd_adapter_runner();
+    argv[k++] = prog;
+    argv[k] = NULL;
     if (plat_detach(argv) != 0) {
         snprintf(why, cap, "cannot start %s", prog);
         return -1;

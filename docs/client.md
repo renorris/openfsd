@@ -86,6 +86,13 @@ What it starts:
 
 `--link` on the command line selects the saved network with that link, or starts a new one.
 
+**Windows adapters on macOS and Linux (for testing).** With `OPENFSD_CLIENT_WINE` set to a command
+that runs a Windows program (Wine, or a script around a CrossOver bottle), the client counts the
+Windows adapters as this computer's and starts them as `COMMAND PROGRAM ARGUMENTS`; *Fly with
+vPilot* then works as on Windows. `OPENFSD_CLIENT_ADAPTERS=DIR` says where installed adapters are,
+in place of the `adapters` folder beside the client (inside a macOS app bundle nothing may be added).
+A release for macOS or Linux carries no Windows adapter, so that folder is filled by hand.
+
 Options (`openfsd-client --help`):
 
 | Option | Meaning |
