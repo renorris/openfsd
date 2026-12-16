@@ -48,7 +48,11 @@ namespace Openfsd.Vpilot.Adapter
                 cfg.state_dir = Native.Utf8(o.StateDir),
                 cfg.device_name = Native.Utf8(o.DeviceName ?? "vPilot (openfsd adapter)"),
                 cfg.resume_file = Native.Utf8(o.ResumeFile),
+                cfg.login_name = Native.Utf8(o.LoginName),
+                cfg.p2p_group = Native.Utf8(o.P2PGroup),
             };
+            cfg.login_password = Native.Utf8(o.LoginPassword ?? "");
+            cfg.login_cid = o.LoginCid;
             try
             {
                 cfg.p2p = o.P2P;
@@ -67,6 +71,8 @@ namespace Openfsd.Vpilot.Adapter
                 foreach (var p in strings)
                     if (p != IntPtr.Zero)
                         Marshal.FreeHGlobal(p);
+                Native.FreeSecret(cfg.login_password); // liblink keeps its own copy
+                o.LoginPassword = null;
             }
             if (Native.olink_start(k) != 0)
                 throw new InvalidOperationException("liblink: could not start its thread");

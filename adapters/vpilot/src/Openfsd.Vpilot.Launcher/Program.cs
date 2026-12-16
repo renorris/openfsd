@@ -6,9 +6,15 @@
 // its install directory in an AppDomain of this process, with its own .config, and its settings
 // and log go to the adapter's state directory.
 //
-//   OpenfsdVpilot.exe [--join openfsd://host:port#key] [--p2p off|group|nearby] [--start]
-//                     [--vpilot DIR] [--state DIR] [--hold SECONDS] [--no-dialogs]
+//   OpenfsdVpilot.exe [--join openfsd://host:port#key] [--p2p off|group|nearby] [--p2p-group CODE]
+//                     [--start] [--vpilot DIR] [--state DIR] [--hold SECONDS] [--no-dialogs]
+//                     [--headless] [--cid CID [--name NAME] [--password-stdin]]
 //                     [--test-sim SCRIPT] [-- extra vPilot arguments]
+//
+// --headless starts vPilot at once with no window of the adapter's own (the openfsd client's
+// launcher does this: it keeps the network, the account and the settings). --cid logs in with
+// that account whatever vPilot's own settings say; --password-stdin reads its password from the
+// first line of standard input, so it is never on a command line.
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -29,6 +35,12 @@ namespace Openfsd.Vpilot.Launcher
         public int HoldSeconds = 60;
         public bool Start;
         public bool NoDialogs;
+        public bool Headless;
+        public string P2PGroup;
+        public uint LoginCid;
+        public string LoginName;
+        public string LoginPassword;
+        public bool PasswordStdin;
         public string TestSim;
         public List<string> VpilotArgs = new List<string>();
         public string Version;
@@ -71,10 +83,35 @@ namespace Openfsd.Vpilot.Launcher
                 return Fail(s, ExitUsage, "--test-sim is for the adapter's tests only (set OPENFSD_VPILOT_TEST=1 in a test VM).");
 
             Directory.CreateDirectory(s.StateDir);
-            LoadStored(s);
-            var form = new MainForm(s);
-            Application.Run(form);
-            return form.ExitCode;
+            // One vPilot per state directory: a second start would share its device key and files.
+            FileStream running;
+            try
+            {
+                running = new FileStream(Path.Combine(s.StateDir, "running.lock"), FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException)
+            {
+                return Fail(s, ExitUsage, "vPilot with the openfsd adapter is running already.");
+            }
+            using (running)
+            {
+                if (s.PasswordStdin)
+                {
+                    using (var r = new StreamReader(Console.OpenStandardInput(), new System.Text.UTF8Encoding(false)))
+                        s.LoginPassword = r.ReadLine() ?? "";
+                }
+                if (s.Headless)
+                {
+                    if (string.IsNullOrWhiteSpace(s.JoinLink))
+                        return Fail(s, ExitUsage, "--headless needs --join");
+                    return new Runner(s).RunHere();
+                }
+                LoadStored(s);
+                var form = new MainForm(s);
+                Application.Run(form);
+                return form.ExitCode;
+            }
         }
 
         public static int Fail(Settings s, int code, string message)
@@ -86,6 +123,9 @@ namespace Openfsd.Vpilot.Launcher
                     Directory.CreateDirectory(s.StateDir);
                     File.AppendAllText(Path.Combine(s.StateDir, "launcher.log"),
                         DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + message.Replace("\n", " ") + Environment.NewLine);
+                    // for the openfsd launcher, which shows what went wrong
+                    File.WriteAllText(Path.Combine(s.StateDir, "status.json"),
+                        "{\"stopped\":true,\"error\":\"" + AdapterStatus.Esc(message) + "\"}");
                 }
             }
             catch (IOException)
@@ -123,6 +163,16 @@ namespace Openfsd.Vpilot.Launcher
                         break;
                     case "--start": s.Start = true; break;
                     case "--no-dialogs": s.NoDialogs = true; break;
+                    case "--headless": s.Headless = true; break;
+                    case "--p2p-group": s.P2PGroup = next(); break;
+                    case "--cid":
+                        uint cid;
+                        if (!uint.TryParse(next(), out cid) || cid == 0 || cid > 2147483647u)
+                            throw new ArgumentException("--cid: a CID");
+                        s.LoginCid = cid;
+                        break;
+                    case "--name": s.LoginName = next(); break;
+                    case "--password-stdin": s.PasswordStdin = true; break;
                     case "--test-sim": s.TestSim = Path.GetFullPath(next()); break;
                     case "--":
                         for (i++; i < args.Length; i++)
@@ -141,6 +191,11 @@ namespace Openfsd.Vpilot.Launcher
             }
             if (s.VpilotDir == null)
                 s.VpilotDir = FindVpilot();
+            // Test only: the synthetic simulator also from the environment, so a test can start the
+            // adapter through the openfsd client's launcher, which never passes --test-sim.
+            string envSim = Environment.GetEnvironmentVariable("OPENFSD_VPILOT_TEST_SIM");
+            if (s.TestSim == null && !string.IsNullOrEmpty(envSim) && Environment.GetEnvironmentVariable("OPENFSD_VPILOT_TEST") == "1")
+                s.TestSim = Path.GetFullPath(envSim);
             if (s.StateDir == null)
                 s.StateDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "openfsd-vpilot");
             s.StateDir = Path.GetFullPath(s.StateDir);
@@ -240,6 +295,10 @@ namespace Openfsd.Vpilot.Launcher
                 P2P = s.P2P,
                 StateDir = s.StateDir,
                 ResumeFile = Path.Combine(s.StateDir, "resume.state"),
+                LoginCid = s.LoginCid,
+                LoginPassword = s.LoginPassword,
+                LoginName = s.LoginName,
+                P2PGroup = s.P2PGroup,
                 DeviceName = "vPilot " + s.Version + " (openfsd adapter)",
                 HoldSeconds = s.HoldSeconds,
                 TestSimAssembly = s.TestSim != null ? Path.Combine(adapterDir, "Openfsd.Vpilot.TestSim.dll") : null,

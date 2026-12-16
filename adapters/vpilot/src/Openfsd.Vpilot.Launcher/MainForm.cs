@@ -21,8 +21,7 @@ namespace Openfsd.Vpilot.Launcher
         private readonly Label status = new Label { AutoSize = true, Name = "Status", Text = "Not started" };
         private readonly Label counters = new Label { AutoSize = true, Name = "Counters" };
         private readonly System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer { Interval = 1000 };
-        private AppDomain domain;
-        private Bootstrap boot;
+        private Runner runner;
         public int ExitCode = Program.ExitOk;
 
         public MainForm(Settings settings)
@@ -66,7 +65,7 @@ namespace Openfsd.Vpilot.Launcher
             FormClosing += (o, e) =>
             {
                 // Closing the launcher while vPilot runs would take vPilot down with it.
-                if (boot != null && e.CloseReason == CloseReason.UserClosing)
+                if (runner != null && runner.Running && e.CloseReason == CloseReason.UserClosing)
                 {
                     e.Cancel = true;
                     WindowState = FormWindowState.Minimized;
@@ -87,20 +86,11 @@ namespace Openfsd.Vpilot.Launcher
             join.Enabled = p2p.Enabled = start.Enabled = false;
             status.Text = "Starting vPilot...";
 
-            string[] vpArgs;
-            AdapterOptions o = Program.Options(s, out vpArgs);
-            var setup = new AppDomainSetup
-            {
-                ApplicationBase = s.VpilotDir,
-                ConfigurationFile = Path.Combine(s.VpilotDir, "vPilot.exe.config"),
-                ApplicationName = "vPilot",
-            };
-            domain = AppDomain.CreateDomain("vPilot", null, setup);
-            boot = (Bootstrap)domain.CreateInstanceFromAndUnwrap(typeof(Bootstrap).Assembly.Location, typeof(Bootstrap).FullName);
-            string err = boot.Install(o);
+            runner = new Runner(s);
+            string err = runner.Install();
             if (err != null)
             {
-                boot = null;
+                runner = null;
                 ExitCode = Program.Fail(s, Program.ExitAdapter, "The openfsd adapter could not start: " + err +
                     "\n\nYou can still use `openfsd link` with this vPilot.");
                 Close();
@@ -108,20 +98,11 @@ namespace Openfsd.Vpilot.Launcher
             }
             var t = new Thread(() =>
             {
-                int rc = 0;
-                try
-                {
-                    rc = boot.Run(vpArgs);
-                }
-                catch (Exception e)
-                {
-                    rc = Program.Fail(s, Program.ExitAdapter, "vPilot stopped: " + e.GetBaseException().Message);
-                }
+                int rc = runner.Run();
                 BeginInvoke((Action)(() =>
                 {
                     if (rc != 0 && ExitCode == Program.ExitOk)
                         ExitCode = rc;
-                    boot = null;
                     Close();
                 }));
             }) { Name = "vPilot", IsBackground = false };
@@ -132,15 +113,7 @@ namespace Openfsd.Vpilot.Launcher
 
         private void Poll()
         {
-            AdapterStatus st;
-            try
-            {
-                st = boot?.GetStatus();
-            }
-            catch (AppDomainUnloadedException)
-            {
-                return;
-            }
+            AdapterStatus st = runner?.Status();
             if (st == null)
                 return;
             status.Text = st.Online ? "Online as " + st.Callsign + (st.Attached ? "" : " (vPilot disconnected; session held)")

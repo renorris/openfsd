@@ -13,7 +13,7 @@ namespace Openfsd.Vpilot.Adapter
     {
         private const string Dll = "link.dll";
 
-        public const uint OLINK_ABI = 2;
+        public const uint OLINK_ABI = 3;
         public const int P2P_UNSET = -1, P2P_OFF = 0, P2P_GROUP = 1, P2P_NEARBY = 2;
         public const int LOG_DEBUG = 0, LOG_INFO = 1, LOG_WARN = 2, LOG_ERROR = 3;
 
@@ -45,6 +45,11 @@ namespace Openfsd.Vpilot.Adapter
             // ABI 2
             public IntPtr resume_file;
             public int hold_s;
+            // ABI 3
+            public uint login_cid;
+            public IntPtr login_password;
+            public IntPtr login_name;
+            public IntPtr p2p_group;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -98,6 +103,17 @@ namespace Openfsd.Vpilot.Adapter
             Marshal.Copy(b, 0, p, b.Length);
             Marshal.WriteByte(p, b.Length, 0);
             return p;
+        }
+
+        // Free a Utf8 copy that held a secret: zeroed first.
+        public static void FreeSecret(IntPtr p)
+        {
+            if (p == IntPtr.Zero)
+                return;
+            int n = 0;
+            while (Marshal.ReadByte(p, n) != 0)
+                Marshal.WriteByte(p, n++, 0);
+            Marshal.FreeHGlobal(p);
         }
 
         public static string FromUtf8(IntPtr p)

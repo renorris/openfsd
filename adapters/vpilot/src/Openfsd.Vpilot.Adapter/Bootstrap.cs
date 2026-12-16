@@ -26,6 +26,12 @@ namespace Openfsd.Vpilot.Adapter
         public string DeviceName;
         public int HoldSeconds = 60;
         public int LogLevel = 1;
+        // The account liblink logs in with, whatever vPilot's own settings say (0: vPilot's);
+        // given by the openfsd launcher. The group code for P2P "group".
+        public uint LoginCid;
+        public string LoginPassword;
+        public string LoginName;
+        public string P2PGroup;
         // Test only (the launcher refuses these outside test mode): the synthetic simulator.
         public string TestSimAssembly;
         public string TestSimScript;
@@ -34,7 +40,7 @@ namespace Openfsd.Vpilot.Adapter
     [Serializable]
     public sealed class AdapterStatus
     {
-        public bool Attached, ClientConnected, Online, Reconnecting;
+        public bool Attached, ClientConnected, Online, Reconnecting, Stopped;
         public string Callsign;
         public ulong LinesIn, LinesOut, PositionsIn, PositionsOut, Aliases, Resumes;
         public string Error;
@@ -43,14 +49,33 @@ namespace Openfsd.Vpilot.Adapter
         {
             return string.Format(
                 "{{\"attached\":{0},\"client_connected\":{1},\"online\":{2},\"reconnecting\":{3},\"callsign\":\"{4}\"," +
-                "\"lines_in\":{5},\"lines_out\":{6},\"positions_in\":{7},\"positions_out\":{8},\"aliases\":{9},\"resumes\":{10}}}",
-                B(Attached), B(ClientConnected), B(Online), B(Reconnecting), Callsign, LinesIn, LinesOut, PositionsIn,
-                PositionsOut, Aliases, Resumes);
+                "\"lines_in\":{5},\"lines_out\":{6},\"positions_in\":{7},\"positions_out\":{8},\"aliases\":{9},\"resumes\":{10}," +
+                "\"stopped\":{11},\"error\":\"{12}\"}}",
+                B(Attached), B(ClientConnected), B(Online), B(Reconnecting), Esc(Callsign), LinesIn, LinesOut, PositionsIn,
+                PositionsOut, Aliases, Resumes, B(Stopped), Esc(Error));
         }
 
         private static string B(bool b)
         {
             return b ? "true" : "false";
+        }
+
+        // A JSON string's contents.
+        public static string Esc(string s)
+        {
+            if (s == null)
+                return "";
+            var b = new System.Text.StringBuilder(s.Length + 8);
+            foreach (char c in s)
+            {
+                if (c == '"' || c == '\\')
+                    b.Append('\\').Append(c);
+                else if (c < ' ')
+                    b.AppendFormat("\\u{0:x4}", (int)c);
+                else
+                    b.Append(c);
+            }
+            return b.ToString();
         }
     }
 
@@ -170,7 +195,7 @@ namespace Openfsd.Vpilot.Adapter
         {
             statusTimer?.Dispose();
             statusTimer = null;
-            WriteStatus();
+            WriteStatus(true);
             if (link != null)
             {
                 log.Write("adapter: logging off and stopping liblink");
@@ -181,10 +206,20 @@ namespace Openfsd.Vpilot.Adapter
 
         private void WriteStatus()
         {
+            WriteStatus(false);
+        }
+
+        private void WriteStatus(bool stopped)
+        {
             try
             {
                 if (statusFile != null && link != null)
-                    File.WriteAllText(statusFile, link.Status().ToJson());
+                {
+                    var st = link.Status();
+                    st.Stopped = stopped;
+                    st.Error = error;
+                    File.WriteAllText(statusFile, st.ToJson());
+                }
             }
             catch (IOException)
             {

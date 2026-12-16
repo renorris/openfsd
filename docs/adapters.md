@@ -91,18 +91,31 @@ adapter they go to the state directory instead, so the install directory stays e
 
 The config is a copy of vPilot's, made on first start. Voice is off because AFV is VATSIM's service.
 
-The launcher window asks for the network's join link (`openfsd://host:port#key`) and the peer-to-peer
-choice, and shows the link's state and counters. The CID, password and callsign are vPilot's own
-fields; set them in vPilot's settings and Connect dialog as usual. The server to pick is `openfsd`.
+Most pilots never see this program: the openfsd client's launcher starts it
+([client.md](client.md#the-launcher)) with *Fly with vPilot*, with `--headless` and the network and
+account they saved there, and vPilot comes up at once.
+
+Started by itself, its window asks for the network's join link (`openfsd://host:port#key`) and the
+peer-to-peer choice, and shows the link's state and counters. The CID, password and callsign are
+then vPilot's own fields; set them in vPilot's settings and Connect dialog as usual. The server to
+pick is `openfsd`.
 
 ```
-OpenfsdVpilot.exe [--join openfsd://host:port#key] [--p2p off|group|nearby] [--start]
-                  [--vpilot DIR] [--state DIR] [--hold SECONDS] [--no-dialogs] [-- vPilot options]
+OpenfsdVpilot.exe [--join openfsd://host:port#key] [--p2p off|group|nearby] [--p2p-group CODE]
+                  [--start] [--vpilot DIR] [--state DIR] [--hold SECONDS] [--no-dialogs]
+                  [--headless] [--cid CID [--name NAME] [--password-stdin]] [-- vPilot options]
 ```
 
-- The state directory, by default `%APPDATA%\openfsd-vpilot`, holds the device key, the resume
-  token, the config copy, `adapter.log`, vPilot's log and `status.json` (the link's status, written
-  every second).
+- `--headless` starts vPilot at once with no window of the launcher's own (it needs `--join`).
+- `--cid` logs in as that account whatever vPilot's own settings say (liblink's `login_cid`,
+  [link.md](link.md)), with the real name `--name`; `--password-stdin` reads its password from the
+  first line of standard input. An empty password lets the adapter's device key log in, once it is
+  registered. vPilot still picks the callsign and aircraft.
+- The state directory, by default `%APPDATA%\openfsd-vpilot` (the openfsd client passes its own
+  `vpilot` folder), holds the device key, the resume token, the config copy, `adapter.log`, vPilot's
+  log and `status.json`: the link's status, written every second while vPilot runs, and once more
+  with `"stopped": true` (and `"error"` if it failed) when it ends. Only one vPilot runs per state
+  directory: a second start says so and exits (`running.lock`).
 - `--hold` is as for `openfsd link`.
 - vPilot's `-voice`, `-host`, `-remote`, `-cfg` and `-serveraddressoverride` are refused.
 
@@ -143,8 +156,8 @@ vPilot needs a simulator to go online. The tests use a **synthetic simulator** i
 
 - `tests/Openfsd.Vpilot.TestSim` replaces vPilot's SimConnect layer with a scripted flight at 5 Hz
   (`flight.txt`) and logs the aircraft vPilot asks it to create.
-- The launcher loads it only with `--test-sim FILE` and the environment variable
-  `OPENFSD_VPILOT_TEST=1`.
+- The launcher loads it only with `--test-sim FILE` (or `OPENFSD_VPILOT_TEST_SIM=FILE`, for a start
+  through the openfsd client's launcher) and the environment variable `OPENFSD_VPILOT_TEST=1`.
 - vPilot's simulator detection needs a `UserCfg.opt` fixture that names an empty packages folder.
 
 `tests/e2e.ps1` is one full run, as the VM's desktop user:
