@@ -42,6 +42,12 @@ typedef struct {
     int p2p;                     /* V2_P2P_*, or -1: not chosen (nothing is sent) */
     const char *p2p_group;       /* group code for V2_P2P_GROUP (docs/p2p.md); NULL: none */
     const char *server_version;  /* $DI version text ("openfsd") */
+    /* The account to log in with, in place of the FSD client's CID and
+     * password (0: the client's); its real name (NULL: the client's). The
+     * strings stay the caller's and must outlive the link. */
+    uint32_t login_cid;
+    const char *login_secret;
+    const char *login_name;
     /* the FSD client */
     void (*to_client)(void *ud, const char *p, size_t n);
     void (*close_client)(void *ud, const char *why); /* the link ends the FSD connection */

@@ -341,10 +341,15 @@ for (;;)
     olink_run(k, 250);                          /* or olink_start(k) for a thread of its own */
 ```
 
-**ABI rules.** `OLINK_ABI` (2) is the version of `olink_config`; it only grows at the end, and a
+**ABI rules.** `OLINK_ABI` (3) is the version of `olink_config`; it only grows at the end, and a
 newer library accepts an older `cfg.abi`. ABI 2 added `resume_file` (the [resume file](#when-the-link-itself-restarts);
 NULL: none, the default) and `hold_s` (the [hold](#when-the-client-goes-away) in seconds;
-`olink_config_init` sets 60, and an ABI 1 caller gets 60). Strings are UTF-8, copied. `olink_run` and the setup calls
+`olink_config_init` sets 60, and an ABI 1 caller gets 60). ABI 3 added the account to log in with,
+for a host that keeps it for the user (the openfsd client's launcher, [client.md](client.md#the-launcher)):
+`login_cid` (0, the default: the FSD client's own), `login_password` (copied, wiped at `olink_free`;
+empty: the device key alone) and `login_name` (the real name; NULL: the client's). With `login_cid`
+set, the CID, password and name in the client's `#AP`/`#AA` are not used; its callsign is. ABI 3
+also added `p2p_group`, the group code stored in `state_dir` with the P2P choice. Strings are UTF-8, copied. `olink_run` and the setup calls
 belong to one thread; `olink_client_open`, `olink_client_write`, `olink_client_close`, `olink_stop`
 and `olink_get_status` may be called from any thread. Callbacks run on the link's thread.
 

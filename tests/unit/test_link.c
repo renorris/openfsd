@@ -280,6 +280,8 @@ struct lh {
     uint32_t hold_ms;          /* next lh_link: cfg.hold_ms */
     const lnk_resume *resume;  /* next lh_link: a saved token to resume with */
     int keep_resume;           /* next lh_link: save the token (cfg.resume_save) */
+    uint32_t login_cid;        /* next lh_link: the launcher's account (cfg.login_*) */
+    const char *login_secret, *login_name;
 };
 
 static void l_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
@@ -501,6 +503,9 @@ static lt *lh_link(lh *h, int use_dev)
     t->cfg.hold_ms = h->hold_ms;
     t->cfg.resume = h->resume;
     t->cfg.unix_s = lt_unix_s;
+    t->cfg.login_cid = h->login_cid;
+    t->cfg.login_secret = h->login_secret;
+    t->cfg.login_name = h->login_name;
     if (h->keep_resume)
         t->cfg.resume_save = lt_resume_save;
     t->l = lnk_new(&t->cfg);
@@ -658,6 +663,36 @@ static void test_link_login(void)
         v2srv_get_stats(h.v, &st);
         T_EQ_INT((long long)st.sessions, 0);
     }
+    lh_free(&h);
+}
+
+/* A launcher's account: the link logs in with it, whatever the FSD client typed. */
+static void test_link_login_as(void)
+{
+    lh h;
+    lt *a, *empty, *wrong;
+    T_CASE("link login as the launcher's account");
+    lh_init(&h, 12);
+    h.login_cid = 1005;
+    h.login_secret = "pw";
+    h.login_name = "Launcher Pilot";
+    /* CID 777 and "typed" would be refused (l_auth takes 1000-1010 with "pw") */
+    a = lh_link(&h, 0);
+    lt_login(a, "$IDDLH5:SERVER:de1e:vPilot:3:8:777:12345", "#APDLH5:SERVER:777:typed:1:101:16:Typed Name");
+    empty = lh_link(&h, 0);
+    lt_login(empty, "$IDDLH6:SERVER:de1e:vPilot:3:8:777:12345", "#APDLH6:SERVER:777::1:101:16:Typed Name");
+    lh_run(&h, 3 * SEC);
+    T_ASSERT(lnk_online(a->l));
+    T_ASSERT(lnk_online(empty->l)); /* no password typed in the client: the launcher's */
+    T_EQ_INT(a->closed + empty->closed, 0);
+
+    T_CASE("link login as a launcher's account it cannot log in with");
+    h.login_secret = "not the password";
+    wrong = lh_link(&h, 0);
+    lt_login(wrong, "$IDDLH7:SERVER:de1e:vPilot:3:8:1005:12345", "#APDLH7:SERVER:1005:pw:1:101:16:Typed Name");
+    lh_run(&h, 5 * SEC);
+    T_ASSERT(!lnk_online(wrong->l)); /* the client's own (right) password is not used either */
+    T_EQ_INT(lt_expect(wrong, "$ERserver:DLH7:006::", NULL, 0), 0);
     lh_free(&h);
 }
 
@@ -2068,6 +2103,36 @@ static void test_olink_api(void)
     T_ASSERT(k != NULL);
     olink_free(k);
 
+    T_CASE("olink: ABI 3 login account and group code");
+    {
+        static char longpw[1100];
+        olink_config_init(&cfg);
+        T_EQ_INT((long long)cfg.abi, 3);
+        T_EQ_INT((long long)cfg.login_cid, 0);
+        T_ASSERT(cfg.login_password == NULL && cfg.p2p_group == NULL);
+        cfg.server = "127.0.0.1:6810";
+        cfg.server_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        cfg.login_cid = 1003;
+        cfg.login_password = "pw";
+        cfg.login_name = "Launcher Pilot";
+        cfg.p2p_group = "FLYIN";
+        k = olink_new(&cfg, err, sizeof err);
+        T_ASSERT(k != NULL);
+        olink_free(k);
+        memset(longpw, 'x', sizeof longpw - 1u);
+        cfg.login_password = longpw;
+        T_ASSERT(olink_new(&cfg, err, sizeof err) == NULL);
+        cfg.login_password = "pw";
+        cfg.login_cid = 3000000000u;
+        T_ASSERT(olink_new(&cfg, err, sizeof err) == NULL);
+        cfg.login_cid = 1003;
+        cfg.abi = 2; /* an ABI 2 caller's struct ends before these: ignored */
+        cfg.login_password = longpw;
+        k = olink_new(&cfg, err, sizeof err);
+        T_ASSERT(k != NULL);
+        olink_free(k);
+    }
+
     T_CASE("olink: an expired or unreadable resume file is deleted at start");
     {
         const char *path = "build/test-olink-resume.state";
@@ -2111,6 +2176,7 @@ void suite_link(void)
     test_lmotion();
     test_state();
     test_link_login();
+    test_link_login_as();
     test_link_alias_e2e();
     test_link_devkey();
     test_link_sendfast();

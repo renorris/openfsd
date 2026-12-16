@@ -45,7 +45,7 @@ extern "C" {
 #define OLINK_API
 #endif
 
-#define OLINK_ABI 2
+#define OLINK_ABI 3
 
 /* P2P preference sent at login (plan: none until the user chose). */
 #define OLINK_P2P_UNSET (-1)
@@ -89,6 +89,18 @@ typedef struct {
     /* Seconds the session is held for the FSD client after it disconnects
      * without logging off (60; 0: log off at once). ABI 1 callers get 60. */
     int hold_s;
+    /* ABI 3. */
+    /* The account to log in with, whatever CID and password the FSD client
+     * sends (a launcher that keeps the account for the user): 0, the
+     * client's. The password (or token) is copied and wiped when the link is
+     * freed; empty logs in with the device key alone. login_name: the real
+     * name to send (NULL: the client's). */
+    unsigned login_cid;
+    const char *login_password;
+    const char *login_name;
+    /* The group code for OLINK_P2P_GROUP (docs/p2p.md), stored in state_dir
+     * like p2p; NULL: what state_dir says. */
+    const char *p2p_group;
 } olink_config;
 
 typedef struct {

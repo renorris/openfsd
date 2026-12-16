@@ -596,6 +596,13 @@ static void handle_add(lnk *l, const fsd_packet *p)
         return;
     }
     copy_slice(l->callsign, sizeof l->callsign, cs);
+    if (l->cfg.login_cid != 0) {
+        /* the launcher's account, whatever the client typed */
+        l->cid = (int)l->cfg.login_cid;
+        token = slice_cstr(l->cfg.login_secret ? l->cfg.login_secret : "");
+        if (l->cfg.login_name != NULL && l->cfg.login_name[0])
+            copy_name(l->real_name, sizeof l->real_name, slice_cstr(l->cfg.login_name));
+    }
     if (l->client_chal[0]) {
         if (vatsim_auth_init(&l->vauth, l->client_id, slice_cstr(l->client_chal)) == 0)
             l->has_vauth = 1;
@@ -603,7 +610,7 @@ static void handle_add(lnk *l, const fsd_packet *p)
             log_warn("link: %s uses unknown client id 0x%04x; client auth unavailable", l->callsign,
                      (unsigned)l->client_id);
     }
-    if (token.n == 0 || token.n >= 2048u) {
+    if ((token.n == 0 && l->cfg.login_cid == 0) || token.n >= 2048u) {
         fsd_fail(l, FSD_ERR_INVALID_LOGON, "Invalid CID/password");
         return;
     }

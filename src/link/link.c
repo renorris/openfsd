@@ -37,6 +37,8 @@ struct olink {
     lnk_state st;
     int have_state;
     char resume_file[1024];
+    char login_pw[1024]; /* ABI 3: the account the link logs in with (wiped at free) */
+    char login_name[65];
     lnk_resume saved;
     uint8_t dev[64];
     char network[2 * 32 + 1];
@@ -393,12 +395,31 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
         set_err(err, err_cap, "out of memory");
         return NULL;
     }
-    /* An older caller's config ends before the ABI 2 fields. */
-    memcpy(&k->cfg, cfg, cfg->abi >= 2u ? sizeof *cfg : offsetof(olink_config, resume_file));
+    /* An older caller's config ends before the fields of later ABIs. */
+    memcpy(&k->cfg, cfg,
+           cfg->abi >= 3u   ? sizeof *cfg
+           : cfg->abi >= 2u ? offsetof(olink_config, login_cid)
+                            : offsetof(olink_config, resume_file));
     if (cfg->abi < 2u) {
         k->cfg.resume_file = NULL;
         k->cfg.hold_s = 60;
     }
+    if (cfg->abi < 3u) {
+        k->cfg.login_cid = 0;
+        k->cfg.login_password = k->cfg.login_name = k->cfg.p2p_group = NULL;
+    }
+    if ((k->cfg.login_password != NULL && strlen(k->cfg.login_password) >= sizeof k->login_pw) ||
+        (k->cfg.login_name != NULL && strlen(k->cfg.login_name) >= sizeof k->login_name) ||
+        (k->cfg.p2p_group != NULL && strlen(k->cfg.p2p_group) >= sizeof k->st.p2p_group) ||
+        k->cfg.login_cid > 2147483647u) {
+        set_err(err, err_cap, "the login account or group code is too long");
+        free(k);
+        return NULL;
+    }
+    if (k->cfg.login_password != NULL)
+        memcpy(k->login_pw, k->cfg.login_password, strlen(k->cfg.login_password) + 1u);
+    if (k->cfg.login_name != NULL)
+        memcpy(k->login_name, k->cfg.login_name, strlen(k->cfg.login_name) + 1u);
     if (k->cfg.resume_file != NULL) {
         size_t rn = strlen(k->cfg.resume_file);
         if (rn >= sizeof k->resume_file) {
@@ -409,7 +430,7 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
         memcpy(k->resume_file, k->cfg.resume_file, rn + 1u);
     }
     k->cfg.join_link = k->cfg.server = k->cfg.server_key = k->cfg.state_dir = k->cfg.device_name = NULL;
-    k->cfg.resume_file = NULL;
+    k->cfg.resume_file = k->cfg.login_password = k->cfg.login_name = NULL; /* p2p_group: read below */
     k->listener = k->client = SOCK_INVALID;
     k->wake[0] = k->wake[1] = SOCK_INVALID;
     mutex_init(&k->mu);
@@ -457,6 +478,10 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
         k->have_state = 1;
         k->lc.device_secret = k->dev;
         k->lc.device_name = cfg->device_name ? cfg->device_name : "openfsd link";
+        if (k->cfg.p2p_group != NULL && strcmp(k->st.p2p_group, k->cfg.p2p_group) != 0) {
+            memcpy(k->st.p2p_group, k->cfg.p2p_group, strlen(k->cfg.p2p_group) + 1u);
+            (void)lnk_state_save(&k->st);
+        }
         k->lc.p2p_group = k->st.p2p_group;
         if (cfg->p2p == OLINK_P2P_UNSET)
             k->lc.p2p = k->st.p2p;
@@ -472,6 +497,16 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
     k->lc.ud = k;
     k->lc.v2c_created = v2_created;
     k->lc.v2c_freeing = v2_freeing;
+    if (k->cfg.p2p_group != NULL && !k->have_state && k->cfg.p2p_group[0]) {
+        memcpy(k->st.p2p_group, k->cfg.p2p_group, strlen(k->cfg.p2p_group) + 1u); /* the caller's goes */
+        k->lc.p2p_group = k->st.p2p_group;
+    }
+    k->cfg.p2p_group = NULL;
+    if (k->cfg.login_cid != 0) {
+        k->lc.login_cid = (uint32_t)k->cfg.login_cid;
+        k->lc.login_secret = k->login_pw;
+        k->lc.login_name = k->login_name[0] ? k->login_name : NULL;
+    }
     k->lc.hold_ms = k->cfg.hold_s > 0 ? (uint32_t)(k->cfg.hold_s > 86400 ? 86400 : k->cfg.hold_s) * 1000u : 0u;
     if (k->resume_file[0] != '\0') {
         k->lc.resume_save = resume_save;
@@ -544,6 +579,7 @@ void olink_free(olink *k)
     buf_free(&k->cout);
     mutex_destroy(&k->mu);
     crypto_wipe_mem(k->dev, sizeof k->dev);
+    crypto_wipe_mem(k->login_pw, sizeof k->login_pw);
     free(k);
 }
 
