@@ -15,9 +15,11 @@
 #include "crypto/crypto.h"
 #include "gui/backend.h"
 #include "gui/model.h"
+#include "gui/platform.h"
 #include "gui/session.h"
 #include "gui/settings.h"
 #include "gui/ui.h"
+#include "gui/updater.h"
 #include "net/sock.h"
 
 #define FRAME_S (1.0 / 60.0)
@@ -35,6 +37,10 @@ typedef struct {
     char network[65]; /* of the current session's link */
     uint32_t cid;
     int quiet;
+    gupd *upd;        /* NULL: no updates (not a release build, or turned off) */
+    unsigned upd_seen; /* the updater's serial last shown */
+    char upd_hide[64]; /* a release whose banner the user put away */
+    int relaunch;     /* start the new build once this one has closed */
 } app;
 
 static void usage(void)
@@ -56,7 +62,8 @@ static void usage(void)
           "  --scale F           UI scale (default: the screen's)\n"
           "  --screenshot FILE   write a PNG of the window, then exit (with --exit-after)\n"
           "  --exit-after S      exit after S seconds\n"
-          "  --quiet             no log on stderr\n",
+          "  --quiet             no log on stderr\n"
+          "  --version           print the version and exit\n",
           stderr);
 }
 
@@ -200,6 +207,86 @@ static int write_file(const char *path, const buf *b)
     return rc;
 }
 
+/* ---- updates (updater.h) -------------------------------------------------- */
+
+/* Step the updater and copy what it says into the banner. 1 if that changed. */
+static int update_poll(app *a, double now)
+{
+    gupd_view v;
+    gui_update *u = &a->g.upd;
+    gupd_step(a->upd, now);
+    gupd_view_get(a->upd, &v);
+    if (v.serial == a->upd_seen && u->state != GUI_UPD_DOWNLOADING)
+        return 0;
+    a->upd_seen = v.serial;
+    u->state = v.state == GUPD_DOWNLOADING ? GUI_UPD_DOWNLOADING
+             : v.state == GUPD_READY       ? GUI_UPD_READY
+             : v.state == GUPD_FAILED      ? GUI_UPD_FAILED
+                                           : GUI_UPD_NONE;
+    if (u->state != GUI_UPD_NONE && strcmp(v.version, a->upd_hide) == 0 && u->state != GUI_UPD_DOWNLOADING)
+        u->state = GUI_UPD_NONE; /* put away: it installs when the client closes */
+    copy_z(u->version, sizeof u->version, v.version);
+    copy_z(u->why, sizeof u->why, v.why);
+    u->percent = v.percent;
+    return 1;
+}
+
+/* What the user chose on the banner. 1: close now and start the new build. */
+static int update_request(app *a)
+{
+    gui_update *u = &a->g.upd;
+    int req = u->request;
+    char why[200];
+    u->request = GUI_UREQ_NONE;
+    if (a->upd == NULL)
+        return 0;
+    switch (req) {
+    case GUI_UREQ_RESTART:
+        if (gupd_install(a->upd, why, sizeof why) == 0) {
+            a->relaunch = 1;
+            return 1;
+        }
+        log_msg(LOG_ERROR, "client: cannot install the update: %s", why);
+        break;
+    case GUI_UREQ_SKIP:
+        copy_z(a->set.update_skip, sizeof a->set.update_skip, u->version);
+        gupd_skip(a->upd);
+        break;
+    case GUI_UREQ_PAGE: {
+        char url[256];
+        gupd_page_url(a->upd, url, sizeof url);
+        if (plat_open_url(url) != 0)
+            log_msg(LOG_WARN, "client: cannot open %s", url);
+        break;
+    }
+    case GUI_UREQ_ON_QUIT:
+    case GUI_UREQ_DISMISS:
+        copy_z(a->upd_hide, sizeof a->upd_hide, u->version);
+        break;
+    default:
+        break;
+    }
+    a->upd_seen = ~0u; /* show the new state */
+    return 0;
+}
+
+/* The client is closing: put a downloaded release in place (it starts next
+ * time), or start it now when the user asked for a restart. */
+static void update_finish(app *a)
+{
+    gupd_view v;
+    char why[200];
+    if (a->upd == NULL)
+        return;
+    gupd_view_get(a->upd, &v);
+    if (v.state == GUPD_READY && gupd_install(a->upd, why, sizeof why) != 0)
+        log_msg(LOG_WARN, "client: cannot install the update: %s", why);
+    if (a->relaunch && gupd_relaunch(a->upd) != 0)
+        log_msg(LOG_ERROR, "client: cannot start the new openfsd client; start it again by hand");
+    gupd_free(a->upd);
+    a->upd = NULL;
+}
+
 static int parse_pair(const char *z, char sep, double *a, double *b)
 {
     const char *c = strchr(z, sep);
@@ -236,6 +323,9 @@ int main(int argc, char **argv)
             takes = 0;
         } else if (strcmp(o, "--help") == 0 || strcmp(o, "-h") == 0) {
             usage();
+            return 0;
+        } else if (strcmp(o, "--version") == 0) {
+            puts("openfsd-client " OPENFSD_VERSION);
             return 0;
         } else if (v == NULL) {
             fprintf(stderr, "openfsd-client: %s needs a value\n", o);
@@ -334,6 +424,18 @@ int main(int argc, char **argv)
             log_msg(LOG_WARN, "client: no device key in %s: every login needs the password", a.dir);
     }
 
+    /* not in scripted runs (screenshots), unless a test points it at its own release server */
+    if (a.have_dir && a.set.updates &&
+        ((opt_shot == NULL && exit_after <= 0.0) || getenv("OPENFSD_CLIENT_UPDATE_URL") != NULL)) {
+        gupd_config uc;
+        memset(&uc, 0, sizeof uc);
+        uc.version = OPENFSD_VERSION;
+        uc.channel = a.set.update_channel;
+        uc.skip = a.set.update_skip;
+        uc.work_dir = a.dir;
+        a.upd = gupd_new(&uc);
+    }
+
     b = gb_open("openfsd client", win_w, win_h, (float)scale, err, sizeof err);
     if (b == NULL) {
         fprintf(stderr, "openfsd-client: %s\n", err);
@@ -405,7 +507,11 @@ int main(int argc, char **argv)
             wait_ms = 0;
         if (a.g.s != NULL)
             wait_ms = gs_timeout_ms(a.g.s, wait_ms < NET_POLL_MS ? wait_ms : NET_POLL_MS);
+        if (a.upd != NULL && gupd_busy(a.upd) && wait_ms > 250)
+            wait_ms = 250; /* a download: keep the progress moving */
         ev = gb_wait(b, wait_ms);
+        if (a.upd != NULL && update_poll(&a, gb_time()))
+            followup = 2;
         if (a.g.s != NULL && gs_pump(a.g.s, 0) != 0) {
             disconnect(&a, "the network loop failed");
             log_msg(LOG_ERROR, "client: the network loop failed");
@@ -472,6 +578,11 @@ int main(int argc, char **argv)
                 disconnect(&a, "logged off");
                 followup = 2;
             }
+            if (a.g.upd.request != GUI_UREQ_NONE) {
+                if (update_request(&a))
+                    break; /* restart into the new build */
+                followup = 2;
+            }
         }
     }
 
@@ -491,5 +602,6 @@ out:
     log_set_sink(NULL, NULL);
     gm_free(a.m);
     crypto_wipe_mem(a.dev, sizeof a.dev);
+    update_finish(&a);
     return rc;
 }

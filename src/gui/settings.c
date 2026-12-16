@@ -9,6 +9,7 @@
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "gui/model.h"
+#include "gui/update.h"
 #include "net/fs.h"
 
 void gset_defaults(gset *s)
@@ -16,6 +17,8 @@ void gset_defaults(gset *s)
     memset(s, 0, sizeof *s);
     s->p2p = V2_P2P_OFF;
     s->range_nm = 60.0;
+    s->updates = 1;
+    s->update_channel = -1;
 }
 
 int gset_p2p_parse(const char *z)
@@ -118,6 +121,19 @@ static void parse_line(gset *s, slice line)
             s->lon = lon;
             s->range_nm = r;
         }
+    } else if (slice_eq_cstr(key, "updates")) {
+        if (slice_eq_cstr(rest, "on") || slice_eq_cstr(rest, "off"))
+            s->updates = slice_eq_cstr(rest, "on");
+    } else if (slice_eq_cstr(key, "update-channel")) {
+        char z[16];
+        put_z(z, sizeof z, rest);
+        if (gup_channel_parse(z) >= 0)
+            s->update_channel = gup_channel_parse(z);
+    } else if (slice_eq_cstr(key, "update-skip")) {
+        char z[64];
+        put_z(z, sizeof z, rest);
+        if (gup_is_version(z))
+            memcpy(s->update_skip, z, strlen(z) + 1u);
     } else if (slice_eq_cstr(key, "device")) {
         slice net = word(&rest), cid = word(&rest);
         if (net.n == 64 && slice_to_u64(cid, 10, &u) == 0 && u >= 1u && u <= 0x7fffffffu) {
@@ -188,6 +204,18 @@ int gset_format(const gset *s, char *out, size_t cap)
         gm_str_fixed(&t, s->lon, 5);
         gm_str_putc(&t, ' ');
         gm_str_fixed(&t, s->range_nm, 2);
+        gm_str_putc(&t, '\n');
+    }
+    if (!s->updates)
+        gm_str_puts(&t, "updates off\n");
+    if (s->update_channel >= 0) {
+        gm_str_puts(&t, "update-channel ");
+        gm_str_puts(&t, gup_channel_name(s->update_channel));
+        gm_str_putc(&t, '\n');
+    }
+    if (s->update_skip[0]) {
+        gm_str_puts(&t, "update-skip ");
+        gm_str_puts(&t, s->update_skip);
         gm_str_putc(&t, '\n');
     }
     for (i = 0; i < s->ndev; i++) {

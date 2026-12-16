@@ -1337,6 +1337,61 @@ static void draw_connect(gui *g, struct nk_context *ctx, struct nk_rect r)
     nk_end(ctx);
 }
 
+/* ---- the update banner ---------------------------------------------------------------- */
+
+/* A strip at the top of the map: a download under way, a release ready to
+ * start, or one that could not be had. Nothing while up to date. */
+static void draw_update(gui *g, struct nk_context *ctx, struct nk_rect r)
+{
+    gui_update *u = &g->upd;
+    char z[256];
+    gm_str s;
+    nk_window_set_bounds(ctx, "update", r);
+    if (nk_begin(ctx, "update", r, NK_WINDOW_BORDER | NK_WINDOW_NO_SCROLLBAR)) {
+        gm_str_init(&s, z, sizeof z);
+        if (u->state == GUI_UPD_DOWNLOADING) {
+            static const float cols[] = {0.75f, 0.25f};
+            gm_str_puts(&s, "Downloading openfsd client ");
+            gm_str_puts(&s, u->version);
+            gm_str_puts(&s, "...");
+            nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, cols);
+            nk_label_colored(ctx, z, NK_TEXT_LEFT, C_DIM);
+            if (u->percent >= 0) {
+                nk_size p = (nk_size)u->percent;
+                nk_progress(ctx, &p, 100, NK_FIXED);
+            } else {
+                nk_spacing(ctx, 1);
+            }
+        } else if (u->state == GUI_UPD_READY) {
+            static const float cols[] = {0.43f, 0.19f, 0.19f, 0.19f};
+            gm_str_puts(&s, "openfsd client ");
+            gm_str_puts(&s, u->version);
+            gm_str_puts(&s, " is ready");
+            nk_layout_row(ctx, NK_DYNAMIC, ROW, 4, cols);
+            nk_label_colored(ctx, z, NK_TEXT_LEFT, C_OK);
+            if (nk_button_label(ctx, "Restart now"))
+                u->request = GUI_UREQ_RESTART;
+            if (nk_button_label(ctx, "When I quit"))
+                u->request = GUI_UREQ_ON_QUIT;
+            if (nk_button_label(ctx, "Skip it"))
+                u->request = GUI_UREQ_SKIP;
+        } else {
+            static const float cols[] = {0.62f, 0.19f, 0.19f};
+            gm_str_puts(&s, "Could not update to ");
+            gm_str_puts(&s, u->version);
+            gm_str_puts(&s, ": ");
+            gm_str_puts(&s, u->why);
+            nk_layout_row(ctx, NK_DYNAMIC, ROW, 3, cols);
+            nk_label_colored(ctx, z, NK_TEXT_LEFT, C_WARN);
+            if (nk_button_label(ctx, "Download page"))
+                u->request = GUI_UREQ_PAGE;
+            if (nk_button_label(ctx, "Dismiss"))
+                u->request = GUI_UREQ_DISMISS;
+        }
+    }
+    nk_end(ctx);
+}
+
 /* ---- the frame ------------------------------------------------------------------------ */
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -1358,4 +1413,8 @@ void gui_draw(gui *g, struct nk_context *ctx, float w, float h)
     draw_status(g, ctx, nk_rect(0, h - sb, w, sb));
     if (show)
         draw_connect(g, ctx, dlg);
+    if (g->upd.state != GUI_UPD_NONE) {
+        float bw = clampf(mw - 16.0f, 200.0f, 640.0f);
+        draw_update(g, ctx, nk_rect((mw - bw) / 2.0f, 8.0f, bw, ROW + 14.0f));
+    }
 }

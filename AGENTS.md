@@ -40,7 +40,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/link/` | the FSD link (`openfsd link`, liblink): one FSD client on one side, a v2 session on the other; FSD server emulation, callsign aliases, motion derivation and synthesis, device keys. Public C ABI in `link.h` (`olink_*`), engine in `core.h`. See `docs/link.md` | `core/ crypto/ proto/ net/ transport/ v2/ client/`, `app/keys.h` |
 | `src/ctl/` | multi-server roles (`ctl.h`): the edge↔core control plane (registration, leases, session registry, logins/plans/sectors forwarded to the core, subscriptions, edge list), the edge↔edge data plane (per-tier STATE forwarding with latest-state reliability, routed messages) and relays. Loop thread only; the core's store calls run on workers. See `docs/deployment.md` | `core/ crypto/ net/ transport/ v2/ world/ store/`, `v2srv/v2srv.h`, `fsd/server.h` |
 | `src/client/` | the reusable v2 client core (`client.h`): connect, login, own-aircraft sender filter, received view, reliable messages, resume, network time, peer to peer (`peer.c`). No threads | `core/ crypto/ net/ transport/ v2/` |
-| `src/gui/` | the GUI client `openfsd-client` (`make client`, `docs/client.md`): view model (`model.c`: no I/O, clock or threads), settings and device key (`settings.c`), PNG writer, session on the client core (`session.c`), Nuklear screens (`ui.c`), the window (`backend_glfw.c`: the only file with platform or OpenGL code), `main.c`. Never linked into the server | `core/ crypto/ net/ transport/ v2/ client/`, `app/keys.h`; `ui.c`, `backend_glfw.c` also `third_party/nuklear` (through `gui/nk.h`); `backend_glfw.c` also `third_party/glfw` and OpenGL |
+| `src/gui/` | the GUI client `openfsd-client` (`make client`, `docs/client.md`): view model (`model.c`: no I/O, clock or threads), settings and device key (`settings.c`), PNG writer, session on the client core (`session.c`), Nuklear screens (`ui.c`), the window (`backend_glfw.c`: the only file with OpenGL code), updates (`update.c`: pure; `updater.c` and `platform.c`: `curl` child processes and the swap; the release key in `update_key.h`), `main.c`. Never linked into the server | `core/ crypto/ net/ transport/ v2/ client/`, `app/keys.h`; `ui.c`, `backend_glfw.c` also `third_party/nuklear` (through `gui/nk.h`); `backend_glfw.c` also `third_party/glfw` and OpenGL |
 | `src/store/` | the storage interface (`store.h`) every caller uses; the PostgreSQL-wire backend (`pg.c`, `make PG=1` only) | `core/ crypto/ db/`, libpq (`pg.c` only) |
 | `src/db/` | the SQLite backend of `store/backend.h`: schema, migrations, legacy import | `core/ crypto/ store/`, `third_party/sqlite` |
 | `src/cluster/` | Raft consensus: pure core and wire format, durable log store, node driver, replicated state machine interface; the replicated store's state machine (`rsm.c`); a group node on its own thread over the v2 transport (`group.c`, framing in `cnet.c`), the replicated store backend (`replstore.c`), the admin client (`admin.c`) | `core/ crypto/`; `rsm.c` also `store/ db/`; `group.c`, `replstore.c`, `cnet.c`, `admin.c` also `store/ net/ transport/` |
@@ -50,7 +50,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` and `v2srv/` internals (use `fsd/control.h` and `v2srv/v2srv.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
 | `install.sh` | the installer and **openfsdctl** (`docs/install.md`): one bash script that installs the server, asks the setup questions, and manages it and every other server of the network over SSH (console, settings, updates and rolling updates, backups, adding and removing servers). Functions only; `main "$@"` is the last line | bash 4+, curl, jq, ssh, systemd |
-| `tools/` | build-time host tools (`embed.c`), `dist.sh` (`make dist`: the Linux bundle `install.sh` installs), `dev-version.sh` (a development build's version), `legacy-export.sh` for `openfsd migrate`, `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract) | libc only; `motion-replay.c` also `core/` and `v2/` |
+| `tools/` | build-time host tools (`embed.c`), `dist.sh` (`make dist`: the Linux bundle `install.sh` installs), `dev-version.sh` (a development build's version), `legacy-export.sh` for `openfsd migrate`, `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract), the GUI client's release packaging (`client-dist.sh`, `client-setup.nsi` for NSIS, `client-verify.sh`) and its signed manifests (`release-sign.c`) | libc only; `motion-replay.c` also `core/` and `v2/`; `release-sign.c` also `core/slice` and `crypto/` |
 | `tools/wireshark/` | `openfsd.lua`, a Wireshark dissector for v2 that decrypts with an `OPENFSD_KEYLOG` key log; its message catalog is generated from `tests/fixtures/v2/gen.py` by `gen_catalog.py` (run it after a catalog change; `--check` must pass) | Lua (Wireshark 4.6+), python3 |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `third_party/monocypher/` | vendored Monocypher 4.0.3 + its Ed25519 option (see its README); own flags, no `-Werror` | — |
@@ -73,8 +73,9 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 
 - C99, `-std=c99 -Wpedantic`. No VLAs, no GNU extensions outside `#if` guards, no C11 headers.
 - Platform code (Win32 vs POSIX) only in `src/core/thread.c` (threads, plus `file_sync`/`file_replace` for
-  durable files), `src/crypto/encode.c` (CSPRNG), `src/app/keys.c` (owner-only key files), `src/net/` and
-  `src/gui/backend_glfw.c` (the GUI client's window and OpenGL). Everything else is portable.
+  durable files), `src/crypto/encode.c` (CSPRNG), `src/app/keys.c` (owner-only key files), `src/net/`,
+  `src/gui/backend_glfw.c` (the GUI client's window and OpenGL) and `src/gui/platform.c` and `updater.c`
+  (the GUI client's child processes, files and how it replaces itself). Everything else is portable.
 - Crypto goes through `src/crypto/aead.h` and `noise.h`; never include Monocypher elsewhere. Compare secrets with
   `crypto_ct_equal`, wipe them with `crypto_wipe_mem`, and never branch on or index by secret bytes.
 - `src/cluster/raft.c` is pure and deterministic: no I/O, clock reads, threads or global state. Time and
@@ -148,8 +149,6 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 - Never reorder or silently change bytes the server forwards; the server relays lines verbatim
   unless the docs say it rewrites them.
 
-## HTTP API changes
-
 ## Server changes and openfsdctl
 
 `install.sh` (openfsdctl) drives the server from outside: its settings (`OPENFSD_*`), CLI
@@ -171,6 +170,12 @@ schema to `level_schema[]` in `src/db/db.c`, and keep the code working on every 
 from `OPENFSD_COMPAT_MIN` up. PostgreSQL migrations only add. Messages between servers append
 fields; never bump a strict format byte (`RSM_VERSION`, `SNAP_VERSION`, `HELLO_VERSION`,
 `RAFT_WIRE_VERSION`, `CTL_VERSION`).
+
+The GUI client updates itself from releases (`docs/client.md`): never change the release key in
+`src/gui/update_key.h` (clients built with the old one would stop updating), and keep the asset
+names `tools/client-dist.sh` gives (`openfsd-client-PLATFORM.manifest` and the file it names).
+
+## HTTP API changes
 
 - `docs/api/openapi.yaml` is the contract. Change it in the same commit as the handler, and keep
   `make contract` (validates a running binary's responses against it) passing.

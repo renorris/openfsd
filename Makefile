@@ -69,6 +69,8 @@ LIB_SRC  = $(filter-out src/gui/%,$(sort $(wildcard src/*/*.c src/*/*/*.c)))
 # The GUI client's headless half (view model, settings, session, PNG): pure
 # or socket code only, so the unit tests link it; the window half is below.
 GUI_CORE_SRC = src/gui/model.c src/gui/png.c src/gui/session.c src/gui/settings.c
+# updates, the pure half: version order, release choice, the signed manifest
+GUI_CORE_SRC += src/gui/update.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 
 # AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
@@ -223,6 +225,12 @@ $(BUILD)/motion-replay: $(MR_OBJ)
 
 motion-replay: $(BUILD)/motion-replay
 
+# The GUI client's signed release manifests (tools/release-sign.c; the release workflow).
+RS_OBJ = $(BUILD)/tools/release-sign.o $(filter $(BUILD)/src/core/slice.o $(BUILD)/src/crypto/%,$(LIB_OBJ)) $(MONO_OBJ)
+
+$(BUILD)/release-sign: $(RS_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
 motion-check: $(BUILD)/motion-replay
 	./$(BUILD)/motion-replay --check
 
@@ -297,7 +305,7 @@ liblink-windows:
 # to build it. GUI_OS: macos (Cocoa, NSGL), x11 (X11, GLX: Linux and the
 # BSDs; needs the X11 and GL headers) or windows (Win32, WGL).
 CLIENT_BIN ?= openfsd-client
-GUI_UI_SRC  = src/gui/ui.c src/gui/backend_glfw.c src/gui/main.c
+GUI_UI_SRC  = src/gui/ui.c src/gui/backend_glfw.c src/gui/main.c src/gui/updater.c src/gui/platform.c
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
 NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
 $(GUI_UI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear -isystem third_party/glfw/include

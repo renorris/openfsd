@@ -53,7 +53,9 @@ Each user needs an account (create them on the website, or in `sudo openfsdctl` 
 **Users**) and the join link. Then either:
 
 - install the **openfsd client** (Windows, macOS, Linux) from the
-  [releases page](https://github.com/renorris/openfsd/releases) and paste the link, or
+  [releases page](https://github.com/renorris/openfsd/releases) and paste the link. It keeps
+  itself up to date: when a new version is downloaded it offers to restart, or waits until you
+  quit. Or
 - run **openfsd link** beside vPilot, xPilot, VRC or vatSys (`openfsd link 'openfsd://…'`)
   and point the client at server `127.0.0.1` as usual.
 

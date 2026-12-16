@@ -11,6 +11,10 @@
  *                  p2p-group CODE
  *                  view <lat> <lon> <range nm>
  *                  device <network> <cid>      the device key is registered there
+ *                  updates on|off              look for new releases (default on)
+ *                  update-channel stable|beta|dev   (default: the channel of
+ *                                              this build's own release)
+ *                  update-skip <version>       a release not to offer again
  *
  * <network> is the first server's static key in hex, as for `openfsd link`
  * (docs/link.md). No password is ever written: after the first login with
@@ -43,6 +47,9 @@ typedef struct {
         uint32_t cid;
     } dev[GSET_DEVICES];
     size_t ndev;
+    int updates;        /* 1: look for new releases */
+    int update_channel; /* GUP_* (gui/update.h); -1: this build's own */
+    char update_skip[64];
 } gset;
 
 void gset_defaults(gset *s);

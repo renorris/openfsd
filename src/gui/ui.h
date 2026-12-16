@@ -28,6 +28,18 @@ typedef struct {
 
 enum { GUI_REQ_NONE = 0, GUI_REQ_CONNECT, GUI_REQ_DISCONNECT };
 
+/* The update banner: main.c fills it from the updater (updater.h) and acts
+ * on `request`. */
+enum { GUI_UPD_NONE = 0, GUI_UPD_DOWNLOADING, GUI_UPD_READY, GUI_UPD_FAILED };
+enum { GUI_UREQ_NONE = 0, GUI_UREQ_RESTART, GUI_UREQ_ON_QUIT, GUI_UREQ_SKIP, GUI_UREQ_PAGE, GUI_UREQ_DISMISS };
+typedef struct {
+    int state;       /* GUI_UPD_* */
+    char version[64];
+    int percent;     /* downloading: 0..100, -1 unknown */
+    char why[200];   /* failed */
+    int request;     /* GUI_UREQ_* */
+} gui_update;
+
 typedef struct {
     gm_model *m;
     gs *s;           /* NULL while not connected */
@@ -35,6 +47,7 @@ typedef struct {
     double want_range; /* > 0: set this range once the map's size is known */
     gui_form form;
     int request;     /* GUI_REQ_*, for main.c to act on */
+    gui_update upd;
     char form_error[160];
     /* widgets */
     char filter[V2_LABEL_MAX + 1];

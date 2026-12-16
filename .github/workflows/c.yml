@@ -92,6 +92,8 @@ jobs:
     needs: [linux, ctl-check, api-contract, windows-cross, windows-native]
     permissions:
       contents: write
+      actions: write
     uses: ./.github/workflows/release.yml
+    secrets: inherit # OPENFSD_RELEASE_SIGNING_KEY: the client's signed manifests
     with:
       dev: true

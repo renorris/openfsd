@@ -15,6 +15,21 @@ The client connects only to the server named in the join link you give it, and i
 server's key. The password is used for the first login only, to register this computer's device
 key. Later logins sign with the key, and the password is never written anywhere.
 
+## Installing
+
+Download the client from the [latest release](https://github.com/renorris/openfsd/releases/latest).
+None of them needs an administrator, and each updates itself afterwards (see *Updates*).
+
+| System | Download | Then |
+|---|---|---|
+| Windows 10 or 11 (64-bit) | `openfsd-client-setup-windows-x86_64.exe` | Run it. It installs for you alone, in `%LOCALAPPDATA%\Programs\openfsd-client`, with a Start menu entry and an entry in *Apps & features* to remove it. Windows may warn about an unknown publisher: choose *More info*, then *Run anyway* |
+| macOS 11 or later (Apple silicon or Intel) | `openfsd-client-macos.dmg` | Open it and drag *openfsd client* to *Applications*. The first time, right-click it and choose *Open*: the app is not notarized by Apple |
+| Linux (x86_64 or aarch64, X11 or XWayland) | `openfsd-client-linux-ARCH.tar.gz` | Unpack it and run `sh install.sh` inside: the client goes in `~/.local/lib/openfsd-client`, the command `openfsd-client` in `~/.local/bin`, and an entry in your applications menu. `sh install.sh --remove` takes it away |
+
+Every release also has the bare program (`openfsd-client-windows-x86_64.exe`,
+`openfsd-client-linux-ARCH`), which runs from anywhere. Uninstalling keeps your settings and
+device key (see *Settings and keys*).
+
 ## Building
 
 The client has its own build target. The default `make` and the server binary do not change: they
@@ -65,6 +80,7 @@ Options (`openfsd-client --help`):
 | `--screenshot FILE --exit-after S` | after `S` seconds, write a PNG of the window to `FILE` and exit |
 | `--exit-after S` | exit after `S` seconds |
 | `--quiet` | no log on stderr (the log pane still shows it) |
+| `--version` | print the version and exit |
 
 ### Settings and keys
 
@@ -80,6 +96,57 @@ The settings directory holds two files, both owner-only:
 If the server stops accepting the key (for example, you removed the device on the web), the next
 login without a password stops with *this device is not registered for the account: enter the
 password once*. That `device` line is then dropped.
+
+### Updates
+
+A released client checks GitHub for a newer release 20 s after it starts and then every 6 hours.
+It downloads one in the background and says so at the top of the map:
+
+> openfsd client v2.1.0 is ready  [Restart now] [When I quit] [Skip it]
+
+- **Restart now** closes the client, puts the new version in place and starts it again. You log in
+  again with the device key, without a password.
+- **When I quit** hides the banner. The new version goes in place when you close the client, and
+  starts next time. Closing the window without choosing does the same.
+- **Skip it** keeps this version and does not offer that release again. A newer one is still
+  offered.
+
+A download the network breaks off is tried again an hour later, without a word. If an update
+cannot be installed (a download that does not match, a folder the client cannot write to), the
+banner says why and offers the download page; the running client is never touched. Nothing is
+installed that is not exactly what the release signed:
+
+1. Each release has, for each system, a manifest naming the download, its SHA-256 and its size
+   (`openfsd-client-PLATFORM.manifest`). It is signed with the release key, an Ed25519 key whose
+   public half is compiled into the client (`src/gui/update_key.h`). The client refuses a manifest
+   whose signature does not check out, or that names a different version.
+2. The download must have the manifest's size and SHA-256, or it is thrown away.
+3. Then the new version takes the place of the old by renaming, so a crash at any moment leaves one
+   or the other. On Windows the running program is moved aside to `openfsd-client.exe.old` (a
+   running program cannot be replaced, but it can be renamed); on macOS the whole app is swapped,
+   unpacked beside it first. Leftovers are removed at the next start.
+
+The client uses `curl` to download: it is part of Windows 10 (1803 and later), macOS and nearly
+every Linux. It can update only where it can write: the installers put it where it can. A client
+in a folder it cannot write to (`/usr/local/bin`, say) says so and points to the download page.
+
+Which releases it takes follows the client's own: a release takes releases (the stable channel),
+a release candidate takes release candidates and releases (beta), and a development build of
+`dev` takes development builds too (dev). Builds made with `make client` have no release version
+and never update. Settings in `client.conf`:
+
+| Line | Means |
+|---|---|
+| `updates off` | do not look for updates (default `on`) |
+| `update-channel stable\|beta\|dev` | which releases to take (default: as above) |
+| `update-skip VERSION` | the release *Skip it* was chosen for |
+
+The release key's secret half is the release workflow's `OPENFSD_RELEASE_SIGNING_KEY` secret.
+`tools/release-sign.c` makes keys, writes manifests and signs them (`make build/release-sign`), and
+`tools/client-dist.sh` packages a client for a release. To try updates against a local release
+server, a test sets `OPENFSD_CLIENT_UPDATE_URL` (a base URL serving `/releases` like GitHub's API
+and `/download/TAG/FILE`) and `OPENFSD_CLIENT_UPDATE_KEY` (a base64 public key); the client then
+also checks in `--exit-after` runs.
 
 ### Trying it without a network
 
@@ -152,6 +219,8 @@ The code is in three layers under `src/gui/`. Only the window layer knows about 
 | `ui.c` | the screens, in Nuklear: reads the model, calls the session | the smoke test below |
 | `backend_glfw.c` | the window, input, HiDPI and OpenGL drawing; the only file with platform or GL code | the smoke test below |
 | `main.c` | options, settings, the main loop | |
+| `update.c` | updates, the pure half: version order, channels, picking the release from GitHub's list, reading and checking a signed manifest | `tests/unit/test_gui_update.c` |
+| `updater.c`, `platform.c` | updates, the rest: runs `curl` as a child process polled from the main loop (no threads), checks the download, swaps the program; `platform.c` has the processes, files and paths for POSIX and Win32 | the update drills below |
 
 **One thread.** The client core has no threads, so the window's thread runs it. Each pass of the
 main loop does three things. It waits for window events for at most 15 ms. It runs the network loop
@@ -207,6 +276,16 @@ text is sharp on Retina and on scaled Windows screens. The window can be resized
   - Logging in again without a password uses the device key.
   - An unregistered key without a password ends in *enter the password*.
   - Bad input to the form is refused.
+- `test_gui_update.c` (`make test`) checks version order (the same as openfsdctl's), channel
+  choice, picking a release (drafts, channels, skipped versions, missing manifests), manifest
+  signatures (a changed byte, the wrong key, a different version or platform) and the update lines
+  of `client.conf`.
+- **Update drills** (by hand, with a local release server and a test key): a `v8.0.0` client finds
+  `v9.0.0`, downloads and checks it, shows the banner and installs it when it closes, on macOS (the
+  `.app`) and on Linux (after the tarball's `install.sh`, under Xvfb). A download changed after
+  signing, and a manifest signed with another key, are refused and the client stays as it was. On
+  Windows (Wine) the installer installs and uninstalls per user, and `platform.c` runs a child
+  process, renames the running program aside and starts the new one.
 - **Headless smoke test** (Linux, by hand): on Debian 13 with Xvfb and Mesa's llvmpipe, build
   `make client gui-demo`. Run `build/gui-demo --chatter`, then
   `xvfb-run -s '-screen 0 1600x1000x24' ./openfsd-client --connect ... --screenshot shot.png
