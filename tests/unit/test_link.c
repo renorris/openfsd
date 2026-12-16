@@ -295,6 +295,11 @@ static const char *l_motd(void *ctx)
     return "Welcome\nSecond line";
 }
 
+static const char *l_admin_notice(void *ctx)
+{
+    (void)ctx;
+    return "Administrators: openfsd v9.9.9 is available";
+}
 
 static uint64_t lh_clock(void *ud) { return ((lh *)ud)->sm.now; }
 static long long lh_unix(void *ud)
@@ -364,6 +369,7 @@ static void lh_init(lh *h, uint64_t seed)
     h->cfg.key = h->key;
     h->cfg.auth = l_auth;
     h->cfg.motd = l_motd;
+    h->cfg.admin_notice = l_admin_notice;
     h->cfg.emit = lh_emit;
     h->cfg.emit_ud = h;
     h->cfg.random = sim_random_cb;
@@ -850,6 +856,11 @@ static void test_link_search_kill(void)
     lt_login(far_c, "$IDQFA1:SERVER:de1e:vPilot:3:8:1004:12345", "#APQFA1:SERVER:1004:pw:1:101:16:Pilot F");
     lt_login(sup, "$IDSUP_X:SERVER:5fc3:VRC:1:0:1000:12345", "#AASUP_X:SERVER:Supervisor:1000:pw:11:100");
     lh_run(&h, 3 * SEC);
+    T_CASE("update notice over v2: administrators only, after the MOTD");
+    T_EQ_INT(lt_expect(sup, "#TMserver:SUP_X:Second line", NULL, 0), 0);
+    T_EQ_INT(lt_expect(sup, "#TMserver:SUP_X:Administrators: openfsd v9.9.9 is available", NULL, 0), 0);
+    T_EQ_INT(lt_count(a, 0, "#TMserver:DLH1:Administrators"), 0);
+    T_CASE("link: text to someone out of view (label search), continued");
     pilot_at(a, "DLH1", 50.0, 8.0, 3000, 01200);
     pilot_at(far_c, "QFA1", -33.9, 151.2, 3000, 01200);
     lt_send(sup, "%%SUP_X:99998:11:300:11:20.0:100.0:0");

@@ -62,6 +62,10 @@ static void usage(FILE *out)
           "                    env OPENFSD_V2_KEY)\n"
           "  --v2-public-host HOST  host named in the join link (default: the listen address,\n"
           "                    or this machine's address; env OPENFSD_V2_PUBLIC_HOST)\n"
+          "  --update-notice PATH  a file naming a newer openfsd release (one line, written by\n"
+          "                    openfsdctl); administrators get a notice of it when they log in\n"
+          "                    (default: beside the database, update-available; off to disable;\n"
+          "                    env OPENFSD_UPDATE_NOTICE)\n"
           "  --edge-id N       this server's edge number, the top 16 bits of session ids\n"
           "                    (1..65535, default 1, in a cluster the node id; env OPENFSD_EDGE_ID)\n"
           "  --v2-logins-per-min N  v2 logins per address per minute, also the burst (default 10;\n"
@@ -374,6 +378,62 @@ static const char *motd(void *ctx)
     return m->cur.welcome_message;
 }
 
+/* The update notice for administrators. openfsdctl checks for releases and
+ * writes the newest one this server may move to into a file (one line, the
+ * version), removing it when there is none; the server only reads it, at
+ * most once a minute, on the loop thread at a login. */
+typedef struct {
+    char path[1024];
+    long long next_ms;
+    char text[320];
+} notice_ctx;
+
+static void notice_cat(char *out, size_t cap, size_t *n, const char *s)
+{
+    size_t k = strlen(s);
+    if (*n + k >= cap)
+        k = *n + 1u < cap ? cap - 1u - *n : 0;
+    memcpy(out + *n, s, k);
+    *n += k;
+    out[*n] = '\0';
+}
+
+static const char *admin_notice(void *ctx)
+{
+    notice_ctx *nc = ctx;
+    long long now = loop_now_ms();
+    if (nc->path[0] == '\0')
+        return NULL;
+    if (now >= nc->next_ms) {
+        char ver[65];
+        size_t len = 0, i, n = 0;
+        FILE *f = fopen(nc->path, "rb");
+        nc->next_ms = now + 60000;
+        nc->text[0] = '\0';
+        if (f == NULL)
+            return NULL;
+        len = fread(ver, 1, sizeof ver - 1u, f);
+        fclose(f);
+        while (len > 0 && (ver[len - 1u] == '\n' || ver[len - 1u] == '\r' || ver[len - 1u] == ' '))
+            len--;
+        ver[len] = '\0';
+        for (i = 0; i < len; i++) {
+            char c = ver[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' ||
+                  c == '-' || c == '+' || c == '_'))
+                return NULL; /* not a version: say nothing */
+        }
+        if (len == 0 || strcmp(ver, OPENFSD_VERSION) == 0)
+            return NULL;
+        notice_cat(nc->text, sizeof nc->text, &n, "Administrators: openfsd ");
+        notice_cat(nc->text, sizeof nc->text, &n, ver);
+        notice_cat(nc->text, sizeof nc->text, &n, " is available (this server runs ");
+        notice_cat(nc->text, sizeof nc->text, &n, OPENFSD_VERSION);
+        notice_cat(nc->text, sizeof nc->text, &n, "). Update with: sudo openfsdctl");
+    }
+    return nc->text[0] ? nc->text : NULL;
+}
+
 static const char *env_or(const char *name, const char *def)
 {
     const char *v = getenv(name);
@@ -588,6 +648,7 @@ static int server_main(int argc, char **argv)
     const char *v2_listen = env_or("OPENFSD_V2_LISTEN", "0.0.0.0:6810");
     const char *v2_key_opt = env_or("OPENFSD_V2_KEY", "");
     const char *v2_host = env_or("OPENFSD_V2_PUBLIC_HOST", "");
+    const char *notice_opt = env_or("OPENFSD_UPDATE_NOTICE", "");
     const char *edge_opt = env_or("OPENFSD_EDGE_ID", "");
     const char *v2_logins = env_or("OPENFSD_V2_LOGINS_PER_MIN", "");
     const char *v2_hs = env_or("OPENFSD_V2_HANDSHAKES_PER_S", "");
@@ -643,6 +704,7 @@ static int server_main(int argc, char **argv)
     backup_sched *bk = NULL;
     auth a;
     motd_ctx mc;
+    notice_ctx nc;
     app_plans plans;
     fsd_config fc;
     health_config hc_cfg;
@@ -680,6 +742,9 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--v2-public-host") == 0) {
             v2_host = val;
+            i++;
+        } else if (val && strcmp(arg, "--update-notice") == 0) {
+            notice_opt = val;
             i++;
         } else if (val && strcmp(arg, "--edge-id") == 0) {
             edge_opt = val;
@@ -873,6 +938,22 @@ static int server_main(int argc, char **argv)
     signal(SIGTERM, on_signal);
     svc_init();
 
+    memset(&nc, 0, sizeof nc);
+    if (strcmp(notice_opt, "off") == 0) {
+        /* no notice */
+    } else if (notice_opt[0] != '\0') {
+        if (strlen(notice_opt) < sizeof nc.path)
+            memcpy(nc.path, notice_opt, strlen(notice_opt) + 1u);
+    } else if (!store_spec_is_pg(db_path)) {
+        char dir[1024];
+        static const char name[] = "/update-available";
+        fs_dirname(db_path, dir, sizeof dir);
+        if (strlen(dir) + sizeof name <= sizeof nc.path) {
+            memcpy(nc.path, dir, strlen(dir));
+            memcpy(nc.path + strlen(dir), name, sizeof name);
+        }
+    }
+
     if (ro.role == ROLE_RELAY) {
         /* Stateless: no store, no web, its own endpoint. */
         noise_keypair rk;
@@ -1002,6 +1083,8 @@ static int server_main(int argc, char **argv)
     fc.auth_ctx = &a;
     fc.motd = motd;
     fc.motd_ctx = &mc;
+    fc.admin_notice = admin_notice;
+    fc.admin_notice_ctx = &nc;
     if (ro.role != ROLE_EDGE) {
         /* Plaintext pilots' plans, kept as v2 sessions' are (an edge has
          * none: plaintext FSD is off there, and plans are the core's). */
@@ -1051,6 +1134,8 @@ static int server_main(int argc, char **argv)
         vc.auth_ctx = &a;
         vc.motd = motd;
         vc.motd_ctx = &mc;
+        vc.admin_notice = admin_notice;
+        vc.admin_notice_ctx = &nc;
         vc.db = d;
         vc.fp_relink_s = (uint32_t)relink_s;
         vc.auth_gate = auth_gate;

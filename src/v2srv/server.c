@@ -629,6 +629,23 @@ void v2s_world_info(const v2s_sess *s, world_info *in)
     memcpy(in->real_name, s->real_name, sizeof in->real_name);
 }
 
+static void send_admin_notice(v2s_sess *s)
+{
+    v2srv *v = s->srv;
+    const char *text;
+    v2_msg m;
+    if (s->max_rating < 12 || v->cfg.admin_notice == NULL) /* the account holds ADM (12) */
+        return;
+    text = v->cfg.admin_notice(v->cfg.admin_notice_ctx);
+    if (text == NULL || *text == '\0' || strlen(text) > 1024)
+        return;
+    v2_msg_init(&m, V2_MSG_SERVER_NOTICE);
+    m.u.notice.kind = V2_NOTICE_MOTD;
+    m.u.notice.text = slice_cstr(text);
+    if (v2_text_valid(m.u.notice.text))
+        (void)v2s_send(s, &m);
+}
+
 static void send_motd(v2s_sess *s)
 {
     v2srv *v = s->srv;
@@ -639,6 +656,7 @@ static void send_motd(v2s_sess *s)
     if (text == NULL || *text == '\0') {
         m.u.notice.text = slice_cstr("Connected to openfsd");
         (void)v2s_send(s, &m);
+        send_admin_notice(s);
         return;
     }
     while (*text) {
@@ -651,6 +669,7 @@ static void send_motd(v2s_sess *s)
             (void)v2s_send(s, &m);
         text += nl ? (size_t)(nl - text) + 1u : strlen(text);
     }
+    send_admin_notice(s);
 }
 
 static void notify_session(v2s_sess *s, int event, int resumed, int held)

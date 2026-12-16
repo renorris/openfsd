@@ -169,6 +169,9 @@ $IDN172SP:SERVER:88e4:vPilot:3:8:123456:-582057156:6d6973746176
 - Indicates that a client wishes to connect as a pilot.
 - Sent immediately after the [Client Identification](#client-identification-id) packet.
 - Upon successful login, retransmitted by the server to all other clients with the Token field omitted.
+- openfsd then sends the welcome message as `#TMserver:<callsign>:<line>`, one packet per line, and
+  to accounts holding the Administrator rating one more line when a newer openfsd release is
+  waiting ([v2 server](v2-server.md#login)).
 
 Example:
 ```text

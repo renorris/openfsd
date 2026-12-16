@@ -211,6 +211,37 @@ static void ev_cb(void *ctx, fsd_event ev, const fsd_online *o)
     else c->updates++;
 }
 
+static const char *test_admin_notice(void *ctx)
+{
+    (void)ctx;
+    return "Administrators: openfsd v9.9.9 is available";
+}
+
+/* The update notice reaches accounts that hold ADM, whatever rating they
+ * log in with, after the welcome text; nobody else sees it. */
+static void admin_notice_case(void)
+{
+    env e;
+    fsd_config c;
+    tclient adm, pil;
+    env_config(&c);
+    c.admin_notice = test_admin_notice;
+    T_CASE("update notice: administrators only, after the MOTD");
+    if (env_start_cfg(&e, &c) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    login_pilot(&e, &adm, "ADM1", 1000, 101); /* holds ADM, logs in as a pilot */
+    T_ASSERT(tc_expect(&e, &adm, "#TMserver:ADM1:Second line", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &adm, "#TMserver:ADM1:Administrators: openfsd v9.9.9 is available", NULL, 0) == 0);
+    login_pilot(&e, &pil, "PIL1", 1001, 101);
+    T_ASSERT(tc_expect(&e, &pil, "#TMserver:PIL1:Second line", NULL, 0) == 0);
+    T_ASSERT(tc_none(&e, &pil, "#TMserver:PIL1:Administrators"));
+    tc_close(&adm);
+    tc_close(&pil);
+    env_stop(&e);
+}
+
 void suite_fsd(void)
 {
     env e;
@@ -372,6 +403,7 @@ void suite_fsd(void)
     tc_close(&p2);
     tc_close(&a1);
     env_stop(&e);
+    admin_notice_case();
 }
 
 /* Broadcasts wait for the coalesced flush; anything addressed to one client

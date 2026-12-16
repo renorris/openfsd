@@ -128,6 +128,18 @@ server checks it the same way as an FSD login: the same accounts, ratings, suspe
 with bcrypt run on worker threads. Failed logins are rate-limited per address. A refused login
 gets a catalog error code, such as `AUTH_FAILED` or `SUSPENDED`, and the connection closes.
 
+**Welcome text.** After a login (not a resume) the server sends the welcome message, one
+`SERVER_NOTICE` (kind MOTD) per line, or "Connected to openfsd" when none is set. Accounts that
+hold the Administrator rating (12), whatever rating they log in with, then get one more line when
+a newer release is waiting (`--update-notice`, written by openfsdctl's hourly check;
+[install guide](install.md#updates)):
+
+```text
+Administrators: openfsd v2.1.0 is available (this server runs v2.0.3). Update with: sudo openfsdctl
+```
+
+Plaintext FSD clients get the same lines as `#TMserver:<callsign>:<text>`.
+
 **Busy.** Password checks, FSD and v2 together, go through one gate: 8 run at once and up to
 `--auth-queue` (256) wait their turn. A login that finds the queue full, or arrives while the
 server sheds load ([operations](operations.md#load-shedding)), is refused at once with

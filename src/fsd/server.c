@@ -613,6 +613,15 @@ static void send_motd(session *s)
                        slice_make(p, (size_t)(end - p)));
         sess_send_buf(s, &srv->scratch);
     }
+    if (s->max_rating >= FSD_RATING_ADMINISTRATOR && srv->cfg.admin_notice != NULL) {
+        const char *n = srv->cfg.admin_notice(srv->cfg.admin_notice_ctx);
+        if (n != NULL && *n != '\0' && strchr(n, '\n') == NULL) {
+            buf_reset(&srv->scratch);
+            fsd_build_text(&srv->scratch, slice_cstr("server"), slice_make(s->callsign, s->callsign_len),
+                           slice_cstr(n));
+            sess_send_buf(s, &srv->scratch);
+        }
+    }
 }
 
 /* A waiting check whose session has gone is not worth running. */

@@ -112,6 +112,11 @@ typedef struct {
      * NULL or empty sends "Connected to openfsd". */
     const char *(*motd)(void *ctx);
     void *motd_ctx;
+    /* One more line for administrators (rating ADM) after the welcome text,
+     * such as "a newer openfsd is available"; NULL or "" sends nothing.
+     * Shares motd_ctx's thread rule: called on the loop thread at login. */
+    const char *(*admin_notice)(void *ctx);
+    void *admin_notice_ctx;
 } fsd_config;
 
 void fsd_config_defaults(fsd_config *c);

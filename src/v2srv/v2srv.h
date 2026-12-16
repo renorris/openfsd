@@ -200,6 +200,10 @@ typedef struct {
     void *metar_ctx;
     const char *(*motd)(void *ctx);
     void *motd_ctx;
+    /* One more SERVER_NOTICE line for administrators (rating 12) after the
+     * welcome text; NULL or "" sends nothing. Loop thread, at login. */
+    const char *(*admin_notice)(void *ctx);
+    void *admin_notice_ctx;
     size_t max_sessions;         /* sessions online at most (20000; 0: no limit) */
     size_t max_per_ip;           /* sessions online per address, IPv6 per /64 (16, as FSD; 0: no
                                   * limit, nor while login_burst is 0). New connections are dropped
