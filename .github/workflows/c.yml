@@ -53,15 +53,6 @@ jobs:
       - run: openapi-spec-validator docs/api/openapi.yaml
       - run: make && make contract
 
-  macos:
-    runs-on: macos-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: make && make test && make asan
-
   windows-cross:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -98,7 +89,7 @@ jobs:
   # releases are tags on main, made by hand.
   prerelease:
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
-    needs: [linux, ctl-check, api-contract, macos, windows-cross, windows-native]
+    needs: [linux, ctl-check, api-contract, windows-cross, windows-native]
     permissions:
       contents: write
     uses: ./.github/workflows/release.yml

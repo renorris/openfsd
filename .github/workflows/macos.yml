@@ -1,0 +1,25 @@
+name: macos
+
+# The macOS build and tests, apart from c.yml: hosted macOS runners are
+# sometimes not to be had for a long time, and a job that never starts must
+# not fail CI or hold up the dev pre-release. Pause and resume with
+#   gh workflow disable macos / gh workflow enable macos
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make && make test && make asan
