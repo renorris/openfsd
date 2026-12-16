@@ -220,6 +220,30 @@ static void compact(loop *l)
     l->dirty = 0;
 }
 
+#ifdef _WIN32
+/* WSAPoll fails the whole call (WSAENOTSOCK) when an entry's socket was
+ * closed without loop_remove, where poll marks that entry POLLNVAL and goes
+ * on. Mark those entries POLLNVAL here, so the pass drops them the same way;
+ * returns how many. */
+static int mark_closed(loop *l)
+{
+    size_t i;
+    int k = 0;
+    for (i = 0; i < l->n; i++) {
+        int type = 0, len = (int)sizeof type;
+        l->fds[i].revents = 0;
+        if (!l->ents[i].live)
+            continue;
+        if (getsockopt(l->fds[i].fd, SOL_SOCKET, SO_TYPE, (char *)&type, &len) != 0 &&
+            WSAGetLastError() == WSAENOTSOCK) {
+            l->fds[i].revents = POLLNVAL;
+            k++;
+        }
+    }
+    return k;
+}
+#endif
+
 int loop_run_once(loop *l, int timeout_ms)
 {
     size_t i, n;
@@ -233,13 +257,16 @@ int loop_run_once(loop *l, int timeout_ms)
         /* Transient: a signal, or the kernel briefly out of memory. The
          * caller treats -1 as fatal and stops both servers. */
 #ifdef _WIN32
-        if (WSAGetLastError() == WSAENOBUFS)
+        int err = WSAGetLastError();
+        if (err == WSAENOBUFS)
             return 0;
+        if (err != WSAENOTSOCK || (r = mark_closed(l)) == 0)
+            return -1;
 #else
         if (errno == EINTR || errno == EAGAIN || errno == ENOMEM)
             return 0;
-#endif
         return -1;
+#endif
     }
     /* Entries appended by callbacks during this pass are not dispatched. */
     n = l->n;
