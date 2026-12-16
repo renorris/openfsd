@@ -240,6 +240,55 @@ int plat_exists(const char *path, uint64_t *size)
     return 1;
 }
 
+static int remove_tree_w(const wchar_t *dir)
+{
+    size_t n = wcslen(dir);
+    wchar_t *pat = malloc((n + 3u) * sizeof *pat), *child;
+    WIN32_FIND_DATAW d;
+    HANDLE f;
+    int bad = 0;
+    if (pat == NULL)
+        return -1;
+    memcpy(pat, dir, n * sizeof *pat);
+    pat[n] = L'\\';
+    pat[n + 1u] = L'*';
+    pat[n + 2u] = L'\0';
+    f = FindFirstFileW(pat, &d);
+    free(pat);
+    if (f != INVALID_HANDLE_VALUE) {
+        do {
+            size_t k = wcslen(d.cFileName);
+            if (wcscmp(d.cFileName, L".") == 0 || wcscmp(d.cFileName, L"..") == 0)
+                continue;
+            child = malloc((n + k + 2u) * sizeof *child);
+            if (child == NULL) {
+                bad = 1;
+                continue;
+            }
+            memcpy(child, dir, n * sizeof *child);
+            child[n] = L'\\';
+            memcpy(child + n + 1u, d.cFileName, (k + 1u) * sizeof *child);
+            if ((d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                bad |= remove_tree_w(child) != 0;
+            else if (!DeleteFileW(child) && !(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY && RemoveDirectoryW(child)))
+                bad = 1;
+            free(child);
+        } while (FindNextFileW(f, &d));
+        FindClose(f);
+    }
+    if (!RemoveDirectoryW(dir) && GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)
+        bad = 1;
+    return bad ? -1 : 0;
+}
+
+int plat_remove_tree(const char *path)
+{
+    wchar_t *w = wide(path);
+    int r = w != NULL ? remove_tree_w(w) : -1;
+    free(w);
+    return r;
+}
+
 int plat_mkdir(const char *path)
 {
     wchar_t *w = wide(path);
@@ -403,6 +452,12 @@ const char *plat_curl(void)
 int plat_rename(const char *from, const char *to) { return rename(from, to) == 0 ? 0 : -1; }
 
 int plat_remove(const char *path) { return unlink(path) == 0 ? 0 : -1; }
+
+int plat_remove_tree(const char *path)
+{
+    const char *argv[] = {"/bin/rm", "-rf", path, NULL};
+    return plat_detach(argv);
+}
 
 int plat_exists(const char *path, uint64_t *size)
 {

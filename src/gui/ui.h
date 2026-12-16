@@ -43,6 +43,32 @@ typedef struct {
     int request;     /* GUI_UREQ_* */
 } gui_update;
 
+/* The Programs window: this client's version and updates, and the client
+ * adapters it installs, updates, removes and starts (updater.h). main.c
+ * fills it and acts on `request` for `req_id`. */
+enum { GUI_AD_NONE = 0, GUI_AD_INSTALLED, GUI_AD_WORKING, GUI_AD_FAILED };
+enum { GUI_PREQ_NONE = 0, GUI_PREQ_CHECK, GUI_PREQ_INSTALL, GUI_PREQ_REMOVE, GUI_PREQ_LAUNCH };
+#define GUI_ADAPTERS 4
+typedef struct {
+    char id[16];
+    char title[48];
+    char about[120];
+    char installed[64]; /* "" when it is not */
+    int state;          /* GUI_AD_* */
+    int percent;        /* GUI_AD_WORKING: 0..100, -1 unknown */
+    char why[160];
+} gui_adapter;
+typedef struct {
+    int open;
+    char version[64]; /* this client's */
+    int release;      /* a release build: it updates itself and installs adapters */
+    char note[160];   /* the last update check */
+    gui_adapter ad[GUI_ADAPTERS];
+    int nad;
+    int request;      /* GUI_PREQ_* */
+    char req_id[16];
+} gui_programs;
+
 typedef struct {
     gm_model *m;
     gs *s;           /* NULL while not connected */
@@ -51,6 +77,7 @@ typedef struct {
     gui_form form;
     int request;     /* GUI_REQ_*, for main.c to act on */
     gui_update upd;
+    gui_programs prog;
     char form_error[160];
     /* widgets */
     char filter[V2_LABEL_MAX + 1];

@@ -330,11 +330,53 @@ static int name_ok(slice s)
     return 1;
 }
 
+static int id_ok(slice s)
+{
+    size_t i;
+    if (s.n == 0 || s.n >= GUP_ADAPTER_ID_MAX)
+        return 0;
+    for (i = 0; i < s.n; i++)
+        if (!((s.p[i] >= 'a' && s.p[i] <= 'z') || (s.p[i] >= '0' && s.p[i] <= '9') || s.p[i] == '-'))
+            return 0;
+    return 1;
+}
+
+int gup_adapter_id_ok(const char *id) { return id != NULL && id_ok(slice_cstr(id)); }
+
+const gup_adapter *gup_manifest_adapter(const gup_manifest *m, const char *id)
+{
+    size_t i;
+    for (i = 0; i < m->nadapters; i++)
+        if (strcmp(m->adapters[i].id, id) == 0)
+            return &m->adapters[i];
+    return NULL;
+}
+
+/* "<name> <sha256 hex> <size>" into f. 0 or -1. */
+static int file_words(slice *rest, gup_file *f)
+{
+    slice name = word(rest), hash = word(rest), size = word(rest);
+    uint64_t sz;
+    size_t k;
+    if (!name_ok(name) || hash.n != 64u || slice_to_u64(size, 10, &sz) != 0 || sz == 0)
+        return -1;
+    for (k = 0; k < 32u; k++) {
+        int hi = hex_nibble(hash.p[2u * k]), lo = hex_nibble(hash.p[2u * k + 1u]);
+        if (hi < 0 || lo < 0)
+            return -1;
+        f->sha256[k] = (uint8_t)(hi << 4 | lo);
+    }
+    memcpy(f->name, name.p, name.n);
+    f->name[name.n] = '\0';
+    f->size = sz;
+    return 0;
+}
+
 int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const char *platform, gup_manifest *out,
                       char *why, size_t why_cap)
 {
     unsigned char sig[66];
-    size_t off = 0, k;
+    size_t off = 0;
     int header = 0, have_asset = 0;
     memset(out, 0, sizeof *out);
     while (sig_b64.n > 0 && (sig_b64.p[sig_b64.n - 1u] == '\n' || sig_b64.p[sig_b64.n - 1u] == '\r'))
@@ -373,26 +415,35 @@ int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const ch
             memcpy(out->version, v.p, v.n);
             out->version[v.n] = '\0';
         } else if (slice_eq_cstr(key, "asset")) {
-            slice plat = word(&rest), name = word(&rest), hash = word(&rest), size = word(&rest);
-            uint64_t sz;
+            slice plat = word(&rest);
+            gup_file f;
             if (!slice_eq_cstr(plat, platform))
                 continue;
-            if (!name_ok(name) || hash.n != 64u || slice_to_u64(size, 10, &sz) != 0 || sz == 0) {
+            if (file_words(&rest, &f) != 0) {
                 say(why, why_cap, "the release's manifest has a malformed line");
                 return -1;
             }
-            for (k = 0; k < 32u; k++) {
-                int hi = hex_nibble(hash.p[2u * k]), lo = hex_nibble(hash.p[2u * k + 1u]);
-                if (hi < 0 || lo < 0) {
-                    say(why, why_cap, "the release's manifest has a malformed line");
-                    return -1;
-                }
-                out->sha256[k] = (uint8_t)(hi << 4 | lo);
-            }
-            memcpy(out->name, name.p, name.n);
-            out->name[name.n] = '\0';
-            out->size = sz;
+            memcpy(out->name, f.name, sizeof out->name);
+            memcpy(out->sha256, f.sha256, sizeof out->sha256);
+            out->size = f.size;
             have_asset = 1;
+        } else if (slice_eq_cstr(key, "adapter")) {
+            slice id = word(&rest), plat = word(&rest);
+            gup_adapter *a;
+            if (!slice_eq_cstr(plat, platform))
+                continue;
+            if (!id_ok(id) || out->nadapters == GUP_ADAPTERS) {
+                say(why, why_cap, "the release's manifest has a malformed line");
+                return -1;
+            }
+            a = &out->adapters[out->nadapters];
+            memcpy(a->id, id.p, id.n);
+            a->id[id.n] = '\0';
+            if (gup_manifest_adapter(out, a->id) != NULL || file_words(&rest, &a->file) != 0) {
+                say(why, why_cap, "the release's manifest has a malformed line");
+                return -1;
+            }
+            out->nadapters++;
         }
     }
     if (!header || !gup_is_version(out->version)) {

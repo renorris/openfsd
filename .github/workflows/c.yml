@@ -68,6 +68,20 @@ jobs:
           path: openfsd.exe
           if-no-files-found: error
 
+  # the vPilot adapter (adapters/vpilot): C# for .NET Framework 4.7.2, built
+  # on Linux with the runner's .NET SDK, its tests' programs included
+  adapter-vpilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - run: dotnet --list-sdks && make -j"$(nproc)" liblink-windows
+      - run: pwsh adapters/vpilot/build.ps1 -LinkDll build/liblink-win32/link.dll -Out adapters-out/vpilot -Test
+      - run: test -f adapters-out/vpilot/OpenfsdVpilot.exe && test -f adapters-out/vpilot/Openfsd.Vpilot.Adapter.dll
+
   windows-native:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -89,7 +103,7 @@ jobs:
   # releases are tags on main, made by hand.
   prerelease:
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
-    needs: [linux, ctl-check, api-contract, windows-cross, windows-native]
+    needs: [linux, ctl-check, api-contract, windows-cross, windows-native, adapter-vpilot]
     permissions:
       contents: write
       actions: write

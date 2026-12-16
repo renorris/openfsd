@@ -44,6 +44,8 @@ typedef struct {
     unsigned upd_seen; /* the updater's serial last shown */
     char upd_hide[64]; /* a release whose banner the user put away */
     int relaunch;     /* start the new build once this one has closed */
+    unsigned prog_seen; /* the Programs window: the updater's serial last shown */
+    double prog_next;   /* ... and when to look at the installed adapters again */
 } app;
 
 static void usage(void)
@@ -66,7 +68,9 @@ static void usage(void)
           "  --screenshot FILE   write a PNG of the window, then exit (with --exit-after)\n"
           "  --exit-after S      exit after S seconds\n"
           "  --quiet             no log on stderr\n"
-          "  --version           print the version and exit\n",
+          "  --version           print the version and exit\n"
+          "  --launch ADAPTER    start an installed adapter (vpilot) and exit\n"
+          "  --programs          open the Programs window (updates and adapters)\n",
           stderr);
 }
 
@@ -234,6 +238,76 @@ static int update_poll(app *a, double now)
     return 1;
 }
 
+/* The Programs window: refresh it from the updater when that changed, and
+ * every second while it is open (installed versions are files). 1 if
+ * anything was copied. */
+static int programs_poll(app *a, double now)
+{
+    gui_programs *p = &a->g.prog;
+    gupd_adapter_view v[GUI_ADAPTERS];
+    size_t n, i;
+    unsigned serial = 0;
+    if (a->upd != NULL) {
+        gupd_view uv;
+        gupd_view_get(a->upd, &uv);
+        serial = uv.serial;
+        copy_z(p->note, sizeof p->note, uv.note);
+    }
+    if (serial == a->prog_seen && now < a->prog_next)
+        return 0;
+    a->prog_seen = serial;
+    a->prog_next = now + 1.0;
+    copy_z(p->version, sizeof p->version, OPENFSD_VERSION);
+    p->release = a->upd != NULL;
+    n = gupd_adapter_views(a->upd, v, GUI_ADAPTERS);
+    p->nad = (int)n;
+    for (i = 0; i < n; i++) {
+        gui_adapter *d = &p->ad[i];
+        copy_z(d->id, sizeof d->id, v[i].id);
+        copy_z(d->title, sizeof d->title, v[i].title);
+        copy_z(d->about, sizeof d->about, v[i].about);
+        copy_z(d->installed, sizeof d->installed, v[i].installed);
+        copy_z(d->why, sizeof d->why, v[i].why);
+        d->percent = v[i].percent;
+        d->state = v[i].state == GUPD_AD_INSTALLED ? GUI_AD_INSTALLED
+                 : v[i].state == GUPD_AD_WORKING   ? GUI_AD_WORKING
+                 : v[i].state == GUPD_AD_FAILED    ? GUI_AD_FAILED
+                                                   : GUI_AD_NONE;
+    }
+    return 1;
+}
+
+/* A button in the Programs window. */
+static void programs_request(app *a)
+{
+    gui_programs *p = &a->g.prog;
+    char why[160];
+    int req = p->request, r = 0;
+    p->request = GUI_PREQ_NONE;
+    why[0] = '\0';
+    switch (req) {
+    case GUI_PREQ_CHECK:
+        if (a->upd != NULL)
+            gupd_check_now(a->upd);
+        break;
+    case GUI_PREQ_INSTALL:
+        r = a->upd != NULL ? gupd_adapter_install(a->upd, p->req_id, why, sizeof why) : -1;
+        break;
+    case GUI_PREQ_REMOVE:
+        r = gupd_adapter_remove(a->upd, p->req_id, why, sizeof why);
+        break;
+    case GUI_PREQ_LAUNCH:
+        r = gupd_adapter_launch(p->req_id, why, sizeof why);
+        break;
+    default:
+        break;
+    }
+    if (r != 0 && why[0])
+        gm_log(a->m, 0, 1, why);
+    a->prog_next = 0.0; /* show the outcome now */
+    a->prog_seen = ~0u;
+}
+
 /* What the user chose on the banner. 1: close now and start the new build. */
 static int update_request(app *a)
 {
@@ -312,7 +386,7 @@ int main(int argc, char **argv)
     double c_lat = 0, c_lon = 0, range = 0, exit_after = 0, scale = 0;
     double last_draw = -1.0, next_anim = -1.0;
     unsigned long long drawn = ~0ull;
-    int followup = 2;
+    int followup = 2, opt_programs = 0;
     char err[160];
 
     for (i = 1; i < argc; i++) {
@@ -330,9 +404,20 @@ int main(int argc, char **argv)
         } else if (strcmp(o, "--version") == 0) {
             puts("openfsd-client " OPENFSD_VERSION);
             return 0;
+        } else if (strcmp(o, "--programs") == 0) {
+            opt_programs = 1;
+            takes = 0;
         } else if (v == NULL) {
             fprintf(stderr, "openfsd-client: %s needs a value\n", o);
             return 2;
+        } else if (strcmp(o, "--launch") == 0) {
+            /* the Start menu's shortcut to an adapter: no window */
+            char why[160];
+            if (gupd_adapter_launch(v, why, sizeof why) != 0) {
+                fprintf(stderr, "openfsd-client: %s\n", why);
+                return 1;
+            }
+            return 0;
         } else if (strcmp(o, "--link") == 0) {
             opt_link = v;
         } else if (strcmp(o, "--cid") == 0) {
@@ -448,6 +533,7 @@ int main(int argc, char **argv)
     ctx = gb_nk(b);
     gui_style(ctx);
     gui_init(&a.g, a.m);
+    a.g.prog.open = opt_programs;
     {
         gui_form *f = &a.g.form;
         gm_str s;
@@ -514,6 +600,8 @@ int main(int argc, char **argv)
             wait_ms = 250; /* a download: keep the progress moving */
         ev = gb_wait(b, wait_ms);
         if (a.upd != NULL && update_poll(&a, gb_time()))
+            followup = 2;
+        if (a.g.prog.open && programs_poll(&a, gb_time()))
             followup = 2;
         if (a.g.s != NULL && gs_pump(a.g.s, 0) != 0) {
             disconnect(&a, "the network loop failed");
@@ -584,6 +672,10 @@ int main(int argc, char **argv)
             if (a.g.upd.request != GUI_UREQ_NONE) {
                 if (update_request(&a))
                     break; /* restart into the new build */
+                followup = 2;
+            }
+            if (a.g.prog.request != GUI_PREQ_NONE) {
+                programs_request(&a);
                 followup = 2;
             }
         }

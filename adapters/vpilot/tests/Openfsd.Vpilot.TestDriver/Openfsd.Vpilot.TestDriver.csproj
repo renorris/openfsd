@@ -4,6 +4,8 @@
        that join the same network through `openfsd link`. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <!-- what the SDK infers on Windows; explicit so Linux builds restore the same lock file -->
+    <RuntimeIdentifier>win7-x86</RuntimeIdentifier>
     <AssemblyName>Openfsd.Vpilot.TestDriver</AssemblyName>
     <RootNamespace>Openfsd.Vpilot.TestDriver</RootNamespace>
   </PropertyGroup>

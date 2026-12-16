@@ -7,7 +7,9 @@
 
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
+#include "gui/adapters.h"
 #include "gui/settings.h"
+#include "gui/unzip.h"
 #include "gui/update.h"
 #include "harness.h"
 #include "suites.h"
@@ -202,6 +204,203 @@ static void test_manifest(void)
     }
 }
 
+/* adapter lines: only this platform's count; a bad or repeated one spoils the manifest */
+static void test_manifest_adapters(void)
+{
+    static const char text[] =
+        "openfsd-client-manifest 1\n"
+        "version v2.1.0\n"
+        "asset windows-x86_64 openfsd-client-windows-x86_64.exe "
+        "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789 3456789\n"
+        "adapter vpilot windows-x86_64 openfsd-adapter-vpilot-windows-x86_64.zip "
+        "1111111111111111111111111111111111111111111111111111111111111111 4144919\n"
+        "adapter other linux-x86_64 openfsd-adapter-other-linux-x86_64.zip "
+        "2222222222222222222222222222222222222222222222222222222222222222 10\n"
+        "someday a line this client does not know\n";
+    uint8_t seed[32], pub[32], secret[64];
+    char sig[128], why[128];
+    gup_manifest m;
+    const gup_adapter *a;
+    memset(seed, 9, sizeof seed);
+    ed25519_keypair(pub, secret, seed);
+
+    T_CASE("gui update: a manifest's adapters");
+    sign_b64(secret, text, sig, sizeof sig);
+    T_EQ_INT(gup_manifest_read(slice_cstr(text), slice_cstr(sig), pub, "windows-x86_64", &m, why, sizeof why), 0);
+    T_EQ_INT((long long)m.nadapters, 1);
+    a = gup_manifest_adapter(&m, "vpilot");
+    T_ASSERT(a != NULL);
+    if (a != NULL) {
+        T_EQ_STR(a->file.name, "openfsd-adapter-vpilot-windows-x86_64.zip");
+        T_EQ_INT((long long)a->file.size, 4144919);
+        T_EQ_INT(a->file.sha256[0], 0x11);
+    }
+    T_ASSERT(gup_manifest_adapter(&m, "other") == NULL); /* another platform's */
+    T_ASSERT(gup_manifest_adapter(&m, "nope") == NULL);
+    T_ASSERT(gup_adapter_id_ok("vpilot"));
+    T_ASSERT(!gup_adapter_id_ok(""));
+    T_ASSERT(!gup_adapter_id_ok("../x"));
+    T_ASSERT(!gup_adapter_id_ok("VPilot"));
+    T_ASSERT(!gup_adapter_id_ok("abcdefghijklmnopq"));
+
+    T_CASE("gui update: adapter lines a manifest must not get past");
+    {
+        static const char twice[] =
+            "openfsd-client-manifest 1\nversion v2.1.0\n"
+            "asset linux-x86_64 openfsd-client-linux-x86_64 "
+            "0000000000000000000000000000000000000000000000000000000000000001 10\n"
+            "adapter a linux-x86_64 a.zip 0000000000000000000000000000000000000000000000000000000000000001 10\n"
+            "adapter a linux-x86_64 b.zip 0000000000000000000000000000000000000000000000000000000000000001 10\n";
+        static const char evil[] =
+            "openfsd-client-manifest 1\nversion v2.1.0\n"
+            "asset linux-x86_64 openfsd-client-linux-x86_64 "
+            "0000000000000000000000000000000000000000000000000000000000000001 10\n"
+            "adapter a linux-x86_64 ../a.zip 0000000000000000000000000000000000000000000000000000000000000001 10\n";
+        static const char badid[] =
+            "openfsd-client-manifest 1\nversion v2.1.0\n"
+            "asset linux-x86_64 openfsd-client-linux-x86_64 "
+            "0000000000000000000000000000000000000000000000000000000000000001 10\n"
+            "adapter A/b linux-x86_64 a.zip 0000000000000000000000000000000000000000000000000000000000000001 10\n";
+        static const char short_[] =
+            "openfsd-client-manifest 1\nversion v2.1.0\n"
+            "asset linux-x86_64 openfsd-client-linux-x86_64 "
+            "0000000000000000000000000000000000000000000000000000000000000001 10\n"
+            "adapter a linux-x86_64 a.zip 00 10\n";
+        sign_b64(secret, twice, sig, sizeof sig);
+        T_EQ_INT(gup_manifest_read(slice_cstr(twice), slice_cstr(sig), pub, "linux-x86_64", &m, why, sizeof why), -1);
+        sign_b64(secret, evil, sig, sizeof sig);
+        T_EQ_INT(gup_manifest_read(slice_cstr(evil), slice_cstr(sig), pub, "linux-x86_64", &m, why, sizeof why), -1);
+        sign_b64(secret, badid, sig, sizeof sig);
+        T_EQ_INT(gup_manifest_read(slice_cstr(badid), slice_cstr(sig), pub, "linux-x86_64", &m, why, sizeof why), -1);
+        sign_b64(secret, short_, sig, sizeof sig);
+        T_EQ_INT(gup_manifest_read(slice_cstr(short_), slice_cstr(sig), pub, "linux-x86_64", &m, why, sizeof why),
+                 -1);
+    }
+}
+
+/* a stored zip entry, as tools/client-dist.sh (python's zipfile) writes them */
+static size_t zip_entry(uint8_t *z, size_t at, const char *name, const char *data, uint16_t flags, uint16_t method)
+{
+    size_t nl = strlen(name), dl = strlen(data);
+    uint32_t crc = guz_crc32((const uint8_t *)data, dl);
+    uint8_t *h = z + at;
+    memset(h, 0, 30);
+    h[0] = 0x50, h[1] = 0x4b, h[2] = 0x03, h[3] = 0x04;
+    h[4] = 20;
+    h[6] = (uint8_t)flags, h[7] = (uint8_t)(flags >> 8);
+    h[8] = (uint8_t)method;
+    h[14] = (uint8_t)crc, h[15] = (uint8_t)(crc >> 8), h[16] = (uint8_t)(crc >> 16), h[17] = (uint8_t)(crc >> 24);
+    h[18] = h[22] = (uint8_t)dl;
+    h[19] = h[23] = (uint8_t)(dl >> 8);
+    h[26] = (uint8_t)nl;
+    memcpy(h + 30, name, nl);
+    memcpy(h + 30 + nl, data, dl);
+    return at + 30 + nl + dl;
+}
+
+static size_t zip_end(uint8_t *z, size_t at)
+{
+    memset(z + at, 0, 22);
+    z[at] = 0x50, z[at + 1] = 0x4b, z[at + 2] = 0x05, z[at + 3] = 0x06;
+    return at + 22;
+}
+
+/* 1 if guz_next reads every entry and stops cleanly; -1 at the first refusal */
+static int zip_walk(const uint8_t *z, size_t n, int *entries)
+{
+    size_t off = 0;
+    guz_entry e;
+    const char *why = "";
+    int r;
+    *entries = 0;
+    while ((r = guz_next(z, n, &off, &e, &why)) == 1)
+        (*entries)++;
+    return r == 0 ? 1 : -1;
+}
+
+static void test_unzip(void)
+{
+    static uint8_t z[4096];
+    size_t n, off = 0;
+    guz_entry e;
+    const char *why = "";
+    int entries;
+
+    T_CASE("gui update: CRC-32");
+    T_EQ_INT((long long)guz_crc32((const uint8_t *)"123456789", 9), 0xcbf43926ll);
+    T_EQ_INT((long long)guz_crc32((const uint8_t *)"", 0), 0);
+
+    T_CASE("gui update: a stored zip, entry by entry");
+    n = zip_entry(z, 0, "OpenfsdVpilot.exe", "MZ program", 0, 0);
+    n = zip_entry(z, n, "driver/", "", 0, 0);
+    n = zip_entry(z, n, "driver/a.dll", "dll bytes", 0x0800, 0); /* UTF-8 names flag: fine */
+    n = zip_end(z, n);
+    T_EQ_INT(guz_next(z, n, &off, &e, &why), 1);
+    T_EQ_STR(e.name, "OpenfsdVpilot.exe");
+    T_EQ_INT((long long)e.size, 10);
+    T_ASSERT(memcmp(e.data, "MZ program", 10) == 0);
+    T_EQ_INT(e.dir, 0);
+    T_EQ_INT(guz_next(z, n, &off, &e, &why), 1);
+    T_EQ_STR(e.name, "driver/");
+    T_EQ_INT(e.dir, 1);
+    T_EQ_INT(guz_next(z, n, &off, &e, &why), 1);
+    T_EQ_STR(e.name, "driver/a.dll");
+    T_EQ_INT(guz_next(z, n, &off, &e, &why), 0);
+
+    T_CASE("gui update: zip entries the client refuses");
+    {
+        static const char *const bad[] = {"../evil.dll", "a/../../evil", "/etc/passwd", "C:x", "a\\b", "a//b",
+                                          "./a", "a/./b", "..", "con?", "a\001b"};
+        size_t i;
+        for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+            n = zip_end(z, zip_entry(z, 0, bad[i], "x", 0, 0));
+            T_EQ_INT(zip_walk(z, n, &entries), -1);
+        }
+    }
+    n = zip_end(z, zip_entry(z, 0, "a.dll", "x", 0x0001, 0)); /* encrypted */
+    T_EQ_INT(zip_walk(z, n, &entries), -1);
+    n = zip_end(z, zip_entry(z, 0, "a.dll", "x", 0x0008, 0)); /* data descriptor */
+    T_EQ_INT(zip_walk(z, n, &entries), -1);
+    n = zip_end(z, zip_entry(z, 0, "a.dll", "x", 0, 8)); /* deflated */
+    T_EQ_INT(zip_walk(z, n, &entries), -1);
+    n = zip_end(z, zip_entry(z, 0, "a.dll", "abc", 0, 0));
+    z[30 + 5] ^= 1; /* the data, not its CRC */
+    T_EQ_INT(zip_walk(z, n, &entries), -1);
+    n = zip_entry(z, 0, "a.dll", "abcdef", 0, 0);
+    T_EQ_INT(zip_walk(z, n - 2, &entries), -1); /* cut short */
+    T_EQ_INT(zip_walk(z, 0, &entries), -1);
+    T_EQ_INT(zip_walk((const uint8_t *)"not a zip at all", 16, &entries), -1);
+    n = zip_end(z, zip_entry(z, 0, "dir/", "x", 0, 0)); /* a directory with data */
+    T_EQ_INT(zip_walk(z, n, &entries), -1);
+    n = zip_end(z, 0); /* empty: fine */
+    T_EQ_INT(zip_walk(z, n, &entries), 1);
+    T_EQ_INT(entries, 0);
+}
+
+static void test_adapter_table(void)
+{
+    const gad_info *a;
+    char name[96];
+    size_t i;
+    T_CASE("gui update: the adapters the client knows");
+    T_ASSERT(gad_count() >= 1);
+    a = gad_find("vpilot");
+    T_ASSERT(a != NULL);
+    if (a != NULL) {
+        T_EQ_STR(a->platform, "windows-x86_64");
+        T_EQ_STR(a->program, "OpenfsdVpilot.exe");
+        T_EQ_INT(gad_file_name(a, name, sizeof name), 0);
+        T_EQ_STR(name, "openfsd-adapter-vpilot-windows-x86_64.zip");
+        T_EQ_INT(gad_file_name(a, name, 10), -1);
+    }
+    T_ASSERT(gad_find("nope") == NULL);
+    for (i = 0; i < gad_count(); i++) {
+        T_ASSERT(gup_adapter_id_ok(gad_at(i)->id));
+        T_ASSERT(gad_at(i)->title[0] && gad_at(i)->about[0]);
+    }
+    T_ASSERT(gad_at(gad_count()) == NULL);
+}
+
 /* the update settings survive client.conf (settings.c) */
 static void test_settings(void)
 {
@@ -238,4 +437,7 @@ void suite_gui_update(void)
     test_channels();
     test_pick();
     test_manifest();
+    test_manifest_adapters();
+    test_unzip();
+    test_adapter_table();
 }

@@ -3,6 +3,8 @@
        AppDomain of its own with the adapter loaded. 32-bit, like vPilot. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <!-- what the SDK infers on Windows; explicit so Linux builds restore the same lock file -->
+    <RuntimeIdentifier>win7-x86</RuntimeIdentifier>
     <AssemblyName>OpenfsdVpilot</AssemblyName>
     <RootNamespace>Openfsd.Vpilot.Launcher</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>

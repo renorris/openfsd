@@ -13,12 +13,16 @@
  *       openfsd-client-manifest 1
  *       version v2.1.0
  *       asset PLATFORM <file name> <sha256 hex> <size>
+ *       adapter ID PLATFORM <file name> <sha256 hex> <size>   (any number)
  *   openfsd-client-PLATFORM.manifest.sig  Ed25519 signature of the manifest's
  *                                         exact bytes, base64
  *                                         (tools/release-sign.c)
  *
  * PLATFORM is macos (universal), windows-x86_64, linux-x86_64 or
- * linux-aarch64.
+ * linux-aarch64. An adapter line names a client adapter of that release for
+ * the platform (adapters.h): a zip the client installs and updates beside
+ * itself. Readers skip lines they do not know, so later releases may add
+ * kinds of line.
  *
  * The client trusts a manifest only under the release key compiled into it
  * (update_key.h), and a download only if its SHA-256 and size match. The
@@ -66,12 +70,34 @@ int gup_on_channel(int ch, const char *tag, int prerelease);
 int gup_pick(slice releases_json, int ch, const char *current, const char *skip, const char *platform,
              char tag_out[GUP_VERSION_MAX]);
 
+#define GUP_ADAPTERS 8u
+#define GUP_ADAPTER_ID_MAX 16u
+
+/* a file of the release: its name, SHA-256 and size */
+typedef struct {
+    char name[GUP_NAME_MAX];
+    uint8_t sha256[32];
+    uint64_t size;
+} gup_file;
+
+typedef struct {
+    char id[GUP_ADAPTER_ID_MAX]; /* [a-z0-9-] */
+    gup_file file;
+} gup_adapter;
+
 typedef struct {
     char version[GUP_VERSION_MAX];
     char name[GUP_NAME_MAX];  /* this platform's file in the release */
     uint8_t sha256[32];
     uint64_t size;
+    gup_adapter adapters[GUP_ADAPTERS]; /* this platform's adapters */
+    size_t nadapters;
 } gup_manifest;
+
+/* The manifest's adapter `id`, or NULL. */
+const gup_adapter *gup_manifest_adapter(const gup_manifest *m, const char *id);
+/* An adapter id: 1 to 15 of [a-z0-9-]. */
+int gup_adapter_id_ok(const char *id);
 
 /* Check `sig_b64` over `text` under `pub`, then read the version and the
  * asset for `platform`. 0, or -1 with why[] set (a bad signature, no asset

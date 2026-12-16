@@ -7,7 +7,9 @@ session code hands its lines to liblink in the same process, and liblink speaks 
 network.
 
 There is one adapter, for **vPilot 3.12.1**, in [`adapters/vpilot/`](../adapters/vpilot). It is
-built and tested.
+built and tested by CI and published with every release of the openfsd client, which installs,
+updates, removes and starts it ([client.md](client.md#programs-and-adapters)). Pilots get it from the
+Windows installer (the *vPilot adapter* component) or the client's *Programs* window.
 
 ## How an adapter works
 
@@ -106,13 +108,21 @@ OpenfsdVpilot.exe [--join openfsd://host:port#key] [--p2p off|group|nearby] [--s
 
 ### Building
 
-The build runs on Windows with the .NET SDK (8 or later; nothing else, no Visual Studio). The
-default build of this repository never builds the adapter.
+The build needs the .NET SDK (8 or later) and PowerShell 7 (`pwsh`), on Windows or Linux; no Visual
+Studio. The default `make` never builds the adapter. CI builds it on Linux in every run (the
+`adapter-vpilot` job of `c.yml`, with `-Test`) and for every release (`client-windows` in
+`release.yml`, which packages it with the client).
 
 ```
 make liblink-windows                    # on any machine with mingw-w64: build/liblink-win32/link.dll
 .\adapters\vpilot\build.ps1 -LinkDll build\liblink-win32\link.dll [-Out DIR] [-Test]
 ```
+
+- The projects name their runtime (`win7-x86`) so a Linux build restores the same lock files as a
+  Windows one.
+- `tools/client-dist.sh windows-x86_64 VERSION openfsd-client.exe DIST ADAPTERS` packages
+  `ADAPTERS/vpilot` (a build without `-Test`) as `openfsd-adapter-vpilot-windows-x86_64.zip`, puts it
+  in the installer and names it in the signed manifest.
 
 - NuGet packages are pinned to exact versions and restored in locked mode from the checked-in
   `packages.lock.json` files: Lib.Harmony 2.3.3 (MIT) and Microsoft.NETFramework.ReferenceAssemblies

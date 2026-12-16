@@ -23,6 +23,9 @@ param(
     [switch]$UpdateLock
 )
 $ErrorActionPreference = "Stop"
+# relative paths are the caller's, not this script's directory
+$LinkDll = (Resolve-Path $LinkDll).Path
+$Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 $env:DOTNET_NOLOGO = "1"
 

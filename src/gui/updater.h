@@ -43,7 +43,8 @@ typedef struct {
     char version[GUP_VERSION_MAX];
     int percent; /* downloading: 0..100, -1 unknown */
     char why[200];
-    unsigned serial; /* changes whenever anything above does */
+    char note[160];  /* the last check's outcome, for the Programs window */
+    unsigned serial; /* changes whenever anything here or in an adapter's view does */
 } gupd_view;
 
 /* NULL when updates are off for this build (logged once). */
@@ -67,5 +68,39 @@ int gupd_relaunch(gupd *u);
 void gupd_page_url(const gupd *u, char *out, size_t cap);
 /* The platform name builds are published for (NULL: none). */
 const char *gupd_platform(void);
+/* Look for a release now (the Programs window's button); also retries a
+ * failed update. */
+void gupd_check_now(gupd *u);
+
+/* ---- adapters (adapters.h) ----
+ *
+ * A client update brings the installed adapters of its release along: they
+ * are downloaded, checked and unpacked beside the old ones before the
+ * banner offers the restart, and take over when the client is replaced. An
+ * install the user asks for takes the adapter of the running client's own
+ * release. Adapters are only for release builds, like updates. */
+
+enum { GUPD_AD_NONE = 0, GUPD_AD_INSTALLED, GUPD_AD_WORKING, GUPD_AD_FAILED };
+
+typedef struct {
+    const char *id, *title, *about;
+    char installed[GUP_VERSION_MAX]; /* "" when it is not installed */
+    int state;                       /* GUPD_AD_*: FAILED says why (it may still be installed) */
+    int percent;                     /* WORKING: 0..100, -1 unknown */
+    char why[160];
+} gupd_adapter_view;
+
+/* This platform's adapters, at most cap: their count. u may be NULL (a
+ * build without updates: installed versions only). */
+size_t gupd_adapter_views(const gupd *u, gupd_adapter_view *out, size_t cap);
+/* Install (or bring up to the client's own release) an adapter: a download
+ * in the background. 0, or -1 with why[] set (busy, not now). */
+int gupd_adapter_install(gupd *u, const char *id, char *why, size_t cap);
+/* Remove an installed adapter (what a running copy holds goes at the
+ * client's next start). 0 or -1. */
+int gupd_adapter_remove(gupd *u, const char *id, char *why, size_t cap);
+/* Start an installed adapter's program (also `openfsd-client --launch ID`,
+ * without a gupd). 0, or -1 with why[] set. */
+int gupd_adapter_launch(const char *id, char *why, size_t cap);
 
 #endif

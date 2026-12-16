@@ -7,8 +7,9 @@
  *       a new release key: prints "secret BASE64" (keep it secret: the
  *       OPENFSD_RELEASE_SIGNING_KEY secret of the release workflow) and
  *       "public BASE64", and the C array for src/gui/update_key.h
- *   release-sign manifest VERSION PLATFORM FILE > openfsd-client-PLATFORM.manifest
- *       the manifest naming FILE (its base name, SHA-256 and size)
+ *   release-sign manifest VERSION PLATFORM FILE [ADAPTER-ID=ZIP]... > openfsd-client-PLATFORM.manifest
+ *       the manifest naming FILE (its base name, SHA-256 and size), and an
+ *       adapter line for each adapter zip of that platform
  *   release-sign sign MANIFEST > MANIFEST.sig
  *       the signature, with the secret key from $OPENFSD_RELEASE_SIGNING_KEY
  *   release-sign verify MANIFEST SIG PUBLIC-BASE64
@@ -26,7 +27,7 @@
 
 static int usage(void)
 {
-    fputs("usage: release-sign keygen | manifest VERSION PLATFORM FILE | sign MANIFEST |"
+    fputs("usage: release-sign keygen | manifest VERSION PLATFORM FILE [ID=ZIP]... | sign MANIFEST |"
           " verify MANIFEST SIG PUBLIC\n",
           stderr);
     return 2;
@@ -86,7 +87,8 @@ static int keygen(void)
     return 0;
 }
 
-static int manifest(const char *version, const char *platform, const char *path)
+/* "<base name> <sha256 hex> <size>" of a file, after a space */
+static int file_words(const char *path)
 {
     size_t n, i;
     unsigned char *p = slurp(path, &n), h[32];
@@ -94,14 +96,34 @@ static int manifest(const char *version, const char *platform, const char *path)
     base = base ? base + 1 : path;
     if (p == NULL) {
         fprintf(stderr, "release-sign: cannot read %s\n", path);
-        return 1;
+        return -1;
     }
     sha256(p, n, h);
     free(p);
-    printf("openfsd-client-manifest 1\nversion %s\nasset %s %s ", version, platform, base);
+    printf(" %s ", base);
     for (i = 0; i < 32; i++)
         printf("%02x", h[i]);
     printf(" %lu\n", (unsigned long)n);
+    return 0;
+}
+
+static int manifest(const char *version, const char *platform, const char *path, char **adapters, int nadapters)
+{
+    int i;
+    printf("openfsd-client-manifest 1\nversion %s\nasset %s", version, platform);
+    if (file_words(path) != 0)
+        return 1;
+    for (i = 0; i < nadapters; i++) {
+        char *eq = strchr(adapters[i], '=');
+        if (eq == NULL || eq == adapters[i]) {
+            fprintf(stderr, "release-sign: an adapter is ID=ZIP, not %s\n", adapters[i]);
+            return 1;
+        }
+        *eq = '\0';
+        printf("adapter %s %s", adapters[i], platform);
+        if (file_words(eq + 1) != 0)
+            return 1;
+    }
     return 0;
 }
 
@@ -148,8 +170,8 @@ int main(int argc, char **argv)
 {
     if (argc == 2 && strcmp(argv[1], "keygen") == 0)
         return keygen();
-    if (argc == 5 && strcmp(argv[1], "manifest") == 0)
-        return manifest(argv[2], argv[3], argv[4]);
+    if (argc >= 5 && strcmp(argv[1], "manifest") == 0)
+        return manifest(argv[2], argv[3], argv[4], argv + 5, argc - 5);
     if (argc == 3 && strcmp(argv[1], "sign") == 0)
         return sign(argv[2]);
     if (argc == 5 && strcmp(argv[1], "verify") == 0)

@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The GUI client's updates: checks, downloads, install (updater.h). */
+/* The GUI client's updates and adapters: checks, downloads, installs (updater.h). */
 #include "gui/updater.h"
 
 #include <stdio.h>
@@ -13,7 +13,9 @@
 #include "core/slice.h"
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
+#include "gui/adapters.h"
 #include "gui/platform.h"
+#include "gui/unzip.h"
 #include "gui/update_key.h"
 
 #ifndef OPENFSD_UPDATE_REPO
@@ -25,15 +27,19 @@
 #define RETRY_S 3600.0
 #define LIST_MAX ((size_t)16 << 20)
 #define DOWNLOAD_MAX ((uint64_t)512 << 20)
+#define ZIP_MAX ((size_t)256 << 20)
 #define PATH_CAP 1024u
 
 /* steps of the machine; the view's state follows from them */
-enum { S_OFF, S_IDLE, S_LIST, S_MANIFEST, S_DOWNLOAD, S_UNPACK, S_READY, S_FAILED };
+enum { S_OFF, S_IDLE, S_LIST, S_MANIFEST, S_DOWNLOAD, S_UNPACK, S_AD_DOWNLOAD, S_READY, S_FAILED };
+/* what the machine is doing: the release check and client update, or an
+ * adapter install the user asked for */
+enum { J_CLIENT, J_ADAPTER };
 /* how this build is installed */
 enum { K_EXE, K_APP };
 
 struct gupd {
-    int step;
+    int step, job;
     int channel;
     char version[GUP_VERSION_MAX];
     char skip[GUP_VERSION_MAX];
@@ -45,6 +51,7 @@ struct gupd {
     char dl[PATH_CAP];     /* where the download goes */
     char unpack[PATH_CAP]; /* macOS: the directory the .app is unpacked into */
     char dir[PATH_CAP];    /* work directory: lists, manifests, curl's messages */
+    char adroot[PATH_CAP]; /* <client's directory>/adapters */
     char base[256];        /* test override: http(s)://host:port serving /releases and /download/TAG/NAME */
     uint8_t key[32];
     plat_proc *proc;
@@ -52,7 +59,20 @@ struct gupd {
     char tag[GUP_VERSION_MAX];
     gup_manifest man;
     char why[200];
+    char note[160];
     unsigned serial;
+    /* adapters: a client update's queue (installed adapters of the new
+     * release), those unpacked for it, and the one downloading now */
+    char ad_queue[GUP_ADAPTERS][GUP_ADAPTER_ID_MAX];
+    size_t ad_n, ad_i;
+    char ad_staged[GUP_ADAPTERS][GUP_ADAPTER_ID_MAX];
+    size_t ad_staged_n;
+    char ad_id[GUP_ADAPTER_ID_MAX];
+    gup_file ad_file;
+    char ad_dl[PATH_CAP];
+    /* by gad index: the last outcome of each adapter's work */
+    int ad_state[GUP_ADAPTERS];
+    char ad_why[GUP_ADAPTERS][160];
 };
 
 const char *gupd_platform(void)
@@ -88,10 +108,17 @@ static void set_step(gupd *u, int step)
     u->serial++;
 }
 
+static void set_note(gupd *u, const char *note)
+{
+    snprintf(u->note, sizeof u->note, "%s", note);
+    u->serial++;
+}
+
 static void fail(gupd *u, const char *why)
 {
     snprintf(u->why, sizeof u->why, "%s", why);
     log_msg(LOG_WARN, "client: update to %s: %s", u->tag, why);
+    set_note(u, "The last update could not be installed.");
     set_step(u, S_FAILED);
 }
 
@@ -100,6 +127,7 @@ static void check_failed(gupd *u, const char *what)
 {
     log_msg(LOG_INFO, "client: update check: %s; trying again in an hour", what);
     u->next_check = u->now + RETRY_S;
+    set_note(u, "Could not reach GitHub to look for updates; trying again in an hour.");
     set_step(u, S_IDLE);
 }
 
@@ -185,12 +213,205 @@ void gupd_page_url(const gupd *u, char *out, size_t cap)
         snprintf(out, cap, "https://github.com/" OPENFSD_UPDATE_REPO "/releases");
 }
 
+static int file_matches(const char *path, const uint8_t sha[32], uint64_t want)
+{
+    FILE *f;
+    sha256_ctx c;
+    unsigned char h[32], tmp[65536];
+    uint64_t size = 0, total = 0;
+    size_t n;
+    if (!plat_exists(path, &size) || size != want || (f = plat_fopen(path, "rb")) == NULL)
+        return 0;
+    sha256_init(&c);
+    while ((n = fread(tmp, 1, sizeof tmp, f)) > 0) {
+        sha256_update(&c, tmp, n);
+        total += n;
+    }
+    fclose(f);
+    sha256_final(&c, h);
+    return total == want && crypto_ct_equal(h, sha, 32);
+}
+
+/* ---- adapters on disk ------------------------------------------------------------ */
+
+/* <client's directory>/adapters, from the running binary's path. */
+static int adapters_root(char *out, size_t cap)
+{
+    char self[PATH_CAP];
+    char *a, *b;
+    if (plat_self_path(self, sizeof self) != 0)
+        return -1;
+    a = strrchr(self, '/');
+    b = strrchr(self, '\\');
+    if (b != NULL && (a == NULL || b > a))
+        a = b;
+    if (a == NULL)
+        return -1;
+    *a = '\0';
+    return join(out, cap, self, SEP, "adapters");
+}
+
+static int ad_path(const char *root, const char *id, const char *leaf, char *out, size_t cap)
+{
+    char d[PATH_CAP];
+    if (join(d, sizeof d, root, SEP, id) != 0)
+        return -1;
+    return leaf != NULL ? join(out, cap, d, SEP, leaf) : join(out, cap, d, "", "");
+}
+
+/* The version in adapters/<id>/<which> ("current" or "previous"): 0, or -1 and "". */
+static int ad_version(const char *root, const char *id, const char *which, char out[GUP_VERSION_MAX])
+{
+    char p[PATH_CAP], z[GUP_VERSION_MAX + 4];
+    FILE *f;
+    size_t n;
+    out[0] = '\0';
+    if (ad_path(root, id, which, p, sizeof p) != 0 || (f = plat_fopen(p, "rb")) == NULL)
+        return -1;
+    n = fread(z, 1, sizeof z - 1u, f);
+    fclose(f);
+    z[n] = '\0';
+    z[strcspn(z, " \t\r\n")] = '\0';
+    if (!gup_is_version(z))
+        return -1;
+    memcpy(out, z, strlen(z) + 1u);
+    return 0;
+}
+
+static int ad_set_version(const char *root, const char *id, const char *which, const char *ver)
+{
+    char p[PATH_CAP], tmp[PATH_CAP];
+    FILE *f;
+    int bad;
+    if (ad_path(root, id, which, p, sizeof p) != 0 || join(tmp, sizeof tmp, p, ".new", "") != 0 ||
+        (f = plat_fopen(tmp, "wb")) == NULL)
+        return -1;
+    bad = fputs(ver, f) < 0 || fputc('\n', f) == EOF;
+    bad |= fclose(f) != 0;
+    if (bad || plat_rename(tmp, p) != 0) {
+        (void)plat_remove(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+/* mkdir -p, as far as path's parents need */
+static int mkdirs(const char *path)
+{
+    char p[PATH_CAP];
+    size_t i, n = strlen(path);
+    if (n == 0 || n >= sizeof p)
+        return -1;
+    memcpy(p, path, n + 1u);
+    for (i = 1; i < n; i++) {
+        if (p[i] == '/' || p[i] == '\\') {
+            char c = p[i];
+            if (p[i - 1u] == ':') /* C:\ */
+                continue;
+            p[i] = '\0';
+            (void)plat_mkdir(p);
+            p[i] = c;
+        }
+    }
+    return plat_mkdir(p);
+}
+
+/* Unpack a stored zip (unzip.h) into dest. 0, or -1 with why set. */
+static int unpack_zip(const char *zip, const char *dest, const char **why)
+{
+    buf b;
+    size_t off = 0;
+    guz_entry e;
+    int r = 0, bad = 0;
+    buf_init(&b, ZIP_MAX);
+    if (read_file(zip, ZIP_MAX, &b) != 0) {
+        buf_free(&b);
+        *why = "cannot read the download";
+        return -1;
+    }
+    if (mkdirs(dest) != 0) {
+        buf_free(&b);
+        *why = "cannot create its folder beside the client";
+        return -1;
+    }
+    while (!bad && (r = guz_next((const uint8_t *)b.p, b.len, &off, &e, why)) == 1) {
+        char path[PATH_CAP], rel[GUZ_NAME_MAX];
+        size_t i;
+        FILE *f;
+        memcpy(rel, e.name, sizeof rel);
+        for (i = 0; rel[i]; i++)
+            if (rel[i] == '/')
+                rel[i] = SEP[0];
+        if (e.dir && rel[0])
+            rel[strlen(rel) - 1u] = '\0';
+        if (join(path, sizeof path, dest, SEP, rel) != 0) {
+            *why = "a path in the zip is too long";
+            bad = 1;
+            break;
+        }
+        if (e.dir) {
+            if (mkdirs(path) != 0) {
+                *why = "cannot create a folder";
+                bad = 1;
+            }
+            continue;
+        }
+        {
+            char parent[PATH_CAP];
+            char *s;
+            memcpy(parent, path, sizeof parent);
+            s = strrchr(parent, SEP[0]);
+            if (s != NULL) {
+                *s = '\0';
+                (void)mkdirs(parent);
+            }
+        }
+        f = plat_fopen(path, "wb");
+        if (f == NULL || (e.size > 0 && fwrite(e.data, 1, e.size, f) != e.size)) {
+            *why = "cannot write a file (is the adapter running?)";
+            bad = 1;
+        }
+        if (f != NULL && fclose(f) != 0) {
+            *why = "cannot write a file";
+            bad = 1;
+        }
+    }
+    buf_free(&b);
+    return bad || r < 0 ? -1 : 0;
+}
+
+static int ad_index(const char *id)
+{
+    size_t i;
+    for (i = 0; i < gad_count() && i < GUP_ADAPTERS; i++)
+        if (strcmp(gad_at(i)->id, id) == 0)
+            return (int)i;
+    return -1;
+}
+
+static int for_us(const gad_info *a)
+{
+    const char *p = gupd_platform();
+    return p != NULL && strcmp(a->platform, p) == 0;
+}
+
+/* `ver` becomes the adapter's version in use; the one before is remembered
+ * for removal at the next start. */
+static int ad_commit(const char *root, const char *id, const char *ver)
+{
+    char cur[GUP_VERSION_MAX];
+    if (ad_version(root, id, "current", cur) == 0 && strcmp(cur, ver) != 0)
+        (void)ad_set_version(root, id, "previous", cur);
+    return ad_set_version(root, id, "current", ver);
+}
+
 /* ---- the steps ------------------------------------------------------------------ */
 
 static void start_check(gupd *u)
 {
     char list[PATH_CAP], url[512];
     const char *pairs[3];
+    u->job = J_CLIENT;
     if (join(list, sizeof list, u->dir, SEP, "releases.json") != 0)
         return;
     if (u->base[0])
@@ -207,11 +428,31 @@ static void start_check(gupd *u)
     set_step(u, S_LIST);
 }
 
-static void listed(gupd *u)
+/* Fetch u->tag's manifest and signature. 0 or -1. */
+static int start_manifest(gupd *u)
 {
-    char list[PATH_CAP], mpath[PATH_CAP], spath[PATH_CAP], mname[GUP_NAME_MAX], sname[GUP_NAME_MAX];
+    char mpath[PATH_CAP], spath[PATH_CAP], mname[GUP_NAME_MAX], sname[GUP_NAME_MAX];
     char murl[512], surl[512];
     const char *pairs[5];
+    if (gup_manifest_names(u->platform, mname, sname) != 0 || join(mpath, sizeof mpath, u->dir, SEP, mname) != 0 ||
+        join(spath, sizeof spath, u->dir, SEP, sname) != 0)
+        return -1;
+    release_url(u, mname, murl, sizeof murl);
+    release_url(u, sname, surl, sizeof surl);
+    pairs[0] = mpath;
+    pairs[1] = murl;
+    pairs[2] = spath;
+    pairs[3] = surl;
+    pairs[4] = NULL;
+    if (curl(u, 60, pairs) != 0)
+        return -1;
+    set_step(u, S_MANIFEST);
+    return 0;
+}
+
+static void listed(gupd *u)
+{
+    char list[PATH_CAP], note[160];
     buf b;
     int r;
     buf_init(&b, LIST_MAX);
@@ -230,47 +471,143 @@ static void listed(gupd *u)
     if (r == 0) {
         log_msg(LOG_INFO, "client: openfsd client %s is the newest on the %s channel", u->version,
                 gup_channel_name(u->channel));
+        snprintf(note, sizeof note, "Up to date: %s is the newest on the %s channel.", u->version,
+                 gup_channel_name(u->channel));
+        set_note(u, note);
         u->next_check = u->now + CHECK_EVERY_S;
         set_step(u, S_IDLE);
         return;
     }
     log_msg(LOG_INFO, "client: openfsd client %s is out", u->tag);
-    if (gup_manifest_names(u->platform, mname, sname) != 0 || join(mpath, sizeof mpath, u->dir, SEP, mname) != 0 ||
-        join(spath, sizeof spath, u->dir, SEP, sname) != 0) {
-        check_failed(u, "bad paths");
-        return;
-    }
-    release_url(u, mname, murl, sizeof murl);
-    release_url(u, sname, surl, sizeof surl);
-    pairs[0] = mpath;
-    pairs[1] = murl;
-    pairs[2] = spath;
-    pairs[3] = surl;
-    pairs[4] = NULL;
-    if (curl(u, 60, pairs) != 0) {
+    if (start_manifest(u) != 0)
         check_failed(u, "cannot run curl");
-        return;
-    }
-    set_step(u, S_MANIFEST);
 }
 
-static int file_matches(const char *path, const gup_manifest *m)
+static void ad_next(gupd *u);
+static void ad_downloaded(gupd *u);
+
+/* The adapter install the user asked for ends. */
+static void ad_job_done(gupd *u, int ok, const char *why)
 {
-    FILE *f;
-    sha256_ctx c;
-    unsigned char h[32], tmp[65536];
-    uint64_t size = 0, total = 0;
-    size_t n;
-    if (!plat_exists(path, &size) || size != m->size || (f = plat_fopen(path, "rb")) == NULL)
-        return 0;
-    sha256_init(&c);
-    while ((n = fread(tmp, 1, sizeof tmp, f)) > 0) {
-        sha256_update(&c, tmp, n);
-        total += n;
+    int i = ad_index(u->ad_id);
+    if (i >= 0) {
+        u->ad_state[i] = ok ? GUPD_AD_INSTALLED : GUPD_AD_FAILED;
+        snprintf(u->ad_why[i], sizeof u->ad_why[i], "%s", ok ? "" : why);
     }
-    fclose(f);
-    sha256_final(&c, h);
-    return total == m->size && crypto_ct_equal(h, m->sha256, 32);
+    if (ok)
+        log_msg(LOG_INFO, "client: installed the %s adapter %s", u->ad_id, u->tag);
+    else
+        log_msg(LOG_WARN, "client: cannot install the %s adapter: %s", u->ad_id, why);
+    u->job = J_CLIENT;
+    u->tag[0] = u->ad_id[0] = '\0';
+    set_step(u, S_IDLE);
+}
+
+/* An adapter's download did not work out. */
+static void ad_problem(gupd *u, const char *why)
+{
+    int i;
+    if (u->job == J_ADAPTER) {
+        ad_job_done(u, 0, why);
+        return;
+    }
+    /* a client update: the adapter keeps its version; the client goes on */
+    i = ad_index(u->ad_id);
+    if (i >= 0) {
+        u->ad_state[i] = GUPD_AD_FAILED;
+        snprintf(u->ad_why[i], sizeof u->ad_why[i], "not updated to %s: %s", u->tag, why);
+    }
+    log_msg(LOG_WARN, "client: the %s adapter stays as it is (%s): %s", u->ad_id, u->tag, why);
+    u->ad_i++;
+    ad_next(u);
+}
+
+static void ad_start(gupd *u, const gup_file *f)
+{
+    char url[512];
+    const char *pairs[3];
+    u->ad_file = *f;
+    if (join(u->ad_dl, sizeof u->ad_dl, u->dir, SEP, f->name) != 0) {
+        ad_problem(u, "the path is too long");
+        return;
+    }
+    if (file_matches(u->ad_dl, f->sha256, f->size)) {
+        ad_downloaded(u);
+        return;
+    }
+    release_url(u, f->name, url, sizeof url);
+    pairs[0] = u->ad_dl;
+    pairs[1] = url;
+    pairs[2] = NULL;
+    if (curl(u, 900, pairs) != 0) {
+        ad_problem(u, "cannot run curl");
+        return;
+    }
+    set_step(u, S_AD_DOWNLOAD);
+}
+
+/* The next installed adapter to bring along with a client update, or the
+ * update is ready. */
+static void ad_next(gupd *u)
+{
+    while (u->ad_i < u->ad_n) {
+        const gup_adapter *a = gup_manifest_adapter(&u->man, u->ad_queue[u->ad_i]);
+        if (a != NULL) {
+            memcpy(u->ad_id, a->id, sizeof u->ad_id);
+            ad_start(u, &a->file);
+            return;
+        }
+        u->ad_i++;
+    }
+    u->ad_id[0] = '\0';
+    log_msg(LOG_INFO, "client: openfsd client %s is ready: it starts next time", u->tag);
+    set_step(u, S_READY);
+}
+
+/* The client's new build is downloaded and checked: now its adapters. */
+static void client_ready(gupd *u)
+{
+    size_t i;
+    char cur[GUP_VERSION_MAX];
+    u->ad_n = u->ad_i = u->ad_staged_n = 0;
+    for (i = 0; i < gad_count() && u->ad_n < GUP_ADAPTERS; i++) {
+        const gad_info *a = gad_at(i);
+        if (for_us(a) && ad_version(u->adroot, a->id, "current", cur) == 0 &&
+            gup_manifest_adapter(&u->man, a->id) != NULL) {
+            memcpy(u->ad_queue[u->ad_n], a->id, strlen(a->id) + 1u);
+            u->ad_n++;
+        }
+    }
+    ad_next(u);
+}
+
+static void ad_downloaded(gupd *u)
+{
+    char dest[PATH_CAP];
+    const char *why = "";
+    if (!file_matches(u->ad_dl, u->ad_file.sha256, u->ad_file.size)) {
+        (void)plat_remove(u->ad_dl);
+        ad_problem(u, "the download was damaged");
+        return;
+    }
+    if (ad_path(u->adroot, u->ad_id, u->tag, dest, sizeof dest) != 0 || unpack_zip(u->ad_dl, dest, &why) != 0) {
+        log_msg(LOG_WARN, "client: unpacking the %s adapter: %s", u->ad_id, why);
+        ad_problem(u, why[0] ? why : "the path is too long");
+        return;
+    }
+    (void)plat_remove(u->ad_dl);
+    if (u->job == J_ADAPTER) {
+        if (ad_commit(u->adroot, u->ad_id, u->tag) != 0) {
+            ad_job_done(u, 0, "cannot write beside the client");
+            return;
+        }
+        ad_job_done(u, 1, "");
+        return;
+    }
+    memcpy(u->ad_staged[u->ad_staged_n], u->ad_id, sizeof u->ad_staged[0]);
+    u->ad_staged_n++;
+    u->ad_i++;
+    ad_next(u);
 }
 
 static void downloaded(gupd *u);
@@ -286,7 +623,7 @@ static void start_download(gupd *u)
         fail(u, "the path is too long");
         return;
     }
-    if (file_matches(u->dl, &u->man)) { /* downloaded before (a check since) */
+    if (file_matches(u->dl, u->man.sha256, u->man.size)) { /* downloaded before (a check since) */
         downloaded(u);
         return;
     }
@@ -333,6 +670,16 @@ static void manifest_fetched(gupd *u)
     buf_free(&s);
     (void)plat_remove(mpath);
     (void)plat_remove(spath);
+    if (u->job == J_ADAPTER) {
+        const gup_adapter *a = ok ? gup_manifest_adapter(&u->man, u->ad_id) : NULL;
+        if (!ok)
+            ad_job_done(u, 0, "the release's manifest does not check out");
+        else if (a == NULL)
+            ad_job_done(u, 0, "this release has no such adapter for this computer");
+        else
+            ad_start(u, &a->file);
+        return;
+    }
     if (!ok) {
         u->next_check = u->now + CHECK_EVERY_S;
         u->tag[0] = '\0';
@@ -344,7 +691,7 @@ static void manifest_fetched(gupd *u)
 
 static void downloaded(gupd *u)
 {
-    if (!file_matches(u->dl, &u->man)) {
+    if (!file_matches(u->dl, u->man.sha256, u->man.size)) {
         (void)plat_remove(u->dl);
         fail(u, "the download was damaged"); /* not what the signed manifest names */
         return;
@@ -352,8 +699,7 @@ static void downloaded(gupd *u)
     if (u->kind == K_EXE) {
         (void)plat_make_exec(u->dl);
         memcpy(u->staged, u->dl, sizeof u->staged);
-        log_msg(LOG_INFO, "client: openfsd client %s is ready: it starts next time", u->tag);
-        set_step(u, S_READY);
+        client_ready(u);
         return;
     }
     {
@@ -378,8 +724,7 @@ static void unpacked(gupd *u, int code)
         return;
     }
     (void)plat_remove(u->dl);
-    log_msg(LOG_INFO, "client: openfsd client %s is ready: it starts next time", u->tag);
-    set_step(u, S_READY);
+    client_ready(u);
 }
 
 void gupd_step(gupd *u, double now)
@@ -395,7 +740,7 @@ void gupd_step(gupd *u, double now)
     if (u->proc == NULL)
         return;
     if (plat_poll(u->proc, &code) == 0) {
-        if (u->step == S_DOWNLOAD)
+        if (u->step == S_DOWNLOAD || u->step == S_AD_DOWNLOAD)
             u->serial++; /* progress */
         return;
     }
@@ -408,12 +753,21 @@ void gupd_step(gupd *u, double now)
         char e[160], line[200];
         curl_error(u, e, sizeof e);
         snprintf(line, sizeof line, "download failed%s%s", e[0] ? ": " : "", e);
-        if (u->step == S_DOWNLOAD) {
-            /* the network, most likely: no banner, just try again later */
-            (void)plat_remove(u->dl);
-            u->tag[0] = '\0';
+        if (u->step == S_AD_DOWNLOAD) {
+            log_msg(LOG_WARN, "client: the %s adapter %s: %s", u->ad_id, u->tag, line);
+            (void)plat_remove(u->ad_dl);
+            ad_problem(u, "the download failed");
+        } else if (u->job == J_ADAPTER) {
+            log_msg(LOG_WARN, "client: the %s adapter %s: %s", u->ad_id, u->tag, line);
+            ad_job_done(u, 0, "could not reach GitHub");
+        } else {
+            if (u->step == S_DOWNLOAD) {
+                /* the network, most likely: no banner, just try again later */
+                (void)plat_remove(u->dl);
+                u->tag[0] = '\0';
+            }
+            check_failed(u, line);
         }
-        check_failed(u, line);
         return;
     }
     switch (u->step) {
@@ -426,18 +780,37 @@ void gupd_step(gupd *u, double now)
     case S_DOWNLOAD:
         downloaded(u);
         break;
+    case S_AD_DOWNLOAD:
+        ad_downloaded(u);
+        break;
     default:
         break;
     }
 }
 
-int gupd_busy(const gupd *u) { return u->proc != NULL || u->step == S_DOWNLOAD; }
+int gupd_busy(const gupd *u)
+{
+    return u->proc != NULL || u->step == S_DOWNLOAD || u->step == S_AD_DOWNLOAD;
+}
+
+static int percent_of(const char *path, uint64_t want)
+{
+    uint64_t got = 0;
+    if (want == 0 || !plat_exists(path, &got))
+        return -1;
+    return (int)(got >= want ? 100 : got * 100 / want);
+}
 
 void gupd_view_get(const gupd *u, gupd_view *v)
 {
     memset(v, 0, sizeof *v);
     v->serial = u->serial;
     v->percent = -1;
+    memcpy(v->note, u->note, sizeof v->note);
+    if (u->job == J_ADAPTER) {
+        v->state = GUPD_IDLE; /* the Programs window shows it */
+        return;
+    }
     switch (u->step) {
     case S_OFF:
         v->state = GUPD_OFF;
@@ -448,14 +821,11 @@ void gupd_view_get(const gupd *u, gupd_view *v)
         break;
     case S_DOWNLOAD:
     case S_UNPACK:
+    case S_AD_DOWNLOAD:
         v->state = GUPD_DOWNLOADING;
-        if (u->step == S_DOWNLOAD) {
-            uint64_t got = 0;
-            if (plat_exists(u->dl, &got) && u->man.size > 0)
-                v->percent = (int)(got >= u->man.size ? 100 : got * 100 / u->man.size);
-        } else {
-            v->percent = 100;
-        }
+        v->percent = u->step == S_DOWNLOAD      ? percent_of(u->dl, u->man.size)
+                     : u->step == S_AD_DOWNLOAD ? percent_of(u->ad_dl, u->ad_file.size)
+                                                : 100;
         break;
     case S_READY:
         v->state = GUPD_READY;
@@ -474,13 +844,19 @@ void gupd_view_get(const gupd *u, gupd_view *v)
 
 static void remove_tree(const char *path)
 {
-#ifndef _WIN32
-    const char *argv[] = {"/bin/rm", "-rf", path, NULL};
     if (plat_exists(path, NULL))
-        (void)plat_detach(argv);
-#else
-    (void)path;
-#endif
+        (void)plat_remove_tree(path);
+}
+
+/* drop what a client update unpacked for adapters it will not install */
+static void drop_staged(gupd *u)
+{
+    size_t i;
+    char d[PATH_CAP];
+    for (i = 0; i < u->ad_staged_n; i++)
+        if (ad_path(u->adroot, u->ad_staged[i], u->tag, d, sizeof d) == 0)
+            remove_tree(d);
+    u->ad_staged_n = u->ad_n = u->ad_i = 0;
 }
 
 void gupd_skip(gupd *u)
@@ -491,10 +867,14 @@ void gupd_skip(gupd *u)
     }
     if (u->dl[0])
         (void)plat_remove(u->dl);
+    if (u->ad_dl[0])
+        (void)plat_remove(u->ad_dl);
     if (u->kind == K_APP)
         remove_tree(u->unpack);
+    drop_staged(u);
     memcpy(u->skip, u->tag, sizeof u->skip);
-    u->tag[0] = u->dl[0] = u->staged[0] = '\0';
+    u->tag[0] = u->dl[0] = u->staged[0] = u->ad_dl[0] = u->ad_id[0] = '\0';
+    u->job = J_CLIENT;
     u->next_check = u->now + CHECK_EVERY_S;
     set_step(u, S_IDLE);
 }
@@ -502,6 +882,7 @@ void gupd_skip(gupd *u)
 static int install_files(gupd *u, char *why, size_t cap)
 {
     char old[PATH_CAP];
+    size_t i;
     if (u->step != S_READY) {
         snprintf(why, cap, "no update is ready");
         return -1;
@@ -545,6 +926,12 @@ static int install_files(gupd *u, char *why, size_t cap)
         remove_tree(old);
         remove_tree(u->unpack);
     }
+    /* the adapters unpacked for this release take over too */
+    for (i = 0; i < u->ad_staged_n; i++)
+        if (ad_commit(u->adroot, u->ad_staged[i], u->tag) != 0)
+            log_msg(LOG_WARN, "client: the %s adapter stays as it was (cannot write beside the client)",
+                    u->ad_staged[i]);
+    u->ad_staged_n = 0;
     log_msg(LOG_INFO, "client: installed openfsd client %s", u->tag);
     set_step(u, S_IDLE);
     u->next_check = u->now + CHECK_EVERY_S;
@@ -569,6 +956,145 @@ int gupd_relaunch(gupd *u)
         const char *argv[] = {u->target, NULL};
         return plat_detach(argv);
     }
+}
+
+void gupd_check_now(gupd *u)
+{
+    if (u->step == S_FAILED) {
+        u->tag[0] = '\0';
+        set_step(u, S_IDLE);
+    }
+    if (u->step == S_IDLE && u->job == J_CLIENT) {
+        u->next_check = u->now;
+        set_note(u, "Looking for updates...");
+    }
+}
+
+/* ---- adapters ---------------------------------------------------------------- */
+
+size_t gupd_adapter_views(const gupd *u, gupd_adapter_view *out, size_t cap)
+{
+    char root[PATH_CAP];
+    size_t i, n = 0;
+    if (u != NULL)
+        memcpy(root, u->adroot, sizeof root);
+    else if (adapters_root(root, sizeof root) != 0)
+        return 0;
+    for (i = 0; i < gad_count() && i < GUP_ADAPTERS && n < cap; i++) {
+        const gad_info *a = gad_at(i);
+        gupd_adapter_view *v = &out[n];
+        if (!for_us(a))
+            continue;
+        memset(v, 0, sizeof *v);
+        v->id = a->id;
+        v->title = a->title;
+        v->about = a->about;
+        v->percent = -1;
+        (void)ad_version(root, a->id, "current", v->installed);
+        v->state = v->installed[0] ? GUPD_AD_INSTALLED : GUPD_AD_NONE;
+        if (u != NULL && strcmp(u->ad_id, a->id) == 0 &&
+            ((u->job == J_ADAPTER && u->step != S_IDLE) || u->step == S_AD_DOWNLOAD)) {
+            v->state = GUPD_AD_WORKING;
+            if (u->step == S_AD_DOWNLOAD)
+                v->percent = percent_of(u->ad_dl, u->ad_file.size);
+        } else if (u != NULL && u->ad_state[i] == GUPD_AD_FAILED) {
+            v->state = GUPD_AD_FAILED;
+            memcpy(v->why, u->ad_why[i], sizeof v->why);
+        }
+        n++;
+    }
+    return n;
+}
+
+int gupd_adapter_install(gupd *u, const char *id, char *why, size_t cap)
+{
+    const gad_info *a = gad_find(id);
+    int i = ad_index(id);
+    if (a == NULL || i < 0 || !for_us(a)) {
+        snprintf(why, cap, "there is no such adapter for this computer");
+        return -1;
+    }
+    if (u->step == S_READY) {
+        snprintf(why, cap, "restart the client first: its update is waiting");
+        return -1;
+    }
+    if (u->step != S_IDLE && u->step != S_FAILED) {
+        snprintf(why, cap, "the client is busy with an update: try again in a moment");
+        return -1;
+    }
+    if (u->step == S_FAILED)
+        set_step(u, S_IDLE);
+    u->job = J_ADAPTER;
+    memcpy(u->ad_id, a->id, strlen(a->id) + 1u);
+    memcpy(u->tag, u->version, sizeof u->tag); /* the running client's own release */
+    u->ad_state[i] = GUPD_AD_WORKING;
+    u->ad_why[i][0] = '\0';
+    log_msg(LOG_INFO, "client: installing the %s adapter %s", a->id, u->tag);
+    if (start_manifest(u) != 0) {
+        ad_job_done(u, 0, "cannot run curl");
+        return -1;
+    }
+    return 0;
+}
+
+int gupd_adapter_remove(gupd *u, const char *id, char *why, size_t cap)
+{
+    char root[PATH_CAP], p[PATH_CAP];
+    const gad_info *a = gad_find(id);
+    if (a == NULL) {
+        snprintf(why, cap, "there is no such adapter");
+        return -1;
+    }
+    if (u != NULL && strcmp(u->ad_id, id) == 0 && (u->job == J_ADAPTER || u->step == S_AD_DOWNLOAD)) {
+        snprintf(why, cap, "it is being installed: try again in a moment");
+        return -1;
+    }
+    if (u != NULL) {
+        memcpy(root, u->adroot, sizeof root);
+    } else if (adapters_root(root, sizeof root) != 0) {
+        snprintf(why, cap, "cannot find where the client is installed");
+        return -1;
+    }
+    if (ad_path(root, id, "current", p, sizeof p) == 0)
+        (void)plat_remove(p);
+    if (ad_path(root, id, NULL, p, sizeof p) == 0 && plat_exists(p, NULL) && plat_remove_tree(p) != 0)
+        log_msg(LOG_INFO, "client: some of the %s adapter's files are in use: they go at the next start", id);
+    if (u != NULL) {
+        int i = ad_index(id);
+        if (i >= 0)
+            u->ad_state[i] = GUPD_AD_NONE;
+        u->serial++;
+    }
+    log_msg(LOG_INFO, "client: removed the %s adapter", id);
+    return 0;
+}
+
+int gupd_adapter_launch(const char *id, char *why, size_t cap)
+{
+    char root[PATH_CAP], ver[GUP_VERSION_MAX], dir[PATH_CAP], prog[PATH_CAP];
+    const gad_info *a = gad_find(id);
+    const char *argv[2];
+    if (a == NULL || !for_us(a)) {
+        snprintf(why, cap, "there is no such adapter for this computer");
+        return -1;
+    }
+    if (adapters_root(root, sizeof root) != 0 || ad_version(root, id, "current", ver) != 0) {
+        snprintf(why, cap, "the %s is not installed", a->title);
+        return -1;
+    }
+    if (ad_path(root, id, ver, dir, sizeof dir) != 0 || join(prog, sizeof prog, dir, SEP, a->program) != 0 ||
+        !plat_exists(prog, NULL)) {
+        snprintf(why, cap, "the %s is incomplete: install it again", a->title);
+        return -1;
+    }
+    argv[0] = prog;
+    argv[1] = NULL;
+    if (plat_detach(argv) != 0) {
+        snprintf(why, cap, "cannot start %s", a->program);
+        return -1;
+    }
+    log_msg(LOG_INFO, "client: started the %s adapter %s", id, ver);
+    return 0;
 }
 
 /* ---- setup ---------------------------------------------------------------------- */
@@ -607,13 +1133,30 @@ static int locate(gupd *u)
 #else
     (void)p;
 #endif
-    return 0;
+    return adapters_root(u->adroot, sizeof u->adroot);
 }
 
-/* What an earlier update left behind. */
+/* What an earlier update or removal left behind. */
 static void tidy(gupd *u)
 {
-    char old[PATH_CAP], fresh[PATH_CAP];
+    char old[PATH_CAP], fresh[PATH_CAP], d[PATH_CAP], cur[GUP_VERSION_MAX], prev[GUP_VERSION_MAX];
+    size_t i;
+    for (i = 0; i < gad_count(); i++) {
+        const gad_info *a = gad_at(i);
+        if (!for_us(a) || ad_path(u->adroot, a->id, NULL, d, sizeof d) != 0 || !plat_exists(d, NULL))
+            continue;
+        if (ad_version(u->adroot, a->id, "current", cur) != 0) {
+            remove_tree(d); /* removed while it ran */
+            continue;
+        }
+        if (ad_version(u->adroot, a->id, "previous", prev) == 0 && strcmp(prev, cur) != 0 &&
+            ad_path(u->adroot, a->id, prev, d, sizeof d) == 0) {
+            if (!plat_exists(d, NULL) || plat_remove_tree(d) == 0) {
+                if (ad_path(u->adroot, a->id, "previous", d, sizeof d) == 0)
+                    (void)plat_remove(d);
+            }
+        }
+    }
     if (join(old, sizeof old, u->target, ".old", "") != 0)
         return;
     if (u->kind == K_APP) {
@@ -672,7 +1215,9 @@ gupd *gupd_new(const gupd_config *c)
         u->self[strlen(u->self) - 4] = '\0';
     tidy(u);
     u->step = S_IDLE;
+    u->job = J_CLIENT;
     u->next_check = -1.0; /* set on the first step */
+    snprintf(u->note, sizeof u->note, "Looks for updates shortly after it starts, then every 6 hours.");
     return u;
 }
 
@@ -684,6 +1229,8 @@ void gupd_free(gupd *u)
         plat_kill(u->proc);
         if (u->step == S_DOWNLOAD)
             (void)plat_remove(u->dl); /* a part */
+        if (u->step == S_AD_DOWNLOAD)
+            (void)plat_remove(u->ad_dl);
     }
     free(u);
 }

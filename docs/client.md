@@ -22,7 +22,7 @@ None of them needs an administrator, and each updates itself afterwards (see *Up
 
 | System | Download | Then |
 |---|---|---|
-| Windows 10 or 11 (64-bit) | `openfsd-client-setup-windows-x86_64.exe` | Run it. It installs for you alone, in `%LOCALAPPDATA%\Programs\openfsd-client`, with a Start menu entry and an entry in *Apps & features* to remove it. Windows may warn about an unknown publisher: choose *More info*, then *Run anyway* |
+| Windows 10 or 11 (64-bit) | `openfsd-client-setup-windows-x86_64.exe` | Run it. It installs for you alone, in `%LOCALAPPDATA%\Programs\openfsd-client`, with a Start menu entry and an entry in *Apps & features* to remove it. Tick *vPilot adapter* to fly vPilot on the network too (ticked already where vPilot is installed); see *Programs and adapters*. Windows may warn about an unknown publisher: choose *More info*, then *Run anyway* |
 | macOS 11 or later (Apple silicon or Intel) | `openfsd-client-macos.dmg` | Open it and drag *openfsd client* to *Applications*. The first time, right-click it and choose *Open*: the app is not notarized by Apple |
 | Linux (x86_64 or aarch64, X11 or XWayland) | `openfsd-client-linux-ARCH.tar.gz` | Unpack it and run `sh install.sh` inside: the client goes in `~/.local/lib/openfsd-client`, the command `openfsd-client` in `~/.local/bin`, and an entry in your applications menu. `sh install.sh --remove` takes it away |
 
@@ -147,6 +147,43 @@ The release key's secret half is the release workflow's `OPENFSD_RELEASE_SIGNING
 server, a test sets `OPENFSD_CLIENT_UPDATE_URL` (a base URL serving `/releases` like GitHub's API
 and `/download/TAG/FILE`) and `OPENFSD_CLIENT_UPDATE_KEY` (a base64 public key); the client then
 also checks in `--exit-after` runs.
+
+### Programs and adapters
+
+*Programs* in the status bar (or `openfsd-client --programs`; on Windows the Start menu's
+*openfsd client - Programs and updates*) opens a window with this client's version, the last update
+check and *Check for updates*, and the **client adapters** for this computer: programs that let a
+pilot client use the network directly ([adapters.md](adapters.md)). Today that is the vPilot adapter,
+on Windows.
+
+| Button | Does |
+|---|---|
+| **Install** | downloads the adapter of this client's own release, checks it against the release's signed manifest, and unpacks it beside the client |
+| **Start** | starts it (`openfsd-client --launch vpilot` does the same, from the Start menu's *vPilot (openfsd)*) |
+| **Update** | shown when the adapter is of another release than the client: installs this client's |
+| **Remove** | removes it |
+
+Adapters follow the client: when the client updates, it brings each installed adapter to the same
+release, downloaded and checked like the client and put in place when the client's new version is.
+An adapter that cannot be downloaded keeps its version and says why in this window; the client
+update goes on. Each adapter is published in every release as `openfsd-adapter-ID-PLATFORM.zip`, its
+files stored uncompressed, and named in the platform's manifest:
+
+```text
+adapter vpilot windows-x86_64 openfsd-adapter-vpilot-windows-x86_64.zip SHA256 SIZE
+```
+
+Clients that predate adapters skip that line. Installed, an adapter lives beside the client:
+
+| Path | Holds |
+|---|---|
+| `adapters/ID/VERSION/` | the adapter's files, one directory per release |
+| `adapters/ID/current` | the version in use |
+| `adapters/ID/previous` | the one before, whose directory the client removes at its next start (an adapter still running keeps its files until then) |
+
+The client unpacks a zip only if every entry is stored, unencrypted, matches its CRC-32 and has a
+plain relative name (no `..`, no absolute path, no drive, no backslash). A build made with
+`make client` installs no adapters: it has no release to take them from.
 
 ### Trying it without a network
 

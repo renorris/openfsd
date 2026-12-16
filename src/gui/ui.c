@@ -1205,8 +1205,8 @@ static void draw_status(gui *g, struct nk_context *ctx, struct nk_rect r)
         } else {
             gm_str_puts(&s, st->reason[0] ? st->reason : "not connected");
         }
-        rest = r.w - 12.0f - 100.0f - 40.0f - 3.0f * 56.0f - 96.0f - 7.0f * ctx->style.window.spacing.x;
-        nk_layout_row_begin(ctx, NK_STATIC, ROW, 7);
+        rest = r.w - 12.0f - 100.0f - 40.0f - 3.0f * 56.0f - 96.0f - 96.0f - 8.0f * ctx->style.window.spacing.x;
+        nk_layout_row_begin(ctx, NK_STATIC, ROW, 8);
         nk_layout_row_push(ctx, 100);
         nk_label_colored(ctx, a, NK_TEXT_LEFT, c);
         nk_layout_row_push(ctx, rest > 10.0f ? rest : 10.0f);
@@ -1234,6 +1234,9 @@ static void draw_status(gui *g, struct nk_context *ctx, struct nk_rect r)
                     (void)gs_set_p2p(g->s, (uint8_t)g->form.p2p, g->form.group);
             }
         }
+        nk_layout_row_push(ctx, 96);
+        if (nk_button_label(ctx, "Programs"))
+            g->prog.open = !g->prog.open;
         nk_layout_row_push(ctx, 96);
         if (g->s != NULL) {
             if (nk_button_label(ctx, "Disconnect"))
@@ -1395,6 +1398,99 @@ static void draw_update(gui *g, struct nk_context *ctx, struct nk_rect r)
     nk_end(ctx);
 }
 
+/* ---- the Programs window ------------------------------------------------------------- */
+
+static void program_request(gui *g, int req, const char *id)
+{
+    g->prog.request = req;
+    memcpy(g->prog.req_id, id, strlen(id) + 1u);
+}
+
+/* This client and its updates; then each adapter for this computer. */
+static void draw_programs(gui *g, struct nk_context *ctx, struct nk_rect r)
+{
+    gui_programs *p = &g->prog;
+    char z[256];
+    gm_str s;
+    int i;
+    nk_window_set_bounds(ctx, "Programs", r);
+    if (nk_begin(ctx, "Programs", r, NK_WINDOW_BORDER | NK_WINDOW_TITLE | NK_WINDOW_CLOSABLE)) {
+        static const float head[] = {0.70f, 0.30f};
+        nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, head);
+        gm_str_init(&s, z, sizeof z);
+        gm_str_puts(&s, "openfsd client ");
+        gm_str_puts(&s, p->version);
+        nk_label(ctx, z, NK_TEXT_LEFT);
+        if (p->release) {
+            if (nk_button_label(ctx, "Check for updates"))
+                program_request(g, GUI_PREQ_CHECK, "");
+        } else {
+            nk_spacing(ctx, 1);
+        }
+        wrapped(ctx, p->release ? p->note : "A build from source: it does not update itself or install adapters.",
+                C_DIM);
+        nk_layout_row_dynamic(ctx, 8, 1);
+        nk_spacing(ctx, 1);
+        nk_layout_row_dynamic(ctx, ROW, 1);
+        nk_label_colored(ctx, "Adapters", NK_TEXT_LEFT, C_DIM);
+        if (p->nad == 0)
+            wrapped(ctx, "There are no adapters for this computer. Adapters let simulator clients on Windows "
+                         "(vPilot) use this network directly.",
+                    C_DIM);
+        for (i = 0; i < p->nad; i++) {
+            gui_adapter *a = &p->ad[i];
+            static const float row[] = {0.55f, 0.15f, 0.15f, 0.15f};
+            int stale = a->installed[0] && p->release && strcmp(a->installed, p->version) != 0;
+            nk_layout_row(ctx, NK_DYNAMIC, ROW, 4, row);
+            gm_str_init(&s, z, sizeof z);
+            gm_str_puts(&s, a->title);
+            if (a->installed[0]) {
+                gm_str_puts(&s, " ");
+                gm_str_puts(&s, a->installed);
+            }
+            nk_label(ctx, z, NK_TEXT_LEFT);
+            if (a->state == GUI_AD_WORKING) {
+                nk_size pc = (nk_size)(a->percent < 0 ? 0 : a->percent);
+                nk_progress(ctx, &pc, 100, NK_FIXED);
+                nk_spacing(ctx, 2);
+            } else if (a->installed[0]) {
+                if (nk_button_label(ctx, "Start"))
+                    program_request(g, GUI_PREQ_LAUNCH, a->id);
+                if (stale) {
+                    if (nk_button_label(ctx, "Update"))
+                        program_request(g, GUI_PREQ_INSTALL, a->id);
+                } else {
+                    nk_spacing(ctx, 1);
+                }
+                if (nk_button_label(ctx, "Remove"))
+                    program_request(g, GUI_PREQ_REMOVE, a->id);
+            } else {
+                if (p->release) {
+                    if (nk_button_label(ctx, "Install"))
+                        program_request(g, GUI_PREQ_INSTALL, a->id);
+                } else {
+                    nk_spacing(ctx, 1);
+                }
+                nk_spacing(ctx, 2);
+            }
+            gm_str_init(&s, z, sizeof z);
+            if (a->state == GUI_AD_WORKING) {
+                gm_str_puts(&s, "Downloading and checking...");
+            } else if (a->state == GUI_AD_FAILED) {
+                gm_str_puts(&s, a->why);
+            } else {
+                gm_str_puts(&s, a->about);
+                if (stale)
+                    gm_str_puts(&s, ". An update to this client's version is ready to install.");
+            }
+            wrapped(ctx, z, a->state == GUI_AD_FAILED ? C_WARN : C_DIM);
+        }
+    } else {
+        p->open = 0; /* closed with its button */
+    }
+    nk_end(ctx);
+}
+
 /* ---- the frame ------------------------------------------------------------------------ */
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -1416,6 +1512,10 @@ void gui_draw(gui *g, struct nk_context *ctx, float w, float h)
     draw_status(g, ctx, nk_rect(0, h - sb, w, sb));
     if (show)
         draw_connect(g, ctx, dlg);
+    if (g->prog.open) {
+        float pw = clampf(w - 20.0f, 260.0f, 560.0f), ph = clampf(h - sb - 20.0f, 200.0f, 330.0f);
+        draw_programs(g, ctx, nk_rect((w - pw) / 2.0f, (h - sb - ph) / 2.0f, pw, ph));
+    }
     if (g->upd.state != GUI_UPD_NONE) {
         float bw = clampf(mw - 16.0f, 200.0f, 640.0f);
         draw_update(g, ctx, nk_rect((mw - bw) / 2.0f, 8.0f, bw, ROW + 14.0f));

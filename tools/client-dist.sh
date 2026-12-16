@@ -6,26 +6,62 @@
 # .github/workflows/release.yml (and macos.yml for macOS) after `make client`
 # (or `make client-windows`) built it with VERSION set:
 #
-#   tools/client-dist.sh PLATFORM VERSION BINARY OUTDIR
+#   tools/client-dist.sh PLATFORM VERSION BINARY OUTDIR [ADAPTERS]
+#
+# ADAPTERS (Windows): a directory with one directory of built files per client
+# adapter (src/gui/adapters.h), e.g. ADAPTERS/vpilot from adapters/vpilot/build.ps1.
+# Each becomes openfsd-adapter-ID-PLATFORM.zip (stored, not compressed: the
+# client unpacks it itself), a component of the installer, and an adapter line
+# of the manifest.
 #
 # PLATFORM is macos, windows-x86_64, linux-x86_64 or linux-aarch64. OUTDIR gets:
 #   macos           openfsd-client-macos.zip (the .app; what updates download)
 #                   openfsd-client-macos.dmg (the installer: drag to Applications)
 #   windows-x86_64  openfsd-client-windows-x86_64.exe (what updates download)
 #                   openfsd-client-setup-windows-x86_64.exe (the installer, with makensis)
+#                   openfsd-adapter-ID-windows-x86_64.zip for each adapter
 #   linux-*         openfsd-client-linux-ARCH (what updates download)
 #                   openfsd-client-linux-ARCH.tar.gz (the binary, install.sh, a .desktop file)
 # and, with build/release-sign and OPENFSD_RELEASE_SIGNING_KEY set, the signed
 # manifest updates check: openfsd-client-PLATFORM.manifest and .manifest.sig.
 set -euo pipefail
 
-plat=$1 version=$2 bin=$3 out=$4
+plat=$1 version=$2 bin=$3 out=$4 adapters=${5:-}
 here=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 update_file=
+adapter_args=() # ID=ZIP for release-sign manifest
+
+# a directory as a zip of stored entries, sorted, with fixed times (reproducible)
+stored_zip() {
+    python3 - "$1" "$2" <<'PY'
+import os, sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_STORED) as z:
+    for root, dirs, files in os.walk(src):
+        dirs.sort()
+        for f in sorted(files):
+            p = os.path.join(root, f)
+            info = zipfile.ZipInfo(os.path.relpath(p, src).replace(os.sep, "/"), (2026, 1, 1, 0, 0, 0))
+            info.external_attr = 0o644 << 16
+            with open(p, "rb") as fh:
+                z.writestr(info, fh.read())
+PY
+}
+
+if [ -n "$adapters" ]; then
+    for d in "$adapters"/*/; do
+        [ -d "$d" ] || continue
+        id=$(basename "$d")
+        z="$out/openfsd-adapter-$id-$plat.zip"
+        stored_zip "$d" "$z"
+        adapter_args+=("$id=$z")
+        echo "client-dist: adapter $id: $(basename "$z")"
+    done
+fi
 
 case $plat in
 macos)
@@ -79,8 +115,10 @@ windows-x86_64)
     if command -v makensis >/dev/null; then
         cp "$bin" "$work/openfsd-client.exe"
         cp "$here/LICENSE" "$work/LICENSE.txt"
+        nsis_adapters=()
+        [ -d "$adapters/vpilot" ] && nsis_adapters+=("-DADAPTER_VPILOT=$(cd "$adapters/vpilot" && pwd)")
         makensis -V2 -DVERSION="$version" -DSRC="$work" -DOUT="$out/openfsd-client-setup-windows-x86_64.exe" \
-            "$here/tools/client-setup.nsi"
+            ${nsis_adapters[@]+"${nsis_adapters[@]}"} "$here/tools/client-setup.nsi"
     else
         echo "client-dist: makensis not found: no installer" >&2
     fi
@@ -134,7 +172,7 @@ esac
 if [ -n "${OPENFSD_RELEASE_SIGNING_KEY:-}" ]; then
     rs=${RELEASE_SIGN:-$here/build/release-sign}
     m="$out/openfsd-client-$plat.manifest"
-    "$rs" manifest "$version" "$plat" "$out/$update_file" >"$m"
+    "$rs" manifest "$version" "$plat" "$out/$update_file" ${adapter_args[@]+"${adapter_args[@]}"} >"$m"
     "$rs" sign "$m" >"$m.sig"
     echo "client-dist: signed $m"
 else

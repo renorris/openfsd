@@ -37,6 +37,10 @@ const char *plat_curl(void);
  * be renamed, never deleted). 0 or -1. */
 int plat_rename(const char *from, const char *to);
 int plat_remove(const char *path);
+/* A directory and everything in it. Windows: here and now, as far as it
+ * goes (a file a running program holds stays); POSIX: `rm -rf` started on
+ * its own. 0, or -1 if anything stayed or it could not start. */
+int plat_remove_tree(const char *path);
 /* 1 if path exists (*size set when it is a file and size not NULL). */
 int plat_exists(const char *path, uint64_t *size);
 /* A directory that may be created (and its parents' existence assumed). */

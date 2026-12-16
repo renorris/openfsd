@@ -56,6 +56,9 @@ Each user needs an account (create them on the website, or in `sudo openfsdctl` 
   [releases page](https://github.com/renorris/openfsd/releases) and paste the link. It keeps
   itself up to date: when a new version is downloaded it offers to restart, or waits until you
   quit. Or
+- **vPilot pilots on Windows:** tick *vPilot adapter* in the client's installer (or install it
+  later from the client's **Programs** window), then start *vPilot (openfsd)* from the Start menu
+  and paste the link. It updates along with the client. Or
 - run **openfsd link** beside vPilot, xPilot, VRC or vatSys (`openfsd link 'openfsd://…'`)
   and point the client at server `127.0.0.1` as usual.
 
