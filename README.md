@@ -138,4 +138,8 @@ independent implementation, written from public sources and study of the clients
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE), with no liability of any kind: you run openfsd at your own risk.
+
+openfsd is an independent project. It is not affiliated or associated with, nor endorsed by,
+VATSIM or any other flight simulation network. Names of networks and programs are their owners'
+trademarks, used only to describe compatibility.

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Server-rendered web UI. Works without JavaScript; the overview map and
  * live table are an optional enhancement (static/live.js).
  */
@@ -121,7 +124,7 @@ static void page_end(wreq *q, const char *script)
 {
     buf_puts(&q->out, "</main><footer>openfsd ");
     html_put(&q->out, q->w->dep.version);
-    buf_puts(&q->out, "</footer>");
+    buf_puts(&q->out, " &middot; independent software, not affiliated with VATSIM</footer>");
     if (script) {
         buf_puts(&q->out, "<script src=\"");
         buf_puts(&q->out, asset_url(script));

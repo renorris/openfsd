@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2025 Reese Norris
+Copyright (c) 2025-2026 Reese Norris
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +19,31 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+NOTICES
+
+These notices apply to the whole of openfsd: its source code, programs,
+installers, release builds, automatic updates, adapters, website and
+documentation. They add to the disclaimer above and do not restrict the
+permissions granted above.
+
+1. No liability. To the maximum extent permitted by applicable law, the
+   authors and copyright holders accept no liability of any kind for any
+   claim, loss, damage or cost arising from or connected with openfsd, including
+   (without limitation) loss of data, loss of service, the interruption of a
+   network or server, security incidents, and any direct, indirect, incidental,
+   special, exemplary or consequential damages, even if advised of their
+   possibility. You install, run, operate and distribute openfsd entirely at your
+   own risk, and you alone are responsible for complying with the law and with
+   the terms of any service or software you use it with. Where the law does not
+   allow liability to be excluded, it is limited to the smallest amount the law
+   allows.
+
+2. No affiliation. openfsd is an independent project. It is not affiliated or
+   associated with, nor endorsed, sponsored or approved by, VATSIM (the Virtual
+   Air Traffic Simulation Network), VATSIM, Inc., or any other flight simulation
+   network or organisation. VATSIM and the names of other networks, programs and
+   companies mentioned in openfsd are trademarks or names of their respective
+   owners, used only to describe compatibility.
