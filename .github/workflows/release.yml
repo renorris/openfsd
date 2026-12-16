@@ -37,8 +37,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # alpine 3.21.10 multi-arch index, as in the Dockerfile
-  ALPINE: docker.io/library/alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+  # alpine 3.21.10 multi-arch index, as in the Dockerfile; the same digest is
+  # pulled from AWS's mirror of Docker Hub's official images first, since
+  # Docker Hub turns away the runners' anonymous pulls at times
+  ALPINE_DIGEST: sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
 
 jobs:
   version:
@@ -89,6 +91,13 @@ jobs:
           VERSION: ${{ needs.version.outputs.tag }}
           ARCH: ${{ matrix.arch }}
         run: |
+          for i in 1 2 3 4 5; do
+            for reg in public.ecr.aws/docker/library docker.io/library; do
+              ALPINE="$reg/alpine@$ALPINE_DIGEST"
+              docker pull -q "$ALPINE" && break 2
+            done
+            sleep $((i * 10))
+          done
           docker run --rm -v "$PWD:/src" -w /src -e VERSION -e ARCH "$ALPINE" sh -euc '
             apk add --no-cache build-base tar gzip >/dev/null
             make -j"$(nproc)" VERSION="$VERSION" LDFLAGS=-static openfsd
