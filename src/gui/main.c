@@ -15,7 +15,9 @@
 
 #include "core/log.h"
 #include "core/slice.h"
+#include "core/json.h"
 #include "crypto/crypto.h"
+#include "gui/adapters.h"
 #include "gui/backend.h"
 #include "gui/model.h"
 #include "gui/platform.h"
@@ -46,6 +48,11 @@ typedef struct {
     int relaunch;     /* start the new build once this one has closed */
     unsigned prog_seen; /* the Programs window: the updater's serial last shown */
     double prog_next;   /* ... and when to look at the installed adapters again */
+    int keep_file;      /* the settings file did not load: never write over it */
+    double launch_next; /* the launcher: when to look at vPilot's status again */
+    double vp_started;  /* when the launcher started vPilot (gb_time), 0 never */
+    char pw_pending[128]; /* typed for a login, to save in the key store once it works */
+    int pw_net;           /* ... for this network */
 } app;
 
 static void usage(void)
@@ -123,21 +130,140 @@ static void on_device(void *ud, int registered)
     if (a->network[0] == '\0')
         return;
     gset_set_device(&a->set, a->network, a->cid, registered);
-    if (a->have_dir && gset_save(&a->set, a->dir) != 0)
+    if (a->have_dir && !a->keep_file && gset_save(&a->set, a->dir) != 0)
         log_msg(LOG_WARN, "client: cannot save the settings in %s", a->dir);
 }
 
+static void save_settings(app *a)
+{
+    if (a->have_dir && !a->keep_file && gset_save(&a->set, a->dir) != 0)
+        log_msg(LOG_WARN, "client: cannot save the settings in %s", a->dir);
+}
+
+/* The launcher's form into the selected network (a new one if there is
+ * none yet and the form has a link). Never the password. */
 static void form_to_settings(app *a)
 {
     gui_form *f = &a->g.form;
+    gset_net *n;
     uint64_t cid = 0;
-    copy_z(a->set.link, sizeof a->set.link, f->link);
-    if (slice_to_u64(slice_cstr(f->cid), 10, &cid) == 0 && cid <= 0xFFFFFFFFu)
-        a->set.cid = (uint32_t)cid;
-    copy_z(a->set.label, sizeof a->set.label, f->label);
-    copy_z(a->set.real_name, sizeof a->set.real_name, f->name);
-    a->set.p2p = f->p2p;
-    copy_z(a->set.p2p_group, sizeof a->set.p2p_group, f->group);
+    if (a->set.sel < 0) {
+        gset_net fresh;
+        if (f->link[0] == '\0')
+            return;
+        gset_net_init(&fresh, f->link);
+        if (f->title[0] == '\0')
+            copy_z(f->title, sizeof f->title, fresh.title);
+        if (gset_net_add(&a->set, &fresh) < 0)
+            return;
+        a->set.sel = (int)a->set.nnet - 1;
+    }
+    n = &a->set.net[a->set.sel];
+    if (strcmp(n->link, f->link) != 0)
+        n->saved = 0; /* another network: what is in the key store is not for it */
+    if (f->title[0])
+        copy_z(n->title, sizeof n->title, f->title);
+    copy_z(n->link, sizeof n->link, f->link);
+    n->cid = slice_to_u64(slice_cstr(f->cid), 10, &cid) == 0 && cid <= 0x7FFFFFFFu ? (uint32_t)cid : 0;
+    copy_z(n->label, sizeof n->label, f->label);
+    copy_z(n->real_name, sizeof n->real_name, f->name);
+    n->p2p = f->p2p;
+    copy_z(n->p2p_group, sizeof n->p2p_group, f->group);
+    n->remember = f->remember;
+    gset_net_select(&a->set, a->set.sel);
+}
+
+/* The selected network into the form. */
+static void net_to_form(app *a)
+{
+    gui_form *f = &a->g.form;
+    gm_str s;
+    crypto_wipe_mem(f->password, sizeof f->password);
+    a->g.form_error[0] = '\0';
+    if (a->set.sel < 0) {
+        memset(f, 0, sizeof *f);
+        f->p2p = V2_P2P_OFF;
+        return;
+    }
+    {
+        const gset_net *n = &a->set.net[a->set.sel];
+        copy_z(f->title, sizeof f->title, n->title);
+        copy_z(f->link, sizeof f->link, n->link);
+        gm_str_init(&s, f->cid, sizeof f->cid);
+        if (n->cid)
+            gm_str_u64(&s, n->cid);
+        copy_z(f->label, sizeof f->label, n->label);
+        copy_z(f->name, sizeof f->name, n->real_name);
+        f->p2p = n->p2p;
+        copy_z(f->group, sizeof f->group, n->p2p_group);
+        f->remember = n->remember;
+    }
+}
+
+/* The selected network's account in the key store. 0, or -1 without one. */
+static int net_account(const app *a, int i, char out[80])
+{
+    if (i < 0 || (size_t)i >= a->set.nnet)
+        return -1;
+    return gset_secret_account(&a->set.net[i], out);
+}
+
+/* The password for a login on the selected network: the one typed, else
+ * the one in the key store. "" when there is neither (a device key may do). */
+static void login_password(app *a, char *out, size_t cap)
+{
+    gui_form *f = &a->g.form;
+    char acct[80];
+    out[0] = '\0';
+    if (f->password[0]) {
+        copy_z(out, cap, f->password);
+        return;
+    }
+    if (a->set.sel >= 0 && a->set.net[a->set.sel].saved && net_account(a, a->set.sel, acct) == 0) {
+        int r = plat_secret_get(acct, out, cap);
+        if (r != 1) {
+            out[0] = '\0';
+            if (r == 0) { /* removed by hand from the key store */
+                a->set.net[a->set.sel].saved = 0;
+                save_settings(a);
+            }
+        }
+    }
+}
+
+/* Keep or drop the selected network's password as the form says, once a
+ * login with it worked (typed is that password, or "" to keep what is there). */
+static void remember_password(app *a, int i, const char *typed)
+{
+    gset_net *n;
+    char acct[80], label[160];
+    gm_str s;
+    if (i < 0 || (size_t)i >= a->set.nnet || net_account(a, i, acct) != 0)
+        return;
+    n = &a->set.net[i];
+    if (!n->remember) {
+        if (n->saved) {
+            (void)plat_secret_delete(acct);
+            n->saved = 0;
+            save_settings(a);
+        }
+        return;
+    }
+    if (typed[0] == '\0' || plat_secret_store()[0] == '\0')
+        return;
+    gm_str_init(&s, label, sizeof label);
+    gm_str_puts(&s, "openfsd: ");
+    gm_str_puts(&s, n->title);
+    gm_str_puts(&s, " (CID ");
+    gm_str_u64(&s, n->cid);
+    gm_str_putc(&s, ')');
+    if (plat_secret_set(acct, label, typed) == 0) {
+        n->saved = 1;
+        log_msg(LOG_INFO, "client: saved the password for %s in %s", n->title, plat_secret_store());
+    } else {
+        log_msg(LOG_WARN, "client: cannot save the password in %s", plat_secret_store());
+    }
+    save_settings(a);
 }
 
 static void device_ready(app *a)
@@ -156,9 +282,9 @@ static void do_connect(app *a)
     gui_form *f = &g->form;
     gs_config c;
     uint64_t cid = 0;
-    char err[160];
+    char err[160], pw[128];
     g->form_error[0] = '\0';
-    if (slice_to_u64(slice_cstr(f->cid), 10, &cid) != 0 || cid == 0 || cid > 0xFFFFFFFFu) {
+    if (slice_to_u64(slice_cstr(f->cid), 10, &cid) != 0 || cid == 0 || cid > 0x7FFFFFFFu) {
         copy_z(g->form_error, sizeof g->form_error, "the CID is a number");
         return;
     }
@@ -167,11 +293,17 @@ static void do_connect(app *a)
         return;
     }
     a->cid = (uint32_t)cid;
+    form_to_settings(a);
+    save_settings(a);
     device_ready(a);
+    login_password(a, pw, sizeof pw);
+    /* a typed password goes to the key store once the login works */
+    copy_z(a->pw_pending, sizeof a->pw_pending, f->password);
+    a->pw_net = a->set.sel;
     gs_config_defaults(&c);
     c.link = f->link;
     c.cid = (uint32_t)cid;
-    c.password = f->password[0] ? f->password : NULL;
+    c.password = pw[0] ? pw : NULL;
     c.label = f->label;
     c.real_name = f->name;
     c.device_secret = a->have_dev ? a->dev : NULL;
@@ -185,13 +317,295 @@ static void do_connect(app *a)
     gm_reset_session(a->m);
     g->s = gs_new(&c, a->m, err, sizeof err);
     crypto_wipe_mem(f->password, sizeof f->password);
+    crypto_wipe_mem(pw, sizeof pw);
     if (g->s == NULL) {
+        crypto_wipe_mem(a->pw_pending, sizeof a->pw_pending);
         copy_z(g->form_error, sizeof g->form_error, err[0] ? err : "cannot connect");
-        return;
+    }
+}
+
+#ifdef _WIN32
+#define DIR_SEP "\\"
+#else
+#define DIR_SEP "/"
+#endif
+#define VP_STATE "vpilot" /* the vPilot adapter's state, in the client's directory */
+static void login_worked(app *a);
+#define VP_STALE_S 4.0    /* it writes its status every second while it runs */
+#define VP_START_S 30.0   /* how long vPilot may take to start before it counts as not running */
+
+static int vp_path(const app *a, const char *leaf, char *out, size_t cap)
+{
+    gm_str s;
+    if (!a->have_dir)
+        return -1;
+    gm_str_init(&s, out, cap);
+    gm_str_puts(&s, a->dir);
+    gm_str_puts(&s, DIR_SEP VP_STATE);
+    if (leaf != NULL) {
+        gm_str_puts(&s, DIR_SEP);
+        gm_str_puts(&s, leaf);
+    }
+    return s.n + 1u < cap ? 0 : -1;
+}
+
+/* Start vPilot with the adapter on the selected network, logged in with
+ * its account: no window of the adapter's own, the password on stdin. */
+static int launch_vpilot(app *a, char *why, size_t cap)
+{
+    gui_form *f = &a->g.form;
+    char prog[1024], state[1100], cidz[16], pw[130], net[65];
+    const char *argv[24];
+    size_t k = 0;
+    uint64_t cid = 0;
+    gm_str s;
+    int r;
+    if (gupd_adapter_program("vpilot", prog, sizeof prog, why, cap) != 0)
+        return -1;
+    if (slice_to_u64(slice_cstr(f->cid), 10, &cid) != 0 || cid == 0 || cid > 0x7FFFFFFFu) {
+        copy_z(why, cap, "the CID is a number");
+        return -1;
+    }
+    if (gset_network_of(f->link, net) != 0) {
+        copy_z(why, cap, "a join link looks like openfsd://host:port#key");
+        return -1;
+    }
+    if (vp_path(a, NULL, state, sizeof state) != 0) {
+        copy_z(why, cap, "there is no settings directory for vPilot's state");
+        return -1;
     }
     form_to_settings(a);
-    if (a->have_dir && gset_save(&a->set, a->dir) != 0)
-        log_msg(LOG_WARN, "client: cannot save the settings in %s", a->dir);
+    save_settings(a);
+    gm_str_init(&s, cidz, sizeof cidz);
+    gm_str_u64(&s, cid);
+    argv[k++] = prog;
+    argv[k++] = "--headless";
+    argv[k++] = "--no-dialogs";
+    argv[k++] = "--join";
+    argv[k++] = f->link;
+    argv[k++] = "--state";
+    argv[k++] = state;
+    argv[k++] = "--p2p";
+    argv[k++] = gset_p2p_name(f->p2p);
+    if (f->p2p == V2_P2P_GROUP && f->group[0]) {
+        argv[k++] = "--p2p-group";
+        argv[k++] = f->group;
+    }
+    argv[k++] = "--cid";
+    argv[k++] = cidz;
+    if (f->name[0]) {
+        argv[k++] = "--name";
+        argv[k++] = f->name;
+    }
+    argv[k++] = "--password-stdin";
+    argv[k] = NULL;
+    login_password(a, pw, sizeof pw - 1u);
+    copy_z(a->pw_pending, sizeof a->pw_pending, f->password);
+    a->pw_net = a->set.sel;
+    crypto_wipe_mem(f->password, sizeof f->password);
+    {
+        size_t n = strlen(pw);
+        pw[n] = '\n';
+        r = plat_detach_input(argv, pw, n + 1u);
+    }
+    crypto_wipe_mem(pw, sizeof pw);
+    if (r != 0) {
+        crypto_wipe_mem(a->pw_pending, sizeof a->pw_pending);
+        a->pw_net = -1;
+        copy_z(why, cap, "cannot start the vPilot adapter");
+        return -1;
+    }
+    {
+        /* what an earlier run left says nothing about this one */
+        char st[1200];
+        if (vp_path(a, "status.json", st, sizeof st) == 0)
+            (void)remove(st);
+    }
+    log_msg(LOG_INFO, "client: started vPilot on %s as CID %s", f->title[0] ? f->title : f->link, cidz);
+    return 0;
+}
+
+/* The vPilot adapter's line on the launcher, from what is installed and
+ * the status file it writes while it runs. */
+static void vp_status(app *a, double now)
+{
+    gui_launcher *l = &a->g.launch;
+    gupd_adapter_view v[GUI_ADAPTERS];
+    size_t n = gupd_adapter_views(a->upd, v, GUI_ADAPTERS), i;
+    const gupd_adapter_view *vp = NULL;
+    char path[1200], text[4096], callsign[16], err[160];
+    json_tok t[48];
+    double age = 0.0;
+    int nt = -1, stopped = 0, online = 0, reconnecting = 0, client = 0;
+    for (i = 0; i < n; i++)
+        if (strcmp(v[i].id, "vpilot") == 0)
+            vp = &v[i];
+    if (vp == NULL) {
+        l->vp = GUI_VP_HIDDEN;
+        return;
+    }
+    if (vp->state == GUPD_AD_WORKING) {
+        l->vp = GUI_VP_INSTALLING;
+        copy_z(l->vp_text, sizeof l->vp_text, "Installing the vPilot adapter...");
+        return;
+    }
+    if (!vp->installed[0]) {
+        l->vp = vp->state == GUPD_AD_FAILED ? GUI_VP_FAILED : GUI_VP_MISSING;
+        copy_z(l->vp_text, sizeof l->vp_text,
+               vp->state == GUPD_AD_FAILED ? vp->why
+               : a->upd != NULL           ? "Fly vPilot on this network"
+                                          : "Only a released client installs it");
+        if (l->vp == GUI_VP_FAILED)
+            l->vp = GUI_VP_MISSING; /* the button installs it again */
+        return;
+    }
+    callsign[0] = err[0] = '\0';
+    if (vp_path(a, "status.json", path, sizeof path) == 0 && plat_age_s(path, &age) == 0) {
+        FILE *fp = plat_fopen(path, "rb");
+        size_t got = 0;
+        if (fp != NULL) {
+            got = fread(text, 1, sizeof text, fp);
+            fclose(fp);
+        }
+        if (got > 0 && got < sizeof text)
+            nt = json_parse(slice_make(text, got), t, (int)(sizeof t / sizeof t[0]));
+    }
+    if (nt > 0) {
+        int k;
+        if ((k = json_get(t, 0, "stopped")) >= 0)
+            (void)json_bool(&t[k], &stopped);
+        if ((k = json_get(t, 0, "online")) >= 0)
+            (void)json_bool(&t[k], &online);
+        if ((k = json_get(t, 0, "reconnecting")) >= 0)
+            (void)json_bool(&t[k], &reconnecting);
+        if ((k = json_get(t, 0, "client_connected")) >= 0)
+            (void)json_bool(&t[k], &client);
+        if ((k = json_get(t, 0, "callsign")) >= 0)
+            (void)json_string(&t[k], callsign, sizeof callsign);
+        if ((k = json_get(t, 0, "error")) >= 0)
+            (void)json_string(&t[k], err, sizeof err);
+    }
+    if (nt > 0 && stopped) {
+        l->vp = err[0] ? GUI_VP_FAILED : GUI_VP_READY;
+        copy_z(l->vp_text, sizeof l->vp_text, err[0] ? err : "vPilot closed");
+    } else if (nt > 0 && age <= VP_STALE_S) {
+        gm_str s;
+        gm_str_init(&s, l->vp_text, sizeof l->vp_text);
+        if (online) {
+            l->vp = GUI_VP_ONLINE;
+            gm_str_puts(&s, "vPilot is online");
+            if (callsign[0]) {
+                gm_str_puts(&s, " as ");
+                gm_str_puts(&s, callsign);
+            }
+            if (a->pw_net >= 0 && a->g.s == NULL)
+                login_worked(a);
+        } else {
+            l->vp = GUI_VP_RUNNING;
+            gm_str_puts(&s, reconnecting ? "vPilot is reconnecting..."
+                            : client     ? "vPilot is logging in..."
+                                         : "vPilot is open: press Connect in vPilot");
+        }
+    } else if (a->vp_started > 0.0 && now - a->vp_started < VP_START_S) {
+        l->vp = GUI_VP_STARTING;
+        copy_z(l->vp_text, sizeof l->vp_text, "Starting vPilot...");
+    } else {
+        l->vp = GUI_VP_READY;
+        gm_str s;
+        gm_str_init(&s, l->vp_text, sizeof l->vp_text);
+        gm_str_puts(&s, "vPilot adapter ");
+        gm_str_puts(&s, vp->installed);
+    }
+}
+
+/* The launcher's list and vPilot's line: every second while it shows. */
+static int launcher_poll(app *a, double now)
+{
+    gui_launcher *l = &a->g.launch;
+    size_t i;
+    if (now < a->launch_next)
+        return 0;
+    a->launch_next = now + 1.0;
+    l->nnet = (int)a->set.nnet;
+    l->sel = a->set.sel;
+    for (i = 0; i < a->set.nnet && i < GUI_NETS; i++)
+        copy_z(l->title[i], sizeof l->title[i], a->set.net[i].title);
+    copy_z(l->store, sizeof l->store, plat_secret_store());
+    l->saved = a->set.sel >= 0 && a->set.net[a->set.sel].saved;
+    vp_status(a, now);
+    return 1;
+}
+
+/* A button on the launcher. */
+static void launcher_request(app *a)
+{
+    gui_launcher *l = &a->g.launch;
+    gui *g = &a->g;
+    char why[200], acct[80];
+    int req = l->request;
+    l->request = GUI_LREQ_NONE;
+    why[0] = '\0';
+    switch (req) {
+    case GUI_LREQ_SELECT:
+        form_to_settings(a);
+        gset_net_select(&a->set, l->req_index);
+        net_to_form(a);
+        save_settings(a);
+        break;
+    case GUI_LREQ_ADD: {
+        gset_net n;
+        form_to_settings(a);
+        gset_net_init(&n, NULL);
+        if (gset_net_add(&a->set, &n) >= 0)
+            gset_net_select(&a->set, (int)a->set.nnet - 1);
+        net_to_form(a);
+        save_settings(a);
+        break;
+    }
+    case GUI_LREQ_REMOVE:
+        if (a->set.sel >= 0) {
+            if (a->set.net[a->set.sel].saved && net_account(a, a->set.sel, acct) == 0)
+                (void)plat_secret_delete(acct);
+            gset_net_remove(&a->set, (size_t)a->set.sel);
+            net_to_form(a);
+            save_settings(a);
+        }
+        break;
+    case GUI_LREQ_FORGET:
+        if (a->set.sel >= 0) {
+            if (net_account(a, a->set.sel, acct) == 0)
+                (void)plat_secret_delete(acct);
+            a->set.net[a->set.sel].saved = 0;
+            save_settings(a);
+        }
+        break;
+    case GUI_LREQ_VPILOT:
+        g->form_error[0] = '\0';
+        if (launch_vpilot(a, why, sizeof why) != 0)
+            copy_z(g->form_error, sizeof g->form_error, why);
+        else
+            a->vp_started = gb_time();
+        break;
+    case GUI_LREQ_INSTALL:
+        if (a->upd == NULL || gupd_adapter_install(a->upd, "vpilot", why, sizeof why) != 0)
+            copy_z(g->form_error, sizeof g->form_error,
+                   why[0] ? why : "only a released client installs adapters (see Programs)");
+        break;
+    default:
+        break;
+    }
+    a->launch_next = 0.0;
+    device_ready(a);
+}
+
+/* The map's session is online: keep (or drop) the password it used. */
+static void login_worked(app *a)
+{
+    if (a->pw_net < 0)
+        return;
+    remember_password(a, a->pw_net, a->pw_pending);
+    crypto_wipe_mem(a->pw_pending, sizeof a->pw_pending);
+    a->pw_net = -1;
 }
 
 static void disconnect(app *a, const char *why)
@@ -379,6 +793,8 @@ int main(int argc, char **argv)
     static app a;
     gb *b;
     struct nk_context *ctx;
+    const char *opt_launch = NULL;
+    char launch_why[200];
     const char *opt_link = NULL, *opt_label = NULL, *opt_name = NULL, *opt_pw_env = NULL, *opt_dir = NULL;
     const char *opt_select = NULL, *opt_tune = NULL, *opt_shot = NULL, *opt_p2p = NULL, *opt_group = NULL;
     uint64_t opt_cid = 0;
@@ -411,13 +827,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "openfsd-client: %s needs a value\n", o);
             return 2;
         } else if (strcmp(o, "--launch") == 0) {
-            /* the Start menu's shortcut to an adapter: no window */
-            char why[160];
-            if (gupd_adapter_launch(v, why, sizeof why) != 0) {
-                fprintf(stderr, "openfsd-client: %s\n", why);
-                return 1;
-            }
-            return 0;
+            opt_launch = v; /* the Start menu's shortcut to an adapter: no window */
         } else if (strcmp(o, "--link") == 0) {
             opt_link = v;
         } else if (strcmp(o, "--cid") == 0) {
@@ -505,11 +915,44 @@ int main(int argc, char **argv)
         a.have_dir = default_dir(a.dir, sizeof a.dir) == 0;
     }
     if (a.have_dir) {
-        if (gset_load(&a.set, a.dir) != 0)
-            log_msg(LOG_WARN, "client: cannot read the settings in %s", a.dir);
+        if (gset_load(&a.set, a.dir) != 0) {
+            /* its saved networks would be lost: leave it as it is */
+            a.keep_file = 1;
+            log_msg(LOG_WARN, "client: cannot read the settings in %s (they stay as they are, and nothing is "
+                              "saved until that file can be read)", a.dir);
+        }
         a.have_dev = gset_device_key(a.dir, a.dev) == 0;
         if (!a.have_dev)
             log_msg(LOG_WARN, "client: no device key in %s: every login needs the password", a.dir);
+    }
+    gset_migrate(&a.set);
+    a.pw_net = -1;
+    launch_why[0] = '\0';
+    if (opt_link != NULL) {
+        /* a link on the command line: its saved network, or a new one */
+        size_t k;
+        a.set.sel = -1;
+        for (k = 0; k < a.set.nnet; k++)
+            if (strcmp(a.set.net[k].link, opt_link) == 0)
+                gset_net_select(&a.set, (int)k);
+    }
+    net_to_form(&a);
+    if (opt_launch != NULL) {
+        /* vPilot on the network the launcher shows, logged in with its account; anything
+           else as it comes. Nothing saved yet: open the launcher to set one up. */
+        if (strcmp(opt_launch, "vpilot") == 0 && a.set.sel >= 0 && a.set.net[a.set.sel].cid != 0) {
+            if (launch_vpilot(&a, launch_why, sizeof launch_why) == 0) {
+                rc = 0;
+                goto early;
+            }
+        } else if (strcmp(opt_launch, "vpilot") != 0) {
+            rc = gupd_adapter_launch(opt_launch, launch_why, sizeof launch_why) == 0 ? 0 : 1;
+            if (rc != 0)
+                fprintf(stderr, "openfsd-client: %s\n", launch_why);
+            goto early;
+        } else {
+            copy_z(launch_why, sizeof launch_why, "Set up a network to fly vPilot on: its join link and your CID.");
+        }
     }
 
     /* not in scripted runs (screenshots), unless a test points it at its own release server */
@@ -534,19 +977,23 @@ int main(int argc, char **argv)
     gui_style(ctx);
     gui_init(&a.g, a.m);
     a.g.prog.open = opt_programs;
+    net_to_form(&a); /* gui_init cleared it */
+    copy_z(a.g.form_error, sizeof a.g.form_error, launch_why);
     {
         gui_form *f = &a.g.form;
         gm_str s;
-        copy_z(f->link, sizeof f->link, opt_link ? opt_link : a.set.link);
-        gm_str_init(&s, f->cid, sizeof f->cid);
-        if (opt_cid)
+        if (opt_link != NULL)
+            copy_z(f->link, sizeof f->link, opt_link);
+        if (opt_cid) {
+            gm_str_init(&s, f->cid, sizeof f->cid);
             gm_str_u64(&s, opt_cid);
-        else if (a.set.cid)
-            gm_str_u64(&s, a.set.cid);
-        copy_z(f->label, sizeof f->label, opt_label ? opt_label : a.set.label);
-        copy_z(f->name, sizeof f->name, opt_name ? opt_name : a.set.real_name);
-        f->p2p = a.set.p2p;
-        copy_z(f->group, sizeof f->group, opt_group ? opt_group : a.set.p2p_group);
+        }
+        if (opt_label != NULL)
+            copy_z(f->label, sizeof f->label, opt_label);
+        if (opt_name != NULL)
+            copy_z(f->name, sizeof f->name, opt_name);
+        if (opt_group != NULL)
+            copy_z(f->group, sizeof f->group, opt_group);
         if (opt_p2p != NULL) {
             int p = gset_p2p_parse(opt_p2p);
             if (p < 0) {
@@ -609,12 +1056,18 @@ int main(int argc, char **argv)
         }
         if (gb_should_close(b))
             break;
+        if (a.g.s != NULL && a.m->st.state == GM_ONLINE && a.pw_net >= 0)
+            login_worked(&a);
         if (a.g.s != NULL && a.m->st.state == GM_FAILED) {
             /* the session gave up (refused, killed, unreachable): back to the form */
             gs_free(a.g.s);
             a.g.s = NULL;
+            crypto_wipe_mem(a.pw_pending, sizeof a.pw_pending);
+            a.pw_net = -1;
             device_ready(&a);
         }
+        if (a.g.s == NULL && launcher_poll(&a, gb_time()))
+            followup = 2;
         now = gb_time();
         shoot = exit_after > 0.0 && now >= exit_after;
         due = ev > 0 || followup > 0 || a.m->changes != drawn || (next_anim >= 0.0 && now >= next_anim);
@@ -678,16 +1131,21 @@ int main(int argc, char **argv)
                 programs_request(&a);
                 followup = 2;
             }
+            if (a.g.launch.request != GUI_LREQ_NONE) {
+                launcher_request(&a);
+                followup = 2;
+            }
         }
     }
 
     /* remember the map and the form (never the password) */
     form_to_settings(&a);
+    crypto_wipe_mem(a.pw_pending, sizeof a.pw_pending);
     a.set.have_view = 1;
     a.set.lat = a.g.v.lat0;
     a.set.lon = a.g.v.lon0;
     a.set.range_nm = a.g.want_range > 0.0 ? a.g.want_range : gm_view_range_nm(&a.g.v);
-    if (a.have_dir && gset_save(&a.set, a.dir) != 0)
+    if (a.have_dir && !a.keep_file && gset_save(&a.set, a.dir) != 0)
         log_msg(LOG_WARN, "client: cannot save the settings in %s", a.dir);
 out:
     if (a.g.s != NULL)
@@ -698,5 +1156,10 @@ out:
     gm_free(a.m);
     crypto_wipe_mem(a.dev, sizeof a.dev);
     update_finish(&a);
+    return rc;
+early: /* --launch: no window */
+    log_set_sink(NULL, NULL);
+    gm_free(a.m);
+    crypto_wipe_mem(a.dev, sizeof a.dev);
     return rc;
 }

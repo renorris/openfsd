@@ -1285,60 +1285,130 @@ static nk_flags edit_password(struct nk_context *ctx, char *pw, size_t cap)
     return fl;
 }
 
-static void draw_connect(gui *g, struct nk_context *ctx, struct nk_rect r)
+/* The launcher: the saved networks on the left; on the right the selected
+ * one's account, and what it starts (the map here, vPilot beside it). */
+static void draw_launcher(gui *g, struct nk_context *ctx, struct nk_rect r)
 {
-    static const float kvr[] = {0.24f, 0.76f};
-    static const float p2pr[] = {0.24f, 0.2533f, 0.2533f, 0.2533f};
+    static const float kvr[] = {0.26f, 0.74f};
+    static const float p2pr[] = {0.26f, 0.2466f, 0.2466f, 0.2466f};
+    static const float cols[] = {0.30f, 0.70f};
     gui_form *f = &g->form;
-    nk_window_set_bounds(ctx, "Connect to a network", r);
-    if (nk_begin(ctx, "Connect to a network", r, NK_WINDOW_BORDER | NK_WINDOW_TITLE | NK_WINDOW_NO_SCROLLBAR)) {
-        nk_flags fl = 0;
-        int go = 0;
-        nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
-        nk_label(ctx, "Join link", NK_TEXT_LEFT);
-        fl |= nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, f->link, (int)sizeof f->link,
-                                             nk_filter_ascii);
-        nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
-        nk_label(ctx, "CID", NK_TEXT_LEFT);
-        fl |= nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, f->cid, (int)sizeof f->cid,
-                                             nk_filter_decimal);
-        nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
-        nk_label(ctx, "Callsign", NK_TEXT_LEFT);
-        fl |= nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, f->label, (int)sizeof f->label,
-                                             filter_label);
-        upper(f->label);
-        nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
-        nk_label(ctx, "Name", NK_TEXT_LEFT);
-        fl |= nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, f->name, (int)sizeof f->name,
-                                             nk_filter_default);
-        nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
-        nk_label(ctx, "Password", NK_TEXT_LEFT);
-        fl |= edit_password(ctx, f->password, sizeof f->password);
-        wrapped(ctx,
-                f->device_ready ? "This device's key is registered for this CID on this network: no password needed."
-                                : "The password is needed once: this device's key is then registered, and the "
-                                  "password is never stored.",
-                C_DIM);
-        nk_layout_row(ctx, NK_DYNAMIC, ROW, 4, p2pr);
-        nk_label(ctx, "Peer to peer", NK_TEXT_LEFT);
-        (void)p2p_buttons(g, ctx);
-        if (f->p2p == V2_P2P_GROUP) {
-            nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
-            nk_label(ctx, "Group code", NK_TEXT_LEFT);
-            fl |= nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, f->group,
-                                                 (int)sizeof f->group, filter_label);
+    gui_launcher *l = &g->launch;
+    nk_window_set_bounds(ctx, "openfsd", r);
+    if (nk_begin(ctx, "openfsd", r, NK_WINDOW_BORDER | NK_WINDOW_TITLE | NK_WINDOW_NO_SCROLLBAR)) {
+        float body = r.h - ROW - 30.0f;
+        nk_layout_row(ctx, NK_DYNAMIC, body > 120.0f ? body : 120.0f, 2, cols);
+        /* the networks */
+        if (nk_group_begin(ctx, "Networks", NK_WINDOW_BORDER | NK_WINDOW_TITLE)) {
+            int i;
+            nk_layout_row_dynamic(ctx, ROW, 1);
+            for (i = 0; i < l->nnet; i++)
+                if (nk_select_label(ctx, l->title[i], NK_TEXT_LEFT, i == l->sel) && i != l->sel) {
+                    l->request = GUI_LREQ_SELECT;
+                    l->req_index = i;
+                }
+            if (l->nnet < GUI_NETS && nk_button_label(ctx, "+ Add a network"))
+                l->request = GUI_LREQ_ADD;
+            nk_group_end(ctx);
         }
-        nk_layout_row_dynamic(ctx, 4, 1);
-        nk_spacing(ctx, 1);
-        nk_layout_row(ctx, NK_DYNAMIC, ROW + 4, 2, kvr);
-        nk_spacing(ctx, 1);
-        go = nk_button_label(ctx, "Connect");
-        if (go || (fl & NK_EDIT_COMMITED))
-            g->request = GUI_REQ_CONNECT;
-        if (g->form_error[0])
-            wrapped(ctx, g->form_error, C_ERR);
-        else if (g->m->st.state == GM_FAILED && g->m->st.reason[0])
-            wrapped(ctx, g->m->st.reason, C_ERR);
+        /* the selected network */
+        if (nk_group_begin(ctx, "network", 0)) {
+            nk_flags fl = 0;
+            nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
+            nk_label(ctx, "Name", NK_TEXT_LEFT);
+            (void)nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD, f->title, (int)sizeof f->title,
+                                                 nk_filter_default);
+            nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
+            nk_label(ctx, "Join link", NK_TEXT_LEFT);
+            fl |= nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, f->link, (int)sizeof f->link,
+                                                 nk_filter_ascii);
+            nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
+            nk_label(ctx, "CID", NK_TEXT_LEFT);
+            fl |= nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, f->cid, (int)sizeof f->cid,
+                                                 nk_filter_decimal);
+            nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
+            nk_label(ctx, "Your name", NK_TEXT_LEFT);
+            fl |= nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, f->name, (int)sizeof f->name,
+                                                 nk_filter_default);
+            nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
+            nk_label(ctx, "Password", NK_TEXT_LEFT);
+            fl |= edit_password(ctx, f->password, sizeof f->password);
+            nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
+            nk_spacing(ctx, 1);
+            if (l->store[0]) {
+                char z[96];
+                gm_str s;
+                gm_str_init(&s, z, sizeof z);
+                gm_str_puts(&s, "Remember it in ");
+                gm_str_puts(&s, l->store);
+                nk_checkbox_label(ctx, z, &f->remember);
+            } else {
+                nk_label_colored(ctx, "No key store on this computer to remember it in", NK_TEXT_LEFT, C_DIM);
+            }
+            if (l->saved && f->remember && f->password[0] == '\0') {
+                static const float fr[] = {0.26f, 0.54f, 0.20f};
+                nk_layout_row(ctx, NK_DYNAMIC, ROW, 3, fr);
+                nk_spacing(ctx, 1);
+                nk_label_colored(ctx, "A password is saved: no need to type it.", NK_TEXT_LEFT, C_OK);
+                if (nk_button_label(ctx, "Forget"))
+                    l->request = GUI_LREQ_FORGET;
+            } else if (f->device_ready && f->password[0] == '\0') {
+                nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
+                nk_spacing(ctx, 1);
+                nk_label_colored(ctx, "This computer's key is registered: the map needs no password.", NK_TEXT_LEFT,
+                                 C_DIM);
+            }
+            nk_layout_row(ctx, NK_DYNAMIC, ROW, 4, p2pr);
+            nk_label(ctx, "Peer to peer", NK_TEXT_LEFT);
+            (void)p2p_buttons(g, ctx);
+            if (f->p2p == V2_P2P_GROUP) {
+                nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, kvr);
+                nk_label(ctx, "Group code", NK_TEXT_LEFT);
+                fl |= nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, f->group,
+                                                     (int)sizeof f->group, filter_label);
+            }
+            nk_layout_row_dynamic(ctx, 6, 1);
+            nk_spacing(ctx, 1);
+            {
+                /* what it starts */
+                static const float mr[] = {0.34f, 0.16f, 0.50f};
+                static const float vr[] = {0.34f, 0.66f};
+                nk_layout_row(ctx, NK_DYNAMIC, ROW + 6, 3, mr);
+                if (nk_button_label(ctx, "Open the map") || (fl & NK_EDIT_COMMITED))
+                    g->request = GUI_REQ_CONNECT;
+                nk_label(ctx, "as", NK_TEXT_CENTERED);
+                (void)nk_edit_string_zero_terminated(ctx, NK_EDIT_FIELD, f->label, (int)sizeof f->label, filter_label);
+                upper(f->label);
+                if (l->vp != GUI_VP_HIDDEN) {
+                    struct nk_color c = l->vp == GUI_VP_ONLINE ? C_OK : l->vp == GUI_VP_FAILED ? C_ERR : C_DIM;
+                    nk_layout_row(ctx, NK_DYNAMIC, ROW + 6, 2, vr);
+                    if (l->vp == GUI_VP_MISSING) {
+                        if (nk_button_label(ctx, "Install vPilot adapter"))
+                            l->request = GUI_LREQ_INSTALL;
+                    } else if (l->vp == GUI_VP_READY || l->vp == GUI_VP_FAILED) {
+                        if (nk_button_label(ctx, "Fly with vPilot"))
+                            l->request = GUI_LREQ_VPILOT;
+                    } else {
+                        nk_label(ctx, "vPilot", NK_TEXT_CENTERED);
+                    }
+                    nk_label_colored(ctx, l->vp_text, NK_TEXT_LEFT, c);
+                }
+            }
+            if (g->form_error[0])
+                wrapped(ctx, g->form_error, C_ERR);
+            else if (g->m->st.state == GM_FAILED && g->m->st.reason[0])
+                wrapped(ctx, g->m->st.reason, C_ERR);
+            if (l->nnet > 0) {
+                static const float rr[] = {0.66f, 0.34f};
+                nk_layout_row_dynamic(ctx, 6, 1);
+                nk_spacing(ctx, 1);
+                nk_layout_row(ctx, NK_DYNAMIC, ROW, 2, rr);
+                nk_spacing(ctx, 1);
+                if (nk_button_label(ctx, "Remove this network"))
+                    l->request = GUI_LREQ_REMOVE;
+            }
+            nk_group_end(ctx);
+        }
     }
     nk_end(ctx);
 }
@@ -1499,7 +1569,7 @@ void gui_draw(gui *g, struct nk_context *ctx, float w, float h)
 {
     float sb = ROW + 8.0f, rp = clampf(w * 0.27f, 250.0f, 380.0f), bp = clampf(h * 0.28f, 150.0f, 280.0f);
     float mw = w - rp, mh = h - sb - bp, ch = mw * 0.6f, lh = (h - sb) * 0.48f;
-    float dw = clampf(w - 20.0f, 200.0f, 480.0f), dh = clampf(h - 40.0f, 200.0f, 300.0f);
+    float dw = clampf(w - 20.0f, 300.0f, 780.0f), dh = clampf(h - 40.0f, 280.0f, 470.0f);
     struct nk_rect dlg = nk_rect((w - dw) / 2.0f, (h - sb - dh) / 2.0f, dw, dh);
     int show = g->s == NULL;
     if (mh < 100.0f)
@@ -1511,7 +1581,7 @@ void gui_draw(gui *g, struct nk_context *ctx, float w, float h)
     draw_log(g, ctx, nk_rect(ch, mh, mw - ch, h - sb - mh));
     draw_status(g, ctx, nk_rect(0, h - sb, w, sb));
     if (show)
-        draw_connect(g, ctx, dlg);
+        draw_launcher(g, ctx, dlg);
     if (g->prog.open) {
         float pw = clampf(w - 20.0f, 260.0f, 560.0f), ph = clampf(h - sb - 20.0f, 200.0f, 330.0f);
         draw_programs(g, ctx, nk_rect((w - pw) / 2.0f, (h - sb - ph) / 2.0f, pw, ph));

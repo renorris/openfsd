@@ -1069,11 +1069,10 @@ int gupd_adapter_remove(gupd *u, const char *id, char *why, size_t cap)
     return 0;
 }
 
-int gupd_adapter_launch(const char *id, char *why, size_t cap)
+int gupd_adapter_program(const char *id, char *out, size_t out_cap, char *why, size_t cap)
 {
-    char root[PATH_CAP], ver[GUP_VERSION_MAX], dir[PATH_CAP], prog[PATH_CAP];
+    char root[PATH_CAP], ver[GUP_VERSION_MAX], dir[PATH_CAP];
     const gad_info *a = gad_find(id);
-    const char *argv[2];
     if (a == NULL || !for_us(a)) {
         snprintf(why, cap, "there is no such adapter for this computer");
         return -1;
@@ -1082,15 +1081,26 @@ int gupd_adapter_launch(const char *id, char *why, size_t cap)
         snprintf(why, cap, "the %s is not installed", a->title);
         return -1;
     }
-    if (ad_path(root, id, ver, dir, sizeof dir) != 0 || join(prog, sizeof prog, dir, SEP, a->program) != 0 ||
-        !plat_exists(prog, NULL)) {
+    if (ad_path(root, id, ver, dir, sizeof dir) != 0 || join(out, out_cap, dir, SEP, a->program) != 0 ||
+        !plat_exists(out, NULL)) {
         snprintf(why, cap, "the %s is incomplete: install it again", a->title);
         return -1;
     }
+    return 0;
+}
+
+int gupd_adapter_launch(const char *id, char *why, size_t cap)
+{
+    char prog[PATH_CAP], ver[GUP_VERSION_MAX], root[PATH_CAP];
+    const char *argv[2];
+    if (gupd_adapter_program(id, prog, sizeof prog, why, cap) != 0)
+        return -1;
+    if (adapters_root(root, sizeof root) != 0 || ad_version(root, id, "current", ver) != 0)
+        ver[0] = '\0';
     argv[0] = prog;
     argv[1] = NULL;
     if (plat_detach(argv) != 0) {
-        snprintf(why, cap, "cannot start %s", a->program);
+        snprintf(why, cap, "cannot start %s", prog);
         return -1;
     }
     log_msg(LOG_INFO, "client: started the %s adapter %s", id, ver);

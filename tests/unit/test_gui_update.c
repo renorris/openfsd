@@ -8,6 +8,7 @@
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
 #include "gui/adapters.h"
+#include "gui/model.h"
 #include "gui/settings.h"
 #include "gui/unzip.h"
 #include "gui/update.h"
@@ -202,6 +203,117 @@ static void test_manifest(void)
         T_EQ_INT(gup_manifest_read(slice_cstr(kind), slice_cstr(bad), pub, "linux-x86_64", &m, why, sizeof why), -1);
         T_ASSERT(strstr(why, "unknown kind") != NULL);
     }
+}
+
+/* the launcher's saved networks (settings.c) */
+static void test_networks(void)
+{
+    static const char *const link1 = "openfsd://fsd.example.net:6810#qPnKiWkKfxvWZkcwaHbsYGzhBabVM___Udy7B-QixnE";
+    static const char *const link2 = "openfsd://[2001:db8::1]:6810#qPnKiWkKfxvWZkcwaHbsYGzhBabVM___Udy7B-QixnE";
+    static char text[GSET_MAX];
+    gset a, b;
+    gset_net n;
+    char acct[80];
+    T_CASE("gui launcher: a network from a join link");
+    gset_net_init(&n, link1);
+    T_EQ_STR(n.title, "fsd.example.net");
+    T_EQ_STR(n.link, link1);
+    T_EQ_INT(n.p2p, V2_P2P_OFF);
+    gset_net_init(&n, link2);
+    T_EQ_STR(n.title, "2001:db8::1");
+    gset_net_init(&n, "not a link");
+    T_EQ_STR(n.title, "New network");
+    gset_net_init(&n, NULL);
+    T_EQ_STR(n.title, "New network");
+    T_EQ_INT(gset_secret_account(&n, acct), -1); /* no link, no CID */
+    gset_net_init(&n, link1);
+    n.cid = 1234567;
+    T_EQ_INT(gset_secret_account(&n, acct), 0);
+    T_ASSERT(strlen(acct) == 64 + 1 + 7 && strcmp(acct + 64, ":1234567") == 0);
+
+    T_CASE("gui launcher: a file from before the launcher becomes network 1");
+    gset_defaults(&a);
+    {
+        char old[600];
+        gm_str t;
+        gm_str_init(&t, old, sizeof old);
+        gm_str_puts(&t, "link ");
+        gm_str_puts(&t, link1);
+        gm_str_puts(&t, "\ncid 1003\nlabel OBS1\nname Jane Doe\np2p group\np2p-group FLYIN\n");
+        T_EQ_INT(gset_parse(&a, old, t.n), 0);
+    }
+    gset_migrate(&a);
+    T_EQ_INT((long long)a.nnet, 1);
+    T_EQ_INT(a.sel, 0);
+    T_EQ_STR(a.net[0].title, "fsd.example.net");
+    T_EQ_INT((long long)a.net[0].cid, 1003);
+    T_EQ_STR(a.net[0].label, "OBS1");
+    T_EQ_STR(a.net[0].real_name, "Jane Doe");
+    T_EQ_INT(a.net[0].p2p, V2_P2P_GROUP);
+    T_EQ_STR(a.net[0].p2p_group, "FLYIN");
+    T_EQ_INT(a.net[0].remember, 0);
+    gset_defaults(&b);
+    gset_migrate(&b); /* nothing saved: no network */
+    T_EQ_INT((long long)b.nnet, 0);
+    T_EQ_INT(b.sel, -1);
+
+    T_CASE("gui launcher: networks round trip; the selected one is also in the old lines");
+    gset_net_init(&n, link2);
+    memcpy(n.title, "Test network", sizeof "Test network");
+    n.cid = 1004;
+    n.remember = 1;
+    n.saved = 1;
+    T_EQ_INT(gset_net_add(&a, &n), 1);
+    gset_net_select(&a, 1);
+    T_ASSERT(gset_format(&a, text, sizeof text) > 0);
+    T_ASSERT(strstr(text, "net 2 title Test network\n") != NULL);
+    T_ASSERT(strstr(text, "net 2 remember on\nnet 2 saved on\n") != NULL);
+    T_ASSERT(strstr(text, "net 1 saved") == NULL);
+    T_ASSERT(strstr(text, "net 1 remember off\n") != NULL);
+    T_ASSERT(strstr(text, "net-selected 2\n") != NULL);
+    T_ASSERT(strstr(text, "\ncid 1004\n") != NULL); /* the old lines: the selected network */
+    T_ASSERT(strstr(text, "password") == NULL || strstr(text, "No password") != NULL);
+    gset_defaults(&b);
+    T_EQ_INT(gset_parse(&b, text, strlen(text)), 0);
+    gset_migrate(&b);
+    T_EQ_INT((long long)b.nnet, 2);
+    T_EQ_INT(b.sel, 1);
+    T_ASSERT(memcmp(&b.net[0], &a.net[0], sizeof a.net[0]) == 0);
+    T_ASSERT(memcmp(&b.net[1], &a.net[1], sizeof a.net[1]) == 0);
+    T_EQ_INT((long long)b.cid, 1004);
+
+    T_CASE("gui launcher: removing a network keeps the selection");
+    gset_net_select(&b, 0);
+    gset_net_remove(&b, 1);
+    T_EQ_INT((long long)b.nnet, 1);
+    T_EQ_INT(b.sel, 0);
+    T_EQ_INT((long long)b.cid, 1003);
+    gset_net_remove(&b, 0);
+    T_EQ_INT((long long)b.nnet, 0);
+    T_EQ_INT(b.sel, -1);
+    gset_net_remove(&b, 5); /* nothing there */
+    {
+        int i;
+        gset_defaults(&b);
+        for (i = 0; i < (int)GSET_NETS; i++)
+            T_EQ_INT(gset_net_add(&b, &n), i);
+        T_EQ_INT(gset_net_add(&b, &n), -1); /* full */
+        T_ASSERT(gset_format(&b, text, sizeof text) > 0); /* fits */
+    }
+
+    T_CASE("gui launcher: network lines that are skipped");
+    gset_defaults(&b);
+    {
+        static const char bad[] = "net 0 title Zero\nnet 17 title Seventeen\nnet x title X\n"
+                                  "net 2 cid 0\nnet 2 link has space\nnet 2 remember maybe\nnet-selected 99\n";
+        T_EQ_INT(gset_parse(&b, bad, sizeof bad - 1), 0);
+    }
+    gset_migrate(&b);
+    T_EQ_INT((long long)b.nnet, 2); /* net 2's lines made two (1 a blank) */
+    T_EQ_INT((long long)b.net[1].cid, 0);
+    T_EQ_STR(b.net[1].link, "");
+    T_EQ_INT(b.net[1].remember, 0);
+    T_EQ_INT(b.sel, 0);
 }
 
 /* adapter lines: only this platform's count; a bad or repeated one spoils the manifest */
@@ -433,6 +545,7 @@ static void test_settings(void)
 void suite_gui_update(void)
 {
     test_settings();
+    test_networks();
     test_versions();
     test_channels();
     test_pick();

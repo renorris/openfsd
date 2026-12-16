@@ -15,6 +15,7 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <wincred.h>
 
 struct plat_proc {
     HANDLE h;
@@ -116,7 +117,8 @@ static HANDLE out_file(const char *path)
     return h;
 }
 
-static int start(const char *const *argv, const char *out_path, const char *err_path, DWORD flags, HANDLE *proc)
+static int start(const char *const *argv, const char *out_path, const char *err_path, HANDLE in, DWORD flags,
+                 HANDLE *proc)
 {
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -126,7 +128,7 @@ static int start(const char *const *argv, const char *out_path, const char *err_
     memset(&si, 0, sizeof si);
     si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdInput = NULL;
+    si.hStdInput = in;
     si.hStdOutput = o;
     si.hStdError = e;
     if (app != NULL && cl != NULL && o != INVALID_HANDLE_VALUE && e != INVALID_HANDLE_VALUE)
@@ -149,7 +151,7 @@ plat_proc *plat_spawn(const char *const *argv, const char *out_path, const char 
     plat_proc *p = malloc(sizeof *p);
     if (p == NULL)
         return NULL;
-    if (start(argv, out_path, err_path, CREATE_NO_WINDOW, &p->h) != 0) {
+    if (start(argv, out_path, err_path, NULL, CREATE_NO_WINDOW, &p->h) != 0) {
         free(p);
         return NULL;
     }
@@ -180,10 +182,112 @@ void plat_kill(plat_proc *p)
 int plat_detach(const char *const *argv)
 {
     HANDLE h;
-    if (start(argv, NULL, NULL, DETACHED_PROCESS, &h) != 0)
+    if (start(argv, NULL, NULL, NULL, DETACHED_PROCESS, &h) != 0)
         return -1;
     CloseHandle(h);
     return 0;
+}
+
+int plat_detach_input(const char *const *argv, const char *input, size_t n)
+{
+    SECURITY_ATTRIBUTES sa;
+    HANDLE rd, wr, h;
+    DWORD put = 0;
+    int r;
+    memset(&sa, 0, sizeof sa);
+    sa.nLength = sizeof sa;
+    sa.bInheritHandle = TRUE;
+    if (n > 65536u || !CreatePipe(&rd, &wr, &sa, 65536))
+        return -1;
+    (void)SetHandleInformation(wr, HANDLE_FLAG_INHERIT, 0); /* the child gets the read end only */
+    /* into the pipe's buffer first: no wait for the child to read */
+    r = n > 0 && (!WriteFile(wr, input, (DWORD)n, &put, NULL) || put != (DWORD)n) ? -1 : 0;
+    CloseHandle(wr); /* the child reads to the end, then sees it closed */
+    if (r == 0 && start(argv, NULL, NULL, rd, DETACHED_PROCESS, &h) == 0)
+        CloseHandle(h);
+    else
+        r = -1;
+    CloseHandle(rd);
+    return r;
+}
+
+/* ---- the Windows Credential Manager ---- */
+
+static wchar_t *cred_target(const char *account)
+{
+    static const char pre[] = "openfsd-client:";
+    char t[600];
+    size_t n = strlen(account);
+    if (n + sizeof pre > sizeof t)
+        return NULL;
+    memcpy(t, pre, sizeof pre - 1u);
+    memcpy(t + sizeof pre - 1u, account, n + 1u);
+    return wide(t);
+}
+
+const char *plat_secret_store(void)
+{
+    return "the Windows Credential Manager";
+}
+
+int plat_secret_set(const char *account, const char *label, const char *secret)
+{
+    CREDENTIALW c;
+    wchar_t *t = cred_target(account), *l = wide(label), *u = wide("openfsd");
+    size_t n = strlen(secret);
+    BYTE blob[1024];
+    BOOL ok = FALSE;
+    if (t != NULL && l != NULL && u != NULL && n <= sizeof blob) {
+        memcpy(blob, secret, n);
+        memset(&c, 0, sizeof c);
+        c.Type = CRED_TYPE_GENERIC;
+        c.TargetName = t;
+        c.Comment = l;
+        c.UserName = u;
+        c.CredentialBlobSize = (DWORD)n;
+        c.CredentialBlob = blob;
+        c.Persist = CRED_PERSIST_LOCAL_MACHINE;
+        ok = CredWriteW(&c, 0);
+        SecureZeroMemory(blob, sizeof blob);
+    }
+    free(t);
+    free(l);
+    free(u);
+    return ok ? 0 : -1;
+}
+
+int plat_secret_get(const char *account, char *out, size_t cap)
+{
+    wchar_t *t = cred_target(account);
+    PCREDENTIALW c = NULL;
+    int r = -1;
+    if (t == NULL)
+        return -1;
+    if (CredReadW(t, CRED_TYPE_GENERIC, 0, &c)) {
+        if (c->CredentialBlobSize < cap) {
+            memcpy(out, c->CredentialBlob, c->CredentialBlobSize);
+            out[c->CredentialBlobSize] = '\0';
+            r = 1;
+        }
+        SecureZeroMemory(c->CredentialBlob, c->CredentialBlobSize);
+        CredFree(c);
+    } else if (GetLastError() == ERROR_NOT_FOUND) {
+        r = 0;
+    }
+    free(t);
+    return r;
+}
+
+int plat_secret_delete(const char *account)
+{
+    wchar_t *t = cred_target(account);
+    int r = -1;
+    if (t == NULL)
+        return -1;
+    if (CredDeleteW(t, CRED_TYPE_GENERIC, 0) || GetLastError() == ERROR_NOT_FOUND)
+        r = 0;
+    free(t);
+    return r;
 }
 
 int plat_self_path(char *out, size_t cap)
@@ -238,6 +342,25 @@ int plat_exists(const char *path, uint64_t *size)
     if (size != NULL)
         *size = (uint64_t)d.nFileSizeHigh << 32 | d.nFileSizeLow;
     return 1;
+}
+
+int plat_age_s(const char *path, double *age)
+{
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    FILETIME now;
+    ULARGE_INTEGER a, b;
+    wchar_t *w = wide(path);
+    BOOL ok = w != NULL && GetFileAttributesExW(w, GetFileExInfoStandard, &d);
+    free(w);
+    if (!ok)
+        return -1;
+    GetSystemTimeAsFileTime(&now);
+    a.LowPart = d.ftLastWriteTime.dwLowDateTime;
+    a.HighPart = d.ftLastWriteTime.dwHighDateTime;
+    b.LowPart = now.dwLowDateTime;
+    b.HighPart = now.dwHighDateTime;
+    *age = b.QuadPart >= a.QuadPart ? (double)(b.QuadPart - a.QuadPart) / 1e7 : 0.0;
+    return 0;
 }
 
 static int remove_tree_w(const wchar_t *dir)
@@ -329,6 +452,7 @@ int plat_open_url(const char *url)
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -340,13 +464,22 @@ struct plat_proc {
     pid_t pid;
 };
 
-static int start(const char *const *argv, const char *out_path, const char *err_path, pid_t *pid)
+/* in[0] >= 0: the child's standard input (in[1], the other end, closed in it) */
+static int start_in(const char *const *argv, const int in[2], const char *out_path, const char *err_path, pid_t *pid)
 {
     posix_spawn_file_actions_t fa;
     int rc;
     if (posix_spawn_file_actions_init(&fa) != 0)
         return -1;
-    rc = posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    if (in != NULL) {
+        rc = posix_spawn_file_actions_adddup2(&fa, in[0], 0);
+        if (rc == 0)
+            rc = posix_spawn_file_actions_addclose(&fa, in[1]);
+        if (rc == 0)
+            rc = posix_spawn_file_actions_addclose(&fa, in[0]);
+    } else {
+        rc = posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+    }
     if (rc == 0)
         rc = posix_spawn_file_actions_addopen(&fa, 1, out_path ? out_path : "/dev/null",
                                               O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -361,6 +494,11 @@ static int start(const char *const *argv, const char *out_path, const char *err_
     }
     posix_spawn_file_actions_destroy(&fa);
     return rc == 0 ? 0 : -1;
+}
+
+static int start(const char *const *argv, const char *out_path, const char *err_path, pid_t *pid)
+{
+    return start_in(argv, NULL, out_path, err_path, pid);
 }
 
 plat_proc *plat_spawn(const char *const *argv, const char *out_path, const char *err_path)
@@ -402,6 +540,23 @@ int plat_detach(const char *const *argv)
     pid_t pid;
     /* The child outlives this process; init reaps it. */
     return start(argv, NULL, NULL, &pid);
+}
+
+int plat_detach_input(const char *const *argv, const char *input, size_t n)
+{
+    int fd[2], r = 0;
+    pid_t pid;
+    if (n > 4096u || pipe(fd) != 0)
+        return -1;
+    /* Into the pipe's buffer before the child exists: no wait, and no
+     * SIGPIPE from a child that is gone already. */
+    if (n > 0 && write(fd[1], input, n) != (ssize_t)n)
+        r = -1;
+    if (r == 0)
+        r = start_in(argv, fd, NULL, NULL, &pid);
+    close(fd[0]);
+    close(fd[1]);
+    return r;
 }
 
 int plat_self_path(char *out, size_t cap)
@@ -469,6 +624,16 @@ int plat_exists(const char *path, uint64_t *size)
     return 1;
 }
 
+int plat_age_s(const char *path, double *age)
+{
+    struct stat st;
+    time_t now = time(NULL);
+    if (stat(path, &st) != 0)
+        return -1;
+    *age = now >= st.st_mtime ? difftime(now, st.st_mtime) : 0.0;
+    return 0;
+}
+
 int plat_mkdir(const char *path) { return mkdir(path, 0700) == 0 || errno == EEXIST ? 0 : -1; }
 
 int plat_make_exec(const char *path) { return chmod(path, 0755) == 0 ? 0 : -1; }
@@ -484,5 +649,216 @@ int plat_open_url(const char *url)
 #endif
     return plat_detach(argv);
 }
+
+/* ---- the OS key store ---- */
+
+#if defined(__APPLE__)
+
+/* Apple's headers are not all -Wpedantic C99 */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wpedantic"
+#include <CoreFoundation/CoreFoundation.h>
+#include <Security/Security.h>
+#pragma clang diagnostic pop
+
+const char *plat_secret_store(void) { return "the macOS Keychain"; }
+
+/* {class: generic password, service: openfsd-client, account}, plus up to two more */
+static CFMutableDictionaryRef kc_query(const char *account)
+{
+    CFMutableDictionaryRef q = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+                                                         &kCFTypeDictionaryValueCallBacks);
+    CFStringRef a = CFStringCreateWithCString(NULL, account, kCFStringEncodingUTF8);
+    if (q == NULL || a == NULL) {
+        if (q != NULL)
+            CFRelease(q);
+        if (a != NULL)
+            CFRelease(a);
+        return NULL;
+    }
+    CFDictionarySetValue(q, kSecClass, kSecClassGenericPassword);
+    CFDictionarySetValue(q, kSecAttrService, CFSTR("openfsd-client"));
+    CFDictionarySetValue(q, kSecAttrAccount, a);
+    CFRelease(a);
+    return q;
+}
+
+int plat_secret_set(const char *account, const char *label, const char *secret)
+{
+    CFMutableDictionaryRef q = kc_query(account);
+    CFDataRef d;
+    CFStringRef l;
+    OSStatus st;
+    if (q == NULL)
+        return -1;
+    (void)SecItemDelete(q);
+    d = CFDataCreate(NULL, (const UInt8 *)secret, (CFIndex)strlen(secret));
+    l = CFStringCreateWithCString(NULL, label, kCFStringEncodingUTF8);
+    if (d == NULL || l == NULL) {
+        if (d != NULL)
+            CFRelease(d);
+        if (l != NULL)
+            CFRelease(l);
+        CFRelease(q);
+        return -1;
+    }
+    CFDictionarySetValue(q, kSecValueData, d);
+    CFDictionarySetValue(q, kSecAttrLabel, l);
+    st = SecItemAdd(q, NULL);
+    CFRelease(d);
+    CFRelease(l);
+    CFRelease(q);
+    return st == errSecSuccess ? 0 : -1;
+}
+
+int plat_secret_get(const char *account, char *out, size_t cap)
+{
+    CFMutableDictionaryRef q = kc_query(account);
+    CFTypeRef res = NULL;
+    OSStatus st;
+    int r = -1;
+    if (q == NULL)
+        return -1;
+    CFDictionarySetValue(q, kSecReturnData, kCFBooleanTrue);
+    CFDictionarySetValue(q, kSecMatchLimit, kSecMatchLimitOne);
+    st = SecItemCopyMatching(q, &res);
+    CFRelease(q);
+    if (st == errSecItemNotFound)
+        return 0;
+    if (st == errSecSuccess && res != NULL && CFGetTypeID(res) == CFDataGetTypeID()) {
+        CFIndex n = CFDataGetLength((CFDataRef)res);
+        if (n >= 0 && (size_t)n < cap) {
+            memcpy(out, CFDataGetBytePtr((CFDataRef)res), (size_t)n);
+            out[n] = '\0';
+            r = 1;
+        }
+    }
+    if (res != NULL)
+        CFRelease(res);
+    return r;
+}
+
+int plat_secret_delete(const char *account)
+{
+    CFMutableDictionaryRef q = kc_query(account);
+    OSStatus st;
+    if (q == NULL)
+        return -1;
+    st = SecItemDelete(q);
+    CFRelease(q);
+    return st == errSecSuccess || st == errSecItemNotFound ? 0 : -1;
+}
+
+#elif defined(__linux__)
+
+/* libsecret, loaded when it is there (no build dependency). Its schema and
+ * calls, as its stable C API declares them. */
+#include <dlfcn.h>
+
+typedef struct {
+    const char *name;
+    int type; /* SECRET_SCHEMA_ATTRIBUTE_STRING = 0 */
+} ss_attribute;
+typedef struct {
+    const char *name;
+    int flags;
+    ss_attribute attributes[32];
+    int reserved;
+    void *reserved1, *reserved2, *reserved3, *reserved4, *reserved5, *reserved6, *reserved7;
+} ss_schema;
+typedef int (*ss_store_fn)(const ss_schema *, const char *collection, const char *label, const char *password,
+                           void *cancellable, void **error, ...);
+typedef char *(*ss_lookup_fn)(const ss_schema *, void *cancellable, void **error, ...);
+typedef int (*ss_clear_fn)(const ss_schema *, void *cancellable, void **error, ...);
+typedef void (*ss_free_fn)(char *);
+
+static const ss_schema ss_openfsd = {"org.openfsd.Client", 0, {{"account", 0}, {NULL, 0}}, 0,
+                                     NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+static struct {
+    int tried, ok;
+    ss_store_fn store;
+    ss_lookup_fn lookup;
+    ss_clear_fn clear;
+    ss_free_fn free_pw;
+} ss;
+
+static int ss_load(void)
+{
+    void *h;
+    if (ss.tried)
+        return ss.ok;
+    ss.tried = 1;
+    h = dlopen("libsecret-1.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (h == NULL)
+        return 0;
+    /* POSIX's way to take a function from dlsym */
+    *(void **)(&ss.store) = dlsym(h, "secret_password_store_sync");
+    *(void **)(&ss.lookup) = dlsym(h, "secret_password_lookup_sync");
+    *(void **)(&ss.clear) = dlsym(h, "secret_password_clear_sync");
+    *(void **)(&ss.free_pw) = dlsym(h, "secret_password_free");
+    ss.ok = ss.store != NULL && ss.lookup != NULL && ss.clear != NULL && ss.free_pw != NULL;
+    return ss.ok;
+}
+
+const char *plat_secret_store(void) { return ss_load() ? "the system keyring" : NULL; }
+
+int plat_secret_set(const char *account, const char *label, const char *secret)
+{
+    if (!ss_load())
+        return -1;
+    return ss.store(&ss_openfsd, NULL, label, secret, NULL, NULL, "account", account, (char *)NULL) ? 0 : -1;
+}
+
+int plat_secret_get(const char *account, char *out, size_t cap)
+{
+    char *pw;
+    size_t n;
+    if (!ss_load())
+        return -1;
+    pw = ss.lookup(&ss_openfsd, NULL, NULL, "account", account, (char *)NULL);
+    if (pw == NULL)
+        return 0;
+    n = strlen(pw);
+    if (n >= cap) {
+        ss.free_pw(pw);
+        return -1;
+    }
+    memcpy(out, pw, n + 1u);
+    ss.free_pw(pw); /* libsecret wipes it */
+    return 1;
+}
+
+int plat_secret_delete(const char *account)
+{
+    if (!ss_load())
+        return -1;
+    (void)ss.clear(&ss_openfsd, NULL, NULL, "account", account, (char *)NULL);
+    return 0;
+}
+
+#else
+
+const char *plat_secret_store(void) { return NULL; }
+int plat_secret_set(const char *account, const char *label, const char *secret)
+{
+    (void)account;
+    (void)label;
+    (void)secret;
+    return -1;
+}
+int plat_secret_get(const char *account, char *out, size_t cap)
+{
+    (void)account;
+    (void)out;
+    (void)cap;
+    return -1;
+}
+int plat_secret_delete(const char *account)
+{
+    (void)account;
+    return -1;
+}
+
+#endif
 
 #endif

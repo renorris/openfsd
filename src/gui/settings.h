@@ -18,6 +18,19 @@
  *                  update-channel stable|beta|dev   (default: the channel of
  *                                              this build's own release)
  *                  update-skip <version>       a release not to offer again
+ *                  net <n> <key> <value>       a saved network of the launcher (n from
+ *                                              1): title, link, cid, name, label, p2p,
+ *                                              p2p-group, remember on|off,
+ *                                              saved on|off
+ *                  net-selected <n>            the one the launcher shows
+ *
+ * The launcher keeps up to GSET_NETS networks, each with its account. The
+ * lines link, cid, label, name, p2p and p2p-group are the selected
+ * network's too, as clients before the launcher read them; a file with
+ * those and no net lines (from such a client) becomes network 1. With
+ * "remember on" the launcher keeps the network's password in the OS
+ * key store (platform.h), named by gset_secret_account, never in this
+ * file; "saved on" says one is there.
  *
  * <network> is the first server's static key in hex, as for `openfsd link`
  * (docs/link.md). No password is ever written: after the first login with
@@ -33,8 +46,22 @@
 
 #include "v2/msg.h"
 
-#define GSET_MAX 8192u
+#define GSET_MAX 32768u
 #define GSET_DEVICES 16u
+#define GSET_NETS 16u
+#define GSET_TITLE_MAX 48u
+
+typedef struct {
+    char title[GSET_TITLE_MAX + 1]; /* what the launcher calls it */
+    char link[512];
+    uint32_t cid;
+    char real_name[65];
+    char label[V2_LABEL_MAX + 1];   /* the map's callsign */
+    int p2p;                        /* V2_P2P_* */
+    char p2p_group[V2_P2P_GROUP_MAX + 1];
+    int remember;                   /* keep its password in the OS key store */
+    int saved;                      /* a password is there */
+} gset_net;
 
 typedef struct {
     char link[512];
@@ -50,6 +77,9 @@ typedef struct {
         uint32_t cid;
     } dev[GSET_DEVICES];
     size_t ndev;
+    gset_net net[GSET_NETS];
+    size_t nnet;
+    int sel;            /* the selected network, or -1 */
     int updates;        /* 1: look for new releases */
     int update_channel; /* GUP_* (gui/update.h); -1: this build's own */
     char update_skip[64];
@@ -63,6 +93,20 @@ int gset_parse(gset *s, const char *text, size_t n);
 int gset_format(const gset *s, char *out, size_t cap);
 int gset_device_registered(const gset *s, const char *network, uint32_t cid);
 void gset_set_device(gset *s, const char *network, uint32_t cid, int registered);
+/* The saved networks. add: the new one's index, or -1 when full. remove
+ * keeps the selection on the same network (or none). select also copies
+ * the network into the single lines (link, cid, ...). */
+int gset_net_add(gset *s, const gset_net *n);
+void gset_net_remove(gset *s, size_t i);
+void gset_net_select(gset *s, int i);
+/* A new network's defaults, titled after the join link's host if it has one. */
+void gset_net_init(gset_net *n, const char *link);
+/* The name a network's password has in the OS key store ("NETWORK:CID",
+ * NETWORK as in gset_network_of): 0, or -1 without a valid link and CID. */
+int gset_secret_account(const gset_net *n, char out[80]);
+/* After loading: a file from a client before the launcher becomes network 1. */
+void gset_migrate(gset *s);
+
 /* "off", "group", "nearby" <-> V2_P2P_*; -1 for anything else. */
 int gset_p2p_parse(const char *z);
 const char *gset_p2p_name(int p2p);

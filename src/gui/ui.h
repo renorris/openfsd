@@ -19,6 +19,7 @@
 #include "gui/session.h"
 
 typedef struct {
+    char title[49];     /* the launcher's name for the network */
     char link[512];
     char cid[16];
     char label[V2_LABEL_MAX + 1];
@@ -26,10 +27,37 @@ typedef struct {
     char password[128]; /* wiped once the session has its copy */
     char group[V2_P2P_GROUP_MAX + 1];
     int p2p;            /* V2_P2P_* */
+    int remember;       /* keep the password in the OS key store */
     int device_ready;   /* the device key is registered for this link and CID */
 } gui_form;
 
 enum { GUI_REQ_NONE = 0, GUI_REQ_CONNECT, GUI_REQ_DISCONNECT };
+
+/* The launcher (shown while not connected): the saved networks, the form
+ * for the selected one (gui_form), and what it starts: the map (connect)
+ * and the vPilot adapter. main.c fills it and acts on `request`. */
+enum {
+    GUI_LREQ_NONE = 0,
+    GUI_LREQ_SELECT,  /* req_index */
+    GUI_LREQ_ADD,
+    GUI_LREQ_REMOVE,  /* the selected network */
+    GUI_LREQ_FORGET,  /* its saved password */
+    GUI_LREQ_VPILOT,  /* start vPilot on it */
+    GUI_LREQ_INSTALL  /* install the vPilot adapter */
+};
+enum { GUI_VP_HIDDEN = 0, GUI_VP_MISSING, GUI_VP_INSTALLING, GUI_VP_READY, GUI_VP_STARTING, GUI_VP_RUNNING,
+       GUI_VP_ONLINE, GUI_VP_FAILED };
+#define GUI_NETS 16
+typedef struct {
+    char title[GUI_NETS][49];
+    int nnet, sel;
+    char store[48];   /* the OS key store's name, "" if there is none */
+    int saved;        /* a password is saved for the selected network's account */
+    int vp;           /* GUI_VP_*: the vPilot adapter here (HIDDEN: not for this computer) */
+    char vp_text[160];
+    int request;      /* GUI_LREQ_* */
+    int req_index;
+} gui_launcher;
 
 /* The update banner: main.c fills it from the updater (updater.h) and acts
  * on `request`. */
@@ -75,6 +103,7 @@ typedef struct {
     gm_view v;
     double want_range; /* > 0: set this range once the map's size is known */
     gui_form form;
+    gui_launcher launch;
     int request;     /* GUI_REQ_*, for main.c to act on */
     gui_update upd;
     gui_programs prog;

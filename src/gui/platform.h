@@ -26,6 +26,23 @@ int plat_poll(plat_proc *p, int *code);
 void plat_kill(plat_proc *p);
 /* Start argv and leave it running on its own (the relaunch). 0 or -1. */
 int plat_detach(const char *const *argv);
+/* plat_detach, with `input` (n bytes) on the program's standard input,
+ * which is then closed: how a secret reaches a child without a command
+ * line or an environment. 0 or -1. */
+/* Seconds since the file last changed: 0, or -1 if it is not there. */
+int plat_age_s(const char *path, double *age);
+int plat_detach_input(const char *const *argv, const char *input, size_t n);
+
+/* The OS key store, for the launcher's saved passwords: the Windows
+ * Credential Manager, the macOS Keychain, or the Secret Service (GNOME
+ * Keyring, KWallet) through libsecret, loaded when it is installed. A
+ * secret is named by `account` (the launcher uses "NETWORK:CID") under the
+ * service "openfsd-client"; `label` is what the store's own window shows.
+ * The calls may block briefly (the store may ask the user to unlock it). */
+const char *plat_secret_store(void); /* its name for people, or NULL: none here */
+int plat_secret_set(const char *account, const char *label, const char *secret); /* 0 or -1 */
+int plat_secret_get(const char *account, char *out, size_t cap); /* 1 found, 0 none, -1 error */
+int plat_secret_delete(const char *account);                     /* 0 (also when there is none) or -1 */
 
 /* This running binary's full path. 0 or -1. */
 int plat_self_path(char *out, size_t cap);

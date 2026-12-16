@@ -326,7 +326,7 @@ GLFW_PLAT = cocoa_init.m cocoa_joystick.m cocoa_monitor.m cocoa_window.m cocoa_t
             posix_module.c posix_thread.c
 GLFW_DEFS = -D_GLFW_COCOA
 GUI_LIBS  = -framework Cocoa -framework IOKit -framework CoreFoundation -framework CoreVideo \
-            -framework QuartzCore -framework OpenGL
+            -framework QuartzCore -framework OpenGL -framework Security
 else ifeq ($(GUI_OS),windows)
 GLFW_PLAT = win32_init.c win32_joystick.c win32_module.c win32_monitor.c win32_thread.c win32_time.c \
             win32_window.c wgl_context.c

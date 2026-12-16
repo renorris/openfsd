@@ -49,20 +49,42 @@ the client draws with the fixed-function pipeline, so Mesa's software renderer (
 ## Running
 
 ```sh
-./openfsd-client                                               # the connect form
+./openfsd-client                                               # the launcher
 ./openfsd-client --link 'openfsd://fsd.example.net:6810#k1Qm...' --cid 123456 --label OBS1
 ```
 
-The connect form asks for the following:
+### The launcher
+
+The client opens on its **launcher**: one place for every network you use, your account on each,
+and what you start on it. On the left are your saved networks and *+ Add a network*; on the right,
+the selected one:
 
 | Field | |
 |---|---|
+| Name | what the launcher calls the network (the join link's host to start with) |
 | Join link | `openfsd://host:port#key`, as the network publishes it. The key in it is the server's static key; the connection fails if the server cannot prove it holds it |
 | CID | your account |
-| Callsign | the label others see, letters, digits, `_` and `-` (uppercased) |
-| Name | your real name, shown to others |
-| Password | needed once per computer and account. The client logs in with it and registers its device key (`DEVICE_KEY_REGISTER`). The form says when the key is already registered and the field can stay empty |
+| Your name | your real name, shown to others |
+| Password | needed once per program, computer and account, unless the launcher remembers it (below). The client logs in with it and registers its device key (`DEVICE_KEY_REGISTER`); the launcher says when that key is registered and the map needs no password |
+| Remember it in ... | keep the password in the operating system's key store: the Windows Credential Manager, the macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). It is saved once a login with it works, used for every later start on this network, and dropped when you untick this, press *Forget* or remove the network. Never in a file of the client's. Without a key store (a Linux desktop with no keyring running) the box is not offered |
 | Peer to peer | `off`, `group` (with a group code) or `nearby`, as in [peer to peer](p2p.md) |
+
+What it starts:
+
+- **Open the map**, as the callsign beside it (letters, digits, `_` and `-`, uppercased): this
+  window, connected as an observer (*The window* below).
+- **Fly with vPilot** (Windows, with the vPilot adapter installed; *Install vPilot adapter* when it
+  is not): starts vPilot at once, with the adapter loaded and no window of the adapter's own. vPilot
+  goes online on this network as this account, whatever CID and password vPilot's own settings
+  have; vPilot still chooses the callsign and aircraft in its Connect dialog. The password reaches
+  the adapter on its standard input, never on a command line. A line beside the button follows it:
+  starting, *press Connect in vPilot*, logging in, online as its callsign, reconnecting, or what
+  went wrong. The Start menu's *vPilot (openfsd)* (`openfsd-client --launch vpilot`) starts it on
+  the network the launcher shows, with no window; with no network saved yet it opens the launcher.
+  vPilot's adapter keeps its state (its own device key, resume state, settings copy and
+  `status.json`) in the `vpilot` folder of the settings directory.
+
+`--link` on the command line selects the saved network with that link, or starts a new one.
 
 Options (`openfsd-client --help`):
 
@@ -88,10 +110,19 @@ The settings directory holds two files, both owner-only:
 
 - `device.key`: this computer's Ed25519 device key. The format is the one `openfsd link` uses, and
   it is created on first start.
-- `client.conf`: one setting per line, written when you connect and when the window closes. It holds
-  the join link, CID, callsign, name, peer-to-peer choice and group code, and the map's centre and
-  range. It also lists the networks and accounts this device key is registered for, as
-  `device <network key in hex> <cid>`. There is no line for a password.
+- `client.conf`: one setting per line, written when you connect, start a program and when the window
+  closes. It holds the launcher's networks (`net N KEY VALUE`: `title`, `link`, `cid`, `name`,
+  `label`, `p2p`, `p2p-group`, `remember on|off`, and `saved on` while the key store has its
+  password; `net-selected N`), the map's centre and range, and the networks and accounts this device
+  key is registered for, as `device <network key in hex> <cid>`. The selected network is also
+  written as the single lines `link`, `cid`, `label`, `name`, `p2p` and `p2p-group` that clients
+  before the launcher used; a file with only those (from such a client) becomes network 1. There is
+  no line for a password. A file the client cannot read (another user's, or readable by others) is
+  left as it is and nothing is saved over it.
+
+A remembered password is in the key store under the account `<network key in hex>:<cid>`: service
+`openfsd-client` in the Keychain and the Secret Service (schema `org.openfsd.Client`), target
+`openfsd-client:<account>` in the Credential Manager.
 
 If the server stops accepting the key (for example, you removed the device on the web), the next
 login without a password stops with *this device is not registered for the account: enter the
