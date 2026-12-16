@@ -1,0 +1,131 @@
+name: release
+
+# A tag v* publishes a release: static Linux server bundles (x86_64, aarch64)
+# that install.sh/openfsdctl installs and updates from, the Windows server,
+# SHA256SUMS and release.json. Tags with a hyphen (v2.1.0-rc.1) are
+# pre-releases: only servers on the beta channel take them.
+#
+#   git tag -s v2.1.0 && git push origin v2.1.0
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# one release at a time; a newer tag waits rather than cancelling
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  # alpine 3.21.10 multi-arch index, as in the Dockerfile
+  ALPINE: docker.io/library/alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build, test and bundle (static, musl)
+        env:
+          VERSION: ${{ github.ref_name }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src -e VERSION -e ARCH "$ALPINE" sh -euc '
+            apk add --no-cache build-base tar gzip >/dev/null
+            make -j"$(nproc)" VERSION="$VERSION" LDFLAGS=-static openfsd
+            make -j"$(nproc)" VERSION="$VERSION" test
+            make VERSION="$VERSION" LDFLAGS=-static DIST_ARCH="$ARCH" dist
+            ./openfsd --version
+          '
+          tar -tzvf "dist/openfsd-linux-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/openfsd-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - run: make VERSION="${{ github.ref_name }}" windows
+      - run: mkdir -p dist && cp openfsd.exe dist/openfsd-windows-x86_64.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/openfsd-windows-x86_64.exe
+          if-no-files-found: error
+
+  ctl-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - run: make ctl-check
+
+  publish:
+    needs: [linux, windows, ctl-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums, release.json and notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          . deploy/release.conf
+          cp install.sh dist/install.sh
+          sed -i "s/@VERSION@/$TAG/" dist/install.sh
+          cat >dist/release.json <<JSON
+          {"version":"$TAG","min_upgrade_from":"$min_upgrade_from","commit":"$GITHUB_SHA","published":"$(date -u +%Y-%m-%dT%H:%M:%SZ)"}
+          JSON
+          (cd dist && sha256sum -- * >SHA256SUMS && cat SHA256SUMS)
+          {
+            echo "Install or update a Linux server:"
+            echo
+            echo '```'
+            echo "curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh | sudo bash"
+            echo '```'
+            echo
+            echo "Servers with automatic updates take this release by themselves after their wait (24 h by default), one server of a network at a time."
+            echo
+            if [ -n "$min_upgrade_from" ]; then echo "min_upgrade_from: $min_upgrade_from"; else echo "min_upgrade_from: none"; fi
+          } >notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          pre=
+          case $TAG in *-*) pre=--prerelease ;; esac
+          gh release create "$TAG" dist/* --verify-tag --title "openfsd $TAG" \
+            --notes-file notes.md --generate-notes $pre

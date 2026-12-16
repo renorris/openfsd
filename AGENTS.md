@@ -15,11 +15,14 @@ make asan       # unit tests under AddressSanitizer + UBSan
 make windows    # mingw-w64 cross build → openfsd.exe
 make crash-test # SIGKILL mid-write, restart, check data and time to ready
 make hygiene    # no binaries or .research/ tracked
+make ctl-check  # install.sh (openfsdctl) against this tree: lint, helpers, what it relies on
+make dist       # dist/openfsd-linux-ARCH.tar.gz, the bundle install.sh installs
 make sim SIM_SEEDS=N SIM_STEPS=M   # seeded Raft cluster simulation (long sweeps: not on a workstation)
 make PG=1 test  # also build the PostgreSQL backend (libpq); OPENFSD_TEST_PG=conninfo tests it
 ```
 
-A change is done when `make test`, `make asan` and `make windows` all pass with `-Werror`.
+A change is done when `make test`, `make asan` and `make windows` all pass with `-Werror`
+(and `make ctl-check` when it touches anything `install.sh` relies on).
 
 ## Layout and dependency direction
 
@@ -46,7 +49,8 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/ops/` | health monitor (readiness, load shedding), backup schedule and retention | `core/ net/ store/`, `db/backup.h` (SQLite backups) |
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` and `v2srv/` internals (use `fsd/control.h` and `v2srv/v2srv.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
-| `tools/` | build-time host tools (`embed.c`), `legacy-export.sh` for `openfsd migrate`, `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract) | libc only; `motion-replay.c` also `core/` and `v2/` |
+| `install.sh` | the installer and **openfsdctl** (`docs/install.md`): one bash script that installs the server, asks the setup questions, and manages it and every other server of the network over SSH (console, settings, updates and rolling updates, backups, adding and removing servers). Functions only; `main "$@"` is the last line | bash 4+, curl, jq, ssh, systemd |
+| `tools/` | build-time host tools (`embed.c`), `dist.sh` (`make dist`: the Linux bundle `install.sh` installs), `legacy-export.sh` for `openfsd migrate`, `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract) | libc only; `motion-replay.c` also `core/` and `v2/` |
 | `tools/wireshark/` | `openfsd.lua`, a Wireshark dissector for v2 that decrypts with an `OPENFSD_KEYLOG` key log; its message catalog is generated from `tests/fixtures/v2/gen.py` by `gen_catalog.py` (run it after a catalog change; `--check` must pass) | Lua (Wireshark 4.6+), python3 |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `third_party/monocypher/` | vendored Monocypher 4.0.3 + its Ed25519 option (see its README); own flags, no `-Werror` | — |
@@ -61,7 +65,8 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tests/fixtures/` | golden inputs: FSD packets, v2 messages/state/motion/transport (with their independent encoders `gen.py`), crypto test vectors, JWTs, legacy databases | — |
 | `tests/contract/`, `tests/crash/` | `make contract` (`openapi_check.py`: a running binary against `docs/api/openapi.yaml`) and `make crash-test` (`crash_restart.py`) | python3 |
 | `tests/ops/` | `check-metrics.sh` (every metric the alert rules and dashboard use is served by a running binary) and `promtool test rules` cases for the alerts | — |
-| `deploy/` | systemd unit, launchd plist, Prometheus alert rules, Grafana dashboard | — |
+| `deploy/` | systemd unit, launchd plist, Prometheus alert rules, Grafana dashboard, `release.conf` (`min_upgrade_from` for the release workflow) | — |
+| `tests/ctl/` | `check.sh` (`make ctl-check`): lints `install.sh`, tests its helpers, and checks every setting, API path and field, log line, CLI command and bundle file it relies on against this tree | bash |
 | `adapters/vpilot/` | the vPilot 3.12.1 adapter (`docs/adapters.md`): C# for .NET Framework 4.7.2/x86, Harmony hooks into vPilot's FSD session that hand its lines to liblink in-process, and the launcher that loads it; `tests/` has the test-only synthetic simulator, the UI Automation driver and the end-to-end script. Not C99 and outside the C rules below; built on Windows with `build.ps1`, never by the default build | liblink (`link.dll`, P/Invoke), Harmony (NuGet, pinned, locked) |
 
 ## C rules
@@ -144,6 +149,19 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
   unless the docs say it rewrites them.
 
 ## HTTP API changes
+
+## Server changes and openfsdctl
+
+`install.sh` (openfsdctl) drives the server from outside: its settings (`OPENFSD_*`), CLI
+commands (`openfsd cluster`, `migrate`, `backup`), HTTP API paths and fields, `/readyz` and
+`cluster status` fields, startup log lines and the systemd unit. A change to any of them is a
+change to `install.sh` too, in the same commit, and `make ctl-check` must pass. A new server
+setting goes into its catalog (`catalog()`, with a type and help, or group `-` when the Network
+screens own it). Bump `CTL_PROTO` when a node command or its output changes incompatibly.
+
+Releases: keep a rolling update working (servers of the previous release run beside the new
+one; clients never have to update with the servers). A change that cannot sets
+`min_upgrade_from` in `deploy/release.conf` and says how to update in the release notes.
 
 - `docs/api/openapi.yaml` is the contract. Change it in the same commit as the handler, and keep
   `make contract` (validates a running binary's responses against it) passing.

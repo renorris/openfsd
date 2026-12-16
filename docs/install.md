@@ -1,0 +1,293 @@
+# Install and manage servers
+
+`install.sh` installs openfsd on a Linux server and stays on it as **openfsdctl**: the console
+and command line for that server and for every other server of the same network. It is one
+bash script; it drives the `openfsd` binary, systemd, curl and SSH, and installs `jq` when it
+is missing.
+
+```sh
+curl -fsSL https://github.com/renorris/openfsd/releases/latest/download/install.sh | sudo bash
+```
+
+A release's `install.sh` installs that release. To try the newest code before a release, take
+the script from a branch; with no release for the machine it offers to build from source:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
+```
+
+Supported: Linux with systemd on x86_64 or aarch64 (Debian 11+, Ubuntu 20.04+, Fedora, RHEL,
+Rocky and Alma 8+, openSUSE, Arch). On macOS and Windows, run `openfsd` directly or with Docker
+([configuration](configuration.md)).
+
+## What the installer does
+
+1. Installs curl, jq, tar and gzip if missing.
+2. Downloads the newest release bundle for the machine (`openfsd-linux-ARCH.tar.gz`) and checks
+   it against the release's `SHA256SUMS`. With no release for the architecture, it offers to
+   build from source instead.
+3. Installs `/usr/local/bin/openfsd`, `/usr/local/bin/openfsdctl` and the systemd units, and
+   creates the `openfsd` system user.
+4. Asks the setup questions (or takes them from flags), then writes the settings, opens the
+   firewall (ufw or firewalld), starts the server, sets up HTTPS with Caddy if asked, names the
+   server and sets the administrator password.
+5. Prints the website, the sign-in, the join link and the ports to open.
+
+Run again on a machine that has openfsd, it offers the console, an update or the setup again.
+
+### Options
+
+`sudo bash -s -- OPTIONS` after the pipe, or `sudo openfsdctl install OPTIONS`:
+
+| Option | |
+|---|---|
+| `--yes` | no questions: take defaults and the options given |
+| `--server-name NAME` | the name clients and the website show |
+| `--host HOST` | the name or address clients connect to (default: this machine's public IP) |
+| `--domain DOMAIN` | the server's domain; also sets up HTTPS with Caddy (`--no-https` to skip) |
+| `--location TEXT` | the location shown in the server list |
+| `--legacy-fsd` | also accept classic FSD clients on TCP 6809, unencrypted |
+| `--demo N` | N demo aircraft fly around Dublin |
+| `--migrate DB` | bring over the users and settings of an older openfsd's database file |
+| `--version V` | install release V instead of the newest |
+| `--bundle FILE` | install from a bundle file (`make dist`) |
+| `--source DIR\|REF` | build from a source tree or a git ref of the repository |
+| `--name NAME` | this server's name in a network of servers (default: the host name) |
+| `--no-firewall`, `--no-auto-update`, `--no-backups` | leave those off |
+| `--no-start` | install only; `sudo openfsdctl setup` later |
+
+`OPENFSD_ADMIN_PASSWORD` sets the administrator password with `--yes`; without it, a random
+one is printed once.
+
+### Files
+
+| Path | |
+|---|---|
+| `/usr/local/bin/openfsd`, `/usr/local/bin/openfsdctl` | the server and this script |
+| `/usr/local/share/openfsd/` | the previous binary (for rollback), `legacy-export.sh`, the installed release's `VERSION` |
+| `/etc/openfsd/openfsd.env` | server settings ([configuration](configuration.md)) |
+| `/etc/openfsd/history/` | the last 30 versions of `openfsd.env`, for undo |
+| `/etc/openfsd/openfsdctl.conf` | openfsdctl's own settings: update policy, HTTPS, status of the last check |
+| `/etc/openfsd/fleet.conf` | the servers of the network (on every one of them) |
+| `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available` |
+| `/etc/systemd/system/openfsd.service` (+ `.d/10-openfsdctl.conf`) | the service, as the `openfsd` user |
+| `/etc/systemd/system/openfsd-update.{service,timer}` | the hourly update check |
+| `/var/log/openfsdctl.log` | what openfsdctl did |
+
+## openfsdctl
+
+`sudo openfsdctl` opens the console:
+
+- **Overview**: this server and the network at a glance, refreshed every 10 s.
+- **Clients online**: who is connected; message one, everyone, or disconnect one.
+- **Users**: search, create, change names, ratings and passwords, delete.
+- **Server settings**: the name, hostname, location, web address and welcome message, and
+  signing everyone out.
+- **Configuration**: every server setting, with its help; a change restarts the server and is
+  undone by itself if the server does not come back healthy. **History and undo** puts an
+  earlier version back.
+- **Network**: the servers of the network; add, update, restart, remove, make the core
+  redundant, change a setting everywhere.
+- **Updates**, **Backups**, **Logs**, **Join link and ports**, and the setup questions.
+
+Everything is also a command, for scripts:
+
+```
+openfsdctl status | facts | health | version | link | key
+openfsdctl get KEY | set [--no-restart] KEY=VALUE... | unset KEY...
+openfsdctl start | stop | restart | logs [-f] [-n N]
+openfsdctl backup [FILE] | backups | restore FILE
+openfsdctl update [--version V | --bundle F] | rollback | auto-update
+openfsdctl auto-update-config [on|off] [--channel stable|beta] [--window HH-HH] [--soak H] [--stagger MIN]
+openfsdctl firewall | migrate-legacy [DB] | bundle [FILE] | uninstall [--purge]
+openfsdctl cluster ARGS        # openfsd cluster ARGS with this node's settings
+openfsdctl fleet list | status | sync | push
+openfsdctl fleet add SSH --name N --role edge|relay|voter|witness|spare --host H [--region R] [--cluster-addr IP:PORT]
+openfsdctl fleet make-group --id ID --addr IP:PORT SSH2 NAME2 IP2:PORT HOST2 SSH3 NAME3 IP3:PORT HOST3 [voter|witness]
+openfsdctl fleet remove NAME | update [VERSION] | restart | set KEY=VALUE
+```
+
+`facts` prints `key=value` lines about the node (version, role, health, cluster state, clients,
+join link, update status); the console and other nodes read them.
+
+`set` checks each value against the setting's type before writing it, keeps the old file in the
+history, restarts, waits for `/readyz`, and restores the old file if the server is not healthy.
+
+The console's users, clients and settings screens sign in to the server's HTTP API as an
+administrator or supervisor; the token stays in memory.
+
+### HTTPS
+
+With a domain, the setup installs [Caddy](https://caddyserver.com) from the distribution (or
+Caddy's own package repository), writes `/etc/caddy/openfsd.caddy`, and moves the website behind
+it: `https://DOMAIN` on ports 80 and 443, with a certificate renewed by Caddy. openfsd then
+listens on `127.0.0.1:8000` and trusts Caddy's `X-Forwarded-For`. v2 clients are unaffected
+(they use UDP 6810 and pin the server's key).
+
+## Moving from an older openfsd
+
+On the machine that runs the old server, run the installer. It looks for it:
+
+- Docker or Podman containers whose image or name contains `openfsd` (v1.0 ran
+  `openfsd_fsd` and `openfsd_web` with the database in the `sqlite` volume), and
+- `openfsd.db` in the usual places.
+
+If it finds one, the first question offers to bring its data over. It then copies the database
+(the original is only read), stops the old containers and sets them not to restart (they are not
+removed), imports every account (CID, password, names, ratings) and setting, including the token
+secret, so web sessions stay valid, and starts the new server on the same ports. FSD
+passwords keep working.
+
+By hand, on any machine with the old database file:
+
+```sh
+sudo openfsdctl migrate-legacy /path/to/old/openfsd.db
+```
+
+PostgreSQL, MySQL and rqlite deployments export first, with the script the installer leaves in
+`/usr/local/share/openfsd`:
+
+```sh
+/usr/local/share/openfsd/legacy-export.sh postgres -h HOST -U USER openfsd > export.jsonl   # v1.0
+/usr/local/share/openfsd/legacy-export.sh mysql -h HOST -u USER -p openfsd > export.jsonl   # v0.1-alpha
+/usr/local/share/openfsd/legacy-export.sh rqlite http://HOST:4001 > export.db               # Go dev line
+sudo openfsdctl migrate-legacy export.jsonl
+```
+
+`openfsdctl migrate-legacy` runs `openfsd migrate`, which can also be used directly:
+
+```sh
+./openfsd migrate --db openfsd.db /path/to/old/openfsd.db      # --dry-run reports without writing
+docker compose run --rm -v openfsd_sqlite:/old:ro openfsd migrate /old/openfsd.db
+```
+
+v0.1 kept separate web and FSD passwords; the FSD one is kept unless `--password web` is given.
+`openfsd migrate` also copies this release's databases between SQLite and PostgreSQL
+([storage](storage.md)).
+
+Users who connected with classic clients can keep doing so during the move: answer "also let
+classic clients connect directly" in the setup, and switch them to openfsd link at their pace.
+
+## Networks of servers
+
+openfsdctl manages several servers over SSH, from any one of them or from your own computer
+(Linux or macOS with bash 4+, ssh, curl and jq). The servers need nothing extra: the managing
+machine logs in with an SSH key, as root or a user with passwordless sudo, and runs openfsdctl
+there.
+
+The list of servers (`/etc/openfsd/fleet.conf`; `~/.config/openfsdctl/fleet.conf` when not
+root) is copied to every server after each change. Each copy carries a serial number; `fleet
+sync` takes the newest one found and copies it to all. Any server can be lost without losing
+the ability to manage the others.
+
+**Add a server** (Network › Add a server, or `openfsdctl fleet add`):
+
+| Role | What openfsdctl does |
+|---|---|
+| edge | installs the same version as this server, creates its key, adds the key to every core member's `OPENFSD_EDGE_KEYS` (restarting them one at a time), starts the edge with every core link and the next free edge id, opens its firewall, waits until it has registered with the core |
+| relay | the same, as a relay |
+| voter, witness, spare | (once the core is a group) installs it, adds it to the group with `openfsd cluster add`, starts it, waits until it has caught up, opens the cluster port between members |
+
+**Make the core redundant** (Network, or `openfsdctl fleet make-group`) turns a single server
+into a group of three (or two and a witness), keeping its data:
+
+1. installs openfsd on the two new machines and creates their cluster keys;
+2. backs up this server's database and seeds the group from it (`openfsd cluster seed`);
+3. restarts this server as member 1 (if it does not come back as a member, the old settings
+   and data are put back), starts the other two, and waits until all three agree;
+4. records the group, opens UDP 7100 between the members, and gives every edge all core links.
+
+**Remove a server** stops it and disables its service (its files stay), takes its key off the
+core, or removes it from the group first if it is a member.
+
+All servers of a network should be able to reach each other on their v2 port (UDP 6810) and,
+for core members, the cluster port (UDP 7100).
+
+## Updates
+
+The `openfsd-update.timer` runs `openfsdctl auto-update` every hour (15 minutes after boot,
+then hourly, with up to 15 minutes of random delay). Each run:
+
+1. asks GitHub for releases (one request), and writes the newest release this server may move
+   to into `/var/lib/openfsd/update-available`, or removes the file when there is none. The
+   server tells **administrators** (accounts holding the Administrator rating) about it when
+   they log in, as a server message after the welcome text:
+
+   ```
+   Administrators: openfsd v2.1.0 is available (this server runs v2.0.3). Update with: sudo openfsdctl
+   ```
+
+2. with automatic updates on (the default), installs that release when all of these hold:
+   - it was published at least `SOAK_HOURS` ago (24), so problems found elsewhere stop it first;
+   - the hour is inside `WINDOW` (`any`, or `HH-HH` local time, such as `02-05`);
+   - this server's turn has come: `STAGGER_MIN` (30) minutes per place in the network's update
+     order (relays, edges, core members, the cluster leader last), so servers of a network never
+     update together;
+   - this server is healthy, and (in a group) every member is caught up and the others form a
+     majority without it.
+
+An update keeps the previous binary, hands cluster leadership away first, installs, restarts,
+and waits until the server is healthy and (in a group) caught up. If it is not, the previous
+binary goes back, and the release is recorded in `BAD_VERSIONS` so it is not tried again.
+
+`openfsdctl update` does the same by hand, at once; `openfsdctl rollback` goes back to the
+previous binary. `openfsdctl fleet update [VERSION]` updates every server, one at a time in the
+same order (servers that are down go first, since they cost nothing to restart and a member
+coming back restores the majority the others' restarts need). The next server waits until the
+last one has been healthy for a while.
+
+Settings in `/etc/openfsd/openfsdctl.conf` (`openfsdctl auto-update-config`, or **Updates** in
+the console): `AUTO_UPDATE` (`on`/`off`), `CHANNEL` (`stable`, or `beta` for pre-releases too),
+`WINDOW`, `SOAK_HOURS`, `STAGGER_MIN`. With automatic updates off the hourly check still runs, so
+administrators still hear about new releases.
+
+What clients see: a v2 client whose server restarts fails over to another server of the network
+or resumes on the same one within seconds, keeping its session. Measured on a four-server
+network updated with `fleet update` (an edge, two core members and a witness): no session lost,
+the longest pause in deliveries 3 to 5 s per restarted server. Classic FSD clients reconnect.
+
+## Releases
+
+A tag `v*` runs `.github/workflows/release.yml`: it builds static Linux bundles for x86_64 and
+aarch64 (musl, in Alpine) and the Windows server, runs the tests, and publishes a GitHub release
+with the bundles, `install.sh` (stamped with the version), `SHA256SUMS` and `release.json`. Tags
+with a hyphen (`v2.1.0-rc.1`) are pre-releases, taken only by servers on the `beta` channel.
+
+```sh
+git tag -s v2.1.0 && git push origin v2.1.0
+```
+
+The bundle (`make dist`) holds `openfsd`, `install.sh`, `openfsd.service`, `legacy-export.sh`,
+`LICENSE` and `VERSION`.
+
+## Versions and compatibility
+
+During a rolling update the servers of a network run two versions side by side, and clients keep
+their own version for as long as they like. The rule for every change is that this keeps working:
+wire protocols, the replicated store and the database schema stay readable by the previous
+releases, and clients are never required to update along with servers.
+
+Servers do not yet negotiate versions or features with each other, so the rule is kept by
+review, not checked at run time. A release that breaks it (a new kind of replicated write, a
+schema change a cluster member of the previous version cannot load, a change to the edge and
+core protocol) must say so with `min_upgrade_from` below, and its notes must say how to update.
+
+When a release cannot run beside some older version, `deploy/release.conf` names the oldest
+version it can update from (`min_upgrade_from`). The release notes carry it, and openfsdctl never
+updates past it in one step: a server older than that first moves to the newest release it can
+reach, and goes on from there at the next check.
+
+openfsdctl talks to the openfsdctl on other servers through its node commands, versioned by
+`CTL_PROTO`. It installs its own version on a server before giving it commands and refuses to
+manage a server whose openfsdctl is newer than itself.
+
+`make ctl-check` fails when the server changes something openfsdctl relies on: a setting, an API
+path or field, a log line, a CLI command or a file in the bundle. Update `install.sh` in the same
+change.
+
+## Uninstall
+
+```sh
+sudo openfsdctl uninstall            # stops and removes openfsd; keeps /var/lib/openfsd and /etc/openfsd
+sudo openfsdctl uninstall --purge    # also deletes the data, settings and backups
+```

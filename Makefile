@@ -120,7 +120,7 @@ SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
 .PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene contract crash-test fuzz \
         client client-windows gui-demo \
-        motion-replay motion-check motion-vectors
+        motion-replay motion-check motion-vectors dist ctl-check
 
 all: $(BIN)
 
@@ -422,6 +422,18 @@ hygiene:
 
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe
+# The Linux server bundle install.sh installs (the release workflow builds it
+# statically in Alpine): dist/openfsd-linux-ARCH.tar.gz.
+DIST_ARCH ?= $(shell uname -m | sed 's/arm64/aarch64/; s/amd64/x86_64/')
+DIST_OUT  ?= dist/openfsd-linux-$(DIST_ARCH).tar.gz
+dist: $(BIN)
+	sh tools/dist.sh ./$(BIN) $(VERSION) $(DIST_OUT)
+
+# install.sh (openfsdctl) against this tree: lint, its helpers, and every
+# setting, API path, log line and CLI command it relies on (AGENTS.md).
+ctl-check:
+	bash tests/ctl/check.sh
+
 
 -include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \

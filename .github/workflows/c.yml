@@ -30,6 +30,18 @@ jobs:
       - run: make CC=${{ matrix.cc }} asan
       - run: make hygiene
 
+  # install.sh (openfsdctl) against this tree: every server setting, API
+  # path and log line it relies on still exists (AGENTS.md).
+  ctl-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - run: make ctl-check
+
   api-contract:
     runs-on: ubuntu-latest
     timeout-minutes: 20

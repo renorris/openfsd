@@ -4,6 +4,8 @@ repo_name: openfsd
 theme: readthedocs
 nav:
   - 'index.md'
+  - 'install.md'
+  - 'configuration.md'
   - 'about.md'
   - 'protocol.md'
   - 'protocol-v2.md'
