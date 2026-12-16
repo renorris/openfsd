@@ -283,13 +283,26 @@ static int wait_leader(group **g, int skip, uint64_t *leader, long long ms)
     return -1;
 }
 
+/* Where temporary files go: $TMPDIR, else Windows' %TEMP% / %TMP%, else /tmp. */
+static const char *tmp_root(void)
+{
+    static const char *const names[] = {"TMPDIR", "TEMP", "TMP"};
+    size_t i;
+    for (i = 0; i < sizeof names / sizeof names[0]; i++) {
+        const char *t = getenv(names[i]);
+        if (t != NULL && t[0] != '\0')
+            return t;
+    }
+    return "/tmp";
+}
+
 static void test_group(void)
 {
     char dirs[N3][512];
     cnet_peer peers[N3];
     group_config cfg[N3];
     group *g[N3];
-    const char *tmp = getenv("TMPDIR");
+    const char *tmp = tmp_root();
     uint16_t base;
     uint64_t leader = 0, r;
     int i, rc;
@@ -309,7 +322,7 @@ static void test_group(void)
         memcpy(peers[i].host, "127.0.0.1", 10);
         peers[i].port = (uint16_t)(base + i);
         memcpy(peers[i].pub, cfg[i].key.pub, 32);
-        snprintf(dirs[i], sizeof dirs[i], "%s/openfsd-group-%llu-%d", tmp && tmp[0] ? tmp : "/tmp",
+        snprintf(dirs[i], sizeof dirs[i], "%s/openfsd-group-%llu-%d", tmp,
                  (unsigned long long)(r >> 20), i + 1);
     }
     for (i = 0; i < N3; i++) {
@@ -847,12 +860,12 @@ done:
 
 static void test_seed(void)
 {
-    const char *tmp = getenv("TMPDIR");
+    const char *tmp = tmp_root();
     uint64_t r = 0;
     (void)crypto_random(&r, sizeof r);
-    if (snprintf(seed_tmp, sizeof seed_tmp, "%s/openfsd-seed-%llu", tmp && tmp[0] ? tmp : "/tmp",
+    if (snprintf(seed_tmp, sizeof seed_tmp, "%s/openfsd-seed-%llu", tmp,
                  (unsigned long long)(r >> 24)) >= (int)sizeof seed_tmp) {
-        T_ASSERT(0); /* TMPDIR too long */
+        T_ASSERT(0); /* the temporary directory's path is too long */
         return;
     }
     if (fs_mkdir(seed_tmp) != 0) {

@@ -1827,7 +1827,12 @@ int raftsim_run(const raftsim_opts *o, raftsim_result *res)
     s->crash_rate = 5;
     buf_init(&s->cmd, 4096);
     if (o->store) {
+        /* $TMPDIR, else Windows' %TEMP% / %TMP%, else /tmp */
         const char *t = getenv("TMPDIR");
+        if (t == NULL || t[0] == '\0')
+            t = getenv("TEMP");
+        if (t == NULL || t[0] == '\0')
+            t = getenv("TMP");
         snprintf(s->dbdir, sizeof s->dbdir, "%s", t && t[0] && strlen(t) < 300 ? t : "/tmp");
         if (strlen(s->dbdir) > 1 && s->dbdir[strlen(s->dbdir) - 1] == '/')
             s->dbdir[strlen(s->dbdir) - 1] = '\0';
