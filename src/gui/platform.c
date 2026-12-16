@@ -51,6 +51,7 @@ static int put_arg(wchar_t *out, size_t cap, size_t *at, const wchar_t *a)
     if (!quote) {
         for (i = 0; a[i]; i++)
             PUT(a[i]);
+        out[*at] = L'\0';
         return 0;
     }
     PUT(L'"');
