@@ -558,7 +558,8 @@ static void test_handshake_flood(void)
     sim s;
     tp_config scfg, ccfg;
     tp_endpoint *srv, *up[FLOOD_UP], *storm[FLOOD_STORM];
-    app sa, ua[FLOOD_UP], stormapp;
+    app sa, stormapp;
+    static app ua[FLOOD_UP]; /* not on the stack: Windows gives a thread 1-2 MB */
     flood_cli fc[FLOOD_UP];
     tp_conn *sc[FLOOD_STORM * FLOOD_EACH];
     tp_peer peer;
@@ -1928,7 +1929,8 @@ static void test_many_clients(void)
     sim s;
     tp_config scfg, ccfg;
     tp_endpoint *srv, *cli[50];
-    app sa, ca[50];
+    app sa;
+    static app ca[50]; /* 3.5 MB: not on the stack (Windows gives a thread 1-2 MB) */
     tp_conn *c[50];
     tp_peer peer;
     sim_link l;

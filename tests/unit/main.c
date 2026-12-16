@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "harness.h"
+#include "net/sock.h"
 #include "suites.h"
 
 int t_checks = 0;
@@ -34,6 +35,11 @@ static int wanted(int argc, char **argv, const char *name)
 
 int main(int argc, char **argv)
 {
+    /* Sockets work in any suite run alone (Winsock needs WSAStartup first). */
+    if (sock_global_init() != 0) {
+        fprintf(stderr, "sock_global_init failed\n");
+        return 1;
+    }
 #define X(name)                     \
     if (wanted(argc, argv, #name))  \
         suite_##name();

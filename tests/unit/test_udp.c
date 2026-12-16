@@ -812,7 +812,10 @@ void suite_udp(void)
     test_offload();
     test_transport_loopback(0, 1);
     test_transport_loopback(UDP_RECV_GRO, 1);
+#ifndef _WIN32
+    /* Windows has no SO_REUSEPORT: its server reads one socket (udp_reuseport_balances). */
     test_transport_loopback(0, 4);
+#endif
     test_failover_loopback();
     test_xdp_fallback();
 }
