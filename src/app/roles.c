@@ -10,6 +10,7 @@
 #include "core/slice.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
+#include "net/svc.h"
 #include "net/udp.h"
 #include "transport/driver.h"
 
@@ -430,10 +431,14 @@ int roles_relay_main(const roles_opts *o, const char *listen, const noise_keypai
     while (!*stop) {
         uint64_t now = tp_driver_now(), next = ctl_poll(r->c, now);
         int wait = tp_driver_timeout_ms(drv);
+        /* systemd's watchdog: pinged from this loop, so a stuck loop is restarted */
+        int wd = svc_watchdog(loop_now_ms());
         if (next > now && (next - now) / 1000u < (uint64_t)wait)
             wait = (int)((next - now + 999u) / 1000u);
         else if (next <= now)
             wait = 0;
+        if (wd >= 0 && (wait < 0 || wd < wait))
+            wait = wd;
         if (loop_run_once(l, wait) < 0) {
             log_error("relay: event loop failed");
             goto out;

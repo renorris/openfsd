@@ -252,6 +252,8 @@ static int witness_main(group *g)
         if (loop_run_once(l, 250) < 0)
             break;
         now = loop_now_ms();
+        /* systemd's watchdog (the unit sets WatchdogSec) */
+        (void)svc_watchdog(now);
         if (now - last >= 60000) {
             uint64_t term, leader = group_leader(g, &term);
             last = now;
