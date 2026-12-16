@@ -295,6 +295,7 @@ static const char *l_motd(void *ctx)
     return "Welcome\nSecond line";
 }
 
+
 static uint64_t lh_clock(void *ud) { return ((lh *)ud)->sm.now; }
 static long long lh_unix(void *ud)
 {
@@ -838,19 +839,19 @@ static void test_link_sendfast(void)
 static void test_link_search_kill(void)
 {
     lh h;
-    lt *a, *far, *sup;
+    lt *a, *far_c, *sup;
     char line[512];
     T_CASE("link: text to someone out of view (label search)");
     lh_init(&h, 15);
     a = lh_link(&h, 0);
-    far = lh_link(&h, 0);
+    far_c = lh_link(&h, 0);
     sup = lh_link(&h, 0);
     lt_login(a, "$IDDLH1:SERVER:de1e:vPilot:3:8:1003:12345", "#APDLH1:SERVER:1003:pw:1:101:16:Pilot A");
-    lt_login(far, "$IDQFA1:SERVER:de1e:vPilot:3:8:1004:12345", "#APQFA1:SERVER:1004:pw:1:101:16:Pilot F");
+    lt_login(far_c, "$IDQFA1:SERVER:de1e:vPilot:3:8:1004:12345", "#APQFA1:SERVER:1004:pw:1:101:16:Pilot F");
     lt_login(sup, "$IDSUP_X:SERVER:5fc3:VRC:1:0:1000:12345", "#AASUP_X:SERVER:Supervisor:1000:pw:11:100");
     lh_run(&h, 3 * SEC);
     pilot_at(a, "DLH1", 50.0, 8.0, 3000, 01200);
-    pilot_at(far, "QFA1", -33.9, 151.2, 3000, 01200);
+    pilot_at(far_c, "QFA1", -33.9, 151.2, 3000, 01200);
     lt_send(sup, "%%SUP_X:99998:11:300:11:20.0:100.0:0");
     lh_run(&h, 3 * SEC);
     T_EQ_INT(lt_count(a, 0, "#APQFA1"), 0);
@@ -858,28 +859,28 @@ static void test_link_search_kill(void)
     lh_run(&h, 2 * SEC);
     /* v2 has no lookup from session to label: a sender out of view shows
      * under a placeholder name (docs/link.md), and answers to it arrive */
-    T_EQ_INT(lt_expect(far, "#TMX", line, sizeof line), 0);
+    T_EQ_INT(lt_expect(far_c, "#TMX", line, sizeof line), 0);
     T_ASSERT(strstr(line, ":QFA1:hello down under") != NULL);
     {
         char ph[16];
         size_t k = (size_t)(strchr(line, ':') - line) - 3u;
         memcpy(ph, line + 3, k);
         ph[k] = '\0';
-        lt_send(far, "#TMQFA1:%s:g'day", ph);
+        lt_send(far_c, "#TMQFA1:%s:g'day", ph);
     }
     lh_run(&h, 2 * SEC);
     T_EQ_INT(lt_expect(a, "#TMQFA1:DLH1:g'day", NULL, 0), 0);
     /* addressing it by its callsign works too (a search finds it) */
-    lt_send(far, "#TMQFA1:DLH1:by name");
+    lt_send(far_c, "#TMQFA1:DLH1:by name");
     lh_run(&h, 2 * SEC);
     T_EQ_INT(lt_expect(a, "#TMQFA1:DLH1:by name", NULL, 0), 0);
 
     T_CASE("link: kill delivers $!! and closes");
     lt_send(sup, "$!!SUP_X:QFA1:bye now");
     lh_run(&h, 2 * SEC);
-    T_EQ_INT(lt_expect(far, "$!!", line, sizeof line), 0);
+    T_EQ_INT(lt_expect(far_c, "$!!", line, sizeof line), 0);
     T_ASSERT(strstr(line, ":QFA1:bye now") != NULL);
-    T_EQ_INT(far->closed, 1);
+    T_EQ_INT(far_c->closed, 1);
     lh_free(&h);
 }
 

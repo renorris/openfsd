@@ -15,7 +15,6 @@
 #include "cluster/raft_node.h"
 #include "cluster/rsm.h"
 #include "core/log.h"
-#include "core/thread.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "db/db.h"
@@ -23,6 +22,7 @@
 #include "net/loop.h"
 #include "sqlite3.h"
 #include "store_env.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 static void test_cnet(void)
 {

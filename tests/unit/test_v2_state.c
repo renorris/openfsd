@@ -656,7 +656,7 @@ static void test_malformed(void)
             T_ASSERT(n > 0 && decodes(b, n));
             for (k = 0; k < n; k++)
                 if (decodes(b, k))
-                    t_fail(__FILE__, __LINE__, "%s truncated to %zu decodes", names[i], k);
+                    t_fail(__FILE__, __LINE__, "%s truncated to %lu decodes", names[i], (unsigned long)k);
             b[n] = 0;
             T_ASSERT(!decodes(b, n + 1)); /* trailing byte */
             memcpy(c, b, n);

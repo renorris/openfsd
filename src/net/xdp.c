@@ -47,6 +47,17 @@
 
 #include "core/log.h"
 
+/* glibc 2.43+ makes these C23 const-preserving _Generic macros once
+ * _GNU_SOURCE is defined, which clang refuses under -std=c99 -Wpedantic:
+ * call the functions. */
+#ifdef __GLIBC__
+#undef memchr
+#undef strchr
+#undef strrchr
+#undef strpbrk
+#undef strstr
+#endif
+
 #define NUM_FRAMES 8192u /* 16 MiB of frames per socket */
 #define FRAME_SIZE 2048u
 #define RX_FRAMES (NUM_FRAMES / 2u)

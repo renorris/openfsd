@@ -176,7 +176,7 @@ static void check_fixture(const v2_fixture *fx, void *user)
     for (k = 0; k < fx->hex_n; k++) {
         r = v2_msg_decode(bytes_of(fx->hex, k), &m2);
         if (r == V2_MSG_OK)
-            t_fail(__FILE__, __LINE__, "%s/%s: prefix of %zu bytes decoded", fx->file, fx->name, k);
+            t_fail(__FILE__, __LINE__, "%s/%s: prefix of %lu bytes decoded", fx->file, fx->name, (unsigned long)k);
     }
     /* extension bytes are kept and re-encoded */
     memcpy(ext, fx->hex, fx->hex_n);
@@ -341,7 +341,7 @@ static void test_text(void)
     T_CASE("v2 text");
     for (i = 0; i < sizeof cases / sizeof cases[0]; i++)
         if (v2_text_valid(slice_make(cases[i].s, cases[i].n)) != cases[i].ok)
-            t_fail(__FILE__, __LINE__, "text case %zu: want %d", i, cases[i].ok);
+            t_fail(__FILE__, __LINE__, "text case %lu: want %d", (unsigned long)i, cases[i].ok);
 }
 
 /* Charset rules applied by the codec, per string class. */

@@ -40,6 +40,17 @@ typedef int sa_len_t;
 typedef socklen_t sa_len_t;
 #endif
 
+/* glibc 2.43+ makes these C23 const-preserving _Generic macros once
+ * _GNU_SOURCE is defined, which clang refuses under -std=c99 -Wpedantic:
+ * call the functions. */
+#ifdef __GLIBC__
+#undef memchr
+#undef strchr
+#undef strrchr
+#undef strpbrk
+#undef strstr
+#endif
+
 #define UDP_SOCKBUF (4 * 1024 * 1024)
 
 #ifdef __linux__
@@ -412,18 +423,28 @@ typedef union {
     char b[CMSG_SPACE(sizeof(int))];
 } udp_cbuf;
 
-/* The GRO segment size in a received message's control data, 0 if none. */
+/* The GRO segment size in a received message's control data, 0 if none.
+ * The headers are walked by hand: musl's CMSG_NXTHDR converts a negative
+ * long to size_t, which -Wsign-conversion refuses. */
 static size_t gro_seg(struct msghdr *h)
 {
-    struct cmsghdr *c;
-    if (h->msg_controllen == 0)
-        return 0;
-    for (c = CMSG_FIRSTHDR(h); c != NULL; c = CMSG_NXTHDR(h, c)) {
-        if (c->cmsg_level == SOL_UDP && c->cmsg_type == UDP_GRO_OPT) {
+    size_t off = 0, len = (size_t)h->msg_controllen;
+    const char *base = (const char *)h->msg_control;
+    while (base != NULL && off < len && len - off >= sizeof(struct cmsghdr)) {
+        struct cmsghdr c;
+        size_t clen;
+        memcpy(&c, base + off, sizeof c);
+        clen = (size_t)c.cmsg_len;
+        if (clen < CMSG_LEN(0) || clen > len - off)
+            return 0;
+        if (c.cmsg_level == SOL_UDP && c.cmsg_type == UDP_GRO_OPT && clen >= CMSG_LEN(sizeof(int))) {
             int v;
-            memcpy(&v, CMSG_DATA(c), sizeof v);
+            memcpy(&v, base + off + CMSG_LEN(0), sizeof v);
             return v > 0 ? (size_t)v : 0;
         }
+        if (CMSG_SPACE(clen - CMSG_LEN(0)) > len - off)
+            return 0;
+        off += CMSG_SPACE(clen - CMSG_LEN(0));
     }
     return 0;
 }

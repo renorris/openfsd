@@ -4,11 +4,11 @@
 #include <string.h>
 
 #include "core/log.h"
-#include "core/thread.h"
 #include "fsd/control.h"
 #include "fsd_client.h"
 #include "harness.h"
 #include "suites.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 /* ---- helpers ---- */
 

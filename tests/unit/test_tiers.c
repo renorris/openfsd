@@ -357,7 +357,7 @@ static void end_to_end(const char *spec)
 {
     env e;
     fsd_config cfg;
-    tclient snd, near, far, obs;
+    tclient snd, near_c, far_c, obs;
     int got_near[64], got_far[64], got_obs[64], nn, nf, no, i;
     fsd_stats st0, st1;
     /* Heading 90 (256 << 2), and 100 degrees for the change. */
@@ -371,27 +371,27 @@ static void end_to_end(const char *spec)
         return;
     }
     login_pilot(&e, &snd, "AAL1", 1000, 101);
-    login_pilot(&e, &near, "NEAR", 1000, 101);
-    login_pilot(&e, &far, "FAR", 1000, 101);
+    login_pilot(&e, &near_c, "NEAR", 1000, 101);
+    login_pilot(&e, &far_c, "FAR", 1000, 101);
     login_observer101(&e, &obs, "OBS_OBS");
     T_ASSERT(tc_expect(&e, &snd, "#TMserver:AAL1:Welcome", NULL, 0) == 0);
-    T_ASSERT(tc_expect(&e, &near, "#TMserver:NEAR:Welcome", NULL, 0) == 0);
-    T_ASSERT(tc_expect(&e, &far, "#TMserver:FAR:Welcome", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &near_c, "#TMserver:NEAR:Welcome", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &far_c, "#TMserver:FAR:Welcome", NULL, 0) == 0);
     T_ASSERT(tc_expect(&e, &obs, "#TMserver:OBS_OBS:Welcome", NULL, 0) == 0);
     tc_send(&e, &snd, "@N:AAL1:1200:1:32.73000:-117.19000:5000:250:1024:0");
-    tc_send(&e, &near, "@N:NEAR:1200:1:32.74000:-117.19000:5000:250:1024:0");   /* 0.6 nm */
-    tc_send(&e, &far, "@N:FAR:1200:1:33.06000:-117.19000:5000:250:1024:0");     /* 19.8 nm */
+    tc_send(&e, &near_c, "@N:NEAR:1200:1:32.74000:-117.19000:5000:250:1024:0");   /* 0.6 nm */
+    tc_send(&e, &far_c, "@N:FAR:1200:1:33.06000:-117.19000:5000:250:1024:0");     /* 19.8 nm */
     tc_send(&e, &obs, "%OBS_OBS:99998:0:300:1:33.06000:-117.19000:0");          /* 19.8 nm */
-    collect(&e, &near, got_near, 64);
-    collect(&e, &far, got_far, 64);
+    collect(&e, &near_c, got_near, 64);
+    collect(&e, &far_c, got_far, 64);
     collect(&e, &obs, got_obs, 64);
 
     /* Ten lines at once (well inside one 2 s slot, so at most one slot edge
      * falls among them), then one with a new heading. */
     fsd_get_stats(e.srv, &st0);
     burst(&snd, 1, 10, hdg90);
-    nn = collect(&e, &near, got_near, 64);
-    nf = collect(&e, &far, got_far, 64);
+    nn = collect(&e, &near_c, got_near, 64);
+    nf = collect(&e, &far_c, got_far, 64);
     no = collect(&e, &obs, got_obs, 64);
     fsd_get_stats(e.srv, &st1);
     /* /metrics: every line left out for FAR is counted, the rest relayed */
@@ -412,8 +412,8 @@ static void end_to_end(const char *spec)
 
     burst(&snd, 11, 1, hdg100);
     burst(&snd, 12, 3, hdg100);
-    nn = collect(&e, &near, got_near, 64);
-    nf = collect(&e, &far, got_far, 64);
+    nn = collect(&e, &near_c, got_near, 64);
+    nf = collect(&e, &far_c, got_far, 64);
     T_EQ_INT(nn, 4);
     T_ASSERT(nf >= 1);
     T_EQ_INT(got_far[0], 11); /* a 10-degree turn goes everywhere */
@@ -422,8 +422,8 @@ static void end_to_end(const char *spec)
     T_ASSERT(ascending(got_far, nf));
 
     tc_close(&snd);
-    tc_close(&near);
-    tc_close(&far);
+    tc_close(&near_c);
+    tc_close(&far_c);
     tc_close(&obs);
     env_stop(&e);
 }

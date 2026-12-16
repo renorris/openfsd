@@ -341,7 +341,7 @@ static int in_range(world *w, session *a, session *b)
 static void test_edges(void)
 {
     world w;
-    session *a, *b, *c, *pole, *far, *ctr, *sup;
+    session *a, *b, *c, *pole, *far_c, *ctr, *sup;
     count_ctx cc;
     double nm = METERS_PER_NM;
 
@@ -368,9 +368,9 @@ static void test_edges(void)
 
     T_CASE("registry: a box at a pole spans every longitude");
     pole = world_add(&w, 0, 100, 1, 90.0, 0.0, 50 * nm);
-    far = world_add(&w, 0, 100, 1, 89.0, 180.0, 50 * nm);
-    T_EQ_INT(in_range(&w, pole, far), 1);
-    T_EQ_INT(in_range(&w, far, pole), 1);
+    far_c = world_add(&w, 0, 100, 1, 89.0, 180.0, 50 * nm);
+    T_EQ_INT(in_range(&w, pole, far_c), 1);
+    T_EQ_INT(in_range(&w, far_c, pole), 1);
     T_EQ_INT(in_range(&w, pole, a), 0);
 
     T_CASE("registry: a zero range still meets a box that covers it");

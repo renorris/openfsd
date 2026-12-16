@@ -41,6 +41,17 @@
 #define NTOPLEN(n) ((socklen_t)(n))
 #endif
 
+/* glibc 2.43+ makes these C23 const-preserving _Generic macros once
+ * _GNU_SOURCE is defined, which clang refuses under -std=c99 -Wpedantic:
+ * call the functions. */
+#ifdef __GLIBC__
+#undef memchr
+#undef strchr
+#undef strrchr
+#undef strpbrk
+#undef strstr
+#endif
+
 /* Linux: never raise SIGPIPE from send(), even if the process-wide SIG_IGN
  * set by sock_global_init was undone. BSD/macOS use SO_NOSIGPIPE instead. */
 #ifdef MSG_NOSIGNAL

@@ -617,7 +617,7 @@ static void cb_prop(void *ctx, uint64_t cookie, int status, const unsigned char 
         h->op.ret = s->now;
         if (cl->kind == OP_CAS) {
             if (n != 9) {
-                fail(s, "cas result has %zu bytes", n);
+                fail(s, "cas result has %lu bytes", (unsigned long)n);
                 return;
             }
             h->op.ok = res[0];
@@ -625,7 +625,7 @@ static void cb_prop(void *ctx, uint64_t cookie, int status, const unsigned char 
             cl->last[cl->key] = h->op.ok ? h->op.b : h->op.out;
         } else if (cl->kind == OP_GET) {
             if (n != 8) {
-                fail(s, "get result has %zu bytes", n);
+                fail(s, "get result has %lu bytes", (unsigned long)n);
                 return;
             }
             h->op.out = get_u64le(res);
@@ -1786,8 +1786,8 @@ static void final_checks(sim *s)
                 int lr = lin_check(ops, n, LIN_MAX_STATES);
                 s->res->lin_checked++;
                 if (lr == 0) {
-                    fail(s, "linearizability violated on key %llu (%zu ops)",
-                         (unsigned long long)key, n);
+                    fail(s, "linearizability violated on key %llu (%lu ops)",
+                         (unsigned long long)key, (unsigned long)n);
                     if (s->o.verbose) {
                         for (k = 0; k < s->nh; k++) {
                             const hist_op *h = &s->h[k];

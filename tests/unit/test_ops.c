@@ -6,7 +6,6 @@
 
 #include "core/buf.h"
 #include "core/metrics.h"
-#include "core/thread.h"
 #include "db/backup.h"
 #include "store/store.h"
 #include "fsd/control.h"
@@ -20,6 +19,7 @@
 #include "ops/backup.h"
 #include "ops/health.h"
 #include "suites.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 #ifndef _WIN32
 #include <fcntl.h>

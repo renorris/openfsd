@@ -602,7 +602,7 @@ static void test_two_edges(void)
 {
     rn r;
     node *n1, *n2;
-    cl *a, *b, *far, *mover;
+    cl *a, *b, *far_c, *mover;
     ctl_stats st;
     store_flightplan fp;
     T_CASE("roles: positions, text, search and plans across two edges");
@@ -614,17 +614,17 @@ static void test_two_edges(void)
     T_EQ_INT(st.registered, 1);
     a = add_client(&r, n1, 1004, "DLH1", V2_ROLE_PILOT);
     b = add_client(&r, n2, 1005, "DLH2", V2_ROLE_PILOT);
-    far = add_client(&r, n2, 1006, "QFA1", V2_ROLE_PILOT);
+    far_c = add_client(&r, n2, 1006, "QFA1", V2_ROLE_PILOT);
     run_for(&r, 3 * SEC);
-    T_ASSERT(a->online && b->online && far->online);
+    T_ASSERT(a->online && b->online && far_c->online);
     T_EQ_INT((int)(b->session >> 48), 2);
     fly(a, 50.00, 8.00, 3000.0, 100.0);
     fly(b, 50.10, 8.00, 3000.0, 100.0);
-    fly(far, -33.9, 151.2, 3000.0, 100.0);
+    fly(far_c, -33.9, 151.2, 3000.0, 100.0);
     run_for(&r, 12 * SEC);
     T_ASSERT(sees(a, b));
     T_ASSERT(sees(b, a));
-    T_ASSERT(!sees(a, far)); /* nobody on edge 1 is near: not even published there */
+    T_ASSERT(!sees(a, far_c)); /* nobody on edge 1 is near: not even published there */
     st = stats_of(n2);
     T_EQ_INT((long long)st.pubs, 1);
     T_ASSERT(st.states_out > 0);
@@ -661,7 +661,7 @@ static void test_two_edges(void)
     run_for(&r, 60 * SEC);
     T_EQ_INT((long long)stats_of(n2).pubs, 2);
     T_EQ_INT((long long)stats_of(n1).remote, 2);
-    T_ASSERT(!sees(a, far));
+    T_ASSERT(!sees(a, far_c));
     /* the pilot logs off and comes back as DLH2 on the other edge: the core
      * finds the plan, that edge attaches it */
     {
@@ -1441,9 +1441,9 @@ static int sim_roles_run(uint64_t seed, unsigned chaos_s)
             fprintf(stderr, "\n");
         }
         for (i = 0; i < 8; i++)
-            fprintf(stderr, "  client %d online %d session %016llx resumed %d failovers %d sees %zu\n", i,
+            fprintf(stderr, "  client %d online %d session %016llx resumed %d failovers %d sees %lu\n", i,
                     v2c_online(cs[i]->c), (unsigned long long)cs[i]->session, cs[i]->resumed, cs[i]->failovers,
-                    v2c_count(cs[i]->c));
+                    (unsigned long)v2c_count(cs[i]->c));
     }
     T_ASSERT(ok);
     rn_free(&r);

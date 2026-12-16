@@ -227,14 +227,14 @@ static void test_observer(void)
     {
         /* smooth motion: the shown position moves at the aircraft's speed */
         gm_traffic *t = gm_find(f.m, p0);
-        double lat = t->lat, lon = t->lon, gs = t->gs_kt, moved;
+        double lat = t->lat, lon = t->lon, speed = t->gs_kt, moved;
         long long t0 = loop_now_ms(), dt;
         run_for(&f, 1000);
         t = gm_find(f.m, p0);
         dt = loop_now_ms() - t0;
         moved = gm_dist_nm(lat, lon, t->lat, t->lon);
-        T_ASSERT(gs > 100.0);
-        T_ASSERT(moved > 0.5 * gs * (double)dt / 3.6e6 && moved < 1.5 * gs * (double)dt / 3.6e6);
+        T_ASSERT(speed > 100.0);
+        T_ASSERT(moved > 0.5 * speed * (double)dt / 3.6e6 && moved < 1.5 * speed * (double)dt / 3.6e6);
     }
 
     /* text: to a pilot by session, from a pilot, on 122.800 */
