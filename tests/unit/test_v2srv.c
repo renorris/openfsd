@@ -1844,6 +1844,16 @@ static void test_fsd_amend_v2(void)
     T_ASSERT(fx_expect(&f, &atc, "#APBAW9:", line, sizeof line) == 0);
     file_plan(&f.t[0], "DCT");
     T_ASSERT(fx_expect(&f, &atc, "$FPBAW9:*A:I:H/B744/L:480:EGLL:1200:", line, sizeof line) == 0);
+    /* The relay reaches the controller before the filing is stored (a
+     * worker writes it): amend only once it is, or the amendment may be
+     * stored first and the older filing refused (revision 1, not 2). */
+    until = loop_now_ms() + FX_WAIT_MS;
+    ok = 0;
+    while (!ok && loop_now_ms() < until) {
+        fx_pump(&f, 1);
+        ok = store_fp_get(db, 1001, "BAW9", &fp) == 0 && fp.revision == 1;
+    }
+    T_ASSERT(ok);
     tc_send(&f.e, &atc, "$AMLON_CTR:SERVER:BAW9:I:H/B744/L:480:EGLL:1200:0:FL370:KJFK:7:0:9:0:KBOS:/V/:NEWROUTE");
     until = loop_now_ms() + FX_WAIT_MS;
     ok = 0;
