@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // vPilot writes some files next to vPilot.exe while it runs: its log (redirected in
 // Bootstrap.RedirectLog), the result of its aircraft model scan ("ModelScanResult-<sim>.xml")
 // and updates of its model-matching data ("ModelMatchingData.bin"). Under the adapter those

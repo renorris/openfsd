@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 interop: peers, session ids and the hooks to the v2 server. See
  * fsd/peer.h. Loop thread only. */
 #include <stdlib.h>

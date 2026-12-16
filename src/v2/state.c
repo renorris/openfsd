@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* STATE and DEMAND bodies, baselines, latest-state reliability (state.h). */
 #include "v2/state.h"
 

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 server: interop with the plaintext FSD server in the same process.
  *
  * Each v2 session has an FSD peer (src/fsd/peer.h): an FSD session without

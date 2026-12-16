@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Seed sweeps of the Raft simulation:
  *   build/sim [-s first_seed] [-n seeds] [-t steps] [-S] [-v] [-k]
  * -S runs the replicated SQLite state machine (temporary files in $TMPDIR)

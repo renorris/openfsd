@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The SQLite storage backend: implements store/backend.h. */
 #include "db/db.h"
 

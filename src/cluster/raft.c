@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Raft consensus core. See raft.h for the contract and docs/clustering.md
  * for the design. References are to Ongaro's thesis ("Consensus: Bridging
  * Theory and Practice", 2014) unless noted. */

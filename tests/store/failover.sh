@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # Storage failover drill: no acknowledged write may be lost when a database
 # node dies mid-run.
 #

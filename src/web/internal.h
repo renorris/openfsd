@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Shared between the web layer's files. */
 #ifndef OPENFSD_WEB_INTERNAL_H
 #define OPENFSD_WEB_INTERNAL_H

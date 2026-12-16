@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 server: motion. STATE from senders (validated into the world), DEMAND
  * to senders, the interest pass with its binds and unbinds, and the
  * per-tick snapshot builders.

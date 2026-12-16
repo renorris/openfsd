@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Deterministic Raft simulation. See sim.h and docs/clustering.md. */
 #include "sim.h"
 

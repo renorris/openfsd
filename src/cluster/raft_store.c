@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Durable Raft storage. See raft_store.h and docs/clustering.md. */
 #include "cluster/raft_store.h"
 

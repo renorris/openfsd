@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* motion-replay: tune and check the v2 motion contract.
  *
  * Generates a seeded synthetic flight corpus (30 Hz truth with simulator

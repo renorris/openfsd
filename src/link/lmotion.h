@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The link's two motion jobs (docs/link.md, "Positions"):
  *
  *   uplink    the client's fixed-rate FSD positions become filter truths:

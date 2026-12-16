@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* A minimal PNG writer for screenshots: 8-bit RGBA, no compression (stored
  * deflate blocks), so it needs no zlib. Pure: the caller writes the bytes. */
 #ifndef OPENFSD_GUI_PNG_H

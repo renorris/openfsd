@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* What a storage backend implements (see store.h for the contract).
  *
  * The front end (store.c) checks arguments and computes every value that

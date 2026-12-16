@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Raft node: the ready loop. See raft_node.h. */
 #include "cluster/raft_node.h"
 

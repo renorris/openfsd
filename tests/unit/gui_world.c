@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* A small v2 world for the GUI client (see gui_world.h). */
 #include "gui_world.h"
 

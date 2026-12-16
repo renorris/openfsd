@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // TEST ONLY: a synthetic simulator in place of vPilot's SimConnect layer, so vPilot can go
 // online in a test VM that has no flight simulator. It patches vPilot's simulator class (found by
 // shape: a NativeWindow subclass with a public UserAircraftDataUpdated event) so that, instead of

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Client queries ($CQ/$CR), controller shared state (#PC), flight plans,
  * handoffs and secondary visibility centres.
  *

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 <#
 .SYNOPSIS
   TEST ONLY: one end-to-end run of the vPilot adapter against a local openfsd test server.

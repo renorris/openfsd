@@ -1,3 +1,6 @@
+; SPDX-FileCopyrightText: 2026 Reese Norris
+; SPDX-License-Identifier: MIT
+
 ; The Windows installer of the GUI client (tools/client-dist.sh runs makensis):
 ;   makensis -DVERSION=v2.1.0 -DSRC=dir-with-openfsd-client.exe-and-LICENSE.txt -DOUT=setup.exe client-setup.nsi
 ; Per user, no administrator: %LOCALAPPDATA%\Programs\openfsd-client, so the

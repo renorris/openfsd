@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Cluster drill driver (tests/cluster/drill.sh): writes through the
  * replicated store, measures how long writes stall across failures, and
  * verifies afterwards that no acknowledged write is missing on any member

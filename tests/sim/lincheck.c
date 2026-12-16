@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Wing-Gong-Lowe linearizability search. See lincheck.h. */
 #include "lincheck.h"
 

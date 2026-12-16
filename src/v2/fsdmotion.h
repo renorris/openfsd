@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The seam between FSD positions (v2_fsd_position, v2/fsdmap.h) and the
  * motion contract (v2/motion.h): what the local FSD adapter and the legacy
  * edge use to turn @ ^ #SL #ST % into a motion "truth" for the sender filter,

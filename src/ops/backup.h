@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Scheduled backups of the SQLite store into a directory, with retention.
  * The scheduler runs on the loop thread; every copy, listing and deletion
  * runs on a worker, so the loop never waits on the disk.

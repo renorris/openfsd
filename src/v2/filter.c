@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Sender filter, demand, tiers, validation and forwarding (see filter.h). */
 #include "v2/filter.h"
 

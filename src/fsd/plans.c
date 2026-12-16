@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Flight plans of plaintext pilots, kept by account and callsign through
  * the cfg.plans callbacks (the store's flight plans, as v2 sessions keep
  * theirs): written when filed or amended, attached again (and announced to

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* ctl internals shared by link.c, core.c, edge.c, plane.c and relay.c. */
 #ifndef OPENFSD_CTL_INTERNAL_H
 #define OPENFSD_CTL_INTERNAL_H

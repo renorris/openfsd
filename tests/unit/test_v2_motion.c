@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 motion model: helpers, the normative model against a floating-point
  * reference of the spec, distances, convergence and the conformance vectors
  * in tests/fixtures/v2/motion/model.tsv (bit for bit). */

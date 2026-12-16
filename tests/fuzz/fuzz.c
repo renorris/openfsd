@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Self-contained mutation fuzzer for the parsers that see untrusted bytes.
  *
  * Apple clang ships no libFuzzer, so this is a plain random/mutation driver:

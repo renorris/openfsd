@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* A small replicated key-value state machine (u64 keys and values) for
  * tests and simulation; a model of what a replicated store plugs into
  * raft_node. Commands (little-endian):

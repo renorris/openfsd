@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 motion contract, sender and server side: demand, tiers, the sender
  * filter (when to send and which model), the server's validator and the
  * per-tier forwarding decision.

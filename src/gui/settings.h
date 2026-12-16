@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* What the GUI client remembers between runs, in its settings directory
  * (~/.openfsd-client, %APPDATA%\openfsd-client on Windows):
  *

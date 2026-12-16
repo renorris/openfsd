@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The client's updates, the pure half (src/gui/update.c). */
 #include <stdio.h>
 #include <string.h>

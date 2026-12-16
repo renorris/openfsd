@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* gui-demo: a demo network for the GUI client (docs/client.md). A v2
  * server on a UDP port with an in-memory store and simulated pilots
  * (tests/unit/gui_world.c) that fly circles, file flight plans and talk on

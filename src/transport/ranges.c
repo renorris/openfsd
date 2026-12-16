@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Sets of disjoint [s, e) ranges, kept sorted ascending, at most max of
  * them: a few in the struct, more on the heap only while needed. */
 #include <stdlib.h>

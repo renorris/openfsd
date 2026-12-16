@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* World internals shared by world.c, interest.c and build.c. */
 #ifndef OPENFSD_WORLD_INTERNAL_H
 #define OPENFSD_WORLD_INTERNAL_H

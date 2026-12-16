@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* A bounded front door to the worker pool for one kind of costly job: the
  * password checks of every login, FSD and v2 alike (docs/abuse-limits.md).
  *

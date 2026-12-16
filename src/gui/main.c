@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* openfsd-client: the GUI observer client (docs/client.md).
  *
  * One thread: each pass waits for window events (GLFW) for at most a few

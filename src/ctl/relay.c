@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* ctl relay: forwards edge-to-edge messages and datagrams between edges
  * that connect to it. Stateless beyond its links: an edge that loses its
  * relay goes direct or through another one (plane.c). It registers with

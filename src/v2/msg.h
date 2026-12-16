@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 application messages: the catalog, and encode/decode for every message.
  *
  * PURE module, like src/proto/: no I/O, no mutable globals, no allocation.

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* AF_XDP fast path behind a udp_sock (src/net/xdp.c), used by udp.c only.
  * Built for real with `make XDP=1` on Linux (libxdp + libbpf); otherwise
  * these are stubs and a socket never has an XDP path. */

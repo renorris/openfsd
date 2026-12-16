@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The storage interface: everything openfsd keeps on disk.
  *
  * Accounts, credentials (web sessions, API tokens), settings (including the

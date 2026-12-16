@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The link's motion jobs (see lmotion.h). */
 #include "link/lmotion.h"
 

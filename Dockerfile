@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # openfsd: one static C binary (FSD + web + SQLite) in one container.
 #   docker build -t openfsd .
 #   docker run -p 6810:6810/udp -p 8000:8000 -v openfsd:/data openfsd

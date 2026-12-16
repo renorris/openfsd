@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // The Harmony prefixes. Each replaces one method of vPilot's FSD session or network manager
 // while the adapter is active (it always is in this process); vPilot's own code does everything
 // else: it builds and parses every FSD packet exactly as it would on a socket.

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Whole-process tests: FSD + HTTP + web + SQLite in one loop, driven over
  * real sockets. */
 #include <stdio.h>

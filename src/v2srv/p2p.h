@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Server-vetted peer to peer (docs/p2p.md), loop thread only.
  *
  * Two halves with a narrow seam between them, so they can run on different

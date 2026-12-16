@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* openfsd: one process, one event loop. v2 (UDP) on :6810, plaintext FSD on
  * 127.0.0.1:6809, web on :8000, SQLite (or PostgreSQL with make PG=1). */
 #include <signal.h>

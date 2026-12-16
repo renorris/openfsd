@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Accounts and credentials, shared by FSD login, web login and the API.
  *
  * Tokens are HS256 JWTs with main's claim names (iss "openfsd", token_type,

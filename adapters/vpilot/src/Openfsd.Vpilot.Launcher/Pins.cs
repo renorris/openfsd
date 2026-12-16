@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // The vPilot builds this adapter supports, by the SHA-256 of vPilot.exe. The hooks are found by
 // shape at run time (Targets.cs), but only builds listed here are ever injected; anything else
 // is refused and the user is pointed at `openfsd link`, which needs no changes to vPilot.

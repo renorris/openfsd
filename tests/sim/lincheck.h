@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Linearizability checker for a single register with read, write and
  * compare-and-swap (Wing & Gong's search with Lowe's memoization of
  * (linearized set, state) pairs). Histories are checked per key. */

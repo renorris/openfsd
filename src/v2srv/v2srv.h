@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The v2 server in all-in-one mode (network v2, phase 4): one UDP listener
  * running the v2 transport, sessions with 64-bit ids, login through the
  * FSD auth callback, routing of the reliable catalog, the world store and

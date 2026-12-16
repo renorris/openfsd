@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Cluster admin client: see admin.h. */
 #include "cluster/admin.h"
 

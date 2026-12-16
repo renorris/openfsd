@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Web layer core: dispatch, viewer resolution, async request plumbing. */
 #include <stdlib.h>
 #include <string.h>

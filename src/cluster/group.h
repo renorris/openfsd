@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* A cluster group: one node of a Raft group that replicates the store and
  * the group's authority (leadership with a fencing term, sector ownership,
  * the token-signing keys, membership), talking to the other members over

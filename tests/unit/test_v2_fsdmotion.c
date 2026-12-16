@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The FSD position <-> motion seam (src/v2/fsdmotion.c). */
 #include <string.h>
 

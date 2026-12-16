@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # Cluster failure drills with real processes (docs/clustering.md, "Failure
 # drills"). Each scenario founds a fresh group, writes through it
 # continuously with build/cluster-driver, injects one failure, heals it, and

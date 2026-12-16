@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 """TEST ONLY: evaluate one run directory written by e2e.ps1 (copied off the test VM).
 
 usage: e2e-check.py RUN_DIR [RUN_DIR...]

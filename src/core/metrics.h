@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Prometheus text exposition (format 0.0.4) and a fixed-bucket histogram.
  *
  * Nothing here is shared between threads: each owner keeps its own

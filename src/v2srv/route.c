@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 server: the reliable catalog. Every message from a client is checked
  * (state, `from`, role, rate), then routed natively to v2 sessions and,
  * through the session's FSD peer, to plaintext clients. */

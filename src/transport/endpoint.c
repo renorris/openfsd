@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The endpoint: demultiplexes datagrams by connection ID, runs the
  * handshake (stateless cookie, then Noise IK), enforces connection limits,
  * schedules timers and hands out packets to send. */

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Fast-position tiers: the per-line rule (tier_mask), the --fsd-tiers
  * setting, the registry's distance filter, and the server end to end (a near
  * receiver gets every line, a far one a thinned subset, both in order). */

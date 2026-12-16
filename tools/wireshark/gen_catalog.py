@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # Writes the v2 message catalog into openfsd.lua (between the "catalog:begin"
 # and "catalog:end" markers) from tests/fixtures/v2/gen.py, the catalog's one
 # source. Run it after a catalog change; --check exits 1 if openfsd.lua is

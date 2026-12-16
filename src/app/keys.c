@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Key files. The file I/O at the bottom is the one place outside core/,
  * crypto/encode.c and net/ with POSIX/Win32 branches (AGENTS.md): creating
  * a file owner-only and moving it into place without clobbering has no

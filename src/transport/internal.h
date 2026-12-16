@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Transport internals shared by ranges.c, cc.c, conn.c and endpoint.c. */
 #ifndef OPENFSD_TRANSPORT_INTERNAL_H
 #define OPENFSD_TRANSPORT_INTERNAL_H

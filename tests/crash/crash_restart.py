@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 """Crash-restart test.
 
 Starts openfsd, creates accounts through the API from two threads, kills the

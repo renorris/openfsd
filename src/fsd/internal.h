@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* FSD internals shared by server.c, registry.c and the handler files.
  * Everything here runs on the loop thread. */
 #ifndef OPENFSD_FSD_INTERNAL_H

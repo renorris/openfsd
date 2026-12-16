@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The GUI client's window: GLFW and OpenGL (backend_glfw.c is the only file
  * with platform or GL code). It owns the Nuklear context, turns window
  * events into Nuklear input and draws Nuklear's vertex output.

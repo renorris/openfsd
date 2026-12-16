@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Register test suites here: one X(name) per tests/unit/test_<name>.c. */
 #ifndef OPENFSD_TEST_SUITES_H
 #define OPENFSD_TEST_SUITES_H

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Plaintext pilots' flight plans kept in the store by account and callsign
  * (src/fsd/plans.c through src/app/plans.c): filed and amended plans are
  * stored, relinked at the next login with that callsign within the relink

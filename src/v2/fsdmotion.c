@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* FSD positions <-> motion state (see fsdmotion.h). */
 #include "v2/fsdmotion.h"
 

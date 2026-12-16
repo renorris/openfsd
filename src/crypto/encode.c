@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* hex, base64, constant-time compare, OS randomness. */
 #include "crypto/crypto.h"
 

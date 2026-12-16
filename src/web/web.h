@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Web layer: pages, JSON API v1, data feeds and the live stream.
  * Runs on the loop thread; uses fsd/control.h for live state and worker jobs
  * for anything that touches SQLite or bcrypt.

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Operations endpoints: /healthz (alive), /readyz (ready for traffic) and
  * /metrics (Prometheus text format). Unauthenticated except /metrics, cheap,
  * and answered on the loop thread without touching the store. */

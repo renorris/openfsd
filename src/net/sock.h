@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Portable non-blocking TCP sockets (POSIX sockets or Winsock 2). */
 #ifndef OPENFSD_NET_SOCK_H
 #define OPENFSD_NET_SOCK_H

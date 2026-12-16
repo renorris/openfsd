@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 :root {
   --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #fff; --line: #e2e2dd;
   --accent: #1f5fbf; --danger: #b3261e; --ok: #1e7b34; --select: #fff4c2;

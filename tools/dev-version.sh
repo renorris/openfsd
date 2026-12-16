@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # The version of a development build (a green CI build of the dev branch,
 # published as a pre-release): above the newest release or release
 # candidate, below the next one.

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The public half of the release key the GUI client trusts for its
  * updates (update.h): release manifests must carry a signature by it.
  * Made with `release-sign keygen` (tools/release-sign.c); the secret half

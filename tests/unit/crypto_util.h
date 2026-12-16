@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Helpers for the crypto test suites: hex and line-based fixture files. */
 #ifndef OPENFSD_TEST_CRYPTO_UTIL_H
 #define OPENFSD_TEST_CRYPTO_UTIL_H

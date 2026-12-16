@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // TEST ONLY: the end-to-end test driver.
 //
 //   driver uia connect CALLSIGN TYPECODE     open vPilot's connect dialog, fill it, connect

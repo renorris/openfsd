@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 STATE and DEMAND bodies: golden fixtures (tests/fixtures/v2/state/),
  * round trips, malformed input; delta baselines; latest-state reliability. */
 #include <stdio.h>

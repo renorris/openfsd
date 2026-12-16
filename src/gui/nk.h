@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Nuklear (third_party/nuklear) as the GUI client uses it: include this,
  * never nuklear.h, so every file sees the same configuration. The
  * implementation is compiled once, in nk_impl.c, with the vendored

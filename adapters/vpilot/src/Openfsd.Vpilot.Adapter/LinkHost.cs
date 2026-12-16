@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // liblink inside vPilot's process. One olink for the life of the process; each time vPilot
 // "connects", the adapter attaches it as liblink's in-process FSD client (olink_client_open) and
 // hands its lines over (olink_client_write); liblink's lines for the client come back through

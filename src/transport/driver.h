@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Event-loop glue for a v2 transport endpoint: one UDP socket, the
  * endpoint's clock (loop_now_us), receive and send batching, and timers.
  *

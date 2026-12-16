@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The stores the tests run on.
  *
  * Backend 0 is SQLite in memory and always runs. Backend 1 is PostgreSQL:

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # make ctl-check: install.sh (openfsdctl) against this tree.
 #
 # The installer and console drive the server through its settings, its HTTP

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* ctl data plane: positions and reliable messages between edges, directly
  * or through relays (see ctl.h).
  *

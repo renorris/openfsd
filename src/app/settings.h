@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Runtime settings: loaded from the config table once, kept in memory, and
  * replaced in place when an admin saves them. Readers copy under a mutex,
  * so worker threads (FSD auth needs the JWT secret) and the loop can both

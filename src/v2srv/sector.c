@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 server: ATC sectors and flight plans, the state that outlives a
  * connection (and a restart).
  *

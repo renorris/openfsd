@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Peer-to-peer NAT traversal drill (docs/p2p.md): a v2 server and single
  * clients on real sockets, for running the clients behind emulated NATs
  * (network namespaces and nftables: tests/bench/p2p_nat.sh).

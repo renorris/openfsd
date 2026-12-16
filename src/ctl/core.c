@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* ctl core: edge registry with leases, the session registry and label
  * index (soft state, rebuilt from the edges), subscriptions, the
  * directory and the client edge list, and the store-backed requests

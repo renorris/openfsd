@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Event loop on kqueue (macOS and the BSDs), level-triggered.
  *
  * Entries live in a table indexed by descriptor number. kqueue reports

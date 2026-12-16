@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The motion contract end to end: tools/motion-replay.c's acceptance check
  * (synthetic corpus, sender filter, 2% lossy link, receiver; docs
  * protocol-v2-motion.md, "Acceptance"), and the conformance vectors in

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* openfsd migrate: data from every earlier release, using what those releases
  * actually wrote (tests/fixtures/legacy/). */
 #include <stdio.h>

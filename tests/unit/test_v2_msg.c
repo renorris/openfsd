@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 application messages: primitives, every catalog message against the
  * golden fixtures (tests/fixtures/v2/messages/), limits and malformed input. */
 #include <stdio.h>

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Online backup (sqlite3_backup_*), integrity checks and the health probe. */
 #include "db/backup.h"
 

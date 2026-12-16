@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* End-to-end FSD tests: a real server on loopback, driven by test clients
  * that speak the wire protocol. */
 #include <stdlib.h>

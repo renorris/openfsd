@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Client core internals shared by client.c and peer.c. Single thread. */
 #ifndef OPENFSD_CLIENT_INTERNAL_H
 #define OPENFSD_CLIENT_INTERNAL_H

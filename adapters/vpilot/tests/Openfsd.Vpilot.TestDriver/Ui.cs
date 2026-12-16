@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // TEST ONLY: vPilot's UI through UI Automation. WinForms exposes each control's Name as its
 // AutomationId (FullInterfaceForm, BtnConnect, TxtCommandLine, RtfMessages, ConnectForm,
 // AircraftForm, GridAircraft, ...).

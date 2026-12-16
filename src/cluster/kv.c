@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Replicated key-value state machine. See kv.h. */
 #include "cluster/kv.h"
 

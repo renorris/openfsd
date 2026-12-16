@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The SQLite storage backend (see store/store.h for the interface).
  *
  * One connection guarded by a mutex; every op is thread-safe. The database

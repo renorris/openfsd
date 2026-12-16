@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Online backups and integrity checks for the SQLite store (the
  * readiness probe is store_ping, for every backend). Every call may block: run them on worker threads or from the
  * command line, never on the event loop.

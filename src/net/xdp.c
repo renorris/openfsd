@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* AF_XDP fast path for UDP sockets (see udp.h, udp_xdp_attach).
  *
  * Built only with `make XDP=1` on Linux (OPENFSD_XDP, libxdp and libbpf);

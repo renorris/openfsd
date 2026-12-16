@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Fork-join socket writes: the calling thread hands a batch of sends to
  * helper threads, sends its share itself, and returns once every send in
  * the batch has finished. Nothing else runs on the helpers, and they touch

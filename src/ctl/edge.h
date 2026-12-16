@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* ctl edge internals: edge.c (control plane) and plane.c (data plane). */
 #ifndef OPENFSD_CTL_EDGE_H
 #define OPENFSD_CTL_EDGE_H

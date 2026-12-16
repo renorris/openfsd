@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* World store: entities, latest states, per-tier views and forwarding, the
  * spatial grid. Interest passes are in interest.c, snapshot records in
  * build.c. See world.h. */

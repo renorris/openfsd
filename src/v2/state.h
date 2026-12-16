@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 STATE and DEMAND datagram bodies, delta baselines and latest-state
  * reliability bookkeeping.
  *

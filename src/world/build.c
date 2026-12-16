@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Observer tables: entries, handles, LSR, and the STATE records of a
  * snapshot. See world.h. */
 #include <stdlib.h>

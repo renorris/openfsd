@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Multi-server roles (src/ctl) in one process on the simulated network
  * (sim.h): an all-in-one node (core + edge 1), more edges, a relay, and
  * v2 client cores. Positions and text between clients on different edges,

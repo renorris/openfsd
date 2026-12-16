@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 motion contract: canonical quantized motion state and the one normative
  * extrapolation function, model(now).
  *

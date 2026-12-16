@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 interop in all-in-one mode: how the v2 server (src/v2srv/) and the
  * plaintext FSD server see each other. Loop thread only.
  *

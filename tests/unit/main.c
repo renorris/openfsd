@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>

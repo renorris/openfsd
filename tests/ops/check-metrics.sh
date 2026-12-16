@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # Checks that every metric the alert rules and the Grafana dashboard use is
 # served by a running openfsd. Starts nothing itself.
 #

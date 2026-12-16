@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* A small v2 world on real sockets for the GUI client: the v2 server
  * (src/v2srv) on a UDP socket with an in-memory store, and simulated pilots
  * on the client core that fly circles, file flight plans and talk on

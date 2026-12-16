@@ -1,3 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Reese Norris
+-- SPDX-License-Identifier: MIT
+
 -- Wireshark dissector for the openfsd v2 protocol (encrypted UDP, port 6810).
 --
 -- Decodes, per docs/protocol-v2-transport.md, docs/protocol-v2.md and

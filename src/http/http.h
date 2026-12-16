@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* HTTP/1.1 server on the shared event loop.
  *
  * One request per connection at a time (keep-alive, no pipelined dispatch).

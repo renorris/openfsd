@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 """Generate src/crypto/blowfish_tables.h: Blowfish's initial P-array and
 S-boxes are the fractional hexadecimal digits of pi (Schneier, 1993).
 

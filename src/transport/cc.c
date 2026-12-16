@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Congestion control: a compact BBR (v1-style) model.
  *
  * The sender estimates the bottleneck bandwidth (windowed max of delivery

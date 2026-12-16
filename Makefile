@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # openfsd — single C99 binary.
 #
 #   make            build ./openfsd
@@ -120,7 +123,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene contract crash-test fuzz \
+.PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene hooks contract crash-test fuzz \
         client client-windows gui-demo \
         motion-replay motion-check motion-vectors dist ctl-check
 
@@ -427,6 +430,11 @@ hygiene:
 	    (echo "hygiene: binaries, databases, secrets, .research or private docs tracked" && false)
 	@! grep -nE '\b(strcpy|strcat|sprintf|vsprintf|gets|atoi|atol|strtok)\s*\(' $(LIB_SRC) src/main.c $(wildcard src/gui/*.c) || \
 	    (echo "hygiene: banned libc call (see AGENTS.md)" && false)
+	@sh tools/license-headers.sh --check
+
+# This repository's git hooks (.githooks/pre-commit: SPDX license headers on staged source files).
+hooks:
+	git config core.hooksPath .githooks
 
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe

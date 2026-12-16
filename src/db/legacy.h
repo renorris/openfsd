@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Read-only access to SQLite databases written by earlier openfsd releases:
  * the Go v1.0 betas, the unreleased Go dev line, and rqlite backups of it.
  * Rows are handed over raw; app/migrate.c validates and converts them.

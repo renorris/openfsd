@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Move data into a new database: from an earlier openfsd release, or
  * between this release's storage backends (SQLite <-> PostgreSQL).
  *

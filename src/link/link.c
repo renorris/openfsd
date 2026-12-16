@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* liblink's C ABI (see link.h) around the link core (core.h): sockets, the
  * event loop, the in-process inbox, the state directory. */
 #include "link/link.h"

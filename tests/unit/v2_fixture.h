@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Reader for the v2 golden fixtures (tests/fixtures/v2/, see gen.py there). */
 #ifndef OPENFSD_TEST_V2_FIXTURE_H
 #define OPENFSD_TEST_V2_FIXTURE_H

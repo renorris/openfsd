@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # Package the GUI client for a release (docs/client.md, "Install"). Run by
 # .github/workflows/release.yml (and macos.yml for macOS) after `make client`
 # (or `make client-windows`) built it with VERSION set:

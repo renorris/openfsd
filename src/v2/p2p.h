@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Peer-to-peer rules shared by the server and clients (docs/p2p.md):
  * which pairs may peer, the signed part of a peering ticket, and what a
  * STATE datagram between peers may contain.

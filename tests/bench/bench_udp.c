@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Packets per second through the v2 transport.
  *
  *   bench_udp mem [conns] [seconds]   two endpoints in memory: no sockets,

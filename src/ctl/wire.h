@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Control-plane and edge-to-edge wire format (network v2, phase 6).
  *
  * PURE: no I/O, no clocks, no globals. Every message between the roles of

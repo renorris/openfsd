@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* ctl: lifecycle, links (transport connections and in-process pairs),
  * event dispatch to the roles, small maps. */
 #include <stdlib.h>

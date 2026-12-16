@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Primitives in src/crypto/aead.h against published vectors: RFC 8439
  * (ChaCha20-Poly1305), RFC 7748 (X25519), RFC 8032 (Ed25519), RFC 7693
  * (BLAKE2b) and a Wycheproof subset (tests/fixtures/crypto/). */

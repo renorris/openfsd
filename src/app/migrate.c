@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Migration from earlier openfsd releases (see migrate.h). */
 #include "app/migrate.h"
 

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Server-vetted peer to peer: tickets (core), rendezvous and spot checks
  * (edge). See p2p.h and docs/p2p.md. Loop thread only, except the store
  * jobs (device keys, blocks), which find their session again by id. */

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The GUI client's operating-system helpers for its updates (updater.c):
  * child processes (curl, ditto, rm), the running binary's path, replacing
  * files, opening a web page. With backend_glfw.c, the client's only

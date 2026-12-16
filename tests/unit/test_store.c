@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The storage interface, run on every configured backend (see
  * store_env.h): SQLite always, PostgreSQL with PG=1 and OPENFSD_TEST_PG. */
 #include <stdio.h>

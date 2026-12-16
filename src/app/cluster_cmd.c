@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Cluster flags, node start-up and the `openfsd cluster` command: see
  * cluster_cmd.h. */
 #include "app/cluster_cmd.h"

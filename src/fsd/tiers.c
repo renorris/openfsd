@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Fast-position tiers: which distance tiers get each `^` line, and the
  * --fsd-tiers setting. See internal.h for the rule. */
 #include <math.h>

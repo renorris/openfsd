@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The FSD control API: the only FSD header the web layer includes.
  * Every call runs on the loop thread.
  */

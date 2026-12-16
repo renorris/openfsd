@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // OpenfsdVpilot.exe: starts vPilot with the openfsd adapter loaded, so vPilot joins an openfsd v2
 // network through liblink inside its own process. Nothing on disk is changed: vPilot runs from
 // its install directory in an AppDomain of this process, with its own .config, and its settings

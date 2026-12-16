@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # Multi-role drills with real processes on one Linux machine (docs/deployment.md,
 # "Measured"). A 3-node core group, two edges and a relay run in network
 # namespaces; build/roles-probe (three clients: a1, a2 on edge A, b1 on edge

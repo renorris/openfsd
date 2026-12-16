@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Write loop and verifier for storage failover drills (tests/store/failover.sh).
  *
  *   store-writer write  SPEC SCHEMA SECONDS THREADS ACKFILE

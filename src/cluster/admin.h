@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Client side of the cluster's admin commands (cnet.h CNET_ADM_*): one
  * transport connection to one member, with its own event loop, used by
  * `openfsd cluster ...` and the drill driver (tests/cluster/). Blocking;

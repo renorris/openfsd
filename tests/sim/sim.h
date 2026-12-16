@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Deterministic simulation of a Raft group.
  *
  * N nodes run in one process on a simulated network and clock driven by one

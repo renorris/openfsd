@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Wrappers over the vendored Monocypher 4.0.3. The only file that includes
  * its headers. Each wrapper adds what our API promises on top of Monocypher:
  * Noise's nonce layout, the all-zero X25519 check, a const Ed25519 seed,

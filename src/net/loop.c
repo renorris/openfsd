@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The parts of the event loop every backend shares. The loop itself is in
  * loop_epoll.c, loop_kqueue.c or loop_poll.c (see loop_impl.h). */
 #include "net/loop_impl.h"

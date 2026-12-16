@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The GUI client's screens (ui.h). Layout, in logical units:
  *
  *   +--------------------------------------+------------+

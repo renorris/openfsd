@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* VATSIM client authentication (challenge/response), see docs/vatsim-auth.md.
  *
  * Each client build embeds a shared key. The client sends an initial

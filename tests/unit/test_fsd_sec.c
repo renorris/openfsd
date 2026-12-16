@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* FSD abuse cases: each test drives a real server over loopback the way a
  * hostile client would, and checks the server's defence. */
 #include <stdlib.h>

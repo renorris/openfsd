@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 transport wire format. See packet.h and docs/protocol-v2-transport.md. */
 #include "v2/packet.h"
 

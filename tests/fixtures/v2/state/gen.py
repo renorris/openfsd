@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # Independent encoder for the v2 STATE / DEMAND golden bodies, written from
 # docs/protocol-v2-motion.md ("STATE body", "DEMAND body"), not from
 # src/v2/state.c. Writes bodies.tsv next to this file; --check compares

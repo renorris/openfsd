@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Peer to peer in the client core (docs/p2p.md): the device key, the user's
  * choice, tickets, simultaneous open on the own endpoint, per-peer sender
  * filters, receiving peers' states, the spot-check samples and the fallback

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Event loop on Linux epoll, level-triggered.
  *
  * Entries live in a table indexed by descriptor number. An event carries

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Health monitor: is the process alive, is it ready for traffic, is it
  * overloaded? Loop thread only, except the store probe's ping, which runs
  * on a worker.

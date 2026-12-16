@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Loopback FSD server and wire-level test clients, shared by the FSD test
  * suites (defined in test_fsd.c). */
 #ifndef OPENFSD_TEST_FSD_CLIENT_H

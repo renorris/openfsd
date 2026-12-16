@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # openfsd installer and management console.
 #
 # Install (Linux, as a user with sudo, or as root):

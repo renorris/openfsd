@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Durable Raft storage: the log, the hard state and the latest snapshot.
  *
  * Two files per node, named from a path prefix:

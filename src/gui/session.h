@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The GUI client's session: one v2 client core (src/client) on a UDP socket
  * and an event loop (src/net), feeding the view model (model.h), and the
  * actions the window offers (text, flight plan queries, label search, peer

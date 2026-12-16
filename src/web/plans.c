@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Prefiled flight plans: the plan fields of the API and the web form, to
  * and from the stored form (the $FP fields after the recipient). A plan is
  * checked with the rules a v2 FLIGHT_PLAN and an FSD $FP line have, by

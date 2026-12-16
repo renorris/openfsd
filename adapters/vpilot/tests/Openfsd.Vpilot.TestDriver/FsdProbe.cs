@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // TEST ONLY: a scripted FSD client, connected to `openfsd link` on the loopback address, so it
 // joins the same v2 network as the injected vPilot. Every line in and out is logged with its time.
 //

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The SQLite store's connection, shared by db.c and backup.c. */
 #ifndef OPENFSD_DB_INTERNAL_H
 #define OPENFSD_DB_INTERNAL_H

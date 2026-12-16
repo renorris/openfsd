@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Server roles (docs/deployment.md): the `--role` flags of `openfsd serve`
  * and the glue between main.c, the v2 server and the control plane
  * (src/ctl).

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* FSD server: public interface used by main.c, the web layer and tests. */
 #ifndef OPENFSD_FSD_SERVER_H
 #define OPENFSD_FSD_SERVER_H

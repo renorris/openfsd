@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The storage front end: picks a backend, checks arguments, and computes
  * the values that vary (clock, random epochs) so backend writes stay
  * deterministic. See store.h. */

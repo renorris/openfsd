@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* A cluster group node: thread, transport, Raft node, replicated store and
  * the group services. See group.h and docs/clustering.md. */
 #include "cluster/group.h"

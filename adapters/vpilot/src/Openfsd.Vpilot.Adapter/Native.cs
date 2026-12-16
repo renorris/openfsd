@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // P/Invoke declarations for liblink (src/link/link.h, OLINK_ABI 2). link.dll is the i686 build
 // (make liblink-windows → build/liblink-win32/link.dll); vPilot runs as a 32-bit process.
 using System;

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* release-sign: the GUI client's signed release manifests (src/gui/update.h).
  *
  *   release-sign keygen

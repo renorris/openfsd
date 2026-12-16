@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 transport: connections over UDP with Noise IK, AEAD per packet, a
  * reliable ordered message stream, unreliable datagrams with ack/loss
  * reporting, network time, migration, congestion control and failover.

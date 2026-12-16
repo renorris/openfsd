@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Role drill probe (tests/roles/drill.sh): three v2 clients, two on edge A
  * and one on edge B, in one process (one clock), measuring what a user
  * would see while the drill breaks things:

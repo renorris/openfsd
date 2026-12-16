@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* UDP sockets and the v2 transport over real sockets on 127.0.0.1, driven
  * by the event loop (whichever backend this build uses). */
 #include <stdlib.h>

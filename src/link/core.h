@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The link core: one FSD client on one side, one v2 session on the other.
  *
  * This is the engine behind the public C ABI (link.h), `openfsd link` and

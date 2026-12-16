@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* HTTP server tests against a real loopback socket, driven by the loop. */
 #include <stdlib.h>
 #include <string.h>

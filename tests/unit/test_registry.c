@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The range index against a brute-force reference.
  *
  * Random and hand-picked worlds (poles, the antimeridian, zero and huge

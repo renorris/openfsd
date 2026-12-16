@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // The launcher's window: the join link and the P2P choice before vPilot starts, then the
 // connection status while it runs. vPilot's own windows are untouched.
 using System;

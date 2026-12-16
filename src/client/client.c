@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The v2 client core. See client.h. */
 #include "client/client.h"
 #include "client/internal.h"

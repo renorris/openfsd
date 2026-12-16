@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The v2 client core: one v2 session on top of the transport (src/transport).
  *
  * What it does for its owner (a pilot client, the FSD link adapter, a

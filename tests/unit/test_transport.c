@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 transport on the simulated network (sim.h): handshake, reliability,
  * datagram reporting, replay and spoofing, amplification, migration,
  * congestion control, keepalive cost, network time, failover, limits. */

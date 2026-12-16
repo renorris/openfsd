@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Minimal threads: POSIX threads or Win32. Used by the worker pool and the
  * socket write pool (net/). Also the two durable-file calls that need the
  * platform (fsync and atomic replace), since platform code lives here. */

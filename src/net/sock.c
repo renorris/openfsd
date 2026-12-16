@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 #include "net/loop_impl.h"
 
 #if defined(__linux__) && !defined(_GNU_SOURCE)

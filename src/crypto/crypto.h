@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Hashes, MACs, encodings, randomness and bcrypt.
  *
  * Everything except crypto_random() is pure and deterministic. None of it

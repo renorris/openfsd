@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* A bounded front door to the worker pool. See gate.h. */
 #include "net/gate.h"
 

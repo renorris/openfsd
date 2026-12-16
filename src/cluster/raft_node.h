@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* A Raft node: the pure core (raft.h) driven against durable storage
  * (raft_store.h) and a replicated state machine.
  *

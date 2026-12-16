@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The GUI client's window on GLFW with OpenGL 1.1 fixed-function drawing
  * (any OpenGL 2.1 context: macOS's legacy profile, Mesa's llvmpipe, the
  * Windows GDI driver). The only file of the client with platform or GL

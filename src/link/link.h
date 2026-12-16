@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* liblink: an FSD client on one side, the openfsd v2 network on the other.
  *
  * The C ABI of `openfsd link` (docs/link.md). One olink serves one FSD

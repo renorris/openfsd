@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Operations: metrics text, worker stats, the health monitor, FSD login
  * shedding and drain, online backups and their schedule, sd_notify. */
 #include <stdio.h>

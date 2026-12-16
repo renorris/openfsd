@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Service manager integration, without libsystemd.
  *
  * POSIX: the sd_notify protocol. When $NOTIFY_SOCKET names a unix datagram

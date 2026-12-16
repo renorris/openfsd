@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* bcrypt (Provos & Mazières, 1999): EksBlowfish password hashing.
  *
  * Written from the published algorithm. Compatible with OpenBSD $2b$, the

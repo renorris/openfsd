@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 <#
 .SYNOPSIS
   Builds the openfsd vPilot adapter (Windows, .NET SDK 8 or later; no Visual Studio needed).

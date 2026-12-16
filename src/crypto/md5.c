@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* MD5, RFC 1321. Straightforward implementation; not used for anything
  * security-relevant beyond the VATSIM client-auth handshake it is defined by. */
 #include "crypto/crypto.h"

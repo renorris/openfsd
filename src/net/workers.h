@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Worker pool for blocking jobs (bcrypt, METAR HTTP, slow DB writes).
  *
  * job->run executes on a worker thread and must touch only the job's own

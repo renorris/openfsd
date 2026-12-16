@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The cluster layer: framing and peer lists (cnet), the replicated state
  * machine (rsm: apply, results, retries applied once, snapshots), and a
  * three-node group over loopback (group: elections, forwarded writes,

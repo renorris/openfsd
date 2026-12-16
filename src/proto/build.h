@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Builders for packets the server originates. Each appends one complete line
  * (with CRLF) to a buf. Variable text is sanitized: CR, LF and NUL are always
  * dropped, and ':' is dropped from every field except the trailing free-text

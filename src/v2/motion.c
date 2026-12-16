@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The v2 motion model: integer and fixed-point only (see motion.h and
  * docs/protocol-v2-motion.md, which this file implements step by step).
  *

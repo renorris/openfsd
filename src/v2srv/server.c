@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 server: lifecycle, the transport endpoint, sessions, login and
  * resume, closing, housekeeping. See v2srv.h. */
 #include <stdio.h>

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Multi-server roles (network v2, phase 6): the control plane between
  * edges and the core, the edge-to-edge data plane, and relays.
  *

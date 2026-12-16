@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Quarter-wave sine table for src/v2/motion.c (normative data).
  *
  * V2_SIN_Q30[i] = round(sin(i * pi / 2048) * 2^30) for i = 0 .. 1024: one

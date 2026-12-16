@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 """Contract test: run a real openfsd and validate its responses against docs/api/openapi.yaml.
 
 usage: python3 tests/contract/openapi_check.py ./openfsd      (needs: pip install jsonschema pyyaml)

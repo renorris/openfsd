@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Text forms of 32-byte public keys and v2 join links. Pure: no I/O, no
  * allocation, no globals.
  *

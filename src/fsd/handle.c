@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Packet handlers. Routing and permissions follow main's fsd/handler.go
  * unless a comment says otherwise. */
 #include <math.h>

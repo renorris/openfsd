@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Noise IK handshake: Noise_IK_25519_ChaChaPoly_BLAKE2b (Noise rev. 34).
  *
  *   <- s

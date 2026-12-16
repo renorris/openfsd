@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Minimal JSON: a bounded tokenizer for reading request bodies and JWT
  * claims, and helpers for writing escaped output into a buf.
  *

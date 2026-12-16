@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* A short run of the deterministic Raft simulation (tests/sim/). Long
  * sweeps: make sim SIM_SEEDS=N SIM_STEPS=M. */
 #include <stdio.h>

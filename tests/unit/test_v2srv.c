@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The v2 server (src/v2srv) with v2 client cores (src/client) on the
  * simulated network (sim.h): login, view and tiers, latest-state recovery
  * under loss, text by session id, duplicate labels, label search, flight

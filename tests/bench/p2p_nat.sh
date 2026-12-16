@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # Peer-to-peer NAT matrix (docs/p2p.md): two pilots behind emulated NATs,
 # each kind against each kind, with a v2 server on the "internet" between
 # them. Linux only, as root (network namespaces and nftables); everything

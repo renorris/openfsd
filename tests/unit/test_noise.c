@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Noise_IK_25519_ChaChaPoly_BLAKE2b (src/crypto/noise.c) against the
  * cacophony and snow vectors, plus tampering, misuse and limits. */
 #include <stdlib.h>

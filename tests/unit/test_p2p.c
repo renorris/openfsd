@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Server-vetted peer to peer (docs/p2p.md): ticket signing and every field
  * tampered, the pair rule, the peer STATE rule; then the v2 server and
  * client cores on the simulated network: the opt-in matrix with an

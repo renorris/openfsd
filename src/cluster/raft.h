@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Raft consensus core: a pure, deterministic state machine.
  *
  * No I/O, no clock reads, no threads, no globals. The caller feeds it

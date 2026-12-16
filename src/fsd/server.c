@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Connection lifecycle: accept, framing, login, auth handoff, output queues,
  * deferred close and timeouts. All on the loop thread. */
 #include <stdio.h>

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Cluster messages over the v2 transport: framing, the connection hello,
  * and the operator's peer list. Pure: no I/O, no clocks.
  *

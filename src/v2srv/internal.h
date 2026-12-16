@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 server internals shared by server.c, route.c, snap.c, bridge.c and
  * sector.c. Loop thread, except where snap.c says otherwise. */
 #ifndef OPENFSD_V2SRV_INTERNAL_H

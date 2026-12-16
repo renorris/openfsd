@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* JSON API v1. Request/response shapes match main's web/ handlers so existing
  * tools keep working; new endpoints are documented in docs/http-api.md.
  */

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Fork-join pool: the calling thread splits a range of tasks into chunks,
  * shares them with helper threads, runs chunks itself, and returns only once
  * every task has finished. Nothing else ever runs on the helpers.

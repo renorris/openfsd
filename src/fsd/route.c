@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Delivery primitives. Same audiences as main's broadcast* helpers. */
 #include "fsd/internal.h"
 

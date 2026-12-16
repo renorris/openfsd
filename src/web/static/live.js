@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 /* Overview: live tables and a traffic map, fed by /api/v1/live (SSE).
  *
  * Leaflet provides tiles and pan/zoom; every aircraft and controller is drawn

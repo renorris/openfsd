@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Growable byte buffer with a hard capacity limit.
  *
  * Every buffer has a `limit`: appends that would grow it past the limit fail

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* World store and interest management (src/world/): geometry and the grid,
  * tiers with hysteresis and closing-speed promotion, ATC scopes, demand
  * changes, per-tier forwarding, visible tables and handles, snapshot records

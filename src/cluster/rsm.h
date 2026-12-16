@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The replicated store's state machine: every durable write of a cluster
  * group, applied in log order to each full member's own SQLite database.
  *

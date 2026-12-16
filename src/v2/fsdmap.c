@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* FSD <-> v2 translation. See fsdmap.h and docs/protocol-v2.md ("FSD mapping").
  *
  * Reading a line tries the mappers listed for its type in order; the first

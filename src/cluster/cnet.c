@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Cluster message framing, hello and peer lists. See cnet.h. */
 #include "cluster/cnet.h"
 

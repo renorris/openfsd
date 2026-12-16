@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Control-plane wire format: see wire.h. */
 #include "ctl/wire.h"
 

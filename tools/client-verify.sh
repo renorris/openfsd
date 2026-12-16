@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # Check a packaged client's signed manifest against the public key compiled
 # into the client (src/gui/update_key.h) and the file it names, as an
 # installed client will: tools/client-verify.sh DIST PLATFORM.

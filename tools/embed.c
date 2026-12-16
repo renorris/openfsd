@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Build-time tool: turn static web files into a C header.
  *
  *   embed OUT.h NAME=path [NAME=path ...]

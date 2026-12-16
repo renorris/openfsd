@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* FSD wire format: framing, tokenizing, packet types, validation.
  *
  * PURE module: no I/O, no allocation, no globals. A parsed packet borrows

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Static assets, embedded at build time from src/web/static/ by tools/embed.c.
  *
  * Pages link them as /static/<name>?v=<content hash>. A request carrying the

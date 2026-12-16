@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* What a link keeps between runs, in its state directory:
  *
  *   device.key   the device key (Ed25519; app/keys.h format, 0600 on POSIX)

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Long-lived private keys on disk: the server's Noise static key (X25519)
  * and device identity keys (Ed25519). Generated on first use.
  *

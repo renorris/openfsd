@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Reader for SQLite databases from earlier openfsd releases (see legacy.h).
  *
  * The schemas differ by release, so the query is built from the columns the

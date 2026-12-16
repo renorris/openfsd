@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # Migration round trip through the CLI: SQLite -> PostgreSQL -> SQLite must
 # give back exactly the same rows, table for table.
 #

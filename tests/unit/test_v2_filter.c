@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 sender filter, demand and tiers, the server validator, the per-tier
  * forwarding decision, and the filter conformance traces in
  * tests/fixtures/v2/motion/filter.tsv (bit for bit). */

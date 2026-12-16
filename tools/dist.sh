@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # tools/dist.sh BIN VERSION OUT: the Linux server bundle (make dist).
 #
 # openfsd-linux-ARCH.tar.gz holds openfsd/{openfsd, install.sh, openfsd.service,

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Noise_IK_25519_ChaChaPoly_BLAKE2b, following the Noise specification
  * (revision 34) sections 5.1-5.3 and 7.5 literally: CipherState and
  * SymmetricState are folded into noise_handshake. */

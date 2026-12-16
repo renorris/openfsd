@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Interest pass: positions, the grid, demand per entity (nearest observer
  * and ATC scopes), visible tables per observer. See world.h, "Threading". */
 #include <stdlib.h>

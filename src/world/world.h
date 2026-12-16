@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* World store and interest management for the v2 server (network v2,
  * phase 4): the latest motion model of every aircraft and ATC position,
  * the model last forwarded to each distance tier, tiered interest (who sees

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Raft message and configuration encoding: fixed-width little-endian fields,
  * a version byte, strict bounds, no trailing bytes. Layout in
  * docs/clustering.md. */

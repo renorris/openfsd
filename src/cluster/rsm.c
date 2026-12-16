@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Replicated store state machine. See rsm.h and docs/clustering.md. */
 #include "cluster/rsm.h"
 

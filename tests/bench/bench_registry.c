@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Ranging and broadcast benchmark: `make bench`.
  *
  * Builds a synthetic network shaped like a real one (pilots bunched around

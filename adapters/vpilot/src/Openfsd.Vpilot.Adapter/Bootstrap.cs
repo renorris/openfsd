@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // Runs inside the AppDomain the launcher creates for vPilot (application base: vPilot's install
 // directory, configuration: vPilot.exe.config). Installs the hooks, then runs vPilot's own entry
 // point. Nothing is written to vPilot's directory.

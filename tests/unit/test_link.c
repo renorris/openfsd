@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The FSD link (src/link): aliases, motion derivation and synthesis, the
  * state file, the link core against the v2 server on the simulated network
  * (login, errors, device keys, duplicate labels, text to an alias, label

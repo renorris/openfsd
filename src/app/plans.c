@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Plaintext FSD flight plans in the store. See plans.h. */
 #include "app/plans.h"
 

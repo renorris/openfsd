@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* End-to-end load test over loopback TCP: `make build/loadtest`.
  *
  *   build/loadtest server  BASE_PORT NPORTS SECONDS

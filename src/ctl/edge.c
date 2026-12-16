@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* ctl edge: the link to the core (registration, lease, requests,
  * directory, subscriptions, edge list) and the hooks the v2 server calls.
  * The edge-to-edge data plane is in plane.c. A relay runs only the core

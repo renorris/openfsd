@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The GUI client's view model: everything the window shows, built from the
  * client core's events (src/client), with no window, GL or socket code.
  *

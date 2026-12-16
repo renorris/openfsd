@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Reading the v2 motion conformance vectors (the .tsv files in tests/fixtures/v2/motion/).
  *
  * Every line is tab-separated: a label, then decimal integers. A motion

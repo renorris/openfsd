@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Raft: wire format, storage, core rules, node layer, KV state machine and
  * the linearizability checker. The randomized simulation is in
  * test_raft_sim.c. */

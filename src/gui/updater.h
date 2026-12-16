@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The GUI client's updates (docs/client.md, "Updates"): look for a newer
  * release on GitHub, download this platform's build in the background,
  * check it against the release's signed manifest (update.h), and swap it

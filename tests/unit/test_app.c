@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* JSON, database, settings and auth. */
 #include <stdio.h>
 #include <stdlib.h>

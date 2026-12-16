@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Registry: who is online, and who is in range of whom.
  *
  * "In range" keeps main's rule: two clients see each other when their

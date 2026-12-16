@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // The hook targets in vPilot, found by shape. vPilot is obfuscated, so its member names are
 // meaningless and change between builds; each target is identified by its signature and by
 // what its body does (which framework methods it calls, which literals it loads). The launcher

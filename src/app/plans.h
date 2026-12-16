@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Plaintext FSD flight plans in the store (fsd_config.plans): the FSD
  * server's callbacks, over store_fp_* by account and callsign, with the
  * relink window (--flight-plan-relink). Worker threads. */

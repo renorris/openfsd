@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The synthetic network both benchmarks use: pilots bunched around hub
  * airports and strung along the routes between them. Deterministic. */
 #ifndef OPENFSD_BENCH_WORLD_H

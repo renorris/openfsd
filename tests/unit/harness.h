@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Minimal unit-test harness. No dependencies.
  *
  * A suite is a function `void suite_xxx(void)` listed in tests/unit/main.c.

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Callsign aliases for one FSD client (docs/link.md, "Callsign aliases").
  *
  * FSD names everyone by callsign and clients assume callsigns are unique;

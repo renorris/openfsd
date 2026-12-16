@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 transport codec: golden fixtures (tests/fixtures/v2/transport.tsv),
  * round trips, packet numbers and malformed input. */
 #include <stdio.h>

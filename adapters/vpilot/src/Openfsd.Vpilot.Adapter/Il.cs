@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
 // Small helpers for finding hook targets in an obfuscated assembly by shape: signatures, the
 // framework methods a body calls, the string literals it loads. Nothing here depends on the
 // obfuscated names, which change from build to build.

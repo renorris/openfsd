@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Public data: VATSIM-style status/servers files, the v3 datafeed, a live
  * snapshot (/api/v1/online) and the Server-Sent Events stream (/api/v1/live).
  */

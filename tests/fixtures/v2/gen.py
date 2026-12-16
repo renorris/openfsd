@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 """Generate the v2 message fixtures and the catalog section of docs/protocol-v2.md.
 
 This is an independent implementation of the v2 message encoding: it does not

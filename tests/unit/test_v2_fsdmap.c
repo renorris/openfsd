@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* FSD <-> v2 translation: the fixtures (both directions), every docs example
  * line, positions, resolver failures and malformed input. */
 #include <stdio.h>

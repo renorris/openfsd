@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Per-address connection counts and login token buckets. Loop thread only.
  *
  * Entries live while the address has connections or a partly drained login

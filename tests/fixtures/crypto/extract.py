@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 """Regenerate the fixtures in tests/fixtures/crypto/ from their sources.
 
 usage: python3 -I extract.py <vecdir> <outdir>

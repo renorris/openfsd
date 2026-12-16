@@ -14,7 +14,8 @@ make test       # unit tests
 make asan       # unit tests under AddressSanitizer + UBSan
 make windows    # mingw-w64 cross build → openfsd.exe
 make crash-test # SIGKILL mid-write, restart, check data and time to ready
-make hygiene    # no binaries or .research/ tracked
+make hygiene    # no binaries or .research/ tracked; every source file has its SPDX license header
+make hooks      # once per clone: the pre-commit hook adds those headers to staged files
 make ctl-check  # install.sh (openfsdctl) against this tree: lint, helpers, what it relies on
 make dist       # dist/openfsd-linux-ARCH.tar.gz, the bundle install.sh installs
 make sim SIM_SEEDS=N SIM_STEPS=M   # seeded Raft cluster simulation (long sweeps: not on a workstation)

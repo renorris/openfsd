@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The PostgreSQL-wire storage backend (make PG=1): PostgreSQL and
  * YugabyteDB through libpq, which brings TLS and SCRAM.
  *

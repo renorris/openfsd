@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The cluster flags shared by the server and `openfsd cluster`, starting a
  * node's group from them, and the `openfsd cluster` admin command.
  * See docs/clustering.md ("Operating a group").

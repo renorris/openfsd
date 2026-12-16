@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The client's updates, the pure half: which release to move to, and what
  * its signed manifest says. No I/O, clock or threads (updater.c runs the
  * checks and downloads; platform.c installs).

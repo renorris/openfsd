@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* One v2 connection after the handshake: packet protection, acknowledgments,
  * loss detection (RFC 9002 style), the reliable stream, datagrams, network
  * time, path validation, keepalive and close. */

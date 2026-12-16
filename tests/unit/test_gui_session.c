@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The GUI client's session (src/gui/session.c) against a real v2 server on
  * loopback (gui_world.c: the server and simulated pilots on the same
  * loop), with no window: login as an observer through the join link, the

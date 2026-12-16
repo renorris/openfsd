@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Reader for the v2 golden fixtures. Test code: plain stdio, static storage. */
 #include <stdio.h>
 #include <string.h>

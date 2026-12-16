@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Modern primitives for the v2 transport: ChaCha20-Poly1305, X25519,
  * Ed25519, BLAKE2b. Thin wrappers over the vendored Monocypher
  * (third_party/monocypher); nothing else in openfsd includes its headers.

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The replicated SQLite backend of store/backend.h: a cluster group's store.
  *
  * Writes become operation records (rsm.h) proposed through the group and

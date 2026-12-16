@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The few file-system operations backups need that standard C lacks
  * (POSIX or Win32). Blocking: call from workers or at startup.
  */

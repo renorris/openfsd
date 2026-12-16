@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Non-blocking UDP sockets for the v2 transport: IPv4 and IPv6 (dual-stack
  * when bound to "::"), batched receive and send (recvmmsg/sendmmsg on Linux,
  * one recvfrom/sendto per datagram elsewhere), optional SO_REUSEPORT.

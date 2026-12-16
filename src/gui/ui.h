@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The GUI client's screens, in Nuklear: the traffic map, the traffic list
  * with label search, the selected aircraft and its flight plan, chat, the
  * log, the status bar and the connect form. It reads the view model and

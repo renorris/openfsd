@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* SHA-256 (FIPS 180-4) and HMAC-SHA256 (RFC 2104). */
 #include "crypto/crypto.h"
 

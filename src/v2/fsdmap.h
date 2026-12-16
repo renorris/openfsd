@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Translation between FSD lines and v2 messages, in both directions.
  *
  * PURE module: no I/O, no mutable globals, no allocation. Used by the link

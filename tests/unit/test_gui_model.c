@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The GUI client's view model (src/gui/model.c), settings file
  * (src/gui/settings.c) and screenshot writer (src/gui/png.c): text
  * formatting, map projection round trips, pan and zoom, label placement,

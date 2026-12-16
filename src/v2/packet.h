@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 transport wire format: packet headers, packet numbers, varints, frames.
  *
  * Pure: no I/O, no globals, no allocation, no crypto. Parsers never read past

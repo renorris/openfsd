@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Which event-loop backend this build uses. Defines exactly one of
  * LOOP_EPOLL, LOOP_KQUEUE, LOOP_POLL; -DOPENFSD_LOOP_POLL forces the last.
  * Includes nothing, so a backend can set feature macros after it. */

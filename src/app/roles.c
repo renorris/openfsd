@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Server roles: flags, and the control plane wired into the server. See
  * roles.h and docs/deployment.md. */
 #include "app/roles.h"

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 server: demo traffic (cfg.demo_pilots, docs/v2-server.md).
  *
  * Simulated aircraft the server flies itself, so a network with nobody on

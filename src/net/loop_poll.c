@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Event loop on poll() / WSAPoll(): Windows, and any system without epoll
  * or kqueue. The kernel is handed every socket on every pass, so a pass
  * costs the sockets that are open; everything else here is O(1), through a

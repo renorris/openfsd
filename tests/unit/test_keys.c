@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Public key text, join links (src/crypto/keytext.c) and key files
  * (src/app/keys.c). */
 #include <stdio.h>

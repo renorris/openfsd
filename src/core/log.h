@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Leveled logging to stderr: `2026-12-11T16:42:00Z INFO  message`.
  *
  * Messages often carry client bytes (callsigns, client names, kick reasons),

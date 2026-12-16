@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Non-owning byte slices and strict number parsing.
  *
  * A slice points into memory owned by someone else (usually a received line).

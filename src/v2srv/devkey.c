@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 server: device keys (docs/protocol-v2.md, DEVICE_KEY_REGISTER and
  * LOGIN auth 3).
  *

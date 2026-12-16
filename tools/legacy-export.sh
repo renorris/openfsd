@@ -1,4 +1,7 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
 # Export an earlier openfsd release's data for `openfsd migrate`.
 #
 #   tools/legacy-export.sh postgres [psql options] DBNAME   > export.jsonl   # v1.0 betas on PostgreSQL

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* The GUI client's operating-system helpers (platform.h): POSIX and Win32. */
 /* realpath() is XSI: glibc hides it under plain _POSIX_C_SOURCE */
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(_XOPEN_SOURCE)

@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Single-threaded readiness event loop: epoll on Linux, kqueue on macOS and
  * the BSDs, poll()/WSAPoll() elsewhere (and anywhere with
  * -DOPENFSD_LOOP_POLL). Level-triggered on every backend: a socket that

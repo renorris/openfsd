@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Deterministic simulated network for transport tests.
  *
  * Nodes are tp_endpoints with an address and their own clock offset. Each

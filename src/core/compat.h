@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Compatibility levels: how servers of different releases run side by side
  * (docs/upgrades.md).
  *

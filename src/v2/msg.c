@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* v2 application messages: table-driven encode and decode.
  *
  * Every message is described by a const field table (catalog order). One

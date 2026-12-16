@@ -1,3 +1,6 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
 /* Peer-to-peer rules. See p2p.h and docs/p2p.md. */
 #include "v2/p2p.h"
 
