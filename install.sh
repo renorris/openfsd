@@ -1005,25 +1005,46 @@ resolve_host() { # the first IPv4 address of a name
 # release it can reach first, then goes on from there.
 # ----------------------------------------------------------------------------
 
+# Channels: stable takes releases (v2.1.0); beta also release candidates and
+# other pre-releases (v2.1.0-rc.1); dev also the development builds CI
+# publishes from every green dev branch build (v2.1.0-dev.42,
+# v2.1.0-rc.1.dev.43). A development build sorts above the release before it
+# and below the next release candidate or release.
+ch_valid() { case $1 in stable | beta | dev) return 0 ;; *) return 1 ;; esac; }
+ver_is_dev() { [[ $1 =~ [.-]dev\.[0-9]+$ ]]; }
+
 # rel_list [CHANNEL]: tag, published time and min_upgrade_from of each release
-# with a bundle for this machine, newest first. CHANNEL: stable (no
-# prereleases, the default) or beta.
-rel_json() { curl -fsSL -m 20 -H 'Accept: application/vnd.github+json' "$GH_API/releases?per_page=40"; }
+# on CHANNEL (default stable) with a bundle for this machine, in GitHub's
+# order (newest first by date, not by version: rel_pick and rel_newest sort).
+rel_json() { curl -fsSL -m 20 -H 'Accept: application/vnd.github+json' "$GH_API/releases?per_page=100"; }
 rel_list() {
     local ch=${1:-stable} asset="openfsd-linux-${ARCH}.tar.gz" json
     # one request per check: REL_JSON_CACHE holds the answer within a run
     if [ -n "${REL_JSON_CACHE:-}" ]; then json=$REL_JSON_CACHE; else json=$(rel_json) || return 1; fi
     printf '%s' "$json" | jq -r --arg a "$asset" --arg ch "$ch" '
-        .[] | select(.draft | not) | select($ch == "beta" or (.prerelease | not))
+        .[] | select(.draft | not)
+        | select((.prerelease | not) or $ch == "dev"
+                 or ($ch == "beta" and (.tag_name | test("[.-]dev\\.[0-9]+$") | not)))
         | select([.assets[].name] | index($a))
         | [.tag_name, .published_at, (.body // "" | capture("min_upgrade_from: *(?<m>v[0-9A-Za-z.+-]+)").m // "")] | @tsv'
 }
 
+# rel_newest [CHANNEL]: the highest version on CHANNEL, or nothing.
+rel_newest() {
+    local best='' tag _
+    while IFS=$'\t' read -r tag _; do
+        [ -n "$tag" ] || continue
+        if [ -z "$best" ] || ver_lt "$best" "$tag"; then best=$tag; fi
+    done < <(rel_list "${1:-stable}")
+    [ -n "$best" ] && printf '%s\n' "$best"
+}
+
 # rel_pick CURRENT [CHANNEL] [SOAK_HOURS]: the release to move to from CURRENT,
-# or nothing. Skips releases younger than SOAK_HOURS and versions marked bad
-# on this node; takes the newest one CURRENT may upgrade to directly.
+# or nothing. Skips releases younger than SOAK_HOURS, versions marked bad on
+# this node and ones CURRENT may not upgrade to directly (min_upgrade_from);
+# of the rest, the highest version.
 rel_pick() {
-    local cur=$1 ch=${2:-stable} soak=${3:-0} tag pub min t now_s bad
+    local cur=$1 ch=${2:-stable} soak=${3:-0} tag pub min t now_s bad best=''
     now_s=$(now)
     bad=$(conf_or BAD_VERSIONS "")
     while IFS=$'\t' read -r tag pub min; do
@@ -1033,10 +1054,10 @@ rel_pick() {
         t=$(date -d "$pub" +%s 2>/dev/null || echo 0)
         [ $((now_s - t)) -lt $((soak * 3600)) ] && continue
         if [ -n "$min" ] && ver_is_release "$cur" && ver_lt "$cur" "$min"; then continue; fi
-        printf '%s\n' "$tag"
-        return 0
+        if [ -z "$best" ] || ver_lt "$best" "$tag"; then best=$tag; fi
     done < <(rel_list "$ch")
-    return 1
+    [ -n "$best" ] || return 1
+    printf '%s\n' "$best"
 }
 
 # rel_fetch TAG ARCH DIR: download and check a bundle; prints its path.
@@ -2764,7 +2785,7 @@ openfsdctl: install and manage openfsd servers (docs/install.md)
 
   openfsdctl                     the console (or the installer on a new machine)
   openfsdctl install [--yes] [--name N] [--host H] [--domain D] [--server-name S]
-                     [--legacy-fsd] [--demo N] [--version V | --bundle F | --source DIR|REF]
+                     [--legacy-fsd] [--demo N] [--channel C] [--version V | --bundle F | --source DIR|REF]
                      [--migrate DB] [--no-start] [--no-firewall] [--no-auto-update]
   openfsdctl setup               run the setup questions again
   openfsdctl status | facts | health | version | link | key
@@ -2772,7 +2793,7 @@ openfsdctl: install and manage openfsd servers (docs/install.md)
   openfsdctl start | stop | restart | logs [-f] [-n N]
   openfsdctl backup [FILE] | backups | restore FILE
   openfsdctl update [--version V | --bundle F] | rollback | auto-update
-  openfsdctl auto-update-config [on|off] [--channel stable|beta] [--window HH-HH] [--soak H] [--stagger MIN]
+  openfsdctl auto-update-config [on|off] [--channel stable|beta|dev] [--window HH-HH] [--soak H] [--stagger MIN]
   openfsdctl firewall | migrate-legacy [DB] | bundle [FILE] | uninstall [--purge]
   openfsdctl cluster ARGS        openfsd cluster ARGS with this node's settings
   openfsdctl fleet list | status | sync | push
@@ -3006,6 +3027,7 @@ sa_settings() {
     as_root_kv set "$CONF" HTTPS "$W_HTTPS"
     as_root_kv set "$CONF" DOMAIN "$W_DOMAIN"
     as_root_kv set "$CONF" AUTO_UPDATE "$([ "$W_AUTOUPD" = 1 ] && echo on || echo off)"
+    [ -z "${I_CHANNEL:-}" ] || as_root_kv set "$CONF" CHANNEL "$I_CHANNEL"
     [ -f "$ETC/node-name" ] || hostname -s | as_root tee "$ETC/node-name" >/dev/null
     return 0
 }
@@ -3626,7 +3648,7 @@ scr_updates() {
         menu_reset
         menu_add check "Check for a new release"
         menu_add auto "Automatic updates: $(conf_or AUTO_UPDATE on)" "Checked hourly; a release is installed $(conf_or SOAK_HOURS 24) h after it is published$([ "$(conf_or WINDOW any)" != any ] && echo ", between $(conf_or WINDOW any) h"). Servers of a network take turns $(conf_or STAGGER_MIN 30) min apart."
-        menu_add channel "Channel: $(conf_or CHANNEL stable)" "stable: releases only. beta: also pre-releases."
+        menu_add channel "Channel: $(conf_or CHANNEL stable)" "stable: releases only. beta: also release candidates. dev: also every development build."
         menu_add window "Update window: $(conf_or WINDOW any)" "Hours (local time) when automatic updates may run, such as 02-05."
         menu_add soak "Wait after a release: $(conf_or SOAK_HOURS 24) h" "Let a release prove itself elsewhere first."
         [ -x "$SHARE/openfsd.prev" ] && menu_add rollback "Roll back to $(cat "$SHARE/openfsd.prev.version" 2>/dev/null)" "The version that ran before the last update."
@@ -3645,7 +3667,7 @@ scr_updates() {
             fi
             ;;
         auto) as_root_kv set "$CONF" AUTO_UPDATE "$([ "$(conf_or AUTO_UPDATE on)" = on ] && echo off || echo on)"; cmd_auto_update_units ;;
-        channel) menu_reset; menu_add stable stable; menu_add beta beta; ui_menu "Channel" "" "$(conf_or CHANNEL stable)" && as_root_kv set "$CONF" CHANNEL "$REPLY_KEY" ;;
+        channel) menu_reset; menu_add stable stable; menu_add beta beta; menu_add dev dev; ui_menu "Channel" "" "$(conf_or CHANNEL stable)" && as_root_kv set "$CONF" CHANNEL "$REPLY_KEY" ;;
         window) ui_input "Update window" "HH-HH in local time, or any." "$(conf_or WINDOW any)" && as_root_kv set "$CONF" WINDOW "$REPLY" ;;
         soak) ui_input "Wait after a release (hours)" "" "$(conf_or SOAK_HOURS 24)" && as_root_kv set "$CONF" SOAK_HOURS "$REPLY" ;;
         rollback) ui_confirm "Roll back?" "To $(cat "$SHARE/openfsd.prev.version" 2>/dev/null)." no "Roll back" "Cancel" && scr_apply "Roll back" rollback_binary ;;
@@ -3752,9 +3774,17 @@ ins_get_bundle() { # writes the bundle's path to $RUN/bundle
         as_root install -d -m 0755 "$CACHE"
         local tag=${I_VERSION:-}
         if [ -z "$tag" ]; then
-            tag=$(rel_list stable | head -n1 | cut -f1)
-            [ -n "$tag" ] || tag=$(rel_list beta | head -n1 | cut -f1)
-            [ -n "$tag" ] || { log "no openfsd release for linux-$ARCH yet"; tag=none; }
+            # the newest on this server's channel; before the first release,
+            # the newest pre-release, then the newest development build
+            tag=$(rel_newest "${I_CHANNEL:-$(conf_or CHANNEL stable)}")
+            [ -n "$tag" ] || tag=$(rel_newest beta)
+            [ -n "$tag" ] || tag=$(rel_newest dev)
+            if [ -z "$tag" ]; then
+                log "no openfsd release for linux-$ARCH yet"
+                tag=none
+            elif ver_is_dev "$tag" && [ "${I_CHANNEL:-$(conf_or CHANNEL stable)}" != dev ]; then
+                log "no openfsd release yet: installing the development build $tag (it moves to the first release on its channel)"
+            fi
         fi
         [ "$tag" = none ] || b=$(as_root bash -c "$(declare -f rel_fetch fetch sha256_of have log); REPO=$REPO GH_DL=$GH_DL LOGF=$LOGF; rel_fetch $tag $ARCH $CACHE/$tag") || b=''
         if [ -z "$b" ]; then
@@ -3777,7 +3807,7 @@ ins_name() {
 
 cmd_install() {
     local nostart=0 noconsole=0
-    I_BUNDLE='' I_SOURCE='' I_VERSION='' I_NAME='' I_ALLOW_SOURCE=0
+    I_BUNDLE='' I_SOURCE='' I_VERSION='' I_NAME='' I_ALLOW_SOURCE=0 I_CHANNEL=''
     W_FIREWALL=1 W_AUTOUPD=1
     while [ $# -gt 0 ]; do
         case $1 in
@@ -3786,6 +3816,11 @@ cmd_install() {
         --source) I_SOURCE=$2; shift ;;
         --from-source) I_SOURCE=$REF ;;
         --version) I_VERSION=$2; shift ;;
+        --channel)
+            ch_valid "${2:-}" || die "--channel takes stable, beta or dev"
+            I_CHANNEL=$2
+            shift
+            ;;
         --name) I_NAME=$2; shift ;;
         --host) W_HOST=$2; shift ;;
         --domain) W_DOMAIN=$2 W_HOST=$2 W_HTTPS=caddy; shift ;;
@@ -3921,7 +3956,11 @@ cmd_auto_update_config() {
     while [ $# -gt 0 ]; do
         case $1 in
         on | off) as_root_kv set "$CONF" AUTO_UPDATE "$1" ;;
-        --channel) as_root_kv set "$CONF" CHANNEL "$2"; shift ;;
+        --channel)
+            ch_valid "${2:-}" || die "--channel takes stable, beta or dev"
+            as_root_kv set "$CONF" CHANNEL "$2"
+            shift
+            ;;
         --window) as_root_kv set "$CONF" WINDOW "$2"; shift ;;
         --soak) as_root_kv set "$CONF" SOAK_HOURS "$2"; shift ;;
         --stagger) as_root_kv set "$CONF" STAGGER_MIN "$2"; shift ;;

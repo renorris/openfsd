@@ -50,6 +50,7 @@ Run again on a machine that has openfsd, it offers the console, an update or the
 | `--demo N` | N demo aircraft fly around Dublin |
 | `--migrate DB` | bring over the users and settings of an older openfsd's database file |
 | `--version V` | install release V instead of the newest |
+| `--channel C` | `stable` (the default), `beta` or `dev`: which releases it installs and updates to (below) |
 | `--bundle FILE` | install from a bundle file (`make dist`) |
 | `--source DIR\|REF` | build from a source tree or a git ref of the repository |
 | `--name NAME` | this server's name in a network of servers (default: the host name) |
@@ -237,8 +238,20 @@ coming back restores the majority the others' restarts need). The next server wa
 last one has been healthy for a while.
 
 Settings in `/etc/openfsd/openfsdctl.conf` (`openfsdctl auto-update-config`, or **Updates** in
-the console): `AUTO_UPDATE` (`on`/`off`), `CHANNEL` (`stable`, or `beta` for pre-releases too),
-`WINDOW`, `SOAK_HOURS`, `STAGGER_MIN`. With automatic updates off the hourly check still runs, so
+the console): `AUTO_UPDATE` (`on`/`off`), `CHANNEL`, `WINDOW`, `SOAK_HOURS`, `STAGGER_MIN`.
+The channel says which releases a server takes:
+
+| Channel | Takes |
+|---|---|
+| `stable` (default) | releases (`v2.1.0`) |
+| `beta` | also release candidates and other pre-releases (`v2.1.0-rc.1`) |
+| `dev` | also development builds, one for every green build of the dev branch (`v2.1.0-dev.42`) |
+
+A server takes the highest version its channel offers. A development build sorts above the
+release before it and below the next release candidate or release, so a server on `dev` moves on
+to the next release like any other. Before the first release of a version line, the installer
+takes the newest pre-release or development build there is (and says so); the server stays on
+its channel and moves to the first release on it. With automatic updates off the hourly check still runs, so
 administrators still hear about new releases.
 
 What clients see: a v2 client whose server restarts fails over to another server of the network
@@ -248,13 +261,19 @@ the longest pause in deliveries 3 to 5 s per restarted server. Classic FSD clien
 
 ## Releases
 
-A tag `v*` runs `.github/workflows/release.yml`: it builds static Linux bundles for x86_64 and
-aarch64 (musl, in Alpine) and the Windows server, runs the tests, and publishes a GitHub release
-with the bundles, `install.sh` (stamped with the version), `SHA256SUMS` and `release.json`. Tags
-with a hyphen (`v2.1.0-rc.1`) are pre-releases, taken only by servers on the `beta` channel.
+`.github/workflows/release.yml` builds static Linux bundles for x86_64 and aarch64 (musl, in
+Alpine) and the Windows server, runs the tests, and publishes a GitHub release with the bundles,
+`install.sh` (stamped with the version), `SHA256SUMS` and `release.json`. It runs for:
+
+- **Development builds**: every push to `dev` whose CI passes. The version comes from
+  `tools/dev-version.sh`: the next patch after the newest release (`v2.0.0` → `v2.0.1-dev.N`),
+  or after a release candidate (`v2.1.0-rc.1` → `v2.1.0-rc.1.dev.N`), `N` being CI's run number.
+  They are pre-releases on the `dev` channel; the newest 20 are kept.
+- **Release candidates and releases**: a tag on `main`, made by hand. A tag with a hyphen
+  (`v2.1.0-rc.1`) is a pre-release on the `beta` channel; one without (`v2.1.0`) is a release.
 
 ```sh
-git tag -s v2.1.0 && git push origin v2.1.0
+git tag -s v2.1.0-rc.1 main && git push origin v2.1.0-rc.1
 ```
 
 The bundle (`make dist`) holds `openfsd`, `install.sh`, `openfsd.service`, `legacy-export.sh`,

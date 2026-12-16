@@ -50,7 +50,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` and `v2srv/` internals (use `fsd/control.h` and `v2srv/v2srv.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
 | `install.sh` | the installer and **openfsdctl** (`docs/install.md`): one bash script that installs the server, asks the setup questions, and manages it and every other server of the network over SSH (console, settings, updates and rolling updates, backups, adding and removing servers). Functions only; `main "$@"` is the last line | bash 4+, curl, jq, ssh, systemd |
-| `tools/` | build-time host tools (`embed.c`), `dist.sh` (`make dist`: the Linux bundle `install.sh` installs), `legacy-export.sh` for `openfsd migrate`, `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract) | libc only; `motion-replay.c` also `core/` and `v2/` |
+| `tools/` | build-time host tools (`embed.c`), `dist.sh` (`make dist`: the Linux bundle `install.sh` installs), `dev-version.sh` (a development build's version), `legacy-export.sh` for `openfsd migrate`, `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract) | libc only; `motion-replay.c` also `core/` and `v2/` |
 | `tools/wireshark/` | `openfsd.lua`, a Wireshark dissector for v2 that decrypts with an `OPENFSD_KEYLOG` key log; its message catalog is generated from `tests/fixtures/v2/gen.py` by `gen_catalog.py` (run it after a catalog change; `--check` must pass) | Lua (Wireshark 4.6+), python3 |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `third_party/monocypher/` | vendored Monocypher 4.0.3 + its Ed25519 option (see its README); own flags, no `-Werror` | — |
@@ -159,9 +159,11 @@ change to `install.sh` too, in the same commit, and `make ctl-check` must pass. 
 setting goes into its catalog (`catalog()`, with a type and help, or group `-` when the Network
 screens own it). Bump `CTL_PROTO` when a node command or its output changes incompatibly.
 
-Releases: keep a rolling update working (servers of the previous release run beside the new
-one; clients never have to update with the servers). A change that cannot sets
-`min_upgrade_from` in `deploy/release.conf` and says how to update in the release notes.
+Releases: every green CI build of `dev` publishes a development build (`v2.1.0-dev.N`, the `dev`
+update channel). Release candidates (`v2.1.0-rc.1`) and releases (`v2.1.0`) are tags on `main`,
+made only when the owner asks for one. Keep a rolling update working (servers of the previous
+release run beside the new one; clients never have to update with the servers). A change that
+cannot sets `min_upgrade_from` in `deploy/release.conf` and says how to update in the release notes.
 
 - `docs/api/openapi.yaml` is the contract. Change it in the same commit as the handler, and keep
   `make contract` (validates a running binary's responses against it) passing.

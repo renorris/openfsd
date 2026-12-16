@@ -92,3 +92,15 @@ jobs:
           msystem: MINGW64
           install: make git mingw-w64-x86_64-gcc
       - run: make CC=gcc LDLIBS="-lws2_32 -lbcrypt" test
+
+  # Every green build of dev is published as a development build (a
+  # pre-release on the dev channel: release.yml). Release candidates and
+  # releases are tags on main, made by hand.
+  prerelease:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    needs: [linux, ctl-check, api-contract, macos, windows-cross, windows-native]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      dev: true
