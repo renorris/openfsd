@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/compat.h"
 #include "core/log.h"
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
@@ -504,9 +505,10 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
     uint16_t id = (uint16_t)cr_u16(r);
     uint64_t inc = cr_u64(r);
     unsigned flags = cr_u8(r);
-    char region[CTL_REGION_MAX + 1], host[128];
+    char region[CTL_REGION_MAX + 1], host[128], version[48];
     uint16_t port;
     uint32_t maxs;
+    int compat;
     core_edge *e;
     buf *b = &k->c->mb;
     size_t i;
@@ -517,6 +519,21 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
     if (r->err || id == 0 || id != l->hello.id) {
         link_close(l, "bad registration");
         return;
+    }
+    /* Its release, if it says (an edge before levels does not: level 1). */
+    compat = 1;
+    version[0] = '\0';
+    if (r->pos < r->n) {
+        compat = (int)cr_u16(r);
+        (void)cr_u16(r); /* compat_min */
+        cr_str(r, version, sizeof version);
+        if (r->err) {
+            link_close(l, "bad registration");
+            return;
+        }
+        for (i = 0; version[i]; i++)
+            if (version[i] < 0x21 || version[i] > 0x7e)
+                version[i] = '?'; /* it goes into the log */
     }
     if (!k->leader && l->kind != LK_LOCAL) {
         /* Remote edges register with the group's leader. This node's own
@@ -581,8 +598,13 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
     if (e->role == CTL_ROLE_EDGE && e->cells == NULL)
         e->cells = calloc(CTL_CELLS / 8u, 1);
     l->user = e;
-    log_info("ctl: %s %u registered (%s%s%s:%u)", e->role == CTL_ROLE_RELAY ? "relay" : "edge", (unsigned)id,
-             region[0] ? region : "", region[0] ? " " : "", host, (unsigned)port);
+    log_info("ctl: %s %u registered (%s%s%s:%u, %s, level %d)", e->role == CTL_ROLE_RELAY ? "relay" : "edge",
+             (unsigned)id, region[0] ? region : "", region[0] ? " " : "", host, (unsigned)port,
+             version[0] ? version : "a release before v2.0", compat);
+    if (compat < OPENFSD_COMPAT_MIN)
+        log_warn("ctl: %s %u runs compatibility level %d; this server supports %d to %d: update it",
+                 e->role == CTL_ROLE_RELAY ? "relay" : "edge", (unsigned)id, compat, OPENFSD_COMPAT_MIN,
+                 OPENFSD_COMPAT);
     k->dir_serial++;
     k->dir_dirty = 1;
     k->el_serial++;

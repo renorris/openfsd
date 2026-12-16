@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/compat.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
@@ -45,6 +46,10 @@ static void send_register(ctl_edge *e)
     cw_str(b, e->c->public_host);
     cw_u16(b, e->c->cfg.public_port);
     cw_u32(b, e->v ? (uint32_t)v2srv_cfg(e->v)->max_sessions : 0u);
+    /* appended: its release (a core before them ignores them) */
+    cw_u16(b, OPENFSD_COMPAT);
+    cw_u16(b, OPENFSD_COMPAT_MIN);
+    cw_str(b, OPENFSD_VERSION);
     (void)link_send_buf(e->core, b);
 }
 

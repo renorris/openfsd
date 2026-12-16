@@ -17,4 +17,9 @@
 /* o->spec is the file path (":memory:" works). NULL on failure (logged). */
 store *sqlite_store_open(const store_options *o);
 
+/* The schema version that goes with a compatibility level (core/compat.h):
+ * the schema a replicated group's databases have while the group runs at
+ * that level. -1 for a level this binary does not know. */
+int db_schema_for_level(int level);
+
 #endif

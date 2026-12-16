@@ -81,7 +81,9 @@ enum {
     RSM_KEY_ADD,         /* i64 created (unix s), 32 bytes key: id = newest + 1 */
     RSM_MEMBER_REPLACE,  /* u64 dead, u64 spare: the spare takes the dead member's vote (a witness's
                             becomes a full vote); a dead voter becomes a spare, a dead witness leaves */
-    RSM_NOP              /* nothing (tests, barriers through the log) */
+    RSM_NOP,             /* nothing (tests, barriers through the log) */
+    RSM_LEVEL_SET        /* u32 level: the group's compatibility level rises (core/compat.h); members
+                            migrate their schema to the level's. Proposed by the leader only. */
 };
 
 /* Roles in the directory. A spare is a learner the leader promotes when a
@@ -117,6 +119,19 @@ void rsm_close(rsm *m);
 
 /* raft_sm for raft_node_open; its ctx is the rsm. */
 extern const raft_sm rsm_sm;
+
+/* This member's compatibility levels (core/compat.h; tests run members of
+ * other levels). Before the first apply. */
+void rsm_set_compat(rsm *m, int compat, int compat_min);
+/* The group's compatibility level: 1 until the log or a snapshot says more. */
+int rsm_level(rsm *m);
+/* The level that may propose op (a store or meta op code); 0 for an op this
+ * binary does not know. A write is proposed only at that level or above. */
+int rsm_op_level(int op);
+/* 1 once this member met a record or snapshot it cannot apply (a newer
+ * release's, or a level outside its range): it applies nothing more and
+ * the group stops the node. why[] says what to do. */
+int rsm_halted(rsm *m, char *why, size_t cap);
 
 /* The local SQLite store: reads only (writes go through the log). */
 store *rsm_local(rsm *m);

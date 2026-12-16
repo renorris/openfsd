@@ -55,6 +55,11 @@ struct v2s_sess {
     uint8_t devkey_regs;    /* DEVICE_KEY_REGISTER messages this session sent (capped) */
     char real_name[65];
     char client_name[33];
+    /* From CLIENT_INFO (0 if it sent none): what the client supports. A
+     * feature older clients lack is offered only to clients whose caps say
+     * they have it (docs/upgrades.md). */
+    uint32_t client_proto;
+    uint64_t client_caps;
     char aircraft[17];
     /* ATC */
     uint8_t facility;

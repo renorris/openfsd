@@ -863,6 +863,8 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
                                                                             : sizeof s->client_name - 1u;
             memcpy(s->client_name, m.u.client_info.name.p, k);
             s->client_name[k] = '\0';
+            s->client_proto = m.u.client_info.version;
+            s->client_caps = m.u.client_info.caps;
             return;
         }
         if (m.type == V2_MSG_LOGIN) {

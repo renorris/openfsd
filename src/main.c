@@ -12,6 +12,7 @@
 #include "app/migrate.h"
 #include "app/plans.h"
 #include "app/settings.h"
+#include "core/compat.h"
 #include "core/log.h"
 #include "db/backup.h"
 #include "store/store.h"
@@ -151,6 +152,8 @@ static void usage(FILE *out)
           "  --service          Windows only: run under the Service Control Manager (see\n"
           "                     docs/operations.md)\n"
           "  --version, --help\n"
+          "  --compat           print the highest and lowest compatibility level this release\n"
+          "                     runs at (docs/upgrades.md)\n"
           "\n"
           "       openfsd migrate [--dry-run] [--password fsd|web] --db TARGET SOURCE\n"
           "  Copy data into a new, empty database. TARGET is a SQLite file that must not\n"
@@ -725,6 +728,10 @@ static int server_main(int argc, char **argv)
         const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
         if (strcmp(arg, "--version") == 0) {
             puts("openfsd " OPENFSD_VERSION);
+            return 0;
+        } else if (strcmp(arg, "--compat") == 0) {
+            /* the highest and lowest compatibility level (core/compat.h); openfsdctl reads it */
+            printf("%d %d\n", OPENFSD_COMPAT, OPENFSD_COMPAT_MIN);
             return 0;
         } else if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
             usage(stdout);

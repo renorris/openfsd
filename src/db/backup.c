@@ -288,7 +288,39 @@ int db_image(store *s, buf *out)
     return out->err ? -1 : 0;
 }
 
-int db_replace(store *s, const void *image, size_t n)
+int db_image_info(const void *image, size_t n, int *schema, int *level)
+{
+    const unsigned char *p = image;
+    if (p == NULL || n < 100 || memcmp(p, "SQLite format 3", 16) != 0)
+        return -1;
+    *schema = (int)((uint32_t)p[60] << 24 | (uint32_t)p[61] << 16 | (uint32_t)p[62] << 8 | p[63]);
+    *level = (int)((uint32_t)p[68] << 24 | (uint32_t)p[69] << 16 | (uint32_t)p[70] << 8 | p[71]);
+    return *schema < 0 || *level < 0 ? -1 : 0;
+}
+
+int db_set_level(store *s, int schema, int level)
+{
+    db *d = as_sqlite(s);
+    buf q;
+    int rc;
+    if (d == NULL || schema < 1 || schema > DB_SCHEMA_VERSION || level < 1)
+        return -1;
+    buf_init(&q, 64);
+    buf_puts(&q, "PRAGMA application_id = ");
+    buf_put_i64(&q, level);
+    buf_putc(&q, '\0');
+    mutex_lock(&d->mu);
+    if (schema > d->target)
+        d->target = schema;
+    rc = q.err || db_migrate(d) != 0 || sqlite3_exec(d->h, q.p, NULL, NULL, NULL) != SQLITE_OK ? -1 : 0;
+    mutex_unlock(&d->mu);
+    buf_free(&q);
+    if (rc != 0)
+        log_error("db: moving the replica to schema %d (level %d) failed", schema, level);
+    return rc;
+}
+
+int db_replace(store *s, const void *image, size_t n, int schema)
 {
     db *d = as_sqlite(s);
     sqlite3 *mem = NULL;
@@ -330,8 +362,10 @@ int db_replace(store *s, const void *image, size_t n)
     }
     if (rc != 0)
         log_error("db: restoring a snapshot image failed: %s", sqlite3_errmsg(d->h));
-    /* An image taken by an older binary: bring its schema up to date, the
-     * same way on every member (migrations are deterministic). */
+    /* An image of an older schema: bring it up to the group's, the same way
+     * on every member (migrations are deterministic). */
+    if (schema > 0 && schema <= DB_SCHEMA_VERSION)
+        d->target = schema;
     if (rc == 0 && db_migrate(d) != 0) {
         log_error("db: migrating a restored snapshot image failed");
         rc = -1;

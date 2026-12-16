@@ -30,6 +30,8 @@
 #include "store/backend.h"
 
 #define PG_SCHEMA_VERSION 4
+/* pg_advisory_xact_lock key every openfsd server takes to migrate ("ofsd") */
+#define PG_MIGRATE_LOCK 0x6f667364
 #define MAX_ATTEMPTS 12
 #define MAX_PARAMS 16
 
@@ -685,10 +687,11 @@ static int schema_version(op *o, int *v)
     return 0;
 }
 
-static int migrate(pgs *p, const char *schema)
+/* Create and migrate the schema; o is an attempt's connection. -1 on
+ * failure (o->fail says whether to try again). */
+static int migrate_steps(op *o, pgs *p, const char *schema)
 {
     int v = 0, ex;
-    OP_BEGIN(&p->base, 0)
     if (schema && !p->readonly) {
         /* the name was checked: [a-z0-9_] only */
         buf sql;
@@ -697,55 +700,82 @@ static int migrate(pgs *p, const char *schema)
         buf_puts(&sql, "CREATE SCHEMA IF NOT EXISTS ");
         buf_puts(&sql, schema);
         buf_putc(&sql, '\0');
-        bad = sql.err || simple(&o, sql.p) != 0;
+        bad = sql.err || simple(o, sql.p) != 0;
         buf_free(&sql);
         if (bad)
-            continue;
+            return -1;
     }
-    ex = rel_exists(&o, "store_schema");
+    ex = rel_exists(o, "store_schema");
     if (ex < 0)
-        continue;
+        return -1;
     if (!ex) {
-        int legacy = rel_exists(&o, "users");
+        int legacy = rel_exists(o, "users");
         if (legacy != 0) {
             if (legacy > 0)
                 log_error("store: postgres: this database holds tables from an earlier openfsd release; export "
                           "it with tools/legacy-export.sh and import that with \"openfsd migrate\" into a new "
                           "database");
-            continue;
+            return -1;
         }
         if (p->readonly) {
             log_error("store: postgres: no openfsd data in this database");
-            continue;
+            return -1;
         }
-        if (simple(&o, "CREATE TABLE IF NOT EXISTS store_schema (id INTEGER PRIMARY KEY CHECK (id = 1), "
-                       "version INTEGER NOT NULL)") != 0 ||
-            simple(&o, "INSERT INTO store_schema (id, version) VALUES (1, 0) ON CONFLICT (id) DO NOTHING") != 0)
-            continue;
+        if (simple(o, "CREATE TABLE IF NOT EXISTS store_schema (id INTEGER PRIMARY KEY CHECK (id = 1), "
+                      "version INTEGER NOT NULL)") != 0 ||
+            simple(o, "INSERT INTO store_schema (id, version) VALUES (1, 0) ON CONFLICT (id) DO NOTHING") != 0)
+            return -1;
     }
-    if (schema_version(&o, &v) != 0)
-        continue;
+    if (schema_version(o, &v) != 0)
+        return -1;
     if (v > PG_SCHEMA_VERSION) {
         log_error("store: postgres: schema version %d is newer than this binary (%d)", v, PG_SCHEMA_VERSION);
-        o.fail = F_OTHER; /* not worth retrying */
-        continue;
+        o->fail = F_OTHER; /* not worth retrying */
+        return -1;
     }
-    if (p->readonly) {
-        rc = 0;
-        continue;
-    }
+    if (p->readonly)
+        return 0;
+    /* One transaction per step. The schema is the same for every server of
+     * the network, so migrations only add (tables, columns with defaults,
+     * indexes): servers of the previous release keep running on the
+     * migrated schema while a rolling update goes on (docs/upgrades.md). */
     for (; v < PG_SCHEMA_VERSION; v++) {
         PGresult *r;
-        if (simple(&o, migrations[v]) != 0)
-            break;
-        r = q(&o, "UPDATE store_schema SET version = $1 WHERE id = 1 AND version = $2", "ii", v + 1, v);
-        if (r == NULL)
-            break;
+        if (simple(o, "BEGIN") != 0)
+            return -1;
+        if (simple(o, migrations[v]) != 0 ||
+            (r = q(o, "UPDATE store_schema SET version = $1 WHERE id = 1 AND version = $2", "ii", v + 1, v)) == NULL) {
+            PQclear(PQexec(o->c, "ROLLBACK"));
+            return -1;
+        }
         PQclear(r);
+        if (simple(o, "COMMIT") != 0)
+            return -1;
         log_info("store: postgres: migrated schema to version %d", v + 1);
     }
-    if (v == PG_SCHEMA_VERSION)
-        rc = 0;
+    return 0;
+}
+
+static int migrate(pgs *p, const char *schema)
+{
+    OP_BEGIN(&p->base, 0)
+    {
+        /* Under a lock every openfsd server of this database takes: when
+         * several start at once (a new database, a new release), one
+         * creates and migrates and the others find it done. */
+        PGresult *r = NULL;
+        if (!p->readonly) {
+            r = q(&o, "SELECT pg_advisory_lock($1)", "i", PG_MIGRATE_LOCK);
+            if (r == NULL)
+                continue;
+            PQclear(r);
+        }
+        rc = migrate_steps(&o, p, schema);
+        if (!p->readonly) {
+            r = q(&o, "SELECT pg_advisory_unlock($1)", "i", PG_MIGRATE_LOCK);
+            PQclear(r); /* the connection ends the lock anyway if this failed */
+        }
+    }
     OP_END
 }
 

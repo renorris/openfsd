@@ -165,6 +165,13 @@ made only when the owner asks for one. Keep a rolling update working (servers of
 release run beside the new one; clients never have to update with the servers). A change that
 cannot sets `min_upgrade_from` in `deploy/release.conf` and says how to update in the release notes.
 
+Mixed releases (`docs/upgrades.md`): a new replicated op or SQLite migration raises
+`OPENFSD_COMPAT` (`src/core/compat.h`): give the op its level in `rsm_op_level`, append the
+schema to `level_schema[]` in `src/db/db.c`, and keep the code working on every level's schema
+from `OPENFSD_COMPAT_MIN` up. PostgreSQL migrations only add. Messages between servers append
+fields; never bump a strict format byte (`RSM_VERSION`, `SNAP_VERSION`, `HELLO_VERSION`,
+`RAFT_WIRE_VERSION`, `CTL_VERSION`).
+
 - `docs/api/openapi.yaml` is the contract. Change it in the same commit as the handler, and keep
   `make contract` (validates a running binary's responses against it) passing.
 - Endpoints that existed in v1.0 keep their request/response shapes.

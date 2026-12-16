@@ -286,10 +286,13 @@ their own version for as long as they like. The rule for every change is that th
 wire protocols, the replicated store and the database schema stay readable by the previous
 releases, and clients are never required to update along with servers.
 
-Servers do not yet negotiate versions or features with each other, so the rule is kept by
-review, not checked at run time. A release that breaks it (a new kind of replicated write, a
-schema change a cluster member of the previous version cannot load, a change to the edge and
-core protocol) must say so with `min_upgrade_from` below, and its notes must say how to update.
+Servers tell each other their release and **compatibility level**, and a network runs at the
+lowest level all its servers support: a cluster raises its level, and with it the database schema
+and the kinds of writes it accepts, only once every member has the release that brings it.
+A member too old for its group stops with a message saying to update it, instead of misreading
+the group. Before an update of a single server openfsdctl copies its database, and puts the copy
+back if a rollback finds the older release cannot read what the newer one migrated.
+[Upgrades and compatibility](upgrades.md) has the details, and the rules a change must keep.
 
 When a release cannot run beside some older version, `deploy/release.conf` names the oldest
 version it can update from (`min_upgrade_from`). The release notes carry it, and openfsdctl never

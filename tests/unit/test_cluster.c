@@ -17,6 +17,8 @@
 #include "core/log.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
+#include "core/compat.h"
+#include "db/backup.h"
 #include "db/db.h"
 #include "net/fs.h"
 #include "net/loop.h"
@@ -50,6 +52,32 @@ static void test_cnet(void)
     T_EQ_INT(cnet_hello_decode(b, n - 1, &back), -1);
     b[0] = 'X';
     T_EQ_INT(cnet_hello_decode(b, n, &back), -1);
+
+    T_EQ_INT((int)cnet_hello_encode(&h, b, sizeof b), 15 + 4); /* no levels: the form older releases read */
+    T_CASE("cnet hello levels and version");
+    h.compat = 3;
+    h.compat_min = 2;
+    memcpy(h.version, "v2.1.0-rc.1", 12);
+    n = cnet_hello_encode(&h, b, sizeof b);
+    T_ASSERT(n > 0);
+    memset(&back, 0, sizeof back);
+    T_EQ_INT(cnet_hello_decode(b, n, &back), 0);
+    T_EQ_INT(back.compat, 3);
+    T_EQ_INT(back.compat_min, 2);
+    T_EQ_STR(back.version, "v2.1.0-rc.1");
+    /* a newer release may append more: skipped */
+    b[n] = 0xaa;
+    b[n + 1] = 0xbb;
+    T_EQ_INT(cnet_hello_decode(b, n + 2, &back), 0);
+    T_EQ_STR(back.version, "v2.1.0-rc.1");
+    /* a release before levels: the cluster id ends it */
+    T_EQ_INT(cnet_hello_decode(b, 15 + 4, &back), 0);
+    T_EQ_INT(back.compat, 0);
+    T_EQ_STR(back.version, "");
+    T_EQ_INT(cnet_hello_decode(b, 15 + 4 + 3, &back), -1); /* levels cut short */
+    T_EQ_INT(cnet_hello_decode(b, n - 1, &back), -1);       /* version cut short */
+    b[n - 2] = ' ';
+    T_EQ_INT(cnet_hello_decode(b, n, &back), -1); /* not a version */
 
     T_CASE("cnet peers");
     memset(pub, 7, sizeof pub);
@@ -402,6 +430,146 @@ static void test_group(void)
             T_EQ_INT(group_ready(g[i], why, sizeof why), 0);
         }
     }
+done:
+    for (i = 0; i < N3; i++)
+        group_stop(g[i]);
+    for (i = 0; i < N3; i++) {
+        char p[2048];
+        static const char *files[] = {"raft.log", "raft.snap", "raft.snap.tmp", "raft.hs", "store.db",
+                                      "store.db-wal", "store.db-shm", "store.db-journal", "raft.log.tmp"};
+        size_t k;
+        for (k = 0; k < sizeof files / sizeof files[0]; k++) {
+            snprintf(p, sizeof p, "%s/%s", dirs[i], files[k]);
+            remove(p);
+        }
+        remove(dirs[i]);
+    }
+}
+
+/* A rolling update across a level: the group stays at the old level while
+ * any member lacks the new one, rises once all have it, and a member that
+ * goes back to the old release stops instead of misreading the group. */
+static int wait_level(group *g, int level, long long ms)
+{
+    long long end = loop_now_ms() + ms;
+    group_status st;
+    while (loop_now_ms() < end) {
+        group_status_get(g, &st);
+        if (st.level == level)
+            return 0;
+        thread_sleep_ms(20);
+    }
+    return -1;
+}
+
+static void test_group_level(void)
+{
+    char dirs[N3][512];
+    cnet_peer peers[N3];
+    group_config cfg[N3];
+    group *g[N3];
+    const char *tmp = tmp_root();
+    uint16_t base;
+    uint64_t leader = 0, r;
+    int i;
+    group_status st;
+    char why[256];
+
+    T_CASE("group level: held while a member lacks it");
+    memset(g, 0, sizeof g);
+    if (crypto_random(&r, sizeof r) != 0)
+        return;
+    base = (uint16_t)(20000 + (r % 20000));
+    for (i = 0; i < N3; i++) {
+        group_config_defaults(&cfg[i]);
+        T_EQ_INT(noise_keypair_generate(&cfg[i].key), 0);
+        peers[i].id = (uint64_t)i + 1;
+        peers[i].role = CNET_ROLE_VOTER;
+        memcpy(peers[i].host, "127.0.0.1", 10);
+        peers[i].port = (uint16_t)(base + i);
+        memcpy(peers[i].pub, cfg[i].key.pub, 32);
+        snprintf(dirs[i], sizeof dirs[i], "%s/openfsd-level-%llu-%d", tmp, (unsigned long long)(r >> 20), i + 1);
+    }
+    for (i = 0; i < N3; i++) {
+        cfg[i].cluster_id = "unit";
+        cfg[i].node_id = (uint64_t)i + 1;
+        cfg[i].dir = dirs[i];
+        cfg[i].peers = peers;
+        cfg[i].n_peers = N3;
+        cfg[i].bootstrap = 1;
+        cfg[i].heartbeat_ms = 50;
+        cfg[i].election_ms = 300;
+        cfg[i].write_timeout_ms = 3000;
+        cfg[i].read_timeout_ms = 3000;
+        cfg[i].level_after_ms = 400;
+        cfg[i].compat = i == 0 ? 1 : 2; /* node 1 still runs the older release */
+        g[i] = group_start(&cfg[i]);
+        T_ASSERT(g[i] != NULL);
+    }
+    if (g[0] == NULL || g[1] == NULL || g[2] == NULL)
+        goto done;
+    T_EQ_INT(wait_leader(g, -1, &leader, 10000), 0);
+    T_EQ_INT(store_config_set(group_store(g[1]), "WELCOME_MESSAGE", "one"), 0);
+    thread_sleep_ms(1500); /* well past level_after_ms */
+    for (i = 0; i < N3; i++) {
+        group_status_get(g[i], &st);
+        T_EQ_INT(st.level, 1);
+        T_EQ_INT(st.halted[0], 0);
+    }
+    group_status_get(g[leader - 1], &st);
+    T_EQ_INT(st.level_target, 1);
+    {
+        int seen = 0;
+        size_t k;
+        for (k = 0; k < st.n_members; k++)
+            if (st.members[k].id == 1 && st.members[k].compat == 1 && st.members[k].version[0])
+                seen = 1;
+        T_ASSERT(seen);
+    }
+
+    T_CASE("group level: rises once every member has it");
+    group_stop(g[0]);
+    cfg[0].compat = 2; /* node 1 updated */
+    g[0] = group_start(&cfg[0]);
+    T_ASSERT(g[0] != NULL);
+    if (g[0] == NULL)
+        goto done;
+    for (i = 0; i < N3; i++)
+        T_EQ_INT(wait_level(g[i], 2, 10000), 0);
+    T_EQ_INT(store_config_set(group_store(g[0]), "WELCOME_MESSAGE", "two"), 0);
+
+    T_CASE("group level: a member put back on the older release stops");
+    T_EQ_INT(wait_leader(g, -1, &leader, 10000), 0);
+    i = leader == 3 ? 1 : 2; /* a follower */
+    group_stop(g[i]);
+    cfg[i].compat = 1;
+    g[i] = group_start(&cfg[i]);
+    T_ASSERT(g[i] != NULL);
+    if (g[i] == NULL)
+        goto done;
+    {
+        long long end = loop_now_ms() + 10000;
+        do {
+            group_status_get(g[i], &st);
+            if (st.failed)
+                break;
+            thread_sleep_ms(20);
+        } while (loop_now_ms() < end);
+    }
+    T_EQ_INT(st.failed, 1);
+    T_ASSERT(strstr(st.halted, "update this server") != NULL);
+    T_EQ_INT(group_ready(g[i], why, sizeof why), 0);
+    T_ASSERT(strstr(why, "level 2") != NULL);
+    {
+        buf j;
+        buf_init(&j, 1 << 14);
+        group_status_json(&st, &j);
+        buf_putc(&j, '\0');
+        T_ASSERT(strstr(j.p, "\"halted\":") != NULL && strstr(j.p, "\"compat\":1") != NULL);
+        buf_free(&j);
+    }
+    /* the others carry on */
+    T_EQ_INT(store_config_set(group_store(g[(i + 1) % N3]), "WELCOME_MESSAGE", "three"), 0);
 done:
     for (i = 0; i < N3; i++)
         group_stop(g[i]);
@@ -883,12 +1051,157 @@ static void test_seed(void)
     remove(seed_tmp);
 }
 
+/* ---- compatibility levels ---- */
+
+static void level_op(buf *op, uint32_t level, uint64_t seq)
+{
+    buf_reset(op);
+    rsm_op_begin(op, RSM_LEVEL_SET);
+    rsm_put_u32(op, level);
+    rsm_op_set_id(op, 9, seq);
+}
+
+static void test_rsm_level(void)
+{
+    rsm *a = rsm_open(":memory:", NULL), *b = rsm_open(":memory:", NULL), *c = rsm_open(":memory:", NULL);
+    buf op, res, snap;
+    char why[200];
+    int schema = -1, level = -1;
+    uint64_t applied;
+
+    T_CASE("compat levels: schema per level");
+    T_EQ_INT(db_schema_for_level(OPENFSD_COMPAT), DB_SCHEMA_VERSION);
+    T_EQ_INT(db_schema_for_level(0), -1);
+    T_EQ_INT(db_schema_for_level(OPENFSD_COMPAT + 1), -1);
+    T_ASSERT(OPENFSD_COMPAT_MIN >= 1 && OPENFSD_COMPAT_MIN <= OPENFSD_COMPAT);
+    T_EQ_INT(rsm_op_level(RSM_USER_INSERT), 1);
+    T_EQ_INT(rsm_op_level(RSM_LEVEL_SET), 1);
+    T_EQ_INT(rsm_op_level(RSM_LEVEL_SET + 1), 0);
+    T_EQ_INT(rsm_op_level(RSM_OP_STORE_MAX + 1), 0);
+
+    T_ASSERT(a != NULL && b != NULL && c != NULL);
+    if (a == NULL || b == NULL || c == NULL)
+        return;
+    next_index = 0;
+    buf_init(&op, 1 << 16);
+    buf_init(&res, 1 << 16);
+    buf_init(&snap, 1 << 24);
+
+    T_CASE("compat levels: a new group is at level 1");
+    T_EQ_INT(rsm_level(a), 1);
+    T_EQ_INT(rsm_sm.save(a, &snap), 0);
+    {
+        /* the image is the tail of the snapshot: find its header */
+        const char *p = snap.p;
+        size_t i;
+        for (i = 0; i + 16 <= snap.len && memcmp(p + i, "SQLite format 3", 16) != 0; i++)
+            ;
+        T_EQ_INT(db_image_info(p + i, snap.len - i, &schema, &level), 0);
+        T_EQ_INT(schema, DB_SCHEMA_VERSION);
+        T_EQ_INT(level, 0); /* not recorded yet: level 1 */
+    }
+
+    T_CASE("compat levels: raising needs every member's support");
+    rsm_set_compat(a, 2, 1);
+    level_op(&op, 2, 1);
+    apply_op(a, &op, &res);
+    T_EQ_INT(rc_of(&res), 0);
+    T_EQ_INT(rsm_level(a), 2);
+    T_EQ_INT(rsm_halted(a, NULL, 0), 0);
+    apply_op(a, &op, &res); /* the same record again (another origin): no change */
+    level_op(&op, 1, 2);
+    apply_op(a, &op, &res); /* never lower */
+    T_EQ_INT(rc_of(&res), 0);
+    T_EQ_INT(rsm_level(a), 2);
+    buf_reset(&snap);
+    T_EQ_INT(rsm_sm.save(a, &snap), 0);
+
+    T_CASE("compat levels: a snapshot carries the level");
+    rsm_set_compat(c, 2, 1);
+    T_EQ_INT(rsm_sm.restore(c, (const unsigned char *)snap.p, snap.len), 0);
+    T_EQ_INT(rsm_level(c), 2);
+
+    T_CASE("compat levels: an older member stops before it misreads");
+    T_EQ_INT(rsm_sm.restore(b, (const unsigned char *)snap.p, snap.len), -1);
+    T_EQ_INT(rsm_halted(b, why, sizeof why), 1);
+    T_ASSERT(strstr(why, "update this server") != NULL);
+    T_EQ_INT(rsm_level(b), 1); /* nothing taken from the snapshot */
+    rsm_close(b);
+    b = rsm_open(":memory:", NULL);
+    T_ASSERT(b != NULL);
+    if (b == NULL)
+        goto out;
+    applied = rsm_applied(b);
+    level_op(&op, 2, 3);
+    apply_op(b, &op, &res);
+    T_EQ_INT(rsm_halted(b, why, sizeof why), 1);
+    T_ASSERT(strstr(why, "level 2") != NULL);
+    T_ASSERT(rsm_applied(b) == applied); /* the record does not count */
+    buf_reset(&op);
+    rsm_enc_config_set(&op, "WELCOME_MESSAGE", "x");
+    apply_op(b, &op, &res); /* nor anything after it */
+    T_ASSERT(rsm_applied(b) == applied);
+    buf_reset(&snap);
+    T_EQ_INT(rsm_sm.save(b, &snap), -1); /* no snapshot of state it lacks */
+
+    T_CASE("compat levels: a record of a newer release stops the member");
+    rsm_close(b);
+    b = rsm_open(":memory:", NULL);
+    T_ASSERT(b != NULL);
+    if (b == NULL)
+        goto out;
+    buf_reset(&op);
+    rsm_op_begin(&op, RSM_LEVEL_SET + 1);
+    rsm_put_u32(&op, 7);
+    rsm_op_set_id(&op, 9, 4);
+    apply_op(b, &op, &res);
+    T_EQ_INT(rsm_halted(b, why, sizeof why), 1);
+    T_ASSERT(strstr(why, "newer openfsd") != NULL);
+    rsm_close(b);
+    b = rsm_open(":memory:", NULL);
+    T_ASSERT(b != NULL);
+    if (b == NULL)
+        goto out;
+    buf_reset(&op);
+    rsm_op_begin(&op, RSM_NOP);
+    rsm_op_set_id(&op, 9, 5);
+    ((unsigned char *)op.p)[0] = 2; /* record format 2 */
+    apply_op(b, &op, &res);
+    T_EQ_INT(rsm_halted(b, NULL, 0), 1);
+
+    T_CASE("compat levels: a member that dropped the group's level stops");
+    rsm_close(b);
+    b = rsm_open(":memory:", NULL);
+    T_ASSERT(b != NULL);
+    if (b == NULL)
+        goto out;
+    rsm_set_compat(b, 3, 2); /* no longer runs level 1 */
+    buf_reset(&op);
+    rsm_enc_config_set(&op, "WELCOME_MESSAGE", "x");
+    rsm_op_set_id(&op, 9, 6);
+    apply_op(b, &op, &res);
+    T_EQ_INT(rsm_halted(b, why, sizeof why), 1);
+    T_ASSERT(strstr(why, "needs at least 2") != NULL);
+out:
+    buf_free(&op);
+    buf_free(&res);
+    buf_free(&snap);
+    rsm_close(a);
+    if (b)
+        rsm_close(b);
+    rsm_close(c);
+}
+
 void suite_cluster(void)
 {
     log_level lvl = log_get_level();
     log_set_level(LOG_ERROR);
     test_cnet();
     test_rsm();
+    log_set_level((log_level)(LOG_ERROR + 1)); /* the halts below log errors on purpose */
+    test_rsm_level();
+    test_group_level();
+    log_set_level(LOG_ERROR);
     test_group();
     test_seed();
     log_set_level(lvl);

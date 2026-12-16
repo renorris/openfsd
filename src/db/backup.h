@@ -36,9 +36,19 @@ int db_check_file(const char *path, char *msg, size_t cap);
  * 0 ok, -1 on error or if out's limit is too small. */
 int db_image(store *s, buf *out);
 /* Replace the whole database with an image made by db_image (after a
- * quick_check of the image). Other threads may keep using the store; they
- * see the old contents or the new. 0 ok, -1 on error. */
-int db_replace(store *s, const void *image, size_t n);
+ * quick_check of the image), then migrate it up to schema version `schema`
+ * (an image of an older schema; one at or above it is left as it is).
+ * Other threads may keep using the store; they see the old contents or the
+ * new. 0 ok, -1 on error. */
+int db_replace(store *s, const void *image, size_t n, int schema);
+/* From an image's header, without opening it: its schema version
+ * (user_version) and the compatibility level its group had recorded
+ * (application_id; 0 before any was). 0, or -1 if it is not an image. */
+int db_image_info(const void *image, size_t n, int *schema, int *level);
+/* A replica's group raised its level: migrate up to schema version
+ * `schema` and record the level in the database (application_id), so
+ * images made from now on carry it. 0 ok, -1 on error. */
+int db_set_level(store *s, int schema, int level);
 /* Turn off fsync for a replica whose durability comes from the Raft log
  * (it is rebuilt from a snapshot and the log at every start). 0 ok. */
 int db_replica_mode(store *s);

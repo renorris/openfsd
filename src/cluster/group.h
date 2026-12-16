@@ -57,6 +57,10 @@ typedef struct {
     uint32_t write_timeout_ms;   /* default 8000 */
     uint32_t read_timeout_ms;    /* default 5000 */
     uint64_t snapshot_every;     /* applied entries between snapshots; default 1024 */
+    int compat, compat_min;      /* this node's compatibility levels (core/compat.h); 0 = this binary's.
+                                    Tests run members of other levels. */
+    uint64_t level_after_ms;     /* the leader raises the group's level once every member has supported
+                                    the next one this long; default 10 min */
     const uint8_t (*admin_keys)[32]; /* extra keys allowed to run admin commands */
     size_t n_admin_keys;
     /* A replicated config row changed (key; NULL = anything may have).
@@ -101,6 +105,8 @@ typedef struct {
     int kind;                    /* RAFT_VOTER/WITNESS/LEARNER in the configuration, -1 not a member */
     char addr[RSM_ADDR_MAX];
     int connected;               /* a transport connection is established (alive within 10 s) */
+    int compat, compat_min;      /* levels its hello said (0: not heard from since this node started) */
+    char version[CNET_VERSION_MAX + 1]; /* its release ("" not heard, or a release before it was sent) */
     uint64_t match;              /* leader only: highest index known replicated */
     long long last_ack_ms;       /* leader only: ms since it last answered (-1 never in this term) */
 } group_member;
@@ -112,7 +118,13 @@ typedef struct {
     uint64_t term, leader, commit, applied, last_index, snap_index;
     uint64_t lease_term;         /* fencing term while this node leads with a valid lease, else 0 */
     int writable;                /* a leader is known (writes can commit) */
-    int failed;                  /* storage failed: the node stopped taking part */
+    int failed;                  /* storage failed, or the group moved past this binary (halted):
+                                    the node stopped taking part */
+    char halted[200];            /* why it stopped applying ("" if it did not): update this server */
+    int level;                   /* the group's compatibility level (0 on a witness: it keeps no state) */
+    int compat, compat_min;      /* this node's */
+    int level_target;            /* leader only: the level every member supports (0 if one is unknown) */
+    long long level_wait_ms;     /* leader only: ms until it raises the level to level_target (-1: not due) */
     long long leaderless_ms;     /* how long no leader has been known (0 if one is) */
     uint64_t elections, leader_changes, term_changes;
     uint64_t snapshots_saved, snapshots_restored, snapshot_chunks_sent;

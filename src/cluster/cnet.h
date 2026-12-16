@@ -66,10 +66,21 @@ enum {
     CNET_ADM_DIGEST       /* u8 local -> JSON {"applied":N,"<table>":"<rows>:<sha256>",...} */
 };
 
+#define CNET_VERSION_MAX 40u
+
+/* The hello a connection opens with (and, from the accepting side, its
+ * reply). After the cluster id it may carry the sender's compatibility
+ * levels and version (core/compat.h): encoded when compat or version is set.
+ * Releases before levels refuse a hello longer than the cluster id, so a
+ * connection opens with the short form and the reply carries them. A hello
+ * without them counts as level 1. Fields appended later are skipped, never
+ * refused: a newer peer may say more. */
 typedef struct {
     int kind;
     uint64_t node_id;
     char cluster[CNET_CLUSTER_ID_MAX + 1];
+    int compat, compat_min;            /* 0: not said (a release before levels: 1) */
+    char version[CNET_VERSION_MAX + 1]; /* "" if not said */
 } cnet_hello;
 
 /* Returns the length, 0 if the cluster id is too long or cap too small. */

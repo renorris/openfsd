@@ -1242,9 +1242,16 @@ components:
         loop_lag_ms: { type: integer, minimum: 0, description: Worst event-loop lag over the last 5 s. }
     Readyz:
       type: object
-      required: [ready, status, draining, overloaded, loop_lag_ms, store_ms, reasons]
+      required: [ready, status, draining, overloaded, loop_lag_ms, store_ms, reasons, version, compat]
       properties:
         ready: { type: boolean }
+        version: { type: string, description: "New. This server's release, e.g. `v2.0.0` (`v2.0.1-dev.42` for a development build)." }
+        compat:
+          type: integer
+          minimum: 1
+          description: >-
+            New. The highest compatibility level this server supports (docs/upgrades.md). Servers of one
+            network may run different releases; a cluster runs at the lowest level its members support.
         status: { type: string, enum: [ready, not ready, draining] }
         draining: { type: boolean, description: Shutting down; stays not ready until the process exits. }
         overloaded:
@@ -1268,6 +1275,17 @@ components:
             leader: { type: integer, description: The group leader's node id; 0 while none is known. }
             term: { type: integer, description: Raft term (the fencing term while this node leads). }
             writable: { type: boolean, description: A leader with a majority is known; false means read-only. }
+            level:
+              type: integer
+              minimum: 1
+              description: >-
+                New. The group's compatibility level (docs/upgrades.md); absent on a witness, which keeps no
+                data.
+            halted:
+              type: string
+              description: >-
+                New. Present when this node stopped taking part because the group moved to a level this
+                release cannot run: update it. Human-readable.
         roles:
           type: object
           description: >-

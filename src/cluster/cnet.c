@@ -14,8 +14,11 @@
 
 size_t cnet_hello_encode(const cnet_hello *h, uint8_t *out, size_t cap)
 {
-    size_t cl = strlen(h->cluster), need = 4 + 1 + 1 + 8 + 1 + cl, i;
-    if (cl > CNET_CLUSTER_ID_MAX || cap < need)
+    size_t cl = strlen(h->cluster), vl = strlen(h->version), i, o;
+    int levels = h->compat > 0 || vl > 0;
+    size_t need = 4 + 1 + 1 + 8 + 1 + cl + (levels ? 2 + 2 + 1 + vl : 0);
+    if (cl > CNET_CLUSTER_ID_MAX || vl > CNET_VERSION_MAX || cap < need || h->compat < 0 || h->compat > 0xffff ||
+        h->compat_min < 0 || h->compat_min > 0xffff)
         return 0;
     memcpy(out, HELLO_MAGIC, 4);
     out[4] = HELLO_VERSION;
@@ -24,6 +27,15 @@ size_t cnet_hello_encode(const cnet_hello *h, uint8_t *out, size_t cap)
         out[6 + i] = (uint8_t)((h->node_id >> (8 * i)) & 0xffu);
     out[14] = (uint8_t)cl;
     memcpy(out + 15, h->cluster, cl);
+    if (!levels)
+        return need; /* the form releases before levels read */
+    o = 15 + cl;
+    out[o++] = (uint8_t)(h->compat & 0xff);
+    out[o++] = (uint8_t)(h->compat >> 8);
+    out[o++] = (uint8_t)(h->compat_min & 0xff);
+    out[o++] = (uint8_t)(h->compat_min >> 8);
+    out[o++] = (uint8_t)vl;
+    memcpy(out + o, h->version, vl);
     return need;
 }
 
@@ -39,10 +51,26 @@ int cnet_hello_decode(const uint8_t *p, size_t n, cnet_hello *h)
     for (i = 0; i < 8; i++)
         h->node_id |= (uint64_t)p[6 + i] << (8 * i);
     cl = p[14];
-    if (cl > CNET_CLUSTER_ID_MAX || n != 15 + cl)
+    if (cl > CNET_CLUSTER_ID_MAX || n < 15 + cl)
         return -1;
     memcpy(h->cluster, p + 15, cl);
     h->cluster[cl] = '\0';
+    /* levels and version (absent from releases before them) */
+    if (n >= 15 + cl + 5) {
+        size_t o = 15 + cl, vl;
+        h->compat = p[o] | p[o + 1] << 8;
+        h->compat_min = p[o + 2] | p[o + 3] << 8;
+        vl = p[o + 4];
+        if (vl > CNET_VERSION_MAX || n < o + 5 + vl)
+            return -1;
+        for (i = 0; i < vl; i++)
+            if (p[o + 5 + i] < 0x21 || p[o + 5 + i] > 0x7e)
+                return -1; /* printable, no spaces */
+        memcpy(h->version, p + o + 5, vl);
+        h->version[vl] = '\0';
+    } else if (n != 15 + cl) {
+        return -1;
+    }
     if (h->kind == CNET_HELLO_PEER && h->node_id == 0)
         return -1;
     return 0;

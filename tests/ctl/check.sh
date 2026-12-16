@@ -59,6 +59,10 @@ need src/main.c '"--check"' "openfsd backup --check"
 need src/main.c 'strcmp(argv[1], "cluster")' "openfsd cluster"
 for c in key seed status add remove transfer; do need src/app/cluster_cmd.c "  $c " "openfsd cluster $c"; done
 need src/main.c '"--version"' "openfsd --version"
+need src/main.c '"--compat"' "openfsd --compat"
+need src/main.c 'OPENFSD_COMPAT, OPENFSD_COMPAT_MIN);' "openfsd --compat output"
+need src/db/db.c 'is newer than this binary' "the log line of a database a newer release migrated"
+for f in '\"level\":' '\"halted\":'; do grep -qF -- "$f" src/cluster/group.c || fail "cluster status and readyz field $f"; done
 for f in '\"ready\"' '\"reasons\"' '\"sessions\"'; do grep -rqF -- "$f" src/web/ops.c src/v2srv || fail "readyz field $f"; done
 grep -rqF -- '\"registered\"' src || fail "readyz roles.registered"
 grep -rqF -- '\"writable\"' src/cluster/group.c || fail "readyz cluster.writable"

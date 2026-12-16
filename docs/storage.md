@@ -57,6 +57,13 @@ copies identical through the group's Raft log (`src/cluster/replstore.c`, `rsm.c
   ([clustering](clustering.md#founding-a-group-from-an-existing-database)).
 - Backups (`--backup-dir`) copy the member's local copy; any voter's copy is the whole
   database, and runs as a single server with `--db`.
+- **Schema changes follow the group's compatibility level** ([upgrades](upgrades.md)): a
+  member's copy keeps the schema of the group's level even when its binary knows a newer
+  one, and every member migrates at the same log entry, the one that raises the level. A
+  snapshot records its level (SQLite `application_id`) and schema (`user_version`), and a
+  member checks both before it replaces its copy, so a member too old for them stops instead
+  of loading what it cannot read. A record of an unknown operation stops the member the same
+  way. A single server migrates its database to the newest schema when it opens it.
 
 ## Configuration
 

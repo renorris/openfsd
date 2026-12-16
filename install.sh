@@ -1110,6 +1110,13 @@ src_bundle() {
 
 installed() { [ -x "$BIN" ] && [ -f "$UNIT" ]; }
 bin_version() { "${1:-$BIN}" --version 2>/dev/null | awk '{print $2}'; }
+# Compatibility levels of a binary (docs/upgrades.md): "HIGHEST LOWEST". A
+# release before `openfsd --compat` runs level 1 only.
+bin_compat() {
+    local o
+    o=$("${1:-$BIN}" --compat 2>/dev/null)
+    if [[ $o =~ ^[0-9]+\ [0-9]+$ ]]; then printf '%s\n' "$o"; else echo "1 1"; fi
+}
 
 # bundle_unpack BUNDLE: extract into a fresh directory and check the binary
 # runs here (so a wrong architecture or C library never replaces a working
@@ -1402,7 +1409,7 @@ cmd_facts() {
         return 0
     fi
     v=$(bin_version)
-    printf 'installed=1\nversion=%s\n' "$v"
+    printf 'installed=1\nversion=%s\ncompat=%s\n' "$v" "$(bin_compat | cut -d' ' -f1)"
     [ -f "$SHARE/openfsd.prev.version" ] && printf 'previous_version=%s\n' "$(cat "$SHARE/openfsd.prev.version")"
     active=$(systemctl is-active openfsd 2>/dev/null)
     since=$(systemctl show -p ActiveEnterTimestamp --value openfsd 2>/dev/null)
@@ -1419,7 +1426,8 @@ cmd_facts() {
         printf '%s' "$j" | jq -r '"sessions=\(.v2.sessions // 0)", "loop_lag_ms=\(.loop_lag_ms // "")",
             "registered=\(.roles.registered // "")",
             "cluster_leader=\(.cluster.leader // "")", "cluster_role=\(.cluster.role // "")",
-            "cluster_writable=\(.cluster.writable // "")"' 2>/dev/null
+            "cluster_writable=\(.cluster.writable // "")",
+            "cluster_level=\(.cluster.level // "")", "cluster_halted=\(.cluster.halted // "")"' 2>/dev/null
         printf 'fsd_clients=%s\n' "$(curl -s -m 3 "$(http_base)/api/v1/online" | jq '.clients | length' 2>/dev/null)"
     fi
     printf 'join_link=%s\n' "$(join_link 2>/dev/null)"
@@ -1700,6 +1708,10 @@ update_apply() {
         log "not updating: $CLUSTER_WHY (bring it back first, or --force)"
         return 1
     fi
+    if ! pre_update_backup "$old" && [ "${UPDATE_FORCE:-0}" != 1 ]; then
+        log "not updating: the backup before it failed (--force to update anyway)"
+        return 1
+    fi
     log "updating $old -> $new"
     if in_cluster; then
         cluster_caught_up || log "warning: the cluster is not fully caught up ($CLUSTER_WHY)"
@@ -1730,16 +1742,75 @@ ctl_install_from_bundle() {
     rm -rf "$(dirname "$d")"
 }
 
+# The database as a SQLite file (empty for PostgreSQL).
+db_sqlite_path() {
+    local db
+    db=$(env_or OPENFSD_DB "$DATA/openfsd.db")
+    case $db in postgres://* | postgresql://* | pg:*) return 1 ;; esac
+    printf '%s' "$db"
+}
+
+# Before an update: a copy of the database to go back to if the update has
+# to be undone and the older release cannot read what the newer one migrated
+# (docs/upgrades.md). A cluster member needs none (it rebuilds from the
+# group's log, and the group's schema follows its level); PostgreSQL
+# migrations only add, so the older release keeps reading it. The newest
+# three are kept.
+PRE_UPDATE_FILE='pre-update-backup'
+pre_update_backup() { # FROM-VERSION
+    local f
+    in_cluster && return 0
+    db_sqlite_path >/dev/null || return 0
+    f="$DATA/backups/pre-update-$1-$(date +%Y%m%d-%H%M%S).db"
+    cmd_backup "$f" || return 1
+    printf '%s\n' "$f" | as_root tee "$SHARE/$PRE_UPDATE_FILE" >/dev/null
+    as_root sh -c "ls -1t '$DATA/backups'/pre-update-*.db 2>/dev/null | tail -n +4 | xargs rm -f"
+}
+
+# After going back to the older binary: if it refuses the database because
+# the newer one migrated it, put back the copy from before the update. The
+# database as the newer release left it is kept beside it.
+pre_update_restore() {
+    local f db aside
+    in_cluster && return 1
+    db=$(db_sqlite_path) || return 1
+    f=$(cat "$SHARE/$PRE_UPDATE_FILE" 2>/dev/null)
+    [ -n "$f" ] && as_root test -f "$f" || return 1
+    [ "$HAS_SYSTEMD" = 1 ] || return 1
+    as_root journalctl -u openfsd -n 80 --no-pager -o cat 2>/dev/null | grep -q "is newer than this binary" || return 1
+    aside="$db.from-$(date +%Y%m%d-%H%M%S)"
+    log "openfsd $(bin_version) cannot read the database the update migrated: restoring the copy from before it"
+    svc stop
+    as_root sh -c "mv -f '$db' '$aside' && rm -f '$db-wal' '$db-shm' && cp -p '$f' '$db.restore' && mv -f '$db.restore' '$db'" ||
+        return 1
+    as_root chown "$SVC_USER:$SVC_USER" "$db"
+    log "restored $f; the database as the update left it is in $aside (changes made since the update are only there)"
+    svc start
+    wait_healthy 120
+}
+
 rollback_binary() {
     [ -x "$SHARE/openfsd.prev" ] || { log "no previous binary kept"; return 1; }
-    local cur
+    local cur old level hi
     cur=$(bin_version)
+    old=$(cat "$SHARE/openfsd.prev.version" 2>/dev/null)
+    # A cluster that already runs at a level the older release cannot run
+    # would stop it: fix forward instead.
+    if in_cluster && level=$(ocluster status 2>/dev/null | jq -er '.level // empty' 2>/dev/null); then
+        hi=$(bin_compat "$SHARE/openfsd.prev" | cut -d' ' -f1)
+        if [ "$level" -gt "$hi" ]; then
+            log "not rolling back: the cluster runs at compatibility level $level and openfsd ${old:-(previous)}" \
+                "supports up to $hi; update to a fixed release instead"
+            return 1
+        fi
+    fi
     as_root cp -p "$BIN" "$SHARE/openfsd.rolledback"
     as_root install -m 0755 "$SHARE/openfsd.prev" "$BIN.new" && as_root mv -f "$BIN.new" "$BIN"
     as_root cp -p "$SHARE/openfsd.rolledback" "$SHARE/openfsd.prev"
     printf '%s\n' "$cur" | as_root tee "$SHARE/openfsd.prev.version" >/dev/null
     svc restart || true
-    wait_healthy 120
+    wait_healthy 120 && return 0
+    pre_update_restore
 }
 
 # update_target [VERSION]: download the bundle for VERSION (or the newest
@@ -3156,6 +3227,8 @@ scr_overview_build() {
     VIEW_LINES+=("  Status        $([ "${F[healthy]:-0}" = 1 ] && echo "${C_OK}${G_DOT} healthy${C_0}" || echo "${C_ERR}${G_DOT} ${F[health]:-down}${C_0}")   since ${F[since]:-?}")
     VIEW_LINES+=("  Version       ${F[version]:-?}$([ -n "${F[previous_version]:-}" ] && echo "   ${C_D}(previous ${F[previous_version]}, kept for rollback)${C_0}")")
     VIEW_LINES+=("  Role          ${F[role]:-all}$([ -n "${F[cluster_id]:-}" ] && echo ", member ${F[cluster_node]} of group ${F[cluster_id]} (leader ${F[cluster_leader]:-?}, $([ "${F[cluster_writable]:-}" = true ] && echo writable || echo read-only))")")
+    [ -n "${F[cluster_level]:-}" ] && VIEW_LINES+=("  Level         compatibility level ${F[cluster_level]} (this release supports up to ${F[compat]:-1})")
+    [ -n "${F[cluster_halted]:-}" ] && VIEW_LINES+=("                ${C_ERR}${G_DOT} stopped: ${F[cluster_halted]}${C_0}")
     VIEW_LINES+=("  Clients       ${F[fsd_clients]:-0} online   ${C_D}v2 sessions here ${F[sessions]:-0}${C_0}")
     VIEW_LINES+=("  Join link     ${F[join_link]:-?}")
     VIEW_LINES+=("  Machine       ${F[os]:-?}, ${F[arch]:-?}, load ${F[load]:-?}, ${F[mem_free_mb]:-?} MB free, disk ${F[disk_free_mb]:-?} MB free")

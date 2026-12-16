@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "core/buf.h"
+#include "core/compat.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
 #include "db/internal.h"
@@ -302,13 +303,29 @@ static int user_version(db *d)
     return v;
 }
 
+/* Compatibility level -> schema version (docs/upgrades.md). A release
+ * that changes the schema raises OPENFSD_COMPAT and appends a row; the last
+ * row is DB_SCHEMA_VERSION (a unit test checks). */
+static const int level_schema[] = {
+    -1, /* level 0: none */
+    7,  /* level 1: the first v2 releases */
+};
+typedef char level_schema_covers[(int)(sizeof level_schema / sizeof level_schema[0]) == OPENFSD_COMPAT + 1 ? 1 : -1];
+
+int db_schema_for_level(int level)
+{
+    if (level < 1 || level > OPENFSD_COMPAT)
+        return -1;
+    return level_schema[level];
+}
+
 int db_migrate(db *d)
 {
-    int v = user_version(d), n = DB_SCHEMA_VERSION;
+    int v = user_version(d), n = d->target > 0 ? d->target : DB_SCHEMA_VERSION;
     if (v < 0)
         return -1;
-    if (v > n) {
-        log_error("db: schema version %d is newer than this binary (%d)", v, n);
+    if (v > DB_SCHEMA_VERSION) {
+        log_error("db: schema version %d is newer than this binary (%d)", v, DB_SCHEMA_VERSION);
         return -1;
     }
     if (d->readonly)
@@ -378,6 +395,7 @@ store *sqlite_store_open(const store_options *o)
         return NULL;
     d->base.ops = &sqlite_ops;
     d->readonly = o->readonly;
+    d->target = o->schema > 0 && o->schema <= DB_SCHEMA_VERSION ? o->schema : DB_SCHEMA_VERSION;
     if (sqlite3_open_v2(path, &d->h, flags | SQLITE_OPEN_FULLMUTEX, NULL) != SQLITE_OK) {
         log_error("db: open %s: %s", path, d->h ? sqlite3_errmsg(d->h) : "out of memory");
         sqlite3_close(d->h);

@@ -3,6 +3,7 @@
  * and answered on the loop thread without touching the store. */
 #include <string.h>
 
+#include "core/compat.h"
 #include "core/json.h"
 #include "core/metrics.h"
 #include "crypto/crypto.h"
@@ -58,6 +59,10 @@ static void serve_readyz(web *w, http_req *r)
         buf_put_i64(&b, rep.store_ms);
     else
         buf_puts(&b, "null");
+    buf_puts(&b, ",\"version\":");
+    json_put_string(&b, OPENFSD_VERSION);
+    buf_puts(&b, ",\"compat\":");
+    buf_put_i64(&b, OPENFSD_COMPAT);
     if (w->dep.cluster_json) {
         buf_puts(&b, ",\"cluster\":");
         w->dep.cluster_json(w->dep.cluster_ctx, &b);

@@ -64,6 +64,8 @@ typedef struct {
     int readonly;          /* no schema changes, no writes (openfsd migrate's source) */
     int pool;              /* PostgreSQL: most connections held open (0 = 8) */
     const char *pg_schema; /* PostgreSQL: use this schema, created if missing (NULL = the default) */
+    int schema;            /* SQLite: migrate only up to this schema version (0 = this binary's newest);
+                              a group's replica stays at the schema of the group's level */
 } store_options;
 
 /* Open (creating if needed) and bring the schema up to date. NULL on

@@ -1,10 +1,12 @@
 /* Replicated store state machine. See rsm.h and docs/clustering.md. */
 #include "cluster/rsm.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/compat.h"
 #include "core/log.h"
 #include "core/thread.h"
 #include "db/backup.h"
@@ -37,6 +39,9 @@ struct rsm {
     rsm_key keys[RSM_MAX_KEYS];
     size_t n_keys;
     uint64_t snaps_saved, snaps_restored;
+    int level, compat, compat_min;
+    int halted;
+    char halt_why[200];
     /* group thread only */
     dd_origin *origins[RSM_MAX_ORIGINS];
     size_t n_origins;
@@ -397,6 +402,12 @@ rsm *rsm_open(const char *path, const rsm_hooks *hooks)
     remove_db_files(path);
     memset(&o, 0, sizeof o);
     o.spec = path;
+    /* Rebuilt from the snapshot and the log: start at the first level's
+     * schema; a snapshot or RSM_LEVEL_SET records move it on. */
+    o.schema = db_schema_for_level(1);
+    m->level = 1;
+    m->compat = OPENFSD_COMPAT;
+    m->compat_min = OPENFSD_COMPAT_MIN;
     m->db = sqlite_store_open(&o);
     if (m->db == NULL) {
         free(m);
@@ -575,6 +586,31 @@ static uint64_t fnv(uint64_t h, const void *p, size_t n)
 }
 
 static void res_rc(buf *out, int rc) { rsm_put_i64(out, rc); }
+
+/* Stop applying (rsm_halted): log why once. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 2, 3)))
+#endif
+static void halt(rsm *m, const char *fmt, ...)
+{
+    va_list ap;
+    mutex_lock(&m->mu);
+    if (!m->halted) {
+        va_start(ap, fmt);
+        vsnprintf(m->halt_why, sizeof m->halt_why, fmt, ap);
+        va_end(ap);
+        m->halted = 1;
+        log_error("cluster: %s", m->halt_why);
+    }
+    mutex_unlock(&m->mu);
+}
+
+/* The schema of a level. A level above this binary's newest is reached
+ * only by a test member that claims it: the newest schema. */
+static int schema_at(int level)
+{
+    return level > OPENFSD_COMPAT ? DB_SCHEMA_VERSION : db_schema_for_level(level);
+}
 
 static int find_member(const rsm *m, uint64_t id)
 {
@@ -965,10 +1001,95 @@ static void apply_store(rsm *m, int op, rsm_rd *r, buf *out)
         rc = 0;
         break;
     default:
+        /* A record of a newer release: applying anything after it would make
+         * this member's data differ from the others'. Stop here. */
+        halt(m, "the group's log holds a write (operation %d) that needs a newer openfsd: update this "
+                "server",
+             op);
         rc = -1;
         break;
     }
     res_rc(out, rc);
+}
+
+/* ---- compatibility levels ---- */
+
+void rsm_set_compat(rsm *m, int compat, int compat_min)
+{
+    mutex_lock(&m->mu);
+    m->compat = compat > 0 ? compat : OPENFSD_COMPAT;
+    m->compat_min = compat_min > 0 ? compat_min : OPENFSD_COMPAT_MIN;
+    mutex_unlock(&m->mu);
+}
+
+int rsm_level(rsm *m)
+{
+    int v;
+    mutex_lock(&m->mu);
+    v = m->level;
+    mutex_unlock(&m->mu);
+    return v;
+}
+
+int rsm_op_level(int op)
+{
+    /* Every op so far is from level 1. A new op appends its code here with
+     * the level that introduced it. */
+    if ((op >= RSM_USER_INSERT && op <= RSM_OP_STORE_MAX) || (op >= RSM_MEMBER_SET && op <= RSM_LEVEL_SET))
+        return 1;
+    return 0;
+}
+
+int rsm_halted(rsm *m, char *why, size_t cap)
+{
+    int h;
+    mutex_lock(&m->mu);
+    h = m->halted;
+    if (h && why != NULL && cap > 0)
+        snprintf(why, cap, "%s", m->halt_why);
+    mutex_unlock(&m->mu);
+    return h;
+}
+
+/* Can this member run a group at level L? Otherwise halt, saying why. */
+static int level_ok(rsm *m, int level)
+{
+    if (level > m->compat) {
+        halt(m, "the group runs at compatibility level %d; openfsd " OPENFSD_VERSION " supports up to %d: update "
+                "this server",
+             level, m->compat);
+        return 0;
+    }
+    if (level < m->compat_min) {
+        halt(m, "the group runs at compatibility level %d; openfsd " OPENFSD_VERSION " needs at least %d: update "
+                "this server to a release that runs at level %d first",
+             level, m->compat_min, level);
+        return 0;
+    }
+    return 1;
+}
+
+static int apply_level(rsm *m, rsm_rd *r)
+{
+    uint32_t level = rsm_get_u32(r);
+    int schema;
+    if (r->err || level == 0 || level > 0x7fffffffu)
+        return -1;
+    if ((int)level <= m->level)
+        return 0; /* proposed twice, or already there by a snapshot */
+    if (!level_ok(m, (int)level))
+        return -1;
+    schema = schema_at((int)level);
+    if (schema < 0 || db_set_level(m->db, schema, (int)level) != 0) {
+        halt(m, "moving this member's database to compatibility level %u failed: restart it", (unsigned)level);
+        return -1;
+    }
+    mutex_lock(&m->mu);
+    m->level = (int)level;
+    m->meta_version++;
+    mutex_unlock(&m->mu);
+    log_info("cluster: the group runs at compatibility level %u (database schema %d)", (unsigned)level, schema);
+    return 0;
 }
 
 static void sm_apply(void *ctx, const raft_entry *e, buf *result)
@@ -980,10 +1101,15 @@ static void sm_apply(void *ctx, const raft_entry *e, buf *result)
     unsigned char idx[8];
     const dd_ent *dup = NULL;
 
+    /* Halted: apply nothing more (the group stops the node; it rebuilds
+     * from the snapshot and the log when it starts again, updated). */
+    if (m->halted || !level_ok(m, m->level))
+        return;
     if (e->type == RAFT_ENTRY_NORMAL) {
         rsm_rd_init(&r, e->data, e->len);
         if (rsm_get_u8(&r) != RSM_VERSION) {
-            res_rc(result, -1);
+            halt(m, "the group's log holds a record of a newer format: update this server");
+            return;
         } else {
             op = (int)rsm_get_u8(&r);
             origin = rsm_get_u64(&r);
@@ -995,8 +1121,12 @@ static void sm_apply(void *ctx, const raft_entry *e, buf *result)
             } else {
                 if (op >= RSM_MEMBER_SET && op < RSM_NOP)
                     res_rc(result, apply_meta(m, op, &r));
+                else if (op == RSM_LEVEL_SET)
+                    res_rc(result, apply_level(m, &r));
                 else
                     apply_store(m, op, &r, result);
+                if (m->halted)
+                    return; /* nothing of this record counts */
                 if (origin && seq &&
                     dd_record(m, origin, seq, e->index, result->p, result->len) != 0)
                     log_error("cluster: out of memory recording a write result; this node may answer "
@@ -1023,6 +1153,12 @@ static int sm_save(void *ctx, buf *out)
     rsm *m = ctx;
     size_t i, k, at;
     mutex_lock(&m->mu);
+    if (m->halted) {
+        /* Records after the halt were not applied: a snapshot now would
+         * stand for state this member does not have. */
+        mutex_unlock(&m->mu);
+        return -1;
+    }
     buf_put(out, SNAP_MAGIC, 8);
     rsm_put_u32(out, SNAP_VERSION);
     rsm_put_u64(out, m->applied);
@@ -1075,6 +1211,7 @@ static int sm_restore(void *ctx, const unsigned char *p, size_t n)
     rsm_member *mem;
     rsm_key keys[RSM_MAX_KEYS];
     const unsigned char *db_p;
+    int schema = 0, level = 0;
 
     mem = calloc(RSM_MAX_MEMBERS, sizeof *mem);
     if (mem == NULL)
@@ -1124,9 +1261,26 @@ static int sm_restore(void *ctx, const unsigned char *p, size_t n)
     if (r.err || dblen != r.n - r.off)
         goto bad_dd;
     db_p = r.p + r.off;
-    if (db_replace(m->db, db_p, (size_t)dblen) != 0)
+    /* Check the image's level and schema before anything is overwritten:
+     * a snapshot of a group that moved past this binary must not leave a
+     * database it cannot read. */
+    if (db_image_info(db_p, (size_t)dblen, &schema, &level) != 0)
+        goto bad_dd;
+    if (level == 0)
+        level = 1; /* made before levels were recorded */
+    if (!level_ok(m, level) || schema > DB_SCHEMA_VERSION) {
+        if (!m->halted)
+            halt(m, "a snapshot of the group has database schema %d; openfsd " OPENFSD_VERSION " reads up to %d: "
+                    "update this server",
+                 schema, DB_SCHEMA_VERSION);
+        dd_free(m);
+        free(mem);
+        return -1;
+    }
+    if (db_replace(m->db, db_p, (size_t)dblen, schema_at(level)) != 0)
         goto bad_dd;
     mutex_lock(&m->mu);
+    m->level = level;
     memcpy(m->members, mem, nm * sizeof *mem);
     m->n_members = nm;
     memcpy(m->keys, keys, sizeof keys);
@@ -1213,6 +1367,13 @@ int rsm_seed(rsm *m, const char *source, const char *work, const rsm_member *dir
     src = open_seed_source(source, work);
     if (src == NULL)
         return -1;
+    /* A new group starts at this binary's level, with its schema (the
+     * source's, migrated in the work copy). */
+    if (db_set_level(m->db, DB_SCHEMA_VERSION, m->compat) != 0)
+        goto out;
+    mutex_lock(&m->mu);
+    m->level = m->compat;
+    mutex_unlock(&m->mu);
     if (store_copy(src, m->db, rows) != 0) {
         log_error("cluster: seed: copying the tables failed");
         goto out;

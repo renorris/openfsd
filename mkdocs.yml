@@ -5,6 +5,7 @@ theme: readthedocs
 nav:
   - 'index.md'
   - 'install.md'
+  - 'upgrades.md'
   - 'configuration.md'
   - 'about.md'
   - 'protocol.md'

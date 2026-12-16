@@ -10,6 +10,8 @@
 
 #include "cluster/raft_node.h"
 #include "cluster/raft_store.h"
+#include "core/compat.h"
+#include "core/json.h"
 #include "core/log.h"
 #include "core/metrics.h"
 #include "crypto/aead.h"
@@ -41,6 +43,8 @@ typedef struct {
     int src;
     tp_conn *out, *in;
     uint64_t out_rx, in_rx; /* transport clock (us) of the last message */
+    int compat, compat_min; /* from its hello (0: not heard since this node started) */
+    char version[CNET_VERSION_MAX + 1];
 } peer;
 
 typedef struct conn_st {
@@ -115,6 +119,8 @@ struct group {
     long long last_push;
     int maint_busy;
     int failed;
+    int level_target;          /* the level every member supports (0: one unknown) */
+    long long level_since;     /* when level_target was first seen above the group's level (0: not) */
 
     /* published state (under mu) */
     group_status snap;
@@ -140,6 +146,9 @@ void group_config_defaults(group_config *c)
     c->write_timeout_ms = 8000;
     c->read_timeout_ms = 5000;
     c->snapshot_every = 1024;
+    c->compat = OPENFSD_COMPAT;
+    c->compat_min = OPENFSD_COMPAT_MIN;
+    c->level_after_ms = 10 * 60 * 1000;
 }
 
 static const cnet_peer *cfg_peer(const group *g, uint64_t id)
@@ -184,14 +193,33 @@ static void peer_close(group *g, peer *p)
     p->out = p->in = NULL;
 }
 
-static void hello_for(const group *g, int kind, uint8_t *out, size_t cap, size_t *n)
+/* The hello that opens a connection carries no release (`full` 0): a
+ * member of a release before levels refuses a longer one. The accepting
+ * side's answer carries it (`full` 1): those releases ignore an answer. Every
+ * member connects to every other, so each learns all the others' releases
+ * from the answers to its own connections. */
+static void hello_for(const group *g, int kind, int full, uint8_t *out, size_t cap, size_t *n)
 {
     cnet_hello h;
     memset(&h, 0, sizeof h);
     h.kind = kind;
     h.node_id = g->cfg.node_id;
     memcpy(h.cluster, g->cluster_id, strlen(g->cluster_id) + 1);
+    if (full) {
+        h.compat = g->cfg.compat;
+        h.compat_min = g->cfg.compat_min;
+        snprintf(h.version, sizeof h.version, "%.*s", (int)CNET_VERSION_MAX, OPENFSD_VERSION);
+    }
     *n = cnet_hello_encode(&h, out, cap);
+}
+
+/* What a peer's hello said about its release. A hello without levels is
+ * from a release before them: level 1. */
+static void peer_heard(peer *p, const cnet_hello *h)
+{
+    p->compat = h->compat > 0 ? h->compat : 1;
+    p->compat_min = h->compat_min > 0 ? h->compat_min : 1;
+    memcpy(p->version, h->version, sizeof p->version);
 }
 
 static void peer_connect(group *g, peer *p)
@@ -211,7 +239,7 @@ static void peer_connect(group *g, peer *p)
     cnet_rx_init(&cs->rx);
     tp.addr = p->ta;
     memcpy(tp.pub, p->pub, 32);
-    hello_for(g, CNET_HELLO_PEER, hello, sizeof hello, &hn);
+    hello_for(g, CNET_HELLO_PEER, 0, hello, sizeof hello, &hn);
     cs->c = tp_endpoint_connect(g->ep, tp_driver_now(), &tp, 1, hello, hn, NULL, 0, cs);
     if (cs->c == NULL) {
         cnet_rx_free(&cs->rx);
@@ -671,8 +699,6 @@ static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_
     group *g = ud;
     cnet_hello h;
     conn_st *cs;
-    (void)reply;
-    (void)cap;
     *reply_len = 0;
     if (cnet_hello_decode(info->payload, info->len, &h) != 0 || strcmp(h.cluster, g->cluster_id) != 0)
         return -1;
@@ -680,6 +706,10 @@ static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_
         peer *p = peer_find(g, h.node_id);
         if (p == NULL || h.node_id == g->cfg.node_id || !crypto_ct_equal(p->pub, info->remote_static, 32))
             return -1;
+        if (h.compat > 0)
+            peer_heard(p, &h); /* a later release may say it here already */
+        /* Answer with ours, release and levels included. */
+        hello_for(g, CNET_HELLO_PEER, 1, reply, cap, reply_len);
     } else if (!key_allowed_admin(g, info->remote_static)) {
         return -1;
     }
@@ -729,8 +759,14 @@ static void on_event(void *ud, const tp_event *ev)
             }
         } else if (cs->out) {
             peer *p = peer_find(g, cs->peer);
-            if (p)
+            cnet_hello h;
+            if (p) {
                 p->out_rx = tp_driver_now();
+                memset(&h, 0, sizeof h);
+                /* An empty answer: a release before levels (level 1). */
+                if (ev->len == 0 || (cnet_hello_decode(ev->data, ev->len, &h) == 0 && h.node_id == p->id))
+                    peer_heard(p, &h);
+            }
         }
         break;
     case TP_EV_MESSAGE: {
@@ -1035,6 +1071,57 @@ static void push_dir(group *g, const rsm_member *dir, size_t nd)
     buf_free(&b);
 }
 
+/* The group's level rises to the lowest level any member supports, once
+ * every member (configuration and directory, this node included) has been
+ * heard from and has supported it for level_after_ms: a rolling update
+ * that is still going, or a member that went back to an older release,
+ * holds it. It never falls. */
+static void raise_level(group *g, const raft_status *st, const rsm_member *dir, size_t nd, long long now)
+{
+    int level = rsm_level(g->rs), target = g->cfg.compat;
+    size_t i;
+    for (i = 0; i < st->conf.n + nd; i++) {
+        uint64_t id = i < st->conf.n ? st->conf.m[i].id : dir[i - st->conf.n].id;
+        const peer *p;
+        if (id == g->cfg.node_id)
+            continue;
+        p = peer_find(g, id);
+        if (p == NULL || p->compat == 0) {
+            target = 0;
+            break;
+        }
+        if (p->compat < target)
+            target = p->compat;
+    }
+    if (target != g->level_target)
+        g->level_since = 0;
+    g->level_target = target;
+    if (target <= level) {
+        g->level_since = 0;
+        return;
+    }
+    if (g->level_since == 0) {
+        g->level_since = now;
+        log_info("cluster: every member supports compatibility level %d; raising the group to it in %llu s "
+                 "unless one goes back",
+                 level + 1, (unsigned long long)(g->cfg.level_after_ms / 1000));
+    }
+    if ((uint64_t)(now - g->level_since) < g->cfg.level_after_ms || g->maint_busy)
+        return;
+    {
+        req *r = internal_write(g, maint_done);
+        if (r == NULL)
+            return;
+        /* One level at a time: each level's migration runs on its own. */
+        rsm_op_begin(&r->op, RSM_LEVEL_SET);
+        rsm_put_u32(&r->op, (uint32_t)(level + 1));
+        g->maint_busy = 1;
+        g->level_since = 0;
+        internal_submit(g, r);
+        log_info("cluster: raising the group to compatibility level %d", level + 1);
+    }
+}
+
 static void maintenance(group *g, long long now)
 {
     raft_status st;
@@ -1100,6 +1187,7 @@ static void maintenance(group *g, long long now)
             }
         }
     }
+    raise_level(g, &st, dir, nd, now);
     reconcile(g, &st, dir, nd);
     promote_spare(g, &st, dir, nd, now);
     if (now - g->last_push >= DIR_PUSH_MS) {
@@ -1162,6 +1250,20 @@ static void publish(group *g, long long now)
     s->lease_term = raft_lease_term(raft_node_core(g->node), (uint64_t)now);
     g->snap_lease_until = s->lease_term ? (long long)raft_lease_until(raft_node_core(g->node)) : 0;
     s->failed = g->failed;
+    s->halted[0] = '\0';
+    s->level = 0;
+    if (g->rs) {
+        (void)rsm_halted(g->rs, s->halted, sizeof s->halted);
+        s->level = rsm_level(g->rs);
+    }
+    s->compat = g->cfg.compat;
+    s->compat_min = g->cfg.compat_min;
+    s->level_target = st.role == RAFT_LEADER ? g->level_target : 0;
+    s->level_wait_ms = -1;
+    if (st.role == RAFT_LEADER && g->level_since && g->level_target > s->level) {
+        long long left = (long long)g->cfg.level_after_ms - (now - g->level_since);
+        s->level_wait_ms = left > 0 ? left : 0;
+    }
     s->writable = !g->failed && st.leader != 0 &&
                   (st.leader != g->cfg.node_id || s->lease_term != 0);
     s->leaderless_ms = st.leader == 0 && g->leaderless_since ? now - g->leaderless_since : 0;
@@ -1208,6 +1310,14 @@ static void publish(group *g, long long now)
              * second) and closes one silent for 10 s. */
             m->connected = id == g->cfg.node_id || (p->out && tp_conn_established(p->out)) ||
                            (p->in && tp_conn_established(p->in));
+            m->compat = p->compat;
+            m->compat_min = p->compat_min;
+            memcpy(m->version, p->version, sizeof m->version);
+        }
+        if (id == g->cfg.node_id) {
+            m->compat = g->cfg.compat;
+            m->compat_min = g->cfg.compat_min;
+            snprintf(m->version, sizeof m->version, "%.*s", (int)CNET_VERSION_MAX, OPENFSD_VERSION);
         }
         m->last_ack_ms = -1;
         if (st.role == RAFT_LEADER) {
@@ -1544,6 +1654,10 @@ static void group_thread(void *arg)
             g->failed = 1;
             log_error("cluster: storage failed; this node no longer takes part (restart it)");
         }
+        if (g->rs && !g->failed && rsm_halted(g->rs, NULL, 0)) {
+            g->failed = 1;
+            log_error("cluster: this node no longer takes part until it runs a newer openfsd");
+        }
         if (g->rs && (meta = rsm_meta_version(g->rs)) != g->meta_seen) {
             g->meta_seen = meta;
             refresh_peers(g);
@@ -1853,6 +1967,12 @@ group *group_start(const group_config *c)
         g->cfg.read_timeout_ms = 5000;
     if (g->cfg.snapshot_every == 0)
         g->cfg.snapshot_every = 1024;
+    if (g->cfg.compat <= 0)
+        g->cfg.compat = OPENFSD_COMPAT;
+    if (g->cfg.compat_min <= 0 || g->cfg.compat_min > g->cfg.compat)
+        g->cfg.compat_min = g->cfg.compat < OPENFSD_COMPAT_MIN ? g->cfg.compat : OPENFSD_COMPAT_MIN;
+    if (g->cfg.level_after_ms == 0)
+        g->cfg.level_after_ms = 10 * 60 * 1000;
     memcpy(g->cluster_id, c->cluster_id, strlen(c->cluster_id) + 1);
     snprintf(g->dir, sizeof g->dir, "%s", c->dir);
     snprintf(g->raft_prefix, sizeof g->raft_prefix, "%s/raft", c->dir);
@@ -1895,6 +2015,7 @@ group *group_start(const group_config *c)
         g->rs = rsm_open(g->db_path, &h);
         if (g->rs == NULL)
             goto fail;
+        rsm_set_compat(g->rs, g->cfg.compat, g->cfg.compat_min);
     }
     if (open_node(g) != 0)
         goto fail;
@@ -2008,6 +2129,10 @@ int group_ready(group *g, char *why, size_t cap)
 {
     group_status st;
     group_status_get(g, &st);
+    if (st.halted[0]) {
+        snprintf(why, cap, "cluster: %s", st.halted);
+        return 0;
+    }
     if (st.failed) {
         snprintf(why, cap, "cluster: storage failed");
         return 0;
@@ -2034,6 +2159,13 @@ int group_propose(group *g, const void *op, size_t n, buf *result)
     int st;
     if (g == NULL || g->rs == NULL || n < RSM_HDR || n > RAFT_MAX_ENTRY)
         return -1;
+    {
+        /* A write of a level the group has not reached would stop its older
+         * members: refuse it here (the caller falls back or fails). */
+        int lv = rsm_op_level(rsm_op_code(op, n));
+        if (lv == 0 || lv > rsm_level(g->rs))
+            return -1;
+    }
     r = req_new(RQ_WRITE);
     if (r == NULL)
         return -1;
@@ -2273,6 +2405,26 @@ void group_status_json(const group_status *st, buf *out)
     buf_put_u64(out, st->lease_term);
     buf_puts(out, ",\"elections\":");
     buf_put_u64(out, st->elections);
+    if (st->level > 0) {
+        buf_puts(out, ",\"level\":");
+        buf_put_i64(out, st->level);
+    }
+    buf_puts(out, ",\"compat\":");
+    buf_put_i64(out, st->compat);
+    buf_puts(out, ",\"compat_min\":");
+    buf_put_i64(out, st->compat_min);
+    buf_puts(out, ",\"version\":");
+    json_put_string(out, OPENFSD_VERSION);
+    if (st->level_target > 0) {
+        buf_puts(out, ",\"level_target\":");
+        buf_put_i64(out, st->level_target);
+        buf_puts(out, ",\"level_wait_ms\":");
+        buf_put_i64(out, st->level_wait_ms);
+    }
+    if (st->halted[0]) {
+        buf_puts(out, ",\"halted\":");
+        json_put_string(out, st->halted);
+    }
     buf_puts(out, ",\"members\":[");
     for (i = 0; i < st->n_members; i++) {
         const group_member *m = &st->members[i];
@@ -2288,6 +2440,16 @@ void group_status_json(const group_status *st, buf *out)
         buf_puts(out, m->addr); /* numeric ip:port, validated on parse */
         buf_puts(out, "\",\"connected\":");
         buf_puts(out, m->connected ? "true" : "false");
+        if (m->compat > 0) {
+            buf_puts(out, ",\"compat\":");
+            buf_put_i64(out, m->compat);
+            buf_puts(out, ",\"compat_min\":");
+            buf_put_i64(out, m->compat_min);
+        }
+        if (m->version[0]) {
+            buf_puts(out, ",\"version\":");
+            json_put_string(out, m->version);
+        }
         if (st->raft_role == RAFT_LEADER) {
             buf_puts(out, ",\"match\":");
             buf_put_u64(out, m->match);
@@ -2302,13 +2464,16 @@ void group_status_json(const group_status *st, buf *out)
 void group_ready_json(group *g, buf *out)
 {
     uint64_t node, leader, term;
-    int role, writable;
+    int role, writable, level;
+    char halted[sizeof g->snap.halted];
     mutex_lock(&g->mu);
     node = g->snap.id;
     leader = g->snap.leader;
     term = g->snap.term;
     role = g->snap.role;
     writable = g->snap.writable;
+    level = g->snap.level;
+    memcpy(halted, g->snap.halted, sizeof halted);
     mutex_unlock(&g->mu);
     buf_puts(out, "{\"node\":");
     buf_put_u64(out, node);
@@ -2319,7 +2484,16 @@ void group_ready_json(group *g, buf *out)
     buf_puts(out, ",\"term\":");
     buf_put_u64(out, term);
     buf_puts(out, ",\"writable\":");
-    buf_puts(out, writable ? "true}" : "false}");
+    buf_puts(out, writable ? "true" : "false");
+    if (level > 0) {
+        buf_puts(out, ",\"level\":");
+        buf_put_i64(out, level);
+    }
+    if (halted[0]) {
+        buf_puts(out, ",\"halted\":");
+        json_put_string(out, halted);
+    }
+    buf_putc(out, '}');
 }
 
 void group_metrics(group *g, buf *out)
@@ -2333,6 +2507,12 @@ void group_metrics(group *g, buf *out)
     prom_gauge1(out, "openfsd_cluster_leader", "Node id of the known leader (0: none).", (double)st->leader);
     prom_gauge1(out, "openfsd_cluster_is_leader", "1 on the leader.", st->raft_role == RAFT_LEADER);
     prom_gauge1(out, "openfsd_cluster_writable", "1 while a leader with a majority is known.", st->writable);
+    if (st->level > 0)
+        prom_gauge1(out, "openfsd_cluster_level", "The group's compatibility level (docs/upgrades.md).",
+                    (double)st->level);
+    prom_gauge1(out, "openfsd_cluster_halted",
+                "1 when this node stopped because the group moved to a level its release cannot run.",
+                st->halted[0] != 0);
     prom_gauge1(out, "openfsd_cluster_leaderless_seconds", "How long no leader has been known.",
                 (double)st->leaderless_ms / 1000.0);
     prom_counter1(out, "openfsd_cluster_elections_total", "Elections this node won.", st->elections);
