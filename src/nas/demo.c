@@ -33,6 +33,10 @@ void nas_demo_artcc(buf *b)
                 "\"eramConfiguration\":{\"nasId\":\"S\",\"sectors\":[],\"internalAirports\":[\"EIDW\"],"
                 "\"beaconCodeBanks\":[{\"id\":\"eisn-bcb1\",\"category\":\"Internal\",\"priority\":\"Primary\","
                 "\"subset\":1,\"start\":2201,\"end\":2277}],"
+                "\"referenceFixes\":[\"DUB\"],\"coordinationFixes\":[\"SUROX\"],\"conflictAlertFloor\":3000,"
+                "\"airportSingleChars\":[{\"id\":\"eisn-asc1\",\"airportId\":\"EIDW\",\"airportChar\":\"D\"}],"
+                "\"asrSites\":[{\"id\":\"eisn-asr1\",\"asrId\":\"DUB\",\"location\":{\"lat\":53.4213,"
+                "\"lon\":-6.2701},\"range\":60,\"ceiling\":23000}],"
                 "\"geoMaps\":[{\"id\":\"eisn-gm1\",\"name\":\"EISN\",\"labelLine1\":\"EISN\",\"labelLine2\":\"TEST\","
                 "\"videoMapIds\":[\"eisn-radar\"],");
     put_filter_menu(b);
@@ -43,7 +47,7 @@ void nas_demo_artcc(buf *b)
                 "{\"id\":\"eisn-n\",\"name\":\"Shannon North\",\"starred\":false,"
                 "\"radioName\":\"Shannon Control\",\"callsign\":\"EISN_N_CTR\",\"frequency\":124700000,"
                 "\"eramConfiguration\":{\"sectorId\":\"02\"},\"transceiverIds\":[]}],"
-                "\"neighboringFacilityIds\":[],\"nonNasFacilityIds\":[],"
+                "\"neighboringFacilityIds\":[\"EGPX\"],\"nonNasFacilityIds\":[],"
                 "\"childFacilities\":[{\"id\":\"DUB\",\"type\":\"Tracon\",\"name\":\"Dublin Approach\","
                 "\"starsConfiguration\":{\"areas\":[{\"id\":\"dub-a\",\"name\":\"DUBLIN\","
                 "\"visibilityCenter\":{\"lat\":53.4213,\"lon\":-6.2701},\"surveillanceRange\":60,"
@@ -56,7 +60,8 @@ void nas_demo_artcc(buf *b)
                 "{\"subset\":1,\"sectorId\":\"D\",\"id\":\"dub-tcp-1d\",\"parentTcpId\":\"dub-tcp-1a\","
                 "\"terminalSector\":null}],"
                 "\"beaconCodeBanks\":[{\"id\":\"dub-bcb1\",\"type\":\"Any\",\"subset\":null,\"start\":4601,"
-                "\"end\":4677}]},");
+                "\"end\":4677}],\"starsHandoffIds\":[{\"id\":\"dub-ho1\",\"facilityId\":\"EISN\","
+                "\"handoffNumber\":1}]},");
     buf_puts(b, "\"flightStripsConfiguration\":{\"stripBays\":[{\"id\":\"dub-arr\",\"name\":\"ARRIVALS\","
                 "\"numberOfRacks\":2,\"defaultRack\":0}],\"externalBays\":[],\"displayDestinationAirportIds\":true,"
                 "\"displayBarcodes\":false,\"enableArrivalStrips\":true,\"enableSeparateArrDepPrinters\":false,"
@@ -69,7 +74,7 @@ void nas_demo_artcc(buf *b)
                 "\"radioName\":\"Dublin Director\",\"callsign\":\"EIDW_F_APP\",\"frequency\":119550000,"
                 "\"starsConfiguration\":{\"areaId\":\"dub-a\",\"colorSet\":\"Tcw\",\"tcpId\":\"dub-tcp-1d\"},"
                 "\"transceiverIds\":[]}],"
-                "\"neighboringFacilityIds\":[],\"nonNasFacilityIds\":[],"
+                "\"neighboringFacilityIds\":[\"EISN\"],\"nonNasFacilityIds\":[],"
                 "\"childFacilities\":[{\"id\":\"EIDW\",\"type\":\"Atct\",\"name\":\"Dublin Tower\","
                 "\"asdexConfiguration\":{\"videoMapId\":\"eidw-surface\",\"defaultRotation\":0,"
                 "\"defaultZoomRange\":100,\"targetVisibilityRange\":15,\"targetVisibilityCeiling\":1500,"
@@ -188,6 +193,23 @@ static void pb_geo(buf *b, unsigned field, double lat, double lon)
     buf_free(&g);
 }
 
+static void pb_runway(buf *b, const char *id, double hdg, int lda, int width, double lat1, double lon1, double lat2,
+                      double lon2)
+{
+    buf r;
+    buf_init(&r, 256);
+    pb_str(&r, 1, id);
+    pb_double(&r, 2, hdg);
+    pb_key(&r, 3, 0);
+    pb_len(&r, (size_t)lda);
+    pb_key(&r, 4, 0);
+    pb_len(&r, (size_t)width);
+    pb_geo(&r, 5, lat1, lon1);
+    pb_geo(&r, 6, lat2, lon2);
+    pb_msg(b, 7, &r);
+    buf_free(&r);
+}
+
 static void pb_airport(buf *b, const char *id, const char *artcc, const char *name, double elev, double lat, double lon)
 {
     buf a;
@@ -198,6 +220,12 @@ static void pb_airport(buf *b, const char *id, const char *artcc, const char *na
     pb_str(&a, 4, name);
     pb_double(&a, 5, elev);
     pb_geo(&a, 6, lat, lon);
+    if (strcmp(id, "EIDW") == 0) {
+        pb_runway(&a, "10R", 95.3, 8652, 148, 53.4209, -6.2898, 53.4213, -6.2505);
+        pb_runway(&a, "28L", 275.3, 8652, 148, 53.4213, -6.2505, 53.4209, -6.2898);
+        pb_runway(&a, "16", 163.7, 6798, 200, 53.4398, -6.2696, 53.4221, -6.2604);
+        pb_runway(&a, "34", 343.7, 6798, 200, 53.4221, -6.2604, 53.4398, -6.2696);
+    }
     pb_msg(b, 1, &a);
     buf_free(&a);
 }
@@ -212,10 +240,51 @@ static void pb_fix(buf *b, const char *id, double lat, double lon)
     buf_free(&f);
 }
 
+/* A list message: an id (field 1, when id is not NULL) and strings (field
+ * strf), as field outf of b. */
+static void pb_list(buf *b, unsigned outf, const char *id, unsigned strf, const char *const *fixes)
+{
+    buf l;
+    buf_init(&l, 256);
+    if (id != NULL)
+        pb_str(&l, 1, id);
+    for (; *fixes != NULL; fixes++)
+        pb_str(&l, strf, *fixes);
+    pb_msg(b, outf, &l);
+    buf_free(&l);
+}
+
 void nas_demo_navdata(buf *out)
 {
+    static const char *const UL975[] = {"LIFFY", "SUROX", "LAPEN", NULL};
+    static const char *const SID_BODY[] = {"DUB", "SUROX", NULL};
+    static const char *const SID_TR[] = {"SUROX", "LAPEN", NULL};
+    static const char *const STAR_BODY[] = {"LAPMO", "DUB", NULL};
+    static const char *const STAR_TR[] = {"LIFFY", "LAPMO", NULL};
     pb_airport(out, "EIDW", "EISN", "DUBLIN", 242.0, 53.4213, -6.2701);
     pb_fix(out, "DUBTS", 53.5, -6.0);
+    pb_fix(out, "DUB", 53.5065, -6.3041); /* a VOR: FRDs are given from it */
+    pb_fix(out, "SUROX", 53.2667, -5.5333);
+    pb_fix(out, "LAPEN", 52.95, -5.0);
+    pb_fix(out, "LIFFY", 53.4833, -5.5);
+    pb_fix(out, "LAPMO", 53.65, -5.9);
+    pb_list(out, 3, "UL975", 2, UL975);
+    {
+        buf p;
+        buf_init(&p, 512);
+        pb_str(&p, 1, "SUROX2A");
+        pb_str(&p, 2, SID_BODY[0]);
+        pb_str(&p, 2, SID_BODY[1]);
+        pb_list(&p, 3, NULL, 1, SID_TR);
+        pb_msg(out, 4, &p);
+        buf_reset(&p);
+        pb_str(&p, 1, "LAPMO1W");
+        pb_list(&p, 2, NULL, 1, STAR_TR);
+        pb_str(&p, 3, STAR_BODY[0]);
+        pb_str(&p, 3, STAR_BODY[1]);
+        pb_msg(out, 5, &p);
+        buf_free(&p);
+    }
 }
 
 const char *nas_demo_aliases(void)

@@ -54,8 +54,9 @@ static void put_url(const nas *e, buf *b, const char *key, const char *path, int
     buf_free(&u);
 }
 
-/* The configuration document: every other URL points back here. The data
- * serials are 1 (the client fetches each file once, on its first start). */
+/* The configuration document: every other URL points back here. NavData's
+ * serial follows its file (a newer file is fetched again); the others are
+ * 1 (fetched once, on the client's first start). */
 static void configuration(nas *e, http_req *r)
 {
     buf b, hub;
@@ -74,7 +75,8 @@ static void configuration(nas *e, http_req *r)
     put_url(e, &b, "aircraftSpecsUrl", "/AircraftSpecs.json", 1);
     buf_puts(&b, ",\"aircraftCwtSerial\":1");
     put_url(e, &b, "aircraftCwtUrl", "/AircraftCwt.json", 1);
-    buf_puts(&b, ",\"navDataSerial\":1");
+    buf_puts(&b, ",\"navDataSerial\":");
+    buf_put_u64(&b, (uint64_t)e->nav_serial);
     put_url(e, &b, "navDataUrl", "/NavData.dat", 1);
     buf_puts(&b, ",\"environments\":[{\"name\":\"openfsd\",\"clientHubUrl\":");
     json_put_string(&b, hub.p);
@@ -256,11 +258,10 @@ static void serve_data(nas *e, http_req *r, const char *file)
 {
     buf b;
     buf_init(&b, 256u << 20);
-    if (e->data_dir != NULL && data_file(e, file, &b) == 0) {
+    if (strcmp(file, "NavData.dat") == 0) {
+        buf_put(&b, e->nav_bytes.p, e->nav_bytes.len); /* what the engine reads */
+    } else if (e->data_dir != NULL && data_file(e, file, &b) == 0) {
         /* from the directory */
-    } else if (strcmp(file, "NavData.dat") == 0) {
-        buf_reset(&b);
-        nas_demo_navdata(&b);
     } else {
         buf_reset(&b);
         buf_puts(&b, "[]"); /* no aircraft data: types show without wake or category */

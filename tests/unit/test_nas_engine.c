@@ -24,6 +24,7 @@
 #include "nas/eram.h"
 #include "nas/facility.h"
 #include "nas/nas.h"
+#include "nas/navdata.h"
 #include "nas/stars.h"
 #include "nas/strips.h"
 #include "nas/tower.h"
@@ -120,6 +121,35 @@ static void test_facility(void)
     }
     T_EQ_INT(banks, 2);
 
+    T_CASE("nas: banks' kinds, neighbours, internal airports, ERAM adaptation");
+    for (i = 0; i < a.nbank; i++) {
+        if (a.bank[i].eram) {
+            T_EQ_INT(a.bank[i].category, NAS_BANK_INTERNAL);
+            T_EQ_INT(a.bank[i].priority, 0);
+            T_EQ_INT(a.bank[i].subset, 1);
+        } else {
+            T_EQ_INT(a.bank[i].type, NAS_BANK_ANY);
+            T_EQ_INT(a.bank[i].subset, -1);
+        }
+    }
+    T_ASSERT(nas_artcc_neighbour(&a, 0, "EGPX"));
+    T_ASSERT(!nas_artcc_neighbour(&a, 0, "EGTT"));
+    T_ASSERT(nas_artcc_neighbour(&a, sf, "EISN"));
+    T_ASSERT(nas_artcc_internal_airport(&a, sf, "EIDW"));
+    T_ASSERT(nas_artcc_internal_airport(&a, 0, "EIDW"));
+    T_ASSERT(!nas_artcc_internal_airport(&a, fi, "EIDW"));
+    T_EQ_INT(a.fac[0].ca_floor_ft, 3000);
+    T_EQ_INT(a.fac[0].nref, 1);
+    T_EQ_STR(a.ids[a.fac[0].ref0], "DUB");
+    T_EQ_INT(a.fac[0].ncoord, 1);
+    T_EQ_INT(a.naptc, 1);
+    T_ASSERT(a.naptc == 1 && a.aptc[0].c == 'D' && strcmp(a.aptc[0].airport, "EIDW") == 0);
+    T_EQ_INT(a.nasr, 1);
+    T_ASSERT(a.nasr == 1 && a.asr[0].range_nm == 60 && a.asr[0].ceiling_ft == 23000 &&
+             fabs(a.asr[0].loc.lat - 53.4213) < 1e-9);
+    T_EQ_INT(a.nhoid, 1);
+    T_ASSERT(a.nhoid == 1 && a.hoid[0].number == 1 && strcmp(a.hoid[0].facility, "EISN") == 0 && a.hoid[0].fac == sf);
+
     T_CASE("nas: consolidation follows parent TCPs");
     i1a = nas_artcc_tcp_index(&a, "dub-tcp-1a");
     i1d = nas_artcc_tcp_index(&a, "dub-tcp-1d");
@@ -200,23 +230,85 @@ static void test_records(void)
     T_EQ_INT(nas_rating_of("Pilot"), 0);
     T_EQ_STR(nas_rating_name(12), "Administrator");
 
-    T_CASE("nas: the demo nav data is the documented vector");
+    T_CASE("nas: nav data, the documented vector");
+    {
+        static const char hex[] = "0a370a04454944571204454944571a044549534e22064455424c494e290000000000406e4032120904"
+                                  "e78c28edb54a401131992a18951419c0121b0a0544554254531212090000000000c04a40110000000000"
+                                  "0018c0";
+        uint8_t raw[128];
+        size_t i, n = strlen(hex) / 2u;
+        nas_navdata nav;
+        char err[128];
+        const nas_airport *ap;
+        const nas_fix *fx;
+        for (i = 0; i < n; i++) {
+            unsigned hi = (unsigned)(hex[2 * i] <= '9' ? hex[2 * i] - '0' : hex[2 * i] - 'a' + 10);
+            unsigned lo = (unsigned)(hex[2 * i + 1] <= '9' ? hex[2 * i + 1] - '0' : hex[2 * i + 1] - 'a' + 10);
+            raw[i] = (uint8_t)(hi << 4 | lo);
+        }
+        T_EQ_INT(nas_navdata_parse(&nav, raw, n, err, sizeof err), 0);
+        T_EQ_INT(nav.napt, 1);
+        T_EQ_INT(nav.nfix, 1);
+        ap = nas_navdata_airport(&nav, "EIDW");
+        T_ASSERT(ap != NULL);
+        if (ap != NULL) {
+            T_EQ_STR(ap->artcc, "EISN");
+            T_EQ_STR(ap->name, "DUBLIN");
+            T_ASSERT(fabs(ap->elevation_ft - 242.0) < 1e-9);
+            T_ASSERT(ap->has_loc && fabs(ap->loc.lat - 53.4213) < 1e-9 && fabs(ap->loc.lon + 6.2701) < 1e-9);
+        }
+        fx = nas_navdata_fix(&nav, "DUBTS", NULL);
+        T_ASSERT(fx != NULL && fabs(fx->loc.lat - 53.5) < 1e-9 && fabs(fx->loc.lon + 6.0) < 1e-9);
+        T_ASSERT(nas_navdata_fix(&nav, "NOPE", NULL) == NULL);
+        nas_navdata_free(&nav);
+        /* cut anywhere inside: refused, never read past the end */
+        for (i = 1; i < n; i++) {
+            if (nas_navdata_parse(&nav, raw, i, err, sizeof err) == 0)
+                nas_navdata_free(&nav);
+        }
+        raw[0] = 0x09; /* field 1 as a fixed64 */
+        T_ASSERT(nas_navdata_parse(&nav, raw, n, err, sizeof err) != 0);
+    }
+
+    T_CASE("nas: nav data, runways, navaids, airways and procedures");
     buf_init(&b, 4096);
     nas_demo_navdata(&b);
     {
-        static const char want[] = "0a370a04454944571204454944571a044549534e22064455424c494e290000000000406e4032120904"
-                                   "e78c28edb54a401131992a18951419c0121b0a0544554254531212090000000000c04a40110000000000"
-                                   "0018c0";
-        char hex[512];
-        size_t i;
-        T_ASSERT(b.len * 2u < sizeof hex);
-        for (i = 0; i < b.len && i * 2u + 2u < sizeof hex; i++) {
-            static const char D[] = "0123456789abcdef";
-            hex[2 * i] = D[(unsigned char)b.p[i] >> 4];
-            hex[2 * i + 1] = D[(unsigned char)b.p[i] & 15];
-        }
-        hex[2 * i] = '\0';
-        T_EQ_STR(hex, want);
+        nas_navdata nav;
+        char err[128], frd[32], want[32];
+        const nas_airport *ap;
+        const nas_runway *rw;
+        const nas_fixlist *aw;
+        const nas_proc *pr;
+        nas_geo p;
+        T_EQ_INT(nas_navdata_parse(&nav, (const uint8_t *)b.p, b.len, err, sizeof err), 0);
+        ap = nas_navdata_airport(&nav, "EIDW");
+        T_ASSERT(ap != NULL && ap->nrw == 4);
+        rw = nas_navdata_runway(&nav, ap, "28L");
+        T_ASSERT(rw != NULL && rw->lda_ft == 8652 && rw->width_ft == 148 && fabs(rw->true_heading - 275.3) < 1e-9);
+        T_ASSERT(rw != NULL && rw->has_start && rw->has_end && fabs(rw->start.lon + 6.2505) < 1e-9);
+        T_ASSERT(nas_navdata_runway(&nav, ap, "99") == NULL);
+        aw = nas_navdata_airway(&nav, "UL975");
+        T_ASSERT(aw != NULL && aw->nf == 3);
+        if (aw != NULL && aw->nf == 3)
+            T_EQ_STR(nav.names[aw->f0 + 1], "SUROX");
+        pr = nas_navdata_sid(&nav, "SUROX2A");
+        T_ASSERT(pr != NULL && pr->nb == 2 && pr->nt == 1);
+        if (pr != NULL && pr->nt == 1)
+            T_EQ_INT(nav.trans[pr->t0].nf, 2);
+        pr = nas_navdata_star(&nav, "LAPMO1W");
+        T_ASSERT(pr != NULL && pr->nb == 2 && pr->nt == 1);
+        if (pr != NULL && pr->nb == 2)
+            T_EQ_STR(nav.names[pr->b0], "LAPMO");
+        /* an FRD is from the nearest navaid (DUB), not a five-letter fix */
+        p.lat = 53.4275;
+        p.lon = -6.10;
+        T_EQ_INT(nas_navdata_frd(&nav, p, 999.0, frd, sizeof frd), 0);
+        nas_frd_text(want, sizeof want, "DUB", 53.5065, -6.3041, p.lat, p.lon);
+        T_EQ_STR(frd, want);
+        T_ASSERT(strncmp(frd, "DUB", 3) == 0 && strlen(frd) == 9);
+        T_ASSERT(nas_navdata_frd(&nav, p, 1.0, frd, sizeof frd) != 0);
+        nas_navdata_free(&nav);
     }
     buf_free(&b);
 
@@ -3686,7 +3778,11 @@ static void test_tower(void)
     mp_f64(&a, 53.4275);
     mp_f64(&a, -6.10);
     T_EQ_INT(nc_invoke(&c, "GenerateFrd", &a, 1, 3000), 3);
-    T_ASSERT(bhas(&c.done_value, "EIDW09"));
+    {
+        char want[32];
+        nas_frd_text(want, sizeof want, "DUB", 53.5065, -6.3041, 53.4275, -6.10);
+        T_ASSERT(bhas(&c.done_value, want));
+    }
 
     T_CASE("nas tower: surface tracks over the UDP side channel");
     {

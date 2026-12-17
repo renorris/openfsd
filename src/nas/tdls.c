@@ -249,11 +249,13 @@ static void c_delete_hold(cmd *k)
     done(k);
 }
 
+/* An FRD from the nearest navaid of the navigation data; with none within
+ * 999 nm, from the nearest airport. */
 static void c_frd(cmd *k)
 {
-    const nas_artcc *a = art(k->e);
+    const nas_navdata *nav = &k->e->nav;
     double lat, lon, best = 1e18;
-    const nas_fac *closest = NULL;
+    const nas_airport *closest = NULL;
     nas_geo at;
     char text[64] = "";
     size_t i;
@@ -262,25 +264,24 @@ static void c_frd(cmd *k)
         fail(k, "Malformed location.");
         return;
     }
-    for (i = 0; a != NULL && i < a->nfac; i++) {
-        const nas_fac *f = &a->fac[i];
-        nas_geo g;
-        double d;
-        if (f->has_tower)
-            g = f->tower;
-        else if (f->has_said)
-            g = f->said_tower;
-        else
-            continue;
-        d = nas_dist_nm(g.lat, g.lon, lat, lon);
-        if (d < best) {
-            best = d;
-            closest = f;
-            at = g;
+    at.lat = lat;
+    at.lon = lon;
+    if (nas_navdata_frd(nav, at, 999.0, text, sizeof text) != 0) {
+        for (i = 0; i < nav->napt; i++) {
+            const nas_airport *a = &nav->apt[i];
+            double d;
+            if (!a->has_loc)
+                continue;
+            d = nas_dist_nm(a->loc.lat, a->loc.lon, lat, lon);
+            if (d < best) {
+                best = d;
+                closest = a;
+            }
         }
+        if (closest != NULL)
+            nas_frd_text(text, sizeof text, closest->faa[0] ? closest->faa : closest->icao, closest->loc.lat,
+                         closest->loc.lon, lat, lon);
     }
-    if (closest != NULL)
-        nas_frd_text(text, sizeof text, closest->id, at.lat, at.lon, lat, lon);
     b = nas_hub_begin_result(k->c->h, k->inv);
     mp_str(b, text);
     nas_hub_send(k->c->h);

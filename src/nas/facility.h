@@ -52,7 +52,32 @@ typedef struct {
     int has_strips;         /* a flight strips adaptation (bays in nas_artcc.bay): */
     int strips_arrivals;    /*   arrival strips are printed */
     int strips_sep_printers; /*  arrivals print on their own printer */
+    size_t nbr0, nnbr;      /* neighbouring facility ids: nas_artcc.ids[nbr0 .. nbr0 + nnbr) */
+    size_t iapt0, niapt;    /* internal airports (STARS, or ERAM for the ARTCC): ids[iapt0 ..) */
+    size_t ref0, nref;      /* ERAM reference fixes: ids[ref0 ..) */
+    size_t coord0, ncoord;  /* ERAM coordination fixes: ids[coord0 ..) */
+    int ca_floor_ft;        /* ERAM conflict alert floor (feet; 0 none) */
 } nas_fac;
+
+/* An ERAM airport's one-character id (field E, route display). */
+typedef struct {
+    char airport[NAS_ID_MAX + 1];
+    char c;
+} nas_apt_char;
+
+/* An ERAM ASR site: reduced separation applies in its coverage. */
+typedef struct {
+    char id[NAS_ID_MAX + 1];
+    nas_geo loc;
+    int range_nm, ceiling_ft;
+} nas_asr;
+
+/* A STARS facility's handoff number for another facility. */
+typedef struct {
+    int fac;                /* the STARS facility it belongs to */
+    char facility[NAS_ID_MAX + 1];
+    int number;
+} nas_handoff_id;
 
 /* A flight strip bay of a facility. */
 typedef struct {
@@ -114,10 +139,16 @@ typedef struct {
 
 /* A transponder code bank, as octal values (the document writes the four
  * digits as a decimal number: 4601 is 04601). */
+enum { NAS_BANK_ANY, NAS_BANK_IFR, NAS_BANK_VFR };                    /* STARS type */
+enum { NAS_BANK_INTERNAL, NAS_BANK_EXTERNAL, NAS_BANK_MILITARY, NAS_BANK_SPECIAL }; /* ERAM category */
 typedef struct {
     int fac;
     int eram;               /* from the ERAM adaptation (else STARS) */
     uint16_t first, last;
+    uint8_t type;           /* STARS: NAS_BANK_ANY/IFR/VFR */
+    uint8_t category;       /* ERAM: NAS_BANK_INTERNAL.. */
+    uint8_t priority;       /* ERAM: 0 primary, 1 secondary, 2 tertiary */
+    int subset;             /* -1 none */
 } nas_bank;
 
 typedef struct {
@@ -147,6 +178,14 @@ typedef struct {
     size_t nbay;
     nas_strip_xbay *xbay;
     size_t nxbay;
+    char (*ids)[NAS_ID_MAX + 1]; /* id lists of the facilities (nas_fac nbr0, iapt0, ...) */
+    size_t nids;
+    nas_apt_char *aptc;     /* ERAM airport single characters */
+    size_t naptc;
+    nas_asr *asr;           /* ERAM ASR sites */
+    size_t nasr;
+    nas_handoff_id *hoid;   /* STARS handoff ids */
+    size_t nhoid;
 } nas_artcc;
 
 /* Read a document (copied). 0, or -1 with a reason in err. */
@@ -178,6 +217,12 @@ int nas_artcc_stars_facility(const nas_artcc *a, int fac);
 int nas_artcc_video_map(const nas_artcc *a, const char *id);
 /* A facility's strip bay by id: NULL if none. */
 const nas_strip_bay *nas_artcc_bay(const nas_artcc *a, int fac, const char *id);
+
+/* Is airport id (FAA or ICAO form, as the document writes it) internal
+ * to facility fac (its STARS or ERAM adaptation)? */
+int nas_artcc_internal_airport(const nas_artcc *a, int fac, const char *id);
+/* Is id one of fac's neighbouring facilities? */
+int nas_artcc_neighbour(const nas_artcc *a, int fac, const char *id);
 
 /* A TCP's text: subset and sector ("1A"). */
 void nas_tcp_text(const nas_tcp *t, char out[24]);

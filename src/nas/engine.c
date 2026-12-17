@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "crypto/aead.h"
 #include "nas/demo.h"
+#include "net/fs.h"
 #include "proto/fsd.h"
 #include "transport/driver.h"
 #include "v2/fsdmap.h"
@@ -144,6 +145,34 @@ static int load_data(nas *e, char *err, size_t cap)
         rc = -1;
     }
     return rc;
+}
+
+/* NavData.dat: the data directory's, else the built-in one. Its serial is
+ * the file's age (seconds since 2020), so a newer file reaches clients
+ * that have an older one; the built-in data is serial 1. */
+static int load_navdata(nas *e, char *err, size_t cap)
+{
+    char path[1024], why[160];
+    long long mt = 0;
+    buf_init(&e->nav_bytes, 256u << 20);
+    e->nav_serial = 1;
+    if (e->data_dir != NULL) {
+        nas_cat(path, sizeof path, e->data_dir, "/NavData.dat", (const char *)NULL);
+        if (read_file(path, &e->nav_bytes) == 0) {
+            if (fs_mtime(path, &mt) == 0 && mt > 1577836800LL)
+                e->nav_serial = mt - 1577836800LL;
+        } else {
+            buf_reset(&e->nav_bytes);
+        }
+    }
+    if (e->nav_bytes.len == 0)
+        nas_demo_navdata(&e->nav_bytes);
+    if (e->nav_bytes.err ||
+        nas_navdata_parse(&e->nav, (const uint8_t *)e->nav_bytes.p, e->nav_bytes.len, why, sizeof why) != 0) {
+        nas_cat(err, cap, "NavData.dat: ", e->nav_bytes.err ? "too large" : why, (const char *)NULL);
+        return -1;
+    }
+    return 0;
 }
 
 /* ---- calls to the client -------------------------------------------------------------- */
@@ -1631,7 +1660,7 @@ nas *nas_new(const nas_config *cfg, loop *l, char *err, size_t cap)
     {
         nas_config keep = e->cfg;
         e->cfg.artccs = cfg->artccs;
-        if (load_data(e, err, cap) != 0) {
+        if (load_data(e, err, cap) != 0 || load_navdata(e, err, cap) != 0) {
             nas_free(e);
             return NULL;
         }
@@ -1701,6 +1730,8 @@ void nas_free(nas *e)
         nas_artcc_free(&e->artcc[i]);
     free(e->artcc);
     free(e->data_dir);
+    nas_navdata_free(&e->nav);
+    buf_free(&e->nav_bytes);
     nas_tower_free(e);
     nas_frec_reset(e);
     lnk_alias_free(&e->al);

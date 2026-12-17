@@ -160,8 +160,42 @@ static void *grow(void *p, size_t *cap, size_t n, size_t sz)
 }
 
 typedef struct {
-    size_t fac, pos, tcp, area, bank, vis, vmap, fixr, bay, xbay;
+    size_t fac, pos, tcp, area, bank, vis, vmap, fixr, bay, xbay, ids, aptc, asr, hoid;
 } caps;
+
+/* A string array member appended to a->ids: its first index and count. */
+static void read_ids(rd *r, caps *c, int obj, const char *key, size_t *first, size_t *count)
+{
+    nas_artcc *a = r->a;
+    int n, k, e = obj >= 0 ? arr_of(r, obj, key, &n) : -1;
+    *first = a->nids;
+    *count = 0;
+    if (e < 0)
+        return;
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        char id[NAS_ID_MAX + 1];
+        void *p;
+        if (r->t[e].kind != JSON_STRING || json_string(&r->t[e], id, sizeof id) != 0 || id[0] == '\0')
+            continue; /* not a usable id: skipped, not fatal */
+        p = grow(a->ids, &c->ids, a->nids, sizeof *a->ids);
+        if (p == NULL) {
+            fail(r, "too many ids", NULL);
+            return;
+        }
+        a->ids = p;
+        memcpy(a->ids[a->nids++], id, sizeof id);
+    }
+    *count = a->nids - *first;
+}
+
+static int enum_of(const char *s, const char *const *names, int dflt)
+{
+    int i;
+    for (i = 0; names[i] != NULL; i++)
+        if (strcmp(s, names[i]) == 0)
+            return i;
+    return dflt;
+}
 
 static int type_of(const char *s)
 {
@@ -207,6 +241,22 @@ static void add_banks(rd *r, caps *c, int cfg, int fac, int eram)
         if (code_of(get_int(r, e, "start", -1), &b.first) != 0 || code_of(get_int(r, e, "end", -1), &b.last) != 0 ||
             b.last < b.first)
             continue; /* not a usable bank: skipped, not fatal */
+        {
+            static const char *const TYPES[] = {"Any", "Ifr", "Vfr", NULL};
+            static const char *const CATS[] = {"Internal", "External", "Military", "SpecialUse", NULL};
+            static const char *const PRIOS[] = {"Primary", "Secondary", "Tertiary", NULL};
+            char v[16];
+            int si = json_get(r->t, e, "subset");
+            get_str(r, e, "type", v, sizeof v, "bad bank type");
+            b.type = (uint8_t)enum_of(v, TYPES, NAS_BANK_ANY);
+            get_str(r, e, "category", v, sizeof v, "bad bank category");
+            b.category = (uint8_t)enum_of(v, CATS, NAS_BANK_INTERNAL);
+            get_str(r, e, "priority", v, sizeof v, "bad bank priority");
+            b.priority = (uint8_t)enum_of(v, PRIOS, 0);
+            b.subset = si < 0 || r->t[si].kind != JSON_NUMBER ? -1 : (int)get_int(r, e, "subset", -1);
+            if (r->bad)
+                return;
+        }
         p = grow(a->bank, &c->bank, a->nbank, sizeof *a->bank);
         if (p == NULL) {
             fail(r, "too many code banks", NULL);
@@ -337,6 +387,81 @@ static void read_stars(rd *r, caps *c, int cfg, int fac)
         a->tcp[a->ntcp++] = t;
     }
     add_banks(r, c, cfg, fac, 0);
+    read_ids(r, c, cfg, "internalAirports", &a->fac[fac].iapt0, &a->fac[fac].niapt);
+    e = arr_of(r, cfg, "starsHandoffIds", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_handoff_id h;
+        void *p;
+        memset(&h, 0, sizeof h);
+        h.fac = fac;
+        get_str(r, e, "facilityId", h.facility, sizeof h.facility, "bad STARS handoff id");
+        h.number = (int)get_int(r, e, "handoffNumber", -1);
+        if (r->bad || h.facility[0] == '\0' || h.number < 0)
+            continue;
+        p = grow(a->hoid, &c->hoid, a->nhoid, sizeof *a->hoid);
+        if (p == NULL) {
+            fail(r, "too many STARS handoff ids", NULL);
+            return;
+        }
+        a->hoid = p;
+        a->hoid[a->nhoid++] = h;
+    }
+}
+
+/* The ARTCC's ERAM adaptation beyond its banks. */
+static void read_eram(rd *r, caps *c, int ec, int fac)
+{
+    nas_artcc *a = r->a;
+    int n, k, e;
+    read_ids(r, c, ec, "internalAirports", &a->fac[fac].iapt0, &a->fac[fac].niapt);
+    read_ids(r, c, ec, "referenceFixes", &a->fac[fac].ref0, &a->fac[fac].nref);
+    read_ids(r, c, ec, "coordinationFixes", &a->fac[fac].coord0, &a->fac[fac].ncoord);
+    a->fac[fac].ca_floor_ft = (int)get_int(r, ec, "conflictAlertFloor", 0);
+    if (a->fac[fac].ca_floor_ft < 0 || a->fac[fac].ca_floor_ft > 60000)
+        a->fac[fac].ca_floor_ft = 0;
+    e = arr_of(r, ec, "airportSingleChars", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_apt_char x;
+        char ch[8];
+        void *p;
+        memset(&x, 0, sizeof x);
+        get_str(r, e, "airportId", x.airport, sizeof x.airport, "bad airport single character");
+        get_str(r, e, "airportChar", ch, sizeof ch, "bad airport single character");
+        if (r->bad || x.airport[0] == '\0' || ch[0] == '\0' || ch[1] != '\0')
+            continue;
+        x.c = ch[0];
+        p = grow(a->aptc, &c->aptc, a->naptc, sizeof *a->aptc);
+        if (p == NULL) {
+            fail(r, "too many airport characters", NULL);
+            return;
+        }
+        a->aptc = p;
+        a->aptc[a->naptc++] = x;
+    }
+    e = arr_of(r, ec, "asrSites", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_asr x;
+        void *p;
+        memset(&x, 0, sizeof x);
+        get_str(r, e, "asrId", x.id, sizeof x.id, "bad ASR site");
+        if (x.id[0] == '\0')
+            get_str(r, e, "id", x.id, sizeof x.id, "bad ASR site");
+        if (r->bad || !get_geo(r, json_get(r->t, e, "location"), &x.loc))
+            continue;
+        x.range_nm = (int)get_int(r, e, "range", 60);
+        if (x.range_nm <= 0 || x.range_nm > 500)
+            x.range_nm = 60;
+        x.ceiling_ft = (int)get_int(r, e, "ceiling", 23000);
+        if (x.ceiling_ft <= 0 || x.ceiling_ft > 99000)
+            x.ceiling_ft = 23000;
+        p = grow(a->asr, &c->asr, a->nasr, sizeof *a->asr);
+        if (p == NULL) {
+            fail(r, "too many ASR sites", NULL);
+            return;
+        }
+        a->asr = p;
+        a->asr[a->nasr++] = x;
+    }
 }
 
 static void read_positions(rd *r, caps *c, int obj, int fac)
@@ -478,6 +603,9 @@ static void read_facility(rd *r, caps *c, int obj, int parent, int depth)
     a->fac = p;
     idx = (int)a->nfac;
     a->fac[a->nfac++] = f;
+    read_ids(r, c, obj, "neighboringFacilityIds", &a->fac[idx].nbr0, &a->fac[idx].nnbr);
+    if (f.eram && depth == 0)
+        read_eram(r, c, json_get(r->t, obj, "eramConfiguration"), idx);
     if (f.stars)
         read_stars(r, c, sub, idx);
     read_positions(r, c, obj, idx);
@@ -593,6 +721,10 @@ void nas_artcc_free(nas_artcc *a)
     free(a->fixr);
     free(a->bay);
     free(a->xbay);
+    free(a->ids);
+    free(a->aptc);
+    free(a->asr);
+    free(a->hoid);
     memset(a, 0, sizeof *a);
 }
 
@@ -656,6 +788,28 @@ const nas_strip_bay *nas_artcc_bay(const nas_artcc *a, int fac, const char *id)
         if (a->bay[i].fac == fac && strcmp(a->bay[i].id, id) == 0)
             return &a->bay[i];
     return NULL;
+}
+
+int nas_artcc_internal_airport(const nas_artcc *a, int fac, const char *id)
+{
+    size_t i;
+    if (a == NULL || fac < 0 || (size_t)fac >= a->nfac || id == NULL)
+        return 0;
+    for (i = 0; i < a->fac[fac].niapt; i++)
+        if (strcmp(a->ids[a->fac[fac].iapt0 + i], id) == 0)
+            return 1;
+    return 0;
+}
+
+int nas_artcc_neighbour(const nas_artcc *a, int fac, const char *id)
+{
+    size_t i;
+    if (a == NULL || fac < 0 || (size_t)fac >= a->nfac || id == NULL)
+        return 0;
+    for (i = 0; i < a->fac[fac].nnbr; i++)
+        if (strcmp(a->ids[a->fac[fac].nbr0 + i], id) == 0)
+            return 1;
+    return 0;
 }
 
 static int ieq(const char *x, const char *y)

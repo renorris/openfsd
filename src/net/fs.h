@@ -17,6 +17,8 @@ int fs_mkdir(const char *dir);
 /* Make a rename in dir durable (fsync the directory; a no-op on Windows,
  * where NTFS journals renames). 0 on success. */
 int fs_sync_dir(const char *dir);
+/* When path was last written (unix seconds). 0, or -1 if it cannot be read. */
+int fs_mtime(const char *path, long long *unix_s);
 /* unix time as "YYYYMMDDTHHMMSSZ" (UTC, 16 characters plus NUL). */
 void fs_utc_stamp(long long unix_s, char out[17]);
 /* The directory part of path ("." if none) into out. */

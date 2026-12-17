@@ -118,6 +118,26 @@ void fs_dirname(const char *path, char *out, size_t cap)
     out[n] = '\0';
 }
 
+int fs_mtime(const char *path, long long *unix_s)
+{
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    unsigned long long t;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &d))
+        return -1;
+    t = (unsigned long long)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime;
+    /* 100 ns ticks since 1601 */
+    *unix_s = (long long)(t / 10000000ull) - 11644473600LL;
+    return 0;
+#else
+    struct stat st;
+    if (stat(path, &st) != 0)
+        return -1;
+    *unix_s = (long long)st.st_mtime;
+    return 0;
+#endif
+}
+
 void fs_utc_stamp(long long unix_s, char out[17])
 {
     time_t t = (time_t)unix_s;

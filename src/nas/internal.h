@@ -36,6 +36,7 @@
 #include "nas/facility.h"
 #include "nas/hub.h"
 #include "nas/nas.h"
+#include "nas/navdata.h"
 #include "nas/stars.h"
 #include "nas/strips.h"
 #include "nas/tower.h"
@@ -279,6 +280,9 @@ struct nas {
     char *data_dir;
     nas_artcc *artcc;
     size_t nartcc;
+    nas_navdata nav;               /* NavData.dat, as served */
+    buf nav_bytes;
+    long long nav_serial;          /* what the configuration says (the file's age) */
     nas_cred tok[NAS_MAX_TOKENS];
     nas_neg neg[NAS_MAX_NEG];
     nas_conn *conn[NAS_MAX_CONNS];
