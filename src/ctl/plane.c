@@ -18,6 +18,7 @@
  *
  * Every message carries both ends' incarnations: a restarted peer is seen
  * at once, and everything toward it starts over. */
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1565,9 +1566,30 @@ static void publish(ctl_edge *e, ctl_peer *p, uint32_t slot, const world_ent *x,
     ext_demand_update(e, slot);
 }
 
+/* Is a remote aircraft where this edge's facility automation looks? */
+static int auto_covers(const v2srv_area *ar, size_t n, const world *w, uint32_t slot)
+{
+    uint32_t lat, lon;
+    int32_t alt;
+    double la, lo;
+    size_t i;
+    if (n == 0 || !world_pass_pos(w, slot, &lat, &lon, &alt))
+        return 0;
+    la = (double)lat * (360.0 / 4294967296.0) - 90.0;
+    lo = (double)(int32_t)lon * (360.0 / 4294967296.0);
+    for (i = 0; i < n; i++) {
+        double dla = (la - ar[i].lat) * 60.0, dlo = (lo - ar[i].lon) * 60.0 * cos(ar[i].lat * 3.14159265358979 / 180.0);
+        if (dla * dla + dlo * dlo <= (double)ar[i].range_nm * (double)ar[i].range_nm)
+            return 1;
+    }
+    return 0;
+}
+
 static void send_wants(ctl_edge *e)
 {
     uint32_t i;
+    v2srv_area ar[64];
+    size_t nar = e->v ? v2srv_auto_areas(e->v, ar, 64) : 0;
     for (i = 0; i < e->nrents; i++) {
         ctl_rent *x = &e->rents[i];
         const world_ent *we;
@@ -1585,6 +1607,9 @@ static void send_wants(ctl_edge *e)
             tier = V2_TIER_E;
         else
             tier = we->demand_tier > V2_TIER_NOBODY ? V2_TIER_NOBODY : we->demand_tier;
+        /* the facility automation here needs it, whoever else does */
+        if (tier >= V2_TIER_NOBODY && auto_covers(ar, nar, e->w, x->slot))
+            tier = V2_TIER_E;
         atc = (we->flags & WE_ATC_SEEN) ? 1u : 0u;
         if (x->have_sent && x->sent_tier == tier && x->sent_atc == atc &&
             (!atc || !v2_demand_changed(&x->sent_atc_d, &we->atc)))

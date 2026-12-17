@@ -975,6 +975,15 @@ static void subs_update(ctl_edge *e)
         range = x->info.kind != V2_ROLE_PILOT && x->scope.range_cm > 0 ? x->scope.range_cm : WORLD_PILOT_RANGE_CM;
         subs_mark(e, lat, lon, range + margin, now);
     }
+    /* the facilities whose automation runs here */
+    if (e->v) {
+        v2srv_area ar[64];
+        size_t n = v2srv_auto_areas(e->v, ar, 64), i;
+        for (i = 0; i < n; i++)
+            subs_mark(e, (uint32_t)(int64_t)((ar[i].lat + 90.0) * (4294967296.0 / 360.0)),
+                      (uint32_t)(int32_t)(int64_t)(ar[i].lon * (4294967296.0 / 360.0)),
+                      ar[i].range_nm * V2_NM_CM + margin, now);
+    }
     subs_flush(e, 0);
 }
 

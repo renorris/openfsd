@@ -9,20 +9,26 @@
  * drain, a core restart (the data plane keeps flowing, soft state is
  * rebuilt from the edges), relay loss; then a seeded simulation of all
  * roles with faults and invariants (short here; `make sim-roles` runs it
- * long). ROLES_TEST=name runs one case. */
+ * long). The facility automation's lease moves between edges without
+ * changing what it wrote. ROLES_TEST=name runs one case. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "harness.h"
 #include "sim.h"
 #include "suites.h"
 
+#include "atc/demo.h"
+#include "atc/kinds.h"
+#include "atc/nasrec.h"
 #include "client/client.h"
 #include "core/log.h"
 #include "crypto/aead.h"
 #include "ctl/ctl.h"
+#include "net/fs.h"
 #include "net/gate.h"
 #include "store/store.h"
 #include "transport/driver.h"
@@ -64,7 +70,7 @@ typedef struct {
     int online, resumed, failed, fail_code, offline, failovers;
     uint64_t session, first_session;
     uint64_t online_at;
-    int fly, wobble;
+    int fly, wobble, ground;
     double lat0, lon0, alt_m, vn_ms;
     uint64_t fly_t0, next_frame;
     int ntexts;
@@ -166,6 +172,7 @@ static node *core_node(rn *r)
 }
 
 static uint32_t g_resume_s; /* the next nodes' resume lifetime (0: the default) */
+static const char *g_facdir; /* the next edges' facility data (NULL: none) */
 
 static void node_start(node *x)
 {
@@ -236,6 +243,8 @@ static void node_start(node *x)
         vc->login_burst = 0;
         if (g_resume_s)
             vc->resume_lifetime_s = g_resume_s;
+        if (x->kind == NK_EDGE && g_facdir != NULL)
+            vc->facility_dir = g_facdir;
         if (x->kind == NK_AIO) {
             vc->db = r->db;
             vc->auth = test_auth;
@@ -376,6 +385,8 @@ static void truth_at(const cl *t, uint64_t now, v2_motion *m)
         m->alt = (int32_t)((t->alt_m + 60.0 * sin(dt * 0.8)) * 100.0);
         m->vu = (int32_t)(48.0 * cos(dt * 0.8) * 100.0);
     }
+    if (t->ground)
+        m->flags = V2_MF_ON_GROUND;
     m->disc.lights = V2_LIGHT_NAV;
     m->disc.engines = 3;
     m->disc.xpdr_code = 01200;
@@ -592,6 +603,8 @@ static void claim(cl *t, const char *sector)
     T_EQ_INT(v2c_send(t->c, &m), 0);
 }
 
+static const char *g_dep = "EGLL"; /* the departure airport of plans filed now */
+
 static int file_plan(cl *t, const char *route)
 {
     v2_msg m;
@@ -601,7 +614,7 @@ static int file_plan(cl *t, const char *route)
     m.u.fp.plan.rules = slice_cstr("I");
     m.u.fp.plan.aircraft = slice_cstr("H/B744/L");
     m.u.fp.plan.tas = slice_cstr("480");
-    m.u.fp.plan.dep = slice_cstr("EGLL");
+    m.u.fp.plan.dep = slice_cstr(g_dep);
     m.u.fp.plan.dep_time = slice_cstr("1200");
     m.u.fp.plan.alt = slice_cstr("FL350");
     m.u.fp.plan.dest = slice_cstr("KJFK");
@@ -1633,9 +1646,164 @@ static void run_case(const char *name, void (*fn)(void))
     fn();
 }
 
+/* ---- facility automation leases ------------------------------------------------------------ */
+
+/* The line number the server at x has for aid (0 none). */
+static int line_at(node *x, const char *aid)
+{
+    uint8_t v[64];
+    size_t n = 0;
+    nas_linerec l;
+    if (x->v == NULL ||
+        v2srv_facility_record(x->v, "DUB", NAS_FK_STARS_LINE, aid, NULL, v, sizeof v, &n) != 0 || n > sizeof v ||
+        nas_read_linerec(slice_make((const char *)v, n), &l) != 0)
+        return 0;
+    return l.number;
+}
+
+static size_t running_at(node *x)
+{
+    v2srv_stats st;
+    if (x->v == NULL || !x->up)
+        return 0;
+    v2srv_get_stats(x->v, &st);
+    return st.automation_artccs;
+}
+
+static int write_all(const char *path, const char *p, size_t n)
+{
+    FILE *f = fopen(path, "wb");
+    int ok;
+    if (f == NULL)
+        return -1;
+    ok = fwrite(p, 1, n, f) == n;
+    return fclose(f) == 0 && ok ? 0 : -1;
+}
+
+/* Two edges with the facility data: exactly one runs EISN's automation; it
+ * dies, the other takes over from what it wrote, numbers unchanged. */
+static void test_auto_lease(void)
+{
+    static const char *const vars[] = {"TMPDIR", "TEMP", "TMP"};
+    rn r;
+    node *n1, *n2, *n3, *holder, *other;
+    cl *atc, *p[4];
+    char dir[512], path[600];
+    const char *base = "/tmp";
+    buf b;
+    int num[4], i, k;
+    T_CASE("roles: facility automation runs on one edge under a lease; another takes over, numbers unchanged");
+    for (i = 0; i < 3; i++)
+        if (getenv(vars[i]) != NULL && getenv(vars[i])[0]) {
+            base = getenv(vars[i]);
+            break;
+        }
+    snprintf(dir, sizeof dir, "%s/ofsd-lease-%lld", base, (long long)time(NULL));
+    snprintf(path, sizeof path, "%s/ARTCCs", dir);
+    T_EQ_INT(fs_mkdir(dir), 0);
+    T_EQ_INT(fs_mkdir(path), 0);
+    buf_init(&b, 64u << 20);
+    nas_demo_artcc(&b);
+    snprintf(path, sizeof path, "%s/ARTCCs/EISN.json", dir);
+    T_EQ_INT(write_all(path, b.p, b.len), 0);
+    buf_reset(&b);
+    nas_demo_navdata(&b);
+    snprintf(path, sizeof path, "%s/NavData.dat", dir);
+    T_EQ_INT(write_all(path, b.p, b.len), 0);
+    buf_free(&b);
+
+    rn_init(&r, 11);
+    g_facdir = dir;
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    g_facdir = NULL;
+    run_for(&r, 10 * SEC);
+    T_EQ_INT((long long)(running_at(n2) + running_at(n3)), 1); /* one edge, not both */
+    holder = running_at(n2) ? n2 : n3;
+    other = holder == n2 ? n3 : n2;
+    T_EQ_INT((long long)running_at(n1), 0); /* no data there */
+
+    /* a controller on DUB's approach on the other edge; departures on both */
+    atc = add_client(&r, other, 1010, "EIDW_APP", V2_ROLE_ATC);
+    p[0] = add_client(&r, holder, 1011, "EIN1", V2_ROLE_PILOT);
+    p[1] = add_client(&r, other, 1012, "EIN2", V2_ROLE_PILOT);
+    p[2] = add_client(&r, holder, 1013, "EIN3", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+        m.u.atc_config.facility = 5;
+        m.u.atc_config.range_nm = 50;
+        m.u.atc_config.nfreq = 1;
+        m.u.atc_config.freq_khz[0] = 121100;
+        T_EQ_INT(v2c_send(atc->c, &m), 0);
+    }
+    fly(atc, 53.4213, -6.2701, 0.0, 0.0);
+    g_dep = "EIDW";
+    for (i = 0; i < 3; i++) {
+        p[i]->ground = 1;
+        fly(p[i], 53.4260 + 0.0002 * i, -6.2500, 70.0, 0.0);
+        T_EQ_INT(file_plan(p[i], "SUROX UL975 LAPEN"), 0);
+    }
+    run_for(&r, 8 * SEC);
+    for (i = 0; i < 3; i++) {
+        char aid[8];
+        snprintf(aid, sizeof aid, "EIN%d", i + 1);
+        num[i] = line_at(other, aid);
+        T_ASSERT(num[i] >= 1 && num[i] <= 3);
+        T_EQ_INT(line_at(holder, aid), num[i]); /* the same on every edge */
+    }
+    T_ASSERT(num[0] != num[1] && num[0] != num[2] && num[1] != num[2]);
+
+    /* the holder dies: its clients resume on the other edge, which takes
+     * the lease when it lapses and carries on from the records */
+    node_crash(holder);
+    for (k = 0; k < 40 && running_at(other) == 0; k++)
+        run_for(&r, 1 * SEC);
+    if (verbose())
+        fprintf(stderr, "roles: automation lease taken over after %d s\n", k);
+    T_EQ_INT((long long)running_at(other), 1);
+    T_ASSERT(k <= 30);
+    run_for(&r, 5 * SEC);
+    for (i = 0; i < 3; i++) {
+        char aid[8];
+        snprintf(aid, sizeof aid, "EIN%d", i + 1);
+        T_EQ_INT(line_at(other, aid), num[i]); /* unchanged */
+    }
+    /* a new departure: a new number, none given twice */
+    p[3] = add_client(&r, other, 1014, "EIN4", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    p[3]->ground = 1;
+    fly(p[3], 53.4268, -6.2500, 70.0, 0.0);
+    T_EQ_INT(file_plan(p[3], "SUROX UL975 LAPEN"), 0);
+    run_for(&r, 5 * SEC);
+    num[3] = line_at(other, "EIN4");
+    T_ASSERT(num[3] >= 1 && num[3] != num[0] && num[3] != num[1] && num[3] != num[2]);
+
+    /* the dead edge comes back: still one runs it */
+    node_restart(holder);
+    run_for(&r, 15 * SEC);
+    T_EQ_INT((long long)(running_at(n2) + running_at(n3)), 1);
+    for (i = 0; i < 4; i++) {
+        char aid[8];
+        snprintf(aid, sizeof aid, "EIN%d", i + 1);
+        T_EQ_INT(line_at(other, aid), num[i]);
+    }
+    g_dep = "EGLL";
+    rn_free(&r);
+    snprintf(path, sizeof path, "%s/ARTCCs/EISN.json", dir);
+    (void)remove(path);
+    snprintf(path, sizeof path, "%s/ARTCCs", dir);
+    (void)remove(path);
+    snprintf(path, sizeof path, "%s/NavData.dat", dir);
+    (void)remove(path);
+    (void)remove(dir);
+}
+
 void suite_roles(void)
 {
-    log_set_level(verbose() ? LOG_INFO : LOG_ERROR);
+    log_set_level(getenv("ROLES_DEBUG") ? LOG_DEBUG : verbose() ? LOG_INFO : LOG_ERROR);
     run_case("two_edges", test_two_edges);
     run_case("device", test_device_and_queries);
     run_case("p2p", test_p2p);
@@ -1647,6 +1815,7 @@ void suite_roles(void)
     run_case("core_restart", test_core_restart);
     run_case("partition", test_partition);
     run_case("relay", test_relay);
+    run_case("auto_lease", test_auto_lease);
     run_case("sim", test_sim);
     log_set_level(LOG_INFO);
 }
