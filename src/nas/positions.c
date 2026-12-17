@@ -1132,3 +1132,71 @@ const char *nas_sender_name(nas *e, uint64_t s, int radio, char *out, size_t cap
             r->role == NAS_ROLE_STUDENT ? " (S)" : r->role == NAS_ROLE_INSTRUCTOR ? " (I)" : "", (const char *)NULL);
     return out;
 }
+
+/* ---- handoff ids ------------------------------------------------------------------- */
+
+static uint64_t sid_of(const char *id)
+{
+    uint64_t v = 0;
+    int i;
+    for (i = 0; i < 16; i++) {
+        char c = id[i];
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d < 0)
+            return 0;
+        v = v << 4 | (uint64_t)d;
+    }
+    return v;
+}
+
+uint64_t nas_stars_handoff_target(nas *e, const char *radar_fac, int subset, const char *id, int pointout)
+{
+    llist l;
+    const nas_artcc *a = art(e);
+    uint64_t hit = 0;
+    size_t i, k;
+    int other_c = 0;
+    build_list(e, &l);
+    /* "C" is the host ARTCC unless another ARTCC open here has NAS id C */
+    for (i = 0; i < l.n; i++)
+        if (l.v[i].p.nas_id[0] == 'C' && l.v[i].p.nas_id[1] == '\0' && a != NULL && strcmp(l.v[i].p.facility, a->id) != 0)
+            other_c = 1;
+    for (i = 0; i < l.n && hit == 0; i++) {
+        const lent *x = &l.v[i];
+        const nas_pr_pos *p = &x->p;
+        int stars = p->has_subset && p->sector[0] && p->radar_facility[0];
+        int same = stars && strcmp(p->radar_facility, radar_fac) == 0;
+        if (!x->active || strcmp(x->role, "Observer") == 0 || x->nhs == 0)
+            continue;
+        if (same) {
+            char tcp[24], sub[12];
+            (void)nas_dec(sub, sizeof sub, p->subset, 0);
+            nas_cat(tcp, sizeof tcp, sub, p->sector, (const char *)NULL);
+            if (strcmp(id, tcp) == 0 || (p->subset == subset && strcmp(id, p->sector) == 0))
+                hit = sid_of(x->id);
+            continue;
+        }
+        if (pointout)
+            continue; /* point-outs stay in the STARS system */
+        for (k = 0; k < x->nhs && hit == 0; k++) {
+            /* another facility's bare TCP or sector names nothing here */
+            if (stars && (k == 0 || strcmp(x->hs[k], p->sector) == 0))
+                continue;
+            if (!stars && strcmp(x->hs[k], p->sector) == 0)
+                continue;
+            if (strcmp(x->hs[k], id) == 0)
+                hit = sid_of(x->id);
+        }
+        if (hit == 0 && !stars && !other_c && a != NULL && strcmp(p->facility, a->id) == 0 && id[0] == 'C') {
+            /* the host ARTCC by C */
+            size_t open = 0, j;
+            for (j = 0; j < l.n; j++)
+                open += l.v[j].active && !l.v[j].p.has_subset && strcmp(l.v[j].p.facility, a->id) == 0 &&
+                        l.v[j].p.sector[0];
+            if (strcmp(id + 1, p->sector) == 0 || (id[1] == '\0' && open == 1))
+                hit = sid_of(x->id);
+        }
+    }
+    free_list(&l);
+    return hit;
+}

@@ -57,6 +57,9 @@ typedef struct {
     size_t ref0, nref;      /* ERAM reference fixes: ids[ref0 ..) */
     size_t coord0, ncoord;  /* ERAM coordination fixes: ids[coord0 ..) */
     int ca_floor_ft;        /* ERAM conflict alert floor (feet; 0 none) */
+    int allow4;             /* STARS: four-character scratchpads */
+    int autoconsol;         /* STARS: automatic consolidation (the default when the document has no say) */
+    size_t ts0, nts;        /* STARS terminal sectors: ids[ts0 ..) */
 } nas_fac;
 
 /* An ERAM airport's one-character id (field E, route display). */
@@ -132,8 +135,86 @@ typedef struct {
     int subset;
     char sector[16];
     char parent[NAS_ID_MAX + 1]; /* default consolidation target, "" for none */
+    char terminal[8];       /* terminal sector, "" none */
     int fac;
 } nas_tcp;
+
+/* Flight types of STARS adaptation, by their one-letter code. */
+#define NAS_FT_ANY '*'
+#define NAS_FT_ARRIVAL 'A'
+#define NAS_FT_DEPARTURE 'P'
+#define NAS_FT_OVERFLIGHT 'E'
+
+/* A STARS configuration plan. */
+typedef struct {
+    int fac;
+    char id[NAS_ID_MAX + 1];
+    char name[NAS_NAME_MAX + 1];
+} nas_cfg_plan;
+
+/* A receiving TCP of a coordination channel. */
+typedef struct {
+    char tcp[NAS_ID_MAX + 1];
+    int auto_ack;
+} nas_coord_recv;
+
+/* A STARS list; coordination lists have a channel. */
+typedef struct {
+    int fac;
+    char id[8];
+    char title[NAS_NAME_MAX + 1];
+    int entries;            /* lines shown */
+    int persistent;
+    int channel;            /* a coordination channel: */
+    char airport[NAS_ID_MAX + 1]; /* departure or destination, "" any */
+    char ftype;             /* NAS_FT_* */
+    size_t send0, nsend;    /* sending TCP ids: nas_artcc.ids[send0 ..) */
+    size_t recv0, nrecv;    /* receivers: nas_artcc.crecv[recv0 ..) */
+} nas_slist;
+
+/* An implied compound command. */
+typedef struct {
+    int fac;
+    char cmd[16];
+    char plan[NAS_ID_MAX + 1];  /* configuration plan, "" any */
+    char entry[8], exit[8];     /* coordination fixes, "" any */
+    char ftype;
+    int has_sp1, has_sp2;
+    char sp1[8], sp2[8];
+    int local_leader, global_leader; /* 1..9, 0 none */
+} nas_icc;
+
+/* Route-based coordination: a SID (or STAR) whose id matches route (with
+ * '#' any digit) leaves (or enters) at one of its fixes. */
+typedef struct {
+    int fac;
+    int star;
+    char route[NAS_ID_MAX + 1];
+    size_t fix0, nfix;      /* nas_artcc.rbcfix[fix0 ..) */
+} nas_rbc;
+
+typedef struct {
+    char fix[8];            /* the adapted coordination fix */
+    char ref[NAS_ID_MAX + 1]; /* the route element that selects it, "" any */
+} nas_rbc_fix;
+
+/* A STARS scratchpad rule. */
+typedef struct {
+    int fac;
+    int secondary;
+    size_t apt0, napt;      /* airports: nas_artcc.ids[apt0 ..) */
+    char pattern[NAS_ID_MAX + 1];
+    int has_min, has_max;
+    int min, max;           /* hundreds of feet */
+    char tmpl[16];
+} nas_sp_rule;
+
+/* A STARS fix's entry and exit abbreviations. */
+typedef struct {
+    int fac;
+    char id[NAS_ID_MAX + 1];
+    char entry[8], exit[8];
+} nas_stars_fix;
 
 typedef struct {
     char id[NAS_ID_MAX + 1];
@@ -195,6 +276,22 @@ typedef struct {
     size_t nhoid;
     nas_nbr_stars *nbrs;    /* ERAM: neighbouring STARS configurations */
     size_t nnbrs;
+    nas_cfg_plan *cfgp;     /* STARS configuration plans, in document order */
+    size_t ncfgp;
+    nas_slist *slist;       /* STARS lists */
+    size_t nslist;
+    nas_coord_recv *crecv;  /* coordination channel receivers */
+    size_t ncrecv;
+    nas_icc *icc;           /* implied compound commands */
+    size_t nicc;
+    nas_rbc *rbc;           /* route-based coordinations */
+    size_t nrbc;
+    nas_rbc_fix *rbcfix;
+    size_t nrbcfix;
+    nas_sp_rule *sprule;    /* scratchpad rules, primary then secondary as written */
+    size_t nsprule;
+    nas_stars_fix *sfix;    /* STARS fixes with entry or exit abbreviations */
+    size_t nsfix;
 } nas_artcc;
 
 /* Read a document (copied). 0, or -1 with a reason in err. */
@@ -232,6 +329,14 @@ const nas_strip_bay *nas_artcc_bay(const nas_artcc *a, int fac, const char *id);
 int nas_artcc_internal_airport(const nas_artcc *a, int fac, const char *id);
 /* Is id one of fac's neighbouring facilities? */
 int nas_artcc_neighbour(const nas_artcc *a, int fac, const char *id);
+
+/* A STARS facility's list by id; NULL if none. */
+const nas_slist *nas_artcc_list(const nas_artcc *a, int fac, const char *id);
+/* The configuration plan a terminal sector starts with: the facility's
+ * first plan ("" none). */
+const char *nas_artcc_default_plan(const nas_artcc *a, int fac);
+/* Does a route element match a pattern ('#' any digit)? */
+int nas_route_pattern(const char *pattern, const char *element);
 
 /* A TCP's text: subset and sector ("1A"). */
 void nas_tcp_text(const nas_tcp *t, char out[24]);

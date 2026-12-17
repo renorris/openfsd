@@ -81,7 +81,36 @@ static void test_facility(void)
     T_EQ_STR(a.nas_id, "S");
     T_EQ_INT(a.doc_len, b.len);
     T_EQ_INT(a.nfac, 3);
-    T_ASSERT(a.ntcp == 2 && a.ntcp <= 8);
+    T_ASSERT(a.ntcp == 3 && a.ntcp <= 8);
+
+    T_CASE("nas: the STARS adaptation 6d reads");
+    {
+        int dubf = nas_artcc_facility(&a, "DUB");
+        const nas_slist *l = nas_artcc_list(&a, dubf, "P1");
+        const nas_tcp *t1 = nas_artcc_tcp(&a, "dub-tcp-1t");
+        T_ASSERT(dubf >= 0 && l != NULL && t1 != NULL);
+        T_EQ_INT(a.fac[dubf].allow4, 0);
+        T_EQ_INT(a.fac[dubf].autoconsol, 1);
+        T_EQ_INT(a.fac[dubf].nts, 1);
+        T_EQ_STR(a.ids[a.fac[dubf].ts0], "N");
+        T_EQ_STR(t1->terminal, "N");
+        T_EQ_STR(nas_artcc_default_plan(&a, dubf), "W");
+        T_EQ_INT(a.ncfgp, 2);
+        T_ASSERT(l != NULL && l->channel && l->ftype == NAS_FT_DEPARTURE && strcmp(l->airport, "EIDW") == 0);
+        T_ASSERT(l != NULL && l->nsend == 1 && strcmp(a.ids[l->send0], "dub-tcp-1t") == 0);
+        T_ASSERT(l != NULL && l->nrecv == 1 && strcmp(a.crecv[l->recv0].tcp, "dub-tcp-1a") == 0 &&
+                 !a.crecv[l->recv0].auto_ack);
+        T_EQ_INT(a.nicc, 1);
+        T_EQ_STR(a.icc[0].cmd, "SX");
+        T_ASSERT(a.icc[0].has_sp1 && !a.icc[0].has_sp2 && a.icc[0].global_leader == 8 && a.icc[0].local_leader == 0);
+        T_ASSERT(a.icc[0].ftype == NAS_FT_DEPARTURE && strcmp(a.icc[0].exit, "SUR") == 0);
+        T_EQ_INT(a.nrbc, 2);
+        T_ASSERT(!a.rbc[0].star && a.rbc[1].star && a.rbc[0].nfix == 1 && strcmp(a.rbcfix[a.rbc[0].fix0].fix, "SUR") == 0);
+        T_EQ_INT(a.nsfix, 1);
+        T_EQ_STR(a.sfix[0].exit, "SUR");
+        T_ASSERT(nas_route_pattern("SUROX#A", "SUROX2A") && !nas_route_pattern("SUROX#A", "SUROXXA") &&
+                 !nas_route_pattern("SUROX#A", "SUROX2"));
+    }
 
     T_CASE("nas: positions by id and by callsign");
     twr = nas_artcc_position(&a, "eidw-twr");
@@ -1192,42 +1221,310 @@ static void test_engine(void)
 
 /* ---- the STARS display: records and the entry grammar ------------------------------------ */
 
+static const char *const SX_NAMES[] = {"NONE", "CLICK", "HANDOFF", "POINTOUT", "UNABLE", "STARSTAR", "FQL", "SP1",
+                                        "SP2", "REPALT", "TEMPALT", "REQALT", "CODE", "TYPE", "SPC", "MODEC", "ASSOC",
+                                        "UNSUP", "INIT", "TERM", "HO_ANSWER", "HO_NEAREST", "FDATA", "VFR", "VOICE",
+                                        "CA", "RPOS_FLID", "RPOS_LOC", "RPOS_TRACK", "GLEADER", "CONSOL_SELF",
+                                        "CONSOL", "COORD", "COORD_AUTO", "CLEAR_PREVIEW"};
+
+static void sx_add(char *out, size_t cap, const char *k, const char *v)
+{
+    size_t n = strlen(out);
+    (void)snprintf(out + n, cap - n, " %s=%s", k, v);
+}
+
+/* What a parse says, as text: the action, then every field set. */
+static void sx_desc(const nas_sx *x, char *out, size_t cap)
+{
+    char v[64];
+    int i;
+    (void)snprintf(out, cap, "%s", SX_NAMES[x->act]);
+    if (x->flid[0])
+        sx_add(out, cap, "flid", x->flid);
+    if (x->aid[0])
+        sx_add(out, cap, "aid", x->aid);
+    if (x->id[0])
+        sx_add(out, cap, "id", x->id);
+    if (x->ho_kind) {
+        (void)snprintf(v, sizeof v, "%d:%d:%s:%c:%d", x->ho_kind, x->subset, x->sector, x->ho_letter ? x->ho_letter : '-',
+                       x->ho_number);
+        sx_add(out, cap, "ho", v);
+    }
+    if (x->also_sp)
+        sx_add(out, cap, "also_sp", "1");
+    if (x->val[0])
+        sx_add(out, cap, "val", x->val);
+    if (x->val2[0])
+        sx_add(out, cap, "val2", x->val2);
+    if (x->has_sp1)
+        sx_add(out, cap, "sp1", "1");
+    if (x->has_sp2)
+        sx_add(out, cap, "sp2", "1");
+    if (x->act == NAS_SX_REPALT || x->act == NAS_SX_TEMPALT || x->act == NAS_SX_REQALT || x->has_alt) {
+        (void)snprintf(v, sizeof v, "%d", x->alt);
+        sx_add(out, cap, "alt", v);
+    }
+    if (x->has_code) {
+        (void)snprintf(v, sizeof v, "%04o", (unsigned)x->code);
+        sx_add(out, cap, "code", v);
+    }
+    if (x->type[0])
+        sx_add(out, cap, "type", x->type);
+    if (x->equip[0])
+        sx_add(out, cap, "eq", x->equip);
+    if (x->dep[0])
+        sx_add(out, cap, "dep", x->dep);
+    if (x->dest[0])
+        sx_add(out, cap, "dest", x->dest);
+    if (x->rules) {
+        v[0] = x->rules;
+        v[1] = '\0';
+        sx_add(out, cap, "rules", v);
+    }
+    if (x->spc) {
+        (void)snprintf(v, sizeof v, "%#x", x->spc);
+        sx_add(out, cap, "spc", v);
+    }
+    if (x->voice) {
+        v[0] = (char)x->voice;
+        v[1] = '\0';
+        sx_add(out, cap, "voice", v);
+    }
+    if (x->leader) {
+        (void)snprintf(v, sizeof v, "%d", x->leader);
+        sx_add(out, cap, "leader", v);
+    }
+    if (x->all)
+        sx_add(out, cap, "all", "1");
+    for (i = 0; i < x->ntcp; i++)
+        sx_add(out, cap, "tcp", x->tcps[i]);
+    if (x->list[0])
+        sx_add(out, cap, "list", x->list);
+    if (x->hold)
+        sx_add(out, cap, "hold", "1");
+    if (x->reorder)
+        sx_add(out, cap, "reorder", "1");
+    if (x->line) {
+        (void)snprintf(v, sizeof v, "%d", x->line);
+        sx_add(out, cap, "line", v);
+    }
+}
+
+static int sx_is_list(void *ctx, const char *id)
+{
+    (void)ctx;
+    return strcmp(id, "P1") == 0;
+}
+
+/* Clicks: 0 none, 'T' a track, 'L' a location. */
+typedef struct {
+    int type;
+    const char *text;
+    char c1, c2;
+    int allow4;
+    const char *want; /* "ERR <display error>" or the description */
+} sx_case;
+
+static const sx_case SX_CASES[] = {
+    /* implied, with a track: handoffs and point-outs */
+    {NAS_SC_IMPLIED, "", 'T', 0, 0, "CLICK"},
+    {NAS_SC_IMPLIED, "1D", 'T', 0, 0, "HANDOFF id=1D ho=1:1:D:-:0 also_sp=1 val=1D"},
+    {NAS_SC_IMPLIED, "D", 'T', 0, 0, "HANDOFF id=D ho=1:-1:D:D:0 also_sp=1 val=D"},
+    {NAS_SC_IMPLIED, "C", 'T', 0, 0, "HANDOFF id=C ho=1:-1:C:C:0 also_sp=1 val=C"},
+    {NAS_SC_IMPLIED, "C37", 'T', 0, 0, "HANDOFF id=C37 ho=2:-1:37:C:0 also_sp=1 val=C37"},
+    {NAS_SC_IMPLIED, "`21A", 'T', 0, 0, "HANDOFF id=`21A ho=3:1:A:-:2"},
+    {NAS_SC_IMPLIED, "`2A", 'T', 0, 0, "HANDOFF id=`2A ho=3:-1:A:-:2 also_sp=1 val=`2A"},
+    {NAS_SC_IMPLIED, "EIDW_TWR", 'T', 0, 0, "HANDOFF id=EIDW_TWR"},
+    {NAS_SC_IMPLIED, "1D*", 'T', 0, 0, "POINTOUT id=1D ho=1:1:D:-:0"},
+    {NAS_SC_IMPLIED, "D*", 'T', 0, 0, "POINTOUT id=D ho=1:-1:D:D:0"},
+    {NAS_SC_IMPLIED, "EIDW_TWR*", 'T', 0, 0, "POINTOUT id=EIDW_TWR"},
+    {NAS_SC_IMPLIED, "UN", 'T', 0, 0, "UNABLE"},
+    {NAS_SC_IMPLIED, "**", 'T', 0, 0, "STARSTAR"},
+    {NAS_SC_IMPLIED, "**ALL", 'T', 0, 0, "FQL all=1"},
+    {NAS_SC_IMPLIED, "**1D", 'T', 0, 0, "FQL tcp=1D"},
+    {NAS_SC_IMPLIED, "**1D 1A D", 'T', 0, 0, "FQL tcp=1D tcp=1A tcp=D"},
+    {NAS_SC_IMPLIED, "**1D XX9", 'T', 0, 0, "ERR FORMAT"},
+    {NAS_SC_IMPLIED, "**EIN123 1D 1A", 0, 0, 0, "FQL flid=EIN123 tcp=1D tcp=1A"},
+    {NAS_SC_IMPLIED, "**EIN123 ALL", 0, 0, 0, "FQL flid=EIN123 all=1"},
+    {NAS_SC_IMPLIED, "**EIN123", 0, 0, 0, "ERR FORMAT"},
+    /* scratchpads */
+    {NAS_SC_IMPLIED, "RNV", 'T', 0, 0, "ASSOC aid=RNV also_sp=1 val=RNV"},
+    {NAS_SC_IMPLIED, "R1", 'T', 0, 0, "HANDOFF id=R1 ho=1:-1:R1:-:0 also_sp=1 val=R1"},
+    {NAS_SC_IMPLIED, "1RZ", 'T', 0, 0, "SP1 val=1RZ"},
+    {NAS_SC_IMPLIED, "R`V", 'T', 0, 0, "SP1 val=R`V"},
+    {NAS_SC_IMPLIED, "C37*", 'T', 0, 0, "TYPE type=C37"},
+    {NAS_SC_IMPLIED, "C3**", 'T', 0, 0, "TYPE type=C3"},
+    {NAS_SC_IMPLIED, "C3*7", 'T', 0, 0, "ERR FORMAT"},
+    {NAS_SC_IMPLIED, "B7*", 'T', 0, 0, "POINTOUT id=B7 ho=1:-1:B7:-:0"},
+    {NAS_SC_IMPLIED, "RNVX", 'T', 0, 0, "TYPE type=RNVX"},
+    {NAS_SC_IMPLIED, "RNVX", 'T', 0, 1, "ASSOC aid=RNVX also_sp=1 val=RNVX"},
+    {NAS_SC_IMPLIED, "1234", 'T', 0, 1, "SP1 val=1234"},
+    {NAS_SC_IMPLIED, "1234", 'T', 0, 0, "ERR FORMAT"},
+    {NAS_SC_IMPLIED, ".", 'T', 0, 0, "SP1"},
+    {NAS_SC_IMPLIED, "+AB", 'T', 0, 0, "SP2 val=AB"},
+    {NAS_SC_IMPLIED, "+", 'T', 0, 0, "SP2"},
+    {NAS_SC_IMPLIED, "+ABCD", 'T', 0, 0, "ERR FORMAT"},
+    /* altitudes: reported, temporary, requested */
+    {NAS_SC_IMPLIED, "080", 'T', 0, 0, "REPALT alt=80"},
+    {NAS_SC_IMPLIED, "000", 'T', 0, 0, "REPALT alt=0"},
+    {NAS_SC_IMPLIED, "+080", 'T', 0, 0, "TEMPALT alt=80"},
+    {NAS_SC_IMPLIED, "+000", 'T', 0, 0, "TEMPALT alt=0"},
+    {NAS_SC_IMPLIED, "++350", 'T', 0, 0, "REQALT alt=350"},
+    {NAS_SC_IMPLIED, "++35", 'T', 0, 0, "ERR FORMAT"},
+    /* type, SPCs, association */
+    {NAS_SC_IMPLIED, "C17*", 'T', 0, 0, "TYPE type=C17"},
+    {NAS_SC_IMPLIED, "B738/L", 'T', 0, 0, "TYPE type=B738 eq=L"},
+    {NAS_SC_IMPLIED, "B738/L", 'T', 0, 1, "TYPE type=B738 eq=L"},
+    {NAS_SC_IMPLIED, "HJ", 'T', 0, 0, "SPC spc=0x1"},
+    {NAS_SC_IMPLIED, "MI", 'T', 0, 0, "SPC spc=0x10"},
+    {NAS_SC_IMPLIED, "LN", 'T', 0, 0, "SPC spc=0x400"},
+    {NAS_SC_IMPLIED, "EIN123", 'T', 0, 0, "ASSOC aid=EIN123"},
+    {NAS_SC_IMPLIED, "EIN123 4601", 'T', 0, 0, "ASSOC aid=EIN123 code=4601"},
+    {NAS_SC_IMPLIED, "EIN123 4681", 'T', 0, 0, "ERR FORMAT"},
+    {NAS_SC_IMPLIED, "A B C", 'T', 0, 0, "ERR FORMAT"},
+    {NAS_SC_IMPLIED, "*", 'T', 0, 0, "ERR FORMAT"},
+    /* on the scope: an unsupported data block */
+    {NAS_SC_IMPLIED, "N925RC", 'L', 0, 0, "UNSUP aid=N925RC"},
+    {NAS_SC_IMPLIED, "925", 'L', 0, 0, "ERR FORMAT"},
+    /* no click: plans */
+    {NAS_SC_IMPLIED, "N925RC EIDW C172", 0, 0, 0, "VFR aid=N925RC type=C172 dest=EIDW"},
+    {NAS_SC_IMPLIED, "N925RC EIWT*EIDW C172/G 045", 0, 0, 0,
+     "VFR aid=N925RC alt=45 type=C172 eq=G dep=EIWT dest=EIDW"},
+    {NAS_SC_IMPLIED, "N925RC 4304 +VFF C182 065", 0, 0, 0,
+     "FDATA aid=N925RC val2=VFF sp2=1 alt=65 code=4304 type=C182"},
+    {NAS_SC_IMPLIED, "N925RC", 0, 0, 0, "FDATA aid=N925RC"},
+    {NAS_SC_IMPLIED, "123", 0, 0, 0, "ERR FORMAT"},
+    {NAS_SC_FLIGHT_DATA, "N925RC", 0, 0, 0, "FDATA aid=N925RC"},
+    {NAS_SC_FLIGHT_DATA, "N925RC `SUR .E B738/L 350", 0, 0, 0,
+     "FDATA aid=N925RC val=SUR sp1=1 alt=350 type=B738 eq=L rules=E"},
+    {NAS_SC_FLIGHT_DATA, "N925RC .V .P", 0, 0, 0, "ERR FORMAT"},
+    {NAS_SC_FLIGHT_DATA, "N925RC 4304 4305", 0, 0, 0, "ERR FORMAT"},
+    {NAS_SC_FLIGHT_DATA, "", 0, 0, 0, "ERR FORMAT"},
+    {NAS_SC_FLIGHT_DATA, "N925RC", 'T', 0, 0, "ERR FORMAT"},
+    {NAS_SC_VFR_PLAN, "N925RC EIDW C172", 0, 0, 0, "VFR aid=N925RC type=C172 dest=EIDW"},
+    {NAS_SC_VFR_PLAN, "N925RC 4304", 0, 0, 0, "ERR FORMAT"},
+    {NAS_SC_VFR_PLAN, "V", 'T', 0, 0, "VOICE voice=V"},
+    {NAS_SC_VFR_PLAN, "R", 'T', 0, 0, "VOICE voice=R"},
+    {NAS_SC_VFR_PLAN, "T", 'T', 0, 0, "VOICE voice=T"},
+    {NAS_SC_VFR_PLAN, "X", 'T', 0, 0, "ERR FORMAT"},
+    /* tracks */
+    {NAS_SC_INITIATE, "", 'T', 0, 0, "INIT"},
+    {NAS_SC_INITIATE, "EIN123", 0, 0, 0, "INIT flid=EIN123"},
+    {NAS_SC_INITIATE, "", 0, 0, 0, "ERR FORMAT"},
+    {NAS_SC_TERMINATE, "", 'T', 0, 0, "TERM"},
+    {NAS_SC_TERMINATE, "4601", 0, 0, 0, "TERM flid=4601"},
+    {NAS_SC_TERMINATE, "ALL", 0, 0, 0, "TERM all=1"},
+    {NAS_SC_TERMINATE, "EIN123", 'T', 0, 0, "ERR FORMAT"},
+    {NAS_SC_TERMINATE, "", 0, 0, 0, "ERR FORMAT"},
+    /* handoffs by keyboard */
+    {NAS_SC_HANDOFF, "", 'T', 0, 0, "HO_ANSWER"},
+    {NAS_SC_HANDOFF, "", 0, 0, 0, "HO_NEAREST"},
+    {NAS_SC_HANDOFF, "EIN123", 0, 0, 0, "HO_ANSWER flid=EIN123"},
+    {NAS_SC_HANDOFF, "1D EIN123", 0, 0, 0, "HANDOFF flid=EIN123 id=1D ho=1:1:D:-:0"},
+    {NAS_SC_HANDOFF, "1D", 'T', 0, 0, "HANDOFF id=1D ho=1:1:D:-:0"},
+    {NAS_SC_HANDOFF, "1D EIN123", 'T', 0, 0, "ERR FORMAT"},
+    {NAS_SC_HANDOFF, "XYZ1 EIN123", 0, 0, 0, "ERR FORMAT"},
+    /* multifunction */
+    {NAS_SC_MULTIFUNC, "YRNV", 'T', 0, 0, "SP1 val=RNV"},
+    {NAS_SC_MULTIFUNC, "Y EIN123 RNV", 0, 0, 0, "SP1 flid=EIN123 val=RNV"},
+    {NAS_SC_MULTIFUNC, "Y+AB", 'T', 0, 0, "SP2 val=AB"},
+    {NAS_SC_MULTIFUNC, "Y EIN123 +AB", 0, 0, 0, "SP2 flid=EIN123 val=AB"},
+    {NAS_SC_MULTIFUNC, "Y", 'T', 0, 0, "SP1"},
+    {NAS_SC_MULTIFUNC, "Y EIN123", 0, 0, 0, "SP1 flid=EIN123"},
+    {NAS_SC_MULTIFUNC, "Y+", 'T', 0, 0, "SP2"},
+    {NAS_SC_MULTIFUNC, "Y+EIN123", 0, 0, 0, "SP2 flid=EIN123"},
+    {NAS_SC_MULTIFUNC, "Y080", 'T', 0, 0, "REPALT alt=80"},
+    {NAS_SC_MULTIFUNC, "Y EIN123 080", 0, 0, 0, "REPALT flid=EIN123 alt=80"},
+    {NAS_SC_MULTIFUNC, "M", 'T', 0, 0, "MODEC"},
+    {NAS_SC_MULTIFUNC, "M`080", 'T', 0, 0, "TEMPALT alt=80"},
+    {NAS_SC_MULTIFUNC, "M EIN123 `080", 0, 0, 0, "TEMPALT flid=EIN123 alt=80"},
+    {NAS_SC_MULTIFUNC, "M`SUR", 'T', 0, 0, "SP1 val=SUR"},
+    {NAS_SC_MULTIFUNC, "M EIN123 `SUR", 0, 0, 0, "SP1 flid=EIN123 val=SUR"},
+    {NAS_SC_MULTIFUNC, "M+AB", 'T', 0, 0, "SP2 val=AB"},
+    {NAS_SC_MULTIFUNC, "M EIN123 +AB", 0, 0, 0, "SP2 flid=EIN123 val=AB"},
+    {NAS_SC_MULTIFUNC, "M350", 'T', 0, 0, "REQALT alt=350"},
+    {NAS_SC_MULTIFUNC, "M EIN123 350", 0, 0, 0, "REQALT flid=EIN123 alt=350"},
+    {NAS_SC_MULTIFUNC, "M4601", 'T', 0, 0, "CODE code=4601"},
+    {NAS_SC_MULTIFUNC, "M EIN123 4601", 0, 0, 0, "CODE flid=EIN123 code=4601"},
+    {NAS_SC_MULTIFUNC, "M EIN123 4681", 0, 0, 0, "ERR FORMAT"},
+    {NAS_SC_MULTIFUNC, "M EIN123", 0, 0, 0, "ERR FORMAT"},
+    {NAS_SC_MULTIFUNC, "L66", 'T', 0, 0, "GLEADER leader=6"},
+    {NAS_SC_MULTIFUNC, "L66 EIN123", 0, 0, 0, "GLEADER flid=EIN123 leader=6"},
+    {NAS_SC_MULTIFUNC, "L67", 'T', 0, 0, "ERR FORMAT"},
+    {NAS_SC_MULTIFUNC, "C", 0, 0, 0, "CONSOL_SELF"},
+    {NAS_SC_MULTIFUNC, "C1A1D", 0, 0, 0, "CONSOL tcp=1A tcp=1D"},
+    {NAS_SC_MULTIFUNC, "C 1A 1D+", 0, 0, 0, "CONSOL all=1 tcp=1A tcp=1D"},
+    {NAS_SC_MULTIFUNC, "C1A", 0, 0, 0, "ERR FORMAT"},
+    {NAS_SC_MULTIFUNC, "I*", 0, 0, 0, "CLEAR_PREVIEW"},
+    {NAS_SC_MULTIFUNC, "A", 0, 0, 0, "ERR ILL FNCT"},
+    {NAS_SC_MULTIFUNC, "W", 0, 0, 0, "ERR ILL FNCT"},
+    /* conflict alerts */
+    {NAS_SC_CONFLICT_ALERT, "K", 'T', 0, 0, "CA"},
+    {NAS_SC_CONFLICT_ALERT, "K EIN123", 0, 0, 0, "CA flid=EIN123"},
+    {NAS_SC_CONFLICT_ALERT, "K", 0, 0, 0, "ERR FORMAT"},
+    {NAS_SC_CONFLICT_ALERT, "Z", 0, 0, 0, "ERR ILL FNCT"},
+    /* reposition */
+    {NAS_SC_REPOSITION, "EIN123", 'T', 0, 0, "RPOS_FLID flid=EIN123"},
+    {NAS_SC_REPOSITION, "", 'T', 'L', 0, "RPOS_LOC"},
+    {NAS_SC_REPOSITION, "", 'T', 'T', 0, "RPOS_TRACK"},
+    {NAS_SC_REPOSITION, "", 'T', 0, 0, "ERR FORMAT"},
+    /* coordination */
+    {NAS_SC_COORDINATION, "", 0, 0, 0, "COORD"},
+    {NAS_SC_COORDINATION, "EIN123", 0, 0, 0, "COORD flid=EIN123"},
+    {NAS_SC_COORDINATION, "P1 EIN123", 0, 0, 0, "COORD flid=EIN123 list=P1"},
+    {NAS_SC_COORDINATION, "P1", 0, 0, 0, "ERR FORMAT"},
+    {NAS_SC_COORDINATION, "P1 EIN123 /", 0, 0, 0, "COORD flid=EIN123 list=P1 hold=1"},
+    {NAS_SC_COORDINATION, "EIN123 / 2", 0, 0, 0, "COORD flid=EIN123 hold=1 line=2"},
+    {NAS_SC_COORDINATION, "EIN123 / 2 RWY 28", 0, 0, 0, "COORD flid=EIN123 val=RWY 28 hold=1 line=2"},
+    {NAS_SC_COORDINATION, "EIN123 3", 0, 0, 0, "COORD flid=EIN123 reorder=1 line=3"},
+    {NAS_SC_COORDINATION, "EIN123 RWY 28", 0, 0, 0, "COORD flid=EIN123 val=RWY 28"},
+    {NAS_SC_COORDINATION, "P1 A*", 0, 0, 0, "COORD_AUTO all=1 list=P1"},
+    {NAS_SC_COORDINATION, "P1 M*", 0, 0, 0, "COORD_AUTO list=P1"},
+    {NAS_SC_COORDINATION, "EIN123", 'T', 0, 0, "ERR FORMAT"},
+    /* other command types */
+    {1, "", 0, 0, 0, "ERR ILL FNCT"},
+};
+
+static void stars_grammar_table(void)
+{
+    size_t i;
+    for (i = 0; i < sizeof SX_CASES / sizeof SX_CASES[0]; i++) {
+        const sx_case *c = &SX_CASES[i];
+        nas_sx_in in;
+        nas_sx x;
+        const char *err;
+        char got[512];
+        memset(&in, 0, sizeof in);
+        in.type = c->type;
+        in.text = c->text;
+        in.click_track = c->c1 == 'T';
+        in.click_loc = c->c1 == 'L';
+        in.click2_track = c->c2 == 'T';
+        in.click2_loc = c->c2 == 'L';
+        in.allow4 = c->allow4;
+        in.is_list = sx_is_list;
+        err = nas_sx_parse(&in, &x);
+        if (err != NULL)
+            (void)snprintf(got, sizeof got, "ERR %s", err);
+        else
+            sx_desc(&x, got, sizeof got);
+        if (strcmp(got, c->want) != 0)
+            fprintf(stderr, "  grammar: type %d \"%s\" %c%c: got \"%s\"\n", c->type, c->text, c->c1 ? c->c1 : '-',
+                    c->c2 ? c->c2 : '-', got);
+        T_EQ_STR(got, c->want);
+    }
+}
+
 static void test_stars_records(void)
 {
-    nas_stars_entry en;
     buf b;
     mp_reader r;
     uint32_t n;
     char s[64];
     int64_t v;
 
-    T_CASE("nas stars: the entry grammar");
-    T_EQ_INT(nas_stars_parse("", &en), NAS_SE_EMPTY);
-    T_EQ_INT(nas_stars_parse(".", &en), NAS_SE_CLEAR);
-    T_EQ_INT(nas_stars_parse("UN", &en), NAS_SE_UNABLE);
-    T_EQ_INT(nas_stars_parse("+AB", &en), NAS_SE_SP2);
-    T_EQ_STR(en.text, "AB");
-    T_EQ_INT(nas_stars_parse("+", &en), NAS_SE_SP2);
-    T_EQ_STR(en.text, "");
-    T_EQ_INT(nas_stars_parse("120", &en), NAS_SE_ALT);
-    T_EQ_INT(en.alt, 120);
-    T_EQ_INT(nas_stars_parse("1D", &en), NAS_SE_TCP);
-    T_EQ_INT(en.subset, 1);
-    T_EQ_STR(en.sector, "D");
-    T_ASSERT(!en.pointout);
-    T_EQ_INT(nas_stars_parse("D*", &en), NAS_SE_TCP);
-    T_EQ_INT(en.subset, -1);
-    T_ASSERT(en.pointout);
-    T_EQ_INT(nas_stars_parse("2B1 EIN123", &en), NAS_SE_TCP);
-    T_EQ_STR(en.sector, "B1");
-    T_EQ_STR(en.acid, "EIN123");
-    T_EQ_INT(nas_stars_parse("RNV", &en), NAS_SE_WORD);
-    T_EQ_STR(en.text, "RNV");
-    T_EQ_INT(nas_stars_parse("EIDW_TWR*", &en), NAS_SE_WORD);
-    T_EQ_STR(en.text, "EIDW_TWR");
-    T_ASSERT(en.pointout);
-    T_EQ_INT(nas_stars_parse("A B C", &en), NAS_SE_BAD);
-    T_EQ_INT(nas_stars_parse("*", &en), NAS_SE_BAD);
+    T_CASE("nas stars: the command grammar");
+    stars_grammar_table();
 
     T_CASE("nas stars: a track by member names on the hub, by numbers over UDP");
     {
@@ -1763,6 +2060,15 @@ typedef struct {
     char po_status[12], po_to[24], po_from[24];
     char shared_tcp[48];
     int shared_hl, shared_prev, shared_recent;
+    /* 6d */
+    char aid[16];
+    int unsupported, rep, req_shown;
+    double lat, lon;
+    char spcs[48], voice[16], rd_by[20];
+    int modec_off, ca_off;
+    char gleader[12];
+    int nforced;
+    char forced[48];             /* the first forced quick look TCP's id */
 } tview;
 
 /* A string, nil (""), or an enumeration by number (its digits). */
@@ -1830,21 +2136,32 @@ static int rd_track(mp_reader *r, tview *v)
     uint32_t n, m, i;
     char dummy[24];
     memset(v, 0, sizeof *v);
-    if (mp_read_array(r, &n) != 0 || n != 38 || rd_str(r, v->id, sizeof v->id) != 0 || rd_skip(r, 4) != 0)
+    if (mp_read_array(r, &n) != 0 || n != 38 || rd_str(r, v->id, sizeof v->id) != 0 ||
+        rd_str(r, v->aid, sizeof v->aid) != 0 || rd_skip(r, 2) != 0 || mp_read_bool(r, &v->unsupported) != 0)
         return -1;
-    if (mp_skip(r) != 0 || rd_int(r, &v->alt) != 0 || mp_skip(r) != 0 || rd_int(r, &v->temp) != 0 ||
-        rd_skip(r, 5) != 0 || rd_str(r, v->xpdr, sizeof v->xpdr) != 0 || rd_skip(r, 3) != 0 ||
+    if (mp_read_array(r, &m) != 0 || m != 2 || mp_read_f64(r, &v->lat) != 0 || mp_read_f64(r, &v->lon) != 0)
+        return -1;
+    if (rd_int(r, &v->alt) != 0 || rd_int(r, &v->rep) != 0 || rd_int(r, &v->temp) != 0 ||
+        mp_read_bool(r, &v->req_shown) != 0 || rd_skip(r, 3) != 0 || rd_str(r, v->spcs, sizeof v->spcs) != 0 ||
+        rd_str(r, v->xpdr, sizeof v->xpdr) != 0 || rd_skip(r, 2) != 0 || rd_str(r, v->voice, sizeof v->voice) != 0 ||
         rd_str(r, v->sp1, sizeof v->sp1) != 0 || mp_skip(r) != 0 || rd_str(r, v->sp2, sizeof v->sp2) != 0)
         return -1;
     if (rd_owner(r, v->owner, v->owner_type, v->owner_sector) != 0 || rd_owner(r, v->peer, dummy, dummy) != 0 ||
-        mp_skip(r) != 0)
+        rd_owner(r, v->rd_by, dummy, dummy) != 0)
         return -1;
     if (mp_read_nil_opt(r) != 1) {
         if (mp_read_array(r, &m) != 0 || m != 3 || rd_tcp_id(r, v->po_to) != 0 || rd_tcp_id(r, v->po_from) != 0 ||
             rd_str(r, v->po_status, sizeof v->po_status) != 0)
             return -1;
     }
-    if (rd_skip(r, 12) != 0 || mp_read_map(r, &m) != 0)
+    if (mp_skip(r) != 0 || mp_read_bool(r, &v->modec_off) != 0 || mp_skip(r) != 0 || mp_read_bool(r, &v->ca_off) != 0 ||
+        rd_skip(r, 6) != 0 || rd_str(r, v->gleader, sizeof v->gleader) != 0 || mp_read_array(r, &m) != 0)
+        return -1;
+    v->nforced = (int)m;
+    for (i = 0; i < m; i++)
+        if (rd_tcp_id(r, i == 0 ? v->forced : dummy) != 0)
+            return -1;
+    if (mp_read_map(r, &m) != 0)
         return -1;
     /* the display's own TCP's state (dub-tcp-1a), else the last */
     for (i = 0; i < m; i++) {
@@ -1905,6 +2222,21 @@ static int tv_temp(const tview *v, const void *a) { return v->temp == *(const in
 static int tv_hl(const tview *v, const void *a) { (void)a; return v->shared_hl; }
 static int tv_prev(const tview *v, const void *a) { return strcmp(v->shared_tcp, a) == 0 && v->shared_prev; }
 static int tv_recent(const tview *v, const void *a) { return strcmp(v->shared_tcp, a) == 0 && v->shared_recent; }
+static int tv_rep(const tview *v, const void *a) { return v->rep == *(const int *)a; }
+static int tv_modec_off(const tview *v, const void *a) { return v->modec_off == *(const int *)a; }
+static int tv_ca_off(const tview *v, const void *a) { return v->ca_off == *(const int *)a; }
+static int tv_req(const tview *v, const void *a) { (void)a; return v->req_shown; }
+static int tv_rd(const tview *v, const void *a) { return strcmp(v->rd_by, a) == 0; }
+static int tv_spcs(const tview *v, const void *a) { return strcmp(v->spcs, a) == 0; }
+static int tv_voice(const tview *v, const void *a) { return strcmp(v->voice, a) == 0; }
+static int tv_gleader(const tview *v, const void *a) { return strcmp(v->gleader, a) == 0; }
+static int tv_forced(const tview *v, const void *a) { return v->nforced > 0 && strcmp(v->forced, a) == 0; }
+static int tv_unforced(const tview *v, const void *a) { (void)a; return v->nforced == 0; }
+static int tv_unsup_at(const tview *v, const void *a)
+{
+    const double *ll = a;
+    return v->unsupported && v->lat > ll[0] - 1e-4 && v->lat < ll[0] + 1e-4 && v->lon > ll[1] - 1e-4 && v->lon < ll[1] + 1e-4;
+}
 
 /* A STARS command; the display error ("" success). */
 static int stars_cmd(nc *c, const char *type, const char *text, const char *track, char *err, size_t cap)
@@ -2103,7 +2435,7 @@ static void test_stars(void)
     T_EQ_INT(stars_cmd(&c, "Implied", "+X1", tid, err, sizeof err), 0);
     T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_SCRATCHPAD2], 1));
     T_ASSERT(wait_track(&c, tid, tv_sp2, "X1", &v));
-    T_EQ_INT(stars_cmd(&c, "Implied", "080", tid, err, sizeof err), 0);
+    T_EQ_INT(stars_cmd(&c, "Implied", "+080", tid, err, sizeof err), 0);
     T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_TEMP_ALT], 1));
     T_EQ_STR(h.ev[dir].atc_arg, "8000");
     {
@@ -2230,7 +2562,7 @@ static void test_stars(void)
         }
     }
     T_EQ_INT(stars_cmd(&c, "VfrPlan", "EIN123", NULL, err, sizeof err), 0);
-    T_EQ_STR(err, "ILL FNCT");
+    T_EQ_STR(err, "FORMAT");
     T_EQ_INT(stars_cmd(&c, "Implied", "RNV", "0000000000000000", err, sizeof err), 0);
     T_EQ_STR(err, "ILL TRK");
 
@@ -4124,6 +4456,8 @@ static void test_posrec(void)
 #define NX_RAW 28
 #define NX_WAIT_MS 15000
 
+static int nx_coord_ms; /* coordination timing for engines made now (0: the defaults) */
+
 typedef struct {
     env e;
     v2srv *v;
@@ -4256,6 +4590,22 @@ static int nx_expect(nx *x, tclient *c, const char *prefix)
         nx_pump(x, 2);
     }
     return nx_take(c, prefix, line, sizeof line) == 0;
+}
+
+/* A line starting with prefix that has text in it. */
+static int nx_line(nx *x, tclient *c, const char *prefix, const char *text)
+{
+    char line[1024];
+    long long end = loop_now_ms() + NX_WAIT_MS;
+    while (loop_now_ms() < end) {
+        if (nx_take(c, prefix, line, sizeof line) == 0) {
+            if (strstr(line, text) != NULL)
+                return 1;
+            continue;
+        }
+        nx_pump(x, 2);
+    }
+    return 0;
 }
 
 /* Has the plaintext client received text anywhere (consumed or not)? */
@@ -4405,6 +4755,9 @@ static int nx_engine(nx *x, int cid)
     cfg.data_dir = x->dir;
     cfg.artccs = "EISN,EGGX";
     cfg.hub_timeout_ms = 600000; /* the test client sends no pings */
+    cfg.coord_ack_ms = nx_coord_ms;
+    cfg.coord_warn_ms = nx_coord_ms / 2;
+    cfg.coord_recall_ms = nx_coord_ms / 3;
     x->eng[i] = nas_new(&cfg, x->e.l, err, sizeof err);
     T_ASSERT(x->eng[i] != NULL);
     if (x->eng[i] == NULL)
@@ -4577,6 +4930,101 @@ static int nx_stars(nx *x, int i, const char *sector, const char *type, const ch
         mp_reader_init(&r, c->done_value.p, c->done_value.len);
         if (mp_read_array(&r, &n) != 0 || n != 2 || rd_str(&r, err, cap) != 0)
             return -1;
+    }
+    return 0;
+}
+
+/* A click: a track id, or a place (track NULL). */
+typedef struct {
+    const char *track;
+    double lat, lon;
+} nx_click;
+
+static void nx_put_click(buf *a, const nx_click *k)
+{
+    if (k == NULL) {
+        mp_nil(a);
+        return;
+    }
+    mp_array(a, 2);
+    if (k->track) {
+        mp_str(a, k->track);
+        mp_nil(a);
+    } else {
+        mp_nil(a);
+        mp_array(a, 2);
+        mp_f64(a, k->lat);
+        mp_f64(a, k->lon);
+    }
+}
+
+/* A STARS command with any clicks. */
+static int nx_stars_at(nx *x, int i, const char *sector, const char *type, const char *text, const nx_click *k1,
+                       const nx_click *k2, char *err, size_t cap)
+{
+    buf a;
+    int rc;
+    nc *c = &x->hub[i];
+    nc_clear(c);
+    buf_init(&a, 1024);
+    mp_array(&a, 6);
+    mp_array(&a, 3);
+    mp_str(&a, "DUB");
+    mp_int(&a, 1);
+    mp_str(&a, sector);
+    mp_str(&a, type);
+    mp_str(&a, text);
+    nx_put_click(&a, k1);
+    nx_put_click(&a, k2);
+    mp_bool(&a, 0);
+    rc = nc_invoke(c, "ProcessStarsCommand", &a, 1, 3000);
+    buf_free(&a);
+    err[0] = '\0';
+    if (rc != 3)
+        return -1;
+    {
+        mp_reader r;
+        uint32_t n;
+        mp_reader_init(&r, c->done_value.p, c->done_value.len);
+        if (mp_read_array(&r, &n) != 0 || n != 2 || rd_str(&r, err, cap) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+/* A track pushed to engine i's client by its aircraft id. */
+static int nx_track_aid(nx *x, int i, const char *aid, tview_ok ok, const void *arg, tview *out)
+{
+    long long end = loop_now_ms() + NX_WAIT_MS;
+    (void)x;
+    while (loop_now_ms() < end) {
+        nc_call *k = nc_wait(&x->hub[i], "ReceiveStarsTracks", 200);
+        mp_reader r;
+        uint32_t n, m, j;
+        if (k == NULL)
+            continue;
+        mp_reader_init(&r, k->args.p, k->args.len);
+        if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0)
+            continue;
+        for (j = 0; j < m; j++) {
+            if (rd_track(&r, out) != 0)
+                break;
+            if (strcmp(out->aid, aid) == 0 && ok(out, arg))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/* A coordination list pushed with an entry for aid in this state. */
+static int nx_coord(nx *x, int i, const char *aid, const char *status)
+{
+    long long end = loop_now_ms() + NX_WAIT_MS;
+    (void)x;
+    while (loop_now_ms() < end) {
+        nc_call *k = nc_wait(&x->hub[i], "ReceiveStarsCoordinationLists", 200);
+        if (k != NULL && bhas(&k->args, aid) && bhas(&k->args, status))
+            return 1;
     }
     return 0;
 }
@@ -5760,6 +6208,309 @@ static void test_nasrec(void)
     buf_free(&b);
 }
 
+/* ---- 6d: STARS commands between engines ---------------------------------------------------- */
+
+static void test_stars6d(void)
+{
+    nx x;
+    fsd_config fc;
+    v2srv_config vc;
+    noise_keypair key;
+    uint8_t priv[32];
+    tclient fsd;
+    buf a;
+    char tid[17], err[64], bid[24];
+    int A, F, T, pilot, gnd, v2atc, i, k;
+    uint64_t pilot_s;
+    nx_click on, there, here;
+    tview v;
+    memset(&x, 0, sizeof x);
+    buf_init(&a, 1u << 16);
+
+    T_CASE("nas 6d: three STARS engines on DUB (1A, 1D, 1T), a plaintext and a plain v2 controller");
+    T_EQ_INT(nx_data(&x), 0);
+    env_config(&fc);
+    fc.auth = n_auth;
+    T_EQ_INT(env_start_cfg(&x.e, &fc), 0);
+    memset(priv, 6, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = n_auth;
+    vc.build_threads = 1;
+    vc.max_per_ip = 0;
+    vc.login_burst = 0;
+    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    T_ASSERT(x.v != NULL);
+    if (x.v == NULL) {
+        env_stop(&x.e);
+        nx_data_free(&x);
+        buf_free(&a);
+        return;
+    }
+    login_atc(&x.e, &fsd, "EIDW_DEL", 1009, 5);
+    pump(&x.e, 5);
+    tc_send(&x.e, &fsd, "%EIDW_DEL:21900:2:50:5:53.42130:-6.27010:0");
+    pilot = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
+    gnd = nx_raw(&x, V2_ROLE_PILOT, 1010, "EIN200", 0);
+    v2atc = nx_raw(&x, V2_ROLE_ATC, 1004, "EIDW_X_DEL", V2_CAP_ATC_TRACKS);
+    T_ASSERT(nx_until(&x, &x.ev[pilot].online, 1));
+    T_ASSERT(nx_until(&x, &x.ev[gnd].online, 1));
+    T_ASSERT(nx_until(&x, &x.ev[v2atc].online, 1));
+    {
+        v2_msg m;
+        v2_motion mo;
+        v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+        m.u.atc_config.facility = 2;
+        m.u.atc_config.range_nm = 50;
+        m.u.atc_config.nfreq = 1;
+        m.u.atc_config.freq_khz[0] = 121875;
+        T_EQ_INT(v2c_send(x.raw[v2atc], &m), 0);
+        memset(&mo, 0, sizeof mo);
+        mo.kind = V2_MODEL_STATIC;
+        mo.lat = deg_lat(53.4213);
+        mo.lon = deg_lon(-6.2701);
+        nx_own(&x, v2atc, &mo);
+    }
+    nx_fly(&x, pilot, 53.4800, -6.1500);
+    nx_ground(&x, gnd, 53.4260, -6.2500, 1);
+    nx_file(&x, pilot, "I", "N0450F350 SUROX UL975 LAPEN DCT", "PBN/A1B1 RMK/TCAS");
+    nx_file(&x, gnd, "I", "SUROX1A SUROX UL975 LAPEN", "PBN/A1B1");
+    pilot_s = v2c_session(x.raw[pilot]);
+    nas_hex64(tid, pilot_s);
+    T_ASSERT(nx_expect(&x, &fsd, "$FPEIN123:"));
+    nx_coord_ms = 3000;
+    A = nx_engine(&x, 1000);
+    F = nx_engine(&x, 1007);
+    T = nx_engine(&x, 1006);
+    nx_coord_ms = 0;
+    T_EQ_INT(nx_start(&x, A, "EISN", "DUB", "dub-app", "Controller", "Supervisor"), 3);
+    T_EQ_INT(nx_start(&x, F, "EISN", "DUB", "dub-dir", "Controller", "Controller1"), 3);
+    T_EQ_INT(nx_start(&x, T, "EISN", "EIDW", "eidw-twr", "Controller", "Controller1"), 3);
+    T_EQ_STR(nas_callsign(x.eng[F]), "EIDW_F_APP");
+    T_EQ_STR(nas_callsign(x.eng[T]), "EIDW_TWR");
+    nx_activate(&x, A, 121100000);
+    nx_activate(&x, F, 119550000);
+    nx_activate(&x, T, 118600000);
+    for (i = 0; i < 3; i++)
+        nx_sub(&x, i == 0 ? A : i == 1 ? F : T, "StarsTracks", "DUB");
+    nx_sub(&x, A, "StarsCoordination", "DUB");
+    nx_sub(&x, T, "StarsCoordination", "DUB");
+    on.track = tid;
+    on.lat = on.lon = 0;
+
+    T_CASE("nas 6d: a terminal sector's configuration plan is the facility's first");
+    nx_sub(&x, A, "StarsConfiguration", "DUB");
+    T_ASSERT(nx_call_has(&x, A, "ReceiveStarsConfigurationItems", "StarsConfiguration", (const char *)NULL));
+
+    T_CASE("nas 6d: a handoff by sector id, redirected by its receiver, accepted by the third");
+    T_ASSERT(nx_tv(&x, A, tid, tv_any, NULL));
+    T_ASSERT(nx_tv(&x, F, tid, tv_any, NULL));
+    T_ASSERT(nx_tv(&x, T, tid, tv_any, NULL));
+    T_EQ_INT(nx_stars(&x, A, "A", "InitiateControl", "EIN123", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_track_owner(&x, F, tid, "EIDW_APP", "A"));
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "D", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_tv(&x, F, tid, tv_peer, "EIDW_F_APP"));
+    T_EQ_INT(nx_stars(&x, F, "D", "Implied", "T", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_tv(&x, T, tid, tv_peer, "EIDW_TWR"));
+    T_ASSERT(nx_tv(&x, A, tid, tv_rd, "EIDW_F_APP"));
+    T_EQ_INT(nx_stars(&x, T, "T", "Implied", "", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_track_owner(&x, A, tid, "EIDW_TWR", "T"));
+    T_ASSERT(raw_owner_is(&x, v2atc, v2c_session(nas_v2c(x.eng[T])))); /* a plain v2 controller sees it */
+
+    T_CASE("nas 6d: ** takes a point-out as an accepted handoff");
+    T_EQ_INT(nx_stars(&x, T, "T", "Implied", "1A*", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_tv(&x, A, tid, tv_po, "Pending"));
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "**", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_track_owner(&x, F, tid, "EIDW_APP", "A"));
+
+    T_CASE("nas 6d: scratchpad entries undo; the plaintext controller sees each");
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "RNV", tid, err, sizeof err), 0);
+    T_ASSERT(nx_tv(&x, F, tid, tv_sp1, "RNV"));
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "SUR", tid, err, sizeof err), 0);
+    T_ASSERT(nx_tv(&x, F, tid, tv_sp1, "SUR"));
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "SUR", tid, err, sizeof err), 0);
+    T_ASSERT(nx_tv(&x, F, tid, tv_sp1, "RNV"));
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:SC:EIN123:RNV"));
+    T_EQ_INT(nx_stars(&x, A, "A", "MultiFunc", "Y+AB", tid, err, sizeof err), 0);
+    T_ASSERT(nx_tv(&x, T, tid, tv_sp2, "AB"));
+
+    T_CASE("nas 6d: temporary, reported and requested altitudes");
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "+080", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    k = 80;
+    T_ASSERT(nx_tv(&x, F, tid, tv_temp, &k));
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:TA:EIN123:8000"));
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "090", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "ILL FNCT"); /* Mode C reports it */
+    T_EQ_INT(nx_stars(&x, A, "A", "MultiFunc", "M", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    k = 1;
+    T_ASSERT(nx_tv(&x, F, tid, tv_modec_off, &k));
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "090", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    k = 90;
+    T_ASSERT(nx_tv(&x, T, tid, tv_rep, &k));
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "++330", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_tv(&x, F, tid, tv_req, NULL));
+    T_ASSERT(nx_line(&x, &fsd, "$AMEIDW_APP:", ":33000:"));
+
+    T_CASE("nas 6d: type, voice, special codes, conflict alerts and the global leader");
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "B738/L", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_line(&x, &fsd, "$AMEIDW_APP:", "B738"));
+    T_EQ_INT(nx_stars(&x, A, "A", "VfrPlan", "T", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_tv(&x, F, tid, tv_voice, "TextOnly"));
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:VT:EIN123:t"));
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "MI", tid, err, sizeof err), 0);
+    T_ASSERT(nx_tv(&x, F, tid, tv_spcs, "MI"));
+    T_EQ_INT(nx_stars(&x, A, "A", "ConflictAlert", "K", tid, err, sizeof err), 0);
+    k = 1;
+    T_ASSERT(nx_tv(&x, T, tid, tv_ca_off, &k));
+    T_EQ_INT(nx_stars(&x, A, "A", "MultiFunc", "L66", tid, err, sizeof err), 0);
+    T_ASSERT(nx_tv(&x, F, tid, tv_gleader, "E"));
+
+    T_CASE("nas 6d: a forced quick look shows at the TCP named until it clicks the track");
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "**1D", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_tv(&x, F, tid, tv_forced, "dub-tcp-1d"));
+    T_EQ_INT(nx_stars(&x, F, "D", "Implied", "", tid, err, sizeof err), 0);
+    T_ASSERT(nx_tv(&x, A, tid, tv_unforced, NULL));
+
+    T_CASE("nas 6d: basic consolidation sends handoffs to the receiver; full moves the tracks");
+    T_EQ_INT(nx_stars(&x, T, "T", "MultiFunc", "C1D1T", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    nx_spin(&x, 300);
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "T", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_tv(&x, T, tid, tv_peer, "EIDW_F_APP")); /* 1T is worked at 1D */
+    T_EQ_INT(nx_stars(&x, A, "A", "Handoff", "", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_tv(&x, F, tid, tv_peer, ""));
+    T_EQ_INT(nx_stars(&x, T, "T", "MultiFunc", "C", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    nx_spin(&x, 300);
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "T", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_tv(&x, T, tid, tv_peer, "EIDW_TWR"));
+    T_EQ_INT(nx_stars(&x, T, "T", "Handoff", "", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_track_owner(&x, A, tid, "EIDW_TWR", "T"));
+    T_EQ_INT(nx_stars(&x, A, "A", "MultiFunc", "C1A1T+", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_track_owner(&x, F, tid, "EIDW_APP", "A"));
+    T_EQ_INT(nx_stars(&x, T, "T", "MultiFunc", "C", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+
+    T_CASE("nas 6d: a handoff to a plaintext controller by callsign and back");
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "EIDW_DEL", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_expect(&x, &fsd, "$HOEIDW_APP:EIDW_DEL:EIN123"));
+    tc_send(&x.e, &fsd, "$HAEIDW_DEL:EIDW_APP:EIN123");
+    T_ASSERT(nx_track_owner(&x, A, tid, "EIDW_DEL", NULL));
+    tc_send(&x.e, &fsd, "$HOEIDW_DEL:EIDW_APP:EIN123");
+    T_ASSERT(nx_tv(&x, A, tid, tv_peer, "EIDW_APP"));
+    T_EQ_INT(nx_stars(&x, A, "A", "Handoff", "EIN123", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_track_owner(&x, F, tid, "EIDW_APP", "A"));
+
+    T_CASE("nas 6d: a coordination list entry through each state, at the sender and the receiver");
+    T_EQ_INT(nx_stars(&x, T, "T", "Coordination", "EIN200", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_coord(&x, A, "EIN200", "Unacknowledged"));
+    T_ASSERT(nx_coord(&x, T, "SUR", "Unacknowledged")); /* the exit fix */
+    T_EQ_INT(nx_stars(&x, F, "D", "Coordination", "EIN200", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "ILL FNCT"); /* 1D has no coordination list */
+    T_EQ_INT(nx_stars(&x, A, "A", "Coordination", "", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_coord(&x, T, "EIN200", "Acknowledged"));
+    T_ASSERT(nx_coord(&x, T, "EIN200", "DepartureExpirationWarning"));
+    T_ASSERT(nx_coord(&x, A, "EIN200", "VoidUnacknowledged"));
+    T_EQ_INT(nx_stars(&x, T, "T", "Coordination", "EIN200 /", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_coord(&x, A, "EIN200", "Recalled"));
+    T_ASSERT(nx_coord(&x, T, "EIN200", "Unsent"));
+    T_EQ_INT(nx_stars(&x, T, "T", "Coordination", "EIN200 RWY 28", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_coord(&x, T, "RWY 28", "Unsent"));
+    T_EQ_INT(nx_stars(&x, A, "A", "Coordination", "P1 A*", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_EQ_INT(nx_stars(&x, T, "T", "Coordination", "EIN200 /", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_coord(&x, A, "RWY 28", "Unacknowledged")); /* text needs a person */
+    T_EQ_INT(nx_stars(&x, T, "T", "Coordination", "EIN200", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_EQ_INT(nx_stars(&x, T, "T", "Coordination", "EIN200", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_coord(&x, A, "EIN200", "Acknowledged")); /* released automatically */
+
+    T_CASE("nas 6d: an unsupported data block: made, moved, joined to its track");
+    nx_end(&x, F);
+    T_EQ_INT(nx_start(&x, F, "EISN", "DUB", "dub-dir", "Controller", "Controller1"), 3);
+    nx_activate(&x, F, 119550000);
+    nx_sub(&x, F, "StarsTracks", "DUB");
+    there.track = NULL;
+    there.lat = 53.5;
+    there.lon = -6.3;
+    T_EQ_INT(nx_stars_at(&x, A, "A", "Implied", "EIN200", &there, NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    {
+        double ll[2] = {53.5, -6.3};
+        T_ASSERT(nx_track_aid(&x, F, "EIN200", tv_unsup_at, ll, &v));
+    }
+    snprintf(bid, sizeof bid, "%s", v.id);
+    here.track = NULL;
+    here.lat = 53.45;
+    here.lon = -6.2;
+    on.track = bid;
+    T_EQ_INT(nx_stars_at(&x, F, "D", "TrackReposition", "", &on, &here, err, sizeof err), 0);
+    T_EQ_STR(err, "ILL TRK"); /* not F's */
+    T_EQ_INT(nx_stars_at(&x, A, "A", "TrackReposition", "", &on, &here, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    {
+        double ll[2] = {53.45, -6.2};
+        T_ASSERT(nx_track_aid(&x, F, "EIN200", tv_unsup_at, ll, &v));
+    }
+    T_EQ_INT(nx_stars_at(&x, A, "A", "Implied", "EIN200", &there, NULL, err, sizeof err), 0);
+    T_EQ_STR(err, ""); /* several blocks for one flight */
+    {
+        char gid[17];
+        nx_click g;
+        nas_hex64(gid, v2c_session(x.raw[gnd]));
+        g.track = gid;
+        g.lat = g.lon = 0;
+        T_EQ_INT(nx_stars_at(&x, A, "A", "TrackReposition", "", &on, &g, err, sizeof err), 0);
+        T_EQ_STR(err, "");
+        T_ASSERT(nx_track_owner(&x, F, gid, "EIDW_APP", "A"));
+        T_ASSERT(nx_call_has(&x, F, "DeleteStarsTracks", bid, (const char *)NULL));
+    }
+
+    for (i = 0; i < x.neng; i++) {
+        nc_close(&x.hub[i]);
+        x.hub_on[i] = 0;
+    }
+    for (i = 0; i < x.neng; i++)
+        nas_free(x.eng[i]);
+    x.neng = 0;
+    for (i = 0; i < x.nraw; i++)
+        v2c_free(x.raw[i]);
+    x.nraw = 0;
+    tc_close(&fsd);
+    v2srv_stop(x.v);
+    env_stop(&x.e);
+    nx_data_free(&x);
+    buf_free(&a);
+}
+
 void suite_nas_engine(void)
 {
     test_nasrec();
@@ -5775,4 +6526,5 @@ void suite_nas_engine(void)
     test_tower();
     test_shared();
     test_shared6c();
+    test_stars6d();
 }

@@ -114,17 +114,36 @@ int nas_ms_after(uint32_t a, uint32_t b) { return (int32_t)(a - b) > 0; }
 
 /* ---- NAS_TRACK ---------------------------------------------------------------------- */
 
-#define TRACK_FIELDS 15u
+#define TRACK_FIELDS 15u              /* what every version writes */
+#define TRACK_FIELDS_6D 31u           /* and the STARS fields 6d appended */
 
 void nas_trackrec_init(nas_trackrec *r)
 {
     memset(r, 0, sizeof *r);
     r->cera = r->local = r->proc = -1;
+    r->rep_alt = -1;
+    r->dup_ok = -1;
+}
+
+void nas_sp_undo(nas_trackrec *r, int which, const char *cur, const char *entry, char *out, size_t cap)
+{
+    int w = which ? 1 : 0;
+    if (r->sp_has[w] && strcmp(r->sp_last[w], entry) == 0) {
+        /* the same entry again: what was there before it */
+        copy_str(out, cap, r->sp_before[w]);
+        r->sp_has[w] = 0;
+        r->sp_last[w][0] = r->sp_before[w][0] = '\0';
+        return;
+    }
+    r->sp_has[w] = 1;
+    copy_str(r->sp_last[w], sizeof r->sp_last[w], entry);
+    copy_str(r->sp_before[w], sizeof r->sp_before[w], cur);
+    copy_str(out, cap, entry);
 }
 
 void nas_put_trackrec(buf *b, const nas_trackrec *r)
 {
-    put_head(b, TRACK_FIELDS, &r->tail);
+    put_head(b, TRACK_FIELDS_6D, &r->tail);
     mp_uint(b, r->at_ms);
     put_opt_int(b, r->cera);
     put_opt_int(b, r->local);
@@ -139,7 +158,59 @@ void nas_put_trackrec(buf *b, const nas_trackrec *r)
     mp_str(b, r->act_dep);
     mp_str(b, r->pad);
     mp_str(b, r->pad_under);
+    put_opt_int(b, r->rep_alt);
+    mp_bool(b, r->modec_off);
+    mp_bool(b, r->ca_off);
+    mp_int(b, r->dup_ok);
+    mp_uint(b, r->spcs);
+    mp_uint(b, r->gleader);
+    {
+        uint8_t i;
+        mp_array(b, r->nfql);
+        for (i = 0; i < r->nfql; i++)
+            mp_str(b, r->fql[i]);
+    }
+    mp_uint(b, r->rd_by);
+    mp_uint(b, r->rd_to);
+    mp_bool(b, r->sp_has[0]);
+    mp_str(b, r->sp_last[0]);
+    mp_str(b, r->sp_before[0]);
+    mp_bool(b, r->sp_has[1]);
+    mp_str(b, r->sp_last[1]);
+    mp_str(b, r->sp_before[1]);
+    mp_bool(b, r->req_shown);
     put_tail(b, &r->tail);
+}
+
+/* The fields 6d appended. */
+static int rd_track_6d(mp_reader *m, nas_trackrec *r)
+{
+    int64_t v;
+    uint32_t k, i;
+    if (rd_opt_int(m, 1000, &r->rep_alt) != 0 || rd_u8(m, &r->modec_off) != 0 || rd_u8(m, &r->ca_off) != 0 ||
+        mp_read_int(m, -1, 07777, &v) != 0)
+        return -1;
+    r->dup_ok = (int32_t)v;
+    if (mp_read_int(m, 0, 0xffff, &v) != 0)
+        return -1;
+    r->spcs = (uint16_t)v;
+    if (mp_read_int(m, 0, 9, &v) != 0 || mp_read_array(m, &k) != 0)
+        return -1;
+    r->gleader = (uint8_t)v;
+    for (i = 0; i < k; i++) {
+        char id[NAS_FQL_ID];
+        if (mp_read_cstr(m, id, sizeof id) != 0)
+            return -1;
+        if (r->nfql < NAS_FQL_MAX && id[0])
+            copy_str(r->fql[r->nfql++], sizeof r->fql[0], id);
+    }
+    if (mp_read_u64(m, &r->rd_by) != 0 || mp_read_u64(m, &r->rd_to) != 0)
+        return -1;
+    for (i = 0; i < 2; i++)
+        if (rd_u8(m, &r->sp_has[i]) != 0 || mp_read_cstr(m, r->sp_last[i], sizeof r->sp_last[i]) != 0 ||
+            mp_read_cstr(m, r->sp_before[i], sizeof r->sp_before[i]) != 0)
+            return -1;
+    return rd_u8(m, &r->req_shown);
 }
 
 int nas_read_trackrec(slice v, nas_trackrec *r)
@@ -156,12 +227,33 @@ int nas_read_trackrec(slice v, nas_trackrec *r)
         rd_u32(&m, &r->ho_at_ms) != 0 || mp_read_cstr(&m, r->act_dep, sizeof r->act_dep) != 0 ||
         mp_read_cstr(&m, r->pad, sizeof r->pad) != 0 || mp_read_cstr(&m, r->pad_under, sizeof r->pad_under) != 0)
         return -1;
-    return rd_tail(&m, n, TRACK_FIELDS, &r->tail);
+    if (n < TRACK_FIELDS_6D)
+        return rd_tail(&m, n, TRACK_FIELDS, &r->tail); /* an older writer's */
+    if (rd_track_6d(&m, r) != 0)
+        return -1;
+    return rd_tail(&m, n, TRACK_FIELDS_6D, &r->tail);
 }
 
 const char *nas_sp1_visible(const char *wire, const nas_trackrec *r)
 {
     return r->pad[0] && strcmp(wire, r->pad) == 0 ? r->pad_under : wire;
+}
+
+static int track_6d_same(const nas_trackrec *a, const nas_trackrec *b)
+{
+    uint8_t i;
+    if (a->rep_alt != b->rep_alt || a->modec_off != b->modec_off || a->ca_off != b->ca_off || a->dup_ok != b->dup_ok ||
+        a->spcs != b->spcs || a->gleader != b->gleader || a->nfql != b->nfql || a->rd_by != b->rd_by ||
+        a->rd_to != b->rd_to || a->req_shown != b->req_shown)
+        return 0;
+    for (i = 0; i < a->nfql; i++)
+        if (strcmp(a->fql[i], b->fql[i]) != 0)
+            return 0;
+    for (i = 0; i < 2; i++)
+        if (a->sp_has[i] != b->sp_has[i] || strcmp(a->sp_last[i], b->sp_last[i]) != 0 ||
+            strcmp(a->sp_before[i], b->sp_before[i]) != 0)
+            return 0;
+    return 1;
 }
 
 int nas_trackrec_same(const nas_trackrec *a, const nas_trackrec *b)
@@ -171,7 +263,7 @@ int nas_trackrec_same(const nas_trackrec *a, const nas_trackrec *b)
            a->ho_from == b->ho_from && a->ho_to == b->ho_to && a->ho_at_ms == b->ho_at_ms &&
            strcmp(a->act_dep, b->act_dep) == 0 && strcmp(a->pad, b->pad) == 0 &&
            strcmp(a->pad_under, b->pad_under) == 0 && a->tail.len == b->tail.len &&
-           memcmp(a->tail.p, b->tail.p, a->tail.len) == 0;
+           memcmp(a->tail.p, b->tail.p, a->tail.len) == 0 && track_6d_same(a, b);
 }
 
 /* ---- STARS_TCP ----------------------------------------------------------------------- */
@@ -247,6 +339,95 @@ int nas_read_consolrec(slice v, nas_consolrec *r)
         rd_u8(&m, &r->basic) != 0)
         return -1;
     return rd_tail(&m, n, CONSOL_FIELDS, &r->tail);
+}
+
+/* ---- STARS_UNSUP ----------------------------------------------------------------------- */
+
+#define UNSUP_FIELDS 11u
+
+void nas_put_unsuprec(buf *b, const nas_unsuprec *r)
+{
+    put_head(b, UNSUP_FIELDS, &r->tail);
+    mp_str(b, r->aid);
+    mp_f64(b, r->lat);
+    mp_f64(b, r->lon);
+    mp_uint(b, r->owner);
+    mp_str(b, r->owner_label);
+    mp_uint(b, r->handoff_to);
+    mp_str(b, r->sp1);
+    mp_str(b, r->sp2);
+    put_opt_int(b, r->temp_alt);
+    mp_uint(b, r->at_ms);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_unsuprec(slice v, nas_unsuprec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, UNSUP_FIELDS, &n) != 0 || mp_read_cstr(&m, r->aid, sizeof r->aid) != 0 ||
+        mp_read_f64(&m, &r->lat) != 0 || mp_read_f64(&m, &r->lon) != 0 || mp_read_u64(&m, &r->owner) != 0 ||
+        mp_read_cstr(&m, r->owner_label, sizeof r->owner_label) != 0 || mp_read_u64(&m, &r->handoff_to) != 0 ||
+        mp_read_cstr(&m, r->sp1, sizeof r->sp1) != 0 || mp_read_cstr(&m, r->sp2, sizeof r->sp2) != 0 ||
+        rd_opt_int(&m, 1000, &r->temp_alt) != 0 || rd_u32(&m, &r->at_ms) != 0)
+        return -1;
+    if (!(r->lat >= -90.0 && r->lat <= 90.0 && r->lon >= -180.0 && r->lon <= 180.0) || r->aid[0] == '\0')
+        return -1;
+    return rd_tail(&m, n, UNSUP_FIELDS, &r->tail);
+}
+
+/* ---- STARS_COORD ----------------------------------------------------------------------- */
+
+#define COORD_FIELDS 9u
+
+void nas_put_coordrec(buf *b, const nas_coordrec *r)
+{
+    put_head(b, COORD_FIELDS, &r->tail);
+    mp_uint(b, r->status);
+    mp_str(b, r->text);
+    mp_str(b, r->origin);
+    mp_str(b, r->exit_fix);
+    mp_int(b, r->seq);
+    mp_uint(b, r->ack_ms);
+    mp_uint(b, r->recall_ms);
+    mp_bool(b, r->auto_ack);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_coordrec(slice v, nas_coordrec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    int64_t st;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, COORD_FIELDS, &n) != 0 || mp_read_int(&m, 0, NAS_CO_RECALLED, &st) != 0 ||
+        mp_read_cstr(&m, r->text, sizeof r->text) != 0 || mp_read_cstr(&m, r->origin, sizeof r->origin) != 0 ||
+        mp_read_cstr(&m, r->exit_fix, sizeof r->exit_fix) != 0 || mp_read_i64(&m, &r->seq) != 0 ||
+        rd_u32(&m, &r->ack_ms) != 0 || rd_u32(&m, &r->recall_ms) != 0 || rd_u8(&m, &r->auto_ack) != 0)
+        return -1;
+    r->status = (uint8_t)st;
+    return rd_tail(&m, n, COORD_FIELDS, &r->tail);
+}
+
+int nas_coord_status(const nas_coordrec *r, uint32_t now, int departed, uint32_t ack_life_ms, uint32_t warn_ms,
+                     uint32_t recall_ms, uint32_t *expire_ms)
+{
+    *expire_ms = 0;
+    switch (r->status) {
+    case NAS_CO_ACK: {
+        uint32_t exp = r->ack_ms + ack_life_ms;
+        *expire_ms = exp ? exp : 1u;
+        if (!nas_ms_after(exp, now))
+            return NAS_CO_VOID;
+        if (!departed && !nas_ms_after(exp - warn_ms, now))
+            return NAS_CO_WARNING;
+        return NAS_CO_ACK;
+    }
+    case NAS_CO_RECALLED:
+        return nas_ms_after(r->recall_ms + recall_ms, now) ? NAS_CO_RECALLED : NAS_CO_UNSENT;
+    default: return r->status;
+    }
 }
 
 /* ---- AUTOTRACK ------------------------------------------------------------------------- */

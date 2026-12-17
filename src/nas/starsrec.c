@@ -145,6 +145,27 @@ static void put_shared(buf *b, const nas_stars_shared *s, int enc)
     mp_bool(b, s->recent_po);
 }
 
+/* A scratchpad to the client: the delta key's '`' as U+0080. */
+static void put_pad(buf *b, const char *s)
+{
+    char out[32];
+    size_t i, k = 0;
+    if (s == NULL) {
+        mp_nil(b);
+        return;
+    }
+    for (i = 0; s[i] && k + 2 < sizeof out; i++) {
+        if (s[i] == '`') {
+            out[k++] = (char)0xC2;
+            out[k++] = (char)0x80;
+        } else {
+            out[k++] = s[i];
+        }
+    }
+    out[k] = '\0';
+    mp_str(b, out);
+}
+
 void nas_put_stars_track(buf *b, const nas_stars_track *t, int enc)
 {
     size_t i, n = 0;
@@ -158,15 +179,15 @@ void nas_put_stars_track(buf *b, const nas_stars_track *t, int enc)
         mp_timestamp(b, t->hist[i].s > 0 ? t->hist[i].s : 0, 0);
         put_geo(b, t->hist[i].lat, t->hist[i].lon);
     }
-    mp_bool(b, 0);                                   /* unsupported */
+    mp_bool(b, t->unsupported);
     put_geo(b, t->lat, t->lon);
     put_opt_int(b, t->has_alt, t->alt);
-    mp_nil(b);                                       /* reported altitude */
+    put_opt_int(b, t->has_rep, t->rep);
     put_opt_int(b, t->has_temp, t->temp);
-    mp_bool(b, 0);                                   /* display requested altitude */
+    mp_bool(b, t->req_shown);
     put_opt_int(b, t->has_beacon, t->beacon);
     mp_bool(b, t->dup_beacon);
-    mp_bool(b, 0);                                   /* special code acknowledged */
+    mp_bool(b, 0);                                   /* special code acknowledged: the client's */
     put_flags(b, enc, SPCS, sizeof SPCS / sizeof SPCS[0], "None", t->spcs);
     put_flags(b, enc, XPDR, sizeof XPDR / sizeof XPDR[0], "Off", t->xpdr);
     put_opt_int(b, t->has_gs, t->gs);
@@ -175,9 +196,9 @@ void nas_put_stars_track(buf *b, const nas_stars_track *t, int enc)
     else
         mp_nil(b);
     put_enum(b, enc, VOICES, 4, t->voice);
-    mp_str(b, t->sp1);
+    put_pad(b, t->sp1);
     mp_bool(b, t->sp1_cleared);
-    mp_str(b, t->sp2);
+    put_pad(b, t->sp2);
     if (t->owner)
         nas_put_track_owner(b, t->owner, enc);
     else
@@ -186,7 +207,10 @@ void nas_put_stars_track(buf *b, const nas_stars_track *t, int enc)
         nas_put_track_owner(b, t->peer, enc);
     else
         mp_nil(b);
-    mp_nil(b);                                       /* redirected by */
+    if (t->redirected_by)
+        nas_put_track_owner(b, t->redirected_by, enc);
+    else
+        mp_nil(b);
     if (t->has_po) {
         mp_array(b, 3);
         nas_put_stars_tcp(b, &t->po_to);
@@ -196,17 +220,22 @@ void nas_put_stars_track(buf *b, const nas_stars_track *t, int enc)
         mp_nil(b);
     }
     put_enum(b, enc, COAST, 3, 0);                   /* coast phase */
-    mp_bool(b, 0);                                   /* mode C inhibited */
-    mp_bool(b, 0);                                   /* MSAW inhibited */
-    mp_bool(b, 0);                                   /* CA inhibited */
-    mp_bool(b, 0);                                   /* duplicate code inhibited */
+    mp_bool(b, t->modec_off);
+    mp_bool(b, t->msaw_off);
+    mp_bool(b, t->ca_off);
+    mp_bool(b, t->dup_off);
     mp_nil(b);                                       /* TPA type */
     mp_nil(b);                                       /* ATPA: target, separation, TCPs */
     mp_nil(b);
     mp_nil(b);
     mp_nil(b);
-    mp_nil(b);                                       /* global leader direction */
-    mp_array(b, 0);                                  /* forced point-outs */
+    if (t->gleader >= 1 && t->gleader <= 9)
+        put_enum(b, enc, LEADERS, 10, t->gleader);
+    else
+        mp_nil(b);
+    mp_array(b, (uint32_t)t->nforced);
+    for (i = 0; i < t->nforced; i++)
+        nas_put_stars_tcp(b, &t->forced[i]);
     for (i = 0; i < t->nshared; i++)
         n += t->shared[i].tcp_id[0] != '\0';
     mp_map(b, (uint32_t)n);
@@ -349,6 +378,19 @@ int nas_read_stars_cmd(mp_reader *r, nas_stars_cmd *o)
         return -1;
     if (read_enum(r, COMMANDS, NAS_SC_COUNT, &o->type) != 0 || read_cstr_nil(r, o->text, sizeof o->text) != 0)
         return -1;
+    {
+        /* the delta key (U+0080) as '`' */
+        size_t j, w = 0;
+        for (j = 0; o->text[j]; j++) {
+            if ((unsigned char)o->text[j] == 0xC2u && (unsigned char)o->text[j + 1] == 0x80u) {
+                o->text[w++] = '`';
+                j++;
+            } else {
+                o->text[w++] = o->text[j];
+            }
+        }
+        o->text[w] = '\0';
+    }
     for (i = 0; i < 2 && (uint32_t)i + 3u < n; i++)
         if (read_click(r, &o->click[i]) != 0)
             return -1;
@@ -430,86 +472,41 @@ int nas_read_stars_shared(mp_reader *r, nas_stars_shared_update *o)
     return skip_n(r, n - 12u);
 }
 
-/* ---- the entry grammar ------------------------------------------------------------- */
+/* ---- coordination lists, configuration ------------------------------------------------- */
 
-static int is_digit(char c) { return c >= '0' && c <= '9'; }
-static int is_alpha(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+static const char *const COORD_STATUS[] = {"Unsent", "Unacknowledged", "Acknowledged", "Recalled",
+                                           "DepartureExpirationWarning", "VoidUnacknowledged"};
 
-static char up(char c) { return c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c; }
-
-/* A TCP's text: an optional subset digit, a letter, an optional digit. */
-static int tcp_token(const char *s, size_t n, int *subset, char *sector, size_t cap)
+void nas_put_stars_coord_list(buf *b, const char *id, const nas_stars_coord_recv *recv, size_t nrecv,
+                              const nas_stars_coord_item *items, size_t nitems, int enc)
 {
-    size_t i = 0, k = 0;
-    if (n > 0 && s[0] >= '1' && s[0] <= '9' && n > 1 && is_alpha(s[1])) {
-        *subset = s[0] - '0';
-        i = 1;
-    } else {
-        *subset = -1;
+    size_t i;
+    mp_array(b, 3);
+    mp_str(b, id);
+    mp_array(b, (uint32_t)nrecv);
+    for (i = 0; i < nrecv; i++) {
+        mp_array(b, 2);
+        nas_put_stars_tcp(b, &recv[i].tcp);
+        mp_bool(b, recv[i].auto_ack);
     }
-    if (i >= n || !is_alpha(s[i]))
-        return 0;
-    if (n - i > 2 || (n - i == 2 && !is_digit(s[i + 1])) || n - i + 1u > cap)
-        return 0;
-    for (; i < n; i++)
-        sector[k++] = up(s[i]);
-    sector[k] = '\0';
-    return 1;
+    mp_array(b, (uint32_t)nitems);
+    for (i = 0; i < nitems; i++) {
+        const nas_stars_coord_item *it = &items[i];
+        mp_array(b, 8);
+        mp_str(b, it->id);
+        mp_str(b, it->aircraft_id);
+        put_enum(b, enc, COORD_STATUS, 6, it->status);
+        mp_str(b, it->message);
+        mp_timestamp(b, it->expire_s > 0 ? it->expire_s : 0, 0);
+        nas_put_stars_tcp(b, &it->origin);
+        mp_str(b, it->exit_fix);
+        mp_bool(b, it->auto_release);
+    }
 }
 
-int nas_stars_parse(const char *text, nas_stars_entry *o)
+void nas_put_stars_config_item(buf *b, const char *plan, const char *terminal_sector)
 {
-    const char *s = text ? text : "", *t1, *t2 = NULL;
-    size_t n1, n2 = 0;
-    memset(o, 0, sizeof *o);
-    o->subset = -1;
-    while (*s == ' ')
-        s++;
-    if (*s == '\0')
-        return o->kind = NAS_SE_EMPTY;
-    t1 = s;
-    while (*s && *s != ' ')
-        s++;
-    n1 = (size_t)(s - t1);
-    while (*s == ' ')
-        s++;
-    if (*s) {
-        t2 = s;
-        while (*s && *s != ' ')
-            s++;
-        n2 = (size_t)(s - t2);
-        while (*s == ' ')
-            s++;
-        if (*s || n2 >= sizeof o->acid)
-            return o->kind = NAS_SE_BAD;
-        memcpy(o->acid, t2, n2);
-        o->acid[n2] = '\0';
-    }
-    if (n1 > 0 && t1[n1 - 1u] == '*' && t1[0] != '+') {
-        o->pointout = 1;
-        n1--;
-        if (n1 == 0)
-            return o->kind = NAS_SE_BAD;
-    }
-    if (n1 + 1u > sizeof o->text)
-        return o->kind = NAS_SE_BAD;
-    if (t1[0] == '+') {
-        memcpy(o->text, t1 + 1, n1 - 1u);
-        o->text[n1 - 1u] = '\0';
-        return o->kind = NAS_SE_SP2;
-    }
-    memcpy(o->text, t1, n1);
-    o->text[n1] = '\0';
-    if (n1 == 1 && t1[0] == '.')
-        return o->kind = o->pointout ? NAS_SE_BAD : NAS_SE_CLEAR;
-    if (n1 == 2 && up(t1[0]) == 'U' && up(t1[1]) == 'N' && !o->pointout)
-        return o->kind = NAS_SE_UNABLE;
-    if (n1 == 3 && is_digit(t1[0]) && is_digit(t1[1]) && is_digit(t1[2]) && !o->pointout) {
-        o->alt = (t1[0] - '0') * 100 + (t1[1] - '0') * 10 + (t1[2] - '0');
-        return o->kind = NAS_SE_ALT;
-    }
-    if (tcp_token(t1, n1, &o->subset, o->sector, sizeof o->sector))
-        return o->kind = NAS_SE_TCP;
-    o->subset = -1;
-    return o->kind = NAS_SE_WORD;
+    mp_array(b, 2);
+    mp_str(b, plan);
+    mp_str(b, terminal_sector);
 }

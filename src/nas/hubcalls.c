@@ -69,6 +69,8 @@ static const topic_row TOPICS[] = {
     {"FlightPlans", nas_push_flight_plans},
     {"StarsTracks", nas_stars_push_tracks},
     {"StarsConsolidation", nas_stars_push_consolidation},
+    {"StarsCoordination", nas_stars_push_coordination},
+    {"StarsConfiguration", nas_stars_push_configuration},
     {"EramTargets", nas_eram_push_targets},
     {"EramTracks", nas_eram_push_tracks},
     {"EramDataBlocks", nas_eram_push_blocks},

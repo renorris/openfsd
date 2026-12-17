@@ -1534,6 +1534,61 @@ int nas_amend_plan(nas *e, const nas_fp_edit *ed, char *err, size_t cap)
     return 0;
 }
 
+int nas_plan_patch(nas *e, const char *label, const nas_plan_fields *pp)
+{
+    v2c_aircraft *a = nas_find_name(e, label);
+    nas_ac *x = ac_of(a);
+    const nas_plan *kp = NULL;
+    const uint8_t *old_msg = NULL;
+    size_t old_len = 0;
+    uint64_t subject = 0;
+    v2_msg m;
+    if (x != NULL && a->kind != V2_ROLE_PILOT)
+        return -1;
+    if (x != NULL) {
+        subject = a->session;
+        old_msg = x->fp;
+        old_len = x->fp_len;
+    } else if ((kp = nas_plan_by_label(e, label)) != NULL) {
+        subject = kp->subject;
+        old_msg = kp->msg;
+        old_len = kp->len;
+    }
+    if (old_msg != NULL) {
+        if (v2_msg_decode(slice_make((const char *)old_msg, old_len), &m) != V2_MSG_OK)
+            return -1;
+    } else {
+        if (!pp->create || !v2_label_valid(slice_cstr(label)))
+            return -1;
+        v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+        m.u.fp.plan.rules = slice_cstr("V");
+    }
+    m.u.fp.op = V2_FP_AMEND;
+    m.u.fp.from = 0;
+    m.u.fp.revision = 0;
+    m.u.fp.to.kind = V2_DEST_SERVER;
+    m.u.fp.subject = subject;
+    m.u.fp.label = slice_cstr(x != NULL ? a->label : label);
+    if (pp->alt)
+        m.u.fp.plan.alt = slice_cstr(pp->alt);
+    if (pp->aircraft)
+        m.u.fp.plan.aircraft = slice_cstr(pp->aircraft);
+    if (pp->rules)
+        m.u.fp.plan.rules = slice_cstr(pp->rules);
+    if (pp->dep)
+        m.u.fp.plan.dep = slice_cstr(pp->dep);
+    if (pp->dest)
+        m.u.fp.plan.dest = slice_cstr(pp->dest);
+    if (v2_msg_check(&m, NULL) != V2_MSG_OK || nas_send(e, &m) != 0)
+        return -1;
+    e->st.amendments++;
+    if (subject == 0)
+        return 0; /* the server tells every controller (this one too) */
+    m.u.fp.from = v2c_session(e->c);
+    on_plan(e, &m);
+    return 0;
+}
+
 int nas_amend_altitude(nas *e, v2c_aircraft *a, const char *alt)
 {
     nas_ac *x = ac_of(a);

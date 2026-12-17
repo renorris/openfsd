@@ -37,6 +37,8 @@
 #include "nas/stars.h"
 
 #define NAS_REC_TAIL_MAX 512        /* unknown trailing fields kept per record */
+#define NAS_FQL_MAX 16              /* TCPs a track's forced quick look may name */
+#define NAS_FQL_ID 48
 
 typedef struct {
     uint32_t n;                     /* elements */
@@ -57,6 +59,20 @@ typedef struct {
     char act_dep[9];                /* the plan was activated for a flight from this airport ("" not) */
     char pad[65];                   /* the scratchpad the fourth line put on the wire (for other */
     char pad_under[65];             /*   controllers' clients), and the one it replaced */
+    /* STARS data block state (appended in 6d) */
+    int16_t rep_alt;                /* pilot-reported altitude, hundreds of feet, -1 none */
+    uint8_t modec_off;              /* the Mode C altitude is not displayed */
+    uint8_t ca_off;                 /* conflict alerts inhibited */
+    int32_t dup_ok;                 /* duplicate code inhibited while it squawks this code (octal), -1 none */
+    uint16_t spcs;                  /* special purpose codes forced on (NAS_SPC_*) */
+    uint8_t gleader;                /* global leader direction 1..9, 0 none */
+    uint8_t nfql;                   /* forced quick look at these TCPs (ids) */
+    char fql[NAS_FQL_MAX][NAS_FQL_ID];
+    uint64_t rd_by, rd_to;          /* a redirected handoff: who redirected it, to whom */
+    uint8_t sp_has[2];              /* scratchpad undo, scratchpads 1 and 2: the last entry */
+    char sp_last[2][8];             /*   made ("" a clear) and the value before it */
+    char sp_before[2][8];
+    uint8_t req_shown;              /* the requested altitude is shown in the data block */
     nas_rec_tail tail;
 } nas_trackrec;
 
@@ -68,6 +84,10 @@ int nas_trackrec_same(const nas_trackrec *a, const nas_trackrec *b);
 /* Scratchpad 1 as STARS shows it: the shared scratchpad, unless the ERAM
  * fourth line put its item there (then the one it replaced). */
 const char *nas_sp1_visible(const char *wire, const nas_trackrec *r);
+/* A scratchpad entry with undo: entering the value last entered restores
+ * the one before it ("" is a clear). which 0 or 1; cur the scratchpad now.
+ * The value to set goes to out. */
+void nas_sp_undo(nas_trackrec *r, int which, const char *cur, const char *entry, char *out, size_t cap);
 /* Is network time a newer than b (they wrap)? */
 int nas_ms_after(uint32_t a, uint32_t b);
 
@@ -87,6 +107,51 @@ typedef struct {
 
 void nas_put_consolrec(buf *b, const nas_consolrec *r);
 int nas_read_consolrec(slice v, nas_consolrec *r);
+
+/* ---- STARS_UNSUP: an unsupported data block ---------------------------------------------- */
+
+typedef struct {
+    char aid[16];                   /* the aircraft id */
+    double lat, lon;
+    uint64_t owner;                 /* session (the record's subject) */
+    char owner_label[16];
+    uint64_t handoff_to;            /* 0 none */
+    char sp1[8], sp2[8];
+    int16_t temp_alt;               /* hundreds of feet, -1 none */
+    uint32_t at_ms;                 /* created (network time) */
+    nas_rec_tail tail;
+} nas_unsuprec;
+
+void nas_put_unsuprec(buf *b, const nas_unsuprec *r);
+int nas_read_unsuprec(slice v, nas_unsuprec *r);
+
+/* ---- STARS_COORD: a coordination list entry (key: list "/" aircraft id), or a
+ * receiver's auto-acknowledge (key: list "/#" TCP id) -------------------------------------- */
+
+enum { NAS_CO_UNSENT, NAS_CO_UNACK, NAS_CO_ACK, NAS_CO_RECALLED, NAS_CO_WARNING, NAS_CO_VOID };
+
+typedef struct {
+    uint8_t status;                 /* as stored: NAS_CO_UNSENT .. NAS_CO_RECALLED */
+    char text[33];
+    char origin[NAS_ID_MAX + 1];    /* the sending TCP's id */
+    char exit_fix[8];
+    int64_t seq;                    /* the list's order, ascending */
+    uint32_t ack_ms;                /* acknowledged at (network time; 0 never) */
+    uint32_t recall_ms;             /* recalled at */
+    uint8_t auto_ack;               /* acknowledged automatically */
+    nas_rec_tail tail;
+} nas_coordrec;
+
+void nas_put_coordrec(buf *b, const nas_coordrec *r);
+int nas_read_coordrec(slice v, nas_coordrec *r);
+
+/* The status an entry shows at network time now: an acknowledgement
+ * expires ack_life_ms after it was given (warning warn_ms before, while
+ * the flight has not departed), then needs acknowledging again; a recall
+ * shows for recall_ms, then the entry is unsent again. *expire_ms gets
+ * when the release expires (network time), 0 none. */
+int nas_coord_status(const nas_coordrec *r, uint32_t now, int departed, uint32_t ack_life_ms, uint32_t warn_ms,
+                     uint32_t recall_ms, uint32_t *expire_ms);
 
 /* ---- AUTOTRACK ------------------------------------------------------------------------- */
 

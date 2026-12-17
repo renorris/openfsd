@@ -93,8 +93,11 @@ typedef struct {
     const nas_stars_hist *hist;
     size_t nhist;
     double lat, lon;
+    int unsupported;             /* a block with no target */
     int has_alt, alt;            /* hundreds of feet */
+    int has_rep, rep;            /* pilot-reported, hundreds of feet */
     int has_temp, temp;          /* hundreds of feet */
+    int req_shown;               /* show the requested altitude */
     int has_beacon, beacon;      /* the four octal digits read as decimal */
     int dup_beacon;
     unsigned spcs;               /* NAS_SPC_* forced on */
@@ -106,10 +109,14 @@ typedef struct {
     const char *sp1;
     int sp1_cleared;
     const char *sp2;
-    const nas_track_owner *owner, *peer;
+    const nas_track_owner *owner, *peer, *redirected_by;
     int has_po;
     nas_stars_tcp po_to, po_from;
     int po_status;               /* NAS_PO_* */
+    int modec_off, msaw_off, ca_off, dup_off;
+    int gleader;                 /* 1..9, 0 none */
+    const nas_stars_tcp *forced; /* forced quick look at these TCPs */
+    size_t nforced;
     const nas_stars_shared *shared;
     size_t nshared;
 } nas_stars_track;
@@ -125,6 +132,25 @@ void nas_put_stars_consolidation(buf *b, const nas_stars_tcp *tcp, const nas_sta
                                  const nas_stars_tcp *children, size_t nchildren, int basic,
                                  const nas_stars_tcp *defaults, size_t ndefaults);
 void nas_put_stars_readout(buf *b, const nas_stars_tcp *tcp, const char *const *lines, size_t n);
+typedef struct {
+    nas_stars_tcp tcp;
+    int auto_ack;
+} nas_stars_coord_recv;
+
+typedef struct {
+    const char *id;
+    const char *aircraft_id;
+    int status;                  /* NAS_CO_* order: Unsent .. VoidUnacknowledged */
+    const char *message;
+    int64_t expire_s;            /* unix seconds, 0 none */
+    nas_stars_tcp origin;
+    const char *exit_fix;
+    int auto_release;
+} nas_stars_coord_item;
+
+void nas_put_stars_coord_list(buf *b, const char *id, const nas_stars_coord_recv *recv, size_t nrecv,
+                              const nas_stars_coord_item *items, size_t nitems, int enc);
+void nas_put_stars_config_item(buf *b, const char *plan, const char *terminal_sector);
 /* A command's result: no display error is success. */
 void nas_put_stars_result(buf *b, const char *display_error, const char *log_error);
 /* A UDP entity update up to the entity's record, which the caller appends:
@@ -177,31 +203,116 @@ typedef struct {
 
 int nas_read_stars_shared(mp_reader *r, nas_stars_shared_update *out);
 
-/* ---- the entry grammar ------------------------------------------------------------ */
+/* ---- the command grammar ---------------------------------------------------------- */
+
+/* Display errors (the client shows them upper case). */
+#define NAS_E_FORMAT "FORMAT"
+#define NAS_E_NO_FLIGHT "NO FLIGHT"
+#define NAS_E_ILL_TRK "ILL TRK"
+#define NAS_E_ILL_POS "ILL POS"
+#define NAS_E_ILL_FNCT "ILL FNCT"
+#define NAS_E_ILL_CODE "ILL CODE"
+#define NAS_E_DUP_ID "DUP NEW ID"
+#define NAS_E_NOT_ACTIVE "NOT ACTIVE"
 
 enum {
-    NAS_SE_EMPTY,   /* nothing typed */
-    NAS_SE_TCP,     /* a TCP: "1D", or "D" in the display's own subset (subset -1) */
-    NAS_SE_ALT,     /* three digits: an altitude in hundreds of feet */
-    NAS_SE_SP2,     /* '+' and text: the second scratchpad ("+" alone clears it) */
-    NAS_SE_CLEAR,   /* '.': clear the scratchpad */
-    NAS_SE_UNABLE,  /* "UN": reject a point-out */
-    NAS_SE_WORD,    /* any other token: a scratchpad, a callsign */
-    NAS_SE_BAD
+    NAS_SX_NONE,
+    NAS_SX_CLICK,        /* a click with nothing typed */
+    NAS_SX_HANDOFF,      /* id (ho_kind ...), flid or the clicked track; also_sp */
+    NAS_SX_POINTOUT,     /* id* */
+    NAS_SX_UNABLE,       /* UN: reject a point-out */
+    NAS_SX_STARSTAR,     /* ** alone: a point-out taken as a handoff, or quick look at our TCP */
+    NAS_SX_FQL,          /* **TCP..., **ALL (all), or **FLID TCP... (flid) */
+    NAS_SX_SP1,          /* val ("" clears) */
+    NAS_SX_SP2,
+    NAS_SX_REPALT,       /* alt: pilot-reported altitude (0 clears) */
+    NAS_SX_TEMPALT,      /* alt: assigned (temporary) altitude (0 removes) */
+    NAS_SX_REQALT,       /* alt: requested altitude (the plan's) */
+    NAS_SX_CODE,         /* code: the assigned code */
+    NAS_SX_TYPE,         /* type, equip */
+    NAS_SX_SPC,          /* spc: force or un-force */
+    NAS_SX_MODEC,        /* Mode C display on or off */
+    NAS_SX_ASSOC,        /* aid [code]: force association; also_sp */
+    NAS_SX_UNSUP,        /* aid at a location: an unsupported data block */
+    NAS_SX_INIT,         /* start track [flid] */
+    NAS_SX_TERM,         /* drop track [flid | all] */
+    NAS_SX_HO_ANSWER,    /* accept a handoff offered, or recall ours [flid] */
+    NAS_SX_HO_NEAREST,   /* accept the pending handoff nearest the centre */
+    NAS_SX_FDATA,        /* abbreviated plan: aid, has_code, has_sp1 (val), has_sp2 (val2), type, has_alt, rules */
+    NAS_SX_VFR,          /* VFR plan: aid, dep, dest, type, equip, has_alt */
+    NAS_SX_VOICE,        /* voice: V R T */
+    NAS_SX_CA,           /* conflict alerts on or off [flid] */
+    NAS_SX_RPOS_FLID,    /* move flid's block onto the clicked track */
+    NAS_SX_RPOS_LOC,     /* move the clicked track's block to the second click's location */
+    NAS_SX_RPOS_TRACK,   /* move the clicked unsupported block onto the second clicked track */
+    NAS_SX_GLEADER,      /* leader: the track's global leader direction [flid] */
+    NAS_SX_CONSOL_SELF,  /* take our TCP back */
+    NAS_SX_CONSOL,       /* tcps[0] receives tcps[1]; all: full */
+    NAS_SX_COORD,        /* [list] flid [/ [line] [text]] | line | text; nothing: acknowledge the only one */
+    NAS_SX_COORD_AUTO,   /* list A* (all) / M* */
+    NAS_SX_CLEAR_PREVIEW /* <MF>I* */
 };
 
-typedef struct {
-    int kind;       /* NAS_SE_* */
-    int subset;     /* NAS_SE_TCP; -1: the display's own */
-    char sector[8];
-    int pointout;   /* NAS_SE_TCP, NAS_SE_WORD: followed by '*' */
-    int alt;        /* NAS_SE_ALT */
-    char text[16];  /* the token as typed (without '*' and '+') */
-    char acid[16];  /* a second token naming the aircraft, "" none */
-} nas_stars_entry;
+/* How a handoff id names its receiver. */
+enum { NAS_HO_NONE, NAS_HO_TCP, NAS_HO_ARTCC, NAS_HO_STARS };
 
-/* Classify an entry: one token, optionally followed by an aircraft id.
- * Returns the kind (also in out->kind). */
-int nas_stars_parse(const char *text, nas_stars_entry *out);
+#define NAS_SX_TOKENS 16
+#define NAS_SX_TCPS 10
+
+/* Special purpose codes forced by hand (also NAS_SPC_HJ .. NAS_SPC_MI). */
+#define NAS_SPC_CA 0x20u
+#define NAS_SPC_LA 0x40u
+#define NAS_SPC_OD 0x80u
+#define NAS_SPC_ME 0x100u
+#define NAS_SPC_MF 0x200u
+#define NAS_SPC_LN 0x400u
+
+typedef struct {
+    int type;               /* NAS_SC_* */
+    const char *text;       /* upper case, delta as '`' */
+    int click_track, click_loc;   /* the first click: on a track, on the scope */
+    int click2_track, click2_loc; /* the second */
+    int allow4;             /* four-character scratchpads */
+    int (*is_list)(void *ctx, const char *id); /* an adapted list id */
+    void *ctx;
+} nas_sx_in;
+
+typedef struct {
+    int act;                /* NAS_SX_* */
+    int also_sp;            /* or scratchpad 1 (val), if the first reading names nothing */
+    char flid[16];          /* the flight named ("" the clicked one) */
+    char aid[16];
+    char id[40];            /* a handoff or point-out id as typed */
+    int ho_kind;            /* NAS_HO_* */
+    int subset;             /* NAS_HO_TCP, NAS_HO_STARS: -1 the display's own */
+    char sector[8];         /* NAS_HO_TCP, NAS_HO_STARS; NAS_HO_ARTCC: two digits */
+    char ho_letter;         /* NAS_HO_ARTCC, or a lone letter that may be one */
+    int ho_number;          /* NAS_HO_STARS */
+    char val[40], val2[8];  /* scratchpads, message text */
+    int has_sp1, has_sp2, has_text;
+    int alt, has_alt;       /* hundreds of feet */
+    int code, has_code;     /* octal */
+    char type[8], equip[2];
+    char dep[8], dest[8];
+    char rules;             /* abbreviated plan: 'V', 'P', 'E', 0 none */
+    unsigned spc;
+    int voice;              /* 'V' 'R' 'T' */
+    int leader;             /* 1..9 */
+    int all;
+    char tcps[NAS_SX_TCPS][8];
+    int ntcp;
+    char list[8];
+    int hold, reorder, line;
+} nas_sx;
+
+/* Parse a command: NULL, or the display error. */
+const char *nas_sx_parse(const nas_sx_in *in, nas_sx *out);
+int nas_sx_scratchpad_ok(const char *s, int allow4);
+int nas_sx_aid_ok(const char *s);
+/* A TCP as typed: subset (-1 none) and sector. */
+int nas_sx_tcp(const char *s, int *subset, char *sector, size_t cap);
+/* A special purpose code's flag by its id ("HJ"), 0 none. */
+unsigned nas_sx_spc(const char *s);
+int nas_vfr_type(const char *s, nas_sx *o);
 
 #endif

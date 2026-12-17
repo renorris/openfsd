@@ -66,6 +66,9 @@ typedef struct {
     const char *login_name;
     /* hub timing (0: defaults, 10 s pings and a 60 s timeout) */
     int hub_ping_ms, hub_timeout_ms;
+    /* STARS coordination timing (0: defaults: a release lasts 3 min, its
+     * warning comes 1 min before the end, a recall shows 10 s) */
+    int coord_ack_ms, coord_warn_ms, coord_recall_ms;
 } nas_config;
 
 void nas_config_defaults(nas_config *c);

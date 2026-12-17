@@ -161,7 +161,52 @@ static void *grow(void *p, size_t *cap, size_t n, size_t sz)
 
 typedef struct {
     size_t fac, pos, tcp, area, bank, vis, vmap, fixr, bay, xbay, ids, aptc, asr, hoid, nbrs;
+    size_t cfgp, slist, crecv, icc, rbc, rbcfix, sprule, sfix;
 } caps;
+
+/* Append one item to an array of the document. 0, or -1 (and the document
+ * fails) when there are too many. */
+static int push(rd *r, void **arr, size_t *cap, size_t *n, const void *item, size_t sz, const char *what)
+{
+    void *p = grow(*arr, cap, *n, sz);
+    if (p == NULL) {
+        fail(r, what, NULL);
+        return -1;
+    }
+    *arr = p;
+    memcpy((char *)p + *n * sz, item, sz);
+    (*n)++;
+    return 0;
+}
+
+/* An enumeration member written by name (or by number). */
+static int get_enum(rd *r, int obj, const char *key, const char *const *names, const int *values, int dflt)
+{
+    int i = json_get(r->t, obj, key), k;
+    char s[24];
+    if (i < 0 || r->t[i].kind == JSON_NULL)
+        return dflt;
+    if (r->t[i].kind == JSON_NUMBER) {
+        int64_t v;
+        if (json_int(&r->t[i], -1000000, 1000000, &v) != 0)
+            return dflt;
+        for (k = 0; names[k] != NULL; k++)
+            if (values[k] == (int)v)
+                return values[k];
+        return dflt;
+    }
+    if (json_string(&r->t[i], s, sizeof s) != 0)
+        return dflt;
+    for (k = 0; names[k] != NULL; k++)
+        if (strcmp(s, names[k]) == 0)
+            return values[k];
+    return dflt;
+}
+
+static const char *const FT_NAMES[] = {"Arrival", "Departure", "Overflight", "Any", NULL};
+static const int FT_VALUES[] = {NAS_FT_ARRIVAL, NAS_FT_DEPARTURE, NAS_FT_OVERFLIGHT, NAS_FT_ANY};
+static const char *const LDR_NAMES[] = {"SW", "S", "SE", "W", "Default", "E", "NW", "N", "NE", NULL};
+static const int LDR_VALUES[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
 
 /* A string array member appended to a->ids: its first index and count. */
 static void read_ids(rd *r, caps *c, int obj, const char *key, size_t *first, size_t *count)
@@ -340,6 +385,145 @@ static void read_strips(rd *r, caps *c, int cfg, int fac)
     }
 }
 
+/* The rest of a STARS adaptation 6d's commands use: general settings,
+ * configuration plans, terminal sectors, lists and their coordination
+ * channels, implied compound commands, route-based coordination, fixes'
+ * entry and exit abbreviations, scratchpad rules. */
+static void read_stars_more(rd *r, caps *c, int cfg, int fac)
+{
+    nas_artcc *a = r->a;
+    int n, k, e, ai;
+    a->fac[fac].allow4 = get_bool(r, cfg, "allow4CharacterScratchpad");
+    ai = json_get(r->t, cfg, "automaticConsolidation");
+    a->fac[fac].autoconsol = ai < 0 || r->t[ai].kind == JSON_NULL ? 1 : get_bool(r, cfg, "automaticConsolidation");
+    read_ids(r, c, cfg, "terminalSectors", &a->fac[fac].ts0, &a->fac[fac].nts);
+    e = arr_of(r, cfg, "configurationPlans", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_cfg_plan x;
+        memset(&x, 0, sizeof x);
+        x.fac = fac;
+        get_str(r, e, "id", x.id, sizeof x.id, "bad configuration plan id");
+        get_str(r, e, "name", x.name, sizeof x.name, "bad configuration plan name");
+        if (!r->bad && x.id[0])
+            (void)push(r, (void **)&a->cfgp, &c->cfgp, &a->ncfgp, &x, sizeof x, "too many configuration plans");
+    }
+    e = arr_of(r, cfg, "lists", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_slist x;
+        int ch = json_get(r->t, e, "coordinationChannel");
+        memset(&x, 0, sizeof x);
+        x.fac = fac;
+        get_str(r, e, "id", x.id, sizeof x.id, "bad list id");
+        get_str(r, e, "title", x.title, sizeof x.title, "bad list title");
+        x.entries = (int)get_int(r, e, "numberOfEntries", 5);
+        if (x.entries < 1 || x.entries > 100)
+            x.entries = 5;
+        x.persistent = get_bool(r, e, "persistentEntries");
+        if (ch >= 0 && r->t[ch].kind == JSON_OBJECT) {
+            int m, j, re;
+            x.channel = 1;
+            get_str(r, ch, "airportId", x.airport, sizeof x.airport, "bad coordination airport");
+            x.ftype = (char)get_enum(r, ch, "flightType", FT_NAMES, FT_VALUES, NAS_FT_ANY);
+            read_ids(r, c, ch, "sendingTcpIds", &x.send0, &x.nsend);
+            x.recv0 = a->ncrecv;
+            re = arr_of(r, ch, "receivers", &m);
+            for (j = 0; j < m && !r->bad; j++, re = next_el(r, re)) {
+                nas_coord_recv cr;
+                memset(&cr, 0, sizeof cr);
+                get_str(r, re, "receivingTcpId", cr.tcp, sizeof cr.tcp, "bad coordination receiver");
+                cr.auto_ack = get_bool(r, re, "autoAcknowledge");
+                if (!r->bad && cr.tcp[0])
+                    (void)push(r, (void **)&a->crecv, &c->crecv, &a->ncrecv, &cr, sizeof cr, "too many receivers");
+            }
+            x.nrecv = a->ncrecv - x.recv0;
+        }
+        if (!r->bad && x.id[0])
+            (void)push(r, (void **)&a->slist, &c->slist, &a->nslist, &x, sizeof x, "too many lists");
+    }
+    e = arr_of(r, cfg, "impliedCompoundCommands", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_icc x;
+        int si;
+        memset(&x, 0, sizeof x);
+        x.fac = fac;
+        get_str(r, e, "commandString", x.cmd, sizeof x.cmd, "bad implied compound command");
+        get_str(r, e, "configurationPlan", x.plan, sizeof x.plan, "bad implied compound command plan");
+        get_str(r, e, "entryFix", x.entry, sizeof x.entry, "bad implied compound command entry fix");
+        get_str(r, e, "exitFix", x.exit, sizeof x.exit, "bad implied compound command exit fix");
+        x.ftype = (char)get_enum(r, e, "flightType", FT_NAMES, FT_VALUES, NAS_FT_ANY);
+        si = json_get(r->t, e, "scratchPad1");
+        x.has_sp1 = si >= 0 && r->t[si].kind == JSON_STRING;
+        get_str(r, e, "scratchPad1", x.sp1, sizeof x.sp1, "bad implied compound command scratchpad");
+        si = json_get(r->t, e, "scratchPad2");
+        x.has_sp2 = si >= 0 && r->t[si].kind == JSON_STRING;
+        get_str(r, e, "scratchPad2", x.sp2, sizeof x.sp2, "bad implied compound command scratchpad");
+        x.local_leader = get_enum(r, e, "localLeader", LDR_NAMES, LDR_VALUES, 0);
+        x.global_leader = get_enum(r, e, "globalLeader", LDR_NAMES, LDR_VALUES, 0);
+        if (!r->bad && x.cmd[0])
+            (void)push(r, (void **)&a->icc, &c->icc, &a->nicc, &x, sizeof x, "too many implied compound commands");
+    }
+    e = arr_of(r, cfg, "routeBasedCoordinations", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        static const char *const TY[] = {"Dp", "Star", NULL};
+        static const int TV[] = {0, 1};
+        nas_rbc x;
+        int m, j, fe;
+        memset(&x, 0, sizeof x);
+        x.fac = fac;
+        x.star = get_enum(r, e, "type", TY, TV, 0);
+        get_str(r, e, "routeId", x.route, sizeof x.route, "bad route-based coordination route");
+        x.fix0 = a->nrbcfix;
+        fe = arr_of(r, e, "coordinationFixes", &m);
+        for (j = 0; j < m && !r->bad; j++, fe = next_el(r, fe)) {
+            nas_rbc_fix f;
+            memset(&f, 0, sizeof f);
+            get_str(r, fe, "adaptedCoordinationFix", f.fix, sizeof f.fix, "bad coordination fix");
+            get_str(r, fe, "coordinationFixRef", f.ref, sizeof f.ref, "bad coordination fix reference");
+            if (!r->bad && f.fix[0])
+                (void)push(r, (void **)&a->rbcfix, &c->rbcfix, &a->nrbcfix, &f, sizeof f, "too many coordination fixes");
+        }
+        x.nfix = a->nrbcfix - x.fix0;
+        if (!r->bad && x.route[0])
+            (void)push(r, (void **)&a->rbc, &c->rbc, &a->nrbc, &x, sizeof x, "too many route-based coordinations");
+    }
+    {
+        static const char *const KEYS[2] = {"primaryScratchpadRules", "secondaryScratchpadRules"};
+        int w;
+        for (w = 0; w < 2; w++) {
+            e = arr_of(r, cfg, KEYS[w], &n);
+            for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+                nas_sp_rule x;
+                int mi;
+                memset(&x, 0, sizeof x);
+                x.fac = fac;
+                x.secondary = w;
+                read_ids(r, c, e, "airportIds", &x.apt0, &x.napt);
+                get_str(r, e, "searchPattern", x.pattern, sizeof x.pattern, "bad scratchpad rule pattern");
+                get_str(r, e, "template", x.tmpl, sizeof x.tmpl, "bad scratchpad rule template");
+                mi = json_get(r->t, e, "minAltitude");
+                x.has_min = mi >= 0 && r->t[mi].kind == JSON_NUMBER;
+                x.min = (int)get_int(r, e, "minAltitude", 0);
+                mi = json_get(r->t, e, "maxAltitude");
+                x.has_max = mi >= 0 && r->t[mi].kind == JSON_NUMBER;
+                x.max = (int)get_int(r, e, "maxAltitude", 0);
+                if (!r->bad && x.tmpl[0])
+                    (void)push(r, (void **)&a->sprule, &c->sprule, &a->nsprule, &x, sizeof x, "too many scratchpad rules");
+            }
+        }
+    }
+    e = arr_of(r, cfg, "fixes", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_stars_fix x;
+        memset(&x, 0, sizeof x);
+        x.fac = fac;
+        get_str(r, e, "id", x.id, sizeof x.id, "bad STARS fix id");
+        get_str(r, e, "entryFixAbbreviation", x.entry, sizeof x.entry, "bad entry fix abbreviation");
+        get_str(r, e, "exitFixAbbreviation", x.exit, sizeof x.exit, "bad exit fix abbreviation");
+        if (!r->bad && x.id[0] && (x.entry[0] || x.exit[0]))
+            (void)push(r, (void **)&a->sfix, &c->sfix, &a->nsfix, &x, sizeof x, "too many STARS fixes");
+    }
+}
+
 static void read_stars(rd *r, caps *c, int cfg, int fac)
 {
     nas_artcc *a = r->a;
@@ -373,6 +557,7 @@ static void read_stars(rd *r, caps *c, int cfg, int fac)
         get_str(r, e, "id", t.id, sizeof t.id, "bad TCP id");
         get_str(r, e, "sectorId", t.sector, sizeof t.sector, "bad TCP sector");
         get_str(r, e, "parentTcpId", t.parent, sizeof t.parent, "bad TCP parent");
+        get_str(r, e, "terminalSector", t.terminal, sizeof t.terminal, "bad TCP terminal sector");
         t.subset = (int)get_int(r, e, "subset", 0);
         if (t.id[0] == '\0') {
             fail(r, "TCP without an id", NULL);
@@ -406,6 +591,7 @@ static void read_stars(rd *r, caps *c, int cfg, int fac)
         a->hoid = p;
         a->hoid[a->nhoid++] = h;
     }
+    read_stars_more(r, c, cfg, fac);
 }
 
 /* The ARTCC's ERAM adaptation beyond its banks. */
@@ -746,7 +932,41 @@ void nas_artcc_free(nas_artcc *a)
     free(a->asr);
     free(a->hoid);
     free(a->nbrs);
+    free(a->cfgp);
+    free(a->slist);
+    free(a->crecv);
+    free(a->icc);
+    free(a->rbc);
+    free(a->rbcfix);
+    free(a->sprule);
+    free(a->sfix);
     memset(a, 0, sizeof *a);
+}
+
+const nas_slist *nas_artcc_list(const nas_artcc *a, int fac, const char *id)
+{
+    size_t i;
+    for (i = 0; a != NULL && id != NULL && i < a->nslist; i++)
+        if (a->slist[i].fac == fac && strcmp(a->slist[i].id, id) == 0)
+            return &a->slist[i];
+    return NULL;
+}
+
+const char *nas_artcc_default_plan(const nas_artcc *a, int fac)
+{
+    size_t i;
+    for (i = 0; a != NULL && i < a->ncfgp; i++)
+        if (a->cfgp[i].fac == fac)
+            return a->cfgp[i].id;
+    return "";
+}
+
+int nas_route_pattern(const char *pattern, const char *element)
+{
+    for (; *pattern && *element; pattern++, element++)
+        if (!(*pattern == '#' ? (*element >= '0' && *element <= '9') : *pattern == *element))
+            return 0;
+    return *pattern == '\0' && *element == '\0';
 }
 
 int nas_artcc_facility(const nas_artcc *a, const char *id)

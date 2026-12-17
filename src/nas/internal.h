@@ -204,6 +204,10 @@ typedef struct {
     uint64_t next_scan;            /* endpoint clock, us */
     uint32_t consol_sig;           /* the consolidation the client was last given */
     int consol_sent;
+    uint32_t coord_sig;            /* the coordination lists the client was last given */
+    int coord_sent;
+    uint64_t next_coord;           /* endpoint clock, us: timed coordination states */
+    uint32_t unsup_seq;            /* unsupported blocks made here */
 } nas_stars_state;
 
 /* The ERAM display's engine-wide state. */
@@ -278,7 +282,9 @@ enum {
     NAS_FK_AUTOTRACK = 25,         /* a position's auto-track airports (ARTCC; key: the position) */
     NAS_FK_ERAM_SECTOR = 26,       /* an ERAM sector's configuration (ARTCC; key: the sector) */
     NAS_FK_ERAM_BLOCK = 27,        /* a sector's state on a data block (ARTCC; key: sector "/" callsign) */
-    NAS_FK_CID = 28                /* computer ids (ARTCC; key: "CID" and their first digit) */
+    NAS_FK_CID = 28,               /* computer ids (ARTCC; key: "CID" and their first digit) */
+    NAS_FK_STARS_UNSUP = 29,       /* an unsupported data block (STARS facility; key: its track id) */
+    NAS_FK_STARS_COORD = 30        /* a coordination list entry (STARS facility; key: list "/" aircraft id) */
 };
 
 /* A secondary position of this session. */
@@ -477,6 +483,14 @@ int nas_lookup(nas *e, nas_conn *c, slice inv, const char *method, const char *c
 int nas_code_request(nas *e, nas_conn *c, uint64_t target, slice inv, const char *method);
 /* A flight plan create or amend. */
 int nas_amend_plan(nas *e, const nas_fp_edit *ed, char *err, size_t cap);
+/* Change some fields of the plan for a callsign (in view, or kept by
+ * label); NULL fields keep theirs. With create, a callsign with no plan
+ * gets a new VFR one. 0, or -1. */
+typedef struct {
+    const char *alt, *aircraft, *rules, *dep, *dest;
+    int create;
+} nas_plan_fields;
+int nas_plan_patch(nas *e, const char *label, const nas_plan_fields *pp);
 /* Amend only the altitude of a target's plan (it must have one). */
 int nas_amend_altitude(nas *e, v2c_aircraft *a, const char *alt);
 
@@ -527,6 +541,8 @@ extern const nas_view_hooks nas_stars_view;
 /* Topics: everything after a subscription. */
 void nas_stars_push_tracks(nas *e, nas_conn *c, const nas_topic *t);
 void nas_stars_push_consolidation(nas *e, nas_conn *c, const nas_topic *t);
+void nas_stars_push_coordination(nas *e, nas_conn *c, const nas_topic *t);
+void nas_stars_push_configuration(nas *e, nas_conn *c, const nas_topic *t);
 /* Hub methods (r at the first argument; every invocation is completed). */
 void nas_stars_command(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 void nas_stars_shared_state(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
@@ -676,6 +692,10 @@ int nas_works(nas *e, const char *position);
 /* Is s this session, or a controller on the position of s that has
  * target (so its tracks are ours too)? */
 int nas_mine(nas *e, uint64_t s, uint64_t target);
+/* The session a handoff id typed on a STARS display names (0 none):
+ * radar_fac and subset are the display's STARS facility and subset; a
+ * point-out names only TCPs of that facility. */
+uint64_t nas_stars_handoff_target(nas *e, const char *radar_fac, int subset, const char *id, int pointout);
 /* The position of this session target is owned on. */
 const nas_pos *nas_own_pos_for(nas *e, uint64_t target);
 /* The secondary named by a display's facility and TCP or sector (NULL:
