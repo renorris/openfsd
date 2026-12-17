@@ -81,7 +81,7 @@ uint32_t nas_net_ms(nas *e) { return e->c ? v2c_network_ms(e->c, nas_now(e)) : 0
 
 /* ---- facility data ------------------------------------------------------------------ */
 
-static int read_file(const char *path, buf *out)
+int nas_read_file(const char *path, buf *out)
 {
     FILE *f = fopen(path, "rb");
     char tmp[65536];
@@ -136,11 +136,14 @@ static int load_data(nas *e, char *err, size_t cap)
                 break;
             nas_cat(path, sizeof path, e->data_dir, "/ARTCCs/", id, ".json", (const char *)NULL);
             buf_reset(&b);
-            if (read_file(path, &b) != 0) {
+            if (nas_read_file(path, &b) != 0) {
                 nas_cat(err, cap, "cannot read ", path, (const char *)NULL);
                 rc = -1;
             } else {
+                long long mt = 0;
                 rc = add_artcc(e, b.p, b.len, err, cap);
+                if (rc == 0 && fs_mtime(path, &mt) == 0)
+                    e->artcc[e->nartcc - 1u].doc_mtime = mt;
             }
         }
     }
@@ -163,7 +166,7 @@ static int load_navdata(nas *e, char *err, size_t cap)
     e->nav_serial = 1;
     if (e->data_dir != NULL) {
         nas_cat(path, sizeof path, e->data_dir, "/NavData.dat", (const char *)NULL);
-        if (read_file(path, &e->nav_bytes) == 0) {
+        if (nas_read_file(path, &e->nav_bytes) == 0) {
             if (fs_mtime(path, &mt) == 0 && mt > 1577836800LL)
                 e->nav_serial = mt - 1577836800LL;
         } else {
@@ -191,7 +194,7 @@ static int load_acdata(nas *e)
         char path[1024];
         nas_cat(path, sizeof path, e->data_dir, "/", FILES[i], (const char *)NULL);
         buf_reset(&b);
-        if (read_file(path, &b) != 0 || b.err)
+        if (nas_read_file(path, &b) != 0 || b.err)
             continue;
         if ((i == 0 ? nas_acdata_load_cwt(&e->ac, b.p, b.len) : nas_acdata_load_specs(&e->ac, b.p, b.len)) != 0)
             log_warn("nas: %s: not a list of aircraft types", path);
@@ -615,6 +618,46 @@ static void fixed_text(char *out, size_t cap, double v, int places)
     nas_cat(out, cap, iv < 0 ? "-" : "", ip, places > 0 ? "." : "", places > 0 ? fp : "", (const char *)NULL);
 }
 
+/* An ATIS station tells controllers its new letter (FSD NEWATIS and
+ * NEWINFO): to the client as a "***" message from the station, which it
+ * shows in its main tab as an ATIS update, for the airports of the
+ * session's ARTCC. */
+static void atis_notice(nas *e, const v2_query *q)
+{
+    const nas_artcc *a = cur_artcc(e);
+    const char *from = name_of(e, q->from);
+    const nas_airport *ap;
+    char apt[16], text[300];
+    size_t n = strlen(from), k, i, at = 0;
+    if (a == NULL || q->argc == 0 || n <= 5 || strcmp(from + n - 5, "_ATIS") != 0 || !nas_can_call(e->owner))
+        return;
+    for (k = 0; k < n && from[k] != '_' && k < sizeof apt - 1u; k++)
+        apt[k] = from[k];
+    apt[k] = '\0';
+    ap = nas_navdata_airport(&e->nav, apt);
+    if (nas_artcc_facility(a, apt) < 0 && (ap == NULL || strcmp(ap->artcc, a->id) != 0))
+        return;
+    memcpy(text, "***", 4);
+    at = 3;
+    for (i = 0; i < q->argc; i++) {
+        slice v = q->argv[i];
+        while (v.n > 0 && v.p[0] == ' ')
+            v = slice_drop(v, 1);
+        while (v.n > 0 && v.p[v.n - 1u] == ' ')
+            v.n--;
+        if (v.n == 0 || at + 1u + v.n >= sizeof text)
+            continue;
+        text[at++] = ' ';
+        memcpy(text + at, v.p, v.n);
+        at += v.n;
+    }
+    text[at] = '\0';
+    if (at == 3)
+        return;
+    nas_put_text_message(nas_call(e->owner, "ReceivePrivateMessage", 1), from, text);
+    nas_call_send(e->owner);
+}
+
 /* Queries aimed at this controller: answered from the session (the client
  * has no other way to answer them). */
 static void on_query(nas *e, const v2_query *q)
@@ -623,6 +666,10 @@ static void on_query(nas *e, const v2_query *q)
     char tmp[16];
     if (q->from == 0 || e->state != NAS_S_ONLINE)
         return;
+    if (q->kind == V2_Q_NEWATIS || q->kind == V2_Q_NEWINFO) {
+        atis_notice(e, q);
+        return;
+    }
     if (q->kind == V2_Q_ATIS) {
         const char *s = e->info;
         unsigned lines = 0;

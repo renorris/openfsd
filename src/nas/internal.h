@@ -48,6 +48,7 @@
 #include "nas/stars.h"
 #include "nas/strips.h"
 #include "nas/tower.h"
+#include "nas/surface.h"
 #include "net/udp.h"
 
 #define NAS_MAX_TOKENS 4
@@ -150,6 +151,8 @@ typedef struct {
     nas_point hist[NAS_ASDEX_HIST];
     uint8_t have_last;
     nas_point last;
+    uint8_t was_air;               /* seen airborne: */
+    uint32_t air_ms;               /*   when last (network ms) */
 } nas_tower_ac;
 
 /* What the shared state module keeps per target. */
@@ -273,33 +276,58 @@ typedef struct {
     int32_t field_cm;              /* the field's elevation, from aircraft on the ground */
 } nas_tower_slot;
 
-#define NAS_ASDEX_COASTS 32
+#define NAS_FREC_FAC_MAX 32         /* shared facility records (frec.c) */
+#define NAS_FREC_KEY_MAX 64
+#define NAS_FREC_MAX 4096
 
-/* A track whose target went away: coasting until a timeout. */
+/* A surface track the client has whose target went away: it waits a
+ * little for the facility leader's coast record before it is deleted. */
+#define NAS_TWR_LOST 32
 typedef struct {
-    uint64_t session;              /* 0 unused */
-    int slot, sys;                 /* sys: 0 ASDE-X, 1 SAID */
+    char id[17];                   /* "" unused */
+    int slot, sys;
     uint64_t until;                /* endpoint clock */
-    int64_t until_s;
-    char id[17], aircraft_id[LNK_NAME_MAX + 1];
-    char callsign[LNK_NAME_MAX + 1], cat[2], type[5], fix[4], sp1[8], sp2[8], coast_id[4];
-    int voice, has_beacon, beacon, has_alt, has_fp;
-    double lat, lon, hdg, alt_ft;
-} nas_asdex_coast;
+} nas_tower_lost;
+
+/* A facility's surface geometry (safety logic), loaded when first needed. */
+#define NAS_TWR_GEO 8
+typedef struct {
+    char fac[NAS_ID_MAX + 1];      /* "" unused */
+    int tried;
+    nas_sl_airport *ap;            /* NULL: none (no runways known) */
+} nas_tower_geoent;
+
+/* What the facility leader remembers between passes (towerauto.c). */
+typedef struct {
+    char fac[NAS_ID_MAX + 1];
+    int sys;
+    uint64_t session;
+    char id[17];                   /* the track id */
+    uint8_t seen;                  /* in this pass */
+    uint8_t departed;              /* climbed out of coverage */
+    nas_sl_coast snap;             /* the data block as last seen */
+} nas_tower_tracked;
+
+typedef struct {
+    char fac[NAS_ID_MAX + 1];
+    char key[NAS_FREC_KEY_MAX + 1];
+    int clear;                     /* passes without it */
+} nas_tower_alert_count;
 
 /* The tower displays' engine-wide state. */
 typedef struct {
     nas_tower_slot slot[NAS_TWR_SLOTS];
     uint64_t next_sweep;           /* endpoint clock, us */
-    nas_asdex_coast coast[NAS_ASDEX_COASTS];
-    unsigned next_coast;
+    nas_tower_lost lost[NAS_TWR_LOST];
+    nas_tower_geoent geo[NAS_TWR_GEO];
+    nas_tower_tracked *trk;        /* the leader's */
+    size_t ntrk, captrk;
+    nas_tower_alert_count *ac;
+    size_t nac, capac;
 } nas_tower_state;
 
 /* Shared facility records (frec.c): a copy of each record of the
  * facilities subscribed to, as the server orders them. */
-#define NAS_FREC_FAC_MAX 32
-#define NAS_FREC_KEY_MAX 64
-#define NAS_FREC_MAX 4096
 typedef struct {
     char fac[NAS_FREC_FAC_MAX + 1];
     uint8_t kind;                  /* NAS_FK_* */
@@ -320,9 +348,13 @@ enum {
     NAS_FK_SAID_ANNOT = 5,         /* the same for Saab SAID */
     NAS_FK_SAID_TEMP = 6,
     NAS_FK_SAID_SET = 7,
+    NAS_FK_ASDEX_HOLD = 8,         /* the active hold bars (key: ""; the leader's) */
+    NAS_FK_ASDEX_ALERT = 9,        /* a safety logic alert (key: its id; the leader's) */
     NAS_FK_STRIP = 10,             /* a flight strip item (key: its id) */
+    NAS_FK_ASDEX_COAST = 11,       /* a coasted or dropped track (key: its track id; the leader's) */
     NAS_FK_CLEARANCE = 12,         /* a departure clearance and TDLS dump (ARTCC; key: the target) */
     NAS_FK_HOLD = 13,              /* hold annotations (ARTCC; key: the target) */
+    NAS_FK_SAID_COAST = 14,        /* the same for Saab SAID */
     NAS_FK_POSITION = 20,          /* a session's open positions (ARTCC; key: the session) */
     NAS_FK_NAS_TRACK = 22,         /* a target's shared NAS data (ARTCC; key: its callsign) */
     NAS_FK_STARS_TCP = 23,         /* a TCP's state on a track (STARS facility; key: TCP "/" track) */
@@ -491,6 +523,8 @@ typedef struct {
 
 /* ---- engine.c ------------------------------------------------------------------- */
 
+/* A whole file appended to out (the engine's size limit): 0, or -1. */
+int nas_read_file(const char *path, buf *out);
 long long nas_wall_ms(nas *e);
 long long nas_unix_s(nas *e);
 uint64_t nas_now(nas *e);
@@ -668,6 +702,43 @@ void nas_tower_reset(nas *e);
 void nas_tower_free(nas *e);
 /* A shared record changed (del: it is gone; r stays valid for the call). */
 void nas_tower_frec(nas *e, const nas_frec *r, int del);
+
+#define NAS_ASDEX_COAST_MS 45000u      /* coasted and dropped tracks stay this long */
+#define NAS_ASDEX_SUSPEND_MS 3600000u  /* suspended tracks */
+#define NAS_ASDEX_INHIBIT_MS 180000u   /* a position's arrival alerts stay inhibited */
+uint32_t nas_tower_coast_ms(const nas *e);
+uint32_t nas_tower_suspend_ms(const nas *e);
+uint32_t nas_tower_inhibit_ms(const nas *e);
+/* The slot of a facility with tower state (add: take a free one); -1. */
+int nas_tower_slot_of(nas *e, const char *fac, int add);
+/* A facility's surface geometry (loaded once; NULL: none). */
+const nas_sl_airport *nas_tower_geometry(nas *e, const char *fac);
+/* The facilities whose ASDE-X or SAID the client shows (its POSITION
+ * record says so: their leaders are picked among those engines too). */
+size_t nas_tower_shows(nas *e, char out[][NAS_ID_MAX + 1], size_t max);
+/* What the leader needs of a target in view at slot: its track as a coast
+ * record would keep it (1: it has one, dropped set when its destination is
+ * the facility's airport; 0: none). silent: no track, and none to coast
+ * (it climbed out of the coverage, or is still seen without a track). */
+int nas_tower_snap(nas *e, v2c_aircraft *a, int sys, int slot, nas_sl_coast *out, int *silent);
+/* A target as the safety logic sees it at an ASDE-X slot (label: line 2
+ * of an alert); 0, or -1 (not in coverage). */
+int nas_tower_sl_target(nas *e, v2c_aircraft *a, int slot, nas_sl_target *t, char label[16]);
+/* The facility's safety logic rules (positions, configuration). */
+void nas_tower_rules(nas *e, const char *fac, const nas_sl_state *st, nas_sl_rules *out);
+/* Read a facility's ASDEX_SAFETY record (initial state when none). */
+void nas_tower_state_of(nas *e, const char *fac, nas_sl_state *out);
+
+/* ---- towerauto.c --------------------------------------------------------------------- */
+
+/* The leader of a facility's surface automation: the lowest live
+ * controlling session whose POSITION record works it or shows its surface
+ * displays (the same at every engine). */
+uint64_t nas_tower_leader(nas *e, const char *fac);
+/* The leader's pass (each sweep): coasted, dropped and suspended tracks,
+ * arrival alert inhibits, alerts, hold bars. */
+void nas_tower_auto(nas *e);
+void nas_tower_auto_free(nas *e);
 
 /* ---- strips.c ----------------------------------------------------------------------- */
 

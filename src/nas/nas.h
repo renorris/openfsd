@@ -54,7 +54,11 @@ typedef struct {
     const char *listen;
     /* Facility data: a directory holding ARTCCs/<id>.json (the ids in
      * `artccs`, comma-separated), VideoMaps/<id>/<map>.geojson,
-     * Aliases/<id>.txt, NavData.dat, AircraftSpecs.json and AircraftCwt.json.
+     * Aliases/<id>.txt, NavData.dat, AircraftSpecs.json and AircraftCwt.json;
+     * optionally SafetyLogic/<artcc>/<facility>.geojson (an ATCT's runways,
+     * alert taxiways and hold bars; else runways from NavData.dat) and
+     * TowerCabImages/<artcc>/<airport>-{High,Low}Res.jpg (with EXIF GPS
+     * corners). A newer file reaches clients that have an older copy.
      * NULL: the built-in demo set (nas/demo.h). */
     const char *data_dir;
     const char *artccs;
@@ -77,6 +81,10 @@ typedef struct {
      * route lines go 30 s after the last one was added, conflict alert
      * runs every 5 s) */
     int eram_coast_ms, eram_route_ms, eram_ca_ms;
+    /* ASDE-X and SAID timing (0: defaults: coasted and dropped tracks stay
+     * 45 s, suspended ones 1 h; a position's arrival alerts stay inhibited
+     * 3 min) */
+    int asdex_coast_ms, asdex_suspend_ms, asdex_inhibit_ms;
 } nas_config;
 
 void nas_config_defaults(nas_config *c);

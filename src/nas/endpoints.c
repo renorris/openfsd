@@ -14,6 +14,8 @@
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
 #include "nas/demo.h"
+#include "nas/files.h"
+#include "net/fs.h"
 
 #define TOKEN_LIFE_MS (30LL * 60 * 1000)
 #define NEG_LIFE_MS (60LL * 1000)
@@ -57,6 +59,20 @@ static void put_url(const nas *e, buf *b, const char *key, const char *path, int
 /* The configuration document: every other URL points back here. NavData's
  * serial follows its file (a newer file is fetched again); the others are
  * 1 (fetched once, on the client's first start). */
+/* A data file's time as a serial (seconds since 2020), for documents read
+ * from the data directory each time; 1 for the built-in ones. */
+static long long file_serial(const nas *e, const char *file)
+{
+    char path[1024];
+    long long mt = 0;
+    if (e->data_dir == NULL || e->ac_builtin)
+        return 1;
+    nas_cat(path, sizeof path, e->data_dir, "/", file, (const char *)NULL);
+    if (fs_mtime(path, &mt) != 0 || mt <= 1577836800LL)
+        return 1;
+    return mt - 1577836800LL;
+}
+
 static void configuration(nas *e, http_req *r)
 {
     buf b, hub;
@@ -71,9 +87,11 @@ static void configuration(nas *e, http_req *r)
     put_url(e, &b, "aliasesBaseUrl", "/aliases", 1);
     put_url(e, &b, "videoMapBaseUrl", "/videomaps", 1);
     put_url(e, &b, "towerCabImagesBaseUrl", "/towercab", 1);
-    buf_puts(&b, ",\"aircraftSpecsSerial\":1");
+    buf_puts(&b, ",\"aircraftSpecsSerial\":");
+    buf_put_u64(&b, (uint64_t)file_serial(e, "AircraftSpecs.json"));
     put_url(e, &b, "aircraftSpecsUrl", "/AircraftSpecs.json", 1);
-    buf_puts(&b, ",\"aircraftCwtSerial\":1");
+    buf_puts(&b, ",\"aircraftCwtSerial\":");
+    buf_put_u64(&b, (uint64_t)file_serial(e, "AircraftCwt.json"));
     put_url(e, &b, "aircraftCwtUrl", "/AircraftCwt.json", 1);
     buf_puts(&b, ",\"navDataSerial\":");
     buf_put_u64(&b, (uint64_t)e->nav_serial);
@@ -105,11 +123,14 @@ static void status_doc(nas *e, http_req *r)
     buf_free(&b);
 }
 
+static void served_doc(const nas *e, const nas_artcc *a, buf *out, char updated[41]);
+
 static void summaries(nas *e, http_req *r)
 {
-    buf b;
+    buf b, d;
     size_t i;
     buf_init(&b, 1u << 20);
+    buf_init(&d, 64u << 20);
     buf_putc(&b, '[');
     for (i = 0; i < e->nartcc; i++) {
         const nas_artcc *a = &e->artcc[i];
@@ -122,14 +143,21 @@ static void summaries(nas *e, http_req *r)
         buf_puts(&b, ",\"name\":");
         json_put_string(&b, a->name);
         /* The client updates its copy when this is newer than the
-         * document's own: the same value, so only a new document does. */
-        buf_puts(&b, ",\"lastUpdatedAt\":");
-        json_put_string(&b, a->updated[0] ? a->updated : "2026-01-01T00:00:00Z");
+         * document's own: the same value as the document it gets, so
+         * only a new document (or a newer file it names) does. */
+        {
+            char upd[41];
+            buf_reset(&d);
+            served_doc(e, a, &d, upd);
+            buf_puts(&b, ",\"lastUpdatedAt\":");
+            json_put_string(&b, upd);
+        }
         buf_puts(&b, ",\"eramDataLastUpdatedAt\":null}");
     }
     buf_putc(&b, ']');
     respond_json(r, 200, &b);
     buf_free(&b);
+    buf_free(&d);
 }
 
 /* Path segments: ids are letters, digits, '-', '_' and '.' (not leading). */
@@ -181,15 +209,128 @@ static int data_file(const nas *e, const char *rel, buf *out)
     return out->err ? -1 : 0;
 }
 
+static long long rel_mtime(const nas *e, const char *rel)
+{
+    char path[1024];
+    long long mt = 0;
+    if (e->data_dir == NULL)
+        return 0;
+    nas_cat(path, sizeof path, e->data_dir, "/", rel, (const char *)NULL);
+    return fs_mtime(path, &mt) == 0 && mt > 0 ? mt : 0;
+}
+
+/* The ARTCC document as clients get it: its dates raised to the files it
+ * names (files.h), so a changed document, aliases file or video map
+ * reaches clients that have the old one. updated: its lastUpdatedAt. */
+static void served_doc(const nas *e, const nas_artcc *a, buf *out, char updated[41])
+{
+    nas_doc_times t;
+    const char **ids = NULL;
+    long long *ts = NULL, upd = 0;
+    char rel[256];
+    size_t i, k = 0;
+    memset(&t, 0, sizeof t);
+    nas_cat(updated, 41, a->updated[0] ? a->updated : "2026-01-01T00:00:00Z", (const char *)NULL);
+    if (e->data_dir == NULL) {
+        buf_put(out, a->doc, a->doc_len);
+        return;
+    }
+    t.doc_s = a->doc_mtime;
+    nas_cat(rel, sizeof rel, "Aliases/", a->id, ".txt", (const char *)NULL);
+    t.aliases_s = rel_mtime(e, rel);
+    if (a->nvmap > 0) {
+        ids = calloc(a->nvmap, sizeof *ids);
+        ts = calloc(a->nvmap, sizeof *ts);
+    }
+    for (i = 0; ids != NULL && ts != NULL && i < a->nvmap; i++) {
+        nas_cat(rel, sizeof rel, "VideoMaps/", a->id, "/", a->vmap[i], ".geojson", (const char *)NULL);
+        if ((ts[k] = rel_mtime(e, rel)) > 0)
+            ids[k++] = a->vmap[i];
+    }
+    t.maps = ids;
+    t.maps_s = ts;
+    t.nmaps = k;
+    if (nas_doc_stamp(a->doc, a->doc_len, &t, out, &upd) == 0) {
+        long long own = 0;
+        if (nas_iso_parse(a->updated, strlen(a->updated), &own) != 0 || upd > own) {
+            char iso[21];
+            nas_iso_put(upd, iso);
+            nas_cat(updated, 41, iso, (const char *)NULL);
+        }
+    }
+    free(ids);
+    free(ts);
+}
+
 static void serve_artcc(nas *e, http_req *r, slice rest)
 {
-    char id[NAS_ID_MAX + 1];
+    char id[NAS_ID_MAX + 1], upd[41];
     const nas_artcc *a;
+    buf b;
     if (safe_id(rest, id, sizeof id) != 0 || (a = artcc_by_id(e, id)) == NULL) {
         not_found(r);
         return;
     }
-    http_respond(r, 200, "application/json; charset=utf-8", NULL, a->doc, a->doc_len);
+    buf_init(&b, 64u << 20);
+    served_doc(e, a, &b, upd);
+    http_respond_buf(r, 200, "application/json; charset=utf-8", NULL, &b);
+    buf_free(&b);
+}
+
+/* Tower cab images: TowerCabImages/<artcc>/<airport>-HighRes.jpg and
+ * -LowRes.jpg of the data directory. The client places one by the corners
+ * in its EXIF GPS tags, so an image without them is not served (it would
+ * fail to load); 404 is "no image". A HEAD (or GET) with If-Modified-Since
+ * gets 304 unless the file is newer: the client re-downloads on 200. */
+static void serve_cab(nas *e, http_req *r, slice rest)
+{
+    const char *slash = memchr(rest.p, '/', rest.n);
+    char artcc[NAS_ID_MAX + 1], file[NAS_ID_MAX + 16], rel[256], path[1024], when[30], hdr[64];
+    nas_geo bl, tr;
+    long long mt = 0, since = 0;
+    slice ims;
+    size_t fl;
+    buf b;
+    if (slash == NULL || e->data_dir == NULL ||
+        safe_id(slice_make(rest.p, (size_t)(slash - rest.p)), artcc, sizeof artcc) != 0 ||
+        safe_id(slice_drop(rest, (size_t)(slash - rest.p) + 1u), file, sizeof file) != 0 ||
+        artcc_by_id(e, artcc) == NULL) {
+        not_found(r);
+        return;
+    }
+    fl = strlen(file);
+    if (!((fl > 12 && strcmp(file + fl - 12, "-HighRes.jpg") == 0) ||
+          (fl > 11 && strcmp(file + fl - 11, "-LowRes.jpg") == 0))) {
+        not_found(r);
+        return;
+    }
+    nas_cat(rel, sizeof rel, "TowerCabImages/", artcc, "/", file, (const char *)NULL);
+    nas_cat(path, sizeof path, e->data_dir, "/", rel, (const char *)NULL);
+    if (fs_mtime(path, &mt) != 0) {
+        not_found(r);
+        return;
+    }
+    nas_http_date_put(mt, when);
+    nas_cat(hdr, sizeof hdr, "Last-Modified: ", when, "\r\n", (const char *)NULL);
+    ims = http_header(r, "If-Modified-Since");
+    if (ims.n > 0 && nas_http_date_parse(ims.p, ims.n, &since) == 0 && mt <= since) {
+        http_respond(r, 304, NULL, hdr, NULL, 0);
+        return;
+    }
+    buf_init(&b, 64u << 20);
+    if (data_file(e, rel, &b) != 0) {
+        buf_free(&b);
+        not_found(r);
+        return;
+    }
+    if (nas_cab_corners((const uint8_t *)b.p, b.len, &bl, &tr) != 0) {
+        log_warn("nas: %s: no EXIF GPS corners (GPSLatitude/Longitude, GPSDestLatitude/Longitude): not served", path);
+        buf_free(&b);
+        not_found(r);
+        return;
+    }
+    http_respond_buf(r, 200, "image/jpeg", hdr, &b);
+    buf_free(&b);
 }
 
 static void serve_video_map(nas *e, http_req *r, slice rest)
@@ -561,6 +702,8 @@ void nas_http_handler(void *ctx, http_req *r)
         serve_video_map(e, r, slice_drop(p, 11));
     else if (get && slice_has_prefix(p, "/aliases/"))
         serve_aliases(e, r, slice_drop(p, 9));
+    else if (get && slice_has_prefix(p, "/towercab/"))
+        serve_cab(e, r, slice_drop(p, 10));
     else if (get && slice_eq_cstr(p, "/NavData.dat"))
         serve_data(e, r, "NavData.dat");
     else if (get && slice_eq_cstr(p, "/AircraftSpecs.json"))
@@ -574,5 +717,5 @@ void nas_http_handler(void *ctx, http_req *r)
     else if (get && slice_eq_cstr(p, "/hubs/client"))
         upgrade(e, r);
     else
-        not_found(r); /* tower cab images among them: none */
+        not_found(r);
 }

@@ -171,6 +171,7 @@ static void *grow(void *p, size_t *cap, size_t n, size_t sz)
 typedef struct {
     size_t fac, pos, tcp, area, bank, vis, vmap, fixr, bay, xbay, ids, aptc, asr, hoid, nbrs;
     size_t cfgp, slist, crecv, icc, rbc, rbcfix, sprule, sfix, atpa, atpasp, atpatcp;
+    size_t rcfg, lahso, slpos;
 } caps;
 
 /* Append one item to an array of the document. 0, or -1 (and the document
@@ -343,6 +344,59 @@ static void add_fix_rules(rd *r, caps *c, int cfg, int fac, int said)
         a->fixr = p;
         a->fixr[a->nfixr++] = f;
     }
+}
+
+/* The ASDE-X safety logic adaptation: runway configurations (with their
+ * land and hold short pairs) and positions. */
+static void read_safety(rd *r, caps *c, int cfg, nas_fac *f, int fac)
+{
+    nas_artcc *a = r->a;
+    int n, k, e = arr_of(r, cfg, "runwayConfigurations", &n);
+    f->rcfg0 = a->nrcfg;
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_rwy_cfg rc;
+        int m, j, h;
+        memset(&rc, 0, sizeof rc);
+        rc.fac = fac;
+        get_str(r, e, "id", rc.id, sizeof rc.id, "bad runway configuration id");
+        get_str(r, e, "name", rc.name, sizeof rc.name, "bad runway configuration name");
+        if (r->bad || rc.id[0] == '\0')
+            continue;
+        read_ids(r, c, e, "arrivalRunwayIds", &rc.arr0, &rc.narr);
+        read_ids(r, c, e, "departureRunwayIds", &rc.dep0, &rc.ndep);
+        rc.lahso0 = a->nlahso;
+        h = arr_of(r, e, "holdShortRunwayPairs", &m);
+        for (j = 0; j < m && !r->bad; j++, h = next_el(r, h)) {
+            nas_lahso l;
+            memset(&l, 0, sizeof l);
+            get_str(r, h, "arrivalRunwayId", l.arr, sizeof l.arr, "bad hold short pair");
+            get_str(r, h, "holdShortId", l.hold, sizeof l.hold, "bad hold short pair");
+            if (r->bad || l.arr[0] == '\0' || l.hold[0] == '\0')
+                continue;
+            if (push(r, (void **)&a->lahso, &c->lahso, &a->nlahso, &l, sizeof l, "too many hold short pairs") != 0)
+                return;
+        }
+        rc.nlahso = a->nlahso - rc.lahso0;
+        if (push(r, (void **)&a->rcfg, &c->rcfg, &a->nrcfg, &rc, sizeof rc, "too many runway configurations") != 0)
+            return;
+    }
+    f->nrcfg = a->nrcfg - f->rcfg0;
+    f->slpos0 = a->nslpos;
+    e = arr_of(r, cfg, "positions", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_sl_pos sp;
+        memset(&sp, 0, sizeof sp);
+        sp.fac = fac;
+        get_str(r, e, "id", sp.id, sizeof sp.id, "bad safety logic position id");
+        get_str(r, e, "name", sp.name, sizeof sp.name, "bad safety logic position name");
+        if (r->bad || sp.id[0] == '\0')
+            continue;
+        read_ids(r, c, e, "runwayIds", &sp.rw0, &sp.nrw);
+        if (push(r, (void **)&a->slpos, &c->slpos, &a->nslpos, &sp, sizeof sp, "too many safety logic positions") != 0)
+            return;
+    }
+    f->nslpos = a->nslpos - f->slpos0;
+    get_str(r, cfg, "defaultPositionId", f->asdex_default_pos, sizeof f->asdex_default_pos, "bad defaultPositionId");
 }
 
 static void read_strips(rd *r, caps *c, int cfg, int fac)
@@ -854,6 +908,7 @@ static void read_facility(rd *r, caps *c, int obj, int parent, int depth)
                 f.asdex_ceiling_ft = 1500;
             f.asdex_dest_fix = ui < 0 || r->t[ui].kind == JSON_NULL ? 1 : get_bool(r, ac, "useDestinationIdAsFix");
             add_fix_rules(r, c, ac, (int)a->nfac, 0);
+            read_safety(r, c, ac, &f, (int)a->nfac);
         }
         {
             int sc = json_get(r->t, obj, "saidConfiguration"), sb;
@@ -1025,7 +1080,28 @@ void nas_artcc_free(nas_artcc *a)
     free(a->atpa);
     free(a->atpasp);
     free(a->atpatcp);
+    free(a->rcfg);
+    free(a->lahso);
+    free(a->slpos);
     memset(a, 0, sizeof *a);
+}
+
+const nas_rwy_cfg *nas_artcc_rwy_cfg(const nas_artcc *a, int fac, const char *id)
+{
+    size_t i;
+    for (i = 0; a != NULL && id != NULL && i < a->nrcfg; i++)
+        if (a->rcfg[i].fac == fac && strcmp(a->rcfg[i].id, id) == 0)
+            return &a->rcfg[i];
+    return NULL;
+}
+
+const nas_sl_pos *nas_artcc_sl_pos(const nas_artcc *a, int fac, const char *id)
+{
+    size_t i;
+    for (i = 0; a != NULL && id != NULL && i < a->nslpos; i++)
+        if (a->slpos[i].fac == fac && strcmp(a->slpos[i].id, id) == 0)
+            return &a->slpos[i];
+    return NULL;
 }
 
 const nas_slist *nas_artcc_list(const nas_artcc *a, int fac, const char *id)

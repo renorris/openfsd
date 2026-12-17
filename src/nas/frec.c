@@ -283,6 +283,11 @@ static void wanted(nas *e, fset *s)
     for (i = 0; i < NAS_SEC_MAX; i++)
         if (e->sec[i].pos != NULL && e->sec[i].pos->has_stars)
             add_stars(s, a, e->sec[i].pos->fac);
+    /* the surface facilities of secondary positions (their safety logic) */
+    for (i = 0; i < NAS_SEC_MAX; i++)
+        if (e->sec[i].pos != NULL && e->sec[i].pos->fac >= 0 && (size_t)e->sec[i].pos->fac < a->nfac &&
+            (a->fac[e->sec[i].pos->fac].has_asdex || a->fac[e->sec[i].pos->fac].has_said))
+            fset_add(s, a->fac[e->sec[i].pos->fac].id);
     for (i = 0; c != NULL && i < c->nsubs; i++) {
         if (stars_category(c->subs[i].category))
             add_stars(s, a, nas_artcc_facility(a, c->subs[i].facility));

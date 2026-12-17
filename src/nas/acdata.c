@@ -131,11 +131,37 @@ static int load(nas_acdata *d, const char *json, size_t n, int cwt)
                 x->cwt = (char)upper_letter(v, "ABCDEFGHI");
             if (str_of(t, e, "weightCode", v, sizeof v) == 0 && upper_letter(v, "JHLS"))
                 x->weight = (char)upper_letter(v, "JHLS");
-        } else if (str_of(t, e, "WTC", v, sizeof v) == 0 && upper_letter(v, "JHML")) {
-            x->wtc = (char)upper_letter(v, "JHML");
+        } else {
+            if (str_of(t, e, "WTC", v, sizeof v) == 0 && upper_letter(v, "JHML"))
+                x->wtc = (char)upper_letter(v, "JHML");
+            if (str_of(t, e, "EngineType", v, sizeof v) == 0)
+                x->engine = nas_engine_type(v);
         }
     }
     free(t);
+    return 0;
+}
+
+static int ieq(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        char x = *a >= 'a' && *a <= 'z' ? (char)(*a - 32) : *a;
+        char y = *b >= 'a' && *b <= 'z' ? (char)(*b - 32) : *b;
+        if (x != y)
+            return 0;
+    }
+    return *a == *b;
+}
+
+char nas_engine_type(const char *s)
+{
+    static const char *const NAMES[] = {"Piston", "Turboprop/Turboshaft", "Turboprop", "Turboshaft",
+                                        "Jet",    "Electric",             "Rocket"};
+    static const char CODES[] = "PTTTJER";
+    size_t i;
+    for (i = 0; s != NULL && i < sizeof NAMES / sizeof NAMES[0]; i++)
+        if (ieq(s, NAMES[i]))
+            return CODES[i];
     return 0;
 }
 
@@ -220,6 +246,7 @@ int nas_acdata_builtin(nas_acdata *d)
         x->cwt = BUILTIN[i].cwt;
         x->weight = BUILTIN[i].weight;
         x->wtc = BUILTIN[i].wtc;
+        x->engine = nas_engine_type(BUILTIN[i].engine_type);
     }
     return 0;
 }

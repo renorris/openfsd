@@ -392,6 +392,7 @@ typedef struct {
     uint64_t handoff_from;
     int atc_ops[V2_ATC_OP_COUNT];     /* ATC_DATA by op */
     char atc_arg[64];
+    char sp_arg[64]; /* the last SCRATCHPAD's */
     uint64_t atc_to;                  /* the destination session (0: not to one) */
     int pointouts;
     uint64_t trk_owner;
@@ -539,6 +540,8 @@ static void raw_event(void *ud, v2c *c, const v2c_event *ev)
             if (n)
                 memcpy(r->atc_arg, d->argv[0].p, n);
             r->atc_arg[n] = '\0';
+            if (d->op == V2_ATC_SCRATCHPAD)
+                memcpy(r->sp_arg, r->atc_arg, n + 1u);
         } else if (ev->msg->type == V2_MSG_REPLY && ev->msg->u.query.argc > 0) {
             slice a0 = ev->msg->u.query.argv[0];
             size_t n = a0.n < sizeof r->reply0 - 1u ? a0.n : sizeof r->reply0 - 1u;
@@ -3318,9 +3321,13 @@ static void test_tower_records(void)
     T_EQ_STR(fix, "SUR");
     nas_asdex_fix(art, fi, 1, "SUROX UL975 LAPEN", "LEMD", 1, fix);
     T_EQ_STR(fix, "SUR");
-    nas_asdex_fix(art, fi, 1, "DCT LAPEN", "LEMD", 1, fix);
-    T_EQ_STR(fix, "EMD");
-    nas_asdex_fix(art, di, 0, "SUROX", "LEMD", 0, fix);
+    nas_asdex_fix(art, fi, 1, "DCT LAPEN", "", 1, fix);
+    T_EQ_STR(fix, ""); /* no FAA id: no fallback */
+    nas_asdex_fix(art, fi, 1, "DCT LAPEN", "BOS", 1, fix);
+    T_EQ_STR(fix, "BOS");
+    nas_asdex_fix(art, fi, 1, "SUROXA UL975", "BOS", 0, fix);
+    T_EQ_STR(fix, ""); /* the rule's pattern is a whole route element */
+    nas_asdex_fix(art, di, 0, "SUROX", "BOS", 0, fix);
     T_EQ_STR(fix, "");
 
     T_CASE("nas tower: ASDE-X and SAID records");
@@ -3794,6 +3801,7 @@ static void test_tower(void)
     char token[64], tid[24], sid[48], bid[48], key[17];
     int pilot, arr, gnd, offset = -1;
     uint64_t pilot_s, me_s;
+    uint16_t code = 0;
     atview v;
     stflags fl;
     memset(&c, 0, sizeof c);
@@ -3848,6 +3856,19 @@ static void test_tower(void)
     mp_array(&a, 1);
     mp_int(&a, 118600000);
     T_EQ_INT(nc_invoke(&c, "SetFrequencies", &a, 2, 2000), 2);
+    /* a code assigned by another controller, squawked: the track is the plan's */
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_ATC_DATA);
+        m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+        m.u.atc_data.op = V2_ATC_BEACON;
+        m.u.atc_data.target = v2c_session(h.raw[pilot]);
+        m.u.atc_data.argc = 1;
+        m.u.atc_data.argv[0] = slice_cstr("2000");
+        T_EQ_INT(v2c_send(h.raw[gnd], &m), 0);
+        code = 02000;
+    }
+    tw_fly(&h, pilot, 53.4280, -6.2600, 7400, 1, code);
     nh_spin(&h, 2 * SEC);
 
     T_CASE("nas tower: who each topic shows");
@@ -3897,7 +3918,7 @@ static void test_tower(void)
     T_CASE("nas tower: a tag and a suspension, shared through facility records");
     nc_clear(&c);
     T_EQ_INT(fac_call(&c, "TagAsdexTarget", "EIDW", "EIN123"), 2);
-    T_ASSERT(wait_atrk(&c, 0, "EIN123", "ManuallyTagged", NULL, &v));
+    /* the tag is kept; the track shows associated, its code being the plan's */
     T_ASSERT(nh_until(&h, &h.ev[gnd].fd_kinds[1], 1));
     T_EQ_INT(h.ev[gnd].fd_kind, 1);
     T_EQ_STR(h.ev[gnd].fd_key, key);
@@ -3907,9 +3928,9 @@ static void test_tower(void)
     T_ASSERT(wait_atrk(&c, 1, "EIN123", "Associated", NULL, &v));
     T_EQ_INT(fac_call(&c, "SuspendAsdexTrack", "EIDW", tid), 2);
     T_ASSERT(wait_atrk(&c, 0, "EIN123", "Suspended", NULL, &v));
-    T_EQ_STR(v.coast, "1");
+    T_EQ_STR(v.coast, "A"); /* suspended tracks are lettered */
     T_EQ_INT(fac_call(&c, "UnsuspendAsdexTrack", "EIDW", tid), 2);
-    T_ASSERT(wait_atrk(&c, 0, "EIN123", "ManuallyTagged", NULL, &v));
+    T_ASSERT(wait_atrk(&c, 0, "EIN123", "Associated", NULL, &v));
     T_EQ_INT(fac_call(&c, "TagAsdexTarget", "LFPG", "EIN123"), 1);
     T_EQ_INT(fac_call(&c, "TagAsdexTarget", "EIDW", "NOPE1"), 1);
     T_ASSERT(strstr(c.done_error, "NO TARGET") != NULL);
@@ -3969,19 +3990,19 @@ static void test_tower(void)
     mp_str(&a, "");
     T_EQ_INT(nc_invoke(&c, "EditAsdexDbFields", &a, 1, 3000), 2);
     T_ASSERT(nh_until(&h, &h.ev[gnd].atc_ops[V2_ATC_SCRATCHPAD], 1));
-    T_EQ_STR(h.ev[gnd].atc_arg, "R28L");
-    T_ASSERT(wait_atrk(&c, 0, "EIN123", "ManuallyTagged", "B738", &v));
+    T_EQ_STR(h.ev[gnd].sp_arg, "R28L");
+    T_ASSERT(wait_atrk(&c, 0, "EIN123", "Associated", "B738", &v));
     {
         long long end = loop_now_ms() + 4000;
         int got = 0;
         while (!got && loop_now_ms() < end)
-            got = wait_atrk(&c, 0, "EIN123", "ManuallyTagged", "B738", &v) && strcmp(v.sp1, "R28L") == 0;
+            got = wait_atrk(&c, 0, "EIN123", "Associated", "B738", &v) && strcmp(v.sp1, "R28L") == 0;
         T_ASSERT(got);
     }
     /* SAID edits are their own */
     T_ASSERT(wait_atrk(&c, 1, "EIN123", "Associated", "A320", &v));
     T_EQ_INT(fac_call(&c, "TagSaabSaidTarget", "EIDW", "EIN123"), 2);
-    T_ASSERT(wait_atrk(&c, 1, "EIN123", "ManuallyTagged", "A320", &v));
+    T_ASSERT(wait_atrk(&c, 1, "EIN123", "Associated", "A320", &v));
 
     T_CASE("nas tower: temporary data, its sets, the safety logic configuration");
     nc_clear(&c);
@@ -4271,28 +4292,28 @@ static void test_tower(void)
 
     T_CASE("nas tower: a track out of range coasts until terminated");
     nc_clear(&c);
-    tw_fly(&h, pilot, 53.70, -6.256, 7400, 1, 02000); /* 16 nm north, on the ground */
+    tw_fly(&h, pilot, 53.70, -6.256, 7400, 1, code); /* 16 nm north, on the ground */
     nh_spin(&h, 2 * SEC);
-    T_ASSERT(wait_atrk(&c, 0, "EIN123", "Coasting", NULL, &v));
-    T_ASSERT(v.coast[0] != '\0');
+    T_ASSERT(wait_atrk(&c, 0, "EIN123", "CoastingVisible", NULL, &v));
+    T_EQ_STR(v.coast, "001"); /* coasted: the lowest free three digits */
     T_EQ_INT(fac_call(&c, "TerminateAsdexTrack", "EIDW", tid), 2);
     {
         nc_call *k = nc_wait(&c, "DeleteAsdexTracks", 3000);
         T_ASSERT(k != NULL && bhas(&k->args, tid));
     }
     /* back in range: terminated, so only the target shows */
-    tw_fly(&h, pilot, 53.4280, -6.2600, 7400, 1, 02000);
+    tw_fly(&h, pilot, 53.4280, -6.2600, 7400, 1, code);
     nh_spin(&h, 2 * SEC);
     {
         nc_call *k = nc_wait(&c, "ReceiveAsdexTargets", 4000);
         T_ASSERT(k != NULL);
     }
     T_EQ_INT(fac_call(&c, "TagAsdexTarget", "EIDW", "EIN123"), 2); /* a tag starts it again */
-    T_ASSERT(wait_atrk(&c, 0, "EIN123", "ManuallyTagged", NULL, &v));
+    T_ASSERT(wait_atrk(&c, 0, "EIN123", "Associated", NULL, &v));
 
     T_CASE("nas tower: climbing out deletes the track at once");
     nc_clear(&c);
-    tw_fly(&h, pilot, 53.4280, -6.2600, 91440, 0, 02000);
+    tw_fly(&h, pilot, 53.4280, -6.2600, 91440, 0, code);
     nh_spin(&h, 2 * SEC);
     {
         nc_call *k = nc_wait(&c, "DeleteAsdexTracks", 4000);
@@ -4384,10 +4405,15 @@ static void test_posrec(void)
     r.pos[1].ntrk = 2;
     r.pos[1].trk[0] = 0x0001aaaabbbbccccull;
     r.pos[1].trk[1] = 7;
+    r.nshows = 2;
+    memcpy(r.shows[0], "EIDW", 5);
+    memcpy(r.shows[1], "DUB", 4);
     buf_init(&b, 8192);
     nas_put_posrec(&b, &r);
     T_ASSERT(b.len < 6144u);
     T_EQ_INT(nas_read_posrec(slice_make(b.p, b.len), &back), 0);
+    T_EQ_INT(back.nshows, 2);
+    T_ASSERT(nas_posrec_shows(&back, "EIDW") && nas_posrec_shows(&back, "DUB") && !nas_posrec_shows(&back, "EIDX"));
     T_EQ_STR(back.callsign, "EIDW_APP");
     T_EQ_INT(back.npos, 2);
     T_EQ_INT(back.pos[0].subset, 1);
@@ -4411,7 +4437,7 @@ static void test_posrec(void)
         mp_reader m;
         size_t i;
         buf_init(&c, 8192);
-        mp_array(&c, 9);
+        mp_array(&c, 10);
         mp_reader_init(&m, b.p, b.len);
         {
             uint32_t n;
@@ -4553,6 +4579,8 @@ static int nx_auto_ms;  /* STARS automation timing for engines made now: coastin
                          * coast list and line number hold for 2x and 3x as long (0: the defaults) */
 static int nx_eram_ms;  /* ERAM timing for engines made now: route lines last this long, coasting
                          * tracks twice as long, conflict alert passes a fifth of it (0: the defaults) */
+static int nx_asdex_ms; /* surface timing for engines made now: coasted tracks last this long,
+                         * suspended ones and arrival alert inhibits twice as long (0: the defaults) */
 
 typedef struct {
     env e;
@@ -4872,6 +4900,9 @@ static int nx_engine(nx *x, int cid)
     cfg.eram_route_ms = nx_eram_ms;
     cfg.eram_coast_ms = 2 * nx_eram_ms;
     cfg.eram_ca_ms = nx_eram_ms / 5;
+    cfg.asdex_coast_ms = nx_asdex_ms;
+    cfg.asdex_suspend_ms = 2 * nx_asdex_ms;
+    cfg.asdex_inhibit_ms = 2 * nx_asdex_ms;
     x->eng[i] = nas_new(&cfg, x->e.l, err, sizeof err);
     T_ASSERT(x->eng[i] != NULL);
     if (x->eng[i] == NULL)
@@ -4966,7 +4997,7 @@ static int nx_call_has(nx *x, int i, const char *target, ...)
             continue;
         if (getenv("NX_DEBUG")) {
             size_t z;
-            fprintf(stderr, "[%s] ", target);
+            fprintf(stderr, "[%d %s] ", i, target);
             for (z = 0; z < c->args.len; z++)
                 fputc(c->args.p[z] >= 32 && c->args.p[z] < 127 ? c->args.p[z] : '.', stderr);
             fputc('\n', stderr);
@@ -7532,6 +7563,392 @@ static void test_eram6f(void)
     free(png);
 }
 
+/* ---- 6g: the tower remainder -------------------------------------------------------------- */
+
+/* A target moving gs knots on course trk, climbing vs ft/min. */
+static void nx_move(nx *x, int i, double lat, double lon, int alt_ft, double trk, double gs, double vs, int on_ground,
+                    unsigned code)
+{
+    v2_motion m;
+    double r = trk * 3.14159265358979323846 / 180.0, cms = gs * 51.4444;
+    memset(&m, 0, sizeof m);
+    m.kind = V2_MODEL_FULL;
+    m.lat = deg_lat(lat);
+    m.lon = deg_lon(lon);
+    m.alt = (int32_t)lround(alt_ft * 30.48);
+    m.hdg = (uint16_t)lround(fmod(trk, 360.0) * 65536.0 / 360.0);
+    m.vn = (int32_t)lround(cms * cos(r));
+    m.ve = (int32_t)lround(cms * sin(r));
+    m.vu = (int32_t)lround(vs * 30.48 / 60.0);
+    m.flags = on_ground ? V2_MF_ON_GROUND : 0;
+    m.disc.xpdr_code = (uint16_t)code;
+    m.disc.xpdr_mode = V2_XPDR_MODE_C;
+    nx_own(x, i, &m);
+}
+
+/* EIDW 10R - 28L as a safety logic file, with 16 - 34 across it and a hold
+ * bar on 16 - 34 short of 10R - 28L. */
+static const char SL_EIDW[] =
+    "{\"type\":\"FeatureCollection\",\"features\":["
+    "{\"type\":\"Feature\",\"properties\":{\"id\":\"10R - 28L\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[["
+    "[-6.2898,53.4211025],[-6.2898,53.4206975],[-6.2505,53.4210975],[-6.2505,53.4215025],[-6.2898,53.4211025]]]}},"
+    "{\"type\":\"Feature\",\"properties\":{\"id\":\"16 - 34\"},\"geometry\":{\"type\":\"Polygon\",\"coordinates\":[["
+    "[-6.2696603,53.43],[-6.2703397,53.43],[-6.2703397,53.412],[-6.2696603,53.412],[-6.2696603,53.43]]]}},"
+    "{\"type\":\"Feature\",\"properties\":{\"runwayId\":\"10R - 28L\",\"crossRunwayId\":\"16 - 34\"},"
+    "\"geometry\":{\"type\":\"LineString\",\"coordinates\":[[-6.2703397,53.4218],[-6.2696603,53.4218]]}}]}";
+
+/* A plan arriving at EIDW. */
+static void nx_file_arr(nx *x, int i)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+    m.u.fp.op = V2_FP_FILE;
+    m.u.fp.to.kind = V2_DEST_SERVER;
+    m.u.fp.plan.rules = slice_cstr("I");
+    m.u.fp.plan.aircraft = slice_cstr("B738/M-SDE2E3FGHIJ1RWY/LB1");
+    m.u.fp.plan.tas = slice_cstr("440");
+    m.u.fp.plan.dep = slice_cstr("EGLL");
+    m.u.fp.plan.dep_time = slice_cstr("1100");
+    m.u.fp.plan.alt = slice_cstr("FL330");
+    m.u.fp.plan.dest = slice_cstr("EIDW");
+    m.u.fp.plan.hrs_enroute = slice_cstr("1");
+    m.u.fp.plan.min_enroute = slice_cstr("10");
+    m.u.fp.plan.hrs_fuel = slice_cstr("3");
+    m.u.fp.plan.min_fuel = slice_cstr("0");
+    m.u.fp.plan.alternate = slice_cstr("EINN");
+    m.u.fp.plan.remarks = slice_cstr("/V/");
+    m.u.fp.plan.route = slice_cstr("BUCGO UL9 LIFFY");
+    T_EQ_INT(v2c_send(x->raw[i], &m), 0);
+}
+
+static void nx_safety(nx *x, int i, const char *config, const char *inhibit)
+{
+    buf a;
+    buf_init(&a, 256);
+    mp_str(&a, "EIDW");
+    mp_array(&a, 3);
+    mp_array(&a, 0);
+    mp_str(&a, config);
+    mp_array(&a, inhibit != NULL);
+    if (inhibit != NULL)
+        mp_str(&a, inhibit);
+    T_EQ_INT(nc_invoke(&x->hub[i], "UpdateAsdexSafetyLogicConfiguration", &a, 2, 3000), 2);
+    buf_free(&a);
+}
+
+/* A data file of the test's directory. */
+static void nx_put_file(nx *x, const char *rel, const void *p, size_t n)
+{
+    char path[800];
+    snprintf(path, sizeof path, "%s/%s", x->dir, rel);
+    T_EQ_INT(write_file(path, p, n), 0);
+}
+
+/* A track call of either engine that holds every needle, for both. */
+static int nx_both(nx *x, int a, int b, const char *target, const char *n1, const char *n2)
+{
+    return nx_call_has(x, a, target, n1, n2, (const char *)NULL) &&
+           nx_call_has(x, b, target, n1, n2, (const char *)NULL);
+}
+
+static void test_tower6g(void)
+{
+    nx x;
+    fsd_config fc;
+    v2srv_config vc;
+    noise_keypair key;
+    uint8_t priv[32], jpg[512];
+    tclient fsd, atis;
+    buf a, resp;
+    char k1[17], path[800];
+    int A, B, p1, p2, p3, v2atc, i, live;
+    uint64_t sa, sb;
+    size_t jn;
+    memset(&x, 0, sizeof x);
+    buf_init(&a, 1u << 16);
+    buf_init(&resp, 1u << 20);
+
+    T_CASE("nas 6g: two Dublin Tower engines, a plaintext and a plain v2 controller");
+    T_EQ_INT(nx_data(&x), 0);
+    snprintf(path, sizeof path, "%s/SafetyLogic", x.dir);
+    T_EQ_INT(fs_mkdir(path), 0);
+    snprintf(path, sizeof path, "%s/SafetyLogic/EISN", x.dir);
+    T_EQ_INT(fs_mkdir(path), 0);
+    nx_put_file(&x, "SafetyLogic/EISN/EIDW.geojson", SL_EIDW, sizeof SL_EIDW - 1u);
+    snprintf(path, sizeof path, "%s/TowerCabImages", x.dir);
+    T_EQ_INT(fs_mkdir(path), 0);
+    snprintf(path, sizeof path, "%s/TowerCabImages/EISN", x.dir);
+    T_EQ_INT(fs_mkdir(path), 0);
+    jn = t_cab_jpeg(jpg, 0);
+    nx_put_file(&x, "TowerCabImages/EISN/EIDW-HighRes.jpg", jpg, jn);
+    jn = t_cab_jpeg(jpg, 0x16); /* no top right longitude: the client could not place it */
+    nx_put_file(&x, "TowerCabImages/EISN/EIDW-LowRes.jpg", jpg, jn);
+    env_config(&fc);
+    fc.auth = n_auth;
+    T_EQ_INT(env_start_cfg(&x.e, &fc), 0);
+    memset(priv, 9, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = n_auth;
+    vc.build_threads = 1;
+    vc.max_per_ip = 0;
+    vc.login_burst = 0;
+    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    T_ASSERT(x.v != NULL);
+    if (x.v == NULL) {
+        env_stop(&x.e);
+        nx_data_free(&x);
+        buf_free(&a);
+        buf_free(&resp);
+        return;
+    }
+    login_atc(&x.e, &fsd, "EIDW_DEL", 1009, 5);
+    pump(&x.e, 5);
+    tc_send(&x.e, &fsd, "%EIDW_DEL:21900:2:50:5:53.42130:-6.27010:0");
+    p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
+    p2 = nx_raw(&x, V2_ROLE_PILOT, 1012, "RYR1", 0);
+    p3 = nx_raw(&x, V2_ROLE_PILOT, 1014, "EIN9", 0);
+    v2atc = nx_raw(&x, V2_ROLE_ATC, 1004, "EIDW_X_GND", V2_CAP_ATC_TRACKS);
+    for (i = 0; i < x.nraw; i++)
+        T_ASSERT(nx_until(&x, &x.ev[i].online, 1));
+    {
+        v2_msg m;
+        v2_motion mo;
+        v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+        m.u.atc_config.facility = 3;
+        m.u.atc_config.range_nm = 50;
+        m.u.atc_config.nfreq = 1;
+        m.u.atc_config.freq_khz[0] = 121800;
+        T_EQ_INT(v2c_send(x.raw[v2atc], &m), 0);
+        memset(&mo, 0, sizeof mo);
+        mo.kind = V2_MODEL_STATIC;
+        mo.lat = deg_lat(53.4213);
+        mo.lon = deg_lon(-6.2701);
+        nx_own(&x, v2atc, &mo);
+    }
+    /* EIN123 on 28L, 300 m in; RYR1 a mile out on final to it */
+    nx_move(&x, p1, 53.42125, -6.2550, 242, 269.4, 0.0, 0.0, 1, 02001);
+    nx_move(&x, p2, 53.42158, -6.2226, 542, 269.4, 140.0, -700.0, 0, 02002);
+    nx_move(&x, p3, 53.4280, -6.2600, 242, 90.0, 0.0, 0.0, 1, 02003); /* on the apron */
+    nx_file(&x, p1, "I", "SUROX UL975 LAPEN", "PBN/A1B1");
+    nx_file_arr(&x, p2);
+    nx_file(&x, p3, "I", "SUROX UL975 LAPEN", "PBN/A1B1");
+    T_ASSERT(nx_expect(&x, &fsd, "$FPEIN123:"));
+    T_ASSERT(nx_expect(&x, &fsd, "$FPRYR1:"));
+    T_ASSERT(nx_expect(&x, &fsd, "$FPEIN9:"));
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:EIN123:2001");
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:RYR1:2002");
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:EIN9:2003");
+    nx_asdex_ms = 6000;
+    A = nx_engine(&x, 1001);
+    B = nx_engine(&x, 1002);
+    nx_asdex_ms = 0;
+    T_EQ_INT(nx_start(&x, A, "EISN", "EIDW", "eidw-twr", "Controller", "Controller1"), 3);
+    T_EQ_INT(nx_start(&x, B, "EISN", "EIDW", "eidw-twr", "Controller", "Controller1"), 3);
+    nx_activate(&x, A, 118600000);
+    nx_activate(&x, B, 118600000);
+    sa = v2c_session(nas_v2c(x.eng[A]));
+    sb = v2c_session(nas_v2c(x.eng[B]));
+    nas_hex64(k1, v2c_session(x.raw[p1]));
+    for (i = 0; i < 2; i++) {
+        int e = i == 0 ? A : B;
+        nx_sub(&x, e, "AsdexSafetyLogicConfiguration", "EIDW");
+        nx_sub(&x, e, "AsdexHoldBars", "EIDW");
+        nx_sub(&x, e, "AsdexAlerts", "EIDW");
+        nx_sub(&x, e, "AsdexTracks", "EIDW");
+        nx_sub(&x, e, "SaabSaidTracks", "EIDW");
+    }
+    T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexTracks", "EIN123", "Associated"));
+    T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexTracks", "EIN9", "Associated"));
+    T_ASSERT(nx_both(&x, A, B, "ReceiveSaabSaidTracks", "EIN9", "Associated"));
+
+    T_CASE("nas 6g: LIMITED: no alert for an occupied runway; a configuration both engines get");
+    T_ASSERT(!nx_call_has(&x, A, "ReceiveAsdexAlerts", "AO/", (const char *)NULL));
+    nx_safety(&x, A, "west", NULL);
+    T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexSafetyLogicConfiguration", "west", "16 - 34"));
+
+    T_CASE("nas 6g: landing on an occupied runway: one alert, the same at both engines; a hold bar lights");
+    T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexAlerts", "AO/RYR1/EIN123", "LANDING OCCUPIED RWY"));
+    T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexHoldBars", "hb1", "Active"));
+
+    T_CASE("nas 6g: MIL from a plaintext and a plain v2 controller's scratchpads ends it");
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:SC:EIN123:MIL");
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_ATC_DATA);
+        m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+        m.u.atc_data.op = V2_ATC_SCRATCHPAD;
+        m.u.atc_data.target = v2c_session(x.raw[p2]);
+        m.u.atc_data.argc = 1;
+        m.u.atc_data.argv[0] = slice_cstr("MIL");
+        T_EQ_INT(v2c_send(x.raw[v2atc], &m), 0);
+    }
+    T_ASSERT(nx_both(&x, A, B, "DeleteAsdexAlerts", "AO/RYR1/EIN123", NULL));
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:SC:EIN123:ABC");
+    T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexAlerts", "AO/RYR1/EIN123", NULL));
+
+    T_CASE("nas 6g: arrival alerts inhibited at the position, until the inhibit runs out");
+    nx_safety(&x, B, "west", "eidw-asdex-lc");
+    T_ASSERT(nx_both(&x, A, B, "DeleteAsdexAlerts", "AO/RYR1/EIN123", NULL));
+    T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexSafetyLogicConfiguration", "eidw-asdex-lc", NULL));
+    T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexAlerts", "AO/RYR1/EIN123", NULL)); /* 12 s later */
+
+    T_CASE("nas 6g: a target lost on the surface coasts under one id at both; an arrival is dropped");
+    {
+        char k2[17], k3[17];
+        nas_hex64(k2, v2c_session(x.raw[p2]));
+        nas_hex64(k3, v2c_session(x.raw[p3]));
+        v2c_stop(x.raw[p2], tp_driver_now()); /* RYR1, landing here, drops */
+        x.has_own[p2] = 0;
+        T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexTracks", "Dropped", "001"));
+        T_ASSERT(nx_both(&x, A, B, "DeleteAsdexAlerts", "AO/RYR1/EIN123", NULL));
+        T_ASSERT(nx_both(&x, A, B, "DeleteAsdexTracks", k2, NULL)); /* 6 s */
+        v2c_stop(x.raw[p3], tp_driver_now()); /* EIN9 on the apron drops: coasted, the id free again */
+        x.has_own[p3] = 0;
+        T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexTracks", "CoastingVisible", "001"));
+        T_ASSERT(nx_both(&x, A, B, "ReceiveSaabSaidTracks", "CoastingVisible", "001"));
+        T_ASSERT(nx_both(&x, A, B, "DeleteAsdexTracks", k3, NULL));
+    }
+
+    T_CASE("nas 6g: a suspended track is lettered at both, and ends after its time");
+    T_EQ_INT(fac_call(&x.hub[A], "SuspendAsdexTrack", "EIDW", k1), 2);
+    T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexTracks", "Suspended", k1));
+    T_ASSERT(nx_both(&x, A, B, "DeleteAsdexTracks", k1, NULL)); /* 12 s */
+    T_EQ_INT(fac_call(&x.hub[B], "TagAsdexTarget", "EIDW", "EIN123"), 2);
+    T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexTracks", "Associated", k1));
+
+    T_CASE("nas 6g: the leader stops; the other engine finds the next alert");
+    {
+        int leader = sa < sb ? A : B, other = leader == A ? B : A, got = 0, k, p4;
+        live = other;
+        nx_freeze(&x, leader);
+        p4 = nx_raw(&x, V2_ROLE_PILOT, 1013, "RYR7", 0);
+        T_ASSERT(nx_until(&x, &x.ev[p4].online, 1));
+        nx_move(&x, p4, 53.42158, -6.2226, 542, 269.4, 140.0, -700.0, 0, 02004);
+        for (k = 0; k < 4 && !got; k++)
+            got = nx_call_has(&x, other, "ReceiveAsdexAlerts", "AO/RYR7/EIN123", (const char *)NULL);
+        T_ASSERT(got);
+    }
+
+    T_CASE("nas 6g: tower cab images: served with their corners, Last-Modified and 304");
+    {
+        const char *lm;
+        char ims[80];
+        nc *c = &x.hub[live];
+        buf_reset(&resp);
+        T_EQ_INT(nc_http(c, "GET", "/towercab/EISN/EIDW-HighRes.jpg", NULL, NULL, &resp), 0);
+        buf_putc(&resp, '\0');
+        T_ASSERT(strncmp(resp.p, "HTTP/1.1 200", 12) == 0 && strstr(resp.p, "image/jpeg") != NULL);
+        lm = strstr(resp.p, "Last-Modified: ");
+        T_ASSERT(lm != NULL);
+        if (lm != NULL) {
+            const char *eol = strstr(lm, "\r\n");
+            snprintf(ims, sizeof ims, "If-Modified-Since: %.*s\r\n", (int)(eol - lm - 15), lm + 15);
+            buf_reset(&resp);
+            T_EQ_INT(nc_http(c, "HEAD", "/towercab/EISN/EIDW-HighRes.jpg", ims, NULL, &resp), 0);
+            T_ASSERT(resp.len > 12 && strncmp(resp.p, "HTTP/1.1 304", 12) == 0);
+        }
+        buf_reset(&resp);
+        T_EQ_INT(nc_http(c, "HEAD", "/towercab/EISN/EIDW-HighRes.jpg",
+                         "If-Modified-Since: Sun, 06 Nov 1994 08:49:37 GMT\r\n", NULL, &resp), 0);
+        T_ASSERT(resp.len > 12 && strncmp(resp.p, "HTTP/1.1 200", 12) == 0);
+        buf_reset(&resp);
+        T_EQ_INT(nc_http(c, "GET", "/towercab/EISN/EIDW-LowRes.jpg", NULL, NULL, &resp), 0);
+        T_ASSERT(resp.len > 12 && strncmp(resp.p, "HTTP/1.1 404", 12) == 0); /* no corners */
+        buf_reset(&resp);
+        T_EQ_INT(nc_http(c, "GET", "/towercab/EISN/EINN-HighRes.jpg", NULL, NULL, &resp), 0);
+        T_ASSERT(resp.len > 12 && strncmp(resp.p, "HTTP/1.1 404", 12) == 0);
+        buf_reset(&resp);
+        T_EQ_INT(nc_http(c, "GET", "/towercab/EISN/..%2FEIDW-HighRes.jpg", NULL, NULL, &resp), 0);
+        T_ASSERT(resp.len > 12 && strncmp(resp.p, "HTTP/1.1 404", 12) == 0);
+    }
+
+    T_CASE("nas 6g: a newer aliases file raises the ARTCC's date in the summary and the document alike");
+    {
+        nc *c = &x.hub[live];
+        json_tok t[64];
+        char before[48] = "", after[48] = "", doc[48] = "", al[48] = "";
+        int n, k;
+        buf_reset(&resp);
+        T_EQ_INT(nc_http(c, "GET", "/api/artcc-summaries", NULL, NULL, &resp), 0);
+        n = json_parse(slice_cstr(body_of(&resp)), t, 64);
+        k = n > 0 ? json_at(t, 0, 0) : -1;
+        T_ASSERT(k >= 0 && json_string(&t[json_get(t, k, "lastUpdatedAt")], before, sizeof before) == 0);
+        snprintf(path, sizeof path, "%s/Aliases", x.dir);
+        T_EQ_INT(fs_mkdir(path), 0);
+        nx_put_file(&x, "Aliases/EISN.txt", ".hello Hello\n", 13);
+        buf_reset(&resp);
+        T_EQ_INT(nc_http(c, "GET", "/api/artcc-summaries", NULL, NULL, &resp), 0);
+        n = json_parse(slice_cstr(body_of(&resp)), t, 64);
+        k = n > 0 ? json_at(t, 0, 0) : -1;
+        T_ASSERT(k >= 0 && json_string(&t[json_get(t, k, "lastUpdatedAt")], after, sizeof after) == 0);
+        T_ASSERT(strcmp(after, before) > 0);
+        buf_reset(&resp);
+        T_EQ_INT(nc_http(c, "GET", "/api/artccs/EISN", NULL, NULL, &resp), 0);
+        {
+            const char *body = body_of(&resp), *p = strstr(body, "\"lastUpdatedAt\":\""),
+                       *q = strstr(body, "\"aliasesLastUpdatedAt\":\"");
+            T_ASSERT(p != NULL && q != NULL);
+            if (p != NULL && q != NULL) {
+                snprintf(doc, sizeof doc, "%.20s", p + 17);
+                snprintf(al, sizeof al, "%.20s", q + 24);
+            }
+        }
+        T_EQ_STR(doc, after);
+        T_EQ_STR(al, after);
+        snprintf(path, sizeof path, "%s/Aliases/EISN.txt", x.dir);
+        (void)remove(path);
+    }
+
+    T_CASE("nas 6g: an ATIS station's new letter reaches the client as an ATIS update");
+    login_atc(&x.e, &atis, "EIDW_ATIS", 1010, 5);
+    pump(&x.e, 5);
+    tc_send(&x.e, &atis, "%EIDW_ATIS:24725:4:50:5:53.42130:-6.27010:0");
+    {
+        int got = 0, k;
+        /* until the station is in the engine's view */
+        for (k = 0; k < 4 && !got; k++) {
+            nx_spin(&x, 2000);
+            tc_send(&x.e, &atis, "$CQEIDW_ATIS:@94835:NEWATIS:ATIS B:  27010KT - Q1013");
+            got = nx_call_has(&x, live, "ReceivePrivateMessage", "EIDW_ATIS", "*** ATIS B 27010KT - Q1013",
+                              (const char *)NULL);
+        }
+        T_ASSERT(got);
+    }
+
+    for (i = 0; i < x.neng; i++) {
+        nc_close(&x.hub[i]);
+        x.hub_on[i] = 0;
+    }
+    for (i = 0; i < x.neng; i++)
+        nas_free(x.eng[i]);
+    x.neng = 0;
+    memset(x.frozen, 0, sizeof x.frozen);
+    for (i = 0; i < x.nraw; i++)
+        v2c_free(x.raw[i]);
+    x.nraw = 0;
+    tc_close(&fsd);
+    tc_close(&atis);
+    v2srv_stop(x.v);
+    env_stop(&x.e);
+    {
+        static const char *const files[] = {"SafetyLogic/EISN/EIDW.geojson", "SafetyLogic/EISN", "SafetyLogic",
+                                            "TowerCabImages/EISN/EIDW-HighRes.jpg",
+                                            "TowerCabImages/EISN/EIDW-LowRes.jpg", "TowerCabImages/EISN",
+                                            "TowerCabImages", "Aliases"};
+        size_t f;
+        for (f = 0; f < sizeof files / sizeof files[0]; f++) {
+            snprintf(path, sizeof path, "%s/%s", x.dir, files[f]);
+            (void)remove(path);
+        }
+    }
+    nx_data_free(&x);
+    buf_free(&a);
+    buf_free(&resp);
+}
+
 void suite_nas_engine(void)
 {
     test_nasrec();
@@ -7539,15 +7956,21 @@ void suite_nas_engine(void)
     test_records();
     test_stars_records();
     test_eram_records();
-    test_tower_records();
     test_posrec();
     test_engine();
     test_stars();
     test_eram();
-    test_tower();
     test_shared();
     test_shared6c();
     test_stars6d();
     test_stars6e();
     test_eram6f();
+}
+
+/* The tower: records, one engine, then two with the leader's surface automation. */
+void suite_nas_tower(void)
+{
+    test_tower_records();
+    test_tower();
+    test_tower6g();
 }

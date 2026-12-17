@@ -42,10 +42,13 @@ typedef struct {
     nas_geo tower;
     int has_asdex;          /* an ASDE-X adaptation: */
     int asdex_range_nm;     /*   targets within this distance of the tower */
-    int asdex_ceiling_ft;   /*   and this height above the field */
+    int asdex_ceiling_ft;   /*   and up to this altitude (feet MSL) */
     int asdex_dest_fix;     /*   no fix rule matches: the destination is the fix */
+    size_t rcfg0, nrcfg;    /*   safety logic runway configurations: nas_artcc.rcfg[rcfg0 ..) */
+    size_t slpos0, nslpos;  /*   safety logic positions: nas_artcc.slpos[slpos0 ..) */
+    char asdex_default_pos[NAS_ID_MAX + 1]; /* the position always enabled ("" none) */
     int has_cab;            /* a tower cab adaptation: */
-    int cab_ceiling_ft;     /*   aircraft up to this height above the field */
+    int cab_ceiling_ft;     /*   aircraft up to this altitude (feet MSL) */
     int has_said;           /* a Saab SAID adaptation: */
     nas_geo said_tower;     /*   its tower location */
     int said_dest_fix;      /*   no fix rule matches: the destination is the fix */
@@ -106,8 +109,34 @@ typedef struct {
     char bay[NAS_ID_MAX + 1];
 } nas_strip_xbay;
 
-/* An ASDE-X or SAID fix rule: a route element that starts with pattern
- * gives the data block's fix. */
+/* An ASDE-X safety logic runway configuration: the runway ends active for
+ * arrivals and departures (ids[arr0 ..), ids[dep0 ..)) and its land and
+ * hold short pairs (nas_artcc.lahso[lahso0 ..)). */
+typedef struct {
+    int fac;
+    char id[NAS_ID_MAX + 1];
+    char name[NAS_NAME_MAX + 1];
+    size_t arr0, narr, dep0, ndep;
+    size_t lahso0, nlahso;
+} nas_rwy_cfg;
+
+/* Land and hold short: arrivals on runway end arr hold short of hold (a
+ * runway, by its id or either end, or a taxiway). */
+typedef struct {
+    char arr[16];
+    char hold[NAS_ID_MAX + 1];
+} nas_lahso;
+
+/* An ASDE-X safety logic position: its runways (ids[rw0 ..), "4L-22R"). */
+typedef struct {
+    int fac;
+    char id[NAS_ID_MAX + 1];
+    char name[NAS_NAME_MAX + 1];
+    size_t rw0, nrw;
+} nas_sl_pos;
+
+/* An ASDE-X or SAID fix rule: a route that contains pattern ('#' any
+ * digit) gives the data block's fix. */
 typedef struct {
     int fac;
     int said;               /* from the SAID adaptation (else ASDE-X) */
@@ -286,6 +315,7 @@ typedef struct {
     char updated[40];        /* lastUpdatedAt, as the document writes it */
     char *doc;               /* the document */
     size_t doc_len;
+    long long doc_mtime;     /* its file's, when it was read (0: built in) */
     nas_fac *fac;
     size_t nfac;
     nas_pos *pos;
@@ -338,6 +368,12 @@ typedef struct {
     size_t natpasp;
     nas_atpa_tcp *atpatcp;
     size_t natpatcp;
+    nas_rwy_cfg *rcfg;      /* ASDE-X runway configurations, in document order */
+    size_t nrcfg;
+    nas_lahso *lahso;
+    size_t nlahso;
+    nas_sl_pos *slpos;      /* ASDE-X safety logic positions, in document order */
+    size_t nslpos;
 } nas_artcc;
 
 /* Read a document (copied). 0, or -1 with a reason in err. */
@@ -367,6 +403,10 @@ const nas_pos *nas_artcc_by_callsign(const nas_artcc *a, const char *callsign, u
  * terminal facility above it. -1 if none. */
 int nas_artcc_stars_facility(const nas_artcc *a, int fac);
 int nas_artcc_video_map(const nas_artcc *a, const char *id);
+/* A facility's ASDE-X runway configuration or safety logic position by id:
+ * NULL if none. */
+const nas_rwy_cfg *nas_artcc_rwy_cfg(const nas_artcc *a, int fac, const char *id);
+const nas_sl_pos *nas_artcc_sl_pos(const nas_artcc *a, int fac, const char *id);
 /* A facility's strip bay by id: NULL if none. */
 const nas_strip_bay *nas_artcc_bay(const nas_artcc *a, int fac, const char *id);
 

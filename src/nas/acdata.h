@@ -21,6 +21,8 @@ typedef struct {
     char cwt;          /* 'A'..'I', 0 unknown */
     char weight;       /* FAA weight class: 'J' super, 'H' heavy, 'L' large, 'S' small; 0 unknown */
     char wtc;          /* ICAO wake turbulence category: 'J', 'H', 'M', 'L'; 0 unknown */
+    char engine;       /* engine type: 'P' piston, 'T' turboprop/turboshaft, 'J' jet, 'E' electric,
+                        * 'R' rocket; 0 unknown */
 } nas_actype;
 
 typedef struct {
@@ -38,6 +40,9 @@ void nas_acdata_free(nas_acdata *d);
 /* A type by designator (a flight plan's aircraft field: "H/B744/L" and
  * "B744/L" name B744). NULL if unknown. */
 const nas_actype *nas_acdata_find(const nas_acdata *d, const char *aircraft);
+/* An AircraftSpecs EngineType ("Jet", "Turboprop/Turboshaft", ...) as its
+ * code (nas_actype.engine); 0 unknown. */
+char nas_engine_type(const char *s);
 /* The designator in a flight plan's aircraft field ("" none). */
 void nas_actype_of(const char *aircraft, char out[8]);
 

@@ -89,6 +89,7 @@ static const topic_row TOPICS[] = {
     {"AsdexTempDataPresets", nas_tower_push},
     {"AsdexSafetyLogicConfiguration", nas_tower_push},
     {"AsdexHoldBars", nas_tower_push},
+    {"AsdexAlerts", nas_tower_push},
     {"GroundTargets", nas_tower_push},
     {"SaabSaidTargets", nas_tower_push},
     {"SaabSaidTracks", nas_tower_push},

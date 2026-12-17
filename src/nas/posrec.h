@@ -26,6 +26,7 @@
 #define NAS_PR_MAX_TRK 48           /* tracks remembered per secondary position */
 #define NAS_PR_ALIVE_MS 10000u      /* an engine writes its record again this often */
 #define NAS_PR_STALE_MS 30000u      /* a record not written for this long is gone quiet */
+#define NAS_PR_MAX_SHOWS 8          /* surface displays (facilities) a record says it shows */
 
 enum { NAS_ROLE_CONTROLLER, NAS_ROLE_OBSERVER, NAS_ROLE_STUDENT, NAS_ROLE_INSTRUCTOR };
 
@@ -56,6 +57,8 @@ typedef struct {
     char real_name[65];
     uint8_t npos;
     nas_pr_pos pos[NAS_PR_MAX_POS]; /* pos[0] is the primary */
+    uint8_t nshows;                 /* facilities whose ASDE-X or SAID the client shows */
+    char shows[NAS_PR_MAX_SHOWS][NAS_ID_MAX + 1];
 } nas_posrec;
 
 void nas_put_posrec(buf *b, const nas_posrec *r);
@@ -68,6 +71,8 @@ int nas_role_of(const char *name);
 /* Has a record gone quiet (not written for NAS_PR_STALE_MS)? now and
  * alive are network milliseconds (they wrap). */
 int nas_posrec_stale(const nas_posrec *r, uint32_t now_ms);
+/* Does r show the surface displays of facility id? */
+int nas_posrec_shows(const nas_posrec *r, const char *facility);
 /* Does r work position id (as its primary, or an active secondary)? */
 int nas_posrec_works(const nas_posrec *r, const char *position);
 /* Which of r's positions owns target: the secondary whose list has it,

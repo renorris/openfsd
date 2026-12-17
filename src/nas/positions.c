@@ -100,6 +100,7 @@ static void build_own(nas *e, nas_posrec *r)
     copy_str(r->real_name, sizeof r->real_name, e->real_name);
     if (e->pos == NULL || a == NULL)
         return;
+    r->nshows = (uint8_t)nas_tower_shows(e, r->shows, NAS_PR_MAX_SHOWS);
     fill_pr_pos(a, e->pos, &r->pos[0]);
     r->pos[0].primary = 1;
     r->pos[0].active = r->active;

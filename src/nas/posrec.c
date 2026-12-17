@@ -54,7 +54,7 @@ static void put_pos(buf *b, const nas_pr_pos *p)
 void nas_put_posrec(buf *b, const nas_posrec *r)
 {
     uint8_t i;
-    mp_array(b, 8);
+    mp_array(b, 9);
     mp_int(b, VERSION);
     mp_bool(b, r->active);
     mp_int(b, r->role);
@@ -65,6 +65,9 @@ void nas_put_posrec(buf *b, const nas_posrec *r)
     mp_array(b, r->npos);
     for (i = 0; i < r->npos; i++)
         put_pos(b, &r->pos[i]);
+    mp_array(b, r->nshows); /* appended: older readers stop before it */
+    for (i = 0; i < r->nshows; i++)
+        mp_str(b, r->shows[i]);
 }
 
 static int rd_str(mp_reader *m, char *out, size_t cap) { return mp_read_cstr(m, out, cap); }
@@ -146,6 +149,26 @@ int nas_read_posrec(slice v, nas_posrec *r)
     }
     if (!r->pos[0].primary)
         return -1;
+    if (n >= 9) {
+        if (mp_read_array(&m, &k) != 0)
+            return -1;
+        for (i = 0; i < k; i++) {
+            char f[NAS_ID_MAX + 1];
+            if (rd_str(&m, f, sizeof f) != 0)
+                return -1;
+            if (r->nshows < NAS_PR_MAX_SHOWS)
+                memcpy(r->shows[r->nshows++], f, sizeof f);
+        }
+    }
+    return 0;
+}
+
+int nas_posrec_shows(const nas_posrec *r, const char *facility)
+{
+    uint8_t i;
+    for (i = 0; i < r->nshows; i++)
+        if (strcmp(r->shows[i], facility) == 0)
+            return 1;
     return 0;
 }
 

@@ -23,6 +23,7 @@
 #include "core/buf.h"
 #include "core/msgpack.h"
 #include "core/slice.h"
+#include "nas/acdata.h"
 #include "nas/facility.h"
 #include "nas/stars.h"
 
@@ -190,6 +191,7 @@ typedef struct {
     uint8_t ov_beacon, ov_cat, ov_type, ov_fix; /* data block fields set by hand */
     int beacon;                    /* decimal form, -1 none */
     char cat[2], type[5], fix[4];
+    uint32_t suspended_ms;         /* suspended: since (network ms) */
 } nas_tower_annot;
 
 void nas_tower_annot_init(nas_tower_annot *a);
@@ -201,15 +203,20 @@ int nas_tower_annot_empty(const nas_tower_annot *a);
 
 /* ---- derived values ----------------------------------------------------------------- */
 
-/* A wake category (ICAO J/H/M/L, as filed) as the one-letter aircraft
- * category a surface data block shows ("" unknown). */
-const char *nas_asdex_category(const char *wake);
+/* The one-letter aircraft category of a surface data block. A facility
+ * with CWT: the type's CWT category (A super .. I lower small; by wake
+ * class when the type is unknown). Without: J super, B heavy, L B757, T
+ * any other aircraft with TCAS (every non-piston one), V VFR, W heavy and
+ * VFR; "" a piston aircraft flying IFR. t: the type's data (NULL unknown);
+ * wake: the wake class filed ("" none). */
+void nas_asdex_category(int cwt, const nas_actype *t, const char *wake, const char *type, int vfr, char out[2]);
 /* Heavy or super. */
 int nas_wake_heavy(const char *wake);
 /* A data block's fix: the first fix rule of facility fac (of its SAID
- * adaptation, else ASDE-X) whose pattern starts a route element, else
- * (dest_fix) the destination's last three characters; "" none. */
-void nas_asdex_fix(const nas_artcc *a, int fac, int said, const char *route, const char *dest, int dest_fix,
+ * adaptation, else ASDE-X) whose pattern the route contains ('#' any
+ * digit, whole route elements), else (dest_fix) the destination's FAA id
+ * (dest_faa, "" none); "" none. */
+void nas_asdex_fix(const nas_artcc *a, int fac, int said, const char *route, const char *dest_faa, int dest_fix,
                    char out[4]);
 /* Distance in nautical miles (flat earth: good near an airport). */
 double nas_dist_nm(double lat1, double lon1, double lat2, double lon2);

@@ -1,9 +1,13 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* Register test suites here: one X(name) per tests/unit/test_<name>.c. */
+/* Register test suites here: one X(name) per tests/unit/test_<name>.c
+ * (test_nas_engine.c also holds nas_tower, on its engine harness). */
 #ifndef OPENFSD_TEST_SUITES_H
 #define OPENFSD_TEST_SUITES_H
+
+#include <stddef.h>
+#include <stdint.h>
 
 #define TEST_SUITES \
     X(slice)        \
@@ -47,6 +51,8 @@
     X(nas_engine)   \
     X(nas_auto)     \
     X(nas_eram)     \
+    X(nas_tower)    \
+    X(nas_surface)  \
     X(roles)        \
     X(p2p)          \
     X(gui_model)    \
@@ -56,5 +62,8 @@
 #define X(name) void suite_##name(void);
 TEST_SUITES
 #undef X
+
+/* A tower cab JPEG with its EXIF GPS corners (test_nas_surface.c). */
+size_t t_cab_jpeg(uint8_t *out, unsigned skip);
 
 #endif
