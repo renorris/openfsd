@@ -47,6 +47,8 @@
 #define V2_MAX_EDGES 16u       /* EDGE_LIST entries */
 #define V2_MAX_NET_ADDRS 4u    /* RENDEZVOUS candidates */
 #define V2_MAX_POINTOUTS 8u    /* TRACK point-outs */
+#define V2_MAX_FACILITIES 16u  /* FACILITY_SUBSCRIBE facilities */
+#define V2_FACDATA_VALUE_MAX 6144u /* FACILITY_DATA value bytes */
 #define V2_MAX_CODE_RANGES 8u  /* CODE_REQUEST ranges */
 #define V2_MAX_HANDLE 0x1FFFFFu /* handles fit a 3-byte varint */
 #define V2_MAX_FREQ_KHZ 999999u
@@ -106,6 +108,8 @@ typedef enum {
     V2_MSG_TRACK = 0x39,
     V2_MSG_CODE_REQUEST = 0x3A,
     V2_MSG_CODE_RESULT = 0x3B,
+    V2_MSG_FACILITY_DATA = 0x3C,
+    V2_MSG_FACILITY_SUBSCRIBE = 0x3D,
     /* flight plans 0x40-0x47 */
     V2_MSG_FLIGHT_PLAN = 0x40,
     V2_MSG_FLIGHT_PLAN_QUERY = 0x41,
@@ -178,6 +182,9 @@ enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_
 /* TRACK flags */
 #define V2_TRACK_GONE 0x01u     /* the target left the network: forget its track (between servers only) */
 #define V2_TRACK_SNAPSHOT 0x02u /* sent because the target entered the receiver's view: the state so far */
+/* FACILITY_DATA flags */
+#define V2_FACDATA_DELETE 0x01u   /* the record is gone (value empty) */
+#define V2_FACDATA_SNAPSHOT 0x02u /* sent because the receiver subscribed: the state so far */
 /* TRACK.beacon, CODE_RESULT.code: no code */
 #define V2_CODE_NONE 0xFFFFu
 /* TRACK point-out status */
@@ -201,6 +208,7 @@ enum { V2_PO_PENDING = 1, V2_PO_ACCEPTED = 2, V2_PO_REJECTED = 3 };
 #define V2_CAP_DEVICE_LOGIN (1u << 6) /* LOGIN auth=device */
 #define V2_CAP_VIS_CENTERS (1u << 7)  /* VIS_CENTER */
 #define V2_CAP_ATC_TRACKS (1u << 8)   /* TRACK, CODE_REQUEST / CODE_RESULT, ATC_DATA ops 19..22 */
+#define V2_CAP_FACILITY_DATA (1u << 9) /* FACILITY_DATA, FACILITY_SUBSCRIBE */
 
 /* QUERY / REPLY kinds: the FSD $CQ/$CR type. 0 = other (name carries it). */
 enum {
@@ -568,6 +576,24 @@ typedef struct {
     uint16_t code; /* V2_CODE_NONE: none free */
 } v2_code_result;
 
+/* A shared facility record: state controllers of a facility share that
+ * the server keeps without reading it (the client's kinds and values). */
+typedef struct {
+    slice facility;       /* TOKEN 1..32 */
+    uint8_t kind;         /* 1..255, the client's */
+    slice key;            /* TOKEN 0..64 */
+    uint32_t revision;    /* the server's (clients send 0) */
+    uint64_t writer;      /* the session whose change made this revision (clients send 0) */
+    uint64_t subject;     /* the record ends when this session leaves for good; 0 none */
+    uint8_t flags;        /* V2_FACDATA_* */
+    slice value;          /* 0..V2_FACDATA_VALUE_MAX bytes, empty with DELETE */
+} v2_facility_data;
+
+typedef struct {
+    uint8_t n;
+    slice facility[V2_MAX_FACILITIES];
+} v2_facility_subscribe;
+
 typedef struct {
     uint8_t op;
     uint64_t from;
@@ -699,6 +725,8 @@ typedef struct {
         v2_track track;
         v2_code_request code_request;
         v2_code_result code_result;
+        v2_facility_data facdata;
+        v2_facility_subscribe facsub;
         v2_flight_plan fp;
         v2_fp_query fp_query;
         v2_metar_request metar_request;

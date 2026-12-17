@@ -348,6 +348,22 @@ static const field f_code_result[] = {
     D_U64(v2_code_result, target),
     D_U16(v2_code_result, code, 0, 0xFFFF),
 };
+/* FACILITY_DATA, FACILITY_SUBSCRIBE */
+static const field f_facdata[] = {
+    D_STR(v2_facility_data, facility, C_TOKEN, 1, 32),
+    D_U8(v2_facility_data, kind, 1, 255),
+    D_STR(v2_facility_data, key, C_TOKEN, 0, 64),
+    D_VU(v2_facility_data, revision, 0, 0xFFFFFFFFu),
+    D_U64(v2_facility_data, writer),
+    D_U64(v2_facility_data, subject),
+    D_FLAGS(v2_facility_data, flags, V2_FACDATA_DELETE | V2_FACDATA_SNAPSHOT),
+    D_BYTES(v2_facility_data, value, 0, V2_FACDATA_VALUE_MAX),
+};
+static const field f_facsub_id[] = {{"facility", F_STR, C_TOKEN, 0, 1, 32, NULL}};
+static const list_desc l_facsub = {OFF(v2_facility_subscribe, n), sizeof(slice), f_facsub_id, 1};
+static const field f_facsub[] = {
+    D_LIST(v2_facility_subscribe, facility, 0, V2_MAX_FACILITIES, l_facsub),
+};
 /* SQUAWK_ASSIGN */
 static const field f_squawk[] = {
     D_U64(v2_squawk_assign, from),
@@ -537,6 +553,12 @@ static int check_code_result(const void *u)
     return code_ok(m->code);
 }
 
+static int check_facdata(const void *u)
+{
+    const v2_facility_data *m = u;
+    return !(m->flags & V2_FACDATA_DELETE) || m->value.n == 0;
+}
+
 /* ---- the catalog ----------------------------------------------------------------- */
 
 #define MSG(t, d, f, chk) {V2_MSG_##t, #t, V2_DIR_##d, f, NF(f), chk}
@@ -574,6 +596,8 @@ static const msg_desc CATALOG[] = {
     MSG(TRACK, S2C, f_track, check_track),
     MSG(CODE_REQUEST, C2S, f_code_request, check_code_request),
     MSG(CODE_RESULT, S2C, f_code_result, check_code_result),
+    MSG(FACILITY_DATA, BOTH, f_facdata, check_facdata),
+    MSG(FACILITY_SUBSCRIBE, C2S, f_facsub, NULL),
     MSG(FLIGHT_PLAN, BOTH, f_fp, NULL),
     MSG(FLIGHT_PLAN_QUERY, C2S, f_fp_query, NULL),
     MSG(METAR_REQUEST, C2S, f_metar_request, NULL),

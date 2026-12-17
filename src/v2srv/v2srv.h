@@ -332,10 +332,11 @@ typedef struct {
     double rx_pps, tx_pps, rx_bytes_per_s, tx_bytes_per_s; /* over the last second or so */
     unsigned long long states_in, states_rejected, state_records_out, demands_out;
     unsigned long long messages_in, messages_out, rate_limited;
-    unsigned long long writes_limited;    /* of rate_limited: store writes over V2S_WRITE_PER_S */
+    unsigned long long writes_limited;    /* of rate_limited: store writes and facility records over their limits */
     unsigned long long fp_relinked;       /* stored flight plans attached to a session */
     unsigned long long binds_deferred;    /* binds held back for a full reliable backlog */
     unsigned long long track_changes;     /* shared track revisions made here */
+    unsigned long long facdata_changes;   /* shared facility record revisions made here */
     unsigned long long codes_assigned;    /* CODE_REQUESTs answered with a code */
     size_t tracks;                        /* shared tracks known here */
     unsigned build_threads;

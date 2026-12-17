@@ -610,6 +610,7 @@ void v2s_track_session_down(v2srv *v, uint64_t id, int may_resume)
 static void departed(v2srv *v, uint64_t id)
 {
     size_t j;
+    v2s_facdata_departed(v, id);
     for (j = 0; j < v->tracks.cap; j++) {
         v2s_track *t = at(v, j);
         int ch = 0;

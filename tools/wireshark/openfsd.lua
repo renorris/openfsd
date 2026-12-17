@@ -334,6 +334,21 @@ local CATALOG = {
         {n="target", t="u64"},
         {n="code", t="u16"},
     }},
+    [0x3c] = {name="FACILITY_DATA", dir="both", fields={
+        {n="facility", t="str", c="TOKEN", lo=1, hi=32},
+        {n="kind", t="u8"},
+        {n="key", t="str", c="TOKEN", lo=0, hi=64},
+        {n="revision", t="vu"},
+        {n="writer", t="u64"},
+        {n="subject", t="u64"},
+        {n="flags", t="flags8"},
+        {n="value", t="bytes", lo=0, hi=6144},
+    }},
+    [0x3d] = {name="FACILITY_SUBSCRIBE", dir="C→S", fields={
+        {n="facilities", t="list", lo=0, hi=16, sub={
+            {n="facility", t="str", c="TOKEN", lo=1, hi=32},
+        }},
+    }},
     [0x40] = {name="FLIGHT_PLAN", dir="both", fields={
         {n="op", t="u8"},
         {n="from", t="u64"},

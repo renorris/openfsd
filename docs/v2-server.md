@@ -286,6 +286,18 @@ also read into the track.
 - **Metrics.** `openfsd_v2_tracks`, `openfsd_v2_track_changes_total` and
   `openfsd_v2_codes_assigned_total` ([operations](operations.md)).
 
+## Shared facility data
+
+Controllers of one facility can share state the server does not model, such as surface display
+annotations, strip bays and departure clearances, as opaque records
+([protocol](protocol-v2.md#shared-facility-data)). The server numbers each change, keeps the newest
+copy, and sends it to every session subscribed to the facility; a late subscriber gets everything so
+far. A record about an aircraft ends when that aircraft leaves for good. A session may write 10 records
+a second (bursts of 100: a tower controller moves strips in quick runs), and a server keeps up to
+1024 records per facility and 8192 in all. Edges keep a
+copy of every record, send their changes to each other, and send their own again every minute. The
+nas engine keeps its tower displays' shared state in them.
+
 ## Capacity
 
 One process serves every v2 client of a server. Its threads:

@@ -225,6 +225,8 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x39 | [TRACK](#0x39-track) | S→C | The shared ATC state of a target, as the server keeps it: owner, pending handoff, point-outs and the data controllers set. Sent to controllers with capability `ATC_TRACKS` when the target enters their view and after every change. |
 | 0x3A | [CODE_REQUEST](#0x3a-code_request) | C→S | Ask the server for a free transponder code for a target, from the controller's code banks. |
 | 0x3B | [CODE_RESULT](#0x3b-code_result) | S→C | Answer to CODE_REQUEST. |
+| 0x3C | [FACILITY_DATA](#0x3c-facility_data) | both | A shared facility record: state the controllers of one facility share (surface track annotations, temporary data, strip bays, clearances) that the server keeps and relays without reading it. Clients write it; the server sends it to every session subscribed to the facility. |
+| 0x3D | [FACILITY_SUBSCRIBE](#0x3d-facility_subscribe) | C→S | Choose the facilities whose records this session receives. |
 | 0x40 | [FLIGHT_PLAN](#0x40-flight_plan) | both | File, amend, or deliver a flight plan. The server stores it against the subject's account and label, and attaches it again (filed anew to controllers) when that account comes online with that label within the relink window. |
 | 0x41 | [FLIGHT_PLAN_QUERY](#0x41-flight_plan_query) | C→S | Ask the server for a session's flight plan. |
 | 0x48 | [METAR_REQUEST](#0x48-metar_request) | C→S | Ask for a METAR. |
@@ -936,6 +938,47 @@ Example (`messages/3b-code-result.txt`, fixture `code-result`): 4602 (4601 was t
 hex 3b 01 00 01 4c f8 77 c5 8f 32 09 82
 ```
 
+### 0x3C FACILITY_DATA
+
+A shared facility record: state the controllers of one facility share (surface track annotations, temporary data, strip bays, clearances) that the server keeps and relays without reading it. Clients write it; the server sends it to every session subscribed to the facility. Direction: both.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `facility` | str TOKEN, 1..32 bytes | Facility id (an airport, a terminal facility, a centre). |
+| 2 | `kind` | u8 | Record kind, 1..255, chosen by the clients that use it (opaque to the server). |
+| 3 | `key` | str TOKEN, 0..64 bytes | Record key within the facility and kind. |
+| 4 | `revision` | vu | The server's: increases with every change. Clients send 0. |
+| 5 | `writer` | u64 | Session whose change made this revision; 0 = the server. Clients send 0. |
+| 6 | `subject` | u64 | A session the record is about; the record ends when that session leaves for good. 0 = none. |
+| 7 | `flags` | flags8 | Bit 0 `DELETE`: the record is gone (value empty). Bit 1 `SNAPSHOT`: sent because the receiver subscribed, not for a change. |
+| 8 | `value` | bytes, 0..6144 | The record, opaque to the server. |
+
+Example (`messages/3c-facility-data.txt`, fixture `facdata-write`): SAN_TWR writes a record about ROU1887 for KSAN (the client's form).
+
+```text
+hex 3c 04 4b 53 41 4e 01 06 30 78 31 38 38 37 00 00 00 00 00 00 00 00 00 00
+hex 01 4c f8 77 c5 8f 32 00 07 93 01 a3 53 46 52 c2
+```
+
+Needs capability `FACILITY_DATA`. The server takes a record from a controller (at most 10 a second, bursts of 100), gives it the next revision and the writer's session, keeps it (last writer wins) and sends it to every session subscribed to its facility, the writer included. A `DELETE` removes it. See [Shared facility data](#shared-facility-data).
+
+### 0x3D FACILITY_SUBSCRIBE
+
+Choose the facilities whose records this session receives. Direction: C→S.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `facilities` | list, 0..16 | Facility ids (the whole set; an empty list ends every subscription): |
+| | `facilities.facility` | str TOKEN, 1..32 bytes | Facility id. |
+
+Example (`messages/3d-facility-subscribe.txt`, fixture `facsub`): Records of KSAN and ZLA.
+
+```text
+hex 3d 02 04 4b 53 41 4e 03 5a 4c 41
+```
+
+The server answers with every record of each facility newly in the set (flag `SNAPSHOT`), then sends their changes as they happen.
+
 ### 0x40 FLIGHT_PLAN
 
 File, amend, or deliver a flight plan. The server stores it against the subject's account and label, and attaches it again (filed anew to controllers) when that account comes online with that label within the relink window. Direction: both.
@@ -1366,6 +1409,37 @@ every other edge as a `TRACK`; each edge keeps a copy of every track and takes o
 revision (equal revisions: the higher writer). Codes are unique among the tracks an edge knows, so
 two controllers on different edges asking within the same moment can be given the same code.
 
+## Shared facility data
+
+Some state belongs to a facility rather than to one aircraft or one controller: the annotations a
+surface display puts on its targets, temporary map data, a tower's strip bays, departure clearances.
+FSD has no messages for it, so every client keeps its own. The v2 server keeps it for the clients
+that want it, as **records**, and does not read them: a record is a facility id, a kind and a key
+chosen by the clients that use them, and an opaque value up to 6144 bytes. Sessions ask for it with
+capability `FACILITY_DATA` (bit 9); only controllers may write or subscribe.
+
+**Writing.** A controller sends `FACILITY_DATA` with `revision` and `writer` 0. The server gives the
+record the next revision and the writer's session, keeps it (the last writer wins), and sends it to
+every session subscribed to its facility, the writer included, so every client ends up applying
+changes in the server's order. `DELETE` removes it. A session may write 10 records a second (bursts of 100) and is refused
+past that with `ERROR` `RATE_LIMITED`, like any other write; a server keeps up to 1024 records per facility and 8192 in all, and refuses a new record past that
+with `ERROR` `RATE_LIMITED`.
+
+**Reading.** `FACILITY_SUBSCRIBE` names the facilities whose records a session receives (up to 16;
+each one replaces the set before). For every facility new to the set the server first sends each
+record it has, with flag `SNAPSHOT`. A client that applied a write of its own before the server
+refused it gets back in step by subscribing to an empty set, then to its set again, and keeping only
+the records that arrive.
+
+**When people leave.** A record may name a `subject` session (the aircraft an annotation is about).
+When that session leaves for good, the server deletes the record and tells subscribers. A session
+that drops and resumes keeps its records; one that resumes on a new connection subscribes again.
+
+**Between servers.** On a network of edges, every change goes from the edge where it was made to
+every other edge; each keeps a copy of every record and takes one with a higher revision (equal
+revisions: the higher writer). The edge that made the latest change of a record sends it again every
+minute, so an edge that starts later catches up.
+
 ## Datagram type registry
 
 State datagrams carry a type byte and a body (framing in [transport](protocol-v2-transport.md)).
@@ -1482,6 +1556,7 @@ answers a refused message with more bytes than it received (no amplification).
 | 6 | `DEVICE_LOGIN` | `LOGIN` auth 3 |
 | 7 | `VIS_CENTERS` | `VIS_CENTER` |
 | 8 | `ATC_TRACKS` | `TRACK`, `CODE_REQUEST`, `CODE_RESULT`, `ATC_DATA` operations 19 to 22 ([shared tracks](#shared-tracks)) |
+| 9 | `FACILITY_DATA` | `FACILITY_DATA`, `FACILITY_SUBSCRIBE` ([shared facility data](#shared-facility-data)) |
 
 FSD's own `CAPS` exchange is unaffected: it is an ordinary `QUERY`/`REPLY` between clients.
 

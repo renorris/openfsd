@@ -117,7 +117,7 @@ static void test_catalog(void)
             T_ASSERT(strcmp(v2_msg_name(v2_msg_type_at(j)), v2_msg_name(t)) != 0);
         }
     }
-    T_EQ_INT(i, 48);
+    T_EQ_INT(i, 50);
     T_ASSERT(!v2_msg_known(0));
     T_ASSERT(!v2_msg_known(0x60));
     T_ASSERT(!v2_msg_known(0x80));
@@ -632,6 +632,40 @@ static void test_ranges(void)
     m.u.track.po[0].status = V2_PO_REJECTED;
     T_EQ_INT(enc(&b, &m), 0);
     m.u.track.npo = V2_MAX_POINTOUTS + 1;
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+
+    /* FACILITY_DATA: a facility, kind 1..255, a token key, no value with DELETE */
+    v2_msg_init(&m, V2_MSG_FACILITY_DATA);
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    m.u.facdata.facility = slice_cstr("EIDW");
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.facdata.kind = 1;
+    m.u.facdata.key = slice_cstr("a b");
+    T_EQ_INT(enc(&b, &m), V2_MSG_CHARSET);
+    m.u.facdata.key = slice_cstr("01HXYZ");
+    m.u.facdata.value = slice_cstr("x");
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.facdata.flags = V2_FACDATA_DELETE;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.facdata.value = slice_cstr("");
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.facdata.flags = 0x04;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    {
+        static char big[V2_FACDATA_VALUE_MAX + 1];
+        m.u.facdata.flags = 0;
+        m.u.facdata.value = slice_make(big, sizeof big);
+        T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    }
+    /* FACILITY_SUBSCRIBE: up to 16 non-empty ids */
+    v2_msg_init(&m, V2_MSG_FACILITY_SUBSCRIBE);
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.facsub.n = 1;
+    m.u.facsub.facility[0] = slice_cstr("");
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    m.u.facsub.facility[0] = slice_cstr("EIDW");
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.facsub.n = V2_MAX_FACILITIES + 1;
     T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
 
     /* CODE_REQUEST: a target, 1..8 ranges, first <= last <= 07777 */

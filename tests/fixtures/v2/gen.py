@@ -444,6 +444,25 @@ CATALOG = [
         S("target", "u64", "The request's."),
         S("code", "u16", "The code assigned, octal value 0..4095, or 65535 when none was free."),
     ]),
+    Msg(0x3C, "FACILITY_DATA", "both", "A shared facility record: state the controllers of one facility share (surface track annotations, temporary data, strip bays, clearances) that the server keeps and relays without reading it. Clients write it; the server sends it to every session subscribed to the facility.", [
+        S("facility", K(1, 32), "Facility id (an airport, a terminal facility, a centre)."),
+        S("kind", "u8", "Record kind, 1..255, chosen by the clients that use it (opaque to the server)."),
+        S("key", K(0, 64), "Record key within the facility and kind."),
+        S("revision", "vu", "The server's: increases with every change. Clients send 0."),
+        S("writer", "u64", "Session whose change made this revision; 0 = the server. Clients send 0."),
+        S("subject", "u64", "A session the record is about; the record ends when that session leaves for good. 0 = none."),
+        S("flags", "flags8", "Bit 0 `DELETE`: the record is gone (value empty). Bit 1 `SNAPSHOT`: sent because the receiver subscribed, not for a change."),
+        S("value", "bytes:0:6144", "The record, opaque to the server."),
+    ], "", "Needs capability `FACILITY_DATA`. The server takes a record from a controller (at most 10 a second, "
+       "bursts of 100), gives it the next revision and the writer's session, keeps it (last writer wins) "
+       "and sends it to every session subscribed to its facility, the writer included. A `DELETE` removes "
+       "it. See [Shared facility data](#shared-facility-data)."),
+    Msg(0x3D, "FACILITY_SUBSCRIBE", "C→S", "Choose the facilities whose records this session receives.", [
+        S("facilities", "list:0:16", "Facility ids (the whole set; an empty list ends every subscription):", [
+            S("facility", K(1, 32), "Facility id."),
+        ]),
+    ], "", "The server answers with every record of each facility newly in the set (flag `SNAPSHOT`), then "
+       "sends their changes as they happen."),
     Msg(0x40, "FLIGHT_PLAN", "both", "File, amend, or deliver a flight plan. The server stores it against the subject's account and label, and attaches it again (filed anew to controllers) when that account comes online with that label within the relink window.", [
         S("op", "u8", "1 file, 2 amend, 3 result (the server delivering a plan: query answer or relay)."),
         S("from", "u64", SID_FROM),
@@ -857,6 +876,19 @@ def build_fixtures():
        dict(req_id=1, target="ROU1887", ranges=[{"first": 0o4601, "last": 0o4677},
                                                  {"first": 0o0301, "last": 0o0377}]))
     fx("CODE_RESULT", "code-result", "4602 (4601 was taken).", dict(req_id=1, target="ROU1887", code=0o4602))
+    fx("FACILITY_DATA", "facdata-write", "SAN_TWR writes a record about ROU1887 for KSAN (the client's form).",
+       dict(facility="KSAN", kind=1, key="0x1887", revision=0, writer=0, subject="ROU1887", flags=0,
+            value=bytes.fromhex("9301a3534652c2")))
+    fx("FACILITY_DATA", "facdata", "The same record as the server sends it to subscribers.",
+       dict(facility="KSAN", kind=1, key="0x1887", revision=3, writer="SAN_TWR", subject="ROU1887", flags=0,
+            value=bytes.fromhex("9301a3534652c2")))
+    fx("FACILITY_DATA", "facdata-snapshot", "The record, sent as SAN_APP subscribes to KSAN.",
+       dict(facility="KSAN", kind=1, key="0x1887", revision=3, writer="SAN_TWR", subject="ROU1887", flags=2,
+            value=bytes.fromhex("9301a3534652c2")))
+    fx("FACILITY_DATA", "facdata-delete", "The record is deleted.",
+       dict(facility="KSAN", kind=1, key="0x1887", revision=4, writer="SAN_TWR", subject="ROU1887", flags=1,
+            value=b""))
+    fx("FACILITY_SUBSCRIBE", "facsub", "Records of KSAN and ZLA.", dict(facilities=["KSAN", "ZLA"]))
     fx("FLIGHT_PLAN", "fp-file", "A pilot files (to SERVER): op 1.",
        dict(op=1, **{"from": "AAL152"}, to="SERVER", subject="AAL152", revision=0, **PLAN_AAL152),
        fsd="$FPAAL152:SERVER:" + PLAN_FSD, self="AAL152")

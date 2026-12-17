@@ -63,6 +63,17 @@ int v2s_write_ok(v2s_sess *s, uint32_t type, uint64_t subject)
     return 0;
 }
 
+int v2s_facdata_ok(v2s_sess *s, uint32_t type, uint64_t subject)
+{
+    v2srv *v = s->srv;
+    if (rate_ok(&s->fd_tokens, &s->fd_t, v2s_wall_ms(v), V2S_FACDATA_PER_S, V2S_FACDATA_BURST))
+        return 1;
+    v->st.rate_limited++;
+    v->st.writes_limited++;
+    refuse(s, V2_EC_RATE_LIMITED, type, subject, "Too many changes; try again shortly");
+    return 0;
+}
+
 /* The `from` a client wrote: its own id or 0. 1 ok (now its id), 0 refused. */
 static int fix_from(v2s_sess *s, uint64_t *from, uint32_t type)
 {
@@ -971,6 +982,31 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
             break;
         v2s_track_code_request(s, &m.u.code_request);
         break;
+    case V2_MSG_FACILITY_DATA:
+        if (!is_atc(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            break;
+        }
+        if (!(s->client_caps & V2_CAP_FACILITY_DATA)) {
+            refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Needs the FACILITY_DATA capability");
+            break;
+        }
+        if (!v2s_facdata_ok(s, m.type, m.u.facdata.subject))
+            break;
+        if (v2s_facdata_msg(s, &m.u.facdata) != 0)
+            refuse(s, V2_EC_RATE_LIMITED, m.type, m.u.facdata.subject, "Too many facility records");
+        break;
+    case V2_MSG_FACILITY_SUBSCRIBE:
+        if (!is_atc(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            break;
+        }
+        if (!(s->client_caps & V2_CAP_FACILITY_DATA)) {
+            refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Needs the FACILITY_DATA capability");
+            break;
+        }
+        v2s_facdata_subscribe(s, &m.u.facsub);
+        break;
     case V2_MSG_FLIGHT_PLAN: on_flight_plan(s, &m); break;
     case V2_MSG_FLIGHT_PLAN_QUERY: on_fp_query(s, &m); break;
     case V2_MSG_METAR_REQUEST: on_metar_request(s, &m); break;
@@ -1064,6 +1100,10 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
         uint64_t from = 0;
         if (m.type == V2_MSG_TRACK) {
             v2s_track_remote(v, &m.u.track);
+            return 0;
+        }
+        if (m.type == V2_MSG_FACILITY_DATA) {
+            v2s_facdata_remote(v, &m.u.facdata);
             return 0;
         }
         if (m.type == V2_MSG_TEXT)

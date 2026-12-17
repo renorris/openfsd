@@ -40,6 +40,8 @@ enum { VS_HELLO, VS_AUTH, VS_ONLINE, VS_CLOSING };
 
 typedef struct v2s_sess v2s_sess;
 typedef struct v2s_track v2s_track;     /* track.c */
+typedef struct v2s_frec v2s_frec;       /* facdata.c */
+#define V2S_FACID_MAX 32                /* FACILITY_DATA facility ids */
 struct v2s_departure;                   /* track.c */
 struct v2s_sess {
     uint32_t magic;         /* V2S_SESS_MAGIC: the first member, like a foreign connection's */
@@ -93,6 +95,8 @@ struct v2s_sess {
     long long search_t;
     double write_tokens;     /* messages that write the store: flight plans, sector claims */
     long long write_t;
+    double fd_tokens;        /* facility records written (facdata.c) */
+    long long fd_t;
     long long label_t;       /* last LABEL_SET */
     int bad;                 /* malformed or refused messages, decaying */
     long long bad_t;
@@ -112,6 +116,8 @@ struct v2s_sess {
     v2s_sess *close_next;
     v2s_sess *all_prev, *all_next;
     struct v2s_p2p_sess *p2p; /* peer to peer (p2p.c), NULL until the handshake */
+    char (*facsub)[V2S_FACID_MAX + 1]; /* FACILITY_SUBSCRIBE set (facdata.c), NULL = none */
+    uint8_t nfacsub;
     /* flight plan: the encoded FLIGHT_PLAN message, kept in the store under
      * (cid, label) */
     uint8_t *fp;
@@ -211,6 +217,8 @@ struct v2srv {
     v2s_idmap tracks;       /* shared tracks by target (track.c) */
     struct v2s_departure *deps; /* sessions that left, until gone for good (track.c) */
     size_t ndeps, capdeps;
+    v2s_frec *frec;         /* shared facility records (facdata.c) */
+    size_t nfrec, capfrec;
     v2_fsdmap *map;
     uint32_t next_bridge_ms;
     v2s_sess *closing;
@@ -320,6 +328,14 @@ void v2s_track_housekeep(v2srv *v);
 void v2s_track_remote(v2srv *v, const v2_track *k);
 size_t v2s_track_count(const v2srv *v);
 void v2s_track_free(v2srv *v);
+/* shared facility records (facdata.c) */
+int v2s_facdata_msg(v2s_sess *s, const v2_facility_data *d); /* -1 when full */
+void v2s_facdata_subscribe(v2s_sess *s, const v2_facility_subscribe *q);
+void v2s_facdata_departed(v2srv *v, uint64_t id);
+void v2s_facdata_remote(v2srv *v, const v2_facility_data *d);
+void v2s_facdata_housekeep(v2srv *v);
+size_t v2s_facdata_count(const v2srv *v);
+void v2s_facdata_free(v2srv *v);
 /* Deliver m (from field set) to one v2 session; 0 or -1. */
 int v2s_deliver(v2srv *v, uint64_t to, const v2_msg *m);
 
@@ -392,6 +408,11 @@ long long v2s_fp_touch_ms(const v2srv *v);
 #define V2S_WRITE_PER_S 1.0
 #define V2S_WRITE_BURST 10.0
 int v2s_write_ok(v2s_sess *s, uint32_t type, uint64_t subject);
+/* Facility records (memory only, small) have a bucket of their own: a
+ * tower controller moves strips and tags targets in quick runs. */
+#define V2S_FACDATA_PER_S 10.0
+#define V2S_FACDATA_BURST 100.0
+int v2s_facdata_ok(v2s_sess *s, uint32_t type, uint64_t subject);
 /* The same without refusing anything: 1 if a token was taken. */
 int v2s_write_take(v2s_sess *s);
 /* Renew the leases of online owners (housekeeping). */

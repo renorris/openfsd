@@ -73,6 +73,11 @@ struct tcl {
     uint32_t trk_temp;
     int code_results;
     uint16_t code;
+    /* the last FACILITY_DATA */
+    char fd_key[65], fd_val[64];
+    uint8_t fd_flags;
+    uint32_t fd_rev;
+    uint64_t fd_writer;
 };
 
 typedef struct h2 {
@@ -241,6 +246,13 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             snprintf(t->trk_label, sizeof t->trk_label, "%.*s", (int)k->owner_label.n, k->owner_label.p);
             snprintf(t->trk_sp, sizeof t->trk_sp, "%.*s", (int)k->scratchpad.n, k->scratchpad.p);
             snprintf(t->trk_sp2, sizeof t->trk_sp2, "%.*s", (int)k->scratchpad2.n, k->scratchpad2.p);
+        } else if (m->type == V2_MSG_FACILITY_DATA) {
+            const v2_facility_data *d = &m->u.facdata;
+            snprintf(t->fd_key, sizeof t->fd_key, "%.*s", (int)d->key.n, d->key.p);
+            snprintf(t->fd_val, sizeof t->fd_val, "%.*s", (int)d->value.n, d->value.p);
+            t->fd_flags = d->flags;
+            t->fd_rev = d->revision;
+            t->fd_writer = d->writer;
         } else if (m->type == V2_MSG_CODE_RESULT) {
             t->code_results++;
             t->code = m->u.code_result.code;
@@ -2387,6 +2399,163 @@ static void test_tracks_edges(void)
     h_free(&h);
 }
 
+/* ---- shared facility records -------------------------------------------------------- */
+
+typedef struct {
+    int n, del;
+    uint32_t rev;
+    char key[65];
+} fd_seen;
+static fd_seen fds_seen;
+
+static void fd_broadcast(void *ud, int who, const uint8_t *p, size_t n)
+{
+    v2_msg m;
+    (void)ud;
+    if (who != V2SRV_TO_ATC || v2_msg_decode(slice_make((const char *)p, n), &m) != V2_MSG_OK ||
+        m.type != V2_MSG_FACILITY_DATA)
+        return;
+    fds_seen.n++;
+    fds_seen.del += (m.u.facdata.flags & V2_FACDATA_DELETE) != 0;
+    fds_seen.rev = m.u.facdata.revision;
+    snprintf(fds_seen.key, sizeof fds_seen.key, "%.*s", (int)m.u.facdata.key.n, m.u.facdata.key.p);
+}
+
+static void fd_write(tcl *t, const char *fac, const char *key, uint64_t subject, const char *val, int del)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_FACILITY_DATA);
+    m.u.facdata.facility = slice_cstr(fac);
+    m.u.facdata.kind = 7;
+    m.u.facdata.key = slice_cstr(key);
+    m.u.facdata.subject = subject;
+    m.u.facdata.flags = del ? V2_FACDATA_DELETE : 0;
+    m.u.facdata.value = slice_cstr(del ? "" : val);
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+static void fd_subscribe(tcl *t, const char *fac)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_FACILITY_SUBSCRIBE);
+    if (fac != NULL) {
+        m.u.facsub.n = 1;
+        m.u.facsub.facility[0] = slice_cstr(fac);
+    }
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+static void inject_fd(h2 *h, const char *key, uint32_t rev, uint64_t writer, uint64_t subject, const char *val,
+                      uint8_t flags)
+{
+    v2_msg m;
+    buf b;
+    buf_init(&b, V2_MSG_MAX);
+    v2_msg_init(&m, V2_MSG_FACILITY_DATA);
+    m.u.facdata.facility = slice_cstr("EIDW");
+    m.u.facdata.kind = 7;
+    m.u.facdata.key = slice_cstr(key);
+    m.u.facdata.revision = rev;
+    m.u.facdata.writer = writer;
+    m.u.facdata.subject = subject;
+    m.u.facdata.flags = flags;
+    m.u.facdata.value = slice_cstr(val);
+    T_EQ_INT(v2_msg_encode(&b, &m), 0);
+    T_EQ_INT(v2srv_route_in(h->v, 0, V2SRV_TO_ATC, (const uint8_t *)b.p, b.len), 0);
+    buf_free(&b);
+}
+
+static void test_facdata(void)
+{
+    h2 h;
+    tcl *p, *twr, *gnd, *old;
+    uint64_t far = 0x0002000000000077ull; /* a session on edge 2 */
+    int before;
+    T_CASE("v2srv shared facility records");
+    h_init(&h, 93);
+    h.cfg.hooks.broadcast = fd_broadcast;
+    h.cfg.resume_lifetime_s = 60;
+    h_restart(&h);
+    memset(&fds_seen, 0, sizeof fds_seen);
+    p = h_client(&h, 1003, "pw", "EIN123", V2_ROLE_PILOT, 1);
+    client_caps = V2_CAP_FACILITY_DATA;
+    twr = h_client(&h, 1004, "pw", "EIDW_TWR", V2_ROLE_ATC, 5);
+    gnd = h_client(&h, 1005, "pw", "EIDW_GND", V2_ROLE_ATC, 5);
+    client_caps = 0;
+    old = h_client(&h, 1006, "pw", "EIDW_DEL", V2_ROLE_ATC, 5);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p->online && twr->online && gnd->online && old->online);
+    T_ASSERT(v2c_server_caps(twr->c) & V2_CAP_FACILITY_DATA);
+
+    /* the writer and every subscriber get it, numbered by the server */
+    fd_subscribe(twr, "EIDW");
+    run_for(&h, 1 * SEC);
+    fd_write(twr, "EIDW", "a1", p->session, "TAG1", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(twr->fd_val, "TAG1");
+    T_EQ_INT(twr->fd_rev, 1);
+    T_EQ_INT((long long)twr->fd_writer, (long long)twr->session);
+    T_EQ_INT(gnd->msgs[V2_MSG_FACILITY_DATA], 0);
+    T_EQ_INT(fds_seen.n, 1);
+    /* a late subscriber gets the state so far */
+    fd_subscribe(gnd, "EIDW");
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(gnd->fd_val, "TAG1");
+    T_EQ_INT(gnd->fd_flags, V2_FACDATA_SNAPSHOT);
+    fd_write(gnd, "EIDW", "a1", p->session, "TAG2", 0);
+    fd_write(gnd, "LFPG", "x", 0, "OTHER", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(twr->fd_val, "TAG2");
+    T_EQ_INT(twr->fd_rev, 2);
+    T_EQ_INT((long long)twr->fd_writer, (long long)gnd->session);
+    T_EQ_STR(gnd->fd_val, "TAG2");
+    /* a session without the capability: refused, and sent nothing */
+    fd_write(old, "EIDW", "b", 0, "NO", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(old, V2_EC_UNKNOWN_MESSAGE), 1);
+    T_EQ_INT(old->msgs[V2_MSG_FACILITY_DATA], 0);
+
+    /* between edges: newer wins, older and ties by a lower writer are ignored */
+    inject_fd(&h, "a1", 5, far, p->session, "REMOTE", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(twr->fd_val, "REMOTE");
+    before = twr->msgs[V2_MSG_FACILITY_DATA];
+    inject_fd(&h, "a1", 4, far, p->session, "OLD", 0);
+    inject_fd(&h, "a1", 5, far - 1u, p->session, "TIE", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(twr->msgs[V2_MSG_FACILITY_DATA], before);
+    inject_fd(&h, "r1", 1, far, 0, "R", 0);
+    inject_fd(&h, "r1", 2, far, 0, "", V2_FACDATA_DELETE);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(twr->fd_key, "r1");
+    T_EQ_INT(twr->fd_flags, V2_FACDATA_DELETE);
+
+    /* unsubscribed: nothing more */
+    fd_subscribe(gnd, NULL);
+    run_for(&h, 1 * SEC);
+    before = gnd->msgs[V2_MSG_FACILITY_DATA];
+    fd_write(twr, "EIDW", "c", 0, "C", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(gnd->msgs[V2_MSG_FACILITY_DATA], before);
+    T_EQ_STR(twr->fd_val, "C");
+    /* a delete */
+    fd_write(twr, "EIDW", "c", 0, NULL, 1);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(twr->fd_flags, V2_FACDATA_DELETE);
+    T_EQ_STR(twr->fd_key, "c");
+
+    /* the subject leaves for good: its record ends everywhere */
+    fds_seen.del = 0;
+    p->n->out.down = 1;
+    p->n->in_down = 1;
+    p->fly = 0;
+    run_for(&h, 110 * SEC);
+    T_EQ_STR(twr->fd_key, "a1");
+    T_EQ_INT(twr->fd_flags, V2_FACDATA_DELETE);
+    T_EQ_INT(fds_seen.del, 1);
+    h_free(&h);
+}
+
 /* V2SRV_TEST=name runs one case (debugging). */
 static void run_case(const char *name, void (*fn)(void))
 {
@@ -2418,6 +2587,7 @@ void suite_v2srv(void)
     run_case("fsd", test_fsd_interop);
     run_case("fsd_amend", test_fsd_amend_v2);
     run_case("tracks", test_tracks);
+    run_case("facdata", test_facdata);
     run_case("tracks_edges", test_tracks_edges);
     run_case("demo", test_demo);
     run_case("fsd_demo", test_fsd_demo);

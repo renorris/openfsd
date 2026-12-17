@@ -230,6 +230,8 @@ int v2s_send(v2s_sess *s, const v2_msg *m)
         (m->type == V2_MSG_TRACK || m->type == V2_MSG_CODE_RESULT ||
          (m->type == V2_MSG_ATC_DATA && m->u.atc_data.op >= V2_ATC_SCRATCHPAD2)))
         return 0;
+    if (!(s->client_caps & V2_CAP_FACILITY_DATA) && m->type == V2_MSG_FACILITY_DATA)
+        return 0;
     buf_reset(&v->mb);
     r = v2_msg_encode(&v->mb, m);
     if (r != V2_MSG_OK || v->mb.err) {
@@ -344,6 +346,7 @@ static void sess_free(v2s_sess *s)
 {
     v2s_p2p_sess_free(s);
     free(s->fp);
+    free(s->facsub);
     free(s);
 }
 
@@ -1389,7 +1392,9 @@ static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_
     s->search_tokens = 5.0;
     s->search_t = s->created_ms;
     s->write_tokens = V2S_WRITE_BURST;
+    s->fd_tokens = V2S_FACDATA_BURST;
     s->write_t = s->created_ms;
+    s->fd_t = s->created_ms;
     addr_text(info->addr, s->ip, sizeof s->ip, s->ipkey, sizeof s->ipkey);
     if (per_ip_on(v)) {
         v2s_addr *a = addr_get(v, s->ipkey);
@@ -1419,7 +1424,8 @@ static void send_server_info(v2s_sess *s)
     m.u.server_info.version = V2_APP_VERSION;
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
     m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
-                                    V2_CAP_DEVICE_LOGIN | V2_CAP_ATC_TRACKS | (v->cfg.p2p ? V2_CAP_P2P : 0u);
+                                    V2_CAP_DEVICE_LOGIN | V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA |
+                                    (v->cfg.p2p ? V2_CAP_P2P : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");
     (void)v2s_send(s, &m);
@@ -1499,6 +1505,7 @@ static void housekeep(v2srv *v)
     v2s_fp_housekeep(v);
     v2s_p2p_housekeep(v);
     v2s_track_housekeep(v);
+    v2s_facdata_housekeep(v);
     {
         tp_endpoint_stats es;
         long long dt = now - v->rate_ms;
@@ -1838,6 +1845,7 @@ void v2srv_stop(v2srv *v)
     v2s_snap_free(v);
     v2s_p2p_free(v);
     v2s_track_free(v);
+    v2s_facdata_free(v);
     world_free(v->wd);
     v2s_idmap_free(&v->ids);
     {
