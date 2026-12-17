@@ -21,6 +21,7 @@ struct nas_hub {
     int dead;
     int closed_cb;        /* on_close has run */
     int in_cb;            /* inside on_data */
+    int discard;          /* the message being built answers a call that wants no result */
     long long last_in_ms, last_ping_ms;
     void *user;
     nas_hub_stats st;
@@ -301,7 +302,7 @@ void nas_hub_close(nas_hub *h, const char *error)
 
 void nas_hub_complete_void(nas_hub *h, slice invocation_id)
 {
-    if (h->dead)
+    if (h->dead || invocation_id.n == 0)
         return;
     sr_put_completion_void(&h->out, invocation_id);
     h->st.msgs_out++;
@@ -310,7 +311,7 @@ void nas_hub_complete_void(nas_hub *h, slice invocation_id)
 
 void nas_hub_complete_error(nas_hub *h, slice invocation_id, const char *error)
 {
-    if (h->dead)
+    if (h->dead || invocation_id.n == 0)
         return;
     sr_put_completion_error(&h->out, invocation_id, error);
     h->st.msgs_out++;
@@ -320,18 +321,21 @@ void nas_hub_complete_error(nas_hub *h, slice invocation_id, const char *error)
 buf *nas_hub_begin_result(nas_hub *h, slice invocation_id)
 {
     sr_begin_completion(&h->scratch, invocation_id);
+    h->discard = invocation_id.n == 0;
     return &h->scratch;
 }
 
 buf *nas_hub_begin_call(nas_hub *h, const char *target, uint32_t nargs)
 {
     sr_begin_invocation(&h->scratch, target, nargs);
+    h->discard = 0;
     return &h->scratch;
 }
 
 void nas_hub_send(nas_hub *h)
 {
-    if (h->dead) {
+    if (h->dead || h->discard) {
+        h->discard = 0;
         buf_reset(&h->scratch);
         return;
     }

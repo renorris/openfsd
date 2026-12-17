@@ -48,6 +48,8 @@ void nas_hub_set_user(nas_hub *h, void *user);
 void *nas_hub_user(const nas_hub *h);
 
 /* Answers to an invocation with an id. */
+/* Completions. An empty invocation id (a call that wants no result)
+ * sends nothing. */
 void nas_hub_complete_void(nas_hub *h, slice invocation_id);
 void nas_hub_complete_error(nas_hub *h, slice invocation_id, const char *error);
 /* A result: append one MessagePack value to the returned buf, then
