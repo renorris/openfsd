@@ -21,6 +21,8 @@ struct http_req {
     int nh;
     int head_only;
     int streaming;
+    int upgraded;      /* streaming, and the client's bytes go to on_data */
+    void (*on_data)(void *ud, const char *p, size_t n);
     void (*on_close)(void *ud);
     void *ud;
     void *user;
@@ -166,7 +168,12 @@ static size_t in_cap(const conn *c) { return c->srv->cfg.max_head + c->srv->cfg.
 /* No further request will be read: input is drained and dropped (so a
  * client cannot park a megabyte behind an event stream, and a FIN is still
  * seen). */
-static int discarding(const conn *c) { return c->close_after || (c->req != NULL && c->req->streaming); }
+static int discarding(const conn *c)
+{
+    return c->close_after || (c->req != NULL && c->req->streaming && !c->req->upgraded);
+}
+
+static int upgraded(const conn *c) { return c->req != NULL && c->req->upgraded && !c->close_after; }
 
 /* Room for more input. While a request is with its handler, buffer at most
  * one more head; otherwise a full request. A full buffer with no request
@@ -191,7 +198,8 @@ static void arm(conn *c)
 {
     /* Leftover requests (c->more) poll for writability too: the socket is
      * almost always writable, so the next pass resumes them. */
-    unsigned want = (c->out.len > 0 || c->more ? LOOP_WRITE : 0u) | (discarding(c) || in_room(c) > 0 ? LOOP_READ : 0u);
+    unsigned want = (c->out.len > 0 || c->more ? LOOP_WRITE : 0u) |
+                    (discarding(c) || upgraded(c) || in_room(c) > 0 ? LOOP_READ : 0u);
     if (c->dead)
         return;
     if (want != c->events) {
@@ -497,6 +505,13 @@ static void process_inner(conn *c)
     size_t off = 0;
     c->more = 0;
     dispatch(c, &off);
+    /* Bytes that followed an upgrade request belong to the new protocol. */
+    if (!c->dead && upgraded(c) && off < c->in.len) {
+        http_req *r = c->req;
+        size_t from = off;
+        off = c->in.len;
+        r->on_data(r->ud, c->in.p + from, c->in.len - from);
+    }
     /* Handlers never touch c->in, and the connection's memory lives until
      * http_flush, so this is safe even if c died meanwhile. */
     buf_consume(&c->in, off);
@@ -541,8 +556,8 @@ static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
         char tmp[16384];
         size_t total = 0;
         while (total < READ_BUDGET) {
-            int discard = discarding(c);
-            size_t room = discard ? sizeof tmp : in_room(c);
+            int discard = discarding(c), up = upgraded(c);
+            size_t room = discard || up ? sizeof tmp : in_room(c);
             long n;
             if (room == 0)
                 break; /* paused until process() drains the buffer */
@@ -557,6 +572,12 @@ static void on_conn(loop *l, sock_t s, unsigned ev, void *ud)
             c->last_ms = loop_now_ms();
             if (discard)
                 continue;
+            if (up) {
+                c->req->on_data(c->req->ud, tmp, (size_t)n);
+                if (c->dead)
+                    return;
+                continue;
+            }
             if (c->head_start_ms == 0 && c->req == NULL)
                 c->head_start_ms = c->last_ms;
             buf_put(&c->in, tmp, (size_t)n);
@@ -880,6 +901,32 @@ int http_stream_begin(http_req *r, const char *content_type, const char *extra_h
     buf_puts(&c->out, "\r\n");
     /* Do not write here: a failed send would close the connection and run
      * on_close before the caller has finished setting up. */
+    arm(c);
+    return 0;
+}
+
+int http_upgrade_begin(http_req *r, const char *extra_headers, void (*on_data)(void *ud, const char *p, size_t n),
+                       void (*on_close)(void *ud), void *ud)
+{
+    conn *c = r->c;
+    if (c == NULL || c->dead || on_data == NULL)
+        return -1;
+    if (extra_headers && !headers_ok(extra_headers)) {
+        log_error("http: malformed upgrade header for %.*s", (int)r->path.n, r->path.p);
+        return -1;
+    }
+    r->streaming = 1;
+    r->upgraded = 1;
+    r->on_data = on_data;
+    r->on_close = on_close;
+    r->ud = ud;
+    c->keepalive = 0;
+    count_status(c->srv, 101);
+    out_queue(c);
+    buf_puts(&c->out, "HTTP/1.1 101 Switching Protocols\r\n");
+    if (extra_headers)
+        buf_puts(&c->out, extra_headers);
+    buf_puts(&c->out, "\r\n");
     arm(c);
     return 0;
 }

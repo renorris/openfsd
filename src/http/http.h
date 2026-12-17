@@ -99,6 +99,18 @@ int http_stream_begin(http_req *r, const char *content_type, const char *extra_h
 int http_stream_write(http_req *r, const void *p, size_t n);
 void http_stream_end(http_req *r);
 
+/* Protocol upgrade (WebSocket): answers 101 Switching Protocols with
+ * extra_headers ("Upgrade: websocket\r\nConnection: Upgrade\r\n..."; the
+ * caller checks the request) and hands the connection over. From then on
+ * every byte the client sends goes to on_data, on the loop thread, as it
+ * arrives (bytes already received after the request first); write with
+ * http_stream_write and end with http_stream_end, as for a stream, and
+ * on_close runs as for one. on_data may write, end or close. Returns -1
+ * (r still yours to answer) if the client left or the headers are
+ * malformed. */
+int http_upgrade_begin(http_req *r, const char *extra_headers, void (*on_data)(void *ud, const char *p, size_t n),
+                       void (*on_close)(void *ud), void *ud);
+
 /* ---- helpers ---- */
 /* Value of `key` in an application/x-www-form-urlencoded string (query or
  * body), percent-decoded into out ('+' is a space). The first occurrence

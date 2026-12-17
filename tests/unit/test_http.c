@@ -9,6 +9,7 @@
 #include "suites.h"
 
 #include "http/http.h"
+#include "http/ws.h"
 #include "net/loop.h"
 #include "net/sock.h"
 
@@ -20,6 +21,8 @@ typedef struct {
     http_req *held;     /* a request the handler did not answer yet */
     http_req *stream;   /* an open event stream */
     int stream_closed;  /* on_close ran */
+    http_req *up;       /* an upgraded connection (echoes its input) */
+    int up_closed;
 } hs;
 
 static size_t strnlen_(const char *s, size_t max)
@@ -35,6 +38,25 @@ static void on_stream_close(void *ud)
     hs *h = ud;
     h->stream_closed++;
     h->stream = NULL;
+}
+
+static void on_up_data(void *ud, const char *p, size_t n)
+{
+    hs *h = ud;
+    if (n == 4 && memcmp(p, "QUIT", 4) == 0) {
+        http_req *r = h->up;
+        h->up = NULL;
+        http_stream_end(r);
+        return;
+    }
+    (void)http_stream_write(h->up, p, n);
+}
+
+static void on_up_close(void *ud)
+{
+    hs *h = ud;
+    h->up_closed++;
+    h->up = NULL;
 }
 
 /* Routes: /hold (answer later), /stream (event stream), anything else echoes
@@ -84,6 +106,17 @@ static void handler(void *ctx, http_req *r)
             h->stream = r;
         else
             http_respond(r, 503, "text/plain", NULL, "", 0);
+        return;
+    }
+    if (slice_eq_cstr(p, "/ws")) {
+        char hdr[256];
+        if (ws_handshake(r, hdr, sizeof hdr) == 0) {
+            h->up = r; /* before: bytes after the request arrive inside the call */
+            if (http_upgrade_begin(r, hdr, on_up_data, on_up_close, h) != 0)
+                h->up = NULL;
+        } else {
+            http_respond(r, 400, "text/plain", NULL, "", 0);
+        }
         return;
     }
     if (slice_eq_cstr(p, "/stream")) {
@@ -704,8 +737,71 @@ static void test_cookie_get(void)
     hs_stop(&h);
 }
 
+static void test_upgrade(void)
+{
+    hs h;
+    http_config cfg;
+    sock_t c;
+    char got[1024];
+    size_t n;
+    static const char req[] = "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: keep-alive, Upgrade\r\n"
+                              "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\nearly";
+    http_config_defaults(&cfg);
+    T_CASE("an upgraded connection gets every byte, from right after the request");
+    if (hs_start(&h, &cfg) != 0) {
+        T_ASSERT(0);
+        return;
+    }
+    c = client(&h);
+    send_all(&h, c, req, sizeof req - 1);
+    n = read_until(&h, c, got, sizeof got, "early", 1, 2000, NULL);
+    T_ASSERT(count(got, n, "HTTP/1.1 101 Switching Protocols\r\n") == 1);
+    T_ASSERT(count(got, n, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n") == 1);
+    T_ASSERT(count(got, n, "\r\n\r\nearly") == 1);
+    T_ASSERT(h.up != NULL);
+    send_all(&h, c, "later", 5);
+    n = read_until(&h, c, got, sizeof got, "later", 1, 2000, NULL);
+    T_ASSERT(count(got, n, "later") == 1);
+    send_all(&h, c, "QUIT", 4);
+    {
+        long long end = loop_now_ms() + 2000;
+        long k = 0;
+        while (loop_now_ms() < end) {
+            pass(&h, 10);
+            k = sock_recv(c, got, sizeof got);
+            if (k == 0)
+                break;
+        }
+        T_EQ_INT(k, 0); /* the server closed it */
+    }
+    T_EQ_INT(h.up_closed, 0); /* ended by the owner: no on_close */
+    sock_close(c);
+
+    T_CASE("a client that leaves an upgraded connection runs on_close");
+    c = client(&h);
+    send_all(&h, c, req, sizeof req - 1);
+    (void)read_until(&h, c, got, sizeof got, "early", 1, 2000, NULL);
+    T_ASSERT(h.up != NULL);
+    sock_close(c);
+    {
+        long long end = loop_now_ms() + 2000;
+        while (h.up_closed == 0 && loop_now_ms() < end)
+            pass(&h, 10);
+    }
+    T_EQ_INT(h.up_closed, 1);
+
+    T_CASE("a plain GET to the upgrade route is refused");
+    c = client(&h);
+    send_all(&h, c, "GET /ws HTTP/1.1\r\n\r\n", 20);
+    n = read_until(&h, c, got, sizeof got, "\r\n\r\n", 1, 2000, NULL);
+    T_ASSERT(count(got, n, "HTTP/1.1 400") == 1);
+    sock_close(c);
+    hs_stop(&h);
+}
+
 void suite_http(void)
 {
+    test_upgrade();
     test_dispatch_budget();
     test_pipelined_bodies();
     test_trickled_body();

@@ -27,6 +27,9 @@ void md5_update(md5_ctx *c, const void *data, size_t n);
 void md5_final(md5_ctx *c, unsigned char out[16]);
 void md5(const void *data, size_t n, unsigned char out[16]);
 
+/* SHA-1 (no security use: the WebSocket handshake, RFC 6455). */
+void sha1(const void *data, size_t n, unsigned char out[20]);
+
 /* ---- SHA-256 (FIPS 180-4) and HMAC-SHA256 (RFC 2104) -------------------- */
 
 typedef struct {

@@ -8,6 +8,7 @@
 #define TEST_SUITES \
     X(slice)        \
     X(buf)          \
+    X(codec)        \
     X(proto)        \
     X(crypto)       \
     X(aead)         \
@@ -42,6 +43,7 @@
     X(world)        \
     X(v2srv)        \
     X(link)         \
+    X(nas)          \
     X(roles)        \
     X(p2p)          \
     X(gui_model)    \
