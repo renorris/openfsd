@@ -88,6 +88,9 @@ v2c *nas_v2c(nas *e);
 /* A hub session is started and online. */
 int nas_online(const nas *e);
 const char *nas_callsign(const nas *e);
+/* The ERAM computer id the session has for a callsign's flight plan ("" none
+ * yet; NULL: no plan). */
+const char *nas_plan_cid(nas *e, const char *callsign);
 
 typedef struct {
     unsigned long long http_requests, sign_ins, hubs, invocations, calls_out;

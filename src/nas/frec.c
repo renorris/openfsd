@@ -70,6 +70,9 @@ static void tell(nas *e, const nas_frec *r, int del)
     nas_strips_frec(e, r, del);
     nas_tdls_frec(e, r, del);
     nas_pos_frec(e, r, del);
+    nas_shared_frec(e, r, del);
+    nas_stars_frec(e, r, del);
+    nas_eram_frec(e, r, del);
 }
 
 static nas_frec *add(nas *e, const char *fac, uint8_t kind, const char *key)
@@ -237,6 +240,17 @@ static int shared_category(const char *cat)
     return strncmp(cat, "Asdex", 5) == 0 || strncmp(cat, "SaabSaid", 8) == 0 || strcmp(cat, "FlightStrips") == 0;
 }
 
+static int stars_category(const char *cat) { return strncmp(cat, "Stars", 5) == 0; }
+
+/* The STARS facility a facility's STARS adaptation is (itself, or the
+ * terminal facility above it). */
+static void add_stars(fset *s, const nas_artcc *a, int fi)
+{
+    int sf = fi >= 0 ? nas_artcc_stars_facility(a, fi) : -1;
+    if (sf >= 0)
+        fset_add(s, a->fac[sf].id);
+}
+
 /* The ARTCC a facility id belongs to among those this engine has the data
  * of; an id none knows is taken as an ARTCC of its own. */
 static const char *artcc_of(nas *e, const char *id)
@@ -263,7 +277,15 @@ static void wanted(nas *e, fset *s)
     fset_add(s, a->id);
     if (e->fac_i >= 0 && (size_t)e->fac_i < a->nfac)
         fset_add(s, a->fac[e->fac_i].id);
+    /* the STARS facilities of the positions worked (their TCPs' state) */
+    if (e->pos != NULL && e->pos->has_stars)
+        add_stars(s, a, e->pos->fac);
+    for (i = 0; i < NAS_SEC_MAX; i++)
+        if (e->sec[i].pos != NULL && e->sec[i].pos->has_stars)
+            add_stars(s, a, e->sec[i].pos->fac);
     for (i = 0; c != NULL && i < c->nsubs; i++) {
+        if (stars_category(c->subs[i].category))
+            add_stars(s, a, nas_artcc_facility(a, c->subs[i].facility));
         if (!shared_category(c->subs[i].category) || nas_artcc_facility(a, c->subs[i].facility) < 0)
             continue;
         fset_add(s, c->subs[i].facility);

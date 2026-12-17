@@ -79,14 +79,18 @@ static int our_airport(nas *e, const char *id)
     return nas_artcc_internal_airport(a, 0, id);
 }
 
+/* A pilot's own VFR plan: not shown (only its remarks are, through
+ * GetVfrFlightPlanRemarks). */
+static int network_vfr(const nas_plan *p) { return p->vfr && p->from == p->subject; }
+
 static int in_scope(nas *e, const nas_plan *p, v2c_aircraft *a)
 {
     const nas_artcc *ar = art(e);
     size_t i;
+    if (network_vfr(p))
+        return 0;
     if (a != NULL)
         return 1;
-    if (p->vfr && p->from == p->subject)
-        return 0; /* a pilot's VFR plan: only while in view */
     if (our_airport(e, p->dep) || our_airport(e, p->dest))
         return 1;
     for (i = 0; ar != NULL && i < e->ps.n; i++)
@@ -95,10 +99,6 @@ static int in_scope(nas *e, const nas_plan *p, v2c_aircraft *a)
     return 0;
 }
 
-static const char *plan_status(const v2c_aircraft *a)
-{
-    return a != NULL && a->have_state && !(a->m.flags & V2_MF_ON_GROUND) ? "Active" : "Proposed";
-}
 
 static void put_plan(nas *e, const nas_plan *pl, v2c_aircraft *a, buf *b)
 {
@@ -107,6 +107,7 @@ static void put_plan(nas *e, const nas_plan *pl, v2c_aircraft *a, buf *b)
     nas_fp f;
     nas_sector_spec ab;
     char alt[17], dep[9], dest[9], alt_apt[9], equip[65], pid[16], cs[CS_BUF];
+    char route[2049], rmk[1025];
     const v2_plan *p;
     memset(&f, 0, sizeof f);
     if (v2_msg_decode(slice_make((const char *)pl->msg, pl->len), &m) != V2_MSG_OK)
@@ -119,7 +120,7 @@ static void put_plan(nas *e, const nas_plan *pl, v2c_aircraft *a, buf *b)
     copy_slice(equip, sizeof equip, p->aircraft);
     f.aircraft_id = pl->shown;
     f.cid = pl->ecid;
-    f.status = plan_status(a);
+    f.status = nas_plan_activated(e, a, pl->label, dep) ? "Active" : "Proposed";
     if (x != NULL && x->have_track && x->trk.beacon <= 07777u) {
         f.has_beacon = 1;
         f.beacon = x->trk.beacon;
@@ -134,8 +135,11 @@ static void put_plan(nas *e, const nas_plan *pl, v2c_aircraft *a, buf *b)
     f.dep = dep;
     f.dest = dest;
     f.alternate = alt_apt;
-    f.route = p->route;
-    f.remarks = p->remarks;
+    /* shown without DCT, speed and level changes, item 18 indicators */
+    nas_route_clean(p->route, route, sizeof route);
+    nas_remarks_clean(p->remarks, rmk, sizeof rmk);
+    f.route = slice_cstr(route);
+    f.remarks = slice_cstr(rmk);
     f.etd = nas_int_of(p->dep_time);
     f.atd = nas_int_of(p->act_dep_time);
     f.hrs = nas_int_of(p->hrs_enroute);
@@ -177,6 +181,16 @@ static void send_change(nas *e, const nas_plan *p, v2c_aircraft *a, const char *
     }
 }
 
+static int plan_active(nas *e, const nas_plan *p, v2c_aircraft *a)
+{
+    v2_msg m;
+    char dep[9];
+    if (v2_msg_decode(slice_make((const char *)p->msg, p->len), &m) != V2_MSG_OK)
+        return 0;
+    copy_slice(dep, sizeof dep, m.u.fp.plan.dep);
+    return nas_plan_activated(e, a, p->label, dep);
+}
+
 /* Show, update or take back one plan, as its scope says. */
 static void show(nas *e, nas_plan *p, int changed)
 {
@@ -196,30 +210,10 @@ static void show(nas *e, nas_plan *p, int changed)
     if (p->shown[0] && !changed)
         return;
     copy_str(p->shown, sizeof p->shown, name);
+    p->active = (uint8_t)plan_active(e, p, a);
+    if (p->ecid[0] == '\0' && p->cid_wait == 0)
+        p->cid_wait = nas_now(e) ? nas_now(e) : 1u;
     send_change(e, p, a, NULL);
-}
-
-/* A computer id: two digits and a letter or digit, unique among the plans. */
-static void assign_ecid(nas *e, nas_plan *p)
-{
-    static const char ALNUM[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    unsigned start = (unsigned)((p->subject * 0x9E3779B97F4A7C15ull) >> 40) % 3600u, tries;
-    for (tries = 0; tries < 3600u; tries++) {
-        unsigned v = (start + tries) % 3600u;
-        char want[4];
-        size_t i;
-        int used = 0;
-        want[0] = (char)('0' + v / 360u);
-        want[1] = (char)('0' + v / 36u % 10u);
-        want[2] = ALNUM[v % 36u];
-        want[3] = '\0';
-        for (i = 0; i < e->pl.n && !used; i++)
-            used = strcmp(e->pl.p[i].ecid, want) == 0;
-        if (!used) {
-            memcpy(p->ecid, want, sizeof want);
-            return;
-        }
-    }
 }
 
 static void to_aircraft(nas *e, const nas_plan *p, v2c_aircraft *a)
@@ -227,14 +221,23 @@ static void to_aircraft(nas *e, const nas_plan *p, v2c_aircraft *a)
     nas_ac *x = acx(a);
     uint8_t *copy;
     (void)e;
-    if (x == NULL || (copy = malloc(p->len)) == NULL)
+    if (x == NULL)
+        return;
+    memcpy(x->ecid, p->ecid, sizeof x->ecid);
+    if (network_vfr(p)) {
+        /* not taken in: the aircraft has no plan */
+        free(x->fp);
+        x->fp = NULL;
+        x->fp_len = 0;
+        return;
+    }
+    if ((copy = malloc(p->len)) == NULL)
         return;
     memcpy(copy, p->msg, p->len);
     free(x->fp);
     x->fp = copy;
     x->fp_len = p->len;
     x->fp_at = p->at;
-    memcpy(x->ecid, p->ecid, sizeof x->ecid);
 }
 
 static void drop_at(nas *e, size_t i, int tell)
@@ -280,14 +283,15 @@ v2c_aircraft *nas_plan_on_msg(nas *e, const v2_msg *m)
     buf_free(&b);
     p = by_subject(e, fp->subject);
     if (p == NULL) {
-        char ecid[4] = "";
+        char shown_as[LNK_NAME_MAX + 1] = "";
         /* Another plan for the callsign (kept for it before it connected):
-         * this one takes its place and its computer id. */
+         * this one takes its place (and its computer id, the callsign's). */
         for (i = 0; i < e->pl.n; i++)
             if (strcmp(e->pl.p[i].label, label) == 0) {
-                memcpy(ecid, e->pl.p[i].ecid, sizeof ecid);
                 if (e->pl.p[i].shown[0] && strcmp(e->pl.p[i].shown, a != NULL ? acx(a)->name : label) != 0)
                     send_change(e, NULL, NULL, e->pl.p[i].shown);
+                else if (e->pl.p[i].shown[0])
+                    copy_str(shown_as, sizeof shown_as, e->pl.p[i].shown);
                 drop_at(e, i, 0);
                 break;
             }
@@ -304,13 +308,11 @@ v2c_aircraft *nas_plan_on_msg(nas *e, const v2_msg *m)
         p = &e->pl.p[e->pl.n++];
         memset(p, 0, sizeof *p);
         p->subject = fp->subject;
-        if (ecid[0])
-            memcpy(p->ecid, ecid, sizeof ecid);
-        else
-            assign_ecid(e, p);
+        /* the computer id is the callsign's (CID records) */
+        copy_str(p->ecid, sizeof p->ecid, nas_cid_of(e, label));
         /* the name it was shown under (the plan replaced had it) */
-        if (ecid[0])
-            copy_str(p->shown, sizeof p->shown, a != NULL ? acx(a)->name : label);
+        if (shown_as[0])
+            copy_str(p->shown, sizeof p->shown, shown_as);
     }
     free(p->msg);
     p->msg = copy;
@@ -361,6 +363,44 @@ void nas_plan_refresh(nas *e, v2c_aircraft *a)
 }
 
 void nas_push_plan(nas *e, v2c_aircraft *a) { nas_plan_refresh(e, a); }
+
+void nas_plan_refresh_label(nas *e, const char *label)
+{
+    size_t i;
+    for (i = 0; i < e->pl.n; i++) {
+        nas_plan *p = &e->pl.p[i];
+        if (strcmp(p->label, label) == 0 && p->shown[0] &&
+            plan_active(e, p, in_view(e, p->subject)) != (int)p->active)
+            show(e, p, 1);
+    }
+}
+
+int nas_plan_in_scope(nas *e, const nas_plan *p) { return in_scope(e, p, in_view(e, p->subject)); }
+
+void nas_plan_set_cid(nas *e, nas_plan *p, const char *cid)
+{
+    v2c_aircraft *a;
+    if (strcmp(p->ecid, cid) == 0)
+        return;
+    copy_str(p->ecid, sizeof p->ecid, cid);
+    if (cid[0])
+        p->cid_wait = 0;
+    a = in_view(e, p->subject);
+    if (p->shown[0])
+        show(e, p, 1);
+    if (a != NULL && acx(a)->fp != NULL) {
+        memcpy(acx(a)->ecid, p->ecid, sizeof p->ecid);
+        nas_plan_views(e, a); /* ERAM blocks, strips */
+    }
+}
+
+int nas_plan_network_vfr(const nas_plan *p) { return network_vfr(p); }
+
+const char *nas_plan_cid(nas *e, const char *callsign)
+{
+    const nas_plan *p = nas_plan_by_label(e, callsign);
+    return p != NULL ? p->ecid : NULL;
+}
 
 void nas_push_flight_plans(nas *e, nas_conn *c, const nas_topic *t)
 {

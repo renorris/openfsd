@@ -218,8 +218,8 @@ void nas_put_stars_track(buf *b, const nas_stars_track *t, int enc)
 }
 
 void nas_put_stars_consolidation(buf *b, const nas_stars_tcp *tcp, const nas_stars_tcp *owner,
-                                 const nas_stars_tcp *children, size_t nchildren, const nas_stars_tcp *defaults,
-                                 size_t ndefaults)
+                                 const nas_stars_tcp *children, size_t nchildren, int basic,
+                                 const nas_stars_tcp *defaults, size_t ndefaults)
 {
     size_t i;
     mp_array(b, 5);
@@ -231,7 +231,7 @@ void nas_put_stars_consolidation(buf *b, const nas_stars_tcp *tcp, const nas_sta
     mp_array(b, (uint32_t)nchildren);
     for (i = 0; i < nchildren; i++)
         nas_put_stars_tcp(b, &children[i]);
-    mp_bool(b, 0);
+    mp_bool(b, basic != 0);
     mp_array(b, (uint32_t)ndefaults);
     for (i = 0; i < ndefaults; i++)
         nas_put_stars_tcp(b, &defaults[i]);

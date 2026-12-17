@@ -172,7 +172,8 @@ enum {
     NAS_EM_TRACK_DROP,   /* QX */
     NAS_EM_READOUT,      /* QF */
     NAS_EM_BEACON,       /* QB [<code>] <flid> */
-    NAS_EM_ON_FREQ       /* QN // <flid> */
+    NAS_EM_ON_FREQ,      /* QN // <flid> */
+    NAS_EM_DM            /* DM <flid>: the departure message (activates the plan) */
 };
 
 /* Altitude kinds. */

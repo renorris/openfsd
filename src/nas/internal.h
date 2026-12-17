@@ -41,6 +41,7 @@
 #include "nas/facility.h"
 #include "nas/hub.h"
 #include "nas/nas.h"
+#include "nas/nasrec.h"
 #include "nas/navdata.h"
 #include "nas/posrec.h"
 #include "nas/stars.h"
@@ -104,14 +105,12 @@ typedef struct {
     v2_track_po po[V2_MAX_POINTOUTS];
 } nas_track;
 
-/* What the STARS display keeps per target. */
+/* What the STARS display keeps per target (its shared state is in
+ * records: STARS_TCP, NAS_TRACK). */
 typedef struct {
     uint32_t gen;                  /* the client has the track from this StarsTracks generation */
-    int sp1_cleared;               /* a controller cleared scratchpad 1 */
-    uint8_t seen, airborne;        /* for departures: on the ground when first seen, then airborne */
     uint8_t nhist;
     nas_stars_hist hist[NAS_STARS_HIST]; /* newest first, one per scan */
-    nas_stars_shared sh[NAS_STARS_SHARED];
 } nas_stars_ac;
 
 #define NAS_ERAM_HIST 5             /* history entries kept per target */
@@ -122,16 +121,15 @@ typedef struct {
     uint32_t gen[3];               /* the client has the target, track, block from this generation */
     char sent[LNK_NAME_MAX + 1];   /* the aircraft id the client knows them by */
     uint8_t fmt;                   /* the data block format sent, +1 (0: none) */
-    uint8_t dwell, fdb, hsf_off, on_freq;
-    int8_t leader, length;         /* -1: the defaults */
-    int16_t local, proc, cera;     /* hundreds of feet, -1 none (kept by this display) */
     uint8_t reached;               /* reached the assigned altitude */
     uint32_t reached_for;          /* the assigned altitude (feet) the latch is for */
-    nas_eram_hsf hsf;              /* the fourth line, from the shared scratchpad */
-    uint64_t recent_peer;          /* took the track by a handoff ... */
-    uint64_t recent_until;         /* ... until (endpoint clock, us) */
-    uint8_t ncleared;              /* point-outs this display cleared (from, to) */
-    uint64_t cleared[V2_MAX_POINTOUTS][2];
+    uint8_t recent_shown;          /* the track was sent with a recent handoff peer */
+    /* A display that may not change its sector's data blocks (an observer,
+     * an inactive session) keeps its own changes here. */
+    uint8_t ovl;                   /* the fields below apply */
+    uint8_t o_dwell, o_hsf_off;
+    int8_t o_leader, o_length;     /* -1: the defaults */
+    uint64_t o_fdb;                /* the FDB is forced while this session owns the track */
     uint32_t hist_seq;             /* the last history entry's number */
     uint8_t nhist;                 /* entries the client has, newest first */
     uint32_t hist[NAS_ERAM_HIST];
@@ -153,6 +151,11 @@ typedef struct {
     nas_point last;
 } nas_tower_ac;
 
+/* What the shared state module keeps per target. */
+typedef struct {
+    uint8_t seen, airborne;        /* for departures: on the ground when first seen, then airborne */
+} nas_shared_ac;
+
 /* Someone in view (v2c_aircraft.user). */
 typedef struct {
     char name[LNK_NAME_MAX + 1];   /* the callsign the client knows */
@@ -168,6 +171,7 @@ typedef struct {
     char status[12];               /* what the client was last told */
     int have_track;
     nas_track trk;
+    nas_shared_ac sh;
     nas_stars_ac stars;
     nas_eram_ac eram;
     nas_tower_ac tower;
@@ -200,16 +204,14 @@ typedef struct {
     uint64_t next_scan;            /* endpoint clock, us */
     uint32_t consol_sig;           /* the consolidation the client was last given */
     int consol_sent;
-    char autotrack[8][8];          /* airports whose departures this position tracks */
-    size_t nauto;
 } nas_stars_state;
 
 /* The ERAM display's engine-wide state. */
 typedef struct {
     uint32_t gen[3];               /* targets, tracks, blocks: bumped by each subscription */
     uint64_t next_sweep;           /* endpoint clock, us */
-    int have_config;               /* the sector configuration was set (else the defaults) */
-    int vector_minutes, crr_color;
+    int have_local;                /* an observer's or inactive display's own configuration: */
+    int vector_minutes, crr_color; /*   (not the sector's) */
 } nas_eram_state;
 
 /* A facility with tower topics: an ATCT, or the ARTCC (ground targets). */
@@ -269,7 +271,14 @@ enum {
     NAS_FK_STRIP = 10,             /* a flight strip item (key: its id) */
     NAS_FK_CLEARANCE = 12,         /* a departure clearance and TDLS dump (ARTCC; key: the target) */
     NAS_FK_HOLD = 13,              /* hold annotations (ARTCC; key: the target) */
-    NAS_FK_POSITION = 20           /* a session's open positions (ARTCC; key: the session) */
+    NAS_FK_POSITION = 20,          /* a session's open positions (ARTCC; key: the session) */
+    NAS_FK_NAS_TRACK = 22,         /* a target's shared NAS data (ARTCC; key: its callsign) */
+    NAS_FK_STARS_TCP = 23,         /* a TCP's state on a track (STARS facility; key: TCP "/" track) */
+    NAS_FK_STARS_CONSOL = 24,      /* a TCP consolidated by hand (STARS facility; key: the TCP) */
+    NAS_FK_AUTOTRACK = 25,         /* a position's auto-track airports (ARTCC; key: the position) */
+    NAS_FK_ERAM_SECTOR = 26,       /* an ERAM sector's configuration (ARTCC; key: the sector) */
+    NAS_FK_ERAM_BLOCK = 27,        /* a sector's state on a data block (ARTCC; key: sector "/" callsign) */
+    NAS_FK_CID = 28                /* computer ids (ARTCC; key: "CID" and their first digit) */
 };
 
 /* A secondary position of this session. */
@@ -315,8 +324,10 @@ typedef struct {
     uint64_t from;                 /* who wrote it last */
     char dep[9], dest[9];
     int vfr;                       /* rules V */
-    char ecid[4];                  /* computer id */
+    char ecid[4];                  /* computer id ("" none yet), from the CID records */
     char shown[LNK_NAME_MAX + 1];  /* the aircraft id the client has it under ("" none) */
+    uint64_t cid_wait;             /* endpoint clock: shown without a computer id since (0: not) */
+    uint8_t active;                /* shown as active */
 } nas_plan;
 
 typedef struct {
@@ -389,6 +400,7 @@ struct nas {
     uint32_t old_freq_hz;          /* the position left by a change: still received */
     nas_pos_state ps;
     nas_plan_state pl;
+    uint64_t sh_next_cid;          /* endpoint clock: the next computer id pass */
     int link_down;                 /* the network link is down (the client was told) */
     int dedup_k;                   /* the callsign alternative being checked (-1: done) */
     uint32_t dedup_q;              /* its label search */
@@ -518,7 +530,8 @@ void nas_stars_push_consolidation(nas *e, nas_conn *c, const nas_topic *t);
 /* Hub methods (r at the first argument; every invocation is completed). */
 void nas_stars_command(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 void nas_stars_shared_state(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
-void nas_stars_autotrack(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+/* A shared record changed (STARS_TCP, STARS_CONSOL). */
+void nas_stars_frec(nas *e, const nas_frec *r, int del);
 
 /* ---- eram.c ------------------------------------------------------------------------- */
 
@@ -541,6 +554,8 @@ void nas_eram_clear_pointout(nas *e, nas_conn *c, slice inv, const char *method,
 void nas_eram_set_config(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 /* Forget what the client was given (the session ended). */
 void nas_eram_reset(nas *e);
+/* A shared record changed (ERAM_BLOCK, ERAM_SECTOR). */
+void nas_eram_frec(nas *e, const nas_frec *r, int del);
 
 /* ---- tower.c ------------------------------------------------------------------------ */
 
@@ -598,6 +613,42 @@ void nas_frec_refused(nas *e);
 uint64_t nas_frec_poll(nas *e, uint64_t now);
 void nas_frec_reset(nas *e);
 
+/* ---- shared.c ---------------------------------------------------------------------- */
+
+/* What tracks and plans share beyond the v2 track: NAS_TRACK records (one
+ * copy per ARTCC, the newest wins), the ERAM computer ids (CID records,
+ * allocated by the ARTCC's leader), plan activation, auto-tracking. */
+extern const nas_view_hooks nas_shared_view;
+/* A shared record changed: the displays it concerns are shown again. */
+void nas_shared_frec(nas *e, const nas_frec *r, int del);
+/* An aircraft in view by its network callsign. */
+v2c_aircraft *nas_find_label(nas *e, const char *label);
+/* A target's NAS_TRACK: the newest copy among the ARTCCs subscribed to,
+ * with the local interim altitude from this ARTCC's own copy. 1 if there is
+ * one, else 0 (r: the defaults). */
+int nas_trk_get(nas *e, const char *label, nas_trackrec *r);
+/* Write it (this ARTCC's copy) if its content changed. 0, or -1. */
+int nas_trk_put(nas *e, const char *label, uint64_t subject, nas_trackrec *r);
+/* Scratchpad 1 set (or cleared, which is remembered) by this session's
+ * STARS or ASDE-X: the shared scratchpad is theirs again, not the ERAM
+ * fourth line's. 0, or -1. */
+int nas_sp1_write(nas *e, v2c_aircraft *a, const char *text);
+/* The ERAM computer id of a callsign in this ARTCC ("" none). */
+const char *nas_cid_of(nas *e, const char *label);
+/* Is a plan active: activated (DM, auto-track, departure) for its
+ * departure airport, or the aircraft airborne? */
+int nas_plan_activated(nas *e, v2c_aircraft *a, const char *label, const char *dep);
+/* Activate a plan (for the flight from dep). 0, or -1. */
+int nas_plan_activate(nas *e, const char *label, uint64_t subject, const char *dep);
+/* Do two airport ids name one airport (FAA and ICAO ids alike)? */
+int nas_same_airport(nas *e, const char *a, const char *b);
+/* A record value of ours (fac, kind, key) put if it differs from what is
+ * kept. 0, or -1. */
+int nas_rec_put(nas *e, const char *fac, uint8_t kind, const char *key, uint64_t subject, const buf *v);
+/* UpdateAutoTrackAirports (r at the first argument; the invocation is
+ * completed). */
+void nas_autotrack_call(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+
 /* ---- positions.c ------------------------------------------------------------------- */
 
 const char *nas_pos_type(const nas_artcc *a, const nas_pos *p);
@@ -640,6 +691,14 @@ int nas_sec_activate(nas *e, const char *facility, const char *position, int on,
 int nas_pos_change(nas *e, const nas_pos *p, char *err, size_t cap);
 /* The session that runs a facility's automation (0: nobody). */
 uint64_t nas_leader_of(nas *e, const char *facility);
+/* The leader of this session's ARTCC: of the sessions whose records are in
+ * its channel, the lowest live one that controls, else any live one. */
+uint64_t nas_artcc_leader(nas *e);
+/* Does this engine write what a change made by writer implies (records a
+ * track change calls for)? The writer's own engine does; for a writer that
+ * is no engine (a plaintext or plain v2 controller, the server), the
+ * ARTCC's leader. */
+int nas_acts_for(nas *e, uint64_t writer);
 /* How text from a session is signed: its radio name (radio) or facility
  * and position name; else its callsign (NULL: not a session with a
  * record). */
@@ -656,6 +715,16 @@ void nas_plan_unbind(nas *e, v2c_aircraft *a);
 /* A plan's status or code may have changed. */
 void nas_plan_refresh(nas *e, v2c_aircraft *a);
 const nas_plan *nas_plan_by_label(nas *e, const char *label);
+/* The plans of a callsign are shown again if their status changed. */
+void nas_plan_refresh_label(nas *e, const char *label);
+/* Is a plan the client's (its ARTCC's, or in view)? */
+int nas_plan_in_scope(nas *e, const nas_plan *p);
+/* The displays show an aircraft's plan again (engine.c). */
+void nas_plan_views(nas *e, v2c_aircraft *a);
+/* A plan's computer id changed: kept, and the plan shown again. */
+void nas_plan_set_cid(nas *e, nas_plan *p, const char *cid);
+/* A pilot's own VFR plan (never shown: only its remarks are asked for). */
+int nas_plan_network_vfr(const nas_plan *p);
 void nas_plan_reset(nas *e);
 
 /* ---- hubcalls.c ------------------------------------------------------------------- */

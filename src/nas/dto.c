@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "nas/dto.h"
+#include "nas/nasrec.h"
 
 #include "nas/eram.h"
 
@@ -444,7 +445,7 @@ void nas_put_flight_plan(buf *b, const nas_fp *f)
     mp_str(b, q.icao_surveillance);
     mp_str(b, q.faa_suffix);
     mp_bool(b, q.rvsm);
-    mp_bool(b, 0);
+    mp_bool(b, nas_satcom(q.icao_equipment));
     mp_int(b, f->speed);
     mp_str(b, f->altitude ? f->altitude : "");
     put_alt(b, &a);

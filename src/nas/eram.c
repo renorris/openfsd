@@ -18,12 +18,18 @@
  * sectors (and STARS TCPs) by the callsign and frequency of the facility
  * position a controller works; the rest are other controllers by callsign.
  *
- * The fourth line of a data block (heading, speed, free text) travels in
- * the target's one shared scratchpad, in the forms other controller clients
- * use ("H270", "S250", "0.79"); each display keeps the latest of each kind.
- * Local interim, procedure and controller-entered reported altitudes, the
- * on-frequency mark, dwell, leader lines and fourth-line suppression stay
- * with this display.
+ * What controllers share beyond the v2 track is in records (nasrec.h):
+ * the fourth line of a data block (heading, speed, free text), local
+ * interim, procedure and controller-entered reported altitudes, and the
+ * last accepted handoff are the target's NAS_TRACK; a sector's dwell,
+ * forced full data block, leader line, fourth-line suppression,
+ * on-frequency mark and cleared point-outs are its ERAM_BLOCK for the
+ * target; its velocity vector and CRR colour its ERAM_SECTOR. An observer
+ * or inactive display changes only its own copy of those.
+ *
+ * The fourth line also goes on the target's one shared scratchpad, in the
+ * forms other controller clients use ("H270", "S250", "0.79"), and what
+ * such clients put there joins the fourth line (shared.c).
  */
 #include "nas/internal.h"
 
@@ -34,7 +40,8 @@
 #include "core/log.h"
 
 #define NAS_ERAM_SWEEP_US 12000000ull     /* one radar sweep */
-#define NAS_ERAM_RECENT_US 60000000ull    /* how long a completed handoff shows */
+#define NAS_ERAM_RECENT_MS 60000u         /* how long a completed handoff shows */
+#define NAS_ERAM_FREQS 8                  /* on-frequency sectors shown per track */
 #define CM_PER_100FT 3048.0
 #define CMS_PER_KT 51.4444
 #define FPM_PER_CMS 1.9685
@@ -93,6 +100,119 @@ static int ready(nas *e) { return nas_can_call(e->owner) && e->state == NAS_S_ON
 static int decode_plan(const nas_ac *x, v2_msg *m)
 {
     return x->fp != NULL && v2_msg_decode(slice_make((const char *)x->fp, x->fp_len), m) == V2_MSG_OK ? 0 : -1;
+}
+
+/* ---- shared records ------------------------------------------------------------------- */
+
+/* May this display change its sector's shared state? */
+static int may_share(nas *e) { return e->active && strcmp(e->role, "Observer") != 0 && own_sector(e) != NULL; }
+
+static int blk_key(const char *sector, const char *label, char key[NAS_FREC_KEY_MAX + 1])
+{
+    size_t a = strlen(sector), b = strlen(label);
+    if (a == 0 || b == 0 || a + 1u + b > NAS_FREC_KEY_MAX)
+        return -1;
+    memcpy(key, sector, a);
+    key[a] = '/';
+    memcpy(key + a + 1u, label, b + 1u);
+    return 0;
+}
+
+/* A sector's state on a target's data block (the defaults if none). */
+static void blk_get(nas *e, const char *sector, const char *label, nas_blockrec *r)
+{
+    const nas_artcc *a = art(e);
+    char key[NAS_FREC_KEY_MAX + 1];
+    const nas_frec *f = NULL;
+    if (a != NULL && sector != NULL && blk_key(sector, label, key) == 0)
+        f = nas_frec_get(e, a->id, NAS_FK_ERAM_BLOCK, key);
+    if (f == NULL || nas_read_blockrec(slice_make((const char *)f->val, f->len), r) != 0)
+        nas_blockrec_init(r);
+}
+
+/* Write this display's sector's state on a's data block. 0, or -1. */
+static int blk_put(nas *e, v2c_aircraft *a, nas_blockrec *r)
+{
+    const nas_artcc *ar = art(e);
+    const nas_ac *x = acx(a);
+    char key[NAS_FREC_KEY_MAX + 1];
+    uint8_t i, n = 0;
+    buf b;
+    int rc;
+    if (ar == NULL || own_sector(e) == NULL || blk_key(own_sector(e), a->label, key) != 0)
+        return -1;
+    /* point-outs the server has ended are forgotten */
+    for (i = 0; i < r->ncleared; i++) {
+        uint8_t j;
+        int live = 0;
+        for (j = 0; x->have_track && j < x->trk.npo; j++)
+            live |= x->trk.po[j].from == r->cleared[i][0] && x->trk.po[j].to == r->cleared[i][1];
+        if (live) {
+            r->cleared[n][0] = r->cleared[i][0];
+            r->cleared[n][1] = r->cleared[i][1];
+            n++;
+        }
+    }
+    r->ncleared = n;
+    buf_init(&b, 256);
+    nas_put_blockrec(&b, r);
+    rc = nas_rec_put(e, ar->id, NAS_FK_ERAM_BLOCK, key, a->session, &b);
+    buf_free(&b);
+    return rc;
+}
+
+/* What this display shows of a data block: its sector's, or its own. */
+static void blk_view(nas *e, const v2c_aircraft *a, nas_blockrec *r)
+{
+    const nas_ac *x = acx(a);
+    if (x->eram.ovl && !may_share(e)) {
+        nas_blockrec_init(r);
+        r->dwell = x->eram.o_dwell;
+        r->hsf_off = x->eram.o_hsf_off;
+        r->leader = x->eram.o_leader;
+        r->length = x->eram.o_length;
+        r->fdb_owner = x->eram.o_fdb;
+        if (own_sector(e) != NULL) { /* the sector's cleared point-outs still apply */
+            nas_blockrec sec;
+            blk_get(e, own_sector(e), a->label, &sec);
+            r->ncleared = sec.ncleared;
+            memcpy(r->cleared, sec.cleared, sizeof r->cleared);
+        }
+        return;
+    }
+    blk_get(e, own_sector(e), a->label, r);
+}
+
+/* A change to what this display shows of a data block: begin with what it
+ * shows, then end, which writes the sector's record (or, for a display
+ * that may not, keeps the change as its own). 0, or -1. */
+static void blk_begin(nas *e, const v2c_aircraft *a, nas_blockrec *r) { blk_view(e, a, r); }
+
+static int blk_end(nas *e, v2c_aircraft *a, nas_blockrec *r)
+{
+    nas_ac *x = acx(a);
+    if (may_share(e)) {
+        x->eram.ovl = 0;
+        if (blk_put(e, a, r) != 0)
+            return -1;
+    } else {
+        x->eram.ovl = 1;
+        x->eram.o_dwell = r->dwell;
+        x->eram.o_hsf_off = r->hsf_off;
+        x->eram.o_leader = r->leader;
+        x->eram.o_length = r->length;
+        x->eram.o_fdb = r->fdb_owner;
+    }
+    return 0;
+}
+
+/* Is a handoff accepted lately to be shown (the new owner still has it)? */
+static uint64_t recent_peer(nas *e, const nas_ac *x, const nas_trackrec *r)
+{
+    if (r->ho_to == 0 || !x->have_track || x->trk.owner != r->ho_to ||
+        (uint32_t)(nas_net_ms(e) - r->ho_at_ms) >= NAS_ERAM_RECENT_MS)
+        return 0;
+    return r->ho_to;
 }
 
 /* A sector as the client knows it: an ERAM sector, a STARS TCP, or (for a
@@ -247,16 +367,41 @@ typedef struct {
     nas_eram_pointout po[V2_MAX_POINTOUTS];
     char po_id[V2_MAX_POINTOUTS][33];
     char po_cs[V2_MAX_POINTOUTS][2][CS_BUF];
-    const char *freq[1];
+    const char *freq[NAS_ERAM_FREQS];
+    char freq_buf[NAS_ERAM_FREQS][NAS_FREC_KEY_MAX + 1];
+    nas_trackrec rec;
 } trk_buf;
 
-static int po_cleared(const nas_ac *x, const v2_track_po *p)
+static int po_cleared(const nas_blockrec *r, const v2_track_po *p)
 {
     uint8_t i;
-    for (i = 0; i < x->eram.ncleared; i++)
-        if (x->eram.cleared[i][0] == p->from && x->eram.cleared[i][1] == p->to)
+    for (i = 0; i < r->ncleared; i++)
+        if (r->cleared[i][0] == p->from && r->cleared[i][1] == p->to)
             return 1;
     return 0;
+}
+
+/* The sectors that marked the target on their frequency. */
+static size_t on_freq_sectors(nas *e, const char *label, trk_buf *s)
+{
+    const nas_artcc *a = art(e);
+    size_t i, n = 0, ln = strlen(label);
+    for (i = 0; a != NULL && i < nas_frec_count(e) && n < NAS_ERAM_FREQS; i++) {
+        const nas_frec *r = nas_frec_at(e, i);
+        size_t kn;
+        nas_blockrec b;
+        if (r->kind != NAS_FK_ERAM_BLOCK || strcmp(r->fac, a->id) != 0)
+            continue;
+        kn = strlen(r->key);
+        if (kn <= ln + 1u || r->key[kn - ln - 1u] != '/' || strcmp(r->key + kn - ln, label) != 0 ||
+            nas_read_blockrec(slice_make((const char *)r->val, r->len), &b) != 0 || !b.on_freq)
+            continue;
+        memcpy(s->freq_buf[n], r->key, kn - ln - 1u);
+        s->freq_buf[n][kn - ln - 1u] = '\0';
+        s->freq[n] = s->freq_buf[n];
+        n++;
+    }
+    return n;
 }
 
 static void po_id(char out[33], const v2_track_po *p)
@@ -269,11 +414,16 @@ static int fill_track(nas *e, v2c_aircraft *a, trk_buf *s)
 {
     nas_ac *x = acx(a);
     nas_eram_track *t = &s->t;
+    nas_trackrec *r = &s->rec;
+    nas_blockrec blk;
+    uint64_t recent;
     sample sm;
     uint8_t i;
     memset(s, 0, sizeof *s);
     if (!owned(x) || take_sample(e, a, &sm) != 0)
         return -1;
+    (void)nas_trk_get(e, a->label, r);
+    blk_view(e, a, &blk);
     t->aircraft_id = x->name;
     t->correlated = x->fp != NULL;
     nas_owner_of_t(e, x->trk.owner, a->session, x->trk.owner_label, &s->owner);
@@ -292,14 +442,16 @@ static int fill_track(nas *e, v2c_aircraft *a, trk_buf *s)
         nas_owner_of(e, x->trk.handoff_to, NULL, &s->peer);
         t->handoff_peer = &s->peer.o;
     }
-    if (x->eram.recent_peer != 0) {
-        nas_owner_of(e, x->eram.recent_peer, NULL, &s->recent);
+    recent = recent_peer(e, x, r);
+    x->eram.recent_shown = recent != 0;
+    if (recent != 0) {
+        nas_owner_of(e, recent, NULL, &s->recent);
         t->recent_peer = &s->recent.o;
     }
     for (i = 0; i < x->trk.npo; i++) {
         const v2_track_po *p = &x->trk.po[i];
         nas_eram_pointout *o = &s->po[t->npo];
-        if (p->status == V2_PO_REJECTED || po_cleared(x, p))
+        if (p->status == V2_PO_REJECTED || po_cleared(&blk, p))
             continue;
         po_id(s->po_id[t->npo], p);
         o->id = s->po_id[t->npo];
@@ -309,32 +461,30 @@ static int fill_track(nas *e, v2c_aircraft *a, trk_buf *s)
         t->npo++;
     }
     t->po = s->po;
-    t->has_cera = x->eram.cera >= 0;
-    t->cera = x->eram.cera;
-    t->has_local = x->eram.local >= 0;
-    t->local = x->eram.local;
-    t->has_proc = x->eram.proc >= 0;
-    t->proc = x->eram.proc;
+    t->has_cera = r->cera >= 0;
+    t->cera = r->cera;
+    t->has_local = r->local >= 0;
+    t->local = r->local;
+    t->has_proc = r->proc >= 0;
+    t->proc = r->proc;
     if (x->trk.temp_alt > 0) {
         t->has_interim = 1;
         t->interim = (int)((x->trk.temp_alt + 50u) / 100u);
     }
-    t->scratchpad = x->eram.hsf.text[0] ? x->eram.hsf.text : NULL;
-    t->heading = x->eram.hsf.heading[0] ? x->eram.hsf.heading : NULL;
-    t->speed = x->eram.hsf.speed[0] ? x->eram.hsf.speed : NULL;
-    if (x->eram.on_freq && own_sector(e) != NULL) {
-        s->freq[0] = own_sector(e);
-        t->on_freq = s->freq;
-        t->non_freq = 1;
-    }
+    t->scratchpad = r->text[0] ? r->text : NULL;
+    t->heading = r->heading[0] ? r->heading : NULL;
+    t->speed = r->speed[0] ? r->speed : NULL;
+    t->non_freq = on_freq_sectors(e, a->label, s);
+    t->on_freq = t->non_freq ? s->freq : NULL;
     return 0;
 }
 
-static int pending_po_to_me(nas *e, const nas_ac *x)
+static int pending_po_to_me(nas *e, const nas_ac *x, const nas_blockrec *blk)
 {
     uint8_t i;
     for (i = 0; x->have_track && i < x->trk.npo; i++)
-        if (nas_mine(e, x->trk.po[i].to, 0) && x->trk.po[i].status == V2_PO_PENDING && !po_cleared(x, &x->trk.po[i]))
+        if (nas_mine(e, x->trk.po[i].to, 0) && x->trk.po[i].status == V2_PO_PENDING &&
+            !po_cleared(blk, &x->trk.po[i]))
             return 1;
     return 0;
 }
@@ -343,26 +493,36 @@ static int pending_po_to_me(nas *e, const nas_ac *x)
  * those offered or pointed out to it (or brought up by hand); a paired
  * limited one for other tracks; an unpaired one for targets without a
  * track and plan. */
-static int block_format(nas *e, const nas_ac *x)
+static int block_format_of(nas *e, const nas_ac *x, const nas_blockrec *blk)
 {
     if (!owned(x) || x->fp == NULL)
         return NAS_EDB_UNPAIRED_LDB;
-    if (nas_mine(e, x->trk.owner, x->session) || nas_mine(e, x->trk.handoff_to, 0) || pending_po_to_me(e, x) ||
-        x->eram.fdb)
+    if (nas_mine(e, x->trk.owner, x->session) || nas_mine(e, x->trk.handoff_to, 0) || pending_po_to_me(e, x, blk) ||
+        (blk->fdb_owner != 0 && blk->fdb_owner == x->trk.owner))
         return NAS_EDB_FDB;
     return NAS_EDB_PAIRED_LDB;
 }
 
-static void fill_block(nas *e, const nas_ac *x, nas_eram_block *d)
+static int block_format(nas *e, const v2c_aircraft *a)
 {
+    nas_blockrec blk;
+    blk_view(e, a, &blk);
+    return block_format_of(e, acx(a), &blk);
+}
+
+static void fill_block(nas *e, const v2c_aircraft *a, nas_eram_block *d)
+{
+    const nas_ac *x = acx(a);
+    nas_blockrec blk;
+    blk_view(e, a, &blk);
     memset(d, 0, sizeof *d);
     d->id = x->name;
     d->aircraft_id = x->name;
-    d->format = block_format(e, x);
-    d->leader = x->eram.leader > 0 ? x->eram.leader : NAS_ERAM_LEADER_DEFAULT;
-    d->length = x->eram.length >= 0 ? x->eram.length : NAS_ERAM_LENGTH_DEFAULT;
-    d->suppress_4th = x->eram.hsf_off;
-    d->dwell = x->eram.dwell;
+    d->format = block_format_of(e, x, &blk);
+    d->leader = blk.leader > 0 ? blk.leader : NAS_ERAM_LEADER_DEFAULT;
+    d->length = blk.length >= 0 ? blk.length : NAS_ERAM_LENGTH_DEFAULT;
+    d->suppress_4th = blk.hsf_off;
+    d->dwell = blk.dwell;
 }
 
 /* Does the client get this kind for a? */
@@ -397,7 +557,7 @@ static int put_kind(nas *e, v2c_aircraft *a, int k, buf *b, int enc)
     }
     default: {
         nas_eram_block d;
-        fill_block(e, acx(a), &d);
+        fill_block(e, a, &d);
         nas_put_eram_block(b, &d, enc);
         acx(a)->eram.fmt = (uint8_t)(d.format + 1);
         return 0;
@@ -607,15 +767,48 @@ void nas_eram_push_histories(nas *e, nas_conn *c, const nas_topic *t)
         v2c_each(e->c, reset_hist, NULL);
 }
 
+/* A sector's configuration: the display's own (an observer's, an inactive
+ * one's) for its sector, else the sector's record, else the defaults. */
+static void sector_config(nas *e, const char *sector, nas_sectorrec *r)
+{
+    const nas_artcc *a = art(e);
+    const nas_frec *f;
+    memset(r, 0, sizeof *r);
+    r->crr_color = NAS_CRR_WHITE;
+    if (e->eram.have_local && own_sector(e) != NULL && strcmp(sector, own_sector(e)) == 0) {
+        r->vector_minutes = e->eram.vector_minutes;
+        r->crr_color = e->eram.crr_color;
+        return;
+    }
+    f = a != NULL && sector[0] ? nas_frec_get(e, a->id, NAS_FK_ERAM_SECTOR, sector) : NULL;
+    if (f == NULL || nas_read_sectorrec(slice_make((const char *)f->val, f->len), r) != 0) {
+        memset(r, 0, sizeof *r);
+        r->crr_color = NAS_CRR_WHITE;
+    }
+}
+
 static void send_config(nas *e, nas_conn *c, const nas_topic *t)
 {
+    nas_sectorrec r;
     buf *b = nas_call(c, "ReceiveEramSectorConfiguration", 2);
     nas_topic_put(b, t);
-    if (e->eram.have_config)
-        nas_put_eram_sector_config(b, e->eram.vector_minutes, e->eram.crr_color, NAS_ENC_HUB);
-    else
-        nas_put_eram_sector_config(b, 0, NAS_CRR_WHITE, NAS_ENC_HUB);
+    sector_config(e, t->has_sector ? t->sector : (own_sector(e) ? own_sector(e) : ""), &r);
+    nas_put_eram_sector_config(b, r.vector_minutes, r.crr_color, NAS_ENC_HUB);
     nas_call_send(c);
+}
+
+static void resend_config(nas *e, const char *sector)
+{
+    nas_conn *c = e->owner;
+    size_t i;
+    if (!ready(e))
+        return;
+    for (i = 0; i < c->nsubs; i++) {
+        const nas_topic *t = &c->subs[i];
+        if (strcmp(t->category, CAT_CONFIG) == 0 &&
+            (sector == NULL || strcmp(t->has_sector ? t->sector : (own_sector(e) ? own_sector(e) : ""), sector) == 0))
+            send_config(e, c, t);
+    }
 }
 
 void nas_eram_push_config(nas *e, nas_conn *c, const nas_topic *t)
@@ -628,7 +821,7 @@ void nas_eram_push_config(nas *e, nas_conn *c, const nas_topic *t)
 void nas_eram_reset(nas *e)
 {
     e->eram.next_sweep = 0;
-    e->eram.have_config = 0;
+    e->eram.have_local = 0;
 }
 
 /* ---- the sweep ---------------------------------------------------------------------------------- */
@@ -727,9 +920,10 @@ static void sweep_one(void *ctx, v2c_aircraft *a)
     int changed = 0;
     if (!is_pilot(a) || take_sample(e, a, &sm) != 0)
         return;
-    if (x->eram.recent_peer != 0 && e->now >= x->eram.recent_until) {
-        x->eram.recent_peer = 0;
-        changed = 1;
+    if (x->eram.recent_shown && client_has(e, x, K_TRK)) {
+        nas_trackrec r;
+        (void)nas_trk_get(e, a->label, &r);
+        changed = recent_peer(e, x, &r) == 0; /* its time is up */
     }
     changed |= update_reached(e, a);
     if (s->hist && x->eram.have_last)
@@ -747,7 +941,7 @@ static void sweep_one(void *ctx, v2c_aircraft *a)
     }
     if (changed)
         push_one(e, a, K_TRK);
-    if (client_has(e, x, K_BLK) && x->eram.fmt != (uint8_t)(block_format(e, x) + 1))
+    if (client_has(e, x, K_BLK) && x->eram.fmt != (uint8_t)(block_format(e, a) + 1))
         push_one(e, a, K_BLK);
 }
 
@@ -807,9 +1001,7 @@ static void init_ac(nas_ac *x)
     if (x->eram.init)
         return;
     x->eram.init = 1;
-    x->eram.leader = -1;
-    x->eram.length = -1;
-    x->eram.local = x->eram.proc = x->eram.cera = -1;
+    x->eram.o_leader = x->eram.o_length = -1;
     x->eram.last_alt = x->eram.last_beacon = -1;
 }
 
@@ -844,35 +1036,10 @@ static void v_state(nas *e, v2c_aircraft *a)
 static void v_track(nas *e, v2c_aircraft *a, const nas_track *before)
 {
     nas_ac *x = acx(a);
-    uint8_t i, n = 0;
     if (!is_pilot(a))
         return;
     init_ac(x);
-    if (strcmp(before->scratchpad, x->trk.scratchpad) != 0)
-        nas_eram_hsf_apply(&x->eram.hsf, before->scratchpad, x->trk.scratchpad);
-    /* a handoff completed: shown for a while */
-    if (before->owner != 0 && x->trk.owner != 0 && x->trk.owner != before->owner &&
-        before->handoff_to == x->trk.owner) {
-        x->eram.recent_peer = x->trk.owner;
-        x->eram.recent_until = nas_now(e) + NAS_ERAM_RECENT_US;
-    } else if (x->trk.owner == 0) {
-        x->eram.recent_peer = 0;
-    }
-    /* point-outs this display cleared that the server has ended */
-    for (i = 0; i < x->eram.ncleared; i++) {
-        uint8_t j;
-        int live = 0;
-        for (j = 0; j < x->trk.npo; j++)
-            live |= x->trk.po[j].from == x->eram.cleared[i][0] && x->trk.po[j].to == x->eram.cleared[i][1];
-        if (live) {
-            x->eram.cleared[n][0] = x->eram.cleared[i][0];
-            x->eram.cleared[n][1] = x->eram.cleared[i][1];
-            n++;
-        }
-    }
-    x->eram.ncleared = n;
-    if (x->trk.owner != before->owner)
-        x->eram.fdb = 0;
+    (void)before;
     (void)update_reached(e, a);
     push_one(e, a, K_TRK);
     push_one(e, a, K_BLK);
@@ -1127,9 +1294,13 @@ static const char *m_pick(msg_ctx *k)
         return what(k, "HANDOFF RECALLED");
     }
     if (owned(x) && x->fp != NULL && !ours(k)) {
-        x->eram.fdb = !x->eram.fdb;
+        nas_blockrec r;
+        blk_begin(k->e, k->a, &r);
+        r.fdb_owner = r.fdb_owner != 0 && r.fdb_owner == x->trk.owner ? 0 : x->trk.owner;
+        if (blk_end(k->e, k->a, &r) != 0)
+            return "NOT CONNECTED";
         push_one(k->e, k->a, K_BLK);
-        return what(k, x->eram.fdb ? "FDB" : "LDB");
+        return what(k, r.fdb_owner ? "FDB" : "LDB");
     }
     return what(k, "NO CHANGE");
 }
@@ -1156,17 +1327,36 @@ static const char *m_assigned(msg_ctx *k)
     return what(k, "ASSIGNED ALT");
 }
 
+/* Change the target's shared NAS data. */
+enum { T_LOCAL, T_PROC, T_CERA };
+
+static int trk_set(msg_ctx *k, int which, int16_t v)
+{
+    nas_trackrec r;
+    (void)nas_trk_get(k->e, k->a->label, &r);
+    if (which == T_LOCAL)
+        r.local = v;
+    else if (which == T_PROC)
+        r.proc = v;
+    else
+        r.cera = v;
+    if (nas_trk_put(k->e, k->a->label, k->a->session, &r) != 0)
+        return -1;
+    push_one(k->e, k->a, K_TRK);
+    return 0;
+}
+
 static const char *m_interim(msg_ctx *k)
 {
     char ft[12];
     switch (k->cmd.alt_kind) {
     case NAS_EA_LOCAL:
-        k->x->eram.local = (int16_t)(k->cmd.has_alt ? k->cmd.alt : -1);
-        push_one(k->e, k->a, K_TRK);
+        if (trk_set(k, T_LOCAL, (int16_t)(k->cmd.has_alt ? k->cmd.alt : -1)) != 0)
+            return "NOT CONNECTED";
         return what(k, "LOCAL INTERIM ALT");
     case NAS_EA_PROC:
-        k->x->eram.proc = (int16_t)(k->cmd.has_alt ? k->cmd.alt : -1);
-        push_one(k->e, k->a, K_TRK);
+        if (trk_set(k, T_PROC, (int16_t)(k->cmd.has_alt ? k->cmd.alt : -1)) != 0)
+            return "NOT CONNECTED";
         return what(k, "PROCEDURE ALT");
     default:
         ft[0] = '\0';
@@ -1180,73 +1370,108 @@ static const char *m_interim(msg_ctx *k)
 
 static const char *m_reported(msg_ctx *k)
 {
-    k->x->eram.cera = (int16_t)(k->cmd.has_alt ? k->cmd.alt : -1);
-    push_one(k->e, k->a, K_TRK);
+    if (trk_set(k, T_CERA, (int16_t)(k->cmd.has_alt ? k->cmd.alt : -1)) != 0)
+        return "NOT CONNECTED";
     return what(k, "REPORTED ALT");
 }
 
 static const char *m_leader(msg_ctx *k)
 {
+    nas_blockrec r;
+    blk_begin(k->e, k->a, &r);
     if (k->cmd.leader > 0)
-        k->x->eram.leader = (int8_t)k->cmd.leader;
+        r.leader = (int8_t)k->cmd.leader;
     if (k->cmd.length >= 0)
-        k->x->eram.length = (int8_t)k->cmd.length;
+        r.length = (int8_t)k->cmd.length;
+    if (blk_end(k->e, k->a, &r) != 0)
+        return "NOT CONNECTED";
     push_one(k->e, k->a, K_BLK);
     return what(k, "LEADER");
 }
 
-/* The shared scratchpad, set to text unless it already is. */
-static int scratchpad(msg_ctx *k, const char *text)
+/* The fourth line: kept in the target's NAS_TRACK, and the latest item put
+ * on the shared scratchpad in the forms other controllers' clients use
+ * (what was there before comes back when the item is deleted). */
+static int hsf_set(msg_ctx *k, nas_trackrec *r, const char *wire)
 {
-    if (k->x->have_track && strcmp(k->x->trk.scratchpad, text) == 0)
-        return 0;
-    return nas_send_atc_data(k->e, V2_ATC_SCRATCHPAD, k->a->session, text);
+    nas_eram_hsf h;
+    const char *cur = k->x->have_track ? k->x->trk.scratchpad : "";
+    copy_str(h.heading, sizeof h.heading, r->heading);
+    copy_str(h.speed, sizeof h.speed, r->speed);
+    copy_str(h.text, sizeof h.text, r->text);
+    nas_eram_hsf_apply(&h, "", wire);
+    copy_str(r->heading, sizeof r->heading, h.heading);
+    copy_str(r->speed, sizeof r->speed, h.speed);
+    copy_str(r->text, sizeof r->text, h.text);
+    if (r->pad[0] == '\0' || strcmp(cur, r->pad) != 0)
+        copy_str(r->pad_under, sizeof r->pad_under, cur);
+    copy_str(r->pad, sizeof r->pad, wire);
+    return 0;
 }
 
-/* Delete one fourth-line item: the shared scratchpad is cleared if it
- * holds that item; this display forgets it either way. */
-static int hsf_delete(msg_ctx *k, int cls)
+static int hsf_delete(msg_ctx *k, nas_trackrec *r, int cls, int *restore)
 {
-    nas_eram_hsf *h = &k->x->eram.hsf;
     const char *cur = k->x->have_track ? k->x->trk.scratchpad : "";
-    if (cur[0] && nas_eram_hsf_class(cur, NULL, 0) == cls)
-        return nas_send_atc_data(k->e, V2_ATC_SCRATCHPAD, k->a->session, "");
     if (cls == NAS_HSF_HEADING)
-        h->heading[0] = '\0';
+        r->heading[0] = '\0';
     else if (cls == NAS_HSF_SPEED)
-        h->speed[0] = '\0';
+        r->speed[0] = '\0';
     else
-        h->text[0] = '\0';
-    push_one(k->e, k->a, K_TRK);
+        r->text[0] = '\0';
+    /* the scratchpad holds the item: what it held before comes back */
+    if (cur[0] && strcmp(cur, r->pad) == 0 && nas_eram_hsf_class(cur, NULL, 0) == cls)
+        *restore = 1;
     return 0;
 }
 
 static const char *m_hsf(msg_ctx *k)
 {
-    int rc = 0;
-    if (k->cmd.set_heading > 0)
-        rc |= scratchpad(k, k->cmd.heading);
-    else if (k->cmd.set_heading < 0)
-        rc |= hsf_delete(k, NAS_HSF_HEADING);
-    if (k->cmd.set_speed > 0) {
-        char wire[12];
-        nas_eram_speed_wire(k->cmd.speed, wire, sizeof wire);
-        rc |= scratchpad(k, wire);
-    } else if (k->cmd.set_speed < 0) {
-        rc |= hsf_delete(k, NAS_HSF_SPEED);
+    nas_trackrec r;
+    char wire[66] = "";
+    int restore = 0, set = 0;
+    const char *cur = k->x->have_track ? k->x->trk.scratchpad : "";
+    (void)nas_trk_get(k->e, k->a->label, &r);
+    if (k->cmd.set_heading > 0) {
+        (void)hsf_set(k, &r, k->cmd.heading);
+        copy_str(wire, sizeof wire, k->cmd.heading);
+        set = 1;
+    } else if (k->cmd.set_heading < 0) {
+        (void)hsf_delete(k, &r, NAS_HSF_HEADING, &restore);
     }
-    if (k->cmd.set_text > 0)
-        rc |= scratchpad(k, k->cmd.text);
-    else if (k->cmd.set_text < 0)
-        rc |= hsf_delete(k, NAS_HSF_TEXT);
-    if (rc != 0)
+    if (k->cmd.set_speed > 0) {
+        char sw[12];
+        nas_eram_speed_wire(k->cmd.speed, sw, sizeof sw);
+        (void)hsf_set(k, &r, sw);
+        copy_str(wire, sizeof wire, sw);
+        set = 1;
+    } else if (k->cmd.set_speed < 0) {
+        (void)hsf_delete(k, &r, NAS_HSF_SPEED, &restore);
+    }
+    if (k->cmd.set_text > 0) {
+        (void)hsf_set(k, &r, k->cmd.text);
+        copy_str(wire, sizeof wire, k->cmd.text);
+        set = 1;
+    } else if (k->cmd.set_text < 0) {
+        (void)hsf_delete(k, &r, NAS_HSF_TEXT, &restore);
+    }
+    if (!set && restore)
+        copy_str(wire, sizeof wire, r.pad_under);
+    if (nas_trk_put(k->e, k->a->label, k->a->session, &r) != 0)
         return "NOT CONNECTED";
+    if ((set || restore) && strcmp(cur, wire) != 0 &&
+        nas_send_atc_data(k->e, V2_ATC_SCRATCHPAD, k->a->session, wire) != 0)
+        return "NOT CONNECTED";
+    push_one(k->e, k->a, K_TRK);
     return what(k, "HSF DATA");
 }
 
 static const char *m_hsf_toggle(msg_ctx *k)
 {
-    k->x->eram.hsf_off = !k->x->eram.hsf_off;
+    nas_blockrec r;
+    blk_begin(k->e, k->a, &r);
+    r.hsf_off = !r.hsf_off;
+    if (blk_end(k->e, k->a, &r) != 0)
+        return "NOT CONNECTED";
     push_one(k->e, k->a, K_BLK);
     return what(k, "4TH LINE");
 }
@@ -1376,11 +1601,73 @@ static const char *m_beacon(msg_ctx *k)
 
 static const char *m_on_freq(msg_ctx *k)
 {
+    nas_blockrec r;
     if (own_sector(k->e) == NULL)
         return "ILLEGAL SECTOR";
-    k->x->eram.on_freq = !k->x->eram.on_freq;
+    blk_get(k->e, own_sector(k->e), k->a->label, &r);
+    r.on_freq = !r.on_freq;
+    if (blk_put(k->e, k->a, &r) != 0)
+        return "NOT CONNECTED";
     push_one(k->e, k->a, K_TRK);
     return what(k, "ON FREQUENCY");
+}
+
+/* The departure message: the flight plan is active (an aircraft's, or a
+ * plan whose aircraft is not here yet: by aircraft id or computer id). */
+static const char *m_dm(msg_ctx *k)
+{
+    const nas_plan *p = NULL;
+    v2c_aircraft *a;
+    v2_msg m;
+    char dep[9];
+    size_t i;
+    for (i = 0; i < k->e->pl.n && p == NULL; i++) {
+        const nas_plan *q = &k->e->pl.p[i];
+        if (q->shown[0] && (ieq(q->shown, k->cmd.flid) || ieq(q->label, k->cmd.flid) ||
+                            (q->ecid[0] && strcmp(q->ecid, k->cmd.flid) == 0)))
+            p = q;
+    }
+    if (p == NULL || v2_msg_decode(slice_make((const char *)p->msg, p->len), &m) != V2_MSG_OK)
+        return k->cmd.flid_pick || find_flid(k->e, k->cmd.flid, 0) != NULL ? "NO FLIGHT PLAN" : "FLID NOT FOUND";
+    slice_str(dep, sizeof dep, m.u.fp.plan.dep);
+    a = nas_find_label(k->e, p->label);
+    if (nas_plan_activate(k->e, p->label, a != NULL ? a->session : 0, dep) != 0)
+        return "NOT CONNECTED";
+    nas_cat(k->what, sizeof k->what, "DEPARTURE ", p->shown, (const char *)NULL);
+    return NULL;
+}
+
+static const char *run_one(msg_ctx *k);
+
+/* QQ takes several flights separated by '/': every one must be there; the
+ * first refusal stops the rest. */
+#define MULTI_FLIDS 8
+static const char *run_multi(msg_ctx *k)
+{
+    char all[sizeof k->cmd.flid], ids[MULTI_FLIDS][sizeof k->cmd.flid];
+    const char *p = all, *err = NULL;
+    size_t n = 0, i;
+    copy_str(all, sizeof all, k->cmd.flid);
+    while (*p != '\0') {
+        const char *q = strchr(p, '/');
+        size_t len = q != NULL ? (size_t)(q - p) : strlen(p);
+        if (len == 0 || n == MULTI_FLIDS)
+            return "FORMAT";
+        memcpy(ids[n], p, len);
+        ids[n++][len] = '\0';
+        p += len + (q != NULL);
+        if (q != NULL && *p == '\0')
+            return "FORMAT";
+    }
+    for (i = 0; i < n; i++)
+        if (find_flid(k->e, ids[i], 0) == NULL)
+            return "FLID NOT FOUND";
+    for (i = 0; i < n && err == NULL; i++) {
+        copy_str(k->cmd.flid, sizeof k->cmd.flid, ids[i]);
+        k->what[0] = '\0';
+        err = run_one(k);
+    }
+    return err;
 }
 
 static const char *run(msg_ctx *k, const nas_eram_msg *msg)
@@ -1390,6 +1677,15 @@ static const char *run(msg_ctx *k, const nas_eram_msg *msg)
         return k->cmd.err;
     if (k->cmd.kind == NAS_EM_UNSUPPORTED)
         return "FUNCTION NOT AVAILABLE";
+    if (k->cmd.kind == NAS_EM_DM)
+        return gate(k) != NULL ? gate(k) : m_dm(k);
+    if (k->cmd.kind == NAS_EM_INTERIM && !k->cmd.flid_pick && strchr(k->cmd.flid, '/') != NULL)
+        return run_multi(k);
+    return run_one(k);
+}
+
+static const char *run_one(msg_ctx *k)
+{
     k->a = find_flid(k->e, k->cmd.flid, k->cmd.flid_pick);
     if (k->a == NULL)
         return "FLID NOT FOUND";
@@ -1474,11 +1770,26 @@ void nas_eram_dwell(nas *e, nas_conn *c, slice inv, const char *method, mp_reade
         nas_fail(c, inv, method, "Malformed request.");
         return;
     }
-    a = pilot_named(e, aid);
-    if (e->owner == c && a != NULL) {
-        acx(a)->eram.dwell = !acx(a)->eram.dwell;
-        push_one(e, a, K_BLK);
+    if (e->owner != c || e->state != NAS_S_ONLINE) {
+        nas_fail(c, inv, method, "Start a session first.");
+        return;
     }
+    a = pilot_named(e, aid);
+    if (a == NULL) {
+        nas_fail(c, inv, method, "No such aircraft.");
+        return;
+    }
+    {
+        nas_blockrec br;
+        init_ac(acx(a));
+        blk_begin(e, a, &br);
+        br.dwell = !br.dwell;
+        if (blk_end(e, a, &br) != 0) {
+            nas_fail(c, inv, method, "The data block could not be changed.");
+            return;
+        }
+    }
+    push_one(e, a, K_BLK);
     nas_hub_complete_void(c->h, inv);
 }
 
@@ -1491,20 +1802,45 @@ void nas_eram_clear_pointout(nas *e, nas_conn *c, slice inv, const char *method,
         nas_fail(c, inv, method, "Malformed request.");
         return;
     }
+    if (e->owner != c || e->state != NAS_S_ONLINE) {
+        nas_fail(c, inv, method, "Start a session first.");
+        return;
+    }
+    if (!may_share(e)) {
+        nas_fail(c, inv, method, own_sector(e) == NULL ? "No ERAM sector." : "Activate the session first.");
+        return;
+    }
     a = pilot_named(e, aid);
     po = a != NULL ? po_by_id(acx(a), id) : NULL;
-    if (e->owner == c && po != NULL) {
-        nas_ac *x = acx(a);
-        if (nas_mine(e, po->from, 0)) {
-            /* ours: the point-out ends for everyone */
-            (void)nas_send_atc_data_to(e, V2_ATC_POINTOUT_RECALL, po->to, a->session, NULL);
-        } else if (!po_cleared(x, po) && x->eram.ncleared < V2_MAX_POINTOUTS) {
-            x->eram.cleared[x->eram.ncleared][0] = po->from;
-            x->eram.cleared[x->eram.ncleared][1] = po->to;
-            x->eram.ncleared++;
-            push_one(e, a, K_TRK);
-            push_one(e, a, K_BLK);
+    if (po == NULL) {
+        nas_fail(c, inv, method, "No such point-out.");
+        return;
+    }
+    if (nas_mine(e, po->from, 0)) {
+        /* ours: the point-out ends for everyone */
+        if (nas_send_atc_data_to(e, V2_ATC_POINTOUT_RECALL, po->to, a->session, NULL) != 0) {
+            nas_fail(c, inv, method, "Not connected.");
+            return;
         }
+    } else {
+        /* off this sector's displays */
+        nas_blockrec br;
+        blk_get(e, own_sector(e), a->label, &br);
+        if (!po_cleared(&br, po)) {
+            if (br.ncleared == NAS_BLOCK_CLEARED) {
+                memmove(&br.cleared[0], &br.cleared[1], sizeof br.cleared[0] * (NAS_BLOCK_CLEARED - 1u));
+                br.ncleared--;
+            }
+            br.cleared[br.ncleared][0] = po->from;
+            br.cleared[br.ncleared][1] = po->to;
+            br.ncleared++;
+            if (blk_put(e, a, &br) != 0) {
+                nas_fail(c, inv, method, "The point-out could not be cleared.");
+                return;
+            }
+        }
+        push_one(e, a, K_TRK);
+        push_one(e, a, K_BLK);
     }
     nas_hub_complete_void(c->h, inv);
 }
@@ -1517,14 +1853,60 @@ void nas_eram_set_config(nas *e, nas_conn *c, slice inv, const char *method, mp_
         nas_fail(c, inv, method, "Malformed sector configuration.");
         return;
     }
-    if (e->owner == c) {
-        e->eram.have_config = 1;
+    if (e->owner != c || e->state != NAS_S_ONLINE) {
+        nas_fail(c, inv, method, "Start a session first.");
+        return;
+    }
+    (void)i;
+    if (may_share(e)) {
+        /* the sector's: every display of it */
+        const nas_artcc *a = art(e);
+        nas_sectorrec sr;
+        const nas_frec *f = nas_frec_get(e, a->id, NAS_FK_ERAM_SECTOR, own_sector(e));
+        buf b;
+        int rc;
+        /* fields a later version added are kept */
+        if (f == NULL || nas_read_sectorrec(slice_make((const char *)f->val, f->len), &sr) != 0)
+            memset(&sr, 0, sizeof sr);
+        sr.vector_minutes = vv;
+        sr.crr_color = crr;
+        buf_init(&b, 128);
+        nas_put_sectorrec(&b, &sr);
+        rc = nas_rec_put(e, a->id, NAS_FK_ERAM_SECTOR, own_sector(e), 0, &b);
+        buf_free(&b);
+        if (rc != 0) {
+            nas_fail(c, inv, method, "The configuration could not be kept.");
+            return;
+        }
+        e->eram.have_local = 0;
+    } else {
+        /* an observer's (or inactive) display: its own */
+        e->eram.have_local = 1;
         e->eram.vector_minutes = vv;
         e->eram.crr_color = crr;
     }
     nas_hub_complete_void(c->h, inv);
-    if (e->owner == c && nas_can_call(c) && e->state == NAS_S_ONLINE)
-        for (i = 0; i < c->nsubs; i++)
-            if (strcmp(c->subs[i].category, CAT_CONFIG) == 0)
-                send_config(e, c, &c->subs[i]);
+    resend_config(e, NULL);
+}
+
+/* ---- shared records ---------------------------------------------------------------------- */
+
+void nas_eram_frec(nas *e, const nas_frec *r, int del)
+{
+    const nas_artcc *a = art(e);
+    (void)del;
+    if (a == NULL || strcmp(r->fac, a->id) != 0)
+        return;
+    if (r->kind == NAS_FK_ERAM_SECTOR) {
+        resend_config(e, r->key);
+    } else if (r->kind == NAS_FK_ERAM_BLOCK) {
+        const char *slash = strchr(r->key, '/');
+        v2c_aircraft *x = slash != NULL ? nas_find_label(e, slash + 1) : NULL;
+        if (is_pilot(x) && x->have_state) {
+            push_one(e, x, K_TRK); /* on-frequency marks, cleared point-outs */
+            if (own_sector(e) != NULL && (size_t)(slash - r->key) == strlen(own_sector(e)) &&
+                strncmp(r->key, own_sector(e), (size_t)(slash - r->key)) == 0)
+                push_one(e, x, K_BLK);
+        }
+    }
 }

@@ -508,7 +508,7 @@ static int bad(nas_eram_cmd *o, const char *why)
 
 static int known_code(const char *t)
 {
-    static const char *const K[] = {"QQ", "QZ", "QS", "QP", "QT", "QX", "QF", "QR", "QN", "QB"};
+    static const char *const K[] = {"QQ", "QZ", "QS", "QP", "QT", "QX", "QF", "QR", "QN", "QB", "DM"};
     size_t i;
     for (i = 0; i < COUNT(K); i++)
         if (strcmp(t, K[i]) == 0)
@@ -582,6 +582,11 @@ int nas_eram_parse(const nas_eram_msg *m, nas_eram_cmd *o)
             return bad(o, "FORMAT");
         copy_cap(o->sector, sizeof o->sector, d0, strlen(d0));
         return o->kind = NAS_EM_HANDOFF;
+    }
+    if (strcmp(o->code, "DM") == 0) {
+        if (nd > 0)
+            return bad(o, "FORMAT");
+        return o->kind = NAS_EM_DM;
     }
     switch (o->code[1]) {
     case 'Z':

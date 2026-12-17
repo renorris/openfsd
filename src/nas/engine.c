@@ -23,8 +23,8 @@
 #define MAX_FILE (64u << 20)
 
 /* The display modules (nas_view_hooks, internal.h). */
-static const nas_view_hooks *const VIEWS[] = {&nas_stars_view, &nas_eram_view, &nas_tower_view, &nas_strips_view,
-                                              NULL};
+static const nas_view_hooks *const VIEWS[] = {&nas_shared_view, &nas_stars_view, &nas_eram_view, &nas_tower_view,
+                                              &nas_strips_view, NULL};
 
 #define EACH_VIEW(fn, ...)                                                                                             \
     do {                                                                                                               \
@@ -314,6 +314,12 @@ static void on_plan(nas *e, const v2_msg *m)
         EACH_VIEW(plan, e, a);
 }
 
+void nas_plan_views(nas *e, v2c_aircraft *a)
+{
+    if (ac_of(a) != NULL)
+        EACH_VIEW(plan, e, a);
+}
+
 /* ---- tracks ------------------------------------------------------------------------------ */
 
 static void on_track(nas *e, const v2_track *k)
@@ -351,13 +357,14 @@ static void on_track(nas *e, const v2_track *k)
     if (t->owner == 0 && t->handoff_to == 0 && t->temp_alt == 0 && t->final_alt == 0 && t->beacon == V2_CODE_NONE &&
         !t->voice[0] && !t->scratchpad[0] && !t->scratchpad2[0] && !t->global_data[0] && t->npo == 0)
         t->revision = 0;
-    /* A track owned on a secondary position and lost: off its list. */
-    if (before.owner == e->self && t->owner != e->self && e->self != 0)
-        nas_sec_took(e, NULL, a->session);
     /* The assigned code belongs to the flight plan the client shows. */
     if (old_code != t->beacon || before.beacon_by != t->beacon_by)
         nas_plan_refresh(e, a);
     EACH_VIEW(track, e, a, &before);
+    /* A track owned on a secondary position and lost: off its list (after
+     * the displays saw which position had it). */
+    if (before.owner == e->self && t->owner != e->self && e->self != 0)
+        nas_sec_took(e, NULL, a->session);
 }
 
 /* How a track shows changed without the track changing (whose position
@@ -366,7 +373,7 @@ void nas_track_refresh(nas *e, v2c_aircraft *a)
 {
     nas_ac *x = ac_of(a);
     nas_track same;
-    if (x == NULL || !x->have_track)
+    if (x == NULL)
         return;
     same = x->trk;
     EACH_VIEW(track, e, a, &same);
@@ -458,8 +465,9 @@ static void on_state(nas *e, v2c_aircraft *a)
     nas_ac *x = ac_of(a);
     if (x == NULL)
         return;
-    if (x->fp != NULL && x->status[0] &&
-        strcmp(x->status, a->have_state && !(a->m.flags & V2_MF_ON_GROUND) ? "Active" : "Proposed") != 0)
+    /* lifting off or landing may change the plan's status */
+    if (x->fp != NULL && x->status[0] && x->sh.seen &&
+        x->sh.airborne != (uint8_t)(a->have_state && !(a->m.flags & V2_MF_ON_GROUND)))
         nas_plan_refresh(e, a);
     EACH_VIEW(state, e, a);
 }
@@ -919,7 +927,6 @@ static void reset_session(nas *e)
     crypto_wipe_mem(e->info, sizeof e->info);
     e->stars.next_scan = 0;
     e->stars.consol_sent = 0;
-    e->stars.nauto = 0;
     nas_eram_reset(e);
     nas_tower_reset(e);
     nas_frec_reset(e);

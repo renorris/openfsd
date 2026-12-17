@@ -431,7 +431,9 @@ static void fill_track(nas *e, v2c_aircraft *a, int sys, int slot, const sample 
     t->type = b->type;
     t->fix = b->fix;
     if (x->have_track) {
-        copy_str(b->sp1, sizeof b->sp1, x->trk.scratchpad);
+        nas_trackrec tr;
+        (void)nas_trk_get(e, a->label, &tr);
+        copy_str(b->sp1, sizeof b->sp1, nas_sp1_visible(x->trk.scratchpad, &tr));
         copy_str(b->sp2, sizeof b->sp2, x->trk.scratchpad2);
     }
     t->sp1 = b->sp1;
@@ -1436,7 +1438,7 @@ static void c_edit(cmd *k)
         return;
     /* the scratchpads are the target's shared ones */
     if (strcmp(ed.sp1, cur.sp1) != 0)
-        (void)nas_send_atc_data(k->e, V2_ATC_SCRATCHPAD, a->session, ed.sp1);
+        (void)nas_sp1_write(k->e, a, ed.sp1);
     if (strcmp(ed.sp2, cur.sp2) != 0)
         (void)nas_send_atc_data(k->e, V2_ATC_SCRATCHPAD2, a->session, ed.sp2);
     done(k);

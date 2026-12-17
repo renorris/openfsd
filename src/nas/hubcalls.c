@@ -511,8 +511,8 @@ static void m_voice_type(call *k)
     done(k);
 }
 
-/* The remarks of a pilot's own VFR plan (the client is not shown those
- * plans while the aircraft is out of view). */
+/* The remarks of a pilot's own VFR plan: such plans are never shown,
+ * only their remarks are kept. */
 static void m_vfr_remarks(call *k)
 {
     char acid[32], rem[1025];
@@ -525,13 +525,15 @@ static void m_vfr_remarks(call *k)
         return;
     }
     p = nas_plan_by_label(k->e, acid);
-    if (p != NULL && p->vfr && v2_msg_decode(slice_make((const char *)p->msg, p->len), &m) == V2_MSG_OK) {
+    if (p != NULL && !nas_plan_network_vfr(p))
+        p = NULL; /* a plan the client has: it asks only for those it lacks */
+    if (p != NULL && v2_msg_decode(slice_make((const char *)p->msg, p->len), &m) == V2_MSG_OK) {
         size_t n = m.u.fp.plan.remarks.n < sizeof rem - 1u ? m.u.fp.plan.remarks.n : sizeof rem - 1u;
         memcpy(rem, m.u.fp.plan.remarks.p, n);
         rem[n] = '\0';
     }
     b = nas_hub_begin_result(k->h, k->inv);
-    mp_str(b, p != NULL && p->vfr ? rem : NULL);
+    mp_str(b, p != NULL ? rem : NULL);
     nas_hub_send(k->h);
 }
 
@@ -540,7 +542,7 @@ static void m_vfr_remarks(call *k)
 
 static void m_stars_command(call *k) { nas_stars_command(k->e, k->c, k->inv, k->method, &k->r); }
 static void m_stars_shared(call *k) { nas_stars_shared_state(k->e, k->c, k->inv, k->method, &k->r); }
-static void m_stars_autotrack(call *k) { nas_stars_autotrack(k->e, k->c, k->inv, k->method, &k->r); }
+static void m_autotrack(call *k) { nas_autotrack_call(k->e, k->c, k->inv, k->method, &k->r); }
 
 /* ---- the ERAM display ------------------------------------------------------------------------ */
 
@@ -605,7 +607,7 @@ static const method_row METHODS[] = {
     {"TdlsDump", m_tdls},
     {"SetHoldAnnotations", m_tdls},
     {"DeleteHoldAnnotations", m_tdls},
-    {"UpdateAutoTrackAirports", m_stars_autotrack},
+    {"UpdateAutoTrackAirports", m_autotrack},
     {"ProcessStarsCommand", m_stars_command},
     {"UpdateStarsSharedTrackState", m_stars_shared},
     {"ProcessEramMessage", m_eram_message},

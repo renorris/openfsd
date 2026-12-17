@@ -1,0 +1,610 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* Shared display records and flight plan rules (nasrec.h). */
+#include "nas/nasrec.h"
+
+#include <string.h>
+
+#include "core/msgpack.h"
+
+#define VERSION 1
+
+/* ---- helpers --------------------------------------------------------------------------- */
+
+static void copy_str(char *dst, size_t cap, const char *src)
+{
+    size_t n = src ? strlen(src) : 0;
+    if (n >= cap)
+        n = cap - 1u;
+    if (n)
+        memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static void put_opt_int(buf *b, int v)
+{
+    if (v < 0)
+        mp_nil(b);
+    else
+        mp_int(b, v);
+}
+
+static int rd_opt_int(mp_reader *m, int64_t max, int16_t *out)
+{
+    int64_t v;
+    int k = mp_read_nil_opt(m);
+    if (k < 0)
+        return -1;
+    if (k == 1) {
+        *out = -1;
+        return 0;
+    }
+    if (mp_read_int(m, 0, max, &v) != 0)
+        return -1;
+    *out = (int16_t)v;
+    return 0;
+}
+
+static int rd_u8(mp_reader *m, uint8_t *out)
+{
+    int64_t v;
+    int b;
+    if (mp_peek(m) == MP_T_BOOL) {
+        if (mp_read_bool(m, &b) != 0)
+            return -1;
+        *out = (uint8_t)(b != 0);
+        return 0;
+    }
+    if (mp_read_int(m, 0, 255, &v) != 0)
+        return -1;
+    *out = (uint8_t)v;
+    return 0;
+}
+
+static int rd_u32(mp_reader *m, uint32_t *out)
+{
+    uint64_t u;
+    if (mp_read_u64(m, &u) != 0 || u > 0xffffffffu)
+        return -1;
+    *out = (uint32_t)u;
+    return 0;
+}
+
+/* The version, and the element count (at least min). */
+static int rd_head(mp_reader *m, slice v, uint32_t min, uint32_t *n)
+{
+    int64_t ver;
+    mp_reader_init(m, v.p, v.n);
+    if (mp_read_array(m, n) != 0 || *n < min || mp_read_int(m, 0, 255, &ver) != 0 || ver != VERSION)
+        return -1;
+    return 0;
+}
+
+/* Elements past the known ones: kept as they came (dropped if too big). */
+static int rd_tail(mp_reader *m, uint32_t n, uint32_t known, nas_rec_tail *t)
+{
+    size_t start = m->off;
+    uint32_t i;
+    memset(t, 0, sizeof *t);
+    for (i = known; i < n; i++)
+        if (mp_skip(m) != 0)
+            return -1;
+    if (n > known && m->off - start <= sizeof t->p) {
+        t->n = n - known;
+        t->len = m->off - start;
+        memcpy(t->p, m->p + start, t->len);
+    }
+    return 0;
+}
+
+static void put_head(buf *b, uint32_t known, const nas_rec_tail *t)
+{
+    mp_array(b, known + (t ? t->n : 0u));
+    mp_int(b, VERSION);
+}
+
+static void put_tail(buf *b, const nas_rec_tail *t)
+{
+    if (t != NULL && t->n > 0)
+        buf_put(b, t->p, t->len);
+}
+
+int nas_ms_after(uint32_t a, uint32_t b) { return (int32_t)(a - b) > 0; }
+
+/* ---- NAS_TRACK ---------------------------------------------------------------------- */
+
+#define TRACK_FIELDS 15u
+
+void nas_trackrec_init(nas_trackrec *r)
+{
+    memset(r, 0, sizeof *r);
+    r->cera = r->local = r->proc = -1;
+}
+
+void nas_put_trackrec(buf *b, const nas_trackrec *r)
+{
+    put_head(b, TRACK_FIELDS, &r->tail);
+    mp_uint(b, r->at_ms);
+    put_opt_int(b, r->cera);
+    put_opt_int(b, r->local);
+    put_opt_int(b, r->proc);
+    mp_str(b, r->heading);
+    mp_str(b, r->speed);
+    mp_str(b, r->text);
+    mp_bool(b, r->sp1_cleared);
+    mp_uint(b, r->ho_from);
+    mp_uint(b, r->ho_to);
+    mp_uint(b, r->ho_at_ms);
+    mp_str(b, r->act_dep);
+    mp_str(b, r->pad);
+    mp_str(b, r->pad_under);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_trackrec(slice v, nas_trackrec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    nas_trackrec_init(r);
+    if (rd_head(&m, v, TRACK_FIELDS, &n) != 0)
+        return -1;
+    if (rd_u32(&m, &r->at_ms) != 0 || rd_opt_int(&m, 1000, &r->cera) != 0 || rd_opt_int(&m, 1000, &r->local) != 0 ||
+        rd_opt_int(&m, 1000, &r->proc) != 0 || mp_read_cstr(&m, r->heading, sizeof r->heading) != 0 ||
+        mp_read_cstr(&m, r->speed, sizeof r->speed) != 0 || mp_read_cstr(&m, r->text, sizeof r->text) != 0 ||
+        rd_u8(&m, &r->sp1_cleared) != 0 || mp_read_u64(&m, &r->ho_from) != 0 || mp_read_u64(&m, &r->ho_to) != 0 ||
+        rd_u32(&m, &r->ho_at_ms) != 0 || mp_read_cstr(&m, r->act_dep, sizeof r->act_dep) != 0 ||
+        mp_read_cstr(&m, r->pad, sizeof r->pad) != 0 || mp_read_cstr(&m, r->pad_under, sizeof r->pad_under) != 0)
+        return -1;
+    return rd_tail(&m, n, TRACK_FIELDS, &r->tail);
+}
+
+const char *nas_sp1_visible(const char *wire, const nas_trackrec *r)
+{
+    return r->pad[0] && strcmp(wire, r->pad) == 0 ? r->pad_under : wire;
+}
+
+int nas_trackrec_same(const nas_trackrec *a, const nas_trackrec *b)
+{
+    return a->cera == b->cera && a->local == b->local && a->proc == b->proc && strcmp(a->heading, b->heading) == 0 &&
+           strcmp(a->speed, b->speed) == 0 && strcmp(a->text, b->text) == 0 && a->sp1_cleared == b->sp1_cleared &&
+           a->ho_from == b->ho_from && a->ho_to == b->ho_to && a->ho_at_ms == b->ho_at_ms &&
+           strcmp(a->act_dep, b->act_dep) == 0 && strcmp(a->pad, b->pad) == 0 &&
+           strcmp(a->pad_under, b->pad_under) == 0 && a->tail.len == b->tail.len &&
+           memcmp(a->tail.p, b->tail.p, a->tail.len) == 0;
+}
+
+/* ---- STARS_TCP ----------------------------------------------------------------------- */
+
+#define TCP_FIELDS 12u
+
+void nas_put_tcprec(buf *b, const nas_stars_shared *s, const nas_rec_tail *tail)
+{
+    put_head(b, TCP_FIELDS, tail);
+    mp_str(b, s->tcp_id);
+    mp_bool(b, s->force_fdb);
+    mp_bool(b, s->highlighted);
+    mp_int(b, s->leader);
+    mp_bool(b, s->has_query);
+    mp_int(b, s->query_s);
+    mp_uint(b, s->query_ns);
+    mp_bool(b, s->prev_owned);
+    mp_int(b, s->tpa_type);
+    mp_f64(b, s->tpa_size);
+    mp_bool(b, s->recent_po);
+    put_tail(b, tail);
+}
+
+int nas_read_tcprec(slice v, nas_stars_shared *s, nas_rec_tail *tail)
+{
+    mp_reader m;
+    uint32_t n;
+    int64_t x;
+    uint8_t q;
+    memset(s, 0, sizeof *s);
+    if (rd_head(&m, v, TCP_FIELDS, &n) != 0)
+        return -1;
+    if (mp_read_cstr(&m, s->tcp_id, sizeof s->tcp_id) != 0 || rd_u8(&m, &s->force_fdb) != 0 ||
+        rd_u8(&m, &s->highlighted) != 0 || mp_read_int(&m, 1, 9, &x) != 0)
+        return -1;
+    s->leader = (uint8_t)x;
+    if (rd_u8(&m, &q) != 0 || mp_read_i64(&m, &s->query_s) != 0 || rd_u32(&m, &s->query_ns) != 0 ||
+        rd_u8(&m, &s->prev_owned) != 0 || mp_read_int(&m, 0, 5, &x) != 0)
+        return -1;
+    s->has_query = q;
+    s->tpa_type = (uint8_t)x;
+    if (mp_read_f64(&m, &s->tpa_size) != 0 || rd_u8(&m, &s->recent_po) != 0)
+        return -1;
+    return rd_tail(&m, n, TCP_FIELDS, tail);
+}
+
+int nas_tcprec_same(const nas_stars_shared *a, const nas_stars_shared *b)
+{
+    return strcmp(a->tcp_id, b->tcp_id) == 0 && a->force_fdb == b->force_fdb && a->highlighted == b->highlighted &&
+           a->leader == b->leader && a->has_query == b->has_query && (!a->has_query ||
+           (a->query_s == b->query_s && a->query_ns == b->query_ns)) && a->prev_owned == b->prev_owned &&
+           a->tpa_type == b->tpa_type && a->tpa_size == b->tpa_size && a->recent_po == b->recent_po;
+}
+
+/* ---- STARS_CONSOL ---------------------------------------------------------------------- */
+
+#define CONSOL_FIELDS 3u
+
+void nas_put_consolrec(buf *b, const nas_consolrec *r)
+{
+    put_head(b, CONSOL_FIELDS, &r->tail);
+    mp_str(b, r->to);
+    mp_bool(b, r->basic);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_consolrec(slice v, nas_consolrec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, CONSOL_FIELDS, &n) != 0 || mp_read_cstr(&m, r->to, sizeof r->to) != 0 ||
+        rd_u8(&m, &r->basic) != 0)
+        return -1;
+    return rd_tail(&m, n, CONSOL_FIELDS, &r->tail);
+}
+
+/* ---- AUTOTRACK ------------------------------------------------------------------------- */
+
+#define AUTO_FIELDS 2u
+
+void nas_put_autorec(buf *b, const nas_autorec *r)
+{
+    uint8_t i;
+    put_head(b, AUTO_FIELDS, &r->tail);
+    mp_array(b, r->n);
+    for (i = 0; i < r->n; i++)
+        mp_str(b, r->apt[i]);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_autorec(slice v, nas_autorec *r)
+{
+    mp_reader m;
+    uint32_t n, k, i;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, AUTO_FIELDS, &n) != 0 || mp_read_array(&m, &k) != 0)
+        return -1;
+    for (i = 0; i < k; i++) {
+        char id[sizeof r->apt[0]];
+        if (mp_read_cstr(&m, id, sizeof id) != 0)
+            return -1;
+        if (r->n < NAS_AUTOTRACK_MAX && id[0])
+            copy_str(r->apt[r->n++], sizeof r->apt[0], id);
+    }
+    return rd_tail(&m, n, AUTO_FIELDS, &r->tail);
+}
+
+static int id_ok(const char *s)
+{
+    size_t n = strlen(s), i;
+    if (n == 0 || n > 7)
+        return 0;
+    for (i = 0; i < n; i++)
+        if (!((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9')))
+            return 0;
+    return 1;
+}
+
+int nas_autorec_apply(nas_autorec *r, const char *const *ids, size_t n,
+                      int (*same)(void *ctx, const char *a, const char *b), void *ctx)
+{
+    nas_autorec o = *r;
+    size_t i;
+    uint8_t k;
+    for (i = 0; i < n; i++) {
+        const char *id = ids[i];
+        int del = id[0] == '-';
+        if (strcmp(id, "NONE") == 0) {
+            o.n = 0;
+            continue;
+        }
+        if (del)
+            id++;
+        if (!id_ok(id))
+            return -1;
+        for (k = 0; k < o.n; k++)
+            if (same ? same(ctx, o.apt[k], id) : strcmp(o.apt[k], id) == 0)
+                break;
+        if (del && k < o.n) {
+            memmove(&o.apt[k], &o.apt[k + 1u], sizeof o.apt[0] * (size_t)(o.n - k - 1u));
+            o.n--;
+        } else if (!del && k == o.n && o.n < NAS_AUTOTRACK_MAX) {
+            copy_str(o.apt[o.n++], sizeof o.apt[0], id);
+        }
+    }
+    *r = o;
+    return 0;
+}
+
+/* ---- ERAM_SECTOR ----------------------------------------------------------------------- */
+
+#define SECTOR_FIELDS 3u
+
+void nas_put_sectorrec(buf *b, const nas_sectorrec *r)
+{
+    put_head(b, SECTOR_FIELDS, &r->tail);
+    mp_int(b, r->vector_minutes);
+    mp_int(b, r->crr_color);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_sectorrec(slice v, nas_sectorrec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    int64_t a, c;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, SECTOR_FIELDS, &n) != 0 || mp_read_int(&m, 0, 60, &a) != 0 || mp_read_int(&m, 0, 15, &c) != 0)
+        return -1;
+    r->vector_minutes = (int)a;
+    r->crr_color = (int)c;
+    return rd_tail(&m, n, SECTOR_FIELDS, &r->tail);
+}
+
+/* ---- ERAM_BLOCK ------------------------------------------------------------------------- */
+
+#define BLOCK_FIELDS 8u
+
+void nas_blockrec_init(nas_blockrec *r)
+{
+    memset(r, 0, sizeof *r);
+    r->leader = r->length = -1;
+}
+
+void nas_put_blockrec(buf *b, const nas_blockrec *r)
+{
+    uint8_t i;
+    put_head(b, BLOCK_FIELDS, &r->tail);
+    mp_bool(b, r->dwell);
+    mp_uint(b, r->fdb_owner);
+    mp_bool(b, r->hsf_off);
+    mp_bool(b, r->on_freq);
+    put_opt_int(b, r->leader);
+    put_opt_int(b, r->length);
+    mp_array(b, (uint32_t)r->ncleared * 2u);
+    for (i = 0; i < r->ncleared; i++) {
+        mp_uint(b, r->cleared[i][0]);
+        mp_uint(b, r->cleared[i][1]);
+    }
+    put_tail(b, &r->tail);
+}
+
+int nas_read_blockrec(slice v, nas_blockrec *r)
+{
+    mp_reader m;
+    uint32_t n, k, i;
+    int16_t x;
+    nas_blockrec_init(r);
+    if (rd_head(&m, v, BLOCK_FIELDS, &n) != 0 || rd_u8(&m, &r->dwell) != 0 || mp_read_u64(&m, &r->fdb_owner) != 0 ||
+        rd_u8(&m, &r->hsf_off) != 0 || rd_u8(&m, &r->on_freq) != 0 || rd_opt_int(&m, 9, &x) != 0)
+        return -1;
+    r->leader = (int8_t)x;
+    if (rd_opt_int(&m, 9, &x) != 0)
+        return -1;
+    r->length = (int8_t)x;
+    if (mp_read_array(&m, &k) != 0 || k % 2u != 0)
+        return -1;
+    for (i = 0; i < k / 2u; i++) {
+        uint64_t f, t;
+        if (mp_read_u64(&m, &f) != 0 || mp_read_u64(&m, &t) != 0)
+            return -1;
+        if (r->ncleared < NAS_BLOCK_CLEARED) {
+            r->cleared[r->ncleared][0] = f;
+            r->cleared[r->ncleared][1] = t;
+            r->ncleared++;
+        }
+    }
+    return rd_tail(&m, n, BLOCK_FIELDS, &r->tail);
+}
+
+int nas_blockrec_same(const nas_blockrec *a, const nas_blockrec *b)
+{
+    return a->dwell == b->dwell && a->fdb_owner == b->fdb_owner && a->hsf_off == b->hsf_off &&
+           a->on_freq == b->on_freq && a->leader == b->leader && a->length == b->length &&
+           a->ncleared == b->ncleared && memcmp(a->cleared, b->cleared, sizeof a->cleared[0] * a->ncleared) == 0 &&
+           a->tail.len == b->tail.len && memcmp(a->tail.p, b->tail.p, a->tail.len) == 0;
+}
+
+/* ---- CID ------------------------------------------------------------------------------- */
+
+#define CID_FIELDS 2u
+
+void nas_put_cidrec(buf *b, const nas_cidrec *r)
+{
+    size_t i;
+    put_head(b, CID_FIELDS, &r->tail);
+    mp_array(b, (uint32_t)r->n * 2u);
+    for (i = 0; i < r->n; i++) {
+        mp_str(b, r->e[i].cid);
+        mp_str(b, r->e[i].callsign);
+    }
+    put_tail(b, &r->tail);
+}
+
+int nas_read_cidrec(slice v, nas_cidrec *r)
+{
+    mp_reader m;
+    uint32_t n, k, i;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, CID_FIELDS, &n) != 0 || mp_read_array(&m, &k) != 0 || k % 2u != 0)
+        return -1;
+    for (i = 0; i < k / 2u; i++) {
+        nas_cid_ent x;
+        if (mp_read_cstr(&m, x.cid, sizeof x.cid) != 0 || mp_read_cstr(&m, x.callsign, sizeof x.callsign) != 0)
+            return -1;
+        if (r->n < NAS_CID_DECADE && strlen(x.cid) == 3 && x.callsign[0])
+            r->e[r->n++] = x;
+    }
+    return rd_tail(&m, n, CID_FIELDS, &r->tail);
+}
+
+void nas_cid_text(unsigned k, char out[4])
+{
+    static const char ALNUM[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    k %= 3600u;
+    out[0] = (char)('0' + k / 360u);
+    out[1] = (char)('0' + k / 36u % 10u);
+    out[2] = ALNUM[k % 36u];
+    out[3] = '\0';
+}
+
+unsigned nas_cid_start(const char *callsign)
+{
+    uint32_t h = 2166136261u;
+    for (; *callsign; callsign++)
+        h = (h ^ (unsigned char)*callsign) * 16777619u;
+    return (unsigned)(h % 3600u);
+}
+
+/* ---- flight plans -------------------------------------------------------------------- */
+
+static int all_digits(const char *s, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (s[i] < '0' || s[i] > '9')
+            return 0;
+    return n > 0;
+}
+
+/* A speed and level group: N0450F350, K0830S1130, M082F370, N0120VFR. */
+static int speed_level(const char *s, size_t n)
+{
+    size_t sp;
+    if (n < 5)
+        return 0;
+    if ((s[0] == 'N' || s[0] == 'K') && n >= 5 && all_digits(s + 1, 4))
+        sp = 5;
+    else if (s[0] == 'M' && all_digits(s + 1, 3))
+        sp = 4;
+    else
+        return 0;
+    s += sp;
+    n -= sp;
+    if (n == 3 && memcmp(s, "VFR", 3) == 0)
+        return 1;
+    if (n == 4 && (s[0] == 'F' || s[0] == 'A') && all_digits(s + 1, 3))
+        return 1;
+    if (n == 5 && (s[0] == 'S' || s[0] == 'M') && all_digits(s + 1, 4))
+        return 1;
+    return 0;
+}
+
+static void out_word(char *out, size_t cap, size_t *at, const char *w, size_t n)
+{
+    if (n == 0)
+        return;
+    if (*at > 0 && *at + 1u < cap)
+        out[(*at)++] = ' ';
+    if (*at + n >= cap)
+        n = cap - 1u - *at;
+    memcpy(out + *at, w, n);
+    *at += n;
+    out[*at] = '\0';
+}
+
+void nas_route_clean(slice in, char *out, size_t cap)
+{
+    size_t i = 0, at = 0;
+    if (cap == 0)
+        return;
+    out[0] = '\0';
+    while (i < in.n) {
+        size_t s, n, k;
+        while (i < in.n && (in.p[i] == ' ' || in.p[i] == '\t'))
+            i++;
+        s = i;
+        while (i < in.n && in.p[i] != ' ' && in.p[i] != '\t')
+            i++;
+        n = i - s;
+        if (n == 0 || (n == 3 && memcmp(in.p + s, "DCT", 3) == 0) || speed_level(in.p + s, n))
+            continue;
+        /* a fix with a change of speed and level after it: the fix */
+        for (k = 0; k < n && in.p[s + k] != '/'; k++)
+            ;
+        if (k < n && k > 0 && speed_level(in.p + s + k + 1u, n - k - 1u))
+            n = k;
+        out_word(out, cap, &at, in.p + s, n);
+    }
+}
+
+static const char *const ITEM18[] = {"STS/", "PBN/", "NAV/", "COM/", "DAT/", "SUR/", "DEP/", "DEST/", "DOF/",
+                                     "REG/", "EET/", "SEL/", "TYP/", "CODE/", "DLE/", "OPR/", "ORGN/", "PER/",
+                                     "ALTN/", "RALT/", "TALT/", "RIF/", "RVR/", "RMK/", "IFP/", "EUR/", NULL};
+
+/* Does an item 18 indicator start at p (at a word's start)? Its length. */
+static size_t indicator(const char *p, size_t n)
+{
+    size_t k;
+    for (k = 0; ITEM18[k] != NULL; k++) {
+        size_t m = strlen(ITEM18[k]);
+        if (n >= m && memcmp(p, ITEM18[k], m) == 0)
+            return m;
+    }
+    return 0;
+}
+
+void nas_remarks_clean(slice in, char *out, size_t cap)
+{
+    size_t i, any = 0, rmk = (size_t)-1, rmk_end = in.n, at = 0;
+    char voice = 0;
+    if (cap == 0)
+        return;
+    out[0] = '\0';
+    for (i = 0; i < in.n; i++) {
+        size_t m;
+        if (i > 0 && in.p[i - 1] != ' ')
+            continue;
+        if ((m = indicator(in.p + i, in.n - i)) == 0)
+            continue;
+        any = 1;
+        if (rmk != (size_t)-1 && rmk_end == in.n)
+            rmk_end = i;
+        if (m == 4 && memcmp(in.p + i, "RMK/", 4) == 0)
+            rmk = i + 4u, rmk_end = in.n;
+    }
+    if (!any) {
+        size_t n = in.n < cap - 1u ? in.n : cap - 1u;
+        memcpy(out, in.p, n);
+        out[n] = '\0';
+        return;
+    }
+    for (i = 0; i + 2 < in.n; i++)
+        if (in.p[i] == '/' && in.p[i + 2] == '/' && (i == 0 || in.p[i - 1] == ' ') &&
+            (i + 3 == in.n || in.p[i + 3] == ' ')) {
+            char c = in.p[i + 1];
+            if (c == 'V' || c == 'R' || c == 'T' || c == 'v' || c == 'r' || c == 't')
+                voice = (char)(c >= 'a' ? c - 32 : c);
+        }
+    if (rmk != (size_t)-1) {
+        size_t s = rmk, e = rmk_end;
+        while (s < e && in.p[s] == ' ')
+            s++;
+        while (e > s && in.p[e - 1] == ' ')
+            e--;
+        out_word(out, cap, &at, in.p + s, e - s);
+    }
+    if (voice) {
+        char v[4] = {'/', voice, '/', '\0'};
+        int have = 0;
+        for (i = 0; i + 3 <= at; i++)
+            have |= out[i] == '/' && out[i + 1] == voice && out[i + 2] == '/';
+        if (!have)
+            out_word(out, cap, &at, v, 3);
+    }
+}
+
+int nas_satcom(const char *q)
+{
+    size_t i;
+    for (i = 0; q[i] && q[i + 1]; i++)
+        if ((q[i] == 'J' && q[i + 1] >= '5' && q[i + 1] <= '7') || (q[i] == 'M' && q[i + 1] >= '1' && q[i + 1] <= '3'))
+            return 1;
+    return 0;
+}

@@ -1082,6 +1082,39 @@ uint64_t nas_leader_of(nas *e, const char *facility)
     return r;
 }
 
+uint64_t nas_artcc_leader(nas *e)
+{
+    const nas_artcc *a = art(e);
+    nas_leader_cand *c;
+    size_t i, n = 0;
+    uint64_t r;
+    uint32_t now = nas_net_ms(e);
+    if (a == NULL || e->ps.n == 0 || (c = calloc(e->ps.n, sizeof *c)) == NULL)
+        return 0;
+    for (i = 0; i < e->ps.n; i++) {
+        const nas_pr_ent *x = &e->ps.e[i];
+        c[n].session = x->session;
+        c[n].works = strcmp(x->artcc, a->id) == 0;
+        c[n].controls = x->r.active && x->r.role != NAS_ROLE_OBSERVER;
+        c[n].alive = !nas_posrec_stale(&x->r, now);
+        n++;
+    }
+    r = nas_leader_pick(c, n);
+    free(c);
+    return r;
+}
+
+int nas_acts_for(nas *e, uint64_t writer)
+{
+    if (e->self == 0)
+        return 0;
+    if (writer == e->self)
+        return 1;
+    if (writer != 0 && nas_pr_of(e, writer) != NULL)
+        return 0; /* another engine: it acts for itself */
+    return nas_artcc_leader(e) == e->self;
+}
+
 /* ---- text senders ------------------------------------------------------------------- */
 
 const char *nas_sender_name(nas *e, uint64_t s, int radio, char *out, size_t cap)

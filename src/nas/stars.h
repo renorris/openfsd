@@ -48,7 +48,7 @@ enum { NAS_VOICE_UNKNOWN, NAS_VOICE_FULL, NAS_VOICE_RECEIVE, NAS_VOICE_TEXT };
 enum { NAS_PO_PENDING, NAS_PO_ACCEPTED, NAS_PO_REJECTED };
 
 #define NAS_STARS_HIST 10    /* history positions kept and sent per track */
-#define NAS_STARS_SHARED 4   /* per-TCP display states kept per track */
+#define NAS_STARS_SHARED 16  /* per-TCP display states sent per track */
 
 /* A TCP (terminal control position) as the client knows it. */
 typedef struct {
@@ -118,11 +118,12 @@ void nas_put_stars_tcp(buf *b, const nas_stars_tcp *t);
 void nas_put_track_owner(buf *b, const nas_track_owner *o, int enc);
 void nas_put_stars_track(buf *b, const nas_stars_track *t, int enc);
 /* One TCP's consolidation: owner NULL when it is not consolidated into
- * another; children consolidated into it; defaults: the TCPs whose default
- * consolidation leads to it. */
+ * another; children consolidated into it; basic: consolidated, but it still
+ * owns its tracks; defaults: the TCPs whose default consolidation leads to
+ * it. */
 void nas_put_stars_consolidation(buf *b, const nas_stars_tcp *tcp, const nas_stars_tcp *owner,
-                                 const nas_stars_tcp *children, size_t nchildren, const nas_stars_tcp *defaults,
-                                 size_t ndefaults);
+                                 const nas_stars_tcp *children, size_t nchildren, int basic,
+                                 const nas_stars_tcp *defaults, size_t ndefaults);
 void nas_put_stars_readout(buf *b, const nas_stars_tcp *tcp, const char *const *lines, size_t n);
 /* A command's result: no display error is success. */
 void nas_put_stars_result(buf *b, const char *display_error, const char *log_error);
