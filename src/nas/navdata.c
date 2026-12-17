@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "nas/magvar.h"
 #include "nas/strips.h"
 #include "nas/tower.h"
 
@@ -711,13 +712,13 @@ const nas_fix *nas_navdata_navaid_near(const nas_navdata *nav, nas_geo p, double
     return best;
 }
 
-int nas_navdata_frd(const nas_navdata *nav, nas_geo p, double max_nm, char *out, size_t cap)
+int nas_navdata_frd(const nas_navdata *nav, nas_geo p, double max_nm, double year, char *out, size_t cap)
 {
     const nas_fix *f = nas_navdata_navaid_near(nav, p, max_nm);
     if (cap > 0)
         out[0] = '\0';
     if (f == NULL)
         return -1;
-    nas_frd_text(out, cap, f->id, f->loc.lat, f->loc.lon, p.lat, p.lon);
+    nas_frd_text(out, cap, f->id, f->loc.lat, f->loc.lon, p.lat, p.lon, nas_magvar(f->loc.lat, f->loc.lon, year));
     return 0;
 }

@@ -97,6 +97,6 @@ const nas_fix *nas_navdata_navaid_near(const nas_navdata *nav, nas_geo p, double
  * ("DUB090012": ident, bearing from it in whole degrees 001-360, distance
  * in whole nm 000-999). The bearing is true: the data has no magnetic
  * variation. 0, or -1 when no navaid is near (out is then ""). */
-int nas_navdata_frd(const nas_navdata *nav, nas_geo p, double max_nm, char *out, size_t cap);
+int nas_navdata_frd(const nas_navdata *nav, nas_geo p, double max_nm, double year, char *out, size_t cap);
 
 #endif

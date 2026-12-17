@@ -19,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "nas/magvar.h"
 #include "nas/strips.h"
 
 static nas_ac *acx(const v2c_aircraft *a) { return a ? (nas_ac *)a->user : NULL; }
@@ -266,7 +267,7 @@ static void c_frd(cmd *k)
     }
     at.lat = lat;
     at.lon = lon;
-    if (nas_navdata_frd(nav, at, 999.0, text, sizeof text) != 0) {
+    if (nas_navdata_frd(nav, at, 999.0, nas_decimal_year(nas_unix_s(k->e)), text, sizeof text) != 0) {
         for (i = 0; i < nav->napt; i++) {
             const nas_airport *a = &nav->apt[i];
             double d;
@@ -280,7 +281,8 @@ static void c_frd(cmd *k)
         }
         if (closest != NULL)
             nas_frd_text(text, sizeof text, closest->faa[0] ? closest->faa : closest->icao, closest->loc.lat,
-                         closest->loc.lon, lat, lon);
+                         closest->loc.lon, lat, lon,
+                         nas_magvar(closest->loc.lat, closest->loc.lon, nas_decimal_year(nas_unix_s(k->e))));
     }
     b = nas_hub_begin_result(k->c->h, k->inv);
     mp_str(b, text);

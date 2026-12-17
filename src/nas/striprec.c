@@ -365,7 +365,7 @@ int nas_read_geo(mp_reader *r, double *lat, double *lon)
     return 0;
 }
 
-void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double flon, double lat, double lon)
+void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double flon, double lat, double lon, double var)
 {
     const double pi = 3.14159265358979323846;
     double dlat = (lat - flat) * 60.0, dlon = lon - flon, d, brg;
@@ -377,7 +377,7 @@ void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double fl
         dlon += 360.0;
     dlon *= 60.0 * cos((lat + flat) * 0.5 * (pi / 180.0));
     d = sqrt(dlat * dlat + dlon * dlon);
-    brg = atan2(dlon, dlat) * (180.0 / pi);
+    brg = fmod(atan2(dlon, dlat) * (180.0 / pi) - var, 360.0);
     if (brg < 0.0)
         brg += 360.0;
     ib = (int)floor(brg + 0.5) % 360;

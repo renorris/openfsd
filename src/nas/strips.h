@@ -135,8 +135,9 @@ int nas_read_hold(mp_reader *r, slice *raw);
 
 /* GeoPoint: [lat, lon]. */
 int nas_read_geo(mp_reader *r, double *lat, double *lon);
-/* Fix-radial-distance: fix, the bearing from it (degrees true, three
- * digits) and the distance in whole nm (three digits): "EIDW270012". */
-void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double flon, double lat, double lon);
+/* Fix-radial-distance: fix, the bearing from it (three digits: magnetic,
+ * var the variation there in degrees east; 0 true) and the distance in
+ * whole nm (three digits): "EIDW270012". */
+void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double flon, double lat, double lon, double var);
 
 #endif
