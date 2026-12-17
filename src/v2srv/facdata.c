@@ -405,6 +405,38 @@ void v2s_facdata_housekeep(v2srv *v)
             to_edges(v, &v->frec[j], 0);
 }
 
+int v2s_facdata_server_put(v2srv *v, const char *facility, uint8_t kind, const char *key, slice value)
+{
+    v2s_frec *r = find(v, slice_cstr(facility), kind, slice_cstr(key));
+    if (r == NULL && (r = create(v, slice_cstr(facility), kind, slice_cstr(key))) == NULL)
+        return -1;
+    if (set_value(r, value) != 0) {
+        if (r->revision == 0)
+            destroy(v, r);
+        return -1;
+    }
+    r->subject = 0;
+    changed(v, r, 0, 0);
+    return 0;
+}
+
+void v2s_facdata_server_del(v2srv *v, const char *facility, uint8_t kind, const char *key)
+{
+    v2s_frec *r = find(v, slice_cstr(facility), kind, slice_cstr(key));
+    if (r != NULL)
+        changed(v, r, 0, 1);
+}
+
+int v2s_facdata_peek(v2srv *v, const char *facility, uint8_t kind, const char *key, uint64_t *writer, slice *value)
+{
+    const v2s_frec *r = find(v, slice_cstr(facility), kind, slice_cstr(key));
+    if (r == NULL)
+        return -1;
+    *writer = r->writer;
+    *value = slice_make((const char *)r->value, r->len);
+    return 0;
+}
+
 size_t v2s_facdata_count(const v2srv *v) { return v->nfrec; }
 
 void v2s_facdata_free(v2srv *v)

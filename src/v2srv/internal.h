@@ -196,6 +196,16 @@ typedef struct {
     unsigned long long records, dropped, packets, bytes;
 } v2s_out;
 
+/* Weather radar pictures from --v2-weather-dir (weather.c). */
+#define V2S_WX_MAX 16
+struct v2s_wx_job;
+struct v2s_wx_pub { /* a picture published now */
+    char fac[V2S_FACID_MAX + 1];
+    double top, left;
+    uint32_t width, height, sig, nchunks;
+    size_t len;
+};
+
 struct v2srv {
     v2srv_config cfg;
     loop *l;
@@ -225,6 +235,11 @@ struct v2srv {
     size_t frec_ixcap;
     struct v2s_faccount *faccount; /* records per facility */
     size_t nfaccount, capfaccount;
+    struct v2s_wx_job *wx_job; /* weather.c: the read in progress */
+    struct v2s_wx_pub wx_pub[V2S_WX_MAX];
+    size_t nwx_pub;
+    long long wx_next_ms;
+    char wx_err[160];          /* the last problem logged */
     struct v2s_aplan **aplans; /* plans for aircraft not connected (aplan.c) */
     size_t naplans, capaplans;
     uint64_t *aplan_fsd;    /* plaintext pilots that came online: attach due (aplan.c) */
@@ -348,6 +363,15 @@ void v2s_facdata_remote(v2srv *v, const v2_facility_data *d);
 void v2s_facdata_housekeep(v2srv *v);
 size_t v2s_facdata_count(const v2srv *v);
 void v2s_facdata_free(v2srv *v);
+/* Records the server itself writes (writer 0, no subject). 0, or -1 when full. */
+int v2s_facdata_server_put(v2srv *v, const char *facility, uint8_t kind, const char *key, slice value);
+void v2s_facdata_server_del(v2srv *v, const char *facility, uint8_t kind, const char *key);
+/* A record's writer and value as kept now. 0, or -1 if there is none. */
+int v2s_facdata_peek(v2srv *v, const char *facility, uint8_t kind, const char *key, uint64_t *writer, slice *value);
+
+/* weather.c */
+void v2s_weather_tick(v2srv *v);
+void v2s_weather_stop(v2srv *v);
 /* aplan.c: flight plans for aircraft not connected (docs/v2-server.md#flight-plans).
  * A controller files or amends a plan for a callsign nobody uses: the
  * server keeps it under a subject id of its own, shows it to every

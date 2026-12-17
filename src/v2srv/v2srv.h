@@ -244,6 +244,8 @@ typedef struct {
     uint32_t login_timeout_ms;   /* LOGIN must arrive within (15000) */
     size_t facility_records;     /* shared facility records kept in all (65536) */
     size_t facility_records_per_facility; /* of one facility (4096) */
+    const char *weather_dir;     /* weather radar pictures: weather.json and its PNGs (NULL: none) */
+    uint32_t weather_poll_ms;    /* read it this often (60000) */
     double handshakes_per_s;     /* new connections per second in all; each costs five X25519
                                   * operations (on hs_threads). -1 auto: 500 per handshake thread,
                                   * 500 without; 0 = no limit */

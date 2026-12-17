@@ -84,6 +84,9 @@ static void usage(FILE *out)
           "                    65536, 1024..1048576; env OPENFSD_V2_FACILITY_RECORDS)\n"
           "  --v2-facility-records-per-facility N  of one facility (default 4096, 64..65536; env\n"
           "                    OPENFSD_V2_FACILITY_RECORDS_PER_FACILITY)\n"
+          "  --v2-weather-dir DIR  weather radar pictures for radar displays: weather.json and the\n"
+          "                    PNGs it names, read every minute (env OPENFSD_V2_WEATHER_DIR); see\n"
+          "                    docs/v2-server.md\n"
           "  --v2-handshakes-per-s N  new v2 connections per second in all (default 500 per\n"
           "                    handshake thread, 500 on one CPU; 0 = no limit; env\n"
           "                    OPENFSD_V2_HANDSHAKES_PER_S): the rest retry, so a reconnect\n"
@@ -666,6 +669,7 @@ static int server_main(int argc, char **argv)
     const char *v2_per_ip = env_or("OPENFSD_V2_MAX_PER_IP", "");
     const char *v2_frec = env_or("OPENFSD_V2_FACILITY_RECORDS", "");
     const char *v2_frec_fac = env_or("OPENFSD_V2_FACILITY_RECORDS_PER_FACILITY", "");
+    const char *v2_weather = env_or("OPENFSD_V2_WEATHER_DIR", "");
     const char *p2p_opt = env_or("OPENFSD_P2P", "on");
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
@@ -794,6 +798,9 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--v2-facility-records-per-facility") == 0) {
             v2_frec_fac = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-weather-dir") == 0) {
+            v2_weather = val;
             i++;
         } else if (val && strcmp(arg, "--p2p") == 0) {
             p2p_opt = val;
@@ -1202,6 +1209,8 @@ static int server_main(int argc, char **argv)
             }
             vc.facility_records_per_facility = (size_t)lim;
         }
+        if (v2_weather[0])
+            vc.weather_dir = v2_weather;
         if (v2_hs[0]) {
             if (slice_to_int(slice_cstr(v2_hs), 0, 1000000, &lim) != 0) {
                 log_error("bad v2 handshakes per second: %s", v2_hs);

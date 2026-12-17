@@ -66,6 +66,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--v2-max-per-ip N` | `OPENFSD_V2_MAX_PER_IP` | `16` (as `--fsd-max-per-ip`) | sessions online per address (IPv6 per /64); more get `SERVER_FULL` "Too many sessions from your address", and new connections from an address with twice as many sessions (online or logging in) are dropped before any key work. A resume that takes over a session still online is not counted twice. Raise it for shared NAT at events. `0` (or `--v2-logins-per-min 0`) means no limit |
 | `--v2-facility-records N` | `OPENFSD_V2_FACILITY_RECORDS` | `65536` | shared facility records ([`FACILITY_DATA`](protocol-v2.md#0x3c-facility_data)) the server keeps in all, `1024..1048576`; a new record beyond it is refused `RATE_LIMITED` "Too many facility records" |
 | `--v2-facility-records-per-facility N` | `OPENFSD_V2_FACILITY_RECORDS_PER_FACILITY` | `4096` | of one facility, `64..65536` |
+| `--v2-weather-dir DIR` | `OPENFSD_V2_WEATHER_DIR` | none | [weather radar](#weather-radar) pictures for radar displays: `weather.json` and the PNGs it names, read every minute |
 | `--auth-queue N` | `OPENFSD_AUTH_QUEUE` | `256` | password checks waiting for a worker, FSD and v2 logins together (8 run at once); more logins are refused as busy and v2 clients retry later ([login](#login)) |
 | `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
@@ -327,6 +328,38 @@ copy of every record, send their changes to each other, and send their own again
 nas engine keeps its tower displays' shared state in them, and one record per session in its ARTCC
 saying which positions it works (so engines list controllers out of view, share a position's tracks
 between the controllers on it, and agree on who runs a facility's automation).
+
+### Weather radar
+
+Radar displays draw precipitation from a picture the server publishes. openfsd has no radar data of
+its own: an operator who wants weather on the scopes points `--v2-weather-dir` at a directory that
+something else keeps current (a job that renders a public radar mosaic every few minutes, for
+example), with a manifest, `weather.json`:
+
+```json
+{"facilities": [{"id": "EISN", "image": "EISN.png", "top": 56.5, "left": -12.0, "time": 1797500000}]}
+```
+
+| Field | |
+|---|---|
+| `id` | the facility the picture is for (an ARTCC or FIR id, `A-Z0-9`, 2–32 characters); up to 16 facilities |
+| `image` | a PNG file in the same directory, up to 512 KiB and 4096 × 4096 pixels |
+| `top`, `left` | latitude and longitude of the picture's top-left corner |
+| `time` | when the radar data was taken, Unix seconds |
+
+The picture has one pixel per nautical mile east and south of its top-left corner (east-west
+distances measured at the picture's bottom latitude). A transparent pixel is no weather; any other
+pixel is reflectivity in the usual NWS colour scale (light green for light precipitation through
+yellow, red and magenta for the heaviest).
+
+The server reads the directory every minute on a worker thread. A new or changed picture is
+published as [shared facility records](#shared-facility-data) of its facility that the server itself
+writes (writer 0, kind 40): `head` (version 1, top, left, width, height, length, FNV-1a checksum,
+number of chunks) and the PNG's bytes in chunks `c0`, `c1`, … of 6000 bytes (version, checksum,
+bytes). A picture older than 30 minutes (or more than 5 minutes in the future), or one the manifest
+no longer lists, is withdrawn: no weather is better than old weather. A picture a client overwrote
+or deleted is published again at the next read. Set it on one server of a network, or give every
+edge the same directory; the records reach every edge like any other.
 
 ## Capacity
 

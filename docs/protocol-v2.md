@@ -1472,6 +1472,11 @@ record it has, with flag `SNAPSHOT`. A client that applied a write of its own be
 refused it gets back in step by subscribing to an empty set, then to its set again, and keeping only
 the records that arrive.
 
+**Records the server writes.** A server may publish records of its own, with `writer` 0 and no
+subject, from data it has and clients do not: today the weather radar picture of a facility (kind 40;
+see the [server](v2-server.md#weather-radar)). Clients trust a record of that kind only with writer
+0, and the server publishes it again if a client overwrites or deletes it.
+
 **When people leave.** A record may name a `subject` session (the aircraft an annotation is about).
 When that session leaves for good, the server deletes the record and tells subscribers. A session
 that drops and resumes keeps its records; one that resumes on a new connection subscribes again.

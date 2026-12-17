@@ -1528,6 +1528,7 @@ static void housekeep(v2srv *v)
     v2s_p2p_housekeep(v);
     v2s_track_housekeep(v);
     v2s_facdata_housekeep(v);
+    v2s_weather_tick(v);
     v2s_aplan_housekeep(v);
     {
         tp_endpoint_stats es;
@@ -1868,6 +1869,7 @@ void v2srv_stop(v2srv *v)
     v2s_snap_free(v);
     v2s_p2p_free(v);
     v2s_track_free(v);
+    v2s_weather_stop(v);
     v2s_facdata_free(v);
     v2s_aplan_free(v);
     world_free(v->wd);
