@@ -73,6 +73,10 @@ typedef struct {
      * coast list after 30 s and stays 5 min; a line number is free again 5
      * min after its flight left every list) */
     int coast_list_ms, coast_keep_ms, line_hold_ms;
+    /* ERAM timing (0: defaults: a coasting track is dropped after 5 min,
+     * route lines go 30 s after the last one was added, conflict alert
+     * runs every 5 s) */
+    int eram_coast_ms, eram_route_ms, eram_ca_ms;
 } nas_config;
 
 void nas_config_defaults(nas_config *c);

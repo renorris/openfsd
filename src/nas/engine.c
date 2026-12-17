@@ -1464,31 +1464,93 @@ int nas_send_private(nas *e, const char *callsign, const char *text)
     return nas_lookup(e, NULL, slice_cstr(""), NULL, callsign, L_TEXT, text);
 }
 
+/* A bank's codes as request ranges; discrete only: no code ending in 00. */
+void nas_bank_ranges(v2_code_request *q, uint16_t first, uint16_t last, int discrete)
+{
+    unsigned c = first;
+    while (c <= last && q->nranges < V2_MAX_CODE_RANGES) {
+        unsigned end = discrete && (c | 077u) < last ? (c | 077u) : last;
+        unsigned start = discrete && (c & 077u) == 0 ? c + 1u : c;
+        if (start <= end) {
+            q->r[q->nranges].first = (uint16_t)start;
+            q->r[q->nranges].last = (uint16_t)end;
+            q->nranges++;
+        }
+        c = end + 1u;
+    }
+}
+
+/* Does a flight to dest stay in the ARTCC: an airport of one of its
+ * facilities, or one of their internal airports? */
+static int internal_dest(nas *e, const nas_artcc *a, const char *dest)
+{
+    size_t i, k;
+    if (dest[0] == '\0')
+        return 0;
+    for (i = 0; i < a->nfac; i++) {
+        if (nas_same_airport(e, a->fac[i].id, dest))
+            return 1;
+        for (k = 0; k < a->fac[i].niapt; k++)
+            if (nas_same_airport(e, a->ids[a->fac[i].iapt0 + k], dest))
+                return 1;
+    }
+    return 0;
+}
+
+/* The code banks a request draws from: a
+ * terminal position's own facility's banks that fit the flight (type by its
+ * rules, subset by the position's TCP; discrete codes only); else the
+ * ARTCC's, internal when the flight stays in the ARTCC and external when it
+ * leaves, primary before secondary before tertiary. */
+static void code_banks(nas *e, const nas_artcc *a, uint64_t target, v2_code_request *q)
+{
+    v2c_aircraft *ac = e->c != NULL ? v2c_find_session(e->c, target) : NULL;
+    const nas_ac *x = ac != NULL ? (const nas_ac *)ac->user : NULL;
+    int sf = e->pos != NULL ? nas_artcc_stars_facility(a, e->pos->fac) : -1, vfr = 0, cat, prio;
+    const nas_tcp *tcp = e->pos != NULL && e->pos->has_stars ? nas_artcc_tcp(a, e->pos->tcp) : NULL;
+    char dest[16] = "";
+    size_t i;
+    if (x != NULL && x->fp != NULL) {
+        v2_msg m;
+        if (v2_msg_decode(slice_make((const char *)x->fp, x->fp_len), &m) == V2_MSG_OK) {
+            vfr = m.u.fp.plan.rules.n > 0 && (m.u.fp.plan.rules.p[0] == 'V' || m.u.fp.plan.rules.p[0] == 'v');
+            copy_slice(dest, sizeof dest, m.u.fp.plan.dest);
+        }
+    }
+    if (sf >= 0 && e->pos->has_stars)
+        for (i = 0; i < a->nbank; i++) {
+            const nas_bank *b = &a->bank[i];
+            if (b->eram || b->fac != sf || (b->type == NAS_BANK_IFR && vfr) || (b->type == NAS_BANK_VFR && !vfr) ||
+                (b->subset >= 0 && (tcp == NULL || tcp->subset != b->subset)))
+                continue;
+            nas_bank_ranges(q, b->first, b->last, 1);
+        }
+    if (q->nranges > 0)
+        return;
+    cat = internal_dest(e, a, dest) ? NAS_BANK_INTERNAL : NAS_BANK_EXTERNAL;
+    for (prio = 0; prio <= 2; prio++)
+        for (i = 0; i < a->nbank; i++)
+            if (a->bank[i].eram && a->bank[i].category == cat && a->bank[i].priority == prio)
+                nas_bank_ranges(q, a->bank[i].first, a->bank[i].last, 0);
+    /* an ARTCC without banks of that category: its others (never military or special use) */
+    for (prio = 0; prio <= 2 && q->nranges == 0; prio++)
+        for (i = 0; i < a->nbank; i++)
+            if (a->bank[i].eram && a->bank[i].category <= NAS_BANK_EXTERNAL && a->bank[i].priority == prio)
+                nas_bank_ranges(q, a->bank[i].first, a->bank[i].last, 0);
+}
+
 int nas_code_request(nas *e, nas_conn *c, uint64_t target, slice inv, const char *method)
 {
     const nas_artcc *a = cur_artcc(e);
-    int sf = a && e->pos ? nas_artcc_stars_facility(a, e->pos->fac) : -1;
     nas_wait *w;
     v2_msg m;
-    size_t i;
     if (a == NULL || e->state != NAS_S_ONLINE)
         return -1;
     v2_msg_init(&m, V2_MSG_CODE_REQUEST);
     m.u.code_request.target = target;
-    /* The terminal facility's banks for its positions, else the ARTCC's. */
-    for (i = 0; i < a->nbank && m.u.code_request.nranges < V2_MAX_CODE_RANGES; i++)
-        if ((sf >= 0 && a->bank[i].fac == sf) || (sf < 0 && a->bank[i].eram)) {
-            m.u.code_request.r[m.u.code_request.nranges].first = a->bank[i].first;
-            m.u.code_request.r[m.u.code_request.nranges].last = a->bank[i].last;
-            m.u.code_request.nranges++;
-        }
-    for (i = 0; i < a->nbank && m.u.code_request.nranges == 0 && i < V2_MAX_CODE_RANGES; i++) {
-        m.u.code_request.r[m.u.code_request.nranges].first = a->bank[i].first;
-        m.u.code_request.r[m.u.code_request.nranges].last = a->bank[i].last;
-        m.u.code_request.nranges++;
-    }
+    code_banks(e, a, target, &m.u.code_request);
     if (m.u.code_request.nranges == 0) {
-        m.u.code_request.r[0].first = 00101; /* no banks in the data: a general range */
+        m.u.code_request.r[0].first = 00101; /* no bank for it in the data: a general range */
         m.u.code_request.r[0].last = 07677;
         m.u.code_request.nranges = 1;
     }
@@ -1615,6 +1677,12 @@ int nas_plan_patch(nas *e, const char *label, const nas_plan_fields *pp)
         m.u.fp.plan.dep = slice_cstr(pp->dep);
     if (pp->dest)
         m.u.fp.plan.dest = slice_cstr(pp->dest);
+    if (pp->route)
+        m.u.fp.plan.route = slice_cstr(pp->route);
+    if (pp->tas)
+        m.u.fp.plan.tas = slice_cstr(pp->tas);
+    if (pp->remarks)
+        m.u.fp.plan.remarks = slice_cstr(pp->remarks);
     if (v2_msg_check(&m, NULL) != V2_MSG_OK || nas_send(e, &m) != 0)
         return -1;
     e->st.amendments++;

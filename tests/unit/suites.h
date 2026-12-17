@@ -46,6 +46,7 @@
     X(nas)          \
     X(nas_engine)   \
     X(nas_auto)     \
+    X(nas_eram)     \
     X(roles)        \
     X(p2p)          \
     X(gui_model)    \

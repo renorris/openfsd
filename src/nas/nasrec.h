@@ -81,6 +81,12 @@ typedef struct {
     uint8_t req_shown;              /* the requested altitude is shown in the data block */
     /* STARS automation (appended in 6e) */
     uint8_t sprules;                /* scratchpad rules applied: 1 primary, 2 secondary */
+    /* ERAM (appended in 6f) */
+    uint8_t ho_forced;              /* the last handoff (ho_from -> ho_to) was a /OK take */
+    uint32_t hsf_ms;                /* network time the fourth line (heading, speed, text, pad,
+                                       pad_under) last changed: readers take those fields from the
+                                       copy that changed them last, not the newest write (0 never;
+                                       an older writer's copy: its at_ms) */
     nas_rec_tail tail;
 } nas_trackrec;
 
@@ -202,6 +208,9 @@ typedef struct {
     int8_t leader, length;          /* -1: the defaults */
     uint8_t ncleared;               /* point-outs to the sector it cleared (from, to) */
     uint64_t cleared[NAS_BLOCK_CLEARED][2];
+    /* appended in 6f */
+    uint8_t halo;                   /* NAS_HALO_*: the distance reference indicator */
+    uint8_t po_held;                /* a point-out made it a full block: QP <flid> returns it */
     nas_rec_tail tail;
 } nas_blockrec;
 
@@ -289,6 +298,95 @@ typedef struct {
 
 void nas_put_atparec(buf *b, const nas_atparec *r);
 int nas_read_atparec(slice v, nas_atparec *r);
+
+/* ---- ERAM_ROUTE: a route display line (ARTCC; key: sector "/" callsign) ------------------- */
+
+#define NAS_EROUTE_PTS 250
+
+typedef struct {
+    char aid[16];                   /* the aircraft id shown */
+    uint32_t added_ms;              /* network time it was added */
+    uint8_t to_term;                /* the line reaches the destination */
+    uint16_t n;
+    double pt[NAS_EROUTE_PTS][2];   /* lat, lon */
+    nas_rec_tail tail;
+} nas_erouterec;
+
+void nas_put_erouterec(buf *b, const nas_erouterec *r);
+int nas_read_erouterec(slice v, nas_erouterec *r);
+
+/* ---- ERAM_QL: a sector's quick look (ARTCC; key: the sector) --------------------------------- */
+
+#define NAS_EQL_MAX 15
+
+typedef struct {
+    uint8_t n;
+    char sector[NAS_EQL_MAX][16];   /* ERAM sectors as typed (this ARTCC's bare, others with their NAS id) */
+    nas_rec_tail tail;
+} nas_eqlrec;
+
+void nas_put_eqlrec(buf *b, const nas_eqlrec *r);
+int nas_read_eqlrec(slice v, nas_eqlrec *r);
+
+/* ---- ERAM_CRR: a continuous range readout group (ARTCC; key: sector "/" label) ---------------- */
+
+#define NAS_ECRR_MEMBERS 16
+
+typedef struct {
+    uint8_t color;                  /* NAS_CRR_* */
+    double lat, lon;
+    uint8_t n;
+    char member[NAS_ECRR_MEMBERS][16]; /* callsigns */
+    nas_rec_tail tail;
+} nas_ecrrrec;
+
+void nas_put_ecrrrec(buf *b, const nas_ecrrrec *r);
+int nas_read_ecrrrec(slice v, nas_ecrrrec *r);
+
+/* ---- ERAM_TRK: a track apart from its target (ARTCC; key: the callsign) ----------------------- */
+
+enum {
+    NAS_ETRK_COAST,                 /* its target left: dead reckoned, dropped after NAS_ERAM_COAST_MS */
+    NAS_ETRK_FROZEN,                /* frozen at a place: never moves or coasts */
+    NAS_ETRK_UNASSOC                /* started where no target could be associated: until dropped */
+};
+
+typedef struct {
+    uint8_t mode;                   /* NAS_ETRK_* */
+    char aid[16];
+    double lat, lon;                /* where (coast: at start_ms) */
+    uint8_t has_alt;
+    int32_t alt_ft;
+    uint16_t gs_kt;
+    double trk_deg;
+    uint32_t start_ms;              /* network time */
+    uint64_t owner;
+    char owner_label[16];
+    uint16_t code;                  /* assigned code (> 07777: none) */
+    uint64_t ho_to;                 /* a handoff offered (0 none) */
+    int16_t temp_alt;               /* hundreds of feet, -1 none */
+    char voice[4];
+    nas_rec_tail tail;
+} nas_etrkrec;
+
+void nas_put_etrkrec(buf *b, const nas_etrkrec *r);
+int nas_read_etrkrec(slice v, nas_etrkrec *r);
+
+/* ---- NEXRAD: a facility's weather picture (written by the server) -------------------------- */
+
+/* "head": the picture; "c0", "c1", ...: its PNG bytes in order. The
+ * checksum (FNV-1a over the PNG) ties the chunks to their head. */
+typedef struct {
+    double top, left;               /* the top-left corner */
+    uint32_t width, height;         /* pixels: one per nautical mile */
+    uint32_t len;                   /* PNG bytes */
+    uint32_t sig;
+    uint32_t nchunks;
+} nas_nexrad_head;
+
+int nas_read_nexrad_head(slice v, nas_nexrad_head *h);
+int nas_read_nexrad_chunk(slice v, uint32_t *sig, slice *data);
+uint32_t nas_nexrad_sig(const uint8_t *p, size_t n);
 
 /* ---- flight plans -------------------------------------------------------------------- */
 

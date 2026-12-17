@@ -1200,3 +1200,53 @@ uint64_t nas_stars_handoff_target(nas *e, const char *radar_fac, int subset, con
     free_list(&l);
     return hit;
 }
+
+uint64_t nas_eram_handoff_target(nas *e, const char *id, int pointout, int *kind)
+{
+    llist l;
+    const nas_artcc *a = art(e);
+    uint64_t hit = 0;
+    size_t i, k;
+    *kind = NAS_HT_NONE;
+    if (a == NULL || id[0] == '\0')
+        return 0;
+    build_list(e, &l);
+    for (i = 0; i < l.n && hit == 0; i++) {
+        const lent *x = &l.v[i];
+        const nas_pr_pos *p = &x->p;
+        int stars = p->has_subset && p->sector[0] && p->radar_facility[0];
+        int eram = !p->has_subset && p->sector[0] && p->nas_id[0] && strcmp(p->type, "Artcc") == 0;
+        int ours = strcmp(p->facility, a->id) == 0;
+        if (!x->active || strcmp(x->role, "Observer") == 0)
+            continue;
+        if (eram) {
+            for (k = 0; k < x->nhs && hit == 0; k++) {
+                /* another ARTCC's sector only with its NAS id */
+                if (!ours && strcmp(x->hs[k], p->sector) == 0)
+                    continue;
+                if (strcmp(x->hs[k], id) == 0) {
+                    hit = sid_of(x->id);
+                    *kind = NAS_HT_ERAM;
+                }
+            }
+            continue;
+        }
+        if (pointout)
+            continue; /* point-outs go to ERAM sectors only */
+        if (stars) {
+            /* a TCP with the facility's ids ("B1A", "BOA1A"): never bare */
+            for (k = 1; k < x->nhs && hit == 0; k++)
+                if (strcmp(x->hs[k], p->sector) != 0 && strcmp(x->hs[k], id) == 0) {
+                    hit = sid_of(x->id);
+                    *kind = NAS_HT_STARS;
+                }
+            continue;
+        }
+        if (x->callsign != NULL && strcmp(x->callsign, id) == 0) {
+            hit = sid_of(x->id);
+            *kind = NAS_HT_OTHER;
+        }
+    }
+    free_list(&l);
+    return hit;
+}

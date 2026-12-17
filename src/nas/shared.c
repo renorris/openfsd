@@ -92,14 +92,35 @@ int nas_rec_put(nas *e, const char *fac, uint8_t kind, const char *key, uint64_t
 
 /* ---- NAS_TRACK ------------------------------------------------------------------------ */
 
+static int hsf_same(const nas_trackrec *a, const nas_trackrec *b)
+{
+    return strcmp(a->heading, b->heading) == 0 && strcmp(a->speed, b->speed) == 0 && strcmp(a->text, b->text) == 0 &&
+           strcmp(a->pad, b->pad) == 0 && strcmp(a->pad_under, b->pad_under) == 0;
+}
+
+static void hsf_copy(nas_trackrec *to, const nas_trackrec *from)
+{
+    copy_str(to->heading, sizeof to->heading, from->heading);
+    copy_str(to->speed, sizeof to->speed, from->speed);
+    copy_str(to->text, sizeof to->text, from->text);
+    copy_str(to->pad, sizeof to->pad, from->pad);
+    copy_str(to->pad_under, sizeof to->pad_under, from->pad_under);
+    to->hsf_ms = from->hsf_ms;
+}
+
+/* The newest copy of the record; its fourth line from the copy that changed
+ * that last, so a write of other fields from a view that had not seen the
+ * change yet (an automation pass at the leader) does not undo it. */
 int nas_trk_get(nas *e, const char *label, nas_trackrec *out)
 {
     const nas_artcc *a = art(e);
     size_t i;
     int found = 0, local_found = 0;
-    uint64_t best_writer = 0;
+    uint64_t best_writer = 0, hsf_writer = 0;
     int16_t local = -1;
+    nas_trackrec hsf;
     nas_trackrec_init(out);
+    nas_trackrec_init(&hsf);
     for (i = 0; i < nas_frec_count(e); i++) {
         const nas_frec *r = nas_frec_at(e, i);
         nas_trackrec t;
@@ -110,14 +131,22 @@ int nas_trk_get(nas *e, const char *label, nas_trackrec *out)
             local = t.local;
             local_found = 1;
         }
+        /* 0: this copy never set the fourth line */
+        if (!found || (t.hsf_ms != 0 && (hsf.hsf_ms == 0 || nas_ms_after(t.hsf_ms, hsf.hsf_ms) ||
+                                         (t.hsf_ms == hsf.hsf_ms && r->writer > hsf_writer)))) {
+            hsf_copy(&hsf, &t);
+            hsf_writer = r->writer;
+        }
         if (!found || nas_ms_after(t.at_ms, out->at_ms) || (t.at_ms == out->at_ms && r->writer > best_writer)) {
             *out = t;
             best_writer = r->writer;
-            found = 1;
         }
+        found = 1;
     }
-    if (found)
+    if (found) {
+        hsf_copy(out, &hsf);
         out->local = local_found ? local : -1;
+    }
     return found;
 }
 
@@ -129,6 +158,14 @@ int nas_trk_put(nas *e, const char *label, uint64_t subject, nas_trackrec *r)
     int rc, have = nas_trk_get(e, label, &cur);
     if (a == NULL || label == NULL || label[0] == '\0')
         return -1;
+    {
+        nas_trackrec none;
+        nas_trackrec_init(&none);
+        if (!hsf_same(have ? &cur : &none, r))
+            r->hsf_ms = nas_net_ms(e) != 0 ? nas_net_ms(e) : 1; /* the fourth line changes */
+        else
+            r->hsf_ms = have ? cur.hsf_ms : 0;
+    }
     if (have && nas_trackrec_same(&cur, r)) {
         /* the newest copy says it already; ours too? */
         const nas_frec *own = nas_frec_get(e, a->id, NAS_FK_NAS_TRACK, label);
@@ -622,7 +659,21 @@ static void v_track(nas *e, v2c_aircraft *a, const nas_track *before)
         r.ho_from = before->owner;
         r.ho_to = t->owner;
         r.ho_at_ms = nas_net_ms(e);
+        r.ho_forced = 0;
         change = 1;
+    } else if (before->owner != 0 && t->owner != 0 && t->owner != before->owner) {
+        /* taken without a handoff (a /OK take, or IT on a track someone
+         * has): from another position, the forced handoff ERAM marks */
+        const char *l1 = "", *l2 = "";
+        const nas_pos *p1 = nas_pos_of_t(e, before->owner, a->session, before->owner_label, &l1);
+        const nas_pos *p2 = nas_pos_of_t(e, t->owner, a->session, t->owner_label, &l2);
+        if (p1 == NULL || p1 != p2) {
+            r.ho_from = before->owner;
+            r.ho_to = t->owner;
+            r.ho_at_ms = nas_net_ms(e);
+            r.ho_forced = 1;
+            change = 1;
+        }
     }
     if (strcmp(before->scratchpad, t->scratchpad) != 0 && t->writer != e->self)
         change |= absorb(&r, before->scratchpad, t->scratchpad);

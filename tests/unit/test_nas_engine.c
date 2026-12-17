@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "fsd_client.h"
 #include "harness.h"
@@ -25,6 +26,7 @@
 #include "nas/dto.h"
 #include "nas/eram.h"
 #include "nas/facility.h"
+#include "nas/magvar.h"
 #include "nas/nas.h"
 #include "nas/nasrec.h"
 #include "nas/navdata.h"
@@ -338,11 +340,11 @@ static void test_records(void)
         /* an FRD is from the nearest navaid (DUB), not a five-letter fix */
         p.lat = 53.4275;
         p.lon = -6.10;
-        T_EQ_INT(nas_navdata_frd(&nav, p, 999.0, frd, sizeof frd), 0);
-        nas_frd_text(want, sizeof want, "DUB", 53.5065, -6.3041, p.lat, p.lon);
+        T_EQ_INT(nas_navdata_frd(&nav, p, 999.0, 2026.5, frd, sizeof frd), 0);
+        nas_frd_text(want, sizeof want, "DUB", 53.5065, -6.3041, p.lat, p.lon, nas_magvar(53.5065, -6.3041, 2026.5));
         T_EQ_STR(frd, want);
         T_ASSERT(strncmp(frd, "DUB", 3) == 0 && strlen(frd) == 9);
-        T_ASSERT(nas_navdata_frd(&nav, p, 1.0, frd, sizeof frd) != 0);
+        T_ASSERT(nas_navdata_frd(&nav, p, 1.0, 2026.5, frd, sizeof frd) != 0);
         nas_navdata_free(&nav);
     }
     buf_free(&b);
@@ -1794,7 +1796,8 @@ static void test_eram_records(void)
     T_EQ_INT(eparse("QZ VFR/055 12A", NULL, &c), NAS_EM_ASSIGNED);
     T_EQ_INT(c.alt_kind, NAS_EA_VFR);
     T_EQ_INT(c.alt, 55);
-    T_EQ_INT(eparse("QZ 12A", NULL, &c), NAS_EM_BAD);
+    T_EQ_INT(eparse("QZ 12A", NULL, &c), NAS_EM_PICK); /* QZ prefixes implied messages too */
+    T_EQ_INT(eparse("QZ 350", NULL, &c), NAS_EM_BAD);
     T_EQ_STR(c.err, "NOT ENOUGH PARAMETERS");
     T_EQ_INT(eparse("QQ 110 12A", NULL, &c), NAS_EM_INTERIM);
     T_ASSERT(c.has_alt && c.alt == 110 && c.alt_kind == NAS_EA_PLAIN);
@@ -1880,8 +1883,8 @@ static void test_eram_records(void)
     T_EQ_INT(eparse("QB 4681 12A", NULL, &c), NAS_EM_BAD);
     T_EQ_STR(c.err, "BCN CODE FORMAT");
     T_EQ_INT(eparse("QN // 12A", NULL, &c), NAS_EM_ON_FREQ);
-    T_EQ_INT(eparse("QU 12A", NULL, &c), NAS_EM_UNSUPPORTED);
-    T_EQ_INT(eparse("AM 12A 8 350", NULL, &c), NAS_EM_UNSUPPORTED);
+    T_EQ_INT(eparse("QU 12A", NULL, &c), NAS_EM_ROUTE_CLEAR);
+    T_EQ_INT(eparse("AM 12A 8 350", NULL, &c), NAS_EM_AMEND);
     T_EQ_INT(eparse("QX", NULL, &c), NAS_EM_BAD);
     T_EQ_STR(c.err, "NOT ENOUGH PARAMETERS");
     {
@@ -2112,6 +2115,14 @@ static int rd_skip(mp_reader *r, int n)
     while (n-- > 0)
         if (mp_skip(r) != 0)
             return -1;
+    return 0;
+}
+
+static int rd_geo(mp_reader *r, double *lat, double *lon)
+{
+    uint32_t n;
+    if (mp_read_array(r, &n) != 0 || n != 2 || mp_read_f64(r, lat) != 0 || mp_read_f64(r, lon) != 0)
+        return -1;
     return 0;
 }
 
@@ -2682,6 +2693,9 @@ typedef struct {
     int cera, local, interim;
     char text[16], hdg[8], spd[8];
     int nfreq;
+    char status[12];
+    int forced;
+    double lat, lon;
 } etview;
 
 static int rd_spec(mp_reader *r, char *sector)
@@ -2698,8 +2712,9 @@ static int rd_etrack(mp_reader *r, etview *v)
     char t[20], sec[24];
     memset(v, 0, sizeof *v);
     if (mp_read_array(r, &n) != 0 || n != 22 || rd_str(r, v->aid, sizeof v->aid) != 0 ||
-        mp_read_bool(r, &v->correlated) != 0 || mp_skip(r) != 0 ||
-        rd_owner(r, v->owner, v->owner_type, v->owner_sector) != 0 || rd_skip(r, 6) != 0 ||
+        mp_read_bool(r, &v->correlated) != 0 || rd_str(r, v->status, sizeof v->status) != 0 ||
+        rd_owner(r, v->owner, v->owner_type, v->owner_sector) != 0 || rd_geo(r, &v->lat, &v->lon) != 0 ||
+        rd_skip(r, 5) != 0 ||
         rd_owner(r, v->peer, t, v->peer_sector) != 0 || mp_read_array(r, &m) != 0)
         return -1;
     v->npo = (int)m;
@@ -2710,7 +2725,7 @@ static int rd_etrack(mp_reader *r, etview *v)
             rd_skip(r, 3) != 0)
             return -1;
     }
-    if (rd_owner(r, v->recent, t, sec) != 0 || mp_skip(r) != 0 || rd_int(r, &v->cera) != 0 ||
+    if (rd_owner(r, v->recent, t, sec) != 0 || mp_read_bool(r, &v->forced) != 0 || rd_int(r, &v->cera) != 0 ||
         rd_int(r, &v->local) != 0 || rd_int(r, &v->interim) != 0 || mp_skip(r) != 0 ||
         rd_str(r, v->text, sizeof v->text) != 0 || rd_str(r, v->hdg, sizeof v->hdg) != 0 ||
         rd_str(r, v->spd, sizeof v->spd) != 0 || mp_read_array(r, &m) != 0 || rd_skip(r, (int)m) != 0)
@@ -2722,6 +2737,7 @@ static int rd_etrack(mp_reader *r, etview *v)
 typedef struct {
     char aid[16], format[16], leader[12];
     int length, suppress, dwell;
+    char conflict[24], halo[12], crr[8];
 } ebview;
 
 static int rd_eblock(mp_reader *r, ebview *v)
@@ -2729,9 +2745,10 @@ static int rd_eblock(mp_reader *r, ebview *v)
     uint32_t n;
     memset(v, 0, sizeof *v);
     if (mp_read_array(r, &n) != 0 || n != 10 || mp_skip(r) != 0 || rd_str(r, v->aid, sizeof v->aid) != 0 ||
-        rd_str(r, v->format, sizeof v->format) != 0 || mp_skip(r) != 0 ||
-        rd_str(r, v->leader, sizeof v->leader) != 0 || rd_int(r, &v->length) != 0 || mp_skip(r) != 0 ||
-        mp_read_bool(r, &v->suppress) != 0 || mp_read_bool(r, &v->dwell) != 0 || mp_skip(r) != 0)
+        rd_str(r, v->format, sizeof v->format) != 0 || rd_str(r, v->conflict, sizeof v->conflict) != 0 ||
+        rd_str(r, v->leader, sizeof v->leader) != 0 || rd_int(r, &v->length) != 0 ||
+        rd_str(r, v->halo, sizeof v->halo) != 0 || mp_read_bool(r, &v->suppress) != 0 ||
+        mp_read_bool(r, &v->dwell) != 0 || rd_str(r, v->crr, sizeof v->crr) != 0)
         return -1;
     return 0;
 }
@@ -2794,17 +2811,35 @@ static int et_npo(const etview *v, const void *a) { return v->npo == *(const int
 static int et_ack(const etview *v, const void *a) { (void)a; return v->npo == 1 && v->po_ack; }
 static int et_local(const etview *v, const void *a) { return v->local == *(const int *)a; }
 static int eb_format(const ebview *v, const void *a) { return strcmp(v->format, a) == 0; }
+static int et_forced(const etview *v, const void *a) { return v->forced == *(const int *)a; }
+static int et_status(const etview *v, const void *a) { return strcmp(v->status, a) == 0; }
+static int et_status_owner(const etview *v, const void *a)
+{
+    const char *const *w = a;
+    return strcmp(v->status, w[0]) == 0 && strcmp(v->owner, w[1]) == 0;
+}
+static int et_near(const etview *v, const void *a)
+{
+    const double *p = a;
+    return fabs(v->lat - p[0]) < 1e-3 && fabs(v->lon - p[1]) < 1e-3;
+}
+static int eb_halo(const ebview *v, const void *a) { return strcmp(v->halo, a) == 0; }
+static int eb_crr(const ebview *v, const void *a) { return strcmp(v->crr, a) == 0; }
+static int eb_conflict(const ebview *v, const void *a) { return strcmp(v->conflict, a) == 0; }
 static int eb_leader(const ebview *v, const void *a) { return strcmp(v->leader, a) == 0; }
 static int eb_dwell(const ebview *v, const void *a) { (void)a; return v->dwell; }
 
 /* An ERAM message: text tokens, then a pick (NULL: none). 1 accepted, 0
  * refused, -1 no answer; the first feedback line and the response. */
+static char eram_line2[96]; /* the last message's second feedback line */
+
 static int eram_cmd(nc *c, const char *text, const char *pick, char *fb, size_t cap, char *resp, size_t rcap)
 {
     nas_eram_msg m;
     buf a;
     size_t i;
     int rc, ok = 0;
+    eram_line2[0] = '\0';
     eram_msg_of(text, pick, &m);
     nc_clear(c);
     buf_init(&a, 1024);
@@ -2813,6 +2848,15 @@ static int eram_cmd(nc *c, const char *text, const char *pick, char *fb, size_t 
     mp_array(&a, (uint32_t)m.n);
     for (i = 0; i < m.n; i++) {
         mp_array(&a, 7);
+        if (m.el[i].is_pick && m.el[i].text[0] == '@') { /* a place: "@lat,lon" */
+            char *end;
+            double lat = strtod(m.el[i].text + 1, &end), lon = strtod(end + 1, NULL);
+            mp_nil(&a), mp_nil(&a), mp_nil(&a), mp_nil(&a), mp_nil(&a), mp_nil(&a);
+            mp_array(&a, 2);
+            mp_f64(&a, lat);
+            mp_f64(&a, lon);
+            continue;
+        }
         if (m.el[i].is_pick) {
             mp_nil(&a);
             mp_str(&a, m.el[i].text);
@@ -2835,7 +2879,11 @@ static int eram_cmd(nc *c, const char *text, const char *pick, char *fb, size_t 
         uint32_t n, nf;
         mp_reader_init(&r, c->done_value.p, c->done_value.len);
         if (mp_read_array(&r, &n) != 0 || n != 3 || mp_read_bool(&r, &ok) != 0 || mp_read_array(&r, &nf) != 0 ||
-            nf < 1 || rd_str(&r, fb, cap) != 0 || rd_skip(&r, (int)nf - 1) != 0)
+            nf < 1 || rd_str(&r, fb, cap) != 0)
+            return -1;
+        if (nf > 1 && rd_str(&r, eram_line2, sizeof eram_line2) != 0)
+            return -1;
+        if (nf > 2 && rd_skip(&r, (int)nf - 2) != 0)
             return -1;
         if (resp && rd_str(&r, resp, rcap) != 0)
             return -1;
@@ -2953,7 +3001,8 @@ static void test_eram(void)
         int got = 0;
         while (!got && loop_now_ms() < end) {
             nc_call *k = nc_wait(&c, "ReceiveEramTargets", 200);
-            got = k != NULL && bhas(&k->args, "EIN123") && bhas(&k->args, "CorrelatedBeacon");
+            /* below the conflict alert floor, its track not started: uncorrelated */
+            got = k != NULL && bhas(&k->args, "EIN123") && bhas(&k->args, "UncorrelatedBeacon");
         }
         T_ASSERT(got);
     }
@@ -3135,8 +3184,8 @@ static void test_eram(void)
     T_EQ_INT(eram_cmd(&c, "QF 4601", NULL, fb, sizeof fb, text, sizeof text), 1);
     T_ASSERT(strstr(text, "EIN123") != NULL && strstr(text, cid) != NULL && strstr(text, "A320") != NULL);
     T_ASSERT(strstr(text, "SUROX UL975 LAPEN DCT") != NULL && strstr(text, " 350") != NULL);
-    T_EQ_INT(eram_cmd(&c, "QU EIN123", NULL, fb, sizeof fb, NULL, 0), 0);
-    T_EQ_STR(fb, "FUNCTION NOT AVAILABLE");
+    T_EQ_INT(eram_cmd(&c, "FP EIN123", NULL, fb, sizeof fb, NULL, 0), 0);
+    T_EQ_STR(fb, "FORMAT"); /* not a message the engine takes */
     T_EQ_INT(eram_cmd(&c, "QZ 350 ZZZ999", NULL, fb, sizeof fb, NULL, 0), 0);
     T_EQ_STR(fb, "FLID NOT FOUND");
     T_EQ_INT(eram_cmd(&c, "QX", NULL, fb, sizeof fb, NULL, 0), 0);
@@ -3484,11 +3533,13 @@ static void test_tower_records(void)
         mp_f64(&b, -6.27);
         mp_reader_init(&r, b.p, b.len);
         T_EQ_INT(nas_read_geo(&r, &lat, &lon), 0);
-        nas_frd_text(s, sizeof s, "EIDW", 53.42, -6.27, 53.42 + 10.0 / 60.0, -6.27);
+        nas_frd_text(s, sizeof s, "EIDW", 53.42, -6.27, 53.42 + 10.0 / 60.0, -6.27, 0.0);
         T_EQ_STR(s, "EIDW360010");
         nas_frd_text(s, sizeof s, "EIDW", 53.42, -6.27, 53.42,
-                     -6.27 + 5.0 / (60.0 * cos(53.42 * 3.14159265358979 / 180.0)));
+                     -6.27 + 5.0 / (60.0 * cos(53.42 * 3.14159265358979 / 180.0)), 0.0);
         T_EQ_STR(s, "EIDW090005");
+        nas_frd_text(s, sizeof s, "EIDW", 53.42, -6.27, 53.42 + 10.0 / 60.0, -6.27, -1.4);
+        T_EQ_STR(s, "EIDW001010"); /* 1.4 degrees west: magnetic is 1.4 more */
     }
     buf_free(&b);
     nas_artcc_free(art);
@@ -4174,7 +4225,8 @@ static void test_tower(void)
     T_EQ_INT(nc_invoke(&c, "GenerateFrd", &a, 1, 3000), 3);
     {
         char want[32];
-        nas_frd_text(want, sizeof want, "DUB", 53.5065, -6.3041, 53.4275, -6.10);
+        nas_frd_text(want, sizeof want, "DUB", 53.5065, -6.3041, 53.4275, -6.10,
+                     nas_magvar(53.5065, -6.3041, nas_decimal_year((int64_t)time(NULL))));
         T_ASSERT(bhas(&c.done_value, want));
     }
 
@@ -4499,6 +4551,8 @@ static void test_posrec(void)
 static int nx_coord_ms; /* coordination timing for engines made now (0: the defaults) */
 static int nx_auto_ms;  /* STARS automation timing for engines made now: coasting, then the
                          * coast list and line number hold for 2x and 3x as long (0: the defaults) */
+static int nx_eram_ms;  /* ERAM timing for engines made now: route lines last this long, coasting
+                         * tracks twice as long, conflict alert passes a fifth of it (0: the defaults) */
 
 typedef struct {
     env e;
@@ -4815,6 +4869,9 @@ static int nx_engine(nx *x, int cid)
     cfg.coast_list_ms = nx_auto_ms;
     cfg.coast_keep_ms = 2 * nx_auto_ms;
     cfg.line_hold_ms = 3 * nx_auto_ms;
+    cfg.eram_route_ms = nx_eram_ms;
+    cfg.eram_coast_ms = 2 * nx_eram_ms;
+    cfg.eram_ca_ms = nx_eram_ms / 5;
     x->eng[i] = nas_new(&cfg, x->e.l, err, sizeof err);
     T_ASSERT(x->eng[i] != NULL);
     if (x->eng[i] == NULL)
@@ -5771,7 +5828,8 @@ static void test_shared6c(void)
     T_ASSERT(nx_tv(&x, A, tid, tv_sp1, "S250"));
 
     T_CASE("nas 6c: local interim, procedure and reported altitudes are the ARTCC's");
-    T_ASSERT(nx_ecmd(&x, C, "QQ L120 EIN123", NULL, NULL));
+    T_ASSERT(nx_ecmd(&x, C, "QQ L120 EIN123", NULL, "TRACK NOT OWNED")); /* not C's track */
+    T_ASSERT(nx_ecmd(&x, C, "QQ /TT L120 EIN123", NULL, NULL));
     k = 120;
     T_ASSERT(nx_et(&x, G, et_local, &k));
     T_ASSERT(nx_et(&x, N, et_local, &k));
@@ -7058,6 +7116,422 @@ static void test_stars6e(void)
     buf_free(&a);
 }
 
+/* A track or block of aid at engine i that passes ok. */
+static int nx_eta(nx *x, int i, const char *aid, et_ok ok, const void *arg)
+{
+    long long end = loop_now_ms() + NX_WAIT_MS;
+    etview v;
+    while (loop_now_ms() < end)
+        if (wait_etrack(&x->hub[i], aid, ok, arg, &v))
+            return 1;
+    return 0;
+}
+
+static int nx_eba(nx *x, int i, const char *aid, eb_ok ok, const void *arg)
+{
+    long long end = loop_now_ms() + NX_WAIT_MS;
+    ebview v;
+    while (loop_now_ms() < end)
+        if (wait_eblock(&x->hub[i], aid, ok, arg, &v))
+            return 1;
+    return 0;
+}
+
+static void nx_sub_sector(nx *x, int i, const char *category, const char *sector)
+{
+    buf a;
+    buf_init(&a, 256);
+    topic_sector(&a, category, "EISN", sector);
+    T_EQ_INT(nc_invoke(&x->hub[i], "Subscribe", &a, 1, 3000), 2);
+    buf_free(&a);
+}
+
+/* An ERAM message at engine i; its second feedback line holds want2 (NULL: any). */
+static int nx_ecmd2(nx *x, int i, const char *text, const char *pick, const char *want2)
+{
+    if (!nx_ecmd(x, i, text, pick, NULL))
+        return 0;
+    if (want2 != NULL && strstr(eram_line2, want2) == NULL) {
+        fprintf(stderr, "ERAM \"%s\": second line \"%s\", want \"%s\"\n", text, eram_line2, want2);
+        return 0;
+    }
+    return 1;
+}
+
+static const unsigned char WX_PNG[] = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+    0x00, 0x04, 0x00, 0x00, 0x00, 0x03, 0x08, 0x06, 0x00, 0x00, 0x00, 0xb4, 0xf4, 0xae, 0xc6, 0x00, 0x00, 0x00,
+    0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x20, 0x19, 0x00, 0x00, 0x00, 0x33, 0x00, 0x01, 0x87,
+    0x5e, 0x9c, 0x55, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+
+/* The weather directory: a manifest naming EISN.png (n: no facilities). */
+static void wx_files(const nx *x, int n, char *png, size_t len)
+{
+    char path[700], m[256];
+    if (n) {
+        snprintf(path, sizeof path, "%s/EISN.png", x->dir);
+        (void)write_file(path, png, len);
+        snprintf(m, sizeof m,
+                 "{\"facilities\":[{\"id\":\"EISN\",\"image\":\"EISN.png\",\"top\":56.5,\"left\":-12.0,"
+                 "\"time\":%lld}]}",
+                 (long long)time(NULL));
+    } else {
+        snprintf(m, sizeof m, "{\"facilities\":[]}");
+    }
+    snprintf(path, sizeof path, "%s/weather.json", x->dir);
+    (void)write_file(path, m, strlen(m));
+}
+
+/* A ReceiveNexradData at engine i whose picture is want (len 0: none). */
+static int nx_nexrad(nx *x, int i, const char *want, size_t len)
+{
+    long long end = loop_now_ms() + NX_WAIT_MS;
+    while (loop_now_ms() < end) {
+        nc_call *k = nc_wait(&x->hub[i], "ReceiveNexradData", 200);
+        mp_reader r;
+        uint32_t n;
+        slice d;
+        double top, left;
+        int64_t w, h;
+        if (k == NULL)
+            continue;
+        mp_reader_init(&r, k->args.p, k->args.len);
+        if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &n) != 0 || n != 4 ||
+            mp_read_bin(&r, &d) != 0 || rd_geo(&r, &top, &left) != 0 || mp_read_i64(&r, &w) != 0 ||
+            mp_read_i64(&r, &h) != 0)
+            return 0;
+        if (d.n == len && (len == 0 || (memcmp(d.p, want, len) == 0 && top == 56.5 && left == -12.0 && w == 4 && h == 3)))
+            return 1;
+    }
+    return 0;
+}
+
+/* ERAM complete (phase 6f): three engines on two EISN sectors, a plaintext
+ * and a plain v2 controller; everything one display does that others must
+ * see, the automation the leader runs, and the leader stopping. */
+static void test_eram6f(void)
+{
+    nx x;
+    fsd_config fc;
+    v2srv_config vc;
+    noise_keypair key;
+    uint8_t priv[32];
+    tclient fsd;
+    buf a;
+    int C, G, N, p1, p2, v2atc, i, one = 1, interim;
+    uint64_t sc, sg, sn;
+    char *png = malloc(13000);
+    memset(&x, 0, sizeof x);
+    buf_init(&a, 1u << 16);
+
+    T_CASE("nas 6f: engines on EISN sectors 01 (two) and 02, a plaintext and a plain v2 controller");
+    T_EQ_INT(nx_data(&x), 0);
+    T_ASSERT(png != NULL);
+    if (png == NULL)
+        return;
+    /* a weather picture of three chunks: the PNG, then bytes a decoder ignores */
+    memset(png, 0, 13000);
+    memcpy(png, WX_PNG, sizeof WX_PNG);
+    wx_files(&x, 1, png, 13000);
+    env_config(&fc);
+    fc.auth = n_auth;
+    T_EQ_INT(env_start_cfg(&x.e, &fc), 0);
+    memset(priv, 8, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = n_auth;
+    vc.build_threads = 1;
+    vc.max_per_ip = 0;
+    vc.login_burst = 0;
+    vc.weather_dir = x.dir;
+    vc.weather_poll_ms = 500;
+    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    T_ASSERT(x.v != NULL);
+    if (x.v == NULL) {
+        env_stop(&x.e);
+        nx_data_free(&x);
+        buf_free(&a);
+        free(png);
+        return;
+    }
+    login_atc(&x.e, &fsd, "EIDW_DEL", 1009, 5);
+    pump(&x.e, 5);
+    tc_send(&x.e, &fsd, "%EIDW_DEL:21900:2:50:5:53.42130:-6.27010:0");
+    p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
+    p2 = nx_raw(&x, V2_ROLE_PILOT, 1012, "RYR1", 0);
+    v2atc = nx_raw(&x, V2_ROLE_ATC, 1004, "EIDW_X_DEL", V2_CAP_ATC_TRACKS);
+    for (i = 0; i < x.nraw; i++)
+        T_ASSERT(nx_until(&x, &x.ev[i].online, 1));
+    {
+        v2_msg m;
+        v2_motion mo;
+        v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+        m.u.atc_config.facility = 2;
+        m.u.atc_config.range_nm = 50;
+        m.u.atc_config.nfreq = 1;
+        m.u.atc_config.freq_khz[0] = 121875;
+        T_EQ_INT(v2c_send(x.raw[v2atc], &m), 0);
+        memset(&mo, 0, sizeof mo);
+        mo.kind = V2_MODEL_STATIC;
+        mo.lat = deg_lat(53.4213);
+        mo.lon = deg_lon(-6.2701);
+        nx_own(&x, v2atc, &mo);
+    }
+    /* 3.6 nm apart, above the conflict alert floor: EIN123 at FL350, RYR1 at FL390 (assigned) */
+    nx_put(&x, p1, 53.4800, -6.1500, 35000, 90.0, 02000);
+    nx_put(&x, p2, 53.4800, -6.0500, 39000, 270.0, 02001);
+    nx_file(&x, p1, "I", "SUROX UL975 LAPEN", "PBN/A1B1");
+    nx_file_alt(&x, p2, "I", "SUROX UL975 LAPEN", "PBN/A1B1", "FL390");
+    T_ASSERT(nx_expect(&x, &fsd, "$FPEIN123:"));
+    T_ASSERT(nx_expect(&x, &fsd, "$FPRYR1:"));
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:EIN123:2000");
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:RYR1:2001");
+    nx_eram_ms = 5000;
+    C = nx_engine(&x, 1006);
+    G = nx_engine(&x, 1001);
+    N = nx_engine(&x, 1002);
+    nx_eram_ms = 0;
+    T_EQ_INT(nx_start(&x, C, "EISN", "EISN", "eisn-ctr", "Controller", "Controller1"), 3);
+    T_EQ_INT(nx_start(&x, G, "EISN", "EISN", "eisn-ctr", "Controller", "Controller1"), 3);
+    T_EQ_INT(nx_start(&x, N, "EISN", "EISN", "eisn-n", "Controller", "Controller1"), 3);
+    T_EQ_STR(nas_callsign(x.eng[G]), "EISN_1_CTR");
+    nx_activate(&x, C, 127500000);
+    nx_activate(&x, G, 127500000);
+    nx_activate(&x, N, 129100000);
+    sc = v2c_session(nas_v2c(x.eng[C]));
+    sg = v2c_session(nas_v2c(x.eng[G]));
+    sn = v2c_session(nas_v2c(x.eng[N]));
+    nx_sub(&x, G, "FlightPlans", "EISN");
+    for (i = 0; i < 3; i++) {
+        int e = i == 0 ? C : i == 1 ? G : N;
+        const char *sec = e == N ? "02" : "01";
+        nx_sub(&x, e, "EramTracks", "EISN");
+        nx_sub(&x, e, "EramShortTermConflicts", "EISN");
+        nx_sub_sector(&x, e, "EramDataBlocks", sec);
+        nx_sub_sector(&x, e, "EramSectorConfiguration", sec);
+        nx_sub_sector(&x, e, "EramRouteLines", sec);
+        nx_sub_sector(&x, e, "EramCrrGroups", sec);
+    }
+
+    T_CASE("nas 6f: the server's weather picture reaches the displays; withdrawn, it clears");
+    nx_sub(&x, C, "NexradData", "EISN");
+    T_ASSERT(nx_nexrad(&x, C, png, 13000));
+    nx_sub(&x, N, "NexradData", "EISN");
+    T_ASSERT(nx_nexrad(&x, N, png, 13000));
+    wx_files(&x, 0, NULL, 0);
+    T_ASSERT(nx_nexrad(&x, C, NULL, 0));
+    T_ASSERT(nx_nexrad(&x, N, NULL, 0));
+
+    T_CASE("nas 6f: QT starts track; /OK takes it from another sector (forced), as FSD and v2 see it");
+    T_ASSERT(nx_ecmd2(&x, C, "QT EIN123", NULL, "TRACK START"));
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEISN_CTR:@94835:IT:EIN123"));
+    T_ASSERT(nx_eta(&x, N, "EIN123", et_owner, "EISN_CTR"));
+    T_ASSERT(nx_ecmd(&x, N, "QQ 110 EIN123", NULL, "TRACK NOT OWNED"));
+    T_ASSERT(nx_ecmd2(&x, N, "/OK EIN123", NULL, "FORCED HANDOFF"));
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEISN_N_CTR:@94835:IT:EIN123"));
+    T_ASSERT(nx_eta(&x, G, "EIN123", et_owner, "EISN_N_CTR"));
+    T_ASSERT(nx_eta(&x, G, "EIN123", et_forced, &one)); /* field E: K */
+    T_ASSERT(raw_owner_is(&x, v2atc, sn));
+    T_ASSERT(nx_ecmd2(&x, N, "QT RYR1", NULL, "TRACK START"));
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEISN_N_CTR:@94835:IT:RYR1"));
+
+    T_CASE("nas 6f: QQ for several flights at once; /// overrides the owner check");
+    T_ASSERT(nx_ecmd(&x, N, "QQ 110 EIN123/RYR1", NULL, NULL));
+    interim = 110;
+    T_ASSERT(nx_eta(&x, C, "EIN123", et_interim, &interim));
+    T_ASSERT(nx_eta(&x, G, "RYR1", et_interim, &interim));
+    T_ASSERT(nx_line(&x, &fsd, "$CQEISN_N_CTR:", ":TA:EIN123:11000"));
+    T_ASSERT(nx_line(&x, &fsd, "$CQEISN_N_CTR:", ":TA:RYR1:11000"));
+    T_ASSERT(nx_ecmd(&x, C, "QQ 120 EIN123", NULL, "TRACK NOT OWNED"));
+    T_ASSERT(nx_ecmd(&x, C, "QQ /// 120 EIN123", NULL, NULL));
+    interim = 120;
+    T_ASSERT(nx_eta(&x, N, "EIN123", et_interim, &interim));
+
+    T_CASE("nas 6f: QU route lines are the sector's: both displays on 01 get them, and they go together");
+    T_ASSERT(nx_ecmd2(&x, C, "QU 20 EIN123/RYR1", NULL, "EIN123/RYR1"));
+    T_ASSERT(nx_call_has(&x, C, "ReceiveEramRouteLines", "EIN123", "RYR1", (const char *)NULL));
+    T_ASSERT(nx_call_has(&x, G, "ReceiveEramRouteLines", "EIN123", "RYR1", (const char *)NULL));
+    /* 5 s here (30 s by default), and a grace of 5 s at the leader */
+    T_ASSERT(nx_call_has(&x, G, "DeleteEramRouteLines", "EIN123", "RYR1", (const char *)NULL));
+    T_ASSERT(nx_call_has(&x, C, "DeleteEramRouteLines", "EIN123", "RYR1", (const char *)NULL));
+    T_ASSERT(nx_ecmd(&x, G, "QU /M EIN123", NULL, NULL));
+    T_ASSERT(nx_call_has(&x, C, "ReceiveEramRouteLines", "EIN123", (const char *)NULL));
+    T_ASSERT(nx_ecmd(&x, C, "QU EIN123", NULL, NULL)); /* cleared now */
+    T_ASSERT(nx_call_has(&x, G, "DeleteEramRouteLines", "EIN123", (const char *)NULL));
+    T_ASSERT(nx_ecmd(&x, C, "QU SUROX EIN123", NULL, "TRACK NOT OWNED"));
+    T_ASSERT(nx_ecmd(&x, N, "QU DUBTS EIN123", NULL, "FIX NOT ON ROUTE"));
+    T_ASSERT(nx_ecmd(&x, N, "QU LAPEN EIN123", NULL, NULL)); /* direct: the route from here */
+    T_ASSERT(nx_line(&x, &fsd, "$AMEISN_N_CTR:", ":DUB"));
+    T_ASSERT(nx_call_has(&x, G, "ReceiveFlightPlans", "EIN123", "LAPEN", (const char *)NULL));
+
+    T_CASE("nas 6f: AM amends the plan for everyone; a plaintext controller's amendment reaches the displays");
+    T_ASSERT(nx_ecmd(&x, N, "AM EIN123 ALT 330 RMK ++NEW PILOT++", NULL, NULL));
+    {
+        char line[1024] = "";
+        long long end = loop_now_ms() + NX_WAIT_MS;
+        while (strstr(line, "NEW PILOT") == NULL && loop_now_ms() < end)
+            if (nx_take(&fsd, "$AMEISN_N_CTR:", line, sizeof line) != 0)
+                nx_pump(&x, 2);
+        T_ASSERT(strstr(line, "NEW PILOT") != NULL);
+        T_ASSERT(strstr(line, ":FL330:") != NULL || strstr(line, ":33000:") != NULL);
+        if (strstr(line, ":FL330:") == NULL && strstr(line, ":33000:") == NULL)
+            fprintf(stderr, "AM line: %s\n", line);
+    }
+    T_ASSERT(nx_call_has(&x, G, "ReceiveFlightPlans", "EIN123", "NEW PILOT", (const char *)NULL));
+    tc_send(&x.e, &fsd,
+            "$AMEIDW_DEL:SERVER:RYR1:I:B738/L:450:EIDW:1200:0:39000:LEMD:2:30:4:0:LEBL:FROM FSD:SUROX UL975 LAPEN");
+    T_ASSERT(nx_call_has(&x, G, "ReceiveFlightPlans", "RYR1", "FROM FSD", (const char *)NULL));
+    /* a code from the ARTCC's banks: LEMD is outside, and with no external bank the internal one serves */
+    T_ASSERT(nx_ecmd(&x, N, "QB RYR1", NULL, NULL));
+    T_ASSERT(nx_line(&x, &fsd, "$CQEISN_N_CTR:", ":BC:RYR1:22"));
+
+    T_CASE("nas 6f: quick look, CRR groups and halos are the sector's too");
+    T_ASSERT(nx_eba(&x, G, "EIN123", eb_format, "PairedLdb"));
+    T_ASSERT(nx_ecmd(&x, C, "QL 02", NULL, NULL));
+    T_ASSERT(nx_eba(&x, G, "EIN123", eb_format, "Fdb"));
+    T_ASSERT(nx_eba(&x, C, "RYR1", eb_format, "Fdb"));
+    T_ASSERT(nx_ecmd(&x, G, "LF //SUROX WX1 EIN123", NULL, NULL));
+    T_ASSERT(nx_call_has(&x, C, "ReceiveEramCrrGroups", "WX1", (const char *)NULL));
+    T_ASSERT(nx_eba(&x, C, "EIN123", eb_crr, "WX1"));
+    buf_reset(&a);
+    mp_str(&a, "WX1");
+    mp_str(&a, "Coral");
+    T_EQ_INT(nc_invoke(&x.hub[C], "SetEramCrrGroupColor", &a, 2, 3000), 2);
+    T_ASSERT(nx_call_has(&x, G, "ReceiveEramCrrGroups", "WX1", "Coral", (const char *)NULL));
+    T_ASSERT(nx_ecmd(&x, C, "LF WX1 EIN123", NULL, NULL)); /* it leaves the group */
+    T_ASSERT(nx_eba(&x, G, "EIN123", eb_crr, ""));
+    T_ASSERT(nx_ecmd(&x, C, "LF WX9 EIN123", NULL, "ILLEGAL LABEL"));
+    buf_reset(&a);
+    mp_str(&a, "WX1");
+    T_EQ_INT(nc_invoke(&x.hub[G], "ClearOrDeleteEramCrrGroup", &a, 1, 3000), 2); /* empty: deleted */
+    T_ASSERT(nx_call_has(&x, C, "DeleteEramCrrGroups", "WX1", (const char *)NULL));
+    T_ASSERT(nx_ecmd(&x, C, "QP J EIN123", NULL, NULL));
+    T_ASSERT(nx_eba(&x, G, "EIN123", eb_halo, "Standard"));
+    T_ASSERT(nx_ecmd(&x, G, "QP J EIN123", NULL, NULL));
+    T_ASSERT(nx_eba(&x, C, "EIN123", eb_halo, "None"));
+    T_ASSERT(nx_ecmd(&x, C, "QP T EIN123", NULL, "NOT ELIGIBLE")); /* FL350: no reduced separation */
+    T_ASSERT(nx_ecmd(&x, C, "QL", NULL, NULL)); /* quick look off */
+    T_ASSERT(nx_eba(&x, G, "EIN123", eb_format, "PairedLdb"));
+
+    T_CASE("nas 6f: conflict alert: the leader's pass on data block altitudes, at every display");
+    /* RYR1 cleared down to 110 (above) passes through EIN123's level: in conflict until now */
+    T_ASSERT(nx_ecmd(&x, N, "QQ EIN123/RYR1", NULL, NULL)); /* interims gone: FL330 below, FL390 above */
+    T_ASSERT(nx_call_has(&x, G, "DeleteEramShortTermConflicts", "EIN123", (const char *)NULL));
+    T_ASSERT(nx_eba(&x, N, "EIN123", eb_conflict, "NoConflict"));
+    T_ASSERT(nx_ecmd(&x, N, "QQ 350 RYR1", NULL, NULL)); /* down to EIN123's level */
+    T_ASSERT(nx_call_has(&x, C, "ReceiveEramShortTermConflicts", "EIN123", "RYR1", (const char *)NULL));
+    T_ASSERT(nx_call_has(&x, N, "ReceiveEramShortTermConflicts", "EIN123", "RYR1", (const char *)NULL));
+    T_ASSERT(nx_eba(&x, N, "EIN123", eb_conflict, "ControlledControlled"));
+    T_ASSERT(nx_ecmd(&x, N, "QQ 390 RYR1", NULL, NULL));
+    T_ASSERT(nx_call_has(&x, G, "DeleteEramShortTermConflicts", "EIN123", (const char *)NULL));
+    T_ASSERT(nx_eba(&x, N, "EIN123", eb_conflict, "NoConflict"));
+
+    T_CASE("nas 6f: QH freezes a track where it is put, for every display; QT starts it again");
+    T_ASSERT(nx_ecmd(&x, C, "QH F //SUROX EIN123", NULL, "TRACK NOT OWNED"));
+    T_ASSERT(nx_ecmd2(&x, N, "QH F //SUROX EIN123", NULL, "TRACK FROZEN"));
+    T_ASSERT(nx_eta(&x, C, "EIN123", et_status, "Frozen"));
+    {
+        double at[2] = {53.2667, -5.5333};
+        T_ASSERT(nx_eta(&x, G, "EIN123", et_near, at));
+    }
+    T_ASSERT(nx_ecmd2(&x, N, "QT EIN123", NULL, "TRACK START"));
+    T_ASSERT(nx_eta(&x, G, "EIN123", et_status, "Normal"));
+
+    T_CASE("nas 6f: a pilot who drops off coasts; back on the assigned code, the track associates again");
+    T_ASSERT(nx_ecmd(&x, N, "QQ 120 EIN123", NULL, NULL));
+    interim = 120;
+    T_ASSERT(nx_eta(&x, G, "EIN123", et_interim, &interim));
+    v2c_stop(x.raw[p1], tp_driver_now());
+    x.has_own[p1] = 0;
+    {
+        const char *w[2] = {"Coasting", "EISN_N_CTR"};
+        T_ASSERT(nx_eta(&x, C, "EIN123", et_status_owner, w));
+        T_ASSERT(nx_eta(&x, G, "EIN123", et_status_owner, w));
+    }
+    T_ASSERT(nx_ecmd(&x, C, "QX EIN123", NULL, "TRACK NOT OWNED"));
+    p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
+    T_ASSERT(nx_until(&x, &x.ev[p1].online, 1));
+    nx_put(&x, p1, 53.4800, -6.1500, 35000, 90.0, 02000);
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEISN_N_CTR:@94835:IT:EIN123"));
+    {
+        const char *w[2] = {"Normal", "EISN_N_CTR"};
+        T_ASSERT(nx_eta(&x, C, "EIN123", et_status_owner, w));
+    }
+    interim = 120;
+    T_ASSERT(nx_eta(&x, G, "EIN123", et_interim, &interim)); /* what it had comes back */
+    /* a coasting track nobody finds is dropped (10 s here, 5 minutes by default) */
+    v2c_stop(x.raw[p1], tp_driver_now());
+    x.has_own[p1] = 0;
+    T_ASSERT(nx_eta(&x, G, "EIN123", et_status, "Coasting"));
+    nc_clear(&x.hub[G]);
+    T_ASSERT(nx_call_has(&x, G, "DeleteEramTracks", "EIN123", (const char *)NULL));
+    p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
+    T_ASSERT(nx_until(&x, &x.ev[p1].online, 1));
+    nx_put(&x, p1, 53.4800, -6.1500, 35000, 90.0, 02000);
+    nx_file(&x, p1, "I", "SUROX UL975 LAPEN", "PBN/A1B1");
+
+    T_CASE("nas 6f: the leader stops dead: another engine runs the conflict alert and the route line expiry");
+    {
+        uint64_t lo = sc < sg ? (sc < sn ? sc : sn) : (sg < sn ? sg : sn);
+        int leader = lo == sc ? C : lo == sg ? G : N;
+        int s1 = leader == C ? G : C, s2 = leader == N ? G : N;
+        const char *s1cs = nas_callsign(x.eng[s1]);
+        char line[64];
+        int got = 0, k;
+        /* s1 owns both, so that nothing of them depends on the engine that stops */
+        {
+            /* the target back on the network, and its plan, at s1 first */
+            long long end = loop_now_ms() + NX_WAIT_MS;
+            char fb[64];
+            while (eram_cmd(&x.hub[s1], "QT EIN123", NULL, fb, sizeof fb, NULL, 0) != 1 && loop_now_ms() < end)
+                nx_spin(&x, 250);
+            T_ASSERT(loop_now_ms() < end);
+        }
+        T_ASSERT(nx_ecmd(&x, s1, "/OK RYR1", NULL, NULL));
+        T_ASSERT(nx_eta(&x, s2, "RYR1", et_owner, s1cs));
+        T_ASSERT(nx_eta(&x, s2, "EIN123", et_owner, s1cs));
+        nx_freeze(&x, leader);
+        T_ASSERT(nx_ecmd(&x, s1, "QQ 350 RYR1", NULL, NULL));
+        /* 30 s without the leader's record, then the next engine's pass */
+        for (k = 0; k < 3 && !got; k++)
+            got = nx_call_has(&x, s2, "ReceiveEramShortTermConflicts", "EIN123", "RYR1", (const char *)NULL);
+        T_ASSERT(got);
+        T_ASSERT(nx_call_has(&x, s1, "ReceiveEramShortTermConflicts", "EIN123", "RYR1", (const char *)NULL));
+        snprintf(line, sizeof line, "$CQ%s:@94835:IT:RYR1", s1cs);
+        T_ASSERT(nx_saw(&fsd, line) || nx_expect(&x, &fsd, line));
+        T_ASSERT(nx_ecmd(&x, s1, "QU 10 EIN123", NULL, NULL));
+        T_ASSERT(nx_call_has(&x, s1, "ReceiveEramRouteLines", "EIN123", (const char *)NULL));
+        T_ASSERT(nx_call_has(&x, s1, "DeleteEramRouteLines", "EIN123", (const char *)NULL));
+    }
+
+    for (i = 0; i < x.neng; i++) {
+        nc_close(&x.hub[i]);
+        x.hub_on[i] = 0;
+    }
+    for (i = 0; i < x.neng; i++)
+        nas_free(x.eng[i]);
+    x.neng = 0;
+    memset(x.frozen, 0, sizeof x.frozen);
+    for (i = 0; i < x.nraw; i++)
+        v2c_free(x.raw[i]);
+    x.nraw = 0;
+    tc_close(&fsd);
+    v2srv_stop(x.v);
+    env_stop(&x.e);
+    {
+        char path[700];
+        snprintf(path, sizeof path, "%s/weather.json", x.dir);
+        (void)remove(path);
+        snprintf(path, sizeof path, "%s/EISN.png", x.dir);
+        (void)remove(path);
+    }
+    nx_data_free(&x);
+    buf_free(&a);
+    free(png);
+}
+
 void suite_nas_engine(void)
 {
     test_nasrec();
@@ -7075,4 +7549,5 @@ void suite_nas_engine(void)
     test_shared6c();
     test_stars6d();
     test_stars6e();
+    test_eram6f();
 }

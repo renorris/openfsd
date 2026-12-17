@@ -78,6 +78,10 @@ static const topic_row TOPICS[] = {
     {"EramDataBlocks", nas_eram_push_blocks},
     {"EramTargetHistories", nas_eram_push_histories},
     {"EramSectorConfiguration", nas_eram_push_config},
+    {"EramRouteLines", nas_eram_push_lines},
+    {"EramCrrGroups", nas_eram_push_crr},
+    {"EramShortTermConflicts", nas_eram_push_conflicts},
+    {"NexradData", nas_push_nexrad},
     {"TowerCabAircraft", nas_tower_push},
     {"AsdexTargets", nas_tower_push},
     {"AsdexTracks", nas_tower_push},
@@ -554,6 +558,7 @@ static void m_eram_message(call *k) { nas_eram_message(k->e, k->c, k->inv, k->me
 static void m_eram_dwell(call *k) { nas_eram_dwell(k->e, k->c, k->inv, k->method, &k->r); }
 static void m_eram_clear_po(call *k) { nas_eram_clear_pointout(k->e, k->c, k->inv, k->method, &k->r); }
 static void m_eram_config(call *k) { nas_eram_set_config(k->e, k->c, k->inv, k->method, &k->r); }
+static void m_eram_crr(call *k) { nas_eram_crr_call(k->e, k->c, k->inv, k->method, &k->r); }
 /* ---- the tower displays ---------------------------------------------------------------------- */
 
 static void m_tower(call *k) { nas_tower_call(k->e, k->c, k->inv, k->method, &k->r); }
@@ -561,7 +566,6 @@ static void m_strips(call *k) { nas_strips_call(k->e, k->c, k->inv, k->method, &
 static void m_tdls(call *k) { nas_tdls_call(k->e, k->c, k->inv, k->method, &k->r); }
 
 /* No continuous range readout groups exist: nothing to clear or colour. */
-static void m_void(call *k) { done(k); }
 
 /* ---- the table ------------------------------------------------------------------------------ */
 
@@ -618,8 +622,8 @@ static const method_row METHODS[] = {
     {"ToggleEramDwellLock", m_eram_dwell},
     {"ClearEramPointout", m_eram_clear_po},
     {"SetEramSectorConfiguration", m_eram_config},
-    {"ClearOrDeleteEramCrrGroup", m_void},
-    {"SetEramCrrGroupColor", m_void},
+    {"ClearOrDeleteEramCrrGroup", m_eram_crr},
+    {"SetEramCrrGroupColor", m_eram_crr},
     {"EditAsdexDbFields", m_tower},
     {"TagAsdexTarget", m_tower},
     {"TerminateAsdexTrack", m_tower},

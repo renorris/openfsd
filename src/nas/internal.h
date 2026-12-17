@@ -234,12 +234,36 @@ typedef struct {
     size_t nlost;
 } nas_stars_state;
 
+#define NAS_ERAM_SHOWN 64           /* route lines, CRR groups, conflicts, record tracks the client has */
+#define NAS_ERAM_LOCAL_LINES 8      /* an observer's own route lines */
+#define NAS_ERAM_LOST 32
+
+/* What the client was sent of a list of keyed entities. */
+typedef struct {
+    size_t n;
+    char id[NAS_ERAM_SHOWN][65];   /* a record key (NAS_FREC_KEY_MAX) */
+    uint32_t sig[NAS_ERAM_SHOWN];  /* of what was sent */
+} nas_eram_shown;
+
 /* The ERAM display's engine-wide state. */
 typedef struct {
     uint32_t gen[3];               /* targets, tracks, blocks: bumped by each subscription */
     uint64_t next_sweep;           /* endpoint clock, us */
     int have_local;                /* an observer's or inactive display's own configuration: */
     int vector_minutes, crr_color; /*   (not the sector's) */
+    uint64_t next_auto;            /* endpoint clock: the next automation pass */
+    uint64_t next_ca;              /* endpoint clock: the next conflict alert pass (leader) */
+    nas_eram_shown lines, crr, conflicts, vtracks;
+    int have_ql;                   /* an observer's or inactive display's own quick look */
+    nas_eqlrec ql;
+    nas_erouterec *local_line[NAS_ERAM_LOCAL_LINES]; /* an observer's own route lines (key: callsign) */
+    struct {
+        char aid[LNK_NAME_MAX + 1];
+        uint64_t until;            /* endpoint clock */
+    } lost[NAS_ERAM_LOST];         /* tracks whose target left, waiting for a coast record */
+    size_t nlost;
+    uint32_t nexrad_sig;           /* the NEXRAD picture sent (0 none yet) */
+    int nexrad_sent;
 } nas_eram_state;
 
 /* A facility with tower topics: an ATCT, or the ARTCC (ground targets). */
@@ -312,7 +336,13 @@ enum {
     NAS_FK_STARS_LINE = 31,        /* a line number (STARS facility; key: aircraft id) */
     NAS_FK_STARS_COAST = 32,       /* a coasting track (STARS facility; key: its track id) */
     NAS_FK_STARS_CA = 33,          /* a conflict alert pair (STARS facility; key: "a/b") */
-    NAS_FK_STARS_ATPA = 34         /* a trailing track's ATPA state (STARS facility; key: its track id) */
+    NAS_FK_STARS_ATPA = 34,        /* a trailing track's ATPA state (STARS facility; key: its track id) */
+    NAS_FK_ERAM_ROUTE = 35,        /* a route display line (ARTCC; key: sector "/" callsign) */
+    NAS_FK_ERAM_QL = 36,           /* a sector's quick look (ARTCC; key: the sector) */
+    NAS_FK_ERAM_CRR = 37,          /* a CRR group (ARTCC; key: sector "/" label) */
+    NAS_FK_ERAM_CA = 38,           /* a conflict alert pair (ARTCC; key: "a/b" callsigns) */
+    NAS_FK_ERAM_TRK = 39,          /* a track apart from its target (ARTCC; key: callsign) */
+    NAS_FK_NEXRAD = 40             /* the weather picture (ARTCC; written by the server) */
 };
 
 /* A secondary position of this session. */
@@ -509,8 +539,11 @@ int nas_send_private(nas *e, const char *callsign, const char *text);
  * with it), controller info, a kill (text: the reason), client info or
  * version (the answers come as server messages). 0, or -1. */
 int nas_lookup(nas *e, nas_conn *c, slice inv, const char *method, const char *callsign, int act, const char *text);
-/* A code for target from the position's banks; inv: the invocation to
- * complete when the answer comes. */
+/* A code bank as CODE_REQUEST ranges (discrete: no code ending in 00). */
+void nas_bank_ranges(v2_code_request *q, uint16_t first, uint16_t last, int discrete);
+/* A code for target from the banks for its flight and the position
+ * (terminal banks, else the ARTCC's internal or external ones); inv: the
+ * invocation to complete when the answer comes. */
 int nas_code_request(nas *e, nas_conn *c, uint64_t target, slice inv, const char *method);
 /* A flight plan create or amend. */
 int nas_amend_plan(nas *e, const nas_fp_edit *ed, char *err, size_t cap);
@@ -518,7 +551,7 @@ int nas_amend_plan(nas *e, const nas_fp_edit *ed, char *err, size_t cap);
  * label); NULL fields keep theirs. With create, a callsign with no plan
  * gets a new VFR one. 0, or -1. */
 typedef struct {
-    const char *alt, *aircraft, *rules, *dep, *dest;
+    const char *alt, *aircraft, *rules, *dep, *dest, *route, *tas, *remarks;
     int create;
 } nas_plan_fields;
 int nas_plan_patch(nas *e, const char *label, const nas_plan_fields *pp);
@@ -600,11 +633,23 @@ void nas_eram_push_tracks(nas *e, nas_conn *c, const nas_topic *t);
 void nas_eram_push_blocks(nas *e, nas_conn *c, const nas_topic *t);
 void nas_eram_push_histories(nas *e, nas_conn *c, const nas_topic *t);
 void nas_eram_push_config(nas *e, nas_conn *c, const nas_topic *t);
+void nas_eram_push_lines(nas *e, nas_conn *c, const nas_topic *t);
+void nas_eram_push_crr(nas *e, nas_conn *c, const nas_topic *t);
+void nas_eram_push_conflicts(nas *e, nas_conn *c, const nas_topic *t);
+/* NexradData (ERAM and STARS): the facility's weather picture, or none. */
+void nas_push_nexrad(nas *e, nas_conn *c, const nas_topic *t);
+/* A NEXRAD record changed: the picture again, once it is whole. */
+void nas_nexrad_changed(nas *e);
 /* Hub methods (r at the first argument; every invocation is completed). */
 void nas_eram_message(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 void nas_eram_dwell(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 void nas_eram_clear_pointout(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 void nas_eram_set_config(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+/* ClearOrDeleteEramCrrGroup, SetEramCrrGroupColor. */
+void nas_eram_crr_call(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+/* Is a callsign's track kept apart from its target (its plan stays in
+ * scope)? */
+int nas_eram_has_record_track(nas *e, const char *label);
 /* Forget what the client was given (the session ended). */
 void nas_eram_reset(nas *e);
 /* A shared record changed (ERAM_BLOCK, ERAM_SECTOR). */
@@ -733,6 +778,13 @@ int nas_mine(nas *e, uint64_t s, uint64_t target);
  * radar_fac and subset are the display's STARS facility and subset; a
  * point-out names only TCPs of that facility. */
 uint64_t nas_stars_handoff_target(nas *e, const char *radar_fac, int subset, const char *id, int pointout);
+/* The session a sector typed on an ERAM display names (0 none): an ERAM
+ * sector with its ARTCC's NAS id ("C37", another ARTCC's "Z12"), this
+ * ARTCC's bare ("37"), a NAS id alone when its ARTCC has one open sector;
+ * for handoffs also a neighbouring STARS TCP with its facility's id
+ * ("B1A", "BOA1A") and a controller by callsign. kind: NAS_HT_*. */
+enum { NAS_HT_NONE, NAS_HT_ERAM, NAS_HT_STARS, NAS_HT_OTHER };
+uint64_t nas_eram_handoff_target(nas *e, const char *id, int pointout, int *kind);
 /* The position of this session target is owned on. */
 const nas_pos *nas_own_pos_for(nas *e, uint64_t target);
 /* The secondary named by a display's facility and TCP or sector (NULL:

@@ -117,6 +117,7 @@ int nas_ms_after(uint32_t a, uint32_t b) { return (int32_t)(a - b) > 0; }
 #define TRACK_FIELDS 15u              /* what every version writes */
 #define TRACK_FIELDS_6D 31u           /* and the STARS fields 6d appended */
 #define TRACK_FIELDS_6E 32u           /* and the automation's */
+#define TRACK_FIELDS_6F 34u           /* and ERAM's */
 
 void nas_trackrec_init(nas_trackrec *r)
 {
@@ -144,7 +145,7 @@ void nas_sp_undo(nas_trackrec *r, int which, const char *cur, const char *entry,
 
 void nas_put_trackrec(buf *b, const nas_trackrec *r)
 {
-    put_head(b, TRACK_FIELDS_6E, &r->tail);
+    put_head(b, TRACK_FIELDS_6F, &r->tail);
     mp_uint(b, r->at_ms);
     put_opt_int(b, r->cera);
     put_opt_int(b, r->local);
@@ -181,6 +182,8 @@ void nas_put_trackrec(buf *b, const nas_trackrec *r)
     mp_str(b, r->sp_before[1]);
     mp_bool(b, r->req_shown);
     mp_uint(b, r->sprules);
+    mp_bool(b, r->ho_forced);
+    mp_uint(b, r->hsf_ms);
     put_tail(b, &r->tail);
 }
 
@@ -229,6 +232,7 @@ int nas_read_trackrec(slice v, nas_trackrec *r)
         rd_u32(&m, &r->ho_at_ms) != 0 || mp_read_cstr(&m, r->act_dep, sizeof r->act_dep) != 0 ||
         mp_read_cstr(&m, r->pad, sizeof r->pad) != 0 || mp_read_cstr(&m, r->pad_under, sizeof r->pad_under) != 0)
         return -1;
+    r->hsf_ms = r->at_ms; /* an older writer's copy: its fourth line is as new as the copy */
     if (n < TRACK_FIELDS_6D)
         return rd_tail(&m, n, TRACK_FIELDS, &r->tail); /* an older writer's */
     if (rd_track_6d(&m, r) != 0)
@@ -237,7 +241,11 @@ int nas_read_trackrec(slice v, nas_trackrec *r)
         return rd_tail(&m, n, TRACK_FIELDS_6D, &r->tail);
     if (rd_u8(&m, &r->sprules) != 0)
         return -1;
-    return rd_tail(&m, n, TRACK_FIELDS_6E, &r->tail);
+    if (n < TRACK_FIELDS_6F)
+        return rd_tail(&m, n, TRACK_FIELDS_6E, &r->tail);
+    if (rd_u8(&m, &r->ho_forced) != 0 || rd_u32(&m, &r->hsf_ms) != 0)
+        return -1;
+    return rd_tail(&m, n, TRACK_FIELDS_6F, &r->tail);
 }
 
 const char *nas_sp1_visible(const char *wire, const nas_trackrec *r)
@@ -250,7 +258,8 @@ static int track_6d_same(const nas_trackrec *a, const nas_trackrec *b)
     uint8_t i;
     if (a->rep_alt != b->rep_alt || a->modec_off != b->modec_off || a->ca_off != b->ca_off || a->dup_ok != b->dup_ok ||
         a->spcs != b->spcs || a->gleader != b->gleader || a->nfql != b->nfql || a->rd_by != b->rd_by ||
-        a->rd_to != b->rd_to || a->req_shown != b->req_shown || a->sprules != b->sprules)
+        a->rd_to != b->rd_to || a->req_shown != b->req_shown || a->sprules != b->sprules ||
+        a->ho_forced != b->ho_forced)
         return 0;
     for (i = 0; i < a->nfql; i++)
         if (strcmp(a->fql[i], b->fql[i]) != 0)
@@ -679,6 +688,7 @@ int nas_read_sectorrec(slice v, nas_sectorrec *r)
 /* ---- ERAM_BLOCK ------------------------------------------------------------------------- */
 
 #define BLOCK_FIELDS 8u
+#define BLOCK_FIELDS_6F 10u           /* and the halo and point-out hold */
 
 void nas_blockrec_init(nas_blockrec *r)
 {
@@ -689,7 +699,7 @@ void nas_blockrec_init(nas_blockrec *r)
 void nas_put_blockrec(buf *b, const nas_blockrec *r)
 {
     uint8_t i;
-    put_head(b, BLOCK_FIELDS, &r->tail);
+    put_head(b, BLOCK_FIELDS_6F, &r->tail);
     mp_bool(b, r->dwell);
     mp_uint(b, r->fdb_owner);
     mp_bool(b, r->hsf_off);
@@ -701,6 +711,8 @@ void nas_put_blockrec(buf *b, const nas_blockrec *r)
         mp_uint(b, r->cleared[i][0]);
         mp_uint(b, r->cleared[i][1]);
     }
+    mp_uint(b, r->halo);
+    mp_bool(b, r->po_held);
     put_tail(b, &r->tail);
 }
 
@@ -729,7 +741,11 @@ int nas_read_blockrec(slice v, nas_blockrec *r)
             r->ncleared++;
         }
     }
-    return rd_tail(&m, n, BLOCK_FIELDS, &r->tail);
+    if (n < BLOCK_FIELDS_6F)
+        return rd_tail(&m, n, BLOCK_FIELDS, &r->tail);
+    if (rd_u8(&m, &r->halo) != 0 || r->halo > 2 || rd_u8(&m, &r->po_held) != 0)
+        return -1;
+    return rd_tail(&m, n, BLOCK_FIELDS_6F, &r->tail);
 }
 
 int nas_blockrec_same(const nas_blockrec *a, const nas_blockrec *b)
@@ -737,7 +753,211 @@ int nas_blockrec_same(const nas_blockrec *a, const nas_blockrec *b)
     return a->dwell == b->dwell && a->fdb_owner == b->fdb_owner && a->hsf_off == b->hsf_off &&
            a->on_freq == b->on_freq && a->leader == b->leader && a->length == b->length &&
            a->ncleared == b->ncleared && memcmp(a->cleared, b->cleared, sizeof a->cleared[0] * a->ncleared) == 0 &&
+           a->halo == b->halo && a->po_held == b->po_held &&
            a->tail.len == b->tail.len && memcmp(a->tail.p, b->tail.p, a->tail.len) == 0;
+}
+
+/* ---- ERAM_ROUTE ---------------------------------------------------------------------------- */
+
+#define EROUTE_FIELDS 5u
+
+static int geo_ok(double lat, double lon) { return lat >= -90.0 && lat <= 90.0 && lon >= -180.0 && lon <= 180.0; }
+
+void nas_put_erouterec(buf *b, const nas_erouterec *r)
+{
+    uint16_t i;
+    put_head(b, EROUTE_FIELDS, &r->tail);
+    mp_str(b, r->aid);
+    mp_uint(b, r->added_ms);
+    mp_bool(b, r->to_term);
+    mp_array(b, (uint32_t)r->n * 2u);
+    for (i = 0; i < r->n; i++) {
+        mp_f64(b, r->pt[i][0]);
+        mp_f64(b, r->pt[i][1]);
+    }
+    put_tail(b, &r->tail);
+}
+
+int nas_read_erouterec(slice v, nas_erouterec *r)
+{
+    mp_reader m;
+    uint32_t n, k, i;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, EROUTE_FIELDS, &n) != 0 || mp_read_cstr(&m, r->aid, sizeof r->aid) != 0 ||
+        rd_u32(&m, &r->added_ms) != 0 || rd_u8(&m, &r->to_term) != 0 || mp_read_array(&m, &k) != 0 || k % 2u != 0 ||
+        k / 2u > NAS_EROUTE_PTS || r->aid[0] == '\0')
+        return -1;
+    for (i = 0; i < k / 2u; i++) {
+        if (mp_read_f64(&m, &r->pt[i][0]) != 0 || mp_read_f64(&m, &r->pt[i][1]) != 0 || !geo_ok(r->pt[i][0], r->pt[i][1]))
+            return -1;
+    }
+    r->n = (uint16_t)(k / 2u);
+    return rd_tail(&m, n, EROUTE_FIELDS, &r->tail);
+}
+
+/* ---- ERAM_QL ------------------------------------------------------------------------------- */
+
+#define EQL_FIELDS 2u
+
+void nas_put_eqlrec(buf *b, const nas_eqlrec *r)
+{
+    uint8_t i;
+    put_head(b, EQL_FIELDS, &r->tail);
+    mp_array(b, r->n);
+    for (i = 0; i < r->n; i++)
+        mp_str(b, r->sector[i]);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_eqlrec(slice v, nas_eqlrec *r)
+{
+    mp_reader m;
+    uint32_t n, k, i;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, EQL_FIELDS, &n) != 0 || mp_read_array(&m, &k) != 0)
+        return -1;
+    for (i = 0; i < k; i++) {
+        char s[16];
+        if (mp_read_cstr(&m, s, sizeof s) != 0)
+            return -1;
+        if (r->n < NAS_EQL_MAX && s[0])
+            copy_str(r->sector[r->n++], sizeof r->sector[0], s);
+    }
+    return rd_tail(&m, n, EQL_FIELDS, &r->tail);
+}
+
+/* ---- ERAM_CRR ------------------------------------------------------------------------------ */
+
+#define ECRR_FIELDS 5u
+
+void nas_put_ecrrrec(buf *b, const nas_ecrrrec *r)
+{
+    uint8_t i;
+    put_head(b, ECRR_FIELDS, &r->tail);
+    mp_uint(b, r->color);
+    mp_f64(b, r->lat);
+    mp_f64(b, r->lon);
+    mp_array(b, r->n);
+    for (i = 0; i < r->n; i++)
+        mp_str(b, r->member[i]);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_ecrrrec(slice v, nas_ecrrrec *r)
+{
+    mp_reader m;
+    uint32_t n, k, i;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, ECRR_FIELDS, &n) != 0 || rd_u8(&m, &r->color) != 0 || r->color > 3 ||
+        mp_read_f64(&m, &r->lat) != 0 || mp_read_f64(&m, &r->lon) != 0 || !geo_ok(r->lat, r->lon) ||
+        mp_read_array(&m, &k) != 0)
+        return -1;
+    for (i = 0; i < k; i++) {
+        char s[16];
+        if (mp_read_cstr(&m, s, sizeof s) != 0)
+            return -1;
+        if (r->n < NAS_ECRR_MEMBERS && s[0])
+            copy_str(r->member[r->n++], sizeof r->member[0], s);
+    }
+    return rd_tail(&m, n, ECRR_FIELDS, &r->tail);
+}
+
+/* ---- ERAM_TRK ------------------------------------------------------------------------------ */
+
+#define ETRK_FIELDS 15u
+
+void nas_put_etrkrec(buf *b, const nas_etrkrec *r)
+{
+    put_head(b, ETRK_FIELDS, &r->tail);
+    mp_uint(b, r->mode);
+    mp_str(b, r->aid);
+    mp_f64(b, r->lat);
+    mp_f64(b, r->lon);
+    if (r->has_alt)
+        mp_int(b, r->alt_ft);
+    else
+        mp_nil(b);
+    mp_uint(b, r->gs_kt);
+    mp_f64(b, r->trk_deg);
+    mp_uint(b, r->start_ms);
+    mp_uint(b, r->owner);
+    mp_str(b, r->owner_label);
+    mp_uint(b, r->code);
+    mp_uint(b, r->ho_to);
+    put_opt_int(b, r->temp_alt);
+    mp_str(b, r->voice);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_etrkrec(slice v, nas_etrkrec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    int64_t x;
+    int k;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, ETRK_FIELDS, &n) != 0 || rd_u8(&m, &r->mode) != 0 || r->mode > NAS_ETRK_UNASSOC ||
+        mp_read_cstr(&m, r->aid, sizeof r->aid) != 0 || mp_read_f64(&m, &r->lat) != 0 ||
+        mp_read_f64(&m, &r->lon) != 0 || (k = mp_read_nil_opt(&m)) < 0)
+        return -1;
+    if (k == 0) {
+        if (mp_read_int(&m, -2000, 200000, &x) != 0)
+            return -1;
+        r->has_alt = 1;
+        r->alt_ft = (int32_t)x;
+    }
+    if (mp_read_int(&m, 0, 5000, &x) != 0)
+        return -1;
+    r->gs_kt = (uint16_t)x;
+    if (mp_read_f64(&m, &r->trk_deg) != 0 || rd_u32(&m, &r->start_ms) != 0 || mp_read_u64(&m, &r->owner) != 0 ||
+        mp_read_cstr(&m, r->owner_label, sizeof r->owner_label) != 0 || mp_read_int(&m, 0, 0xffff, &x) != 0)
+        return -1;
+    r->code = (uint16_t)x;
+    if (mp_read_u64(&m, &r->ho_to) != 0 || rd_opt_int(&m, 1000, &r->temp_alt) != 0 ||
+        mp_read_cstr(&m, r->voice, sizeof r->voice) != 0)
+        return -1;
+    if (!geo_ok(r->lat, r->lon) || r->aid[0] == '\0' || !(r->trk_deg >= 0.0 && r->trk_deg <= 360.0))
+        return -1;
+    return rd_tail(&m, n, ETRK_FIELDS, &r->tail);
+}
+
+/* ---- NEXRAD -------------------------------------------------------------------------------- */
+
+#define NEXRAD_HEAD_FIELDS 8u
+#define NEXRAD_CHUNK_FIELDS 3u
+
+int nas_read_nexrad_head(slice v, nas_nexrad_head *h)
+{
+    mp_reader m;
+    uint32_t n;
+    nas_rec_tail tail;
+    memset(h, 0, sizeof *h);
+    if (rd_head(&m, v, NEXRAD_HEAD_FIELDS, &n) != 0 || mp_read_f64(&m, &h->top) != 0 ||
+        mp_read_f64(&m, &h->left) != 0 || rd_u32(&m, &h->width) != 0 || rd_u32(&m, &h->height) != 0 ||
+        rd_u32(&m, &h->len) != 0 || rd_u32(&m, &h->sig) != 0 || rd_u32(&m, &h->nchunks) != 0 ||
+        !geo_ok(h->top, h->left) || h->width == 0 || h->height == 0 || h->width > 4096 || h->height > 4096 ||
+        h->len > (1u << 22) || h->nchunks > 1024)
+        return -1;
+    return rd_tail(&m, n, NEXRAD_HEAD_FIELDS, &tail);
+}
+
+int nas_read_nexrad_chunk(slice v, uint32_t *sig, slice *data)
+{
+    mp_reader m;
+    uint32_t n;
+    nas_rec_tail tail;
+    if (rd_head(&m, v, NEXRAD_CHUNK_FIELDS, &n) != 0 || rd_u32(&m, sig) != 0 || mp_read_bin(&m, data) != 0)
+        return -1;
+    return rd_tail(&m, n, NEXRAD_CHUNK_FIELDS, &tail);
+}
+
+uint32_t nas_nexrad_sig(const uint8_t *p, size_t n)
+{
+    uint32_t h = 2166136261u;
+    size_t i;
+    for (i = 0; i < n; i++)
+        h = (h ^ p[i]) * 16777619u;
+    return h;
 }
 
 /* ---- CID ------------------------------------------------------------------------------- */

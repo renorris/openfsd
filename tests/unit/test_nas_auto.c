@@ -543,12 +543,12 @@ static void test_records(void)
         nas_put_trackrec(&b, &r);
         T_EQ_INT(nas_read_trackrec(slice_make(b.p, b.len), &k), 0);
         T_EQ_INT(k.sprules, 3);
-        /* the same record as the previous release wrote it: one field fewer */
+        /* the same record as a release before 6e wrote it: the fields 6e and 6f appended left out */
         mp_reader_init(&m, b.p, b.len);
         T_EQ_INT(mp_read_array(&m, &n), 0);
         buf_init(&c, 1024);
-        mp_array(&c, n - 1u);
-        for (i = 0; i + 1u < n; i++) {
+        mp_array(&c, n - 3u);
+        for (i = 0; i + 3u < n; i++) {
             size_t at = m.off;
             T_EQ_INT(mp_skip(&m), 0);
             buf_put(&c, b.p + at, m.off - at);

@@ -89,8 +89,8 @@ static int in_scope(nas *e, const nas_plan *p, v2c_aircraft *a)
     size_t i;
     if (network_vfr(p))
         return 0;
-    if (a != NULL)
-        return 1;
+    if (a != NULL || nas_eram_has_record_track(e, p->label))
+        return 1; /* in view, or its ERAM track is kept apart from it */
     if (our_airport(e, p->dep) || our_airport(e, p->dest))
         return 1;
     for (i = 0; ar != NULL && i < e->ps.n; i++)
