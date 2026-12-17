@@ -1200,8 +1200,8 @@ static void v_track(nas *e, v2c_aircraft *a, const nas_track *before)
         return;
     /* A handoff from a TCP was accepted: it owned the track before (the
      * engine of the controller who had it says so, for every display; the
-     * ARTCC's leader for a controller with no engine). */
-    if (e->state == NAS_S_ONLINE && before->owner != 0 && nas_acts_for(e, before->owner) && x->trk.owner != 0 &&
+     * server, for a controller with no engine). */
+    if (e->state == NAS_S_ONLINE && before->owner != 0 && before->owner == e->self && x->trk.owner != 0 &&
         x->trk.owner != before->owner && before->handoff_to == x->trk.owner)
         ns_tcp_mark(e, ns_tcp_of_pos(art(e), nas_pos_of_t(e, before->owner, a->session, before->owner_label, NULL)), a, 1,
                  0);

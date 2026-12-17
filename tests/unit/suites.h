@@ -2,7 +2,8 @@
 /* SPDX-License-Identifier: MIT */
 
 /* Register test suites here: one X(name) per tests/unit/test_<name>.c
- * (test_nas_engine.c also holds nas_tower, on its engine harness). */
+ * (test_nas_engine.c also holds nas_tower and nas_server, on its engine
+ * harness). */
 #ifndef OPENFSD_TEST_SUITES_H
 #define OPENFSD_TEST_SUITES_H
 
@@ -49,6 +50,7 @@
     X(link)         \
     X(nas)          \
     X(nas_engine)   \
+    X(nas_server)   \
     X(nas_auto)     \
     X(nas_eram)     \
     X(nas_tower)    \

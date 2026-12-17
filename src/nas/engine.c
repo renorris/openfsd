@@ -141,8 +141,10 @@ static int load_data(nas *e, char *err, size_t cap)
                 rc = -1;
             } else {
                 long long mt = 0;
+                char rel[64];
                 rc = add_artcc(e, b.p, b.len, err, cap);
-                if (rc == 0 && fs_mtime(path, &mt) == 0)
+                nas_cat(rel, sizeof rel, "ARTCCs/", id, ".json", (const char *)NULL);
+                if (rc == 0 && ((mt = nas_sync_time(e, rel)) > 0 || fs_mtime(path, &mt) == 0))
                     e->artcc[e->nartcc - 1u].doc_mtime = mt;
             }
         }
@@ -167,7 +169,7 @@ static int load_navdata(nas *e, char *err, size_t cap)
     if (e->data_dir != NULL) {
         nas_cat(path, sizeof path, e->data_dir, "/NavData.dat", (const char *)NULL);
         if (nas_read_file(path, &e->nav_bytes) == 0) {
-            if (fs_mtime(path, &mt) == 0 && mt > 1577836800LL)
+            if (((mt = nas_sync_time(e, "NavData.dat")) > 0 || fs_mtime(path, &mt) == 0) && mt > 1577836800LL)
                 e->nav_serial = mt - 1577836800LL;
         } else {
             buf_reset(&e->nav_bytes);
@@ -206,6 +208,42 @@ static int load_acdata(nas *e)
         return 0;
     e->ac_builtin = 1;
     return nas_acdata_builtin(&e->ac);
+}
+
+int nas_load_data(nas *e, const char *artccs, char *err, size_t cap)
+{
+    const char *keep = e->cfg.artccs;
+    int rc;
+    if (e->data_dir == NULL && e->cfg.cache_dir != NULL) {
+        size_t n = strlen(e->cfg.cache_dir);
+        if ((e->data_dir = malloc(n + 1u)) == NULL)
+            return -1;
+        memcpy(e->data_dir, e->cfg.cache_dir, n + 1u);
+        e->cfg.data_dir = e->data_dir;
+    }
+    e->cfg.artccs = artccs;
+    rc = load_data(e, err, cap) != 0 || load_navdata(e, err, cap) != 0 || load_acdata(e) != 0 ? -1 : 0;
+    e->cfg.artccs = keep;
+    if (rc != 0)
+        nas_unload_data(e);
+    return rc;
+}
+
+void nas_unload_data(nas *e)
+{
+    size_t i;
+    for (i = 0; i < e->nartcc; i++)
+        nas_artcc_free(&e->artcc[i]);
+    free(e->artcc);
+    e->artcc = NULL;
+    e->nartcc = 0;
+    nas_navdata_free(&e->nav);
+    memset(&e->nav, 0, sizeof e->nav);
+    nas_acdata_free(&e->ac);
+    memset(&e->ac, 0, sizeof e->ac);
+    e->ac_builtin = 0;
+    buf_free(&e->nav_bytes);
+    memset(&e->nav_bytes, 0, sizeof e->nav_bytes);
 }
 
 /* ---- calls to the client -------------------------------------------------------------- */
@@ -980,6 +1018,15 @@ static void on_message(nas *e, const v2_msg *m)
 }
 
 /* ---- the session ------------------------------------------------------------------------- */
+
+void nas_v2c_release(nas *e, v2c *c)
+{
+    if (c == NULL)
+        return;
+    if (e->cfg.v2c_freeing)
+        e->cfg.v2c_freeing(e->cfg.ud, c);
+    v2c_free(c);
+}
 
 static void free_v2c(nas *e, v2c *c)
 {
@@ -1870,14 +1917,16 @@ nas *nas_new(const nas_config *cfg, loop *l, char *err, size_t cap)
     }
     e->cfg.data_dir = e->data_dir;
     e->cfg.artccs = NULL; /* read once below */
-    {
-        nas_config keep = e->cfg;
+    if (cfg->data_dir == NULL && cfg->cache_dir != NULL) {
+        /* the server's facility data, copied here first */
         e->cfg.artccs = cfg->artccs;
-        if (load_data(e, err, cap) != 0 || load_navdata(e, err, cap) != 0 || load_acdata(e) != 0) {
+        if (nas_sync_start(e, err, cap) != 0) {
             nas_free(e);
             return NULL;
         }
-        e->cfg = keep;
+    } else if (nas_load_data(e, cfg->artccs, err, cap) != 0) {
+        nas_free(e);
+        return NULL;
     }
     http_config_defaults(&hc);
     {
@@ -1911,7 +1960,11 @@ nas *nas_new(const nas_config *cfg, loop *l, char *err, size_t cap)
         return NULL;
     }
     e->last_tick_ms = nas_wall_ms(e);
-    log_info("nas: serving %s on http://%s:%d (UDP %d)", e->artcc[0].id, e->host, e->port, e->udp_port);
+    if (e->nartcc > 0)
+        log_info("nas: serving %s on http://%s:%d (UDP %d)", e->artcc[0].id, e->host, e->port, e->udp_port);
+    else
+        log_info("nas: on http://%s:%d (UDP %d), copying the facility data from the server", e->host, e->port,
+                 e->udp_port);
     return e;
 }
 
@@ -1922,6 +1975,7 @@ void nas_free(nas *e)
         return;
     if (e->c != NULL)
         nas_session_end(e, "shutting down");
+    nas_sync_free(e);
     for (i = 0; i < NAS_MAX_WAIT; i++)
         if (e->w[i].kind != 0) {
             if (e->w[i].kind == W_METAR && e->w[i].r != NULL)
@@ -1940,13 +1994,8 @@ void nas_free(nas *e)
     }
     if (e->http)
         http_stop(e->http);
-    for (i = 0; i < e->nartcc; i++)
-        nas_artcc_free(&e->artcc[i]);
-    free(e->artcc);
+    nas_unload_data(e);
     free(e->data_dir);
-    nas_navdata_free(&e->nav);
-    nas_acdata_free(&e->ac);
-    buf_free(&e->nav_bytes);
     nas_tower_free(e);
     nas_frec_reset(e);
     lnk_alias_free(&e->al);
@@ -2013,6 +2062,8 @@ uint64_t nas_poll(nas *e, uint64_t now)
 {
     uint64_t next = UINT64_MAX, t;
     e->now = now;
+    if (e->sync != NULL)
+        next = nas_sync_poll(e, now);
     if (e->dying != NULL) {
         if (now >= e->dying_at) {
             free_v2c(e, e->dying);

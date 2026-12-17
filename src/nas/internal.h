@@ -158,7 +158,7 @@ typedef struct {
 
 /* What the shared state module keeps per target. */
 typedef struct {
-    uint8_t seen, airborne;        /* for departures: on the ground when first seen, then airborne */
+    uint8_t seen, airborne;        /* on the ground or airborne when last seen (a plan's status) */
 } nas_shared_ac;
 
 /* Someone in view (v2c_aircraft.user). */
@@ -203,14 +203,7 @@ enum { W_CODE = 1, W_METAR, W_LOOKUP, W_REPLY };
 /* What a lookup by callsign is for. */
 enum { L_TEXT = 1, L_REALNAME, L_ATIS, L_KILL, L_INFO, L_VERSION };
 
-#define NAS_STARS_CA_MAX 64
 #define NAS_STARS_LOST_MAX 32
-
-typedef struct {
-    char key[36];                  /* the STARS_CA record's key */
-    char fac[NAS_ID_MAX + 1];
-    uint8_t clear;                 /* passes in a row without the conflict */
-} nas_stars_ca_count;
 
 typedef struct {
     char id[17];                   /* the track id the client has */
@@ -228,12 +221,10 @@ typedef struct {
     uint64_t next_coord;           /* endpoint clock, us: timed coordination states */
     uint32_t unsup_seq;            /* unsupported blocks made here */
     /* automation (starsauto.c) */
-    uint64_t next_auto;            /* endpoint clock: the next pass */
+    uint64_t next_auto;            /* endpoint clock: the next coast refresh */
     uint64_t next_metar;           /* endpoint clock: the system altimeter's next METAR */
     char metar_station[8];         /* the station asked */
     int altim;                     /* the system altimeter, hundredths of an inch (-1 unknown) */
-    nas_stars_ca_count ca[NAS_STARS_CA_MAX]; /* the leader's clear passes per conflict */
-    size_t nca;
     nas_stars_lost lost[NAS_STARS_LOST_MAX]; /* tracks whose target was lost, waiting for a coast record */
     size_t nlost;
 } nas_stars_state;
@@ -407,8 +398,11 @@ typedef struct {
     int resync_pending;            /* a resync starts once the refusals stop */
 } nas_frec_state;
 
+typedef struct nas_sync nas_sync;
+
 struct nas {
     nas_config cfg;
+    nas_sync *sync;                /* the server's facility data (sync.c; NULL: a local directory) */
     loop *l;
     http_server *http;
     int port;
@@ -490,6 +484,23 @@ typedef struct {
 /* A whole file appended to out (the engine's size limit): 0, or -1. */
 int nas_read_file(const char *path, buf *out);
 long long nas_wall_ms(nas *e);
+/* The data (data_dir; artccs: the ids, comma-separated). 0, or -1 (err). */
+int nas_load_data(nas *e, const char *artccs, char *err, size_t cap);
+void nas_unload_data(nas *e);
+/* A v2 client of the engine's, given back to the host and freed. */
+void nas_v2c_release(nas *e, v2c *c);
+
+/* ---- the server's facility data (sync.c) --------------------------------------------------- */
+int nas_sync_start(nas *e, char *err, size_t cap);
+uint64_t nas_sync_poll(nas *e, uint64_t now);
+void nas_sync_free(nas *e);
+int nas_sync_ready(const nas *e);
+/* 1: r waits (the data is not here yet; or 503 sent); 0: go on. */
+int nas_sync_hold(nas *e, http_req *r);
+/* 1: r waits for the file rel, fetched first; 0: serve it from the directory. */
+int nas_sync_want(nas *e, const char *rel, http_req *r);
+/* When the engine first saw this version of rel (unix s; 0 not known). */
+long long nas_sync_time(const nas *e, const char *rel);
 long long nas_unix_s(nas *e);
 uint64_t nas_now(nas *e);
 uint32_t nas_net_ms(nas *e);

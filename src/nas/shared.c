@@ -92,64 +92,28 @@ int nas_rec_put(nas *e, const char *fac, uint8_t kind, const char *key, uint64_t
 
 /* ---- NAS_TRACK ------------------------------------------------------------------------ */
 
-static int hsf_same(const nas_trackrec *a, const nas_trackrec *b)
-{
-    return strcmp(a->heading, b->heading) == 0 && strcmp(a->speed, b->speed) == 0 && strcmp(a->text, b->text) == 0 &&
-           strcmp(a->pad, b->pad) == 0 && strcmp(a->pad_under, b->pad_under) == 0;
-}
-
-static void hsf_copy(nas_trackrec *to, const nas_trackrec *from)
-{
-    copy_str(to->heading, sizeof to->heading, from->heading);
-    copy_str(to->speed, sizeof to->speed, from->speed);
-    copy_str(to->text, sizeof to->text, from->text);
-    copy_str(to->pad, sizeof to->pad, from->pad);
-    copy_str(to->pad_under, sizeof to->pad_under, from->pad_under);
-    to->hsf_ms = from->hsf_ms;
-}
-
-/* The newest copy of the record; its fourth line from the copy that changed
- * that last, so a write of other fields from a view that had not seen the
- * change yet (an automation pass at the leader) does not undo it. */
+/* The copies of the record, one per ARTCC that wrote it, as one
+ * (nas_trk_fold). */
 int nas_trk_get(nas *e, const char *label, nas_trackrec *out)
 {
     const nas_artcc *a = art(e);
     size_t i;
-    int found = 0, local_found = 0;
-    uint64_t best_writer = 0, hsf_writer = 0;
-    int16_t local = -1;
-    nas_trackrec hsf;
-    nas_trackrec_init(out);
-    nas_trackrec_init(&hsf);
+    nas_trk_fold f;
+    nas_trk_fold_init(&f);
     for (i = 0; i < nas_frec_count(e); i++) {
         const nas_frec *r = nas_frec_at(e, i);
         nas_trackrec t;
         if (r->kind != NAS_FK_NAS_TRACK || strcmp(r->key, label) != 0 ||
             nas_read_trackrec(slice_make((const char *)r->val, r->len), &t) != 0)
             continue;
-        if (a != NULL && strcmp(r->fac, a->id) == 0) {
-            local = t.local;
-            local_found = 1;
-        }
-        /* 0: this copy never set the fourth line */
-        if (!found || (t.hsf_ms != 0 && (hsf.hsf_ms == 0 || nas_ms_after(t.hsf_ms, hsf.hsf_ms) ||
-                                         (t.hsf_ms == hsf.hsf_ms && r->writer > hsf_writer)))) {
-            hsf_copy(&hsf, &t);
-            hsf_writer = r->writer;
-        }
-        if (!found || nas_ms_after(t.at_ms, out->at_ms) || (t.at_ms == out->at_ms && r->writer > best_writer)) {
-            *out = t;
-            best_writer = r->writer;
-        }
-        found = 1;
+        nas_trk_fold_add(&f, &t, r->writer, a != NULL && strcmp(r->fac, a->id) == 0);
     }
-    if (found) {
-        hsf_copy(out, &hsf);
-        out->local = local_found ? local : -1;
-    }
-    return found;
+    return nas_trk_fold_end(&f, out);
 }
 
+/* The newest copy of the record; its fourth line from the copy that changed
+ * that last, so a write of other fields from a view that had not seen the
+ * change yet (an automation pass) does not undo it. */
 int nas_trk_put(nas *e, const char *label, uint64_t subject, nas_trackrec *r)
 {
     const nas_artcc *a = art(e);
@@ -158,14 +122,7 @@ int nas_trk_put(nas *e, const char *label, uint64_t subject, nas_trackrec *r)
     int rc, have = nas_trk_get(e, label, &cur);
     if (a == NULL || label == NULL || label[0] == '\0')
         return -1;
-    {
-        nas_trackrec none;
-        nas_trackrec_init(&none);
-        if (!hsf_same(have ? &cur : &none, r))
-            r->hsf_ms = nas_net_ms(e) != 0 ? nas_net_ms(e) : 1; /* the fourth line changes */
-        else
-            r->hsf_ms = have ? cur.hsf_ms : 0;
-    }
+    nas_trk_stamp_hsf(have ? &cur : NULL, r, nas_net_ms(e));
     if (have && nas_trackrec_same(&cur, r)) {
         /* the newest copy says it already; ours too? */
         const nas_frec *own = nas_frec_get(e, a->id, NAS_FK_NAS_TRACK, label);
@@ -186,22 +143,7 @@ int nas_trk_put(nas *e, const char *label, uint64_t subject, nas_trackrec *r)
 
 /* ---- airports --------------------------------------------------------------------------- */
 
-int nas_same_airport(nas *e, const char *x, const char *y)
-{
-    const nas_airport *p, *q;
-    if (x[0] == '\0' || y[0] == '\0')
-        return 0;
-    if (strcmp(x, y) == 0)
-        return 1;
-    p = nas_navdata_airport(&e->nav, x);
-    q = nas_navdata_airport(&e->nav, y);
-    if (p != NULL && q != NULL)
-        return p == q;
-    /* without the navigation data: a US airport's ICAO form of its FAA id */
-    if (strlen(x) == strlen(y) + 1u && x[0] == 'K' && strcmp(x + 1, y) == 0)
-        return 1;
-    return strlen(y) == strlen(x) + 1u && y[0] == 'K' && strcmp(y + 1, x) == 0;
-}
+int nas_same_airport(nas *e, const char *x, const char *y) { return nas_navdata_same_airport(&e->nav, x, y); }
 
 /* ---- plan activation -------------------------------------------------------------------- */
 
@@ -412,110 +354,55 @@ static void cid_pass(nas *e, uint64_t now)
 
 static int same_cb(void *ctx, const char *x, const char *y) { return nas_same_airport(ctx, x, y); }
 
-static int pos_works(const nas_pr_pos *p) { return p->primary || p->active; }
-
-/* The session that auto-tracks a departure from dep (0: nobody), and the
- * position it does it on. */
-static uint64_t autotracker(nas *e, const char *dep, char pos_out[NAS_ID_MAX + 1])
-{
-    const nas_artcc *a = art(e);
-    uint64_t best = 0;
-    uint32_t now = nas_net_ms(e);
-    size_t i, j;
-    pos_out[0] = '\0';
-    if (a == NULL)
-        return 0;
-    for (i = 0; i < nas_frec_count(e); i++) {
-        const nas_frec *r = nas_frec_at(e, i);
-        nas_autorec ar;
-        uint8_t k;
-        int hit = 0;
-        if (r->kind != NAS_FK_AUTOTRACK || strcmp(r->fac, a->id) != 0 ||
-            nas_read_autorec(slice_make((const char *)r->val, r->len), &ar) != 0)
-            continue;
-        for (k = 0; k < ar.n && !hit; k++)
-            hit = nas_same_airport(e, ar.apt[k], dep);
-        if (!hit)
-            continue;
-        for (j = 0; j < e->ps.n; j++) {
-            const nas_pr_ent *x = &e->ps.e[j];
-            uint8_t q;
-            if (strcmp(x->artcc, a->id) != 0 || !x->r.active || x->r.role == NAS_ROLE_OBSERVER ||
-                nas_posrec_stale(&x->r, now))
-                continue;
-            for (q = 0; q < x->r.npos; q++)
-                if (pos_works(&x->r.pos[q]) && strcmp(x->r.pos[q].position, r->key) == 0 &&
-                    (best == 0 || x->session < best)) {
-                    best = x->session;
-                    copy_str(pos_out, NAS_ID_MAX + 1, r->key);
-                }
-        }
-    }
-    return best;
-}
-
-static double nm_between(double lat1, double lon1, double lat2, double lon2)
-{
-    double p1 = lat1 * 3.14159265358979323846 / 180.0, p2 = lat2 * 3.14159265358979323846 / 180.0;
-    double dl = (lon2 - lon1) * 3.14159265358979323846 / 180.0;
-    double x = dl * cos((p1 + p2) / 2.0), y = p2 - p1;
-    return sqrt(x * x + y * y) * 3440.065;
-}
-
-/* A plan's departure airport (the client's copy of the aircraft's plan). */
-static int plan_dep(const nas_ac *x, char dep[9])
-{
-    v2_msg m;
-    dep[0] = '\0';
-    if (x->fp == NULL || v2_msg_decode(slice_make((const char *)x->fp, x->fp_len), &m) != V2_MSG_OK)
-        return -1;
-    copy_slice(dep, 9, m.u.fp.plan.dep);
-    return dep[0] ? 0 : -1;
-}
-
-/* An aircraft lifted off: its plan activates; an auto-tracker takes it. */
-static void departed(nas *e, v2c_aircraft *a)
+/* Is a target airborne near the departure airport of its plan? */
+static int departing(nas *e, v2c_aircraft *a)
 {
     nas_ac *x = acx(a);
-    char dep[9], pos[NAS_ID_MAX + 1];
+    v2_msg m;
+    char dep[9];
     const nas_airport *ap;
-    uint64_t who;
     v2_pose p;
-    if (plan_dep(x, dep) != 0)
+    if (!airborne(a) || x->fp == NULL || e->c == NULL ||
+        v2_msg_decode(slice_make((const char *)x->fp, x->fp_len), &m) != V2_MSG_OK)
+        return 0;
+    copy_slice(dep, sizeof dep, m.u.fp.plan.dep);
+    ap = dep[0] ? nas_navdata_airport(&e->nav, dep) : NULL;
+    if (ap == NULL || !ap->has_loc)
+        return dep[0] != '\0';
+    if (v2c_pose(e->c, a, nas_now(e), &p) != 0)
+        return 0;
+    return nas_geo_nm((double)p.lat * (360.0 / 4294967296.0) - 90.0, (double)(int32_t)p.lon * (360.0 / 4294967296.0),
+                      ap->loc.lat, ap->loc.lon) <= DEPART_NM;
+}
+
+/* The server's automation gives a departure's track to the controller whose
+ * position auto-tracks its airport (src/v2srv/atcauto.c); taken on one of
+ * this controller's secondary positions, it is owned there. */
+static void autotrack_secondary(nas *e, v2c_aircraft *a)
+{
+    const nas_artcc *art_ = art(e);
+    nas_ac *x = acx(a);
+    v2_msg m;
+    char dep[9];
+    size_t i, k;
+    if (art_ == NULL || x->fp == NULL || v2_msg_decode(slice_make((const char *)x->fp, x->fp_len), &m) != V2_MSG_OK)
         return;
-    ap = nas_navdata_airport(&e->nav, dep);
-    if (ap != NULL && ap->has_loc && e->c != NULL && v2c_pose(e->c, a, nas_now(e), &p) == 0) {
-        double lat = (double)p.lat * (360.0 / 4294967296.0) - 90.0, lon = (double)(int32_t)p.lon * (360.0 / 4294967296.0);
-        if (nm_between(lat, lon, ap->loc.lat, ap->loc.lon) > DEPART_NM)
-            return; /* airborne away from its airport: not this departure */
-    }
-    who = autotracker(e, dep, pos);
-    if (who == e->self && e->self != 0 && e->active) {
-        (void)nas_plan_activate(e, a->label, a->session, dep);
-        if (!x->have_track || x->trk.owner == 0) {
-            size_t i;
-            nas_secondary *sec = NULL;
-            if (nas_send_atc_data(e, V2_ATC_INIT_TRACK, a->session, NULL) != 0)
-                return;
-            for (i = 0; i < NAS_SEC_MAX; i++)
-                if (e->sec[i].pos != NULL && strcmp(e->sec[i].pos->id, pos) == 0)
-                    sec = &e->sec[i];
-            nas_sec_took(e, sec, a->session);
-            log_info("nas: %s: auto-tracked %s departing %s", e->callsign, a->label, dep);
-        }
-    } else if (who == 0) {
-        /* No auto-tracker: the controller who assigned the code takes an
-         * associated departure (its engine does); a code nobody assigned
-         * leaves it to the display's WHO. */
-        int assoc = x->have_track && nas_auto_associated(a->m.disc.xpdr_mode != V2_XPDR_STANDBY, a->m.disc.xpdr_code,
-                                                         x->trk.beacon, x->name, a->label);
-        int by_me = x->have_track && x->trk.beacon_by != 0 && x->trk.beacon_by == e->self;
-        if (nas_artcc_leader(e) == e->self)
-            (void)nas_plan_activate(e, a->label, a->session, dep);
-        if (by_me && e->active && strcmp(e->role, "Observer") != 0 && x->trk.owner == 0 &&
-            nas_departure_acquirer(0, 1, assoc) == 2 && nas_send_atc_data(e, V2_ATC_INIT_TRACK, a->session, NULL) == 0) {
-            nas_sec_took(e, NULL, a->session);
-            log_info("nas: %s: acquired %s departing %s (its code was assigned here)", e->callsign, a->label, dep);
+    copy_slice(dep, sizeof dep, m.u.fp.plan.dep);
+    for (k = 0; dep[0] && k < 2; k++) {
+        /* the primary position first: it takes precedence */
+        for (i = 0; i < (k == 0 ? 1u : (size_t)NAS_SEC_MAX); i++) {
+            const nas_pos *p = k == 0 ? e->pos : (e->sec[i].active ? e->sec[i].pos : NULL);
+            const nas_frec *r;
+            nas_autorec ar;
+            uint8_t q;
+            if (p == NULL || (r = nas_frec_get(e, art_->id, NAS_FK_AUTOTRACK, p->id)) == NULL ||
+                nas_read_autorec(slice_make((const char *)r->val, r->len), &ar) != 0)
+                continue;
+            for (q = 0; q < ar.n; q++)
+                if (nas_same_airport(e, ar.apt[q], dep)) {
+                    nas_sec_took(e, k == 0 ? NULL : &e->sec[i], a->session);
+                    return;
+                }
         }
     }
 }
@@ -646,6 +533,9 @@ static void v_track(nas *e, v2c_aircraft *a, const nas_track *before)
     t = &x->trk;
     if (strcmp(before->scratchpad, t->scratchpad) == 0 && before->owner == t->owner)
         return;
+    /* a departure the server's automation gave this controller */
+    if (before->owner == 0 && t->owner == e->self && e->self != 0 && departing(e, a))
+        autotrack_secondary(e, a);
     if (!nas_acts_for(e, t->writer))
         return;
     (void)nas_trk_get(e, a->label, &r);
@@ -699,17 +589,15 @@ static void v_bind(nas *e, v2c_aircraft *a)
     }
 }
 
+/* On the ground or airborne (a plan's status changes as it lifts off). */
 static void v_state(nas *e, v2c_aircraft *a)
 {
     nas_ac *x = acx(a);
-    int air;
+    (void)e;
     if (!is_pilot(a))
         return;
-    air = airborne(a);
-    if (x->sh.seen && !x->sh.airborne && air && e->state == NAS_S_ONLINE)
-        departed(e, a);
     x->sh.seen = 1;
-    x->sh.airborne = (uint8_t)air;
+    x->sh.airborne = (uint8_t)airborne(a);
 }
 
 static uint64_t v_poll(nas *e, uint64_t now)

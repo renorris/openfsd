@@ -68,7 +68,7 @@ void ns_unsup_push(nas *e, const nas_frec *r, int del);
 /* ---- coordination lists and configuration (starscoord.c) ------------------------------------ */
 
 void ns_coord_frec(nas *e, const nas_frec *r, int del);
-/* The timed states and the leader's cleanup; the next time it is due. */
+/* The timed states; the next time it is due. */
 uint64_t ns_coord_poll(nas *e, uint64_t now);
 /* A coordination command (F13); NULL done, else the display error, with a
  * reason in *log. */
@@ -85,10 +85,7 @@ int ns_flight_type(nas *e, int sf, const char *dep, const char *dest);
 
 /* ---- automation (starsauto.c) ----------------------------------------------------------------- */
 
-/* The session that runs a STARS facility's automation: the lowest live
- * controlling session whose position shows its STARS (0 nobody). */
-uint64_t ns_auto_leader(nas *e, const char *stars_facility);
-/* The pass each second; the next time it is due. */
+/* Each second: coasting tracks moved on, the METAR asked; the next time it is due. */
 uint64_t ns_auto_poll(nas *e, uint64_t now);
 void ns_auto_reset(nas *e);
 /* A target leaves the view (e->unbind_why says why): its track may coast.

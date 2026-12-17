@@ -14,8 +14,9 @@
  * command; a command decides by the entry's state as the records say. The
  * timed states (an acknowledgement's expiry and the warning before it, a
  * recall shown for a while) come from the times stored in the record and
- * network time, the same at every engine. The facility's leader removes
- * entries of flights radar has acquired (departed and tracked). A
+ * network time, the same at every engine. The server's facility
+ * automation removes entries of flights radar has acquired (departed and
+ * tracked). A
  * receiver's automatic acknowledgement is a record too (key: list "/#"
  * TCP id).
  *
@@ -564,40 +565,6 @@ void nas_stars_push_configuration(nas *e, nas_conn *c, const nas_topic *t)
     nas_call_send(c);
 }
 
-/* The leader removes entries of flights radar has acquired. */
-static void coord_cleanup(nas *e)
-{
-    const nas_artcc *a = art(e);
-    size_t i;
-    if (a == NULL)
-        return;
-    for (i = 0; i < nas_frec_count(e); i++) {
-        const nas_frec *r = nas_frec_at(e, i);
-        const char *slash;
-        const nas_slist *l;
-        v2c_aircraft *ac;
-        char list[8], fac[NAS_FREC_FAC_MAX + 1], key[NAS_FREC_KEY_MAX + 1];
-        int sf;
-        if (r->kind != NAS_FK_STARS_COORD || (slash = strchr(r->key, '/')) == NULL || slash[1] == '#' ||
-            (size_t)(slash - r->key) >= sizeof list)
-            continue;
-        copy_slice(list, sizeof list, slice_make(r->key, (size_t)(slash - r->key)));
-        sf = nas_artcc_facility(a, r->fac);
-        l = sf >= 0 ? nas_artcc_list(a, sf, list) : NULL;
-        if (l != NULL && l->persistent)
-            continue;
-        ac = nas_find_name(e, slash + 1);
-        if (l != NULL && !(is_pilot(ac) && acx(ac)->have_track && acx(ac)->trk.owner != 0 && departed(e, slash + 1)))
-            continue;
-        if (nas_leader_of(e, r->fac) != me(e))
-            continue;
-        copy_str(fac, sizeof fac, r->fac);
-        copy_str(key, sizeof key, r->key);
-        nas_frec_del(e, fac, NAS_FK_STARS_COORD, key);
-        return;
-    }
-}
-
 uint64_t ns_coord_poll(nas *e, uint64_t now)
 {
     if (e->stars.next_coord != 0 && now < e->stars.next_coord)
@@ -605,7 +572,6 @@ uint64_t ns_coord_poll(nas *e, uint64_t now)
     e->stars.next_coord = now + COORD_POLL_US;
     if (e->state != NAS_S_ONLINE)
         return e->stars.next_coord;
-    coord_cleanup(e);
     coord_check(e, 0);
     return e->stars.next_coord;
 }

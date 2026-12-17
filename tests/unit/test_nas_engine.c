@@ -22,10 +22,12 @@
 #include "core/buf.h"
 #include "core/json.h"
 #include "core/msgpack.h"
+#include "crypto/crypto.h"
 #include "atc/demo.h"
 #include "nas/dto.h"
 #include "nas/eram.h"
 #include "atc/facility.h"
+#include "atc/kinds.h"
 #include "atc/magvar.h"
 #include "nas/nas.h"
 #include "atc/nasrec.h"
@@ -399,7 +401,7 @@ typedef struct {
     char fp_label[16];                /* the last FLIGHT_PLAN's label */
     uint64_t fp_subject;
     int fds;                          /* FACILITY_DATA received: the last one */
-    int fd_kinds[16];                 /* by kind */
+    int fd_kinds[64];                 /* by kind */
     uint8_t fd_kind, fd_flags;
     char fd_key[65];
     uint64_t fd_writer, fd_subject;
@@ -421,6 +423,7 @@ typedef struct {
     v2c *raw[4];
     rev ev[4];
     int nraw;
+    char dir[512]; /* the server's facility data: the demo's */
 } nh;
 
 static void n_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
@@ -526,7 +529,7 @@ static void raw_event(void *ud, v2c *c, const v2c_event *ev)
             r->fd_flags = d->flags;
             r->fd_writer = d->writer;
             r->fd_subject = d->subject;
-            if (d->kind < 16)
+            if (d->kind < 64)
                 r->fd_kinds[d->kind]++;
             r->fds++;
         } else if (ev->msg->type == V2_MSG_ATC_DATA) {
@@ -616,6 +619,59 @@ static store *nh_store(void)
     return db;
 }
 
+static int nh_put(const char *dir, const char *name, const buf *b)
+{
+    char path[600];
+    FILE *f;
+    int ok;
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    f = fopen(path, "wb");
+    if (f == NULL)
+        return -1;
+    ok = fwrite(b->p, 1, b->len, f) == b->len;
+    return fclose(f) == 0 && ok ? 0 : -1;
+}
+
+/* The built-in Dublin set as the server's facility data, so the server
+ * runs the facility's automation as it would with an operator's. */
+static void nh_data(nh *h)
+{
+    static const char *const vars[] = {"TMPDIR", "TEMP", "TMP"};
+    static int seq;
+    const char *base = "/tmp";
+    char path[600];
+    buf b;
+    size_t i;
+    for (i = 0; i < 3; i++)
+        if (getenv(vars[i]) != NULL && getenv(vars[i])[0]) {
+            base = getenv(vars[i]);
+            break;
+        }
+    snprintf(h->dir, sizeof h->dir, "%s/ofsd-nh-%lld-%d", base, loop_now_ms(), ++seq);
+    snprintf(path, sizeof path, "%s/ARTCCs", h->dir);
+    T_EQ_INT(fs_mkdir(h->dir), 0);
+    T_EQ_INT(fs_mkdir(path), 0);
+    buf_init(&b, 4u << 20);
+    nas_demo_artcc(&b);
+    T_EQ_INT(nh_put(h->dir, "ARTCCs/EISN.json", &b), 0);
+    buf_reset(&b);
+    nas_demo_navdata(&b);
+    T_EQ_INT(nh_put(h->dir, "NavData.dat", &b), 0);
+    buf_free(&b);
+}
+
+static void nh_data_free(nh *h)
+{
+    char path[600];
+    snprintf(path, sizeof path, "%s/ARTCCs/EISN.json", h->dir);
+    (void)remove(path);
+    snprintf(path, sizeof path, "%s/NavData.dat", h->dir);
+    (void)remove(path);
+    snprintf(path, sizeof path, "%s/ARTCCs", h->dir);
+    (void)remove(path);
+    (void)remove(h->dir);
+}
+
 static void nh_init(nh *h)
 {
     uint8_t priv[32];
@@ -644,6 +700,8 @@ static void nh_init(nh *h)
     h->cfg.unix_ud = h;
     h->cfg.clock = nh_clock;
     h->cfg.clock_ud = h;
+    nh_data(h);
+    h->cfg.facility_dir = h->dir;
     h->v = v2srv_start(&h->cfg, NULL, NULL, NULL);
     T_ASSERT(h->v != NULL);
     h->sn = sim_add(&h->sm, v2srv_endpoint(h->v), &h->saddr, 0);
@@ -684,6 +742,7 @@ static void nh_free(nh *h)
     store_close(h->db);
     sim_free(&h->sm);
     loop_free(h->l);
+    nh_data_free(h);
 }
 
 /* One pass: the local sockets, then 5 ms of the simulated network. */
@@ -2451,8 +2510,8 @@ static void test_stars(void)
     T_ASSERT(bhas(&c.done_value, "EIDW"));
     {
         /* a simulator sends frames: the filter sends what it must */
-        int i;
-        for (i = 0; i < 20 && h.ev[dir].atc_ops[V2_ATC_INIT_TRACK] == 0; i++) {
+        int i, more = 10; /* and goes on sending them */
+        for (i = 0; i < 30 && (h.ev[dir].atc_ops[V2_ATC_INIT_TRACK] == 0 || more-- > 0); i++) {
             pilot_fly(&h, pilot, 53.4300, -6.2500, 0, 04601);
             nh_spin(&h, SEC / 5);
         }
@@ -4575,8 +4634,7 @@ static void test_posrec(void)
 #define NX_WAIT_MS 15000
 
 static int nx_coord_ms; /* coordination timing for engines made now (0: the defaults) */
-static int nx_auto_ms;  /* STARS automation timing for engines made now: coasting, then the
-                         * coast list and line number hold for 2x and 3x as long (0: the defaults) */
+static const char *nx_cache; /* engines made now copy the server's facility data here (NULL: x->dir) */
 static int nx_eram_ms;  /* ERAM timing for engines made now: route lines last this long, coasting
                          * tracks twice as long, conflict alert passes a fifth of it (0: the defaults) */
 static int nx_asdex_ms; /* surface timing for engines made now: coasted tracks last this long,
@@ -4862,6 +4920,8 @@ static int nx_data(nx *x)
 static void nx_data_free(nx *x)
 {
     char path[600];
+    snprintf(path, sizeof path, "%s/NavData.dat", x->dir);
+    (void)remove(path);
     snprintf(path, sizeof path, "%s/ARTCCs/EISN.json", x->dir);
     (void)remove(path);
     snprintf(path, sizeof path, "%s/ARTCCs/EGGX.json", x->dir);
@@ -4869,6 +4929,21 @@ static void nx_data_free(nx *x)
     snprintf(path, sizeof path, "%s/ARTCCs", x->dir);
     (void)remove(path);
     (void)remove(x->dir);
+}
+
+/* The demo NavData.dat in the data directory too (a server's facility
+ * data needs one). */
+static int nx_navdata(nx *x)
+{
+    char path[600];
+    buf b;
+    int rc;
+    buf_init(&b, 64u << 20);
+    nas_demo_navdata(&b);
+    snprintf(path, sizeof path, "%s/NavData.dat", x->dir);
+    rc = b.err ? -1 : write_file(path, b.p, b.len);
+    buf_free(&b);
+    return rc;
 }
 
 /* An engine with the hub signed in as cid. Its index. */
@@ -4888,15 +4963,16 @@ static int nx_engine(nx *x, int cid)
     cfg.v2c_created = nx_created;
     cfg.v2c_freeing = nx_freeing;
     cfg.ud = x;
-    cfg.data_dir = x->dir;
-    cfg.artccs = "EISN,EGGX";
+    if (nx_cache != NULL) {
+        cfg.cache_dir = nx_cache; /* the server's facility data */
+    } else {
+        cfg.data_dir = x->dir;
+        cfg.artccs = "EISN,EGGX";
+    }
     cfg.hub_timeout_ms = 600000; /* the test client sends no pings */
     cfg.coord_ack_ms = nx_coord_ms;
     cfg.coord_warn_ms = nx_coord_ms / 2;
     cfg.coord_recall_ms = nx_coord_ms / 3;
-    cfg.coast_list_ms = nx_auto_ms;
-    cfg.coast_keep_ms = 2 * nx_auto_ms;
-    cfg.line_hold_ms = 3 * nx_auto_ms;
     cfg.eram_route_ms = nx_eram_ms;
     cfg.eram_coast_ms = 2 * nx_eram_ms;
     cfg.eram_ca_ms = nx_eram_ms / 5;
@@ -4908,6 +4984,12 @@ static int nx_engine(nx *x, int cid)
     if (x->eng[i] == NULL)
         return -1;
     x->neng++;
+    if (nx_cache != NULL) {
+        long long end = loop_now_ms() + NX_WAIT_MS;
+        while (!nas_data_ready(x->eng[i]) && loop_now_ms() < end)
+            nx_pump(x, 2);
+        T_ASSERT(nas_data_ready(x->eng[i]));
+    }
     memset(c, 0, sizeof *c);
     c->pump = nx_pump;
     c->pump_ud = x;
@@ -5750,6 +5832,7 @@ static void test_shared6c(void)
 
     T_CASE("nas 6c: engines on DUB and EISN, a plaintext and a plain v2 controller");
     T_EQ_INT(nx_data(&x), 0);
+    T_EQ_INT(nx_navdata(&x), 0);
     env_config(&fc);
     fc.auth = n_auth;
     T_EQ_INT(env_start_cfg(&x.e, &fc), 0);
@@ -5762,6 +5845,7 @@ static void test_shared6c(void)
     vc.build_threads = 1;
     vc.max_per_ip = 0; /* every client is on loopback */
     vc.login_burst = 0;
+    vc.facility_dir = x.dir; /* the server runs the facility's automation */
     x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
@@ -6854,13 +6938,14 @@ static void test_stars6e(void)
     tclient fsd;
     buf a;
     char tid[17], tid2[17], rid[17], sid[17], err[64], caid[40], caid2[40];
-    int A, D, p1, p2, p3, p4, dep, v2atc, i, n1, n2, n3, nn, leader, other, sc_seen;
+    int A, D, p1, p2, p3, p4, dep, v2atc, i, n1, n2, n3, nn, sc_seen;
     double lat, lon;
     memset(&x, 0, sizeof x);
     buf_init(&a, 1u << 16);
 
     T_CASE("nas 6e: two STARS engines on DUB (1A, 1D), a plaintext and a plain v2 controller");
     T_EQ_INT(nx_data(&x), 0);
+    T_EQ_INT(nx_navdata(&x), 0);
     env_config(&fc);
     fc.auth = n_auth;
     T_EQ_INT(env_start_cfg(&x.e, &fc), 0);
@@ -6873,6 +6958,10 @@ static void test_stars6e(void)
     vc.build_threads = 1;
     vc.max_per_ip = 0;
     vc.login_burst = 0;
+    vc.facility_dir = x.dir; /* the server runs the facility's automation */
+    vc.stars_coast_list_ms = 3000;
+    vc.stars_coast_keep_ms = 6000;
+    vc.stars_line_hold_ms = 120000;
     x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
@@ -6906,11 +6995,15 @@ static void test_stars6e(void)
         mo.lon = deg_lon(-6.2701);
         nx_own(&x, v2atc, &mo);
     }
-    /* EIN123 and RYR1 north-east of the field, EIN456 well apart; EIN200 on the ground */
-    nx_put(&x, p1, 53.4800, -6.1500, 5000, 90.0, 02000);
-    nx_put(&x, p2, 53.6000, -6.0000, 9000, 90.0, 02001);
-    nx_put(&x, p3, 53.5500, -6.1500, 7000, 90.0, 02002);
+    /* all four on the ground at the field first: proposed departures */
+    nx_ground(&x, p1, 53.4260, -6.2500, 1);
+    nx_ground(&x, p2, 53.4262, -6.2500, 1);
+    nx_ground(&x, p3, 53.4264, -6.2500, 1);
     nx_ground(&x, dep, 53.4260, -6.2500, 1);
+    x.own[p2].disc.xpdr_code = 02001;
+    nx_own(&x, p2, &x.own[p2]);
+    x.own[p3].disc.xpdr_code = 02002;
+    nx_own(&x, p3, &x.own[p3]);
     nx_file(&x, p1, "I", "N0450F350 SUROX UL975 LAPEN DCT", "PBN/A1B1");
     nx_file_alt(&x, p2, "I", "SUROX UL975 LAPEN", "PBN/A1B1", "FL240");
     nx_file(&x, p3, "I", "SUROX UL975 LAPEN", "PBN/A1B1");
@@ -6926,10 +7019,8 @@ static void test_stars6e(void)
     nas_hex64(tid, v2c_session(x.raw[p1]));
     nas_hex64(rid, v2c_session(x.raw[p3]));
     nas_hex64(sid, v2c_session(x.raw[p2]));
-    nx_auto_ms = 3000;
     A = nx_engine(&x, 1000);
     D = nx_engine(&x, 1007);
-    nx_auto_ms = 0;
     T_EQ_INT(nx_start(&x, A, "EISN", "DUB", "dub-app", "Controller", "Supervisor"), 3);
     T_EQ_INT(nx_start(&x, D, "EISN", "DUB", "dub-dir", "Controller", "Controller1"), 3);
     nx_activate(&x, A, 121100000);
@@ -6952,6 +7043,12 @@ static void test_stars6e(void)
     T_EQ_INT(nx_lnum(&x, D, "EIN456", n2, NX_WAIT_MS), n2);
     T_EQ_INT(nx_lnum(&x, D, "RYR1", n3, NX_WAIT_MS), n3);
     T_EQ_INT(nx_lnum(&x, D, "EIN200", nn, NX_WAIT_MS), nn);
+    /* then airborne miles away (not departures seen lifting off): EIN123 and
+     * RYR1 north-east of the field, EIN456 well apart. Off the TAB list now,
+     * they keep their numbers for the hold. */
+    nx_put(&x, p1, 53.4800, -6.1500, 5000, 90.0, 02000);
+    nx_put(&x, p2, 53.6000, -6.0000, 9000, 90.0, 02001);
+    nx_put(&x, p3, 53.5500, -6.1500, 7000, 90.0, 02002);
 
     T_CASE("nas 6e: F3 needs an associated track; a line number is a flight id");
     {
@@ -6969,7 +7066,7 @@ static void test_stars6e(void)
     }
 
     T_CASE("nas 6e: scratchpad rules fire once, when the flight is associated; FSD sees SC");
-    T_ASSERT(sc_seen); /* from the leader's engine, as soon as it was associated */
+    T_ASSERT(sc_seen); /* from the server's automation, as soon as it was associated */
     T_EQ_INT(nx_init_cs(&x, A, "A", "EIN456", err, sizeof err), 0);
     T_EQ_STR(err, "");
     T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:IT:EIN456"));
@@ -7102,31 +7199,25 @@ static void test_stars6e(void)
     T_ASSERT(nx_call_has(&x, D, "DeleteStarsTracks", tid2, (const char *)NULL));
     T_ASSERT(raw_owner_is(&x, v2atc, v2c_session(nas_v2c(x.eng[A])))); /* a plain v2 controller sees the owner */
 
-    T_CASE("nas 6e: the leader stops dead: the other engine takes over within 30 s, no number changes");
+    T_CASE("nas 6e: an engine stops dead: the automation runs on (the server's), no number changes");
     {
-        uint64_t sa = v2c_session(nas_v2c(x.eng[A])), sd = v2c_session(nas_v2c(x.eng[D]));
         long long t0, took = -1;
-        leader = sa < sd ? A : D;
-        other = leader == A ? D : A;
-        nx_freeze(&x, leader);
+        nx_freeze(&x, A);
         t0 = loop_now_ms();
-        /* a new departure files: only a leader numbers it */
         p4 = nx_raw(&x, V2_ROLE_PILOT, 1014, "EIN789", 0);
         T_ASSERT(nx_until(&x, &x.ev[p4].online, 1));
         nx_ground(&x, p4, 53.4260, -6.2500, 1);
         nx_file(&x, p4, "I", "SUROX UL975 LAPEN", "PBN/A1B1");
         {
-            int got = nx_lnum(&x, other, "EIN789", 0, 45000);
+            int got = nx_lnum(&x, D, "EIN789", 0, NX_WAIT_MS);
             if (got > 0)
                 took = loop_now_ms() - t0;
-            /* RYR1 left every list (airborne, untracked): its number may be reused */
             T_ASSERT(got > 0 && got != n1 && got != n2 && got != nn);
         }
-        fprintf(stderr, "nas 6e: takeover after %lld ms\n", took);
-        T_ASSERT(took >= 0 && took <= 33000); /* 30 s quiet, then the next 1 s pass */
-        T_EQ_INT(nx_lnum(&x, other, "EIN123", n1, NX_WAIT_MS), n1);
-        T_EQ_INT(nx_lnum(&x, other, "EIN456", n2, NX_WAIT_MS), n2);
-        T_EQ_INT(nx_lnum(&x, other, "EIN200", nn, NX_WAIT_MS), nn);
+        T_ASSERT(took >= 0 && took <= 5000); /* the next pass: nothing waits for an engine */
+        T_EQ_INT(nx_lnum(&x, D, "EIN123", n1, NX_WAIT_MS), n1);
+        T_EQ_INT(nx_lnum(&x, D, "EIN456", n2, NX_WAIT_MS), n2);
+        T_EQ_INT(nx_lnum(&x, D, "EIN200", nn, NX_WAIT_MS), nn);
     }
 
     for (i = 0; i < x.neng; i++) {
@@ -7145,6 +7236,746 @@ static void test_stars6e(void)
     env_stop(&x.e);
     nx_data_free(&x);
     buf_free(&a);
+}
+
+static int nx_rec_at(nx *x, const char *fac, uint8_t kind, const char *key, int present, uint8_t *val, size_t cap,
+                     size_t *n);
+
+/* ---- 6h: the automation with no engine online ------------------------------------------------ */
+
+/* A record on the server: present (1) or gone (0) within the wait. With
+ * val: its value (cap bytes; *n its length). */
+static int nx_rec(nx *x, const char *fac, uint8_t kind, const char *key, int present, uint8_t *val, size_t cap,
+                  size_t *n)
+{
+    return nx_rec_at(x, fac, kind, key, present, val, cap, n);
+}
+
+static int nx_rec_at(nx *x, const char *fac, uint8_t kind, const char *key, int present, uint8_t *val, size_t cap,
+                     size_t *n)
+{
+    long long end = loop_now_ms() + NX_MOVE_MS; /* a target moved miles converges on its new place */
+    uint64_t w;
+    size_t k;
+    for (;;) {
+        int has = v2srv_facility_record(x->v, fac, kind, key, &w, val, cap, n ? n : &k) == 0;
+        if (has == present)
+            return 1;
+        if (loop_now_ms() >= end)
+            return 0;
+        nx_pump(x, 2);
+    }
+}
+
+/* A line number on the server (0 none within the wait). */
+static int nx_srv_lnum(nx *x, const char *aid)
+{
+    uint8_t v[64];
+    size_t n = 0;
+    nas_linerec l;
+    if (!nx_rec(x, "DUB", NAS_FK_STARS_LINE, aid, 1, v, sizeof v, &n) ||
+        nas_read_linerec(slice_make((const char *)v, n < sizeof v ? n : sizeof v), &l) != 0)
+        return 0;
+    return l.number;
+}
+
+/* A plain v2 controller's ATC_DATA about target. */
+static void raw_atc(nx *x, int i, uint8_t op, uint64_t target, const char *text)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_ATC_DATA);
+    m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+    m.u.atc_data.op = op;
+    m.u.atc_data.target = target;
+    if (text != NULL) {
+        m.u.atc_data.argc = 1;
+        m.u.atc_data.argv[0] = slice_cstr(text);
+    }
+    T_EQ_INT(v2c_send(x->raw[i], &m), 0);
+}
+
+static int raw_op_count(nx *x, int i, uint8_t op, int want)
+{
+    long long end = loop_now_ms() + NX_WAIT_MS;
+    while (x->ev[i].atc_ops[op] < want && loop_now_ms() < end)
+        nx_pump(x, 2);
+    return x->ev[i].atc_ops[op] >= want;
+}
+
+/* STARS automation with no NAS-family client online: a plaintext and a
+ * plain v2 controller on DUB's positions, the server's facility data. */
+static void test_auto_noengine(void)
+{
+    nx x;
+    fsd_config fc;
+    v2srv_config vc;
+    noise_keypair key;
+    uint8_t priv[32];
+    tclient fsd;
+    char tid[17], tid2[17], ca[40];
+    int p1, p2, dep, v2atc, i, n1, n2, nn, k;
+    uint64_t me;
+    double plat, plon;
+    memset(&x, 0, sizeof x);
+
+    T_CASE("nas 6h: no engine: a plaintext EIDW_APP and a plain v2 EIDW_F_APP on DUB");
+    T_EQ_INT(nx_data(&x), 0);
+    T_EQ_INT(nx_navdata(&x), 0);
+    env_config(&fc);
+    fc.auth = n_auth;
+    T_EQ_INT(env_start_cfg(&x.e, &fc), 0);
+    memset(priv, 7, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = n_auth;
+    vc.build_threads = 1;
+    vc.max_per_ip = 0;
+    vc.login_burst = 0;
+    vc.facility_dir = x.dir;
+    vc.stars_coast_list_ms = 3000;
+    vc.stars_coast_keep_ms = 6000;
+    vc.stars_line_hold_ms = 120000;
+    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    T_ASSERT(x.v != NULL);
+    if (x.v == NULL) {
+        env_stop(&x.e);
+        nx_data_free(&x);
+        return;
+    }
+    login_atc(&x.e, &fsd, "EIDW_APP", 1009, 5);
+    pump(&x.e, 5);
+    tc_send(&x.e, &fsd, "%EIDW_APP:21100:5:50:5:53.42130:-6.27010:0");
+    p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
+    p2 = nx_raw(&x, V2_ROLE_PILOT, 1011, "EIN456", 0);
+    dep = nx_raw(&x, V2_ROLE_PILOT, 1013, "EIN200", 0);
+    v2atc = nx_raw(&x, V2_ROLE_ATC, 1004, "EIDW_F_APP", V2_CAP_ATC_TRACKS);
+    for (i = 0; i < x.nraw; i++)
+        T_ASSERT(nx_until(&x, &x.ev[i].online, 1));
+    me = v2c_session(x.raw[v2atc]);
+    {
+        v2_msg m;
+        v2_motion mo;
+        v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+        m.u.atc_config.facility = 5;
+        m.u.atc_config.range_nm = 50;
+        m.u.atc_config.nfreq = 1;
+        m.u.atc_config.freq_khz[0] = 119550;
+        T_EQ_INT(v2c_send(x.raw[v2atc], &m), 0);
+        memset(&mo, 0, sizeof mo);
+        mo.kind = V2_MODEL_STATIC;
+        mo.lat = deg_lat(53.4213);
+        mo.lon = deg_lon(-6.2701);
+        nx_own(&x, v2atc, &mo);
+    }
+    nx_ground(&x, p1, 53.4260, -6.2500, 1);
+    nx_ground(&x, p2, 53.4262, -6.2500, 1);
+    nx_ground(&x, dep, 53.4264, -6.2500, 1);
+    x.own[p2].disc.xpdr_code = 02001;
+    nx_own(&x, p2, &x.own[p2]);
+    nx_file(&x, p1, "I", "N0450F350 SUROX UL975 LAPEN DCT", "PBN/A1B1");
+    nx_file_alt(&x, p2, "I", "SUROX UL975 LAPEN", "PBN/A1B1", "FL240");
+    nx_file(&x, dep, "I", "SUROX UL975 LAPEN", "PBN/A1B1");
+    T_ASSERT(nx_expect(&x, &fsd, "$FPEIN123:"));
+    T_ASSERT(nx_expect(&x, &fsd, "$FPEIN456:"));
+    T_ASSERT(nx_expect(&x, &fsd, "$FPEIN200:"));
+    nas_hex64(tid, v2c_session(x.raw[p1]));
+
+    T_CASE("nas 6h: no engine: line numbers for the proposed departures, written by the server");
+    n1 = nx_srv_lnum(&x, "EIN123");
+    n2 = nx_srv_lnum(&x, "EIN456");
+    nn = nx_srv_lnum(&x, "EIN200");
+    T_ASSERT(n1 >= 1 && n1 <= 3 && n2 >= 1 && n2 <= 3 && nn >= 1 && nn <= 3);
+    T_ASSERT(n1 != n2 && n1 != nn && n2 != nn);
+    {
+        uint64_t w = 1;
+        T_EQ_INT(v2srv_facility_record(x.v, "DUB", NAS_FK_STARS_LINE, "EIN123", &w, NULL, 0, NULL), 0);
+        T_ASSERT(w == 0);
+    }
+
+    T_CASE("nas 6h: no engine: a scratchpad rule fires as the plaintext controller who assigned the code");
+    tc_send(&x.e, &fsd, "$CQEIDW_APP:@94835:BC:EIN456:2001");
+    T_ASSERT(nx_line(&x, &fsd, "$CQEIDW_APP:@94835:SC:EIN456:", "SUR")); /* told too: it did not send it */
+    T_ASSERT(raw_op_count(&x, v2atc, V2_ATC_SCRATCHPAD, 1));
+    T_EQ_STR(x.ev[v2atc].sp_arg, "SUR");
+
+    T_CASE("nas 6h: no engine: a departure is acquired by the plain v2 controller who assigned its code");
+    raw_atc(&x, v2atc, V2_ATC_BEACON, v2c_session(x.raw[dep]), "4601");
+    nx_spin(&x, 500);
+    x.own[dep].disc.xpdr_code = 04601;
+    nx_own(&x, dep, &x.own[dep]);
+    nx_spin(&x, 1500);
+    nx_ground(&x, dep, 53.4264, -6.2600, 0); /* lifts off */
+    x.own[dep].disc.xpdr_code = 04601;
+    nx_own(&x, dep, &x.own[dep]);
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_F_APP:@94835:IT:EIN200"));
+    T_ASSERT(raw_owner_is(&x, v2atc, me));
+    T_ASSERT(raw_op_count(&x, v2atc, V2_ATC_INIT_TRACK, 1)); /* told: it did not send it */
+
+    T_CASE("nas 6h: no engine: a plain v2 controller's coasting track re-correlates");
+    nx_put(&x, p1, 53.4800, -6.1500, 5000, 90.0, 02000);
+    tc_send(&x.e, &fsd, "$CQEIDW_APP:@94835:BC:EIN123:2000");
+    nx_spin(&x, 500);
+    raw_atc(&x, v2atc, V2_ATC_INIT_TRACK, v2c_session(x.raw[p1]), NULL);
+    raw_atc(&x, v2atc, V2_ATC_SCRATCHPAD2, v2c_session(x.raw[p1]), "X7");
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_F_APP:@94835:IT:EIN123"));
+    nx_spin(&x, 1500);
+    k = x.ev[v2atc].atc_ops[V2_ATC_INIT_TRACK];
+    v2c_stop(x.raw[p1], tp_driver_now());
+    x.has_own[p1] = 0;
+    T_ASSERT(nx_rec(&x, "DUB", NAS_FK_STARS_COAST, tid, 1, NULL, 0, NULL));
+    T_EQ_INT(nx_srv_lnum(&x, "EIN123"), n1); /* the coasting flight keeps its number */
+    p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
+    T_ASSERT(nx_until(&x, &x.ev[p1].online, 1));
+    nx_put(&x, p1, 53.4800, -6.1500, 5000, 90.0, 02000); /* the code assigned */
+    nas_hex64(tid2, v2c_session(x.raw[p1]));
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_F_APP:@94835:IT:EIN123"));
+    T_ASSERT(raw_op_count(&x, v2atc, V2_ATC_INIT_TRACK, k + 1));
+    T_ASSERT(raw_owner_is(&x, v2atc, me));
+    T_ASSERT(raw_op_count(&x, v2atc, V2_ATC_SCRATCHPAD2, 1));
+    T_EQ_STR(x.ev[v2atc].atc_arg, "X7");
+    T_ASSERT(nx_rec(&x, "DUB", NAS_FK_STARS_COAST, tid, 0, NULL, 0, NULL)); /* its coast is over */
+    T_EQ_INT(nx_srv_lnum(&x, "EIN123"), n1);
+
+    T_CASE("nas 6h: no engine: a plaintext controller's coasting track re-correlates");
+    nx_put(&x, p2, 53.6000, -6.0000, 9000, 90.0, 02001);
+    nx_spin(&x, 500);
+    tc_send(&x.e, &fsd, "$CQEIDW_APP:@94835:IT:EIN456");
+    nx_spin(&x, 1500);
+    nas_hex64(tid, v2c_session(x.raw[p2]));
+    v2c_stop(x.raw[p2], tp_driver_now());
+    x.has_own[p2] = 0;
+    T_ASSERT(nx_rec(&x, "DUB", NAS_FK_STARS_COAST, tid, 1, NULL, 0, NULL));
+    p2 = nx_raw(&x, V2_ROLE_PILOT, 1011, "EIN456", 0);
+    T_ASSERT(nx_until(&x, &x.ev[p2].online, 1));
+    nx_put(&x, p2, 53.6000, -6.0000, 9000, 90.0, 02001);
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:IT:EIN456")); /* the server, as EIDW_APP: told too */
+    T_ASSERT(nx_rec(&x, "DUB", NAS_FK_STARS_COAST, tid, 0, NULL, 0, NULL));
+
+    T_CASE("nas 6h: no engine: a conflict alert between tracked targets, and it clears");
+    nas_hex64(tid, v2c_session(x.raw[p1]));
+    nas_hex64(tid2, v2c_session(x.raw[p2]));
+    plat = 53.4800;
+    plon = -6.1500 + 1.0 / (60.0 * cos(53.48 * 3.14159265358979323846 / 180.0));
+    nx_put(&x, p2, plat, plon, 5200, 90.0, 02001);
+    snprintf(ca, sizeof ca, "%s/%s", strcmp(tid, tid2) < 0 ? tid : tid2, strcmp(tid, tid2) < 0 ? tid2 : tid);
+    T_ASSERT(nx_rec(&x, "DUB", NAS_FK_STARS_CA, ca, 1, NULL, 0, NULL));
+    nx_put(&x, p2, plat, plon, 6500, 90.0, 02001);
+    T_ASSERT(nx_rec(&x, "DUB", NAS_FK_STARS_CA, ca, 0, NULL, 0, NULL));
+
+    T_CASE("nas 6h: no engine: a client cannot write the server's kinds");
+    {
+        v2_msg m;
+        int before = x.ev[v2atc].fds;
+        v2_msg_init(&m, V2_MSG_FACILITY_DATA);
+        m.u.facdata.facility = slice_cstr("DUB");
+        m.u.facdata.kind = NAS_FK_STARS_LINE;
+        m.u.facdata.key = slice_cstr("EIN999");
+        m.u.facdata.value = slice_cstr("x");
+        (void)v2c_send(x.raw[v2atc], &m);
+        nx_spin(&x, 1000);
+        T_ASSERT(v2srv_facility_record(x.v, "DUB", NAS_FK_STARS_LINE, "EIN999", NULL, NULL, 0, NULL) != 0);
+        (void)before;
+    }
+
+    for (i = 0; i < x.nraw; i++)
+        v2c_free(x.raw[i]);
+    x.nraw = 0;
+    tc_close(&fsd);
+    v2srv_stop(x.v);
+    env_stop(&x.e);
+    nx_data_free(&x);
+}
+
+/* ---- 6h: the server's facility files ------------------------------------------------------------ */
+
+typedef struct {
+    int info, datas, errors, not_found;
+    uint64_t caps;
+    uint32_t req_id;
+    uint8_t hash[32];
+    uint64_t size, offset;
+    buf got;
+} ffetch;
+
+static void ff_event(void *ud, v2c *c, const v2c_event *ev)
+{
+    ffetch *f = ud;
+    (void)c;
+    if (ev->type != V2C_EV_MESSAGE)
+        return;
+    if (ev->msg->type == V2_MSG_SERVER_INFO) {
+        f->info++;
+        f->caps = ev->msg->u.server_info.caps;
+    } else if (ev->msg->type == V2_MSG_FILE_DATA) {
+        const v2_file_data *d = &ev->msg->u.file_data;
+        f->datas++;
+        f->req_id = d->req_id;
+        memcpy(f->hash, d->hash.p, 32);
+        f->size = d->size;
+        f->offset = d->offset;
+        if (d->flags & V2_FILE_NOT_FOUND)
+            f->not_found++;
+        else
+            buf_put(&f->got, d->data.p, d->data.n);
+    } else if (ev->msg->type == V2_MSG_ERROR) {
+        f->errors++;
+    }
+}
+
+static int ff_req(v2c *c, uint32_t id, const uint8_t *hash, uint64_t off, uint32_t len)
+{
+    static const uint8_t zero[32];
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_FILE_REQUEST);
+    m.u.file_request.req_id = id;
+    m.u.file_request.hash = slice_make((const char *)(hash ? hash : zero), 32);
+    m.u.file_request.offset = off;
+    m.u.file_request.length = len;
+    return v2c_send(c, &m);
+}
+
+static int nx_get(nx *x, int i, const char *path, buf *out)
+{
+    buf_reset(out);
+    return nc_http(&x->hub[i], "GET", path, "", NULL, out);
+}
+
+/* The facility files: the server serves them before a login; an engine
+ * with no data directory copies them and serves them to its client. */
+static void test_nas_sync(void)
+{
+    nx x;
+    fsd_config fc;
+    v2srv_config vc;
+    noise_keypair key;
+    uint8_t priv[32];
+    char path[700], cache[600];
+    buf b, want;
+    ffetch f;
+    v2c *fc_ = NULL;
+    v2c_config cc;
+    int A, B, i;
+    memset(&x, 0, sizeof x);
+    memset(&f, 0, sizeof f);
+    buf_init(&b, 1u << 20);
+    buf_init(&want, 1u << 20);
+    buf_init(&f.got, 1u << 20);
+
+    T_CASE("nas 6h: facility files: the server lists and serves them before a login");
+    T_EQ_INT(nx_data(&x), 0);
+    T_EQ_INT(nx_navdata(&x), 0);
+    snprintf(path, sizeof path, "%s/VideoMaps", x.dir);
+    T_EQ_INT(fs_mkdir(path), 0);
+    snprintf(path, sizeof path, "%s/VideoMaps/EISN", x.dir);
+    T_EQ_INT(fs_mkdir(path), 0);
+    T_EQ_INT(nas_demo_video_map("eisn-radar", &want), 0);
+    snprintf(path, sizeof path, "%s/VideoMaps/EISN/eisn-radar.geojson", x.dir);
+    T_EQ_INT(write_file(path, want.p, want.len), 0);
+    snprintf(path, sizeof path, "%s/Aliases", x.dir);
+    T_EQ_INT(fs_mkdir(path), 0);
+    snprintf(path, sizeof path, "%s/Aliases/EISN.txt", x.dir);
+    T_EQ_INT(write_file(path, nas_demo_aliases(), strlen(nas_demo_aliases())), 0);
+    snprintf(cache, sizeof cache, "%s-cache", x.dir);
+    env_config(&fc);
+    fc.auth = n_auth;
+    T_EQ_INT(env_start_cfg(&x.e, &fc), 0);
+    memset(priv, 7, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = n_auth;
+    vc.build_threads = 1;
+    vc.max_per_ip = 0;
+    vc.login_burst = 0;
+    vc.facility_dir = x.dir;
+    vc.facility_poll_ms = 300;
+    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    T_ASSERT(x.v != NULL);
+    if (x.v == NULL) {
+        env_stop(&x.e);
+        nx_data_free(&x);
+        buf_free(&b);
+        buf_free(&want);
+        buf_free(&f.got);
+        return;
+    }
+    v2c_config_defaults(&cc);
+    T_EQ_INT(v2c_config_link(&cc, v2srv_join_link(x.v)), 0);
+    cc.no_login = 1;
+    cc.reconnect = 0;
+    cc.client_name = "test";
+    cc.caps = V2_CAP_FACILITY_FILES;
+    cc.on_event = ff_event;
+    cc.ud = &f;
+    fc_ = v2c_new(&cc, tp_driver_now());
+    T_ASSERT(fc_ != NULL);
+    T_EQ_INT(v2c_attach(fc_, x.e.l), 0);
+    T_EQ_INT(v2c_start(fc_, tp_driver_now()), 0);
+    x.raw[x.nraw++] = fc_; /* pumped with the rest */
+    T_ASSERT(nx_until(&x, &f.info, 1));
+    T_ASSERT((f.caps & V2_CAP_FACILITY_FILES) != 0);
+    nx_spin(&x, 500); /* the first scan */
+    T_EQ_INT(ff_req(fc_, 1, NULL, 0, V2_FILE_REQUEST_MAX), 0);
+    {
+        long long end = loop_now_ms() + NX_WAIT_MS;
+        while ((f.size == 0 || f.got.len < f.size) && loop_now_ms() < end)
+            nx_pump(&x, 2);
+    }
+    T_ASSERT(f.size > 0 && f.got.len == f.size);
+    buf_putc(&f.got, '\0');
+    T_ASSERT(strncmp(f.got.p, "openfsd-facility-files 1\n", 25) == 0);
+    T_ASSERT(strstr(f.got.p, " ARTCCs/EISN.json\n") != NULL);
+    T_ASSERT(strstr(f.got.p, " NavData.dat\n") != NULL);
+    T_ASSERT(strstr(f.got.p, " VideoMaps/EISN/eisn-radar.geojson\n") != NULL);
+    {
+        /* one file by its hash, checked */
+        const char *line = strstr(f.got.p, " VideoMaps/EISN/eisn-radar.geojson\n");
+        uint8_t h[32], mine[32];
+        int ok = 1, k;
+        while (line > f.got.p && line[-1] != '\n')
+            line--;
+        for (k = 0; k < 32; k++) {
+            unsigned v = 0;
+            ok &= sscanf(line + 2 * k, "%2x", &v) == 1;
+            h[k] = (uint8_t)v;
+        }
+        T_ASSERT(ok);
+        buf_reset(&f.got);
+        f.size = 0;
+        T_EQ_INT(ff_req(fc_, 2, h, 0, 100000), 0);
+        {
+            long long end = loop_now_ms() + NX_WAIT_MS;
+            while ((f.req_id != 2 || f.got.len < f.size) && loop_now_ms() < end)
+                nx_pump(&x, 2);
+        }
+        T_EQ_INT((long long)f.got.len, (long long)want.len);
+        sha256(f.got.p, f.got.len, mine);
+        T_ASSERT(memcmp(mine, h, 32) == 0);
+        T_ASSERT(f.got.len == want.len && memcmp(f.got.p, want.p, want.len) == 0);
+        /* a part of it */
+        buf_reset(&f.got);
+        T_EQ_INT(ff_req(fc_, 3, h, 10, 5), 0);
+        {
+            long long end = loop_now_ms() + NX_WAIT_MS;
+            while (f.req_id != 3 && loop_now_ms() < end)
+                nx_pump(&x, 2);
+        }
+        T_EQ_INT((long long)f.offset, 10);
+        T_ASSERT(f.got.len == 5 && memcmp(f.got.p, want.p + 10, 5) == 0);
+        /* a hash the server does not have */
+        memset(h, 0xab, sizeof h);
+        T_EQ_INT(ff_req(fc_, 4, h, 0, 100), 0);
+        T_ASSERT(nx_until(&x, &f.not_found, 1));
+        /* five at a time is one too many */
+        for (k = 0; k < 6; k++)
+            (void)ff_req(fc_, (uint32_t)(10 + k), NULL, 0, V2_FILE_REQUEST_MAX);
+        T_ASSERT(nx_until(&x, &f.errors, 1));
+    }
+
+    T_CASE("nas 6h: facility files: an engine with no data directory copies the server's and serves them");
+    nx_cache = cache;
+    A = nx_engine(&x, 1000);
+    nx_cache = NULL;
+    T_ASSERT(A >= 0);
+    T_EQ_INT(nx_get(&x, A, "/api/artccs/EISN", &b), 0);
+    T_ASSERT(strstr(body_of(&b), "\"id\":\"EISN\"") != NULL);
+    T_EQ_INT(nx_get(&x, A, "/api/artccs/EGGX", &b), 0);
+    T_ASSERT(strstr(body_of(&b), "\"id\":\"EGGX\"") != NULL);
+    T_EQ_INT(nx_get(&x, A, "/videomaps/EISN/eisn-radar.geojson", &b), 0);
+    T_ASSERT(strstr(body_of(&b), "FeatureCollection") != NULL);
+    T_EQ_INT(nx_get(&x, A, "/aliases/EISN.txt", &b), 0);
+    T_ASSERT(strstr(body_of(&b), nas_demo_aliases()) != NULL);
+    snprintf(path, sizeof path, "%s/.openfsd-index", cache);
+    {
+        long long mt = 0;
+        T_EQ_INT(fs_mtime(path, &mt), 0);
+    }
+    T_EQ_INT(nx_start(&x, A, "EISN", "DUB", "dub-app", "Controller", "Supervisor"), 3);
+
+    T_CASE("nas 6h: facility files: a changed file reaches an engine that has the old copy");
+    snprintf(path, sizeof path, "%s/Aliases/EISN.txt", x.dir);
+    T_EQ_INT(write_file(path, ".newalias .msg hello\n", 21), 0);
+    nx_spin(&x, 1000); /* the server's scan */
+    nx_cache = cache;
+    B = nx_engine(&x, 1007); /* starts on the cache, brings it up to date */
+    nx_cache = NULL;
+    {
+        long long end = loop_now_ms() + NX_WAIT_MS;
+        int ok = 0;
+        while (!ok && loop_now_ms() < end) {
+            if (nx_get(&x, B, "/aliases/EISN.txt", &b) == 0 && strstr(body_of(&b), ".newalias") != NULL)
+                ok = 1;
+            else
+                nx_spin(&x, 200);
+        }
+        T_ASSERT(ok);
+    }
+
+    for (i = 0; i < x.neng; i++) {
+        nc_close(&x.hub[i]);
+        x.hub_on[i] = 0;
+    }
+    for (i = 0; i < x.neng; i++)
+        nas_free(x.eng[i]);
+    x.neng = 0;
+    for (i = 0; i < x.nraw; i++)
+        v2c_free(x.raw[i]);
+    x.nraw = 0;
+    v2srv_stop(x.v);
+    env_stop(&x.e);
+    {
+        static const char *const files[] = {"VideoMaps/EISN/eisn-radar.geojson", "VideoMaps/EISN", "VideoMaps",
+                                            "Aliases/EISN.txt", "Aliases", "ARTCCs/EISN.json", "ARTCCs/EGGX.json",
+                                            "ARTCCs", "NavData.dat", ".openfsd-index", ""};
+        size_t k;
+        for (k = 0; k < sizeof files / sizeof files[0]; k++) {
+            snprintf(path, sizeof path, "%s/%s", cache, files[k]);
+            (void)remove(path);
+        }
+        (void)remove(cache);
+        for (k = 0; k < 5; k++) {
+            snprintf(path, sizeof path, "%s/%s", x.dir, files[k]);
+            (void)remove(path);
+        }
+    }
+    nx_data_free(&x);
+    buf_free(&b);
+    buf_free(&want);
+    buf_free(&f.got);
+}
+
+/* ---- 6h: real facility data (skipped without a local copy) ------------------------------------- */
+
+#define REAL_DIR ".research/crc-data" /* a developer's copy of real facility data: never committed */
+
+static int real_read(const char *path, buf *out)
+{
+    FILE *f = fopen(path, "rb");
+    char tmp[65536];
+    size_t k;
+    if (f == NULL)
+        return -1;
+    while ((k = fread(tmp, 1, sizeof tmp, f)) > 0)
+        buf_put(out, tmp, k);
+    fclose(f);
+    return out->err ? -1 : 0;
+}
+
+/* A STARS facility of ARTCC a with an SSA airport and a position working
+ * it: 0, or -1 (none). */
+static int real_pick(const nas_artcc *a, const nas_navdata *nav, int *sf, const nas_pos **pos, const nas_airport **apt)
+{
+    size_t i, k, p;
+    for (i = 0; i < a->narea; i++) {
+        const nas_area *ar = &a->area[i];
+        if (ar->fac < 0 || !a->fac[ar->fac].stars)
+            continue;
+        for (k = 0; k < ar->nssa; k++) {
+            const nas_airport *ap = nas_navdata_airport(nav, a->ids[ar->ssa0 + k]);
+            if (ap == NULL || !ap->has_loc)
+                continue;
+            for (p = 0; p < a->npos; p++) {
+                const nas_pos *x = &a->pos[p];
+                if (!x->has_stars || x->callsign[0] == '\0' || x->freq_hz == 0 ||
+                    nas_artcc_stars_facility(a, x->fac) != ar->fac || strlen(x->callsign) > 10)
+                    continue;
+                *sf = ar->fac;
+                *pos = x;
+                *apt = ap;
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
+
+static void real_one(const char *id, const nas_navdata *nav)
+{
+    nx x;
+    fsd_config fc;
+    v2srv_config vc;
+    noise_keypair key;
+    uint8_t priv[32];
+    char path[256], cs1[12], cs2[12], cs3[12], ca[40], t1[17], t2[17], fac[NAS_ID_MAX + 1];
+    buf b;
+    nas_artcc a;
+    char err[200];
+    int sf = -1, atc, p1, p2, p3, i;
+    const nas_pos *pos = NULL;
+    const nas_airport *ap = NULL;
+    double elev, lat, lon, olat, olon;
+    memset(&x, 0, sizeof x);
+    memset(&a, 0, sizeof a);
+    snprintf(path, sizeof path, "%s/ARTCCs/%s.json", REAL_DIR, id);
+    buf_init(&b, 64u << 20);
+    if (real_read(path, &b) != 0 || nas_artcc_parse(&a, b.p, b.len, err, sizeof err) != 0) {
+        buf_free(&b);
+        return; /* not in this copy */
+    }
+    buf_free(&b);
+    if (real_pick(&a, nav, &sf, &pos, &ap) != 0) {
+        fprintf(stderr, "nas 6h real data: %s: no STARS facility with an SSA airport and a position\n", id);
+        nas_artcc_free(&a);
+        return;
+    }
+    snprintf(fac, sizeof fac, "%s", a.fac[sf].id);
+    fprintf(stderr, "nas 6h real data: %s: facility %s, %s (%s) on %.3f, airport %s\n", id, fac, pos->id,
+            pos->callsign, pos->freq_hz / 1e6, ap->icao[0] ? ap->icao : ap->faa);
+    T_CASE("nas 6h: real facility data: the server loads it and runs a STARS facility's automation");
+    env_config(&fc);
+    fc.auth = n_auth;
+    T_EQ_INT(env_start_cfg(&x.e, &fc), 0);
+    memset(priv, 7, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = n_auth;
+    vc.build_threads = 1;
+    vc.max_per_ip = 0;
+    vc.login_burst = 0;
+    vc.facility_dir = REAL_DIR;
+    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    T_ASSERT(x.v != NULL);
+    if (x.v == NULL) {
+        env_stop(&x.e);
+        nas_artcc_free(&a);
+        return;
+    }
+    {
+        long long end = loop_now_ms() + 60000;
+        v2srv_stats st;
+        memset(&st, 0, sizeof st);
+        while (loop_now_ms() < end) {
+            v2srv_get_stats(x.v, &st);
+            if (st.facility_artccs > 0)
+                break;
+            nx_pump(&x, 2);
+        }
+        fprintf(stderr, "nas 6h real data: %lu files, %lu ARTCCs\n", (unsigned long)st.facility_files,
+                (unsigned long)st.facility_artccs);
+        T_ASSERT(st.facility_artccs > 0 && st.facility_files > 0);
+    }
+    elev = ap->elevation_ft;
+    lat = ap->loc.lat;
+    lon = ap->loc.lon;
+    snprintf(cs1, sizeof cs1, "AAL%d", 100 + (int)(id[1] % 50));
+    snprintf(cs2, sizeof cs2, "UAL%d", 200 + (int)(id[1] % 50));
+    snprintf(cs3, sizeof cs3, "SWA%d", 300 + (int)(id[1] % 50));
+    atc = nx_raw(&x, V2_ROLE_ATC, 1004, pos->callsign, V2_CAP_ATC_TRACKS);
+    p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, cs1, 0);
+    p2 = nx_raw(&x, V2_ROLE_PILOT, 1011, cs2, 0);
+    p3 = nx_raw(&x, V2_ROLE_PILOT, 1012, cs3, 0);
+    for (i = 0; i < x.nraw; i++)
+        T_ASSERT(nx_until(&x, &x.ev[i].online, 1));
+    {
+        v2_msg m;
+        v2_motion mo;
+        v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+        m.u.atc_config.facility = 5;
+        m.u.atc_config.range_nm = 60;
+        m.u.atc_config.nfreq = 1;
+        m.u.atc_config.freq_khz[0] = pos->freq_hz / 1000u;
+        T_EQ_INT(v2c_send(x.raw[atc], &m), 0);
+        memset(&mo, 0, sizeof mo);
+        mo.kind = V2_MODEL_STATIC;
+        mo.lat = deg_lat(lat);
+        mo.lon = deg_lon(lon);
+        nx_own(&x, atc, &mo);
+    }
+    /* a proposed departure on the ground at the SSA airport: the TAB list */
+    {
+        v2_motion m;
+        v2_msg fp;
+        memset(&m, 0, sizeof m);
+        m.kind = V2_MODEL_FULL;
+        m.lat = deg_lat(lat);
+        m.lon = deg_lon(lon);
+        m.alt = (int32_t)lround(elev * 30.48);
+        m.flags = V2_MF_ON_GROUND;
+        m.disc.xpdr_code = 02000;
+        m.disc.xpdr_mode = V2_XPDR_MODE_C;
+        nx_own(&x, p1, &m);
+        v2_msg_init(&fp, V2_MSG_FLIGHT_PLAN);
+        fp.u.fp.op = V2_FP_FILE;
+        fp.u.fp.to.kind = V2_DEST_SERVER;
+        fp.u.fp.plan.rules = slice_cstr("I");
+        fp.u.fp.plan.aircraft = slice_cstr("B738/L");
+        fp.u.fp.plan.tas = slice_cstr("450");
+        fp.u.fp.plan.dep = slice_cstr(ap->icao[0] ? ap->icao : ap->faa);
+        fp.u.fp.plan.dep_time = slice_cstr("1200");
+        fp.u.fp.plan.alt = slice_cstr("FL350");
+        fp.u.fp.plan.dest = slice_cstr("KJFK");
+        fp.u.fp.plan.hrs_enroute = slice_cstr("4");
+        fp.u.fp.plan.min_enroute = slice_cstr("0");
+        fp.u.fp.plan.hrs_fuel = slice_cstr("6");
+        fp.u.fp.plan.min_fuel = slice_cstr("0");
+        fp.u.fp.plan.alternate = slice_cstr("KBOS");
+        fp.u.fp.plan.remarks = slice_cstr("/V/");
+        fp.u.fp.plan.route = slice_cstr("DCT");
+        T_EQ_INT(v2c_send(x.raw[p1], &fp), 0);
+    }
+    {
+        uint8_t v[64];
+        size_t n = 0;
+        nas_linerec l;
+        T_ASSERT(nx_rec_at(&x, fac, NAS_FK_STARS_LINE, cs1, 1, v, sizeof v, &n));
+        T_ASSERT(n <= sizeof v && nas_read_linerec(slice_make((const char *)v, n), &l) == 0 && l.number == 1);
+    }
+    /* two airborne 20 nm out, a mile apart at one level, one tracked: a conflict alert */
+    {
+        double brg = 45.0 * 3.14159265358979323846 / 180.0;
+        olat = lat + 20.0 * cos(brg) / 60.0;
+        olon = lon + 20.0 * sin(brg) / (60.0 * cos(lat * 3.14159265358979323846 / 180.0));
+    }
+    /* above every approach zone (30 nm of glideslope plus 1,500 ft) */
+    nx_put(&x, p2, olat, olon, (int)elev + 14000, 90.0, 02001);
+    nx_put(&x, p3, olat, olon + 1.0 / (60.0 * cos(olat * 3.14159265358979323846 / 180.0)), (int)elev + 14000, 270.0,
+           02002);
+    nx_spin(&x, 1000);
+    raw_atc(&x, atc, V2_ATC_INIT_TRACK, v2c_session(x.raw[p2]), NULL);
+    nas_hex64(t1, v2c_session(x.raw[p2]));
+    nas_hex64(t2, v2c_session(x.raw[p3]));
+    snprintf(ca, sizeof ca, "%s/%s", strcmp(t1, t2) < 0 ? t1 : t2, strcmp(t1, t2) < 0 ? t2 : t1);
+    T_ASSERT(nx_rec_at(&x, fac, NAS_FK_STARS_CA, ca, 1, NULL, 0, NULL));
+    /* and the tracked flight has a line number too */
+    T_ASSERT(nx_rec_at(&x, fac, NAS_FK_STARS_LINE, cs2, 1, NULL, 0, NULL));
+
+    for (i = 0; i < x.nraw; i++)
+        v2c_free(x.raw[i]);
+    x.nraw = 0;
+    v2srv_stop(x.v);
+    env_stop(&x.e);
+    nas_artcc_free(&a);
+}
+
+static void test_real_data(void)
+{
+    char path[256];
+    buf b;
+    nas_navdata nav;
+    char why[160];
+    long long mt;
+    snprintf(path, sizeof path, "%s/NavData.dat", REAL_DIR);
+    if (fs_mtime(path, &mt) != 0) {
+        fprintf(stderr, "nas 6h real data: no copy in %s: skipped\n", REAL_DIR);
+        return;
+    }
+    memset(&nav, 0, sizeof nav);
+    buf_init(&b, 256u << 20);
+    if (real_read(path, &b) != 0 || nas_navdata_parse(&nav, (const uint8_t *)b.p, b.len, why, sizeof why) != 0) {
+        T_CASE("nas 6h: real facility data");
+        T_ASSERT(0); /* a copy that does not read */
+        buf_free(&b);
+        return;
+    }
+    buf_free(&b);
+    real_one("ZAB", &nav);
+    real_one("ZLA", &nav);
+    nas_navdata_free(&nav);
 }
 
 /* A track or block of aid at engine i that passes ok. */
@@ -7963,8 +8794,18 @@ void suite_nas_engine(void)
     test_shared();
     test_shared6c();
     test_stars6d();
-    test_stars6e();
     test_eram6f();
+}
+
+/* The facility automation on the server (phase 6h): STARS with two engines,
+ * with none, the server's facility files, and real facility data if there is
+ * a copy. */
+void suite_nas_server(void)
+{
+    test_nas_sync();
+    test_auto_noengine();
+    test_stars6e();
+    test_real_data();
 }
 
 /* The tower: records, one engine, then two with the leader's surface automation. */

@@ -62,6 +62,12 @@ typedef struct {
      * NULL: the built-in demo set (nas/demo.h). */
     const char *data_dir;
     const char *artccs;
+    /* No data_dir: the server's facility data, copied into this directory
+     * (made if missing; the engine keeps it in step with the server) and
+     * read from there; `artccs` NULL: every ARTCC the server has. The
+     * engine answers HTTP once the files it starts with are here. Both
+     * NULL: the built-in demo set. */
+    const char *cache_dir;
     /* The account to log in with, whatever the client signs in with (a
      * launcher that keeps it): 0, the client's. The strings stay the
      * caller's. */
@@ -73,10 +79,6 @@ typedef struct {
     /* STARS coordination timing (0: defaults: a release lasts 3 min, its
      * warning comes 1 min before the end, a recall shows 10 s) */
     int coord_ack_ms, coord_warn_ms, coord_recall_ms;
-    /* STARS automation timing (0: defaults: a coasting track goes to the
-     * coast list after 30 s and stays 5 min; a line number is free again 5
-     * min after its flight left every list) */
-    int coast_list_ms, coast_keep_ms, line_hold_ms;
     /* ERAM timing (0: defaults: a coasting track is dropped after 5 min,
      * route lines go 30 s after the last one was added, conflict alert
      * runs every 5 s) */
@@ -102,6 +104,8 @@ void nas_service(nas *e);
 /* The v2 side: run what is due at now; returns when to call again. */
 uint64_t nas_poll(nas *e, uint64_t now);
 
+/* The facility data is loaded (with cache_dir: copied from the server). */
+int nas_data_ready(const nas *e);
 /* The v2 session (NULL when no hub session is started). */
 v2c *nas_v2c(nas *e);
 /* A hub session is started and online. */

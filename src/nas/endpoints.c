@@ -68,7 +68,9 @@ static long long file_serial(const nas *e, const char *file)
     if (e->data_dir == NULL || e->ac_builtin)
         return 1;
     nas_cat(path, sizeof path, e->data_dir, "/", file, (const char *)NULL);
-    if (fs_mtime(path, &mt) != 0 || mt <= 1577836800LL)
+    if ((mt = nas_sync_time(e, file)) <= 0 && fs_mtime(path, &mt) != 0)
+        return 1;
+    if (mt <= 1577836800LL)
         return 1;
     return mt - 1577836800LL;
 }
@@ -215,6 +217,8 @@ static long long rel_mtime(const nas *e, const char *rel)
     long long mt = 0;
     if (e->data_dir == NULL)
         return 0;
+    if ((mt = nas_sync_time(e, rel)) > 0)
+        return mt; /* the server's file: when this version was first seen */
     nas_cat(path, sizeof path, e->data_dir, "/", rel, (const char *)NULL);
     return fs_mtime(path, &mt) == 0 && mt > 0 ? mt : 0;
 }
@@ -305,6 +309,8 @@ static void serve_cab(nas *e, http_req *r, slice rest)
         return;
     }
     nas_cat(rel, sizeof rel, "TowerCabImages/", artcc, "/", file, (const char *)NULL);
+    if (nas_sync_want(e, rel, r))
+        return;
     nas_cat(path, sizeof path, e->data_dir, "/", rel, (const char *)NULL);
     if (fs_mtime(path, &mt) != 0) {
         not_found(r);
@@ -358,6 +364,10 @@ static void serve_video_map(nas *e, http_req *r, slice rest)
     }
     buf_init(&b, 256u << 20);
     nas_cat(rel, sizeof rel, "VideoMaps/", artcc, "/", map, ".geojson", (const char *)NULL);
+    if (nas_sync_want(e, rel, r)) {
+        buf_free(&b);
+        return;
+    }
     if ((e->data_dir ? data_file(e, rel, &b) : nas_demo_video_map(map, &b)) != 0) {
         buf_free(&b);
         not_found(r);
@@ -386,8 +396,10 @@ static void serve_aliases(nas *e, http_req *r, slice rest)
         http_respond(r, 200, "text/plain; charset=utf-8", NULL, t, strlen(t));
         return;
     }
-    buf_init(&b, 64u << 20);
     nas_cat(rel, sizeof rel, "Aliases/", name, ".txt", (const char *)NULL);
+    if (nas_sync_want(e, rel, r))
+        return;
+    buf_init(&b, 64u << 20);
     if (data_file(e, rel, &b) != 0)
         not_found(r);
     else
@@ -683,6 +695,8 @@ void nas_http_handler(void *ctx, http_req *r)
     nas *e = ctx;
     slice p = http_path(r), m = http_method(r);
     int get = slice_eq_cstr(m, "GET") || slice_eq_cstr(m, "HEAD"), post = slice_eq_cstr(m, "POST");
+    if (nas_sync_hold(e, r))
+        return; /* answered once the facility data is here */
     e->st.http_requests++;
     if (get && (slice_eq_cstr(p, "/") || slice_eq_cstr(p, "/configuration")))
         configuration(e, r);
