@@ -1348,7 +1348,8 @@ owner changes nothing.
 target with a track enters its view (right after the target's `HANDLE_BIND`), and `TRACK` without it
 after every change while the target is in view, alongside the message that made the change. A
 client keeps the highest `revision` it has. A track with nothing in it (no owner, no data, no
-point-outs) is deleted; receivers learn that as a `TRACK` with every field empty.
+point-outs) is deleted; receivers learn that as a `TRACK` with every field empty, and forget its
+revision with it: the next track for that target starts again from revision 1.
 
 **When people leave.** When the owner leaves for good (a logoff, a kill, or the end of its resume
 window), its tracks become untracked; handoffs offered to it and point-outs from or to it end. When

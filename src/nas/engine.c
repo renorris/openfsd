@@ -619,6 +619,11 @@ static void on_track(nas *e, const v2_track *k)
     t->npo = k->npo <= V2_MAX_POINTOUTS ? k->npo : (uint8_t)V2_MAX_POINTOUTS;
     memcpy(t->po, k->po, sizeof t->po);
     x->have_track = 1;
+    /* An empty track is deleted: the next one for the target starts its
+     * revisions again. */
+    if (t->owner == 0 && t->handoff_to == 0 && t->temp_alt == 0 && t->final_alt == 0 && t->beacon == V2_CODE_NONE &&
+        !t->voice[0] && !t->scratchpad[0] && !t->scratchpad2[0] && !t->global_data[0] && t->npo == 0)
+        t->revision = 0;
     /* The assigned code belongs to the flight plan the client shows. */
     if (x->fp != NULL && old_code != t->beacon)
         push_plan_change(e, a, NULL);
