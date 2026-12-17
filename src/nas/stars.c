@@ -66,11 +66,14 @@ uint32_t nas_atc_freq(const v2c_aircraft *a)
     return x->freq_khz[0] * 1000u;
 }
 
-/* The facility position a session works, and its callsign. hint: the
- * callsign when the session is out of view (a track's owner label). */
-const nas_pos *nas_pos_of(nas *e, uint64_t s, const char *hint, const char **label)
+/* The facility position a session works (for target: the one target is
+ * owned on), and its callsign. hint: the callsign when the session is out
+ * of view (a track's owner label). A session with a position record is
+ * known by it wherever it is; NULL when that position is another ARTCC's. */
+const nas_pos *nas_pos_of_t(nas *e, uint64_t s, uint64_t target, const char *hint, const char **label)
 {
     const nas_artcc *a = art(e);
+    const nas_posrec *r;
     v2c_aircraft *c;
     const char *cs = hint;
     uint32_t f = 0;
@@ -81,7 +84,14 @@ const nas_pos *nas_pos_of(nas *e, uint64_t s, const char *hint, const char **lab
     if (s == me(e)) {
         if (label)
             *label = e->callsign;
-        return e->pos;
+        return target ? nas_own_pos_for(e, target) : e->pos;
+    }
+    if ((r = nas_pr_of(e, s)) != NULL) {
+        const nas_pr_pos *pp = nas_posrec_owner_pos(r, target);
+        const nas_pos *p = pp ? nas_artcc_position(a, pp->position) : NULL;
+        if (label)
+            *label = r->callsign;
+        return p != NULL && strcmp(a->fac[p->fac].id, pp->facility) == 0 ? p : NULL;
     }
     c = e->c ? v2c_find_session(e->c, s) : NULL;
     if (c != NULL && c->kind != V2_ROLE_PILOT) {
@@ -95,6 +105,11 @@ const nas_pos *nas_pos_of(nas *e, uint64_t s, const char *hint, const char **lab
     if (label)
         *label = cs;
     return nas_artcc_by_callsign(a, cs, f);
+}
+
+const nas_pos *nas_pos_of(nas *e, uint64_t s, const char *hint, const char **label)
+{
+    return nas_pos_of_t(e, s, 0, hint, label);
 }
 
 static int tcp_of_pos(const nas_artcc *a, const nas_pos *p)
@@ -115,16 +130,30 @@ static void tcp_rec(const nas_artcc *a, int i, nas_stars_tcp *t)
 /* The display's own TCP (-1: the position has none). */
 static int own_tcp(nas *e) { return tcp_of_pos(art(e), e->pos); }
 
-void nas_owner_of(nas *e, uint64_t s, const char *hint, nas_owner_buf *b)
+void nas_owner_of(nas *e, uint64_t s, const char *hint, nas_owner_buf *b) { nas_owner_of_t(e, s, 0, hint, b); }
+
+void nas_owner_of_t(nas *e, uint64_t s, uint64_t target, const char *hint, nas_owner_buf *b)
 {
     const nas_artcc *a = art(e);
     const char *label;
-    const nas_pos *p = nas_pos_of(e, s, hint, &label);
+    const nas_pos *p = nas_pos_of_t(e, s, target, hint, &label);
     int ti = tcp_of_pos(a, p);
+    const nas_pr_pos *pp = p == NULL && s != me(e) ? nas_pr_owner_pos(e, s, target) : NULL;
     memset(&b->o, 0, sizeof b->o);
     copy_str(b->cs, sizeof b->cs, label[0] ? label : (hint && hint[0] ? hint : "UNKNOWN"));
     b->o.callsign = b->cs;
     b->o.type = NAS_OWNER_OTHER;
+    if (pp != NULL && pp->sector[0]) {
+        /* a position of another ARTCC, as its controller's record says */
+        copy_str(b->fac, sizeof b->fac, pp->radar_facility[0] ? pp->radar_facility : pp->facility);
+        copy_str(b->sec, sizeof b->sec, pp->sector);
+        b->o.facility = b->fac;
+        b->o.sector = b->sec;
+        b->o.type = pp->has_subset ? NAS_OWNER_STARS : NAS_OWNER_ERAM;
+        b->o.has_subset = pp->has_subset;
+        b->o.subset = pp->subset;
+        return;
+    }
     if (ti >= 0) {
         b->o.type = NAS_OWNER_STARS;
         b->o.facility = a->fac[a->tcp[ti].fac].id;
@@ -169,19 +198,26 @@ typedef struct {
     consol *k;
 } staff_ctx;
 
+static void staff(consol *k, const nas_artcc *a, int ti, uint64_t session)
+{
+    if (ti < 0 || a->tcp[ti].fac != k->sf)
+        return;
+    /* several on one TCP: the lowest session (every engine picks the same) */
+    if (!k->open[ti] || session < k->sess[ti]) {
+        k->open[ti] = 1;
+        k->sess[ti] = session;
+    }
+}
+
+/* Controllers in view with no position record, by callsign. */
 static void staff_one(void *ctx, v2c_aircraft *c)
 {
     staff_ctx *s = ctx;
     const nas_artcc *a = art(s->e);
     uint32_t f = nas_atc_freq(c);
-    int ti;
-    if (f == 0)
+    if (f == 0 || nas_pr_of(s->e, c->session) != NULL)
         return;
-    ti = tcp_of_pos(a, nas_artcc_by_callsign(a, c->label, f));
-    if (ti < 0 || a->tcp[ti].fac != s->k->sf || s->k->open[ti])
-        return;
-    s->k->open[ti] = 1;
-    s->k->sess[ti] = c->session;
+    staff(s->k, a, tcp_of_pos(a, nas_artcc_by_callsign(a, c->label, f)), c->session);
 }
 
 static int consol_build(nas *e, int sf, consol *k)
@@ -200,9 +236,28 @@ static int consol_build(nas *e, int sf, consol *k)
     if (k->open == NULL || k->owner == NULL || k->sess == NULL)
         return -1;
     ti = own_tcp(e);
-    if (ti >= 0 && a->tcp[ti].fac == sf && e->state == NAS_S_ONLINE) {
-        k->open[ti] = 1;
-        k->sess[ti] = me(e);
+    if (e->state == NAS_S_ONLINE) {
+        size_t i;
+        staff(k, a, ti, me(e));
+        for (i = 0; i < NAS_SEC_MAX; i++)
+            if (e->sec[i].pos != NULL && e->sec[i].active && e->active)
+                staff(k, a, tcp_of_pos(a, e->sec[i].pos), me(e));
+    }
+    {
+        /* everyone's positions, primary and active secondary, from their records */
+        size_t i;
+        uint8_t j;
+        for (i = 0; i < e->ps.n; i++) {
+            const nas_pr_ent *x = &e->ps.e[i];
+            if (x->session == me(e) || !x->r.active || nas_posrec_stale(&x->r, nas_net_ms(e)))
+                continue;
+            for (j = 0; j < x->r.npos; j++) {
+                const nas_pr_pos *pp = &x->r.pos[j];
+                const nas_pos *p = (pp->primary || pp->active) ? nas_artcc_position(a, pp->position) : NULL;
+                if (p != NULL && strcmp(a->fac[p->fac].id, pp->facility) == 0)
+                    staff(k, a, tcp_of_pos(a, p), x->session);
+            }
+        }
     }
     sc.e = e;
     sc.k = k;
@@ -512,7 +567,7 @@ static int fill(nas *e, v2c_aircraft *a, trk_buf *s)
         t->sp1_cleared = 0;
     t->sp2 = x->trk.scratchpad2[0] ? x->trk.scratchpad2 : NULL;
     if (x->trk.owner != 0) {
-        nas_owner_of(e, x->trk.owner, x->trk.owner_label, &s->owner);
+        nas_owner_of_t(e, x->trk.owner, a->session, x->trk.owner_label, &s->owner);
         t->owner = &s->owner.o;
     }
     if (x->trk.handoff_to != 0) {
@@ -879,6 +934,7 @@ const nas_view_hooks nas_stars_view = {v_bind, v_unbind, v_state, v_track, v_pla
 #define E_ILL_TRK "ILL TRK"
 #define E_ILL_POS "ILL POS"
 #define E_ILL_FNCT "ILL FNCT"
+#define E_NOT_ACTIVE "NOT ACTIVE"
 
 typedef struct {
     nas *e;
@@ -887,8 +943,24 @@ typedef struct {
     v2c_aircraft *a;      /* the target, NULL none */
     nas_ac *x;
     uint64_t me;
+    nas_secondary *sec;   /* the display's position, when a secondary one */
     const char *log;      /* why, for the client's log */
 } cmd_ctx;
+
+/* Is s us, or someone on the position the target's track is ours on? */
+static int mine(const cmd_ctx *k, uint64_t s) { return nas_mine(k->e, s, k->a ? k->a->session : 0); }
+
+/* A track a controller on our position owns: ours first (they may act
+ * too; the track is the position's). 0, or -1. */
+static int take_from_coworker(cmd_ctx *k)
+{
+    if (!k->x->have_track || k->x->trk.owner == k->me || !mine(k, k->x->trk.owner))
+        return 0;
+    if (nas_send_atc_data(k->e, V2_ATC_INIT_TRACK, k->a->session, NULL) != 0)
+        return -1;
+    nas_sec_took(k->e, k->sec, k->a->session);
+    return 0;
+}
 
 static v2c_aircraft *pilot_named(nas *e, const char *cs)
 {
@@ -955,22 +1027,22 @@ static const char *handoff_to(cmd_ctx *k, uint64_t to)
         k->log = "Nobody works that position.";
         return E_ILL_POS;
     }
-    if (to == k->me) {
+    if (to == k->me || nas_mine(k->e, to, 0)) {
         k->log = "That position is this one.";
         return E_ILL_POS;
     }
-    if (!k->x->have_track || k->x->trk.owner != k->me) {
+    if (!k->x->have_track || !mine(k, k->x->trk.owner)) {
         k->log = "The track is not ours.";
         return E_ILL_TRK;
     }
-    if (nas_send_handoff(k->e, V2_HANDOFF_REQUEST, to, k->a->session) != 0)
+    if (take_from_coworker(k) != 0 || nas_send_handoff(k->e, V2_HANDOFF_REQUEST, to, k->a->session) != 0)
         return E_ILL_FNCT;
     return NULL;
 }
 
 static const char *point_out(cmd_ctx *k, uint64_t to)
 {
-    if (to == 0 || to == k->me) {
+    if (to == 0 || to == k->me || nas_mine(k->e, to, 0)) {
         k->log = to ? "That position is this one." : "Nobody works that position.";
         return E_ILL_POS;
     }
@@ -999,17 +1071,20 @@ static const char *to_position(cmd_ctx *k, int *matched)
     return k->en.pointout ? point_out(k, to) : handoff_to(k, to);
 }
 
-static int track_ours(const cmd_ctx *k) { return k->x->have_track && k->x->trk.owner == k->me; }
+static int track_ours(const cmd_ctx *k) { return k->x->have_track && mine(k, k->x->trk.owner); }
 
 static const char *initiate(cmd_ctx *k)
 {
-    if (k->x->have_track && k->x->trk.owner == k->me)
+    if (track_ours(k))
         return NULL;
     if (k->x->have_track && k->x->trk.owner != 0) {
         k->log = "Another position owns the track.";
         return E_ILL_TRK;
     }
-    return nas_send_atc_data(k->e, V2_ATC_INIT_TRACK, k->a->session, NULL) == 0 ? NULL : E_ILL_FNCT;
+    if (nas_send_atc_data(k->e, V2_ATC_INIT_TRACK, k->a->session, NULL) != 0)
+        return E_ILL_FNCT;
+    nas_sec_took(k->e, k->sec, k->a->session);
+    return NULL;
 }
 
 static const char *terminate(cmd_ctx *k)
@@ -1018,6 +1093,8 @@ static const char *terminate(cmd_ctx *k)
         k->log = "The track is not ours.";
         return E_ILL_TRK;
     }
+    if (take_from_coworker(k) != 0)
+        return E_ILL_FNCT;
     return nas_send_atc_data(k->e, V2_ATC_DROP_TRACK, k->a->session, NULL) == 0 ? NULL : E_ILL_FNCT;
 }
 
@@ -1025,9 +1102,13 @@ static const char *terminate(cmd_ctx *k)
 static const char *handoff_answer(cmd_ctx *k)
 {
     const nas_track *t = &k->x->trk;
-    if (k->x->have_track && t->handoff_to == k->me && t->owner != 0)
-        return nas_send_handoff(k->e, V2_HANDOFF_ACCEPT, t->owner, k->a->session) == 0 ? NULL : E_ILL_FNCT;
-    if (k->x->have_track && t->owner == k->me && t->handoff_to != 0)
+    if (k->x->have_track && mine(k, t->handoff_to) && t->owner != 0) {
+        if (nas_send_handoff(k->e, V2_HANDOFF_ACCEPT, t->owner, k->a->session) != 0)
+            return E_ILL_FNCT;
+        nas_sec_took(k->e, k->sec, k->a->session);
+        return NULL;
+    }
+    if (k->x->have_track && mine(k, t->owner) && t->handoff_to != 0)
         return nas_send_handoff(k->e, V2_HANDOFF_CANCEL, t->handoff_to, k->a->session) == 0 ? NULL : E_ILL_FNCT;
     k->log = "No handoff on this track.";
     return E_ILL_TRK;
@@ -1039,7 +1120,7 @@ static const v2_track_po *po_to_me(cmd_ctx *k, uint8_t status)
     if (!k->x->have_track)
         return NULL;
     for (i = k->x->trk.npo; i-- > 0;)
-        if (k->x->trk.po[i].to == k->me && k->x->trk.po[i].status == status)
+        if (mine(k, k->x->trk.po[i].to) && k->x->trk.po[i].status == status)
             return &k->x->trk.po[i];
     return NULL;
 }
@@ -1050,7 +1131,7 @@ static const v2_track_po *po_from_me(cmd_ctx *k)
     if (!k->x->have_track)
         return NULL;
     for (i = k->x->trk.npo; i-- > 0;)
-        if (k->x->trk.po[i].from == k->me && k->x->trk.po[i].status != V2_PO_ACCEPTED)
+        if (mine(k, k->x->trk.po[i].from) && k->x->trk.po[i].status != V2_PO_ACCEPTED)
             return &k->x->trk.po[i];
     return NULL;
 }
@@ -1060,7 +1141,7 @@ static const char *click(cmd_ctx *k)
 {
     const v2_track_po *po;
     const nas_track *t = &k->x->trk;
-    if (k->x->have_track && (t->handoff_to == k->me || (t->owner == k->me && t->handoff_to != 0)))
+    if (k->x->have_track && (mine(k, t->handoff_to) || (mine(k, t->owner) && t->handoff_to != 0)))
         return handoff_answer(k);
     if ((po = po_from_me(k)) != NULL)
         return nas_send_atc_data_to(k->e, V2_ATC_POINTOUT_RECALL, po->to, k->a->session, NULL) == 0 ? NULL
@@ -1176,6 +1257,10 @@ static const char *flight_data(cmd_ctx *k)
         }
         if (!ok || nas_code_from_decimal(v, &oct) != 0)
             return E_FORMAT;
+        if (!e->active || strcmp(e->role, "Observer") == 0) {
+            k->log = "The position is not active.";
+            return E_NOT_ACTIVE;
+        }
         return nas_send_atc_data(e, V2_ATC_BEACON, k->a->session, k->en.acid) == 0 ? NULL : E_ILL_FNCT;
     }
     if (k->x->fp == NULL || v2_msg_decode(slice_make((const char *)k->x->fp, k->x->fp_len), &m) != V2_MSG_OK)
@@ -1276,12 +1361,18 @@ void nas_stars_command(nas *e, nas_conn *c, slice inv, const char *method, mp_re
         nas_fail(c, inv, method, "Malformed command.");
         return;
     }
+    k.e = e;
+    k.cmd = &cmd;
+    k.me = me(e);
+    k.sec = nas_sec_by_sector(e, cmd.facility, cmd.has_subset, cmd.subset, cmd.sector);
     if (e->owner != c || e->state != NAS_S_ONLINE) {
         err = "NOT CONNECTED";
+    } else if (cmd.type != NAS_SC_FLIGHT_DATA &&
+               (!e->active || strcmp(e->role, "Observer") == 0 || (k.sec != NULL && !k.sec->active))) {
+        /* control functions need an active session (and display) */
+        err = E_NOT_ACTIVE;
+        k.log = "The position is not active.";
     } else {
-        k.e = e;
-        k.cmd = &cmd;
-        k.me = me(e);
         err = run(&k);
     }
     if (err != NULL)

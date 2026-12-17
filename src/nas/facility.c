@@ -160,7 +160,7 @@ static void *grow(void *p, size_t *cap, size_t n, size_t sz)
 }
 
 typedef struct {
-    size_t fac, pos, tcp, area, bank, vis, vmap, fixr, bay, xbay, ids, aptc, asr, hoid;
+    size_t fac, pos, tcp, area, bank, vis, vmap, fixr, bay, xbay, ids, aptc, asr, hoid, nbrs;
 } caps;
 
 /* A string array member appended to a->ids: its first index and count. */
@@ -437,6 +437,26 @@ static void read_eram(rd *r, caps *c, int ec, int fac)
         }
         a->aptc = p;
         a->aptc[a->naptc++] = x;
+    }
+    e = arr_of(r, ec, "neighboringStarsConfigurations", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_nbr_stars x;
+        char ch[8];
+        void *p;
+        memset(&x, 0, sizeof x);
+        get_str(r, e, "facilityId", x.facility, sizeof x.facility, "bad neighbouring STARS facility");
+        get_str(r, e, "starsId", x.stars_id, sizeof x.stars_id, "bad neighbouring STARS id");
+        get_str(r, e, "singleCharacterStarsId", ch, sizeof ch, "bad neighbouring STARS id");
+        if (r->bad || x.facility[0] == '\0')
+            continue;
+        x.single = ch[0] != '\0' && ch[1] == '\0' ? ch[0] : 0;
+        p = grow(a->nbrs, &c->nbrs, a->nnbrs, sizeof *a->nbrs);
+        if (p == NULL) {
+            fail(r, "too many neighbouring STARS facilities", NULL);
+            return;
+        }
+        a->nbrs = p;
+        a->nbrs[a->nnbrs++] = x;
     }
     e = arr_of(r, ec, "asrSites", &n);
     for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
@@ -725,6 +745,7 @@ void nas_artcc_free(nas_artcc *a)
     free(a->aptc);
     free(a->asr);
     free(a->hoid);
+    free(a->nbrs);
     memset(a, 0, sizeof *a);
 }
 

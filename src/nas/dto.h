@@ -106,6 +106,8 @@ typedef struct {
     const char *radio_name;
     const char *real_name;
     const char *handoff;          /* primary handoff string, NULL: none */
+    const char (*valid)[24];      /* every string that hands off to it (NULL: just handoff) */
+    size_t nvalid;
     const char *position_id;
 } nas_open_pos;
 
@@ -135,12 +137,15 @@ typedef struct {
 
 void nas_equip_parse(const char *s, nas_equip *out);
 
+struct nas_sector_spec;
+
 typedef struct {
     const char *aircraft_id;
     const char *cid;               /* computer id, 3 characters */
     const char *status;            /* Proposed, Tentative, Active */
     int has_beacon;
     uint16_t beacon;               /* octal value */
+    const struct nas_sector_spec *assigned_by; /* who assigned the code (NULL: nil) */
     const char *equipment;
     int speed;
     const char *altitude;

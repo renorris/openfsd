@@ -72,6 +72,13 @@ typedef struct {
     int range_nm, ceiling_ft;
 } nas_asr;
 
+/* How the ERAM adaptation names a STARS facility (handoffs, field E). */
+typedef struct {
+    char facility[NAS_ID_MAX + 1];
+    char stars_id[8];
+    char single;            /* 0 none */
+} nas_nbr_stars;
+
 /* A STARS facility's handoff number for another facility. */
 typedef struct {
     int fac;                /* the STARS facility it belongs to */
@@ -186,6 +193,8 @@ typedef struct {
     size_t nasr;
     nas_handoff_id *hoid;   /* STARS handoff ids */
     size_t nhoid;
+    nas_nbr_stars *nbrs;    /* ERAM: neighbouring STARS configurations */
+    size_t nnbrs;
 } nas_artcc;
 
 /* Read a document (copied). 0, or -1 with a reason in err. */

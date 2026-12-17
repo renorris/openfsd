@@ -3,6 +3,8 @@
 
 #include "nas/dto.h"
 
+#include "nas/eram.h"
+
 #include <string.h>
 
 /* ---- topics ---------------------------------------------------------------- */
@@ -227,7 +229,12 @@ void nas_put_open_position(buf *b, const nas_open_pos *p)
     mp_str(b, p->real_name ? p->real_name : "");
     str_or_nil(b, p->handoff);
     /* the valid handoff strings: never nil */
-    if (p->handoff) {
+    if (p->valid != NULL) {
+        size_t i;
+        mp_array(b, (uint32_t)p->nvalid);
+        for (i = 0; i < p->nvalid; i++)
+            mp_str(b, p->valid[i]);
+    } else if (p->handoff) {
         mp_array(b, 1);
         mp_str(b, p->handoff);
     } else {
@@ -419,7 +426,17 @@ void nas_put_flight_plan(buf *b, const nas_fp *f)
         mp_int(b, nas_code_decimal(f->beacon));
     else
         mp_nil(b);
-    mp_nil(b); /* assigned by: not known across the network */
+    if (f->assigned_by != NULL) {
+        mp_array(b, 3);
+        mp_str(b, f->assigned_by->facility ? f->assigned_by->facility : "");
+        if (f->assigned_by->has_subset)
+            mp_int(b, f->assigned_by->subset);
+        else
+            mp_nil(b);
+        mp_str(b, f->assigned_by->sector ? f->assigned_by->sector : "");
+    } else {
+        mp_nil(b);
+    }
     mp_str(b, f->equipment ? f->equipment : "");
     mp_str(b, q.type);
     mp_str(b, q.wake);

@@ -33,6 +33,8 @@ void nas_demo_artcc(buf *b)
                 "\"eramConfiguration\":{\"nasId\":\"S\",\"sectors\":[],\"internalAirports\":[\"EIDW\"],"
                 "\"beaconCodeBanks\":[{\"id\":\"eisn-bcb1\",\"category\":\"Internal\",\"priority\":\"Primary\","
                 "\"subset\":1,\"start\":2201,\"end\":2277}],"
+                "\"neighboringStarsConfigurations\":[{\"id\":\"eisn-ns1\",\"facilityId\":\"DUB\",\"starsId\":\"DUB\","
+                "\"singleCharacterStarsId\":\"D\",\"fieldELetter\":null,\"fieldEFormat\":\"OneLetterAndSubset\"}],"
                 "\"referenceFixes\":[\"DUB\"],\"coordinationFixes\":[\"SUROX\"],\"conflictAlertFloor\":3000,"
                 "\"airportSingleChars\":[{\"id\":\"eisn-asc1\",\"airportId\":\"EIDW\",\"airportChar\":\"D\"}],"
                 "\"asrSites\":[{\"id\":\"eisn-asr1\",\"asrId\":\"DUB\",\"location\":{\"lat\":53.4213,"

@@ -69,6 +69,7 @@ static void tell(nas *e, const nas_frec *r, int del)
     nas_tower_frec(e, r, del);
     nas_strips_frec(e, r, del);
     nas_tdls_frec(e, r, del);
+    nas_pos_frec(e, r, del);
 }
 
 static nas_frec *add(nas *e, const char *fac, uint8_t kind, const char *key)
@@ -236,8 +237,21 @@ static int shared_category(const char *cat)
     return strncmp(cat, "Asdex", 5) == 0 || strncmp(cat, "SaabSaid", 8) == 0 || strcmp(cat, "FlightStrips") == 0;
 }
 
+/* The ARTCC a facility id belongs to among those this engine has the data
+ * of; an id none knows is taken as an ARTCC of its own. */
+static const char *artcc_of(nas *e, const char *id)
+{
+    size_t k;
+    for (k = 0; k < e->nartcc; k++)
+        if (nas_artcc_facility(&e->artcc[k], id) >= 0)
+            return e->artcc[k].id;
+    return id;
+}
+
 /* The ARTCC, the position's facility, the facilities of the client's
- * tower and strip topics (and the bays a strip facility shows of others). */
+ * tower and strip topics (and the bays a strip facility shows of others),
+ * and the neighbouring facilities that are not the ARTCC's own (other
+ * ARTCCs: their controllers' positions). */
 static void wanted(nas *e, fset *s)
 {
     const nas_artcc *a = e->artcc_i >= 0 ? &e->artcc[e->artcc_i] : NULL;
@@ -259,6 +273,16 @@ static void wanted(nas *e, fset *s)
                 if (a->xbay[j].fac == fi)
                     fset_add(s, a->xbay[j].facility);
         }
+    }
+    /* last (a facility the displays need comes first): the ARTCCs of the
+     * neighbours of the ARTCC and of the session's facilities, whose
+     * controllers' records are kept there */
+    for (i = 0; i < a->nfac; i++) {
+        int mine = i == 0 || i == (size_t)e->fac_i;
+        for (j = 0; !mine && j < NAS_SEC_MAX; j++)
+            mine = e->sec[j].pos != NULL && e->sec[j].pos->fac == (int)i;
+        for (j = 0; mine && j < a->fac[i].nnbr; j++)
+            fset_add(s, artcc_of(e, a->ids[a->fac[i].nbr0 + j]));
     }
 }
 

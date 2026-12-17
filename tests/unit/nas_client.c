@@ -97,11 +97,35 @@ static void ws_send(nc *c, int op, const void *p, size_t n)
     buf_free(&f);
 }
 
+/* Room for one more call: when full, the calls already taken go, then
+ * the oldest. (Pointers nc_wait returned before stay valid until then.) */
+static void make_room(nc *c)
+{
+    size_t i, k = 0;
+    if (c->ncalls < NC_MAX_CALLS)
+        return;
+    for (i = 0; i < c->ncalls; i++) {
+        if (c->calls[i].taken) {
+            buf_free(&c->calls[i].args);
+            continue;
+        }
+        c->calls[k++] = c->calls[i];
+    }
+    if (k == NC_MAX_CALLS) {
+        buf_free(&c->calls[0].args);
+        memmove(&c->calls[0], &c->calls[1], (NC_MAX_CALLS - 1u) * sizeof c->calls[0]);
+        k--;
+    }
+    c->ncalls = k;
+}
+
 static void on_sr(nc *c, slice pl)
 {
     sr_msg m;
     if (sr_parse(pl, &m) != 0)
         return;
+    if (m.type == SR_INVOCATION)
+        make_room(c);
     if (m.type == SR_INVOCATION && c->ncalls < NC_MAX_CALLS) {
         nc_call *k = &c->calls[c->ncalls++];
         size_t tn = m.target.n < sizeof k->target - 1 ? m.target.n : sizeof k->target - 1;
@@ -214,6 +238,12 @@ static void read_some(nc *c)
         break;
     }
     parse_in(c);
+}
+
+void nc_read(nc *c)
+{
+    if (c->s != SOCK_INVALID && !c->closed)
+        read_some(c);
 }
 
 void nc_spin(nc *c, int ms)

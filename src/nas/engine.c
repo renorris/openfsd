@@ -305,340 +305,13 @@ v2c_aircraft *nas_find_id(nas *e, const char *id)
     return f.found;
 }
 
-static const char *kind_role(uint8_t kind, uint8_t rating, const char *cs)
-{
-    size_t n = strlen(cs);
-    if (kind == V2_ROLE_OBSERVER || rating <= 1 || (n > 4 && strcmp(cs + n - 4, "_OBS") == 0))
-        return "Observer";
-    return "Controller";
-}
-
-static const char *pos_type(const nas_artcc *a, const nas_pos *p)
-{
-    if (p == NULL)
-        return "Other";
-    switch (a->fac[p->fac].type) {
-    case NAS_FAC_ARTCC: return "Artcc";
-    case NAS_FAC_ATCT: return "Atct";
-    default: return "Tracon";
-    }
-}
-
-/* The open position of a facility position (shared by our own and others'). */
-typedef struct {
-    nas_open_pos o;
-    char handoff[24];
-} open_scratch;
-
-static void fill_position(const nas_artcc *a, const nas_pos *p, open_scratch *s)
-{
-    nas_open_pos *o = &s->o;
-    if (p == NULL)
-        return;
-    o->facility_id = a->fac[p->fac].id;
-    o->facility_name = a->fac[p->fac].name;
-    o->type = pos_type(a, p);
-    o->name = p->name;
-    o->radio_name = p->radio_name[0] ? p->radio_name : NULL;
-    o->position_id = p->id;
-    if (p->has_stars) {
-        const nas_tcp *t = nas_artcc_tcp(a, p->tcp);
-        int sf = nas_artcc_stars_facility(a, p->fac);
-        o->radar_facility_id = sf >= 0 ? a->fac[sf].id : NULL;
-        if (t != NULL) {
-            o->has_subset = 1;
-            o->subset = t->subset;
-            o->sector_id = t->sector;
-            nas_tcp_text(t, s->handoff);
-            o->handoff = s->handoff;
-        }
-    } else if (p->has_eram) {
-        o->radar_facility_id = a->fac[0].id;
-        o->sector_id = p->eram_sector;
-        nas_cat(s->handoff, sizeof s->handoff, a->nas_id, p->eram_sector, (const char *)NULL);
-        o->handoff = s->handoff;
-    }
-}
-
-static void put_own_position(nas *e, buf *b)
-{
-    open_scratch s;
-    uint32_t f = e->pos ? e->pos->freq_hz : 0u;
-    memset(&s, 0, sizeof s);
-    s.o.id = e->session_id;
-    s.o.callsign = e->callsign;
-    s.o.freq_hz = f;
-    s.o.active = e->active;
-    s.o.primary = 1;
-    s.o.role = e->role;
-    s.o.real_name = e->real_name;
-    fill_position(cur_artcc(e), e->pos, &s);
-    nas_put_open_position(b, &s.o);
-}
-
-static void put_other_position(nas *e, v2c_aircraft *a, buf *b)
-{
-    nas_ac *x = ac_of(a);
-    const nas_artcc *ar = cur_artcc(e);
-    uint32_t f = x->have_atc && x->nfreq > 0 && x->freq_khz[0] != 199998u ? x->freq_khz[0] * 1000u : 0u;
-    const nas_pos *p = ar ? nas_artcc_by_callsign(ar, a->label, f) : NULL;
-    open_scratch s;
-    memset(&s, 0, sizeof s);
-    s.o.id = x->id;
-    s.o.callsign = x->name;
-    s.o.freq_hz = f;
-    s.o.active = x->have_atc && x->facility > 0 && f != 0;
-    s.o.primary = 1;
-    s.o.role = kind_role(a->kind, a->rating, a->label);
-    s.o.real_name = a->real_name;
-    s.o.name = x->name;
-    fill_position(ar, p, &s);
-    nas_put_open_position(b, &s.o);
-}
-
-typedef struct {
-    nas *e;
-    buf *b;
-    uint32_t n;
-    int count;
-} walk_ctx;
-
-static void count_atc(void *ctx, v2c_aircraft *a)
-{
-    walk_ctx *w = ctx;
-    if (a->kind != V2_ROLE_PILOT && ac_of(a) != NULL)
-        w->n++;
-}
-
-static void put_atc(void *ctx, v2c_aircraft *a)
-{
-    walk_ctx *w = ctx;
-    if (a->kind != V2_ROLE_PILOT && ac_of(a) != NULL)
-        put_other_position(w->e, a, w->b);
-}
-
-void nas_push_open_positions(nas *e, nas_conn *c, const nas_topic *t)
-{
-    walk_ctx w;
-    buf *b;
-    if (!can_call(c) || e->state != NAS_S_ONLINE || c != e->owner)
-        return;
-    memset(&w, 0, sizeof w);
-    w.e = e;
-    v2c_each(e->c, count_atc, &w);
-    b = nas_call(c, "ReceiveOpenPositions", 2);
-    nas_topic_put(b, t);
-    mp_array(b, w.n + 1u);
-    put_own_position(e, b);
-    w.b = b;
-    v2c_each(e->c, put_atc, &w);
-    nas_call_send(c);
-}
-
-/* One change to every subscription of a category: an upsert (a: someone
- * in view; NULL with own: our own) or a delete (id). */
-static void push_open_change(nas *e, v2c_aircraft *a, int own, const char *deleted)
-{
-    nas_conn *c = e->owner;
-    size_t i;
-    if (!can_call(c) || e->state != NAS_S_ONLINE)
-        return;
-    for (i = 0; i < c->nsubs; i++) {
-        buf *b;
-        if (strcmp(c->subs[i].category, "OpenPositions") != 0)
-            continue;
-        b = nas_call(c, deleted ? "DeleteOpenPositions" : "ReceiveOpenPositions", 2);
-        nas_topic_put(b, &c->subs[i]);
-        mp_array(b, 1);
-        if (deleted)
-            mp_str(b, deleted);
-        else if (own)
-            put_own_position(e, b);
-        else
-            put_other_position(e, a, b);
-        nas_call_send(c);
-    }
-}
-
 /* ---- flight plans ---------------------------------------------------------------------- */
-
-static const char *plan_status(const v2c_aircraft *a)
-{
-    return a->have_state && !(a->m.flags & V2_MF_ON_GROUND) ? "Active" : "Proposed";
-}
-
-static void put_plan(nas *e, v2c_aircraft *a, buf *b)
-{
-    nas_ac *x = ac_of(a);
-    v2_msg m;
-    nas_fp f;
-    char alt[17], dep[9], dest[9], alt_apt[9], equip[65], pid[16];
-    const v2_plan *p;
-    memset(&f, 0, sizeof f);
-    if (v2_msg_decode(slice_make((const char *)x->fp, x->fp_len), &m) != V2_MSG_OK)
-        return;
-    p = &m.u.fp.plan;
-    copy_slice(alt, sizeof alt, p->alt);
-    copy_slice(dep, sizeof dep, p->dep);
-    copy_slice(dest, sizeof dest, p->dest);
-    copy_slice(alt_apt, sizeof alt_apt, p->alternate);
-    copy_slice(equip, sizeof equip, p->aircraft);
-    (void)nas_dec(pid, sizeof pid, (long long)a->cid, 0);
-    f.aircraft_id = x->name;
-    f.cid = x->ecid;
-    f.status = plan_status(a);
-    if (x->have_track && x->trk.beacon <= 07777u) {
-        f.has_beacon = 1;
-        f.beacon = x->trk.beacon;
-    }
-    f.equipment = equip;
-    f.speed = nas_int_of(p->tas);
-    f.altitude = alt;
-    f.dep = dep;
-    f.dest = dest;
-    f.alternate = alt_apt;
-    f.route = p->route;
-    f.remarks = p->remarks;
-    f.etd = nas_int_of(p->dep_time);
-    f.atd = nas_int_of(p->act_dep_time);
-    f.hrs = nas_int_of(p->hrs_enroute);
-    f.mins = nas_int_of(p->min_enroute);
-    f.fuel_hrs = nas_int_of(p->hrs_fuel);
-    f.fuel_mins = nas_int_of(p->min_fuel);
-    f.pilot_name = a->real_name[0] ? a->real_name : NULL;
-    f.pilot_id = a->cid ? pid : NULL;
-    f.received_s = x->fp_at;
-    nas_tdls_plan(e, a->session, &f);
-    nas_put_flight_plan(b, &f);
-    copy_str(x->status, sizeof x->status, f.status);
-}
-
-static void count_plans(void *ctx, v2c_aircraft *a)
-{
-    walk_ctx *w = ctx;
-    nas_ac *x = ac_of(a);
-    if (x != NULL && x->fp != NULL)
-        w->n++;
-}
-
-static void put_plans(void *ctx, v2c_aircraft *a)
-{
-    walk_ctx *w = ctx;
-    nas_ac *x = ac_of(a);
-    if (x != NULL && x->fp != NULL)
-        put_plan(w->e, a, w->b);
-}
-
-void nas_push_flight_plans(nas *e, nas_conn *c, const nas_topic *t)
-{
-    walk_ctx w;
-    buf *b;
-    if (!can_call(c) || e->state != NAS_S_ONLINE || c != e->owner)
-        return;
-    memset(&w, 0, sizeof w);
-    w.e = e;
-    v2c_each(e->c, count_plans, &w);
-    b = nas_call(c, "ReceiveFlightPlans", 2);
-    nas_topic_put(b, t);
-    mp_array(b, w.n);
-    w.b = b;
-    v2c_each(e->c, put_plans, &w);
-    nas_call_send(c);
-}
-
-static void push_plan_change(nas *e, v2c_aircraft *a, const char *deleted)
-{
-    nas_conn *c = e->owner;
-    size_t i;
-    if (!can_call(c) || e->state != NAS_S_ONLINE)
-        return;
-    for (i = 0; i < c->nsubs; i++) {
-        buf *b;
-        if (strcmp(c->subs[i].category, "FlightPlans") != 0)
-            continue;
-        b = nas_call(c, deleted ? "DeleteFlightPlans" : "ReceiveFlightPlans", 2);
-        nas_topic_put(b, &c->subs[i]);
-        mp_array(b, 1);
-        if (deleted)
-            mp_str(b, deleted);
-        else
-            put_plan(e, a, b);
-        nas_call_send(c);
-    }
-}
-
-void nas_push_plan(nas *e, v2c_aircraft *a)
-{
-    if (a != NULL && ac_of(a) != NULL && ac_of(a)->fp != NULL)
-        push_plan_change(e, a, NULL);
-}
-
-/* A computer id for a new plan: two digits and a letter or digit, unique
- * among the plans in view. */
-typedef struct {
-    const char *want;
-    int used;
-} ecid_ctx;
-
-static void ecid_used(void *ctx, v2c_aircraft *a)
-{
-    ecid_ctx *k = ctx;
-    nas_ac *x = ac_of(a);
-    if (x != NULL && strcmp(x->ecid, k->want) == 0)
-        k->used = 1;
-}
-
-static void assign_ecid(nas *e, v2c_aircraft *a)
-{
-    static const char ALNUM[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-    nas_ac *x = ac_of(a);
-    unsigned start = (unsigned)((a->session * 0x9E3779B97F4A7C15ull) >> 40) % 3600u, tries;
-    for (tries = 0; tries < 3600u; tries++) {
-        unsigned v = (start + tries) % 3600u;
-        char want[4];
-        ecid_ctx k;
-        want[0] = (char)('0' + v / 360u);
-        want[1] = (char)('0' + v / 36u % 10u);
-        want[2] = ALNUM[v % 36u];
-        want[3] = '\0';
-        k.want = want;
-        k.used = 0;
-        v2c_each(e->c, ecid_used, &k);
-        if (!k.used) {
-            memcpy(x->ecid, want, sizeof want);
-            return;
-        }
-    }
-}
 
 static void on_plan(nas *e, const v2_msg *m)
 {
-    v2c_aircraft *a = e->c ? v2c_find_session(e->c, m->u.fp.subject) : NULL;
-    nas_ac *x = ac_of(a);
-    buf b;
-    uint8_t *copy;
-    if (x == NULL)
-        return; /* out of view: asked for again when it comes into view */
-    buf_init(&b, V2_MSG_MAX);
-    if (v2_msg_encode(&b, m) != V2_MSG_OK || b.err) {
-        buf_free(&b);
-        return;
-    }
-    copy = malloc(b.len);
-    if (copy == NULL) {
-        buf_free(&b);
-        return;
-    }
-    memcpy(copy, b.p, b.len);
-    free(x->fp);
-    x->fp = copy;
-    x->fp_len = b.len;
-    x->fp_at = nas_unix_s(e);
-    buf_free(&b);
-    if (x->ecid[0] == '\0')
-        assign_ecid(e, a);
-    push_plan_change(e, a, NULL);
-    EACH_VIEW(plan, e, a);
+    v2c_aircraft *a = nas_plan_on_msg(e, m);
+    if (a != NULL)
+        EACH_VIEW(plan, e, a);
 }
 
 /* ---- tracks ------------------------------------------------------------------------------ */
@@ -665,6 +338,7 @@ static void on_track(nas *e, const v2_track *k)
     t->temp_alt = k->temp_alt;
     t->final_alt = k->final_alt;
     t->beacon = k->beacon;
+    t->beacon_by = k->beacon_by;
     copy_slice(t->voice, sizeof t->voice, k->voice);
     copy_slice(t->scratchpad, sizeof t->scratchpad, k->scratchpad);
     copy_slice(t->scratchpad2, sizeof t->scratchpad2, k->scratchpad2);
@@ -677,10 +351,55 @@ static void on_track(nas *e, const v2_track *k)
     if (t->owner == 0 && t->handoff_to == 0 && t->temp_alt == 0 && t->final_alt == 0 && t->beacon == V2_CODE_NONE &&
         !t->voice[0] && !t->scratchpad[0] && !t->scratchpad2[0] && !t->global_data[0] && t->npo == 0)
         t->revision = 0;
+    /* A track owned on a secondary position and lost: off its list. */
+    if (before.owner == e->self && t->owner != e->self && e->self != 0)
+        nas_sec_took(e, NULL, a->session);
     /* The assigned code belongs to the flight plan the client shows. */
-    if (x->fp != NULL && old_code != t->beacon)
-        push_plan_change(e, a, NULL);
+    if (old_code != t->beacon || before.beacon_by != t->beacon_by)
+        nas_plan_refresh(e, a);
     EACH_VIEW(track, e, a, &before);
+}
+
+/* How a track shows changed without the track changing (whose position
+ * owns it): the displays show it again. */
+void nas_track_refresh(nas *e, v2c_aircraft *a)
+{
+    nas_ac *x = ac_of(a);
+    nas_track same;
+    if (x == NULL || !x->have_track)
+        return;
+    same = x->trk;
+    EACH_VIEW(track, e, a, &same);
+}
+
+typedef struct {
+    nas *e;
+    uint64_t s;
+} owner_ctx;
+
+static void owner_one(void *ctx, v2c_aircraft *a)
+{
+    owner_ctx *k = ctx;
+    nas_ac *x = ac_of(a);
+    uint8_t i;
+    int hit;
+    if (x == NULL || !x->have_track)
+        return;
+    hit = x->trk.owner == k->s || x->trk.handoff_to == k->s;
+    for (i = 0; i < x->trk.npo && !hit; i++)
+        hit = x->trk.po[i].from == k->s || x->trk.po[i].to == k->s;
+    if (hit)
+        nas_track_refresh(k->e, a);
+}
+
+void nas_owner_changed(nas *e, uint64_t session)
+{
+    owner_ctx k;
+    if (e->c == NULL || session == 0)
+        return;
+    k.e = e;
+    k.s = session;
+    v2c_each(e->c, owner_one, &k);
 }
 
 /* ---- binds -------------------------------------------------------------------------------- */
@@ -697,31 +416,19 @@ static void on_bind(nas *e, v2c_aircraft *a)
         if (x == NULL)
             return;
         a->user = x;
+        x->session = a->session;
         nas_hex64(x->id, a->session);
         x->trk.beacon = V2_CODE_NONE;
     }
     r = lnk_alias_bind(&e->al, a->session, slice_make(a->label, strlen(a->label)), a->kind, nas_net_ms(e), &name, old);
     if (r == LA_FAIL || name == NULL)
         return;
-    if (r == LA_RENAMED && x->name[0]) {
-        if (a->kind != V2_ROLE_PILOT)
-            push_open_change(e, a, 0, x->id);
-        if (x->fp)
-            push_plan_change(e, a, x->name);
-    }
     copy_str(x->name, sizeof x->name, name);
-    if (a->kind == V2_ROLE_PILOT) {
-        if (r == LA_NEW) {
-            v2_msg m;
-            v2_msg_init(&m, V2_MSG_FLIGHT_PLAN_QUERY);
-            m.u.fp_query.subject = a->session;
-            (void)nas_send(e, &m);
-        } else if (x->fp) {
-            push_plan_change(e, a, NULL);
-        }
-    } else {
-        push_open_change(e, a, 0, NULL);
-    }
+    (void)old;
+    if (a->kind == V2_ROLE_PILOT)
+        nas_plan_bind(e, a);
+    else
+        nas_pos_changed(e);
     EACH_VIEW(bind, e, a);
 }
 
@@ -732,10 +439,13 @@ static void on_unbind(nas *e, v2c_aircraft *a)
         return;
     EACH_VIEW(unbind, e, a);
     if (x->name[0]) {
-        if (a->kind != V2_ROLE_PILOT)
-            push_open_change(e, a, 0, x->id);
-        if (x->fp)
-            push_plan_change(e, a, x->name);
+        if (a->kind == V2_ROLE_PILOT) {
+            nas_plan_unbind(e, a);
+        } else {
+            e->pl.leaving = a->session;
+            nas_pos_changed(e);
+            e->pl.leaving = 0;
+        }
     }
     lnk_alias_unbind(&e->al, a->session, nas_net_ms(e));
     free(x->fp);
@@ -748,8 +458,9 @@ static void on_state(nas *e, v2c_aircraft *a)
     nas_ac *x = ac_of(a);
     if (x == NULL)
         return;
-    if (x->fp != NULL && x->status[0] && strcmp(x->status, plan_status(a)) != 0)
-        push_plan_change(e, a, NULL);
+    if (x->fp != NULL && x->status[0] &&
+        strcmp(x->status, a->have_state && !(a->m.flags & V2_MF_ON_GROUND) ? "Active" : "Proposed") != 0)
+        nas_plan_refresh(e, a);
     EACH_VIEW(state, e, a);
 }
 
@@ -777,8 +488,8 @@ static const char *name_of(nas *e, uint64_t session)
 static void on_text(nas *e, const v2_text *t)
 {
     nas_conn *c = e->owner;
-    char text[1100];
-    const char *from;
+    char text[1100], signed_as[NAS_NAME_MAX + NAS_ID_MAX + 8];
+    const char *from, *by;
     buf *b;
     if (!can_call(c))
         return;
@@ -807,15 +518,24 @@ static void on_text(nas *e, const v2_text *t)
                 }
         if (n == 0)
             return;
+        /* a controller of the network's NAS family by its radio name */
+        by = nas_sender_name(e, t->from, 1, signed_as, sizeof signed_as);
         b = nas_call(c, "ReceiveRadioMessage", 1);
-        nas_put_radio_message(b, from, hz, n, text);
+        nas_put_radio_message(b, by ? by : from, hz, n, text);
         nas_call_send(c);
         return;
     }
     case V2_DEST_ATC_CHAT:
-    case V2_DEST_ALL_ATC: b = nas_call(c, "ReceiveAtcMessage", 1); break;
+    case V2_DEST_ALL_ATC:
+        /* by facility and position name */
+        by = nas_sender_name(e, t->from, 0, signed_as, sizeof signed_as);
+        if (by != NULL)
+            from = by;
+        b = nas_call(c, "ReceiveAtcMessage", 1);
+        break;
     case V2_DEST_SUPERVISORS: b = nas_call(c, "ReceiveWallopMessage", 1); break;
     case V2_DEST_ALL: b = nas_call(c, "ReceiveBroadcastMessage", 1); break;
+    case V2_DEST_NAS: b = nas_call(c, "ReceiveVnasBroadcastMessage", 1); break;
     default: return;
     }
     nas_put_text_message(b, from, text);
@@ -841,6 +561,20 @@ static void on_atis(nas *e, const v2_atis *t)
     b = nas_call(c, "ReceivePrivateMessage", 1);
     nas_put_text_message(b, name_of(e, t->from), text);
     nas_call_send(c);
+}
+
+/* v with `places` decimals ("-6.27010"). */
+static void fixed_text(char *out, size_t cap, double v, int places)
+{
+    long long scale = 1, iv;
+    char ip[24], fp[24];
+    int i;
+    for (i = 0; i < places; i++)
+        scale *= 10;
+    iv = (long long)(v * (double)scale + (v < 0 ? -0.5 : 0.5));
+    (void)nas_dec(ip, sizeof ip, (iv < 0 ? -iv : iv) / scale, 0);
+    (void)nas_dec(fp, sizeof fp, (iv < 0 ? -iv : iv) % scale, places);
+    nas_cat(out, cap, iv < 0 ? "-" : "", ip, places > 0 ? "." : "", places > 0 ? fp : "", (const char *)NULL);
 }
 
 /* Queries aimed at this controller: answered from the session (the client
@@ -887,6 +621,30 @@ static void on_query(nas *e, const v2_query *q)
         r.u.query.argv[0] = slice_cstr(e->real_name);
         r.u.query.argv[1] = slice_cstr("");
         r.u.query.argv[2] = slice_cstr(tmp);
+    } else if (q->kind == V2_Q_CAPS) {
+        r.u.query.argc = 4;
+        r.u.query.argv[0] = slice_cstr("VERSION=1");
+        r.u.query.argv[1] = slice_cstr("ATCINFO=1");
+        r.u.query.argv[2] = slice_cstr("SECPOS=1");
+        r.u.query.argv[3] = slice_cstr("MODELDESC=1");
+    } else if (q->kind == V2_Q_INFO) {
+        /* who and where: the client, the account, the position's view */
+        char inf[300], cid[16], lat[24], lon[24];
+        const nas_artcc *a = cur_artcc(e);
+        nas_geo ctr;
+        int range = 0;
+        ctr.lat = ctr.lon = 0.0;
+        if (a != NULL && e->pos != NULL)
+            nas_position_view(a, e->pos, &ctr, &range);
+        (void)nas_dec(cid, sizeof cid, (long long)e->login_cid, 0);
+        fixed_text(lat, sizeof lat, ctr.lat, 5);
+        fixed_text(lon, sizeof lon, ctr.lon, 5);
+        nas_cat(inf, sizeof inf, e->client_name[0] ? e->client_name : "openfsd-nas", " CID=", cid, " (",
+                e->real_name, ") POS=", e->pos ? e->pos->id : "", " LT=", lat, " LO=", lon, (const char *)NULL);
+        r.u.query.argc = 1;
+        r.u.query.argv[0] = slice_cstr(inf);
+        (void)nas_send(e, &r);
+        return;
     } else if (q->kind == V2_Q_COM1 && e->pos != NULL && e->pos->freq_hz >= 100000000u) {
         char mhz[8], khz[8];
         (void)nas_dec(mhz, sizeof mhz, (long long)(e->pos->freq_hz / 1000000u), 0);
@@ -900,21 +658,150 @@ static void on_query(nas *e, const v2_query *q)
     (void)nas_send(e, &r);
 }
 
+static void dedup_result(nas *e, const v2_label_result *res);
+
+/* A lookup's callsign was found (session) or not (0): do what it was for. */
+static void lookup_act(nas *e, nas_wait *w, uint64_t session)
+{
+    char msg[80];
+    v2_msg m;
+    if (session == 0) {
+        if (w->act == L_REALNAME && w->conn != NULL && w->inv[0] && nas_hub_open(w->conn->h)) {
+            mp_nil(nas_hub_begin_result(w->conn->h, slice_cstr(w->inv)));
+            nas_hub_send(w->conn->h);
+        } else {
+            nas_cat(msg, sizeof msg, w->callsign, " is not connected.", (const char *)NULL);
+            nas_server_error(e, msg);
+        }
+        nas_wait_free(w);
+        return;
+    }
+    switch (w->act) {
+    case L_TEXT:
+        if (e->c != NULL && v2c_text_to(e->c, session, w->msg) == 0)
+            e->st.texts_out++;
+        break;
+    case L_KILL:
+        v2_msg_init(&m, V2_MSG_KILL);
+        m.u.kill.target = session;
+        m.u.kill.reason = slice_cstr(w->msg ? w->msg : "");
+        (void)nas_send(e, &m);
+        break;
+    case L_ATIS:
+    case L_REALNAME:
+    case L_INFO:
+    case L_VERSION:
+        v2_msg_init(&m, V2_MSG_QUERY);
+        m.u.query.to.kind = V2_DEST_SESSION;
+        m.u.query.to.session = session;
+        m.u.query.kind = w->act == L_ATIS ? V2_Q_ATIS : w->act == L_REALNAME ? V2_Q_REALNAME : V2_Q_INFO;
+        if (w->act == L_VERSION) {
+            /* the server holds what each client said it is */
+            m.u.query.to.kind = V2_DEST_SERVER;
+            m.u.query.to.session = 0;
+            m.u.query.kind = V2_Q_VERSION;
+            m.u.query.target = session;
+        }
+        if (nas_send(e, &m) != 0 || w->act == L_ATIS)
+            break;
+        /* wait for the answer */
+        w->kind = W_REPLY;
+        w->session = session;
+        w->deadline_ms = nas_wall_ms(e) + 10000;
+        return;
+    default: break;
+    }
+    nas_wait_free(w);
+}
+
 static void on_label_result(nas *e, const v2_label_result *res)
 {
-    size_t i;
+    size_t i, k;
+    if (e->dedup_k >= 0 && res->query_id == e->dedup_q) {
+        dedup_result(e, res);
+        return;
+    }
     for (i = 0; i < NAS_MAX_WAIT; i++) {
         nas_wait *w = &e->w[i];
-        if (w->kind != W_TEXT || w->id != res->query_id)
+        uint64_t s = 0;
+        if (w->kind != W_LOOKUP || w->id != res->query_id)
             continue;
-        if (res->count == 0) {
-            char msg[64];
-            nas_cat(msg, sizeof msg, w->stations[0], " is not connected.", (const char *)NULL);
-            nas_server_error(e, msg);
+        for (k = 0; k < res->count && s == 0; k++)
+            if (res->c[k].session != e->self) {
+                s = res->c[k].session;
+                (void)lnk_alias_learn(&e->al, s, res->c[k].label, res->c[k].kind, nas_net_ms(e));
+            }
+        lookup_act(e, w, s);
+        return;
+    }
+}
+
+int nas_lookup(nas *e, nas_conn *c, slice inv, const char *method, const char *callsign, int act, const char *text)
+{
+    uint64_t session = 0;
+    nas_wait *w;
+    v2_msg m;
+    if (e->state != NAS_S_ONLINE || !v2_label_valid(slice_cstr(callsign)))
+        return -1;
+    w = nas_wait_new(e, W_LOOKUP);
+    if (w == NULL)
+        return -1;
+    w->act = act;
+    w->conn = c;
+    copy_slice(w->inv, sizeof w->inv, inv);
+    copy_str(w->method, sizeof w->method, method ? method : "");
+    copy_str(w->callsign, sizeof w->callsign, callsign);
+    if (text != NULL) {
+        size_t n = strlen(text);
+        if ((w->msg = malloc(n + 1u)) == NULL) {
+            nas_wait_free(w);
+            return -1;
+        }
+        memcpy(w->msg, text, n + 1u);
+    }
+    if (lnk_alias_session(&e->al, slice_cstr(callsign), &session) == 0 && session != e->self) {
+        lookup_act(e, w, session); /* in view */
+        return 0;
+    }
+    /* Not in view: found by its callsign, network-wide. */
+    w->id = ++e->next_req;
+    v2_msg_init(&m, V2_MSG_LABEL_SEARCH);
+    m.u.search.query_id = w->id;
+    m.u.search.label = slice_cstr(callsign);
+    m.u.search.max = 2;
+    if (nas_send(e, &m) != 0) {
+        nas_wait_free(w);
+        return -1;
+    }
+    return 0;
+}
+
+/* The answer to a query this session made. */
+static void on_reply(nas *e, const v2_query *q)
+{
+    size_t i;
+    uint64_t about = q->kind == V2_Q_VERSION ? q->target : q->from;
+    for (i = 0; i < NAS_MAX_WAIT; i++) {
+        nas_wait *w = &e->w[i];
+        char text[1200], arg[1025], ver[64];
+        if (w->kind != W_REPLY || w->session != about ||
+            (w->act == L_REALNAME) != (q->kind == V2_Q_REALNAME) || (w->act == L_INFO) != (q->kind == V2_Q_INFO) ||
+            (w->act == L_VERSION) != (q->kind == V2_Q_VERSION))
+            continue;
+        copy_slice(arg, sizeof arg, q->argc > 0 ? q->argv[0] : slice_cstr(""));
+        if (w->act == L_REALNAME) {
+            if (w->conn != NULL && w->inv[0] && nas_hub_open(w->conn->h)) {
+                mp_str(nas_hub_begin_result(w->conn->h, slice_cstr(w->inv)), arg[0] ? arg : NULL);
+                nas_hub_send(w->conn->h);
+            }
+        } else if (w->act == L_INFO) {
+            nas_cat(text, sizeof text, "Client information for ", w->callsign, ": ", arg, (const char *)NULL);
+            nas_server_message(e, text);
         } else {
-            (void)lnk_alias_learn(&e->al, res->c[0].session, res->c[0].label, res->c[0].kind, nas_net_ms(e));
-            if (e->c != NULL && v2c_text_to(e->c, res->c[0].session, w->msg) == 0)
-                e->st.texts_out++;
+            copy_slice(ver, sizeof ver, q->argc > 1 ? q->argv[1] : slice_cstr(""));
+            nas_cat(text, sizeof text, w->callsign, " is using ", arg[0] ? arg : "an unknown client",
+                    ver[0] ? " " : "", ver, ".", (const char *)NULL);
+            nas_server_message(e, text);
         }
         nas_wait_free(w);
         return;
@@ -944,7 +831,7 @@ static void on_atc_config(nas *e, const v2_atc_config *k)
     x->nfreq = k->nfreq;
     memcpy(x->freq_khz, k->freq_khz, sizeof x->freq_khz);
     if (a->kind != V2_ROLE_PILOT)
-        push_open_change(e, a, 0, NULL);
+        nas_pos_changed(e);
 }
 
 static void on_message(nas *e, const v2_msg *m)
@@ -957,6 +844,7 @@ static void on_message(nas *e, const v2_msg *m)
     case V2_MSG_CODE_RESULT: on_code_result(e, &m->u.code_result); break;
     case V2_MSG_ATIS: on_atis(e, &m->u.atis); break;
     case V2_MSG_QUERY: on_query(e, &m->u.query); break;
+    case V2_MSG_REPLY: on_reply(e, &m->u.query); break;
     case V2_MSG_LABEL_RESULT: on_label_result(e, &m->u.result); break;
     case V2_MSG_FACILITY_DATA: nas_frec_on_msg(e, &m->u.facdata); break;
     case V2_MSG_ATC_DATA:
@@ -983,6 +871,13 @@ static void on_message(nas *e, const v2_msg *m)
             break; /* asked at bind: no plan yet */
         if (m->u.error.code == V2_EC_NO_WEATHER && m->u.error.ref_type == V2_MSG_METAR_REQUEST) {
             nas_metar_answer(e, m->u.error.param, NULL, 0);
+            break;
+        }
+        if (m->u.error.ref_type == V2_MSG_FACILITY_DATA && m->u.error.code == V2_EC_NOT_AUTHORIZED &&
+            strcmp(e->role, "Observer") == 0) {
+            /* an older server: observers keep no record there (others see
+             * this one only in view) */
+            e->ps.no_write = 1;
             break;
         }
         if (m->u.error.ref_type == V2_MSG_FACILITY_DATA) {
@@ -1028,11 +923,15 @@ static void reset_session(nas *e)
     nas_eram_reset(e);
     nas_tower_reset(e);
     nas_frec_reset(e);
+    nas_pos_reset(e);
+    nas_plan_reset(e);
+    e->link_down = 0;
+    e->dedup_k = -1;
     e->self = 0;
     lnk_alias_free(&e->al);
     lnk_alias_init(&e->al, 60000u, 600000u);
     for (i = 0; i < NAS_MAX_WAIT; i++)
-        if (e->w[i].kind == W_CODE || e->w[i].kind == W_TEXT)
+        if (e->w[i].kind == W_CODE || e->w[i].kind == W_LOOKUP || e->w[i].kind == W_REPLY)
             wait_done(e, &e->w[i], "The session ended.");
     e->owner = NULL;
 }
@@ -1055,6 +954,7 @@ void nas_session_end(nas *e, const char *why)
     if (e->c == NULL && e->state == NAS_S_NONE)
         return;
     log_info("nas: %s: session ended (%s)", e->callsign[0] ? e->callsign : "-", why);
+    nas_pos_withdraw(e);
     stop_v2(e);
     reset_session(e);
 }
@@ -1079,9 +979,14 @@ static int send_atc_config(nas *e)
     m.u.atc_config.range_nm = (uint32_t)range;
     if (fac > 0) {
         /* The primary frequency first, then the others it transmits on. */
-        uint32_t list[1 + NAS_MAX_FREQS];
+        uint32_t list[2 + NAS_SEC_MAX + NAS_MAX_FREQS];
         size_t n = 0;
         list[n++] = e->pos->freq_hz;
+        if (e->old_freq_hz)
+            list[n++] = e->old_freq_hz; /* the position left by a change */
+        for (i = 0; i < NAS_SEC_MAX; i++)
+            if (e->sec[i].pos != NULL && e->sec[i].active)
+                list[n++] = e->sec[i].pos->freq_hz;
         for (i = 0; i < e->ntx; i++)
             list[n++] = e->tx[i];
         for (i = 0; i < n && m.u.atc_config.nfreq < V2_MAX_FREQS; i++) {
@@ -1205,7 +1110,23 @@ int nas_session_start(nas *e, nas_conn *c, const nas_start_dto *d, slice inv, ch
     cc.real_name = e->real_name;
     cc.rating = (uint8_t)e->rating;
     cc.client_name = d->client_name[0] ? d->client_name : "openfsd-nas";
-    cc.caps = V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA;
+    {
+        /* "2.18.3": the version others are told is 2.18 */
+        const char *v = d->client_version, *dot = strchr(v, '.');
+        int maj = 0, min = 0;
+        if (dot != NULL && slice_to_int(slice_make(v, (size_t)(dot - v)), 0, 65535, &maj) == 0) {
+            const char *end = strchr(dot + 1, '.');
+            size_t n = end ? (size_t)(end - dot - 1) : strlen(dot + 1);
+            if (slice_to_int(slice_make(dot + 1, n), 0, 65535, &min) != 0)
+                min = 0;
+            cc.ver_major = (uint16_t)maj;
+            cc.ver_minor = (uint16_t)min;
+        }
+    }
+    cc.caps = V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA | V2_CAP_NAS;
+    copy_str(e->client_name, sizeof e->client_name, cc.client_name);
+    e->login_cid = cid;
+    copy_str(e->base_callsign, sizeof e->base_callsign, e->callsign);
     cc.tp = e->cfg.tp;
     cc.random = e->cfg.random;
     cc.random_ud = e->cfg.random_ud;
@@ -1240,7 +1161,8 @@ void nas_session_activate(nas *e, int on)
 {
     e->active = on;
     (void)send_atc_config(e);
-    push_open_change(e, NULL, 1, NULL);
+    nas_pos_publish(e, 0);
+    nas_pos_changed(e);
     session_changed(e);
 }
 
@@ -1252,29 +1174,31 @@ void nas_session_position(nas *e, const nas_pos *p)
     e->fac_i = p->fac;
     (void)send_atc_config(e);
     send_own(e, 1);
-    push_open_change(e, NULL, 1, NULL);
     session_changed(e);
 }
 
-static void online(nas *e, const v2c_event *ev)
+static void link_state(nas *e, int up)
+{
+    buf *b;
+    if (e->link_down == !up)
+        return;
+    e->link_down = !up;
+    if (!can_call(e->owner))
+        return;
+    b = nas_call(e->owner, "HandleFsdConnectionStateChanged", 1);
+    mp_bool(b, up);
+    nas_call_send(e->owner);
+}
+
+/* Online under a callsign nobody else uses: tell the client. */
+static void finish_online(nas *e)
 {
     nas_conn *c = e->owner;
     const nas_artcc *a = cur_artcc(e);
     buf *b;
-    nas_hex64(e->session_id, ev->session);
-    lnk_alias_set_own(&e->al, e->callsign, ev->session);
-    e->self = ev->session;
-    if (e->state == NAS_S_ONLINE) {
-        /* back after a drop: the server may have lost the configuration */
-        e->have_atc_sent = 0;
-        (void)send_atc_config(e);
-        send_own(e, 1);
-        nas_frec_sync(e, 1);
-        return;
-    }
-    e->state = NAS_S_ONLINE;
+    e->dedup_k = -1;
     e->st.sessions++;
-    log_info("nas: %s online (session %016llx)", e->callsign, (unsigned long long)ev->session);
+    log_info("nas: %s online (session %016llx)", e->callsign, (unsigned long long)e->self);
     (void)send_atc_config(e);
     send_own(e, 1);
     if (c != NULL && e->start_inv[0] && nas_hub_open(c->h)) {
@@ -1284,7 +1208,91 @@ static void online(nas *e, const v2c_event *ev)
     }
     e->start_inv[0] = '\0';
     nas_frec_sync(e, 1);
+    nas_pos_publish(e, 1);
     session_changed(e);
+}
+
+#define DEDUP_US 5000000u /* a callsign check that gets no answer: go on */
+#define DEDUP_MAX 9
+
+/* Is the callsign being checked in use by another session? */
+static int dedup_search(nas *e)
+{
+    v2_msg m;
+    e->dedup_q = ++e->next_req;
+    e->dedup_until = nas_now(e) + DEDUP_US;
+    v2_msg_init(&m, V2_MSG_LABEL_SEARCH);
+    m.u.search.query_id = e->dedup_q;
+    m.u.search.label = slice_cstr(e->dedup_cs);
+    m.u.search.max = 2;
+    return nas_send(e, &m);
+}
+
+static void dedup_take(nas *e)
+{
+    if (strcmp(e->dedup_cs, e->callsign) != 0) {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_LABEL_SET);
+        m.u.label_set.label = slice_cstr(e->dedup_cs);
+        if (nas_send(e, &m) == 0) {
+            log_info("nas: %s is in use: this session is %s", e->callsign, e->dedup_cs);
+            copy_str(e->callsign, sizeof e->callsign, e->dedup_cs);
+            lnk_alias_set_own(&e->al, e->callsign, e->self);
+        }
+    }
+    finish_online(e);
+}
+
+static void dedup_result(nas *e, const v2_label_result *res)
+{
+    uint8_t i;
+    int taken = 0;
+    for (i = 0; i < res->count; i++)
+        taken |= res->c[i].session != e->self;
+    if (!taken) {
+        dedup_take(e);
+        return;
+    }
+    /* BOS_CTR is taken: BOS_1_CTR, BOS_2_CTR ... */
+    while (++e->dedup_k <= DEDUP_MAX) {
+        if (nas_callsign_alt(e->base_callsign, e->dedup_k, e->dedup_cs, sizeof e->dedup_cs) == 0 &&
+            fsd_callsign_valid(slice_cstr(e->dedup_cs)) && dedup_search(e) == 0)
+            return;
+    }
+    {
+        nas_conn *o = e->owner;
+        log_info("nas: %s: every alternative callsign is in use", e->base_callsign);
+        if (o != NULL && e->start_inv[0] && nas_hub_open(o->h))
+            nas_fail(o, slice_cstr(e->start_inv), "StartSession", "Every callsign of this position is in use.");
+        nas_session_end(e, "callsign in use");
+    }
+}
+
+static void online(nas *e, const v2c_event *ev)
+{
+    nas_hex64(e->session_id, ev->session);
+    lnk_alias_set_own(&e->al, e->callsign, ev->session);
+    e->self = ev->session;
+    if (e->state == NAS_S_ONLINE) {
+        /* back after a drop: the server may have lost the configuration */
+        e->have_atc_sent = 0;
+        if (e->dedup_k >= 0) {
+            (void)dedup_search(e);
+            return;
+        }
+        (void)send_atc_config(e);
+        send_own(e, 1);
+        nas_frec_sync(e, 1);
+        nas_pos_publish(e, 1);
+        link_state(e, 1);
+        return;
+    }
+    e->state = NAS_S_ONLINE;
+    /* The callsign must be the session's alone: check it first. */
+    e->dedup_k = 0;
+    copy_str(e->dedup_cs, sizeof e->dedup_cs, e->callsign);
+    if (dedup_search(e) != 0)
+        finish_online(e);
 }
 
 static void on_v2(void *ud, v2c *c, const v2c_event *ev)
@@ -1311,8 +1319,10 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_UNBIND: on_unbind(e, ev->ac); break;
     case V2C_EV_STATE: on_state(e, ev->ac); break;
     case V2C_EV_OFFLINE:
-        if (ev->code)
-            break; /* the core reconnects and resumes */
+        if (ev->code) {
+            link_state(e, 0); /* the core reconnects and resumes */
+            break;
+        }
         if (e->owner != NULL && can_call(e->owner)) {
             buf *b = nas_call(e->owner, "HandleSessionEnded", 2);
             mp_str(b, ev->text && ev->text[0] ? ev->text : "Connection to the network lost.");
@@ -1406,43 +1416,9 @@ int nas_send_text(nas *e, const v2_dest *to, const char *text)
 
 int nas_send_private(nas *e, const char *callsign, const char *text)
 {
-    uint64_t session = 0;
-    v2_dest d;
-    nas_wait *w;
-    v2_msg m;
-    size_t n;
     if (e->state != NAS_S_ONLINE || !v2_text_valid(slice_cstr(text)))
         return -1;
-    if (lnk_alias_session(&e->al, slice_cstr(callsign), &session) == 0 && session != v2c_session(e->c)) {
-        memset(&d, 0, sizeof d);
-        d.kind = V2_DEST_SESSION;
-        d.session = session;
-        return nas_send_text(e, &d, text);
-    }
-    if (!v2_label_valid(slice_cstr(callsign)))
-        return -1;
-    /* Not in view: find it by label, then send. */
-    w = nas_wait_new(e, W_TEXT);
-    if (w == NULL)
-        return -1;
-    n = strlen(text);
-    w->msg = malloc(n + 1u);
-    if (w->msg == NULL) {
-        nas_wait_free(w);
-        return -1;
-    }
-    memcpy(w->msg, text, n + 1u);
-    copy_str(w->stations[0], sizeof w->stations[0], callsign);
-    w->id = ++e->next_req;
-    v2_msg_init(&m, V2_MSG_LABEL_SEARCH);
-    m.u.search.query_id = w->id;
-    m.u.search.label = slice_cstr(callsign);
-    m.u.search.max = 1;
-    if (nas_send(e, &m) != 0) {
-        nas_wait_free(w);
-        return -1;
-    }
-    return 0;
+    return nas_lookup(e, NULL, slice_cstr(""), NULL, callsign, L_TEXT, text);
 }
 
 int nas_code_request(nas *e, nas_conn *c, uint64_t target, slice inv, const char *method)
@@ -1492,22 +1468,42 @@ int nas_amend_plan(nas *e, const nas_fp_edit *ed, char *err, size_t cap)
 {
     v2c_aircraft *a = nas_find_name(e, ed->aircraft_id);
     nas_ac *x = ac_of(a);
+    const nas_plan *kp = NULL;
+    const uint8_t *old_msg = NULL;
+    size_t old_len = 0;
+    uint64_t subject = 0;
     nas_fp_scratch s;
     char rules[5] = "";
     v2_msg m;
-    if (x == NULL || a->kind != V2_ROLE_PILOT) {
-        nas_cat(err, cap, "Aircraft not found.", (const char *)NULL);
+    if (x != NULL && a->kind != V2_ROLE_PILOT) {
+        nas_cat(err, cap, "That callsign is a controller.", (const char *)NULL);
         return -1;
     }
-    if (x->fp != NULL) {
+    if (x != NULL) {
+        subject = a->session;
+        old_msg = x->fp;
+        old_len = x->fp_len;
+    } else if ((kp = nas_plan_by_label(e, ed->aircraft_id)) != NULL) {
+        /* out of view, or not connected: the plan the network has for it */
+        subject = kp->subject;
+        old_msg = kp->msg;
+        old_len = kp->len;
+    } else if (!v2_label_valid(slice_cstr(ed->aircraft_id))) {
+        nas_cat(err, cap, "Invalid aircraft id.", (const char *)NULL);
+        return -1;
+    }
+    if (old_msg != NULL) {
         v2_msg old;
-        if (v2_msg_decode(slice_make((const char *)x->fp, x->fp_len), &old) == V2_MSG_OK)
+        if (v2_msg_decode(slice_make((const char *)old_msg, old_len), &old) == V2_MSG_OK)
             copy_slice(rules, sizeof rules, old.u.fp.plan.rules);
     }
     v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
     m.u.fp.op = V2_FP_AMEND;
     m.u.fp.to.kind = V2_DEST_SERVER;
-    m.u.fp.subject = a->session;
+    m.u.fp.subject = subject;
+    /* By callsign when the network has no plan for it: kept until that
+     * aircraft connects, and attached to it then. */
+    m.u.fp.label = slice_cstr(ed->aircraft_id);
     if (nas_plan_from_edit(ed, rules, &s, &m.u.fp.plan) != 0 || v2_msg_check(&m, NULL) != V2_MSG_OK) {
         nas_cat(err, cap, "Invalid flight plan.", (const char *)NULL);
         return -1;
@@ -1517,11 +1513,13 @@ int nas_amend_plan(nas *e, const nas_fp_edit *ed, char *err, size_t cap)
         return -1;
     }
     e->st.amendments++;
+    if (subject == 0)
+        return 0; /* the server tells every controller (this one too) */
     /* The server tells every other controller; this one keeps its copy. */
     m.u.fp.from = v2c_session(e->c);
     on_plan(e, &m);
     /* A code typed into the plan is the track's assigned code. */
-    if (ed->has_beacon && (!x->have_track || x->trk.beacon != ed->beacon)) {
+    if (ed->has_beacon && x != NULL && (!x->have_track || x->trk.beacon != ed->beacon)) {
         char code[5];
         (void)nas_dec(code, sizeof code, nas_code_decimal(ed->beacon), 4);
         (void)nas_send_atc_data(e, V2_ATC_BEACON, a->session, code);
@@ -1542,6 +1540,7 @@ int nas_amend_altitude(nas *e, v2c_aircraft *a, const char *alt)
     m.u.fp.revision = 0;
     m.u.fp.to.kind = V2_DEST_SERVER;
     m.u.fp.subject = a->session;
+    m.u.fp.label = slice_cstr(a->label);
     m.u.fp.plan.alt = slice_cstr(alt);
     if (pa.vfr || pa.otp)
         m.u.fp.plan.rules = slice_cstr("V");
@@ -1640,6 +1639,7 @@ nas *nas_new(const nas_config *cfg, loop *l, char *err, size_t cap)
     e->cfg = *cfg;
     e->l = l;
     e->artcc_i = e->fac_i = -1;
+    e->dedup_k = -1;
     lnk_alias_init(&e->al, 60000u, 600000u);
     if (loopback_host(cfg->listen ? cfg->listen : "127.0.0.1:0", e->host, sizeof e->host, &port) != 0) {
         nas_cat(err, cap, "the listener must be a loopback IPv4 address and port", (const char *)NULL);
@@ -1759,8 +1759,17 @@ void nas_service(nas *e)
         if (e->c != NULL)
             lnk_alias_expire(&e->al, nas_net_ms(e));
         for (i = 0; i < NAS_MAX_WAIT; i++)
-            if ((e->w[i].kind == W_CODE || e->w[i].kind == W_TEXT) && now > e->w[i].deadline_ms)
-                wait_done(e, &e->w[i], "The network did not answer.");
+            if ((e->w[i].kind == W_CODE || e->w[i].kind == W_LOOKUP || e->w[i].kind == W_REPLY) &&
+                now > e->w[i].deadline_ms) {
+                if (e->w[i].act == L_REALNAME && e->w[i].conn != NULL && e->w[i].inv[0] &&
+                    nas_hub_open(e->w[i].conn->h)) {
+                    mp_nil(nas_hub_begin_result(e->w[i].conn->h, slice_cstr(e->w[i].inv)));
+                    nas_hub_send(e->w[i].conn->h);
+                    nas_wait_free(&e->w[i]);
+                } else {
+                    wait_done(e, &e->w[i], e->w[i].kind == W_CODE ? "The network did not answer." : NULL);
+                }
+            }
     }
     for (i = 0; i < e->nconn; i++)
         nas_hub_tick(e->conn[i]->h, now);
@@ -1799,16 +1808,24 @@ uint64_t nas_poll(nas *e, uint64_t now)
         }
     }
     if (e->c != NULL) {
-        if (e->state == NAS_S_ONLINE && now >= e->next_own)
+        if (e->state == NAS_S_ONLINE && e->dedup_k < 0 && now >= e->next_own)
             send_own(e, 0);
         if (e->c != NULL) {
             t = v2c_poll(e->c, now);
             if (t < next)
                 next = t;
-            if (e->state == NAS_S_ONLINE && e->next_own < next)
+            if (e->state == NAS_S_ONLINE && e->dedup_k < 0 && e->next_own < next)
                 next = e->next_own;
-            if (e->state == NAS_S_ONLINE) {
+            if (e->state == NAS_S_ONLINE && e->dedup_k >= 0) {
+                if (now >= e->dedup_until)
+                    dedup_take(e); /* no answer: keep what was being checked */
+                else if (e->dedup_until < next)
+                    next = e->dedup_until;
+            }
+            if (e->state == NAS_S_ONLINE && e->dedup_k < 0) {
                 size_t i;
+                if ((t = nas_pos_poll(e, now)) < next)
+                    next = t;
                 if ((t = nas_frec_poll(e, now)) < next)
                     next = t;
                 for (i = 0; VIEWS[i] != NULL; i++)

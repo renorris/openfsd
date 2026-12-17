@@ -60,6 +60,8 @@ nc_call *nc_wait(nc *c, const char *target, int ms);
 size_t nc_count(const nc *c, const char *target);
 /* Drop every received call. */
 void nc_clear(nc *c);
+/* Read what has arrived, without running the pump. */
+void nc_read(nc *c);
 /* Run the pump and read for ms. */
 void nc_spin(nc *c, int ms);
 

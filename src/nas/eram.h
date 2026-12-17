@@ -61,7 +61,7 @@ typedef struct {
 } nas_eram_target;
 
 /* A sector: facility, optional subset (STARS), sector id. */
-typedef struct {
+typedef struct nas_sector_spec {
     const char *facility;
     int has_subset, subset;
     const char *sector;

@@ -97,9 +97,8 @@ static int decode_plan(const nas_ac *x, v2_msg *m)
 
 /* A sector as the client knows it: an ERAM sector, a STARS TCP, or (for a
  * controller on neither) its callsign. */
-#define CS_BUF (V2_LABEL_MAX + 1 > 17 ? V2_LABEL_MAX + 1 : 17)
 
-static void sector_spec_of(nas *e, uint64_t s, nas_sector_spec *o, char cs[CS_BUF])
+void nas_sector_spec_of(nas *e, uint64_t s, nas_sector_spec *o, char cs[CS_BUF])
 {
     const nas_artcc *a = art(e);
     const char *label = "";
@@ -277,7 +276,7 @@ static int fill_track(nas *e, v2c_aircraft *a, trk_buf *s)
         return -1;
     t->aircraft_id = x->name;
     t->correlated = x->fp != NULL;
-    nas_owner_of(e, x->trk.owner, x->trk.owner_label, &s->owner);
+    nas_owner_of_t(e, x->trk.owner, a->session, x->trk.owner_label, &s->owner);
     t->owner = &s->owner.o;
     t->lat = sm.lat;
     t->lon = sm.lon;
@@ -304,8 +303,8 @@ static int fill_track(nas *e, v2c_aircraft *a, trk_buf *s)
             continue;
         po_id(s->po_id[t->npo], p);
         o->id = s->po_id[t->npo];
-        sector_spec_of(e, p->from, &o->from, s->po_cs[t->npo][0]);
-        sector_spec_of(e, p->to, &o->to, s->po_cs[t->npo][1]);
+        nas_sector_spec_of(e, p->from, &o->from, s->po_cs[t->npo][0]);
+        nas_sector_spec_of(e, p->to, &o->to, s->po_cs[t->npo][1]);
         o->acknowledged = p->status == V2_PO_ACCEPTED;
         t->npo++;
     }
@@ -335,7 +334,7 @@ static int pending_po_to_me(nas *e, const nas_ac *x)
 {
     uint8_t i;
     for (i = 0; x->have_track && i < x->trk.npo; i++)
-        if (x->trk.po[i].to == me(e) && x->trk.po[i].status == V2_PO_PENDING && !po_cleared(x, &x->trk.po[i]))
+        if (nas_mine(e, x->trk.po[i].to, 0) && x->trk.po[i].status == V2_PO_PENDING && !po_cleared(x, &x->trk.po[i]))
             return 1;
     return 0;
 }
@@ -348,7 +347,8 @@ static int block_format(nas *e, const nas_ac *x)
 {
     if (!owned(x) || x->fp == NULL)
         return NAS_EDB_UNPAIRED_LDB;
-    if (x->trk.owner == me(e) || x->trk.handoff_to == me(e) || pending_po_to_me(e, x) || x->eram.fdb)
+    if (nas_mine(e, x->trk.owner, x->session) || nas_mine(e, x->trk.handoff_to, 0) || pending_po_to_me(e, x) ||
+        x->eram.fdb)
         return NAS_EDB_FDB;
     return NAS_EDB_PAIRED_LDB;
 }
@@ -1065,7 +1065,23 @@ static const char *what(msg_ctx *k, const char *desc)
     return NULL;
 }
 
-static int ours(const msg_ctx *k) { return k->x->have_track && k->x->trk.owner == k->me; }
+static int ours(const msg_ctx *k) { return k->x->have_track && nas_mine(k->e, k->x->trk.owner, k->a->session); }
+
+/* A track a controller on our position owns: ours first. 0, or -1. */
+static int take_from_coworker(msg_ctx *k)
+{
+    if (!k->x->have_track || k->x->trk.owner == k->me || !ours(k))
+        return 0;
+    return nas_send_atc_data(k->e, V2_ATC_INIT_TRACK, k->a->session, NULL);
+}
+
+/* Control functions: an active session, not an observer. */
+static const char *gate(const msg_ctx *k)
+{
+    if (!k->e->active || strcmp(k->e->role, "Observer") == 0)
+        return "REJECT - NOT ACTIVE";
+    return NULL;
+}
 
 static const char *to_sector(msg_ctx *k, uint64_t *to)
 {
@@ -1075,7 +1091,7 @@ static const char *to_sector(msg_ctx *k, uint64_t *to)
         return "ILLEGAL SECTOR";
     if (*to == 0)
         return "SECTOR NOT ACTIVE";
-    if (*to == k->me)
+    if (*to == k->me || nas_mine(k->e, *to, 0))
         return "OWN SECTOR";
     return NULL;
 }
@@ -1090,7 +1106,7 @@ static const char *m_handoff(msg_ctx *k)
         return "TRACK NOT OWNED";
     if (k->x->trk.handoff_to == to)
         return what(k, "HANDOFF");
-    if (sent(nas_send_handoff(k->e, V2_HANDOFF_REQUEST, to, k->a->session)))
+    if (take_from_coworker(k) != 0 || sent(nas_send_handoff(k->e, V2_HANDOFF_REQUEST, to, k->a->session)))
         return "NOT CONNECTED";
     return what(k, "HANDOFF");
 }
@@ -1098,7 +1114,9 @@ static const char *m_handoff(msg_ctx *k)
 static const char *m_pick(msg_ctx *k)
 {
     nas_ac *x = k->x;
-    if (x->have_track && x->trk.handoff_to == k->me && x->trk.owner != 0) {
+    if (x->have_track && x->trk.handoff_to != 0 && (nas_mine(k->e, x->trk.handoff_to, 0) || ours(k)) && gate(k))
+        return gate(k);
+    if (x->have_track && nas_mine(k->e, x->trk.handoff_to, 0) && x->trk.owner != 0) {
         if (sent(nas_send_handoff(k->e, V2_HANDOFF_ACCEPT, x->trk.owner, k->a->session)))
             return "NOT CONNECTED";
         return what(k, "HANDOFF ACCEPTED");
@@ -1108,7 +1126,7 @@ static const char *m_pick(msg_ctx *k)
             return "NOT CONNECTED";
         return what(k, "HANDOFF RECALLED");
     }
-    if (owned(x) && x->fp != NULL && x->trk.owner != k->me) {
+    if (owned(x) && x->fp != NULL && !ours(k)) {
         x->eram.fdb = !x->eram.fdb;
         push_one(k->e, k->a, K_BLK);
         return what(k, x->eram.fdb ? "FDB" : "LDB");
@@ -1264,12 +1282,12 @@ static const char *m_po_ack(msg_ctx *k)
         po = po_by_id(k->x, k->cmd.po_id);
     } else {
         for (i = k->x->have_track ? k->x->trk.npo : 0; i-- > 0;)
-            if (k->x->trk.po[i].to == k->me && k->x->trk.po[i].status == V2_PO_PENDING) {
+            if (nas_mine(k->e, k->x->trk.po[i].to, 0) && k->x->trk.po[i].status == V2_PO_PENDING) {
                 po = &k->x->trk.po[i];
                 break;
             }
     }
-    if (po == NULL || po->to != k->me)
+    if (po == NULL || !nas_mine(k->e, po->to, 0))
         return "NO POINT OUT";
     if (po->status != V2_PO_ACCEPTED &&
         sent(nas_send_atc_data_to(k->e, V2_ATC_POINTOUT_ACCEPT, po->from, k->a->session, NULL)))
@@ -1292,7 +1310,7 @@ static const char *m_track_drop(msg_ctx *k)
 {
     if (!ours(k))
         return "TRACK NOT OWNED";
-    if (sent(nas_send_atc_data(k->e, V2_ATC_DROP_TRACK, k->a->session, NULL)))
+    if (take_from_coworker(k) != 0 || sent(nas_send_atc_data(k->e, V2_ATC_DROP_TRACK, k->a->session, NULL)))
         return "NOT CONNECTED";
     return what(k, "TRACK DROP");
 }
@@ -1377,6 +1395,15 @@ static const char *run(msg_ctx *k, const nas_eram_msg *msg)
         return "FLID NOT FOUND";
     k->x = acx(k->a);
     init_ac(k->x);
+    switch (k->cmd.kind) {
+    case NAS_EM_PICK:
+    case NAS_EM_READOUT:
+    case NAS_EM_LEADER:
+    case NAS_EM_HSF_TOGGLE: break; /* the display's own: allowed to anyone */
+    default:
+        if (gate(k) != NULL)
+            return gate(k);
+    }
     switch (k->cmd.kind) {
     case NAS_EM_PICK: return m_pick(k);
     case NAS_EM_HANDOFF: return m_handoff(k);
@@ -1468,7 +1495,7 @@ void nas_eram_clear_pointout(nas *e, nas_conn *c, slice inv, const char *method,
     po = a != NULL ? po_by_id(acx(a), id) : NULL;
     if (e->owner == c && po != NULL) {
         nas_ac *x = acx(a);
-        if (po->from == me(e)) {
+        if (nas_mine(e, po->from, 0)) {
             /* ours: the point-out ends for everyone */
             (void)nas_send_atc_data_to(e, V2_ATC_POINTOUT_RECALL, po->to, a->session, NULL);
         } else if (!po_cleared(x, po) && x->eram.ncleared < V2_MAX_POINTOUTS) {

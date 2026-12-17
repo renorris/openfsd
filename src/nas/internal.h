@@ -15,6 +15,11 @@
  *   frec.c       shared facility records (v2 FACILITY_DATA): the state the
  *                tower displays, strips and clearances share with every
  *                controller of the facility
+ *   positions.c  open positions: this session's record (primary and
+ *                secondary positions), everyone's, the controller list,
+ *                who owns what on which position, the facility leader
+ *   plans.c      flight plans: every plan of the network the client is
+ *                shown (the ARTCC's, and those of aircraft in view)
  *
  * Display modules (STARS, ERAM, tower) plug in at three places: a row in
  * the hub method table (hubcalls.c), a row in the topic table (what a
@@ -37,6 +42,7 @@
 #include "nas/hub.h"
 #include "nas/nas.h"
 #include "nas/navdata.h"
+#include "nas/posrec.h"
 #include "nas/stars.h"
 #include "nas/strips.h"
 #include "nas/tower.h"
@@ -87,6 +93,7 @@ struct nas_conn {
 typedef struct {
     uint32_t revision;
     uint64_t writer, owner, handoff_to;
+    uint64_t beacon_by;            /* who set the code (0 unknown) */
     char owner_label[17];
     uint32_t temp_alt, final_alt;  /* feet, 0 none */
     uint16_t beacon;               /* octal value, V2_CODE_NONE */
@@ -150,6 +157,7 @@ typedef struct {
 typedef struct {
     char name[LNK_NAME_MAX + 1];   /* the callsign the client knows */
     char id[17];                   /* open position id */
+    uint64_t session;
     int have_atc;
     uint8_t facility, nfreq;
     uint32_t freq_khz[V2_MAX_FREQS];
@@ -167,19 +175,24 @@ typedef struct {
 
 /* Requests waiting for the network's answer. */
 typedef struct {
-    int kind;                      /* 0 free, W_CODE, W_METAR, W_TEXT */
+    int kind;                      /* 0 free, W_* */
+    int act;                       /* W_LOOKUP, W_REPLY: what for (L_*) */
+    uint64_t session;              /* W_REPLY: who answers (VERSION: who it is about) */
     uint32_t id;                   /* req_id, query id */
     nas_conn *conn;
     char inv[32];                  /* the hub invocation to complete ("" none) */
     char method[40];
     http_req *r;                   /* W_METAR */
-    char stations[8][8];
+    char stations[8][8];           /* W_METAR */
+    char callsign[V2_LABEL_MAX + 1]; /* W_LOOKUP, W_REPLY: who was asked for */
     unsigned nst, got;
     buf text;
     char *msg;                     /* W_TEXT: the text to send once found */
     long long deadline_ms;
 } nas_wait;
-enum { W_CODE = 1, W_METAR, W_TEXT };
+enum { W_CODE = 1, W_METAR, W_LOOKUP, W_REPLY };
+/* What a lookup by callsign is for. */
+enum { L_TEXT = 1, L_REALNAME, L_ATIS, L_KILL, L_INFO, L_VERSION };
 
 /* The STARS display's engine-wide state. */
 typedef struct {
@@ -255,8 +268,62 @@ enum {
     NAS_FK_SAID_SET = 7,
     NAS_FK_STRIP = 10,             /* a flight strip item (key: its id) */
     NAS_FK_CLEARANCE = 12,         /* a departure clearance and TDLS dump (ARTCC; key: the target) */
-    NAS_FK_HOLD = 13               /* hold annotations (ARTCC; key: the target) */
+    NAS_FK_HOLD = 13,              /* hold annotations (ARTCC; key: the target) */
+    NAS_FK_POSITION = 20           /* a session's open positions (ARTCC; key: the session) */
 };
+
+/* A secondary position of this session. */
+#define NAS_SEC_MAX 8
+typedef struct {
+    const nas_pos *pos;            /* NULL: unused */
+    int active;
+    uint8_t ntrk;
+    uint64_t trk[NAS_PR_MAX_TRK];  /* targets owned on it */
+} nas_secondary;
+
+/* Everyone's POSITION records, read. */
+typedef struct {
+    uint64_t session;
+    char artcc[NAS_FREC_FAC_MAX + 1];
+    nas_posrec r;
+} nas_pr_ent;
+
+/* An open position the client has, by id, and what it was sent. */
+typedef struct {
+    char id[NAS_ID_MAX + 20];
+    uint32_t sig;
+} nas_sent_pos;
+
+typedef struct {
+    nas_pr_ent *e;
+    size_t n, cap;
+    nas_sent_pos *sent;
+    size_t nsent, capsent;
+    uint32_t written_sig;          /* our record's content as last written (0: not written) */
+    int no_write;                  /* an observer on a server that keeps observers' records from it */
+    uint64_t next_write;           /* endpoint clock: written again (liveness) */
+    uint64_t next_check;           /* endpoint clock: look for records gone quiet */
+} nas_pos_state;
+
+/* Every flight plan the engine knows (plans.c). */
+typedef struct {
+    uint64_t subject;
+    char label[V2_LABEL_MAX + 1];
+    uint8_t *msg;                  /* the newest FLIGHT_PLAN, encoded */
+    size_t len;
+    long long at;                  /* unix seconds it arrived */
+    uint64_t from;                 /* who wrote it last */
+    char dep[9], dest[9];
+    int vfr;                       /* rules V */
+    char ecid[4];                  /* computer id */
+    char shown[LNK_NAME_MAX + 1];  /* the aircraft id the client has it under ("" none) */
+} nas_plan;
+
+typedef struct {
+    nas_plan *p;
+    size_t n, cap;
+    uint64_t leaving;              /* an aircraft leaving the view (not in it any more) */
+} nas_plan_state;
 
 typedef struct {
     nas_frec *r;
@@ -299,6 +366,8 @@ struct nas {
     int rating;
     char callsign[LNK_NAME_MAX + 1];
     char real_name[65];
+    char client_name[40];          /* as the client says it is (client info answers) */
+    uint32_t login_cid;
     char info[NAS_INFO_MAX + 1];
     char session_id[17];
     uint32_t tx[NAS_MAX_FREQS], rx[NAS_MAX_FREQS];
@@ -316,6 +385,16 @@ struct nas {
     nas_frec_state fr;
     uint64_t self;                 /* our v2 session (0 before the login) */
     uint32_t strip_seq;            /* strip item ids made here */
+    nas_secondary sec[NAS_SEC_MAX];
+    uint32_t old_freq_hz;          /* the position left by a change: still received */
+    nas_pos_state ps;
+    nas_plan_state pl;
+    int link_down;                 /* the network link is down (the client was told) */
+    int dedup_k;                   /* the callsign alternative being checked (-1: done) */
+    uint32_t dedup_q;              /* its label search */
+    uint64_t dedup_until;          /* endpoint clock: give up waiting */
+    char dedup_cs[LNK_NAME_MAX + 1];
+    char base_callsign[LNK_NAME_MAX + 1];
 };
 
 /* Display modules see the session and its view through these hooks (any
@@ -345,6 +424,10 @@ void nas_session_end(nas *e, const char *why);
 void nas_session_activate(nas *e, int on);
 void nas_session_frequencies(nas *e);
 void nas_session_position(nas *e, const nas_pos *p);
+/* The displays show a track again (its owner's position changed, not the
+ * track), or every track a session owns, is offered or points out. */
+void nas_track_refresh(nas *e, v2c_aircraft *a);
+void nas_owner_changed(nas *e, uint64_t session);
 
 /* Calls to the client (nothing before GetServerConfiguration). */
 buf *nas_call(nas_conn *c, const char *target, uint32_t nargs);
@@ -372,6 +455,11 @@ int nas_send_pointout(nas *e, uint64_t to, uint64_t target);
 int nas_send_text(nas *e, const v2_dest *to, const char *text);
 /* Private text to a callsign: in view, or found by a label search. */
 int nas_send_private(nas *e, const char *callsign, const char *text);
+/* Something for a callsign in view or anywhere on the network (found by
+ * a label search): text, a real name (the invocation inv on c completes
+ * with it), controller info, a kill (text: the reason), client info or
+ * version (the answers come as server messages). 0, or -1. */
+int nas_lookup(nas *e, nas_conn *c, slice inv, const char *method, const char *callsign, int act, const char *text);
 /* A code for target from the position's banks; inv: the invocation to
  * complete when the answer comes. */
 int nas_code_request(nas *e, nas_conn *c, uint64_t target, slice inv, const char *method);
@@ -402,14 +490,19 @@ v2c_aircraft *nas_find_id(nas *e, const char *id);
 typedef struct {
     nas_track_owner o;
     char cs[V2_LABEL_MAX + 1];
+    char fac[NAS_ID_MAX + 1], sec[16];
 } nas_owner_buf;
 
 /* The facility position a session works, and its callsign. hint: the
  * callsign when the session is out of view (a track's owner label). */
 const nas_pos *nas_pos_of(nas *e, uint64_t s, const char *hint, const char **label);
+/* The same for the position target is owned on (a session on several). */
+const nas_pos *nas_pos_of_t(nas *e, uint64_t s, uint64_t target, const char *hint, const char **label);
 /* A track's owner or handoff peer as the client knows it: a STARS TCP, an
  * ERAM sector, or another controller by callsign. */
 void nas_owner_of(nas *e, uint64_t s, const char *hint, nas_owner_buf *b);
+/* The owner of target (the position of s it is owned on). */
+void nas_owner_of_t(nas *e, uint64_t s, uint64_t target, const char *hint, nas_owner_buf *b);
 /* An active controller in view, by its first frequency in Hz (0: none). */
 uint32_t nas_atc_freq(const v2c_aircraft *a);
 /* A controller in view by callsign (not ourselves): its session, or 0. */
@@ -428,6 +521,11 @@ void nas_stars_shared_state(nas *e, nas_conn *c, slice inv, const char *method, 
 void nas_stars_autotrack(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 
 /* ---- eram.c ------------------------------------------------------------------------- */
+
+/* A sector as the client knows it: an ERAM sector, a STARS TCP, or (for a
+ * controller on neither) its callsign (kept in cs). */
+#define CS_BUF (V2_LABEL_MAX + 1 > 17 ? V2_LABEL_MAX + 1 : 17)
+void nas_sector_spec_of(nas *e, uint64_t s, nas_sector_spec *o, char cs[CS_BUF]);
 
 extern const nas_view_hooks nas_eram_view;
 /* Topics: everything after a subscription. */
@@ -499,6 +597,66 @@ void nas_frec_refused(nas *e);
 /* Ends a resync; the next time to call, or UINT64_MAX. */
 uint64_t nas_frec_poll(nas *e, uint64_t now);
 void nas_frec_reset(nas *e);
+
+/* ---- positions.c ------------------------------------------------------------------- */
+
+const char *nas_pos_type(const nas_artcc *a, const nas_pos *p);
+/* This session's record: written when it changes, and every
+ * NAS_PR_ALIVE_MS (force: now). */
+void nas_pos_publish(nas *e, int force);
+/* The session ends: its record goes. */
+void nas_pos_withdraw(nas *e);
+/* A POSITION record changed (frec.c). */
+void nas_pos_frec(nas *e, const nas_frec *r, int del);
+/* Something the controller list shows changed: send the client the
+ * difference. */
+void nas_pos_changed(nas *e);
+uint64_t nas_pos_poll(nas *e, uint64_t now);
+void nas_pos_reset(nas *e);
+/* A session's record (NULL: none). */
+const nas_posrec *nas_pr_of(nas *e, uint64_t session);
+/* The position of session s that owns target: its record's, else (for
+ * this session) the secondary target is on or the primary. NULL: no
+ * record. */
+const nas_pr_pos *nas_pr_owner_pos(nas *e, uint64_t s, uint64_t target);
+/* Does this session work position id (its primary or an active
+ * secondary)? */
+int nas_works(nas *e, const char *position);
+/* Is s this session, or a controller on the position of s that has
+ * target (so its tracks are ours too)? */
+int nas_mine(nas *e, uint64_t s, uint64_t target);
+/* The position of this session target is owned on. */
+const nas_pos *nas_own_pos_for(nas *e, uint64_t target);
+/* The secondary named by a display's facility and TCP or sector (NULL:
+ * none of ours, the primary). */
+nas_secondary *nas_sec_by_sector(nas *e, const char *facility, int has_subset, int subset, const char *sector);
+/* target is owned on sec now (NULL: on the primary). */
+void nas_sec_took(nas *e, nas_secondary *sec, uint64_t target);
+/* Secondary positions: 0, or -1 with a reason. */
+int nas_sec_open(nas *e, const char *facility, const char *position, char *err, size_t cap);
+int nas_sec_close(nas *e, const char *facility, const char *position, char *err, size_t cap);
+int nas_sec_activate(nas *e, const char *facility, const char *position, int on, char *err, size_t cap);
+/* The primary position moves to p (same facility). */
+int nas_pos_change(nas *e, const nas_pos *p, char *err, size_t cap);
+/* The session that runs a facility's automation (0: nobody). */
+uint64_t nas_leader_of(nas *e, const char *facility);
+/* How text from a session is signed: its radio name (radio) or facility
+ * and position name; else its callsign (NULL: not a session with a
+ * record). */
+const char *nas_sender_name(nas *e, uint64_t s, int radio, char *out, size_t cap);
+
+/* ---- plans.c -------------------------------------------------------------------------- */
+
+/* A FLIGHT_PLAN: kept, and shown if it is in scope; the aircraft in view
+ * it belongs to (its plan copied to it), or NULL. */
+v2c_aircraft *nas_plan_on_msg(nas *e, const v2_msg *m);
+/* An aircraft came into view or left it. */
+void nas_plan_bind(nas *e, v2c_aircraft *a);
+void nas_plan_unbind(nas *e, v2c_aircraft *a);
+/* A plan's status or code may have changed. */
+void nas_plan_refresh(nas *e, v2c_aircraft *a);
+const nas_plan *nas_plan_by_label(nas *e, const char *label);
+void nas_plan_reset(nas *e);
 
 /* ---- hubcalls.c ------------------------------------------------------------------- */
 

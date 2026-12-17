@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "proto/fsd.h"
 
 #define NOT_YET "This is not available on openfsd yet."
 
@@ -31,8 +32,24 @@ static int arg_str(call *k, char *out, size_t cap) { return mp_read_cstr(&k->r, 
 
 static int session_ok(call *k)
 {
-    if (k->e->owner != k->c || k->e->state != NAS_S_ONLINE) {
+    if (k->e->owner != k->c || k->e->state != NAS_S_ONLINE || k->e->dedup_k >= 0) {
         fail(k, "No session is running.");
+        return 0;
+    }
+    return 1;
+}
+
+/* Control functions: an active session, not an observer. */
+static int control_ok(call *k)
+{
+    if (!session_ok(k))
+        return 0;
+    if (strcmp(k->e->role, "Observer") == 0) {
+        fail(k, "Observers cannot do that.");
+        return 0;
+    }
+    if (!k->e->active) {
+        fail(k, "Activate the session first.");
         return 0;
     }
     return 1;
@@ -193,18 +210,40 @@ static void m_set_controller_info(call *k)
     done(k);
 }
 
-/* Secondary positions are local to the client: one network session
- * carries the primary position. */
-static void m_secondary(call *k)
+/* Secondary positions: [FacilityId, PositionId]. */
+static void secondary(call *k, int op)
 {
+    char fac[NAS_ID_MAX + 1], pos[NAS_ID_MAX + 1], err[120];
+    uint32_t n;
+    int rc;
     if (!session_ok(k))
         return;
+    if (mp_read_array(&k->r, &n) != 0 || n < 2 || mp_read_cstr(&k->r, fac, sizeof fac) != 0 ||
+        mp_read_cstr(&k->r, pos, sizeof pos) != 0) {
+        fail(k, "Malformed position.");
+        return;
+    }
+    err[0] = '\0';
+    switch (op) {
+    case 0: rc = nas_sec_open(k->e, fac, pos, err, sizeof err); break;
+    case 1: rc = nas_sec_close(k->e, fac, pos, err, sizeof err); break;
+    default: rc = nas_sec_activate(k->e, fac, pos, op == 2, err, sizeof err); break;
+    }
+    if (rc != 0) {
+        fail(k, err[0] ? err : "That position cannot be used.");
+        return;
+    }
     done(k);
 }
 
+static void m_sec_open(call *k) { secondary(k, 0); }
+static void m_sec_close(call *k) { secondary(k, 1); }
+static void m_sec_activate(call *k) { secondary(k, 2); }
+static void m_sec_deactivate(call *k) { secondary(k, 3); }
+
 static void m_change_position(call *k)
 {
-    char fac[NAS_ID_MAX + 1], old[NAS_ID_MAX + 1], nw[NAS_ID_MAX + 1];
+    char fac[NAS_ID_MAX + 1], old[NAS_ID_MAX + 1], nw[NAS_ID_MAX + 1], err[120];
     const nas_pos *p;
     uint32_t n;
     if (!session_ok(k))
@@ -215,11 +254,18 @@ static void m_change_position(call *k)
         return;
     }
     p = nas_artcc_position(&k->e->artcc[k->e->artcc_i], nw);
-    if (p == NULL) {
+    if (p == NULL || (fac[0] && strcmp(k->e->artcc[k->e->artcc_i].fac[p->fac].id, fac) != 0)) {
         fail(k, "Unknown position.");
         return;
     }
-    nas_session_position(k->e, p);
+    if (k->e->pos == NULL || strcmp(k->e->pos->id, old) != 0) {
+        fail(k, "That is not the position this session works.");
+        return;
+    }
+    if (nas_pos_change(k->e, p, err, sizeof err) != 0) {
+        fail(k, err);
+        return;
+    }
     done(k);
 }
 
@@ -301,24 +347,45 @@ static void text_to(call *k, uint8_t kind)
 }
 
 static void m_atc(call *k) { text_to(k, V2_DEST_ATC_CHAT); }
+
+/* To every client of the NAS family (supervisors). */
+static void m_nas_broadcast(call *k)
+{
+    if (k->e->owner == k->c && k->e->rating < FSD_RATING_SUPERVISOR) {
+        fail(k, "Only supervisors can send that.");
+        return;
+    }
+    text_to(k, V2_DEST_NAS);
+}
 static void m_wallop(call *k) { text_to(k, V2_DEST_SUPERVISORS); }
 static void m_broadcast(call *k) { text_to(k, V2_DEST_ALL); }
 
 /* ---- people ------------------------------------------------------------------------------ */
+
+static int callsign_arg(call *k, char *cs, size_t cap)
+{
+    if (arg_str(k, cs, cap) != 0 || !v2_label_valid(slice_cstr(cs))) {
+        fail(k, "Malformed request.");
+        return -1;
+    }
+    return 0;
+}
 
 static void m_real_name(call *k)
 {
     char cs[32];
     v2c_aircraft *a;
     buf *b;
-    if (arg_str(k, cs, sizeof cs) != 0) {
-        fail(k, "Malformed request.");
+    if (callsign_arg(k, cs, sizeof cs) != 0)
         return;
-    }
     a = nas_find_name(k->e, cs);
-    b = nas_hub_begin_result(k->h, k->inv);
-    mp_str(b, a != NULL && a->real_name[0] ? a->real_name : NULL);
-    nas_hub_send(k->h);
+    if ((a != NULL && a->real_name[0]) || k->e->state != NAS_S_ONLINE || k->e->owner != k->c ||
+        nas_lookup(k->e, k->c, k->inv, k->method, cs, L_REALNAME, NULL) != 0) {
+        b = nas_hub_begin_result(k->h, k->inv);
+        mp_str(b, a != NULL && a->real_name[0] ? a->real_name : NULL);
+        nas_hub_send(k->h);
+    }
+    /* else completed with the answer */
 }
 
 static void m_user_id(call *k)
@@ -341,44 +408,44 @@ static void m_user_id(call *k)
     nas_hub_send(k->h);
 }
 
-static void m_controller_info(call *k)
+/* Requests whose answers come later as messages: completed now. */
+static void lookup_now(call *k, int act)
 {
     char cs[32];
-    v2c_aircraft *a;
-    v2_msg q;
-    if (!session_ok(k))
+    if (!session_ok(k) || callsign_arg(k, cs, sizeof cs) != 0)
         return;
-    if (arg_str(k, cs, sizeof cs) != 0 || (a = nas_find_name(k->e, cs)) == NULL) {
-        fail(k, "Not connected.");
+    if (nas_lookup(k->e, NULL, slice_cstr(""), NULL, cs, act, NULL) != 0) {
+        fail(k, "The request cannot be sent.");
         return;
     }
-    v2_msg_init(&q, V2_MSG_QUERY);
-    q.u.query.to.kind = V2_DEST_SESSION;
-    q.u.query.to.session = a->session;
-    q.u.query.kind = V2_Q_ATIS;
-    (void)nas_send(k->e, &q);
     done(k);
 }
+
+static void m_controller_info(call *k) { lookup_now(k, L_ATIS); }
+static void m_client_info(call *k)
+{
+    /* the network answers supervisors only */
+    if (k->e->owner == k->c && k->e->rating < FSD_RATING_SUPERVISOR) {
+        fail(k, "Only supervisors can request client information.");
+        return;
+    }
+    lookup_now(k, L_INFO);
+}
+static void m_client_version(call *k) { lookup_now(k, L_VERSION); }
 
 static void m_kill(call *k)
 {
     char cs[32], reason[256];
-    v2c_aircraft *a;
-    v2_msg m;
-    if (!session_ok(k))
+    if (!session_ok(k) || callsign_arg(k, cs, sizeof cs) != 0)
         return;
-    if (arg_str(k, cs, sizeof cs) != 0 || (a = nas_find_name(k->e, cs)) == NULL) {
-        fail(k, "Not connected.");
-        return;
-    }
+    reason[0] = '\0';
     if (k->nargs > 1 && arg_str(k, reason, sizeof reason) != 0)
         reason[0] = '\0';
-    else if (k->nargs <= 1)
-        reason[0] = '\0';
-    v2_msg_init(&m, V2_MSG_KILL);
-    m.u.kill.target = a->session;
-    m.u.kill.reason = slice_cstr(reason);
-    if (nas_send(k->e, &m) != 0) {
+    if (k->e->rating < FSD_RATING_SUPERVISOR) {
+        fail(k, "Only supervisors can disconnect a client.");
+        return;
+    }
+    if (nas_lookup(k->e, NULL, slice_cstr(""), NULL, cs, L_KILL, reason) != 0) {
         fail(k, "The request cannot be sent.");
         return;
     }
@@ -391,7 +458,7 @@ static void m_amend(call *k)
 {
     nas_fp_edit ed;
     char err[200];
-    if (!session_ok(k))
+    if (!control_ok(k))
         return;
     if (nas_read_fp_edit(&k->r, &ed) != 0) {
         fail(k, "Invalid flight plan.");
@@ -408,7 +475,7 @@ static void m_new_code(call *k)
 {
     char acid[32];
     v2c_aircraft *a;
-    if (!session_ok(k))
+    if (!control_ok(k))
         return;
     if (arg_str(k, acid, sizeof acid) != 0 || (a = nas_find_name(k->e, acid)) == NULL) {
         fail(k, "Aircraft not found.");
@@ -424,7 +491,7 @@ static void m_voice_type(call *k)
     char acid[32], type[24];
     const char *code;
     v2c_aircraft *a;
-    if (!session_ok(k))
+    if (!control_ok(k))
         return;
     if (arg_str(k, acid, sizeof acid) != 0 || arg_str(k, type, sizeof type) != 0 ||
         (a = nas_find_name(k->e, acid)) == NULL) {
@@ -444,10 +511,27 @@ static void m_voice_type(call *k)
     done(k);
 }
 
-static void m_nil(call *k)
+/* The remarks of a pilot's own VFR plan (the client is not shown those
+ * plans while the aircraft is out of view). */
+static void m_vfr_remarks(call *k)
 {
-    buf *b = nas_hub_begin_result(k->h, k->inv);
-    mp_nil(b);
+    char acid[32], rem[1025];
+    const nas_plan *p;
+    v2_msg m;
+    buf *b;
+    rem[0] = '\0';
+    if (arg_str(k, acid, sizeof acid) != 0) {
+        fail(k, "Malformed request.");
+        return;
+    }
+    p = nas_plan_by_label(k->e, acid);
+    if (p != NULL && p->vfr && v2_msg_decode(slice_make((const char *)p->msg, p->len), &m) == V2_MSG_OK) {
+        size_t n = m.u.fp.plan.remarks.n < sizeof rem - 1u ? m.u.fp.plan.remarks.n : sizeof rem - 1u;
+        memcpy(rem, m.u.fp.plan.remarks.p, n);
+        rem[n] = '\0';
+    }
+    b = nas_hub_begin_result(k->h, k->inv);
+    mp_str(b, p != NULL && p->vfr ? rem : NULL);
     nas_hub_send(k->h);
 }
 
@@ -493,10 +577,10 @@ static const method_row METHODS[] = {
     {"Unsubscribe", m_unsubscribe},
     {"SetFrequencies", m_set_frequencies},
     {"SetControllerInfo", m_set_controller_info},
-    {"OpenSecondaryPosition", m_secondary},
-    {"CloseSecondaryPosition", m_secondary},
-    {"ActivateSecondaryPosition", m_secondary},
-    {"DeactivateSecondaryPosition", m_secondary},
+    {"OpenSecondaryPosition", m_sec_open},
+    {"CloseSecondaryPosition", m_sec_close},
+    {"ActivateSecondaryPosition", m_sec_activate},
+    {"DeactivateSecondaryPosition", m_sec_deactivate},
     {"ChangeActiveStarsPosition", m_change_position},
     {"ChangeActiveEramPosition", m_change_position},
     {"SendPrivateMessage", m_private},
@@ -504,15 +588,18 @@ static const method_row METHODS[] = {
     {"SendAtcMessage", m_atc},
     {"SendWallopMessage", m_wallop},
     {"SendBroadcastMessage", m_broadcast},
+    {"SendVnasBroadcastMessage", m_nas_broadcast},
     {"GetRealName", m_real_name},
     {"GetUserId", m_user_id},
     {"RequestControllerInfo", m_controller_info},
     {"KillClient", m_kill},
+    {"RequestClientInfo", m_client_info},
+    {"RequestClientVersion", m_client_version},
     {"CreateFlightPlan", m_amend},
     {"AmendFlightPlan", m_amend},
     {"RequestNewBeaconCode", m_new_code},
     {"SetVoiceType", m_voice_type},
-    {"GetVfrFlightPlanRemarks", m_nil},
+    {"GetVfrFlightPlanRemarks", m_vfr_remarks},
     {"GenerateFrd", m_tdls},
     {"SendClearance", m_tdls},
     {"TdlsDump", m_tdls},
