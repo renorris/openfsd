@@ -2672,6 +2672,8 @@ OPENFSD_DEMO_PILOTS|Network|int|Demo traffic|Simulated aircraft the server flies
 OPENFSD_DEMO_CENTER|Network|text|Demo traffic centre|Where demo aircraft fly: LAT,LON (default 53.42,-6.27, Dublin Airport).
 OPENFSD_V2_MAX_SESSIONS|Limits|int|v2 sessions in total|More logins are refused as full (default 20000, 0 = no limit).
 OPENFSD_V2_MAX_PER_IP|Limits|int|v2 sessions per address|Raise for events where many users share one address (default 16).
+OPENFSD_V2_FACILITY_RECORDS|Limits|int|Shared facility records|Records controllers' displays share (strips, annotations, positions) kept in all (default 65536, 1024..1048576).
+OPENFSD_V2_FACILITY_RECORDS_PER_FACILITY|Limits|int|Shared records per facility|Of one airport or facility (default 4096, 64..65536).
 OPENFSD_V2_LOGINS_PER_MIN|Limits|int|v2 logins per address per minute|Also the burst (default 10). 0 lifts every per-address limit: load tests only.
 OPENFSD_V2_HANDSHAKES_PER_S|Limits|int|New v2 connections per second|For everyone together, so a reconnect storm cannot starve the sessions already up (default 500 per handshake thread).
 OPENFSD_FSD_MAX_CLIENTS|Limits|int|Classic FSD connections in total|Default 1024.

@@ -41,6 +41,7 @@ enum { VS_HELLO, VS_AUTH, VS_ONLINE, VS_CLOSING };
 typedef struct v2s_sess v2s_sess;
 typedef struct v2s_track v2s_track;     /* track.c */
 typedef struct v2s_frec v2s_frec;       /* facdata.c */
+typedef struct v2s_aplan v2s_aplan;     /* aplan.c */
 #define V2S_FACID_MAX 32                /* FACILITY_DATA facility ids */
 struct v2s_departure;                   /* track.c */
 struct v2s_sess {
@@ -62,6 +63,7 @@ struct v2s_sess {
     uint8_t devkey_regs;    /* DEVICE_KEY_REGISTER messages this session sent (capped) */
     char real_name[65];
     char client_name[33];
+    uint16_t client_major, client_minor; /* CLIENT_INFO's version (QUERY VERSION) */
     /* From CLIENT_INFO (0 if it sent none): what the client supports. A
      * feature older clients lack is offered only to clients whose caps say
      * they have it (docs/upgrades.md). */
@@ -219,6 +221,14 @@ struct v2srv {
     size_t ndeps, capdeps;
     v2s_frec *frec;         /* shared facility records (facdata.c) */
     size_t nfrec, capfrec;
+    uint32_t *frec_ix;      /* their index by (facility, kind, key): entry + 1, 0 empty */
+    size_t frec_ixcap;
+    struct v2s_faccount *faccount; /* records per facility */
+    size_t nfaccount, capfaccount;
+    struct v2s_aplan **aplans; /* plans for aircraft not connected (aplan.c) */
+    size_t naplans, capaplans;
+    uint64_t *aplan_fsd;    /* plaintext pilots that came online: attach due (aplan.c) */
+    size_t naplan_fsd, capaplan_fsd;
     v2_fsdmap *map;
     uint32_t next_bridge_ms;
     v2s_sess *closing;
@@ -336,6 +346,44 @@ void v2s_facdata_remote(v2srv *v, const v2_facility_data *d);
 void v2s_facdata_housekeep(v2srv *v);
 size_t v2s_facdata_count(const v2srv *v);
 void v2s_facdata_free(v2srv *v);
+/* aplan.c: flight plans for aircraft not connected (docs/v2-server.md#flight-plans).
+ * A controller files or amends a plan for a callsign nobody uses: the
+ * server keeps it under a subject id of its own, shows it to every
+ * controller, and attaches it to the next pilot to connect with that
+ * callsign. */
+#define V2S_APLANS_MAX 4096u
+#define V2S_APLAN_REFRESH_MS 60000
+/* The plan's subject id for label (0: none). */
+uint64_t v2s_aplan_id(v2srv *v, slice label);
+/* The label of an absent plan's subject id; NULL if id is not one. */
+const char *v2s_aplan_label(v2srv *v, uint64_t id);
+/* A plan for label from controller `from` (a v2 session, a plaintext client,
+ * 0: the server): kept, numbered, and delivered to v2 controllers here and
+ * on other edges. bridge: rendered for plaintext clients too (not when FSD
+ * already relayed it). 0, or -1 (full, or the plan does not encode). */
+int v2s_aplan_put(v2srv *v, uint64_t from, slice label, const v2_plan *pl, int bridge, v2s_sess *via);
+/* A v2 pilot came online (or relabelled): the absent plan of its label, if
+ * any, becomes its own. 1 if a plan attached. */
+int v2s_aplan_attach(v2s_sess *s);
+/* A plaintext pilot came online (the FSD hook): checked at housekeeping. */
+void v2s_aplan_fsd_login(v2srv *v, uint64_t id);
+/* Plans kept here, for FLIGHT_PLAN_QUERY of subject 0: each as a delivery to s. */
+void v2s_aplan_each(v2srv *v, v2s_sess *s);
+void v2s_aplan_remote(v2srv *v, const v2_flight_plan *fp);
+/* A WITHDRAWN from another edge: its copy goes (sessions are told by the caller). */
+void v2s_aplan_withdrawn_remote(v2srv *v, uint64_t subject);
+/* Entry i of the kept plans: made here; its FLIGHT_PLAN (0 or -1). */
+int v2s_aplan_local_at(v2srv *v, size_t i);
+int v2s_aplan_msg_at(v2srv *v, size_t i, v2_msg *m);
+void v2s_aplan_housekeep(v2srv *v);
+void v2s_aplan_free(v2srv *v);
+/* The plan of subject ended for good (its aircraft left, or the absent plan
+ * attached or expired): FLIGHT_PLAN WITHDRAWN to sessions with capability
+ * NAS here, and to the other edges when local. */
+void v2s_fp_withdrawn(v2srv *v, uint64_t subject, const char *label, int local);
+/* The label of any session (or absent plan) this server knows; "" if none. */
+void v2s_label_of(v2srv *v, uint64_t id, char *out, size_t cap);
+
 /* Deliver m (from field set) to one v2 session; 0 or -1. */
 int v2s_deliver(v2srv *v, uint64_t to, const v2_msg *m);
 
@@ -362,6 +410,8 @@ void v2s_bridge_positions(v2srv *v);
 /* Resolver for s's view (FSD callsigns <-> session ids). */
 void v2s_resolver(v2s_sess *s, v2_resolver *r);
 int v2s_is_fsd(v2srv *v, uint64_t id);
+/* Resolver for the server's own view: FSD callsigns and kept plans. */
+void v2s_fsd_resolver(v2srv *v, v2_resolver *r);
 
 /* demo.c: demo traffic (cfg.demo_pilots). start: 0 or -1 (out of memory).
  * step (each tick, before world_forward): fly them and send what the world
@@ -407,11 +457,17 @@ long long v2s_fp_touch_ms(const v2srv *v);
  * V2S_WRITE_BURST. 1 to go on; 0 refused (ERROR RATE_LIMITED, a strike). */
 #define V2S_WRITE_PER_S 1.0
 #define V2S_WRITE_BURST 10.0
+/* Controllers whose clients keep shared tracks (capability ATC_TRACKS)
+ * write more: amendments and code requests from a radar display. */
+#define V2S_WRITE_TRACKS_PER_S 5.0
+#define V2S_WRITE_TRACKS_BURST 30.0
 int v2s_write_ok(v2s_sess *s, uint32_t type, uint64_t subject);
 /* Facility records (memory only, small) have a bucket of their own: a
  * tower controller moves strips and tags targets in quick runs. */
 #define V2S_FACDATA_PER_S 10.0
 #define V2S_FACDATA_BURST 100.0
+#define V2S_FACDATA_RECORDS 65536u   /* cfg.facility_records default */
+#define V2S_FACDATA_PER_FAC 4096u    /* cfg.facility_records_per_facility default */
 int v2s_facdata_ok(v2s_sess *s, uint32_t type, uint64_t subject);
 /* The same without refusing anything: 1 if a token was taken. */
 int v2s_write_take(v2s_sess *s);

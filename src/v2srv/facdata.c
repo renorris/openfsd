@@ -23,8 +23,6 @@
 #include "v2srv/internal.h"
 
 #define REFRESH_MS 60000
-#define FACDATA_MAX 8192u      /* records on one server */
-#define FACDATA_PER_FAC 1024u  /* records of one facility */
 
 struct v2s_frec {
     char facility[V2S_FACID_MAX + 1];
@@ -38,6 +36,12 @@ struct v2s_frec {
     long long refresh_ms;
 };
 
+/* Records per facility (the per-facility limit). */
+struct v2s_faccount {
+    char facility[V2S_FACID_MAX + 1];
+    size_t n;
+};
+
 static void copy_slice(char *dst, size_t cap, slice s)
 {
     size_t n = s.n < cap - 1u ? s.n : cap - 1u;
@@ -45,29 +49,125 @@ static void copy_slice(char *dst, size_t cap, slice s)
     dst[n] = '\0';
 }
 
+static size_t max_records(const v2srv *v) { return v->cfg.facility_records ? v->cfg.facility_records : V2S_FACDATA_RECORDS; }
+
+static size_t max_per_fac(const v2srv *v)
+{
+    return v->cfg.facility_records_per_facility ? v->cfg.facility_records_per_facility : V2S_FACDATA_PER_FAC;
+}
+
+/* ---- the index: open addressing by (facility, kind, key), linear probing,
+ * entry + 1 (0 empty), at least twice as many slots as records ---- */
+
+static uint32_t hash_of(slice facility, uint8_t kind, slice key)
+{
+    uint32_t h = 2166136261u;
+    size_t i;
+    for (i = 0; i < facility.n; i++)
+        h = (h ^ (unsigned char)facility.p[i]) * 16777619u;
+    h = (h ^ 0x100u ^ kind) * 16777619u;
+    for (i = 0; i < key.n; i++)
+        h = (h ^ (unsigned char)key.p[i]) * 16777619u;
+    return h;
+}
+
+static uint32_t hash_rec(const v2s_frec *r) { return hash_of(slice_cstr(r->facility), r->kind, slice_cstr(r->key)); }
+
+static int ix_build(v2srv *v, size_t cap)
+{
+    uint32_t *ix = calloc(cap, sizeof *ix);
+    size_t i;
+    if (ix == NULL)
+        return -1;
+    free(v->frec_ix);
+    v->frec_ix = ix;
+    v->frec_ixcap = cap;
+    for (i = 0; i < v->nfrec; i++) {
+        size_t j = hash_rec(&v->frec[i]) & (cap - 1u);
+        while (ix[j] != 0)
+            j = (j + 1u) & (cap - 1u);
+        ix[j] = (uint32_t)i + 1u;
+    }
+    return 0;
+}
+
+/* The slot holding entry i (frec_ixcap if none). */
+static size_t ix_slot_of(const v2srv *v, size_t i)
+{
+    size_t j = hash_rec(&v->frec[i]) & (v->frec_ixcap - 1u);
+    while (v->frec_ix[j] != 0) {
+        if (v->frec_ix[j] == i + 1u)
+            return j;
+        j = (j + 1u) & (v->frec_ixcap - 1u);
+    }
+    return v->frec_ixcap;
+}
+
+/* Remove the slot j (backward-shift deletion keeps every probe chain whole). */
+static void ix_remove_slot(v2srv *v, size_t j)
+{
+    size_t mask = v->frec_ixcap - 1u, k = j;
+    v->frec_ix[j] = 0;
+    for (;;) {
+        size_t home;
+        k = (k + 1u) & mask;
+        if (v->frec_ix[k] == 0)
+            return;
+        home = hash_rec(&v->frec[v->frec_ix[k] - 1u]) & mask;
+        /* Move it into the hole unless its home lies between the hole and it. */
+        if ((j <= k) ? (home <= j || home > k) : (home <= j && home > k)) {
+            v->frec_ix[j] = v->frec_ix[k];
+            v->frec_ix[k] = 0;
+            j = k;
+        }
+    }
+}
+
 static v2s_frec *find(v2srv *v, slice facility, uint8_t kind, slice key)
 {
-    size_t i;
-    for (i = 0; i < v->nfrec; i++) {
-        v2s_frec *r = &v->frec[i];
+    size_t j;
+    if (v->frec_ix == NULL)
+        return NULL;
+    j = hash_of(facility, kind, key) & (v->frec_ixcap - 1u);
+    while (v->frec_ix[j] != 0) {
+        v2s_frec *r = &v->frec[v->frec_ix[j] - 1u];
         if (r->kind == kind && slice_eq_cstr(facility, r->facility) && slice_eq_cstr(key, r->key))
             return r;
+        j = (j + 1u) & (v->frec_ixcap - 1u);
     }
     return NULL;
 }
 
-static size_t count_fac(const v2srv *v, slice facility)
+static struct v2s_faccount *fac_count(v2srv *v, const char *facility, int make)
 {
-    size_t i, n = 0;
-    for (i = 0; i < v->nfrec; i++)
-        n += slice_eq_cstr(facility, v->frec[i].facility) ? 1u : 0u;
-    return n;
+    size_t i;
+    for (i = 0; i < v->nfaccount; i++)
+        if (strcmp(v->faccount[i].facility, facility) == 0)
+            return &v->faccount[i];
+    if (!make)
+        return NULL;
+    if (v->nfaccount == v->capfaccount) {
+        size_t nc = v->capfaccount ? v->capfaccount * 2u : 16u;
+        struct v2s_faccount *p = realloc(v->faccount, nc * sizeof *p);
+        if (p == NULL)
+            return NULL;
+        v->faccount = p;
+        v->capfaccount = nc;
+    }
+    v2s_strcpy(v->faccount[v->nfaccount].facility, sizeof v->faccount[0].facility, facility);
+    v->faccount[v->nfaccount].n = 0;
+    return &v->faccount[v->nfaccount++];
 }
 
 static v2s_frec *create(v2srv *v, slice facility, uint8_t kind, slice key)
 {
     v2s_frec *r;
-    if (v->nfrec >= FACDATA_MAX || count_fac(v, facility) >= FACDATA_PER_FAC)
+    struct v2s_faccount *fc;
+    char fac[V2S_FACID_MAX + 1];
+    size_t j;
+    copy_slice(fac, sizeof fac, facility);
+    fc = fac_count(v, fac, 0);
+    if (v->nfrec >= max_records(v) || (fc != NULL && fc->n >= max_per_fac(v)))
         return NULL;
     if (v->nfrec == v->capfrec) {
         size_t nc = v->capfrec ? v->capfrec * 2u : 64u;
@@ -77,18 +177,45 @@ static v2s_frec *create(v2srv *v, slice facility, uint8_t kind, slice key)
         v->frec = p;
         v->capfrec = nc;
     }
-    r = &v->frec[v->nfrec++];
+    if (2u * (v->nfrec + 1u) > v->frec_ixcap) {
+        size_t cap = v->frec_ixcap ? v->frec_ixcap * 2u : 128u;
+        while (cap < 2u * (v->nfrec + 1u))
+            cap *= 2u;
+        if (ix_build(v, cap) != 0)
+            return NULL;
+    }
+    if (fc == NULL && (fc = fac_count(v, fac, 1)) == NULL)
+        return NULL;
+    r = &v->frec[v->nfrec];
     memset(r, 0, sizeof *r);
-    copy_slice(r->facility, sizeof r->facility, facility);
+    memcpy(r->facility, fac, sizeof fac);
     r->kind = kind;
     copy_slice(r->key, sizeof r->key, key);
+    j = hash_rec(r) & (v->frec_ixcap - 1u);
+    while (v->frec_ix[j] != 0)
+        j = (j + 1u) & (v->frec_ixcap - 1u);
+    v->frec_ix[j] = (uint32_t)v->nfrec + 1u;
+    v->nfrec++;
+    fc->n++;
     return r;
 }
 
 static void destroy(v2srv *v, v2s_frec *r)
 {
+    size_t i = (size_t)(r - v->frec), last = v->nfrec - 1u, j;
+    struct v2s_faccount *fc = fac_count(v, r->facility, 0);
+    if (fc != NULL && fc->n > 0 && --fc->n == 0)
+        *fc = v->faccount[--v->nfaccount];
     free(r->value);
-    *r = v->frec[--v->nfrec];
+    if ((j = ix_slot_of(v, i)) < v->frec_ixcap)
+        ix_remove_slot(v, j);
+    if (i != last) {
+        /* The last entry moves into i: its slot now says i. */
+        if ((j = ix_slot_of(v, last)) < v->frec_ixcap)
+            v->frec_ix[j] = (uint32_t)i + 1u;
+        v->frec[i] = v->frec[last];
+    }
+    v->nfrec--;
 }
 
 static int set_value(v2s_frec *r, slice value)
@@ -279,4 +406,10 @@ void v2s_facdata_free(v2srv *v)
     free(v->frec);
     v->frec = NULL;
     v->nfrec = v->capfrec = 0;
+    free(v->frec_ix);
+    v->frec_ix = NULL;
+    v->frec_ixcap = 0;
+    free(v->faccount);
+    v->faccount = NULL;
+    v->nfaccount = v->capfaccount = 0;
 }

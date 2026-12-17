@@ -175,33 +175,39 @@ static void check_fixture(const v2_fixture *fx, void *user)
     T_EQ_INT(enc(&st->b, &m), V2_MSG_OK);
     if (st->b.len != fx->hex_n || memcmp(st->b.p, fx->hex, fx->hex_n) != 0)
         t_fail(__FILE__, __LINE__, "%s/%s: re-encoding differs", fx->file, fx->name);
-    /* every truncation fails, and never reads past the end */
+    /* every truncation fails, and never reads past the end; a body cut
+     * exactly before appended fields is the shorter form of the message
+     * (those fields absent), and re-encodes to itself */
     for (k = 0; k < fx->hex_n; k++) {
         r = v2_msg_decode(bytes_of(fx->hex, k), &m2);
-        if (r == V2_MSG_OK)
+        if (r == V2_MSG_OK && (enc(&st->b, &m2) != 0 || st->b.len != k || memcmp(st->b.p, fx->hex, k) != 0))
             t_fail(__FILE__, __LINE__, "%s/%s: prefix of %lu bytes decoded", fx->file, fx->name, (unsigned long)k);
     }
-    /* extension bytes are kept and re-encoded */
-    memcpy(ext, fx->hex, fx->hex_n);
-    ext[fx->hex_n] = 0x01;
-    ext[fx->hex_n + 1] = 0xFF;
-    ext[fx->hex_n + 2] = 0x00;
-    r = v2_msg_decode(bytes_of(ext, fx->hex_n + 3), &m2);
-    T_EQ_INT(r, V2_MSG_OK);
-    if (r == 0) {
-        T_EQ_INT(m2.ext.n, 3);
-        T_ASSERT(m2.ext.p == (const char *)ext + fx->hex_n);
-        T_EQ_INT(enc(&st->b, &m2), 0);
-        T_ASSERT(st->b.len == fx->hex_n + 3 && memcmp(st->b.p, ext, fx->hex_n + 3) == 0);
-    }
-    /* a full 8192-byte buffer is not exceeded; one byte over is TOO_BIG */
-    if (fx->hex_n < V2_MSG_MAX) {
-        static unsigned char big[V2_MSG_MAX + 1];
-        memset(big, 0x20, sizeof big);
-        memcpy(big, fx->hex, fx->hex_n);
-        T_EQ_INT(v2_msg_decode(bytes_of(big, V2_MSG_MAX), &m2), V2_MSG_OK);
-        T_EQ_INT(m2.ext.n, V2_MSG_MAX - fx->hex_n);
-        T_EQ_INT(v2_msg_decode(bytes_of(big, V2_MSG_MAX + 1), &m2), V2_MSG_TOO_BIG);
+    /* extension bytes are kept and re-encoded (after every field the
+     * receiver knows, appended ones included) */
+    m2 = m;
+    m2.ext = bytes_of((const unsigned char *)"\x01\xff\x00", 3);
+    T_EQ_INT(enc(&st->b, &m2), 0);
+    if (st->b.len <= sizeof ext) {
+        size_t full = st->b.len;
+        memcpy(ext, st->b.p, full);
+        r = v2_msg_decode(bytes_of(ext, full), &m2);
+        T_EQ_INT(r, V2_MSG_OK);
+        if (r == 0) {
+            T_EQ_INT(m2.ext.n, 3);
+            T_ASSERT(m2.ext.p == (const char *)ext + full - 3);
+            T_EQ_INT(enc(&st->b, &m2), 0);
+            T_ASSERT(st->b.len == full && memcmp(st->b.p, ext, full) == 0);
+        }
+        /* a full 8192-byte buffer is not exceeded; one byte over is TOO_BIG */
+        if (full - 3 < V2_MSG_MAX) {
+            static unsigned char big[V2_MSG_MAX + 1];
+            memset(big, 0x20, sizeof big);
+            memcpy(big, ext, full - 3);
+            T_EQ_INT(v2_msg_decode(bytes_of(big, V2_MSG_MAX), &m2), V2_MSG_OK);
+            T_EQ_INT(m2.ext.n, V2_MSG_MAX - (full - 3));
+            T_EQ_INT(v2_msg_decode(bytes_of(big, V2_MSG_MAX + 1), &m2), V2_MSG_TOO_BIG);
+        }
     }
 }
 
@@ -743,14 +749,20 @@ static void test_dest(void)
     m.u.fp.to.kind = V2_DEST_NEARBY;
     T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
     m.u.fp.to.kind = V2_DEST_SERVER;
-    m.u.fp.op = 4;
+    m.u.fp.op = 5;
     T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.fp.op = V2_FP_WITHDRAWN;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.fp.label = slice_cstr("X"); /* one character: not a label */
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.fp.label = slice_cstr("");
     m.u.fp.op = V2_FP_AMEND;
     m.u.fp.plan.route = slice_make(NULL, 3); /* length without bytes */
     T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
 
     /* decode: dest kind byte past the table, a frequency list of 0 or 9, freq 0 */
-    T_EQ_INT(DEC("\x18\x00\x00\x00\x00\x00\x00\x00\x00\x0a\x00", &m), V2_MSG_RANGE);
+    T_EQ_INT(DEC("\x18\x00\x00\x00\x00\x00\x00\x00\x00\x0b\x00", &m), V2_MSG_RANGE);
+    T_EQ_INT(DEC("\x18\x00\x00\x00\x00\x00\x00\x00\x00\x0a\x00", &m), 0); /* NAS */
     T_EQ_INT(DEC("\x18\x00\x00\x00\x00\x00\x00\x00\x00\x06\x00\x00", &m), V2_MSG_LENGTH);
     T_EQ_INT(DEC("\x18\x00\x00\x00\x00\x00\x00\x00\x00\x06\x09\x01\x01\x01\x01\x01\x01\x01\x01\x01\x00", &m),
              V2_MSG_LENGTH);

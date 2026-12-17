@@ -877,6 +877,8 @@ void v2s_fp_lookup(v2s_sess *s)
 {
     v2srv *v = s->srv;
     fp_job *f;
+    if (s->fp == NULL && v2s_aplan_attach(s))
+        return; /* a plan a controller made for its callsign: newer than any stored one */
     if (s->fp != NULL || s->role != V2_ROLE_PILOT || s->cid <= 0 || (v2s_db(v) == NULL && v->cfg.hooks.fp_get == NULL))
         return;
     f = fp_job_new(s, FP_FIND);

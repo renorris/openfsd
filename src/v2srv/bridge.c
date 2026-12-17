@@ -32,12 +32,32 @@
 
 /* ---- resolver ---------------------------------------------------------------------- */
 
+/* A callsign nobody online uses may still name a kept plan (aplan.c). */
+static int aplan_session(v2srv *v, slice callsign, uint64_t *session)
+{
+    uint64_t id = v2s_aplan_id(v, callsign);
+    if (id == 0)
+        return -1;
+    *session = id;
+    return 0;
+}
+
+static int aplan_callsign(v2srv *v, uint64_t session, char *out, size_t cap)
+{
+    const char *l = v2s_aplan_label(v, session);
+    size_t n = l ? strlen(l) : 0;
+    if (l == NULL || n > cap)
+        return -1;
+    memcpy(out, l, n);
+    return (int)n;
+}
+
 static int r_to_session(void *user, slice callsign, uint64_t *session)
 {
     v2s_sess *s = user;
     v2s_sess *t;
     if (s->srv->fsd != NULL)
-        return fsd_id_of(s->srv->fsd, callsign, session);
+        return fsd_id_of(s->srv->fsd, callsign, session) == 0 ? 0 : aplan_session(s->srv, callsign, session);
     /* No FSD server: labels (the session itself first). */
     if (slice_eq_cstr(callsign, s->label)) {
         *session = s->id;
@@ -48,7 +68,7 @@ static int r_to_session(void *user, slice callsign, uint64_t *session)
             *session = t->id;
             return 0;
         }
-    return -1;
+    return aplan_session(s->srv, callsign, session);
 }
 
 static int r_to_callsign(void *user, uint64_t session, char *out, size_t cap)
@@ -56,12 +76,14 @@ static int r_to_callsign(void *user, uint64_t session, char *out, size_t cap)
     v2s_sess *s = user;
     v2s_sess *t;
     size_t n;
-    if (s->srv->fsd != NULL)
-        return fsd_callsign_of(s->srv->fsd, session, out, cap);
+    if (s->srv->fsd != NULL) {
+        int k = fsd_callsign_of(s->srv->fsd, session, out, cap);
+        return k >= 0 ? k : aplan_callsign(s->srv, session, out, cap);
+    }
     /* No FSD server: v2 sessions go by their labels (stored plan text). */
     t = session == s->id ? s : v2s_find(s->srv, session);
     if (t == NULL || (n = strlen(t->label)) > cap)
-        return -1;
+        return aplan_callsign(s->srv, session, out, cap);
     memcpy(out, t->label, n);
     return (int)n;
 }
@@ -72,6 +94,29 @@ void v2s_resolver(v2s_sess *s, v2_resolver *r)
     r->to_session = r_to_session;
     r->to_callsign = r_to_callsign;
     r->self = s->id;
+}
+
+static int rs_to_session(void *user, slice callsign, uint64_t *session)
+{
+    v2srv *v = user;
+    if (v->fsd != NULL && fsd_id_of(v->fsd, callsign, session) == 0)
+        return 0;
+    return aplan_session(v, callsign, session);
+}
+
+static int rs_to_callsign(void *user, uint64_t session, char *out, size_t cap)
+{
+    v2srv *v = user;
+    int k = v->fsd != NULL ? fsd_callsign_of(v->fsd, session, out, cap) : -1;
+    return k >= 0 ? k : aplan_callsign(v, session, out, cap);
+}
+
+void v2s_fsd_resolver(v2srv *v, v2_resolver *r)
+{
+    r->user = v;
+    r->to_session = rs_to_session;
+    r->to_callsign = rs_to_callsign;
+    r->self = 0;
 }
 
 int v2s_is_fsd(v2srv *v, uint64_t id) { return v->fsd != NULL && fsd_id_is_real(v->fsd, id); }
@@ -230,6 +275,8 @@ static void on_peer_line(void *ud, void *user, const char *line, size_t n)
     }
     if (rc != V2_FSD_MSG)
         return;
+    if (res.msg.type == V2_MSG_FLIGHT_PLAN && v2s_aplan_label(v, res.msg.u.fp.subject) != NULL)
+        return; /* a kept plan: the v2 server told its sessions itself */
     (void)v2s_send(s, &res.msg);
 }
 
@@ -281,6 +328,8 @@ static void on_client_login(void *ud, uint64_t id, const fsd_online *o)
     }
     v2_filter_params_default(&fp);
     v2_filter_init(&c->f, &fp);
+    if (!o->is_atc)
+        v2s_aplan_fsd_login(v, id); /* a plan kept for its callsign attaches */
 }
 
 static void on_client_logout(void *ud, uint64_t id)
@@ -354,6 +403,43 @@ static void on_peer_plan(void *ud, void *user, slice fields)
     }
 }
 
+/* $AM to a callsign nobody online uses (the FSD server asks). From a peer:
+ * the v2 server already made the change (aplan.c), only say whether it
+ * keeps that plan. From a plaintext controller: keep (or change) it. */
+static int on_plan_absent(void *ud, uint64_t from, int from_peer, slice callsign, slice fields)
+{
+    v2srv *v = ud;
+    v2_plan pl;
+    slice *dst[14];
+    size_t i, at = 0;
+    if (from_peer)
+        return v2s_aplan_id(v, callsign) != 0 ? 0 : -1;
+    memset(&pl, 0, sizeof pl);
+    dst[0] = &pl.rules;
+    dst[1] = &pl.aircraft;
+    dst[2] = &pl.tas;
+    dst[3] = &pl.dep;
+    dst[4] = &pl.dep_time;
+    dst[5] = &pl.act_dep_time;
+    dst[6] = &pl.alt;
+    dst[7] = &pl.dest;
+    dst[8] = &pl.hrs_enroute;
+    dst[9] = &pl.min_enroute;
+    dst[10] = &pl.hrs_fuel;
+    dst[11] = &pl.min_fuel;
+    dst[12] = &pl.alternate;
+    dst[13] = &pl.remarks;
+    for (i = 0; i < 14; i++) {
+        const char *c = at < fields.n ? memchr(fields.p + at, ':', fields.n - at) : NULL;
+        if (c == NULL)
+            return -1; /* fewer than the 15 fields of a plan */
+        *dst[i] = slice_make(fields.p + at, (size_t)(c - fields.p) - at);
+        at = (size_t)(c - fields.p) + 1u;
+    }
+    pl.route = slice_make(fields.p + at, fields.n - at);
+    return v2s_aplan_put(v, from, callsign, &pl, 0, NULL);
+}
+
 static void add_existing(void *ctx, const fsd_online *o)
 {
     if (!o->v2)
@@ -374,6 +460,7 @@ void v2s_bridge_init(v2srv *v)
     h.client_position = on_client_position;
     h.plan = on_peer_plan;
     h.atc = on_client_atc;
+    h.plan_absent = on_plan_absent;
     fsd_set_peer_hooks(v->fsd, &h);
     /* Plaintext clients already online (the v2 server started late). */
     fsd_each_online(v->fsd, add_existing, v);

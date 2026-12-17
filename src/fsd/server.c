@@ -744,6 +744,29 @@ static void handle_ident(session *s, const fsd_packet *p)
     }
     s->got_ident = 1;
     copy_name(s->client_name, sizeof s->client_name, fsd_field(p, 3));
+    {
+        /* $ID fields 4 and 5: the client's major and minor version. */
+        uint64_t maj, min;
+        size_t n = 0;
+        s->client_version[0] = '\0';
+        if (p->nf >= 6 && slice_to_u64(fsd_field(p, 4), 10, &maj) == 0 && maj <= 65535u &&
+            slice_to_u64(fsd_field(p, 5), 10, &min) == 0 && min <= 65535u) {
+            char *d = s->client_version;
+            char tmp[6];
+            uint64_t x;
+            size_t k;
+            for (k = 0, x = maj; k == 0 || x > 0; x /= 10u)
+                tmp[k++] = (char)('0' + (int)(x % 10u));
+            while (k > 0)
+                d[n++] = tmp[--k];
+            d[n++] = '.';
+            for (k = 0, x = min; k == 0 || x > 0; x /= 10u)
+                tmp[k++] = (char)('0' + (int)(x % 10u));
+            while (k > 0)
+                d[n++] = tmp[--k];
+            d[n] = '\0';
+        }
+    }
     /* Clients that support VATSIM auth send 9 fields: id(hex) in 2, challenge in 8. */
     if (p->nf >= 9) {
         if (slice_to_u64(fsd_field(p, 2), 16, &id) != 0 || id > 0xffffu) {

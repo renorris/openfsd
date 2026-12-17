@@ -360,6 +360,16 @@ static void r_session(rc_t *r, uint64_t sid)
         r->err = V2_FSD_UNRESOLVED;
 }
 
+/* A plan's aircraft: its session's callsign; one named only by its label
+ * (an amendment by callsign) goes by the label. */
+static void r_subject(rc_t *r, uint64_t sid, slice label)
+{
+    if (sid == V2_SESSION_NONE && label.n > 0)
+        r_raw(r, label, 0);
+    else
+        r_session(r, sid);
+}
+
 /* A sender: session 0 is the server, spelled as openfsd spells it today
  * for that packet type ("server" in #TM #PC $ER $AR, "SERVER" elsewhere). */
 static void r_from(rc_t *r, uint64_t sid, int lower)
@@ -383,9 +393,10 @@ static void r_self(rc_t *r, const char *fallback)
 static void r_dest(rc_t *r, const v2_dest *d)
 {
     static const char *const NAMES[V2_DEST_KIND_COUNT] = {"SERVER", NULL, "*", "*S", "*A", "*P", NULL,
-                                                          "@49999", "@94835", "@94836"};
+                                                          "@49999", "@94835", "@94836", NULL};
     size_t i;
-    if (d->kind >= V2_DEST_KIND_COUNT) {
+    if (d->kind >= V2_DEST_KIND_COUNT || (NAMES[d->kind] == NULL && d->kind != V2_DEST_SESSION &&
+                                          d->kind != V2_DEST_FREQUENCY)) {
         r->err = V2_FSD_MALFORMED;
     } else if (d->kind == V2_DEST_SESSION) {
         r_session(r, d->session);
@@ -421,6 +432,7 @@ static const qkind QKINDS[V2_Q_KIND_COUNT] = {
     {"ATIS", -1, -1, -1, 1},    {"IP", -1, -1, -1, -1},     {"INF", -1, -1, 0, 0},
     {"FP", 0, -1, -1, -1},      {"IPC", -1, -1, -1, -1},    {"ACC", -1, -1, 0, 0},
     {"NEWINFO", -1, -1, -1, -1}, {"NEWATIS", -1, -1, -1, -1}, {"SIMDATA", -1, -1, -1, -1},
+    {NULL, -1, -1, -1, -1}, /* VERSION: native only */
 };
 
 typedef struct {
@@ -443,7 +455,7 @@ static int qkind_of(slice name)
 {
     int k;
     for (k = 1; k < V2_Q_KIND_COUNT; k++)
-        if (slice_eq_cstr(name, QKINDS[k].name))
+        if (QKINDS[k].name != NULL && slice_eq_cstr(name, QKINDS[k].name))
             return k;
     return V2_Q_OTHER;
 }
@@ -1491,6 +1503,8 @@ static int render(rc_t *r, const v2_msg *msg)
         r_u(r, g->u.unbind.cid);
         break;
     case V2_MSG_TEXT:
+        if (g->u.text.to.kind == V2_DEST_NAS)
+            return 0; /* native only */
         r_s(r, "#TM");
         r_from(r, g->u.text.from, 1);
         r_c(r, ':');
@@ -1503,6 +1517,8 @@ static int render(rc_t *r, const v2_msg *msg)
         const v2_query *q = &g->u.query;
         int reply = g->type == V2_MSG_REPLY;
         const qkind *k = q->kind < V2_Q_KIND_COUNT ? &QKINDS[q->kind] : &QKINDS[0];
+        if (q->kind != V2_Q_OTHER && k->name == NULL)
+            return 0; /* native only */
         r_s(r, reply ? "$CR" : "$CQ");
         r_from(r, q->from, 0);
         r_c(r, ':');
@@ -1610,16 +1626,18 @@ static int render(rc_t *r, const v2_msg *msg)
         break;
     case V2_MSG_FLIGHT_PLAN: {
         const v2_flight_plan *fp = &g->u.fp;
+        if (fp->op == V2_FP_WITHDRAWN)
+            return 0; /* native only */
         if (fp->op == V2_FP_AMEND) {
             r_s(r, "$AM");
             r_from(r, fp->from, 0);
             r_c(r, ':');
             r_dest(r, &fp->to);
             r_c(r, ':');
-            r_session(r, fp->subject);
+            r_subject(r, fp->subject, fp->label);
         } else {
             r_s(r, "$FP");
-            r_session(r, fp->subject);
+            r_subject(r, fp->subject, fp->label);
             r_c(r, ':');
             r_dest(r, &fp->to);
         }
@@ -1627,6 +1645,8 @@ static int render(rc_t *r, const v2_msg *msg)
         break;
     }
     case V2_MSG_FLIGHT_PLAN_QUERY:
+        if (g->u.fp_query.subject == V2_SESSION_NONE)
+            return 0; /* every plan: native only */
         r_s(r, "$CQ");
         r_from(r, g->u.fp_query.from, 0);
         r_s(r, ":SERVER:FP:");

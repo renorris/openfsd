@@ -11,7 +11,10 @@
  * The body is the message's fields in catalog order. Bytes after the last
  * field a receiver knows are extension bytes: they are kept in `ext`, and an
  * encoder appends them unchanged, so a relay never drops fields added by a
- * newer peer.
+ * newer peer. Fields appended to a message after its first definition are
+ * optional: a body that ends before one decodes it as zero (empty), and an
+ * encoder writes appended fields only up to the last one not at that default
+ * (all of them when extension bytes follow).
  *
  * Wire primitives (all multi-byte integers big-endian):
  *   u8 u16 u32 u64 i32   fixed width
@@ -145,7 +148,8 @@ enum {
     V2_DEST_ATC_CHAT = 7,    /* @49999 */
     V2_DEST_ATC_NEARBY = 8,  /* @94835 */
     V2_DEST_NEARBY = 9,      /* @94836 */
-    V2_DEST_KIND_COUNT = 10
+    V2_DEST_NAS = 10,        /* every NAS-family client (capability NAS); TEXT only, no FSD form */
+    V2_DEST_KIND_COUNT = 11
 };
 #define V2_DEST_BIT(k) (1u << (k))
 
@@ -154,7 +158,10 @@ enum { V2_AUTH_PASSWORD = 1, V2_AUTH_TOKEN = 2, V2_AUTH_DEVICE = 3, V2_AUTH_RESU
 enum { V2_NOTICE_MOTD = 1, V2_NOTICE_INFO = 2, V2_NOTICE_WARNING = 3, V2_NOTICE_MAINTENANCE = 4 };
 enum { V2_UNBIND_OUT_OF_VIEW = 1, V2_UNBIND_LOGOFF = 2, V2_UNBIND_KILLED = 3, V2_UNBIND_TIMEOUT = 4 };
 enum { V2_HANDOFF_REQUEST = 1, V2_HANDOFF_ACCEPT = 2, V2_HANDOFF_REFUSE = 3, V2_HANDOFF_CANCEL = 4 };
-enum { V2_FP_FILE = 1, V2_FP_AMEND = 2, V2_FP_RESULT = 3 };
+/* WITHDRAWN: the plan ended (its aircraft left for good, or a plan for an
+ * aircraft not connected was attached or expired); to sessions with
+ * capability NAS and between servers only. */
+enum { V2_FP_FILE = 1, V2_FP_AMEND = 2, V2_FP_RESULT = 3, V2_FP_WITHDRAWN = 4 };
 enum {
     V2_SECTOR_GRANTED = 1, V2_SECTOR_DENIED = 2, V2_SECTOR_RELEASED = 3,
     V2_SECTOR_REVOKED = 4, V2_SECTOR_HELD = 5
@@ -209,6 +216,8 @@ enum { V2_PO_PENDING = 1, V2_PO_ACCEPTED = 2, V2_PO_REJECTED = 3 };
 #define V2_CAP_VIS_CENTERS (1u << 7)  /* VIS_CENTER */
 #define V2_CAP_ATC_TRACKS (1u << 8)   /* TRACK, CODE_REQUEST / CODE_RESULT, ATC_DATA ops 19..22 */
 #define V2_CAP_FACILITY_DATA (1u << 9) /* FACILITY_DATA, FACILITY_SUBSCRIBE */
+#define V2_CAP_NAS (1u << 10)          /* a NAS-family client: every plan network-wide (FLIGHT_PLAN_QUERY of
+                                        * subject 0, WITHDRAWN), TEXT dest NAS, QUERY VERSION */
 
 /* QUERY / REPLY kinds: the FSD $CQ/$CR type. 0 = other (name carries it). */
 enum {
@@ -227,7 +236,8 @@ enum {
     V2_Q_NEWINFO = 12, /* NEWINFO */
     V2_Q_NEWATIS = 13, /* NEWATIS */
     V2_Q_SIMDATA = 14, /* SIMDATA */
-    V2_Q_KIND_COUNT = 15
+    V2_Q_VERSION = 15, /* a session's client software and version, answered by the server (no FSD form) */
+    V2_Q_KIND_COUNT = 16
 };
 
 /* ATC_DATA operations (FSD $CQ to @94835 and #PC CCP shared state). */
@@ -557,6 +567,7 @@ typedef struct {
     slice global_data;
     uint8_t npo;
     v2_track_po po[V2_MAX_POINTOUTS];
+    uint64_t beacon_by;   /* appended: the session that set the assigned code (0: none, or the server) */
 } v2_track;
 
 typedef struct {
@@ -601,6 +612,7 @@ typedef struct {
     uint64_t subject;
     uint32_t revision;
     v2_plan plan;
+    slice label;          /* appended: the subject's callsign (0..10; empty: not given) */
 } v2_flight_plan;
 
 typedef struct {

@@ -80,6 +80,10 @@ static void usage(FILE *out)
           "  --v2-max-per-ip N      v2 sessions online per address, IPv6 per /64 (default 16, as\n"
           "                    FSD; 0 = none; env OPENFSD_V2_MAX_PER_IP). Raise for shared NAT\n"
           "                    at events\n"
+          "  --v2-facility-records N  shared facility records the v2 server keeps in all (default\n"
+          "                    65536, 1024..1048576; env OPENFSD_V2_FACILITY_RECORDS)\n"
+          "  --v2-facility-records-per-facility N  of one facility (default 4096, 64..65536; env\n"
+          "                    OPENFSD_V2_FACILITY_RECORDS_PER_FACILITY)\n"
           "  --v2-handshakes-per-s N  new v2 connections per second in all (default 500 per\n"
           "                    handshake thread, 500 on one CPU; 0 = no limit; env\n"
           "                    OPENFSD_V2_HANDSHAKES_PER_S): the rest retry, so a reconnect\n"
@@ -660,6 +664,8 @@ static int server_main(int argc, char **argv)
     const char *v2_hs = env_or("OPENFSD_V2_HANDSHAKES_PER_S", "");
     const char *v2_max = env_or("OPENFSD_V2_MAX_SESSIONS", "");
     const char *v2_per_ip = env_or("OPENFSD_V2_MAX_PER_IP", "");
+    const char *v2_frec = env_or("OPENFSD_V2_FACILITY_RECORDS", "");
+    const char *v2_frec_fac = env_or("OPENFSD_V2_FACILITY_RECORDS_PER_FACILITY", "");
     const char *p2p_opt = env_or("OPENFSD_P2P", "on");
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
@@ -782,6 +788,12 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--v2-max-per-ip") == 0) {
             v2_per_ip = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-facility-records") == 0) {
+            v2_frec = val;
+            i++;
+        } else if (val && strcmp(arg, "--v2-facility-records-per-facility") == 0) {
+            v2_frec_fac = val;
             i++;
         } else if (val && strcmp(arg, "--p2p") == 0) {
             p2p_opt = val;
@@ -1173,6 +1185,22 @@ static int server_main(int argc, char **argv)
                 goto out;
             }
             vc.max_per_ip = (size_t)lim;
+        }
+        if (v2_frec[0]) {
+            if (slice_to_int(slice_cstr(v2_frec), 1024, 1048576, &lim) != 0) {
+                log_error("bad v2 facility records: %s (1024..1048576)", v2_frec);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.facility_records = (size_t)lim;
+        }
+        if (v2_frec_fac[0]) {
+            if (slice_to_int(slice_cstr(v2_frec_fac), 64, 65536, &lim) != 0) {
+                log_error("bad v2 facility records per facility: %s (64..65536)", v2_frec_fac);
+                crypto_wipe_mem(&vc.key, sizeof vc.key);
+                goto out;
+            }
+            vc.facility_records_per_facility = (size_t)lim;
         }
         if (v2_hs[0]) {
             if (slice_to_int(slice_cstr(v2_hs), 0, 1000000, &lim) != 0) {

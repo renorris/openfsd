@@ -22,6 +22,7 @@ void fsd_view(const session *s, fsd_online *o)
     o->is_atc = s->is_atc;
     o->proto_rev = s->proto_rev;
     o->client_name = s->client_name;
+    o->client_version = s->client_version;
     o->ip = s->ip;
     o->lat = s->lat;
     o->lon = s->lon;

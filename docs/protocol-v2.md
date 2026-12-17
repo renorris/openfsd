@@ -161,6 +161,7 @@ String classes:
 | 7 | `ATC_CHAT` | `@49999` | ATC chat |
 | 8 | `ATC_NEARBY` | `@94835` | controllers in range |
 | 9 | `NEARBY` | `@94836` | everyone in range |
+| 10 | `NAS` | – | every session with capability `NAS` (supervisor broadcast to those clients; `TEXT` only) |
 
 A field's table says which kinds it accepts; others are rejected.
 
@@ -169,6 +170,10 @@ A field's table says which kinds it accepts; others are rejected.
 - Fields are read in order; a message that ends inside a field, a length or count out of range, a
   string outside its class or an out-of-range value is **malformed**. The receiver drops it and MAY
   answer `ERROR` 4 (`SYNTAX`). Malformed input never closes the session by itself.
+- Fields marked *appended* in the catalog came after the message's first version. A message may
+  end before them; a receiver that finds them missing uses their default (0 or empty). A sender
+  leaves out trailing appended fields that hold their default, so older receivers see the same
+  bytes as before.
 - Bytes after the last field the receiver knows are **extension bytes** (see
   [Versioning](#versioning-and-extensions)). They are kept and forwarded unchanged.
 - A decoder never allocates: strings borrow from the received message.
@@ -573,10 +578,10 @@ Text: private, radio (frequencies), broadcast, ATC chat, wallop. Direction: both
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
 | 1 | `from` | u64 | Sender session; 0 = the server. Clients send their own id or 0; the server overwrites it. |
-| 2 | `to` | dest | Recipient (any dest kind). |
+| 2 | `to` | dest | Recipient (any dest kind; NAS only here). |
 | 3 | `text` | str TEXT, 0..4096 bytes | The message. |
 
-FSD: `#TM`.
+FSD: `#TM`; dest NAS has no FSD form.
 
 Example (`messages/18-text.txt`, fixture `text-private`): Private message (colons in the text survive).
 
@@ -890,6 +895,7 @@ The shared ATC state of a target, as the server keeps it: owner, pending handoff
 | | `pointouts.from` | u64 | Controller that pointed it out. |
 | | `pointouts.to` | u64 | Controller it was pointed out to. |
 | | `pointouts.status` | u8 | 1 pending, 2 accepted, 3 rejected. |
+| 16 | `beacon_by` | u64 | Appended (optional): Session that set the assigned code (its `BEACON`, or the requester of a `CODE_REQUEST`); 0 = none or unknown. |
 
 Example (`messages/39-track.txt`, fixture `track`): SAN_APP tracks ROU1887, offers it to LAX_35_CTR and has pointed it out to SAN_TWR.
 
@@ -985,7 +991,7 @@ File, amend, or deliver a flight plan. The server stores it against the subject'
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
-| 1 | `op` | u8 | 1 file, 2 amend, 3 result (the server delivering a plan: query answer or relay). |
+| 1 | `op` | u8 | 1 file, 2 amend, 3 result (the server delivering a plan: query answer or relay), 4 withdrawn (the plan ended; to sessions with capability `NAS` only). |
 | 2 | `from` | u64 | Sender session; 0 = the server. Clients send their own id or 0; the server overwrites it. |
 | 3 | `to` | dest | SERVER, a session, ALL_ATC (`*A`) or ATC_NEARBY. |
 | 4 | `subject` | u64 | Aircraft the plan belongs to. |
@@ -1005,8 +1011,9 @@ File, amend, or deliver a flight plan. The server stores it against the subject'
 | 18 | `alternate` | str TEXT, 0..8 bytes | Alternate aerodrome. |
 | 19 | `remarks` | str TEXT, 0..1024 bytes | Remarks. |
 | 20 | `route` | str TEXT, 0..2048 bytes | Route. |
+| 21 | `label` | str TOKEN, 0..10 bytes | Appended (optional): The subject's callsign, empty if not given. The server fills it in every delivery; a controller amending by callsign sends subject 0 and the callsign here. |
 
-FSD: `$FP` (file / result) and `$AM` (amend). Plan fields stay text so every FSD value survives.
+FSD: `$FP` (file / result) and `$AM` (amend). Plan fields stay text so every FSD value survives; op 4 has no FSD form.
 
 Example (`messages/40-flight-plan.txt`, fixture `fp-file`): A pilot files (to SERVER): op 1.
 
@@ -1024,6 +1031,16 @@ hex 46 44 20 4a 35 30 20 53 53 4f 20 4a 34 20 49 4e 4b 20 47 45 45 4b 59 20
 hex 42 4f 4f 56 45 37
 ```
 
+Server behavior: an amendment (op 2) with subject 0 names its aircraft by `label`. A pilot online
+with that callsign gets the amendment; otherwise the server keeps the plan for the callsign under a
+subject id of its own and delivers it to every controller as op 3 to ALL_ATC (with the label), the
+sender included, so it learns the id. Controllers amend it by that id or the callsign. When a pilot
+connects with the callsign the plan becomes the pilot's (filed anew, op 1) and the kept plan ends with
+op 4 for its id; one nobody claims ends the same way after the relink window. Sessions with capability
+`NAS` also get op 4 when a pilot has left for good (its plan is no longer anyone's). Plaintext
+controllers see kept plans as `$AM` to the callsign, and their own `$AM` to a callsign nobody online
+uses makes or changes a kept plan.
+
 ### 0x41 FLIGHT_PLAN_QUERY
 
 Ask the server for a session's flight plan. Direction: C→S.
@@ -1031,9 +1048,9 @@ Ask the server for a session's flight plan. Direction: C→S.
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
 | 1 | `from` | u64 | Sender session; 0 = the server. Clients send their own id or 0; the server overwrites it. |
-| 2 | `subject` | u64 | Aircraft. |
+| 2 | `subject` | u64 | Aircraft; 0 (from a controller or observer with capability `NAS`): every plan on the network. |
 
-FSD: `$CQ … SERVER:FP:<callsign>`. Answer: FLIGHT_PLAN op 3, or ERROR 8 with the subject.
+FSD: `$CQ … SERVER:FP:<callsign>`. Answer: FLIGHT_PLAN op 3, or ERROR 8 with the subject. Subject 0: one op 3 per plan the servers keep (their pilots', and plans kept for aircraft not connected); no FSD form.
 
 Example (`messages/41-flight-plan-query.txt`, fixture `fp-query`): `$CQ … FP` from the docs.
 
@@ -1316,6 +1333,7 @@ callsign in a payload field, which is taken out of `args`); `args` are the remai
 | 12 | `NEWINFO` | – | – | |
 | 13 | `NEWATIS` | – | – | |
 | 14 | `SIMDATA` | – | – | |
+| 15 | `VERSION` | – | – | native only: asked of the server (`to` SERVER) about `target`; the server answers with args `name`, `version` (from the target's `CLIENT_INFO`, or a plaintext client's `$ID`) |
 
 A query whose target is not a session the sender can see, or whose fields do not fit the kind, still
 travels: generically (`kind` 0) or through the tunnel.
@@ -1382,7 +1400,7 @@ owner changes nothing.
 | `HANDOFF` refuse or cancel | `handoff_to` cleared |
 | `DROP_TRACK` from the owner | untracked, the pending handoff ends |
 | `TEMP_ALT`, `FINAL_ALT` | feet, or `FLnnn` as hundreds of feet; anything else clears it |
-| `BEACON` | four octal digits; anything else clears it |
+| `BEACON` | four octal digits; anything else clears it. `beacon_by` names the sender (for `CODE_REQUEST`, the requester) |
 | `SCRATCHPAD`, `SCRATCHPAD2`, `VOICE_TYPE`, `GLOBAL_DATA` | the text (empty clears it) |
 | `POINTOUT` | a pending point-out from the sender to the receiver |
 | `POINTOUT_ACCEPT`, `POINTOUT_REJECT`, `POINTOUT_RECALL` | that point-out accepted, rejected or removed |
@@ -1409,6 +1427,27 @@ every other edge as a `TRACK`; each edge keeps a copy of every track and takes o
 revision (equal revisions: the higher writer). Codes are unique among the tracks an edge knows, so
 two controllers on different edges asking within the same moment can be given the same code.
 
+## Flight plans for aircraft not connected
+
+A controller may file or amend a plan for a callsign no aircraft uses yet: `FLIGHT_PLAN` operation
+`AMEND` with `subject` 0 and `label` the callsign (a plaintext controller: `$AM` to that callsign).
+If an aircraft with that callsign is online the plan is its own, as if amended by session. Otherwise
+the server **keeps** it under a subject id of its own and sends it, operation `RESULT` with the
+label, to every controller and observer, the sender included (that is how the sender learns the id);
+plaintext controllers see `$AM` to the callsign from the sender. Later amendments by callsign or by
+that id change it. A server keeps a limited number (4096) and answers `ERROR` `SERVER_FULL` past it.
+
+When an aircraft with the callsign connects, v2 or plaintext, the kept plan becomes its plan (filed
+anew under the aircraft's session, `$FP` to plaintext controllers) and the kept one ends. A kept
+plan nobody claims ends after the server's plan relink window. When a kept plan ends, and when an
+aircraft leaves for good, sessions with capability `NAS` get `FLIGHT_PLAN` operation `WITHDRAWN` for
+its subject; other clients do not.
+
+`FLIGHT_PLAN_QUERY` with `subject` 0 from a non-pilot with capability `NAS` asks for every plan: the
+server sends each plan it knows (aircraft and kept), as operation `RESULT` with the label. On a
+network of edges each edge answers for its own aircraft and plans; kept plans travel between edges
+as `RESULT` to `ALL_ATC` (refreshed every minute) and `WITHDRAWN`.
+
 ## Shared facility data
 
 Some state belongs to a facility rather than to one aircraft or one controller: the annotations a
@@ -1416,14 +1455,15 @@ surface display puts on its targets, temporary map data, a tower's strip bays, d
 FSD has no messages for it, so every client keeps its own. The v2 server keeps it for the clients
 that want it, as **records**, and does not read them: a record is a facility id, a kind and a key
 chosen by the clients that use them, and an opaque value up to 6144 bytes. Sessions ask for it with
-capability `FACILITY_DATA` (bit 9); only controllers may write or subscribe.
+capability `FACILITY_DATA` (bit 9); controllers may write and subscribe, observers may subscribe.
 
 **Writing.** A controller sends `FACILITY_DATA` with `revision` and `writer` 0. The server gives the
 record the next revision and the writer's session, keeps it (the last writer wins), and sends it to
 every session subscribed to its facility, the writer included, so every client ends up applying
 changes in the server's order. `DELETE` removes it. A session may write 10 records a second (bursts of 100) and is refused
-past that with `ERROR` `RATE_LIMITED`, like any other write; a server keeps up to 1024 records per facility and 8192 in all, and refuses a new record past that
-with `ERROR` `RATE_LIMITED`.
+past that with `ERROR` `RATE_LIMITED`, like any other write. A server keeps a limited number of
+records per facility and in all (server settings; 4096 and 65536 by default) and refuses a new
+record past that with `ERROR` `RATE_LIMITED`.
 
 **Reading.** `FACILITY_SUBSCRIBE` names the facilities whose records a session receives (up to 16;
 each one replaces the set before). For every facility new to the set the server first sends each
@@ -1521,7 +1561,7 @@ their effect explicit:
 | Input: 16 KiB/s per client, 128 KiB burst | the transport stops acknowledging (flow control), nothing is dropped. Messages are not refused for volume |
 | METAR: 8 in flight per client, 32 in total | `ERROR` 9 with `ref_type` `0x48` |
 | Text and queries to broadcast destinations (`*`, `*S`, `*A`, `*P`) | role checks as today (`$CQ` to `*` is controllers only): `ERROR` 14 |
-| Changes the server stores: flight plans filed or amended and sector claims, 1 a second per session, burst 10 (openfsd's defaults) | `ERROR` 32 (`RATE_LIMITED`) with `ref_type` the refused message; the change is not made, and the sender may retry after a pause |
+| Changes the server stores: flight plans filed or amended, sector claims and the every-plan `FLIGHT_PLAN_QUERY`, 1 a second per session, burst 10 (openfsd's defaults); 5 a second, burst 30, for controllers with `ATC_TRACKS` | `ERROR` 32 (`RATE_LIMITED`) with `ref_type` the refused message; the change is not made, and the sender may retry after a pause |
 | Per-message-type limits added later (text flood, label changes, searches) | `ERROR` 32 (`RATE_LIMITED`), never fatal; the message is dropped and the sender may retry after a pause |
 
 Rate limits are server configuration; clients MUST NOT assume particular values. A server never
@@ -1557,6 +1597,7 @@ answers a refused message with more bytes than it received (no amplification).
 | 7 | `VIS_CENTERS` | `VIS_CENTER` |
 | 8 | `ATC_TRACKS` | `TRACK`, `CODE_REQUEST`, `CODE_RESULT`, `ATC_DATA` operations 19 to 22 ([shared tracks](#shared-tracks)) |
 | 9 | `FACILITY_DATA` | `FACILITY_DATA`, `FACILITY_SUBSCRIBE` ([shared facility data](#shared-facility-data)) |
+| 10 | `NAS` | a client of the NAS family: receives `TEXT` to `NAS`, `FLIGHT_PLAN` operation `WITHDRAWN`, and may ask `FLIGHT_PLAN_QUERY` for every plan ([kept plans](#flight-plans-for-aircraft-not-connected)) |
 
 FSD's own `CAPS` exchange is unaffected: it is an ordinary `QUERY`/`REPLY` between clients.
 

@@ -74,7 +74,7 @@ local KINDS = { [0] = "STATIC", [1] = "LINEAR", [2] = "TURN", [3] = "FULL" }
 local TIERS = { [0] = "A", [1] = "B", [2] = "C", [3] = "D", [4] = "E", [5] = "nobody", [6] = "ATC", [7] = "custom" }
 local DEST_KINDS = {
     [0] = "SERVER", [1] = "SESSION", [2] = "ALL", [3] = "SUPERVISORS", [4] = "ALL_ATC", [5] = "ALL_PILOTS",
-    [6] = "FREQUENCY", [7] = "ATC_CHAT", [8] = "ATC_NEARBY", [9] = "NEARBY",
+    [6] = "FREQUENCY", [7] = "ATC_CHAT", [8] = "ATC_NEARBY", [9] = "NEARBY", [10] = "NAS",
 }
 local DELTA_BITS = { "lat", "lon", "alt", "hdg", "pitch", "bank", "vn", "ve", "vu", "yaw_rate",
     "acc_along", "acc_vert", "roll_rate", "pitch_rate" }
@@ -320,6 +320,7 @@ local CATALOG = {
             {n="to", t="u64"},
             {n="status", t="u8"},
         }},
+        {n="beacon_by", t="u64", opt=true},
     }},
     [0x3a] = {name="CODE_REQUEST", dir="C→S", fields={
         {n="req_id", t="vu"},
@@ -370,6 +371,7 @@ local CATALOG = {
         {n="alternate", t="str", c="TEXT", lo=0, hi=8},
         {n="remarks", t="str", c="TEXT", lo=0, hi=1024},
         {n="route", t="str", c="TEXT", lo=0, hi=2048},
+        {n="label", t="str", c="TOKEN", lo=0, hi=10, opt=true},
     }},
     [0x41] = {name="FLIGHT_PLAN_QUERY", dir="C→S", fields={
         {n="from", t="u64"},
@@ -917,6 +919,8 @@ end
 local function dissect_fields(num, mname, fields, prefix, s, pos, limit, tvb, tree)
     local vals = {}
     for _, f in ipairs(fields) do
+        -- A field appended to the message later: absent from older senders' bodies.
+        if f.opt and pos > limit then break end
         local key = prefix .. f.n
         local pf = MF[num][key]
         local start = pos

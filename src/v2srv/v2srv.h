@@ -120,7 +120,7 @@ typedef struct {
 enum { V2SRV_SESSION_UP = 1, V2SRV_SESSION_DOWN, V2SRV_SESSION_UPDATE };
 
 /* Audiences of a broadcast (hooks.broadcast, v2srv_route_in). */
-enum { V2SRV_TO_ALL = 1, V2SRV_TO_ATC, V2SRV_TO_PILOTS, V2SRV_TO_SUP };
+enum { V2SRV_TO_ALL = 1, V2SRV_TO_ATC, V2SRV_TO_PILOTS, V2SRV_TO_SUP, V2SRV_TO_NAS /* capability NAS */ };
 
 /* A candidate for LABEL_SEARCH (v2srv_label_result). */
 typedef struct {
@@ -242,6 +242,8 @@ typedef struct {
                                   * account and label within this long of its last activity:
                                   * filed, amended, or the end of its last session (86400) */
     uint32_t login_timeout_ms;   /* LOGIN must arrive within (15000) */
+    size_t facility_records;     /* shared facility records kept in all (65536) */
+    size_t facility_records_per_facility; /* of one facility (4096) */
     double handshakes_per_s;     /* new connections per second in all; each costs five X25519
                                   * operations (on hs_threads). -1 auto: 500 per handshake thread,
                                   * 500 without; 0 = no limit */
@@ -339,6 +341,8 @@ typedef struct {
     unsigned long long facdata_changes;   /* shared facility record revisions made here */
     unsigned long long codes_assigned;    /* CODE_REQUESTs answered with a code */
     size_t tracks;                        /* shared tracks known here */
+    size_t facility_records;              /* shared facility records kept here */
+    size_t kept_plans;                    /* flight plans kept for aircraft not connected */
     unsigned build_threads;
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass (all its steps) */
     double pass_step_ms;                  /* the longest step of the last interest pass */

@@ -64,6 +64,8 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | logins per address per minute, also the burst. `0` lifts every per-address limit, handshakes and sessions per address included; use it only for load tests |
 | `--v2-max-sessions N` | `OPENFSD_V2_MAX_SESSIONS` | `20000` | sessions online at most on this server (each edge counts its own); more logins get `SERVER_FULL`. The default is below what one 8-CPU server held in the [capacity](#capacity) tests (33–57k); raise it on such a machine. `0` means no limit |
 | `--v2-max-per-ip N` | `OPENFSD_V2_MAX_PER_IP` | `16` (as `--fsd-max-per-ip`) | sessions online per address (IPv6 per /64); more get `SERVER_FULL` "Too many sessions from your address", and new connections from an address with twice as many sessions (online or logging in) are dropped before any key work. A resume that takes over a session still online is not counted twice. Raise it for shared NAT at events. `0` (or `--v2-logins-per-min 0`) means no limit |
+| `--v2-facility-records N` | `OPENFSD_V2_FACILITY_RECORDS` | `65536` | shared facility records ([`FACILITY_DATA`](protocol-v2.md#0x3c-facility_data)) the server keeps in all, `1024..1048576`; a new record beyond it is refused `RATE_LIMITED` "Too many facility records" |
+| `--v2-facility-records-per-facility N` | `OPENFSD_V2_FACILITY_RECORDS_PER_FACILITY` | `4096` | of one facility, `64..65536` |
 | `--auth-queue N` | `OPENFSD_AUTH_QUEUE` | `256` | password checks waiting for a worker, FSD and v2 logins together (8 run at once); more logins are refused as busy and v2 clients retry later ([login](#login)) |
 | `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
@@ -259,6 +261,15 @@ later the same day, gets the plan back without filing again.
   Servers' clocks must agree to well within the few seconds a session takes to move.
 - **Expiry.** Plans whose last activity is older than the window are deleted every hour (by the
   core on an edge-and-core network). Until then they are simply not attached.
+- **Plans for aircraft not connected.** A controller may amend a plan for a callsign nobody uses
+  yet (a v2 `FLIGHT_PLAN` by label, a plaintext `$AM` to that callsign). The server keeps it in
+  memory under an id of its own, shows it to every controller and observer, and attaches it when an
+  aircraft with that callsign connects, v2 or plaintext: it becomes that pilot's plan and is stored
+  as usual. One that nobody claims within the relink window ends; so do they all when the server
+  restarts. At most 4096 are kept per server. On a network of edges the edge that took it keeps it
+  and sends it to the others every minute ([protocol](protocol-v2.md#flight-plans-for-aircraft-not-connected)).
+- **Labels.** Every `FLIGHT_PLAN` the server sends names the aircraft's callsign in `label`, so a
+  client can show plans of aircraft it has no handle for.
 
 ## Shared tracks
 
@@ -276,6 +287,8 @@ also read into the track.
   when it dropped), the aircraft it tracked become untracked and its handoffs and point-outs end.
   When an aircraft leaves for good its track ends. A controller that drops and resumes, here or on
   another edge, keeps its tracks.
+- **Who set the code.** `TRACK` names the session that last set the code (`beacon_by`), a plaintext
+  controller's `BC` included.
 - **Codes.** `CODE_REQUEST` assigns a free transponder code from the controller's banks, unique
   among tracks and the codes aircraft squawk; it counts against the store write limit
   ([operations](#operations)). Plaintext controllers see the assignment as `$CQ … BC` from the
@@ -286,15 +299,26 @@ also read into the track.
 - **Metrics.** `openfsd_v2_tracks`, `openfsd_v2_track_changes_total` and
   `openfsd_v2_codes_assigned_total` ([operations](operations.md)).
 
+## Clients of the NAS family
+
+Sessions that set capability `NAS` (the nas engine's) get a few things others do not: a supervisor's
+`TEXT` to `NAS` (a broadcast to every such session, on every edge), `FLIGHT_PLAN` `WITHDRAWN` when a
+plan ends, and an answer to `FLIGHT_PLAN_QUERY` with subject 0 (every plan the server knows). Any
+controller or observer may ask the server for another session's client name and version (`QUERY`
+kind `VERSION`); the answer comes from that session's `CLIENT_INFO`, or a plaintext client's `$ID`.
+Controllers with `ATC_TRACKS` may store 5 changes a second (bursts of 30) instead of 1 (bursts of
+10): a radar client amends plans and assigns codes as fast as its controller types.
+
 ## Shared facility data
 
 Controllers of one facility can share state the server does not model, such as surface display
 annotations, strip bays and departure clearances, as opaque records
-([protocol](protocol-v2.md#shared-facility-data)). The server numbers each change, keeps the newest
+([protocol](protocol-v2.md#shared-facility-data)). Observers may read them; only controllers write. The server numbers each change, keeps the newest
 copy, and sends it to every session subscribed to the facility; a late subscriber gets everything so
 far. A record about an aircraft ends when that aircraft leaves for good. A session may write 10 records
 a second (bursts of 100: a tower controller moves strips in quick runs), and a server keeps up to
-1024 records per facility and 8192 in all. Edges keep a
+`--v2-facility-records-per-facility` records per facility (4096) and `--v2-facility-records` in all
+(65536). Edges keep a
 copy of every record, send their changes to each other, and send their own again every minute. The
 nas engine keeps its tower displays' shared state in them.
 

@@ -32,6 +32,8 @@ def field(f, indent):
         parts += ["lo=" + a[0], "hi=" + a[1]]
     elif kind == "fix":
         parts += ["len=" + a[0]]
+    if getattr(f, "appended", False):
+        parts.append("opt=true")
     if f.sub:
         subs = ",\n".join(field(s, indent + "    ") for s in f.sub)
         parts.append("sub={\n" + subs + ",\n" + indent + "}")

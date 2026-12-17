@@ -7,6 +7,13 @@ dir      both
 fsd      $CRSERVER:SAN_GND:ATC:Y:SAN_GND
 hex      21 00 00 00 00 00 00 00 00 01 00 01 aa cb ed d6 db 49 01 00 00 01 aa cb ed d6 db 49 01 01 59
 
+name     cr-version
+desc     The server's answer: SAN_TWR uses openfsd-client 1.4 (native only).
+self     SAN_APP
+dir      no-fsd
+hex      21 00 00 00 00 00 00 00 00 01 00 01 3f 85 8f 11 b6 bf 0f 00 00 01 b6 ad eb bc 93 7e 02 0e 6f 70
+hex      65 6e 66 73 64 2d 63 6c 69 65 6e 74 03 31 2e 34
+
 name     cr-caps
 desc     Capabilities reply (docs example).
 self     JBU1005

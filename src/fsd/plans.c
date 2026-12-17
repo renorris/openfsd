@@ -63,7 +63,7 @@ static void pj_run(job *j)
 
 static void plan_flush(session *s);
 
-static void attach(session *s, const char *plan)
+static void attach(session *s, const char *plan, const char *how)
 {
     fsd_server *srv = s->srv;
     size_t n = strlen(plan);
@@ -72,7 +72,7 @@ static void attach(session *s, const char *plan)
         return;
     memcpy(copy, plan, n + 1u);
     s->flight_plan = copy;
-    log_info("fsd: %s (cid %d): flight plan relinked", s->callsign, s->cid);
+    log_info("fsd: %s (cid %d): flight plan %s", s->callsign, s->cid, how);
     fsd_emit(srv, FSD_EVENT_UPDATE, s);
     /* As if just filed: every controller, plaintext and (through their
      * peers) v2. */
@@ -91,7 +91,7 @@ static void pj_done(job *j)
         s->plan_lookup = 0;
         /* Still online, and nothing filed meanwhile. */
         if (p->rc == 0 && !s->dead && s->state == SESS_ONLINE && s->flight_plan == NULL && !s->plan_ended) {
-            attach(s, p->plan);
+            attach(s, p->plan, "relinked");
             s->plan_touch_ms = 0; /* attached: written now, with this session */
         }
     } else {
@@ -218,4 +218,22 @@ void plan_tick(fsd_server *srv)
     for (s = srv->all; s; s = s->all_next)
         if (s->state == SESS_ONLINE && enabled(s))
             plan_flush(s);
+}
+
+int fsd_plan_attach(fsd_server *srv, uint64_t id, const char *plan)
+{
+    session *s = peer_ids_find(srv, id);
+    char *old;
+    if (s == NULL || s->is_peer || s->is_atc || s->state != SESS_ONLINE || s->dead)
+        return -1;
+    old = s->flight_plan;
+    s->flight_plan = NULL;
+    attach(s, plan, "attached (kept for its callsign)");
+    if (s->flight_plan == NULL) {
+        s->flight_plan = old;
+        return -1;
+    }
+    free(old);
+    plan_changed(s); /* stored as the pilot's own from now on */
+    return 0;
 }

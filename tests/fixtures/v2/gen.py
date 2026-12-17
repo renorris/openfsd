@@ -65,9 +65,9 @@ def varint(v):
     return bytes(out)
 
 
-DEST_KINDS = {"SERVER": 0, "*": 2, "*S": 3, "*A": 4, "*P": 5, "@49999": 7, "@94835": 8, "@94836": 9}
+DEST_KINDS = {"SERVER": 0, "*": 2, "*S": 3, "*A": 4, "*P": 5, "@49999": 7, "@94835": 8, "@94836": 9, "NAS": 10}
 DEST_NAMES = ["SERVER", "SESSION", "ALL", "SUPERVISORS", "ALL_ATC", "ALL_PILOTS", "FREQUENCY",
-              "ATC_CHAT", "ATC_NEARBY", "NEARBY"]
+              "ATC_CHAT", "ATC_NEARBY", "NEARBY", "NAS"]
 
 
 def sid(v):
@@ -150,16 +150,30 @@ def enc(ftype, v, sub=None):
 
 
 class Field:
-    def __init__(self, name, ftype, desc, sub=None):
+    def __init__(self, name, ftype, desc, sub=None, appended=False):
         self.name, self.ftype, self.desc, self.sub = name, ftype, desc, sub
+        self.appended = appended  # added after the message's first definition: optional on the wire
+
+
+def default_of(f):
+    return "" if f.ftype.split(":")[0] in ("str", "bytes") else 0
 
 
 def encode_fields(fields, values):
+    """Fields in order; appended fields only up to the last one not at its
+    default (a value left out of `values` is the default)."""
     unknown = set(values) - {f.name for f in fields}
     assert not unknown, unknown
+    last = 0
+    for i, f in enumerate(fields):
+        if not f.appended:
+            assert f.name in values, f.name
+            last = i + 1
+        elif values.get(f.name, default_of(f)) != default_of(f):
+            last = i + 1
     out = b""
-    for f in fields:
-        out += enc(f.ftype, values[f.name], f.sub)
+    for f in fields[:last]:
+        out += enc(f.ftype, values.get(f.name, default_of(f)), f.sub)
     return out
 
 
@@ -183,6 +197,11 @@ def wire_type(f):
 
 S = Field
 L = "str:LABEL:2:10"
+
+
+def A(name, ftype, desc):
+    """A field appended to a message after its first definition."""
+    return Field(name, ftype, desc, appended=True)
 
 
 def T(lo, hi):
@@ -317,9 +336,9 @@ CATALOG = [
     ]),
     Msg(0x18, "TEXT", "both", "Text: private, radio (frequencies), broadcast, ATC chat, wallop.", [
         S("from", "u64", SID_FROM),
-        S("to", "dest", "Recipient (any dest kind)."),
+        S("to", "dest", "Recipient (any dest kind; NAS only here)."),
         S("text", T(0, 4096), "The message."),
-    ], "`#TM`."),
+    ], "`#TM`; dest NAS has no FSD form."),
     Msg(0x20, "QUERY", "both", "A client query (FSD `$CQ`), generalized: every FSD query type travels in this shape.", [
         S("from", "u64", SID_FROM),
         S("to", "dest", "Recipient."),
@@ -427,6 +446,7 @@ CATALOG = [
             S("to", "u64", "Controller it was pointed out to."),
             S("status", "u8", "1 pending, 2 accepted, 3 rejected."),
         ]),
+        A("beacon_by", "u64", "Session that set the assigned code (its `BEACON`, or the requester of a `CODE_REQUEST`); 0 = none or unknown."),
     ], "", "The server builds a track from every controller's `HANDOFF`, `POINTOUT`, `ATC_DATA` and "
        "`CODE_REQUEST`, v2 and plaintext FSD alike; see [Shared tracks](#shared-tracks)."),
     Msg(0x3A, "CODE_REQUEST", "C→S", "Ask the server for a free transponder code for a target, from the controller's code banks.", [
@@ -464,7 +484,7 @@ CATALOG = [
     ], "", "The server answers with every record of each facility newly in the set (flag `SNAPSHOT`), then "
        "sends their changes as they happen."),
     Msg(0x40, "FLIGHT_PLAN", "both", "File, amend, or deliver a flight plan. The server stores it against the subject's account and label, and attaches it again (filed anew to controllers) when that account comes online with that label within the relink window.", [
-        S("op", "u8", "1 file, 2 amend, 3 result (the server delivering a plan: query answer or relay)."),
+        S("op", "u8", "1 file, 2 amend, 3 result (the server delivering a plan: query answer or relay), 4 withdrawn (the plan ended; to sessions with capability `NAS` only)."),
         S("from", "u64", SID_FROM),
         S("to", "dest", "SERVER, a session, ALL_ATC (`*A`) or ATC_NEARBY."),
         S("subject", "u64", "Aircraft the plan belongs to."),
@@ -484,11 +504,21 @@ CATALOG = [
         S("alternate", T(0, 8), "Alternate aerodrome."),
         S("remarks", T(0, 1024), "Remarks."),
         S("route", T(0, 2048), "Route."),
-    ], "`$FP` (file / result) and `$AM` (amend). Plan fields stay text so every FSD value survives."),
+        A("label", K(0, 10), "The subject's callsign, empty if not given. The server fills it in every delivery; a controller amending by callsign sends subject 0 and the callsign here."),
+    ], "`$FP` (file / result) and `$AM` (amend). Plan fields stay text so every FSD value survives; op 4 has no FSD form.",
+       """Server behavior: an amendment (op 2) with subject 0 names its aircraft by `label`. A pilot online
+with that callsign gets the amendment; otherwise the server keeps the plan for the callsign under a
+subject id of its own and delivers it to every controller as op 3 to ALL_ATC (with the label), the
+sender included, so it learns the id. Controllers amend it by that id or the callsign. When a pilot
+connects with the callsign the plan becomes the pilot's (filed anew, op 1) and the kept plan ends with
+op 4 for its id; one nobody claims ends the same way after the relink window. Sessions with capability
+`NAS` also get op 4 when a pilot has left for good (its plan is no longer anyone's). Plaintext
+controllers see kept plans as `$AM` to the callsign, and their own `$AM` to a callsign nobody online
+uses makes or changes a kept plan."""),
     Msg(0x41, "FLIGHT_PLAN_QUERY", "C→S", "Ask the server for a session's flight plan.", [
         S("from", "u64", SID_FROM),
-        S("subject", "u64", "Aircraft."),
-    ], "`$CQ … SERVER:FP:<callsign>`. Answer: FLIGHT_PLAN op 3, or ERROR 8 with the subject."),
+        S("subject", "u64", "Aircraft; 0 (from a controller or observer with capability `NAS`): every plan on the network."),
+    ], "`$CQ … SERVER:FP:<callsign>`. Answer: FLIGHT_PLAN op 3, or ERROR 8 with the subject. Subject 0: one op 3 per plan the servers keep (their pilots', and plans kept for aircraft not connected); no FSD form."),
     Msg(0x48, "METAR_REQUEST", "C→S", "Ask for a METAR.", [
         S("from", "u64", SID_FROM),
         S("station", K(1, 8), "ICAO station."),
@@ -702,6 +732,8 @@ def build_fixtures():
     fx("TEXT", "text-wallop", "Wallop to supervisors (`*S`).",
        dict(**{"from": "SAN_TWR"}, to="*S", text="N7938C just crashed on the runway and he isn't disconnecting."),
        fsd="#TMSAN_TWR:*S:N7938C just crashed on the runway and he isn't disconnecting.", self="SAN_TWR")
+    fx("TEXT", "text-nas", "A supervisor's broadcast to every NAS-family client (dest NAS, native only).",
+       dict(**{"from": "ABC_SUP"}, to="NAS", text="Event staffing starts at 1900Z"), direction="no-fsd", self="ABC_SUP")
     fx("TEXT", "text-broadcast", "Supervisor broadcast (`*`).",
        dict(**{"from": "ABC_SUP"}, to="*", text="Server restart in 10 minutes"),
        fsd="#TMABC_SUP:*:Server restart in 10 minutes", self="ABC_SUP")
@@ -712,6 +744,9 @@ def build_fixtures():
     fx("QUERY", "cq-atc", "Is SAN_GND a valid controller? (to SERVER; target taken out of the args).",
        dict(**{"from": "SAN_GND"}, to="SERVER", kind=1, name="", target="SAN_GND", args=[]),
        fsd="$CQSAN_GND:SERVER:ATC:SAN_GND", self="SAN_GND")
+    fx("QUERY", "cq-version", "Which client does SAN_TWR use? Asked of the server (native only).",
+       dict(**{"from": "SAN_APP"}, to="SERVER", kind=15, name="", target="SAN_TWR", args=[]),
+       direction="no-fsd", self="SAN_APP")
     fx("QUERY", "cq-caps", "Capabilities query.",
        dict(**{"from": "JBU325"}, to="JBU1005", kind=2, name="", target=0, args=[]),
        fsd="$CQJBU325:JBU1005:CAPS", self="JBU325")
@@ -757,6 +792,9 @@ def build_fixtures():
     fx("REPLY", "cr-atc", "Server: SAN_GND is a valid controller (target at arg 1).",
        dict(**{"from": 0}, to="SAN_GND", kind=1, name="", target="SAN_GND", args=["Y"]),
        fsd="$CRSERVER:SAN_GND:ATC:Y:SAN_GND", self="SAN_GND")
+    fx("REPLY", "cr-version", "The server's answer: SAN_TWR uses openfsd-client 1.4 (native only).",
+       dict(**{"from": 0}, to="SAN_APP", kind=15, name="", target="SAN_TWR", args=["openfsd-client", "1.4"]),
+       direction="no-fsd", self="SAN_APP")
     fx("REPLY", "cr-caps", "Capabilities reply (docs example).",
        dict(**{"from": "JBU1005"}, to="JBU325", kind=2, name="", target=0,
             args=["VERSION=1", "ATCINFO=1", "MODELDESC=1", "ACCONFIG=1", "VISUPDATE=1", "ATCMULTI=1"]),
@@ -872,6 +910,10 @@ def build_fixtures():
     fx("TRACK", "track-gone", "The target left (between servers).",
        dict(target="ROU1887", revision=8, writer=0, flags=1, owner=0, owner_label="", handoff_to=0, temp_alt=0,
             final_alt=0, beacon=0xFFFF, voice="", scratchpad="", scratchpad2="", global_data="", pointouts=[]))
+    fx("TRACK", "track-beacon-by", "SAN_APP assigned ROU1887 its code (appended field `beacon_by`).",
+       dict(target="ROU1887", revision=9, writer="SAN_APP", flags=0, owner="SAN_APP", owner_label="SAN_APP",
+            handoff_to=0, temp_alt=0, final_alt=35000, beacon=0o4602, voice="v", scratchpad="", scratchpad2="",
+            global_data="", pointouts=[], beacon_by="SAN_APP"))
     fx("CODE_REQUEST", "code-request", "A code for ROU1887 from 4601-4677, else 0301-0377.",
        dict(req_id=1, target="ROU1887", ranges=[{"first": 0o4601, "last": 0o4677},
                                                  {"first": 0o0301, "last": 0o0377}]))
@@ -905,8 +947,27 @@ def build_fixtures():
                    remarks="RMK/TCAS SIMBRIEF /V/", route="DOTSS2 CNERY J169 TFD J50 SSO INK GEEKY BOOVE7")),
        fsd="$AMSAN_TWR:SERVER:AAL123:I:H/B737/L:420:KLAX:230:240:35000:KORD:3:15:3:30:KDEN:"
            "RMK/TCAS SIMBRIEF /V/:DOTSS2 CNERY J169 TFD J50 SSO INK GEEKY BOOVE7", self="SAN_TWR")
+    fx("FLIGHT_PLAN", "fp-amend-callsign", "A controller files a plan for DAL2119, not connected: subject 0, the callsign in `label`.",
+       dict(op=2, **{"from": "SAN_TWR"}, to="SERVER", subject=0, revision=0, label="DAL2119",
+            **plan(aircraft="H/B752/L", tas="450", dep="KSAN", dest="KATL", alternate="",
+                   remarks="/V/", route="ZZOOO3 HOMRR J128 HEC")),
+       fsd="$AMSAN_TWR:SERVER:DAL2119:I:H/B752/L:450:KSAN:250:250:35000:KATL:2:40:4:5::/V/:ZZOOO3 HOMRR J128 HEC",
+       direction="to-fsd", self="SAN_TWR")
+    fx("FLIGHT_PLAN", "fp-kept", "The plan the server keeps for DAL2119 (its own subject id), delivered to every controller.",
+       dict(op=3, **{"from": "SAN_TWR"}, to="*A", subject="DAL2119", revision=1, label="DAL2119",
+            **plan(aircraft="H/B752/L", tas="450", dep="KSAN", dest="KATL", alternate="",
+                   remarks="/V/", route="ZZOOO3 HOMRR J128 HEC")),
+       fsd="$FPDAL2119:*A:I:H/B752/L:450:KSAN:250:250:35000:KATL:2:40:4:5::/V/:ZZOOO3 HOMRR J128 HEC",
+       direction="to-fsd", self="SAN_APP")
+    fx("FLIGHT_PLAN", "fp-withdrawn", "The kept plan ended: DAL2119 connected and took it (op 4, native only).",
+       dict(op=4, **{"from": 0}, to="*A", subject="DAL2119", revision=0, label="DAL2119",
+            rules="", aircraft="", tas="", dep="", dep_time="", act_dep_time="", alt="", dest="", hrs_enroute="",
+            min_enroute="", hrs_fuel="", min_fuel="", alternate="", remarks="", route=""),
+       direction="no-fsd", self="SAN_APP")
     fx("FLIGHT_PLAN_QUERY", "fp-query", "`$CQ … FP` from the docs.",
        dict(**{"from": "SAN_GND"}, subject="JBU325"), fsd="$CQSAN_GND:SERVER:FP:JBU325", self="SAN_GND")
+    fx("FLIGHT_PLAN_QUERY", "fp-query-all", "Every plan on the network (subject 0; capability `NAS`, native only).",
+       dict(**{"from": "SAN_APP"}, subject=0), direction="no-fsd", self="SAN_APP")
     fx("METAR_REQUEST", "metar-request", "`$AX` from the docs.",
        dict(**{"from": "SAN_GND"}, station="KSAN"), fsd="$AXSAN_GND:SERVER:METAR:KSAN", self="SAN_GND")
     fx("METAR", "metar", "A METAR (the station is not in the FSD form).",
@@ -1021,6 +1082,8 @@ def annotate(m, f):
     """Field-by-field breakdown of one fixture: (hex, field, value) rows."""
     rows = [(varint(m.num).hex(" "), "type", "0x%02X %s" % (m.num, m.name))]
     for fd in m.fields:
+        if fd.name not in f["values"]:
+            continue
         v = f["values"][fd.name]
         b = enc(fd.ftype, v, fd.sub)
         if fd.ftype.startswith("dest") and isinstance(v, tuple):
@@ -1072,7 +1135,8 @@ def catalog_markdown():
         out.append("| # | Field | Wire type | Meaning |")
         out.append("|---|---|---|---|")
         for i, f in enumerate(m.fields):
-            out.append("| %d | `%s` | %s | %s |" % (i + 1, f.name, wire_type(f), md_escape(f.desc)))
+            out.append("| %d | `%s` | %s | %s%s |" % (i + 1, f.name, wire_type(f),
+                                                  "Appended (optional): " if f.appended else "", md_escape(f.desc)))
             for g in f.sub or []:
                 out.append("| | `%s.%s` | %s | %s |" % (f.name, g.name, wire_type(g), md_escape(g.desc)))
         out.append("")

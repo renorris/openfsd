@@ -27,6 +27,7 @@ typedef struct {
     int is_atc;
     int proto_rev;
     const char *client_name;  /* from $ID, e.g. "vPilot" */
+    const char *client_version; /* from $ID, "major.minor" ("3.8"), or "" */
     const char *ip;
     double lat, lon;
     long long logon_unix, last_update_unix;

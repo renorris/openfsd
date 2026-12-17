@@ -185,7 +185,7 @@ static void test_fixtures(void)
     T_ASSERT(n > 100);
     T_ASSERT(st.both >= 90);
     T_ASSERT(st.to_fsd >= 8);
-    T_EQ_INT(st.no_fsd, 3);
+    T_EQ_INT(st.no_fsd, 8);
     buf_free(&st.scratch);
     buf_free(&st.out);
     buf_free(&st.enc);

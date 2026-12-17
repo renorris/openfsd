@@ -44,6 +44,8 @@ void v2srv_config_defaults(v2srv_config *c)
     c->sector_grace_ms = 120000;
     c->fp_relink_s = 86400;
     c->login_timeout_ms = 15000;
+    c->facility_records = V2S_FACDATA_RECORDS;
+    c->facility_records_per_facility = V2S_FACDATA_PER_FAC;
     c->pilot_range_nm = 50.0;
     c->max_vis_range_nm = 1500.0;
     c->p2p = 1;
@@ -232,6 +234,26 @@ int v2s_send(v2s_sess *s, const v2_msg *m)
         return 0;
     if (!(s->client_caps & V2_CAP_FACILITY_DATA) && m->type == V2_MSG_FACILITY_DATA)
         return 0;
+    if (!(s->client_caps & V2_CAP_NAS) &&
+        ((m->type == V2_MSG_FLIGHT_PLAN && m->u.fp.op == V2_FP_WITHDRAWN) ||
+         (m->type == V2_MSG_TEXT && m->u.text.to.kind == V2_DEST_NAS)))
+        return 0;
+    if (m->type == V2_MSG_FLIGHT_PLAN && m->u.fp.label.n == 0 && m->u.fp.subject != 0) {
+        /* Every delivery names its aircraft's callsign (for receivers that
+         * do not see it). */
+        char lb[V2_LABEL_MAX + 1];
+        v2s_label_of(v, m->u.fp.subject, lb, sizeof lb);
+        if (lb[0] != '\0' && v2_label_valid(slice_cstr(lb))) {
+            v2_msg *c = malloc(sizeof *c);
+            if (c != NULL) {
+                *c = *m;
+                c->u.fp.label = slice_cstr(lb);
+                r = v2s_send(s, c);
+                free(c);
+                return r;
+            }
+        }
+    }
     buf_reset(&v->mb);
     r = v2_msg_encode(&v->mb, m);
     if (r != V2_MSG_OK || v->mb.err) {
@@ -1506,6 +1528,7 @@ static void housekeep(v2srv *v)
     v2s_p2p_housekeep(v);
     v2s_track_housekeep(v);
     v2s_facdata_housekeep(v);
+    v2s_aplan_housekeep(v);
     {
         tp_endpoint_stats es;
         long long dt = now - v->rate_ms;
@@ -1846,6 +1869,7 @@ void v2srv_stop(v2srv *v)
     v2s_p2p_free(v);
     v2s_track_free(v);
     v2s_facdata_free(v);
+    v2s_aplan_free(v);
     world_free(v->wd);
     v2s_idmap_free(&v->ids);
     {
@@ -1935,6 +1959,8 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     out->sessions = v->nonline;
     out->demo_pilots = v->ndemo_up;
     out->tracks = v2s_track_count(v);
+    out->facility_records = v2s_facdata_count(v);
+    out->kept_plans = v->naplans;
     out->pilots = out->controllers = out->observers = 0;
     for (s = v->all; s; s = s->all_next) {
         if (s->state != VS_ONLINE)

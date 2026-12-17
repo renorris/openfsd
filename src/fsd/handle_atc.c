@@ -261,7 +261,15 @@ void handle_fp_amendment(fsd_server *srv, session *s, const fsd_packet *p)
         return;
     t = registry_find(srv->reg, target);
     if (t == NULL) {
-        sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
+        /* A plan for an aircraft not connected: the v2 server keeps those. */
+        if (srv->hooks.plan_absent == NULL ||
+            srv->hooks.plan_absent(srv->hooks.ud, s->id, s->is_peer, target, plan) != 0) {
+            sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
+            return;
+        }
+        buf_reset(&srv->scratch);
+        fsd_build_fp_amendment(&srv->scratch, self_cs(s), slice_cstr("*A"), target, plan);
+        route_all(srv, s, TO_ATC, srv->scratch.p, srv->scratch.len);
         return;
     }
     if (store_plan(t, plan) != 0)

@@ -23,7 +23,10 @@
  * higher revision (ties: the higher writer). The aircraft's own edge ends
  * the track when the aircraft has left for good (TRACK flag GONE), and the
  * owner's own edge releases tracks whose owner has left for good. A session
- * that drops and resumes keeps both. */
+ * that drops and resumes keeps both.
+ *
+ * The assigned code remembers who set it (beacon_by: a BC, or a code the
+ * server picked for a CODE_REQUEST), for clients that show it. */
 #include <stdlib.h>
 #include <string.h>
 
@@ -42,6 +45,7 @@ struct v2s_track {
     uint64_t handoff_to;
     uint32_t temp_alt, final_alt;
     uint16_t beacon;
+    uint64_t beacon_by;  /* who set the assigned code */
     char voice[9];
     char sp[65], sp2[65];
     char gd[257];
@@ -95,14 +99,17 @@ static int is_pilot(v2srv *v, uint64_t id)
     return e != NULL && (e->info.kind == V2_ROLE_PILOT || e->info.kind == 0);
 }
 
-/* A controller's callsign as others know it (the label; a plaintext
- * client's callsign). */
-static void label_of(v2srv *v, uint64_t id, char *out, size_t cap)
+/* A session's callsign as others know it (the label; a plaintext client's
+ * callsign; an absent plan's callsign). */
+void v2s_label_of(v2srv *v, uint64_t id, char *out, size_t cap)
 {
     v2s_sess *s = v2s_find(v, id);
     uint32_t slot;
     world_ent *e;
+    const char *al;
     out[0] = '\0';
+    if (id == 0)
+        return;
     if (s != NULL) {
         copy_text(out, cap, slice_cstr(s->label));
         return;
@@ -118,6 +125,8 @@ static void label_of(v2srv *v, uint64_t id, char *out, size_t cap)
     slot = slot_of(v, id);
     if (slot != WORLD_NONE && (e = world_get(v->wd, slot)) != NULL)
         copy_text(out, cap, slice_cstr(e->info.label));
+    else if ((al = v2s_aplan_label(v, id)) != NULL)
+        copy_text(out, cap, slice_cstr(al));
 }
 
 static int empty(const v2s_track *t)
@@ -164,6 +173,7 @@ static void to_msg(const v2s_track *t, v2_msg *m)
     k->temp_alt = t->temp_alt;
     k->final_alt = t->final_alt;
     k->beacon = t->beacon;
+    k->beacon_by = t->beacon <= 07777u ? t->beacon_by : 0;
     k->voice = slice_cstr(t->voice);
     k->scratchpad = slice_cstr(t->sp);
     k->scratchpad2 = slice_cstr(t->sp2);
@@ -283,7 +293,7 @@ static int set_owner(v2srv *v, v2s_track *t, uint64_t owner)
         t->owner_label[0] = '\0';
         return 1;
     }
-    label_of(v, owner, lb, sizeof lb);
+    v2s_label_of(v, owner, lb, sizeof lb);
     if (t->owner == owner && strcmp(lb, t->owner_label) == 0)
         return 0;
     t->owner = owner;
@@ -417,8 +427,10 @@ void v2s_track_msg(v2srv *v, uint64_t from, const v2_msg *m)
         case V2_ATC_FINAL_ALT: ch = set_u32(&t->final_alt, alt_of(arg0(a))); break;
         case V2_ATC_BEACON: {
             uint16_t c = code_of(arg0(a));
-            ch = t->beacon != c;
+            uint64_t by = c <= 07777u ? from : 0;
+            ch = t->beacon != c || t->beacon_by != by;
             t->beacon = c;
+            t->beacon_by = by;
             break;
         }
         case V2_ATC_SCRATCHPAD: ch = set_str(t->sp, sizeof t->sp, arg0(a)); break;
@@ -537,10 +549,11 @@ void v2s_track_code_request(v2s_sess *s, const v2_code_request *q)
         return;
     }
     v->st.codes_assigned++;
-    if (t->beacon != code) {
+    if (t->beacon != code || t->beacon_by != s->id) {
         char txt[5];
         v2_msg a;
         t->beacon = code;
+        t->beacon_by = s->id;
         changed(v, t, s->id);
         /* Everyone else learns it as the requester's BC. */
         txt[0] = (char)('0' + (code >> 9 & 7u));
@@ -611,6 +624,7 @@ static void departed(v2srv *v, uint64_t id)
 {
     size_t j;
     v2s_facdata_departed(v, id);
+    v2s_fp_withdrawn(v, id, NULL, 1); /* its plan is no longer anyone's */
     for (j = 0; j < v->tracks.cap; j++) {
         v2s_track *t = at(v, j);
         int ch = 0;
@@ -693,6 +707,7 @@ void v2s_track_remote(v2srv *v, const v2_track *k)
     t->temp_alt = k->temp_alt;
     t->final_alt = k->final_alt;
     t->beacon = k->beacon;
+    t->beacon_by = k->beacon_by; /* 0 from an edge that predates it */
     copy_text(t->voice, sizeof t->voice, k->voice);
     copy_text(t->sp, sizeof t->sp, k->scratchpad);
     copy_text(t->sp2, sizeof t->sp2, k->scratchpad2);

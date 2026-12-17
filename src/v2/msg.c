@@ -57,6 +57,7 @@ typedef struct {
     const field *f;
     unsigned char nf;
     int (*check)(const void *u);
+    unsigned char nreq; /* fields every body has; the rest were appended later (optional on decode) */
 } msg_desc;
 
 #define OFF(s, m) ((unsigned short)offsetof(s, m))
@@ -215,7 +216,7 @@ static const field f_result[] = {
 /* TEXT */
 static const field f_text[] = {
     D_U64(v2_text, from),
-    D_DEST(v2_text, to, DEST_ALL),
+    D_DEST(v2_text, to, DEST_ALL | V2_DEST_BIT(V2_DEST_NAS)),
     D_STR(v2_text, text, C_TEXT, 0, 4096),
 };
 /* QUERY, REPLY */
@@ -330,7 +331,10 @@ static const field f_track[] = {
     D_STR(v2_track, scratchpad2, C_TEXT, 0, 64),
     D_STR(v2_track, global_data, C_TEXT, 0, 256),
     D_LIST(v2_track, po, 0, V2_MAX_POINTOUTS, l_track_po),
+    /* appended */
+    D_U64(v2_track, beacon_by),
 };
+#define TRACK_REQ 15
 /* CODE_REQUEST, CODE_RESULT */
 static const field f_code_range[] = {
     D_U16(v2_code_range, first, 0, 07777),
@@ -375,7 +379,7 @@ static const field f_squawk[] = {
 #define D_PLAN(m, hi) {"plan." #m, F_STR, C_TEXT, \
     (unsigned short)(offsetof(v2_flight_plan, plan) + offsetof(v2_plan, m)), 0, hi, NULL}
 static const field f_fp[] = {
-    D_U8(v2_flight_plan, op, 1, 3),
+    D_U8(v2_flight_plan, op, 1, V2_FP_WITHDRAWN),
     D_U64(v2_flight_plan, from),
     D_DEST(v2_flight_plan, to, DEST_SERVER_OR_SESSION | V2_DEST_BIT(V2_DEST_ALL_ATC) |
                                    V2_DEST_BIT(V2_DEST_ATC_NEARBY)),
@@ -396,7 +400,10 @@ static const field f_fp[] = {
     D_PLAN(alternate, 8),
     D_PLAN(remarks, 1024),
     D_PLAN(route, 2048),
+    /* appended */
+    D_STR(v2_flight_plan, label, C_TOKEN, 0, V2_LABEL_MAX),
 };
+#define FP_REQ 20
 static const field f_fp_query[] = {
     D_U64(v2_fp_query, from),
     D_U64(v2_fp_query, subject),
@@ -531,6 +538,12 @@ static int check_tunnel(const void *u)
 
 static int code_ok(uint16_t c) { return c <= 07777u || c == V2_CODE_NONE; }
 
+static int check_fp(const void *u)
+{
+    const v2_flight_plan *m = u;
+    return m->label.n == 0 || v2_label_valid(m->label);
+}
+
 static int check_track(const void *u)
 {
     const v2_track *m = u;
@@ -561,7 +574,9 @@ static int check_facdata(const void *u)
 
 /* ---- the catalog ----------------------------------------------------------------- */
 
-#define MSG(t, d, f, chk) {V2_MSG_##t, #t, V2_DIR_##d, f, NF(f), chk}
+#define MSG(t, d, f, chk) {V2_MSG_##t, #t, V2_DIR_##d, f, NF(f), chk, NF(f)}
+/* A message with fields appended after its first nreq. */
+#define MSGX(t, d, f, chk, nreq) {V2_MSG_##t, #t, V2_DIR_##d, f, NF(f), chk, nreq}
 static const msg_desc CATALOG[] = {
     MSG(SERVER_INFO, S2C, f_server_info, NULL),
     MSG(CLIENT_INFO, C2S, f_client_info, NULL),
@@ -593,12 +608,12 @@ static const msg_desc CATALOG[] = {
     MSG(POINTOUT, BOTH, f_pointout, NULL),
     MSG(ATC_DATA, BOTH, f_atc_data, NULL),
     MSG(SQUAWK_ASSIGN, BOTH, f_squawk, NULL),
-    MSG(TRACK, S2C, f_track, check_track),
+    MSGX(TRACK, S2C, f_track, check_track, TRACK_REQ),
     MSG(CODE_REQUEST, C2S, f_code_request, check_code_request),
     MSG(CODE_RESULT, S2C, f_code_result, check_code_result),
     MSG(FACILITY_DATA, BOTH, f_facdata, check_facdata),
     MSG(FACILITY_SUBSCRIBE, C2S, f_facsub, NULL),
-    MSG(FLIGHT_PLAN, BOTH, f_fp, NULL),
+    MSGX(FLIGHT_PLAN, BOTH, f_fp, check_fp, FP_REQ),
     MSG(FLIGHT_PLAN_QUERY, C2S, f_fp_query, NULL),
     MSG(METAR_REQUEST, C2S, f_metar_request, NULL),
     MSG(METAR, S2C, f_metar, NULL),
@@ -1005,8 +1020,15 @@ int v2_msg_decode(slice in, v2_msg *out)
         out->ext = slice_make(in.p + r.i, in.n - r.i);
         return V2_MSG_UNKNOWN;
     }
-    if ((st = dec_fields(&r, d->f, d->nf, (char *)&out->u)) != 0)
+    if ((st = dec_fields(&r, d->f, d->nreq, (char *)&out->u)) != 0)
         return st;
+    {
+        /* Appended fields: present only in bodies from senders that know them. */
+        size_t i;
+        for (i = d->nreq; i < d->nf && r.i < r.n; i++)
+            if ((st = dec_field(&r, &d->f[i], (char *)&out->u)) != 0)
+                return st;
+    }
     if (d->check && !d->check(&out->u))
         return V2_MSG_RANGE;
     out->ext = slice_make(in.p + r.i, in.n - r.i);
@@ -1147,9 +1169,29 @@ static int enc_fields(wr *w, const field *f, size_t nf, const char *base)
     return V2_MSG_OK;
 }
 
+/* An appended field holding its default (what a body without it decodes to). */
+static int field_default(const field *f, const char *base)
+{
+    const void *at = base + f->off;
+    switch (f->kind) {
+    case F_U8:
+    case F_FLAGS8: return *(const uint8_t *)at == 0;
+    case F_U16: return *(const uint16_t *)at == 0;
+    case F_U32:
+    case F_VU: return *(const uint32_t *)at == 0;
+    case F_I32: return *(const int32_t *)at == 0;
+    case F_U64:
+    case F_VU64: return *(const uint64_t *)at == 0;
+    case F_STR:
+    case F_BYTES: return ((const slice *)at)->n == 0;
+    default: return 0; /* never appended */
+    }
+}
+
 static int enc_msg(wr *w, const v2_msg *m)
 {
     const msg_desc *d = find(m->type);
+    size_t nf, i;
     int st;
     if (d == NULL)
         return m->type == 0 ? V2_MSG_RANGE : V2_MSG_UNKNOWN;
@@ -1157,8 +1199,15 @@ static int enc_msg(wr *w, const v2_msg *m)
         return V2_MSG_RANGE;
     if (m->ext.n && m->ext.p == NULL)
         return V2_MSG_LENGTH;
+    /* Appended fields go up to the last one that is not at its default (all
+     * of them when extension bytes follow): a body that needs none of them
+     * is byte for byte what a sender that predates them writes. */
+    nf = d->nreq;
+    for (i = d->nreq; i < d->nf; i++)
+        if (m->ext.n || !field_default(&d->f[i], (const char *)&m->u))
+            nf = i + 1u;
     w_varint(w, m->type);
-    if ((st = enc_fields(w, d->f, d->nf, (const char *)&m->u)) != 0)
+    if ((st = enc_fields(w, d->f, nf, (const char *)&m->u)) != 0)
         return st;
     w_put(w, m->ext.p, m->ext.n);
     return w->n > V2_MSG_MAX ? V2_MSG_TOO_BIG : V2_MSG_OK;

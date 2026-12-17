@@ -61,6 +61,12 @@ struct tcl {
     int nsector;
     int fps;
     char fp_route[256];
+    uint64_t fp_subject, withdrawn_subject;
+    uint8_t fp_op;
+    char fp_label[16];
+    int withdrawn;
+    char version[64];   /* the last REPLY VERSION: "target name version" */
+    uint64_t trk_beacon_by;
     int label_results, label_count;
     uint64_t label_first;
     int msgs[256];
@@ -229,9 +235,17 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             }
         } else if (m->type == V2_MSG_FLIGHT_PLAN) {
             size_t k = m->u.fp.plan.route.n < sizeof t->fp_route - 1u ? m->u.fp.plan.route.n : sizeof t->fp_route - 1u;
+            if (m->u.fp.op == V2_FP_WITHDRAWN) {
+                t->withdrawn++;
+                t->withdrawn_subject = m->u.fp.subject;
+                break;
+            }
             t->fps++;
             memcpy(t->fp_route, m->u.fp.plan.route.p, k);
             t->fp_route[k] = '\0';
+            t->fp_subject = m->u.fp.subject;
+            t->fp_op = m->u.fp.op;
+            snprintf(t->fp_label, sizeof t->fp_label, "%.*s", (int)m->u.fp.label.n, m->u.fp.label.p);
         } else if (m->type == V2_MSG_TRACK) {
             const v2_track *k = &m->u.track;
             t->trk_target = k->target;
@@ -240,6 +254,7 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             t->trk_writer = k->writer;
             t->trk_rev = k->revision;
             t->trk_beacon = k->beacon;
+            t->trk_beacon_by = k->beacon_by;
             t->trk_npo = k->npo;
             t->trk_po_status = k->npo ? k->po[0].status : 0;
             t->trk_temp = k->temp_alt;
@@ -253,6 +268,10 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             t->fd_flags = d->flags;
             t->fd_rev = d->revision;
             t->fd_writer = d->writer;
+        } else if (m->type == V2_MSG_REPLY && m->u.query.kind == V2_Q_VERSION && m->u.query.argc == 2) {
+            snprintf(t->version, sizeof t->version, "%016llx %.*s %.*s", (unsigned long long)m->u.query.target,
+                     (int)m->u.query.argv[0].n, m->u.query.argv[0].p, (int)m->u.query.argv[1].n,
+                     m->u.query.argv[1].p);
         } else if (m->type == V2_MSG_CODE_RESULT) {
             t->code_results++;
             t->code = m->u.code_result.code;
@@ -2186,6 +2205,7 @@ static void test_tracks(void)
         T_EQ_INT(t_app->code, 04601);
         code = 04601;
         T_ASSERT(fx_until_trk(&f, t_app, trk_beacon_is, &code));
+        T_EQ_INT((long long)t_app->trk_beacon_by, (long long)v2c_session(app)); /* who assigned it */
         T_ASSERT(fx_expect(&f, &ctr, "$CQLON_APP:@94835:BC:BAW1:4601", line, sizeof line) == 0);
         /* asked again: the same code */
         T_EQ_INT(v2c_send(app, &m), 0);
@@ -2193,6 +2213,14 @@ static void test_tracks(void)
         T_ASSERT(fx_until(&f, &t_app->code_results));
         T_EQ_INT(t_app->code, 04601);
     }
+    /* a plaintext controller's BC: the code, and who set it */
+    tc_send(&f.e, &ctr, "$CQLON_CTR:@94835:BC:BAW1:4602");
+    code = 04602;
+    T_ASSERT(fx_until_trk(&f, t_app, trk_beacon_is, &code));
+    T_EQ_INT((long long)t_app->trk_beacon_by, (long long)ctr_id);
+    tc_send(&f.e, &ctr, "$CQLON_CTR:@94835:BC:BAW1:4601");
+    code = 04601;
+    T_ASSERT(fx_until_trk(&f, t_app, trk_beacon_is, &code));
     /* a plaintext controller's plan request reports the assigned code */
     {
         tcl *tp = &f.t[0];
@@ -2248,6 +2276,206 @@ static void test_tracks(void)
         T_ASSERT(st.track_changes >= 8);
         T_EQ_INT(st.codes_assigned, 2);
     }
+    {
+        int i;
+        for (i = 0; i < f.nc; i++)
+            v2c_free(f.c[i]);
+    }
+    f.nc = 0;
+    workers_stop(f.e.w);
+    v2srv_stop(f.v);
+    fsd_server_stop(f.e.srv);
+    loop_free(f.e.l);
+}
+
+/* Plans for aircraft not connected: made by a v2 controller (by callsign)
+ * or a plaintext one ($AM to a callsign nobody uses), seen by everyone,
+ * listed to NAS sessions, and attached when the pilot connects (v2 or
+ * plaintext). Also the server's answer to QUERY VERSION. */
+static int fp_route_is(fx *f, const tcl *t, const char *route)
+{
+    long long until = loop_now_ms() + FX_WAIT_MS;
+    while (strcmp(t->fp_route, route) != 0 && loop_now_ms() < until)
+        fx_pump(f, 1);
+    return strcmp(t->fp_route, route) == 0;
+}
+
+static void amend_by_callsign(v2c *c, const char *label, const char *route)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+    m.u.fp.op = V2_FP_AMEND;
+    m.u.fp.subject = 0;
+    m.u.fp.label = slice_cstr(label);
+    m.u.fp.to.kind = V2_DEST_SERVER;
+    m.u.fp.plan.rules = slice_cstr("I");
+    m.u.fp.plan.aircraft = slice_cstr("B738/L");
+    m.u.fp.plan.tas = slice_cstr("450");
+    m.u.fp.plan.dep = slice_cstr("EIDW");
+    m.u.fp.plan.alt = slice_cstr("37000");
+    m.u.fp.plan.dest = slice_cstr("EGLL");
+    m.u.fp.plan.route = slice_cstr(route);
+    T_EQ_INT(v2c_send(c, &m), 0);
+}
+
+static void test_kept_plans(void)
+{
+    fx f;
+    fsd_config fc;
+    v2srv_config vc;
+    tclient ctr, pil;
+    noise_keypair key;
+    v2c *nas, *plain, *pilot;
+    tcl *t_nas, *t_plain;
+    uint64_t kept, kept2;
+    char line[512];
+    uint8_t priv[32];
+    int fps0;
+    T_CASE("v2srv kept plans: a plan for an aircraft not connected, everywhere, until it connects");
+    memset(&f, 0, sizeof f);
+    env_config(&fc);
+    T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
+    memset(priv, 3, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = fc.auth;
+    vc.build_threads = 1;
+    f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
+    T_ASSERT(f.v != NULL);
+    if (f.v == NULL) {
+        env_stop(&f.e);
+        return;
+    }
+    login_atc(&f.e, &ctr, "EIDW_CTR", 1000, 5);
+    pump(&f.e, 5);
+    tc_send(&f.e, &ctr, "%EIDW_CTR:29550:6:150:5:53.42000:-6.27000:0");
+    nas = fx_atc(&f, "EIDW_APP", V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA | V2_CAP_NAS, 53.42, -6.27);
+    plain = fx_atc(&f, "EIDW_TWR", 0, 53.42, -6.27);
+    t_nas = &f.t[0];
+    t_plain = &f.t[1];
+    T_ASSERT(fx_wait_online(&f, 2));
+    fx_atc_config(nas, 53.42, -6.27);
+    fx_atc_config(plain, 53.42, -6.27);
+    fx_pump(&f, 10);
+
+    /* the NAS controller files a plan for EIN22 by callsign: everyone sees
+     * it, the sender included (it learns the plan's id) */
+    amend_by_callsign(nas, "EIN22", "LIFFY UL975 STU");
+    T_ASSERT(fp_route_is(&f, t_nas, "LIFFY UL975 STU"));
+    T_EQ_STR(t_nas->fp_label, "EIN22");
+    T_EQ_INT(t_nas->fp_op, V2_FP_RESULT);
+    kept = t_nas->fp_subject;
+    T_ASSERT(kept != 0 && kept != v2c_session(nas));
+    T_ASSERT(fp_route_is(&f, t_plain, "LIFFY UL975 STU"));
+    T_EQ_STR(t_plain->fp_label, "EIN22");
+    T_EQ_INT((long long)t_plain->fp_subject, (long long)kept);
+    T_ASSERT(fx_expect(&f, &ctr, "$AMEIDW_APP:*A:EIN22:I:B738/L:450:EIDW:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, "LIFFY UL975 STU") != NULL);
+
+    /* the plaintext controller amends it: the same plan, for everyone */
+    tc_send(&f.e, &ctr, "$AMEIDW_CTR:SERVER:EIN22:I:B738/L:450:EIDW:1200:0:37000:EGLL:1:0:2:0::/V/:LIFFY2");
+    T_ASSERT(fp_route_is(&f, t_nas, "LIFFY2"));
+    T_EQ_INT((long long)t_nas->fp_subject, (long long)kept);
+    T_EQ_STR(t_nas->fp_label, "EIN22");
+    T_ASSERT(fp_route_is(&f, t_plain, "LIFFY2"));
+    /* and makes one of its own for RYR7 */
+    tc_send(&f.e, &ctr, "$AMEIDW_CTR:SERVER:RYR7:I:B738/L:440:EIDW:1300:0:35000:LEMD:2:0:3:0::/V/:SUROX");
+    T_ASSERT(fp_route_is(&f, t_nas, "SUROX"));
+    kept2 = t_nas->fp_subject;
+    T_ASSERT(kept2 != 0 && kept2 != kept);
+    T_EQ_STR(t_nas->fp_label, "RYR7");
+    /* a callsign nobody uses, from a plain FSD error before: still refused
+     * when the plan has too few fields */
+    tc_send(&f.e, &ctr, "$AMEIDW_CTR:SERVER:XYZ1:I:B738");
+    T_ASSERT(fx_expect(&f, &ctr, "$ERserver:EIDW_CTR:", line, sizeof line) == 0);
+
+    /* the NAS controller asks for every plan: both kept plans */
+    fps0 = t_nas->fps;
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_FLIGHT_PLAN_QUERY);
+        m.u.fp_query.subject = 0;
+        T_EQ_INT(v2c_send(nas, &m), 0);
+        {
+            long long until = loop_now_ms() + FX_WAIT_MS;
+            while (t_nas->fps - fps0 < 2 && loop_now_ms() < until)
+                fx_pump(&f, 1);
+        }
+        T_EQ_INT(t_nas->fps - fps0, 2);
+        /* a session without the capability gets an error, not the list */
+        T_EQ_INT(v2c_send(plain, &m), 0);
+        {
+            long long until = loop_now_ms() + FX_WAIT_MS;
+            while (count_errors(t_plain, V2_EC_NO_FLIGHT_PLAN) == 0 && loop_now_ms() < until)
+                fx_pump(&f, 1);
+        }
+        T_EQ_INT(count_errors(t_plain, V2_EC_NO_FLIGHT_PLAN), 1);
+    }
+
+    /* EIN22 connects (v2): the plan is its own, filed anew; the kept one
+     * is withdrawn for the NAS controller (not for the other) */
+    pilot = fx_client(&f, "EIN22", 1001);
+    f.t[2].c = pilot;
+    T_ASSERT(fx_wait_online(&f, 3));
+    {
+        long long until = loop_now_ms() + FX_WAIT_MS;
+        while (t_nas->withdrawn == 0 && loop_now_ms() < until)
+            fx_pump(&f, 1);
+    }
+    T_EQ_INT(t_nas->withdrawn, 1);
+    T_EQ_INT((long long)t_nas->withdrawn_subject, (long long)kept);
+    T_EQ_INT((long long)t_nas->fp_subject, (long long)v2c_session(pilot));
+    T_EQ_STR(t_nas->fp_route, "LIFFY2");
+    T_EQ_INT(t_nas->fp_op, V2_FP_FILE);
+    T_ASSERT(fp_route_is(&f, &f.t[2], "LIFFY2")); /* the pilot learns its plan */
+    T_ASSERT(fx_expect(&f, &ctr, "$FPEIN22:*A:I:B738/L:450:EIDW:", line, sizeof line) == 0);
+    T_EQ_INT(t_plain->withdrawn, 0);
+
+    /* RYR7 connects (plaintext): the same */
+    login_pilot(&f.e, &pil, "RYR7", 1000, 101);
+    {
+        long long until = loop_now_ms() + FX_WAIT_MS;
+        while (t_nas->withdrawn < 2 && loop_now_ms() < until)
+            fx_pump(&f, 1);
+    }
+    T_EQ_INT(t_nas->withdrawn, 2);
+    T_EQ_INT((long long)t_nas->withdrawn_subject, (long long)kept2);
+    T_ASSERT(fx_expect(&f, &ctr, "$FPRYR7:*A:I:B738/L:440:EIDW:", line, sizeof line) == 0);
+    T_ASSERT(fp_route_is(&f, t_nas, "SUROX"));
+    T_EQ_STR(t_nas->fp_label, "RYR7");
+
+    T_CASE("v2srv QUERY VERSION: the server answers from CLIENT_INFO and $ID");
+    {
+        v2_msg m;
+        char want[96];
+        fsd_online o;
+        v2_msg_init(&m, V2_MSG_QUERY);
+        m.u.query.to.kind = V2_DEST_SERVER;
+        m.u.query.kind = V2_Q_VERSION;
+        m.u.query.target = v2c_session(plain);
+        T_EQ_INT(v2c_send(nas, &m), 0);
+        snprintf(want, sizeof want, "%016llx ", (unsigned long long)v2c_session(plain));
+        {
+            long long until = loop_now_ms() + FX_WAIT_MS;
+            while (strncmp(t_nas->version, want, strlen(want)) != 0 && loop_now_ms() < until)
+                fx_pump(&f, 1);
+        }
+        T_ASSERT(strncmp(t_nas->version, want, strlen(want)) == 0);
+        T_EQ_INT(fsd_find(f.e.srv, slice_cstr("RYR7"), &o), 0);
+        m.u.query.target = o.id;
+        T_EQ_INT(v2c_send(nas, &m), 0);
+        snprintf(want, sizeof want, "%016llx Test 1.0", (unsigned long long)o.id);
+        {
+            long long until = loop_now_ms() + FX_WAIT_MS;
+            while (strcmp(t_nas->version, want) != 0 && loop_now_ms() < until)
+                fx_pump(&f, 1);
+        }
+        T_EQ_STR(t_nas->version, want);
+    }
+    tc_close(&ctr);
+    tc_close(&pil);
     {
         int i;
         for (i = 0; i < f.nc; i++)
@@ -2408,6 +2636,11 @@ typedef struct {
 } fd_seen;
 static fd_seen fds_seen;
 
+typedef struct {
+    int withdrawn, kept, texts;
+    uint64_t subject;
+} nas_seen_t;
+
 static void fd_broadcast(void *ud, int who, const uint8_t *p, size_t n)
 {
     v2_msg m;
@@ -2553,6 +2786,222 @@ static void test_facdata(void)
     T_EQ_STR(twr->fd_key, "a1");
     T_EQ_INT(twr->fd_flags, V2_FACDATA_DELETE);
     T_EQ_INT(fds_seen.del, 1);
+    /* many records: written, half deleted, the rest found again and
+     * changed in place (the index keeps every key) */
+    {
+        v2srv_stats st;
+        long long base;
+        char key[16];
+        int k;
+        v2srv_get_stats(h.v, &st);
+        base = (long long)st.facility_records;
+        for (k = 0; k < 300; k++) {
+            snprintf(key, sizeof key, "m%d", k);
+            fd_write(twr, "LFPG", key, 0, "1", 0);
+            if (k % 50 == 49)
+                run_for(&h, 6 * SEC);
+        }
+        run_for(&h, 6 * SEC);
+        v2srv_get_stats(h.v, &st);
+        T_EQ_INT((long long)st.facility_records - base, 300);
+        for (k = 0; k < 300; k += 2) {
+            snprintf(key, sizeof key, "m%d", k);
+            fd_write(twr, "LFPG", key, 0, NULL, 1);
+            if (k % 100 == 98)
+                run_for(&h, 11 * SEC);
+        }
+        run_for(&h, 11 * SEC);
+        for (k = 1; k < 300; k += 2) {
+            snprintf(key, sizeof key, "m%d", k);
+            fd_write(twr, "LFPG", key, 0, "2", 0);
+            if (k % 100 == 99)
+                run_for(&h, 11 * SEC);
+        }
+        run_for(&h, 11 * SEC);
+        v2srv_get_stats(h.v, &st);
+        T_EQ_INT((long long)st.facility_records - base, 150);
+        T_EQ_INT(count_errors(twr, V2_EC_RATE_LIMITED), 0);
+    }
+    h_free(&h);
+
+    T_CASE("v2srv shared facility records: observers read, the limits are settings");
+    h_init(&h, 94);
+    h.cfg.facility_records_per_facility = 3;
+    h_restart(&h);
+    client_caps = V2_CAP_FACILITY_DATA;
+    twr = h_client(&h, 1004, "pw", "EIDW_TWR", V2_ROLE_ATC, 5);
+    old = h_client(&h, 1005, "pw", "EIDW_OBS", V2_ROLE_OBSERVER, 1);
+    client_caps = 0;
+    run_for(&h, 2 * SEC);
+    T_ASSERT(twr->online && old->online);
+    fd_write(twr, "EIDW", "k1", 0, "V1", 0);
+    run_for(&h, 1 * SEC);
+    fd_subscribe(old, "EIDW");
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(old->fd_val, "V1"); /* an observer subscribes */
+    T_EQ_INT(old->fd_flags, V2_FACDATA_SNAPSHOT);
+    fd_write(old, "EIDW", "k2", 0, "NO", 0); /* but does not write */
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(old, V2_EC_NOT_AUTHORIZED), 1);
+    fd_write(twr, "EIDW", "k1", 0, "V2", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(old->fd_val, "V2");
+    /* three records of EIDW at most: the fourth is refused, another
+     * facility's is not, and a delete makes room */
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_FACILITY_SUBSCRIBE);
+        m.u.facsub.n = 2;
+        m.u.facsub.facility[0] = slice_cstr("EIDW");
+        m.u.facsub.facility[1] = slice_cstr("EGLL");
+        T_EQ_INT(v2c_send(twr->c, &m), 0);
+        run_for(&h, 1 * SEC);
+    }
+    fd_write(twr, "EIDW", "k2", 0, "A", 0);
+    fd_write(twr, "EIDW", "k3", 0, "B", 0);
+    fd_write(twr, "EIDW", "k4", 0, "C", 0);
+    fd_write(twr, "EGLL", "k4", 0, "D", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(twr, V2_EC_RATE_LIMITED), 1);
+    T_EQ_STR(twr->fd_val, "D");
+    fd_write(twr, "EIDW", "k2", 0, NULL, 1);
+    fd_write(twr, "EIDW", "k4", 0, "C", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(twr, V2_EC_RATE_LIMITED), 1);
+    T_EQ_STR(twr->fd_val, "C");
+    T_EQ_STR(old->fd_key, "k4");
+    h_free(&h);
+}
+
+/* NAS-family sessions (capability NAS): the broadcast only they get, the
+ * plans that end, and a larger write allowance for track-keeping clients. */
+static nas_seen_t nas_seen;
+
+static void nas_broadcast(void *ud, int who, const uint8_t *p, size_t n)
+{
+    v2_msg m;
+    (void)ud;
+    if (v2_msg_decode(slice_make((const char *)p, n), &m) != V2_MSG_OK)
+        return;
+    if (m.type == V2_MSG_FLIGHT_PLAN && m.u.fp.op == V2_FP_WITHDRAWN && who == V2SRV_TO_NAS) {
+        nas_seen.withdrawn++;
+        nas_seen.subject = m.u.fp.subject;
+    } else if (m.type == V2_MSG_FLIGHT_PLAN && m.u.fp.op == V2_FP_RESULT && who == V2SRV_TO_ATC) {
+        nas_seen.kept++;
+        nas_seen.subject = m.u.fp.subject;
+    } else if (m.type == V2_MSG_TEXT && who == V2SRV_TO_NAS) {
+        nas_seen.texts++;
+    }
+}
+
+static void inject_msg(h2 *h, int who, const v2_msg *m)
+{
+    buf b;
+    buf_init(&b, V2_MSG_MAX);
+    T_EQ_INT(v2_msg_encode(&b, m), 0);
+    T_EQ_INT(v2srv_route_in(h->v, 0, who, (const uint8_t *)b.p, b.len), 0);
+    buf_free(&b);
+}
+
+static void test_nas_sessions(void)
+{
+    h2 h;
+    tcl *p, *sup, *nas, *plain, *nsup;
+    v2_msg m;
+    uint64_t far = 0x0002000000000099ull, kept;
+    int i, fps0;
+    T_CASE("v2srv NAS broadcast: supervisors to NAS-family clients only");
+    h_init(&h, 95);
+    h.cfg.hooks.broadcast = nas_broadcast;
+    h.cfg.resume_lifetime_s = 30;
+    h_restart(&h);
+    memset(&nas_seen, 0, sizeof nas_seen);
+    p = h_client(&h, 1003, "pw", "EIN123", V2_ROLE_PILOT, 1);
+    client_caps = V2_CAP_NAS | V2_CAP_ATC_TRACKS;
+    sup = h_client(&h, 1000, "pw", "EIDW_SUP", V2_ROLE_ATC, 11);
+    nas = h_client(&h, 1004, "pw", "EIDW_APP", V2_ROLE_ATC, 5);
+    nsup = h_client(&h, 1005, "pw", "EIDW_DEP", V2_ROLE_ATC, 5);
+    client_caps = 0;
+    plain = h_client(&h, 1006, "pw", "EIDW_TWR", V2_ROLE_ATC, 5);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p->online && sup->online && nas->online && nsup->online && plain->online);
+    T_EQ_INT(send_text(sup, V2_DEST_NAS, 0, "Event starts at 1900Z"), 0);
+    run_for(&h, 1 * SEC);
+    T_ASSERT(strstr(nas->texts, "Event starts at 1900Z") != NULL);
+    T_ASSERT(strstr(nsup->texts, "Event starts at 1900Z") != NULL);
+    T_EQ_INT(plain->ntexts, 0);
+    T_EQ_INT(p->ntexts, 0);
+    T_EQ_INT(nas_seen.texts, 1); /* and to the other edges */
+    T_EQ_INT(send_text(nas, V2_DEST_NAS, 0, "not a supervisor"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(nas, V2_EC_NOT_AUTHORIZED), 1);
+    T_ASSERT(strstr(nsup->texts, "not a supervisor") == NULL);
+
+    T_CASE("v2srv NAS sessions: a larger write allowance with ATC_TRACKS");
+    file_plan(p, "LIFFY");
+    run_for(&h, 1 * SEC);
+    fps0 = plain->fps;
+    for (i = 0; i < 34; i++)
+        amend_plan(nas, p->session, "LIFFY2");
+    run_for(&h, 500 * MS);
+    T_EQ_INT(plain->fps - fps0, 30); /* V2S_WRITE_TRACKS_BURST */
+    T_EQ_INT(count_errors(nas, V2_EC_RATE_LIMITED), 4);
+    T_EQ_STR(plain->fp_label, "EIN123"); /* every delivery names the aircraft */
+
+    T_CASE("v2srv NAS sessions: kept plans from other edges, withdrawals");
+    v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+    m.u.fp.op = V2_FP_RESULT;
+    m.u.fp.from = far;
+    m.u.fp.to.kind = V2_DEST_ALL_ATC;
+    m.u.fp.subject = 0x0002000000000500ull;
+    m.u.fp.revision = 1;
+    m.u.fp.label = slice_cstr("BAW77");
+    m.u.fp.plan.rules = slice_cstr("I");
+    m.u.fp.plan.route = slice_cstr("REMOTE1");
+    inject_msg(&h, V2SRV_TO_ATC, &m);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(plain->fp_route, "REMOTE1");
+    T_EQ_STR(plain->fp_label, "BAW77");
+    /* the same revision again (the home edge's refresh): nothing new */
+    fps0 = plain->fps;
+    inject_msg(&h, V2SRV_TO_ATC, &m);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(plain->fps, fps0);
+    /* amended here by callsign: the change goes to the other edges */
+    nas_seen.kept = 0;
+    {
+        v2_msg a;
+        v2_msg_init(&a, V2_MSG_FLIGHT_PLAN);
+        a.u.fp.op = V2_FP_AMEND;
+        a.u.fp.label = slice_cstr("BAW77");
+        a.u.fp.plan.rules = slice_cstr("I");
+        a.u.fp.plan.route = slice_cstr("HERE2");
+        run_for(&h, 7 * SEC); /* the write allowance refills */
+        T_EQ_INT(v2c_send(nas->c, &a), 0);
+    }
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(plain->fp_route, "HERE2");
+    T_EQ_INT((long long)plain->fp_subject, (long long)0x0002000000000500ull);
+    T_EQ_INT(nas_seen.kept, 1);
+    /* withdrawn on its edge: gone here too, NAS sessions told */
+    m.u.fp.op = V2_FP_WITHDRAWN;
+    m.u.fp.plan.rules = slice_cstr("");
+    m.u.fp.plan.route = slice_cstr("");
+    inject_msg(&h, V2SRV_TO_NAS, &m);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(nas->withdrawn, 1);
+    T_EQ_INT((long long)nas->withdrawn_subject, (long long)0x0002000000000500ull);
+    T_EQ_INT(plain->withdrawn, 0);
+    /* a pilot gone for good: its plan is withdrawn here and elsewhere */
+    nas_seen.withdrawn = 0;
+    p->n->out.down = 1;
+    p->n->in_down = 1;
+    run_for(&h, 70 * SEC);
+    T_EQ_INT(nas->withdrawn, 2);
+    T_EQ_INT((long long)nas->withdrawn_subject, (long long)p->session);
+    T_ASSERT(nas_seen.withdrawn >= 1);
+    kept = 0;
+    (void)kept;
     h_free(&h);
 }
 
@@ -2587,7 +3036,9 @@ void suite_v2srv(void)
     run_case("fsd", test_fsd_interop);
     run_case("fsd_amend", test_fsd_amend_v2);
     run_case("tracks", test_tracks);
+    run_case("kept_plans", test_kept_plans);
     run_case("facdata", test_facdata);
+    run_case("nas", test_nas_sessions);
     run_case("tracks_edges", test_tracks_edges);
     run_case("demo", test_demo);
     run_case("fsd_demo", test_fsd_demo);

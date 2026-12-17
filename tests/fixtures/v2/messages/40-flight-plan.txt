@@ -50,3 +50,30 @@ hex      34 32 30 04 4b 4c 41 58 03 32 33 30 03 32 34 30 05 33 35 30 30 30 04 4b
 hex      01 33 02 33 30 04 4b 44 45 4e 15 52 4d 4b 2f 54 43 41 53 20 53 49 4d 42 52 49 45 46 20 2f 56 2f
 hex      2e 44 4f 54 53 53 32 20 43 4e 45 52 59 20 4a 31 36 39 20 54 46 44 20 4a 35 30 20 53 53 4f 20 49
 hex      4e 4b 20 47 45 45 4b 59 20 42 4f 4f 56 45 37
+
+name     fp-amend-callsign
+desc     A controller files a plan for DAL2119, not connected: subject 0, the callsign in `label`.
+self     SAN_TWR
+dir      to-fsd
+fsd      $AMSAN_TWR:SERVER:DAL2119:I:H/B752/L:450:KSAN:250:250:35000:KATL:2:40:4:5::/V/:ZZOOO3 HOMRR J128 HEC
+hex      40 02 00 01 b6 ad eb bc 93 7e 00 00 00 00 00 00 00 00 00 00 01 49 08 48 2f 42 37 35 32 2f 4c 03
+hex      34 35 30 04 4b 53 41 4e 03 32 35 30 03 32 35 30 05 33 35 30 30 30 04 4b 41 54 4c 01 32 02 34 30
+hex      01 34 01 35 00 03 2f 56 2f 15 5a 5a 4f 4f 4f 33 20 48 4f 4d 52 52 20 4a 31 32 38 20 48 45 43 07
+hex      44 41 4c 32 31 31 39
+
+name     fp-kept
+desc     The plan the server keeps for DAL2119 (its own subject id), delivered to every controller.
+self     SAN_APP
+dir      to-fsd
+fsd      $FPDAL2119:*A:I:H/B752/L:450:KSAN:250:250:35000:KATL:2:40:4:5::/V/:ZZOOO3 HOMRR J128 HEC
+hex      40 03 00 01 b6 ad eb bc 93 7e 04 00 01 9b 23 0e 6a 81 aa 01 01 49 08 48 2f 42 37 35 32 2f 4c 03
+hex      34 35 30 04 4b 53 41 4e 03 32 35 30 03 32 35 30 05 33 35 30 30 30 04 4b 41 54 4c 01 32 02 34 30
+hex      01 34 01 35 00 03 2f 56 2f 15 5a 5a 4f 4f 4f 33 20 48 4f 4d 52 52 20 4a 31 32 38 20 48 45 43 07
+hex      44 41 4c 32 31 31 39
+
+name     fp-withdrawn
+desc     The kept plan ended: DAL2119 connected and took it (op 4, native only).
+self     SAN_APP
+dir      no-fsd
+hex      40 04 00 00 00 00 00 00 00 00 04 00 01 9b 23 0e 6a 81 aa 00 00 00 00 00 00 00 00 00 00 00 00 00
+hex      00 00 00 07 44 41 4c 32 31 31 39

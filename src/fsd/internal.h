@@ -161,6 +161,7 @@ struct session {
     int got_ident;
     uint16_t client_id;
     char client_name[32];
+    char client_version[16]; /* "major.minor" from $ID */
     char client_challenge[64];
 
     /* client auth ($ZC/$ZR) */

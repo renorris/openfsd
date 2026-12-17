@@ -16,3 +16,8 @@ name     track-gone
 desc     The target left (between servers).
 hex      39 00 01 4c f8 77 c5 8f 32 08 00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00
 hex      00 00 00 00 00 00 ff ff 00 00 00 00 00
+
+name     track-beacon-by
+desc     SAN_APP assigned ROU1887 its code (appended field `beacon_by`).
+hex      39 00 01 4c f8 77 c5 8f 32 09 00 01 3f 85 8f 11 b6 bf 00 00 01 3f 85 8f 11 b6 bf 07 53 41 4e 5f
+hex      41 50 50 00 00 00 00 00 00 00 00 00 b8 91 02 09 82 01 76 00 00 00 00 00 01 3f 85 8f 11 b6 bf

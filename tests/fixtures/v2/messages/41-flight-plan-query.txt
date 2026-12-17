@@ -6,3 +6,9 @@ self     SAN_GND
 dir      both
 fsd      $CQSAN_GND:SERVER:FP:JBU325
 hex      41 00 01 aa cb ed d6 db 49 00 02 97 be 7c 2b 71 f9
+
+name     fp-query-all
+desc     Every plan on the network (subject 0; capability `NAS`, native only).
+self     SAN_APP
+dir      no-fsd
+hex      41 00 01 3f 85 8f 11 b6 bf 00 00 00 00 00 00 00 00

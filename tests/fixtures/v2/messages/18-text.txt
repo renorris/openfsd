@@ -41,6 +41,13 @@ hex      18 00 01 b6 ad eb bc 93 7e 03 3d 4e 37 39 33 38 43 20 6a 75 73 74 20 63
 hex      6e 20 74 68 65 20 72 75 6e 77 61 79 20 61 6e 64 20 68 65 20 69 73 6e 27 74 20 64 69 73 63 6f 6e
 hex      6e 65 63 74 69 6e 67 2e
 
+name     text-nas
+desc     A supervisor's broadcast to every NAS-family client (dest NAS, native only).
+self     ABC_SUP
+dir      no-fsd
+hex      18 00 01 3c 37 d1 94 dd ec 0a 1e 45 76 65 6e 74 20 73 74 61 66 66 69 6e 67 20 73 74 61 72 74 73
+hex      20 61 74 20 31 39 30 30 5a
+
 name     text-broadcast
 desc     Supervisor broadcast (`*`).
 self     ABC_SUP

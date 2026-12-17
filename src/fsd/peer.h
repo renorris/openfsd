@@ -52,6 +52,12 @@ typedef struct {
      * handoffs ($HO $HA), track data ($CQ IT DR HT TA FA BC SC VT GD) and
      * #PC CCP shared state. Once per line, without CRLF. */
     void (*atc)(void *ud, uint64_t id, slice line);
+    /* A controller amended the plan of a callsign nobody online uses (the
+     * $AM target): 0 if the v2 server keeps a plan for that callsign now
+     * (made or changed from this amendment when it came from a plaintext
+     * controller, not a peer), so FSD relays the $AM; -1: "No such
+     * callsign". */
+    int (*plan_absent)(void *ud, uint64_t from, int from_peer, slice callsign, slice fields);
 } fsd_peer_hooks;
 
 void fsd_set_peer_hooks(fsd_server *s, const fsd_peer_hooks *h);
@@ -100,6 +106,12 @@ int fsd_callsign_of(fsd_server *s, uint64_t id, char *out, size_t cap);
 /* 1 if id is a plaintext client. */
 int fsd_id_is_real(fsd_server *s, uint64_t id);
 /* fsd_find_id (the view of one session by id) is in fsd/control.h. */
+
+/* A plan for a plaintext pilot that was kept for its callsign before it
+ * connected: it becomes the pilot's plan (replacing one relinked or filed
+ * meanwhile), is stored and is announced to every controller as if just
+ * filed. 0, or -1 (no such plaintext pilot). Not from inside a hook. */
+int fsd_plan_attach(fsd_server *s, uint64_t id, const char *plan);
 
 /* Internal: the position hook from the FSD handlers. */
 void fsd_peer_position_hook(fsd_server *s, struct session *from, slice line);
