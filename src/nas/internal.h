@@ -8,6 +8,13 @@
  *   hubcalls.c   the hub methods the client invokes, and the topic table
  *   stars.c      the STARS display: tracks, consolidation, commands
  *   eram.c       the ERAM display: targets, tracks, data blocks, messages
+ *   tower.c      the tower displays: ASDE-X and Saab SAID, tower cab, ground
+ *                targets
+ *   strips.c     flight strips: printers and bays
+ *   tdls.c       departure clearances, TDLS dumps, hold annotations, FRDs
+ *   frec.c       shared facility records (v2 FACILITY_DATA): the state the
+ *                tower displays, strips and clearances share with every
+ *                controller of the facility
  *
  * Display modules (STARS, ERAM, tower) plug in at three places: a row in
  * the hub method table (hubcalls.c), a row in the topic table (what a
@@ -30,6 +37,8 @@
 #include "nas/hub.h"
 #include "nas/nas.h"
 #include "nas/stars.h"
+#include "nas/strips.h"
+#include "nas/tower.h"
 #include "net/udp.h"
 
 #define NAS_MAX_TOKENS 4
@@ -123,6 +132,19 @@ typedef struct {
     int last_alt, last_beacon, last_symbol; /* -1: none */
 } nas_eram_ac;
 
+#define NAS_TWR_SLOTS 8             /* facilities with tower topics (a bit each) */
+
+/* What the tower displays keep per target (their shared state is in
+ * facility records, frec.c). */
+typedef struct {
+    uint8_t has[6];                /* per kind: the facility slots whose topic has it */
+    char sent[LNK_NAME_MAX + 1];   /* the aircraft id the client knows targets by */
+    uint8_t nhist;                 /* positions, newest first, one per sweep */
+    nas_point hist[NAS_ASDEX_HIST];
+    uint8_t have_last;
+    nas_point last;
+} nas_tower_ac;
+
 /* Someone in view (v2c_aircraft.user). */
 typedef struct {
     char name[LNK_NAME_MAX + 1];   /* the callsign the client knows */
@@ -139,6 +161,7 @@ typedef struct {
     nas_track trk;
     nas_stars_ac stars;
     nas_eram_ac eram;
+    nas_tower_ac tower;
 } nas_ac;
 
 /* Requests waiting for the network's answer. */
@@ -174,6 +197,76 @@ typedef struct {
     int have_config;               /* the sector configuration was set (else the defaults) */
     int vector_minutes, crr_color;
 } nas_eram_state;
+
+/* A facility with tower topics: an ATCT, or the ARTCC (ground targets). */
+typedef struct {
+    char id[NAS_ID_MAX + 1];       /* "" unused */
+    int have_field;
+    int32_t field_cm;              /* the field's elevation, from aircraft on the ground */
+} nas_tower_slot;
+
+#define NAS_ASDEX_COASTS 32
+
+/* A track whose target went away: coasting until a timeout. */
+typedef struct {
+    uint64_t session;              /* 0 unused */
+    int slot, sys;                 /* sys: 0 ASDE-X, 1 SAID */
+    uint64_t until;                /* endpoint clock */
+    int64_t until_s;
+    char id[17], aircraft_id[LNK_NAME_MAX + 1];
+    char callsign[LNK_NAME_MAX + 1], cat[2], type[5], fix[4], sp1[8], sp2[8], coast_id[4];
+    int voice, has_beacon, beacon, has_alt, has_fp;
+    double lat, lon, hdg, alt_ft;
+} nas_asdex_coast;
+
+/* The tower displays' engine-wide state. */
+typedef struct {
+    nas_tower_slot slot[NAS_TWR_SLOTS];
+    uint64_t next_sweep;           /* endpoint clock, us */
+    nas_asdex_coast coast[NAS_ASDEX_COASTS];
+    unsigned next_coast;
+} nas_tower_state;
+
+/* Shared facility records (frec.c): a copy of each record of the
+ * facilities subscribed to, as the server orders them. */
+#define NAS_FREC_FAC_MAX 32
+#define NAS_FREC_KEY_MAX 64
+#define NAS_FREC_MAX 4096
+typedef struct {
+    char fac[NAS_FREC_FAC_MAX + 1];
+    uint8_t kind;                  /* NAS_FK_* */
+    char key[NAS_FREC_KEY_MAX + 1];
+    uint64_t subject, writer;
+    uint32_t rev;
+    uint8_t *val;
+    size_t len;
+    uint8_t stale;                 /* not seen from the server since a resync began */
+} nas_frec;
+
+/* Record kinds. */
+enum {
+    NAS_FK_ASDEX_ANNOT = 1,        /* a surface track's shared state (key: the target) */
+    NAS_FK_ASDEX_TEMP = 2,         /* temporary data (key: its id) */
+    NAS_FK_ASDEX_SET = 3,          /* a temporary data set (key: its number) */
+    NAS_FK_ASDEX_SAFETY = 4,       /* the safety logic configuration (key: "") */
+    NAS_FK_SAID_ANNOT = 5,         /* the same for Saab SAID */
+    NAS_FK_SAID_TEMP = 6,
+    NAS_FK_SAID_SET = 7,
+    NAS_FK_STRIP = 10,             /* a flight strip item (key: its id) */
+    NAS_FK_CLEARANCE = 12,         /* a departure clearance and TDLS dump (ARTCC; key: the target) */
+    NAS_FK_HOLD = 13               /* hold annotations (ARTCC; key: the target) */
+};
+
+typedef struct {
+    nas_frec *r;
+    size_t n, cap;
+    char sub[V2_MAX_FACILITIES][NAS_FREC_FAC_MAX + 1]; /* the facilities subscribed to */
+    uint8_t nsub;
+    int sub_sent;                  /* the server has this set */
+    uint64_t resync_until;         /* a resync ends (stale records go): 0 none */
+    uint64_t refused_at;           /* the last refused write */
+    int resync_pending;            /* a resync starts once the refusals stop */
+} nas_frec_state;
 
 struct nas {
     nas_config cfg;
@@ -215,6 +308,10 @@ struct nas {
     nas_stats st;
     nas_stars_state stars;
     nas_eram_state eram;
+    nas_tower_state tower;
+    nas_frec_state fr;
+    uint64_t self;                 /* our v2 session (0 before the login) */
+    uint32_t strip_seq;            /* strip item ids made here */
 };
 
 /* Display modules see the session and its view through these hooks (any
@@ -342,6 +439,62 @@ void nas_eram_clear_pointout(nas *e, nas_conn *c, slice inv, const char *method,
 void nas_eram_set_config(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 /* Forget what the client was given (the session ended). */
 void nas_eram_reset(nas *e);
+
+/* ---- tower.c ------------------------------------------------------------------------ */
+
+extern const nas_view_hooks nas_tower_view;
+/* Topics: everything after a subscription (the tower categories; others
+ * get nothing). */
+void nas_tower_push(nas *e, nas_conn *c, const nas_topic *t);
+/* Hub methods (r at the first argument; every invocation is completed). */
+void nas_tower_call(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+/* Forget what the client was given (the session ended); free everything. */
+void nas_tower_reset(nas *e);
+void nas_tower_free(nas *e);
+/* A shared record changed (del: it is gone; r stays valid for the call). */
+void nas_tower_frec(nas *e, const nas_frec *r, int del);
+
+/* ---- strips.c ----------------------------------------------------------------------- */
+
+extern const nas_view_hooks nas_strips_view;
+void nas_strips_push(nas *e, nas_conn *c, const nas_topic *t);
+void nas_strips_call(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+void nas_strips_frec(nas *e, const nas_frec *r, int del);
+/* An ATC_DATA STRIP from another controller: target's strip into our printer. */
+void nas_strips_pushed(nas *e, uint64_t target);
+
+/* ---- tdls.c ------------------------------------------------------------------------- */
+
+void nas_tdls_call(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+void nas_tdls_frec(nas *e, const nas_frec *r, int del);
+/* A plan's clearance and hold fields (nas_fp) from the records of target
+ * (pointing into them: use before any record changes). */
+void nas_tdls_plan(nas *e, uint64_t target, nas_fp *f);
+/* Re-send one target's flight plan to the FlightPlans subscriptions. */
+void nas_push_plan(nas *e, v2c_aircraft *a);
+
+/* ---- frec.c --------------------------------------------------------------------------- */
+
+const nas_frec *nas_frec_get(nas *e, const char *fac, uint8_t kind, const char *key);
+size_t nas_frec_count(const nas *e);
+const nas_frec *nas_frec_at(const nas *e, size_t i);
+/* Write a record: kept here at once (the modules hear of it as of any
+ * change) and sent to the server, which orders it among everyone's.
+ * 0, or -1 (too big, too many). */
+int nas_frec_put(nas *e, const char *fac, uint8_t kind, const char *key, uint64_t subject, const void *val, size_t n);
+void nas_frec_del(nas *e, const char *fac, uint8_t kind, const char *key);
+/* A record from the server. */
+void nas_frec_on_msg(nas *e, const v2_facility_data *d);
+/* Subscribe to the facilities the client's topics need (force: send the
+ * set again, after a login or resume). */
+void nas_frec_sync(nas *e, int force);
+/* The server refused a write of ours: once the refusals stop, get every
+ * record again as the server has it (the ones it does not send go when
+ * the resync ends). */
+void nas_frec_refused(nas *e);
+/* Ends a resync; the next time to call, or UINT64_MAX. */
+uint64_t nas_frec_poll(nas *e, uint64_t now);
+void nas_frec_reset(nas *e);
 
 /* ---- hubcalls.c ------------------------------------------------------------------- */
 

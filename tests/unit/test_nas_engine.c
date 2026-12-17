@@ -25,6 +25,8 @@
 #include "nas/facility.h"
 #include "nas/nas.h"
 #include "nas/stars.h"
+#include "nas/strips.h"
+#include "nas/tower.h"
 #include "net/loop.h"
 #include "net/udp.h"
 #include "proto/fsd.h"
@@ -264,6 +266,11 @@ typedef struct {
     uint64_t atc_to;                  /* the destination session (0: not to one) */
     int pointouts;
     uint64_t trk_owner;
+    int fds;                          /* FACILITY_DATA received: the last one */
+    int fd_kinds[16];                 /* by kind */
+    uint8_t fd_kind, fd_flags;
+    char fd_key[65];
+    uint64_t fd_writer, fd_subject;
 } rev;
 
 typedef struct {
@@ -373,6 +380,18 @@ static void raw_event(void *ud, v2c *c, const v2c_event *ev)
             r->pointouts++;
         } else if (ev->msg->type == V2_MSG_TRACK) {
             r->trk_owner = ev->msg->u.track.owner;
+        } else if (ev->msg->type == V2_MSG_FACILITY_DATA) {
+            const v2_facility_data *d = &ev->msg->u.facdata;
+            size_t n = d->key.n < sizeof r->fd_key - 1u ? d->key.n : sizeof r->fd_key - 1u;
+            memcpy(r->fd_key, d->key.p, n);
+            r->fd_key[n] = '\0';
+            r->fd_kind = d->kind;
+            r->fd_flags = d->flags;
+            r->fd_writer = d->writer;
+            r->fd_subject = d->subject;
+            if (d->kind < 16)
+                r->fd_kinds[d->kind]++;
+            r->fds++;
         } else if (ev->msg->type == V2_MSG_ATC_DATA) {
             const v2_atc_data *d = &ev->msg->u.atc_data;
             size_t n = 0;
@@ -402,6 +421,8 @@ static uint64_t raw_pump(sim *s, sim_node *n, uint64_t now)
     return n->ud ? v2c_poll((v2c *)n->ud, now) : UINT64_MAX;
 }
 
+static uint64_t raw_caps = V2_CAP_ATC_TRACKS; /* raw_add: CLIENT_INFO.caps */
+
 static int raw_add(nh *h, uint8_t role, uint32_t cid, const char *label, const char *name)
 {
     v2c_config cc;
@@ -418,7 +439,7 @@ static int raw_add(nh *h, uint8_t role, uint32_t cid, const char *label, const c
     cc.label = label;
     cc.real_name = name;
     cc.rating = role == V2_ROLE_PILOT ? 1 : 5;
-    cc.caps = V2_CAP_ATC_TRACKS;
+    cc.caps = raw_caps;
     cc.on_event = raw_event;
     cc.ud = &h->ev[i];
     cc.random = sim_random_cb;
@@ -2699,13 +2720,1103 @@ static void test_eram(void)
     nh_free(&h);
 }
 
+/* ---- the tower displays ------------------------------------------------------------------ */
+
+static void tw_fly(nh *h, int i, double lat, double lon, int32_t alt_cm, int on_ground, uint16_t code)
+{
+    v2_motion m;
+    memset(&m, 0, sizeof m);
+    m.kind = V2_MODEL_FULL;
+    m.lat = deg_lat(lat);
+    m.lon = deg_lon(lon);
+    m.alt = alt_cm;
+    m.flags = (uint8_t)((on_ground ? V2_MF_ON_GROUND : 0) | V2_MF_TELEPORT); /* a jump: not a flight */
+    m.disc.xpdr_code = code;
+    m.disc.xpdr_mode = V2_XPDR_MODE_C;
+    (void)v2c_set_own(h->raw[i], &m, h->sm.now);
+}
+
+static nas_artcc *demo_artcc(void)
+{
+    static nas_artcc a;
+    buf d;
+    char err[200];
+    buf_init(&d, 1u << 16);
+    nas_demo_artcc(&d);
+    memset(&a, 0, sizeof a);
+    T_EQ_INT(nas_artcc_parse(&a, d.p, d.len, err, sizeof err), 0);
+    buf_free(&d);
+    return &a;
+}
+
+static void test_tower_records(void)
+{
+    nas_artcc *art = demo_artcc();
+    int fi = nas_artcc_facility(art, "EIDW"), di = nas_artcc_facility(art, "DUB");
+    const nas_fac *f = fi >= 0 ? &art->fac[fi] : NULL;
+    buf b;
+    mp_reader r;
+    uint32_t n;
+    char s[256], fix[4];
+    buf_init(&b, 1u << 14);
+
+    T_CASE("nas tower: the demo tower's surface displays and strip bays");
+    T_ASSERT(f != NULL && di >= 0);
+    T_ASSERT(f->has_asdex && f->has_cab && f->has_said && f->has_strips);
+    T_EQ_INT(f->asdex_range_nm, 15);
+    T_EQ_INT(f->asdex_ceiling_ft, 1500);
+    T_EQ_INT(f->cab_ceiling_ft, 6000);
+    T_ASSERT(fabs(f->said_tower.lat - 53.4275) < 1e-9);
+    T_ASSERT(f->strips_arrivals && f->strips_sep_printers);
+    {
+        const nas_strip_bay *cd = nas_artcc_bay(art, fi, "eidw-cd"), *gc = nas_artcc_bay(art, fi, "eidw-gc");
+        T_ASSERT(cd != NULL && gc != NULL && nas_artcc_bay(art, di, "dub-arr") != NULL);
+        T_EQ_INT(cd->racks, 2);
+        T_EQ_INT(cd->default_rack, 0);
+        T_EQ_INT(gc->racks, 3);
+        T_EQ_INT(gc->default_rack, -1);
+        T_ASSERT(nas_artcc_bay(art, fi, "dub-arr") == NULL);
+        T_EQ_INT(art->nxbay, 1);
+        T_EQ_STR(art->xbay[0].facility, "DUB");
+    }
+    nas_asdex_fix(art, fi, 0, "SUROX UL975 LAPEN", "LEMD", 1, fix);
+    T_EQ_STR(fix, "SUR");
+    nas_asdex_fix(art, fi, 1, "SUROX UL975 LAPEN", "LEMD", 1, fix);
+    T_EQ_STR(fix, "SUR");
+    nas_asdex_fix(art, fi, 1, "DCT LAPEN", "LEMD", 1, fix);
+    T_EQ_STR(fix, "EMD");
+    nas_asdex_fix(art, di, 0, "SUROX", "LEMD", 0, fix);
+    T_EQ_STR(fix, "");
+
+    T_CASE("nas tower: ASDE-X and SAID records");
+    {
+        nas_asdex_track t;
+        nas_asdex_target g;
+        nas_point hist[1] = {{53.42, -6.27}};
+        memset(&t, 0, sizeof t);
+        t.id = "00000000000000aa";
+        t.aircraft_id = "EIN123";
+        t.status = NAS_AT_TAGGED;
+        t.has_loc = 1;
+        t.callsign = "EIN123";
+        t.coast_id = "7";
+        nas_put_asdex_track(&b, &t, NAS_ENC_HUB);
+        mp_reader_init(&r, b.p, b.len);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 18);
+        T_ASSERT(bhas(&b, "ManuallyTagged"));
+        buf_reset(&b);
+        nas_put_said_track(&b, &t, 1, NAS_ENC_UDP);
+        mp_reader_init(&r, b.p, b.len);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 19);
+        T_ASSERT(rd_skip(&r, 2) == 0);
+        {
+            int v = 0;
+            int64_t st = -1;
+            T_ASSERT(mp_read_bool(&r, &v) == 0 && v == 1);
+            T_ASSERT(rd_skip(&r, 1) == 0 && mp_read_i64(&r, &st) == 0);
+            T_EQ_INT(st, NAS_AT_TAGGED);
+        }
+        memset(&g, 0, sizeof g);
+        g.aircraft_id = "EIN123";
+        g.hist = hist;
+        g.nhist = 1;
+        buf_reset(&b);
+        nas_put_said_target(&b, &g);
+        mp_reader_init(&r, b.p, b.len);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 6);
+        buf_reset(&b);
+        nas_put_asdex_target(&b, &g);
+        mp_reader_init(&r, b.p, b.len);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 7);
+    }
+
+    T_CASE("nas tower: a track's shared state round trips");
+    {
+        nas_tower_annot an, back;
+        nas_tower_annot_init(&an);
+        T_ASSERT(nas_tower_annot_empty(&an));
+        an.suspended = 1;
+        an.inhibited = 1;
+        strcpy(an.coast_id, "12");
+        an.ov_type = 1;
+        strcpy(an.type, "B738");
+        an.ov_beacon = 1;
+        an.beacon = 4601;
+        T_ASSERT(!nas_tower_annot_empty(&an));
+        buf_reset(&b);
+        nas_put_tower_annot(&b, &an);
+        T_EQ_INT(nas_read_tower_annot(slice_make(b.p, b.len), &back), 0);
+        T_ASSERT(back.suspended && back.inhibited && !back.tagged && back.ov_type && back.ov_beacon && !back.ov_fix);
+        T_EQ_STR(back.coast_id, "12");
+        T_EQ_STR(back.type, "B738");
+        T_EQ_INT(back.beacon, 4601);
+        T_EQ_INT(nas_read_tower_annot(slice_cstr("\x91\x01"), &back), -1);
+        T_ASSERT(nas_tower_annot_empty(&back));
+        T_EQ_INT(back.beacon, -1);
+    }
+
+    T_CASE("nas tower: strip items, records and commands");
+    {
+        nas_strip_item it, back;
+        nas_strip_loc l, bl;
+        nas_strip_pos pos;
+        nas_strip_plan p;
+        char fac[48], id[48];
+        memset(&it, 0, sizeof it);
+        memset(&p, 0, sizeof p);
+        p.callsign = "EIN123";
+        p.cid = "12A";
+        p.equipment = "A320/L";
+        p.has_beacon = 1;
+        p.beacon = 04601;
+        p.etd = 1200;
+        p.altitude = "FL350";
+        p.dep = "EIDW";
+        p.dest = "LEMD";
+        p.route = "SUROX UL975";
+        p.remarks = "/V/";
+        strcpy(it.id, "s1");
+        strcpy(it.aircraft_id, "EIN123");
+        it.type = NAS_STRIP_DEPARTURE;
+        nas_strip_fields(NAS_STRIP_DEPARTURE, &p, &it);
+        T_EQ_INT(it.nfields, NAS_STRIP_BOXES);
+        T_EQ_STR(it.field[0], "EIN123");
+        T_EQ_STR(it.field[4], "4601");
+        T_EQ_STR(it.field[5], "P1200");
+        T_EQ_STR(it.field[7], "EIDW");
+        T_EQ_STR(it.field[8], "SUROX UL975 LEMD");
+        nas_strip_fields(NAS_STRIP_ARRIVAL, &p, &back);
+        T_EQ_STR(back.field[5], "EIDW");
+        T_EQ_STR(back.field[8], "LEMD /V/");
+        memset(&l, 0, sizeof l);
+        l.where = NAS_STRIP_IN_BAY;
+        strcpy(l.bay, "eidw-gc");
+        l.rack = 2;
+        l.order = -1.5;
+        l.how = NAS_STRIP_PLACED;
+        buf_reset(&b);
+        nas_put_strip_rec(&b, &it, &l);
+        T_EQ_INT(nas_read_strip_rec(slice_make(b.p, b.len), "s1", &back, &bl), 0);
+        T_EQ_STR(back.id, "s1");
+        T_EQ_STR(back.aircraft_id, "EIN123");
+        T_EQ_STR(back.field[5], "P1200");
+        T_EQ_STR(bl.bay, "eidw-gc");
+        T_EQ_INT(bl.rack, 2);
+        T_ASSERT(bl.order == -1.5 && bl.how == NAS_STRIP_PLACED && bl.where == NAS_STRIP_IN_BAY);
+        buf_reset(&b);
+        nas_put_strip_item(&b, &it);
+        T_ASSERT(bhas(&b, "DepartureStrip"));
+        /* the client's form: a string or a number for the type */
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_strip_item(&r, &back), 0);
+        T_EQ_INT(back.type, NAS_STRIP_DEPARTURE);
+        buf_reset(&b);
+        mp_array(&b, 3);
+        mp_str(&b, "EIDW");
+        mp_str(&b, "s1");
+        mp_array(&b, 4);
+        mp_str(&b, "DUB");
+        mp_str(&b, "dub-arr");
+        mp_int(&b, 1);
+        mp_int(&b, 0);
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_strip_move(&r, fac, sizeof fac, id, sizeof id, &pos), 0);
+        T_EQ_STR(fac, "EIDW");
+        T_EQ_STR(pos.facility, "DUB");
+        T_EQ_INT(pos.rack, 1);
+        buf_reset(&b);
+        mp_array(&b, 6);
+        mp_str(&b, "x");
+        mp_nil(&b);
+        mp_bool(&b, 0);
+        mp_int(&b, NAS_STRIP_RED_SEP);
+        mp_bool(&b, 1);
+        mp_nil(&b);
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_strip_item(&r, &back), 0);
+        T_EQ_INT(back.type, NAS_STRIP_RED_SEP);
+        T_ASSERT(back.offset && back.nfields == 0 && back.aircraft_id[0] == '\0');
+        buf_reset(&b);
+        mp_array(&b, 6);
+        mp_str(&b, "x");
+        mp_nil(&b);
+        mp_bool(&b, 0);
+        mp_str(&b, "PurpleStrip");
+        mp_bool(&b, 1);
+        mp_nil(&b);
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_strip_item(&r, &back), -1);
+    }
+
+    T_CASE("nas tower: clearances, holds and FRDs");
+    {
+        nas_clearance cl;
+        slice raw;
+        double lat, lon;
+        buf_reset(&b);
+        mp_array(&b, 9);
+        mp_str(&b, "FL350 10 MIN AFT DP");
+        mp_str(&b, "SUROX1A");
+        mp_str(&b, "LAPEN");
+        mp_nil(&b);
+        mp_str(&b, "CLIMB VIA SID");
+        mp_str(&b, "5000");
+        mp_nil(&b);
+        mp_str(&b, "INFO B");
+        mp_str(&b, "119.550");
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_clearance(&r, &cl, &raw), 0);
+        T_EQ_INT(raw.n, b.len);
+        T_ASSERT(!cl.has[NAS_CLR_CLIMBOUT] && cl.has[NAS_CLR_SID]);
+        nas_pdc_text(s, sizeof s, "EIN123", "EIDW", "LEMD", "SUROX UL975", 1, 04601, &cl);
+        T_EQ_STR(s, "PDC EIN123 CLRD TO LEMD OFF EIDW VIA SUROX1A.LAPEN THEN AS FILED CLIMB VIA SID MAINT 5000 "
+                    "EXP FL350 10 MIN AFT DP DEP FREQ 119.550 SQUAWK 4601 INFO B");
+        memset(&cl, 0, sizeof cl);
+        nas_pdc_text(s, sizeof s, "EIN123", "EIDW", "LEMD", "SUROX UL975", 0, 0, &cl);
+        T_EQ_STR(s, "PDC EIN123 CLRD TO LEMD OFF EIDW VIA SUROX UL975");
+        buf_reset(&b);
+        mp_array(&b, 3);
+        mp_nil(&b);
+        mp_nil(&b);
+        mp_nil(&b);
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_clearance(&r, &cl, &raw), -1);
+        buf_reset(&b);
+        mp_array(&b, 6);
+        mp_str(&b, "DUBTS");
+        mp_str(&b, "North");
+        mp_str(&b, "Right");
+        mp_int(&b, 10);
+        mp_bool(&b, 1);
+        mp_int(&b, 1230);
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_hold(&r, &raw), 0);
+        T_EQ_INT(raw.n, b.len);
+        buf_reset(&b);
+        mp_array(&b, 2);
+        mp_f64(&b, 53.5);
+        mp_f64(&b, -6.27);
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_geo(&r, &lat, &lon), 0);
+        nas_frd_text(s, sizeof s, "EIDW", 53.42, -6.27, 53.42 + 10.0 / 60.0, -6.27);
+        T_EQ_STR(s, "EIDW360010");
+        nas_frd_text(s, sizeof s, "EIDW", 53.42, -6.27, 53.42,
+                     -6.27 + 5.0 / (60.0 * cos(53.42 * 3.14159265358979 / 180.0)));
+        T_EQ_STR(s, "EIDW090005");
+    }
+    buf_free(&b);
+    nas_artcc_free(art);
+}
+
+/* A surface track in a Receive...Tracks call. */
+typedef struct {
+    char id[24], status[24], callsign[16], cat[4], type[8], fix[8], sp1[16], coast[8];
+} atview;
+
+static int atrk_find(const nc_call *k, const char *aid, int said, atview *v)
+{
+    mp_reader r;
+    uint32_t n, m, f, i;
+    mp_reader_init(&r, k->args.p, k->args.len);
+    if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0)
+        return -1;
+    for (i = 0; i < m; i++) {
+        char a[16];
+        memset(v, 0, sizeof *v);
+        if (mp_read_array(&r, &f) != 0 || f != (said ? 19u : 18u) || rd_str(&r, v->id, sizeof v->id) != 0 ||
+            rd_str(&r, a, sizeof a) != 0 || rd_skip(&r, said ? 2 : 1) != 0 ||
+            rd_str(&r, v->status, sizeof v->status) != 0 || rd_skip(&r, 6) != 0 ||
+            rd_str(&r, v->callsign, sizeof v->callsign) != 0 || rd_str(&r, v->cat, sizeof v->cat) != 0 ||
+            rd_str(&r, v->type, sizeof v->type) != 0 || rd_str(&r, v->fix, sizeof v->fix) != 0 ||
+            rd_str(&r, v->sp1, sizeof v->sp1) != 0 || rd_skip(&r, 1) != 0 ||
+            rd_str(&r, v->coast, sizeof v->coast) != 0 || rd_skip(&r, 1) != 0)
+            return -1;
+        if (strcmp(a, aid) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+/* Wait for a track of aid whose status is want (and, when not NULL, type). */
+static int wait_atrk(nc *c, int said, const char *aid, const char *want, const char *type, atview *v)
+{
+    long long end = loop_now_ms() + 5000;
+    while (loop_now_ms() < end) {
+        nc_call *k = nc_wait(c, said ? "ReceiveSaabSaidTracks" : "ReceiveAsdexTracks", 200);
+        if (k != NULL && atrk_find(k, aid, said, v) == 0 && strcmp(v->status, want) == 0 &&
+            (type == NULL || strcmp(v->type, type) == 0))
+            return 1;
+    }
+    return 0;
+}
+
+/* The AlertsInhibited flag of aid's target in a ReceiveAsdexTargets call
+ * (-1: not there). */
+static int atgt_inhibited(const nc_call *k, const char *aid)
+{
+    mp_reader r;
+    uint32_t n, m, f, i;
+    mp_reader_init(&r, k->args.p, k->args.len);
+    if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0)
+        return -1;
+    for (i = 0; i < m; i++) {
+        char a[16];
+        int v = 0;
+        if (mp_read_array(&r, &f) != 0 || f != 7 || rd_str(&r, a, sizeof a) != 0 || rd_skip(&r, 5) != 0 ||
+            mp_read_bool(&r, &v) != 0)
+            return -1;
+        if (strcmp(a, aid) == 0)
+            return v;
+    }
+    return -1;
+}
+
+/* The items of a ReceiveStripItems call: the id of the first of type (by
+ * name) for aircraft aid ("" any). */
+static int strip_find(const nc_call *k, const char *type, const char *aid, char *id, int *offset)
+{
+    mp_reader r;
+    uint32_t n, m, f, i;
+    mp_reader_init(&r, k->args.p, k->args.len);
+    if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0)
+        return -1;
+    for (i = 0; i < m; i++) {
+        char a[16], t[32];
+        int disc = 0, off = 0;
+        if (mp_read_array(&r, &f) != 0 || f != 6 || rd_str(&r, id, 48) != 0 || rd_str(&r, a, sizeof a) != 0 ||
+            mp_read_bool(&r, &disc) != 0 || rd_str(&r, t, sizeof t) != 0 || mp_read_bool(&r, &off) != 0 ||
+            mp_skip(&r) != 0)
+            return -1;
+        if (strcmp(t, type) == 0 && (aid[0] == '\0' || strcmp(a, aid) == 0)) {
+            if (offset)
+                *offset = off;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static nc_call *wait_strip(nc *c, const char *type, const char *aid, char *id)
+{
+    long long end = loop_now_ms() + 5000;
+    while (loop_now_ms() < end) {
+        nc_call *k = nc_wait(c, "ReceiveStripItems", 200);
+        if (k != NULL && strip_find(k, type, aid, id, NULL) == 0)
+            return k;
+    }
+    return NULL;
+}
+
+/* A ReceiveFlightStripsState call: is id in the printer (bay NULL) or in
+ * bay at rack? And its new-item flags. */
+typedef struct {
+    int new_printer, new_arr_printer;
+    char new_bay[48], by[24];
+} stflags;
+
+static int state_has(const nc_call *k, const char *bay, int rack, const char *id, stflags *fl)
+{
+    mp_reader r;
+    uint32_t n, m, i, j, nr, ni;
+    char s[64];
+    int found = 0;
+    mp_reader_init(&r, k->args.p, k->args.len);
+    if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0 || m != 6 ||
+        mp_read_array(&r, &ni) != 0)
+        return -1;
+    for (i = 0; i < ni; i++) {
+        if (rd_str(&r, s, sizeof s) != 0)
+            return -1;
+        found |= bay == NULL && strcmp(s, id) == 0;
+    }
+    if (mp_read_array(&r, &m) != 0)
+        return -1;
+    for (i = 0; i < m; i++) {
+        char bid[48];
+        if (mp_read_array(&r, &n) != 0 || n != 2 || rd_str(&r, bid, sizeof bid) != 0 || mp_read_array(&r, &nr) != 0)
+            return -1;
+        for (j = 0; j < nr; j++) {
+            uint32_t q;
+            if (mp_read_array(&r, &ni) != 0)
+                return -1;
+            for (q = 0; q < ni; q++) {
+                if (rd_str(&r, s, sizeof s) != 0)
+                    return -1;
+                found |= bay != NULL && strcmp(bay, bid) == 0 && (int)j == rack && strcmp(s, id) == 0;
+            }
+        }
+    }
+    if (fl != NULL) {
+        memset(fl, 0, sizeof *fl);
+        if (mp_read_bool(&r, &fl->new_printer) != 0 || mp_read_bool(&r, &fl->new_arr_printer) != 0 ||
+            rd_str(&r, fl->new_bay, sizeof fl->new_bay) != 0 || rd_str(&r, fl->by, sizeof fl->by) != 0)
+            return -1;
+    }
+    return found;
+}
+
+static int wait_state(nc *c, const char *bay, int rack, const char *id, int want, stflags *fl)
+{
+    long long end = loop_now_ms() + 5000;
+    while (loop_now_ms() < end) {
+        nc_call *k = nc_wait(c, "ReceiveFlightStripsState", 200);
+        if (k != NULL && state_has(k, bay, rack, id, fl) == want)
+            return 1;
+    }
+    return 0;
+}
+
+/* Fields 27 to 29 of aid's plan in a ReceiveFlightPlans call: dumped, and
+ * whether the clearance and hold annotations are there. -1 not found. */
+static int plan_tdls(const nc_call *k, const char *aid, int *dumped, int *clr, int *hold)
+{
+    mp_reader r;
+    uint32_t n, m, f, i;
+    mp_reader_init(&r, k->args.p, k->args.len);
+    if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0)
+        return -1;
+    for (i = 0; i < m; i++) {
+        char id[16];
+        if (mp_read_array(&r, &f) != 0 || f != 33 || rd_str(&r, id, sizeof id) != 0 || rd_skip(&r, 26) != 0 ||
+            mp_read_bool(&r, dumped) != 0)
+            return -1;
+        *clr = mp_read_nil_opt(&r) == 0;
+        if (*clr && mp_skip(&r) != 0)
+            return -1;
+        *hold = mp_read_nil_opt(&r) == 0;
+        if (*hold && mp_skip(&r) != 0)
+            return -1;
+        if (rd_skip(&r, 3) != 0)
+            return -1;
+        if (strcmp(id, aid) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+static int wait_plan_tdls(nc *c, const char *aid, int dumped, int clr, int hold)
+{
+    long long end = loop_now_ms() + 5000;
+    while (loop_now_ms() < end) {
+        nc_call *k = nc_wait(c, "ReceiveFlightPlans", 200);
+        int d = 0, cl = 0, ho = 0;
+        if (k != NULL && plan_tdls(k, aid, &d, &cl, &ho) == 0 && d == dumped && cl == clr && ho == hold)
+            return 1;
+    }
+    return 0;
+}
+
+static int fac_call(nc *c, const char *method, const char *fac, const char *arg)
+{
+    buf a;
+    int rc;
+    buf_init(&a, 256);
+    mp_str(&a, fac);
+    if (arg != NULL)
+        mp_str(&a, arg);
+    rc = nc_invoke(c, method, &a, arg != NULL ? 2u : 1u, 3000);
+    buf_free(&a);
+    return rc;
+}
+
+static int fac_int_call(nc *c, const char *method, const char *fac, int v)
+{
+    buf a;
+    int rc;
+    buf_init(&a, 256);
+    mp_str(&a, fac);
+    mp_int(&a, v);
+    rc = nc_invoke(c, method, &a, 2, 3000);
+    buf_free(&a);
+    return rc;
+}
+
+static void sub_topic(nc *c, const char *cat, const char *fac)
+{
+    buf a;
+    buf_init(&a, 128);
+    topic(&a, cat, fac);
+    T_EQ_INT(nc_invoke(c, "Subscribe", &a, 1, 2000), 2);
+    buf_free(&a);
+}
+
+static void put_pos(buf *a, const char *fac, const char *bay, int rack, int idx)
+{
+    mp_array(a, 4);
+    mp_str(a, fac);
+    mp_str(a, bay);
+    mp_int(a, rack);
+    mp_int(a, idx);
+}
+
+static void test_tower(void)
+{
+    nh h;
+    nc c;
+    buf resp, a;
+    char token[64], tid[24], sid[48], bid[48], key[17];
+    int pilot, arr, gnd, offset = -1;
+    uint64_t pilot_s, me_s;
+    atview v;
+    stflags fl;
+    memset(&c, 0, sizeof c);
+    nh_init(&h);
+    c.pump = nh_pump;
+    c.pump_ud = &h;
+    c.port = nas_http_port(h.e);
+    buf_init(&resp, 4u << 20);
+    buf_init(&a, 1u << 16);
+
+    T_CASE("nas tower: Dublin Tower with an aircraft on the ground and one in the air");
+    T_EQ_INT(nc_http(&c, "POST", "/api/fsd-jwt", "", "{\"cid\":\"1001\",\"password\":\"pw\"}", &resp), 0);
+    {
+        json_tok t[16];
+        const char *body = body_of(&resp);
+        int k = json_parse(slice_cstr(body), t, 16), ti = k > 0 ? json_get(t, 0, "token") : -1;
+        T_ASSERT(ti >= 0 && json_string(&t[ti], token, sizeof token) == 0);
+    }
+    pilot = raw_add(&h, V2_ROLE_PILOT, 1003, "EIN123", "Pilot One");
+    arr = raw_add(&h, V2_ROLE_PILOT, 1005, "RYR2", "Pilot Two");
+    raw_caps = V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA;
+    gnd = raw_add(&h, V2_ROLE_ATC, 1004, "EIDW_GND", "Ground Person");
+    raw_caps = V2_CAP_ATC_TRACKS;
+    T_ASSERT(nh_until(&h, &h.ev[pilot].online, 1));
+    T_ASSERT(nh_until(&h, &h.ev[arr].online, 1));
+    T_ASSERT(nh_until(&h, &h.ev[gnd].online, 1));
+    tw_fly(&h, pilot, 53.4280, -6.2600, 7400, 1, 02000);
+    tw_fly(&h, arr, 53.40, -6.40, 91440, 0, 02001); /* 3000 ft, 5 nm out */
+    atc_state(&h, gnd, 3, 121800, 53.4213, -6.2701);
+    file_plan(&h, pilot);
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_FACILITY_SUBSCRIBE);
+        m.u.facsub.n = 1;
+        m.u.facsub.facility[0] = slice_cstr("EIDW");
+        T_EQ_INT(v2c_send(h.raw[gnd], &m), 0);
+    }
+    nh_spin(&h, SEC);
+    pilot_s = v2c_session(h.raw[pilot]);
+    nas_hex64(key, pilot_s);
+
+    T_EQ_INT(nc_connect(&c, "/hubs/client", token), 0);
+    T_EQ_INT(nc_invoke(&c, "GetServerConfiguration", NULL, 0, 2000), 3);
+    buf_reset(&a);
+    put_start(&a, "eidw-twr", "Controller1");
+    T_EQ_INT(nc_invoke(&c, "StartSession", &a, 1, 5000), 3);
+    me_s = v2c_session(nas_v2c(h.e));
+    T_EQ_INT(nc_invoke(&c, "ActivateSession", NULL, 0, 2000), 2);
+    buf_reset(&a);
+    mp_array(&a, 1);
+    mp_int(&a, 118600000);
+    mp_array(&a, 1);
+    mp_int(&a, 118600000);
+    T_EQ_INT(nc_invoke(&c, "SetFrequencies", &a, 2, 2000), 2);
+    nh_spin(&h, 2 * SEC);
+
+    T_CASE("nas tower: who each topic shows");
+    sub_topic(&c, "AsdexTargets", "EIDW");
+    {
+        long long end = loop_now_ms() + 4000;
+        nc_call *k = NULL;
+        while (loop_now_ms() < end && (k == NULL || !bhas(&k->args, "EIN123")))
+            k = nc_wait(&c, "ReceiveAsdexTargets", 200);
+        T_ASSERT(k != NULL && bhas(&k->args, "EIN123") && !bhas(&k->args, "RYR2"));
+    }
+    sub_topic(&c, "AsdexTracks", "EIDW");
+    T_ASSERT(wait_atrk(&c, 0, "EIN123", "Associated", NULL, &v));
+    T_EQ_STR(v.id, key);
+    T_EQ_STR(v.callsign, "EIN123");
+    T_EQ_STR(v.cat, "F");
+    T_EQ_STR(v.type, "A320");
+    T_EQ_STR(v.fix, "SUR");
+    snprintf(tid, sizeof tid, "%s", v.id);
+    sub_topic(&c, "TowerCabAircraft", "EIDW");
+    {
+        nc_call *k = nc_wait(&c, "ReceiveTowerCabAircrafts", 3000);
+        T_ASSERT(k != NULL && bhas(&k->args, "EIN123") && bhas(&k->args, "RYR2"));
+    }
+    sub_topic(&c, "GroundTargets", "EISN");
+    {
+        nc_call *k = nc_wait(&c, "ReceiveGroundTargets", 3000);
+        T_ASSERT(k != NULL && bhas(&k->args, "EIN123") && !bhas(&k->args, "RYR2"));
+    }
+    sub_topic(&c, "SaabSaidTargets", "EIDW");
+    {
+        nc_call *k = nc_wait(&c, "ReceiveSaabSaidTargets", 3000);
+        T_ASSERT(k != NULL && bhas(&k->args, "EIN123"));
+    }
+    sub_topic(&c, "SaabSaidTracks", "EIDW");
+    T_ASSERT(wait_atrk(&c, 1, "EIN123", "Associated", NULL, &v));
+    sub_topic(&c, "AsdexTempData", "EIDW");
+    sub_topic(&c, "AsdexTempDataPresets", "EIDW");
+    sub_topic(&c, "AsdexSafetyLogicConfiguration", "EIDW");
+    {
+        nc_call *k = nc_wait(&c, "ReceiveAsdexSafetyLogicConfiguration", 3000);
+        T_ASSERT(k != NULL && bhas(&k->args, "limited"));
+    }
+    sub_topic(&c, "AsdexHoldBars", "EIDW");
+    T_ASSERT(nc_wait(&c, "ReceiveAsdexHoldBars", 3000) != NULL);
+
+    T_CASE("nas tower: a tag and a suspension, shared through facility records");
+    nc_clear(&c);
+    T_EQ_INT(fac_call(&c, "TagAsdexTarget", "EIDW", "EIN123"), 2);
+    T_ASSERT(wait_atrk(&c, 0, "EIN123", "ManuallyTagged", NULL, &v));
+    T_ASSERT(nh_until(&h, &h.ev[gnd].fd_kinds[1], 1));
+    T_EQ_INT(h.ev[gnd].fd_kind, 1);
+    T_EQ_STR(h.ev[gnd].fd_key, key);
+    T_EQ_INT((long long)h.ev[gnd].fd_writer, (long long)me_s);
+    T_EQ_INT((long long)h.ev[gnd].fd_subject, (long long)pilot_s);
+    /* the SAID track is a display of its own */
+    T_ASSERT(wait_atrk(&c, 1, "EIN123", "Associated", NULL, &v));
+    T_EQ_INT(fac_call(&c, "SuspendAsdexTrack", "EIDW", tid), 2);
+    T_ASSERT(wait_atrk(&c, 0, "EIN123", "Suspended", NULL, &v));
+    T_EQ_STR(v.coast, "1");
+    T_EQ_INT(fac_call(&c, "UnsuspendAsdexTrack", "EIDW", tid), 2);
+    T_ASSERT(wait_atrk(&c, 0, "EIN123", "ManuallyTagged", NULL, &v));
+    T_EQ_INT(fac_call(&c, "TagAsdexTarget", "LFPG", "EIN123"), 1);
+    T_EQ_INT(fac_call(&c, "TagAsdexTarget", "EIDW", "NOPE1"), 1);
+    T_ASSERT(strstr(c.done_error, "NO TARGET") != NULL);
+
+    T_CASE("nas tower: another controller's record shows here");
+    {
+        nas_tower_annot an;
+        buf val;
+        v2_msg m;
+        nas_tower_annot_init(&an);
+        an.tagged = 1;
+        an.inhibited = 1;
+        buf_init(&val, 128);
+        nas_put_tower_annot(&val, &an);
+        v2_msg_init(&m, V2_MSG_FACILITY_DATA);
+        m.u.facdata.facility = slice_cstr("EIDW");
+        m.u.facdata.kind = 1;
+        m.u.facdata.key = slice_cstr(key);
+        m.u.facdata.subject = pilot_s;
+        m.u.facdata.value = slice_make(val.p, val.len);
+        T_EQ_INT(v2c_send(h.raw[gnd], &m), 0);
+        buf_free(&val);
+    }
+    {
+        long long end = loop_now_ms() + 4000;
+        int got = 0;
+        while (!got && loop_now_ms() < end) {
+            nc_call *k = nc_wait(&c, "ReceiveAsdexTargets", 200);
+            got = k != NULL && atgt_inhibited(k, "EIN123") == 1;
+        }
+        T_ASSERT(got);
+    }
+    T_EQ_INT(fac_call(&c, "InhibitAsdexAlerts", "EIDW", "EIN123"), 2);
+    {
+        long long end = loop_now_ms() + 4000;
+        int got = 0;
+        while (!got && loop_now_ms() < end) {
+            nc_call *k = nc_wait(&c, "ReceiveAsdexTargets", 200);
+            got = k != NULL && atgt_inhibited(k, "EIN123") == 0;
+        }
+        T_ASSERT(got);
+    }
+    T_EQ_INT(fac_call(&c, "EnableAllAsdexAlerts", "EIDW", NULL), 2);
+
+    T_CASE("nas tower: a data block edit: scratchpads shared, the rest a record");
+    nc_clear(&c);
+    buf_reset(&a);
+    mp_array(&a, 9);
+    mp_str(&a, "EIDW");
+    mp_str(&a, tid);
+    mp_str(&a, "EIN123");
+    mp_str(&a, "2000");
+    mp_str(&a, "F");
+    mp_str(&a, "B738");
+    mp_str(&a, "SUR");
+    mp_str(&a, "R28L");
+    mp_str(&a, "");
+    T_EQ_INT(nc_invoke(&c, "EditAsdexDbFields", &a, 1, 3000), 2);
+    T_ASSERT(nh_until(&h, &h.ev[gnd].atc_ops[V2_ATC_SCRATCHPAD], 1));
+    T_EQ_STR(h.ev[gnd].atc_arg, "R28L");
+    T_ASSERT(wait_atrk(&c, 0, "EIN123", "ManuallyTagged", "B738", &v));
+    {
+        long long end = loop_now_ms() + 4000;
+        int got = 0;
+        while (!got && loop_now_ms() < end)
+            got = wait_atrk(&c, 0, "EIN123", "ManuallyTagged", "B738", &v) && strcmp(v.sp1, "R28L") == 0;
+        T_ASSERT(got);
+    }
+    /* SAID edits are their own */
+    T_ASSERT(wait_atrk(&c, 1, "EIN123", "Associated", "A320", &v));
+    T_EQ_INT(fac_call(&c, "TagSaabSaidTarget", "EIDW", "EIN123"), 2);
+    T_ASSERT(wait_atrk(&c, 1, "EIN123", "ManuallyTagged", "A320", &v));
+
+    T_CASE("nas tower: temporary data, its sets, the safety logic configuration");
+    nc_clear(&c);
+    buf_reset(&a);
+    mp_str(&a, "EIDW");
+    mp_array(&a, 7);
+    mp_str(&a, "td-1");
+    mp_nil(&a);
+    mp_str(&a, "Text");
+    mp_array(&a, 2);
+    mp_f64(&a, 53.42);
+    mp_f64(&a, -6.27);
+    mp_array(&a, 1);
+    mp_str(&a, "WIP");
+    mp_nil(&a);
+    mp_nil(&a);
+    T_EQ_INT(nc_invoke(&c, "AddAsdexTempData", &a, 2, 3000), 2);
+    {
+        nc_call *k = nc_wait(&c, "ReceiveAsdexTempDatas", 3000);
+        T_ASSERT(k != NULL && bhas(&k->args, "td-1") && bhas(&k->args, "WIP"));
+    }
+    T_ASSERT(nh_until(&h, &h.ev[gnd].fd_kinds[2], 1));
+    buf_reset(&a);
+    mp_str(&a, "EIDW");
+    mp_array(&a, 4);
+    mp_int(&a, 5);
+    mp_str(&a, "td-1");
+    mp_str(&a, "WORKS");
+    mp_bool(&a, 1);
+    T_EQ_INT(nc_invoke(&c, "SaveAsdexTempDataPreset", &a, 2, 3000), 3);
+    T_EQ_INT(c.done_value.len, 1);
+    T_EQ_INT((unsigned char)c.done_value.p[0], 0xc0); /* nil: saved */
+    {
+        nc_call *k = nc_wait(&c, "ReceiveAsdexTempDataPresets", 3000);
+        T_ASSERT(k != NULL && bhas(&k->args, "WORKS"));
+    }
+    T_EQ_INT(nc_invoke(&c, "SaveAsdexTempDataPreset", &a, 2, 3000), 3);
+    T_EQ_INT((unsigned char)c.done_value.p[0], 0xff); /* set 5 is taken: -1 */
+    buf_reset(&a);
+    mp_str(&a, "EIDW");
+    mp_array(&a, 4);
+    mp_int(&a, 6);
+    mp_str(&a, "td-1");
+    mp_str(&a, "AGAIN");
+    mp_bool(&a, 1);
+    T_EQ_INT(nc_invoke(&c, "SaveAsdexTempDataPreset", &a, 2, 3000), 3);
+    T_EQ_INT((unsigned char)c.done_value.p[0], 5); /* the data is in set 5 already */
+    T_EQ_INT(fac_int_call(&c, "ToggleAsdexTempDataPreset", "EIDW", 5), 2);
+    T_EQ_INT(fac_int_call(&c, "ToggleAsdexTempDataPreset", "EIDW", 6), 1);
+    T_ASSERT(strstr(c.done_error, "INVALID SET") != NULL);
+    T_EQ_INT(fac_int_call(&c, "DeleteAsdexTempDataPreset", "EIDW", 5), 2);
+    T_ASSERT(nc_wait(&c, "DeleteAsdexTempDataPresets", 3000) != NULL);
+    {
+        nc_call *k = nc_wait(&c, "DeleteAsdexTempDatas", 3000);
+        T_ASSERT(k != NULL && bhas(&k->args, "td-1"));
+    }
+    buf_reset(&a);
+    mp_str(&a, "EIDW");
+    mp_array(&a, 3);
+    mp_array(&a, 0);
+    mp_str(&a, "west");
+    mp_array(&a, 0);
+    T_EQ_INT(nc_invoke(&c, "UpdateAsdexSafetyLogicConfiguration", &a, 2, 3000), 2);
+    {
+        nc_call *k = nc_wait(&c, "ReceiveAsdexSafetyLogicConfiguration", 3000);
+        T_ASSERT(k != NULL && bhas(&k->args, "west"));
+    }
+
+    T_CASE("nas tower: flight strips: printed, moved, pushed to another facility");
+    nc_clear(&c);
+    sub_topic(&c, "FlightStrips", "EIDW");
+    T_ASSERT(nc_wait(&c, "ReceiveStripItems", 3000) != NULL);
+    T_ASSERT(nc_wait(&c, "ReceiveFlightStripsState", 3000) != NULL);
+    T_EQ_INT(fac_call(&c, "RequestFlightStrip", "EIDW", "EIN123"), 2);
+    {
+        nc_call *k = wait_strip(&c, "DepartureStrip", "EIN123", sid);
+        T_ASSERT(k != NULL && bhas(&k->args, "P1200") && bhas(&k->args, "SUROX UL975 LAPEN DCT LEMD"));
+    }
+    T_ASSERT(wait_state(&c, NULL, 0, sid, 1, &fl));
+    T_ASSERT(fl.new_printer && !fl.new_arr_printer);
+    {
+        char me[17];
+        nas_hex64(me, me_s);
+        T_EQ_STR(fl.by, me);
+    }
+    T_ASSERT(nh_until(&h, &h.ev[gnd].fd_kinds[10], 1)); /* the strip record reaches the facility */
+    T_EQ_INT(fac_call(&c, "RequestBlankStrip", "EIDW", NULL), 2);
+    T_ASSERT(wait_strip(&c, "BlankStrip", "", bid) != NULL);
+    buf_reset(&a);
+    mp_array(&a, 3);
+    mp_str(&a, "EIDW");
+    mp_str(&a, sid);
+    put_pos(&a, "EIDW", "eidw-gc", 1, 0);
+    T_EQ_INT(nc_invoke(&c, "MoveStripItem", &a, 1, 3000), 3);
+    T_ASSERT(bhas(&c.done_value, "Succeeded"));
+    T_ASSERT(wait_state(&c, "eidw-gc", 1, sid, 1, &fl));
+    T_ASSERT(!fl.new_printer && fl.new_bay[0] == '\0');
+    /* the blank strip above it */
+    buf_reset(&a);
+    mp_array(&a, 3);
+    mp_str(&a, "EIDW");
+    mp_str(&a, bid);
+    put_pos(&a, "EIDW", "eidw-gc", 1, 0);
+    T_EQ_INT(nc_invoke(&c, "MoveStripItem", &a, 1, 3000), 3);
+    T_ASSERT(wait_state(&c, "eidw-gc", 1, bid, 1, NULL));
+    buf_reset(&a);
+    mp_array(&a, 2);
+    mp_str(&a, "EIDW");
+    mp_array(&a, 6);
+    mp_str(&a, bid);
+    mp_nil(&a);
+    mp_bool(&a, 0);
+    mp_str(&a, "BlankStrip");
+    mp_bool(&a, 1);
+    mp_array(&a, 1);
+    mp_str(&a, "HELLO");
+    T_EQ_INT(nc_invoke(&c, "UpdateStripItem", &a, 1, 3000), 2);
+    {
+        long long end = loop_now_ms() + 4000;
+        int got = 0;
+        while (!got && loop_now_ms() < end) {
+            nc_call *k = nc_wait(&c, "ReceiveStripItems", 200);
+            got = k != NULL && strip_find(k, "BlankStrip", "", bid, &offset) == 0 && offset == 1 &&
+                  bhas(&k->args, "HELLO");
+        }
+        T_ASSERT(got);
+    }
+    buf_reset(&a);
+    mp_array(&a, 2);
+    mp_str(&a, "EIDW");
+    mp_str(&a, bid);
+    T_EQ_INT(nc_invoke(&c, "DeleteStripItem", &a, 1, 3000), 2);
+    T_ASSERT(wait_state(&c, "eidw-gc", 1, bid, 0, NULL));
+    buf_reset(&a);
+    mp_array(&a, 2);
+    mp_array(&a, 6);
+    mp_str(&a, "");
+    mp_nil(&a);
+    mp_bool(&a, 0);
+    mp_str(&a, "RedSeparator");
+    mp_bool(&a, 0);
+    mp_array(&a, 0);
+    put_pos(&a, "EIDW", "eidw-cd", -1, 0);
+    T_EQ_INT(nc_invoke(&c, "CreateStripItem", &a, 1, 3000), 2);
+    {
+        char rid[48];
+        T_ASSERT(wait_strip(&c, "RedSeparator", "", rid) != NULL);
+        T_ASSERT(wait_state(&c, "eidw-cd", 0, rid, 1, &fl));
+        T_EQ_STR(fl.new_bay, "eidw-cd");
+    }
+    buf_reset(&a);
+    mp_array(&a, 3);
+    mp_str(&a, "EIDW");
+    mp_str(&a, sid);
+    put_pos(&a, "DUB", "dub-arr", 0, 0);
+    T_EQ_INT(nc_invoke(&c, "MoveStripItem", &a, 1, 3000), 3);
+    T_ASSERT(bhas(&c.done_value, "PushedToVacantFacility"));
+    T_ASSERT(wait_state(&c, "eidw-gc", 1, sid, 0, NULL));
+    buf_reset(&a);
+    mp_array(&a, 3);
+    mp_str(&a, "EIDW");
+    mp_str(&a, "no-such");
+    put_pos(&a, "EIDW", "eidw-gc", 0, 0);
+    T_EQ_INT(nc_invoke(&c, "MoveStripItem", &a, 1, 3000), 1);
+    T_EQ_INT(fac_call(&c, "RequestFlightStrip", "DUB", "EIN123"), 2); /* DUB has bays too */
+    T_EQ_INT(fac_call(&c, "RequestFlightStrip", "EISN", "EIN123"), 1);
+
+    T_CASE("nas tower: a strip another controller pushes prints here");
+    nc_clear(&c);
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_ATC_DATA);
+        m.u.atc_data.to.kind = V2_DEST_SESSION;
+        m.u.atc_data.to.session = me_s;
+        m.u.atc_data.op = V2_ATC_STRIP;
+        m.u.atc_data.target = pilot_s;
+        T_EQ_INT(v2c_send(h.raw[gnd], &m), 0);
+    }
+    T_ASSERT(wait_strip(&c, "DepartureStrip", "EIN123", sid) != NULL);
+    T_ASSERT(wait_state(&c, NULL, 0, sid, 1, &fl));
+    {
+        v2_msg m; /* again: the facility has it, nothing more is printed */
+        size_t before;
+        v2_msg_init(&m, V2_MSG_ATC_DATA);
+        m.u.atc_data.to.kind = V2_DEST_SESSION;
+        m.u.atc_data.to.session = me_s;
+        m.u.atc_data.op = V2_ATC_STRIP;
+        m.u.atc_data.target = pilot_s;
+        before = nc_count(&c, "ReceiveStripItems");
+        T_EQ_INT(v2c_send(h.raw[gnd], &m), 0);
+        nh_spin(&h, SEC);
+        nc_spin(&c, 100);
+        T_EQ_INT(nc_count(&c, "ReceiveStripItems"), before);
+    }
+    T_EQ_INT(fac_call(&c, "RequestFullFlightStripsState", "EIDW", NULL), 2);
+    T_ASSERT(wait_state(&c, NULL, 0, sid, 1, NULL));
+
+    T_CASE("nas tower: a departure clearance, a TDLS dump and hold annotations in the plan");
+    nc_clear(&c);
+    sub_topic(&c, "FlightPlans", "EISN");
+    T_ASSERT(wait_plan_tdls(&c, "EIN123", 0, 0, 0));
+    buf_reset(&a);
+    mp_str(&a, "EIN123");
+    mp_array(&a, 9);
+    mp_str(&a, "FL350 10 MIN AFT DP");
+    mp_str(&a, "SUROX1A");
+    mp_nil(&a);
+    mp_nil(&a);
+    mp_str(&a, "CLIMB VIA SID");
+    mp_str(&a, "5000");
+    mp_nil(&a);
+    mp_nil(&a);
+    mp_str(&a, "119.550");
+    T_EQ_INT(nc_invoke(&c, "SendClearance", &a, 2, 3000), 2);
+    T_ASSERT(nh_until(&h, &h.ev[pilot].texts, 1));
+    T_ASSERT(strncmp(h.ev[pilot].text, "PDC EIN123 CLRD TO LEMD OFF EIDW VIA SUROX1A", 44) == 0);
+    T_ASSERT(wait_plan_tdls(&c, "EIN123", 0, 1, 0));
+    buf_reset(&a);
+    mp_str(&a, "EIN123");
+    T_EQ_INT(nc_invoke(&c, "TdlsDump", &a, 1, 3000), 2);
+    T_ASSERT(wait_plan_tdls(&c, "EIN123", 1, 1, 0));
+    buf_reset(&a);
+    mp_str(&a, "EIN123");
+    mp_array(&a, 6);
+    mp_str(&a, "DUBTS");
+    mp_str(&a, "North");
+    mp_str(&a, "Right");
+    mp_int(&a, 10);
+    mp_bool(&a, 1);
+    mp_int(&a, 1230);
+    T_EQ_INT(nc_invoke(&c, "SetHoldAnnotations", &a, 2, 3000), 2);
+    T_ASSERT(wait_plan_tdls(&c, "EIN123", 1, 1, 1));
+    buf_reset(&a);
+    mp_str(&a, "EIN123");
+    T_EQ_INT(nc_invoke(&c, "DeleteHoldAnnotations", &a, 1, 3000), 2);
+    T_ASSERT(wait_plan_tdls(&c, "EIN123", 1, 1, 0));
+    buf_reset(&a);
+    mp_array(&a, 2);
+    mp_f64(&a, 53.4275);
+    mp_f64(&a, -6.10);
+    T_EQ_INT(nc_invoke(&c, "GenerateFrd", &a, 1, 3000), 3);
+    T_ASSERT(bhas(&c.done_value, "EIDW09"));
+
+    T_CASE("nas tower: surface tracks over the UDP side channel");
+    {
+        udp_sock u;
+        udp_msg m;
+        uint8_t out[128], in[1500];
+        buf reg;
+        int trk = 0;
+        long long end = loop_now_ms() + 15000;
+        T_EQ_INT(udp_open(&u, "127.0.0.1", 0, 0), 0);
+        buf_init(&reg, 128);
+        mp_array(&reg, 2);
+        mp_int(&reg, 1);
+        mp_array(&reg, 1);
+        mp_str(&reg, c.conn_id);
+        memcpy(out, reg.p, reg.len);
+        memset(&m, 0, sizeof m);
+        m.buf = out;
+        m.cap = m.len = reg.len;
+        T_EQ_INT(udp_addr_parse(&m.addr, "127.0.0.1", (uint16_t)nas_udp_port(h.e)), 0);
+        T_EQ_INT(udp_send_batch(&u, &m, 1), 1);
+        while (!trk && loop_now_ms() < end) {
+            loop_run_once(h.l, 0);
+            nas_service(h.e);
+            (void)sim_run(&h.sm, h.sm.now + 100000u, NULL, NULL);
+            nas_service(h.e);
+            m.buf = in;
+            m.cap = sizeof in;
+            m.len = 0;
+            while (udp_recv_batch(&u, &m, 1) == 1) {
+                if (m.len > 13 && in[0] == 0x92 && in[1] == 0x03 && in[4] == NAS_TOPIC_SAID_TRACKS)
+                    trk = 1;
+                m.len = 0;
+            }
+        }
+        T_ASSERT(trk);
+        buf_free(&reg);
+        udp_close(&u);
+    }
+
+    T_CASE("nas tower: a track out of range coasts until terminated");
+    nc_clear(&c);
+    tw_fly(&h, pilot, 53.70, -6.256, 7400, 1, 02000); /* 16 nm north, on the ground */
+    nh_spin(&h, 2 * SEC);
+    T_ASSERT(wait_atrk(&c, 0, "EIN123", "Coasting", NULL, &v));
+    T_ASSERT(v.coast[0] != '\0');
+    T_EQ_INT(fac_call(&c, "TerminateAsdexTrack", "EIDW", tid), 2);
+    {
+        nc_call *k = nc_wait(&c, "DeleteAsdexTracks", 3000);
+        T_ASSERT(k != NULL && bhas(&k->args, tid));
+    }
+    /* back in range: terminated, so only the target shows */
+    tw_fly(&h, pilot, 53.4280, -6.2600, 7400, 1, 02000);
+    nh_spin(&h, 2 * SEC);
+    {
+        nc_call *k = nc_wait(&c, "ReceiveAsdexTargets", 4000);
+        T_ASSERT(k != NULL);
+    }
+    T_EQ_INT(fac_call(&c, "TagAsdexTarget", "EIDW", "EIN123"), 2); /* a tag starts it again */
+    T_ASSERT(wait_atrk(&c, 0, "EIN123", "ManuallyTagged", NULL, &v));
+
+    T_CASE("nas tower: climbing out deletes the track at once");
+    nc_clear(&c);
+    tw_fly(&h, pilot, 53.4280, -6.2600, 91440, 0, 02000);
+    nh_spin(&h, 2 * SEC);
+    {
+        nc_call *k = nc_wait(&c, "DeleteAsdexTracks", 4000);
+        T_ASSERT(k != NULL && bhas(&k->args, tid));
+    }
+
+    T_CASE("nas tower: writes the server refuses are taken back");
+    {
+        v2srv_stats vs;
+        int i, before = h.ev[gnd].fd_kinds[2], accepted;
+        size_t dels = 0;
+        char id[16];
+        nc_clear(&c);
+        for (i = 0; i < 130; i++) {
+            snprintf(id, sizeof id, "fl-%d", i);
+            buf_reset(&a);
+            mp_str(&a, "EIDW");
+            mp_array(&a, 7);
+            mp_str(&a, id);
+            mp_nil(&a);
+            mp_str(&a, "Text");
+            mp_array(&a, 2);
+            mp_f64(&a, 53.42);
+            mp_f64(&a, -6.27);
+            mp_array(&a, 0);
+            mp_nil(&a);
+            mp_nil(&a);
+            T_EQ_INT(nc_invoke(&c, "AddAsdexTempData", &a, 2, 3000), 2);
+        }
+        v2srv_get_stats(h.v, &vs);
+        T_ASSERT(vs.writes_limited > 0);
+        nh_spin(&h, 5 * SEC);
+        nc_spin(&c, 200);
+        accepted = h.ev[gnd].fd_kinds[2] - before;
+        T_ASSERT(accepted < 130 && accepted >= 100);
+        for (i = 0; (size_t)i < c.ncalls; i++)
+            if (strcmp(c.calls[i].target, "DeleteAsdexTempDatas") == 0)
+                dels++;
+        T_EQ_INT(dels, 130 - accepted);
+    }
+
+    T_CASE("nas tower: changes need an active session");
+    T_EQ_INT(nc_invoke(&c, "DeactivateSession", NULL, 0, 2000), 2);
+    T_EQ_INT(fac_call(&c, "TagAsdexTarget", "EIDW", "EIN123"), 1);
+    T_ASSERT(strstr(c.done_error, "NOT ALLOWED IN CURRENT STATE") != NULL);
+    T_EQ_INT(fac_call(&c, "RequestBlankStrip", "EIDW", NULL), 1);
+    buf_reset(&a);
+    mp_str(&a, "EIN123");
+    T_EQ_INT(nc_invoke(&c, "TdlsDump", &a, 1, 3000), 1);
+
+    T_EQ_INT(nc_invoke(&c, "EndSession", NULL, 0, 2000), 2);
+    nc_close(&c);
+    buf_free(&a);
+    buf_free(&resp);
+    nh_free(&h);
+}
+
 void suite_nas_engine(void)
 {
     test_facility();
     test_records();
     test_stars_records();
     test_eram_records();
+    test_tower_records();
     test_engine();
     test_stars();
     test_eram();
+    test_tower();
 }

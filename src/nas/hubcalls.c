@@ -57,6 +57,19 @@ static const topic_row TOPICS[] = {
     {"EramDataBlocks", nas_eram_push_blocks},
     {"EramTargetHistories", nas_eram_push_histories},
     {"EramSectorConfiguration", nas_eram_push_config},
+    {"TowerCabAircraft", nas_tower_push},
+    {"AsdexTargets", nas_tower_push},
+    {"AsdexTracks", nas_tower_push},
+    {"AsdexTempData", nas_tower_push},
+    {"AsdexTempDataPresets", nas_tower_push},
+    {"AsdexSafetyLogicConfiguration", nas_tower_push},
+    {"AsdexHoldBars", nas_tower_push},
+    {"GroundTargets", nas_tower_push},
+    {"SaabSaidTargets", nas_tower_push},
+    {"SaabSaidTracks", nas_tower_push},
+    {"SaabSaidTempData", nas_tower_push},
+    {"SaabSaidTempDataPresets", nas_tower_push},
+    {"FlightStrips", nas_strips_push},
 };
 
 static void m_subscribe(call *k)
@@ -438,13 +451,6 @@ static void m_nil(call *k)
     nas_hub_send(k->h);
 }
 
-static void m_empty_string(call *k)
-{
-    buf *b = nas_hub_begin_result(k->h, k->inv);
-    mp_str(b, "");
-    nas_hub_send(k->h);
-}
-
 
 /* ---- the STARS display ---------------------------------------------------------------------- */
 
@@ -458,6 +464,12 @@ static void m_eram_message(call *k) { nas_eram_message(k->e, k->c, k->inv, k->me
 static void m_eram_dwell(call *k) { nas_eram_dwell(k->e, k->c, k->inv, k->method, &k->r); }
 static void m_eram_clear_po(call *k) { nas_eram_clear_pointout(k->e, k->c, k->inv, k->method, &k->r); }
 static void m_eram_config(call *k) { nas_eram_set_config(k->e, k->c, k->inv, k->method, &k->r); }
+/* ---- the tower displays ---------------------------------------------------------------------- */
+
+static void m_tower(call *k) { nas_tower_call(k->e, k->c, k->inv, k->method, &k->r); }
+static void m_strips(call *k) { nas_strips_call(k->e, k->c, k->inv, k->method, &k->r); }
+static void m_tdls(call *k) { nas_tdls_call(k->e, k->c, k->inv, k->method, &k->r); }
+
 /* No continuous range readout groups exist: nothing to clear or colour. */
 static void m_void(call *k) { done(k); }
 
@@ -501,7 +513,11 @@ static const method_row METHODS[] = {
     {"RequestNewBeaconCode", m_new_code},
     {"SetVoiceType", m_voice_type},
     {"GetVfrFlightPlanRemarks", m_nil},
-    {"GenerateFrd", m_empty_string},
+    {"GenerateFrd", m_tdls},
+    {"SendClearance", m_tdls},
+    {"TdlsDump", m_tdls},
+    {"SetHoldAnnotations", m_tdls},
+    {"DeleteHoldAnnotations", m_tdls},
     {"UpdateAutoTrackAirports", m_stars_autotrack},
     {"ProcessStarsCommand", m_stars_command},
     {"UpdateStarsSharedTrackState", m_stars_shared},
@@ -511,6 +527,36 @@ static const method_row METHODS[] = {
     {"SetEramSectorConfiguration", m_eram_config},
     {"ClearOrDeleteEramCrrGroup", m_void},
     {"SetEramCrrGroupColor", m_void},
+    {"EditAsdexDbFields", m_tower},
+    {"TagAsdexTarget", m_tower},
+    {"TerminateAsdexTrack", m_tower},
+    {"SuspendAsdexTrack", m_tower},
+    {"UnsuspendAsdexTrack", m_tower},
+    {"InhibitAsdexAlerts", m_tower},
+    {"EnableAllAsdexAlerts", m_tower},
+    {"AddAsdexTempData", m_tower},
+    {"DeleteAsdexTempData", m_tower},
+    {"SaveAsdexTempDataPreset", m_tower},
+    {"ToggleAsdexTempDataPreset", m_tower},
+    {"DeleteAsdexTempDataPreset", m_tower},
+    {"UpdateAsdexSafetyLogicConfiguration", m_tower},
+    {"EditSaabSaidDbFields", m_tower},
+    {"TagSaabSaidTarget", m_tower},
+    {"TerminateSaabSaidTrack", m_tower},
+    {"SuspendSaabSaidTrack", m_tower},
+    {"UnsuspendSaabSaidTrack", m_tower},
+    {"AddSaabSaidTempData", m_tower},
+    {"DeleteSaabSaidTempData", m_tower},
+    {"SaveSaabSaidTempDataPreset", m_tower},
+    {"ToggleSaabSaidTempDataPreset", m_tower},
+    {"DeleteSaabSaidTempDataPreset", m_tower},
+    {"RequestFullFlightStripsState", m_strips},
+    {"RequestFlightStrip", m_strips},
+    {"RequestBlankStrip", m_strips},
+    {"CreateStripItem", m_strips},
+    {"UpdateStripItem", m_strips},
+    {"DeleteStripItem", m_strips},
+    {"MoveStripItem", m_strips},
 };
 
 void nas_hub_invoke(void *ud, nas_hub *h, const sr_msg *m)

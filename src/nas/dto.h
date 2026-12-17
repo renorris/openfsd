@@ -150,6 +150,11 @@ typedef struct {
     const char *pilot_name;        /* NULL: nil */
     const char *pilot_id;          /* NULL: nil */
     long long received_s;          /* unix seconds */
+    int tdls_dumped;
+    const uint8_t *clearance;      /* a ClearanceDto as MessagePack; NULL: nil */
+    size_t clearance_len;
+    const uint8_t *hold;           /* a HoldAnnotationsDto as MessagePack; NULL: nil */
+    size_t hold_len;
 } nas_fp;
 
 void nas_put_flight_plan(buf *b, const nas_fp *f);

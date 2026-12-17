@@ -22,7 +22,8 @@
 #define MAX_FILE (64u << 20)
 
 /* The display modules (nas_view_hooks, internal.h). */
-static const nas_view_hooks *const VIEWS[] = {&nas_stars_view, &nas_eram_view, NULL};
+static const nas_view_hooks *const VIEWS[] = {&nas_stars_view, &nas_eram_view, &nas_tower_view, &nas_strips_view,
+                                              NULL};
 
 #define EACH_VIEW(fn, ...)                                                                                             \
     do {                                                                                                               \
@@ -444,7 +445,6 @@ static void put_plan(nas *e, v2c_aircraft *a, buf *b)
     nas_fp f;
     char alt[17], dep[9], dest[9], alt_apt[9], equip[65], pid[16];
     const v2_plan *p;
-    (void)e;
     memset(&f, 0, sizeof f);
     if (v2_msg_decode(slice_make((const char *)x->fp, x->fp_len), &m) != V2_MSG_OK)
         return;
@@ -479,6 +479,7 @@ static void put_plan(nas *e, v2c_aircraft *a, buf *b)
     f.pilot_name = a->real_name[0] ? a->real_name : NULL;
     f.pilot_id = a->cid ? pid : NULL;
     f.received_s = x->fp_at;
+    nas_tdls_plan(e, a->session, &f);
     nas_put_flight_plan(b, &f);
     copy_str(x->status, sizeof x->status, f.status);
 }
@@ -535,6 +536,12 @@ static void push_plan_change(nas *e, v2c_aircraft *a, const char *deleted)
             put_plan(e, a, b);
         nas_call_send(c);
     }
+}
+
+void nas_push_plan(nas *e, v2c_aircraft *a)
+{
+    if (a != NULL && ac_of(a) != NULL && ac_of(a)->fp != NULL)
+        push_plan_change(e, a, NULL);
 }
 
 /* A computer id for a new plan: two digits and a letter or digit, unique
@@ -922,6 +929,13 @@ static void on_message(nas *e, const v2_msg *m)
     case V2_MSG_ATIS: on_atis(e, &m->u.atis); break;
     case V2_MSG_QUERY: on_query(e, &m->u.query); break;
     case V2_MSG_LABEL_RESULT: on_label_result(e, &m->u.result); break;
+    case V2_MSG_FACILITY_DATA: nas_frec_on_msg(e, &m->u.facdata); break;
+    case V2_MSG_ATC_DATA:
+        /* a strip pushed to us (FSD #PC ST, DP) */
+        if ((m->u.atc_data.op == V2_ATC_STRIP || m->u.atc_data.op == V2_ATC_PUSH_DEP) && m->u.atc_data.to.kind == V2_DEST_SESSION && e->self != 0 &&
+            m->u.atc_data.to.session == e->self && m->u.atc_data.from != e->self)
+            nas_strips_pushed(e, m->u.atc_data.target);
+        break;
     case V2_MSG_METAR: {
         char text[1100];
         copy_slice(text, sizeof text, m->u.metar.text);
@@ -940,6 +954,10 @@ static void on_message(nas *e, const v2_msg *m)
             break; /* asked at bind: no plan yet */
         if (m->u.error.code == V2_EC_NO_WEATHER && m->u.error.ref_type == V2_MSG_METAR_REQUEST) {
             nas_metar_answer(e, m->u.error.param, NULL, 0);
+            break;
+        }
+        if (m->u.error.ref_type == V2_MSG_FACILITY_DATA) {
+            nas_frec_refused(e); /* not the client's doing: get back in step */
             break;
         }
         copy_slice(text, sizeof text, m->u.error.message);
@@ -979,6 +997,9 @@ static void reset_session(nas *e)
     e->stars.consol_sent = 0;
     e->stars.nauto = 0;
     nas_eram_reset(e);
+    nas_tower_reset(e);
+    nas_frec_reset(e);
+    e->self = 0;
     lnk_alias_free(&e->al);
     lnk_alias_init(&e->al, 60000u, 600000u);
     for (i = 0; i < NAS_MAX_WAIT; i++)
@@ -1155,7 +1176,7 @@ int nas_session_start(nas *e, nas_conn *c, const nas_start_dto *d, slice inv, ch
     cc.real_name = e->real_name;
     cc.rating = (uint8_t)e->rating;
     cc.client_name = d->client_name[0] ? d->client_name : "openfsd-nas";
-    cc.caps = V2_CAP_ATC_TRACKS;
+    cc.caps = V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA;
     cc.tp = e->cfg.tp;
     cc.random = e->cfg.random;
     cc.random_ud = e->cfg.random_ud;
@@ -1213,11 +1234,13 @@ static void online(nas *e, const v2c_event *ev)
     buf *b;
     nas_hex64(e->session_id, ev->session);
     lnk_alias_set_own(&e->al, e->callsign, ev->session);
+    e->self = ev->session;
     if (e->state == NAS_S_ONLINE) {
         /* back after a drop: the server may have lost the configuration */
         e->have_atc_sent = 0;
         (void)send_atc_config(e);
         send_own(e, 1);
+        nas_frec_sync(e, 1);
         return;
     }
     e->state = NAS_S_ONLINE;
@@ -1231,6 +1254,7 @@ static void online(nas *e, const v2c_event *ev)
         nas_hub_send(c->h);
     }
     e->start_inv[0] = '\0';
+    nas_frec_sync(e, 1);
     session_changed(e);
 }
 
@@ -1677,6 +1701,8 @@ void nas_free(nas *e)
         nas_artcc_free(&e->artcc[i]);
     free(e->artcc);
     free(e->data_dir);
+    nas_tower_free(e);
+    nas_frec_reset(e);
     lnk_alias_free(&e->al);
     crypto_wipe_mem(e->tok, sizeof e->tok);
     crypto_wipe_mem(e->neg, sizeof e->neg);
@@ -1752,6 +1778,8 @@ uint64_t nas_poll(nas *e, uint64_t now)
                 next = e->next_own;
             if (e->state == NAS_S_ONLINE) {
                 size_t i;
+                if ((t = nas_frec_poll(e, now)) < next)
+                    next = t;
                 for (i = 0; VIEWS[i] != NULL; i++)
                     if (VIEWS[i]->poll && (t = VIEWS[i]->poll(e, now)) < next)
                         next = t;

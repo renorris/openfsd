@@ -442,9 +442,15 @@ void nas_put_flight_plan(buf *b, const nas_fp *f)
     mp_int(b, f->mins);
     mp_int(b, f->fuel_hrs);
     mp_int(b, f->fuel_mins);
-    mp_bool(b, 0);
-    mp_nil(b);
-    mp_nil(b);
+    mp_bool(b, f->tdls_dumped);
+    if (f->clearance != NULL && f->clearance_len > 0)
+        buf_put(b, f->clearance, f->clearance_len);
+    else
+        mp_nil(b);
+    if (f->hold != NULL && f->hold_len > 0)
+        buf_put(b, f->hold, f->hold_len);
+    else
+        mp_nil(b);
     str_or_nil(b, f->pilot_name);
     str_or_nil(b, f->pilot_id);
     mp_timestamp(b, f->received_s > 0 ? f->received_s : 0, 0);

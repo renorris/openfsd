@@ -40,7 +40,44 @@ typedef struct {
     int eram;               /* has an ERAM adaptation */
     int has_tower;          /* tower location (ASDE-X or tower cab) */
     nas_geo tower;
+    int has_asdex;          /* an ASDE-X adaptation: */
+    int asdex_range_nm;     /*   targets within this distance of the tower */
+    int asdex_ceiling_ft;   /*   and this height above the field */
+    int asdex_dest_fix;     /*   no fix rule matches: the destination is the fix */
+    int has_cab;            /* a tower cab adaptation: */
+    int cab_ceiling_ft;     /*   aircraft up to this height above the field */
+    int has_said;           /* a Saab SAID adaptation: */
+    nas_geo said_tower;     /*   its tower location */
+    int said_dest_fix;      /*   no fix rule matches: the destination is the fix */
+    int has_strips;         /* a flight strips adaptation (bays in nas_artcc.bay): */
+    int strips_arrivals;    /*   arrival strips are printed */
+    int strips_sep_printers; /*  arrivals print on their own printer */
 } nas_fac;
+
+/* A flight strip bay of a facility. */
+typedef struct {
+    int fac;
+    char id[NAS_ID_MAX + 1];
+    char name[NAS_NAME_MAX + 1];
+    int racks;              /* 1.. */
+    int default_rack;       /* 0-based, -1 none */
+} nas_strip_bay;
+
+/* Another facility's bay a facility's strips display shows. */
+typedef struct {
+    int fac;
+    char facility[NAS_ID_MAX + 1];
+    char bay[NAS_ID_MAX + 1];
+} nas_strip_xbay;
+
+/* An ASDE-X or SAID fix rule: a route element that starts with pattern
+ * gives the data block's fix. */
+typedef struct {
+    int fac;
+    int said;               /* from the SAID adaptation (else ASDE-X) */
+    char pattern[NAS_ID_MAX + 1];
+    char fix[8];
+} nas_fix_rule;
 
 typedef struct {
     char id[NAS_ID_MAX + 1];
@@ -104,6 +141,12 @@ typedef struct {
     size_t nvis;
     char (*vmap)[NAS_ID_MAX + 1]; /* video map ids */
     size_t nvmap;
+    nas_fix_rule *fixr;      /* ASDE-X and SAID fix rules, in document order */
+    size_t nfixr;
+    nas_strip_bay *bay;      /* flight strip bays, in document order */
+    size_t nbay;
+    nas_strip_xbay *xbay;
+    size_t nxbay;
 } nas_artcc;
 
 /* Read a document (copied). 0, or -1 with a reason in err. */
@@ -133,6 +176,8 @@ const nas_pos *nas_artcc_by_callsign(const nas_artcc *a, const char *callsign, u
  * terminal facility above it. -1 if none. */
 int nas_artcc_stars_facility(const nas_artcc *a, int fac);
 int nas_artcc_video_map(const nas_artcc *a, const char *id);
+/* A facility's strip bay by id: NULL if none. */
+const nas_strip_bay *nas_artcc_bay(const nas_artcc *a, int fac, const char *id);
 
 /* A TCP's text: subset and sector ("1A"). */
 void nas_tcp_text(const nas_tcp *t, char out[24]);

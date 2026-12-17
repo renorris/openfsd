@@ -160,7 +160,7 @@ static void *grow(void *p, size_t *cap, size_t n, size_t sz)
 }
 
 typedef struct {
-    size_t fac, pos, tcp, area, bank, vis, vmap;
+    size_t fac, pos, tcp, area, bank, vis, vmap, fixr, bay, xbay;
 } caps;
 
 static int type_of(const char *s)
@@ -214,6 +214,79 @@ static void add_banks(rd *r, caps *c, int cfg, int fac, int eram)
         }
         a->bank = p;
         a->bank[a->nbank++] = b;
+    }
+}
+
+static void add_fix_rules(rd *r, caps *c, int cfg, int fac, int said)
+{
+    nas_artcc *a = r->a;
+    int n, k, e = arr_of(r, cfg, "fixRules", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_fix_rule f;
+        void *p;
+        memset(&f, 0, sizeof f);
+        f.fac = fac;
+        f.said = said;
+        get_str(r, e, "searchPattern", f.pattern, sizeof f.pattern, "bad fix rule pattern");
+        get_str(r, e, "fixId", f.fix, sizeof f.fix, "bad fix rule fix");
+        if (r->bad || f.pattern[0] == '\0' || f.fix[0] == '\0')
+            continue; /* not a usable rule: skipped, not fatal */
+        p = grow(a->fixr, &c->fixr, a->nfixr, sizeof *a->fixr);
+        if (p == NULL) {
+            fail(r, "too many fix rules", NULL);
+            return;
+        }
+        a->fixr = p;
+        a->fixr[a->nfixr++] = f;
+    }
+}
+
+static void read_strips(rd *r, caps *c, int cfg, int fac)
+{
+    nas_artcc *a = r->a;
+    int n, k, e = arr_of(r, cfg, "stripBays", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_strip_bay b;
+        int di;
+        void *p;
+        memset(&b, 0, sizeof b);
+        b.fac = fac;
+        get_str(r, e, "id", b.id, sizeof b.id, "bad strip bay id");
+        get_str(r, e, "name", b.name, sizeof b.name, "bad strip bay name");
+        b.racks = (int)get_int(r, e, "numberOfRacks", 3);
+        if (b.racks < 1 || b.racks > 16)
+            b.racks = 3;
+        di = json_get(r->t, e, "defaultRack");
+        b.default_rack = di < 0 || r->t[di].kind == JSON_NULL ? -1 : (int)get_int(r, e, "defaultRack", -1);
+        if (b.default_rack >= b.racks)
+            b.default_rack = -1;
+        if (r->bad || b.id[0] == '\0' || nas_artcc_bay(a, fac, b.id) != NULL)
+            continue; /* not a usable bay: skipped, not fatal */
+        p = grow(a->bay, &c->bay, a->nbay, sizeof *a->bay);
+        if (p == NULL) {
+            fail(r, "too many strip bays", NULL);
+            return;
+        }
+        a->bay = p;
+        a->bay[a->nbay++] = b;
+    }
+    e = arr_of(r, cfg, "externalBays", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_strip_xbay x;
+        void *p;
+        memset(&x, 0, sizeof x);
+        x.fac = fac;
+        get_str(r, e, "facilityId", x.facility, sizeof x.facility, "bad external bay facility");
+        get_str(r, e, "bayId", x.bay, sizeof x.bay, "bad external bay id");
+        if (r->bad || x.facility[0] == '\0' || x.bay[0] == '\0')
+            continue;
+        p = grow(a->xbay, &c->xbay, a->nxbay, sizeof *a->xbay);
+        if (p == NULL) {
+            fail(r, "too many external bays", NULL);
+            return;
+        }
+        a->xbay = p;
+        a->xbay[a->nxbay++] = x;
     }
 }
 
@@ -351,8 +424,51 @@ static void read_facility(rd *r, caps *c, int obj, int parent, int depth)
     }
     {
         int ac = json_get(r->t, obj, "asdexConfiguration"), tc = json_get(r->t, obj, "towerCabConfiguration");
+        if (ac >= 0 && r->t[ac].kind != JSON_OBJECT)
+            ac = -1;
+        if (tc >= 0 && r->t[tc].kind != JSON_OBJECT)
+            tc = -1;
         f.has_tower = (ac >= 0 && get_geo(r, json_get(r->t, ac, "towerLocation"), &f.tower)) ||
                       (tc >= 0 && get_geo(r, json_get(r->t, tc, "towerLocation"), &f.tower));
+        if (ac >= 0) {
+            int ui = json_get(r->t, ac, "useDestinationIdAsFix");
+            f.has_asdex = 1;
+            f.asdex_range_nm = (int)get_int(r, ac, "targetVisibilityRange", 15);
+            if (f.asdex_range_nm <= 0 || f.asdex_range_nm > 200)
+                f.asdex_range_nm = 15;
+            f.asdex_ceiling_ft = (int)get_int(r, ac, "targetVisibilityCeiling", 1500);
+            if (f.asdex_ceiling_ft <= 0 || f.asdex_ceiling_ft > 60000)
+                f.asdex_ceiling_ft = 1500;
+            f.asdex_dest_fix = ui < 0 || r->t[ui].kind == JSON_NULL ? 1 : get_bool(r, ac, "useDestinationIdAsFix");
+            add_fix_rules(r, c, ac, (int)a->nfac, 0);
+        }
+        {
+            int sc = json_get(r->t, obj, "saidConfiguration"), sb;
+            sb = sc >= 0 && r->t[sc].kind == JSON_OBJECT ? json_get(r->t, sc, "saabConfiguration") : -1;
+            if (sb >= 0 && r->t[sb].kind == JSON_OBJECT &&
+                get_geo(r, json_get(r->t, sb, "towerLocation"), &f.said_tower)) {
+                int ui = json_get(r->t, sb, "useDestinationIdAsFix");
+                f.has_said = 1;
+                f.said_dest_fix = ui < 0 || r->t[ui].kind == JSON_NULL ? 1 : get_bool(r, sb, "useDestinationIdAsFix");
+                add_fix_rules(r, c, sb, (int)a->nfac, 1);
+            }
+        }
+        {
+            int fs = json_get(r->t, obj, "flightStripsConfiguration");
+            if (fs >= 0 && r->t[fs].kind == JSON_OBJECT) {
+                int ea = json_get(r->t, fs, "enableArrivalStrips");
+                f.has_strips = 1;
+                f.strips_arrivals = ea < 0 || r->t[ea].kind == JSON_NULL ? 1 : get_bool(r, fs, "enableArrivalStrips");
+                f.strips_sep_printers = get_bool(r, fs, "enableSeparateArrDepPrinters");
+                read_strips(r, c, fs, (int)a->nfac);
+            }
+        }
+        if (tc >= 0) {
+            f.has_cab = 1;
+            f.cab_ceiling_ft = (int)get_int(r, tc, "aircraftVisibilityCeiling", 6000);
+            if (f.cab_ceiling_ft <= 0 || f.cab_ceiling_ft > 60000)
+                f.cab_ceiling_ft = 6000;
+        }
     }
     p = grow(a->fac, &c->fac, a->nfac, sizeof *a->fac);
     if (p == NULL) {
@@ -474,6 +590,9 @@ void nas_artcc_free(nas_artcc *a)
     free(a->bank);
     free(a->vis);
     free(a->vmap);
+    free(a->fixr);
+    free(a->bay);
+    free(a->xbay);
     memset(a, 0, sizeof *a);
 }
 
@@ -528,6 +647,15 @@ int nas_artcc_video_map(const nas_artcc *a, const char *id)
         if (strcmp(a->vmap[i], id) == 0)
             return 1;
     return 0;
+}
+
+const nas_strip_bay *nas_artcc_bay(const nas_artcc *a, int fac, const char *id)
+{
+    size_t i;
+    for (i = 0; a != NULL && id != NULL && i < a->nbay; i++)
+        if (a->bay[i].fac == fac && strcmp(a->bay[i].id, id) == 0)
+            return &a->bay[i];
+    return NULL;
 }
 
 static int ieq(const char *x, const char *y)
