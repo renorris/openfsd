@@ -350,6 +350,20 @@ local CATALOG = {
             {n="facility", t="str", c="TOKEN", lo=1, hi=32},
         }},
     }},
+    [0x3e] = {name="FILE_REQUEST", dir="C→S", fields={
+        {n="req_id", t="vu"},
+        {n="hash", t="fix", len=32},
+        {n="offset", t="vu64"},
+        {n="length", t="vu"},
+    }},
+    [0x3f] = {name="FILE_DATA", dir="S→C", fields={
+        {n="req_id", t="vu"},
+        {n="hash", t="fix", len=32},
+        {n="size", t="vu64"},
+        {n="offset", t="vu64"},
+        {n="flags", t="flags8"},
+        {n="data", t="bytes", lo=0, hi=6144},
+    }},
     [0x40] = {name="FLIGHT_PLAN", dir="both", fields={
         {n="op", t="u8"},
         {n="from", t="u64"},

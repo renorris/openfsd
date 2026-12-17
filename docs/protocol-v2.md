@@ -232,6 +232,8 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x3B | [CODE_RESULT](#0x3b-code_result) | S→C | Answer to CODE_REQUEST. |
 | 0x3C | [FACILITY_DATA](#0x3c-facility_data) | both | A shared facility record: state the controllers of one facility share (surface track annotations, temporary data, strip bays, clearances) that the server keeps and relays without reading it. Clients write it; the server sends it to every session subscribed to the facility. |
 | 0x3D | [FACILITY_SUBSCRIBE](#0x3d-facility_subscribe) | C→S | Choose the facilities whose records this session receives. |
+| 0x3E | [FILE_REQUEST](#0x3e-file_request) | C→S | Ask for part of one of the server's facility data files, by its content hash. |
+| 0x3F | [FILE_DATA](#0x3f-file_data) | S→C | Part of a facility data file. |
 | 0x40 | [FLIGHT_PLAN](#0x40-flight_plan) | both | File, amend, or deliver a flight plan. The server stores it against the subject's account and label, and attaches it again (filed anew to controllers) when that account comes online with that label within the relink window. |
 | 0x41 | [FLIGHT_PLAN_QUERY](#0x41-flight_plan_query) | C→S | Ask the server for a session's flight plan. |
 | 0x48 | [METAR_REQUEST](#0x48-metar_request) | C→S | Ask for a METAR. |
@@ -744,7 +746,7 @@ Claim ATC authority for a sector. Direction: C→S.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
-| 1 | `sector` | str TOKEN, 1..32 bytes | Sector id (for example `EGLL_TWR`). |
+| 1 | `sector` | str TOKEN, 1..32 bytes | Sector id (for example `EGLL_TWR`). Ids starting with `~` are the server's own (its facility automation's leases): a claim of one is denied. |
 | 2 | `facility` | u8 | Facility, 0..6. |
 | 3 | `freq_khz` | vu | Primary frequency in kHz, 0 if none. |
 
@@ -951,7 +953,7 @@ A shared facility record: state the controllers of one facility share (surface t
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
 | 1 | `facility` | str TOKEN, 1..32 bytes | Facility id (an airport, a terminal facility, a centre). |
-| 2 | `kind` | u8 | Record kind, 1..255, chosen by the clients that use it (opaque to the server). |
+| 2 | `kind` | u8 | Record kind, 1..255, chosen by the clients that use it (opaque to the server, but for the kinds its facility automation writes: see [Shared facility data](#shared-facility-data)). |
 | 3 | `key` | str TOKEN, 0..64 bytes | Record key within the facility and kind. |
 | 4 | `revision` | vu | The server's: increases with every change. Clients send 0. |
 | 5 | `writer` | u64 | Session whose change made this revision; 0 = the server. Clients send 0. |
@@ -984,6 +986,46 @@ hex 3d 02 04 4b 53 41 4e 03 5a 4c 41
 ```
 
 The server answers with every record of each facility newly in the set (flag `SNAPSHOT`), then sends their changes as they happen.
+
+### 0x3E FILE_REQUEST
+
+Ask for part of one of the server's facility data files, by its content hash. Direction: C→S.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `req_id` | vu | Chosen by the client, echoed in every `FILE_DATA` of the answer. |
+| 2 | `hash` | fix[32] | SHA-256 of the file; all zero: the manifest (every file's hash, size and path). |
+| 3 | `offset` | vu64 | First byte wanted. |
+| 4 | `length` | vu | Bytes wanted from `offset`, 1..262144 (fewer come at the end of the file). |
+
+Example (`messages/3e-file-request.txt`, fixture `file-request-manifest`): The manifest, first 64 KiB.
+
+```text
+hex 3e 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+hex 00 00 00 00 00 00 00 00 00 00 00 80 80 04
+```
+
+Needs capability `FACILITY_FILES`, and is accepted before `LOGIN` too (a client fetches the data it needs to start). The server answers with `FILE_DATA` chunks covering the range in order. See [Facility data files](#facility-data-files).
+
+### 0x3F FILE_DATA
+
+Part of a facility data file. Direction: S→C.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `req_id` | vu | The request's. |
+| 2 | `hash` | fix[32] | The file's SHA-256 (for a manifest request, the manifest's own). |
+| 3 | `size` | vu64 | Size of the whole file. |
+| 4 | `offset` | vu64 | Where `data` starts. |
+| 5 | `flags` | flags8 | Bit 0 `NOT_FOUND`: no file has that hash now (the data changed; fetch the manifest again); `data` empty. |
+| 6 | `data` | bytes, 0..6144 | The bytes. |
+
+Example (`messages/3f-file-data.txt`, fixture `file-data`): The last 3 bytes of a 6147-byte file.
+
+```text
+hex 3f 02 68 9f fe 32 2a b6 bb fe b4 57 a2 ae d6 ee da e7 c8 87 06 c3 30 f7
+hex 96 b2 b3 5f 5b 39 08 69 d8 3d 83 30 80 30 00 03 5a 4c 41
+```
 
 ### 0x40 FLIGHT_PLAN
 
@@ -1472,10 +1514,13 @@ record it has, with flag `SNAPSHOT`. A client that applied a write of its own be
 refused it gets back in step by subscribing to an empty set, then to its set again, and keeping only
 the records that arrive.
 
-**Records the server writes.** A server may publish records of its own, with `writer` 0 and no
-subject, from data it has and clients do not: today the weather radar picture of a facility (kind 40;
-see the [server](v2-server.md#weather-radar)). Clients trust a record of that kind only with writer
-0, and the server publishes it again if a client overwrites or deletes it.
+**Records the server writes.** A server may publish records of its own, with `writer` 0, from data
+it has and clients do not: the weather radar picture of a facility (kind 40; see the
+[server](v2-server.md#weather-radar)), and the results of the facility automation it runs for the
+facilities in its [facility data](v2-server.md#facility-data) (line numbers, conflict alerts, approach
+spacing and coasting tracks, kinds 31 to 34). Clients trust a record of those kinds only with writer 0.
+The server publishes such a record again if a client overwrites or deletes it, and refuses client
+writes of the automation's kinds (`ERROR` `NOT_AUTHORIZED`) for a facility whose automation it runs.
 
 **When people leave.** A record may name a `subject` session (the aircraft an annotation is about).
 When that session leaves for good, the server deletes the record and tells subscribers. A session
@@ -1485,6 +1530,25 @@ that drops and resumes keeps its records; one that resumes on a new connection s
 every other edge; each keeps a copy of every record and takes one with a higher revision (equal
 revisions: the higher writer). The edge that made the latest change of a record sends it again every
 minute, so an edge that starts later catches up.
+
+## Facility data files
+
+A server that has [facility data](v2-server.md#facility-data) (the facility documents, navigation and
+aircraft data and map files its operator placed on it) offers them to clients with capability
+`FACILITY_FILES` (bit 11), so a client needs no copy of its own. Files are addressed by content: the
+**manifest** lists every file as a line `<SHA-256 in hex> <size> <path>`, sorted by path, after a first
+line `openfsd-facility-files 1`. A client asks for the manifest with `FILE_REQUEST` naming the hash of
+zeros, then for the files it needs by their hashes, and keeps what it fetched by hash: a file whose
+hash it already has needs no transfer.
+
+`FILE_REQUEST` asks for up to 256 KiB from an offset; the server answers with `FILE_DATA` chunks of at
+most 6144 bytes covering the range in order, each naming the file's hash and size. A request for a hash
+no file has (the operator changed the data meanwhile) is answered with one `FILE_DATA` flagged
+`NOT_FOUND`; the client fetches the manifest again. A client may send `FILE_REQUEST` before `LOGIN`
+(after `CLIENT_INFO` with the capability), so it can fetch what it needs before it knows who will log
+in; such a connection stays open while it keeps fetching (up to 30 minutes), and closes after the
+login timeout once it stops. The server limits each connection to about 2 MiB a second and four
+requests at a time, and answers a request past that with `ERROR` `RATE_LIMITED`.
 
 ## Datagram type registry
 
@@ -1604,6 +1668,7 @@ answers a refused message with more bytes than it received (no amplification).
 | 8 | `ATC_TRACKS` | `TRACK`, `CODE_REQUEST`, `CODE_RESULT`, `ATC_DATA` operations 19 to 22 ([shared tracks](#shared-tracks)) |
 | 9 | `FACILITY_DATA` | `FACILITY_DATA`, `FACILITY_SUBSCRIBE` ([shared facility data](#shared-facility-data)) |
 | 10 | `NAS` | a client of the NAS family: receives `TEXT` to `NAS`, `FLIGHT_PLAN` operation `WITHDRAWN`, and may ask `FLIGHT_PLAN_QUERY` for every plan ([kept plans](#flight-plans-for-aircraft-not-connected)) |
+| 11 | `FACILITY_FILES` | `FILE_REQUEST` / `FILE_DATA` ([facility data files](#facility-data-files)) |
 
 FSD's own `CAPS` exchange is unaffected: it is an ordinary `QUERY`/`REPLY` between clients.
 

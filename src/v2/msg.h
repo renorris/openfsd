@@ -52,6 +52,8 @@
 #define V2_MAX_POINTOUTS 8u    /* TRACK point-outs */
 #define V2_MAX_FACILITIES 16u  /* FACILITY_SUBSCRIBE facilities */
 #define V2_FACDATA_VALUE_MAX 6144u /* FACILITY_DATA value bytes */
+#define V2_FILE_CHUNK 6144u        /* FILE_DATA data bytes */
+#define V2_FILE_REQUEST_MAX 262144u /* FILE_REQUEST length */
 #define V2_MAX_CODE_RANGES 8u  /* CODE_REQUEST ranges */
 #define V2_MAX_HANDLE 0x1FFFFFu /* handles fit a 3-byte varint */
 #define V2_MAX_FREQ_KHZ 999999u
@@ -113,6 +115,8 @@ typedef enum {
     V2_MSG_CODE_RESULT = 0x3B,
     V2_MSG_FACILITY_DATA = 0x3C,
     V2_MSG_FACILITY_SUBSCRIBE = 0x3D,
+    V2_MSG_FILE_REQUEST = 0x3E,
+    V2_MSG_FILE_DATA = 0x3F,
     /* flight plans 0x40-0x47 */
     V2_MSG_FLIGHT_PLAN = 0x40,
     V2_MSG_FLIGHT_PLAN_QUERY = 0x41,
@@ -192,6 +196,8 @@ enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_
 /* FACILITY_DATA flags */
 #define V2_FACDATA_DELETE 0x01u   /* the record is gone (value empty) */
 #define V2_FACDATA_SNAPSHOT 0x02u /* sent because the receiver subscribed: the state so far */
+/* FILE_DATA flags */
+#define V2_FILE_NOT_FOUND 0x01u   /* no file with that hash (the manifest changed meanwhile) */
 /* TRACK.beacon, CODE_RESULT.code: no code */
 #define V2_CODE_NONE 0xFFFFu
 /* TRACK point-out status */
@@ -218,6 +224,7 @@ enum { V2_PO_PENDING = 1, V2_PO_ACCEPTED = 2, V2_PO_REJECTED = 3 };
 #define V2_CAP_FACILITY_DATA (1u << 9) /* FACILITY_DATA, FACILITY_SUBSCRIBE */
 #define V2_CAP_NAS (1u << 10)          /* a NAS-family client: every plan network-wide (FLIGHT_PLAN_QUERY of
                                         * subject 0, WITHDRAWN), TEXT dest NAS, QUERY VERSION */
+#define V2_CAP_FACILITY_FILES (1u << 11) /* FILE_REQUEST / FILE_DATA: the server's facility data files */
 
 /* QUERY / REPLY kinds: the FSD $CQ/$CR type. 0 = other (name carries it). */
 enum {
@@ -605,6 +612,24 @@ typedef struct {
     slice facility[V2_MAX_FACILITIES];
 } v2_facility_subscribe;
 
+/* Facility data files, content-addressed: a file by its SHA-256, the
+ * manifest (every file's path, size and hash) by the hash of zeros. */
+typedef struct {
+    uint32_t req_id;
+    slice hash;           /* fix[32]; all zero: the manifest */
+    uint64_t offset;
+    uint32_t length;      /* 1..V2_FILE_REQUEST_MAX bytes from offset (fewer at the end) */
+} v2_file_request;
+
+typedef struct {
+    uint32_t req_id;
+    slice hash;           /* fix[32]: the file's (the manifest's own for a manifest request) */
+    uint64_t size;        /* the whole file */
+    uint64_t offset;
+    uint8_t flags;        /* V2_FILE_* */
+    slice data;           /* 0..V2_FILE_CHUNK bytes at offset */
+} v2_file_data;
+
 typedef struct {
     uint8_t op;
     uint64_t from;
@@ -739,6 +764,8 @@ typedef struct {
         v2_code_result code_result;
         v2_facility_data facdata;
         v2_facility_subscribe facsub;
+        v2_file_request file_request;
+        v2_file_data file_data;
         v2_flight_plan fp;
         v2_fp_query fp_query;
         v2_metar_request metar_request;

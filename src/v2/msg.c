@@ -368,6 +368,21 @@ static const list_desc l_facsub = {OFF(v2_facility_subscribe, n), sizeof(slice),
 static const field f_facsub[] = {
     D_LIST(v2_facility_subscribe, facility, 0, V2_MAX_FACILITIES, l_facsub),
 };
+/* FILE_REQUEST, FILE_DATA */
+static const field f_file_request[] = {
+    D_VU(v2_file_request, req_id, 0, 0xFFFFFFFFu),
+    D_FIX(v2_file_request, hash, 32),
+    D_VU64(v2_file_request, offset),
+    D_VU(v2_file_request, length, 1, V2_FILE_REQUEST_MAX),
+};
+static const field f_file_data[] = {
+    D_VU(v2_file_data, req_id, 0, 0xFFFFFFFFu),
+    D_FIX(v2_file_data, hash, 32),
+    D_VU64(v2_file_data, size),
+    D_VU64(v2_file_data, offset),
+    D_FLAGS(v2_file_data, flags, V2_FILE_NOT_FOUND),
+    D_BYTES(v2_file_data, data, 0, V2_FILE_CHUNK),
+};
 /* SQUAWK_ASSIGN */
 static const field f_squawk[] = {
     D_U64(v2_squawk_assign, from),
@@ -566,6 +581,14 @@ static int check_code_result(const void *u)
     return code_ok(m->code);
 }
 
+static int check_file_data(const void *u)
+{
+    const v2_file_data *m = u;
+    if (m->flags & V2_FILE_NOT_FOUND)
+        return m->data.n == 0;
+    return m->offset <= m->size && m->data.n <= m->size - m->offset;
+}
+
 static int check_facdata(const void *u)
 {
     const v2_facility_data *m = u;
@@ -613,6 +636,8 @@ static const msg_desc CATALOG[] = {
     MSG(CODE_RESULT, S2C, f_code_result, check_code_result),
     MSG(FACILITY_DATA, BOTH, f_facdata, check_facdata),
     MSG(FACILITY_SUBSCRIBE, C2S, f_facsub, NULL),
+    MSG(FILE_REQUEST, C2S, f_file_request, NULL),
+    MSG(FILE_DATA, S2C, f_file_data, check_file_data),
     MSGX(FLIGHT_PLAN, BOTH, f_fp, check_fp, FP_REQ),
     MSG(FLIGHT_PLAN_QUERY, C2S, f_fp_query, NULL),
     MSG(METAR_REQUEST, C2S, f_metar_request, NULL),

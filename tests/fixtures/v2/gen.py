@@ -387,7 +387,7 @@ CATALOG = [
         S("lon_e7", "i32", "Longitude, degrees × 10^7 (±1800000000)."),
     ], "`'`."),
     Msg(0x32, "SECTOR_CLAIM", "C→S", "Claim ATC authority for a sector.", [
-        S("sector", K(1, 32), "Sector id (for example `EGLL_TWR`)."),
+        S("sector", K(1, 32), "Sector id (for example `EGLL_TWR`). Ids starting with `~` are the server's own (its facility automation's leases): a claim of one is denied."),
         S("facility", "u8", "Facility, 0..6."),
         S("freq_khz", "vu", "Primary frequency in kHz, 0 if none."),
     ]),
@@ -466,7 +466,7 @@ CATALOG = [
     ]),
     Msg(0x3C, "FACILITY_DATA", "both", "A shared facility record: state the controllers of one facility share (surface track annotations, temporary data, strip bays, clearances) that the server keeps and relays without reading it. Clients write it; the server sends it to every session subscribed to the facility.", [
         S("facility", K(1, 32), "Facility id (an airport, a terminal facility, a centre)."),
-        S("kind", "u8", "Record kind, 1..255, chosen by the clients that use it (opaque to the server)."),
+        S("kind", "u8", "Record kind, 1..255, chosen by the clients that use it (opaque to the server, but for the kinds its facility automation writes: see [Shared facility data](#shared-facility-data))."),
         S("key", K(0, 64), "Record key within the facility and kind."),
         S("revision", "vu", "The server's: increases with every change. Clients send 0."),
         S("writer", "u64", "Session whose change made this revision; 0 = the server. Clients send 0."),
@@ -483,6 +483,22 @@ CATALOG = [
         ]),
     ], "", "The server answers with every record of each facility newly in the set (flag `SNAPSHOT`), then "
        "sends their changes as they happen."),
+    Msg(0x3E, "FILE_REQUEST", "C→S", "Ask for part of one of the server's facility data files, by its content hash.", [
+        S("req_id", "vu", "Chosen by the client, echoed in every `FILE_DATA` of the answer."),
+        S("hash", "fix:32", "SHA-256 of the file; all zero: the manifest (every file's hash, size and path)."),
+        S("offset", "vu64", "First byte wanted."),
+        S("length", "vu", "Bytes wanted from `offset`, 1..262144 (fewer come at the end of the file)."),
+    ], "", "Needs capability `FACILITY_FILES`, and is accepted before `LOGIN` too (a client fetches the "
+       "data it needs to start). The server answers with `FILE_DATA` chunks covering the range in order. "
+       "See [Facility data files](#facility-data-files)."),
+    Msg(0x3F, "FILE_DATA", "S→C", "Part of a facility data file.", [
+        S("req_id", "vu", "The request's."),
+        S("hash", "fix:32", "The file's SHA-256 (for a manifest request, the manifest's own)."),
+        S("size", "vu64", "Size of the whole file."),
+        S("offset", "vu64", "Where `data` starts."),
+        S("flags", "flags8", "Bit 0 `NOT_FOUND`: no file has that hash now (the data changed; fetch the manifest again); `data` empty."),
+        S("data", "bytes:0:6144", "The bytes."),
+    ]),
     Msg(0x40, "FLIGHT_PLAN", "both", "File, amend, or deliver a flight plan. The server stores it against the subject's account and label, and attaches it again (filed anew to controllers) when that account comes online with that label within the relink window.", [
         S("op", "u8", "1 file, 2 amend, 3 result (the server delivering a plan: query answer or relay), 4 withdrawn (the plan ended; to sessions with capability `NAS` only)."),
         S("from", "u64", SID_FROM),
@@ -931,6 +947,14 @@ def build_fixtures():
        dict(facility="KSAN", kind=1, key="0x1887", revision=4, writer="SAN_TWR", subject="ROU1887", flags=1,
             value=b""))
     fx("FACILITY_SUBSCRIBE", "facsub", "Records of KSAN and ZLA.", dict(facilities=["KSAN", "ZLA"]))
+    fx("FILE_REQUEST", "file-request-manifest", "The manifest, first 64 KiB.",
+       dict(req_id=1, hash=bytes(32), offset=0, length=65536))
+    fx("FILE_REQUEST", "file-request", "Bytes 6144.. of a file (content hash of the text `ZLA`).",
+       dict(req_id=2, hash=hashlib.sha256(b"ZLA").digest(), offset=6144, length=12288))
+    fx("FILE_DATA", "file-data", "The last 3 bytes of a 6147-byte file.",
+       dict(req_id=2, hash=hashlib.sha256(b"ZLA").digest(), size=6147, offset=6144, flags=0, data=b"ZLA"))
+    fx("FILE_DATA", "file-data-not-found", "No file has that hash any more.",
+       dict(req_id=2, hash=hashlib.sha256(b"ZLA").digest(), size=0, offset=0, flags=1, data=b""))
     fx("FLIGHT_PLAN", "fp-file", "A pilot files (to SERVER): op 1.",
        dict(op=1, **{"from": "AAL152"}, to="SERVER", subject="AAL152", revision=0, **PLAN_AAL152),
        fsd="$FPAAL152:SERVER:" + PLAN_FSD, self="AAL152")

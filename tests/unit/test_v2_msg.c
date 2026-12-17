@@ -117,7 +117,7 @@ static void test_catalog(void)
             T_ASSERT(strcmp(v2_msg_name(v2_msg_type_at(j)), v2_msg_name(t)) != 0);
         }
     }
-    T_EQ_INT(i, 50);
+    T_EQ_INT(i, 52);
     T_ASSERT(!v2_msg_known(0));
     T_ASSERT(!v2_msg_known(0x60));
     T_ASSERT(!v2_msg_known(0x80));
@@ -673,6 +673,39 @@ static void test_ranges(void)
     T_EQ_INT(enc(&b, &m), 0);
     m.u.facsub.n = V2_MAX_FACILITIES + 1;
     T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+
+    /* FILE_REQUEST: a 32-byte hash, 1..256 KiB; FILE_DATA: data within the file, none when NOT_FOUND */
+    {
+        static const char zero[32], big[V2_FILE_CHUNK + 1];
+        v2_msg_init(&m, V2_MSG_FILE_REQUEST);
+        m.u.file_request.hash = slice_make(zero, 31);
+        m.u.file_request.length = 1;
+        T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+        m.u.file_request.hash = slice_make(zero, 32);
+        T_EQ_INT(enc(&b, &m), 0);
+        m.u.file_request.length = 0;
+        T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+        m.u.file_request.length = V2_FILE_REQUEST_MAX + 1u;
+        T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+        v2_msg_init(&m, V2_MSG_FILE_DATA);
+        m.u.file_data.hash = slice_make(zero, 32);
+        m.u.file_data.size = 10;
+        m.u.file_data.offset = 8;
+        m.u.file_data.data = slice_cstr("ab");
+        T_EQ_INT(enc(&b, &m), 0);
+        m.u.file_data.data = slice_cstr("abc"); /* past the end */
+        T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+        m.u.file_data.flags = V2_FILE_NOT_FOUND;
+        T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+        m.u.file_data.data = slice_cstr("");
+        T_EQ_INT(enc(&b, &m), 0);
+        m.u.file_data.flags = 0x02;
+        T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+        m.u.file_data.flags = 0;
+        m.u.file_data.size = 1u << 20;
+        m.u.file_data.data = slice_make(big, sizeof big);
+        T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    }
 
     /* CODE_REQUEST: a target, 1..8 ranges, first <= last <= 07777 */
     v2_msg_init(&m, V2_MSG_CODE_REQUEST);
