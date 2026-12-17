@@ -21,6 +21,12 @@
  *               callsign).
  *   CID         ERAM computer ids of one decade (key: "CID" and a digit):
  *               id and callsign pairs.
+ *   STARS_LINE  a flight's line number (STARS facility; key: aircraft id).
+ *   STARS_COAST a coasting track (STARS facility; key: its track id).
+ *   STARS_CA    a conflict alert pair (STARS facility; key: the two track
+ *               ids, "a/b" in order).
+ *   STARS_ATPA  a trailing track's ATPA state (STARS facility; key: its
+ *               track id).
  * Fields a reader does not know (a later version's, appended) are kept as
  * they came and written back with the record.
  *
@@ -73,6 +79,8 @@ typedef struct {
     char sp_last[2][8];             /*   made ("" a clear) and the value before it */
     char sp_before[2][8];
     uint8_t req_shown;              /* the requested altitude is shown in the data block */
+    /* STARS automation (appended in 6e) */
+    uint8_t sprules;                /* scratchpad rules applied: 1 primary, 2 secondary */
     nas_rec_tail tail;
 } nas_trackrec;
 
@@ -223,6 +231,64 @@ int nas_read_cidrec(slice v, nas_cidrec *r);
 void nas_cid_text(unsigned k, char out[4]);
 /* Where a callsign's search for a free id starts (every engine the same). */
 unsigned nas_cid_start(const char *callsign);
+
+/* ---- STARS_LINE: a line number (key: aircraft id) ----------------------------------------- */
+
+typedef struct {
+    uint8_t number;                 /* 1 .. 99 */
+    uint32_t at_ms;                 /* given at (network time; the older of two holders keeps it) */
+    uint32_t free_ms;               /* left every list at (0: still in one) */
+    nas_rec_tail tail;
+} nas_linerec;
+
+void nas_put_linerec(buf *b, const nas_linerec *r);
+int nas_read_linerec(slice v, nas_linerec *r);
+
+/* ---- STARS_COAST: a coasting track (key: its track id) -------------------------------------- */
+
+typedef struct {
+    char aid[16];                   /* the aircraft id */
+    double lat, lon;                /* where its target was last */
+    uint8_t has_alt;
+    int32_t alt_ft;                 /* its Mode C then */
+    uint16_t gs_kt;                 /* ground speed and track it coasts on */
+    double trk_deg;
+    uint32_t start_ms;              /* the target was lost at (network time) */
+    uint64_t owner;                 /* session (the record's subject) */
+    char owner_label[16];
+    uint16_t code;                  /* the assigned code (octal), 0xffff none */
+    char sp1[16], sp2[16];
+    int16_t temp_alt;               /* hundreds of feet, -1 none */
+    char voice[9];
+    nas_rec_tail tail;
+} nas_coastrec;
+
+void nas_put_coastrec(buf *b, const nas_coastrec *r);
+int nas_read_coastrec(slice v, nas_coastrec *r);
+
+/* ---- STARS_CA: a conflict alert pair (key: "a/b") ----------------------------------------- */
+
+typedef struct {
+    char a[17], b[17];              /* the track ids */
+    uint32_t since_ms;              /* in conflict since (network time) */
+    nas_rec_tail tail;
+} nas_carec;
+
+void nas_put_carec(buf *b, const nas_carec *r);
+int nas_read_carec(slice v, nas_carec *r);
+
+/* ---- STARS_ATPA: a trailing track (key: its track id) --------------------------------------- */
+
+typedef struct {
+    char lead[17];                  /* the track it follows */
+    uint16_t sep10;                 /* the in-trail minimum, tenths of a nm */
+    uint8_t status;                 /* NAS_ATPA_MONITOR, _WARNING, _ALERT */
+    char volume[24];                /* the approach volume's id */
+    nas_rec_tail tail;
+} nas_atparec;
+
+void nas_put_atparec(buf *b, const nas_atparec *r);
+int nas_read_atparec(slice v, nas_atparec *r);
 
 /* ---- flight plans -------------------------------------------------------------------- */
 

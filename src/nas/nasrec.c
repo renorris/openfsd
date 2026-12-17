@@ -116,6 +116,7 @@ int nas_ms_after(uint32_t a, uint32_t b) { return (int32_t)(a - b) > 0; }
 
 #define TRACK_FIELDS 15u              /* what every version writes */
 #define TRACK_FIELDS_6D 31u           /* and the STARS fields 6d appended */
+#define TRACK_FIELDS_6E 32u           /* and the automation's */
 
 void nas_trackrec_init(nas_trackrec *r)
 {
@@ -143,7 +144,7 @@ void nas_sp_undo(nas_trackrec *r, int which, const char *cur, const char *entry,
 
 void nas_put_trackrec(buf *b, const nas_trackrec *r)
 {
-    put_head(b, TRACK_FIELDS_6D, &r->tail);
+    put_head(b, TRACK_FIELDS_6E, &r->tail);
     mp_uint(b, r->at_ms);
     put_opt_int(b, r->cera);
     put_opt_int(b, r->local);
@@ -179,6 +180,7 @@ void nas_put_trackrec(buf *b, const nas_trackrec *r)
     mp_str(b, r->sp_last[1]);
     mp_str(b, r->sp_before[1]);
     mp_bool(b, r->req_shown);
+    mp_uint(b, r->sprules);
     put_tail(b, &r->tail);
 }
 
@@ -231,7 +233,11 @@ int nas_read_trackrec(slice v, nas_trackrec *r)
         return rd_tail(&m, n, TRACK_FIELDS, &r->tail); /* an older writer's */
     if (rd_track_6d(&m, r) != 0)
         return -1;
-    return rd_tail(&m, n, TRACK_FIELDS_6D, &r->tail);
+    if (n < TRACK_FIELDS_6E)
+        return rd_tail(&m, n, TRACK_FIELDS_6D, &r->tail);
+    if (rd_u8(&m, &r->sprules) != 0)
+        return -1;
+    return rd_tail(&m, n, TRACK_FIELDS_6E, &r->tail);
 }
 
 const char *nas_sp1_visible(const char *wire, const nas_trackrec *r)
@@ -244,7 +250,7 @@ static int track_6d_same(const nas_trackrec *a, const nas_trackrec *b)
     uint8_t i;
     if (a->rep_alt != b->rep_alt || a->modec_off != b->modec_off || a->ca_off != b->ca_off || a->dup_ok != b->dup_ok ||
         a->spcs != b->spcs || a->gleader != b->gleader || a->nfql != b->nfql || a->rd_by != b->rd_by ||
-        a->rd_to != b->rd_to || a->req_shown != b->req_shown)
+        a->rd_to != b->rd_to || a->req_shown != b->req_shown || a->sprules != b->sprules)
         return 0;
     for (i = 0; i < a->nfql; i++)
         if (strcmp(a->fql[i], b->fql[i]) != 0)
@@ -375,6 +381,148 @@ int nas_read_unsuprec(slice v, nas_unsuprec *r)
     if (!(r->lat >= -90.0 && r->lat <= 90.0 && r->lon >= -180.0 && r->lon <= 180.0) || r->aid[0] == '\0')
         return -1;
     return rd_tail(&m, n, UNSUP_FIELDS, &r->tail);
+}
+
+/* ---- STARS_LINE -------------------------------------------------------------------------- */
+
+#define LINE_FIELDS 4u
+
+void nas_put_linerec(buf *b, const nas_linerec *r)
+{
+    put_head(b, LINE_FIELDS, &r->tail);
+    mp_uint(b, r->number);
+    mp_uint(b, r->at_ms);
+    mp_uint(b, r->free_ms);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_linerec(slice v, nas_linerec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    int64_t num;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, LINE_FIELDS, &n) != 0 || mp_read_int(&m, 1, 99, &num) != 0 || rd_u32(&m, &r->at_ms) != 0 ||
+        rd_u32(&m, &r->free_ms) != 0)
+        return -1;
+    r->number = (uint8_t)num;
+    return rd_tail(&m, n, LINE_FIELDS, &r->tail);
+}
+
+/* ---- STARS_COAST ------------------------------------------------------------------------- */
+
+#define COAST_FIELDS 15u
+
+void nas_put_coastrec(buf *b, const nas_coastrec *r)
+{
+    put_head(b, COAST_FIELDS, &r->tail);
+    mp_str(b, r->aid);
+    mp_f64(b, r->lat);
+    mp_f64(b, r->lon);
+    if (r->has_alt)
+        mp_int(b, r->alt_ft);
+    else
+        mp_nil(b);
+    mp_uint(b, r->gs_kt);
+    mp_f64(b, r->trk_deg);
+    mp_uint(b, r->start_ms);
+    mp_uint(b, r->owner);
+    mp_str(b, r->owner_label);
+    mp_uint(b, r->code);
+    mp_str(b, r->sp1);
+    mp_str(b, r->sp2);
+    put_opt_int(b, r->temp_alt);
+    mp_str(b, r->voice);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_coastrec(slice v, nas_coastrec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    int64_t x;
+    int k;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, COAST_FIELDS, &n) != 0 || mp_read_cstr(&m, r->aid, sizeof r->aid) != 0 ||
+        mp_read_f64(&m, &r->lat) != 0 || mp_read_f64(&m, &r->lon) != 0 || (k = mp_read_nil_opt(&m)) < 0)
+        return -1;
+    if (k == 0) {
+        if (mp_read_int(&m, -2000, 200000, &x) != 0)
+            return -1;
+        r->has_alt = 1;
+        r->alt_ft = (int32_t)x;
+    }
+    if (mp_read_int(&m, 0, 5000, &x) != 0)
+        return -1;
+    r->gs_kt = (uint16_t)x;
+    if (mp_read_f64(&m, &r->trk_deg) != 0 || rd_u32(&m, &r->start_ms) != 0 || mp_read_u64(&m, &r->owner) != 0 ||
+        mp_read_cstr(&m, r->owner_label, sizeof r->owner_label) != 0 || mp_read_int(&m, 0, 0xffff, &x) != 0)
+        return -1;
+    r->code = (uint16_t)x;
+    if (mp_read_cstr(&m, r->sp1, sizeof r->sp1) != 0 || mp_read_cstr(&m, r->sp2, sizeof r->sp2) != 0 ||
+        rd_opt_int(&m, 1000, &r->temp_alt) != 0 || mp_read_cstr(&m, r->voice, sizeof r->voice) != 0)
+        return -1;
+    if (!(r->lat >= -90.0 && r->lat <= 90.0 && r->lon >= -180.0 && r->lon <= 180.0) || r->aid[0] == '\0' ||
+        !(r->trk_deg >= 0.0 && r->trk_deg <= 360.0))
+        return -1;
+    return rd_tail(&m, n, COAST_FIELDS, &r->tail);
+}
+
+/* ---- STARS_CA ---------------------------------------------------------------------------- */
+
+#define CA_FIELDS 4u
+
+void nas_put_carec(buf *b, const nas_carec *r)
+{
+    put_head(b, CA_FIELDS, &r->tail);
+    mp_str(b, r->a);
+    mp_str(b, r->b);
+    mp_uint(b, r->since_ms);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_carec(slice v, nas_carec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, CA_FIELDS, &n) != 0 || mp_read_cstr(&m, r->a, sizeof r->a) != 0 ||
+        mp_read_cstr(&m, r->b, sizeof r->b) != 0 || rd_u32(&m, &r->since_ms) != 0 || r->a[0] == '\0' ||
+        r->b[0] == '\0')
+        return -1;
+    return rd_tail(&m, n, CA_FIELDS, &r->tail);
+}
+
+/* ---- STARS_ATPA -------------------------------------------------------------------------- */
+
+#define ATPA_FIELDS 5u
+
+void nas_put_atparec(buf *b, const nas_atparec *r)
+{
+    put_head(b, ATPA_FIELDS, &r->tail);
+    mp_str(b, r->lead);
+    mp_uint(b, r->sep10);
+    mp_uint(b, r->status);
+    mp_str(b, r->volume);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_atparec(slice v, nas_atparec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    int64_t x;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, ATPA_FIELDS, &n) != 0 || mp_read_cstr(&m, r->lead, sizeof r->lead) != 0 ||
+        mp_read_int(&m, 0, 999, &x) != 0)
+        return -1;
+    r->sep10 = (uint16_t)x;
+    if (mp_read_int(&m, 3, 5, &x) != 0)
+        return -1;
+    r->status = (uint8_t)x;
+    if (mp_read_cstr(&m, r->volume, sizeof r->volume) != 0 || r->lead[0] == '\0')
+        return -1;
+    return rd_tail(&m, n, ATPA_FIELDS, &r->tail);
 }
 
 /* ---- STARS_COORD ----------------------------------------------------------------------- */

@@ -104,6 +104,15 @@ static long long get_int(rd *r, int obj, const char *key, long long dflt)
     return (long long)v;
 }
 
+static double get_double(rd *r, int obj, const char *key, double dflt)
+{
+    int i = json_get(r->t, obj, key);
+    double v;
+    if (i < 0 || r->t[i].kind != JSON_NUMBER || slice_to_double(r->t[i].raw, &v) != 0)
+        return dflt;
+    return v;
+}
+
 static int get_bool(rd *r, int obj, const char *key)
 {
     int i = json_get(r->t, obj, key), v = 0;
@@ -161,7 +170,7 @@ static void *grow(void *p, size_t *cap, size_t n, size_t sz)
 
 typedef struct {
     size_t fac, pos, tcp, area, bank, vis, vmap, fixr, bay, xbay, ids, aptc, asr, hoid, nbrs;
-    size_t cfgp, slist, crecv, icc, rbc, rbcfix, sprule, sfix;
+    size_t cfgp, slist, crecv, icc, rbc, rbcfix, sprule, sfix, atpa, atpasp, atpatcp;
 } caps;
 
 /* Append one item to an array of the document. 0, or -1 (and the document
@@ -389,6 +398,67 @@ static void read_strips(rd *r, caps *c, int cfg, int fac)
  * configuration plans, terminal sectors, lists and their coordination
  * channels, implied compound commands, route-based coordination, fixes'
  * entry and exit abbreviations, scratchpad rules. */
+/* ATPA volumes. */
+static void read_atpa(rd *r, caps *c, int cfg, int fac)
+{
+    static const char *const SPN[] = {"One", "Two", NULL};
+    static const int SPV[] = {0, 1};
+    static const char *const SPT[] = {"Exclude", "Ineligible", NULL};
+    static const int SPTV[] = {0, 1};
+    static const char *const CONE[] = {"Alert", "AlertAndMonitor", NULL};
+    static const int CONEV[] = {0, 1};
+    nas_artcc *a = r->a;
+    int n, k, e = arr_of(r, cfg, "atpaVolumes", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_atpa_vol v;
+        int m, j, t;
+        memset(&v, 0, sizeof v);
+        v.fac = fac;
+        get_str(r, e, "volumeId", v.id, sizeof v.id, "bad ATPA volume id");
+        get_str(r, e, "airportId", v.airport, sizeof v.airport, "bad ATPA volume airport");
+        if (r->bad || !get_geo(r, json_get(r->t, e, "runwayThreshold"), &v.thr))
+            continue; /* no threshold: not a usable volume */
+        v.mag_hdg = (int)get_int(r, e, "magneticHeading", 0);
+        v.max_dev = (int)get_int(r, e, "maximumHeadingDeviation", 90);
+        v.length_nm = get_double(r, e, "length", 24.0);
+        v.width_l_ft = (int)get_int(r, e, "widthLeft", 1200);
+        v.width_r_ft = (int)get_int(r, e, "widthRight", 1200);
+        v.floor_ft = (int)get_int(r, e, "floor", 0);
+        v.ceiling_ft = (int)get_int(r, e, "ceiling", 10000);
+        v.rs_on = get_bool(r, e, "twoPointFiveApproachEnabled");
+        v.rs_nm = get_double(r, e, "twoPointFiveApproachDistance", 0.0);
+        if (v.mag_hdg < 0 || v.mag_hdg > 360 || v.max_dev < 0 || v.max_dev > 180 || !(v.length_nm > 0.0) ||
+            v.length_nm > 100.0 || v.width_l_ft < 0 || v.width_r_ft < 0)
+            continue;
+        v.sp0 = a->natpasp;
+        t = arr_of(r, e, "scratchpads", &m);
+        for (j = 0; j < m && !r->bad; j++, t = next_el(r, t)) {
+            nas_atpa_sp x;
+            memset(&x, 0, sizeof x);
+            get_str(r, t, "entry", x.entry, sizeof x.entry, "bad ATPA scratchpad entry");
+            x.sp2 = get_enum(r, t, "scratchPadNumber", SPN, SPV, 0);
+            x.ineligible = get_enum(r, t, "type", SPT, SPTV, 0);
+            if (!r->bad && x.entry[0])
+                (void)push(r, (void **)&a->atpasp, &c->atpasp, &a->natpasp, &x, sizeof x, "too many ATPA entries");
+        }
+        v.nsp = a->natpasp - v.sp0;
+        v.td0 = a->natpatcp;
+        t = arr_of(r, e, "tcps", &m);
+        for (j = 0; j < m && !r->bad; j++, t = next_el(r, t)) {
+            nas_atpa_tcp x;
+            memset(&x, 0, sizeof x);
+            get_str(r, t, "tcpId", x.tcp, sizeof x.tcp, "bad ATPA TCP");
+            x.monitor = get_enum(r, t, "coneType", CONE, CONEV, 1);
+            if (!r->bad && x.tcp[0])
+                (void)push(r, (void **)&a->atpatcp, &c->atpatcp, &a->natpatcp, &x, sizeof x, "too many ATPA TCPs");
+        }
+        v.ntd = a->natpatcp - v.td0;
+        read_ids(r, c, e, "excludedTcpIds", &v.ex0, &v.nex);
+        if (!r->bad && v.id[0])
+            (void)push(r, (void **)&a->atpa, &c->atpa, &a->natpa, &v, sizeof v, "too many ATPA volumes");
+    }
+}
+
 static void read_stars_more(rd *r, caps *c, int cfg, int fac)
 {
     nas_artcc *a = r->a;
@@ -511,6 +581,8 @@ static void read_stars_more(rd *r, caps *c, int cfg, int fac)
             }
         }
     }
+    a->fac[fac].recat = get_bool(r, cfg, "recatEnabled");
+    read_atpa(r, c, cfg, fac);
     e = arr_of(r, cfg, "fixes", &n);
     for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
         nas_stars_fix x;
@@ -540,6 +612,16 @@ static void read_stars(rd *r, caps *c, int cfg, int fac)
         ar.range_nm = (int)get_int(r, e, "surveillanceRange", 50);
         if (ar.range_nm <= 0 || ar.range_nm > 1000)
             ar.range_nm = 50;
+        read_ids(r, c, e, "ssaAirports", &ar.ssa0, &ar.nssa);
+        {
+            int m, j, t = arr_of(r, e, "towerListConfigurations", &m);
+            for (j = 0; j < m && !r->bad && ar.ntwr < NAS_TOWER_LISTS; j++, t = next_el(r, t)) {
+                get_str(r, t, "airportId", ar.twr_apt[ar.ntwr], sizeof ar.twr_apt[0], "bad tower list airport");
+                ar.twr_range[ar.ntwr] = (int)get_int(r, t, "range", 20);
+                if (ar.twr_apt[ar.ntwr][0])
+                    ar.ntwr++;
+            }
+        }
         p = grow(a->area, &c->area, a->narea, sizeof *a->area);
         if (p == NULL) {
             fail(r, "too many areas", NULL);
@@ -940,6 +1022,9 @@ void nas_artcc_free(nas_artcc *a)
     free(a->rbcfix);
     free(a->sprule);
     free(a->sfix);
+    free(a->atpa);
+    free(a->atpasp);
+    free(a->atpatcp);
     memset(a, 0, sizeof *a);
 }
 
@@ -1039,6 +1124,28 @@ int nas_artcc_internal_airport(const nas_artcc *a, int fac, const char *id)
     for (i = 0; i < a->fac[fac].niapt; i++)
         if (strcmp(a->ids[a->fac[fac].iapt0 + i], id) == 0)
             return 1;
+    return 0;
+}
+
+const char *nas_artcc_primary_airport(const nas_artcc *a, int stars_fac, const nas_area *area)
+{
+    size_t i;
+    if (area != NULL)
+        return area->ntwr > 0 ? area->twr_apt[0] : "";
+    for (i = 0; a != NULL && i < a->narea; i++)
+        if (a->area[i].fac == stars_fac && a->area[i].ntwr > 0)
+            return a->area[i].twr_apt[0];
+    return "";
+}
+
+int nas_artcc_ssa_airport(const nas_artcc *a, int fac, const char *id)
+{
+    size_t i, k;
+    for (i = 0; a != NULL && id != NULL && i < a->narea; i++)
+        if (a->area[i].fac == fac)
+            for (k = 0; k < a->area[i].nssa; k++)
+                if (strcmp(a->ids[a->area[i].ssa0 + k], id) == 0)
+                    return 1;
     return 0;
 }
 

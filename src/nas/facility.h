@@ -60,6 +60,7 @@ typedef struct {
     int allow4;             /* STARS: four-character scratchpads */
     int autoconsol;         /* STARS: automatic consolidation (the default when the document has no say) */
     size_t ts0, nts;        /* STARS terminal sectors: ids[ts0 ..) */
+    int recat;              /* STARS: consolidated wake turbulence (CWT) categories */
 } nas_fac;
 
 /* An ERAM airport's one-character id (field E, route display). */
@@ -216,6 +217,8 @@ typedef struct {
     char entry[8], exit[8];
 } nas_stars_fix;
 
+#define NAS_TOWER_LISTS 3
+
 typedef struct {
     char id[NAS_ID_MAX + 1];
     char name[NAS_NAME_MAX + 1];
@@ -223,7 +226,44 @@ typedef struct {
     int has_center;
     nas_geo center;
     int range_nm;
+    size_t ssa0, nssa;      /* SSA airports: nas_artcc.ids[ssa0 ..) */
+    int ntwr;               /* tower lists: airport and range (nm); the first */
+    char twr_apt[NAS_TOWER_LISTS][NAS_ID_MAX + 1]; /*   is the primary airport */
+    int twr_range[NAS_TOWER_LISTS];
 } nas_area;
+
+/* An ATPA approach volume of a STARS facility. */
+typedef struct {
+    int fac;
+    char id[NAS_ID_MAX + 1];       /* the volume id */
+    char airport[NAS_ID_MAX + 1];
+    nas_geo thr;                   /* the runway threshold's midpoint */
+    int mag_hdg;                   /* the runway's magnetic heading */
+    int max_dev;                   /* degrees a ground track may differ from it */
+    double length_nm;
+    int width_l_ft, width_r_ft;    /* left and right of the centreline, seen on final */
+    int floor_ft, ceiling_ft;
+    int rs_on;                     /* 2.5 nm reduced separation ... */
+    double rs_nm;                  /* ... within this distance of the threshold */
+    size_t sp0, nsp;               /* scratchpad entries: nas_artcc.atpasp[sp0 ..) */
+    size_t td0, ntd;               /* TCP displays: nas_artcc.atpatcp[td0 ..) */
+    size_t ex0, nex;               /* excluded TCPs: nas_artcc.ids[ex0 ..) */
+} nas_atpa_vol;
+
+/* An ATPA scratchpad entry: tracks with it are excluded, or ineligible for
+ * a cone (they still lead). */
+typedef struct {
+    char entry[16];
+    int sp2;                       /* in scratchpad 2 (else 1) */
+    int ineligible;
+} nas_atpa_sp;
+
+/* A TCP that shows a volume's cones: alert and warning cones, and monitor
+ * cones too when monitor is set. */
+typedef struct {
+    char tcp[NAS_ID_MAX + 1];
+    int monitor;
+} nas_atpa_tcp;
 
 /* A transponder code bank, as octal values (the document writes the four
  * digits as a decimal number: 4601 is 04601). */
@@ -292,6 +332,12 @@ typedef struct {
     size_t nsprule;
     nas_stars_fix *sfix;    /* STARS fixes with entry or exit abbreviations */
     size_t nsfix;
+    nas_atpa_vol *atpa;     /* ATPA volumes, in document order */
+    size_t natpa;
+    nas_atpa_sp *atpasp;
+    size_t natpasp;
+    nas_atpa_tcp *atpatcp;
+    size_t natpatcp;
 } nas_artcc;
 
 /* Read a document (copied). 0, or -1 with a reason in err. */
@@ -337,6 +383,13 @@ const nas_slist *nas_artcc_list(const nas_artcc *a, int fac, const char *id);
 const char *nas_artcc_default_plan(const nas_artcc *a, int fac);
 /* Does a route element match a pattern ('#' any digit)? */
 int nas_route_pattern(const char *pattern, const char *element);
+
+/* The primary airport of a STARS facility's area (its first tower list):
+ * "" none. area NULL: the facility's first area that has one. */
+const char *nas_artcc_primary_airport(const nas_artcc *a, int stars_fac, const nas_area *area);
+/* Is id one of the SSA airports of an area of STARS facility fac (FAA or
+ * ICAO as written)? */
+int nas_artcc_ssa_airport(const nas_artcc *a, int fac, const char *id);
 
 /* A TCP's text: subset and sector ("1A"). */
 void nas_tcp_text(const nas_tcp *t, char out[24]);
