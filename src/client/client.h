@@ -147,6 +147,12 @@ typedef struct {
     const char *device_name;
     int device_login;
     int device_register;
+    /* No login: connect and send CLIENT_INFO only, for requests a server
+     * answers before a login (FILE_REQUEST; caps must name what it asks
+     * for). SERVER_INFO arrives as a V2C_EV_MESSAGE; v2c_send works while
+     * v2c_connected. A server closes such a connection after its
+     * login timeout unless it keeps fetching. */
+    int no_login;
     /* behaviour */
     int reconnect;             /* resume after a drop (1) */
     uint64_t reconnect_min_us; /* first retry delay (500 ms), doubling; each delay is
@@ -205,6 +211,8 @@ const udp_sock *v2c_socket(const v2c *c);
 
 /* Online: logged in and connected. */
 int v2c_online(const v2c *c);
+/* Connected (logged in or not: a no_login client after its CLIENT_INFO). */
+int v2c_connected(const v2c *c);
 uint64_t v2c_session(const v2c *c);   /* own session id (0 before the first login) */
 uint64_t v2c_server_caps(const v2c *c); /* SERVER_INFO.caps of the current server (0 before it) */
 const char *v2c_label(const v2c *c);

@@ -461,6 +461,10 @@ static void send_login(v2c *c)
     m.u.client_info.cid = c->cfg.cid;
     m.u.client_info.caps = c->cfg.caps;
     (void)v2c_send_msg(c, &m);
+    if (c->cfg.no_login) {
+        c->state = C_LOGIN; /* and no LOGIN */
+        return;
+    }
     v2_msg_init(&m, V2_MSG_LOGIN);
     m.u.login.role = c->cfg.role;
     m.u.login.cid = c->cfg.cid;
@@ -1083,13 +1087,14 @@ int v2c_secret_equal(const v2c *c, const char *secret, size_t n)
 }
 
 int v2c_online(const v2c *c) { return c->state == C_ONLINE && c->conn != NULL; }
+int v2c_connected(const v2c *c) { return (c->state == C_ONLINE || c->state == C_LOGIN) && c->conn != NULL; }
 uint64_t v2c_session(const v2c *c) { return c->session; }
 uint64_t v2c_server_caps(const v2c *c) { return c->server_caps; }
 const char *v2c_label(const v2c *c) { return c->label; }
 
 int v2c_send(v2c *c, v2_msg *m)
 {
-    if (!v2c_online(c))
+    if (!v2c_online(c) && !(c->cfg.no_login && v2c_connected(c)))
         return -1;
     return v2c_send_msg(c, m);
 }
