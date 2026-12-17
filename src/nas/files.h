@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 #include "core/buf.h"
-#include "nas/navdata.h"
+#include "atc/navdata.h"
 
 /* A tower cab image's corners: GPSLatitude/GPSLongitude (with their refs)
  * the bottom left, GPSDestLatitude/GPSDestLongitude the top right. 0, or

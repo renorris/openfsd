@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-#include "nas/demo.h"
+#include "atc/demo.h"
 
 #include <stdint.h>
 #include <string.h>

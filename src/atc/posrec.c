@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 /* Open position records, handoff strings, the leader (posrec.h). */
-#include "nas/posrec.h"
+#include "atc/posrec.h"
 
 #include <string.h>
 

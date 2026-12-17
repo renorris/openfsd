@@ -13,8 +13,8 @@
  * it. Strings that do not fit their fields make the document invalid
  * rather than being cut (an id cut short would name something else).
  */
-#ifndef OPENFSD_NAS_FACILITY_H
-#define OPENFSD_NAS_FACILITY_H
+#ifndef OPENFSD_ATC_FACILITY_H
+#define OPENFSD_ATC_FACILITY_H
 
 #include <stddef.h>
 #include <stdint.h>

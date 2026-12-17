@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 #include "nas/dto.h"
-#include "nas/nasrec.h"
+#include "atc/nasrec.h"
 
 #include "nas/eram.h"
 

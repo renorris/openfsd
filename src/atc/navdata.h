@@ -10,13 +10,13 @@
  * with it. A string longer than its field makes the file invalid (an id
  * cut short would name something else).
  */
-#ifndef OPENFSD_NAS_NAVDATA_H
-#define OPENFSD_NAS_NAVDATA_H
+#ifndef OPENFSD_ATC_NAVDATA_H
+#define OPENFSD_ATC_NAVDATA_H
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "nas/facility.h"
+#include "atc/facility.h"
 
 #define NAS_NAV_ID_MAX 15
 #define NAS_NAV_NAME_MAX 95
@@ -98,5 +98,13 @@ const nas_fix *nas_navdata_navaid_near(const nas_navdata *nav, nas_geo p, double
  * in whole nm 000-999). The bearing is true: the data has no magnetic
  * variation. 0, or -1 when no navaid is near (out is then ""). */
 int nas_navdata_frd(const nas_navdata *nav, nas_geo p, double max_nm, double year, char *out, size_t cap);
+
+/* Distance in nm on a flat earth around the midpoint (good to a few
+ * hundred nm). */
+double nas_dist_nm(double lat1, double lon1, double lat2, double lon2);
+/* Fix-radial-distance: fix, the bearing from it (three digits: magnetic,
+ * var the variation there in degrees east; 0 true) and the distance in
+ * whole nm (three digits): "EIDW270012". */
+void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double flon, double lat, double lon, double var);
 
 #endif

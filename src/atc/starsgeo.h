@@ -26,13 +26,13 @@
  *
  * No I/O, no globals, no clocks: times come in as network milliseconds.
  */
-#ifndef OPENFSD_NAS_STARSGEO_H
-#define OPENFSD_NAS_STARSGEO_H
+#ifndef OPENFSD_ATC_STARSGEO_H
+#define OPENFSD_ATC_STARSGEO_H
 
 #include <stddef.h>
 #include <stdint.h>
 
-#include "nas/facility.h"
+#include "atc/facility.h"
 
 /* ---- documented parameters ---------------------------------------------------------- */
 

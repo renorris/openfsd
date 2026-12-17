@@ -8,8 +8,8 @@
  *
  * Pure: no I/O, no globals.
  */
-#ifndef OPENFSD_NAS_MAGVAR_H
-#define OPENFSD_NAS_MAGVAR_H
+#ifndef OPENFSD_ATC_MAGVAR_H
+#define OPENFSD_ATC_MAGVAR_H
 
 #include <stdint.h>
 

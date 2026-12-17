@@ -9,8 +9,8 @@
  *
  * Pure: no I/O, no globals.
  */
-#ifndef OPENFSD_NAS_ACDATA_H
-#define OPENFSD_NAS_ACDATA_H
+#ifndef OPENFSD_ATC_ACDATA_H
+#define OPENFSD_ATC_ACDATA_H
 
 #include <stddef.h>
 

@@ -29,7 +29,7 @@
 #include <string.h>
 
 #include "core/log.h"
-#include "nas/starsgeo.h"
+#include "atc/starsgeo.h"
 
 #define CID_PASS_US 1000000ull       /* the computer id pass */
 #define CID_GRACE_US 3000000ull      /* how long a plan waits for the leader's id */

@@ -19,7 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "nas/magvar.h"
+#include "atc/magvar.h"
 #include "nas/strips.h"
 
 static nas_ac *acx(const v2c_aircraft *a) { return a ? (nas_ac *)a->user : NULL; }

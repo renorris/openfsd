@@ -23,8 +23,9 @@
 #include "core/buf.h"
 #include "core/msgpack.h"
 #include "core/slice.h"
-#include "nas/acdata.h"
-#include "nas/facility.h"
+#include "atc/acdata.h"
+#include "atc/navdata.h"
+#include "atc/facility.h"
 #include "nas/stars.h"
 
 /* Topic categories and entity kinds by number (the UDP side channel's form). */
@@ -218,7 +219,5 @@ int nas_wake_heavy(const char *wake);
  * (dest_faa, "" none); "" none. */
 void nas_asdex_fix(const nas_artcc *a, int fac, int said, const char *route, const char *dest_faa, int dest_fix,
                    char out[4]);
-/* Distance in nautical miles (flat earth: good near an airport). */
-double nas_dist_nm(double lat1, double lon1, double lat2, double lon2);
 
 #endif

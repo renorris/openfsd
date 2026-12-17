@@ -17,7 +17,8 @@
 
 #include "core/buf.h"
 #include "core/msgpack.h"
-#include "nas/facility.h"
+#include "atc/facility.h"
+#include "atc/nasrec.h"
 
 enum { NAS_ENC_HUB, NAS_ENC_UDP };
 
@@ -72,18 +73,6 @@ typedef struct {
     int type;              /* NAS_OWNER_* */
 } nas_track_owner;
 
-/* The display state one TCP keeps on a track (highlight, forced full data
- * block, leader, query, ...): kept as the client sent it and echoed. */
-typedef struct {
-    char tcp_id[NAS_ID_MAX + 1];  /* "" unused */
-    uint8_t force_fdb, highlighted, prev_owned, recent_po;
-    uint8_t leader;               /* 1..9 as on a keypad, 5 the default */
-    uint8_t tpa_type;             /* 0 none .. 5 */
-    double tpa_size;
-    int has_query;
-    int64_t query_s;
-    uint32_t query_ns;
-} nas_stars_shared;
 
 typedef struct {
     int64_t s;  /* unix seconds */

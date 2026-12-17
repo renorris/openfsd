@@ -17,7 +17,7 @@
 #include <string.h>
 
 #include "core/log.h"
-#include "nas/starsgeo.h"
+#include "atc/starsgeo.h"
 #include "nas/tower.h"
 
 static nas_ac *acx(const v2c_aircraft *a) { return a ? (nas_ac *)a->user : NULL; }

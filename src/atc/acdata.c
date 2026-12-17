@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 /* Aircraft types (acdata.h). */
-#include "nas/acdata.h"
+#include "atc/acdata.h"
 
 #include <stdlib.h>
 #include <string.h>

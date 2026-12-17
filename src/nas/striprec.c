@@ -365,41 +365,6 @@ int nas_read_geo(mp_reader *r, double *lat, double *lon)
     return 0;
 }
 
-void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double flon, double lat, double lon, double var)
-{
-    const double pi = 3.14159265358979323846;
-    double dlat = (lat - flat) * 60.0, dlon = lon - flon, d, brg;
-    int ib, id;
-    char num[8];
-    if (dlon > 180.0)
-        dlon -= 360.0;
-    else if (dlon < -180.0)
-        dlon += 360.0;
-    dlon *= 60.0 * cos((lat + flat) * 0.5 * (pi / 180.0));
-    d = sqrt(dlat * dlat + dlon * dlon);
-    brg = fmod(atan2(dlon, dlat) * (180.0 / pi) - var, 360.0);
-    if (brg < 0.0)
-        brg += 360.0;
-    ib = (int)floor(brg + 0.5) % 360;
-    if (ib == 0)
-        ib = 360;
-    id = (int)floor(d + 0.5);
-    if (id > 999)
-        id = 999;
-    copy_str(out, cap, fix);
-    num[0] = (char)('0' + ib / 100);
-    num[1] = (char)('0' + ib / 10 % 10);
-    num[2] = (char)('0' + ib % 10);
-    num[3] = (char)('0' + id / 100);
-    num[4] = (char)('0' + id / 10 % 10);
-    num[5] = (char)('0' + id % 10);
-    num[6] = '\0';
-    {
-        size_t n = strlen(out);
-        if (n < cap)
-            copy_str(out + n, cap - n, num);
-    }
-}
 
 /* ---- what prints, and when ----------------------------------------------------------- */
 

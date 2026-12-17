@@ -14,11 +14,11 @@
 #include "core/buf.h"
 #include "core/msgpack.h"
 #include "core/slice.h"
-#include "nas/acdata.h"
-#include "nas/demo.h"
-#include "nas/facility.h"
-#include "nas/nasrec.h"
-#include "nas/starsgeo.h"
+#include "atc/acdata.h"
+#include "atc/demo.h"
+#include "atc/facility.h"
+#include "atc/nasrec.h"
+#include "atc/starsgeo.h"
 
 /* EIDW runway 28L: threshold, true course, field elevation. */
 #define THR_LAT 53.4213

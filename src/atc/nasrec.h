@@ -32,15 +32,28 @@
  *
  * Pure: no I/O, no globals, no clocks.
  */
-#ifndef OPENFSD_NAS_NASREC_H
-#define OPENFSD_NAS_NASREC_H
+#ifndef OPENFSD_ATC_NASREC_H
+#define OPENFSD_ATC_NASREC_H
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "core/buf.h"
 #include "core/slice.h"
-#include "nas/stars.h"
+#include "atc/facility.h"
+
+/* The display state one TCP keeps on a track (highlight, forced full data
+ * block, leader, query, ...): kept as the client sent it and echoed. */
+typedef struct {
+    char tcp_id[NAS_ID_MAX + 1];  /* "" unused */
+    uint8_t force_fdb, highlighted, prev_owned, recent_po;
+    uint8_t leader;               /* 1..9 as on a keypad, 5 the default */
+    uint8_t tpa_type;             /* 0 none .. 5 */
+    double tpa_size;
+    int has_query;
+    int64_t query_s;
+    uint32_t query_ns;
+} nas_stars_shared;
 
 #define NAS_REC_TAIL_MAX 512        /* unknown trailing fields kept per record */
 #define NAS_FQL_MAX 16              /* TCPs a track's forced quick look may name */

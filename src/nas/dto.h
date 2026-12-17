@@ -18,7 +18,7 @@
 #include "core/buf.h"
 #include "core/msgpack.h"
 #include "core/slice.h"
-#include "nas/facility.h"
+#include "atc/facility.h"
 #include "v2/msg.h"
 
 #define NAS_TOPIC_RAW 256

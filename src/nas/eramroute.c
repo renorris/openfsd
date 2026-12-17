@@ -7,7 +7,7 @@
 #include <math.h>
 #include <string.h>
 
-#include "nas/magvar.h"
+#include "atc/magvar.h"
 
 #define PI 3.14159265358979323846
 #define EARTH_NM 3440.065

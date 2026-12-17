@@ -36,15 +36,16 @@
 #include "core/buf.h"
 #include "http/http.h"
 #include "link/alias.h"
-#include "nas/acdata.h"
+#include "atc/kinds.h"
+#include "atc/acdata.h"
 #include "nas/dto.h"
 #include "nas/eram.h"
-#include "nas/facility.h"
+#include "atc/facility.h"
 #include "nas/hub.h"
 #include "nas/nas.h"
-#include "nas/nasrec.h"
-#include "nas/navdata.h"
-#include "nas/posrec.h"
+#include "atc/nasrec.h"
+#include "atc/navdata.h"
+#include "atc/posrec.h"
 #include "nas/stars.h"
 #include "nas/strips.h"
 #include "nas/tower.h"
@@ -339,43 +340,6 @@ typedef struct {
     uint8_t stale;                 /* not seen from the server since a resync began */
 } nas_frec;
 
-/* Record kinds. */
-enum {
-    NAS_FK_ASDEX_ANNOT = 1,        /* a surface track's shared state (key: the target) */
-    NAS_FK_ASDEX_TEMP = 2,         /* temporary data (key: its id) */
-    NAS_FK_ASDEX_SET = 3,          /* a temporary data set (key: its number) */
-    NAS_FK_ASDEX_SAFETY = 4,       /* the safety logic configuration (key: "") */
-    NAS_FK_SAID_ANNOT = 5,         /* the same for Saab SAID */
-    NAS_FK_SAID_TEMP = 6,
-    NAS_FK_SAID_SET = 7,
-    NAS_FK_ASDEX_HOLD = 8,         /* the active hold bars (key: ""; the leader's) */
-    NAS_FK_ASDEX_ALERT = 9,        /* a safety logic alert (key: its id; the leader's) */
-    NAS_FK_STRIP = 10,             /* a flight strip item (key: its id) */
-    NAS_FK_ASDEX_COAST = 11,       /* a coasted or dropped track (key: its track id; the leader's) */
-    NAS_FK_CLEARANCE = 12,         /* a departure clearance and TDLS dump (ARTCC; key: the target) */
-    NAS_FK_HOLD = 13,              /* hold annotations (ARTCC; key: the target) */
-    NAS_FK_SAID_COAST = 14,        /* the same for Saab SAID */
-    NAS_FK_POSITION = 20,          /* a session's open positions (ARTCC; key: the session) */
-    NAS_FK_NAS_TRACK = 22,         /* a target's shared NAS data (ARTCC; key: its callsign) */
-    NAS_FK_STARS_TCP = 23,         /* a TCP's state on a track (STARS facility; key: TCP "/" track) */
-    NAS_FK_STARS_CONSOL = 24,      /* a TCP consolidated by hand (STARS facility; key: the TCP) */
-    NAS_FK_AUTOTRACK = 25,         /* a position's auto-track airports (ARTCC; key: the position) */
-    NAS_FK_ERAM_SECTOR = 26,       /* an ERAM sector's configuration (ARTCC; key: the sector) */
-    NAS_FK_ERAM_BLOCK = 27,        /* a sector's state on a data block (ARTCC; key: sector "/" callsign) */
-    NAS_FK_CID = 28,               /* computer ids (ARTCC; key: "CID" and their first digit) */
-    NAS_FK_STARS_UNSUP = 29,       /* an unsupported data block (STARS facility; key: its track id) */
-    NAS_FK_STARS_COORD = 30,       /* a coordination list entry (STARS facility; key: list "/" aircraft id) */
-    NAS_FK_STARS_LINE = 31,        /* a line number (STARS facility; key: aircraft id) */
-    NAS_FK_STARS_COAST = 32,       /* a coasting track (STARS facility; key: its track id) */
-    NAS_FK_STARS_CA = 33,          /* a conflict alert pair (STARS facility; key: "a/b") */
-    NAS_FK_STARS_ATPA = 34,        /* a trailing track's ATPA state (STARS facility; key: its track id) */
-    NAS_FK_ERAM_ROUTE = 35,        /* a route display line (ARTCC; key: sector "/" callsign) */
-    NAS_FK_ERAM_QL = 36,           /* a sector's quick look (ARTCC; key: the sector) */
-    NAS_FK_ERAM_CRR = 37,          /* a CRR group (ARTCC; key: sector "/" label) */
-    NAS_FK_ERAM_CA = 38,           /* a conflict alert pair (ARTCC; key: "a/b" callsigns) */
-    NAS_FK_ERAM_TRK = 39,          /* a track apart from its target (ARTCC; key: callsign) */
-    NAS_FK_NEXRAD = 40             /* the weather picture (ARTCC; written by the server) */
-};
 
 /* A secondary position of this session. */
 #define NAS_SEC_MAX 8

@@ -3,7 +3,7 @@
 
 /* The World Magnetic Model's main field (magvar.h): Schmidt semi-normalised
  * spherical harmonics to degree 12, geodetic coordinates on WGS 84. */
-#include "nas/magvar.h"
+#include "atc/magvar.h"
 
 #include <math.h>
 

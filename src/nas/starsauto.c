@@ -34,7 +34,7 @@
 #include <string.h>
 
 #include "core/log.h"
-#include "nas/starsgeo.h"
+#include "atc/starsgeo.h"
 
 #define PASS_US 1000000ull
 #define COAST_LATE_MS 5000          /* a leaving target may still be in view this long elsewhere */

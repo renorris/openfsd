@@ -17,15 +17,13 @@
  *
  * Unknown fields are skipped; a field of a known number with another wire
  * type makes the file invalid. */
-#include "nas/navdata.h"
+#include "atc/navdata.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "nas/magvar.h"
-#include "nas/strips.h"
-#include "nas/tower.h"
+#include "atc/magvar.h"
 
 #define MAX_ITEMS 4000000u
 
@@ -721,4 +719,65 @@ int nas_navdata_frd(const nas_navdata *nav, nas_geo p, double max_nm, double yea
         return -1;
     nas_frd_text(out, cap, f->id, f->loc.lat, f->loc.lon, p.lat, p.lon, nas_magvar(f->loc.lat, f->loc.lon, year));
     return 0;
+}
+
+/* ---- distances and FRDs ---- */
+
+static void frd_copy(char *dst, size_t cap, const char *src)
+{
+    size_t k = src ? strlen(src) : 0;
+    if (k >= cap)
+        k = cap - 1u;
+    if (k)
+        memcpy(dst, src, k);
+    dst[k] = '\0';
+}
+
+double nas_dist_nm(double lat1, double lon1, double lat2, double lon2)
+{
+    double dlat = (lat2 - lat1) * 60.0;
+    double dlon = (lon2 - lon1);
+    double c = cos((lat1 + lat2) * 0.5 * (3.14159265358979323846 / 180.0));
+    if (dlon > 180.0)
+        dlon -= 360.0;
+    else if (dlon < -180.0)
+        dlon += 360.0;
+    dlon *= 60.0 * c;
+    return sqrt(dlat * dlat + dlon * dlon);
+}
+
+void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double flon, double lat, double lon, double var)
+{
+    const double pi = 3.14159265358979323846;
+    double dlat = (lat - flat) * 60.0, dlon = lon - flon, d, brg;
+    int ib, id;
+    char num[8];
+    if (dlon > 180.0)
+        dlon -= 360.0;
+    else if (dlon < -180.0)
+        dlon += 360.0;
+    dlon *= 60.0 * cos((lat + flat) * 0.5 * (pi / 180.0));
+    d = sqrt(dlat * dlat + dlon * dlon);
+    brg = fmod(atan2(dlon, dlat) * (180.0 / pi) - var, 360.0);
+    if (brg < 0.0)
+        brg += 360.0;
+    ib = (int)floor(brg + 0.5) % 360;
+    if (ib == 0)
+        ib = 360;
+    id = (int)floor(d + 0.5);
+    if (id > 999)
+        id = 999;
+    frd_copy(out, cap, fix);
+    num[0] = (char)('0' + ib / 100);
+    num[1] = (char)('0' + ib / 10 % 10);
+    num[2] = (char)('0' + ib % 10);
+    num[3] = (char)('0' + id / 100);
+    num[4] = (char)('0' + id / 10 % 10);
+    num[5] = (char)('0' + id % 10);
+    num[6] = '\0';
+    {
+        size_t n = strlen(out);
+        if (n < cap)
+            frd_copy(out + n, cap - n, num);
+    }
 }

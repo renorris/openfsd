@@ -12,7 +12,7 @@
 
 #include <stddef.h>
 
-#include "nas/facility.h"
+#include "atc/facility.h"
 
 #define NAS_ECA_LOOKAHEAD_S 240    /* conflict alert: four minutes ahead */
 #define NAS_ECA_LATERAL_NM 5.0     /* lateral minimum */

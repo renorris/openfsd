@@ -458,15 +458,3 @@ void nas_asdex_fix(const nas_artcc *a, int fac, int said, const char *route, con
         put3(out, dest_faa, 0);
 }
 
-double nas_dist_nm(double lat1, double lon1, double lat2, double lon2)
-{
-    double dlat = (lat2 - lat1) * 60.0;
-    double dlon = (lon2 - lon1);
-    double c = cos((lat1 + lat2) * 0.5 * (3.14159265358979323846 / 180.0));
-    if (dlon > 180.0)
-        dlon -= 360.0;
-    else if (dlon < -180.0)
-        dlon += 360.0;
-    dlon *= 60.0 * c;
-    return sqrt(dlat * dlat + dlon * dlon);
-}

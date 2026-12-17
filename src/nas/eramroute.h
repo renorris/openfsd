@@ -18,8 +18,8 @@
 
 #include <stddef.h>
 
-#include "nas/facility.h"
-#include "nas/navdata.h"
+#include "atc/facility.h"
+#include "atc/navdata.h"
 
 #define NAS_RT_MAX 96          /* route elements kept */
 #define NAS_RT_ELEM 16         /* element text, with its terminator */

@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 /* The STARS automation's rules (starsgeo.h). */
-#include "nas/starsgeo.h"
+#include "atc/starsgeo.h"
 
 #include <math.h>
 #include <stdlib.h>

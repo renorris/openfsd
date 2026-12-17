@@ -7,8 +7,8 @@
  * data file holding the airport and one fix. The geometry is idealised
  * (an east-west runway at the EIDW reference point), not survey data.
  */
-#ifndef OPENFSD_NAS_DEMO_H
-#define OPENFSD_NAS_DEMO_H
+#ifndef OPENFSD_ATC_DEMO_H
+#define OPENFSD_ATC_DEMO_H
 
 #include <stddef.h>
 

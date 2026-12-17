@@ -17,14 +17,14 @@
 #include "core/buf.h"
 #include "core/msgpack.h"
 #include "core/slice.h"
-#include "nas/demo.h"
+#include "atc/demo.h"
 #include "nas/eram.h"
 #include "nas/eramgeo.h"
 #include "nas/eramroute.h"
 #include "nas/internal.h"
-#include "nas/magvar.h"
-#include "nas/nasrec.h"
-#include "nas/navdata.h"
+#include "atc/magvar.h"
+#include "atc/nasrec.h"
+#include "atc/navdata.h"
 
 static int near(double a, double b, double tol) { return fabs(a - b) <= tol; }
 

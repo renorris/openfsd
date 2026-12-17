@@ -41,8 +41,8 @@
 
 #include "core/buf.h"
 #include "core/slice.h"
-#include "nas/facility.h"
-#include "nas/navdata.h"
+#include "atc/facility.h"
+#include "atc/navdata.h"
 #include "nas/tower.h"
 
 /* Parameters (feet, knots, seconds, degrees, nautical miles). */

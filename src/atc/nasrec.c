@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 /* Shared display records and flight plan rules (nasrec.h). */
-#include "nas/nasrec.h"
+#include "atc/nasrec.h"
 
 #include <string.h>
 

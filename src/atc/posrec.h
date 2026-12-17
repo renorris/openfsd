@@ -12,15 +12,15 @@
  *
  * Pure: no I/O, no globals, no clocks (times are passed in).
  */
-#ifndef OPENFSD_NAS_POSREC_H
-#define OPENFSD_NAS_POSREC_H
+#ifndef OPENFSD_ATC_POSREC_H
+#define OPENFSD_ATC_POSREC_H
 
 #include <stddef.h>
 #include <stdint.h>
 
 #include "core/buf.h"
 #include "core/slice.h"
-#include "nas/facility.h"
+#include "atc/facility.h"
 
 #define NAS_PR_MAX_POS 9            /* the primary and up to eight secondary positions */
 #define NAS_PR_MAX_TRK 48           /* tracks remembered per secondary position */

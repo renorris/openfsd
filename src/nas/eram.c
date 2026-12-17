@@ -40,7 +40,7 @@
 #include "core/log.h"
 #include "nas/eramgeo.h"
 #include "nas/eramroute.h"
-#include "nas/magvar.h"
+#include "atc/magvar.h"
 
 #define NAS_ERAM_SWEEP_US 12000000ull     /* one radar sweep */
 #define NAS_ERAM_RECENT_MS 60000u         /* how long a completed handoff shows */
