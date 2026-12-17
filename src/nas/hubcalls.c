@@ -52,6 +52,11 @@ static const topic_row TOPICS[] = {
     {"FlightPlans", nas_push_flight_plans},
     {"StarsTracks", nas_stars_push_tracks},
     {"StarsConsolidation", nas_stars_push_consolidation},
+    {"EramTargets", nas_eram_push_targets},
+    {"EramTracks", nas_eram_push_tracks},
+    {"EramDataBlocks", nas_eram_push_blocks},
+    {"EramTargetHistories", nas_eram_push_histories},
+    {"EramSectorConfiguration", nas_eram_push_config},
 };
 
 static void m_subscribe(call *k)
@@ -447,6 +452,15 @@ static void m_stars_command(call *k) { nas_stars_command(k->e, k->c, k->inv, k->
 static void m_stars_shared(call *k) { nas_stars_shared_state(k->e, k->c, k->inv, k->method, &k->r); }
 static void m_stars_autotrack(call *k) { nas_stars_autotrack(k->e, k->c, k->inv, k->method, &k->r); }
 
+/* ---- the ERAM display ------------------------------------------------------------------------ */
+
+static void m_eram_message(call *k) { nas_eram_message(k->e, k->c, k->inv, k->method, &k->r); }
+static void m_eram_dwell(call *k) { nas_eram_dwell(k->e, k->c, k->inv, k->method, &k->r); }
+static void m_eram_clear_po(call *k) { nas_eram_clear_pointout(k->e, k->c, k->inv, k->method, &k->r); }
+static void m_eram_config(call *k) { nas_eram_set_config(k->e, k->c, k->inv, k->method, &k->r); }
+/* No continuous range readout groups exist: nothing to clear or colour. */
+static void m_void(call *k) { done(k); }
+
 /* ---- the table ------------------------------------------------------------------------------ */
 
 typedef struct {
@@ -491,6 +505,12 @@ static const method_row METHODS[] = {
     {"UpdateAutoTrackAirports", m_stars_autotrack},
     {"ProcessStarsCommand", m_stars_command},
     {"UpdateStarsSharedTrackState", m_stars_shared},
+    {"ProcessEramMessage", m_eram_message},
+    {"ToggleEramDwellLock", m_eram_dwell},
+    {"ClearEramPointout", m_eram_clear_po},
+    {"SetEramSectorConfiguration", m_eram_config},
+    {"ClearOrDeleteEramCrrGroup", m_void},
+    {"SetEramCrrGroupColor", m_void},
 };
 
 void nas_hub_invoke(void *ud, nas_hub *h, const sr_msg *m)

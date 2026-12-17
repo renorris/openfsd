@@ -57,7 +57,7 @@ static void copy_str(char *dst, size_t cap, const char *src)
 }
 
 /* An active controller in view, by its first frequency in Hz (0: none). */
-static uint32_t atc_freq(const v2c_aircraft *a)
+uint32_t nas_atc_freq(const v2c_aircraft *a)
 {
     const nas_ac *x = acx(a);
     if (x == NULL || a->kind == V2_ROLE_PILOT || !x->have_atc || x->facility == 0 || x->nfreq == 0 ||
@@ -68,7 +68,7 @@ static uint32_t atc_freq(const v2c_aircraft *a)
 
 /* The facility position a session works, and its callsign. hint: the
  * callsign when the session is out of view (a track's owner label). */
-static const nas_pos *pos_of(nas *e, uint64_t s, const char *hint, const char **label)
+const nas_pos *nas_pos_of(nas *e, uint64_t s, const char *hint, const char **label)
 {
     const nas_artcc *a = art(e);
     v2c_aircraft *c;
@@ -86,7 +86,7 @@ static const nas_pos *pos_of(nas *e, uint64_t s, const char *hint, const char **
     c = e->c ? v2c_find_session(e->c, s) : NULL;
     if (c != NULL && c->kind != V2_ROLE_PILOT) {
         cs = c->label;
-        f = atc_freq(c);
+        f = nas_atc_freq(c);
     } else if (cs == NULL || cs[0] == '\0') {
         cs = lnk_alias_name(&e->al, s);
     }
@@ -115,17 +115,11 @@ static void tcp_rec(const nas_artcc *a, int i, nas_stars_tcp *t)
 /* The display's own TCP (-1: the position has none). */
 static int own_tcp(nas *e) { return tcp_of_pos(art(e), e->pos); }
 
-/* An owner or handoff peer. */
-typedef struct {
-    nas_track_owner o;
-    char cs[V2_LABEL_MAX + 1];
-} owner_buf;
-
-static void owner_rec(nas *e, uint64_t s, const char *hint, owner_buf *b)
+void nas_owner_of(nas *e, uint64_t s, const char *hint, nas_owner_buf *b)
 {
     const nas_artcc *a = art(e);
     const char *label;
-    const nas_pos *p = pos_of(e, s, hint, &label);
+    const nas_pos *p = nas_pos_of(e, s, hint, &label);
     int ti = tcp_of_pos(a, p);
     memset(&b->o, 0, sizeof b->o);
     copy_str(b->cs, sizeof b->cs, label[0] ? label : (hint && hint[0] ? hint : "UNKNOWN"));
@@ -149,7 +143,7 @@ static void owner_rec(nas *e, uint64_t s, const char *hint, owner_buf *b)
 static void party_tcp(nas *e, uint64_t s, nas_stars_tcp *t, char id[17])
 {
     const nas_artcc *a = art(e);
-    int ti = tcp_of_pos(a, pos_of(e, s, NULL, NULL));
+    int ti = tcp_of_pos(a, nas_pos_of(e, s, NULL, NULL));
     if (ti >= 0) {
         tcp_rec(a, ti, t);
         return;
@@ -179,7 +173,7 @@ static void staff_one(void *ctx, v2c_aircraft *c)
 {
     staff_ctx *s = ctx;
     const nas_artcc *a = art(s->e);
-    uint32_t f = atc_freq(c);
+    uint32_t f = nas_atc_freq(c);
     int ti;
     if (f == 0)
         return;
@@ -234,6 +228,19 @@ static uint64_t consol_session(const consol *k, int ti)
     if (k->open[ti])
         return k->sess[ti];
     return k->owner[ti] >= 0 ? k->sess[k->owner[ti]] : 0;
+}
+
+uint64_t nas_stars_tcp_session(nas *e, int ti)
+{
+    const nas_artcc *a = art(e);
+    consol k;
+    uint64_t s = 0;
+    if (a == NULL || ti < 0 || (size_t)ti >= a->ntcp)
+        return 0;
+    if (consol_build(e, a->tcp[ti].fac, &k) == 0)
+        s = consol_session(&k, ti);
+    consol_free(&k);
+    return s;
 }
 
 /* Does TCP j's default consolidation chain lead to TCP i? */
@@ -397,7 +404,7 @@ static void dup_one(void *ctx, v2c_aircraft *a)
         d->dup = 1;
 }
 
-static int voice_of(const nas_ac *x)
+int nas_voice_of(const nas_ac *x)
 {
     const char *v = x->have_track ? x->trk.voice : "";
     if (v[0] == 'v' || v[0] == 'V')
@@ -442,7 +449,7 @@ static int pick_po(nas *e, const nas_track *t)
 
 typedef struct {
     nas_stars_track t;
-    owner_buf owner, peer;
+    nas_owner_buf owner, peer;
     char po_to[17], po_from[17];
 } trk_buf;
 
@@ -490,7 +497,7 @@ static int fill(nas *e, v2c_aircraft *a, trk_buf *s)
         t->has_trk = 1;
         t->trk = h < 0 ? h + 360.0 : h;
     }
-    t->voice = voice_of(x);
+    t->voice = nas_voice_of(x);
     t->shared = x->stars.sh;
     t->nshared = NAS_STARS_SHARED;
     t->sp1_cleared = x->stars.sp1_cleared;
@@ -505,11 +512,11 @@ static int fill(nas *e, v2c_aircraft *a, trk_buf *s)
         t->sp1_cleared = 0;
     t->sp2 = x->trk.scratchpad2[0] ? x->trk.scratchpad2 : NULL;
     if (x->trk.owner != 0) {
-        owner_rec(e, x->trk.owner, x->trk.owner_label, &s->owner);
+        nas_owner_of(e, x->trk.owner, x->trk.owner_label, &s->owner);
         t->owner = &s->owner.o;
     }
     if (x->trk.handoff_to != 0) {
-        owner_rec(e, x->trk.handoff_to, NULL, &s->peer);
+        nas_owner_of(e, x->trk.handoff_to, NULL, &s->peer);
         t->peer = &s->peer.o;
     }
     {
@@ -902,7 +909,7 @@ static void atc_one(void *ctx, v2c_aircraft *a)
         k->found = a;
 }
 
-static uint64_t atc_named(nas *e, const char *cs)
+uint64_t nas_atc_named(nas *e, const char *cs)
 {
     atc_ctx k;
     k.cs = cs;
@@ -984,7 +991,7 @@ static const char *to_position(cmd_ctx *k, int *matched)
         *matched = ti >= 0;
     }
     if (!*matched && (k->en.kind == NAS_SE_TCP || k->en.kind == NAS_SE_WORD)) {
-        to = atc_named(k->e, k->en.text);
+        to = nas_atc_named(k->e, k->en.text);
         *matched = to != 0;
     }
     if (!*matched)

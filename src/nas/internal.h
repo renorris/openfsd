@@ -7,6 +7,7 @@
  *   endpoints.c  the HTTP documents, sign-in and the hub upgrade
  *   hubcalls.c   the hub methods the client invokes, and the topic table
  *   stars.c      the STARS display: tracks, consolidation, commands
+ *   eram.c       the ERAM display: targets, tracks, data blocks, messages
  *
  * Display modules (STARS, ERAM, tower) plug in at three places: a row in
  * the hub method table (hubcalls.c), a row in the topic table (what a
@@ -24,6 +25,7 @@
 #include "http/http.h"
 #include "link/alias.h"
 #include "nas/dto.h"
+#include "nas/eram.h"
 #include "nas/facility.h"
 #include "nas/hub.h"
 #include "nas/nas.h"
@@ -95,6 +97,32 @@ typedef struct {
     nas_stars_shared sh[NAS_STARS_SHARED];
 } nas_stars_ac;
 
+#define NAS_ERAM_HIST 5             /* history entries kept per target */
+
+/* What the ERAM display keeps per target. */
+typedef struct {
+    uint8_t init;                  /* the fields below that start at -1 are set */
+    uint32_t gen[3];               /* the client has the target, track, block from this generation */
+    char sent[LNK_NAME_MAX + 1];   /* the aircraft id the client knows them by */
+    uint8_t fmt;                   /* the data block format sent, +1 (0: none) */
+    uint8_t dwell, fdb, hsf_off, on_freq;
+    int8_t leader, length;         /* -1: the defaults */
+    int16_t local, proc, cera;     /* hundreds of feet, -1 none (kept by this display) */
+    uint8_t reached;               /* reached the assigned altitude */
+    uint32_t reached_for;          /* the assigned altitude (feet) the latch is for */
+    nas_eram_hsf hsf;              /* the fourth line, from the shared scratchpad */
+    uint64_t recent_peer;          /* took the track by a handoff ... */
+    uint64_t recent_until;         /* ... until (endpoint clock, us) */
+    uint8_t ncleared;              /* point-outs this display cleared (from, to) */
+    uint64_t cleared[V2_MAX_POINTOUTS][2];
+    uint32_t hist_seq;             /* the last history entry's number */
+    uint8_t nhist;                 /* entries the client has, newest first */
+    uint32_t hist[NAS_ERAM_HIST];
+    uint8_t have_last;             /* the previous sweep's sample, for the next entry */
+    double last_lat, last_lon;
+    int last_alt, last_beacon, last_symbol; /* -1: none */
+} nas_eram_ac;
+
 /* Someone in view (v2c_aircraft.user). */
 typedef struct {
     char name[LNK_NAME_MAX + 1];   /* the callsign the client knows */
@@ -110,6 +138,7 @@ typedef struct {
     int have_track;
     nas_track trk;
     nas_stars_ac stars;
+    nas_eram_ac eram;
 } nas_ac;
 
 /* Requests waiting for the network's answer. */
@@ -137,6 +166,14 @@ typedef struct {
     char autotrack[8][8];          /* airports whose departures this position tracks */
     size_t nauto;
 } nas_stars_state;
+
+/* The ERAM display's engine-wide state. */
+typedef struct {
+    uint32_t gen[3];               /* targets, tracks, blocks: bumped by each subscription */
+    uint64_t next_sweep;           /* endpoint clock, us */
+    int have_config;               /* the sector configuration was set (else the defaults) */
+    int vector_minutes, crr_color;
+} nas_eram_state;
 
 struct nas {
     nas_config cfg;
@@ -177,6 +214,7 @@ struct nas {
     long long last_tick_ms;
     nas_stats st;
     nas_stars_state stars;
+    nas_eram_state eram;
 };
 
 /* Display modules see the session and its view through these hooks (any
@@ -238,6 +276,8 @@ int nas_send_private(nas *e, const char *callsign, const char *text);
 int nas_code_request(nas *e, nas_conn *c, uint64_t target, slice inv, const char *method);
 /* A flight plan create or amend. */
 int nas_amend_plan(nas *e, const nas_fp_edit *ed, char *err, size_t cap);
+/* Amend only the altitude of a target's plan (it must have one). */
+int nas_amend_altitude(nas *e, v2c_aircraft *a, const char *alt);
 
 /* A request waiting for an answer: a free slot, or NULL. */
 nas_wait *nas_wait_new(nas *e, int kind);
@@ -257,6 +297,26 @@ v2c_aircraft *nas_find_id(nas *e, const char *id);
 
 /* ---- stars.c ------------------------------------------------------------------------ */
 
+/* Positions and owners (shared with the ERAM display). */
+typedef struct {
+    nas_track_owner o;
+    char cs[V2_LABEL_MAX + 1];
+} nas_owner_buf;
+
+/* The facility position a session works, and its callsign. hint: the
+ * callsign when the session is out of view (a track's owner label). */
+const nas_pos *nas_pos_of(nas *e, uint64_t s, const char *hint, const char **label);
+/* A track's owner or handoff peer as the client knows it: a STARS TCP, an
+ * ERAM sector, or another controller by callsign. */
+void nas_owner_of(nas *e, uint64_t s, const char *hint, nas_owner_buf *b);
+/* An active controller in view, by its first frequency in Hz (0: none). */
+uint32_t nas_atc_freq(const v2c_aircraft *a);
+/* A controller in view by callsign (not ourselves): its session, or 0. */
+uint64_t nas_atc_named(nas *e, const char *cs);
+int nas_voice_of(const nas_ac *x);
+/* Who works TCP ti (staffs it or has it consolidated): 0 nobody. */
+uint64_t nas_stars_tcp_session(nas *e, int ti);
+
 extern const nas_view_hooks nas_stars_view;
 /* Topics: everything after a subscription. */
 void nas_stars_push_tracks(nas *e, nas_conn *c, const nas_topic *t);
@@ -265,6 +325,23 @@ void nas_stars_push_consolidation(nas *e, nas_conn *c, const nas_topic *t);
 void nas_stars_command(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 void nas_stars_shared_state(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 void nas_stars_autotrack(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+
+/* ---- eram.c ------------------------------------------------------------------------- */
+
+extern const nas_view_hooks nas_eram_view;
+/* Topics: everything after a subscription. */
+void nas_eram_push_targets(nas *e, nas_conn *c, const nas_topic *t);
+void nas_eram_push_tracks(nas *e, nas_conn *c, const nas_topic *t);
+void nas_eram_push_blocks(nas *e, nas_conn *c, const nas_topic *t);
+void nas_eram_push_histories(nas *e, nas_conn *c, const nas_topic *t);
+void nas_eram_push_config(nas *e, nas_conn *c, const nas_topic *t);
+/* Hub methods (r at the first argument; every invocation is completed). */
+void nas_eram_message(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+void nas_eram_dwell(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+void nas_eram_clear_pointout(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+void nas_eram_set_config(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+/* Forget what the client was given (the session ended). */
+void nas_eram_reset(nas *e);
 
 /* ---- hubcalls.c ------------------------------------------------------------------- */
 

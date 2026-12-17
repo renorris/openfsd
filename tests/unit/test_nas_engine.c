@@ -21,6 +21,7 @@
 #include "core/msgpack.h"
 #include "nas/demo.h"
 #include "nas/dto.h"
+#include "nas/eram.h"
 #include "nas/facility.h"
 #include "nas/nas.h"
 #include "nas/stars.h"
@@ -38,6 +39,14 @@ static int bhas(const buf *b, const char *needle)
     for (i = 0; i + n <= b->len; i++)
         if (memcmp(b->p + i, needle, n) == 0)
             return 1;
+    return 0;
+}
+
+static int rd_skip_n(mp_reader *r, int n)
+{
+    while (n-- > 0)
+        if (mp_skip(r) != 0)
+            return -1;
     return 0;
 }
 
@@ -1282,6 +1291,338 @@ static void test_stars_records(void)
     buf_free(&b);
 }
 
+/* ---- the ERAM display: records and grammar ------------------------------------------------- */
+
+/* An ERAM message from text tokens, a pick last (NULL: none). */
+static void eram_msg_of(const char *text, const char *pick, nas_eram_msg *m)
+{
+    const char *s = text;
+    memset(m, 0, sizeof *m);
+    while (*s) {
+        size_t n = 0;
+        while (*s == ' ')
+            s++;
+        while (s[n] && s[n] != ' ')
+            n++;
+        if (n > 0 && m->n < NAS_ERAM_MAX_ELEMENTS) {
+            memcpy(m->el[m->n].text, s, n < NAS_ERAM_TOKEN_MAX - 1u ? n : NAS_ERAM_TOKEN_MAX - 1u);
+            m->n++;
+        }
+        s += n;
+    }
+    if (pick) {
+        m->el[m->n].is_pick = 1;
+        snprintf(m->el[m->n].text, sizeof m->el[m->n].text, "%s", pick);
+        m->n++;
+    }
+}
+
+static int eparse(const char *text, const char *pick, nas_eram_cmd *c)
+{
+    nas_eram_msg m;
+    eram_msg_of(text, pick, &m);
+    return nas_eram_parse(&m, c);
+}
+
+static void test_eram_records(void)
+{
+    nas_eram_cmd c;
+    buf b;
+    mp_reader r;
+    uint32_t n;
+    char s[64];
+    int64_t v;
+
+    T_CASE("nas eram: implied messages");
+    T_EQ_INT(eparse("", "EIN123", &c), NAS_EM_PICK);
+    T_EQ_STR(c.flid, "EIN123");
+    T_ASSERT(c.flid_pick);
+    T_EQ_INT(eparse("12A", NULL, &c), NAS_EM_PICK);
+    T_ASSERT(!c.flid_pick);
+    T_EQ_INT(eparse("02 12A", NULL, &c), NAS_EM_HANDOFF);
+    T_EQ_STR(c.sector, "02");
+    T_EQ_STR(c.flid, "12A");
+    T_EQ_INT(eparse("EIDW_APP", "EIN123", &c), NAS_EM_HANDOFF);
+    T_EQ_STR(c.sector, "EIDW_APP");
+    T_EQ_INT(eparse("350 EIN123", NULL, &c), NAS_EM_ASSIGNED);
+    T_EQ_INT(c.alt, 350);
+    T_EQ_INT(eparse("6 EIN123", NULL, &c), NAS_EM_LEADER);
+    T_EQ_INT(c.leader, 6);
+    T_EQ_INT(c.length, -1);
+    T_EQ_INT(eparse("/2 EIN123", NULL, &c), NAS_EM_LEADER);
+    T_EQ_INT(c.leader, -1);
+    T_EQ_INT(c.length, 2);
+    {
+        nas_eram_msg m;
+        eram_msg_of("7/1 EIN123", NULL, &m);
+        m.invert = 1;
+        T_EQ_INT(nas_eram_parse(&m, &c), NAS_EM_LEADER);
+        T_EQ_INT(c.leader, 1); /* the keypad's rows swapped */
+        T_EQ_INT(c.length, 1);
+    }
+    T_EQ_INT(eparse("A B EIN123", NULL, &c), NAS_EM_BAD);
+    T_EQ_STR(c.err, "FORMAT");
+
+    T_CASE("nas eram: altitudes");
+    T_EQ_INT(eparse("QZ 240 12A", NULL, &c), NAS_EM_ASSIGNED);
+    T_EQ_INT(c.alt, 240);
+    T_EQ_INT(c.alt_kind, NAS_EA_PLAIN);
+    T_EQ_INT(eparse("QZ VFR/055 12A", NULL, &c), NAS_EM_ASSIGNED);
+    T_EQ_INT(c.alt_kind, NAS_EA_VFR);
+    T_EQ_INT(c.alt, 55);
+    T_EQ_INT(eparse("QZ 12A", NULL, &c), NAS_EM_BAD);
+    T_EQ_STR(c.err, "NOT ENOUGH PARAMETERS");
+    T_EQ_INT(eparse("QQ 110 12A", NULL, &c), NAS_EM_INTERIM);
+    T_ASSERT(c.has_alt && c.alt == 110 && c.alt_kind == NAS_EA_PLAIN);
+    T_EQ_INT(eparse("QQ L090 12A", NULL, &c), NAS_EM_INTERIM);
+    T_ASSERT(c.has_alt && c.alt == 90 && c.alt_kind == NAS_EA_LOCAL);
+    T_EQ_INT(eparse("QQ P 12A", NULL, &c), NAS_EM_INTERIM);
+    T_ASSERT(!c.has_alt && c.alt_kind == NAS_EA_PROC);
+    T_EQ_INT(eparse("QQ 12A", NULL, &c), NAS_EM_INTERIM);
+    T_ASSERT(!c.has_alt && c.alt_kind == NAS_EA_PLAIN);
+    T_EQ_INT(eparse("QR 123 12A", NULL, &c), NAS_EM_REPORTED);
+    T_ASSERT(c.has_alt && c.alt == 123);
+    T_EQ_INT(eparse("QQ 1100 12A", NULL, &c), NAS_EM_BAD);
+
+    T_CASE("nas eram: the fourth line");
+    T_EQ_INT(eparse("QS H270 12A", NULL, &c), NAS_EM_HSF);
+    T_ASSERT(c.set_heading == 1 && c.set_speed == 0 && c.set_text == 0);
+    T_EQ_STR(c.heading, "H270");
+    T_EQ_INT(eparse("QS 20L/S250+ 12A", NULL, &c), NAS_EM_HSF);
+    T_EQ_STR(c.heading, "20L");
+    T_EQ_STR(c.speed, "S250+");
+    T_EQ_INT(eparse("QS /M.79 12A", NULL, &c), NAS_EM_HSF);
+    T_ASSERT(c.set_heading == 0 && c.set_speed == 1);
+    T_EQ_STR(c.speed, "M79");
+    T_EQ_INT(eparse("QS /280- 12A", NULL, &c), NAS_EM_HSF);
+    T_EQ_STR(c.speed, "S280-");
+    T_EQ_INT(eparse("QS */* 12A", NULL, &c), NAS_EM_HSF);
+    T_ASSERT(c.set_heading == -1 && c.set_speed == -1);
+    T_EQ_INT(eparse("QS \xC2\x87RNV 12A", NULL, &c), NAS_EM_HSF);
+    T_ASSERT(c.set_text == 1);
+    T_EQ_STR(c.text, "RNV");
+    T_EQ_INT(eparse("QS * 12A", NULL, &c), NAS_EM_HSF);
+    T_EQ_INT(c.set_text, -1);
+    T_EQ_INT(eparse("QS", "EIN123", &c), NAS_EM_HSF_TOGGLE);
+    T_EQ_INT(eparse("QS H999 12A", NULL, &c), NAS_EM_BAD);
+    T_EQ_INT(eparse("QS \xC2\x87TOOLONGTEXT 12A", NULL, &c), NAS_EM_BAD);
+    {
+        nas_eram_hsf h;
+        char out[12];
+        memset(&h, 0, sizeof h);
+        nas_eram_hsf_apply(&h, "", "H270");
+        nas_eram_hsf_apply(&h, "H270", "S250");
+        nas_eram_hsf_apply(&h, "S250", "0.79");
+        nas_eram_hsf_apply(&h, "0.79", "RNV");
+        T_EQ_STR(h.heading, "H270");
+        T_EQ_STR(h.speed, "M79");
+        T_EQ_STR(h.text, "RNV");
+        nas_eram_hsf_apply(&h, "RNV", "");
+        T_EQ_STR(h.text, "");
+        nas_eram_hsf_apply(&h, "", "S240");
+        nas_eram_hsf_apply(&h, "S240", "");
+        T_EQ_STR(h.speed, "");
+        T_EQ_STR(h.heading, "H270");
+        T_EQ_INT(nas_eram_hsf_class("250", out, sizeof out), NAS_HSF_TEXT);
+        T_EQ_INT(nas_eram_hsf_class("PH", out, sizeof out), NAS_HSF_HEADING);
+        nas_eram_speed_wire("M79+", out, sizeof out);
+        T_EQ_STR(out, "0.79+");
+        nas_eram_speed_wire("S250", out, sizeof out);
+        T_EQ_STR(out, "S250");
+    }
+
+    T_CASE("nas eram: tracks, point-outs, codes, readouts");
+    T_EQ_INT(eparse("QT 12A", NULL, &c), NAS_EM_TRACK_START);
+    {
+        nas_eram_msg m;
+        eram_msg_of("QT D", "EIN123", &m);
+        snprintf(m.el[m.n].text, sizeof m.el[m.n].text, "EIN123");
+        m.n++;
+        T_EQ_INT(nas_eram_parse(&m, &c), NAS_EM_TRACK_START);
+        T_EQ_STR(c.flid, "EIN123");
+    }
+    T_EQ_INT(eparse("QX 12A", NULL, &c), NAS_EM_TRACK_DROP);
+    T_EQ_INT(eparse("QF", "EIN123", &c), NAS_EM_READOUT);
+    T_EQ_INT(eparse("QP 02 12A", NULL, &c), NAS_EM_POINTOUT);
+    T_EQ_STR(c.sector, "02");
+    T_EQ_INT(eparse("QP A abc", "EIN123", &c), NAS_EM_PO_ACK);
+    T_EQ_STR(c.po_id, "abc");
+    T_EQ_INT(eparse("QP A 12A", NULL, &c), NAS_EM_PO_ACK);
+    T_EQ_STR(c.po_id, "");
+    T_EQ_INT(eparse("QB 4601 12A", NULL, &c), NAS_EM_BEACON);
+    T_ASSERT(c.has_beacon && c.beacon == 4601);
+    T_EQ_INT(eparse("QB 12A", NULL, &c), NAS_EM_BEACON);
+    T_ASSERT(!c.has_beacon);
+    T_EQ_INT(eparse("QB 4681 12A", NULL, &c), NAS_EM_BAD);
+    T_EQ_STR(c.err, "BCN CODE FORMAT");
+    T_EQ_INT(eparse("QN // 12A", NULL, &c), NAS_EM_ON_FREQ);
+    T_EQ_INT(eparse("QU 12A", NULL, &c), NAS_EM_UNSUPPORTED);
+    T_EQ_INT(eparse("AM 12A 8 350", NULL, &c), NAS_EM_UNSUPPORTED);
+    T_EQ_INT(eparse("QX", NULL, &c), NAS_EM_BAD);
+    T_EQ_STR(c.err, "NOT ENOUGH PARAMETERS");
+    {
+        nas_eram_msg m;
+        memset(&m, 0, sizeof m);
+        T_EQ_INT(nas_eram_parse(&m, &c), NAS_EM_BAD);
+        m.too_long = 1;
+        T_EQ_INT(nas_eram_parse(&m, &c), NAS_EM_BAD);
+        T_EQ_STR(c.err, "MESSAGE TOO LONG");
+    }
+
+    T_CASE("nas eram: a message as the client sends it");
+    buf_init(&b, 1024);
+    mp_array(&b, 3);
+    mp_str(&b, "RSide");
+    mp_array(&b, 3);
+    mp_array(&b, 7);
+    mp_str(&b, "QZ");
+    mp_nil(&b), mp_nil(&b), mp_nil(&b), mp_nil(&b), mp_nil(&b), mp_nil(&b);
+    mp_array(&b, 7);
+    mp_str(&b, "350");
+    mp_nil(&b), mp_nil(&b), mp_nil(&b), mp_nil(&b), mp_nil(&b), mp_nil(&b);
+    mp_array(&b, 7);
+    mp_nil(&b);
+    mp_str(&b, "EIN123");
+    mp_nil(&b), mp_nil(&b), mp_nil(&b), mp_nil(&b);
+    mp_array(&b, 2);
+    mp_f64(&b, 53.5);
+    mp_f64(&b, -6.5);
+    mp_bool(&b, 1);
+    {
+        nas_eram_msg m;
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_eram_msg(&r, &m), 0);
+        T_EQ_INT(m.n, 3);
+        T_ASSERT(m.invert && !m.dside);
+        T_ASSERT(m.el[2].is_pick && m.el[2].has_loc);
+        T_EQ_STR(m.el[2].text, "EIN123");
+        T_EQ_INT(nas_eram_parse(&m, &c), NAS_EM_ASSIGNED);
+        T_ASSERT(c.flid_pick);
+    }
+
+    T_CASE("nas eram: records by member names on the hub, by numbers over UDP");
+    buf_reset(&b);
+    {
+        nas_eram_target t;
+        memset(&t, 0, sizeof t);
+        t.aircraft_id = "EIN123";
+        t.has_beacon = 1;
+        t.beacon = 4601;
+        t.symbol = NAS_ESYM_CORR_BEACON;
+        nas_put_eram_target(&b, &t, NAS_ENC_HUB);
+        mp_reader_init(&r, b.p, b.len);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 11);
+        T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+        T_EQ_STR(s, "EIN123");
+        T_EQ_INT(mp_skip(&r), 0);
+        T_EQ_INT(mp_read_i64(&r, &v), 0);
+        T_EQ_INT(v, 4601);
+        T_EQ_INT(rd_skip_n(&r, 5), 0);
+        T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+        T_EQ_STR(s, "CorrelatedBeacon");
+        buf_reset(&b);
+        nas_put_eram_target(&b, &t, NAS_ENC_UDP);
+        mp_reader_init(&r, b.p, b.len);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && rd_skip_n(&r, 8) == 0 && mp_read_i64(&r, &v) == 0 && v == 4);
+    }
+    buf_reset(&b);
+    {
+        nas_eram_track t;
+        nas_track_owner o;
+        nas_eram_pointout po;
+        const char *freq[1] = {"01"};
+        memset(&t, 0, sizeof t);
+        memset(&o, 0, sizeof o);
+        memset(&po, 0, sizeof po);
+        o.callsign = "EISN_CTR";
+        o.facility = "EISN";
+        o.sector = "01";
+        o.type = NAS_OWNER_ERAM;
+        po.id = "p1";
+        po.from.facility = "EISN";
+        po.from.sector = "01";
+        po.to.facility = "DUB";
+        po.to.has_subset = 1;
+        po.to.subset = 1;
+        po.to.sector = "A";
+        t.aircraft_id = "EIN123";
+        t.correlated = 1;
+        t.owner = &o;
+        t.po = &po;
+        t.npo = 1;
+        t.has_interim = 1;
+        t.interim = 240;
+        t.heading = "H270";
+        t.on_freq = freq;
+        t.non_freq = 1;
+        nas_put_eram_track(&b, &t, NAS_ENC_HUB);
+        mp_reader_init(&r, b.p, b.len);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 22);
+        T_EQ_INT(rd_skip_n(&r, 2), 0);
+        T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+        T_EQ_STR(s, "Normal");
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 5 && rd_skip_n(&r, 4) == 0);
+        T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+        T_EQ_STR(s, "Eram");
+        T_EQ_INT(rd_skip_n(&r, 7), 0);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 1 && mp_read_array(&r, &n) == 0 && n == 7);
+        T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+        T_EQ_STR(s, "p1");
+        T_EQ_INT(rd_skip_n(&r, 1), 0);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 3);
+        T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+        T_EQ_STR(s, "DUB");
+        T_ASSERT(mp_read_i64(&r, &v) == 0 && v == 1);
+        T_EQ_INT(rd_skip_n(&r, 1 + 4 + 2 + 2), 0);
+        T_ASSERT(mp_read_i64(&r, &v) == 0 && v == 240);
+        T_EQ_INT(rd_skip_n(&r, 2), 0);
+        T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+        T_EQ_STR(s, "H270");
+        T_EQ_INT(rd_skip_n(&r, 1), 0);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 1);
+        T_ASSERT(mp_at_end(&r) == 0 || mp_skip(&r) == 0);
+    }
+    buf_reset(&b);
+    {
+        nas_eram_block d;
+        memset(&d, 0, sizeof d);
+        d.id = d.aircraft_id = "EIN123";
+        d.format = NAS_EDB_FDB;
+        d.leader = 0;
+        d.length = -1;
+        nas_put_eram_block(&b, &d, NAS_ENC_HUB);
+        mp_reader_init(&r, b.p, b.len);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 10 && rd_skip_n(&r, 2) == 0);
+        T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+        T_EQ_STR(s, "Fdb");
+        T_EQ_INT(rd_skip_n(&r, 1), 0);
+        T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+        T_EQ_STR(s, "Default");
+        T_ASSERT(mp_read_i64(&r, &v) == 0 && v == 5);
+    }
+    buf_reset(&b);
+    {
+        const char *fb[2] = {"ACCEPT", "TRACK DROP EIN123"};
+        nas_put_eram_result(&b, 1, fb, 2, NULL);
+        mp_reader_init(&r, b.p, b.len);
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 3);
+        {
+            int ok;
+            T_ASSERT(mp_read_bool(&r, &ok) == 0 && ok == 1);
+        }
+        T_ASSERT(mp_read_array(&r, &n) == 0 && n == 2);
+    }
+    buf_reset(&b);
+    nas_put_eram_sector_config(&b, 2, NAS_CRR_WHITE, NAS_ENC_HUB);
+    {
+        int vv, crr;
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_eram_sector_config(&r, &vv, &crr), 0);
+        T_ASSERT(vv == 2 && crr == NAS_CRR_WHITE);
+    }
+    buf_free(&b);
+}
+
 /* ---- the STARS display end to end ------------------------------------------------------------ */
 
 /* What a test reads back from one track in a ReceiveStarsTracks call. */
@@ -1821,11 +2162,550 @@ static void test_stars(void)
     nh_free(&h);
 }
 
+/* ---- the ERAM display end to end ----------------------------------------------------------------- */
+
+typedef struct {
+    char aid[16];
+    int correlated;
+    char owner[20], owner_type[12], owner_sector[8];
+    char peer[20], peer_sector[8];
+    char recent[20];
+    int npo, po_ack;
+    char po_id[48], po_to[8];
+    int cera, local, interim;
+    char text[16], hdg[8], spd[8];
+    int nfreq;
+} etview;
+
+static int rd_spec(mp_reader *r, char *sector)
+{
+    uint32_t n;
+    if (mp_read_array(r, &n) != 0 || n != 3 || rd_skip(r, 2) != 0 || rd_str(r, sector, 8) != 0)
+        return -1;
+    return 0;
+}
+
+static int rd_etrack(mp_reader *r, etview *v)
+{
+    uint32_t n, m, i;
+    char t[20], sec[8];
+    memset(v, 0, sizeof *v);
+    if (mp_read_array(r, &n) != 0 || n != 22 || rd_str(r, v->aid, sizeof v->aid) != 0 ||
+        mp_read_bool(r, &v->correlated) != 0 || mp_skip(r) != 0 ||
+        rd_owner(r, v->owner, v->owner_type, v->owner_sector) != 0 || rd_skip(r, 6) != 0 ||
+        rd_owner(r, v->peer, t, v->peer_sector) != 0 || mp_read_array(r, &m) != 0)
+        return -1;
+    v->npo = (int)m;
+    for (i = 0; i < m; i++) {
+        uint32_t f;
+        if (mp_read_array(r, &f) != 0 || f != 7 || rd_str(r, v->po_id, sizeof v->po_id) != 0 ||
+            rd_spec(r, sec) != 0 || rd_spec(r, v->po_to) != 0 || mp_read_bool(r, &v->po_ack) != 0 ||
+            rd_skip(r, 3) != 0)
+            return -1;
+    }
+    if (rd_owner(r, v->recent, t, sec) != 0 || mp_skip(r) != 0 || rd_int(r, &v->cera) != 0 ||
+        rd_int(r, &v->local) != 0 || rd_int(r, &v->interim) != 0 || mp_skip(r) != 0 ||
+        rd_str(r, v->text, sizeof v->text) != 0 || rd_str(r, v->hdg, sizeof v->hdg) != 0 ||
+        rd_str(r, v->spd, sizeof v->spd) != 0 || mp_read_array(r, &m) != 0 || rd_skip(r, (int)m) != 0)
+        return -1;
+    v->nfreq = (int)m;
+    return 0;
+}
+
+typedef struct {
+    char aid[16], format[16], leader[12];
+    int length, suppress, dwell;
+} ebview;
+
+static int rd_eblock(mp_reader *r, ebview *v)
+{
+    uint32_t n;
+    memset(v, 0, sizeof *v);
+    if (mp_read_array(r, &n) != 0 || n != 10 || mp_skip(r) != 0 || rd_str(r, v->aid, sizeof v->aid) != 0 ||
+        rd_str(r, v->format, sizeof v->format) != 0 || mp_skip(r) != 0 ||
+        rd_str(r, v->leader, sizeof v->leader) != 0 || rd_int(r, &v->length) != 0 || mp_skip(r) != 0 ||
+        mp_read_bool(r, &v->suppress) != 0 || mp_read_bool(r, &v->dwell) != 0 || mp_skip(r) != 0)
+        return -1;
+    return 0;
+}
+
+typedef int (*et_ok)(const etview *v, const void *arg);
+typedef int (*eb_ok)(const ebview *v, const void *arg);
+
+/* Wait for a pushed track or block of aid that passes ok. */
+static int wait_etrack(nc *c, const char *aid, et_ok ok, const void *arg, etview *out)
+{
+    long long end = loop_now_ms() + 4000;
+    while (loop_now_ms() < end) {
+        nc_call *k = nc_wait(c, "ReceiveEramTracks", 200);
+        mp_reader r;
+        uint32_t n, m, i;
+        if (k == NULL)
+            continue;
+        mp_reader_init(&r, k->args.p, k->args.len);
+        if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0)
+            return 0;
+        for (i = 0; i < m; i++) {
+            if (rd_etrack(&r, out) != 0)
+                return 0;
+            if (strcmp(out->aid, aid) == 0 && ok(out, arg))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static int wait_eblock(nc *c, const char *aid, eb_ok ok, const void *arg, ebview *out)
+{
+    long long end = loop_now_ms() + 4000;
+    while (loop_now_ms() < end) {
+        nc_call *k = nc_wait(c, "ReceiveEramDataBlocks", 200);
+        mp_reader r;
+        uint32_t n, m, i;
+        if (k == NULL)
+            continue;
+        mp_reader_init(&r, k->args.p, k->args.len);
+        if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0)
+            return 0;
+        for (i = 0; i < m; i++) {
+            if (rd_eblock(&r, out) != 0)
+                return 0;
+            if (strcmp(out->aid, aid) == 0 && ok(out, arg))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static int et_owner(const etview *v, const void *a) { return strcmp(v->owner, a) == 0; }
+static int et_peer(const etview *v, const void *a) { return strcmp(v->peer, a) == 0; }
+static int et_interim(const etview *v, const void *a) { return v->interim == *(const int *)a; }
+static int et_hdg(const etview *v, const void *a) { return strcmp(v->hdg, a) == 0; }
+static int et_spd(const etview *v, const void *a) { return strcmp(v->spd, a) == 0; }
+static int et_text(const etview *v, const void *a) { return strcmp(v->text, a) == 0; }
+static int et_npo(const etview *v, const void *a) { return v->npo == *(const int *)a; }
+static int et_ack(const etview *v, const void *a) { (void)a; return v->npo == 1 && v->po_ack; }
+static int et_local(const etview *v, const void *a) { return v->local == *(const int *)a; }
+static int eb_format(const ebview *v, const void *a) { return strcmp(v->format, a) == 0; }
+static int eb_leader(const ebview *v, const void *a) { return strcmp(v->leader, a) == 0; }
+static int eb_dwell(const ebview *v, const void *a) { (void)a; return v->dwell; }
+
+/* An ERAM message: text tokens, then a pick (NULL: none). 1 accepted, 0
+ * refused, -1 no answer; the first feedback line and the response. */
+static int eram_cmd(nc *c, const char *text, const char *pick, char *fb, size_t cap, char *resp, size_t rcap)
+{
+    nas_eram_msg m;
+    buf a;
+    size_t i;
+    int rc, ok = 0;
+    eram_msg_of(text, pick, &m);
+    nc_clear(c);
+    buf_init(&a, 1024);
+    mp_array(&a, 3);
+    mp_str(&a, "RSide");
+    mp_array(&a, (uint32_t)m.n);
+    for (i = 0; i < m.n; i++) {
+        mp_array(&a, 7);
+        if (m.el[i].is_pick) {
+            mp_nil(&a);
+            mp_str(&a, m.el[i].text);
+        } else {
+            mp_str(&a, m.el[i].text);
+            mp_nil(&a);
+        }
+        mp_nil(&a), mp_nil(&a), mp_nil(&a), mp_nil(&a), mp_nil(&a);
+    }
+    mp_bool(&a, 0);
+    rc = nc_invoke(c, "ProcessEramMessage", &a, 1, 3000);
+    buf_free(&a);
+    fb[0] = '\0';
+    if (resp)
+        resp[0] = '\0';
+    if (rc != 3)
+        return -1;
+    {
+        mp_reader r;
+        uint32_t n, nf;
+        mp_reader_init(&r, c->done_value.p, c->done_value.len);
+        if (mp_read_array(&r, &n) != 0 || n != 3 || mp_read_bool(&r, &ok) != 0 || mp_read_array(&r, &nf) != 0 ||
+            nf < 1 || rd_str(&r, fb, cap) != 0 || rd_skip(&r, (int)nf - 1) != 0)
+            return -1;
+        if (resp && rd_str(&r, resp, rcap) != 0)
+            return -1;
+    }
+    return ok;
+}
+
+static void topic_sector(buf *b, const char *category, const char *facility, const char *sector)
+{
+    mp_array(b, 4);
+    mp_str(b, category);
+    mp_str(b, facility);
+    mp_nil(b);
+    mp_str(b, sector);
+}
+
+/* The computer id of aid in a ReceiveFlightPlans call: 0 found. */
+static int plan_cid(const nc_call *k, const char *aid, char *cid)
+{
+    mp_reader r;
+    uint32_t n, m, f, i;
+    mp_reader_init(&r, k->args.p, k->args.len);
+    if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0)
+        return -1;
+    for (i = 0; i < m; i++) {
+        char id[16];
+        if (mp_read_array(&r, &f) != 0 || f != 33 || rd_str(&r, id, sizeof id) != 0 || rd_str(&r, cid, 8) != 0 ||
+            rd_skip(&r, 31) != 0)
+            return -1;
+        if (strcmp(id, aid) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+static void test_eram(void)
+{
+    nh h;
+    nc c;
+    buf resp, a;
+    char token[64], fb[64], text[1100], cid[8] = "", po[48];
+    int pilot, nctr, want, plans0;
+    uint64_t me_s, nctr_s, pilot_s;
+    etview v;
+    ebview d;
+    memset(&c, 0, sizeof c);
+    nh_init(&h);
+    c.pump = nh_pump;
+    c.pump_ud = &h;
+    c.port = nas_http_port(h.e);
+    buf_init(&resp, 4u << 20);
+    buf_init(&a, 1u << 16);
+
+    T_CASE("nas eram: a centre sector with the next sector beside it");
+    T_EQ_INT(nc_http(&c, "POST", "/api/fsd-jwt", "", "{\"cid\":\"1001\",\"password\":\"pw\"}", &resp), 0);
+    {
+        json_tok t[16];
+        const char *body = body_of(&resp);
+        int k = json_parse(slice_cstr(body), t, 16), ti = k > 0 ? json_get(t, 0, "token") : -1;
+        T_ASSERT(ti >= 0 && json_string(&t[ti], token, sizeof token) == 0);
+    }
+    pilot = raw_add(&h, V2_ROLE_PILOT, 1003, "EIN123", "Pilot One");
+    nctr = raw_add(&h, V2_ROLE_ATC, 1004, "EISN_N_CTR", "North Person");
+    T_ASSERT(nh_until(&h, &h.ev[pilot].online, 1));
+    T_ASSERT(nh_until(&h, &h.ev[nctr].online, 1));
+    pilot_fly(&h, pilot, 53.4300, -6.2500, 1, 02000);
+    atc_state(&h, nctr, 6, 124700, 53.4213, -6.2701);
+    file_plan(&h, pilot);
+    nh_spin(&h, SEC);
+    pilot_s = v2c_session(h.raw[pilot]);
+    nctr_s = v2c_session(h.raw[nctr]);
+
+    T_EQ_INT(nc_connect(&c, "/hubs/client", token), 0);
+    T_EQ_INT(nc_invoke(&c, "GetServerConfiguration", NULL, 0, 2000), 3);
+    buf_reset(&a);
+    mp_array(&a, 12);
+    mp_str(&a, "EISN");
+    mp_str(&a, "EISN");
+    mp_str(&a, "eisn-ctr");
+    mp_str(&a, "Controller");
+    mp_str(&a, "Controller1");
+    mp_str(&a, "CRC");
+    mp_str(&a, "1.0");
+    mp_str(&a, "Test Controller");
+    mp_str(&a, "");
+    mp_str(&a, "Unknown");
+    mp_str(&a, "RSide");
+    mp_bool(&a, 0);
+    T_EQ_INT(nc_invoke(&c, "StartSession", &a, 1, 5000), 3);
+    T_EQ_STR(nas_callsign(h.e), "EISN_CTR");
+    me_s = v2c_session(nas_v2c(h.e));
+    T_EQ_INT(nc_invoke(&c, "ActivateSession", NULL, 0, 2000), 2);
+    buf_reset(&a);
+    mp_array(&a, 1);
+    mp_int(&a, 127500000);
+    mp_array(&a, 1);
+    mp_int(&a, 127500000);
+    T_EQ_INT(nc_invoke(&c, "SetFrequencies", &a, 2, 2000), 2);
+    nh_spin(&h, 2 * SEC);
+
+    T_CASE("nas eram: subscriptions push targets, blocks and the sector configuration");
+    buf_reset(&a);
+    topic(&a, "FlightPlans", "EISN");
+    T_EQ_INT(nc_invoke(&c, "Subscribe", &a, 1, 2000), 2);
+    {
+        nc_call *k = nc_wait(&c, "ReceiveFlightPlans", 2000);
+        T_ASSERT(k != NULL && plan_cid(k, "EIN123", cid) == 0);
+        T_EQ_INT(strlen(cid), 3);
+    }
+    buf_reset(&a);
+    topic(&a, "EramTargets", "EISN");
+    T_EQ_INT(nc_invoke(&c, "Subscribe", &a, 1, 2000), 2);
+    {
+        long long end = loop_now_ms() + 4000;
+        int got = 0;
+        while (!got && loop_now_ms() < end) {
+            nc_call *k = nc_wait(&c, "ReceiveEramTargets", 200);
+            got = k != NULL && bhas(&k->args, "EIN123") && bhas(&k->args, "CorrelatedBeacon");
+        }
+        T_ASSERT(got);
+    }
+    buf_reset(&a);
+    topic(&a, "EramTracks", "EISN");
+    T_EQ_INT(nc_invoke(&c, "Subscribe", &a, 1, 2000), 2);
+    buf_reset(&a);
+    topic_sector(&a, "EramDataBlocks", "EISN", "01");
+    T_EQ_INT(nc_invoke(&c, "Subscribe", &a, 1, 2000), 2);
+    T_ASSERT(wait_eblock(&c, "EIN123", eb_format, "UnpairedLdb", &d));
+    buf_reset(&a);
+    topic_sector(&a, "EramSectorConfiguration", "EISN", "01");
+    T_EQ_INT(nc_invoke(&c, "Subscribe", &a, 1, 2000), 2);
+    {
+        nc_call *k = nc_wait(&c, "ReceiveEramSectorConfiguration", 2000);
+        T_ASSERT(k != NULL && bhas(&k->args, "White"));
+    }
+    buf_reset(&a);
+    mp_array(&a, 2);
+    mp_int(&a, 2);
+    mp_str(&a, "Yellow");
+    T_EQ_INT(nc_invoke(&c, "SetEramSectorConfiguration", &a, 1, 2000), 2);
+    {
+        nc_call *k = nc_wait(&c, "ReceiveEramSectorConfiguration", 2000);
+        T_ASSERT(k != NULL && bhas(&k->args, "Yellow"));
+    }
+
+    T_CASE("nas eram: track start by computer id: an FSD-visible INIT_TRACK");
+    T_EQ_INT(eram_cmd(&c, "QT", cid, fb, sizeof fb, NULL, 0), 0); /* a pick names an aircraft, not a CID */
+    T_EQ_STR(fb, "FLID NOT FOUND");
+    {
+        char m[32];
+        snprintf(m, sizeof m, "QT %s", cid);
+        T_EQ_INT(eram_cmd(&c, m, NULL, fb, sizeof fb, NULL, 0), 1);
+        T_EQ_STR(fb, "ACCEPT");
+    }
+    T_ASSERT(nh_until(&h, &h.ev[nctr].atc_ops[V2_ATC_INIT_TRACK], 1));
+    T_ASSERT(wait_etrack(&c, "EIN123", et_owner, "EISN_CTR", &v));
+    T_EQ_STR(v.owner_type, "Eram");
+    T_EQ_STR(v.owner_sector, "01");
+    T_ASSERT(v.correlated);
+    T_ASSERT(wait_eblock(&c, "EIN123", eb_format, "Fdb", &d));
+
+    T_CASE("nas eram: assigned and interim altitudes");
+    plans0 = h.ev[nctr].plans;
+    T_EQ_INT(eram_cmd(&c, "QZ 350 EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(nh_until(&h, &h.ev[nctr].atc_ops[V2_ATC_FINAL_ALT], 1));
+    T_EQ_STR(h.ev[nctr].atc_arg, "35000");
+    T_ASSERT(nh_until(&h, &h.ev[nctr].plans, plans0 + 1)); /* the amended plan */
+    T_EQ_INT(eram_cmd(&c, "QQ 240 EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(nh_until(&h, &h.ev[nctr].atc_ops[V2_ATC_TEMP_ALT], 1));
+    T_EQ_STR(h.ev[nctr].atc_arg, "24000");
+    want = 240;
+    T_ASSERT(wait_etrack(&c, "EIN123", et_interim, &want, &v));
+    T_EQ_INT(eram_cmd(&c, "QQ L090 EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    want = 90;
+    T_ASSERT(wait_etrack(&c, "EIN123", et_local, &want, &v));
+
+    T_CASE("nas eram: heading, speed and free text through the shared scratchpad");
+    T_EQ_INT(eram_cmd(&c, "QS H270 EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(nh_until(&h, &h.ev[nctr].atc_ops[V2_ATC_SCRATCHPAD], 1));
+    T_EQ_STR(h.ev[nctr].atc_arg, "H270");
+    T_ASSERT(wait_etrack(&c, "EIN123", et_hdg, "H270", &v));
+    T_EQ_INT(eram_cmd(&c, "QS /M79 EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(nh_until(&h, &h.ev[nctr].atc_ops[V2_ATC_SCRATCHPAD], 2));
+    T_EQ_STR(h.ev[nctr].atc_arg, "0.79");
+    T_ASSERT(wait_etrack(&c, "EIN123", et_spd, "M79", &v));
+    T_EQ_STR(v.hdg, "H270");
+    T_EQ_INT(eram_cmd(&c, "QS \xC2\x87RNV EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(wait_etrack(&c, "EIN123", et_text, "RNV", &v));
+    T_EQ_STR(v.spd, "M79");
+    T_EQ_INT(eram_cmd(&c, "QS */ EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(wait_etrack(&c, "EIN123", et_hdg, "", &v));
+    T_EQ_STR(v.text, "RNV");
+    {
+        /* a plaintext-style heading from the other controller */
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_ATC_DATA);
+        m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+        m.u.atc_data.op = V2_ATC_SCRATCHPAD;
+        m.u.atc_data.target = pilot_s;
+        m.u.atc_data.argc = 1;
+        m.u.atc_data.argv[0] = slice_cstr("H090");
+        T_EQ_INT(v2c_send(h.raw[nctr], &m), 0);
+    }
+    T_ASSERT(wait_etrack(&c, "EIN123", et_hdg, "H090", &v));
+
+    T_CASE("nas eram: a handoff to the next sector, accepted there");
+    T_EQ_INT(eram_cmd(&c, "09 EIN123", NULL, fb, sizeof fb, NULL, 0), 0);
+    T_EQ_STR(fb, "ILLEGAL SECTOR");
+    T_EQ_INT(eram_cmd(&c, "02 EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(nh_until(&h, &h.ev[nctr].handoffs[V2_HANDOFF_REQUEST], 1));
+    T_EQ_INT((long long)h.ev[nctr].handoff_from, (long long)me_s);
+    T_ASSERT(wait_etrack(&c, "EIN123", et_peer, "EISN_N_CTR", &v));
+    T_EQ_STR(v.peer_sector, "02");
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_HANDOFF);
+        m.u.handoff.op = V2_HANDOFF_ACCEPT;
+        m.u.handoff.to = me_s;
+        m.u.handoff.target = pilot_s;
+        T_EQ_INT(v2c_send(h.raw[nctr], &m), 0);
+    }
+    T_ASSERT(wait_etrack(&c, "EIN123", et_owner, "EISN_N_CTR", &v));
+    T_EQ_STR(v.owner_sector, "02");
+    T_EQ_STR(v.peer, "");
+    T_EQ_STR(v.recent, "EISN_N_CTR");
+    T_ASSERT(wait_eblock(&c, "EIN123", eb_format, "PairedLdb", &d));
+    T_EQ_INT(eram_cmd(&c, "QX EIN123", NULL, fb, sizeof fb, NULL, 0), 0);
+    T_EQ_STR(fb, "TRACK NOT OWNED");
+    /* a click brings the full block up by hand */
+    T_EQ_INT(eram_cmd(&c, "", "EIN123", fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(wait_eblock(&c, "EIN123", eb_format, "Fdb", &d));
+    T_EQ_INT(eram_cmd(&c, "", "EIN123", fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(wait_eblock(&c, "EIN123", eb_format, "PairedLdb", &d));
+
+    T_CASE("nas eram: a point-out to us, acknowledged and cleared");
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_POINTOUT);
+        m.u.pointout.to = me_s;
+        m.u.pointout.target = pilot_s;
+        T_EQ_INT(v2c_send(h.raw[nctr], &m), 0);
+    }
+    want = 1;
+    T_ASSERT(wait_etrack(&c, "EIN123", et_npo, &want, &v));
+    T_ASSERT(!v.po_ack);
+    T_EQ_STR(v.po_to, "01");
+    snprintf(po, sizeof po, "%s", v.po_id);
+    T_ASSERT(wait_eblock(&c, "EIN123", eb_format, "Fdb", &d));
+    {
+        char m[96];
+        snprintf(m, sizeof m, "QP A %s", po);
+        T_EQ_INT(eram_cmd(&c, m, "EIN123", fb, sizeof fb, NULL, 0), 1);
+    }
+    T_ASSERT(nh_until(&h, &h.ev[nctr].atc_ops[V2_ATC_POINTOUT_ACCEPT], 1));
+    T_EQ_INT((long long)h.ev[nctr].atc_to, (long long)nctr_s);
+    T_ASSERT(wait_etrack(&c, "EIN123", et_ack, NULL, &v));
+    buf_reset(&a);
+    mp_str(&a, "EIN123");
+    mp_str(&a, po);
+    T_EQ_INT(nc_invoke(&c, "ClearEramPointout", &a, 2, 2000), 2);
+    want = 0;
+    T_ASSERT(wait_etrack(&c, "EIN123", et_npo, &want, &v));
+
+    T_CASE("nas eram: our point-out to the next sector");
+    T_EQ_INT(eram_cmd(&c, "QP 02 EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(nh_until(&h, &h.ev[nctr].pointouts, 1));
+    T_EQ_INT(eram_cmd(&c, "QP 01 EIN123", NULL, fb, sizeof fb, NULL, 0), 0);
+    T_EQ_STR(fb, "OWN SECTOR");
+
+    T_CASE("nas eram: a handoff back to us, accepted by a pick");
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_HANDOFF);
+        m.u.handoff.op = V2_HANDOFF_REQUEST;
+        m.u.handoff.to = me_s;
+        m.u.handoff.target = pilot_s;
+        T_EQ_INT(v2c_send(h.raw[nctr], &m), 0);
+    }
+    T_ASSERT(wait_etrack(&c, "EIN123", et_peer, "EISN_CTR", &v));
+    T_EQ_INT(eram_cmd(&c, "", "EIN123", fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(nh_until(&h, &h.ev[nctr].handoffs[V2_HANDOFF_ACCEPT], 1));
+    T_ASSERT(wait_etrack(&c, "EIN123", et_owner, "EISN_CTR", &v));
+
+    T_CASE("nas eram: leader lines and dwell stay with this display");
+    T_EQ_INT(eram_cmd(&c, "6 EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(wait_eblock(&c, "EIN123", eb_leader, "E", &d));
+    buf_reset(&a);
+    mp_str(&a, "EIN123");
+    T_EQ_INT(nc_invoke(&c, "ToggleEramDwellLock", &a, 1, 2000), 2);
+    T_ASSERT(wait_eblock(&c, "EIN123", eb_dwell, NULL, &d));
+
+    T_CASE("nas eram: codes, readouts and what is not there");
+    T_EQ_INT(eram_cmd(&c, "QB 4601 EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(nh_until(&h, &h.ev[nctr].atc_ops[V2_ATC_BEACON], 1));
+    T_EQ_STR(h.ev[nctr].atc_arg, "4601");
+    nh_spin(&h, SEC);
+    T_EQ_INT(eram_cmd(&c, "QF 4601", NULL, fb, sizeof fb, text, sizeof text), 1);
+    T_ASSERT(strstr(text, "EIN123") != NULL && strstr(text, cid) != NULL && strstr(text, "A320") != NULL);
+    T_ASSERT(strstr(text, "SUROX UL975 LAPEN DCT") != NULL && strstr(text, " 350") != NULL);
+    T_EQ_INT(eram_cmd(&c, "QU EIN123", NULL, fb, sizeof fb, NULL, 0), 0);
+    T_EQ_STR(fb, "FUNCTION NOT AVAILABLE");
+    T_EQ_INT(eram_cmd(&c, "QZ 350 ZZZ999", NULL, fb, sizeof fb, NULL, 0), 0);
+    T_EQ_STR(fb, "FLID NOT FOUND");
+    T_EQ_INT(eram_cmd(&c, "QX", NULL, fb, sizeof fb, NULL, 0), 0);
+    T_EQ_STR(fb, "NOT ENOUGH PARAMETERS");
+
+    T_CASE("nas eram: positions and history over the UDP side channel");
+    buf_reset(&a);
+    topic(&a, "EramTargetHistories", "EISN");
+    T_EQ_INT(nc_invoke(&c, "Subscribe", &a, 1, 2000), 2);
+    {
+        udp_sock u;
+        udp_msg m;
+        uint8_t out[128], in[1500];
+        buf reg;
+        int tgt = 0, hist = 0;
+        long long end = loop_now_ms() + 15000;
+        T_EQ_INT(udp_open(&u, "127.0.0.1", 0, 0), 0);
+        buf_init(&reg, 128);
+        mp_array(&reg, 2);
+        mp_int(&reg, 1);
+        mp_array(&reg, 1);
+        mp_str(&reg, c.conn_id);
+        memcpy(out, reg.p, reg.len);
+        memset(&m, 0, sizeof m);
+        m.buf = out;
+        m.cap = m.len = reg.len;
+        T_EQ_INT(udp_addr_parse(&m.addr, "127.0.0.1", (uint16_t)nas_udp_port(h.e)), 0);
+        T_EQ_INT(udp_send_batch(&u, &m, 1), 1);
+        while (!(tgt && hist) && loop_now_ms() < end) {
+            loop_run_once(h.l, 0);
+            nas_service(h.e);
+            (void)sim_run(&h.sm, h.sm.now + 100000u, NULL, NULL);
+            nas_service(h.e);
+            m.buf = in;
+            m.cap = sizeof in;
+            m.len = 0;
+            while (udp_recv_batch(&u, &m, 1) == 1) {
+                if (m.len > 13 && in[0] == 0x92 && in[1] == 0x03 && in[4] == 14 && in[m.len - 1] != 0xc0)
+                    tgt = 1;
+                if (m.len > 13 && in[0] == 0x92 && in[1] == 0x03 && in[4] == 15)
+                    hist = 1;
+                m.len = 0;
+            }
+        }
+        T_ASSERT(tgt);
+        T_ASSERT(hist);
+        buf_free(&reg);
+        udp_close(&u);
+    }
+
+    T_CASE("nas eram: the track ends when we drop it");
+    nc_clear(&c);
+    T_EQ_INT(eram_cmd(&c, "QX EIN123", NULL, fb, sizeof fb, NULL, 0), 1);
+    T_ASSERT(nh_until(&h, &h.ev[nctr].atc_ops[V2_ATC_DROP_TRACK], 1));
+    {
+        long long end = loop_now_ms() + 4000;
+        while (nc_count(&c, "DeleteEramTracks") == 0 && loop_now_ms() < end)
+            nh_pump(&h, 1);
+        T_ASSERT(nc_count(&c, "DeleteEramTracks") > 0);
+    }
+    T_ASSERT(wait_eblock(&c, "EIN123", eb_format, "UnpairedLdb", &d));
+
+    T_EQ_INT(nc_invoke(&c, "EndSession", NULL, 0, 2000), 2);
+    nc_close(&c);
+    buf_free(&a);
+    buf_free(&resp);
+    nh_free(&h);
+}
+
 void suite_nas_engine(void)
 {
     test_facility();
     test_records();
     test_stars_records();
+    test_eram_records();
     test_engine();
     test_stars();
+    test_eram();
 }

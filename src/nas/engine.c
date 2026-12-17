@@ -22,7 +22,7 @@
 #define MAX_FILE (64u << 20)
 
 /* The display modules (nas_view_hooks, internal.h). */
-static const nas_view_hooks *const VIEWS[] = {&nas_stars_view, NULL};
+static const nas_view_hooks *const VIEWS[] = {&nas_stars_view, &nas_eram_view, NULL};
 
 #define EACH_VIEW(fn, ...)                                                                                             \
     do {                                                                                                               \
@@ -978,6 +978,7 @@ static void reset_session(nas *e)
     e->stars.next_scan = 0;
     e->stars.consol_sent = 0;
     e->stars.nauto = 0;
+    nas_eram_reset(e);
     lnk_alias_free(&e->al);
     lnk_alias_init(&e->al, 60000u, 600000u);
     for (i = 0; i < NAS_MAX_WAIT; i++)
@@ -1472,6 +1473,32 @@ int nas_amend_plan(nas *e, const nas_fp_edit *ed, char *err, size_t cap)
         (void)nas_dec(code, sizeof code, nas_code_decimal(ed->beacon), 4);
         (void)nas_send_atc_data(e, V2_ATC_BEACON, a->session, code);
     }
+    return 0;
+}
+
+int nas_amend_altitude(nas *e, v2c_aircraft *a, const char *alt)
+{
+    nas_ac *x = ac_of(a);
+    v2_msg m;
+    nas_alt pa;
+    if (x == NULL || x->fp == NULL || v2_msg_decode(slice_make((const char *)x->fp, x->fp_len), &m) != V2_MSG_OK)
+        return -1;
+    nas_alt_parse(alt, &pa);
+    m.u.fp.op = V2_FP_AMEND;
+    m.u.fp.from = 0; /* the copy came from its filer */
+    m.u.fp.revision = 0;
+    m.u.fp.to.kind = V2_DEST_SERVER;
+    m.u.fp.subject = a->session;
+    m.u.fp.plan.alt = slice_cstr(alt);
+    if (pa.vfr || pa.otp)
+        m.u.fp.plan.rules = slice_cstr("V");
+    else if (slice_eq_cstr(m.u.fp.plan.rules, "V"))
+        m.u.fp.plan.rules = slice_cstr("I");
+    if (v2_msg_check(&m, NULL) != V2_MSG_OK || nas_send(e, &m) != 0)
+        return -1;
+    e->st.amendments++;
+    m.u.fp.from = v2c_session(e->c);
+    on_plan(e, &m);
     return 0;
 }
 
