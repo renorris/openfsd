@@ -50,6 +50,7 @@
 
 #include "crypto/noise.h"
 #include "net/loop.h"
+#include "net/udp.h"
 #include "transport/transport.h"
 #include "v2/filter.h"
 #include "v2/motion.h"
@@ -199,6 +200,8 @@ void v2c_dispatch(void *ud, const tp_event *ev);
 int v2c_attach(v2c *c, loop *l);
 void v2c_service(v2c *c);
 int v2c_timeout_ms(v2c *c, int max_ms);
+/* The socket v2c_attach opened (NULL: none). */
+const udp_sock *v2c_socket(const v2c *c);
 
 /* Online: logged in and connected. */
 int v2c_online(const v2c *c);

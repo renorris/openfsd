@@ -1146,6 +1146,8 @@ int v2c_attach(v2c *c, loop *l)
     return 0;
 }
 
+const udp_sock *v2c_socket(const v2c *c) { return c->drv != NULL ? tp_driver_socket(c->drv) : NULL; }
+
 void v2c_service(v2c *c)
 {
     uint64_t now = tp_driver_now();
