@@ -18,6 +18,11 @@
 #include "v2/fsdmap.h"
 #include "v2/fsdmotion.h"
 
+/* A callsign whose session left is free again at once: the displays key
+ * targets by track id, so a pilot who reconnects (a new session) shows
+ * under its own callsign beside its coasting track, and re-correlates
+ * with it. */
+#define ALIAS_HOLD_MS 0u
 #define DYING_US 2000000ull        /* a logged-off v2 session is kept this long to send LOGOFF */
 #define OWN_REFRESH_US 1000000ull  /* the position goes through the sender filter this often */
 #define MAX_FILE (64u << 20)
@@ -173,6 +178,31 @@ static int load_navdata(nas *e, char *err, size_t cap)
         return -1;
     }
     return 0;
+}
+
+/* Aircraft types: the data directory's documents, else the built-in table. */
+static int load_acdata(nas *e)
+{
+    static const char *const FILES[2] = {"AircraftCwt.json", "AircraftSpecs.json"};
+    int i, any = 0;
+    buf b;
+    buf_init(&b, 64u << 20);
+    for (i = 0; i < 2 && e->data_dir != NULL; i++) {
+        char path[1024];
+        nas_cat(path, sizeof path, e->data_dir, "/", FILES[i], (const char *)NULL);
+        buf_reset(&b);
+        if (read_file(path, &b) != 0 || b.err)
+            continue;
+        if ((i == 0 ? nas_acdata_load_cwt(&e->ac, b.p, b.len) : nas_acdata_load_specs(&e->ac, b.p, b.len)) != 0)
+            log_warn("nas: %s: not a list of aircraft types", path);
+        else
+            any = 1;
+    }
+    buf_free(&b);
+    if (any)
+        return 0;
+    e->ac_builtin = 1;
+    return nas_acdata_builtin(&e->ac);
 }
 
 /* ---- calls to the client -------------------------------------------------------------- */
@@ -864,6 +894,7 @@ static void on_message(nas *e, const v2_msg *m)
     case V2_MSG_METAR: {
         char text[1100];
         copy_slice(text, sizeof text, m->u.metar.text);
+        nas_stars_metar(e, m->u.metar.station, text);
         nas_metar_answer(e, m->u.metar.station, text, strlen(text));
         break;
     }
@@ -927,6 +958,7 @@ static void reset_session(nas *e)
     crypto_wipe_mem(e->info, sizeof e->info);
     e->stars.next_scan = 0;
     e->stars.consol_sent = 0;
+    nas_stars_reset(e);
     nas_eram_reset(e);
     nas_tower_reset(e);
     nas_frec_reset(e);
@@ -936,7 +968,7 @@ static void reset_session(nas *e)
     e->dedup_k = -1;
     e->self = 0;
     lnk_alias_free(&e->al);
-    lnk_alias_init(&e->al, 60000u, 600000u);
+    lnk_alias_init(&e->al, ALIAS_HOLD_MS, 600000u);
     for (i = 0; i < NAS_MAX_WAIT; i++)
         if (e->w[i].kind == W_CODE || e->w[i].kind == W_LOOKUP || e->w[i].kind == W_REPLY)
             wait_done(e, &e->w[i], "The session ended.");
@@ -1140,7 +1172,7 @@ int nas_session_start(nas *e, nas_conn *c, const nas_start_dto *d, slice inv, ch
     cc.on_event = on_v2;
     cc.ud = e;
     lnk_alias_free(&e->al);
-    lnk_alias_init(&e->al, 60000u, 600000u);
+    lnk_alias_init(&e->al, ALIAS_HOLD_MS, 600000u);
     lnk_alias_set_own(&e->al, e->callsign, 0);
     e->c = v2c_new(&cc, nas_now(e));
     if (e->c == NULL) {
@@ -1323,7 +1355,11 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     }
     case V2C_EV_MESSAGE: on_message(e, ev->msg); break;
     case V2C_EV_BIND: on_bind(e, ev->ac); break;
-    case V2C_EV_UNBIND: on_unbind(e, ev->ac); break;
+    case V2C_EV_UNBIND:
+        e->unbind_why = ev->code;
+        on_unbind(e, ev->ac);
+        e->unbind_why = 0;
+        break;
     case V2C_EV_STATE: on_state(e, ev->ac); break;
     case V2C_EV_OFFLINE:
         if (ev->code) {
@@ -1702,7 +1738,7 @@ nas *nas_new(const nas_config *cfg, loop *l, char *err, size_t cap)
     e->l = l;
     e->artcc_i = e->fac_i = -1;
     e->dedup_k = -1;
-    lnk_alias_init(&e->al, 60000u, 600000u);
+    lnk_alias_init(&e->al, ALIAS_HOLD_MS, 600000u);
     if (loopback_host(cfg->listen ? cfg->listen : "127.0.0.1:0", e->host, sizeof e->host, &port) != 0) {
         nas_cat(err, cap, "the listener must be a loopback IPv4 address and port", (const char *)NULL);
         nas_free(e);
@@ -1722,7 +1758,7 @@ nas *nas_new(const nas_config *cfg, loop *l, char *err, size_t cap)
     {
         nas_config keep = e->cfg;
         e->cfg.artccs = cfg->artccs;
-        if (load_data(e, err, cap) != 0 || load_navdata(e, err, cap) != 0) {
+        if (load_data(e, err, cap) != 0 || load_navdata(e, err, cap) != 0 || load_acdata(e) != 0) {
             nas_free(e);
             return NULL;
         }
@@ -1753,6 +1789,7 @@ nas *nas_new(const nas_config *cfg, loop *l, char *err, size_t cap)
     }
     e->udp_on = 1;
     e->udp_port = udp_local_port(&e->udp);
+    nas_stars_reset(e);
     if (loop_add(l, e->udp.fd, LOOP_READ, on_udp, e) != 0) {
         nas_cat(err, cap, "cannot watch the UDP socket", (const char *)NULL);
         nas_free(e);
@@ -1793,6 +1830,7 @@ void nas_free(nas *e)
     free(e->artcc);
     free(e->data_dir);
     nas_navdata_free(&e->nav);
+    nas_acdata_free(&e->ac);
     buf_free(&e->nav_bytes);
     nas_tower_free(e);
     nas_frec_reset(e);

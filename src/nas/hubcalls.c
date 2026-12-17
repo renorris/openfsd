@@ -71,6 +71,8 @@ static const topic_row TOPICS[] = {
     {"StarsConsolidation", nas_stars_push_consolidation},
     {"StarsCoordination", nas_stars_push_coordination},
     {"StarsConfiguration", nas_stars_push_configuration},
+    {"StarsLineNumbers", nas_stars_push_lines},
+    {"StarsShortTermConflicts", nas_stars_push_conflicts},
     {"EramTargets", nas_eram_push_targets},
     {"EramTracks", nas_eram_push_tracks},
     {"EramDataBlocks", nas_eram_push_blocks},

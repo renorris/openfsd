@@ -25,7 +25,7 @@
 #include "core/log.h"
 #include "nas/starsint.h"
 
-#define NAS_STARS_SCAN_US 4800000ull /* one radar scan */
+#define NAS_STARS_SCAN_US 1000000ull /* one update of the fused display */
 #define CM_PER_100FT 3048.0
 #define CMS_PER_KT 51.4444
 
@@ -625,6 +625,7 @@ typedef struct {
     nas_stars_shared sh[NAS_STARS_SHARED];
     nas_trackrec rec;
     nas_stars_tcp forced[NAS_FQL_MAX];
+    ns_auto_buf ab;
 } trk_buf;
 
 /* VFR: the plan's rules, or a code from a VFR bank (MSAW is inhibited). */
@@ -822,6 +823,7 @@ static int fill(nas *e, v2c_aircraft *a, trk_buf *s)
     t->nshared = tcp_states(e, x, s->sh);
     t->sp1_cleared = nas_trk_get(e, a->label, &s->rec) && s->rec.sp1_cleared;
     fill_6d(e, a, s);
+    ns_auto_fill(e, a, t, &s->ab);
     if (!x->have_track)
         return 0;
     if (x->trk.temp_alt > 0) {
@@ -991,22 +993,25 @@ static void send_tracks(nas *e, nas_conn *c, const nas_topic *t, int only_new, i
 {
     walk_ctx w;
     buf *b;
-    size_t nu;
+    size_t nu, nc;
     memset(&w, 0, sizeof w);
     w.e = e;
     w.only_new = only_new;
     w.udp = udp;
     nu = only_new ? 0 : ns_unsup_count(e);
+    nc = only_new ? 0 : ns_coast_count(e);
     v2c_each(e->c, count_tracks, &w);
-    if (w.n == 0 && nu == 0 && only_new)
+    if (w.n == 0 && nu == 0 && nc == 0 && only_new)
         return;
     b = nas_call(c, "ReceiveStarsTracks", 2);
     nas_topic_put(b, t);
-    mp_array(b, w.n + (uint32_t)nu);
+    mp_array(b, w.n + (uint32_t)nu + (uint32_t)nc);
     w.b = b;
     v2c_each(e->c, put_tracks, &w);
     if (nu)
         ns_unsup_put_tracks(e, b);
+    if (nc)
+        ns_coast_put_tracks(e, b);
     nas_call_send(c);
 }
 
@@ -1145,7 +1150,14 @@ static uint64_t v_poll(nas *e, uint64_t now)
         e->stars.next_scan = now + NAS_STARS_SCAN_US;
     }
     c = ns_coord_poll(e, now);
-    return c < e->stars.next_scan ? c : e->stars.next_scan;
+    if (c > e->stars.next_scan)
+        c = e->stars.next_scan;
+    {
+        uint64_t d = ns_auto_poll(e, now);
+        if (d < c)
+            c = d;
+    }
+    return c;
 }
 
 /* ---- the view ------------------------------------------------------------------------------------ */
@@ -1162,8 +1174,12 @@ static void v_bind(nas *e, v2c_aircraft *a)
 
 static void v_unbind(nas *e, v2c_aircraft *a)
 {
-    if (is_pilot(a))
-        push_delete(e, a);
+    if (is_pilot(a)) {
+        if (ns_auto_unbind(e, a))
+            acx(a)->stars.gen = 0; /* the display keeps the track: it coasts */
+        else
+            push_delete(e, a);
+    }
     else if (acx(a) != NULL)
         consol_check(e);
 }
@@ -1297,5 +1313,11 @@ void nas_stars_frec(nas *e, const nas_frec *r, int del)
         ns_unsup_push(e, r, del);
     } else if (r->kind == NAS_FK_STARS_COORD) {
         ns_coord_frec(e, r, del);
+    } else {
+        ns_auto_frec(e, r, del);
     }
 }
+
+void nas_stars_metar(nas *e, slice station, const char *text) { ns_auto_metar(e, station, text); }
+
+void nas_stars_reset(nas *e) { ns_auto_reset(e); }

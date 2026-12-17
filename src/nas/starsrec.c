@@ -172,7 +172,7 @@ void nas_put_stars_track(buf *b, const nas_stars_track *t, int enc)
     mp_array(b, 38);
     mp_str(b, t->id);
     mp_str(b, t->aircraft_id);
-    mp_bool(b, 0);                                   /* ADS-B */
+    mp_bool(b, t->adsb);
     mp_array(b, (uint32_t)t->nhist);
     for (i = 0; i < t->nhist; i++) {
         mp_array(b, 2);
@@ -219,16 +219,28 @@ void nas_put_stars_track(buf *b, const nas_stars_track *t, int enc)
     } else {
         mp_nil(b);
     }
-    put_enum(b, enc, COAST, 3, 0);                   /* coast phase */
+    put_enum(b, enc, COAST, 3, t->coast >= 0 && t->coast <= 2 ? t->coast : 0);
     mp_bool(b, t->modec_off);
     mp_bool(b, t->msaw_off);
     mp_bool(b, t->ca_off);
     mp_bool(b, t->dup_off);
-    mp_nil(b);                                       /* TPA type */
-    mp_nil(b);                                       /* ATPA: target, separation, TCPs */
-    mp_nil(b);
-    mp_nil(b);
-    mp_nil(b);
+    if (t->atpa >= 3 && t->atpa <= 5 && t->atpa_target != NULL) {
+        put_enum(b, enc, TPA_TYPES, 6, t->atpa);
+        mp_str(b, t->atpa_target);
+        mp_f64(b, t->atpa_sep);
+        mp_array(b, (uint32_t)t->natpa_alert);
+        for (i = 0; i < t->natpa_alert; i++)
+            mp_str(b, t->atpa_alert[i]);
+        mp_array(b, (uint32_t)t->natpa_monitor);
+        for (i = 0; i < t->natpa_monitor; i++)
+            mp_str(b, t->atpa_monitor[i]);
+    } else {
+        mp_nil(b);                                   /* TPA type */
+        mp_nil(b);                                   /* ATPA: target, separation, TCPs */
+        mp_nil(b);
+        mp_nil(b);
+        mp_nil(b);
+    }
     if (t->gleader >= 1 && t->gleader <= 9)
         put_enum(b, enc, LEADERS, 10, t->gleader);
     else
@@ -244,6 +256,22 @@ void nas_put_stars_track(buf *b, const nas_stars_track *t, int enc)
             mp_str(b, t->shared[i].tcp_id);
             put_shared(b, &t->shared[i], enc);
         }
+}
+
+void nas_put_stars_line(buf *b, const char *aircraft_id, int number)
+{
+    mp_array(b, 2);
+    mp_str(b, aircraft_id);
+    mp_int(b, number);
+}
+
+void nas_put_stars_conflict(buf *b, const char *id, const char *track_a, const char *track_b, int acknowledged)
+{
+    mp_array(b, 4);
+    mp_str(b, id);
+    mp_str(b, track_a);
+    mp_str(b, track_b);
+    mp_bool(b, acknowledged);
 }
 
 void nas_put_stars_consolidation(buf *b, const nas_stars_tcp *tcp, const nas_stars_tcp *owner,

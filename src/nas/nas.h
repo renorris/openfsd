@@ -69,6 +69,10 @@ typedef struct {
     /* STARS coordination timing (0: defaults: a release lasts 3 min, its
      * warning comes 1 min before the end, a recall shows 10 s) */
     int coord_ack_ms, coord_warn_ms, coord_recall_ms;
+    /* STARS automation timing (0: defaults: a coasting track goes to the
+     * coast list after 30 s and stays 5 min; a line number is free again 5
+     * min after its flight left every list) */
+    int coast_list_ms, coast_keep_ms, line_hold_ms;
 } nas_config;
 
 void nas_config_defaults(nas_config *c);

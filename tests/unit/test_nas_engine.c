@@ -2069,6 +2069,10 @@ typedef struct {
     char gleader[12];
     int nforced;
     char forced[48];             /* the first forced quick look TCP's id */
+    /* 6e */
+    int adsb;
+    char coast[12], tpa[24], atpa_target[24], atpa_alert[48], atpa_monitor[48];
+    double atpa_sep;
 } tview;
 
 /* A string, nil (""), or an enumeration by number (its digits). */
@@ -2131,13 +2135,33 @@ static int rd_tcp_id(mp_reader *r, char *id)
     return 0;
 }
 
+/* A list of strings, joined by commas. */
+static int rd_strs(mp_reader *r, char *out, size_t cap)
+{
+    uint32_t n, i;
+    size_t k = 0;
+    out[0] = '\0';
+    if (mp_read_array(r, &n) != 0)
+        return -1;
+    for (i = 0; i < n; i++) {
+        char one[24];
+        if (mp_read_cstr(r, one, sizeof one) != 0)
+            return -1;
+        k += (size_t)snprintf(out + k, k < cap ? cap - k : 0, "%s%s", i ? "," : "", one);
+        if (k >= cap)
+            return -1;
+    }
+    return 0;
+}
+
 static int rd_track(mp_reader *r, tview *v)
 {
     uint32_t n, m, i;
     char dummy[24];
     memset(v, 0, sizeof *v);
     if (mp_read_array(r, &n) != 0 || n != 38 || rd_str(r, v->id, sizeof v->id) != 0 ||
-        rd_str(r, v->aid, sizeof v->aid) != 0 || rd_skip(r, 2) != 0 || mp_read_bool(r, &v->unsupported) != 0)
+        rd_str(r, v->aid, sizeof v->aid) != 0 || mp_read_bool(r, &v->adsb) != 0 || mp_skip(r) != 0 ||
+        mp_read_bool(r, &v->unsupported) != 0)
         return -1;
     if (mp_read_array(r, &m) != 0 || m != 2 || mp_read_f64(r, &v->lat) != 0 || mp_read_f64(r, &v->lon) != 0)
         return -1;
@@ -2154,8 +2178,18 @@ static int rd_track(mp_reader *r, tview *v)
             rd_str(r, v->po_status, sizeof v->po_status) != 0)
             return -1;
     }
-    if (mp_skip(r) != 0 || mp_read_bool(r, &v->modec_off) != 0 || mp_skip(r) != 0 || mp_read_bool(r, &v->ca_off) != 0 ||
-        rd_skip(r, 6) != 0 || rd_str(r, v->gleader, sizeof v->gleader) != 0 || mp_read_array(r, &m) != 0)
+    if (rd_str(r, v->coast, sizeof v->coast) != 0 || mp_read_bool(r, &v->modec_off) != 0 || mp_skip(r) != 0 ||
+        mp_read_bool(r, &v->ca_off) != 0 || mp_skip(r) != 0 || rd_str(r, v->tpa, sizeof v->tpa) != 0 ||
+        rd_str(r, v->atpa_target, sizeof v->atpa_target) != 0)
+        return -1;
+    if (mp_read_nil_opt(r) == 1) {
+        if (rd_skip(r, 2) != 0)
+            return -1;
+    } else if (mp_read_f64(r, &v->atpa_sep) != 0 || rd_strs(r, v->atpa_alert, sizeof v->atpa_alert) != 0 ||
+               rd_strs(r, v->atpa_monitor, sizeof v->atpa_monitor) != 0) {
+        return -1;
+    }
+    if (rd_str(r, v->gleader, sizeof v->gleader) != 0 || mp_read_array(r, &m) != 0)
         return -1;
     v->nforced = (int)m;
     for (i = 0; i < m; i++)
@@ -2421,9 +2455,15 @@ static void test_stars(void)
     T_ASSERT(wait_track(&c, tid, tv_owner, "", &v));
     T_EQ_INT(stars_cmd(&c, "TerminateControl", "", tid, err, sizeof err), 0);
     T_EQ_STR(err, "ILL TRK");
+    /* F3 needs an associated track: nobody assigned the code it squawks */
     T_EQ_INT(stars_cmd(&c, "InitiateControl", "EIN123", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "ILL TRK");
+    /* force association: the code squawked becomes the assigned code */
+    T_EQ_INT(stars_cmd(&c, "Implied", "EIN123", tid, err, sizeof err), 0);
     T_EQ_STR(err, "");
     T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_INIT_TRACK], 2));
+    T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_BEACON], 1));
+    T_EQ_STR(h.ev[dir].atc_arg, "4601");
     T_ASSERT(wait_track(&c, tid, tv_owner, "EIDW_APP", &v));
 
     T_CASE("nas stars: scratchpads and temporary altitude go out as ATC_DATA");
@@ -2547,7 +2587,7 @@ static void test_stars(void)
     T_CASE("nas stars: flight data in the readout area; unknown functions refused");
     T_EQ_INT(stars_cmd(&c, "FlightData", "EIN123 4601", NULL, err, sizeof err), 0);
     T_EQ_STR(err, "");
-    T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_BEACON], 1));
+    T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_BEACON], 2));
     T_EQ_STR(h.ev[dir].atc_arg, "4601");
     nh_spin(&h, SEC);
     nc_clear(&c);
@@ -4457,6 +4497,8 @@ static void test_posrec(void)
 #define NX_WAIT_MS 15000
 
 static int nx_coord_ms; /* coordination timing for engines made now (0: the defaults) */
+static int nx_auto_ms;  /* STARS automation timing for engines made now: coasting, then the
+                         * coast list and line number hold for 2x and 3x as long (0: the defaults) */
 
 typedef struct {
     env e;
@@ -4473,7 +4515,17 @@ typedef struct {
     v2_motion own[NX_RAW]; /* what a raw client's simulator keeps sending */
     int has_own[NX_RAW];
     long long own_at[NX_RAW];
+    int frozen[NX_ENG]; /* an engine that stopped dead: nothing of it runs */
 } nx;
+
+static int nx_frozen_v2c(const nx *x, const v2c *c)
+{
+    int i;
+    for (i = 0; i < x->neng; i++)
+        if (x->frozen[i] && nas_v2c(x->eng[i]) == c)
+            return 1;
+    return 0;
+}
 
 /* A raw client's own state, sent again every second like a simulator's
  * frames (a silent aircraft goes stale). */
@@ -4515,7 +4567,7 @@ static void nx_pump(void *ud, int ms)
     for (i = 0; i < x->nraw; i++)
         wait = v2c_timeout_ms(x->raw[i], wait);
     for (i = 0; i < 2 * NX_ENG; i++)
-        if (x->ev2c[i] != NULL)
+        if (x->ev2c[i] != NULL && !nx_frozen_v2c(x, x->ev2c[i]))
             wait = v2c_timeout_ms(x->ev2c[i], wait);
     loop_run_once(x->e.l, wait);
     for (i = 0; i < x->nraw; i++)
@@ -4528,18 +4580,20 @@ static void nx_pump(void *ud, int ms)
     for (i = 0; i < x->nraw; i++)
         v2c_service(x->raw[i]);
     for (i = 0; i < x->neng; i++)
-        nas_service(x->eng[i]);
+        if (!x->frozen[i])
+            nas_service(x->eng[i]);
     for (i = 0; i < 2 * NX_ENG; i++)
-        if (x->ev2c[i] != NULL)
+        if (x->ev2c[i] != NULL && !nx_frozen_v2c(x, x->ev2c[i]))
             v2c_service(x->ev2c[i]);
     for (i = 0; i < x->neng; i++)
-        (void)nas_poll(x->eng[i], tp_driver_now());
+        if (!x->frozen[i])
+            (void)nas_poll(x->eng[i], tp_driver_now());
     for (i = 0; i < 2 * NX_ENG; i++)
-        if (x->ev2c[i] != NULL)
+        if (x->ev2c[i] != NULL && !nx_frozen_v2c(x, x->ev2c[i]))
             v2c_service(x->ev2c[i]);
     fsd_server_flush(x->e.srv);
     for (i = 0; i < x->neng; i++)
-        if (x->hub_on[i])
+        if (x->hub_on[i] && !x->frozen[i])
             nc_read(&x->hub[i]);
 }
 
@@ -4758,6 +4812,9 @@ static int nx_engine(nx *x, int cid)
     cfg.coord_ack_ms = nx_coord_ms;
     cfg.coord_warn_ms = nx_coord_ms / 2;
     cfg.coord_recall_ms = nx_coord_ms / 3;
+    cfg.coast_list_ms = nx_auto_ms;
+    cfg.coast_keep_ms = 2 * nx_auto_ms;
+    cfg.line_hold_ms = 3 * nx_auto_ms;
     x->eng[i] = nas_new(&cfg, x->e.l, err, sizeof err);
     T_ASSERT(x->eng[i] != NULL);
     if (x->eng[i] == NULL)
@@ -4958,6 +5015,26 @@ static void nx_put_click(buf *a, const nx_click *k)
     }
 }
 
+/* F3 on cs once its assigned code has reached the engine (the
+ * track must be associated): err as nx_stars leaves it. */
+static int nx_init_cs(nx *x, int i, const char *sector, const char *cs, char *err, size_t cap)
+{
+    long long end = loop_now_ms() + NX_WAIT_MS;
+    int rc;
+    do {
+        rc = nx_stars(x, i, sector, "InitiateControl", cs, NULL, err, cap);
+        if (rc != 0 || (strcmp(err, "ILL TRK") != 0 && strcmp(err, "NO FLIGHT") != 0))
+            return rc;
+        nx_spin(x, 100);
+    } while (loop_now_ms() < end);
+    return rc;
+}
+
+static int nx_init(nx *x, int i, const char *sector, char *err, size_t cap)
+{
+    return nx_init_cs(x, i, sector, "EIN123", err, cap);
+}
+
 /* A STARS command with any clicks. */
 static int nx_stars_at(nx *x, int i, const char *sector, const char *type, const char *text, const nx_click *k1,
                        const nx_click *k2, char *err, size_t cap)
@@ -5139,6 +5216,7 @@ static void test_shared(void)
         nx_own(&x, v2atc, &mo);
     }
     nx_fly(&x, pilot, 53.4800, -6.1500);
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:EIN123:2000"); /* its assigned code: the track is associated */
     {
         v2_msg m;
         v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
@@ -5204,7 +5282,7 @@ static void test_shared(void)
     T_CASE("nas shared: a track started on the secondary position is owned there");
     nx_sub(&x, A, "StarsTracks", "DUB");
     nx_sub(&x, C, "EramTracks", "EISN");
-    T_EQ_INT(nx_stars(&x, A, "D", "InitiateControl", "EIN123", NULL, err, sizeof err), 0);
+    T_EQ_INT(nx_init(&x, A, "D", err, sizeof err), 0);
     T_EQ_STR(err, "");
     T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:IT:EIN123"));
     T_ASSERT(raw_owner_is(&x, v2atc, a_s));
@@ -5421,8 +5499,8 @@ static void nx_ground(nx *x, int i, double lat, double lon, int on_ground)
     nx_own(x, i, &m);
 }
 
-/* A pilot's own plan (rules "I" or "V") from EIDW. */
-static void nx_file(nx *x, int i, const char *rules, const char *route, const char *remarks)
+/* A pilot's own plan (rules "I" or "V") from EIDW, cruising at alt. */
+static void nx_file_alt(nx *x, int i, const char *rules, const char *route, const char *remarks, const char *alt)
 {
     v2_msg m;
     v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
@@ -5433,7 +5511,7 @@ static void nx_file(nx *x, int i, const char *rules, const char *route, const ch
     m.u.fp.plan.tas = slice_cstr("450");
     m.u.fp.plan.dep = slice_cstr("EIDW");
     m.u.fp.plan.dep_time = slice_cstr("1200");
-    m.u.fp.plan.alt = slice_cstr(rules[0] == 'V' ? "VFR" : "FL350");
+    m.u.fp.plan.alt = slice_cstr(alt);
     m.u.fp.plan.dest = slice_cstr("LEMD");
     m.u.fp.plan.hrs_enroute = slice_cstr("2");
     m.u.fp.plan.min_enroute = slice_cstr("30");
@@ -5443,6 +5521,11 @@ static void nx_file(nx *x, int i, const char *rules, const char *route, const ch
     m.u.fp.plan.remarks = slice_cstr(remarks);
     m.u.fp.plan.route = slice_cstr(route);
     T_EQ_INT(v2c_send(x->raw[i], &m), 0);
+}
+
+static void nx_file(nx *x, int i, const char *rules, const char *route, const char *remarks)
+{
+    nx_file_alt(x, i, rules, route, remarks, rules[0] == 'V' ? "VFR" : "FL350");
 }
 
 /* A plan for a callsign not connected, from a plain v2 controller. */
@@ -5622,6 +5705,7 @@ static void test_shared6c(void)
         nx_own(&x, v2atc, &mo);
     }
     nx_fly(&x, pilot, 53.4800, -6.1500);
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:EIN123:2000"); /* its assigned code: the track is associated */
     nx_file(&x, pilot, "I", "N0450F350 SUROX UL975 LAPEN DCT", "PBN/A1B1 DOF/261217 RMK/TCAS /V/");
     pilot_s = v2c_session(x.raw[pilot]);
     nas_hex64(tid, pilot_s);
@@ -5662,7 +5746,7 @@ static void test_shared6c(void)
     T_ASSERT(nx_call_has(&x, C, "ReceiveFlightPlans", "EIN123", "SUROX UL975 LAPEN", "TCAS /V/", (const char *)NULL));
 
     T_CASE("nas 6c: STARS per-TCP track state set at one engine is shown at the co-worker's");
-    T_EQ_INT(nx_stars(&x, A, "A", "InitiateControl", "EIN123", NULL, err, sizeof err), 0);
+    T_EQ_INT(nx_init(&x, A, "A", err, sizeof err), 0);
     T_EQ_STR(err, "");
     T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:IT:EIN123"));
     nx_shared_state(&a, tid, 1);
@@ -6274,6 +6358,7 @@ static void test_stars6d(void)
         nx_own(&x, v2atc, &mo);
     }
     nx_fly(&x, pilot, 53.4800, -6.1500);
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:EIN123:2000"); /* its assigned code: the track is associated */
     nx_ground(&x, gnd, 53.4260, -6.2500, 1);
     nx_file(&x, pilot, "I", "N0450F350 SUROX UL975 LAPEN DCT", "PBN/A1B1 RMK/TCAS");
     nx_file(&x, gnd, "I", "SUROX1A SUROX UL975 LAPEN", "PBN/A1B1");
@@ -6308,7 +6393,7 @@ static void test_stars6d(void)
     T_ASSERT(nx_tv(&x, A, tid, tv_any, NULL));
     T_ASSERT(nx_tv(&x, F, tid, tv_any, NULL));
     T_ASSERT(nx_tv(&x, T, tid, tv_any, NULL));
-    T_EQ_INT(nx_stars(&x, A, "A", "InitiateControl", "EIN123", NULL, err, sizeof err), 0);
+    T_EQ_INT(nx_init(&x, A, "A", err, sizeof err), 0);
     T_EQ_STR(err, "");
     T_ASSERT(nx_track_owner(&x, F, tid, "EIDW_APP", "A"));
     T_EQ_INT(nx_stars(&x, A, "A", "Implied", "D", tid, err, sizeof err), 0);
@@ -6511,6 +6596,468 @@ static void test_stars6d(void)
     buf_free(&a);
 }
 
+/* ---- 6e: STARS automation ----------------------------------------------------------------- */
+
+#define NX_MOVE_MS 45000 /* a target moved miles converges on its new place for a while */
+
+/* A target at lat, lon, alt_ft, heading hdg (degrees true), squawking code
+ * (octal) with Mode C, not moving. */
+static void nx_put(nx *x, int i, double lat, double lon, int alt_ft, double hdg, unsigned code)
+{
+    v2_motion m;
+    memset(&m, 0, sizeof m);
+    m.kind = V2_MODEL_FULL;
+    m.lat = deg_lat(lat);
+    m.lon = deg_lon(lon);
+    m.alt = (int32_t)lround(alt_ft * 30.48);
+    m.hdg = (uint16_t)lround(fmod(hdg, 360.0) * 65536.0 / 360.0);
+    m.disc.xpdr_code = (uint16_t)code;
+    m.disc.xpdr_mode = V2_XPDR_MODE_C;
+    nx_own(x, i, &m);
+}
+
+/* The point nm out on EIDW 28L's extended centreline. */
+static void nx_final(double nm, double *lat, double *lon)
+{
+    double brg = (275.3 + 180.0) * 3.14159265358979323846 / 180.0;
+    *lat = 53.4213 + nm * cos(brg) / 60.0;
+    *lon = -6.2505 + nm * sin(brg) / (60.0 * cos(53.4213 * 3.14159265358979323846 / 180.0));
+}
+
+/* An engine stops dead: nothing of it runs, and its session goes quiet. */
+static void nx_freeze(nx *x, int i)
+{
+    const udp_sock *u = v2c_socket(nas_v2c(x->eng[i]));
+    if (u != NULL)
+        loop_remove(x->e.l, u->fd);
+    x->frozen[i] = 1;
+}
+
+/* A topic's whole state as the display gets it on subscribing: the first
+ * call of target after a fresh subscription. NULL none. */
+static nc_call *nx_snapshot(nx *x, int i, const char *category, const char *target)
+{
+    buf a;
+    size_t from, k;
+    nc *c = &x->hub[i];
+    buf_init(&a, 256);
+    topic(&a, category, "DUB");
+    (void)nc_invoke(c, "Unsubscribe", &a, 1, 3000);
+    from = c->ncalls;
+    if (nc_invoke(c, "Subscribe", &a, 1, 3000) != 2) {
+        buf_free(&a);
+        return NULL;
+    }
+    buf_free(&a);
+    for (k = 0; k < 50; k++) {
+        size_t j;
+        if (c->ncalls < from) /* the list was compacted: look at all of it */
+            from = 0;
+        for (j = from; j < c->ncalls; j++)
+            if (strcmp(c->calls[j].target, target) == 0)
+                return &c->calls[j];
+        nx_pump(x, 2);
+        nc_read(c);
+    }
+    return NULL;
+}
+
+/* The line number engine i's display shows for aid (0 none), -1 no answer. */
+static int nx_line_now(nx *x, int i, const char *aid)
+{
+    nc_call *k = nx_snapshot(x, i, "StarsLineNumbers", "ReceiveStarsLineNumbers");
+    mp_reader r;
+    uint32_t n, m, j;
+    if (k == NULL)
+        return -1;
+    mp_reader_init(&r, k->args.p, k->args.len);
+    if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0)
+        return -1;
+    for (j = 0; j < m; j++) {
+        uint32_t f;
+        char id[16];
+        int64_t v;
+        if (mp_read_array(&r, &f) != 0 || f != 2 || mp_read_cstr(&r, id, sizeof id) != 0 || mp_read_i64(&r, &v) != 0)
+            return -1;
+        if (strcmp(id, aid) == 0)
+            return (int)v;
+    }
+    return 0;
+}
+
+/* Wait (up to ms) until engine i shows a line number for aid (want: that
+ * one, 0 any; -1 none at all). The number, or -2. */
+static int nx_lnum(nx *x, int i, const char *aid, int want, int ms)
+{
+    long long end = loop_now_ms() + ms;
+    do {
+        int n = nx_line_now(x, i, aid);
+        if (want > 0 ? n == want : want == 0 ? n > 0 : n == 0)
+            return n;
+        nx_spin(x, 250);
+    } while (loop_now_ms() < end);
+    return -2;
+}
+
+/* Does engine i's display list a conflict between tracks a and b (the
+ * pair's id in id)? want 1: wait until listed, 0: until not. */
+static int nx_conflict(nx *x, int i, const char *a, const char *b, int want, char *id, size_t cap)
+{
+    long long end = loop_now_ms() + NX_MOVE_MS;
+    do {
+        nc_call *k = nx_snapshot(x, i, "StarsShortTermConflicts", "ReceiveStarsShortTermConflicts");
+        mp_reader r;
+        uint32_t n, m, j;
+        int found = 0;
+        if (k != NULL) {
+            mp_reader_init(&r, k->args.p, k->args.len);
+            if (mp_read_array(&r, &n) == 0 && n == 2 && mp_skip(&r) == 0 && mp_read_array(&r, &m) == 0)
+                for (j = 0; j < m; j++) {
+                    uint32_t f;
+                    char cid[40], ta[24], tb[24];
+                    int ack;
+                    if (mp_read_array(&r, &f) != 0 || f != 4 || mp_read_cstr(&r, cid, sizeof cid) != 0 ||
+                        mp_read_cstr(&r, ta, sizeof ta) != 0 || mp_read_cstr(&r, tb, sizeof tb) != 0 ||
+                        mp_read_bool(&r, &ack) != 0)
+                        break;
+                    if ((strcmp(ta, a) == 0 && strcmp(tb, b) == 0) || (strcmp(ta, b) == 0 && strcmp(tb, a) == 0)) {
+                        found = 1;
+                        if (id != NULL)
+                            snprintf(id, cap, "%s", cid);
+                    }
+                }
+            if (found == want)
+                return 1;
+        }
+        nx_spin(x, 250);
+    } while (loop_now_ms() < end);
+    return 0;
+}
+
+/* nx_tv after a target jumped: what others see of it glides there. */
+static int nx_tv_moved(nx *x, int i, const char *tid, tview_ok ok, const void *arg)
+{
+    long long end = loop_now_ms() + NX_MOVE_MS;
+    tview v;
+    while (loop_now_ms() < end)
+        if (wait_track(&x->hub[i], tid, ok, arg, &v))
+            return 1;
+    return 0;
+}
+
+static int tv_coast(const tview *v, const void *a) { return strcmp(v->coast, a) == 0; }
+static int tv_atpa(const tview *v, const void *a)
+{
+    const char *const *w = a; /* type, target */
+    return strcmp(v->tpa, w[0]) == 0 && strcmp(v->atpa_target, w[1]) == 0;
+}
+static int tv_adsb(const tview *v, const void *a) { return v->adsb == *(const int *)a; }
+
+/* The STARS automation (phase 6e): two engines on DUB (1A, 1D) beside a
+ * plaintext and a plain v2 controller. */
+static void test_stars6e(void)
+{
+    nx x;
+    fsd_config fc;
+    v2srv_config vc;
+    noise_keypair key;
+    uint8_t priv[32];
+    tclient fsd;
+    buf a;
+    char tid[17], tid2[17], rid[17], sid[17], err[64], caid[40], caid2[40];
+    int A, D, p1, p2, p3, p4, dep, v2atc, i, n1, n2, n3, nn, leader, other, sc_seen;
+    double lat, lon;
+    memset(&x, 0, sizeof x);
+    buf_init(&a, 1u << 16);
+
+    T_CASE("nas 6e: two STARS engines on DUB (1A, 1D), a plaintext and a plain v2 controller");
+    T_EQ_INT(nx_data(&x), 0);
+    env_config(&fc);
+    fc.auth = n_auth;
+    T_EQ_INT(env_start_cfg(&x.e, &fc), 0);
+    memset(priv, 7, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = n_auth;
+    vc.build_threads = 1;
+    vc.max_per_ip = 0;
+    vc.login_burst = 0;
+    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    T_ASSERT(x.v != NULL);
+    if (x.v == NULL) {
+        env_stop(&x.e);
+        nx_data_free(&x);
+        buf_free(&a);
+        return;
+    }
+    login_atc(&x.e, &fsd, "EIDW_DEL", 1009, 5);
+    pump(&x.e, 5);
+    tc_send(&x.e, &fsd, "%EIDW_DEL:21900:2:50:5:53.42130:-6.27010:0");
+    p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
+    p2 = nx_raw(&x, V2_ROLE_PILOT, 1011, "EIN456", 0);
+    p3 = nx_raw(&x, V2_ROLE_PILOT, 1012, "RYR1", 0);
+    dep = nx_raw(&x, V2_ROLE_PILOT, 1013, "EIN200", 0);
+    v2atc = nx_raw(&x, V2_ROLE_ATC, 1004, "EIDW_X_DEL", V2_CAP_ATC_TRACKS);
+    for (i = 0; i < x.nraw; i++)
+        T_ASSERT(nx_until(&x, &x.ev[i].online, 1));
+    {
+        v2_msg m;
+        v2_motion mo;
+        v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+        m.u.atc_config.facility = 2;
+        m.u.atc_config.range_nm = 50;
+        m.u.atc_config.nfreq = 1;
+        m.u.atc_config.freq_khz[0] = 121875;
+        T_EQ_INT(v2c_send(x.raw[v2atc], &m), 0);
+        memset(&mo, 0, sizeof mo);
+        mo.kind = V2_MODEL_STATIC;
+        mo.lat = deg_lat(53.4213);
+        mo.lon = deg_lon(-6.2701);
+        nx_own(&x, v2atc, &mo);
+    }
+    /* EIN123 and RYR1 north-east of the field, EIN456 well apart; EIN200 on the ground */
+    nx_put(&x, p1, 53.4800, -6.1500, 5000, 90.0, 02000);
+    nx_put(&x, p2, 53.6000, -6.0000, 9000, 90.0, 02001);
+    nx_put(&x, p3, 53.5500, -6.1500, 7000, 90.0, 02002);
+    nx_ground(&x, dep, 53.4260, -6.2500, 1);
+    nx_file(&x, p1, "I", "N0450F350 SUROX UL975 LAPEN DCT", "PBN/A1B1");
+    nx_file_alt(&x, p2, "I", "SUROX UL975 LAPEN", "PBN/A1B1", "FL240");
+    nx_file(&x, p3, "I", "SUROX UL975 LAPEN", "PBN/A1B1");
+    nx_file(&x, dep, "I", "SUROX UL975 LAPEN", "PBN/A1B1");
+    T_ASSERT(nx_expect(&x, &fsd, "$FPEIN123:"));
+    T_ASSERT(nx_expect(&x, &fsd, "$FPEIN456:"));
+    T_ASSERT(nx_expect(&x, &fsd, "$FPRYR1:"));
+    T_ASSERT(nx_expect(&x, &fsd, "$FPEIN200:"));
+    /* the codes they squawk are the assigned ones: the tracks are associated */
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:EIN123:2000");
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:EIN456:2001");
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:RYR1:2002");
+    nas_hex64(tid, v2c_session(x.raw[p1]));
+    nas_hex64(rid, v2c_session(x.raw[p3]));
+    nas_hex64(sid, v2c_session(x.raw[p2]));
+    nx_auto_ms = 3000;
+    A = nx_engine(&x, 1000);
+    D = nx_engine(&x, 1007);
+    nx_auto_ms = 0;
+    T_EQ_INT(nx_start(&x, A, "EISN", "DUB", "dub-app", "Controller", "Supervisor"), 3);
+    T_EQ_INT(nx_start(&x, D, "EISN", "DUB", "dub-dir", "Controller", "Controller1"), 3);
+    nx_activate(&x, A, 121100000);
+    nx_activate(&x, D, 119550000);
+    nx_sub(&x, A, "StarsTracks", "DUB");
+    nx_sub(&x, D, "StarsTracks", "DUB");
+    T_ASSERT(nx_tv(&x, A, tid, tv_any, NULL));
+    T_ASSERT(nx_tv(&x, D, rid, tv_any, NULL));
+    sc_seen = nx_line(&x, &fsd, "$CQ", ":SC:EIN456:SUR");
+
+    T_CASE("nas 6e: line numbers: every flight on a list gets one, the same at both engines");
+    /* proposed departures from an SSA airport are on the TAB list */
+    n1 = nx_lnum(&x, A, "EIN123", 0, NX_WAIT_MS);
+    n2 = nx_lnum(&x, A, "EIN456", 0, NX_WAIT_MS);
+    n3 = nx_lnum(&x, A, "RYR1", 0, NX_WAIT_MS);
+    nn = nx_lnum(&x, A, "EIN200", 0, NX_WAIT_MS);
+    T_ASSERT(n1 >= 1 && n1 <= 4 && n2 >= 1 && n2 <= 4 && n3 >= 1 && n3 <= 4 && nn >= 1 && nn <= 4);
+    T_ASSERT(n1 != n2 && n1 != n3 && n2 != n3 && nn != n1 && nn != n2 && nn != n3);
+    T_EQ_INT(nx_lnum(&x, D, "EIN123", n1, NX_WAIT_MS), n1);
+    T_EQ_INT(nx_lnum(&x, D, "EIN456", n2, NX_WAIT_MS), n2);
+    T_EQ_INT(nx_lnum(&x, D, "RYR1", n3, NX_WAIT_MS), n3);
+    T_EQ_INT(nx_lnum(&x, D, "EIN200", nn, NX_WAIT_MS), nn);
+
+    T_CASE("nas 6e: F3 needs an associated track; a line number is a flight id");
+    {
+        char num[4];
+        snprintf(num, sizeof num, "%d", n1);
+        T_EQ_INT(nx_init_cs(&x, A, "A", num, err, sizeof err), 0);
+        T_EQ_STR(err, "");
+        T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:IT:EIN123"));
+        T_ASSERT(nx_track_owner(&x, D, tid, "EIDW_APP", "A"));
+        T_EQ_INT(nx_lnum(&x, D, "EIN123", n1, NX_WAIT_MS), n1); /* tracked now, the same number */
+    }
+    {
+        int adsb = 1;
+        T_ASSERT(nx_tv(&x, D, tid, tv_adsb, &adsb)); /* a transponder on: an ADS-B target */
+    }
+
+    T_CASE("nas 6e: scratchpad rules fire once, when the flight is associated; FSD sees SC");
+    T_ASSERT(sc_seen); /* from the leader's engine, as soon as it was associated */
+    T_EQ_INT(nx_init_cs(&x, A, "A", "EIN456", err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:IT:EIN456"));
+    T_ASSERT(nx_tv(&x, D, sid, tv_sp1, "SUR"));
+    T_ASSERT(nx_tv(&x, D, sid, tv_sp2, "240")); /* the secondary rule: ### the cruise level */
+    T_ASSERT(nx_tv(&x, A, tid, tv_sp2, "350"));  /* EIN123 at FL350: the primary rule's ceiling is 250 */
+    T_ASSERT(nx_tv(&x, A, tid, tv_sp1, ""));
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", ".", sid, err, sizeof err), 0); /* cleared: it stays cleared */
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_tv(&x, D, sid, tv_sp1, ""));
+    nx_spin(&x, 3000);
+    T_ASSERT(!nx_saw(&fsd, "SC:EIN456:SUR"));
+    T_ASSERT(nx_tv(&x, A, sid, tv_sp1, ""));
+
+    T_CASE("nas 6e: a conflict alert: both engines list the same pair, and it clears");
+    {
+        double plat, plon;
+        /* RYR1 a mile east of EIN123 at its level */
+        plat = 53.4800;
+        plon = -6.1500 + 1.0 / (60.0 * cos(53.48 * 3.14159265358979323846 / 180.0));
+        nx_put(&x, p3, plat, plon, 5200, 90.0, 02002);
+        T_ASSERT(nx_conflict(&x, A, tid, rid, 1, caid, sizeof caid));
+        T_ASSERT(nx_conflict(&x, D, tid, rid, 1, caid2, sizeof caid2));
+        T_EQ_STR(caid, caid2);
+        /* the plain v2 and FSD controllers' traffic is the same targets: nothing for them to do */
+        nx_put(&x, p3, plat, plon, 6500, 90.0, 02002); /* 1,500 ft apart */
+        T_ASSERT(nx_conflict(&x, A, tid, rid, 0, NULL, 0));
+        T_ASSERT(nx_conflict(&x, D, tid, rid, 0, NULL, 0));
+    }
+
+    T_CASE("nas 6e: on final the conflict alert is suppressed and ATPA alerts, the same at both engines");
+    {
+        const char *want[2];
+        nx_final(6.0, &lat, &lon);
+        nx_put(&x, p3, lat, lon, 2000, 275.3, 02002); /* the lead, 6 nm out */
+        nx_final(8.0, &lat, &lon);
+        nx_put(&x, p1, lat, lon, 2600, 275.3, 02000); /* EIN123 2 nm behind it, 600 ft above */
+        want[0] = "AtpaAlertCone";
+        want[1] = rid;
+        T_ASSERT(nx_tv_moved(&x, A, tid, tv_atpa, want));
+        T_ASSERT(nx_tv_moved(&x, D, tid, tv_atpa, want));
+        {
+            tview v;
+            T_ASSERT(wait_track(&x.hub[D], tid, tv_atpa, want, &v));
+            T_ASSERT(v.atpa_sep > 2.49 && v.atpa_sep < 2.51); /* A320s inside 10 nm: 2.5 nm */
+            T_EQ_STR(v.atpa_alert, "1D,1T");
+            T_EQ_STR(v.atpa_monitor, "1D");
+        }
+        T_ASSERT(nx_conflict(&x, A, tid, rid, 0, NULL, 0)); /* inside the suppression zone */
+        /* 5 nm behind: monitored only */
+        nx_final(11.0, &lat, &lon);
+        nx_put(&x, p1, lat, lon, 3500, 275.3, 02000);
+        want[0] = "AtpaMonitorCone";
+        T_ASSERT(nx_tv_moved(&x, A, tid, tv_atpa, want));
+        T_ASSERT(nx_tv_moved(&x, D, tid, tv_atpa, want));
+        want[0] = "";
+        want[1] = "";
+        nx_put(&x, p1, 53.4800, -6.1500, 5000, 90.0, 02000); /* off the final: no cone */
+        T_ASSERT(nx_tv_moved(&x, D, tid, tv_atpa, want));
+        nx_put(&x, p3, 53.5500, -6.1500, 7000, 90.0, 02002);
+    }
+
+    T_CASE("nas 6e: a code assigned at an engine: that controller acquires the departure");
+    {
+        long long end;
+        int code = -1;
+        nc_clear(&x.hub[A]);
+        nx_sub(&x, A, "FlightPlans", "DUB");
+        buf_reset(&a);
+        mp_str(&a, "EIN200");
+        T_EQ_INT(nc_invoke(&x.hub[A], "RequestNewBeaconCode", &a, 1, 3000), 2);
+        end = loop_now_ms() + NX_WAIT_MS;
+        while (loop_now_ms() < end && code < 0) {
+            nc_call *k = nc_wait(&x.hub[A], "ReceiveFlightPlans", 200);
+            int c;
+            if (k != NULL && bhas(&k->args, "EIN200") && (c = plan_beacon(k)) >= 4601)
+                code = c;
+        }
+        T_ASSERT(code >= 4601 && code <= 4677);
+        x.own[dep].disc.xpdr_code = (uint16_t)(((code / 1000) % 10) << 9 | ((code / 100) % 10) << 6 |
+                                               ((code / 10) % 10) << 3 | (code % 10));
+        nx_own(&x, dep, &x.own[dep]);
+        nx_spin(&x, 1500);
+        nx_ground(&x, dep, 53.4260, -6.2600, 0); /* lifts off */
+        x.own[dep].disc.xpdr_code = (uint16_t)(((code / 1000) % 10) << 9 | ((code / 100) % 10) << 6 |
+                                               ((code / 10) % 10) << 3 | (code % 10));
+        nx_own(&x, dep, &x.own[dep]);
+        T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:IT:EIN200"));
+    }
+
+    T_CASE("nas 6e: a coasting track: shown at both engines, then on the Coast/Suspend list, then gone");
+    v2c_stop(x.raw[p1], tp_driver_now()); /* EIN123's pilot drops */
+    x.has_own[p1] = 0;
+    T_ASSERT(nx_tv(&x, A, tid, tv_coast, "Phase1"));
+    T_ASSERT(nx_tv(&x, D, tid, tv_coast, "Phase1"));
+    T_ASSERT(nx_tv(&x, D, tid, tv_owner, "EIDW_APP"));
+    T_ASSERT(nx_tv(&x, A, tid, tv_coast, "Phase2")); /* after 3 s here (30 s by default) */
+    T_ASSERT(nx_tv(&x, D, tid, tv_coast, "Phase2"));
+    T_EQ_INT(nx_lnum(&x, D, "EIN123", n1, NX_WAIT_MS), n1); /* the coasting flight keeps its number */
+    T_ASSERT(nx_call_has(&x, D, "DeleteStarsTracks", tid, (const char *)NULL)); /* 6 s on the list here */
+
+    T_CASE("nas 6e: a coasting track re-correlates with its flight squawking the assigned code");
+    /* back after the coast ended: a new track, started by hand */
+    p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
+    T_ASSERT(nx_until(&x, &x.ev[p1].online, 1));
+    nx_put(&x, p1, 53.4800, -6.1500, 5000, 90.0, 02000);
+    nx_file(&x, p1, "I", "N0450F350 SUROX UL975 LAPEN DCT", "PBN/A1B1");
+    T_ASSERT(nx_expect(&x, &fsd, "$FPEIN123:"));
+    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:EIN123:2000");
+    nas_hex64(tid2, v2c_session(x.raw[p1]));
+    T_ASSERT(nx_tv(&x, A, tid2, tv_any, NULL));
+    T_EQ_INT(nx_init(&x, A, "A", err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nx_track_owner(&x, D, tid2, "EIDW_APP", "A"));
+    nx_spin(&x, 2500); /* the automation's passes have seen it */
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "+X7", tid2, err, sizeof err), 0); /* scratchpad 2 */
+    T_ASSERT(nx_tv(&x, D, tid2, tv_sp2, "X7"));
+    /* dropped again, back within the coast: the track is ours again with its data */
+    v2c_stop(x.raw[p1], tp_driver_now());
+    x.has_own[p1] = 0;
+    T_ASSERT(nx_tv(&x, D, tid2, tv_coast, "Phase1"));
+    p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
+    T_ASSERT(nx_until(&x, &x.ev[p1].online, 1));
+    nx_put(&x, p1, 53.4800, -6.1500, 5000, 90.0, 02000);
+    nx_file(&x, p1, "I", "N0450F350 SUROX UL975 LAPEN DCT", "PBN/A1B1");
+    nas_hex64(tid, v2c_session(x.raw[p1]));
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:IT:EIN123"));
+    T_ASSERT(nx_track_owner(&x, D, tid, "EIDW_APP", "A"));
+    T_ASSERT(nx_tv(&x, D, tid, tv_sp2, "X7"));
+    T_ASSERT(nx_call_has(&x, D, "DeleteStarsTracks", tid2, (const char *)NULL));
+    T_ASSERT(raw_owner_is(&x, v2atc, v2c_session(nas_v2c(x.eng[A])))); /* a plain v2 controller sees the owner */
+
+    T_CASE("nas 6e: the leader stops dead: the other engine takes over within 30 s, no number changes");
+    {
+        uint64_t sa = v2c_session(nas_v2c(x.eng[A])), sd = v2c_session(nas_v2c(x.eng[D]));
+        long long t0, took = -1;
+        leader = sa < sd ? A : D;
+        other = leader == A ? D : A;
+        nx_freeze(&x, leader);
+        t0 = loop_now_ms();
+        /* a new departure files: only a leader numbers it */
+        p4 = nx_raw(&x, V2_ROLE_PILOT, 1014, "EIN789", 0);
+        T_ASSERT(nx_until(&x, &x.ev[p4].online, 1));
+        nx_ground(&x, p4, 53.4260, -6.2500, 1);
+        nx_file(&x, p4, "I", "SUROX UL975 LAPEN", "PBN/A1B1");
+        {
+            int got = nx_lnum(&x, other, "EIN789", 0, 45000);
+            if (got > 0)
+                took = loop_now_ms() - t0;
+            /* RYR1 left every list (airborne, untracked): its number may be reused */
+            T_ASSERT(got > 0 && got != n1 && got != n2 && got != nn);
+        }
+        fprintf(stderr, "nas 6e: takeover after %lld ms\n", took);
+        T_ASSERT(took >= 0 && took <= 33000); /* 30 s quiet, then the next 1 s pass */
+        T_EQ_INT(nx_lnum(&x, other, "EIN123", n1, NX_WAIT_MS), n1);
+        T_EQ_INT(nx_lnum(&x, other, "EIN456", n2, NX_WAIT_MS), n2);
+        T_EQ_INT(nx_lnum(&x, other, "EIN200", nn, NX_WAIT_MS), nn);
+    }
+
+    for (i = 0; i < x.neng; i++) {
+        nc_close(&x.hub[i]);
+        x.hub_on[i] = 0;
+    }
+    for (i = 0; i < x.neng; i++)
+        nas_free(x.eng[i]);
+    x.neng = 0;
+    memset(x.frozen, 0, sizeof x.frozen);
+    for (i = 0; i < x.nraw; i++)
+        v2c_free(x.raw[i]);
+    x.nraw = 0;
+    tc_close(&fsd);
+    v2srv_stop(x.v);
+    env_stop(&x.e);
+    nx_data_free(&x);
+    buf_free(&a);
+}
+
 void suite_nas_engine(void)
 {
     test_nasrec();
@@ -6527,4 +7074,5 @@ void suite_nas_engine(void)
     test_shared();
     test_shared6c();
     test_stars6d();
+    test_stars6e();
 }

@@ -761,8 +761,8 @@ int ns_flid_aid(nas *e, const char *flid, char aid[16])
         copy_str(aid, 16, acx(k.found)->name);
         return 1;
     }
-    if (n >= 1 && n <= 2 && flid[0] >= '0' && flid[0] <= '9')
-        return 0; /* a line number: none allocated */
+    if (n >= 1 && n <= 2 && flid[0] >= '0' && flid[0] <= '9' && (n == 1 || (flid[1] >= '0' && flid[1] <= '9')))
+        return ns_line_aid(e, n == 1 ? flid[0] - '0' : (flid[0] - '0') * 10 + (flid[1] - '0'), aid);
     copy_str(aid, 16, flid);
     return 1;
 }

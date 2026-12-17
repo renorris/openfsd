@@ -2,8 +2,10 @@
 /* SPDX-License-Identifier: MIT */
 
 /* What the STARS display's files share: stars.c (tracks, consolidation,
- * the view), starscmd.c (commands) and starscoord.c (coordination lists,
- * configuration plans, unsupported data blocks). */
+ * the view), starscmd.c (commands), starscoord.c (coordination lists,
+ * configuration plans, unsupported data blocks) and starsauto.c (the
+ * automation: conflict alerts, ATPA, coasting tracks, line numbers,
+ * automatic scratchpads, the system altimeter). */
 #ifndef OPENFSD_NAS_STARSINT_H
 #define OPENFSD_NAS_STARSINT_H
 
@@ -80,5 +82,40 @@ const char *ns_config_plan(nas *e, int sf, const char *terminal_sector);
 int ns_flid_aid(nas *e, const char *flid, char aid[16]);
 /* The flight type of an aircraft's plan for facility sf: NAS_FT_*. */
 int ns_flight_type(nas *e, int sf, const char *dep, const char *dest);
+
+/* ---- automation (starsauto.c) ----------------------------------------------------------------- */
+
+/* The session that runs a STARS facility's automation: the lowest live
+ * controlling session whose position shows its STARS (0 nobody). */
+uint64_t ns_auto_leader(nas *e, const char *stars_facility);
+/* The pass each second; the next time it is due. */
+uint64_t ns_auto_poll(nas *e, uint64_t now);
+void ns_auto_reset(nas *e);
+/* A target leaves the view (e->unbind_why says why): its track may coast.
+ * 1 if the display keeps it (coasting, or waiting for its coast record),
+ * 0 if it goes now. */
+int ns_auto_unbind(nas *e, v2c_aircraft *a);
+/* What the automation adds to a live track: ADS-B, special codes, the
+ * altitude with the system altimeter, ATPA. */
+#define NAS_AUTO_TCPS 16
+typedef struct {
+    char target[17];
+    char text[2 * NAS_AUTO_TCPS][24];
+    const char *alert[NAS_AUTO_TCPS], *monitor[NAS_AUTO_TCPS];
+    size_t nalert, nmonitor;
+} ns_auto_buf;
+void ns_auto_fill(nas *e, v2c_aircraft *a, nas_stars_track *t, ns_auto_buf *ab);
+/* A record of the automation changed (STARS_LINE, _COAST, _CA, _ATPA). */
+void ns_auto_frec(nas *e, const nas_frec *r, int del);
+/* A METAR came (the system altimeter's station?). */
+void ns_auto_metar(nas *e, slice station, const char *text);
+/* Coasting tracks the client sees, as tracks (count, then records). */
+size_t ns_coast_count(nas *e);
+void ns_coast_put_tracks(nas *e, buf *b);
+/* A coasting track by track id, or by aircraft id: 1, or 0 none. */
+int ns_coast_get(nas *e, const char *id, nas_coastrec *c, char fac[NAS_FREC_FAC_MAX + 1]);
+int ns_coast_by_aid(nas *e, const char *aid, char id[17], nas_coastrec *c, char fac[NAS_FREC_FAC_MAX + 1]);
+/* The flight with a line number in the display's facility: 1, or 0. */
+int ns_line_aid(nas *e, int number, char aid[16]);
 
 #endif

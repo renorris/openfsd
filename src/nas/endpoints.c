@@ -260,11 +260,15 @@ static void serve_data(nas *e, http_req *r, const char *file)
     buf_init(&b, 256u << 20);
     if (strcmp(file, "NavData.dat") == 0) {
         buf_put(&b, e->nav_bytes.p, e->nav_bytes.len); /* what the engine reads */
-    } else if (e->data_dir != NULL && data_file(e, file, &b) == 0) {
+    } else if (e->data_dir != NULL && !e->ac_builtin && data_file(e, file, &b) == 0) {
         /* from the directory */
     } else {
+        /* the engine's built-in types, as it separates them */
         buf_reset(&b);
-        buf_puts(&b, "[]"); /* no aircraft data: types show without wake or category */
+        if (strcmp(file, "AircraftCwt.json") == 0)
+            nas_acdata_builtin_cwt_json(&b);
+        else
+            nas_acdata_builtin_specs_json(&b);
     }
     http_respond_buf(r, 200, strcmp(file, "NavData.dat") == 0 ? "application/octet-stream" : "application/json", NULL,
                      &b);

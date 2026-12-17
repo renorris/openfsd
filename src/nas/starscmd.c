@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "nas/starsgeo.h"
 #include "nas/tower.h"
 
 static nas_ac *acx(const v2c_aircraft *a) { return a ? (nas_ac *)a->user : NULL; }
@@ -57,6 +58,9 @@ typedef struct {
     int have_ub;          /* ... or an unsupported data block */
     ns_unsup ub;
     char ub_fac[NAS_FREC_FAC_MAX + 1], ub_id[NAS_FREC_KEY_MAX + 1];
+    int have_coast;       /* ... or a coasting track */
+    nas_coastrec co;
+    char co_fac[NAS_FREC_FAC_MAX + 1], co_id[17];
     const char *log;
 } K;
 
@@ -189,10 +193,71 @@ static const char *ub_join(K *k, v2c_aircraft *a)
     return OK;
 }
 
+/* ---- coasting tracks ---------------------------------------------------------------------------- */
+
+static int co_ours(const K *k) { return k->have_coast && k->co.owner != 0 && nas_mine(k->e, k->co.owner, 0); }
+
+static void co_drop(K *k)
+{
+    nas_frec_del(k->e, k->co_fac, NAS_FK_STARS_COAST, k->co_id);
+    k->have_coast = 0;
+}
+
+/* The coasting track's block joins its target's track (the aircraft ids
+ * match): the track takes its data, and the coasting track goes. */
+static const char *co_join(K *k, v2c_aircraft *a)
+{
+    nas_ac *x = acx(a);
+    if (strcmp(x->name, k->co.aid) != 0)
+        return fail(k, NAS_E_ILL_TRK, "The coasting track is another flight's.");
+    if (x->have_track && x->trk.owner != 0 && !nas_mine(k->e, x->trk.owner, a->session))
+        return fail(k, NAS_E_ILL_TRK, "Another position owns the track.");
+    if (nas_send_atc_data(k->e, V2_ATC_INIT_TRACK, a->session, NULL) != 0)
+        return fail(k, NAS_E_ILL_FNCT, "Not connected.");
+    nas_sec_took(k->e, k->sec, a->session);
+    if (k->co.code <= 07777u && (!x->have_track || x->trk.beacon != k->co.code)) {
+        char code[8];
+        unsigned c = k->co.code;
+        (void)nas_dec(code, sizeof code, (long long)(((c >> 9) & 7u) * 1000u + ((c >> 6) & 7u) * 100u +
+                                                    ((c >> 3) & 7u) * 10u + (c & 7u)),
+                      4);
+        (void)nas_send_atc_data(k->e, V2_ATC_BEACON, a->session, code);
+    }
+    if (k->co.sp1[0])
+        (void)nas_sp1_write(k->e, a, k->co.sp1);
+    if (k->co.sp2[0])
+        (void)nas_send_atc_data(k->e, V2_ATC_SCRATCHPAD2, a->session, k->co.sp2);
+    if (k->co.temp_alt > 0) {
+        char ft[12];
+        (void)nas_dec(ft, sizeof ft, (long long)k->co.temp_alt * 100, 0);
+        (void)nas_send_atc_data(k->e, V2_ATC_TEMP_ALT, a->session, ft);
+    }
+    co_drop(k);
+    return OK;
+}
+
 /* ---- tracks ---------------------------------------------------------------------------------- */
+
+/* INIT CNTL: only an associated track (a flight plan, an assigned code,
+ * and the target squawks it). */
+static const char *initiate_checked(K *k)
+{
+    if (!k->have_ub && !k->have_coast && !ours(k)) {
+        const nas_ac *x = k->tx;
+        int squawk = k->t->m.disc.xpdr_mode != V2_XPDR_STANDBY;
+        if (x->fp == NULL && nas_plan_by_label(k->e, k->t->label) == NULL)
+            return fail(k, NAS_E_NO_FLIGHT, "The track has no flight plan.");
+        if (!nas_auto_associated(squawk, k->t->m.disc.xpdr_code, x->have_track ? x->trk.beacon : V2_CODE_NONE,
+                                 x->name, x->name))
+            return fail(k, NAS_E_ILL_TRK, "The track is not associated: it does not squawk its assigned code.");
+    }
+    return OK;
+}
 
 static const char *initiate(K *k)
 {
+    if (k->have_coast)
+        return co_ours(k) ? OK : fail(k, NAS_E_ILL_TRK, "Another position owns the track.");
     if (k->have_ub)
         return ub_ours(k) ? OK : fail(k, NAS_E_ILL_TRK, "Another position owns the block.");
     if (ours(k))
@@ -208,6 +273,12 @@ static const char *initiate(K *k)
 static const char *terminate(K *k)
 {
     trk t;
+    if (k->have_coast) {
+        if (!co_ours(k))
+            return fail(k, NAS_E_ILL_TRK, "The track is not ours.");
+        co_drop(k);
+        return OK;
+    }
     if (k->have_ub) {
         if (!ub_ours(k))
             return fail(k, NAS_E_ILL_TRK, "The block is not ours.");
@@ -267,10 +338,21 @@ static const char *terminate_all(K *k)
         int done = 1;
         for (j = 0; j < nas_frec_count(k->e); j++) {
             ns_unsup b;
-            if (ns_unsup_get(k->e, nas_frec_at(k->e, j)->key, &b) && b.u.owner != 0 && nas_mine(k->e, b.u.owner, 0)) {
+            const nas_frec *r = nas_frec_at(k->e, j);
+            if (ns_unsup_get(k->e, r->key, &b) && b.u.owner != 0 && nas_mine(k->e, b.u.owner, 0)) {
                 (void)ns_unsup_delete(k->e, &b);
                 done = 0;
                 break;
+            }
+            if (r->kind == NAS_FK_STARS_COAST && ns_coast_get(k->e, r->key, &k->co, k->co_fac)) {
+                copy_str(k->co_id, sizeof k->co_id, r->key);
+                k->have_coast = 1;
+                if (co_ours(k)) {
+                    co_drop(k);
+                    done = 0;
+                    break;
+                }
+                k->have_coast = 0;
             }
         }
         if (done)
@@ -977,21 +1059,33 @@ static const char *reposition(K *k)
         return ub_put(k);
     }
     if (x->act == NAS_SX_RPOS_TRACK) {
-        /* the first click is the block, the second the track */
+        /* the first click is the block (or coasting track), the second the track */
         dst = nas_find_id(k->e, k->cmd->click[1].track);
-        if (!k->have_ub)
+        if (!k->have_ub && !k->have_coast)
             return fail(k, NAS_E_ILL_TRK, "Only a block moves onto a track.");
     } else {
-        /* F2 FLID: FLID's block onto the clicked track */
+        /* F2 FLID: FLID's block (or coasting track) onto the clicked track */
         size_t i = 0;
         ns_unsup b;
+        char aid[16];
         dst = k->t;
-        if (ns_unsup_by_aid(k->e, x->flid, &i, &b) != 0)
+        if (!ns_flid_aid(k->e, x->flid, aid))
+            return fail(k, NAS_E_NO_FLIGHT, "No such flight.");
+        if (ns_unsup_by_aid(k->e, aid, &i, &b) == 0) {
+            ub_take(k, &b);
+        } else if (ns_coast_by_aid(k->e, aid, k->co_id, &k->co, k->co_fac)) {
+            k->have_coast = 1;
+        } else {
             return fail(k, NAS_E_NO_FLIGHT, "No such block.");
-        ub_take(k, &b);
+        }
     }
     if (!is_pilot(dst))
         return fail(k, NAS_E_ILL_TRK, "No target there.");
+    if (k->have_coast) {
+        if (!co_ours(k))
+            return fail(k, NAS_E_ILL_TRK, "The coasting track is not ours.");
+        return co_join(k, dst);
+    }
     if (!ub_ours(k))
         return fail(k, NAS_E_ILL_TRK, "The block is not ours.");
     return ub_join(k, dst);
@@ -1101,6 +1195,11 @@ static const char *target(K *k)
             ub_take(k, &b);
             return OK;
         }
+        if (ns_coast_get(k->e, cmd->click[0].track, &k->co, k->co_fac)) {
+            copy_str(k->co_id, sizeof k->co_id, cmd->click[0].track);
+            k->have_coast = 1;
+            return OK;
+        }
         return fail(k, NAS_E_ILL_TRK, "The track is gone.");
     }
     if (k->x.flid[0]) {
@@ -1117,6 +1216,10 @@ static const char *target(K *k)
         k->t = NULL;
         if (ns_unsup_by_aid(k->e, aid, &i, &b) == 0) {
             ub_take(k, &b);
+            return OK;
+        }
+        if (ns_coast_by_aid(k->e, aid, k->co_id, &k->co, k->co_fac)) {
+            k->have_coast = 1;
             return OK;
         }
         return fail(k, NAS_E_NO_FLIGHT, "No such flight.");
@@ -1172,6 +1275,18 @@ static const char *run(K *k)
     if (needs_target(k->x.act) && !(k->x.act == NAS_SX_TERM && k->x.all) &&
         (err = target(k)) != NULL)
         return err;
+    if (k->have_coast) {
+        /* a coasting track has no target: it is dropped, or its block moves
+         * onto its target when that is back */
+        switch (k->x.act) {
+        case NAS_SX_CLICK: return OK;
+        case NAS_SX_INIT: return initiate(k);
+        case NAS_SX_TERM: return terminate(k);
+        case NAS_SX_RPOS_FLID:
+        case NAS_SX_RPOS_TRACK: return reposition(k);
+        default: return fail(k, NAS_E_ILL_TRK, "The track is coasting: no target.");
+        }
+    }
     if ((err = implied_compound(k, &done)) != NULL || done)
         return err;
     switch (k->x.act) {
@@ -1212,7 +1327,7 @@ static const char *run(K *k)
             return set_code(k, k->t->m.disc.xpdr_code);
         return OK;
     case NAS_SX_UNSUP: return new_block(k);
-    case NAS_SX_INIT: return initiate(k);
+    case NAS_SX_INIT: return (err = initiate_checked(k)) != NULL ? err : initiate(k);
     case NAS_SX_TERM: return k->x.all ? terminate_all(k) : terminate(k);
     case NAS_SX_HO_ANSWER: return handoff_answer(k);
     case NAS_SX_HO_NEAREST: return accept_nearest(k);

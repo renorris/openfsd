@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "nas/starsgeo.h"
 
 #define CID_PASS_US 1000000ull       /* the computer id pass */
 #define CID_GRACE_US 3000000ull      /* how long a plan waits for the leader's id */
@@ -465,8 +466,20 @@ static void departed(nas *e, v2c_aircraft *a)
             nas_sec_took(e, sec, a->session);
             log_info("nas: %s: auto-tracked %s departing %s", e->callsign, a->label, dep);
         }
-    } else if (who == 0 && nas_artcc_leader(e) == e->self) {
-        (void)nas_plan_activate(e, a->label, a->session, dep);
+    } else if (who == 0) {
+        /* No auto-tracker: the controller who assigned the code takes an
+         * associated departure (its engine does); a code nobody assigned
+         * leaves it to the display's WHO. */
+        int assoc = x->have_track && nas_auto_associated(a->m.disc.xpdr_mode != V2_XPDR_STANDBY, a->m.disc.xpdr_code,
+                                                         x->trk.beacon, x->name, a->label);
+        int by_me = x->have_track && x->trk.beacon_by != 0 && x->trk.beacon_by == e->self;
+        if (nas_artcc_leader(e) == e->self)
+            (void)nas_plan_activate(e, a->label, a->session, dep);
+        if (by_me && e->active && strcmp(e->role, "Observer") != 0 && x->trk.owner == 0 &&
+            nas_departure_acquirer(0, 1, assoc) == 2 && nas_send_atc_data(e, V2_ATC_INIT_TRACK, a->session, NULL) == 0) {
+            nas_sec_took(e, NULL, a->session);
+            log_info("nas: %s: acquired %s departing %s (its code was assigned here)", e->callsign, a->label, dep);
+        }
     }
 }
 

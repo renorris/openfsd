@@ -25,6 +25,10 @@ enum { NAS_ENC_HUB, NAS_ENC_UDP };
 #define NAS_TOPIC_STARS_TRACKS 22
 #define NAS_ENTITY_STARS_TRACK 22
 
+/* A line number and a conflict alert pair. */
+void nas_put_stars_line(buf *b, const char *aircraft_id, int number);
+void nas_put_stars_conflict(buf *b, const char *id, const char *track_a, const char *track_b, int acknowledged);
+
 /* Track owner kinds. */
 enum { NAS_OWNER_OTHER = 0, NAS_OWNER_ERAM = 1, NAS_OWNER_STARS = 2 };
 
@@ -119,7 +123,20 @@ typedef struct {
     size_t nforced;
     const nas_stars_shared *shared;
     size_t nshared;
+    /* automation */
+    int adsb;                    /* the target broadcasts its aircraft id */
+    int coast;                   /* NAS_COAST_* */
+    int atpa;                    /* NAS_ATPA_* cone (starsgeo.h), 0 none */
+    const char *atpa_target;     /* the track it follows */
+    double atpa_sep;             /* the in-trail minimum, nm */
+    const char *const *atpa_alert; /* TCPs ("1A") shown its alert and warning cones */
+    size_t natpa_alert;
+    const char *const *atpa_monitor; /* and its monitor cone */
+    size_t natpa_monitor;
 } nas_stars_track;
+
+/* Coast phases. */
+enum { NAS_COAST_NONE, NAS_COAST_1, NAS_COAST_2 };
 
 void nas_put_stars_tcp(buf *b, const nas_stars_tcp *t);
 void nas_put_track_owner(buf *b, const nas_track_owner *o, int enc);

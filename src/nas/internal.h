@@ -36,6 +36,7 @@
 #include "core/buf.h"
 #include "http/http.h"
 #include "link/alias.h"
+#include "nas/acdata.h"
 #include "nas/dto.h"
 #include "nas/eram.h"
 #include "nas/facility.h"
@@ -198,6 +199,20 @@ enum { W_CODE = 1, W_METAR, W_LOOKUP, W_REPLY };
 /* What a lookup by callsign is for. */
 enum { L_TEXT = 1, L_REALNAME, L_ATIS, L_KILL, L_INFO, L_VERSION };
 
+#define NAS_STARS_CA_MAX 64
+#define NAS_STARS_LOST_MAX 32
+
+typedef struct {
+    char key[36];                  /* the STARS_CA record's key */
+    char fac[NAS_ID_MAX + 1];
+    uint8_t clear;                 /* passes in a row without the conflict */
+} nas_stars_ca_count;
+
+typedef struct {
+    char id[17];                   /* the track id the client has */
+    uint64_t until;                /* endpoint clock: then it goes */
+} nas_stars_lost;
+
 /* The STARS display's engine-wide state. */
 typedef struct {
     uint32_t gen;                  /* bumped by every StarsTracks subscription (never 0 once used) */
@@ -208,6 +223,15 @@ typedef struct {
     int coord_sent;
     uint64_t next_coord;           /* endpoint clock, us: timed coordination states */
     uint32_t unsup_seq;            /* unsupported blocks made here */
+    /* automation (starsauto.c) */
+    uint64_t next_auto;            /* endpoint clock: the next pass */
+    uint64_t next_metar;           /* endpoint clock: the system altimeter's next METAR */
+    char metar_station[8];         /* the station asked */
+    int altim;                     /* the system altimeter, hundredths of an inch (-1 unknown) */
+    nas_stars_ca_count ca[NAS_STARS_CA_MAX]; /* the leader's clear passes per conflict */
+    size_t nca;
+    nas_stars_lost lost[NAS_STARS_LOST_MAX]; /* tracks whose target was lost, waiting for a coast record */
+    size_t nlost;
 } nas_stars_state;
 
 /* The ERAM display's engine-wide state. */
@@ -284,7 +308,11 @@ enum {
     NAS_FK_ERAM_BLOCK = 27,        /* a sector's state on a data block (ARTCC; key: sector "/" callsign) */
     NAS_FK_CID = 28,               /* computer ids (ARTCC; key: "CID" and their first digit) */
     NAS_FK_STARS_UNSUP = 29,       /* an unsupported data block (STARS facility; key: its track id) */
-    NAS_FK_STARS_COORD = 30        /* a coordination list entry (STARS facility; key: list "/" aircraft id) */
+    NAS_FK_STARS_COORD = 30,       /* a coordination list entry (STARS facility; key: list "/" aircraft id) */
+    NAS_FK_STARS_LINE = 31,        /* a line number (STARS facility; key: aircraft id) */
+    NAS_FK_STARS_COAST = 32,       /* a coasting track (STARS facility; key: its track id) */
+    NAS_FK_STARS_CA = 33,          /* a conflict alert pair (STARS facility; key: "a/b") */
+    NAS_FK_STARS_ATPA = 34         /* a trailing track's ATPA state (STARS facility; key: its track id) */
 };
 
 /* A secondary position of this session. */
@@ -365,6 +393,8 @@ struct nas {
     nas_artcc *artcc;
     size_t nartcc;
     nas_navdata nav;               /* NavData.dat, as served */
+    nas_acdata ac;                 /* aircraft types: wake classes */
+    int ac_builtin;                /* the built-in table (the data has no documents) */
     buf nav_bytes;
     long long nav_serial;          /* what the configuration says (the file's age) */
     nas_cred tok[NAS_MAX_TOKENS];
@@ -407,6 +437,7 @@ struct nas {
     nas_pos_state ps;
     nas_plan_state pl;
     uint64_t sh_next_cid;          /* endpoint clock: the next computer id pass */
+    int unbind_why;                /* the reason of the unbind being handled (V2_UNBIND_*) */
     int link_down;                 /* the network link is down (the client was told) */
     int dedup_k;                   /* the callsign alternative being checked (-1: done) */
     uint32_t dedup_q;              /* its label search */
@@ -543,6 +574,12 @@ void nas_stars_push_tracks(nas *e, nas_conn *c, const nas_topic *t);
 void nas_stars_push_consolidation(nas *e, nas_conn *c, const nas_topic *t);
 void nas_stars_push_coordination(nas *e, nas_conn *c, const nas_topic *t);
 void nas_stars_push_configuration(nas *e, nas_conn *c, const nas_topic *t);
+void nas_stars_push_lines(nas *e, nas_conn *c, const nas_topic *t);
+void nas_stars_push_conflicts(nas *e, nas_conn *c, const nas_topic *t);
+/* Forget the automation's state (a session ends). */
+void nas_stars_reset(nas *e);
+/* A METAR came: the system altimeter's? */
+void nas_stars_metar(nas *e, slice station, const char *text);
 /* Hub methods (r at the first argument; every invocation is completed). */
 void nas_stars_command(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 void nas_stars_shared_state(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
