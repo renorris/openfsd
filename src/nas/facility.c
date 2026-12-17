@@ -1,0 +1,662 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+#include "nas/facility.h"
+
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/json.h"
+#include "core/slice.h"
+
+#define MAX_DOC (64u << 20)
+#define MAX_ITEMS 100000u
+
+typedef struct {
+    nas_artcc *a;
+    const json_tok *t;
+    char *err;
+    size_t cap;
+    int bad;
+} rd;
+
+void nas_cat(char *out, size_t cap, ...)
+{
+    va_list ap;
+    const char *p;
+    size_t n = 0;
+    if (cap == 0)
+        return;
+    va_start(ap, cap);
+    while ((p = va_arg(ap, const char *)) != NULL)
+        while (*p && n + 1u < cap)
+            out[n++] = *p++;
+    va_end(ap);
+    out[n] = '\0';
+}
+
+int nas_dec(char *out, size_t cap, long long v, int width)
+{
+    char tmp[24];
+    size_t n = 0, i = 0;
+    unsigned long long u = v < 0 ? 0ull - (unsigned long long)v : (unsigned long long)v;
+    do {
+        tmp[n++] = (char)('0' + (int)(u % 10u));
+        u /= 10u;
+    } while (u > 0 && n < sizeof tmp);
+    while ((int)n < width && n < sizeof tmp)
+        tmp[n++] = '0';
+    if (cap == 0 || n + (v < 0 ? 1u : 0u) >= cap) {
+        if (cap > 0)
+            out[0] = '\0';
+        return -1;
+    }
+    if (v < 0)
+        out[i++] = '-';
+    while (n > 0)
+        out[i++] = tmp[--n];
+    out[i] = '\0';
+    return 0;
+}
+
+void nas_hex64(char out[17], uint64_t v)
+{
+    static const char D[] = "0123456789abcdef";
+    int i;
+    for (i = 15; i >= 0; i--) {
+        out[i] = D[v & 15u];
+        v >>= 4;
+    }
+    out[16] = '\0';
+}
+
+static void fail(rd *r, const char *what, const char *id)
+{
+    if (r->bad)
+        return;
+    r->bad = 1;
+    if (r->cap > 0)
+        nas_cat(r->err, r->cap, what, id && id[0] ? ": " : "", id ? id : "", (const char *)NULL);
+}
+
+/* A string member into out; "" when absent or null. */
+static void get_str(rd *r, int obj, const char *key, char *out, size_t cap, const char *what)
+{
+    int i = json_get(r->t, obj, key);
+    out[0] = '\0';
+    if (i < 0 || r->t[i].kind == JSON_NULL)
+        return;
+    if (json_string(&r->t[i], out, cap) != 0) {
+        out[0] = '\0';
+        fail(r, what, key);
+    }
+}
+
+static long long get_int(rd *r, int obj, const char *key, long long dflt)
+{
+    int i = json_get(r->t, obj, key);
+    int64_t v;
+    if (i < 0 || r->t[i].kind != JSON_NUMBER)
+        return dflt;
+    if (json_int(&r->t[i], -2147483647LL, 2147483647LL, &v) != 0)
+        return dflt;
+    return (long long)v;
+}
+
+static int get_bool(rd *r, int obj, const char *key)
+{
+    int i = json_get(r->t, obj, key), v = 0;
+    if (i < 0 || json_bool(&r->t[i], &v) != 0)
+        return 0;
+    return v;
+}
+
+static int get_geo(rd *r, int obj, nas_geo *g)
+{
+    int la, lo;
+    double x, y;
+    if (obj < 0 || r->t[obj].kind != JSON_OBJECT)
+        return 0;
+    la = json_get(r->t, obj, "lat");
+    lo = json_get(r->t, obj, "lon");
+    if (la < 0 || lo < 0 || r->t[la].kind != JSON_NUMBER || r->t[lo].kind != JSON_NUMBER ||
+        slice_to_double(r->t[la].raw, &x) != 0 || slice_to_double(r->t[lo].raw, &y) != 0)
+        return 0;
+    if (x < -90.0 || x > 90.0 || y < -180.0 || y > 180.0)
+        return 0;
+    g->lat = x;
+    g->lon = y;
+    return 1;
+}
+
+/* Elements of an array member, walked in order: the first index, then
+ * next() until count. */
+static int arr_of(rd *r, int obj, const char *key, int *count)
+{
+    int i = obj >= 0 ? json_get(r->t, obj, key) : -1;
+    *count = 0;
+    if (i < 0 || r->t[i].kind != JSON_ARRAY)
+        return -1;
+    *count = r->t[i].size;
+    return i + 1;
+}
+static int next_el(rd *r, int i) { return r->t[i].end; }
+
+static void *grow(void *p, size_t *cap, size_t n, size_t sz)
+{
+    size_t c;
+    void *q;
+    if (n < *cap)
+        return p;
+    if (n >= MAX_ITEMS)
+        return NULL;
+    c = *cap ? *cap * 2u : 8u;
+    q = realloc(p, c * sz);
+    if (q == NULL)
+        return NULL;
+    *cap = c;
+    return q;
+}
+
+typedef struct {
+    size_t fac, pos, tcp, area, bank, vis, vmap;
+} caps;
+
+static int type_of(const char *s)
+{
+    if (strcmp(s, "Artcc") == 0)
+        return NAS_FAC_ARTCC;
+    if (strcmp(s, "Tracon") == 0)
+        return NAS_FAC_TRACON;
+    if (strcmp(s, "AtctRapcon") == 0)
+        return NAS_FAC_ATCT_RAPCON;
+    if (strcmp(s, "AtctTracon") == 0)
+        return NAS_FAC_ATCT_TRACON;
+    if (strcmp(s, "Atct") == 0)
+        return NAS_FAC_ATCT;
+    return -1;
+}
+
+/* A four-digit code written as a decimal number (4601) as an octal value. */
+static int code_of(long long v, uint16_t *out)
+{
+    unsigned d[4], i;
+    if (v < 0 || v > 7777)
+        return -1;
+    for (i = 0; i < 4; i++) {
+        d[i] = (unsigned)(v % 10);
+        if (d[i] > 7)
+            return -1;
+        v /= 10;
+    }
+    *out = (uint16_t)(d[3] << 9 | d[2] << 6 | d[1] << 3 | d[0]);
+    return 0;
+}
+
+static void add_banks(rd *r, caps *c, int cfg, int fac, int eram)
+{
+    nas_artcc *a = r->a;
+    int n, k, e = arr_of(r, cfg, "beaconCodeBanks", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_bank b;
+        void *p;
+        memset(&b, 0, sizeof b);
+        b.fac = fac;
+        b.eram = eram;
+        if (code_of(get_int(r, e, "start", -1), &b.first) != 0 || code_of(get_int(r, e, "end", -1), &b.last) != 0 ||
+            b.last < b.first)
+            continue; /* not a usable bank: skipped, not fatal */
+        p = grow(a->bank, &c->bank, a->nbank, sizeof *a->bank);
+        if (p == NULL) {
+            fail(r, "too many code banks", NULL);
+            return;
+        }
+        a->bank = p;
+        a->bank[a->nbank++] = b;
+    }
+}
+
+static void read_stars(rd *r, caps *c, int cfg, int fac)
+{
+    nas_artcc *a = r->a;
+    int n, k, e;
+    e = arr_of(r, cfg, "areas", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_area ar;
+        void *p;
+        memset(&ar, 0, sizeof ar);
+        ar.fac = fac;
+        get_str(r, e, "id", ar.id, sizeof ar.id, "bad STARS area id");
+        get_str(r, e, "name", ar.name, sizeof ar.name, "bad STARS area name");
+        ar.has_center = get_geo(r, json_get(r->t, e, "visibilityCenter"), &ar.center);
+        ar.range_nm = (int)get_int(r, e, "surveillanceRange", 50);
+        if (ar.range_nm <= 0 || ar.range_nm > 1000)
+            ar.range_nm = 50;
+        p = grow(a->area, &c->area, a->narea, sizeof *a->area);
+        if (p == NULL) {
+            fail(r, "too many areas", NULL);
+            return;
+        }
+        a->area = p;
+        a->area[a->narea++] = ar;
+    }
+    e = arr_of(r, cfg, "tcps", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_tcp t;
+        void *p;
+        memset(&t, 0, sizeof t);
+        t.fac = fac;
+        get_str(r, e, "id", t.id, sizeof t.id, "bad TCP id");
+        get_str(r, e, "sectorId", t.sector, sizeof t.sector, "bad TCP sector");
+        get_str(r, e, "parentTcpId", t.parent, sizeof t.parent, "bad TCP parent");
+        t.subset = (int)get_int(r, e, "subset", 0);
+        if (t.id[0] == '\0') {
+            fail(r, "TCP without an id", NULL);
+            return;
+        }
+        p = grow(a->tcp, &c->tcp, a->ntcp, sizeof *a->tcp);
+        if (p == NULL) {
+            fail(r, "too many TCPs", NULL);
+            return;
+        }
+        a->tcp = p;
+        a->tcp[a->ntcp++] = t;
+    }
+    add_banks(r, c, cfg, fac, 0);
+}
+
+static void read_positions(rd *r, caps *c, int obj, int fac)
+{
+    nas_artcc *a = r->a;
+    int n, k, e = arr_of(r, obj, "positions", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e)) {
+        nas_pos p;
+        int ec, sc;
+        long long f;
+        void *q;
+        memset(&p, 0, sizeof p);
+        p.fac = fac;
+        get_str(r, e, "id", p.id, sizeof p.id, "bad position id");
+        get_str(r, e, "name", p.name, sizeof p.name, "bad position name");
+        get_str(r, e, "radioName", p.radio_name, sizeof p.radio_name, "bad radio name");
+        get_str(r, e, "callsign", p.callsign, sizeof p.callsign, "bad callsign");
+        p.starred = get_bool(r, e, "starred");
+        f = get_int(r, e, "frequency", 0);
+        p.freq_hz = f > 0 ? (uint32_t)f : 0u;
+        ec = json_get(r->t, e, "eramConfiguration");
+        if (ec >= 0 && r->t[ec].kind == JSON_OBJECT) {
+            p.has_eram = 1;
+            get_str(r, ec, "sectorId", p.eram_sector, sizeof p.eram_sector, "bad ERAM sector");
+        }
+        sc = json_get(r->t, e, "starsConfiguration");
+        if (sc >= 0 && r->t[sc].kind == JSON_OBJECT) {
+            p.has_stars = 1;
+            get_str(r, sc, "areaId", p.area, sizeof p.area, "bad STARS area");
+            get_str(r, sc, "colorSet", p.color_set, sizeof p.color_set, "bad colour set");
+            get_str(r, sc, "tcpId", p.tcp, sizeof p.tcp, "bad TCP");
+            if (p.color_set[0] == '\0')
+                memcpy(p.color_set, "Tcw", 4);
+        }
+        if (p.id[0] == '\0' || p.callsign[0] == '\0') {
+            fail(r, "position without an id or callsign", p.id);
+            return;
+        }
+        q = grow(a->pos, &c->pos, a->npos, sizeof *a->pos);
+        if (q == NULL) {
+            fail(r, "too many positions", NULL);
+            return;
+        }
+        a->pos = q;
+        a->pos[a->npos++] = p;
+    }
+}
+
+static void read_facility(rd *r, caps *c, int obj, int parent, int depth)
+{
+    nas_artcc *a = r->a;
+    nas_fac f;
+    char ty[16];
+    int idx, n, k, e, sub;
+    void *p;
+    if (obj < 0 || r->t[obj].kind != JSON_OBJECT) {
+        fail(r, "facility is not an object", NULL);
+        return;
+    }
+    memset(&f, 0, sizeof f);
+    f.parent = parent;
+    get_str(r, obj, "id", f.id, sizeof f.id, "bad facility id");
+    get_str(r, obj, "name", f.name, sizeof f.name, "bad facility name");
+    get_str(r, obj, "type", ty, sizeof ty, "bad facility type");
+    if (r->bad)
+        return;
+    if (f.id[0] == '\0' || type_of(ty) < 0) {
+        fail(r, "facility without an id or a known type", f.id);
+        return;
+    }
+    if (nas_artcc_facility(a, f.id) >= 0) {
+        fail(r, "duplicate facility id", f.id);
+        return;
+    }
+    f.type = (uint8_t)type_of(ty);
+    sub = json_get(r->t, obj, "starsConfiguration");
+    f.stars = sub >= 0 && r->t[sub].kind == JSON_OBJECT;
+    {
+        int ec = json_get(r->t, obj, "eramConfiguration");
+        f.eram = ec >= 0 && r->t[ec].kind == JSON_OBJECT;
+        if (f.eram && depth == 0) {
+            get_str(r, ec, "nasId", a->nas_id, sizeof a->nas_id, "bad nasId");
+            add_banks(r, c, ec, (int)a->nfac, 1);
+        }
+    }
+    {
+        int ac = json_get(r->t, obj, "asdexConfiguration"), tc = json_get(r->t, obj, "towerCabConfiguration");
+        f.has_tower = (ac >= 0 && get_geo(r, json_get(r->t, ac, "towerLocation"), &f.tower)) ||
+                      (tc >= 0 && get_geo(r, json_get(r->t, tc, "towerLocation"), &f.tower));
+    }
+    p = grow(a->fac, &c->fac, a->nfac, sizeof *a->fac);
+    if (p == NULL) {
+        fail(r, "too many facilities", NULL);
+        return;
+    }
+    a->fac = p;
+    idx = (int)a->nfac;
+    a->fac[a->nfac++] = f;
+    if (f.stars)
+        read_stars(r, c, sub, idx);
+    read_positions(r, c, obj, idx);
+    if (depth >= 2)
+        return; /* three levels: deeper facilities are not used */
+    e = arr_of(r, obj, "childFacilities", &n);
+    for (k = 0; k < n && !r->bad; k++, e = next_el(r, e))
+        read_facility(r, c, e, idx, depth + 1);
+}
+
+int nas_artcc_parse(nas_artcc *a, const char *doc, size_t n, char *err, size_t cap)
+{
+    rd r;
+    caps c;
+    json_tok *t;
+    size_t ntok = n / 2u + 64u;
+    int k, root, e, cnt, i;
+    memset(a, 0, sizeof *a);
+    memset(&c, 0, sizeof c);
+    if (cap > 0)
+        err[0] = '\0';
+    if (n > MAX_DOC) {
+        if (cap > 0)
+            nas_cat(err, cap, "document too large", (const char *)NULL);
+        return -1;
+    }
+    t = malloc(ntok * sizeof *t);
+    if (t == NULL) {
+        if (cap > 0)
+            nas_cat(err, cap, "out of memory", (const char *)NULL);
+        return -1;
+    }
+    k = json_parse(slice_make(doc, n), t, (int)ntok);
+    if (k <= 0 || t[0].kind != JSON_OBJECT) {
+        free(t);
+        if (cap > 0)
+            nas_cat(err, cap, "not a JSON object", (const char *)NULL);
+        return -1;
+    }
+    r.a = a;
+    r.t = t;
+    r.err = err;
+    r.cap = cap;
+    r.bad = 0;
+    get_str(&r, 0, "id", a->id, sizeof a->id, "bad id");
+    get_str(&r, 0, "lastUpdatedAt", a->updated, sizeof a->updated, "bad lastUpdatedAt");
+    if (!r.bad && a->id[0] == '\0')
+        fail(&r, "no id", NULL);
+    root = json_get(t, 0, "facility");
+    if (!r.bad)
+        read_facility(&r, &c, root, -1, 0);
+    e = arr_of(&r, 0, "visibilityCenters", &cnt);
+    for (i = 0; i < cnt && !r.bad; i++, e = next_el(&r, e)) {
+        nas_geo g;
+        void *p;
+        if (!get_geo(&r, e, &g))
+            continue;
+        p = grow(a->vis, &c.vis, a->nvis, sizeof *a->vis);
+        if (p == NULL) {
+            fail(&r, "too many visibility centres", NULL);
+            break;
+        }
+        a->vis = p;
+        a->vis[a->nvis++] = g;
+    }
+    e = arr_of(&r, 0, "videoMaps", &cnt);
+    for (i = 0; i < cnt && !r.bad; i++, e = next_el(&r, e)) {
+        char id[NAS_ID_MAX + 1];
+        void *p;
+        get_str(&r, e, "id", id, sizeof id, "bad video map id");
+        if (id[0] == '\0')
+            continue;
+        p = grow(a->vmap, &c.vmap, a->nvmap, sizeof *a->vmap);
+        if (p == NULL) {
+            fail(&r, "too many video maps", NULL);
+            break;
+        }
+        a->vmap = p;
+        memcpy(a->vmap[a->nvmap++], id, sizeof id);
+    }
+    free(t);
+    if (r.bad) {
+        nas_artcc_free(a);
+        return -1;
+    }
+    if (a->nas_id[0] == '\0') {
+        a->nas_id[0] = a->id[0];
+        a->nas_id[1] = '\0';
+    }
+    memcpy(a->name, a->fac[0].name, sizeof a->name);
+    a->doc = malloc(n ? n : 1u);
+    if (a->doc == NULL) {
+        nas_artcc_free(a);
+        if (cap > 0)
+            nas_cat(err, cap, "out of memory", (const char *)NULL);
+        return -1;
+    }
+    memcpy(a->doc, doc, n);
+    a->doc_len = n;
+    return 0;
+}
+
+void nas_artcc_free(nas_artcc *a)
+{
+    free(a->doc);
+    free(a->fac);
+    free(a->pos);
+    free(a->tcp);
+    free(a->area);
+    free(a->bank);
+    free(a->vis);
+    free(a->vmap);
+    memset(a, 0, sizeof *a);
+}
+
+int nas_artcc_facility(const nas_artcc *a, const char *id)
+{
+    size_t i;
+    for (i = 0; i < a->nfac; i++)
+        if (strcmp(a->fac[i].id, id) == 0)
+            return (int)i;
+    return -1;
+}
+
+const nas_pos *nas_artcc_position(const nas_artcc *a, const char *id)
+{
+    size_t i;
+    for (i = 0; i < a->npos; i++)
+        if (strcmp(a->pos[i].id, id) == 0)
+            return &a->pos[i];
+    return NULL;
+}
+
+int nas_artcc_tcp_index(const nas_artcc *a, const char *id)
+{
+    size_t i;
+    if (id == NULL || id[0] == '\0')
+        return -1;
+    for (i = 0; i < a->ntcp; i++)
+        if (strcmp(a->tcp[i].id, id) == 0)
+            return (int)i;
+    return -1;
+}
+
+const nas_tcp *nas_artcc_tcp(const nas_artcc *a, const char *id)
+{
+    int i = nas_artcc_tcp_index(a, id);
+    return i < 0 ? NULL : &a->tcp[i];
+}
+
+const nas_area *nas_artcc_area(const nas_artcc *a, int fac, const char *id)
+{
+    size_t i;
+    for (i = 0; i < a->narea; i++)
+        if (a->area[i].fac == fac && strcmp(a->area[i].id, id) == 0)
+            return &a->area[i];
+    return NULL;
+}
+
+int nas_artcc_video_map(const nas_artcc *a, const char *id)
+{
+    size_t i;
+    for (i = 0; i < a->nvmap; i++)
+        if (strcmp(a->vmap[i], id) == 0)
+            return 1;
+    return 0;
+}
+
+static int ieq(const char *x, const char *y)
+{
+    for (; *x && *y; x++, y++) {
+        char p = *x >= 'a' && *x <= 'z' ? (char)(*x - 32) : *x;
+        char q = *y >= 'a' && *y <= 'z' ? (char)(*y - 32) : *y;
+        if (p != q)
+            return 0;
+    }
+    return *x == *y;
+}
+
+const nas_pos *nas_artcc_by_callsign(const nas_artcc *a, const char *callsign, uint32_t freq_hz)
+{
+    const nas_pos *first = NULL;
+    size_t i;
+    for (i = 0; i < a->npos; i++) {
+        if (!ieq(a->pos[i].callsign, callsign))
+            continue;
+        if (freq_hz == 0 || a->pos[i].freq_hz == freq_hz)
+            return &a->pos[i];
+        if (first == NULL)
+            first = &a->pos[i];
+    }
+    return first;
+}
+
+int nas_artcc_stars_facility(const nas_artcc *a, int fac)
+{
+    while (fac >= 0 && (size_t)fac < a->nfac) {
+        if (a->fac[fac].stars)
+            return fac;
+        fac = a->fac[fac].parent;
+    }
+    return -1;
+}
+
+void nas_tcp_text(const nas_tcp *t, char out[24])
+{
+    char n[12];
+    (void)nas_dec(n, sizeof n, t->subset, 0);
+    nas_cat(out, 24, n, t->sector, (const char *)NULL);
+}
+
+void nas_consolidate(const nas_artcc *a, int stars_fac, const unsigned char *open, int *owner)
+{
+    size_t i;
+    for (i = 0; i < a->ntcp; i++) {
+        int cur = (int)i, hops = 0;
+        owner[i] = -1;
+        if (a->tcp[i].fac != stars_fac || open[i])
+            continue;
+        /* Up the parents (bounded: a cycle in the data ends the walk). */
+        while (hops++ < (int)a->ntcp) {
+            int p = nas_artcc_tcp_index(a, a->tcp[cur].parent);
+            if (p < 0 || p == (int)i)
+                break;
+            if (open[p]) {
+                owner[i] = p;
+                break;
+            }
+            cur = p;
+        }
+    }
+}
+
+void nas_position_view(const nas_artcc *a, const nas_pos *p, nas_geo *center, int *range_nm)
+{
+    const nas_fac *f = &a->fac[p->fac];
+    int sf = nas_artcc_stars_facility(a, p->fac);
+    size_t i;
+    center->lat = a->nvis ? a->vis[0].lat : 0.0;
+    center->lon = a->nvis ? a->vis[0].lon : 0.0;
+    *range_nm = 400;
+    if (f->type == NAS_FAC_ATCT && f->has_tower) {
+        *center = f->tower;
+        *range_nm = 40;
+        return;
+    }
+    if (sf >= 0) {
+        const nas_area *ar = p->has_stars ? nas_artcc_area(a, sf, p->area) : NULL;
+        if (ar == NULL)
+            for (i = 0; i < a->narea; i++)
+                if (a->area[i].fac == sf) {
+                    ar = &a->area[i];
+                    break;
+                }
+        if (ar != NULL && ar->has_center) {
+            *center = ar->center;
+            *range_nm = ar->range_nm < 60 ? 60 : ar->range_nm;
+            if (f->type == NAS_FAC_ATCT)
+                *range_nm = 40;
+            return;
+        }
+    }
+    if (f->has_tower) {
+        *center = f->tower;
+        *range_nm = 40;
+    }
+}
+
+static int ends_with(const char *s, const char *suf)
+{
+    size_t n = strlen(s), k = strlen(suf);
+    return n >= k && ieq(s + n - k, suf);
+}
+
+int nas_facility_code(const nas_artcc *a, const nas_pos *p, const char *callsign)
+{
+    if (ends_with(callsign, "_OBS"))
+        return 0;
+    if (ends_with(callsign, "_FSS"))
+        return 1;
+    if (ends_with(callsign, "_DEL") || ends_with(callsign, "_RMP"))
+        return 2;
+    if (ends_with(callsign, "_GND"))
+        return 3;
+    if (ends_with(callsign, "_TWR"))
+        return 4;
+    if (ends_with(callsign, "_APP") || ends_with(callsign, "_DEP"))
+        return 5;
+    if (ends_with(callsign, "_CTR"))
+        return 6;
+    if (a == NULL || p == NULL)
+        return 0;
+    switch (a->fac[p->fac].type) {
+    case NAS_FAC_ARTCC: return 6;
+    case NAS_FAC_ATCT: return 4;
+    default: return 5;
+    }
+}

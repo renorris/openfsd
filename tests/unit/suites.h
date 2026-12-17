@@ -44,6 +44,7 @@
     X(v2srv)        \
     X(link)         \
     X(nas)          \
+    X(nas_engine)   \
     X(roles)        \
     X(p2p)          \
     X(gui_model)    \

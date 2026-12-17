@@ -1,0 +1,218 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The nas engine's insides, shared by its files:
+ *   engine.c     lifecycle, the v2 session and what it sees (open positions,
+ *                flight plans, tracks, text), the UDP side channel
+ *   endpoints.c  the HTTP documents, sign-in and the hub upgrade
+ *   hubcalls.c   the hub methods the client invokes, and the topic table
+ *
+ * Display modules (STARS, ERAM, tower) plug in at three places: a row in
+ * the hub method table (hubcalls.c), a row in the topic table (what a
+ * subscription pushes first), and the view hooks (nas_view_*) that tell
+ * them about targets, tracks and plans. Their actions go out through the
+ * nas_send_* helpers below, as the v2 ATC messages every controller uses.
+ */
+#ifndef OPENFSD_NAS_INTERNAL_H
+#define OPENFSD_NAS_INTERNAL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/buf.h"
+#include "http/http.h"
+#include "link/alias.h"
+#include "nas/dto.h"
+#include "nas/facility.h"
+#include "nas/hub.h"
+#include "nas/nas.h"
+#include "net/udp.h"
+
+#define NAS_MAX_TOKENS 4
+#define NAS_MAX_NEG 8
+#define NAS_MAX_CONNS 8
+#define NAS_MAX_SUBS 64
+#define NAS_MAX_WAIT 16
+#define NAS_SECRET_MAX 256
+#define NAS_INFO_MAX 1024
+
+enum { NAS_S_NONE, NAS_S_LOGIN, NAS_S_ONLINE };
+
+/* Signed-in credentials (POST /api/fsd-jwt) and the local token for them. */
+typedef struct {
+    char token[44];          /* "" unused */
+    uint32_t cid;
+    char secret[NAS_SECRET_MAX];
+    long long expires_ms;
+} nas_cred;
+
+/* A negotiated hub connection waiting for its WebSocket. */
+typedef struct {
+    char id[24];             /* "" unused */
+    uint32_t cid;
+    char secret[NAS_SECRET_MAX];
+    long long expires_ms;
+} nas_neg;
+
+typedef struct nas_conn nas_conn;
+struct nas_conn {
+    nas *e;
+    nas_hub *h;
+    char conn_id[24];
+    uint32_t cid;
+    char secret[NAS_SECRET_MAX];
+    int configured;          /* GetServerConfiguration answered: calls may go out */
+    nas_topic subs[NAS_MAX_SUBS];
+    size_t nsubs;
+    int udp_ok;
+    udp_addr udp;
+};
+
+/* The shared track of a target (v2 TRACK): the source of truth for owner,
+ * handoff, point-outs and the data controllers set. */
+typedef struct {
+    uint32_t revision;
+    uint64_t writer, owner, handoff_to;
+    char owner_label[17];
+    uint32_t temp_alt, final_alt;  /* feet, 0 none */
+    uint16_t beacon;               /* octal value, V2_CODE_NONE */
+    char voice[9];
+    char scratchpad[65], scratchpad2[65];
+    char global_data[257];
+    uint8_t npo;
+    v2_track_po po[V2_MAX_POINTOUTS];
+} nas_track;
+
+/* Someone in view (v2c_aircraft.user). */
+typedef struct {
+    char name[LNK_NAME_MAX + 1];   /* the callsign the client knows */
+    char id[17];                   /* open position id */
+    int have_atc;
+    uint8_t facility, nfreq;
+    uint32_t freq_khz[V2_MAX_FREQS];
+    uint8_t *fp;                   /* the newest FLIGHT_PLAN, encoded */
+    size_t fp_len;
+    long long fp_at;               /* unix seconds it arrived */
+    char ecid[4];                  /* computer id */
+    char status[12];               /* what the client was last told */
+    int have_track;
+    nas_track trk;
+} nas_ac;
+
+/* Requests waiting for the network's answer. */
+typedef struct {
+    int kind;                      /* 0 free, W_CODE, W_METAR, W_TEXT */
+    uint32_t id;                   /* req_id, query id */
+    nas_conn *conn;
+    char inv[32];                  /* the hub invocation to complete ("" none) */
+    char method[40];
+    http_req *r;                   /* W_METAR */
+    char stations[8][8];
+    unsigned nst, got;
+    buf text;
+    char *msg;                     /* W_TEXT: the text to send once found */
+    long long deadline_ms;
+} nas_wait;
+enum { W_CODE = 1, W_METAR, W_TEXT };
+
+struct nas {
+    nas_config cfg;
+    loop *l;
+    http_server *http;
+    int port;
+    char host[64];
+    udp_sock udp;
+    int udp_on, udp_port;
+    char *data_dir;
+    nas_artcc *artcc;
+    size_t nartcc;
+    nas_cred tok[NAS_MAX_TOKENS];
+    nas_neg neg[NAS_MAX_NEG];
+    nas_conn *conn[NAS_MAX_CONNS];
+    size_t nconn;
+    /* the session */
+    nas_conn *owner;
+    v2c *c, *dying;
+    uint64_t dying_at, now, next_own;
+    int state, active;
+    char start_inv[32];
+    int artcc_i, fac_i;
+    const nas_pos *pos;
+    char role[16];
+    int rating;
+    char callsign[LNK_NAME_MAX + 1];
+    char real_name[65];
+    char info[NAS_INFO_MAX + 1];
+    char session_id[17];
+    uint32_t tx[NAS_MAX_FREQS], rx[NAS_MAX_FREQS];
+    size_t ntx, nrx;
+    v2_atc_config atc_sent;
+    int have_atc_sent;
+    lnk_aliases al;
+    uint32_t next_req;
+    nas_wait w[NAS_MAX_WAIT];
+    long long last_tick_ms;
+    nas_stats st;
+};
+
+/* ---- engine.c ------------------------------------------------------------------- */
+
+long long nas_wall_ms(nas *e);
+long long nas_unix_s(nas *e);
+uint64_t nas_now(nas *e);
+uint32_t nas_net_ms(nas *e);
+
+/* The session: start (the StartSession invocation waits for the login),
+ * end (log off), activation. */
+int nas_session_start(nas *e, nas_conn *c, const nas_start_dto *d, slice inv, char *err, size_t cap);
+void nas_session_end(nas *e, const char *why);
+void nas_session_activate(nas *e, int on);
+void nas_session_frequencies(nas *e);
+void nas_session_position(nas *e, const nas_pos *p);
+
+/* Calls to the client (nothing before GetServerConfiguration). */
+buf *nas_call(nas_conn *c, const char *target, uint32_t nargs);
+void nas_call_send(nas_conn *c);
+void nas_server_message(nas *e, const char *text);
+void nas_server_error(nas *e, const char *text);
+/* Complete an invocation with an error the client shows as text. */
+void nas_fail(nas_conn *c, slice inv, const char *method, const char *text);
+
+/* Topics: push the whole current state of a subscription (open positions,
+ * flight plans), and changes to every subscription of a category. */
+void nas_push_open_positions(nas *e, nas_conn *c, const nas_topic *t);
+void nas_push_flight_plans(nas *e, nas_conn *c, const nas_topic *t);
+
+/* Lookups by the client's callsign. */
+v2c_aircraft *nas_find_name(nas *e, const char *callsign);
+
+/* Out to the network: 0, or -1 (offline, or refused by the encoder). */
+int nas_send(nas *e, v2_msg *m);
+int nas_send_atc_data(nas *e, uint8_t op, uint64_t target, const char *arg);
+int nas_send_handoff(nas *e, uint8_t op, uint64_t to, uint64_t target);
+int nas_send_pointout(nas *e, uint64_t to, uint64_t target);
+int nas_send_text(nas *e, const v2_dest *to, const char *text);
+/* Private text to a callsign: in view, or found by a label search. */
+int nas_send_private(nas *e, const char *callsign, const char *text);
+/* A code for target from the position's banks; inv: the invocation to
+ * complete when the answer comes. */
+int nas_code_request(nas *e, nas_conn *c, uint64_t target, slice inv, const char *method);
+/* A flight plan create or amend. */
+int nas_amend_plan(nas *e, const nas_fp_edit *ed, char *err, size_t cap);
+
+/* A request waiting for an answer: a free slot, or NULL. */
+nas_wait *nas_wait_new(nas *e, int kind);
+void nas_wait_free(nas_wait *w);
+
+/* ---- endpoints.c ------------------------------------------------------------------ */
+
+void nas_http_handler(void *ctx, http_req *r);
+/* METAR answers over v2 (station, text; text NULL: none). */
+void nas_metar_answer(nas *e, slice station, const char *text, size_t n);
+void nas_metar_expire(nas *e, long long now_ms);
+
+/* ---- hubcalls.c ------------------------------------------------------------------- */
+
+void nas_hub_invoke(void *ud, nas_hub *h, const sr_msg *m);
+
+#endif

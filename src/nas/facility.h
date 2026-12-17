@@ -1,0 +1,156 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The facility model: one ARTCC document (JSON) read into the parts the
+ * nas engine works with: the facility tree (three levels: the ARTCC, its
+ * terminal facilities, their towers), positions with callsign, radio name
+ * and frequency, STARS areas, TCPs (with their default consolidation
+ * parent) and code banks, ERAM sectors, visibility centres and the video
+ * map catalogue. The document itself is kept as it came, to be served as
+ * it is.
+ *
+ * No I/O, no globals; the arrays belong to the nas_artcc and are freed with
+ * it. Strings that do not fit their fields make the document invalid
+ * rather than being cut (an id cut short would name something else).
+ */
+#ifndef OPENFSD_NAS_FACILITY_H
+#define OPENFSD_NAS_FACILITY_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define NAS_ID_MAX 47
+#define NAS_NAME_MAX 95
+#define NAS_CS_MAX 15
+
+/* Facility types, in the document's spelling: Artcc, Tracon, AtctRapcon,
+ * AtctTracon, Atct. */
+enum { NAS_FAC_ARTCC, NAS_FAC_TRACON, NAS_FAC_ATCT_RAPCON, NAS_FAC_ATCT_TRACON, NAS_FAC_ATCT };
+
+typedef struct {
+    double lat, lon; /* degrees */
+} nas_geo;
+
+typedef struct {
+    char id[NAS_ID_MAX + 1];
+    char name[NAS_NAME_MAX + 1];
+    uint8_t type;           /* NAS_FAC_* */
+    int parent;             /* index of the parent facility, -1 for the root */
+    int stars;              /* has a STARS adaptation (areas, TCPs, banks) */
+    int eram;               /* has an ERAM adaptation */
+    int has_tower;          /* tower location (ASDE-X or tower cab) */
+    nas_geo tower;
+} nas_fac;
+
+typedef struct {
+    char id[NAS_ID_MAX + 1];
+    char name[NAS_NAME_MAX + 1];
+    char radio_name[NAS_NAME_MAX + 1];
+    char callsign[NAS_CS_MAX + 1];
+    uint32_t freq_hz;
+    int fac;                /* facility index */
+    int starred;
+    int has_eram;           /* ERAM position: eram_sector */
+    char eram_sector[NAS_ID_MAX + 1];
+    int has_stars;          /* STARS position: area, colour set, TCP */
+    char area[NAS_ID_MAX + 1];
+    char color_set[8];
+    char tcp[NAS_ID_MAX + 1];
+} nas_pos;
+
+typedef struct {
+    char id[NAS_ID_MAX + 1];
+    int subset;
+    char sector[16];
+    char parent[NAS_ID_MAX + 1]; /* default consolidation target, "" for none */
+    int fac;
+} nas_tcp;
+
+typedef struct {
+    char id[NAS_ID_MAX + 1];
+    char name[NAS_NAME_MAX + 1];
+    int fac;
+    int has_center;
+    nas_geo center;
+    int range_nm;
+} nas_area;
+
+/* A transponder code bank, as octal values (the document writes the four
+ * digits as a decimal number: 4601 is 04601). */
+typedef struct {
+    int fac;
+    int eram;               /* from the ERAM adaptation (else STARS) */
+    uint16_t first, last;
+} nas_bank;
+
+typedef struct {
+    char id[NAS_ID_MAX + 1];
+    char nas_id[8];          /* one letter or so: the ERAM nasId, else the id's first letter */
+    char name[NAS_NAME_MAX + 1];
+    char updated[40];        /* lastUpdatedAt, as the document writes it */
+    char *doc;               /* the document */
+    size_t doc_len;
+    nas_fac *fac;
+    size_t nfac;
+    nas_pos *pos;
+    size_t npos;
+    nas_tcp *tcp;
+    size_t ntcp;
+    nas_area *area;
+    size_t narea;
+    nas_bank *bank;
+    size_t nbank;
+    nas_geo *vis;            /* visibility centres */
+    size_t nvis;
+    char (*vmap)[NAS_ID_MAX + 1]; /* video map ids */
+    size_t nvmap;
+} nas_artcc;
+
+/* Read a document (copied). 0, or -1 with a reason in err. */
+/* Text without printf: out gets the C strings up to the NULL that ends the
+ * list, cut to fit cap (always NUL-terminated). */
+void nas_cat(char *out, size_t cap, ...);
+/* v in decimal, zero-padded to width digits (0: as is); -1 if it does
+ * not fit (out is then ""). */
+int nas_dec(char *out, size_t cap, long long v, int width);
+/* v as 16 lowercase hex digits. */
+void nas_hex64(char out[17], uint64_t v);
+
+int nas_artcc_parse(nas_artcc *a, const char *doc, size_t n, char *err, size_t cap);
+void nas_artcc_free(nas_artcc *a);
+
+/* Lookups: an index or -1, or a pointer or NULL. */
+int nas_artcc_facility(const nas_artcc *a, const char *id);
+const nas_pos *nas_artcc_position(const nas_artcc *a, const char *id);
+const nas_tcp *nas_artcc_tcp(const nas_artcc *a, const char *id);
+int nas_artcc_tcp_index(const nas_artcc *a, const char *id);
+const nas_area *nas_artcc_area(const nas_artcc *a, int fac, const char *id);
+/* The position a controller with this callsign works: the one whose
+ * callsign matches (letter case ignored); of several, the one on freq_hz
+ * (0: the first). */
+const nas_pos *nas_artcc_by_callsign(const nas_artcc *a, const char *callsign, uint32_t freq_hz);
+/* The facility whose STARS adaptation fac uses: fac itself, or the
+ * terminal facility above it. -1 if none. */
+int nas_artcc_stars_facility(const nas_artcc *a, int fac);
+int nas_artcc_video_map(const nas_artcc *a, const char *id);
+
+/* A TCP's text: subset and sector ("1A"). */
+void nas_tcp_text(const nas_tcp *t, char out[24]);
+
+/* Consolidation of a STARS facility's TCPs. open[i] (one per a->tcp) says
+ * whether TCP i is staffed. Each TCP that is not staffed goes to the first
+ * staffed TCP up its chain of default consolidation parents: owner[i] is
+ * that TCP's index, or -1 (staffed itself, or nobody up the chain is).
+ * TCPs of other facilities get -1. */
+void nas_consolidate(const nas_artcc *a, int stars_fac, const unsigned char *open, int *owner);
+
+/* Where a position looks from and how far (nm), for the v2 view: a STARS
+ * area's centre and range, a tower's location, or the ARTCC's first
+ * visibility centre. */
+void nas_position_view(const nas_artcc *a, const nas_pos *p, nas_geo *center, int *range_nm);
+
+/* FSD facility code (0 OBS .. 6 CTR) for a callsign, by its suffix, else by
+ * the facility type. */
+int nas_facility_code(const nas_artcc *a, const nas_pos *p, const char *callsign);
+
+#endif

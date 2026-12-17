@@ -1,0 +1,522 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The hub methods the client invokes, and the topics it subscribes to.
+ * Every invocation is completed: with a value, empty, or an error the
+ * client shows as text. */
+#include "nas/internal.h"
+
+#include <string.h>
+
+#include "core/log.h"
+
+#define NOT_YET "This is not available on openfsd yet."
+
+typedef struct {
+    nas *e;
+    nas_conn *c;
+    nas_hub *h;
+    const sr_msg *m;
+    slice inv;
+    char method[40];
+    mp_reader r;      /* positioned at the first argument */
+    uint32_t nargs;
+} call;
+
+static void done(call *k) { nas_hub_complete_void(k->h, k->inv); }
+static void fail(call *k, const char *text) { nas_fail(k->c, k->inv, k->method, text); }
+
+/* A string argument (nil: ""). */
+static int arg_str(call *k, char *out, size_t cap) { return mp_read_cstr(&k->r, out, cap); }
+
+static int session_ok(call *k)
+{
+    if (k->e->owner != k->c || k->e->state != NAS_S_ONLINE) {
+        fail(k, "No session is running.");
+        return 0;
+    }
+    return 1;
+}
+
+/* ---- topics ------------------------------------------------------------------------- */
+
+typedef struct {
+    const char *category;
+    void (*push)(nas *e, nas_conn *c, const nas_topic *t); /* the current state, after a subscription */
+} topic_row;
+
+/* Display modules add their categories here; a category with no row is
+ * accepted and gets nothing. */
+static const topic_row TOPICS[] = {
+    {"OpenPositions", nas_push_open_positions},
+    {"FlightPlans", nas_push_flight_plans},
+};
+
+static void m_subscribe(call *k)
+{
+    nas_topic t;
+    nas_conn *c = k->c;
+    size_t i;
+    int have = 0;
+    /* Never an error: displays subscribe and do not expect one. */
+    if (nas_topic_read(&k->r, &t) != 0) {
+        done(k);
+        return;
+    }
+    for (i = 0; i < c->nsubs; i++)
+        have |= nas_topic_eq(&c->subs[i], &t);
+    if (!have && c->nsubs < NAS_MAX_SUBS)
+        c->subs[c->nsubs++] = t;
+    done(k);
+    for (i = 0; i < sizeof TOPICS / sizeof TOPICS[0]; i++)
+        if (strcmp(TOPICS[i].category, t.category) == 0)
+            TOPICS[i].push(k->e, c, &t);
+}
+
+static void m_unsubscribe(call *k)
+{
+    nas_topic t;
+    nas_conn *c = k->c;
+    size_t i;
+    if (nas_topic_read(&k->r, &t) == 0)
+        for (i = 0; i < c->nsubs; i++)
+            if (nas_topic_eq(&c->subs[i], &t)) {
+                c->subs[i] = c->subs[--c->nsubs];
+                break;
+            }
+    done(k);
+}
+
+/* ---- the session ---------------------------------------------------------------------- */
+
+static void m_server_configuration(call *k)
+{
+    buf *b = nas_hub_begin_result(k->h, k->inv);
+    mp_array(b, 1);
+    mp_int(b, k->e->udp_port);
+    nas_hub_send(k->h);
+    k->c->configured = 1;
+}
+
+static void m_start_session(call *k)
+{
+    nas_start_dto d;
+    char err[200];
+    if (nas_read_start(&k->r, &d) != 0) {
+        fail(k, "Malformed session request.");
+        return;
+    }
+    if (nas_session_start(k->e, k->c, &d, k->inv, err, sizeof err) != 0)
+        fail(k, err);
+    /* else completed once the network accepts the login */
+}
+
+static void m_end_session(call *k)
+{
+    if (k->e->owner == k->c)
+        nas_session_end(k->e, "the controller disconnected");
+    done(k);
+}
+
+static void set_active(call *k, int on)
+{
+    buf *b;
+    if (!session_ok(k))
+        return;
+    if (on && strcmp(k->e->role, "Observer") == 0) {
+        fail(k, "Observers cannot activate a session.");
+        return;
+    }
+    nas_session_activate(k->e, on);
+    done(k);
+    b = nas_call(k->c, "SetSessionActive", 1);
+    mp_bool(b, on);
+    nas_call_send(k->c);
+}
+
+static void m_activate(call *k) { set_active(k, 1); }
+static void m_deactivate(call *k) { set_active(k, 0); }
+
+static void m_get_sessions(call *k)
+{
+    buf *b = nas_hub_begin_result(k->h, k->inv);
+    mp_array(b, 0);
+    nas_hub_send(k->h);
+}
+
+static void m_set_frequencies(call *k)
+{
+    nas *e = k->e;
+    uint32_t tx[NAS_MAX_FREQS], rx[NAS_MAX_FREQS];
+    size_t ntx = 0, nrx = 0;
+    /* Never an error. The reader takes the whole arguments array. */
+    mp_reader_init(&k->r, k->m->args.p, k->m->args.n);
+    if (nas_read_freqs(&k->r, tx, &ntx, rx, &nrx) == 0 && e->owner == k->c) {
+        memcpy(e->tx, tx, sizeof tx);
+        memcpy(e->rx, rx, sizeof rx);
+        e->ntx = ntx;
+        e->nrx = nrx;
+        nas_session_frequencies(e);
+    }
+    done(k);
+}
+
+static void m_set_controller_info(call *k)
+{
+    char info[NAS_INFO_MAX + 1];
+    if (arg_str(k, info, sizeof info) != 0) {
+        fail(k, "Malformed controller info.");
+        return;
+    }
+    if (k->e->owner == k->c)
+        memcpy(k->e->info, info, sizeof info);
+    done(k);
+}
+
+/* Secondary positions are local to the client: one network session
+ * carries the primary position. */
+static void m_secondary(call *k)
+{
+    if (!session_ok(k))
+        return;
+    done(k);
+}
+
+static void m_change_position(call *k)
+{
+    char fac[NAS_ID_MAX + 1], old[NAS_ID_MAX + 1], nw[NAS_ID_MAX + 1];
+    const nas_pos *p;
+    uint32_t n;
+    if (!session_ok(k))
+        return;
+    if (mp_read_array(&k->r, &n) != 0 || n < 3 || mp_read_cstr(&k->r, fac, sizeof fac) != 0 ||
+        mp_read_cstr(&k->r, old, sizeof old) != 0 || mp_read_cstr(&k->r, nw, sizeof nw) != 0) {
+        fail(k, "Malformed position change.");
+        return;
+    }
+    p = nas_artcc_position(&k->e->artcc[k->e->artcc_i], nw);
+    if (p == NULL) {
+        fail(k, "Unknown position.");
+        return;
+    }
+    nas_session_position(k->e, p);
+    done(k);
+}
+
+/* ---- text ------------------------------------------------------------------------------- */
+
+static int text_arg(call *k, char *out, size_t cap)
+{
+    if (arg_str(k, out, cap) != 0 || out[0] == '\0' || !v2_text_valid(slice_cstr(out))) {
+        fail(k, "The message cannot be sent.");
+        return -1;
+    }
+    return 0;
+}
+
+static void m_private(call *k)
+{
+    char to[32], text[1024];
+    if (!session_ok(k))
+        return;
+    if (arg_str(k, to, sizeof to) != 0 || to[0] == '\0') {
+        fail(k, "The message cannot be sent.");
+        return;
+    }
+    if (text_arg(k, text, sizeof text) != 0)
+        return;
+    if (nas_send_private(k->e, to, text) != 0) {
+        fail(k, "The message cannot be sent.");
+        return;
+    }
+    done(k);
+}
+
+static void m_radio(call *k)
+{
+    nas *e = k->e;
+    char text[1024];
+    v2_dest d;
+    size_t i, j;
+    if (!session_ok(k) || text_arg(k, text, sizeof text) != 0)
+        return;
+    if (!e->active) {
+        fail(k, "Activate the session to transmit.");
+        return;
+    }
+    memset(&d, 0, sizeof d);
+    d.kind = V2_DEST_FREQUENCY;
+    for (i = 0; i < e->ntx && d.nfreq < V2_MAX_FREQS; i++) {
+        uint32_t khz = e->tx[i] / 1000u;
+        int dup = 0;
+        for (j = 0; j < d.nfreq; j++)
+            dup |= d.freq_khz[j] == khz;
+        if (!dup && khz > 0 && khz <= V2_MAX_FREQ_KHZ)
+            d.freq_khz[d.nfreq++] = khz;
+    }
+    if (d.nfreq == 0) {
+        fail(k, "Not transmitting on any frequency.");
+        return;
+    }
+    if (nas_send_text(e, &d, text) != 0) {
+        fail(k, "The message cannot be sent.");
+        return;
+    }
+    done(k);
+}
+
+static void text_to(call *k, uint8_t kind)
+{
+    char text[1024];
+    v2_dest d;
+    if (!session_ok(k) || text_arg(k, text, sizeof text) != 0)
+        return;
+    memset(&d, 0, sizeof d);
+    d.kind = kind;
+    if (nas_send_text(k->e, &d, text) != 0) {
+        fail(k, "The message cannot be sent.");
+        return;
+    }
+    done(k);
+}
+
+static void m_atc(call *k) { text_to(k, V2_DEST_ATC_CHAT); }
+static void m_wallop(call *k) { text_to(k, V2_DEST_SUPERVISORS); }
+static void m_broadcast(call *k) { text_to(k, V2_DEST_ALL); }
+
+/* ---- people ------------------------------------------------------------------------------ */
+
+static void m_real_name(call *k)
+{
+    char cs[32];
+    v2c_aircraft *a;
+    buf *b;
+    if (arg_str(k, cs, sizeof cs) != 0) {
+        fail(k, "Malformed request.");
+        return;
+    }
+    a = nas_find_name(k->e, cs);
+    b = nas_hub_begin_result(k->h, k->inv);
+    mp_str(b, a != NULL && a->real_name[0] ? a->real_name : NULL);
+    nas_hub_send(k->h);
+}
+
+static void m_user_id(call *k)
+{
+    char cs[32], id[16];
+    v2c_aircraft *a;
+    buf *b;
+    if (arg_str(k, cs, sizeof cs) != 0) {
+        fail(k, "Malformed request.");
+        return;
+    }
+    a = nas_find_name(k->e, cs);
+    b = nas_hub_begin_result(k->h, k->inv);
+    if (a != NULL && a->cid != 0) {
+        (void)nas_dec(id, sizeof id, (long long)a->cid, 0);
+        mp_str(b, id);
+    } else {
+        mp_nil(b);
+    }
+    nas_hub_send(k->h);
+}
+
+static void m_controller_info(call *k)
+{
+    char cs[32];
+    v2c_aircraft *a;
+    v2_msg q;
+    if (!session_ok(k))
+        return;
+    if (arg_str(k, cs, sizeof cs) != 0 || (a = nas_find_name(k->e, cs)) == NULL) {
+        fail(k, "Not connected.");
+        return;
+    }
+    v2_msg_init(&q, V2_MSG_QUERY);
+    q.u.query.to.kind = V2_DEST_SESSION;
+    q.u.query.to.session = a->session;
+    q.u.query.kind = V2_Q_ATIS;
+    (void)nas_send(k->e, &q);
+    done(k);
+}
+
+static void m_kill(call *k)
+{
+    char cs[32], reason[256];
+    v2c_aircraft *a;
+    v2_msg m;
+    if (!session_ok(k))
+        return;
+    if (arg_str(k, cs, sizeof cs) != 0 || (a = nas_find_name(k->e, cs)) == NULL) {
+        fail(k, "Not connected.");
+        return;
+    }
+    if (k->nargs > 1 && arg_str(k, reason, sizeof reason) != 0)
+        reason[0] = '\0';
+    else if (k->nargs <= 1)
+        reason[0] = '\0';
+    v2_msg_init(&m, V2_MSG_KILL);
+    m.u.kill.target = a->session;
+    m.u.kill.reason = slice_cstr(reason);
+    if (nas_send(k->e, &m) != 0) {
+        fail(k, "The request cannot be sent.");
+        return;
+    }
+    done(k);
+}
+
+/* ---- flight plans ------------------------------------------------------------------------- */
+
+static void m_amend(call *k)
+{
+    nas_fp_edit ed;
+    char err[200];
+    if (!session_ok(k))
+        return;
+    if (nas_read_fp_edit(&k->r, &ed) != 0) {
+        fail(k, "Invalid flight plan.");
+        return;
+    }
+    if (nas_amend_plan(k->e, &ed, err, sizeof err) != 0) {
+        fail(k, err);
+        return;
+    }
+    done(k);
+}
+
+static void m_new_code(call *k)
+{
+    char acid[32];
+    v2c_aircraft *a;
+    if (!session_ok(k))
+        return;
+    if (arg_str(k, acid, sizeof acid) != 0 || (a = nas_find_name(k->e, acid)) == NULL) {
+        fail(k, "Aircraft not found.");
+        return;
+    }
+    if (nas_code_request(k->e, k->c, a->session, k->inv, k->method) != 0)
+        fail(k, "The request cannot be sent.");
+    /* else completed with the answer */
+}
+
+static void m_voice_type(call *k)
+{
+    char acid[32], type[24];
+    const char *code;
+    v2c_aircraft *a;
+    if (!session_ok(k))
+        return;
+    if (arg_str(k, acid, sizeof acid) != 0 || arg_str(k, type, sizeof type) != 0 ||
+        (a = nas_find_name(k->e, acid)) == NULL) {
+        fail(k, "Aircraft not found.");
+        return;
+    }
+    /* The track's voice flag, as every controller client writes it. */
+    if (strcmp(type, "Full") == 0)
+        code = "v";
+    else if (strcmp(type, "ReceiveOnly") == 0)
+        code = "r";
+    else if (strcmp(type, "TextOnly") == 0)
+        code = "t";
+    else
+        code = "";
+    (void)nas_send_atc_data(k->e, V2_ATC_VOICE_TYPE, a->session, code);
+    done(k);
+}
+
+static void m_nil(call *k)
+{
+    buf *b = nas_hub_begin_result(k->h, k->inv);
+    mp_nil(b);
+    nas_hub_send(k->h);
+}
+
+static void m_empty_string(call *k)
+{
+    buf *b = nas_hub_begin_result(k->h, k->inv);
+    mp_str(b, "");
+    nas_hub_send(k->h);
+}
+
+static void m_ok(call *k) { done(k); }
+
+/* ---- the table ------------------------------------------------------------------------------ */
+
+typedef struct {
+    const char *name;
+    void (*fn)(call *k);
+} method_row;
+
+/* Display modules (STARS, ERAM, tower) add their methods here. */
+static const method_row METHODS[] = {
+    {"GetServerConfiguration", m_server_configuration},
+    {"StartSession", m_start_session},
+    {"EndSession", m_end_session},
+    {"LeaveSession", m_end_session},
+    {"ActivateSession", m_activate},
+    {"DeactivateSession", m_deactivate},
+    {"GetSessions", m_get_sessions},
+    {"Subscribe", m_subscribe},
+    {"Unsubscribe", m_unsubscribe},
+    {"SetFrequencies", m_set_frequencies},
+    {"SetControllerInfo", m_set_controller_info},
+    {"OpenSecondaryPosition", m_secondary},
+    {"CloseSecondaryPosition", m_secondary},
+    {"ActivateSecondaryPosition", m_secondary},
+    {"DeactivateSecondaryPosition", m_secondary},
+    {"ChangeActiveStarsPosition", m_change_position},
+    {"ChangeActiveEramPosition", m_change_position},
+    {"SendPrivateMessage", m_private},
+    {"SendRadioMessage", m_radio},
+    {"SendAtcMessage", m_atc},
+    {"SendWallopMessage", m_wallop},
+    {"SendBroadcastMessage", m_broadcast},
+    {"GetRealName", m_real_name},
+    {"GetUserId", m_user_id},
+    {"RequestControllerInfo", m_controller_info},
+    {"KillClient", m_kill},
+    {"CreateFlightPlan", m_amend},
+    {"AmendFlightPlan", m_amend},
+    {"RequestNewBeaconCode", m_new_code},
+    {"SetVoiceType", m_voice_type},
+    {"GetVfrFlightPlanRemarks", m_nil},
+    {"GenerateFrd", m_empty_string},
+    {"UpdateAutoTrackAirports", m_ok},
+};
+
+void nas_hub_invoke(void *ud, nas_hub *h, const sr_msg *m)
+{
+    nas_conn *c = ud;
+    call k;
+    size_t i;
+    memset(&k, 0, sizeof k);
+    k.e = c->e;
+    k.c = c;
+    k.h = h;
+    k.m = m;
+    k.inv = m->invocation_id;
+    {
+        size_t n = m->target.n < sizeof k.method - 1u ? m->target.n : sizeof k.method - 1u;
+        memcpy(k.method, m->target.p, n);
+        k.method[n] = '\0';
+    }
+    c->e->st.invocations++;
+    mp_reader_init(&k.r, m->args.p, m->args.n);
+    if (mp_read_array(&k.r, &k.nargs) != 0) {
+        if (m->has_id)
+            fail(&k, "Malformed arguments.");
+        return;
+    }
+    for (i = 0; i < sizeof METHODS / sizeof METHODS[0]; i++)
+        if (slice_eq_cstr(m->target, METHODS[i].name)) {
+            if (!m->has_id) {
+                /* a call without a result: only the side effects */
+                k.inv = slice_cstr("");
+            }
+            METHODS[i].fn(&k);
+            return;
+        }
+    log_debug("nas: %s: not handled", k.method);
+    if (m->has_id)
+        fail(&k, NOT_YET);
+}
