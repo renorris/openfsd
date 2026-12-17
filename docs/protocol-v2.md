@@ -1455,7 +1455,8 @@ surface display puts on its targets, temporary map data, a tower's strip bays, d
 FSD has no messages for it, so every client keeps its own. The v2 server keeps it for the clients
 that want it, as **records**, and does not read them: a record is a facility id, a kind and a key
 chosen by the clients that use them, and an opaque value up to 6144 bytes. Sessions ask for it with
-capability `FACILITY_DATA` (bit 9); controllers may write and subscribe, observers may subscribe.
+capability `FACILITY_DATA` (bit 9); controllers may write and subscribe, observers may subscribe and
+write only records about themselves (`subject` their own session, and not a record another session's).
 
 **Writing.** A controller sends `FACILITY_DATA` with `revision` and `writer` 0. The server gives the
 record the next revision and the writer's session, keeps it (the last writer wins), and sends it to

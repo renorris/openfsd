@@ -339,6 +339,8 @@ void v2s_track_remote(v2srv *v, const v2_track *k);
 size_t v2s_track_count(const v2srv *v);
 void v2s_track_free(v2srv *v);
 /* shared facility records (facdata.c) */
+/* Is d a record about s itself (subject s), new or already s's? */
+int v2s_facdata_own(v2s_sess *s, const v2_facility_data *d);
 int v2s_facdata_msg(v2s_sess *s, const v2_facility_data *d); /* -1 when full */
 void v2s_facdata_subscribe(v2s_sess *s, const v2_facility_subscribe *q);
 void v2s_facdata_departed(v2srv *v, uint64_t id);

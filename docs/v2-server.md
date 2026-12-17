@@ -169,7 +169,9 @@ client keeps using its password. On an edge the core keeps the keys and applies 
 **Server queries.** `QUERY` to `SERVER` kinds `IP` and `CAPS` are answered by the v2 server itself,
 as the FSD server answers `$CQ…:SERVER:IP` and `CAPS`: the session's address, and
 `ATCINFO=1:SECPOS=1:MODELDESC=1:ICAOEQ=1`. `ATC` answers `Y` for a controller rated S1 or above
-who staffs a facility or has not sent its first position yet, like the FSD server.
+who staffs a facility or has not sent its first position yet, like the FSD server. A `QUERY` of kind
+`INF` (client information) is for supervisors, as `$CQ…:INF` is on FSD: anyone else gets `ERROR`
+`NOT_AUTHORIZED`.
 
 ## How traffic flows
 
@@ -305,7 +307,8 @@ Sessions that set capability `NAS` (the nas engine's) get a few things others do
 `TEXT` to `NAS` (a broadcast to every such session, on every edge), `FLIGHT_PLAN` `WITHDRAWN` when a
 plan ends, and an answer to `FLIGHT_PLAN_QUERY` with subject 0 (every plan the server knows). Any
 controller or observer may ask the server for another session's client name and version (`QUERY`
-kind `VERSION`); the answer comes from that session's `CLIENT_INFO`, or a plaintext client's `$ID`.
+kind `VERSION`); the answer comes from that session's `CLIENT_INFO` (its name and `ver_major.ver_minor`),
+or a plaintext client's `$ID`.
 Controllers with `ATC_TRACKS` may store 5 changes a second (bursts of 30) instead of 1 (bursts of
 10): a radar client amends plans and assigns codes as fast as its controller types.
 
@@ -313,14 +316,17 @@ Controllers with `ATC_TRACKS` may store 5 changes a second (bursts of 30) instea
 
 Controllers of one facility can share state the server does not model, such as surface display
 annotations, strip bays and departure clearances, as opaque records
-([protocol](protocol-v2.md#shared-facility-data)). Observers may read them; only controllers write. The server numbers each change, keeps the newest
+([protocol](protocol-v2.md#shared-facility-data)). Observers may read them; they write only records about
+themselves (subject their own session), such as who they are; everything else only controllers write. The server numbers each change, keeps the newest
 copy, and sends it to every session subscribed to the facility; a late subscriber gets everything so
 far. A record about an aircraft ends when that aircraft leaves for good. A session may write 10 records
 a second (bursts of 100: a tower controller moves strips in quick runs), and a server keeps up to
 `--v2-facility-records-per-facility` records per facility (4096) and `--v2-facility-records` in all
 (65536). Edges keep a
 copy of every record, send their changes to each other, and send their own again every minute. The
-nas engine keeps its tower displays' shared state in them.
+nas engine keeps its tower displays' shared state in them, and one record per session in its ARTCC
+saying which positions it works (so engines list controllers out of view, share a position's tracks
+between the controllers on it, and agree on who runs a facility's automation).
 
 ## Capacity
 

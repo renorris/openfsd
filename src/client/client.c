@@ -456,6 +456,8 @@ static void send_login(v2c *c)
     v2_msg_init(&m, V2_MSG_CLIENT_INFO);
     m.u.client_info.name = slice_cstr(c->client_name);
     m.u.client_info.version = c->cfg.client_version;
+    m.u.client_info.ver_major = c->cfg.ver_major;
+    m.u.client_info.ver_minor = c->cfg.ver_minor;
     m.u.client_info.cid = c->cfg.cid;
     m.u.client_info.caps = c->cfg.caps;
     (void)v2c_send_msg(c, &m);

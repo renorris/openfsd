@@ -133,6 +133,7 @@ typedef struct {
     uint32_t fsd_rev;          /* LOGIN.fsd_rev: the FSD revision of a client behind an adapter, else 0 */
     const char *client_name;   /* CLIENT_INFO */
     uint32_t client_version;
+    uint16_t ver_major, ver_minor; /* CLIENT_INFO: the software's own version (0.0: not given) */
     uint64_t caps;             /* CLIENT_INFO.caps: V2_CAP_* this client handles (e.g. ATC_TRACKS) */
     /* Device key (Ed25519, docs/protocol-v2.md "Security model"): secret is
      * seed || public key, 64 bytes, copied. device_login: log in with it

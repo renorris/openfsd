@@ -348,6 +348,11 @@ static void on_query(v2s_sess *s, v2_msg *m)
     v2_query *q = &m->u.query;
     if (!fix_from(s, &q->from, m->type))
         return;
+    if (m->type == V2_MSG_QUERY && q->kind == V2_Q_INFO && !is_supervisor(s)) {
+        /* as the FSD server: client information is for supervisors */
+        v2s_error(s, V2_EC_NOT_AUTHORIZED, m->type, q->target, NULL, "Supervisors only");
+        return;
+    }
     if (q->to.kind == V2_DEST_SERVER) {
         v2srv *v = s->srv;
         if (m->type == V2_MSG_QUERY && q->kind == V2_Q_FP) {
@@ -1176,7 +1181,8 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
         v2s_track_code_request(s, &m.u.code_request);
         break;
     case V2_MSG_FACILITY_DATA:
-        if (!is_atc(s)) {
+        /* observers keep records about themselves only (who they are) */
+        if (!is_atc(s) && !(hears_atc(s) && v2s_facdata_own(s, &m.u.facdata))) {
             refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
             break;
         }

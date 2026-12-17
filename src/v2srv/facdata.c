@@ -288,6 +288,15 @@ static void changed(v2srv *v, v2s_frec *r, uint64_t writer, int del)
         destroy(v, r);
 }
 
+int v2s_facdata_own(v2s_sess *s, const v2_facility_data *d)
+{
+    const v2s_frec *r;
+    if (d->subject != s->id)
+        return 0;
+    r = find(s->srv, d->facility, d->kind, d->key);
+    return r == NULL || r->subject == s->id;
+}
+
 int v2s_facdata_msg(v2s_sess *s, const v2_facility_data *d)
 {
     v2srv *v = s->srv;

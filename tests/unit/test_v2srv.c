@@ -2843,6 +2843,21 @@ static void test_facdata(void)
     fd_write(old, "EIDW", "k2", 0, "NO", 0); /* but does not write */
     run_for(&h, 1 * SEC);
     T_EQ_INT(count_errors(old, V2_EC_NOT_AUTHORIZED), 1);
+    /* except records about itself: not over another session's */
+    fd_write(old, "EIDW", "me", old->session, "OBS", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(old, V2_EC_NOT_AUTHORIZED), 1);
+    T_EQ_STR(old->fd_val, "OBS");
+    fd_write(twr, "EIDW", "tw", twr->session, "TWR", 0);
+    run_for(&h, 1 * SEC);
+    fd_write(old, "EIDW", "tw", old->session, "MINE", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(old, V2_EC_NOT_AUTHORIZED), 2);
+    T_EQ_STR(old->fd_val, "TWR");
+    fd_write(old, "EIDW", "me", old->session, NULL, 1);
+    fd_write(twr, "EIDW", "tw", 0, NULL, 1);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(old, V2_EC_NOT_AUTHORIZED), 2);
     fd_write(twr, "EIDW", "k1", 0, "V2", 0);
     run_for(&h, 1 * SEC);
     T_EQ_STR(old->fd_val, "V2");
