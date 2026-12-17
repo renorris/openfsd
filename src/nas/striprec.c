@@ -400,3 +400,57 @@ void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double fl
             copy_str(out + n, cap - n, num);
     }
 }
+
+/* ---- what prints, and when ----------------------------------------------------------- */
+
+int nas_strip_print_due(const nas_strip_flight *f)
+{
+    if (!f->atct)
+        return NAS_STRIP_PRINT_NONE;
+    if (f->departs_here && !f->airborne && f->plan_rev > f->dep_rev)
+        return NAS_STRIP_PRINT_DEP;
+    if (f->arrivals && f->arrives_here && f->airborne && !f->arr_printed && f->eta_min >= 0.0 &&
+        f->eta_min < (double)NAS_STRIP_ARR_MIN)
+        return NAS_STRIP_PRINT_ARR;
+    return NAS_STRIP_PRINT_NONE;
+}
+
+int nas_strip_closed(uint32_t left_ms, uint32_t now_ms) { return now_ms - left_ms >= NAS_STRIP_CLOSE_MS; }
+
+static int is_sid(const nas_tdls_trans *t, size_t n, const char *w, size_t len)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (t[i].sid != NULL && strlen(t[i].sid) == len && memcmp(t[i].sid, w, len) == 0)
+            return 1;
+    return 0;
+}
+
+int nas_tdls_pick(const nas_tdls_trans *t, size_t n, const char *route, const char *def_id)
+{
+    const char *p = route ? route : "";
+    size_t i;
+    while (*p) {
+        const char *w;
+        size_t len, cut;
+        while (*p == ' ' || *p == '.')
+            p++;
+        w = p;
+        while (*p && *p != ' ' && *p != '.')
+            p++;
+        len = (size_t)(p - w);
+        for (cut = 0; cut < len && w[cut] != '/'; cut++)
+            ;
+        if (cut == 0 || (cut == 3 && memcmp(w, "DCT", 3) == 0) || is_sid(t, n, w, cut))
+            continue;
+        for (i = 0; i < n; i++)
+            if (t[i].first_point != NULL && strlen(t[i].first_point) == cut &&
+                memcmp(t[i].first_point, w, cut) == 0)
+                return (int)i;
+        break; /* only the first waypoint selects */
+    }
+    for (i = 0; def_id != NULL && i < n; i++)
+        if (t[i].id != NULL && strcmp(t[i].id, def_id) == 0)
+            return (int)i;
+    return -1;
+}

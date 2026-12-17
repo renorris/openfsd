@@ -140,4 +140,45 @@ int nas_read_geo(mp_reader *r, double *lat, double *lon);
  * whole nm (three digits): "EIDW270012". */
 void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double flon, double lat, double lon, double var);
 
+/* ---- what prints, and when (vStrips, vTDLS) ------------------------------------------ */
+
+#define NAS_STRIP_ARR_MIN 20          /* an arrival strip prints under 20 minutes out */
+#define NAS_STRIP_CLOSE_MS 300000u    /* a facility closes 5 minutes after its last controller */
+
+/* One flight as one facility's printer sees it. */
+typedef struct {
+    int atct;           /* the facility is an ATCT: only those print new strips */
+    int arrivals;       /* it prints arrival strips */
+    int departs_here;   /* the plan departs its airport or an underlying facility's */
+    int arrives_here;   /* the plan's destination is its airport */
+    int airborne;
+    double eta_min;     /* minutes to the destination (airborne; < 0 unknown) */
+    long plan_rev;      /* the plan's revision */
+    long dep_rev;       /* the plan revision of its last departure strip here (-1 none) */
+    int arr_printed;    /* an arrival strip was printed here */
+} nas_strip_flight;
+
+enum { NAS_STRIP_PRINT_NONE, NAS_STRIP_PRINT_DEP, NAS_STRIP_PRINT_ARR };
+
+/* What the printer gets now: a departure strip when a plan departing here
+ * is first filed or amended (not once airborne), an arrival strip when an
+ * airborne flight to here is under NAS_STRIP_ARR_MIN minutes out, once. */
+int nas_strip_print_due(const nas_strip_flight *f);
+/* A facility left without controllers at left_ms is closed at now_ms (its
+ * bays cleared, separators kept): 1, or 0 still open. */
+int nas_strip_closed(uint32_t left_ms, uint32_t now_ms);
+
+/* A SID transition of a TDLS adaptation. */
+typedef struct {
+    const char *sid, *sid_id;
+    const char *id;
+    const char *first_point;    /* NULL or "" none */
+} nas_tdls_trans;
+
+/* The transition a filed route selects: the first whose first route point
+ * is the route's first waypoint (DCT, SID names and "/..." suffixes
+ * skipped), else the one with def_id (the facility's default transition),
+ * else -1. */
+int nas_tdls_pick(const nas_tdls_trans *t, size_t n, const char *route, const char *def_id);
+
 #endif

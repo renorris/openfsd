@@ -13,7 +13,7 @@
  * and DP) and the facility has no strip for it yet. Moving an item to a
  * bay of another facility moves its record there and tells that facility's
  * controllers with ATC_DATA STRIP, as an FSD client would; with nobody
- * staffing it the result says so (the strip waits there).
+ * staffing it the strip is deleted and the result says so.
  */
 #include "nas/internal.h"
 
@@ -708,22 +708,25 @@ static void c_move(cmd *k)
         result_move(k, 0);
         return;
     }
-    /* to another facility: its record moves there */
+    /* to another facility: its record moves there when somebody works it;
+     * else the strip is deleted (the client warns) */
     {
         staff_ctx w;
         v2c_aircraft *a = it.aircraft_id[0] ? nas_find_name(k->e, it.aircraft_id) : NULL;
         size_t i;
-        l.how = NAS_STRIP_PLACED;
-        if (put_rec(k->e, pos.facility, &it, &l) != 0) {
-            fail(k, "Too many strips.");
-            return;
-        }
-        nas_frec_del(k->e, fac, NAS_FK_STRIP, id);
         memset(&w, 0, sizeof w);
         w.e = k->e;
         w.fi = to;
         if (k->e->c != NULL)
             v2c_each(k->e->c, staff_one, &w);
+        if (w.n > 0) {
+            l.how = NAS_STRIP_PLACED;
+            if (put_rec(k->e, pos.facility, &it, &l) != 0) {
+                fail(k, "Too many strips.");
+                return;
+            }
+        }
+        nas_frec_del(k->e, fac, NAS_FK_STRIP, id);
         for (i = 0; i < w.n && is_pilot(a); i++)
             (void)nas_send_atc_data_to(k->e, V2_ATC_STRIP, w.s[i], a->session, NULL);
         result_move(k, w.n == 0);
