@@ -191,6 +191,7 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
             return; /* stays new: tried again after the next pass */
         vis->info_gen = x->info_gen;
         world_obs_bound(o, idx, s->written);
+        v2s_track_bound(s, x->session);
         if ((x->flags & WE_V2) && x->user != NULL)
             send_atc_config(s, x->user);
         else if ((x->flags & WE_REMOTE) && x->info.kind != V2_ROLE_PILOT && v->cfg.hooks.remote_atc != NULL) {

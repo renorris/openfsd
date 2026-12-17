@@ -149,8 +149,11 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_write_pool_threads` | gauge | threads sharing socket writes |
 | `openfsd_write_pool_shared_batches_total`, `openfsd_write_pool_helper_items_total` | counter | flushes shared, writes done by helpers |
 | `openfsd_v2_*` | | v2 sessions, logins, packets, ticks and pass times: see [the v2 server](v2-server.md#operations) |
-| `openfsd_v2_writes_limited_total` | counter | v2 flight plans and sector claims refused by the per-session store write limit (1/s, burst 10) |
+| `openfsd_v2_writes_limited_total` | counter | v2 flight plans, sector claims and code requests refused by the per-session store write limit (1/s, burst 10) |
 | `openfsd_v2_flight_plans_relinked_total` | counter | stored flight plans attached to a v2 session at a login, resume or label change ([flight plans](v2-server.md#flight-plans)) |
+| `openfsd_v2_tracks` | gauge | shared ATC tracks this server knows, its own and copies from other edges ([shared tracks](protocol-v2.md#shared-tracks)) |
+| `openfsd_v2_track_changes_total` | counter | changes to shared tracks made on this server (handoffs, scratchpads, codes, …) |
+| `openfsd_v2_codes_assigned_total` | counter | transponder codes assigned for `CODE_REQUEST` |
 | `openfsd_v2_refused_total{reason="full"\|"per_ip"\|"per_ip_handshake"}` | counter | v2 sessions refused for `--v2-max-sessions` or `--v2-max-per-ip` at login, or new connections dropped before key work from an address at twice its limit |
 | `openfsd_v2_logins_busy_total` | counter | v2 logins refused `UNAVAILABLE`: password checks full or shed ([load shedding](#load-shedding)) |
 | `openfsd_core_logins_total{result="checked"\|"busy"}` | counter | a core: logins its edges forwarded, checked or answered busy |

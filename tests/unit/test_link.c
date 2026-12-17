@@ -1856,17 +1856,12 @@ static void normalize(char *s)
  *       everyone once, at its login; a link announces each one when it
  *       comes into view (also those who logged in earlier);
  *   D6  $SF 0: the server's demand drops when the nearby aircraft leaves,
- *       the FSD server re-evaluates only on the next position;
- *   D7  #PC CCP BC after a plan request: the FSD server adds the beacon
- *       code it stored for the pilot; v2 keeps squawk assignments between
- *       controllers (SQUAWK_ASSIGN), not on the server. */
+ *       the FSD server re-evaluates only on the next position. */
 static int explained(const char *s, int link_only)
 {
     if (link_only && (strncmp(s, "#AP", 3) == 0 || strncmp(s, "#AA", 3) == 0))
         return 1;
     if (strncmp(s, "$SFSERVER:", 10) == 0 && s[strlen(s) - 1] == '0')
-        return 1;
-    if (!link_only && strncmp(s, "#PCserver:", 10) == 0 && strstr(s, ":CCP:BC:") != NULL)
         return 1;
     return 0;
 }
@@ -2168,6 +2163,74 @@ static void test_olink_api(void)
     }
 }
 
+/* Shared tracks through links: a controller that comes online later is
+ * told, as FSD lines, what controllers already online built up (owner,
+ * scratchpad, altitude, code); later changes arrive once each. */
+static void test_link_tracks(void)
+{
+    lh h;
+    lt *p, *a, *b;
+    size_t mark;
+    char line[256];
+    int i;
+    T_CASE("link: a late controller learns the shared track as FSD lines");
+    lh_init(&h, 31u);
+    p = lh_link(&h, 0);
+    a = lh_link(&h, 0);
+    lt_login(p, "$IDDLH1:SERVER:de1e:vPilot:3:8:1003:12345", "#APDLH1:SERVER:1003:pw:1:101:16:Pilot A");
+    lt_login(a, "$IDEDDF_APP:SERVER:de1e:VRC:3:8:1005:12345", "#AAEDDF_APP:SERVER:Ctl A:1005:pw:5:100");
+    lh_run(&h, 3 * SEC);
+    for (i = 0; i < 2; i++) {
+        pilot_at(p, "DLH1", 50.0, 8.0, 3000, 01200);
+        lt_send(a, "%%EDDF_APP:20000:5:150:5:50.0300000:8.5700000:0");
+        lh_run(&h, 5 * SEC);
+    }
+    T_ASSERT(lt_expect(a, "#APDLH1:", line, sizeof line) == 0);
+    lt_send(a, "$CQEDDF_APP:@94835:IT:DLH1");
+    lt_send(a, "$CQEDDF_APP:@94835:SC:DLH1:RNV");
+    lt_send(a, "#PCEDDF_APP:@94835:CCP:TA:DLH1:7000");
+    lt_send(a, "$CQEDDF_APP:@94835:BC:DLH1:4601");
+    lh_run(&h, 2 * SEC);
+
+    b = lh_link(&h, 0);
+    lt_login(b, "$IDEDDF_DEP:SERVER:de1e:VRC:3:8:1006:12345", "#AAEDDF_DEP:SERVER:Ctl B:1006:pw:5:100");
+    lh_run(&h, 3 * SEC);
+    for (i = 0; i < 2; i++) {
+        pilot_at(p, "DLH1", 50.0, 8.0, 3000, 01200);
+        lt_send(a, "%%EDDF_APP:20000:5:150:5:50.0300000:8.5700000:0");
+        lt_send(b, "%%EDDF_DEP:20000:5:150:5:50.0300000:8.5700000:0");
+        lh_run(&h, 5 * SEC);
+    }
+    T_ASSERT(lt_count(b, 0, "#APDLH1:") >= 1);
+    T_EQ_INT(lt_count(b, 0, "$CQEDDF_APP:@94835:IT:DLH1"), 1);
+    T_EQ_INT(lt_count(b, 0, "$CQEDDF_APP:@94835:SC:DLH1:RNV"), 1);
+    T_EQ_INT(lt_count(b, 0, "$CQEDDF_APP:@94835:TA:DLH1:7000"), 1);
+    T_EQ_INT(lt_count(b, 0, "$CQEDDF_APP:@94835:BC:DLH1:4601"), 1);
+    /* the replay comes after the aircraft's #AP */
+    {
+        const char *ap = strstr(b->rx.p, "#APDLH1:"), *it = strstr(b->rx.p, "$CQEDDF_APP:@94835:IT:DLH1");
+        T_ASSERT(ap != NULL && it != NULL && ap < it);
+    }
+    /* a change later: once, as the line that made it */
+    mark = b->rx.len;
+    lt_send(a, "$CQEDDF_APP:@94835:SC:DLH1:ILS");
+    lh_run(&h, 2 * SEC);
+    T_EQ_INT(lt_count(b, mark, "$CQEDDF_APP:@94835:SC:DLH1:ILS"), 1);
+    T_EQ_INT(lt_count(b, mark, "$CQEDDF_APP:@94835:IT:DLH1"), 0);
+    /* a pilot's link never gets any */
+    T_EQ_INT(lt_count(p, 0, "$CQEDDF_APP:@94835:IT:"), 0);
+    /* a plan request: the answer ends with the code the track holds, as
+     * from the FSD server */
+    lt_send(p, "$FPDLH1:SERVER:I:B738/M:420:EDDF:1200:1200:FL350:EGLL:01:15:02:30:EDDK:+VFPS+/V/PBN/A1:ANEKI");
+    lh_run(&h, 2 * SEC);
+    mark = b->rx.len;
+    lt_send(b, "$CQEDDF_DEP:SERVER:FP:DLH1");
+    lh_run(&h, 2 * SEC);
+    T_EQ_INT(lt_count(b, mark, "$FPDLH1:"), 1);
+    T_EQ_INT(lt_count(b, mark, "#PCserver:EDDF_DEP:CCP:BC:DLH1:4601"), 1);
+    lh_free(&h);
+}
+
 void suite_link(void)
 {
     log_level saved = log_get_level();
@@ -2186,6 +2249,7 @@ void suite_link(void)
     test_link_restart_atc(0);
     test_link_restart_atc(1);
     test_link_restart_motion();
+    test_link_tracks();
     test_resume_file();
     test_client_resume();
     test_link_resume();

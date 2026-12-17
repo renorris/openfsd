@@ -117,7 +117,7 @@ static void test_catalog(void)
             T_ASSERT(strcmp(v2_msg_name(v2_msg_type_at(j)), v2_msg_name(t)) != 0);
         }
     }
-    T_EQ_INT(i, 45);
+    T_EQ_INT(i, 48);
     T_ASSERT(!v2_msg_known(0));
     T_ASSERT(!v2_msg_known(0x60));
     T_ASSERT(!v2_msg_known(0x80));
@@ -598,14 +598,62 @@ static void test_ranges(void)
     m.u.query.argc = V2_MAX_ARGS + 1;
     T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
 
-    /* ATC_DATA op 1..18 */
+    /* ATC_DATA op 1..22 */
     v2_msg_init(&m, V2_MSG_ATC_DATA);
     m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
     m.u.atc_data.op = V2_ATC_HELP_CANCEL;
     T_EQ_INT(enc(&b, &m), 0);
+    m.u.atc_data.op = V2_ATC_POINTOUT_RECALL;
+    T_EQ_INT(enc(&b, &m), 0);
     m.u.atc_data.op = V2_ATC_OP_COUNT;
     T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
     m.u.atc_data.op = 0;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+
+    /* TRACK: codes 0..07777 or none, a label only with an owner, point-out status 1..3 */
+    v2_msg_init(&m, V2_MSG_TRACK);
+    m.u.track.target = 9;
+    m.u.track.beacon = V2_CODE_NONE;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.track.beacon = 07777;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.track.beacon = 010000;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.track.beacon = V2_CODE_NONE;
+    m.u.track.owner_label = slice_cstr("SAN_APP");
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.track.owner = 5;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.track.npo = 1;
+    m.u.track.po[0].from = 5;
+    m.u.track.po[0].to = 6;
+    m.u.track.po[0].status = 4;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.track.po[0].status = V2_PO_REJECTED;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.track.npo = V2_MAX_POINTOUTS + 1;
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+
+    /* CODE_REQUEST: a target, 1..8 ranges, first <= last <= 07777 */
+    v2_msg_init(&m, V2_MSG_CODE_REQUEST);
+    m.u.code_request.target = 9;
+    T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
+    m.u.code_request.nranges = 1;
+    m.u.code_request.r[0].first = 04601;
+    m.u.code_request.r[0].last = 04677;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.code_request.r[0].last = 04600;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.code_request.r[0].last = 010000;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+    m.u.code_request.r[0].last = 04677;
+    m.u.code_request.target = 0;
+    T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
+
+    v2_msg_init(&m, V2_MSG_CODE_RESULT);
+    m.u.code_result.code = V2_CODE_NONE;
+    T_EQ_INT(enc(&b, &m), 0);
+    m.u.code_result.code = 010000;
     T_EQ_INT(enc(&b, &m), V2_MSG_RANGE);
     buf_free(&b);
 }

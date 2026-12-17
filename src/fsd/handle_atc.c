@@ -168,6 +168,7 @@ void handle_client_query(fsd_server *srv, session *s, const fsd_packet *p)
             }
         }
         forward_query(srv, s, p);
+        fsd_peer_atc_hook(srv, s, p->line);
     } else if (in_list(type, anyone)) {
         forward_query(srv, s, p);
     } else if (slice_eq_cstr(type, "INF")) {
@@ -222,6 +223,7 @@ void handle_pro_controller(fsd_server *srv, session *s, const fsd_packet *p)
             route_ranged(srv, s, TO_ATC, b->p, b->len);
         else
             route_direct(srv, s, to, b->p, b->len);
+        fsd_peer_atc_hook(srv, s, p->line);
     }
 }
 
@@ -284,6 +286,7 @@ void handle_handoff(fsd_server *srv, session *s, const fsd_packet *p)
         return;
     b = fwd(srv, p);
     route_direct(srv, s, fsd_field(p, 1), b->p, b->len);
+    fsd_peer_atc_hook(srv, s, p->line);
 }
 
 void handle_secondary_vis(fsd_server *srv, session *s, const fsd_packet *p)

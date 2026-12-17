@@ -457,6 +457,7 @@ static void send_login(v2c *c)
     m.u.client_info.name = slice_cstr(c->client_name);
     m.u.client_info.version = c->cfg.client_version;
     m.u.client_info.cid = c->cfg.cid;
+    m.u.client_info.caps = c->cfg.caps;
     (void)v2c_send_msg(c, &m);
     v2_msg_init(&m, V2_MSG_LOGIN);
     m.u.login.role = c->cfg.role;
@@ -612,6 +613,9 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
         return;
     c->st.messages_rx++;
     switch (m.type) {
+    case V2_MSG_SERVER_INFO:
+        c->server_caps = m.u.server_info.caps;
+        break; /* the application sees it too */
     case V2_MSG_LOGIN_RESULT:
         if (m.u.login_result.result == V2_EC_OK) {
             went_online(c, &m.u.login_result, c->token_len > 0 && !c->token_refused, now);
@@ -1078,6 +1082,7 @@ int v2c_secret_equal(const v2c *c, const char *secret, size_t n)
 
 int v2c_online(const v2c *c) { return c->state == C_ONLINE && c->conn != NULL; }
 uint64_t v2c_session(const v2c *c) { return c->session; }
+uint64_t v2c_server_caps(const v2c *c) { return c->server_caps; }
 const char *v2c_label(const v2c *c) { return c->label; }
 
 int v2c_send(v2c *c, v2_msg *m)

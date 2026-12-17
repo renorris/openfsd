@@ -171,3 +171,15 @@ dir      both
 fsd      $CQTOR_CTR:@94835:NOHLP:Never mind: I'm good.
 hex      37 00 01 3d 47 6d 2f 32 5d 08 12 00 00 00 00 00 00 00 00 00 01 15 4e 65 76 65 72 20 6d 69 6e 64
 hex      3a 20 49 27 6d 20 67 6f 6f 64 2e
+
+name     scratchpad2
+desc     Second scratchpad (native only).
+self     SAN_APP
+dir      no-fsd
+hex      37 00 01 3f 85 8f 11 b6 bf 08 13 00 00 01 4c f8 77 c5 8f 32 01 03 52 4e 56
+
+name     po-accept
+desc     Accept a point-out, to the controller that made it (native only).
+self     LAX_35_CTR
+dir      no-fsd
+hex      37 00 01 42 a4 d3 e2 5e f1 01 00 01 3f 85 8f 11 b6 bf 14 00 00 01 4c f8 77 c5 8f 32 00

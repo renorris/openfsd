@@ -293,7 +293,12 @@ static void on_client_logout(void *ud, uint64_t id)
     if (c->slot != WORLD_NONE)
         world_remove(v->wd, c->slot, V2_UNBIND_LOGOFF);
     free(c);
+    v2s_track_session_down(v, id, 0); /* plaintext clients do not resume */
 }
+
+/* A plaintext controller's handoff, track data or #PC CCP: the shared
+ * track learns it like a v2 controller's message. */
+static void on_client_atc(void *ud, uint64_t id, slice line) { v2s_track_fsd_line(ud, id, line); }
 
 static void on_client_position(void *ud, uint64_t id, slice line)
 {
@@ -368,6 +373,7 @@ void v2s_bridge_init(v2srv *v)
     h.client_logout = on_client_logout;
     h.client_position = on_client_position;
     h.plan = on_peer_plan;
+    h.atc = on_client_atc;
     fsd_set_peer_hooks(v->fsd, &h);
     /* Plaintext clients already online (the v2 server started late). */
     fsd_each_online(v->fsd, add_existing, v);

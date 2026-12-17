@@ -396,7 +396,7 @@ CATALOG = [
     Msg(0x37, "ATC_DATA", "both", "Shared ATC state about a target (tracking, labels, estimates) and controller-to-controller signals.", [
         S("from", "u64", SID_FROM),
         S("to", "dest", "Usually ATC_NEARBY (`@94835`) or a controller."),
-        S("op", "u8", "Operation (see ATC operations), 1..18."),
+        S("op", "u8", "Operation (see ATC operations), 1..22; 19..22 only to sessions with capability `ATC_TRACKS`."),
         S("flags", "flags8", "Bit 0: the FSD form was `#PC CCP` rather than `$CQ` (a hint for adapters; ignored otherwise)."),
         S("target", "u64", "Aircraft the data is about, 0 for operations without one."),
         S("args", "list:0:16", "Remaining FSD fields.", [S("arg", T(0, 1024), "One argument.")]),
@@ -407,6 +407,43 @@ CATALOG = [
         S("code", "u16", "Code as an octal value, 0..4095 (07777)."),
         S("flags", "flags8", "Bit 0: force (set it without asking)."),
     ], "`$CQ … IPC:W:852:<code>`."),
+    Msg(0x39, "TRACK", "S→C", "The shared ATC state of a target, as the server keeps it: owner, pending handoff, point-outs and the data controllers set. Sent to controllers with capability `ATC_TRACKS` when the target enters their view and after every change.", [
+        S("target", "u64", "Aircraft."),
+        S("revision", "vu", "Increases with every change (a receiver ignores a lower one than it has)."),
+        S("writer", "u64", "Session whose change made this revision; 0 = the server."),
+        S("flags", "flags8", "Bit 0 `GONE`: the target left (between servers only; clients see `HANDLE_UNBIND`). Bit 1 `SNAPSHOT`: sent because the target entered the receiver's view, not for a change (an adapter replays it; changes it renders from the `ATC_DATA` that made them)."),
+        S("owner", "u64", "Controller tracking it; 0 = untracked."),
+        S("owner_label", K(0, 16), "The owner's callsign, empty when untracked (for receivers that do not see the owner)."),
+        S("handoff_to", "u64", "Controller a handoff is offered to; 0 = none."),
+        S("temp_alt", "vu", "Temporary (cleared) altitude in feet, 0 = none."),
+        S("final_alt", "vu", "Final (requested or assigned) altitude in feet, 0 = none."),
+        S("beacon", "u16", "Assigned code as an octal value 0..4095 (07777), 65535 = none."),
+        S("voice", K(0, 8), "Voice type (`v`, `r`, `t`), empty = unknown."),
+        S("scratchpad", T(0, 64), "Scratchpad."),
+        S("scratchpad2", T(0, 64), "Second scratchpad."),
+        S("global_data", T(0, 256), "Global data (`GD`)."),
+        S("pointouts", "list:0:8", "Point-outs:", [
+            S("from", "u64", "Controller that pointed it out."),
+            S("to", "u64", "Controller it was pointed out to."),
+            S("status", "u8", "1 pending, 2 accepted, 3 rejected."),
+        ]),
+    ], "", "The server builds a track from every controller's `HANDOFF`, `POINTOUT`, `ATC_DATA` and "
+       "`CODE_REQUEST`, v2 and plaintext FSD alike; see [Shared tracks](#shared-tracks)."),
+    Msg(0x3A, "CODE_REQUEST", "C→S", "Ask the server for a free transponder code for a target, from the controller's code banks.", [
+        S("req_id", "vu", "Chosen by the client, echoed in the result."),
+        S("target", "u64", "Aircraft the code is for."),
+        S("ranges", "list:1:8", "Code banks to choose from, in order of preference:", [
+            S("first", "u16", "First code, octal value 0..4095."),
+            S("last", "u16", "Last code (inclusive), not below `first`."),
+        ]),
+    ], "", "The server picks the first code, in the order given, that no target's track and no aircraft's "
+       "transponder uses, records it as the target's assigned code (as an `ATC_DATA` `BEACON` from the "
+       "requester, which controllers in view and plaintext clients see) and answers `CODE_RESULT`."),
+    Msg(0x3B, "CODE_RESULT", "S→C", "Answer to CODE_REQUEST.", [
+        S("req_id", "vu", "The request's."),
+        S("target", "u64", "The request's."),
+        S("code", "u16", "The code assigned, octal value 0..4095, or 65535 when none was free."),
+    ]),
     Msg(0x40, "FLIGHT_PLAN", "both", "File, amend, or deliver a flight plan. The server stores it against the subject's account and label, and attaches it again (filed anew to controllers) when that account comes online with that label within the relink window.", [
         S("op", "u8", "1 file, 2 amend, 3 result (the server delivering a plan: query answer or relay)."),
         S("from", "u64", SID_FROM),
@@ -797,6 +834,29 @@ def build_fixtures():
     fx("SQUAWK_ASSIGN", "ipc", "Force squawk 4372.",
        dict(**{"from": "TOR_CTR"}, to="ACA365", code=0o4372, flags=1),
        fsd="$CQTOR_CTR:ACA365:IPC:W:852:4372", self="TOR_CTR")
+    fx("ATC_DATA", "scratchpad2", "Second scratchpad (native only).",
+       dict(**{"from": "SAN_APP"}, to="@94835", op=19, flags=0, target="ROU1887", args=["RNV"]),
+       direction="no-fsd", self="SAN_APP")
+    fx("ATC_DATA", "po-accept", "Accept a point-out, to the controller that made it (native only).",
+       dict(**{"from": "LAX_35_CTR"}, to="SAN_APP", op=20, flags=0, target="ROU1887", args=[]),
+       direction="no-fsd", self="LAX_35_CTR")
+    fx("TRACK", "track", "SAN_APP tracks ROU1887, offers it to LAX_35_CTR and has pointed it out to SAN_TWR.",
+       dict(target="ROU1887", revision=7, writer="SAN_APP", flags=0, owner="SAN_APP", owner_label="SAN_APP",
+            handoff_to="LAX_35_CTR", temp_alt=11000, final_alt=35000, beacon=0o4601, voice="v",
+            scratchpad="SFR", scratchpad2="", global_data="",
+            pointouts=[{"from": "SAN_APP", "to": "SAN_TWR", "status": 1}]))
+    fx("TRACK", "track-snapshot", "The same track, sent as ROU1887 enters a controller's view.",
+       dict(target="ROU1887", revision=7, writer="SAN_APP", flags=2, owner="SAN_APP", owner_label="SAN_APP",
+            handoff_to="LAX_35_CTR", temp_alt=11000, final_alt=35000, beacon=0o4601, voice="v",
+            scratchpad="SFR", scratchpad2="", global_data="",
+            pointouts=[{"from": "SAN_APP", "to": "SAN_TWR", "status": 1}]))
+    fx("TRACK", "track-gone", "The target left (between servers).",
+       dict(target="ROU1887", revision=8, writer=0, flags=1, owner=0, owner_label="", handoff_to=0, temp_alt=0,
+            final_alt=0, beacon=0xFFFF, voice="", scratchpad="", scratchpad2="", global_data="", pointouts=[]))
+    fx("CODE_REQUEST", "code-request", "A code for ROU1887 from 4601-4677, else 0301-0377.",
+       dict(req_id=1, target="ROU1887", ranges=[{"first": 0o4601, "last": 0o4677},
+                                                 {"first": 0o0301, "last": 0o0377}]))
+    fx("CODE_RESULT", "code-result", "4602 (4601 was taken).", dict(req_id=1, target="ROU1887", code=0o4602))
     fx("FLIGHT_PLAN", "fp-file", "A pilot files (to SERVER): op 1.",
        dict(op=1, **{"from": "AAL152"}, to="SERVER", subject="AAL152", revision=0, **PLAN_AAL152),
        fsd="$FPAAL152:SERVER:" + PLAN_FSD, self="AAL152")

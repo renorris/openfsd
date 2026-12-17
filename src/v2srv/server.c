@@ -225,6 +225,11 @@ int v2s_send(v2s_sess *s, const v2_msg *m)
     int r;
     if (s->conn == NULL)
         return -1;
+    /* What older clients cannot read is not offered to them (docs/upgrades.md). */
+    if (!(s->client_caps & V2_CAP_ATC_TRACKS) &&
+        (m->type == V2_MSG_TRACK || m->type == V2_MSG_CODE_RESULT ||
+         (m->type == V2_MSG_ATC_DATA && m->u.atc_data.op >= V2_ATC_SCRATCHPAD2)))
+        return 0;
     buf_reset(&v->mb);
     r = v2_msg_encode(&v->mb, m);
     if (r != V2_MSG_OK || v->mb.err) {
@@ -367,6 +372,10 @@ static int finish_close(v2srv *v, v2s_sess *s)
          * orderly logoff or a kill gives them up. */
         notify_session(s, V2SRV_SESSION_DOWN, 0, !s->release_sectors && s->unbind_reason != V2_UNBIND_KILLED);
         v2s_sectors_leave(s, !s->release_sectors && s->unbind_reason != V2_UNBIND_KILLED);
+        /* Its tracks stay with it, unless it is gone for good: the edge it
+         * moved to decides that. */
+        if (!s->moved)
+            v2s_track_session_down(v, s->id, !s->release_sectors && s->unbind_reason != V2_UNBIND_KILLED);
         /* However it ended, its plan stays stored under its account and
          * label, and relinks within the window from now. */
         v2s_fp_detach(s);
@@ -747,6 +756,7 @@ static void go_online(v2s_sess *s, int resumed)
         (void)send_raw(s, v->edge_list, v->edge_list_len);
     v2s_bridge_join(s);
     notify_session(s, V2SRV_SESSION_UP, resumed, 0);
+    v2s_track_session_up(v, s->id);
     v2s_p2p_online(s);
     if (resumed) {
         v2s_sectors_resume(s);
@@ -1409,7 +1419,7 @@ static void send_server_info(v2s_sess *s)
     m.u.server_info.version = V2_APP_VERSION;
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
     m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
-                                    V2_CAP_DEVICE_LOGIN | (v->cfg.p2p ? V2_CAP_P2P : 0u);
+                                    V2_CAP_DEVICE_LOGIN | V2_CAP_ATC_TRACKS | (v->cfg.p2p ? V2_CAP_P2P : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");
     (void)v2s_send(s, &m);
@@ -1488,6 +1498,7 @@ static void housekeep(v2srv *v)
     v2s_sectors_expire(v);
     v2s_fp_housekeep(v);
     v2s_p2p_housekeep(v);
+    v2s_track_housekeep(v);
     {
         tp_endpoint_stats es;
         long long dt = now - v->rate_ms;
@@ -1826,6 +1837,7 @@ void v2srv_stop(v2srv *v)
     tp_endpoint_free(v->ep);
     v2s_snap_free(v);
     v2s_p2p_free(v);
+    v2s_track_free(v);
     world_free(v->wd);
     v2s_idmap_free(&v->ids);
     {
@@ -1914,6 +1926,7 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     *out = v->st;
     out->sessions = v->nonline;
     out->demo_pilots = v->ndemo_up;
+    out->tracks = v2s_track_count(v);
     out->pilots = out->controllers = out->observers = 0;
     for (s = v->all; s; s = s->all_next) {
         if (s->state != VS_ONLINE)
@@ -1977,6 +1990,7 @@ int v2srv_moved(v2srv *v, uint64_t id)
     if (s == NULL || s->state != VS_ONLINE)
         return -1;
     log_info("v2: %s (%016llx) resumed on another edge", s->label, (unsigned long long)s->id);
+    s->moved = 1;
     v2s_close(s, V2_UNBIND_TIMEOUT, "Resumed on another server");
     return 0;
 }

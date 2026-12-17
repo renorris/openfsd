@@ -116,6 +116,8 @@ static void to_remote_all(v2srv *v, int who, const v2_msg *m)
     v->cfg.hooks.broadcast(v->cfg.hooks.ud, who, p, n);
 }
 
+void v2s_remote_all(v2srv *v, int who, const v2_msg *m) { to_remote_all(v, who, m); }
+
 int v2s_deliver(v2srv *v, uint64_t to, const v2_msg *m)
 {
     v2s_sess *t = v2s_find(v, to);
@@ -254,6 +256,8 @@ static int route_dest(v2s_sess *s, const v2_dest *d, const v2_msg *m)
     v2s_bridge_send(s, m);
     return 0;
 }
+
+void v2s_route_atc_data(v2s_sess *s, const v2_msg *m) { (void)route_dest(s, &m->u.atc_data.to, m); }
 
 /* ---- handlers ------------------------------------------------------------------------ */
 
@@ -926,6 +930,7 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
             break;
         }
         on_peer_to_peer(s, &m, &m.u.handoff.from, m.u.handoff.to);
+        v2s_track_msg(v, s->id, &m);
         break;
     case V2_MSG_POINTOUT:
         if (!is_atc(s)) {
@@ -933,6 +938,7 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
             break;
         }
         on_peer_to_peer(s, &m, &m.u.pointout.from, m.u.pointout.to);
+        v2s_track_msg(v, s->id, &m);
         break;
     case V2_MSG_SQUAWK_ASSIGN:
         if (!is_atc(s)) {
@@ -946,8 +952,24 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
             refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
             break;
         }
-        if (fix_from(s, &m.u.atc_data.from, m.type))
+        if (fix_from(s, &m.u.atc_data.from, m.type)) {
+            if (m.u.atc_data.op >= V2_ATC_SCRATCHPAD2 && !(s->client_caps & V2_CAP_ATC_TRACKS)) {
+                refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Operation needs the ATC_TRACKS capability");
+                break;
+            }
             (void)route_dest(s, &m.u.atc_data.to, &m);
+            v2s_track_msg(v, s->id, &m);
+        }
+        break;
+    case V2_MSG_CODE_REQUEST:
+        if (!is_atc(s)) {
+            refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
+            break;
+        }
+        /* A search of every code and aircraft: limited like a store write. */
+        if (!v2s_write_ok(s, m.type, m.u.code_request.target))
+            break;
+        v2s_track_code_request(s, &m.u.code_request);
         break;
     case V2_MSG_FLIGHT_PLAN: on_flight_plan(s, &m); break;
     case V2_MSG_FLIGHT_PLAN_QUERY: on_fp_query(s, &m); break;
@@ -1040,6 +1062,10 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
         return -1;
     if (to == 0) {
         uint64_t from = 0;
+        if (m.type == V2_MSG_TRACK) {
+            v2s_track_remote(v, &m.u.track);
+            return 0;
+        }
         if (m.type == V2_MSG_TEXT)
             from = m.u.text.from;
         else if (m.type == V2_MSG_QUERY || m.type == V2_MSG_REPLY)

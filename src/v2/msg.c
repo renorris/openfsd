@@ -307,6 +307,47 @@ static const field f_atc_data[] = {
     D_U64(v2_atc_data, target),
     D_LIST(v2_atc_data, argv, 0, V2_MAX_ATC_ARGS, l_atc_args),
 };
+/* TRACK */
+static const field f_track_po[] = {
+    D_U64(v2_track_po, from),
+    D_U64(v2_track_po, to),
+    D_U8(v2_track_po, status, V2_PO_PENDING, V2_PO_REJECTED),
+};
+static const list_desc l_track_po = {OFF(v2_track, npo), sizeof(v2_track_po), f_track_po, NF(f_track_po)};
+static const field f_track[] = {
+    D_U64(v2_track, target),
+    D_VU(v2_track, revision, 0, 0xFFFFFFFFu),
+    D_U64(v2_track, writer),
+    D_FLAGS(v2_track, flags, V2_TRACK_GONE | V2_TRACK_SNAPSHOT),
+    D_U64(v2_track, owner),
+    D_STR(v2_track, owner_label, C_TOKEN, 0, 16),
+    D_U64(v2_track, handoff_to),
+    D_VU(v2_track, temp_alt, 0, 999999),
+    D_VU(v2_track, final_alt, 0, 999999),
+    D_U16(v2_track, beacon, 0, 0xFFFF),
+    D_STR(v2_track, voice, C_TOKEN, 0, 8),
+    D_STR(v2_track, scratchpad, C_TEXT, 0, 64),
+    D_STR(v2_track, scratchpad2, C_TEXT, 0, 64),
+    D_STR(v2_track, global_data, C_TEXT, 0, 256),
+    D_LIST(v2_track, po, 0, V2_MAX_POINTOUTS, l_track_po),
+};
+/* CODE_REQUEST, CODE_RESULT */
+static const field f_code_range[] = {
+    D_U16(v2_code_range, first, 0, 07777),
+    D_U16(v2_code_range, last, 0, 07777),
+};
+static const list_desc l_code_range = {OFF(v2_code_request, nranges), sizeof(v2_code_range), f_code_range,
+                                       NF(f_code_range)};
+static const field f_code_request[] = {
+    D_VU(v2_code_request, req_id, 0, 0xFFFFFFFFu),
+    D_U64(v2_code_request, target),
+    D_LIST(v2_code_request, r, 1, V2_MAX_CODE_RANGES, l_code_range),
+};
+static const field f_code_result[] = {
+    D_VU(v2_code_result, req_id, 0, 0xFFFFFFFFu),
+    D_U64(v2_code_result, target),
+    D_U16(v2_code_result, code, 0, 0xFFFF),
+};
 /* SQUAWK_ASSIGN */
 static const field f_squawk[] = {
     D_U64(v2_squawk_assign, from),
@@ -472,6 +513,30 @@ static int check_tunnel(const void *u)
     return m->tag.n == 0 && (m->flags & V2_TUNNEL_HAS_BODY) && m->body.n > 0 && m->to.kind == V2_DEST_SERVER;
 }
 
+static int code_ok(uint16_t c) { return c <= 07777u || c == V2_CODE_NONE; }
+
+static int check_track(const void *u)
+{
+    const v2_track *m = u;
+    return code_ok(m->beacon) && (m->owner != 0 || m->owner_label.n == 0);
+}
+
+static int check_code_request(const void *u)
+{
+    const v2_code_request *m = u;
+    uint8_t i;
+    for (i = 0; i < m->nranges; i++)
+        if (m->r[i].first > m->r[i].last)
+            return 0;
+    return m->target != 0;
+}
+
+static int check_code_result(const void *u)
+{
+    const v2_code_result *m = u;
+    return code_ok(m->code);
+}
+
 /* ---- the catalog ----------------------------------------------------------------- */
 
 #define MSG(t, d, f, chk) {V2_MSG_##t, #t, V2_DIR_##d, f, NF(f), chk}
@@ -506,6 +571,9 @@ static const msg_desc CATALOG[] = {
     MSG(POINTOUT, BOTH, f_pointout, NULL),
     MSG(ATC_DATA, BOTH, f_atc_data, NULL),
     MSG(SQUAWK_ASSIGN, BOTH, f_squawk, NULL),
+    MSG(TRACK, S2C, f_track, check_track),
+    MSG(CODE_REQUEST, C2S, f_code_request, check_code_request),
+    MSG(CODE_RESULT, S2C, f_code_result, check_code_result),
     MSG(FLIGHT_PLAN, BOTH, f_fp, NULL),
     MSG(FLIGHT_PLAN_QUERY, C2S, f_fp_query, NULL),
     MSG(METAR_REQUEST, C2S, f_metar_request, NULL),

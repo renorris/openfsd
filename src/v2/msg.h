@@ -46,6 +46,8 @@
 #define V2_MAX_CANDIDATES 16u  /* LABEL_RESULT entries */
 #define V2_MAX_EDGES 16u       /* EDGE_LIST entries */
 #define V2_MAX_NET_ADDRS 4u    /* RENDEZVOUS candidates */
+#define V2_MAX_POINTOUTS 8u    /* TRACK point-outs */
+#define V2_MAX_CODE_RANGES 8u  /* CODE_REQUEST ranges */
 #define V2_MAX_HANDLE 0x1FFFFFu /* handles fit a 3-byte varint */
 #define V2_MAX_FREQ_KHZ 999999u
 
@@ -101,6 +103,9 @@ typedef enum {
     V2_MSG_POINTOUT = 0x36,
     V2_MSG_ATC_DATA = 0x37,
     V2_MSG_SQUAWK_ASSIGN = 0x38,
+    V2_MSG_TRACK = 0x39,
+    V2_MSG_CODE_REQUEST = 0x3A,
+    V2_MSG_CODE_RESULT = 0x3B,
     /* flight plans 0x40-0x47 */
     V2_MSG_FLIGHT_PLAN = 0x40,
     V2_MSG_FLIGHT_PLAN_QUERY = 0x41,
@@ -170,6 +175,13 @@ enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_
 #define V2_ERROR_FATAL 0x01u /* the server closes the session after this error */
 /* ATC_DATA flags */
 #define V2_ATC_FSD_PC 0x01u /* legacy hint: the FSD form was #PC CCP rather than $CQ */
+/* TRACK flags */
+#define V2_TRACK_GONE 0x01u     /* the target left the network: forget its track (between servers only) */
+#define V2_TRACK_SNAPSHOT 0x02u /* sent because the target entered the receiver's view: the state so far */
+/* TRACK.beacon, CODE_RESULT.code: no code */
+#define V2_CODE_NONE 0xFFFFu
+/* TRACK point-out status */
+enum { V2_PO_PENDING = 1, V2_PO_ACCEPTED = 2, V2_PO_REJECTED = 3 };
 /* SQUAWK_ASSIGN flags */
 #define V2_SQUAWK_FORCE 0x01u /* ask the pilot client to set its transponder */
 /* EDGE_LIST entry flags */
@@ -188,6 +200,7 @@ enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_
 #define V2_CAP_EDGE_LIST (1u << 5)    /* EDGE_LIST */
 #define V2_CAP_DEVICE_LOGIN (1u << 6) /* LOGIN auth=device */
 #define V2_CAP_VIS_CENTERS (1u << 7)  /* VIS_CENTER */
+#define V2_CAP_ATC_TRACKS (1u << 8)   /* TRACK, CODE_REQUEST / CODE_RESULT, ATC_DATA ops 19..22 */
 
 /* QUERY / REPLY kinds: the FSD $CQ/$CR type. 0 = other (name carries it). */
 enum {
@@ -229,7 +242,12 @@ enum {
     V2_ATC_RELIEF_CANCEL = 16, /* $CQ HI */
     V2_ATC_HELP = 17,          /* $CQ HLP */
     V2_ATC_HELP_CANCEL = 18,   /* $CQ NOHLP */
-    V2_ATC_OP_COUNT = 19
+    /* native only (no FSD form), sent to sessions with V2_CAP_ATC_TRACKS */
+    V2_ATC_SCRATCHPAD2 = 19,      /* the second scratchpad */
+    V2_ATC_POINTOUT_ACCEPT = 20,  /* to the controller that pointed the target out */
+    V2_ATC_POINTOUT_REJECT = 21,
+    V2_ATC_POINTOUT_RECALL = 22,  /* the originator withdraws it (to the controller it went to) */
+    V2_ATC_OP_COUNT = 23
 };
 
 /* Application error codes (ERROR.code, LOGIN_RESULT.result). 1-17 are the
@@ -510,6 +528,47 @@ typedef struct {
 } v2_plan;
 
 typedef struct {
+    uint64_t from, to; /* the controller that pointed it out, the one it went to */
+    uint8_t status;    /* V2_PO_* */
+} v2_track_po;
+
+typedef struct {
+    uint64_t target;
+    uint32_t revision;
+    uint64_t writer;      /* the session whose change made this revision (0: the server) */
+    uint8_t flags;        /* V2_TRACK_* */
+    uint64_t owner;       /* 0: untracked */
+    slice owner_label;
+    uint64_t handoff_to;  /* pending handoff, 0 none */
+    uint32_t temp_alt;    /* feet, 0 none */
+    uint32_t final_alt;   /* feet, 0 none */
+    uint16_t beacon;      /* assigned code 0..07777, V2_CODE_NONE */
+    slice voice;
+    slice scratchpad;
+    slice scratchpad2;
+    slice global_data;
+    uint8_t npo;
+    v2_track_po po[V2_MAX_POINTOUTS];
+} v2_track;
+
+typedef struct {
+    uint16_t first, last; /* inclusive, 0..07777 */
+} v2_code_range;
+
+typedef struct {
+    uint32_t req_id;
+    uint64_t target;
+    uint8_t nranges;
+    v2_code_range r[V2_MAX_CODE_RANGES];
+} v2_code_request;
+
+typedef struct {
+    uint32_t req_id;
+    uint64_t target;
+    uint16_t code; /* V2_CODE_NONE: none free */
+} v2_code_result;
+
+typedef struct {
     uint8_t op;
     uint64_t from;
     v2_dest to;
@@ -637,6 +696,9 @@ typedef struct {
         v2_pointout pointout;
         v2_atc_data atc_data;
         v2_squawk_assign squawk;
+        v2_track track;
+        v2_code_request code_request;
+        v2_code_result code_result;
         v2_flight_plan fp;
         v2_fp_query fp_query;
         v2_metar_request metar_request;

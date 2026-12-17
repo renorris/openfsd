@@ -795,6 +795,7 @@ static void h_p2p_end(void *ud, uint64_t ticket, uint64_t other, uint8_t reason)
 }
 
 static uint32_t h_remote_slot(void *ud, uint64_t id) { return plane_remote_slot(((ctl *)ud)->edge, id); }
+static int h_elsewhere(void *ud, uint64_t id) { return plane_elsewhere(((ctl *)ud)->edge, id); }
 
 static void h_p2p_blocks(void *ud, int cid, v2srv_blocks_done done, void *ctx)
 {
@@ -855,6 +856,7 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
     vc->hooks.p2p_want = h_p2p_want;
     vc->hooks.p2p_end = h_p2p_end;
     vc->hooks.remote_slot = h_remote_slot;
+    vc->hooks.elsewhere = h_elsewhere;
     /* Sectors always through the core (in-process for an all-in-one), which
      * knows whether an owner is online on some other edge. */
     vc->authority.ud = e->c;

@@ -48,6 +48,10 @@ typedef struct {
     /* A plaintext controller amended the plan of a peer (a v2 pilot): the
      * $AM fields after the aircraft, as they were relayed. */
     void (*plan)(void *ud, void *user, slice fields);
+    /* A plaintext controller's ATC line that FSD accepted and routed:
+     * handoffs ($HO $HA), track data ($CQ IT DR HT TA FA BC SC VT GD) and
+     * #PC CCP shared state. Once per line, without CRLF. */
+    void (*atc)(void *ud, uint64_t id, slice line);
 } fsd_peer_hooks;
 
 void fsd_set_peer_hooks(fsd_server *s, const fsd_peer_hooks *h);
@@ -99,5 +103,7 @@ int fsd_id_is_real(fsd_server *s, uint64_t id);
 
 /* Internal: the position hook from the FSD handlers. */
 void fsd_peer_position_hook(fsd_server *s, struct session *from, slice line);
+/* A plaintext controller's accepted ATC line (hooks.atc). */
+void fsd_peer_atc_hook(fsd_server *s, struct session *from, slice line);
 
 #endif

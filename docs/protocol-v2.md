@@ -222,6 +222,9 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x36 | [POINTOUT](#0x36-pointout) | both | Point a target out to another controller. |
 | 0x37 | [ATC_DATA](#0x37-atc_data) | both | Shared ATC state about a target (tracking, labels, estimates) and controller-to-controller signals. |
 | 0x38 | [SQUAWK_ASSIGN](#0x38-squawk_assign) | both | Ask a pilot client to set its transponder code. |
+| 0x39 | [TRACK](#0x39-track) | S→C | The shared ATC state of a target, as the server keeps it: owner, pending handoff, point-outs and the data controllers set. Sent to controllers with capability `ATC_TRACKS` when the target enters their view and after every change. |
+| 0x3A | [CODE_REQUEST](#0x3a-code_request) | C→S | Ask the server for a free transponder code for a target, from the controller's code banks. |
+| 0x3B | [CODE_RESULT](#0x3b-code_result) | S→C | Answer to CODE_REQUEST. |
 | 0x40 | [FLIGHT_PLAN](#0x40-flight_plan) | both | File, amend, or deliver a flight plan. The server stores it against the subject's account and label, and attaches it again (filed anew to controllers) when that account comes online with that label within the relink window. |
 | 0x41 | [FLIGHT_PLAN_QUERY](#0x41-flight_plan_query) | C→S | Ask the server for a session's flight plan. |
 | 0x48 | [METAR_REQUEST](#0x48-metar_request) | C→S | Ask for a METAR. |
@@ -826,7 +829,7 @@ Shared ATC state about a target (tracking, labels, estimates) and controller-to-
 |---|---|---|---|
 | 1 | `from` | u64 | Sender session; 0 = the server. Clients send their own id or 0; the server overwrites it. |
 | 2 | `to` | dest | Usually ATC_NEARBY (`@94835`) or a controller. |
-| 3 | `op` | u8 | Operation (see ATC operations), 1..18. |
+| 3 | `op` | u8 | Operation (see ATC operations), 1..22; 19..22 only to sessions with capability `ATC_TRACKS`. |
 | 4 | `flags` | flags8 | Bit 0: the FSD form was `#PC CCP` rather than `$CQ` (a hint for adapters; ignored otherwise). |
 | 5 | `target` | u64 | Aircraft the data is about, 0 for operations without one. |
 | 6 | `args` | list, 0..16 | Remaining FSD fields. |
@@ -859,6 +862,78 @@ Example (`messages/38-squawk-assign.txt`, fixture `ipc`): Force squawk 4372.
 ```text
 FSD $CQTOR_CTR:ACA365:IPC:W:852:4372
 hex 38 00 01 3d 47 6d 2f 32 5d 00 02 82 1c 3c 50 5c a1 08 fa 01
+```
+
+### 0x39 TRACK
+
+The shared ATC state of a target, as the server keeps it: owner, pending handoff, point-outs and the data controllers set. Sent to controllers with capability `ATC_TRACKS` when the target enters their view and after every change. Direction: S→C.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `target` | u64 | Aircraft. |
+| 2 | `revision` | vu | Increases with every change (a receiver ignores a lower one than it has). |
+| 3 | `writer` | u64 | Session whose change made this revision; 0 = the server. |
+| 4 | `flags` | flags8 | Bit 0 `GONE`: the target left (between servers only; clients see `HANDLE_UNBIND`). Bit 1 `SNAPSHOT`: sent because the target entered the receiver's view, not for a change (an adapter replays it; changes it renders from the `ATC_DATA` that made them). |
+| 5 | `owner` | u64 | Controller tracking it; 0 = untracked. |
+| 6 | `owner_label` | str TOKEN, 0..16 bytes | The owner's callsign, empty when untracked (for receivers that do not see the owner). |
+| 7 | `handoff_to` | u64 | Controller a handoff is offered to; 0 = none. |
+| 8 | `temp_alt` | vu | Temporary (cleared) altitude in feet, 0 = none. |
+| 9 | `final_alt` | vu | Final (requested or assigned) altitude in feet, 0 = none. |
+| 10 | `beacon` | u16 | Assigned code as an octal value 0..4095 (07777), 65535 = none. |
+| 11 | `voice` | str TOKEN, 0..8 bytes | Voice type (`v`, `r`, `t`), empty = unknown. |
+| 12 | `scratchpad` | str TEXT, 0..64 bytes | Scratchpad. |
+| 13 | `scratchpad2` | str TEXT, 0..64 bytes | Second scratchpad. |
+| 14 | `global_data` | str TEXT, 0..256 bytes | Global data (`GD`). |
+| 15 | `pointouts` | list, 0..8 | Point-outs: |
+| | `pointouts.from` | u64 | Controller that pointed it out. |
+| | `pointouts.to` | u64 | Controller it was pointed out to. |
+| | `pointouts.status` | u8 | 1 pending, 2 accepted, 3 rejected. |
+
+Example (`messages/39-track.txt`, fixture `track`): SAN_APP tracks ROU1887, offers it to LAX_35_CTR and has pointed it out to SAN_TWR.
+
+```text
+hex 39 00 01 4c f8 77 c5 8f 32 07 00 01 3f 85 8f 11 b6 bf 00 00 01 3f 85 8f
+hex 11 b6 bf 07 53 41 4e 5f 41 50 50 00 01 42 a4 d3 e2 5e f1 f8 55 b8 91 02
+hex 09 81 01 76 03 53 46 52 00 00 01 00 01 3f 85 8f 11 b6 bf 00 01 b6 ad eb
+hex bc 93 7e 01
+```
+
+The server builds a track from every controller's `HANDOFF`, `POINTOUT`, `ATC_DATA` and `CODE_REQUEST`, v2 and plaintext FSD alike; see [Shared tracks](#shared-tracks).
+
+### 0x3A CODE_REQUEST
+
+Ask the server for a free transponder code for a target, from the controller's code banks. Direction: C→S.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `req_id` | vu | Chosen by the client, echoed in the result. |
+| 2 | `target` | u64 | Aircraft the code is for. |
+| 3 | `ranges` | list, 1..8 | Code banks to choose from, in order of preference: |
+| | `ranges.first` | u16 | First code, octal value 0..4095. |
+| | `ranges.last` | u16 | Last code (inclusive), not below `first`. |
+
+Example (`messages/3a-code-request.txt`, fixture `code-request`): A code for ROU1887 from 4601-4677, else 0301-0377.
+
+```text
+hex 3a 01 00 01 4c f8 77 c5 8f 32 02 09 81 09 bf 00 c1 00 ff
+```
+
+The server picks the first code, in the order given, that no target's track and no aircraft's transponder uses, records it as the target's assigned code (as an `ATC_DATA` `BEACON` from the requester, which controllers in view and plaintext clients see) and answers `CODE_RESULT`.
+
+### 0x3B CODE_RESULT
+
+Answer to CODE_REQUEST. Direction: S→C.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `req_id` | vu | The request's. |
+| 2 | `target` | u64 | The request's. |
+| 3 | `code` | u16 | The code assigned, octal value 0..4095, or 65535 when none was free. |
+
+Example (`messages/3b-code-result.txt`, fixture `code-result`): 4602 (4601 was taken).
+
+```text
+hex 3b 01 00 01 4c f8 77 c5 8f 32 09 82
 ```
 
 ### 0x40 FLIGHT_PLAN
@@ -1228,9 +1303,67 @@ FSD argument 0 when the operation has one.
 | 16 | RELIEF_CANCEL | `HI` | – | – | – |
 | 17 | HELP | `HLP` | – | – | arg 0 |
 | 18 | HELP_CANCEL | `NOHLP` | – | – | arg 0 |
+| 19 | SCRATCHPAD2 | – | – | yes | arg 0 |
+| 20 | POINTOUT_ACCEPT | – | – | yes | – |
+| 21 | POINTOUT_REJECT | – | – | yes | – |
+| 22 | POINTOUT_RECALL | – | – | yes | – |
+
+Operations 19 to 22 have no FSD form: plaintext clients never see them, and a session sends or
+receives them only with capability `ATC_TRACKS` (the server refuses them from others with `ERROR`
+33). `SCRATCHPAD2` sets the second scratchpad. The point-out answers go to the controller that
+pointed the target out (`dest` = that session), from the one it was pointed out to; the recall goes
+the other way.
 
 Flag bit 0 (`FSD_PC`) records which FSD form an operation that has both came from, so an adapter
 renders it the same way; native clients send 0 and receivers otherwise ignore it.
+
+## Shared tracks
+
+FSD leaves the ATC state of an aircraft with the controllers: each client keeps its own copy from
+the `$CQ`/`#PC` lines it hears, so a controller who logs in late, or who was out of range when a
+line went out, does not know who tracks an aircraft or what its scratchpad says. The v2 server keeps
+that state, one **track** per aircraft, and gives it to controllers that ask for it with capability
+`ATC_TRACKS` (bit 8).
+
+**What feeds it.** Every controller's coordination, whatever its client: v2 `HANDOFF`, `POINTOUT`,
+`ATC_DATA` and `CODE_REQUEST`, and the same lines from plaintext FSD controllers (`$HO`, `$HA`,
+`#PC … HC`/`PT`, `$CQ … @94835` and `#PC … CCP`). The rules are FSD's: the last writer wins and the
+server refuses nobody; clients keep enforcing their own rules (who may set a scratchpad, accept a
+handoff, and so on). The one rule the server applies is that a `DROP_TRACK` from anyone but the
+owner changes nothing.
+
+| Input | Effect on the track |
+|---|---|
+| `INIT_TRACK`, `I_HAVE`, `TRACK_ACCEPTED`, `HANDOFF` accept | the sender owns it; a pending handoff ends |
+| `HANDOFF` request | `handoff_to` set (an untracked target is owned by the sender first) |
+| `HANDOFF` refuse or cancel | `handoff_to` cleared |
+| `DROP_TRACK` from the owner | untracked, the pending handoff ends |
+| `TEMP_ALT`, `FINAL_ALT` | feet, or `FLnnn` as hundreds of feet; anything else clears it |
+| `BEACON` | four octal digits; anything else clears it |
+| `SCRATCHPAD`, `SCRATCHPAD2`, `VOICE_TYPE`, `GLOBAL_DATA` | the text (empty clears it) |
+| `POINTOUT` | a pending point-out from the sender to the receiver |
+| `POINTOUT_ACCEPT`, `POINTOUT_REJECT`, `POINTOUT_RECALL` | that point-out accepted, rejected or removed |
+
+**What a controller gets.** A session with `ATC_TRACKS` receives `TRACK` with flag `SNAPSHOT` when a
+target with a track enters its view (right after the target's `HANDLE_BIND`), and `TRACK` without it
+after every change while the target is in view, alongside the message that made the change. A
+client keeps the highest `revision` it has. A track with nothing in it (no owner, no data, no
+point-outs) is deleted; receivers learn that as a `TRACK` with every field empty.
+
+**When people leave.** When the owner leaves for good (a logoff, a kill, or the end of its resume
+window), its tracks become untracked; handoffs offered to it and point-outs from or to it end. When
+the target leaves for good, its track is deleted. A session that drops and resumes keeps both.
+
+**Codes.** `CODE_REQUEST` asks for a free code from the controller's banks. The server picks the
+first code, in the order of the banks, that no other track holds and no aircraft squawks, skipping
+0000, 1200, 2000, 7000, 7500, 7600, 7700 and 7777. A target already holding a code from the banks
+keeps it. The code is recorded as a `BEACON` from the requester, so every controller in view sees
+it, plaintext ones as `$CQ … BC`; the answer is `CODE_RESULT` (65535 when the banks are full).
+
+**Between servers.** On a network of edges, every change goes from the edge where it was made to
+every other edge as a `TRACK`; each edge keeps a copy of every track and takes one with a higher
+revision (equal revisions: the higher writer). Codes are unique among the tracks an edge knows, so
+two controllers on different edges asking within the same moment can be given the same code.
 
 ## Datagram type registry
 
@@ -1347,6 +1480,7 @@ answers a refused message with more bytes than it received (no amplification).
 | 5 | `EDGE_LIST` | `EDGE_LIST` |
 | 6 | `DEVICE_LOGIN` | `LOGIN` auth 3 |
 | 7 | `VIS_CENTERS` | `VIS_CENTER` |
+| 8 | `ATC_TRACKS` | `TRACK`, `CODE_REQUEST`, `CODE_RESULT`, `ATC_DATA` operations 19 to 22 ([shared tracks](#shared-tracks)) |
 
 FSD's own `CAPS` exchange is unaffected: it is an ordinary `QUERY`/`REPLY` between clients.
 

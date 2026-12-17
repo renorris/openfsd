@@ -166,6 +166,12 @@ void fsd_peer_position_hook(fsd_server *srv, session *from, slice line)
         srv->hooks.client_position(srv->hooks.ud, from->id, line);
 }
 
+void fsd_peer_atc_hook(fsd_server *srv, session *from, slice line)
+{
+    if (srv->hooks.atc && !from->is_peer && from->state == SESS_ONLINE)
+        srv->hooks.atc(srv->hooks.ud, from->id, line);
+}
+
 /* Hand the peer's queued lines to its owner, then forget them. */
 void peer_drain(fsd_server *srv, session *s)
 {

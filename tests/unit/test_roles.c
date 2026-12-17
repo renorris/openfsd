@@ -90,6 +90,13 @@ typedef struct {
     char label[16];
     int own_fps;                 /* plans delivered about itself (a relink) */
     char own_route[64];
+    int ntracks;                 /* TRACKs received, and the last one */
+    uint64_t trk_target, trk_owner, trk_handoff;
+    uint16_t trk_beacon;
+    uint8_t trk_flags;
+    char trk_sp[65];
+    int code_results;
+    uint16_t code;
 } cl;
 
 struct rn {
@@ -158,6 +165,8 @@ static node *core_node(rn *r)
     return NULL;
 }
 
+static uint32_t g_resume_s; /* the next nodes' resume lifetime (0: the default) */
+
 static void node_start(node *x)
 {
     rn *r = x->r;
@@ -225,6 +234,8 @@ static void node_start(node *x)
         vc->unix_ms = fake_unix;
         vc->unix_ud = r;
         vc->login_burst = 0;
+        if (g_resume_s)
+            vc->resume_lifetime_s = g_resume_s;
         if (x->kind == NK_AIO) {
             vc->db = r->db;
             vc->auth = test_auth;
@@ -439,6 +450,21 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             t->label_first = m->u.result.count ? m->u.result.c[0].session : 0;
         } else if (m->type == V2_MSG_EDGE_LIST) {
             t->edge_lists++;
+        } else if (m->type == V2_MSG_TRACK) {
+            const v2_track *k = &m->u.track;
+            size_t n = k->scratchpad.n < sizeof t->trk_sp - 1u ? k->scratchpad.n : sizeof t->trk_sp - 1u;
+            t->ntracks++;
+            t->trk_target = k->target;
+            t->trk_owner = k->owner;
+            t->trk_handoff = k->handoff_to;
+            t->trk_beacon = k->beacon;
+            t->trk_flags = k->flags;
+            if (n)
+                memcpy(t->trk_sp, k->scratchpad.p, n);
+            t->trk_sp[n] = '\0';
+        } else if (m->type == V2_MSG_CODE_RESULT) {
+            t->code_results++;
+            t->code = m->u.code_result.code;
         } else if (m->type == V2_MSG_DEVICE_KEY_RESULT) {
             t->devkey_rc = m->u.device_key_result.result;
         } else if (m->type == V2_MSG_REPLY) {
@@ -487,6 +513,7 @@ static cl *add_client(rn *r, node *at, int cid, const char *label, uint8_t role)
 }
 
 static uint8_t g_p2p_mode; /* V2_P2P_* for the next clients */
+static uint64_t g_caps;     /* CLIENT_INFO capabilities of the next clients */
 
 static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t role, int device, const uint8_t *dev)
 {
@@ -515,6 +542,7 @@ static cl *add_client_dev(rn *r, node *at, int cid, const char *label, uint8_t r
     cc.ud = t;
     t->devkey_rc = -1;
     cc.p2p_mode = g_p2p_mode;
+    cc.caps = g_caps;
     if (device) {
         memcpy(t->dev, dev, 64);
         cc.device_secret = t->dev;
@@ -978,6 +1006,129 @@ static void test_failover(void)
         T_ASSERT(st.moved >= 2);
     }
     (void)n3;
+    rn_free(&r);
+}
+
+static int atc_op(cl *t, uint8_t op, uint64_t target, const char *arg)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_ATC_DATA);
+    m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+    m.u.atc_data.op = op;
+    m.u.atc_data.target = target;
+    if (arg) {
+        m.u.atc_data.argc = 1;
+        m.u.atc_data.argv[0] = slice_cstr(arg);
+    }
+    return v2c_send(t->c, &m);
+}
+
+static int handoff(cl *t, uint8_t op, uint64_t to, uint64_t target)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_HANDOFF);
+    m.u.handoff.op = op;
+    m.u.handoff.to = to;
+    m.u.handoff.target = target;
+    return v2c_send(t->c, &m);
+}
+
+/* Shared tracks on a network of edges: made on one edge, seen on the
+ * others, kept by a controller that moves to another edge. */
+static void test_tracks(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *a, *x, *y, *z;
+    uint64_t ys;
+    v2_msg m;
+    v2srv_stats st;
+    int i;
+    T_CASE("roles: shared tracks across edges");
+    g_resume_s = 20;
+    rn_init(&r, 11);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    a = add_client(&r, n1, 1004, "DLH1", V2_ROLE_PILOT);
+    g_caps = V2_CAP_ATC_TRACKS;
+    x = add_client(&r, n2, 1005, "EDDF_APP", V2_ROLE_ATC);
+    y = add_client(&r, n3, 1006, "EDGG_CTR", V2_ROLE_ATC);
+    g_caps = 0;
+    z = add_client(&r, n3, 1007, "EDDF_TWR", V2_ROLE_ATC);
+    run_for(&r, 3 * SEC);
+    fly(a, 50.00, 8.00, 3000.0, 100.0);
+    fly(x, 50.03, 8.57, 0.0, 0.0);
+    fly(y, 50.10, 8.50, 0.0, 0.0);
+    fly(z, 50.03, 8.57, 0.0, 0.0);
+    run_for(&r, 8 * SEC);
+    T_ASSERT(sees(x, a) && sees(y, a) && sees(z, a));
+
+    /* x on n2 tracks a (on n1); y on n3 learns it */
+    T_EQ_INT(atc_op(x, V2_ATC_INIT_TRACK, a->session, NULL), 0);
+    T_EQ_INT(atc_op(x, V2_ATC_SCRATCHPAD, a->session, "RNV"), 0);
+    run_for(&r, 1 * SEC);
+    T_ASSERT(y->ntracks >= 1);
+    T_EQ_INT((long long)y->trk_target, (long long)a->session);
+    T_EQ_INT((long long)y->trk_owner, (long long)x->session);
+    T_EQ_STR(y->trk_sp, "RNV");
+    T_EQ_INT(z->ntracks, 0);
+
+    /* handoff x -> y, accepted on another edge */
+    T_EQ_INT(handoff(x, V2_HANDOFF_REQUEST, y->session, a->session), 0);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT((long long)y->trk_handoff, (long long)y->session);
+    T_EQ_INT(handoff(y, V2_HANDOFF_ACCEPT, x->session, a->session), 0);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT((long long)x->trk_owner, (long long)y->session);
+    T_EQ_INT((long long)x->trk_handoff, 0);
+
+    /* a code from y's bank: x sees it, and the next aircraft gets another */
+    v2_msg_init(&m, V2_MSG_CODE_REQUEST);
+    m.u.code_request.req_id = 7;
+    m.u.code_request.target = a->session;
+    m.u.code_request.nranges = 1;
+    m.u.code_request.r[0].first = 04601;
+    m.u.code_request.r[0].last = 04677;
+    T_EQ_INT(v2c_send(y->c, &m), 0);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(y->code_results, 1);
+    T_EQ_INT(y->code, 04601);
+    T_EQ_INT(x->trk_beacon, 04601);
+
+    /* y's edge drains: y moves, and still owns a after its old edge's
+     * resume window has passed */
+    ys = y->session;
+    ctl_drain(n3->c);
+    run_for(&r, 3 * SEC);
+    T_EQ_INT((long long)y->session, (long long)ys);
+    T_EQ_INT(y->resumed, 1);
+    run_for(&r, 30 * SEC);
+    T_EQ_INT((long long)x->trk_owner, (long long)ys);
+    for (i = 0; i < r.nn; i++) {
+        if (!r.n[i].up || r.n[i].v == NULL)
+            continue;
+        v2srv_get_stats(r.n[i].v, &st);
+        T_EQ_INT((long long)st.tracks, 1);
+    }
+
+    /* y logs off: x sees the track released */
+    v2c_stop(y->c, sim_node_now(y->n));
+    run_for(&r, 2 * SEC);
+    T_EQ_INT((long long)x->trk_owner, 0);
+    T_EQ_INT(x->trk_beacon, 04601); /* the code stays with the aircraft */
+
+    /* a leaves: the track ends on every edge */
+    v2c_stop(a->c, sim_node_now(a->n));
+    run_for(&r, 3 * SEC);
+    for (i = 0; i < r.nn; i++) {
+        if (!r.n[i].up || r.n[i].v == NULL)
+            continue;
+        v2srv_get_stats(r.n[i].v, &st);
+        T_EQ_INT((long long)st.tracks, 0);
+    }
+    g_resume_s = 0;
     rn_free(&r);
 }
 
@@ -1491,6 +1642,7 @@ void suite_roles(void)
     run_case("sectors", test_sectors);
     run_case("failover", test_failover);
     run_case("drain", test_drain);
+    run_case("tracks", test_tracks);
     run_case("core_busy", test_core_busy);
     run_case("core_restart", test_core_restart);
     run_case("partition", test_partition);

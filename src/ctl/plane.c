@@ -1334,6 +1334,12 @@ int plane_remote_info(ctl_edge *e, uint64_t id, uint8_t *role, uint8_t *rating)
     return 1;
 }
 
+int plane_elsewhere(ctl_edge *e, uint64_t id)
+{
+    uint32_t edge;
+    return ctl_map_get(&e->loc, id, &edge) && edge != e->c->cfg.id && where(e, id) != NULL;
+}
+
 uint32_t plane_remote_slot(ctl_edge *e, uint64_t id)
 {
     ctl_rent *x = rent_by_session(e, id);

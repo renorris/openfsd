@@ -260,6 +260,32 @@ later the same day, gets the plan back without filing again.
 - **Expiry.** Plans whose last activity is older than the window are deleted every hour (by the
   core on an edge-and-core network). Until then they are simply not attached.
 
+## Shared tracks
+
+The server keeps the ATC state of every aircraft controllers work: who tracks it, a pending
+handoff, point-outs, scratchpads, temporary and final altitude, the assigned code, voice type and
+global data ([protocol](protocol-v2.md#shared-tracks)). Every controller feeds it, plaintext FSD
+ones included: their `$HO`, `$HA`, `#PC` and `$CQ … @94835` lines are relayed exactly as before and
+also read into the track.
+
+- **Late joiners.** A v2 controller that sets capability `ATC_TRACKS` gets the whole track of an
+  aircraft as it enters view, so it shows the same owner, scratchpad and code as everyone who was
+  online when they were set. The FSD link sets it for its controllers and replays the track to the
+  client as the FSD lines that built it ([link](link.md#what-each-client-sees)).
+- **Leaving.** When a controller leaves for good (a logoff, a kill, or the end of its resume window
+  when it dropped), the aircraft it tracked become untracked and its handoffs and point-outs end.
+  When an aircraft leaves for good its track ends. A controller that drops and resumes, here or on
+  another edge, keeps its tracks.
+- **Codes.** `CODE_REQUEST` assigns a free transponder code from the controller's banks, unique
+  among tracks and the codes aircraft squawk; it counts against the store write limit
+  ([operations](#operations)). Plaintext controllers see the assignment as `$CQ … BC` from the
+  requester; a plaintext controller's plan request (`$CQ…:SERVER:FP:`) is answered with the
+  track's code in `#PC … CCP:BC`.
+- **Edges.** Each edge keeps a copy of every track; changes go to the other edges as they are
+  made, and each edge sends its own tracks again every minute.
+- **Metrics.** `openfsd_v2_tracks`, `openfsd_v2_track_changes_total` and
+  `openfsd_v2_codes_assigned_total` ([operations](operations.md)).
+
 ## Capacity
 
 One process serves every v2 client of a server. Its threads:
@@ -360,7 +386,7 @@ resident; idle, 0.2 % and 6.4 MiB.
   revocations, refusals and spot-check mismatches.
 - Abuse handling: messages are rate-limited per session, label searches and label changes have
   their own limits, and invalid STATE records are refused. Changes the server stores (flight
-  plans filed or amended, sector claims) are limited to 1 a second per session with a burst of
+  plans filed or amended, sector claims, code requests) are limited to 1 a second per session with a burst of
   10; past that they are refused with `RATE_LIMITED` (`openfsd_v2_writes_limited_total`) and
   the session stays. A plaintext controller's amendments of a v2 pilot's plan are not refused;
   over the limit only the latest is stored, once the limit allows. A session that keeps breaking these

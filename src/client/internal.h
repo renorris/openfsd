@@ -31,6 +31,7 @@ struct v2c {
     tp_conn *conn;
     int state;
     uint64_t session;
+    uint64_t server_caps;    /* SERVER_INFO.caps */
     uint8_t token[TP_MAX_RESUME];
     size_t token_len;
     int token_refused;       /* the last resume attempt was refused: log in normally */

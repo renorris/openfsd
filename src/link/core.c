@@ -34,6 +34,7 @@ typedef struct {
     uint32_t next_slow, next_fast;
     lnk_atc atc;
     uint8_t have_atc, sent_any;
+    uint16_t beacon; /* assigned code from its shared track (V2_CODE_NONE: none) */
 } lnk_peer;
 
 typedef struct {
@@ -469,6 +470,9 @@ static int start_v2(lnk *l, slice secret)
     cc.sim_type = (uint32_t)(l->sim_type > 0 ? l->sim_type : 0);
     cc.fsd_rev = (uint32_t)l->rev;
     cc.client_name = l->client_name[0] ? l->client_name : "openfsd-link";
+    /* Controllers learn the shared track of an aircraft entering view
+     * (TRACK snapshots, replayed below as the FSD lines that built it). */
+    cc.caps = l->is_atc ? V2_CAP_ATC_TRACKS : 0u;
     cc.tp = l->cfg.tp;
     cc.random = l->cfg.random;
     cc.random_ud = l->cfg.random_ud;
@@ -1022,6 +1026,7 @@ static void on_bind(lnk *l, v2c_aircraft *a)
             return;
         a->user = pe;
         pe->next_slow = net_ms(l);
+        pe->beacon = V2_CODE_NONE;
     }
     if (rc == LA_RENAMED && old[0]) {
         buf_reset(&l->out);
@@ -1087,6 +1092,125 @@ static void on_label_result(lnk *l, const v2_label_result *r)
     }
 }
 
+/* An aircraft entered view with a shared track (TRACK flag SNAPSHOT): the
+ * client hears what built it, as FSD controllers announce it live, so it
+ * shows the tag a controller already online shows. Changes later arrive as
+ * the ATC_DATA, HANDOFF or POINTOUT that made them; TRACKs for changes are
+ * not replayed. */
+static void replay_atc(lnk *l, uint64_t from, uint8_t op, uint64_t target, const char *arg)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_ATC_DATA);
+    m.u.atc_data.from = from;
+    m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+    m.u.atc_data.op = op;
+    m.u.atc_data.target = target;
+    if (arg != NULL) {
+        m.u.atc_data.argc = 1;
+        m.u.atc_data.argv[0] = slice_cstr(arg);
+    }
+    render(l, &m);
+}
+
+/* Decimal text of v (out has room for 11). */
+static const char *dec(char *out, uint32_t v)
+{
+    char t[11];
+    size_t n = 0, i;
+    do {
+        t[n++] = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v != 0);
+    for (i = 0; i < n; i++)
+        out[i] = t[n - 1u - i];
+    out[n] = '\0';
+    return out;
+}
+
+static void replay_text(lnk *l, uint64_t from, uint8_t op, uint64_t target, slice v)
+{
+    char tmp[260];
+    if (v.n == 0)
+        return;
+    copy_slice(tmp, sizeof tmp, v);
+    replay_atc(l, from, op, target, tmp);
+}
+
+static void on_track(lnk *l, const v2_track *k)
+{
+    uint64_t self = l->c ? v2c_session(l->c) : 0;
+    v2c_aircraft *ac = l->c ? v2c_find_session(l->c, k->target) : NULL;
+    char tmp[16];
+    uint8_t i;
+    v2_msg m;
+    if (ac == NULL)
+        return;
+    if (ac->user != NULL)
+        ((lnk_peer *)ac->user)->beacon = k->beacon;
+    if (!(k->flags & V2_TRACK_SNAPSHOT) || l->hold)
+        return;
+    l->st.tracks_replayed++;
+    if (k->owner != 0 && k->owner != self) {
+        if (lnk_alias_name(&l->al, k->owner) == NULL && k->owner_label.n > 0)
+            (void)lnk_alias_learn(&l->al, k->owner, k->owner_label, V2_ROLE_ATC, net_ms(l));
+        replay_atc(l, k->owner, V2_ATC_INIT_TRACK, k->target, NULL);
+        if (k->temp_alt != 0)
+            replay_atc(l, k->owner, V2_ATC_TEMP_ALT, k->target, dec(tmp, k->temp_alt));
+        if (k->final_alt != 0)
+            replay_atc(l, k->owner, V2_ATC_FINAL_ALT, k->target, dec(tmp, k->final_alt));
+        if (k->beacon <= 07777u) {
+            tmp[0] = (char)('0' + (k->beacon >> 9 & 7u));
+            tmp[1] = (char)('0' + (k->beacon >> 6 & 7u));
+            tmp[2] = (char)('0' + (k->beacon >> 3 & 7u));
+            tmp[3] = (char)('0' + (k->beacon & 7u));
+            tmp[4] = '\0';
+            replay_atc(l, k->owner, V2_ATC_BEACON, k->target, tmp);
+        }
+        replay_text(l, k->owner, V2_ATC_SCRATCHPAD, k->target, k->scratchpad);
+        replay_text(l, k->owner, V2_ATC_VOICE_TYPE, k->target, k->voice);
+        replay_text(l, k->owner, V2_ATC_GLOBAL_DATA, k->target, k->global_data);
+        if (k->handoff_to == self && self != 0) {
+            v2_msg_init(&m, V2_MSG_HANDOFF);
+            m.u.handoff.op = V2_HANDOFF_REQUEST;
+            m.u.handoff.from = k->owner;
+            m.u.handoff.to = self;
+            m.u.handoff.target = k->target;
+            render(l, &m);
+        }
+    }
+    for (i = 0; i < k->npo && i < V2_MAX_POINTOUTS; i++) {
+        if (k->po[i].to != self || k->po[i].status != V2_PO_PENDING)
+            continue;
+        v2_msg_init(&m, V2_MSG_POINTOUT);
+        m.u.pointout.from = k->po[i].from;
+        m.u.pointout.to = self;
+        m.u.pointout.target = k->target;
+        render(l, &m);
+    }
+}
+
+/* After a plan request's answer the FSD server adds the code it knows for
+ * the aircraft (0 if none): so does the link, from the shared track. */
+static void plan_code(lnk *l, uint64_t subject)
+{
+    v2c_aircraft *ac = l->c ? v2c_find_session(l->c, subject) : NULL;
+    const char *cs = lnk_alias_name(&l->al, subject);
+    const lnk_peer *pe = ac ? ac->user : NULL;
+    char code[5] = "0";
+    if (cs == NULL)
+        return;
+    if (pe != NULL && pe->beacon <= 07777u) {
+        code[0] = (char)('0' + (pe->beacon >> 9 & 7u));
+        code[1] = (char)('0' + (pe->beacon >> 6 & 7u));
+        code[2] = (char)('0' + (pe->beacon >> 3 & 7u));
+        code[3] = (char)('0' + (pe->beacon & 7u));
+        code[4] = '\0';
+    }
+    buf_reset(&l->out);
+    fsd_build_beacon_code(&l->out, slice_cstr("server"), self_cs(l), slice_cstr(cs), slice_cstr(code));
+    send_buf(l);
+}
+
 static void on_message(lnk *l, const v2_msg *m)
 {
     switch (m->type) {
@@ -1108,6 +1232,8 @@ static void on_message(lnk *l, const v2_msg *m)
                      "(changing the password on the server retires the old keys)");
         return;
     case V2_MSG_LABEL_RESULT: on_label_result(l, &m->u.result); return;
+    case V2_MSG_TRACK: on_track(l, &m->u.track); return;
+    case V2_MSG_CODE_RESULT: return;
     case V2_MSG_FLIGHT_PLAN:
         if (l->c != NULL && m->u.fp.subject == v2c_session(l->c) &&
             (m->u.fp.op == V2_FP_AMEND || m->u.fp.op == V2_FP_RESULT))
@@ -1115,6 +1241,8 @@ static void on_message(lnk *l, const v2_msg *m)
         if (l->hold)
             return;
         render(l, m);
+        if (m->u.fp.op == V2_FP_RESULT && l->is_atc)
+            plan_code(l, m->u.fp.subject);
         return;
     case V2_MSG_ATC_CONFIG: {
         v2c_aircraft *a = l->c ? v2c_find_session(l->c, m->u.atc_config.from) : NULL;

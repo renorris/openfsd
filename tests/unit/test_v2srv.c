@@ -64,6 +64,15 @@ struct tcl {
     int label_results, label_count;
     uint64_t label_first;
     int msgs[256];
+    /* the last TRACK and CODE_RESULT */
+    uint64_t trk_target, trk_owner, trk_handoff, trk_writer;
+    uint32_t trk_rev;
+    char trk_label[17], trk_sp[65], trk_sp2[65];
+    uint16_t trk_beacon;
+    int trk_npo, trk_po_status;
+    uint32_t trk_temp;
+    int code_results;
+    uint16_t code;
 };
 
 typedef struct h2 {
@@ -218,6 +227,23 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             t->fps++;
             memcpy(t->fp_route, m->u.fp.plan.route.p, k);
             t->fp_route[k] = '\0';
+        } else if (m->type == V2_MSG_TRACK) {
+            const v2_track *k = &m->u.track;
+            t->trk_target = k->target;
+            t->trk_owner = k->owner;
+            t->trk_handoff = k->handoff_to;
+            t->trk_writer = k->writer;
+            t->trk_rev = k->revision;
+            t->trk_beacon = k->beacon;
+            t->trk_npo = k->npo;
+            t->trk_po_status = k->npo ? k->po[0].status : 0;
+            t->trk_temp = k->temp_alt;
+            snprintf(t->trk_label, sizeof t->trk_label, "%.*s", (int)k->owner_label.n, k->owner_label.p);
+            snprintf(t->trk_sp, sizeof t->trk_sp, "%.*s", (int)k->scratchpad.n, k->scratchpad.p);
+            snprintf(t->trk_sp2, sizeof t->trk_sp2, "%.*s", (int)k->scratchpad2.n, k->scratchpad2.p);
+        } else if (m->type == V2_MSG_CODE_RESULT) {
+            t->code_results++;
+            t->code = m->u.code_result.code;
         } else if (m->type == V2_MSG_LABEL_RESULT) {
             t->label_results++;
             t->label_count = m->u.result.count;
@@ -311,6 +337,7 @@ static const tp_addr *client_ip;  /* h_client_key: this address (a new port each
  * resume token to start with. */
 static const uint8_t *client_priv;
 static const v2c_resume *client_resume;
+static uint64_t client_caps; /* h_client_key: CLIENT_INFO.caps */
 static struct { sim *sm; const uint8_t *priv; } fixed_rng;
 
 static void fixed_first_cb(void *ud, void *out, size_t n)
@@ -353,6 +380,7 @@ static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint
     cc.role = role;
     cc.rating = rating;
     cc.real_name = "Test User";
+    cc.caps = client_caps;
     cc.random = sim_random_cb;
     cc.random_ud = &h->sm;
     if (client_priv != NULL) {
@@ -1930,6 +1958,435 @@ static void test_fsd_amend_v2(void)
     store_close(db);
 }
 
+/* ---- shared tracks over plaintext FSD and v2 ------------------------------------------------- */
+
+static v2c *fx_atc(fx *f, const char *label, uint64_t caps, double lat, double lon)
+{
+    v2c_config cc;
+    tcl *t = &f->t[f->nc];
+    v2c *c;
+    memset(t, 0, sizeof *t);
+    v2c_config_defaults(&cc);
+    T_EQ_INT(v2c_config_link(&cc, v2srv_join_link(f->v)), 0);
+    cc.cid = 1000;
+    cc.secret = "pw";
+    cc.label = label;
+    cc.role = V2_ROLE_ATC;
+    cc.rating = 5;
+    cc.caps = caps;
+    cc.on_event = on_cev;
+    cc.ud = t;
+    c = v2c_new(&cc, tp_driver_now());
+    T_ASSERT(c != NULL);
+    T_EQ_INT(v2c_attach(c, f->e.l), 0);
+    T_EQ_INT(v2c_start(c, tp_driver_now()), 0);
+    t->c = c;
+    f->c[f->nc++] = c;
+    (void)lat;
+    (void)lon;
+    return c;
+}
+
+static void fx_atc_config(v2c *c, double lat, double lon)
+{
+    v2_msg m;
+    v2_motion mo;
+    v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+    m.u.atc_config.facility = 5;
+    m.u.atc_config.range_nm = 100;
+    m.u.atc_config.nfreq = 1;
+    m.u.atc_config.freq_khz[0] = 119100;
+    (void)v2c_send(c, &m);
+    memset(&mo, 0, sizeof mo);
+    mo.kind = V2_MODEL_STATIC;
+    mo.lat = deg_lat(lat);
+    mo.lon = deg_lon(lon);
+    (void)v2c_set_own(c, &mo, tp_driver_now());
+}
+
+static int fx_until(fx *f, const int *cond)
+{
+    long long until = loop_now_ms() + FX_WAIT_MS;
+    while (!*cond && loop_now_ms() < until)
+        fx_pump(f, 1);
+    return *cond;
+}
+
+/* Wait for a TRACK on t matching a check. */
+typedef int (*trk_check)(const tcl *t, const void *arg);
+
+static int fx_until_trk(fx *f, const tcl *t, trk_check ok, const void *arg)
+{
+    long long until = loop_now_ms() + FX_WAIT_MS;
+    while (!ok(t, arg) && loop_now_ms() < until)
+        fx_pump(f, 1);
+    return ok(t, arg);
+}
+
+static int trk_owner_is(const tcl *t, const void *arg) { return t->msgs[V2_MSG_TRACK] > 0 && t->trk_owner == *(const uint64_t *)arg; }
+static int trk_sp_is(const tcl *t, const void *arg) { return strcmp(t->trk_sp, arg) == 0; }
+static int trk_sp2_is(const tcl *t, const void *arg) { return strcmp(t->trk_sp2, arg) == 0; }
+static int trk_handoff_is(const tcl *t, const void *arg) { return t->trk_handoff == *(const uint64_t *)arg; }
+static int trk_npo_is(const tcl *t, const void *arg) { return t->trk_npo == *(const int *)arg; }
+static int trk_beacon_is(const tcl *t, const void *arg) { return t->trk_beacon == *(const uint16_t *)arg; }
+
+static void atc_data(v2c *c, uint8_t op, uint64_t target, uint8_t to_kind, uint64_t to, const char *arg)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_ATC_DATA);
+    m.u.atc_data.to.kind = to_kind;
+    m.u.atc_data.to.session = to;
+    m.u.atc_data.op = op;
+    m.u.atc_data.target = target;
+    if (arg != NULL) {
+        m.u.atc_data.argc = 1;
+        m.u.atc_data.argv[0] = slice_cstr(arg);
+    }
+    T_EQ_INT(v2c_send(c, &m), 0);
+}
+
+static int sees_session(fx *f, v2c *c, uint64_t id)
+{
+    long long until = loop_now_ms() + FX_WAIT_MS;
+    while (v2c_find_session(c, id) == NULL && loop_now_ms() < until) {
+        fx_fly(f->c[0], 51.48, -0.45);
+        fx_pump(f, 2);
+    }
+    return v2c_find_session(c, id) != NULL;
+}
+
+static void test_tracks(void)
+{
+    fx f;
+    fsd_config fc;
+    v2srv_config vc;
+    tclient ctr;
+    noise_keypair key;
+    v2c *pilot, *app, *old, *late;
+    tcl *t_app, *t_old, *t_late;
+    fsd_online o;
+    uint64_t baw, ctr_id, zero = 0;
+    char line[512];
+    uint8_t priv[32];
+    int one = 1, nil = 0;
+    uint16_t code;
+    v2srv_stats st;
+    T_CASE("v2srv shared tracks: v2 and plaintext controllers share one track");
+    memset(&f, 0, sizeof f);
+    env_config(&fc);
+    T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
+    memset(priv, 3, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = fc.auth;
+    vc.build_threads = 1;
+    f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
+    T_ASSERT(f.v != NULL);
+    if (f.v == NULL) {
+        env_stop(&f.e);
+        return;
+    }
+    /* a plaintext centre controller */
+    login_atc(&f.e, &ctr, "LON_CTR", 1000, 5);
+    pump(&f.e, 5);
+    tc_send(&f.e, &ctr, "%LON_CTR:28550:6:150:5:51.47000:-0.45000:0");
+    /* a pilot, a v2 controller that takes tracks and one that does not */
+    pilot = fx_client(&f, "BAW1", 1001);
+    f.t[0].c = pilot;
+    app = fx_atc(&f, "LON_APP", V2_CAP_ATC_TRACKS, 51.47, -0.45);
+    old = fx_atc(&f, "LON_TWR", 0, 51.47, -0.45);
+    t_app = &f.t[1];
+    t_old = &f.t[2];
+    T_ASSERT(fx_wait_online(&f, 3));
+    T_ASSERT(v2c_server_caps(app) & V2_CAP_ATC_TRACKS);
+    fx_atc_config(app, 51.47, -0.45);
+    fx_atc_config(old, 51.47, -0.45);
+    baw = v2c_session(pilot);
+    T_ASSERT(sees_session(&f, app, baw));
+    T_ASSERT(sees_session(&f, old, baw));
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("LON_CTR"), &o), 0);
+    ctr_id = o.id;
+    T_ASSERT(fx_expect(&f, &ctr, "#APBAW1:", line, sizeof line) == 0);
+
+    /* v2 tracks it: plaintext sees IT, v2 with the capability a TRACK */
+    atc_data(app, V2_ATC_INIT_TRACK, baw, V2_DEST_ATC_NEARBY, 0, NULL);
+    T_ASSERT(fx_expect(&f, &ctr, "$CQLON_APP:@94835:IT:BAW1", line, sizeof line) == 0);
+    {
+        uint64_t me = v2c_session(app);
+        T_ASSERT(fx_until_trk(&f, t_app, trk_owner_is, &me));
+    }
+    T_EQ_STR(t_app->trk_label, "LON_APP");
+    T_EQ_INT((long long)t_app->trk_target, (long long)baw);
+
+    /* plaintext writes the scratchpad: the track learns it */
+    tc_send(&f.e, &ctr, "$CQLON_CTR:@94835:SC:BAW1:RNV");
+    T_ASSERT(fx_until_trk(&f, t_app, trk_sp_is, "RNV"));
+    T_EQ_INT((long long)t_app->trk_writer, (long long)ctr_id);
+    tc_send(&f.e, &ctr, "#PCLON_CTR:@94835:CCP:TA:BAW1:11000");
+    {
+        long long until = loop_now_ms() + FX_WAIT_MS;
+        while (t_app->trk_temp != 11000 && loop_now_ms() < until)
+            fx_pump(&f, 1);
+        T_EQ_INT(t_app->trk_temp, 11000);
+    }
+
+    /* handoff v2 -> plaintext, accepted there */
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_HANDOFF);
+        m.u.handoff.op = V2_HANDOFF_REQUEST;
+        m.u.handoff.to = ctr_id;
+        m.u.handoff.target = baw;
+        T_EQ_INT(v2c_send(app, &m), 0);
+    }
+    T_ASSERT(fx_expect(&f, &ctr, "$HOLON_APP:LON_CTR:BAW1", line, sizeof line) == 0);
+    T_ASSERT(fx_until_trk(&f, t_app, trk_handoff_is, &ctr_id));
+    tc_send(&f.e, &ctr, "$HALON_CTR:LON_APP:BAW1");
+    T_ASSERT(fx_until_trk(&f, t_app, trk_owner_is, &ctr_id));
+    T_EQ_INT((long long)t_app->trk_handoff, 0);
+    T_EQ_STR(t_app->trk_label, "LON_CTR");
+
+    /* the second scratchpad is v2 only: refused without the capability,
+     * kept with it, never rendered to plaintext */
+    atc_data(old, V2_ATC_SCRATCHPAD2, baw, V2_DEST_ATC_NEARBY, 0, "NO");
+    atc_data(app, V2_ATC_SCRATCHPAD2, baw, V2_DEST_ATC_NEARBY, 0, "X1");
+    T_ASSERT(fx_until_trk(&f, t_app, trk_sp2_is, "X1"));
+    {
+        long long until = loop_now_ms() + FX_WAIT_MS;
+        while (count_errors(t_old, V2_EC_UNKNOWN_MESSAGE) == 0 && loop_now_ms() < until)
+            fx_pump(&f, 1);
+        T_ASSERT(count_errors(t_old, V2_EC_UNKNOWN_MESSAGE) >= 1);
+    }
+
+    /* a code from the controller's bank: assigned, announced as BC */
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_CODE_REQUEST);
+        m.u.code_request.req_id = 7;
+        m.u.code_request.target = baw;
+        m.u.code_request.nranges = 1;
+        m.u.code_request.r[0].first = 04601;
+        m.u.code_request.r[0].last = 04677;
+        T_EQ_INT(v2c_send(app, &m), 0);
+        T_ASSERT(fx_until(&f, &t_app->code_results));
+        T_EQ_INT(t_app->code, 04601);
+        code = 04601;
+        T_ASSERT(fx_until_trk(&f, t_app, trk_beacon_is, &code));
+        T_ASSERT(fx_expect(&f, &ctr, "$CQLON_APP:@94835:BC:BAW1:4601", line, sizeof line) == 0);
+        /* asked again: the same code */
+        T_EQ_INT(v2c_send(app, &m), 0);
+        t_app->code_results = 0;
+        T_ASSERT(fx_until(&f, &t_app->code_results));
+        T_EQ_INT(t_app->code, 04601);
+    }
+    /* a plaintext controller's plan request reports the assigned code */
+    {
+        tcl *tp = &f.t[0];
+        T_ASSERT(tp->c == pilot);
+        file_plan(tp, "DVR L9 KONAN");
+        T_ASSERT(fx_expect(&f, &ctr, "$FPBAW1:", line, sizeof line) == 0);
+        tc_send(&f.e, &ctr, "$CQLON_CTR:SERVER:FP:BAW1");
+        T_ASSERT(fx_expect(&f, &ctr, "#PCserver:LON_CTR:CCP:BC:BAW1:4601", line, sizeof line) == 0);
+    }
+
+    /* a point-out from v2 to plaintext */
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_POINTOUT);
+        m.u.pointout.to = ctr_id;
+        m.u.pointout.target = baw;
+        T_EQ_INT(v2c_send(app, &m), 0);
+    }
+    T_ASSERT(fx_expect(&f, &ctr, "#PCLON_APP:LON_CTR:CCP:PT:BAW1", line, sizeof line) == 0);
+    T_ASSERT(fx_until_trk(&f, t_app, trk_npo_is, &one));
+    T_EQ_INT(t_app->trk_po_status, V2_PO_PENDING);
+
+    /* a controller joining late learns everything when the aircraft binds */
+    late = fx_atc(&f, "LON_DEP", V2_CAP_ATC_TRACKS, 51.47, -0.45);
+    t_late = &f.t[3];
+    T_ASSERT(fx_wait_online(&f, 4));
+    fx_atc_config(late, 51.47, -0.45);
+    T_ASSERT(fx_until_trk(&f, t_late, trk_owner_is, &ctr_id));
+    T_EQ_STR(t_late->trk_sp, "RNV");
+    T_EQ_STR(t_late->trk_sp2, "X1");
+    T_EQ_INT(t_late->trk_beacon, 04601);
+    T_EQ_INT(t_late->trk_npo, 1);
+    T_EQ_INT(t_late->trk_temp, 11000);
+    /* the controller without the capability never got any */
+    T_EQ_INT(t_old->msgs[V2_MSG_TRACK], 0);
+    T_EQ_INT(t_old->msgs[V2_MSG_CODE_RESULT], 0);
+
+    /* the plaintext owner leaves: the track is free, its point-outs gone */
+    tc_close(&ctr);
+    T_ASSERT(fx_until_trk(&f, t_app, trk_owner_is, &zero));
+    T_ASSERT(fx_until_trk(&f, t_app, trk_npo_is, &nil));
+    T_EQ_STR(t_app->trk_sp, "RNV"); /* the data stays with the aircraft */
+
+    /* the aircraft logs off: its track is forgotten */
+    v2c_stop(pilot, tp_driver_now());
+    {
+        long long until = loop_now_ms() + FX_WAIT_MS;
+        do {
+            fx_pump(&f, 1);
+            v2srv_get_stats(f.v, &st);
+        } while (st.tracks != 0 && loop_now_ms() < until);
+        T_EQ_INT(st.tracks, 0);
+        T_ASSERT(st.track_changes >= 8);
+        T_EQ_INT(st.codes_assigned, 2);
+    }
+    {
+        int i;
+        for (i = 0; i < f.nc; i++)
+            v2c_free(f.c[i]);
+    }
+    f.nc = 0;
+    workers_stop(f.e.w);
+    v2srv_stop(f.v);
+    fsd_server_stop(f.e.srv);
+    loop_free(f.e.l);
+}
+
+/* Shared tracks between edges: every change leaves as a TRACK, a newer
+ * TRACK from elsewhere wins, an older one is ignored, GONE ends a track
+ * the aircraft's own edge does not hold, and a dropped aircraft's track
+ * waits for its resume and then ends everywhere. */
+typedef struct {
+    int n, gone;
+    uint32_t rev;
+    uint64_t owner, target;
+} edge_seen;
+static edge_seen edges_seen;
+
+static void cap_broadcast(void *ud, int who, const uint8_t *p, size_t n)
+{
+    v2_msg m;
+    (void)ud;
+    if (who != V2SRV_TO_ATC || v2_msg_decode(slice_make((const char *)p, n), &m) != V2_MSG_OK ||
+        m.type != V2_MSG_TRACK)
+        return;
+    edges_seen.n++;
+    edges_seen.rev = m.u.track.revision;
+    edges_seen.owner = m.u.track.owner;
+    edges_seen.target = m.u.track.target;
+    edges_seen.gone += (m.u.track.flags & V2_TRACK_GONE) != 0;
+}
+
+static void inject_track(h2 *h, uint64_t target, uint32_t rev, uint64_t writer, uint64_t owner, const char *label,
+                         const char *sp, uint8_t flags)
+{
+    v2_msg m;
+    buf b;
+    buf_init(&b, V2_MSG_MAX);
+    v2_msg_init(&m, V2_MSG_TRACK);
+    m.u.track.target = target;
+    m.u.track.revision = rev;
+    m.u.track.writer = writer;
+    m.u.track.flags = flags;
+    m.u.track.owner = owner;
+    m.u.track.owner_label = slice_cstr(owner ? label : "");
+    m.u.track.beacon = V2_CODE_NONE;
+    m.u.track.scratchpad = slice_cstr(sp);
+    T_EQ_INT(v2_msg_encode(&b, &m), 0);
+    T_EQ_INT(v2srv_route_in(h->v, 0, V2SRV_TO_ATC, (const uint8_t *)b.p, b.len), 0);
+    buf_free(&b);
+}
+
+static void test_tracks_edges(void)
+{
+    h2 h;
+    tcl *p, *a;
+    v2_msg m;
+    v2srv_stats st;
+    uint64_t far = 0x0002000000000077ull; /* a session on edge 2 */
+    int before;
+    T_CASE("v2srv shared tracks between edges");
+    h_init(&h, 91);
+    h.cfg.hooks.broadcast = cap_broadcast;
+    h.cfg.resume_lifetime_s = 60;
+    h_restart(&h);
+    memset(&edges_seen, 0, sizeof edges_seen);
+    p = h_client(&h, 1003, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    client_caps = V2_CAP_ATC_TRACKS;
+    a = h_client(&h, 1004, "pw", "LON_APP", V2_ROLE_ATC, 5);
+    client_caps = 0;
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p->online && a->online);
+    fly(p, 51.47, -0.45, 3000, 0);
+    fly(a, 51.47, -0.45, 0, 0);
+    v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+    m.u.atc_config.facility = 5;
+    m.u.atc_config.range_nm = 100;
+    T_EQ_INT(v2c_send(a->c, &m), 0);
+    run_for(&h, 3 * SEC);
+    T_ASSERT(v2c_find_session(a->c, p->session) != NULL);
+
+    /* a change here leaves for the other edges */
+    v2_msg_init(&m, V2_MSG_ATC_DATA);
+    m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+    m.u.atc_data.op = V2_ATC_INIT_TRACK;
+    m.u.atc_data.target = p->session;
+    T_EQ_INT(v2c_send(a->c, &m), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(edges_seen.n, 1);
+    T_EQ_INT(edges_seen.rev, 1);
+    T_EQ_INT((long long)edges_seen.owner, (long long)a->session);
+    T_EQ_INT((long long)a->trk_owner, (long long)a->session);
+
+    /* a newer one from elsewhere wins; an older one is ignored */
+    inject_track(&h, p->session, 5, far, far, "EDGE2_CTR", "REM", 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT((long long)a->trk_owner, (long long)far);
+    T_EQ_STR(a->trk_label, "EDGE2_CTR");
+    T_EQ_STR(a->trk_sp, "REM");
+    before = a->msgs[V2_MSG_TRACK];
+    inject_track(&h, p->session, 3, far, 0, "", "OLD", 0);
+    inject_track(&h, p->session, 5, far - 1u, 0, "", "TIE", 0); /* same revision, lower writer */
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(a->msgs[V2_MSG_TRACK], before);
+    T_EQ_STR(a->trk_sp, "REM");
+    /* the next change here builds on the newest */
+    v2_msg_init(&m, V2_MSG_ATC_DATA);
+    m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+    m.u.atc_data.op = V2_ATC_SCRATCHPAD;
+    m.u.atc_data.target = p->session;
+    m.u.atc_data.argc = 1;
+    m.u.atc_data.argv[0] = slice_cstr("LOC");
+    T_EQ_INT(v2c_send(a->c, &m), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(edges_seen.rev, 6);
+    T_EQ_STR(a->trk_sp, "LOC");
+    T_EQ_INT((long long)a->trk_owner, (long long)far);
+    /* another edge cannot end the track of an aircraft at home here */
+    inject_track(&h, p->session, 9, far, 0, "", "", V2_TRACK_GONE);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT(st.tracks, 1);
+
+    /* an aircraft elsewhere: kept (for when it comes into view), ended by GONE */
+    inject_track(&h, far + 1u, 1, far, far, "EDGE2_CTR", "", 0);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT(st.tracks, 2);
+    inject_track(&h, far + 1u, 2, 0, 0, "", "", V2_TRACK_GONE);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT(st.tracks, 1);
+
+    /* the aircraft drops: its track waits for a resume, then ends everywhere */
+    p->n->out.down = 1;
+    p->n->in_down = 1;
+    p->fly = 0;
+    run_for(&h, 40 * SEC);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT(st.tracks, 1);
+    T_EQ_INT(edges_seen.gone, 0);
+    run_for(&h, 70 * SEC);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT(st.tracks, 0);
+    T_EQ_INT(edges_seen.gone, 1);
+    T_EQ_INT((long long)edges_seen.target, (long long)p->session);
+    h_free(&h);
+}
+
 /* V2SRV_TEST=name runs one case (debugging). */
 static void run_case(const char *name, void (*fn)(void))
 {
@@ -1960,6 +2417,8 @@ void suite_v2srv(void)
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
     run_case("fsd_amend", test_fsd_amend_v2);
+    run_case("tracks", test_tracks);
+    run_case("tracks_edges", test_tracks_edges);
     run_case("demo", test_demo);
     run_case("fsd_demo", test_fsd_demo);
     log_set_level(LOG_INFO);

@@ -435,6 +435,8 @@ static const atcop ATCOPS[V2_ATC_OP_COUNT] = {
     {"BC", "BC", 0, -1},  {"SC", "SC", 0, 1},    {"VT", "VT", 0, -1},  {"GD", "GD", 0, 1},
     {"EST", NULL, 0, 4},  {NULL, "DP", 0, -1},   {NULL, "ST", 0, -1},  {"BY", NULL, -1, -1},
     {"HI", NULL, -1, -1}, {"HLP", NULL, -1, 0},  {"NOHLP", NULL, -1, 0},
+    /* native only: no FSD form */
+    {NULL, NULL, 0, 1},   {NULL, NULL, 0, -1},   {NULL, NULL, 0, -1},  {NULL, NULL, 0, -1},
 };
 
 static int qkind_of(slice name)
@@ -1586,6 +1588,8 @@ static int render(rc_t *r, const v2_msg *msg)
         if (a->op < 1 || a->op >= V2_ATC_OP_COUNT)
             return V2_FSD_MALFORMED;
         op = &ATCOPS[a->op];
+        if (op->cq == NULL && op->pc == NULL)
+            return 0; /* native only */
         pc = op->cq == NULL || (op->pc != NULL && (a->flags & V2_ATC_FSD_PC));
         r_s(r, pc ? "#PC" : "$CQ");
         r_from(r, a->from, pc);

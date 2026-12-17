@@ -133,6 +133,7 @@ typedef struct {
     uint32_t fsd_rev;          /* LOGIN.fsd_rev: the FSD revision of a client behind an adapter, else 0 */
     const char *client_name;   /* CLIENT_INFO */
     uint32_t client_version;
+    uint64_t caps;             /* CLIENT_INFO.caps: V2_CAP_* this client handles (e.g. ATC_TRACKS) */
     /* Device key (Ed25519, docs/protocol-v2.md "Security model"): secret is
      * seed || public key, 64 bytes, copied. device_login: log in with it
      * (LOGIN auth 3, a signature over the handshake hash, no password); if
@@ -201,6 +202,7 @@ int v2c_timeout_ms(v2c *c, int max_ms);
 /* Online: logged in and connected. */
 int v2c_online(const v2c *c);
 uint64_t v2c_session(const v2c *c);   /* own session id (0 before the first login) */
+uint64_t v2c_server_caps(const v2c *c); /* SERVER_INFO.caps of the current server (0 before it) */
 const char *v2c_label(const v2c *c);
 /* ---- resume across a restart of the host ------------------------------------------
  *

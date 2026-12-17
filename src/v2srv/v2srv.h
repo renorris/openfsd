@@ -174,6 +174,8 @@ typedef struct {
     void (*p2p_end)(void *ud, uint64_t ticket, uint64_t other, uint8_t reason);
     /* The world slot of a session elsewhere (WORLD_NONE if not seen here). */
     uint32_t (*remote_slot)(void *ud, uint64_t id);
+    /* 1 if the session is online on another edge now (it moved there). */
+    int (*elsewhere)(void *ud, uint64_t id);
     /* Blocks kept elsewhere (the core's store): read an account's, write one. */
     void (*p2p_blocks)(void *ud, int cid, v2srv_blocks_done done, void *ctx);
     void (*p2p_block_put)(void *ud, int cid, int blocked, int on);
@@ -333,6 +335,9 @@ typedef struct {
     unsigned long long writes_limited;    /* of rate_limited: store writes over V2S_WRITE_PER_S */
     unsigned long long fp_relinked;       /* stored flight plans attached to a session */
     unsigned long long binds_deferred;    /* binds held back for a full reliable backlog */
+    unsigned long long track_changes;     /* shared track revisions made here */
+    unsigned long long codes_assigned;    /* CODE_REQUESTs answered with a code */
+    size_t tracks;                        /* shared tracks known here */
     unsigned build_threads;
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass (all its steps) */
     double pass_step_ms;                  /* the longest step of the last interest pass */

@@ -39,6 +39,8 @@ enum { VS_HELLO, VS_AUTH, VS_ONLINE, VS_CLOSING };
 #define V2S_DEMO_MAGIC 0x444d4fu /* the first member of a demo aircraft (demo.c), an FSD peer's user */
 
 typedef struct v2s_sess v2s_sess;
+typedef struct v2s_track v2s_track;     /* track.c */
+struct v2s_departure;                   /* track.c */
 struct v2s_sess {
     uint32_t magic;         /* V2S_SESS_MAGIC: the first member, like a foreign connection's */
     struct v2srv *srv;
@@ -101,6 +103,7 @@ struct v2s_sess {
     long long token_ms;      /* last RESUME_TOKEN */
     uint8_t unbind_reason;   /* V2_UNBIND_* when it goes */
     uint8_t release_sectors; /* orderly logoff: sectors released, not held */
+    uint8_t moved;           /* resumed on another edge: closed here, alive there */
     uint8_t logged_in;
     uint8_t counted;        /* in its address's sessions count */
     uint8_t online_counted; /* in its address's online count */
@@ -205,6 +208,9 @@ struct v2srv {
     v2s_sess *all;
     v2s_idmap ids;
     v2s_idmap fsdc;         /* plaintext clients by id */
+    v2s_idmap tracks;       /* shared tracks by target (track.c) */
+    struct v2s_departure *deps; /* sessions that left, until gone for good (track.c) */
+    size_t ndeps, capdeps;
     v2_fsdmap *map;
     uint32_t next_bridge_ms;
     v2s_sess *closing;
@@ -292,6 +298,28 @@ size_t v2s_token_keys(v2srv *v, uint8_t (*out)[32]);
 
 /* route.c */
 void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n);
+/* m to every other edge's sessions of a kind (V2SRV_TO_*), if there are edges. */
+void v2s_remote_all(v2srv *v, int who, const v2_msg *m);
+/* An ATC_DATA from s (from set), routed by its dest as if s sent it. */
+void v2s_route_atc_data(v2s_sess *s, const v2_msg *m);
+
+/* track.c: shared tracks (docs/protocol-v2.md#shared-tracks) */
+/* A controller's HANDOFF, POINTOUT or ATC_DATA (others are ignored). */
+void v2s_track_msg(v2srv *v, uint64_t from, const v2_msg *m);
+/* A plaintext controller's ATC line (the FSD server's atc hook). */
+void v2s_track_fsd_line(v2srv *v, uint64_t from, slice line);
+void v2s_track_code_request(v2s_sess *s, const v2_code_request *q);
+/* obs was just told of target (HANDLE_BIND). */
+void v2s_track_bound(v2s_sess *obs, uint64_t target);
+/* A session of this server came online (or resumed) / left; may_resume:
+ * it may come back with the same id within the resume lifetime. */
+void v2s_track_session_up(v2srv *v, uint64_t id);
+void v2s_track_session_down(v2srv *v, uint64_t id, int may_resume);
+void v2s_track_housekeep(v2srv *v);
+/* A TRACK from another edge. */
+void v2s_track_remote(v2srv *v, const v2_track *k);
+size_t v2s_track_count(const v2srv *v);
+void v2s_track_free(v2srv *v);
 /* Deliver m (from field set) to one v2 session; 0 or -1. */
 int v2s_deliver(v2srv *v, uint64_t to, const v2_msg *m);
 

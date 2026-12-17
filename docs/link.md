@@ -253,7 +253,7 @@ line. These are the differences, all expected:
 | D4 | `#AP`/`#AA` once, to everyone, at the other's login | when someone comes into view, also for those who logged in before | v2 shows what is in view |
 | D5 | `$CR…:IP:` the client's address | the link's public address | the server sees the link |
 | D6 | `$SF 0` only after the next own position | `$SF 0` as soon as the demand drops | demand is pushed by the server |
-| D7 | `#PCserver:<atc>:CCP:BC:<cs>:<code>` after a plan request | not sent | v2 keeps squawk assignments between controllers, not on the server |
+| D7 | a track's `$CQ…:@94835:IT`, `SC`, `TA`, `FA`, `BC`, `VT`, `GD` (and `$HO`, `#PC…PT` to this controller) only when a controller sends them | also when the aircraft comes into view, from its owner | the server keeps the shared track ([below](#shared-tracks)) |
 | D8 | — | senders out of view under a placeholder name | no session-to-label lookup in v2 yet |
 
 Other behavior worth knowing:
@@ -267,6 +267,18 @@ Other behavior worth knowing:
   them). vatSys's `$CQ…:SERVER:ATC:<self>` at login is answered `Y`, as the FSD server does, before
   its first `%`.
 - **Text to an alias** reaches the session behind it; text from it shows the alias.
+
+### Shared tracks
+
+A controller's link asks the server for shared tracks ([protocol](protocol-v2.md#shared-tracks)).
+When an aircraft with a track comes into view, the client gets, after its `#AP`, the lines that
+built the track as if its owner had just sent them: `$CQ<owner>:@94835:IT:<cs>`, then `TA`, `FA`,
+`BC`, `SC`, `VT` and `GD` for what is set, a `$HO<owner>:<self>:<cs>` when the handoff is offered to
+this controller, and a `#PC<from>:<self>:CCP:PT:<cs>` for each point-out to it still pending. So a
+controller who logs in late sees who tracks what, with the same tags as everyone else. Later changes
+arrive once each, as the line that made them. A plan request (`$CQ…:SERVER:FP:<cs>`) is answered,
+as by the FSD server, with the plan and then `#PCserver:<self>:CCP:BC:<cs>:<code>`, the code the
+track holds (`0` if none).
 
 ## Checklist for the real clients
 

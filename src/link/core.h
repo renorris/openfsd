@@ -104,6 +104,7 @@ const char *lnk_callsign(const lnk *l);
 typedef struct {
     unsigned long long lines_in, lines_out, positions_in, positions_out, states_sent;
     unsigned long long messages_out, messages_in, errors_out, searches, aliases;
+    unsigned long long tracks_replayed; /* TRACK snapshots replayed as FSD lines */
     unsigned long long resumes, device_logins, password_logins;
     unsigned long long holds, reattaches;   /* sessions held for a client that left; taken back */
 } lnk_stats;
