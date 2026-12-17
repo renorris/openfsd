@@ -50,6 +50,8 @@ typedef struct {
 static const topic_row TOPICS[] = {
     {"OpenPositions", nas_push_open_positions},
     {"FlightPlans", nas_push_flight_plans},
+    {"StarsTracks", nas_stars_push_tracks},
+    {"StarsConsolidation", nas_stars_push_consolidation},
 };
 
 static void m_subscribe(call *k)
@@ -438,7 +440,12 @@ static void m_empty_string(call *k)
     nas_hub_send(k->h);
 }
 
-static void m_ok(call *k) { done(k); }
+
+/* ---- the STARS display ---------------------------------------------------------------------- */
+
+static void m_stars_command(call *k) { nas_stars_command(k->e, k->c, k->inv, k->method, &k->r); }
+static void m_stars_shared(call *k) { nas_stars_shared_state(k->e, k->c, k->inv, k->method, &k->r); }
+static void m_stars_autotrack(call *k) { nas_stars_autotrack(k->e, k->c, k->inv, k->method, &k->r); }
 
 /* ---- the table ------------------------------------------------------------------------------ */
 
@@ -481,7 +488,9 @@ static const method_row METHODS[] = {
     {"SetVoiceType", m_voice_type},
     {"GetVfrFlightPlanRemarks", m_nil},
     {"GenerateFrd", m_empty_string},
-    {"UpdateAutoTrackAirports", m_ok},
+    {"UpdateAutoTrackAirports", m_stars_autotrack},
+    {"ProcessStarsCommand", m_stars_command},
+    {"UpdateStarsSharedTrackState", m_stars_shared},
 };
 
 void nas_hub_invoke(void *ud, nas_hub *h, const sr_msg *m)

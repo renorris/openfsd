@@ -21,18 +21,8 @@
 #define OWN_REFRESH_US 1000000ull  /* the position goes through the sender filter this often */
 #define MAX_FILE (64u << 20)
 
-/* Display modules see the view through these hooks (none yet: the STARS,
- * ERAM and tower displays add theirs). */
-typedef struct {
-    void (*bind)(nas *e, v2c_aircraft *a);
-    void (*unbind)(nas *e, v2c_aircraft *a);
-    void (*state)(nas *e, v2c_aircraft *a);
-    void (*track)(nas *e, v2c_aircraft *a, const nas_track *before);
-    void (*plan)(nas *e, v2c_aircraft *a);
-    void (*message)(nas *e, const v2_msg *m);
-} nas_view_hooks;
-
-static const nas_view_hooks *const VIEWS[] = {NULL};
+/* The display modules (nas_view_hooks, internal.h). */
+static const nas_view_hooks *const VIEWS[] = {&nas_stars_view, NULL};
 
 #define EACH_VIEW(fn, ...)                                                                                             \
     do {                                                                                                               \
@@ -165,7 +155,10 @@ buf *nas_call(nas_conn *c, const char *target, uint32_t nargs)
 
 void nas_call_send(nas_conn *c) { nas_hub_send(c->h); }
 
-static int can_call(const nas_conn *c) { return c != NULL && c->configured && nas_hub_open(c->h); }
+int nas_can_call(const nas_conn *c) { return c != NULL && c->configured && nas_hub_open(c->h); }
+static int can_call(const nas_conn *c) { return nas_can_call(c); }
+
+static void session_changed(nas *e) { EACH_VIEW(session, e); }
 
 void nas_server_message(nas *e, const char *text)
 {
@@ -255,6 +248,30 @@ v2c_aircraft *nas_find_name(nas *e, const char *callsign)
     f.name = callsign;
     f.found = NULL;
     v2c_each(e->c, find_one, &f);
+    return f.found;
+}
+
+typedef struct {
+    const char *id;
+    v2c_aircraft *found;
+} find_id_ctx;
+
+static void find_id_one(void *ctx, v2c_aircraft *a)
+{
+    find_id_ctx *f = ctx;
+    nas_ac *x = ac_of(a);
+    if (f->found == NULL && x != NULL && strcmp(x->id, f->id) == 0)
+        f->found = a;
+}
+
+v2c_aircraft *nas_find_id(nas *e, const char *id)
+{
+    find_id_ctx f;
+    if (e->c == NULL || id == NULL || id[0] == '\0')
+        return NULL;
+    f.id = id;
+    f.found = NULL;
+    v2c_each(e->c, find_id_one, &f);
     return f.found;
 }
 
@@ -958,6 +975,9 @@ static void reset_session(nas *e)
     e->have_atc_sent = 0;
     e->ntx = e->nrx = 0;
     crypto_wipe_mem(e->info, sizeof e->info);
+    e->stars.next_scan = 0;
+    e->stars.consol_sent = 0;
+    e->stars.nauto = 0;
     lnk_alias_free(&e->al);
     lnk_alias_init(&e->al, 60000u, 600000u);
     for (i = 0; i < NAS_MAX_WAIT; i++)
@@ -1170,6 +1190,7 @@ void nas_session_activate(nas *e, int on)
     e->active = on;
     (void)send_atc_config(e);
     push_open_change(e, NULL, 1, NULL);
+    session_changed(e);
 }
 
 void nas_session_frequencies(nas *e) { (void)send_atc_config(e); }
@@ -1181,6 +1202,7 @@ void nas_session_position(nas *e, const nas_pos *p)
     (void)send_atc_config(e);
     send_own(e, 1);
     push_open_change(e, NULL, 1, NULL);
+    session_changed(e);
 }
 
 static void online(nas *e, const v2c_event *ev)
@@ -1208,6 +1230,7 @@ static void online(nas *e, const v2c_event *ev)
         nas_hub_send(c->h);
     }
     e->start_inv[0] = '\0';
+    session_changed(e);
 }
 
 static void on_v2(void *ud, v2c *c, const v2c_event *ev)
@@ -1272,9 +1295,19 @@ int nas_send(nas *e, v2_msg *m)
 
 int nas_send_atc_data(nas *e, uint8_t op, uint64_t target, const char *arg)
 {
+    return nas_send_atc_data_to(e, op, 0, target, arg);
+}
+
+int nas_send_atc_data_to(nas *e, uint8_t op, uint64_t to, uint64_t target, const char *arg)
+{
     v2_msg m;
     v2_msg_init(&m, V2_MSG_ATC_DATA);
-    m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+    if (to != 0) {
+        m.u.atc_data.to.kind = V2_DEST_SESSION;
+        m.u.atc_data.to.session = to;
+    } else {
+        m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+    }
     m.u.atc_data.op = op;
     m.u.atc_data.target = target;
     if (arg != NULL) {
@@ -1690,6 +1723,12 @@ uint64_t nas_poll(nas *e, uint64_t now)
                 next = t;
             if (e->state == NAS_S_ONLINE && e->next_own < next)
                 next = e->next_own;
+            if (e->state == NAS_S_ONLINE) {
+                size_t i;
+                for (i = 0; VIEWS[i] != NULL; i++)
+                    if (VIEWS[i]->poll && (t = VIEWS[i]->poll(e, now)) < next)
+                        next = t;
+            }
         }
     }
     return next;

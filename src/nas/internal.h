@@ -6,6 +6,7 @@
  *                flight plans, tracks, text), the UDP side channel
  *   endpoints.c  the HTTP documents, sign-in and the hub upgrade
  *   hubcalls.c   the hub methods the client invokes, and the topic table
+ *   stars.c      the STARS display: tracks, consolidation, commands
  *
  * Display modules (STARS, ERAM, tower) plug in at three places: a row in
  * the hub method table (hubcalls.c), a row in the topic table (what a
@@ -26,6 +27,7 @@
 #include "nas/facility.h"
 #include "nas/hub.h"
 #include "nas/nas.h"
+#include "nas/stars.h"
 #include "net/udp.h"
 
 #define NAS_MAX_TOKENS 4
@@ -83,6 +85,16 @@ typedef struct {
     v2_track_po po[V2_MAX_POINTOUTS];
 } nas_track;
 
+/* What the STARS display keeps per target. */
+typedef struct {
+    uint32_t gen;                  /* the client has the track from this StarsTracks generation */
+    int sp1_cleared;               /* a controller cleared scratchpad 1 */
+    uint8_t seen, airborne;        /* for departures: on the ground when first seen, then airborne */
+    uint8_t nhist;
+    nas_stars_hist hist[NAS_STARS_HIST]; /* newest first, one per scan */
+    nas_stars_shared sh[NAS_STARS_SHARED];
+} nas_stars_ac;
+
 /* Someone in view (v2c_aircraft.user). */
 typedef struct {
     char name[LNK_NAME_MAX + 1];   /* the callsign the client knows */
@@ -97,6 +109,7 @@ typedef struct {
     char status[12];               /* what the client was last told */
     int have_track;
     nas_track trk;
+    nas_stars_ac stars;
 } nas_ac;
 
 /* Requests waiting for the network's answer. */
@@ -114,6 +127,16 @@ typedef struct {
     long long deadline_ms;
 } nas_wait;
 enum { W_CODE = 1, W_METAR, W_TEXT };
+
+/* The STARS display's engine-wide state. */
+typedef struct {
+    uint32_t gen;                  /* bumped by every StarsTracks subscription (never 0 once used) */
+    uint64_t next_scan;            /* endpoint clock, us */
+    uint32_t consol_sig;           /* the consolidation the client was last given */
+    int consol_sent;
+    char autotrack[8][8];          /* airports whose departures this position tracks */
+    size_t nauto;
+} nas_stars_state;
 
 struct nas {
     nas_config cfg;
@@ -153,7 +176,21 @@ struct nas {
     nas_wait w[NAS_MAX_WAIT];
     long long last_tick_ms;
     nas_stats st;
+    nas_stars_state stars;
 };
+
+/* Display modules see the session and its view through these hooks (any
+ * may be NULL). */
+typedef struct {
+    void (*bind)(nas *e, v2c_aircraft *a);
+    void (*unbind)(nas *e, v2c_aircraft *a);
+    void (*state)(nas *e, v2c_aircraft *a);
+    void (*track)(nas *e, v2c_aircraft *a, const nas_track *before);
+    void (*plan)(nas *e, v2c_aircraft *a);
+    void (*message)(nas *e, const v2_msg *m);
+    void (*session)(nas *e);                   /* online, position or activation changed */
+    uint64_t (*poll)(nas *e, uint64_t now);    /* timers: when to call again */
+} nas_view_hooks;
 
 /* ---- engine.c ------------------------------------------------------------------- */
 
@@ -189,6 +226,8 @@ v2c_aircraft *nas_find_name(nas *e, const char *callsign);
 /* Out to the network: 0, or -1 (offline, or refused by the encoder). */
 int nas_send(nas *e, v2_msg *m);
 int nas_send_atc_data(nas *e, uint8_t op, uint64_t target, const char *arg);
+/* The same to one controller (to 0: every controller near). */
+int nas_send_atc_data_to(nas *e, uint8_t op, uint64_t to, uint64_t target, const char *arg);
 int nas_send_handoff(nas *e, uint8_t op, uint64_t to, uint64_t target);
 int nas_send_pointout(nas *e, uint64_t to, uint64_t target);
 int nas_send_text(nas *e, const v2_dest *to, const char *text);
@@ -210,6 +249,22 @@ void nas_http_handler(void *ctx, http_req *r);
 /* METAR answers over v2 (station, text; text NULL: none). */
 void nas_metar_answer(nas *e, slice station, const char *text, size_t n);
 void nas_metar_expire(nas *e, long long now_ms);
+
+/* Can calls go to the client on c (configured, hub open)? */
+int nas_can_call(const nas_conn *c);
+/* Lookups by the track id the client knows (the session in hex). */
+v2c_aircraft *nas_find_id(nas *e, const char *id);
+
+/* ---- stars.c ------------------------------------------------------------------------ */
+
+extern const nas_view_hooks nas_stars_view;
+/* Topics: everything after a subscription. */
+void nas_stars_push_tracks(nas *e, nas_conn *c, const nas_topic *t);
+void nas_stars_push_consolidation(nas *e, nas_conn *c, const nas_topic *t);
+/* Hub methods (r at the first argument; every invocation is completed). */
+void nas_stars_command(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+void nas_stars_shared_state(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
+void nas_stars_autotrack(nas *e, nas_conn *c, slice inv, const char *method, mp_reader *r);
 
 /* ---- hubcalls.c ------------------------------------------------------------------- */
 

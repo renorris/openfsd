@@ -23,6 +23,7 @@
 #include "nas/dto.h"
 #include "nas/facility.h"
 #include "nas/nas.h"
+#include "nas/stars.h"
 #include "net/loop.h"
 #include "net/udp.h"
 #include "proto/fsd.h"
@@ -247,6 +248,13 @@ typedef struct {
     int plans;
     int atis_lines, atis_end, replies;
     char reply0[64];
+    int handoffs[5];                  /* by op */
+    uint64_t handoff_from;
+    int atc_ops[V2_ATC_OP_COUNT];     /* ATC_DATA by op */
+    char atc_arg[64];
+    uint64_t atc_to;                  /* the destination session (0: not to one) */
+    int pointouts;
+    uint64_t trk_owner;
 } rev;
 
 typedef struct {
@@ -348,6 +356,25 @@ static void raw_event(void *ud, v2c *c, const v2c_event *ev)
                 r->atis_lines++;
             else if (ev->msg->u.atis.part == V2_ATIS_END)
                 r->atis_end++;
+        } else if (ev->msg->type == V2_MSG_HANDOFF) {
+            if (ev->msg->u.handoff.op < 5)
+                r->handoffs[ev->msg->u.handoff.op]++;
+            r->handoff_from = ev->msg->u.handoff.from;
+        } else if (ev->msg->type == V2_MSG_POINTOUT) {
+            r->pointouts++;
+        } else if (ev->msg->type == V2_MSG_TRACK) {
+            r->trk_owner = ev->msg->u.track.owner;
+        } else if (ev->msg->type == V2_MSG_ATC_DATA) {
+            const v2_atc_data *d = &ev->msg->u.atc_data;
+            size_t n = 0;
+            if (d->op < V2_ATC_OP_COUNT)
+                r->atc_ops[d->op]++;
+            r->atc_to = d->to.kind == V2_DEST_SESSION ? d->to.session : 0;
+            if (d->argc > 0)
+                n = d->argv[0].n < sizeof r->atc_arg - 1u ? d->argv[0].n : sizeof r->atc_arg - 1u;
+            if (n)
+                memcpy(r->atc_arg, d->argv[0].p, n);
+            r->atc_arg[n] = '\0';
         } else if (ev->msg->type == V2_MSG_REPLY && ev->msg->u.query.argc > 0) {
             slice a0 = ev->msg->u.query.argv[0];
             size_t n = a0.n < sizeof r->reply0 - 1u ? a0.n : sizeof r->reply0 - 1u;
@@ -1027,9 +1054,778 @@ static void test_engine(void)
     nh_free(&h);
 }
 
+/* ---- the STARS display: records and the entry grammar ------------------------------------ */
+
+static void test_stars_records(void)
+{
+    nas_stars_entry en;
+    buf b;
+    mp_reader r;
+    uint32_t n;
+    char s[64];
+    int64_t v;
+
+    T_CASE("nas stars: the entry grammar");
+    T_EQ_INT(nas_stars_parse("", &en), NAS_SE_EMPTY);
+    T_EQ_INT(nas_stars_parse(".", &en), NAS_SE_CLEAR);
+    T_EQ_INT(nas_stars_parse("UN", &en), NAS_SE_UNABLE);
+    T_EQ_INT(nas_stars_parse("+AB", &en), NAS_SE_SP2);
+    T_EQ_STR(en.text, "AB");
+    T_EQ_INT(nas_stars_parse("+", &en), NAS_SE_SP2);
+    T_EQ_STR(en.text, "");
+    T_EQ_INT(nas_stars_parse("120", &en), NAS_SE_ALT);
+    T_EQ_INT(en.alt, 120);
+    T_EQ_INT(nas_stars_parse("1D", &en), NAS_SE_TCP);
+    T_EQ_INT(en.subset, 1);
+    T_EQ_STR(en.sector, "D");
+    T_ASSERT(!en.pointout);
+    T_EQ_INT(nas_stars_parse("D*", &en), NAS_SE_TCP);
+    T_EQ_INT(en.subset, -1);
+    T_ASSERT(en.pointout);
+    T_EQ_INT(nas_stars_parse("2B1 EIN123", &en), NAS_SE_TCP);
+    T_EQ_STR(en.sector, "B1");
+    T_EQ_STR(en.acid, "EIN123");
+    T_EQ_INT(nas_stars_parse("RNV", &en), NAS_SE_WORD);
+    T_EQ_STR(en.text, "RNV");
+    T_EQ_INT(nas_stars_parse("EIDW_TWR*", &en), NAS_SE_WORD);
+    T_EQ_STR(en.text, "EIDW_TWR");
+    T_ASSERT(en.pointout);
+    T_EQ_INT(nas_stars_parse("A B C", &en), NAS_SE_BAD);
+    T_EQ_INT(nas_stars_parse("*", &en), NAS_SE_BAD);
+
+    T_CASE("nas stars: a track by member names on the hub, by numbers over UDP");
+    {
+        nas_stars_track t;
+        nas_track_owner o;
+        nas_stars_hist h[2];
+        nas_stars_shared sh;
+        int enc;
+        memset(&t, 0, sizeof t);
+        memset(&o, 0, sizeof o);
+        memset(&sh, 0, sizeof sh);
+        o.callsign = "EIDW_APP";
+        o.facility = "DUB";
+        o.has_subset = 1;
+        o.subset = 1;
+        o.sector = "A";
+        o.type = NAS_OWNER_STARS;
+        h[0].s = 1800000005;
+        h[0].lat = 53.43;
+        h[0].lon = -6.25;
+        h[1] = h[0];
+        h[1].s = 1800000000;
+        snprintf(sh.tcp_id, sizeof sh.tcp_id, "dub-tcp-1a");
+        sh.highlighted = 1;
+        sh.leader = 8;
+        t.id = "00000000000000aa";
+        t.aircraft_id = "EIN123";
+        t.hist = h;
+        t.nhist = 2;
+        t.lat = 53.43;
+        t.lon = -6.25;
+        t.has_alt = 1;
+        t.alt = 50;
+        t.has_beacon = 1;
+        t.beacon = 4601;
+        t.xpdr = NAS_XPDR_A | NAS_XPDR_C | NAS_XPDR_IDENT;
+        t.voice = NAS_VOICE_FULL;
+        t.sp1 = "RNV";
+        t.owner = &o;
+        t.shared = &sh;
+        t.nshared = 1;
+        for (enc = NAS_ENC_HUB; enc <= NAS_ENC_UDP; enc++) {
+            int k;
+            buf_init(&b, 4096);
+            nas_put_stars_track(&b, &t, enc);
+            mp_reader_init(&r, b.p, b.len);
+            T_EQ_INT(mp_read_array(&r, &n), 0);
+            T_EQ_INT(n, 38);
+            T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+            T_EQ_STR(s, "00000000000000aa");
+            T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+            T_EQ_STR(s, "EIN123");
+            T_EQ_INT(mp_skip(&r), 0);
+            T_EQ_INT(mp_read_array(&r, &n), 0); /* history */
+            T_EQ_INT(n, 2);
+            for (k = 0; k < 2; k++)
+                T_EQ_INT(mp_skip(&r), 0);
+            for (k = 4; k < 13; k++)
+                T_EQ_INT(mp_skip(&r), 0);
+            if (enc == NAS_ENC_HUB) {
+                T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+                T_EQ_STR(s, "None");
+                T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+                T_EQ_STR(s, "A, C, Identing");
+            } else {
+                T_EQ_INT(mp_read_i64(&r, &v), 0);
+                T_EQ_INT(v, 0);
+                T_EQ_INT(mp_read_i64(&r, &v), 0);
+                T_EQ_INT(v, 14);
+            }
+            for (k = 15; k < 21; k++)
+                T_EQ_INT(mp_skip(&r), 0);
+            T_EQ_INT(mp_read_array(&r, &n), 0); /* owner */
+            T_EQ_INT(n, 5);
+            for (k = 0; k < 4; k++)
+                T_EQ_INT(mp_skip(&r), 0);
+            if (enc == NAS_ENC_HUB) {
+                T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+                T_EQ_STR(s, "Stars");
+            } else {
+                T_EQ_INT(mp_read_i64(&r, &v), 0);
+                T_EQ_INT(v, 2);
+            }
+            for (k = 22; k < 36; k++)
+                T_EQ_INT(mp_skip(&r), 0);
+            T_EQ_INT(mp_read_array(&r, &n), 0);
+            T_EQ_INT(n, 0);
+            T_EQ_INT(mp_read_map(&r, &n), 0);
+            T_EQ_INT(n, 1);
+            T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+            T_EQ_STR(s, "dub-tcp-1a");
+            T_EQ_INT(mp_read_array(&r, &n), 0);
+            T_EQ_INT(n, 8);
+            T_EQ_INT(mp_skip(&r), 0);
+            T_EQ_INT(mp_skip(&r), 0);
+            if (enc == NAS_ENC_HUB) {
+                T_EQ_INT(mp_read_cstr(&r, s, sizeof s), 0);
+                T_EQ_STR(s, "N");
+            } else {
+                T_EQ_INT(mp_read_i64(&r, &v), 0);
+                T_EQ_INT(v, 8);
+            }
+            for (k = 0; k < 5; k++)
+                T_EQ_INT(mp_skip(&r), 0);
+            T_ASSERT(mp_at_end(&r));
+            buf_free(&b);
+        }
+    }
+
+    T_CASE("nas stars: a command as the client sends it");
+    {
+        nas_stars_cmd cmd;
+        buf_init(&b, 1024);
+        mp_array(&b, 6);
+        mp_array(&b, 3);
+        mp_str(&b, "DUB");
+        mp_int(&b, 1);
+        mp_str(&b, "A");
+        mp_str(&b, "Handoff");
+        mp_str(&b, "1D");
+        mp_array(&b, 2);
+        mp_str(&b, "00000000000000aa");
+        mp_nil(&b);
+        mp_array(&b, 2);
+        mp_nil(&b);
+        mp_array(&b, 2);
+        mp_f64(&b, 53.5);
+        mp_f64(&b, -6.0);
+        mp_bool(&b, 1);
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_stars_cmd(&r, &cmd), 0);
+        T_EQ_STR(cmd.facility, "DUB");
+        T_ASSERT(cmd.has_subset && cmd.subset == 1);
+        T_EQ_STR(cmd.sector, "A");
+        T_EQ_INT(cmd.type, NAS_SC_HANDOFF);
+        T_EQ_STR(cmd.text, "1D");
+        T_ASSERT(cmd.click[0].has_track && !cmd.click[0].has_loc);
+        T_EQ_STR(cmd.click[0].track, "00000000000000aa");
+        T_ASSERT(!cmd.click[1].has_track && cmd.click[1].has_loc);
+        T_ASSERT(cmd.click[1].lat == 53.5);
+        T_ASSERT(cmd.invert);
+        buf_free(&b);
+    }
+
+    T_CASE("nas stars: a shared track state with a query time");
+    {
+        nas_stars_shared_update u;
+        uint8_t ts[8];
+        uint64_t x = (uint64_t)500000000u << 34 | 1800000000u;
+        int i;
+        for (i = 0; i < 8; i++)
+            ts[i] = (uint8_t)(x >> (8 * (7 - i)));
+        buf_init(&b, 1024);
+        mp_array(&b, 12);
+        mp_str(&b, "DUB");
+        mp_str(&b, "dub-tcp-1a");
+        mp_str(&b, "00000000000000aa");
+        mp_str(&b, "EIN123");
+        mp_bool(&b, 1);
+        mp_bool(&b, 0);
+        mp_str(&b, "NE");
+        mp_ext(&b, -1, ts, 8);
+        mp_bool(&b, 0);
+        mp_str(&b, "JRing");
+        mp_f64(&b, 3.0);
+        mp_bool(&b, 1);
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_read_stars_shared(&r, &u), 0);
+        T_EQ_STR(u.st.tcp_id, "dub-tcp-1a");
+        T_EQ_STR(u.aircraft_id, "EIN123");
+        T_ASSERT(u.st.force_fdb && !u.st.highlighted && u.st.recent_po);
+        T_EQ_INT(u.st.leader, 9);
+        T_ASSERT(u.st.has_query);
+        T_EQ_INT(u.st.query_s, 1800000000);
+        T_EQ_INT(u.st.query_ns, 500000000);
+        T_EQ_INT(u.st.tpa_type, 1);
+        buf_free(&b);
+    }
+
+    T_CASE("nas stars: a UDP entity update head");
+    buf_init(&b, 256);
+    nas_put_udp_entity_head(&b, NAS_TOPIC_STARS_TRACKS, "DUB", 0, 0, NULL, NAS_ENTITY_STARS_TRACK);
+    {
+        static const uint8_t want[] = {0x92, 0x03, 0x92, 0x94, 0x16, 0xa3, 'D', 'U', 'B', 0xc0, 0xc0, 0x92, 0x16};
+        T_EQ_INT(b.len, sizeof want);
+        T_ASSERT(b.len == sizeof want && memcmp(b.p, want, sizeof want) == 0);
+    }
+    buf_free(&b);
+}
+
+/* ---- the STARS display end to end ------------------------------------------------------------ */
+
+/* What a test reads back from one track in a ReceiveStarsTracks call. */
+typedef struct {
+    char id[24];
+    int alt, temp;               /* -1 nil */
+    char xpdr[32];
+    char sp1[16], sp2[16];
+    char owner[20], owner_type[12], owner_sector[8];
+    char peer[20];
+    char po_status[12], po_to[24], po_from[24];
+    char shared_tcp[48];
+    int shared_hl, shared_prev, shared_recent;
+} tview;
+
+/* A string, nil (""), or an enumeration by number (its digits). */
+static int rd_str(mp_reader *r, char *out, size_t cap)
+{
+    int k = mp_read_nil_opt(r);
+    if (k == 1) {
+        out[0] = '\0';
+        return 0;
+    }
+    if (k == 0 && mp_peek(r) == MP_T_INT) {
+        int64_t v;
+        if (mp_read_i64(r, &v) != 0)
+            return -1;
+        snprintf(out, cap, "%lld", (long long)v);
+        return 0;
+    }
+    return k < 0 ? -1 : mp_read_cstr(r, out, cap);
+}
+
+static int rd_int(mp_reader *r, int *out)
+{
+    int64_t v;
+    int k = mp_read_nil_opt(r);
+    if (k == 1) {
+        *out = -1;
+        return 0;
+    }
+    if (k < 0 || mp_read_i64(r, &v) != 0)
+        return -1;
+    *out = (int)v;
+    return 0;
+}
+
+static int rd_skip(mp_reader *r, int n)
+{
+    while (n-- > 0)
+        if (mp_skip(r) != 0)
+            return -1;
+    return 0;
+}
+
+static int rd_owner(mp_reader *r, char *cs, char *type, char *sector)
+{
+    uint32_t n;
+    cs[0] = type[0] = sector[0] = '\0';
+    if (mp_read_nil_opt(r) == 1)
+        return 0;
+    if (mp_read_array(r, &n) != 0 || n != 5 || rd_str(r, cs, 20) != 0 || mp_skip(r) != 0 || mp_skip(r) != 0 ||
+        rd_str(r, sector, 8) != 0 || rd_str(r, type, 12) != 0)
+        return -1;
+    return 0;
+}
+
+static int rd_tcp_id(mp_reader *r, char *id)
+{
+    uint32_t n;
+    if (mp_read_array(r, &n) != 0 || n != 5 || rd_skip(r, 2) != 0 || rd_str(r, id, 24) != 0 || rd_skip(r, 2) != 0)
+        return -1;
+    return 0;
+}
+
+static int rd_track(mp_reader *r, tview *v)
+{
+    uint32_t n, m, i;
+    char dummy[20];
+    memset(v, 0, sizeof *v);
+    if (mp_read_array(r, &n) != 0 || n != 38 || rd_str(r, v->id, sizeof v->id) != 0 || rd_skip(r, 4) != 0)
+        return -1;
+    if (mp_skip(r) != 0 || rd_int(r, &v->alt) != 0 || mp_skip(r) != 0 || rd_int(r, &v->temp) != 0 ||
+        rd_skip(r, 5) != 0 || rd_str(r, v->xpdr, sizeof v->xpdr) != 0 || rd_skip(r, 3) != 0 ||
+        rd_str(r, v->sp1, sizeof v->sp1) != 0 || mp_skip(r) != 0 || rd_str(r, v->sp2, sizeof v->sp2) != 0)
+        return -1;
+    if (rd_owner(r, v->owner, v->owner_type, v->owner_sector) != 0 || rd_owner(r, v->peer, dummy, dummy) != 0 ||
+        mp_skip(r) != 0)
+        return -1;
+    if (mp_read_nil_opt(r) != 1) {
+        if (mp_read_array(r, &m) != 0 || m != 3 || rd_tcp_id(r, v->po_to) != 0 || rd_tcp_id(r, v->po_from) != 0 ||
+            rd_str(r, v->po_status, sizeof v->po_status) != 0)
+            return -1;
+    }
+    if (rd_skip(r, 12) != 0 || mp_read_map(r, &m) != 0)
+        return -1;
+    for (i = 0; i < m; i++) {
+        int b;
+        if (rd_str(r, v->shared_tcp, sizeof v->shared_tcp) != 0 || mp_read_array(r, &n) != 0 || n != 8 ||
+            mp_skip(r) != 0 || mp_read_bool(r, &v->shared_hl) != 0 || rd_skip(r, 2) != 0 ||
+            mp_read_bool(r, &v->shared_prev) != 0 || rd_skip(r, 2) != 0 || mp_read_bool(r, &b) != 0)
+            return -1;
+        v->shared_recent = b;
+    }
+    return 0;
+}
+
+/* The track with this id in a ReceiveStarsTracks call: 0 found. */
+static int track_in(const nc_call *k, const char *id, tview *v)
+{
+    mp_reader r;
+    uint32_t n, m, i;
+    mp_reader_init(&r, k->args.p, k->args.len);
+    if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0)
+        return -1;
+    for (i = 0; i < m; i++) {
+        if (rd_track(&r, v) != 0)
+            return -1;
+        if (strcmp(v->id, id) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+typedef int (*tview_ok)(const tview *v, const void *arg);
+
+/* Wait for a pushed track that passes ok. */
+static int wait_track(nc *c, const char *id, tview_ok ok, const void *arg, tview *out)
+{
+    long long end = loop_now_ms() + 4000;
+    while (loop_now_ms() < end) {
+        nc_call *k = nc_wait(c, "ReceiveStarsTracks", 200);
+        if (k != NULL && track_in(k, id, out) == 0 && ok(out, arg))
+            return 1;
+    }
+    return 0;
+}
+
+static int tv_any(const tview *v, const void *a) { (void)v, (void)a; return 1; }
+static int tv_owner(const tview *v, const void *a) { return strcmp(v->owner, a) == 0; }
+static int tv_peer(const tview *v, const void *a) { return strcmp(v->peer, a) == 0; }
+static int tv_po(const tview *v, const void *a) { return strcmp(v->po_status, a) == 0; }
+static int tv_sp1(const tview *v, const void *a) { return strcmp(v->sp1, a) == 0; }
+static int tv_sp2(const tview *v, const void *a) { return strcmp(v->sp2, a) == 0; }
+static int tv_temp(const tview *v, const void *a) { return v->temp == *(const int *)a; }
+static int tv_hl(const tview *v, const void *a) { (void)a; return v->shared_hl; }
+
+/* A STARS command; the display error ("" success). */
+static int stars_cmd(nc *c, const char *type, const char *text, const char *track, char *err, size_t cap)
+{
+    buf a;
+    int rc;
+    nc_clear(c); /* what the command changes comes after */
+    buf_init(&a, 1024);
+    mp_array(&a, 6);
+    mp_array(&a, 3);
+    mp_str(&a, "DUB");
+    mp_int(&a, 1);
+    mp_str(&a, "A");
+    mp_str(&a, type);
+    mp_str(&a, text);
+    if (track) {
+        mp_array(&a, 2);
+        mp_str(&a, track);
+        mp_nil(&a);
+    } else {
+        mp_nil(&a);
+    }
+    mp_nil(&a);
+    mp_bool(&a, 0);
+    rc = nc_invoke(c, "ProcessStarsCommand", &a, 1, 3000);
+    buf_free(&a);
+    err[0] = '\0';
+    if (rc != 3)
+        return -1;
+    {
+        mp_reader r;
+        uint32_t n;
+        mp_reader_init(&r, c->done_value.p, c->done_value.len);
+        if (mp_read_array(&r, &n) != 0 || n != 2 || rd_str(&r, err, cap) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static void pilot_fly(nh *h, int i, double lat, double lon, int on_ground, uint16_t code)
+{
+    v2_motion m;
+    memset(&m, 0, sizeof m);
+    m.kind = V2_MODEL_FULL;
+    m.lat = deg_lat(lat);
+    m.lon = deg_lon(lon);
+    m.alt = on_ground ? 7400 : 12200; /* just off the runway: 400 ft */
+    m.flags = on_ground ? V2_MF_ON_GROUND : 0;
+    m.disc.xpdr_code = code;
+    m.disc.xpdr_mode = V2_XPDR_MODE_C;
+    (void)v2c_set_own(h->raw[i], &m, h->sm.now);
+}
+
+/* Consolidation items: the owner TCP id of a TCP ("" none), -1 not there. */
+static int consol_owner(const nc_call *k, const char *tcp, char *owner)
+{
+    mp_reader r;
+    uint32_t n, m, i, f;
+    mp_reader_init(&r, k->args.p, k->args.len);
+    if (mp_read_array(&r, &n) != 0 || n != 2 || mp_skip(&r) != 0 || mp_read_array(&r, &m) != 0)
+        return -1;
+    for (i = 0; i < m; i++) {
+        char id[24];
+        if (mp_read_array(&r, &f) != 0 || f != 5 || rd_tcp_id(&r, id) != 0)
+            return -1;
+        owner[0] = '\0';
+        if (mp_read_nil_opt(&r) != 1 && rd_tcp_id(&r, owner) != 0)
+            return -1;
+        if (rd_skip(&r, 3) != 0)
+            return -1;
+        if (strcmp(id, tcp) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+static void test_stars(void)
+{
+    nh h;
+    nc c;
+    buf resp, a;
+    char token[64], err[64], tid[17];
+    int pilot, dir;
+    uint64_t me_s, dir_s, pilot_s;
+    tview v;
+    memset(&c, 0, sizeof c);
+    nh_init(&h);
+    c.pump = nh_pump;
+    c.pump_ud = &h;
+    c.port = nas_http_port(h.e);
+    buf_init(&resp, 4u << 20);
+    buf_init(&a, 1u << 16);
+
+    T_CASE("nas stars: an approach controller with a director beside it");
+    T_EQ_INT(nc_http(&c, "POST", "/api/fsd-jwt", "", "{\"cid\":\"1001\",\"password\":\"pw\"}", &resp), 0);
+    {
+        json_tok t[16];
+        const char *body = body_of(&resp);
+        int k = json_parse(slice_cstr(body), t, 16), ti = k > 0 ? json_get(t, 0, "token") : -1;
+        T_ASSERT(ti >= 0 && json_string(&t[ti], token, sizeof token) == 0);
+    }
+    pilot = raw_add(&h, V2_ROLE_PILOT, 1003, "EIN123", "Pilot One");
+    dir = raw_add(&h, V2_ROLE_ATC, 1004, "EIDW_F_APP", "Director Person");
+    T_ASSERT(nh_until(&h, &h.ev[pilot].online, 1));
+    T_ASSERT(nh_until(&h, &h.ev[dir].online, 1));
+    pilot_fly(&h, pilot, 53.4300, -6.2500, 1, 02000);
+    atc_state(&h, dir, 5, 119550, 53.4213, -6.2701);
+    file_plan(&h, pilot);
+    nh_spin(&h, SEC);
+    pilot_s = v2c_session(h.raw[pilot]);
+    dir_s = v2c_session(h.raw[dir]);
+    nas_hex64(tid, pilot_s);
+
+    T_EQ_INT(nc_connect(&c, "/hubs/client", token), 0);
+    T_EQ_INT(nc_invoke(&c, "GetServerConfiguration", NULL, 0, 2000), 3);
+    put_start(&a, "dub-app", "Controller1");
+    T_EQ_INT(nc_invoke(&c, "StartSession", &a, 1, 5000), 3);
+    T_EQ_STR(nas_callsign(h.e), "EIDW_APP");
+    me_s = v2c_session(nas_v2c(h.e));
+    T_EQ_INT(nc_invoke(&c, "ActivateSession", NULL, 0, 2000), 2);
+    buf_reset(&a);
+    mp_array(&a, 1);
+    mp_int(&a, 121100000);
+    mp_array(&a, 1);
+    mp_int(&a, 121100000);
+    T_EQ_INT(nc_invoke(&c, "SetFrequencies", &a, 2, 2000), 2);
+    nh_spin(&h, 2 * SEC);
+
+    T_CASE("nas stars: consolidation from who is online");
+    buf_reset(&a);
+    topic(&a, "StarsConsolidation", "DUB");
+    T_EQ_INT(nc_invoke(&c, "Subscribe", &a, 1, 2000), 2);
+    {
+        nc_call *k = nc_wait(&c, "ReceiveStarsConsolidationItems", 2000);
+        char owner[24];
+        T_ASSERT(k != NULL);
+        if (k != NULL) {
+            T_EQ_INT(consol_owner(k, "dub-tcp-1a", owner), 0);
+            T_EQ_STR(owner, "");
+            T_EQ_INT(consol_owner(k, "dub-tcp-1d", owner), 0);
+            T_EQ_STR(owner, ""); /* the director staffs it */
+        }
+    }
+
+    T_CASE("nas stars: tracks and flight plans after subscribing");
+    buf_reset(&a);
+    topic(&a, "FlightPlans", "EISN");
+    T_EQ_INT(nc_invoke(&c, "Subscribe", &a, 1, 2000), 2);
+    buf_reset(&a);
+    topic(&a, "StarsTracks", "DUB");
+    T_EQ_INT(nc_invoke(&c, "Subscribe", &a, 1, 2000), 2);
+    T_ASSERT(wait_track(&c, tid, tv_any, NULL, &v));
+    T_EQ_STR(v.owner, "");
+    T_EQ_STR(v.xpdr, "A, C");
+    T_EQ_INT(v.alt, 2);
+
+    T_CASE("nas stars: auto-track starts a departure as it lifts off");
+    buf_reset(&a);
+    mp_array(&a, 2);
+    mp_str(&a, "dub-app");
+    mp_array(&a, 1);
+    mp_str(&a, "EIDW");
+    T_EQ_INT(nc_invoke(&c, "UpdateAutoTrackAirports", &a, 1, 2000), 3);
+    T_ASSERT(bhas(&c.done_value, "EIDW"));
+    {
+        /* a simulator sends frames: the filter sends what it must */
+        int i;
+        for (i = 0; i < 20 && h.ev[dir].atc_ops[V2_ATC_INIT_TRACK] == 0; i++) {
+            pilot_fly(&h, pilot, 53.4300, -6.2500, 0, 04601);
+            nh_spin(&h, SEC / 5);
+        }
+    }
+    T_ASSERT(wait_track(&c, tid, tv_owner, "EIDW_APP", &v));
+    T_EQ_STR(v.owner_type, "Stars");
+    T_EQ_STR(v.owner_sector, "A");
+    T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_INIT_TRACK], 1));
+
+    T_CASE("nas stars: terminate and initiate control");
+    T_EQ_INT(stars_cmd(&c, "TerminateControl", "", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_DROP_TRACK], 1));
+    T_ASSERT(wait_track(&c, tid, tv_owner, "", &v));
+    T_EQ_INT(stars_cmd(&c, "TerminateControl", "", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "ILL TRK");
+    T_EQ_INT(stars_cmd(&c, "InitiateControl", "EIN123", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_INIT_TRACK], 2));
+    T_ASSERT(wait_track(&c, tid, tv_owner, "EIDW_APP", &v));
+
+    T_CASE("nas stars: scratchpads and temporary altitude go out as ATC_DATA");
+    T_EQ_INT(stars_cmd(&c, "Implied", "RNV", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_SCRATCHPAD], 1));
+    T_EQ_STR(h.ev[dir].atc_arg, "RNV");
+    T_ASSERT(wait_track(&c, tid, tv_sp1, "RNV", &v));
+    T_EQ_INT(stars_cmd(&c, "Implied", "+X1", tid, err, sizeof err), 0);
+    T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_SCRATCHPAD2], 1));
+    T_ASSERT(wait_track(&c, tid, tv_sp2, "X1", &v));
+    T_EQ_INT(stars_cmd(&c, "Implied", "080", tid, err, sizeof err), 0);
+    T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_TEMP_ALT], 1));
+    T_EQ_STR(h.ev[dir].atc_arg, "8000");
+    {
+        int want = 80;
+        T_ASSERT(wait_track(&c, tid, tv_temp, &want, &v));
+    }
+    T_EQ_INT(stars_cmd(&c, "Implied", ".", tid, err, sizeof err), 0);
+    T_ASSERT(wait_track(&c, tid, tv_sp1, "", &v));
+
+    T_CASE("nas stars: a handoff to a TCP reaches the controller working it");
+    T_EQ_INT(stars_cmd(&c, "Implied", "1D", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nh_until(&h, &h.ev[dir].handoffs[V2_HANDOFF_REQUEST], 1));
+    T_EQ_INT((long long)h.ev[dir].handoff_from, (long long)me_s);
+    T_ASSERT(wait_track(&c, tid, tv_peer, "EIDW_F_APP", &v));
+    /* recalled by a click, offered again by F5 */
+    T_EQ_INT(stars_cmd(&c, "Implied", "", tid, err, sizeof err), 0);
+    T_ASSERT(nh_until(&h, &h.ev[dir].handoffs[V2_HANDOFF_CANCEL], 1));
+    T_ASSERT(wait_track(&c, tid, tv_peer, "", &v));
+    T_EQ_INT(stars_cmd(&c, "Handoff", "1D", tid, err, sizeof err), 0);
+    T_ASSERT(nh_until(&h, &h.ev[dir].handoffs[V2_HANDOFF_REQUEST], 2));
+    T_ASSERT(wait_track(&c, tid, tv_peer, "EIDW_F_APP", &v));
+    /* the director accepts: owner and previously-owned for our TCP */
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_HANDOFF);
+        m.u.handoff.op = V2_HANDOFF_ACCEPT;
+        m.u.handoff.to = me_s;
+        m.u.handoff.target = pilot_s;
+        T_EQ_INT(v2c_send(h.raw[dir], &m), 0);
+    }
+    T_ASSERT(wait_track(&c, tid, tv_owner, "EIDW_F_APP", &v));
+    T_EQ_STR(v.owner_sector, "D");
+    T_EQ_STR(v.peer, "");
+    T_EQ_STR(v.shared_tcp, "dub-tcp-1a");
+    T_ASSERT(v.shared_prev);
+    T_EQ_INT(stars_cmd(&c, "Implied", "1D", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "ILL TRK");
+
+    T_CASE("nas stars: a point-out to us, accepted by a click");
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_POINTOUT);
+        m.u.pointout.to = me_s;
+        m.u.pointout.target = pilot_s;
+        T_EQ_INT(v2c_send(h.raw[dir], &m), 0);
+    }
+    T_ASSERT(wait_track(&c, tid, tv_po, "Pending", &v));
+    T_EQ_STR(v.po_to, "dub-tcp-1a");
+    T_EQ_STR(v.po_from, "dub-tcp-1d");
+    T_EQ_INT(stars_cmd(&c, "Implied", "", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_POINTOUT_ACCEPT], 1));
+    T_EQ_INT((long long)h.ev[dir].atc_to, (long long)dir_s);
+    T_ASSERT(wait_track(&c, tid, tv_po, "Accepted", &v));
+    T_ASSERT(v.shared_recent);
+
+    T_CASE("nas stars: our point-out to the director, rejected there");
+    T_EQ_INT(stars_cmd(&c, "Implied", "1D*", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nh_until(&h, &h.ev[dir].pointouts, 1));
+    T_ASSERT(wait_track(&c, tid, tv_po, "Pending", &v));
+    T_EQ_STR(v.po_from, "dub-tcp-1a");
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_ATC_DATA);
+        m.u.atc_data.to.kind = V2_DEST_SESSION;
+        m.u.atc_data.to.session = me_s;
+        m.u.atc_data.op = V2_ATC_POINTOUT_REJECT;
+        m.u.atc_data.target = pilot_s;
+        T_EQ_INT(v2c_send(h.raw[dir], &m), 0);
+    }
+    T_ASSERT(wait_track(&c, tid, tv_po, "Rejected", &v));
+    T_EQ_INT(stars_cmd(&c, "Implied", "9Z*", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "ILL POS");
+
+    T_CASE("nas stars: a handoff back to us, accepted with F5");
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_HANDOFF);
+        m.u.handoff.op = V2_HANDOFF_REQUEST;
+        m.u.handoff.to = me_s;
+        m.u.handoff.target = pilot_s;
+        T_EQ_INT(v2c_send(h.raw[dir], &m), 0);
+    }
+    T_ASSERT(wait_track(&c, tid, tv_peer, "EIDW_APP", &v));
+    T_EQ_INT(stars_cmd(&c, "Handoff", "EIN123", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nh_until(&h, &h.ev[dir].handoffs[V2_HANDOFF_ACCEPT], 1));
+    T_ASSERT(wait_track(&c, tid, tv_owner, "EIDW_APP", &v));
+
+    T_CASE("nas stars: shared display state is kept and echoed");
+    buf_reset(&a);
+    mp_array(&a, 12);
+    mp_str(&a, "DUB");
+    mp_str(&a, "dub-tcp-1a");
+    mp_str(&a, tid);
+    mp_str(&a, "EIN123");
+    mp_bool(&a, 0);
+    mp_bool(&a, 1);
+    mp_str(&a, "Default");
+    mp_nil(&a);
+    mp_bool(&a, 0);
+    mp_str(&a, "None");
+    mp_f64(&a, 0.0);
+    mp_bool(&a, 0);
+    T_EQ_INT(nc_invoke(&c, "UpdateStarsSharedTrackState", &a, 1, 2000), 2);
+    T_ASSERT(wait_track(&c, tid, tv_hl, NULL, &v));
+
+    T_CASE("nas stars: flight data in the readout area; unknown functions refused");
+    T_EQ_INT(stars_cmd(&c, "FlightData", "EIN123 4601", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_ASSERT(nh_until(&h, &h.ev[dir].atc_ops[V2_ATC_BEACON], 1));
+    T_EQ_STR(h.ev[dir].atc_arg, "4601");
+    nh_spin(&h, SEC);
+    nc_clear(&c);
+    T_EQ_INT(stars_cmd(&c, "FlightData", "EIN123", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    {
+        nc_call *k = nc_wait(&c, "ReceiveStarsReadoutArea", 2000);
+        T_ASSERT(k != NULL);
+        if (k != NULL) {
+            T_ASSERT(bhas(&k->args, "EIN123 A320 4601"));
+            T_ASSERT(bhas(&k->args, "EIDW LEMD FL350"));
+        }
+    }
+    T_EQ_INT(stars_cmd(&c, "VfrPlan", "EIN123", NULL, err, sizeof err), 0);
+    T_EQ_STR(err, "ILL FNCT");
+    T_EQ_INT(stars_cmd(&c, "Implied", "RNV", "0000000000000000", err, sizeof err), 0);
+    T_EQ_STR(err, "ILL TRK");
+
+    T_CASE("nas stars: position refreshes over the UDP side channel");
+    {
+        udp_sock u;
+        udp_msg m;
+        uint8_t out[128], in[1500];
+        buf reg;
+        int got = 0;
+        long long end = loop_now_ms() + 4000;
+        T_EQ_INT(udp_open(&u, "127.0.0.1", 0, 0), 0);
+        buf_init(&reg, 128);
+        mp_array(&reg, 2);
+        mp_int(&reg, 1);
+        mp_array(&reg, 1);
+        mp_str(&reg, c.conn_id);
+        memcpy(out, reg.p, reg.len);
+        memset(&m, 0, sizeof m);
+        m.buf = out;
+        m.cap = m.len = reg.len;
+        T_EQ_INT(udp_addr_parse(&m.addr, "127.0.0.1", (uint16_t)nas_udp_port(h.e)), 0);
+        T_EQ_INT(udp_send_batch(&u, &m, 1), 1);
+        while (!got && loop_now_ms() < end) {
+            nh_pump(&h, 1);
+            m.buf = in;
+            m.cap = sizeof in;
+            m.len = 0;
+            if (udp_recv_batch(&u, &m, 1) == 1 && m.len > 13 && in[0] == 0x92 && in[1] == 0x03)
+                got = 1;
+        }
+        T_ASSERT(got);
+        if (got) {
+            static const uint8_t head[] = {0x92, 0x03, 0x92, 0x94, 0x16, 0xa3, 'D', 'U', 'B', 0xc0, 0xc0, 0x92, 0x16};
+            mp_reader r;
+            T_ASSERT(memcmp(in, head, sizeof head) == 0);
+            mp_reader_init(&r, in + sizeof head, m.len - sizeof head);
+            T_EQ_INT(rd_track(&r, &v), 0);
+            T_EQ_STR(v.id, tid);
+            T_EQ_STR(v.owner, "EIDW_APP");
+        }
+        buf_free(&reg);
+        udp_close(&u);
+    }
+
+    T_CASE("nas stars: the director leaves: its TCP consolidates into ours");
+    nc_clear(&c);
+    v2c_stop(h.raw[dir], h.sm.now);
+    {
+        long long end = loop_now_ms() + 4000;
+        int ok = 0;
+        while (!ok && loop_now_ms() < end) {
+            nc_call *k = nc_wait(&c, "ReceiveStarsConsolidationItems", 200);
+            char owner[24];
+            ok = k != NULL && consol_owner(k, "dub-tcp-1d", owner) == 0 && strcmp(owner, "dub-tcp-1a") == 0;
+        }
+        T_ASSERT(ok);
+    }
+
+    T_EQ_INT(nc_invoke(&c, "EndSession", NULL, 0, 2000), 2);
+    nc_close(&c);
+    buf_free(&a);
+    buf_free(&resp);
+    nh_free(&h);
+}
+
 void suite_nas_engine(void)
 {
     test_facility();
     test_records();
+    test_stars_records();
     test_engine();
+    test_stars();
 }
