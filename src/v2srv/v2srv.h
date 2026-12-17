@@ -246,6 +246,11 @@ typedef struct {
     size_t facility_records_per_facility; /* of one facility (4096) */
     const char *weather_dir;     /* weather radar pictures: weather.json and its PNGs (NULL: none) */
     uint32_t weather_poll_ms;    /* read it this often (60000) */
+    const char *facility_dir;    /* facility data the operator placed (NULL: none; docs/v2-server.md#facility-data) */
+    uint32_t facility_poll_ms;   /* look for changes this often (60000) */
+    /* Facility automation timing, for tests (0: the defaults): the pass,
+     * a coasting track's two phases, a line number's hold. */
+    uint32_t stars_pass_ms, stars_coast_list_ms, stars_coast_keep_ms, stars_line_hold_ms;
     double handshakes_per_s;     /* new connections per second in all; each costs five X25519
                                   * operations (on hs_threads). -1 auto: 500 per handshake thread,
                                   * 500 without; 0 = no limit */
@@ -344,6 +349,9 @@ typedef struct {
     unsigned long long codes_assigned;    /* CODE_REQUESTs answered with a code */
     size_t tracks;                        /* shared tracks known here */
     size_t facility_records;              /* shared facility records kept here */
+    size_t facility_files;                /* files in the facility directory (served to clients) */
+    size_t facility_artccs;               /* ARTCCs the facility data has (the automation's) */
+    size_t automation_artccs;             /* of those, the ones whose automation runs here */
     size_t kept_plans;                    /* flight plans kept for aircraft not connected */
     unsigned build_threads;
     double tick_ms, build_ms, pass_ms;    /* the last tick, its build step, the last interest pass (all its steps) */
@@ -436,5 +444,20 @@ void v2srv_p2p_revoke_in(v2srv *v, uint64_t ticket, uint8_t reason);
  * token_key into out. 0 or -1. */
 int v2srv_ticket_sign(const uint8_t token_key[32], v2_msg *m, buf *out);
 int v2srv_draining(const v2srv *v);
+
+/* A shared facility record (docs/protocol-v2.md "Facility records"): its
+ * value copied to out (at most cap bytes; *n its length) and its writer
+ * (0: the server). 0, or -1 if there is none. */
+int v2srv_facility_record(v2srv *v, const char *facility, uint8_t kind, const char *key, uint64_t *writer, uint8_t *out,
+                          size_t cap, size_t *n);
+
+/* Areas whose aircraft this server's facility automation needs (an edge
+ * holding the lease on their facilities): the edge subscribes to them and
+ * asks for at least tier E states of the aircraft in them. */
+typedef struct {
+    double lat, lon;   /* degrees */
+    uint32_t range_nm;
+} v2srv_area;
+size_t v2srv_auto_areas(v2srv *v, v2srv_area *out, size_t max);
 
 #endif

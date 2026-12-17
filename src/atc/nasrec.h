@@ -108,6 +108,25 @@ void nas_put_trackrec(buf *b, const nas_trackrec *r);
 int nas_read_trackrec(slice v, nas_trackrec *r);
 /* Same content (the write time aside)? */
 int nas_trackrec_same(const nas_trackrec *a, const nas_trackrec *b);
+
+/* The copies of one callsign's NAS_TRACK (one per ARTCC that wrote it) as
+ * one record: the newest by at_ms (ties: the higher writer), with the
+ * fourth line (heading, speed, text, pad) from the copy that changed it
+ * last (newest hsf_ms), so a write of other fields from a view that had
+ * not seen that change yet does not undo it; `local` from the reader's own
+ * ARTCC's copy (-1 none). */
+typedef struct {
+    nas_trackrec out, hsf;
+    uint64_t best_writer, hsf_writer;
+    int found, local_found;
+    int16_t local;
+} nas_trk_fold;
+void nas_trk_fold_init(nas_trk_fold *f);
+void nas_trk_fold_add(nas_trk_fold *f, const nas_trackrec *t, uint64_t writer, int own_artcc);
+int nas_trk_fold_end(nas_trk_fold *f, nas_trackrec *out); /* 1 found (*out), else 0 (*out empty) */
+/* A write of r over cur (NULL: none yet): its fourth-line stamp (now when
+ * the fourth line changes, else cur's). */
+void nas_trk_stamp_hsf(const nas_trackrec *cur, nas_trackrec *r, uint32_t now_ms);
 /* Scratchpad 1 as STARS shows it: the shared scratchpad, unless the ERAM
  * fourth line put its item there (then the one it replaced). */
 const char *nas_sp1_visible(const char *wire, const nas_trackrec *r);
@@ -282,6 +301,9 @@ typedef struct {
     char sp1[16], sp2[16];
     int16_t temp_alt;               /* hundreds of feet, -1 none */
     char voice[9];
+    /* appended in 6h: the timing of the server that writes it (0: the
+     * defaults, NAS_COAST_LIST_MS and NAS_COAST_KEEP_MS) */
+    uint32_t list_ms, keep_ms;
     nas_rec_tail tail;
 } nas_coastrec;
 

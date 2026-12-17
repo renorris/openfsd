@@ -105,6 +105,10 @@ int fsd_id_of(fsd_server *s, slice callsign, uint64_t *id);
 int fsd_callsign_of(fsd_server *s, uint64_t id, char *out, size_t cap);
 /* 1 if id is a plaintext client. */
 int fsd_id_is_real(fsd_server *s, uint64_t id);
+/* A line handled as if the plaintext client id sent it (the server acting
+ * for that controller: its facility automation), and sent to that client
+ * too, which did not send it. -1 if no such client. */
+int fsd_input_as(fsd_server *s, uint64_t id, slice line);
 /* fsd_find_id (the view of one session by id) is in fsd/control.h. */
 
 /* A plan for a plaintext pilot that was kept for its callsign before it

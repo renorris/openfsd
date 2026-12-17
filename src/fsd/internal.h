@@ -380,6 +380,8 @@ void sess_fail(session *s, int code, const char *msg);
 /* Peers (peer.c). */
 session *sess_new_peer(fsd_server *srv);
 void sess_input_line(session *s, slice line);
+/* The same, as the server acting for the client (no receive time, no line count). */
+void sess_inject_line(session *s, slice line);
 /* Close now: unregister (broadcasting the delete), drop the socket. */
 void sess_close(session *s, const char *why);
 /* Unregister now and close once queued output is flushed (or 2 s pass). */

@@ -236,6 +236,8 @@ void world_remove(world *w, uint32_t slot, uint8_t reason)
     world_ent *e = world_get(w, slot);
     if (e == NULL)
         return;
+    if (w->leave_hook)
+        w->leave_hook(w->leave_ud, slot, reason);
     e->flags |= WE_DYING;
     e->leave_reason = reason;
     w->odue_on[slot] = 0;
@@ -416,6 +418,12 @@ void world_forward_one(world *w, uint32_t slot, uint32_t now, uint64_t *forwards
     }
     if (changed && w->fwd_hook)
         w->fwd_hook(w->fwd_ud, slot, changed);
+}
+
+void world_set_leave_hook(world *w, world_leave_fn fn, void *ud)
+{
+    w->leave_hook = fn;
+    w->leave_ud = ud;
 }
 
 void world_set_forward_hook(world *w, world_forward_fn fn, void *ud)

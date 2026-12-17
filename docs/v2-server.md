@@ -67,6 +67,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--v2-facility-records N` | `OPENFSD_V2_FACILITY_RECORDS` | `65536` | shared facility records ([`FACILITY_DATA`](protocol-v2.md#0x3c-facility_data)) the server keeps in all, `1024..1048576`; a new record beyond it is refused `RATE_LIMITED` "Too many facility records" |
 | `--v2-facility-records-per-facility N` | `OPENFSD_V2_FACILITY_RECORDS_PER_FACILITY` | `4096` | of one facility, `64..65536` |
 | `--v2-weather-dir DIR` | `OPENFSD_V2_WEATHER_DIR` | none | [weather radar](#weather-radar) pictures for radar displays: `weather.json` and the PNGs it names, read every minute |
+| `--v2-facility-dir DIR` | `OPENFSD_V2_FACILITY_DIR` | none | [facility data](#facility-data) for radar and tower displays: the server runs their [automation](#facility-automation) and serves the files to clients, rereading them when they change |
 | `--auth-queue N` | `OPENFSD_AUTH_QUEUE` | `256` | password checks waiting for a worker, FSD and v2 logins together (8 run at once); more logins are refused as busy and v2 clients retry later ([login](#login)) |
 | `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
@@ -327,7 +328,73 @@ a second (bursts of 100: a tower controller moves strips in quick runs), and a s
 copy of every record, send their changes to each other, and send their own again every minute. The
 nas engine keeps its tower displays' shared state in them, and one record per session in its ARTCC
 saying which positions it works (so engines list controllers out of view, share a position's tracks
-between the controllers on it, and agree on who runs a facility's automation).
+between the controllers on it, and know whose display keeps a position's state). Some kinds are
+the server's own: its [facility automation](#facility-automation) writes them (writer 0) and a
+client's write of one is refused `NOT_AUTHORIZED`.
+
+### Facility data
+
+Radar and tower displays need their facilities' adaptation: positions and sectors, airports and
+runways, maps, aircraft performance. Operators place their facility data in a directory, laid out as
+the displays' own data is, and point `--v2-facility-dir` at it.
+
+The server reads the directory on a worker thread when it starts and every minute after, hashing
+the files that changed (SHA-256), and parses the facility documents again when one of them changed.
+A document that does not parse is logged and left out, and the rest carry on. Names are letters,
+digits, `_ - .` and spaces; at most 20000 files of up to 64 MiB each. Nothing in the directory is
+written to.
+
+Clients that set capability `FACILITY_FILES` fetch the files over v2
+([protocol](protocol-v2.md#facility-data-files)): a manifest lists every file by hash, size and path,
+and a client asks for the ones it does not have, by hash, in pieces. They may do that before they log
+in (a NAS-family client loads its data before its user signs in): such a connection stays open while
+it keeps fetching, up to 30 minutes. A session gets about 2 MiB/s and asks for four pieces at a time.
+With the data on the server, the nas engine needs no data directory of its own: it keeps a copy in a
+cache directory, fetches only what changed, and serves its client from it.
+
+On a network of edges, give every edge the same directory (or none: an edge without the data serves
+no files and runs no automation).
+
+### Facility automation
+
+With facility data, the server runs each terminal radar facility's automation itself, for every
+controller whatever client they use, once a second for every facility someone works:
+
+- **Conflict alerts** between targets in the facility's airspace, one of them tracked there, outside
+  the runway approach zones; cleared after two clear passes.
+- **Approach spacing** in each approach volume: the required in-trail distance for each trailing
+  tracked flight from the two flights' wake categories, and whether it is kept.
+- **Line numbers**: every flight on one of the facility's lists (proposed departures, VFR flights with
+  a code, flights near a tower list's airport, coordination lists, coasting tracks) or tracked in it
+  gets the lowest free number from 1 to 99; it keeps it for five minutes after it leaves them all, and
+  no other flight gets it meanwhile.
+- **Automatic scratchpads**: once per flight whose code is associated, a matching rule's text goes into
+  an empty scratchpad.
+- **Coasting tracks**: a tracked aircraft that leaves the network coasts (30 seconds, then five
+  minutes on the coast list). When it comes back under its callsign squawking the code it was
+  assigned, its track goes back to the controller who had it, with its code, scratchpads, temporary
+  altitude and voice type.
+- **Departures**: a flight that lifts off near its departure airport has its plan activated; its track
+  goes to the position that auto-tracks the airport, else to the controller who assigned its code.
+- **Coordination lists**: entries of flights radar has acquired go (not from persistent lists).
+
+The results are [shared facility records](#shared-facility-data) the server writes (writer 0), which
+NAS-family clients show as they are. Where the automation gives a track, sets a scratchpad or restores
+a coasting track, the server acts for that controller: the shared track changes as if they had sent
+it, everyone who sees the aircraft is told, and so is that controller, plaintext FSD and plain v2
+alike. Timing is network time, so every display agrees.
+
+On a network of edges each ARTCC's automation runs on one edge: the one that holds its lease
+(`~auto/<ARTCC>` in the core's [sector](#sectors) table; a client cannot claim a name starting with
+`~`). The edge renews it every 5 seconds for 20; one that gets no answer stops writing 6 seconds
+before its lease would lapse, and another edge takes it once it has, waits 3 seconds for the records
+the last one wrote to arrive, and carries on from them (a takeover, the core's term, is fenced like a
+sector's). The edges' clocks must agree within a few seconds (NTP). The holder subscribes to the
+ARTCC's airspace and asks every other edge for its flight plans, so it sees every aircraft there.
+
+Mixed releases: a server of an older release ignores the automation's records; NAS-family clients of
+an older release beside a new server have their own automation refused (`NOT_AUTHORIZED`), so they
+show the server's. A new client beside an older server has no automation.
 
 ### Weather radar
 

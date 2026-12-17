@@ -369,8 +369,17 @@ void v2s_facdata_departed(v2srv *v, uint64_t id)
 void v2s_facdata_remote(v2srv *v, const v2_facility_data *d)
 {
     v2s_frec *r = find(v, d->facility, d->kind, d->key);
-    if (r != NULL && (d->revision < r->revision || (d->revision == r->revision && d->writer <= r->writer)))
+    if (r != NULL && (d->revision < r->revision || (d->revision == r->revision && d->writer < r->writer)))
         return; /* not newer */
+    if (r != NULL && d->revision == r->revision && d->writer == r->writer) {
+        /* The same revision twice (two servers wrote it as writer 0 across
+         * a handover): every edge keeps the same one, the greater value
+         * (a delete the least). */
+        size_t n = d->value.n < r->len ? d->value.n : r->len;
+        int c = n ? memcmp(d->value.p, r->value, n) : 0;
+        if ((d->flags & V2_FACDATA_DELETE) || c < 0 || (c == 0 && d->value.n <= r->len))
+            return;
+    }
     if (d->flags & V2_FACDATA_DELETE) {
         if (r != NULL) {
             r->revision = d->revision;
@@ -407,7 +416,16 @@ void v2s_facdata_housekeep(v2srv *v)
 
 int v2s_facdata_server_put(v2srv *v, const char *facility, uint8_t kind, const char *key, slice value)
 {
+    return v2s_facdata_server_put_s(v, facility, kind, key, 0, value);
+}
+
+int v2s_facdata_server_put_s(v2srv *v, const char *facility, uint8_t kind, const char *key, uint64_t subject,
+                             slice value)
+{
     v2s_frec *r = find(v, slice_cstr(facility), kind, slice_cstr(key));
+    if (r != NULL && r->writer == 0 && r->subject == subject && r->len == value.n &&
+        (value.n == 0 || memcmp(r->value, value.p, value.n) == 0))
+        return 0; /* already so */
     if (r == NULL && (r = create(v, slice_cstr(facility), kind, slice_cstr(key))) == NULL)
         return -1;
     if (set_value(r, value) != 0) {
@@ -415,8 +433,24 @@ int v2s_facdata_server_put(v2srv *v, const char *facility, uint8_t kind, const c
             destroy(v, r);
         return -1;
     }
-    r->subject = 0;
+    r->subject = subject;
     changed(v, r, 0, 0);
+    return 0;
+}
+
+int v2s_facdata_at(const v2srv *v, size_t i, v2s_frec_view *out)
+{
+    const v2s_frec *r;
+    if (i >= v->nfrec)
+        return -1;
+    r = &v->frec[i];
+    out->facility = r->facility;
+    out->kind = r->kind;
+    out->key = r->key;
+    out->revision = r->revision;
+    out->writer = r->writer;
+    out->subject = r->subject;
+    out->value = slice_make((const char *)r->value, r->len);
     return 0;
 }
 
@@ -453,4 +487,20 @@ void v2s_facdata_free(v2srv *v)
     free(v->faccount);
     v->faccount = NULL;
     v->nfaccount = v->capfaccount = 0;
+}
+
+int v2srv_facility_record(v2srv *v, const char *facility, uint8_t kind, const char *key, uint64_t *writer, uint8_t *out,
+                          size_t cap, size_t *n)
+{
+    slice val;
+    uint64_t w;
+    if (v2s_facdata_peek(v, facility, kind, key, &w, &val) != 0)
+        return -1;
+    if (writer != NULL)
+        *writer = w;
+    if (n != NULL)
+        *n = val.n;
+    if (out != NULL && cap > 0)
+        memcpy(out, val.p, val.n < cap ? val.n : cap);
+    return 0;
 }

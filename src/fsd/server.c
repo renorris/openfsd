@@ -302,6 +302,17 @@ void sess_input_line(session *s, slice line)
         handle_online(s, &pkt);
 }
 
+void sess_inject_line(session *s, slice line)
+{
+    fsd_packet pkt;
+    if (s->dead || s->state != SESS_ONLINE || line.n == 0 || line.n > FSD_MAX_LINE ||
+        memchr(line.p, '\r', line.n) != NULL || memchr(line.p, '\n', line.n) != NULL ||
+        memchr(line.p, '\0', line.n) != NULL)
+        return;
+    if (fsd_parse(line, &pkt) == 0)
+        handle_online(s, &pkt);
+}
+
 /* ---- batched flush ----------------------------------------------------------
  *
  * A flush writes every listed session in three steps, all started from the

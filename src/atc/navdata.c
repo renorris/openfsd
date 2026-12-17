@@ -781,3 +781,20 @@ void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double fl
             frd_copy(out + n, cap - n, num);
     }
 }
+
+int nas_navdata_same_airport(const nas_navdata *nav, const char *x, const char *y)
+{
+    const nas_airport *p, *q;
+    if (x[0] == '\0' || y[0] == '\0')
+        return 0;
+    if (strcmp(x, y) == 0)
+        return 1;
+    p = nas_navdata_airport(nav, x);
+    q = nas_navdata_airport(nav, y);
+    if (p != NULL && q != NULL)
+        return p == q;
+    /* without the navigation data: a US airport's ICAO form of its FAA id */
+    if (strlen(x) == strlen(y) + 1u && x[0] == 'K' && strcmp(x + 1, y) == 0)
+        return 1;
+    return strlen(y) == strlen(x) + 1u && y[0] == 'K' && strcmp(y + 1, x) == 0;
+}

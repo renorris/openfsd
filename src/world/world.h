@@ -242,6 +242,11 @@ void world_set_ext_demand(world *w, uint32_t slot, uint8_t tier, const v2_demand
  * edges (src/ctl). NULL: no hook. */
 typedef void (*world_forward_fn)(void *ud, uint32_t slot, unsigned tiers);
 void world_set_forward_hook(world *w, world_forward_fn fn, void *ud);
+/* Called (loop thread) by world_remove before the entity goes, while it
+ * and its latest state can still be read, with the reason (V2_UNBIND_*):
+ * the server's facility automation starts coasting tracks. NULL: none. */
+typedef void (*world_leave_fn)(void *ud, uint32_t slot, uint8_t reason);
+void world_set_leave_hook(world *w, world_leave_fn fn, void *ud);
 
 /* Forwarding demand of tier t for this entity (tier A uses the entity's own
  * distance-based budget when its nearest observer is in tier A). */

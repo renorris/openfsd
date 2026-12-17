@@ -17,6 +17,7 @@
 #include "v2/fsdmap.h"
 #include "v2/msg.h"
 #include "v2/state.h"
+#include "v2srv/fac.h"
 #include "v2srv/v2srv.h"
 #include "world/world.h"
 
@@ -106,6 +107,7 @@ struct v2s_sess {
     int pending_jobs;
     /* lifecycle */
     long long created_ms;
+    long long file_ms;       /* the last FILE_REQUEST (facfiles.c); 0 none */
     long long token_ms;      /* last RESUME_TOKEN */
     uint8_t unbind_reason;   /* V2_UNBIND_* when it goes */
     uint8_t release_sectors; /* orderly logoff: sectors released, not held */
@@ -236,6 +238,7 @@ struct v2srv {
     struct v2s_faccount *faccount; /* records per facility */
     size_t nfaccount, capfaccount;
     struct v2s_wx_job *wx_job; /* weather.c: the read in progress */
+    struct v2s_fac *fac;      /* facfiles.c, atcauto.c: facility data and automation (NULL: none) */
     struct v2s_wx_pub wx_pub[V2S_WX_MAX];
     size_t nwx_pub;
     long long wx_next_ms;
@@ -352,6 +355,26 @@ void v2s_track_housekeep(v2srv *v);
 /* A TRACK from another edge. */
 void v2s_track_remote(v2srv *v, const v2_track *k);
 size_t v2s_track_count(const v2srv *v);
+/* A target's shared track as it stands (0: none; *out empty, beacon none). */
+typedef struct {
+    uint64_t writer, owner, handoff_to, beacon_by;
+    char owner_label[17];
+    uint32_t temp_alt, final_alt;
+    uint16_t beacon;
+    char voice[9], sp[65], sp2[65];
+} v2s_track_info;
+int v2s_track_view(v2srv *v, uint64_t target, v2s_track_info *out);
+/* Does session s see the target (its visible table)? */
+int v2s_sees_target(v2srv *v, v2s_sess *s, uint64_t target);
+/* The server acting for controller `from` (a v2 session here or on another
+ * edge, or a plaintext client): ATC_DATA op about target with one argument
+ * (text NULL: none), as if that controller had sent it to ATC nearby: the
+ * shared track changes as theirs, controllers that see the target are told,
+ * plaintext clients get the FSD line from them. -1 if from is nobody that
+ * can (not online, not a controller). */
+int v2s_atc_as(v2srv *v, uint64_t from, uint8_t op, uint64_t target, const char *text);
+/* An ATC_DATA to the controllers here (but its sender) that see its target. */
+void v2s_atc_deliver_seeing(v2srv *v, const v2_msg *m);
 void v2s_track_free(v2srv *v);
 /* shared facility records (facdata.c) */
 /* Is d a record about s itself (subject s), new or already s's? */
@@ -365,6 +388,18 @@ size_t v2s_facdata_count(const v2srv *v);
 void v2s_facdata_free(v2srv *v);
 /* Records the server itself writes (writer 0, no subject). 0, or -1 when full. */
 int v2s_facdata_server_put(v2srv *v, const char *facility, uint8_t kind, const char *key, slice value);
+/* The same with a subject (the record ends when that session leaves for good). */
+int v2s_facdata_server_put_s(v2srv *v, const char *facility, uint8_t kind, const char *key, uint64_t subject,
+                             slice value);
+/* Record i of the store (0 .. v2s_facdata_count - 1), valid until the store changes. */
+typedef struct {
+    const char *facility, *key;
+    uint8_t kind;
+    uint32_t revision;
+    uint64_t writer, subject;
+    slice value;
+} v2s_frec_view;
+int v2s_facdata_at(const v2srv *v, size_t i, v2s_frec_view *out);
 void v2s_facdata_server_del(v2srv *v, const char *facility, uint8_t kind, const char *key);
 /* A record's writer and value as kept now. 0, or -1 if there is none. */
 int v2s_facdata_peek(v2srv *v, const char *facility, uint8_t kind, const char *key, uint64_t *writer, slice *value);

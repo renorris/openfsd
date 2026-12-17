@@ -18,6 +18,7 @@
 
 #define LOGIN_TOKENS_PER_MS (1.0 / 6000.0) /* 10 per minute */
 #define TOKEN_REFRESH_MS 60000
+#define FILE_CONN_MS (30 * 60000) /* a connection fetching facility files without logging in */
 #define CLOSE_GRACE_MS 1000
 #define TOKEN_VERSION 1u
 #define TOKEN_MAC_LEN 16u
@@ -366,6 +367,7 @@ static void unlink_sess(v2srv *v, v2s_sess *s)
 
 static void sess_free(v2s_sess *s)
 {
+    v2s_fac_sess_free(s);
     v2s_p2p_sess_free(s);
     free(s->fp);
     free(s->facsub);
@@ -1447,7 +1449,7 @@ static void send_server_info(v2s_sess *s)
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
     m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
                                     V2_CAP_DEVICE_LOGIN | V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA |
-                                    (v->cfg.p2p ? V2_CAP_P2P : 0u);
+                                    (v->cfg.p2p ? V2_CAP_P2P : 0u) | (v->fac != NULL ? V2_CAP_FACILITY_FILES : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");
     (void)v2s_send(s, &m);
@@ -1507,7 +1509,11 @@ static void housekeep(v2srv *v)
     v2s_sess *s;
     size_t i, k;
     for (s = v->all; s; s = s->all_next) {
-        if ((s->state == VS_HELLO || s->state == VS_AUTH) && now - s->created_ms > (long long)v->cfg.login_timeout_ms) {
+        /* A connection fetching facility files keeps going while it fetches (up to FILE_CONN_MS). */
+        int fetching = s->state == VS_HELLO && s->file_ms != 0 && now - s->file_ms <= (long long)v->cfg.login_timeout_ms &&
+                       now - s->created_ms < FILE_CONN_MS;
+        if ((s->state == VS_HELLO || s->state == VS_AUTH) && !fetching &&
+            now - (s->file_ms > s->created_ms ? s->file_ms : s->created_ms) > (long long)v->cfg.login_timeout_ms) {
             if (s->state == VS_HELLO)
                 v2s_fatal(s, V2_EC_AUTH_TIMEOUT, 0, "No login in time");
             else
@@ -1529,6 +1535,7 @@ static void housekeep(v2srv *v)
     v2s_track_housekeep(v);
     v2s_facdata_housekeep(v);
     v2s_weather_tick(v);
+    v2s_fac_tick(v);
     v2s_aplan_housekeep(v);
     {
         tp_endpoint_stats es;
@@ -1579,6 +1586,8 @@ static uint64_t run_due(v2srv *v, uint64_t now)
         housekeep(v);
         v->next_housekeep_ms = v->now_ms + 1000u;
     }
+    v2s_fac_pump(v);
+    v2s_auto_poll(v);
     v2s_close_pending(v);
     next = v->next_tick_us;
     return next;
@@ -1810,6 +1819,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     }
     v2s_bridge_init(v);
     v2s_sectors_load(v);
+    v2s_fac_start(v);
     if (v2s_demo_start(v) != 0) {
         log_error("v2: cannot start the demo traffic");
         v2srv_stop(v);
@@ -1870,6 +1880,7 @@ void v2srv_stop(v2srv *v)
     v2s_p2p_free(v);
     v2s_track_free(v);
     v2s_weather_stop(v);
+    v2s_fac_stop(v);
     v2s_facdata_free(v);
     v2s_aplan_free(v);
     world_free(v->wd);
@@ -1962,6 +1973,7 @@ void v2srv_get_stats(v2srv *v, v2srv_stats *out)
     out->demo_pilots = v->ndemo_up;
     out->tracks = v2s_track_count(v);
     out->facility_records = v2s_facdata_count(v);
+    v2s_fac_stats(v, &out->facility_files, &out->facility_artccs, &out->automation_artccs);
     out->kept_plans = v->naplans;
     out->pilots = out->controllers = out->observers = 0;
     for (s = v->all; s; s = s->all_next) {

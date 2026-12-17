@@ -281,6 +281,78 @@ int nas_trackrec_same(const nas_trackrec *a, const nas_trackrec *b)
            memcmp(a->tail.p, b->tail.p, a->tail.len) == 0 && track_6d_same(a, b);
 }
 
+static void fold_str(char *dst, size_t cap, const char *src)
+{
+    size_t n = strlen(src);
+    if (n >= cap)
+        n = cap - 1u;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static int hsf_same(const nas_trackrec *a, const nas_trackrec *b)
+{
+    return strcmp(a->heading, b->heading) == 0 && strcmp(a->speed, b->speed) == 0 && strcmp(a->text, b->text) == 0 &&
+           strcmp(a->pad, b->pad) == 0 && strcmp(a->pad_under, b->pad_under) == 0;
+}
+
+static void hsf_copy(nas_trackrec *to, const nas_trackrec *from)
+{
+    fold_str(to->heading, sizeof to->heading, from->heading);
+    fold_str(to->speed, sizeof to->speed, from->speed);
+    fold_str(to->text, sizeof to->text, from->text);
+    fold_str(to->pad, sizeof to->pad, from->pad);
+    fold_str(to->pad_under, sizeof to->pad_under, from->pad_under);
+    to->hsf_ms = from->hsf_ms;
+}
+
+void nas_trk_fold_init(nas_trk_fold *f)
+{
+    memset(f, 0, sizeof *f);
+    nas_trackrec_init(&f->out);
+    nas_trackrec_init(&f->hsf);
+    f->local = -1;
+}
+
+void nas_trk_fold_add(nas_trk_fold *f, const nas_trackrec *t, uint64_t writer, int own_artcc)
+{
+    if (own_artcc) {
+        f->local = t->local;
+        f->local_found = 1;
+    }
+    /* 0: this copy never set the fourth line */
+    if (!f->found || (t->hsf_ms != 0 && (f->hsf.hsf_ms == 0 || nas_ms_after(t->hsf_ms, f->hsf.hsf_ms) ||
+                                         (t->hsf_ms == f->hsf.hsf_ms && writer > f->hsf_writer)))) {
+        hsf_copy(&f->hsf, t);
+        f->hsf_writer = writer;
+    }
+    if (!f->found || nas_ms_after(t->at_ms, f->out.at_ms) || (t->at_ms == f->out.at_ms && writer > f->best_writer)) {
+        f->out = *t;
+        f->best_writer = writer;
+    }
+    f->found = 1;
+}
+
+int nas_trk_fold_end(nas_trk_fold *f, nas_trackrec *out)
+{
+    *out = f->out;
+    if (!f->found)
+        return 0;
+    hsf_copy(out, &f->hsf);
+    out->local = f->local_found ? f->local : -1;
+    return 1;
+}
+
+void nas_trk_stamp_hsf(const nas_trackrec *cur, nas_trackrec *r, uint32_t now_ms)
+{
+    nas_trackrec none;
+    nas_trackrec_init(&none);
+    if (!hsf_same(cur != NULL ? cur : &none, r))
+        r->hsf_ms = now_ms != 0 ? now_ms : 1; /* the fourth line changes */
+    else
+        r->hsf_ms = cur != NULL ? cur->hsf_ms : 0;
+}
+
 /* ---- STARS_TCP ----------------------------------------------------------------------- */
 
 #define TCP_FIELDS 12u
@@ -421,10 +493,11 @@ int nas_read_linerec(slice v, nas_linerec *r)
 /* ---- STARS_COAST ------------------------------------------------------------------------- */
 
 #define COAST_FIELDS 15u
+#define COAST_FIELDS_6H 17u        /* and the writer's timing */
 
 void nas_put_coastrec(buf *b, const nas_coastrec *r)
 {
-    put_head(b, COAST_FIELDS, &r->tail);
+    put_head(b, COAST_FIELDS_6H, &r->tail);
     mp_str(b, r->aid);
     mp_f64(b, r->lat);
     mp_f64(b, r->lon);
@@ -442,6 +515,8 @@ void nas_put_coastrec(buf *b, const nas_coastrec *r)
     mp_str(b, r->sp2);
     put_opt_int(b, r->temp_alt);
     mp_str(b, r->voice);
+    mp_uint(b, r->list_ms);
+    mp_uint(b, r->keep_ms);
     put_tail(b, &r->tail);
 }
 
@@ -474,7 +549,11 @@ int nas_read_coastrec(slice v, nas_coastrec *r)
     if (!(r->lat >= -90.0 && r->lat <= 90.0 && r->lon >= -180.0 && r->lon <= 180.0) || r->aid[0] == '\0' ||
         !(r->trk_deg >= 0.0 && r->trk_deg <= 360.0))
         return -1;
-    return rd_tail(&m, n, COAST_FIELDS, &r->tail);
+    if (n < COAST_FIELDS_6H)
+        return rd_tail(&m, n, COAST_FIELDS, &r->tail); /* an older writer's */
+    if (rd_u32(&m, &r->list_ms) != 0 || rd_u32(&m, &r->keep_ms) != 0)
+        return -1;
+    return rd_tail(&m, n, COAST_FIELDS_6H, &r->tail);
 }
 
 /* ---- STARS_CA ---------------------------------------------------------------------------- */

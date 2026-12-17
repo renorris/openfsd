@@ -713,6 +713,32 @@ static void send_all_plans(v2srv *v, uint64_t to, int remote)
         }
 }
 
+/* Every plan of this server's aircraft to the other edges' facility
+ * automation (FLIGHT_PLAN result to SERVER). */
+static void send_plans_to_servers(v2srv *v)
+{
+    v2s_sess *t;
+    for (t = v->all; t; t = t->all_next) {
+        v2_msg fp;
+        if (t->state != VS_ONLINE || t->fp == NULL ||
+            v2_msg_decode(slice_make((const char *)t->fp, t->fp_len), &fp) != V2_MSG_OK)
+            continue;
+        fp.u.fp.op = V2_FP_RESULT;
+        fp.u.fp.to.kind = V2_DEST_SERVER;
+        fp.u.fp.label = slice_cstr(t->label);
+        to_remote_all(v, ALL_ATC, &fp);
+    }
+}
+
+void v2s_auto_ask_plans(v2srv *v)
+{
+    v2_msg q;
+    v2_msg_init(&q, V2_MSG_FLIGHT_PLAN_QUERY);
+    q.u.fp_query.from = 0;
+    q.u.fp_query.subject = 0;
+    to_remote_all(v, ALL_NAS, &q);
+}
+
 static void on_fp_query(v2s_sess *s, v2_msg *m)
 {
     v2srv *v = s->srv;
@@ -1087,6 +1113,10 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
             v2s_login(s, &m);
             return;
         }
+        if (m.type == V2_MSG_FILE_REQUEST && (s->client_caps & V2_CAP_FACILITY_FILES)) {
+            v2s_fac_file_request(s, &m.u.file_request);
+            return;
+        }
         refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Log in first");
         return;
     }
@@ -1192,6 +1222,19 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
         }
         if (!v2s_facdata_ok(s, m.type, m.u.facdata.subject))
             break;
+        {
+            char fac[V2S_FACID_MAX + 1];
+            size_t k = m.u.facdata.facility.n < V2S_FACID_MAX ? m.u.facdata.facility.n : V2S_FACID_MAX;
+            memcpy(fac, m.u.facdata.facility.p, k);
+            fac[k] = '\0';
+            if (v2s_auto_owns(v, fac, m.u.facdata.kind)) {
+                /* the server's automation writes these: an engine of an
+                 * older release tries every pass, which is no misconduct
+                 * (no strike) */
+                v2s_error(s, V2_EC_NOT_AUTHORIZED, m.type, m.u.facdata.subject, NULL, "Written by the server");
+                break;
+            }
+        }
         if (v2s_facdata_msg(s, &m.u.facdata) != 0)
             refuse(s, V2_EC_RATE_LIMITED, m.type, m.u.facdata.subject, "Too many facility records");
         break;
@@ -1205,6 +1248,13 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
             break;
         }
         v2s_facdata_subscribe(s, &m.u.facsub);
+        break;
+    case V2_MSG_FILE_REQUEST:
+        if (!(s->client_caps & V2_CAP_FACILITY_FILES)) {
+            refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Needs the FACILITY_FILES capability");
+            break;
+        }
+        v2s_fac_file_request(s, &m.u.file_request);
         break;
     case V2_MSG_FLIGHT_PLAN: on_flight_plan(s, &m); break;
     case V2_MSG_FLIGHT_PLAN_QUERY: on_fp_query(s, &m); break;
@@ -1306,6 +1356,16 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
             v2s_facdata_remote(v, &m.u.facdata);
             return 0;
         }
+        if (m.type == V2_MSG_ATC_DATA && m.u.atc_data.to.kind == V2_DEST_ATC_NEARBY && m.u.atc_data.target != 0) {
+            /* An edge's automation acting for a controller (v2s_atc_as):
+             * the controllers here that see the target, and that
+             * controller if it is here (it did not send it). */
+            v2s_sess *as = v2s_find(v, m.u.atc_data.from);
+            v2s_atc_deliver_seeing(v, &m);
+            if (as != NULL && v2s_online(as) && as->role != V2_ROLE_PILOT)
+                (void)v2s_send(as, &m);
+            return 0;
+        }
         if (m.type == V2_MSG_FLIGHT_PLAN && m.u.fp.op == V2_FP_RESULT && m.u.fp.to.kind == V2_DEST_ALL_ATC &&
             m.u.fp.label.n > 0) {
             v2s_aplan_remote(v, &m.u.fp); /* a plan for an aircraft not connected */
@@ -1316,9 +1376,19 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
             deliver_local(v, 0, &m, ALL_NAS);
             return 0;
         }
+        if (m.type == V2_MSG_FLIGHT_PLAN_QUERY && m.u.fp_query.subject == 0 && m.u.fp_query.from == 0) {
+            /* an edge's facility automation asks for every plan */
+            send_plans_to_servers(v);
+            return 0;
+        }
         if (m.type == V2_MSG_FLIGHT_PLAN_QUERY && m.u.fp_query.subject == 0) {
             send_all_plans(v, m.u.fp_query.from, 1);
             return 0;
+        }
+        if (m.type == V2_MSG_FLIGHT_PLAN) {
+            v2s_auto_plan_remote(v, &m, p, n);
+            if (m.u.fp.to.kind == V2_DEST_SERVER)
+                return 0; /* for the servers' automation only */
         }
         if (m.type == V2_MSG_TEXT)
             from = m.u.text.from;

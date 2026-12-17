@@ -107,4 +107,8 @@ double nas_dist_nm(double lat1, double lon1, double lat2, double lon2);
  * whole nm (three digits): "EIDW270012". */
 void nas_frd_text(char *out, size_t cap, const char *fix, double flat, double flon, double lat, double lon, double var);
 
+/* Are x and y the same airport (its ICAO or FAA id; a US airport's K form
+ * of its FAA id when the data does not know it)? */
+int nas_navdata_same_airport(const nas_navdata *nav, const char *x, const char *y);
+
 #endif

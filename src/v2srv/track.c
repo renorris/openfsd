@@ -337,6 +337,8 @@ static int drop_po(v2s_track *t, uint64_t from, uint64_t to)
 }
 
 /* The track of a target that is an aircraft seen here (created if new). */
+static void track_msg(v2srv *v, uint64_t from, const v2_msg *m, v2s_track **tp, int *chp);
+
 static v2s_track *track_for(v2srv *v, uint64_t target)
 {
     v2s_track *t;
@@ -354,6 +356,22 @@ static slice arg0(const v2_atc_data *a) { return a->argc > 0 ? a->argv[0] : slic
 /* ---- what controllers do ------------------------------------------------------------------ */
 
 void v2s_track_msg(v2srv *v, uint64_t from, const v2_msg *m)
+{
+    v2s_track *t = NULL;
+    int ch = 0;
+    uint64_t tg = m->type == V2_MSG_HANDOFF ? m->u.handoff.target : m->type == V2_MSG_ATC_DATA ? m->u.atc_data.target : 0;
+    v2s_track *t0 = tg != 0 ? get(v, tg) : NULL;
+    uint64_t prev = t0 != NULL ? t0->owner : 0, prev_to = t0 != NULL ? t0->handoff_to : 0;
+    char prev_label[sizeof t0->owner_label];
+    prev_label[0] = '\0';
+    if (t0 != NULL)
+        memcpy(prev_label, t0->owner_label, sizeof prev_label);
+    track_msg(v, from, m, &t, &ch);
+    if (ch && t != NULL && prev != 0 && t->owner != 0 && t->owner != prev && prev_to == t->owner)
+        v2s_auto_handoff(v, tg, prev, prev_label);
+}
+
+static void track_msg(v2srv *v, uint64_t from, const v2_msg *m, v2s_track **tp, int *chp)
 {
     v2s_track *t = NULL;
     int ch = 0;
@@ -449,10 +467,14 @@ void v2s_track_msg(v2srv *v, uint64_t from, const v2_msg *m)
     }
     if (t == NULL)
         return;
-    if (ch)
+    if (ch) {
         changed(v, t, from);
-    else if (empty(t))
+        *tp = get(v, m->type == V2_MSG_HANDOFF ? m->u.handoff.target : m->type == V2_MSG_ATC_DATA ? m->u.atc_data.target
+                                                                                                : m->u.pointout.target);
+        *chp = 1;
+    } else if (empty(t)) {
         destroy(v, t); /* created for nothing */
+    }
 }
 
 /* ---- plaintext controllers (the FSD server's atc hook) ------------------------------------- */
@@ -570,6 +592,102 @@ void v2s_track_code_request(v2s_sess *s, const v2_code_request *q)
         a.u.atc_data.argv[0] = slice_make(txt, 4);
         v2s_route_atc_data(s, &a);
     }
+}
+
+/* ---- the server acting for a controller --------------------------------------------------------- */
+
+int v2s_track_view(v2srv *v, uint64_t target, v2s_track_info *out)
+{
+    const v2s_track *t = get(v, target);
+    memset(out, 0, sizeof *out);
+    out->beacon = V2_CODE_NONE;
+    if (t == NULL)
+        return 0;
+    out->writer = t->writer;
+    out->owner = t->owner;
+    v2s_strcpy(out->owner_label, sizeof out->owner_label, t->owner_label);
+    out->handoff_to = t->handoff_to;
+    out->temp_alt = t->temp_alt;
+    out->final_alt = t->final_alt;
+    out->beacon = t->beacon;
+    out->beacon_by = t->beacon_by;
+    v2s_strcpy(out->voice, sizeof out->voice, t->voice);
+    v2s_strcpy(out->sp, sizeof out->sp, t->sp);
+    v2s_strcpy(out->sp2, sizeof out->sp2, t->sp2);
+    return 1;
+}
+
+int v2s_sees_target(v2srv *v, v2s_sess *s, uint64_t target)
+{
+    uint32_t tslot = slot_of(v, target);
+    return tslot != WORLD_NONE && sees(v, s, tslot);
+}
+
+/* Controllers here (but from) that see the target get an ATC_DATA. */
+void v2s_atc_deliver_seeing(v2srv *v, const v2_msg *m)
+{
+    uint32_t tslot = slot_of(v, m->u.atc_data.target);
+    v2s_sess *s;
+    if (tslot == WORLD_NONE)
+        return;
+    for (s = v->all; s; s = s->all_next)
+        if (s->id != m->u.atc_data.from && v2s_online(s) && s->role != V2_ROLE_PILOT && sees(v, s, tslot))
+            (void)v2s_send(s, m);
+}
+
+int v2s_atc_as(v2srv *v, uint64_t from, uint8_t op, uint64_t target, const char *text)
+{
+    v2s_sess *s = v2s_find(v, from);
+    v2_msg m;
+    if (from == 0 || target == 0)
+        return -1;
+    v2_msg_init(&m, V2_MSG_ATC_DATA);
+    m.u.atc_data.from = from;
+    m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+    m.u.atc_data.op = op;
+    m.u.atc_data.target = target;
+    if (text != NULL) {
+        m.u.atc_data.argc = 1;
+        m.u.atc_data.argv[0] = slice_cstr(text);
+    }
+    if (s != NULL) {
+        /* a v2 controller here: as if it sent it */
+        if (!v2s_online(s) || s->role == V2_ROLE_PILOT)
+            return -1;
+        v2s_track_msg(v, from, &m);
+        v2s_atc_deliver_seeing(v, &m);
+        v2s_remote_all(v, V2SRV_TO_ATC, &m);
+        v2s_bridge_send(s, &m);
+        (void)v2s_send(s, &m); /* it did not send it: it is told too */
+        return 0;
+    }
+    if (v->fsd != NULL && v2s_is_fsd(v, from)) {
+        /* a plaintext controller: the line it would have sent, through the
+         * FSD server, which relays it and keeps the track (hooks.atc) */
+        v2_resolver r;
+        v2_fsdmap map;
+        int rc;
+        v2s_fsd_resolver(v, &r);
+        r.self = from;
+        v2_fsdmap_init(&map, &r, &v->vb);
+        buf_reset(&v->lb);
+        rc = v2_fsd_from_v2(&map, &m, &v->lb);
+        if (rc != 1 || v->lb.err)
+            return -1;
+        while (v->lb.len > 0 && (v->lb.p[v->lb.len - 1u] == '\n' || v->lb.p[v->lb.len - 1u] == '\r'))
+            v->lb.len--;
+        return fsd_input_as(v->fsd, from, slice_make(v->lb.p, v->lb.len));
+    }
+    if (v->cfg.hooks.broadcast != NULL && v->cfg.hooks.remote_slot != NULL &&
+        v->cfg.hooks.remote_slot(v->cfg.hooks.ud, from) != WORLD_NONE) {
+        /* a controller on another edge: the track here (and from here to
+         * every edge), the message to whoever sees the target anywhere */
+        v2s_track_msg(v, from, &m);
+        v2s_atc_deliver_seeing(v, &m);
+        v2s_remote_all(v, V2SRV_TO_ATC, &m);
+        return 0;
+    }
+    return -1;
 }
 
 /* ---- views, sessions coming and going --------------------------------------------------------- */
@@ -699,6 +817,14 @@ void v2s_track_remote(v2srv *v, const v2_track *k)
     }
     if (t == NULL && (t = create(v, k->target)) == NULL)
         return;
+    if (t->owner != 0 && k->owner != 0 && k->owner != t->owner && t->handoff_to == k->owner) {
+        char prev_label[sizeof t->owner_label];
+        uint64_t prev = t->owner;
+        memcpy(prev_label, t->owner_label, sizeof prev_label);
+        v2s_auto_handoff(v, k->target, prev, prev_label);
+        if ((t = get(v, k->target)) == NULL)
+            return;
+    }
     t->revision = k->revision;
     t->writer = k->writer;
     t->owner = k->owner;

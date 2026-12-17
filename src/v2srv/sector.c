@@ -377,6 +377,11 @@ void v2s_sector_claim(v2s_sess *s, const v2_sector_claim *cl)
         n = STORE_SECTOR_MAX - 1u;
     memcpy(name, cl->sector.p, n);
     name[n] = '\0';
+    if (name[0] == '~') {
+        /* the server's own (facility automation leases) */
+        result(s, name, V2_SECTOR_DENIED, 0, 0, "Reserved for the server");
+        return;
+    }
     x = sector_find(v, name);
     if (x != NULL && x->owner == s->id && own_has(s, name)) {
         result(s, name, V2_SECTOR_GRANTED, x->term, 0, "Already yours");

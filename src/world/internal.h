@@ -78,6 +78,8 @@ struct world {
     world_scratch scratch[FJ_MAX_HELPERS + 1];
     world_stats st;
     world_forward_fn fwd_hook;
+    world_leave_fn leave_hook;
+    void *leave_ud;
     void *fwd_ud;
     /* Incremental pass (world_pass_step). A round evaluates the positions
      * and builds the grid and the scope index once, then works through the
