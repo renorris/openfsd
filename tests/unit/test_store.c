@@ -254,6 +254,52 @@ static void test_accounts_and_auth(store *d)
 }
 
 
+static void test_kept_plans(store *d)
+{
+    store_kept k, got[2];
+    int n;
+    memset(&k, 0, sizeof k);
+    k.subject = -1;
+    k.changed_ms = 1234;
+    k.revision = 1;
+    k.len = sizeof k.data;
+    k.data[sizeof k.data - 1] = 42;
+    T_CASE("plans before login: exact binary payload, cutoff and signed cursor");
+    T_EQ_INT(store_kept_put(d, &k), 0);
+    k.subject = 1;
+    k.changed_ms++;
+    T_EQ_INT(store_kept_put(d, &k), 0);
+    T_EQ_INT(store_kept_list(d, 1234, 0, got, 1, &n), 0);
+    T_EQ_INT(n, 1);
+    T_ASSERT(got[0].subject == -1 && got[0].len == k.len && !memcmp(k.data, got[0].data, k.len));
+    T_EQ_INT(store_kept_list(d, 1234, -1, got, 2, &n), 0);
+    T_ASSERT(n == 1 && got[0].subject == 1);
+    T_CASE("plans before login: revision then writer, withdrawals always win");
+    k.revision = 2;
+    k.len = 1;
+    k.writer_key = 5;
+    T_EQ_INT(store_kept_put(d, &k), 0);
+    k.writer_key = 4;
+    T_EQ_INT(store_kept_put(d, &k), 0);
+    k.writer_key = 6;
+    k.revision = 1;
+    T_EQ_INT(store_kept_put(d, &k), 0);
+    T_EQ_INT(store_kept_list(d, 1235, 0, got, 2, &n), 0);
+    T_ASSERT(n == 1 && got[0].len == 1 && got[0].writer_key == 5 && got[0].revision == 2);
+    k.len = 0;
+    T_EQ_INT(store_kept_put(d, &k), 0);
+    k.len = 1;
+    k.revision = 3;
+    T_EQ_INT(store_kept_put(d, &k), 0);
+    T_EQ_INT(store_kept_list(d, 0, 0, got, 2, &n), 0);
+    T_ASSERT(n == 1 && got[0].subject == -1);
+    T_EQ_INT(store_kept_purge(d, 1236), 0);
+    T_EQ_INT(store_kept_list(d, 0, 0, got, 2, &n), 0);
+    T_EQ_INT(n, 0);
+    k.len = sizeof k.data + 1;
+    T_EQ_INT(store_kept_put(d, &k), -1);
+}
+
 static void test_flight_plans(store *d)
 {
     store_user u = mkuser(0, 1);
@@ -752,6 +798,7 @@ static void run_backend(int backend)
     if (d == NULL)
         return;
     test_flight_plans(d);
+    test_kept_plans(d);
     test_sectors(d);
     test_bookings(d);
     test_bans(d);

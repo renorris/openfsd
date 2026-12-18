@@ -24,7 +24,7 @@
 #ifndef OPENFSD_CORE_COMPAT_H
 #define OPENFSD_CORE_COMPAT_H
 
-#define OPENFSD_COMPAT 1
+#define OPENFSD_COMPAT 2
 #define OPENFSD_COMPAT_MIN 1
 
 #endif

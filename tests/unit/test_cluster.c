@@ -530,6 +530,16 @@ static void test_group_level(void)
         T_ASSERT(seen);
     }
 
+    {
+        store_kept k;
+        int n;
+        memset(&k, 0, sizeof k);
+        k.subject = k.revision = 1;
+        k.len = 1;
+        T_EQ_INT(store_kept_put(group_store(g[1]), &k), STORE_NOT_FOUND);
+        T_EQ_INT(store_kept_list(group_store(g[1]), 0, 0, &k, 1, &n), 0);
+        T_EQ_INT(n, 0);
+    }
     T_CASE("group level: rises once every member has it");
     group_stop(g[0]);
     cfg[0].compat = 2; /* node 1 updated */
@@ -541,6 +551,18 @@ static void test_group_level(void)
         T_EQ_INT(wait_level(g[i], 2, 10000), 0);
     T_EQ_INT(store_config_set(group_store(g[0]), "WELCOME_MESSAGE", "two"), 0);
 
+    {
+        store_kept k;
+        int n;
+        memset(&k, 0, sizeof k);
+        k.subject = k.revision = 1;
+        k.len = 1;
+        k.data[0] = 42;
+        T_EQ_INT(store_kept_put(group_store(g[0]), &k), 0);
+        T_EQ_INT(group_barrier(g[2]), 0);
+        T_EQ_INT(store_kept_list(group_store(g[2]), 0, 0, &k, 1, &n), 0);
+        T_ASSERT(n == 1 && k.len == 1 && k.data[0] == 42);
+    }
     T_CASE("group level: a member put back on the older release stops");
     T_EQ_INT(wait_leader(g, -1, &leader, 10000), 0);
     i = leader == 3 ? 1 : 2; /* a follower */
@@ -658,6 +680,14 @@ static void seed_fill(store *d, int n)
     fp.session_id = 77;
     memcpy(fp.callsign, "DLH4", 5);
     memcpy(fp.plan, "EDDF-EGLL", 10);
+    {
+        store_kept k;
+        memset(&k, 0, sizeof k);
+        k.subject = k.revision = 1;
+        k.len = 3;
+        memcpy(k.data, "A\0B", 3);
+        T_EQ_INT(store_kept_put(d, &k), 0);
+    }
     T_EQ_INT(store_fp_put(d, &fp, 10), 0);
     memset(&b, 0, sizeof b);
     b.cid = first;
@@ -1079,6 +1109,7 @@ static void test_rsm_level(void)
     T_ASSERT(OPENFSD_COMPAT_MIN >= 1 && OPENFSD_COMPAT_MIN <= OPENFSD_COMPAT);
     T_EQ_INT(rsm_op_level(RSM_USER_INSERT), 1);
     T_EQ_INT(rsm_op_level(RSM_LEVEL_SET), 1);
+    T_EQ_INT(rsm_op_level(RSM_KEPT_PUT), 2);
     T_EQ_INT(rsm_op_level(RSM_LEVEL_SET + 1), 0);
     T_EQ_INT(rsm_op_level(RSM_OP_STORE_MAX + 1), 0);
 
@@ -1100,7 +1131,7 @@ static void test_rsm_level(void)
         for (i = 0; i + 16 <= snap.len && memcmp(p + i, "SQLite format 3", 16) != 0; i++)
             ;
         T_EQ_INT(db_image_info(p + i, snap.len - i, &schema, &level), 0);
-        T_EQ_INT(schema, DB_SCHEMA_VERSION);
+        T_EQ_INT(schema, db_schema_for_level(1));
         T_EQ_INT(level, 0); /* not recorded yet: level 1 */
     }
 
@@ -1125,6 +1156,7 @@ static void test_rsm_level(void)
     T_EQ_INT(rsm_level(c), 2);
 
     T_CASE("compat levels: an older member stops before it misreads");
+    rsm_set_compat(b, 1, 1);
     T_EQ_INT(rsm_sm.restore(b, (const unsigned char *)snap.p, snap.len), -1);
     T_EQ_INT(rsm_halted(b, why, sizeof why), 1);
     T_ASSERT(strstr(why, "update this server") != NULL);
@@ -1134,6 +1166,7 @@ static void test_rsm_level(void)
     T_ASSERT(b != NULL);
     if (b == NULL)
         goto out;
+    rsm_set_compat(b, 1, 1);
     applied = rsm_applied(b);
     level_op(&op, 2, 3);
     apply_op(b, &op, &res);

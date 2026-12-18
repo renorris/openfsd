@@ -32,7 +32,7 @@
 #include "core/thread.h"
 #include "store/backend.h"
 
-#define PG_SCHEMA_VERSION 4
+#define PG_SCHEMA_VERSION 5
 /* pg_advisory_xact_lock key every openfsd server takes to migrate ("ofsd") */
 #define PG_MIGRATE_LOCK 0x6f667364
 #define MAX_ATTEMPTS 12
@@ -143,6 +143,11 @@ static const char *const migrations[] = {
      * migration 7). */
     ("ALTER TABLE flight_plans ADD COLUMN IF NOT EXISTS changed_ms BIGINT NOT NULL DEFAULT 0;"
      "UPDATE flight_plans SET changed_ms = updated_at * 1000 WHERE changed_ms = 0;"),
+    /* Plans for absent aircraft, keyed by their network subject. */
+    "CREATE TABLE IF NOT EXISTS kept_plans ("
+    " subject BIGINT PRIMARY KEY NOT NULL, revision BIGINT NOT NULL, writer_key BIGINT NOT NULL,"
+    " changed_ms BIGINT NOT NULL, payload BYTEA NOT NULL);"
+    "CREATE INDEX IF NOT EXISTS kept_plans_changed ON kept_plans(changed_ms);",
 };
 
 typedef char migrations_match_version[(sizeof migrations / sizeof migrations[0]) == PG_SCHEMA_VERSION ? 1 : -1];
@@ -500,6 +505,11 @@ static int bind(params *pa, const char *types, va_list ap)
             break;
         case 't':
             pa->v[k] = va_arg(ap, const char *);
+            break;
+        case 'b': /* byte string, then length */
+            pa->v[k] = (const char *)va_arg(ap, const unsigned char *);
+            pa->len[k] = va_arg(ap, int);
+            pa->fmt[k] = 1;
             break;
         case 'h':
             pa->v[k] = (const char *)va_arg(ap, const unsigned char *);
@@ -1341,6 +1351,50 @@ static int pg_fp_purge(store *s, long long before)
     OP_END
 }
 
+static int pg_kept_put(store *s, const store_kept *k)
+{
+    OP_BEGIN(s, 1)
+    if (k->subject == 0)
+        rc = run_r(&o, q(&o, "DELETE FROM kept_plans WHERE changed_ms < $1", "I", k->changed_ms));
+    else
+        rc = run_r(&o, q(&o,
+                       "INSERT INTO kept_plans (subject,revision,writer_key,changed_ms,payload) VALUES ($1,$2,$3,$4,$5) "
+                       "ON CONFLICT(subject) DO UPDATE SET revision=excluded.revision,writer_key=excluded.writer_key,"
+                       "changed_ms=excluded.changed_ms,payload=excluded.payload WHERE length(kept_plans.payload)>0 AND "
+                       "(length(excluded.payload)=0 OR excluded.revision>kept_plans.revision OR "
+                       "(excluded.revision=kept_plans.revision AND excluded.writer_key>kept_plans.writer_key))",
+                       "IIIIb", k->subject, k->revision, k->writer_key, k->changed_ms, k->data, (int)k->len));
+    OP_END
+}
+
+static int pg_kept_list(store *s, long long since, long long after, store_kept *out, int cap, int *n)
+{
+    PGresult *r;
+    int i;
+    OP_BEGIN(s, 0)
+    *n = 0;
+    r = q(&o, "SELECT subject,revision,writer_key,changed_ms,payload FROM kept_plans "
+              "WHERE changed_ms>=$1 AND length(payload)>0 AND ($2::bigint=0 OR subject>$2) ORDER BY subject LIMIT $3",
+          "IIi", since, after, cap);
+    if (r == NULL)
+        continue;
+    for (i = 0; i < PQntuples(r); i++) {
+        store_kept *k = &out[*n];
+        long len = unhex(PQgetvalue(r, i, 4), (size_t)PQgetlength(r, i, 4), k->data, sizeof k->data);
+        if (len <= 0)
+            continue;
+        k->subject = gi(r, i, 0);
+        k->revision = gi(r, i, 1);
+        k->writer_key = gi(r, i, 2);
+        k->changed_ms = gi(r, i, 3);
+        k->len = (size_t)len;
+        (*n)++;
+    }
+    PQclear(r);
+    rc = 0;
+    OP_END
+}
+
 /* ---- sectors ---- */
 
 #define SECTOR_COLS "name, owner_cid, owner_session, callsign, claimed_at, lease_until, term"
@@ -1843,6 +1897,8 @@ static const store_ops pg_ops = {
     .fp_touch = pg_fp_touch,
     .fp_delete = pg_fp_delete,
     .fp_purge = pg_fp_purge,
+    .kept_put = pg_kept_put,
+    .kept_list = pg_kept_list,
     .sector_claim = pg_sector_claim,
     .sector_release = pg_sector_release,
     .sector_get = pg_sector_get,

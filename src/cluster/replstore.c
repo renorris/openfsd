@@ -396,6 +396,28 @@ static int r_fp_purge(store *s, long long before)
     return simple(s, &op);
 }
 
+static int r_kept_put(store *s, const store_kept *k)
+{
+    buf op;
+    group_status st;
+    group_status_get(R(s)->g, &st);
+    if (st.level < 2)
+        return STORE_NOT_FOUND; /* stay in memory while serving level 1 */
+    buf_init(&op, STORE_KEPT_MAX + 128);
+    rsm_op_begin(&op, RSM_KEPT_PUT);
+    rsm_put_i64(&op, k->subject);
+    rsm_put_i64(&op, k->revision);
+    rsm_put_i64(&op, k->writer_key);
+    rsm_put_i64(&op, k->changed_ms);
+    rsm_put_bytes(&op, k->data, k->len);
+    return simple(s, &op);
+}
+
+static int r_kept_list(store *s, long long since, long long after, store_kept *out, int cap, int *n)
+{
+    return LOPS(s)->kept_list(LOCAL(s), since, after, out, cap, n);
+}
+
 /* ---- sectors ---- */
 
 static int r_sector_claim(store *s, const store_sector *c, long long now, store_sector *out)
@@ -648,6 +670,8 @@ static const store_ops repl_store_ops = {
     .fp_touch = r_fp_touch,
     .fp_delete = r_fp_delete,
     .fp_purge = r_fp_purge,
+    .kept_put = r_kept_put,
+    .kept_list = r_kept_list,
     .sector_claim = r_sector_claim,
     .sector_release = r_sector_release,
     .sector_get = r_sector_get,

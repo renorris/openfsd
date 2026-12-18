@@ -77,7 +77,8 @@ enum {
     RSM_BLOCK_SET,          /* appended: existing logs keep their codes */
     RSM_FP_TOUCH,           /* i64 cid, str callsign, i64 session, i64 now */
     RSM_FP_DEL,             /* i64 cid, str callsign */
-    RSM_OP_STORE_MAX = RSM_FP_DEL,
+    RSM_KEPT_PUT,           /* i64 subject, revision, writer_key, changed_ms, bytes payload; subject 0 purges */
+    RSM_OP_STORE_MAX = RSM_KEPT_PUT,
     /* group metadata */
     RSM_MEMBER_SET = 64, /* u32 n, then n x (u64 id, u8 role, str addr, 32 bytes key) */
     RSM_MEMBER_DEL,      /* u64 id */

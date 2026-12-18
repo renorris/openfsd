@@ -215,6 +215,24 @@ int store_fp_touch(store *s, int cid, const char *callsign, long long session, l
 int store_fp_delete(store *s, int cid, const char *callsign);
 int store_fp_purge(store *s, long long before); /* not active since `before` */
 
+/* Plans made before the pilot connects. Each subject id names one plan
+ * for good. The payload is its encoded delivery, including the callsign.
+ * An empty payload ends the subject, even if a delayed write follows it.
+ * Highest revision wins, then highest writer_key (session in unsigned
+ * order, offset by 2^63 to sort as a signed integer). */
+#define STORE_KEPT_MAX 4096
+typedef struct {
+    long long subject, revision, writer_key, changed_ms;
+    size_t len;
+    unsigned char data[STORE_KEPT_MAX];
+} store_kept;
+
+int store_kept_put(store *s, const store_kept *row);
+/* Live subjects since a cutoff, in signed subject order. Start with after
+ * zero, then pass the last subject returned. Level 1 returns no rows. */
+int store_kept_list(store *s, long long since_ms, long long after, store_kept *out, int cap, int *n);
+int store_kept_purge(store *s, long long before_ms);
+
 /* ---- sector ownership ---- */
 
 typedef struct {

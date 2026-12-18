@@ -69,6 +69,8 @@ struct store_ops {
     int (*fp_touch)(store *s, int cid, const char *callsign, long long session, long long now);
     int (*fp_delete)(store *s, int cid, const char *callsign);
     int (*fp_purge)(store *s, long long before);
+    int (*kept_put)(store *s, const store_kept *row); /* subject 0: purge before changed_ms */
+    int (*kept_list)(store *s, long long since_ms, long long after, store_kept *out, int cap, int *n);
 
     int (*sector_claim)(store *s, const store_sector *c, long long now, store_sector *out);
     int (*sector_release)(store *s, const char *name, long long session);

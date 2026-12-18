@@ -184,6 +184,13 @@ The servers' use of it is in [v2-server.md](v2-server.md#flight-plans). Upgradin
 schema 6 (PostgreSQL 3) merged the older per-session rows, keeping the newest per account and
 callsign.
 
+SQLite schema 8 and PostgreSQL schema 5 add `kept_plans` for flights filed by a controller
+before the aircraft connects. The subject id identifies the plan. The stored delivery includes
+the callsign. A higher revision wins and the higher writer id breaks a tie. Attaching or
+withdrawing the plan leaves an empty payload until the relink window expires, so a delayed
+write cannot revive it. A replicated group uses this table from compatibility level 2.
+During a rolling update at level 1 these plans stay in memory.
+
 ## Rules for contributors
 
 All persistence goes through `store/store.h`. Code in `src/app/` and `src/web/` never

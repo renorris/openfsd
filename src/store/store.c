@@ -38,6 +38,10 @@ static const store_column fp_cols[] = {
     {"revision", STORE_INT, 0}, {"plan", STORE_TEXT, 0}, {"filed_at", STORE_INT, 0},  {"updated_at", STORE_INT, 0},
     {"active_at", STORE_INT, 0}, {"changed_ms", STORE_INT, 0},
 };
+static const store_column kept_cols[] = {
+    {"subject", STORE_INT, 0}, {"revision", STORE_INT, 0}, {"writer_key", STORE_INT, 0},
+    {"changed_ms", STORE_INT, 0}, {"payload", STORE_BLOB, 0},
+};
 static const store_column sectors_cols[] = {
     {"name", STORE_TEXT, 0},       {"owner_cid", STORE_INT, 0},   {"owner_session", STORE_INT, 0},
     {"callsign", STORE_TEXT, 0},   {"claimed_at", STORE_INT, 0},  {"lease_until", STORE_INT, 0},
@@ -71,6 +75,7 @@ const store_table store_tables[] = {
     {"bans", COLS(bans_cols), "bans"},
     {"audit_log", COLS(audit_cols), "audit_log"},
     {"user_blocks", COLS(user_blocks_cols), NULL},
+    {"kept_plans", COLS(kept_cols), NULL},
 };
 const size_t store_n_tables = sizeof store_tables / sizeof store_tables[0];
 
@@ -371,6 +376,27 @@ int store_fp_delete(store *s, int cid, const char *callsign)
 }
 
 int store_fp_purge(store *s, long long before) { return s->ops->fp_purge(s, before); }
+
+int store_kept_put(store *s, const store_kept *row)
+{
+    if (row->subject == 0 || row->len > sizeof row->data || row->revision < 1 || row->revision > 0xffffffffLL)
+        return -1;
+    return s->ops->kept_put(s, row);
+}
+
+int store_kept_purge(store *s, long long before_ms)
+{
+    store_kept row;
+    memset(&row, 0, sizeof row);
+    row.changed_ms = before_ms;
+    return s->ops->kept_put(s, &row);
+}
+
+int store_kept_list(store *s, long long since_ms, long long after, store_kept *out, int cap, int *n)
+{
+    *n = 0;
+    return cap < 0 ? -1 : s->ops->kept_list(s, since_ms, after, out, cap, n);
+}
 
 /* ---- sectors ---- */
 

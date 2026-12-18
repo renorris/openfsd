@@ -904,6 +904,20 @@ static void apply_store(rsm *m, int op, rsm_rd *r, buf *out)
             rc = o->fp_touch(d, (int)cid, cs, session, now);
         break;
     }
+    case RSM_KEPT_PUT: {
+        store_kept k;
+        const unsigned char *p;
+        k.subject = rsm_get_i64(r);
+        k.revision = rsm_get_i64(r);
+        k.writer_key = rsm_get_i64(r);
+        k.changed_ms = rsm_get_i64(r);
+        p = rsm_get_bytes(r, &k.len);
+        if (!r->err && k.len <= sizeof k.data) {
+            memcpy(k.data, p, k.len);
+            rc = o->kept_put(d, &k);
+        }
+        break;
+    }
     case RSM_FP_DEL: {
         char cs[STORE_CALLSIGN_MAX];
         long long cid = rsm_get_i64(r);
@@ -1036,8 +1050,8 @@ int rsm_level(rsm *m)
 
 int rsm_op_level(int op)
 {
-    /* Every op so far is from level 1. A new op appends its code here with
-     * the level that introduced it. */
+    if (op == RSM_KEPT_PUT)
+        return 2;
     if ((op >= RSM_USER_INSERT && op <= RSM_OP_STORE_MAX) || (op >= RSM_MEMBER_SET && op <= RSM_LEVEL_SET))
         return 1;
     return 0;

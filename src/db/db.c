@@ -138,6 +138,11 @@ static const char *const migrations[] = {
      * their last update. */
     "ALTER TABLE flight_plans ADD COLUMN changed_ms INTEGER NOT NULL DEFAULT 0;"
     "UPDATE flight_plans SET changed_ms = updated_at * 1000;",
+    /* Plans for absent aircraft, keyed by their network subject. */
+    "CREATE TABLE kept_plans ("
+    " subject INTEGER PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, writer_key INTEGER NOT NULL,"
+    " changed_ms INTEGER NOT NULL, payload BLOB NOT NULL);"
+    "CREATE INDEX kept_plans_changed ON kept_plans(changed_ms);",
 };
 
 typedef char migrations_match_version[(sizeof migrations / sizeof migrations[0]) == DB_SCHEMA_VERSION ? 1 : -1];
@@ -191,6 +196,11 @@ static sqlite3_stmt *q(db *d, const char *sql, const char *types, ...)
         case 't':
             rc = sqlite3_bind_text(st, k, va_arg(ap, const char *), -1, SQLITE_TRANSIENT);
             break;
+        case 'b': { /* byte string, then length */
+            const unsigned char *p = va_arg(ap, const unsigned char *);
+            rc = sqlite3_bind_blob(st, k, p, va_arg(ap, int), SQLITE_TRANSIENT);
+            break;
+        }
         case 'h':
             rc = sqlite3_bind_blob(st, k, va_arg(ap, const unsigned char *), 32, SQLITE_TRANSIENT);
             break;
@@ -312,6 +322,7 @@ static int user_version(db *d)
 static const int level_schema[] = {
     -1, /* level 0: none */
     7,  /* level 1: the first v2 releases */
+    8,  /* level 2: plans for absent aircraft */
 };
 typedef char level_schema_covers[(int)(sizeof level_schema / sizeof level_schema[0]) == OPENFSD_COMPAT + 1 ? 1 : -1];
 
@@ -945,6 +956,59 @@ static int sq_fp_purge(store *s, long long before)
     return rc;
 }
 
+static int sq_kept_put(store *s, const store_kept *k)
+{
+    db *d = D(s);
+    int rc;
+    LOCK(d);
+    if (d->target < 8)
+        rc = STORE_NOT_FOUND;
+    else if (k->subject == 0)
+        rc = done(d, q(d, "DELETE FROM kept_plans WHERE changed_ms < ?", "I", k->changed_ms));
+    else
+        rc = done(d, q(d,
+                       "INSERT INTO kept_plans (subject,revision,writer_key,changed_ms,payload) VALUES (?,?,?,?,?) "
+                       "ON CONFLICT(subject) DO UPDATE SET revision=excluded.revision,writer_key=excluded.writer_key,"
+                       "changed_ms=excluded.changed_ms,payload=excluded.payload WHERE length(kept_plans.payload)>0 AND "
+                       "(length(excluded.payload)=0 OR excluded.revision>kept_plans.revision OR "
+                       "(excluded.revision=kept_plans.revision AND excluded.writer_key>kept_plans.writer_key))",
+                       "IIIIb", k->subject, k->revision, k->writer_key, k->changed_ms, k->data, (int)k->len));
+    UNLOCK(d);
+    return rc;
+}
+
+static int sq_kept_list(store *s, long long since, long long after, store_kept *out, int cap, int *n)
+{
+    db *d = D(s);
+    sqlite3_stmt *st;
+    int rc = SQLITE_DONE;
+    LOCK(d);
+    if (d->target >= 8) {
+        st = q(d, "SELECT subject,revision,writer_key,changed_ms,payload FROM kept_plans "
+                  "WHERE changed_ms>=? AND length(payload)>0 AND (?=0 OR subject>?) ORDER BY subject LIMIT ?",
+               "IIIi", since, after, after, cap);
+        if (st == NULL)
+            rc = SQLITE_ERROR;
+        else
+            while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
+                store_kept *k = &out[*n];
+                int len = sqlite3_column_bytes(st, 4);
+                if (len <= 0 || len > STORE_KEPT_MAX)
+                    continue;
+                k->subject = sqlite3_column_int64(st, 0);
+                k->revision = sqlite3_column_int64(st, 1);
+                k->writer_key = sqlite3_column_int64(st, 2);
+                k->changed_ms = sqlite3_column_int64(st, 3);
+                k->len = (size_t)len;
+                memcpy(k->data, sqlite3_column_blob(st, 4), k->len);
+                (*n)++;
+            }
+        sqlite3_finalize(st);
+    }
+    UNLOCK(d);
+    return rc == SQLITE_DONE ? 0 : -1;
+}
+
 /* ---- sectors ---- */
 
 #define SECTOR_COLS "name, owner_cid, owner_session, callsign, claimed_at, lease_until, term"
@@ -1415,6 +1479,8 @@ static const store_ops sqlite_ops = {
     .fp_touch = sq_fp_touch,
     .fp_delete = sq_fp_delete,
     .fp_purge = sq_fp_purge,
+    .kept_put = sq_kept_put,
+    .kept_list = sq_kept_list,
     .sector_claim = sq_sector_claim,
     .sector_release = sq_sector_release,
     .sector_get = sq_sector_get,
