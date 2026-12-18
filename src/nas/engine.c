@@ -125,7 +125,7 @@ static int load_data(nas *e, char *err, size_t cap)
     {
         const char *s = e->cfg.artccs ? e->cfg.artccs : "";
         while (*s && rc == 0) {
-            char id[NAS_ID_MAX + 1], path[1024];
+            char id[NAS_ID_MAX + 1], path[1024], rel[64];
             size_t k = 0;
             while (*s == ',' || *s == ' ')
                 s++;
@@ -134,16 +134,17 @@ static int load_data(nas *e, char *err, size_t cap)
             id[k] = '\0';
             if (k == 0)
                 break;
-            nas_cat(path, sizeof path, e->data_dir, "/ARTCCs/", id, ".json", (const char *)NULL);
+            nas_cat(rel, sizeof rel, "ARTCCs/", id, ".json", (const char *)NULL);
+            if (!nas_sync_has(e, rel))
+                continue;
+            nas_cat(path, sizeof path, e->data_dir, "/", rel, (const char *)NULL);
             buf_reset(&b);
             if (nas_read_file(path, &b) != 0) {
                 nas_cat(err, cap, "cannot read ", path, (const char *)NULL);
                 rc = -1;
             } else {
                 long long mt = 0;
-                char rel[64];
                 rc = add_artcc(e, b.p, b.len, err, cap);
-                nas_cat(rel, sizeof rel, "ARTCCs/", id, ".json", (const char *)NULL);
                 if (rc == 0 && ((mt = nas_sync_time(e, rel)) > 0 || fs_mtime(path, &mt) == 0))
                     e->artcc[e->nartcc - 1u].doc_mtime = mt;
             }
@@ -166,7 +167,7 @@ static int load_navdata(nas *e, char *err, size_t cap)
     long long mt = 0;
     buf_init(&e->nav_bytes, 256u << 20);
     e->nav_serial = 1;
-    if (e->data_dir != NULL) {
+    if (e->data_dir != NULL && nas_sync_has(e, "NavData.dat")) {
         nas_cat(path, sizeof path, e->data_dir, "/NavData.dat", (const char *)NULL);
         if (nas_read_file(path, &e->nav_bytes) == 0) {
             if (((mt = nas_sync_time(e, "NavData.dat")) > 0 || fs_mtime(path, &mt) == 0) && mt > 1577836800LL)
@@ -196,7 +197,7 @@ static int load_acdata(nas *e)
         char path[1024];
         nas_cat(path, sizeof path, e->data_dir, "/", FILES[i], (const char *)NULL);
         buf_reset(&b);
-        if (nas_read_file(path, &b) != 0 || b.err)
+        if (!nas_sync_has(e, FILES[i]) || nas_read_file(path, &b) != 0 || b.err)
             continue;
         if ((i == 0 ? nas_acdata_load_cwt(&e->ac, b.p, b.len) : nas_acdata_load_specs(&e->ac, b.p, b.len)) != 0)
             log_warn("nas: %s: not a list of aircraft types", path);
@@ -227,6 +228,77 @@ int nas_load_data(nas *e, const char *artccs, char *err, size_t cap)
     if (rc != 0)
         nas_unload_data(e);
     return rc;
+}
+
+/* The data changed under a running engine (the server's facility data, a
+ * newer copy fetched): read it again and keep the session on it, its
+ * ARTCC, facility and positions found again by id. If the session's
+ * position is no longer there the engine stays on the data it has until
+ * the session ends (*later set), so a controller is never moved. */
+int nas_reload_data(nas *e, const char *artccs, int *later, char *err, size_t cap)
+{
+    nas_artcc *old_a = e->artcc;
+    size_t old_n = e->nartcc, i;
+    nas_navdata old_nav = e->nav;
+    nas_acdata old_ac = e->ac;
+    buf old_bytes = e->nav_bytes;
+    int old_builtin = e->ac_builtin;
+    long long old_serial = e->nav_serial;
+    const nas_artcc *sa = e->artcc_i >= 0 ? &old_a[e->artcc_i] : NULL;
+    const nas_artcc *na = NULL;
+    *later = 0;
+    e->artcc = NULL;
+    e->nartcc = 0;
+    memset(&e->nav, 0, sizeof e->nav);
+    memset(&e->ac, 0, sizeof e->ac);
+    memset(&e->nav_bytes, 0, sizeof e->nav_bytes);
+    e->ac_builtin = 0;
+    if (nas_load_data(e, artccs, err, cap) != 0)
+        goto restore;
+    if (sa != NULL) {
+        for (i = 0; i < e->nartcc && na == NULL; i++)
+            if (strcmp(e->artcc[i].id, sa->id) == 0)
+                na = &e->artcc[i];
+        if (na == NULL || (e->fac_i >= 0 && nas_artcc_facility(na, sa->fac[e->fac_i].id) < 0) ||
+            (e->pos != NULL && nas_artcc_position(na, e->pos->id) == NULL))
+            goto keep;
+        for (i = 0; i < NAS_SEC_MAX; i++)
+            if (e->sec[i].pos != NULL && nas_artcc_position(na, e->sec[i].pos->id) == NULL)
+                goto keep;
+        if (e->fac_i >= 0)
+            e->fac_i = nas_artcc_facility(na, sa->fac[e->fac_i].id);
+        if (e->pos != NULL)
+            e->pos = nas_artcc_position(na, e->pos->id);
+        for (i = 0; i < NAS_SEC_MAX; i++)
+            if (e->sec[i].pos != NULL)
+                e->sec[i].pos = nas_artcc_position(na, e->sec[i].pos->id);
+        e->artcc_i = (int)(na - e->artcc);
+    }
+    for (i = 0; i < old_n; i++)
+        nas_artcc_free(&old_a[i]);
+    free(old_a);
+    nas_navdata_free(&old_nav);
+    nas_acdata_free(&old_ac);
+    buf_free(&old_bytes);
+    nas_tower_forget_geometry(e);
+    if (e->state == NAS_S_ONLINE && e->pos != NULL) {
+        nas_session_position(e, e->pos); /* centres, range and frequencies */
+        nas_pos_publish(e, 0);
+        nas_pos_changed(e);
+    }
+    return 0;
+keep:
+    nas_unload_data(e);
+    *later = 1;
+restore:
+    e->artcc = old_a;
+    e->nartcc = old_n;
+    e->nav = old_nav;
+    e->ac = old_ac;
+    e->nav_bytes = old_bytes;
+    e->ac_builtin = old_builtin;
+    e->nav_serial = old_serial;
+    return *later ? 0 : -1;
 }
 
 void nas_unload_data(nas *e)
@@ -1067,6 +1139,7 @@ static void reset_session(nas *e)
         if (e->w[i].kind == W_CODE || e->w[i].kind == W_LOOKUP || e->w[i].kind == W_REPLY)
             wait_done(e, &e->w[i], "The session ended.");
     e->owner = NULL;
+    nas_sync_session_ended(e); /* facility data that changed under the session */
 }
 
 static void stop_v2(nas *e)

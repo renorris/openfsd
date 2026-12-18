@@ -65,7 +65,7 @@ static long long file_serial(const nas *e, const char *file)
 {
     char path[1024];
     long long mt = 0;
-    if (e->data_dir == NULL || e->ac_builtin)
+    if (e->data_dir == NULL || e->ac_builtin || !nas_sync_has(e, file))
         return 1;
     nas_cat(path, sizeof path, e->data_dir, "/", file, (const char *)NULL);
     if ((mt = nas_sync_time(e, file)) <= 0 && fs_mtime(path, &mt) != 0)
@@ -196,7 +196,7 @@ static int data_file(const nas *e, const char *rel, buf *out)
     FILE *f;
     char tmp[65536];
     size_t k;
-    if (e->data_dir == NULL)
+    if (e->data_dir == NULL || !nas_sync_has(e, rel))
         return -1;
     nas_cat(path, sizeof path, e->data_dir, "/", rel, (const char *)NULL);
     f = fopen(path, "rb");
@@ -215,7 +215,7 @@ static long long rel_mtime(const nas *e, const char *rel)
 {
     char path[1024];
     long long mt = 0;
-    if (e->data_dir == NULL)
+    if (e->data_dir == NULL || !nas_sync_has(e, rel))
         return 0;
     if ((mt = nas_sync_time(e, rel)) > 0)
         return mt; /* the server's file: when this version was first seen */
@@ -312,7 +312,7 @@ static void serve_cab(nas *e, http_req *r, slice rest)
     if (nas_sync_want(e, rel, r))
         return;
     nas_cat(path, sizeof path, e->data_dir, "/", rel, (const char *)NULL);
-    if (fs_mtime(path, &mt) != 0) {
+    if (!nas_sync_has(e, rel) || fs_mtime(path, &mt) != 0) {
         not_found(r);
         return;
     }

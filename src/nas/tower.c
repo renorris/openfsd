@@ -1138,11 +1138,12 @@ const nas_sl_airport *nas_tower_geometry(nas *e, const char *fac)
     apt = nas_navdata_airport(&e->nav, fac);
     if (e->data_dir != NULL) {
         /* the operator's safety logic file: SafetyLogic/<ARTCC>/<facility>.geojson */
-        char path[1024], err[128];
+        char path[1024], rel[256], err[128];
         buf doc;
-        nas_cat(path, sizeof path, e->data_dir, "/SafetyLogic/", a->id, "/", fac, ".geojson", (const char *)NULL);
+        nas_cat(rel, sizeof rel, "SafetyLogic/", a->id, "/", fac, ".geojson", (const char *)NULL);
+        nas_cat(path, sizeof path, e->data_dir, "/", rel, (const char *)NULL);
         buf_init(&doc, 1u << 16);
-        if (nas_read_file(path, &doc) == 0) {
+        if (nas_sync_has(e, rel) && nas_read_file(path, &doc) == 0) {
             if (nas_sl_from_geojson(g->ap, doc.p, doc.len, apt ? apt->elevation_ft : 0.0, err, sizeof err) == 0) {
                 log_info("nas: %s: safety logic from %s (%lu runways, %lu taxiways, %lu hold bars)", fac, path,
                          (unsigned long)g->ap->nrwy, (unsigned long)g->ap->ntwy, (unsigned long)g->ap->nbar);
@@ -1483,7 +1484,7 @@ void nas_tower_reset(nas *e)
     memset(e->tower.slot, 0, sizeof e->tower.slot);
 }
 
-void nas_tower_free(nas *e)
+void nas_tower_forget_geometry(nas *e)
 {
     size_t i;
     for (i = 0; i < NAS_TWR_GEO; i++)
@@ -1491,6 +1492,12 @@ void nas_tower_free(nas *e)
             nas_sl_free(e->tower.geo[i].ap);
             free(e->tower.geo[i].ap);
         }
+    memset(e->tower.geo, 0, sizeof e->tower.geo);
+}
+
+void nas_tower_free(nas *e)
+{
+    nas_tower_forget_geometry(e);
     memset(&e->tower, 0, sizeof e->tower);
 }
 

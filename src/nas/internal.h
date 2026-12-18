@@ -460,6 +460,7 @@ int nas_read_file(const char *path, buf *out);
 long long nas_wall_ms(nas *e);
 /* The data (data_dir; artccs: the ids, comma-separated). 0, or -1 (err). */
 int nas_load_data(nas *e, const char *artccs, char *err, size_t cap);
+int nas_reload_data(nas *e, const char *artccs, int *later, char *err, size_t cap);
 void nas_unload_data(nas *e);
 /* A v2 client of the engine's, given back to the host and freed. */
 void nas_v2c_release(nas *e, v2c *c);
@@ -468,6 +469,7 @@ void nas_v2c_release(nas *e, v2c *c);
 int nas_sync_start(nas *e, char *err, size_t cap);
 uint64_t nas_sync_poll(nas *e, uint64_t now);
 void nas_sync_free(nas *e);
+void nas_sync_session_ended(nas *e);
 int nas_sync_ready(const nas *e);
 /* 1: r waits (the data is not here yet; or 503 sent); 0: go on. */
 int nas_sync_hold(nas *e, http_req *r);
@@ -475,6 +477,7 @@ int nas_sync_hold(nas *e, http_req *r);
 int nas_sync_want(nas *e, const char *rel, http_req *r);
 /* When the engine first saw this version of rel (unix s; 0 not known). */
 long long nas_sync_time(const nas *e, const char *rel);
+int nas_sync_has(const nas *e, const char *rel);
 long long nas_unix_s(nas *e);
 uint64_t nas_now(nas *e);
 uint32_t nas_net_ms(nas *e);
@@ -649,6 +652,7 @@ void nas_tower_call(nas *e, nas_conn *c, slice inv, const char *method, mp_reade
 /* Forget what the client was given (the session ended); free everything. */
 void nas_tower_reset(nas *e);
 void nas_tower_free(nas *e);
+void nas_tower_forget_geometry(nas *e);
 /* A shared record changed (del: it is gone; r stays valid for the call). */
 void nas_tower_frec(nas *e, const nas_frec *r, int del);
 

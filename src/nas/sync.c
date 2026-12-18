@@ -12,8 +12,11 @@
  * first, and HTTP requests wait for them; the rest follow, and a request
  * for one not here yet moves it to the front and waits for it. The
  * manifest is fetched again every few minutes; files that changed are
- * copied again (the ARTCC documents take effect at the next start, like a
- * local data directory's).
+ * copied again, and when the engine's own files (the top-level ones,
+ * ARTCCs/, SafetyLogic/) changed it reads them again (nas_reload_data):
+ * clients get the new documents with their new dates, and a session goes
+ * on with its position in the new data, or, if that position is gone, on
+ * the old data until it ends.
  *
  * The cache's index (.openfsd-index) lists the files here: hash, size,
  * the time the engine first saw that version (what the documents' dates
@@ -53,6 +56,8 @@ struct nas_sync {
     v2c *dead;                  /* stopped, freed at the next poll (not inside its own event) */
     int phase;
     int ready;                  /* the data is loaded */
+    int changed;                /* a file the engine reads changed since */
+    int later;                  /* read again when the session ends */
     int failed;                 /* loading it failed: requests get 503 */
     uint64_t next_at, last_progress;
     uint32_t req_id;
@@ -133,7 +138,7 @@ static size_t parse_lines(const char *p, size_t n, int with_time, sy_file **out)
         size_t e = i, k;
         char line[PATH_MAX_ + 128];
         const char *x;
-        char *end;
+        const char *end;
         sy_file f;
         while (e < n && p[e] != '\n')
             e++;
@@ -143,25 +148,27 @@ static size_t parse_lines(const char *p, size_t n, int with_time, sy_file **out)
         i = e + 1u;
         memset(&f, 0, sizeof f);
         if (k < 68 || unhex32(line, f.hash) != 0 || line[64] != ' ')
-            continue;
+            goto invalid;
         x = line + 65;
-        f.size = strtoull(x, &end, 10);
-        if (end == x || *end != ' ')
-            continue;
+        end = strchr(x, ' ');
+        if (end == NULL || slice_to_u64(slice_make(x, (size_t)(end - x)), 10, &f.size) != 0)
+            goto invalid;
         x = end + 1;
         if (with_time) {
-            f.seen_s = strtoll(x, &end, 10);
-            if (end == x || *end != ' ')
-                continue;
+            int64_t seen;
+            end = strchr(x, ' ');
+            if (end == NULL || slice_to_i64(slice_make(x, (size_t)(end - x)), &seen) != 0)
+                goto invalid;
+            f.seen_s = seen;
             x = end + 1;
         }
-        if (!path_ok(x))
-            continue;
+        if (strlen(line) != k || !path_ok(x))
+            goto invalid;
         memcpy(f.path, x, strlen(x) + 1u);
         if (nv == cap) {
             sy_file *q = realloc(v, (cap ? cap * 2u : 64u) * sizeof *v);
             if (q == NULL)
-                break;
+                goto invalid;
             v = q;
             cap = cap ? cap * 2u : 64u;
         }
@@ -169,6 +176,9 @@ static size_t parse_lines(const char *p, size_t n, int with_time, sy_file **out)
     }
     *out = v;
     return nv;
+invalid:
+    free(v);
+    return 0;
 }
 
 static const sy_file *find(const sy_file *v, size_t n, const char *path)
@@ -348,6 +358,13 @@ int nas_sync_want(nas *e, const char *rel, http_req *r)
     return 0;
 }
 
+/* A withdrawn file can still be on disk. Only indexed copies are live. */
+int nas_sync_has(const nas *e, const char *rel)
+{
+    const nas_sync *s = e->sync;
+    return s == NULL || find(s->have, s->nhave, rel) != NULL;
+}
+
 long long nas_sync_time(const nas *e, const char *rel)
 {
     const nas_sync *s = e->sync;
@@ -402,19 +419,16 @@ static void request(nas *e, const uint8_t *hash, uint64_t off, uint64_t len)
     (void)v2c_send(s->c, &m);
 }
 
-/* The data is here: load it, once. */
-static void load(nas *e)
+/* The ARTCCs the cache has, comma-separated. */
+static void artcc_list(const nas_sync *s, char *list, size_t cap)
 {
-    nas_sync *s = e->sync;
-    char list[2048] = "";
     size_t i, n = 0;
-    if (s->ready || s->failed)
-        return;
+    list[0] = '\0';
     for (i = 0; i < s->nhave; i++) {
         const char *p = s->have[i].path;
         size_t k = strlen(p);
         if (strncmp(p, "ARTCCs/", 7) != 0 || strchr(p + 7, '/') != NULL || k < 13 || strcmp(p + k - 5, ".json") != 0 ||
-            k - 12 > NAS_ID_MAX || n + (k - 12) + 2u >= sizeof list)
+            k - 12 > NAS_ID_MAX || n + (k - 12) + 2u >= cap)
             continue;
         if (n)
             list[n++] = ',';
@@ -422,6 +436,15 @@ static void load(nas *e)
         n += k - 12;
         list[n] = '\0';
     }
+}
+
+static void load(nas *e)
+{
+    nas_sync *s = e->sync;
+    char list[2048];
+    if (s->ready || s->failed)
+        return;
+    artcc_list(s, list, sizeof list);
     if (nas_load_data(e, e->cfg.artccs ? e->cfg.artccs : list, s->err, sizeof s->err) != 0) {
         log_error("nas: the server's facility data: %s", s->err);
         s->failed = 1;
@@ -430,6 +453,34 @@ static void load(nas *e)
         log_info("nas: facility data from the server (%lu files in %s)", (unsigned long)s->nhave, e->cfg.cache_dir);
     }
     release(e);
+}
+
+/* Files the engine reads changed on the server: read them again, so the
+ * client is served the new documents (with their new dates and serials)
+ * and the engine works on them, as when the network's data changes. */
+static void reload(nas *e)
+{
+    nas_sync *s = e->sync;
+    char list[2048], err[200];
+    int later = 0;
+    artcc_list(s, list, sizeof list);
+    s->changed = 0;
+    s->later = 0;
+    if (nas_reload_data(e, e->cfg.artccs ? e->cfg.artccs : list, &later, err, sizeof err) != 0) {
+        log_warn("nas: the server's new facility data: %s (the engine keeps the data it has)", err);
+    } else if (later) {
+        log_info("nas: the server's facility data changed; the session's position is not in it, so it applies "
+                 "when the session ends");
+        s->later = 1;
+    } else {
+        log_info("nas: the server's facility data changed: read again");
+    }
+}
+
+void nas_sync_session_ended(nas *e)
+{
+    if (e->sync != NULL && e->sync->ready && e->sync->later)
+        reload(e);
 }
 
 /* The next file to fetch (-1: none): what a request waits for, then the
@@ -464,7 +515,9 @@ static void next_step(nas *e)
         load(e);
     if ((k = next_file(s)) < 0) {
         log_info("nas: facility data up to date (%lu files)", (unsigned long)s->nf);
-        close_conn(e, e->now + RESYNC_US);
+        if (s->ready && s->changed)
+            reload(e);
+        close_conn(e, e->now + (e->cfg.sync_ms ? (uint64_t)e->cfg.sync_ms * 1000u : RESYNC_US));
         release(e);
         return;
     }
@@ -492,6 +545,7 @@ static void next_step(nas *e)
         s->part = NULL;
         if (memcmp(h, s->f[k].hash, 32) == 0 && file_replace(tmp, path) == 0) {
             s->f[k].state = F_LOCAL;
+            s->changed |= s->ready && core_file(s->f[k].path);
             have_put(s, &s->f[k]);
             (void)index_save(e);
         } else {
@@ -509,15 +563,36 @@ static void manifest_done(nas *e)
 {
     nas_sync *s = e->sync;
     sy_file *v;
-    size_t n, i;
+    size_t n, i, kept = 0;
+    uint8_t hash[32];
     long long now_s = nas_unix_s(e);
     static const char head[] = "openfsd-facility-files 1\n";
-    if (s->m.err || s->m.len < sizeof head - 1u || memcmp(s->m.p, head, sizeof head - 1u) != 0) {
+    sha256(s->m.p, s->m.len, hash);
+    if (s->m.err || s->m.len != s->msize || memcmp(hash, s->root, 32) != 0 ||
+        s->m.len < sizeof head - 1u || memcmp(s->m.p, head, sizeof head - 1u) != 0) {
         log_warn("nas: the server's file list is not one this engine reads");
         close_conn(e, e->now + RETRY_US);
         return;
     }
     n = parse_lines(s->m.p + (sizeof head - 1u), s->m.len - (sizeof head - 1u), 0, &v);
+    if (n == 0) {
+        log_warn("nas: empty or invalid facility file list");
+        close_conn(e, e->now + RETRY_US);
+        return;
+    }
+    /* Withdrawals count as changes, even when no file needs downloading.
+     * The cache may share a directory with unrelated files. Leave the bytes
+     * alone and stop serving or loading any unlisted path. */
+    for (i = 0; i < s->nhave; i++) {
+        if (find(v, n, s->have[i].path) != NULL)
+            s->have[kept++] = s->have[i];
+        else
+            s->changed |= s->ready && core_file(s->have[i].path);
+    }
+    if (kept != s->nhave) {
+        s->nhave = kept;
+        (void)index_save(e);
+    }
     for (i = 0; i < n; i++) {
         const sy_file *h = find(s->have, s->nhave, v[i].path);
         const sy_file *old = find(s->f, s->nf, v[i].path);
@@ -609,6 +684,7 @@ static void on_file_data(nas *e, const v2_file_data *d)
                 f->state = F_FAILED;
             } else {
                 f->state = F_LOCAL;
+                s->changed |= s->ready && core_file(f->path);
                 have_put(s, f);
                 (void)index_save(e);
             }

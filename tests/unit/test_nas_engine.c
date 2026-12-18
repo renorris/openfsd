@@ -4966,6 +4966,7 @@ static int nx_engine(nx *x, int cid)
     cfg.ud = x;
     if (nx_cache != NULL) {
         cfg.cache_dir = nx_cache; /* the server's facility data */
+        cfg.sync_ms = 1000;       /* and its changes, soon */
     } else {
         cfg.data_dir = x->dir;
         cfg.artccs = "EISN,EGGX";
@@ -7552,6 +7553,8 @@ static int nx_get(nx *x, int i, const char *path, buf *out)
 
 /* The facility files: the server serves them before a login; an engine
  * with no data directory copies them and serves them to its client. */
+static int real_read(const char *path, buf *out);
+
 static void test_nas_sync(void)
 {
     nx x;
@@ -7720,6 +7723,74 @@ static void test_nas_sync(void)
                 nx_spin(&x, 200);
         }
         T_ASSERT(ok);
+    }
+
+    T_CASE("nas 6h-b: facility files: a changed ARTCC document is read again by a running engine");
+    {
+        char before[64] = "", after[64] = "";
+        const char *at;
+        buf d;
+        int ok = 0;
+        long long end;
+        x.frozen[B] = 1; /* one engine per cache directory, as deployed */
+        T_EQ_INT(nx_get(&x, A, "/api/artccs/EISN", &b), 0);
+        if ((at = strstr(body_of(&b), "\"lastUpdatedAt\":\"")) != NULL)
+            snprintf(before, sizeof before, "%.20s", at + 17);
+        T_ASSERT(before[0] != '\0');
+        T_ASSERT(strstr(body_of(&b), "Dublin Radar") == NULL);
+        nx_spin(&x, 1100); /* a later second */
+        snprintf(path, sizeof path, "%s/ARTCCs/EISN.json", x.dir);
+        buf_init(&d, 1u << 20);
+        T_EQ_INT(real_read(path, &d), 0);
+        buf_putc(&d, '\0');
+        {
+            const char *w = strstr(d.p, "\"Dublin Approach\"");
+            buf o;
+            T_ASSERT(w != NULL);
+            buf_init(&o, 1u << 20);
+            if (w != NULL) {
+                buf_put(&o, d.p, (size_t)(w - d.p));
+                buf_puts(&o, "\"Dublin Radar\"");
+                buf_puts(&o, w + strlen("\"Dublin Approach\""));
+                {
+                    char tmp[640]; /* in place at once, as an operator's copy would be */
+                    snprintf(tmp, sizeof tmp, "%s.new", path);
+                    T_EQ_INT(write_file(tmp, o.p, o.len), 0);
+                    T_EQ_INT(rename(tmp, path), 0);
+                }
+            }
+            buf_free(&o);
+        }
+        buf_free(&d);
+        end = loop_now_ms() + NX_WAIT_MS;
+        while (!ok && loop_now_ms() < end) {
+            if (nx_get(&x, A, "/api/artccs/EISN", &b) == 0 && strstr(body_of(&b), "Dublin Radar") != NULL)
+                ok = 1;
+            else
+                nx_spin(&x, 200);
+        }
+        T_ASSERT(ok); /* served without a restart */
+        if ((at = strstr(body_of(&b), "\"lastUpdatedAt\":\"")) != NULL)
+            snprintf(after, sizeof after, "%.20s", at + 17);
+        T_ASSERT(after[0] != '\0' && strcmp(after, before) > 0); /* a newer date: clients fetch it again */
+        T_EQ_STR(nas_callsign(x.eng[A]), "EIDW_APP"); /* the session goes on, on its position */
+    }
+
+    T_CASE("nas 6h-b: a withdrawn ARTCC and aliases disappear without a replacement download");
+    {
+        int gone = 0;
+        long long end = loop_now_ms() + NX_WAIT_MS;
+        snprintf(path, sizeof path, "%s/ARTCCs/EGGX.json", x.dir);
+        T_EQ_INT(remove(path), 0);
+        snprintf(path, sizeof path, "%s/Aliases/EISN.txt", x.dir);
+        T_EQ_INT(remove(path), 0);
+        while (!gone && loop_now_ms() < end) {
+            nx_spin(&x, 200);
+            gone = nx_get(&x, A, "/api/artccs/EGGX", &b) == 0 && bhas(&b, "404") &&
+                   nx_get(&x, A, "/aliases/EISN.txt", &b) == 0 && bhas(&b, "404");
+        }
+        T_ASSERT(gone);
+        T_EQ_STR(nas_callsign(x.eng[A]), "EIDW_APP");
     }
 
     for (i = 0; i < x.neng; i++) {

@@ -351,7 +351,10 @@ and a client asks for the ones it does not have, by hash, in pieces. They may do
 in (a NAS-family client loads its data before its user signs in): such a connection stays open while
 it keeps fetching, up to 30 minutes. A session gets about 2 MiB/s and asks for four pieces at a time.
 With the data on the server, the nas engine needs no data directory of its own: it keeps a copy in a
-cache directory, fetches only what changed, and serves its client from it.
+cache directory, fetches only what changed, and serves its client from it. When its own files change
+(the facility documents, NavData.dat, aircraft data, safety logic geometry) it reads them again while
+running: clients are served the new documents with their new dates, and a session carries on with its
+position in the new data (if the position is gone, on the old data until the session ends).
 
 On a network of edges, give every edge the same directory (or none: an edge without the data serves
 no files and runs no automation).

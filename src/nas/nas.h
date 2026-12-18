@@ -68,6 +68,9 @@ typedef struct {
      * engine answers HTTP once the files it starts with are here. Both
      * NULL: the built-in demo set. */
     const char *cache_dir;
+    /* With cache_dir: ask the server for its file list again this often
+     * (0: every 5 minutes); changed files are copied and read again. */
+    uint32_t sync_ms;
     /* The account to log in with, whatever the client signs in with (a
      * launcher that keeps it): 0, the client's. The strings stay the
      * caller's. */
