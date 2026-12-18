@@ -463,10 +463,26 @@ controller sees changes.
 
 ### Weather radar
 
-Radar displays draw precipitation from a picture the server publishes. openfsd has no radar data of
-its own: an operator who wants weather on the scopes points `--v2-weather-dir` at a directory that
-something else keeps current (a job that renders a public radar mosaic every few minutes, for
-example), with a manifest, `weather.json`:
+Set `OPENFSD_V2_WEATHER_DIR` to a directory of current radar images. To fill it with
+`tools/radar.py`, install Python 3, NumPy and Pillow plus `eccodes` for the US or `h5py` for
+Ireland. Run one writer at a time, as the user running openfsd. Each invocation refreshes
+one facility and keeps any others. Schedule it every five minutes for live weather.
+
+```sh
+# San Diego (KSAN), 150 nautical miles each side of centre
+python3 tools/radar.py /srv/openfsd/weather
+
+# Dublin
+python3 tools/radar.py /srv/openfsd/weather --source ie --facility EISN --center 53.4213 -6.2701
+```
+
+The default is ZLA using [NOAA MRMS](https://mrms.ncep.noaa.gov/2D/MergedReflectivityQCComposite/).
+The Irish option combines overlapping Dublin and Shannon reflectivity scans from
+[Met Éireann](https://data.gov.ie/dataset/radar). The PNG includes source attribution.
+Use `--radius` to set the half-width in nautical miles (1–300). A failed update leaves the
+last manifest in place. The server ages out stale observations.
+
+Other producers can provide PNGs with a `weather.json` manifest of this form.
 
 ```json
 {"facilities": [{"id": "EISN", "image": "EISN.png", "top": 56.5, "left": -12.0, "time": 1797500000}]}
