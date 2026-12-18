@@ -24,6 +24,7 @@
 #include "atc/demo.h"
 #include "atc/kinds.h"
 #include "atc/nasrec.h"
+#include "atc/surface.h"
 #include "client/client.h"
 #include "core/log.h"
 #include "crypto/aead.h"
@@ -173,6 +174,7 @@ static node *core_node(rn *r)
 
 static uint32_t g_resume_s; /* the next nodes' resume lifetime (0: the default) */
 static const char *g_facdir; /* the next edges' facility data (NULL: none) */
+static uint32_t g_asdex_coast_ms; /* the next edges' surface coast time (0: the default) */
 
 static void node_start(node *x)
 {
@@ -245,6 +247,8 @@ static void node_start(node *x)
             vc->resume_lifetime_s = g_resume_s;
         if (x->kind == NK_EDGE && g_facdir != NULL)
             vc->facility_dir = g_facdir;
+        if (x->kind == NK_EDGE && g_asdex_coast_ms)
+            vc->asdex_coast_ms = g_asdex_coast_ms;
         if (x->kind == NK_AIO) {
             vc->db = r->db;
             vc->auth = test_auth;
@@ -1661,6 +1665,48 @@ static int line_at(node *x, const char *aid)
     return l.number;
 }
 
+/* The computer id the server at x has for aid ("" none). */
+static void cid_at(node *x, const char *aid, char out[4])
+{
+    static nas_cid_table t;
+    static uint8_t v[NAS_REC_VALUE_MAX];
+    int d;
+    memset(&t, 0, sizeof t);
+    out[0] = '\0';
+    if (x->v == NULL)
+        return;
+    for (d = 0; d < 10; d++) {
+        char k[5];
+        size_t n = 0;
+        slice sv = slice_make(NULL, 0);
+        nas_cid_key(d, k);
+        if (v2srv_facility_record(x->v, "EISN", NAS_FK_CID, k, NULL, v, sizeof v, &n) == 0 && n <= sizeof v)
+            sv = slice_make((const char *)v, n);
+        nas_cid_table_load(&t, d, &sv);
+    }
+    snprintf(out, 4, "%s", nas_cid_table_find(&t, aid));
+}
+
+/* Is there a strip record key at EIDW on the server at x? */
+static int strip_at(node *x, const char *key)
+{
+    return x->v != NULL && v2srv_facility_record(x->v, "EIDW", NAS_FK_STRIP, key, NULL, NULL, 0, NULL) == 0;
+}
+
+/* The surface coast id of target session s at EIDW on the server at x ("" none). */
+static void coast_at(node *x, uint64_t s, char out[4])
+{
+    uint8_t v[1024];
+    size_t n = 0;
+    char k[17];
+    nas_sl_coast c;
+    out[0] = '\0';
+    nas_hex64(k, s);
+    if (x->v != NULL && v2srv_facility_record(x->v, "EIDW", NAS_FK_ASDEX_COAST, k, NULL, v, sizeof v, &n) == 0 &&
+        n <= sizeof v && nas_read_sl_coast(slice_make((const char *)v, n), &c) == 0)
+        snprintf(out, 4, "%s", c.coast_id);
+}
+
 static size_t running_at(node *x)
 {
     v2srv_stats st;
@@ -1681,7 +1727,8 @@ static int write_all(const char *path, const char *p, size_t n)
 }
 
 /* Two edges with the facility data: exactly one runs EISN's automation; it
- * dies, the other takes over from what it wrote, numbers unchanged. */
+ * dies, the other takes over from what it wrote: line numbers, computer
+ * ids, printed strips and surface coast ids unchanged. */
 static void test_auto_lease(void)
 {
     static const char *const vars[] = {"TMPDIR", "TEMP", "TMP"};
@@ -1692,6 +1739,8 @@ static void test_auto_lease(void)
     const char *base = "/tmp";
     buf b;
     int num[4], i, k;
+    char cid[4][4], coast[4], now[4];
+    uint64_t gone_s;
     T_CASE("roles: facility automation runs on one edge under a lease; another takes over, numbers unchanged");
     for (i = 0; i < 3; i++)
         if (getenv(vars[i]) != NULL && getenv(vars[i])[0]) {
@@ -1714,10 +1763,12 @@ static void test_auto_lease(void)
 
     rn_init(&r, 11);
     g_facdir = dir;
+    g_asdex_coast_ms = 120000; /* a surface coast outlives the takeover */
     n1 = add_node(&r, NK_AIO, 1, NULL);
     n2 = add_node(&r, NK_EDGE, 2, NULL);
     n3 = add_node(&r, NK_EDGE, 3, NULL);
     g_facdir = NULL;
+    g_asdex_coast_ms = 0;
     run_for(&r, 10 * SEC);
     T_EQ_INT((long long)(running_at(n2) + running_at(n3)), 1); /* one edge, not both */
     holder = running_at(n2) ? n2 : n3;
@@ -1755,6 +1806,26 @@ static void test_auto_lease(void)
         T_EQ_INT(line_at(holder, aid), num[i]); /* the same on every edge */
     }
     T_ASSERT(num[0] != num[1] && num[0] != num[2] && num[1] != num[2]);
+    for (i = 0; i < 3; i++) {
+        char aid[8], other_cid[4], strip[16];
+        snprintf(aid, sizeof aid, "EIN%d", i + 1);
+        cid_at(holder, aid, cid[i]);
+        cid_at(other, aid, other_cid);
+        T_ASSERT(cid[i][0] != '\0');
+        T_EQ_STR(other_cid, cid[i]); /* every edge has the same ids */
+        snprintf(strip, sizeof strip, "EIN%d-D0", i + 1);
+        T_ASSERT(strip_at(holder, strip) && strip_at(other, strip)); /* printed at Dublin */
+    }
+    /* EIN2, on the ground at Dublin, leaves: its surface track coasts */
+    gone_s = p[1]->session;
+    v2c_stop(p[1]->c, sim_node_now(p[1]->n));
+    for (k = 0; k < 10; k++) {
+        run_for(&r, 1 * SEC);
+        coast_at(other, gone_s, coast);
+        if (coast[0])
+            break;
+    }
+    T_ASSERT(coast[0] != '\0');
 
     /* the holder dies: its clients resume on the other edge, which takes
      * the lease when it lapses and carries on from the records */
@@ -1767,10 +1838,18 @@ static void test_auto_lease(void)
     T_ASSERT(k <= 30);
     run_for(&r, 5 * SEC);
     for (i = 0; i < 3; i++) {
-        char aid[8];
+        char aid[8], strip[16], c2[4];
         snprintf(aid, sizeof aid, "EIN%d", i + 1);
         T_EQ_INT(line_at(other, aid), num[i]); /* unchanged */
+        cid_at(other, aid, c2);
+        T_EQ_STR(c2, cid[i]);
+        snprintf(strip, sizeof strip, "EIN%d-D0", i + 1);
+        T_ASSERT(i == 1 || strip_at(other, strip)); /* still there, not printed again */
+        snprintf(strip, sizeof strip, "EIN%d-D1", i + 1);
+        T_ASSERT(!strip_at(other, strip));
     }
+    coast_at(other, gone_s, now);
+    T_EQ_STR(now, coast);
     /* a new departure: a new number, none given twice */
     p[3] = add_client(&r, other, 1014, "EIN4", V2_ROLE_PILOT);
     run_for(&r, 3 * SEC);

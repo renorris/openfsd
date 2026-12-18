@@ -19,7 +19,7 @@
 #include "core/slice.h"
 #include "atc/demo.h"
 #include "nas/eram.h"
-#include "nas/eramgeo.h"
+#include "atc/eramgeo.h"
 #include "nas/eramroute.h"
 #include "nas/internal.h"
 #include "atc/magvar.h"

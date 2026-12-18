@@ -336,6 +336,9 @@ size_t v2s_token_keys(v2srv *v, uint8_t (*out)[32]);
 void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n);
 /* m to every other edge's sessions of a kind (V2SRV_TO_*), if there are edges. */
 void v2s_remote_all(v2srv *v, int who, const v2_msg *m);
+/* A TEXT from the server (from 0; plaintext: from "server") to one session,
+ * here or elsewhere. 0, or -1. */
+int v2s_server_text(v2srv *v, uint64_t to, const char *text);
 /* An ATC_DATA from s (from set), routed by its dest as if s sent it. */
 void v2s_route_atc_data(v2s_sess *s, const v2_msg *m);
 
@@ -345,6 +348,12 @@ void v2s_track_msg(v2srv *v, uint64_t from, const v2_msg *m);
 /* A plaintext controller's ATC line (the FSD server's atc hook). */
 void v2s_track_fsd_line(v2srv *v, uint64_t from, slice line);
 void v2s_track_code_request(v2s_sess *s, const v2_code_request *q);
+/* Keep current if free in these ranges, else the first free code. Other
+ * tracks, squawks and plans reserve codes. V2_CODE_NONE if none. */
+uint16_t v2s_code_pick(v2srv *v, const v2_code_range *r, size_t n, uint64_t target, uint16_t current);
+/* Give target's track the code by assigned (by: as them when online, else
+ * as the server). 0, or -1. */
+int v2s_track_set_beacon(v2srv *v, uint64_t target, uint16_t code, uint64_t by);
 /* obs was just told of target (HANDLE_BIND). */
 void v2s_track_bound(v2s_sess *obs, uint64_t target);
 /* A session of this server came online (or resumed) / left; may_resume:

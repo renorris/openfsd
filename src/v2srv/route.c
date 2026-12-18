@@ -134,6 +134,23 @@ static void to_remote_all(v2srv *v, int who, const v2_msg *m)
 
 void v2s_remote_all(v2srv *v, int who, const v2_msg *m) { to_remote_all(v, who, m); }
 
+int v2s_server_text(v2srv *v, uint64_t to, const char *text)
+{
+    v2_msg m;
+    if (to == 0 || !v2_text_valid(slice_cstr(text)))
+        return -1;
+    if (v->fsd != NULL && v2s_is_fsd(v, to))
+        return fsd_message_id(v->fsd, to, text) == 0 ? 0 : -1;
+    v2_msg_init(&m, V2_MSG_TEXT);
+    m.u.text.from = 0;
+    m.u.text.to.kind = V2_DEST_SESSION;
+    m.u.text.to.session = to;
+    m.u.text.text = slice_cstr(text);
+    if (v2s_find(v, to) != NULL)
+        return v2s_deliver(v, to, &m);
+    return to_remote(v, to, &m);
+}
+
 int v2s_deliver(v2srv *v, uint64_t to, const v2_msg *m)
 {
     v2s_sess *t = v2s_find(v, to);

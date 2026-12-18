@@ -5,17 +5,19 @@
  * items as the client sees them and as the engine keeps them in facility
  * records, the commands that move them, the boxes of a printed flight
  * strip, clearances and the text a pilot gets for one, hold annotations,
- * and fix-radial-distance text, for strips.c and tdls.c.
+ * and the rules of what prints and when, for the nas engine (strips.c,
+ * tdls.c) and the server's strip and TDLS service (src/v2srv/stripsvc.c).
  *
  * Pure: no I/O, no globals. Enumerations travel by member name on the hub
  * (the client may send either form).
  */
-#ifndef OPENFSD_NAS_STRIPS_H
-#define OPENFSD_NAS_STRIPS_H
+#ifndef OPENFSD_ATC_STRIPS_H
+#define OPENFSD_ATC_STRIPS_H
 
 #include <stddef.h>
 #include <stdint.h>
 
+#include "atc/facility.h"
 #include "atc/navdata.h"
 #include "core/buf.h"
 #include "core/msgpack.h"
@@ -177,5 +179,10 @@ typedef struct {
  * skipped), else the one with def_id (the facility's default transition),
  * else -1. */
 int nas_tdls_pick(const nas_tdls_trans *t, size_t n, const char *route, const char *def_id);
+
+/* The transition a filed route selects in facility fac's TDLS list opc
+ * (-1: the base list; else an operational configuration), with the
+ * facility's default: an entry of a->tdls, or NULL. */
+const nas_tdls_tr *nas_tdls_select(const nas_artcc *a, int fac, int opc, const char *route);
 
 #endif

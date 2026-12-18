@@ -157,6 +157,7 @@ static void to_edges(v2srv *v, v2s_aplan *a)
 static void end(v2srv *v, v2s_aplan *a, int local)
 {
     v2s_fp_withdrawn(v, a->id, a->label, local);
+    v2s_facdata_departed(v, a->id); /* records about the plan (its clearance, hold annotations) */
     destroy(v, a);
 }
 
@@ -240,6 +241,7 @@ int v2s_aplan_attach(v2s_sess *s)
     if (s->cid > 0)
         v2s_fp_store(s);
     v2s_fp_announce(s);
+    v2s_auto_plan_attached(v, a->id, s->id);
     end(v, a, 1);
     return 1;
 }
@@ -305,6 +307,7 @@ static void attach_fsd(v2srv *v)
         buf_init(&b, FSD_MAX_LINE);
         if (fields_of(&m.u.fp.plan, &b) == 0 && fsd_plan_attach(v->fsd, v->aplan_fsd[i], b.p) == 0) {
             log_info("v2: %s (plaintext): the flight plan kept for its callsign is attached", a->label);
+            v2s_auto_plan_attached(v, a->id, v->aplan_fsd[i]);
             end(v, a, 1);
         }
         buf_free(&b);

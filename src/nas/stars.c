@@ -352,7 +352,7 @@ int ns_consol_build(nas *e, int sf, ns_consol *k)
         uint8_t j;
         for (i = 0; i < e->ps.n; i++) {
             const nas_pr_ent *x = &e->ps.e[i];
-            if (x->session == me(e) || !x->r.active || nas_posrec_stale(&x->r, nas_net_ms(e)))
+            if (x->session == me(e) || !x->r.active)
                 continue;
             for (j = 0; j < x->r.npos; j++) {
                 const nas_pr_pos *pp = &x->r.pos[j];

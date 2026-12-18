@@ -40,14 +40,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "atc/fields.h"
 #include "atc/kinds.h"
-#include "atc/nasrec.h"
-#include "atc/posrec.h"
-#include "atc/starsgeo.h"
 #include "core/log.h"
+#include "crypto/crypto.h"
 #include "v2/fsdmap.h"
-#include "v2srv/fac.h"
-#include "v2srv/internal.h"
+#include "v2srv/auto.h"
 
 #define PASS_MS 1000
 #define PASS_WRITES 64               /* records a facility's pass writes at most (the rest wait) */
@@ -59,114 +57,12 @@
 #define MARGIN_MS 6000               /* it stops this long before the lease would lapse */
 #define SETTLE_MS 3000               /* a new holder waits this long for the records */
 #define LEASE_CID 2147483647         /* the owner of an automation lease (no account has it) */
-#define FT_PER_NM 6076.12
-#define CMS_PER_KT 51.4444
-#define PI 3.14159265358979323846
 #define PLAN_KEEP_MS 600000          /* a remote plan whose aircraft is gone is forgotten after */
 
-/* ---- state ---------------------------------------------------------------------------------- */
+v2s_auto *au_of(v2srv *v) { return v->fac != NULL ? v->fac->au : NULL; }
+const v2s_fmodel *au_model(v2srv *v) { return v->fac != NULL ? v->fac->m : NULL; }
 
-typedef struct {
-    char label[V2_LABEL_MAX + 1];
-    uint64_t subject;
-    char rules[5], aircraft[65], dep[9], dest[9], alt[17];
-    char *route;
-} au_plan;
-
-typedef struct {
-    uint64_t id;
-    char label[V2_LABEL_MAX + 1];
-    char tid[17];               /* the track id clients show: the session in hex */
-    uint32_t slot;
-    nas_auto_trk t;
-    int ground, modec;
-    uint16_t squawk;
-    int tracked;                /* k holds a track */
-    v2s_track_info k;
-    int owner_ti;               /* the owner's TCP in the ARTCC at hand (-1 none) */
-    double dist;                /* ATPA: distance from the threshold */
-    const au_plan *plan;
-} au_tgt;
-
-typedef struct {
-    uint64_t id;
-    char callsign[V2_LABEL_MAX + 1];
-    uint32_t freq_hz;
-    int controls;               /* a controller (not an observer) */
-} au_ctl;
-
-typedef struct {
-    uint64_t session;
-    char artcc[NAS_ID_MAX + 1];
-    nas_posrec r;
-} au_pos;
-
-typedef struct {
-    char fac[NAS_ID_MAX + 1];
-    char key[40];
-    int clear;
-} au_ca;
-
-typedef struct {
-    uint64_t id;
-    uint8_t airborne;
-} au_seen;
-
-typedef struct {               /* a plan elsewhere (an edge's), from its broadcasts */
-    uint64_t subject;
-    long long seen_ms;
-    uint8_t *msg;
-    size_t len;
-} au_rplan;
-
-struct v2s_auto;
-
-typedef struct {
-    struct v2s_auto *au;        /* NULL: the server stopped */
-    char artcc[NAS_ID_MAX + 1];
-    long long sent_ms;
-} au_claim;
-
-typedef struct {
-    char id[NAS_ID_MAX + 1];
-    int held;                   /* all-in-one: always */
-    long long term;
-    long long until_ms;         /* wall: stop writing then */
-    long long next_try_ms;
-    long long settle_ms;        /* wall: write from then */
-    au_claim *pending;
-} au_lease;
-
-typedef struct v2s_auto {
-    v2srv *v;
-    long long next_ms;
-    int lease_mode;
-    uint64_t lease_session;
-    au_lease *ls;
-    size_t nls, capls;
-    au_ca *ca;
-    size_t nca, capca;
-    au_seen *seen;
-    size_t nseen, capseen;
-    au_rplan *rp;
-    size_t nrp, caprp;
-    /* the pass */
-    au_tgt *tg;
-    size_t ntg, captg;
-    au_plan *pl;
-    size_t npl, cappl;
-    au_ctl *ctl;
-    size_t nctl, capctl;
-    au_pos *pos;
-    size_t npos, cappos;
-    uint32_t now;               /* network ms */
-    int budget;
-} v2s_auto;
-
-static v2s_auto *au_of(v2srv *v) { return v->fac != NULL ? v->fac->au : NULL; }
-static const v2s_fmodel *model(v2srv *v) { return v->fac != NULL ? v->fac->m : NULL; }
-
-static void cpy(char *dst, size_t cap, const char *src)
+void au_cpy(char *dst, size_t cap, const char *src)
 {
     size_t n = src ? strlen(src) : 0;
     if (n >= cap)
@@ -176,7 +72,7 @@ static void cpy(char *dst, size_t cap, const char *src)
     dst[n] = '\0';
 }
 
-static void cpy_slice(char *dst, size_t cap, slice s)
+void au_cpy_slice(char *dst, size_t cap, slice s)
 {
     size_t n = s.n < cap - 1u ? s.n : cap - 1u;
     if (n)
@@ -184,7 +80,7 @@ static void cpy_slice(char *dst, size_t cap, slice s)
     dst[n] = '\0';
 }
 
-static int grow(void **p, size_t *cap, size_t n, size_t size)
+int au_grow(void **p, size_t *cap, size_t n, size_t size)
 {
     void *q;
     size_t nc;
@@ -203,18 +99,17 @@ static uint32_t list_ms(const v2srv *v) { return v->cfg.stars_coast_list_ms ? v-
 static uint32_t keep_ms(const v2srv *v) { return v->cfg.stars_coast_keep_ms ? v->cfg.stars_coast_keep_ms : NAS_COAST_KEEP_MS; }
 static uint32_t hold_ms(const v2srv *v) { return v->cfg.stars_line_hold_ms ? v->cfg.stars_line_hold_ms : NAS_LINE_HOLD_MS; }
 
-static double lat_deg(uint32_t v) { return (double)v * (360.0 / 4294967296.0) - 90.0; }
-static double lon_deg(uint32_t v) { return (double)(int32_t)v * (360.0 / 4294967296.0); }
 
 /* ---- records ---------------------------------------------------------------------------------- */
 
-static int rec_get(v2srv *v, const char *fac, uint8_t kind, const char *key, slice *val)
+int au_rec_get(v2srv *v, const char *fac, uint8_t kind, const char *key, slice *val)
 {
     uint64_t w;
-    return v2s_facdata_peek(v, fac, kind, key, &w, val) == 0;
+    slice s;
+    return v2s_facdata_peek(v, fac, kind, key, &w, val ? val : &s) == 0;
 }
 
-static int put_rec(v2s_auto *u, const char *fac, uint8_t kind, const char *key, uint64_t subject, const buf *b)
+int au_put_rec(v2s_auto *u, const char *fac, uint8_t kind, const char *key, uint64_t subject, const buf *b)
 {
     uint64_t w;
     slice old;
@@ -229,41 +124,46 @@ static int put_rec(v2s_auto *u, const char *fac, uint8_t kind, const char *key, 
     return v2s_facdata_server_put_s(u->v, fac, kind, key, subject, slice_make(b->p, b->len));
 }
 
-static void del_rec(v2s_auto *u, const char *fac, uint8_t kind, const char *key)
+void au_del_rec(v2s_auto *u, const char *fac, uint8_t kind, const char *key)
 {
     char f[V2S_FACID_MAX + 1], k[65];
     if (u->budget <= 0)
         return;
     u->budget--;
-    cpy(f, sizeof f, fac);
-    cpy(k, sizeof k, key);
+    au_cpy(f, sizeof f, fac);
+    au_cpy(k, sizeof k, key);
     v2s_facdata_server_del(u->v, f, kind, k);
 }
 
-/* Keys of records, copied (the store changes as records go). */
-typedef struct {
-    char (*k)[65];
-    size_t n, cap;
-} keys;
 
-static void keys_add(keys *s, const char *key)
+void au_keys_add(keys *s, const char *key)
 {
-    if (grow((void **)&s->k, &s->cap, s->n, sizeof *s->k) != 0)
+    if (au_grow((void **)&s->k, &s->cap, s->n, sizeof *s->k) != 0)
         return;
-    cpy(s->k[s->n++], 65, key);
+    au_cpy(s->k[s->n++], 65, key);
 }
 
-static void keys_del(v2s_auto *u, const char *fac, uint8_t kind, keys *s)
+void au_keys_of(v2s_auto *u, const char *fac, uint8_t kind, keys *s)
+{
+    v2s_frec_view r;
+    size_t i;
+    memset(s, 0, sizeof *s);
+    for (i = 0; v2s_facdata_at(u->v, i, &r) == 0; i++)
+        if (r.kind == kind && strcmp(r.facility, fac) == 0)
+            au_keys_add(s, r.key);
+}
+
+void au_keys_del(v2s_auto *u, const char *fac, uint8_t kind, keys *s)
 {
     size_t i;
     for (i = 0; i < s->n; i++)
-        del_rec(u, fac, kind, s->k[i]);
+        au_del_rec(u, fac, kind, s->k[i]);
     free(s->k);
     memset(s, 0, sizeof *s);
 }
 
 /* A callsign's NAS_TRACK as NAS-family clients read it (every ARTCC's copy). */
-static int trk_get(v2srv *v, const char *artcc, const char *label, nas_trackrec *out)
+int au_trk_get(v2srv *v, const char *artcc, const char *label, nas_trackrec *out)
 {
     nas_trk_fold f;
     size_t i;
@@ -278,24 +178,24 @@ static int trk_get(v2srv *v, const char *artcc, const char *label, nas_trackrec 
     return nas_trk_fold_end(&f, out);
 }
 
-static int trk_put(v2s_auto *u, const char *artcc, const char *label, uint64_t subject, nas_trackrec *r)
+int au_trk_put(v2s_auto *u, const char *artcc, const char *label, uint64_t subject, nas_trackrec *r)
 {
     nas_trackrec cur;
-    int have = trk_get(u->v, artcc, label, &cur);
+    int have = au_trk_get(u->v, artcc, label, &cur);
     buf b;
     int rc;
     nas_trk_stamp_hsf(have ? &cur : NULL, r, u->now);
     r->at_ms = u->now ? u->now : 1u;
     buf_init(&b, 1024);
     nas_put_trackrec(&b, r);
-    rc = put_rec(u, artcc, NAS_FK_NAS_TRACK, label, subject, &b);
+    rc = au_put_rec(u, artcc, NAS_FK_NAS_TRACK, label, subject, &b);
     buf_free(&b);
     return rc;
 }
 
 /* ---- who works what --------------------------------------------------------------------------- */
 
-static const au_pos *posrec_of(const v2s_auto *u, uint64_t s)
+const au_pos *au_posrec_of(const v2s_auto *u, uint64_t s)
 {
     size_t i;
     for (i = 0; i < u->npos; i++)
@@ -304,7 +204,7 @@ static const au_pos *posrec_of(const v2s_auto *u, uint64_t s)
     return NULL;
 }
 
-static const au_ctl *ctl_of(const v2s_auto *u, uint64_t s)
+const au_ctl *au_ctl_of(const v2s_auto *u, uint64_t s)
 {
     size_t i;
     for (i = 0; i < u->nctl; i++)
@@ -316,23 +216,23 @@ static const au_ctl *ctl_of(const v2s_auto *u, uint64_t s)
 /* The position session s works in ARTCC a (for target: the one target is
  * owned on); hint: its callsign when it is not online here (a track's
  * owner label). NULL: none of a's. */
-static const nas_pos *pos_of(const v2s_auto *u, const nas_artcc *a, uint64_t s, uint64_t target, const char *hint)
+const nas_pos *au_pos_of(const v2s_auto *u, const nas_artcc *a, uint64_t s, uint64_t target, const char *hint)
 {
     const au_pos *pr;
     const au_ctl *c;
     if (s == 0)
         return NULL;
-    if ((pr = posrec_of(u, s)) != NULL) {
+    if ((pr = au_posrec_of(u, s)) != NULL) {
         const nas_pr_pos *pp = nas_posrec_owner_pos(&pr->r, target);
         const nas_pos *p = pp ? nas_artcc_position(a, pp->position) : NULL;
         return p != NULL && strcmp(a->fac[p->fac].id, pp->facility) == 0 ? p : NULL;
     }
-    if ((c = ctl_of(u, s)) != NULL)
+    if ((c = au_ctl_of(u, s)) != NULL)
         return nas_artcc_by_callsign(a, c->callsign, c->freq_hz);
     return hint != NULL && hint[0] ? nas_artcc_by_callsign(a, hint, 0) : NULL;
 }
 
-static int tcp_of(const nas_artcc *a, const nas_pos *p)
+int au_tcp_of(const nas_artcc *a, const nas_pos *p)
 {
     return a != NULL && p != NULL && p->has_stars ? nas_artcc_tcp_index(a, p->tcp) : -1;
 }
@@ -342,11 +242,11 @@ static uint32_t freq_hz_of(uint32_t khz) { return khz != 0 && khz != 199998u ? k
 static void ctl_add(v2s_auto *u, uint64_t id, const char *cs, uint32_t freq_hz, int controls)
 {
     au_ctl *c;
-    if (grow((void **)&u->ctl, &u->capctl, u->nctl, sizeof *u->ctl) != 0)
+    if (au_grow((void **)&u->ctl, &u->capctl, u->nctl, sizeof *u->ctl) != 0)
         return;
     c = &u->ctl[u->nctl++];
     c->id = id;
-    cpy(c->callsign, sizeof c->callsign, cs);
+    au_cpy(c->callsign, sizeof c->callsign, cs);
     c->freq_hz = freq_hz;
     c->controls = controls;
 }
@@ -367,7 +267,7 @@ static void fsd_ctl(void *ctx, const fsd_online *o)
 }
 
 /* Every controller online anywhere (here, on another edge, plaintext). */
-static void gather_ctls(v2s_auto *u)
+void au_gather_ctls(v2s_auto *u)
 {
     v2srv *v = u->v;
     v2s_sess *s;
@@ -394,7 +294,7 @@ static void gather_ctls(v2s_auto *u)
 }
 
 /* POSITION records (NAS-family clients say which positions they work). */
-static void gather_pos(v2s_auto *u)
+void au_gather_pos(v2s_auto *u)
 {
     v2s_frec_view r;
     size_t i;
@@ -403,13 +303,13 @@ static void gather_pos(v2s_auto *u)
         au_pos *p;
         if (r.kind != NAS_FK_POSITION || r.subject == 0 || r.writer != r.subject)
             continue;
-        if (grow((void **)&u->pos, &u->cappos, u->npos, sizeof *u->pos) != 0)
+        if (au_grow((void **)&u->pos, &u->cappos, u->npos, sizeof *u->pos) != 0)
             return;
         p = &u->pos[u->npos];
         if (nas_read_posrec(r.value, &p->r) != 0)
             continue;
         p->session = r.subject;
-        cpy(p->artcc, sizeof p->artcc, r.facility);
+        au_cpy(p->artcc, sizeof p->artcc, r.facility);
         u->npos++;
     }
 }
@@ -419,8 +319,10 @@ static void gather_pos(v2s_auto *u)
 static void plan_free_all(v2s_auto *u)
 {
     size_t i;
-    for (i = 0; i < u->npl; i++)
+    for (i = 0; i < u->npl; i++) {
         free(u->pl[i].route);
+        free(u->pl[i].remarks);
+    }
     u->npl = 0;
 }
 
@@ -434,20 +336,44 @@ static void plan_add(v2s_auto *u, const v2_msg *m, const char *label, uint64_t s
     for (i = 0; i < u->npl; i++)
         if (strcmp(u->pl[i].label, label) == 0)
             return; /* the first source wins */
-    if (grow((void **)&u->pl, &u->cappl, u->npl, sizeof *u->pl) != 0)
+    if (au_grow((void **)&u->pl, &u->cappl, u->npl, sizeof *u->pl) != 0)
         return;
     x = &u->pl[u->npl];
     memset(x, 0, sizeof *x);
     if ((x->route = malloc(p->route.n + 1u)) == NULL)
         return;
-    cpy_slice(x->route, p->route.n + 1u, p->route);
-    cpy(x->label, sizeof x->label, label);
+    if ((x->remarks = malloc(p->remarks.n + 1u)) == NULL) {
+        free(x->route);
+        return;
+    }
+    au_cpy_slice(x->route, p->route.n + 1u, p->route);
+    au_cpy_slice(x->remarks, p->remarks.n + 1u, p->remarks);
+    au_cpy(x->label, sizeof x->label, label);
     x->subject = subject;
-    cpy_slice(x->rules, sizeof x->rules, p->rules);
-    cpy_slice(x->aircraft, sizeof x->aircraft, p->aircraft);
-    cpy_slice(x->dep, sizeof x->dep, p->dep);
-    cpy_slice(x->dest, sizeof x->dest, p->dest);
-    cpy_slice(x->alt, sizeof x->alt, p->alt);
+    x->from = m->u.fp.from;
+    au_cpy_slice(x->etd, sizeof x->etd, p->dep_time);
+    au_cpy_slice(x->tas, sizeof x->tas, p->tas);
+    {
+        /* what a printed strip shows of it: an amendment changes this */
+        const slice f[9] = {p->rules, p->aircraft, p->dep, p->dest, p->alt, p->route, p->remarks, p->dep_time, p->tas};
+        sha256_ctx h;
+        size_t k;
+        sha256_init(&h);
+        for (k = 0; k < 9; k++) {
+            uint8_t len[2];
+            len[0] = (uint8_t)(f[k].n >> 8);
+            len[1] = (uint8_t)f[k].n;
+            sha256_update(&h, len, 2);
+            if (f[k].n)
+                sha256_update(&h, f[k].p, f[k].n);
+        }
+        sha256_final(&h, x->digest);
+    }
+    au_cpy_slice(x->rules, sizeof x->rules, p->rules);
+    au_cpy_slice(x->aircraft, sizeof x->aircraft, p->aircraft);
+    au_cpy_slice(x->dep, sizeof x->dep, p->dep);
+    au_cpy_slice(x->dest, sizeof x->dest, p->dest);
+    au_cpy_slice(x->alt, sizeof x->alt, p->alt);
     u->npl++;
 }
 
@@ -493,7 +419,7 @@ static void gather_plans(v2s_auto *u)
         char label[V2_LABEL_MAX + 1];
         if (v2_msg_decode(slice_make((const char *)u->rp[i].msg, u->rp[i].len), &m) != V2_MSG_OK)
             continue;
-        cpy_slice(label, sizeof label, m.u.fp.label);
+        au_cpy_slice(label, sizeof label, m.u.fp.label);
         if (label[0] == '\0')
             v2s_label_of(v, m.u.fp.subject, label, sizeof label);
         plan_add(u, &m, label, m.u.fp.subject);
@@ -503,12 +429,12 @@ static void gather_plans(v2s_auto *u)
         char label[V2_LABEL_MAX + 1];
         if (v2s_aplan_msg_at(v, i, &m) != 0)
             continue;
-        cpy_slice(label, sizeof label, m.u.fp.label);
+        au_cpy_slice(label, sizeof label, m.u.fp.label);
         plan_add(u, &m, label, m.u.fp.subject);
     }
 }
 
-static const au_plan *plan_by_label(const v2s_auto *u, const char *label)
+const au_plan *au_plan_by_label(const v2s_auto *u, const char *label)
 {
     size_t i;
     for (i = 0; i < u->npl; i++)
@@ -536,7 +462,7 @@ void v2s_auto_plan_remote(v2srv *v, const v2_msg *m, const uint8_t *p, size_t n)
         return;
     }
     if (x == NULL) {
-        if (grow((void **)&u->rp, &u->caprp, u->nrp, sizeof *u->rp) != 0)
+        if (au_grow((void **)&u->rp, &u->caprp, u->nrp, sizeof *u->rp) != 0)
             return;
         x = &u->rp[u->nrp++];
         memset(x, 0, sizeof *x);
@@ -584,36 +510,39 @@ static void gather_targets(v2s_auto *u)
         if (x == NULL || (x->info.kind != V2_ROLE_PILOT && x->info.kind != 0) || x->info.label[0] == '\0' ||
             (m = world_latest(v->wd, i)) == NULL)
             continue;
-        if (grow((void **)&u->tg, &u->captg, u->ntg, sizeof *u->tg) != 0)
+        if (au_grow((void **)&u->tg, &u->captg, u->ntg, sizeof *u->tg) != 0)
             return;
         t = &u->tg[u->ntg++];
         memset(t, 0, sizeof *t);
         t->id = x->session;
         t->slot = i;
-        cpy(t->label, sizeof t->label, x->info.label);
+        au_cpy(t->label, sizeof t->label, x->info.label);
         nas_hex64(t->tid, x->session);
         v2_model(m, u->now, &p);
-        t->t.lat = lat_deg(p.lat);
-        t->t.lon = lon_deg(p.lon);
+        t->t.lat = au_lat_deg(p.lat);
+        t->t.lon = au_lon_deg(p.lon);
         t->modec = m->disc.xpdr_mode != V2_XPDR_STANDBY;
         t->squawk = m->disc.xpdr_code;
         t->t.has_alt = t->modec;
         t->t.alt_ft = (int)lround((double)p.alt / 30.48);
-        gs = sqrt((double)p.vn * (double)p.vn + (double)p.ve * (double)p.ve) / CMS_PER_KT;
+        gs = sqrt((double)p.vn * (double)p.vn + (double)p.ve * (double)p.ve) / AU_CMS_PER_KT;
         t->t.gs_kt = gs;
         /* a target barely moving has no ground track: its heading stands in */
-        t->t.trk_deg = gs >= 1.0 ? atan2((double)p.ve, (double)p.vn) * (180.0 / PI) : (double)p.hdg * (360.0 / 65536.0);
+        t->t.trk_deg = gs >= 1.0 ? atan2((double)p.ve, (double)p.vn) * (180.0 / AU_PI) : (double)p.hdg * (360.0 / 65536.0);
         if (t->t.trk_deg < 0.0)
             t->t.trk_deg += 360.0;
         t->t.vs_fpm = (int)lround((double)p.vu * 60.0 / 30.48);
+        t->alt_cm = p.alt;
+        t->hdg = (double)p.hdg * (360.0 / 65536.0);
+        au_cpy(t->aircraft, sizeof t->aircraft, x->info.aircraft);
         t->ground = (m->flags & V2_MF_ON_GROUND) != 0;
         t->tracked = v2s_track_view(v, t->id, &t->k);
         t->owner_ti = -1;
-        t->plan = plan_by_label(u, t->label);
+        t->plan = au_plan_by_label(u, t->label);
     }
 }
 
-static au_tgt *tgt_by_id(v2s_auto *u, uint64_t id)
+au_tgt *au_tgt_by_id(v2s_auto *u, uint64_t id)
 {
     size_t i;
     for (i = 0; i < u->ntg; i++)
@@ -622,7 +551,7 @@ static au_tgt *tgt_by_id(v2s_auto *u, uint64_t id)
     return NULL;
 }
 
-static au_tgt *tgt_by_tid(v2s_auto *u, const char *tid)
+au_tgt *au_tgt_by_tid(v2s_auto *u, const char *tid)
 {
     size_t i;
     for (i = 0; i < u->ntg; i++)
@@ -631,7 +560,7 @@ static au_tgt *tgt_by_tid(v2s_auto *u, const char *tid)
     return NULL;
 }
 
-static au_tgt *tgt_by_label(v2s_auto *u, const char *label)
+au_tgt *au_tgt_by_label(v2s_auto *u, const char *label)
 {
     size_t i;
     for (i = 0; i < u->ntg; i++)
@@ -640,9 +569,9 @@ static au_tgt *tgt_by_label(v2s_auto *u, const char *label)
     return NULL;
 }
 
-static int owned(const au_tgt *t) { return t->tracked && t->k.owner != 0; }
+int au_owned(const au_tgt *t) { return t->tracked && t->k.owner != 0; }
 
-static int associated(const au_tgt *t)
+int au_associated(const au_tgt *t)
 {
     return t->plan != NULL && t->tracked && nas_auto_associated(t->modec, t->squawk, t->k.beacon, t->label, t->label);
 }
@@ -652,11 +581,11 @@ static void owners_for(v2s_auto *u, const nas_artcc *a)
     size_t i;
     for (i = 0; i < u->ntg; i++) {
         au_tgt *t = &u->tg[i];
-        t->owner_ti = owned(t) ? tcp_of(a, pos_of(u, a, t->k.owner, t->id, t->k.owner_label)) : -1;
+        t->owner_ti = au_owned(t) ? au_tcp_of(a, au_pos_of(u, a, t->k.owner, t->id, t->k.owner_label)) : -1;
     }
 }
 
-static int owned_in(const nas_artcc *a, const au_tgt *t, int sf)
+int au_owned_in(const nas_artcc *a, const au_tgt *t, int sf)
 {
     return t->owner_ti >= 0 && (size_t)t->owner_ti < a->ntcp && a->tcp[t->owner_ti].fac == sf;
 }
@@ -677,7 +606,7 @@ static size_t stca_zones(const v2s_fmodel *md, const nas_artcc *a, int sf, nas_s
             const nas_runway *rw = &md->nav.rw[ap->rw0 + k];
             if (!rw->has_start)
                 continue;
-            if (grow((void **)&z, &cap, n, sizeof *z) != 0)
+            if (au_grow((void **)&z, &cap, n, sizeof *z) != 0)
                 break;
             z[n].lat = rw->start.lat;
             z[n].lon = rw->start.lon;
@@ -699,25 +628,26 @@ static int in_zones(const nas_stca_zone *z, size_t nz, const nas_auto_trk *t)
     return 0;
 }
 
-static au_ca *ca_count(v2s_auto *u, const char *fac, const char *key, int add)
+au_ca *au_ca_count(v2s_auto *u, uint8_t kind, const char *fac, const char *key, int add)
 {
     size_t i;
     for (i = 0; i < u->nca; i++)
-        if (strcmp(u->ca[i].key, key) == 0 && strcmp(u->ca[i].fac, fac) == 0)
+        if (u->ca[i].kind == kind && strcmp(u->ca[i].key, key) == 0 && strcmp(u->ca[i].fac, fac) == 0)
             return &u->ca[i];
-    if (!add || grow((void **)&u->ca, &u->capca, u->nca, sizeof *u->ca) != 0)
+    if (!add || au_grow((void **)&u->ca, &u->capca, u->nca, sizeof *u->ca) != 0)
         return NULL;
     memset(&u->ca[u->nca], 0, sizeof u->ca[0]);
-    cpy(u->ca[u->nca].key, sizeof u->ca[0].key, key);
-    cpy(u->ca[u->nca].fac, sizeof u->ca[0].fac, fac);
+    u->ca[u->nca].kind = kind;
+    au_cpy(u->ca[u->nca].key, sizeof u->ca[0].key, key);
+    au_cpy(u->ca[u->nca].fac, sizeof u->ca[0].fac, fac);
     return &u->ca[u->nca++];
 }
 
-static void ca_forget(v2s_auto *u, au_ca *c) { *c = u->ca[--u->nca]; }
+void au_ca_forget(v2s_auto *u, au_ca *c) { *c = u->ca[--u->nca]; }
 
 static void stca_pass(v2s_auto *u, const nas_artcc *a, int sf)
 {
-    const v2s_fmodel *md = model(u->v);
+    const v2s_fmodel *md = au_model(u->v);
     const char *fac = a->fac[sf].id;
     nas_stca_zone *z;
     size_t nz = stca_zones(md, a, sf, &z), i, j;
@@ -734,7 +664,7 @@ static void stca_pass(v2s_auto *u, const nas_artcc *a, int sf)
         nas_trackrec tr;
         const au_tgt *t = &u->tg[i];
         skip[i] = (unsigned char)(!t->t.has_alt || t->ground || in_zones(z, nz, &t->t) ||
-                                  (trk_get(u->v, a->id, t->label, &tr) && tr.ca_off));
+                                  (au_trk_get(u->v, a->id, t->label, &tr) && tr.ca_off));
     }
     for (i = 0; i < u->ntg; i++) {
         if (skip[i])
@@ -747,21 +677,21 @@ static void stca_pass(v2s_auto *u, const nas_artcc *a, int sf)
             nas_carec cr;
             slice old;
             au_ca *c;
-            if (skip[j] || !(owned_in(a, p, sf) || owned_in(a, q, sf)) || !nas_stca_conflict(&p->t, &q->t))
+            if (skip[j] || !(au_owned_in(a, p, sf) || au_owned_in(a, q, sf)) || !nas_stca_conflict(&p->t, &q->t))
                 continue;
             nas_cat(key, sizeof key, lo->tid, "/", hi->tid, (const char *)NULL);
-            keys_add(&found, key);
-            if ((c = ca_count(u, fac, key, 0)) != NULL)
-                ca_forget(u, c);
-            if (rec_get(u->v, fac, NAS_FK_STARS_CA, key, &old) && nas_read_carec(old, &cr) == 0)
+            au_keys_add(&found, key);
+            if ((c = au_ca_count(u, NAS_FK_STARS_CA, fac, key, 0)) != NULL)
+                au_ca_forget(u, c);
+            if (au_rec_get(u->v, fac, NAS_FK_STARS_CA, key, &old) && nas_read_carec(old, &cr) == 0)
                 continue; /* already up */
             memset(&cr, 0, sizeof cr);
-            cpy(cr.a, sizeof cr.a, lo->tid);
-            cpy(cr.b, sizeof cr.b, hi->tid);
+            au_cpy(cr.a, sizeof cr.a, lo->tid);
+            au_cpy(cr.b, sizeof cr.b, hi->tid);
             cr.since_ms = u->now;
             buf_init(&b, 128);
             nas_put_carec(&b, &cr);
-            if (put_rec(u, fac, NAS_FK_STARS_CA, key, lo->id, &b) == 0)
+            if (au_put_rec(u, fac, NAS_FK_STARS_CA, key, lo->id, &b) == 0)
                 log_info("v2 automation: %s: conflict alert %s / %s", fac, p->label, q->label);
             buf_free(&b);
         }
@@ -776,18 +706,19 @@ static void stca_pass(v2s_auto *u, const nas_artcc *a, int sf)
             ;
         if (k < found.n)
             continue;
-        c = ca_count(u, fac, r.key, 1);
+        c = au_ca_count(u, NAS_FK_STARS_CA, fac, r.key, 1);
         if (c == NULL || ++c->clear >= CA_CLEAR_PASSES) {
             if (c != NULL)
-                ca_forget(u, c);
-            keys_add(&gone, r.key);
+                au_ca_forget(u, c);
+            au_keys_add(&gone, r.key);
         }
     }
-    keys_del(u, fac, NAS_FK_STARS_CA, &gone);
+    au_keys_del(u, fac, NAS_FK_STARS_CA, &gone);
     for (i = 0; i < u->nca;) {
         slice old;
-        if (strcmp(u->ca[i].fac, fac) == 0 && !rec_get(u->v, fac, NAS_FK_STARS_CA, u->ca[i].key, &old))
-            ca_forget(u, &u->ca[i]);
+        if (u->ca[i].kind == NAS_FK_STARS_CA && strcmp(u->ca[i].fac, fac) == 0 &&
+            !au_rec_get(u->v, fac, NAS_FK_STARS_CA, u->ca[i].key, &old))
+            au_ca_forget(u, &u->ca[i]);
         else
             i++;
     }
@@ -875,7 +806,7 @@ static int by_dist(const void *x, const void *y)
 
 static void atpa_pass(v2s_auto *u, const nas_artcc *a, int sf)
 {
-    const v2s_fmodel *md = model(u->v);
+    const v2s_fmodel *md = au_model(u->v);
     const char *fac = a->fac[sf].id;
     unsigned char *done = calloc(u->ntg ? u->ntg : 1u, 1);
     au_tgt **in = calloc(u->ntg ? u->ntg : 1u, sizeof *in);
@@ -899,8 +830,8 @@ static void atpa_pass(v2s_auto *u, const nas_artcc *a, int sf)
         g.lon = v->thr.lon;
         g.course_deg = atpa_course(md, v);
         g.length_nm = v->length_nm;
-        g.left_nm = (double)v->width_l_ft / FT_PER_NM;
-        g.right_nm = (double)v->width_r_ft / FT_PER_NM;
+        g.left_nm = (double)v->width_l_ft / AU_FT_PER_NM;
+        g.right_nm = (double)v->width_r_ft / AU_FT_PER_NM;
         g.floor_ft = v->floor_ft;
         g.ceiling_ft = v->ceiling_ft;
         g.max_dev = v->max_dev;
@@ -911,7 +842,7 @@ static void atpa_pass(v2s_auto *u, const nas_artcc *a, int sf)
             int ex = 0;
             if (t->ground || (t->dist = nas_atpa_inside(&g, &t->t)) < 0.0)
                 continue;
-            (void)trk_get(u->v, a->id, t->label, &tr);
+            (void)au_trk_get(u->v, a->id, t->label, &tr);
             if (atpa_sp(a, v, t, &tr) == 1)
                 continue;
             for (k = 0; k < v->nex && t->owner_ti >= 0; k++)
@@ -927,7 +858,7 @@ static void atpa_pass(v2s_auto *u, const nas_artcc *a, int sf)
             continue;
         for (i = 0; i < n; i++) {
             nas_trackrec tr;
-            (void)trk_get(u->v, a->id, in[i]->label, &tr);
+            (void)au_trk_get(u->v, a->id, in[i]->label, &tr);
             inel[i] = (unsigned char)(atpa_sp(a, v, in[i], &tr) == 2);
         }
         for (i = 1; i < n; i++) {
@@ -937,20 +868,20 @@ static void atpa_pass(v2s_auto *u, const nas_artcc *a, int sf)
             double req;
             buf b;
             size_t idx = (size_t)(f - u->tg);
-            if (inel[i] || done[idx] || !owned(f))
+            if (inel[i] || done[idx] || !au_owned(f))
                 continue;
             done[idx] = 1;
             wake_of(md, f, &wf);
             wake_of(md, l, &wl);
             req = nas_atpa_required(a->fac[sf].recat, &wl, &wf, v->rs_on && v->rs_nm > 0.0 && f->dist <= v->rs_nm);
             memset(&ar, 0, sizeof ar);
-            cpy(ar.lead, sizeof ar.lead, l->tid);
+            au_cpy(ar.lead, sizeof ar.lead, l->tid);
             ar.sep10 = (uint16_t)lround(req * 10.0);
             ar.status = (uint8_t)nas_atpa_status(&f->t, &l->t, req);
-            cpy(ar.volume, sizeof ar.volume, v->id);
+            au_cpy(ar.volume, sizeof ar.volume, v->id);
             buf_init(&b, 128);
             nas_put_atparec(&b, &ar);
-            (void)put_rec(u, fac, NAS_FK_STARS_ATPA, f->tid, f->id, &b);
+            (void)au_put_rec(u, fac, NAS_FK_STARS_ATPA, f->tid, f->id, &b);
             buf_free(&b);
         }
         free(inel);
@@ -963,9 +894,9 @@ static void atpa_pass(v2s_auto *u, const nas_artcc *a, int sf)
         for (k = 0; k < u->ntg && !(done[k] && strcmp(u->tg[k].tid, r.key) == 0); k++)
             ;
         if (k == u->ntg)
-            keys_add(&gone, r.key);
+            au_keys_add(&gone, r.key);
     }
-    keys_del(u, fac, NAS_FK_STARS_ATPA, &gone);
+    au_keys_del(u, fac, NAS_FK_STARS_ATPA, &gone);
     free(done);
     free(in);
 }
@@ -985,9 +916,9 @@ static void aid_add(aid_set *s, const char *aid)
     for (i = 0; i < s->n; i++)
         if (strcmp(s->aid[i], aid) == 0)
             return;
-    if (grow((void **)&s->aid, &s->cap, s->n, sizeof *s->aid) != 0)
+    if (au_grow((void **)&s->aid, &s->cap, s->n, sizeof *s->aid) != 0)
         return;
-    cpy(s->aid[s->n++], 16, aid);
+    au_cpy(s->aid[s->n++], 16, aid);
 }
 
 static int aid_has(const aid_set *s, const char *aid)
@@ -999,7 +930,7 @@ static int aid_has(const aid_set *s, const char *aid)
     return 0;
 }
 
-static int same_airport(const v2s_fmodel *md, const char *x, const char *y) { return nas_navdata_same_airport(&md->nav, x, y); }
+int au_same_airport(const v2s_fmodel *md, const char *x, const char *y) { return nas_navdata_same_airport(&md->nav, x, y); }
 
 /* Is an airport one of the SSA airports of facility sf? */
 static int ssa_airport(const v2s_fmodel *md, const nas_artcc *a, int sf, const char *id)
@@ -1008,7 +939,7 @@ static int ssa_airport(const v2s_fmodel *md, const nas_artcc *a, int sf, const c
     for (i = 0; id[0] && i < a->narea; i++)
         if (a->area[i].fac == sf)
             for (k = 0; k < a->area[i].nssa; k++)
-                if (same_airport(md, a->ids[a->area[i].ssa0 + k], id))
+                if (au_same_airport(md, a->ids[a->area[i].ssa0 + k], id))
                     return 1;
     return 0;
 }
@@ -1023,7 +954,7 @@ static int tower_listed(const v2s_fmodel *md, const nas_artcc *a, int sf, const 
             continue;
         for (k = 0; k < a->area[i].ntwr; k++) {
             const nas_airport *ap;
-            if (!same_airport(md, a->area[i].twr_apt[k], dest) ||
+            if (!au_same_airport(md, a->area[i].twr_apt[k], dest) ||
                 (ap = nas_navdata_airport(&md->nav, a->area[i].twr_apt[k])) == NULL || !ap->has_loc)
                 continue;
             if (nas_geo_nm(t->t.lat, t->t.lon, ap->loc.lat, ap->loc.lon) <= (double)a->area[i].twr_range[k])
@@ -1033,28 +964,28 @@ static int tower_listed(const v2s_fmodel *md, const nas_artcc *a, int sf, const 
     return 0;
 }
 
-static int network_vfr(const au_plan *p) { return p->rules[0] == 'V' || p->rules[0] == 'v'; }
+int au_network_vfr(const au_plan *p) { return p->rules[0] == 'V' || p->rules[0] == 'v'; }
 
 /* Is a plan active (airborne, or activated: NAS_TRACK act_dep)? */
-static int plan_activated(v2s_auto *u, const char *artcc, const au_tgt *t, const au_plan *p)
+int au_plan_activated(v2s_auto *u, const char *artcc, const au_tgt *t, const au_plan *p)
 {
     nas_trackrec r;
     if (t != NULL && !t->ground)
         return 1;
-    return trk_get(u->v, artcc, p->label, &r) && r.act_dep[0] && same_airport(model(u->v), r.act_dep, p->dep);
+    return au_trk_get(u->v, artcc, p->label, &r) && r.act_dep[0] && au_same_airport(au_model(u->v), r.act_dep, p->dep);
 }
 
 /* The flights on any list of facility sf, or tracked in it. */
 static void line_members(v2s_auto *u, const nas_artcc *a, int sf, aid_set *m)
 {
-    const v2s_fmodel *md = model(u->v);
+    const v2s_fmodel *md = au_model(u->v);
     const char *fac = a->fac[sf].id;
     size_t i;
     v2s_frec_view r;
     /* tracked in the facility, and arrivals near a tower list's airport */
     for (i = 0; i < u->ntg; i++) {
         const au_tgt *t = &u->tg[i];
-        if (owned_in(a, t, sf))
+        if (au_owned_in(a, t, sf))
             aid_add(m, t->label);
         if (t->plan != NULL && tower_listed(md, a, sf, t, t->plan->dest))
             aid_add(m, t->label);
@@ -1062,10 +993,10 @@ static void line_members(v2s_auto *u, const nas_artcc *a, int sf, aid_set *m)
     /* the TAB and VFR lists: plans departing an SSA airport, not tracked */
     for (i = 0; i < u->npl; i++) {
         const au_plan *p = &u->pl[i];
-        const au_tgt *t = tgt_by_label(u, p->label);
-        if ((t != NULL && owned(t)) || network_vfr(p) || !ssa_airport(md, a, sf, p->dep))
+        const au_tgt *t = au_tgt_by_label(u, p->label);
+        if ((t != NULL && au_owned(t)) || au_network_vfr(p) || !ssa_airport(md, a, sf, p->dep))
             continue;
-        if (!plan_activated(u, a->id, t, p)) {
+        if (!au_plan_activated(u, a->id, t, p)) {
             aid_add(m, p->label); /* TAB */
             continue;
         }
@@ -1105,10 +1036,10 @@ static void line_pass(v2s_auto *u, const nas_artcc *a, int sf)
     for (i = 0; v2s_facdata_at(u->v, i, &r) == 0; i++) {
         if (r.kind != NAS_FK_STARS_LINE || strcmp(r.facility, fac) != 0)
             continue;
-        if (grow((void **)&v, &cap, n, sizeof *v) != 0)
+        if (au_grow((void **)&v, &cap, n, sizeof *v) != 0)
             break;
         if (nas_read_linerec(r.value, &v[n].l) == 0) {
-            cpy(v[n].key, sizeof v[n].key, r.key);
+            au_cpy(v[n].key, sizeof v[n].key, r.key);
             n++;
         }
     }
@@ -1133,7 +1064,7 @@ static void line_pass(v2s_auto *u, const nas_artcc *a, int sf)
         nas_linerec l = v[i].l;
         buf b;
         if (!member && l.free_ms != 0 && (uint32_t)(now - l.free_ms) >= hold_ms(u->v)) {
-            del_rec(u, fac, NAS_FK_STARS_LINE, v[i].key);
+            au_del_rec(u, fac, NAS_FK_STARS_LINE, v[i].key);
             continue;
         }
         if (l.number == 0) {
@@ -1149,7 +1080,7 @@ static void line_pass(v2s_auto *u, const nas_artcc *a, int sf)
             l.free_ms = now ? now : 1u;
         buf_init(&b, 64);
         nas_put_linerec(&b, &l);
-        (void)put_rec(u, fac, NAS_FK_STARS_LINE, v[i].key, 0, &b);
+        (void)au_put_rec(u, fac, NAS_FK_STARS_LINE, v[i].key, 0, &b);
         buf_free(&b);
     }
     /* flights that have none yet */
@@ -1157,7 +1088,7 @@ static void line_pass(v2s_auto *u, const nas_artcc *a, int sf)
         nas_linerec l;
         buf b;
         slice old;
-        if (rec_get(u->v, fac, NAS_FK_STARS_LINE, m.aid[i], &old))
+        if (au_rec_get(u->v, fac, NAS_FK_STARS_LINE, m.aid[i], &old))
             continue;
         memset(&l, 0, sizeof l);
         l.number = (uint8_t)nas_line_alloc(used);
@@ -1167,7 +1098,7 @@ static void line_pass(v2s_auto *u, const nas_artcc *a, int sf)
         l.at_ms = now ? now : 1u;
         buf_init(&b, 64);
         nas_put_linerec(&b, &l);
-        if (put_rec(u, fac, NAS_FK_STARS_LINE, m.aid[i], 0, &b) == 0)
+        if (au_put_rec(u, fac, NAS_FK_STARS_LINE, m.aid[i], 0, &b) == 0)
             log_info("v2 automation: %s: line number %d for %s", fac, l.number, m.aid[i]);
         buf_free(&b);
     }
@@ -1184,39 +1115,39 @@ static int rule_airport(const v2s_fmodel *md, const nas_artcc *a, const nas_sp_r
     size_t k;
     if (r->napt == 0) {
         for (k = 0; k < a->fac[sf].niapt; k++)
-            if (same_airport(md, a->ids[a->fac[sf].iapt0 + k], dep))
+            if (au_same_airport(md, a->ids[a->fac[sf].iapt0 + k], dep))
                 return 1;
         return 0;
     }
     for (k = 0; k < r->napt; k++)
-        if (same_airport(md, a->ids[r->apt0 + k], dep))
+        if (au_same_airport(md, a->ids[r->apt0 + k], dep))
             return 1;
     return 0;
 }
 
 /* Who the server writes a flight's data as: its owner, else whoever
  * assigned its code (0: nobody it can act for). */
-static uint64_t acting_for(const v2s_auto *u, const au_tgt *t)
+uint64_t au_acting_for(const v2s_auto *u, const au_tgt *t)
 {
     const au_ctl *c;
-    if (t->k.owner != 0 && (c = ctl_of(u, t->k.owner)) != NULL && c->controls)
+    if (t->k.owner != 0 && (c = au_ctl_of(u, t->k.owner)) != NULL && c->controls)
         return t->k.owner;
-    if (t->k.beacon_by != 0 && (c = ctl_of(u, t->k.beacon_by)) != NULL && c->controls)
+    if (t->k.beacon_by != 0 && (c = au_ctl_of(u, t->k.beacon_by)) != NULL && c->controls)
         return t->k.beacon_by;
     return 0;
 }
 
 static void sprule_one(v2s_auto *u, const nas_artcc *a, int sf, const au_tgt *t)
 {
-    const v2s_fmodel *md = model(u->v);
+    const v2s_fmodel *md = au_model(u->v);
     nas_trackrec r;
     int which, change = 0, cruise;
     uint64_t as;
-    if (!associated(t))
+    if (!au_associated(t))
         return;
     cruise = nas_cruise_100ft(t->plan->alt);
-    (void)trk_get(u->v, a->id, t->label, &r);
-    as = acting_for(u, t);
+    (void)au_trk_get(u->v, a->id, t->label, &r);
+    as = au_acting_for(u, t);
     for (which = 0; which < 2; which++) {
         size_t k;
         int any = 0;
@@ -1252,12 +1183,12 @@ static void sprule_one(v2s_auto *u, const nas_artcc *a, int sf, const au_tgt *t)
         change = 1;
     }
     if (change)
-        (void)trk_put(u, a->id, t->label, t->id, &r);
+        (void)au_trk_put(u, a->id, t->label, t->id, &r);
 }
 
 /* ---- coasting tracks ---------------------------------------------------------------------------------- */
 
-static void code_text(uint16_t code, char out[8])
+void au_code_text(uint16_t code, char out[8])
 {
     (void)nas_dec(out, 8, (long long)(((code >> 9) & 7u) * 1000u + ((code >> 6) & 7u) * 100u + ((code >> 3) & 7u) * 10u +
                                       (code & 7u)),
@@ -1271,7 +1202,7 @@ static int recorrelate(v2s_auto *u, const nas_coastrec *c, au_tgt *t)
     if (v2s_atc_as(u->v, c->owner, V2_ATC_INIT_TRACK, t->id, NULL) != 0)
         return -1;
     if (!t->tracked || t->k.beacon != c->code) {
-        code_text(c->code, buf8);
+        au_code_text(c->code, buf8);
         (void)v2s_atc_as(u->v, c->owner, V2_ATC_BEACON, t->id, buf8);
     }
     if (c->sp1[0] && !(t->tracked && t->k.sp[0]))
@@ -1293,8 +1224,8 @@ static int recorrelate(v2s_auto *u, const nas_coastrec *c, au_tgt *t)
  * coasting track's own. */
 static int tracked_live(v2s_auto *u, const char *aid, const char *tid)
 {
-    const au_tgt *t = tgt_by_label(u, aid);
-    return t != NULL && strcmp(t->tid, tid) != 0 && owned(t);
+    const au_tgt *t = au_tgt_by_label(u, aid);
+    return t != NULL && strcmp(t->tid, tid) != 0 && au_owned(t);
 }
 
 static void coast_pass(v2s_auto *u, const nas_artcc *a, int sf)
@@ -1309,39 +1240,37 @@ static void coast_pass(v2s_auto *u, const nas_artcc *a, int sf)
         au_tgt *same, *back;
         if (r.kind != NAS_FK_STARS_COAST || strcmp(r.facility, fac) != 0 || nas_read_coastrec(r.value, &c) != 0)
             continue;
-        same = tgt_by_tid(u, r.key);
+        same = au_tgt_by_tid(u, r.key);
         /* over; taken back under another track; or its own target is back
          * (a resumed session, not the leaving one seen late) */
         if (nas_coast_phase(c.start_ms, u->now, c.list_ms ? c.list_ms : list_ms(u->v),
                             c.keep_ms ? c.keep_ms : keep_ms(u->v)) == 0 ||
             tracked_live(u, c.aid, r.key) || (same != NULL && (int32_t)(u->now - c.start_ms) >= COAST_LATE_MS)) {
-            keys_add(&gone, r.key);
+            au_keys_add(&gone, r.key);
             continue;
         }
         /* the target back under a new session, squawking the code assigned:
          * its owner has it again */
-        back = tgt_by_label(u, c.aid);
+        back = au_tgt_by_label(u, c.aid);
         if (back == NULL || back == same || c.code > 07777u ||
             !nas_auto_associated(back->modec, back->squawk, c.code, back->label, c.aid))
             continue;
-        if (owned(back) && back->k.owner != c.owner)
+        if (au_owned(back) && back->k.owner != c.owner)
             continue; /* someone else has it: tracked_live ends the coast next pass */
         if (u->budget <= 0)
             break;
-        if (!(owned(back) && back->k.owner == c.owner)) {
-            const au_ctl *k = ctl_of(u, c.owner);
+        if (!(au_owned(back) && back->k.owner == c.owner)) {
+            const au_ctl *k = au_ctl_of(u, c.owner);
             if (k == NULL || !k->controls)
                 continue; /* the owner is away (it may resume): the coast runs on */
             if (recorrelate(u, &c, back) != 0)
                 continue;
             u->budget--;
         }
-        keys_add(&gone, r.key);
+        au_keys_add(&gone, r.key);
     }
-    keys_del(u, fac, NAS_FK_STARS_COAST, &gone);
+    au_keys_del(u, fac, NAS_FK_STARS_COAST, &gone);
 }
-
-static int runs_artcc(v2s_auto *u, const char *artcc);
 
 /* ---- coordination lists ------------------------------------------------------------------------- */
 
@@ -1368,74 +1297,127 @@ static void coord_pass(v2s_auto *u, const nas_artcc *a, int sf)
         l = nas_artcc_list(a, sf, list);
         if (l != NULL && l->persistent)
             continue;
-        t = tgt_by_label(u, slash + 1);
+        t = au_tgt_by_label(u, slash + 1);
         if (l != NULL &&
-            !(t != NULL && owned(t) &&
-              (!t->ground || (t->plan != NULL && plan_activated(u, a->id, t, t->plan)))))
+            !(t != NULL && au_owned(t) &&
+              (!t->ground || (t->plan != NULL && au_plan_activated(u, a->id, t, t->plan)))))
             continue;
-        keys_add(&gone, r.key);
+        au_keys_add(&gone, r.key);
     }
-    keys_del(u, fac, NAS_FK_STARS_COORD, &gone);
+    au_keys_del(u, fac, NAS_FK_STARS_COORD, &gone);
 }
 
-/* ---- handoffs ------------------------------------------------------------------------------------ */
+/* ---- positions left ------------------------------------------------------------------------------------ */
 
-void v2s_auto_handoff(v2srv *v, uint64_t target, uint64_t from, const char *from_label)
+static int rec_works(const nas_posrec *r, const char *position)
+{
+    uint8_t k;
+    for (k = 0; k < r->npos; k++)
+        if (au_pos_works(&r->pos[k]) && strcmp(r->pos[k].position, position) == 0)
+            return 1;
+    return 0;
+}
+
+/* The lowest session but `not` whose record works position (0 none). */
+static uint64_t lowest_on(const v2s_auto *u, const char *artcc, const char *position, uint64_t not)
+{
+    uint64_t best = 0;
+    size_t i;
+    for (i = 0; i < u->npos; i++) {
+        const au_pos *x = &u->pos[i];
+        if (x->session != not && strcmp(x->artcc, artcc) == 0 && x->r.active && x->r.role != NAS_ROLE_OBSERVER &&
+            rec_works(&x->r, position) && (best == 0 || x->session < best))
+            best = x->session;
+    }
+    return best;
+}
+
+void v2s_auto_position(v2srv *v, const char *artcc, uint64_t session, slice old, slice now)
 {
     v2s_auto *u = au_of(v);
-    const v2s_fmodel *md = model(v);
-    char tid[17];
-    size_t i;
-    if (u == NULL || md == NULL || from == 0)
+    nas_posrec *was, *is;
+    uint8_t i, k;
+    if (u == NULL || au_model(v) == NULL || session == 0 || !au_runs_artcc(u, artcc))
         return;
-    gather_pos(u);
-    if (posrec_of(u, from) != NULL)
-        return; /* its display keeps its own state */
-    gather_ctls(u);
-    nas_hex64(tid, target);
-    for (i = 0; i < md->nartcc; i++) {
-        const nas_artcc *a = &md->artcc[i];
-        int ti;
-        char key[65];
-        nas_stars_shared st;
-        nas_rec_tail tail;
-        slice old;
-        buf b;
-        if (!runs_artcc(u, a->id) || (ti = tcp_of(a, pos_of(u, a, from, target, from_label))) < 0 ||
-            a->tcp[ti].fac < 0)
-            continue;
-        /* the TCP that handed the track off owned it before */
-        nas_cat(key, sizeof key, a->tcp[ti].id, "/", tid, (const char *)NULL);
-        if (!rec_get(v, a->fac[a->tcp[ti].fac].id, NAS_FK_STARS_TCP, key, &old) ||
-            nas_read_tcprec(old, &st, &tail) != 0) {
-            memset(&st, 0, sizeof st);
-            memset(&tail, 0, sizeof tail);
-            cpy(st.tcp_id, sizeof st.tcp_id, a->tcp[ti].id);
-            st.leader = 5;
-        }
-        if (st.prev_owned)
-            return;
-        st.prev_owned = 1;
-        buf_init(&b, 256);
-        nas_put_tcprec(&b, &st, &tail);
-        if (!b.err)
-            (void)v2s_facdata_server_put_s(v, a->fac[a->tcp[ti].fac].id, NAS_FK_STARS_TCP, key, target,
-                                           slice_make(b.p, b.len));
-        buf_free(&b);
+    was = malloc(sizeof *was);
+    is = malloc(sizeof *is);
+    if (was == NULL || is == NULL || nas_read_posrec(old, was) != 0 || nas_read_posrec(now, is) != 0) {
+        free(was);
+        free(is);
         return;
     }
+    u->now = v2s_now_ms(v);
+    au_gather_pos(u);
+    au_gather_ctls(u);
+    for (i = 0; i < was->npos; i++) {
+        const nas_pr_pos *p = &was->pos[i];
+        uint64_t taker;
+        if (!au_pos_works(p) || rec_works(is, p->position) ||
+            (taker = lowest_on(u, artcc, p->position, session)) == 0)
+            continue;
+        log_info("v2 automation: %s: %s left %s; its tracks there go to %016llx", artcc, was->callsign, p->position,
+                 (unsigned long long)taker);
+        if (p->primary) {
+            /* every track the session owns but those on its secondaries */
+            uint32_t cap = world_cap(v->wd), s;
+            for (s = 0; s < cap; s++) {
+                const world_ent *x = world_get(v->wd, s);
+                v2s_track_info t;
+                int on_sec = 0;
+                uint8_t q, w;
+                if (x == NULL || x->info.kind == V2_ROLE_ATC || !v2s_track_view(v, x->session, &t) ||
+                    t.owner != session)
+                    continue;
+                for (q = 1; q < was->npos && !on_sec; q++)
+                    for (w = 0; w < was->pos[q].ntrk; w++)
+                        on_sec |= was->pos[q].trk[w] == x->session;
+                if (!on_sec)
+                    (void)v2s_atc_as(v, taker, V2_ATC_INIT_TRACK, x->session, NULL);
+            }
+        } else {
+            for (k = 0; k < p->ntrk; k++) {
+                v2s_track_info t;
+                if (v2s_track_view(v, p->trk[k], &t) && t.owner == session)
+                    (void)v2s_atc_as(v, taker, V2_ATC_INIT_TRACK, p->trk[k], NULL);
+            }
+        }
+    }
+    free(was);
+    free(is);
+}
+
+/* ---- track changes ----------------------------------------------------------------------------------- */
+
+void v2s_auto_track(v2srv *v, uint64_t target, uint64_t writer, const v2s_track_info *before,
+                    const v2s_track_info *after)
+{
+    v2s_auto *u = au_of(v);
+    if (u == NULL || au_model(v) == NULL)
+        return;
+    au_track_changed(u, target, writer, before, after);
+}
+
+uint32_t au_assigned_ft(const au_tgt *t)
+{
+    nas_alt pa;
+    if (t->tracked && t->k.final_alt > 0)
+        return t->k.final_alt;
+    if (t->plan == NULL)
+        return 0;
+    nas_alt_parse(t->plan->alt, &pa);
+    return pa.has_alt && !pa.has_low ? (uint32_t)pa.alt * 100u : 0u;
 }
 
 /* ---- departures ----------------------------------------------------------------------------------------- */
 
-static int pos_works(const nas_pr_pos *p) { return p->primary || p->active; }
+int au_pos_works(const nas_pr_pos *p) { return p->primary || p->active; }
 
 /* The session that auto-tracks a departure from dep in ARTCC a (0:
  * nobody): a controller working a position whose AUTOTRACK record names it
  * (the lowest session, as every client would pick). */
 static uint64_t autotracker(v2s_auto *u, const nas_artcc *a, const char *dep)
 {
-    const v2s_fmodel *md = model(u->v);
+    const v2s_fmodel *md = au_model(u->v);
     uint64_t best = 0;
     size_t i, j;
     v2s_frec_view r;
@@ -1446,18 +1428,17 @@ static uint64_t autotracker(v2s_auto *u, const nas_artcc *a, const char *dep)
         if (r.kind != NAS_FK_AUTOTRACK || strcmp(r.facility, a->id) != 0 || nas_read_autorec(r.value, &ar) != 0)
             continue;
         for (k = 0; k < ar.n && !hit; k++)
-            hit = same_airport(md, ar.apt[k], dep);
+            hit = au_same_airport(md, ar.apt[k], dep);
         if (!hit)
             continue;
         for (j = 0; j < u->npos; j++) {
             const au_pos *x = &u->pos[j];
-            const au_ctl *c = ctl_of(u, x->session);
+            const au_ctl *c = au_ctl_of(u, x->session);
             uint8_t q;
-            if (strcmp(x->artcc, a->id) != 0 || !x->r.active || x->r.role == NAS_ROLE_OBSERVER || c == NULL ||
-                nas_posrec_stale(&x->r, u->now))
+            if (strcmp(x->artcc, a->id) != 0 || !x->r.active || x->r.role == NAS_ROLE_OBSERVER || c == NULL)
                 continue;
             for (q = 0; q < x->r.npos; q++)
-                if (pos_works(&x->r.pos[q]) && strcmp(x->r.pos[q].position, r.key) == 0 &&
+                if (au_pos_works(&x->r.pos[q]) && strcmp(x->r.pos[q].position, r.key) == 0 &&
                     (best == 0 || x->session < best))
                     best = x->session;
         }
@@ -1470,7 +1451,7 @@ static int artcc_has_airport(const v2s_fmodel *md, const nas_artcc *a, const cha
     size_t f, k;
     for (f = 0; f < a->nfac; f++)
         for (k = 0; k < a->fac[f].niapt; k++)
-            if (same_airport(md, a->ids[a->fac[f].iapt0 + k], dep))
+            if (au_same_airport(md, a->ids[a->fac[f].iapt0 + k], dep))
                 return 1;
     return 0;
 }
@@ -1479,18 +1460,18 @@ static void plan_activate(v2s_auto *u, const nas_artcc *a, const au_tgt *t)
 {
     nas_trackrec r;
     const char *dep = t->plan->dep;
-    (void)trk_get(u->v, a->id, t->label, &r);
-    if (r.act_dep[0] && same_airport(model(u->v), r.act_dep, dep))
+    (void)au_trk_get(u->v, a->id, t->label, &r);
+    if (r.act_dep[0] && au_same_airport(au_model(u->v), r.act_dep, dep))
         return;
-    cpy(r.act_dep, sizeof r.act_dep, dep[0] ? dep : "?");
-    (void)trk_put(u, a->id, t->label, t->id, &r);
+    au_cpy(r.act_dep, sizeof r.act_dep, dep[0] ? dep : "?");
+    (void)au_trk_put(u, a->id, t->label, t->id, &r);
 }
 
 /* A flight lifted off: its plan activates; an auto-tracker takes it, else
  * the controller who assigned its code (an associated departure). */
 static void departed(v2s_auto *u, const nas_artcc *a, au_tgt *t)
 {
-    const v2s_fmodel *md = model(u->v);
+    const v2s_fmodel *md = au_model(u->v);
     const nas_airport *ap;
     uint64_t who;
     if (t->plan == NULL || t->plan->dep[0] == '\0')
@@ -1502,7 +1483,7 @@ static void departed(v2s_auto *u, const nas_artcc *a, au_tgt *t)
     if (who == 0 && !artcc_has_airport(md, a, t->plan->dep))
         return; /* not this ARTCC's departure */
     plan_activate(u, a, t);
-    if (owned(t))
+    if (au_owned(t))
         return;
     if (who != 0) {
         if (v2s_atc_as(u->v, who, V2_ATC_INIT_TRACK, t->id, NULL) == 0)
@@ -1511,7 +1492,7 @@ static void departed(v2s_auto *u, const nas_artcc *a, au_tgt *t)
     }
     if (t->tracked && t->k.beacon_by != 0 &&
         nas_departure_acquirer(0, 1, nas_auto_associated(t->modec, t->squawk, t->k.beacon, t->label, t->label)) == 2) {
-        const au_ctl *c = ctl_of(u, t->k.beacon_by);
+        const au_ctl *c = au_ctl_of(u, t->k.beacon_by);
         if (c != NULL && c->controls && v2s_atc_as(u->v, t->k.beacon_by, V2_ATC_INIT_TRACK, t->id, NULL) == 0)
             log_info("v2 automation: %s: %s acquired %s departing %s (its code)", a->id, c->callsign, t->label,
                      t->plan->dep);
@@ -1524,8 +1505,9 @@ static au_seen *seen_of(v2s_auto *u, uint64_t id, int add)
     for (i = 0; i < u->nseen; i++)
         if (u->seen[i].id == id)
             return &u->seen[i];
-    if (!add || grow((void **)&u->seen, &u->capseen, u->nseen, sizeof *u->seen) != 0)
+    if (!add || au_grow((void **)&u->seen, &u->capseen, u->nseen, sizeof *u->seen) != 0)
         return NULL;
+    memset(&u->seen[u->nseen], 0, sizeof u->seen[0]);
     u->seen[u->nseen].id = id;
     u->seen[u->nseen].airborne = 0xff; /* not seen yet */
     return &u->seen[u->nseen++];
@@ -1533,7 +1515,7 @@ static au_seen *seen_of(v2s_auto *u, uint64_t id, int add)
 
 /* ---- facilities run here --------------------------------------------------------------------------------- */
 
-static au_lease *lease_of(v2s_auto *u, const char *artcc)
+au_lease *au_lease_of(v2s_auto *u, const char *artcc)
 {
     size_t i;
     for (i = 0; i < u->nls; i++)
@@ -1542,12 +1524,12 @@ static au_lease *lease_of(v2s_auto *u, const char *artcc)
     return NULL;
 }
 
-static int runs_artcc(v2s_auto *u, const char *artcc)
+int au_runs_artcc(v2s_auto *u, const char *artcc)
 {
     const au_lease *l;
     if (!u->lease_mode)
         return 1;
-    l = lease_of(u, artcc);
+    l = au_lease_of(u, artcc);
     return l != NULL && l->held && v2s_wall_ms(u->v) >= l->settle_ms && v2s_wall_ms(u->v) < l->until_ms;
 }
 
@@ -1561,14 +1543,14 @@ static int facility_active(v2s_auto *u, const nas_artcc *a, int sf)
         const nas_pos *p;
         if (!u->ctl[i].controls)
             continue;
-        p = pos_of(u, a, u->ctl[i].id, 0, NULL);
+        p = au_pos_of(u, a, u->ctl[i].id, 0, NULL);
         if (p != NULL && p->has_stars && nas_artcc_stars_facility(a, p->fac) == sf)
             return 1;
     }
     for (i = 0; i < u->npos; i++) {
         uint8_t k;
         for (k = 0; k < u->pos[i].r.npos; k++)
-            if (pos_works(&u->pos[i].r.pos[k]) && strcmp(u->pos[i].r.pos[k].radar_facility, fac) == 0)
+            if (au_pos_works(&u->pos[i].r.pos[k]) && strcmp(u->pos[i].r.pos[k].radar_facility, fac) == 0)
                 return 1;
     }
     for (i = 0; v2s_facdata_at(u->v, i, &r) == 0; i++)
@@ -1580,6 +1562,12 @@ static int facility_active(v2s_auto *u, const nas_artcc *a, int sf)
 static void run_artcc(v2s_auto *u, const nas_artcc *a)
 {
     size_t f, i;
+    u->budget = PASS_WRITES;
+    au_eram_run(u, a);
+    u->budget = PASS_WRITES;
+    au_tower_run(u, a);
+    u->budget = PASS_WRITES;
+    au_strips_run(u, a);
     owners_for(u, a);
     for (f = 0; f < a->nfac; f++) {
         int sf = (int)f;
@@ -1608,7 +1596,7 @@ static void claim_done(void *ctx, const v2srv_claim_result *res)
     au_claim *c = ctx;
     v2s_auto *u = c->au;
     au_lease *l;
-    if (u == NULL || (l = lease_of(u, c->artcc)) == NULL || l->pending != c) {
+    if (u == NULL || (l = au_lease_of(u, c->artcc)) == NULL || l->pending != c) {
         free(c);
         return;
     }
@@ -1618,6 +1606,7 @@ static void claim_done(void *ctx, const v2srv_claim_result *res)
         if (!l->held || res->row.term != l->term) {
             l->settle_ms = now + SETTLE_MS;
             log_info("v2 automation: running %s here (lease term %lld)", l->id, res->row.term);
+            au_tower_forget(u, l->id); /* what an earlier term saw here is stale */
             v2s_auto_ask_plans(u->v);
         }
         l->held = 1;
@@ -1639,7 +1628,7 @@ static void lease_tick(v2s_auto *u)
     size_t i;
     for (i = 0; i < u->nls; i++) {
         au_lease *l = &u->ls[i];
-        if (v2s_fac_artcc(model(v), l->id) == NULL) {
+        if (v2s_fac_artcc(au_model(v), l->id) == NULL) {
             /* the operator took its data away */
             if (l->held && v->cfg.authority.release != NULL) {
                 char name[STORE_SECTOR_MAX];
@@ -1662,13 +1651,13 @@ static void lease_tick(v2s_auto *u)
             if (c == NULL)
                 continue;
             c->au = u;
-            cpy(c->artcc, sizeof c->artcc, l->id);
+            au_cpy(c->artcc, sizeof c->artcc, l->id);
             c->sent_ms = now;
             memset(&want, 0, sizeof want);
             lease_name(l->id, want.name);
             want.owner_cid = LEASE_CID;
             want.owner_session = (long long)u->lease_session;
-            cpy(want.callsign, sizeof want.callsign, "AUTOMATION");
+            au_cpy(want.callsign, sizeof want.callsign, "AUTOMATION");
             want.claimed_at = v2s_unix_ms(v);
             want.lease_until = v2s_unix_ms(v) + LEASE_MS;
             l->pending = c;
@@ -1683,19 +1672,27 @@ static void lease_tick(v2s_auto *u)
 static void pass(v2s_auto *u)
 {
     v2srv *v = u->v;
-    const v2s_fmodel *m = model(v);
+    const v2s_fmodel *m = au_model(v);
     size_t i, k;
     if (m == NULL)
         return;
     u->now = v2s_now_ms(v);
     rplans_expire(u);
-    gather_ctls(u);
-    gather_pos(u);
+    au_gather_ctls(u);
+    au_gather_pos(u);
     gather_plans(u);
     gather_targets(u);
+    for (k = 0; k < u->ntg; k++) {
+        au_seen *s = seen_of(u, u->tg[k].id, 1);
+        if (s == NULL)
+            continue;
+        if (!u->tg[k].ground)
+            s->air_ms = u->now ? u->now : 1u;
+        u->tg[k].air_ms = s->air_ms;
+    }
     for (i = 0; i < m->nartcc; i++) {
         const nas_artcc *a = &m->artcc[i];
-        if (!runs_artcc(u, a->id))
+        if (!au_runs_artcc(u, a->id))
             continue;
         run_artcc(u, a);
     }
@@ -1709,7 +1706,7 @@ static void pass(v2s_auto *u)
         if (s->airborne == 0 && air) {
             for (i = 0; i < m->nartcc; i++) {
                 const nas_artcc *a = &m->artcc[i];
-                if (!runs_artcc(u, a->id))
+                if (!au_runs_artcc(u, a->id))
                     continue;
                 owners_for(u, a);
                 u->budget = PASS_WRITES;
@@ -1719,7 +1716,7 @@ static void pass(v2s_auto *u)
         s->airborne = air;
     }
     for (k = 0; k < u->nseen;) {
-        if (tgt_by_id(u, u->seen[k].id) == NULL)
+        if (au_tgt_by_id(u, u->seen[k].id) == NULL)
             u->seen[k] = u->seen[--u->nseen];
         else
             k++;
@@ -1730,7 +1727,7 @@ void v2s_auto_poll(v2srv *v)
 {
     v2s_auto *u = au_of(v);
     long long now;
-    if (u == NULL || model(v) == NULL)
+    if (u == NULL || au_model(v) == NULL)
         return;
     now = v2s_wall_ms(v);
     if (now < u->next_ms)
@@ -1747,7 +1744,7 @@ static void leave_hook(void *ud, uint32_t slot, uint8_t reason)
 {
     v2srv *v = ud;
     v2s_auto *u = au_of(v);
-    const v2s_fmodel *md = model(v);
+    const v2s_fmodel *md = au_model(v);
     const world_ent *x = world_get(v->wd, slot);
     const v2_motion *m;
     v2s_track_info k;
@@ -1757,8 +1754,11 @@ static void leave_hook(void *ud, uint32_t slot, uint8_t reason)
         (m = world_latest(v->wd, slot)) == NULL || !v2s_track_view(v, x->session, &k) || k.owner == 0)
         return;
     u->now = v2s_now_ms(v);
-    gather_ctls(u);
-    gather_pos(u);
+    au_gather_ctls(u);
+    au_gather_pos(u);
+    for (i = 0; i < md->nartcc; i++)
+        if (au_runs_artcc(u, md->artcc[i].id))
+            au_eram_left(u, &md->artcc[i], x->session, x->info.label, m, &k);
     for (i = 0; i < md->nartcc; i++) {
         const nas_artcc *a = &md->artcc[i];
         int ti, sf;
@@ -1768,29 +1768,29 @@ static void leave_hook(void *ud, uint32_t slot, uint8_t reason)
         double gs, trk;
         char tid[17];
         buf b;
-        if (!runs_artcc(u, a->id) || (ti = tcp_of(a, pos_of(u, a, k.owner, x->session, k.owner_label))) < 0 ||
+        if (!au_runs_artcc(u, a->id) || (ti = au_tcp_of(a, au_pos_of(u, a, k.owner, x->session, k.owner_label))) < 0 ||
             (sf = a->tcp[ti].fac) < 0)
             continue;
         v2_model(m, u->now, &p);
         memset(&c, 0, sizeof c);
-        cpy(c.aid, sizeof c.aid, x->info.label);
-        c.lat = lat_deg(p.lat);
-        c.lon = lon_deg(p.lon);
+        au_cpy(c.aid, sizeof c.aid, x->info.label);
+        c.lat = au_lat_deg(p.lat);
+        c.lon = au_lon_deg(p.lon);
         c.has_alt = m->disc.xpdr_mode != V2_XPDR_STANDBY;
         c.alt_ft = (int32_t)lround((double)p.alt / 30.48);
-        gs = sqrt((double)p.vn * (double)p.vn + (double)p.ve * (double)p.ve) / CMS_PER_KT;
-        trk = gs >= 1.0 ? atan2((double)p.ve, (double)p.vn) * (180.0 / PI) : 0.0;
+        gs = sqrt((double)p.vn * (double)p.vn + (double)p.ve * (double)p.ve) / AU_CMS_PER_KT;
+        trk = gs >= 1.0 ? atan2((double)p.ve, (double)p.vn) * (180.0 / AU_PI) : 0.0;
         c.gs_kt = (uint16_t)(gs < 5000.0 ? lround(gs) : 5000);
         c.trk_deg = trk < 0.0 ? trk + 360.0 : trk;
         c.start_ms = u->now ? u->now : 1u;
         c.owner = k.owner;
-        cpy(c.owner_label, sizeof c.owner_label, k.owner_label);
+        au_cpy(c.owner_label, sizeof c.owner_label, k.owner_label);
         c.code = k.beacon;
-        (void)trk_get(v, a->id, x->info.label, &tr);
-        cpy(c.sp1, sizeof c.sp1, nas_sp1_visible(k.sp, &tr));
-        cpy(c.sp2, sizeof c.sp2, k.sp2);
+        (void)au_trk_get(v, a->id, x->info.label, &tr);
+        au_cpy(c.sp1, sizeof c.sp1, nas_sp1_visible(k.sp, &tr));
+        au_cpy(c.sp2, sizeof c.sp2, k.sp2);
         c.temp_alt = k.temp_alt > 0 ? (int16_t)((k.temp_alt + 50u) / 100u) : (int16_t)-1;
-        cpy(c.voice, sizeof c.voice, k.voice);
+        au_cpy(c.voice, sizeof c.voice, k.voice);
         c.list_ms = list_ms(v);
         c.keep_ms = keep_ms(v);
         nas_hex64(tid, x->session);
@@ -1823,19 +1823,19 @@ void v2s_auto_start(v2srv *v)
 void v2s_auto_model(v2srv *v)
 {
     v2s_auto *u = au_of(v);
-    const v2s_fmodel *m = model(v);
+    const v2s_fmodel *m = au_model(v);
     size_t i;
     if (u == NULL || m == NULL)
         return;
     for (i = 0; i < m->nartcc; i++) {
         au_lease *l;
-        if (lease_of(u, m->artcc[i].id) != NULL)
+        if (au_lease_of(u, m->artcc[i].id) != NULL)
             continue;
-        if (grow((void **)&u->ls, &u->capls, u->nls, sizeof *u->ls) != 0)
+        if (au_grow((void **)&u->ls, &u->capls, u->nls, sizeof *u->ls) != 0)
             return;
         l = &u->ls[u->nls++];
         memset(l, 0, sizeof *l);
-        cpy(l->id, sizeof l->id, m->artcc[i].id);
+        au_cpy(l->id, sizeof l->id, m->artcc[i].id);
         l->held = !u->lease_mode; /* all-in-one: everything here */
     }
 }
@@ -1867,45 +1867,89 @@ void v2s_auto_stop(v2srv *v)
     free(u->pl);
     free(u->ctl);
     free(u->pos);
+    free(u->ch);
+    free(u->sf);
+    free(u->stf);
+    free(u->sg);
     free(u);
     v->fac->au = NULL;
 }
 
 int v2s_auto_owns(v2srv *v, const char *facility, uint8_t kind)
 {
-    const v2s_fmodel *m = model(v);
+    const v2s_fmodel *m = au_model(v);
     size_t i;
     int f;
-    if (m == NULL || kind < NAS_FK_STARS_LINE || kind > NAS_FK_STARS_ATPA)
+    if (m == NULL)
         return 0;
-    for (i = 0; i < m->nartcc; i++)
-        if ((f = nas_artcc_facility(&m->artcc[i], facility)) >= 0 && m->artcc[i].fac[f].stars)
-            return 1;
+    for (i = 0; i < m->nartcc; i++) {
+        const nas_artcc *a = &m->artcc[i];
+        const nas_fac *x;
+        if ((f = nas_artcc_facility(a, facility)) < 0)
+            continue;
+        x = &a->fac[f];
+        switch (kind) {
+        case NAS_FK_STARS_LINE:
+        case NAS_FK_STARS_COAST:
+        case NAS_FK_STARS_CA:
+        case NAS_FK_STARS_ATPA: return x->stars;
+        case NAS_FK_CID:
+        case NAS_FK_ERAM_CA:
+        case NAS_FK_TDLS:
+        case NAS_FK_PLAN_CODE: return f == 0 || strcmp(facility, a->id) == 0;
+        case NAS_FK_ASDEX_HOLD:
+        case NAS_FK_ASDEX_ALERT:
+        case NAS_FK_ASDEX_COAST: return x->has_asdex;
+        case NAS_FK_SAID_COAST: return x->has_said;
+        case NAS_FK_STRIP_PLAN: return x->has_strips;
+        default: return 0;
+        }
+    }
     return 0;
 }
 
 /* ---- coverage (a network of edges) ------------------------------------------------------------------- */
 
+static size_t area_add(v2srv_area *out, size_t n, size_t max, double lat, double lon, uint32_t range_nm)
+{
+    if (n >= max)
+        return n;
+    out[n].lat = lat;
+    out[n].lon = lon;
+    out[n].range_nm = range_nm;
+    return n + 1u;
+}
+
 size_t v2srv_auto_areas(v2srv *v, v2srv_area *out, size_t max)
 {
     v2s_auto *u = au_of(v);
-    const v2s_fmodel *m = model(v);
+    const v2s_fmodel *m = au_model(v);
     size_t i, k, n = 0;
     if (u == NULL || m == NULL)
         return 0;
     for (i = 0; i < m->nartcc; i++) {
         const nas_artcc *a = &m->artcc[i];
-        const au_lease *l = lease_of(u, a->id);
+        const au_lease *l = au_lease_of(u, a->id);
         if (l == NULL || !l->held)
             continue;
-        for (k = 0; k < a->narea && n < max; k++) {
+        /* STARS areas */
+        for (k = 0; k < a->narea; k++) {
             const nas_area *ar = &a->area[k];
             if (!ar->has_center || ar->fac < 0 || !a->fac[ar->fac].stars)
                 continue;
-            out[n].lat = ar->center.lat;
-            out[n].lon = ar->center.lon;
-            out[n].range_nm = (uint32_t)(ar->range_nm > 0 ? ar->range_nm : 60);
-            n++;
+            n = area_add(out, n, max, ar->center.lat, ar->center.lon, (uint32_t)(ar->range_nm > 0 ? ar->range_nm : 60));
+        }
+        /* ERAM coverage (conflict alert, coasts, computer ids of flights in it) */
+        for (k = 0; k < a->nvis; k++)
+            n = area_add(out, n, max, a->vis[k].lat, a->vis[k].lon, AU_ERAM_VIEW_NM);
+        /* surface displays */
+        for (k = 0; k < a->nfac; k++) {
+            const nas_fac *f = &a->fac[k];
+            if (f->has_asdex && f->has_tower)
+                n = area_add(out, n, max, f->tower.lat, f->tower.lon,
+                             (uint32_t)(f->asdex_range_nm > 0 ? f->asdex_range_nm : 10));
+            if (f->has_said)
+                n = area_add(out, n, max, f->said_tower.lat, f->said_tower.lon, (uint32_t)NAS_SAID_RANGE_NM);
         }
     }
     return n;
@@ -1914,11 +1958,11 @@ size_t v2srv_auto_areas(v2srv *v, v2srv_area *out, size_t max)
 void v2s_fac_stats(v2srv *v, size_t *files, size_t *artccs, size_t *running)
 {
     v2s_auto *u = au_of(v);
-    const v2s_fmodel *m = model(v);
+    const v2s_fmodel *m = au_model(v);
     size_t i;
     *files = v->fac != NULL ? v->fac->nf : 0;
     *artccs = m != NULL ? m->nartcc : 0;
     *running = 0;
     for (i = 0; u != NULL && m != NULL && i < m->nartcc; i++)
-        *running += (size_t)runs_artcc(u, m->artcc[i].id);
+        *running += (size_t)au_runs_artcc(u, m->artcc[i].id);
 }

@@ -1090,6 +1090,230 @@ unsigned nas_cid_start(const char *callsign)
     return (unsigned)(h % 3600u);
 }
 
+int nas_cid_index(const char *cid)
+{
+    static const char ALNUM[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const char *p;
+    if (strlen(cid) != 3 || cid[0] < '0' || cid[0] > '9' || cid[1] < '0' || cid[1] > '9' || cid[2] == '\0' ||
+        (p = strchr(ALNUM, cid[2])) == NULL)
+        return -1;
+    return (cid[0] - '0') * 360 + (cid[1] - '0') * 36 + (int)(p - ALNUM);
+}
+
+void nas_cid_key(int d, char key[5])
+{
+    key[0] = 'C';
+    key[1] = 'I';
+    key[2] = 'D';
+    key[3] = (char)('0' + d);
+    key[4] = '\0';
+}
+
+void nas_cid_table_load(nas_cid_table *t, int d, const slice *val)
+{
+    size_t i;
+    if (val == NULL || nas_read_cidrec(*val, &t->d[d]) != 0) {
+        memset(&t->d[d], 0, sizeof t->d[d]);
+        return;
+    }
+    for (i = 0; i < t->d[d].n; i++) {
+        int k = nas_cid_index(t->d[d].e[i].cid);
+        if (k >= 0 && k / 360 == d)
+            t->used[k] = 1;
+    }
+}
+
+const char *nas_cid_table_find(const nas_cid_table *t, const char *callsign)
+{
+    const char *best = "";
+    int d;
+    size_t i;
+    for (d = 0; d < 10; d++)
+        for (i = 0; i < t->d[d].n; i++)
+            if (strcmp(t->d[d].e[i].callsign, callsign) == 0 &&
+                (best[0] == '\0' || strcmp(t->d[d].e[i].cid, best) < 0))
+                best = t->d[d].e[i].cid;
+    return best;
+}
+
+void nas_cid_table_drop(nas_cid_table *t, int d, size_t i)
+{
+    int k = nas_cid_index(t->d[d].e[i].cid);
+    if (k >= 0)
+        t->used[k] = 0;
+    t->d[d].e[i] = t->d[d].e[--t->d[d].n];
+    t->dirty[d] = 1;
+}
+
+/* Bytes a record takes (about: its entries as MessagePack). */
+static size_t cid_bytes(const nas_cidrec *r)
+{
+    size_t i, n = 16;
+    for (i = 0; i < r->n; i++)
+        n += 1u + 4u + 1u + strlen(r->e[i].callsign);
+    return n + r->tail.len;
+}
+
+int nas_cid_table_take(nas_cid_table *t, const char *callsign)
+{
+    unsigned s = nas_cid_start(callsign), i;
+    size_t n = strlen(callsign);
+    if (n == 0 || n >= sizeof t->d[0].e[0].callsign)
+        return -1;
+    for (i = 0; i < 3600u; i++) {
+        unsigned k = (s + i) % 3600u;
+        int d = (int)(k / 360u);
+        nas_cid_ent *x;
+        if (t->used[k] || t->d[d].n >= NAS_CID_DECADE || cid_bytes(&t->d[d]) + 6u + n > NAS_REC_VALUE_MAX)
+            continue;
+        x = &t->d[d].e[t->d[d].n++];
+        nas_cid_text(k, x->cid);
+        memcpy(x->callsign, callsign, n + 1u);
+        t->used[k] = 1;
+        t->dirty[d] = 1;
+        return 0;
+    }
+    return -1;
+}
+
+/* ---- TDLS -------------------------------------------------------------------------- */
+
+#define TDLS_FIELDS 10u
+
+void nas_put_tdlsrec(buf *b, const nas_tdlsrec *r)
+{
+    put_head(b, TDLS_FIELDS, &r->tail);
+    mp_uint(b, r->state);
+    mp_uint(b, r->since_ms);
+    mp_uint(b, r->subject);
+    mp_uint(b, r->sent_by);
+    mp_str(b, r->sent_by_label);
+    mp_bool(b, r->dumped);
+    mp_bin(b, r->clr, r->nclr);
+    mp_str(b, r->text);
+    if (r->npick == 0) {
+        mp_nil(b); /* none (as before the picks were kept) */
+    } else {
+        uint8_t i, n = r->npick < NAS_TDLS_PICKS ? r->npick : (uint8_t)NAS_TDLS_PICKS;
+        mp_array(b, n);
+        for (i = 0; i < n; i++) {
+            mp_array(b, 3);
+            mp_str(b, r->pick[i].opc_id);
+            mp_str(b, r->pick[i].sid);
+            mp_str(b, r->pick[i].trans);
+        }
+    }
+    put_tail(b, &r->tail);
+}
+
+/* The route's SID and transition in each list: nil (none), or an array of
+ * [list, SID, transition] (each may grow). */
+static int read_picks(mp_reader *m, nas_tdlsrec *r)
+{
+    uint32_t k, np, w, j;
+    int nil = mp_read_nil_opt(m);
+    if (nil != 0)
+        return nil < 0 ? -1 : 0;
+    if (mp_read_array(m, &np) != 0 || np > NAS_TDLS_PICKS)
+        return -1;
+    for (k = 0; k < np; k++) {
+        if (mp_read_array(m, &w) != 0 || w < 3 ||
+            mp_read_cstr(m, r->pick[k].opc_id, sizeof r->pick[k].opc_id) != 0 ||
+            mp_read_cstr(m, r->pick[k].sid, sizeof r->pick[k].sid) != 0 ||
+            mp_read_cstr(m, r->pick[k].trans, sizeof r->pick[k].trans) != 0)
+            return -1;
+        for (j = 3; j < w; j++)
+            if (mp_skip(m) != 0)
+                return -1;
+    }
+    r->npick = (uint8_t)np;
+    return 0;
+}
+
+int nas_read_tdlsrec(slice v, nas_tdlsrec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    int64_t st;
+    int dumped;
+    slice clr;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, TDLS_FIELDS, &n) != 0 || mp_read_int(&m, 0, NAS_TDLS_DONE, &st) != 0 ||
+        rd_u32(&m, &r->since_ms) != 0 || mp_read_u64(&m, &r->subject) != 0 || mp_read_u64(&m, &r->sent_by) != 0 ||
+        mp_read_cstr(&m, r->sent_by_label, sizeof r->sent_by_label) != 0 || mp_read_bool(&m, &dumped) != 0 ||
+        mp_read_bin(&m, &clr) != 0 || clr.n > sizeof r->clr || mp_read_cstr(&m, r->text, sizeof r->text) != 0 ||
+        read_picks(&m, r) != 0)
+        return -1;
+    r->state = (uint8_t)st;
+    r->dumped = (uint8_t)(dumped != 0);
+    r->nclr = clr.n;
+    if (clr.n)
+        memcpy(r->clr, clr.p, clr.n);
+    return rd_tail(&m, n, TDLS_FIELDS, &r->tail);
+}
+
+/* ---- PLAN_CODE ------------------------------------------------------------------------ */
+
+#define PLANCODE_FIELDS 5u
+
+void nas_put_plancoderec(buf *b, const nas_plancoderec *r)
+{
+    put_head(b, PLANCODE_FIELDS, &r->tail);
+    mp_uint(b, r->code);
+    mp_uint(b, r->by);
+    mp_str(b, r->by_label);
+    mp_uint(b, r->at_ms);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_plancoderec(slice v, nas_plancoderec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    int64_t code;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, PLANCODE_FIELDS, &n) != 0 || mp_read_int(&m, 0, 07777, &code) != 0 ||
+        mp_read_u64(&m, &r->by) != 0 || mp_read_cstr(&m, r->by_label, sizeof r->by_label) != 0 ||
+        rd_u32(&m, &r->at_ms) != 0)
+        return -1;
+    r->code = (uint16_t)code;
+    return rd_tail(&m, n, PLANCODE_FIELDS, &r->tail);
+}
+
+/* ---- STRIP_PLAN ------------------------------------------------------------------------- */
+
+#define STRIPPLAN_FIELDS 6u
+
+void nas_put_stripplanrec(buf *b, const nas_stripplanrec *r)
+{
+    put_head(b, STRIPPLAN_FIELDS, &r->tail);
+    mp_bin(b, r->digest, sizeof r->digest);
+    mp_uint(b, r->rev);
+    mp_bool(b, r->dep_printed);
+    mp_bool(b, r->arr_printed);
+    mp_uint(b, r->at_ms);
+    put_tail(b, &r->tail);
+}
+
+int nas_read_stripplanrec(slice v, nas_stripplanrec *r)
+{
+    mp_reader m;
+    uint32_t n;
+    int64_t rev;
+    int dep, arr;
+    slice d;
+    memset(r, 0, sizeof *r);
+    if (rd_head(&m, v, STRIPPLAN_FIELDS, &n) != 0 || mp_read_bin(&m, &d) != 0 || d.n != sizeof r->digest ||
+        mp_read_int(&m, 0, 65535, &rev) != 0 || mp_read_bool(&m, &dep) != 0 || mp_read_bool(&m, &arr) != 0 ||
+        rd_u32(&m, &r->at_ms) != 0)
+        return -1;
+    memcpy(r->digest, d.p, sizeof r->digest);
+    r->rev = (uint16_t)rev;
+    r->dep_printed = (uint8_t)(dep != 0);
+    r->arr_printed = (uint8_t)(arr != 0);
+    return rd_tail(&m, n, STRIPPLAN_FIELDS, &r->tail);
+}
+
 /* ---- flight plans -------------------------------------------------------------------- */
 
 static int all_digits(const char *s, size_t n)

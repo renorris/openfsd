@@ -128,6 +128,19 @@ static void put_plan(nas *e, const nas_plan *pl, v2c_aircraft *a, buf *b)
             nas_sector_spec_of(e, x->trk.beacon_by, &ab, cs);
             f.assigned_by = &ab;
         }
+    } else if (x == NULL && art(e) != NULL) {
+        /* not in view or not connected: the code the server keeps with the plan */
+        const nas_frec *r = nas_frec_get(e, art(e)->id, NAS_FK_PLAN_CODE, pl->label);
+        nas_plancoderec pc;
+        if (r != NULL && nas_read_plancoderec(slice_make((const char *)r->val, r->len), &pc) == 0 &&
+            pc.code <= 07777u) {
+            f.has_beacon = 1;
+            f.beacon = pc.code;
+            if (pc.by != 0) {
+                nas_sector_spec_of(e, pc.by, &ab, cs);
+                f.assigned_by = &ab;
+            }
+        }
     }
     f.equipment = equip;
     f.speed = nas_int_of(p->tas);
@@ -211,8 +224,6 @@ static void show(nas *e, nas_plan *p, int changed)
         return;
     copy_str(p->shown, sizeof p->shown, name);
     p->active = (uint8_t)plan_active(e, p, a);
-    if (p->ecid[0] == '\0' && p->cid_wait == 0)
-        p->cid_wait = nas_now(e) ? nas_now(e) : 1u;
     send_change(e, p, a, NULL);
 }
 
@@ -383,8 +394,6 @@ void nas_plan_set_cid(nas *e, nas_plan *p, const char *cid)
     if (strcmp(p->ecid, cid) == 0)
         return;
     copy_str(p->ecid, sizeof p->ecid, cid);
-    if (cid[0])
-        p->cid_wait = 0;
     a = in_view(e, p->subject);
     if (p->shown[0])
         show(e, p, 1);

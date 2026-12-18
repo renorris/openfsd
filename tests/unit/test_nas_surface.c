@@ -24,9 +24,10 @@
 #include "atc/demo.h"
 #include "atc/facility.h"
 #include "nas/files.h"
+#include "atc/nasrec.h"
 #include "atc/navdata.h"
-#include "nas/strips.h"
-#include "nas/surface.h"
+#include "atc/strips.h"
+#include "atc/surface.h"
 #include "nas/tower.h"
 
 #define ELEV 242.0
@@ -1150,6 +1151,102 @@ static void test_strip_rules(void)
     T_EQ_INT(nas_tdls_pick(T, 3, "BAMLI UL18", "t3"), 2);           /* no match: the default */
     T_EQ_INT(nas_tdls_pick(T, 3, "BAMLI LAPEN", NULL), -1);         /* only the first waypoint selects */
     T_EQ_INT(nas_tdls_pick(T, 3, "", NULL), -1);
+    T_CASE("nas tdls: a facility's TDLS lists select by first route point, each operational configuration its own");
+    {
+        static const char tdls[] =
+            "\"tdlsConfiguration\":{\"mandatorySid\":true,\"defaultTransitionId\":\"b2\","
+            "\"sids\":[{\"name\":\"SUROX2A\",\"id\":\"s1\",\"transitions\":["
+            "{\"name\":\"SUROX\",\"id\":\"b1\",\"firstRoutePoint\":\"SUROX\"},"
+            "{\"name\":\"LAPEN\",\"id\":\"b2\",\"firstRoutePoint\":\"LAPEN\"}]}],"
+            "\"opConfigs\":[{\"id\":\"west\",\"name\":\"West\",\"sids\":[{\"name\":\"SUROX1A\",\"id\":\"s2\","
+            "\"transitions\":[{\"name\":\"SUROX\",\"id\":\"w1\",\"firstRoutePoint\":\"SUROX\"}]}]}]},";
+        buf d, o;
+        nas_artcc a;
+        char err[200];
+        const char *at;
+        const nas_tdls_tr *t;
+        int fi = -1;
+        size_t i;
+        buf_init(&d, 1u << 16);
+        buf_init(&o, 1u << 16);
+        nas_demo_artcc(&d);
+        buf_putc(&d, '\0');
+        at = strstr(d.p, "\"flightStripsConfiguration\":{\"stripBays\":[{\"id\":\"eidw-cd\"");
+        T_ASSERT(at != NULL);
+        if (at != NULL) {
+            buf_put(&o, d.p, (size_t)(at - d.p));
+            buf_puts(&o, tdls);
+            buf_puts(&o, at);
+            memset(&a, 0, sizeof a);
+            T_EQ_INT(nas_artcc_parse(&a, o.p, o.len, err, sizeof err), 0);
+            for (i = 0; i < a.nfac; i++)
+                if (strcmp(a.fac[i].id, "EIDW") == 0)
+                    fi = (int)i;
+            T_ASSERT(fi >= 0 && a.fac[fi].has_tdls && a.fac[fi].ntdls == 3 && a.fac[fi].tdls_nopc == 1);
+            t = nas_tdls_select(&a, fi, -1, "SUROX2A SUROX UL975 LAPEN");
+            T_ASSERT(t != NULL && strcmp(t->sid, "SUROX2A") == 0 && strcmp(t->trans, "SUROX") == 0);
+            t = nas_tdls_select(&a, fi, -1, "BAMLI UL18"); /* the facility's default */
+            T_ASSERT(t != NULL && strcmp(t->trans_id, "b2") == 0);
+            t = nas_tdls_select(&a, fi, 0, "SUROX UL975");
+            T_ASSERT(t != NULL && strcmp(t->sid, "SUROX1A") == 0 && strcmp(t->opc_id, "west") == 0);
+            T_ASSERT(nas_tdls_select(&a, fi, 0, "LAPEN UL975") == NULL); /* not in that configuration */
+            nas_artcc_free(&a);
+        }
+        buf_free(&d);
+        buf_free(&o);
+    }
+    T_CASE("nas facility: an ASDE-X tower location of 0,0 is unset: the tower cab's is used");
+    {
+        static const char was[] = "\"defaultPositionId\":\"eidw-asdex-lc\",\"towerLocation\":{\"lat\":53.4275,\"lon\":-6.256}";
+        buf d, o;
+        nas_artcc a;
+        char err[200];
+        const char *at;
+        int fi;
+        buf_init(&d, 1u << 16);
+        buf_init(&o, 1u << 16);
+        nas_demo_artcc(&d);
+        buf_putc(&d, '\0');
+        at = strstr(d.p, was);
+        T_ASSERT(at != NULL);
+        if (at != NULL) {
+            buf_put(&o, d.p, (size_t)(at - d.p));
+            buf_puts(&o, "\"defaultPositionId\":\"eidw-asdex-lc\",\"towerLocation\":{\"lat\":0,\"lon\":0}");
+            buf_puts(&o, at + strlen(was));
+            memset(&a, 0, sizeof a);
+            T_EQ_INT(nas_artcc_parse(&a, o.p, o.len, err, sizeof err), 0);
+            fi = nas_artcc_facility(&a, "EIDW");
+            T_ASSERT(fi >= 0 && a.fac[fi].has_asdex && a.fac[fi].has_tower);
+            T_ASSERT(fi >= 0 && fabs(a.fac[fi].tower.lat - 53.4275) < 1e-9 && fabs(a.fac[fi].tower.lon + 6.256) < 1e-9);
+            nas_artcc_free(&a);
+        }
+        buf_free(&d);
+        buf_free(&o);
+    }
+    T_CASE("nas tdls: the record keeps the route's picks, and reads one written before them");
+    {
+        nas_tdlsrec r, back;
+        buf b;
+        memset(&r, 0, sizeof r);
+        r.state = NAS_TDLS_DCL;
+        r.since_ms = 5;
+        buf_init(&b, 4096);
+        nas_put_tdlsrec(&b, &r); /* no picks: nil, as an older server wrote it */
+        T_EQ_INT(nas_read_tdlsrec(slice_make(b.p, b.len), &back), 0);
+        T_EQ_INT(back.npick, 0);
+        b.len = 0;
+        r.npick = 2;
+        snprintf(r.pick[0].sid, sizeof r.pick[0].sid, "SUROX2A");
+        snprintf(r.pick[0].trans, sizeof r.pick[0].trans, "SUROX");
+        snprintf(r.pick[1].opc_id, sizeof r.pick[1].opc_id, "west");
+        snprintf(r.pick[1].sid, sizeof r.pick[1].sid, "SUROX1A");
+        nas_put_tdlsrec(&b, &r);
+        T_EQ_INT(nas_read_tdlsrec(slice_make(b.p, b.len), &back), 0);
+        T_EQ_INT(back.npick, 2);
+        T_EQ_STR(back.pick[1].opc_id, "west");
+        T_EQ_STR(back.pick[0].trans, "SUROX");
+        buf_free(&b);
+    }
 }
 
 void suite_nas_surface(void)

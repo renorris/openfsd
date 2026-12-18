@@ -32,6 +32,7 @@
 
 #include "core/log.h"
 #include "v2/fsdmap.h"
+#include "v2srv/auto.h"
 #include "v2srv/internal.h"
 
 #define REFRESH_MS 60000 /* home tracks go to the other edges again this often */
@@ -337,8 +338,6 @@ static int drop_po(v2s_track *t, uint64_t from, uint64_t to)
 }
 
 /* The track of a target that is an aircraft seen here (created if new). */
-static void track_msg(v2srv *v, uint64_t from, const v2_msg *m, v2s_track **tp, int *chp);
-
 static v2s_track *track_for(v2srv *v, uint64_t target)
 {
     v2s_track *t;
@@ -359,22 +358,12 @@ void v2s_track_msg(v2srv *v, uint64_t from, const v2_msg *m)
 {
     v2s_track *t = NULL;
     int ch = 0;
-    uint64_t tg = m->type == V2_MSG_HANDOFF ? m->u.handoff.target : m->type == V2_MSG_ATC_DATA ? m->u.atc_data.target : 0;
-    v2s_track *t0 = tg != 0 ? get(v, tg) : NULL;
-    uint64_t prev = t0 != NULL ? t0->owner : 0, prev_to = t0 != NULL ? t0->handoff_to : 0;
-    char prev_label[sizeof t0->owner_label];
-    prev_label[0] = '\0';
-    if (t0 != NULL)
-        memcpy(prev_label, t0->owner_label, sizeof prev_label);
-    track_msg(v, from, m, &t, &ch);
-    if (ch && t != NULL && prev != 0 && t->owner != 0 && t->owner != prev && prev_to == t->owner)
-        v2s_auto_handoff(v, tg, prev, prev_label);
-}
-
-static void track_msg(v2srv *v, uint64_t from, const v2_msg *m, v2s_track **tp, int *chp)
-{
-    v2s_track *t = NULL;
-    int ch = 0;
+    uint64_t tg = m->type == V2_MSG_HANDOFF   ? m->u.handoff.target
+                  : m->type == V2_MSG_ATC_DATA ? m->u.atc_data.target
+                  : m->type == V2_MSG_POINTOUT ? m->u.pointout.target
+                                               : 0;
+    v2s_track_info before, after;
+    (void)v2s_track_view(v, tg, &before);
     switch (m->type) {
     case V2_MSG_HANDOFF: {
         const v2_handoff *h = &m->u.handoff;
@@ -468,10 +457,11 @@ static void track_msg(v2srv *v, uint64_t from, const v2_msg *m, v2s_track **tp, 
     if (t == NULL)
         return;
     if (ch) {
+        /* Deliver the accompanying records first, so the first TRACK
+         * showing the new owner also shows its completed handoff. */
+        (void)v2s_track_view(v, tg, &after);
+        v2s_auto_track(v, tg, from, &before, &after);
         changed(v, t, from);
-        *tp = get(v, m->type == V2_MSG_HANDOFF ? m->u.handoff.target : m->type == V2_MSG_ATC_DATA ? m->u.atc_data.target
-                                                                                                : m->u.pointout.target);
-        *chp = 1;
     } else if (empty(t)) {
         destroy(v, t); /* created for nothing */
     }
@@ -519,58 +509,70 @@ static int reserved_code(unsigned c)
            c == 07777u;
 }
 
-void v2s_track_code_request(v2s_sess *s, const v2_code_request *q)
+/* A code is busy if another aircraft holds it in its plan, is assigned
+ * it in its track, or squawks it. Prefer the current code in these banks. */
+uint16_t v2s_code_pick(v2srv *v, const v2_code_range *r, size_t n, uint64_t target, uint16_t current)
 {
-    v2srv *v = s->srv;
     unsigned char used[4096 / 8];
-    uint16_t code = V2_CODE_NONE;
+    char label[V2_LABEL_MAX + 1];
     uint32_t i, cap = world_cap(v->wd);
-    size_t j;
-    uint8_t k;
-    v2s_track *t = NULL;
-    v2_msg m;
-    memset(used, 0, sizeof used);
+    size_t j, k;
+    uint16_t held;
+    v2s_label_of(v, target, label, sizeof label);
+    held = v2s_auto_codes_held(v, label, used);
+    if (current == V2_CODE_NONE)
+        current = held;
     for (j = 0; j < v->tracks.cap; j++) {
         v2s_track *x = at(v, j);
-        if (x != NULL && x->target != q->target && x->beacon <= 07777u)
+        if (x != NULL && x->target != target && x->beacon <= 07777u)
             used[x->beacon >> 3] = (unsigned char)(used[x->beacon >> 3] | (1u << (x->beacon & 7u)));
     }
     for (i = 0; i < cap; i++) {
         world_ent *e = world_get(v->wd, i);
         const v2_motion *mo;
-        if (e == NULL || e->session == q->target || e->info.kind == V2_ROLE_ATC || (mo = world_latest(v->wd, i)) == NULL)
+        if (e == NULL || e->session == target || e->info.kind == V2_ROLE_ATC || (mo = world_latest(v->wd, i)) == NULL)
             continue;
         if (mo->disc.xpdr_code <= 07777u)
             used[mo->disc.xpdr_code >> 3] =
                 (unsigned char)(used[mo->disc.xpdr_code >> 3] | (1u << (mo->disc.xpdr_code & 7u)));
     }
-    if ((t = track_for(v, q->target)) != NULL) {
-        /* Already holding a code from these banks: keep it. */
-        for (k = 0; k < q->nranges && code == V2_CODE_NONE; k++)
-            if (t->beacon >= q->r[k].first && t->beacon <= q->r[k].last && !(used[t->beacon >> 3] & (1u << (t->beacon & 7u))))
-                code = t->beacon;
-        for (k = 0; k < q->nranges && code == V2_CODE_NONE; k++) {
-            unsigned c;
-            for (c = q->r[k].first; c <= q->r[k].last; c++)
-                if (!reserved_code(c) && !(used[c >> 3] & (1u << (c & 7u)))) {
-                    code = (uint16_t)c;
-                    break;
-                }
-        }
+    if (current <= 07777u && !(used[current >> 3] & (1u << (current & 7u))))
+        for (k = 0; k < n; k++)
+            if (current >= r[k].first && current <= r[k].last)
+                return current;
+    for (k = 0; k < n; k++) {
+        unsigned c;
+        for (c = r[k].first; c <= r[k].last && c <= 07777u; c++)
+            if (!reserved_code(c) && !(used[c >> 3] & (1u << (c & 7u))))
+                return (uint16_t)c;
     }
+    return V2_CODE_NONE;
+}
+
+void v2s_track_code_request(v2s_sess *s, const v2_code_request *q)
+{
+    v2srv *v = s->srv;
+    uint16_t code = V2_CODE_NONE;
+    v2s_track *t = track_for(v, q->target);
+    const char *label = t == NULL ? v2s_aplan_label(v, q->target) : NULL;
+    v2_msg m;
+    if (t != NULL || label != NULL)
+        code = v2s_code_pick(v, q->r, q->nranges, q->target, t ? t->beacon : V2_CODE_NONE);
+    if (label != NULL && code != V2_CODE_NONE && v2s_auto_plan_code(v, s->id, label, code) != 0)
+        code = V2_CODE_NONE;
     v2_msg_init(&m, V2_MSG_CODE_RESULT);
     m.u.code_result.req_id = q->req_id;
     m.u.code_result.target = q->target;
     m.u.code_result.code = code;
     (void)v2s_send(s, &m);
-    if (t == NULL)
-        return;
     if (code == V2_CODE_NONE) {
-        if (empty(t))
+        if (t != NULL && empty(t))
             destroy(v, t);
         return;
     }
     v->st.codes_assigned++;
+    if (t == NULL)
+        return;
     if (t->beacon != code || t->beacon_by != s->id) {
         char txt[5];
         v2_msg a;
@@ -595,6 +597,30 @@ void v2s_track_code_request(v2s_sess *s, const v2_code_request *q)
 }
 
 /* ---- the server acting for a controller --------------------------------------------------------- */
+
+int v2s_track_set_beacon(v2srv *v, uint64_t target, uint16_t code, uint64_t by)
+{
+    v2s_track *t;
+    char txt[5];
+    if (code > 07777u)
+        return -1;
+    txt[0] = (char)('0' + (code >> 9 & 7u));
+    txt[1] = (char)('0' + (code >> 6 & 7u));
+    txt[2] = (char)('0' + (code >> 3 & 7u));
+    txt[3] = (char)('0' + (code & 7u));
+    txt[4] = '\0';
+    /* as whoever assigned it, if they are online: everyone learns it as their BC */
+    if (by != 0 && v2s_atc_as(v, by, V2_ATC_BEACON, target, txt) == 0)
+        return 0;
+    if ((t = track_for(v, target)) == NULL)
+        return -1;
+    if (t->beacon == code)
+        return 0;
+    t->beacon = code;
+    t->beacon_by = by;
+    changed(v, t, 0);
+    return 0;
+}
 
 int v2s_track_view(v2srv *v, uint64_t target, v2s_track_info *out)
 {
@@ -808,6 +834,7 @@ void v2s_track_housekeep(v2srv *v)
 void v2s_track_remote(v2srv *v, const v2_track *k)
 {
     v2s_track *t = get(v, k->target);
+    v2s_track_info before, after;
     if (t != NULL && (k->revision < t->revision || (k->revision == t->revision && k->writer <= t->writer)))
         return; /* not newer */
     if (k->flags & V2_TRACK_GONE) {
@@ -817,14 +844,7 @@ void v2s_track_remote(v2srv *v, const v2_track *k)
     }
     if (t == NULL && (t = create(v, k->target)) == NULL)
         return;
-    if (t->owner != 0 && k->owner != 0 && k->owner != t->owner && t->handoff_to == k->owner) {
-        char prev_label[sizeof t->owner_label];
-        uint64_t prev = t->owner;
-        memcpy(prev_label, t->owner_label, sizeof prev_label);
-        v2s_auto_handoff(v, k->target, prev, prev_label);
-        if ((t = get(v, k->target)) == NULL)
-            return;
-    }
+    (void)v2s_track_view(v, k->target, &before);
     t->revision = k->revision;
     t->writer = k->writer;
     t->owner = k->owner;
@@ -840,6 +860,8 @@ void v2s_track_remote(v2srv *v, const v2_track *k)
     copy_text(t->gd, sizeof t->gd, k->global_data);
     t->npo = k->npo <= V2_MAX_POINTOUTS ? k->npo : V2_MAX_POINTOUTS;
     memcpy(t->po, k->po, sizeof t->po);
+    (void)v2s_track_view(v, k->target, &after);
+    v2s_auto_track(v, k->target, k->writer, &before, &after);
     deliver(v, t);
     if (empty(t))
         destroy(v, t);

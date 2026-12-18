@@ -5,7 +5,7 @@
  * polygons, hold bars), what each target is doing on it (arriving to a
  * runway end, departing from one, occupying a runway, crossing it), the
  * alerts that follow and the hold bars that light, and the shared records
- * the facility leader keeps them in (towerauto.c).
+ * the server's facility automation keeps them in (src/v2srv/towauto.c).
  *
  * Geometry comes from the facility's safety logic GeoJSON when the
  * operator supplies one (runway polygons with ids "lower - higher", taxiway
@@ -33,8 +33,8 @@
  * Pure: no I/O, no globals, no clocks (times are passed in, in network
  * milliseconds that wrap). No allocation outside the nas_sl_airport.
  */
-#ifndef OPENFSD_NAS_SURFACE_H
-#define OPENFSD_NAS_SURFACE_H
+#ifndef OPENFSD_ATC_SURFACE_H
+#define OPENFSD_ATC_SURFACE_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -43,7 +43,11 @@
 #include "core/slice.h"
 #include "atc/facility.h"
 #include "atc/navdata.h"
-#include "nas/tower.h"
+
+/* A point on the surface (degrees). */
+typedef struct {
+    double lat, lon;
+} nas_point;
 
 /* Parameters (feet, knots, seconds, degrees, nautical miles). */
 #define NAS_SL_ALERT_S 30.0          /* an arrival alerts this long before its threshold */
@@ -54,6 +58,10 @@
 #define NAS_SL_ROLL_KT 30.0          /* on a runway, aligned, at least this fast: rolling */
 #define NAS_SL_ROTATE_KT 60.0        /* a departure this fast in the arrival's direction is leaving */
 #define NAS_SL_TAXI_KT 3.0           /* crossing: moving at least this fast */
+#define NAS_ASDEX_COAST_MS 45000u    /* coasted and dropped tracks stay this long */
+#define NAS_ASDEX_SUSPEND_MS 3600000u /* suspended tracks */
+#define NAS_ASDEX_INHIBIT_MS 180000u /* a position's arrival alerts stay inhibited */
+#define NAS_SAID_RANGE_NM 100.0      /* SAID: its display's greatest range */
 #define NAS_SL_LANDED_S 90           /* on the ground this soon after being airborne: a landing */
 #define NAS_SL_HOLD_FT 250.0         /* NavData hold bars: from the protected runway's centreline */
 #define NAS_SL_WIDTH_FT 150.0        /* a runway whose width NavData does not give */

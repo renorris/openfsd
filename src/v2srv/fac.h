@@ -12,6 +12,7 @@
 #include "atc/acdata.h"
 #include "atc/facility.h"
 #include "atc/navdata.h"
+#include "atc/surface.h"
 #include "v2/msg.h"
 
 struct v2srv;
@@ -28,12 +29,21 @@ typedef struct {
     uint8_t hash[32];          /* SHA-256 */
 } v2s_ffile;
 
+/* An ASDE-X facility's surface geometry (runways, taxiways, hold bars). */
+typedef struct {
+    char artcc[NAS_ID_MAX + 1];
+    char fac[NAS_ID_MAX + 1];
+    nas_sl_airport *ap;
+} v2s_fsurf;
+
 /* The data the automation runs on, parsed from the directory. */
 typedef struct {
     nas_artcc *artcc;
     size_t nartcc;
     nas_navdata nav;
     nas_acdata ac;
+    v2s_fsurf *surf;
+    size_t nsurf;
 } v2s_fmodel;
 
 struct v2s_ffetch;             /* a session's file requests (facfiles.c) */
@@ -70,6 +80,8 @@ void v2s_fac_sess_free(struct v2s_sess *s);
 void v2s_fmodel_free(v2s_fmodel *m);
 /* An ARTCC of the model by id (NULL none). */
 const nas_artcc *v2s_fac_artcc(const v2s_fmodel *m, const char *id);
+/* An ASDE-X facility's surface geometry (NULL: none). */
+const nas_sl_airport *v2s_fac_surface(const v2s_fmodel *m, const char *fac);
 
 /* atcauto.c */
 void v2s_auto_start(struct v2srv *v);
@@ -83,9 +95,22 @@ int v2s_auto_owns(struct v2srv *v, const char *facility, uint8_t kind);
 void v2s_fac_stats(struct v2srv *v, size_t *files, size_t *artccs, size_t *running);
 /* A flight plan from another edge (FLIGHT_PLAN as it came, encoded p/n). */
 void v2s_auto_plan_remote(struct v2srv *v, const v2_msg *m, const uint8_t *p, size_t n);
-/* A handoff of target was accepted: from (from_label) had it. */
-void v2s_auto_handoff(struct v2srv *v, uint64_t target, uint64_t from, const char *from_label);
 /* Ask every other edge for its flight plans (a new lease holder). */
 void v2s_auto_ask_plans(struct v2srv *v);
+
+/* A session's POSITION record changed (old to now): the tracks of the
+ * positions it left go to whoever else works them. */
+void v2s_auto_position(struct v2srv *v, const char *artcc, uint64_t session, slice old, slice now);
+
+/* A plan kept for a callsign became its pilot's (stripsvc.c): the
+ * records about it follow it. */
+void v2s_auto_plan_attached(struct v2srv *v, uint64_t kept, uint64_t session);
+
+/* Kept plans' codes (eramauto.c): the codes the ARTCCs' plans hold but
+ * label's (a 4096-bit set, returns label's code or V2_CODE_NONE),
+ * and a code a controller (by) got for a plan of
+ * an aircraft not connected. */
+uint16_t v2s_auto_codes_held(struct v2srv *v, const char *label, unsigned char used[4096 / 8]);
+int v2s_auto_plan_code(struct v2srv *v, uint64_t by, const char *label, uint16_t code);
 
 #endif

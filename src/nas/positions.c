@@ -13,12 +13,12 @@
  * treats it as its own, and when a position is left the tracks follow the
  * rules of the position:
  *   - a primary position changed: tracks move with the controller, unless
- *     someone else still works the position left; then that controller's
- *     engine takes them (INIT_TRACK).
+ *     someone else still works the position left; then the server's
+ *     automation gives them to that controller (src/v2srv/atcauto.c).
  *   - a secondary position deactivated or closed: its tracks are dropped,
- *     unless someone else works it; then that controller takes them.
- * The engine that takes them is the one with the lowest session among
- * those on the position, so exactly one acts.
+ *     unless someone else works it; then that controller gets them.
+ * The controller that gets them is the lowest session on the position;
+ * its engine owns them on that position when it works it as a secondary.
  */
 #include "nas/internal.h"
 
@@ -140,9 +140,9 @@ void nas_pos_publish(nas *e, int force)
     buf_init(&b, V2_FACDATA_VALUE_MAX + 1024u);
     nas_put_posrec(&b, &r); /* without the time: the content */
     sig = fnv(2166136261u, b.p, b.len) | 1u;
-    if (!force && sig == e->ps.written_sig && nas_now(e) < e->ps.next_write) {
+    if (!force && sig == e->ps.written_sig) {
         buf_free(&b);
-        return;
+        return; /* unchanged */
     }
     r.alive_ms = nas_net_ms(e);
     buf_reset(&b);
@@ -153,10 +153,8 @@ void nas_pos_publish(nas *e, int force)
         nas_put_posrec(&b, &r);
     }
     nas_hex64(key, e->self);
-    if (!b.err && nas_frec_put(e, a->id, NAS_FK_POSITION, key, e->self, b.p, b.len) == 0) {
+    if (!b.err && nas_frec_put(e, a->id, NAS_FK_POSITION, key, e->self, b.p, b.len) == 0)
         e->ps.written_sig = sig;
-        e->ps.next_write = nas_now(e) + (uint64_t)NAS_PR_ALIVE_MS * 1000u;
-    }
     buf_free(&b);
 }
 
@@ -281,28 +279,18 @@ static int sec_remove(nas_secondary *s, uint64_t target)
     return 0;
 }
 
-/* Take target from a session that left position (we work it, and are the
- * lowest of those who do). */
-static void take_over(nas *e, uint64_t target, const char *position)
-{
-    nas_secondary *s;
-    if (nas_send_atc_data(e, V2_ATC_INIT_TRACK, target, NULL) != 0)
-        return;
-    s = e->pos != NULL && strcmp(e->pos->id, position) == 0 ? NULL : sec_of_pos(e, position);
-    if (s != NULL) {
-        sec_add(s, target);
-        nas_pos_publish(e, 0);
-    }
-}
-
+/* A session left a position this controller works as a secondary, and is
+ * the lowest of those who do: the server's automation gives it the tracks
+ * the session had there (src/v2srv/atcauto.c). They are owned on that
+ * secondary position here. */
 typedef struct {
     nas *e;
     uint64_t from;
     const nas_posrec *old;
-    const char *position;
+    nas_secondary *s;
 } primary_ctx;
 
-static void take_primary_one(void *ctx, v2c_aircraft *a)
+static void inherit_primary_one(void *ctx, v2c_aircraft *a)
 {
     primary_ctx *k = ctx;
     nas_ac *x = acx(a);
@@ -313,7 +301,7 @@ static void take_primary_one(void *ctx, v2c_aircraft *a)
         for (j = 0; j < k->old->pos[i].ntrk; j++)
             if (k->old->pos[i].trk[j] == a->session)
                 return; /* owned on a secondary */
-    take_over(k->e, a->session, k->position);
+    sec_add(k->s, a->session);
 }
 
 static int rec_works(const nas_posrec *r, const char *position)
@@ -329,33 +317,32 @@ static int rec_works(const nas_posrec *r, const char *position)
 static void positions_left(nas *e, uint64_t s, const nas_posrec *old, const nas_posrec *now)
 {
     uint8_t i, k;
+    int changed = 0;
     if (old == NULL || now == NULL || s == e->self || e->self == 0 || e->state != NAS_S_ONLINE || !e->active ||
         strcmp(e->role, "Observer") == 0)
         return;
     for (i = 0; i < old->npos; i++) {
         const nas_pr_pos *p = &old->pos[i];
+        nas_secondary *sec;
         if (!pos_works(p) || rec_works(now, p->position) || !nas_works(e, p->position) ||
-            lowest_on(e, p->position, s) != e->self)
+            lowest_on(e, p->position, s) != e->self || (sec = sec_of_pos(e, p->position)) == NULL)
             continue;
-        log_info("nas: %s: %s left a position this controller works; its tracks stay on it", e->callsign,
-                 old->callsign);
         if (p->primary) {
             primary_ctx c;
             c.e = e;
             c.from = s;
             c.old = old;
-            c.position = p->position;
+            c.s = sec;
             if (e->c != NULL)
-                v2c_each(e->c, take_primary_one, &c);
+                v2c_each(e->c, inherit_primary_one, &c);
         } else {
-            for (k = 0; k < p->ntrk; k++) {
-                v2c_aircraft *a = e->c ? v2c_find_session(e->c, p->trk[k]) : NULL;
-                nas_ac *x = acx(a);
-                if (x != NULL && x->have_track && x->trk.owner == s)
-                    take_over(e, p->trk[k], p->position);
-            }
+            for (k = 0; k < p->ntrk; k++)
+                sec_add(sec, p->trk[k]);
         }
+        changed = 1;
     }
+    if (changed)
+        nas_pos_publish(e, 0);
 }
 
 void nas_pos_frec(nas *e, const nas_frec *r, int del)
@@ -662,7 +649,7 @@ static void build_list(nas *e, llist *l)
         char sid[17];
         uint8_t k;
         int shown = 0;
-        if (x->session == e->self || x->r.npos == 0 || nas_posrec_stale(&x->r, nas_net_ms(e)))
+        if (x->session == e->self || x->r.npos == 0)
             continue;
         for (k = 0; k < x->r.npos && !shown; k++)
             shown = rel_has(&rel, x->r.pos[k].facility);
@@ -843,24 +830,6 @@ void nas_pos_changed(nas *e)
     free(sig);
     free(seen);
     free_list(&l);
-}
-
-uint64_t nas_pos_poll(nas *e, uint64_t now)
-{
-    uint64_t next;
-    if (e->state != NAS_S_ONLINE || e->dedup_k >= 0)
-        return UINT64_MAX;
-    if (e->ps.written_sig != 0 && now >= e->ps.next_write)
-        nas_pos_publish(e, 1);
-    if (now >= e->ps.next_check) {
-        /* records that went quiet leave the list (and come back if written) */
-        e->ps.next_check = now + 5000000u;
-        nas_pos_changed(e);
-    }
-    next = e->ps.next_check;
-    if (e->ps.written_sig != 0 && e->ps.next_write < next)
-        next = e->ps.next_write;
-    return next;
 }
 
 void nas_pos_reset(nas *e)
@@ -1054,66 +1023,6 @@ int nas_pos_change(nas *e, const nas_pos *p, char *err, size_t cap)
     nas_pos_changed(e);
     nas_owner_changed(e, e->self);
     return 0;
-}
-
-/* ---- the leader --------------------------------------------------------------------- */
-
-uint64_t nas_leader_of(nas *e, const char *facility)
-{
-    nas_leader_cand *c;
-    size_t i, n = 0;
-    uint64_t r;
-    uint32_t now = nas_net_ms(e);
-    if (e->ps.n == 0 || (c = calloc(e->ps.n, sizeof *c)) == NULL)
-        return 0;
-    for (i = 0; i < e->ps.n; i++) {
-        const nas_pr_ent *x = &e->ps.e[i];
-        uint8_t k;
-        c[n].session = x->session;
-        for (k = 0; k < x->r.npos; k++)
-            if (pos_works(&x->r.pos[k]) &&
-                (strcmp(x->r.pos[k].facility, facility) == 0 || strcmp(x->r.pos[k].radar_facility, facility) == 0))
-                c[n].works = 1;
-        c[n].controls = x->r.active && x->r.role != NAS_ROLE_OBSERVER;
-        c[n].alive = !nas_posrec_stale(&x->r, now);
-        n++;
-    }
-    r = nas_leader_pick(c, n);
-    free(c);
-    return r;
-}
-
-uint64_t nas_artcc_leader(nas *e)
-{
-    const nas_artcc *a = art(e);
-    nas_leader_cand *c;
-    size_t i, n = 0;
-    uint64_t r;
-    uint32_t now = nas_net_ms(e);
-    if (a == NULL || e->ps.n == 0 || (c = calloc(e->ps.n, sizeof *c)) == NULL)
-        return 0;
-    for (i = 0; i < e->ps.n; i++) {
-        const nas_pr_ent *x = &e->ps.e[i];
-        c[n].session = x->session;
-        c[n].works = strcmp(x->artcc, a->id) == 0;
-        c[n].controls = x->r.active && x->r.role != NAS_ROLE_OBSERVER;
-        c[n].alive = !nas_posrec_stale(&x->r, now);
-        n++;
-    }
-    r = nas_leader_pick(c, n);
-    free(c);
-    return r;
-}
-
-int nas_acts_for(nas *e, uint64_t writer)
-{
-    if (e->self == 0)
-        return 0;
-    if (writer == e->self)
-        return 1;
-    if (writer != 0 && nas_pr_of(e, writer) != NULL)
-        return 0; /* another engine: it acts for itself */
-    return nas_artcc_leader(e) == e->self;
 }
 
 /* ---- text senders ------------------------------------------------------------------- */

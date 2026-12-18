@@ -2,9 +2,10 @@
 /* SPDX-License-Identifier: MIT */
 
 /* Flight strip and clearance records (strips.h). */
-#include "nas/strips.h"
+#include "atc/strips.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char *const TYPES[NAS_STRIP_TYPES] = {
@@ -389,6 +390,38 @@ static int is_sid(const nas_tdls_trans *t, size_t n, const char *w, size_t len)
         if (t[i].sid != NULL && strlen(t[i].sid) == len && memcmp(t[i].sid, w, len) == 0)
             return 1;
     return 0;
+}
+
+const nas_tdls_tr *nas_tdls_select(const nas_artcc *a, int fac, int opc, const char *route)
+{
+    const nas_fac *f;
+    nas_tdls_trans *t;
+    size_t *at, i, n = 0;
+    int k;
+    if (a == NULL || fac < 0 || (size_t)fac >= a->nfac)
+        return NULL;
+    f = &a->fac[fac];
+    if (f->ntdls == 0)
+        return NULL;
+    t = calloc(f->ntdls, sizeof *t);
+    at = calloc(f->ntdls, sizeof *at);
+    if (t == NULL || at == NULL) {
+        free(t);
+        free(at);
+        return NULL;
+    }
+    for (i = f->tdls0; i < f->tdls0 + f->ntdls; i++)
+        if (a->tdls[i].opc == opc) {
+            t[n].sid = a->tdls[i].sid;
+            t[n].id = a->tdls[i].trans_id;
+            t[n].first_point = a->tdls[i].first;
+            at[n++] = i;
+        }
+    k = nas_tdls_pick(t, n, route, f->tdls_def_trans[0] ? f->tdls_def_trans : NULL);
+    i = k >= 0 ? at[k] : 0;
+    free(t);
+    free(at);
+    return k >= 0 ? &a->tdls[i] : NULL;
 }
 
 int nas_tdls_pick(const nas_tdls_trans *t, size_t n, const char *route, const char *def_id)

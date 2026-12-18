@@ -17,7 +17,7 @@
  *                controller of the facility
  *   positions.c  open positions: this session's record (primary and
  *                secondary positions), everyone's, the controller list,
- *                who owns what on which position, the facility leader
+ *                who owns what on which position
  *   plans.c      flight plans: every plan of the network the client is
  *                shown (the ARTCC's, and those of aircraft in view)
  *
@@ -47,9 +47,9 @@
 #include "atc/navdata.h"
 #include "atc/posrec.h"
 #include "nas/stars.h"
-#include "nas/strips.h"
+#include "atc/strips.h"
 #include "nas/tower.h"
-#include "nas/surface.h"
+#include "atc/surface.h"
 #include "net/udp.h"
 
 #define NAS_MAX_TOKENS 4
@@ -246,8 +246,7 @@ typedef struct {
     uint64_t next_sweep;           /* endpoint clock, us */
     int have_local;                /* an observer's or inactive display's own configuration: */
     int vector_minutes, crr_color; /*   (not the sector's) */
-    uint64_t next_auto;            /* endpoint clock: the next automation pass */
-    uint64_t next_ca;              /* endpoint clock: the next conflict alert pass (leader) */
+    uint64_t next_lines;           /* endpoint clock: the next route line refresh */
     nas_eram_shown lines, crr, conflicts, vtracks;
     int have_ql;                   /* an observer's or inactive display's own quick look */
     nas_eqlrec ql;
@@ -273,7 +272,7 @@ typedef struct {
 #define NAS_FREC_MAX 4096
 
 /* A surface track the client has whose target went away: it waits a
- * little for the facility leader's coast record before it is deleted. */
+ * little for the server's coast record before it is deleted. */
 #define NAS_TWR_LOST 32
 typedef struct {
     char id[17];                   /* "" unused */
@@ -289,33 +288,12 @@ typedef struct {
     nas_sl_airport *ap;            /* NULL: none (no runways known) */
 } nas_tower_geoent;
 
-/* What the facility leader remembers between passes (towerauto.c). */
-typedef struct {
-    char fac[NAS_ID_MAX + 1];
-    int sys;
-    uint64_t session;
-    char id[17];                   /* the track id */
-    uint8_t seen;                  /* in this pass */
-    uint8_t departed;              /* climbed out of coverage */
-    nas_sl_coast snap;             /* the data block as last seen */
-} nas_tower_tracked;
-
-typedef struct {
-    char fac[NAS_ID_MAX + 1];
-    char key[NAS_FREC_KEY_MAX + 1];
-    int clear;                     /* passes without it */
-} nas_tower_alert_count;
-
 /* The tower displays' engine-wide state. */
 typedef struct {
     nas_tower_slot slot[NAS_TWR_SLOTS];
     uint64_t next_sweep;           /* endpoint clock, us */
     nas_tower_lost lost[NAS_TWR_LOST];
     nas_tower_geoent geo[NAS_TWR_GEO];
-    nas_tower_tracked *trk;        /* the leader's */
-    size_t ntrk, captrk;
-    nas_tower_alert_count *ac;
-    size_t nac, capac;
 } nas_tower_state;
 
 /* Shared facility records (frec.c): a copy of each record of the
@@ -361,8 +339,6 @@ typedef struct {
     size_t nsent, capsent;
     uint32_t written_sig;          /* our record's content as last written (0: not written) */
     int no_write;                  /* an observer on a server that keeps observers' records from it */
-    uint64_t next_write;           /* endpoint clock: written again (liveness) */
-    uint64_t next_check;           /* endpoint clock: look for records gone quiet */
 } nas_pos_state;
 
 /* Every flight plan the engine knows (plans.c). */
@@ -377,7 +353,6 @@ typedef struct {
     int vfr;                       /* rules V */
     char ecid[4];                  /* computer id ("" none yet), from the CID records */
     char shown[LNK_NAME_MAX + 1];  /* the aircraft id the client has it under ("" none) */
-    uint64_t cid_wait;             /* endpoint clock: shown without a computer id since (0: not) */
     uint8_t active;                /* shown as active */
 } nas_plan;
 
@@ -456,7 +431,6 @@ struct nas {
     uint32_t old_freq_hz;          /* the position left by a change: still received */
     nas_pos_state ps;
     nas_plan_state pl;
-    uint64_t sh_next_cid;          /* endpoint clock: the next computer id pass */
     int unbind_why;                /* the reason of the unbind being handled (V2_UNBIND_*) */
     int link_down;                 /* the network link is down (the client was told) */
     int dedup_k;                   /* the callsign alternative being checked (-1: done) */
@@ -678,10 +652,6 @@ void nas_tower_free(nas *e);
 /* A shared record changed (del: it is gone; r stays valid for the call). */
 void nas_tower_frec(nas *e, const nas_frec *r, int del);
 
-#define NAS_ASDEX_COAST_MS 45000u      /* coasted and dropped tracks stay this long */
-#define NAS_ASDEX_SUSPEND_MS 3600000u  /* suspended tracks */
-#define NAS_ASDEX_INHIBIT_MS 180000u   /* a position's arrival alerts stay inhibited */
-uint32_t nas_tower_coast_ms(const nas *e);
 uint32_t nas_tower_suspend_ms(const nas *e);
 uint32_t nas_tower_inhibit_ms(const nas *e);
 /* The slot of a facility with tower state (add: take a free one); -1. */
@@ -689,31 +659,12 @@ int nas_tower_slot_of(nas *e, const char *fac, int add);
 /* A facility's surface geometry (loaded once; NULL: none). */
 const nas_sl_airport *nas_tower_geometry(nas *e, const char *fac);
 /* The facilities whose ASDE-X or SAID the client shows (its POSITION
- * record says so: their leaders are picked among those engines too). */
+ * record says so). */
 size_t nas_tower_shows(nas *e, char out[][NAS_ID_MAX + 1], size_t max);
-/* What the leader needs of a target in view at slot: its track as a coast
- * record would keep it (1: it has one, dropped set when its destination is
- * the facility's airport; 0: none). silent: no track, and none to coast
- * (it climbed out of the coverage, or is still seen without a track). */
-int nas_tower_snap(nas *e, v2c_aircraft *a, int sys, int slot, nas_sl_coast *out, int *silent);
-/* A target as the safety logic sees it at an ASDE-X slot (label: line 2
- * of an alert); 0, or -1 (not in coverage). */
-int nas_tower_sl_target(nas *e, v2c_aircraft *a, int slot, nas_sl_target *t, char label[16]);
 /* The facility's safety logic rules (positions, configuration). */
 void nas_tower_rules(nas *e, const char *fac, const nas_sl_state *st, nas_sl_rules *out);
 /* Read a facility's ASDEX_SAFETY record (initial state when none). */
 void nas_tower_state_of(nas *e, const char *fac, nas_sl_state *out);
-
-/* ---- towerauto.c --------------------------------------------------------------------- */
-
-/* The leader of a facility's surface automation: the lowest live
- * controlling session whose POSITION record works it or shows its surface
- * displays (the same at every engine). */
-uint64_t nas_tower_leader(nas *e, const char *fac);
-/* The leader's pass (each sweep): coasted, dropped and suspended tracks,
- * arrival alert inhibits, alerts, hold bars. */
-void nas_tower_auto(nas *e);
-void nas_tower_auto_free(nas *e);
 
 /* ---- strips.c ----------------------------------------------------------------------- */
 
@@ -761,7 +712,7 @@ void nas_frec_reset(nas *e);
 
 /* What tracks and plans share beyond the v2 track: NAS_TRACK records (one
  * copy per ARTCC, the newest wins), the ERAM computer ids (CID records,
- * allocated by the ARTCC's leader), plan activation, auto-tracking. */
+ * given by the server), plan activation, auto-tracking. */
 extern const nas_view_hooks nas_shared_view;
 /* A shared record changed: the displays it concerns are shown again. */
 void nas_shared_frec(nas *e, const nas_frec *r, int del);
@@ -796,8 +747,7 @@ void nas_autotrack_call(nas *e, nas_conn *c, slice inv, const char *method, mp_r
 /* ---- positions.c ------------------------------------------------------------------- */
 
 const char *nas_pos_type(const nas_artcc *a, const nas_pos *p);
-/* This session's record: written when it changes, and every
- * NAS_PR_ALIVE_MS (force: now). */
+/* This session's record: written when it changes (force: now). */
 void nas_pos_publish(nas *e, int force);
 /* The session ends: its record goes. */
 void nas_pos_withdraw(nas *e);
@@ -806,7 +756,6 @@ void nas_pos_frec(nas *e, const nas_frec *r, int del);
 /* Something the controller list shows changed: send the client the
  * difference. */
 void nas_pos_changed(nas *e);
-uint64_t nas_pos_poll(nas *e, uint64_t now);
 void nas_pos_reset(nas *e);
 /* A session's record (NULL: none). */
 const nas_posrec *nas_pr_of(nas *e, uint64_t session);
@@ -844,16 +793,6 @@ int nas_sec_close(nas *e, const char *facility, const char *position, char *err,
 int nas_sec_activate(nas *e, const char *facility, const char *position, int on, char *err, size_t cap);
 /* The primary position moves to p (same facility). */
 int nas_pos_change(nas *e, const nas_pos *p, char *err, size_t cap);
-/* The session that runs a facility's automation (0: nobody). */
-uint64_t nas_leader_of(nas *e, const char *facility);
-/* The leader of this session's ARTCC: of the sessions whose records are in
- * its channel, the lowest live one that controls, else any live one. */
-uint64_t nas_artcc_leader(nas *e);
-/* Does this engine write what a change made by writer implies (records a
- * track change calls for)? The writer's own engine does; for a writer that
- * is no engine (a plaintext or plain v2 controller, the server), the
- * ARTCC's leader. */
-int nas_acts_for(nas *e, uint64_t writer);
 /* How text from a session is signed: its radio name (radio) or facility
  * and position name; else its callsign (NULL: not a session with a
  * record). */

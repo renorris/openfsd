@@ -18,6 +18,8 @@
 
 #include "core/buf.h"
 #include "core/msgpack.h"
+#include "atc/eramgeo.h"
+#include "atc/fields.h"
 #include "nas/stars.h"
 
 /* Topic categories and entity kinds by number (the UDP side channel's form). */
@@ -27,19 +29,6 @@
 #define NAS_ENTITY_ERAM_TARGET 12
 #define NAS_ENTITY_ERAM_HISTORY 13
 #define NAS_ENTITY_ERAM_TRACK 14
-
-/* Target symbols. */
-enum {
-    NAS_ESYM_PRIMARY = 0,       /* uncorrelated primary (strong) */
-    NAS_ESYM_PRIMARY_WEAK = 1,
-    NAS_ESYM_CORR_PRIMARY = 2,
-    NAS_ESYM_BEACON = 3,        /* uncorrelated beacon (below the conflict alert floor) */
-    NAS_ESYM_CORR_BEACON = 4,
-    NAS_ESYM_REDUCED = 5,       /* correlated, in reduced separation airspace */
-    NAS_ESYM_IDENT = 6,
-    NAS_ESYM_MCI = 7,           /* Mode C intruder: uncorrelated, above the floor */
-    NAS_ESYM_VFR = 8            /* code 1200 below the floor */
-};
 
 /* Data block formats. */
 enum { NAS_EDB_UNPAIRED_LDB, NAS_EDB_PAIRED_LDB, NAS_EDB_FDB, NAS_EDB_CDB };
@@ -279,25 +268,5 @@ typedef struct {
 
 /* Classify a message (keypad inversion applied to leader directions). */
 int nas_eram_parse(const nas_eram_msg *m, nas_eram_cmd *out);
-
-/* ---- the fourth line on a shared scratchpad ---------------------------------------- */
-
-/* Every controller client keeps one scratchpad per aircraft; headings and
- * speeds travel in it in the common forms ("H270", "S250", "0.79"). The
- * ERAM fourth line keeps the latest of each kind. */
-enum { NAS_HSF_TEXT, NAS_HSF_HEADING, NAS_HSF_SPEED };
-
-typedef struct {
-    char heading[8], speed[8], text[65];
-} nas_eram_hsf;
-
-/* What a scratchpad text holds; for headings and speeds, the display form
- * in out ("H270", "20L", "PH", "S250+", "M79"). */
-int nas_eram_hsf_class(const char *s, char *out, size_t cap);
-/* The fourth line after the scratchpad went from before to after (an
- * empty one clears the item the scratchpad held). */
-void nas_eram_hsf_apply(nas_eram_hsf *h, const char *before, const char *after);
-/* The scratchpad text for a display-form speed ("M79" -> "0.79"). */
-void nas_eram_speed_wire(const char *display, char *out, size_t cap);
 
 #endif

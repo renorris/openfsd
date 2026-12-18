@@ -2374,6 +2374,21 @@ static void test_kept_plans(void)
     T_ASSERT(fx_expect(&f, &ctr, "$AMEIDW_APP:*A:EIN22:I:B738/L:450:EIDW:", line, sizeof line) == 0);
     T_ASSERT(strstr(line, "LIFFY UL975 STU") != NULL);
 
+    /* Without a facility model the server cannot reserve a code for
+     * the absent pilot, even if the bank is free. */
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_CODE_REQUEST);
+        m.u.code_request.req_id = 1;
+        m.u.code_request.target = kept;
+        m.u.code_request.nranges = 1;
+        m.u.code_request.r[0].first = 04601;
+        m.u.code_request.r[0].last = 04677;
+        T_EQ_INT(v2c_send(nas, &m), 0);
+        T_ASSERT(fx_until(&f, &t_nas->code_results));
+        T_EQ_INT(t_nas->code, V2_CODE_NONE);
+    }
+
     /* the plaintext controller amends it: the same plan, for everyone */
     tc_send(&f.e, &ctr, "$AMEIDW_CTR:SERVER:EIN22:I:B738/L:450:EIDW:1200:0:37000:EGLL:1:0:2:0::/V/:LIFFY2");
     T_ASSERT(fp_route_is(&f, t_nas, "LIFFY2"));

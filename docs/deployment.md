@@ -189,8 +189,10 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
 - **Sectors** are claimed through the core, which uses the group's fenced sector store. An owner
   that is online on another edge keeps its sector.
 - **Facility automation** ([v2 server](v2-server.md#facility-automation)) runs each ARTCC on one
-  edge, the one holding its lease in the same sector store. Give every edge the same
-  `--v2-facility-dir`, and keep the edges' clocks in step (NTP).
+  edge, the one holding its lease in the same sector store. That edge subscribes to the airspace
+  the ARTCC's automation looks at (its terminal areas, 400 NM around its en route display centres,
+  and its towers' surface ranges), so it sees every aircraft there wherever it is connected. Give
+  every edge the same `--v2-facility-dir`, and keep the edges' clocks in step (NTP).
 - **Flight plans** are kept by the core's store under the pilot's account and label
   ([flight plans](v2-server.md#flight-plans)). An edge writes them (filing, amendments, and the
   activity of attached plans) and looks one up (at a login, a resume or a label change) through
@@ -248,7 +250,7 @@ to the aircraft's cell, from the cached subscription map:
 | Majority of the core group lost | The core is read-only: existing sessions keep flying and talking, and resumes with valid tokens are admitted. New logins, sector claims and flight plan writes are refused with a clear message. | "login temporarily unavailable" for new users | — |
 | Network partition | The majority side carries on, and minority leaders step down (term fencing). Edges cut off from the core keep serving their sessions and keep exchanging positions with the edges they can reach. | users on the cut-off edge cannot log in anew | edge cut off for 15 s: no gap between its clients and the other edge's (longest 0.3 s, as without a fault) |
 | Relay lost | The edges switch to another relay of the region, or go direct. | a gap under 1 s for some remote traffic | longest gap 0.7 s |
-| Edge running facility automation lost | Its leases lapse; another edge with the facility data takes each ARTCC within about 30 s and carries on from the records already written (line numbers stay). | conflict alerts, line numbers for new flights and automatic scratchpads pause meanwhile | in-process test: taken over after 28 s, no number changed |
+| Edge running facility automation lost | Its leases lapse; another edge with the facility data takes each ARTCC within about 30 s and carries on from the records already written (line numbers, computer ids, printed strips and surface coast ids stay). | conflict alerts, line numbers and computer ids for new flights, strip printing and automatic scratchpads pause meanwhile | in-process test: taken over after 26 s, no number, id, strip or coast id changed |
 
 ### Health
 

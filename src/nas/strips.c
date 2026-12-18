@@ -20,7 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "nas/strips.h"
+#include "atc/strips.h"
 
 #define CAT "FlightStrips"
 
@@ -657,6 +657,7 @@ typedef struct {
     int fi;
     uint64_t s[16];
     size_t n;
+    int out_of_view;            /* worked by someone the client does not see */
 } staff_ctx;
 
 static void staff_one(void *ctx, v2c_aircraft *a)
@@ -719,7 +720,23 @@ static void c_move(cmd *k)
         w.fi = to;
         if (k->e->c != NULL)
             v2c_each(k->e->c, staff_one, &w);
-        if (w.n > 0) {
+        /* the facility may be worked by a controller out of view: their
+         * open positions say so (the server deletes a strip pushed to a
+         * facility nobody works) */
+        {
+            const char *fid = art(k->e)->fac[to].id;
+            size_t q;
+            uint8_t j;
+            for (q = 0; q < k->e->ps.n && w.n == 0 && !w.out_of_view; q++) {
+                const nas_pr_ent *x = &k->e->ps.e[q];
+                if (x->session == k->e->self || !x->r.active || x->r.role == NAS_ROLE_OBSERVER)
+                    continue;
+                for (j = 0; j < x->r.npos; j++)
+                    if ((x->r.pos[j].primary || x->r.pos[j].active) && strcmp(x->r.pos[j].facility, fid) == 0)
+                        w.out_of_view = 1;
+            }
+        }
+        if (w.n > 0 || w.out_of_view) {
             l.how = NAS_STRIP_PLACED;
             if (put_rec(k->e, pos.facility, &it, &l) != 0) {
                 fail(k, "Too many strips.");
@@ -729,7 +746,7 @@ static void c_move(cmd *k)
         nas_frec_del(k->e, fac, NAS_FK_STRIP, id);
         for (i = 0; i < w.n && is_pilot(a); i++)
             (void)nas_send_atc_data_to(k->e, V2_ATC_STRIP, w.s[i], a->session, NULL);
-        result_move(k, w.n == 0);
+        result_move(k, w.n == 0 && !w.out_of_view);
     }
 }
 

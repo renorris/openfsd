@@ -7,12 +7,25 @@
  *
  * Pure: no I/O, no globals.
  */
-#ifndef OPENFSD_NAS_ERAMGEO_H
-#define OPENFSD_NAS_ERAMGEO_H
+#ifndef OPENFSD_ATC_ERAMGEO_H
+#define OPENFSD_ATC_ERAMGEO_H
 
 #include <stddef.h>
 
 #include "atc/facility.h"
+
+/* Target symbols. */
+enum {
+    NAS_ESYM_PRIMARY = 0,       /* uncorrelated primary (strong) */
+    NAS_ESYM_PRIMARY_WEAK = 1,
+    NAS_ESYM_CORR_PRIMARY = 2,
+    NAS_ESYM_BEACON = 3,        /* uncorrelated beacon (below the conflict alert floor) */
+    NAS_ESYM_CORR_BEACON = 4,
+    NAS_ESYM_REDUCED = 5,       /* correlated, in reduced separation airspace */
+    NAS_ESYM_IDENT = 6,
+    NAS_ESYM_MCI = 7,           /* Mode C intruder: uncorrelated, above the floor */
+    NAS_ESYM_VFR = 8            /* code 1200 below the floor */
+};
 
 #define NAS_ECA_LOOKAHEAD_S 240    /* conflict alert: four minutes ahead */
 #define NAS_ECA_LATERAL_NM 5.0     /* lateral minimum */
@@ -20,6 +33,13 @@
 #define NAS_ECA_VERTICAL_FT 1000   /* vertical minimum */
 #define NAS_ECA_REDUCED_CEIL_FT 23000 /* reduced separation at or below FL230 */
 #define NAS_ECA_LEVEL_FPM 300      /* slower than this is level flight */
+
+#define NAS_ERAM_COAST_MS 300000u       /* a coasting track is dropped after this */
+#define NAS_ERAM_ROUTE_MS 30000u        /* route lines go this long after the last one was added */
+#define NAS_ERAM_ROUTE_GRACE_MS 5000u   /*   and their records this long after that */
+#define NAS_ERAM_CA_MS 5000u            /* a conflict alert pass */
+#define NAS_ERAM_NEAR_NM 10.0           /* QT: a location this near a target associates with it */
+#define NAS_ERAM_CA_PAIR_NM 80.0        /* conflict alert: farther apart cannot close in four minutes */
 
 /* An aircraft as conflict alert sees it. */
 typedef struct {
@@ -43,7 +63,7 @@ int nas_eca_conflict(const nas_eca_ac *a, const nas_eca_ac *b, double lateral_nm
  * ceiling? */
 int nas_eram_reduced(const nas_asr *sites, size_t n, double lat, double lon, int alt_ft);
 
-/* A target's symbol (NAS_ESYM_*, eram.h): standby transponders are
+/* A target's symbol (NAS_ESYM_*): standby transponders are
  * primaries (correlated when the track is); an ident is an identing
  * beacon; a correlated beacon is reduced separation in that airspace;
  * uncorrelated beacons above the conflict alert floor are Mode C

@@ -79,14 +79,12 @@ typedef struct {
     /* STARS coordination timing (0: defaults: a release lasts 3 min, its
      * warning comes 1 min before the end, a recall shows 10 s) */
     int coord_ack_ms, coord_warn_ms, coord_recall_ms;
-    /* ERAM timing (0: defaults: a coasting track is dropped after 5 min,
-     * route lines go 30 s after the last one was added, conflict alert
-     * runs every 5 s) */
-    int eram_coast_ms, eram_route_ms, eram_ca_ms;
-    /* ASDE-X and SAID timing (0: defaults: coasted and dropped tracks stay
-     * 45 s, suspended ones 1 h; a position's arrival alerts stay inhibited
-     * 3 min) */
-    int asdex_coast_ms, asdex_suspend_ms, asdex_inhibit_ms;
+    /* Display timing, as the server's automation has it (0: defaults:
+     * route lines show 30 s after the last one was added; a suspended
+     * surface track ends after 1 h; a position's arrival alerts stay
+     * inhibited 3 min) */
+    int eram_route_ms;
+    int asdex_suspend_ms, asdex_inhibit_ms;
 } nas_config;
 
 void nas_config_defaults(nas_config *c);

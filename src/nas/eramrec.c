@@ -419,76 +419,7 @@ static int sector_token(const char *s)
 }
 
 /* A heading entry: Hnnn, nnL / nnR (degrees to turn), PH (present heading). */
-static int heading_form(const char *s)
-{
-    size_t n = strlen(s), i;
-    if (strcmp(s, "PH") == 0)
-        return 1;
-    if (n == 4 && s[0] == 'H' && all_digits(s + 1, 3)) {
-        int v = (s[1] - '0') * 100 + (s[2] - '0') * 10 + (s[3] - '0');
-        return v >= 1 && v <= 360;
-    }
-    if (n >= 2 && n <= 4 && (s[n - 1] == 'L' || s[n - 1] == 'R')) {
-        for (i = 0; i + 1 < n; i++)
-            if (!is_digit(s[i]))
-                return 0;
-        return 1;
-    }
-    return 0;
-}
 
-/* A speed entry into its display form: knots ("250", "S250", with + or -)
- * -> "S250+"; Mach ("M79", "M.79", ".79", "0.79") -> "M79". bare: digits
- * alone are knots (an entry; a scratchpad's digits are text). */
-static int speed_form(const char *s, int bare, char *out, size_t cap)
-{
-    size_t n = strlen(s), i = 0, d;
-    char mod = '\0';
-    char tmp[8];
-    if (n > 0 && (s[n - 1] == '+' || s[n - 1] == '-')) {
-        mod = s[n - 1];
-        n--;
-    }
-    if (n == 0 || n > 5)
-        return 0;
-    if (s[0] == 'M' || s[0] == '.' || (s[0] == '0' && n > 1 && s[1] == '.')) {
-        /* Mach */
-        if (s[0] == 'M')
-            i = 1;
-        else if (s[0] == '0')
-            i = 1;
-        if (i < n && s[i] == '.')
-            i++;
-        else if (s[0] != 'M')
-            return 0;
-        d = n - i;
-        if (d != 2 || !is_digit(s[i]) || !is_digit(s[i + 1]))
-            return 0;
-        tmp[0] = 'M';
-        tmp[1] = s[i];
-        tmp[2] = s[i + 1];
-        tmp[3] = mod;
-        tmp[4] = '\0';
-    } else {
-        if (s[0] == 'S')
-            i = 1;
-        else if (!bare)
-            return 0;
-        d = n - i;
-        if (d < 2 || d > 3)
-            return 0;
-        tmp[0] = 'S';
-        for (n = 0; n < d; n++) {
-            if (!is_digit(s[i + n]))
-                return 0;
-            tmp[1 + n] = s[i + n];
-        }
-        tmp[1 + d] = mod;
-        tmp[2 + d] = '\0';
-    }
-    copy_cap(out, cap, tmp, strlen(tmp));
-    return 1;
-}
 
 /* Free text in a QS entry starts with U+0087 (UTF-8 C2 87). */
 #define FREE_TEXT "\xC2\x87"
@@ -512,7 +443,7 @@ static int hsf_entry(const char *t, nas_eram_cmd *o)
         return 0;
     }
     if (slash == NULL) {
-        if (!heading_form(t))
+        if (!nas_heading_form(t))
             return -1;
         copy_cap(o->heading, sizeof o->heading, t, strlen(t));
         o->set_heading = 1;
@@ -529,7 +460,7 @@ static int hsf_entry(const char *t, nas_eram_cmd *o)
         if (strcmp(left, "*") == 0) {
             o->set_heading = -1;
         } else if (left[0]) {
-            if (!heading_form(left))
+            if (!nas_heading_form(left))
                 return -1;
             copy_cap(o->heading, sizeof o->heading, left, ln);
             o->set_heading = 1;
@@ -537,7 +468,7 @@ static int hsf_entry(const char *t, nas_eram_cmd *o)
         if (strcmp(right, "*") == 0) {
             o->set_speed = -1;
         } else if (right[0]) {
-            if (!speed_form(right, 1, o->speed, sizeof o->speed))
+            if (!nas_speed_form(right, 1, o->speed, sizeof o->speed))
                 return -1;
             o->set_speed = 1;
         }
@@ -1189,66 +1120,4 @@ int nas_eram_parse(const nas_eram_msg *m, nas_eram_cmd *o)
         return o->kind = NAS_EM_BEACON;
     default: return bad(o, "FORMAT");
     }
-}
-
-/* ---- the fourth line on a shared scratchpad ----------------------------------------- */
-
-int nas_eram_hsf_class(const char *s, char *out, size_t cap)
-{
-    if (out && cap)
-        out[0] = '\0';
-    if (s == NULL || s[0] == '\0')
-        return NAS_HSF_TEXT;
-    if (heading_form(s)) {
-        if (out)
-            copy_cap(out, cap, s, strlen(s));
-        return NAS_HSF_HEADING;
-    }
-    {
-        char tmp[8];
-        if (speed_form(s, 0, tmp, sizeof tmp)) {
-            if (out)
-                copy_cap(out, cap, tmp, strlen(tmp));
-            return NAS_HSF_SPEED;
-        }
-    }
-    return NAS_HSF_TEXT;
-}
-
-void nas_eram_hsf_apply(nas_eram_hsf *h, const char *before, const char *after)
-{
-    char v[8];
-    int k;
-    if (after == NULL || after[0] == '\0') {
-        switch (nas_eram_hsf_class(before, NULL, 0)) {
-        case NAS_HSF_HEADING: h->heading[0] = '\0'; break;
-        case NAS_HSF_SPEED: h->speed[0] = '\0'; break;
-        default: h->text[0] = '\0'; break;
-        }
-        return;
-    }
-    k = nas_eram_hsf_class(after, v, sizeof v);
-    if (k == NAS_HSF_HEADING)
-        copy_cap(h->heading, sizeof h->heading, v, strlen(v));
-    else if (k == NAS_HSF_SPEED)
-        copy_cap(h->speed, sizeof h->speed, v, strlen(v));
-    else
-        copy_cap(h->text, sizeof h->text, after, strlen(after));
-}
-
-void nas_eram_speed_wire(const char *display, char *out, size_t cap)
-{
-    char tmp[8];
-    size_t n = strlen(display);
-    if (n >= 3 && display[0] == 'M' && n <= 4) {
-        tmp[0] = '0';
-        tmp[1] = '.';
-        tmp[2] = display[1];
-        tmp[3] = display[2];
-        tmp[4] = n == 4 ? display[3] : '\0';
-        tmp[5] = '\0';
-        copy_cap(out, cap, tmp, strlen(tmp));
-        return;
-    }
-    copy_cap(out, cap, display, n);
 }

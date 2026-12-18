@@ -249,8 +249,12 @@ typedef struct {
     const char *facility_dir;    /* facility data the operator placed (NULL: none; docs/v2-server.md#facility-data) */
     uint32_t facility_poll_ms;   /* look for changes this often (60000) */
     /* Facility automation timing, for tests (0: the defaults): the pass,
-     * a coasting track's two phases, a line number's hold. */
+     * a coasting track's two phases, a line number's hold; ERAM coasting
+     * tracks, route lines and the conflict alert pass; surface coasts,
+     * suspended tracks and arrival alert inhibits. */
     uint32_t stars_pass_ms, stars_coast_list_ms, stars_coast_keep_ms, stars_line_hold_ms;
+    uint32_t eram_coast_ms, eram_route_ms, eram_ca_ms;
+    uint32_t asdex_coast_ms, asdex_suspend_ms, asdex_inhibit_ms;
     double handshakes_per_s;     /* new connections per second in all; each costs five X25519
                                   * operations (on hs_threads). -1 auto: 500 per handshake thread,
                                   * 500 without; 0 = no limit */
@@ -458,6 +462,7 @@ typedef struct {
     double lat, lon;   /* degrees */
     uint32_t range_nm;
 } v2srv_area;
+#define V2SRV_AREAS_MAX 512
 size_t v2srv_auto_areas(v2srv *v, v2srv_area *out, size_t max);
 
 #endif

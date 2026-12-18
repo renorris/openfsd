@@ -7,8 +7,8 @@
  * is active, its primary position and any secondary ones, and the tracks
  * it owns on a secondary position. Every engine of the ARTCC and its
  * neighbours reads every record, so they all list the same controllers,
- * agree on who works a position (several controllers may share one), and
- * pick the same leader for a facility's automation.
+ * and agree on who works a position (several controllers may share one);
+ * the server's facility automation reads them to act for a position.
  *
  * Pure: no I/O, no globals, no clocks (times are passed in).
  */
@@ -24,8 +24,6 @@
 
 #define NAS_PR_MAX_POS 9            /* the primary and up to eight secondary positions */
 #define NAS_PR_MAX_TRK 48           /* tracks remembered per secondary position */
-#define NAS_PR_ALIVE_MS 10000u      /* an engine writes its record again this often */
-#define NAS_PR_STALE_MS 30000u      /* a record not written for this long is gone quiet */
 #define NAS_PR_MAX_SHOWS 8          /* surface displays (facilities) a record says it shows */
 
 enum { NAS_ROLE_CONTROLLER, NAS_ROLE_OBSERVER, NAS_ROLE_STUDENT, NAS_ROLE_INSTRUCTOR };
@@ -52,7 +50,7 @@ typedef struct {
 
 typedef struct {
     uint8_t active, role, rating;
-    uint32_t alive_ms;              /* network time of the last write */
+    uint32_t alive_ms;              /* network time of the last write (kept for older readers) */
     char callsign[NAS_CS_MAX + 1];
     char real_name[65];
     uint8_t npos;
@@ -68,9 +66,6 @@ int nas_read_posrec(slice v, nas_posrec *r);
 const char *nas_role_name(int role);
 int nas_role_of(const char *name);
 
-/* Has a record gone quiet (not written for NAS_PR_STALE_MS)? now and
- * alive are network milliseconds (they wrap). */
-int nas_posrec_stale(const nas_posrec *r, uint32_t now_ms);
 /* Does r show the surface displays of facility id? */
 int nas_posrec_shows(const nas_posrec *r, const char *facility);
 /* Does r work position id (as its primary, or an active secondary)? */
@@ -110,20 +105,6 @@ typedef struct {
  * count (<= NAS_HS_MAX). */
 size_t nas_handoff_strings(const nas_hs_pos *all, size_t n, size_t i, const nas_hs_stars *ids, size_t nids,
                            char out[NAS_HS_MAX][24]);
-
-/* ---- the leader ------------------------------------------------------------------- */
-
-typedef struct {
-    uint64_t session;
-    int works;                      /* works or shows the facility */
-    int controls;                   /* active and not an observer */
-    int alive;                      /* written within NAS_PR_STALE_MS */
-} nas_leader_cand;
-
-/* The facility's leader: the lowest session among live candidates that
- * work it and control; failing that, among live ones that work it; 0 none.
- * Every engine runs this on the same records and gets the same answer. */
-uint64_t nas_leader_pick(const nas_leader_cand *c, size_t n);
 
 /* ---- callsigns ---------------------------------------------------------------------- */
 

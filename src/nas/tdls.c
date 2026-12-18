@@ -4,9 +4,9 @@
 /* Departure clearances (TDLS), hold annotations and fix-radial-distance
  * text.
  *
- * A clearance sent to a pilot goes to the pilot as private text (a PDC)
- * and is kept, with whether it was dumped, in a facility record of the
- * ARTCC about the aircraft; hold annotations are another. Every controller
+ * A clearance sent to a pilot is kept, with whether it was dumped, in a
+ * facility record of the ARTCC about the flight (the server delivers it
+ * as a PDC); hold annotations are another. Every controller
  * of the ARTCC sees both in the aircraft's flight plan. The records end
  * when the aircraft leaves for good.
  *
@@ -20,7 +20,7 @@
 #include <string.h>
 
 #include "atc/magvar.h"
-#include "nas/strips.h"
+#include "atc/strips.h"
 
 static nas_ac *acx(const v2c_aircraft *a) { return a ? (nas_ac *)a->user : NULL; }
 static const nas_artcc *art(const nas *e) { return e->artcc_i >= 0 ? &e->artcc[e->artcc_i] : NULL; }
@@ -115,25 +115,42 @@ static int writable(cmd *k)
     return 1;
 }
 
-static v2c_aircraft *pilot_arg(cmd *k)
+/* The flight a command names: an aircraft in view, else a plan the
+ * network has for the callsign (its pilot out of view, or not connected:
+ * a plan kept for it). */
+typedef struct {
+    uint64_t subject;
+    char name[32];
+} flight;
+
+static int flight_arg(cmd *k, flight *f)
 {
     char acid[32];
     v2c_aircraft *a;
+    const nas_plan *p;
+    memset(f, 0, sizeof *f);
     if (mp_read_cstr(k->r, acid, sizeof acid) != 0) {
         fail(k, "Malformed request.");
-        return NULL;
+        return -1;
     }
     if (!writable(k))
-        return NULL;
+        return -1;
     a = acid[0] ? nas_find_name(k->e, acid) : NULL;
-    if (!is_pilot(a)) {
-        fail(k, "Aircraft not found.");
-        return NULL;
+    if (is_pilot(a)) {
+        f->subject = a->session;
+        slice_str(f->name, sizeof f->name, slice_cstr(acx(a)->name));
+        return 0;
     }
-    return a;
+    if (acid[0] && (p = nas_plan_by_label(k->e, acid)) != NULL && p->subject != 0) {
+        f->subject = p->subject;
+        slice_str(f->name, sizeof f->name, slice_cstr(p->label));
+        return 0;
+    }
+    fail(k, "Aircraft not found.");
+    return -1;
 }
 
-static int put_clearance(cmd *k, v2c_aircraft *a, int dumped, const void *raw, size_t n)
+static int put_clearance(cmd *k, const flight *f, int dumped, const void *raw, size_t n)
 {
     char key[17];
     uint8_t *v = malloc(n + 1u);
@@ -143,48 +160,38 @@ static int put_clearance(cmd *k, v2c_aircraft *a, int dumped, const void *raw, s
     v[0] = (uint8_t)(dumped ? 1 : 0);
     if (n)
         memcpy(v + 1, raw, n);
-    nas_hex64(key, a->session);
-    rc = nas_frec_put(k->e, art(k->e)->id, NAS_FK_CLEARANCE, key, a->session, v, n + 1u);
+    nas_hex64(key, f->subject);
+    rc = nas_frec_put(k->e, art(k->e)->id, NAS_FK_CLEARANCE, key, f->subject, v, n + 1u);
     free(v);
     return rc;
 }
 
+/* The clearance is kept in the flight's CLEARANCE record; the server's
+ * TDLS service (src/v2srv/stripsvc.c) delivers the PDC to the pilot as a
+ * message from the server, now or when the pilot connects, and again if
+ * it reconnects before departing. */
 static void c_send_clearance(cmd *k)
 {
-    v2c_aircraft *a = pilot_arg(k);
+    flight f;
     nas_clearance cl;
     slice raw;
-    nas_ac *x;
-    char key[17], dep[9] = "", dest[9] = "", route[512] = "", text[1024];
+    char key[17];
     const nas_frec *r;
-    v2_dest to;
-    v2_msg m;
     int dumped = 0;
-    if (a == NULL)
+    if (flight_arg(k, &f) != 0)
         return;
-    x = acx(a);
     if (nas_read_clearance(k->r, &cl, &raw) != 0) {
         fail(k, "Malformed clearance.");
         return;
     }
-    nas_hex64(key, a->session);
+    nas_hex64(key, f.subject);
     if ((r = nas_frec_get(k->e, art(k->e)->id, NAS_FK_CLEARANCE, key)) != NULL && r->len >= 1)
         dumped = r->val[0] != 0;
-    if (x->fp != NULL && v2_msg_decode(slice_make((const char *)x->fp, x->fp_len), &m) == V2_MSG_OK) {
-        slice_str(dep, sizeof dep, m.u.fp.plan.dep);
-        slice_str(dest, sizeof dest, m.u.fp.plan.dest);
-        slice_str(route, sizeof route, m.u.fp.plan.route);
-    }
-    nas_pdc_text(text, sizeof text, x->name, dep, dest, route, x->have_track && x->trk.beacon <= 07777u,
-                 x->trk.beacon, &cl);
-    memset(&to, 0, sizeof to);
-    to.kind = V2_DEST_SESSION;
-    to.session = a->session;
-    if (nas_send_text(k->e, &to, text) != 0) {
-        fail(k, "The clearance could not be sent.");
+    if (dumped) {
+        fail(k, "The flight was dumped from TDLS.");
         return;
     }
-    if (put_clearance(k, a, dumped, raw.p, raw.n) != 0) {
+    if (put_clearance(k, &f, dumped, raw.p, raw.n) != 0) {
         fail(k, "Too much shared data.");
         return;
     }
@@ -193,15 +200,15 @@ static void c_send_clearance(cmd *k)
 
 static void c_dump(cmd *k)
 {
-    v2c_aircraft *a = pilot_arg(k);
+    flight f;
     const nas_frec *r;
     char key[17];
     uint8_t *copy = NULL;
     size_t n = 0;
     int rc;
-    if (a == NULL)
+    if (flight_arg(k, &f) != 0)
         return;
-    nas_hex64(key, a->session);
+    nas_hex64(key, f.subject);
     if ((r = nas_frec_get(k->e, art(k->e)->id, NAS_FK_CLEARANCE, key)) != NULL && r->len > 1) {
         n = r->len - 1u;
         if ((copy = malloc(n)) == NULL) {
@@ -210,7 +217,7 @@ static void c_dump(cmd *k)
         }
         memcpy(copy, r->val + 1, n);
     }
-    rc = put_clearance(k, a, 1, copy, n);
+    rc = put_clearance(k, &f, 1, copy, n);
     free(copy);
     if (rc != 0) {
         fail(k, "Too much shared data.");
@@ -221,17 +228,17 @@ static void c_dump(cmd *k)
 
 static void c_set_hold(cmd *k)
 {
-    v2c_aircraft *a = pilot_arg(k);
+    flight f;
     char key[17];
     slice raw;
-    if (a == NULL)
+    if (flight_arg(k, &f) != 0)
         return;
     if (nas_read_hold(k->r, &raw) != 0) {
         fail(k, "Malformed hold annotations.");
         return;
     }
-    nas_hex64(key, a->session);
-    if (nas_frec_put(k->e, art(k->e)->id, NAS_FK_HOLD, key, a->session, raw.p, raw.n) != 0) {
+    nas_hex64(key, f.subject);
+    if (nas_frec_put(k->e, art(k->e)->id, NAS_FK_HOLD, key, f.subject, raw.p, raw.n) != 0) {
         fail(k, "Too much shared data.");
         return;
     }
@@ -240,11 +247,11 @@ static void c_set_hold(cmd *k)
 
 static void c_delete_hold(cmd *k)
 {
-    v2c_aircraft *a = pilot_arg(k);
+    flight f;
     char key[17];
-    if (a == NULL)
+    if (flight_arg(k, &f) != 0)
         return;
-    nas_hex64(key, a->session);
+    nas_hex64(key, f.subject);
     if (nas_frec_get(k->e, art(k->e)->id, NAS_FK_HOLD, key) != NULL)
         nas_frec_del(k->e, art(k->e)->id, NAS_FK_HOLD, key);
     done(k);

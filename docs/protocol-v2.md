@@ -1459,10 +1459,12 @@ window), its tracks become untracked; handoffs offered to it and point-outs from
 the target leaves for good, its track is deleted. A session that drops and resumes keeps both.
 
 **Codes.** `CODE_REQUEST` asks for a free code from the controller's banks. The server picks the
-first code, in the order of the banks, that no other track holds and no aircraft squawks, skipping
+first code, in the order of the banks, that no other track or plan holds and no other aircraft squawks, skipping
 0000, 1200, 2000, 7000, 7500, 7600, 7700 and 7777. A target already holding a code from the banks
 keeps it. The code is recorded as a `BEACON` from the requester, so every controller in view sees
-it, plaintext ones as `$CQ … BC`; the answer is `CODE_RESULT` (65535 when the banks are full).
+it, plaintext ones as `$CQ … BC`. For a kept plan the automation reserves the code under the
+plan's callsign and assigns it to the aircraft on connection. The answer is `CODE_RESULT` (65535
+when no code is free or the server could not reserve it).
 
 **Between servers.** On a network of edges, every change goes from the edge where it was made to
 every other edge as a `TRACK`; each edge keeps a copy of every track and takes one with a higher
@@ -1517,8 +1519,13 @@ the records that arrive.
 **Records the server writes.** A server may publish records of its own, with `writer` 0, from data
 it has and clients do not: the weather radar picture of a facility (kind 40; see the
 [server](v2-server.md#weather-radar)), and the results of the facility automation it runs for the
-facilities in its [facility data](v2-server.md#facility-data) (line numbers, conflict alerts, approach
-spacing and coasting tracks, kinds 31 to 34). Clients trust a record of those kinds only with writer 0.
+facilities in its [facility data](v2-server.md#facility-data): terminal radar line numbers, conflict
+alerts, approach spacing and coasting tracks (kinds 31 to 34); en route computer ids and conflict
+alerts (kinds 28 and 38) and the codes of plans kept for aircraft not connected (kind 16); surface
+hold bars, safety alerts and coasting tracks (kinds 8, 9, 11 and 14); strip printing and departure
+clearance lists (kinds 15 and 17). Clients trust a record of those kinds only with writer 0. Some
+other kinds both write: the server writes en route tracks apart from their targets (kind 39) and the
+strips it prints (kind 10) beside the clients' own.
 The server publishes such a record again if a client overwrites or deletes it, and refuses client
 writes of the automation's kinds (`ERROR` `NOT_AUTHORIZED`) for a facility whose automation it runs.
 

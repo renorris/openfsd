@@ -56,6 +56,7 @@ typedef struct {
 } nas_stars_shared;
 
 #define NAS_REC_TAIL_MAX 512        /* unknown trailing fields kept per record */
+#define NAS_REC_VALUE_MAX 6144u     /* a record value (v2 FACILITY_DATA) at most */
 #define NAS_FQL_MAX 16              /* TCPs a track's forced quick look may name */
 #define NAS_FQL_ID 48
 
@@ -272,6 +273,86 @@ int nas_read_cidrec(slice v, nas_cidrec *r);
 void nas_cid_text(unsigned k, char out[4]);
 /* Where a callsign's search for a free id starts (every engine the same). */
 unsigned nas_cid_start(const char *callsign);
+/* The k of a computer id (0 .. 3599), -1 not one. */
+int nas_cid_index(const char *cid);
+
+/* An ARTCC's computer ids, its ten CID records read in. */
+typedef struct {
+    nas_cidrec d[10];
+    uint8_t dirty[10];             /* changed since read: to be written */
+    unsigned char used[3600];
+} nas_cid_table;
+
+/* The record key of first digit d ("CID0" .. "CID9"). */
+void nas_cid_key(int d, char key[5]);
+/* Record d as read (a bad or missing one: empty). */
+void nas_cid_table_load(nas_cid_table *t, int d, const slice *val);
+/* The lowest id a callsign holds ("" none). */
+const char *nas_cid_table_find(const nas_cid_table *t, const char *callsign);
+/* A free id for callsign, from where its search starts: 0, or -1 none left. */
+int nas_cid_table_take(nas_cid_table *t, const char *callsign);
+/* Entry i of record d goes. */
+void nas_cid_table_drop(nas_cid_table *t, int d, size_t i);
+
+/* ---- TDLS: a flight's departure clearance list state (ARTCC; key: callsign) ------------- */
+
+enum { NAS_TDLS_DCL, NAS_TDLS_PDC, NAS_TDLS_DONE };
+#define NAS_TDLS_CLR_MAX 1600       /* a clearance kept, bytes */
+#define NAS_TDLS_TEXT_MAX 1024      /* the PDC as the pilot read it */
+#define NAS_TDLS_LIST_MS 7200000u   /* a flight leaves the DCL and PDC lists after two hours */
+
+/* The SID and transition a flight's filed route selects in one of the
+ * facility's TDLS lists (opc_id "": the base list): the clearance's
+ * pre-selection. */
+#define NAS_TDLS_PICKS 8
+typedef struct {
+    char opc_id[48];
+    char sid[33], trans[33];
+} nas_tdls_pickrec;
+
+typedef struct {
+    uint8_t state;                  /* NAS_TDLS_*: DONE once dumped, departed or two hours on a list */
+    uint32_t since_ms;              /* on its list since (network time): filed (DCL), sent (PDC) */
+    uint64_t subject;               /* the plan's subject when last seen (its CLEARANCE record's key) */
+    uint64_t sent_by;               /* PDC: the controller who sent it */
+    char sent_by_label[16];
+    uint8_t dumped;
+    size_t nclr;                    /* PDC: the clearance as sent */
+    uint8_t clr[NAS_TDLS_CLR_MAX];
+    char text[NAS_TDLS_TEXT_MAX];   /* PDC: its text as sent */
+    uint8_t npick;                  /* DCL: the route's SID and transition in each list */
+    nas_tdls_pickrec pick[NAS_TDLS_PICKS];
+    nas_rec_tail tail;
+} nas_tdlsrec;
+
+void nas_put_tdlsrec(buf *b, const nas_tdlsrec *r);
+int nas_read_tdlsrec(slice v, nas_tdlsrec *r);
+
+/* ---- PLAN_CODE: the code a plan was assigned (ARTCC; key: callsign) --------------------- */
+
+typedef struct {
+    uint16_t code;                  /* octal value */
+    uint64_t by;                    /* who assigned it (0: the server, from the ARTCC's banks) */
+    char by_label[16];
+    uint32_t at_ms;                 /* network time of the assignment */
+    nas_rec_tail tail;
+} nas_plancoderec;
+
+void nas_put_plancoderec(buf *b, const nas_plancoderec *r);
+int nas_read_plancoderec(slice v, nas_plancoderec *r);
+
+/* ---- STRIP_PLAN: what a strips facility printed of a plan (key: callsign) ---------------- */
+
+typedef struct {
+    uint8_t digest[16];             /* the plan's printed fields at its last departure strip */
+    uint16_t rev;                   /* departure strips printed after the first (its revision) */
+    uint8_t dep_printed, arr_printed;
+    uint32_t at_ms;                 /* network time of the last print */
+    nas_rec_tail tail;
+} nas_stripplanrec;
+
+void nas_put_stripplanrec(buf *b, const nas_stripplanrec *r);
+int nas_read_stripplanrec(slice v, nas_stripplanrec *r);
 
 /* ---- STARS_LINE: a line number (key: aircraft id) ----------------------------------------- */
 

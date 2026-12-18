@@ -55,6 +55,10 @@ typedef struct {
     int has_strips;         /* a flight strips adaptation (bays in nas_artcc.bay): */
     int strips_arrivals;    /*   arrival strips are printed */
     int strips_sep_printers; /*  arrivals print on their own printer */
+    int has_tdls;           /* a TDLS (departure clearance) adaptation */
+    size_t tdls0, ntdls;    /*   its SID transitions: nas_artcc.tdls[tdls0 ..) */
+    int tdls_nopc;          /*   its operational configurations */
+    char tdls_def_trans[NAS_ID_MAX + 1]; /* the default transition's id ("" none) */
     size_t nbr0, nnbr;      /* neighbouring facility ids: nas_artcc.ids[nbr0 .. nbr0 + nnbr) */
     size_t iapt0, niapt;    /* internal airports (STARS, or ERAM for the ARTCC): ids[iapt0 ..) */
     size_t ref0, nref;      /* ERAM reference fixes: ids[ref0 ..) */
@@ -108,6 +112,19 @@ typedef struct {
     char facility[NAS_ID_MAX + 1];
     char bay[NAS_ID_MAX + 1];
 } nas_strip_xbay;
+
+/* A TDLS SID transition: what a filed route's first point selects in the
+ * departure clearance (the facility's base list, opc -1, or one of its
+ * operational configurations, each with its own SIDs). */
+#define NAS_TDLS_NAME_MAX 32
+typedef struct {
+    int fac;
+    int opc;                                /* -1: the base list */
+    char opc_id[NAS_ID_MAX + 1];
+    char sid[NAS_TDLS_NAME_MAX + 1], trans[NAS_TDLS_NAME_MAX + 1];
+    char trans_id[NAS_ID_MAX + 1];
+    char first[NAS_TDLS_NAME_MAX + 1];      /* its first route point ("" none) */
+} nas_tdls_tr;
 
 /* An ASDE-X safety logic runway configuration: the runway ends active for
  * arrivals and departures (ids[arr0 ..), ids[dep0 ..)) and its land and
@@ -368,6 +385,8 @@ typedef struct {
     size_t natpasp;
     nas_atpa_tcp *atpatcp;
     size_t natpatcp;
+    nas_tdls_tr *tdls;      /* TDLS SID transitions, in document order */
+    size_t ntdls;
     nas_rwy_cfg *rcfg;      /* ASDE-X runway configurations, in document order */
     size_t nrcfg;
     nas_lahso *lahso;
@@ -449,5 +468,23 @@ void nas_position_view(const nas_artcc *a, const nas_pos *p, nas_geo *center, in
 /* FSD facility code (0 OBS .. 6 CTR) for a callsign, by its suffix, else by
  * the facility type. */
 int nas_facility_code(const nas_artcc *a, const nas_pos *p, const char *callsign);
+
+/* ---- code banks -------------------------------------------------------------------------- */
+
+typedef struct {
+    uint16_t first, last;   /* octal values */
+} nas_code_range;
+
+/* A bank's codes as ranges appended to r (n so far, at most max); discrete:
+ * no code ending in 00. The new count. */
+size_t nas_code_bank_ranges(nas_code_range *r, size_t n, size_t max, uint16_t first, uint16_t last, int discrete);
+/* The ARTCC's ERAM banks for a flight that stays in it (internal) or
+ * leaves it, primary before secondary before tertiary; an ARTCC with none
+ * of that category: its others (never military or special use). */
+size_t nas_artcc_code_ranges(const nas_artcc *a, int internal, nas_code_range *r, size_t max);
+/* Does a flight to dest stay in the ARTCC: an airport of one of its
+ * facilities, or one of their internal airports (same: is x the airport y)? */
+int nas_artcc_internal_dest(const nas_artcc *a, const char *dest, int (*same)(void *ud, const char *x, const char *y),
+                            void *ud);
 
 #endif

@@ -269,7 +269,8 @@ later the same day, gets the plan back without filing again.
   yet (a v2 `FLIGHT_PLAN` by label, a plaintext `$AM` to that callsign). The server keeps it in
   memory under an id of its own, shows it to every controller and observer, and attaches it when an
   aircraft with that callsign connects, v2 or plaintext: it becomes that pilot's plan and is stored
-  as usual. One that nobody claims within the relink window ends; so do they all when the server
+  as usual, with what the [automation](#facility-automation) kept for it (its code, departure
+  clearance and hold annotations). One that nobody claims within the relink window ends; so do they all when the server
   restarts. At most 4096 are kept per server. On a network of edges the edge that took it keeps it
   and sends it to the others every minute ([protocol](protocol-v2.md#flight-plans-for-aircraft-not-connected)).
 - **Labels.** Every `FLIGHT_PLAN` the server sends names the aircraft's callsign in `label`, so a
@@ -294,7 +295,7 @@ also read into the track.
 - **Who set the code.** `TRACK` names the session that last set the code (`beacon_by`), a plaintext
   controller's `BC` included.
 - **Codes.** `CODE_REQUEST` assigns a free transponder code from the controller's banks, unique
-  among tracks and the codes aircraft squawk; it counts against the store write limit
+  among tracks, plans and the codes aircraft squawk; it counts against the store write limit
   ([operations](#operations)). Plaintext controllers see the assignment as `$CQ … BC` from the
   requester; a plaintext controller's plan request (`$CQ…:SERVER:FP:`) is answered with the
   track's code in `#PC … CCP:BC`.
@@ -357,8 +358,9 @@ no files and runs no automation).
 
 ### Facility automation
 
-With facility data, the server runs each terminal radar facility's automation itself, for every
-controller whatever client they use, once a second for every facility someone works:
+With facility data, the server runs each facility's automation itself (terminal radar, en route
+radar, tower surface displays, flight strips and departure clearances), for every controller whatever
+client they use, once a second for every facility someone works. Terminal radar:
 
 - **Conflict alerts** between targets in the facility's airspace, one of them tracked there, outside
   the runway approach zones; cleared after two clear passes.
@@ -378,6 +380,62 @@ controller whatever client they use, once a second for every facility someone wo
   goes to the position that auto-tracks the airport, else to the controller who assigned its code.
 - **Coordination lists**: entries of flights radar has acquired go (not from persistent lists).
 
+En route radar, per ARTCC:
+
+- **Computer ids**: every flight plan the ARTCC works with (departing or arriving at one of its
+  airports, within 400 NM of its display centres, made by one of its controllers, or with an en route
+  track) gets a three-character id, unique in the ARTCC. A flight keeps its id while its plan lives
+  and five minutes after; no other flight gets it meanwhile, and it never changes while shown.
+- **Conflict alert** every 5 seconds between tracked flights and the targets near them: a pair
+  predicted to come within 5 NM (3 NM below the facility's floor) and the altitude separation within
+  four minutes, the intruder's data block shown with it.
+- **Coasting tracks**: a tracked aircraft that leaves the network coasts on its last position for
+  five minutes. If it comes back squawking the code it was given, its track goes back to the
+  controller who had it.
+- **Association**: an unassociated track a controller started (a departure message or a quick
+  look at a position) associates with its flight when the flight's plan is active and the aircraft is
+  within 10 NM of it.
+- **Route lines** a sector drew go 30 seconds after the last one was added.
+- **Handoffs and scratchpads** of controllers with no NAS-family client: when one accepts a handoff
+  the track's fourth line takes the scratchpad's heading or speed, as it does for everyone else.
+
+Tower, for every facility with a surface display:
+
+- **Safety logic** on the facility's runway geometry (from `SafetyLogic/<ARTCC>/<facility>.geojson`,
+  else the runways in NavData.dat): arrival, departure and taxi conflicts, runway incursions, closed
+  runways and wrong-surface landings, by the runway configuration the controllers set; alerts cleared
+  after clear passes, hold bars on the runways they protect, arrival alerts a position inhibited
+  coming back after three minutes. Aircraft count within the facility's visibility range and
+  ceiling of its tower location (a location of 0,0 counts as unset: the tower cab's is used).
+- **Surface tracks**: a track whose aircraft disappears coasts, then drops (45 seconds each);
+  suspended tracks end after an hour.
+
+Flight strips and departure clearances, for every facility with strip bays:
+
+- **Printing**: a departure strip prints in the facility's printer when a flight files, and again for
+  each amendment (the older printed copy goes); an arrival strip prints when the flight is under 20
+  minutes out (arrival facilities).
+- **Closing**: five minutes after its last controller leaves, a facility's strips go (separators
+  stay); a strip pushed to a facility nobody works goes.
+- **Departure clearances** (facilities with a clearance list): a flight filed from one of the
+  facility's airports is on the list until a controller sends its clearance, with the SID and
+  transition its route selects in each of the facility's lists (the transition whose first route
+  point is the route's first waypoint, else the facility's default); the clearance is
+  delivered to the pilot as text from the server, at once if the pilot is connected, else when they
+  connect, and again if they reconnect before departing. Entries go two hours after they were made,
+  or when the flight departs.
+- **Beacon codes for plans kept for aircraft not connected** ([flight plans](#flight-plans)): a code
+  request for one assigns a code from the ARTCC's banks, as for a connected aircraft, and the plan
+  keeps it: the aircraft gets it as its assigned code when it connects. A plan the ARTCC originates
+  is given one when it is created, as the controller who made it (everyone learns it from them when
+  the aircraft connects, plaintext controllers as their `BC`). On a network of edges, only the
+  edge holding the ARTCC lease can reserve a code for an absent aircraft. A request on another
+  edge returns 65535 in `CODE_RESULT`. The holder still assigns a code when it processes the plan.
+
+When a controller leaves a position that others still work (a primary position changed, or a
+secondary closed), the tracks they owned there go to the lowest-numbered session still on it, as if
+that controller had taken them.
+
 The results are [shared facility records](#shared-facility-data) the server writes (writer 0), which
 NAS-family clients show as they are. Where the automation gives a track, sets a scratchpad or restores
 a coasting track, the server acts for that controller: the shared track changes as if they had sent
@@ -395,6 +453,10 @@ ARTCC's airspace and asks every other edge for its flight plans, so it sees ever
 Mixed releases: a server of an older release ignores the automation's records; NAS-family clients of
 an older release beside a new server have their own automation refused (`NOT_AUTHORIZED`), so they
 show the server's. A new client beside an older server has no automation.
+
+The automation's records survive a takeover: computer ids, coasting tracks, printed strips and
+clearance lists are records, so the edge that takes an ARTCC's lease carries on from them; nothing a
+controller sees changes.
 
 ### Weather radar
 

@@ -24,8 +24,8 @@
  * typed by hand, alert inhibits), temporary data, its sets and the safety
  * logic configuration are facility records (frec.c), shared with every
  * controller of the facility. Coasted and dropped tracks, safety logic
- * alerts and hold bars are records too, written by the facility's leader
- * (towerauto.c); a track whose target goes away waits NAS_LOST_GRACE_US
+ * alerts and hold bars are records too, written by the server
+ * (v2srv/towauto.c); a track whose target goes away waits NAS_LOST_GRACE_US
  * for its coast record before it is deleted.
  *
  * Records reach the client over the hub when they appear or change; once a
@@ -43,7 +43,6 @@
 #define NAS_TOWER_SWEEP_US 1000000ull   /* surface radar update */
 #define NAS_LOST_GRACE_US 3000000ull    /* a lost track waits this long for its coast record */
 #define NAS_CAB_RANGE_NM 20.0           /* tower cab: beyond the 10-15 SM cloud ring the client draws */
-#define NAS_SAID_RANGE_NM 100.0         /* SAID: its display's greatest range */
 #define CM_PER_FT 30.48
 #define CMS_PER_KT 51.4444
 
@@ -83,10 +82,6 @@ static int is_track(int k) { return k == K_ATRK || k == K_STRK; }
 #define CAT_HOLD "AsdexHoldBars"
 #define CAT_ALERTS "AsdexAlerts"
 
-uint32_t nas_tower_coast_ms(const nas *e)
-{
-    return e->cfg.asdex_coast_ms > 0 ? (uint32_t)e->cfg.asdex_coast_ms : NAS_ASDEX_COAST_MS;
-}
 uint32_t nas_tower_suspend_ms(const nas *e)
 {
     return e->cfg.asdex_suspend_ms > 0 ? (uint32_t)e->cfg.asdex_suspend_ms : NAS_ASDEX_SUSPEND_MS;
@@ -556,100 +551,6 @@ static void fill_track(nas *e, v2c_aircraft *a, int sys, int slot, const sample 
     }
 }
 
-/* Is a destination the airport of the facility at slot? */
-static int dest_here(nas *e, int slot, const char *dest)
-{
-    const char *fac = e->tower.slot[slot].id;
-    const nas_airport *ap;
-    if (dest == NULL || dest[0] == '\0')
-        return 0;
-    if (strcmp(dest, fac) == 0)
-        return 1;
-    ap = nas_navdata_airport(&e->nav, fac);
-    return ap != NULL && (strcmp(dest, ap->faa) == 0 || strcmp(dest, ap->icao) == 0);
-}
-
-int nas_tower_snap(nas *e, v2c_aircraft *a, int sys, int slot, nas_sl_coast *out, int *silent)
-{
-    nas_ac *x = acx(a);
-    nas_tower_annot an;
-    trk_buf t;
-    sample s;
-    pinfo p;
-    memset(out, 0, sizeof *out);
-    *silent = 0;
-    if (!is_pilot(a) || take_sample(e, a, &s) != 0)
-        return 0;
-    if (!covered(e, sys, slot, &s)) {
-        *silent = departed(e, sys, slot, &s);
-        return 0;
-    }
-    annot_of(e, sys, slot, a->session, &an);
-    if (!has_track(&an, sys, &s)) {
-        *silent = 1; /* still seen: its track ended (transponder off, terminated) */
-        return 0;
-    }
-    fill_track(e, a, sys, slot, &s, &t);
-    plan_info(a, &p);
-    out->dropped = (uint8_t)(x->fp != NULL && dest_here(e, slot, p.dest));
-    out->target = a->session;
-    copy_str(out->aircraft_id, sizeof out->aircraft_id, x->name);
-    copy_str(out->callsign, sizeof out->callsign, t.t.callsign);
-    copy_str(out->cat, sizeof out->cat, t.cat);
-    copy_str(out->type, sizeof out->type, t.type);
-    copy_str(out->fix, sizeof out->fix, t.fix);
-    copy_str(out->sp1, sizeof out->sp1, t.sp1);
-    copy_str(out->sp2, sizeof out->sp2, t.sp2);
-    out->voice = t.t.voice;
-    out->has_beacon = t.t.has_beacon;
-    out->beacon = t.t.beacon;
-    out->has_alt = t.t.has_alt;
-    out->alt_ft = t.t.alt_ft;
-    out->has_fp = x->fp != NULL;
-    out->lat = s.lat;
-    out->lon = s.lon;
-    out->hdg = s.hdg;
-    return 1;
-}
-
-static int has_mil(const char *sp) { return sp != NULL && strstr(sp, "MIL") != NULL; }
-
-int nas_tower_sl_target(nas *e, v2c_aircraft *a, int slot, nas_sl_target *t, char label[16])
-{
-    nas_ac *x = acx(a);
-    nas_tower_annot an;
-    sample s;
-    v2_pose p;
-    memset(t, 0, sizeof *t);
-    label[0] = '\0';
-    if (!is_pilot(a) || take_sample(e, a, &s) != 0 || !covered(e, SYS_ASDEX, slot, &s) ||
-        v2c_pose(e->c, a, nas_now(e), &p) != 0)
-        return -1;
-    annot_of(e, SYS_ASDEX, slot, a->session, &an);
-    t->aid = x->name;
-    t->lat = s.lat;
-    t->lon = s.lon;
-    t->alt_ft = s.alt_ft;
-    t->on_ground = s.on_ground;
-    t->gs_kt = (double)s.gs;
-    t->trk_deg = s.has_trk ? s.trk : s.hdg;
-    t->vs_fpm = (double)p.vu * 60.0 / CM_PER_FT;
-    t->landed = s.on_ground && x->tower.was_air && (int32_t)(nas_net_ms(e) - x->tower.air_ms) <=
-                                                       (int32_t)(NAS_SL_LANDED_S * 1000);
-    t->inhibited = an.inhibited;
-    if (x->have_track)
-        t->mil = has_mil(x->trk.scratchpad) || has_mil(x->trk.scratchpad2);
-    /* line 2: the callsign of a correlated (or tagged) track, else its code */
-    if (has_track(&an, SYS_ASDEX, &s) && (correlates(x, &s) || an.tagged) && !an.blanked)
-        copy_str(label, 16, x->name);
-    else if (s.has_code)
-        (void)nas_dec(label, 16, s.code_dec, 4);
-    else
-        copy_str(label, 16, "UNKN");
-    t->label = label;
-    return 0;
-}
-
 static void put_target(nas *e, v2c_aircraft *a, int k, int slot, const sample *s, buf *b)
 {
     nas_ac *x = acx(a);
@@ -889,7 +790,7 @@ static void send_coast_rec(nas *e, const nas_frec *r, int sys, int del)
 }
 
 /* The track of a at slot is no longer shown: deleted, or (its target lost)
- * coasting once the leader says so. */
+ * coasting once the server says so. */
 static void track_gone(nas *e, v2c_aircraft *a, int k, int slot, const nas_topic *t, int have_s, const sample *s,
                        int in_view)
 {
@@ -1480,7 +1381,6 @@ static void sweep(nas *e)
     buf_init(&w.dgram, 1400);
     v2c_each(e->c, sweep_one, &w);
     nas_pos_publish(e, 0); /* the surface displays shown are in it */
-    nas_tower_auto(e);
     if (!c->udp_ok)
         for (i = 0; i < c->nsubs; i++)
             for (k = 0; k < K_N; k++)
@@ -1581,13 +1481,11 @@ void nas_tower_reset(nas *e)
     e->tower.next_sweep = 0;
     memset(e->tower.lost, 0, sizeof e->tower.lost);
     memset(e->tower.slot, 0, sizeof e->tower.slot);
-    nas_tower_auto_free(e);
 }
 
 void nas_tower_free(nas *e)
 {
     size_t i;
-    nas_tower_auto_free(e);
     for (i = 0; i < NAS_TWR_GEO; i++)
         if (e->tower.geo[i].ap != NULL) {
             nas_sl_free(e->tower.geo[i].ap);

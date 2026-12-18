@@ -1588,8 +1588,8 @@ static int auto_covers(const v2srv_area *ar, size_t n, const world *w, uint32_t 
 static void send_wants(ctl_edge *e)
 {
     uint32_t i;
-    v2srv_area ar[64];
-    size_t nar = e->v ? v2srv_auto_areas(e->v, ar, 64) : 0;
+    v2srv_area ar[V2SRV_AREAS_MAX];
+    size_t nar = e->v ? v2srv_auto_areas(e->v, ar, V2SRV_AREAS_MAX) : 0;
     for (i = 0; i < e->nrents; i++) {
         ctl_rent *x = &e->rents[i];
         const world_ent *we;

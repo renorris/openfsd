@@ -139,6 +139,16 @@ static int get_geo(rd *r, int obj, nas_geo *g)
     return 1;
 }
 
+/* A place on the earth: a location other than 0,0. */
+static int get_place(rd *r, int obj, nas_geo *g)
+{
+    nas_geo x;
+    if (!get_geo(r, obj, &x) || (x.lat == 0.0 && x.lon == 0.0))
+        return 0;
+    *g = x;
+    return 1;
+}
+
 /* Elements of an array member, walked in order: the first index, then
  * next() until count. */
 static int arr_of(rd *r, int obj, const char *key, int *count)
@@ -171,7 +181,7 @@ static void *grow(void *p, size_t *cap, size_t n, size_t sz)
 typedef struct {
     size_t fac, pos, tcp, area, bank, vis, vmap, fixr, bay, xbay, ids, aptc, asr, hoid, nbrs;
     size_t cfgp, slist, crecv, icc, rbc, rbcfix, sprule, sfix, atpa, atpasp, atpatcp;
-    size_t rcfg, lahso, slpos;
+    size_t rcfg, lahso, slpos, tdls;
 } caps;
 
 /* Append one item to an array of the document. 0, or -1 (and the document
@@ -344,6 +354,65 @@ static void add_fix_rules(rd *r, caps *c, int cfg, int fac, int said)
         a->fixr = p;
         a->fixr[a->nfixr++] = f;
     }
+}
+
+/* One list of TDLS SIDs with their transitions (opc -1: the base list). */
+static void read_tdls_sids(rd *r, caps *c, int list, int fac, int opc, const char *opc_id)
+{
+    nas_artcc *a = r->a;
+    int n, k, e;
+    if (list < 0 || r->t[list].kind != JSON_ARRAY)
+        return;
+    n = r->t[list].size;
+    for (k = 0, e = list + 1; k < n && !r->bad; k++, e = next_el(r, e)) {
+        char sid[NAS_TDLS_NAME_MAX + 1];
+        int m, j, t, h = json_get(r->t, e, "transitions");
+        if (r->t[e].kind != JSON_OBJECT)
+            continue;
+        get_str(r, e, "name", sid, sizeof sid, "bad TDLS SID name");
+        if (h < 0 || r->t[h].kind != JSON_ARRAY)
+            continue;
+        m = r->t[h].size;
+        for (j = 0, t = h + 1; j < m && !r->bad; j++, t = next_el(r, t)) {
+            nas_tdls_tr x;
+            if (r->t[t].kind != JSON_OBJECT)
+                continue;
+            memset(&x, 0, sizeof x);
+            x.fac = fac;
+            x.opc = opc;
+            nas_cat(x.opc_id, sizeof x.opc_id, opc_id, (const char *)NULL);
+            nas_cat(x.sid, sizeof x.sid, sid, (const char *)NULL);
+            get_str(r, t, "name", x.trans, sizeof x.trans, "bad TDLS transition name");
+            get_str(r, t, "id", x.trans_id, sizeof x.trans_id, "bad TDLS transition id");
+            get_str(r, t, "firstRoutePoint", x.first, sizeof x.first, "bad TDLS first route point");
+            if (r->bad)
+                return;
+            if (push(r, (void **)&a->tdls, &c->tdls, &a->ntdls, &x, sizeof x, "too many TDLS transitions") != 0)
+                return;
+        }
+    }
+}
+
+/* The TDLS adaptation's SIDs: the base list and each operational
+ * configuration's, with the facility's default transition. */
+static void read_tdls(rd *r, caps *c, int cfg, nas_fac *f, int fac)
+{
+    nas_artcc *a = r->a;
+    int n, k, e = json_get(r->t, cfg, "opConfigs");
+    f->tdls0 = a->ntdls;
+    get_str(r, cfg, "defaultTransitionId", f->tdls_def_trans, sizeof f->tdls_def_trans, "bad TDLS default");
+    read_tdls_sids(r, c, json_get(r->t, cfg, "sids"), fac, -1, "");
+    if (e >= 0 && r->t[e].kind == JSON_ARRAY) {
+        n = r->t[e].size;
+        for (k = 0, e = e + 1; k < n && !r->bad; k++, e = next_el(r, e)) {
+            char id[NAS_ID_MAX + 1];
+            if (r->t[e].kind != JSON_OBJECT)
+                continue;
+            get_str(r, e, "id", id, sizeof id, "bad TDLS configuration id");
+            read_tdls_sids(r, c, json_get(r->t, e, "sids"), fac, f->tdls_nopc++, id);
+        }
+    }
+    f->ntdls = a->ntdls - f->tdls0;
 }
 
 /* The ASDE-X safety logic adaptation: runway configurations (with their
@@ -895,8 +964,9 @@ static void read_facility(rd *r, caps *c, int obj, int parent, int depth)
             ac = -1;
         if (tc >= 0 && r->t[tc].kind != JSON_OBJECT)
             tc = -1;
-        f.has_tower = (ac >= 0 && get_geo(r, json_get(r->t, ac, "towerLocation"), &f.tower)) ||
-                      (tc >= 0 && get_geo(r, json_get(r->t, tc, "towerLocation"), &f.tower));
+        /* a location of 0,0 is one left unset (published data has them): the next one */
+        f.has_tower = (ac >= 0 && get_place(r, json_get(r->t, ac, "towerLocation"), &f.tower)) ||
+                      (tc >= 0 && get_place(r, json_get(r->t, tc, "towerLocation"), &f.tower));
         if (ac >= 0) {
             int ui = json_get(r->t, ac, "useDestinationIdAsFix");
             f.has_asdex = 1;
@@ -914,7 +984,7 @@ static void read_facility(rd *r, caps *c, int obj, int parent, int depth)
             int sc = json_get(r->t, obj, "saidConfiguration"), sb;
             sb = sc >= 0 && r->t[sc].kind == JSON_OBJECT ? json_get(r->t, sc, "saabConfiguration") : -1;
             if (sb >= 0 && r->t[sb].kind == JSON_OBJECT &&
-                get_geo(r, json_get(r->t, sb, "towerLocation"), &f.said_tower)) {
+                get_place(r, json_get(r->t, sb, "towerLocation"), &f.said_tower)) {
                 int ui = json_get(r->t, sb, "useDestinationIdAsFix");
                 f.has_said = 1;
                 f.said_dest_fix = ui < 0 || r->t[ui].kind == JSON_NULL ? 1 : get_bool(r, sb, "useDestinationIdAsFix");
@@ -930,6 +1000,12 @@ static void read_facility(rd *r, caps *c, int obj, int parent, int depth)
                 f.strips_sep_printers = get_bool(r, fs, "enableSeparateArrDepPrinters");
                 read_strips(r, c, fs, (int)a->nfac);
             }
+        }
+        {
+            int td = json_get(r->t, obj, "tdlsConfiguration");
+            f.has_tdls = td >= 0 && r->t[td].kind == JSON_OBJECT;
+            if (f.has_tdls)
+                read_tdls(r, c, td, &f, (int)a->nfac);
         }
         if (tc >= 0) {
             f.has_cab = 1;
@@ -1081,6 +1157,7 @@ void nas_artcc_free(nas_artcc *a)
     free(a->atpasp);
     free(a->atpatcp);
     free(a->rcfg);
+    free(a->tdls);
     free(a->lahso);
     free(a->slpos);
     memset(a, 0, sizeof *a);
@@ -1365,4 +1442,53 @@ int nas_facility_code(const nas_artcc *a, const nas_pos *p, const char *callsign
     case NAS_FAC_ATCT: return 4;
     default: return 5;
     }
+}
+
+/* ---- code banks -------------------------------------------------------------------------- */
+
+size_t nas_code_bank_ranges(nas_code_range *r, size_t n, size_t max, uint16_t first, uint16_t last, int discrete)
+{
+    unsigned c = first;
+    while (c <= last && n < max) {
+        unsigned end = discrete && (c | 077u) < last ? (c | 077u) : last;
+        unsigned start = discrete && (c & 077u) == 0 ? c + 1u : c;
+        if (start <= end) {
+            r[n].first = (uint16_t)start;
+            r[n].last = (uint16_t)end;
+            n++;
+        }
+        c = end + 1u;
+    }
+    return n;
+}
+
+size_t nas_artcc_code_ranges(const nas_artcc *a, int internal, nas_code_range *r, size_t max)
+{
+    int cat = internal ? NAS_BANK_INTERNAL : NAS_BANK_EXTERNAL, prio;
+    size_t i, n = 0;
+    for (prio = 0; prio <= 2; prio++)
+        for (i = 0; i < a->nbank; i++)
+            if (a->bank[i].eram && a->bank[i].category == cat && a->bank[i].priority == prio)
+                n = nas_code_bank_ranges(r, n, max, a->bank[i].first, a->bank[i].last, 0);
+    for (prio = 0; prio <= 2 && n == 0; prio++)
+        for (i = 0; i < a->nbank; i++)
+            if (a->bank[i].eram && a->bank[i].category <= NAS_BANK_EXTERNAL && a->bank[i].priority == prio)
+                n = nas_code_bank_ranges(r, n, max, a->bank[i].first, a->bank[i].last, 0);
+    return n;
+}
+
+int nas_artcc_internal_dest(const nas_artcc *a, const char *dest, int (*same)(void *ud, const char *x, const char *y),
+                            void *ud)
+{
+    size_t i, k;
+    if (dest == NULL || dest[0] == '\0')
+        return 0;
+    for (i = 0; i < a->nfac; i++) {
+        if (same(ud, a->fac[i].id, dest))
+            return 1;
+        for (k = 0; k < a->fac[i].niapt; k++)
+            if (same(ud, a->ids[a->fac[i].iapt0 + k], dest))
+                return 1;
+    }
+    return 0;
 }

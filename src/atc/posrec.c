@@ -172,12 +172,6 @@ int nas_posrec_shows(const nas_posrec *r, const char *facility)
     return 0;
 }
 
-int nas_posrec_stale(const nas_posrec *r, uint32_t now_ms)
-{
-    int32_t age = (int32_t)(now_ms - r->alive_ms);
-    return age > (int32_t)NAS_PR_STALE_MS;
-}
-
 int nas_posrec_works(const nas_posrec *r, const char *position)
 {
     uint8_t i;
@@ -266,23 +260,6 @@ size_t nas_handoff_strings(const nas_hs_pos *all, size_t n, size_t i, const nas_
             k = add(out, k, p->nas_id, NULL, NULL);
     }
     return k;
-}
-
-/* ---- the leader ------------------------------------------------------------------- */
-
-uint64_t nas_leader_pick(const nas_leader_cand *c, size_t n)
-{
-    uint64_t best = 0, any = 0;
-    size_t i;
-    for (i = 0; i < n; i++) {
-        if (!c[i].works || !c[i].alive || c[i].session == 0)
-            continue;
-        if (c[i].controls && (best == 0 || c[i].session < best))
-            best = c[i].session;
-        if (any == 0 || c[i].session < any)
-            any = c[i].session;
-    }
-    return best ? best : any;
 }
 
 /* ---- callsigns ---------------------------------------------------------------------- */

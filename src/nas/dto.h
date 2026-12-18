@@ -15,6 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "atc/fields.h"
 #include "core/buf.h"
 #include "core/msgpack.h"
 #include "core/slice.h"
@@ -113,29 +114,7 @@ typedef struct {
 
 void nas_put_open_position(buf *b, const nas_open_pos *p);
 
-typedef struct {
-    const char *raw;
-    int has_alt, has_low;
-    int alt, low;                 /* hundreds of feet */
-    int vfr, otp, above;
-} nas_alt;
 
-/* Altitude text as filed ("FL350", "35000", "VFR", "VFR/105", "OTP/105",
- * "170B190", "ABV 105") in hundreds of feet. */
-void nas_alt_parse(const char *s, nas_alt *out);
-
-/* What an equipment field says: "H/B772/L" (FAA), "B738/M-SDE2E3FGHIRWY/LB1"
- * (ICAO) or a bare type. */
-typedef struct {
-    char type[17];
-    char wake[4];
-    char icao_equipment[65];
-    char icao_surveillance[17];
-    char faa_suffix[4];
-    int rvsm;
-} nas_equip;
-
-void nas_equip_parse(const char *s, nas_equip *out);
 
 struct nas_sector_spec;
 
@@ -171,11 +150,6 @@ void nas_put_session_info(buf *b, const char *id, const char *artcc, const char 
 void nas_put_text_message(buf *b, const char *from, const char *text);
 void nas_put_radio_message(buf *b, const char *from, const uint32_t *freq_hz, size_t n, const char *text);
 
-/* A beacon code (octal value) as the client writes it: the four digits read
- * as a decimal number (04602 -> 4602). */
-int nas_code_decimal(uint16_t code);
-/* And back: -1 if a digit is 8 or 9 or it is out of range. */
-int nas_code_from_decimal(int64_t v, uint16_t *out);
 
 /* A v2 plan from an edit. rules: the plan's current rules ("" for a new
  * plan); a VFR altitude makes it "V". Strings point into e and into the

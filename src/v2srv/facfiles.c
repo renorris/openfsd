@@ -208,7 +208,8 @@ static void take(struct v2s_fd_job *j, const char *rel)
         if (hash_file(path, x->hash) != 0)
             return;
         j->changed = 1;
-        if (strncmp(rel, "ARTCCs/", 7) == 0 || strcmp(rel, "NavData.dat") == 0 || strncmp(rel, "Aircraft", 8) == 0)
+        if (strncmp(rel, "ARTCCs/", 7) == 0 || strcmp(rel, "NavData.dat") == 0 || strncmp(rel, "Aircraft", 8) == 0 ||
+            strncmp(rel, "SafetyLogic/", 12) == 0)
             j->core_changed = 1;
     }
     j->nf++;
@@ -332,6 +333,59 @@ static uint8_t *slurp(const char *path, size_t max, size_t *len)
     return p;
 }
 
+/* The surface geometry of every ASDE-X facility: the operator's
+ * SafetyLogic/<ARTCC>/<facility>.geojson, else the airport's runways from
+ * NavData. */
+static void surfaces(struct v2s_fd_job *j, v2s_fmodel *m)
+{
+    size_t i, f;
+    for (i = 0; i < m->nartcc; i++) {
+        const nas_artcc *a = &m->artcc[i];
+        for (f = 0; f < a->nfac; f++) {
+            const nas_fac *x = &a->fac[f];
+            const nas_airport *apt;
+            v2s_fsurf *g;
+            char rel[200], path[sizeof j->dir + sizeof rel], why[128];
+            uint8_t *d;
+            size_t len;
+            if (!x->has_asdex || !x->has_tower)
+                continue;
+            g = realloc(m->surf, (m->nsurf + 1u) * sizeof *g);
+            if (g == NULL)
+                return;
+            m->surf = g;
+            g = &m->surf[m->nsurf];
+            memset(g, 0, sizeof *g);
+            if ((g->ap = calloc(1, sizeof *g->ap)) == NULL)
+                return;
+            memcpy(g->artcc, a->id, sizeof g->artcc);
+            memcpy(g->fac, x->id, sizeof g->fac);
+            apt = nas_navdata_airport(&m->nav, x->id);
+            nas_cat(rel, sizeof rel, "SafetyLogic/", a->id, "/", x->id, ".geojson", (const char *)NULL);
+            nas_cat(path, sizeof path, j->dir, "/", rel, (const char *)NULL);
+            if ((d = slurp(path, V2S_FF_SIZE, &len)) != NULL) {
+                why[0] = '\0';
+                if (nas_sl_from_geojson(g->ap, (const char *)d, len, apt ? apt->elevation_ft : 0.0, why, sizeof why) ==
+                    0) {
+                    free(d);
+                    m->nsurf++;
+                    continue;
+                }
+                jerr(j, rel, why[0] ? why : "not a safety logic document");
+                nas_sl_free(g->ap);
+                memset(g->ap, 0, sizeof *g->ap);
+                free(d);
+            }
+            if (apt != NULL && nas_sl_from_navdata(g->ap, &m->nav, apt) == 0) {
+                m->nsurf++;
+                continue;
+            }
+            nas_sl_free(g->ap);
+            free(g->ap);
+        }
+    }
+}
+
 static void parse(struct v2s_fd_job *j)
 {
     v2s_fmodel *m = calloc(1, sizeof *m);
@@ -394,6 +448,7 @@ static void parse(struct v2s_fd_job *j)
     }
     if (!any_ac)
         (void)nas_acdata_builtin(&m->ac);
+    surfaces(j, m);
     if (m->nartcc == 0) {
         jerr(j, "ARTCCs", "no facility document parses");
         v2s_fmodel_free(m);
@@ -426,7 +481,8 @@ static void fd_run(job *base)
         /* a file gone also changes the core */
         for (i = 0; i < j->nold && !j->core_changed; i++) {
             const char *rel = j->old[i].path;
-            if (strncmp(rel, "ARTCCs/", 7) == 0 || strcmp(rel, "NavData.dat") == 0 || strncmp(rel, "Aircraft", 8) == 0) {
+            if (strncmp(rel, "ARTCCs/", 7) == 0 || strcmp(rel, "NavData.dat") == 0 || strncmp(rel, "Aircraft", 8) == 0 ||
+            strncmp(rel, "SafetyLogic/", 12) == 0) {
                 size_t lo = 0, hi = j->nf;
                 int found = 0;
                 while (lo < hi && !found) {
@@ -457,9 +513,23 @@ void v2s_fmodel_free(v2s_fmodel *m)
     for (i = 0; i < m->nartcc; i++)
         nas_artcc_free(&m->artcc[i]);
     free(m->artcc);
+    for (i = 0; i < m->nsurf; i++) {
+        nas_sl_free(m->surf[i].ap);
+        free(m->surf[i].ap);
+    }
+    free(m->surf);
     nas_navdata_free(&m->nav);
     nas_acdata_free(&m->ac);
     free(m);
+}
+
+const nas_sl_airport *v2s_fac_surface(const v2s_fmodel *m, const char *fac)
+{
+    size_t i;
+    for (i = 0; m != NULL && fac != NULL && i < m->nsurf; i++)
+        if (strcmp(m->surf[i].fac, fac) == 0)
+            return m->surf[i].ap;
+    return NULL;
 }
 
 const nas_artcc *v2s_fac_artcc(const v2s_fmodel *m, const char *id)

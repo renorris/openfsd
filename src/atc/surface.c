@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: MIT */
 
 /* ASDE-X safety logic (surface.h). */
-#include "nas/surface.h"
+#include "atc/surface.h"
 
 #include <math.h>
 #include <stdlib.h>

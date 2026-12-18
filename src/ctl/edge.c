@@ -977,8 +977,8 @@ static void subs_update(ctl_edge *e)
     }
     /* the facilities whose automation runs here */
     if (e->v) {
-        v2srv_area ar[64];
-        size_t n = v2srv_auto_areas(e->v, ar, 64), i;
+        v2srv_area ar[V2SRV_AREAS_MAX];
+        size_t n = v2srv_auto_areas(e->v, ar, V2SRV_AREAS_MAX), i;
         for (i = 0; i < n; i++)
             subs_mark(e, (uint32_t)(int64_t)((ar[i].lat + 90.0) * (4294967296.0 / 360.0)),
                       (uint32_t)(int32_t)(int64_t)(ar[i].lon * (4294967296.0 / 360.0)),

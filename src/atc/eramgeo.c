@@ -2,13 +2,12 @@
 /* SPDX-License-Identifier: MIT */
 
 /* ERAM geometry (eramgeo.h). */
-#include "nas/eramgeo.h"
+#include "atc/eramgeo.h"
 
 #include <math.h>
 #include <string.h>
 
-#include "nas/eram.h"
-#include "nas/eramroute.h"
+#include "atc/starsgeo.h"
 
 #define PI 3.14159265358979323846
 #define RAD (PI / 180.0)
@@ -73,7 +72,7 @@ int nas_eram_reduced(const nas_asr *sites, size_t n, double lat, double lon, int
         return 1;
     for (i = 0; i < n; i++)
         if ((sites[i].ceiling_ft <= 0 || alt_ft <= sites[i].ceiling_ft) &&
-            nas_rt_dist(sites[i].loc.lat, sites[i].loc.lon, lat, lon) <= (double)sites[i].range_nm)
+            nas_geo_nm(sites[i].loc.lat, sites[i].loc.lon, lat, lon) <= (double)sites[i].range_nm)
             return 1;
     return 0;
 }

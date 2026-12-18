@@ -38,7 +38,7 @@
 #include <string.h>
 
 #include "core/log.h"
-#include "nas/eramgeo.h"
+#include "atc/eramgeo.h"
 #include "nas/eramroute.h"
 #include "atc/magvar.h"
 
@@ -48,12 +48,7 @@
 #define CM_PER_100FT 3048.0
 #define CMS_PER_KT 51.4444
 #define FPM_PER_CMS 1.9685
-#define NAS_ERAM_COAST_MS 300000u         /* a coasting track is dropped after this */
-#define NAS_ERAM_ROUTE_MS 30000u          /* route lines go this long after the last one was added */
-#define NAS_ERAM_ROUTE_GRACE_MS 5000u     /*   and their records this long after that */
-#define NAS_ERAM_CA_MS 5000u              /* a conflict alert pass */
-#define NAS_ERAM_AUTO_US 1000000ull       /* the automation's clock */
-#define NAS_ERAM_NEAR_NM 10.0             /* QT: a location this near a target associates with it */
+#define NAS_ERAM_LINES_US 1000000ull       /* local route line refresh */
 #define NAS_ERAM_ROUTE_MIN 20             /* QU: the default route display (minutes) */
 
 enum { K_TGT, K_TRK, K_BLK, K_N };
@@ -73,9 +68,7 @@ static uint64_t me(nas *e) { return e->c ? v2c_session(e->c) : 0; }
 static int is_pilot(const v2c_aircraft *a) { return a != NULL && a->kind == V2_ROLE_PILOT && acx(a) != NULL; }
 static const char *own_sector(const nas *e) { return e->pos && e->pos->has_eram ? e->pos->eram_sector : NULL; }
 static double year_now(nas *e) { return nas_decimal_year((int64_t)nas_unix_s(e)); }
-static uint32_t coast_ms(const nas *e) { return e->cfg.eram_coast_ms > 0 ? (uint32_t)e->cfg.eram_coast_ms : NAS_ERAM_COAST_MS; }
 static uint32_t route_ms(const nas *e) { return e->cfg.eram_route_ms > 0 ? (uint32_t)e->cfg.eram_route_ms : NAS_ERAM_ROUTE_MS; }
-static uint32_t ca_ms(const nas *e) { return e->cfg.eram_ca_ms > 0 ? (uint32_t)e->cfg.eram_ca_ms : NAS_ERAM_CA_MS; }
 
 /* The ARTCC's conflict alert floor (feet; 0 none). */
 static int ca_floor(const nas *e)
@@ -1451,8 +1444,7 @@ void nas_eram_reset(nas *e)
 {
     size_t i;
     e->eram.next_sweep = 0;
-    e->eram.next_auto = 0;
-    e->eram.next_ca = 0;
+    e->eram.next_lines = 0;
     e->eram.have_local = 0;
     e->eram.have_ql = 0;
     memset(&e->eram.lines, 0, sizeof e->eram.lines);
@@ -1624,17 +1616,17 @@ static void sweep(nas *e)
     buf_free(&s.dels);
 }
 
-static void auto_pass(nas *e);
+static void line_pass(nas *e);
 
 static uint64_t v_poll(nas *e, uint64_t now)
 {
     if (e->c == NULL)
         return UINT64_MAX;
-    if (e->eram.next_auto == 0 || now >= e->eram.next_auto) {
+    if (e->eram.next_lines == 0 || now >= e->eram.next_lines) {
         e->now = now;
-        if (e->eram.next_auto != 0)
-            auto_pass(e);
-        e->eram.next_auto = now + NAS_ERAM_AUTO_US;
+        if (e->eram.next_lines != 0)
+            line_pass(e);
+        e->eram.next_lines = now + NAS_ERAM_LINES_US;
     }
     if (e->eram.next_sweep == 0 || now >= e->eram.next_sweep) {
         e->now = now;
@@ -1642,7 +1634,7 @@ static uint64_t v_poll(nas *e, uint64_t now)
             sweep(e);
         e->eram.next_sweep = now + NAS_ERAM_SWEEP_US;
     }
-    return e->eram.next_sweep < e->eram.next_auto ? e->eram.next_sweep : e->eram.next_auto;
+    return e->eram.next_sweep < e->eram.next_lines ? e->eram.next_sweep : e->eram.next_lines;
 }
 
 /* ---- the view ------------------------------------------------------------------------------------ */
@@ -1665,13 +1657,10 @@ static void v_bind(nas *e, v2c_aircraft *a)
         push_all_kinds(e, a);
 }
 
-static void coast_begin(nas *e, v2c_aircraft *a);
-
 static void v_unbind(nas *e, v2c_aircraft *a)
 {
     if (!is_pilot(a))
         return;
-    coast_begin(e, a);
     forget(e, a);
 }
 
@@ -3794,314 +3783,16 @@ void nas_eram_frec(nas *e, const nas_frec *r, int del)
     }
 }
 
-/* ---- automation: coasting tracks, association, route line expiry, conflict alert ---------------- */
+/* ---- route lines on the displays ------------------------------------------------------------------ */
 
-static int lost_reason(int why) { return why == V2_UNBIND_LOGOFF || why == V2_UNBIND_KILLED || why == V2_UNBIND_TIMEOUT; }
-
-/* The target of an ERAM sector's track left the network: its track coasts
- * (written by the owner's engine; for an owner without one, the ARTCC's
- * leader). A frozen track stays as it is. */
-static void coast_begin(nas *e, v2c_aircraft *a)
+/* The server's ERAM automation (src/v2srv/eramauto.c) coasts tracks,
+ * puts record tracks back on their targets, expires shared route lines and
+ * finds conflicts; the displays here time out the lines only they show. */
+static void line_pass(nas *e)
 {
-    const nas_artcc *ar = art(e);
-    nas_ac *x = acx(a);
-    const nas_pos *p;
-    nas_etrkrec r;
-    sample s;
-    if (ar == NULL || e->self == 0 || e->state != NAS_S_ONLINE || !is_pilot(a) || !owned(x) ||
-        !lost_reason(e->unbind_why) || has_etrk(e, a))
-        return;
-    p = nas_pos_of_t(e, x->trk.owner, a->session, x->trk.owner_label, NULL);
-    if (p == NULL || !p->has_eram || !nas_acts_for(e, x->trk.owner))
-        return;
-    if (take_sample(e, a, &s) != 0) {
-        if (!x->eram.have_last)
-            return;
-        memset(&s, 0, sizeof s);
-        s.lat = x->eram.last_lat;
-        s.lon = x->eram.last_lon;
-        s.has_alt = x->eram.last_alt >= 0;
-        s.alt = x->eram.last_alt;
-    }
-    {
-        nas_geo g;
-        g.lat = s.lat;
-        g.lon = s.lon;
-        etrk_from(e, a, NAS_ETRK_COAST, g, &r);
-    }
-    if (s.has_alt) {
-        r.has_alt = 1;
-        r.alt_ft = s.alt * 100;
-    }
-    r.gs_kt = (uint16_t)(s.has_gs && s.gs < 5000 ? s.gs : 0);
-    r.trk_deg = s.has_trk ? s.trk : 0.0;
-    r.owner = x->trk.owner;
-    copy_str(r.owner_label, sizeof r.owner_label, x->trk.owner_label);
-    if (etrk_put(e, a->label, r.owner, &r) == 0)
-        log_info("nas: %s: %s coasts (its target left)", ar->id, a->label);
-}
-
-/* A target back with a coasting track's callsign and assigned code, or
- * an active plan's target near its unassociated track: the owner's engine
- * starts the track on it. */
-static void associate(nas *e, v2c_aircraft *a, const char *label, const nas_etrkrec *r)
-{
-    nas_ac *x = acx(a);
-    sample s;
-    if (r->owner != e->self || !a->have_state || take_sample(e, a, &s) != 0)
-        return;
-    if (r->mode == NAS_ETRK_COAST) {
-        if (r->code > 07777u || a->m.disc.xpdr_mode == V2_XPDR_STANDBY || a->m.disc.xpdr_code != r->code)
-            return;
-    } else if (r->mode == NAS_ETRK_UNASSOC) {
-        v2_msg m;
-        char dep[9] = "";
-        if (decode_plan(x, &m) == 0)
-            slice_str(dep, sizeof dep, m.u.fp.plan.dep);
-        if (x->fp == NULL || !nas_plan_activated(e, a, a->label, dep) ||
-            nas_rt_dist(r->lat, r->lon, s.lat, s.lon) > NAS_ERAM_NEAR_NM)
-            return;
-    } else {
-        return;
-    }
-    if (owned(x) && x->trk.owner != e->self)
-        return;
-    if (!owned(x) && nas_send_atc_data(e, V2_ATC_INIT_TRACK, a->session, NULL) != 0)
-        return;
-    if (r->temp_alt > 0 && !(x->have_track && x->trk.temp_alt > 0)) {
-        char ft[12];
-        (void)nas_dec(ft, sizeof ft, (long long)r->temp_alt * 100, 0);
-        (void)nas_send_atc_data(e, V2_ATC_TEMP_ALT, a->session, ft);
-    }
-    etrk_del(e, label);
-    log_info("nas: %s: %s's track is on its target again", art(e)->id, label);
-}
-
-/* Records a pass may delete, by key (the walk must not change the list). */
-typedef struct {
-    size_t n;
-    uint8_t kind[64];
-    char key[64][NAS_FREC_KEY_MAX + 1];
-} dels;
-
-static void dels_add(dels *d, uint8_t kind, const char *key)
-{
-    if (d->n < 64) {
-        d->kind[d->n] = kind;
-        copy_str(d->key[d->n++], sizeof d->key[0], key);
-    }
-}
-
-/* The leader's part: coasting tracks past their time, route lines of
- * sectors whose newest line is older than the display keeps them. */
-static void expire(nas *e, dels *d)
-{
-    const nas_artcc *ar = art(e);
-    uint32_t now = nas_net_ms(e);
-    size_t i, j;
-    nas_erouterec *r = malloc(sizeof *r);
-    for (i = 0; i < nas_frec_count(e); i++) {
-        const nas_frec *f = nas_frec_at(e, i);
-        if (strcmp(f->fac, ar->id) != 0)
-            continue;
-        if (f->kind == NAS_FK_ERAM_TRK) {
-            nas_etrkrec t;
-            if (nas_read_etrkrec(slice_make((const char *)f->val, f->len), &t) == 0 && t.mode == NAS_ETRK_COAST &&
-                (uint32_t)(now - t.start_ms) >= coast_ms(e))
-                dels_add(d, f->kind, f->key);
-        } else if (f->kind == NAS_FK_ERAM_ROUTE && r != NULL) {
-            const char *slash = strchr(f->key, '/');
-            uint32_t newest = 0;
-            int have = 0;
-            size_t sn;
-            if (slash == NULL)
-                continue;
-            sn = (size_t)(slash - f->key) + 1u;
-            for (j = 0; j < nas_frec_count(e); j++) {
-                const nas_frec *g = nas_frec_at(e, j);
-                if (g->kind == NAS_FK_ERAM_ROUTE && strcmp(g->fac, ar->id) == 0 && strncmp(g->key, f->key, sn) == 0 &&
-                    nas_read_erouterec(slice_make((const char *)g->val, g->len), r) == 0 &&
-                    (!have || (int32_t)(r->added_ms - newest) > 0)) {
-                    newest = r->added_ms;
-                    have = 1;
-                }
-            }
-            if (have && (uint32_t)(now - newest) >= route_ms(e) + NAS_ERAM_ROUTE_GRACE_MS)
-                dels_add(d, f->kind, f->key);
-        }
-    }
-    free(r);
-}
-
-/* ---- conflict alert (the ARTCC's leader, every NAS_ERAM_CA_MS) ---- */
-
-typedef struct {
-    v2c_aircraft *a;
-    nas_eca_ac c;
-    int owned_here, tracked, reduced;
-} ca_ent;
-
-typedef struct {
-    nas *e;
-    ca_ent *v;
-    size_t n, cap;
-} ca_ctx;
-
-/* Is a track owned by a controller of this ARTCC? */
-static int owned_here(nas *e, const v2c_aircraft *a)
-{
-    const nas_ac *x = acx(a);
-    const nas_pos *p;
-    if (!owned(x))
-        return 0;
-    p = nas_pos_of_t(e, x->trk.owner, a->session, x->trk.owner_label, NULL);
-    return p != NULL;
-}
-
-static void ca_collect(void *ctx, v2c_aircraft *a)
-{
-    ca_ctx *k = ctx;
-    nas *e = k->e;
-    nas_ac *x;
-    const nas_artcc *ar = art(e);
-    sample s;
-    ca_ent *c;
-    if (!is_pilot(a) || take_sample(e, a, &s) != 0 || !s.has_alt || s.alt * 100 < ca_floor(e))
-        return; /* Mode C targets above the floor */
-    x = acx(a);
-    if (k->n == k->cap) {
-        size_t nc = k->cap ? k->cap * 2u : 64u;
-        ca_ent *v = realloc(k->v, nc * sizeof *v);
-        if (v == NULL)
-            return;
-        k->v = v;
-        k->cap = nc;
-    }
-    c = &k->v[k->n++];
-    memset(c, 0, sizeof *c);
-    c->a = a;
-    c->c.lat = s.lat;
-    c->c.lon = s.lon;
-    c->c.alt_ft = s.alt * 100;
-    c->c.gs_kt = s.has_gs ? s.gs : 0;
-    c->c.trk_deg = s.has_trk ? s.trk : 0.0;
-    c->c.vs_fpm = s.has_vs ? s.vs : 0;
-    c->c.db_alt_ft = x->have_track && x->trk.temp_alt > 0 ? (int)x->trk.temp_alt : (int)assigned_ft(x);
-    c->owned_here = owned_here(e, a);
-    c->tracked = owned(x);
-    c->reduced = nas_eram_reduced(ar->asr, ar->nasr, s.lat, s.lon, s.alt * 100);
-}
-
-static void ca_key(const v2c_aircraft *a, const v2c_aircraft *b, char key[NAS_FREC_KEY_MAX + 1])
-{
-    const char *x = strcmp(a->label, b->label) < 0 ? a->label : b->label;
-    const char *y = x == a->label ? b->label : a->label;
-    nas_cat(key, NAS_FREC_KEY_MAX + 1, x, "/", y, (const char *)NULL);
-}
-
-static void ca_pass(nas *e)
-{
-    const nas_artcc *ar = art(e);
-    ca_ctx k;
-    size_t i, j, nkeys = 0;
-    char (*keys)[NAS_FREC_KEY_MAX + 1] = NULL;
-    dels d;
-    memset(&k, 0, sizeof k);
-    k.e = e;
-    v2c_each(e->c, ca_collect, &k);
-    for (i = 0; i < k.n; i++)
-        for (j = i + 1u; j < k.n; j++) {
-            const ca_ent *p = &k.v[i], *q = &k.v[j];
-            double lateral;
-            char key[NAS_FREC_KEY_MAX + 1];
-            if (!p->owned_here && !q->owned_here)
-                continue; /* one of them is this ARTCC's */
-            if (nas_rt_dist(p->c.lat, p->c.lon, q->c.lat, q->c.lon) > 80.0)
-                continue; /* four minutes apart at any speed it could close */
-            lateral = p->reduced && q->reduced ? NAS_ECA_REDUCED_NM : NAS_ECA_LATERAL_NM;
-            if (!nas_eca_conflict(&p->c, &q->c, lateral, NAS_ECA_LOOKAHEAD_S))
-                continue;
-            ca_key(p->a, q->a, key);
-            if (nkeys % 32u == 0) {
-                char(*nk)[NAS_FREC_KEY_MAX + 1] = realloc(keys, (nkeys + 32u) * sizeof *keys);
-                if (nk == NULL)
-                    continue;
-                keys = nk;
-            }
-            copy_str(keys[nkeys++], sizeof keys[0], key);
-            if (nas_frec_get(e, ar->id, NAS_FK_ERAM_CA, key) == NULL) {
-                nas_carec c;
-                buf b;
-                memset(&c, 0, sizeof c);
-                copy_str(c.a, sizeof c.a, strcmp(p->a->label, q->a->label) < 0 ? p->a->label : q->a->label);
-                copy_str(c.b, sizeof c.b, strcmp(p->a->label, q->a->label) < 0 ? q->a->label : p->a->label);
-                c.since_ms = nas_net_ms(e);
-                buf_init(&b, 128);
-                nas_put_carec(&b, &c);
-                (void)nas_rec_put(e, ar->id, NAS_FK_ERAM_CA, key, p->a->session, &b);
-                buf_free(&b);
-            }
-        }
-    /* pairs no longer in conflict (or gone) */
-    memset(&d, 0, sizeof d);
-    for (i = 0; i < nas_frec_count(e); i++) {
-        const nas_frec *f = nas_frec_at(e, i);
-        int live = 0;
-        if (f->kind != NAS_FK_ERAM_CA || strcmp(f->fac, ar->id) != 0)
-            continue;
-        for (j = 0; j < nkeys && !live; j++)
-            live = strcmp(keys[j], f->key) == 0;
-        if (!live)
-            dels_add(&d, f->kind, f->key);
-    }
-    for (i = 0; i < d.n; i++)
-        nas_frec_del(e, ar->id, d.kind[i], d.key[i]);
-    free(keys);
-    free(k.v);
-}
-
-typedef struct {
-    nas *e;
-    size_t n;
-    char label[64][NAS_FREC_KEY_MAX + 1];
-} assoc_ctx;
-
-static void auto_pass(nas *e)
-{
-    const nas_artcc *ar = art(e);
     size_t i;
-    dels d;
-    if (ar == NULL || e->c == NULL || e->self == 0 || e->state != NAS_S_ONLINE)
+    if (art(e) == NULL || e->c == NULL || e->state != NAS_S_ONLINE)
         return;
-    /* record tracks back on their targets (the owner's engine) */
-    memset(&d, 0, sizeof d);
-    for (i = 0; i < nas_frec_count(e); i++) {
-        const nas_frec *f = nas_frec_at(e, i);
-        nas_etrkrec r;
-        if (f->kind == NAS_FK_ERAM_TRK && strcmp(f->fac, ar->id) == 0 &&
-            nas_read_etrkrec(slice_make((const char *)f->val, f->len), &r) == 0 && r.owner == e->self &&
-            r.mode != NAS_ETRK_FROZEN)
-            dels_add(&d, f->kind, f->key);
-    }
-    for (i = 0; i < d.n; i++) {
-        nas_etrkrec r;
-        v2c_aircraft *a = nas_find_label(e, d.key[i]);
-        if (is_pilot(a) && etrk_get(e, d.key[i], &r))
-            associate(e, a, d.key[i], &r);
-    }
-    if (nas_artcc_leader(e) == e->self) {
-        memset(&d, 0, sizeof d);
-        expire(e, &d);
-        for (i = 0; i < d.n; i++)
-            nas_frec_del(e, ar->id, d.kind[i], d.key[i]);
-        if (e->eram.next_ca == 0 || e->now >= e->eram.next_ca) {
-            ca_pass(e);
-            e->eram.next_ca = e->now + (uint64_t)ca_ms(e) * 1000u;
-        }
-    } else {
-        e->eram.next_ca = 0;
-    }
-    /* route lines time out on the displays */
     sync_list_kind(e, L_LINES);
     for (i = 0; i < NAS_ERAM_LOCAL_LINES; i++) {
         nas_erouterec *l = e->eram.local_line[i];

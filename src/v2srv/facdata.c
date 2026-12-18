@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "core/log.h"
+#include "atc/kinds.h"
 #include "v2srv/internal.h"
 
 #define REFRESH_MS 60000
@@ -297,10 +298,32 @@ int v2s_facdata_own(v2s_sess *s, const v2_facility_data *d)
     return r == NULL || r->subject == s->id;
 }
 
+/* A session's POSITION record before a change (NULL: not one, or new). */
+static uint8_t *position_before(const v2s_frec *r, size_t *n)
+{
+    uint8_t *p;
+    if (r == NULL || r->kind != NAS_FK_POSITION || r->len == 0 || (p = malloc(r->len)) == NULL)
+        return NULL;
+    memcpy(p, r->value, r->len);
+    *n = r->len;
+    return p;
+}
+
+static void position_after(v2srv *v, const v2s_frec *r, uint8_t *old, size_t n)
+{
+    if (old == NULL)
+        return;
+    v2s_auto_position(v, r->facility, r->subject, slice_make((const char *)old, n),
+                      slice_make((const char *)r->value, r->len));
+    free(old);
+}
+
 int v2s_facdata_msg(v2s_sess *s, const v2_facility_data *d)
 {
     v2srv *v = s->srv;
     v2s_frec *r = find(v, d->facility, d->kind, d->key);
+    uint8_t *old;
+    size_t oldn = 0;
     if (d->flags & V2_FACDATA_DELETE) {
         if (r != NULL)
             changed(v, r, s->id, 1);
@@ -308,13 +331,19 @@ int v2s_facdata_msg(v2s_sess *s, const v2_facility_data *d)
     }
     if (r == NULL && (r = create(v, d->facility, d->kind, d->key)) == NULL)
         return -1;
+    old = position_before(r, &oldn);
     if (set_value(r, d->value) != 0) {
+        free(old);
         if (r->revision == 0)
             destroy(v, r);
         return -1;
     }
     r->subject = d->subject;
     changed(v, r, s->id, 0);
+    if ((r = find(v, d->facility, d->kind, d->key)) != NULL)
+        position_after(v, r, old, oldn);
+    else
+        free(old);
     return 0;
 }
 
@@ -369,6 +398,8 @@ void v2s_facdata_departed(v2srv *v, uint64_t id)
 void v2s_facdata_remote(v2srv *v, const v2_facility_data *d)
 {
     v2s_frec *r = find(v, d->facility, d->kind, d->key);
+    uint8_t *old;
+    size_t oldn = 0;
     if (r != NULL && (d->revision < r->revision || (d->revision == r->revision && d->writer < r->writer)))
         return; /* not newer */
     if (r != NULL && d->revision == r->revision && d->writer == r->writer) {
@@ -391,7 +422,9 @@ void v2s_facdata_remote(v2srv *v, const v2_facility_data *d)
     }
     if (r == NULL && (r = create(v, d->facility, d->kind, d->key)) == NULL)
         return;
+    old = position_before(r, &oldn);
     if (set_value(r, d->value) != 0) {
+        free(old);
         if (r->revision == 0)
             destroy(v, r);
         return;
@@ -401,6 +434,7 @@ void v2s_facdata_remote(v2srv *v, const v2_facility_data *d)
     r->subject = d->subject;
     r->local = 0;
     deliver(v, r, 0);
+    position_after(v, r, old, oldn);
 }
 
 void v2s_facdata_housekeep(v2srv *v)
