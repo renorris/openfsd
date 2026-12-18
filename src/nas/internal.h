@@ -33,6 +33,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "atc/defaults.h"
 #include "core/buf.h"
 #include "http/http.h"
 #include "link/alias.h"
@@ -116,7 +117,6 @@ typedef struct {
     nas_stars_hist hist[NAS_STARS_HIST]; /* newest first, one per scan */
 } nas_stars_ac;
 
-#define NAS_ERAM_HIST 5             /* history entries kept per target */
 
 /* What the ERAM display keeps per target. */
 typedef struct {

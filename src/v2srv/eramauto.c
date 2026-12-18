@@ -10,7 +10,7 @@
  *     ERAM coverage, a track kept apart from its target, a plan a controller
  *     of the ARTCC made) gets a three-character id in the ARTCC's ten CID
  *     records, from where its callsign's search starts; an id stays its
- *     plan's while the plan exists and goes CID_HOLD_MS after the plan does,
+ *     plan's while the plan exists and goes NAS_CID_HOLD_MS after the plan does,
  *     so a short gap (a pilot reconnecting, the automation moving to another
  *     edge) never renumbers a flight. NAS data kept for a plan with no
  *     aircraft (subject 0) goes with its id;
@@ -43,6 +43,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "atc/defaults.h"
 #include "atc/eramgeo.h"
 #include "atc/fields.h"
 #include "atc/kinds.h"
@@ -50,7 +51,6 @@
 #include "core/msgpack.h"
 #include "v2srv/auto.h"
 
-#define CID_HOLD_MS 300000u          /* a computer id outlives its plan this long */
 #define CID_WRITES 10                /* the CID records (their own budget) */
 
 static uint32_t coast_ms(const v2srv *v) { return v->cfg.eram_coast_ms ? v->cfg.eram_coast_ms : NAS_ERAM_COAST_MS; }
@@ -170,7 +170,7 @@ static void cid_pass(v2s_auto *u, const nas_artcc *a)
                 i++;
                 continue;
             }
-            if ((h = hold_of(u, a->id, x->callsign, 1)) == NULL || (uint32_t)(u->now - h->since_ms) < CID_HOLD_MS) {
+            if ((h = hold_of(u, a->id, x->callsign, 1)) == NULL || (uint32_t)(u->now - h->since_ms) < NAS_CID_HOLD_MS) {
                 i++;
                 continue;
             }

@@ -40,6 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "atc/defaults.h"
 #include "atc/fields.h"
 #include "atc/kinds.h"
 #include "core/log.h"
@@ -47,17 +48,13 @@
 #include "v2/fsdmap.h"
 #include "v2srv/auto.h"
 
-#define PASS_MS 1000
 #define PASS_WRITES 64               /* records a facility's pass writes at most (the rest wait) */
-#define CA_CLEAR_PASSES 2
 #define COAST_LATE_MS 5000           /* a leaving target may still be seen this long elsewhere */
-#define DEPART_NM 3.0                /* a departure is airborne this close to its airport */
 #define LEASE_MS 20000               /* an edge's lease on an ARTCC's automation */
 #define RENEW_MS 5000
 #define MARGIN_MS 6000               /* it stops this long before the lease would lapse */
 #define SETTLE_MS 3000               /* a new holder waits this long for the records */
 #define LEASE_CID 2147483647         /* the owner of an automation lease (no account has it) */
-#define PLAN_KEEP_MS 600000          /* a remote plan whose aircraft is gone is forgotten after */
 
 v2s_auto *au_of(v2srv *v) { return v->fac != NULL ? v->fac->au : NULL; }
 const v2s_fmodel *au_model(v2srv *v) { return v->fac != NULL ? v->fac->m : NULL; }
@@ -485,7 +482,7 @@ static void rplans_expire(v2s_auto *u)
                                                      : WORLD_NONE;
         if (slot != WORLD_NONE)
             u->rp[i].seen_ms = now;
-        if (now - u->rp[i].seen_ms > PLAN_KEEP_MS) {
+        if (now - u->rp[i].seen_ms > NAS_PLAN_KEEP_MS) {
             free(u->rp[i].msg);
             u->rp[i] = u->rp[--u->nrp];
         } else {
@@ -696,7 +693,7 @@ static void stca_pass(v2s_auto *u, const nas_artcc *a, int sf)
             buf_free(&b);
         }
     }
-    /* pairs no longer in conflict: gone after CA_CLEAR_PASSES clear passes */
+    /* pairs no longer in conflict: gone after NAS_CA_CLEAR_PASSES clear passes */
     for (i = 0; v2s_facdata_at(u->v, i, &r) == 0; i++) {
         au_ca *c;
         size_t k;
@@ -707,7 +704,7 @@ static void stca_pass(v2s_auto *u, const nas_artcc *a, int sf)
         if (k < found.n)
             continue;
         c = au_ca_count(u, NAS_FK_STARS_CA, fac, r.key, 1);
-        if (c == NULL || ++c->clear >= CA_CLEAR_PASSES) {
+        if (c == NULL || ++c->clear >= NAS_CA_CLEAR_PASSES) {
             if (c != NULL)
                 au_ca_forget(u, c);
             au_keys_add(&gone, r.key);
@@ -1477,7 +1474,7 @@ static void departed(v2s_auto *u, const nas_artcc *a, au_tgt *t)
     if (t->plan == NULL || t->plan->dep[0] == '\0')
         return;
     ap = nas_navdata_airport(&md->nav, t->plan->dep);
-    if (ap != NULL && ap->has_loc && nas_geo_nm(t->t.lat, t->t.lon, ap->loc.lat, ap->loc.lon) > DEPART_NM)
+    if (ap != NULL && ap->has_loc && nas_geo_nm(t->t.lat, t->t.lon, ap->loc.lat, ap->loc.lon) > NAS_DEPART_NM)
         return; /* airborne away from its airport: not this departure */
     who = autotracker(u, a, t->plan->dep);
     if (who == 0 && !artcc_has_airport(md, a, t->plan->dep))
@@ -1733,7 +1730,7 @@ void v2s_auto_poll(v2srv *v)
     now = v2s_wall_ms(v);
     if (now < u->next_ms)
         return;
-    u->next_ms = now + (v->cfg.stars_pass_ms ? (long long)v->cfg.stars_pass_ms : PASS_MS);
+    u->next_ms = now + (v->cfg.stars_pass_ms ? (long long)v->cfg.stars_pass_ms : NAS_PASS_MS);
     if (u->lease_mode)
         lease_tick(u);
     pass(u);

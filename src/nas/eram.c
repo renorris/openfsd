@@ -42,7 +42,6 @@
 #include "nas/eramroute.h"
 #include "atc/magvar.h"
 
-#define NAS_ERAM_SWEEP_US 12000000ull     /* one radar sweep */
 #define NAS_ERAM_RECENT_MS 60000u         /* how long a completed handoff shows */
 #define NAS_ERAM_FREQS 8                  /* on-frequency sectors shown per track */
 #define CM_PER_100FT 3048.0

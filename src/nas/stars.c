@@ -25,7 +25,6 @@
 #include "core/log.h"
 #include "nas/starsint.h"
 
-#define NAS_STARS_SCAN_US 1000000ull /* one update of the fused display */
 #define CM_PER_100FT 3048.0
 #define CMS_PER_KT 51.4444
 

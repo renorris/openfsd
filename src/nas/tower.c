@@ -40,9 +40,7 @@
 
 #include "core/log.h"
 
-#define NAS_TOWER_SWEEP_US 1000000ull   /* surface radar update */
 #define NAS_LOST_GRACE_US 3000000ull    /* a lost track waits this long for its coast record */
-#define NAS_CAB_RANGE_NM 20.0           /* tower cab: beyond the 10-15 SM cloud ring the client draws */
 #define CM_PER_FT 30.48
 #define CMS_PER_KT 51.4444
 

@@ -15,7 +15,11 @@
 #include "core/msgpack.h"
 #include "core/slice.h"
 #include "atc/acdata.h"
+#include "atc/defaults.h"
 #include "atc/demo.h"
+#include "atc/eramgeo.h"
+#include "atc/surface.h"
+#include "atc/strips.h"
 #include "atc/facility.h"
 #include "atc/nasrec.h"
 #include "atc/starsgeo.h"
@@ -560,8 +564,46 @@ static void test_records(void)
     buf_free(&b);
 }
 
+/* Integration tests shorten these intervals. Check the shipping values
+ * separately so that a change cannot pass unnoticed. */
+static void test_defaults(void)
+{
+    T_CASE("nas auto: normal scan rates, history and alert refresh");
+    T_EQ_INT(NAS_STARS_SCAN_US, 1000000);
+    T_EQ_INT(NAS_ERAM_SWEEP_US, 12000000);
+    T_EQ_INT(NAS_ERAM_HIST, 5);
+    T_EQ_INT(NAS_TOWER_SWEEP_US, 1000000);
+    T_EQ_INT(NAS_PASS_MS, 1000);
+    T_EQ_INT(NAS_CA_CLEAR_PASSES, 2);
+    T_EQ_INT(NAS_ERAM_CA_MS, 5000);
+
+    T_CASE("nas auto: release, warning and recall intervals");
+    T_EQ_INT(NAS_COORD_ACK_LIFE_MS, 180000);
+    T_EQ_INT(NAS_COORD_WARN_MS, 60000);
+    T_EQ_INT(NAS_COORD_RECALL_MS, 10000);
+
+    T_CASE("nas auto: departure and display limits");
+    T_ASSERT(NAS_DEPART_NM == 3.0);
+    T_ASSERT(NAS_CAB_RANGE_NM == 20.0);
+    T_ASSERT(NAS_SAID_RANGE_NM == 100.0);
+
+    T_CASE("nas auto: coasts, plan and identifier retention");
+    T_EQ_INT(NAS_ERAM_COAST_MS, 300000);
+    T_EQ_INT(NAS_ERAM_ROUTE_MS, 30000);
+    T_EQ_INT(NAS_CID_HOLD_MS, 300000);
+    T_EQ_INT(NAS_PLAN_KEEP_MS, 600000);
+    T_EQ_INT(NAS_LINE_HOLD_MS, 300000);
+    T_EQ_INT(NAS_COAST_LIST_MS, 30000);
+    T_EQ_INT(NAS_COAST_KEEP_MS, 300000);
+    T_EQ_INT(NAS_ASDEX_COAST_MS, 45000);
+    T_EQ_INT(NAS_ASDEX_SUSPEND_MS, 3600000);
+    T_EQ_INT(NAS_ASDEX_INHIBIT_MS, 180000);
+    T_EQ_INT(NAS_STRIP_CLOSE_MS, 300000);
+}
+
 void suite_nas_auto(void)
 {
+    test_defaults();
     test_stca();
     test_atpa();
     test_rules();

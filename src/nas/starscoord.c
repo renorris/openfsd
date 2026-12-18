@@ -23,6 +23,7 @@
  * Configuration plans: no command changes them (none is documented), so a
  * terminal sector's plan is the facility's first, at every engine.
  */
+#include "atc/defaults.h"
 #include "nas/starsint.h"
 
 #include <stdlib.h>
@@ -30,9 +31,6 @@
 
 #include "core/log.h"
 
-#define ACK_LIFE_MS 180000u   /* an acknowledgement (a release) lasts 3 minutes */
-#define WARN_MS 60000u        /* the warning comes a minute before it ends */
-#define RECALL_MS 10000u      /* RECALL shows 10 s */
 #define COORD_POLL_US 1000000u
 
 static nas_ac *acx(const v2c_aircraft *a) { return a ? (nas_ac *)a->user : NULL; }
@@ -58,9 +56,9 @@ static void copy_slice(char *dst, size_t cap, slice v)
     dst[n] = '\0';
 }
 
-static uint32_t ack_life(nas *e) { return e->cfg.coord_ack_ms ? (uint32_t)e->cfg.coord_ack_ms : ACK_LIFE_MS; }
-static uint32_t warn_ms(nas *e) { return e->cfg.coord_warn_ms ? (uint32_t)e->cfg.coord_warn_ms : WARN_MS; }
-static uint32_t recall_ms(nas *e) { return e->cfg.coord_recall_ms ? (uint32_t)e->cfg.coord_recall_ms : RECALL_MS; }
+static uint32_t ack_life(nas *e) { return e->cfg.coord_ack_ms ? (uint32_t)e->cfg.coord_ack_ms : NAS_COORD_ACK_LIFE_MS; }
+static uint32_t warn_ms(nas *e) { return e->cfg.coord_warn_ms ? (uint32_t)e->cfg.coord_warn_ms : NAS_COORD_WARN_MS; }
+static uint32_t recall_ms(nas *e) { return e->cfg.coord_recall_ms ? (uint32_t)e->cfg.coord_recall_ms : NAS_COORD_RECALL_MS; }
 
 static int has_sub(const nas_conn *c, const char *category)
 {
