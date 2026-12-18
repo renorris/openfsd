@@ -406,6 +406,7 @@ typedef struct {
     int atc_ops[V2_ATC_OP_COUNT];     /* ATC_DATA by op */
     char atc_arg[64];
     char sp_arg[64]; /* the last SCRATCHPAD's */
+    char sp2_arg[64]; /* a beacon replay can follow SCRATCHPAD2 in the same batch */
     uint64_t atc_to;                  /* the destination session (0: not to one) */
     int pointouts;
     uint64_t trk_owner;
@@ -559,6 +560,8 @@ static void raw_event(void *ud, v2c *c, const v2c_event *ev)
             r->atc_arg[n] = '\0';
             if (d->op == V2_ATC_SCRATCHPAD)
                 memcpy(r->sp_arg, r->atc_arg, n + 1u);
+            if (d->op == V2_ATC_SCRATCHPAD2)
+                memcpy(r->sp2_arg, r->atc_arg, n + 1u);
         } else if (ev->msg->type == V2_MSG_REPLY && ev->msg->u.query.argc > 0) {
             slice a0 = ev->msg->u.query.argv[0];
             size_t n = a0.n < sizeof r->reply0 - 1u ? a0.n : sizeof r->reply0 - 1u;
@@ -7587,6 +7590,8 @@ static void test_auto_noengine(void)
     T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_F_APP:@94835:IT:EIN123"));
     nx_spin(&x, 1500);
     k = x.ev[v2atc].atc_ops[V2_ATC_INIT_TRACK];
+    x.ev[v2atc].atc_ops[V2_ATC_SCRATCHPAD2] = 0;
+    x.ev[v2atc].sp2_arg[0] = '\0';
     v2c_stop(x.raw[p1], tp_driver_now());
     x.has_own[p1] = 0;
     T_ASSERT(nx_rec(&x, "DUB", NAS_FK_STARS_COAST, tid, 1, NULL, 0, NULL));
@@ -7599,7 +7604,7 @@ static void test_auto_noengine(void)
     T_ASSERT(raw_op_count(&x, v2atc, V2_ATC_INIT_TRACK, k + 1));
     T_ASSERT(raw_owner_is(&x, v2atc, me));
     T_ASSERT(raw_op_count(&x, v2atc, V2_ATC_SCRATCHPAD2, 1));
-    T_EQ_STR(x.ev[v2atc].atc_arg, "X7");
+    T_EQ_STR(x.ev[v2atc].sp2_arg, "X7");
     T_ASSERT(nx_rec(&x, "DUB", NAS_FK_STARS_COAST, tid, 0, NULL, 0, NULL)); /* its coast is over */
     T_EQ_INT(nx_srv_lnum(&x, "EIN123"), n1);
 
