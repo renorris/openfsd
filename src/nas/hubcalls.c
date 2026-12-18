@@ -11,7 +11,6 @@
 #include "core/log.h"
 #include "proto/fsd.h"
 
-#define NOT_YET "This is not available on openfsd yet."
 
 typedef struct {
     nas *e;
@@ -691,5 +690,5 @@ void nas_hub_invoke(void *ud, nas_hub *h, const sr_msg *m)
         }
     log_debug("nas: %s: not handled", k.method);
     if (m->has_id)
-        fail(&k, NOT_YET);
+        fail(&k, "Unknown method.");
 }

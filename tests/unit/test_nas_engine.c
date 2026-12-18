@@ -1234,7 +1234,7 @@ static void test_engine(void)
 
     T_CASE("nas engine: unknown methods get an error, never silence");
     T_EQ_INT(nc_invoke(&c, "GetStarsTrackHistory", NULL, 0, 2000), 1);
-    T_ASSERT(strstr(c.done_error, "HubException: ") != NULL);
+    T_ASSERT(strstr(c.done_error, "HubException: Unknown method.") != NULL);
     buf_reset(&a);
     topic(&a, "StarsTracks", "DUB");
     T_EQ_INT(nc_invoke(&c, "Subscribe", &a, 1, 2000), 2);
