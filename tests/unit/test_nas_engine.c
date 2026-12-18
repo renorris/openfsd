@@ -611,7 +611,7 @@ static store *nh_store(void)
     store *db = store_open(":memory:");
     int i;
     T_ASSERT(db != NULL);
-    for (i = 1000; i <= 1010; i++) {
+    for (i = 1000; i <= 1040; i++) {
         store_user u;
         memset(&u, 0, sizeof u);
         u.cid = i;
@@ -4644,6 +4644,7 @@ static int nx_asdex_ms; /* surface timing for engines made now: coasted tracks l
 typedef struct {
     env e;
     v2srv *v;
+    store *db;
     char dir[512];
     nas *eng[NX_ENG];
     nc hub[NX_ENG];
@@ -4658,6 +4659,21 @@ typedef struct {
     long long own_at[NX_RAW];
     int frozen[NX_ENG]; /* an engine that stopped dead: nothing of it runs */
 } nx;
+
+/* Match the accounts accepted by n_auth: the plans table references users. */
+static v2srv *nx_server(nx *x, v2srv_config *vc)
+{
+    x->db = nh_store();
+    vc->db = x->db;
+    return v2srv_start(vc, x->e.l, x->e.w, x->e.srv);
+}
+
+static void nx_stop(nx *x)
+{
+    v2srv_stop(x->v);
+    env_stop(&x->e);
+    store_close(x->db);
+}
 
 static int nx_frozen_v2c(const nx *x, const v2c *c)
 {
@@ -5356,10 +5372,10 @@ static void test_shared(void)
     vc.key = key;
     vc.auth = n_auth;
     vc.build_threads = 1;
-    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    x.v = nx_server(&x, &vc);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
-        env_stop(&x.e);
+        nx_stop(&x);
         nx_data_free(&x);
         buf_free(&a);
         return;
@@ -5650,8 +5666,7 @@ static void test_shared(void)
         x.nraw = 0;
     }
     tc_close(&fsd);
-    v2srv_stop(x.v);
-    env_stop(&x.e);
+    nx_stop(&x);
     nx_data_free(&x);
     buf_free(&a);
 }
@@ -5847,10 +5862,10 @@ static void test_shared6c(void)
     vc.max_per_ip = 0; /* every client is on loopback */
     vc.login_burst = 0;
     vc.facility_dir = x.dir; /* the server runs the facility's automation */
-    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    x.v = nx_server(&x, &vc);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
-        env_stop(&x.e);
+        nx_stop(&x);
         nx_data_free(&x);
         buf_free(&a);
         return;
@@ -6268,8 +6283,7 @@ static void test_shared6c(void)
         x.nraw = 0;
     }
     tc_close(&fsd);
-    v2srv_stop(x.v);
-    env_stop(&x.e);
+    nx_stop(&x);
     nx_data_free(&x);
     buf_free(&a);
 }
@@ -6507,10 +6521,10 @@ static void test_stars6d(void)
     vc.build_threads = 1;
     vc.max_per_ip = 0;
     vc.login_burst = 0;
-    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    x.v = nx_server(&x, &vc);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
-        env_stop(&x.e);
+        nx_stop(&x);
         nx_data_free(&x);
         buf_free(&a);
         return;
@@ -6772,8 +6786,7 @@ static void test_stars6d(void)
         v2c_free(x.raw[i]);
     x.nraw = 0;
     tc_close(&fsd);
-    v2srv_stop(x.v);
-    env_stop(&x.e);
+    nx_stop(&x);
     nx_data_free(&x);
     buf_free(&a);
 }
@@ -6971,10 +6984,10 @@ static void test_stars6e(void)
     vc.stars_coast_list_ms = 3000;
     vc.stars_coast_keep_ms = 6000;
     vc.stars_line_hold_ms = 120000;
-    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    x.v = nx_server(&x, &vc);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
-        env_stop(&x.e);
+        nx_stop(&x);
         nx_data_free(&x);
         buf_free(&a);
         return;
@@ -7182,9 +7195,9 @@ static void test_stars6e(void)
     p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
     T_ASSERT(nx_until(&x, &x.ev[p1].online, 1));
     nx_put(&x, p1, 53.4800, -6.1500, 5000, 90.0, 02000);
-    nx_file(&x, p1, "I", "N0450F350 SUROX UL975 LAPEN DCT", "PBN/A1B1");
+    T_ASSERT(nx_until(&x, &x.ev[p1].plans, 1)); /* the stored plan relinks */
     T_ASSERT(nx_expect(&x, &fsd, "$FPEIN123:"));
-    tc_send(&x.e, &fsd, "$CQEIDW_DEL:@94835:BC:EIN123:2000");
+    T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_DEL:@94835:BC:EIN123:2000")); /* its code back too */
     nas_hex64(tid2, v2c_session(x.raw[p1]));
     T_ASSERT(nx_tv(&x, A, tid2, tv_any, NULL));
     T_EQ_INT(nx_init(&x, A, "A", err, sizeof err), 0);
@@ -7200,7 +7213,7 @@ static void test_stars6e(void)
     p1 = nx_raw(&x, V2_ROLE_PILOT, 1003, "EIN123", 0);
     T_ASSERT(nx_until(&x, &x.ev[p1].online, 1));
     nx_put(&x, p1, 53.4800, -6.1500, 5000, 90.0, 02000);
-    nx_file(&x, p1, "I", "N0450F350 SUROX UL975 LAPEN DCT", "PBN/A1B1");
+    T_ASSERT(nx_until(&x, &x.ev[p1].plans, 1)); /* the stored plan relinks */
     nas_hex64(tid, v2c_session(x.raw[p1]));
     T_ASSERT(nx_expect(&x, &fsd, "$CQEIDW_APP:@94835:IT:EIN123"));
     T_ASSERT(nx_track_owner(&x, D, tid, "EIDW_APP", "A"));
@@ -7241,8 +7254,7 @@ static void test_stars6e(void)
         v2c_free(x.raw[i]);
     x.nraw = 0;
     tc_close(&fsd);
-    v2srv_stop(x.v);
-    env_stop(&x.e);
+    nx_stop(&x);
     nx_data_free(&x);
     buf_free(&a);
 }
@@ -7346,10 +7358,10 @@ static void test_auto_noengine(void)
     vc.stars_coast_list_ms = 3000;
     vc.stars_coast_keep_ms = 6000;
     vc.stars_line_hold_ms = 120000;
-    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    x.v = nx_server(&x, &vc);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
-        env_stop(&x.e);
+        nx_stop(&x);
         nx_data_free(&x);
         return;
     }
@@ -7492,8 +7504,7 @@ static void test_auto_noengine(void)
         v2c_free(x.raw[i]);
     x.nraw = 0;
     tc_close(&fsd);
-    v2srv_stop(x.v);
-    env_stop(&x.e);
+    nx_stop(&x);
     nx_data_free(&x);
 }
 
@@ -7603,10 +7614,10 @@ static void test_nas_sync(void)
     vc.login_burst = 0;
     vc.facility_dir = x.dir;
     vc.facility_poll_ms = 300;
-    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    x.v = nx_server(&x, &vc);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
-        env_stop(&x.e);
+        nx_stop(&x);
         nx_data_free(&x);
         buf_free(&b);
         buf_free(&want);
@@ -7803,8 +7814,7 @@ static void test_nas_sync(void)
     for (i = 0; i < x.nraw; i++)
         v2c_free(x.raw[i]);
     x.nraw = 0;
-    v2srv_stop(x.v);
-    env_stop(&x.e);
+    nx_stop(&x);
     {
         static const char *const files[] = {"VideoMaps/EISN/eisn-radar.geojson", "VideoMaps/EISN", "VideoMaps",
                                             "Aliases/EISN.txt", "Aliases", "ARTCCs/EISN.json", "ARTCCs/EGGX.json",
@@ -7972,10 +7982,10 @@ static void real_one(const char *id, const nas_navdata *nav)
     vc.max_per_ip = 0;
     vc.login_burst = 0;
     vc.facility_dir = REAL_DIR;
-    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    x.v = nx_server(&x, &vc);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
-        env_stop(&x.e);
+        nx_stop(&x);
         nas_artcc_free(&a);
         return;
     }
@@ -8264,8 +8274,7 @@ static void real_one(const char *id, const nas_navdata *nav)
     for (i = 0; i < x.nraw; i++)
         v2c_free(x.raw[i]);
     x.nraw = 0;
-    v2srv_stop(x.v);
-    env_stop(&x.e);
+    nx_stop(&x);
     nas_artcc_free(&a);
 }
 
@@ -8431,10 +8440,10 @@ static void test_eram6f(void)
     vc.eram_route_ms = 5000;  /* route lines: 5 s (30 s by default) */
     vc.eram_coast_ms = 10000; /* coasting tracks: 10 s (5 minutes) */
     vc.eram_ca_ms = 1000;     /* conflict alert passes: 1 s (5 s) */
-    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    x.v = nx_server(&x, &vc);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
-        env_stop(&x.e);
+        nx_stop(&x);
         nx_data_free(&x);
         buf_free(&a);
         free(png);
@@ -8701,8 +8710,7 @@ static void test_eram6f(void)
         v2c_free(x.raw[i]);
     x.nraw = 0;
     tc_close(&fsd);
-    v2srv_stop(x.v);
-    env_stop(&x.e);
+    nx_stop(&x);
     {
         char path[700];
         snprintf(path, sizeof path, "%s/weather.json", x.dir);
@@ -8852,10 +8860,10 @@ static void test_tower6g(void)
     vc.asdex_coast_ms = 6000;    /* coasted and dropped tracks: 6 s (45 s by default) */
     vc.asdex_suspend_ms = 12000; /* suspended tracks: 12 s (an hour) */
     vc.asdex_inhibit_ms = 12000; /* arrival alert inhibits: 12 s (3 minutes) */
-    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    x.v = nx_server(&x, &vc);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
-        env_stop(&x.e);
+        nx_stop(&x);
         nx_data_free(&x);
         buf_free(&a);
         buf_free(&resp);
@@ -9088,8 +9096,7 @@ static void test_tower6g(void)
     x.nraw = 0;
     tc_close(&fsd);
     tc_close(&atis);
-    v2srv_stop(x.v);
-    env_stop(&x.e);
+    nx_stop(&x);
     {
         static const char *const files[] = {"SafetyLogic/EISN/EIDW.geojson", "SafetyLogic/EISN", "SafetyLogic",
                                             "TowerCabImages/EISN/EIDW-HighRes.jpg",
@@ -9221,10 +9228,10 @@ static void test_auto_noengine_6hb(void)
     vc.eram_coast_ms = 20000;
     vc.eram_ca_ms = 1000;
     vc.asdex_coast_ms = 6000;
-    x.v = v2srv_start(&vc, x.e.l, x.e.w, x.e.srv);
+    x.v = nx_server(&x, &vc);
     T_ASSERT(x.v != NULL);
     if (x.v == NULL) {
-        env_stop(&x.e);
+        nx_stop(&x);
         nx_data_free(&x);
         return;
     }
@@ -9337,8 +9344,8 @@ static void test_auto_noengine_6hb(void)
     p3 = nx_raw(&x, V2_ROLE_PILOT, 1014, "EIN9", 0);
     T_ASSERT(nx_until(&x, &x.ev[p3].online, 1));
     nx_move(&x, p3, 53.4280, -6.2600, 242, 90.0, 0.0, 0.0, 1, 02003);
-    /* its plan back (this harness's store does not relink it: files it again, unchanged) */
-    nx_file_alt(&x, p3, "I", "SUROX UL975 LAPEN", "PBN/A1B1", "FL330");
+    T_ASSERT(nx_until(&x, &x.ev[p3].plans, 1)); /* relink with the amendment */
+    T_ASSERT(nx_line(&x, &fsd, "$FPEIN9:", ":FL330:"));
     T_ASSERT(nx_until(&x, &x.ev[p3].texts, 1));
     T_ASSERT(strncmp(x.ev[p3].text, pdc, strlen(pdc)) == 0);
     nas_hex64(k9, v2c_session(x.raw[p3]));
@@ -9391,8 +9398,7 @@ static void test_auto_noengine_6hb(void)
         v2c_free(x.raw[i]);
     x.nraw = 0;
     tc_close(&fsd);
-    v2srv_stop(x.v);
-    env_stop(&x.e);
+    nx_stop(&x);
     snprintf(path, sizeof path, "%s/SafetyLogic/EISN/EIDW.geojson", x.dir);
     (void)remove(path);
     snprintf(path, sizeof path, "%s/SafetyLogic/EISN", x.dir);
