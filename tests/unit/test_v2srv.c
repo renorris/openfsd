@@ -1851,6 +1851,27 @@ static void test_fsd_interop(void)
     loop_free(f.e.l);
 }
 
+/* The accounts used by the loopback flight plan tests. */
+static store *fx_store(void)
+{
+    store *db;
+    int i;
+    db = store_open(":memory:");
+    T_ASSERT(db != NULL);
+    if (db == NULL)
+        return NULL;
+    for (i = 1000; i <= 1001; i++) {
+        store_user u;
+        memset(&u, 0, sizeof u);
+        u.cid = i;
+        memcpy(u.first_name, "User", 5);
+        memcpy(u.password_hash, "x", 2);
+        u.network_rating = 5;
+        T_EQ_INT(store_user_create(db, &u), 0);
+    }
+    return db;
+}
+
 /* A plaintext controller amends a v2 pilot's plan: relayed as before, and
  * the pilot's session keeps and stores the amended plan under its account
  * and label. */
@@ -1870,19 +1891,9 @@ static void test_fsd_amend_v2(void)
     int i, ok;
     T_CASE("v2srv: a plaintext controller's amendment of a v2 pilot's plan is stored");
     memset(&f, 0, sizeof f);
-    db = store_open(":memory:");
-    T_ASSERT(db != NULL);
+    db = fx_store();
     if (db == NULL)
         return;
-    for (i = 1000; i <= 1001; i++) {
-        store_user u;
-        memset(&u, 0, sizeof u);
-        u.cid = i;
-        memcpy(u.first_name, "User", 5);
-        memcpy(u.password_hash, "x", 2);
-        u.network_rating = 5;
-        T_EQ_INT(store_user_create(db, &u), 0);
-    }
     env_config(&fc);
     T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
     memset(priv, 3, sizeof priv);
@@ -2390,8 +2401,12 @@ static void test_kept_plans(void)
     char line[512];
     uint8_t priv[32];
     int fps0;
+    store *db;
     T_CASE("v2srv kept plans: a plan for an aircraft not connected, everywhere, until it connects");
     memset(&f, 0, sizeof f);
+    db = fx_store();
+    if (db == NULL)
+        return;
     env_config(&fc);
     T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
     memset(priv, 3, sizeof priv);
@@ -2400,11 +2415,13 @@ static void test_kept_plans(void)
     vc.listen = "127.0.0.1:0";
     vc.key = key;
     vc.auth = fc.auth;
+    vc.db = db;
     vc.build_threads = 1;
     f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
     T_ASSERT(f.v != NULL);
     if (f.v == NULL) {
         env_stop(&f.e);
+        store_close(db);
         return;
     }
     login_atc(&f.e, &ctr, "EIDW_CTR", 1000, 5);
@@ -2506,6 +2523,13 @@ static void test_kept_plans(void)
     T_ASSERT(fp_route_is(&f, &f.t[2], "LIFFY2")); /* the pilot learns its plan */
     T_ASSERT(fx_expect(&f, &ctr, "$FPEIN22:*A:I:B738/L:450:EIDW:", line, sizeof line) == 0);
     T_EQ_INT(t_plain->withdrawn, 0);
+    {
+        store_flightplan fp;
+        long long until = loop_now_ms() + FX_WAIT_MS;
+        while (store_fp_get(db, 1001, "EIN22", &fp) != 0 && loop_now_ms() < until)
+            fx_pump(&f, 1);
+        T_ASSERT(store_fp_get(db, 1001, "EIN22", &fp) == 0 && strstr(fp.plan, "LIFFY2") != NULL);
+    }
 
     /* RYR7 connects (plaintext): the same */
     login_pilot(&f.e, &pil, "RYR7", 1000, 101);
@@ -2585,6 +2609,7 @@ static void test_kept_plans(void)
     workers_stop(f.e.w);
     v2srv_stop(f.v);
     fsd_server_stop(f.e.srv);
+    store_close(db);
     loop_free(f.e.l);
 }
 
