@@ -105,6 +105,15 @@ int au_plan_in_scope(v2s_auto *u, const nas_artcc *a, const au_plan *p)
         return 1;
     if ((t = au_tgt_by_label(u, p->label)) != NULL && in_view(a, t->t.lat, t->t.lon))
         return 1;
+    {
+        slice s;
+        if (au_rec_get(u->v, a->id, NAS_FK_PLAN_TRANSFER, p->label, &s)) {
+            char id[17];
+            nas_hex64(id, p->subject);
+            if (slice_eq_cstr(s, id))
+                return 1;
+        }
+    }
     if (etrk_get(u->v, a->id, p->label, &er))
         return 1; /* its track is kept apart from it */
     /* made or changed by a controller of the ARTCC */

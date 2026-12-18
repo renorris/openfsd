@@ -29,6 +29,7 @@ enum {
     NAS_FK_TDLS_CONFIG = 18,       /* operating configuration and frequency override (ARTCC, key: facility) */
     NAS_FK_ERAM_LEVEL = 19,        /* reached altitude, feet (ARTCC, key: target id, server only) */
     NAS_FK_POSITION = 20,          /* a session's open positions (ARTCC; key: the session) */
+    NAS_FK_PLAN_TRANSFER = 21,     /* include this flight in an ARTCC (key: callsign, subject: aircraft) */
     NAS_FK_NAS_TRACK = 22,         /* a target's shared NAS data (ARTCC; key: its callsign) */
     NAS_FK_STARS_TCP = 23,         /* a TCP's state on a track (STARS facility; key: TCP "/" track) */
     NAS_FK_STARS_CONSOL = 24,      /* a TCP consolidated by hand (STARS facility; key: the TCP) */

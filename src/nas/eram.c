@@ -3294,19 +3294,37 @@ static const char *m_transfer(msg_ctx *k)
 {
     const nas_artcc *a = art(k->e);
     size_t i;
-    int known = 0;
-    for (i = 0; i < k->e->nartcc && !known; i++)
-        known = ieq(k->e->artcc[i].id, k->cmd.facility) || nas_artcc_facility(&k->e->artcc[i], k->cmd.facility) >= 0;
-    if (!known && a != NULL) {
-        int f = nas_artcc_facility(a, a->id);
-        for (i = 0; f >= 0 && i < a->fac[f].nnbr && !known; i++)
-            known = ieq(a->ids[a->fac[f].nbr0 + i], k->cmd.facility);
+    const char *to = NULL;
+    const nas_plan *plan = NULL;
+    char id[17];
+    v2c_aircraft *target = find_flid(k->e, k->cmd.flid, k->cmd.flid_pick);
+    if (target != NULL)
+        plan = nas_plan_by_label(k->e, target->label);
+    for (i = 0; i < k->e->pl.n && !plan; i++) {
+        const nas_plan *q = &k->e->pl.p[i];
+        if (nas_plan_in_scope(k->e, q) && (ieq(q->label, k->cmd.flid) ||
+            (q->ecid[0] && strcmp(q->ecid, k->cmd.flid) == 0)))
+            plan = q;
     }
-    if (!known)
+    if (!plan)
+        return target ? "NO FLIGHT PLAN" : "FLID NOT FOUND";
+    for (i = 0; i < k->e->nartcc && to == NULL; i++)
+        if (ieq(k->e->artcc[i].id, k->cmd.facility) || nas_artcc_facility(&k->e->artcc[i], k->cmd.facility) >= 0)
+            to = k->e->artcc[i].id;
+    if (to == NULL && a != NULL) {
+        int f = nas_artcc_facility(a, a->id);
+        for (i = 0; f >= 0 && i < a->fac[f].nnbr && to == NULL; i++)
+            if (ieq(a->ids[a->fac[f].nbr0 + i], k->cmd.facility))
+                to = a->ids[a->fac[f].nbr0 + i];
+    }
+    if (to == NULL)
         return "ILLEGAL FACILITY";
-    if (k->x->fp == NULL)
-        return "NO FLIGHT PLAN";
-    nas_cat(k->what, sizeof k->what, "FP TRANSFER ", k->x->name, " ", k->cmd.facility, (const char *)NULL);
+    nas_hex64(id, plan->subject);
+    /* All controllers have the plan on v2. Put it in the receiving
+     * centre's working set even before the target enters coverage. */
+    if (nas_frec_put(k->e, to, NAS_FK_PLAN_TRANSFER, plan->label, plan->subject, id, 16) != 0)
+        return "NOT CONNECTED";
+    nas_cat(k->what, sizeof k->what, "FP TRANSFER ", plan->label, " ", k->cmd.facility, (const char *)NULL);
     return NULL;
 }
 
@@ -3434,6 +3452,7 @@ static const char *run(msg_ctx *k, const nas_eram_msg *msg)
     nas_eram_parse(msg, &k->cmd);
     switch (k->cmd.kind) {
     case NAS_EM_BAD: return k->cmd.err;
+    case NAS_EM_TRANSFER: return gate(k) != NULL ? gate(k) : m_transfer(k);
     case NAS_EM_DM: return gate(k) != NULL ? gate(k) : m_dm(k);
     case NAS_EM_QUICKLOOK: return m_quicklook(k);
     case NAS_EM_RANGE: return m_range(k);
@@ -3513,7 +3532,6 @@ static const char *run_one(msg_ctx *k)
     case NAS_EM_DIRECT: return m_direct(k);
     case NAS_EM_AMEND: return m_amend(k);
     case NAS_EM_VFR_PLAN: return m_vfr_plan(k);
-    case NAS_EM_TRANSFER: return m_transfer(k);
     default: return "FORMAT";
     }
 }
@@ -3712,6 +3730,7 @@ void nas_eram_frec(nas *e, const nas_frec *r, int del)
             sync_list_kind(e, L_VTRACKS);
         break;
     }
+    case NAS_FK_PLAN_TRANSFER: nas_plan_rescope(e, r->key); break;
     case NAS_FK_ERAM_LEVEL: {
         v2c_aircraft *x = v2c_find_session(e->c, r->subject);
         if (is_pilot(x) && x->have_state)

@@ -1557,6 +1557,17 @@ clearance lists (kinds 15 and 17). Clients trust a record of those kinds only wi
 other kinds both write: the server writes en route tracks apart from their targets (kind 39) and the
 strips it prints (kind 10) beside the clients' own.
 
+An en route flight plan transfer makes an existing plan visible at the receiving centre
+outside its normal coverage. The record ends when the aircraft leaves. Older clients
+ignore it and continue to apply their normal plan filters.
+
+| Field | Flight plan transfer |
+|---|---|
+| Facility and kind | Receiving ARTCC and 21 |
+| Key | Aircraft callsign |
+| Writer and subject | Sending controller and aircraft session |
+| Value | Aircraft session ID in 16 lower-case ASCII hexadecimal digits |
+
 The server records a reached altitude once a target comes within 200 feet of its
 assignment. The record persists if the aircraft later drifts from that level. Changing or
 removing the assignment clears it. New displays learn it in the subscription snapshot.

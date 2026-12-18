@@ -949,6 +949,9 @@ def build_fixtures():
     fx("FACILITY_DATA", "facdata-delete", "The record is deleted.",
        dict(facility="KSAN", kind=1, key="0x1887", revision=4, writer="SAN_TWR", subject="ROU1887", flags=1,
             value=b""))
+    fx("FACILITY_DATA", "facdata-transfer", "SAN_TWR adds ROU1887 to the receiving centre's flight plans.",
+       dict(facility="ZAB", kind=21, key="ROU1887", revision=1, writer="SAN_TWR", subject="ROU1887", flags=0,
+            value=("%016x" % SESSIONS["ROU1887"]).encode("ascii")))
     fx("FACILITY_DATA", "facdata-level", "ROU1887 reached its assignment of 35000 feet.",
        dict(facility="ZLA", kind=19, key="%016x" % SESSIONS["ROU1887"], revision=1, writer=0,
             subject="ROU1887", flags=0, value=b"\xcd" + struct.pack(">H", 35000)))

@@ -817,6 +817,7 @@ void nas_plan_refresh(nas *e, v2c_aircraft *a);
 const nas_plan *nas_plan_by_label(nas *e, const char *label);
 /* The plans of a callsign are shown again if their status changed. */
 void nas_plan_refresh_label(nas *e, const char *label);
+void nas_plan_rescope(nas *e, const char *label);
 /* Is a plan the client's (its ARTCC's, or in view)? */
 int nas_plan_in_scope(nas *e, const nas_plan *p);
 /* The displays show an aircraft's plan again (engine.c). */

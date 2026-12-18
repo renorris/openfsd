@@ -1397,6 +1397,20 @@ static void link_state(nas *e, int up)
     nas_call_send(e->owner);
 }
 
+/* Plans filed before login can be in the centre's working set even
+ * when their aircraft never enter this display's traffic range. */
+static void sync_facility(nas *e)
+{
+    v2_msg m;
+    nas_frec_sync(e, 1);
+    if (v2c_server_caps(e->c) & V2_CAP_FACILITY_DATA) {
+        v2_msg_init(&m, V2_MSG_FLIGHT_PLAN_QUERY);
+        m.u.fp_query.subject = 0;
+        if (nas_send(e, &m) != 0)
+            log_warn("nas: failed to request existing flight plans");
+    }
+}
+
 /* Online under a callsign nobody else uses: tell the client. */
 static void finish_online(nas *e)
 {
@@ -1414,7 +1428,7 @@ static void finish_online(nas *e)
         nas_hub_send(c->h);
     }
     e->start_inv[0] = '\0';
-    nas_frec_sync(e, 1);
+    sync_facility(e);
     nas_pos_publish(e, 1);
     session_changed(e);
 }
@@ -1489,7 +1503,7 @@ static void online(nas *e, const v2c_event *ev)
         }
         (void)send_atc_config(e);
         send_own(e, 1);
-        nas_frec_sync(e, 1);
+        sync_facility(e);
         nas_pos_publish(e, 1);
         link_state(e, 1);
         return;

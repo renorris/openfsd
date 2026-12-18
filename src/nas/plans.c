@@ -91,6 +91,15 @@ static int in_scope(nas *e, const nas_plan *p, v2c_aircraft *a)
         return 0;
     if (a != NULL || nas_eram_has_record_track(e, p->label))
         return 1; /* in view, or its ERAM track is kept apart from it */
+    if (ar != NULL) {
+        const nas_frec *f = nas_frec_get(e, ar->id, NAS_FK_PLAN_TRANSFER, p->label);
+        if (f && f->subject == p->subject && !f->stale) {
+            char id[17];
+            nas_hex64(id, p->subject);
+            if (slice_eq_cstr(slice_make((const char *)f->val, f->len), id))
+                return 1;
+        }
+    }
     if (our_airport(e, p->dep) || our_airport(e, p->dest))
         return 1;
     for (i = 0; ar != NULL && i < e->ps.n; i++)
@@ -374,6 +383,14 @@ void nas_plan_refresh(nas *e, v2c_aircraft *a)
 }
 
 void nas_push_plan(nas *e, v2c_aircraft *a) { nas_plan_refresh(e, a); }
+
+void nas_plan_rescope(nas *e, const char *label)
+{
+    size_t i;
+    for (i = 0; i < e->pl.n; i++)
+        if (strcmp(e->pl.p[i].label, label) == 0)
+            show(e, &e->pl.p[i], 0);
+}
 
 void nas_plan_refresh_label(nas *e, const char *label)
 {

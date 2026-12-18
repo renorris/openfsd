@@ -20,6 +20,11 @@ desc     The record is deleted.
 hex      3c 04 4b 53 41 4e 01 06 30 78 31 38 38 37 04 00 01 b6 ad eb bc 93 7e 00 01 4c f8 77 c5 8f 32 01
 hex      00
 
+name     facdata-transfer
+desc     SAN_TWR adds ROU1887 to the receiving centre's flight plans.
+hex      3c 03 5a 41 42 15 07 52 4f 55 31 38 38 37 01 00 01 b6 ad eb bc 93 7e 00 01 4c f8 77 c5 8f 32 00
+hex      10 30 30 30 31 34 63 66 38 37 37 63 35 38 66 33 32
+
 name     facdata-level
 desc     ROU1887 reached its assignment of 35000 feet.
 hex      3c 03 5a 4c 41 13 10 30 30 30 31 34 63 66 38 37 37 63 35 38 66 33 32 01 00 00 00 00 00 00 00 00

@@ -5511,6 +5511,25 @@ static void test_shared(void)
     T_EQ_INT(nc_invoke(&x.hub[A], "GetSessions", NULL, 0, 2000), 3);
     T_ASSERT(bhas(&x.hub[A].done_value, "EISN_CTR") && bhas(&x.hub[A].done_value, "EIDW_APP"));
 
+    T_CASE("nas 6i: a forced transfer adds a plan outside the receiving centre's coverage");
+    {
+        char fb[96];
+        T_ASSERT(v2c_find_session(nas_v2c(x.eng[B]), pilot_s) == NULL);
+        nx_sub(&x, B, "FlightPlans", "EGGX");
+        {
+            nc_call *snapshot = nc_wait(&x.hub[B], "ReceiveFlightPlans", 2000);
+            T_ASSERT(snapshot && !bhas(&snapshot->args, "EIN123"));
+        }
+        nx_sub(&x, C, "FlightPlans", "EISN");
+        T_ASSERT(nx_call_has(&x, C, "ReceiveFlightPlans", "EIN123", (const char *)NULL));
+        T_EQ_INT(eram_cmd(&x.hub[C], "RF EIN123 ZZZZ", NULL, fb, sizeof fb, NULL, 0), 0);
+        T_EQ_STR(fb, "ILLEGAL FACILITY");
+        T_EQ_INT(eram_cmd(&x.hub[C], "RF EIN123 EGGX", NULL, fb, sizeof fb, NULL, 0), 1);
+        T_EQ_STR(fb, "ACCEPT");
+        T_EQ_STR(eram_line2, "FP TRANSFER EIN123 EGGX");
+        T_ASSERT(nx_call_has(&x, B, "ReceiveFlightPlans", "EIN123", "LEMD", (const char *)NULL));
+    }
+
     T_CASE("nas shared: a secondary position is listed on the primary's frequency");
     T_EQ_INT(nx_secondary(&x, A, "OpenSecondaryPosition", "DUB", "dub-dir"), 2);
     T_EQ_INT(nx_secondary(&x, A, "ActivateSecondaryPosition", "DUB", "dub-dir"), 2);
