@@ -34,10 +34,19 @@ int nas_topic_read(mp_reader *r, nas_topic *t)
         return -1;
     /* The category travels as its member name; a number is accepted too. */
     if (mp_peek(r) == MP_T_INT) {
+        static const char *const names[] = {
+            "OpenPositions", "FlightPlans", "AsdexTargets", "AsdexTracks", "AsdexTempData",
+            "AsdexTempDataPresets", "AsdexSafetyLogicConfiguration", "AsdexHoldBars", "AsdexAlerts",
+            "SaabSaidTargets", "TowerCabAircraft", "FlightStrips", "GroundTargets", "EramSectorConfiguration",
+            "EramTargets", "EramTargetHistories", "EramTracks", "EramDataBlocks", "EramRouteLines",
+            "EramCrrGroups", "EramShortTermConflicts", "NexradData", "StarsTracks", "StarsLineNumbers",
+            "StarsShortTermConflicts", "StarsCoordination", "StarsConsolidation", "StarsConfiguration",
+            "SaabSaidTracks", "SaabSaidTempData", "SaabSaidTempDataPresets"
+        };
         int64_t v;
-        if (mp_read_int(r, 0, 1000, &v) != 0)
+        if (mp_read_int(r, 0, (int64_t)(sizeof names / sizeof names[0]) - 1, &v) != 0)
             return -1;
-        (void)nas_dec(t->category, sizeof t->category, v, 0);
+        nas_cat(t->category, sizeof t->category, names[v], (const char *)NULL);
     } else if (mp_read_cstr(r, t->category, sizeof t->category) != 0) {
         return -1;
     }

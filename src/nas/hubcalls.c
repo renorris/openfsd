@@ -11,7 +11,6 @@
 #include "core/log.h"
 #include "proto/fsd.h"
 
-
 typedef struct {
     nas *e;
     nas_conn *c;
@@ -61,8 +60,7 @@ typedef struct {
     void (*push)(nas *e, nas_conn *c, const nas_topic *t); /* the current state, after a subscription */
 } topic_row;
 
-/* Display modules add their categories here; a category with no row is
- * accepted and gets nothing. */
+/* Each display category supplies an initial snapshot. */
 static const topic_row TOPICS[] = {
     {"OpenPositions", nas_push_open_positions},
     {"FlightPlans", nas_push_flight_plans},
@@ -103,19 +101,29 @@ static void m_subscribe(call *k)
     nas_conn *c = k->c;
     size_t i;
     int have = 0;
-    /* Never an error: displays subscribe and do not expect one. */
+    size_t row;
     if (nas_topic_read(&k->r, &t) != 0) {
-        done(k);
+        fail(k, "Malformed topic.");
+        return;
+    }
+    for (row = 0; row < sizeof TOPICS / sizeof TOPICS[0]; row++)
+        if (strcmp(TOPICS[row].category, t.category) == 0)
+            break;
+    if (row == sizeof TOPICS / sizeof TOPICS[0]) {
+        fail(k, "Unknown topic.");
         return;
     }
     for (i = 0; i < c->nsubs; i++)
         have |= nas_topic_eq(&c->subs[i], &t);
-    if (!have && c->nsubs < NAS_MAX_SUBS)
+    if (!have) {
+        if (c->nsubs == NAS_MAX_SUBS) {
+            fail(k, "Too many subscriptions.");
+            return;
+        }
         c->subs[c->nsubs++] = t;
+    }
     done(k);
-    for (i = 0; i < sizeof TOPICS / sizeof TOPICS[0]; i++)
-        if (strcmp(TOPICS[i].category, t.category) == 0)
-            TOPICS[i].push(k->e, c, &t);
+    TOPICS[row].push(k->e, c, &t);
 }
 
 static void m_unsubscribe(call *k)
@@ -184,8 +192,45 @@ static void m_deactivate(call *k) { set_active(k, 0); }
 
 static void m_get_sessions(call *k)
 {
-    buf *b = nas_hub_begin_result(k->h, k->inv);
-    mp_array(b, 0);
+    nas *e = k->e;
+    buf *b;
+    size_t i, j;
+    uint32_t count = 0;
+    buf entries;
+    buf_init(&entries, 1u << 20);
+    if (e->state == NAS_S_ONLINE && e->pos != NULL && e->artcc_i >= 0) {
+        const nas_artcc *a = &e->artcc[e->artcc_i];
+        nas_put_session_info(&entries, e->session_id, a->id, a->fac[e->fac_i].id, e->pos, e->role, e->callsign,
+                             e->active);
+        count++;
+    }
+    for (i = 0; i < e->ps.n; i++) {
+        const nas_pr_ent *x = &e->ps.e[i];
+        const nas_posrec *r = &x->r;
+        const nas_pos *p;
+        char sid[17];
+        if (x->session == e->self || !r->npos)
+            continue;
+        for (j = 0; j < e->nartcc; j++)
+            if (strcmp(e->artcc[j].id, x->artcc) == 0)
+                break;
+        if (j == e->nartcc || (p = nas_artcc_position(&e->artcc[j], r->pos[0].position)) == NULL)
+            continue;
+        nas_hex64(sid, x->session);
+        nas_put_session_info(&entries, sid, x->artcc, r->pos[0].facility, p, nas_role_name(r->role), r->callsign,
+                             r->active);
+        count++;
+    }
+    if (entries.err) {
+        buf_free(&entries);
+        fail(k, "Session list too large.");
+        return;
+    }
+    b = nas_hub_begin_result(k->h, k->inv);
+    mp_array(b, count);
+    if (entries.len)
+        buf_put(b, entries.p, entries.len);
+    buf_free(&entries);
     nas_hub_send(k->h);
 }
 

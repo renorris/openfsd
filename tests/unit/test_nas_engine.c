@@ -374,6 +374,16 @@ static void test_records(void)
         mp_reader_init(&r, o.p, o.len);
         T_EQ_INT(nas_topic_read(&r, &u), 0);
         T_ASSERT(nas_topic_eq(&t, &u));
+        buf_reset(&b);
+        mp_array(&b, 2);
+        mp_int(&b, 22);
+        mp_str(&b, "SAN");
+        mp_reader_init(&r, b.p, b.len);
+        T_EQ_INT(nas_topic_read(&r, &t), 0);
+        T_EQ_STR(t.category, "StarsTracks");
+        buf_reset(&o);
+        nas_topic_put(&o, &t);
+        T_ASSERT(o.len == b.len && memcmp(o.p, b.p, b.len) == 0);
         buf_free(&o);
     }
     buf_free(&b);
@@ -1017,6 +1027,16 @@ static void test_engine(void)
     mp_int(&a, 118600000);
     T_EQ_INT(nc_invoke(&c, "SetFrequencies", &a, 2, 2000), 2);
     nh_spin(&h, 2 * SEC);
+
+    T_CASE("nas engine: subscription errors and the active session");
+    T_EQ_INT(nc_invoke(&c, "GetSessions", NULL, 0, 2000), 3);
+    T_ASSERT(bhas(&c.done_value, "EIDW_TWR"));
+    buf_reset(&a);
+    topic(&a, "NoSuchTopic", "EIDW");
+    T_EQ_INT(nc_invoke(&c, "Subscribe", &a, 1, 2000), 1);
+    T_ASSERT(strstr(c.done_error, "Unknown topic.") != NULL);
+    T_EQ_INT(nc_invoke(&c, "Subscribe", NULL, 0, 2000), 1);
+    T_ASSERT(strstr(c.done_error, "Malformed topic.") != NULL);
 
     T_CASE("nas engine: open positions from who is online");
     buf_reset(&a);
@@ -5486,6 +5506,9 @@ static void test_shared(void)
     /* the approach lists the centre above it, and those in view who are not engines by callsign */
     T_ASSERT(nx_call_has(&x, A, "ReceiveOpenPositions", "EISN_CTR", "S01", "EIDW_DEL", "EIDW_X_DEL",
                          (const char *)NULL));
+
+    T_EQ_INT(nc_invoke(&x.hub[A], "GetSessions", NULL, 0, 2000), 3);
+    T_ASSERT(bhas(&x.hub[A].done_value, "EISN_CTR") && bhas(&x.hub[A].done_value, "EIDW_APP"));
 
     T_CASE("nas shared: a secondary position is listed on the primary's frequency");
     T_EQ_INT(nx_secondary(&x, A, "OpenSecondaryPosition", "DUB", "dub-dir"), 2);
