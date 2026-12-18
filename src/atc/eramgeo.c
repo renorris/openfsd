@@ -12,6 +12,14 @@
 #define PI 3.14159265358979323846
 #define RAD (PI / 180.0)
 
+uint32_t nas_eram_level(uint32_t previous, uint32_t assigned, int has_alt, int feet)
+{
+    int64_t distance = (int64_t)feet - (int64_t)assigned;
+    if (previous == assigned || (has_alt && distance >= -200 && distance <= 200))
+        return assigned;
+    return 0;
+}
+
 /* ---- conflict alert -------------------------------------------------------------------------- */
 
 void nas_eca_band(const nas_eca_ac *a, int t, double *lo, double *hi)

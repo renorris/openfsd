@@ -387,41 +387,18 @@ static int fill_target(nas *e, v2c_aircraft *a, nas_eram_target *t)
     return 0;
 }
 
-/* The altitude the aircraft is assigned, in feet: the track's final
- * altitude, else its plan's (0: none). */
-static uint32_t assigned_ft(const nas_ac *x)
+/* The facility saw this target reach its assignment, possibly before
+ * the controller joined or the target entered this display's range. */
+static int reached(nas *e, const nas_ac *x)
 {
-    v2_msg m;
-    if (x->have_track && x->trk.final_alt > 0)
-        return x->trk.final_alt;
-    if (decode_plan(x, &m) == 0) {
-        char alt[17];
-        nas_alt pa;
-        size_t n = m.u.fp.plan.alt.n < sizeof alt - 1u ? m.u.fp.plan.alt.n : sizeof alt - 1u;
-        memcpy(alt, m.u.fp.plan.alt.p, n);
-        alt[n] = '\0';
-        nas_alt_parse(alt, &pa);
-        if (pa.has_alt && !pa.has_low)
-            return (uint32_t)pa.alt * 100u;
-    }
-    return 0;
-}
-
-/* The reached-assigned-altitude latch: set within 200 ft of the assigned
- * altitude, cleared when that changes. 1 if it changed. */
-static int update_reached(nas *e, v2c_aircraft *a)
-{
-    nas_ac *x = acx(a);
-    uint32_t want = assigned_ft(x);
-    uint8_t before = x->eram.reached;
-    sample s;
-    if (want != x->eram.reached_for) {
-        x->eram.reached_for = want;
-        x->eram.reached = 0;
-    }
-    if (want > 0 && take_sample(e, a, &s) == 0 && s.has_alt && abs(s.alt * 100 - (int)want) <= 200)
-        x->eram.reached = 1;
-    return before != x->eram.reached;
+    const nas_artcc *a = art(e);
+    const nas_frec *f = a ? nas_frec_get(e, a->id, NAS_FK_ERAM_LEVEL, x->id) : NULL;
+    mp_reader r;
+    uint64_t ft;
+    if (f == NULL || f->writer != 0 || f->subject != x->session || f->stale)
+        return 0;
+    mp_reader_init(&r, f->val, f->len);
+    return mp_read_u64(&r, &ft) == 0 && ft > 0 && ft <= UINT32_MAX && mp_at_end(&r);
 }
 
 typedef struct {
@@ -495,7 +472,7 @@ static int fill_track(nas *e, v2c_aircraft *a, trk_buf *s)
     t->lon = sm.lon;
     t->has_alt = sm.has_alt;
     t->alt = sm.alt;
-    t->reached = x->eram.reached;
+    t->reached = reached(e, x);
     t->has_gs = sm.has_gs;
     t->gs = sm.gs;
     t->has_trk = sm.has_trk;
@@ -1559,7 +1536,6 @@ static void sweep_one(void *ctx, v2c_aircraft *a)
         (void)nas_trk_get(e, a->label, &r);
         changed = recent_peer(e, x, &r) == 0; /* its time is up */
     }
-    changed |= update_reached(e, a);
     if (s->hist && x->eram.have_last)
         history_entry(s, a);
     x->eram.have_last = 1;
@@ -1703,7 +1679,6 @@ static void v_track(nas *e, v2c_aircraft *a, const nas_track *before)
             }
         }
     }
-    (void)update_reached(e, a);
     push_one(e, a, K_TRK);
     push_one(e, a, K_BLK);
     if (has_etrk(e, a))
@@ -1715,7 +1690,6 @@ static void v_plan(nas *e, v2c_aircraft *a)
     nas_ac *x = acx(a);
     if (!is_pilot(a) || !a->have_state)
         return;
-    (void)update_reached(e, a);
     if (client_has(e, x, K_TGT))
         push_one(e, a, K_TGT); /* the symbol: correlated now */
     push_one(e, a, K_TRK);
@@ -3736,6 +3710,12 @@ void nas_eram_frec(nas *e, const nas_frec *r, int del)
         }
         if (slash != NULL && nas_eram_has_record_track(e, slash + 1))
             sync_list_kind(e, L_VTRACKS);
+        break;
+    }
+    case NAS_FK_ERAM_LEVEL: {
+        v2c_aircraft *x = v2c_find_session(e->c, r->subject);
+        if (is_pilot(x) && x->have_state)
+            push_one(e, x, K_TRK);
         break;
     }
     case NAS_FK_ERAM_TRK: {

@@ -47,6 +47,7 @@
 #include "atc/fields.h"
 #include "atc/kinds.h"
 #include "core/log.h"
+#include "core/msgpack.h"
 #include "v2srv/auto.h"
 
 #define CID_HOLD_MS 300000u          /* a computer id outlives its plan this long */
@@ -544,6 +545,39 @@ int v2s_auto_plan_code(v2srv *v, const char *artcc, uint64_t by, const char *cal
 
 /* ---- the ARTCC's pass ------------------------------------------------------------------------------ */
 
+/* A late observer must see the same reached-altitude indication even
+ * after the flight has left that level. The record follows its session. */
+static void level_pass(v2s_auto *u, const nas_artcc *a)
+{
+    size_t i;
+    for (i = 0; i < u->ntg && u->budget > 0; i++) {
+        const au_tgt *t = &u->tg[i];
+        uint32_t assigned = au_assigned_ft(t), level;
+        uint64_t previous = 0, writer;
+        slice value;
+        int have = v2s_facdata_peek(u->v, a->id, NAS_FK_ERAM_LEVEL, t->tid, &writer, &value) == 0;
+        if (have && !writer) {
+            mp_reader rd;
+            mp_reader_init(&rd, value.p, value.n);
+            if (mp_read_u64(&rd, &previous) || previous > UINT32_MAX || !mp_at_end(&rd))
+                previous = 0;
+        }
+        level = nas_eram_level((uint32_t)previous, assigned, t->t.has_alt, t->t.alt_ft);
+        if (level == 0) {
+            if (have)
+                au_del_rec(u, a->id, NAS_FK_ERAM_LEVEL, t->tid);
+        } else if (level != previous &&
+                   (in_view(a, t->t.lat, t->t.lon) || (t->plan && au_plan_in_scope(u, a, t->plan)) ||
+                    (au_owned(t) && au_pos_of(u, a, t->k.owner, t->id, t->k.owner_label)))) {
+            buf b;
+            buf_init(&b, 16);
+            mp_uint(&b, level);
+            (void)au_put_rec(u, a->id, NAS_FK_ERAM_LEVEL, t->tid, t->id, &b);
+            buf_free(&b);
+        }
+    }
+}
+
 void au_eram_run(v2s_auto *u, const nas_artcc *a)
 {
     au_lease *l = au_lease_of(u, a->id);
@@ -551,6 +585,7 @@ void au_eram_run(v2s_auto *u, const nas_artcc *a)
     cid_pass(u, a);
     code_pass(u, a);
     etrk_pass(u, a);
+    level_pass(u, a);
     if (l != NULL && wall >= l->next_ca_ms) {
         ca_pass(u, a);
         l->next_ca_ms = wall + (long long)ca_ms(u->v);

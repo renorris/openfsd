@@ -1896,6 +1896,7 @@ int v2s_auto_owns(v2srv *v, const char *facility, uint8_t kind)
         case NAS_FK_STARS_ATPA: return x->stars;
         case NAS_FK_CID:
         case NAS_FK_ERAM_CA:
+        case NAS_FK_ERAM_LEVEL:
         case NAS_FK_TDLS:
         case NAS_FK_PLAN_CODE: return f == 0 || strcmp(facility, a->id) == 0;
         case NAS_FK_ASDEX_HOLD:

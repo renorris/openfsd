@@ -2805,7 +2805,7 @@ typedef struct {
     char text[16], hdg[8], spd[8];
     int nfreq;
     char status[12];
-    int forced;
+    int forced, reached;
     double lat, lon;
 } etview;
 
@@ -2825,7 +2825,7 @@ static int rd_etrack(mp_reader *r, etview *v)
     if (mp_read_array(r, &n) != 0 || n != 22 || rd_str(r, v->aid, sizeof v->aid) != 0 ||
         mp_read_bool(r, &v->correlated) != 0 || rd_str(r, v->status, sizeof v->status) != 0 ||
         rd_owner(r, v->owner, v->owner_type, v->owner_sector) != 0 || rd_geo(r, &v->lat, &v->lon) != 0 ||
-        rd_skip(r, 5) != 0 ||
+        mp_skip(r) != 0 || mp_read_bool(r, &v->reached) != 0 || rd_skip(r, 3) != 0 ||
         rd_owner(r, v->peer, t, v->peer_sector) != 0 || mp_read_array(r, &m) != 0)
         return -1;
     v->npo = (int)m;
@@ -2912,6 +2912,7 @@ static int wait_eblock(nc *c, const char *aid, eb_ok ok, const void *arg, ebview
     return 0;
 }
 
+static int et_level(const etview *v, const void *a) { return v->reached && strcmp(v->owner, a) == 0; }
 static int et_owner(const etview *v, const void *a) { return strcmp(v->owner, a) == 0; }
 static int et_peer(const etview *v, const void *a) { return strcmp(v->peer, a) == 0; }
 static int et_interim(const etview *v, const void *a) { return v->interim == *(const int *)a; }
@@ -8628,7 +8629,8 @@ static void test_eram6f(void)
         nx_sub(&x, C, "OpenPositions", "EISN");
         T_ASSERT(nx_call_has(&x, C, "ReceiveOpenPositions", "YCE", (const char *)NULL));
         T_ASSERT(nx_ecmd2(&x, C, "QT EIN123", NULL, "TRACK START"));
-        T_ASSERT(nx_eta(&x, G, "EIN123", et_owner, "EISN_CTR"));
+        T_ASSERT(nx_eta(&x, G, "EIN123", et_level, "EISN_CTR"));
+        T_ASSERT(nx_eta(&x, N, "EIN123", et_level, "EISN_CTR"));
         T_ASSERT(nx_ecmd2(&x, C, "Y EIN123", NULL, "HANDOFF"));
         T_ASSERT(nx_expect(&x, &other, "$HOEISN_CTR:TOR_N_CTR:EIN123"));
         T_ASSERT(nx_eta(&x, G, "EIN123", et_peer, "TOR_N_CTR"));
@@ -9482,6 +9484,16 @@ static void test_auto_noengine_6hb(void)
     T_ASSERT(nx_has_cid(&x, "EISN", "EIN123"));
     T_ASSERT(nx_has_cid(&x, "EISN", "RYR1"));
     T_ASSERT(nx_has_cid(&x, "EISN", "EIN9"));
+
+    T_CASE("nas 6i: the server remembers an assigned altitude reached without a display");
+    {
+        char id[17];
+        uint8_t val[16];
+        size_t n = 0;
+        nas_hex64(id, v2c_session(x.raw[p1]));
+        T_ASSERT(nx_rec(&x, "EISN", NAS_FK_ERAM_LEVEL, id, 1, val, sizeof val, &n));
+        T_ASSERT(n == 3 && val[0] == 0xcd && val[1] == 0x88 && val[2] == 0xb8);
+    }
 
     T_CASE("nas 6h-b: no engine: a conflict alert for the plaintext controller's track");
     tc_send(&x.e, &fsd, "$CQEISN_CTR:@94835:BC:EIN123:2000");

@@ -538,6 +538,14 @@ static nas_eca_ac ac(double lat, double lon, int alt, double gs, double trk, int
 static void test_conflict_alert(void)
 {
     nas_eca_ac a, b;
+    T_CASE("nas eram: reaching within 200 feet persists only for that assignment");
+    T_EQ_INT(nas_eram_level(0, 35000, 1, 34800), 35000);
+    T_EQ_INT(nas_eram_level(0, 35000, 1, 35201), 0);
+    T_EQ_INT(nas_eram_level(0, 35000, 0, 35000), 0);
+    T_EQ_INT(nas_eram_level(35000, 35000, 1, 35500), 35000);
+    T_EQ_INT(nas_eram_level(35000, 36000, 1, 35500), 0);
+    T_EQ_INT(nas_eram_level(35000, 0, 0, 0), 0);
+
     T_CASE("nas eram: conflict alert looks four minutes ahead at 5 nm and 1000 ft");
     /* head on, 60 nm apart, 900 kt closing: 4 min = 60 nm */
     a = ac(53.0, -8.0, 35000, 450, 90, 0, 35000);

@@ -124,8 +124,6 @@ typedef struct {
     uint32_t gen[3];               /* the client has the target, track, block from this generation */
     char sent[LNK_NAME_MAX + 1];   /* the aircraft id the client knows them by */
     uint8_t fmt;                   /* the data block format sent, +1 (0: none) */
-    uint8_t reached;               /* reached the assigned altitude */
-    uint32_t reached_for;          /* the assigned altitude (feet) the latch is for */
     uint8_t recent_shown;          /* the track was sent with a recent handoff peer */
     /* A display that may not change its sector's data blocks (an observer,
      * an inactive session) keeps its own changes here. */

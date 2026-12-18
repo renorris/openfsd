@@ -11,8 +11,12 @@
 #define OPENFSD_ATC_ERAMGEO_H
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "atc/facility.h"
+
+/* The assigned altitude reached on this assignment, in feet, or 0. */
+uint32_t nas_eram_level(uint32_t previous, uint32_t assigned, int has_alt, int feet);
 
 /* Target symbols. */
 enum {
