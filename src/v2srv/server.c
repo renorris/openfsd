@@ -2047,7 +2047,17 @@ int v2srv_moved(v2srv *v, uint64_t id)
 int v2srv_atc_of(v2srv *v, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq, uint32_t *freq_khz)
 {
     v2s_sess *s = v2s_find(v, id);
-    if (s == NULL || s->role == V2_ROLE_PILOT || (s->facility == 0 && s->range_nm == 0 && s->nfreq == 0))
+    if (s == NULL) {
+        const v2s_fsdc *c = v2s_idmap_get(&v->fsdc, id);
+        if (c == NULL || !c->atc.from)
+            return 0;
+        *facility = c->atc.facility;
+        *range_nm = c->atc.range_nm;
+        *nfreq = c->atc.nfreq;
+        memcpy(freq_khz, c->atc.freq_khz, sizeof c->atc.freq_khz);
+        return 1;
+    }
+    if (s->role == V2_ROLE_PILOT || (s->facility == 0 && s->range_nm == 0 && s->nfreq == 0))
         return 0;
     *facility = s->facility;
     *range_nm = s->range_nm;

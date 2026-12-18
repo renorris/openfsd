@@ -154,6 +154,7 @@ typedef struct {
     v2_motion truth, sent;
     uint16_t seq;
     uint8_t have_truth, have_sent;
+    v2_atc_config atc; /* from the last plaintext position */
 } v2s_fsdc;
 
 /* What this server knows of a sector (the authority decides). */

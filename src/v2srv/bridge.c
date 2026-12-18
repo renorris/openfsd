@@ -369,6 +369,13 @@ static void on_client_position(void *ud, uint64_t id, slice line)
     c->have_truth = 1;
     if (res.pos.kind == V2_POS_ATC) {
         world_scope sc;
+        v2_msg config;
+        v2_fsd_atc_config(&res.pos, id, &config);
+        if (memcmp(&c->atc, &config.u.atc_config, sizeof c->atc) != 0) {
+            c->atc = config.u.atc_config;
+            /* Refresh the binding in every receiver's view, including on other edges. */
+            world_set_info(v->wd, c->slot, &e->info);
+        }
         world_scope_default(&sc, res.pos.facility, (uint32_t)res.pos.vis_range_nm * V2_NM_CM);
         world_set_scope(v->wd, c->slot, &sc);
     }

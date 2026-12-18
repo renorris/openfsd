@@ -194,7 +194,14 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
         v2s_track_bound(s, x->session);
         if ((x->flags & WE_V2) && x->user != NULL)
             send_atc_config(s, x->user);
-        else if ((x->flags & WE_REMOTE) && x->info.kind != V2_ROLE_PILOT && v->cfg.hooks.remote_atc != NULL) {
+        else if ((x->flags & WE_FSD) && x->user != NULL) {
+            const v2s_fsdc *c = x->user;
+            if (c->atc.from) {
+                v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+                m.u.atc_config = c->atc;
+                (void)v2s_send(s, &m);
+            }
+        } else if ((x->flags & WE_REMOTE) && x->info.kind != V2_ROLE_PILOT && v->cfg.hooks.remote_atc != NULL) {
             v2_msg_init(&m, V2_MSG_ATC_CONFIG);
             m.u.atc_config.from = x->session;
             if (v->cfg.hooks.remote_atc(v->cfg.hooks.ud, x->session, &m.u.atc_config.facility,
