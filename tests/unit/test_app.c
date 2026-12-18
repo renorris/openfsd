@@ -372,6 +372,7 @@ static void test_db_fp_migration(void)
     store_close(d);
     ok = sqlite3_open(path, &h) == SQLITE_OK &&
          sqlite3_exec(h,
+                      "DROP TABLE kept_plans;"
                       "DROP TABLE flight_plans;"
                       "CREATE TABLE flight_plans (id INTEGER PRIMARY KEY AUTOINCREMENT,"
                       "  cid INTEGER NOT NULL REFERENCES users(cid) ON DELETE CASCADE,"
