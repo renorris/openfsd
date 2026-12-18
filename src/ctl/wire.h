@@ -30,6 +30,7 @@
 
 #include "core/buf.h"
 
+#define CTL_KEPT_PAGE 3 /* even three maximum-size kept plans fit CTL_MSG_MAX */
 #define CTL_VERSION 1u
 #define CTL_HELLO_LEN 17u
 #define CTL_MSG_MAX 16000u /* one reliable message (below TP_MAX_MESSAGE) */
@@ -77,8 +78,10 @@ enum {
     CT_P2P_END = 18,   /* u64 ticket, u64 other, u8 reason (V2_REVOKE_* for the other) */
     CT_P2P_BLOCKS = 19,/* u32 req, i32 cid: the accounts cid blocked */
     CT_P2P_BLOCK = 20, /* u32 req, i32 cid, i32 blocked, u8 on */
+    CT_KEPT_PUT = 21,  /* u32 req, i64 subject/revision/writer_key/changed_ms, bytes plan (empty: withdrawn) */
+    CT_KEPT_LIST = 22, /* u32 req, i64 since_ms, i64 after_subject */
     /* core -> edge */
-    CT_WELCOME = 32,   /* u64 term, u32 lease_ms, u16 id, u8 nkeys, nkeys x fix32 token key, u8 writable */
+    CT_WELCOME = 32,   /* u64 term, u32 lease_ms, u16 id, u8 nkeys, nkeys x fix32 token key, u8 writable, [u16 compat] */
     CT_DIR = 33,       /* u32 serial, u8 n, n x dir entry */
     CT_EDGELIST = 34,  /* bytes: an encoded v2 EDGE_LIST message for clients */
     CT_SUBS_PUSH = 35, /* u8 reset, u16 n, n x (u16 cell, u16 edge, u8 on) */
@@ -100,6 +103,8 @@ enum {
     CT_P2P_BLOCKS_R = 49, /* u32 req, i32 rc, u16 n, n x i32 cid (BLOCK: rc only) */
     CT_MOVED_ALL = 50, /* as CT_MOVED, every moved session at registration: routes only (a copy on the
                           edge stays until the core has compared it with the one it knows) */
+    CT_KEPT_R = 51,    /* u32 req, i32 rc */
+    CT_KEPT_PAGE = 52, /* u32 req, i32 rc, u8 count, count x (i64 subject, i64 changed_ms, bytes plan) */
     /* edge <-> edge, inside CT_E2E */
     CT_E2E = 64,       /* u32 inc32, u32 seq, u32 ack, inner message */
     CT_RELAY = 65,     /* u16 edge (to the relay: destination; from it: source), payload */

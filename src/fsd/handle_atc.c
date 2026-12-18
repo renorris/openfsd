@@ -115,6 +115,22 @@ static void server_query(fsd_server *srv, session *s, const fsd_packet *p)
         acid[n] = '\0';
         t = registry_find(srv->reg, target);
         if (t == NULL) {
+            if (srv->hooks.plan_lookup != NULL) {
+                buf fields;
+                char code[5];
+                buf_init(&fields, FSD_MAX_LINE);
+                if (srv->hooks.plan_lookup(srv->hooks.ud, target, &fields, code) == 0) {
+                    buf_reset(b);
+                    fsd_build_flight_plan(b, target, slice_cstr("*A"), slice_cstr(fields.p));
+                    sess_send_buf(s, b);
+                    buf_reset(b);
+                    fsd_build_beacon_code(b, slice_cstr("server"), self_cs(s), target, slice_cstr(code));
+                    sess_send_buf(s, b);
+                    buf_free(&fields);
+                    return;
+                }
+                buf_free(&fields);
+            }
             sess_error(s, FSD_ERR_NO_SUCH_CALLSIGN, acid, "No such callsign");
             return;
         }

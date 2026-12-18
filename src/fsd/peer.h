@@ -23,6 +23,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "core/buf.h"
 #include "core/slice.h"
 #include "fsd/control.h"
 
@@ -58,6 +59,8 @@ typedef struct {
      * controller, not a peer), so FSD relays the $AM; -1: "No such
      * callsign". */
     int (*plan_absent)(void *ud, uint64_t from, int from_peer, slice callsign, slice fields);
+    /* Plaintext controller query for a callsign not in the registry. */
+    int (*plan_lookup)(void *ud, slice callsign, buf *fields, char code[5]);
 } fsd_peer_hooks;
 
 void fsd_set_peer_hooks(fsd_server *s, const fsd_peer_hooks *h);
@@ -116,6 +119,9 @@ int fsd_input_as(fsd_server *s, uint64_t id, slice line);
  * meanwhile), is stored and is announced to every controller as if just
  * filed. 0, or -1 (no such plaintext pilot). Not from inside a hook. */
 int fsd_plan_attach(fsd_server *s, uint64_t id, const char *plan);
+
+/* A kept plan from another edge, for local plaintext controllers. */
+void fsd_plan_announce(fsd_server *s, slice callsign, slice fields);
 
 /* Internal: the position hook from the FSD handlers. */
 void fsd_peer_position_hook(fsd_server *s, struct session *from, slice line);

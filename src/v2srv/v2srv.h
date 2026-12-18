@@ -147,6 +147,8 @@ typedef struct {
      * (store_fp_touch), read one (done: the stored row, whatever its age;
      * the caller applies the relink window). */
     void (*fp_put)(void *ud, const store_flightplan *fp);
+    /* A kept plan (zero length on withdrawal), forwarded to the core. */
+    void (*kept_put)(void *ud, const store_kept *row);
     void (*fp_touch)(void *ud, int cid, const char *label, long long session);
     void (*fp_get)(void *ud, int cid, const char *label, v2srv_fp_done done, void *ctx);
     /* Sessions coming, going, changing (V2SRV_SESSION_*). */
@@ -414,6 +416,9 @@ int64_t v2srv_net_offset_us(const v2srv *v);
  * or to an audience here (to == 0, who = V2SRV_TO_*). 0, or -1 (no such
  * session here, or undecodable). */
 int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *msg, size_t n);
+/* At registration the core supplies the plans kept before pilots connect. */
+long long v2srv_kept_since(v2srv *v);
+void v2srv_kept_restore(v2srv *v, long long changed_ms, const uint8_t *p, size_t len);
 /* Answer a LABEL_SEARCH handed to hooks.search (sorted here). */
 void v2srv_label_result(v2srv *v, uint64_t session, uint32_t query_id, const v2srv_candidate *c, size_t n,
                         uint8_t max);

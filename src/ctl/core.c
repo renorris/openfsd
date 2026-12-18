@@ -74,6 +74,7 @@ struct ctl_core {
     unsigned jobs;
     core_canary_path canary[CORE_MAX_CANARY];
     size_t ncanary;
+    long long kept_purged_ms;
     unsigned long long expired, auth_requests, claims, moved_total, auth_busy;
     jobgate *gate;               /* password checks (cfg.auth_gate or own_gate) */
     jobgate *own_gate;
@@ -443,8 +444,10 @@ static void send_keys(ctl_core *k, buf *b, int welcome, uint16_t id)
     cw_u8(b, (unsigned)n);
     for (i = 0; i < n; i++)
         cw_fix(b, keys[i], 32);
-    if (welcome)
+    if (welcome) {
         cw_u8(b, 1);
+        cw_u16(b, OPENFSD_COMPAT);
+    }
     crypto_wipe_mem(keys, sizeof keys);
 }
 
@@ -634,7 +637,7 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
 /* ---- store jobs ------------------------------------------------------------------------------------ */
 
 enum { JOB_AUTH = 1, JOB_CLAIM, JOB_RELEASE, JOB_HELD, JOB_FP_PUT, JOB_FP_TOUCH, JOB_FP_GET, JOB_DEVKEY, JOB_BLOCKS,
-       JOB_BLOCK };
+       JOB_BLOCK, JOB_KEPT_PUT, JOB_KEPT_LIST };
 
 typedef struct {
     gate_job base;               /* the first member; password checks go through the gate */
@@ -664,6 +667,9 @@ typedef struct {
     store_sector *rows;
     int nrows;
     store_flightplan fp;
+    store_kept *kept;
+    long long since, after;
+    int purge;
 } core_job;
 
 static void job_run(job *j)
@@ -734,6 +740,14 @@ static void job_run(job *j)
         a->nrows = m;
         break;
     }
+    case JOB_KEPT_PUT:
+        a->rc = a->db ? store_kept_put(a->db, a->kept) : -1;
+        break;
+    case JOB_KEPT_LIST:
+        if (a->db && a->purge && store_kept_purge(a->db, a->since) < 0)
+            log_warn("ctl: purging expired kept plans failed");
+        a->rc = a->db ? store_kept_list(a->db, a->since, a->after, a->kept, CTL_KEPT_PAGE, &a->nrows) : -1;
+        break;
     case JOB_FP_PUT:
         a->rc = a->db ? store_fp_put(a->db, &a->fp, a->now / 1000) : -1;
         break;
@@ -792,6 +806,7 @@ static void job_done(job *j)
     int i;
     k->jobs--;
     if (e == NULL || !e->alive || e->link == NULL || e->inc != a->inc || a->req == 0) {
+        free(a->kept);
         free(a->rows);
         free(a->cids);
         crypto_wipe_mem(a, sizeof *a);
@@ -834,6 +849,22 @@ static void job_done(job *j)
         for (i = 0; i < a->nrows; i++)
             put_sector(b, &a->rows[i]);
         break;
+    case JOB_KEPT_PUT:
+        cw_u8(b, CT_KEPT_R);
+        cw_u32(b, a->req);
+        cw_u32(b, (uint32_t)a->rc);
+        break;
+    case JOB_KEPT_LIST:
+        cw_u8(b, CT_KEPT_PAGE);
+        cw_u32(b, a->req);
+        cw_u32(b, (uint32_t)a->rc);
+        cw_u8(b, (unsigned)a->nrows);
+        for (i = 0; i < a->nrows; i++) {
+            cw_i64(b, a->kept[i].subject);
+            cw_i64(b, a->kept[i].changed_ms);
+            cw_bytes(b, a->kept[i].data, a->kept[i].len);
+        }
+        break;
     case JOB_FP_PUT:
     case JOB_FP_TOUCH:
     case JOB_FP_GET:
@@ -863,6 +894,7 @@ static void job_done(job *j)
     }
     if (b->len > 0)
         (void)link_send_buf(e->link, b);
+    free(a->kept);
     free(a->rows);
     free(a->cids);
     crypto_wipe_mem(a, sizeof *a);
@@ -1478,6 +1510,41 @@ void core_on_msg(ctl_core *k, ctl_link *l, const uint8_t *p, size_t n)
             break;
         a->session = cr_i64(&r);
         if (r.err) {
+            free(a);
+            break;
+        }
+        job_go(k, a);
+        break;
+    case CT_KEPT_PUT:
+    case CT_KEPT_LIST:
+        a = job_new(k, e, type == CT_KEPT_PUT ? JOB_KEPT_PUT : JOB_KEPT_LIST, cr_u32(&r));
+        if (a == NULL)
+            break;
+        a->kept = calloc(type == CT_KEPT_PUT ? 1 : CTL_KEPT_PAGE, sizeof *a->kept);
+        if (a->kept == NULL) {
+            free(a);
+            break;
+        }
+        if (type == CT_KEPT_PUT) {
+            store_kept *row = a->kept;
+            const uint8_t *data;
+            row->subject = cr_i64(&r);
+            row->revision = cr_i64(&r);
+            row->writer_key = cr_i64(&r);
+            row->changed_ms = cr_i64(&r);
+            data = cr_bytes(&r, sizeof row->data, &row->len);
+            if (!r.err && row->len)
+                memcpy(row->data, data, row->len);
+        } else {
+            a->since = cr_i64(&r);
+            a->after = cr_i64(&r);
+            if (!r.err && a->after == 0 && (k->kept_purged_ms == 0 || a->now - k->kept_purged_ms >= 3600000)) {
+                a->purge = 1;
+                k->kept_purged_ms = a->now;
+            }
+        }
+        if (r.err) {
+            free(a->kept);
             free(a);
             break;
         }

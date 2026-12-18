@@ -42,6 +42,7 @@ enum { VS_HELLO, VS_AUTH, VS_ONLINE, VS_CLOSING };
 typedef struct v2s_sess v2s_sess;
 typedef struct v2s_track v2s_track;     /* track.c */
 typedef struct v2s_frec v2s_frec;       /* facdata.c */
+#define V2S_APLANS_MAX 4096u
 typedef struct v2s_aplan v2s_aplan;     /* aplan.c */
 #define V2S_FACID_MAX 32                /* FACILITY_DATA facility ids */
 struct v2s_departure;                   /* track.c */
@@ -246,6 +247,8 @@ struct v2srv {
     char wx_err[160];          /* the last problem logged */
     struct v2s_aplan **aplans; /* plans for aircraft not connected (aplan.c) */
     size_t naplans, capaplans;
+    uint64_t ended_plans[V2S_APLANS_MAX]; /* withdrawals can overtake the core's replies */
+    size_t next_ended;
     uint64_t *aplan_fsd;    /* plaintext pilots that came online: attach due (aplan.c) */
     size_t naplan_fsd, capaplan_fsd;
     v2_fsdmap *map;
@@ -422,7 +425,6 @@ void v2s_weather_stop(v2srv *v);
  * server keeps it under a subject id of its own, shows it to every
  * controller, and attaches it to the next pilot to connect with that
  * callsign. */
-#define V2S_APLANS_MAX 4096u
 #define V2S_APLAN_REFRESH_MS 60000
 /* The plan's subject id for label (0: none). */
 uint64_t v2s_aplan_id(v2srv *v, slice label);
@@ -447,6 +449,8 @@ void v2s_aplan_withdrawn_remote(v2srv *v, uint64_t subject);
 int v2s_aplan_local_at(v2srv *v, size_t i);
 int v2s_aplan_msg_at(v2srv *v, size_t i, v2_msg *m);
 void v2s_aplan_housekeep(v2srv *v);
+int v2s_aplan_lookup(void *ud, slice label, buf *fields, char code[5]);
+void v2s_aplan_load(v2srv *v);
 void v2s_aplan_free(v2srv *v);
 /* The plan of subject ended for good (its aircraft left, or the absent plan
  * attached or expired): FLIGHT_PLAN WITHDRAWN to sessions with capability

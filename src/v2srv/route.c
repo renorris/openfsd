@@ -1389,7 +1389,8 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
             return 0;
         }
         if (m.type == V2_MSG_FLIGHT_PLAN && m.u.fp.op == V2_FP_WITHDRAWN) {
-            v2s_aplan_withdrawn_remote(v, m.u.fp.subject);
+            if (m.u.fp.label.n > 0)
+                v2s_aplan_withdrawn_remote(v, m.u.fp.subject);
             deliver_local(v, 0, &m, ALL_NAS);
             return 0;
         }

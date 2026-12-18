@@ -681,6 +681,8 @@ static void fp_run(v2s_job *vj)
         break;
     default:
         f->rc = store_fp_purge(f->db, f->since);
+        if (store_kept_purge(f->db, f->since * 1000) < 0)
+            log_warn("v2: purging expired kept plans failed");
         if (f->rc != 0)
             log_warn("v2: purging expired flight plans failed");
         break;

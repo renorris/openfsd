@@ -2319,6 +2319,62 @@ static void amend_by_callsign(v2c *c, const char *label, const char *route)
     T_EQ_INT(v2c_send(c, &m), 0);
 }
 
+static void test_kept_restart(void)
+{
+    h2 h;
+    tcl *atc, *pilot;
+    uint64_t subject;
+    v2srv_stats st;
+    store_kept rows[2];
+    int n;
+    T_CASE("v2srv kept plans: a restart preserves the subject, amendment and original deadline");
+    h_init(&h, 872);
+    atc = h_client(&h, 1000, "pw", "SAN_APP", V2_ROLE_ATC, 5);
+    run_for(&h, 2 * SEC);
+    amend_by_callsign(atc->c, "SAN12", "ROUTE1");
+    run_for(&h, SEC);
+    subject = atc->fp_subject;
+    T_ASSERT(subject != 0);
+    amend_by_callsign(atc->c, "SAN12", "ROUTE2");
+    amend_by_callsign(atc->c, "SAN13", "ROUTE3");
+    run_for(&h, SEC);
+    T_EQ_INT(store_kept_list(h.db, 0, 0, rows, 2, &n), 0);
+    T_EQ_INT(n, 2);
+    v2srv_stop(h.v);
+    h.unix_ms += 86000000;
+    h_server(&h);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((int)st.kept_plans, 2);
+    atc = h_client(&h, 1004, "pw", "SAN_TWR", V2_ROLE_ATC, 5);
+    run_for(&h, 2 * SEC);
+    query_plan(atc, subject);
+    run_for(&h, SEC);
+    T_EQ_STR(atc->fp_route, "ROUTE2");
+    pilot = h_client(&h, 1005, "pw", "SAN12", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_EQ_STR(pilot->fp_route, "ROUTE2");
+    /* A delayed core page must not reattach the just-claimed plan. */
+    {
+        store_kept *old = &rows[(uint64_t)rows[0].subject == subject ? 0 : 1];
+        T_EQ_INT((long long)subject, old->subject);
+        v2srv_kept_restore(h.v, old->changed_ms, old->data, old->len);
+        run_for(&h, SEC);
+        v2srv_get_stats(h.v, &st);
+        T_EQ_INT((int)st.kept_plans, 1);
+    }
+    T_EQ_INT(store_kept_list(h.db, 0, 0, rows, 2, &n), 0);
+    T_EQ_INT(n, 1);
+    v2srv_stop(h.v);
+    h_server(&h);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((int)st.kept_plans, 1);
+    h.unix_ms += 401000;
+    run_for(&h, 2 * SEC);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((int)st.kept_plans, 0);
+    h_free(&h);
+}
+
 static void test_kept_plans(void)
 {
     fx f;
@@ -2461,6 +2517,32 @@ static void test_kept_plans(void)
     T_ASSERT(fx_expect(&f, &ctr, "$FPRYR7:*A:I:B738/L:440:EIDW:", line, sizeof line) == 0);
     T_ASSERT(fp_route_is(&f, t_nas, "SUROX"));
     T_EQ_STR(t_nas->fp_label, "RYR7");
+
+    T_CASE("v2srv kept plans: an amendment from another edge and a plaintext query");
+    {
+        v2_msg m;
+        buf b;
+        v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+        m.u.fp.op = V2_FP_RESULT;
+        m.u.fp.from = 0x00020000000000a1ull;
+        m.u.fp.subject = 0x00020000000000a2ull;
+        m.u.fp.to.kind = V2_DEST_ALL_ATC;
+        m.u.fp.revision = 1;
+        m.u.fp.label = slice_cstr("SAN12");
+        m.u.fp.plan.rules = slice_cstr("I");
+        m.u.fp.plan.aircraft = slice_cstr("B738/L");
+        m.u.fp.plan.dep = slice_cstr("KSAN");
+        m.u.fp.plan.route = slice_cstr("DCT");
+        buf_init(&b, V2_MSG_MAX);
+        T_EQ_INT(v2_msg_encode(&b, &m), V2_MSG_OK);
+        T_EQ_INT(v2srv_route_in(f.v, 0, V2SRV_TO_ATC, (const uint8_t *)b.p, b.len), 0);
+        T_ASSERT(fx_expect(&f, &ctr, "$AMserver:*A:SAN12:I:B738/L::KSAN:", line, sizeof line) == 0);
+        T_ASSERT(fp_route_is(&f, t_plain, "DCT"));
+        tc_send(&f.e, &ctr, "$CQEIDW_CTR:SERVER:FP:SAN12");
+        T_ASSERT(fx_expect(&f, &ctr, "$FPSAN12:*A:I:B738/L::KSAN:", line, sizeof line) == 0);
+        T_ASSERT(fx_expect(&f, &ctr, "#PCserver:EIDW_CTR:CCP:BC:SAN12:0", line, sizeof line) == 0);
+        buf_free(&b);
+    }
 
     T_CASE("v2srv QUERY VERSION: the server answers from CLIENT_INFO and $ID");
     {
@@ -3068,6 +3150,7 @@ void suite_v2srv(void)
     run_case("fsd_amend", test_fsd_amend_v2);
     run_case("tracks", test_tracks);
     run_case("kept_plans", test_kept_plans);
+    run_case("kept_restart", test_kept_restart);
     run_case("facdata", test_facdata);
     run_case("nas", test_nas_sessions);
     run_case("tracks_edges", test_tracks_edges);

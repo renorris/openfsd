@@ -144,6 +144,9 @@ static void on_welcome(ctl_edge *e, cr *r)
     if (r->err)
         return;
     k->n = n;
+    (void)cr_u8(r); /* writable */
+    e->core_compat = r->n - r->pos >= 2 ? cr_u16(r) : 1;
+    e->kept_due_ms = ctl_now_ms(e->c);
     e->term = term;
     e->registered = 1;
     if (e->core_down_since_us) {
@@ -261,7 +264,8 @@ static ctl_pending *pending_new(ctl_edge *e, int kind, uint32_t timeout_ms)
 /* Keep the request (sent now if the core is there, else at registration). */
 static void pending_send(ctl_edge *e, ctl_pending *p)
 {
-    (void)link_send(e->core, p->msg, p->len);
+    if (p->kind != PQ_KEPT || e->core_compat >= 2)
+        (void)link_send(e->core, p->msg, p->len);
 }
 
 static void pending_commit(ctl_edge *e, ctl_pending *p, const buf *b)
@@ -393,6 +397,12 @@ static void on_reply(ctl_edge *e, unsigned type, cr *r)
             ((v2srv_held_done)p->done)(p->ctx, rows, (int)i);
         break;
     }
+    case CT_KEPT_R:
+        if (p->kind != PQ_KEPT)
+            return;
+        if ((int)cr_u32(r) < 0)
+            log_warn("ctl: storing a kept flight plan failed");
+        break;
     case CT_FP_R: {
         store_flightplan fp;
         int rc = (int)cr_u32(r);
@@ -537,6 +547,71 @@ static void h_fp_put(void *ud, const store_flightplan *fp)
     cw_u32(b, p->req);
     ctl_put_fp(b, fp);
     pending_commit(e, p, b);
+}
+
+static void h_kept_put(void *ud, const store_kept *k)
+{
+    ctl_edge *e = ((ctl *)ud)->edge;
+    ctl_pending *p;
+    buf *b = &e->c->mb;
+    if (e->core_compat == 1)
+        return;
+    p = pending_new(e, PQ_KEPT, 0);
+    if (p == NULL)
+        return;
+    buf_reset(b);
+    cw_u8(b, CT_KEPT_PUT);
+    cw_u32(b, p->req);
+    cw_i64(b, k->subject);
+    cw_i64(b, k->revision);
+    cw_i64(b, k->writer_key);
+    cw_i64(b, k->changed_ms);
+    cw_bytes(b, k->data, k->len);
+    pending_commit(e, p, b);
+}
+
+/* Refresh on registration and before a remote copy can age out after
+ * the edge that filed it stops. Responses page by subject, one in flight. */
+static void kept_list(ctl_edge *e, long long after)
+{
+    buf *b = &e->c->mb;
+    if (after == 0)
+        e->kept_rows = 0;
+    if (++e->kept_req == 0)
+        e->kept_req++;
+    e->kept_due_ms = ctl_now_ms(e->c) + 10000u;
+    buf_reset(b);
+    cw_u8(b, CT_KEPT_LIST);
+    cw_u32(b, e->kept_req);
+    cw_i64(b, v2srv_kept_since(e->v));
+    cw_i64(b, after);
+    core_send(e, b);
+}
+
+static void kept_page(ctl_edge *e, cr *r)
+{
+    uint32_t req = cr_u32(r);
+    int rc = (int)cr_u32(r);
+    unsigned i, count = cr_u8(r);
+    long long after = 0;
+    if (r->err || e->v == NULL || req != e->kept_req || rc != 0 || count > CTL_KEPT_PAGE)
+        return;
+    for (i = 0; i < count; i++) {
+        size_t len;
+        long long changed;
+        const uint8_t *p;
+        after = cr_i64(r);
+        changed = cr_i64(r);
+        p = cr_bytes(r, STORE_KEPT_MAX, &len);
+        if (r->err || after == 0)
+            return;
+        v2srv_kept_restore(e->v, changed, p, len);
+    }
+    e->kept_rows += count;
+    if (count == CTL_KEPT_PAGE && e->kept_rows < 4096)
+        kept_list(e, after);
+    else
+        e->kept_due_ms = ctl_now_ms(e->c) + 120000u;
 }
 
 static void h_fp_touch(void *ud, int cid, const char *label, long long session)
@@ -868,6 +943,7 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
      * node's own included, in the order the core gets them; the store keeps
      * the newest change (store_fp_put). */
     vc->hooks.fp_put = h_fp_put;
+    vc->hooks.kept_put = h_kept_put;
     vc->hooks.fp_touch = h_fp_touch;
     vc->hooks.fp_get = h_fp_get;
     if (remote_core) {
@@ -1070,6 +1146,7 @@ void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n)
         return;
     switch (type) {
     case CT_WELCOME: on_welcome(e, &r); break;
+    case CT_KEPT_PAGE: kept_page(e, &r); break;
     case CT_NOT_LEADER: on_not_leader(e, &r); link_close(l, "not leader"); break;
     case CT_CORES: on_cores(e, &r); break;
     case CT_DIR: plane_on_dir(e, &r); break;
@@ -1103,6 +1180,7 @@ void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n)
     case CT_CLAIM_R:
     case CT_HELD_R:
     case CT_FP_R:
+    case CT_KEPT_R:
     case CT_DEVKEY_R:
     case CT_P2P_BLOCKS_R:
     case CT_SEARCH_R: on_reply(e, type, &r); break;
@@ -1158,6 +1236,8 @@ void edge_tick(ctl_edge *e, uint64_t now_us)
         send_pos(e);
         e->next_pos_ms = now + CTL_POS_MS;
     }
+    if (e->registered && e->v && e->core_compat >= 2 && (int32_t)(now - e->kept_due_ms) >= 0)
+        kept_list(e, 0);
     pending_expire(e);
     if (!e->c->relay)
         plane_tick(e, now_us);

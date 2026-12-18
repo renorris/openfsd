@@ -740,6 +740,9 @@ Response Payload Fields:
 N/A
 
 - Replies are formatted as [Flight Plan](#flight-plan-fp) packets.
+- On a server with v2 enabled, the lookup includes plans kept for callsigns whose pilots
+  have yet to connect. The server also returns the assigned beacon code in a `#PC` `BC`
+  message (0 if unassigned).
 
 Request Example:
 ```text
@@ -1542,6 +1545,8 @@ $FPAAL152:SAN_TWR:I:H/B772/L:487:KLAX:250:250:35000:KDFW:2:40:4:5:KOKC:PBN/A1B1D
 - ATC clients may amend a flight plan by sending the amendment with the recipient set to `SERVER`.
 - Broadcasted to all ATC in-range when an amendment is filed.
 - Sent to the special recipient [@94835](#94835).
+- With v2 enabled, an amendment for an absent pilot creates or updates a kept plan. Controllers
+  on other edges receive the amendment from `server` to `*A` and can retrieve it with `$CQ` `FP`.
 
 | Field Name                | Type   | Description                                                                  | Notes         |
 |---------------------------|--------|------------------------------------------------------------------------------|---------------|

@@ -1478,12 +1478,13 @@ A controller may file or amend a plan for a callsign no aircraft uses yet: `FLIG
 If an aircraft with that callsign is online the plan is its own, as if amended by session. Otherwise
 the server **keeps** it under a subject id of its own and sends it, operation `RESULT` with the
 label, to every controller and observer, the sender included (that is how the sender learns the id);
-plaintext controllers see `$AM` to the callsign from the sender. Later amendments by callsign or by
+plaintext controllers see `$AM` from the sender on that edge and from `server` on other edges. Later amendments by callsign or by
 that id change it. A server keeps a limited number (4096) and answers `ERROR` `SERVER_FULL` past it.
 
 When an aircraft with the callsign connects, v2 or plaintext, the kept plan becomes its plan (filed
 anew under the aircraft's session, `$FP` to plaintext controllers) and the kept one ends. A kept
-plan nobody claims ends after the server's plan relink window. When a kept plan ends, and when an
+plan nobody claims ends after the server's plan relink window. The store preserves its subject,
+revision and last change across restarts, so a restart leaves the deadline unchanged. When a kept plan ends, and when an
 aircraft leaves for good, sessions with capability `NAS` get `FLIGHT_PLAN` operation `WITHDRAWN` for
 its subject; other clients do not.
 

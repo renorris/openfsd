@@ -468,6 +468,7 @@ void v2s_bridge_init(v2srv *v)
     h.plan = on_peer_plan;
     h.atc = on_client_atc;
     h.plan_absent = on_plan_absent;
+    h.plan_lookup = v2s_aplan_lookup;
     fsd_set_peer_hooks(v->fsd, &h);
     /* Plaintext clients already online (the v2 server started late). */
     fsd_each_online(v->fsd, add_existing, v);

@@ -218,6 +218,17 @@ static void copy_str(char *dst, size_t cap, const char *src)
     dst[n] = '\0';
 }
 
+void fsd_plan_announce(fsd_server *srv, slice callsign, slice fields)
+{
+    buf *b = &srv->scratch;
+    if (srv->n_real_online == 0)
+        return;
+    buf_reset(b);
+    fsd_build_fp_amendment(b, slice_cstr("server"), slice_cstr("*A"), callsign, fields);
+    if (!b->err && b->len <= FSD_MAX_LINE)
+        route_all(srv, NULL, TO_ATC, b->p, b->len); /* no local peer for this sender */
+}
+
 static void announce(fsd_server *srv, session *s)
 {
     if (srv->n_real_online == 0)

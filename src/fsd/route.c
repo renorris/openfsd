@@ -64,7 +64,7 @@ void route_all(fsd_server *srv, session *from, audience who, const char *p, size
     c.p = p;
     c.n = n;
     c.count = 0;
-    registry_each(srv->reg, from, need_of(who) | (from->is_peer ? REG_REAL : 0u), deliver, &c);
+    registry_each(srv->reg, from, need_of(who) | (!from || from->is_peer ? REG_REAL : 0u), deliver, &c);
     srv->st.relayed += c.count;
 }
 

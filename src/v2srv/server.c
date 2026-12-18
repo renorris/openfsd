@@ -1818,6 +1818,7 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
         if (joinlink_format(v->join, sizeof v->join, jh, v->port, v->cfg.key.pub) < 0)
             v->join[0] = '\0';
     }
+    v2s_aplan_load(v);
     v2s_bridge_init(v);
     v2s_sectors_load(v);
     v2s_fac_start(v);

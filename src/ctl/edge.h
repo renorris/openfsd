@@ -16,6 +16,9 @@ struct ctl_edge {
     /* the core link */
     ctl_link *core;
     int registered;
+    unsigned core_compat;
+    uint32_t kept_req, kept_due_ms;
+    unsigned kept_rows;
     tp_peer cores[CTL_MAX_CORES * 2u];
     size_t ncores, core_idx;
     int core_idx_hint;

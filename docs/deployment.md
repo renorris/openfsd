@@ -202,6 +202,20 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
   the edge it reconnects to. The core deletes expired plans; give it and every edge the same
   `--flight-plan-relink`. Prefiling (`/api/v1/flightplans`) works on the core's web interface;
   an edge's answers `404`.
+- **Plans for absent pilots** use the same store and relink window. The edge sends changes to the
+  other edges immediately and reads the core's copies on registration and every two minutes.
+  A withdrawal in the store prevents a late write from bringing back a claimed plan. During an
+  upgrade, persistence starts with compatibility level 2. Older cores and edges keep these plans
+  in memory as before. The control stream appends the core's compatibility level (`u16`, default
+  1 when absent) to `WELCOME` and adds these messages at level 2.
+
+  | Message | Fields in order |
+  |---|---|
+  | `KEPT_PUT` (21) | request (`u32`), subject, revision, writer key and Unix ms (each `i64`), encoded `FLIGHT_PLAN` (bytes, empty on withdrawal) |
+  | `KEPT_R` (51) | request (`u32`), result (`i32`) |
+  | `KEPT_LIST` (22) | request (`u32`), oldest Unix ms and previous subject (`i64` each, subject 0 for the first page) |
+  | `KEPT_PAGE` (52) | request (`u32`), result (`i32`), count (`u8`, up to 3), then subject (`i64`), Unix ms (`i64`) and encoded plan (bytes) per row |
+
 - **Kills and bans** are pushed to the edge that has the session.
 - **Subscriptions.** Each edge subscribes to the sim-area cells its clients can see, plus a
   margin. The core pushes the subscription map to every edge.

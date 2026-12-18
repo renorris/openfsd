@@ -266,13 +266,13 @@ later the same day, gets the plan back without filing again.
 - **Expiry.** Plans whose last activity is older than the window are deleted every hour (by the
   core on an edge-and-core network). Until then they are simply not attached.
 - **Plans for aircraft not connected.** A controller may amend a plan for a callsign nobody uses
-  yet (a v2 `FLIGHT_PLAN` by label, a plaintext `$AM` to that callsign). The server keeps it in
-  memory under an id of its own, shows it to every controller and observer, and attaches it when an
+  yet (a v2 `FLIGHT_PLAN` by label, a plaintext `$AM` to that callsign). The server keeps it
+  under an id of its own, shows it to every controller and observer, and attaches it when an
   aircraft with that callsign connects, v2 or plaintext: it becomes that pilot's plan and is stored
   as usual, with what the [automation](#facility-automation) kept for it (its code, departure
-  clearance and hold annotations). One that nobody claims within the relink window ends; so do they all when the server
-  restarts. At most 4096 are kept per server. On a network of edges the edge that took it keeps it
-  and sends it to the others every minute ([protocol](protocol-v2.md#flight-plans-for-aircraft-not-connected)).
+  clearance and hold annotations). The store preserves the plan through a restart until the relink
+  window from the last amendment ends. At most 4096 are kept per server. On a network of edges
+  the core stores it and the edge that took it sends it to the others every minute ([protocol](protocol-v2.md#flight-plans-for-aircraft-not-connected)).
 - **Labels.** Every `FLIGHT_PLAN` the server sends names the aircraft's callsign in `label`, so a
   client can show plans of aircraft it has no handle for.
 

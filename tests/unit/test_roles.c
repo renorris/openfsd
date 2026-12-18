@@ -609,11 +609,13 @@ static void claim(cl *t, const char *sector)
 
 static const char *g_dep = "EGLL"; /* the departure airport of plans filed now */
 
-static int file_plan(cl *t, const char *route)
+static int send_plan(cl *t, const char *route, const char *label)
 {
     v2_msg m;
     v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
-    m.u.fp.op = V2_FP_FILE;
+    m.u.fp.op = label ? V2_FP_AMEND : V2_FP_FILE;
+    if (label)
+        m.u.fp.label = slice_cstr(label);
     m.u.fp.to.kind = V2_DEST_ALL_ATC;
     m.u.fp.plan.rules = slice_cstr("I");
     m.u.fp.plan.aircraft = slice_cstr("H/B744/L");
@@ -629,6 +631,8 @@ static int file_plan(cl *t, const char *route)
     m.u.fp.plan.route = slice_cstr(route);
     return v2c_send(t->c, &m);
 }
+
+static int file_plan(cl *t, const char *route) { return send_plan(t, route, NULL); }
 
 static void search(cl *t, const char *label)
 {
@@ -1880,10 +1884,53 @@ static void test_auto_lease(void)
     (void)remove(dir);
 }
 
+static void test_kept_restart(void)
+{
+    rn r;
+    node *core, *edge;
+    cl *atc, *pilot;
+    store_kept rows[5];
+    v2srv_stats st;
+    int n;
+    T_CASE("roles: plans kept at the core return to a new edge across pages and attach once");
+    rn_init(&r, 421);
+    core = add_node(&r, NK_AIO, 1, NULL);
+    edge = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    atc = add_client(&r, edge, 1010, "SAN_APP", V2_ROLE_ATC);
+    run_for(&r, 3 * SEC);
+    g_dep = "KSAN";
+    T_EQ_INT(send_plan(atc, "DCT", "SAN11"), 0);
+    T_EQ_INT(send_plan(atc, "DCT", "SAN12"), 0);
+    T_EQ_INT(send_plan(atc, "DCT", "SAN13"), 0);
+    T_EQ_INT(send_plan(atc, "DCT", "SAN14"), 0);
+    T_EQ_INT(send_plan(atc, "DCT LAX", "SAN14"), 0);
+    g_dep = "EGLL";
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(store_kept_list(r.db, 0, 0, rows, 5, &n), 0);
+    T_EQ_INT(n, 4);
+    node_crash(edge);
+    node_crash(core);
+    node_restart(core);
+    edge = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 5 * SEC);
+    v2srv_get_stats(edge->v, &st);
+    T_EQ_INT((int)st.kept_plans, 4);
+    pilot = add_client(&r, edge, 1012, "SAN14", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    T_EQ_STR(pilot->own_route, "DCT LAX");
+    T_EQ_INT(store_kept_list(r.db, 0, 0, rows, 5, &n), 0);
+    T_EQ_INT(n, 3);
+    v2srv_get_stats(core->v, &st);
+    T_EQ_INT((int)st.kept_plans, 3);
+    rn_free(&r);
+}
+
 void suite_roles(void)
 {
     log_set_level(getenv("ROLES_DEBUG") ? LOG_DEBUG : verbose() ? LOG_INFO : LOG_ERROR);
     run_case("two_edges", test_two_edges);
+    run_case("kept_restart", test_kept_restart);
     run_case("device", test_device_and_queries);
     run_case("p2p", test_p2p);
     run_case("sectors", test_sectors);
