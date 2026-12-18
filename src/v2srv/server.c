@@ -9,6 +9,7 @@
 #include <math.h>
 #include <time.h>
 
+#include "core/center.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
 #include "v2srv/internal.h"
@@ -53,8 +54,8 @@ void v2srv_config_defaults(v2srv_config *c)
     c->p2p_range_nm = 5.0;
     c->p2p_peer_cap = 8;
     c->p2p_ticket_s = 300;
-    c->demo_lat = 50.03;
-    c->demo_lon = 8.57;
+    c->demo_lat = OPENFSD_CENTER_LAT;
+    c->demo_lon = OPENFSD_CENTER_LON;
 }
 
 /* ---- clocks ----------------------------------------------------------------- */

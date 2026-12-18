@@ -15,6 +15,7 @@
 #include "app/migrate.h"
 #include "app/plans.h"
 #include "app/settings.h"
+#include "core/center.h"
 #include "core/compat.h"
 #include "core/log.h"
 #include "db/backup.h"
@@ -105,7 +106,7 @@ static void usage(FILE *out)
           "  --demo-pilots N   demo traffic: N simulated aircraft (1..1000) the server flies itself,\n"
           "                    seen by every client and the web view (default 0 = none; env\n"
           "                    OPENFSD_DEMO_PILOTS). All-in-one only\n"
-          "  --demo-center LAT,LON  where they fly (default 50.03,8.57; latitude within 80;\n"
+          "  --demo-center LAT,LON  where they fly (default 32.7336,-117.1897 (KSAN); latitude within 80;\n"
           "                    env OPENFSD_DEMO_CENTER)\n"
           ,
           out);
@@ -711,7 +712,7 @@ static int server_main(int argc, char **argv)
     int lim, grace_ms = 5000, keep = 12, queue = -1, backlog_mb = -1;
     long long interval_s = -1, relink_s = APP_PLAN_RELINK_DEFAULT_S;
     int demo_pilots = 0;
-    double demo_lat = 50.03, demo_lon = 8.57;
+    double demo_lat = OPENFSD_CENTER_LAT, demo_lon = OPENFSD_CENTER_LON;
     int n_workers = 4, i, rc = 1, draining = 0, used;
     long long drain_deadline = 0, drain_start = 0;
     loop *l = NULL;

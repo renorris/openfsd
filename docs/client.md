@@ -226,7 +226,7 @@ plain relative name (no `..`, no absolute path, no drive, no backslash). A build
 ### Trying it without a network
 
 `build/gui-demo` starts a v2 server on `127.0.0.1:6810` with an in-memory database. Simulated pilots
-fly circles near Frankfurt, file flight plans, and with `--chatter` talk on 122.800. The demo prints
+fly circles near San Diego International (KSAN), file flight plans, and with `--chatter` talk on 122.800. The demo prints
 the join link, and any CID logs in with the password `demo`.
 
 ```sh

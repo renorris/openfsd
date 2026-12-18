@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "core/center.h"
 #include "crypto/crypto.h"
 #include "gui/settings.h"
 
@@ -205,7 +206,7 @@ void gui_init(gui *g, gm_model *m)
     memset(g, 0, sizeof *g);
     g->m = m;
     g->chat_shown = -1;
-    gm_view_init(&g->v, 50.0, 8.5, 60.0, 800.0f, 600.0f);
+    gm_view_init(&g->v, OPENFSD_CENTER_LAT, OPENFSD_CENTER_LON, 60.0, 800.0f, 600.0f);
 }
 
 void gui_free(gui *g)

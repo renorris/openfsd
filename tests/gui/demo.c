@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "core/center.h"
 #include "core/log.h"
 #include "core/slice.h"
 #include "gui_world.h"
@@ -40,8 +41,8 @@ int main(int argc, char **argv)
     memset(&cfg, 0, sizeof cfg);
     cfg.listen = "127.0.0.1:6810";
     cfg.pilots = 24;
-    cfg.lat = 50.03;
-    cfg.lon = 8.57;
+    cfg.lat = OPENFSD_CENTER_LAT;
+    cfg.lon = OPENFSD_CENTER_LON;
     for (i = 1; i < argc; i++) {
         const char *o = argv[i], *v = i + 1 < argc ? argv[i + 1] : "";
         uint64_t n;

@@ -479,7 +479,7 @@
       if (e.c && !e.gone && onMap(e.c)) pts.push([e.c.latitude, e.c.longitude]);
     });
     if (!pts.length) {
-      if (!framed) map.setView([30, -40], 2);
+      if (!framed) map.setView([32.7336, -117.1897], 2); /* KSAN */
       framed = framed || 1;
       return;
     }

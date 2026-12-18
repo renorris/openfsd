@@ -1638,6 +1638,7 @@ static void test_demo(void)
     int i, moved = 0;
     T_CASE("v2srv demo traffic");
     h_init(&h, 7);
+    T_ASSERT(h.cfg.demo_lat == 32.7336 && h.cfg.demo_lon == -117.1897); /* KSAN before an override */
     h.sn->ep = NULL;
     v2srv_stop(h.v);
     h.cfg.demo_pilots = 6;
