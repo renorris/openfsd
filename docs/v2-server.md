@@ -315,6 +315,13 @@ or a plaintext client's `$ID`.
 Controllers with `ATC_TRACKS` may store 5 changes a second (bursts of 30) instead of 1 (bursts of
 10): a radar client amends plans and assigns codes as fast as its controller types.
 
+The NAS engine also sets [`POSITION`](protocol-v2.md#shared-facility-data). It chooses an
+available callsign before the server announces it to plaintext clients. Controllers can read the
+shared state before activating. The server requires both a configured facility and an active
+primary position before it accepts track changes, code requests, sector claims, plan amendments,
+radio transmissions or changes to other facility records. Observers stay read-only apart from
+their own position. A reconnect republishes the configuration and position.
+
 ## Shared facility data
 
 Controllers of one facility can share state the server does not model, such as surface display

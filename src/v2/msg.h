@@ -226,6 +226,8 @@ enum { V2_PO_PENDING = 1, V2_PO_ACCEPTED = 2, V2_PO_REJECTED = 3 };
                                         * subject 0, WITHDRAWN), TEXT dest NAS, QUERY VERSION */
 #define V2_CAP_FACILITY_FILES (1u << 11) /* FILE_REQUEST / FILE_DATA: the server's facility data files */
 
+#define V2_CAP_POSITION (1u << 12)       /* controller activity follows own POSITION and ATC_CONFIG */
+
 /* QUERY / REPLY kinds: the FSD $CQ/$CR type. 0 = other (name carries it). */
 enum {
     V2_Q_OTHER = 0,

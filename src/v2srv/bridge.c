@@ -147,7 +147,11 @@ void v2s_bridge_send(v2s_sess *s, const v2_msg *m)
     int rc;
     if (v->fsd == NULL || s->peer == NULL)
         return;
-    if (m->type == V2_MSG_ATC_CONFIG && m->u.atc_config.nfreq > 0) {
+    if (m->type == V2_MSG_ATC_CONFIG && m->u.atc_config.nfreq == 0) {
+        fsd_peer_set_atc(s->peer, m->u.atc_config.facility, "199.998");
+        return;
+    }
+    if (m->type == V2_MSG_ATC_CONFIG) {
         char f[16];
         uint32_t k = m->u.atc_config.freq_khz[0];
         if (k >= 100000u && k < 200000u) {

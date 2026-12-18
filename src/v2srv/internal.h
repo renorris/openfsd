@@ -73,6 +73,9 @@ struct v2s_sess {
     uint64_t client_caps;
     char aircraft[17];
     /* ATC */
+    v2_atc_config position_config; /* POSITION: held inactive until the session opens a position */
+    char position_artcc[V2S_FACID_MAX + 1];
+    int position_active;
     uint8_t facility;
     uint32_t range_nm;
     uint8_t nfreq;

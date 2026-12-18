@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "atc/kinds.h"
+#include "atc/posrec.h"
 #include "core/log.h"
 #include "v2srv/internal.h"
 #include "v2srv/p2p.h"
@@ -25,6 +27,28 @@ static int is_atc(const v2s_sess *s) { return s->role == V2_ROLE_ATC; }
 /* The controller audience (ALL_ATC, ATC chat, nearby controllers): the
  * observers listen too, as on FSD. Sending as a controller needs is_atc. */
 static int hears_atc(const v2s_sess *s) { return s->role != V2_ROLE_PILOT; }
+
+/* A position client can subscribe, read and send private messages before
+ * activating. The session's own position is how it activates. */
+static int needs_position(const v2s_sess *s, const v2_msg *m)
+{
+    if (!(s->client_caps & V2_CAP_POSITION) || !hears_atc(s) ||
+        (is_atc(s) && s->position_active && s->facility > 0))
+        return 0;
+    switch (m->type) {
+    case V2_MSG_HANDOFF:
+    case V2_MSG_POINTOUT:
+    case V2_MSG_SQUAWK_ASSIGN:
+    case V2_MSG_ATC_DATA:
+    case V2_MSG_CODE_REQUEST:
+    case V2_MSG_SECTOR_CLAIM:
+    case V2_MSG_FLIGHT_PLAN:
+    case V2_MSG_TUNNEL: return 1;
+    case V2_MSG_FACILITY_DATA: return m->u.facdata.kind != NAS_FK_POSITION;
+    case V2_MSG_TEXT: return m->u.text.to.kind == V2_DEST_FREQUENCY || m->u.text.to.kind == V2_DEST_ALL_PILOTS;
+    default: return 0;
+    }
+}
 
 static void strike(v2s_sess *s, int n)
 {
@@ -411,7 +435,8 @@ static void on_query(v2s_sess *s, v2_msg *m)
             /* As the FSD server: a controller rated S1 or above, staffing
              * a facility, or not yet positioned (no ATC_CONFIG yet). */
             r.u.query.argv[0] = slice_cstr(t != NULL && is_atc(t) && t->rating >= FSD_RATING_S1 &&
-                                                   (t->facility > 0 || (t->nfreq == 0 && t->range_nm == 0))
+                                                   (t->facility > 0 || (!(t->client_caps & V2_CAP_POSITION) &&
+                                                                         t->nfreq == 0 && t->range_nm == 0))
                                                ? "Y"
                                                : "N");
             if (t == NULL && v->cfg.hooks.remote_info != NULL && v->cfg.hooks.remote_atc != NULL) {
@@ -489,25 +514,17 @@ static void on_peer_to_peer(v2s_sess *s, v2_msg *m, uint64_t *from, uint64_t to)
         v2s_error(s, V2_EC_NO_SUCH_SESSION, m->type, to, NULL, "No such session");
 }
 
-static void on_atc_config(v2s_sess *s, v2_msg *m)
+static void apply_config(v2s_sess *s, v2_msg *m)
 {
     v2srv *v = s->srv;
     v2_atc_config *c = &m->u.atc_config;
     world_scope sc;
     uint32_t range = c->range_nm;
-    if (!fix_from(s, &c->from, m->type))
-        return;
-    if (s->role == V2_ROLE_PILOT) {
-        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
-        return;
+    if ((s->client_caps & V2_CAP_POSITION) && !s->position_active) {
+        c->facility = 0;
+        c->nfreq = 0;
+        memset(c->freq_khz, 0, sizeof c->freq_khz);
     }
-    if (!fsd_facility_allowed(s->rating, c->facility)) {
-        v2s_fatal(s, V2_EC_POSITION_NOT_ALLOWED, m->type, "Invalid position for rating");
-        return;
-    }
-    if (range > (uint32_t)v->cfg.max_vis_range_nm)
-        range = (uint32_t)v->cfg.max_vis_range_nm;
-    c->range_nm = range;
     s->facility = c->facility;
     s->range_nm = range;
     s->nfreq = c->nfreq;
@@ -519,6 +536,76 @@ static void on_atc_config(v2s_sess *s, v2_msg *m)
     /* Controllers in view hear of it (the rest when they bind). */
     deliver_in_view(s, m, 0);
     v2s_bridge_send(s, m);
+}
+
+static void on_atc_config(v2s_sess *s, v2_msg *m)
+{
+    v2_atc_config *c = &m->u.atc_config;
+    if (!fix_from(s, &c->from, m->type))
+        return;
+    if (!hears_atc(s)) {
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Controllers only");
+        return;
+    }
+    if (!fsd_facility_allowed(s->rating, c->facility)) {
+        v2s_fatal(s, V2_EC_POSITION_NOT_ALLOWED, m->type, "Invalid position for rating");
+        return;
+    }
+    if (c->range_nm > (uint32_t)s->srv->cfg.max_vis_range_nm)
+        c->range_nm = (uint32_t)s->srv->cfg.max_vis_range_nm;
+    if (s->client_caps & V2_CAP_POSITION) {
+        if (!is_atc(s) && c->facility > 0) {
+            v2s_error(s, V2_EC_NOT_AUTHORIZED, m->type, 0, NULL, "Observers cannot activate");
+            return;
+        }
+        if (c->facility == 0)
+            s->position_active = 0;
+        s->position_config = *c;
+        v2s_bridge_join(s);
+    }
+    apply_config(s, m);
+}
+
+/* One position record per session. An inactive update or deletion
+ * withdraws its effective facility immediately. A failed write never
+ * activates the session. */
+static void on_position(v2s_sess *s, const v2_facility_data *d)
+{
+    char key[17];
+    nas_posrec r;
+    int del = (d->flags & V2_FACDATA_DELETE) != 0;
+    int active = 0;
+    nas_hex64(key, s->id);
+    if (!v2s_facdata_own(s, d) || !slice_eq_cstr(d->key, key) ||
+        (s->position_artcc[0] && !slice_eq_cstr(d->facility, s->position_artcc)))
+        goto invalid;
+    if (!del) {
+        if (nas_read_posrec(d->value, &r) != 0 || strcmp(r.callsign, s->label) != 0 ||
+            (r.role == NAS_ROLE_OBSERVER) != !is_atc(s) || r.active != r.pos[0].active ||
+            (r.active && (!is_atc(s) || s->position_config.facility == 0)))
+            goto invalid;
+        active = r.active;
+    }
+    if (v2s_facdata_msg(s, d) != 0) {
+        refuse(s, V2_EC_RATE_LIMITED, V2_MSG_FACILITY_DATA, d->subject, "Too many facility records");
+        return;
+    }
+    if (del)
+        s->position_artcc[0] = '\0';
+    else {
+        memcpy(s->position_artcc, d->facility.p, d->facility.n);
+        s->position_artcc[d->facility.n] = '\0';
+    }
+    if (active != s->position_active) {
+        v2_msg m;
+        s->position_active = active;
+        v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+        m.u.atc_config = s->position_config;
+        apply_config(s, &m);
+    }
+    return;
+invalid:
+    v2s_error(s, V2_EC_NOT_AUTHORIZED, V2_MSG_FACILITY_DATA, d->subject, NULL, "Invalid controller position");
 }
 
 static void on_vis_center(v2s_sess *s, v2_msg *m)
@@ -1150,6 +1237,10 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
         refuse(s, V2_EC_RATE_LIMITED, m.type, 0, "Slow down");
         return;
     }
+    if (needs_position(s, &m)) {
+        v2s_error(s, V2_EC_NOT_AUTHORIZED, m.type, 0, NULL, "Activate a controller position first");
+        return;
+    }
     switch (m.type) {
     case V2_MSG_CLIENT_INFO: break;
     case V2_MSG_LOGIN: v2s_fatal(s, V2_EC_ALREADY_LOGGED_IN, m.type, "Already logged in"); break;
@@ -1239,6 +1330,16 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
         }
         if (!v2s_facdata_ok(s, m.type, m.u.facdata.subject))
             break;
+        if (m.u.facdata.kind == NAS_FK_POSITION) {
+            if (s->client_caps & V2_CAP_POSITION) {
+                on_position(s, &m.u.facdata);
+                break;
+            }
+            if (!v2s_facdata_own(s, &m.u.facdata)) {
+                refuse(s, V2_EC_NOT_AUTHORIZED, m.type, m.u.facdata.subject, "Only your own position");
+                break;
+            }
+        }
         {
             char fac[V2S_FACID_MAX + 1];
             size_t k = m.u.facdata.facility.n < V2S_FACID_MAX ? m.u.facdata.facility.n : V2S_FACID_MAX;

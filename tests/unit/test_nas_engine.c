@@ -5569,6 +5569,9 @@ static void test_shared(void)
     D = nx_engine(&x, 1007);
     T_EQ_INT(nx_start(&x, D, "EISN", "DUB", "dub-app", "Controller", "Controller1"), 3);
     T_EQ_STR(nas_callsign(x.eng[D]), "EIDW_1_APP");
+    nx_spin(&x, 100);
+    T_ASSERT(!nx_saw(&fsd, "#AAEIDW_APP_2:"));
+    T_ASSERT(!nx_saw(&fsd, "#DAEIDW_APP_2:"));
     T_ASSERT(nx_expect(&x, &fsd, "#AAEIDW_1_APP:"));
     nx_sub(&x, D, "StarsTracks", "DUB");
     T_ASSERT(nx_track_owner(&x, D, tid, "EIDW_APP", "A"));
@@ -5576,6 +5579,18 @@ static void test_shared(void)
     T_CASE("nas shared: an inactive session's STARS commands are refused");
     T_EQ_INT(nx_stars(&x, D, "A", "TerminateControl", "", tid, err, sizeof err), 0);
     T_EQ_STR(err, "NOT ACTIVE");
+    /* Bypass the client check: the server must also refuse control. */
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_ATC_DATA);
+        m.u.atc_data.op = V2_ATC_INIT_TRACK;
+        m.u.atc_data.target = pilot_s;
+        m.u.atc_data.to.kind = V2_DEST_ATC_NEARBY;
+        T_EQ_INT(v2c_send(nas_v2c(x.eng[D]), &m), 0);
+        nx_spin(&x, 150);
+        T_ASSERT(!nx_saw(&fsd, "$CQEIDW_1_APP:@94835:IT:EIN123"));
+        T_ASSERT(nx_track_owner(&x, A, tid, "EIDW_APP", "A"));
+    }
     nx_activate(&x, D, 121100000);
 
     T_CASE("nas shared: the position's tracks stay with a co-worker when the controller moves");

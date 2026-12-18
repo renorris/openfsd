@@ -16,6 +16,8 @@
 #include "sim.h"
 #include "suites.h"
 
+#include "atc/kinds.h"
+#include "atc/posrec.h"
 #include "client/client.h"
 #include "core/log.h"
 #include "crypto/keytext.h"
@@ -2796,6 +2798,104 @@ static void inject_fd(h2 *h, const char *key, uint32_t rev, uint64_t writer, uin
     buf_free(&b);
 }
 
+static void share_position(tcl *t, uint64_t subject, int active, int observer, int del)
+{
+    v2_msg m;
+    buf b;
+    char key[17];
+    nas_posrec r;
+    memset(&r, 0, sizeof r);
+    r.active = r.pos[0].active = (uint8_t)active;
+    r.role = observer ? NAS_ROLE_OBSERVER : NAS_ROLE_CONTROLLER;
+    memcpy(r.callsign, observer ? "SAN_OBS" : "SAN_APP", 8);
+    r.npos = r.pos[0].primary = 1;
+    memcpy(r.pos[0].position, "APP", 4);
+    memcpy(r.pos[0].facility, "SAN", 4);
+    buf_init(&b, V2_FACDATA_VALUE_MAX);
+    if (!del)
+        nas_put_posrec(&b, &r);
+    nas_hex64(key, subject);
+    v2_msg_init(&m, V2_MSG_FACILITY_DATA);
+    m.u.facdata.facility = slice_cstr("ZLA");
+    m.u.facdata.kind = NAS_FK_POSITION;
+    m.u.facdata.key = slice_cstr(key);
+    m.u.facdata.subject = subject;
+    m.u.facdata.flags = del ? V2_FACDATA_DELETE : 0;
+    m.u.facdata.value = slice_make(b.p, b.len);
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+    buf_free(&b);
+}
+
+static void test_position(void)
+{
+    h2 h;
+    tcl *atc, *obs, *plain;
+    v2_msg cfg;
+    uint8_t facility, nf;
+    uint32_t range, freqs[V2_MAX_FREQS];
+    T_CASE("v2srv: only an active position can control, observers can read");
+    h_init(&h, 725);
+    client_caps = V2_CAP_POSITION | V2_CAP_FACILITY_DATA | V2_CAP_ATC_TRACKS | V2_CAP_NAS;
+    atc = h_client(&h, 1004, "pw", "SAN_APP", V2_ROLE_ATC, 5);
+    obs = h_client(&h, 1005, "pw", "SAN_OBS", V2_ROLE_OBSERVER, 5);
+    client_caps = V2_CAP_FACILITY_DATA;
+    plain = h_client(&h, 1006, "pw", "SAN_TWR", V2_ROLE_ATC, 5);
+    client_caps = 0;
+    run_for(&h, 2 * SEC);
+    T_ASSERT(atc->online && obs->online && plain->online);
+    T_ASSERT(v2c_server_caps(atc->c) & V2_CAP_POSITION);
+    fd_subscribe(obs, "ZLA");
+    fd_subscribe(atc, "ZLA");
+    share_position(obs, obs->session, 0, 1, 0);
+    share_position(atc, atc->session, 0, 0, 0);
+    amend_by_callsign(atc->c, "SAN11", "EARLY");
+    T_EQ_INT(send_text(atc, V2_DEST_SESSION, plain->session, "Hello"), 0);
+    run_for(&h, SEC);
+    T_ASSERT(strstr(plain->texts, "Hello") != NULL);
+    T_EQ_INT(count_errors(atc, V2_EC_NOT_AUTHORIZED), 1);
+    T_EQ_INT(plain->fps, 0);
+    v2_msg_init(&cfg, V2_MSG_ATC_CONFIG);
+    cfg.u.atc_config.facility = 5;
+    cfg.u.atc_config.range_nm = 40;
+    cfg.u.atc_config.nfreq = 1;
+    cfg.u.atc_config.freq_khz[0] = 121100;
+    T_EQ_INT(v2c_send(atc->c, &cfg), 0);
+    T_EQ_INT(v2c_send(obs->c, &cfg), 0);
+    share_position(obs, obs->session, 1, 1, 0);
+    share_position(atc, obs->session, 1, 0, 0);
+    fd_write(atc, "ZLA", "key", atc->session, "EARLY", 0);
+    fd_write(obs, "ZLA", "key", obs->session, "EARLY", 0);
+    run_for(&h, SEC);
+    T_EQ_INT(count_errors(obs, V2_EC_NOT_AUTHORIZED), 3);
+    T_EQ_INT(count_errors(atc, V2_EC_NOT_AUTHORIZED), 3);
+    T_EQ_INT(v2srv_atc_of(h.v, atc->session, &facility, &range, &nf, freqs), 1);
+    T_EQ_INT(facility, 0);
+    T_EQ_INT(nf, 0);
+    share_position(atc, atc->session, 1, 0, 0);
+    fd_write(atc, "ZLA", "key", 0, "ACTIVE", 0);
+    amend_by_callsign(atc->c, "SAN11", "DCT");
+    run_for(&h, SEC);
+    T_EQ_INT(v2srv_atc_of(h.v, atc->session, &facility, &range, &nf, freqs), 1);
+    T_EQ_INT(facility, 5);
+    T_EQ_INT(nf, 1);
+    T_EQ_INT(freqs[0], 121100);
+    T_EQ_STR(obs->fd_val, "ACTIVE");
+    T_EQ_STR(plain->fp_route, "DCT");
+    share_position(atc, atc->session, 0, 0, 0);
+    amend_by_callsign(atc->c, "SAN11", "INACTIVE");
+    share_position(atc, atc->session, 1, 0, 0);
+    share_position(atc, atc->session, 0, 0, 1);
+    amend_by_callsign(atc->c, "SAN11", "DELETED");
+    run_for(&h, SEC);
+    T_EQ_INT(count_errors(atc, V2_EC_NOT_AUTHORIZED), 5);
+    T_EQ_STR(plain->fp_route, "DCT");
+    /* Legacy controllers continue to work without a position. */
+    amend_by_callsign(plain->c, "SAN11", "TOWER");
+    run_for(&h, SEC);
+    T_EQ_STR(obs->fp_route, "TOWER");
+    h_free(&h);
+}
+
 static void test_facdata(void)
 {
     h2 h;
@@ -3151,6 +3251,7 @@ void suite_v2srv(void)
     run_case("tracks", test_tracks);
     run_case("kept_plans", test_kept_plans);
     run_case("kept_restart", test_kept_restart);
+    run_case("position", test_position);
     run_case("facdata", test_facdata);
     run_case("nas", test_nas_sessions);
     run_case("tracks_edges", test_tracks_edges);

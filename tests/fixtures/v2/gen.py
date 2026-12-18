@@ -668,6 +668,9 @@ def build_fixtures():
     fx("CLIENT_INFO", "client-ident-native", "A native client announcing capabilities.",
        dict(version=1, client_id=0, name="xPilot", ver_major=3, ver_minor=1, cid=1000001,
             machine_id="", sim="X-Plane 12", caps=0x0B))
+    fx("CLIENT_INFO", "client-ident-position", "A controller whose active position is shared with the server.",
+       dict(version=1, client_id=0, name="openfsd", ver_major=2, ver_minor=1, cid=1000001,
+            machine_id="", sim="", caps=0x1700))
     fx("LOGIN", "add-pilot-token", "`#AP` from the docs, with a JWT: auth 2.",
        dict(role=1, cid=100000, auth=2, secret=JWT, label="N7938C", real_name="John Doe", rating=1, sim_type=2,
             fsd_rev=101),

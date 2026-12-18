@@ -11,3 +11,7 @@ hex      02 01 88 e4 06 76 50 69 6c 6f 74 03 08 c0 c4 07 0a 2d 35 38 32 30 35 37
 name     client-ident-native
 desc     A native client announcing capabilities.
 hex      02 01 00 00 06 78 50 69 6c 6f 74 03 01 c1 84 3d 00 0a 58 2d 50 6c 61 6e 65 20 31 32 0b
+
+name     client-ident-position
+desc     A controller whose active position is shared with the server.
+hex      02 01 00 00 07 6f 70 65 6e 66 73 64 02 01 c1 84 3d 00 00 80 2e

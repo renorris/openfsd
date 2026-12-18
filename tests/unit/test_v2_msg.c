@@ -167,6 +167,9 @@ static void check_fixture(const v2_fixture *fx, void *user)
         return;
     }
     T_EQ_INT(m.type, fx->file_type);
+    if (strcmp(fx->name, "client-ident-position") == 0)
+        T_ASSERT(m.u.client_info.caps ==
+                 (V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA | V2_CAP_NAS | V2_CAP_POSITION));
     if (m.type < 256)
         st->seen[m.type]++;
     T_EQ_INT(m.ext.n, 0);

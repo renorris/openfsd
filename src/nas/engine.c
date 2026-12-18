@@ -1330,7 +1330,7 @@ int nas_session_start(nas *e, nas_conn *c, const nas_start_dto *d, slice inv, ch
             cc.ver_minor = (uint16_t)min;
         }
     }
-    cc.caps = V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA | V2_CAP_NAS;
+    cc.caps = V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA | V2_CAP_NAS | V2_CAP_POSITION;
     copy_str(e->client_name, sizeof e->client_name, cc.client_name);
     e->login_cid = cid;
     copy_str(e->base_callsign, sizeof e->base_callsign, e->callsign);

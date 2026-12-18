@@ -782,7 +782,10 @@ static void go_online(v2s_sess *s, int resumed)
     send_token(s);
     if (v->edge_list != NULL)
         (void)send_raw(s, v->edge_list, v->edge_list_len);
-    v2s_bridge_join(s);
+    /* A position client resolves any label conflict before ATC_CONFIG.
+     * Give plaintext clients only the resulting controller callsign. */
+    if (s->role == V2_ROLE_PILOT || !(s->client_caps & V2_CAP_POSITION))
+        v2s_bridge_join(s);
     notify_session(s, V2SRV_SESSION_UP, resumed, 0);
     v2s_track_session_up(v, s->id);
     v2s_p2p_online(s);
@@ -1449,7 +1452,7 @@ static void send_server_info(v2s_sess *s)
     m.u.server_info.version = V2_APP_VERSION;
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
     m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
-                                    V2_CAP_DEVICE_LOGIN | V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA |
+                                    V2_CAP_DEVICE_LOGIN | V2_CAP_ATC_TRACKS | V2_CAP_FACILITY_DATA | V2_CAP_POSITION |
                                     (v->cfg.p2p ? V2_CAP_P2P : 0u) | (v->fac != NULL ? V2_CAP_FACILITY_FILES : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");

@@ -1499,10 +1499,38 @@ as `RESULT` to `ALL_ATC` (refreshed every minute) and `WITHDRAWN`.
 Some state belongs to a facility rather than to one aircraft or one controller: the annotations a
 surface display puts on its targets, temporary map data, a tower's strip bays, departure clearances.
 FSD has no messages for it, so every client keeps its own. The v2 server keeps it for the clients
-that want it, as **records**, and does not read them: a record is a facility id, a kind and a key
+that want it as **records**. Each has a facility id, a kind and a key
 chosen by the clients that use them, and an opaque value up to 6144 bytes. Sessions ask for it with
 capability `FACILITY_DATA` (bit 9); controllers may write and subscribe, observers may subscribe and
 write only records about themselves (`subject` their own session, and not a record another session's).
+
+**Active positions.** Clients setting `POSITION` (bit 12) and `FACILITY_DATA` send `ATC_CONFIG`
+after resolving their label. That is when the server introduces them to plaintext clients.
+Controllers start inactive. To activate, send a nonzero facility allowed by the controller's
+rating, then write the session's position (kind 20) with its primary position active. The key
+is the session id in 16 hexadecimal digits, the subject is the session, and the facility is
+the ARTCC. A position can be updated or deleted only by its own session. Its value is a
+MessagePack array with the following fields.
+
+| Index | Type | Meaning |
+|---|---|---|
+| 0 | integer | Version 1 |
+| 1 | boolean | Active, matching the primary position |
+| 2 | integer | Controller (0), observer (1), student (2) or instructor (3) |
+| 3 | integer | Rating |
+| 4 | unsigned integer | Network time in ms |
+| 5, 6 | strings | Session label and real name |
+| 7 | array | Primary position, then up to eight secondary positions |
+| 8 | array | Optional surface display facility ids |
+
+Each position lists primary and active flags, subset or nil, facility and position ids, position
+and facility names, type, radar facility, sector, radio name, handoff string, NAS id, callsign,
+frequency in Hz, track ids and a reserved nil. Readers ignore trailing fields.
+
+Facility 0, an inactive update or a deletion ends control. The session can read and subscribe,
+message other sessions and update its own position. Observers always stay inactive. Control
+writes, radio transmissions and other record changes while inactive receive `NOT_AUTHORIZED`.
+Clients and servers without `POSITION` keep the earlier role-based behavior.
 
 **Writing.** A controller sends `FACILITY_DATA` with `revision` and `writer` 0. The server gives the
 record the next revision and the writer's session, keeps it (the last writer wins), and sends it to
@@ -1700,6 +1728,7 @@ answers a refused message with more bytes than it received (no amplification).
 | 9 | `FACILITY_DATA` | `FACILITY_DATA`, `FACILITY_SUBSCRIBE` ([shared facility data](#shared-facility-data)) |
 | 10 | `NAS` | a client of the NAS family: receives `TEXT` to `NAS`, `FLIGHT_PLAN` operation `WITHDRAWN`, and may ask `FLIGHT_PLAN_QUERY` for every plan ([kept plans](#flight-plans-for-aircraft-not-connected)) |
 | 11 | `FACILITY_FILES` | `FILE_REQUEST` / `FILE_DATA` ([facility data files](#facility-data-files)) |
+| 12 | `POSITION` | controller activation through `ATC_CONFIG` and the session's position ([shared facility data](#shared-facility-data)) |
 
 FSD's own `CAPS` exchange is unaffected: it is an ordinary `QUERY`/`REPLY` between clients.
 
