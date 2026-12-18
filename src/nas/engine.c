@@ -11,6 +11,7 @@
 
 #include "core/log.h"
 #include "crypto/aead.h"
+#include "crypto/crypto.h"
 #include "atc/demo.h"
 #include "net/fs.h"
 #include "proto/fsd.h"
@@ -1953,6 +1954,16 @@ nas *nas_new(const nas_config *cfg, loop *l, char *err, size_t cap)
         err[0] = '\0';
     if (e == NULL)
         return NULL;
+    {
+        unsigned char key[20];
+        if (crypto_random(key, sizeof key) != 0) {
+            nas_cat(err, cap, "could not generate a browser key", (const char *)NULL);
+            free(e);
+            return NULL;
+        }
+        hex_encode(key, sizeof key, e->browser_key);
+        crypto_wipe_mem(key, sizeof key);
+    }
     e->cfg = *cfg;
     e->l = l;
     e->artcc_i = e->fac_i = -1;
@@ -2056,11 +2067,13 @@ void nas_free(nas *e)
     nas_tower_free(e);
     nas_frec_reset(e);
     lnk_alias_free(&e->al);
+    crypto_wipe_mem(e->browser_key, sizeof e->browser_key);
     crypto_wipe_mem(e->tok, sizeof e->tok);
     crypto_wipe_mem(e->neg, sizeof e->neg);
     free(e);
 }
 
+const char *nas_browser_key(const nas *e) { return e->browser_key; }
 int nas_http_port(const nas *e) { return e->port; }
 int nas_udp_port(const nas *e) { return e->udp_port; }
 v2c *nas_v2c(nas *e) { return e->c; }

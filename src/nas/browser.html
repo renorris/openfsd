@@ -1,0 +1,34 @@
+<!doctype html>
+<!-- SPDX-FileCopyrightText: 2026 Reese Norris -->
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>openfsd | Tower</title>
+<style>
+:root{color-scheme:dark;font:14px system-ui;background:#122028;color:#f1f5f5}
+body{margin:0}header,nav,.row{display:flex;gap:.5rem;align-items:center;flex-wrap:wrap}
+header{background:#091319;padding:.7rem 1rem;position:sticky;top:0;z-index:1}
+header b{color:#7de2c9;letter-spacing:.08em}nav,main{padding:.5rem 1rem}
+section{flex:1;min-width:18rem;padding:.55rem;background:#243741;border-radius:.3rem}
+h2{font:600 13px system-ui;letter-spacing:.1em;color:#a8c7d3;margin:.3rem 0 .6rem}
+main{display:flex;align-items:start;gap:.7rem;flex-wrap:wrap}
+button,input,select{padding:.38rem .6rem;font:inherit;color:inherit;background:#2c434f;border:1px solid #547481;border-radius:.22rem}
+button{cursor:pointer}button:hover,button:focus{border-color:#77e5c6}button:disabled{opacity:.5;cursor:default}
+section button{text-align:left;width:100%;margin:.14rem 0;font:600 13px ui-monospace,monospace;overflow-wrap:anywhere}
+.strip{background:#f6f3e9;color:#101a20;display:flex;align-items:stretch;gap:.35rem;flex-wrap:wrap;border-left:6px solid #5395ce}
+.strip span+span{border-left:1px solid #aba99d;padding-left:.4rem}
+.t1,.t4{border-left-color:#e25450}.t2,.t3,.t4,.t5{background:#c2c6c5}.t4{background:#ffa79c}.t5{background:#83d8b5}
+.t6,.t7{width:60%}.offset{margin-left:6%;width:94%}.t7{margin-left:40%}
+dialog{width:min(760px,90%);background:#172831;border:1px solid #5e7781;border-radius:.4rem}dialog::backdrop{background:#0009}
+label{display:grid;gap:.25rem;margin:.3rem 0;font-size:13px;color:#cad9dd}
+input,select{max-width:100%;min-width:0;box-sizing:border-box;color:white}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:.3rem}
+p{white-space:pre-wrap;overflow-wrap:anywhere}output{color:#ffcb77}small{color:#b5cbd3}
+.primary{color:#082723;background:#76e0c1}.danger{color:#ffb4a5}
+</style>
+<header><b id="title">OPENFSD</b><span id="position"></span><output id="status" role="status"></output></header>
+<nav></nav><main></main>
+<dialog><div></div><output role="alert"></output></dialog>
+<script src="browser.js"></script>
+</html>

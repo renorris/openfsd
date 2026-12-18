@@ -4320,6 +4320,8 @@ static void test_tower(void)
     mp_nil(&a);
     mp_str(&a, "119.550");
     T_EQ_INT(nc_invoke(&c, "SendClearance", &a, 2, 3000), 2);
+    T_EQ_INT(nc_invoke(&c, "SendClearance", &a, 2, 3000), 1);
+    T_ASSERT(strstr(c.done_error, "A clearance was already sent.") != NULL);
     T_ASSERT(nh_until(&h, &h.ev[pilot].texts, 1));
     T_ASSERT(strncmp(h.ev[pilot].text, "PDC EIN123 CLRD TO LEMD OFF EIDW VIA SUROX1A", 44) == 0);
     T_ASSERT(wait_plan_tdls(&c, "EIN123", 0, 1, 0));
@@ -8936,6 +8938,23 @@ static int nx_both(nx *x, int a, int b, const char *target, const char *n1, cons
            nx_call_has(x, b, target, n1, n2, (const char *)NULL);
 }
 
+/* The strip and departure windows share the radar's session. */
+static int nx_browser(nx *x, int i, const char *action, int status, const char *needle)
+{
+    buf resp;
+    char headers[96], line[32];
+    int ok;
+    buf_init(&resp, 1u << 20);
+    snprintf(headers, sizeof headers, "X-Display-Key: %s\r\n", nas_browser_key(x->eng[i]));
+    snprintf(line, sizeof line, "HTTP/1.1 %d", status);
+    ok = nc_http(&x->hub[i], action ? "POST" : "GET", action ? "/display/action" : "/display/state",
+                 headers, action, &resp) == 0 && bhas(&resp, line) && bhas(&resp, needle);
+    if (!ok)
+        fprintf(stderr, "browser %s, wanted %s (%s), got %.240s\n", action ? action : "state", needle, line, body_of(&resp));
+    buf_free(&resp);
+    return ok;
+}
+
 static void test_tower6g(void)
 {
     nx x;
@@ -8956,6 +8975,23 @@ static void test_tower6g(void)
     T_CASE("nas 6g: two Dublin Tower engines, a plaintext and a plain v2 controller");
     T_EQ_INT(nx_data(&x), 0);
     T_EQ_INT(nx_navdata(&x), 0);
+    {
+        const char *at;
+        buf doc;
+        buf_init(&doc, 1u << 20);
+        nas_demo_artcc(&doc);
+        buf_putc(&doc, 0);
+        at = strstr(doc.p, "\"towerCabConfiguration\":");
+        T_ASSERT(at != NULL);
+        if (at) {
+            buf_put(&a, doc.p, (size_t)(at - doc.p));
+            buf_puts(&a, "\"tdlsConfiguration\":{\"depFreqs\":[{\"value\":\"125.50\"}]},");
+            buf_puts(&a, at);
+            nx_put_file(&x, "ARTCCs/EISN.json", a.p, a.len);
+            buf_reset(&a);
+        }
+        buf_free(&doc);
+    }
     snprintf(path, sizeof path, "%s/SafetyLogic", x.dir);
     T_EQ_INT(fs_mkdir(path), 0);
     snprintf(path, sizeof path, "%s/SafetyLogic/EISN", x.dir);
@@ -9037,6 +9073,12 @@ static void test_tower6g(void)
     nx_asdex_ms = 0;
     T_EQ_INT(nx_start(&x, A, "EISN", "EIDW", "eidw-twr", "Controller", "Controller1"), 3);
     T_EQ_INT(nx_start(&x, B, "EISN", "EIDW", "eidw-twr", "Controller", "Controller1"), 3);
+    T_CASE("nas 6i: browser pages require the local key and a writable position");
+    T_EQ_INT(nc_http(&x.hub[A], "GET", "/display/strips", "", NULL, &resp), 0);
+    T_ASSERT(bhas(&resp, "browser.js") && !bhas(&resp, nas_browser_key(x.eng[A])));
+    T_EQ_INT(nc_http(&x.hub[A], "GET", "/display/state", "", NULL, &resp), 0);
+    T_ASSERT(bhas(&resp, "403"));
+    T_ASSERT(nx_browser(&x, A, "[\"blank\",\"EIDW\"]", 400, "read only"));
     nx_activate(&x, A, 118600000);
     nx_activate(&x, B, 118600000);
     sa = v2c_session(nas_v2c(x.eng[A]));
@@ -9053,6 +9095,23 @@ static void test_tower6g(void)
     T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexTracks", "EIN123", "Associated"));
     T_ASSERT(nx_both(&x, A, B, "ReceiveAsdexTracks", "EIN9", "Associated"));
     T_ASSERT(nx_both(&x, A, B, "ReceiveSaabSaidTracks", "EIN9", "Associated"));
+
+    T_CASE("nas 6i: a browser moves a strip and sends a departure clearance seen on both displays");
+    T_ASSERT(nx_browser(&x, A, "[\"new\",[[\"sep1\",\"\",false,4,false,[\"RELEASES\"]],[\"EIDW\",\"eidw-cd\",1,0]]]", 200, "OK"));
+    T_ASSERT(nx_browser(&x, A, "[\"move\",[\"EIDW\",\"sep1\",[\"EIDW\",\"eidw-gc\",0,0]]]", 200, "OK"));
+    T_ASSERT(nx_browser(&x, A, "[\"config\",\"EIDW\",[\"\",\"125.50\"]]", 200, "OK"));
+    nx_spin(&x, 400);
+    T_ASSERT(nx_browser(&x, B, NULL, 200, "RELEASES"));
+    T_ASSERT(nx_browser(&x, B, NULL, 200, "eidw-gc"));
+    T_ASSERT(nx_browser(&x, B, NULL, 200, "125.50"));
+    T_ASSERT(nx_browser(&x, B, "[\"remove\",[\"EIDW\",\"sep1\"]]", 200, "OK"));
+    T_ASSERT(nx_browser(&x, B, "[\"send\",\"EIN9\",[null,null,null,null,null,null,null,null,\"125.50\"]]", 200, "OK"));
+    nx_spin(&x, 1400);
+    T_ASSERT(nx_browser(&x, A, NULL, 200, "PDC EIN9"));
+    T_ASSERT(nx_browser(&x, B, NULL, 200, "PDC EIN9"));
+    T_ASSERT(nx_browser(&x, A, "[\"send\",\"EIN9\",[]]", 400, "no longer"));
+    T_ASSERT(nx_browser(&x, A, "[", 400, "Invalid action"));
+    T_ASSERT(nx_browser(&x, A, "[\"move\",null]", 400, "Malformed"));
 
     T_CASE("nas 6g: LIMITED: no alert for an occupied runway; a configuration both engines get");
     T_ASSERT(!nx_call_has(&x, A, "ReceiveAsdexAlerts", "AO/", (const char *)NULL));

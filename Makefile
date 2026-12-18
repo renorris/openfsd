@@ -407,6 +407,12 @@ $(ASSETS_H): $(EMBED) $(ASSETS)
 
 $(BUILD)/src/web/assets.o: $(ASSETS_H)
 
+$(BUILD)/gen/nas_browser.h: $(EMBED) src/nas/browser.html src/nas/browser.js
+	@mkdir -p $(dir $@)
+	$(EMBED) $@ NAS_PAGE=src/nas/browser.html NAS_SCRIPT=src/nas/browser.js
+
+$(BUILD)/src/nas/browser.o: $(BUILD)/gen/nas_browser.h
+
 $(SQLITE_OBJ): third_party/sqlite/sqlite3.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) $(SQLITE_FLAGS) $(CFLAGS) -w -c -o $@ $<

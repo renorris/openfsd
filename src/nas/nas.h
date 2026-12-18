@@ -99,6 +99,9 @@ nas *nas_new(const nas_config *cfg, loop *l, char *err, size_t cap);
 void nas_free(nas *e);
 
 int nas_http_port(const nas *e);
+/* Per-process token for the local strip and departure pages. Only pass it
+ * to the embedded browser in the fragment of the loopback URL. */
+const char *nas_browser_key(const nas *e);
 int nas_udp_port(const nas *e);
 /* After every loop pass: hub pings and timeouts, finished connections. */
 void nas_service(nas *e);

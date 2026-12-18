@@ -277,6 +277,9 @@ static void wanted(nas *e, fset *s)
     fset_add(s, a->id);
     if (e->fac_i >= 0 && (size_t)e->fac_i < a->nfac)
         fset_add(s, a->fac[e->fac_i].id);
+    for (j = 0; j < a->nxbay; j++)
+        if (a->xbay[j].fac == e->fac_i)
+            fset_add(s, a->xbay[j].facility);
     /* the STARS facilities of the positions worked (their TCPs' state) */
     if (e->pos != NULL && e->pos->has_stars)
         add_stars(s, a, e->pos->fac);

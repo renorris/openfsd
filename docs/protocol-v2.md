@@ -1527,6 +1527,17 @@ hold bars, safety alerts and coasting tracks (kinds 8, 9, 11 and 14); strip prin
 clearance lists (kinds 15 and 17). Clients trust a record of those kinds only with writer 0. Some
 other kinds both write: the server writes en route tracks apart from their targets (kind 39) and the
 strips it prints (kind 10) beside the clients' own.
+
+A controller can select a shared departure clearance configuration (kind 18). The record's
+facility is the ARTCC, its key is the airport facility ID and its subject is zero. The value
+is a MessagePack array. Readers ignore trailing fields. Older displays ignore this kind.
+
+| Index | Type | Meaning |
+|---|---|---|
+| 0 | string | Operating configuration ID, empty for the base list |
+| 1 | string | Temporary departure frequency in MHz, empty to use the facility defaults |
+
+The server relays this configuration like any other controller record.
 The server publishes such a record again if a client overwrites or deletes it, and refuses client
 writes of the automation's kinds (`ERROR` `NOT_AUTHORIZED`) for a facility whose automation it runs.
 

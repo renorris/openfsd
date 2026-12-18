@@ -379,6 +379,7 @@ struct nas {
     nas_config cfg;
     nas_sync *sync;                /* the server's facility data (sync.c; NULL: a local directory) */
     loop *l;
+    char browser_key[41];
     http_server *http;
     int port;
     char host[64];
@@ -551,6 +552,9 @@ void nas_wait_free(nas_wait *w);
 /* ---- endpoints.c ------------------------------------------------------------------ */
 
 void nas_http_handler(void *ctx, http_req *r);
+void nas_browser(nas *e, http_req *r);
+const char *nas_browser_strip(nas *e, const char *op, mp_reader *r);
+const char *nas_browser_tdls(nas *e, const char *op, mp_reader *r);
 /* METAR answers over v2 (station, text; text NULL: none). */
 void nas_metar_answer(nas *e, slice station, const char *text, size_t n);
 void nas_metar_expire(nas *e, long long now_ms);

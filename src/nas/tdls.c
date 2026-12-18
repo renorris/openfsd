@@ -96,10 +96,24 @@ typedef struct {
     slice inv;
     const char *method;
     mp_reader *r;
+    const char **reply;
 } cmd;
 
-static void done(cmd *k) { nas_hub_complete_void(k->c->h, k->inv); }
-static void fail(cmd *k, const char *text) { nas_fail(k->c, k->inv, k->method, text); }
+static void done(cmd *k)
+{
+    if (k->reply != NULL)
+        *k->reply = NULL;
+    else
+        nas_hub_complete_void(k->c->h, k->inv);
+}
+
+static void fail(cmd *k, const char *text)
+{
+    if (k->reply != NULL)
+        *k->reply = text;
+    else
+        nas_fail(k->c, k->inv, k->method, text);
+}
 
 static int writable(cmd *k)
 {
@@ -189,6 +203,10 @@ static void c_send_clearance(cmd *k)
         dumped = r->val[0] != 0;
     if (dumped) {
         fail(k, "The flight was dumped from TDLS.");
+        return;
+    }
+    if (r != NULL && r->len > 1) {
+        fail(k, "A clearance was already sent.");
         return;
     }
     if (put_clearance(k, &f, dumped, raw.p, raw.n) != 0) {
@@ -322,4 +340,20 @@ void nas_tdls_call(nas *e, nas_conn *c, slice inv, const char *method, mp_reader
             return;
         }
     fail(&k, "Unknown command.");
+}
+
+const char *nas_browser_tdls(nas *e, const char *op, mp_reader *r)
+{
+    cmd k;
+    const char *answer = "Unknown action.";
+    memset(&k, 0, sizeof k);
+    k.e = e;
+    k.c = e->owner;
+    k.r = r;
+    k.reply = &answer;
+    if (strcmp(op, "send") == 0)
+        c_send_clearance(&k);
+    else if (strcmp(op, "dump") == 0)
+        c_dump(&k);
+    return answer;
 }

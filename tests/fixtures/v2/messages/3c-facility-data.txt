@@ -19,3 +19,8 @@ name     facdata-delete
 desc     The record is deleted.
 hex      3c 04 4b 53 41 4e 01 06 30 78 31 38 38 37 04 00 01 b6 ad eb bc 93 7e 00 01 4c f8 77 c5 8f 32 01
 hex      00
+
+name     facdata-departures
+desc     SAN_TWR selects WEST at SAN with a temporary frequency.
+hex      3c 03 5a 4c 41 12 03 53 41 4e 01 00 01 b6 ad eb bc 93 7e 00 00 00 00 00 00 00 00 00 0d 92 a4 57
+hex      45 53 54 a6 31 32 35 2e 35 30

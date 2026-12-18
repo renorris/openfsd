@@ -26,6 +26,7 @@ enum {
     NAS_FK_TDLS = 15,              /* a flight's TDLS state (ARTCC; key: its callsign; the server's) */
     NAS_FK_PLAN_CODE = 16,         /* the code a plan was assigned (ARTCC; key: its callsign; the server's) */
     NAS_FK_STRIP_PLAN = 17,        /* what a strips facility printed of a plan (key: its callsign; the server's) */
+    NAS_FK_TDLS_CONFIG = 18,       /* operating configuration and frequency override (ARTCC, key: facility) */
     NAS_FK_POSITION = 20,          /* a session's open positions (ARTCC; key: the session) */
     NAS_FK_NAS_TRACK = 22,         /* a target's shared NAS data (ARTCC; key: its callsign) */
     NAS_FK_STARS_TCP = 23,         /* a TCP's state on a track (STARS facility; key: TCP "/" track) */

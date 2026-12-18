@@ -555,13 +555,10 @@ static void tdls_pass(v2s_auto *u, const nas_artcc *a)
         /* A plan can attach before the next pass. Its clearance was
          * then copied under the pilot's id by the server (writer 0).
          * Once sent, a copy on reconnect is not a new clearance. */
-        if (have_cl && cl.n > 1 && cl.n - 1u <= sizeof r.clr && r.state != NAS_TDLS_DONE &&
-            (r.state == NAS_TDLS_DCL || (w != 0 &&
-             (r.nclr != cl.n - 1u || memcmp(r.clr, cl.p + 1, cl.n - 1u) != 0)))) {
+        if (have_cl && cl.n > 1 && cl.n - 1u <= sizeof r.clr && r.state == NAS_TDLS_DCL) {
             const au_ctl *c = au_ctl_of(u, w);
             /* a clearance sent: on the PDC list */
-            if (r.state == NAS_TDLS_DCL)
-                r.since_ms = u->now ? u->now : 1u;
+            r.since_ms = u->now ? u->now : 1u;
             r.state = NAS_TDLS_PDC;
             r.sent_by = w;
             au_cpy(r.sent_by_label, sizeof r.sent_by_label, c ? c->callsign : "");

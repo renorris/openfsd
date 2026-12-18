@@ -442,10 +442,24 @@ typedef struct {
     slice inv;
     const char *method;
     mp_reader *r;
+    const char **reply;
 } cmd;
 
-static void done(cmd *k) { nas_hub_complete_void(k->c->h, k->inv); }
-static void fail(cmd *k, const char *text) { nas_fail(k->c, k->inv, k->method, text); }
+static void done(cmd *k)
+{
+    if (k->reply != NULL)
+        *k->reply = NULL;
+    else
+        nas_hub_complete_void(k->c->h, k->inv);
+}
+
+static void fail(cmd *k, const char *text)
+{
+    if (k->reply != NULL)
+        *k->reply = text;
+    else
+        nas_fail(k->c, k->inv, k->method, text);
+}
 
 static int session_ok(cmd *k)
 {
@@ -673,7 +687,12 @@ static void staff_one(void *ctx, v2c_aircraft *a)
 
 static void result_move(cmd *k, int vacant)
 {
-    buf *b = nas_hub_begin_result(k->c->h, k->inv);
+    buf *b;
+    if (k->reply != NULL) {
+        *k->reply = vacant ? "Strip removed. The receiving facility is vacant." : NULL;
+        return;
+    }
+    b = nas_hub_begin_result(k->c->h, k->inv);
     mp_str(b, vacant ? "PushedToVacantFacility" : "Succeeded");
     nas_hub_send(k->c->h);
 }
@@ -777,4 +796,28 @@ void nas_strips_call(nas *e, nas_conn *c, slice inv, const char *method, mp_read
             return;
         }
     fail(&k, "Unknown strips command.");
+}
+
+const char *nas_browser_strip(nas *e, const char *op, mp_reader *r)
+{
+    cmd k;
+    const char *answer = "Unknown action.";
+    memset(&k, 0, sizeof k);
+    k.e = e;
+    k.c = e->owner;
+    k.r = r;
+    k.reply = &answer;
+    if (strcmp(op, "print") == 0)
+        c_request(&k);
+    else if (strcmp(op, "blank") == 0)
+        c_blank(&k);
+    else if (strcmp(op, "new") == 0)
+        c_create(&k);
+    else if (strcmp(op, "edit") == 0)
+        c_update(&k);
+    else if (strcmp(op, "remove") == 0)
+        c_delete(&k);
+    else if (strcmp(op, "move") == 0)
+        c_move(&k);
+    return answer;
 }

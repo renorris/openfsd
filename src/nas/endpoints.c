@@ -698,7 +698,9 @@ void nas_http_handler(void *ctx, http_req *r)
     if (nas_sync_hold(e, r))
         return; /* answered once the facility data is here */
     e->st.http_requests++;
-    if (get && (slice_eq_cstr(p, "/") || slice_eq_cstr(p, "/configuration")))
+    if (slice_has_prefix(p, "/display/"))
+        nas_browser(e, r);
+    else if (get && (slice_eq_cstr(p, "/") || slice_eq_cstr(p, "/configuration")))
         configuration(e, r);
     else if (get && slice_eq_cstr(p, "/status.json"))
         status_doc(e, r);
