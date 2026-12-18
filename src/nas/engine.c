@@ -1528,6 +1528,10 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         e->unbind_why = 0;
         break;
     case V2C_EV_STATE: on_state(e, ev->ac); break;
+    case V2C_EV_FAILOVER:
+        if (e->state == NAS_S_ONLINE && e->dedup_k < 0)
+            link_state(e, 0);
+        break;
     case V2C_EV_OFFLINE:
         if (ev->code) {
             link_state(e, 0); /* the core reconnects and resumes */

@@ -1248,6 +1248,31 @@ static void test_engine(void)
         T_ASSERT(k != NULL);
     }
 
+    T_CASE("nas engine: a lost link and its recovery each reach the same display once");
+    {
+        const char *event = "HandleFsdConnectionStateChanged";
+        uint64_t id = v2c_session(nas_v2c(h.e));
+        nc_call *msg;
+        size_t idx;
+        for (idx = 0; idx < h.sm.nnodes; idx++)
+            if (h.sm.nodes[idx].ep == v2c_endpoint(nas_v2c(h.e)))
+                break;
+        T_ASSERT(idx < h.sm.nnodes);
+        if (idx < h.sm.nnodes) {
+            h.sm.nodes[idx].out.loss = 1.0;
+            h.sn->out.loss = 1.0;
+            msg = nc_wait(&c, event, 15000);
+            T_ASSERT(msg != NULL && msg->args.len == 2 && (uint8_t)msg->args.p[1] == 0xc2);
+            nh_spin(&h, 4 * SEC); /* a second retry still means one outage */
+            h.sm.nodes[idx].out.loss = 0;
+            h.sn->out.loss = 0;
+            msg = nc_wait(&c, event, 15000);
+            T_ASSERT(msg != NULL && msg->args.len == 2 && (uint8_t)msg->args.p[1] == 0xc3);
+            T_EQ_INT(nc_count(&c, event), 2);
+            T_ASSERT(nas_v2c(h.e) != NULL && v2c_session(nas_v2c(h.e)) == id);
+        }
+    }
+
     T_CASE("nas engine: the session ends and logs off");
     T_EQ_INT(nc_invoke(&c, "EndSession", NULL, 0, 2000), 2);
     T_ASSERT(!nas_online(h.e));
