@@ -130,6 +130,17 @@ typedef struct {
     char label[11];
 } v2srv_candidate;
 
+/* One explicit request for a code on a kept plan, sent to the ARTCC's
+ * automation edge. That edge also excludes the requester's busy codes. */
+typedef struct {
+    uint64_t by;
+    char callsign[V2_LABEL_MAX + 1];
+    char artcc[64];
+    long long deadline_ms; /* Unix ms */
+    unsigned char busy[4096 / 8];
+    v2_code_request q;
+} v2srv_plan_code;
+
 typedef struct v2srv_session_view v2srv_session_view;
 typedef void (*v2srv_each_fn)(void *ctx, const v2srv_session_view *s);
 
@@ -156,6 +167,8 @@ typedef struct {
     /* An encoded message for a session that is not on this server: 0 if it
      * is routed (to the edge that has it), -1 if nobody knows it. */
     int (*route)(void *ud, uint64_t to, const uint8_t *msg, size_t n);
+    /* One request forwarded to the automation lease holder. */
+    int (*plan_code)(void *ud, uint16_t edge, const v2srv_plan_code *request);
     /* An encoded message for every session elsewhere of an audience. */
     void (*broadcast)(void *ud, int who, const uint8_t *msg, size_t n);
     /* A session elsewhere that this server sees (world entity WE_REMOTE):
@@ -416,6 +429,8 @@ int64_t v2srv_net_offset_us(const v2srv *v);
  * or to an audience here (to == 0, who = V2SRV_TO_*). 0, or -1 (no such
  * session here, or undecodable). */
 int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *msg, size_t n);
+/* The lease holder handles a request from another edge and routes its result back. */
+void v2srv_plan_code_in(v2srv *v, const v2srv_plan_code *request);
 /* At registration the core supplies the plans kept before pilots connect. */
 long long v2srv_kept_since(v2srv *v);
 void v2srv_kept_restore(v2srv *v, long long changed_ms, const uint8_t *p, size_t len);

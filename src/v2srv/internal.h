@@ -230,6 +230,9 @@ struct v2srv {
     v2s_sess *all;
     v2s_idmap ids;
     v2s_idmap fsdc;         /* plaintext clients by id */
+    struct v2s_code_wait *code_wait; /* kept plans: requests at the holder */
+    size_t ncode_wait;
+    uint32_t code_seq;
     v2s_idmap tracks;       /* shared tracks by target (track.c) */
     struct v2s_departure *deps; /* sessions that left, until gone for good (track.c) */
     size_t ndeps, capdeps;
@@ -351,6 +354,8 @@ void v2s_route_atc_data(v2s_sess *s, const v2_msg *m);
 void v2s_track_msg(v2srv *v, uint64_t from, const v2_msg *m);
 /* A plaintext controller's ATC line (the FSD server's atc hook). */
 void v2s_track_fsd_line(v2srv *v, uint64_t from, slice line);
+uint16_t v2s_track_code_issue(v2srv *v, const v2srv_plan_code *request);
+void v2s_track_code_result(v2s_sess *s, const v2_code_result *result);
 void v2s_track_code_request(v2s_sess *s, const v2_code_request *q);
 /* Keep current if free in these ranges, else the first free code. Other
  * tracks, squawks and plans reserve codes. V2_CODE_NONE if none. */

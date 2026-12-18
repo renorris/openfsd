@@ -1601,6 +1601,7 @@ static void claim_done(void *ctx, const v2srv_claim_result *res)
         return;
     }
     l->pending = NULL;
+    l->holder = res->rc == STORE_CONFLICT ? V2_SESSION_EDGE(res->row.owner_session) : 0;
     if (res->rc == 0 && res->row.owner_session == (long long)u->lease_session) {
         long long now = v2s_wall_ms(u->v);
         if (!l->held || res->row.term != l->term) {

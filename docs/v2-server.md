@@ -447,7 +447,8 @@ Flight strips and departure clearances, for every facility with strip bays:
   is given one when it is created, as the controller who made it (everyone learns it from them when
   the aircraft connects, plaintext controllers as their `BC`). On a network of edges, only the
   edge holding the ARTCC lease can reserve a code for an absent aircraft. A request on another
-  edge returns 65535 in `CODE_RESULT`. The holder still assigns a code when it processes the plan.
+  edge goes to the holder, which excludes the busy codes on both edges when choosing. A missing
+  holder, lost lease, exhausted bank or timeout returns 65535 in `CODE_RESULT`.
 
 When a controller leaves a position that others still work (a primary position changed, or a
 secondary closed), the tracks they owned there go to the lowest-numbered session still on it, as if

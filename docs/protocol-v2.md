@@ -1463,7 +1463,8 @@ first code, in the order of the banks, that no other track or plan holds and no 
 0000, 1200, 2000, 7000, 7500, 7600, 7700 and 7777. A target already holding a code from the banks
 keeps it. The code is recorded as a `BEACON` from the requester, so every controller in view sees
 it, plaintext ones as `$CQ … BC`. For a kept plan the automation reserves the code under the
-plan's callsign and assigns it to the aircraft on connection. The answer is `CODE_RESULT` (65535
+plan's callsign and assigns it to the aircraft on connection. On a network of edges the request
+for a kept plan goes to the edge holding the ARTCC automation lease. The answer is `CODE_RESULT` (65535
 when no code is free or the server could not reserve it).
 
 **Between servers.** On a network of edges, every change goes from the edge where it was made to

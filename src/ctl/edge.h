@@ -64,6 +64,7 @@ void plane_on_down(ctl_edge *e, ctl_link *l);
 void plane_tick(ctl_edge *e, uint64_t now_us);
 void plane_pass(ctl_edge *e);
 void plane_forward_hook(void *ud, uint32_t slot, unsigned tiers);
+int plane_plan_code(ctl_edge *e, uint16_t edge, const v2srv_plan_code *request);
 int plane_route(ctl_edge *e, uint64_t to, int who, const uint8_t *msg, size_t n);
 void plane_broadcast(ctl_edge *e, int who, const uint8_t *msg, size_t n);
 int plane_remote_atc(ctl_edge *e, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq,

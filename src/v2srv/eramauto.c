@@ -497,38 +497,49 @@ static void code_pass(v2s_auto *u, const nas_artcc *a)
     }
 }
 
-int v2s_auto_plan_code(v2srv *v, uint64_t by, const char *label, uint16_t code)
+/* The requester's ARTCC, or an existing reservation for an unmapped
+ * controller. A lease conflict tells us which edge to ask. */
+const char *v2s_auto_code_artcc(v2srv *v, uint64_t by, const char *label, uint16_t *holder)
 {
     v2s_auto *u = au_of(v);
     const v2s_fmodel *md = au_model(v);
     const au_ctl *c;
+    const char *artcc = NULL;
+    const au_lease *l;
     size_t i;
-    int budget, mapped = 0, saved = 0;
+    *holder = 0;
     if (u == NULL || md == NULL)
-        return -1;
+        return NULL;
     au_gather_ctls(u);
     au_gather_pos(u);
-    u->now = v2s_now_ms(v);
     c = au_ctl_of(u, by);
-    budget = u->budget;
-    /* The requester's ARTCC, or an existing reservation for an
-     * unmapped controller. Only the lease holder can commit a code. */
-    for (i = 0; i < md->nartcc; i++)
-        if (au_pos_of(u, &md->artcc[i], by, 0, c ? c->callsign : NULL) != NULL)
-            mapped = 1;
     for (i = 0; i < md->nartcc; i++) {
         const nas_artcc *a = &md->artcc[i];
-        if (!au_runs_artcc(u, a->id))
-            continue;
-        if (mapped ? au_pos_of(u, a, by, 0, c ? c->callsign : NULL) == NULL
-                   : !au_rec_get(v, a->id, NAS_FK_PLAN_CODE, label, NULL))
-            continue;
-        u->budget = 1;
-        if (plancode_put(u, a->id, label, code, by, c ? c->callsign : "") == 0)
-            saved = 1;
+        if (au_pos_of(u, a, by, 0, c ? c->callsign : NULL) != NULL) {
+            artcc = a->id;
+            break;
+        }
+        if (artcc == NULL && au_rec_get(v, a->id, NAS_FK_PLAN_CODE, label, NULL))
+            artcc = a->id;
     }
+    if (artcc != NULL && !au_runs_artcc(u, artcc) && (l = au_lease_of(u, artcc)) != NULL)
+        *holder = l->holder;
+    return artcc;
+}
+
+int v2s_auto_plan_code(v2srv *v, const char *artcc, uint64_t by, const char *callsign, const char *label,
+                       uint16_t code)
+{
+    v2s_auto *u = au_of(v);
+    int budget, rc;
+    if (u == NULL || au_model(v) == NULL || v2s_fac_artcc(au_model(v), artcc) == NULL || !au_runs_artcc(u, artcc))
+        return -1;
+    u->now = v2s_now_ms(v);
+    budget = u->budget;
+    u->budget = 1;
+    rc = plancode_put(u, artcc, label, code, by, callsign);
     u->budget = budget;
-    return saved ? 0 : -1;
+    return rc;
 }
 
 /* ---- the ARTCC's pass ------------------------------------------------------------------------------ */

@@ -192,7 +192,12 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
   edge, the one holding its lease in the same sector store. That edge subscribes to the airspace
   the ARTCC's automation looks at (its terminal areas, 400 NM around its en route display centres,
   and its towers' surface ranges), so it sees every aircraft there wherever it is connected. Give
-  every edge the same `--v2-facility-dir`, and keep the edges' clocks in step (NTP).
+  every edge the same `--v2-facility-dir`, and keep the edges' clocks in step (NTP). For a kept
+  plan an edge forwards an explicit code request to the holder on the reliable edge stream.
+  `PLAN_CODE` (85) carries the requester (`u64`), callsign and ARTCC (strings), deadline (Unix ms,
+  `i64`), busy codes (512 bytes, bit `n % 8` of byte `n / 8` for code `n`), then the encoded
+  `CODE_REQUEST`. The holder routes a `CODE_RESULT` to the requester. An older holder ignores
+  the new message and the requesting edge reports no code after five seconds.
 - **Flight plans** are kept by the core's store under the pilot's account and label
   ([flight plans](v2-server.md#flight-plans)). An edge writes them (filing, amendments, and the
   activity of attached plans) and looks one up (at a login, a resume or a label change) through

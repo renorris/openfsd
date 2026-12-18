@@ -866,6 +866,25 @@ static void on_want(ctl_edge *e, ctl_peer *p, cr *r)
     mark_dirty(p, handle);
 }
 
+static void on_plan_code(ctl_edge *e, cr *r)
+{
+    v2srv_plan_code request;
+    v2_msg m;
+    size_t n;
+    const uint8_t *msg;
+    request.by = cr_u64(r);
+    cr_str(r, request.callsign, sizeof request.callsign);
+    cr_str(r, request.artcc, sizeof request.artcc);
+    request.deadline_ms = cr_i64(r);
+    cr_fix(r, request.busy, sizeof request.busy);
+    msg = cr_rest(r, &n);
+    if (r->err || !e->v || !request.by || !v2_label_valid(slice_cstr(request.callsign)) ||
+        v2_msg_decode(slice_make((const char *)msg, n), &m) != V2_MSG_OK || m.type != V2_MSG_CODE_REQUEST)
+        return;
+    request.q = m.u.code_request;
+    v2srv_plan_code_in(e->v, &request);
+}
+
 static void on_route(ctl_edge *e, cr *r)
 {
     uint64_t to = cr_u64(r);
@@ -901,6 +920,7 @@ static void on_e2e(ctl_edge *e, ctl_peer *p, cr *r)
     case PB_UNBIND: on_unbind(e, p, r); break;
     case PB_WANT: on_want(e, p, r); break;
     case PB_ROUTE: on_route(e, r); break;
+    case PB_PLAN_CODE: on_plan_code(e, r); break;
     default: break;
     }
 }
@@ -1291,6 +1311,31 @@ static void send_route(ctl_edge *e, ctl_peer *p, uint64_t to, int who, const uin
     e2e_send(e, p, &inner);
     buf_free(&inner);
     e->routed_out++;
+}
+
+int plane_plan_code(ctl_edge *e, uint16_t edge, const v2srv_plan_code *request)
+{
+    ctl_peer *p = peer_by_id(e, edge);
+    buf inner;
+    v2_msg m;
+    int rc = -1;
+    if (p == NULL || !alive(p) || p->role != CTL_ROLE_EDGE || !p->have_inc)
+        return -1;
+    buf_init(&inner, CTL_MSG_MAX);
+    cw_u8(&inner, PB_PLAN_CODE);
+    cw_u64(&inner, request->by);
+    cw_str(&inner, request->callsign);
+    cw_str(&inner, request->artcc);
+    cw_i64(&inner, request->deadline_ms);
+    cw_fix(&inner, request->busy, sizeof request->busy);
+    v2_msg_init(&m, V2_MSG_CODE_REQUEST);
+    m.u.code_request = request->q;
+    if (v2_msg_encode(&inner, &m) == V2_MSG_OK) {
+        e2e_send(e, p, &inner);
+        rc = 0;
+    }
+    buf_free(&inner);
+    return rc;
 }
 
 int plane_route(ctl_edge *e, uint64_t to, int who, const uint8_t *msg, size_t n)

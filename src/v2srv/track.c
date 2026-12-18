@@ -511,17 +511,14 @@ static int reserved_code(unsigned c)
 
 /* A code is busy if another aircraft holds it in its plan, is assigned
  * it in its track, or squawks it. Prefer the current code in these banks. */
-uint16_t v2s_code_pick(v2srv *v, const v2_code_range *r, size_t n, uint64_t target, uint16_t current)
+static uint16_t busy_codes(v2srv *v, uint64_t target, unsigned char used[4096 / 8])
 {
-    unsigned char used[4096 / 8];
     char label[V2_LABEL_MAX + 1];
     uint32_t i, cap = world_cap(v->wd);
-    size_t j, k;
+    size_t j;
     uint16_t held;
     v2s_label_of(v, target, label, sizeof label);
     held = v2s_auto_codes_held(v, label, used);
-    if (current == V2_CODE_NONE)
-        current = held;
     for (j = 0; j < v->tracks.cap; j++) {
         v2s_track *x = at(v, j);
         if (x != NULL && x->target != target && x->beacon <= 07777u)
@@ -536,6 +533,20 @@ uint16_t v2s_code_pick(v2srv *v, const v2_code_range *r, size_t n, uint64_t targ
             used[mo->disc.xpdr_code >> 3] =
                 (unsigned char)(used[mo->disc.xpdr_code >> 3] | (1u << (mo->disc.xpdr_code & 7u)));
     }
+    return held;
+}
+
+static uint16_t code_pick(v2srv *v, const v2_code_range *r, size_t n, uint64_t target, uint16_t current,
+                          const unsigned char *also_busy)
+{
+    unsigned char used[4096 / 8];
+    uint16_t held = busy_codes(v, target, used);
+    size_t k;
+    if (current == V2_CODE_NONE)
+        current = held;
+    if (also_busy)
+        for (k = 0; k < sizeof used; k++)
+            used[k] |= also_busy[k];
     if (current <= 07777u && !(used[current >> 3] & (1u << (current & 7u))))
         for (k = 0; k < n; k++)
             if (current >= r[k].first && current <= r[k].last)
@@ -549,6 +560,88 @@ uint16_t v2s_code_pick(v2srv *v, const v2_code_range *r, size_t n, uint64_t targ
     return V2_CODE_NONE;
 }
 
+uint16_t v2s_code_pick(v2srv *v, const v2_code_range *r, size_t n, uint64_t target, uint16_t current)
+{
+    return code_pick(v, r, n, target, current, NULL);
+}
+
+/* A code for a kept plan is picked and reserved together by the ARTCC's
+ * lease holder. The requester and holder may see different squawks. */
+uint16_t v2s_track_code_issue(v2srv *v, const v2srv_plan_code *request)
+{
+    const v2_code_request *q = &request->q;
+    const char *label = v2s_aplan_label(v, q->target);
+    uint16_t code;
+    if (!label || v2s_unix_ms(v) >= request->deadline_ms)
+        return V2_CODE_NONE;
+    code = code_pick(v, q->r, q->nranges, q->target, V2_CODE_NONE, request->busy);
+    if (code == V2_CODE_NONE ||
+        v2s_auto_plan_code(v, request->artcc, request->by, request->callsign, label, code) != 0)
+        return V2_CODE_NONE;
+    v->st.codes_assigned++;
+    return code;
+}
+
+/* Correlate by a server sequence: the client can reuse its request id.
+ * Retire on timeout even if the other edge disconnected or is older. */
+typedef struct v2s_code_wait {
+    struct v2s_code_wait *next;
+    uint64_t by, target;
+    uint32_t seq, req_id;
+    long long due_ms;
+} v2s_code_wait;
+
+static int ask_holder(v2s_sess *s, uint16_t holder, v2srv_plan_code *request)
+{
+    v2srv *v = s->srv;
+    v2s_code_wait *w;
+    if (!v->cfg.hooks.plan_code || v->ncode_wait >= 4096 || (w = malloc(sizeof *w)) == NULL)
+        return -1;
+    w->by = s->id;
+    w->target = request->q.target;
+    w->req_id = request->q.req_id;
+    if (++v->code_seq == 0)
+        v->code_seq++;
+    w->seq = request->q.req_id = v->code_seq;
+    w->due_ms = v2s_wall_ms(v) + 5000;
+    (void)busy_codes(v, w->target, request->busy);
+    if (v->cfg.hooks.plan_code(v->cfg.hooks.ud, holder, request) != 0) {
+        free(w);
+        return -1;
+    }
+    w->next = v->code_wait;
+    v->code_wait = w;
+    v->ncode_wait++;
+    return 0;
+}
+
+static void answer_code(v2srv *v, v2s_code_wait **at_wait, uint16_t code)
+{
+    v2s_code_wait *w = *at_wait;
+    v2s_sess *s = v2s_find(v, w->by);
+    *at_wait = w->next;
+    v->ncode_wait--;
+    if (s && v2s_online(s)) {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_CODE_RESULT);
+        m.u.code_result.req_id = w->req_id;
+        m.u.code_result.target = w->target;
+        m.u.code_result.code = code;
+        (void)v2s_send(s, &m);
+    }
+    free(w);
+}
+
+void v2s_track_code_result(v2s_sess *s, const v2_code_result *result)
+{
+    v2s_code_wait **p;
+    for (p = &s->srv->code_wait; *p; p = &(*p)->next)
+        if ((*p)->by == s->id && (*p)->seq == result->req_id && (*p)->target == result->target) {
+            answer_code(s->srv, p, result->code);
+            return;
+        }
+}
+
 void v2s_track_code_request(v2s_sess *s, const v2_code_request *q)
 {
     v2srv *v = s->srv;
@@ -556,10 +649,25 @@ void v2s_track_code_request(v2s_sess *s, const v2_code_request *q)
     v2s_track *t = track_for(v, q->target);
     const char *label = t == NULL ? v2s_aplan_label(v, q->target) : NULL;
     v2_msg m;
-    if (t != NULL || label != NULL)
-        code = v2s_code_pick(v, q->r, q->nranges, q->target, t ? t->beacon : V2_CODE_NONE);
-    if (label != NULL && code != V2_CODE_NONE && v2s_auto_plan_code(v, s->id, label, code) != 0)
-        code = V2_CODE_NONE;
+    if (t != NULL)
+        code = v2s_code_pick(v, q->r, q->nranges, q->target, t->beacon);
+    if (label != NULL) {
+        uint16_t holder;
+        const char *artcc = v2s_auto_code_artcc(v, s->id, label, &holder);
+        if (artcc != NULL) {
+            v2srv_plan_code request;
+            memset(&request, 0, sizeof request);
+            request.by = s->id;
+            request.q = *q;
+            request.deadline_ms = v2s_unix_ms(v) + 4000;
+            copy_text(request.artcc, sizeof request.artcc, slice_cstr(artcc));
+            copy_text(request.callsign, sizeof request.callsign, slice_cstr(s->label));
+            if (!holder)
+                code = v2s_track_code_issue(v, &request);
+            else if (ask_holder(s, holder, &request) == 0)
+                return;
+        }
+    }
     v2_msg_init(&m, V2_MSG_CODE_RESULT);
     m.u.code_result.req_id = q->req_id;
     m.u.code_result.target = q->target;
@@ -570,9 +678,9 @@ void v2s_track_code_request(v2s_sess *s, const v2_code_request *q)
             destroy(v, t);
         return;
     }
-    v->st.codes_assigned++;
     if (t == NULL)
         return;
+    v->st.codes_assigned++;
     if (t->beacon != code || t->beacon_by != s->id) {
         char txt[5];
         v2_msg a;
@@ -808,6 +916,13 @@ void v2s_track_housekeep(v2srv *v)
 {
     long long now = v2s_wall_ms(v);
     size_t i, j;
+    v2s_code_wait **p = &v->code_wait;
+    while (*p) {
+        if (now >= (*p)->due_ms)
+            answer_code(v, p, V2_CODE_NONE);
+        else
+            p = &(*p)->next;
+    }
     for (i = 0; i < v->ndeps;) {
         uint64_t id = v->deps[i].id;
         if (now < v->deps[i].until) {
@@ -877,6 +992,12 @@ void v2s_track_free(v2srv *v)
     for (j = 0; j < v->tracks.cap; j++)
         free(at(v, j));
     v2s_idmap_free(&v->tracks);
+    while (v->code_wait) {
+        v2s_code_wait *w = v->code_wait;
+        v->code_wait = w->next;
+        free(w);
+    }
+    v->ncode_wait = 0;
     free(v->deps);
     v->deps = NULL;
     v->ndeps = v->capdeps = 0;

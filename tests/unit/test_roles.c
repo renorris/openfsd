@@ -102,6 +102,8 @@ typedef struct {
     uint16_t trk_beacon;
     uint8_t trk_flags;
     char trk_sp[65];
+    uint64_t kept_subject;
+    uint32_t code_req;
     int code_results;
     uint16_t code;
 } cl;
@@ -479,6 +481,7 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             t->trk_sp[n] = '\0';
         } else if (m->type == V2_MSG_CODE_RESULT) {
             t->code_results++;
+            t->code_req = m->u.code_result.req_id;
             t->code = m->u.code_result.code;
         } else if (m->type == V2_MSG_DEVICE_KEY_RESULT) {
             t->devkey_rc = m->u.device_key_result.result;
@@ -496,6 +499,8 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             const char *rp = m->u.fp.plan.route.p;
             size_t rnn = m->u.fp.plan.route.n, j;
             int k, num = 0, dot = 0;
+            if (m->u.fp.to.kind == V2_DEST_ALL_ATC && m->u.fp.op == V2_FP_RESULT)
+                t->kept_subject = m->u.fp.subject;
             if (m->u.fp.subject == t->session && m->u.fp.op == V2_FP_RESULT) {
                 size_t n = rnn < sizeof t->own_route - 1u ? rnn : sizeof t->own_route - 1u;
                 t->own_fps++;
@@ -1780,7 +1785,9 @@ static void test_auto_lease(void)
     T_EQ_INT((long long)running_at(n1), 0); /* no data there */
 
     /* a controller on DUB's approach on the other edge; departures on both */
+    g_caps = V2_CAP_ATC_TRACKS;
     atc = add_client(&r, other, 1010, "EIDW_APP", V2_ROLE_ATC);
+    g_caps = 0;
     p[0] = add_client(&r, holder, 1011, "EIN1", V2_ROLE_PILOT);
     p[1] = add_client(&r, other, 1012, "EIN2", V2_ROLE_PILOT);
     p[2] = add_client(&r, holder, 1013, "EIN3", V2_ROLE_PILOT);
@@ -1820,6 +1827,49 @@ static void test_auto_lease(void)
         snprintf(strip, sizeof strip, "EIN%d-D0", i + 1);
         T_ASSERT(strip_at(holder, strip) && strip_at(other, strip)); /* printed at Dublin */
     }
+    /* A plain v2 controller asks the non-holder for one specific code
+     * before the aircraft connects. The holder reserves it once. */
+    {
+        v2_msg m;
+        uint64_t first;
+        T_EQ_INT(send_plan(atc, "DCT", "EIN91"), 0);
+        run_for(&r, SEC);
+        first = atc->kept_subject;
+        T_ASSERT(first != 0);
+        v2_msg_init(&m, V2_MSG_CODE_REQUEST);
+        m.u.code_request.req_id = 93;
+        m.u.code_request.target = first;
+        m.u.code_request.nranges = 1;
+        m.u.code_request.r[0].first = 04655;
+        m.u.code_request.r[0].last = 04655;
+        T_EQ_INT(v2c_send(atc->c, &m), 0);
+        run_for(&r, SEC);
+        T_EQ_INT(atc->code_results, 1);
+        T_EQ_INT(atc->code_req, 93);
+        T_EQ_INT(atc->code, 04655);
+        for (i = 0; i < 2; i++) {
+            uint8_t data[128];
+            uint64_t writer = 1;
+            nas_plancoderec pc;
+            size_t n = 0;
+            T_EQ_INT(v2srv_facility_record((i ? holder : other)->v, "EISN", NAS_FK_PLAN_CODE, "EIN91",
+                                           &writer, data, sizeof data, &n), 0);
+            T_EQ_INT((long long)writer, 0);
+            memset(&pc, 0, sizeof pc);
+            T_EQ_INT(nas_read_plancoderec(slice_make((const char *)data, n), &pc), 0);
+            T_EQ_INT(pc.code, 04655);
+            T_EQ_INT((long long)pc.by, (long long)atc->session);
+            T_EQ_STR(pc.by_label, "EIDW_APP");
+        }
+        T_EQ_INT(send_plan(atc, "DCT", "EIN92"), 0);
+        run_for(&r, SEC);
+        T_ASSERT(atc->kept_subject != first);
+        m.u.code_request.target = atc->kept_subject;
+        T_EQ_INT(v2c_send(atc->c, &m), 0);
+        run_for(&r, SEC);
+        T_EQ_INT(atc->code_results, 2);
+        T_EQ_INT(atc->code, V2_CODE_NONE);
+    }
     /* EIN2, on the ground at Dublin, leaves: its surface track coasts */
     gone_s = p[1]->session;
     v2c_stop(p[1]->c, sim_node_now(p[1]->n));
@@ -1834,7 +1884,21 @@ static void test_auto_lease(void)
     /* the holder dies: its clients resume on the other edge, which takes
      * the lease when it lapses and carries on from the records */
     node_crash(holder);
-    for (k = 0; k < 40 && running_at(other) == 0; k++)
+    {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_CODE_REQUEST);
+        m.u.code_request.req_id = 97;
+        m.u.code_request.target = atc->kept_subject;
+        m.u.code_request.nranges = 1;
+        m.u.code_request.r[0].first = 04656;
+        m.u.code_request.r[0].last = 04656;
+        T_EQ_INT(v2c_send(atc->c, &m), 0);
+        run_for(&r, 7 * SEC);
+        T_EQ_INT(atc->code_results, 3);
+        T_EQ_INT(atc->code_req, 97);
+        T_EQ_INT(atc->code, V2_CODE_NONE);
+    }
+    for (k = 7; k < 40 && running_at(other) == 0; k++)
         run_for(&r, 1 * SEC);
     if (verbose())
         fprintf(stderr, "roles: automation lease taken over after %d s\n", k);

@@ -792,6 +792,11 @@ void edge_session(ctl_edge *e, int event, const v2srv_session_info *s)
 
 static void h_session(void *ud, int event, const v2srv_session_info *s) { edge_session(((ctl *)ud)->edge, event, s); }
 
+static int h_plan_code(void *ud, uint16_t edge, const v2srv_plan_code *request)
+{
+    return plane_plan_code(((ctl *)ud)->edge, edge, request);
+}
+
 static int h_route(void *ud, uint64_t to, const uint8_t *msg, size_t n)
 {
     return plane_route(((ctl *)ud)->edge, to, 0, msg, n);
@@ -923,6 +928,7 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
     e->remote_core = remote_core;
     vc->hooks.session = h_session;
     vc->hooks.route = h_route;
+    vc->hooks.plan_code = h_plan_code;
     vc->hooks.broadcast = h_broadcast;
     vc->hooks.remote_atc = h_remote_atc;
     vc->hooks.remote_info = h_remote_info;

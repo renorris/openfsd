@@ -105,6 +105,7 @@ typedef struct {
 
 typedef struct {
     char id[NAS_ID_MAX + 1];
+    uint16_t holder;            /* the other edge, from the authority */
     int held;                   /* all-in-one: always */
     long long term;
     long long until_ms;         /* wall: stop writing then */

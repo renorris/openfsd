@@ -111,6 +111,8 @@ void v2s_auto_plan_attached(struct v2srv *v, uint64_t kept, uint64_t session);
  * and a code a controller (by) got for a plan of
  * an aircraft not connected. */
 uint16_t v2s_auto_codes_held(struct v2srv *v, const char *label, unsigned char used[4096 / 8]);
-int v2s_auto_plan_code(struct v2srv *v, uint64_t by, const char *label, uint16_t code);
+const char *v2s_auto_code_artcc(struct v2srv *v, uint64_t by, const char *label, uint16_t *holder);
+int v2s_auto_plan_code(struct v2srv *v, const char *artcc, uint64_t by, const char *callsign, const char *label,
+                       uint16_t code);
 
 #endif

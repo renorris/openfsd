@@ -1357,6 +1357,16 @@ static void fp_reply_remote(v2srv *v, v2s_sess *t, uint64_t to, uint32_t ref_typ
     (void)to_remote(v, to, &fp);
 }
 
+void v2srv_plan_code_in(v2srv *v, const v2srv_plan_code *request)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_CODE_RESULT);
+    m.u.code_result.req_id = request->q.req_id;
+    m.u.code_result.target = request->q.target;
+    m.u.code_result.code = v2s_track_code_issue(v, request);
+    (void)to_remote(v, request->by, &m);
+}
+
 int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
 {
     v2_msg m;
@@ -1421,6 +1431,9 @@ int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *p, size_t n)
     if (t == NULL || !v2s_online(t))
         return -1;
     switch (m.type) {
+    case V2_MSG_CODE_RESULT:
+        v2s_track_code_result(t, &m.u.code_result);
+        return 0;
     case V2_MSG_QUERY:
         if (m.u.query.kind == V2_Q_VERSION && m.u.query.to.kind == V2_DEST_SERVER && m.u.query.target == to) {
             (void)answer_version(v, m.u.query.from, to);
