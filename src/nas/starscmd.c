@@ -1318,6 +1318,8 @@ static const char *run(K *k)
                 return scratchpad(k, 0, k->x.val);
             return fail(k, NAS_E_ILL_FNCT, "The flight plan is another aircraft's.");
         }
+        if (k->tx->fp == NULL && nas_plan_by_label(k->e, k->t->label) == NULL)
+            return fail(k, NAS_E_NO_FLIGHT, "The track has no flight plan.");
         if ((err = initiate(k)) != NULL)
             return err;
         if (k->x.has_code)

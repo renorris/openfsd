@@ -181,7 +181,7 @@ static void *grow(void *p, size_t *cap, size_t n, size_t sz)
 typedef struct {
     size_t fac, pos, tcp, area, bank, vis, vmap, fixr, bay, xbay, ids, aptc, asr, hoid, nbrs;
     size_t cfgp, slist, crecv, icc, rbc, rbcfix, sprule, sfix, atpa, atpasp, atpatcp;
-    size_t rcfg, lahso, slpos, tdls;
+    size_t rcfg, lahso, slpos, tdls, foreign;
 } caps;
 
 /* Append one item to an array of the document. 0, or -1 (and the document
@@ -799,6 +799,64 @@ static void read_stars(rd *r, caps *c, int cfg, int fac)
     read_stars_more(r, c, cfg, fac);
 }
 
+/* The ARTCC names its neighbouring centres but may lack their staffed
+ * positions. An operator can supply those alongside the facility document. */
+static void read_foreign(rd *r, caps *c, int root)
+{
+    nas_artcc *a = r->a;
+    int ec = json_get(r->t, root, "eramConfiguration"), cnt, n, i, j, e, first;
+    e = arr_of(r, 0, "openfsdForeignPositions", &cnt);
+    first = arr_of(r, ec, "neighboringCaatsConfigurations", &n);
+    if (cnt > 2048 || n > 128) {
+        fail(r, "too many neighbouring positions", NULL);
+        return;
+    }
+    for (i = 0; i < cnt && !r->bad; i++, e = next_el(r, e)) {
+        nas_foreign x;
+        int k;
+        memset(&x, 0, sizeof x);
+        get_str(r, e, "facility", x.facility, sizeof x.facility, "bad foreign facility");
+        get_str(r, e, "acc", x.acc, sizeof x.acc, "bad centre");
+        get_str(r, e, "prefix", x.prefix, sizeof x.prefix, "bad prefix");
+        get_str(r, e, "suffix", x.suffix, sizeof x.suffix, "bad suffix");
+        get_str(r, e, "sector", x.sector, sizeof x.sector, "bad sector");
+        x.hz = (uint32_t)get_int(r, e, "hz", 0);
+        for (j = 0, k = first; j < n && !r->bad; j++, k = next_el(r, k)) {
+            char id[NAS_ID_MAX + 1];
+            get_str(r, k, "accId", id, sizeof id, "bad centre");
+            if (strcmp(id, x.acc) == 0)
+                get_str(r, k, "handoffLetter", x.letter, sizeof x.letter, "bad handoff letter");
+        }
+        if (!x.facility[0] || !x.acc[0] || !x.prefix[0] || !x.suffix[0] || !x.sector[0] ||
+            x.hz < 118000000 || x.hz >= 137000000 || x.letter[0] < 'A' || x.letter[0] > 'Z') {
+            fail(r, "incomplete or unknown foreign position", x.facility);
+            return;
+        }
+        if (push(r, (void **)&a->foreign, &c->foreign, &a->nforeign, &x, sizeof x, "too many foreign positions") != 0)
+            return;
+    }
+}
+
+const nas_foreign *nas_foreign_position(const nas_artcc *a, const char *callsign, uint32_t hz)
+{
+    const nas_foreign *hit = NULL;
+    const char *sep = strrchr(callsign, '_');
+    size_t i;
+    if (a == NULL || !hz || sep == NULL)
+        return NULL;
+    for (i = 0; i < a->nforeign; i++) {
+        const nas_foreign *x = &a->foreign[i];
+        size_t n = strlen(x->prefix);
+        if (x->hz != hz || strncmp(callsign, x->prefix, n) != 0 || callsign[n] != '_' ||
+            strcmp(sep + 1, x->suffix) != 0)
+            continue;
+        if (hit != NULL)
+            return NULL; /* ambiguous */
+        hit = x;
+    }
+    return hit;
+}
+
 /* The ARTCC's ERAM adaptation beyond its banks. */
 static void read_eram(rd *r, caps *c, int ec, int fac)
 {
@@ -1076,6 +1134,8 @@ int nas_artcc_parse(nas_artcc *a, const char *doc, size_t n, char *err, size_t c
     root = json_get(t, 0, "facility");
     if (!r.bad)
         read_facility(&r, &c, root, -1, 0);
+    if (!r.bad)
+        read_foreign(&r, &c, root);
     e = arr_of(&r, 0, "visibilityCenters", &cnt);
     for (i = 0; i < cnt && !r.bad; i++, e = next_el(&r, e)) {
         nas_geo g;
@@ -1145,6 +1205,7 @@ void nas_artcc_free(nas_artcc *a)
     free(a->asr);
     free(a->hoid);
     free(a->nbrs);
+    free(a->foreign);
     free(a->cfgp);
     free(a->slist);
     free(a->crecv);

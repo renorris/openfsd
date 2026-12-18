@@ -31,7 +31,7 @@ void nas_put_stars_line(buf *b, const char *aircraft_id, int number);
 void nas_put_stars_conflict(buf *b, const char *id, const char *track_a, const char *track_b, int acknowledged);
 
 /* Track owner kinds. */
-enum { NAS_OWNER_OTHER = 0, NAS_OWNER_ERAM = 1, NAS_OWNER_STARS = 2 };
+enum { NAS_OWNER_OTHER = 0, NAS_OWNER_ERAM = 1, NAS_OWNER_STARS = 2, NAS_OWNER_CAATS = 3 };
 
 /* Transponder flags. */
 #define NAS_XPDR_STANDBY 0x1u

@@ -359,6 +359,20 @@ position in the new data (if the position is gone, on the old data until the ses
 On a network of edges, give every edge the same directory (or none: an edge without the data serves
 no files and runs no automation).
 
+For handoffs to an adjacent Canadian centre whose positions are missing, add
+`openfsdForeignPositions` at the top level of your local ARTCC document. Each entry
+names a facility and the neighbouring centre (`acc`) for which the ARTCC has a handoff
+letter. Use the callsign prefix and suffix without underscores, the primary frequency in
+Hz and the sector identifier. For example, this entry matches `TOR_CTR` or `TOR_N_CTR`
+on 123.700 MHz.
+
+```json
+{"openfsdForeignPositions":[{"facility":"TEST","acc":"TEST","prefix":"TOR","suffix":"CTR","hz":123700000,"sector":"CE"}]}
+```
+
+With handoff letter Y, use YCE for the sector or Y when only one such controller is
+active. If several controllers match the same sector, use the full callsign.
+
 ### Facility automation
 
 With facility data, the server runs each facility's automation itself (terminal radar, en route

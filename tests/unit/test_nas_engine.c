@@ -6515,6 +6515,48 @@ static void test_nasrec(void)
 
 /* ---- 6d: STARS commands between engines ---------------------------------------------------- */
 
+/* A manual terminal and two Canadian positions for cross-system handoffs. */
+static int nx_adapt(nx *x)
+{
+    const char *key = "\"automaticConsolidation\":true";
+    const char *cfg = "\"eramConfiguration\":{";
+    const char *pos, *ec;
+    char path[600], err[200];
+    buf b, out;
+    nas_artcc a;
+    int rc = -1;
+    buf_init(&b, 1u << 20);
+    buf_init(&out, 1u << 20);
+    nas_demo_artcc(&b);
+    buf_putc(&b, 0);
+    if (b.err || (pos = strstr(b.p, key)) == NULL || (ec = strstr(b.p, cfg)) == NULL || ec >= pos)
+        goto done;
+    ec += strlen(cfg);
+    buf_puts(&out, "{\"openfsdForeignPositions\":["
+                   "{\"facility\":\"TEST\",\"acc\":\"TEST\",\"prefix\":\"TOR\",\"suffix\":\"CTR\",\"hz\":123700000,\"sector\":\"CE\"},"
+                   "{\"facility\":\"TEST\",\"acc\":\"TEST\",\"prefix\":\"TOR\",\"suffix\":\"APP\",\"hz\":125000000,\"sector\":\"AN\"}],");
+    buf_put(&out, b.p + 1, (size_t)(ec - b.p) - 1u);
+    buf_puts(&out, "\"neighboringCaatsConfigurations\":[{\"accId\":\"TEST\",\"handoffLetter\":\"Y\"}],");
+    buf_put(&out, ec, (size_t)(pos - ec));
+    buf_puts(&out, "\"automaticConsolidation\":false");
+    buf_puts(&out, pos + strlen(key));
+    if (out.err || nas_artcc_parse(&a, out.p, out.len, err, sizeof err) != 0)
+        goto done;
+    T_ASSERT(a.nforeign == 2 && !a.fac[1].autoconsol);
+    T_ASSERT(nas_foreign_position(&a, "TOR_CTR", 123700000) == a.foreign);
+    T_ASSERT(nas_foreign_position(&a, "TOR_N_APP", 125000000) == a.foreign + 1);
+    T_ASSERT(nas_foreign_position(&a, "TOR_CTR", 125000000) == NULL);
+    T_ASSERT(nas_foreign_position(&a, "TORX_CTR", 123700000) == NULL);
+    T_ASSERT(nas_foreign_position(&a, "TOR_CTR", 0) == NULL);
+    nas_artcc_free(&a);
+    snprintf(path, sizeof path, "%s/ARTCCs/EISN.json", x->dir);
+    rc = write_file(path, out.p, out.len);
+done:
+    buf_free(&out);
+    buf_free(&b);
+    return rc;
+}
+
 static void test_stars6d(void)
 {
     nx x;
@@ -6534,6 +6576,7 @@ static void test_stars6d(void)
 
     T_CASE("nas 6d: three STARS engines on DUB (1A, 1D, 1T), a plaintext and a plain v2 controller");
     T_EQ_INT(nx_data(&x), 0);
+    T_EQ_INT(nx_adapt(&x), 0);
     env_config(&fc);
     fc.auth = n_auth;
     T_EQ_INT(env_start_cfg(&x.e, &fc), 0);
@@ -6609,6 +6652,11 @@ static void test_stars6d(void)
     T_CASE("nas 6d: a terminal sector's configuration plan is the facility's first");
     nx_sub(&x, A, "StarsConfiguration", "DUB");
     T_ASSERT(nx_call_has(&x, A, "ReceiveStarsConfigurationItems", "StarsConfiguration", (const char *)NULL));
+
+    T_CASE("nas 6i: forcing a different aircraft's plan onto this track is rejected");
+    T_ASSERT(nx_tv(&x, A, tid, tv_any, NULL));
+    T_EQ_INT(nx_stars(&x, A, "A", "Implied", "EIN200 2102", tid, err, sizeof err), 0);
+    T_EQ_STR(err, "ILL FNCT");
 
     T_CASE("nas 6d: a handoff by sector id, redirected by its receiver, accepted by the third");
     T_ASSERT(nx_tv(&x, A, tid, tv_any, NULL));
@@ -6759,8 +6807,19 @@ static void test_stars6d(void)
     T_EQ_STR(err, "");
     T_ASSERT(nx_coord(&x, A, "EIN200", "Acknowledged")); /* released automatically */
 
-    T_CASE("nas 6d: an unsupported data block: made, moved, joined to its track");
+    T_CASE("nas 6i: both displays leave a vacated TCP unassigned in manual mode");
     nx_end(&x, F);
+    nx_spin(&x, 300);
+    for (i = 0; i < 2; i++) {
+        int display = i == 0 ? A : T;
+        nc_call *msg;
+        char target[24];
+        nx_sub(&x, display, "StarsConsolidation", "DUB");
+        msg = nc_wait(&x.hub[display], "ReceiveStarsConsolidationItems", 2000);
+        T_ASSERT(msg != NULL && consol_owner(msg, "dub-tcp-1d", target) == 0 && !target[0]);
+    }
+
+    T_CASE("nas 6d: an unsupported data block: made, moved, joined to its track");
     T_EQ_INT(nx_start(&x, F, "EISN", "DUB", "dub-dir", "Controller", "Controller1"), 3);
     nx_activate(&x, F, 119550000);
     nx_sub(&x, F, "StarsTracks", "DUB");
@@ -8439,6 +8498,7 @@ static void test_eram6f(void)
 
     T_CASE("nas 6f: engines on EISN sectors 01 (two) and 02, a plaintext and a plain v2 controller");
     T_EQ_INT(nx_data(&x), 0);
+    T_EQ_INT(nx_adapt(&x), 0);
     T_EQ_INT(nx_navdata(&x), 0);
     T_ASSERT(png != NULL);
     if (png == NULL)
@@ -8531,6 +8591,46 @@ static void test_eram6f(void)
         nx_sub_sector(&x, e, "EramSectorConfiguration", sec);
         nx_sub_sector(&x, e, "EramRouteLines", sec);
         nx_sub_sector(&x, e, "EramCrrGroups", sec);
+    }
+
+    T_CASE("nas 6i: a neighbouring centre by sector and by its letter when only one is open");
+    {
+        tclient other;
+        int ca;
+        login_atc(&x.e, &other, "TOR_N_CTR", 1017, 5);
+        pump(&x.e, 5);
+        tc_send(&x.e, &other, "%TOR_N_CTR:23700:6:150:5:53.42130:-6.27010:0");
+        nx_sub(&x, C, "OpenPositions", "EISN");
+        T_ASSERT(nx_call_has(&x, C, "ReceiveOpenPositions", "YCE", (const char *)NULL));
+        T_ASSERT(nx_ecmd2(&x, C, "QT EIN123", NULL, "TRACK START"));
+        T_ASSERT(nx_eta(&x, G, "EIN123", et_owner, "EISN_CTR"));
+        T_ASSERT(nx_ecmd2(&x, C, "Y EIN123", NULL, "HANDOFF"));
+        T_ASSERT(nx_expect(&x, &other, "$HOEISN_CTR:TOR_N_CTR:EIN123"));
+        T_ASSERT(nx_eta(&x, G, "EIN123", et_peer, "TOR_N_CTR"));
+        T_ASSERT(nx_ecmd2(&x, C, "EIN123", NULL, "HANDOFF RECALLED"));
+        ca = nx_raw(&x, V2_ROLE_ATC, 1018, "TOR_APP", V2_CAP_ATC_TRACKS);
+        T_ASSERT(nx_until(&x, &x.ev[ca].online, 1));
+        {
+            v2_msg m;
+            v2_msg_init(&m, V2_MSG_ATC_CONFIG);
+            m.u.atc_config.facility = 5;
+            m.u.atc_config.range_nm = 90;
+            m.u.atc_config.nfreq = 1;
+            m.u.atc_config.freq_khz[0] = 125000;
+            T_EQ_INT(v2c_send(x.raw[ca], &m), 0);
+            nx_own(&x, ca, &x.own[v2atc]);
+        }
+        T_ASSERT(nx_call_has(&x, C, "ReceiveOpenPositions", "YAN", (const char *)NULL));
+        T_ASSERT(nx_ecmd(&x, C, "Y EIN123", NULL, "ILLEGAL SECTOR"));
+        T_ASSERT(nx_ecmd2(&x, C, "YAN EIN123", NULL, "HANDOFF"));
+        T_ASSERT(nx_eta(&x, N, "EIN123", et_peer, "TOR_APP"));
+        T_ASSERT(nx_ecmd2(&x, C, "EIN123", NULL, "HANDOFF RECALLED"));
+        T_ASSERT(nx_ecmd2(&x, C, "YCE EIN123", NULL, "HANDOFF"));
+        T_ASSERT(nx_expect(&x, &other, "$HOEISN_CTR:TOR_N_CTR:EIN123"));
+        T_ASSERT(nx_ecmd2(&x, C, "EIN123", NULL, "HANDOFF RECALLED"));
+        T_ASSERT(nx_ecmd2(&x, C, "QX EIN123", NULL, "TRACK DROP"));
+        T_ASSERT(nx_expect(&x, &fsd, "$CQEISN_CTR:@94835:DR:EIN123"));
+        tc_close(&other);
     }
 
     T_CASE("nas 6f: the server's weather picture reaches the displays; withdrawn, it clears");

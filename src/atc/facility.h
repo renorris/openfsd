@@ -90,6 +90,13 @@ typedef struct {
     char single;            /* 0 none */
 } nas_nbr_stars;
 
+/* A position outside the network of ARTCCs, keyed by radio and callsign. */
+typedef struct {
+    char facility[NAS_ID_MAX + 1], acc[NAS_ID_MAX + 1];
+    char prefix[16], suffix[8], sector[8], letter[2];
+    uint32_t hz;
+} nas_foreign;
+
 /* A STARS facility's handoff number for another facility. */
 typedef struct {
     int fac;                /* the STARS facility it belongs to */
@@ -363,6 +370,8 @@ typedef struct {
     size_t nhoid;
     nas_nbr_stars *nbrs;    /* ERAM: neighbouring STARS configurations */
     size_t nnbrs;
+    nas_foreign *foreign;
+    size_t nforeign;
     nas_cfg_plan *cfgp;     /* STARS configuration plans, in document order */
     size_t ncfgp;
     nas_slist *slist;       /* STARS lists */
@@ -394,6 +403,8 @@ typedef struct {
     nas_sl_pos *slpos;      /* ASDE-X safety logic positions, in document order */
     size_t nslpos;
 } nas_artcc;
+
+const nas_foreign *nas_foreign_position(const nas_artcc *a, const char *callsign, uint32_t hz);
 
 /* Read a document (copied). 0, or -1 with a reason in err. */
 /* Text without printf: out gets the C strings up to the NULL that ends the

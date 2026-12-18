@@ -488,6 +488,7 @@ typedef struct {
     const char *role;
     uint32_t freq_hz;
     int active, primary;
+    const nas_foreign *foreign;
     nas_pr_pos p;            /* facility "" for a controller no facility knows */
     char hs[NAS_HS_MAX][24];
     size_t nhs;
@@ -573,8 +574,16 @@ static void add_viewed(void *ctx, v2c_aircraft *a)
     p = ar ? nas_artcc_by_callsign(ar, a->label, f) : NULL;
     if (p != NULL)
         fill_pr_pos(ar, p, &o->p);
-    else
+    else {
+        const nas_foreign *fp = nas_foreign_position(ar, a->label, f);
         copy_str(o->p.name, sizeof o->p.name, x->name);
+        if (fp != NULL) {
+            o->foreign = fp;
+            copy_str(o->p.type, sizeof o->p.type, "NonNas");
+            copy_str(o->p.facility, sizeof o->p.facility, fp->facility);
+            copy_str(o->p.sector, sizeof o->p.sector, fp->sector);
+        }
+    }
 }
 
 /* How this session's facility data names STARS facilities. */
@@ -630,6 +639,25 @@ static void handoff_strings(nas *e, llist *l)
     }
     for (i = 0; i < l->n; i++)
         l->v[i].nhs = hp[i].active ? nas_handoff_strings(hp, l->n, i, ids, nids, l->v[i].hs) : 0;
+    for (i = 0; i < l->n; i++) {
+        lent *o = &l->v[i];
+        const nas_foreign *fp = o->foreign;
+        size_t j, count = 0, matches = 0;
+        if (!hp[i].active || fp == NULL)
+            continue;
+        nas_cat(o->hs[0], sizeof o->hs[0], fp->letter, fp->sector, (const char *)NULL);
+        o->nhs = 1;
+        for (j = 0; j < l->n; j++)
+            if (hp[j].active && l->v[j].foreign != NULL && l->v[j].foreign->letter[0] == fp->letter[0]) {
+                count++;
+                if (strcmp(l->v[j].foreign->sector, fp->sector) == 0)
+                    matches++;
+            }
+        if (matches != 1)
+            o->nhs = 0;
+        if (count == 1)
+            copy_str(o->hs[o->nhs++], sizeof o->hs[0], fp->letter);
+    }
     free(hp);
 }
 
@@ -687,7 +715,8 @@ static void put_entry(buf *b, const lent *x)
         o.sector_id = x->p.sector[0] ? x->p.sector : NULL;
         o.radio_name = x->p.radio_name[0] ? x->p.radio_name : NULL;
         o.handoff = x->p.handoff[0] ? x->p.handoff : (x->nhs ? x->hs[0] : NULL);
-        o.position_id = x->p.position;
+        o.position_id = x->p.position[0] ? x->p.position : NULL;
+        o.acc = x->foreign != NULL ? x->foreign->acc : NULL;
         o.valid = (const char (*)[24])x->hs;
         o.nvalid = x->nhs;
     } else {
@@ -1078,6 +1107,8 @@ uint64_t nas_stars_handoff_target(nas *e, const char *radar_fac, int subset, con
         int same = stars && strcmp(p->radar_facility, radar_fac) == 0;
         if (!x->active || strcmp(x->role, "Observer") == 0 || x->nhs == 0)
             continue;
+        if (x->foreign != NULL)
+            continue;
         if (same) {
             char tcp[24], sub[12];
             (void)nas_dec(sub, sizeof sub, p->subset, 0);
@@ -1152,6 +1183,12 @@ uint64_t nas_eram_handoff_target(nas *e, const char *id, int pointout, int *kind
                 }
             continue;
         }
+        if (x->foreign != NULL)
+            for (k = 0; k < x->nhs; k++)
+                if (strcmp(x->hs[k], id) == 0) {
+                    hit = sid_of(x->id);
+                    *kind = NAS_HT_OTHER;
+                }
         if (x->callsign != NULL && strcmp(x->callsign, id) == 0) {
             hit = sid_of(x->id);
             *kind = NAS_HT_OTHER;

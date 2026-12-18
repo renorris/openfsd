@@ -8,7 +8,7 @@
 
 /* ---- enumerations ---------------------------------------------------------------- */
 
-static const char *const OWNER_TYPES[] = {"Other", "Eram", "Stars"};
+static const char *const OWNER_TYPES[] = {"Other", "Eram", "Stars", "Caats"};
 static const char *const VOICES[] = {"Unknown", "Full", "ReceiveOnly", "TextOnly"};
 static const char *const PO_STATUS[] = {"Pending", "Accepted", "Rejected"};
 static const char *const LEADERS[] = {"", "SW", "S", "SE", "W", "Default", "E", "NW", "N", "NE"};
@@ -126,7 +126,7 @@ void nas_put_track_owner(buf *b, const nas_track_owner *o, int enc)
     mp_str(b, o->facility);
     put_opt_int(b, o->has_subset, o->subset);
     mp_str(b, o->sector);
-    put_enum(b, enc, OWNER_TYPES, 3, o->type);
+    put_enum(b, enc, OWNER_TYPES, 4, o->type);
 }
 
 static void put_shared(buf *b, const nas_stars_shared *s, int enc)

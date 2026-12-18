@@ -216,7 +216,7 @@ void nas_put_open_position(buf *b, const nas_open_pos *p)
     mp_bool(b, p->primary);
     str_or_nil(b, p->facility_id);
     str_or_nil(b, p->radar_facility_id);
-    mp_nil(b); /* CAATS ACC */
+    str_or_nil(b, p->acc);
     str_or_nil(b, p->facility_name);
     mp_str(b, p->type ? p->type : "Other");
     mp_str(b, p->role ? p->role : "Controller");

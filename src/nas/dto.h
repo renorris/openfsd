@@ -97,6 +97,7 @@ typedef struct {
     int active, primary;
     const char *facility_id;      /* NULL: nil (not one of ours) */
     const char *radar_facility_id;
+    const char *acc;
     const char *facility_name;
     const char *type;             /* Artcc, NonNas, Tracon, Atct, Other */
     const char *role;             /* Observer, Controller, Student, Instructor */

@@ -165,6 +165,14 @@ void nas_owner_of_t(nas *e, uint64_t s, uint64_t target, const char *hint, nas_o
         b->o.type = NAS_OWNER_ERAM;
         b->o.facility = a->id;
         b->o.sector = p->eram_sector;
+    } else if (e->c != NULL) {
+        v2c_aircraft *ac = v2c_find_session(e->c, s);
+        const nas_foreign *f = ac ? nas_foreign_position(a, ac->label, nas_atc_freq(ac)) : NULL;
+        if (f != NULL) {
+            b->o.type = NAS_OWNER_CAATS;
+            b->o.facility = f->facility;
+            b->o.sector = f->sector;
+        }
     }
 }
 
