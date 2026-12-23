@@ -41,43 +41,15 @@ with exit code 3 and a message that points to `openfsd link`, which works with e
 
 ### What it does
 
-vPilot is a .NET Framework 4.7.2 program that runs as a 32-bit (x86) process. Its code is
-obfuscated, so member names change from build to build. The adapter therefore finds every hook
-target by **shape**: the types a member takes and returns, the framework methods it calls, and the
-literals it uses. Each search must match exactly one member, or the adapter refuses to start and
-names what it could not find. The hash pin above keeps it from even trying on a build it has not
-been checked against.
+The adapter runs vPilot with liblink in place of its FSD connection: vPilot's FSD traffic goes to
+liblink in memory and never touches a socket. vPilot goes online on the openfsd network instead of
+VATSIM; its server list has a single entry, `openfsd`, and `#AP` carries the password vPilot
+already holds, which the link checks against the openfsd account. The adapter never reads, stores
+or logs VATSIM credentials.
 
-**FSD session.** The session class is the one type with a single `Socket` field and a
-`void(string, int, bool)` connect method. The adapter patches it with Harmony prefixes:
-
-- **connect** opens a liblink client and raises vPilot's own "connected" event. No socket and no DNS.
-- **raw send** (the method that calls `Socket.BeginSend`) passes the line to `olink_client_write`.
-- **is-connected** (the method that reads `Socket.Connected`) reports whether liblink holds the
-  client.
-- **disconnect** (the method that calls `Socket.Shutdown`) closes the liblink client and raises
-  "disconnected".
-- **liblink's output** goes into vPilot's own receive method, the one its EndReceive callback calls,
-  on vPilot's UI thread. vPilot then parses and dispatches it as if it had come from a socket.
-
-**Network manager.** The class that holds the session is patched in three places:
-
-- **Login token.** Its VATSIM login-token request (found by the `auth.vatsim.net` URL in it) is
-  replaced. `#AP` carries the password vPilot already holds, as on a plain FSD server, and the link
-  checks it against the openfsd account.
-- **Server choice.** The "AUTOMATIC" server lookup is skipped.
-- **Server list.** It is a single entry, `openfsd`. No status file or server list is fetched.
-
-vPilot's client challenge runs unchanged; liblink answers it as the openfsd server does. The
-adapter never reads, stores or logs VATSIM credentials or challenge keys.
-
-**Files vPilot writes.** vPilot writes some files next to `vPilot.exe` while it runs. Under the
-adapter they go to the state directory instead, so the install directory stays exactly as installed:
-
-- its log;
-- its aircraft-model scan result (`ModelScanResult-<sim>.xml`);
-- updates of its model-matching data (`ModelMatchingData.bin`), which starts as a copy of the
-  installed file.
+Files vPilot would write next to `vPilot.exe` while it runs (its log, its aircraft-model scan,
+updates of its model-matching data) go to the state directory instead, so the install directory
+stays exactly as installed.
 
 ### The launcher
 
@@ -154,11 +126,10 @@ nowhere.
 
 vPilot needs a simulator to go online. The tests use a **synthetic simulator** instead:
 
-- `tests/Openfsd.Vpilot.TestSim` replaces vPilot's SimConnect layer with a scripted flight at 5 Hz
+- `tests/Openfsd.Vpilot.TestSim` stands in for the simulator with a scripted flight at 5 Hz
   (`flight.txt`) and logs the aircraft vPilot asks it to create.
 - The launcher loads it only with `--test-sim FILE` (or `OPENFSD_VPILOT_TEST_SIM=FILE`, for a start
   through the openfsd client's launcher) and the environment variable `OPENFSD_VPILOT_TEST=1`.
-- vPilot's simulator detection needs a `UserCfg.opt` fixture that names an empty packages folder.
 
 `tests/e2e.ps1` is one full run, as the VM's desktop user:
 
@@ -189,7 +160,7 @@ The install directory is hashed before and after; it must not change. An unknown
 
 ### Limitations
 
-- **vPilot 3.12.1 only.** Other builds need their hook targets checked and their hash added. Until
+- **vPilot 3.12.1 only.** Other builds need checking and their hash added. Until
   then they work through `openfsd link`.
 - **No voice.** AFV is VATSIM's service, and the launcher starts vPilot with `-novoice`.
 - **Flight plans.** vPilot 3.12.1 cannot file flight plans: its Flight Plan button opens VATSIM's

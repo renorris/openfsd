@@ -39,6 +39,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/fsd/` | sessions, login, registry, routing, handlers; peers (`peer.h`): server-side sessions that stand for v2 sessions, so plaintext clients see them | `core/ proto/ crypto/ net/ db/` |
 | `src/v2srv/` | the v2 server (all-in-one): UDP listener and sessions, login, message routing, rate limits, sector authority (`v2srv_authority`), flight plans, resume tokens, snapshot ticks on `world/`, peer-to-peer tickets and rendezvous (`p2p.c`, core and edge halves kept apart), demo traffic the server flies itself (`demo.c`), and the bridge to plaintext FSD through `fsd/peer.h`. See `docs/v2-server.md`, `docs/p2p.md` | `core/ crypto/ net/ transport/ v2/ world/ store/`, `fsd/peer.h`, `fsd/server.h` |
 | `src/link/` | the FSD link (`openfsd link`, liblink): one FSD client on one side, a v2 session on the other; FSD server emulation, callsign aliases, motion derivation and synthesis, device keys. Public C ABI in `link.h` (`olink_*`), engine in `core.h`. See `docs/link.md` | `core/ crypto/ proto/ net/ transport/ v2/ client/`, `app/keys.h` |
+| `src/adapter/` | the adapter library (`adapter.h`, the `oa_*` C ABI): a v2 session in typed calls and events for programs that are not openfsd's own, with the session lifecycle, unique callsigns, device key, resume and hold. No FSD text. Client adapters in `adapters/` are built on it. See `docs/adapters.md` | `core/ crypto/ net/ transport/ v2/ client/`, `app/keys.h` |
 | `src/ctl/` | multi-server roles (`ctl.h`): the edge↔core control plane (registration, leases, session registry, logins/plans/sectors forwarded to the core, subscriptions, edge list), the edge↔edge data plane (per-tier STATE forwarding with latest-state reliability, routed messages) and relays. Loop thread only; the core's store calls run on workers. See `docs/deployment.md` | `core/ crypto/ net/ transport/ v2/ world/ store/`, `v2srv/v2srv.h`, `fsd/server.h` |
 | `src/client/` | the reusable v2 client core (`client.h`): connect, login, own-aircraft sender filter, received view, reliable messages, resume, network time, peer to peer (`peer.c`). No threads | `core/ crypto/ net/ transport/ v2/` |
 | `src/gui/` | the GUI client `openfsd-client` (`make client`, `docs/client.md`): view model (`model.c`: no I/O, clock or threads), the base map of coastlines and borders (`geo.c`, data compiled in by `geo_data.c`), settings and device key (`settings.c`), PNG writer, session on the client core (`session.c`), the map's status and command files (`mapstat.c`: pure), the look and shared widgets (`widgets.c`), Nuklear screens (`ui_launcher.c`, `ui_map.c`), fonts (`fonts.c`, compiled in from `third_party/fonts/`), the window (`backend_glfw.c`: the only file with OpenGL code), the two processes (`launcher.c`: networks, key store, starting maps and vPilot, updates; `mapwin.c`: one map window, started by the launcher with `--map`), updates (`update.c`: pure; `updater.c` and `platform.c`: `curl` child processes and the swap; the release key in `update_key.h`), client adapters it installs and updates (`adapters.c`: the table; `unzip.c`: pure, stored zips), `main.c`. Never linked into the server | `core/ crypto/ net/ transport/ v2/ client/`, `app/keys.h`; `widgets.c`, `ui_*.c`, `launcher.c`, `mapwin.c`, `backend_glfw.c` also `third_party/nuklear` (through `gui/nk.h`); `backend_glfw.c` also `third_party/glfw` and OpenGL |
@@ -186,13 +187,17 @@ names `tools/client-dist.sh` gives (`openfsd-client-PLATFORM.manifest` and the f
 
 ## Research inputs
 
-Client binaries (vPilot, VRC, vatSys) live in the gitignored `.research/clients/`. xPilot is open
-source, so read its source rather than a binary. Never commit binaries, decompiled output, or
-`.research/`. Describe what decompiled code does in our own words; don't paste it. Never run client
-binaries or installers, with one exception the owner approved (2026-12-12): vPilot (its installer
-and the injected adapter) may run only inside the dedicated Windows test VM on the test
-host, connected only to openfsd test servers, with outbound firewall rules that keep it off VATSIM.
-Nothing else runs any client binary, anywhere.
+Client binaries (vPilot, vatSys, EuroScope, VRC) live in the gitignored `.research/clients/`. xPilot and
+swift are open source, so read their source rather than a binary. Never commit binaries, decompiled output,
+or `.research/`. Describe what decompiled code does in our own words; don't paste it. Notes on a client's
+internals (its classes, hook points, private endpoints, data formats) go only in the gitignored
+`docs/research/`, never in tracked docs or commit messages: those say what openfsd does and how to use it.
+
+Never run client binaries or installers, with one exception the owner approved (2026-12-12 for vPilot,
+2026-12-23 for the rest): vPilot, vatSys, EuroScope, VRC, swift and xPilot, and the adapters for them, may
+run inside the dedicated Windows test VM on the test host, connected only to openfsd test servers, with
+outbound firewall rules that keep them off VATSIM. Nothing else runs any client binary, anywhere. Never
+change a client's files on disk, take secrets out of a client, or get around a licence check.
 
 ## Commits
 
