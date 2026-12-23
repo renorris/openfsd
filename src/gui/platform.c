@@ -211,6 +211,43 @@ int plat_detach_input(const char *const *argv, const char *input, size_t n)
     return r;
 }
 
+plat_proc *plat_spawn_input(const char *const *argv, const char *input, size_t n)
+{
+    SECURITY_ATTRIBUTES sa;
+    HANDLE rd, wr;
+    DWORD put = 0;
+    plat_proc *p = malloc(sizeof *p);
+    int r;
+    if (p == NULL)
+        return NULL;
+    memset(&sa, 0, sizeof sa);
+    sa.nLength = sizeof sa;
+    sa.bInheritHandle = TRUE;
+    if (n > 65536u || !CreatePipe(&rd, &wr, &sa, 65536)) {
+        free(p);
+        return NULL;
+    }
+    (void)SetHandleInformation(wr, HANDLE_FLAG_INHERIT, 0);
+    r = n > 0 && (!WriteFile(wr, input, (DWORD)n, &put, NULL) || put != (DWORD)n) ? -1 : 0;
+    CloseHandle(wr);
+    if (r == 0 && start(argv, NULL, NULL, rd, 0, &p->h) != 0)
+        r = -1;
+    CloseHandle(rd);
+    if (r != 0) {
+        free(p);
+        return NULL;
+    }
+    return p;
+}
+
+void plat_release(plat_proc *p)
+{
+    if (p == NULL)
+        return;
+    CloseHandle(p->h);
+    free(p);
+}
+
 /* ---- the Windows Credential Manager ---- */
 
 static wchar_t *cred_target(const char *account)
@@ -558,6 +595,31 @@ int plat_detach_input(const char *const *argv, const char *input, size_t n)
     close(fd[1]);
     return r;
 }
+
+plat_proc *plat_spawn_input(const char *const *argv, const char *input, size_t n)
+{
+    int fd[2], r = 0;
+    plat_proc *p;
+    if (n > 4096u || (p = malloc(sizeof *p)) == NULL)
+        return NULL;
+    if (pipe(fd) != 0) {
+        free(p);
+        return NULL;
+    }
+    if (n > 0 && write(fd[1], input, n) != (ssize_t)n)
+        r = -1;
+    if (r == 0)
+        r = start_in(argv, fd, NULL, NULL, &p->pid);
+    close(fd[0]);
+    close(fd[1]);
+    if (r != 0) {
+        free(p);
+        return NULL;
+    }
+    return p;
+}
+
+void plat_release(plat_proc *p) { free(p); }
 
 int plat_self_path(char *out, size_t cap)
 {

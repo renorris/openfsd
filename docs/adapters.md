@@ -9,7 +9,7 @@ network.
 There is one adapter, for **vPilot 3.12.1**, in [`adapters/vpilot/`](../adapters/vpilot). It is
 built and tested by CI and published with every release of the openfsd client, which installs,
 updates, removes and starts it ([client.md](client.md#programs-and-adapters)). Pilots get it from the
-Windows installer (the *vPilot adapter* component) or the client's *Programs* window.
+Windows installer (the *vPilot adapter* component) or the client's *Updates and adapters* page.
 
 ## How an adapter works
 

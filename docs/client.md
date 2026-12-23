@@ -3,9 +3,14 @@
 `openfsd-client` is a desktop program for watching a [v2](protocol-v2.md) network. You log in as an
 observer and see a live traffic map. You can also chat by private message and on frequencies, read
 flight plans, find anyone on the network by callsign, and see your connection's state, including
-peer to peer. It needs no simulator. It is one native window, written in C like the server. It uses
+peer to peer. It needs no simulator. It is a native program, written in C like the server: a
+launcher for your networks and accounts, and a map window for each network you open. It uses
 [Nuklear](https://github.com/Immediate-Mode-UI/Nuklear) for the interface and
 [GLFW](https://www.glfw.org/) with OpenGL to draw it, and both are vendored under `third_party/`.
+The map's coastlines and borders come from [Natural Earth](https://www.naturalearthdata.com/)
+(public domain), and its fonts are [Inter](https://rsms.me/inter/) and
+[JetBrains Mono](https://www.jetbrains.com/lp/mono/) (SIL Open Font License), both compiled into
+the client.
 
 ```text
 openfsd-client ──UDP, Noise──▶ openfsd v2 server
@@ -50,40 +55,59 @@ the client draws with the fixed-function pipeline, so Mesa's software renderer (
 
 ```sh
 ./openfsd-client                                               # the launcher
-./openfsd-client --link 'openfsd://fsd.example.net:6810#k1Qm...' --cid 123456 --label OBS1
+./openfsd-client --map --link 'openfsd://fsd.example.net:6810#k1Qm...' --cid 123456 --label OBS1
 ```
 
 ### The launcher
 
 The client opens on its **launcher**: one place for every network you use, your account on each,
-and what you start on it. On the left are your saved networks and *+ Add a network*; on the right,
-the selected one:
+and what you start on it. It is a small window of its own; each map it opens is another process
+and another window (*Two processes* under *How it works*), so the launcher stays out of the way
+while you watch, and closing it leaves the maps running.
+
+On the left are your saved networks, each with a dot while its map is open (green online, amber
+connecting, red failed), *+ Add a network*, and at the bottom *Updates and adapters* and the
+client's version. On the right is the selected network, in three parts:
+
+**Network.** Once the join link is set this folds into one line (its peer-to-peer choice) with
+*Change*:
 
 | Field | |
 |---|---|
-| Name | what the launcher calls the network (the join link's host to start with) |
 | Join link | `openfsd://host:port#key`, as the network publishes it. The key in it is the server's static key; the connection fails if the server cannot prove it holds it |
+| Name | what the launcher calls the network (the join link's host to start with) |
+| Peer to peer | *Off*, *Group* (with a group code) or *Nearby*, as in [peer to peer](p2p.md); a line under it says what each does |
+
+**Account.**
+
+| Field | |
+|---|---|
 | CID | your account |
 | Your name | your real name, shown to others |
-| Password | needed once per program, computer and account, unless the launcher remembers it (below). The client logs in with it and registers its device key (`DEVICE_KEY_REGISTER`); the launcher says when that key is registered and the map needs no password |
-| Remember it in ... | keep the password in the operating system's key store: the Windows Credential Manager, the macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). It is saved once a login with it works, used for every later start on this network, and dropped when you untick this, press *Forget* or remove the network. Never in a file of the client's. Without a key store (a Linux desktop with no keyring running) the box is not offered |
-| Peer to peer | `off`, `group` (with a group code) or `nearby`, as in [peer to peer](p2p.md) |
+| Password | needed once per program, computer and account, unless the launcher remembers it (below). The map logs in with it and registers this computer's device key (`DEVICE_KEY_REGISTER`); once it has, the field reads *Not needed on this computer* |
+| Remember it in ... | keep the password in the operating system's key store: the Windows Credential Manager, the macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). It is saved once a login with it works, used for every later start on this network, and dropped when you untick this, press *Forget it* or remove the network. Never in a file of the client's. Without a key store (a Linux desktop with no keyring running) the box is not offered |
 
-What it starts:
+**Start.**
 
-- **Open the map**, as the callsign beside it (letters, digits, `_` and `-`, uppercased): this
-  window, connected as an observer (*The window* below).
-- **Fly with vPilot** (Windows, with the vPilot adapter installed; *Install vPilot adapter* when it
-  is not): starts vPilot at once, with the adapter loaded and no window of the adapter's own. vPilot
-  goes online on this network as this account, whatever CID and password vPilot's own settings
-  have; vPilot still chooses the callsign and aircraft in its Connect dialog. The password reaches
-  the adapter on its standard input, never on a command line. A line beside the button follows it:
-  starting, *press Connect in vPilot*, logging in, online as its callsign, reconnecting, or what
-  went wrong. The Start menu's *vPilot (openfsd)* (`openfsd-client --launch vpilot`) starts it on
-  the network the launcher shows, with no window; with no network saved yet it opens the launcher.
-  vPilot's adapter keeps its state (its own device key, resume state, settings copy and
-  `status.json`) in the `vpilot` folder of the settings directory.
+- **Traffic map**: type the callsign to show (letters, digits, `_` and `-`, uppercased; `OBS1`, say)
+  and press *Open map*. The map opens in its own window, connected as an observer (*The map* below).
+  While it is open the row shows its callsign with *Show* (brings its window to the front) and
+  *Close*, and a line under it follows it: opening, connecting, online with how it signed in and
+  how much is in view, reconnecting or why it could not connect. One map per network: each network
+  can have its own open at the same time.
+- **vPilot** (Windows, or with Wine below): *Install adapter* when the vPilot adapter is not
+  installed, then *Fly with vPilot*: starts vPilot at once, with the adapter loaded and no window
+  of the adapter's own. vPilot goes online on this network as this account, whatever CID and
+  password vPilot's own settings have; vPilot still chooses the callsign and aircraft in its Connect
+  dialog. The password reaches the adapter on its standard input, never on a command line. A line
+  beside the button follows it: starting, *press Connect in vPilot*, signing in, online as its
+  callsign, reconnecting, or what went wrong. The Start menu's *vPilot (openfsd)*
+  (`openfsd-client --launch vpilot`) starts it on the network the launcher shows, with no window;
+  with no network saved yet it opens the launcher. vPilot's adapter keeps its state (its own device
+  key, resume state, settings copy and `status.json`) in the `vpilot` folder of the settings
+  directory.
 
+*Remove this network* is at the bottom; it closes the network's map and forgets its password.
 `--link` on the command line selects the saved network with that link, or starts a new one.
 
 **Windows adapters on macOS and Linux (for testing).** With `OPENFSD_CLIENT_WINE` set to a command
@@ -99,17 +123,27 @@ Options (`openfsd-client --help`):
 |---|---|
 | `--link URL`, `--cid N`, `--label CALLSIGN`, `--name TEXT` | fill in the form (they override the saved settings) |
 | `--password-env VAR` | take the password from environment variable `VAR`, never from the command line |
-| `--connect` | connect at start |
+| `--password-stdin` | take it from the first line of standard input (how the launcher hands it to a map) |
 | `--p2p off\|group\|nearby`, `--group CODE` | peer-to-peer choice |
-| `--center LAT,LON`, `--range NM` | where the map looks, and its range from the centre to the nearer edge |
-| `--select CALLSIGN` | select that aircraft once it is in view (and ask for its flight plan) |
-| `--tune FREQ` | open a frequency channel, e.g. `122.800` |
+| `--programs` | open the launcher on *Updates and adapters* |
+| `--launch ADAPTER` | start an installed adapter (`vpilot`) and exit |
 | `--config DIR` | settings directory (default `~/.openfsd-client`, `%APPDATA%\openfsd-client` on Windows) |
-| `--size WxH`, `--scale F` | window size in screen units (default `1280x800`); interface scale (default: the screen's, 2 on a Retina display) |
+| `--size WxH`, `--scale F` | window size in screen units (launcher `920x680`, map `1280x800`); interface scale (default: the screen's, 2 on a Retina display) |
 | `--screenshot FILE --exit-after S` | after `S` seconds, write a PNG of the window to `FILE` and exit |
 | `--exit-after S` | exit after `S` seconds |
-| `--quiet` | no log on stderr (the log pane still shows it) |
+| `--quiet` | no log on stderr (the map's *Log* tab still shows it) |
 | `--version` | print the version and exit |
+
+With `--map` the client opens a map window instead of the launcher, as the launcher does for
+*Open map*. It needs `--link` and `--cid`; `--connect` is the same (the option of clients before
+the launcher). The map's own options:
+
+| Option | Meaning |
+|---|---|
+| `--title TEXT` | the network's name, for the window's title (default: the saved network's, else the host) |
+| `--center LAT,LON`, `--range NM` | where the map looks, and its range from the centre to the nearer edge (0.5 to 25000; past about 5400 nm the whole globe is in view and larger values make it smaller) |
+| `--select CALLSIGN` | select that aircraft once it is in view (and ask for its flight plan) |
+| `--tune FREQ` | open a frequency channel, e.g. `122.800` |
 
 ### Settings and keys
 
@@ -117,8 +151,10 @@ The settings directory holds two files, both owner-only:
 
 - `device.key`: this computer's Ed25519 device key. The format is the one `openfsd link` uses, and
   it is created on first start.
-- `client.conf`: one setting per line, written when you connect, start a program and when the window
-  closes. It holds the launcher's networks (`net N KEY VALUE`: `title`, `link`, `cid`, `name`,
+- `client.conf`: one setting per line. The launcher writes it when you change networks, open a
+  map, start a program and when it closes. A map writes only its own lines (the device
+  registrations and its view, read afresh from the file and written back), and the launcher takes
+  those lines from the file before each save of its own, so neither loses the other's. It holds the launcher's networks (`net N KEY VALUE`: `title`, `link`, `cid`, `name`,
   `label`, `p2p`, `p2p-group`, `remember on|off`, and `saved on` while the key store has its
   password; `net-selected N`), the map's centre and range, and the networks and accounts this device
   key is registered for, as `device <network key in hex> <cid>`. The selected network is also
@@ -131,6 +167,20 @@ A remembered password is in the key store under the account `<network key in hex
 `openfsd-client` in the Keychain and the Secret Service (schema `org.openfsd.Client`), target
 `openfsd-client:<account>` in the Credential Manager.
 
+While a map runs it keeps a status file, `run/map-<first 16 hex digits of the network key>-<cid>.json`,
+owner-only and rewritten every second:
+
+```json
+{"state":"online","callsign":"OBS1","auth":"device","traffic":20,"reason":""}
+```
+
+`state` is `connecting`, `online`, `reconnecting`, `failed` or `closed`; `auth` is how it logged
+in (`device`, `password`, or empty before a login); `traffic` is how many sessions are in view; and
+`reason` says why it failed or is reconnecting. The map removes the file when it closes. The
+launcher reads it to show the map's state, and counts a file older than 4 s as a map that has gone.
+To ask a map to come to the front or close, the launcher writes `show` or `close` to the
+same name with `.cmd`; the map reads and removes it.
+
 If the server stops accepting the key (for example, you removed the device on the web), the next
 login without a password stops with *this device is not registered for the account: enter the
 password once*. That `device` line is then dropped.
@@ -138,14 +188,16 @@ password once*. That `device` line is then dropped.
 ### Updates
 
 A released client checks GitHub for a newer release 20 s after it starts and then every 6 hours.
-It downloads one in the background and says so at the top of the map:
+Only the launcher updates; maps never do. It downloads one in the background and says so at the
+top of the launcher:
 
 > openfsd client v2.1.0 is ready  [Restart now] [When I quit] [Skip it]
 
-- **Restart now** closes the client, puts the new version in place and starts it again. You log in
-  again with the device key, without a password.
-- **When I quit** hides the banner. The new version goes in place when you close the client, and
-  starts next time. Closing the window without choosing does the same.
+- **Restart now** closes the launcher, puts the new version in place and starts it again. Maps
+  that are open keep running the version they started with; the next map you open is the new
+  one.
+- **When I quit** hides the banner. The new version goes in place when you close the launcher, and
+  starts next time. Closing the launcher without choosing does the same.
 - **Skip it** keeps this version and does not offer that release again. A newer one is still
   offered.
 
@@ -188,9 +240,9 @@ also checks in `--exit-after` runs.
 
 ### Programs and adapters
 
-*Programs* in the status bar (or `openfsd-client --programs`; on Windows the Start menu's
-*openfsd client - Programs and updates*) opens a window with this client's version, the last update
-check and *Check for updates*, and the **client adapters** for this computer: programs that let a
+*Updates and adapters* at the bottom of the launcher's left bar (or `openfsd-client --programs`; on
+Windows the Start menu's *openfsd client - Programs and updates*) shows this client's version, the
+last update check and *Check for updates*, and the **client adapters** for this computer: programs that let a
 pilot client use the network directly ([adapters.md](adapters.md)). Today that is the vPilot adapter,
 on Windows.
 
@@ -203,7 +255,7 @@ on Windows.
 
 Adapters follow the client: when the client updates, it brings each installed adapter to the same
 release, downloaded and checked like the client and put in place when the client's new version is.
-An adapter that cannot be downloaded keeps its version and says why in this window; the client
+An adapter that cannot be downloaded keeps its version and says why on this page; the client
 update goes on. Each adapter is published in every release as `openfsd-adapter-ID-PLATFORM.zip`, its
 files stored uncompressed, and named in the platform's manifest:
 
@@ -225,59 +277,63 @@ plain relative name (no `..`, no absolute path, no drive, no backslash). A build
 
 ### Trying it without a network
 
-`build/gui-demo` starts a v2 server on `127.0.0.1:6810` with an in-memory database. Simulated pilots
-fly circles near Frankfurt, file flight plans, and with `--chatter` talk on 122.800. The demo prints
+`build/gui-demo` starts a v2 server on `127.0.0.1:6810` (`--listen ADDR` for another) with an in-memory database. Simulated pilots
+fly circles around Dublin Airport (EIDW), file flight plans, and with `--chatter` talk on 122.800. The demo prints
 the join link, and any CID logs in with the password `demo`.
 
 ```sh
 make client gui-demo
 build/gui-demo --pilots 24 --chatter --link-file demo.link     # in one terminal; prints the link
-DEMO_PW=demo ./openfsd-client --link "$(cat demo.link)" --cid 2001 --label OBS1 \
-    --password-env DEMO_PW --connect --tune 122.800            # in another
+./openfsd-client --link "$(cat demo.link)" --cid 2001 --label OBS1   # in another: the launcher
+DEMO_PW=demo ./openfsd-client --map --link "$(cat demo.link)" --cid 2001 --label OBS1 \
+    --password-env DEMO_PW --tune 122.800                      # or a map on its own
 ```
 
-## The window
+## The map
 
-The traffic map fills the upper left. The traffic list is at the top right with the selected
-aircraft below it, chat and the log run along the bottom, and the status bar sits underneath.
-Screenshots of the demo network show:
+The map fills the window. Above it is a bar with the connection, at the right the traffic list,
+and below it chat; a thin footer under everything has the connection's numbers. Screenshots of the
+demo network show:
 
-- **Connect form** over an empty map. The form shows the join link, CID, callsign and name, a
-  masked password field, a note on whether a password is needed, and the three peer-to-peer
-  choices. The status bar reads *OFFLINE, not connected*. The log pane shows where the device key
-  was created.
-- **Map**: the map is dark blue-black. It has a lat/lon grid labelled in degrees and minutes, and
-  green range rings around the centre cross labelled in nautical miles. Airborne aircraft are
-  green diamonds and aircraft on the ground are grey squares. The selected aircraft is amber.
-  Each airborne aircraft has a line showing where it will be in one minute. Each aircraft has a
-  three-line data block: callsign; altitude (`A045` below 18,000 ft, `FL350` above, `GND` on the
-  ground) with a climb `^` or descent `v` mark and the ground speed in knots; and the aircraft
-  type from its flight plan. Data blocks sit in one of eight places around their symbol, chosen
-  so they overlap little and do not jump between frames. A leader line joins block and symbol.
-  The corners show the map's range and centre, the position under the mouse, and how many
-  aircraft are on the map and in view.
-- **Traffic list**: callsign, type, altitude and ground speed for everything in view, in callsign
-  order. A filter field above it matches callsign or type. A *Network* search field below the
-  filter sends `LABEL_SEARCH` and lists the matches with their distance. Clicking a match selects
-  it if it is in view, and otherwise opens a private chat with it.
-- **Selected**: role and rating, session id, CID, name, aircraft, position, altitude, speed and
-  track, heading and vertical speed, and squawk and transponder mode. For controllers it shows
-  facility, frequencies and range. Below that are the buttons *Flight plan*
-  (`FLIGHT_PLAN_QUERY`), *Message* and *Centre*, then the flight plan: route, rules, aircraft,
-  cruise level and TAS, departure times, en route and fuel times, the route string and remarks.
-  Selecting a pilot asks for its plan once.
-- **Chat**: one tab per channel, with unread counts. The channels are *Server* (notices and
-  errors, read-only), one per private conversation, one per frequency, and Broadcast, ATC and
-  Nearby when such text arrives. Type in the field at the bottom and press Enter or *Send*. The
-  *Tune* field opens a frequency channel. The server gives a frequency message to everyone who
-  can see the sender ([v2 server](v2-server.md)), so the observer sees frequency text from the
-  traffic on its map.
-- **Status bar**: the state (*CONNECTING*, *ONLINE*, *RECONNECTING*, *FAILED*). Then the callsign,
-  server and how you logged in (password or device key), the round-trip time and packet loss of
-  the transport, and the drops, resumes and failovers. Last come the peer-to-peer mode with its
-  peer count (and how many of them are direct), the off/group/nearby switch, and *Disconnect*.
-- **Log**: the client's log lines and the session's events, such as logins, resumes, failovers,
-  refusals and errors from the server.
+- **Top bar**: a dot and the state (*Connecting*, *Online*, *Reconnecting*, *Couldn't connect*),
+  the callsign, and the network's name and server. At the right: *Find a callsign*, which filters
+  the traffic list as you type, and on Enter selects the one aircraft that matches or searches the
+  whole network (`LABEL_SEARCH`); the peer-to-peer choice; and *Log off*, which closes the window.
+- **Map**: the earth is a globe seen from far away (an orthographic projection), dark blue-black
+  on darker space, with its edge outlined once you zoom out far enough to see it. Coastlines and
+  land borders are drawn at a level of detail that follows the zoom: Natural Earth's 1:110m for
+  the whole globe, 1:50m for a continent and 1:10m for a region (see *How it works*). The map
+  has a lat/lon grid labelled in degrees and minutes, and range rings around the centre cross
+  labelled in nautical miles. A chip at the top reads the range, or *whole globe*, and the centre,
+  and the position under the mouse when it is on the globe, with its distance and bearing from the
+  centre. Airborne aircraft are green diamonds and aircraft on the ground are grey squares. The
+  selected aircraft is amber. Each airborne aircraft has a line showing where it will be in one
+  minute. Each aircraft has a three-line data block in a monospaced face: callsign; altitude
+  (`A045` below 18,000 ft, `FL350` above, `GND` on the ground) with a climb `↑` or descent `↓` mark
+  and the ground speed in knots; and the aircraft type from its flight plan. Data blocks sit in one
+  of eight places around their symbol, chosen so they overlap little and do not jump between
+  frames. A leader line joins block and symbol. *+* and *−* at the lower right zoom.
+- **Selected aircraft**: a card over the map's upper left, with × to close it. Its callsign, role,
+  type and name; *Centre*, *Follow* (keeps the map on it until you drag) and *Message*; altitude,
+  vertical speed, ground speed, track and heading, squawk and transponder mode, position, and CID
+  and rating. For controllers it shows facility, frequencies and range. Then the flight plan,
+  asked for once when you select a pilot (*Refresh* asks again, `FLIGHT_PLAN_QUERY`): departure
+  → destination and alternate, rules, aircraft, cruise level and TAS, times and fuel, the route
+  and remarks.
+- **Traffic**: callsign, type, altitude and ground speed for everything in view, in callsign order,
+  with a dot for airborne or on the ground. Network search results show above it with their
+  distance; clicking one selects it if it is in view, and otherwise opens a private chat with it.
+- **Chat**: one tab per channel, with unread counts, and a *Log* tab. The channels are *Server*
+  (notices and errors, read-only), one per private conversation, one per frequency, and Broadcast,
+  ATC and Nearby when such text arrives. Type in the field at the bottom and press Enter or *Send*;
+  the field says where the text goes. The frequency field and *Tune* open a frequency channel. The
+  server gives a frequency message to everyone who can see the sender ([v2 server](v2-server.md)),
+  so the observer sees frequency text from the traffic on its map. ▼ folds the panel to its tabs.
+- **Footer**: how you logged in (password or device key), the round-trip time and packet loss of
+  the transport, the drops, resumes and failovers, peer-to-peer peers (and how many are direct),
+  and how many aircraft are on the map.
+- **Couldn't connect**: when a login fails for good (a wrong password, say), a card over the map
+  says why, with *Try again* and *Close window*.
 
 Mouse: drag to pan, scroll to zoom about the pointer, right-click to centre the map there, and click
 an aircraft or its data block to select it.
@@ -286,14 +342,29 @@ an aircraft or its data block to select it.
 
 The code is in three layers under `src/gui/`. Only the window layer knows about windows or OpenGL.
 
+**Two processes.** `openfsd-client` is one program. With no `--map` it runs the launcher
+(`launcher.c`); with `--map` it runs a map window (`mapwin.c`). *Open map* starts the program again
+with `--map`, the network's settings on the command line and the password on its standard input
+(never on a command line or in the environment). The launcher then follows the map through its
+status file and sends it `show` and `close` (*Settings and keys*). A map that crashes takes only
+its own window; the launcher, other maps and vPilot go on. Passwords stay the launcher's
+business: when a map reports that a login with a typed password worked, the launcher keeps the
+password in the key store if the network says so.
+
 | File | Does | Tested by |
 |---|---|---|
-| `model.c` | The view model: everything the window shows, built from client core events. That covers status, traffic and shown positions, controller frequencies, selection, flight plans, search results, chat channels and the log. It also holds the map's math: an azimuthal equidistant projection centred on the view, pan and zoom, picking, data block placement and redraw pacing. No I/O, clock or threads | `tests/unit/test_gui_model.c` |
+| `model.c` | The view model: everything the window shows, built from client core events. That covers status, traffic and shown positions, controller frequencies, selection, flight plans, search results, chat channels and the log. It also holds the map's math: an orthographic (globe) projection centred on the view, pan and zoom, picking, data block placement and redraw pacing. No I/O, clock or threads | `tests/unit/test_gui_model.c` |
+| `geo.c`, `geo_data.c` | the base map: coastlines and land borders at three levels of detail, which chunks are in view, projecting, cutting lines at the horizon and the viewport's edges, thinning. `geo_data.c` holds the data, compiled in from `third_party/naturalearth/geo.bin`. No I/O, clock or threads | `tests/unit/test_gui_geo.c` |
 | `settings.c`, `png.c` | the settings file and the device key; a PNG writer for `--screenshot` (no zlib) | `test_gui_model.c` |
 | `session.c` | One [client core](link.md) (`src/client`) on a UDP socket and an event loop. It logs in as an observer, feeds events and each frame's positions into the model, and does the window's actions | `tests/unit/test_gui_session.c`, against a real server |
-| `ui.c` | the screens, in Nuklear: reads the model, calls the session | the smoke test below |
-| `backend_glfw.c` | the window, input, HiDPI and OpenGL drawing; the only file with platform or GL code | the smoke test below |
-| `main.c` | options, settings, the main loop | |
+| `mapstat.c` | the map's status and command files: paths, the status as JSON and back, commands. No I/O | `tests/unit/test_gui_mapstat.c` |
+| `widgets.c` | the look: colours, the Nuklear style, and the widgets both windows use (buttons, fields with hints, a password field, tabs, rows, cards, pills) | the screenshots |
+| `ui_launcher.c`, `ui_map.c` | the two windows' screens, in Nuklear: they read the model and the launcher's state, and ask for what the user does | the screenshots |
+| `fonts.c` | the fonts, compiled in from `third_party/fonts/` | |
+| `backend_glfw.c` | the window, input, HiDPI, fonts and OpenGL drawing; the only file with platform or GL code | the smoke test below |
+| `main.c` | options; runs the launcher or a map | |
+| `launcher.c` | the launcher: settings, the key store, starting maps and vPilot and following them, updates and adapters | |
+| `mapwin.c` | a map window: its session, its status file, the main loop | |
 | `update.c` | updates, the pure half: version order, channels, picking the release from GitHub's list, reading and checking a signed manifest | `tests/unit/test_gui_update.c` |
 | `updater.c`, `platform.c` | updates, the rest: runs `curl` as a child process polled from the main loop (no threads), checks the download, swaps the program; `platform.c` has the processes, files and paths for POSIX and Win32 | the update drills below |
 
@@ -303,7 +374,7 @@ without blocking. Then it draws, but only if something changed. A change is inpu
 model shows (a message, a login, traffic entering or leaving), or motion. The motion interval is how
 long the fastest aircraft on the screen takes to move half a pixel, between 16 ms and 1 s. Frames
 are capped at 60 a second. With traffic moving at normal zoom the client draws a few frames a
-second. With nothing moving it draws once a second for the status bar. On the development Mac it
+second. With nothing moving it draws once a second for the footer. On the development Mac it
 used about 1.5 % of one core while watching 24 aircraft.
 
 **Smooth motion.** The model does not extrapolate on its own. Each frame, `session.c` asks the
@@ -319,15 +390,45 @@ the map's corners; the server limits the range to 1500 nm. The scope is sent aga
 size changes by more than a sixth, at most every 2 s. The server's OBS sweep refreshes a scope
 every 12 s, and the blended poses keep the map moving in between.
 
-**HiDPI.** The interface works in logical units, which are framebuffer pixels divided by the
-window's scale. The font (ProggyClean, embedded in Nuklear) is baked at the real pixel density, so
-text is sharp on Retina and on scaled Windows screens. The window can be resized, down to 640×420.
+**The globe.** The map is an orthographic projection: the earth as seen from far away, so
+zooming out ends with the whole globe in view, round, with only its near side drawn. Distances
+from the centre are true near the centre and shrink toward the globe's edge (a point *d* nm away
+is *R* sin(*d*/*R*) out, *R* the earth's radius), so range rings bunch up near the edge. The range
+in the corner and in `--range` is the great-circle distance to the nearer edge of the map. Zooming
+holds the point under the pointer still; off the globe, or near its edge, it zooms about the centre
+instead, so the globe does not spin.
+
+**Coastlines and borders.** `tools/naturalearth.py` packs Natural Earth 5.1.2's coastlines and land
+borders at 1:110m, 1:50m and 1:10m (about 29,000, 90,000 and 490,000 points, with long segments
+split every 0.25°) into 2.6 MB of delta-coded varints, `third_party/naturalearth/geo.bin`. The
+build compiles it into the client with `tools/embed.c`. At start the client turns the points into
+unit vectors and cuts the lines into chunks of at most 64 points. Each chunk has a cap on the
+sphere, the circle that holds it. Each frame:
+
+1. **Pick the level** by scale: 1:110m below 0.15 pixels per nm, 1:50m below 1.5, 1:10m above
+   that.
+2. **Skip chunks out of view.** A chunk is skipped when its cap misses the view's cap: the circle
+   out to the farthest corner, at most the horizon.
+3. **Draw the rest.** The client projects the points and cuts the lines at the horizon and at the
+   map's edges. It drops any point within a pixel of the last one kept.
+
+Zoomed out on the whole globe it draws about 10,000 points; zoomed in it draws only what is on
+the screen.
+
+**HiDPI and fonts.** The interface works in logical units, which are framebuffer pixels divided by
+the window's scale. The fonts (Inter for text, JetBrains Mono for data blocks and routes, from
+`third_party/fonts/`) are baked at the real pixel density, so text is sharp on Retina and on scaled
+Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800×520 (a map).
 
 ## Tests
 
 - `test_gui_model.c` (`make test`, `make asan`) checks the following:
   - Projection round trips for six centres (the pole, the date line, the equator), 24 bearings
-    and six distances. True distances and north-up are checked too.
+    and six distances out to the horizon. Screen distances (*R* sin(*d*/*R*)) and north-up are
+    checked too, and the far side has no position.
+  - Ranges round-trip up to the horizon and past it (the whole globe in view). A point off the
+    globe unprojects to its edge and says so.
+  - Zooming with the pointer off the globe keeps the centre.
   - Pan and zoom keep the point under the cursor in place.
   - Labels avoid overlaps and the edges, and keep their place.
   - Events change the state as expected. That includes login, refusal, drop and resume,
@@ -338,6 +439,18 @@ text is sharp on Retina and on scaled Windows screens. The window can be resized
   - Picking, the filter and the redraw pacing behave correctly.
   - The settings file round-trips, and no password appears in it.
   - The PNG writer produces valid chunks, CRCs, stored deflate blocks and Adler-32.
+- `test_gui_geo.c` (`make test`, `make asan`) checks the following:
+  - A small data set loads into the expected chunks and levels.
+  - Every truncation of the data, a trailing byte, bad magic, level or kind, a line of one point
+    and a latitude past the pole are refused.
+  - The packed Natural Earth data loads, with each level finer than the one before.
+  - Lines show where they should: coast at the Strait of Dover at every level, coast and no border at
+    Dublin Airport, borders and no coast at Basel, and nothing in the middle of Ireland at 15 nm
+    or in the middle of the Pacific.
+  - Every point drawn is inside the viewport, and on the globe's near side when it is whole or
+    seen edge on.
+  - Thinning keeps a 300 nm view far under the level's points, and the level never gets coarser
+    as the map zooms in.
 - `test_gui_session.c` (`make test`) starts a real v2 server on loopback with four simulated pilots,
   and logs in through `session.c` with a password. It checks the following:
   - The device key gets registered.
@@ -351,6 +464,9 @@ text is sharp on Retina and on scaled Windows screens. The window can be resized
   - Logging in again without a password uses the device key.
   - An unregistered key without a password ends in *enter the password*.
   - Bad input to the form is refused.
+- `test_gui_mapstat.c` (`make test`, `make asan`) checks the status file's path, a status round
+  trip (quotes and newlines in the reason, no login yet), what is refused (not JSON, no state, an
+  unknown state), and the commands.
 - `test_gui_update.c` (`make test`) checks version order (the same as openfsdctl's), channel
   choice, picking a release (drafts, channels, skipped versions, missing manifests), manifest
   signatures (a changed byte, the wrong key, a different version or platform) and the update lines
@@ -363,9 +479,9 @@ text is sharp on Retina and on scaled Windows screens. The window can be resized
   process, renames the running program aside and starts the new one.
 - **Headless smoke test** (Linux, by hand): on Debian 13 with Xvfb and Mesa's llvmpipe, build
   `make client gui-demo`. Run `build/gui-demo --chatter`, then
-  `xvfb-run -s '-screen 0 1600x1000x24' ./openfsd-client --connect ... --screenshot shot.png
+  `xvfb-run -s '-screen 0 1600x1000x24' ./openfsd-client --map ... --screenshot shot.png
   --exit-after 20`, and look at the PNG. A run covered four things: the connect form; a password
-  login with 24 aircraft, DLH100 selected with its flight plan and 122.800 chatter; a second login
+  login with 24 aircraft, EIN100 selected with its flight plan and 122.800 chatter; a second login
   with the device key alone; and an `xwd` capture of the X screen while the client ran. Rendering
   20 s of that in software took 2.7 s of CPU. On macOS the same runs open a real window.
 
@@ -373,8 +489,10 @@ text is sharp on Retina and on scaled Windows screens. The window can be resized
 
 - An observer only; no pilot or controller roles (use [openfsd link](link.md) with a pilot or ATC
   client for those).
-- No map data: no coastlines, airports or airspace, only the grid and range rings.
-- ASCII and Latin-1 text: other characters show as `?` (the embedded font).
-- The password field shows stars, and copying from it copies stars. The form's copy is wiped when
-  the connection starts; the client core keeps one in memory (for reconnecting) until you
-  disconnect.
+- The base map has coastlines and land borders only: no airports, airspace, lakes or rivers.
+- Natural Earth draws borders as the line of control in force, which some countries dispute.
+- ASCII and Latin-1 text, and a few symbols (dashes, arrows, quotes): other characters show as `?`
+  (the glyphs baked from the fonts).
+- The password field shows stars, and copying from it copies stars. The launcher's copy is wiped when
+  it starts the map (or once it is in the key store); the map's client core keeps one in memory (for
+  reconnecting) until it logs off.

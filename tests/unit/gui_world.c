@@ -77,8 +77,8 @@ static void on_pilot(void *ud, v2c *c, const v2c_event *ev)
 
 static void file_plan(pilot *p)
 {
-    static const char *const deps[] = {"EDDF", "EDDM", "EGLL", "LFPG", "EHAM", "LSZH"};
-    static const char *const dests[] = {"LEMD", "LIRF", "EKCH", "LOWW", "EBBR", "ESSA"};
+    static const char *const deps[] = {"EIDW", "EIDW", "EIDW", "EGLL", "EHAM", "LEMD"};
+    static const char *const dests[] = {"EGLL", "LFPG", "KJFK", "EIDW", "EIDW", "EIDW"};
     char ac[24];
     v2_msg m;
     size_t k = p->i % 6u;
@@ -100,9 +100,9 @@ static void file_plan(pilot *p)
     m.u.fp.plan.min_enroute = slice_cstr("10");
     m.u.fp.plan.hrs_fuel = slice_cstr("4");
     m.u.fp.plan.min_fuel = slice_cstr("0");
-    m.u.fp.plan.alternate = slice_cstr("EDDK");
+    m.u.fp.plan.alternate = slice_cstr("EINN");
     m.u.fp.plan.remarks = slice_cstr("PBN/A1B1D1 /V/ DEMO TRAFFIC");
-    m.u.fp.plan.route = slice_cstr("SULUS UZ29 TORPI Z39 KULOK DCT DEMO");
+    m.u.fp.plan.route = slice_cstr("LIFFY UL975 WAL UY53 NUGRA DCT DEMO");
     if (v2c_send(p->c, &m) == 0)
         p->filed = 1;
 }
@@ -142,7 +142,7 @@ static void truth(const pilot *p, uint64_t now, uint64_t t0, v2_motion *m)
 
 gw *gw_start(const gw_config *cfg)
 {
-    static const char *const airlines[] = {"DLH", "BAW", "AFR", "KLM", "SWR", "EZY", "RYR", "UAE"};
+    static const char *const airlines[] = {"EIN", "RYR", "BAW", "DLH", "KLM", "AFR", "EAI", "UAE"};
     static const char *const types[] = {"A320", "B738", "A321", "E190", "A20N", "B77W", "A359", "CRJ9"};
     gw *w;
     v2srv_config vc;

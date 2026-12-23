@@ -1,9 +1,9 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The GUI client's operating-system helpers for its updates (updater.c):
- * child processes (curl, ditto, rm), the running binary's path, replacing
- * files, opening a web page. With backend_glfw.c, the client's only
+/* The GUI client's operating-system helpers: child processes (curl, ditto,
+ * rm for updates; map windows and adapters for the launcher), the running
+ * binary's path, replacing files, opening a web page, the key store. With backend_glfw.c, the client's only
  * platform code (POSIX and Win32). Paths are UTF-8.
  */
 #ifndef OPENFSD_GUI_PLATFORM_H
@@ -24,14 +24,20 @@ plat_proc *plat_spawn(const char *const *argv, const char *out_path, const char 
 int plat_poll(plat_proc *p, int *code);
 /* Stop it and free p. */
 void plat_kill(plat_proc *p);
+/* plat_spawn with `input` (n bytes) on the child's standard input, which is
+ * then closed, and its output discarded: the launcher starts a map window
+ * this way, its password on stdin. NULL if it could not start. */
+plat_proc *plat_spawn_input(const char *const *argv, const char *input, size_t n);
+/* Forget p and leave the child running (it outlives this process). */
+void plat_release(plat_proc *p);
 /* Start argv and leave it running on its own (the relaunch). 0 or -1. */
 int plat_detach(const char *const *argv);
 /* plat_detach, with `input` (n bytes) on the program's standard input,
  * which is then closed: how a secret reaches a child without a command
  * line or an environment. 0 or -1. */
+int plat_detach_input(const char *const *argv, const char *input, size_t n);
 /* Seconds since the file last changed: 0, or -1 if it is not there. */
 int plat_age_s(const char *path, double *age);
-int plat_detach_input(const char *const *argv, const char *input, size_t n);
 
 /* The OS key store, for the launcher's saved passwords: the Windows
  * Credential Manager, the macOS Keychain, or the Secret Service (GNOME

@@ -40,8 +40,8 @@ int main(int argc, char **argv)
     memset(&cfg, 0, sizeof cfg);
     cfg.listen = "127.0.0.1:6810";
     cfg.pilots = 24;
-    cfg.lat = 50.03;
-    cfg.lon = 8.57;
+    cfg.lat = 53.42; /* EIDW, Dublin Airport */
+    cfg.lon = -6.27;
     for (i = 1; i < argc; i++) {
         const char *o = argv[i], *v = i + 1 < argc ? argv[i + 1] : "";
         uint64_t n;

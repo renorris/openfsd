@@ -3,7 +3,7 @@
 
 /* The GUI client's view model (src/gui/model.c), settings file
  * (src/gui/settings.c) and screenshot writer (src/gui/png.c): text
- * formatting, map projection round trips, pan and zoom, label placement,
+ * formatting, globe projection round trips, pan and zoom, label placement,
  * chat routing, client core events into state, picking, filtering, redraw
  * pacing. No window, socket or clock. */
 #include <math.h>
@@ -80,13 +80,14 @@ static void test_text(void)
 
 static void test_projection(void)
 {
-    static const double centres[][2] = {{0, 0}, {50.03, 8.57}, {-33.9, 151.2}, {70, -150}, {10, 179.9}, {-60, -0.5}};
-    static const double dists[] = {0.5, 10, 250, 1500, 4000, 9000};
+    static const double centres[][2] = {{0, 0}, {53.42, -6.27}, {-33.9, 151.2}, {70, -150}, {10, 179.9}, {-60, -0.5}};
+    static const double dists[] = {0.5, 10, 250, 1500, 4000, 5300};
+    const double R = 180.0 / 3.14159265358979323846 * 60.0; /* nm per radian */
     gm_view v;
     size_t c, d;
-    int b, ok_rt = 1, ok_dist = 1, ok_north = 1;
+    int b, ok_rt = 1, ok_dist = 1, ok_north = 1, ok_far = 1;
     double worst = 0;
-    T_CASE("gui map: azimuthal equidistant projection round trips");
+    T_CASE("gui map: orthographic (globe) projection round trips");
     for (c = 0; c < sizeof centres / sizeof centres[0]; c++) {
         gm_view_init(&v, centres[c][0], centres[c][1], 100.0, 1200, 800);
         for (d = 0; d < sizeof dists / sizeof dists[0]; d++) {
@@ -107,11 +108,11 @@ static void test_projection(void)
                     ok_rt = 0;
                 if (fabs(lat2 - lat) > worst)
                     worst = fabs(lat2 - lat);
-                /* distances from the centre are true */
+                /* d nm from the centre is sin(d / R) * R out on the screen */
                 dx = (double)x - 600.0;
                 dy = (double)y - 400.0;
                 r = sqrt(dx * dx + dy * dy) / v.ppnm;
-                if (fabs(r - dists[d]) > dists[d] * 1e-5 + 0.01)
+                if (fabs(r - R * sin(dists[d] / R)) > dists[d] * 1e-5 + 0.01)
                     ok_dist = 0;
                 /* north is up and east is right at the centre */
                 if (b == 0 && dists[d] <= 250 && (fabs(dx) > 0.01 || dy >= 0))
@@ -120,10 +121,19 @@ static void test_projection(void)
                     ok_north = 0;
             }
         }
+        /* the far side has no position */
+        for (b = 0; b < 360; b += 15) {
+            double lat, lon;
+            float x, y;
+            gm_destination(v.lat0, v.lon0, (double)b, 5500.0, &lat, &lon);
+            if (gm_project(&v, lat, lon, &x, &y) != -1)
+                ok_far = 0;
+        }
     }
     T_ASSERT(ok_rt);
     T_ASSERT(ok_dist);
     T_ASSERT(ok_north);
+    T_ASSERT(ok_far);
     T_ASSERT(worst < 1e-3);
     /* the centre is the viewport's middle, also when the viewport moves */
     gm_view_init(&v, 50, 8, 40, 800, 600);
@@ -131,16 +141,37 @@ static void test_projection(void)
     {
         float x, y;
         double lat, lon;
+        double r;
         T_EQ_INT(gm_project(&v, 50, 8, &x, &y), 0);
         T_ASSERT(fabsf(x - 500.0f) < 0.001f && fabsf(y - 350.0f) < 0.001f);
-        gm_unproject(&v, 500, 350, &lat, &lon);
+        T_EQ_INT(gm_unproject(&v, 500, 350, &lat, &lon), 0);
         T_ASSERT(fabs(lat - 50) < 1e-9 && fabs(lon - 8) < 1e-9);
         /* the antipode has no position */
         T_EQ_INT(gm_project(&v, -50, -172, &x, &y), -1);
-        /* range: 40 nm to the nearer edge */
-        T_ASSERT(fabs(v.ppnm - 300.0 / 40.0) < 1e-9);
-        T_ASSERT(fabs(gm_view_radius_nm(&v) - 500.0 / v.ppnm) < 1e-9);
+        /* range: 40 nm (great circle) to the nearer edge */
+        T_ASSERT(fabs(v.ppnm - 300.0 / (R * sin(40.0 / R))) < 1e-9);
+        T_ASSERT(fabs(gm_view_radius_nm(&v) - R * asin(500.0 / v.ppnm / R)) < 1e-9);
         T_ASSERT(fabs(gm_view_range_nm(&v) - 40.0) < 1e-9);
+        T_EQ_INT(gm_view_whole(&v), 0);
+        T_ASSERT(fabs(gm_globe_px(&v) - R * v.ppnm) < 1e-9);
+        /* ranges round trip up to the horizon and past it (the whole globe) */
+        for (r = 100.0; r < 9000.0; r += 700.0) {
+            gm_view_init(&v, 50, 8, r, 800, 600);
+            if (fabs(gm_view_range_nm(&v) - r) > 1e-6)
+                break;
+            if (gm_view_whole(&v) != (r > R * 3.14159265358979323846 / 2.0))
+                break;
+            /* the farthest corner is at most the horizon */
+            if (gm_view_radius_nm(&v) > R * 3.14159265358979323846 / 2.0 + 1e-9)
+                break;
+        }
+        T_ASSERT(r >= 9000.0);
+        /* off the globe: the point on its edge in that direction, and -1 */
+        gm_view_init(&v, 0, 0, 8000, 800, 600);
+        T_EQ_INT(gm_unproject(&v, 795, 300, &lat, &lon), -1);
+        T_ASSERT(fabs(lat) < 1e-6 && fabs(lon - 90.0) < 1e-6);
+        T_EQ_INT(gm_unproject(&v, 450, 300, &lat, &lon), 0);
+        T_ASSERT(lon > 0.0 && lon < 90.0);
     }
     /* binary angles */
     T_EQ_INT(gm_lat_bin(-90.0), 0);
@@ -163,7 +194,7 @@ static void test_pan_zoom(void)
     float x, y;
     int i, ok = 1;
     T_CASE("gui map: zoom keeps the point under the cursor, pan follows the drag");
-    gm_view_init(&v, 50.03, 8.57, 40, 1000, 700);
+    gm_view_init(&v, 53.42, -6.27, 40, 1000, 700);
     gm_unproject(&v, 830, 120, &lat, &lon);
     for (i = 0; i < 20; i++) {
         gm_view_zoom(&v, i % 3 == 2 ? 0.7 : 1.25, 830, 120);
@@ -178,8 +209,14 @@ static void test_pan_zoom(void)
     for (i = 0; i < 100; i++)
         gm_view_zoom(&v, 0.5, 500, 350);
     T_ASSERT(v.ppnm >= GM_PPNM_MIN);
+    /* off the globe the zoom is about the centre: the globe does not spin */
+    gm_view_init(&v, 53.42, -6.27, 7000, 1000, 700);
+    gm_view_zoom(&v, 0.8, 990, 20);
+    T_ASSERT(fabs(v.lat0 - 53.42) < 1e-9 && fabs(v.lon0 - -6.27) < 1e-9);
+    gm_view_zoom(&v, 1.25, 990, 20);
+    T_ASSERT(fabs(v.lat0 - 53.42) < 1e-9 && fabs(v.lon0 - -6.27) < 1e-9);
     /* pan */
-    gm_view_init(&v, 50.03, 8.57, 40, 1000, 700);
+    gm_view_init(&v, 53.42, -6.27, 40, 1000, 700);
     gm_unproject(&v, 300, 400, &lat, &lon);
     gm_view_pan(&v, 120, -45);
     T_EQ_INT(gm_project(&v, lat, lon, &x, &y), 0);
@@ -680,8 +717,8 @@ static void test_settings(void)
     a.p2p = V2_P2P_GROUP;
     memcpy(a.p2p_group, "club7", 6);
     a.have_view = 1;
-    a.lat = 50.03333;
-    a.lon = -8.5706;
+    a.lat = 53.42139;
+    a.lon = -6.27007;
     a.range_nm = 40;
     T_EQ_INT(gset_network_of(link, net), 0);
     T_EQ_INT(strlen(net), 64);
@@ -699,7 +736,7 @@ static void test_settings(void)
     T_EQ_STR(b.real_name, "Jane Doe");
     T_EQ_INT(b.p2p, V2_P2P_GROUP);
     T_EQ_STR(b.p2p_group, "club7");
-    T_ASSERT(b.have_view && fabs(b.lat - 50.03333) < 1e-5 && fabs(b.lon + 8.5706) < 1e-5 && b.range_nm == 40.0);
+    T_ASSERT(b.have_view && fabs(b.lat - 53.42139) < 1e-5 && fabs(b.lon + 6.27007) < 1e-5 && b.range_nm == 40.0);
     T_EQ_INT(gset_device_registered(&b, net, 1234567), 1);
     T_EQ_INT(gset_device_registered(&b, net, 1234568), 0);
     gset_set_device(&b, net, 1234567, 0);

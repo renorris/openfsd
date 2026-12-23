@@ -19,8 +19,9 @@
  *     results (LABEL_RESULT);
  *   - text chat in channels (private per session, per frequency, broadcast,
  *     nearby, ATC, server) and a log;
- *   - the map: an azimuthal equidistant projection centred on the view,
- *     zoom and pan, picking, label placement and how often to redraw.
+ *   - the map: an orthographic projection centred on the view (the earth
+ *     as a globe seen from far away), zoom and pan, picking, label
+ *     placement and how often to redraw.
  */
 #ifndef OPENFSD_GUI_MODEL_H
 #define OPENFSD_GUI_MODEL_H
@@ -66,7 +67,7 @@ int gm_parse_freq(const char *z, uint32_t *khz);
 
 /* ---- the map ------------------------------------------------------------------------- */
 
-#define GM_PPNM_MIN 0.02  /* pixels per nm: the whole earth fits */
+#define GM_PPNM_MIN 0.04  /* pixels per nm at the centre: the globe is 275 pixels across */
 #define GM_PPNM_MAX 400.0 /* an apron */
 
 typedef struct {
@@ -77,20 +78,33 @@ typedef struct {
 
 void gm_view_init(gm_view *v, double lat, double lon, double range_nm, float w, float h);
 void gm_view_set_rect(gm_view *v, float x, float y, float w, float h);
-/* Screen position of a point. 0, or -1 within 1 nm of the antipode (no
- * position there). */
+/* Screen position of a point. 0, or -1 on the far side of the globe (more
+ * than 90 degrees from the centre: no position there). Distances from the
+ * centre are true at the centre and shrink toward the globe's edge: a point
+ * d nm away is sin(d / R) * R nm out on the screen (R the earth's radius in
+ * nm). */
 int gm_project(const gm_view *v, double lat, double lon, float *x, float *y);
-/* The point at a screen position (any; beyond the antipode circle the
- * distance is clamped to it). */
-void gm_unproject(const gm_view *v, float x, float y, double *lat, double *lon);
+/* The point at a screen position (any; off the globe, the point on its edge
+ * in that direction). 0, or -1 when (x, y) is off the globe. */
+int gm_unproject(const gm_view *v, float x, float y, double *lat, double *lon);
+/* The globe's radius on the screen, pixels. */
+double gm_globe_px(const gm_view *v);
 /* Drag the map by (dx, dy) pixels: what was under p is now under p + d. */
 void gm_view_pan(gm_view *v, float dx, float dy);
-/* Zoom by factor (> 1: in) keeping the point under (ax, ay) where it is. */
+/* Zoom by factor (> 1: in) keeping the point under (ax, ay) where it is;
+ * about the centre when (ax, ay) is off the globe or would be after. */
 void gm_view_zoom(gm_view *v, double factor, float ax, float ay);
-/* Distance from the centre to the farthest corner, nm. */
+/* Great-circle distance from the centre to the farthest corner, nm; the
+ * horizon (90 degrees) when a corner is off the globe. */
 double gm_view_radius_nm(const gm_view *v);
-/* From the centre to the nearer edge (what gm_view_init takes). */
+/* From the centre to the nearer edge (what gm_view_init takes): the
+ * great-circle distance while that edge is on the globe; past the globe's
+ * edge, the horizon plus the screen distance beyond it, so zoom levels
+ * with the whole globe in view still differ. */
 double gm_view_range_nm(const gm_view *v);
+/* Whether the nearer edge is past the globe's edge (the whole globe's width
+ * or height is in view). */
+int gm_view_whole(const gm_view *v);
 /* Great-circle distance in nm and initial true bearing in degrees. */
 double gm_dist_nm(double lat1, double lon1, double lat2, double lon2);
 double gm_bearing_deg(double lat1, double lon1, double lat2, double lon2);

@@ -823,7 +823,7 @@ void gupd_view_get(const gupd *u, gupd_view *v)
     v->percent = -1;
     memcpy(v->note, u->note, sizeof v->note);
     if (u->job == J_ADAPTER) {
-        v->state = GUPD_IDLE; /* the Programs window shows it */
+        v->state = GUPD_IDLE; /* the launcher's updates page shows it */
         return;
     }
     switch (u->step) {

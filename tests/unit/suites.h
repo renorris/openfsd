@@ -45,6 +45,8 @@
     X(roles)        \
     X(p2p)          \
     X(gui_model)    \
+    X(gui_geo)      \
+    X(gui_mapstat)  \
     X(gui_session)  \
     X(gui_update)
 

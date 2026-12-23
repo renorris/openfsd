@@ -13,14 +13,28 @@
 #include "gui/backend.h"
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include <GLFW/glfw3.h>
 
+#include "gui/fonts.h"
 #include "gui/png.h"
 
-#define FONT_PX 13.0f /* ProggyClean's design size, in logical units */
+/* The fonts (gb_font), in logical units: interface, bold, title, small and
+ * the map's monospaced data blocks. */
+static const struct {
+    int file; /* GF_* */
+    float px;
+} FONTS[GB_FONTS] = {{GF_REGULAR, 14.0f}, {GF_SEMIBOLD, 14.0f}, {GF_SEMIBOLD, 20.0f}, {GF_REGULAR, 12.0f},
+                     {GF_MONO, 12.0f}};
+
+/* What the fonts are baked with: Latin-1, then the punctuation, arrows and
+ * marks the screens use (dashes, bullet, ellipsis, arrows, minus, triangles,
+ * dot, check). */
+static const nk_rune GLYPHS[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2190, 0x2193, 0x2212, 0x2212, 0x25B2, 0x25B2,
+                                 0x25BC, 0x25BC, 0x25CF, 0x25CF, 0x2713, 0x2713, 0};
 
 struct vtx {
     float pos[2];
@@ -38,7 +52,7 @@ struct gb {
     struct nk_context ctx;
     struct nk_font_atlas atlas;
     int have_atlas, have_ctx;
-    struct nk_font *font;
+    struct nk_font *font[GB_FONTS];
     struct nk_draw_null_texture null_tex;
     GLuint tex;
     struct nk_buffer cmds, verts, idx;
@@ -66,16 +80,33 @@ static float window_scale(gb *b)
 static int bake_font(gb *b)
 {
     const void *img;
-    int w = 0, h = 0;
+    int w = 0, h = 0, k;
     float scale = window_scale(b);
     if (b->have_atlas)
         nk_font_atlas_clear(&b->atlas);
     nk_font_atlas_init_default(&b->atlas);
     b->have_atlas = 1;
     nk_font_atlas_begin(&b->atlas);
-    b->font = nk_font_atlas_add_default(&b->atlas, FONT_PX * scale, NULL);
+    for (k = 0; k < GB_FONTS; k++) {
+        struct nk_font_config cfg = nk_font_config(FONTS[k].px * scale);
+        size_t n = 0;
+        const unsigned char *ttf = gf_ttf(FONTS[k].file, &n);
+        cfg.range = GLYPHS;
+        cfg.oversample_h = 2;
+        cfg.oversample_v = 1;
+        /* the atlas reads the file in place and never writes to it */
+        b->font[k] = ttf != NULL && n > 0
+                         ? nk_font_atlas_add_from_memory(&b->atlas, (void *)(uintptr_t)ttf, (nk_size)n,
+                                                         FONTS[k].px * scale, &cfg)
+                         : NULL;
+        if (b->font[k] == NULL)
+            b->font[k] = nk_font_atlas_add_default(&b->atlas, FONTS[k].px * scale, NULL);
+    }
     img = nk_font_atlas_bake(&b->atlas, &w, &h, NK_FONT_ATLAS_RGBA32);
-    if (b->font == NULL || img == NULL)
+    for (k = 0; k < GB_FONTS; k++)
+        if (b->font[k] == NULL)
+            return -1;
+    if (img == NULL)
         return -1;
     if (b->tex == 0)
         glGenTextures(1, &b->tex);
@@ -85,12 +116,13 @@ static int bake_font(gb *b)
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, img);
     nk_font_atlas_end(&b->atlas, nk_handle_id((int)b->tex), &b->null_tex);
     /* Baked for the pixels, measured in logical units: glyphs are drawn at
-     * FONT_PX units from a texture with `scale` times the detail. */
-    b->font->handle.height = FONT_PX;
+     * their size in units from a texture with `scale` times the detail. */
+    for (k = 0; k < GB_FONTS; k++)
+        b->font[k]->handle.height = FONTS[k].px;
     b->font_scale = scale;
     b->scale = scale;
     if (b->have_ctx)
-        nk_style_set_font(&b->ctx, &b->font->handle);
+        nk_style_set_font(&b->ctx, &b->font[GB_FONT_UI]->handle);
     return 0;
 }
 
@@ -285,7 +317,7 @@ static void on_glfw_error(int code, const char *text)
     (void)text; /* reported through gb_open's err */
 }
 
-gb *gb_open(const char *title, int w, int h, float scale, char *err, size_t err_cap)
+gb *gb_open(const char *title, int w, int h, int min_w, int min_h, float scale, char *err, size_t err_cap)
 {
     gb *b;
     const char *why = NULL;
@@ -315,8 +347,8 @@ gb *gb_open(const char *title, int w, int h, float scale, char *err, size_t err_
     glfwSetWindowUserPointer(b->win, b);
     glfwMakeContextCurrent(b->win);
     glfwSwapInterval(1);
-    glfwSetWindowSizeLimits(b->win, 640, 420, GLFW_DONT_CARE, GLFW_DONT_CARE);
-    if (bake_font(b) != 0 || !nk_init_default(&b->ctx, &b->font->handle)) {
+    glfwSetWindowSizeLimits(b->win, min_w, min_h, GLFW_DONT_CARE, GLFW_DONT_CARE);
+    if (bake_font(b) != 0 || !nk_init_default(&b->ctx, &b->font[GB_FONT_UI]->handle)) {
         why = "cannot set up the font";
         gb_close(b);
         goto fail_text;
@@ -379,6 +411,22 @@ void gb_close(gb *b)
 struct nk_context *gb_nk(gb *b) { return &b->ctx; }
 
 int gb_should_close(const gb *b) { return glfwWindowShouldClose(b->win); }
+
+const struct nk_user_font *gb_font(const gb *b, int which)
+{
+    return &b->font[which >= 0 && which < GB_FONTS ? which : GB_FONT_UI]->handle;
+}
+
+void gb_set_title(gb *b, const char *title) { glfwSetWindowTitle(b->win, title); }
+
+void gb_focus(gb *b)
+{
+    if (glfwGetWindowAttrib(b->win, GLFW_ICONIFIED))
+        glfwRestoreWindow(b->win);
+    glfwShowWindow(b->win);
+    glfwFocusWindow(b->win);
+    b->events++;
+}
 
 unsigned gb_wait(gb *b, int timeout_ms)
 {
@@ -448,7 +496,7 @@ int gb_render(gb *b, buf *shot)
     cfg.line_AA = NK_ANTI_ALIASING_ON;
 
     glViewport(0, 0, fw, fh);
-    glClearColor(0.055f, 0.086f, 0.118f, 1.0f);
+    glClearColor(0.051f, 0.067f, 0.090f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_TRANSFORM_BIT);
     glDisable(GL_CULL_FACE);

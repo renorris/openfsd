@@ -190,8 +190,8 @@ static void test_observer(void)
     memset(&wc, 0, sizeof wc);
     wc.listen = "127.0.0.1:0";
     wc.pilots = PILOTS;
-    wc.lat = 50.03;
-    wc.lon = 8.57;
+    wc.lat = 53.42;
+    wc.lon = -6.27;
     wc.l = f.l;
     f.w = gw_start(&wc);
     T_ASSERT(f.w != NULL);
@@ -201,7 +201,7 @@ static void test_observer(void)
     T_ASSERT(run_until(&f, pilots_online, &want));
     memset(seed, 0x5a, sizeof seed);
     ed25519_keypair(pub, dev, seed);
-    gm_view_init(&f.v, 50.03, 8.57, 40.0, 1000, 700);
+    gm_view_init(&f.v, 53.42, -6.27, 40.0, 1000, 700);
 
     /* log in with the password; the device key gets registered */
     f.s = connect_as(&f, GW_PASSWORD, dev, 0);
@@ -220,7 +220,7 @@ static void test_observer(void)
     T_ASSERT(run_until(&f, traffic_shown, NULL));
     for (i = 0; i < f.m->ntr; i++) {
         gm_traffic *t = &f.m->tr[i];
-        T_ASSERT(gm_dist_nm(50.03, 8.57, t->lat, t->lon) < 40.0);
+        T_ASSERT(gm_dist_nm(53.42, -6.27, t->lat, t->lon) < 40.0);
     }
     p0 = session_of(&f, gw_pilot_label(f.w, 0));
     p1 = session_of(&f, gw_pilot_label(f.w, 1));
@@ -276,10 +276,10 @@ static void test_observer(void)
     {
         gm_plan *p = gm_plan_find(f.m, p0);
         T_EQ_INT(p->state, GM_PLAN_HAVE);
-        T_EQ_STR(p->dep, "EDDF");
-        T_EQ_STR(p->dest, "LEMD");
+        T_EQ_STR(p->dep, "EIDW");
+        T_EQ_STR(p->dest, "EGLL");
         T_EQ_STR(p->aircraft, "A320/L");
-        T_ASSERT(strstr(p->route, "TORPI") != NULL);
+        T_ASSERT(strstr(p->route, "LIFFY") != NULL);
     }
 
     /* a label search, case-insensitive on the way in */

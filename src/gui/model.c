@@ -220,46 +220,48 @@ void gm_view_init(gm_view *v, double lat, double lon, double range_nm, float w, 
     v->lon0 = wrap180(lon);
     if (range_nm < 0.1)
         range_nm = 0.1;
-    /* range_nm from the centre to the nearer edge */
+    /* range_nm from the centre to the nearer edge (gm_view_range_nm) */
+    if (range_nm < NM_PER_RAD * PI / 2.0)
+        range_nm = NM_PER_RAD * sin(range_nm / NM_PER_RAD);
+    else
+        range_nm = range_nm - NM_PER_RAD * PI / 2.0 + NM_PER_RAD;
     v->ppnm = clamp_ppnm((double)(v->w < v->h ? v->w : v->h) / 2.0 / range_nm);
 }
+
+double gm_globe_px(const gm_view *v) { return NM_PER_RAD * v->ppnm; }
 
 int gm_project(const gm_view *v, double lat, double lon, float *x, float *y)
 {
     double p0 = v->lat0 * DEG, p = lat * DEG, dl = (lon - v->lon0) * DEG;
-    double cosc = sin(p0) * sin(p) + cos(p0) * cos(p) * cos(dl), c, k, xr, yr;
-    if (cosc > 1.0)
-        cosc = 1.0;
-    if (cosc < -1.0)
-        cosc = -1.0;
-    c = acos(cosc);
-    if (c > PI - 1.0 / NM_PER_RAD)
-        return -1;
-    k = c < 1e-9 ? 1.0 : c / sin(c);
-    xr = k * cos(p) * sin(dl);
-    yr = k * (cos(p0) * sin(p) - sin(p0) * cos(p) * cos(dl));
+    double cosc = sin(p0) * sin(p) + cos(p0) * cos(p) * cos(dl), xr, yr;
+    if (cosc < 0.0)
+        return -1; /* the far side */
+    xr = cos(p) * sin(dl);
+    yr = cos(p0) * sin(p) - sin(p0) * cos(p) * cos(dl);
     *x = (float)((double)v->x + (double)v->w / 2.0 + xr * NM_PER_RAD * v->ppnm);
     *y = (float)((double)v->y + (double)v->h / 2.0 - yr * NM_PER_RAD * v->ppnm);
     return 0;
 }
 
-void gm_unproject(const gm_view *v, float x, float y, double *lat, double *lon)
+int gm_unproject(const gm_view *v, float x, float y, double *lat, double *lon)
 {
     double xr = ((double)x - (double)v->x - (double)v->w / 2.0) / v->ppnm / NM_PER_RAD;
     double yr = -((double)y - (double)v->y - (double)v->h / 2.0) / v->ppnm / NM_PER_RAD;
     double rho = sqrt(xr * xr + yr * yr), c, p0 = v->lat0 * DEG, s;
+    int rc = 0;
     if (rho < 1e-12) {
         *lat = v->lat0;
         *lon = v->lon0;
-        return;
+        return 0;
     }
-    c = rho;
-    if (c > PI) {
-        /* beyond the antipode: the circle's edge in that direction */
-        xr = xr / rho * PI;
-        yr = yr / rho * PI;
-        rho = c = PI;
+    if (rho > 1.0) {
+        rc = -1;
+        /* off the globe: its edge in that direction */
+        xr /= rho;
+        yr /= rho;
+        rho = 1.0;
     }
+    c = asin(rho);
     s = cos(c) * sin(p0) + yr * sin(c) * cos(p0) / rho;
     if (s > 1.0)
         s = 1.0;
@@ -267,6 +269,7 @@ void gm_unproject(const gm_view *v, float x, float y, double *lat, double *lon)
         s = -1.0;
     *lat = asin(s) / DEG;
     *lon = wrap180(v->lon0 + atan2(xr * sin(c), rho * cos(p0) * cos(c) - yr * sin(p0) * sin(c)) / DEG);
+    return rc;
 }
 
 void gm_view_pan(gm_view *v, float dx, float dy)
@@ -279,13 +282,21 @@ void gm_view_pan(gm_view *v, float dx, float dy)
 
 void gm_view_zoom(gm_view *v, double factor, float ax, float ay)
 {
-    double lat, lon;
+    double lat, lon, ppnm = clamp_ppnm(v->ppnm * factor);
+    double dx = (double)ax - (double)v->x - (double)v->w / 2.0, dy = (double)ay - (double)v->y - (double)v->h / 2.0;
+    double d = sqrt(dx * dx + dy * dy);
     int i;
     if (!(factor > 0))
         return;
+    /* Off the globe, or near its edge after the zoom, there is no point to
+     * hold (or holding it would spin the globe): zoom about the centre. */
+    if (d >= 0.95 * NM_PER_RAD * v->ppnm || d >= 0.95 * NM_PER_RAD * ppnm) {
+        v->ppnm = ppnm;
+        return;
+    }
     gm_unproject(v, ax, ay, &lat, &lon);
-    v->ppnm = clamp_ppnm(v->ppnm * factor);
-    for (i = 0; i < 3; i++) {
+    v->ppnm = ppnm;
+    for (i = 0; i < 8; i++) {
         float px, py;
         if (gm_project(v, lat, lon, &px, &py) != 0)
             break;
@@ -297,14 +308,17 @@ void gm_view_zoom(gm_view *v, double factor, float ax, float ay)
 
 double gm_view_radius_nm(const gm_view *v)
 {
-    double hw = (double)v->w / 2.0, hh = (double)v->h / 2.0;
-    return sqrt(hw * hw + hh * hh) / v->ppnm;
+    double hw = (double)v->w / 2.0, hh = (double)v->h / 2.0, s = sqrt(hw * hw + hh * hh) / v->ppnm;
+    return s >= NM_PER_RAD ? NM_PER_RAD * PI / 2.0 : NM_PER_RAD * asin(s / NM_PER_RAD);
 }
 
 double gm_view_range_nm(const gm_view *v)
 {
-    return (double)(v->w < v->h ? v->w : v->h) / 2.0 / v->ppnm;
+    double s = (double)(v->w < v->h ? v->w : v->h) / 2.0 / v->ppnm;
+    return s < NM_PER_RAD ? NM_PER_RAD * asin(s / NM_PER_RAD) : s - NM_PER_RAD + NM_PER_RAD * PI / 2.0;
 }
+
+int gm_view_whole(const gm_view *v) { return (double)(v->w < v->h ? v->w : v->h) / 2.0 / v->ppnm >= NM_PER_RAD; }
 
 double gm_dist_nm(double lat1, double lon1, double lat2, double lon2)
 {

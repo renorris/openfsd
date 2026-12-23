@@ -24,13 +24,24 @@
 
 typedef struct gb gb;
 
-/* Open a window of w x h logical units. scale > 0 overrides the screen's
- * scale. NULL with a reason in err. */
-gb *gb_open(const char *title, int w, int h, float scale, char *err, size_t err_cap);
+/* The fonts, baked from third_party/fonts at the window's pixel density:
+ * the interface (Inter, 14), its bold (14), titles (20), small print (12)
+ * and the map's data blocks (JetBrains Mono, 12). */
+enum { GB_FONT_UI = 0, GB_FONT_BOLD, GB_FONT_TITLE, GB_FONT_SMALL, GB_FONT_MONO, GB_FONTS };
+
+/* Open a window of w x h logical units, never smaller than min_w x min_h.
+ * scale > 0 overrides the screen's scale. NULL with a reason in err. */
+gb *gb_open(const char *title, int w, int h, int min_w, int min_h, float scale, char *err, size_t err_cap);
 void gb_close(gb *b);
 
 struct nk_context *gb_nk(gb *b);
 int gb_should_close(const gb *b);
+/* A font (GB_FONT_*). Valid until the next gb_input_end: a move to a screen
+ * of another density bakes them again. */
+const struct nk_user_font *gb_font(const gb *b, int which);
+void gb_set_title(gb *b, const char *title);
+/* Bring the window to the front (restored if minimised) and focus it. */
+void gb_focus(gb *b);
 
 /* Wait up to timeout_ms for window events (0: only those pending). Returns
  * how many arrived since the last frame (input, resize, focus, refresh). */

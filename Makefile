@@ -71,7 +71,8 @@ BIN     ?= openfsd
 LIB_SRC  = $(filter-out src/gui/%,$(sort $(wildcard src/*/*.c src/*/*/*.c)))
 # The GUI client's headless half (view model, settings, session, PNG): pure
 # or socket code only, so the unit tests link it; the window half is below.
-GUI_CORE_SRC = src/gui/model.c src/gui/png.c src/gui/session.c src/gui/settings.c
+GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c src/gui/session.c src/gui/settings.c \
+               src/gui/mapstat.c
 # updates, the pure half: version order, release choice, the signed manifest
 GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c src/gui/adapters.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
@@ -308,7 +309,8 @@ liblink-windows:
 # to build it. GUI_OS: macos (Cocoa, NSGL), x11 (X11, GLX: Linux and the
 # BSDs; needs the X11 and GL headers) or windows (Win32, WGL).
 CLIENT_BIN ?= openfsd-client
-GUI_UI_SRC  = src/gui/ui.c src/gui/backend_glfw.c src/gui/main.c src/gui/updater.c src/gui/platform.c
+GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/backend_glfw.c src/gui/fonts.c \
+              src/gui/main.c src/gui/launcher.c src/gui/mapwin.c src/gui/updater.c src/gui/platform.c
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
 NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
 $(GUI_UI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear -isystem third_party/glfw/include
@@ -407,6 +409,24 @@ $(ASSETS_H): $(EMBED) $(ASSETS)
 
 $(BUILD)/src/web/assets.o: $(ASSETS_H)
 
+# The GUI client's coastlines and borders (third_party/naturalearth), the same way.
+GEO_H = $(BUILD)/gen/gui_geo.h
+$(GEO_H): $(EMBED) third_party/naturalearth/geo.bin
+	@mkdir -p $(dir $@)
+	$(EMBED) $@ GEO_BIN=third_party/naturalearth/geo.bin
+
+$(BUILD)/src/gui/geo_data.o: $(GEO_H)
+
+# The GUI client's fonts (third_party/fonts), the same way.
+FONTS_H = $(BUILD)/gen/gui_fonts.h
+$(FONTS_H): $(EMBED) third_party/fonts/Inter-Regular.ttf third_party/fonts/Inter-SemiBold.ttf \
+            third_party/fonts/JetBrainsMonoNL-Medium.ttf
+	@mkdir -p $(dir $@)
+	$(EMBED) $@ FONT_REGULAR=third_party/fonts/Inter-Regular.ttf FONT_SEMIBOLD=third_party/fonts/Inter-SemiBold.ttf \
+	    FONT_MONO=third_party/fonts/JetBrainsMonoNL-Medium.ttf
+
+$(BUILD)/src/gui/fonts.o: $(FONTS_H)
+
 $(SQLITE_OBJ): third_party/sqlite/sqlite3.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(OPT) $(SQLITE_FLAGS) $(CFLAGS) -w -c -o $@ $<
@@ -425,6 +445,18 @@ contract: $(BIN)
 crash-test: $(BIN)
 	python3 tests/crash/crash_restart.py ./$(BIN)
 
+# The Linux server bundle install.sh installs (the release workflow builds it
+# statically in Alpine): dist/openfsd-linux-ARCH.tar.gz.
+DIST_ARCH ?= $(shell uname -m | sed 's/arm64/aarch64/; s/amd64/x86_64/')
+DIST_OUT  ?= dist/openfsd-linux-$(DIST_ARCH).tar.gz
+dist: $(BIN)
+	sh tools/dist.sh ./$(BIN) $(VERSION) $(DIST_OUT)
+
+# install.sh (openfsdctl) against this tree: lint, its helpers, and every
+# setting, API path, log line and CLI command it relies on (AGENTS.md).
+ctl-check:
+	bash tests/ctl/check.sh
+
 hygiene:
 	@! git ls-files | grep -E '\.(exe|dll|nupkg|pdb|db|db-wal|db-shm|db-journal|sqlite3?|pem|key|p12)$$|^\.research/|^docs/(design|research|security)/|(^|/)\.env(\..*)?$$' || \
 	    (echo "hygiene: binaries, databases, secrets, .research or private docs tracked" && false)
@@ -438,18 +470,6 @@ hooks:
 
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe
-# The Linux server bundle install.sh installs (the release workflow builds it
-# statically in Alpine): dist/openfsd-linux-ARCH.tar.gz.
-DIST_ARCH ?= $(shell uname -m | sed 's/arm64/aarch64/; s/amd64/x86_64/')
-DIST_OUT  ?= dist/openfsd-linux-$(DIST_ARCH).tar.gz
-dist: $(BIN)
-	sh tools/dist.sh ./$(BIN) $(VERSION) $(DIST_OUT)
-
-# install.sh (openfsdctl) against this tree: lint, its helpers, and every
-# setting, API path, log line and CLI command it relies on (AGENTS.md).
-ctl-check:
-	bash tests/ctl/check.sh
-
 
 -include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
