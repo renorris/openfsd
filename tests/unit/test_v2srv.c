@@ -1,0 +1,1966 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The v2 server (src/v2srv) with v2 client cores (src/client) on the
+ * simulated network (sim.h): login, view and tiers, latest-state recovery
+ * under loss, text by session id, duplicate labels, label search, flight
+ * plans, sectors and fencing, kills, rate limits, resume across a restart,
+ * key pinning. The plaintext FSD interop runs over real loopback sockets
+ * (test_v2srv_fsd at the end). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "fsd_client.h"
+#include "harness.h"
+#include "sim.h"
+#include "suites.h"
+
+#include "client/client.h"
+#include "core/log.h"
+#include "crypto/keytext.h"
+#include "fsd/peer.h"
+#include "net/gate.h"
+#include "net/sock.h"
+#include "store/store.h"
+#include "transport/driver.h"
+#include "v2/filter.h"
+#include "v2srv/v2srv.h"
+
+#define SEC 1000000ull
+#define MS 1000ull
+#define MAXC 28
+
+/* ---- harness --------------------------------------------------------------------------- */
+
+typedef struct tcl tcl;
+struct tcl {
+    struct h2 *h;
+    int idx;
+    v2c *c;
+    sim_node *n;
+    int online, resumed, failed, fail_code, killed, offline, failovers;
+    uint64_t session;
+    /* flying: position at fly_t0 and velocity north (m/s) */
+    int fly;
+    double lat0, lon0, alt_m, vn_ms;
+    uint64_t fly_t0, next_frame;
+    uint16_t xpdr;
+    /* what arrived */
+    char texts[2048];
+    int ntexts;
+    uint64_t text_from;
+    int errors[64];
+    int nerrors;
+    int binds, unbinds, states, demands;
+    int tiers[64];
+    int ntiers;
+    int sector_res[16];
+    long long sector_term[16];
+    uint64_t sector_owner[16];
+    int nsector;
+    int fps;
+    char fp_route[256];
+    int label_results, label_count;
+    uint64_t label_first;
+    int msgs[256];
+};
+
+typedef struct h2 {
+    sim sm;
+    sim_node *sn;
+    v2srv *v;
+    v2srv_config cfg;
+    noise_keypair key;
+    store *db;
+    tp_addr saddr;
+    tcl cl[MAXC];
+    int ncl;
+    long long unix_ms;
+} h2;
+
+static void test_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
+{
+    (void)ctx;
+    memset(out, 0, sizeof *out);
+    if (len != 2 || memcmp(secret, "pw", 2) != 0)
+        return;
+    out->ok = 1;
+    if (cid == 1000)
+        out->max_rating = 12; /* supervisor */
+    else if (cid == 1002)
+        out->max_rating = 0;  /* suspended */
+    else if (cid == 1001)
+        out->max_rating = 1;
+    else
+        out->max_rating = 5;
+}
+
+static uint64_t srv_clock(void *ud) { return ((h2 *)ud)->sm.now; /* the server node runs on sim time */ }
+
+static long long fake_unix(void *ud)
+{
+    h2 *h = ud;
+    return h->unix_ms + (long long)(h->sm.now / 1000u);
+}
+
+static void srv_emit(void *ud, const tp_addr *to, const uint8_t *p, size_t n)
+{
+    h2 *h = ud;
+    sim_transmit(&h->sm, h->sn, to, p, n);
+}
+
+static uint64_t srv_pump(sim *s, sim_node *n, uint64_t now)
+{
+    h2 *h = n->ud;
+    (void)s;
+    if (h->v == NULL)
+        return UINT64_MAX;
+    return v2srv_poll(h->v, now);
+}
+
+static uint32_t deg_lat(double d) { return (uint32_t)((d + 90.0) * 4294967296.0 / 360.0); }
+static uint32_t deg_lon(double d)
+{
+    double v = d * 4294967296.0 / 360.0;
+    return v < 0 ? (uint32_t)(int64_t)(v + 4294967296.0) : (uint32_t)v;
+}
+
+static void truth_at(const tcl *t, uint64_t now, v2_motion *m)
+{
+    double dt = (double)(now - t->fly_t0) / 1e6;
+    double north_m = t->vn_ms * dt;
+    memset(m, 0, sizeof *m);
+    m->kind = V2_MODEL_FULL;
+    m->lat = deg_lat(t->lat0 + north_m / 1852.0 / 60.0);
+    m->lon = deg_lon(t->lon0);
+    m->alt = (int32_t)(t->alt_m * 100.0);
+    m->hdg = t->vn_ms >= 0 ? 0 : 32768;
+    m->vn = (int32_t)(t->vn_ms * 100.0);
+    m->disc.lights = V2_LIGHT_NAV;
+    m->disc.engines = 3;
+    m->disc.xpdr_code = t->xpdr;
+    m->disc.xpdr_mode = V2_XPDR_MODE_C;
+}
+
+static uint64_t cl_pump(sim *s, sim_node *n, uint64_t now)
+{
+    tcl *t = n->ud;
+    uint64_t next;
+    (void)s;
+    if (t->c == NULL)
+        return UINT64_MAX;
+    next = v2c_poll(t->c, now);
+    if (t->fly && v2c_online(t->c)) {
+        if (now >= t->next_frame) {
+            v2_motion m;
+            truth_at(t, now, &m);
+            (void)v2c_set_own(t->c, &m, now);
+            t->next_frame = now + 100 * MS;
+            (void)v2c_poll(t->c, now);
+        }
+        if (t->next_frame < next)
+            next = t->next_frame;
+    }
+    return next;
+}
+
+static void on_cev(void *ud, v2c *c, const v2c_event *ev)
+{
+    tcl *t = ud;
+    (void)c;
+    switch (ev->type) {
+    case V2C_EV_ONLINE:
+        t->online++;
+        t->resumed += ev->resumed;
+        t->session = ev->session;
+        break;
+    case V2C_EV_LOGIN_FAILED:
+        t->failed++;
+        t->fail_code = ev->code;
+        break;
+    case V2C_EV_KILLED: t->killed++; break;
+    case V2C_EV_OFFLINE: t->offline++; break;
+    case V2C_EV_FAILOVER: t->failovers++; break;
+    case V2C_EV_BIND: t->binds++; break;
+    case V2C_EV_UNBIND: t->unbinds++; break;
+    case V2C_EV_STATE: t->states++; break;
+    case V2C_EV_DEMAND:
+        t->demands++;
+        if (t->ntiers < 64)
+            t->tiers[t->ntiers++] = v2c_demand(c)->tier;
+        break;
+    case V2C_EV_MESSAGE: {
+        const v2_msg *m = ev->msg;
+        if (m->type < 256)
+            t->msgs[m->type]++;
+        if (m->type == V2_MSG_TEXT) {
+            size_t k = strlen(t->texts);
+            if (k + m->u.text.text.n + 2 < sizeof t->texts) {
+                memcpy(t->texts + k, m->u.text.text.p, m->u.text.text.n);
+                t->texts[k + m->u.text.text.n] = '|';
+                t->texts[k + m->u.text.text.n + 1] = '\0';
+            }
+            t->ntexts++;
+            t->text_from = m->u.text.from;
+        } else if (m->type == V2_MSG_ERROR) {
+            if (t->nerrors < 64)
+                t->errors[t->nerrors++] = m->u.error.code;
+        } else if (m->type == V2_MSG_SECTOR_RESULT) {
+            if (t->nsector < 16) {
+                t->sector_res[t->nsector] = m->u.sector_result.result;
+                t->sector_term[t->nsector] = (long long)m->u.sector_result.term;
+                t->sector_owner[t->nsector] = m->u.sector_result.owner;
+                t->nsector++;
+            }
+        } else if (m->type == V2_MSG_FLIGHT_PLAN) {
+            size_t k = m->u.fp.plan.route.n < sizeof t->fp_route - 1u ? m->u.fp.plan.route.n : sizeof t->fp_route - 1u;
+            t->fps++;
+            memcpy(t->fp_route, m->u.fp.plan.route.p, k);
+            t->fp_route[k] = '\0';
+        } else if (m->type == V2_MSG_LABEL_RESULT) {
+            t->label_results++;
+            t->label_count = m->u.result.count;
+            t->label_first = m->u.result.count ? m->u.result.c[0].session : 0;
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+static int count_errors(const tcl *t, int code)
+{
+    int i, n = 0;
+    for (i = 0; i < t->nerrors; i++)
+        n += t->errors[i] == code;
+    return n;
+}
+
+static void h_server(h2 *h)
+{
+    h->cfg.clock = srv_clock;
+    h->cfg.clock_ud = h;
+    h->v = v2srv_start(&h->cfg, NULL, NULL, NULL);
+    T_ASSERT(h->v != NULL);
+    if (h->sn == NULL) {
+        h->sn = sim_add(&h->sm, v2srv_endpoint(h->v), &h->saddr, 0);
+        h->sn->pump = srv_pump;
+        h->sn->ud = h;
+    } else {
+        h->sn->ep = v2srv_endpoint(h->v);
+    }
+}
+
+static void h_init(h2 *h, uint64_t seed)
+{
+    uint8_t priv[32];
+    size_t i;
+    memset(h, 0, sizeof *h);
+    sim_init(&h->sm, seed);
+    for (i = 0; i < sizeof priv; i++)
+        priv[i] = (uint8_t)(i * 7u + 1u);
+    noise_keypair_from_private(&h->key, priv);
+    h->saddr = sim_addr4(10, 0, 0, 1, 6810);
+    h->db = store_open(":memory:");
+    T_ASSERT(h->db != NULL);
+    for (i = 1000; i <= 1010; i++) {
+        store_user u;
+        memset(&u, 0, sizeof u);
+        u.cid = (int)i;
+        snprintf(u.first_name, sizeof u.first_name, "User");
+        snprintf(u.password_hash, sizeof u.password_hash, "x");
+        u.network_rating = 5;
+        T_EQ_INT(store_user_create(h->db, &u), 0);
+    }
+    h->unix_ms = 1800000000000LL;
+    v2srv_config_defaults(&h->cfg);
+    h->cfg.external = 1;
+    h->cfg.listen = "10.0.0.1:6810";
+    h->cfg.key = h->key;
+    h->cfg.auth = test_auth;
+    h->cfg.emit = srv_emit;
+    h->cfg.emit_ud = h;
+    h->cfg.random = sim_random_cb;
+    h->cfg.random_ud = &h->sm;
+    h->cfg.build_threads = 2;
+    h->cfg.db = h->db;
+    h->cfg.unix_ms = fake_unix;
+    h->cfg.unix_ud = h;
+    h_server(h);
+}
+
+static void h_free(h2 *h)
+{
+    int i;
+    for (i = 0; i < h->ncl; i++) {
+        h->cl[i].n->ep = NULL;
+        v2c_free(h->cl[i].c);
+    }
+    if (h->v) {
+        h->sn->ep = NULL;
+        v2srv_stop(h->v);
+    }
+    store_close(h->db);
+    sim_free(&h->sm);
+}
+
+static const uint8_t *second_key; /* h_client_key: a second server at the same address (failover) */
+static const tp_addr *client_ip;  /* h_client_key: this address (a new port each) instead of one each */
+/* h_client_key: this transport private key instead of a random one, and this
+ * resume token to start with. */
+static const uint8_t *client_priv;
+static const v2c_resume *client_resume;
+static struct { sim *sm; const uint8_t *priv; } fixed_rng;
+
+static void fixed_first_cb(void *ud, void *out, size_t n)
+{
+    (void)ud;
+    if (fixed_rng.priv != NULL && n == 32) { /* the first call: the static key */
+        memcpy(out, fixed_rng.priv, 32);
+        fixed_rng.priv = NULL;
+        return;
+    }
+    sim_random_cb(fixed_rng.sm, out, n);
+}
+
+static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint8_t role, uint8_t rating,
+                         const uint8_t *pub)
+{
+    tcl *t = &h->cl[h->ncl];
+    v2c_config cc;
+    tp_addr a = sim_addr4(10, 0, 1, (uint8_t)(h->ncl + 1), 40000);
+    if (client_ip != NULL) {
+        a = *client_ip;
+        a.port = (uint16_t)(40000 + h->ncl);
+    }
+    int64_t off = (int64_t)(h->ncl * 1000003);
+    memset(t, 0, sizeof *t);
+    t->h = h;
+    t->idx = h->ncl++;
+    v2c_config_defaults(&cc);
+    cc.servers[0].addr = h->saddr;
+    memcpy(cc.servers[0].pub, pub, 32);
+    cc.nservers = 1;
+    if (second_key != NULL) {
+        cc.servers[1].addr = h->saddr;
+        memcpy(cc.servers[1].pub, second_key, 32);
+        cc.nservers = 2;
+    }
+    cc.cid = (uint32_t)cid;
+    cc.secret = pw;
+    cc.label = label;
+    cc.role = role;
+    cc.rating = rating;
+    cc.real_name = "Test User";
+    cc.random = sim_random_cb;
+    cc.random_ud = &h->sm;
+    if (client_priv != NULL) {
+        fixed_rng.sm = &h->sm;
+        fixed_rng.priv = client_priv;
+        cc.random = fixed_first_cb;
+    }
+    cc.on_event = on_cev;
+    cc.ud = t;
+    t->c = v2c_new(&cc, (uint64_t)((int64_t)h->sm.now + off));
+    T_ASSERT(t->c != NULL);
+    t->n = sim_add(&h->sm, v2c_endpoint(t->c), &a, off);
+    t->n->pump = cl_pump;
+    t->n->ud = t;
+    t->xpdr = 01200;
+    if (client_resume != NULL)
+        T_EQ_INT(v2c_resume_set(t->c, client_resume, fake_unix(h) / 1000), 0);
+    T_EQ_INT(v2c_start(t->c, sim_node_now(t->n)), 0);
+    return t;
+}
+
+static tcl *h_client(h2 *h, int cid, const char *pw, const char *label, uint8_t role, uint8_t rating)
+{
+    return h_client_key(h, cid, pw, label, role, rating, h->key.pub);
+}
+
+static void run_for(h2 *h, uint64_t us) { (void)sim_run(&h->sm, h->sm.now + us, NULL, NULL); }
+
+static void fly(tcl *t, double lat, double lon, double alt_m, double vn_ms)
+{
+    t->fly = 1;
+    t->lat0 = lat;
+    t->lon0 = lon;
+    t->alt_m = alt_m;
+    t->vn_ms = vn_ms;
+    t->fly_t0 = sim_node_now(t->n);
+    t->next_frame = 0;
+}
+
+static int send_text(tcl *from, uint8_t kind, uint64_t to, const char *text)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_TEXT);
+    m.u.text.to.kind = kind;
+    m.u.text.to.session = to;
+    m.u.text.text = slice_cstr(text);
+    return v2c_send(from->c, &m);
+}
+
+/* ---- tests -------------------------------------------------------------------------------- */
+
+typedef struct {
+    int refusals;
+    int secret_seen;
+    char auth_failed[256];
+} login_log_seen;
+
+static void login_log_sink(void *ud, log_level lvl, const char *line)
+{
+    login_log_seen *ls = ud;
+    (void)lvl;
+    if (strstr(line, "wrong-s3cret") != NULL)
+        ls->secret_seen = 1;
+    if (strstr(line, "v2: login from ") == NULL)
+        return;
+    ls->refusals++;
+    if (strstr(line, "AUTH_FAILED") != NULL)
+        snprintf(ls->auth_failed, sizeof ls->auth_failed, "%s", line);
+}
+
+static void test_login(void)
+{
+    h2 h;
+    tcl *ok, *bad, *susp, *ban, *pin, *badlabel;
+    uint8_t wrong[32];
+    store_ban b;
+    login_log_seen ls;
+    log_level was = log_get_level();
+    T_CASE("v2srv login");
+    memset(&ls, 0, sizeof ls);
+    log_set_sink(login_log_sink, &ls);
+    log_set_level(LOG_INFO);
+    h_init(&h, 1);
+    memset(&b, 0, sizeof b);
+    snprintf(b.kind, sizeof b.kind, "cid");
+    snprintf(b.target, sizeof b.target, "1003");
+    snprintf(b.reason, sizeof b.reason, "test");
+    T_EQ_INT(store_ban_add(h.db, &b), 0);
+    memset(wrong, 0x5a, sizeof wrong);
+    ok = h_client(&h, 1004, "pw", "DLH123", V2_ROLE_PILOT, 1);
+    bad = h_client(&h, 1004, "wrong-s3cret", "DLH124", V2_ROLE_PILOT, 1);
+    susp = h_client(&h, 1002, "pw", "DLH125", V2_ROLE_PILOT, 1);
+    ban = h_client(&h, 1003, "pw", "DLH126", V2_ROLE_PILOT, 1);
+    pin = h_client_key(&h, 1004, "pw", "DLH127", V2_ROLE_PILOT, 1, wrong);
+    badlabel = h_client(&h, 1004, "pw", "SERVER", V2_ROLE_PILOT, 1);
+    run_for(&h, 17 * SEC);
+    T_EQ_INT(ok->online, 1);
+    T_ASSERT(v2c_online(ok->c));
+    T_EQ_INT((int)(ok->session >> 48), 1); /* edge 1 */
+    T_ASSERT((ok->session & 0xffffffffffffull) != 0);
+    T_ASSERT(ok->msgs[V2_MSG_SERVER_NOTICE] >= 1); /* MOTD */
+    T_EQ_INT(bad->online, 0);
+    T_EQ_INT(bad->failed, 1);
+    T_EQ_INT(bad->fail_code, V2_EC_AUTH_FAILED);
+    T_EQ_INT(susp->fail_code, V2_EC_SUSPENDED);
+    T_EQ_INT(ban->fail_code, V2_EC_SUSPENDED);
+    /* the core cannot even encode an invalid label: the server times the login out */
+    T_EQ_INT(badlabel->online, 0);
+    T_EQ_INT(count_errors(badlabel, V2_EC_AUTH_TIMEOUT), 1);
+    /* A server that does not hold the pinned key never completes the handshake. */
+    T_EQ_INT(pin->online, 0);
+    T_EQ_INT(pin->failed, 0);
+    T_ASSERT(!v2c_online(pin->c));
+    {
+        v2srv_stats st;
+        v2srv_get_stats(h.v, &st);
+        T_EQ_INT((long long)st.sessions, 1);
+        T_EQ_INT((long long)st.logins, 1);
+        T_ASSERT(st.login_failures >= 3);
+    }
+    h_free(&h);
+    log_set_sink(NULL, NULL);
+    log_set_level(was);
+
+    T_CASE("v2srv refused logins are logged at info, without what was sent");
+    T_ASSERT(ls.refusals >= 3);
+    T_ASSERT(strstr(ls.auth_failed, "(cid 1004) refused: AUTH_FAILED") != NULL);
+    T_ASSERT(strstr(ls.auth_failed, "10.0.1.") != NULL);
+    T_EQ_INT(ls.secret_seen, 0);
+}
+
+static int tier_seen(const tcl *t, int tier)
+{
+    int i;
+    for (i = 0; i < t->ntiers; i++)
+        if (t->tiers[i] == tier)
+            return 1;
+    return 0;
+}
+
+static void test_tiers(void)
+{
+    h2 h;
+    tcl *a, *b;
+    v2c_aircraft *ac;
+    int i, mono = 1;
+    T_CASE("v2srv tiers and demand as an aircraft approaches and leaves");
+    h_init(&h, 2);
+    a = h_client(&h, 1004, "pw", "AAA1", V2_ROLE_PILOT, 1);
+    b = h_client(&h, 1005, "pw", "BBB2", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(v2c_online(a->c) && v2c_online(b->c));
+    fly(a, 50.0, 8.0, 3000.0, 0.0);
+    fly(b, 50.0 + 60.0 / 60.0, 8.0, 3000.0, -500.0); /* 60 nm north, 500 m/s south */
+    run_for(&h, 5 * SEC);
+    T_EQ_INT((long long)v2c_count(a->c), 0); /* out of range */
+    /* closing: 60 nm at ~0.27 nm/s */
+    run_for(&h, 60 * SEC);
+    ac = v2c_find_session(a->c, b->session);
+    T_ASSERT(ac != NULL);
+    if (ac != NULL) {
+        T_EQ_STR(ac->label, "BBB2");
+        T_ASSERT(ac->have_state);
+    }
+    run_for(&h, 160 * SEC); /* passing overhead around t = 222 s */
+    T_ASSERT(tier_seen(a, V2_TIER_A));
+    T_ASSERT(tier_seen(b, V2_TIER_A));
+    T_ASSERT(tier_seen(a, V2_TIER_D) || tier_seen(a, V2_TIER_E));
+    /* approaching: tiers only get closer until A */
+    for (i = 1; i < a->ntiers && a->tiers[i - 1] != V2_TIER_A; i++)
+        if (a->tiers[i] > a->tiers[i - 1])
+            mono = 0;
+    T_ASSERT(mono);
+    run_for(&h, 260 * SEC); /* gone 70+ nm south */
+    T_EQ_INT((long long)v2c_count(a->c), 0);
+    T_ASSERT(a->unbinds >= 1);
+    T_ASSERT(a->ntiers > 0 && a->tiers[a->ntiers - 1] >= V2_TIER_E);
+    h_free(&h);
+}
+
+static void test_loss(void)
+{
+    h2 h;
+    tcl *a, *b;
+    v2c_aircraft *ac;
+    int i;
+    T_CASE("v2srv latest-state recovery on a lossy link");
+    h_init(&h, 3);
+    a = h_client(&h, 1004, "pw", "LOS1", V2_ROLE_PILOT, 1);
+    b = h_client(&h, 1005, "pw", "LOS2", V2_ROLE_PILOT, 1);
+    for (i = 0; i < (int)h.sm.nnodes; i++) {
+        h.sm.nodes[i].out.loss = 0.25;
+        h.sm.nodes[i].out.delay_us = 30 * MS;
+        h.sm.nodes[i].out.jitter_us = 10 * MS;
+    }
+    run_for(&h, 10 * SEC);
+    T_ASSERT(v2c_online(a->c) && v2c_online(b->c));
+    fly(a, 51.0, 0.0, 0.0, 0.0);
+    fly(b, 51.01, 0.0, 0.0, 0.0);
+    run_for(&h, 10 * SEC);
+    a->xpdr = 07000; /* one discrete change, then nothing moves */
+    run_for(&h, 20 * SEC);
+    ac = v2c_find_session(b->c, a->session);
+    T_ASSERT(ac != NULL);
+    if (ac != NULL) {
+        T_ASSERT(ac->have_state);
+        T_EQ_INT(ac->m.disc.xpdr_code, 07000);
+    }
+    {
+        v2c_stats st;
+        v2c_get_stats(a->c, &st);
+        T_ASSERT(st.states_sent >= 2);
+    }
+    h_free(&h);
+}
+
+static void test_text_labels(void)
+{
+    h2 h;
+    tcl *a, *b, *c;
+    v2_msg m;
+    T_CASE("v2srv text by session id, duplicate labels, label search");
+    h_init(&h, 4);
+    a = h_client(&h, 1004, "pw", "DUP", V2_ROLE_PILOT, 1);
+    b = h_client(&h, 1005, "pw", "DUP", V2_ROLE_PILOT, 1);
+    c = h_client(&h, 1006, "pw", "OTHER", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(a->online && b->online && c->online);
+    T_ASSERT(a->session != b->session);
+    fly(a, 40.0, -74.0, 1000.0, 0.0);
+    fly(b, 40.02, -74.0, 1000.0, 0.0);
+    fly(c, 40.04, -74.0, 1000.0, 0.0);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(send_text(c, V2_DEST_SESSION, b->session, "hello b"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(b->texts, "hello b|");
+    T_EQ_INT(b->text_from, (long long)c->session);
+    T_EQ_INT(a->ntexts, 0);
+    /* nobody */
+    T_EQ_INT(send_text(c, V2_DEST_SESSION, 0x1234567ull, "x"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(c, V2_EC_NO_SUCH_SESSION), 1);
+    /* both DUPs are in C's view under the same label */
+    {
+        v2c_aircraft *x = v2c_find_session(c->c, a->session), *y = v2c_find_session(c->c, b->session);
+        T_ASSERT(x != NULL && y != NULL);
+        if (x && y) {
+            T_EQ_STR(x->label, "DUP");
+            T_EQ_STR(y->label, "DUP");
+            T_ASSERT(x->handle != y->handle);
+        }
+    }
+    /* search: both, nearest first */
+    v2_msg_init(&m, V2_MSG_LABEL_SEARCH);
+    m.u.search.query_id = 7;
+    m.u.search.label = slice_cstr("DUP");
+    m.u.search.max = 8;
+    T_EQ_INT(v2c_send(c->c, &m), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(c->label_results, 1);
+    T_EQ_INT(c->label_count, 2);
+    T_EQ_INT(c->label_first, (long long)b->session);
+    /* a source that is not the sender */
+    v2_msg_init(&m, V2_MSG_TEXT);
+    m.u.text.from = a->session;
+    m.u.text.to.kind = V2_DEST_SESSION;
+    m.u.text.to.session = b->session;
+    m.u.text.text = slice_cstr("forged");
+    T_EQ_INT(v2c_send(c->c, &m), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(c, V2_EC_SOURCE_INVALID), 1);
+    T_ASSERT(strstr(b->texts, "forged") == NULL);
+    /* radio: frequency text reaches the ones in view */
+    v2_msg_init(&m, V2_MSG_TEXT);
+    m.u.text.to.kind = V2_DEST_FREQUENCY;
+    m.u.text.to.nfreq = 1;
+    m.u.text.to.freq_khz[0] = 122800;
+    m.u.text.text = slice_cstr("on unicom");
+    T_EQ_INT(v2c_send(a->c, &m), 0);
+    run_for(&h, 1 * SEC);
+    T_ASSERT(strstr(b->texts, "on unicom") != NULL);
+    T_ASSERT(strstr(c->texts, "on unicom") != NULL);
+    h_free(&h);
+}
+
+static void file_plan(tcl *t, const char *route)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+    m.u.fp.op = V2_FP_FILE;
+    m.u.fp.to.kind = V2_DEST_ALL_ATC;
+    m.u.fp.plan.rules = slice_cstr("I");
+    m.u.fp.plan.aircraft = slice_cstr("H/B744/L");
+    m.u.fp.plan.tas = slice_cstr("480");
+    m.u.fp.plan.dep = slice_cstr("EGLL");
+    m.u.fp.plan.dep_time = slice_cstr("1200");
+    m.u.fp.plan.alt = slice_cstr("FL350");
+    m.u.fp.plan.dest = slice_cstr("KJFK");
+    m.u.fp.plan.hrs_enroute = slice_cstr("7");
+    m.u.fp.plan.hrs_fuel = slice_cstr("9");
+    m.u.fp.plan.alternate = slice_cstr("KBOS");
+    m.u.fp.plan.remarks = slice_cstr("/V/");
+    m.u.fp.plan.route = slice_cstr(route);
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+static void query_plan(tcl *t, uint64_t subject)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_FLIGHT_PLAN_QUERY);
+    m.u.fp_query.subject = subject;
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+static void claim(tcl *t, const char *sector)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_SECTOR_CLAIM);
+    m.u.sector_claim.sector = slice_cstr(sector);
+    m.u.sector_claim.facility = 4;
+    m.u.sector_claim.freq_khz = 118505;
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+static void test_plans_sectors(void)
+{
+    h2 h;
+    tcl *p, *x, *y;
+    v2_msg m;
+    store_flightplan fp;
+    T_CASE("v2srv flight plans, sector claims and fencing");
+    h_init(&h, 5);
+    p = h_client(&h, 1004, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    x = h_client(&h, 1005, "pw", "EGLL_TWR", V2_ROLE_ATC, 4);
+    y = h_client(&h, 1006, "pw", "EGLL_TWR", V2_ROLE_ATC, 4);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p->online && x->online && y->online);
+    file_plan(p, "CPT UL9 STU");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->fps, 1); /* relayed to controllers */
+    T_EQ_STR(x->fp_route, "CPT UL9 STU");
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
+    T_ASSERT(strstr(fp.plan, "CPT UL9 STU") != NULL);
+    T_EQ_INT(fp.cid, 1004);
+    query_plan(y, p->session);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(y->fps, 2);
+    /* a pilot cannot amend */
+    v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+    m.u.fp.op = V2_FP_AMEND;
+    m.u.fp.subject = x->session;
+    T_EQ_INT(v2c_send(p->c, &m), 0);
+    run_for(&h, 1 * SEC);
+    T_ASSERT(count_errors(p, V2_EC_NOT_AUTHORIZED) >= 1);
+
+    claim(x, "EGLL_TWR");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->nsector, 1);
+    T_EQ_INT(x->sector_res[0], V2_SECTOR_GRANTED);
+    claim(y, "EGLL_TWR");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(y->nsector, 1);
+    T_EQ_INT(y->sector_res[0], V2_SECTOR_DENIED);
+    T_EQ_INT(y->sector_owner[0], (long long)x->session);
+    /* the pilot sees X as a verified controller */
+    {
+        v2c_aircraft *a;
+        fly(x, 51.47, -0.45, 0.0, 0.0);
+        fly(y, 51.47, -0.46, 0.0, 0.0);
+        fly(p, 51.48, -0.45, 0.0, 0.0);
+        run_for(&h, 3 * SEC);
+        a = v2c_find_session(p->c, x->session);
+        T_ASSERT(a != NULL);
+        if (a) {
+            T_ASSERT(a->flags & V2_BIND_VERIFIED_ATC);
+            T_EQ_INT(a->kind, V2_ROLE_ATC);
+        }
+        a = v2c_find_session(p->c, y->session);
+        T_ASSERT(a != NULL && !(a->flags & V2_BIND_VERIFIED_ATC));
+    }
+    /* release, then Y gets it under a newer term */
+    v2_msg_init(&m, V2_MSG_SECTOR_RELEASE);
+    m.u.sector_release.sector = slice_cstr("EGLL_TWR");
+    T_EQ_INT(v2c_send(x->c, &m), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->sector_res[1], V2_SECTOR_RELEASED);
+    claim(y, "EGLL_TWR");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(y->sector_res[1], V2_SECTOR_GRANTED);
+    T_ASSERT(y->sector_term[1] > x->sector_term[0]);
+    /* pilots cannot claim */
+    claim(p, "EGLL_GND");
+    run_for(&h, 1 * SEC);
+    T_ASSERT(count_errors(p, V2_EC_NOT_AUTHORIZED) >= 2);
+    h_free(&h);
+}
+
+static void amend_plan(tcl *t, uint64_t subject, const char *route)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+    m.u.fp.op = V2_FP_AMEND;
+    m.u.fp.subject = subject;
+    m.u.fp.to.kind = V2_DEST_ALL_ATC;
+    m.u.fp.plan.rules = slice_cstr("I");
+    m.u.fp.plan.aircraft = slice_cstr("H/B744/L");
+    m.u.fp.plan.dep = slice_cstr("EGLL");
+    m.u.fp.plan.dest = slice_cstr("KJFK");
+    m.u.fp.plan.route = slice_cstr(route);
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+static void test_write_rate(void)
+{
+    h2 h;
+    tcl *p, *x, *y;
+    v2srv_stats st;
+    store_flightplan fp;
+    int i, fps0;
+    T_CASE("v2srv store writes: a burst, then one a second, refused but not dropped");
+    h_init(&h, 15);
+    p = h_client(&h, 1004, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    x = h_client(&h, 1005, "pw", "EGLL_TWR", V2_ROLE_ATC, 4);
+    y = h_client(&h, 1006, "pw", "EGLL_GND", V2_ROLE_ATC, 4);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p->online && x->online && y->online);
+    file_plan(p, "CPT UL9 STU");
+    run_for(&h, 1 * SEC);
+    fps0 = y->fps;
+    /* X amends 14 times at once: the burst (10) goes through */
+    for (i = 0; i < 14; i++) {
+        char r[32];
+        snprintf(r, sizeof r, "CPT UL9 STU %d", i);
+        amend_plan(x, p->session, r);
+    }
+    run_for(&h, 500 * MS);
+    T_EQ_INT(y->fps - fps0, 10); /* V2S_WRITE_BURST */
+    T_EQ_INT(count_errors(x, V2_EC_RATE_LIMITED), 4);
+    T_ASSERT(v2c_online(x->c));
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
+    T_ASSERT(strstr(fp.plan, "CPT UL9 STU 9") != NULL);
+    /* a claim is a write too: refused while the bucket is empty */
+    claim(x, "EGLL_TWR");
+    run_for(&h, 200 * MS);
+    T_EQ_INT(count_errors(x, V2_EC_RATE_LIMITED), 5);
+    T_EQ_INT(x->nsector, 0);
+    /* one a second comes back */
+    run_for(&h, 1100 * MS);
+    claim(x, "EGLL_TWR");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->nsector, 1);
+    T_EQ_INT(x->sector_res[0], V2_SECTOR_GRANTED);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.writes_limited, 5);
+    T_EQ_INT((long long)st.abuse_closes, 0);
+
+    T_CASE("v2srv store writes: a sustained flood ends the session");
+    for (i = 0; i < 40 && v2c_online(x->c); i++) {
+        int k;
+        for (k = 0; k < 15; k++)
+            amend_plan(x, p->session, "FLOOD");
+        run_for(&h, 1 * SEC);
+    }
+    T_ASSERT(!v2c_online(x->c) || x->failed);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.abuse_closes, 1);
+    T_ASSERT(v2c_online(p->c) && v2c_online(y->c));
+    h_free(&h);
+}
+
+static void set_label(tcl *t, const char *label)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_LABEL_SET);
+    m.u.label_set.label = slice_cstr(label);
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+static void prefile(h2 *h, int cid, const char *label, const char *route, long long at_s)
+{
+    store_flightplan fp;
+    memset(&fp, 0, sizeof fp);
+    fp.cid = cid;
+    snprintf(fp.callsign, sizeof fp.callsign, "%s", label);
+    snprintf(fp.plan, sizeof fp.plan, "I:H/B744/L:480:EGLL:1200::FL350:KJFK:7::9::KBOS:/V/:%s", route);
+    T_EQ_INT(store_fp_put(h->db, &fp, at_s), 0);
+}
+
+static void test_plan_relink(void)
+{
+    h2 h;
+    tcl *p, *p2, *other, *old, *x;
+    store_flightplan fp;
+    v2srv_stats st;
+    long long now_s;
+    int fx;
+    T_CASE("v2srv flight plans relink to the account's next session with the label");
+    h_init(&h, 21);
+    p = h_client(&h, 1004, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    x = h_client(&h, 1005, "pw", "EGLL_TWR", V2_ROLE_ATC, 4);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p->online && x->online);
+    file_plan(p, "CPT UL9 STU");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->fps, 1);
+    /* an orderly logoff keeps the plan stored; its window starts now */
+    v2c_stop(p->c, sim_node_now(p->n));
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
+    T_EQ_INT(fp.active_at, fake_unix(&h) / 1000 - 2);
+    p2 = h_client(&h, 1004, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p2->online);
+    T_EQ_INT(x->fps, 2); /* announced as if just filed */
+    T_EQ_STR(x->fp_route, "CPT UL9 STU");
+    T_EQ_INT(p2->fps, 1); /* and delivered to the pilot itself */
+    T_EQ_STR(p2->fp_route, "CPT UL9 STU");
+    x->fp_route[0] = '\0';
+    query_plan(x, p2->session);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(x->fp_route, "CPT UL9 STU");
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0);
+    T_EQ_INT(fp.session_id, (long long)p2->session); /* attached to the new session */
+
+    T_CASE("v2srv flight plans: another account's label is not its plan");
+    other = h_client(&h, 1006, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(other->online);
+    T_EQ_INT(other->fps, 0);
+    T_EQ_INT(x->fps, 3); /* the query answer only */
+
+    T_CASE("v2srv flight plans: LABEL_SET takes the new label's plan, or none");
+    set_label(p2, "BAW2");
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(v2c_label(p2->c), "BAW2");
+    query_plan(x, p2->session);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(x, V2_EC_NO_FLIGHT_PLAN), 1);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW1", &fp), 0); /* still stored under the old label */
+    /* prefiled (as the web API does) for a label: it links when the pilot takes it */
+    now_s = fake_unix(&h) / 1000;
+    prefile(&h, 1004, "BAW3", "DVR UL9 KONAN", now_s);
+    run_for(&h, 5 * SEC);
+    fx = x->fps;
+    set_label(p2, "BAW3");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->fps, fx + 1);
+    T_EQ_STR(x->fp_route, "DVR UL9 KONAN");
+    T_EQ_STR(p2->fp_route, "DVR UL9 KONAN");
+    /* back to BAW1 within the window: its plan comes back */
+    run_for(&h, 5 * SEC);
+    set_label(p2, "BAW1");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(x->fps, fx + 2);
+    T_EQ_STR(x->fp_route, "CPT UL9 STU");
+
+    T_CASE("v2srv flight plans: past the relink window, no plan; housekeeping purges it");
+    prefile(&h, 1007, "OLD1", "OLD ROUTE", now_s - 86401);
+    old = h_client(&h, 1007, "pw", "OLD1", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(old->online);
+    T_EQ_INT(old->fps, 0);
+    T_EQ_INT(store_fp_get(h.db, 1007, "OLD1", &fp), 0);
+    h.unix_ms += 3601000LL; /* the next hourly purge */
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(store_fp_get(h.db, 1007, "OLD1", &fp), STORE_NOT_FOUND);
+    T_EQ_INT(store_fp_get(h.db, 1004, "BAW3", &fp), 0); /* inside the window: kept */
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.fp_relinked, 3);
+    h_free(&h);
+}
+
+static void test_devkeys_per_account(void)
+{
+    h2 h;
+    uint8_t pub[32];
+    store_user u;
+    unsigned i;
+    T_CASE("v2srv device keys: at most 16 per account");
+    h_init(&h, 16);
+    memset(pub, 0, sizeof pub);
+    for (i = 0; i < V2SRV_DEVKEYS_PER_ACCOUNT; i++) {
+        pub[0] = (uint8_t)i;
+        T_EQ_INT(v2srv_devkey_store(h.db, 1004, pub, "pc", 100), V2_EC_OK);
+    }
+    pub[0] = 0xee;
+    T_EQ_INT(v2srv_devkey_store(h.db, 1004, pub, "one more", 100), V2_EC_SERVER_FULL);
+    pub[0] = 3; /* a key it holds: an update */
+    T_EQ_INT(v2srv_devkey_store(h.db, 1004, pub, "renamed", 101), V2_EC_OK);
+    pub[0] = 0xee; /* another account is not affected */
+    T_EQ_INT(v2srv_devkey_store(h.db, 1005, pub, "pc", 100), V2_EC_OK);
+    /* a password change retires them all: room again */
+    T_EQ_INT(store_user_get(h.db, 1004, &u), 0);
+    u.token_epoch++;
+    T_EQ_INT(store_user_update(h.db, &u), 0);
+    T_EQ_INT(v2srv_devkey_store(h.db, 1004, pub, "new pc", 102), V2_EC_OK);
+    h_free(&h);
+}
+
+static void test_kill_rate(void)
+{
+    h2 h;
+    tcl *a, *b, *sup, *spam;
+    v2_msg m;
+    int i;
+    T_CASE("v2srv kills and rate limits");
+    h_init(&h, 6);
+    a = h_client(&h, 1004, "pw", "AAA", V2_ROLE_PILOT, 1);
+    b = h_client(&h, 1005, "pw", "BBB", V2_ROLE_PILOT, 1);
+    sup = h_client(&h, 1000, "pw", "SUP", V2_ROLE_OBSERVER, 11);
+    spam = h_client(&h, 1006, "pw", "SPAM", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    v2_msg_init(&m, V2_MSG_KILL);
+    m.u.kill.target = b->session;
+    m.u.kill.reason = slice_cstr("go away");
+    T_EQ_INT(v2c_send(a->c, &m), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(a, V2_EC_NOT_AUTHORIZED), 1);
+    T_EQ_INT(b->killed, 0);
+    T_EQ_INT(v2c_send(sup->c, &m), 0);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(b->killed, 1);
+    T_ASSERT(!v2c_online(b->c));
+    /* the killed session does not come back by itself */
+    run_for(&h, 5 * SEC);
+    T_EQ_INT(b->online, 1);
+
+    for (i = 0; i < 150; i++)
+        (void)send_text(spam, V2_DEST_SESSION, a->session, "spam");
+    run_for(&h, 2 * SEC);
+    T_ASSERT(count_errors(spam, V2_EC_RATE_LIMITED) >= 1);
+    T_ASSERT(v2c_online(spam->c));
+    for (i = 0; i < 400; i++)
+        (void)send_text(spam, V2_DEST_SESSION, a->session, "spam");
+    run_for(&h, 4 * SEC);
+    T_ASSERT(!v2c_online(spam->c)); /* dropped for abuse */
+    {
+        v2srv_stats st;
+        v2srv_get_stats(h.v, &st);
+        T_ASSERT(st.rate_limited > 0);
+        T_ASSERT(st.abuse_closes >= 1);
+        T_ASSERT(st.kicks >= 1);
+    }
+    h_free(&h);
+}
+
+/* Stop the server and start it again with h->cfg (changed by the caller). */
+static void h_restart(h2 *h)
+{
+    h->sn->ep = NULL;
+    v2srv_stop(h->v);
+    h->v = NULL;
+    h_server(h);
+}
+
+/* hooks.login that holds every request until the test answers it. */
+typedef struct {
+    v2srv_login_done done[16];
+    void *ctx[16];
+    int n, total;
+} held_logins;
+
+static void hold_login(void *ud, const v2srv_login_req *req, v2srv_login_done done, void *ctx)
+{
+    held_logins *hl = ud;
+    (void)req;
+    hl->total++;
+    if (hl->n < 16) {
+        hl->done[hl->n] = done;
+        hl->ctx[hl->n] = ctx;
+        hl->n++;
+    }
+}
+
+static void answer_logins(held_logins *hl, int result)
+{
+    int i, n = hl->n;
+    v2srv_login_res r;
+    memset(&r, 0, sizeof r);
+    r.result = result;
+    r.max_rating = 5;
+    hl->n = 0;
+    for (i = 0; i < n; i++)
+        hl->done[i](hl->ctx[i], &r);
+}
+
+static void test_busy(void)
+{
+    h2 h;
+    tcl *a, *b, *c;
+    jobgate *g = jobgate_new(NULL, 8, 256);
+    held_logins hl;
+    v2srv_stats st;
+    v2c_stats cs;
+    int i;
+
+    T_CASE("v2srv new logins are refused busy while the password-check gate sheds; clients back off");
+    T_ASSERT(g != NULL);
+    h_init(&h, 11);
+    h.cfg.auth_gate = g; /* the gate FSD logins share */
+    h_restart(&h);
+    jobgate_set_shed(g, 1);
+    a = h_client(&h, 1004, "pw", "BUSY1", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_ASSERT(!v2c_online(a->c));
+    T_EQ_INT(a->failed, 0); /* not a failure the user sees: retried */
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.login_busy, 1);
+    T_EQ_INT((long long)st.logins, 0);
+    /* Ten seconds of refusals: the client waits 2 s, then 4, then 8 (each
+     * +-50%), never retrying at once: at most four more attempts. */
+    run_for(&h, 10 * SEC);
+    v2srv_get_stats(h.v, &st);
+    T_ASSERT(st.login_busy >= 2 && st.login_busy <= 5);
+    T_EQ_INT(a->failed, 0);
+    v2c_get_stats(a->c, &cs);
+    T_EQ_INT((long long)cs.busy_retries, (long long)st.login_busy);
+    jobgate_set_shed(g, 0);
+    run_for(&h, 20 * SEC);
+    T_ASSERT(v2c_online(a->c));
+    T_EQ_INT(a->online, 1);
+    T_EQ_INT(a->failed, 0);
+    /* a resume needs no password check: it goes through while shedding */
+    jobgate_set_shed(g, 1);
+    a->n->out.down = a->n->in_down = 1;
+    run_for(&h, 12 * SEC);
+    a->n->out.down = a->n->in_down = 0;
+    run_for(&h, 15 * SEC);
+    T_ASSERT(v2c_online(a->c));
+    T_ASSERT(a->resumed >= 1);
+    jobgate_set_shed(g, 0);
+    h_free(&h);
+
+    T_CASE("v2srv logins waiting for the core are bounded (auth_concurrency + auth_queue)");
+    memset(&hl, 0, sizeof hl);
+    h_init(&h, 12);
+    h.cfg.auth_gate = g;
+    h.cfg.hooks.login = hold_login;
+    h.cfg.hooks.ud = &hl;
+    h.cfg.auth_concurrency = 1;
+    h.cfg.auth_queue = 1;
+    h_restart(&h);
+    a = h_client(&h, 1004, "pw", "WAIT1", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    b = h_client(&h, 1005, "pw", "WAIT2", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    c = h_client(&h, 1006, "pw", "WAIT3", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(hl.n, 2); /* the third was refused busy, not queued */
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.login_busy, 1);
+    T_EQ_INT(c->failed, 0);
+    /* the core is busy too: the answer is passed on as UNAVAILABLE, retried */
+    answer_logins(&hl, V2SRV_LOGIN_BUSY);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(a->failed, 0);
+    T_EQ_INT(b->failed, 0);
+    T_ASSERT(!v2c_online(a->c));
+    for (i = 0; i < 40 && !(v2c_online(a->c) && v2c_online(b->c) && v2c_online(c->c)); i++) {
+        answer_logins(&hl, V2SRV_LOGIN_OK);
+        run_for(&h, 1 * SEC);
+    }
+    T_ASSERT(v2c_online(a->c));
+    T_ASSERT(v2c_online(b->c));
+    T_ASSERT(v2c_online(c->c));
+    T_EQ_INT(a->failed + b->failed + c->failed, 0);
+    h_free(&h);
+    jobgate_free(g);
+}
+
+static void test_session_limits(void)
+{
+    h2 h;
+    tcl *a1, *a2, *a3, *b, *c;
+    held_logins hl;
+    v2srv_stats st;
+    tp_addr nat = sim_addr4(10, 0, 9, 1, 0);
+    uint64_t a1s;
+    int i;
+
+    T_CASE("v2srv sessions per address and in total");
+    h_init(&h, 13);
+    h.cfg.max_per_ip = 2;
+    h.cfg.max_sessions = 3;
+    h_restart(&h);
+    client_ip = &nat; /* three users behind one NAT address */
+    a1 = h_client(&h, 1004, "pw", "NAT1", V2_ROLE_PILOT, 1);
+    a2 = h_client(&h, 1005, "pw", "NAT2", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    a3 = h_client(&h, 1006, "pw", "NAT3", V2_ROLE_PILOT, 1);
+    client_ip = NULL;
+    run_for(&h, 2 * SEC);
+    T_ASSERT(v2c_online(a1->c) && v2c_online(a2->c));
+    T_ASSERT(!v2c_online(a3->c));
+    T_EQ_INT(a3->failed, 1);
+    T_EQ_INT(a3->fail_code, V2_EC_SERVER_FULL);
+    b = h_client(&h, 1007, "pw", "OTHER1", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(v2c_online(b->c));
+    c = h_client(&h, 1008, "pw", "OTHER2", V2_ROLE_PILOT, 1);
+    run_for(&h, 2 * SEC);
+    T_ASSERT(!v2c_online(c->c));
+    T_EQ_INT(c->fail_code, V2_EC_SERVER_FULL);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.sessions, 3);
+    T_EQ_INT((long long)st.refused_per_ip, 1);
+    T_EQ_INT((long long)st.refused_full, 1);
+
+    T_CASE("v2srv a resume of a session still online does not count twice");
+    /* a1 loses its path long enough to give up on the connection (3 s) but
+     * not long enough for the server to time it out (10 s): it comes back on
+     * a new connection and takes its session over, though the address and
+     * the server are both at their limits. */
+    a1s = a1->session;
+    a1->n->out.down = a1->n->in_down = 1;
+    run_for(&h, 5 * SEC);
+    a1->n->out.down = a1->n->in_down = 0;
+    run_for(&h, 8 * SEC);
+    T_ASSERT(v2c_online(a1->c));
+    T_ASSERT(a1->resumed >= 1);
+    T_EQ_INT((long long)a1->session, (long long)a1s);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.sessions, 3);
+    T_EQ_INT((long long)st.refused_per_ip, 1);
+    T_EQ_INT((long long)st.refused_full, 1);
+    /* a2 leaves: its address has room again */
+    v2c_stop(a2->c, sim_node_now(a2->n));
+    run_for(&h, 3 * SEC);
+    client_ip = &nat;
+    a3 = h_client(&h, 1006, "pw", "NAT3", V2_ROLE_PILOT, 1);
+    client_ip = NULL;
+    run_for(&h, 3 * SEC);
+    T_ASSERT(v2c_online(a3->c));
+    h_free(&h);
+
+    T_CASE("v2srv new connections from an address with twice its limit are dropped before key work");
+    memset(&hl, 0, sizeof hl);
+    h_init(&h, 14);
+    h.cfg.max_per_ip = 2;
+    h.cfg.hooks.login = hold_login; /* logins wait: the sessions stay counted, not online */
+    h.cfg.hooks.ud = &hl;
+    h_restart(&h);
+    client_ip = &nat;
+    for (i = 0; i < 4; i++) {
+        (void)h_client(&h, 1004 + i, "pw", "WAIT", V2_ROLE_PILOT, 1);
+        run_for(&h, 1 * SEC);
+    }
+    (void)h_client(&h, 1009, "pw", "WAIT5", V2_ROLE_PILOT, 1);
+    client_ip = NULL;
+    run_for(&h, 2 * SEC);
+    T_EQ_INT(hl.n, 4);
+    v2srv_get_stats(h.v, &st);
+    T_ASSERT(st.refused_per_ip_hs >= 1);
+    T_EQ_INT((long long)st.connections, 4);
+    {
+        tp_endpoint_stats es;
+        tp_endpoint_get_stats(v2srv_endpoint(h.v), &es);
+        T_ASSERT(es.rx_admit_refused >= 1);
+    }
+    /* The held logins are answered: two get in, two are over the limit. */
+    answer_logins(&hl, V2SRV_LOGIN_OK);
+    run_for(&h, 2 * SEC);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((long long)st.sessions, 2);
+    h_free(&h);
+
+    T_CASE("v2srv handshake drops per address are counted");
+    h_init(&h, 17);
+    h.cfg.max_per_ip = 0; /* only the transport's handshake rate (10/s, burst 20) */
+    h_restart(&h);
+    client_ip = &nat;
+    for (i = 0; i < 26; i++)
+        (void)h_client(&h, 1004 + (i % 3), "pw", "MANY", V2_ROLE_PILOT, 1);
+    client_ip = NULL;
+    run_for(&h, 1 * SEC);
+    v2srv_get_stats(h.v, &st);
+    T_ASSERT(st.hs_address_rate >= 1);
+    T_EQ_INT((long long)st.max_sessions, V2SRV_MAX_SESSIONS_DEFAULT);
+    h_free(&h);
+}
+
+static void test_resume_reuse(void)
+{
+    h2 h;
+    tcl *a, *again, *thief;
+    v2c_resume tok;
+    uint8_t priv[32];
+    uint64_t as;
+    T_CASE("v2srv a token is used once, unless its own client asks again");
+    h_init(&h, 18);
+    memset(priv, 0x5a, sizeof priv);
+    client_priv = priv;
+    a = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    client_priv = NULL;
+    run_for(&h, 2 * SEC);
+    T_ASSERT(v2c_online(a->c));
+    as = a->session;
+    T_EQ_INT(v2c_resume_get(a->c, sim_node_now(a->n), fake_unix(&h) / 1000, &tok), 0);
+    /* a resumes with the token (it is used), then is cut off for good */
+    a->n->out.down = a->n->in_down = 1;
+    run_for(&h, 5 * SEC);
+    a->n->out.down = a->n->in_down = 0;
+    run_for(&h, 4 * SEC);
+    T_ASSERT(v2c_online(a->c));
+    T_ASSERT(a->resumed >= 1);
+    a->n->out.down = a->n->in_down = 1;
+    /* Someone else with the used token (another transport key): refused,
+     * a new session. */
+    client_resume = &tok;
+    thief = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    run_for(&h, 3 * SEC);
+    T_ASSERT(v2c_online(thief->c));
+    T_EQ_INT(thief->resumed, 0);
+    T_ASSERT(thief->session != as);
+    /* The same client (its transport key) whose answer was lost asks again
+     * with it: its session. */
+    client_priv = priv;
+    again = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    client_priv = NULL;
+    client_resume = NULL;
+    run_for(&h, 3 * SEC);
+    T_ASSERT(v2c_online(again->c));
+    T_EQ_INT(again->resumed, 1);
+    T_EQ_INT((long long)again->session, (long long)as);
+    h_free(&h);
+}
+
+static void test_restart(void)
+{
+    h2 h;
+    tcl *p, *x;
+    uint64_t ps, xs;
+    long long term;
+    T_CASE("v2srv resume across a server restart");
+    h_init(&h, 7);
+    p = h_client(&h, 1004, "pw", "AFR22", V2_ROLE_PILOT, 1);
+    x = h_client(&h, 1005, "pw", "LFPG_TWR", V2_ROLE_ATC, 4);
+    run_for(&h, 2 * SEC);
+    fly(p, 49.0, 2.5, 1000.0, 0.0);
+    fly(x, 49.01, 2.55, 0.0, 0.0);
+    file_plan(p, "PG UT182 NIK");
+    claim(x, "LFPG_TWR");
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(x->sector_res[0], V2_SECTOR_GRANTED);
+    term = x->sector_term[0];
+    ps = p->session;
+    xs = x->session;
+    T_ASSERT(v2c_find_session(x->c, ps) != NULL);
+
+    /* crash: the endpoint vanishes, a new server starts with the same key and store */
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.v = NULL;
+    run_for(&h, 1 * SEC);
+    h_server(&h);
+    run_for(&h, 20 * SEC);
+    T_ASSERT(v2c_online(p->c));
+    T_ASSERT(v2c_online(x->c));
+    T_EQ_INT(p->session, (long long)ps);
+    T_EQ_INT(x->session, (long long)xs);
+    T_ASSERT(p->resumed >= 1 && x->resumed >= 1);
+    T_EQ_STR(v2c_label(p->c), "AFR22");
+    /* the sector came back under the same term, and the plan with the session */
+    T_ASSERT(x->nsector >= 2);
+    T_EQ_INT(x->sector_res[x->nsector - 1], V2_SECTOR_GRANTED);
+    T_EQ_INT(x->sector_term[x->nsector - 1], term);
+    x->fp_route[0] = '\0';
+    query_plan(x, ps); /* answered from the store: this server never saw the plan filed */
+    run_for(&h, 2 * SEC);
+    T_EQ_STR(x->fp_route, "PG UT182 NIK");
+    T_ASSERT(v2c_find_session(x->c, ps) != NULL); /* bound again */
+    {
+        v2srv_stats st;
+        v2srv_get_stats(h.v, &st);
+        T_EQ_INT((long long)st.resumes, 2);
+    }
+    /* a sector whose owner does not come back is free after the grace */
+    {
+        tcl *y = h_client(&h, 1006, "pw", "LFPG_TWR", V2_ROLE_ATC, 4);
+        x->n->out.down = 1;
+        x->n->in_down = 1;
+        run_for(&h, 30 * SEC);
+        claim(y, "LFPG_TWR");
+        run_for(&h, 2 * SEC);
+        T_EQ_INT(y->sector_res[0], V2_SECTOR_HELD);
+        run_for(&h, 130 * SEC);
+        claim(y, "LFPG_TWR");
+        run_for(&h, 2 * SEC);
+        T_EQ_INT(y->sector_res[1], V2_SECTOR_GRANTED);
+        T_ASSERT(y->sector_term[1] > term);
+    }
+    h_free(&h);
+}
+
+/* A cluster's shared token keys: a session resumes on another node (a
+ * server with another static key), sector and all, when the store is
+ * shared; without shared keys the token is refused there. */
+static size_t shared_keys(void *ud, uint8_t (*out)[32], size_t cap)
+{
+    (void)ud;
+    if (cap < 1)
+        return 0;
+    memset(out[0], 0x5a, 32);
+    return 1;
+}
+
+/* before/after: the servers use the group's keys; same_key: the second
+ * server has the first one's static key (a single server that became node 1
+ * of a seeded group, started with its old --v2-key). */
+static void node_switch(int before, int after, int same_key, unsigned seed)
+{
+    int resumes = after && (before || same_key);
+    h2 h;
+    tcl *x;
+    uint64_t xs;
+    long long term;
+    noise_keypair k2;
+    uint8_t priv[32];
+    v2srv_stats st;
+    memset(priv, 0x33, sizeof priv);
+    noise_keypair_from_private(&k2, priv);
+    h_init(&h, seed);
+    if (before) { /* node 1 with the group's keys */
+        v2srv_stop(h.v);
+        h.v = NULL;
+        h.cfg.token_keys = shared_keys;
+        h_server(&h);
+    }
+    second_key = k2.pub;
+    x = h_client(&h, 1005, "pw", "LFPG_TWR", V2_ROLE_ATC, 4);
+    second_key = NULL;
+    run_for(&h, 2 * SEC);
+    fly(x, 49.01, 2.55, 0.0, 0.0);
+    claim(x, "LFPG_TWR");
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(x->sector_res[0], V2_SECTOR_GRANTED);
+    term = x->sector_term[0];
+    xs = x->session;
+
+    /* node 1 dies; node 2 (another key, edge 2, the same replicated store)
+     * takes its address, or the same server comes back as a group member */
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.v = NULL;
+    if (!same_key) {
+        h.cfg.key = k2;
+        h.cfg.edge_id = 2;
+    }
+    h.cfg.token_keys = after ? shared_keys : NULL;
+    run_for(&h, 1 * SEC);
+    h_server(&h);
+    run_for(&h, 25 * SEC);
+    T_ASSERT(v2c_online(x->c));
+    v2srv_get_stats(h.v, &st);
+    if (resumes) {
+        T_EQ_INT(x->session, (long long)xs);
+        T_EQ_INT((long long)st.resumes, 1);
+        T_EQ_INT(x->sector_res[x->nsector - 1], V2_SECTOR_GRANTED); /* found in the store */
+        T_EQ_INT(x->sector_term[x->nsector - 1], term);
+    } else {
+        T_ASSERT(x->session != xs); /* a new session */
+        T_EQ_INT((long long)st.resumes, 0);
+        T_ASSERT(st.resume_failures >= 1);
+    }
+    h_free(&h);
+}
+
+static void test_node_switch(void)
+{
+    T_CASE("v2srv resume on another node with the group's token keys");
+    node_switch(1, 1, 0, 11);
+    T_CASE("v2srv resume on another node without shared keys is refused");
+    node_switch(0, 0, 0, 12);
+    T_CASE("v2srv a single server's token resumes on the group member that kept its key");
+    node_switch(0, 1, 1, 13);
+    T_CASE("v2srv a single server's token is refused by another group member (log in again)");
+    node_switch(0, 1, 0, 14);
+}
+
+/* ---- plaintext FSD interop over loopback ---------------------------------------------------- */
+
+typedef struct {
+    env e;
+    v2srv *v;
+    v2c *c[4];
+    tcl t[4];
+    int nc;
+} fx;
+
+static void fx_pump(fx *f, int rounds)
+{
+    int i, k;
+    for (i = 0; i < rounds; i++) {
+        int wait = v2srv_timeout_ms(f->v, 5);
+        for (k = 0; k < f->nc; k++)
+            wait = v2c_timeout_ms(f->c[k], wait);
+        loop_run_once(f->e.l, wait);
+        fsd_server_flush(f->e.srv);
+        v2srv_service(f->v);
+        for (k = 0; k < f->nc; k++)
+            v2c_service(f->c[k]);
+        fsd_server_flush(f->e.srv);
+    }
+}
+
+static v2c *fx_client(fx *f, const char *label, int cid)
+{
+    v2c_config cc;
+    tcl *t = &f->t[f->nc];
+    v2c *c;
+    memset(t, 0, sizeof *t);
+    v2c_config_defaults(&cc);
+    T_EQ_INT(v2c_config_link(&cc, v2srv_join_link(f->v)), 0);
+    cc.cid = (uint32_t)cid;
+    cc.secret = "pw";
+    cc.label = label;
+    cc.on_event = on_cev;
+    cc.ud = t;
+    c = v2c_new(&cc, tp_driver_now());
+    T_ASSERT(c != NULL);
+    T_EQ_INT(v2c_attach(c, f->e.l), 0);
+    T_EQ_INT(v2c_start(c, tp_driver_now()), 0);
+    f->c[f->nc++] = c;
+    return c;
+}
+
+static void fx_fly(v2c *c, double lat, double lon)
+{
+    v2_motion m;
+    memset(&m, 0, sizeof m);
+    m.kind = V2_MODEL_FULL;
+    m.lat = deg_lat(lat);
+    m.lon = deg_lon(lon);
+    m.alt = 100000;
+    m.disc.xpdr_code = 01200;
+    m.disc.xpdr_mode = V2_XPDR_MODE_C;
+    (void)v2c_set_own(c, &m, tp_driver_now());
+}
+
+/* Everything here runs on real sockets and threads (password checks on the
+ * workers, handshakes on their own threads), so waits are for conditions,
+ * never for a number of loop passes: up to FX_WAIT_MS of wall time. */
+#define FX_WAIT_MS 15000
+
+static int fx_wait_online(fx *f, int n)
+{
+    long long until = loop_now_ms() + FX_WAIT_MS;
+    int k, ok = 0;
+    while (!ok && loop_now_ms() < until) {
+        fx_pump(f, 1);
+        ok = 1;
+        for (k = 0; k < n; k++)
+            ok &= v2c_online(f->c[k]);
+    }
+    return ok;
+}
+
+/* A line starting with prefix already received by c: copied (without
+ * CRLF) and consumed with everything before it. 0 if found. */
+static int fx_take(tclient *c, const char *prefix, char *out, size_t cap)
+{
+    size_t start = 0, i, plen = strlen(prefix);
+    tc_drain(c);
+    for (i = 0; i + 1 < c->n; i++) {
+        if (c->in[i] != '\r' || c->in[i + 1] != '\n')
+            continue;
+        if (i - start >= plen && memcmp(c->in + start, prefix, plen) == 0) {
+            size_t len = i - start, k = len < cap - 1u ? len : cap - 1u;
+            memcpy(out, c->in + start, k);
+            out[k] = '\0';
+            memmove(c->in, c->in + i + 2, c->n - (i + 2));
+            c->n -= i + 2;
+            return 0;
+        }
+        start = i + 2;
+    }
+    return -1;
+}
+
+/* Wait for a line on the FSD client while every side (FSD, v2 server, v2
+ * clients) keeps running. */
+static int fx_expect(fx *f, tclient *c, const char *prefix, char *out, size_t cap)
+{
+    long long until = loop_now_ms() + FX_WAIT_MS;
+    while (loop_now_ms() < until) {
+        if (fx_take(c, prefix, out, cap) == 0)
+            return 0;
+        fx_pump(f, 1);
+    }
+    return fx_take(c, prefix, out, cap);
+}
+
+/* Demo traffic (cfg.demo_pilots): aircraft the server flies itself are
+ * bound to a pilot nearby, with demo identities, and what the pilot shows
+ * of them moves around their circles. */
+typedef struct {
+    v2c *c;
+    uint64_t now;
+    int demo, with_state;
+    uint32_t lat[16];
+    uint64_t session[16];
+} demo_seen;
+
+static void demo_each(void *ctx, v2c_aircraft *ac)
+{
+    demo_seen *ds = ctx;
+    v2_pose pose;
+    if (ac->cid < 999000u || strcmp(ac->real_name, "Demo Pilot") != 0)
+        return;
+    if (ds->demo < 16) {
+        ds->session[ds->demo] = ac->session;
+        ds->lat[ds->demo] = v2c_pose(ds->c, ac, ds->now, &pose) == 0 ? pose.lat : 0;
+    }
+    ds->demo++;
+    ds->with_state += ac->have_state != 0;
+}
+
+static void test_demo(void)
+{
+    h2 h;
+    tcl *p;
+    demo_seen a, b;
+    v2srv_stats st;
+    int i, moved = 0;
+    T_CASE("v2srv demo traffic");
+    h_init(&h, 7);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.cfg.demo_pilots = 6;
+    h.cfg.demo_lat = 51.47;
+    h.cfg.demo_lon = -0.45;
+    h_server(&h);
+    v2srv_get_stats(h.v, &st);
+    T_EQ_INT((int)st.demo_pilots, 6);
+    p = h_client(&h, 1004, "pw", "OBS1", V2_ROLE_PILOT, 1);
+    run_for(&h, 3 * SEC);
+    fly(p, 51.47, -0.45, 300.0, 0.0);
+    run_for(&h, 5 * SEC);
+    memset(&a, 0, sizeof a);
+    a.c = p->c;
+    a.now = sim_node_now(p->n);
+    v2c_each(p->c, demo_each, &a);
+    T_EQ_INT(a.demo, 6);
+    T_EQ_INT(a.with_state, 6);
+    run_for(&h, 5 * SEC);
+    memset(&b, 0, sizeof b);
+    b.c = p->c;
+    b.now = sim_node_now(p->n);
+    v2c_each(p->c, demo_each, &b);
+    T_EQ_INT(b.demo, 6);
+    for (i = 0; i < 6; i++)
+        moved += b.session[i] == a.session[i] && b.lat[i] != a.lat[i];
+    T_ASSERT(moved >= 4); /* circling: shown somewhere else 5 s later */
+    /* out of range bounds: the server refuses to start */
+    h.cfg.demo_pilots = V2SRV_DEMO_MAX + 1u;
+    T_ASSERT(v2srv_start(&h.cfg, NULL, NULL, NULL) == NULL);
+    h_free(&h);
+}
+
+/* Demo traffic with plaintext FSD: each demo aircraft has a peer, so a
+ * plaintext pilot sees it announced and its @ positions; a kick takes it
+ * out of the world and FSD, and it comes back later. */
+static void test_fsd_demo(void)
+{
+    fx f;
+    fsd_config fc;
+    v2srv_config vc;
+    tclient fsd1;
+    noise_keypair key;
+    v2srv_stats st;
+    fsd_online o;
+    char line[512];
+    uint8_t priv[32];
+    T_CASE("v2srv demo traffic with plaintext FSD clients");
+    memset(&f, 0, sizeof f);
+    env_config(&fc);
+    T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
+    memset(priv, 5, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = fc.auth;
+    vc.build_threads = 1;
+    vc.demo_pilots = 3;
+    vc.demo_lat = 53.42;
+    vc.demo_lon = -6.27;
+    f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
+    T_ASSERT(f.v != NULL);
+    if (f.v == NULL) {
+        env_stop(&f.e);
+        return;
+    }
+    /* listed for the web view before any plaintext client is online */
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("EIN100"), &o), 0);
+    T_EQ_INT(o.v2, 1);
+    T_EQ_INT(o.cid, 999000);
+    login_pilot(&f.e, &fsd1, "FSD1", 1001, 100);
+    pump(&f.e, 5);
+    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:53.42140:-6.27000:1000:0:0:0");
+    T_ASSERT(fx_expect(&f, &fsd1, "@N:EIN100:1000:1:", line, sizeof line) == 0);
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("RYR107"), &o), 0);
+    T_ASSERT(o.lat > 53.2 && o.lat < 53.6);
+    /* a kick: gone from FSD and the world, back after a while */
+    T_EQ_INT(fsd_kick(f.e.srv, slice_cstr("RYR107"), "test"), 0);
+    T_ASSERT(fx_expect(&f, &fsd1, "#DPRYR107", line, sizeof line) == 0);
+    v2srv_get_stats(f.v, &st);
+    T_EQ_INT((int)st.demo_pilots, 2);
+    T_ASSERT(fsd_find(f.e.srv, slice_cstr("RYR107"), &o) != 0);
+    tc_close(&fsd1);
+    workers_stop(f.e.w);
+    v2srv_stop(f.v); /* the remaining peers leave with it */
+    T_EQ_INT((int)fsd_peer_count(f.e.srv), 0);
+    fsd_server_stop(f.e.srv);
+    loop_free(f.e.l);
+}
+
+static void test_fsd_interop(void)
+{
+    fx f;
+    fsd_config fc;
+    v2srv_config vc;
+    tclient fsd1;
+    noise_keypair key;
+    v2c *a, *b, *first, *second;
+    tcl *t_first, *t_second;
+    fsd_online o;
+    char line[512];
+    uint8_t priv[32];
+    long long until;
+    int i;
+    T_CASE("v2srv interop with plaintext FSD clients");
+    memset(&f, 0, sizeof f);
+    env_config(&fc);
+    T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
+    memset(priv, 3, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = fc.auth;
+    vc.build_threads = 1;
+    f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
+    T_ASSERT(f.v != NULL);
+    if (f.v == NULL) {
+        env_stop(&f.e);
+        return;
+    }
+    T_ASSERT(strncmp(v2srv_join_link(f.v), "openfsd://127.0.0.1:", 20) == 0);
+
+    /* a plaintext pilot first, so peers are announced to it */
+    login_pilot(&f.e, &fsd1, "FSD1", 1001, 100);
+    pump(&f.e, 5);
+    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:51.47000:-0.45000:1000:0:0:0");
+    a = fx_client(&f, "DUP", 1000);
+    b = fx_client(&f, "DUP", 1001);
+    T_ASSERT(fx_wait_online(&f, 2));
+    {
+        /* the connection's transport statistics, for a host's status display */
+        tp_conn_stats cs;
+        T_EQ_INT(v2c_conn_stats(a, &cs), 0);
+        T_ASSERT(cs.packets_sent > 0 && cs.packets_received > 0 && cs.srtt_us > 0);
+    }
+    /* two v2 sessions labelled DUP: the FSD client sees DUP and an alias */
+    T_ASSERT(fx_expect(&f, &fsd1, "#APDUP:", line, sizeof line) == 0);
+    T_ASSERT(fx_expect(&f, &fsd1, "#APDUP_2:", line, sizeof line) == 0);
+    /* Which one got the alias depends on which login finished second (the
+     * password checks run side by side on the workers), not on the order
+     * the clients started. */
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("DUP_2"), &o), 0);
+    T_ASSERT(o.id == v2c_session(a) || o.id == v2c_session(b));
+    second = o.id == v2c_session(a) ? a : b;
+    first = second == a ? b : a;
+    t_first = first == a ? &f.t[0] : &f.t[1];
+    t_second = second == a ? &f.t[0] : &f.t[1];
+    T_EQ_INT(o.v2, 1);
+    T_EQ_STR(o.callsign, "DUP");
+    T_EQ_STR(o.alias, "DUP_2");
+    /* v2 positions reach it as @ lines */
+    until = loop_now_ms() + FX_WAIT_MS;
+    line[0] = '\0';
+    while (loop_now_ms() < until && fx_take(&fsd1, "@N:DUP", line, sizeof line) != 0) {
+        fx_fly(a, 51.48, -0.45);
+        fx_fly(b, 51.49, -0.45);
+        fx_pump(&f, 2);
+    }
+    T_ASSERT(strncmp(line, "@N:DUP:1200:", 12) == 0 || strncmp(line, "@N:DUP_2:1200:", 14) == 0);
+    /* the FSD pilot is in the v2 world: a and b get it bound */
+    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:51.47000:-0.45000:1000:0:0:0");
+    {
+        int found = 0;
+        long long resend = 0;
+        until = loop_now_ms() + FX_WAIT_MS;
+        while (!found && loop_now_ms() < until) {
+            v2c_aircraft *x = NULL;
+            fsd_online fo;
+            fx_pump(&f, 1);
+            if (loop_now_ms() >= resend) {
+                tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:51.47000:-0.45000:1000:0:0:0");
+                resend = loop_now_ms() + 250;
+            }
+            if (fsd_find(f.e.srv, slice_cstr("FSD1"), &fo) == 0)
+                x = v2c_find_session(a, fo.id);
+            found = x != NULL && strcmp(x->label, "FSD1") == 0;
+        }
+        T_ASSERT(found);
+    }
+    /* text FSD -> v2 (by alias) and v2 -> FSD (by session id) */
+    tc_send(&f.e, &fsd1, "#TMFSD1:DUP_2:hello two");
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (t_second->ntexts == 0 && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    fx_pump(&f, 5); /* anything misrouted would have arrived by now too */
+    T_EQ_STR(t_second->texts, "hello two|");
+    T_EQ_INT(t_first->ntexts, 0);
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("FSD1"), &o), 0);
+    T_EQ_INT(v2c_text_to(first, o.id, "hi fsd"), 0);
+    T_ASSERT(fx_expect(&f, &fsd1, "#TMDUP:FSD1:hi fsd", line, sizeof line) == 0);
+    T_EQ_INT(v2c_text_to(second, o.id, "hi again"), 0);
+    T_ASSERT(fx_expect(&f, &fsd1, "#TMDUP_2:FSD1:hi again", line, sizeof line) == 0);
+    /* the web view lists v2 sessions with ids and their alias */
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("DUP_2"), &o), 0);
+    T_EQ_INT((long long)o.id, (long long)v2c_session(second));
+    /* a v2 session leaving is a #DP for the FSD client */
+    v2c_stop(second, tp_driver_now());
+    T_ASSERT(fx_expect(&f, &fsd1, "#DPDUP_2", line, sizeof line) == 0);
+    tc_close(&fsd1);
+    for (i = 0; i < f.nc; i++)
+        v2c_free(f.c[i]);
+    f.nc = 0;
+    workers_stop(f.e.w);
+    v2srv_stop(f.v);
+    fsd_server_stop(f.e.srv);
+    loop_free(f.e.l);
+}
+
+/* A plaintext controller amends a v2 pilot's plan: relayed as before, and
+ * the pilot's session keeps and stores the amended plan under its account
+ * and label. */
+static void test_fsd_amend_v2(void)
+{
+    fx f;
+    fsd_config fc;
+    v2srv_config vc;
+    tclient atc;
+    noise_keypair key;
+    store *db;
+    store_flightplan fp;
+    v2c *a;
+    char line[512];
+    uint8_t priv[32];
+    long long until;
+    int i, ok;
+    T_CASE("v2srv: a plaintext controller's amendment of a v2 pilot's plan is stored");
+    memset(&f, 0, sizeof f);
+    db = store_open(":memory:");
+    T_ASSERT(db != NULL);
+    if (db == NULL)
+        return;
+    for (i = 1000; i <= 1001; i++) {
+        store_user u;
+        memset(&u, 0, sizeof u);
+        u.cid = i;
+        memcpy(u.first_name, "User", 5);
+        memcpy(u.password_hash, "x", 2);
+        u.network_rating = 5;
+        T_EQ_INT(store_user_create(db, &u), 0);
+    }
+    env_config(&fc);
+    T_EQ_INT(env_start_cfg(&f.e, &fc), 0);
+    memset(priv, 3, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = fc.auth;
+    vc.db = db;
+    vc.build_threads = 1;
+    f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
+    T_ASSERT(f.v != NULL);
+    if (f.v == NULL) {
+        env_stop(&f.e);
+        store_close(db);
+        return;
+    }
+    login_atc(&f.e, &atc, "LON_CTR", 1000, 5);
+    pump(&f.e, 5);
+    tc_send(&f.e, &atc, "%LON_CTR:28550:6:100:5:51.47000:-0.45000:0");
+    a = fx_client(&f, "BAW9", 1001);
+    f.t[0].c = a;
+    T_ASSERT(fx_wait_online(&f, 1));
+    T_ASSERT(fx_expect(&f, &atc, "#APBAW9:", line, sizeof line) == 0);
+    file_plan(&f.t[0], "DCT");
+    T_ASSERT(fx_expect(&f, &atc, "$FPBAW9:*A:I:H/B744/L:480:EGLL:1200:", line, sizeof line) == 0);
+    /* The relay reaches the controller before the filing is stored (a
+     * worker writes it): amend only once it is, or the amendment may be
+     * stored first and the older filing refused (revision 1, not 2). */
+    until = loop_now_ms() + FX_WAIT_MS;
+    ok = 0;
+    while (!ok && loop_now_ms() < until) {
+        fx_pump(&f, 1);
+        ok = store_fp_get(db, 1001, "BAW9", &fp) == 0 && fp.revision == 1;
+    }
+    T_ASSERT(ok);
+    tc_send(&f.e, &atc, "$AMLON_CTR:SERVER:BAW9:I:H/B744/L:480:EGLL:1200:0:FL370:KJFK:7:0:9:0:KBOS:/V/:NEWROUTE");
+    until = loop_now_ms() + FX_WAIT_MS;
+    ok = 0;
+    while (!ok && loop_now_ms() < until) {
+        fx_pump(&f, 1);
+        ok = store_fp_get(db, 1001, "BAW9", &fp) == 0 && strstr(fp.plan, "NEWROUTE") != NULL;
+    }
+    T_ASSERT(ok);
+    T_ASSERT(ok && fp.revision == 2 && strstr(fp.plan, "FL370") != NULL);
+    /* A v2 controller's amendment is stored once by the v2 server (FSD
+     * relays it to plaintext controllers without storing it again). */
+    {
+        v2c_config cc;
+        v2c *x;
+        v2_msg m;
+        tcl *t = &f.t[f.nc];
+        memset(t, 0, sizeof *t);
+        v2c_config_defaults(&cc);
+        T_EQ_INT(v2c_config_link(&cc, v2srv_join_link(f.v)), 0);
+        cc.cid = 1000;
+        cc.secret = "pw";
+        cc.label = "LON_S_CTR";
+        cc.role = V2_ROLE_ATC;
+        cc.rating = 5;
+        cc.on_event = on_cev;
+        cc.ud = t;
+        x = v2c_new(&cc, tp_driver_now());
+        T_ASSERT(x != NULL);
+        if (x != NULL) {
+            t->c = x;
+            T_EQ_INT(v2c_attach(x, f.e.l), 0);
+            T_EQ_INT(v2c_start(x, tp_driver_now()), 0);
+            f.c[f.nc++] = x;
+            T_ASSERT(fx_wait_online(&f, 2));
+            v2_msg_init(&m, V2_MSG_ATC_CONFIG); /* a working controller to FSD */
+            m.u.atc_config.facility = 6;
+            m.u.atc_config.range_nm = 100;
+            m.u.atc_config.nfreq = 1;
+            m.u.atc_config.freq_khz[0] = 128050;
+            T_EQ_INT(v2c_send(x, &m), 0);
+            fx_pump(&f, 10);
+            v2_msg_init(&m, V2_MSG_FLIGHT_PLAN);
+            m.u.fp.op = V2_FP_AMEND;
+            m.u.fp.subject = v2c_session(a);
+            m.u.fp.to.kind = V2_DEST_ALL_ATC;
+            m.u.fp.plan.rules = slice_cstr("I");
+            m.u.fp.plan.dep = slice_cstr("EGLL");
+            m.u.fp.plan.dest = slice_cstr("KJFK");
+            m.u.fp.plan.route = slice_cstr("V2ROUTE");
+            T_EQ_INT(v2c_send(x, &m), 0);
+            T_ASSERT(fx_expect(&f, &atc, "$AMLON_S_CTR:*A:BAW9:", line, sizeof line) == 0);
+            until = loop_now_ms() + FX_WAIT_MS;
+            ok = 0;
+            while (!ok && loop_now_ms() < until) {
+                fx_pump(&f, 1);
+                ok = store_fp_get(db, 1001, "BAW9", &fp) == 0 && strstr(fp.plan, "V2ROUTE") != NULL;
+            }
+            fx_pump(&f, 20);
+            T_ASSERT(store_fp_get(db, 1001, "BAW9", &fp) == 0 && strstr(fp.plan, "V2ROUTE") != NULL);
+            T_EQ_INT((int)fp.revision, 3);
+        }
+    }
+    tc_close(&atc);
+    for (i = 0; i < f.nc; i++)
+        v2c_free(f.c[i]);
+    f.nc = 0;
+    workers_stop(f.e.w);
+    v2srv_stop(f.v);
+    fsd_server_stop(f.e.srv);
+    loop_free(f.e.l);
+    store_close(db);
+}
+
+/* V2SRV_TEST=name runs one case (debugging). */
+static void run_case(const char *name, void (*fn)(void))
+{
+    const char *only = getenv("V2SRV_TEST");
+    if (only && strcmp(only, name) != 0)
+        return;
+    if (only)
+        fprintf(stderr, "v2srv: %s\n", name);
+    fn();
+}
+
+void suite_v2srv(void)
+{
+    log_set_level(getenv("V2SRV_TEST") ? LOG_INFO : LOG_WARN);
+    run_case("login", test_login);
+    run_case("tiers", test_tiers);
+    run_case("loss", test_loss);
+    run_case("text", test_text_labels);
+    run_case("plans", test_plans_sectors);
+    run_case("kill", test_kill_rate);
+    run_case("writes", test_write_rate);
+    run_case("relink", test_plan_relink);
+    run_case("devkeys", test_devkeys_per_account);
+    run_case("busy", test_busy);
+    run_case("limits", test_session_limits);
+    run_case("restart", test_restart);
+    run_case("resume reuse", test_resume_reuse);
+    run_case("node_switch", test_node_switch);
+    run_case("fsd", test_fsd_interop);
+    run_case("fsd_amend", test_fsd_amend_v2);
+    run_case("demo", test_demo);
+    run_case("fsd_demo", test_fsd_demo);
+    log_set_level(LOG_INFO);
+}

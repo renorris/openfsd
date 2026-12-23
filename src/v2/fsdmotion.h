@@ -1,0 +1,41 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The seam between FSD positions (v2_fsd_position, v2/fsdmap.h) and the
+ * motion contract (v2/motion.h): what the local FSD adapter and the legacy
+ * edge use to turn @ ^ #SL #ST % into a motion "truth" for the sender filter,
+ * and a received STATE back into an FSD position for a legacy client.
+ *
+ * PURE module: no I/O, no allocation, no mutable globals, no floating point.
+ * Spec: docs/protocol-v2-motion.md, "FSD positions".
+ */
+#ifndef OPENFSD_V2_FSDMOTION_H
+#define OPENFSD_V2_FSDMOTION_H
+
+#include <stdint.h>
+
+#include "v2/fsdmap.h"
+#include "v2/motion.h"
+
+/* Update *truth (the aircraft's previous truth, or zeroed) with what position
+ * p carries, sampled at network time t0. Fields the packet does not carry are
+ * left as they were: the discrete state except the transponder of @, and the
+ * attitude rates of @. The result is a filter input (kind FULL, every term
+ * set, clamped to the limits of v2/motion.h, accelerations zero since FSD
+ * carries none).
+ *   ^ #SL   velocities and rotation rates as sent;
+ *   @       ground speed along the heading, vertical speed zero;
+ *   #ST     stopped: no velocity, no rates;
+ *   %       an ATC position: STATIC, on the ground, altitude 0.
+ * The on-ground flag is bit 1 of the PBH word. Returns 0, or -1 for an
+ * unknown kind or a latitude beyond the poles (truth is then unchanged). */
+int v2_motion_from_fsd(const v2_fsd_position *p, uint32_t t0, v2_motion *truth);
+
+/* Render what model m shows at now as an FSD position of kind V2_POS_FAST,
+ * V2_POS_SLOW, V2_POS_STOPPED or V2_POS_PILOT (the transponder from m's
+ * discrete state; ground speed from the velocity). Rating, AGL, pressure
+ * delta and nose gear are left 0 for the caller. Returns 0, or -1 for
+ * another kind. */
+int v2_fsd_from_motion(const v2_motion *m, uint32_t now, int kind, v2_fsd_position *out);
+
+#endif

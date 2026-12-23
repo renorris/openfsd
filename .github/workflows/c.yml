@@ -1,0 +1,113 @@
+name: c
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+
+# Read-only token for every job; nothing here publishes or writes.
+permissions:
+  contents: read
+
+# Third-party actions are pinned to full commit SHAs (tag in the comment).
+# To update: gh api repos/<owner>/<repo>/git/ref/tags/<tag> --jq .object.sha
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      # one compiler's failure does not cancel the other's run
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make CC=${{ matrix.cc }}
+      - run: make CC=${{ matrix.cc }} test
+      - run: make CC=${{ matrix.cc }} asan
+      - run: make hygiene
+
+  # install.sh (openfsdctl) against this tree: every server setting, API
+  # path and log line it relies on still exists (AGENTS.md).
+  ctl-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - run: make ctl-check
+
+  api-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pip install openapi-spec-validator==0.7.1 jsonschema==4.25.1 pyyaml==6.0.3
+      - run: openapi-spec-validator docs/api/openapi.yaml
+      - run: make && make contract
+
+  windows-cross:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - run: make windows
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openfsd-windows
+          path: openfsd.exe
+          if-no-files-found: error
+
+  # the vPilot adapter (adapters/vpilot): C# for .NET Framework 4.7.2, built
+  # on Linux with the runner's .NET SDK, its tests' programs included
+  adapter-vpilot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - run: dotnet --list-sdks && make -j"$(nproc)" liblink-windows
+      - run: pwsh adapters/vpilot/build.ps1 -LinkDll build/liblink-win32/link.dll -Out adapters-out/vpilot -Test
+      - run: test -f adapters-out/vpilot/OpenfsdVpilot.exe && test -f adapters-out/vpilot/Openfsd.Vpilot.Adapter.dll
+
+  windows-native:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: MINGW64
+          install: make git mingw-w64-x86_64-gcc
+      - run: make CC=gcc LDLIBS="-lws2_32 -lbcrypt" test
+
+  # Every green build of dev is published as a development build (a
+  # pre-release on the dev channel: release.yml). Release candidates and
+  # releases are tags on main, made by hand.
+  prerelease:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+    needs: [linux, ctl-check, api-contract, windows-cross, windows-native, adapter-vpilot]
+    permissions:
+      contents: write
+      actions: write
+    uses: ./.github/workflows/release.yml
+    secrets: inherit # OPENFSD_RELEASE_SIGNING_KEY: the client's signed manifests
+    with:
+      dev: true

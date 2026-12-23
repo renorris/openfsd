@@ -1,0 +1,5 @@
+-std=c99
+-Isrc
+-D_POSIX_C_SOURCE=200809L
+-Wall
+-Wextra

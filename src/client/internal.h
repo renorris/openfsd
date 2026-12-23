@@ -1,0 +1,114 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* Client core internals shared by client.c and peer.c. Single thread. */
+#ifndef OPENFSD_CLIENT_INTERNAL_H
+#define OPENFSD_CLIENT_INTERNAL_H
+
+#include "client/client.h"
+#include "core/buf.h"
+#include "transport/driver.h"
+
+#define SENT_RING 16u /* own states remembered for acks (discrete baseline) */
+
+enum { C_IDLE, C_CONNECTING, C_LOGIN, C_ONLINE, C_WAIT, C_STOPPED };
+
+typedef struct {
+    uint16_t seq;
+    v2_discrete disc;
+} sent_rec;
+
+struct v2c {
+    v2c_config cfg;
+    char secret[2048];
+    size_t secret_len;
+    char label[V2_LABEL_MAX + 1];
+    char real_name[65];
+    char client_name[33];
+    tp_endpoint *ep;
+    int own_ep;
+    tp_driver *drv;
+    tp_conn *conn;
+    int state;
+    uint64_t session;
+    uint8_t token[TP_MAX_RESUME];
+    size_t token_len;
+    int token_refused;       /* the last resume attempt was refused: log in normally */
+    uint32_t token_life_s;   /* RESUME_TOKEN.lifetime_s: valid this long after a drop */
+    uint64_t token_at;       /* when it arrived (endpoint clock) */
+    tp_peer token_peer;      /* the server that issued it */
+    uint64_t lost_at;        /* the connection dropped (0: online, or never was) */
+    unsigned busy;           /* logins refused UNAVAILABLE in a row (the server busy): retried later */
+    uint8_t dev_secret[64];  /* device key: seed || public */
+    char dev_name[33];
+    int have_dev, dev_login, dev_register, dev_refused;
+    int dev_sent;            /* DEVICE_KEY_REGISTER sent in this session */
+    uint8_t login_auth;      /* the V2_AUTH_* of the LOGIN in flight */
+    uint64_t retry_at, retry_us;
+    uint64_t next_poll;      /* what the last v2c_poll asked for */
+    int time_valid;
+    int64_t offset_us;
+    buf mb;
+    /* own aircraft */
+    v2_filter f;
+    v2_demand demand;
+    uint16_t demand_seq;     /* of the newest DEMAND on this connection */
+    int have_demand, have_demand_seq;
+    v2_motion newest;        /* the newest state sent */
+    int have_newest, newest_lost;
+    uint16_t seq;
+    v2_discrete acked_disc;
+    int have_acked_disc;
+    sent_rec sent[SENT_RING];
+    /* view */
+    v2c_aircraft **ac;       /* dense */
+    size_t nac, capac;
+    uint32_t *hk;            /* handle -> index+1 (open addressing) */
+    size_t hcap;
+    /* EDGE_LIST: the servers to fail over to */
+    uint32_t edge_serial;
+    int have_edges;
+    int migrate;             /* the current edge is draining: move at the next poll */
+    tp_peer cur;             /* the server of the established connection */
+    v2c_stats st;
+    /* peer to peer (peer.c) */
+    uint8_t own_pub[32];     /* this client's transport static key (own endpoint) */
+    int have_own_pub;
+    struct v2c_p2p *p2p;     /* NULL until v2c_new sets it up */
+};
+
+/* client.c */
+int v2c_send_msg(v2c *c, const v2_msg *m);
+/* Register the device key in this session (after a password or token
+ * login; once per session). 0 sent, -1 not now. */
+int v2c_register_device(v2c *c);
+void v2c_emit(v2c *c, v2c_event *ev);
+/* Apply a newer state of aircraft a (blend from what is shown), emit STATE.
+ * 0 applied, 1 not newer than what a shows. */
+int v2c_apply_state(v2c *c, v2c_aircraft *a, const v2_motion *m, uint32_t nowms);
+
+/* peer.c: peer to peer (docs/p2p.md) */
+int v2c_p2p_new(v2c *c);
+void v2c_p2p_free(v2c *c);
+/* Logged in (or resumed): register the device key, send the choice and
+ * local candidates. Called after the ONLINE event. */
+void v2c_p2p_online(v2c *c, uint64_t now);
+/* The server connection is gone: every peer link ends. */
+void v2c_p2p_offline(v2c *c);
+/* A P2P message from the server: 1 if consumed. */
+int v2c_p2p_on_message(v2c *c, const v2_msg *m, uint64_t now);
+/* An event on a peer connection (user is a peer link). */
+void v2c_p2p_event(v2c *c, const tp_event *ev, uint64_t now);
+/* tp_config.on_accept of the own endpoint: only a ticketed peer gets in. */
+int v2c_p2p_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_t cap, size_t *reply_len,
+                   void **user);
+/* One simulator frame: the per-peer filters, after the uplink's (uplinked:
+ * it sent this frame as c->seq, which peers then share). */
+void v2c_p2p_frame(v2c *c, const v2_motion *truth, int uplinked, uint64_t now);
+/* Tests: send a raw datagram to a peer on the direct path (a misbehaving
+ * peer). 0 or -1. */
+int v2c_p2p_send_raw(v2c *c, uint64_t session, uint8_t type, const void *body, size_t n);
+/* Timers (attempt deadlines, retries, samples); returns the next time. */
+uint64_t v2c_p2p_poll(v2c *c, uint64_t now);
+
+#endif

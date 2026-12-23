@@ -1,0 +1,1785 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* Self-contained mutation fuzzer for the parsers that see untrusted bytes.
+ *
+ * Apple clang ships no libFuzzer, so this is a plain random/mutation driver:
+ * it seeds a corpus per target (FSD lines from the fixture TSV files,
+ * built-in JSON documents and numbers), mutates, runs each input in-process
+ * and checks invariants. Build it with -fsanitize=address,undefined so memory
+ * and UB errors abort; `make fuzz` does that.
+ *
+ *   fuzz [-n iterations] [-t seconds] [-s seed] [-o crash-dir] seed.tsv...
+ *   fuzz -r <target> <file>     replay one input (as saved on a crash)
+ *
+ * On an invariant failure or sanitizer abort the current input is written to
+ * <crash-dir>/crash-<target>-<seed>-<iteration>.bin. Runs are deterministic
+ * for a given seed, so `fuzz -s <seed> -n <iteration+1> ...` reproduces a
+ * crash exactly; -r replays the saved bytes (targets that draw extra random
+ * choices, such as codec, may take a different path on replay).
+ *
+ * The crypto targets feed bytes to the receiving side of a fixed Noise IK
+ * handshake (both messages), to aead_open, and to the join-link parser; the
+ * invariant is that nothing but the untouched seed message is ever accepted.
+ * v2 targets: "v2msg" decodes arbitrary bytes as a v2 message (seeds: the
+ * hex in the tests/fixtures/v2/messages files) and "v2fsd" translates arbitrary
+ * FSD lines to v2 and back (seeds: the FSD lines of both fixture sets).
+ * "v2state" and "v2demand" decode arbitrary STATE / DEMAND datagram bodies
+ * (seeds: tests/fixtures/v2/state/bodies.tsv); whatever decodes must
+ * re-encode to exactly the same bytes (one encoding per value).
+ *
+ * The v2 transport targets: "v2packet" parses headers and frames (decoded
+ * fields must re-encode and decode the same) and feeds the bytes as a
+ * datagram to a server endpoint that holds a live connection; "v2frames"
+ * injects the bytes as the decrypted payload of a packet into one side of an
+ * established in-memory connection, then lets the pair exchange packets.
+ * v2frames keeps its connection between inputs (it is re-made when an input
+ * closes it), so -r replays may take a different path.
+ *
+ * Fuzzing found, and the unit tests now pin: escaped NUL accepted by the JSON
+ * reader, invalid UTF-8 from json_put_string, infinite slice_to_double
+ * results, UB in buf_put_fixed near 9e15 and UB in fsd_pbh_pack for NaN.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "cluster/raft.h"
+#include "core/buf.h"
+#include "core/json.h"
+#include "core/log.h"
+#include "core/slice.h"
+#include "crypto/aead.h"
+#include "crypto/keytext.h"
+#include "crypto/noise.h"
+#include "proto/build.h"
+#include "proto/fsd.h"
+#include "v2/fsdmap.h"
+#include "v2/msg.h"
+#include "transport/internal.h"
+#include "transport/transport.h"
+#include "v2/packet.h"
+#include "v2/state.h"
+
+#if defined(__SANITIZE_ADDRESS__)
+#define FUZZ_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(undefined_behavior_sanitizer)
+#define FUZZ_SANITIZER 1
+#endif
+#endif
+#ifdef FUZZ_SANITIZER
+void __sanitizer_set_death_callback(void (*cb)(void));
+#endif
+
+#define MAX_INPUT (3u * FSD_MAX_LINE + 64u)
+#define MAX_SEEDS 4096
+
+enum {
+    T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_V2PKT, T_V2FRAMES, T_V2STATE,
+    T_V2DEMAND, T_RAFT, T_COUNT
+};
+static const char *const TARGET_NAMES[T_COUNT] = {"fsd",   "json",  "number",   "codec",    "noise",   "aead",
+                                                  "link",  "v2msg", "v2fsd",    "v2packet", "v2frames", "v2state",
+                                                  "v2demand", "raft"};
+
+typedef struct {
+    char *p;
+    size_t n;
+} blob;
+
+static blob g_seeds[T_COUNT][MAX_SEEDS];
+static size_t g_nseeds[T_COUNT];
+static unsigned long g_iter_count[T_COUNT], g_accept[T_COUNT];
+
+/* The input under test, saved on a crash. */
+static char g_input[MAX_INPUT];
+static size_t g_input_n;
+static int g_target;
+static unsigned long long g_seed;
+static unsigned long g_iter;
+static const char *g_crash_dir = ".";
+
+static void save_crash(void)
+{
+    char path[512];
+    FILE *fp;
+    snprintf(path, sizeof path, "%s/crash-%s-%llu-%lu.bin", g_crash_dir, TARGET_NAMES[g_target], g_seed, g_iter);
+    fp = fopen(path, "wb");
+    if (fp == NULL)
+        return;
+    fwrite(g_input, 1, g_input_n, fp);
+    fclose(fp);
+    fprintf(stderr, "fuzz: input saved to %s (replay: fuzz -r %s %s)\n", path, TARGET_NAMES[g_target], path);
+}
+
+static void fail(const char *what, int line)
+{
+    fprintf(stderr, "fuzz: invariant failed at fuzz.c:%d: %s\n", line, what);
+    save_crash();
+    exit(1);
+}
+
+#define CHECK(c)                     \
+    do {                             \
+        if (!(c))                    \
+            fail(#c, __LINE__);      \
+    } while (0)
+
+/* ---- PRNG (xorshift64*) ---------------------------------------------------- */
+
+static unsigned long long g_rng;
+
+static unsigned long long rnd64(void)
+{
+    g_rng ^= g_rng >> 12;
+    g_rng ^= g_rng << 25;
+    g_rng ^= g_rng >> 27;
+    return g_rng * 2685821657736338717ull;
+}
+
+static size_t rnd(size_t n) { return n ? (size_t)(rnd64() % n) : 0; }
+
+/* ---- helpers --------------------------------------------------------------- */
+
+static int within(slice inner, const char *base, size_t n)
+{
+    return inner.p >= base && inner.n <= n && (size_t)(inner.p - base) <= n - inner.n;
+}
+
+static size_t count_byte(const char *p, size_t n, char c)
+{
+    size_t i, k = 0;
+    for (i = 0; i < n; i++)
+        k += p[i] == c;
+    return k;
+}
+
+/* Strict UTF-8 (RFC 3629), independent of the code under test. */
+static int utf8_valid(const unsigned char *p, size_t n)
+{
+    size_t i = 0;
+    while (i < n) {
+        unsigned long cp;
+        size_t k, need;
+        unsigned char c = p[i];
+        if (c < 0x80) {
+            i++;
+            continue;
+        }
+        if ((c & 0xE0) == 0xC0) {
+            need = 1;
+            cp = c & 0x1Fu;
+        } else if ((c & 0xF0) == 0xE0) {
+            need = 2;
+            cp = c & 0x0Fu;
+        } else if ((c & 0xF8) == 0xF0) {
+            need = 3;
+            cp = c & 0x07u;
+        } else {
+            return 0;
+        }
+        if (n - i <= need)
+            return 0;
+        for (k = 1; k <= need; k++) {
+            if ((p[i + k] & 0xC0) != 0x80)
+                return 0;
+            cp = (cp << 6) | (p[i + k] & 0x3Fu);
+        }
+        if ((need == 1 && cp < 0x80) || (need == 2 && cp < 0x800) || (need == 3 && cp < 0x10000) ||
+            cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+            return 0;
+        i += need + 1;
+    }
+    return 1;
+}
+
+/* ---- target: FSD framing, tokenizing and building ------------------------- */
+
+static void check_built(const buf *b, size_t limit, fsd_type want_type, size_t min_nf, int exact)
+{
+    fsd_packet p;
+    CHECK(b->len <= limit);
+    if (b->err)
+        return; /* sticky error: prefix only; callers must check err */
+    CHECK(b->len >= 2 && b->p[b->len - 2] == '\r' && b->p[b->len - 1] == '\n');
+    CHECK(count_byte(b->p, b->len, '\r') == 1);
+    CHECK(count_byte(b->p, b->len, '\n') == 1);
+    CHECK(memchr(b->p, '\0', b->len) == NULL);
+    CHECK(fsd_parse(slice_make(b->p, b->len - 2), &p) == 0);
+    CHECK(p.type == want_type);
+    CHECK(exact ? p.nf == min_nf : p.nf >= min_nf);
+}
+
+static void fuzz_builders(const fsd_packet *src)
+{
+    buf b;
+    slice f[6];
+    size_t i, limit = rnd(4) == 0 ? 1 + rnd(80) : 64u * 1024u;
+    for (i = 0; i < 6; i++)
+        f[i] = src->nf ? fsd_field(src, rnd(src->nf + 1)) : slice_make("", 0);
+    if (rnd(4) == 0)
+        f[rnd(6)] = src->line;
+    buf_init(&b, limit);
+#define BUILT(call, type, nf, exact) \
+    do {                             \
+        buf_reset(&b);               \
+        call;                        \
+        check_built(&b, limit, type, nf, exact); \
+    } while (0)
+    BUILT(fsd_build_server_ident(&b, f[0], f[1]), FSD_SERVER_IDENT, 4, 1);
+    BUILT(fsd_build_error(&b, f[0], (int)rnd(2000) - 500, f[1], f[2]), FSD_ERROR, 5, 0);
+    BUILT(fsd_build_text(&b, f[0], f[1], f[2]), FSD_TEXT_MESSAGE, 3, 0);
+    BUILT(fsd_build_add_pilot(&b, f[0], (int)rnd64(), (int)rnd64(), (int)rnd64(), (int)rnd64(), f[1]),
+          FSD_ADD_PILOT, 8, 0);
+    BUILT(fsd_build_add_atc(&b, f[0], f[1], (int)rnd64(), (int)rnd64(), (int)rnd64()), FSD_ADD_ATC, 7, 1);
+    BUILT(fsd_build_delete(&b, 0, f[0], (int)rnd64()), FSD_DELETE_PILOT, 2, 1);
+    BUILT(fsd_build_delete(&b, 1, f[0], (int)rnd64()), FSD_DELETE_ATC, 2, 1);
+    BUILT(fsd_build_send_fast(&b, f[0], (int)rnd(2)), FSD_SEND_FAST, 3, 1);
+    BUILT(fsd_build_metar(&b, f[0], f[1]), FSD_METAR_RESPONSE, 4, 0);
+    BUILT(fsd_build_cr_atc(&b, f[0], (int)rnd(2), f[1]), FSD_CLIENT_RESPONSE, 5, 1);
+    BUILT(fsd_build_cr(&b, f[0], "CAPS", f[1]), FSD_CLIENT_RESPONSE, 4, 0);
+    BUILT(fsd_build_cr_ip(&b, f[0], f[1]), FSD_CLIENT_RESPONSE, 4, 1);
+    BUILT(fsd_build_auth_response(&b, f[0], f[1]), FSD_AUTH_RESPONSE, 3, 1);
+    BUILT(fsd_build_flight_plan(&b, f[0], f[1], f[2]), FSD_FLIGHT_PLAN, 3, 0);
+    BUILT(fsd_build_fp_amendment(&b, f[0], f[1], f[2], f[3]), FSD_FP_AMENDMENT, 4, 0);
+    BUILT(fsd_build_beacon_code(&b, f[0], f[1], f[2], f[3]), FSD_PRO_CONTROLLER, 6, 1);
+    BUILT(fsd_build_pong(&b, f[0], f[1]), FSD_PONG, 3, 0);
+#undef BUILT
+    buf_free(&b);
+}
+
+static void check_packet(slice line)
+{
+    fsd_packet p;
+    size_t i, pre, colons;
+    slice s;
+    if (fsd_parse(line, &p) != 0) {
+        CHECK(line.n == 0);
+        return;
+    }
+    g_accept[T_FSD]++;
+    pre = strlen(fsd_prefix(p.type));
+    CHECK(pre <= line.n);
+    CHECK(memcmp(line.p, fsd_prefix(p.type), pre) == 0);
+    CHECK(fsd_type_name(p.type) != NULL);
+    colons = count_byte(line.p + pre, line.n - pre, ':');
+    CHECK(p.nf == colons + 1u);
+    for (i = 0; i < p.nf + 2u; i++) {
+        s = fsd_field(&p, i);
+        CHECK(within(s, line.p, line.n));
+        CHECK(memchr(s.p, ':', s.n) == NULL);
+        if (i >= p.nf || i >= FSD_MAX_FIELDS)
+            CHECK(s.n == 0);
+    }
+    /* fsd_rest walks from the last stored field, so beyond FSD_MAX_FIELDS
+     * each call is O(i): test the first 64 and the last few indices. */
+    for (i = 0; i < p.nf + 2u; i = (i == 63 && p.nf > 70) ? p.nf - 3u : i + 1u) {
+        s = fsd_rest(&p, i);
+        CHECK(within(s, line.p, line.n));
+        if (i >= p.nf) {
+            CHECK(s.n == 0);
+            continue;
+        }
+        CHECK(s.p + s.n == line.p + line.n);
+        CHECK(count_byte(s.p, s.n, ':') == p.nf - 1u - i);
+        CHECK(s.p == line.p + pre || s.p[-1] == ':');
+        if (i < FSD_MAX_FIELDS)
+            CHECK(s.p == p.f[i].p);
+    }
+    s = fsd_source(&p);
+    CHECK(within(s, line.p, line.n));
+    (void)fsd_callsign_valid(s);
+    for (i = 0; i < p.nf && i < FSD_MAX_FIELDS; i++) {
+        int iv;
+        int64_t v;
+        uint64_t u;
+        double d;
+        (void)slice_to_int(p.f[i], -1000, 1000, &iv);
+        (void)slice_to_i64(p.f[i], &v);
+        if (slice_to_u64(p.f[i], 10, &u) == 0 && u <= 0xffffffffu) {
+            fsd_pbh pbh;
+            fsd_pbh_unpack((uint32_t)u, &pbh);
+            CHECK(pbh.heading >= 0.0 && pbh.heading < 360.0);
+        }
+        (void)slice_to_u64(p.f[i], 16, &u);
+        if (slice_to_double(p.f[i], &d) == 0)
+            CHECK(d == d && d <= 1.7976931348623157e308 && d >= -1.7976931348623157e308);
+    }
+    if (rnd(8) == 0)
+        fuzz_builders(&p);
+}
+
+static void fuzz_fsd(const char *data, size_t n)
+{
+    slice rest = slice_make(data, n), line;
+    size_t used;
+    int r;
+    while ((r = fsd_next_line(rest, &line, &used)) == 1) {
+        CHECK(used >= 1 && used <= rest.n);
+        CHECK(line.p == rest.p && line.n < used && line.n <= FSD_MAX_LINE);
+        CHECK(memchr(line.p, '\n', line.n) == NULL);
+        CHECK(rest.p[used - 1] == '\n');
+        check_packet(line);
+        rest = slice_drop(rest, used);
+    }
+    if (r == 0)
+        CHECK(memchr(rest.p, '\n', rest.n < FSD_MAX_LINE + 2u ? rest.n : FSD_MAX_LINE + 2u) == NULL);
+    else
+        CHECK(r == -1 && rest.n > FSD_MAX_LINE);
+    /* The tail without a terminator, as a whole line. */
+    check_packet(slice_make(rest.p, rest.n < FSD_MAX_LINE ? rest.n : FSD_MAX_LINE));
+}
+
+/* ---- target: JSON ---------------------------------------------------------- */
+
+/* Lower bound on the decoded length of a string token: every escape and every
+ * raw byte yields at least one non-NUL byte. Catches embedded NULs. */
+static size_t json_units(slice raw)
+{
+    size_t i = 0, units = 0;
+    while (i < raw.n) {
+        if (raw.p[i] == '\\')
+            i += raw.p[i + 1] == 'u' ? 6u : 2u;
+        else
+            i++;
+        units++;
+    }
+    return units;
+}
+
+static void check_json_tokens(const json_tok *t, int n, slice in)
+{
+    static char out[8192];
+    int i, k;
+    for (i = 0; i < n; i++) {
+        CHECK(within(t[i].raw, in.p, in.n));
+        CHECK(t[i].end > i && t[i].end <= n);
+        if (t[i].kind == JSON_OBJECT || t[i].kind == JSON_ARRAY) {
+            int child = i + 1, count = 0;
+            while (child < t[i].end) {
+                if (t[i].kind == JSON_OBJECT) {
+                    CHECK(t[child].kind == JSON_STRING && t[child].end == child + 1);
+                    child++;
+                    CHECK(child < t[i].end);
+                }
+                child = t[child].end;
+                count++;
+            }
+            CHECK(child == t[i].end && count == t[i].size);
+            for (k = -1; k <= t[i].size; k++) {
+                int e = json_at(t, i, k);
+                if (t[i].kind != JSON_ARRAY || k < 0 || k >= t[i].size)
+                    CHECK(e == -1);
+                else
+                    CHECK(e > i && e < t[i].end);
+            }
+            if (t[i].kind == JSON_OBJECT && t[i].size > 0) {
+                /* Look up the first key by its raw bytes. */
+                slice key = t[i + 1].raw;
+                if (key.n < 64) {
+                    char kb[64];
+                    memcpy(kb, key.p, key.n);
+                    kb[key.n] = '\0';
+                    CHECK(json_get(t, i, kb) == i + 2);
+                }
+            }
+        } else if (t[i].kind == JSON_STRING) {
+            size_t cap = rnd(3) == 0 ? 1 + rnd(16) : sizeof out;
+            if (json_string(&t[i], out, cap) == 0) {
+                size_t len = strlen(out);
+                CHECK(len < cap);
+                CHECK(len >= json_units(t[i].raw));
+                g_accept[T_JSON]++;
+            }
+        } else if (t[i].kind == JSON_NUMBER) {
+            int64_t v;
+            if (json_int(&t[i], INT64_MIN, INT64_MAX, &v) == 0) {
+                char tmp[32];
+                CHECK(t[i].raw.n < sizeof tmp);
+                memcpy(tmp, t[i].raw.p, t[i].raw.n);
+                tmp[t[i].raw.n] = '\0';
+                CHECK(strtoll(tmp, NULL, 10) == v);
+            }
+        } else {
+            int bv;
+            CHECK(json_bool(&t[i], &bv) == (t[i].kind == JSON_NULL ? -1 : 0));
+        }
+    }
+}
+
+static void fuzz_json(const char *data, size_t n)
+{
+    static json_tok toks[512];
+    static const int caps[] = {1, 4, 64, 512};
+    static char dec[MAX_INPUT * 4u + 16u];
+    slice in = slice_make(data, n);
+    int cap = caps[rnd(4)], r;
+    buf b;
+
+    r = json_parse(in, toks, cap);
+    CHECK(r >= -1 && r <= cap);
+    if (r > 0)
+        check_json_tokens(toks, r, in);
+
+    /* Writer: any bytes must come out as one valid JSON string in UTF-8,
+     * and round-trip when the input was already NUL-free UTF-8. */
+    buf_init(&b, 8u * MAX_INPUT + 16u);
+    json_put_string_n(&b, data, n);
+    CHECK(!b.err);
+    CHECK(utf8_valid((const unsigned char *)b.p, b.len));
+    r = json_parse(buf_slice(&b), toks, 2);
+    CHECK(r == 1 && toks[0].kind == JSON_STRING);
+    if (memchr(data, '\0', n) == NULL && utf8_valid((const unsigned char *)data, n)) {
+        CHECK(json_string(&toks[0], dec, sizeof dec) == 0);
+        CHECK(strlen(dec) == n && memcmp(dec, data, n) == 0);
+    }
+    buf_free(&b);
+}
+
+/* ---- target: numbers ------------------------------------------------------- */
+
+static int all_in(slice s, const char *set)
+{
+    size_t i;
+    for (i = 0; i < s.n; i++)
+        if (s.p[i] == '\0' || strchr(set, s.p[i]) == NULL)
+            return 0;
+    return 1;
+}
+
+static void fuzz_number(const char *data, size_t n)
+{
+    char tmp[512];
+    slice s = slice_make(data, n), body;
+    int64_t v;
+    uint64_t u;
+    double d;
+    int iv, sign;
+
+    if (n >= sizeof tmp)
+        s.n = n = sizeof tmp - 1;
+    memcpy(tmp, data, n);
+    tmp[n] = '\0';
+    sign = n > 0 && (s.p[0] == '-' || s.p[0] == '+');
+    body = slice_drop(s, sign ? 1u : 0u);
+
+    /* i64: reference is strtoll on the same text when it is [+-]digits. */
+    if (slice_to_i64(s, &v) == 0) {
+        g_accept[T_NUMBER]++;
+        CHECK(body.n > 0 && all_in(body, "0123456789"));
+        CHECK(strtoll(tmp, NULL, 10) == v);
+    } else if (body.n > 0 && body.n < 19 && all_in(body, "0123456789")) {
+        fail("slice_to_i64 rejected a short decimal", __LINE__);
+    }
+    {
+        int lo = (int)rnd(2001) - 1000, hi = lo + (int)rnd(2001);
+        if (slice_to_int(s, lo, hi, &iv) == 0)
+            CHECK(iv >= lo && iv <= hi);
+    }
+    if (slice_to_u64(s, 10, &u) == 0) {
+        CHECK(all_in(s, "0123456789"));
+        CHECK(strtoull(tmp, NULL, 10) == u);
+    }
+    if (slice_to_u64(s, 16, &u) == 0) {
+        CHECK(all_in(s, "0123456789abcdefABCDEF"));
+        CHECK(strtoull(tmp, NULL, 16) == u);
+    }
+    if (slice_to_double(s, &d) == 0) {
+        /* Fraction digits past the 18th are ignored by design. */
+        double ref = strtod(tmp, NULL), tol = fabs(ref) * 1e-12 + 1e-17;
+        CHECK(all_in(body, "0123456789.") && count_byte(body.p, body.n, '.') <= 1);
+        CHECK(d == d && fabs(d) <= 1.7976931348623157e308);
+        CHECK(fabs(d - ref) <= tol);
+    }
+}
+
+/* ---- target: codecs (fixed-point output, PBH, log escaping) --------------- */
+
+static double bits_to_double(uint64_t x)
+{
+    double d;
+    memcpy(&d, &x, sizeof d);
+    return d;
+}
+
+static void fuzz_codec(const char *data, size_t n)
+{
+    static const double specials[] = {0.0, -0.0, 0.5, -0.5, 9e15, -9e15, 8.999999999999999e15, 1e300, 1e-300,
+                                      179.999995, -179.999995, 90.0, 0.9999999999};
+    uint64_t x = 0;
+    size_t i;
+    double v;
+    int dec = (int)rnd(12) - 1;
+    buf b;
+    char esc[256];
+
+    for (i = 0; i < n && i < 8; i++)
+        x = (x << 8) | (unsigned char)data[i];
+    switch (rnd(4)) {
+    case 0: v = bits_to_double(x ^ rnd64()); break;
+    case 1: v = specials[rnd(sizeof specials / sizeof specials[0])]; break;
+    case 2: v = ((double)(int64_t)rnd64()) / pow(10.0, (double)rnd(20)); break;
+    default: v = rnd(2) ? HUGE_VAL * (rnd(2) ? 1 : -1) : (double)NAN; break;
+    }
+
+    /* buf_put_fixed: shape and value. */
+    buf_init(&b, 64);
+    buf_put_fixed(&b, v, dec);
+    CHECK(!b.err && b.len > 0);
+    if (!(v == v) || v > 9e15 || v < -9e15) {
+        CHECK(b.len == 1 && b.p[0] == '0');
+    } else {
+        int d = dec < 0 ? 0 : dec > 9 ? 9 : dec;
+        double back;
+        const char *dot = memchr(b.p, '.', b.len);
+        CHECK(d == 0 ? dot == NULL : dot != NULL && (size_t)(b.p + b.len - dot - 1) == (size_t)d);
+        CHECK(slice_to_double(buf_slice(&b), &back) == 0);
+        CHECK(fabs(back - v) <= 0.5 * pow(10.0, -d) + fabs(v) * 4e-16 + 1e-9);
+        g_accept[T_CODEC]++;
+    }
+    buf_free(&b);
+
+    /* PBH: every packed value unpacks into range and packs back bit-exact
+     * (bit 0 is unused); packing arbitrary doubles is defined. */
+    {
+        uint32_t packed = (uint32_t)(x ^ rnd64());
+        fsd_pbh p;
+        fsd_pbh_unpack(packed, &p);
+        CHECK(p.pitch > -180.0 && p.pitch <= 180.0);
+        CHECK(p.bank > -180.0 && p.bank <= 180.0);
+        CHECK(p.heading >= 0.0 && p.heading < 360.0);
+        CHECK(fsd_pbh_pack(&p) == (packed & ~1u));
+        p.pitch = v;
+        p.bank = bits_to_double(rnd64());
+        p.heading = rnd(2) ? v : -v;
+        packed = fsd_pbh_pack(&p);
+        fsd_pbh_unpack(packed, &p);
+        CHECK(p.heading >= 0.0 && p.heading < 360.0);
+    }
+
+    /* log_escape: printable ASCII only, bounded, terminated. */
+    {
+        size_t cap = 1 + rnd(sizeof esc), len = log_escape(esc, cap, data, n);
+        CHECK(len < cap && esc[len] == '\0');
+        for (i = 0; i < len; i++)
+            CHECK((unsigned char)esc[i] >= 0x20 && (unsigned char)esc[i] < 0x7f);
+    }
+}
+
+/* ---- targets: Noise IK, AEAD, join links ------------------------------------ */
+
+/* A fixed handshake, built once: the responder before message 1, the
+ * initiator before message 2, and the two genuine messages (also seeds). */
+static noise_handshake g_res0, g_ini1;
+static uint8_t g_msg1[128], g_msg2[128];
+static size_t g_msg1_n, g_msg2_n;
+static const uint8_t FUZZ_PROLOGUE[] = "openfsd fuzz";
+static const uint8_t FUZZ_P1[] = "client hello";
+static const uint8_t FUZZ_P2[] = "server hello";
+
+static const uint8_t AEAD_KEY[32] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+static const uint8_t AEAD_AD[] = "header";
+static const uint8_t AEAD_PT[] = "position report 51.4775 -0.4614 FL350";
+static uint8_t g_sealed[sizeof AEAD_PT - 1 + AEAD_TAG_LEN];
+
+static void fixed_keypair(noise_keypair *kp, uint8_t fill)
+{
+    uint8_t priv[32];
+    memset(priv, fill, sizeof priv);
+    noise_keypair_from_private(kp, priv);
+}
+
+static void crypto_setup(void)
+{
+    noise_keypair is, ie, rs, re;
+    noise_handshake ini, res;
+    uint8_t got[64];
+    size_t n;
+    fixed_keypair(&is, 0x11);
+    fixed_keypair(&ie, 0x22);
+    fixed_keypair(&rs, 0x33);
+    fixed_keypair(&re, 0x44);
+    if (noise_ik_init(&ini, NOISE_INITIATOR, &is, rs.pub, FUZZ_PROLOGUE, sizeof FUZZ_PROLOGUE) != 0 ||
+        noise_ik_init(&res, NOISE_RESPONDER, &rs, NULL, FUZZ_PROLOGUE, sizeof FUZZ_PROLOGUE) != 0)
+        fail("noise setup", __LINE__);
+    noise_ik_set_ephemeral(&ini, &ie);
+    noise_ik_set_ephemeral(&res, &re);
+    g_res0 = res;
+    if (noise_ik_write_message(&ini, FUZZ_P1, sizeof FUZZ_P1, g_msg1, sizeof g_msg1, &g_msg1_n) != 0)
+        fail("noise setup", __LINE__);
+    g_ini1 = ini;
+    if (noise_ik_read_message(&res, g_msg1, g_msg1_n, got, sizeof got, &n) != 0 ||
+        noise_ik_write_message(&res, FUZZ_P2, sizeof FUZZ_P2, g_msg2, sizeof g_msg2, &g_msg2_n) != 0 ||
+        noise_ik_read_message(&ini, g_msg2, g_msg2_n, got, sizeof got, &n) != 0)
+        fail("noise setup", __LINE__);
+    aead_seal(AEAD_KEY, 7, AEAD_AD, sizeof AEAD_AD, AEAD_PT, sizeof AEAD_PT - 1, g_sealed,
+              g_sealed + sizeof AEAD_PT - 1);
+}
+
+static int all_bytes(const uint8_t *p, size_t n, uint8_t v)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (p[i] != v)
+            return 0;
+    return 1;
+}
+
+static void fuzz_noise(const char *data, size_t n)
+{
+    static uint8_t payload[MAX_INPUT];
+    const uint8_t *msg = (const uint8_t *)data;
+    noise_handshake hs;
+    size_t cap = rnd(4) == 0 ? rnd(n + 1) : sizeof payload, plen = 12345;
+    int r, second = (int)rnd(2);
+
+    /* Message 1 to the responder, or message 2 to the initiator. */
+    hs = second ? g_ini1 : g_res0;
+    memset(payload, 0xa5, sizeof payload);
+    r = noise_ik_read_message(&hs, msg, n, payload, cap, &plen);
+    if (r == 0) {
+        const uint8_t *want = second ? g_msg2 : g_msg1;
+        size_t want_n = second ? g_msg2_n : g_msg1_n;
+        const uint8_t *want_p = second ? FUZZ_P2 : FUZZ_P1;
+        g_accept[T_NOISE]++;
+        CHECK(n == want_n && memcmp(msg, want, n) == 0);
+        CHECK(plen == want_n - (second ? NOISE_IK_MSG2_OVERHEAD : NOISE_IK_MSG1_OVERHEAD));
+        CHECK(memcmp(payload, want_p, plen) == 0);
+        CHECK(second ? noise_ik_complete(&hs) : noise_ik_remote_static(&hs) != NULL);
+    } else {
+        size_t over = second ? NOISE_IK_MSG2_OVERHEAD : NOISE_IK_MSG1_OVERHEAD;
+        CHECK(r == -1);
+        CHECK(!noise_ik_complete(&hs));
+        /* No plaintext escapes: the buffer is untouched or wiped. */
+        if (n >= over && n - over <= cap) {
+            size_t i;
+            for (i = 0; i < n - over; i++)
+                CHECK(payload[i] == 0xa5 || payload[i] == 0);
+        } else {
+            CHECK(all_bytes(payload, n < sizeof payload ? n : sizeof payload, 0xa5));
+        }
+    }
+}
+
+static void fuzz_aead(const char *data, size_t n)
+{
+    static uint8_t buf[MAX_INPUT], out[MAX_INPUT];
+    const uint8_t *in = (const uint8_t *)data;
+    size_t len;
+    int r, in_place = (int)rnd(2);
+    if (n < AEAD_TAG_LEN) {
+        uint8_t tag[AEAD_TAG_LEN] = {0};
+        memcpy(tag, in, n);
+        CHECK(aead_open(AEAD_KEY, 7, AEAD_AD, sizeof AEAD_AD, NULL, 0, tag, NULL) == -1);
+        return;
+    }
+    len = n - AEAD_TAG_LEN;
+    memcpy(buf, in, len);
+    memset(out, 0xa5, len);
+    r = aead_open(AEAD_KEY, rnd(8) == 0 ? rnd64() : 7, AEAD_AD, sizeof AEAD_AD, buf, len, in + len,
+                  in_place ? buf : out);
+    if (r == 0) {
+        g_accept[T_AEAD]++;
+        CHECK(n == sizeof g_sealed && memcmp(in, g_sealed, n) == 0);
+        CHECK(memcmp(in_place ? buf : out, AEAD_PT, len) == 0);
+    } else {
+        CHECK(r == -1);
+        CHECK(all_bytes(in_place ? buf : out, len, 0));
+    }
+}
+
+static void fuzz_link(const char *data, size_t n)
+{
+    joinlink jl, back;
+    char text[JOINLINK_MAX + 1];
+    int r = joinlink_parse(slice_make(data, n), &jl), m;
+    uint8_t key[32];
+    if (r != 0) {
+        CHECK(r == -1 && jl.port == 0 && jl.host[0] == '\0');
+    } else {
+        g_accept[T_LINK]++;
+        CHECK(jl.port > 0 && strlen(jl.host) > 0 && strlen(jl.host) <= JOINLINK_HOST_MAX);
+        m = joinlink_format(text, sizeof text, jl.host, jl.port, jl.pub);
+        CHECK(m > 0 && (size_t)m <= JOINLINK_MAX && (size_t)m <= n);
+        CHECK(joinlink_parse(slice_make(text, (size_t)m), &back) == 0);
+        CHECK(strcmp(back.host, jl.host) == 0 && back.port == jl.port && memcmp(back.pub, jl.pub, 32) == 0);
+    }
+    if (key_text_parse(slice_make(data, n), key) == 0) {
+        char kt[KEY_TEXT_LEN + 1];
+        key_text_format(kt, key);
+        CHECK(n == KEY_TEXT_LEN && memcmp(kt, data, n) == 0);
+    }
+}
+
+/* ---- targets: v2 messages and the FSD mapping ------------------------------ */
+
+/* A resolver that knows every callsign it is asked about (ids are handed out
+ * in order and forgotten after each input), so mutated lines reach the
+ * mappers instead of stopping at UNRESOLVED. */
+#define FUZZ_CS_MAX 256
+static char g_cs[FUZZ_CS_MAX][16];
+static size_t g_ncs;
+
+static int fz_to_session(void *user, slice cs, uint64_t *out)
+{
+    size_t i;
+    (void)user;
+    for (i = 0; i < g_ncs; i++) {
+        if (slice_eq_cstr(cs, g_cs[i])) {
+            *out = 0x0001000000000000ull + i + 1u;
+            return 0;
+        }
+    }
+    if (rnd(32) == 0 || g_ncs >= FUZZ_CS_MAX || cs.n >= sizeof g_cs[0])
+        return -1; /* sometimes nobody has it */
+    memcpy(g_cs[g_ncs], cs.p, cs.n);
+    g_cs[g_ncs][cs.n] = '\0';
+    *out = 0x0001000000000000ull + ++g_ncs;
+    return 0;
+}
+
+static int fz_to_callsign(void *user, uint64_t sid, char *out, size_t cap)
+{
+    size_t i = (size_t)(sid - 0x0001000000000000ull), n;
+    (void)user;
+    if (sid <= 0x0001000000000000ull || i > g_ncs) {
+        /* an unknown session: invent a callsign for it, or fail */
+        if (rnd(4) == 0 || cap < 8)
+            return -1;
+        memcpy(out, "ZZ", 2);
+        for (n = 2; n < 8; n++)
+            out[n] = (char)('A' + (sid >> (4 * n)) % 26u);
+        return 8;
+    }
+    n = strlen(g_cs[i - 1]);
+    if (n > cap)
+        return -1;
+    memcpy(out, g_cs[i - 1], n);
+    return (int)n;
+}
+
+static v2_fsdmap g_map;
+static v2_fsd_result g_res;
+
+/* A rendered FSD line is one well-formed line no longer than FSD allows. */
+static void check_rendered(const buf *b, size_t start, int rc)
+{
+    slice line;
+    fsd_packet p;
+    if (rc != 1) {
+        CHECK(b->len == start);
+        CHECK(rc == 0 || rc == V2_FSD_MALFORMED || rc == V2_FSD_UNRESOLVED || rc == V2_FSD_NOSPACE);
+        return;
+    }
+    CHECK(b->len >= start + 3 && b->len - start <= FSD_MAX_LINE + 2u);
+    line = slice_make(b->p + start, b->len - start - 2);
+    CHECK(memcmp(b->p + b->len - 2, "\r\n", 2) == 0);
+    CHECK(memchr(line.p, '\r', line.n) == NULL && memchr(line.p, '\n', line.n) == NULL);
+    CHECK(memchr(line.p, '\0', line.n) == NULL);
+    CHECK(fsd_parse(line, &p) == 0);
+}
+
+/* Raft messages and configurations (src/cluster/raft_wire.c): decoding
+ * never reads outside the input, and whatever decodes re-encodes to the
+ * same bytes. */
+static void fuzz_raft(const char *data, size_t n)
+{
+    static raft_entry ents[64];
+    const unsigned char *u = (const unsigned char *)data;
+    raft_msg m;
+    raft_conf c;
+    buf b;
+    uint32_t i;
+    int st = raft_msg_decode(u, n, &m, ents, 1u + (size_t)rnd(64));
+    CHECK(st == RAFT_OK || st == RAFT_EINVAL || st == RAFT_ETOOBIG);
+    if (st == RAFT_OK) {
+        g_accept[T_RAFT]++;
+        for (i = 0; i < m.n_entries; i++) {
+            CHECK(m.entries[i].index == m.index + 1 + i && m.entries[i].term <= m.term);
+            if (m.entries[i].len)
+                CHECK(within(slice_make((const char *)m.entries[i].data, m.entries[i].len), data, n));
+        }
+        if (m.chunk_len)
+            CHECK(within(slice_make((const char *)m.chunk, m.chunk_len), data, n));
+        buf_init(&b, n + 16u);
+        CHECK(raft_msg_encode(&m, &b) == RAFT_OK);
+        CHECK(!b.err && b.len == n && memcmp(b.p, data, n) == 0);
+        buf_free(&b);
+    }
+    if (raft_conf_decode(u, n, &c) == RAFT_OK) {
+        CHECK(raft_conf_valid(&c));
+        buf_init(&b, n + 16u);
+        CHECK(raft_conf_encode(&c, &b) == RAFT_OK);
+        CHECK(!b.err && b.len == n && memcmp(b.p, data, n) == 0);
+        buf_free(&b);
+    }
+}
+
+static void fuzz_v2msg(const char *data, size_t n)
+{
+    static char again[V2_MSG_MAX + 16];
+    v2_msg m, m2;
+    v2_resolver r;
+    buf b;
+    size_t len = 0;
+    int st = v2_msg_decode(slice_make(data, n), &m);
+    CHECK(st <= 0 && st >= V2_MSG_NOSPACE);
+    if (st == V2_MSG_UNKNOWN) {
+        CHECK(!v2_msg_known(m.type) && m.type != 0);
+        CHECK(within(m.ext, data, n));
+        return;
+    }
+    if (st != V2_MSG_OK)
+        return;
+    g_accept[T_V2MSG]++;
+    CHECK(v2_msg_known(m.type));
+    CHECK(within(m.ext, data, n));
+    /* lossless: what decodes re-encodes to the same bytes */
+    CHECK(v2_msg_check(&m, &len) == 0 && len == n);
+    buf_init(&b, V2_MSG_MAX + 16u);
+    CHECK(v2_msg_encode(&b, &m) == 0);
+    CHECK(b.len == n && memcmp(b.p, data, n) == 0);
+    memcpy(again, b.p, b.len);
+    CHECK(v2_msg_decode(slice_make(again, b.len), &m2) == 0 && m2.type == m.type);
+    /* a short buffer: NOSPACE, nothing appended */
+    {
+        buf small;
+        buf_init(&small, rnd(n + 1));
+        st = v2_msg_encode(&small, &m);
+        CHECK(st == 0 ? small.len == n : (st == V2_MSG_NOSPACE && small.len == 0));
+        buf_free(&small);
+    }
+    /* rendering for an FSD client never breaks framing */
+    memset(&r, 0, sizeof r);
+    r.to_session = fz_to_session;
+    r.to_callsign = fz_to_callsign;
+    r.self = rnd(4) ? 0x0001000000000001ull : 0;
+    g_ncs = 0;
+    v2_fsdmap_init(&g_map, &r, NULL);
+    g_map.di_challenge = slice_cstr("0123abcd");
+    buf_reset(&b);
+    buf_puts(&b, "x");
+    check_rendered(&b, 1, v2_fsd_from_v2(&g_map, &m, &b));
+    buf_free(&b);
+}
+
+/* ---- targets: v2 STATE and DEMAND bodies ------------------------------------- */
+
+static int hexval(int c);
+
+/* A valid baseline with the given seq for a delta record. */
+static void fz_base(const v2_state_rec *rec, v2_motion *b)
+{
+    memset(b, 0, sizeof *b);
+    b->seq = rec->base_seq;
+    b->t0 = rec->m.t0 - (uint32_t)rnd(400000);
+    b->kind = (uint8_t)rnd(4);
+    b->flags = (uint8_t)(rnd(4) == 0 ? V2_MF_ON_GROUND : 0);
+    b->lat = (uint32_t)(rnd64() % 0x80000001ull);
+    b->lon = (uint32_t)rnd64();
+    b->alt = (int32_t)rnd(1000000);
+    b->hdg = (uint16_t)rnd64();
+    b->pitch = (int16_t)(int32_t)(rnd(4096) - 2048);
+    b->bank = (int16_t)(int32_t)(rnd(8192) - 4096);
+    b->vn = (int32_t)rnd(60000) - 30000;
+    b->ve = (int32_t)rnd(60000) - 30000;
+    b->vu = (int32_t)rnd(4000) - 2000;
+    b->yaw_rate = (int32_t)rnd(20000) - 10000;
+    b->acc_along = (int32_t)rnd(1000) - 500;
+    b->acc_vert = (int32_t)rnd(1000) - 500;
+    b->roll_rate = (int32_t)rnd(40000) - 20000;
+    b->pitch_rate = (int32_t)rnd(10000) - 5000;
+    b->disc.flaps = (uint8_t)rnd(101);
+    v2_motion_canon(b);
+}
+
+static void fuzz_v2state(const char *data, size_t n)
+{
+    static uint8_t again[MAX_INPUT + V2_STATE_RECORD_MAX];
+    const uint8_t *p = (const uint8_t *)data;
+    v2_state_reader rd;
+    v2_state_writer w;
+    v2_state_rec rec;
+    int r, exact = 1;
+    if (v2_state_open(&rd, p, n) != 0) {
+        CHECK(n < V2_STATE_HEADER || p[4] == 0);
+        return;
+    }
+    v2_state_begin(&w, again, sizeof again, rd.tref);
+    while ((r = v2_state_next(&rd, &rec)) == 1) {
+        v2_motion out, base;
+        CHECK(rd.pos <= n && rec.handle <= V2_HANDLE_MAX);
+        if (!rec.delta) {
+            CHECK(v2_state_resolve(&rec, NULL, NULL, &out) == 0 && v2_motion_valid(&out));
+            CHECK(v2_state_put_full(&w, rec.handle, &rec.m, rec.has_disc) == 0);
+            continue;
+        }
+        CHECK(rec.base_seq != rec.m.seq);
+        fz_base(&rec, &base);
+        CHECK(v2_state_resolve(&rec, NULL, NULL, &out) == -1);
+        if (v2_state_resolve(&rec, &base, NULL, &out) != 0) {
+            exact = 0; /* this baseline puts the result out of range */
+            continue;
+        }
+        CHECK(v2_motion_valid(&out) && out.seq == rec.m.seq && out.t0 == rec.m.t0);
+        CHECK(v2_state_put_delta(&w, rec.handle, &out, &base, rec.has_disc) == 0);
+    }
+    CHECK(r == 0 || r == -1);
+    if (r == 0 && exact) {
+        g_accept[T_V2STATE]++;
+        CHECK(v2_state_end(&w) == n && memcmp(again, p, n) == 0);
+    }
+}
+
+static void fuzz_v2demand(const char *data, size_t n)
+{
+    static uint8_t again[MAX_INPUT + V2_DEMAND_RECORD_MAX];
+    const uint8_t *p = (const uint8_t *)data;
+    v2_demand_reader rd;
+    v2_demand_writer w;
+    v2_demand d;
+    uint32_t h;
+    int r;
+    if (v2_demand_open(&rd, p, n) != 0)
+        return;
+    v2_demand_begin(&w, again, sizeof again);
+    while ((r = v2_demand_next(&rd, &h, &d)) == 1) {
+        CHECK(v2_demand_valid(&d) && h <= V2_HANDLE_MAX);
+        CHECK(v2_demand_put(&w, h, &d) == 0);
+    }
+    if (r == 0) {
+        g_accept[T_V2DEMAND]++;
+        CHECK(v2_demand_end(&w) == n && memcmp(again, p, n) == 0);
+    }
+}
+
+static int fz_canonical(fsd_type t)
+{
+    switch (t) {
+    case FSD_ADD_ATC: case FSD_ADD_PILOT: case FSD_DELETE_ATC: case FSD_DELETE_PILOT: case FSD_CLIENT_IDENT:
+    case FSD_SERVER_IDENT: case FSD_KILL: case FSD_SECONDARY_VIS: return 1;
+    default: return 0;
+    }
+}
+
+static void fuzz_v2fsd(const char *data, size_t n)
+{
+    static char enc[V2_MSG_MAX];
+    static buf scratch, out;
+    static int init;
+    v2_resolver r;
+    v2_msg m;
+    size_t en;
+    int rc;
+    if (!init) {
+        buf_init(&scratch, FSD_MAX_LINE + 2u);
+        buf_init(&out, 2u * FSD_MAX_LINE + 16u);
+        init = 1;
+    }
+    /* one line: the seeds end in CRLF */
+    if (n >= 2 && data[n - 2] == '\r' && data[n - 1] == '\n')
+        n -= 2;
+    memset(&r, 0, sizeof r);
+    r.to_session = fz_to_session;
+    r.to_callsign = fz_to_callsign;
+    g_ncs = 0;
+    {
+        slice src = slice_make(data, n);
+        fsd_packet p;
+        if (n <= FSD_MAX_LINE && fsd_parse(src, &p) == 0 && fz_to_session(NULL, fsd_source(&p), &r.self) != 0)
+            r.self = 0;
+    }
+    v2_fsdmap_init(&g_map, &r, rnd(8) ? &scratch : NULL);
+    rc = v2_fsd_to_v2(&g_map, slice_make(data, n), &g_res);
+    switch (rc) {
+    case V2_FSD_MSG:
+        g_accept[T_V2FSD]++;
+        CHECK(v2_msg_check(&g_res.msg, &en) == 0);
+        buf_reset(&out);
+        CHECK(v2_msg_encode(&out, &g_res.msg) == 0 && out.len == en);
+        memcpy(enc, out.p, en);
+        CHECK(v2_msg_decode(slice_make(enc, en), &m) == 0);
+        buf_reset(&out);
+        rc = v2_fsd_from_v2(&g_map, &m, &out);
+        check_rendered(&out, 0, rc);
+        /* modelled and tunnelled lines come back byte for byte */
+        if (g_map.scratch && !fz_canonical(g_res.fsd)) {
+            size_t ln = n && data[n - 1] == '\0' ? n - 1 : n; /* one trailing NUL is dropped */
+            CHECK(rc == 1 && out.len == ln + 2 && memcmp(out.p, data, ln) == 0);
+        }
+        break;
+    case V2_FSD_POSITION: {
+        v2_fsd_position p1 = g_res.pos;
+        static char cs[16];
+        CHECK(v2_label_valid(g_res.callsign));
+        memcpy(cs, g_res.callsign.p, g_res.callsign.n);
+        buf_reset(&out);
+        CHECK(v2_fsd_put_position(&out, slice_make(cs, g_res.callsign.n), &p1) == 0);
+        check_rendered(&out, 0, 1);
+        memcpy(enc, out.p, out.len - 2);
+        CHECK(v2_fsd_to_v2(&g_map, slice_make(enc, out.len - 2), &g_res) == V2_FSD_POSITION);
+        CHECK(g_res.pos.lat_e7 == p1.lat_e7 && g_res.pos.lon_e7 == p1.lon_e7 && g_res.pos.pbh == p1.pbh);
+        if (p1.kind != V2_POS_PILOT)
+            CHECK(memcmp(&g_res.pos, &p1, sizeof p1) == 0);
+        break;
+    }
+    case V2_FSD_UNRESOLVED:
+        CHECK(g_res.callsign.n > 0 && within(g_res.callsign, data, n));
+        break;
+    default:
+        CHECK(rc == V2_FSD_LOCAL || rc == V2_FSD_MALFORMED);
+        break;
+    }
+}
+
+/* ---- corpus and mutation --------------------------------------------------- */
+
+static void add_seed(int target, const char *p, size_t n)
+{
+    blob *s;
+    if (g_nseeds[target] >= MAX_SEEDS || n > MAX_INPUT)
+        return;
+    s = &g_seeds[target][g_nseeds[target]++];
+    s->p = malloc(n ? n : 1);
+    if (s->p == NULL) {
+        g_nseeds[target]--;
+        return;
+    }
+    memcpy(s->p, p, n);
+    s->n = n;
+}
+
+static void add_seed_cstr(int target, const char *s) { add_seed(target, s, strlen(s)); }
+
+static void raft_seeds(void)
+{
+    static const unsigned char payload[] = "0123456789abcdef";
+    raft_entry e[3];
+    raft_msg m;
+    raft_conf c;
+    buf b;
+    int t, i;
+    memset(&c, 0, sizeof c);
+    c.n = 3;
+    for (i = 0; i < 3; i++) {
+        c.m[i].id = 1u + (uint64_t)i;
+        c.m[i].kind = (uint8_t)i;
+    }
+    buf_init(&b, 4096);
+    if (raft_conf_encode(&c, &b) == RAFT_OK)
+        add_seed(T_RAFT, b.p, b.len);
+    for (t = RAFT_MSG_APPEND; t <= RAFT_MSG_TYPE_MAX; t++) {
+        memset(&m, 0, sizeof m);
+        m.type = (uint8_t)t;
+        m.from = 1;
+        m.to = 2;
+        m.term = 5;
+        m.index = 9;
+        m.log_term = 4;
+        m.commit = 8;
+        m.ctx = 77;
+        m.ts = 1000;
+        if (t == RAFT_MSG_APPEND) {
+            for (i = 0; i < 3; i++) {
+                e[i].index = 10u + (uint64_t)i;
+                e[i].term = 4u + (uint64_t)(i > 0);
+                e[i].type = (uint8_t)i;
+                e[i].data = payload;
+                e[i].len = (uint32_t)(5 * i);
+            }
+            m.entries = e;
+            m.n_entries = 3;
+        } else if (t == RAFT_MSG_SNAPSHOT) {
+            m.snap.index = 9;
+            m.snap.term = 4;
+            m.snap.conf = c;
+            m.offset = 4;
+            m.total = 20;
+            m.chunk = payload;
+            m.chunk_len = 16;
+            m.flags = RAFT_F_LAST;
+        } else if (t == RAFT_MSG_APPEND_RESP) {
+            m.flags = RAFT_F_REJECT;
+            m.hint_index = 7;
+            m.hint_term = 3;
+        }
+        buf_reset(&b);
+        if (raft_msg_encode(&m, &b) == RAFT_OK)
+            add_seed(T_RAFT, b.p, b.len);
+    }
+    buf_free(&b);
+}
+
+/* ---- v2 transport ------------------------------------------------------------ */
+
+static const tp_addr FZ_SRV = {4, {10, 0, 0, 1}, 1}, FZ_CLI = {4, {10, 0, 0, 2}, 2};
+static tp_endpoint *g_fsrv, *g_fcli;
+static tp_conn *g_fconn[2]; /* [0] server side, [1] client side */
+static uint64_t g_fnow, g_frng = 1;
+
+static void fz_random(void *ud, void *out, size_t n)
+{
+    uint8_t *p = out;
+    (void)ud;
+    while (n--) {
+        g_frng ^= g_frng << 13;
+        g_frng ^= g_frng >> 7;
+        g_frng ^= g_frng << 17;
+        *p++ = (uint8_t)g_frng;
+    }
+}
+
+static void fz_event(void *ud, const tp_event *ev)
+{
+    int side = ud == (void *)&g_fsrv ? 0 : 1;
+    if (ev->type == TP_EV_ESTABLISHED)
+        g_fconn[side] = ev->conn;
+    else if (ev->type == TP_EV_CLOSED && g_fconn[side] == ev->conn)
+        g_fconn[side] = NULL;
+    else if (ev->type == TP_EV_MESSAGE)
+        CHECK(ev->len <= TP_MAX_MESSAGE);
+    else if (ev->type == TP_EV_DATAGRAM)
+        CHECK(ev->len <= TP_MAX_DATAGRAM);
+}
+
+/* Move every due datagram both ways, `rounds` times, 1 ms apart. */
+static void fz_pump(int rounds)
+{
+    static uint8_t pkt[V2_MAX_PACKET];
+    int r, k;
+    for (r = 0; r < rounds; r++) {
+        for (k = 0; k < 64; k++) {
+            tp_addr to;
+            size_t n = tp_endpoint_send(g_fsrv, g_fnow, pkt, sizeof pkt, &to);
+            if (n == 0)
+                break;
+            CHECK(n <= V2_MAX_PACKET);
+            tp_endpoint_receive(g_fcli, g_fnow, &FZ_SRV, pkt, n);
+        }
+        for (k = 0; k < 64; k++) {
+            tp_addr to;
+            size_t n = tp_endpoint_send(g_fcli, g_fnow, pkt, sizeof pkt, &to);
+            if (n == 0)
+                break;
+            CHECK(n <= V2_MAX_PACKET);
+            tp_endpoint_receive(g_fsrv, g_fnow, &FZ_CLI, pkt, n);
+        }
+        g_fnow += 1000;
+        tp_endpoint_on_timeout(g_fsrv, g_fnow);
+        tp_endpoint_on_timeout(g_fcli, g_fnow);
+    }
+}
+
+static void fz_teardown(void)
+{
+    tp_endpoint_free(g_fcli);
+    tp_endpoint_free(g_fsrv);
+    g_fcli = g_fsrv = NULL;
+    g_fconn[0] = g_fconn[1] = NULL;
+}
+
+/* An established pair, made fresh when the last one closed. */
+static int fz_pair(void)
+{
+    tp_config cfg;
+    noise_keypair sk, ck;
+    tp_peer peer;
+    if (g_fsrv != NULL && g_fconn[0] != NULL && g_fconn[1] != NULL)
+        return 0;
+    fz_teardown();
+    fixed_keypair(&sk, 0x31);
+    fixed_keypair(&ck, 0x32);
+    g_fnow = 1000000000ull;
+    tp_config_default(&cfg);
+    cfg.random = fz_random;
+    cfg.on_event = fz_event;
+    cfg.static_key = sk;
+    cfg.accept_incoming = 1;
+    cfg.ud = &g_fsrv;
+    g_fsrv = tp_endpoint_new(&cfg, g_fnow);
+    cfg.static_key = ck;
+    cfg.accept_incoming = 0;
+    cfg.ud = &g_fcli;
+    g_fcli = tp_endpoint_new(&cfg, g_fnow);
+    if (g_fsrv == NULL || g_fcli == NULL)
+        return -1;
+    peer.addr = FZ_SRV;
+    memcpy(peer.pub, sk.pub, 32);
+    if (tp_endpoint_connect(g_fcli, g_fnow, &peer, 1, "hi", 2, NULL, 0, NULL) == NULL)
+        return -1;
+    fz_pump(10);
+    CHECK(g_fconn[0] != NULL && g_fconn[1] != NULL);
+    return g_fconn[0] && g_fconn[1] ? 0 : -1;
+}
+
+/* Decoded frame -> bytes -> frame: the fields must survive. */
+static void check_frame_roundtrip(const v2_frame *f)
+{
+    static uint8_t b[V2_MAX_PACKET + 64];
+    v2_writer w;
+    v2_reader r;
+    v2_frame g;
+    v2_writer_init(&w, b, sizeof b);
+    switch (f->type) {
+    case V2_FRAME_PADDING: v2_put_padding(&w, f->padding_len); break;
+    case V2_FRAME_PING: v2_put_ping(&w); break;
+    case V2_FRAME_ACK: v2_put_ack(&w, f->ranges, f->nranges, f->ack_delay_us); break;
+    case V2_FRAME_STREAM: v2_put_stream(&w, f->offset, f->data, f->len); break;
+    case V2_FRAME_DATAGRAM: v2_put_datagram(&w, f->dgram_type, f->data, f->len); break;
+    case V2_FRAME_TIME_REQUEST: v2_put_time_request(&w, f->t1); break;
+    case V2_FRAME_TIME_RESPONSE: v2_put_time_response(&w, f->t1, f->t2, f->t3); break;
+    case V2_FRAME_CLOSE: v2_put_close(&w, f->code, f->data, f->len); break;
+    case V2_FRAME_RESUME_TOKEN: v2_put_resume_token(&w, f->data, f->len); break;
+    case V2_FRAME_ACK_FREQUENCY: v2_put_ack_frequency(&w, f->ack_seq, f->ack_threshold); break;
+    default: v2_put_path(&w, f->type, f->data); break;
+    }
+    if (w.err) /* only a padding run longer than the buffer may not fit */
+    {
+        CHECK(f->type == V2_FRAME_PADDING);
+        return;
+    }
+    v2_reader_init(&r, b, w.len);
+    CHECK(v2_frame_next(&r, &g) == 1);
+    CHECK(g.type == f->type && r.off == w.len);
+    switch (f->type) {
+    case V2_FRAME_ACK:
+        CHECK(g.nranges == f->nranges && memcmp(g.ranges, f->ranges, f->nranges * sizeof f->ranges[0]) == 0);
+        CHECK(g.ack_delay_us == (f->ack_delay_us >> V2_ACK_DELAY_EXPONENT) << V2_ACK_DELAY_EXPONENT);
+        break;
+    case V2_FRAME_STREAM: CHECK(g.offset == f->offset); /* fall through */
+    case V2_FRAME_CLOSE:
+    case V2_FRAME_RESUME_TOKEN:
+    case V2_FRAME_DATAGRAM:
+        CHECK(g.len == f->len && memcmp(g.data, f->data, f->len) == 0);
+        CHECK(f->type != V2_FRAME_CLOSE || g.code == f->code);
+        CHECK(f->type != V2_FRAME_DATAGRAM || g.dgram_type == f->dgram_type);
+        break;
+    case V2_FRAME_TIME_RESPONSE: CHECK(g.t2 == f->t2 && g.t3 == f->t3); /* fall through */
+    case V2_FRAME_TIME_REQUEST: CHECK(g.t1 == f->t1); break;
+    case V2_FRAME_ACK_FREQUENCY: CHECK(g.ack_seq == f->ack_seq && g.ack_threshold == f->ack_threshold); break;
+    default: break;
+    }
+}
+
+static void fuzz_v2packet(const char *data, size_t n)
+{
+    static uint8_t b[V2_MAX_PACKET + 1];
+    const uint8_t *p = (const uint8_t *)data;
+    v2_header h;
+    v2_reader r;
+    v2_frame f;
+    uint64_t dcid;
+    int guard = 0, rc;
+    if (v2_parse_header(p, n, &h) == 0) {
+        g_accept[T_V2PKT]++;
+        CHECK(v2_peek_dcid(p, n, &dcid) == 0 && dcid == h.dcid);
+        CHECK(h.token_len <= V2_MAX_TOKEN && h.nversions <= V2_MAX_VERSIONS);
+        if (h.type == V2_PKT_SHORT)
+            CHECK(h.pn_len >= 1 && h.pn_len <= 4 && h.header_len + V2_TAG_LEN < n);
+        if (h.body_len)
+            CHECK(h.body >= p && h.body + h.body_len <= p + n);
+    }
+    /* The bytes as a frame sequence. */
+    v2_reader_init(&r, p, n);
+    while ((rc = v2_frame_next(&r, &f)) == 1 && guard++ < 2000) {
+        CHECK(r.off <= n);
+        if (f.len)
+            CHECK(f.data >= p && f.data + f.len <= p + n);
+        CHECK(f.type != V2_FRAME_ACK || (f.nranges >= 1 && f.nranges <= V2_MAX_ACK_RANGES));
+        check_frame_roundtrip(&f);
+    }
+    /* The bytes as a datagram to a server with a live connection; sometimes
+     * aimed at that connection's ID. */
+    if (n > V2_MAX_PACKET || fz_pair() != 0)
+        return;
+    memcpy(b, p, n);
+    if (n >= 9 && rnd(2) && g_fconn[0] != NULL) {
+        uint64_t cid = g_fconn[0]->local_cid;
+        int i;
+        b[0] = (uint8_t)(0x40u | (b[0] & 3u));
+        for (i = 0; i < 8; i++)
+            b[1 + i] = (uint8_t)(cid >> (56 - 8 * i));
+    }
+    tp_endpoint_receive(g_fsrv, g_fnow, rnd(4) ? &FZ_CLI : &FZ_SRV, b, n);
+    fz_pump(1);
+}
+
+static void fuzz_v2frames(const char *data, size_t n)
+{
+    int side;
+    tp_conn *c;
+    if (n > V2_MAX_PACKET || fz_pair() != 0)
+        return;
+    side = (int)rnd(2);
+    c = g_fconn[side];
+    if (tp_conn_inject_plaintext(c, g_fnow, (const uint8_t *)data, n) == 0)
+        g_accept[T_V2FRAMES]++;
+    /* the pair keeps working (or closes cleanly) after whatever that was */
+    fz_pump(1 + (int)rnd(3));
+    if (g_fconn[0] != NULL && g_fconn[1] != NULL) {
+        CHECK(tp_conn_stream_pending(g_fconn[0]) <= 256u * 1024u + TP_MAX_MESSAGE + 8u);
+        if (rnd(8) == 0)
+            (void)tp_conn_send_message(g_fconn[1], "ping", 4);
+    }
+}
+
+static int hexdigit(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    return -1;
+}
+
+/* Frame sequences and packets for the v2 seeds. */
+static void v2_seeds(void)
+{
+    static uint8_t b[V2_MAX_PACKET];
+    v2_writer w;
+    v2_range rr[3] = {{1010, 1000}, {995, 990}, {500, 500}};
+    size_t n;
+    FILE *fp;
+    v2_writer_init(&w, b, sizeof b);
+    v2_put_ping(&w);
+    v2_put_ack(&w, rr, 3, 25000);
+    v2_put_stream(&w, 0, "\x05hello", 6);
+    v2_put_datagram(&w, 7, "pos", 3);
+    v2_put_time_request(&w, 1000000123);
+    v2_put_time_response(&w, 1, 2, 3);
+    v2_put_resume_token(&w, "tok", 3);
+    v2_put_path(&w, V2_FRAME_PATH_CHALLENGE, (const uint8_t *)"abcdefgh");
+    v2_put_path(&w, V2_FRAME_PATH_RESPONSE, (const uint8_t *)"abcdefgh");
+    v2_put_padding(&w, 5);
+    add_seed(T_V2FRAMES, (const char *)b, w.len);
+    add_seed(T_V2PKT, (const char *)b, w.len);
+    v2_writer_init(&w, b, sizeof b);
+    v2_put_stream(&w, 6, "\x03" "abc\x02xy", 7);
+    v2_put_close(&w, 0x100, "bye", 3);
+    add_seed(T_V2FRAMES, (const char *)b, w.len);
+    n = v2_write_initial(b, sizeof b, V2_VERSION, 0, 0x0102030405060708ull, NULL, 0, b + 600, 200);
+    add_seed(T_V2PKT, (const char *)b, n);
+    n = v2_write_short_header(b, sizeof b, 0x0102030405060708ull, 5, 1);
+    memset(b + n, 0x5a, 40);
+    add_seed(T_V2PKT, (const char *)b, n + 40);
+    /* the golden fixtures, when run from the repository root */
+    fp = fopen("tests/fixtures/v2/transport.tsv", "rb");
+    if (fp != NULL) {
+        char line[4096];
+        while (fgets(line, sizeof line, fp) != NULL) {
+            char *hex = strchr(line, '\t');
+            size_t k = 0;
+            if (line[0] == '#' || hex == NULL)
+                continue;
+            hex++;
+            while (k < sizeof b && hexdigit(hex[2 * k]) >= 0 && hexdigit(hex[2 * k + 1]) >= 0) {
+                b[k] = (uint8_t)(hexdigit(hex[2 * k]) * 16 + hexdigit(hex[2 * k + 1]));
+                k++;
+            }
+            add_seed(T_V2PKT, (const char *)b, k);
+            if (strncmp(line, "frame-", 6) == 0)
+                add_seed(T_V2FRAMES, (const char *)b, k);
+        }
+        fclose(fp);
+    }
+}
+
+/* Fixture TSVs: the raw line is the 4th tab-separated column. */
+static void load_tsv(const char *path)
+{
+    char line[8192];
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        fprintf(stderr, "fuzz: cannot open %s\n", path);
+        exit(2);
+    }
+    while (fgets(line, sizeof line, fp) != NULL) {
+        char *raw = line;
+        int tabs = 0;
+        size_t n;
+        if (line[0] == '#' || line[0] == '\n')
+            continue;
+        while (tabs < 3 && (raw = strchr(raw, '\t')) != NULL) {
+            raw++;
+            tabs++;
+        }
+        if (raw == NULL)
+            continue;
+        n = strcspn(raw, "\r\n");
+        memcpy(raw + n, "\r\n", 2);
+        add_seed(T_FSD, raw, n + 2);
+        add_seed(T_V2FSD, raw, n + 2);
+        { /* every field is a number seed; the line, quoted, a JSON seed */
+            char *f = raw, *end = raw + n, q[8192];
+            while (f <= end) {
+                char *c = memchr(f, ':', (size_t)(end - f));
+                if (c == NULL)
+                    c = end;
+                add_seed(T_NUMBER, f, (size_t)(c - f));
+                f = c + 1;
+            }
+            q[0] = '"';
+            memcpy(q + 1, raw, n);
+            q[n + 1] = '"';
+            add_seed(T_JSON, q, n + 2);
+        }
+    }
+    fclose(fp);
+}
+
+static int hexval(int c)
+{
+    return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/* v2 fixture files: records of `key value` lines; hex lines are concatenated
+ * into one message, fsd lines are FSD seeds. */
+static void load_v2(const char *path)
+{
+    static char line[16384];
+    static char msg[V2_MSG_MAX + 1];
+    size_t mn = 0;
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        fprintf(stderr, "fuzz: cannot open %s\n", path);
+        exit(2);
+    }
+    for (;;) {
+        char *got = fgets(line, sizeof line, fp);
+        size_t n;
+        if (got == NULL || line[0] == '\n' || line[0] == '\r') {
+            if (mn)
+                add_seed(T_V2MSG, msg, mn);
+            mn = 0;
+            if (got == NULL)
+                break;
+            continue;
+        }
+        n = strcspn(line, "\r\n");
+        line[n] = '\0';
+        if (strncmp(line, "hex ", 4) == 0) {
+            const char *h = line + 4;
+            while (*h) {
+                if (*h == ' ') {
+                    h++;
+                    continue;
+                }
+                if (hexval(h[0]) < 0 || hexval(h[1]) < 0 || mn >= V2_MSG_MAX)
+                    break;
+                msg[mn++] = (char)(hexval(h[0]) * 16 + hexval(h[1]));
+                h += 2;
+            }
+        } else if (strncmp(line, "fsd ", 4) == 0 || strncmp(line, "fsd-out ", 8) == 0) {
+            char *v = strchr(line, ' ');
+            while (*v == ' ')
+                v++;
+            add_seed(T_V2FSD, v, strlen(v)); /* \xNN escapes stay literal: still FSD text */
+        }
+    }
+    fclose(fp);
+}
+
+/* STATE/DEMAND body fixtures (tests/fixtures/v2/state): name, state|demand, hex body. */
+static void load_v2_bodies(const char *path)
+{
+    char line[8192], body[4096];
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        fprintf(stderr, "fuzz: cannot open %s\n", path);
+        exit(2);
+    }
+    while (fgets(line, sizeof line, fp) != NULL) {
+        char *t1 = strchr(line, '\t'), *t2 = t1 ? strchr(t1 + 1, '\t') : NULL;
+        size_t bn = 0;
+        if (line[0] == '#' || t2 == NULL)
+            continue;
+        for (t2++; hexval(t2[0]) >= 0 && hexval(t2[1]) >= 0 && bn < sizeof body; t2 += 2)
+            body[bn++] = (char)(hexval(t2[0]) * 16 + hexval(t2[1]));
+        add_seed(strncmp(t1 + 1, "demand", 6) == 0 ? T_V2DEMAND : T_V2STATE, body, bn);
+    }
+    fclose(fp);
+}
+
+static void builtin_seeds(void)
+{
+    static const char *const json[] = {
+        "{\"cid\": 100000, \"password\": \"hunter2\"}",
+        "{\"first_name\":\"Jos\\u00e9\",\"last_name\":\"\\ud83d\\ude00\",\"network_rating\":-1}",
+        "[true,false,null,0,-0,1.5e10,-2E-5,\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"]",
+        "{\"a\":{\"b\":{\"c\":[[[[[]]]]]}},\"d\":[{},{}]}",
+        "{\"alg\":\"HS256\",\"typ\":\"JWT\"}",
+        "{\"iss\":\"openfsd\",\"sub\":100000,\"exp\":1767225600,\"token_type\":\"fsd\"}",
+        "{\"key\":\"welcome_message\",\"value\":\"Hello\\nworld\"}",
+        "\"caf\xc3\xa9 \xe9 \xed\xa0\x80 \xf4\x90\x80\x80\"",
+        "9223372036854775807",
+        "[-9223372036854775808, 9223372036854775808, 1e400]",
+    };
+    static const char *const nums[] = {"41.0844150", "-73.1060790", "+5", "-", ".", "5.", ".5", "88e4",
+                                       "9223372036854775807", "-9223372036854775808", "18446744073709551615",
+                                       "18446744073709551616", "ffffffffffffffff", "4290776072", "0x10",
+                                       "1e5", "nan", "-inf", " 1", "00012", "-0.0000"};
+    size_t i;
+    for (i = 0; i < sizeof json / sizeof json[0]; i++)
+        add_seed_cstr(T_JSON, json[i]);
+    for (i = 0; i < sizeof nums / sizeof nums[0]; i++) {
+        add_seed_cstr(T_NUMBER, nums[i]);
+        add_seed_cstr(T_CODEC, nums[i]);
+    }
+    add_seed_cstr(T_FSD, "$CQA:B:CAPS\r\n#TMA:B:x\n\r\n@S:N1:1200:1:40.6:-73.7:100:0:0:0\r\n");
+
+    crypto_setup();
+    add_seed(T_NOISE, (const char *)g_msg1, g_msg1_n);
+    add_seed(T_NOISE, (const char *)g_msg2, g_msg2_n);
+    add_seed(T_AEAD, (const char *)g_sealed, sizeof g_sealed);
+    {
+        char link[JOINLINK_MAX + 1];
+        noise_keypair kp;
+        static const char *const hosts[] = {"fsd.example.org", "192.0.2.1", "2001:db8::1", "a-b.c"};
+        fixed_keypair(&kp, 0x55);
+        for (i = 0; i < sizeof hosts / sizeof hosts[0]; i++) {
+            int m = joinlink_format(link, sizeof link, hosts[i], (uint16_t)(6809 + i), kp.pub);
+            if (m > 0)
+                add_seed(T_LINK, link, (size_t)m);
+        }
+        add_seed_cstr(T_LINK, "OPENFSD://[::ffff:192.0.2.1]:1/#AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+    }
+    add_seed(T_V2MSG, "\x18\x00\x00\x00\x00\x00\x00\x00\x01\x02\x01x", 12);
+    add_seed(T_V2MSG, "\x60\x01\x02", 3);
+    /* one parked full record, one empty delta; one tier-A demand */
+    add_seed(T_V2STATE, "\x40\x42\x0f\x00\x02\x01\x10\x01\x00\x27\xf0\xd8\x3a\x5d\x35\xab\x85\xcb\xb0\x04\x00"
+                        "\x00\x40\x00\x00\x01\x14\x02\x00\x01\x00\x00", 32);
+    add_seed(T_V2DEMAND, "\x01\x01\x01\x00\x00\x00\xb0\xea\x01\x28\xa1\x03\xb0\x0b\x1e\x98\x75", 17);
+    add_seed_cstr(T_V2FSD, "#TMN1:N2:caf\xe9");
+    v2_seeds();
+    raft_seeds();
+}
+
+static const char *const DICT[] = {
+    ":", "\r\n", "\n", "\r", "\\", "\"", "\\u", "\\ud800", "\\udc00", "\\ud83d\\ude00", "\\u0000",
+    "{\"a\":", "[", "]", "{", "}", ",", "-", "+", ".", "e", "E", "1e999", "999999999999999999999",
+    "nan", "inf", "#AP", "#AA", "$CQ", "$CR", "#TM", "$FP", "@", "%", "^", "'", "SERVER", "*S", "@49999",
+    "\xff", "\xc3\xa9", "\xed\xa0\x80", "\xf4\x90\x80\x80", "\xe0\x80\x80", "\x1b[31m", "true", "null",
+    "openfsd://", "[", "]:", "#", "/#", "-_", "::",
+};
+
+static const char INTERESTING[] = ":\r\n\0\\\"{}[],-+.eEu0123456789@#$%^'\x7f\x80\xc3\xff";
+
+static size_t mutate(char *buf_, size_t n, int target)
+{
+    int rounds = rnd(2) ? 1 : 2 + (int)rnd(7), r;
+    for (r = 0; r < rounds; r++) {
+        size_t pos = rnd(n + 1), len;
+        switch (rnd(10)) {
+        case 0: /* flip a bit */
+            if (n)
+            {
+                size_t k = rnd(n);
+                buf_[k] = (char)((unsigned char)buf_[k] ^ (1u << rnd(8)));
+            }
+            break;
+        case 1: /* overwrite with an interesting byte */
+            if (n)
+                buf_[rnd(n)] = INTERESTING[rnd(sizeof INTERESTING - 1)];
+            break;
+        case 2: /* insert an interesting byte */
+            if (n < MAX_INPUT) {
+                memmove(buf_ + pos + 1, buf_ + pos, n - pos);
+                buf_[pos] = INTERESTING[rnd(sizeof INTERESTING - 1)];
+                n++;
+            }
+            break;
+        case 3: /* delete a range */
+            len = rnd(n - (pos < n ? pos : n) + 1);
+            if (pos < n) {
+                memmove(buf_ + pos, buf_ + pos + len, n - pos - len);
+                n -= len;
+            }
+            break;
+        case 4: /* duplicate a range */
+            if (n) {
+                size_t from = rnd(n), cnt = 1 + rnd(n - from);
+                if (cnt > MAX_INPUT - n)
+                    cnt = MAX_INPUT - n;
+                memmove(buf_ + pos + cnt, buf_ + pos, n - pos);
+                memmove(buf_ + pos, buf_ + (from >= pos ? from + cnt : from), cnt);
+                n += cnt;
+            }
+            break;
+        case 5: /* splice in part of another seed */
+            if (g_nseeds[target]) {
+                const blob *o = &g_seeds[target][rnd(g_nseeds[target])];
+                size_t from = rnd(o->n + 1), cnt = rnd(o->n - from + 1);
+                if (cnt > MAX_INPUT - n)
+                    cnt = MAX_INPUT - n;
+                memmove(buf_ + pos + cnt, buf_ + pos, n - pos);
+                memcpy(buf_ + pos, o->p + from, cnt);
+                n += cnt;
+            }
+            break;
+        case 6: /* long run of one byte: limits, depth, digit overflow */
+            len = rnd(4) == 0 ? rnd(FSD_MAX_LINE + 64u) : rnd(400);
+            if (len > MAX_INPUT - n)
+                len = MAX_INPUT - n;
+            {
+                char c = rnd(2) ? INTERESTING[rnd(sizeof INTERESTING - 1)] : (char)rnd(256);
+                memmove(buf_ + pos + len, buf_ + pos, n - pos);
+                memset(buf_ + pos, c, len);
+                n += len;
+            }
+            break;
+        case 7: /* truncate */
+            n = pos;
+            break;
+        default: /* insert a dictionary token */
+        {
+            const char *t = DICT[rnd(sizeof DICT / sizeof DICT[0])];
+            len = strlen(t);
+            if (strcmp(t, "\\u0000") != 0 && rnd(16) == 0)
+                len = 1; /* sometimes just the first byte */
+            if (len <= MAX_INPUT - n) {
+                memmove(buf_ + pos + len, buf_ + pos, n - pos);
+                memcpy(buf_ + pos, t, len);
+                n += len;
+            }
+            break;
+        }
+        }
+    }
+    return n;
+}
+
+static void run_target(int target, const char *p, size_t n)
+{
+    switch (target) {
+    case T_FSD: fuzz_fsd(p, n); break;
+    case T_JSON: fuzz_json(p, n); break;
+    case T_NUMBER: fuzz_number(p, n); break;
+    case T_NOISE: fuzz_noise(p, n); break;
+    case T_AEAD: fuzz_aead(p, n); break;
+    case T_LINK: fuzz_link(p, n); break;
+    case T_V2MSG: fuzz_v2msg(p, n); break;
+    case T_V2FSD: fuzz_v2fsd(p, n); break;
+    case T_V2PKT: fuzz_v2packet(p, n); break;
+    case T_V2FRAMES: fuzz_v2frames(p, n); break;
+    case T_V2STATE: fuzz_v2state(p, n); break;
+    case T_V2DEMAND: fuzz_v2demand(p, n); break;
+    case T_RAFT: fuzz_raft(p, n); break;
+    default: fuzz_codec(p, n); break;
+    }
+}
+
+static int arg_num(const char *s, unsigned long long *out)
+{
+    int64_t v;
+    if (slice_to_i64(slice_cstr(s), &v) != 0 || v < 0)
+        return -1;
+    *out = (unsigned long long)v;
+    return 0;
+}
+
+static int replay(const char *target, const char *path)
+{
+    FILE *fp = fopen(path, "rb");
+    int t;
+    for (t = 0; t < T_COUNT; t++)
+        if (strcmp(target, TARGET_NAMES[t]) == 0)
+            break;
+    if (fp == NULL || t == T_COUNT) {
+        fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link|v2msg|v2fsd|v2packet|v2frames|"
+                        "v2state|v2demand|raft <file>\n");
+        if (fp)
+            fclose(fp);
+        return 2;
+    }
+    g_input_n = fread(g_input, 1, sizeof g_input, fp);
+    fclose(fp);
+    g_target = t;
+    g_rng = 0x9E3779B97F4A7C15ull;
+    crypto_setup();
+    run_target(t, g_input, g_input_n);
+    printf("fuzz: replay of %s passed\n", path);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    unsigned long long max_iter = 0, seconds = 60, seed = (unsigned long long)time(NULL), v;
+    unsigned long total = 0;
+    time_t start = time(NULL);
+    int i, t;
+
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-r") == 0 && i + 2 < argc)
+            return replay(argv[i + 1], argv[i + 2]);
+        if (i + 1 < argc && argv[i][0] == '-' && argv[i][1] != '\0' && strchr("ntso", argv[i][1]) &&
+            argv[i][2] == '\0') {
+            char opt = argv[i][1];
+            const char *val = argv[++i];
+            if (opt == 'o') {
+                g_crash_dir = val;
+                continue;
+            }
+            if (arg_num(val, &v) != 0) {
+                fprintf(stderr, "fuzz: bad number %s\n", val);
+                return 2;
+            }
+            if (opt == 'n')
+                max_iter = v;
+            else if (opt == 't')
+                seconds = v;
+            else
+                seed = v;
+            continue;
+        }
+        {
+            size_t len = strlen(argv[i]);
+            if (len > 4 && strcmp(argv[i] + len - 4, ".txt") == 0)
+                load_v2(argv[i]);
+            else if (strstr(argv[i], "v2/state/") != NULL)
+                load_v2_bodies(argv[i]);
+            else
+                load_tsv(argv[i]);
+        }
+    }
+    builtin_seeds();
+#ifdef FUZZ_SANITIZER
+    __sanitizer_set_death_callback(save_crash);
+#endif
+    g_seed = seed;
+    g_rng = seed * 0x9E3779B97F4A7C15ull + 1u;
+    printf("fuzz: seed %llu, %llu s, %llu iterations max (0 = no limit), seeds", seed, seconds, max_iter);
+    for (t = 0; t < T_COUNT; t++)
+        printf(" %s=%zu", TARGET_NAMES[t], g_nseeds[t]);
+    printf("\n");
+    fflush(stdout);
+
+    for (g_iter = 0; max_iter == 0 || g_iter < max_iter; g_iter++) {
+        const blob *s;
+        if ((g_iter & 4095u) == 0 && seconds && (unsigned long long)(time(NULL) - start) >= seconds)
+            break;
+        t = (int)(g_iter % T_COUNT);
+        g_target = t;
+        s = &g_seeds[t][rnd(g_nseeds[t])];
+        memcpy(g_input, s->p, s->n);
+        g_input_n = s->n;
+        if (t == T_FSD && rnd(4) == 0) { /* several lines per read */
+            const blob *o = &g_seeds[t][rnd(g_nseeds[t])];
+            if (o->n <= MAX_INPUT - g_input_n) {
+                memcpy(g_input + g_input_n, o->p, o->n);
+                g_input_n += o->n;
+            }
+        }
+        if (rnd(16) != 0)
+            g_input_n = mutate(g_input, g_input_n, t);
+        run_target(t, g_input, g_input_n);
+        g_iter_count[t]++;
+        total++;
+    }
+    printf("fuzz: %lu iterations in %ld s, 0 failures\n", total, (long)(time(NULL) - start));
+    for (t = 0; t < T_COUNT; t++)
+        printf("  %-6s %10lu runs, %10lu accepted\n", TARGET_NAMES[t], g_iter_count[t], g_accept[t]);
+    return 0;
+}

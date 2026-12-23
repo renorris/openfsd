@@ -1,0 +1,41 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* Read-only access to SQLite databases written by earlier openfsd releases:
+ * the Go v1.0 betas, the unreleased Go dev line, and rqlite backups of it.
+ * Rows are handed over raw; app/migrate.c validates and converts them.
+ */
+#ifndef OPENFSD_DB_LEGACY_H
+#define OPENFSD_DB_LEGACY_H
+
+#include <stddef.h>
+
+/* Text fields longer than their buffer are cut, and `cut` is set. */
+typedef struct {
+    long long cid;
+    char password[128];     /* bcrypt; v0.1 used it for the web only */
+    char fsd_password[128]; /* v0.1 only: bcrypt for FSD logins; "" elsewhere */
+    char first_name[512];
+    char last_name[512];
+    char email[512];
+    long long network_rating;
+    long long pilot_rating;
+    long long created_at, updated_at; /* unix seconds; 0 = unknown */
+    int cut;
+} legacy_user;
+
+typedef struct {
+    void *ctx;
+    /* Return nonzero to stop reading (the reader then returns -1). */
+    int (*user)(void *ctx, const legacy_user *u);
+    int (*config)(void *ctx, const char *key, const char *value);
+} legacy_sink;
+
+#define LEGACY_NOT_LEGACY 1 /* readable SQLite, but not an earlier openfsd */
+
+/* Read every user and config row of the legacy database at `path`, opened
+ * read-only. Names the release it came from in `kind`. Returns 0,
+ * LEGACY_NOT_LEGACY, or -1 (logged). */
+int legacy_read_sqlite(const char *path, const legacy_sink *sink, char *kind, size_t kind_cap);
+
+#endif

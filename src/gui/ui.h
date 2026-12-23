@@ -1,0 +1,171 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The GUI client's screens, in Nuklear (docs/client.md). The client runs
+ * as two kinds of process, each with one window:
+ *
+ *   - the launcher (ui_launcher.c): the saved networks and their accounts,
+ *     what to start on each (a map window, vPilot), updates and adapters;
+ *   - a map window (ui_map.c): one session on one network: the traffic
+ *     map, the traffic list, the selected aircraft and its flight plan,
+ *     chat and the log.
+ *
+ * The screens read their state and set a `request` for launcher.c or
+ * mapwin.c to act on; they have no platform, GL or socket code
+ * (backend_glfw.c draws what they build). The look is widgets.h's.
+ */
+#ifndef OPENFSD_GUI_UI_H
+#define OPENFSD_GUI_UI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "gui/geo.h"
+#include "gui/model.h"
+#include "gui/nk.h"
+#include "gui/session.h"
+#include "gui/widgets.h"
+
+/* ==== the map window ==================================================================== */
+
+enum { GUI_MREQ_NONE = 0, GUI_MREQ_RETRY, GUI_MREQ_CLOSE };
+#define GUI_BLOCKED 6
+
+typedef struct {
+    gm_model *m;
+    gs *s;             /* NULL while not connected */
+    gm_view v;
+    double want_range; /* > 0: set this range once the map's size is known */
+    gg_map geo;        /* coastlines and borders (empty if the data did not load) */
+    gui_fonts f;
+    char net_title[49]; /* the network's name, for the top bar */
+    int p2p;            /* V2_P2P_*, as the top bar's switch shows it */
+    char group[V2_P2P_GROUP_MAX + 1];
+    int request;        /* GUI_MREQ_*, for mapwin.c */
+    /* widgets */
+    char find[V2_LABEL_MAX + 1]; /* the top bar: filters the list; Enter searches the network */
+    char chat[GM_TEXT_LEN];
+    char tune[12];
+    int show_log;      /* the bottom panel shows the log, not a chat channel */
+    int panel_closed;  /* the bottom panel is folded away */
+    int follow;        /* keep the map centred on the selection */
+    int drag;          /* a drag on the map is in progress */
+    float drag_moved;
+    unsigned chat_seen, log_seen; /* line counts at the last scroll to the end */
+    int chat_shown;    /* the channel shown when chat_seen was taken */
+    nk_uint chat_x, chat_y, log_x, log_y;
+    struct nk_rect blocked[GUI_BLOCKED]; /* overlays on the map: no map input there */
+    int nblocked;
+    /* labels on the map */
+    gm_label *lab;
+    uint64_t *lab_session;
+    size_t lab_cap, nlab;
+} gui_map;
+
+void gui_map_init(gui_map *g, gm_model *m);
+void gui_map_free(gui_map *g);
+/* Build one frame for a window of w x h logical units. */
+void gui_map_draw(gui_map *g, struct nk_context *ctx, float w, float h);
+/* Select an aircraft (and ask for its flight plan). */
+void gui_map_select(gui_map *g, uint64_t session);
+
+/* ==== the launcher ====================================================================== */
+
+typedef struct {
+    char title[49];     /* the launcher's name for the network */
+    char link[512];
+    char cid[16];
+    char label[V2_LABEL_MAX + 1];
+    char name[65];
+    char password[128]; /* wiped once it is handed on */
+    char group[V2_P2P_GROUP_MAX + 1];
+    int p2p;            /* V2_P2P_* */
+    int remember;       /* keep the password in the OS key store */
+    int device_ready;   /* the device key is registered for this link and CID */
+} gui_form;
+
+enum {
+    GUI_LREQ_NONE = 0,
+    GUI_LREQ_SELECT,    /* req_index */
+    GUI_LREQ_ADD,
+    GUI_LREQ_REMOVE,    /* the selected network */
+    GUI_LREQ_FORGET,    /* its saved password */
+    GUI_LREQ_MAP,       /* open a map window on it */
+    GUI_LREQ_MAP_SHOW,  /* bring its map window to the front */
+    GUI_LREQ_MAP_CLOSE, /* close its map window */
+    GUI_LREQ_VPILOT,    /* start vPilot on it */
+    GUI_LREQ_INSTALL,   /* install the vPilot adapter */
+    GUI_LREQ_PROGRAMS   /* show the updates and adapters page */
+};
+/* A network's map window, as its status file says (mapstat.h). */
+enum { GUI_MAP_NONE = 0, GUI_MAP_STARTING, GUI_MAP_CONNECTING, GUI_MAP_ONLINE, GUI_MAP_RECONNECTING,
+       GUI_MAP_FAILED };
+enum { GUI_VP_HIDDEN = 0, GUI_VP_MISSING, GUI_VP_INSTALLING, GUI_VP_READY, GUI_VP_STARTING, GUI_VP_RUNNING,
+       GUI_VP_ONLINE, GUI_VP_FAILED };
+#define GUI_NETS 16
+typedef struct {
+    char title[GUI_NETS][49];
+    int map[GUI_NETS]; /* GUI_MAP_* of each network's map window */
+    int nnet, sel;
+    int page;          /* 0 the selected network, 1 updates and adapters */
+    char store[48];    /* the OS key store's name, "" if there is none */
+    int saved;         /* a password is saved for the selected network's account */
+    char map_text[160]; /* the selected network's map window, in words */
+    int vp;            /* GUI_VP_*: the vPilot adapter here (HIDDEN: not for this computer) */
+    char vp_text[160];
+    int request;       /* GUI_LREQ_* */
+    int req_index;
+} gui_launcher;
+
+/* The update banner: launcher.c fills it from the updater (updater.h) and
+ * acts on `request`. */
+enum { GUI_UPD_NONE = 0, GUI_UPD_DOWNLOADING, GUI_UPD_READY, GUI_UPD_FAILED };
+enum { GUI_UREQ_NONE = 0, GUI_UREQ_RESTART, GUI_UREQ_ON_QUIT, GUI_UREQ_SKIP, GUI_UREQ_PAGE, GUI_UREQ_DISMISS };
+typedef struct {
+    int state;       /* GUI_UPD_* */
+    char version[64];
+    int percent;     /* downloading: 0..100, -1 unknown */
+    char why[200];   /* failed */
+    int request;     /* GUI_UREQ_* */
+} gui_update;
+
+/* The updates and adapters page: this client's version and updates, and
+ * the client adapters it installs, updates, removes and starts. */
+enum { GUI_AD_NONE = 0, GUI_AD_INSTALLED, GUI_AD_WORKING, GUI_AD_FAILED };
+enum { GUI_PREQ_NONE = 0, GUI_PREQ_CHECK, GUI_PREQ_INSTALL, GUI_PREQ_REMOVE, GUI_PREQ_LAUNCH };
+#define GUI_ADAPTERS 4
+typedef struct {
+    char id[16];
+    char title[48];
+    char about[120];
+    char installed[64]; /* "" when it is not */
+    int state;          /* GUI_AD_* */
+    int percent;        /* GUI_AD_WORKING: 0..100, -1 unknown */
+    char why[160];
+} gui_adapter;
+typedef struct {
+    char version[64]; /* this client's */
+    int release;      /* a release build: it updates itself and installs adapters */
+    char note[160];   /* the last update check */
+    gui_adapter ad[GUI_ADAPTERS];
+    int nad;
+    int request;      /* GUI_PREQ_* */
+    char req_id[16];
+} gui_programs;
+
+typedef struct {
+    gui_fonts f;
+    gui_form form;
+    gui_launcher launch;
+    gui_update upd;
+    gui_programs prog;
+    char form_error[160];
+    int settings_open; /* the network's connection settings are unfolded */
+    int settings_for;  /* ... for this network (they fold when another is chosen) */
+} gui_lwin;
+
+void gui_launcher_init(gui_lwin *g);
+void gui_launcher_free(gui_lwin *g);
+void gui_launcher_draw(gui_lwin *g, struct nk_context *ctx, float w, float h);
+
+#endif

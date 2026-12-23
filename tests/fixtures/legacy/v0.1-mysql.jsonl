@@ -1,0 +1,3 @@
+{"source": "openfsd v0.1 (MySQL)", "openfsd_export": 1}
+{"cid": 100000, "type": "user", "email": "", "password": "$2a$04$N2cd5n1HfoT6TCgXlo.OsuwMYosT8C7VcER9NQMrvYSuQNRL0tI9W", "last_name": "", "created_at": 1797035595, "first_name": "Default Administrator", "updated_at": 1797035595, "fsd_password": "$2a$04$O9tlpdOfGzarqS4ml3DJDeby18J2Kr4VnE2YvQGxVPUZdjr./Oxwa", "pilot_rating": 63, "network_rating": 12}
+{"cid": 100001, "type": "user", "email": "fay@example.org", "password": "$2a$04$DJP4yPUznVSR/BRXSq5mB.j4TXgtJMca4oKlwK86/tXbk9VyrDq5m", "last_name": "Ninety-Nine", "created_at": 1714564800, "first_name": "Fay ✈️", "updated_at": 1797035608, "fsd_password": "$2a$04$WQnAI8YJzm4UG2Bx0mqFne9p4uxqllunKYQ.uG2ApfN6hV2QZLRx2", "pilot_rating": 1, "network_rating": 3}

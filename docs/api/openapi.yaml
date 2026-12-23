@@ -1,0 +1,1318 @@
+openapi: 3.1.0
+info:
+  title: openfsd HTTP API
+  version: "1"
+  summary: Accounts, configuration, live FSD state and VATSIM-style data feeds for an openfsd server.
+  description: |
+    openfsd is one process: the FSD server (TCP 6809) and this HTTP API (default port 8000) share one event
+    loop, so live data (`/api/v1/online`, `/api/v1/live`) comes straight from the FSD registry.
+
+    ## Conventions
+
+    * **Envelope.** Most JSON endpoints answer with `{"version":"v1","err":null|string,"data":…}`
+      (see `Envelope`). Exceptions, kept for compatibility with existing clients: `/api/v1/fsd-jwt`
+      (its own `{success, token, error_msg}` shape), the data feeds under `/api/v1/data/`,
+      `/api/v1/online`, `/api/v1/live` and the operations endpoints (`/healthz`, `/readyz`, `/metrics`).
+    * **Authentication.** Send `Authorization: Bearer <token>`, where the token is either an *access* JWT
+      from `POST /api/v1/auth/login` (15 minutes) or an opaque API token (`ofsd_…`) from
+      `POST /api/v1/tokens`. The caller's *current* account rating is used, so a token never grants more
+      than the account has now. Errors: missing or malformed header → `400 bad bearer token`; invalid,
+      expired, revoked, or suspended account → `401 invalid bearer token`; rating too low → `403 forbidden`.
+    * **Ratings** (`NetworkRating`): -1 inactive, 0 suspended, 1 OBS, 2 S1, 3 S2, 4 S3, 5 C1, 6 C2, 7 C3,
+      8 I1, 9 I2, 10 I3, 11 SUP, 12 ADM.
+    * **Compatibility.** Request and response shapes for every endpoint that existed in openfsd v1.0
+      (Go) are unchanged. JWTs are interchangeable with v1.0 (HS256, issuer `openfsd`, same claims).
+      Endpoints marked *new* did not exist in v1.0.
+    * **Limits.** Request head ≤ 16 KiB, body ≤ 1 MiB, no chunked request bodies (`411`). Header names
+      must be tokens and duplicate `Content-Length` or `Host` headers are rejected (`400`). At most 64
+      connections per client address and 1024 in total; extra connections are closed on accept.
+    * **Password attempts.** Endpoints that check a password (`/api/v1/fsd-jwt`, `/j`,
+      `/api/v1/auth/login` and the web sign-in and password forms) allow a burst of 10 attempts per client
+      address (per /64 for IPv6), refilled at 10 per minute. Over the limit they answer `429` with
+      `Retry-After: 60`, and `503` while 16 password checks are already running. When more addresses are
+      active than the server tracks (2048), the extra ones share a single budget. Behind a reverse
+      proxy, start the server with `--trusted-proxy <proxy address>` so the limit applies to the last
+      address in `X-Forwarded-For`.
+    * **Revocation.** Changing a password, or lowering a rating, invalidates every JWT issued for that
+      account (access, refresh and FSD tokens) and signs it out of the web. A password change also deletes
+      the account's API tokens. Rotating the JWT secret invalidates every JWT on the server.
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:8000
+    description: Default listen address
+tags:
+  - name: auth
+    description: Logins and tokens.
+  - name: users
+    description: Account management (supervisors and administrators).
+  - name: config
+    description: Runtime settings (administrators).
+  - name: fsd
+    description: Control live FSD connections.
+  - name: tokens
+    description: Revocable API tokens for the calling account.
+  - name: flightplans
+    description: The calling account's stored flight plans, by callsign (prefiling).
+  - name: data
+    description: Public, unauthenticated feeds compatible with VATSIM's status/datafeed formats.
+  - name: operations
+    description: Health checks and metrics for supervisors, load balancers and monitoring (see docs/operations.md).
+security: []
+
+paths:
+  /api/v1/fsd-jwt:
+    post:
+      tags: [auth]
+      operationId: getFsdLoginToken
+      summary: Get a short-lived FSD login token
+      description: |
+        Exchanges CID and password for a 5-minute `fsd` JWT that FSD clients put in the password field of
+        `#AA`/`#AP`. Accepts JSON or a form. Unlike v1.0, the password is verified. The FSD server also
+        re-checks the account at login, so the token cannot exceed the account's current rating.
+        `POST /j` is an alias (v1.0 redirected it, which turned the POST into a GET).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FsdJwtRequest" }
+          application/x-www-form-urlencoded:
+            schema: { $ref: "#/components/schemas/FsdJwtRequest" }
+      responses:
+        "200":
+          description: Token issued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FsdJwtResponse" }
+              example: { success: true, token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.…" }
+        "400": { $ref: "#/components/responses/FsdJwtError" }
+        "401": { $ref: "#/components/responses/FsdJwtError" }
+        "403": { $ref: "#/components/responses/FsdJwtError" }
+        "429": { $ref: "#/components/responses/FsdJwtError" }
+        "500": { $ref: "#/components/responses/FsdJwtError" }
+        "503": { $ref: "#/components/responses/BusyFsdJwt" }
+  /j:
+    post:
+      tags: [auth]
+      operationId: getFsdLoginTokenShort
+      summary: Alias of /api/v1/fsd-jwt
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/FsdJwtRequest" }
+          application/x-www-form-urlencoded:
+            schema: { $ref: "#/components/schemas/FsdJwtRequest" }
+      responses:
+        "200":
+          description: Token issued.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/FsdJwtResponse" }
+        "400": { $ref: "#/components/responses/FsdJwtError" }
+        "401": { $ref: "#/components/responses/FsdJwtError" }
+        "403": { $ref: "#/components/responses/FsdJwtError" }
+        "429": { $ref: "#/components/responses/FsdJwtError" }
+        "503": { $ref: "#/components/responses/BusyFsdJwt" }
+
+  /api/v1/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Get access and refresh tokens
+      description: Access token lasts 15 minutes; refresh token 24 hours, or 30 days with `remember_me`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cid, password]
+              properties:
+                cid: { type: integer, minimum: 1 }
+                password: { type: string, maxLength: 255 }
+                remember_me: { type: boolean, default: false }
+      responses:
+        "200":
+          description: Tokens issued.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data:
+                        type: object
+                        required: [access_token, refresh_token]
+                        properties:
+                          access_token: { type: string }
+                          refresh_token: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/TooManyAttempts" }
+        "503": { $ref: "#/components/responses/BusyApi" }
+  /api/v1/auth/refresh:
+    post:
+      tags: [auth]
+      operationId: refresh
+      summary: Exchange a refresh token for a new access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: { type: string }
+      responses:
+        "200":
+          description: New access token.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data:
+                        type: object
+                        required: [access_token]
+                        properties:
+                          access_token: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /api/v1/user/load:
+    post:
+      tags: [users]
+      operationId: loadUser
+      summary: Load one user
+      description: Any signed-in user may load themselves; supervisors may load anyone.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cid]
+              properties:
+                cid: { type: integer, minimum: 1 }
+      responses:
+        "200": { $ref: "#/components/responses/UserOk" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/user/update:
+    patch:
+      tags: [users]
+      operationId: updateUser
+      summary: Update a user (SUP+)
+      description: |
+        Only fields present are changed. Supervisors can edit themselves and users rated below them;
+        administrators can edit anyone. Nobody can grant a rating above their own. Changing the password
+        or lowering the rating disconnects the user's FSD sessions, invalidates their JWTs and signs them
+        out of the web; a password change also deletes their API tokens. (v1.0 let a supervisor edit
+        another supervisor, including resetting their password.)
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cid]
+              properties:
+                cid: { type: integer, minimum: 1 }
+                password: { type: string, minLength: 8, maxLength: 72, description: "8 to 72 bytes (bcrypt's limit); otherwise 400." }
+                first_name: { type: string, maxLength: 63 }
+                last_name: { type: string, maxLength: 63 }
+                email: { type: string, maxLength: 127, description: New. }
+                network_rating: { $ref: "#/components/schemas/NetworkRating" }
+                pilot_rating: { type: integer, minimum: 0, maximum: 255, description: New. }
+      responses:
+        "200": { $ref: "#/components/responses/UserOk" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/user/create:
+    post:
+      tags: [users]
+      operationId: createUser
+      summary: Create a user (SUP+)
+      description: The new CID is assigned by the server. You cannot create a user rated above you.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, network_rating]
+              properties:
+                password: { type: string, minLength: 8, maxLength: 72, description: "8 to 72 bytes (bcrypt's limit); otherwise 400." }
+                first_name: { type: string, maxLength: 63 }
+                last_name: { type: string, maxLength: 63 }
+                email: { type: string, maxLength: 127 }
+                network_rating: { $ref: "#/components/schemas/NetworkRating" }
+                pilot_rating: { type: integer, minimum: 0, maximum: 255 }
+      responses:
+        "201": { $ref: "#/components/responses/UserOk" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/user/{cid}:
+    delete:
+      tags: [users]
+      operationId: deleteUser
+      summary: Delete a user (SUP+, new)
+      description: Disconnects the user's FSD sessions. You cannot delete yourself; supervisors can delete only users rated below them.
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: cid, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/users:
+    get:
+      tags: [users]
+      operationId: listUsers
+      summary: Search users (SUP+, new)
+      security: [{ bearer: [] }]
+      parameters:
+        - name: query
+          in: query
+          description: CID prefix, or substring of name or email. Empty lists everyone.
+          schema: { type: string, maxLength: 127 }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+      responses:
+        "200":
+          description: One page of users (50 per page), ordered by CID.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data:
+                        type: object
+                        required: [users, total, page, page_size]
+                        properties:
+                          users: { type: array, items: { $ref: "#/components/schemas/UserDetail" } }
+                          total: { type: integer }
+                          page: { type: integer }
+                          page_size: { type: integer, const: 50 }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/config/load:
+    get:
+      tags: [config]
+      operationId: loadConfig
+      summary: Read runtime settings (ADM)
+      description: The JWT signing secret is never returned.
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: Settings.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data:
+                        type: object
+                        required: [key_value_pairs]
+                        properties:
+                          key_value_pairs:
+                            type: array
+                            items: { $ref: "#/components/schemas/KeyValuePair" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/config/update:
+    post:
+      tags: [config]
+      operationId: updateConfig
+      summary: Change runtime settings (ADM)
+      description: |
+        Takes effect immediately (no restart). The next FSD login sees a new welcome message.
+        Only the keys `config/load` returns can be set. `JWT_SECRET_KEY` is refused with `400`; use
+        `POST /api/v1/config/resetsecretkey` to replace it with a random one (v1.0 accepted any key,
+        which let a stolen administrator token install a known secret and forge tokens). Every pair
+        is checked before any is applied: `FSD_SERVER_IDENT`, `FSD_SERVER_HOSTNAME` and
+        `FSD_SERVER_LOCATION` are one line without `:`; `WELCOME_MESSAGE` may span lines;
+        `API_SERVER_BASE_URL` is empty or an `http://`/`https://` URL. Anything else is a `400`.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [key_value_pairs]
+              properties:
+                key_value_pairs:
+                  type: array
+                  items: { $ref: "#/components/schemas/KeyValuePair" }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/ServerError" }
+  /api/v1/config/resetsecretkey:
+    post:
+      tags: [config]
+      operationId: rotateSecret
+      summary: Rotate the JWT signing secret (ADM)
+      description: Invalidates every JWT (FSD, access, refresh) and every web session. Opaque API tokens keep working.
+      security: [{ bearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /api/v1/config/createtoken:
+    post:
+      tags: [config]
+      operationId: createTokenLegacy
+      summary: Create an API token with an expiry (ADM, v1.0 compatible)
+      description: |
+        Kept for v1.0 tools. Now returns a revocable opaque API token (it used to be a long-lived
+        administrator JWT that could not be revoked). Prefer `POST /api/v1/tokens`.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expiry_date_time]
+              properties:
+                expiry_date_time:
+                  type: string
+                  format: date-time
+                  example: "2027-01-01T00:00:00.000Z"
+      responses:
+        "200":
+          description: Token created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data:
+                        type: object
+                        required: [token]
+                        properties:
+                          token: { $ref: "#/components/schemas/ApiTokenSecret" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/tokens:
+    get:
+      tags: [tokens]
+      operationId: listTokens
+      summary: List your API tokens (new)
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: Your tokens (secrets are never returned again).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data:
+                        type: object
+                        required: [tokens]
+                        properties:
+                          tokens: { type: array, items: { $ref: "#/components/schemas/ApiToken" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [tokens]
+      operationId: createToken
+      summary: Create an API token (new)
+      description: |
+        The token acts as you with your current rating. The secret is shown only in this response.
+        Each account can hold at most 50 tokens (`409` beyond that). Changing your password deletes them.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 63 }
+                expires_in_days: { type: integer, minimum: 1, maximum: 3650, description: Omit for no expiry. }
+      responses:
+        "201":
+          description: Token created.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data:
+                        type: object
+                        required: [id, token]
+                        properties:
+                          id: { type: integer }
+                          token: { $ref: "#/components/schemas/ApiTokenSecret" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "409":
+          description: You already hold 50 tokens.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { version: v1, err: "token limit reached; delete an unused token first", data: null }
+  /api/v1/tokens/{id}:
+    delete:
+      tags: [tokens]
+      operationId: revokeToken
+      summary: Revoke one of your API tokens (new)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, minimum: 1 } }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/flightplans:
+    get:
+      tags: [flightplans]
+      operationId: listFlightPlans
+      summary: List your stored flight plans (new)
+      description: |
+        Your plans still within their relink window, most recently used first: prefiled ones and those
+        filed from a client (v2 or FSD) under one of your callsigns. A plan is attached to your session
+        when you connect with its callsign before `relink_until`; every use (filing, amendment, the end
+        of a session it was attached to) moves that time to the server's relink window (default 24 h,
+        `--flight-plan-relink`) from then. `404` on an edge server, whose plans are the core's.
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: Your plans.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data:
+                        type: object
+                        required: [flightplans]
+                        properties:
+                          flightplans: { type: array, items: { $ref: "#/components/schemas/StoredFlightPlan" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      tags: [flightplans]
+      operationId: prefileFlightPlan
+      summary: Prefile (or replace) your flight plan for a callsign (new)
+      description: |
+        Stores the plan under your account and `callsign`, replacing the one stored there (`200`) or
+        adding one (`201`). It is attached when you next connect with that callsign within the relink
+        window, and controllers see it as filed. A session already online with that callsign keeps the
+        plan it has; it gets this one when it connects again. Fields follow the rules of an FSD `$FP`
+        and a v2 FLIGHT_PLAN: printable text that an FSD line can carry, no `:` except in `route`;
+        `departure` and `arrival` are required, the rest may be empty; the plan as stored is at most
+        1023 bytes. An account holds at most 32 plans (`409`).
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/FlightPlanFields"
+                - type: object
+                  required: [callsign, departure, arrival]
+            example:
+              callsign: EIN105
+              flight_rules: I
+              aircraft: A333/L
+              cruise_tas: "480"
+              departure: EIDW
+              deptime: "1200"
+              altitude: FL350
+              arrival: KJFK
+              route: DCT
+      responses:
+        "200":
+          description: The stored plan was replaced.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data: { $ref: "#/components/schemas/StoredFlightPlan" }
+        "201":
+          description: The plan was stored.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data: { $ref: "#/components/schemas/StoredFlightPlan" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: You already hold 32 plans.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+              example: { version: v1, err: "flight plan limit reached; delete one first", data: null }
+  /api/v1/flightplans/{callsign}:
+    parameters:
+      - name: callsign
+        in: path
+        required: true
+        description: 2 to 10 of A-Z, 0-9, `-` and `_` (lower case is folded to upper).
+        schema: { type: string, pattern: "^[A-Za-z0-9_-]{2,10}$" }
+    get:
+      tags: [flightplans]
+      operationId: getFlightPlan
+      summary: Your stored flight plan for a callsign (new)
+      security: [{ bearer: [] }]
+      responses:
+        "200":
+          description: The plan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - properties:
+                      data: { $ref: "#/components/schemas/StoredFlightPlan" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [flightplans]
+      operationId: deleteFlightPlan
+      summary: Delete your stored flight plan for a callsign (new)
+      description: A session online with the callsign keeps its plan until it leaves.
+      security: [{ bearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /api/v1/fsdconn/kickuser:
+    post:
+      tags: [fsd]
+      operationId: kickUser
+      summary: Disconnect a callsign (SUP+)
+      description: |
+        The client receives `$!!SERVER:<callsign>:<reason>` before the socket closes. As with user edits,
+        supervisors can disconnect their own sessions and clients whose account is rated below them;
+        administrators can disconnect anyone. Otherwise `403` (v1.0 let a supervisor kick anyone).
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Name the client by `callsign` or by `id` (new; wins when both are given). A callsign
+                that several v2 sessions share names the first of them.
+              anyOf: [{ required: [callsign] }, { required: [id] }]
+              properties:
+                callsign: { $ref: "#/components/schemas/Callsign" }
+                id: { $ref: "#/components/schemas/SessionId" }
+                reason: { type: string, maxLength: 2000, description: New. Defaults to "Disconnected by a supervisor". }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/fsdconn/message:
+    post:
+      tags: [fsd]
+      operationId: messageUser
+      summary: Send a server text message to one callsign (SUP+, new)
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: Name the client by `callsign` or by `id` (wins when both are given).
+              required: [text]
+              anyOf: [{ required: [callsign] }, { required: [id] }]
+              properties:
+                callsign: { $ref: "#/components/schemas/Callsign" }
+                id: { $ref: "#/components/schemas/SessionId" }
+                text: { type: string, minLength: 1, maxLength: 2000 }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /api/v1/fsdconn/broadcast:
+    post:
+      tags: [fsd]
+      operationId: broadcast
+      summary: Send a server text message to everyone online (SUP+, new)
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, minLength: 1, maxLength: 2000 }
+      responses:
+        "200": { $ref: "#/components/responses/Ok" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /api/v1/online:
+    get:
+      tags: [data]
+      operationId: online
+      summary: Live snapshot of every connected client (new)
+      description: |
+        Read from the FSD registry. The JSON is shared between requests and rebuilt when something has
+        changed and the last build is at least one second old, so it can lag by up to a second.
+      responses:
+        "200":
+          description: Snapshot.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/LiveSnapshot" }
+  /api/v1/live:
+    get:
+      tags: [data]
+      operationId: live
+      summary: Server-Sent Events stream of connected clients (new)
+      description: |
+        `text/event-stream`. The first event is `snapshot` (data: `LiveSnapshot`). After that, at most one
+        `delta` event per second (data: `LiveDelta`) when something changed, and a `: ping` comment every
+        15 seconds otherwise. If changes overflow the server's buffer, a fresh `snapshot` is sent instead.
+        At most 256 concurrent subscribers, and 8 per client address (per /64 for IPv6); `503` beyond
+        that. `HEAD` answers with the headers only and does not subscribe.
+      responses:
+        "200":
+          description: Event stream.
+          content:
+            text/event-stream:
+              schema:
+                type: string
+              example: |
+                retry: 3000
+                event: snapshot
+                data: {"server":"OPENFSD","time":"2026-12-11T22:32:12Z","clients":[]}
+
+                event: delta
+                data: {"upsert":[{"kind":"pilot","callsign":"ADA1", "...": "..."}],"remove":[]}
+
+        "503": { description: Too many subscribers. }
+  /api/v1/data/openfsd-data.json:
+    get:
+      tags: [data]
+      operationId: datafeed
+      summary: VATSIM v3-style datafeed
+      description: |
+        Rebuilt at most every 5 seconds, and only when something changed. Supports `If-None-Match`
+        (ETag) and returns `304` when unchanged.
+      parameters:
+        - { name: If-None-Match, in: header, schema: { type: string } }
+      responses:
+        "200":
+          description: Datafeed.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Datafeed" }
+        "304": { description: Not modified. }
+  /api/v1/data/status.json:
+    get:
+      tags: [data]
+      operationId: statusJson
+      summary: Locations of the other feeds (VATSIM status.json format)
+      description: URLs use the API_SERVER_BASE_URL setting, or the request's Host header when it is empty.
+      responses:
+        "200":
+          description: Status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      v3: { type: array, items: { type: string, format: uri } }
+                      servers: { type: array, items: { type: string, format: uri } }
+                      servers_sweatbox: { type: array, items: { type: string, format: uri } }
+                      servers_all: { type: array, items: { type: string, format: uri } }
+  /api/v1/data/status.txt:
+    get:
+      tags: [data]
+      operationId: statusTxt
+      summary: Legacy status.txt (CRLF line endings)
+      responses:
+        "200":
+          description: Status file.
+          content:
+            text/plain:
+              schema: { type: string }
+  /api/v1/data/openfsd-servers.txt:
+    get:
+      tags: [data]
+      operationId: serversTxt
+      summary: Legacy servers list (CRLF line endings)
+      responses:
+        "200":
+          description: Servers file.
+          content:
+            text/plain:
+              schema: { type: string }
+  /api/v1/data/openfsd-servers.json:
+    get:
+      tags: [data]
+      operationId: serversJson
+      summary: Server list
+      responses:
+        "200": { $ref: "#/components/responses/Servers" }
+  /api/v1/data/all-servers.json:
+    get:
+      tags: [data]
+      operationId: allServersJson
+      summary: Server list (same as openfsd-servers.json)
+      responses:
+        "200": { $ref: "#/components/responses/Servers" }
+  /api/v1/data/sweatbox-servers.json:
+    get:
+      tags: [data]
+      operationId: sweatboxServersJson
+      summary: Server list flagged as sweatbox
+      responses:
+        "200": { $ref: "#/components/responses/Servers" }
+
+  /healthz:
+    get:
+      tags: [operations]
+      operationId: healthz
+      summary: Liveness (new)
+      description: |
+        Answered by the event loop itself, so an answer means the loop is running; a hung process does not
+        answer (use a short timeout, 1–5 s). Always `200` while the process serves HTTP, draining
+        included. Unauthenticated, never touches the store. `HEAD` is supported.
+      responses:
+        "200":
+          description: Alive.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Healthz" }
+  /readyz:
+    get:
+      tags: [operations]
+      operationId: readyz
+      summary: Readiness (new)
+      description: |
+        `200` when the server should get traffic, `503` otherwise, with the reasons. Not ready while: the
+        store has not answered its first probe yet; the last store probe failed or took longer than the
+        deadline (`--overload-store-ms`, default 2000), or one is outstanding past it; draining for
+        shutdown; the event-loop lag over the last 5 s is above `--overload-loop-lag-ms` (500); more than
+        `--overload-queue` (256) jobs wait for a worker; more than `--overload-backlog-mb` (256) MiB of
+        FSD output is queued; FSD is at its connection limit. Computed from in-memory state: cheap enough
+        to poll every second. Unauthenticated. `HEAD` is supported. On a node of a cluster
+        (docs/clustering.md) also not ready while the group has no leader with a majority (read-only),
+        and the response carries `cluster`.
+      responses:
+        "200":
+          description: Ready.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readyz" }
+        "503":
+          description: Not ready; `reasons` says why.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Readyz" }
+  /metrics:
+    get:
+      tags: [operations]
+      operationId: metrics
+      summary: Prometheus metrics (new)
+      description: |
+        Prometheus text exposition format 0.0.4. Without `--metrics-token` it is served only to loopback
+        clients that did not come through a proxy (no `X-Forwarded-For`, `Forwarded` or `X-Real-IP`);
+        everyone else gets `403`. With a token, any client that sends `Authorization: Bearer <token>` gets
+        it, and others get `401`. The metric names are listed in docs/operations.md.
+      security: [{}, { metricsToken: [] }]
+      responses:
+        "200":
+          description: Metrics.
+          content:
+            text/plain:
+              schema: { type: string }
+              example: |
+                # HELP openfsd_ready 1 when /readyz would answer 200.
+                # TYPE openfsd_ready gauge
+                openfsd_ready 1
+        "401": { description: A token is configured and the request did not carry it. }
+        "403": { description: No token is configured and the client is not on loopback (or came through a proxy). }
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: An access JWT from /api/v1/auth/login, or an opaque `ofsd_…` API token.
+    metricsToken:
+      type: http
+      scheme: bearer
+      description: The value of the server's `--metrics-token` setting (`/metrics` only).
+
+  responses:
+    Ok:
+      description: Success with no data.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Envelope" }
+          example: { version: v1, err: null, data: null }
+    UserOk:
+      description: The user.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Envelope"
+              - properties:
+                  data: { $ref: "#/components/schemas/User" }
+    BadRequest:
+      description: Malformed request, or a missing/malformed bearer header (`bad bearer token`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { version: v1, err: invalid JSON body, data: null }
+    Unauthorized:
+      description: Bad credentials or an invalid, expired or revoked token.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { version: v1, err: invalid bearer token, data: null }
+    Forbidden:
+      description: Your rating does not allow this.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { version: v1, err: forbidden, data: null }
+    NotFound:
+      description: No such user, token or callsign.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { version: v1, err: not found, data: null }
+    ServerError:
+      description: Internal error.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooManyAttempts:
+      description: Too many password attempts from this address. Retry after the `Retry-After` seconds.
+      headers:
+        Retry-After: { schema: { type: integer, example: 60 } }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+          example: { version: v1, err: "too many attempts; try again later", data: null }
+    Busy:
+      description: Too many password checks in progress. Try again shortly.
+      content:
+        text/plain:
+          schema: { type: string }
+    BusyFsdJwt:
+      description: |
+        Too many password checks in progress (text), or (new) a clustered server without a majority is
+        read-only and cannot check credentials (JSON, in /fsd-jwt's own shape). Try again shortly.
+      content:
+        text/plain:
+          schema: { type: string }
+        application/json:
+          schema: { $ref: "#/components/schemas/FsdJwtResponse" }
+    BusyApi:
+      description: |
+        Too many password checks in progress (text), or (new) a clustered server without a majority is
+        read-only and cannot check credentials (JSON error). Try again shortly.
+      content:
+        text/plain:
+          schema: { type: string }
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    FsdJwtError:
+      description: Failure, in /fsd-jwt's own shape.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/FsdJwtResponse" }
+          example: { success: false, error_msg: Invalid CID and/or password }
+    Servers:
+      description: Server list.
+      content:
+        application/json:
+          schema:
+            type: array
+            items: { $ref: "#/components/schemas/Server" }
+
+  schemas:
+    Envelope:
+      type: object
+      required: [version, err, data]
+      properties:
+        version: { type: string, const: v1 }
+        err: { type: [string, "null"] }
+        data: {}
+    Error:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - properties:
+            err: { type: string }
+            data: { type: "null" }
+    NetworkRating:
+      type: integer
+      minimum: -1
+      maximum: 12
+      description: -1 inactive, 0 suspended, 1 OBS, 2–4 S1–S3, 5–7 C1–C3, 8–10 I1–I3, 11 SUP, 12 ADM.
+    SessionId:
+      type: string
+      pattern: "^[0-9a-f]{16}$"
+      description: |
+        New. The session id, 16 hex digits: the edge number (top 16 bits, 1 on a single server) and 48
+        random bits. Unique while the session lives; a resumed v2 session keeps its id across reconnects
+        and server restarts.
+    Callsign:
+      type: string
+      minLength: 2
+      maxLength: 15
+      pattern: "^[A-Za-z0-9_-]+$"
+    FsdJwtRequest:
+      type: object
+      required: [cid, password]
+      properties:
+        cid:
+          description: CID, as a string (v1.0 shape) or a number.
+          oneOf: [{ type: string, pattern: "^[0-9]+$" }, { type: integer, minimum: 1 }]
+        password: { type: string, maxLength: 255 }
+    FsdJwtResponse:
+      type: object
+      required: [success]
+      properties:
+        success: { type: boolean }
+        token: { type: string, description: Present on success. Valid for 5 minutes. }
+        error_msg: { type: string, description: Present on failure. }
+    User:
+      type: object
+      required: [cid, first_name, last_name, network_rating]
+      properties:
+        cid: { type: integer }
+        first_name: { type: string }
+        last_name: { type: string }
+        network_rating: { $ref: "#/components/schemas/NetworkRating" }
+    UserDetail:
+      allOf:
+        - $ref: "#/components/schemas/User"
+        - type: object
+          required: [email, pilot_rating, created_at, updated_at]
+          properties:
+            email: { type: string }
+            pilot_rating: { type: integer }
+            created_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+    KeyValuePair:
+      type: object
+      required: [key, value]
+      properties:
+        key:
+          type: string
+          enum: [WELCOME_MESSAGE, FSD_SERVER_IDENT, FSD_SERVER_HOSTNAME, FSD_SERVER_LOCATION, API_SERVER_BASE_URL]
+        value: { type: string, maxLength: 2047 }
+    ApiTokenSecret:
+      type: string
+      pattern: "^ofsd_[A-Za-z0-9_-]{43}$"
+      description: Shown once. Only its SHA-256 is stored.
+    FlightPlanFields:
+      type: object
+      description: The fields of a flight plan, as in an FSD `$FP` line (missing ones are empty).
+      properties:
+        callsign: { type: string, pattern: "^[A-Za-z0-9_-]{2,10}$" }
+        flight_rules: { type: string, description: "I, V, ..." }
+        aircraft: { type: string }
+        cruise_tas: { type: string }
+        departure: { type: string }
+        deptime: { type: string }
+        actual_deptime: { type: string }
+        altitude: { type: string }
+        arrival: { type: string }
+        enroute_hours: { type: string }
+        enroute_minutes: { type: string }
+        fuel_hours: { type: string }
+        fuel_minutes: { type: string }
+        alternate: { type: string }
+        remarks: { type: string }
+        route: { type: string }
+    StoredFlightPlan:
+      allOf:
+        - $ref: "#/components/schemas/FlightPlanFields"
+        - type: object
+          required: [callsign, flight_rules, aircraft, cruise_tas, departure, deptime, actual_deptime, altitude,
+                     arrival, enroute_hours, enroute_minutes, fuel_hours, fuel_minutes, alternate, remarks, route,
+                     revision, filed_at, updated_at, relink_until]
+          properties:
+            revision: { type: integer, minimum: 1, description: "1 when first stored, one more per change." }
+            filed_at: { type: string, format: date-time }
+            updated_at: { type: string, format: date-time }
+            relink_until: { type: string, format: date-time, description: "Attached to a session that connects with its callsign before this time." }
+    ApiToken:
+      type: object
+      required: [id, name, created_at, expires_at, last_used_at]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        expires_at: { type: [string, "null"], format: date-time }
+        last_used_at: { type: [string, "null"], format: date-time }
+    ClientBase:
+      type: object
+      description: |
+        One connected client. The fields mirror VATSIM's public datafeed: CID, name and the rating the
+        client connected with. v1.0 also published `max_network_rating`, the account's highest rating;
+        it was removed because it revealed which CIDs belong to supervisors and administrators, even
+        when they connect as pilots or observers. IP addresses are never published.
+
+        `callsign` is not unique: two v2 sessions may use the same label (plaintext FSD clients see the
+        second as `<label>_2`). Use `id` to tell clients apart.
+      required: [kind, id, callsign, cid, name, network_rating, latitude, longitude, logon_time, last_updated, server]
+      properties:
+        kind: { type: string, enum: [pilot, atc], description: New. }
+        id: { $ref: "#/components/schemas/SessionId" }
+        callsign:
+          allOf: [{ $ref: "#/components/schemas/Callsign" }]
+          description: The FSD callsign or v2 label. Not unique among v2 sessions.
+        cid: { type: integer }
+        name: { type: string }
+        network_rating:
+          allOf: [{ $ref: "#/components/schemas/NetworkRating" }]
+          description: The rating the client connected with (pilot clients normally send 1).
+        latitude: { type: number }
+        longitude: { type: number }
+        logon_time: { type: string, format: date-time }
+        last_updated: { type: string, format: date-time }
+        server: { type: string }
+    Pilot:
+      allOf:
+        - $ref: "#/components/schemas/ClientBase"
+        - type: object
+          required: [altitude, groundspeed, heading, transponder, pilot_rating, military_rating, qnh_i_hg, qnh_mb]
+          properties:
+            altitude: { type: integer }
+            groundspeed: { type: integer }
+            heading: { type: integer }
+            transponder: { type: string }
+            pilot_rating: { type: integer }
+            military_rating: { type: integer }
+            qnh_i_hg: { type: number }
+            qnh_mb: { type: integer }
+            flight_plan: { $ref: "#/components/schemas/FlightPlan" }
+    Controller:
+      allOf:
+        - $ref: "#/components/schemas/ClientBase"
+        - type: object
+          required: [frequency, facility, visual_range, text_atis]
+          properties:
+            frequency: { type: string, example: "118.700" }
+            facility: { type: integer, minimum: 0, maximum: 6, description: 0 OBS, 1 FSS, 2 DEL, 3 GND, 4 TWR, 5 APP, 6 CTR }
+            visual_range: { type: integer, description: Nautical miles. }
+            text_atis: { type: array, items: { type: string } }
+    Client:
+      oneOf:
+        - $ref: "#/components/schemas/Pilot"
+        - $ref: "#/components/schemas/Controller"
+      discriminator:
+        propertyName: kind
+        mapping:
+          pilot: "#/components/schemas/Pilot"
+          atc: "#/components/schemas/Controller"
+    FlightPlan:
+      type: object
+      description: Present once the pilot has filed (new; v1.0 never filled this in).
+      properties:
+        flight_rules: { type: string }
+        aircraft: { type: string }
+        aircraft_faa: { type: string }
+        aircraft_short: { type: string }
+        cruise_tas: { type: string }
+        departure: { type: string }
+        deptime: { type: string }
+        altitude: { type: string }
+        arrival: { type: string }
+        alternate: { type: string }
+        enroute_time: { type: string, pattern: "^[0-9]{4}$" }
+        fuel_time: { type: string, pattern: "^[0-9]{4}$" }
+        remarks: { type: string }
+        route: { type: string }
+        revision_id: { type: integer }
+        assigned_transponder: { type: string }
+    Datafeed:
+      type: object
+      required: [general, pilots, controllers]
+      properties:
+        general:
+          type: object
+          required: [version, update_timestamp, connected_clients, unique_users]
+          properties:
+            version: { type: integer, const: 3 }
+            update_timestamp: { type: string, format: date-time }
+            connected_clients: { type: integer }
+            unique_users: { type: integer }
+        pilots: { type: array, items: { $ref: "#/components/schemas/Pilot" } }
+        controllers: { type: array, items: { $ref: "#/components/schemas/Controller" } }
+    LiveSnapshot:
+      type: object
+      required: [server, time, clients]
+      properties:
+        server: { type: string }
+        time: { type: string, format: date-time }
+        clients: { type: array, items: { $ref: "#/components/schemas/Client" } }
+    LiveDelta:
+      type: object
+      required: [upsert, remove]
+      properties:
+        upsert: { type: array, items: { $ref: "#/components/schemas/Client" } }
+        remove:
+          type: array
+          items: { $ref: "#/components/schemas/Callsign" }
+          description: Callsigns of clients that left (v1.0). Ambiguous when v2 labels repeat; prefer remove_ids.
+        remove_ids: { type: array, items: { $ref: "#/components/schemas/SessionId" }, description: New. The same clients by id. }
+    Server:
+      type: object
+      required: [ident, hostname_or_ip, location, name, clients_connection_allowed, client_connections_allowed, is_sweatbox]
+      properties:
+        ident: { type: string }
+        hostname_or_ip: { type: string }
+        location: { type: string }
+        name: { type: string }
+        clients_connection_allowed: { type: integer }
+        client_connections_allowed: { type: boolean }
+        is_sweatbox: { type: boolean }
+    Healthz:
+      type: object
+      required: [status, uptime_s]
+      properties:
+        status: { type: string, const: ok }
+        uptime_s: { type: integer, minimum: 0 }
+        loop_lag_ms: { type: integer, minimum: 0, description: Worst event-loop lag over the last 5 s. }
+    Readyz:
+      type: object
+      required: [ready, status, draining, overloaded, loop_lag_ms, store_ms, reasons, version, compat]
+      properties:
+        ready: { type: boolean }
+        version: { type: string, description: "New. This server's release, e.g. `v2.0.0` (`v2.0.1-dev.42` for a development build)." }
+        compat:
+          type: integer
+          minimum: 1
+          description: >-
+            New. The highest compatibility level this server supports (docs/upgrades.md). Servers of one
+            network may run different releases; a cluster runs at the lowest level its members support.
+        status: { type: string, enum: [ready, not ready, draining] }
+        draining: { type: boolean, description: Shutting down; stays not ready until the process exits. }
+        overloaded:
+          type: boolean
+          description: Over a load threshold for 3 s or more; new FSD logins are refused while this holds (unless `--overload-shed off`).
+        loop_lag_ms: { type: integer, minimum: 0, description: Worst event-loop lag over the last 5 s. }
+        store_ms:
+          type: [integer, "null"]
+          description: The last store probe, from submit to answer (worker queue included); null before the first.
+        reasons:
+          type: array
+          items: { type: string }
+          description: Human-readable; empty when ready. Do not parse.
+        cluster:
+          type: object
+          description: Only on a node of a cluster (new).
+          required: [node, role, leader, term, writable]
+          properties:
+            node: { type: integer, description: This node's id. }
+            role: { type: string, enum: [voter, witness, spare] }
+            leader: { type: integer, description: The group leader's node id; 0 while none is known. }
+            term: { type: integer, description: Raft term (the fencing term while this node leads). }
+            writable: { type: boolean, description: A leader with a majority is known; false means read-only. }
+            level:
+              type: integer
+              minimum: 1
+              description: >-
+                New. The group's compatibility level (docs/upgrades.md); absent on a witness, which keeps no
+                data.
+            halted:
+              type: string
+              description: >-
+                New. Present when this node stopped taking part because the group moved to a level this
+                release cannot run: update it. Human-readable.
+        roles:
+          type: object
+          description: >-
+            New. Only on a node started with `--role core` or `--role edge` (docs/deployment.md). An edge is
+            not ready while it cannot reach its core (logins wait); `peers_up` counts the other edges its data
+            plane reaches.
+          required: [role, id]
+          properties:
+            role: { type: string, enum: [core, edge, all-in-one, relay] }
+            id: { type: integer, description: The edge number (session ids start with it). }
+            registered: { type: boolean, description: "Edge: the core accepted it and the link is up." }
+            peers: { type: integer, description: "Edge: other edges in the core's directory." }
+            peers_up: { type: integer, description: "Edge: of those, how many answer on a data path." }
+            edges: { type: integer, description: "Core: edges with a live lease." }
+            sessions: { type: integer, description: "Core: sessions in the registry, on every edge." }
+        v2:
+          type: object
+          description: New. Present while the v2 (encrypted UDP) server runs.
+          required: [port, sessions, connections, rx_pps, tx_pps, rx_bytes_per_s, tx_bytes_per_s, snapshot_build_ms, tick_ms, resumes]
+          properties:
+            port: { type: integer }
+            sessions: { type: integer, description: v2 sessions online. }
+            connections: { type: integer, description: Transport connections, logged in or not. }
+            rx_pps: { type: number, description: UDP packets received per second, over the last second or so. }
+            tx_pps: { type: number }
+            rx_bytes_per_s: { type: number }
+            tx_bytes_per_s: { type: number }
+            snapshot_build_ms: { type: number, description: The last tick's snapshot build and send step. }
+            tick_ms: { type: number, description: The last snapshot tick, end to end. }
+            resumes: { type: integer, description: Sessions resumed with a resume token since start. }

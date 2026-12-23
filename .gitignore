@@ -2,5 +2,43 @@
 .idea
 .vscode
 *.db
+*.db-journal
+*.sqlite
+*.sqlite3
 **tmp**
 build-and-push.sh
+
+# Reverse-engineering inputs (third-party client binaries). Never commit.
+.research/
+
+# Local working notes: design, research and security reviews. Never commit.
+/docs/design/
+/docs/research/
+/docs/security/
+
+# Leftovers from the archived Go dev line / local runs
+*.db-shm
+*.db-wal
+/dist/
+/generated-apt/
+/xp12-aptdat/
+/openfsd-migrate-to-rqlite
+
+# C build outputs
+/build/
+/openfsd
+/openfsd-client
+*.exe
+*.dll
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+
+__pycache__/
+
+# Client-specific adapter parts live outside the repository (AGENTS.md); never here.
+/adapters/private
