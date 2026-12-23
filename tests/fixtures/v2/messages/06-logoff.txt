@@ -9,10 +9,10 @@ hex      06 00 02 9d ab 35 5a 5b 17 01 c0 b9 55 00
 
 name     delete-atc
 desc     `#DA` from the docs.
-self     SAN_TWR
+self     EIDW_TWR
 dir      both
-fsd      #DASAN_TWR:1555555
-hex      06 00 01 b6 ad eb bc 93 7e 02 e3 f8 5e 00
+fsd      #DAEIDW_TWR:1555555
+hex      06 00 01 73 1d 5c 04 96 1e 02 e3 f8 5e 00
 
 name     delete-pilot-vrc
 desc     VRC sends `SERVER` where the CID belongs: normalized to CID 0.

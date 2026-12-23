@@ -218,7 +218,7 @@ plan_put() { # node callsign route
     t=$(api_token "$1")
     [ -n "$t" ] || return 1
     curl -s -m 5 -H "Authorization: Bearer $t" -H 'Content-Type: application/json' \
-        -d "{\"callsign\":\"$2\",\"flight_rules\":\"I\",\"departure\":\"EGLL\",\"arrival\":\"KJFK\",\"route\":\"$3\"}" \
+        -d "{\"callsign\":\"$2\",\"flight_rules\":\"I\",\"departure\":\"EIDW\",\"arrival\":\"KJFK\",\"route\":\"$3\"}" \
         "http://$(node_ip "$1"):$(hport "$1")/api/v1/flightplans" | jq -e '.data.revision >= 1' > /dev/null
 }
 plan_route() { # node callsign -> the stored route

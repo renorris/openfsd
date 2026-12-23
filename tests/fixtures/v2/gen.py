@@ -38,9 +38,9 @@ DOC = os.path.join(ROOT, "docs", "protocol-v2.md")
 # ---------------------------------------------------------------------------
 # sessions: deterministic ids, edge number in the top 16 bits
 
-CALLSIGNS = """N7938C N172SP SAN_GND JBU325 JBU1005 JBU617 ABC_SUP KSAN_ATIS TOR_CTR ACA365
-SCT_S_APP ROU1887 PRM4211 SKW3272 SAN_APP LAX_35_CTR AAL152 SAN_TWR AAL123 SCT_APP DAL625
-N505GS GTI8197 DAL1151 DLH478 GBOZI EWR_P_APP DAL2119 AAL365 DFW_GND AAL325 RN_OBS BAW123""".split()
+CALLSIGNS = """N7938C N172SP EIDW_GND JBU325 JBU1005 JBU617 ABC_SUP EIDW_ATIS EISN_CTR ACA365
+EIDW_S_APP ROU1887 PRM4211 SKW3272 EIDW_APP EISN_E_CTR AAL152 EIDW_TWR AAL123 EIDW_F_APP DAL625
+N505GS GTI8197 DAL1151 DLH478 GBOZI EIDW_P_APP DAL2119 AAL365 EIDW_DEL AAL325 RN_OBS BAW123""".split()
 
 
 def session_of(cs):
@@ -368,7 +368,7 @@ CATALOG = [
         S("lon_e7", "i32", "Longitude, degrees × 10^7 (±1800000000)."),
     ], "`'`."),
     Msg(0x32, "SECTOR_CLAIM", "C→S", "Claim ATC authority for a sector.", [
-        S("sector", K(1, 32), "Sector id (for example `EGLL_TWR`)."),
+        S("sector", K(1, 32), "Sector id (for example `EIDW_TWR`)."),
         S("facility", "u8", "Facility, 0..6."),
         S("freq_khz", "vu", "Primary frequency in kHz, 0 if none."),
     ]),
@@ -532,18 +532,18 @@ SIG = bytes(range(0x40, 0x80))
 PEER_STATE = bytes.fromhex("40420f00010001e80363f0d83a5d35ab85cb40be10c8af8e0713b0ea01bfb80200")
 JWT = ("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkdW1teSI6InRydWUifQ."
        "WC-jYTEoENgaWQ9WUj9A9_-olUELBHmNOwv7UrCVn9w")
-PLAN_AAL152 = dict(rules="I", aircraft="H/B772/L", tas="487", dep="KLAX", dep_time="250", act_dep_time="250",
-                   alt="35000", dest="KDFW", hrs_enroute="2", min_enroute="40", hrs_fuel="4", min_fuel="5",
-                   alternate="KOKC",
-                   remarks="PBN/A1B1D1S2T1 DOF/250111 REG/N755SB EET/KZAB0032 KZFW0138 OPR/AAL PER/D RMK/TCAS SIMBRIEF /V/",
-                   route="DOTSS2 CNERY BLH J169 TFD J50 SSO J4 INK GEEKY BOOVE7")
-PLAN_FSD = ("I:H/B772/L:487:KLAX:250:250:35000:KDFW:2:40:4:5:KOKC:PBN/A1B1D1S2T1 DOF/250111 REG/N755SB "
-            "EET/KZAB0032 KZFW0138 OPR/AAL PER/D RMK/TCAS SIMBRIEF /V/:DOTSS2 CNERY BLH J169 TFD J50 SSO J4 INK GEEKY BOOVE7")
+PLAN_AAL152 = dict(rules="I", aircraft="H/B772/L", tas="487", dep="EIDW", dep_time="250", act_dep_time="250",
+                   alt="35000", dest="KJFK", hrs_enroute="7", min_enroute="10", hrs_fuel="8", min_fuel="45",
+                   alternate="KBOS",
+                   remarks="PBN/A1B1D1S2T1 DOF/250111 REG/N755SB EET/EGGX0040 CZQX0215 KZNY0645 OPR/AAL PER/D RMK/TCAS SIMBRIEF /V/",
+                   route="SUROX2C SUROX DCT 54N015W 54N020W 53N030W 51N040W 47N050W DCT ALLRY CAMRN4")
+PLAN_FSD = ("I:H/B772/L:487:EIDW:250:250:35000:KJFK:7:10:8:45:KBOS:PBN/A1B1D1S2T1 DOF/250111 REG/N755SB "
+            "EET/EGGX0040 CZQX0215 KZNY0645 OPR/AAL PER/D RMK/TCAS SIMBRIEF /V/:SUROX2C SUROX DCT 54N015W 54N020W 53N030W 51N040W 47N050W DCT ALLRY CAMRN4")
 ACC_FULL = ('{"config":{"is_full_data":true,"lights":{"strobe_on":false,"landing_on":false,"taxi_on":false,'
             '"beacon_on":false,"nav_on":false,"logo_on":false},"engines":{"1":{"on":false,"is_reversing":false},'
             '"2":{"on":false,"is_reversing":false}},"gear_down":true,"flaps_pct":0,"spoilers_out":false,'
             '"on_ground":true,"static_cg_height":10.4399995803833}}')
-METAR_KSAN = "KSAN 092351Z 30003KT 10SM CLR 18/05 A3008 RMK AO2 SLP185 T01830050 10211 20172 55001 $"
+METAR_EIDW = "EIDW 092330Z 28012KT 9999 FEW025 SCT040 12/07 Q1014 NOSIG"
 
 
 def plan(**kw):
@@ -575,9 +575,9 @@ def build_fixtures():
             fsd_rev=100),
        fsd="#AARN_OBS:SERVER:John Doe:100000:%s:2:100" % JWT)
     fx("LOGIN", "add-pilot-password", "A password login (not a JWT): auth 1.",
-       dict(role=1, cid=1000001, auth=1, secret="hunter2", label="N172SP", real_name="Jane Roe KSFO", rating=1,
+       dict(role=1, cid=1000001, auth=1, secret="hunter2", label="N172SP", real_name="Jane Roe EIDW", rating=1,
             sim_type=6, fsd_rev=101),
-       fsd="#APN172SP:SERVER:1000001:hunter2:1:101:6:Jane Roe KSFO")
+       fsd="#APN172SP:SERVER:1000001:hunter2:1:101:6:Jane Roe EIDW")
     fx("LOGIN", "login-device", "Native device-key login: no password on the wire.",
        dict(role=1, cid=1000001, auth=3, secret=KEY_A + SIG, label="N172SP", real_name="", rating=1, sim_type=0,
             fsd_rev=0))
@@ -592,7 +592,7 @@ def build_fixtures():
     fx("LOGOFF", "delete-pilot", "`#DP` from the docs.",
        dict(**{"from": "AAL325"}, role=1, cid=1400000, reason=""), fsd="#DPAAL325:1400000", self="AAL325")
     fx("LOGOFF", "delete-atc", "`#DA` from the docs.",
-       dict(**{"from": "SAN_TWR"}, role=2, cid=1555555, reason=""), fsd="#DASAN_TWR:1555555", self="SAN_TWR")
+       dict(**{"from": "EIDW_TWR"}, role=2, cid=1555555, reason=""), fsd="#DAEIDW_TWR:1555555", self="EIDW_TWR")
     fx("LOGOFF", "delete-pilot-vrc", "VRC sends `SERVER` where the CID belongs: normalized to CID 0.",
        dict(**{"from": "N7938C"}, role=1, cid=0, reason=""), fsd="#DPN7938C:SERVER", fsd_out="#DPN7938C:0",
        self="N7938C")
@@ -601,7 +601,7 @@ def build_fixtures():
        self="N7938C")
     fx("ERROR", "error-no-flight-plan", "`$ER 008` with the callsign as subject.",
        dict(code=8, flags=0, ref_type=0, subject="JBU325", param="", message="No flightplan"),
-       fsd="$ERserver:SAN_GND:008:JBU325:No flightplan", self="SAN_GND")
+       fsd="$ERserver:EIDW_GND:008:JBU325:No flightplan", self="EIDW_GND")
     fx("ERROR", "error-invalid-logon", "Fatal `$ER 006` before login.",
        dict(code=6, flags=1, ref_type=0, subject=0, param="", message="Invalid CID/password"),
        fsd="$ERserver:unknown:006::Invalid CID/password")
@@ -620,9 +620,9 @@ def build_fixtures():
             aircraft="C172", real_name="John Doe"),
        fsd="#APN7938C:SERVER:100000::1:101:2:John Doe", direction="to-fsd")
     fx("HANDLE_BIND", "bind-atc", "A verified controller with a 2-byte handle.",
-       dict(handle=300, session="SAN_TWR", kind=2, flags=1, label="SAN_TWR", cid=1555555, rating=3, sim_type=0,
+       dict(handle=300, session="EIDW_TWR", kind=2, flags=1, label="EIDW_TWR", cid=1555555, rating=3, sim_type=0,
             aircraft="", real_name="Jane Roe"),
-       fsd="#AASAN_TWR:SERVER:Jane Roe:1555555::3:100", direction="to-fsd")
+       fsd="#AAEIDW_TWR:SERVER:Jane Roe:1555555::3:100", direction="to-fsd")
     fx("HANDLE_UNBIND", "unbind-pilot", "The pilot logged off.",
        dict(handle=5, session="N7938C", reason=2, kind=1, cid=100000), fsd="#DPN7938C:100000", direction="to-fsd")
     fx("LABEL_SEARCH", "label-search", "Who is BAW123?", dict(query_id=1, label="BAW123", max=8))
@@ -641,11 +641,11 @@ def build_fixtures():
        dict(**{"from": "N7938C"}, to=("freq", [121950, 119600]), text="Traffic"),
        fsd="#TMN7938C:@21950&@19600:Traffic", self="N7938C")
     fx("TEXT", "text-atc-chat", "ATC chat (`@49999`).",
-       dict(**{"from": "SAN_GND"}, to="@49999", text="Yo SAN_TWR, you got any coffee up there?"),
-       fsd="#TMSAN_GND:@49999:Yo SAN_TWR, you got any coffee up there?", self="SAN_GND")
+       dict(**{"from": "EIDW_GND"}, to="@49999", text="Yo EIDW_TWR, you got any coffee up there?"),
+       fsd="#TMEIDW_GND:@49999:Yo EIDW_TWR, you got any coffee up there?", self="EIDW_GND")
     fx("TEXT", "text-wallop", "Wallop to supervisors (`*S`).",
-       dict(**{"from": "SAN_TWR"}, to="*S", text="N7938C just crashed on the runway and he isn't disconnecting."),
-       fsd="#TMSAN_TWR:*S:N7938C just crashed on the runway and he isn't disconnecting.", self="SAN_TWR")
+       dict(**{"from": "EIDW_TWR"}, to="*S", text="N7938C just crashed on the runway and he isn't disconnecting."),
+       fsd="#TMEIDW_TWR:*S:N7938C just crashed on the runway and he isn't disconnecting.", self="EIDW_TWR")
     fx("TEXT", "text-broadcast", "Supervisor broadcast (`*`).",
        dict(**{"from": "ABC_SUP"}, to="*", text="Server restart in 10 minutes"),
        fsd="#TMABC_SUP:*:Server restart in 10 minutes", self="ABC_SUP")
@@ -653,9 +653,9 @@ def build_fixtures():
        dict(**{"from": 0}, to="N7938C", text="Welcome"), fsd="#TMserver:N7938C:Welcome", self="N7938C")
     fx("TEXT", "text-latin1", "Latin-1 in FSD becomes UTF-8 in v2 (0xE9 -> C3 A9) and back.",
        dict(**{"from": "N7938C"}, to="N172SP", text="Café"), fsd="#TMN7938C:N172SP:Caf\\xe9", self="N7938C")
-    fx("QUERY", "cq-atc", "Is SAN_GND a valid controller? (to SERVER; target taken out of the args).",
-       dict(**{"from": "SAN_GND"}, to="SERVER", kind=1, name="", target="SAN_GND", args=[]),
-       fsd="$CQSAN_GND:SERVER:ATC:SAN_GND", self="SAN_GND")
+    fx("QUERY", "cq-atc", "Is EIDW_GND a valid controller? (to SERVER; target taken out of the args).",
+       dict(**{"from": "EIDW_GND"}, to="SERVER", kind=1, name="", target="EIDW_GND", args=[]),
+       fsd="$CQEIDW_GND:SERVER:ATC:EIDW_GND", self="EIDW_GND")
     fx("QUERY", "cq-caps", "Capabilities query.",
        dict(**{"from": "JBU325"}, to="JBU1005", kind=2, name="", target=0, args=[]),
        fsd="$CQJBU325:JBU1005:CAPS", self="JBU325")
@@ -669,8 +669,8 @@ def build_fixtures():
        dict(**{"from": "ABC_SUP"}, to="JBU325", kind=5, name="", target=0, args=[]),
        fsd="$CQABC_SUP:JBU325:SV", self="ABC_SUP")
     fx("QUERY", "cq-atis", "ATIS request.",
-       dict(**{"from": "JBU325"}, to="KSAN_ATIS", kind=6, name="", target=0, args=[]),
-       fsd="$CQJBU325:KSAN_ATIS:ATIS", self="JBU325")
+       dict(**{"from": "JBU325"}, to="EIDW_ATIS", kind=6, name="", target=0, args=[]),
+       fsd="$CQJBU325:EIDW_ATIS:ATIS", self="JBU325")
     fx("QUERY", "cq-ip", "Public IP query to the server.",
        dict(**{"from": "JBU325"}, to="SERVER", kind=7, name="", target=0, args=[]),
        fsd="$CQJBU325:SERVER:IP", self="JBU325")
@@ -678,8 +678,8 @@ def build_fixtures():
        dict(**{"from": 0}, to="JBU325", kind=8, name="", target=0, args=[]),
        fsd="$CQSERVER:JBU325:INF", self="JBU325")
     fx("QUERY", "cq-ipc-not-octal", "The docs' IPC example has a non-octal code, so it stays a generic query.",
-       dict(**{"from": "TOR_CTR"}, to="ACA365", kind=10, name="", target=0, args=["W", "852", "4378"]),
-       fsd="$CQTOR_CTR:ACA365:IPC:W:852:4378", self="TOR_CTR")
+       dict(**{"from": "EISN_CTR"}, to="ACA365", kind=10, name="", target=0, args=["W", "852", "4378"]),
+       fsd="$CQEISN_CTR:ACA365:IPC:W:852:4378", self="EISN_CTR")
     fx("QUERY", "cq-acc-request", "Aircraft configuration request (JSON keeps its colons).",
        dict(**{"from": "PRM4211"}, to="JBU325", kind=11, name="", target=0, args=['{"request":"full"}']),
        fsd='$CQPRM4211:JBU325:ACC:{"request":"full"}', self="PRM4211")
@@ -690,17 +690,17 @@ def build_fixtures():
        dict(**{"from": "SKW3272"}, to="@94836", kind=11, name="", target=0, args=['{"config":{"flaps_pct":10}}']),
        fsd='$CQSKW3272:@94836:ACC:{"config":{"flaps_pct":10}}', self="SKW3272")
     fx("QUERY", "cq-newinfo", "New ATIS letter to nearby ATC.",
-       dict(**{"from": "KSAN_ATIS"}, to="@94835", kind=12, name="", target=0, args=["B"]),
-       fsd="$CQKSAN_ATIS:@94835:NEWINFO:B", self="KSAN_ATIS")
+       dict(**{"from": "EIDW_ATIS"}, to="@94835", kind=12, name="", target=0, args=["B"]),
+       fsd="$CQEIDW_ATIS:@94835:NEWINFO:B", self="EIDW_ATIS")
     fx("QUERY", "cq-newatis", "New ATIS with wind and pressure.",
-       dict(**{"from": "KSAN_ATIS"}, to="@94835", kind=13, name="", target=0, args=["ATIS B", "220 at 12 - 29.92"]),
-       fsd="$CQKSAN_ATIS:@94835:NEWATIS:ATIS B:220 at 12 - 29.92", self="KSAN_ATIS")
+       dict(**{"from": "EIDW_ATIS"}, to="@94835", kind=13, name="", target=0, args=["ATIS B", "280 at 12 - 1014"]),
+       fsd="$CQEIDW_ATIS:@94835:NEWATIS:ATIS B:280 at 12 - 1014", self="EIDW_ATIS")
     fx("QUERY", "cq-other", "An unknown query type travels by name.",
        dict(**{"from": "JBU325"}, to="JBU1005", kind=0, name="XYZ", target=0, args=["a", "b"]),
        fsd="$CQJBU325:JBU1005:XYZ:a:b", self="JBU325")
-    fx("REPLY", "cr-atc", "Server: SAN_GND is a valid controller (target at arg 1).",
-       dict(**{"from": 0}, to="SAN_GND", kind=1, name="", target="SAN_GND", args=["Y"]),
-       fsd="$CRSERVER:SAN_GND:ATC:Y:SAN_GND", self="SAN_GND")
+    fx("REPLY", "cr-atc", "Server: EIDW_GND is a valid controller (target at arg 1).",
+       dict(**{"from": 0}, to="EIDW_GND", kind=1, name="", target="EIDW_GND", args=["Y"]),
+       fsd="$CRSERVER:EIDW_GND:ATC:Y:EIDW_GND", self="EIDW_GND")
     fx("REPLY", "cr-caps", "Capabilities reply (docs example).",
        dict(**{"from": "JBU1005"}, to="JBU325", kind=2, name="", target=0,
             args=["VERSION=1", "ATCINFO=1", "MODELDESC=1", "ACCONFIG=1", "VISUPDATE=1", "ATCMULTI=1"]),
@@ -722,47 +722,47 @@ def build_fixtures():
             pairs=[dict(key="EQUIPMENT", value="B738"), dict(key="AIRLINE", value="DAL")]),
        fsd="#SBDAL625:N7938C:PI:GEN:EQUIPMENT=B738:AIRLINE=DAL", self="DAL625")
     fx("ATIS", "atis-letter", "ATIS letter D.",
-       dict(**{"from": "KSAN_ATIS"}, to="JBU325", part=1, value="D"),
-       fsd="$CRKSAN_ATIS:JBU325:ATIS:A:D", self="KSAN_ATIS")
+       dict(**{"from": "EIDW_ATIS"}, to="JBU325", part=1, value="D"),
+       fsd="$CREIDW_ATIS:JBU325:ATIS:A:D", self="EIDW_ATIS")
     fx("ATIS", "atis-text", "An ATIS text line (colons survive).",
-       dict(**{"from": "KSAN_ATIS"}, to="JBU325", part=2, value="(THREE ZERO ZERO NINER). TIME: 1200Z"),
-       fsd="$CRKSAN_ATIS:JBU325:ATIS:T:(THREE ZERO ZERO NINER). TIME: 1200Z", self="KSAN_ATIS")
+       dict(**{"from": "EIDW_ATIS"}, to="JBU325", part=2, value="(THREE ZERO ZERO NINER). TIME: 1200Z"),
+       fsd="$CREIDW_ATIS:JBU325:ATIS:T:(THREE ZERO ZERO NINER). TIME: 1200Z", self="EIDW_ATIS")
     fx("ATIS", "atis-logoff", "Planned logoff time.",
-       dict(**{"from": "KSAN_ATIS"}, to="JBU325", part=3, value="0900z"),
-       fsd="$CRKSAN_ATIS:JBU325:ATIS:Z:0900z", self="KSAN_ATIS")
+       dict(**{"from": "EIDW_ATIS"}, to="JBU325", part=3, value="0900z"),
+       fsd="$CREIDW_ATIS:JBU325:ATIS:Z:0900z", self="EIDW_ATIS")
     fx("ATIS", "atis-voice", "Voice server.",
-       dict(**{"from": "KSAN_ATIS"}, to="JBU325", part=4, value="123.123.123.123"),
-       fsd="$CRKSAN_ATIS:JBU325:ATIS:V:123.123.123.123", self="KSAN_ATIS")
+       dict(**{"from": "EIDW_ATIS"}, to="JBU325", part=4, value="123.123.123.123"),
+       fsd="$CREIDW_ATIS:JBU325:ATIS:V:123.123.123.123", self="EIDW_ATIS")
     fx("ATIS", "atis-end", "End marker with the count.",
-       dict(**{"from": "KSAN_ATIS"}, to="JBU325", part=5, value="5"),
-       fsd="$CRKSAN_ATIS:JBU325:ATIS:E:5", self="KSAN_ATIS")
-    fx("ATC_CONFIG", "atc-config", "What `%EWR_P_APP:28550:5:150:...` implies.",
-       dict(**{"from": "EWR_P_APP"}, facility=5, range_nm=150, freqs=[128550]))
+       dict(**{"from": "EIDW_ATIS"}, to="JBU325", part=5, value="5"),
+       fsd="$CREIDW_ATIS:JBU325:ATIS:E:5", self="EIDW_ATIS")
+    fx("ATC_CONFIG", "atc-config", "What `%EIDW_P_APP:28550:5:150:...` implies.",
+       dict(**{"from": "EIDW_P_APP"}, facility=5, range_nm=150, freqs=[128550]))
     fx("VIS_CENTER", "vis-center", "Secondary visibility centre 1.",
-       dict(**{"from": "SAN_APP"}, index=1, lat_e7=327335700, lon_e7=-1171896600),
-       fsd="'SAN_APP:1:32.7335700:-117.1896600", self="SAN_APP")
-    fx("SECTOR_CLAIM", "sector-claim", "Claim EGLL tower on 118.505.",
-       dict(sector="EGLL_TWR", facility=4, freq_khz=118505))
-    fx("SECTOR_RELEASE", "sector-release", "Release it.", dict(sector="EGLL_TWR"))
+       dict(**{"from": "EIDW_APP"}, index=1, lat_e7=534213900, lon_e7=-62700700),
+       fsd="'EIDW_APP:1:53.4213900:-6.2700700", self="EIDW_APP")
+    fx("SECTOR_CLAIM", "sector-claim", "Claim EIDW tower on 118.600.",
+       dict(sector="EIDW_TWR", facility=4, freq_khz=118600))
+    fx("SECTOR_RELEASE", "sector-release", "Release it.", dict(sector="EIDW_TWR"))
     fx("SECTOR_RESULT", "sector-granted", "Granted in term 42.",
-       dict(sector="EGLL_TWR", result=1, term=42, owner=0, message=""))
+       dict(sector="EIDW_TWR", result=1, term=42, owner=0, message=""))
     fx("SECTOR_RESULT", "sector-denied", "Denied: someone owns it.",
-       dict(sector="EGLL_TWR", result=2, term=42, owner="SAN_TWR", message="Sector already staffed"))
+       dict(sector="EIDW_TWR", result=2, term=42, owner="EIDW_TWR", message="Sector already staffed"))
     fx("HANDOFF", "ho-request", "`$HO` from the docs.",
-       dict(op=1, **{"from": "SAN_APP"}, to="LAX_35_CTR", target="ROU1887"),
-       fsd="$HOSAN_APP:LAX_35_CTR:ROU1887", self="SAN_APP")
+       dict(op=1, **{"from": "EIDW_APP"}, to="EISN_E_CTR", target="ROU1887"),
+       fsd="$HOEIDW_APP:EISN_E_CTR:ROU1887", self="EIDW_APP")
     fx("HANDOFF", "ho-accept", "`$HA`.",
-       dict(op=2, **{"from": "LAX_35_CTR"}, to="SAN_APP", target="ROU1887"),
-       fsd="$HALAX_35_CTR:SAN_APP:ROU1887", self="LAX_35_CTR")
+       dict(op=2, **{"from": "EISN_E_CTR"}, to="EIDW_APP", target="ROU1887"),
+       fsd="$HAEISN_E_CTR:EIDW_APP:ROU1887", self="EISN_E_CTR")
     fx("HANDOFF", "ho-cancel", "`#PC CCP HC` (cancel).",
-       dict(op=4, **{"from": "SAN_APP"}, to="LAX_35_CTR", target="ROU1887"),
-       fsd="#PCSAN_APP:LAX_35_CTR:CCP:HC:ROU1887", self="SAN_APP")
+       dict(op=4, **{"from": "EIDW_APP"}, to="EISN_E_CTR", target="ROU1887"),
+       fsd="#PCEIDW_APP:EISN_E_CTR:CCP:HC:ROU1887", self="EIDW_APP")
     fx("HANDOFF", "ho-refuse", "Refuse has no FSD form of its own: it renders as `HC` too.",
-       dict(op=3, **{"from": "LAX_35_CTR"}, to="SAN_APP", target="ROU1887"),
-       fsd="#PCLAX_35_CTR:SAN_APP:CCP:HC:ROU1887", direction="to-fsd", self="LAX_35_CTR")
+       dict(op=3, **{"from": "EISN_E_CTR"}, to="EIDW_APP", target="ROU1887"),
+       fsd="#PCEISN_E_CTR:EIDW_APP:CCP:HC:ROU1887", direction="to-fsd", self="EISN_E_CTR")
     fx("POINTOUT", "pointout", "`#PC CCP PT`.",
-       dict(**{"from": "SAN_APP"}, to="LAX_35_CTR", target="ROU1887"),
-       fsd="#PCSAN_APP:LAX_35_CTR:CCP:PT:ROU1887", self="SAN_APP")
+       dict(**{"from": "EIDW_APP"}, to="EISN_E_CTR", target="ROU1887"),
+       fsd="#PCEIDW_APP:EISN_E_CTR:CCP:PT:ROU1887", self="EIDW_APP")
     atc = [
         ("cq-wh", "$CQ", 1, "N7938C", [], "WH"), ("cq-it", "$CQ", 3, "ROU1887", [], "IT"),
         ("cq-dr", "$CQ", 4, "ROU1887", [], "DR"), ("cq-ht", "$CQ", 5, "ROU1887", [], "HT"),
@@ -776,49 +776,49 @@ def build_fixtures():
         ("pc-bc", "#PC", 8, "ROU1887", ["6342"], "BC"),
     ]
     for name, form, op, target, args, fsdname in atc:
-        frm = "SCT_S_APP" if form == "$CQ" else "SCT_APP"
+        frm = "EIDW_S_APP" if form == "$CQ" else "EIDW_F_APP"
         tail = "".join(":" + a for a in args)
         line = ("%s%s:@94835:%s%s:%s%s" % (form, frm, "CCP:" if form == "#PC" else "", fsdname, target, tail))
         fx("ATC_DATA", name, "`%s` `%s`." % (form, fsdname),
            dict(**{"from": frm}, to="@94835", op=op, flags=1 if form == "#PC" else 0, target=target, args=args),
            fsd=line, self=frm)
     fx("ATC_DATA", "pc-dp", "Push to departure list (to one controller).",
-       dict(**{"from": "SAN_TWR"}, to="SAN_APP", op=13, flags=1, target="ROU1887", args=[]),
-       fsd="#PCSAN_TWR:SAN_APP:CCP:DP:ROU1887", self="SAN_TWR")
+       dict(**{"from": "EIDW_TWR"}, to="EIDW_APP", op=13, flags=1, target="ROU1887", args=[]),
+       fsd="#PCEIDW_TWR:EIDW_APP:CCP:DP:ROU1887", self="EIDW_TWR")
     fx("ATC_DATA", "pc-st", "Flight strip push with a format and annotations.",
-       dict(**{"from": "SAN_TWR"}, to="SAN_APP", op=14, flags=1, target="ROU1887", args=["1", "RWY 27", "HDG 270"]),
-       fsd="#PCSAN_TWR:SAN_APP:CCP:ST:ROU1887:1:RWY 27:HDG 270", self="SAN_TWR")
+       dict(**{"from": "EIDW_TWR"}, to="EIDW_APP", op=14, flags=1, target="ROU1887", args=["1", "RWY 27", "HDG 270"]),
+       fsd="#PCEIDW_TWR:EIDW_APP:CCP:ST:ROU1887:1:RWY 27:HDG 270", self="EIDW_TWR")
     for name, op, fsdname, args in (("cq-by", 15, "BY", []), ("cq-hi", 16, "HI", []),
                                     ("cq-hlp", 17, "HLP", ["Heeeelp meeee!!!"]),
                                     ("cq-nohlp", 18, "NOHLP", ["Never mind: I'm good."])):
         fx("ATC_DATA", name, "`$CQ %s` (no target)." % fsdname,
-           dict(**{"from": "TOR_CTR"}, to="@94835", op=op, flags=0, target=0, args=args),
-           fsd="$CQTOR_CTR:@94835:%s%s" % (fsdname, "".join(":" + a for a in args)), self="TOR_CTR")
+           dict(**{"from": "EISN_CTR"}, to="@94835", op=op, flags=0, target=0, args=args),
+           fsd="$CQEISN_CTR:@94835:%s%s" % (fsdname, "".join(":" + a for a in args)), self="EISN_CTR")
     fx("SQUAWK_ASSIGN", "ipc", "Force squawk 4372.",
-       dict(**{"from": "TOR_CTR"}, to="ACA365", code=0o4372, flags=1),
-       fsd="$CQTOR_CTR:ACA365:IPC:W:852:4372", self="TOR_CTR")
+       dict(**{"from": "EISN_CTR"}, to="ACA365", code=0o4372, flags=1),
+       fsd="$CQEISN_CTR:ACA365:IPC:W:852:4372", self="EISN_CTR")
     fx("FLIGHT_PLAN", "fp-file", "A pilot files (to SERVER): op 1.",
        dict(op=1, **{"from": "AAL152"}, to="SERVER", subject="AAL152", revision=0, **PLAN_AAL152),
        fsd="$FPAAL152:SERVER:" + PLAN_FSD, self="AAL152")
     fx("FLIGHT_PLAN", "fp-result", "Delivered to a controller (docs example): op 3.",
-       dict(op=3, **{"from": "AAL152"}, to="SAN_TWR", subject="AAL152", revision=0, **PLAN_AAL152),
-       fsd="$FPAAL152:SAN_TWR:" + PLAN_FSD, self="SAN_TWR")
+       dict(op=3, **{"from": "AAL152"}, to="EIDW_TWR", subject="AAL152", revision=0, **PLAN_AAL152),
+       fsd="$FPAAL152:EIDW_TWR:" + PLAN_FSD, self="EIDW_TWR")
     fx("FLIGHT_PLAN", "fp-relay-atc", "Relayed to all ATC (`*A`), revision 3 (revisions have no FSD form).",
        dict(op=3, **{"from": "AAL152"}, to="*A", subject="AAL152", revision=3, **PLAN_AAL152),
-       fsd="$FPAAL152:*A:" + PLAN_FSD, direction="to-fsd", self="SAN_TWR")
+       fsd="$FPAAL152:*A:" + PLAN_FSD, direction="to-fsd", self="EIDW_TWR")
     fx("FLIGHT_PLAN", "fp-amend", "A controller amends AAL123's plan.",
-       dict(op=2, **{"from": "SAN_TWR"}, to="SERVER", subject="AAL123", revision=0,
-            **plan(aircraft="H/B737/L", tas="420", dep_time="230", act_dep_time="240", dest="KORD",
-                   hrs_enroute="3", min_enroute="15", hrs_fuel="3", min_fuel="30", alternate="KDEN",
-                   remarks="RMK/TCAS SIMBRIEF /V/", route="DOTSS2 CNERY J169 TFD J50 SSO INK GEEKY BOOVE7")),
-       fsd="$AMSAN_TWR:SERVER:AAL123:I:H/B737/L:420:KLAX:230:240:35000:KORD:3:15:3:30:KDEN:"
-           "RMK/TCAS SIMBRIEF /V/:DOTSS2 CNERY J169 TFD J50 SSO INK GEEKY BOOVE7", self="SAN_TWR")
+       dict(op=2, **{"from": "EIDW_TWR"}, to="SERVER", subject="AAL123", revision=0,
+            **plan(aircraft="H/B737/L", tas="420", dep_time="230", act_dep_time="240", dest="EGLL",
+                   hrs_enroute="1", min_enroute="05", hrs_fuel="3", min_fuel="30", alternate="EGKK",
+                   remarks="RMK/TCAS SIMBRIEF /V/", route="LIFFY UL975 WAL UY53 NUGRA")),
+       fsd="$AMEIDW_TWR:SERVER:AAL123:I:H/B737/L:420:EIDW:230:240:35000:EGLL:1:05:3:30:EGKK:"
+           "RMK/TCAS SIMBRIEF /V/:LIFFY UL975 WAL UY53 NUGRA", self="EIDW_TWR")
     fx("FLIGHT_PLAN_QUERY", "fp-query", "`$CQ … FP` from the docs.",
-       dict(**{"from": "SAN_GND"}, subject="JBU325"), fsd="$CQSAN_GND:SERVER:FP:JBU325", self="SAN_GND")
+       dict(**{"from": "EIDW_GND"}, subject="JBU325"), fsd="$CQEIDW_GND:SERVER:FP:JBU325", self="EIDW_GND")
     fx("METAR_REQUEST", "metar-request", "`$AX` from the docs.",
-       dict(**{"from": "SAN_GND"}, station="KSAN"), fsd="$AXSAN_GND:SERVER:METAR:KSAN", self="SAN_GND")
+       dict(**{"from": "EIDW_GND"}, station="EIDW"), fsd="$AXEIDW_GND:SERVER:METAR:EIDW", self="EIDW_GND")
     fx("METAR", "metar", "A METAR (the station is not in the FSD form).",
-       dict(station="", text=METAR_KSAN), fsd="$ARserver:SAN_GND:METAR:" + METAR_KSAN, self="SAN_GND")
+       dict(station="", text=METAR_EIDW), fsd="$ARserver:EIDW_GND:METAR:" + METAR_EIDW, self="EIDW_GND")
     fx("DEVICE_KEY_REGISTER", "device-key", "Register a device key.", dict(key=KEY_A, name="Home PC", proof=SIG))
     fx("DEVICE_KEY_RESULT", "device-key-ok", "Registered.", dict(result=0, key=KEY_A))
     fx("P2P_PREFS", "p2p-nearby", "Nearby (vetted) peers, no group.", dict(mode=2, group=""))
@@ -843,8 +843,8 @@ def build_fixtures():
     fx("USER_BLOCK", "user-block", "Block the account flying N172SP.", dict(subject="N172SP", block=1))
     # tunnel
     fx("TUNNEL", "tunnel-wx", "`#WX` (not modelled): header mode.",
-       dict(flags=3, **{"from": "AAL365"}, to="SERVER", tag="#WX", body="KDFW"),
-       fsd="#WXAAL365:SERVER:KDFW", self="AAL365")
+       dict(flags=3, **{"from": "AAL365"}, to="SERVER", tag="#WX", body="EIDW"),
+       fsd="#WXAAL365:SERVER:EIDW", self="AAL365")
     fx("TUNNEL", "tunnel-ping", "A client-to-client `$PI`.",
        dict(flags=3, **{"from": "N172SP"}, to="N7938C", tag="$PI", body="1736029820"),
        fsd="$PIN172SP:N7938C:1736029820", self="N172SP")
@@ -852,17 +852,17 @@ def build_fixtures():
        dict(flags=3, **{"from": "N7938C"}, to="N172SP", tag="$PO", body="1736029820"),
        fsd="$PON7938C:N172SP:1736029820", self="N7938C")
     fx("TUNNEL", "tunnel-pc-ver", "`#PC CCP VER` (version check).",
-       dict(flags=3, **{"from": "SCT_APP"}, to="SAN_APP", tag="#PC", body="CCP:VER"),
-       fsd="#PCSCT_APP:SAN_APP:CCP:VER", self="SCT_APP")
+       dict(flags=3, **{"from": "EIDW_F_APP"}, to="EIDW_APP", tag="#PC", body="CCP:VER"),
+       fsd="#PCEIDW_F_APP:EIDW_APP:CCP:VER", self="EIDW_F_APP")
     fx("TUNNEL", "tunnel-landline", "A landline approval (carries an address: never modelled).",
-       dict(flags=3, **{"from": "SAN_TWR"}, to="SAN_APP", tag="#PC", body="CCP:IK:127.0.0.1:6789"),
-       fsd="#PCSAN_TWR:SAN_APP:CCP:IK:127.0.0.1:6789", self="SAN_TWR")
+       dict(flags=3, **{"from": "EIDW_TWR"}, to="EIDW_APP", tag="#PC", body="CCP:IK:127.0.0.1:6789"),
+       fsd="#PCEIDW_TWR:EIDW_APP:CCP:IK:127.0.0.1:6789", self="EIDW_TWR")
     fx("TUNNEL", "tunnel-pi-x", "Legacy plane info `PI:X`.",
        dict(flags=3, **{"from": "DAL625"}, to="N7938C", tag="#SB", body="PI:X:0:1:CSL=A320_DAL"),
        fsd="#SBDAL625:N7938C:PI:X:0:1:CSL=A320_DAL", self="DAL625")
     fx("TUNNEL", "tunnel-td", "Server weather `#TD` (header mode, from the server).",
-       dict(flags=3, **{"from": 0}, to="DFW_GND", tag="#TD", body="100:0:10000:-9:18000:-28:35000:-61:2992"),
-       fsd="#TDSERVER:DFW_GND:100:0:10000:-9:18000:-28:35000:-61:2992", self="DFW_GND")
+       dict(flags=3, **{"from": 0}, to="EIDW_DEL", tag="#TD", body="100:0:10000:-9:18000:-28:35000:-61:2992"),
+       fsd="#TDSERVER:EIDW_DEL:100:0:10000:-9:18000:-28:35000:-61:2992", self="EIDW_DEL")
     fx("TUNNEL", "tunnel-raw-fp", "`#TM` to the `FP` pseudo-address: raw mode, the whole line.",
        dict(flags=2, **{"from": "JBU325"}, to="SERVER", tag="", body="#TMJBU325:FP:JBU325 GET"),
        fsd="#TMJBU325:FP:JBU325 GET", self="JBU325")

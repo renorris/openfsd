@@ -2,9 +2,9 @@
 
 name     error-no-flight-plan
 desc     `$ER 008` with the callsign as subject.
-self     SAN_GND
+self     EIDW_GND
 dir      both
-fsd      $ERserver:SAN_GND:008:JBU325:No flightplan
+fsd      $ERserver:EIDW_GND:008:JBU325:No flightplan
 hex      08 08 00 00 00 02 97 be 7c 2b 71 f9 00 0d 4e 6f 20 66 6c 69 67 68 74 70 6c 61 6e
 
 name     error-invalid-logon

@@ -2,7 +2,7 @@
 
 name     vis-center
 desc     Secondary visibility centre 1.
-self     SAN_APP
+self     EIDW_APP
 dir      both
-fsd      'SAN_APP:1:32.7335700:-117.1896600
-hex      31 00 01 3f 85 8f 11 b6 bf 01 13 82 bf 14 ba 26 46 e8
+fsd      'EIDW_APP:1:53.4213900:-6.2700700
+hex      31 00 01 9f 94 6b a6 90 89 01 1f d7 75 0c fc 43 43 64

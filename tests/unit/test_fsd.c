@@ -309,26 +309,26 @@ void suite_fsd(void)
     tc_close(&bad);
 
     T_CASE("ATC login; valid-ATC query before first position answers Y");
-    login_atc(&e, &a1, "SAN_TWR", 1000, 5);
-    T_ASSERT(tc_expect(&e, &a1, "#TMserver:SAN_TWR:Welcome", NULL, 0) == 0);
-    tc_send(&e, &a1, "$CQSAN_TWR:SERVER:ATC:SAN_TWR");
-    T_ASSERT(tc_expect(&e, &a1, "$CRSERVER:SAN_TWR:ATC:Y:SAN_TWR", NULL, 0) == 0);
-    T_ASSERT(tc_expect(&e, &p1, "#AASAN_TWR:SERVER:Test ATC:1000::5:100", NULL, 0) == 0);
+    login_atc(&e, &a1, "EIDW_TWR", 1000, 5);
+    T_ASSERT(tc_expect(&e, &a1, "#TMserver:EIDW_TWR:Welcome", NULL, 0) == 0);
+    tc_send(&e, &a1, "$CQEIDW_TWR:SERVER:ATC:EIDW_TWR");
+    T_ASSERT(tc_expect(&e, &a1, "$CRSERVER:EIDW_TWR:ATC:Y:EIDW_TWR", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p1, "#AAEIDW_TWR:SERVER:Test ATC:1000::5:100", NULL, 0) == 0);
 
     T_CASE("SERVER CAPS and IP");
-    tc_send(&e, &a1, "$CQSAN_TWR:SERVER:CAPS");
-    T_ASSERT(tc_expect(&e, &a1, "$CRSERVER:SAN_TWR:CAPS:", line, sizeof line) == 0);
+    tc_send(&e, &a1, "$CQEIDW_TWR:SERVER:CAPS");
+    T_ASSERT(tc_expect(&e, &a1, "$CRSERVER:EIDW_TWR:CAPS:", line, sizeof line) == 0);
     T_ASSERT(strstr(line, "SECPOS=1") != NULL);
-    tc_send(&e, &a1, "$CQSAN_TWR:SERVER:IP");
-    T_ASSERT(tc_expect(&e, &a1, "$CRSERVER:SAN_TWR:IP:127.0.0.1", NULL, 0) == 0);
+    tc_send(&e, &a1, "$CQEIDW_TWR:SERVER:IP");
+    T_ASSERT(tc_expect(&e, &a1, "$CRSERVER:EIDW_TWR:IP:127.0.0.1", NULL, 0) == 0);
 
     T_CASE("positions route in range");
-    tc_send(&e, &p1, "@N:AAL1:1200:1:32.73000:-117.19000:400:120:0:0");
-    tc_send(&e, &a1, "%SAN_TWR:18700:4:50:5:32.73356:-117.18967:0");
-    tc_send(&e, &p1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0");
-    T_ASSERT(tc_expect(&e, &a1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0", NULL, 0) == 0);
-    T_ASSERT(tc_expect(&e, &p1, "%SAN_TWR:18700:4:50:5:32.73356:-117.18967:0", NULL, 0) == 0);
-    T_ASSERT(fsd_find(e.srv, slice_cstr("SAN_TWR"), &view) == 0);
+    tc_send(&e, &p1, "@N:AAL1:1200:1:53.42140:-6.27000:400:120:0:0");
+    tc_send(&e, &a1, "%EIDW_TWR:18700:4:50:5:53.42833:-6.26250:0");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:53.44000:-6.27000:500:120:0:0");
+    T_ASSERT(tc_expect(&e, &a1, "@N:AAL1:1200:1:53.44000:-6.27000:500:120:0:0", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p1, "%EIDW_TWR:18700:4:50:5:53.42833:-6.26250:0", NULL, 0) == 0);
+    T_ASSERT(fsd_find(e.srv, slice_cstr("EIDW_TWR"), &view) == 0);
     T_ASSERT(strcmp(view.frequency, "118.700") == 0);
     T_EQ_INT(view.facility, 4);
     T_ASSERT(fsd_find(e.srv, slice_cstr("AAL1"), &view) == 0);
@@ -339,7 +339,7 @@ void suite_fsd(void)
     login_pilot(&e, &p2, "DAL2", 1000, 101);
     T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:Welcome", NULL, 0) == 0);
     tc_send(&e, &p2, "@N:DAL2:1200:1:51.47000:-0.45000:500:120:0:0");
-    tc_send(&e, &p1, "@N:AAL1:1200:1:32.74100:-117.19000:600:120:0:0");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:53.44100:-6.27000:600:120:0:0");
     T_ASSERT(tc_none(&e, &p2, "@N:AAL1"));
 
     T_CASE("radio text on frequency reaches tuned ATC only in range");
@@ -358,12 +358,12 @@ void suite_fsd(void)
     T_ASSERT(tc_expect(&e, &p1, "$ERserver:AAL1:005:", NULL, 0) == 0);
 
     T_CASE("flight plan: no plan -> $ER 008 with param, then plan relayed");
-    tc_send(&e, &a1, "$CQSAN_TWR:SERVER:FP:AAL1");
-    T_ASSERT(tc_expect(&e, &a1, "$ERserver:SAN_TWR:008:AAL1:", NULL, 0) == 0);
-    tc_send(&e, &p1, "$FPAAL1:*A:I:B738/L:450:KSAN:1800:0:35000:KJFK:5:0:6:30:KBOS:remarks:ROUTE");
-    T_ASSERT(tc_expect(&e, &a1, "$FPAAL1:*A:I:B738/L:450:KSAN:1800:0:35000:KJFK:5:0:6:30:KBOS:remarks:ROUTE", NULL,
+    tc_send(&e, &a1, "$CQEIDW_TWR:SERVER:FP:AAL1");
+    T_ASSERT(tc_expect(&e, &a1, "$ERserver:EIDW_TWR:008:AAL1:", NULL, 0) == 0);
+    tc_send(&e, &p1, "$FPAAL1:*A:I:B738/L:450:EIDW:1800:0:35000:KJFK:5:0:6:30:KBOS:remarks:ROUTE");
+    T_ASSERT(tc_expect(&e, &a1, "$FPAAL1:*A:I:B738/L:450:EIDW:1800:0:35000:KJFK:5:0:6:30:KBOS:remarks:ROUTE", NULL,
                        0) == 0);
-    tc_send(&e, &a1, "$CQSAN_TWR:SERVER:FP:AAL1");
+    tc_send(&e, &a1, "$CQEIDW_TWR:SERVER:FP:AAL1");
     T_ASSERT(tc_expect(&e, &a1, "$FPAAL1:*A:I:B738/L", NULL, 0) == 0);
 
     T_CASE("ping SERVER -> pong");
@@ -383,7 +383,7 @@ void suite_fsd(void)
     fsd_broadcast(e.srv, "maintenance soon");
     pump(&e, 3);
     T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:maintenance soon", NULL, 0) == 0);
-    T_ASSERT(tc_expect(&e, &a1, "#TMserver:SAN_TWR:maintenance soon", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &a1, "#TMserver:EIDW_TWR:maintenance soon", NULL, 0) == 0);
 
     T_CASE("control API: kick sends $!! with reason, delete broadcast");
     T_EQ_INT(fsd_kick(e.srv, slice_cstr("DAL2"), "behave"), 0);
@@ -504,7 +504,7 @@ static int read_positions(env *e, tclient *c, int count, const char *dp)
             if (dp && i - start >= strlen(dp) && memcmp(c->in + start, dp, strlen(dp)) == 0) {
                 saw_dp = 1;
             } else if (i - start > 8 && memcmp(c->in + start, "@N:AAL0:", 8) == 0) {
-                snprintf(want, sizeof want, "@N:AAL0:1200:1:32.73000:-117.19000:%d:", 1000 + next);
+                snprintf(want, sizeof want, "@N:AAL0:1200:1:53.42140:-6.27000:%d:", 1000 + next);
                 if (next >= count || memcmp(c->in + start, want, strlen(want)) != 0)
                     return -1;
                 next++;
@@ -544,7 +544,7 @@ static void threaded_flush(int flush_ms)
         snprintf(cs, sizeof cs, "AAL%d", i);
         login_pilot(&e, &p[i], cs, 1000, 101);
         T_ASSERT(tc_expect(&e, &p[i], "#TMserver:", NULL, 0) == 0);
-        snprintf(line, sizeof line, "@N:%s:1200:1:32.73000:-117.19000:400:120:0:0", cs);
+        snprintf(line, sizeof line, "@N:%s:1200:1:53.42140:-6.27000:400:120:0:0", cs);
         tc_send(&e, &p[i], line);
     }
     pump(&e, 20);
@@ -555,7 +555,7 @@ static void threaded_flush(int flush_ms)
     /* The dead client's socket resets; the server learns at its next write. */
     sock_abort(p[DEAD].s);
     for (k = 0; k < LINES; k++) {
-        snprintf(line, sizeof line, "@N:AAL0:1200:1:32.73000:-117.19000:%d:120:0:0\r\n", 1000 + k);
+        snprintf(line, sizeof line, "@N:AAL0:1200:1:53.42140:-6.27000:%d:120:0:0\r\n", 1000 + k);
         sock_send(p[0].s, line, strlen(line));
         if (k % 20 == 19)
             pump(&e, 2);
@@ -680,15 +680,15 @@ static void leading_edge(void)
     T_ASSERT(tc_expect(&e, &p1, "#TMserver:AAL1:Welcome", NULL, 0) == 0);
     login_pilot(&e, &p2, "DAL2", 1000, 101);
     T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:Welcome", NULL, 0) == 0);
-    tc_send(&e, &p2, "@N:DAL2:1200:1:32.73000:-117.19000:400:120:0:0");
+    tc_send(&e, &p2, "@N:DAL2:1200:1:53.42140:-6.27000:400:120:0:0");
     t = loop_now_ms();
     while (loop_now_ms() - t < FLUSH + 100) /* a whole interval with nothing for DAL2 */
         pump(&e, 1);
     fsd_get_stats(e.srv, &st);
     lead0 = st.lead_writes;
     t = loop_now_ms();
-    raw_send(&p1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0");
-    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:32.74000", t);
+    raw_send(&p1, "@N:AAL1:1200:1:53.44000:-6.27000:500:120:0:0");
+    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:53.44000", t);
     T_ASSERT(took >= 0 && took < FLUSH / 2);
     T_EQ_INT(fsd_server_wait_ms(e.srv, 250), 250); /* nothing held */
     fsd_get_stats(e.srv, &st);
@@ -696,21 +696,21 @@ static void leading_edge(void)
 
     T_CASE("flush: what follows within the interval waits for it, in order");
     t = loop_now_ms();
-    raw_send(&p1, "@N:AAL1:1200:1:32.75000:-117.19000:500:120:0:0");
-    raw_send(&p1, "@N:AAL1:1200:1:32.76000:-117.19000:500:120:0:0");
+    raw_send(&p1, "@N:AAL1:1200:1:53.45000:-6.27000:500:120:0:0");
+    raw_send(&p1, "@N:AAL1:1200:1:53.46000:-6.27000:500:120:0:0");
     for (i = 0; i < 100 && fsd_server_wait_ms(e.srv, 250) == 250; i++)
         pump(&e, 1);
     T_ASSERT(fsd_server_wait_ms(e.srv, 250) <= FLUSH);
     T_ASSERT(tc_none(&e, &p2, "@N:AAL1"));
-    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:32.75000", t);
+    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:53.45000", t);
     T_ASSERT(took >= FLUSH / 2);
-    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.76000", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:53.46000", NULL, 0) == 0);
 
     T_CASE("flush: a direct line still goes at once while broadcasts wait");
-    raw_send(&p1, "@N:AAL1:1200:1:32.77000:-117.19000:500:120:0:0");
+    raw_send(&p1, "@N:AAL1:1200:1:53.47000:-6.27000:500:120:0:0");
     pump(&e, 2);
     tc_send(&e, &p1, "#TMAAL1:DAL2:hello");
-    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.77000", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:53.47000", NULL, 0) == 0);
     T_ASSERT(tc_expect(&e, &p2, "#TMAAL1:DAL2:hello", NULL, 0) == 0);
 
     T_CASE("flush: the next quiet spell makes the next broadcast lead again");
@@ -718,8 +718,8 @@ static void leading_edge(void)
     while (loop_now_ms() - t < FLUSH + 100)
         pump(&e, 1);
     t = loop_now_ms();
-    raw_send(&p1, "@N:AAL1:1200:1:32.78000:-117.19000:500:120:0:0");
-    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:32.78000", t);
+    raw_send(&p1, "@N:AAL1:1200:1:53.48000:-6.27000:500:120:0:0");
+    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:53.48000", t);
     T_ASSERT(took >= 0 && took < FLUSH / 2);
     tc_close(&p1);
     tc_close(&p2);
@@ -737,13 +737,13 @@ static void leading_edge(void)
     T_ASSERT(tc_expect(&e, &p1, "#TMserver:AAL1:Welcome", NULL, 0) == 0);
     login_pilot(&e, &p2, "DAL2", 1000, 101);
     T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:Welcome", NULL, 0) == 0);
-    tc_send(&e, &p2, "@N:DAL2:1200:1:32.73000:-117.19000:400:120:0:0");
+    tc_send(&e, &p2, "@N:DAL2:1200:1:53.42140:-6.27000:400:120:0:0");
     t = loop_now_ms();
     while (loop_now_ms() - t < FLUSH + 100)
         pump(&e, 1);
     t = loop_now_ms();
-    raw_send(&p1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0");
-    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:32.74000", t);
+    raw_send(&p1, "@N:AAL1:1200:1:53.44000:-6.27000:500:120:0:0");
+    took = arrival_ms(&e, &p2, "@N:AAL1:1200:1:53.44000", t);
     T_ASSERT(took >= FLUSH / 2);
     tc_close(&p1);
     tc_close(&p2);
@@ -780,9 +780,9 @@ void suite_fsd_flush(void)
     login_pilot(&e, &p2, "DAL2", 1000, 101);
     T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:Welcome", NULL, 0) == 0);
     T_EQ_INT(fsd_server_wait_ms(e.srv, 250) <= 250, 1);
-    tc_send(&e, &p2, "@N:DAL2:1200:1:32.73000:-117.19000:400:120:0:0");
-    tc_send(&e, &p1, "@N:AAL1:1200:1:32.73000:-117.19000:400:120:0:0");
-    tc_send(&e, &p1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0");
+    tc_send(&e, &p2, "@N:DAL2:1200:1:53.42140:-6.27000:400:120:0:0");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:53.42140:-6.27000:400:120:0:0");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:53.44000:-6.27000:500:120:0:0");
     T_ASSERT(tc_none(&e, &p2, "@N:AAL1"));
 
     T_CASE("flush: a direct reply is written at once");
@@ -792,12 +792,12 @@ void suite_fsd_flush(void)
 
     T_CASE("flush: a direct line carries the held broadcasts, in order");
     tc_send(&e, &p1, "#TMAAL1:DAL2:hello");
-    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.73000", NULL, 0) == 0);
-    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.74000", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:53.42140", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:53.44000", NULL, 0) == 0);
     T_ASSERT(tc_expect(&e, &p2, "#TMAAL1:DAL2:hello", NULL, 0) == 0);
 
     T_CASE("flush: a client that leaves with broadcasts held is freed cleanly");
-    tc_send(&e, &p1, "@N:AAL1:1200:1:32.75000:-117.19000:500:120:0:0");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:53.45000:-6.27000:500:120:0:0");
     tc_send(&e, &p2, "#DPDAL2:1000");
     T_ASSERT(tc_closed(&e, &p2));
     T_EQ_INT(fsd_count(e.srv), 1);
@@ -817,19 +817,19 @@ void suite_fsd_flush(void)
     T_ASSERT(tc_expect(&e, &p1, "#TMserver:AAL1:Welcome", NULL, 0) == 0);
     login_pilot(&e, &p2, "DAL2", 1000, 101);
     T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:Welcome", NULL, 0) == 0);
-    tc_send(&e, &p2, "@N:DAL2:1200:1:32.73000:-117.19000:400:120:0:0");
-    tc_send(&e, &p1, "@N:AAL1:1200:1:32.73000:-117.19000:400:120:0:0");
-    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.73000", NULL, 0) == 0);
+    tc_send(&e, &p2, "@N:DAL2:1200:1:53.42140:-6.27000:400:120:0:0");
+    tc_send(&e, &p1, "@N:AAL1:1200:1:53.42140:-6.27000:400:120:0:0");
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:53.42140", NULL, 0) == 0);
     for (i = 0; i < 20; i++) /* 100 ms: nothing is left waiting */
         pump(&e, 1);
     T_EQ_INT(fsd_server_wait_ms(e.srv, 250), 250);
     /* One pass reads the position and starts the clock: the loop must not
      * sleep past it. */
-    raw_send(&p1, "@N:AAL1:1200:1:32.74000:-117.19000:500:120:0:0");
+    raw_send(&p1, "@N:AAL1:1200:1:53.44000:-6.27000:500:120:0:0");
     for (i = 0; i < 100 && fsd_server_wait_ms(e.srv, 250) == 250; i++)
         pump(&e, 1);
     T_ASSERT(fsd_server_wait_ms(e.srv, 250) <= 20);
-    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:32.74000", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &p2, "@N:AAL1:1200:1:53.44000", NULL, 0) == 0);
     tc_close(&p1);
     tc_close(&p2);
     env_stop(&e);

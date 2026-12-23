@@ -228,7 +228,7 @@ static void jiggle(session *s, double *lat, double *lon)
     *lon = wrap_lon(s->lon + (uniform() - 0.5) * 0.02);
 }
 
-static const char LINE[] = "@N:BAW123:1200:1:51.47000:-0.45000:35000:450:4290770974:120\r\n";
+static const char LINE[] = "@N:EIN123:1200:1:53.42140:-6.27000:35000:450:4290770974:120\r\n";
 
 int main(int argc, char **argv)
 {

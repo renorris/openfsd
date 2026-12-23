@@ -13,7 +13,7 @@
     3. starts vPilot through the launcher with the synthetic simulator (OPENFSD_VPILOT_TEST=1) and
        connects it as VPT123 through vPilot's own Connect dialog (UI Automation);
     4. joins three scripted FSD clients through `openfsd link` (other v2 sessions): a pilot PRB1,
-       a controller BOS_APP and a second pilot also labelled VPT123 (the duplicate-label case);
+       a controller EIDW_APP and a second pilot also labelled VPT123 (the duplicate-label case);
     5. exchanges private and frequency text both ways, has the controller fetch and amend the
        flight plan, reads vPilot's message pane and aircraft list, records connections;
     6. kills the server, restarts it on the same database, and checks the session resumed;
@@ -73,7 +73,7 @@ $srv = Start-Server
 # ---- the flight plan, prefiled for VPT123 (account 2) ----
 $tok = (Api POST /api/v1/auth/login @{ cid = 2; password = $VpilotPassword }).data.access_token
 $fp = Api POST /api/v1/flightplans @{ callsign = "VPT123"; flight_rules = "I"; aircraft = "A320/L"; cruise_tas = "450";
-    departure = "KBOS"; deptime = "2200"; altitude = "FL350"; arrival = "KJFK"; route = "SSOXS5 SSOXS DCT BUZRD"; remarks = "/v/ e2e prefiled" } $tok
+    departure = "EIDW"; deptime = "2200"; altitude = "FL350"; arrival = "EGLL"; route = "LIFFY UL975 WAL"; remarks = "/v/ e2e prefiled" } $tok
 Note ("prefiled: " + ($fp.data | ConvertTo-Json -Compress))
 
 # ---- vPilot ----
@@ -101,7 +101,7 @@ foreach ($p in @(@{ n = "a"; port = 7001 }, @{ n = "c"; port = 7002 }, @{ n = "d
 Start-Sleep 2
 @"
 login pilot PRB1 3 testpass-1234 Probe One
-pos 42.4000 -70.9500 3000 270 120
+pos 53.4500 -6.2000 3000 270 120
 wait 40 @N:VPT123:
 sleep 3
 send #TMPRB1:VPT123:private hello from PRB1
@@ -113,23 +113,23 @@ wait 30 #DPVPT123
 quit
 "@ | Set-Content (Join-Path $Out "probe-a.txt")
 @"
-login atc BOS_APP 6 testpass-1234 Ctl Tester
-freq 24900
-pos 42.3600 -71.0000 0 0 0
+login atc EIDW_APP 6 testpass-1234 Ctl Tester
+freq 19550
+pos 53.4214 -6.2700 0 0 0
 wait 40 #APVPT123
 sleep 5
-send `$CQBOS_APP:SERVER:FP:VPT123
+send `$CQEIDW_APP:SERVER:FP:VPT123
 wait 20 `$FPVPT123
-send `$AMBOS_APP:SERVER:VPT123:I:A320/L:460:KBOS:2200:2200:FL360:KJFK:01:10:03:00:KPVD:/v/ e2e amended by BOS_APP:SSOXS5 SSOXS DCT BUZRD DCT CCC
+send `$AMEIDW_APP:SERVER:VPT123:I:A320/L:460:EIDW:2200:2200:FL360:EGLL:01:10:03:00:EGKK:/v/ e2e amended by EIDW_APP:LIFFY UL975 WAL DCT BNN
 sleep 3
-send #TMBOS_APP:VPT123:atc private to vpilot
+send #TMEIDW_APP:VPT123:atc private to vpilot
 waitfile 600 $cue\logoff
 wait 30 #DPVPT123
 quit
 "@ | Set-Content (Join-Path $Out "probe-c.txt")
 @"
 login pilot VPT123 4 testpass-1234 Probe Two
-pos 42.3000 -70.8000 4000 180 140
+pos 53.3600 -6.0100 4000 180 140
 wait 40 VPT123_2
 wait 90 #TMVPT123_2:VPT123:hi alias from vpilot
 send #TMVPT123:VPT123_2:hi back from the other VPT123

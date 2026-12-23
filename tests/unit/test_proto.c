@@ -147,7 +147,7 @@ static void test_validate(void)
 {
     T_CASE("callsigns");
     T_ASSERT(fsd_callsign_valid(slice_cstr("N7938C")));
-    T_ASSERT(fsd_callsign_valid(slice_cstr("SAN_TWR")));
+    T_ASSERT(fsd_callsign_valid(slice_cstr("EIDW_TWR")));
     T_ASSERT(fsd_callsign_valid(slice_cstr("EWR-P_APP")));
     T_ASSERT(!fsd_callsign_valid(slice_cstr("N")));
     T_ASSERT(!fsd_callsign_valid(slice_cstr("ABCDEFGHIJK")));
@@ -252,30 +252,30 @@ static void test_build(void)
            "$DISERVER:CLIENT:openfsd:6f70656e667364\r\n");
     EXPECT(fsd_build_error(&b, slice_cstr("unknown"), 6, slice_cstr(""), slice_cstr("Invalid CID/password")),
            "$ERserver:unknown:006::Invalid CID/password\r\n");
-    EXPECT(fsd_build_error(&b, slice_cstr("SAN_GND"), 8, slice_cstr("AAL1"), slice_cstr("No flightplan")),
-           "$ERserver:SAN_GND:008:AAL1:No flightplan\r\n");
+    EXPECT(fsd_build_error(&b, slice_cstr("EIDW_GND"), 8, slice_cstr("AAL1"), slice_cstr("No flightplan")),
+           "$ERserver:EIDW_GND:008:AAL1:No flightplan\r\n");
     EXPECT(fsd_build_add_pilot(&b, slice_cstr("N7938C"), 100000, 1, 101, 2, slice_cstr("John Doe")),
            "#APN7938C:SERVER:100000::1:101:2:John Doe\r\n");
     EXPECT(fsd_build_add_atc(&b, slice_cstr("RN_OBS"), slice_cstr("John Doe"), 100000, 2, 100),
            "#AARN_OBS:SERVER:John Doe:100000::2:100\r\n");
     EXPECT(fsd_build_delete(&b, 0, slice_cstr("AAL325"), 1400000), "#DPAAL325:1400000\r\n");
-    EXPECT(fsd_build_delete(&b, 1, slice_cstr("SAN_TWR"), 1555555), "#DASAN_TWR:1555555\r\n");
+    EXPECT(fsd_build_delete(&b, 1, slice_cstr("EIDW_TWR"), 1555555), "#DAEIDW_TWR:1555555\r\n");
     EXPECT(fsd_build_send_fast(&b, slice_cstr("N1"), 1), "$SFSERVER:N1:1\r\n");
     EXPECT(fsd_build_send_fast(&b, slice_cstr("N1"), 0), "$SFSERVER:N1:0\r\n");
-    EXPECT(fsd_build_metar(&b, slice_cstr("SAN_GND"), slice_cstr("KSAN 092351Z 30003KT")),
-           "$ARserver:SAN_GND:METAR:KSAN 092351Z 30003KT\r\n");
-    EXPECT(fsd_build_cr_atc(&b, slice_cstr("SAN_GND"), 1, slice_cstr("SAN_TWR")),
-           "$CRSERVER:SAN_GND:ATC:Y:SAN_TWR\r\n");
+    EXPECT(fsd_build_metar(&b, slice_cstr("EIDW_GND"), slice_cstr("EIDW 092330Z 28012KT")),
+           "$ARserver:EIDW_GND:METAR:EIDW 092330Z 28012KT\r\n");
+    EXPECT(fsd_build_cr_atc(&b, slice_cstr("EIDW_GND"), 1, slice_cstr("EIDW_TWR")),
+           "$CRSERVER:EIDW_GND:ATC:Y:EIDW_TWR\r\n");
     EXPECT(fsd_build_cr_ip(&b, slice_cstr("JBU325"), slice_cstr("127.0.0.1")),
            "$CRSERVER:JBU325:IP:127.0.0.1\r\n");
     EXPECT(fsd_build_auth_response(&b, slice_cstr("N1"), slice_cstr("4d87482917dc9c2395bd2df151835734")),
            "$ZRSERVER:N1:4d87482917dc9c2395bd2df151835734\r\n");
     EXPECT(fsd_build_flight_plan(&b, slice_cstr("AAL1"), slice_cstr("*A"), slice_cstr("I:H/B772/L:487")),
            "$FPAAL1:*A:I:H/B772/L:487\r\n");
-    EXPECT(fsd_build_fp_amendment(&b, slice_cstr("SAN_TWR"), slice_cstr("*A"), slice_cstr("AAL1"), slice_cstr("I:B738")),
-           "$AMSAN_TWR:*A:AAL1:I:B738\r\n");
-    EXPECT(fsd_build_beacon_code(&b, slice_cstr("server"), slice_cstr("SAN_GND"), slice_cstr("AAL1"), slice_cstr("4321")),
-           "#PCserver:SAN_GND:CCP:BC:AAL1:4321\r\n");
+    EXPECT(fsd_build_fp_amendment(&b, slice_cstr("EIDW_TWR"), slice_cstr("*A"), slice_cstr("AAL1"), slice_cstr("I:B738")),
+           "$AMEIDW_TWR:*A:AAL1:I:B738\r\n");
+    EXPECT(fsd_build_beacon_code(&b, slice_cstr("server"), slice_cstr("EIDW_GND"), slice_cstr("AAL1"), slice_cstr("4321")),
+           "#PCserver:EIDW_GND:CCP:BC:AAL1:4321\r\n");
     EXPECT(fsd_build_pong(&b, slice_cstr("N1"), slice_cstr("1736029820")), "$POSERVER:N1:1736029820\r\n");
     EXPECT(fsd_build_text(&b, slice_cstr("server"), slice_cstr("N1"), slice_cstr("Welcome: enjoy")),
            "#TMserver:N1:Welcome: enjoy\r\n");

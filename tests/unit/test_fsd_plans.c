@@ -16,8 +16,8 @@
 #include "store/store.h"
 #include "suites.h"
 
-#define PLAN1 "I:B738/L:450:KSAN:1800:0:35000:KJFK:5:0:6:30:KBOS:remarks:ROUTE"
-#define PLAN2 "I:B739/L:460:KSAN:1800:0:37000:KJFK:5:0:6:30:KBOS:amended:ROUTE2"
+#define PLAN1 "I:B738/L:450:EIDW:1800:0:35000:KJFK:5:0:6:30:KBOS:remarks:ROUTE"
+#define PLAN2 "I:B739/L:460:EIDW:1800:0:37000:KJFK:5:0:6:30:KBOS:amended:ROUTE2"
 
 static void plans_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
 {
@@ -88,9 +88,9 @@ void suite_fsd_plans(void)
         store_close(d);
         return;
     }
-    login_atc(&e, &atc, "SAN_TWR", 1000, 5);
-    T_ASSERT(tc_expect(&e, &atc, "#TMserver:SAN_TWR:Welcome", NULL, 0) == 0);
-    tc_send(&e, &atc, "%SAN_TWR:18700:4:50:5:32.73356:-117.18967:0"); /* an active controller may amend */
+    login_atc(&e, &atc, "EIDW_TWR", 1000, 5);
+    T_ASSERT(tc_expect(&e, &atc, "#TMserver:EIDW_TWR:Welcome", NULL, 0) == 0);
+    tc_send(&e, &atc, "%EIDW_TWR:18700:4:50:5:53.42833:-6.26250:0"); /* an active controller may amend */
 
     T_CASE("fsd plans: a filed plan is relayed verbatim and stored by account and callsign");
     login_pilot(&e, &p, "AAL1", 1001, 101);
@@ -100,7 +100,7 @@ void suite_fsd_plans(void)
     T_ASSERT(store_fp_get(d, 1001, "AAL1", &fp) == 0 && fp.revision == 1 && fp.session_id != 0);
 
     T_CASE("fsd plans: a controller's amendment is stored under the pilot's account");
-    tc_send(&e, &atc, "$AMSAN_TWR:SERVER:AAL1:" PLAN2);
+    tc_send(&e, &atc, "$AMEIDW_TWR:SERVER:AAL1:" PLAN2);
     T_EQ_INT(wait_plan(&e, d, 1001, "AAL1", PLAN2), 0);
     T_ASSERT(store_fp_get(d, 1001, "AAL1", &fp) == 0 && fp.revision == 2);
 
@@ -110,15 +110,15 @@ void suite_fsd_plans(void)
     login_pilot(&e, &p, "AAL1", 1001, 101);
     T_ASSERT(tc_expect(&e, &atc, "#APAAL1:", NULL, 0) == 0);
     T_ASSERT(tc_expect(&e, &atc, "$FPAAL1:*A:" PLAN2, NULL, 0) == 0);
-    tc_send(&e, &atc, "$CQSAN_TWR:SERVER:FP:AAL1");
+    tc_send(&e, &atc, "$CQEIDW_TWR:SERVER:FP:AAL1");
     T_ASSERT(tc_expect(&e, &atc, "$FPAAL1:*A:" PLAN2, NULL, 0) == 0);
     logoff(&e, &p);
 
     T_CASE("fsd plans: another account or another callsign gets none");
     login_pilot(&e, &q, "AAL1", 1002, 101);
     T_ASSERT(tc_none(&e, &atc, "$FPAAL1:"));
-    tc_send(&e, &atc, "$CQSAN_TWR:SERVER:FP:AAL1");
-    T_ASSERT(tc_expect(&e, &atc, "$ERserver:SAN_TWR:008:AAL1:", NULL, 0) == 0);
+    tc_send(&e, &atc, "$CQEIDW_TWR:SERVER:FP:AAL1");
+    T_ASSERT(tc_expect(&e, &atc, "$ERserver:EIDW_TWR:008:AAL1:", NULL, 0) == 0);
     logoff(&e, &q);
     T_ASSERT(store_fp_get(d, 1001, "AAL1", &fp) == 0 && strcmp(fp.plan, PLAN2) == 0);
     login_pilot(&e, &p, "AAL9", 1001, 101);
@@ -144,17 +144,17 @@ void suite_fsd_plans(void)
     T_CASE("fsd plans: a flood of refiling is relayed in full; the store keeps the last");
     login_pilot(&e, &p, "AAL5", 1001, 101);
     for (i = 0; i < 20; i++) {
-        snprintf(line, sizeof line, "$FPAAL5:*A:I:B738:450:KSAN:1800:0:35000:KJFK:5:0:6:30:KBOS:rev%d:ROUTE", i);
+        snprintf(line, sizeof line, "$FPAAL5:*A:I:B738:450:EIDW:1800:0:35000:KJFK:5:0:6:30:KBOS:rev%d:ROUTE", i);
         tc_send(&e, &p, line);
     }
-    T_ASSERT(tc_expect(&e, &atc, "$FPAAL5:*A:I:B738:450:KSAN:1800:0:35000:KJFK:5:0:6:30:KBOS:rev19:ROUTE", NULL, 0) ==
+    T_ASSERT(tc_expect(&e, &atc, "$FPAAL5:*A:I:B738:450:EIDW:1800:0:35000:KJFK:5:0:6:30:KBOS:rev19:ROUTE", NULL, 0) ==
              0);
     pump(&e, 20);
     /* At most the burst went to the store while connected ... */
     T_ASSERT(store_fp_get(d, 1001, "AAL5", &fp) == 0 && fp.revision <= 11);
     /* ... and the latest is written when the session ends. */
     logoff(&e, &p);
-    T_EQ_INT(wait_plan(&e, d, 1001, "AAL5", "I:B738:450:KSAN:1800:0:35000:KJFK:5:0:6:30:KBOS:rev19:ROUTE"), 0);
+    T_EQ_INT(wait_plan(&e, d, 1001, "AAL5", "I:B738:450:EIDW:1800:0:35000:KJFK:5:0:6:30:KBOS:rev19:ROUTE"), 0);
 
     tc_close(&atc);
     env_stop(&e);

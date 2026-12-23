@@ -258,12 +258,12 @@ static int cmd_fill(const char *spec, const char *schema)
     memset(&fp, 0, sizeof fp);
     fp.cid = u.cid;
     fp.session_id = -5;
-    memcpy(fp.callsign, "DLH4", 5);
-    memcpy(fp.plan, "I:A320:EDDF:EGLL", 17);
+    memcpy(fp.callsign, "EIN4", 5);
+    memcpy(fp.plan, "I:A320:EIDW:EGLL", 17);
     bad |= store_fp_put(s, &fp, 10);
     memset(&b, 0, sizeof b);
     b.cid = u.cid;
-    memcpy(b.callsign, "EDDF_TWR", 9);
+    memcpy(b.callsign, "EIDW_TWR", 9);
     b.starts_at = 10;
     b.ends_at = 20;
     bad |= store_booking_create(s, &b);

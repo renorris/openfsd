@@ -484,7 +484,7 @@ static int run_gen(drv *d)
         fp.cid = 1000000 + i;
         fp.session_id = 0x10000000000LL + i;
         snprintf(fp.callsign, sizeof fp.callsign, "DRL%d", i);
-        snprintf(fp.plan, sizeof fp.plan, "I:B738:420:EDDF:1200:EGLL:FL350:DCT N0450F350 TOBAK DCT:%d", i);
+        snprintf(fp.plan, sizeof fp.plan, "I:B738:420:EIDW:1200:EGLL:FL350:DCT N0450F350 TOBAK DCT:%d", i);
         bad |= store_fp_put(s, &fp, now - i) != 0;
     }
     for (i = 0; i < 3 && !bad; i++) {
@@ -504,7 +504,7 @@ static int run_gen(drv *d)
         store_booking b;
         memset(&b, 0, sizeof b);
         b.cid = 1000000 + i;
-        snprintf(b.callsign, sizeof b.callsign, "EDDF_%d_TWR", i);
+        snprintf(b.callsign, sizeof b.callsign, "EIDW_%d_TWR", i);
         b.starts_at = now + 3600 * i;
         b.ends_at = b.starts_at + 3600;
         b.created_at = now;

@@ -142,7 +142,7 @@ def check(run):
     msgs = read(run / "messages-1.txt")
     ok("private text PRB1 -> vPilot", "private hello from PRB1" in msgs)
     ok("frequency text PRB1 -> vPilot", "frequency hello from PRB1" in msgs)
-    ok("private text BOS_APP -> vPilot", "atc private to vpilot" in msgs)
+    ok("private text EIDW_APP -> vPilot", "atc private to vpilot" in msgs)
 
     air = read(run / "aircraft-1.txt") + read(run / "testsim.log")
     ok("traffic PRB1 inside vPilot", "PRB1" in air)
@@ -154,17 +154,17 @@ def check(run):
 
     c = probe(run / "probe-c.log")
     fp = [line for _, dd, line in c if dd == "<" and line.startswith("$FPVPT123")]
-    ok("controller gets the prefiled plan", fp and "SSOXS5 SSOXS DCT BUZRD" in fp[0], fp[0] if fp else "")
+    ok("controller gets the prefiled plan", fp and "LIFFY UL975 WAL" in fp[0], fp[0] if fp else "")
     plan = {}
     try:
         plan = json.loads(read(run / "flightplan.json"))
     except ValueError:
         pass
     ok("amendment stored (remarks, altitude, revision)",
-       "amended by BOS_APP" in plan.get("remarks", "") and plan.get("altitude") == "FL360" and plan.get("revision", 0) >= 2,
+       "amended by EIDW_APP" in plan.get("remarks", "") and plan.get("altitude") == "FL360" and plan.get("revision", 0) >= 2,
        json.dumps({k: plan.get(k) for k in ("altitude", "remarks", "route", "revision")}))
     net_log = read(run / "vpilot-network.log")
-    ok("vPilot received the amended plan ($FP after the amendment)", "e2e amended by BOS_APP" in net_log or not net_log,
+    ok("vPilot received the amended plan ($FP after the amendment)", "e2e amended by EIDW_APP" in net_log or not net_log,
        "no network log" if not net_log else "")
 
     ok("server down: link reports it (not online)", std and not std.get("online"), json.dumps(std))
@@ -174,13 +174,13 @@ def check(run):
     late = [p for p in pos if cue and cue[0] - 30000 <= p[0] < cue[0]]
     ok("positions flow after the restart", len(late) >= 3, f"{len(late)} in the 30 s before logoff")
     ok("private text after the restart", got(a, "#TMVPT123:PRB1:after the restart"))
-    atc_late = [line for ms, dd, line in a if dd == "<" and line.startswith("%BOS_APP:") and cue and cue[0] - 30000 <= ms < cue[0]]
+    atc_late = [line for ms, dd, line in a if dd == "<" and line.startswith("%EIDW_APP:") and cue and cue[0] - 30000 <= ms < cue[0]]
     ok("the controller keeps its frequency after the restart",
-       atc_late and all(line.startswith("%BOS_APP:24900:") for line in atc_late),
-       atc_late[-1] if atc_late else "no %BOS_APP")
+       atc_late and all(line.startswith("%EIDW_APP:19550:") for line in atc_late),
+       atc_late[-1] if atc_late else "no %EIDW_APP")
 
     ok("clean logoff seen by PRB1", got(a, "#DPVPT123"))
-    ok("clean logoff seen by BOS_APP", got(c, "#DPVPT123"))
+    ok("clean logoff seen by EIDW_APP", got(c, "#DPVPT123"))
     ok("vPilot shows disconnected", "button: Connect" in read(run / "state-3.txt"))
     ok("adapter detached after logoff", st3 and not st3.get("attached") and not st3.get("online"), json.dumps(st3))
     return res

@@ -2,7 +2,7 @@
 
 name     metar-request
 desc     `$AX` from the docs.
-self     SAN_GND
+self     EIDW_GND
 dir      both
-fsd      $AXSAN_GND:SERVER:METAR:KSAN
-hex      48 00 01 aa cb ed d6 db 49 04 4b 53 41 4e
+fsd      $AXEIDW_GND:SERVER:METAR:EIDW
+hex      48 00 01 a1 86 38 6e 51 05 04 45 49 44 57

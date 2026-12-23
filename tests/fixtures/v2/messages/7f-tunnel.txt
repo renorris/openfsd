@@ -4,8 +4,8 @@ name     tunnel-wx
 desc     `#WX` (not modelled): header mode.
 self     AAL365
 dir      both
-fsd      #WXAAL365:SERVER:KDFW
-hex      7f 03 00 02 e5 cb d6 b8 4e 3a 00 03 23 57 58 04 4b 44 46 57
+fsd      #WXAAL365:SERVER:EIDW
+hex      7f 03 00 02 e5 cb d6 b8 4e 3a 00 03 23 57 58 04 45 49 44 57
 
 name     tunnel-ping
 desc     A client-to-client `$PI`.
@@ -25,17 +25,17 @@ hex      32 30
 
 name     tunnel-pc-ver
 desc     `#PC CCP VER` (version check).
-self     SCT_APP
+self     EIDW_F_APP
 dir      both
-fsd      #PCSCT_APP:SAN_APP:CCP:VER
-hex      7f 03 00 01 46 a2 ba b8 51 b1 01 00 01 3f 85 8f 11 b6 bf 03 23 50 43 07 43 43 50 3a 56 45 52
+fsd      #PCEIDW_F_APP:EIDW_APP:CCP:VER
+hex      7f 03 00 01 72 7f 0d 64 2d a1 01 00 01 9f 94 6b a6 90 89 03 23 50 43 07 43 43 50 3a 56 45 52
 
 name     tunnel-landline
 desc     A landline approval (carries an address: never modelled).
-self     SAN_TWR
+self     EIDW_TWR
 dir      both
-fsd      #PCSAN_TWR:SAN_APP:CCP:IK:127.0.0.1:6789
-hex      7f 03 00 01 b6 ad eb bc 93 7e 01 00 01 3f 85 8f 11 b6 bf 03 23 50 43 15 43 43 50 3a 49 4b 3a 31
+fsd      #PCEIDW_TWR:EIDW_APP:CCP:IK:127.0.0.1:6789
+hex      7f 03 00 01 73 1d 5c 04 96 1e 01 00 01 9f 94 6b a6 90 89 03 23 50 43 15 43 43 50 3a 49 4b 3a 31
 hex      32 37 2e 30 2e 30 2e 31 3a 36 37 38 39
 
 name     tunnel-pi-x
@@ -48,10 +48,10 @@ hex      3a 43 53 4c 3d 41 33 32 30 5f 44 41 4c
 
 name     tunnel-td
 desc     Server weather `#TD` (header mode, from the server).
-self     DFW_GND
+self     EIDW_DEL
 dir      both
-fsd      #TDSERVER:DFW_GND:100:0:10000:-9:18000:-28:35000:-61:2992
-hex      7f 03 00 00 00 00 00 00 00 00 01 00 01 2a 23 3f 56 02 02 03 23 54 44 27 31 30 30 3a 30 3a 31 30
+fsd      #TDSERVER:EIDW_DEL:100:0:10000:-9:18000:-28:35000:-61:2992
+hex      7f 03 00 00 00 00 00 00 00 00 01 00 01 e7 db 8e a8 56 23 03 23 54 44 27 31 30 30 3a 30 3a 31 30
 hex      30 30 30 3a 2d 39 3a 31 38 30 30 30 3a 2d 32 38 3a 33 35 30 30 30 3a 2d 36 31 3a 32 39 39 32
 
 name     tunnel-raw-fp

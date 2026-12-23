@@ -73,7 +73,7 @@ it has.
 - **Finding someone by name** is a search: [`LABEL_SEARCH`](#0x12-label_search) returns the
   sessions with that label, nearest first ([`LABEL_RESULT`](#0x13-label_result)).
 - ATC **authority** comes from **sector ownership** ([`SECTOR_CLAIM`](#0x32-sector_claim)), not from
-  a label. A label like `EGLL_TWR` without the sector is shown as unverified; `HANDLE_BIND` flag
+  a label. A label like `EIDW_TWR` without the sector is shown as unverified; `HANDLE_BIND` flag
   bit 0 marks a verified controller.
 
 ### Handles
@@ -409,7 +409,7 @@ FSD: `$ER`; codes 1..17 are the FSD codes, the others map to the nearest FSD cod
 Example (`messages/08-error.txt`, fixture `error-no-flight-plan`): `$ER 008` with the callsign as subject.
 
 ```text
-FSD $ERserver:SAN_GND:008:JBU325:No flightplan
+FSD $ERserver:EIDW_GND:008:JBU325:No flightplan
 hex 08 08 00 00 00 02 97 be 7c 2b 71 f9 00 0d 4e 6f 20 66 6c 69 67 68 74 70
 hex 6c 61 6e
 ```
@@ -597,11 +597,11 @@ A client query (FSD `$CQ`), generalized: every FSD query type travels in this sh
 
 FSD: `$CQ`.
 
-Example (`messages/20-query.txt`, fixture `cq-atc`): Is SAN_GND a valid controller? (to SERVER; target taken out of the args).
+Example (`messages/20-query.txt`, fixture `cq-atc`): Is EIDW_GND a valid controller? (to SERVER; target taken out of the args).
 
 ```text
-FSD $CQSAN_GND:SERVER:ATC:SAN_GND
-hex 20 00 01 aa cb ed d6 db 49 00 01 00 00 01 aa cb ed d6 db 49 00
+FSD $CQEIDW_GND:SERVER:ATC:EIDW_GND
+hex 20 00 01 a1 86 38 6e 51 05 00 01 00 00 01 a1 86 38 6e 51 05 00
 ```
 
 ### 0x21 REPLY
@@ -620,12 +620,12 @@ A client query response (FSD `$CR`); same layout as QUERY. Direction: both.
 
 FSD: `$CR`.
 
-Example (`messages/21-reply.txt`, fixture `cr-atc`): Server: SAN_GND is a valid controller (target at arg 1).
+Example (`messages/21-reply.txt`, fixture `cr-atc`): Server: EIDW_GND is a valid controller (target at arg 1).
 
 ```text
-FSD $CRSERVER:SAN_GND:ATC:Y:SAN_GND
-hex 21 00 00 00 00 00 00 00 00 01 00 01 aa cb ed d6 db 49 01 00 00 01 aa cb
-hex ed d6 db 49 01 01 59
+FSD $CRSERVER:EIDW_GND:ATC:Y:EIDW_GND
+hex 21 00 00 00 00 00 00 00 00 01 00 01 a1 86 38 6e 51 05 01 00 00 01 a1 86
+hex 38 6e 51 05 01 01 59
 ```
 
 ### 0x22 PLANE_INFO_REQUEST
@@ -684,8 +684,8 @@ FSD: `$CR … ATIS:<A|T|Z|V|E>:<value>`.
 Example (`messages/24-atis.txt`, fixture `atis-letter`): ATIS letter D.
 
 ```text
-FSD $CRKSAN_ATIS:JBU325:ATIS:A:D
-hex 24 00 02 c2 00 3b 7a b3 70 00 02 97 be 7c 2b 71 f9 01 01 44
+FSD $CREIDW_ATIS:JBU325:ATIS:A:D
+hex 24 00 02 2d 1d 6d 6e 40 5a 00 02 97 be 7c 2b 71 f9 01 01 44
 ```
 
 ### 0x30 ATC_CONFIG
@@ -702,10 +702,10 @@ A controller's frequencies, facility and visibility range (C→S when they chang
 
 FSD: The non-positional fields of `%`.
 
-Example (`messages/30-atc-config.txt`, fixture `atc-config`): What `%EWR_P_APP:28550:5:150:...` implies.
+Example (`messages/30-atc-config.txt`, fixture `atc-config`): What `%EIDW_P_APP:28550:5:150:...` implies.
 
 ```text
-hex 30 00 02 48 72 7a 73 c7 32 05 96 01 01 a6 ec 07
+hex 30 00 01 83 3a a7 bf f8 8c 05 96 01 01 a6 ec 07
 ```
 
 ### 0x31 VIS_CENTER
@@ -724,8 +724,8 @@ FSD: `'`.
 Example (`messages/31-vis-center.txt`, fixture `vis-center`): Secondary visibility centre 1.
 
 ```text
-FSD 'SAN_APP:1:32.7335700:-117.1896600
-hex 31 00 01 3f 85 8f 11 b6 bf 01 13 82 bf 14 ba 26 46 e8
+FSD 'EIDW_APP:1:53.4213900:-6.2700700
+hex 31 00 01 9f 94 6b a6 90 89 01 1f d7 75 0c fc 43 43 64
 ```
 
 ### 0x32 SECTOR_CLAIM
@@ -734,14 +734,14 @@ Claim ATC authority for a sector. Direction: C→S.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
-| 1 | `sector` | str TOKEN, 1..32 bytes | Sector id (for example `EGLL_TWR`). |
+| 1 | `sector` | str TOKEN, 1..32 bytes | Sector id (for example `EIDW_TWR`). |
 | 2 | `facility` | u8 | Facility, 0..6. |
 | 3 | `freq_khz` | vu | Primary frequency in kHz, 0 if none. |
 
-Example (`messages/32-sector-claim.txt`, fixture `sector-claim`): Claim EGLL tower on 118.505.
+Example (`messages/32-sector-claim.txt`, fixture `sector-claim`): Claim EIDW tower on 118.600.
 
 ```text
-hex 32 08 45 47 4c 4c 5f 54 57 52 04 e9 9d 07
+hex 32 08 45 49 44 57 5f 54 57 52 04 c8 9e 07
 ```
 
 ### 0x33 SECTOR_RELEASE
@@ -755,7 +755,7 @@ Give a sector up. Direction: C→S.
 Example (`messages/33-sector-release.txt`, fixture `sector-release`): Release it.
 
 ```text
-hex 33 08 45 47 4c 4c 5f 54 57 52
+hex 33 08 45 49 44 57 5f 54 57 52
 ```
 
 ### 0x34 SECTOR_RESULT
@@ -773,7 +773,7 @@ Outcome of a claim or release, or a change imposed by the server. Direction: S�
 Example (`messages/34-sector-result.txt`, fixture `sector-granted`): Granted in term 42.
 
 ```text
-hex 34 08 45 47 4c 4c 5f 54 57 52 01 00 00 00 00 00 00 00 2a 00 00 00 00 00
+hex 34 08 45 49 44 57 5f 54 57 52 01 00 00 00 00 00 00 00 2a 00 00 00 00 00
 hex 00 00 00 00
 ```
 
@@ -793,8 +793,8 @@ FSD: `$HO` (1), `$HA` (2), `#PC … CCP:HC` (3, 4).
 Example (`messages/35-handoff.txt`, fixture `ho-request`): `$HO` from the docs.
 
 ```text
-FSD $HOSAN_APP:LAX_35_CTR:ROU1887
-hex 35 01 00 01 3f 85 8f 11 b6 bf 00 01 42 a4 d3 e2 5e f1 00 01 4c f8 77 c5
+FSD $HOEIDW_APP:EISN_E_CTR:ROU1887
+hex 35 01 00 01 9f 94 6b a6 90 89 00 01 7f a4 14 44 ac d5 00 01 4c f8 77 c5
 hex 8f 32
 ```
 
@@ -813,8 +813,8 @@ FSD: `#PC … CCP:PT`.
 Example (`messages/36-pointout.txt`, fixture `pointout`): `#PC CCP PT`.
 
 ```text
-FSD #PCSAN_APP:LAX_35_CTR:CCP:PT:ROU1887
-hex 36 00 01 3f 85 8f 11 b6 bf 00 01 42 a4 d3 e2 5e f1 00 01 4c f8 77 c5 8f
+FSD #PCEIDW_APP:EISN_E_CTR:CCP:PT:ROU1887
+hex 36 00 01 9f 94 6b a6 90 89 00 01 7f a4 14 44 ac d5 00 01 4c f8 77 c5 8f
 hex 32
 ```
 
@@ -837,8 +837,8 @@ FSD: `$CQ` to `@94835` and `#PC … CCP:<op>`.
 Example (`messages/37-atc-data.txt`, fixture `cq-wh`): `$CQ` `WH`.
 
 ```text
-FSD $CQSCT_S_APP:@94835:WH:N7938C
-hex 37 00 02 43 ca 7e d3 d2 7b 08 01 00 00 02 7a a5 53 8f c6 50 00
+FSD $CQEIDW_S_APP:@94835:WH:N7938C
+hex 37 00 01 0c 80 47 48 97 33 08 01 00 00 02 7a a5 53 8f c6 50 00
 ```
 
 ### 0x38 SQUAWK_ASSIGN
@@ -857,8 +857,8 @@ FSD: `$CQ … IPC:W:852:<code>`.
 Example (`messages/38-squawk-assign.txt`, fixture `ipc`): Force squawk 4372.
 
 ```text
-FSD $CQTOR_CTR:ACA365:IPC:W:852:4372
-hex 38 00 01 3d 47 6d 2f 32 5d 00 02 82 1c 3c 50 5c a1 08 fa 01
+FSD $CQEISN_CTR:ACA365:IPC:W:852:4372
+hex 38 00 01 15 0d 50 aa c2 f7 00 02 82 1c 3c 50 5c a1 08 fa 01
 ```
 
 ### 0x40 FLIGHT_PLAN
@@ -893,17 +893,18 @@ FSD: `$FP` (file / result) and `$AM` (amend). Plan fields stay text so every FSD
 Example (`messages/40-flight-plan.txt`, fixture `fp-file`): A pilot files (to SERVER): op 1.
 
 ```text
-FSD $FPAAL152:SERVER:I:H/B772/L:487:KLAX:250:250:35000:KDFW:2:40:4:5:KOKC:PBN/A1B1D1S2T1 DOF/250111 REG/N755SB EET/KZAB0032 KZFW0138 OPR/AAL PER/D RMK/TCAS SIMBRIEF /V/:DOTSS2 CNERY BLH J169 TFD J50 SSO J4 INK GEEKY BOOVE7
+FSD $FPAAL152:SERVER:I:H/B772/L:487:EIDW:250:250:35000:KJFK:7:10:8:45:KBOS:PBN/A1B1D1S2T1 DOF/250111 REG/N755SB EET/EGGX0040 CZQX0215 KZNY0645 OPR/AAL PER/D RMK/TCAS SIMBRIEF /V/:SUROX2C SUROX DCT 54N015W 54N020W 53N030W 51N040W 47N050W DCT ALLRY CAMRN4
 hex 40 01 00 02 a9 dc d8 96 13 a3 00 00 02 a9 dc d8 96 13 a3 00 01 49 08 48
-hex 2f 42 37 37 32 2f 4c 03 34 38 37 04 4b 4c 41 58 03 32 35 30 03 32 35 30
-hex 05 33 35 30 30 30 04 4b 44 46 57 01 32 02 34 30 01 34 01 35 04 4b 4f 4b
-hex 43 5e 50 42 4e 2f 41 31 42 31 44 31 53 32 54 31 20 44 4f 46 2f 32 35 30
-hex 31 31 31 20 52 45 47 2f 4e 37 35 35 53 42 20 45 45 54 2f 4b 5a 41 42 30
-hex 30 33 32 20 4b 5a 46 57 30 31 33 38 20 4f 50 52 2f 41 41 4c 20 50 45 52
-hex 2f 44 20 52 4d 4b 2f 54 43 41 53 20 53 49 4d 42 52 49 45 46 20 2f 56 2f
-hex 35 44 4f 54 53 53 32 20 43 4e 45 52 59 20 42 4c 48 20 4a 31 36 39 20 54
-hex 46 44 20 4a 35 30 20 53 53 4f 20 4a 34 20 49 4e 4b 20 47 45 45 4b 59 20
-hex 42 4f 4f 56 45 37
+hex 2f 42 37 37 32 2f 4c 03 34 38 37 04 45 49 44 57 03 32 35 30 03 32 35 30
+hex 05 33 35 30 30 30 04 4b 4a 46 4b 01 37 02 31 30 01 38 02 34 35 04 4b 42
+hex 4f 53 67 50 42 4e 2f 41 31 42 31 44 31 53 32 54 31 20 44 4f 46 2f 32 35
+hex 30 31 31 31 20 52 45 47 2f 4e 37 35 35 53 42 20 45 45 54 2f 45 47 47 58
+hex 30 30 34 30 20 43 5a 51 58 30 32 31 35 20 4b 5a 4e 59 30 36 34 35 20 4f
+hex 50 52 2f 41 41 4c 20 50 45 52 2f 44 20 52 4d 4b 2f 54 43 41 53 20 53 49
+hex 4d 42 52 49 45 46 20 2f 56 2f 4a 53 55 52 4f 58 32 43 20 53 55 52 4f 58
+hex 20 44 43 54 20 35 34 4e 30 31 35 57 20 35 34 4e 30 32 30 57 20 35 33 4e
+hex 30 33 30 57 20 35 31 4e 30 34 30 57 20 34 37 4e 30 35 30 57 20 44 43 54
+hex 20 41 4c 4c 52 59 20 43 41 4d 52 4e 34
 ```
 
 ### 0x41 FLIGHT_PLAN_QUERY
@@ -920,8 +921,8 @@ FSD: `$CQ … SERVER:FP:<callsign>`. Answer: FLIGHT_PLAN op 3, or ERROR 8 with t
 Example (`messages/41-flight-plan-query.txt`, fixture `fp-query`): `$CQ … FP` from the docs.
 
 ```text
-FSD $CQSAN_GND:SERVER:FP:JBU325
-hex 41 00 01 aa cb ed d6 db 49 00 02 97 be 7c 2b 71 f9
+FSD $CQEIDW_GND:SERVER:FP:JBU325
+hex 41 00 01 a1 86 38 6e 51 05 00 02 97 be 7c 2b 71 f9
 ```
 
 ### 0x48 METAR_REQUEST
@@ -938,8 +939,8 @@ FSD: `$AX … SERVER:METAR:<station>`.
 Example (`messages/48-metar-request.txt`, fixture `metar-request`): `$AX` from the docs.
 
 ```text
-FSD $AXSAN_GND:SERVER:METAR:KSAN
-hex 48 00 01 aa cb ed d6 db 49 04 4b 53 41 4e
+FSD $AXEIDW_GND:SERVER:METAR:EIDW
+hex 48 00 01 a1 86 38 6e 51 05 04 45 49 44 57
 ```
 
 ### 0x49 METAR
@@ -956,11 +957,10 @@ FSD: `$ARserver:<self>:METAR:<text>`. No report: ERROR 9.
 Example (`messages/49-metar.txt`, fixture `metar`): A METAR (the station is not in the FSD form).
 
 ```text
-FSD $ARserver:SAN_GND:METAR:KSAN 092351Z 30003KT 10SM CLR 18/05 A3008 RMK AO2 SLP185 T01830050 10211 20172 55001 $
-hex 49 00 56 4b 53 41 4e 20 30 39 32 33 35 31 5a 20 33 30 30 30 33 4b 54 20
-hex 31 30 53 4d 20 43 4c 52 20 31 38 2f 30 35 20 41 33 30 30 38 20 52 4d 4b
-hex 20 41 4f 32 20 53 4c 50 31 38 35 20 54 30 31 38 33 30 30 35 30 20 31 30
-hex 32 31 31 20 32 30 31 37 32 20 35 35 30 30 31 20 24
+FSD $ARserver:EIDW_GND:METAR:EIDW 092330Z 28012KT 9999 FEW025 SCT040 12/07 Q1014 NOSIG
+hex 49 00 39 45 49 44 57 20 30 39 32 33 33 30 5a 20 32 38 30 31 32 4b 54 20
+hex 39 39 39 39 20 46 45 57 30 32 35 20 53 43 54 30 34 30 20 31 32 2f 30 37
+hex 20 51 31 30 31 34 20 4e 4f 53 49 47
 ```
 
 ### 0x50 DEVICE_KEY_REGISTER
@@ -1168,8 +1168,8 @@ FSD: Any line not modelled, or modelled but not reproduced byte for byte.
 Example (`messages/7f-tunnel.txt`, fixture `tunnel-wx`): `#WX` (not modelled): header mode.
 
 ```text
-FSD #WXAAL365:SERVER:KDFW
-hex 7f 03 00 02 e5 cb d6 b8 4e 3a 00 03 23 57 58 04 4b 44 46 57
+FSD #WXAAL365:SERVER:EIDW
+hex 7f 03 00 02 e5 cb d6 b8 4e 3a 00 03 23 57 58 04 45 49 44 57
 ```
 
 <!-- catalog:end -->

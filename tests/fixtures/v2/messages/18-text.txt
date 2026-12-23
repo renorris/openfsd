@@ -26,18 +26,18 @@ hex      18 00 02 7a a5 53 8f c6 50 06 02 de b8 07 b0 a6 07 07 54 72 61 66 66 69
 
 name     text-atc-chat
 desc     ATC chat (`@49999`).
-self     SAN_GND
+self     EIDW_GND
 dir      both
-fsd      #TMSAN_GND:@49999:Yo SAN_TWR, you got any coffee up there?
-hex      18 00 01 aa cb ed d6 db 49 07 28 59 6f 20 53 41 4e 5f 54 57 52 2c 20 79 6f 75 20 67 6f 74 20 61
-hex      6e 79 20 63 6f 66 66 65 65 20 75 70 20 74 68 65 72 65 3f
+fsd      #TMEIDW_GND:@49999:Yo EIDW_TWR, you got any coffee up there?
+hex      18 00 01 a1 86 38 6e 51 05 07 29 59 6f 20 45 49 44 57 5f 54 57 52 2c 20 79 6f 75 20 67 6f 74 20
+hex      61 6e 79 20 63 6f 66 66 65 65 20 75 70 20 74 68 65 72 65 3f
 
 name     text-wallop
 desc     Wallop to supervisors (`*S`).
-self     SAN_TWR
+self     EIDW_TWR
 dir      both
-fsd      #TMSAN_TWR:*S:N7938C just crashed on the runway and he isn't disconnecting.
-hex      18 00 01 b6 ad eb bc 93 7e 03 3d 4e 37 39 33 38 43 20 6a 75 73 74 20 63 72 61 73 68 65 64 20 6f
+fsd      #TMEIDW_TWR:*S:N7938C just crashed on the runway and he isn't disconnecting.
+hex      18 00 01 73 1d 5c 04 96 1e 03 3d 4e 37 39 33 38 43 20 6a 75 73 74 20 63 72 61 73 68 65 64 20 6f
 hex      6e 20 74 68 65 20 72 75 6e 77 61 79 20 61 6e 64 20 68 65 20 69 73 6e 27 74 20 64 69 73 63 6f 6e
 hex      6e 65 63 74 69 6e 67 2e
 

@@ -2,7 +2,7 @@
 
 name     ipc
 desc     Force squawk 4372.
-self     TOR_CTR
+self     EISN_CTR
 dir      both
-fsd      $CQTOR_CTR:ACA365:IPC:W:852:4372
-hex      38 00 01 3d 47 6d 2f 32 5d 00 02 82 1c 3c 50 5c a1 08 fa 01
+fsd      $CQEISN_CTR:ACA365:IPC:W:852:4372
+hex      38 00 01 15 0d 50 aa c2 f7 00 02 82 1c 3c 50 5c a1 08 fa 01

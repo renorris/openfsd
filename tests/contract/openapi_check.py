@@ -145,10 +145,10 @@ def main():
         s, b = call("GET", "/api/v1/tokens", token=tok)
         check("token list (via API token)", "/api/v1/tokens", "get", 200, s, b)
         plan = {"callsign": "ctp1", "flight_rules": "I", "aircraft": "B738/L", "cruise_tas": "450",
-                "departure": "KSEA", "deptime": "1800", "altitude": "FL350", "arrival": "KJFK", "route": "DCT"}
+                "departure": "EIDW", "deptime": "1800", "altitude": "FL350", "arrival": "KJFK", "route": "DCT"}
         s, b = call("POST", "/api/v1/flightplans", plan, at)
         check("flight plan prefile", "/api/v1/flightplans", "post", 201, s, b)
-        s, b = call("POST", "/api/v1/flightplans", dict(plan, route="J1 SEA"), at)
+        s, b = call("POST", "/api/v1/flightplans", dict(plan, route="LIFFY UL975"), at)
         check("flight plan replace", "/api/v1/flightplans", "post", 200, s, b)
         s, b = call("POST", "/api/v1/flightplans", dict(plan, remarks="a:b"), at)
         check("flight plan bad field", "/api/v1/flightplans", "post", 400, s, b)
@@ -156,7 +156,7 @@ def main():
         check("flight plan list", "/api/v1/flightplans", "get", 200, s, b)
         s, b = call("GET", "/api/v1/flightplans/CTP1", token=at)
         check("flight plan get", "/api/v1/flightplans/{callsign}", "get", 200, s, b)
-        if b.get("data", {}).get("route") != "J1 SEA":
+        if b.get("data", {}).get("route") != "LIFFY UL975":
             print("FAIL flight plan get: route", b); failures_add()
         s, b = call("DELETE", "/api/v1/flightplans/CTP1", token=at)
         check("flight plan delete", "/api/v1/flightplans/{callsign}", "delete", 200, s, b)
@@ -170,20 +170,20 @@ def main():
         check("fsd-jwt", "/api/v1/fsd-jwt", "post", 200, s, b)
         socks = []
         for cs, add in ((f"ADA1", f"#APADA1:SERVER:{cid}:{b['token']}:1:101:2:Ada Lovelace"),
-                        ("SEA_TWR", f"#AASEA_TWR:SERVER:Admin:1:{pw}:5:100")):
+                        ("EIDW_TWR", f"#AAEIDW_TWR:SERVER:Admin:1:{pw}:5:100")):
             c = socket.create_connection(("127.0.0.1", FSD)); c.settimeout(5); f = c.makefile("rb"); f.readline()
             c.sendall(f"$ID{cs}:SERVER:de1e:Test:1:0:1:1\r\n{add}\r\n".encode())
             socks.append((c, f))
         time.sleep(0.5)
-        socks[0][0].sendall(b"@N:ADA1:2000:1:47.44900:-122.30900:400:0:0:0\r\n"
-                            b"$FPADA1:*A:I:H/B744/L:480:KSEA:1800:0:FL350:KJFK:5:5:7:0:KBOS:/v/:DCT ROUTE\r\n")
-        socks[1][0].sendall(b"%SEA_TWR:19900:4:50:5:47.44900:-122.30900:0\r\n")
+        socks[0][0].sendall(b"@N:ADA1:2000:1:53.42140:-6.27000:400:0:0:0\r\n"
+                            b"$FPADA1:*A:I:H/B744/L:480:EIDW:1800:0:FL350:KJFK:5:5:7:0:EINN:/v/:DCT ROUTE\r\n")
+        socks[1][0].sendall(b"%EIDW_TWR:18600:4:50:5:53.42140:-6.27000:0\r\n")
         time.sleep(0.5)
 
         r = urllib.request.urlopen(B + "/api/v1/online")
         online = json.load(r)
         check("online", "/api/v1/online", "get", 200, r.status, online)
-        twr = [c["id"] for c in online["clients"] if c["callsign"] == "SEA_TWR"]
+        twr = [c["id"] for c in online["clients"] if c["callsign"] == "EIDW_TWR"]
         s, b = call("POST", "/api/v1/fsdconn/message", {"id": twr[0] if twr else "0", "text": "by id"}, at)
         check("message by id", "/api/v1/fsdconn/message", "post", 200, s, b)
         s, b = call("POST", "/api/v1/fsdconn/message", {"id": "00000000000000ff", "text": "x"}, at)

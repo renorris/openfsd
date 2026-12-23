@@ -182,7 +182,7 @@ static int peer(int argc, char **argv)
     v2c_config cfg;
     v2c *c;
     loop *l;
-    double cid = 0, lat = 47.0, lon = 8.0, wait_s = 30, hold_s = 5;
+    double cid = 0, lat = 53.42, lon = -6.27, wait_s = 30, hold_s = 5;
     uint8_t seed[32], dpub[32], dsec[64];
     char label[16];
     uint64_t next_frame = 0, end;

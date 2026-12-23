@@ -218,8 +218,8 @@ static void case_oversize(fixture *f)
 static void case_metar_no_backend(fixture *f)
 {
     T_CASE("sec: METAR without a backend answers $ER 009 at once");
-    tc_send(&f->e, &f->p1, "$AXCRA1:SERVER:METAR:KSAN");
-    T_ASSERT(tc_expect(&f->e, &f->p1, "$ERserver:CRA1:009:KSAN:", NULL, 0) == 0);
+    tc_send(&f->e, &f->p1, "$AXCRA1:SERVER:METAR:EIDW");
+    T_ASSERT(tc_expect(&f->e, &f->p1, "$ERserver:CRA1:009:EIDW:", NULL, 0) == 0);
 }
 
 static void case_pipelined(fixture *f)
@@ -325,11 +325,11 @@ static void metar_cases(void)
     T_ASSERT(online(&e, &p, "MET1"));
     mutex_lock(&gate);
     for (i = 0; i < 12; i++) {
-        memcpy(lines + n, "$AXMET1:SERVER:METAR:KSAN\r\n", 27);
+        memcpy(lines + n, "$AXMET1:SERVER:METAR:EIDW\r\n", 27);
         n += 27;
     }
     raw(&e, &p, lines, n);
-    er = count_lines(&e, &p, "$ERserver:MET1:009:KSAN:", 20);
+    er = count_lines(&e, &p, "$ERserver:MET1:009:EIDW:", 20);
     T_EQ_INT(er, 4);
     tc_close(&p); /* close with lookups in flight (checked by ASan) */
     pump(&e, 5);

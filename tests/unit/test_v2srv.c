@@ -1638,8 +1638,8 @@ static void test_fsd_demo(void)
     vc.auth = fc.auth;
     vc.build_threads = 1;
     vc.demo_pilots = 3;
-    vc.demo_lat = 51.47;
-    vc.demo_lon = -0.45;
+    vc.demo_lat = 53.42;
+    vc.demo_lon = -6.27;
     f.v = v2srv_start(&vc, f.e.l, f.e.w, f.e.srv);
     T_ASSERT(f.v != NULL);
     if (f.v == NULL) {
@@ -1647,21 +1647,21 @@ static void test_fsd_demo(void)
         return;
     }
     /* listed for the web view before any plaintext client is online */
-    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("DLH100"), &o), 0);
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("EIN100"), &o), 0);
     T_EQ_INT(o.v2, 1);
     T_EQ_INT(o.cid, 999000);
     login_pilot(&f.e, &fsd1, "FSD1", 1001, 100);
     pump(&f.e, 5);
-    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:51.47000:-0.45000:1000:0:0:0");
-    T_ASSERT(fx_expect(&f, &fsd1, "@N:DLH100:1000:1:", line, sizeof line) == 0);
-    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("BAW107"), &o), 0);
-    T_ASSERT(o.lat > 51.3 && o.lat < 51.7);
+    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:53.42140:-6.27000:1000:0:0:0");
+    T_ASSERT(fx_expect(&f, &fsd1, "@N:EIN100:1000:1:", line, sizeof line) == 0);
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("RYR107"), &o), 0);
+    T_ASSERT(o.lat > 53.2 && o.lat < 53.6);
     /* a kick: gone from FSD and the world, back after a while */
-    T_EQ_INT(fsd_kick(f.e.srv, slice_cstr("BAW107"), "test"), 0);
-    T_ASSERT(fx_expect(&f, &fsd1, "#DPBAW107", line, sizeof line) == 0);
+    T_EQ_INT(fsd_kick(f.e.srv, slice_cstr("RYR107"), "test"), 0);
+    T_ASSERT(fx_expect(&f, &fsd1, "#DPRYR107", line, sizeof line) == 0);
     v2srv_get_stats(f.v, &st);
     T_EQ_INT((int)st.demo_pilots, 2);
-    T_ASSERT(fsd_find(f.e.srv, slice_cstr("BAW107"), &o) != 0);
+    T_ASSERT(fsd_find(f.e.srv, slice_cstr("RYR107"), &o) != 0);
     tc_close(&fsd1);
     workers_stop(f.e.w);
     v2srv_stop(f.v); /* the remaining peers leave with it */

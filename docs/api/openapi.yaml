@@ -549,11 +549,11 @@ paths:
                 - type: object
                   required: [callsign, departure, arrival]
             example:
-              callsign: BAW123
+              callsign: EIN105
               flight_rules: I
-              aircraft: B744/L
+              aircraft: A333/L
               cruise_tas: "480"
-              departure: EGLL
+              departure: EIDW
               deptime: "1200"
               altitude: FL350
               arrival: KJFK

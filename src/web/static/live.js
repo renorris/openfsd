@@ -479,7 +479,7 @@
       if (e.c && !e.gone && onMap(e.c)) pts.push([e.c.latitude, e.c.longitude]);
     });
     if (!pts.length) {
-      if (!framed) map.setView([30, -40], 2);
+      if (!framed) map.setView([53.42, -6.27], 5); /* EIDW, Dublin Airport */
       framed = framed || 1;
       return;
     }

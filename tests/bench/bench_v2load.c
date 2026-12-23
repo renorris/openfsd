@@ -363,18 +363,18 @@ static void place(bclient *b, size_t gi, int sc)
     b->vs_ms = 0;
     b->hdg0 = uniform() * 360.0;
     if (sc == SC_EVENT && gi < 1300) {
-        static const hub EGLL = {51.47, -0.45};
+        static const hub EIDW = {53.42, -6.27}; /* Dublin Airport */
         if (u < 0.6) { /* parked at the stands */
-            near_hub(&EGLL, 0.01, &b->lat0, &b->lon0);
+            near_hub(&EIDW, 0.01, &b->lat0, &b->lon0);
             b->ground = 1;
             b->gs_ms = 0;
         } else if (u < 0.8) { /* taxiing, turning now and then */
-            near_hub(&EGLL, 0.015, &b->lat0, &b->lon0);
+            near_hub(&EIDW, 0.015, &b->lat0, &b->lon0);
             b->ground = 1;
             b->gs_ms = 8;
             b->turn_dps = uniform() < 0.3 ? (uniform() < 0.5 ? -6 : 6) : 0;
         } else { /* arriving or departing */
-            near_hub(&EGLL, 0.2, &b->lat0, &b->lon0);
+            near_hub(&EIDW, 0.2, &b->lat0, &b->lon0);
             b->ground = 0;
             b->alt_m = 300 + uniform() * 3000;
             b->gs_ms = 75 + uniform() * 60;

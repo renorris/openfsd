@@ -289,7 +289,7 @@ typedef struct {
      * circling in a grid around (demo_lat, demo_lon), seen by v2 clients,
      * plaintext clients and the web view like anyone else. 0: none. */
     unsigned demo_pilots;        /* at most V2SRV_DEMO_MAX */
-    double demo_lat, demo_lon;   /* degrees (default 50.03, 8.57: Frankfurt) */
+    double demo_lat, demo_lon;   /* degrees (default 53.42, -6.27: EIDW, Dublin Airport) */
     /* Tests: every reliable message the server sends, encoded, with the
      * session it goes to (loop thread, before it is queued). */
     void (*msg_tap)(void *ud, uint64_t session, const uint8_t *msg, size_t n);

@@ -136,9 +136,9 @@ for ka in $KINDS; do
         i=0
         while ! grep -q 'join link' "$OUT/srv" && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
         L=$(grep -o 'openfsd://[^ ]*' "$OUT/srv")
-        ip netns exec p2p-hA "$BIN" peer "$L" --cid 1 --lat 47.0 --wait 25 --hold 3 >"$OUT/a" 2>&1 &
+        ip netns exec p2p-hA "$BIN" peer "$L" --cid 1 --lat 53.42 --wait 25 --hold 3 >"$OUT/a" 2>&1 &
         pa=$!
-        ip netns exec p2p-hB "$BIN" peer "$L" --cid 2 --lat 47.004 --wait 25 --hold 3 >"$OUT/b" 2>&1 &
+        ip netns exec p2p-hB "$BIN" peer "$L" --cid 2 --lat 53.424 --wait 25 --hold 3 >"$OUT/b" 2>&1 &
         pb=$!
         wait $pa || true
         wait $pb || true

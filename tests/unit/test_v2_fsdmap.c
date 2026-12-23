@@ -322,7 +322,7 @@ static void test_positions(void)
     T_CASE("v2 fsdmap positions");
     buf_init(&b, 1024);
 
-    T_EQ_INT(to_v2(NULL, "@S:GTI8197:2000:1:40.65906:-73.79891:26:0:4290776072:359"), V2_FSD_POSITION);
+    T_EQ_INT(to_v2(NULL, "@S:GTI8197:2000:1:53.42730:-6.24410:242:0:4290776072:359"), V2_FSD_POSITION);
     p = g_res.pos;
     T_EQ_SLICE(g_res.callsign, "GTI8197");
     T_EQ_INT(g_res.fsd, FSD_PILOT_POSITION);
@@ -330,23 +330,23 @@ static void test_positions(void)
     T_EQ_INT(p.xpdr_mode, 'S');
     T_EQ_INT(p.squawk, 02000);
     T_EQ_INT(p.rating, 1);
-    T_EQ_INT(p.lat_e7, 406590600);
-    T_EQ_INT(p.lon_e7, -737989100);
-    T_EQ_INT(p.alt_ft_e2, 2600);
+    T_EQ_INT(p.lat_e7, 534273000);
+    T_EQ_INT(p.lon_e7, -62441000);
+    T_EQ_INT(p.alt_ft_e2, 24200);
     T_EQ_INT(p.groundspeed_kt, 0);
     T_ASSERT(p.pbh == 4290776072u);
     T_EQ_INT(p.flags, V2_POS_HAS_PDELTA);
     T_EQ_INT(p.pdelta_ft, 359);
     T_EQ_INT(v2_fsd_put_position(&b, slice_cstr("GTI8197"), &p), 0);
-    T_EQ_MEM(b.p, b.len, "@S:GTI8197:2000:1:40.6590600:-73.7989100:26:0:4290776072:359\r\n");
+    T_EQ_MEM(b.p, b.len, "@S:GTI8197:2000:1:53.4273000:-6.2441000:242:0:4290776072:359\r\n");
 
-    T_EQ_INT(to_v2(NULL, "^DAL1151:40.6354992:-73.7795597:16.81:8.10:12582828:0.0015:0.0001:0.0005:0.0001:0.0000:"
+    T_EQ_INT(to_v2(NULL, "^DAL1151:53.4209815:-6.2869431:250.81:8.10:12582828:0.0015:0.0001:0.0005:0.0001:0.0000:"
                          "-0.0029:-0.40"), V2_FSD_POSITION);
     p = g_res.pos;
     T_EQ_INT(p.kind, V2_POS_FAST);
-    T_EQ_INT(p.lat_e7, 406354992);
-    T_EQ_INT(p.lon_e7, -737795597);
-    T_EQ_INT(p.alt_ft_e2, 1681);
+    T_EQ_INT(p.lat_e7, 534209815);
+    T_EQ_INT(p.lon_e7, -62869431);
+    T_EQ_INT(p.alt_ft_e2, 25081);
     T_EQ_INT(p.agl_ft_e2, 810);
     T_EQ_INT(p.pbh, 12582828);
     T_EQ_INT(p.vel_e4[0], 15);
@@ -360,9 +360,9 @@ static void test_positions(void)
     buf_reset(&b);
     T_EQ_INT(v2_fsd_put_position(&b, slice_cstr("DAL1151"), &p), 0);
     T_EQ_MEM(b.p, b.len,
-             "^DAL1151:40.6354992:-73.7795597:16.81:8.10:12582828:0.0015:0.0001:0.0005:0.0001:0.0000:-0.0029:-0.40\r\n");
+             "^DAL1151:53.4209815:-6.2869431:250.81:8.10:12582828:0.0015:0.0001:0.0005:0.0001:0.0000:-0.0029:-0.40\r\n");
 
-    T_EQ_INT(to_v2(NULL, "#SLPRM4211:41.0844150:-73.1060790:26684.57:26961.66:4269806144:196.8918:-1.4936:174.1947:"
+    T_EQ_INT(to_v2(NULL, "#SLPRM4211:53.6912070:-5.6531940:26684.57:26961.66:4269806144:196.8918:-1.4936:174.1947:"
                          "-0.0000:-0.0000:-0.0001:-2.11"), V2_FSD_POSITION);
     p = g_res.pos;
     T_EQ_INT(p.kind, V2_POS_SLOW);
@@ -372,22 +372,22 @@ static void test_positions(void)
     T_EQ_INT(p.rot_e4[2], -1);
     buf_reset(&b);
     T_EQ_INT(v2_fsd_put_position(&b, slice_cstr("PRM4211"), &p), 0);
-    T_EQ_MEM(b.p, b.len, "#SLPRM4211:41.0844150:-73.1060790:26684.57:26961.66:4269806144:196.8918:-1.4936:174.1947:"
+    T_EQ_MEM(b.p, b.len, "#SLPRM4211:53.6912070:-5.6531940:26684.57:26961.66:4269806144:196.8918:-1.4936:174.1947:"
                          "0.0000:0.0000:-0.0001:-2.11\r\n");
 
-    T_EQ_INT(to_v2(NULL, "#STDAL2119:40.6453400:-73.7743400:13.56:-0.03:29360076:0.00"), V2_FSD_POSITION);
+    T_EQ_INT(to_v2(NULL, "#STDAL2119:53.4251400:-6.2504600:242.56:-0.03:29360076:0.00"), V2_FSD_POSITION);
     p = g_res.pos;
     T_EQ_INT(p.kind, V2_POS_STOPPED);
     T_EQ_INT(p.agl_ft_e2, -3);
     T_EQ_INT(p.flags, V2_POS_HAS_NOSE_GEAR);
     buf_reset(&b);
     T_EQ_INT(v2_fsd_put_position(&b, slice_cstr("DAL2119"), &p), 0);
-    T_EQ_MEM(b.p, b.len, "#STDAL2119:40.6453400:-73.7743400:13.56:-0.03:29360076:0.00\r\n");
+    T_EQ_MEM(b.p, b.len, "#STDAL2119:53.4251400:-6.2504600:242.56:-0.03:29360076:0.00\r\n");
     /* without the nose gear field */
-    T_EQ_INT(to_v2(NULL, "#STDAL2119:40.6453400:-73.7743400:13.56:-0.03:29360076"), V2_FSD_POSITION);
+    T_EQ_INT(to_v2(NULL, "#STDAL2119:53.4251400:-6.2504600:242.56:-0.03:29360076"), V2_FSD_POSITION);
     T_EQ_INT(g_res.pos.flags, 0);
 
-    T_EQ_INT(to_v2(NULL, "%EWR_P_APP:28550:5:150:4:40.67317:-74.18533:0"), V2_FSD_POSITION);
+    T_EQ_INT(to_v2(NULL, "%EIDW_P_APP:28550:5:150:4:53.42140:-6.27000:0"), V2_FSD_POSITION);
     p = g_res.pos;
     T_EQ_INT(p.kind, V2_POS_ATC);
     T_EQ_INT(p.nfreq, 1);
@@ -397,10 +397,10 @@ static void test_positions(void)
     T_EQ_INT(p.rating, 4);
     T_EQ_INT(p.flags, V2_POS_HAS_ELEVATION);
     buf_reset(&b);
-    T_EQ_INT(v2_fsd_put_position(&b, slice_cstr("EWR_P_APP"), &p), 0);
-    T_EQ_MEM(b.p, b.len, "%EWR_P_APP:28550:5:150:4:40.6731700:-74.1853300:0\r\n");
+    T_EQ_INT(v2_fsd_put_position(&b, slice_cstr("EIDW_P_APP"), &p), 0);
+    T_EQ_MEM(b.p, b.len, "%EIDW_P_APP:28550:5:150:4:53.4214000:-6.2700000:0\r\n");
     /* the ATC_CONFIG it implies is the atc-config fixture */
-    v2_fsd_atc_config(&p, v2fx_session("EWR_P_APP"), &m);
+    v2_fsd_atc_config(&p, v2fx_session("EIDW_P_APP"), &m);
     T_EQ_INT(m.type, V2_MSG_ATC_CONFIG);
     T_EQ_INT(m.u.atc_config.facility, 5);
     T_EQ_INT(m.u.atc_config.range_nm, 150);
@@ -408,7 +408,7 @@ static void test_positions(void)
     T_EQ_INT(m.u.atc_config.freq_khz[0], 128550);
     T_EQ_INT(v2_msg_check(&m, NULL), 0);
     /* multiple frequencies, the "none" frequency, huge range clamped */
-    T_EQ_INT(to_v2(NULL, "%SAN_APP:24500&99998:5:99999999:4:32.7:-117.2"), V2_FSD_POSITION);
+    T_EQ_INT(to_v2(NULL, "%EIDW_APP:24500&99998:5:99999999:4:53.4:-6.3"), V2_FSD_POSITION);
     T_EQ_INT(g_res.pos.nfreq, 2);
     T_EQ_INT(g_res.pos.freq_khz[1], 199998);
     T_EQ_INT(g_res.pos.vis_range_nm, 65535);
@@ -444,9 +444,9 @@ static void test_positions(void)
     T_EQ_INT(g_res.pos.lat_e7, 405000000);
     T_EQ_INT(to_v2(NULL, "^DAL1151:40.6:-73.7:16.81:8.10:12582828:0.0015:0.0001:0.0005:0.0001:0.0000"),
              V2_FSD_MALFORMED);
-    T_EQ_INT(to_v2(NULL, "%EWR_P_APP:28550:7:150:4:40.67317:-74.18533"), V2_FSD_MALFORMED); /* facility */
-    T_EQ_INT(to_v2(NULL, "%EWR_P_APP:128550:5:150:4:40.67317:-74.18533"), V2_FSD_MALFORMED);
-    T_EQ_INT(to_v2(NULL, "%EWR_P_APP:28550:5:-1:4:40.67317:-74.18533"), V2_FSD_MALFORMED);
+    T_EQ_INT(to_v2(NULL, "%EIDW_P_APP:28550:7:150:4:53.42140:-6.27000"), V2_FSD_MALFORMED); /* facility */
+    T_EQ_INT(to_v2(NULL, "%EIDW_P_APP:128550:5:150:4:53.42140:-6.27000"), V2_FSD_MALFORMED);
+    T_EQ_INT(to_v2(NULL, "%EIDW_P_APP:28550:5:-1:4:53.42140:-6.27000"), V2_FSD_MALFORMED);
 
     /* put_position refuses what FSD cannot carry */
     memset(&p, 0, sizeof p);
@@ -511,7 +511,7 @@ static void test_local_and_errors(void)
     T_EQ_INT(to_v2("N7938C", "#TMN7938C:NOBODY:hello"), V2_FSD_UNRESOLVED);
     T_EQ_SLICE(g_res.callsign, "NOBODY");
     /* an unknown aircraft inside a payload is not an error: the line is tunnelled */
-    T_EQ_INT(to_v2("N7938C", "$HOSAN_APP:LAX_35_CTR:NOBODY"), V2_FSD_MSG);
+    T_EQ_INT(to_v2("N7938C", "$HOEIDW_APP:EISN_E_CTR:NOBODY"), V2_FSD_MSG);
     T_EQ_INT(g_res.msg.type, V2_MSG_TUNNEL);
     T_EQ_INT(g_res.msg.u.tunnel.flags, V2_TUNNEL_HEADER | V2_TUNNEL_HAS_BODY);
     T_EQ_SLICE(g_res.msg.u.tunnel.body, "NOBODY");
@@ -521,10 +521,10 @@ static void test_local_and_errors(void)
     T_EQ_INT(g_res.msg.u.tunnel.flags, V2_TUNNEL_HAS_BODY);
     T_EQ_INT(to_v2("N7938C", "$!!ABC_SUP:NOBODY:bye"), V2_FSD_UNRESOLVED);
     T_EQ_SLICE(g_res.callsign, "NOBODY");
-    T_EQ_INT(to_v2("N7938C", "$CQSAN_GND:SERVER:FP:NOBODY"), V2_FSD_UNRESOLVED);
+    T_EQ_INT(to_v2("N7938C", "$CQEIDW_GND:SERVER:FP:NOBODY"), V2_FSD_UNRESOLVED);
     T_EQ_SLICE(g_res.callsign, "NOBODY");
     /* an unknown $ER parameter is just a parameter */
-    T_EQ_INT(to_v2("SAN_GND", "$ERserver:SAN_GND:008:NOBODY:No flightplan"), V2_FSD_MSG);
+    T_EQ_INT(to_v2("EIDW_GND", "$ERserver:EIDW_GND:008:NOBODY:No flightplan"), V2_FSD_MSG);
     T_EQ_INT(g_res.msg.type, V2_MSG_ERROR);
     T_EQ_INT(g_res.msg.u.error.subject, 0);
     T_EQ_SLICE(g_res.msg.u.error.param, "NOBODY");
@@ -536,8 +536,8 @@ static void test_local_and_errors(void)
     T_EQ_INT(to_v2(NULL, "#AARN_OBS:SERVER:John:100000:pw:256:100"), V2_FSD_MALFORMED);
     T_EQ_INT(to_v2(NULL, "$IDN172SP:SERVER:88e4x:vPilot:3:8:123456:x"), V2_FSD_MALFORMED);
     T_EQ_INT(to_v2(NULL, "$IDN172SP:SERVER:88e4:vPilot:3:8:123456"), V2_FSD_MALFORMED);
-    T_EQ_INT(to_v2(NULL, "'SAN_APP:16:32.7:-117.2"), V2_FSD_MALFORMED);
-    T_EQ_INT(to_v2(NULL, "'SAN_APP:1:32.7"), V2_FSD_MALFORMED);
+    T_EQ_INT(to_v2(NULL, "'EIDW_APP:16:53.4:-6.3"), V2_FSD_MALFORMED);
+    T_EQ_INT(to_v2(NULL, "'EIDW_APP:1:53.4"), V2_FSD_MALFORMED);
     T_EQ_INT(to_v2(NULL, "$!!ABC_SUP"), V2_FSD_MALFORMED);
     T_EQ_INT(to_v2(NULL, "$DISERVER:CLIENT"), V2_FSD_MALFORMED);
 
@@ -549,8 +549,8 @@ static void test_local_and_errors(void)
     T_EQ_INT(to_v2(NULL, "#APN7938C:SERVER:100000:a.b.c=:1:101:2:John Doe"), V2_FSD_MSG);
     T_EQ_INT(g_res.msg.u.login.auth, V2_AUTH_PASSWORD);
     /* a real name with colons is kept, colons and all (FSD clients send it as the rest) */
-    T_EQ_INT(to_v2(NULL, "#APN7938C:SERVER:100000:pw:1:101:2:John: Doe KSFO"), V2_FSD_MSG);
-    T_EQ_SLICE(g_res.msg.u.login.real_name, "John: Doe KSFO");
+    T_EQ_INT(to_v2(NULL, "#APN7938C:SERVER:100000:pw:1:101:2:John: Doe EIDW"), V2_FSD_MSG);
+    T_EQ_SLICE(g_res.msg.u.login.real_name, "John: Doe EIDW");
 }
 
 /* Lines a modelled mapper cannot reproduce byte for byte go to the tunnel. */
@@ -563,18 +563,18 @@ static void test_tunnel_fallback(void)
 
     /* 'SERVER' (upper case) as an $ER source renders as 'server' in both the
      * modelled and the header-tunnel form: raw tunnel */
-    T_EQ_INT(to_v2("SAN_GND", "$ERSERVER:SAN_GND:008:JBU325:No flightplan"), V2_FSD_MSG);
+    T_EQ_INT(to_v2("EIDW_GND", "$ERSERVER:EIDW_GND:008:JBU325:No flightplan"), V2_FSD_MSG);
     T_EQ_INT(g_res.msg.type, V2_MSG_TUNNEL);
     T_EQ_INT(g_res.msg.u.tunnel.flags, V2_TUNNEL_HAS_BODY);
     T_EQ_INT(g_res.msg.u.tunnel.tag.n, 0);
-    T_EQ_SLICE(g_res.msg.u.tunnel.body, "$ERSERVER:SAN_GND:008:JBU325:No flightplan");
-    T_ASSERT(g_res.msg.u.tunnel.from == v2fx_session("SAN_GND"));
+    T_EQ_SLICE(g_res.msg.u.tunnel.body, "$ERSERVER:EIDW_GND:008:JBU325:No flightplan");
+    T_ASSERT(g_res.msg.u.tunnel.from == v2fx_session("EIDW_GND"));
     T_EQ_INT(g_res.msg.u.tunnel.to.kind, V2_DEST_SERVER);
     /* a header-mode tunnel: #WX has no model */
-    T_EQ_INT(to_v2("AAL365", "#WXAAL365:SERVER:KDFW"), V2_FSD_MSG);
+    T_EQ_INT(to_v2("AAL365", "#WXAAL365:SERVER:EIDW"), V2_FSD_MSG);
     T_EQ_INT(g_res.msg.u.tunnel.flags, V2_TUNNEL_HEADER | V2_TUNNEL_HAS_BODY);
     T_EQ_SLICE(g_res.msg.u.tunnel.tag, "#WX");
-    T_EQ_SLICE(g_res.msg.u.tunnel.body, "KDFW");
+    T_EQ_SLICE(g_res.msg.u.tunnel.body, "EIDW");
     /* a non-octal IPC stays a query; a non-canonical frequency list is tunnelled */
     T_EQ_INT(to_v2("N7938C", "#TMN7938C:@22800&@22800:dup"), V2_FSD_MSG);
     T_ASSERT(g_res.msg.type == V2_MSG_TEXT || g_res.msg.type == V2_MSG_TUNNEL);
@@ -602,7 +602,7 @@ static void test_tunnel_fallback(void)
     T_ASSERT(g_res.msg.u.text.from == v2fx_session("N7938C"));
     /* verification off: the mapper's result is used as is */
     v2_fsdmap_init(&g_map, &r, NULL);
-    T_EQ_INT(v2_fsd_to_v2(&g_map, slice_cstr("$ERSERVER:SAN_GND:008:JBU325:No flightplan"), &g_res), V2_FSD_MSG);
+    T_EQ_INT(v2_fsd_to_v2(&g_map, slice_cstr("$ERSERVER:EIDW_GND:008:JBU325:No flightplan"), &g_res), V2_FSD_MSG);
     T_EQ_INT(g_res.msg.type, V2_MSG_ERROR);
     buf_free(&out);
 }
@@ -741,13 +741,13 @@ static void test_render(void)
     T_EQ_INT(v2_fsd_from_v2(&g_map, &m, &out), 1);
     T_EQ_MEM(out.p, out.len, "$!!ABC_SUP:N7938C\r\n");
     v2_msg_init(&m, V2_MSG_HANDLE_UNBIND);
-    m.u.unbind.session = v2fx_session("SAN_TWR");
+    m.u.unbind.session = v2fx_session("EIDW_TWR");
     m.u.unbind.kind = V2_ROLE_ATC;
     m.u.unbind.handle = 1;
     m.u.unbind.reason = V2_UNBIND_OUT_OF_VIEW;
     buf_reset(&out);
     T_EQ_INT(v2_fsd_from_v2(&g_map, &m, &out), 1);
-    T_EQ_MEM(out.p, out.len, "#DASAN_TWR:0\r\n");
+    T_EQ_MEM(out.p, out.len, "#DAEIDW_TWR:0\r\n");
     /* HANDLE_BIND falls back to the label when the resolver has no alias */
     v2_msg_init(&m, V2_MSG_HANDLE_BIND);
     m.u.bind.session = 0x00FF000000000002ull;
@@ -787,24 +787,24 @@ static void test_mutations(void)
     static const char *const seeds[] = {
         "#TMN7938C:N172SP:hello there",
         "#TMN7938C:@22800&@21950:radio",
-        "$CQSAN_GND:SERVER:ATC:SAN_GND",
-        "$CRSERVER:SAN_GND:ATC:Y:SAN_GND",
+        "$CQEIDW_GND:SERVER:ATC:EIDW_GND",
+        "$CRSERVER:EIDW_GND:ATC:Y:EIDW_GND",
         "$CQJBU325:PRM4211:ACC:{\"a\":1}",
-        "$CRKSAN_ATIS:JBU325:ATIS:T:hello: there",
-        "#PCSCT_APP:@94835:CCP:SC:ROU1887:/ASP=/",
-        "$CQSCT_S_APP:@94835:EST:ROU1887:ZZOOO:0:1:2025",
-        "$HOSAN_APP:LAX_35_CTR:ROU1887",
+        "$CREIDW_ATIS:JBU325:ATIS:T:hello: there",
+        "#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:/ASP=/",
+        "$CQEIDW_S_APP:@94835:EST:ROU1887:ZZOOO:0:1:2025",
+        "$HOEIDW_APP:EISN_E_CTR:ROU1887",
         "#SBDAL625:N7938C:PI:GEN:EQUIPMENT=B738:AIRLINE=DAL",
-        "$FPAAL152:SERVER:I:B738:450:KLAX:1:1:35000:KDFW:2:40:4:5:KOKC:RMK:DCT",
-        "$AMSAN_TWR:SERVER:AAL123:I:B738:450:KLAX:1:1:35000:KDFW:2:40:4:5:KOKC:RMK:DCT",
-        "$ERserver:SAN_GND:008:JBU325:No flightplan",
-        "$CQTOR_CTR:ACA365:IPC:W:852:4372",
+        "$FPAAL152:SERVER:I:B738:450:EIDW:1:1:35000:KJFK:2:40:4:5:KBOS:RMK:DCT",
+        "$AMEIDW_TWR:SERVER:AAL123:I:B738:450:EIDW:1:1:35000:KJFK:2:40:4:5:KBOS:RMK:DCT",
+        "$ERserver:EIDW_GND:008:JBU325:No flightplan",
+        "$CQEISN_CTR:ACA365:IPC:W:852:4372",
         "#APN7938C:SERVER:100000:pw:1:101:2:John Doe",
-        "@S:GTI8197:2000:1:40.65906:-73.79891:26:0:4290776072:359",
-        "^DAL1151:40.6354992:-73.7795597:16.81:8.10:12582828:0.0015:0.0001:0.0005:0.0001:0.0000:-0.0029:-0.40",
-        "%EWR_P_APP:28550:5:150:4:40.67317:-74.18533:0",
-        "'SAN_APP:1:32.7335700:-117.1896600",
-        "#WDSERVER:DFW_GND:-1:-1:0:0:0:0",
+        "@S:GTI8197:2000:1:53.42730:-6.24410:242:0:4290776072:359",
+        "^DAL1151:53.4209815:-6.2869431:250.81:8.10:12582828:0.0015:0.0001:0.0005:0.0001:0.0000:-0.0029:-0.40",
+        "%EIDW_P_APP:28550:5:150:4:53.42140:-6.27000:0",
+        "'EIDW_APP:1:53.4213900:-6.2700700",
+        "#WDSERVER:EIDW_DEL:-1:-1:0:0:0:0",
     };
     static const char alphabet[] = ":@&*#$%^'ABCNSPTMQR0123456789.-_\xe9\x80 ";
     char line[512];

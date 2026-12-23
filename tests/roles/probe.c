@@ -6,7 +6,7 @@
  * would see while the drill breaks things:
  *
  *   roles-probe --a LINK --b LINK --cid N --secret S [--seconds 30]
- *               [--lat 50.0 --lon 8.5] [--every-ms 200] [--file-plans]
+ *               [--lat 53.42 --lon -6.27] [--every-ms 200] [--file-plans]
  *
  * Every --every-ms, the first client on A (a1) sends a text to the other
  * one on A (a2, same edge) and to b1 (across edges), b1 sends one to a1,
@@ -108,7 +108,7 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
             m.u.fp.to.kind = V2_DEST_ALL_ATC;
             m.u.fp.plan.rules = slice_cstr("I");
             m.u.fp.plan.aircraft = slice_cstr("B738");
-            m.u.fp.plan.dep = slice_cstr("EDDF");
+            m.u.fp.plan.dep = slice_cstr("EIDW");
             m.u.fp.plan.dest = slice_cstr("EGLL");
             m.u.fp.plan.route = slice_cstr(route);
             if (v2c_send(c, &m) == 0) {
@@ -213,7 +213,7 @@ int main(int argc, char **argv)
 {
     const char *la = NULL, *lb = NULL, *secret = NULL;
     int cid = 0, seconds = 30, every_ms = 200, i;
-    double lat = 50.03, lon = 8.57;
+    double lat = 53.42, lon = -6.27; /* EIDW, Dublin Airport */
     loop *l;
     long long next_send = 0, end;
     uint16_t seq = 0;

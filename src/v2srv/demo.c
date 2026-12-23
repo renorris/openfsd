@@ -170,7 +170,7 @@ static void demo_down(v2s_demo *d, uint8_t reason, const char *why)
 
 int v2s_demo_start(v2srv *v)
 {
-    static const char *const airlines[] = {"DLH", "BAW", "AFR", "KLM", "SWR", "EZY", "RYR", "UAE"};
+    static const char *const airlines[] = {"EIN", "RYR", "BAW", "DLH", "KLM", "AFR", "EAI", "UAE"};
     static const char *const types[] = {"A320", "B738", "A321", "E190", "A20N", "B77W", "A359", "CRJ9"};
     unsigned n = v->cfg.demo_pilots, cols, rows, i;
     if (n == 0)

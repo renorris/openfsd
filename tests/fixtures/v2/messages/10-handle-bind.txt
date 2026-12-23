@@ -10,6 +10,6 @@ hex      68 6e 20 44 6f 65
 name     bind-atc
 desc     A verified controller with a 2-byte handle.
 dir      to-fsd
-fsd      #AASAN_TWR:SERVER:Jane Roe:1555555::3:100
-hex      10 ac 02 00 01 b6 ad eb bc 93 7e 02 01 07 53 41 4e 5f 54 57 52 e3 f8 5e 03 00 00 08 4a 61 6e 65
-hex      20 52 6f 65
+fsd      #AAEIDW_TWR:SERVER:Jane Roe:1555555::3:100
+hex      10 ac 02 00 01 73 1d 5c 04 96 1e 02 01 08 45 49 44 57 5f 54 57 52 e3 f8 5e 03 00 00 08 4a 61 6e
+hex      65 20 52 6f 65

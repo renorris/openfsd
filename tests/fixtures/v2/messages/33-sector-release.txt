@@ -2,4 +2,4 @@
 
 name     sector-release
 desc     Release it.
-hex      33 08 45 47 4c 4c 5f 54 57 52
+hex      33 08 45 49 44 57 5f 54 57 52

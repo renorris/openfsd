@@ -257,7 +257,7 @@ static void test_fixture_fields(void)
         m.u.login.auth = V2_AUTH_PASSWORD;
         m.u.login.secret = slice_cstr(secret);
         m.u.login.label = slice_cstr("N172SP");
-        m.u.login.real_name = slice_cstr("Jane Roe KSFO");
+        m.u.login.real_name = slice_cstr("Jane Roe EIDW");
         m.u.login.rating = 1;
         m.u.login.sim_type = 6;
         m.u.login.fsd_rev = 101;
@@ -288,7 +288,7 @@ static void test_fixture_fields(void)
 static void test_labels(void)
 {
     static const char *const cases[] = {
-        "N7938C", "AB", "ABCDEFGHIJ", "ABCDEFGHIJK", "A", "", "SAN_GND", "KSAN-ATIS", "san_gnd", "N7938C ",
+        "N7938C", "AB", "ABCDEFGHIJ", "ABCDEFGHIJK", "A", "", "EIDW_GND", "EIDW-ATIS", "eidw_gnd", "N7938C ",
         "SERVER", "CLIENT", "FP", "FPX", "SERVERX", "A:B", "A*", "@22800", "_A", "--", "N7938\xc3\xa9"};
     size_t i;
     T_CASE("v2 labels");
@@ -385,7 +385,7 @@ static void test_classes(void)
 
     /* TOKEN: no ':' and no spaces */
     v2_msg_init(&m, V2_MSG_METAR_REQUEST);
-    m.u.metar_request.station = slice_cstr("KSAN");
+    m.u.metar_request.station = slice_cstr("EIDW");
     T_EQ_INT(enc(&b, &m), 0);
     m.u.metar_request.station = slice_cstr("KS:N");
     T_EQ_INT(enc(&b, &m), V2_MSG_CHARSET);
@@ -393,7 +393,7 @@ static void test_classes(void)
     T_EQ_INT(enc(&b, &m), V2_MSG_CHARSET);
     m.u.metar_request.station = slice_cstr("");
     T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
-    m.u.metar_request.station = slice_cstr("KSANKSANK");
+    m.u.metar_request.station = slice_cstr("EIDWEIDWE");
     T_EQ_INT(enc(&b, &m), V2_MSG_LENGTH);
 
     /* KEY: A-Z 0-9 _ */
