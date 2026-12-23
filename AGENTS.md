@@ -192,6 +192,9 @@ swift are open source, so read their source rather than a binary. Never commit b
 or `.research/`. Describe what decompiled code does in our own words; don't paste it. Notes on a client's
 internals (its classes, hook points, private endpoints, data formats) go only in the gitignored
 `docs/research/`, never in tracked docs or commit messages: those say what openfsd does and how to use it.
+The same goes for adapter code: what is specific to a client (hook targets, the glue that calls into it) is
+kept outside the repository, in the directory `OPENFSD_ADAPTERS_PRIVATE` names; `adapters/` has only the
+generic parts.
 
 Never run client binaries or installers, with one exception the owner approved (2026-12-12 for vPilot,
 2026-12-23 for the rest): vPilot, vatSys, EuroScope, VRC, swift and xPilot, and the adapters for them, may

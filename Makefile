@@ -458,7 +458,7 @@ ctl-check:
 	bash tests/ctl/check.sh
 
 hygiene:
-	@! git ls-files | grep -E '\.(exe|dll|nupkg|pdb|db|db-wal|db-shm|db-journal|sqlite3?|pem|key|p12)$$|^\.research/|^docs/(design|research|security)/|(^|/)\.env(\..*)?$$' || \
+	@! git ls-files | grep -E '\.(exe|dll|nupkg|pdb|db|db-wal|db-shm|db-journal|sqlite3?|pem|key|p12)$$|^\.research/|^docs/(design|research|security)/|^adapters/private|(^|/)\.env(\..*)?$$' || \
 	    (echo "hygiene: binaries, databases, secrets, .research or private docs tracked" && false)
 	@! grep -nE '\b(strcpy|strcat|sprintf|vsprintf|gets|atoi|atol|strtok)\s*\(' $(LIB_SRC) src/main.c $(wildcard src/gui/*.c) || \
 	    (echo "hygiene: banned libc call (see AGENTS.md)" && false)

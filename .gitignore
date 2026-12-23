@@ -39,3 +39,6 @@ build-and-push.sh
 *.p12
 
 __pycache__/
+
+# Client-specific adapter parts live outside the repository (AGENTS.md); never here.
+/adapters/private
