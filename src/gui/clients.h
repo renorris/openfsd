@@ -47,6 +47,9 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *pa
  *   GCL_AGAIN   a newer adapter for client *i is here: start it again */
 enum { GCL_NOTHING = 0, GCL_ONLINE, GCL_AGAIN };
 int gcl_poll(gcl *c, const gset_net *shown, double now, gcs_out row[GAD_COUNT], int *i);
+/* 1 while the window of one that was started is awaited: gcl_poll puts it in
+ * front of the app when it is there, so poll more often. */
+int gcl_starting(const gcl *c, double now);
 /* The account client i was started with: 0, or -1. */
 int gcl_account(const gcl *c, int i, char network[65], uint32_t *cid);
 

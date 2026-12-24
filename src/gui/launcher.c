@@ -42,6 +42,7 @@
 
 #define FRAME_S (1.0 / 60.0)
 #define POLL_S 1.0        /* maps, clients and adapters: looked at this often */
+#define POLL_START_S 0.25 /* and while the window of a client is awaited */
 #define CMD_S 0.25        /* requests from other starts: this often */
 #define MAP_START_S 15.0  /* how long a new map window may take to write its first status */
 
@@ -1086,7 +1087,7 @@ static int poll(launcher *a, double now)
     size_t i;
     if (now < a->poll_next)
         return 0;
-    a->poll_next = now + POLL_S;
+    a->poll_next = now + (a->cl != NULL && gcl_starting(a->cl, now) ? POLL_START_S : POLL_S);
     l->nnet = (int)a->set.nnet;
     l->sel = a->set.sel;
     look_poll(a);

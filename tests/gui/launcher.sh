@@ -122,6 +122,8 @@ go 4 06-several-clients
 go 4 07-all-clients --all-clients
 echo wrong >"$dir/fake/euroscope"
 go 8 08-refused-account "${account[@]}" --launch euroscope
+echo silent >"$dir/fake/euroscope"
+go 24 18-slow-start "${account[@]}" --launch euroscope
 found 'vpilot C:\Clients\vPilot|3.12.1' 'vrc C:\Clients\VRC|1.3.1' 'vatsys C:\Clients\vatSys|0.9.78.1'
 echo unsupported >"$dir/fake/vrc"
 go 9 09-unsupported-version "${account[@]}" --launch vrc

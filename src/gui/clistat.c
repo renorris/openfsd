@@ -190,6 +190,24 @@ size_t gcs_args(const char **argv, size_t cap, const gset_net *n, const char *ci
     return m;
 }
 
+int gcs_window_step(gcs_window *w, int found, int in_front)
+{
+    if (w->there || found == 0)
+        return 0;
+    w->there = 1;
+    return found > 0 && in_front;
+}
+
+static void starting(const gcs_in *in, gcs_out *out, gm_str *s)
+{
+    out->state = GCS_STARTING;
+    gm_str_puts(s, "Starting ");
+    gm_str_puts(s, in->a->name);
+    gm_str_puts(s, "\xe2\x80\xa6");
+    if (in->since_start >= GCS_SLOW_S)
+        gm_str_puts(s, " The first start can take longer.");
+}
+
 void gcs_decide(const gcs_in *in, gcs_out *out)
 {
     const char *name = in->a->name;
@@ -220,6 +238,12 @@ void gcs_decide(const gcs_in *in, gcs_out *out)
     if (fresh && f->error[0] && !f->online && !f->reconnecting && !f->client_connected) {
         out->state = GCS_FAILED; /* open, and only closing it or connecting there helps: no button */
         gm_str_puts(&s, f->error);
+        return;
+    }
+    /* its adapter runs, but there is nothing to press Connect in yet */
+    if (fresh && !f->online && !f->reconnecting && !f->client_connected && mine && in->no_window &&
+        in->since_start < GCS_START_S) {
+        starting(in, out, &s);
         return;
     }
     if (fresh) {
@@ -263,10 +287,7 @@ void gcs_decide(const gcs_in *in, gcs_out *out)
     }
     /* its program may end at once and leave the status to the adapter in the client */
     if (mine && !ended && !in->seen && in->exit_code <= 0 && in->since_start < GCS_START_S) {
-        out->state = GCS_STARTING;
-        gm_str_puts(&s, "Starting ");
-        gm_str_puts(&s, name);
-        gm_str_puts(&s, "\xe2\x80\xa6");
+        starting(in, out, &s);
         return;
     }
     if (mine && !ended && in->alive) {

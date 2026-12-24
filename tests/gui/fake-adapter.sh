@@ -12,6 +12,7 @@
 #   open         open, never online
 #   unsupported  exit code 3 at once, as for a build of the client it does not know
 #   crash        exit code 4 without a word
+#   silent       runs for 25 seconds without a word
 #   wrong        the server refuses the account
 #   prepare      a program of the client's own is open for three seconds first, then as run
 #   prepare-no   the same, but then exit code 3
@@ -54,6 +55,7 @@ unsupported)
     exit 3
     ;;
 crash) exit 4 ;;
+silent) sleep 25; exit 0 ;;
 wrong)
     say false false "" false ""
     sleep 1
