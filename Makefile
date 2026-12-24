@@ -537,4 +537,4 @@ clean:
 
 -include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
-         $(CDRV_OBJ:.o=.d) $(NATIVE_OBJ:.o=.d)
+         $(CDRV_OBJ:.o=.d) $(NATIVE_OBJ:.o=.d) $(BUILD)/adapters/native/tests/stub.d

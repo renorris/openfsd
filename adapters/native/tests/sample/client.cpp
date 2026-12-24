@@ -174,7 +174,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
                 say_line("modal_received", received);
             }
         }
-        if (received || ticks > 100) {
+        if ((received && (strcmp(mode, "slow") != 0 || ticks > 40)) || ticks > 100) {
+            if (strcmp(mode, "terminate") == 0)
+                TerminateProcess(GetCurrentProcess(), 7);
             if (strcmp(mode, "exitprocess") == 0)
                 CloseHandle(CreateThread(NULL, 0, quitter, NULL, 0, NULL));
             else
