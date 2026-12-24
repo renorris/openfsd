@@ -8,6 +8,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <tlhelp32.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -130,6 +132,22 @@ static DWORD finish(HANDLE p, const char *name)
     return code;
 }
 
+/* The process id of the sample client that runs, or 0. */
+static DWORD client_pid(void)
+{
+    PROCESSENTRY32 e;
+    DWORD pid = 0;
+    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    e.dwSize = sizeof e;
+    if (s != INVALID_HANDLE_VALUE && Process32First(s, &e))
+        do {
+            if (_stricmp(e.szExeFile, "sample.exe") == 0)
+                pid = e.th32ProcessID;
+        } while (pid == 0 && Process32Next(s, &e));
+    CloseHandle(s);
+    return pid;
+}
+
 static void start_case(const char *name)
 {
     current = name;
@@ -243,19 +261,47 @@ int main(void)
     refused("other-library", "client-otherlib", "normal", 3, "It works with versions");
     refused("no-client", "client-none", "normal", 2, "Sample Client is not in ");
     refused("missing", "client-missing", "normal", 4, "missing: step 1: not found");
-    refused("twice", "client-twice", "normal", 4, "twice: step 1: too many matches");
+    refused("twice", "client-twice", "normal", 4, " times, not once)");
     refused("bytes", "client-bytes", "normal", 4, "bytes: other bytes there than expected");
     refused("not-loaded", "client", "not-loaded", 4, "could not prepare");
     refused("fault-loaded", "client", "fault-loaded", 4, "fault 0xC0000005");
 
     /* one client per state directory; the running one is not disturbed */
     start_case("second-start");
-    a = begin("client", "normal", "test-password", "", "second-start");
-    Sleep(300);
+    a = begin("client", "slow", "test-password", "", "second-start");
+    Sleep(500);
     b = begin("client", "normal", "test-password", "", "second-start");
     check(finish(b, "second-start") == 2, "the second start is not refused");
     no_text(status_text, "running already", "status.json");
     check(finish(a, "second-start") == 0, "the first start failed");
+
+    /* abrupt ends: no shutdown runs, and the launcher still says that it is over */
+    run_case("terminate", "client", "terminate", "test-password", 0);
+    hooked();
+    want("end", -1);
+    no_text(log_text, "sample: shutdown", "adapter.log");
+    start_case("killed");
+    a = begin("client", "slow", "test-password", "", "killed");
+    Sleep(500);
+    b = OpenProcess(PROCESS_TERMINATE, FALSE, client_pid());
+    check(b != NULL && TerminateProcess(b, 1), "no client to kill");
+    CloseHandle(b);
+    check(finish(a, "killed") == 0, "exit code after a kill");
+    want_text(status_text, "\"stopped\":true", "status.json");
+    want("end", -1);
+
+    /* the launcher dies: the client goes on as before, to its orderly end */
+    start_case("launcher-killed");
+    a = begin("client", "slow", "test-password", "", "launcher-killed");
+    Sleep(500);
+    TerminateProcess(a, 1);
+    b = OpenProcess(SYNCHRONIZE, FALSE, client_pid());
+    check(b != NULL && WaitForSingleObject(b, 20000) == WAIT_OBJECT_0, "the client did not end by itself");
+    CloseHandle(b);
+    (void)finish(a, "launcher-killed");
+    hooked();
+    want("end", 1);
+    want_text(log_text, "sample: shutdown", "adapter.log");
 
     start_case("refused-option");
     a = begin("client", "normal -Server=x", "test-password", "", "refused-option");
