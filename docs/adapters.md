@@ -55,6 +55,17 @@ The adapter goes beside the openfsd client, never into your client's own folder.
   Where the scenery of two pilots differs, others may look a little high or low until just before they touch down.
 -->
 
+<!-- note:vatsys, for when its row says yes ("Yes, version 1.4.20"):
+- **vatSys:** in a start from the openfsd client
+  - settings are kept apart from those of a normal start. The first start copies yours, without the account;
+  - when the profile has no position for your callsign, open your position from the *Position* menu before you
+    connect;
+  - there is no voice. Text and text ATIS work; the ATIS goes out when you press *Broadcast*;
+  - plug-ins work as always. openfsd does not control what they contact;
+  - vatSys does not look for a new version of itself. To update it, start it the usual way, but only when the
+    table above names the new version. Profile updates work.
+-->
+
 <!-- note:vrc, for when its row says yes ("Yes, version 1.3.0"):
 - **VRC:** in a start from the openfsd client
   - install VRC once for each Windows user. Without its settings file it says *Could not read INI file!* and offers
