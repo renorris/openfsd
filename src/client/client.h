@@ -226,7 +226,7 @@ int v2c_config_link(v2c_config *cfg, const char *link);
 int v2c_config_server(v2c_config *cfg, const char *hostport, const char *key_text);
 
 v2c *v2c_new(const v2c_config *cfg, uint64_t now);
-void v2c_free(v2c *c);
+void v2c_free(v2c *c); /* without another event */
 /* Connect and log in. 0, or -1 (no servers, or the endpoint is full). */
 int v2c_start(v2c *c, uint64_t now);
 /* Log off and close (the session ends on the server; no resume). */

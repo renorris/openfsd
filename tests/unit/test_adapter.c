@@ -1615,6 +1615,31 @@ static void test_kill(void)
     h_run(&h, 1 * SEC);
     T_ASSERT(find_msg(b, 0, OA_MSG_ERROR, "SERVER") != NULL);
     h_free(&h);
+
+    /* Under the address sanitizer: the end of the connection must not be
+     * reported to a session that is being freed. */
+    T_CASE("adapter: the server ends the session, and the program ends before the connection does");
+    {
+        unsigned k;
+        for (k = 0; k < 40; k++) {
+            v2_msg again;
+            h_init(&h, 700u + k);
+            a = a_new(&h, NULL);
+            a_pilot(a, "EIN1", 1003);
+            a_fly(a, parked, 10);
+            h_run(&h, 3 * SEC);
+            T_EQ_INT(state_of(a), 2);
+            v2_msg_init(&again, V2_MSG_LOGIN);
+            again.u.login.auth = V2_AUTH_PASSWORD;
+            again.u.login.cid = 1003;
+            again.u.login.role = V2_ROLE_PILOT;
+            again.u.login.label = slice_cstr("EIN1");
+            T_EQ_INT(v2c_send(acore_v2c(a->a), &again), 0);
+            h.sn->out.loss = 0.5;
+            h_run(&h, 100 * MS + k * 10u * MS);
+            h_free(&h); /* a second login is refused, and that is fatal */
+        }
+    }
 }
 
 static void test_names(void)

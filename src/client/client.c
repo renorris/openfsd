@@ -1212,6 +1212,7 @@ void v2c_free(v2c *c)
 {
     if (c == NULL)
         return;
+    c->cfg.on_event = NULL; /* closing the connection below would still report it */
     v2c_p2p_free(c);
     if (c->conn) {
         tp_conn_set_user(c->conn, NULL);
