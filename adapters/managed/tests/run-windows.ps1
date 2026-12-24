@@ -72,7 +72,7 @@ foreach ($arch in "x86", "x64") {
     } finally { subst $drive /d }
     Remove-Item -Recurse -Force "$state-root"
 
-    foreach ($how in @("restart", "restart-catch") * $Restarts) {
+    foreach ($how in @("restart", "restart-catch", "restart-com", "restart-stuck") * $Restarts) {
         $again = "$state-again"
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         $p = Launch $arch $again "-- 3 $how" "secret"
@@ -80,7 +80,9 @@ foreach ($arch in "x86", "x64") {
         $log = "" + (Get-Content (Join-Path $again "sample-client.log") -Raw -ErrorAction SilentlyContinue)
         Check "$arch a $how ends with the new start's exit code" ($p.ExitCode -eq 7) ("exit " + $p.ExitCode + ": " + $p.StandardError.ReadToEnd())
         Check "$arch ${how}: the client starts again, once, with nothing left of the first" (([regex]::Matches($log, "(?m)^connected")).Count -eq 2 -and $log -notmatch "WRONG|TWICE|UNKNOWN") $log
-        Check "$arch ${how}: at once" ($took -lt 15) ("{0:0.0} s" -f $took)
+        $noted = "" + (Get-Content (Join-Path $again "adapter.log") -Raw) -match "did not end cleanly"
+        if ($how -eq "restart-stuck") { Check "$arch ${how}: after a limited wait, and the log says so" ($took -lt 25 -and $noted) ("{0:0.0} s, {1}" -f $took, $noted) }
+        else { Check "$arch ${how}: at once" ($took -lt 15 -and -not $noted) ("{0:0.0} s, {1}" -f $took, $noted) }
         Check "$arch no password in any file after a $how" (-not (Select-String -Path (Join-Path $again "*") -Pattern "secret" -SimpleMatch -Quiet))
         Remove-Item -Recurse -Force $again
     }

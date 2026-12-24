@@ -112,7 +112,10 @@ namespace Openfsd.Adapters.Launcher
         private static void WaitForTheEnd()
         {
             ClientWindows.CloseMine();
-            Thread.Sleep(Timeout.Infinite);
+            // Join and not Sleep: only that lets COM calls into this thread's apartment through. What the client
+            // held of COM is let go while its domain is unloaded, by calls to the thread that made it, and the
+            // unloading waits for them, without an end.
+            Thread.CurrentThread.Join();
         }
 
         // --headless: install and run here, on the main (STA) thread.
@@ -149,25 +152,34 @@ namespace Openfsd.Adapters.Launcher
             }
         }
 
+        private const int UnloadMs = 8000;
+
         // Unload the client's domain, so that nothing it holds (a mutex, a file, a port) is in the new one's way.
-        private void EndClient()
+        // That runs its finalizers, and one that hangs holds it up for ever. So the user waits for it only so long;
+        // then false, and the new start has to do with what is left of the old one.
+        private bool EndClient()
         {
             ClientWindows.Settle(OwnWindow, clientEnded);
-            for (int tries = 1; ; tries++)
+            bool done = false;
+            string why = "it takes too long";
+            var unload = new Thread(() =>
+            {
                 try
                 {
                     using (ClientWindows.Wake(OwnWindow))
                         AppDomain.Unload(domain);
-                    return;
+                    done = true;
                 }
                 catch (CannotUnloadAppDomainException e)
                 {
-                    // It gives up after ten seconds.
-                    if (tries < 2)
-                        continue;
-                    Program.Note(o, "restart: the client did not end cleanly: " + e.Message);
-                    return;
+                    why = e.Message;
                 }
+            }) { Name = "unload", IsBackground = true };
+            unload.Start();
+            if (unload.Join(UnloadMs) && done)
+                return true;
+            Program.Note(o, "restart: the client did not end cleanly: " + why);
+            return false;
         }
 
         [DllImport("kernel32.dll")]
@@ -189,9 +201,10 @@ namespace Openfsd.Adapters.Launcher
         private void StartAgain(string password)
         {
             int rc = Program.ExitAdapter;
+            bool clean = false;
             try
             {
-                EndClient();
+                clean = EndClient();
                 ReleaseState();
                 var a = Environment.GetCommandLineArgs().Skip(1).ToList();
                 int own = a.IndexOf("--");
@@ -219,6 +232,8 @@ namespace Openfsd.Adapters.Launcher
             {
                 rc = Program.Fail(o, client, Program.ExitAdapter, client.Name + " could not start again: " + e.GetBaseException().Message);
             }
+            if (!clean) // what hung then would do it again
+                TerminateProcess(GetCurrentProcess(), (uint)rc);
             Environment.Exit(rc);
         }
 
