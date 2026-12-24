@@ -28,7 +28,7 @@ function Launch($arch, $state, $extra, $line) {
 }
 
 # The client's own settings, as a normal start leaves them.
-$env:SAMPLE_CLIENT_SHA256 = (Get-FileHash (Join-Path $dir "client\SampleClient.exe")).Hash.ToLower()
+$build = (Get-FileHash (Join-Path $dir "client\SampleClient.exe")).Hash.ToLower()
 $plain = Join-Path $env:TEMP ("openfsd-sample-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory $plain | Out-Null
 Start-Process (Join-Path $dir "client\SampleClient.exe") -ArgumentList "`"$plain`" 1 settings" -Wait
@@ -37,6 +37,7 @@ $ownHash = (Get-FileHash $own).Hash
 $places = @()
 
 foreach ($arch in "x86", "x64") {
+    $env:SAMPLE_CLIENT_SHA256 = $build
     & (Join-Path $dir "tests-$arch\Openfsd.Adapters.Tests.exe") (Join-Path $dir "layout.tsv")
     Check "$arch unit tests" ($LASTEXITCODE -eq 0)
 
