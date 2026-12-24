@@ -52,6 +52,7 @@
     X(gui_update)   \
     X(gui_clients)  \
     X(gui_input)    \
+    X(gui_icon)     \
     X(adapter)          \
     X(adapter_start)    \
     X(adapter_native)

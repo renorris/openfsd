@@ -2,7 +2,7 @@
 ; SPDX-License-Identifier: MIT
 
 ; The Windows installer of the GUI client (tools/client-dist.sh runs makensis):
-;   makensis -DVERSION=v2.1.0 -DSRC=dir-with-openfsd-client.exe-and-LICENSE.txt -DOUT=setup.exe client-setup.nsi
+;   makensis -DVERSION=v2.1.0 -DSRC=dir-with-openfsd-client.exe-and-LICENSE.txt -DICON=openfsd.ico -DOUT=setup.exe client-setup.nsi
 ; Per user, no administrator: %LOCALAPPDATA%\Programs\openfsd-client, so the
 ; client can replace itself and its adapters when it updates (docs/client.md).
 ; A Start menu entry, openfsd:// links, an optional desktop shortcut and an
@@ -26,6 +26,8 @@ InstallDir "$LOCALAPPDATA\Programs\openfsd-client"
 InstallDirRegKey HKCU "Software\openfsd-client" "InstallDir"
 BrandingText "openfsd ${VERSION}"
 
+!define MUI_ICON "${ICON}"
+!define MUI_UNICON "${ICON}"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APP}"

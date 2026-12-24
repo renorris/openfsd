@@ -433,12 +433,12 @@ GLFW_PLAT = win32_init.c win32_joystick.c win32_module.c win32_monitor.c win32_t
             win32_window.c wgl_context.c
 GLFW_DEFS = -D_GLFW_WIN32
 GUI_LIBS  = -lopengl32 -lgdi32 -luser32 -lshell32 -lversion
-# the application manifest (UTF-8 paths and arguments)
+# the application manifest (UTF-8 paths and arguments) and the icon
 WINDRES  ?= $(CC:%gcc=%windres)
 GUI_RES   = $(BUILD)/src/gui/client.res.o
-$(GUI_RES): src/gui/client.rc src/gui/client.exe.manifest Makefile
+$(GUI_RES): src/gui/client.rc src/gui/client.exe.manifest $(BUILD)/gen/openfsd.ico Makefile
 	@mkdir -p $(dir $@)
-	$(WINDRES) -o $@ $<
+	$(WINDRES) -I $(BUILD)/gen -o $@ $<
 else
 GLFW_PLAT = x11_init.c x11_monitor.c x11_window.c xkb_unicode.c glx_context.c posix_module.c \
             posix_poll.c posix_thread.c posix_time.c linux_joystick.c
@@ -562,6 +562,17 @@ $(FONTS_H): $(EMBED) third_party/fonts/Inter-Regular.ttf third_party/fonts/Inter
 	    FONT_MONO=third_party/fonts/JetBrainsMonoNL-Medium.ttf
 
 $(BUILD)/src/gui/fonts.o: $(FONTS_H)
+
+# The client's icon, drawn by a host tool: openfsd.ico is in the Windows
+# program and its installer, openfsd.icns in the macOS bundle
+# (tools/client-dist.sh asks for them by name).
+$(BUILD)/tools/icon: tools/icon.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -std=c99 -O2 -o $@ $<
+
+$(BUILD)/gen/openfsd.ico $(BUILD)/gen/openfsd.icns: $(BUILD)/gen/openfsd.%: $(BUILD)/tools/icon
+	@mkdir -p $(dir $@)
+	$(BUILD)/tools/icon $* $@
 
 $(SQLITE_OBJ): third_party/sqlite/sqlite3.c Makefile
 	@mkdir -p $(dir $@)

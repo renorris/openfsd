@@ -48,6 +48,10 @@ need no graphics library.
 | `make client-windows` | `openfsd-client.exe`, cross-built with mingw-w64 like `make windows` | `x86_64-w64-mingw32-gcc` |
 | `make gui-demo` | `build/gui-demo`, a demo network on loopback | nothing more |
 
+The icon is drawn at build time (`tools/icon.c`): the ring beside the name in the app, as an `.ico`
+in the Windows program and its installer and as an `.icns` in the macOS app. On Linux the window has
+none of its own.
+
 GLFW and Nuklear are compiled with their own flags, without the project's warnings, the way SQLite
 and Monocypher are. Project code is built with `-Werror`. GLFW's Wayland backend is not vendored.
 On Linux the client runs under X11, or under XWayland on a Wayland desktop. OpenGL 1.1 is enough:
