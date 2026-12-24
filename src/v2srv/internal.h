@@ -30,7 +30,9 @@
 #define V2S_TOKEN_MAX 96
 #define V2S_FSD_POS_MS 5000u            /* @ and % to plaintext clients */
 #define V2S_FSD_FAST_MS 200u            /* ^ after $SF */
-#define V2S_FSD_IDLE_POS_MS 30000u      /* peer positions while no plaintext client is online */
+#define V2S_FSD_IDLE_POS_PER_S 400u     /* peer positions a second while no plaintext client is online: the
+                                         * website and the data feeds alone read them */
+#define V2S_FSD_IDLE_POS_MAX_MS 30000u
 #define V2S_METAR_PER_SESSION 8
 #define V2S_METAR_TOTAL 32u
 
@@ -369,6 +371,7 @@ void v2s_bridge_lines(fsd_peer *peer, const char *p, size_t n);
 void v2s_bridge_send(v2s_sess *s, const v2_msg *m);
 /* Positions of v2 sessions to plaintext clients (each tick). */
 void v2s_bridge_positions(v2srv *v);
+uint32_t v2s_fsd_pos_ms(const v2srv *v, int real);
 /* Resolver for s's view (FSD callsigns <-> session ids). */
 void v2s_resolver(v2s_sess *s, v2_resolver *r);
 int v2s_is_fsd(v2srv *v, uint64_t id);

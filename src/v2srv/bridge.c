@@ -162,6 +162,17 @@ static void position_line(v2srv *v, v2s_sess *s, const v2_motion *m, int fast)
     v2s_bridge_lines(s->peer, v->lb.p, v->lb.len);
 }
 
+/* How often FSD hears where a v2 aircraft is. With no plaintext client online
+ * (real) that is for the overview page and the data feeds: as often, unless so
+ * many are online that it would cost the server for nobody's benefit. */
+uint32_t v2s_fsd_pos_ms(const v2srv *v, int real)
+{
+    uint32_t ms = (uint32_t)(((uint64_t)v->nonline + v->ndemo_up) * 1000u / V2S_FSD_IDLE_POS_PER_S);
+    if (real || ms < V2S_FSD_POS_MS)
+        return V2S_FSD_POS_MS;
+    return ms < V2S_FSD_IDLE_POS_MAX_MS ? ms : V2S_FSD_IDLE_POS_MAX_MS;
+}
+
 void v2s_bridge_positions(v2srv *v)
 {
     v2s_sess *s;
@@ -186,7 +197,7 @@ void v2s_bridge_positions(v2srv *v)
         if (fast) {
             s->next_fsd_fast = now + V2S_FSD_FAST_MS;
         } else {
-            s->next_fsd_pos = now + (real ? V2S_FSD_POS_MS : V2S_FSD_IDLE_POS_MS);
+            s->next_fsd_pos = now + v2s_fsd_pos_ms(v, real);
             s->next_fsd_fast = now + V2S_FSD_FAST_MS;
         }
     }

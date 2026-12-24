@@ -255,7 +255,7 @@ void v2s_demo_step(v2srv *v)
             world_update(v->wd, d->slot, &out);
         }
         if (d->peer != NULL && v2_time_diff(now, d->next_fsd_pos) >= 0) {
-            d->next_fsd_pos = now + (real ? V2S_FSD_POS_MS : V2S_FSD_IDLE_POS_MS);
+            d->next_fsd_pos = now + v2s_fsd_pos_ms(v, real);
             fsd_position(v, d, &m); /* may close the peer (v2s_demo_peer_closed) */
         }
     }
