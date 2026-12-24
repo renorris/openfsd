@@ -50,8 +50,12 @@ need no graphics library.
 
 GLFW and Nuklear are compiled with their own flags, without the project's warnings, the way SQLite
 and Monocypher are. Project code is built with `-Werror`. GLFW's Wayland backend is not vendored.
-On Linux the client runs under X11, or under XWayland on a Wayland desktop. OpenGL 2.1 is enough:
-the client draws with the fixed-function pipeline, so Mesa's software renderer (llvmpipe) works too.
+On Linux the client runs under X11, or under XWayland on a Wayland desktop. OpenGL 1.1 is enough:
+the client draws with the fixed-function pipeline, so Mesa's software renderer (llvmpipe) works too, and
+so does Windows without a graphics driver, on a virtual machine say. There the processor draws, and
+the client spends at most half its time on it. When a map frame takes more than 0.2 s, the map window
+says that the map is too slow on this computer instead of showing it, and leaves the network; the
+launcher and your clients work as always.
 
 ## Running
 
@@ -127,7 +131,8 @@ that runs a Windows program (Wine, or a script around a CrossOver bottle), the c
 Windows adapters as this computer's and starts them as `COMMAND PROGRAM ARGUMENTS`.
 `OPENFSD_CLIENT_ADAPTERS=DIR` says where installed adapters are, in place of the usual folder, and
 `OPENFSD_CLIENT_FIND=FILE` which clients there are (lines `ID DIRECTORY|VERSION`).
-`OPENFSD_CLIENT_KEYSTORE=off` leaves the key store alone.
+`OPENFSD_CLIENT_KEYSTORE=off` leaves the key store alone. `OPENFSD_CLIENT_DRAW_MS=N` pretends that
+the processor draws, N ms a frame.
 
 Options (`openfsd-client --help`):
 

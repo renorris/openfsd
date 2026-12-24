@@ -136,7 +136,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
 .PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene hooks contract crash-test fuzz \
-        client client-windows gui-demo clients-check adapters-check \
+        client client-windows gui-demo clients-check adapters-check pixelformat-check \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
         adapters-native-stub-x86 adapters-native-stub-x64 \
@@ -513,6 +513,10 @@ $(BUILD)/clients-test: $(CLIENTS_TEST_OBJ) $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
 
 clients-check: $(BUILD)/clients-test
 	bash tests/gui/clients.sh
+
+# The one change to the vendored GLFW (third_party/glfw/README.md).
+pixelformat-check:
+	CC="$(CC)" bash tests/gui/pixelformat.sh $(BUILD)/pixelformat
 
 # The adapter channel's publishing scripts, with made-up packages.
 adapters-check: $(BUILD)/release-sign

@@ -78,6 +78,15 @@ FILE *plat_fopen(const char *path, const char *mode);
 /* Open a web page in the user's browser. 0 or -1. */
 int plat_open_url(const char *url);
 
+/* Tell the user something when there is no window to say it in (Windows: a
+ * message box, since nobody sees its stderr; elsewhere nothing). */
+void plat_alert(const char *title, const char *text);
+/* For it, when no window opens. */
+#define CANNOT_OPEN                                                                                                    \
+    "openfsd can't open its window, because the graphics driver of this computer is missing or broken.\n\n"            \
+    "Install the newest driver from the maker of your graphics card (NVIDIA, AMD or Intel), restart the computer and "  \
+    "open openfsd again."
+
 /* ---- where programs are installed (adapters.h's gad_probe) ---- */
 
 /* The environment's `name`. 0, or -1 if it is not set or does not fit. */

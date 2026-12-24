@@ -1543,6 +1543,32 @@ static float card_height(const gui_map *g)
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+/* In place of the whole map. */
+static void draw_slow(gui_map *g, struct nk_context *ctx, float w, float h)
+{
+    struct nk_rect r = nk_rect(0, 0, w, h);
+    gw_push_bg(ctx, GW_BG);
+    nk_style_push_vec2(ctx, &ctx->style.window.padding, nk_vec2(w > 560.0f ? (w - 480.0f) / 2.0f : 40.0f, 0));
+    nk_window_set_bounds(ctx, "slow", r);
+    if (nk_begin(ctx, "slow", r, NK_WINDOW_NO_SCROLLBAR)) {
+        gw_space(ctx, clampf(h / 2.0f - 120.0f, 12.0f, 1e6f));
+        nk_layout_row_dynamic(ctx, 30.0f, 1);
+        gw_label(ctx, "The map is too slow on this computer", g->f.title, GW_TEXT, NK_TEXT_LEFT);
+        gw_wrapped(ctx, "It has no working graphics driver. If it has a graphics card, install the driver from the maker of "
+                   "the card (NVIDIA, AMD or Intel) and open the map again.", g->f.ui, GW_DIM);
+        gw_space(ctx, 6.0f);
+        gw_wrapped(ctx, "You don't need the map to fly or control: start your client from the openfsd window.", g->f.ui,
+                   GW_DIM);
+        gw_space(ctx, 10.0f);
+        nk_layout_row_static(ctx, GW_ROW, 160, 1);
+        if (gw_button(ctx, "Close window", 1))
+            g->request = GUI_MREQ_CLOSE;
+    }
+    nk_end(ctx);
+    nk_style_pop_vec2(ctx);
+    gw_pop_bg(ctx);
+}
+
 void gui_map_draw(gui_map *g, struct nk_context *ctx, float w, float h)
 {
     float side = clampf(w * 0.24f, 270.0f, 360.0f), mw = w - side;
@@ -1550,6 +1576,10 @@ void gui_map_draw(gui_map *g, struct nk_context *ctx, float w, float h)
     float mh = h - TOP_H - FOOT_H - ph;
     struct nk_rect map, card, zoom, conn;
     int show_conn = g->s == NULL;
+    if (g->slow) {
+        draw_slow(g, ctx, w, h);
+        return;
+    }
     if (mh < 120.0f) {
         ph -= 120.0f - mh;
         mh = 120.0f;

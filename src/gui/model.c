@@ -1227,3 +1227,19 @@ int gm_anim_interval_ms(const gm_model *m, const gm_view *v)
         return (int)ms;
     }
 }
+
+#define PACE_FRAMES 10u
+#define PACE_SLOW_S 0.2
+
+void gm_pace_add(gm_pace *p, double took_s)
+{
+    if (took_s < 0.0)
+        return;
+    if (p->n < PACE_FRAMES)
+        p->n++;
+    p->avg += (took_s - p->avg) / (double)p->n;
+}
+
+double gm_pace_gap(const gm_pace *p, double frame_s) { return 2.0 * p->avg > frame_s ? 2.0 * p->avg : frame_s; }
+
+int gm_pace_slow(const gm_pace *p) { return p->n >= PACE_FRAMES && p->avg > PACE_SLOW_S; }

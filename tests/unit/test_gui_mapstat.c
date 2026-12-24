@@ -56,7 +56,14 @@ static void test_round_trip(void)
     T_EQ_STR(r.reason, "the server said \"wait\"\n");
     T_EQ_STR(gms_state_name(GMS_RECONNECTING), "reconnecting");
     T_EQ_INT(r.p2p_offered, 0);
+    T_ASSERT(r.draw_ms == 0);
 
+    s.state = GMS_SLOW;
+    s.draw_ms = 412;
+    n = gms_format(&s, text, sizeof text);
+    T_ASSERT(n > 0 && gms_parse(&r, text, (size_t)n) == 0 && r.draw_ms == 412u);
+    T_EQ_INT(r.state, GMS_SLOW);
+    s.draw_ms = 0;
     s.state = GMS_ONLINE;
     s.auth = -1; /* no login yet */
     s.p2p_offered = -1; /* nor word about peer to peer */

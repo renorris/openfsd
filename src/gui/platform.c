@@ -240,6 +240,15 @@ static wchar_t *cred_target(const char *account)
     return wide(t);
 }
 
+void plat_alert(const char *title, const char *text)
+{
+    wchar_t *t = wide(title), *x = wide(text);
+    if (t != NULL && x != NULL)
+        (void)MessageBoxW(NULL, x, t, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    free(t);
+    free(x);
+}
+
 const char *plat_secret_store(void)
 {
     return "the Windows Credential Manager";
@@ -837,6 +846,12 @@ int plat_self_path(char *out, size_t cap)
         return 0;
     }
 #endif
+}
+
+void plat_alert(const char *title, const char *text)
+{
+    (void)title;
+    (void)text;
 }
 
 const char *plat_curl(void)

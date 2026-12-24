@@ -357,6 +357,18 @@ void gm_chat_open(gm_model *m, int ch); /* show it: unread = 0 */
  * -1 if nothing on the screen moves. */
 int gm_anim_interval_ms(const gm_model *m, const gm_view *v);
 
+/* The pace of a window the processor draws, without a graphics driver: half
+ * the time at most goes into drawing, the rest is for input and the network. */
+typedef struct {
+    unsigned n;
+    double avg; /* seconds a frame takes, over the last few */
+} gm_pace;
+void gm_pace_add(gm_pace *p, double took_s);
+/* From the start of one frame to the next, frame_s at least. */
+double gm_pace_gap(const gm_pace *p, double frame_s);
+/* A map this slow helps nobody: known after a few frames. */
+int gm_pace_slow(const gm_pace *p);
+
 /* Convert a pose: degrees, feet, knots. */
 void gm_pose_to(const v2_pose *p, double *lat, double *lon, double *alt_ft, double *gs_kt, double *trk_deg,
                 double *hdg_deg, double *vs_fpm);

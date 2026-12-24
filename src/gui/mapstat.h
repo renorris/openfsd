@@ -29,7 +29,7 @@
 #define GMS_STALE_S 4.0
 #define GMS_MAX 1024u
 
-enum { GMS_NONE = 0, GMS_CONNECTING, GMS_ONLINE, GMS_RECONNECTING, GMS_FAILED, GMS_CLOSED };
+enum { GMS_NONE = 0, GMS_CONNECTING, GMS_ONLINE, GMS_RECONNECTING, GMS_FAILED, GMS_CLOSED, GMS_SLOW };
 enum { GMS_CMD_NONE = 0, GMS_CMD_SHOW, GMS_CMD_CLOSE };
 
 typedef struct {
@@ -38,6 +38,7 @@ typedef struct {
     int auth;                     /* V2_AUTH_* of the login, -1 none yet */
     unsigned traffic;             /* sessions in view */
     int p2p_offered;              /* the network has peer to peer: 1, 0, -1 not known */
+    unsigned draw_ms;             /* a frame, drawn without a graphics driver; 0 with one */
     char reason[160];             /* why it failed or is reconnecting */
 } gms_status;
 

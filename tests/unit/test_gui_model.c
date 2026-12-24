@@ -697,6 +697,24 @@ static void test_pick_filter_anim(void)
     T_EQ_INT(gm_anim_interval_ms(m, &v), 1000);
     m->tr[0].on_screen = 0; /* off the screen it does not count */
     T_EQ_INT(gm_anim_interval_ms(m, &v), -1);
+    {
+        /* with a graphics driver nothing is measured, and the pace is the screen's */
+        gm_pace p = {0, 0.0};
+        int k;
+        T_ASSERT(gm_pace_gap(&p, 0.016) == 0.016 && !gm_pace_slow(&p));
+        for (k = 0; k < 40; k++)
+            gm_pace_add(&p, 0.0625); /* without: half the time is for the rest */
+        T_ASSERT(gm_pace_gap(&p, 0.016) == 0.125 && !gm_pace_slow(&p));
+        gm_pace_add(&p, 1.0); /* one hiccup is not a slow computer */
+        T_ASSERT(!gm_pace_slow(&p));
+        p.n = 0;
+        p.avg = 0.0;
+        for (k = 0; k < 9; k++)
+            gm_pace_add(&p, 0.5);
+        T_ASSERT(!gm_pace_slow(&p));
+        gm_pace_add(&p, 0.5);
+        T_ASSERT(gm_pace_slow(&p));
+    }
     gm_free(m);
 }
 

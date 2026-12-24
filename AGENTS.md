@@ -19,6 +19,7 @@ make hooks      # once per clone: the pre-commit hook adds those headers to stag
 make ctl-check  # install.sh (openfsdctl) against this tree: lint, helpers, what it relies on
 make adapter-lib      # the adapter library for this host; make adapter-windows: openfsd_adapter.dll, x86 and x64
 make clients-check adapters-check   # the launcher and the adapter channel against fake adapters
+make pixelformat-check  # the one change to the vendored GLFW: nothing differs where there is a graphics driver
 make adapter-probe    # build/adapter-probe: another pilot or controller, scripted (tests/adapter/probe.c)
 make dist       # dist/openfsd-linux-ARCH.tar.gz, the bundle install.sh installs
 make sim SIM_SEEDS=N SIM_STEPS=M   # seeded Raft cluster simulation (long sweeps: not on a workstation)

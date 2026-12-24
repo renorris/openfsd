@@ -50,6 +50,7 @@ typedef struct {
     char chat[GM_TEXT_LEN];
     char tune[12];
     int show_log;      /* the bottom panel shows the log, not a chat channel */
+    int slow;          /* this computer draws the map too slowly: it says so instead */
     int panel_closed;  /* the bottom panel is folded away */
     int follow;        /* keep the map centred on the selection */
     int drag;          /* a drag on the map is in progress */

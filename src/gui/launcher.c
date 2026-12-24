@@ -574,7 +574,7 @@ static int open_map(launcher *a, char *why, size_t cap)
     form_to_settings(a);
     save_settings(a);
     i = a->set.sel;
-    if (i >= 0 && a->map_seen[i] == GMS_FAILED)
+    if (i >= 0 && (a->map_seen[i] == GMS_FAILED || a->map_seen[i] == GMS_SLOW))
         (void)map_command(a, i, GMS_CMD_CLOSE); /* its window gave up: this one takes its place */
     gm_str_init(&s, cidz, sizeof cidz);
     gm_str_u64(&s, cid);
@@ -655,7 +655,7 @@ static void map_poll(launcher *a, double now)
         shown = state == GMS_ONLINE         ? GUI_MAP_ONLINE
                 : state == GMS_CONNECTING   ? GUI_MAP_CONNECTING
                 : state == GMS_RECONNECTING ? GUI_MAP_RECONNECTING
-                : state == GMS_FAILED       ? GUI_MAP_FAILED
+                : state == GMS_FAILED || state == GMS_SLOW ? GUI_MAP_FAILED
                 : a->map_started[i] > 0.0 && now - a->map_started[i] < MAP_START_S && a->child[i] != NULL
                     ? GUI_MAP_STARTING
                     : GUI_MAP_NONE;
@@ -691,6 +691,10 @@ static void map_poll(launcher *a, double now)
                 }
                 break;
             case GUI_MAP_FAILED:
+                if (state == GMS_SLOW) {
+                    gm_str_puts(&s, "The map is too slow here without a graphics driver");
+                    break;
+                }
                 gm_str_puts(&s, "Couldn't connect");
                 if (st.reason[0]) {
                     gm_str_puts(&s, ": ");
@@ -1304,6 +1308,7 @@ int launcher_run(const gopts *o)
     struct nk_context *ctx;
     char err[160], path[1100];
     double last_draw = -1.0;
+    gm_pace pace = {0, 0.0};
     int followup = 2, rc = 0;
 
     a.o = o;
@@ -1379,6 +1384,9 @@ int launcher_run(const gopts *o)
                   (float)o->scale, err, sizeof err);
     if (a.b == NULL) {
         fprintf(stderr, "openfsd-client: %s\n", err);
+        if (o->exit_after <= 0.0) {
+            plat_alert("openfsd client", CANNOT_OPEN);
+        }
         rc = 1;
         goto early;
     }
@@ -1418,7 +1426,7 @@ int launcher_run(const gopts *o)
         double now = gb_time(), until;
         int wait_ms, shoot;
         unsigned ev;
-        until = followup > 0 ? last_draw + FRAME_S : a.poll_next;
+        until = followup > 0 ? last_draw + gm_pace_gap(&pace, FRAME_S) : a.poll_next;
         if (o->exit_after > 0.0 && until > o->exit_after)
             until = o->exit_after;
         wait_ms = (int)((until - now) * 1000.0);
@@ -1447,7 +1455,7 @@ int launcher_run(const gopts *o)
         if (poll(&a, now))
             followup = followup > 1 ? followup : 1;
         shoot = o->exit_after > 0.0 && now >= o->exit_after;
-        if (shoot || ((ev > 0 || followup > 0) && now - last_draw >= FRAME_S)) {
+        if (shoot || ((ev > 0 || followup > 0) && now - last_draw >= gm_pace_gap(&pace, FRAME_S))) {
             float w, h;
             buf shot;
             gb_input_end(a.b);
@@ -1467,6 +1475,7 @@ int launcher_run(const gopts *o)
             }
             buf_free(&shot);
             last_draw = now;
+            gm_pace_add(&pace, gb_soft_s(a.b));
             followup = ev > 0 ? 2 : followup > 0 ? followup - 1 : 0;
             if (shoot)
                 break;

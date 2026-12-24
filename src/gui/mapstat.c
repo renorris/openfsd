@@ -16,7 +16,7 @@
 #define SEP "/"
 #endif
 
-static const char *const STATES[] = {"none", "connecting", "online", "reconnecting", "failed", "closed"};
+static const char *const STATES[] = {"none", "connecting", "online", "reconnecting", "failed", "closed", "slow"};
 static const char *const CMDS[] = {"none", "show", "close"};
 
 static int is_hex(const char *z, size_t n)
@@ -74,12 +74,20 @@ const char *gms_state_name(int state)
 
 const char *gms_cmd_name(int cmd) { return cmd >= 0 && cmd < (int)(sizeof CMDS / sizeof CMDS[0]) ? CMDS[cmd] : "none"; }
 
+static void put_u(buf *b, unsigned v)
+{
+    char num[24];
+    int k = 0;
+    do
+        num[k++] = (char)('0' + v % 10u);
+    while ((v /= 10u) != 0u);
+    while (k > 0)
+        buf_putc(b, num[--k]);
+}
+
 int gms_format(const gms_status *s, char *out, size_t cap)
 {
     buf b;
-    char num[24];
-    int k = 0;
-    unsigned v = s->traffic;
     int n;
     buf_init(&b, cap > 1u ? cap - 1u : 1u);
     buf_puts(&b, "{\"state\":");
@@ -89,11 +97,11 @@ int gms_format(const gms_status *s, char *out, size_t cap)
     buf_puts(&b, ",\"auth\":");
     json_put_string(&b, s->auth == V2_AUTH_DEVICE ? "device" : s->auth == V2_AUTH_PASSWORD ? "password" : "");
     buf_puts(&b, ",\"traffic\":");
-    do
-        num[k++] = (char)('0' + v % 10u);
-    while ((v /= 10u) != 0u);
-    while (k > 0)
-        buf_putc(&b, num[--k]);
+    put_u(&b, s->traffic);
+    if (s->draw_ms > 0) {
+        buf_puts(&b, ",\"draw_ms\":");
+        put_u(&b, s->draw_ms);
+    }
     if (s->p2p_offered >= 0)
         buf_puts(&b, s->p2p_offered ? ",\"p2p_offered\":true" : ",\"p2p_offered\":false");
     buf_puts(&b, ",\"reason\":");
@@ -133,6 +141,11 @@ int gms_parse(gms_status *s, const char *text, size_t n)
         int64_t v = 0;
         if (json_int(&t[k], 0, 0xFFFFFFFF, &v) == 0)
             s->traffic = (unsigned)v;
+    }
+    if ((k = json_get(t, 0, "draw_ms")) >= 0) {
+        int64_t v = 0;
+        if (json_int(&t[k], 0, 0xFFFFFFFF, &v) == 0)
+            s->draw_ms = (unsigned)v;
     }
     if ((k = json_get(t, 0, "p2p_offered")) >= 0) {
         int on = 0;
