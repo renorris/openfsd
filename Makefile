@@ -27,6 +27,8 @@
 #   make gui-demo   build/gui-demo: a loopback v2 server with simulated traffic for the client
 #   make liblink    the FSD link library (src/link/link.h): static + shared for this host, and
 #                   link.dll + import library for Windows x64 and x86 (build/liblink*/)
+#   make adapters-native  the generic part of the native client adapters (adapters/native/) for Windows
+#                   x86 and x64: build/adapters-native/ARCH/. adapters/native/build.sh makes an adapter of it
 #   make motion-replay   build the v2 motion replay tool (tools/motion-replay.c)
 #   make motion-check    replay the synthetic corpus and assert the motion acceptance rule
 #   make motion-vectors  regenerate tests/fixtures/v2/motion/*.tsv (after a deliberate model change)
@@ -76,6 +78,8 @@ GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c sr
 # updates, the pure half: version order, release choice, the signed manifest
 GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c src/gui/adapters.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
+# The native client adapters' pure files (below): in the unit tests of every platform.
+NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o
 
 # AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
 ifeq ($(XDP),1)
@@ -126,6 +130,8 @@ SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
 .PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene hooks contract crash-test fuzz \
         client client-windows gui-demo \
+        adapters-native adapters-native-x86 adapters-native-x64 native-parts \
+        adapters-native-stub-x86 adapters-native-stub-x64 \
         motion-replay motion-check motion-vectors dist ctl-check
 
 all: $(BIN)
@@ -141,7 +147,7 @@ $(VARIANT): FORCE
 $(BIN): $(MAIN_OBJ) $(LIB_OBJ) $(VARIANT)
 	$(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
-$(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(GUI_CORE_OBJ) $(LIB_OBJ)
+$(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(GUI_CORE_OBJ) $(NATIVE_PURE_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 test: $(BUILD)/unit-tests
@@ -300,6 +306,64 @@ liblink-windows:
 	$(MAKE) BUILD=build/liblink-win32 CC=i686-w64-mingw32-gcc AR=i686-w64-mingw32-ar \
 	        CFLAGS="$(LINK_LIB_CFLAGS)" LINK_LIB_LIBS="-lws2_32 -lbcrypt -ladvapi32" \
 	        build/liblink-win32/liblink.a build/liblink-win32/link.dll
+
+# The native client adapters (adapters/native/, docs/adapters.md): what is
+# generic, for Windows x86 and x64. libhost.a goes into an adapter's DLL,
+# launch.o and liblaunch.a into its launcher; adapters/native/build.sh links
+# them with a client's private part. scan.c and wire.c are pure and in the
+# unit tests (NATIVE_PURE_OBJ, above).
+NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o
+NATIVE_COMMON = $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/winutil.o
+NATIVE_HOST   = $(NATIVE_COMMON) $(BUILD)/adapters/native/host.o $(BUILD)/adapters/native/guard.o \
+                $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/scan.o
+NATIVE_LAUNCH = $(NATIVE_COMMON) $(BUILD)/adapters/native/find.o $(BUILD)/adapters/native/inject.o
+NATIVE_OBJ    = $(sort $(NATIVE_HOST) $(NATIVE_LAUNCH) $(BUILD)/adapters/native/launch.o)
+$(sort $(NATIVE_OBJ) $(NATIVE_PURE_OBJ)): ALL_CFLAGS += -Iadapters/native -isystem third_party/minhook/include
+
+# Vendored MinHook: its own flags, no -Werror.
+MINHOOK_OBJ = $(patsubst %.c,$(BUILD)/%.o,$(wildcard third_party/minhook/src/*.c third_party/minhook/src/hde/*.c))
+$(BUILD)/third_party/minhook/%.o: third_party/minhook/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(CFLAGS) -w -c -o $@ $<
+
+$(BUILD)/libhost.a: $(NATIVE_HOST) $(NATIVE_CORE) $(MINHOOK_OBJ)
+	@rm -f $@
+	$(AR) rcs $@ $^
+
+$(BUILD)/liblaunch.a: $(NATIVE_LAUNCH) $(NATIVE_CORE) $(BUILD)/src/crypto/sha256.o $(BUILD)/src/crypto/encode.o
+	@rm -f $@
+	$(AR) rcs $@ $^
+
+$(BUILD)/launch-res.o: adapters/native/launch.rc adapters/native/launch.manifest
+	@mkdir -p $(dir $@)
+	$(WINDRES) -I adapters/native -o $@ $<
+
+native-parts: $(BUILD)/libhost.a $(BUILD)/liblaunch.a $(BUILD)/adapters/native/launch.o $(BUILD)/launch-res.o
+
+# SSE arithmetic: a client may run its threads with the x87 unit in single
+# precision. The stack is realigned: the client's compiler keeps it at 4 bytes.
+adapters-native-x86:
+	$(MAKE) BUILD=build/adapters-native/x86 CC=i686-w64-mingw32-gcc AR=i686-w64-mingw32-ar WINDRES=i686-w64-mingw32-windres \
+	        CFLAGS="$(CFLAGS) -msse2 -mfpmath=sse -mstackrealign" native-parts
+
+adapters-native-x64:
+	$(MAKE) BUILD=build/adapters-native/x64 CC=x86_64-w64-mingw32-gcc AR=x86_64-w64-mingw32-ar \
+	        WINDRES=x86_64-w64-mingw32-windres native-parts
+
+adapters-native: adapters-native-x86 adapters-native-x64
+
+# The tests' stand-in for the adapter library (adapters/native/tests/).
+$(BUILD)/stub/openfsd_adapter.dll: $(BUILD)/adapters/native/tests/stub.o
+	@mkdir -p $(dir $@)
+	$(CC) -shared -static -static-libgcc -o $@ $^ -Wl,--out-implib,$(BUILD)/stub/libopenfsd_adapter.dll.a
+$(BUILD)/adapters/native/tests/stub.o: ALL_CFLAGS += -DOA_BUILD_DLL
+
+adapters-native-stub-x86:
+	$(MAKE) BUILD=build/adapters-native/x86 CC=i686-w64-mingw32-gcc CFLAGS="$(CFLAGS) -msse2 -mfpmath=sse -mstackrealign" \
+	        build/adapters-native/x86/stub/openfsd_adapter.dll
+
+adapters-native-stub-x64:
+	$(MAKE) BUILD=build/adapters-native/x64 CC=x86_64-w64-mingw32-gcc build/adapters-native/x64/stub/openfsd_adapter.dll
 
 # The GUI client (make client, make client-windows; docs/client.md): the
 # headless half above (GUI_CORE_OBJ) plus the Nuklear screens, the GLFW
@@ -473,4 +537,4 @@ clean:
 
 -include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
-         $(CDRV_OBJ:.o=.d)
+         $(CDRV_OBJ:.o=.d) $(NATIVE_OBJ:.o=.d)
