@@ -34,6 +34,7 @@ struct hub_node {
     hub_node *mnext;       /* messages only: the next message */
     int type;
     int code, error, flags;
+    unsigned gen;          /* OFFLINE: which oa_connect it ends */
     uint64_t session;
     hub_peer *p;           /* peer events */
     oa_msg *msg;           /* messages (one allocation) */
@@ -67,9 +68,12 @@ struct hub {
     unsigned gen;
     hub_cmd *chead, *ctail;
     size_t out_bytes;
+    /* Where the client is, as it said last: about the login `mine` as far as
+     * it knew, 0: about the next one. Another login must not start with it. */
+    unsigned mine, own_gen, ctl_gen;
     oa_own own;
     uint64_t own_t;
-    int own_new, have_own;
+    int own_new;
     oa_controller ctl;
     int ctl_new;
     /* time */
@@ -513,10 +517,13 @@ void hub_end(hub *h, unsigned gen, int code, int error, const char *text)
     if (e != NULL) {
         e->code = code;
         e->error = error;
+        e->gen = gen;
         push(h, e);
         h->ends++;
     } else {
         h->lost++;
+        if (h->mine == gen)
+            h->mine = 0;
     }
     mutex_unlock(&h->mu);
 }
@@ -768,7 +775,11 @@ static int take(hub *h, uint64_t now, oa_event *ev, pose_src *ps, int *with_pose
         }
         p = NULL;
         break;
-    case OA_EV_OFFLINE: h->ends--; break;
+    case OA_EV_OFFLINE:
+        h->ends--;
+        if (h->mine == e->gen)
+            h->mine = 0; /* now the client knows */
+        break;
     default: break;
     }
     if (e == h->link_down)
@@ -941,7 +952,12 @@ int hub_connect(hub *h, const oa_login *in)
         if (h->gen == 0) /* 0: no session */
             c->gen = h->gen = 1;
         h->st.state = 1;
-        h->own_new = h->have_own; /* a new session starts from where the aircraft is */
+        h->mine = h->gen;
+        /* What the client said since the last login ended is about this one;
+         * what is left of that login is not. */
+        h->own_new = h->own_new && h->own_gen == 0;
+        h->ctl_new = h->ctl_new && h->ctl_gen == 0;
+        h->own_gen = h->ctl_gen = h->gen;
         set_callsign(h, l.callsign);
         cmd_push(h, c);
         c = NULL;
@@ -960,6 +976,7 @@ static void end_call(hub *h, int type)
     mutex_lock(&h->mu);
     c->gen = h->up ? h->gen : 0u;
     h->up = 0;
+    h->mine = 0;
     h->st.state = 0;
     cmd_push(h, c);
     mutex_unlock(&h->mu);
@@ -1010,21 +1027,22 @@ int hub_set_own(hub *h, const oa_own *own, uint64_t now)
     if (!isfinite(o.lat) || !isfinite(o.lon) || !isfinite(o.alt_ft) || o.lat < -90.0 || o.lat > 90.0)
         return -1;
     mutex_lock(&h->mu);
-    if (h->own_new && h->own.teleported)
+    if (h->own_new && h->own_gen == h->mine && h->own.teleported)
         o.teleported = 1; /* the frame it replaces said so */
     h->own = o;
     h->own_t = now;
-    h->own_new = h->have_own = 1;
+    h->own_new = 1;
+    h->own_gen = h->mine;
     poke(h);
     mutex_unlock(&h->mu);
     return 0;
 }
 
-int hub_take_own(hub *h, oa_own *out, uint64_t *t)
+int hub_take_own(hub *h, unsigned gen, oa_own *out, uint64_t *t)
 {
     int r;
     mutex_lock(&h->mu);
-    r = h->own_new;
+    r = h->own_new && h->own_gen == gen;
     if (r) {
         *out = h->own;
         *t = h->own_t;
@@ -1054,16 +1072,17 @@ int hub_set_controller(hub *h, const oa_controller *in)
     mutex_lock(&h->mu);
     h->ctl = c;
     h->ctl_new = 1;
+    h->ctl_gen = h->mine;
     poke(h);
     mutex_unlock(&h->mu);
     return 0;
 }
 
-int hub_take_controller(hub *h, oa_controller *out)
+int hub_take_controller(hub *h, unsigned gen, oa_controller *out)
 {
     int r;
     mutex_lock(&h->mu);
-    r = h->ctl_new;
+    r = h->ctl_new && h->ctl_gen == gen;
     if (r) {
         *out = h->ctl;
         h->ctl_new = 0;

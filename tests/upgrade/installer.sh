@@ -65,7 +65,16 @@ seed_old() { # ADMIN-PASSWORD [WEB]
     probe add "$state" "${2:-$WEB}" 1 "$1" # the last change before the move
 }
 old_password() { sed -n 's/^.*Password: //p' | tail -n 1 | tr -d '[:space:]'; }
+# Nothing secret stays in /tmp once the installer is gone: password hashes, a database's password, tokens
+no_leftovers() {
+    local f
+    f=$(grep -rlaE --exclude-dir="$(basename "$work")" -e '\$2[aby]\$[0-9]{2}\$' -e '(PGPASSWORD|MYSQL_PWD|DATABASE_SOURCE_NAME)=|JWT_SECRET_KEY"' -e "$(printf '%s' "$PGPW" | sed 's/[^A-Za-z0-9]/./g')" /tmp 2>/dev/null)
+    [ -z "$f" ] || fail "secrets are left in $f"
+    compgen -G '/tmp/openfsdctl-run.*' && fail "working files are left"
+    return 0
+}
 check_new() { # [WEB]
+    no_leftovers
     [ "$(systemctl is-active openfsd)" = active ] || fail "the new service is not running"
     is_new "${1:-$WEB}" || fail "it is not the new server that answers"
     probe check "$state" "${1:-$WEB}" "$FSD"
@@ -75,6 +84,7 @@ check_new() { # [WEB]
     grep -q 'officially unsupported' "$work/install.out" || fail "the summary does not say that the old port is unsupported"
 }
 check_old() { # [WEB]
+    no_leftovers
     wait_for web_up "${1:-$WEB}"
     wait_for fsd_up
     is_new "${1:-$WEB}" && fail "the new server still answers"
@@ -85,7 +95,7 @@ wipe() {
     systemctl stop openfsd fsd fsdweb >/dev/null 2>&1
     [ -x "$CTL" ] && "$CTL" uninstall --purge >/dev/null 2>&1
     pkill -9 -x fsd; pkill -9 -x fsdweb
-    rm -rf /etc/systemd/system/{fsd,fsdweb,openfsd}.service /etc/systemd/system/openfsd.service.d /etc/openfsd /var/lib/openfsd /srv/old /usr/local/share/openfsd /usr/local/bin/openfsd /tmp/openfsd-install.*
+    rm -rf /etc/systemd/system/{fsd,fsdweb,openfsd}.service /etc/systemd/system/openfsd.service.d /etc/openfsd /var/lib/openfsd /srv/old /usr/local/share/openfsd /usr/local/bin/openfsd /tmp/openfsd-install* /tmp/openfsdctl*
     systemctl daemon-reload
     systemctl reset-failed >/dev/null 2>&1
     if command -v docker >/dev/null; then

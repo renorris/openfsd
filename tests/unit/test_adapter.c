@@ -1218,6 +1218,369 @@ static void test_hold(void)
     h_free(&h);
 }
 
+/* ---- the next login ----------------------------------------------------------------------- */
+
+/* What t was told of the frequencies and facility of `from`: how often it was another facility than want. */
+static int other_facility(const at *t, size_t mark, const char *from, int want)
+{
+    int n = 0;
+    size_t i;
+    for (i = mark; i < t->nev; i++)
+        n += t->ev[i].type == OA_EV_MESSAGE && t->ev[i].mtype == OA_MSG_ATC_CONFIG && strcmp(t->ev[i].from, from) == 0 &&
+             t->ev[i].facility != want;
+    return n;
+}
+
+/* 20 nm north of parked: another airport, in the same view. */
+#define THERE_M 37000.0
+static void elsewhere(double t, oa_own *o)
+{
+    (void)t;
+    at_enu(THERE_M, 0.0, 70.0, o);
+    o->on_ground = 1;
+    o->squawk = 4321;
+}
+
+static void elsewhere_flying(double t, oa_own *o)
+{
+    straight(t, o);
+    o->lat += THERE_M / M_DEG;
+    o->squawk = 4321;
+}
+
+static double north_m(double lat) { return (lat - LAT0) * M_DEG; }
+
+/* Runs for us; b is asked every 20 ms where cs is. Returns how often it was seen near the place it left, or -1
+ * if it was never seen. *first: when it was first seen at the new one, after the start (us). */
+static int seen_at_old(ah *h, at *b, const char *cs, uint64_t us, uint64_t *first)
+{
+    uint64_t t0 = h->sm.now;
+    int old = 0, seen = 0;
+    oa_pose p;
+    *first = 0;
+    while (h->sm.now < t0 + us) {
+        h_run(h, 20 * MS);
+        if (pose_of(b, cs, &p) != 0)
+            continue;
+        seen = 1;
+        if (north_m(p.lat) < THERE_M / 2)
+            old++;
+        else if (*first == 0)
+            *first = h->sm.now - t0;
+    }
+    return seen ? old : -1;
+}
+
+static void test_next_login(void)
+{
+    ah h;
+    at *a, *b, *c, *d, *s;
+    const rec *r;
+    oa_msg m;
+    oa_pose p;
+    size_t ma, mb;
+    uint64_t first, was;
+    const char *gnd = "";
+    int k;
+
+    T_CASE("adapter: a controller logs off and in again as an observer: nothing of the position is left");
+    h_init(&h, 31);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    s = a_new(&h, NULL);
+    c = a_new(&h, NULL);
+    d = a_new(&h, NULL);
+    a_pilot(b, "BAW1", 1004);
+    a_fly(b, parked2, 10);
+    T_EQ_INT(a_login_pw(s, OA_ATC, "EIDW_SUP", 1000, 11, "pw"), 0);
+    a_place(s, 0, 0, LAT0, LON0);
+    a_atc(a, "EIDW_APP", 1005);
+    a_place(a, 5, 119550, LAT0, LON0);
+    h_run(&h, 5 * SEC);
+    r = find_msg(b, 0, OA_MSG_ATC_CONFIG, "EIDW_APP");
+    T_ASSERT(r != NULL && r->facility == 5);
+    hub_disconnect(a->hb);
+    h_run(&h, 2 * SEC);
+    ma = a->nev;
+    mb = b->nev;
+    T_EQ_INT(a_login_pw(a, OA_OBSERVER, "EIDW_OBS", 1005, 1, "pw"), 0);
+    h_run(&h, 4 * SEC);
+    T_EQ_INT(state_of(a), 2); /* not "Invalid position for rating" */
+    T_EQ_INT(count(a, ma, OA_EV_OFFLINE, NULL), 0);
+    T_ASSERT(find_msg(b, mb, OA_MSG_ATC_CONFIG, "EIDW_OBS") == NULL);
+    a_place(a, 0, 0, LAT0, LON0); /* what the client says once it is online */
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_EQ_INT(other_facility(b, mb, "EIDW_OBS", 0), 0);
+    T_ASSERT(find_msg(b, mb, OA_MSG_ATC_CONFIG, "EIDW_OBS") != NULL);
+
+    T_CASE("adapter: another position: nobody sees the last one's facility, frequency or place under the new callsign");
+    hub_disconnect(a->hb);
+    h_run(&h, 2 * SEC);
+    a_atc(a, "EIDW_APP", 1005);
+    a_place(a, 5, 119550, LAT0, LON0);
+    h_run(&h, 4 * SEC);
+    hub_disconnect(a->hb);
+    mb = b->nev;
+    a_atc(a, "EINN_TWR", 1005); /* at once */
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_ASSERT(find_msg(b, mb, OA_MSG_ATC_CONFIG, "EINN_TWR") == NULL);
+    T_EQ_INT(count(b, mb, OA_EV_POSITION, "EINN_TWR"), 0);
+    T_ASSERT(pose_of(b, "EINN_TWR", &p) != 0);
+    a_place(a, 4, 118700, LAT0 + 0.2, LON0);
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(other_facility(b, mb, "EINN_TWR", 4), 0);
+    T_EQ_INT(pose_of(b, "EINN_TWR", &p), 0);
+    T_ASSERT(fabs(p.lat - LAT0 - 0.2) < 1e-6);
+
+    T_CASE("adapter: a position given before oa_connect is the new login's");
+    a_place(d, 2, 121650, LAT0, LON0); /* the first login ever, too */
+    h_run(&h, 1 * SEC);
+    mb = b->nev;
+    a_atc(d, "EIDW_RMP", 1007);
+    h_run(&h, 3 * SEC);
+    r = find_msg(b, mb, OA_MSG_ATC_CONFIG, "EIDW_RMP");
+    T_ASSERT(r != NULL && r->facility == 2 && r->freq == 121650);
+    for (k = 0; k < 2; k++) {
+        gnd = k == 0 ? "EIDW_GND" : "EIDW_DEL";
+        hub_disconnect(a->hb);
+        if (k == 0)
+            h_run(&h, 2 * SEC); /* and once without giving the library time to notice the end */
+        mb = b->nev;
+        a_place(a, 3, 121800, LAT0 + 0.1, LON0);
+        if (k == 0)
+            h_run(&h, 3 * SEC);
+        a_atc(a, gnd, 1005);
+        h_run(&h, 3 * SEC);
+        T_EQ_INT(state_of(a), 2);
+        r = find_msg(b, mb, OA_MSG_ATC_CONFIG, gnd);
+        T_ASSERT(r != NULL && r->facility == 3 && r->freq == 121800);
+        T_EQ_INT(other_facility(b, mb, gnd, 3), 0);
+        T_EQ_INT(pose_of(b, gnd, &p), 0);
+        T_ASSERT(fabs(p.lat - LAT0 - 0.1) < 1e-6);
+    }
+
+    T_CASE("adapter: a restarted server and a hold do not lose the position");
+    server_down(&h); /* a new server only has what this one says */
+    server_forgets(&h);
+    server_up(&h);
+    h_run(&h, 12 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    a_fly(c, parked2, 10);
+    a_pilot(c, "KLM1", 1006); /* the others have it already */
+    h_run(&h, 3 * SEC);
+    r = find_msg(c, 0, OA_MSG_ATC_CONFIG, gnd);
+    T_ASSERT(r != NULL && r->facility == 3 && r->freq == 121800);
+    hub_abandon(a->hb);
+    h_run(&h, 2 * SEC);
+    a_atc(a, gnd, 1005);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    hub_disconnect(c->hb);
+    server_down(&h);
+    server_forgets(&h);
+    server_up(&h);
+    h_run(&h, 12 * SEC);
+    mb = c->nev;
+    a_pilot(c, "KLM1", 1006);
+    h_run(&h, 3 * SEC);
+    r = find_msg(c, mb, OA_MSG_ATC_CONFIG, gnd);
+    T_ASSERT(r != NULL && r->facility == 3 && r->freq == 121800);
+    T_EQ_INT(pose_of(b, gnd, &p), 0);
+    T_ASSERT(fabs(p.lat - LAT0 - 0.1) < 1e-6);
+
+    T_CASE("adapter: what a client says before it knows that its session was ended is not for the next login");
+    a->lazy = 1;
+    m = msg(OA_MSG_KILL, OA_TO_PEER, NULL, "Bye");
+    m.target_name = gnd;
+    T_EQ_INT(hub_send(s->hb, &m), 0);
+    h_run(&h, 2 * SEC);
+    a_place(a, 5, 119550, LAT0, LON0); /* it has not taken the OFFLINE yet */
+    a->lazy = 0;
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(a->ev[a->nev - 1u].type, OA_EV_OFFLINE);
+    T_EQ_INT(a->ev[a->nev - 1u].code, OA_OFF_KILLED);
+    ma = a->nev;
+    mb = b->nev;
+    T_EQ_INT(a_login_pw(a, OA_OBSERVER, "EIDW_OBS", 1005, 1, "pw"), 0);
+    h_run(&h, 4 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_EQ_INT(count(a, ma, OA_EV_OFFLINE, NULL), 0);
+    T_ASSERT(find_msg(b, mb, OA_MSG_ATC_CONFIG, "EIDW_OBS") == NULL);
+    m.target_name = "EIDW_OBS";
+    T_EQ_INT(hub_send(s->hb, &m), 0);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(state_of(a), 0);
+    a_place(a, 4, 118600, LAT0, LON0); /* now it knows: this is for the next one */
+    h_run(&h, 1 * SEC);
+    a_atc(a, "EIDW_TWR", 1005);
+    h_run(&h, 3 * SEC);
+    r = find_msg(b, mb, OA_MSG_ATC_CONFIG, "EIDW_TWR");
+    T_ASSERT(r != NULL && r->facility == 4 && r->freq == 118600);
+    h_free(&h);
+
+    T_CASE("adapter: two logins in a row, before the library has seen the first: each gets what was said about it");
+    {
+        hub *hb = hub_new(NULL, NULL);
+        oa_login l;
+        oa_controller pos, got;
+        oa_own o, f;
+        uint64_t t = 0;
+        memset(&l, 0, sizeof l);
+        l.size = sizeof l;
+        l.role = OA_ATC;
+        l.callsign = "EIDW_APP";
+        l.password = "pw";
+        l.cid = 1005;
+        memset(&pos, 0, sizeof pos);
+        pos.size = sizeof pos;
+        pos.ncentres = 1;
+        memset(&o, 0, sizeof o);
+        o.size = sizeof o;
+        T_EQ_INT(hub_connect(hb, &l), 0); /* 1 */
+        pos.facility = 5;
+        o.squawk = 1000;
+        o.teleported = 1;
+        T_EQ_INT(hub_set_controller(hb, &pos) + hub_set_own(hb, &o, 10), 0);
+        hub_disconnect(hb);
+        T_EQ_INT(hub_connect(hb, &l), 0); /* 2 */
+        T_ASSERT(!hub_take_controller(hb, 1, &got) && !hub_take_controller(hb, 2, &got));
+        T_ASSERT(!hub_take_own(hb, 1, &f, &t) && !hub_take_own(hb, 2, &f, &t));
+        pos.facility = 0;
+        o.squawk = 2000;
+        o.teleported = 0;
+        T_EQ_INT(hub_set_controller(hb, &pos) + hub_set_own(hb, &o, 20), 0);
+        T_ASSERT(!hub_take_controller(hb, 1, &got) && !hub_take_own(hb, 1, &f, &t)); /* the library is still at 1 */
+        T_ASSERT(hub_take_controller(hb, 2, &got) && got.facility == 0);
+        T_ASSERT(hub_take_own(hb, 2, &f, &t) && f.squawk == 2000 && f.teleported == 0 && t == 20);
+        hub_free(hb);
+    }
+
+    T_CASE("adapter: a pilot logs off at one airport and on at another: nobody sees the old place");
+    /* 0: the simulator is loading; 1: it still gave frames for a while after the logoff; 2: it is there before
+     * the login; 3: the last session's frame says teleported, and nothing more comes; 4: on again at once;
+     * 5: there is one frame before the login, and no other */
+    for (k = 0; k < 6; k++) {
+        h_init(&h, 32u + (unsigned)k);
+        a = a_new(&h, NULL);
+        b = a_new(&h, with_positions);
+        a_pilot(a, "EIN1", 1003);
+        a_pilot(b, "BAW1", 1004);
+        a->measured = 1;
+        a_fly(a, parked, 30);
+        a_fly(b, parked2, 10);
+        h_run(&h, 5 * SEC);
+        T_EQ_INT(pose_of(b, "EIN1", &p), 0);
+        was = find(a, 0, OA_EV_ONLINE, NULL, 0)->session;
+        if (k != 1)
+            a->fly = NULL;
+        if (k == 3) {
+            oa_own o;
+            memset(&o, 0, sizeof o);
+            o.size = sizeof o;
+            o.teleported = o.have_velocity = 1;
+            o.squawk = 1200;
+            parked(0.0, &o);
+            T_EQ_INT(hub_set_own(a->hb, &o, a_now(a)), 0);
+        }
+        hub_disconnect(a->hb);
+        h_run(&h, k == 4 ? 1 * SEC : 2 * SEC);
+        a->fly = NULL;
+        if (k != 4)
+            h_run(&h, 5 * SEC);
+        if (k == 2 || k == 5)
+            a_fly(a, elsewhere, 30);
+        h_run(&h, 20 * MS);
+        if (k == 5)
+            a->fly = NULL;
+        h_run(&h, 200 * MS);
+        ma = a->nev;
+        mb = b->nev;
+        a_pilot(a, "EIN1", 1003);
+        if (k != 2 && k != 5) {
+            T_EQ_INT(seen_at_old(&h, b, "EIN1", 5 * SEC, &first), -1); /* not there: nobody knows where it is */
+            T_EQ_INT(state_of(a), 2);
+            a_fly(a, elsewhere, 30);
+        }
+        T_EQ_INT(seen_at_old(&h, b, "EIN1", 5 * SEC, &first), 0);
+        if (getenv("ADAPTER_VERBOSE"))
+            fprintf(stderr, "next login %d: seen at the new airport after %d ms\n", k, (int)(first / 1000u));
+        T_ASSERT(first != 0 && first < 2 * SEC);
+        T_ASSERT(find(a, ma, OA_EV_ONLINE, NULL, 0)->session != was);
+        T_EQ_INT(count(b, mb, OA_EV_PEER_APPEAR, "EIN1"), 1);
+        r = find(b, mb, OA_EV_PEER_APPEAR, "EIN1", 0);
+        T_ASSERT(r != NULL && fabs(north_m(r->pose.lat) - THERE_M) < 1.0 && r->pose.squawk == 4321);
+        T_EQ_INT(pose_of(b, "EIN1", &p), 0);
+        T_ASSERT(fabs(north_m(p.lat) - THERE_M) < 1.0 && !p.paused && p.gs_kt == 0.0);
+        h_free(&h);
+    }
+
+    T_CASE("adapter: back within the hold at another airport: it stands at the old one, then it is at the new one");
+    /* The first frame comes 0: before oa_connect; 1: 5 s after; 2: while there is no server; 3: in flight, and
+     * the simulator does not say how fast */
+    for (k = 0; k < 4; k++) {
+        int jumps = 0, back = 0, there_ = 0;
+        uint64_t t0, at_new = 0;
+        double kt = 0.0;
+        h_init(&h, 36u + (unsigned)k);
+        a = a_new(&h, NULL);
+        b = a_new(&h, NULL);
+        a_pilot(a, "EIN1", 1003);
+        a_pilot(b, "BAW1", 1004);
+        a->measured = 1;
+        a_fly(a, straight, 30);
+        a_fly(b, parked2, 10);
+        h_run(&h, 5 * SEC);
+        a->fly = NULL;
+        hub_abandon(a->hb);
+        h_run(&h, 8 * SEC);
+        mb = b->nev;
+        if (k == 0)
+            a_fly(a, elsewhere, 30);
+        h_run(&h, 100 * MS);
+        a_pilot(a, "EIN1", 1003);
+        if (k > 0) {
+            T_EQ_INT(seen_at_old(&h, b, "EIN1", 5 * SEC, &first), 250);
+            T_EQ_INT(pose_of(b, "EIN1", &p), 0);
+            T_ASSERT(p.paused && p.gs_kt == 0.0); /* it did not come alive there again */
+            if (k == 2) {
+                server_down(&h);
+                h_run(&h, 1 * SEC);
+            }
+            a->measured = k != 3;
+            a_fly(a, k == 3 ? elsewhere_flying : elsewhere, 30);
+            if (k == 2)
+                server_up(&h);
+        }
+        t0 = h.sm.now;
+        while (h.sm.now < t0 + 12 * SEC) {
+            h_run(&h, 20 * MS);
+            if (pose_of(b, "EIN1", &p) != 0)
+                continue;
+            jumps += p.teleported;
+            if (north_m(p.lat) > THERE_M / 2) {
+                there_ = 1;
+                if (at_new == 0) {
+                    at_new = h.sm.now - t0;
+                    kt = p.gs_kt;
+                }
+            } else
+                back += there_;
+        }
+        if (getenv("ADAPTER_VERBOSE"))
+            fprintf(stderr, "held %d: seen at the new airport after %d ms, %d times teleported, %d times back\n", k,
+                    (int)(at_new / 1000u), jumps, back);
+        T_ASSERT(at_new != 0 && at_new < (k == 2 ? 10 * SEC : 1500 * MS));
+        T_EQ_INT(jumps, 1);
+        T_EQ_INT(back, 0);
+        T_EQ_INT(count(b, mb, OA_EV_PEER_LEAVE, NULL) + count(b, mb, OA_EV_PEER_APPEAR, NULL), 0);
+        T_ASSERT(fabs(north_m(p.lat) - THERE_M) < 1.0 && !p.paused && p.squawk == 4321);
+        T_ASSERT(k != 3 || kt > 200.0); /* not first standing, then flying */
+        h_free(&h);
+    }
+}
+
 static void test_kill(void)
 {
     ah h;
@@ -3017,7 +3380,7 @@ static void test_abi(void)
         old = theirs_of(old_own);
         memcpy(old, &got, old_own);
         T_EQ_INT(hub_set_own(hb, old, 1), 0);
-        T_ASSERT(hub_take_own(hb, &got, &t) && got.pressure_alt_ft == 1234.0 && got.have_pressure_alt == 1);
+        T_ASSERT(hub_take_own(hb, 0, &got, &t) && got.pressure_alt_ft == 1234.0 && got.have_pressure_alt == 1);
         T_ASSERT(got.have_ground == 0 && got.ground_alt_ft == 0.0 && got.reserved == 0);
         free(old);
         own = theirs_of(sizeof *own + 64u);
@@ -3026,10 +3389,10 @@ static void test_abi(void)
         own->have_ground = 1;
         own->ground_alt_ft = 242.0;
         T_EQ_INT(hub_set_own(hb, own, 1), 0);
-        T_ASSERT(hub_take_own(hb, &got, &t) && got.have_ground == 1 && got.ground_alt_ft == 242.0);
+        T_ASSERT(hub_take_own(hb, 0, &got, &t) && got.have_ground == 1 && got.ground_alt_ft == 242.0);
         own->size = 0;
         T_EQ_INT(hub_set_own(hb, own, 1), 0);
-        T_ASSERT(hub_take_own(hb, &got, &t) && got.ground_alt_ft == 242.0);
+        T_ASSERT(hub_take_own(hb, 0, &got, &t) && got.ground_alt_ft == 242.0);
         free(own);
 
         memset(&l, 0, sizeof l);
@@ -3110,6 +3473,7 @@ void suite_adapter(void)
     test_failover();
     test_resume();
     test_hold();
+    test_next_login();
     test_kill();
     test_names();
     test_first_traffic();

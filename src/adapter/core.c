@@ -84,7 +84,7 @@ struct acore {
     char callsign[ALIAS_NAME_MAX + 1];
     uint8_t salt[16], check[32];  /* the password's */
     int device_login;
-    uint64_t answer_by;
+    uint64_t asked_at, answer_by;
     unsigned long long busy_seen;
     /* the session */
     v2c *c, *dying;
@@ -110,7 +110,7 @@ struct acore {
     conv_in_t in;
     /* the own aircraft or position */
     track trk;
-    uint64_t frame_at;            /* the newest frame came then; 0: none */
+    uint64_t frame_at;            /* the newest frame came then; 0: none since oa_connect */
     int snap, stood;
     int fresh;                    /* nothing sent yet: 1, 2 while the speed of the first frame is not known */
     oa_controller ctl;
@@ -604,7 +604,8 @@ static void own_refresh(acore *a)
             m.flags |= V2_MF_TELEPORT;
             a->snap = 0;
         }
-        a->fresh = 0;
+        if (!a->stood)
+            a->fresh = 0;
         own_state(a, &m);
     } else if (a->have_ctl) {
         track_still(a->ctl.lat[0], a->ctl.lon[0], &m);
@@ -622,8 +623,10 @@ static void own_frame(acore *a)
     uint64_t t;
     /* Until it can be sent, the newest frame waits in the hub. */
     if (a->hold || !flies(a) || a->state != S_ONLINE || !v2c_online(a->c) || !v2c_time_valid(a->c) ||
-        !hub_take_own(a->h, &o, &t))
+        !hub_take_own(a->h, a->gen, &o, &t))
         return;
+    if (t < a->asked_at && a->asked_at - t > OWN_STALE_US)
+        return; /* long before oa_connect, and the simulator gave no other: who knows where it is now */
     if (a->now > t && a->now - t > OWN_STALE_US) {
         o.have_velocity = 1;
         o.vn = o.ve = o.vu = o.pitch_rate = o.bank_rate = o.yaw_rate = 0.0;
@@ -688,7 +691,7 @@ static int send_controller(acore *a)
 static void own_controller(acore *a)
 {
     oa_controller c;
-    if (hub_take_controller(a->h, &c)) {
+    if ((a->state != S_IDLE || a->hold) && hub_take_controller(a->h, a->gen, &c)) {
         if (a->have_ctl && (c.lat[0] != a->ctl.lat[0] || c.lon[0] != a->ctl.lon[0]))
             a->snap = 1;
         if (a->have_ctl && memcmp(&c, &a->ctl, sizeof c) == 0)
@@ -857,6 +860,18 @@ static void reset(acore *a)
     alias_init(&a->al, ALIAS_HOLD_MS, ALIAS_KNOWN_MS);
 }
 
+/* The own aircraft and position are the last login's: another one starts
+ * without. (Its flight plan went with its session, drop_plan.) */
+static void forget_own(acore *a)
+{
+    track_init(&a->trk);
+    a->frame_at = 0;
+    a->snap = a->stood = 0;
+    a->fresh = 1;
+    memset(&a->ctl, 0, sizeof a->ctl);
+    a->have_ctl = a->ctl_unsent = a->nvis = 0;
+}
+
 static void forget_peer(void *ctx, v2c_aircraft *ac)
 {
     (void)ctx;
@@ -946,9 +961,11 @@ static void reattach(acore *a)
     a->hold = 0;
     hub_set_holding(a->h, 0);
     a->state = S_CONNECTING;
-    track_init(&a->trk);
-    a->snap = a->fresh = 1; /* the others saw it standing */
-    a->stood = 0;
+    /* Until the simulator says where the aircraft is now, it stands where the
+     * others saw it; nothing is derived across the gap. */
+    a->trk.n = a->trk.at = 0;
+    a->frame_at = 0;
+    a->snap = a->fresh = 1;
     if (!v2c_online(a->c))
         return; /* ONLINE when the connection is back */
     alias_set_own(&a->al, a->callsign, a->own_id);
@@ -1037,6 +1054,7 @@ static void do_connect(acore *a, const hub_cmd *cmd)
         end_session(a, OA_OFF_ERROR, 0, "Logged in again", 0);
     a->gen = cmd->gen;
     hub_session(a->h, OA_EV_CONNECTING, 0, 0, "");
+    a->asked_at = a->now;
     a->answer_by = a->now + ANSWER_US;
     if (a->hold) {
         astate_resume_check(a->salt, l->password, l->password_n, chk);
@@ -1055,10 +1073,7 @@ static void do_connect(acore *a, const hub_cmd *cmd)
     a->own_id = 0;
     a->device_login = 0;
     a->busy_seen = 0;
-    a->nvis = 0;
-    a->stood = a->snap = 0;
-    a->fresh = 1;
-    track_init(&a->trk);
+    forget_own(a);
     memcpy(a->callsign, l->callsign, sizeof a->callsign);
     rnd(a, a->salt, sizeof a->salt);
     astate_resume_check(a->salt, l->password, l->password_n, a->check);

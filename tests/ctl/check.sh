@@ -266,6 +266,34 @@ validate OPENFSD_RELAY_POLICY sometimes >/dev/null && fail "validate enum reject
 t_eq "$(json_str 'a"b\c')" '"a\"b\\c"' "json_str"
 t_eq "$(curlq 'x"y')" '"x\"y"' "curlq"
 
+# ---- working files: secrets among them, so nothing stays --------------------------------
+(
+    mine=$(mktemp -d) && echo keep >"$mine/file" || exit 1
+    RUN=$mine run_clean
+    [ -e "$mine/file" ] || { echo "run_clean deletes a directory that is not one of ours"; exit 1; }
+    rm -rf "${mine:?}"
+    unset RUN
+    run_dir && first=$RUN && echo secret >"$RUN/admin_pw" && run_dir && [ "$RUN" = "$first" ] || { echo "run_dir makes a second one"; exit 1; }
+    run_dir new && [ "$RUN" != "$first" ] && [ ! -e "$first" ] || { echo "run_dir new keeps the one before"; exit 1; }
+    legacy_export_with() { echo PGPASSWORD=x >"$3" && : >"$3.local" && return 3; }
+    legacy_export 0 "$RUN/out"
+    [ $? = 3 ] && [ -z "$(ls "$RUN")" ] || { echo "the password of the old database stays in a file"; exit 1; }
+    last=$RUN
+    run_clean
+    [ ! -e "$last" ] && [ -z "${RUN:-}" ] || { echo "run_clean leaves files"; exit 1; }
+    [ -d /proc/self ] || exit 0
+    dead=$(bash -c 'echo $$') # what a killed one left goes, what one that runs has stays
+    mkdir -p "/tmp/openfsdctl-run.$dead.check" "/tmp/openfsdctl-run.$PPID.check"
+    run_dir
+    [ ! -e "/tmp/openfsdctl-run.$dead.check" ] && [ -e "/tmp/openfsdctl-run.$PPID.check" ] || { echo "run_dir: a killed run's files stay, or a running one's go"; exit 1; }
+    rmdir "/tmp/openfsdctl-run.$PPID.check"
+    run_clean
+) >"${TMPDIR:-/tmp}/ctl-check.$$" 2>&1 || fail "working files: $(cat "${TMPDIR:-/tmp}/ctl-check.$$")"
+rm -f "${TMPDIR:-/tmp}/ctl-check.$$"
+n=$(grep -c 'RUN=.*mktemp -d' "$S")
+t_eq "$n" 1 "working directories made in one place (run_dir)"
+grep -q "legacy_undo; run_clean' EXIT" "$S" || fail "the working files are not deleted at the end"
+
 # ---- a move from an older server, cut short anywhere: no database gets lost --------------
 # The file work of a move (legacy_record, legacy_import, legacy_back) with stand-ins for the
 # server and systemd. tests/upgrade/installer.sh does the same with real ones.
@@ -458,7 +486,7 @@ moves=$(mktemp -d) || exit 2
     exit 0
 ) >"$moves/out" 2>&1 || { cat "$moves/out" >&2; fail "the moves did not run to their end"; }
 while read -r l; do fail "moving over: $l"; done < <(cat "$moves/failed" 2>/dev/null)
-rm -rf "${moves:?}"
+rm -rf "${moves:?}" /tmp/openfsdctl-run.$$.* # the second: of functions called here without main's EXIT trap
 
 if [ "$fails" -gt 0 ]; then
     printf 'ctl-check: %d failure(s)\n' "$fails" >&2

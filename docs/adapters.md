@@ -199,6 +199,8 @@ while (oa_next(k, &ev)) {
 A pilot client gives its own aircraft to `oa_set_own` with every frame and asks `oa_pose_now` right
 before it draws another one. A controller client gives its position and frequencies to
 `oa_set_controller`, and sets `cfg.position_ms` to get an `OA_EV_POSITION` for each aircraft that often.
+Say both again for every login: a new session starts without what was said in the last one. They can be
+given before `oa_connect`.
 
 ### Building it
 
