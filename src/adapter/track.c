@@ -27,7 +27,6 @@
 #define JUMP_M 100.0
 #define JUMP_ACC_MS2 15.0
 #define UNKNOWN_SPEED_MS 350.0 /* no velocity known yet */
-#define COS_PITCH_MIN 0.1      /* straight up or down, heading and bank turn about the same axis */
 
 static int32_t to_i32(double v, int32_t lim)
 {
@@ -58,27 +57,6 @@ static uint16_t ang_unit(double deg)
     if (d < 0.0)
         d += 360.0;
     return (uint16_t)((uint32_t)(d / ANG_DEG + 0.5) & 0xffffu);
-}
-
-/* Simulators have rotation rates about the aircraft's own axes, the model the
- * change of pitch, bank and heading (degrees and degrees/s). */
-void track_rates_in(double pitch, double bank, const double body[3], double angle[3])
-{
-    double sb = sin(bank * DEG), cb = cos(bank * DEG), cp = cos(pitch * DEG), yaw;
-    if (fabs(cp) < COS_PITCH_MIN)
-        cp = cp < 0.0 ? -COS_PITCH_MIN : COS_PITCH_MIN;
-    yaw = (body[0] * sb + body[2] * cb) / cp;
-    angle[0] = body[0] * cb - body[2] * sb;
-    angle[1] = body[1] + yaw * sin(pitch * DEG);
-    angle[2] = yaw;
-}
-
-void track_rates_out(double pitch, double bank, const double angle[3], double body[3])
-{
-    double sb = sin(bank * DEG), cb = cos(bank * DEG), cp = cos(pitch * DEG);
-    body[0] = angle[0] * cb + angle[2] * sb * cp;
-    body[1] = angle[1] - angle[2] * sin(pitch * DEG);
-    body[2] = angle[2] * cb * cp - angle[0] * sb;
 }
 
 static double wrap180(double d)
@@ -155,7 +133,8 @@ int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_moti
     const track_frame *b;
     track_frame f;
     v2_motion m;
-    double pr = 0, br = 0, yr = 0, aa = 0, av = 0;
+    v2_rates r;
+    double aa = 0, av = 0;
     int tele = o->teleported != 0;
     size_t i;
     for (i = 0; i < sizeof all / sizeof all[0]; i++)
@@ -164,6 +143,7 @@ int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_moti
     if (o->lat < -90.0 || o->lat > 90.0)
         return -1;
     memset(&f, 0, sizeof f);
+    memset(&r, 0, sizeof r);
     f.t = now;
     f.lat = o->lat;
     f.lon = o->lon;
@@ -183,14 +163,10 @@ int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_moti
         f.vn = o->vn;
         f.ve = o->ve;
         f.vu = o->vu;
-        {
-            const double body[3] = {o->pitch_rate, o->bank_rate, o->yaw_rate};
-            double angle[3];
-            track_rates_in(o->pitch, o->bank, body, angle);
-            pr = angle[0];
-            br = angle[1];
-            yr = angle[2];
-        }
+        r.pitch = to_i32(o->pitch_rate / RATE_DEG, V2_RATE_MAX);
+        r.roll = to_i32(o->bank_rate / RATE_DEG, V2_RATE_MAX);
+        r.yaw = to_i32(o->yaw_rate / RATE_DEG, V2_RATE_MAX);
+        v2_rates_from_body((int16_t)ang_unit(f.pitch), (int16_t)ang_unit(f.bank), &r);
         if (b != NULL) {
             double dt = (double)(now - b->t) / 1e6;
             aa = (hypot(f.vn, f.ve) - hypot(b->vn, b->ve)) / dt;
@@ -201,9 +177,9 @@ int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_moti
         f.vn = (f.lat - b->lat) * M_PER_DEG / dt;
         f.ve = wrap180(f.lon - b->lon) * M_PER_DEG * cos(f.lat * DEG) / dt;
         f.vu = (f.alt_m - b->alt_m) / dt;
-        pr = wrap180(f.pitch - b->pitch) / dt;
-        br = wrap180(f.bank - b->bank) / dt;
-        yr = wrap180(f.heading - b->heading) / dt;
+        r.pitch = to_i32(wrap180(f.pitch - b->pitch) / dt / RATE_DEG, V2_RATE_MAX);
+        r.roll = to_i32(wrap180(f.bank - b->bank) / dt / RATE_DEG, V2_RATE_MAX);
+        r.yaw = to_i32(wrap180(f.heading - b->heading) / dt / RATE_DEG, V2_RATE_MAX);
     } else if (t->n > 0) { /* too soon to tell: as it was */
         const track_frame *p = frame_at(t, 0);
         f.vn = p->vn;
@@ -229,9 +205,9 @@ int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_moti
     m.vn = to_i32(f.vn * 100.0, V2_VEL_H_MAX);
     m.ve = to_i32(f.ve * 100.0, V2_VEL_H_MAX);
     m.vu = to_i32(f.vu * 100.0, V2_VEL_V_MAX);
-    m.pitch_rate = to_i32(pr / RATE_DEG, V2_RATE_MAX);
-    m.roll_rate = to_i32(br / RATE_DEG, V2_RATE_MAX);
-    m.yaw_rate = to_i32(yr / RATE_DEG, V2_RATE_MAX);
+    m.pitch_rate = r.pitch;
+    m.roll_rate = r.roll;
+    m.yaw_rate = r.yaw;
     m.acc_along = to_i32(aa * 100.0, V2_ACC_MAX);
     m.acc_vert = to_i32(av * 100.0, V2_ACC_MAX);
     m.disc.lights = (uint8_t)(o->lights & 0xff);
@@ -246,6 +222,7 @@ int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_moti
     v2_motion_canon(&m);
     t->truth = m;
     t->have = 1;
+    t->moving_known = o->have_velocity || b != NULL;
     *out = m;
     return 0;
 }
@@ -299,7 +276,7 @@ static double mix(double a, double b, double f) { return a + (b - a) * f; }
 void track_pose(const v2_motion *m, const v2_blend *b, uint64_t net_us, oa_pose *out)
 {
     uint32_t ms = (uint32_t)(net_us / 1000u);
-    double f = (double)(net_us % 1000u) / 1000.0, hdg, angle[3], body[3];
+    double f = (double)(net_us % 1000u) / 1000.0, hdg;
     v2_pose p, q;
     v2_rates r;
     v2_blend_pose(b, m, ms, &p);
@@ -317,13 +294,10 @@ void track_pose(const v2_motion *m, const v2_blend *b, uint64_t net_us, oa_pose 
     out->vn = mix(p.vn, q.vn, f) / 100.0;
     out->ve = mix(p.ve, q.ve, f) / 100.0;
     out->vu = mix(p.vu, q.vu, f) / 100.0;
-    angle[0] = r.pitch * RATE_DEG;
-    angle[1] = r.roll * RATE_DEG;
-    angle[2] = r.yaw * RATE_DEG;
-    track_rates_out(out->pitch, out->bank, angle, body);
-    out->pitch_rate = body[0];
-    out->bank_rate = body[1];
-    out->yaw_rate = body[2];
+    v2_rates_to_body(p.pitch, p.bank, &r);
+    out->pitch_rate = r.pitch * RATE_DEG;
+    out->bank_rate = r.roll * RATE_DEG;
+    out->yaw_rate = r.yaw * RATE_DEG;
     out->gs_kt = hypot(out->vn, out->ve) * MS_KT;
     out->track = out->heading;
     if (out->gs_kt >= 0.5) {

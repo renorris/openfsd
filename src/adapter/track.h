@@ -25,7 +25,7 @@ typedef struct {
     track_frame h[TRACK_HISTORY]; /* ring; at: the next to write */
     unsigned n, at;
     v2_motion truth;            /* the newest, at truth.t0 (network ms) */
-    int have;
+    int have, moving_known;     /* moving_known: its velocity is measured or derived */
 } track;
 
 void track_init(track *t);
@@ -47,12 +47,6 @@ void track_pose(const v2_motion *m, const v2_blend *b, uint64_t net_us, oa_pose 
 
 /* A controller's: only lat and lon. */
 void track_place(const v2_motion *m, oa_pose *out);
-
-/* Rotation rates {pitch, bank, yaw}: about the aircraft's axes (nose up,
- * rolling right, nose right) <-> the change of the angles, at this attitude.
- * Near vertical the first is limited, never infinite. */
-void track_rates_in(double pitch, double bank, const double body[3], double angle[3]);
-void track_rates_out(double pitch, double bank, const double angle[3], double body[3]);
 
 /* 7000 <-> 07000. -1: not four octal digits. */
 int track_squawk_in(int32_t decimal, uint16_t *code);

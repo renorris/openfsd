@@ -232,17 +232,7 @@ const char *alias_learn(aliases *t, uint64_t session, slice label, uint8_t kind,
 
 const char *alias_stranger(aliases *t, uint64_t session, uint32_t now)
 {
-    static const char hex[] = "0123456789ABCDEF";
-    char lab[ALIAS_NAME_MAX + 1];
-    uint64_t v = session;
-    int i;
-    lab[0] = 'X';
-    for (i = 7; i >= 1; i--) {
-        lab[i] = hex[v & 15u];
-        v >>= 4;
-    }
-    lab[8] = '\0';
-    return alias_learn(t, session, slice_cstr(lab), 0, now);
+    return alias_learn(t, session, slice_cstr("UNKNOWN"), 0, now);
 }
 
 void alias_move(aliases *t, uint64_t from, uint64_t to)

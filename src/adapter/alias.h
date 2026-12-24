@@ -75,8 +75,8 @@ void alias_unbind(aliases *t, uint64_t session, uint32_t now);
 /* Learned from a label search: known by this label, not in view. Returns
  * its name or NULL. */
 const char *alias_learn(aliases *t, uint64_t session, slice label, uint8_t kind, uint32_t now);
-/* A session never seen sent something: name it by a placeholder built from
- * its id ("X" and hex digits), unique in the table. Returns the name. */
+/* A session never seen sent something: UNKNOWN, UNKNOWN_2, ... (unique in the
+ * table, so an answer reaches it). Returns the name. */
 const char *alias_stranger(aliases *t, uint64_t session, uint32_t now);
 
 /* The same person under a new session id (it logged in again, not resumed). */
