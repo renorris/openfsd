@@ -11,7 +11,9 @@
   adapter-check.py zip ZIP ID
       a downloaded package: its entries, then the same checks
 
-An adapter ships its own program and libraries, and licence texts.
+An adapter ships its own program and libraries, and licence texts: openfsd's,
+and that of each of Harmony, MinHook and Monocypher (the adapter library has
+it inside) that is in one of its files.
 Refused: anything else (FILE may allow more names, one per line), anything
 named like one of the six clients' own files or equal to a file under the
 --clients directory, debug symbols (separate, or still inside a program),
@@ -32,6 +34,14 @@ CLIENTS = ("vpilot", "xpilot", "swift", "euroscope", "vatsys", "vrc")
 OURS = re.compile(r"openfsd[a-z0-9._-]*\.(exe|dll|exe\.config|txt)", re.I)
 TEXTS = re.compile(r"(licen[cs]e|copying|notice|readme)[a-z0-9._-]*", re.I)
 OTHERS = {"link.dll", "harmony.txt", "monocypher.txt"}
+# whose text: its names in native and in .NET packages, words of it, and what in a program shows that it is inside
+LICENCES = {
+    "openfsd": (("license.txt", "licenses/openfsd.txt"), b"Reese Norris", None),
+    "Harmony": (("license-harmony.txt", "licenses/harmony.txt"), b"Andreas Pardeike", b"HarmonyLib"),
+    "MinHook": (("license-minhook.txt", "licenses/minhook.txt"), b"Tsuda Kageyu", b"MH_ERROR_ALREADY_INITIALIZED"),
+    "Monocypher": (("license-monocypher.txt", "licenses/monocypher.txt"), b"Loup Vaillant", b"openfsd-adapter "),
+}
+CARRIERS = {"openfsd.harmony.dll": "Harmony", "openfsd_adapter.dll": "Monocypher"}
 SYMBOLS = (".pdb", ".dbg", ".debug", ".map", ".sym", ".lib", ".exp", ".obj", ".o", ".a", ".ilk", ".mdb", ".idb", ".i64")
 HOMES = (r"/Users/[\w.-]", r"/home/[\w.-]", r"[A-Za-z]:[\\/]+[Uu]sers[\\/]+[\w.-]")
 TEST_BUILD = "never publish this file"
@@ -124,6 +134,7 @@ def check_dir(root, ident, allow=(), clients=None):
     forbidden = leaks()
     known = client_files(clients)
     total, count, bad = 0, 0, []
+    inside, texts = {"openfsd": None}, set()  # whose code, and the first file it is in; whose text
     for base, dirs, names in os.walk(root):
         dirs.sort()
         for d in dirs:
@@ -154,7 +165,13 @@ def check_dir(root, ident, allow=(), clients=None):
                     if f.read() == data:
                         bad.append(f"{rel}: the same file as one of a client's own")
                         break
+            for who, (called, words, _) in LICENCES.items():
+                if rel.lower() in called and words in data:
+                    texts.add(who)
             if low.endswith((".exe", ".dll")):
+                for who, (_, _, mark) in LICENCES.items():
+                    if CARRIERS.get(low) == who or (mark and mark in data):
+                        inside.setdefault(who, rel)
                 try:
                     why = symbols(rel, data)
                 except (Refused, struct.error) as e:
@@ -166,6 +183,9 @@ def check_dir(root, ident, allow=(), clients=None):
     want = LAUNCHER.get(ident, f"openfsd-{ident}.exe")
     if not os.path.isfile(os.path.join(root, want)):
         bad.append(f"{want}: missing (the adapter's program, at the top level)")
+    for who, where in inside.items():
+        if who not in texts:
+            bad.append(f"the licence text of {who} is missing" + (f": it is in {where}" if where else ""))
     if total > MOST_BYTES or count > MOST_FILES:
         bad.append(f"{count} files, {total} bytes: too much for an adapter")
     if bad:

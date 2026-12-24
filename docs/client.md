@@ -310,17 +310,23 @@ builds them, and a workflow checks, signs and publishes them:
 
 ```sh
 export OPENFSD_ADAPTERS_PRIVATE=~/adapters-private
-tools/adapters-release.sh vrc=1.0.2 vpilot=1.3.0       # build and check only
-tools/adapters-release.sh --publish vrc=1.0.2          # and publish
-tools/adapters-release.sh --publish --remove vrc       # take one off the list
+tools/adapters-release.sh --out DIR vrc=1.0.2 vpilot=1.3.0    # build and check
+tools/adapters-release.sh --publish --from DIR                # publish exactly those files
+tools/adapters-release.sh --publish --remove vrc              # take one off the list
 ```
 
-1. The script runs each adapter's `package.sh` and checks the result (`tools/adapter-check.py`): only
-   files an adapter may have, no debug symbols, nothing named like a file of the client's own, no path
-   in anyone's home directory, not the private directory's name, and no test build.
-2. With `--publish` it uploads the zips to the release `adapters` and pushes an annotated tag
-   `adapters-N`, whose message has each file's SHA-256 and size.
-3. `.github/workflows/adapters.yml` downloads the zips, checks them against those lines, adds them to
+1. The script runs each adapter's `package.sh` in a fresh copy of the commit and checks the result
+   (`tools/adapter-check.py`): only files an adapter may have, no debug symbols, nothing named like a
+   file of the client's own, no path in anyone's home directory, not the private directory's name, no
+   test build, and the licence texts of openfsd and of each library that is inside. `DIR` gets the zips,
+   `adapters.lines` with each file's SHA-256 and size, and `adapters.built` with the commit.
+2. Test the zips in `DIR`. Building again would give other bytes, so `--from` builds nothing. It refuses
+   a `DIR` where something is missing, extra or changed, and files built from a commit that is not this
+   checkout's or one before it. Without `--publish` it only checks.
+3. With `--publish` it uploads the zips to the release `adapters` and pushes an annotated tag
+   `adapters-N`, whose message has the lines and the commit. `--publish ID=VERSION...` builds and
+   publishes at once.
+4. `.github/workflows/adapters.yml` downloads the zips, checks them against those lines, adds them to
    the published list, signs it with the release key and publishes it. It refuses a serial that does
    not follow the last one, and other bytes under a version already published.
 
@@ -542,7 +548,8 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   the real mouse and keyboard: the installer, *Join this network* in a browser, signing in, the
   map, a client's button, a second click on a link, and the uninstaller.
   `tests/gui/windows-pack.sh DIR [ID=DIRECTORY]` makes what it needs, with stand-ins for the adapters
-  or with built ones.
+  or with built ones; `DIR --from DIRECTORY` takes exactly the files that `tools/adapters-release.sh`
+  left in `DIRECTORY`.
 - `make pixelformat-check` compares the choice the vendored GLFW makes on Windows with the original's
   (`third_party/glfw/README.md`).
 - **Update drills** (by hand, with a local release server and a test key): a `v8.0.0` client finds
