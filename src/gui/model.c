@@ -1243,3 +1243,14 @@ void gm_pace_add(gm_pace *p, double took_s)
 double gm_pace_gap(const gm_pace *p, double frame_s) { return 2.0 * p->avg > frame_s ? 2.0 * p->avg : frame_s; }
 
 int gm_pace_slow(const gm_pace *p) { return p->n >= PACE_FRAMES && p->avg > PACE_SLOW_S; }
+
+void gm_fit(int *at, int *size, int before, int after, int min, int from, int len)
+{
+    int room = len - before - after;
+    if (*size > room)
+        *size = room > min ? room : min;
+    if (*at + *size + after > from + len)
+        *at = from + len - after - *size;
+    if (*at - before < from)
+        *at = from + before;
+}

@@ -158,6 +158,7 @@ function Click-Browser {
     $r = [Windows.Automation.AutomationElement]::FromHandle($b[0].MainWindowHandle).Current.BoundingRectangle
     foreach ($at in (0.03, 0.96), (0.97, 0.96), (0.97, 0.6), (0.03, 0.6), (0.5, 0.96)) {
         $p = New-Object W+P; $p.X = [int]($r.X + $r.Width * $at[0]); $p.Y = [int]($r.Y + $r.Height * $at[1]); $q = 0
+        if ($p.Y -ge [Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Bottom) { continue } # the taskbar, or off the screen
         [void][W]::GetWindowThreadProcessId([W]::WindowFromPoint($p), [ref]$q)
         if ((Get-Process -Id $q -ErrorAction SilentlyContinue).ProcessName -eq 'msedge') { Click-At $p.X $p.Y; return $null -ne (Wait-For { (In-Front) -eq 'msedge' } 2) }
     }
@@ -288,7 +289,7 @@ try {
         Is 'the adapter runs on without the launcher' ($null -ne (Adapters))
         foreach ($v in '0.0.0', '99.0.0') { [void](New-Item -ItemType Directory "$ad\$v"); Set-Content "$ad\$v\readme.txt" 'made up' }
         [IO.File]::WriteAllText("$ad\current", "99.0.0`n"); [IO.File]::WriteAllText("$ad\old", "$ver`n0.0.0`n")
-        Start-Process $exe
+        Start-Process $exe -RedirectStandardError "$shots\app.log" # what it says about the next two starts
         Is 'an old adapter that nothing runs is removed' ($null -ne (Wait-For { -not (Test-Path "$ad\0.0.0") } 10))
         Start-Sleep 2
         Is "one that runs keeps its $files files" ((Test-Path $d) -and @(Get-ChildItem -Recurse -File $d).Count -eq $files)

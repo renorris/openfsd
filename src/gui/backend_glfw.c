@@ -20,6 +20,7 @@
 #include <GLFW/glfw3.h>
 
 #include "gui/fonts.h"
+#include "gui/model.h"
 #include "gui/png.h"
 #include "gui/widgets.h"
 
@@ -342,6 +343,37 @@ static void on_glfw_error(int code, const char *text)
     (void)text; /* reported through gb_open's err */
 }
 
+/* Windows puts a new window anywhere, also with its end under the taskbar;
+ * and at 150 % a small screen is lower than the window. */
+static void fit_window(GLFWwindow *win, int min_w, int min_h)
+{
+    int n = 0, i, best = -1, x, y, w, h, l, t, r, b, ax = 0, ay = 0, aw = 0, ah = 0;
+    GLFWmonitor **m = glfwGetMonitors(&n);
+    glfwGetWindowPos(win, &x, &y);
+    glfwGetWindowSize(win, &w, &h);
+    glfwGetWindowFrameSize(win, &l, &t, &r, &b);
+    for (i = 0; i < n; i++) { /* the screen that has the most of it */
+        int mx, my, mw, mh, ox, oy, both;
+        glfwGetMonitorWorkarea(m[i], &mx, &my, &mw, &mh);
+        ox = (x + w < mx + mw ? x + w : mx + mw) - (x > mx ? x : mx);
+        oy = (y + h < my + mh ? y + h : my + mh) - (y > my ? y : my);
+        both = ox > 0 && oy > 0 ? ox * oy : 0;
+        if (both > best) {
+            best = both;
+            ax = mx;
+            ay = my;
+            aw = mw;
+            ah = mh;
+        }
+    }
+    if (best < 0 || aw <= 0 || ah <= 0)
+        return;
+    gm_fit(&x, &w, l, r, min_w, ax, aw);
+    gm_fit(&y, &h, t, b, min_h, ay, ah);
+    glfwSetWindowSize(win, w, h);
+    glfwSetWindowPos(win, x, y);
+}
+
 gb *gb_open(const char *title, int w, int h, int min_w, int min_h, float scale, char *err, size_t err_cap)
 {
     gb *b;
@@ -362,6 +394,8 @@ gb *gb_open(const char *title, int w, int h, int min_w, int min_h, float scale, 
        any graphics driver (a virtual machine, a remote desktop) */
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
     glfwWindowHint(GLFW_COCOA_RETINA_FRAMEBUFFER, GLFW_TRUE);
+    if (glfwGetPlatform() == GLFW_PLATFORM_WIN32)
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE); /* until it is in its place */
     b->win = glfwCreateWindow(w, h, title, NULL, NULL);
     if (b->win == NULL) {
         (void)glfwGetError(&why);
@@ -383,6 +417,10 @@ gb *gb_open(const char *title, int w, int h, int min_w, int min_h, float scale, 
         }
     }
     glfwSetWindowSizeLimits(b->win, min_w, min_h, GLFW_DONT_CARE, GLFW_DONT_CARE);
+    if (glfwGetPlatform() == GLFW_PLATFORM_WIN32) {
+        fit_window(b->win, min_w, min_h);
+        glfwShowWindow(b->win);
+    }
     if (bake_font(b) != 0 || !nk_init_default(&b->ctx, &b->font[GB_FONT_UI]->handle)) {
         why = "cannot set up the font";
         gb_close(b);

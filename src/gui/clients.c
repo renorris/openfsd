@@ -328,8 +328,12 @@ int gcl_poll(gcl *c, const gset_net *shown, double now, gcs_out row[GAD_COUNT], 
         in.since_start = k->started >= 0.0 ? now - k->started : -1.0;
         if (k->started >= 0.0 && !k->window.there && (in.alive || gcs_live(&in.file, 0))) {
             int found = plat_window(k->family);
-            if (gcs_window_step(&k->window, found, plat_in_front()))
+            int raise = gcs_window_step(&k->window, found, plat_in_front());
+            if (raise)
                 plat_raise(k->family);
+            if (found > 0)
+                log_msg(LOG_INFO, "client: %s has a window after %d ms%s", in.a->name, (int)((now - k->started) * 1000.0),
+                        raise ? ": brought to the front" : "");
         }
         in.no_window = !k->window.there;
         in.seen = k->seen;
