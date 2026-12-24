@@ -28,9 +28,12 @@ typedef struct {
 typedef void (*fsd_auth_fn)(void *ctx, int cid, const char *secret, size_t secret_len,
                             fsd_auth_result *out);
 
-/* Fetch a METAR for `icao` into out (NUL-terminated). Worker thread.
- * Return 0 on success. */
-typedef int (*fsd_metar_fn)(void *ctx, const char *icao, char *out, size_t out_len);
+/* Weather reports (app/metar.h). fsd_metar_fn runs on the loop thread and
+ * does not block: it calls done(ud, text) exactly once, before it returns or
+ * later, on the loop thread too. text is the station's METAR, one line of
+ * printable ASCII, valid during the call; NULL: there is none. */
+typedef void (*fsd_metar_done)(void *ud, const char *text);
+typedef void (*fsd_metar_fn)(void *ctx, const char *station, fsd_metar_done done, void *ud);
 
 /* One distance tier for fast positions (`^`): receivers up to max_nm away
  * (3D) get at most one line per interval_ms (0 = every line). The last tier

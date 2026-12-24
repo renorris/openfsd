@@ -431,6 +431,20 @@ report.
 
 **Act.** Look at the account; report it as a bug if it is a stock client.
 
+### OpenfsdMetarSourceFailing
+
+**Meaning.** Clients ask for METARs and get "no weather profile", because the server cannot fetch
+them: `curl` is missing, or the last fetches failed. Everything else works.
+
+**Check.** The log's `metar:` lines: `curl was not found` at the start, or `the source of weather
+reports is failing (REASON)`. Then the source itself, on the server's host:
+`curl -sS https://tgftp.nws.noaa.gov/data/observations/metar/stations/EIDW.TXT`.
+
+**Act.** Install `curl` and restart; let the server reach the source (HTTPS and DNS out, a proxy
+through `https_proxy`); or name another source, or `off`, with `OPENFSD_METAR_URL`
+([weather reports](operations.md#weather-reports)). The server tries a failing source again by
+itself, at most 10 minutes after the last try, when a client asks.
+
 ### OpenfsdHttpErrors
 
 **Meaning.** More than 5% of HTTP responses are `500`.

@@ -13,7 +13,7 @@
 #include "proto/build.h"
 
 #define SEND_FAST_NM 5.0
-/* METAR lookups on the worker pool, per client and in total. Over either,
+/* METAR requests waiting for their answer, per client and in total. Over either,
  * the request is answered at once with $ER 9 (no weather profile). */
 #define METAR_MAX_PER_CLIENT 8
 #define METAR_MAX_TOTAL 32u
@@ -334,19 +334,9 @@ void handle_ping(fsd_server *srv, session *s, const fsd_packet *p)
 }
 
 typedef struct {
-    job base;
-    session *s;
+    session *s; /* kept alive by pending_jobs */
     char icao[8];
-    char metar[512];
-    int ok;
-} metar_job;
-
-static void metar_run(job *j)
-{
-    metar_job *m = (metar_job *)j;
-    fsd_server *srv = m->s->srv;
-    m->ok = srv->cfg.metar && srv->cfg.metar(srv->cfg.metar_ctx, m->icao, m->metar, sizeof m->metar) == 0;
-}
+} metar_req;
 
 static void metar_error(session *s, const char *icao)
 {
@@ -357,18 +347,18 @@ static void metar_error(session *s, const char *icao)
     sess_error(s, FSD_ERR_NO_WEATHER_PROFILE, icao, msg);
 }
 
-static void metar_done(job *j)
+static void metar_done(void *ud, const char *text)
 {
-    metar_job *m = (metar_job *)j;
+    metar_req *m = ud;
     session *s = m->s;
     fsd_server *srv = s->srv;
     s->pending_jobs--;
     s->metar_jobs--;
     srv->metar_inflight--;
     if (!s->dead && s->state == SESS_ONLINE) {
-        if (m->ok) {
+        if (text != NULL) {
             buf_reset(&srv->scratch);
-            fsd_build_metar(&srv->scratch, slice_make(s->callsign, s->callsign_len), slice_cstr(m->metar));
+            fsd_build_metar(&srv->scratch, slice_make(s->callsign, s->callsign_len), slice_cstr(text));
             sess_send_buf(s, &srv->scratch);
         } else {
             metar_error(s, m->icao);
@@ -380,7 +370,7 @@ static void metar_done(job *j)
 void handle_metar(fsd_server *srv, session *s, const fsd_packet *p)
 {
     slice icao = fsd_field(p, 3);
-    metar_job *m;
+    metar_req *m;
     char up[8];
     size_t i;
     if (!slice_eq_cstr(fsd_field(p, 1), "SERVER") || !slice_eq_cstr(fsd_field(p, 2), "METAR"))
@@ -401,8 +391,7 @@ void handle_metar(fsd_server *srv, session *s, const fsd_packet *p)
         up[i] = (char)(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
     }
     up[icao.n] = '\0';
-    /* No backend, or too many lookups queued: answer now rather than queue
-     * unbounded jobs on the pool that also runs logins. */
+    /* No source, or too many requests waiting for it: answer now. */
     if (srv->cfg.metar == NULL || s->metar_jobs >= METAR_MAX_PER_CLIENT || srv->metar_inflight >= METAR_MAX_TOTAL) {
         metar_error(s, up);
         return;
@@ -410,14 +399,12 @@ void handle_metar(fsd_server *srv, session *s, const fsd_packet *p)
     m = calloc(1, sizeof *m);
     if (m == NULL)
         return;
-    m->base.run = metar_run;
-    m->base.done = metar_done;
     m->s = s;
     memcpy(m->icao, up, icao.n + 1u);
     s->pending_jobs++;
     s->metar_jobs++;
     srv->metar_inflight++;
-    workers_submit(srv->w, &m->base);
+    srv->cfg.metar(srv->cfg.metar_ctx, m->icao, metar_done, m);
 }
 
 /* ---- dispatch ---------------------------------------------------------------- */

@@ -161,6 +161,9 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_v2_receive_overload_total` | counter | receive passes that found the queues filling, so new handshakes were shed for 200 ms |
 | `openfsd_v2_receive_kernel_drops_total` | counter | datagrams the kernel dropped for a full receive queue (Linux) |
 | `openfsd_v2_receive_sockets` | gauge | UDP sockets the v2 port is read from |
+| `openfsd_metar_source_up` | gauge | 0 while [weather reports](#weather-reports) cannot be fetched: `curl` is missing or the last fetches failed |
+| `openfsd_metar_fetches_total{result="ok"\|"unknown"\|"failed"}` | counter | reports asked of the source: got one, it has none for that station, no usable answer |
+| `openfsd_metar_requests_total{result="report"\|"none"}` | counter | clients' weather requests answered, from memory or after a fetch |
 | `openfsd_http_connections` | gauge | HTTP connections open |
 | `openfsd_http_connections_accepted_total` | counter | HTTP connections accepted |
 | `openfsd_http_requests_total{code}` | counter | HTTP responses by status code |
@@ -183,8 +186,8 @@ These and more are ready to load in `deploy/prometheus/openfsd-alerts.yml` (belo
 
 | File | What it is |
 |---|---|
-| `deploy/prometheus/openfsd-alerts.yml` | Prometheus alerting rules: availability, overload, store, backups, cluster, v2, P2P, HTTP. Each alert's `runbook` annotation names its section in the [runbook](runbook.md). |
-| `deploy/grafana/openfsd.json` | Grafana dashboard (import it; pick the Prometheus data source, then the job and instances): clients, traffic, v2 handshakes, tick and interest times, loop and store health, P2P, cluster, backups. |
+| `deploy/prometheus/openfsd-alerts.yml` | Prometheus alerting rules: availability, overload, store, backups, cluster, v2, P2P, weather, HTTP. Each alert's `runbook` annotation names its section in the [runbook](runbook.md). |
+| `deploy/grafana/openfsd.json` | Grafana dashboard (import it; pick the Prometheus data source, then the job and instances): clients, traffic, v2 handshakes, tick and interest times, loop and store health, P2P, cluster, backups, weather. |
 | `tests/ops/openfsd-alerts.test.yml` | `promtool test rules` unit tests for the alerts that combine series. |
 | `tests/ops/check-metrics.sh` | Scrapes a running server and fails if a metric the rules or the dashboard use is not served. |
 
@@ -203,6 +206,7 @@ empty otherwise:
 |---|---|
 | `openfsd_v2_*` | the v2 listener (on by default; absent with `--v2-listen off`) |
 | `openfsd_backup*` | `--backup-dir` (SQLite store or cluster member) |
+| `openfsd_metar_*` | weather reports (on by default; absent with `--metar-url off` and on a core or relay) |
 | `openfsd_cluster_*` | cluster mode (`--cluster-id` ...) |
 | `openfsd_cluster_replication_lag`, `openfsd_cluster_member_last_ack_seconds` | the member that is leader at the time |
 
@@ -344,6 +348,52 @@ connects with that callsign ([details](v2-server.md#flight-plans)).
 | Flag | Environment | |
 |---|---|---|
 | `--flight-plan-relink D` | `OPENFSD_FLIGHT_PLAN_RELINK` | `24h`; `90m`, `2d`, at least `1m`. A plan is attached within this long of its last use (filing, prefiling, amendment, the end of the session it was attached to); older plans are deleted hourly. On an edge-and-core network give every node the same value |
+
+## Weather reports
+
+Controllers and pilots ask the server for METARs (`$AX` in plaintext FSD, `METAR_REQUEST` in v2).
+The server fetches each report from the US National Weather Service, which has them for airports
+all over the world, and answers both protocols from the same memory. On a network of several
+servers the all-in-one server or each edge does this for its own clients; a core and a relay never
+do.
+
+The server has no TLS code of its own: it runs `curl`. `curl` is in the container image, is
+installed by `install.sh`, and comes with macOS and Windows 10 and later. Without it the server
+starts as usual, says once in the log that `curl was not found`, and answers "no weather profile".
+
+`--metar-url` (`OPENFSD_METAR_URL`) names another source, or `off`. `{station}` stands for the
+airport's code:
+
+```sh
+OPENFSD_METAR_URL=https://tgftp.nws.noaa.gov/data/observations/metar/stations/{station}.TXT  # the default
+OPENFSD_METAR_URL=https://aviationweather.gov/api/data/metar?ids={station}
+OPENFSD_METAR_URL=off
+```
+
+A source answers with text in which one line is the report: the station, then the time
+(`EIDW 092330Z ...`), with or without `METAR` or `SPECI` before it. Status 404 or 204, or an empty
+answer, means that it has none for that station, and so does a redirect to the same URL with a `/`
+after it (the default source does that). Other redirects are not followed and count as a failure. `http://` is accepted
+for a source on your own network; anybody on the way can change those reports. The URL shows in the
+machine's process list while `curl` runs, so keep passwords out of it.
+
+What the source sees and how often it is asked:
+
+- A request has the station's code and the user agent `openfsd`, and nothing about the server or
+  its users.
+- Only a station of exactly four letters or digits is asked for.
+- A report is kept for 5 minutes, "no such station" for 2 and a failure for 1. Until then the
+  source is not asked for that station again, and clients who ask at the same moment share one
+  fetch.
+- At most 4 fetches run at once, and at most 60 start per minute (after a burst of 40). Past that,
+  a client gets "no weather profile" for a station that is not in memory.
+- A fetch may take 10 seconds. After 3 failures in a row the server leaves the source alone for
+  30 seconds, then twice as long each time up to 10 minutes, and then tries with one fetch. The log
+  says when this begins and when the source works again; `openfsd_metar_source_up` is 0 in between.
+
+`curl` runs without a shell and gets none of the server's sockets, files or (except on Windows)
+environment, apart from the proxy and certificate variables `http_proxy`, `https_proxy`,
+`all_proxy`, `no_proxy`, `SSL_CERT_FILE`, `SSL_CERT_DIR` and `CURL_CA_BUNDLE`.
 
 ## Backups
 

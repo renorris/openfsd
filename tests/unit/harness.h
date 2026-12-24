@@ -17,6 +17,7 @@
 extern int t_checks;
 extern int t_failures;
 extern const char *t_current;
+extern const char *t_program; /* argv[0] */
 
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((format(printf, 3, 4)))
