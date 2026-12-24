@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "app/migrate.h"
+#include "app/oldenv.h"
 #include "app/settings.h"
 #include "core/buf.h"
 #include "crypto/crypto.h"
@@ -691,6 +692,53 @@ static void test_in_place(buf *rep)
     rm_db(conv);
 }
 
+/* ---- the older servers' environment ---- */
+
+typedef struct {
+    const char *name, *value;
+} env_var;
+
+static const char *fake_env(void *ctx, const char *name)
+{
+    const env_var *v = ctx;
+    for (; v->name; v++)
+        if (strcmp(v->name, name) == 0)
+            return v->value;
+    return NULL;
+}
+
+static void test_oldenv(void)
+{
+    static env_var compose[] = {{"DATABASE_SOURCE_NAME", "/db/openfsd.db?_pragma=busy_timeout(5000)&_pragma=x"},
+                                {"DATABASE_AUTO_MIGRATE", "true"},
+                                {"FSD_LISTEN_ADDRS", ":6809,:6810"},
+                                {"CONNECTION_TIMEOUT_SECONDS", "120"},
+                                {NULL, NULL}};
+    static env_var web[] = {{"FSD_HTTP_SERVICE_ADDRESS", "http://localhost:13618"}, {"LISTEN_ADDR", ":80"},
+                            {"DATABASE_SOURCE_NAME", "file:../openfsd.db"}, {NULL, NULL}};
+    static env_var pg[] = {{"DATABASE_DRIVER", "postgres"}, {"DATABASE_SOURCE_NAME", "postgres://u:p@db/openfsd"},
+                           {NULL, NULL}};
+    static env_var other[] = {{"LISTEN_ADDR", ":9999"}, {"LOG_DEBUG", "true"}, {"DATABASE_SOURCE_NAME", ""},
+                              {NULL, NULL}};
+    static env_var mem[] = {{"DATABASE_SOURCE_NAME", ":memory:"}, {NULL, NULL}};
+    oldenv e;
+    T_CASE("old environment: the variables with an equivalent are found");
+    T_EQ_INT(oldenv_read(&e, fake_env, compose), 1);
+    T_ASSERT(strcmp(e.db, "/db/openfsd.db") == 0 && strcmp(e.fsd_listen, ":6809,:6810") == 0 &&
+             strcmp(e.idle_s, "120") == 0 && e.http_addr == NULL && !e.other_db);
+    T_ASSERT(strcmp(e.unused, "DATABASE_AUTO_MIGRATE") == 0);
+    T_EQ_INT(oldenv_read(&e, fake_env, web), 1);
+    T_ASSERT(strcmp(e.db, "../openfsd.db") == 0 && strcmp(e.http_addr, ":80") == 0);
+    T_CASE("old environment: PostgreSQL is noticed, and its URL (a password) not kept as a path");
+    T_EQ_INT(oldenv_read(&e, fake_env, pg), 1);
+    T_ASSERT(e.other_db && e.db[0] == '\0');
+    T_CASE("old environment: a stray LISTEN_ADDR of something else is not ours");
+    T_EQ_INT(oldenv_read(&e, fake_env, other), 0);
+    T_ASSERT(e.http_addr == NULL);
+    T_EQ_INT(oldenv_read(&e, fake_env, mem), 1);
+    T_ASSERT(e.db[0] == '\0');
+}
+
 void suite_migrate(void)
 {
     buf rep;
@@ -703,6 +751,7 @@ void suite_migrate(void)
     test_bad_input(&rep);
     test_set_and_json(&rep);
     test_in_place(&rep);
+    test_oldenv();
 #ifndef _WIN32
     test_read_only_wal(&rep);
     test_unmerged_wal(&rep);
