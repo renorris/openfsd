@@ -315,6 +315,11 @@ CATALOG = [
             S("label", L, "Label."),
         ]),
     ]),
+    Msg(0x14, "SESSION_NAME", "S→C", "Who a session is, for a client that has no handle bound to it. The server sends it by itself, right before a message from or about that session (see [Session names](#session-names)). Capability `SESSION_NAMES`.", [
+        S("session", "u64", "Session id."),
+        S("kind", "u8", "1 pilot, 2 ATC, 3 observer."),
+        S("label", L, "Its label."),
+    ]),
     Msg(0x18, "TEXT", "both", "Text: private, radio (frequencies), broadcast, ATC chat, wallop.", [
         S("from", "u64", SID_FROM),
         S("to", "dest", "Recipient (any dest kind)."),
@@ -629,6 +634,8 @@ def build_fixtures():
     fx("LABEL_RESULT", "label-result", "Two sessions share the label; the nearer one first.",
        dict(query_id=1, candidates=[dict(session=0x0001C0FFEE000001, kind=1, distance_dnm=12, label="BAW123"),
                                     dict(session=0x0003C0FFEE000002, kind=1, distance_dnm=4310, label="BAW123")]))
+    fx("SESSION_NAME", "session-name", "A supervisor out of view is about to write.",
+       dict(session="ABC_SUP", kind=3, label="ABC_SUP"))
     fx("TEXT", "text-private", "Private message (colons in the text survive).",
        dict(**{"from": "JBU325"}, to="N7938C", text="Hello: any colons survive?"),
        fsd="#TMJBU325:N7938C:Hello: any colons survive?", self="JBU325")

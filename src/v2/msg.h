@@ -83,6 +83,7 @@ typedef enum {
     V2_MSG_HANDLE_UNBIND = 0x11,
     V2_MSG_LABEL_SEARCH = 0x12,
     V2_MSG_LABEL_RESULT = 0x13,
+    V2_MSG_SESSION_NAME = 0x14,
     /* text 0x18-0x1F */
     V2_MSG_TEXT = 0x18,
     /* queries and peer information 0x20-0x2F */
@@ -188,6 +189,10 @@ enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_
 #define V2_CAP_EDGE_LIST (1u << 5)    /* EDGE_LIST */
 #define V2_CAP_DEVICE_LOGIN (1u << 6) /* LOGIN auth=device */
 #define V2_CAP_VIS_CENTERS (1u << 7)  /* VIS_CENTER */
+#define V2_CAP_SESSION_NAMES (1u << 8) /* SESSION_NAME */
+/* A server repeats a SESSION_NAME only once it has told a client this many
+ * others since; a client remembers at least as many. */
+#define V2_SESSION_NAMES 64u
 
 /* QUERY / REPLY kinds: the FSD $CQ/$CR type. 0 = other (name carries it). */
 enum {
@@ -386,6 +391,12 @@ typedef struct {
     uint8_t kind;
     uint32_t cid;
 } v2_handle_unbind;
+
+typedef struct {
+    uint64_t session;
+    uint8_t kind; /* V2_ROLE_* */
+    slice label;
+} v2_session_name;
 
 typedef struct {
     uint32_t query_id;
@@ -621,6 +632,7 @@ typedef struct {
         v2_label_set label_set;
         v2_handle_bind bind;
         v2_handle_unbind unbind;
+        v2_session_name name;
         v2_label_search search;
         v2_label_result result;
         v2_text text;

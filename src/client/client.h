@@ -118,6 +118,8 @@ typedef struct {
 
 typedef void (*v2c_event_fn)(void *ud, v2c *c, const v2c_event *ev);
 
+#define V2C_CAPS ((uint64_t)V2_CAP_SESSION_NAMES)
+
 typedef struct {
     tp_peer servers[V2C_MAX_SERVERS]; /* address + pinned static key, in failover order */
     size_t nservers;
@@ -133,6 +135,7 @@ typedef struct {
     uint32_t fsd_rev;          /* LOGIN.fsd_rev: the FSD revision of a client behind an adapter, else 0 */
     const char *client_name;   /* CLIENT_INFO */
     uint32_t client_version;
+    uint64_t caps;             /* CLIENT_INFO.caps: V2C_CAPS, what the core handles */
     /* Device key (Ed25519, docs/protocol-v2.md "Security model"): secret is
      * seed || public key, 64 bytes, copied. device_login: log in with it
      * (LOGIN auth 3, a signature over the handshake hash, no password); if
@@ -263,6 +266,15 @@ const v2_demand *v2c_demand(const v2c *c);
 /* The view. */
 v2c_aircraft *v2c_find_handle(v2c *c, uint32_t handle);
 v2c_aircraft *v2c_find_session(v2c *c, uint64_t session);
+/* The callsign of a session, and its kind (V2_ROLE_*, if kind is not NULL):
+ * of the client itself, of whoever is in view, and of whoever a message is
+ * from or about while V2C_EV_MESSAGE reports it, in view or not: the server
+ * names those out of view by itself, right before the message, and the last
+ * 128 of these names are kept. NULL if unknown: session 0 (the server),
+ * someone no message mentioned, someone who left the view, or a server of
+ * an earlier build. A label may change: ask with each message. The string is
+ * valid until the core next runs. */
+const char *v2c_callsign(v2c *c, uint64_t session, uint8_t *kind);
 size_t v2c_count(const v2c *c);
 /* Visit everyone in view (no binds or unbinds from fn). */
 void v2c_each(v2c *c, void (*fn)(void *ctx, v2c_aircraft *ac), void *ctx);

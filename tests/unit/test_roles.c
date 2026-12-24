@@ -69,6 +69,8 @@ typedef struct {
     uint64_t fly_t0, next_frame;
     int ntexts;
     uint64_t text_from;
+    char from_cs[V2_LABEL_MAX + 1]; /* v2c_callsign of a text's sender as it arrived ("" unknown) */
+    char fp_cs[V2_LABEL_MAX + 1];   /* the same of a flight plan's subject */
     char texts[512];
     int states, binds;
     int sector_res[16];
@@ -394,10 +396,15 @@ static uint64_t cl_pump(sim *s, sim_node *n, uint64_t now)
     return next;
 }
 
+static void callsign_of(v2c *c, uint64_t session, char out[V2_LABEL_MAX + 1])
+{
+    const char *cs = v2c_callsign(c, session, NULL);
+    snprintf(out, V2_LABEL_MAX + 1, "%s", cs ? cs : "");
+}
+
 static void on_cev(void *ud, v2c *c, const v2c_event *ev)
 {
     cl *t = ud;
-    (void)c;
     switch (ev->type) {
     case V2C_EV_ONLINE:
         t->online++;
@@ -426,6 +433,7 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             }
             t->ntexts++;
             t->text_from = m->u.text.from;
+            callsign_of(c, m->u.text.from, t->from_cs);
         } else if (m->type == V2_MSG_SECTOR_RESULT && t->nsector < 16) {
             size_t k = m->u.sector_result.sector.n < 15 ? m->u.sector_result.sector.n : 15;
             t->sector_res[t->nsector] = m->u.sector_result.result;
@@ -456,6 +464,7 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             const char *rp = m->u.fp.plan.route.p;
             size_t rnn = m->u.fp.plan.route.n, j;
             int k, num = 0, dot = 0;
+            callsign_of(c, m->u.fp.subject, t->fp_cs);
             if (m->u.fp.subject == t->session && m->u.fp.op == V2_FP_RESULT) {
                 size_t n = rnn < sizeof t->own_route - 1u ? rnn : sizeof t->own_route - 1u;
                 t->own_fps++;
@@ -685,6 +694,55 @@ static void test_two_edges(void)
         T_EQ_INT(b2->own_fps, 1);
         T_EQ_INT(store_fp_get(r.db, b2->cid, b2->label, &fp), 0);
         T_EQ_INT(fp.session_id, (long long)b2->session); /* attached: touched through the core */
+    }
+    rn_free(&r);
+}
+
+/* Messages between edges bring the callsigns their receiver has no binding
+ * for: the sender's, and a flight plan's aircraft's. */
+static void test_names(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *p, *atc;
+    v2_msg m;
+    T_CASE("roles: a message from another edge brings the callsign");
+    rn_init(&r, 17);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    p = add_client(&r, n1, 1004, "DLH1", V2_ROLE_PILOT);
+    atc = add_client(&r, n2, 1005, "EIDW_TWR", V2_ROLE_ATC);
+    run_for(&r, 3 * SEC);
+    T_ASSERT(p->online && atc->online);
+    fly(p, 53.42, -6.27, 1000.0, 0.0); /* the controller has no position: neither sees the other */
+    run_for(&r, 5 * SEC);
+    T_ASSERT(!sees(p, atc) && !sees(atc, p));
+    T_EQ_INT(send_text(atc, p->session, "one"), 0);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(p->ntexts, 1);
+    T_EQ_STR(p->from_cs, "EIDW_TWR");
+    T_EQ_INT(send_text(p, atc->session, "two"), 0);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(atc->ntexts, 1);
+    T_EQ_STR(atc->from_cs, "DLH1");
+    /* the controller changes its callsign */
+    v2_msg_init(&m, V2_MSG_LABEL_SET);
+    m.u.label_set.label = slice_cstr("EIDW_APP");
+    T_EQ_INT(v2c_send(atc->c, &m), 0);
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(send_text(atc, p->session, "three"), 0);
+    run_for(&r, 1 * SEC);
+    T_EQ_STR(p->from_cs, "EIDW_APP");
+    /* a plan goes to every controller of the network (a third session the
+     * controller had no word from yet) */
+    {
+        cl *q = add_client(&r, n1, 1006, "DLH3", V2_ROLE_PILOT);
+        run_for(&r, 3 * SEC);
+        T_ASSERT(q->online);
+        T_EQ_INT(file_plan(q, "NIMAT L15"), 0);
+        run_for(&r, 1 * SEC);
+        T_EQ_STR(atc->fp_cs, "DLH3");
     }
     rn_free(&r);
 }
@@ -1487,6 +1545,7 @@ void suite_roles(void)
 {
     log_set_level(verbose() ? LOG_INFO : LOG_ERROR);
     run_case("two_edges", test_two_edges);
+    run_case("names", test_names);
     run_case("device", test_device_and_queries);
     run_case("p2p", test_p2p);
     run_case("sectors", test_sectors);

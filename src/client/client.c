@@ -31,6 +31,7 @@ void v2c_config_defaults(v2c_config *c)
     c->reconnect_min_us = 500000u;
     c->reconnect_max_us = 8000000u;
     c->max_aircraft = 8192;
+    c->caps = V2C_CAPS;
 }
 
 /* Bounded copy that always terminates (AGENTS.md: snprintf only for logs). */
@@ -215,6 +216,62 @@ static void on_bind(v2c *c, const v2_handle_bind *b)
     ev.type = V2C_EV_BIND;
     ev.ac = a;
     emit(c, &ev);
+}
+
+/* SESSION_NAME: who someone out of view is. The newest V2C_NAMES are kept,
+ * also over a reconnect: ids are never given to someone else. */
+static void on_name(v2c *c, const v2_session_name *n)
+{
+    v2c_aircraft *a = v2c_find_session(c, n->session);
+    size_t i, k = 0;
+    if (a != NULL && !slice_eq_cstr(n->label, a->label)) {
+        /* In view, and its new HANDLE_BIND is still on the way. */
+        v2c_event ev;
+        copy_slice(a->label, sizeof a->label, n->label);
+        memset(&ev, 0, sizeof ev);
+        ev.type = V2C_EV_BIND;
+        ev.ac = a;
+        emit(c, &ev);
+    }
+    if (c->names == NULL && (c->names = calloc(V2C_NAMES, sizeof *c->names)) == NULL)
+        return;
+    for (i = 0; i < V2C_NAMES; i++) {
+        if (c->names[i].session == n->session) {
+            k = i;
+            break;
+        }
+        if (c->names[i].at < c->names[k].at)
+            k = i;
+    }
+    c->names[k].session = n->session;
+    c->names[k].kind = n->kind;
+    c->names[k].at = ++c->name_at;
+    copy_slice(c->names[k].label, sizeof c->names[k].label, n->label);
+}
+
+const char *v2c_callsign(v2c *c, uint64_t session, uint8_t *kind)
+{
+    const v2c_aircraft *a;
+    size_t i;
+    uint8_t none;
+    if (kind == NULL)
+        kind = &none;
+    if (session == 0)
+        return NULL;
+    if (session == c->session) {
+        *kind = c->cfg.role;
+        return c->label;
+    }
+    if ((a = v2c_find_session(c, session)) != NULL) {
+        *kind = a->kind;
+        return a->label;
+    }
+    for (i = 0; c->names != NULL && i < V2C_NAMES; i++)
+        if (c->names[i].session == session) {
+            *kind = c->names[i].kind;
+            return c->names[i].label;
+        }
+    return NULL;
 }
 
 static void drop_aircraft(v2c *c, size_t i, int reason, int quiet)
@@ -458,6 +515,7 @@ static void send_login(v2c *c)
     m.u.client_info.name = slice_cstr(c->client_name);
     m.u.client_info.version = c->cfg.client_version;
     m.u.client_info.cid = c->cfg.cid;
+    m.u.client_info.caps = c->cfg.caps;
     (void)v2c_send_msg(c, &m);
     v2_msg_init(&m, V2_MSG_LOGIN);
     m.u.login.role = c->cfg.role;
@@ -660,6 +718,7 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
         return;
     case V2_MSG_HANDLE_BIND: on_bind(c, &m.u.bind); return;
     case V2_MSG_HANDLE_UNBIND: on_unbind(c, &m.u.unbind); return;
+    case V2_MSG_SESSION_NAME: on_name(c, &m.u.name); return;
     case V2_MSG_KILL:
         if (m.u.kill.target == c->session || m.u.kill.target == 0) {
             char t[257];
@@ -920,6 +979,7 @@ void v2c_free(v2c *c)
         drop_aircraft(c, c->nac - 1u, 0, 1);
     free(c->ac);
     free(c->hk);
+    free(c->names);
     if (c->drv)
         tp_driver_free(c->drv);
     if (c->own_ep)

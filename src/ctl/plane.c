@@ -877,6 +877,16 @@ static void on_route(ctl_edge *e, cr *r)
     (void)v2srv_route_in(e->v, to, (int)who, msg, n);
 }
 
+static void on_name(ctl_edge *e, cr *r)
+{
+    uint64_t session = cr_u64(r);
+    unsigned kind = cr_u8(r);
+    char label[V2_LABEL_MAX + 1];
+    cr_str(r, label, sizeof label);
+    if (!r->err && e->v != NULL)
+        v2srv_name_in(e->v, session, (uint8_t)kind, label);
+}
+
 static void on_e2e(ctl_edge *e, ctl_peer *p, cr *r)
 {
     uint32_t from = cr_u32(r), to = cr_u32(r), seq = cr_u32(r), ack = cr_u32(r);
@@ -900,6 +910,7 @@ static void on_e2e(ctl_edge *e, ctl_peer *p, cr *r)
     case PB_UNBIND: on_unbind(e, p, r); break;
     case PB_WANT: on_want(e, p, r); break;
     case PB_ROUTE: on_route(e, r); break;
+    case PB_NAME: on_name(e, r); break;
     default: break;
     }
 }
@@ -1308,6 +1319,45 @@ void plane_broadcast(ctl_edge *e, int who, const uint8_t *msg, size_t n)
         ctl_peer *p = e->peers[i];
         if (alive(p) && p->role == CTL_ROLE_EDGE && p->have_inc)
             send_route(e, p, 0, who, msg, n);
+    }
+}
+
+/* The peer has the session's current identity from PB_BIND. */
+static int published(ctl_edge *e, const ctl_peer *p, uint32_t slot)
+{
+    const world_ent *x = slot != WORLD_NONE && e->w != NULL ? world_get(e->w, slot) : NULL;
+    uint32_t h;
+    return x != NULL && ctl_map_get(&p->pub_by_slot, slot, &h) && p->pubs[h - 1u].gen == x->gen &&
+           p->pubs[h - 1u].info_gen == x->info_gen;
+}
+
+static void send_name(ctl_edge *e, ctl_peer *p, uint64_t session, uint8_t kind, const char *label, uint32_t slot)
+{
+    buf inner;
+    if (published(e, p, slot) || where(e, session) == p)
+        return;
+    buf_init(&inner, CTL_MSG_MAX);
+    cw_u8(&inner, PB_NAME);
+    cw_u64(&inner, session);
+    cw_u8(&inner, kind);
+    cw_str(&inner, label);
+    e2e_send(e, p, &inner);
+    buf_free(&inner);
+}
+
+void plane_name(ctl_edge *e, uint64_t to, uint64_t session, uint8_t kind, const char *label, uint32_t slot)
+{
+    size_t i;
+    if (to != 0) {
+        ctl_peer *p = where(e, to);
+        if (p != NULL)
+            send_name(e, p, session, kind, label, slot);
+        return;
+    }
+    for (i = 0; i < e->npeers; i++) {
+        ctl_peer *p = e->peers[i];
+        if (alive(p) && p->role == CTL_ROLE_EDGE && p->have_inc)
+            send_name(e, p, session, kind, label, slot);
     }
 }
 
