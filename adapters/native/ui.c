@@ -44,6 +44,8 @@ static volatile LONG ntitles;
 static SRWLOCK lock = SRWLOCK_INIT;
 static DWORD hooked_tls = TLS_OUT_OF_INDEXES;
 static volatile LONG broken; /* a fault in here: no more changes, the adapter goes on */
+static volatile LONG gates, gates_broken; /* dialogs that are gates; a fault while closing one */
+static void *volatile open_gates[8];
 
 /* ---- text ---------------------------------------------------------------- */
 
@@ -182,6 +184,8 @@ static int subclass(HWND h, WNDPROC to)
     return 0;
 }
 
+static UINT hide_again; /* a message of our own */
+
 static LRESULT CALLBACK hidden_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     WNDPROC old = get_proc(h);
@@ -191,11 +195,21 @@ static LRESULT CALLBACK hidden_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         ((WINDOWPOS *)l)->flags &= ~(UINT)SWP_SHOWWINDOW;
     if (m == WM_NCDESTROY)
         (void)RemovePropW(h, old_proc);
+    /* While the dialog itself is not visible yet, a control is shown without
+     * WM_WINDOWPOSCHANGING, and only after this message: hide it again then. */
+    if (m == WM_SHOWWINDOW && w != 0)
+        (void)PostMessageW(h, hide_again, 0, 0);
+    if (m == hide_again && hide_again != 0) {
+        (void)ShowWindow(h, SW_HIDE);
+        return 0;
+    }
     return call_old(old, h, m, w, l);
 }
 
 static void hide(HWND h)
 {
+    if (hide_again == 0)
+        hide_again = RegisterWindowMessageW(L"openfsd-adapter-hide");
     (void)EnableWindow(h, FALSE);
     (void)ShowWindow(h, SW_HIDE);
     if (subclass(h, hidden_proc) != 0)
@@ -471,6 +485,70 @@ static int is_dialog(HWND dialog, const oan_ui_dialog *d)
     return d->title != NULL || d->nhas > 0;
 }
 
+/* ---- dialogs that are gates ---------------------------------------------- */
+
+static void cancel(HWND dialog)
+{
+    (void)PostMessageW(dialog, WM_COMMAND, IDCANCEL, (LPARAM)GetDlgItem(dialog, IDCANCEL));
+}
+
+/* Its own thread, before it is shown. It stays unseen and dead to keys and
+ * mouse even if the client does not take the Cancel. */
+static void refuse_dialog(HWND dialog, const oan_ui_dialog *d)
+{
+    (void)SetWindowLongW(dialog, GWL_EXSTYLE, GetWindowLongW(dialog, GWL_EXSTYLE) | WS_EX_LAYERED);
+    (void)SetLayeredWindowAttributes(dialog, 0, 0, LWA_ALPHA);
+    (void)EnableWindow(dialog, FALSE);
+    cancel(dialog);
+    oan_log("ui: %s is not opened: the adapter is off", d->name);
+    oan_refused();
+}
+
+static void gate_opened(HWND dialog)
+{
+    LONG s, all = nsets;
+    size_t i;
+    for (s = 0; s < all; s++)
+        for (i = 0; i < sets[s].n; i++)
+            if (sets[s].d[i].gate && is_dialog(dialog, &sets[s].d[i])) {
+                refuse_dialog(dialog, &sets[s].d[i]);
+                return;
+            }
+}
+
+static void remember_gate(HWND dialog)
+{
+    size_t i;
+    for (i = 0; i < sizeof open_gates / sizeof open_gates[0]; i++)
+        if (InterlockedCompareExchangePointer(&open_gates[i], dialog, NULL) == NULL)
+            return;
+}
+
+static void forget_gate(HWND dialog)
+{
+    size_t i;
+    for (i = 0; i < sizeof open_gates / sizeof open_gates[0]; i++)
+        (void)InterlockedCompareExchangePointer(&open_gates[i], NULL, dialog);
+}
+
+void oan_ui_off(void)
+{
+    size_t i;
+    int any = 0;
+    for (i = 0; i < sizeof open_gates / sizeof open_gates[0]; i++) {
+        HWND h = InterlockedExchangePointer(&open_gates[i], NULL);
+        if (h == NULL || !IsWindow(h))
+            continue;
+        (void)ShowWindowAsync(h, SW_HIDE);
+        cancel(h);
+        any = 1;
+    }
+    if (any) {
+        oan_log("ui: an open window for connecting is closed: the adapter is off");
+        oan_refused();
+    }
+}
+
 static void dialog_opened(HWND dialog)
 {
     LONG s, all = nsets;
@@ -480,12 +558,16 @@ static void dialog_opened(HWND dialog)
             const oan_ui_dialog *d = &sets[s].d[i];
             if (!is_dialog(dialog, d))
                 continue;
+            if (d->gate)
+                remember_gate(dialog);
             if (d->prepare != NULL)
                 d->prepare(dialog);
             apply(dialog, d);
             if (d->opened != NULL)
                 d->opened(dialog);
             oan_log("ui: adapted %s", d->name);
+            if (!oan_enabled()) /* turned off meanwhile: oan_ui_off may have come too early */
+                oan_ui_off();
             return;
         }
 }
@@ -606,20 +688,38 @@ int oan_title_add(const char *cls, const char *begins, const char *text)
 
 /* ---- the hook ------------------------------------------------------------ */
 
+/* What after_message does with a dialog or a window being shown, each guarded. */
+static void window_event(HWND h, int dialog)
+{
+    oan_soft s __attribute__((cleanup(oan_soft_end)));
+    if (oan_soft_begin(&s, &broken) && oan_guard_mark(&s.g) == 0) {
+        if (dialog)
+            dialog_opened(h);
+        else if (ntitles > 0 && oan_is_home())
+            check_title(h);
+    }
+}
+
+static void window_event_off(HWND h)
+{
+    oan_soft s __attribute__((cleanup(oan_soft_end)));
+    if (oan_soft_begin_always(&s, &gates_broken) && oan_guard_mark(&s.g) == 0)
+        gate_opened(h);
+}
+
 static LRESULT CALLBACK after_message(int code, WPARAM w, LPARAM l)
 {
     const CWPRETSTRUCT *m = (const CWPRETSTRUCT *)l;
-    if (code == HC_ACTION && (m->message == WM_INITDIALOG || (m->message == WM_SHOWWINDOW && m->wParam != 0))) {
+    if (code == HC_ACTION) {
         /* m is the system's: keep what is needed */
         HWND h = m->hwnd;
         int dialog = m->message == WM_INITDIALOG;
-        oan_soft s __attribute__((cleanup(oan_soft_end)));
-        if (oan_soft_begin(&s, &broken) && oan_guard_mark(&s.g) == 0) {
-            if (dialog)
-                dialog_opened(h);
-            else if (ntitles > 0 && oan_is_home())
-                check_title(h);
-        }
+        if (m->message == WM_NCDESTROY)
+            forget_gate(h);
+        else if (oan_enabled() && (dialog || (m->message == WM_SHOWWINDOW && m->wParam != 0)))
+            window_event(h, dialog);
+        else if (dialog && gates > 0)
+            window_event_off(h);
     }
     return CallNextHookEx(NULL, code, w, l);
 }
@@ -646,14 +746,14 @@ static box_fn box_orig;
 
 static HWND WINAPI on_create(HINSTANCE i, LPCDLGTEMPLATEW t, HWND p, DLGPROC f, LPARAM l, DWORD fl)
 {
-    if (oan_enabled())
+    if (oan_enabled() || gates > 0)
         oan_ui_thread();
     return create_orig(i, t, p, f, l, fl);
 }
 
 static INT_PTR WINAPI on_box(HINSTANCE i, LPCDLGTEMPLATEW t, HWND p, DLGPROC f, LPARAM l, DWORD fl)
 {
-    if (oan_enabled())
+    if (oan_enabled() || gates > 0)
         oan_ui_thread();
     return box_orig(i, t, p, f, l, fl);
 }
@@ -669,12 +769,15 @@ static int hook_user32(const char *name, oan_fn detour, void *original)
 int oan_dialogs_adapt(const oan_ui_dialog *d, size_t n)
 {
     int r = -1;
+    size_t i;
     AcquireSRWLockExclusive(&lock);
     if (have_tls() &&
         (create_orig != NULL || hook_user32("CreateDialogIndirectParamAorW", (oan_fn)on_create, &create_orig) == 0) &&
         (box_orig != NULL || hook_user32("DialogBoxIndirectParamAorW", (oan_fn)on_box, &box_orig) == 0) && nsets < (LONG)SETS) {
         sets[nsets].d = d;
         sets[nsets].n = n;
+        for (i = 0; i < n; i++)
+            gates += d[i].gate != 0;
         InterlockedIncrement(&nsets);
         r = 0;
     }

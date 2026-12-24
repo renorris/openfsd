@@ -44,6 +44,6 @@ for arch in ${1:-x86 x64}; do
     python3 "$here/gen.py" $triple-nm "$out/client" > "$p/sample_gen.h"
     echo "ARCH=$arch" > "$p/adapter.conf"
     echo "CFLAGS=-Werror" >> "$p/adapter.conf"
-    OPENFSD_ADAPTERS_PRIVATE=$out/private "$root/adapters/native/build.sh" --stub sample "$out/adapter" test
+    OPENFSD_ADAPTERS_PRIVATE=$out/private "$root/adapters/native/build.sh" --stub --test-faults sample "$out/adapter" test
     $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror -static -o "$out/run.exe" "$here/run.c"
 done

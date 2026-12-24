@@ -13,7 +13,9 @@
 int oan_hooks_resolve(const oan_target *t, size_t n, uint32_t build, char *why, size_t cap);
 /* Install the hooks of targets that were resolved: all, or none and -1. */
 int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, size_t cap);
-/* One inline hook at a known address (the library's own). */
+/* One pointer cell (oan_hook_pointer). real as in oan_target; *was: what it held, when it was replaced now. */
+int oan_hook_cell(void *cell, oan_fn detour, void *original, int kind, oan_fn refuse, void *real, const void **was);
+/* One inline hook at a known address, a pass (the library's own). */
 int oan_hook_function(void *fn, oan_fn detour, void *original);
 
 #endif

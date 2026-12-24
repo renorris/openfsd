@@ -592,3 +592,31 @@ int oan_resolve(const oan_env *env, const oan_target *t, uint64_t *out, char *wh
     *out = cur.va[0];
     return 0;
 }
+
+/* ---- gates and passes ---------------------------------------------------- */
+
+static int kind_ok(const oan_target *t)
+{
+    if (t->hook == OAN_HOOK_NONE)
+        return t->kind == 0 && t->refuse == NULL;
+    if (t->kind == OAN_GATE)
+        return t->refuse != NULL && t->refuse != t->detour;
+    return t->kind == OAN_PASS && t->refuse == NULL && t->real == NULL;
+}
+
+int oan_check_kinds(const oan_target *t, size_t n, char *why, size_t cap)
+{
+    size_t i, at = 0;
+    int bad = 0;
+    for (i = 0; i < n; i++) {
+        int w;
+        if (kind_ok(&t[i]))
+            continue;
+        w = snprintf(why + at, cap - at, "%s%s", bad ? ", " : "neither a gate with a refusal nor a pass: ", t[i].name);
+        bad = 1;
+        if (w < 0 || (size_t)w >= cap - at)
+            break; /* cut: the rest shows the next time */
+        at += (size_t)w;
+    }
+    return bad ? -1 : 0;
+}

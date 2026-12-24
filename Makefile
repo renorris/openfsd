@@ -367,7 +367,7 @@ adapter-probe-windows:
 NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o
 NATIVE_COMMON = $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/winutil.o
 NATIVE_HOST   = $(NATIVE_COMMON) $(BUILD)/adapters/native/host.o $(BUILD)/adapters/native/guard.o \
-                $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/scan.o \
+                $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/gate.o $(BUILD)/adapters/native/scan.o \
                 $(BUILD)/adapters/native/ui.o $(BUILD)/adapters/native/layout.o
 NATIVE_LAUNCH = $(NATIVE_COMMON) $(BUILD)/adapters/native/find.o $(BUILD)/adapters/native/inject.o
 NATIVE_OBJ    = $(sort $(NATIVE_HOST) $(NATIVE_LAUNCH) $(BUILD)/adapters/native/launch.o)

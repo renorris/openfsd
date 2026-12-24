@@ -63,6 +63,9 @@ typedef struct {
 /* The one address of a target, its expected bytes checked. 0, or -1 with the
  * reason (which begins with the target's name). For OAN_HOOK_POINTER the
  * expected bytes are the caller's to check: they are in another module. */
+/* Does every hook say what it is (OAN_GATE with a refuse function, or OAN_PASS)?
+ * 0, or -1 with all that do not. */
+int oan_check_kinds(const oan_target *t, size_t n, char *why, size_t cap);
 int oan_resolve(const oan_env *env, const oan_target *t, uint64_t *out, char *why, size_t cap);
 
 #endif

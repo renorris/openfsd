@@ -87,10 +87,11 @@ def sha(name):
 
 
 print("/* made by adapters/native/tests/gen.py */")
-for f in "add std fast receive connected fragile".split():
+for f in "add std fast receive connected fragile dial setting hangup".split():
     print('#define SIG_sample_%s "%s"' % (f, signature("sample_" + f)))
 print('#define SIG_RADIO_TUNE "%s"' % signature("_ZN5Radio4tuneEi"))
 print('#define SIG_RADIO_SAY "%s"' % signature("_ZN5Radio3sayEPKc"))
+print('#define SIG_RADIO_FETCH "%s"' % signature("_ZN5Radio5fetchEi"))
 print("#define OFF_sample_fast (%d)" % (symbols["sample_fast"] - symbols["sample_add"]))
 print('#define SAMPLE_RADIO_VTABLE "_ZTV5Radio"')
 print('#define SAMPLE_SCALE_SYMBOL "_ZN6Scaler5scaleEd"')

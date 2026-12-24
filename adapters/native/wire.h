@@ -46,7 +46,7 @@ void oan_network_name(const char *network, const char *join, char *out, size_t c
 enum {
     OAN_F_SETTINGS = 1,     /* launcher -> DLL, once: JSON */
     OAN_F_READY = 2,        /* DLL -> launcher: hooks are in, let the client run */
-    OAN_F_FAILED = 3,       /* stop the client; text: why */
+    OAN_F_FAILED = 3,       /* stop the client, or, when it runs already: it was ended; text: why */
     OAN_F_STATUS = 4,       /* oan_status */
     OAN_F_DISABLED = 5      /* the adapter was turned off; text: why */
 };

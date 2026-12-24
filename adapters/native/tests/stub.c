@@ -16,6 +16,9 @@
 
 #define CAP 256
 
+/* tools that check packages look for this text */
+__attribute__((used)) static const char mark[] = "openfsd stand-in adapter library for tests: never publish this file";
+
 struct oa {
     oa_config cfg;
     CRITICAL_SECTION lock;

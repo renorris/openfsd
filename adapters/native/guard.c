@@ -342,6 +342,13 @@ int oan_soft_begin(oan_soft *s, volatile LONG *broken)
     return *broken == 0 && oan_guard_begin(&s->g);
 }
 
+int oan_soft_begin_always(oan_soft *s, volatile LONG *broken)
+{
+    s->broken = broken;
+    s->g.active = 0;
+    return *broken == 0 && oan_guard_begin_always(&s->g);
+}
+
 void oan_soft_end(oan_soft *s)
 {
     char why[200];

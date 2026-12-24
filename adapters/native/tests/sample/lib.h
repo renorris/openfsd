@@ -9,6 +9,9 @@
 #define SAMPLE_API __declspec(dllimport)
 #endif
 
+/* Called when the library is unloaded with the process, after the last code of the program itself. */
+extern "C" SAMPLE_API void sample_at_exit(void (*fn)(void));
+
 class SAMPLE_API Scaler {
   public:
     double factor;

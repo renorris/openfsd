@@ -299,9 +299,15 @@ It runs as a normal user, changes no file of the client's and writes nothing in 
 | 4 | the adapter could not be loaded, a target was not found, or the adapter had a fault while the client ran |
 | 5 | the client crashed |
 
-A fault in the adapter's own code does not take the client down: the hooks then do what the original
-functions did, the session ends, and the log file and `status.json` say what happened. A change to a window
-that does not fit what is found there is logged and skipped.
+A fault in the adapter's own code does not take the client down. The adapter turns itself off for good and
+the session ends, but the client does not become the original program again: the user started it for openfsd,
+and its own Connect button would log in to another network with the account saved there. So nothing connects
+any more in that window, the saved account is neither read nor written, and the client's own window for
+connecting does not open, so that nobody types a password into it; who tries is told to close the window and
+start again from the openfsd app. Everything else in the client goes on, the log file and
+`status.json` say what happened, and the exit code is 4 when the client ends. Each hook therefore has to say
+whether it is a *gate* (stays closed) or a *pass* (may go back to the original function); there is no default.
+A change to a window that does not fit what is found there is logged and skipped.
 
 ```bash
 make adapters-native                                              # the generic part, x86 and x64

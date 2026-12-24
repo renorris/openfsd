@@ -46,8 +46,32 @@
  *       return ours ? 1 : send_orig(self, text);
  *   }
  *
- * Once the adapter is off, the OAN_TRY bodies are skipped, so every hook
- * behaves like the original. A local changed in the body and read after it
+ * Once the adapter is off, the OAN_TRY bodies are skipped, so a hook written
+ * like this one behaves like the original: right for a pass, and impossible
+ * for a gate.
+ *
+ * Gates and passes: "off" never means "the original client" while the process
+ * runs. The user started it for openfsd; its own Connect button would log in
+ * to the client's own network with the account saved there. So every hook
+ * says in its target what it is:
+ *   OAN_GATE  what connects, logs in, opens a session, contacts the client's
+ *             own servers (timers and downloads too), or reads or writes the
+ *             account saved in the client. Once the adapter is off, whatever
+ *             the reason, calls go to `refuse` for the rest of the process's
+ *             life, and so does `original`, also for a call that is inside the
+ *             detour at that moment. Until on_start has run, `original` leads
+ *             to `refuse` as well.
+ *   OAN_PASS  everything else: it may go back to the original.
+ * Closing changes one aligned pointer for each way in, so it is safe while
+ * other threads are calling. But nothing can stop a call that is inside the
+ * original already when the adapter is turned off: put the gate at the function where a connection starts, not
+ * at one in the middle of it, and use `original` of a gate only for what
+ * cannot reach the client's own servers.
+ * There is no default; a hook that does not say it stops the start. In doubt
+ * it is a gate. A gate that cannot be placed stops the start too, or ends the
+ * client if that happens while it runs.
+ *
+ * A local changed in the body and read after it
  * must be volatile (as with setjmp). on_* callbacks are guarded already.
  * GetLastError() is after OAN_END what it was before OAN_TRY: a hook that
  * stands in for a system call sets its error code after OAN_END. */
@@ -189,6 +213,8 @@ typedef struct {
     int64_t n;
 } oan_step;
 
+enum { OAN_GATE = 1, OAN_PASS = 2 };
+
 enum {
     OAN_HOOK_NONE = 0,
     OAN_HOOK_INLINE = 1,    /* the address is a function: calls to it go to detour */
@@ -205,7 +231,18 @@ typedef struct {
     void *where;            /* NULL, or a variable of pointer type that receives the address */
     int hook;               /* OAN_HOOK_* */
     oan_fn detour;
-    void *original;         /* a function pointer variable: set to what calls the original */
+    void *original;         /* a function pointer variable: set to what calls the original. May be NULL for a gate */
+    int kind;               /* OAN_GATE or OAN_PASS: required for every hook, see "Gates and passes" above */
+    /* GATE: what runs instead once the adapter is off: the detour's exact
+     * signature, and it uses nothing of the session or of the glue's state. It
+     * returns what the client takes for "failed" or "nothing saved"; for what
+     * the user does, it calls oan_refused() first. If it does more than that,
+     * it does it between OAN_TRY_ALWAYS and OAN_END. */
+    oan_fn refuse;
+    /* GATE: a function pointer variable for `refuse` alone: the real function,
+     * always. Only for one that does harmless things too, such as reading any
+     * setting: refuse the account, let the rest through. NULL: not needed. */
+    void *real;
 } oan_target;
 
 /* ---- the glue ------------------------------------------------------------ */
@@ -219,7 +256,13 @@ typedef struct {
     void (*on_event)(const oa_event *ev); /* home thread; ev is valid during the call */
     void (*on_shutdown)(void);            /* the process ends. May be NULL */
     /* The adapter was turned off after a fault, and the session is gone: bring
-     * the client to its disconnected state if that is safe. Home thread. May be NULL. */
+     * the client to its disconnected state if that is safe. Home thread. May be NULL.
+     * Not called when that happened before on_start was through: the client then
+     * has nothing to undo, and perhaps no window yet. Undo only what was really
+     * done: tell the client "disconnected" only if it was told "connected"
+     * (oan_was_online says whether that can be), and use windows only if they
+     * exist. A fault in here is caught, but one the client gets later from a
+     * state it does not know is not. */
     void (*on_disabled)(const char *why);
 } oan_client;
 
@@ -259,11 +302,26 @@ int oan_is_home(void);
 void *oan_address(const char *name);
 /* More targets, for a library the client loaded later or addresses only known
  * at run time: all are resolved and hooked, or none. 0, or -1 with the reason
- * in the log. The array must stay valid. */
+ * in the log. The array must stay valid. If one of them is a gate and it fails,
+ * the client does not start, or is ended when it runs already. */
 int oan_hooks_add(const oan_target *t, size_t n);
 /* Replace one function pointer at run time, such as a slot of an object's
- * virtual table. original receives the old one before the new one is seen. */
-int oan_hook_pointer(void *cell, oan_fn detour, void *original);
+ * virtual table. original receives the old one before the new one is seen.
+ * kind and refuse as in oan_target; a gate that fails has the same result as
+ * with oan_hooks_add. */
+int oan_hook_pointer(void *cell, oan_fn detour, void *original, int kind, oan_fn refuse);
+
+/* What a gate says once the adapter is off: "openfsd has stopped working in
+ * this window. Close it and start NAME again from the openfsd app." (UTF-8) */
+const char *oan_refusal(void);
+/* Show it in a message box. It has a thread of its own: this returns at once
+ * and never holds up the client. For what the user does; it helps where a
+ * refusal cannot tell: after the first time it is shown only within a moment
+ * of a press in the client (a mouse button, Enter, a function key, or a key
+ * with Ctrl or Alt), and once for each, so a timer or a reconnect does not
+ * repeat it. While the adapter still runs the sentence would be wrong: it is
+ * only logged then. Any thread; it needs no guard. */
+void oan_refused(void);
 
 /* adapter.log in the state directory. Never log a password. */
 #if defined(__GNUC__)
@@ -271,10 +329,15 @@ __attribute__((format(printf, 1, 2)))
 #endif
 void oan_log(const char *fmt, ...);
 
-/* Turn the adapter off for good: hooks behave like the originals, the session
- * ends, status.json and the user are told why. The client keeps running. */
+/* Turn the adapter off for good: gates close, passes behave like the
+ * originals, the session ends, status.json and the user are told why. The
+ * client keeps running. When this returns, no gate leads to an original. */
 void oan_disable(const char *why);
 int oan_enabled(void);
+/* 1: on_event has been given OA_EV_ONLINE, and no OA_EV_OFFLINE after it. Stays
+ * as it was when the adapter is turned off. The fault may have been in that very
+ * on_event: whether the client was told, only the glue knows. */
+int oan_was_online(void);
 
 /* ---- fault guard (see above) --------------------------------------------- */
 
@@ -287,25 +350,28 @@ typedef struct oan_guard { /* guard.c knows the layout */
 } oan_guard;
 
 int oan_guard_begin(oan_guard *g);  /* 0: the adapter is off */
+int oan_guard_begin_always(oan_guard *g);
 void oan_guard_end(oan_guard *g);
 #if defined(__GNUC__)
 __attribute__((returns_twice))
 #endif
 int oan_guard_mark(oan_guard *g);   /* 0; again with 1 after a fault */
 
+/* OAN_TRY_ALWAYS: the same, and it also runs while the adapter is off, for a
+ * refusal that does something of its own. */
 #if defined(__GNUC__) && !defined(__cplusplus)
-#define OAN_TRY                                                   \
+#define OAN_TRY_IF_(begin)                                        \
     {                                                             \
         oan_guard oan_g_ __attribute__((cleanup(oan_guard_end))); \
-        if (oan_guard_begin(&oan_g_) && oan_guard_mark(&oan_g_) == 0)
+        if (begin(&oan_g_) && oan_guard_mark(&oan_g_) == 0)
 #define OAN_END \
     }           \
     (void)0
 #elif defined(__GNUC__) /* C++: an exception must not leave the hook either */
-#define OAN_TRY                                                   \
+#define OAN_TRY_IF_(begin)                                        \
     {                                                             \
         oan_guard oan_g_ __attribute__((cleanup(oan_guard_end))); \
-        if (oan_guard_begin(&oan_g_) && oan_guard_mark(&oan_g_) == 0) try
+        if (begin(&oan_g_) && oan_guard_mark(&oan_g_) == 0) try
 #define OAN_END                                       \
     catch (...) {                                     \
         oan_disable("a C++ exception in the adapter"); \
@@ -313,6 +379,8 @@ int oan_guard_mark(oan_guard *g);   /* 0; again with 1 after a fault */
     }                                                 \
     (void)0
 #endif
+#define OAN_TRY OAN_TRY_IF_(oan_guard_begin)
+#define OAN_TRY_ALWAYS OAN_TRY_IF_(oan_guard_begin_always)
 
 #ifdef __cplusplus
 }
