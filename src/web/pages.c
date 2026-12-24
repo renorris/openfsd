@@ -759,7 +759,7 @@ static void settings_finish(wreq *q)
     static const struct {
         const char *key, *label, *help;
     } f[] = {
-        {SETTINGS_KEY_IDENT, "Server name", "Shown in the server list and the datafeed."},
+        {SETTINGS_KEY_IDENT, "Server name", "Shown in the server list, the datafeed and the openfsd client."},
         {SETTINGS_KEY_HOSTNAME, "Public hostname or IP", "What clients connect to."},
         {SETTINGS_KEY_LOCATION, "Location", "Shown in the server list."},
         {SETTINGS_KEY_BASE_URL, "Public web URL", "e.g. https://fsd.example.org. Empty: taken from each request."},

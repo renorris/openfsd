@@ -35,6 +35,11 @@
  *                                      client never goes back to a lower one
  *       adapter ID PLATFORM VERSION <file name> <sha256 hex> <size>
  *       supports ID PLATFORM <version of the client>...   (for people)
+ *       builds ID PLATFORM <version>=<what its program file says>...
+ *                                      for a client whose program file does
+ *                                      not say the version its users know:
+ *                                      the file's version, or "#" and its
+ *                                      size in bytes when it has none
  *       needs ID PLATFORM <version>    the lowest openfsd client for it
  *   openfsd-adapters.manifest.sig      as above, by the same key
  *
@@ -132,12 +137,14 @@ int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const ch
 #define GUP_LIST_MAX 16384u
 #define GUP_LISTED 16u
 #define GUP_SUPPORTS_MAX 128u
+#define GUP_BUILDS_MAX 256u
 
 typedef struct {
     char id[GUP_ADAPTER_ID_MAX];
     char version[GUP_VERSION_MAX];
     gup_file file;
     char supports[GUP_SUPPORTS_MAX]; /* the client's versions it works with, space separated; "" not said */
+    char builds[GUP_BUILDS_MAX];     /* "VERSION=WHAT ..." (gad_version_shown); "" none */
     char needs[GUP_VERSION_MAX];     /* the lowest openfsd client; "" any */
 } gup_listed;
 

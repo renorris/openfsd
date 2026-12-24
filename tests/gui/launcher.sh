@@ -38,7 +38,7 @@ export PW
 eval "$("$here/build/release-sign" keygen | awk '$1 == "secret" { print "sec=" $2 } $1 == "public" { print "pub=" $2 }')"
 echo '[]' >"$dir/www/releases"
 : >"$dir/pk/lines"
-# adapter ID PROGRAM VERSION SUPPORTS: into the next list
+# adapter ID PROGRAM VERSION SUPPORTS [BUILDS]: into the next list
 adapter() {
     rm -rf "$dir/pk/files" && mkdir "$dir/pk/files"
     cp "$here/tests/gui/fake-adapter.sh" "$dir/pk/files/$2"
@@ -48,6 +48,7 @@ adapter() {
 d=open(sys.argv[1],"rb").read()
 print(hashlib.sha256(d).hexdigest(),len(d))' "$dir/www/download/adapters/$z")" >>"$dir/pk/lines"
     echo "supports $1 windows-x86_64 $4" >>"$dir/pk/lines"
+    [ -z "${5:-}" ] || echo "builds $1 windows-x86_64 $5" >>"$dir/pk/lines"
 }
 publish() {
     l=$dir/www/download/adapters/openfsd-adapters.manifest
@@ -58,13 +59,25 @@ publish() {
 }
 adapter vpilot OpenfsdVpilot.exe 1.0.0 "3.12.0 3.12.1"
 adapter euroscope openfsd-euroscope.exe 1.0.0 "3.2.14"
-adapter vrc openfsd-vrc.exe 1.0.0 "1.3.0"
+adapter vrc openfsd-vrc.exe 1.0.0 "1.3.0" "1.3.0=#4096"
+adapter swift openfsd-swift.exe 1.0.0 "0.15.170" "0.15.170=#8192"
+adapter vatsys openfsd-vatsys.exe 1.0.0 "1.4.20" "1.4.20=0.9.77.3"
 publish
 python3 -m http.server --bind 127.0.0.1 --directory "$dir/www" $((http + 1)) >"$dir/www.log" 2>&1 &
 pids+=($!)
 until_ok curl -fsS "http://127.0.0.1:$((http + 1))/releases"
 export OPENFSD_CLIENT_UPDATE_URL=http://127.0.0.1:$((http + 1)) OPENFSD_CLIENT_UPDATE_KEY=$pub OPENFSD_CLIENT_KEYSTORE=off
 export OPENFSD_CLIENT_WINE=/bin/sh OPENFSD_CLIENT_FIND=$dir/find OPENFSD_CLIENT_ADAPTERS=$dir/adapters FAKE_DIR=$dir/fake
+
+# rename NAME: the network, in the server's settings
+rename() {
+    api=http://127.0.0.1:$http/api/v1
+    token=$(python3 -I -c 'import json,os;print(json.dumps({"cid":1,"password":os.environ["PW"]}))' |
+        curl -fsS -H 'Content-Type: application/json' -d @- "$api/auth/login" |
+        python3 -I -c 'import json,sys;print(json.load(sys.stdin)["data"]["access_token"])')
+    python3 -I -c 'import json,sys;print(json.dumps({"key_value_pairs":[{"key":"FSD_SERVER_IDENT","value":sys.argv[1]}]}))' "$1" |
+        curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' -d @- "$api/config/update" >/dev/null
+}
 
 # ---- the launcher
 # go SECONDS SHOT ARGS...: run it for so long, then take its picture
@@ -78,6 +91,7 @@ go 1 02-join-link --url "$link"
 is "a link alone saves nothing" bash -c "! grep -q '^net 1 link' '$dir/cfg/client.conf'"
 go 1 03-bad-link --url "openfsd://not-a-link"
 go 4 04-no-clients "${account[@]}"
+is "before a sign-in the network has its address for a name" grep -qx 'net 1 title 127.0.0.1' "$dir/cfg/client.conf"
 found 'vpilot C:\Clients\vPilot|3.12.1'
 go 9 05-one-client-online "${account[@]}" --launch vpilot
 is "the account was checked first" grep -q 'S1 logged in' "$dir/srv/log"
@@ -87,15 +101,28 @@ is "with the password" grep -qx password "$dir/fake/vpilot.pw"
 is "not on its command line" bash -c "! grep -qF -- '$PW' '$dir/fake/vpilot.args'"
 is "nor in the settings or the log" bash -c "! grep -rqF -- '$PW' '$dir/cfg' '$dir/client.log'"
 is "with the client's directory" grep -qxF 'C:\Clients\vPilot' "$dir/fake/vpilot.args"
-is "with the network's name" grep -qx -- --network "$dir/fake/vpilot.args"
+is "with the name the network has in its settings" grep -A1 -x -- --network "$dir/fake/vpilot.args"
+is "with the name the network has in its settings" grep -qx OPENFSD "$dir/fake/vpilot.args"
+is "which is what the launcher calls it now" grep -qx 'net 1 title OPENFSD' "$dir/cfg/client.conf"
 is "the account is known to work" grep -qx 'net 1 signed on' "$dir/cfg/client.conf"
 touch "$dir/fake/vpilot.close"; sleep 2
 
-found 'vpilot C:\Clients\vPilot|3.12.1' 'euroscope C:\Clients\EuroScope|3.2.14' 'vrc C:\Clients\VRC|1.3.1' 'swift C:\Clients\swift|0.0'
+rename 'Dublin "Náš"  Virtual'
+go 9 16-renamed --launch vpilot
+is "the next start needs no password and no check" grep -qx none "$dir/fake/vpilot.pw"
+is "and the new name of a renamed network came all the same" grep -qx 'net 1 title Dublin "Náš" Virtual' "$dir/cfg/client.conf"
+touch "$dir/fake/vpilot.close"; sleep 2
+go 4 17-its-name-in-the-window --launch vpilot
+is "the next window has it, whole" grep -qx 'Dublin "Náš" Virtual' "$dir/fake/vpilot.args"
+touch "$dir/fake/vpilot.close"; sleep 2
+
+found 'vpilot C:\Clients\vPilot|3.12.1' 'euroscope C:\Clients\EuroScope|3.2.14' 'vrc C:\Clients\VRC|#4096' \
+    'swift C:\Clients\swift|#8192' 'vatsys C:\Clients\vatSys|0.9.77.3'
 go 4 06-several-clients
 go 4 07-all-clients --all-clients
 echo wrong >"$dir/fake/euroscope"
 go 8 08-refused-account "${account[@]}" --launch euroscope
+found 'vpilot C:\Clients\vPilot|3.12.1' 'vrc C:\Clients\VRC|1.3.1' 'vatsys C:\Clients\vatSys|0.9.78.1'
 echo unsupported >"$dir/fake/vrc"
 go 9 09-unsupported-version "${account[@]}" --launch vrc
 adapter vrc openfsd-vrc.exe 1.0.1 "1.3.0 1.3.1"
@@ -108,7 +135,7 @@ found 'vpilot C:\Clients\vPilot|3.12.1'
 echo unsupported >"$dir/fake/vpilot"
 go 9 11-changed-client "${account[@]}" --launch vpilot
 PW=nonsense go 6 12-wrong-password --link "$link" --cid 1 --name "Jane Doe" --password-env PW --launch vpilot
-is "a wrong password starts nothing more" test "$(grep -c '^vpilot' "$dir/fake/starts")" -le 3
+is "a wrong password starts nothing more" test "$(grep -c '^vpilot' "$dir/fake/starts")" -le 5
 go 2 13-updates --programs
 is "whether the network offers peer to peer is known" grep -qx 'net 1 p2p-offered off' "$dir/cfg/client.conf"
 go 2 14-no-peer-to-peer --link "$link" --cid 1 --p2p nearby

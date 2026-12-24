@@ -46,7 +46,7 @@ fetch() {
     fi
 }
 
-tr -d '\r' <"$message" | grep -E '^(adapter|supports|needs|remove) ' >"$work/lines" || die "no adapter lines"
+tr -d '\r' <"$message" | grep -E '^(adapter|supports|builds|needs|remove) ' >"$work/lines" || die "no adapter lines"
 
 old=()
 if [ "$serial" = 1 ]; then

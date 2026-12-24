@@ -192,6 +192,8 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
   which checks them against its store and the ban list. **Resume tokens** are verified at the
   edge, with the group's replicated token keys and without the core. A client that fails over
   therefore resumes even while the core is down.
+- **The network's name** in the core's settings goes to every edge, at registration and when it
+  changes: an edge has no settings of its own to tell its clients the name from.
 - **Sectors** are claimed through the core, which uses the group's fenced sector store. An owner
   that is online on another edge keeps its sector.
 - **Flight plans** are kept by the core's store under the pilot's account and label

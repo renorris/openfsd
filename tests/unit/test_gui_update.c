@@ -499,6 +499,7 @@ static void test_list(void)
         "serial 7\n"
         "adapter vpilot windows-x86_64 1.0.3 openfsd-adapter-vpilot-1.0.3-windows-x86_64.zip " H1 " 4144919\n"
         "supports vpilot windows-x86_64 3.12.1 3.12.2\n"
+        "builds vpilot windows-x86_64 3.12.1=0.4.77.1  3.12.2=#5300000\n"
         "needs vpilot windows-x86_64 v2.1.0\n"
         "someday vpilot windows-x86_64 what this client does not know\n"
         "adapter vrc windows-x86_64 0.9.0 openfsd-adapter-vrc-0.9.0-windows-x86_64.zip " H2 " 99\n"
@@ -521,6 +522,17 @@ static void test_list(void)
         "needs a linux-x86_64 soon\n",
         "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 1.0.0 a.zip " H1 " 10\n"
         "supports a linux-x86_64 1.0\x1b[2J\n",
+        "openfsd-adapters-manifest 1\nserial 7\nbuilds a linux-x86_64 1.0=#1\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 1.0.0 a.zip " H1 " 10\n"
+        "builds a linux-x86_64 1.0\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 1.0.0 a.zip " H1 " 10\n"
+        "builds a linux-x86_64 1.0=\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 1.0.0 a.zip " H1 " 10\n"
+        "builds a linux-x86_64 =#1\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 1.0.0 a.zip " H1 " 10\n"
+        "builds a linux-x86_64 1.0=#\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 1.0.0 a.zip " H1 " 10\n"
+        "builds a linux-x86_64 1.0=1=2\n",
     };
 #undef H1
 #undef H2
@@ -545,12 +557,13 @@ static void test_list(void)
     if (a != NULL) {
         T_EQ_STR(a->version, "1.0.3");
         T_EQ_STR(a->supports, "3.12.1 3.12.2");
+        T_EQ_STR(a->builds, "3.12.1=0.4.77.1 3.12.2=#5300000");
         T_EQ_STR(a->needs, "v2.1.0");
         T_EQ_STR(a->file.name, "openfsd-adapter-vpilot-1.0.3-windows-x86_64.zip");
         T_EQ_INT((long long)a->file.size, 4144919);
     }
     a = gup_list_find(&l, "vrc");
-    T_ASSERT(a != NULL && a->supports[0] == '\0' && a->needs[0] == '\0');
+    T_ASSERT(a != NULL && a->supports[0] == '\0' && a->builds[0] == '\0' && a->needs[0] == '\0');
     T_ASSERT(gup_list_find(&l, "xpilot") == NULL); /* another platform's */
     T_EQ_INT(gup_list_read(slice_cstr(text), slice_cstr(sig), pub, "linux-x86_64", &l, why, sizeof why), 0);
     T_EQ_INT((long long)l.n, 0); /* none for this platform is an answer */

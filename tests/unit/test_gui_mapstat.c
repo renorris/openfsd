@@ -57,6 +57,19 @@ static void test_round_trip(void)
     T_EQ_STR(gms_state_name(GMS_RECONNECTING), "reconnecting");
     T_EQ_INT(r.p2p_offered, 0);
     T_ASSERT(r.draw_ms == 0);
+    T_EQ_STR(r.network, "");
+    { /* the longest name there can be, whatever it is made of */
+        size_t i;
+        for (i = 0; i < V2_NETWORK_MAX; i++)
+            s.network[i] = i % 2u ? '"' : '\\';
+        n = gms_format(&s, text, sizeof text);
+        T_ASSERT(n > 0 && gms_parse(&r, text, (size_t)n) == 0);
+        T_EQ_STR(r.network, s.network);
+        memcpy(s.network, "Dublin \xe2\x9c\x88", sizeof "Dublin \xe2\x9c\x88");
+        n = gms_format(&s, text, sizeof text);
+        T_ASSERT(n > 0 && gms_parse(&r, text, (size_t)n) == 0);
+        T_EQ_STR(r.network, "Dublin \xe2\x9c\x88");
+    }
 
     s.state = GMS_SLOW;
     s.draw_ms = 412;

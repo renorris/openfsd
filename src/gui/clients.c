@@ -18,6 +18,7 @@
 
 typedef struct {
     gad_found found;
+    char version[32]; /* the one people know it by */
     /* the one started here */
     plat_proc *proc;
     double started; /* < 0: none */
@@ -25,7 +26,7 @@ typedef struct {
     int seen, was_online;
     char network[65];
     uint32_t cid;
-    char title[GSET_TITLE_MAX + 1];
+    char title[GSET_TITLE_MAX + 1]; /* that network's name when it started */
     /* after "not supported" */
     int looking;       /* for a newer adapter */
     unsigned checks;   /* the channel's count when that began */
@@ -64,8 +65,15 @@ static int p_installed(void *ud, const char *listed, int i, char *dir, size_t ca
 }
 static int p_version(void *ud, const char *path, char *out, size_t cap)
 {
+    uint64_t size = 0;
+    int n;
     (void)ud;
-    return plat_file_version(path, out, cap);
+    if (plat_file_version(path, out, cap) == 0)
+        return 0;
+    if (!plat_exists(path, &size) || size == 0)
+        return -1;
+    n = snprintf(out, cap, "#%llu", (unsigned long long)size);
+    return n < 0 || (size_t)n >= cap ? -1 : 0;
 }
 
 /* What the test's file says about each client. */
@@ -123,6 +131,7 @@ void gcl_detect(gcl *c, const gset *s, double now, int force)
 }
 
 const gad_found *gcl_found(const gcl *c, int i) { return &c->cl[i].found; }
+const char *gcl_version(const gcl *c, int i) { return c->cl[i].version; }
 
 /* ---- starting ----------------------------------------------------------------------- */
 
@@ -149,13 +158,14 @@ static void read_status(const gcl *c, int i, gcs_file *f)
         (void)gcs_parse(f, text, n);
 }
 
-int gcl_start(gcl *c, int i, const gset_net *n, const char *password, double now, char *why, size_t cap)
+int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *password, double now, char *why,
+              size_t cap)
 {
     const gad_info *a = gad_at((size_t)i);
     one *k = &c->cl[i];
     gadc_view v;
     gcs_file was;
-    char prog[GFT_PATH], state[GFT_PATH], status[GFT_PATH], cid[16], name[64], pw[130], reason[160], network[65];
+    char prog[GFT_PATH], state[GFT_PATH], status[GFT_PATH], cid[16], pw[130], reason[160], network[65];
     const char *argv[32];
     size_t m = 0, len;
     plat_proc *p;
@@ -187,7 +197,6 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *password, double now
     if (gadc_runner() != NULL)
         argv[m++] = gadc_runner();
     argv[m++] = prog;
-    gset_net_name(n, name, sizeof name);
     m += gcs_args(argv + m, sizeof argv / sizeof argv[0] - m, n, cid, state,
                   /* adapters released with a client, before the channel, have a version
                      with a v and do not know these */
@@ -211,7 +220,7 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *password, double now
     k->looking = 0;
     memcpy(k->network, network, sizeof k->network);
     k->cid = n->cid;
-    gset_net_name(n, k->title, sizeof k->title);
+    (void)gft_join(k->title, sizeof k->title, name, "", "");
     memcpy(k->tried, v.installed, sizeof k->tried);
     log_msg(LOG_INFO, "client: started %s on %s as CID %s (adapter %s)", a->name, k->title, cid, v.installed);
     return 0;
@@ -277,7 +286,8 @@ int gcl_poll(gcl *c, const gset_net *shown, double now, gcs_out row[GAD_COUNT], 
         memset(&in, 0, sizeof in);
         in.a = gad_at((size_t)i);
         in.found = k->found.found;
-        in.version = k->found.version;
+        (void)gad_version_shown(in.a, k->found.version, v.builds, k->version, sizeof k->version);
+        in.version = k->version;
         in.installed = v.installed;
         in.listed = v.listed;
         in.supports = v.supports;

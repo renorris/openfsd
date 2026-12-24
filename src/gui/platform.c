@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gui/request.h"
+
 #ifdef _WIN32
 
 #include <windows.h>
@@ -37,68 +39,23 @@ static wchar_t *wide(const char *s)
     return w;
 }
 
-/* One argument for a command line, quoted the way the C runtime splits it. */
-static int put_arg(wchar_t *out, size_t cap, size_t *at, const wchar_t *a)
-{
-    size_t i, bs;
-    int quote = a[0] == L'\0' || wcspbrk(a, L" \t\"") != NULL;
-#define PUT(c)                                                                                                         \
-    do {                                                                                                               \
-        if (*at + 1u >= cap)                                                                                           \
-            return -1;                                                                                                 \
-        out[(*at)++] = (c);                                                                                            \
-    } while (0)
-    if (*at > 0)
-        PUT(L' ');
-    if (!quote) {
-        for (i = 0; a[i]; i++)
-            PUT(a[i]);
-        out[*at] = L'\0';
-        return 0;
-    }
-    PUT(L'"');
-    for (i = 0;; i++) {
-        for (bs = 0; a[i] == L'\\'; i++)
-            bs++;
-        if (a[i] == L'\0') {
-            for (; bs > 0; bs--) {
-                PUT(L'\\');
-                PUT(L'\\');
-            }
-            break;
-        }
-        if (a[i] == L'"') {
-            for (bs = bs * 2u + 1u; bs > 0; bs--)
-                PUT(L'\\');
-        } else {
-            for (; bs > 0; bs--)
-                PUT(L'\\');
-        }
-        PUT(a[i]);
-    }
-    PUT(L'"');
-#undef PUT
-    out[*at] = L'\0';
-    return 0;
-}
-
 static wchar_t *command_line(const char *const *argv)
 {
-    size_t cap = 32768, at = 0, i;
-    wchar_t *cl = malloc(cap * sizeof *cl);
+    size_t cap = 65536, at = 0, i;
+    char *cl = malloc(cap);
+    wchar_t *w = NULL;
     if (cl == NULL)
         return NULL;
-    cl[0] = L'\0';
-    for (i = 0; argv[i] != NULL; i++) {
-        wchar_t *w = wide(argv[i]);
-        int bad = w == NULL || put_arg(cl, cap, &at, w) != 0;
-        free(w);
-        if (bad) {
-            free(cl);
-            return NULL;
-        }
+    for (i = 0; argv[i] != NULL && greq_quote(cl, cap, &at, argv[i]) == 0; i++) {
     }
-    return cl;
+    if (i > 0 && argv[i] == NULL)
+        w = wide(cl);
+    free(cl);
+    if (w != NULL && wcslen(w) >= 32767u) { /* as long as Windows takes */
+        free(w);
+        w = NULL;
+    }
+    return w;
 }
 
 static HANDLE out_file(const char *path)

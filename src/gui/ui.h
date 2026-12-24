@@ -27,6 +27,7 @@
 #include "gui/model.h"
 #include "gui/nk.h"
 #include "gui/session.h"
+#include "gui/settings.h"
 #include "gui/widgets.h"
 
 /* ==== the map window ==================================================================== */
@@ -121,6 +122,7 @@ typedef struct {
 } gui_client;
 typedef struct {
     char title[GUI_NETS][49];
+    char where[GUI_NETS][GSET_WHERE_MAX]; /* its address, when another has the same title */
     int map[GUI_NETS]; /* GUI_MAP_* of each network's map window */
     int nnet, sel;
     int page;          /* GUI_PAGE_* */

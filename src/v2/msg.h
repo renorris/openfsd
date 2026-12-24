@@ -39,6 +39,7 @@
 
 #define V2_LABEL_MIN 2u
 #define V2_LABEL_MAX 10u
+#define V2_NETWORK_MAX 64u /* SERVER_INFO.network, bytes */
 #define V2_MAX_FREQS 8u        /* frequencies in one dest or ATC_CONFIG */
 #define V2_MAX_ARGS 32u        /* QUERY / REPLY arguments */
 #define V2_MAX_ATC_ARGS 16u    /* ATC_DATA arguments */

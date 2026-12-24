@@ -51,6 +51,7 @@ typedef struct {
     int listed;    /* the channel has one for this computer: 1, 0, or -1 while no list is known */
     char offered[GUP_VERSION_MAX];
     char supports[GUP_SUPPORTS_MAX];
+    char builds[GUP_BUILDS_MAX];
     int needs_update; /* it needs a newer openfsd client */
 } gadc_view;
 

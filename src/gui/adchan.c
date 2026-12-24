@@ -590,6 +590,7 @@ void gadc_view_get(const gadc *c, int i, gadc_view *v)
         v->listed = 1;
         memcpy(v->offered, l->version, sizeof v->offered);
         memcpy(v->supports, l->supports, sizeof v->supports);
+        memcpy(v->builds, l->builds, sizeof v->builds);
         /* a build from source has no version to compare: taken as new enough */
         v->needs_update = l->needs[0] && gup_is_version(c->version) && gup_ver_cmp(c->version, l->needs) < 0;
     }

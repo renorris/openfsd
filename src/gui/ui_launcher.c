@@ -107,7 +107,8 @@ static void draw_nav(gui_lwin *g, struct nk_context *ctx, struct nk_rect r)
             struct nk_rect rr;
             char fit[64];
             int sel = i == l->sel && l->page == GUI_PAGE_NET;
-            if (gw_row(ctx, 34.0f, sel, &rr)) {
+            float up = l->where[i][0] ? 8.0f : 0.0f; /* a second line under the title */
+            if (gw_row(ctx, 34.0f + 1.5f * up, sel, &rr)) {
                 l->page = GUI_PAGE_NET;
                 if (i != l->sel) {
                     l->request = GUI_LREQ_SELECT;
@@ -120,8 +121,13 @@ static void draw_nav(gui_lwin *g, struct nk_context *ctx, struct nk_rect r)
             else
                 nk_stroke_circle(cv, nk_rect(rr.x + 10.0f, rr.y + rr.h / 2.0f - 4.0f, 8.0f, 8.0f), 1.0f, GW_FAINT);
             gw_fit(g->f.ui, l->title[i][0] ? l->title[i] : "Untitled network", rr.w - 40.0f, fit, sizeof fit);
-            gw_text(cv, rr.x + 28.0f, rr.y + (rr.h - g->f.ui->height) / 2.0f - 1.0f, fit, g->f.ui,
+            gw_text(cv, rr.x + 28.0f, rr.y + (rr.h - g->f.ui->height) / 2.0f - 1.0f - up, fit, g->f.ui,
                     sel ? GW_TEXT : GW_DIM);
+            if (l->where[i][0]) {
+                gw_fit(g->f.small, l->where[i], rr.w - 40.0f, fit, sizeof fit);
+                gw_text(cv, rr.x + 28.0f, rr.y + (rr.h - g->f.small->height) / 2.0f - 1.0f + up, fit, g->f.small,
+                        sel ? GW_DIM : GW_FAINT);
+            }
         }
         if (l->nnet < GUI_NETS) {
             struct nk_rect rr;
@@ -291,7 +297,7 @@ static void draw_network_settings(gui_lwin *g, struct nk_context *ctx, nk_flags 
     if (!link_ok(f->link))
         return; /* the rest can wait */
     field_row(g, ctx, "Name");
-    (void)gw_edit(ctx, f->title, (int)sizeof f->title, nk_filter_default, "What to call it here", 0);
+    (void)gw_edit(ctx, f->title, (int)sizeof f->title, nk_filter_default, "Empty: what it calls itself", 0);
     {
         static const float r[] = {LABEL_W, 0.74f / 3.0f, 0.74f / 3.0f, 0.74f / 3.0f};
         nk_layout_row(ctx, NK_DYNAMIC, 28.0f, 4, r);

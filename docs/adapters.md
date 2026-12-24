@@ -120,6 +120,7 @@ its own, named by `OPENFSD_ADAPTERS_PRIVATE`, with one folder per adapter:
 |---|---|
 | `ID/package.sh OUTDIR VERSION` | builds the adapter's files into `OUTDIR`; run from the root of a clean checkout |
 | `ID/supports` | the client versions it works with, separated by spaces |
+| `ID/builds` | optional, for a client whose program file does not say the version its users know: `VERSION=WHAT` for each, where `WHAT` is the version the file says, or `#` and the file's size in bytes when it says none. The launcher shows `VERSION` |
 | `ID/ships` | optional: further file names the package may have |
 
 `tools/adapters-release.sh` runs these, checks what they built and publishes it: see

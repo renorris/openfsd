@@ -32,6 +32,7 @@ typedef struct {
     const char *about; /* one line */
     int kind;          /* GAD_PILOT, GAD_ATC */
     const char *program; /* the adapter's program without .exe */
+    int other_version;   /* its program file has another version than the one its users know */
     /* Windows. The client's program below its directory, each place it may
      * be; `key`\`value`: where its installer records the directory (HKCU,
      * then HKLM); `listed`: how its name begins in the list of installed
@@ -66,14 +67,14 @@ typedef struct {
     /* the i-th installed program whose name begins with `listed` (any
      * case): its directory; -1 after the last */
     int (*installed)(void *ud, const char *listed, int i, char *dir, size_t cap);
-    /* a program file's version ("3.12.1") */
+    /* a program file's version ("3.12.1"), or "#" and its size in bytes when it has none */
     int (*version)(void *ud, const char *path, char *out, size_t cap);
 } gad_probe;
 
 typedef struct {
     int found;
     char dir[GAD_DIR_MAX]; /* the client's install directory (elsewhere: the application) */
-    char version[32];      /* "" when it does not say */
+    char version[32];      /* as gad_probe says it (gad_version_shown); "" unknown */
 } gad_found;
 
 /* Look for a client: first in `chosen` (a directory the user gave; NULL or
@@ -85,6 +86,12 @@ void gad_detect(const gad_info *a, const gad_probe *p, const char *chosen, gad_f
  * empty, too long, not a full path, or has control characters. */
 int gad_dir_clean(const gad_info *a, const char *text, char out[GAD_DIR_MAX]);
 
+/* The version people know a client by, from what its program file says
+ * (gad_found.version) and the adapter list's builds ("1.3.0=#5300000
+ * 1.4.1=0.9.1"; "" while there is no list). 0, or -1 with out "" when it is
+ * not known: a file without a version that is not listed, or one whose
+ * version means nothing to people (other_version). */
+int gad_version_shown(const gad_info *a, const char *file, const char *builds, char *out, size_t cap);
 /* Whether `version` is one of the space-separated versions in `list`,
  * trailing ".0" parts ignored (3.2.14.0 is 3.2.14). An empty version or list
  * says nothing: 1. */

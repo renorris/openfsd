@@ -258,6 +258,37 @@ static void test_versions(void)
     T_ASSERT(gad_version_listed("3.12.1", "  "));
 }
 
+static void test_known_as(void)
+{
+    static const char list[] = "1.4.1=0.9.1 1.4.2=0.9.12 1.3.0=#5300000";
+    static const struct {
+        const char *id, *file, *builds, *shown;
+    } t[] = {
+        {"vpilot", "3.12.1", "", "3.12.1"},    /* what the file says is what people say */
+        {"vpilot", "3.12.1", list, "3.12.1"},
+        {"vatsys", "0.9.1", list, "1.4.1"},    /* it is not */
+        {"vatsys", "0.9.12", list, "1.4.2"},
+        {"vatsys", "0.9.123", list, ""},       /* a build nobody has listed: rather nothing */
+        {"vatsys", "0.9.1", "", ""},           /* no list yet */
+        {"vrc", "#5300000", list, "1.3.0"},    /* the file says nothing */
+        {"vrc", "#530000", list, ""},          /* never a size */
+        {"vrc", "#5300000", "", ""},
+        {"vrc", "", list, ""},
+        {"vrc", "1.3.1", list, "1.3.1"},       /* a later one that does say */
+        {"vrc", "#1", "=#1 x #1", ""},         /* lines the reader refuses */
+    };
+    char out[32], tiny[5];
+    size_t i;
+    T_CASE("gui clients: the version people know a client by");
+    for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+        int r = gad_version_shown(gad_find(t[i].id), t[i].file, t[i].builds, out, sizeof out);
+        T_EQ_STR(out, t[i].shown);
+        T_EQ_INT(r, t[i].shown[0] ? 0 : -1);
+    }
+    T_EQ_INT(gad_version_shown(gad_find("vrc"), "#5300000", list, tiny, sizeof tiny), -1);
+    T_EQ_STR(tiny, "");
+}
+
 /* ---- links ---- */
 
 #define KEY "l7YkjccJPuSfqablrl8RBVasaCtjntQ3bk37e_hgpn4"
@@ -601,7 +632,7 @@ static void test_settings(void)
     static gset a, b;
     static char text[GSET_MAX], net[65];
     gset_net n;
-    char link[JOINLINK_MAX + 1], z[64], small[8];
+    char link[JOINLINK_MAX + 1];
     int i;
     T_CASE("gui clients: what the settings keep of them");
     gset_defaults(&a);
@@ -638,24 +669,206 @@ static void test_settings(void)
         gset_set_adapter_key(&b, 0, net, (uint32_t)i + 1u);
     T_EQ_INT((long long)b.nadkey, (long long)GSET_ADKEYS);
     T_ASSERT(!gset_adapter_key(&b, 0, net, 3) && gset_adapter_key(&b, 0, net, GSET_ADKEYS + 3u));
+}
 
-    T_CASE("gui clients: the network's name for another program");
-    gset_net_init(&n, link);
-    memcpy(n.title, "Dublin nights", sizeof "Dublin nights");
-    gset_net_name(&n, z, sizeof z);
-    T_EQ_STR(z, "Dublin nights");
-    memcpy(n.title, " --state x", sizeof " --state x");
-    gset_net_name(&n, z, sizeof z);
+/* ---- a network's name ---- */
+
+#define LINK_A "openfsd://fsd.example.org:6810#" KEY
+#define KEY_2 "iPnKiWkKfxvWZkcwaHbsYGzhBabVM___Udy7B-QixnE"
+
+static void clean_is(const char *in, const char *want)
+{
+    char out[GSET_TITLE_MAX + 1];
+    T_EQ_INT((long long)gset_name_clean(in, out, sizeof out), (long long)strlen(want));
+    T_EQ_STR(out, want);
+}
+
+static void test_names(void)
+{
+    char z[GSET_TITLE_MAX + 1], small[9], text[GSET_MAX];
+    gset_net n;
+    int k;
+    T_CASE("gui names: text from a stranger becomes one plain line");
+    clean_is("Dublin Virtual", "Dublin Virtual");
+    clean_is("\"N\xc3\xa1\xc5\xa1\" 100% \\ \xe2\x9c\x88", "\"N\xc3\xa1\xc5\xa1\" 100% \\ \xe2\x9c\x88"); /* as it is */
+    clean_is(" \t two\r\nlines\xc2\xa0\xe2\x80\xa8here  ", "two lines here");
+    clean_is("a\x01\x1b[31mb\x7f\xc2\x9b" "c", "a[31mbc");
+    clean_is("abc\xe2\x80\xae" "gpj.exe\xe2\x81\xa6\xe2\x80\x8f", "abcgpj.exe"); /* nothing turns around */
+    clean_is("\xe2\x80\x8b\xef\xbb\xbf\xe3\x85\xa4\xc2\xad\xef\xb8\x8f\xf3\xa0\x81\x81", ""); /* nothing to see */
+    clean_is("a\xc0\xaf\xed\xa0\x80\xff" "b\xe2\x9c", "ab");                 /* not UTF-8 */
+    clean_is("", "");
+    T_EQ_INT((long long)gset_name_clean("abcdefg\xc3\xa9x", small, sizeof small), 7); /* whole characters */
+    T_EQ_STR(small, "abcdefg");
+    T_EQ_INT((long long)gset_name_clean("abcdefg h", small, sizeof small), 7); /* no space at the cut */
+    for (k = 0; k < (int)sizeof text - 1; k++)
+        text[k] = 'x';
+    text[k] = '\0';
+    T_EQ_INT((long long)gset_name_clean(text, z, sizeof z), GSET_TITLE_MAX);
+
+    T_CASE("gui names: the server's, until the user types one");
+    gset_net_init(&n, LINK_A);
+    T_EQ_STR(n.title, "fsd.example.org");
+    T_EQ_INT(gset_net_named(&n, ""), 0);
+    T_EQ_INT(gset_net_named(&n, "openfsd"), 0); /* a server from before its name went along */
+    T_EQ_INT(gset_net_named(&n, "\xe2\x80\xae"), 0);
+    T_EQ_STR(n.title, "fsd.example.org");
+    T_EQ_INT(gset_net_named(&n, "OPENFSD"), 1);
+    T_EQ_INT(gset_net_named(&n, "OPENFSD"), 0);
+    T_EQ_INT(gset_net_named(&n, " Dublin\nVirtual "), 1); /* it follows a change */
+    T_EQ_STR(n.title, "Dublin Virtual");
+    T_EQ_INT(gset_net_named(&n, ""), 0); /* one that does not say now */
+    T_EQ_STR(n.title, "Dublin Virtual");
+    gset_net_typed(&n, "Home");
+    T_EQ_INT(gset_net_named(&n, "Dublin Virtual"), 0);
+    T_EQ_STR(n.title, "Home");
+    gset_net_typed(&n, "fsd.example.org"); /* who wants the address keeps it */
+    T_EQ_INT(gset_net_named(&n, "Dublin Virtual"), 0);
+    T_EQ_STR(n.title, "fsd.example.org");
+    gset_net_typed(&n, ""); /* emptied: the server's again */
+    T_EQ_STR(n.title, "fsd.example.org");
+    T_EQ_INT(gset_net_named(&n, "Dublin Virtual"), 1);
+
+    T_CASE("gui names: another join link");
+    gset_net_set_link(&n, "openfsd://new.example.org:6810#" KEY); /* the same network, moved */
+    T_EQ_STR(n.title, "Dublin Virtual");
+    gset_net_set_link(&n, "openfsd://other.example.net:6810#" KEY_2);
+    T_EQ_STR(n.title, "other.example.net"); /* that name was not this one's */
+    gset_net_set_link(&n, "openfsd://moved.example.net:6810#" KEY_2);
+    T_EQ_STR(n.title, "moved.example.net");
+    gset_net_typed(&n, "Mine");
+    gset_net_set_link(&n, LINK_A);
+    T_EQ_STR(n.title, "Mine");
+    T_EQ_STR(n.link, LINK_A);
+}
+
+static void test_twins(void)
+{
+    static gset s, b;
+    char z[GSET_TITLE_MAX + 1], w[GSET_WHERE_MAX], text[GSET_MAX];
+    gset_net n;
+    int k, i;
+    T_CASE("gui names: two networks with the same one");
+    gset_defaults(&s);
+    gset_net_init(&n, LINK_A);
+    T_EQ_INT(gset_net_named(&n, "OPENFSD"), 1);
+    T_EQ_INT(gset_net_add(&s, &n), 0);
+    gset_net_where(&s, 0, w);
+    T_EQ_STR(w, "");
+    gset_net_shown(&s, 0, z);
+    T_EQ_STR(z, "OPENFSD");
+    gset_net_init(&n, "openfsd://192.0.2.7:6810#" KEY_2);
+    T_EQ_INT(gset_net_named(&n, "OpenFSD"), 1);
+    T_EQ_INT(gset_net_add(&s, &n), 1);
+    gset_net_shown(&s, 0, z);
+    T_EQ_STR(z, "OPENFSD (fsd.example.org)");
+    gset_net_shown(&s, 1, z);
+    T_EQ_STR(z, "OpenFSD (192.0.2.7)");
+    gset_net_init(&n, "openfsd://FSD.example.org:6811#" KEY_2); /* one host, two servers */
+    T_EQ_INT(gset_net_named(&n, "OPENFSD"), 1);
+    T_EQ_INT(gset_net_add(&s, &n), 2);
+    gset_net_shown(&s, 0, z);
+    T_EQ_STR(z, "OPENFSD (fsd.example.org:6810)");
+    gset_net_shown(&s, 2, z);
+    T_EQ_STR(z, "OPENFSD (FSD.example.org:6811)");
+    gset_net_where(&s, 1, w);
+    T_EQ_STR(w, "192.0.2.7");
+    gset_net_shown(&s, 9, z);
+    T_EQ_STR(z, "");
+
+    T_CASE("gui names: long ones keep what tells them apart");
+    for (k = 0; k < 2; k++) {
+        gset_net_init(&n, k == 0 ? "openfsd://one.virtual-airlines.dublin.example.org:6810#" KEY
+                                 : "openfsd://two.virtual-airlines.dublin.example.org:6810#" KEY);
+        T_EQ_INT(gset_net_named(&n, "The Dublin and Greater Leinster Virtual Network"), 1);
+        s.net[k] = n;
+    }
+    gset_net_shown(&s, 0, z);
+    T_EQ_STR(z, "The Dublin and (one.virtual-a...in.example.org)");
+    gset_net_shown(&s, 1, z);
+    T_EQ_STR(z, "The Dublin and (two.virtual-a...in.example.org)");
+    memcpy(s.net[0].title, " --state x\t", 12);
+    gset_net_shown(&s, 0, z);
     T_EQ_STR(z, "state x"); /* never an option */
-    memcpy(n.title, "a\tb\x7f\x01 c", sizeof "a\tb\x7f\x01 c");
-    gset_net_name(&n, z, sizeof z);
-    T_EQ_STR(z, "ab c");
-    n.title[0] = '\0';
-    gset_net_name(&n, z, sizeof z);
-    T_EQ_STR(z, "fly.example.net");
-    memcpy(n.title, "abcd\xc3\xa9\xc3\xa9", sizeof "abcd\xc3\xa9\xc3\xa9");
-    gset_net_name(&n, small, sizeof small);
-    T_EQ_STR(small, "abcd\xc3\xa9"); /* whole characters only */
+    s.net[0].title[0] = '\0';
+    gset_net_shown(&s, 0, z);
+    T_EQ_STR(z, "one.virtual-airlines.dublin.example.org");
+
+    T_CASE("gui names: in the settings");
+    gset_net_typed(&s.net[0], "Home \"N\xc3\xa1\xc5\xa1\"");
+    k = gset_format(&s, text, sizeof text);
+    gset_defaults(&b);
+    T_ASSERT(k > 0 && gset_parse(&b, text, (size_t)k) == 0 && b.nnet == 3);
+    for (i = 0; i < 3; i++) {
+        T_EQ_STR(b.net[i].title, s.net[i].title);
+        T_EQ_INT(b.net[i].own_title, i == 0);
+    }
+    { /* from a client before this one: only the host is not the user's */
+        static const char old[] = "net 1 title fsd.example.org\nnet 1 link " LINK_A "\nnet 2 title Home\nnet 2 link " LINK_A
+                                  "\nnet 3 title New network\n";
+        gset_defaults(&b);
+        T_EQ_INT(gset_parse(&b, old, sizeof old - 1u), 0);
+        T_ASSERT(b.nnet == 3 && !b.net[0].own_title && b.net[1].own_title && !b.net[2].own_title);
+    }
+}
+
+/* What a Windows program gets from its command line (CommandLineToArgvW's
+ * rules after the program's name): argument `want` into out. */
+static void split(const char *line, int want, char *out, size_t cap)
+{
+    int at = 0, quoted = 0;
+    size_t n = 0, bs = 0;
+    for (;; line++) {
+        if (*line == '\\') {
+            bs++;
+            continue;
+        }
+        if (at == want) {
+            size_t k = *line == '"' ? bs / 2u : bs;
+            for (; k > 0 && n + 1u < cap; k--)
+                out[n++] = '\\';
+        }
+        if (*line == '"' && bs % 2u == 0u) {
+            bs = 0;
+            quoted = !quoted;
+            continue;
+        }
+        bs = 0;
+        if (*line == '\0')
+            break;
+        if (!quoted && (*line == ' ' || *line == '\t')) {
+            if (at++ == want)
+                break;
+            continue;
+        }
+        if (at == want && n + 1u < cap)
+            out[n++] = *line;
+    }
+    out[n] = '\0';
+}
+
+static void test_quoting(void)
+{
+    static const char *const v[] = {
+        "C:\\Program Files\\openfsd\\openfsd-vrc.exe", "--network", "\"N\xc3\xa1\xc5\xa1\" 100% %PATH% ^&|<> \xe2\x9c\x88",
+        "", "two  spaces\ttab", "ends with \\", "C:\\dir\\", "\\\\server\\share name\\", "\\\"", "a\\\\\"b c", "\"", "--state x\" --hold 1",
+        "plain"};
+    enum { N = sizeof v / sizeof v[0] };
+    char line[1024], got[200], tiny[8];
+    size_t at = 0, i;
+    T_CASE("gui names: a Windows command line gives each argument back whole");
+    for (i = 0; i < N; i++)
+        T_EQ_INT(greq_quote(line, sizeof line, &at, v[i]), 0);
+    T_EQ_INT((long long)at, (long long)strlen(line));
+    for (i = 0; i < N; i++) {
+        split(line, (int)i, got, sizeof got);
+        T_EQ_STR(got, v[i]);
+    }
+    at = 0;
+    T_EQ_INT(greq_quote(tiny, sizeof tiny, &at, "1234567"), 0);
+    at = 0;
+    T_EQ_INT(greq_quote(tiny, sizeof tiny, &at, "12345678"), -1);
+    at = 0;
+    T_EQ_INT(greq_quote(tiny, sizeof tiny, &at, "1 34567"), -1);
 }
 
 static int read_args(size_t m, const char **v, const oan_product *p, oan_opts *o, char *why, size_t cap)
@@ -699,6 +912,29 @@ static void test_contract(void)
     T_EQ_STR(o.state, "C:\\s\\vrc");
     T_EQ_STR(o.client, "C:\\Program Files\\VRC");
     T_EQ_INT((long long)gcs_args(v, GCS_ARGS_MAX - 1u, &n, "1", "s", "", ""), 0);
+    { /* the network's name, from the server's settings to the client's windows */
+        static gset s;
+        static char got[GCS_ARGS_MAX + 1][600];
+        static const char said[] = "\"N\xc3\xa1\xc5\xa1\" let  100% \\ \xd0\x9d\xd0\xb5\xd0\xb1\xd0\xbe\xe2\x80\xae \xe2\x9c\x88\\\"";
+        static const char want[] = "\"N\xc3\xa1\xc5\xa1\" let 100% \\ \xd0\x9d\xd0\xb5\xd0\xb1\xd0\xbe \xe2\x9c\x88\\\"";
+        char name[GSET_TITLE_MAX + 1], line[4096], shown[200];
+        size_t at = 0, i;
+        gset_defaults(&s);
+        (void)gset_net_add(&s, &n);
+        T_EQ_INT(gset_net_named(&s.net[0], said), 1);
+        gset_net_shown(&s, 0, name);
+        m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "1000003", "C:\\s\\vrc\\", name, "C:\\Program Files\\VRC\\");
+        for (i = 0; i < m; i++)
+            T_EQ_INT(greq_quote(line, sizeof line, &at, v[i]), 0);
+        for (i = 0; i < m; i++) {
+            split(line, (int)i, got[i], sizeof got[i]);
+            v[i] = got[i];
+        }
+        T_EQ_INT(read_args(m, v, &prod, &o, why, sizeof why), 0);
+        T_EQ_STR(o.client, "C:\\Program Files\\VRC\\");
+        oan_network_name(o.network, o.join, shown, sizeof shown);
+        T_EQ_STR(shown, want);
+    }
     n.p2p = V2_P2P_OFF;
     n.real_name[0] = '\0';
     m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "7", "s", "", "");
@@ -774,9 +1010,13 @@ void suite_gui_clients(void)
     test_detect();
     test_dir_clean();
     test_versions();
+    test_known_as();
     test_links();
     test_requests();
     test_match();
     test_rows();
     test_settings();
+    test_names();
+    test_twins();
+    test_quoting();
 }

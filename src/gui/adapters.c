@@ -8,28 +8,28 @@
 #include <string.h>
 
 static const gad_info known[GAD_COUNT] = {
-    {"vpilot", "vPilot", "Pilot client for MSFS, Prepar3D and FSX", GAD_PILOT, "OpenfsdVpilot",
+    {"vpilot", "vPilot", "Pilot client for MSFS, Prepar3D and FSX", GAD_PILOT, "OpenfsdVpilot", 0,
      {"vPilot.exe", NULL, NULL}, "Software\\vPilot", "Install_Dir", "vPilot",
      {"%LOCALAPPDATA%\\vPilot", NULL, NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}},
-    {"xpilot", "xPilot", "Pilot client for X-Plane", GAD_PILOT, "openfsd-xpilot",
+    {"xpilot", "xPilot", "Pilot client for X-Plane", GAD_PILOT, "openfsd-xpilot", 0,
      {"xPilot.exe", NULL, NULL}, NULL, NULL, "xPilot",
      {"%ProgramFiles%\\xPilot", "%ProgramFiles(x86)%\\xPilot", "%LOCALAPPDATA%\\xPilot", NULL},
      {"/Applications/xPilot/xPilot.app", "/Applications/xPilot.app", "~/Applications/xPilot.app"},
      {"~/xPilot/xPilot.AppImage", "/opt/xPilot/xPilot.AppImage", NULL}},
-    {"swift", "swift", "Pilot client for MSFS, X-Plane, Prepar3D, FSX and FlightGear", GAD_PILOT, "openfsd-swift",
+    {"swift", "swift", "Pilot client for MSFS, X-Plane, Prepar3D, FSX and FlightGear", GAD_PILOT, "openfsd-swift", 0,
      {"bin\\swiftguistd.exe", "swiftguistd.exe", NULL}, NULL, NULL, "swift",
      {"%ProgramFiles%\\swift", "%ProgramFiles(x86)%\\swift", "%LOCALAPPDATA%\\swift", NULL},
      {"/Applications/swift/swiftguistd.app", "/Applications/swiftguistd.app", NULL},
      {"/opt/swift/bin/swiftguistd", "~/swift/bin/swiftguistd", NULL}},
-    {"euroscope", "EuroScope", "Controller client", GAD_ATC, "openfsd-euroscope",
+    {"euroscope", "EuroScope", "Controller client", GAD_ATC, "openfsd-euroscope", 0,
      {"EuroScope.exe", NULL, NULL}, NULL, NULL, "EuroScope",
      {"%ProgramFiles(x86)%\\EuroScope", "%ProgramFiles%\\EuroScope", "%LOCALAPPDATA%\\EuroScope", NULL},
      {NULL, NULL, NULL}, {NULL, NULL, NULL}},
-    {"vatsys", "vatSys", "Controller client", GAD_ATC, "openfsd-vatsys",
+    {"vatsys", "vatSys", "Controller client", GAD_ATC, "openfsd-vatsys", 1,
      {"bin\\vatSys.exe", "vatSys.exe", NULL}, NULL, NULL, "vatSys",
      {"%ProgramFiles(x86)%\\vatSys", "%ProgramFiles%\\vatSys", "%LOCALAPPDATA%\\vatSys", NULL},
      {NULL, NULL, NULL}, {NULL, NULL, NULL}},
-    {"vrc", "VRC", "Controller client", GAD_ATC, "openfsd-vrc",
+    {"vrc", "VRC", "Controller client", GAD_ATC, "openfsd-vrc", 0,
      {"VRC.exe", NULL, NULL}, NULL, NULL, "VRC",
      {"%ProgramFiles(x86)%\\VRC", "%ProgramFiles%\\VRC", "%LOCALAPPDATA%\\VRC", NULL},
      {NULL, NULL, NULL}, {NULL, NULL, NULL}},
@@ -198,6 +198,33 @@ static size_t trimmed(const char *v, size_t n)
     while (n > 2u && v[n - 1u] == '0' && v[n - 2u] == '.')
         n -= 2u;
     return n;
+}
+
+int gad_version_shown(const gad_info *a, const char *file, const char *builds, char *out, size_t cap)
+{
+    const char *from = NULL;
+    size_t n = 0;
+    while (file[0] && *builds) {
+        size_t w = strcspn(builds, " "), v = strcspn(builds, "= ");
+        if (v < w && strlen(file) == w - v - 1u && memcmp(builds + v + 1u, file, w - v - 1u) == 0) {
+            from = builds;
+            n = v;
+            break;
+        }
+        builds += w;
+        while (*builds == ' ')
+            builds++;
+    }
+    if (from == NULL && file[0] != '#' && !a->other_version) {
+        from = file;
+        n = strlen(file);
+    }
+    out[0] = '\0';
+    if (from == NULL || n == 0 || n >= cap)
+        return -1;
+    memcpy(out, from, n);
+    out[n] = '\0';
+    return 0;
 }
 
 int gad_version_listed(const char *version, const char *list)

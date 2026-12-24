@@ -28,7 +28,7 @@ void v2srv_config_defaults(v2srv_config *c)
     c->listen = "0.0.0.0:6810";
     c->edge_id = 1;
     c->server_version = "openfsd";
-    c->network_name = "openfsd";
+    c->network_name = "";
     c->auth_concurrency = 8;
     c->auth_queue = FSD_AUTH_QUEUE_DEFAULT;
     c->max_sessions = V2SRV_MAX_SESSIONS_DEFAULT;
@@ -1406,6 +1406,20 @@ static int on_accept(void *ud, const tp_accept_info *info, uint8_t *reply, size_
     return 0;
 }
 
+/* What SERVER_INFO calls the network: "" when it has no name, or one the
+ * field cannot carry (the settings take any text). */
+static slice network_name(const v2srv *v)
+{
+    const char *z = v->cfg.network != NULL ? v->cfg.network(v->cfg.network_ctx) : v->cfg.network_name;
+    slice s = slice_cstr(z != NULL ? z : "");
+    if (s.n > V2_NETWORK_MAX) { /* whole characters */
+        s.n = V2_NETWORK_MAX;
+        while (s.n > 0 && ((unsigned char)s.p[s.n] & 0xc0u) == 0x80u)
+            s.n--;
+    }
+    return v2_text_valid(s) ? s : slice_make("", 0);
+}
+
 static void send_server_info(v2s_sess *s)
 {
     v2srv *v = s->srv;
@@ -1418,7 +1432,7 @@ static void send_server_info(v2s_sess *s)
                                     V2_CAP_AIRCRAFT_CONFIG | V2_CAP_GROUND |
                                     (v->cfg.p2p ? V2_CAP_P2P : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
-    m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");
+    m.u.server_info.network = network_name(v);
     (void)v2s_send(s, &m);
 }
 

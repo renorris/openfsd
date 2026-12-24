@@ -166,6 +166,8 @@ typedef void (*v2c_event_fn)(void *ud, v2c *c, const v2c_event *ev);
 typedef struct {
     tp_peer servers[V2C_MAX_SERVERS]; /* address + pinned static key, in failover order */
     size_t nservers;
+    int look;                  /* 1: no login. The server says what it is (v2c_p2p_offered,
+                                * v2c_network_name) and nothing else; the owner then ends it */
     /* login */
     uint8_t role;              /* V2_ROLE_PILOT (default), ATC, OBSERVER */
     uint32_t cid;
@@ -356,6 +358,11 @@ uint8_t v2c_p2p_mode(const v2c *c);
 /* Whether this network offers peer to peer at all: 1, 0 (the choice then has
  * no effect), or -1 before the server has said (it does before the login). */
 int v2c_p2p_offered(const v2c *c);
+/* What the server calls its network: "" before it has said (as above), or
+ * when it has no name. Text from the server: at most V2_NETWORK_MAX bytes of
+ * valid UTF-8 without control characters, and that is all that is known of
+ * it. */
+const char *v2c_network_name(const v2c *c);
 /* Block (on = 1) or unblock the account behind a session: the server never
  * pairs the two accounts again. 0 or -1 (offline). */
 int v2c_block(v2c *c, uint64_t session, int on);

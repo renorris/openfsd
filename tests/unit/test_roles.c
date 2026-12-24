@@ -105,7 +105,10 @@ struct rn {
     int nc;
     long long unix_ms;
     jobgate *gate;               /* the core's password-check gate (NULL: its own) */
+    const char *network;         /* its name, in the core's settings */
 };
+
+static const char *test_network(void *ctx) { return ((const rn *)ctx)->network; }
 
 /* ---- nodes ------------------------------------------------------------------------------ */
 
@@ -187,6 +190,8 @@ static void node_start(node *x)
         cc.auth = test_auth;
         cc.auth_gate = r->gate;
         cc.allow_any_edge = 1;
+        cc.network = test_network;
+        cc.network_ctx = r;
     } else {
         cc.edge = x->kind == NK_EDGE;
         cc.relay = x->kind == NK_RELAY;
@@ -232,6 +237,8 @@ static void node_start(node *x)
         if (x->kind == NK_AIO) {
             vc->db = r->db;
             vc->auth = test_auth;
+            vc->network = test_network;
+            vc->network_ctx = r;
             vc->auth_gate = r->gate; /* as main: one gate for the node's own and forwarded logins */
         }
         ctl_v2srv_config(x->c, vc);
@@ -1236,6 +1243,60 @@ static void test_core_busy(void)
     jobgate_free(r.gate);
 }
 
+/* Every server tells its clients the name in the core's settings. */
+static void test_network_name(void)
+{
+    static const char name[] = "Dublin \"N\xc3\xa1\xc5\xa1\"";
+    char longer[80];
+    rn r;
+    node *n1, *n2;
+    cl *a, *b, *c, *d;
+    size_t i;
+    T_CASE("roles: the network's name on the core and on its edges, also when it changes");
+    rn_init(&r, 22);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    a = add_client(&r, n1, 1004, "NAM1", V2_ROLE_PILOT);
+    b = add_client(&r, n2, 1005, "NAM2", V2_ROLE_PILOT);
+    T_EQ_STR(v2c_network_name(b->c), "");
+    run_for(&r, 2 * SEC);
+    T_ASSERT(a->online == 1 && b->online == 1);
+    T_EQ_STR(v2c_network_name(a->c), ""); /* it has none yet */
+    T_EQ_STR(v2c_network_name(b->c), "");
+    r.network = name;
+    run_for(&r, 3 * SEC);
+    c = add_client(&r, n1, 1006, "NAM3", V2_ROLE_PILOT);
+    d = add_client(&r, n2, 1007, "NAM4", V2_ROLE_PILOT);
+    run_for(&r, 2 * SEC);
+    T_ASSERT(c->online == 1 && d->online == 1);
+    T_EQ_STR(v2c_network_name(c->c), name);
+    T_EQ_STR(v2c_network_name(d->c), name);
+    r.network = "two\nlines"; /* the message cannot carry it: none, and the login goes on */
+    run_for(&r, 3 * SEC);
+    c = add_client(&r, n1, 1008, "NAM5", V2_ROLE_PILOT);
+    d = add_client(&r, n2, 1009, "NAM6", V2_ROLE_PILOT);
+    run_for(&r, 2 * SEC);
+    T_ASSERT(c->online == 1 && d->online == 1);
+    T_EQ_STR(v2c_network_name(c->c), "");
+    T_EQ_STR(v2c_network_name(d->c), "");
+    for (i = 0; i + 1u < sizeof longer; i++) /* cut between characters */
+        longer[i] = i % 2u ? '\xa1' : '\xc3';
+    memcpy(longer, "x", 1);
+    memmove(longer + 1, longer + 2, sizeof longer - 2u);
+    longer[sizeof longer - 1u] = longer[sizeof longer - 2u] = '\0';
+    r.network = longer;
+    run_for(&r, 3 * SEC);
+    c = add_client(&r, n1, 1010, "NAM7", V2_ROLE_PILOT);
+    d = add_client(&r, n2, 1011, "NAM8", V2_ROLE_PILOT);
+    run_for(&r, 2 * SEC);
+    T_ASSERT(c->online == 1 && d->online == 1);
+    T_EQ_INT((long long)strlen(v2c_network_name(c->c)), 63);
+    T_ASSERT(strncmp(v2c_network_name(c->c), longer, 63) == 0);
+    T_EQ_STR(v2c_network_name(d->c), v2c_network_name(c->c));
+    rn_free(&r);
+}
+
 static void test_core_restart(void)
 {
     rn r;
@@ -1751,6 +1812,7 @@ void suite_roles(void)
     run_case("failover", test_failover);
     run_case("drain", test_drain);
     run_case("core_busy", test_core_busy);
+    run_case("network_name", test_network_name);
     run_case("core_restart", test_core_restart);
     run_case("partition", test_partition);
     run_case("relay", test_relay);
