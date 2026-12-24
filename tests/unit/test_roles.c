@@ -65,6 +65,7 @@ typedef struct {
     uint64_t session, first_session;
     uint64_t online_at;
     int fly, wobble;
+    uint8_t more_lights, config, flaps; /* of its aircraft, besides the navigation lights */
     double lat0, lon0, alt_m, vn_ms;
     uint64_t fly_t0, next_frame;
     int ntexts;
@@ -368,7 +369,9 @@ static void truth_at(const cl *t, uint64_t now, v2_motion *m)
         m->alt = (int32_t)((t->alt_m + 60.0 * sin(dt * 0.8)) * 100.0);
         m->vu = (int32_t)(48.0 * cos(dt * 0.8) * 100.0);
     }
-    m->disc.lights = V2_LIGHT_NAV;
+    m->disc.lights = (uint8_t)(V2_LIGHT_NAV | t->more_lights);
+    m->disc.config = t->config;
+    m->disc.flaps = t->flaps;
     m->disc.engines = 3;
     m->disc.xpdr_code = 01200;
     m->disc.xpdr_mode = V2_XPDR_MODE_C;
@@ -795,6 +798,57 @@ static void test_pressure(void)
     T_EQ_INT((long long)b->session, (long long)bs);
     T_EQ_INT(shown_pdelta(a, bs), -540);
     T_EQ_INT(shown_pdelta(late, bs), -540);
+    rn_free(&r);
+}
+
+/* What t sees of a session's lights, configuration and flaps. */
+static long long shown_config(cl *t, uint64_t session)
+{
+    const v2c_aircraft *a = v2c_find_session(t->c, session);
+    if (a == NULL || !a->have_state)
+        return -1;
+    return (long long)a->m.disc.lights << 16 | (long long)a->m.disc.config << 8 | (long long)a->m.disc.flaps;
+}
+
+/* The aircraft configuration is part of STATE: it crosses edges as is. */
+static void test_config(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a, *b, *late;
+    uint64_t bs;
+    const long long landing = (long long)(V2_LIGHT_NAV | V2_LIGHT_LANDING) << 16 | (long long)V2_CFG_GEAR_DOWN << 8 | 30;
+    T_CASE("roles: lights, gear and flaps for whoever sees the aircraft, on any edge");
+    rn_init(&r, 47);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    a = add_client(&r, n1, 1004, "DLH1", V2_ROLE_PILOT);
+    b = add_client(&r, n2, 1005, "DLH2", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    fly(a, 53.42, -6.27, 1000.0, 0.0);
+    fly(b, 53.44, -6.27, 1000.0, 0.0);
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(shown_config(a, b->session), (long long)V2_LIGHT_NAV << 16);
+    b->more_lights = V2_LIGHT_LANDING;
+    b->config = V2_CFG_GEAR_DOWN;
+    b->flaps = 30;
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(shown_config(a, b->session), landing);
+    late = add_client(&r, n1, 1006, "DLH3", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    fly(late, 53.40, -6.27, 1000.0, 0.0);
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(shown_config(late, b->session), landing);
+    bs = b->session;
+    ctl_drain(n2->c);
+    run_for(&r, 15 * SEC);
+    T_EQ_INT(b->resumed, 1);
+    T_EQ_INT((long long)b->session, (long long)bs);
+    T_EQ_INT(shown_config(a, bs), landing);
+    b->config = 0;
+    run_for(&r, 1 * SEC);
+    T_EQ_INT(shown_config(late, bs), (long long)(V2_LIGHT_NAV | V2_LIGHT_LANDING) << 16 | 30);
     rn_free(&r);
 }
 
@@ -1656,6 +1710,7 @@ void suite_roles(void)
     run_case("two_edges", test_two_edges);
     run_case("names", test_names);
     run_case("pressure", test_pressure);
+    run_case("config", test_config);
     run_case("pressure_move", test_pressure_move);
     run_case("device", test_device_and_queries);
     run_case("p2p", test_p2p);

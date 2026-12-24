@@ -18,7 +18,10 @@ namespace Openfsd.Adapters
     // The launcher's side of AdapterHost.RestartClient; lives in the launcher's domain.
     public abstract class ClientRestarter : MarshalByRefObject
     {
-        // Returns at once; the client's domain is unloaded soon after.
+        // The client will start again; its session logs off now.
+        public abstract void Starting();
+
+        // It has logged off. Returns at once; the client's domain is unloaded soon after.
         public abstract void Restart(string password);
 
         public override object InitializeLifetimeService()
@@ -34,7 +37,8 @@ namespace Openfsd.Adapters
         private ClientGlue glue;
         private Timer statusTimer;
         private string error;
-        private bool ended;
+        private bool ended, restarting;
+        private readonly ManualResetEvent loggedOff = new ManualResetEvent(false);
 
         public Bootstrap()
         {
@@ -65,9 +69,10 @@ namespace Openfsd.Adapters
         private static extern bool SetDllDirectoryW(string path);
 
         // null, or why the adapter cannot run.
-        public string Install(LaunchOptions o, string glueFile, string programAssembly, string clientName, ClientRestarter restarter)
+        public string Install(LaunchOptions o, string glueFile, string programAssembly, string name, ClientRestarter restarter)
         {
             Log log = null;
+            string clientName = name + " " + o.ClientVersion;
             try
             {
                 log = new Log(Path.Combine(o.StateDir, "adapter.log"));
@@ -93,10 +98,12 @@ namespace Openfsd.Adapters
                     Log = log,
                     Harmony = new Harmony("org.openfsd.adapter"),
                     Client = Assembly.Load(programAssembly),
+                    ClientName = name,
                 };
                 host.Restart = () => Restart(restarter);
                 var attr = Assembly.LoadFrom(glueFile).GetCustomAttribute<ClientAdapterAttribute>();
                 glue = (ClientGlue)Activator.CreateInstance(attr.Glue);
+                host.Failing = glue.Failed;
                 host.Session = new OaSession(new OaSettings
                 {
                     JoinLink = o.JoinLink,
@@ -109,6 +116,8 @@ namespace Openfsd.Adapters
                 }, log.Library);
                 log.Write(OaSession.LibraryVersion + " started");
                 glue.Install(host);
+                if (host.OpenGate != null)
+                    throw new HookException(host.OpenGate);
 
                 if (o.TestModule != null)
                 {
@@ -168,7 +177,7 @@ namespace Openfsd.Adapters
         public AdapterStatus GetStatus()
         {
             var s = host?.Session != null ? AdapterStatus.From(host.Session.Status()) : new AdapterStatus();
-            s.Error = error ?? host?.UserError ?? "";
+            s.Error = error ?? (host != null && host.HasFailed ? NetText.Stopped(host.ClientName) : host?.UserError) ?? "";
             s.Stopped = ended;
             return s;
         }
@@ -183,24 +192,76 @@ namespace Openfsd.Adapters
             }
         }
 
+        // On a thread of its own: .NET does not abort a thread that is in a catch or finally block, so a
+        // caller waiting in one for its end would hold up the domain's.
         private void Restart(ClientRestarter restarter)
-        {
-            host.Log.Write("the client starts again");
-            if (End(true))
-                restarter.Restart(host.Options.Password ?? "");
-            Thread.Sleep(Timeout.Infinite); // until the domain is unloaded
-        }
-
-        // Log off and say so; once, however the client ends. Before a restart the last status is that of a
-        // client that is offline, not stopped. False: it had ended already.
-        private bool End(bool restarting = false)
         {
             lock (ending)
             {
-                if (ended)
-                    return false;
+                if (ended || restarting)
+                    return;
+                restarting = true;
+            }
+            host.Log.Write("the client starts again");
+            restarter.Starting();
+            new Thread(() =>
+            {
+                try
+                {
+                    End();
+                }
+                catch (Exception e)
+                {
+                    host.Log.Write("logging off: " + e);
+                }
+                EndLoop();
+                restarter.Restart(host.Options.Password ?? "");
+            }) { Name = "restart", IsBackground = true }.Start();
+        }
+
+        // The client's message loop ends, and with it, in most clients, the program, by its own way out. Aborting
+        // a thread that has windows, which is what unloading a domain does, is only for those that stay.
+        private void EndLoop()
+        {
+#if !NET
+            try
+            {
+                host.Session.Ui?.Post(_ => System.Windows.Forms.Application.ExitThread(), null);
+            }
+            catch (Exception e)
+            {
+                host.Log.Write("ending the message loop: " + e);
+            }
+#endif
+        }
+
+        // Log off and say so; once, however the client ends. Before a restart the last status is that of a
+        // client that is offline, not stopped. A second caller waits for the first.
+        private void End()
+        {
+            bool first;
+            lock (ending)
+            {
+                first = !ended;
                 ended = true;
             }
+            if (!first)
+            {
+                loggedOff.WaitOne(10000);
+                return;
+            }
+            try
+            {
+                LogOff();
+            }
+            finally
+            {
+                loggedOff.Set();
+            }
+        }
+
+        private void LogOff()
+        {
             statusTimer?.Dispose();
             try
             {
@@ -210,6 +271,7 @@ namespace Openfsd.Adapters
             {
                 host.Log.Write("stopping: " + e);
             }
+            host.Ending = true;
             host.Log.Write("adapter: logging off");
             host.Session.Dispose();
             lock (ending)
@@ -218,7 +280,6 @@ namespace Openfsd.Adapters
                 s.Stopped = !restarting;
                 s.Write(host.StateDir);
             }
-            return true;
         }
     }
 }

@@ -262,6 +262,7 @@ static void test_build(void)
     EXPECT(fsd_build_delete(&b, 1, slice_cstr("EIDW_TWR"), 1555555), "#DAEIDW_TWR:1555555\r\n");
     EXPECT(fsd_build_send_fast(&b, slice_cstr("N1"), 1), "$SFSERVER:N1:1\r\n");
     EXPECT(fsd_build_send_fast(&b, slice_cstr("N1"), 0), "$SFSERVER:N1:0\r\n");
+    EXPECT(fsd_build_config_request(&b, slice_cstr("N1")), "$CQSERVER:N1:ACC:{\"request\":\"full\"}\r\n");
     EXPECT(fsd_build_metar(&b, slice_cstr("EIDW_GND"), slice_cstr("EIDW 092330Z 28012KT")),
            "$ARserver:EIDW_GND:METAR:EIDW 092330Z 28012KT\r\n");
     EXPECT(fsd_build_cr_atc(&b, slice_cstr("EIDW_GND"), 1, slice_cstr("EIDW_TWR")),

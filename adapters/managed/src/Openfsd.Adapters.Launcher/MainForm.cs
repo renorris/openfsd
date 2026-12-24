@@ -39,6 +39,7 @@ namespace Openfsd.Adapters.Launcher
             o = options;
             this.client = client;
             this.runner = runner;
+            HandleCreated += (o, e) => runner.OwnWindow = Handle;
             LoadStored();
             Text = "openfsd for " + client.Name + " " + o.ClientVersion;
             Name = "OpenfsdAdapterLauncher";

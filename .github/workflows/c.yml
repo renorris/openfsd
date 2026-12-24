@@ -69,19 +69,34 @@ jobs:
           path: openfsd.exe
           if-no-files-found: error
 
-  # the vPilot adapter (adapters/vpilot): C# for .NET Framework 4.7.2, built
-  # on Linux with the runner's .NET SDK, its tests' programs included
-  adapter-vpilot:
+  # The client adapters' generic parts (docs/adapters.md): each
+  # adapters/PART/ci.sh builds its part and runs its tests. What is specific
+  # to a client is not in this repository; finished adapters are built and
+  # published by tools/adapters-release.sh. And the openfsd client's side of
+  # them: the launcher against a fake adapter, and the publishing scripts.
+  adapters:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y mingw-w64
-      - run: dotnet --list-sdks && make -j"$(nproc)" liblink-windows
-      - run: pwsh adapters/vpilot/build.ps1 -LinkDll build/liblink-win32/link.dll -Out adapters-out/vpilot -Test
-      - run: test -f adapters-out/vpilot/OpenfsdVpilot.exe && test -f adapters-out/vpilot/Openfsd.Vpilot.Adapter.dll
+      - run: make -j"$(nproc)" clients-check pixelformat-check
+      - name: Each part's own build and tests
+        run: |
+          ran=0
+          for ci in adapters/*/ci.sh; do
+            [ -f "$ci" ] || continue
+            echo "::group::$ci"
+            bash "$ci"
+            echo "::endgroup::"
+            ran=$((ran + 1))
+          done
+          echo "$ran parts"
+          [ "$ran" -gt 0 ]
+      # after the parts: it needs the Harmony that adapters/managed restored
+      - run: make adapters-check NEED_HARMONY=1
 
   windows-native:
     runs-on: windows-latest
@@ -125,7 +140,7 @@ jobs:
   # releases are tags on main, made by hand.
   prerelease:
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
-    needs: [linux, ctl-check, api-contract, windows-cross, windows-native, adapter-vpilot, upgrade]
+    needs: [linux, ctl-check, api-contract, windows-cross, windows-native, adapters, upgrade]
     permissions:
       contents: write
       actions: write

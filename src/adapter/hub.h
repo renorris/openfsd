@@ -125,8 +125,9 @@ void hub_cmd_free(hub *h, hub_cmd *c);
 int hub_take_own(hub *h, oa_own *out, uint64_t *t);
 int hub_take_controller(hub *h, oa_controller *out);
 
-/* Network time minus this clock; small corrections are spread over a second. */
-void hub_clock(hub *h, uint64_t now, int64_t offset_us);
+/* V2C_EV_TIME: the clock of network time; every time kept from before moves
+ * by shift_ms, so that the aircraft stay where they are. */
+void hub_clock(hub *h, const v2c_clock *k, int shift_ms);
 
 /* Traffic without news: HUB_STAND_US after the last datagram every aircraft
  * stands where it is by then. hub_heard: a datagram came at t. hub_lost: the

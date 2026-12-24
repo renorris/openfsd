@@ -79,6 +79,8 @@ namespace Openfsd.Adapters
 
         // From now on, deliver events through this context: the client's UI thread's. Until then they
         // wait in the library. Call it again if the client changes its UI thread.
+        internal SynchronizationContext Ui { get { return ui; } }
+
         public void Pump(SynchronizationContext context)
         {
             if (context == null)

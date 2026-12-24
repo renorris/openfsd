@@ -27,6 +27,9 @@
  * "v2state" and "v2demand" decode arbitrary STATE / DEMAND datagram bodies
  * (seeds: tests/fixtures/v2/state/bodies.tsv); whatever decodes must
  * re-encode to exactly the same bytes (one encoding per value).
+ * "acconfig" reads arbitrary bytes as an aircraft configuration (the JSON of
+ * FSD's ACC queries): refused ones change nothing, and what is written back,
+ * whole or as a change, must read as the same configuration.
  *
  * The v2 transport targets: "v2packet" parses headers and frames (decoded
  * fields must re-encode and decode the same) and feeds the bytes as a
@@ -56,6 +59,7 @@
 #include "crypto/noise.h"
 #include "proto/build.h"
 #include "proto/fsd.h"
+#include "v2/acconfig.h"
 #include "v2/fsdmap.h"
 #include "v2/msg.h"
 #include "transport/internal.h"
@@ -79,11 +83,11 @@ void __sanitizer_set_death_callback(void (*cb)(void));
 
 enum {
     T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_V2PKT, T_V2FRAMES, T_V2STATE,
-    T_V2DEMAND, T_RAFT, T_COUNT
+    T_V2DEMAND, T_RAFT, T_ACCONFIG, T_COUNT
 };
 static const char *const TARGET_NAMES[T_COUNT] = {"fsd",   "json",  "number",   "codec",    "noise",   "aead",
                                                   "link",  "v2msg", "v2fsd",    "v2packet", "v2frames", "v2state",
-                                                  "v2demand", "raft"};
+                                                  "v2demand", "raft", "acconfig"};
 
 typedef struct {
     char *p;
@@ -436,6 +440,60 @@ static void fuzz_json(const char *data, size_t n)
         CHECK(json_string(&toks[0], dec, sizeof dec) == 0);
         CHECK(strlen(dec) == n && memcmp(dec, data, n) == 0);
     }
+    buf_free(&b);
+}
+
+/* ---- target: aircraft configuration ----------------------------------------- */
+
+static int acc_ok(const v2_acc *a)
+{
+    return a->gear_down <= 1 && a->spoilers <= 1 && a->on_ground <= 1 && a->flaps <= 100;
+}
+
+static void fuzz_acconfig(const char *data, size_t n)
+{
+    v2_motion m;
+    v2_acc was, a, back;
+    v2_discrete d;
+    buf b;
+    int rc;
+    memset(&m, 0, sizeof m);
+    m.flags = (uint8_t)(rnd(2) ? V2_MF_ON_GROUND : 0);
+    m.disc.lights = (uint8_t)rnd(256);
+    m.disc.config = (uint8_t)rnd(8);
+    m.disc.flaps = (uint8_t)rnd(101);
+    m.disc.engines = (uint8_t)rnd(256);
+    v2_acc_from_motion(&m, &was);
+    CHECK(acc_ok(&was));
+    a = was;
+    rc = v2_acc_read(slice_make(data, n), &a);
+    CHECK(rc >= -1 && rc <= V2_ACC_FULL);
+    if (rc < V2_ACC_CHANGE) {
+        CHECK(memcmp(&a, &was, sizeof a) == 0);
+        return;
+    }
+    g_accept[T_ACCONFIG]++;
+    CHECK(n <= V2_ACC_JSON_MAX && acc_ok(&a));
+    v2_acc_to_discrete(&a, &d);
+    CHECK((d.config & ~V2_CFG_ALL) == 0 && d.flaps <= 100);
+    /* what FSD has no words for: other lights, engines beyond the fourth */
+    a.lights &= (uint8_t)~(V2_LIGHT_WING | V2_LIGHT_OTHER);
+    a.engines &= 15;
+    a.reversing &= 15;
+    was.lights &= (uint8_t)~(V2_LIGHT_WING | V2_LIGHT_OTHER);
+    was.engines &= 15;
+    was.reversing &= 15;
+    buf_init(&b, 2u * V2_ACC_WRITE_MAX);
+    back = was;
+    CHECK(v2_acc_write(&b, &a, NULL) == 1 && !b.err && b.len <= V2_ACC_WRITE_MAX);
+    CHECK(v2_acc_read(buf_slice(&b), &back) == V2_ACC_FULL && memcmp(&back, &a, sizeof a) == 0);
+    buf_reset(&b);
+    back = was;
+    rc = v2_acc_write(&b, &a, &was);
+    CHECK(rc == (memcmp(&a, &was, sizeof a) != 0));
+    if (rc == 1)
+        CHECK(v2_acc_read(buf_slice(&b), &back) == V2_ACC_CHANGE);
+    CHECK(memcmp(&back, &a, sizeof a) == 0);
     buf_free(&b);
 }
 
@@ -1521,9 +1579,20 @@ static void builtin_seeds(void)
                                        "9223372036854775807", "-9223372036854775808", "18446744073709551615",
                                        "18446744073709551616", "ffffffffffffffff", "4290776072", "0x10",
                                        "1e5", "nan", "-inf", " 1", "00012", "-0.0000"};
+    static const char *const configs[] = {
+        "{\"request\":\"full\"}",
+        "{\"config\":{\"is_full_data\":true,\"lights\":{\"strobe_on\":false,\"landing_on\":true,\"taxi_on\":false,"
+        "\"beacon_on\":true,\"nav_on\":true,\"logo_on\":false},\"engines\":{\"1\":{\"on\":true,\"is_reversing\":"
+        "false},\"2\":{\"on\":true,\"is_reversing\":true}},\"gear_down\":true,\"flaps_pct\":15,\"spoilers_out\":"
+        "false,\"on_ground\":true,\"static_cg_height\":10.4399995803833}}",
+        "{\"config\":{\"flaps_pct\":10}}",
+        "{\"config\":{\"is_full_data\":false,\"engines\":{\"4\":{\"on\":false}},\"gear_down\":null}}",
+    };
     size_t i;
     for (i = 0; i < sizeof json / sizeof json[0]; i++)
         add_seed_cstr(T_JSON, json[i]);
+    for (i = 0; i < sizeof configs / sizeof configs[0]; i++)
+        add_seed_cstr(T_ACCONFIG, configs[i]);
     for (i = 0; i < sizeof nums / sizeof nums[0]; i++) {
         add_seed_cstr(T_NUMBER, nums[i]);
         add_seed_cstr(T_CODEC, nums[i]);
@@ -1667,6 +1736,7 @@ static void run_target(int target, const char *p, size_t n)
     case T_V2STATE: fuzz_v2state(p, n); break;
     case T_V2DEMAND: fuzz_v2demand(p, n); break;
     case T_RAFT: fuzz_raft(p, n); break;
+    case T_ACCONFIG: fuzz_acconfig(p, n); break;
     default: fuzz_codec(p, n); break;
     }
 }
@@ -1689,7 +1759,7 @@ static int replay(const char *target, const char *path)
             break;
     if (fp == NULL || t == T_COUNT) {
         fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link|v2msg|v2fsd|v2packet|v2frames|"
-                        "v2state|v2demand|raft <file>\n");
+                        "v2state|v2demand|raft|acconfig <file>\n");
         if (fp)
             fclose(fp);
         return 2;

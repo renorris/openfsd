@@ -166,6 +166,12 @@ void fsd_peer_position_hook(fsd_server *srv, session *from, slice line)
         srv->hooks.client_position(srv->hooks.ud, from->id, line);
 }
 
+void fsd_peer_config_hook(fsd_server *srv, session *from, slice json)
+{
+    if (srv->hooks.client_config && from->state == SESS_ONLINE)
+        srv->hooks.client_config(srv->hooks.ud, from->id, json);
+}
+
 /* Hand the peer's queued lines to its owner, then forget them. */
 void peer_drain(fsd_server *srv, session *s)
 {
@@ -381,6 +387,16 @@ int fsd_callsign_of(fsd_server *srv, uint64_t id, char *out, size_t cap)
         return -1;
     memcpy(out, s->callsign, s->callsign_len);
     return (int)s->callsign_len;
+}
+
+void fsd_ask_config(fsd_server *srv, uint64_t id)
+{
+    session *s = peer_ids_find(srv, id);
+    if (s == NULL || s->is_peer || s->is_atc || s->state != SESS_ONLINE)
+        return;
+    buf_reset(&srv->scratch);
+    fsd_build_config_request(&srv->scratch, slice_make(s->callsign, s->callsign_len));
+    sess_send_buf(s, &srv->scratch);
 }
 
 int fsd_id_is_real(fsd_server *srv, uint64_t id)

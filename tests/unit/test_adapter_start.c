@@ -12,8 +12,8 @@
 #include "suites.h"
 
 #include "adapter/adapter.h"
-#include "core/thread.h"
 #include "transport/driver.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 #define LINK "openfsd://127.0.0.1:1#qPnKiWkKfxvWZkcwaHbsYGzhBabVM___Udy7B-QixnE"
 

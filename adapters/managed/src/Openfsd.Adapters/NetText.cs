@@ -107,6 +107,12 @@ namespace Openfsd.Adapters
             return "Back online on " + network + ".";
         }
 
+        // After AdapterHost.Fail: no way back but a new start.
+        public static string Stopped(string client)
+        {
+            return "openfsd has stopped working in this window. Close it and start " + client + " again from the openfsd app.";
+        }
+
         // Why the session ended and what to do, from an Offline event.
         public static string Offline(OaEvent e, string network)
         {

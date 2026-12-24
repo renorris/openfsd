@@ -27,6 +27,7 @@ COPY src ./src
 COPY third_party ./third_party
 COPY tests ./tests
 COPY tools ./tools
+COPY adapters/native ./adapters/native
 ARG VERSION=docker
 RUN make VERSION="$VERSION" LDFLAGS=-static && make VERSION="$VERSION" test
 
@@ -38,12 +39,14 @@ COPY Makefile openfsd* /src/
 
 FROM ${BINARY} AS binary
 
-# Runtime: busybox (for the health check) and the binary; no compiler.
+# Runtime: busybox (for the health check), curl (the server runs it to fetch
+# weather reports) and the binary; no compiler.
 FROM ${ALPINE}
 LABEL org.opencontainers.image.source=https://github.com/renorris/openfsd \
       org.opencontainers.image.description="openfsd: a server for flight simulator pilots and controllers" \
       org.opencontainers.image.licenses=MIT
-RUN adduser -D -H -h /data -s /sbin/nologin -u 10001 openfsd \
+RUN apk add --no-cache curl \
+    && adduser -D -H -h /data -s /sbin/nologin -u 10001 openfsd \
     && mkdir -p /data && chown 10001:10001 /data && chmod 0700 /data
 COPY --from=binary /src/openfsd /usr/local/bin/openfsd
 # Only /data is written (SQLite and its WAL), so the root filesystem can be

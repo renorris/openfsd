@@ -745,6 +745,7 @@ static void on_label_set(v2s_sess *s, v2_msg *m)
         world_set_info(v->wd, s->slot, &in);
     if (s->peer)
         (void)fsd_peer_relabel(s->peer, s->label);
+    s->acc_told = 0; /* someone new for plaintext clients */
     v2s_session_changed(s);
     (void)v2s_send(s, m); /* the accepted label */
     v2s_fp_lookup(s);
@@ -770,40 +771,10 @@ void v2s_fp_announce(v2s_sess *s)
     (void)v2s_send(s, &m);
 }
 
-static void on_metar_done(v2s_sess *s, const char *station, int ok, const char *text);
-
-typedef struct {
-    job base;
-    v2s_sess *s;
-    fsd_metar_fn fn;
-    void *ctx;
-    char station[16];
-    char out[2048];
-    int ok;
-} metar_job;
-
-static void metar_run(job *j)
-{
-    metar_job *mj = (metar_job *)j;
-    mj->ok = mj->fn && mj->fn(mj->ctx, mj->station, mj->out, sizeof mj->out) == 0;
-}
-
-static void metar_done(job *j)
-{
-    metar_job *mj = (metar_job *)j;
-    v2s_sess *s = mj->s;
-    s->pending_jobs--;
-    s->metar_jobs--;
-    s->srv->metar_inflight--;
-    if (v2s_online(s))
-        on_metar_done(s, mj->station, mj->ok, mj->out);
-    free(mj);
-}
-
-static void on_metar_done(v2s_sess *s, const char *station, int ok, const char *text)
+static void send_metar(v2s_sess *s, const char *station, const char *text)
 {
     v2_msg m;
-    if (!ok || !v2_text_valid(slice_cstr(text))) {
+    if (text == NULL) {
         v2s_error(s, V2_EC_NO_WEATHER, V2_MSG_METAR_REQUEST, 0, station, "No weather profile");
         return;
     }
@@ -813,10 +784,27 @@ static void on_metar_done(v2s_sess *s, const char *station, int ok, const char *
     (void)v2s_send(s, &m);
 }
 
+typedef struct {
+    v2s_sess *s; /* kept alive by pending_jobs */
+    char station[16];
+} metar_req;
+
+static void metar_done(void *ud, const char *text)
+{
+    metar_req *q = ud;
+    v2s_sess *s = q->s;
+    s->pending_jobs--;
+    s->metar_jobs--;
+    s->srv->metar_inflight--;
+    if (v2s_online(s))
+        send_metar(s, q->station, text);
+    free(q);
+}
+
 static void on_metar_request(v2s_sess *s, v2_msg *m)
 {
     v2srv *v = s->srv;
-    metar_job *mj;
+    metar_req *q;
     char st[16];
     size_t n = m->u.metar_request.station.n < sizeof st - 1u ? m->u.metar_request.station.n : sizeof st - 1u;
     memcpy(st, m->u.metar_request.station.p, n);
@@ -825,24 +813,15 @@ static void on_metar_request(v2s_sess *s, v2_msg *m)
         v2s_error(s, V2_EC_NO_WEATHER, m->type, 0, st, "No weather profile");
         return;
     }
-    mj = calloc(1, sizeof *mj);
-    if (mj == NULL)
+    q = calloc(1, sizeof *q);
+    if (q == NULL)
         return;
-    mj->base.run = metar_run;
-    mj->base.done = metar_done;
-    mj->s = s;
-    mj->fn = v->cfg.metar;
-    mj->ctx = v->cfg.metar_ctx;
-    memcpy(mj->station, st, n + 1u);
+    q->s = s;
+    memcpy(q->station, st, n + 1u);
     s->pending_jobs++;
     s->metar_jobs++;
     v->metar_inflight++;
-    if (v->w) {
-        workers_submit(v->w, &mj->base);
-    } else {
-        metar_run(&mj->base);
-        metar_done(&mj->base);
-    }
+    v->cfg.metar(v->cfg.metar_ctx, q->station, metar_done, q);
 }
 
 static void on_logoff(v2s_sess *s)

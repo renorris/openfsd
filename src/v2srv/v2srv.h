@@ -271,7 +271,8 @@ typedef struct {
     /* 1: network time (what clients sync to, the times in STATE) is Unix
      * time when the server started, advancing with its monotonic clock, so
      * every server of a group agrees to within their clocks' sync (P2P
-     * between clients on different edges needs it). 0: the clock itself. */
+     * between clients on different edges needs it), and so does the same
+     * server after a restart. 0: the clock itself. */
     int net_epoch;
     /* Tests: no socket; the caller drives v2srv_endpoint() and calls
      * v2srv_poll. Snapshot packets go to emit (loop thread, after the

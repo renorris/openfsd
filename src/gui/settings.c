@@ -107,6 +107,55 @@ int gset_secret_account(const gset_net *n, char out[80])
     return 0;
 }
 
+int gset_adapter_key(const gset *s, int client, const char *network, uint32_t cid)
+{
+    size_t i;
+    for (i = 0; i < s->nadkey; i++)
+        if (s->adkey[i].client == client && s->adkey[i].cid == cid && strcmp(s->adkey[i].network, network) == 0)
+            return 1;
+    return 0;
+}
+
+void gset_set_adapter_key(gset *s, int client, const char *network, uint32_t cid)
+{
+    if (client < 0 || client >= GAD_COUNT || strlen(network) != 64u || gset_adapter_key(s, client, network, cid))
+        return;
+    if (s->nadkey == GSET_ADKEYS) {
+        memmove(&s->adkey[0], &s->adkey[1], (GSET_ADKEYS - 1u) * sizeof s->adkey[0]);
+        s->nadkey--;
+    }
+    s->adkey[s->nadkey].client = client;
+    memcpy(s->adkey[s->nadkey].network, network, 65u);
+    s->adkey[s->nadkey].cid = cid;
+    s->nadkey++;
+}
+
+void gset_net_name(const gset_net *n, char *out, size_t cap)
+{
+    gset_net host;
+    const char *z = n->title;
+    size_t k = 0;
+    gset_net_init(&host, n->link);
+    while (*z == '-' || *z == ' ')
+        z++;
+    if (*z == '\0')
+        z = host.title;
+    for (; *z; z++) {
+        /* whole characters only */
+        size_t len = 1;
+        while (((unsigned char)z[len] & 0xc0u) == 0x80u)
+            len++;
+        if (k + len + 1u > cap)
+            break;
+        if ((unsigned char)*z >= 0x20 && *z != 0x7f) {
+            memcpy(out + k, z, len);
+            k += len;
+        }
+        z += len - 1u;
+    }
+    out[k] = '\0';
+}
+
 void gset_migrate(gset *s)
 {
     gset_net n;
@@ -285,6 +334,12 @@ static void parse_line(gset *s, slice line)
         } else if (slice_eq_cstr(k, "saved")) {
             if (slice_eq_cstr(rest, "on") || slice_eq_cstr(rest, "off"))
                 n->saved = slice_eq_cstr(rest, "on");
+        } else if (slice_eq_cstr(k, "p2p-offered")) {
+            if (slice_eq_cstr(rest, "on") || slice_eq_cstr(rest, "off"))
+                n->p2p_there = slice_eq_cstr(rest, "on") ? 1 : -1;
+        } else if (slice_eq_cstr(k, "signed")) {
+            if (slice_eq_cstr(rest, "on") || slice_eq_cstr(rest, "off"))
+                n->signed_in = slice_eq_cstr(rest, "on") ? 1 : -1;
         }
     } else if (slice_eq_cstr(key, "device")) {
         slice net = word(&rest), cid = word(&rest);
@@ -292,6 +347,27 @@ static void parse_line(gset *s, slice line)
             char z[65];
             put_z(z, sizeof z, net);
             gset_set_device(s, z, (uint32_t)u, 1);
+        }
+    } else if (slice_eq_cstr(key, "client-dir") || slice_eq_cstr(key, "adapter-key")) {
+        slice id = word(&rest);
+        char z[GAD_DIR_MAX];
+        int c;
+        put_z(z, 16u, id);
+        c = gad_index(z);
+        if (c < 0)
+            return;
+        if (slice_eq_cstr(key, "client-dir")) {
+            if (rest.n == 0 || rest.n >= sizeof z)
+                return;
+            memcpy(z, rest.p, rest.n);
+            z[rest.n] = '\0';
+            (void)gad_dir_clean(gad_at((size_t)c), z, s->client_dir[c]);
+        } else {
+            slice net = word(&rest), cid = word(&rest);
+            if (net.n == 64 && slice_to_u64(cid, 10, &u) == 0 && u >= 1u && u <= 0x7fffffffu) {
+                put_z(z, 65u, net);
+                gset_set_adapter_key(s, c, z, (uint32_t)u);
+            }
         }
     }
 }
@@ -405,11 +481,33 @@ int gset_format(const gset *s, char *out, size_t cap)
         NET_LINE("remember", n->remember ? "on" : "off");
         if (n->saved)
             NET_LINE("saved", "on");
+        if (n->signed_in)
+            NET_LINE("signed", n->signed_in > 0 ? "on" : "off");
+        if (n->p2p_there)
+            NET_LINE("p2p-offered", n->p2p_there > 0 ? "on" : "off");
 #undef NET_LINE
     }
     if (s->sel >= 0 && (size_t)s->sel < s->nnet) {
         gm_str_puts(&t, "net-selected ");
         gm_str_u64(&t, (uint64_t)s->sel + 1u);
+        gm_str_putc(&t, '\n');
+    }
+    for (i = 0; i < GAD_COUNT; i++) {
+        if (s->client_dir[i][0]) {
+            gm_str_puts(&t, "client-dir ");
+            gm_str_puts(&t, gad_at(i)->id);
+            gm_str_putc(&t, ' ');
+            gm_str_puts(&t, s->client_dir[i]);
+            gm_str_putc(&t, '\n');
+        }
+    }
+    for (i = 0; i < s->nadkey; i++) {
+        gm_str_puts(&t, "adapter-key ");
+        gm_str_puts(&t, gad_at((size_t)s->adkey[i].client)->id);
+        gm_str_putc(&t, ' ');
+        gm_str_puts(&t, s->adkey[i].network);
+        gm_str_putc(&t, ' ');
+        gm_str_u64(&t, s->adkey[i].cid);
         gm_str_putc(&t, '\n');
     }
     for (i = 0; i < s->ndev; i++) {

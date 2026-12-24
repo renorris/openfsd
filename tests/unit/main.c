@@ -12,6 +12,7 @@
 int t_checks = 0;
 int t_failures = 0;
 const char *t_current = "";
+const char *t_program = "";
 
 void t_fail(const char *file, int line, const char *fmt, ...)
 {
@@ -38,6 +39,9 @@ static int wanted(int argc, char **argv, const char *name)
 
 int main(int argc, char **argv)
 {
+    t_program = argv[0];
+    if (argc > 1 && strcmp(argv[1], "-q") == 0)
+        return metar_fake_curl(argc, argv); /* run by the metar suite in curl's place */
     /* Sockets work in any suite run alone (Winsock needs WSAStartup first). */
     if (sock_global_init() != 0) {
         fprintf(stderr, "sock_global_init failed\n");

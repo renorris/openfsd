@@ -1,7 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* Worker pool for blocking jobs (bcrypt, METAR HTTP, slow DB writes).
+/* Worker pool for blocking jobs (bcrypt, slow DB writes; app/metar.c has one
+ * of its own for curl).
  *
  * job->run executes on a worker thread and must touch only the job's own
  * memory. job->done then runs on the loop thread, from the loop callback the

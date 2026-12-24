@@ -31,6 +31,13 @@ namespace Openfsd.Adapters.Tests
             Assert.Equal("-x --join", string.Join(" ", o.ClientArguments));
         }
 
+        public static void BaseOfTheDomain()
+        {
+            Assert.Equal(@"C:\a b\client\", LaunchOptions.DomainBase(@"C:\a b\client"));
+            Assert.Equal(@"C:\client\", LaunchOptions.DomainBase(@"C:\client\"));
+            Assert.Equal(@"X:\", LaunchOptions.DomainBase(@"X:\"));
+        }
+
         public static void Refusals()
         {
             foreach (var bad in new[] { "--nope", "--join", "--cid 0", "--cid x", "--cid 4294967295", "--p2p all", "--hold -1", "--headless",

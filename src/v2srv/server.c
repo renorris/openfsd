@@ -1415,6 +1415,7 @@ static void send_server_info(v2s_sess *s)
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
     m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
                                     V2_CAP_DEVICE_LOGIN | V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA |
+                                    V2_CAP_AIRCRAFT_CONFIG |
                                     (v->cfg.p2p ? V2_CAP_P2P : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");
@@ -1648,8 +1649,8 @@ v2srv *v2srv_start(const v2srv_config *cfg, loop *l, workers *w, fsd_server *fsd
     buf_init(&v->hb, V2_MSG_MAX + 64u);
     hmac_sha256(v->cfg.key.priv, sizeof v->cfg.key.priv, label, sizeof label - 1u, v->resume_key);
     v->now_us = clock_us(v);
-    if (v->cfg.net_epoch)
-        v->net_off_us = (int64_t)v2s_unix_ms(v) * 1000 - (int64_t)v->now_us;
+    if (v->cfg.net_epoch) /* to the microsecond: whole seconds would move network time at every restart */
+        v->net_off_us = (int64_t)(v->cfg.unix_ms ? v2s_unix_ms(v) * 1000 : loop_unix_us()) - (int64_t)clock_us(v);
     v->now_ms = v2s_now_ms(v);
     v->next_tick_us = v->now_us;
     v->next_pass_ms = v->now_ms;

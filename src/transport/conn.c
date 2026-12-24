@@ -830,6 +830,8 @@ static void time_sample(tp_conn *c, uint64_t now, uint64_t t1, uint64_t t2, uint
         }
     }
     c->time_valid = 1;
+    if (rtt > TP_TIME_SLOW_US && c->time_reqs < TIME_BURST)
+        c->time_next_req = now;
     memset(&ev, 0, sizeof ev);
     ev.type = TP_EV_TIME_SAMPLE;
     ev.offset_us = c->time_offset;

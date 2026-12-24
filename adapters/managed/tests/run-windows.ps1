@@ -4,6 +4,7 @@
 # TEST ONLY: the part of the shared .NET adapter code that needs Windows. Copy build/managed/ci (made by
 # ci.sh) to a Windows machine, and run this there on a desktop:
 #   powershell -ExecutionPolicy Bypass -File run-windows.ps1
+param([int]$Restarts = 1) # each kind of restart this many times: what can go wrong there does so rarely
 $ErrorActionPreference = "Stop"
 $dir = $PSScriptRoot
 $bad = 0
@@ -14,9 +15,9 @@ function Check($name, $ok, $detail = "") {
 function Hashes($d) { (Get-ChildItem $d -Recurse -File | Sort-Object FullName | ForEach-Object { $_.FullName + (Get-FileHash $_.FullName).Hash }) -join "`n" }
 
 # Start-Process has no way to give a program one line of input without a file.
-function Launch($arch, $state, $extra, $line) {
+function Launch($arch, $state, $extra, $line, $client = "`"$dir\client`"") {
     $i = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $dir "$arch\openfsd-sample.exe")
-    $i.Arguments = "--headless --no-dialogs --join openfsd://test.example:6810#key --state `"$state`" --p2p off --cid 7 --name `"Ann`" --client `"$dir\client`" --password-stdin $extra"
+    $i.Arguments = "--headless --no-dialogs --join openfsd://test.example:6810#key --state `"$state`" --p2p off --cid 7 --name `"Ann`" --client $client --password-stdin $extra"
     $i.UseShellExecute = $false
     $i.RedirectStandardInput = $true
     $i.RedirectStandardError = $true
@@ -32,7 +33,7 @@ $build = (Get-FileHash (Join-Path $dir "client\SampleClient.exe")).Hash.ToLower(
 $plain = Join-Path $env:TEMP ("openfsd-sample-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory $plain | Out-Null
 Start-Process (Join-Path $dir "client\SampleClient.exe") -ArgumentList "`"$plain`" 1 settings" -Wait
-$own = Get-Content (Join-Path $plain "sample-client.log")
+$own, $base = Get-Content (Join-Path $plain "sample-client.log")
 $ownHash = (Get-FileHash $own).Hash
 $places = @()
 
@@ -47,6 +48,7 @@ foreach ($arch in "x86", "x64") {
     Check "$arch the client's own exit code" ($p.ExitCode -eq 7) ("exit " + $p.ExitCode + ": " + $p.StandardError.ReadToEnd())
     $log = "" + (Get-Content (Join-Path $state "sample-client.log") -Raw -ErrorAction SilentlyContinue)
     Check "$arch events reach the client on its own thread" ($log -match "connected" -and $log -match "appeared PEER7" -and $log -match "text ECHO: hello" -and $log -notmatch "WRONG|TWICE|UNKNOWN") $log
+    Check "$arch a connect while the client ends does not reach its own code" ($log -match "(?m)^(exit|unload)\r?$" -and $log -notmatch "WRONG") $log
     $st = Get-Content (Join-Path $state "status.json") -Raw | ConvertFrom-Json
     Check "$arch the last status says stopped" ($st.stopped -and -not $st.error) ($st | ConvertTo-Json -Compress)
     Check "$arch no password in any file" (-not (Select-String -Path (Join-Path $state "*") -Pattern "secret" -SimpleMatch -Quiet))
@@ -56,14 +58,55 @@ foreach ($arch in "x86", "x64") {
     $places += $m.Groups[2].Value.Trim()
     Check "$arch the client's own settings are not read" ($m.Success -and $m.Groups[1].Value -ne "normal") $log
     Check "$arch and not written" ((Get-FileHash $own).Hash -eq $ownHash)
+    Check "$arch the client finds its folder as in a normal start" ($base.EndsWith("\") -and $log -match ("(?m)^base " + [regex]::Escape($base) + "\r?$")) "$base, $log"
 
-    $again = "$state-again"
-    $p = Launch $arch $again "-- 3 restart" "secret"
-    $log = "" + (Get-Content (Join-Path $again "sample-client.log") -Raw -ErrorAction SilentlyContinue)
-    Check "$arch a restart ends with the new start's exit code" ($p.ExitCode -eq 7) ("exit " + $p.ExitCode + ": " + $p.StandardError.ReadToEnd())
-    Check "$arch the client starts again, once, with nothing left of the first" (([regex]::Matches($log, "(?m)^connected")).Count -eq 2 -and $log -notmatch "WRONG|TWICE|UNKNOWN") $log
-    Check "$arch no password in any file after a restart" (-not (Select-String -Path (Join-Path $again "*") -Pattern "secret" -SimpleMatch -Quiet))
-    Remove-Item -Recurse -Force $again
+    # The client at the root of a drive.
+    $drive = "ZYXWVU".ToCharArray() | ForEach-Object { "${_}:" } | Where-Object { -not (Test-Path "$_\") } | Select-Object -First 1
+    subst $drive (Join-Path $dir "client")
+    try {
+        $p = Launch $arch "$state-root" "-- 2" "secret" "$drive\"
+        $log = "" + (Get-Content (Join-Path "$state-root" "sample-client.log") -Raw -ErrorAction SilentlyContinue)
+        $m = [regex]::Match($log, "settings note \[(.*)\] in (.*)")
+        $places += $m.Groups[2].Value.Trim()
+        Check "$arch a client at the root of a drive" ($p.ExitCode -eq 7 -and $log -match "(?m)^base ${drive}\\\r?$" -and $log -match "text ECHO: hello") ("exit " + $p.ExitCode + ": " + $log)
+    } finally { subst $drive /d }
+    Remove-Item -Recurse -Force "$state-root"
+
+    foreach ($how in @("restart", "restart-catch") * $Restarts) {
+        $again = "$state-again"
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $p = Launch $arch $again "-- 3 $how" "secret"
+        $took = $clock.Elapsed.TotalSeconds
+        $log = "" + (Get-Content (Join-Path $again "sample-client.log") -Raw -ErrorAction SilentlyContinue)
+        Check "$arch a $how ends with the new start's exit code" ($p.ExitCode -eq 7) ("exit " + $p.ExitCode + ": " + $p.StandardError.ReadToEnd())
+        Check "$arch ${how}: the client starts again, once, with nothing left of the first" (([regex]::Matches($log, "(?m)^connected")).Count -eq 2 -and $log -notmatch "WRONG|TWICE|UNKNOWN") $log
+        Check "$arch ${how}: at once" ($took -lt 15) ("{0:0.0} s" -f $took)
+        Check "$arch no password in any file after a $how" (-not (Select-String -Path (Join-Path $again "*") -Pattern "secret" -SimpleMatch -Quiet))
+        Remove-Item -Recurse -Force $again
+    }
+
+    # The adapter fails before the client runs, before it is online, online and after logging off; the user presses Connect again and again. The client's own code must
+    # not run, and each press is answered with the sentence.
+    foreach ($when in "start", "early", "online", "after") {
+        $env:OPENFSD_SAMPLE_BREAK = $when
+        $broken = "$state-$when"
+        $p = Launch $arch $broken "-- 6 press" "secret"
+        $log = "" + (Get-Content (Join-Path $broken "sample-client.log") -Raw -ErrorAction SilentlyContinue)
+        $st = Get-Content (Join-Path $broken "status.json") -Raw | ConvertFrom-Json
+        $said = ([regex]::Matches($log, "SAY openfsd has stopped working in this window\. Close it and start Sample client again from the openfsd app\.")).Count
+        $pressed = ([regex]::Matches($log, "(?m)^press")).Count
+        Check "$arch a fault, ${when}: the client's own code does not run" ($p.ExitCode -eq 7 -and $log -notmatch "WRONG") ("exit " + $p.ExitCode + ": " + $log)
+        Check "$arch a fault, ${when}: it is told that it is offline only if it was online" (([regex]::Matches($log, "(?m)^disconnected")).Count -eq ([regex]::Matches($log, "(?m)^connected")).Count) $log
+        Check "$arch a fault, ${when}: every later press is refused with the sentence" ($pressed -ge 4 -and $said -ge $pressed - 2 -and $said -ge 2) "$said of $pressed; $log"
+        Check "$arch a fault, ${when}: the status says so" ($st.stopped -and -not $st.online -and $st.error -match "^openfsd has stopped working") ($st | ConvertTo-Json -Compress)
+        Remove-Item -Recurse -Force $broken
+    }
+    $env:OPENFSD_SAMPLE_BREAK = "gate"
+    $p = Launch $arch "$state-gate" "-- 1" "secret"
+    $why = $p.StandardError.ReadToEnd()
+    Check "$arch a gate that cannot be placed: the client does not start" ($p.ExitCode -ne 0 -and $p.ExitCode -ne 7 -and $why -match "a gate: " -and -not (Test-Path "$state-gate\sample-client.log")) ("exit " + $p.ExitCode + ": " + $why)
+    Remove-Item -Recurse -Force "$state-gate"
+    $env:OPENFSD_SAMPLE_BREAK = ""
 
     $p = Launch $arch $state "-- 1 --server x" ""
     Check "$arch a refused client option" ($p.ExitCode -eq 2) $p.ExitCode
@@ -73,7 +116,9 @@ foreach ($arch in "x86", "x64") {
     Check "$arch an unknown build: exit code 3 and the supported versions" ($p.ExitCode -eq 3 -and $st.stopped -and $st.error -match "1\.0") ("exit " + $p.ExitCode + " " + $st.error)
     Remove-Item -Recurse -Force $state
 }
-Check "one place for the settings of openfsd starts, wherever the adapter is" ($places[0] -and $places[0] -eq $places[1] -and $places[0] -ne $own) ($places -join " | ")
+# Named after the client's id alone. If this name changes, everyone's settings of openfsd starts are lost.
+Check "one place for the settings of openfsd starts, wherever the adapter and the client are" ($places.Count -eq 4 -and @($places | Select-Object -Unique).Count -eq 1 -and $places[0] -ne $own -and
+    (Split-Path (Split-Path (Split-Path $places[0])) -Leaf) -eq "openfsd-sample_Url_t00tc3orgdsveiqk2s1onsvizrl1fkrk") ($places -join " | ")
 Remove-Item -Recurse -Force $plain, (Split-Path (Split-Path $own)), (Split-Path (Split-Path $places[0])) -ErrorAction SilentlyContinue
 Write-Host "$bad failed"
 exit $bad

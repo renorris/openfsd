@@ -222,7 +222,8 @@ static void drain_sends(sim *s)
         int guard = 0;
         if (n->ep == NULL)
             continue;
-        while ((len = tp_endpoint_send(n->ep, sim_node_now(n), buf, sizeof buf, &to)) > 0 && guard++ < 100000)
+        while (n->stall_until <= s->now &&
+               (len = tp_endpoint_send(n->ep, sim_node_now(n), buf, sizeof buf, &to)) > 0 && guard++ < 100000)
             sim_transmit(s, n, &to, buf, len);
     }
 }
@@ -235,6 +236,10 @@ int sim_run(sim *s, uint64_t t_end, int (*stop)(void *), void *ud)
         /* pumps, then whatever is due */
         for (i = 0; i < s->nnodes; i++) {
             sim_node *n = &s->nodes[i];
+            if (n->stall_until > s->now) {
+                next = n->stall_until < next ? n->stall_until : next;
+                continue;
+            }
             if (n->pump != NULL) {
                 uint64_t w = n->pump(s, n, sim_node_now(n));
                 w = to_sim_time(n, w);
@@ -253,7 +258,7 @@ int sim_run(sim *s, uint64_t t_end, int (*stop)(void *), void *ud)
         for (i = 0; i < s->nnodes; i++) {
             sim_node *n = &s->nodes[i];
             uint64_t t;
-            if (n->ep == NULL)
+            if (n->ep == NULL || n->stall_until > s->now)
                 continue;
             t = to_sim_time(n, tp_endpoint_next_timeout(n->ep));
             if (t < next)
@@ -269,6 +274,11 @@ int sim_run(sim *s, uint64_t t_end, int (*stop)(void *), void *ud)
         while (s->ninflight && ((sim_pkt *)s->inflight)[0].at <= s->now) {
             sim_pkt pk = heap_pop(s);
             sim_node *dst = node_at(s, &pk.dst);
+            if (dst != NULL && dst->stall_until > s->now) {
+                pk.at = dst->stall_until;
+                heap_push(s, pk);
+                continue;
+            }
             if (dst != NULL && !dst->in_down && dst->ep != NULL &&
                 (s->pass == NULL || s->pass(s->pass_ud, dst, &pk.src, &pk.dst))) {
                 if (s->tap)
@@ -284,7 +294,7 @@ int sim_run(sim *s, uint64_t t_end, int (*stop)(void *), void *ud)
         }
         for (i = 0; i < s->nnodes; i++) {
             sim_node *n = &s->nodes[i];
-            if (n->ep != NULL && to_sim_time(n, tp_endpoint_next_timeout(n->ep)) <= s->now)
+            if (n->ep != NULL && n->stall_until <= s->now && to_sim_time(n, tp_endpoint_next_timeout(n->ep)) <= s->now)
                 tp_endpoint_on_timeout(n->ep, sim_node_now(n));
         }
     }

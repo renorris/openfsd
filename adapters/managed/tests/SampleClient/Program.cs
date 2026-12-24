@@ -3,11 +3,15 @@
 
 // TEST ONLY: see SampleClient.csproj. Prints what it shows to sample-client.log beside the state
 // directory it is given (its first argument), then quits after the seconds in its second. With a third,
-// "restart", it first starts itself again, once; with "settings" it only writes its user settings.
+// "restart", it first starts itself again, once, and closes; with "restart-catch" it does so in a catch
+// block and stays; with "press" it disconnects once online and presses Connect again and again; with
+// "settings" it only writes its user settings.
 using System;
 using System.Collections.Generic;
 using System.Configuration;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -20,6 +24,11 @@ namespace SampleClient
         public event Action<string> Disconnected;
 
         public void Connect(string callsign)
+        {
+            throw new InvalidOperationException("the sample client reached its own network code");
+        }
+
+        public void Disconnect()
         {
             throw new InvalidOperationException("the sample client reached its own network code");
         }
@@ -65,29 +74,107 @@ namespace SampleClient
         public readonly HashSet<string> Traffic = new HashSet<string>();
         private readonly string log;
 
-        public MainForm(string log, double seconds, bool restart)
+        private delegate bool Each(IntPtr window, IntPtr arg);
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(Each each, IntPtr arg);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetWindowTextW(IntPtr window, StringBuilder text, int cap);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
+
+        // Windows of another start of this program.
+        private int Others()
+        {
+            int n = 0, me = System.Diagnostics.Process.GetCurrentProcess().Id;
+            Each each = (w, arg) =>
+            {
+                var t = new StringBuilder(100);
+                uint process;
+                GetWindowThreadProcessId(w, out process);
+                if (process != me && GetWindowTextW(w, t, t.Capacity) > 0 && t.ToString() == Text)
+                    n++;
+                return true;
+            };
+            EnumWindows(each, IntPtr.Zero);
+            return n;
+        }
+
+        private void Again(bool inCatch)
+        {
+            if (!inCatch)
+            {
+                Restarter.StartAgain();
+                Close();
+                return;
+            }
+            try
+            {
+                throw new InvalidOperationException();
+            }
+            catch (InvalidOperationException)
+            {
+                Restarter.StartAgain();
+            }
+        }
+
+        private void Press()
+        {
+            Say("press");
+            Try(() => Net.Connect("SMP1"));
+        }
+
+        private void Try(Action a)
+        {
+            try
+            {
+                a();
+            }
+            catch (Exception e)
+            {
+                Say("WRONG: " + e.Message);
+            }
+        }
+
+        public MainForm(string log, double seconds, string restart, bool press)
         {
             this.log = log;
-            Text = "Sample client";
+            this.Text = "Sample client";
             Name = "SampleClientForm";
             int ui = Thread.CurrentThread.ManagedThreadId;
             Action<string> say = s => Say((Thread.CurrentThread.ManagedThreadId == ui ? "" : "WRONG THREAD ") + s);
             var prefs = new Prefs();
+            Say("base " + AppDomain.CurrentDomain.BaseDirectory);
             Say("settings note [" + prefs.Note + "] in " + Prefs.File);
             prefs.Note = "openfsd";
             prefs.Save();
             Net.Connected += () =>
             {
                 say("connected");
-                Net.SendText("SRV", "hello");
-                if (restart)
-                    BeginInvoke((Action)Restarter.StartAgain);
+                Try(() => Net.SendText("SRV", "hello"));
+                if (press)
+                    Try(Net.Disconnect);
+                if (restart.Length > 0)
+                    BeginInvoke((Action)(() => Again(restart == "restart-catch")));
             };
             Net.Disconnected += why => say("disconnected: " + why + "; traffic left " + Traffic.Count);
             Net.Appeared += cs => say(Traffic.Add(cs) ? "appeared " + cs : "APPEARED TWICE " + cs);
             Net.Left += cs => say(Traffic.Remove(cs) ? "left " + cs : "LEFT UNKNOWN " + cs);
             Net.Text += t => say("text " + t);
-            Shown += (o, e) => Net.Connect("SMP1");
+            Shown += (o, e) =>
+            {
+                if (Others() > 0)
+                    Say("WRONG: a window of the start before is still there");
+                Press();
+            };
+            if (press)
+            {
+                var again = new System.Windows.Forms.Timer { Interval = 1000 };
+                again.Tick += (o, e) => Press();
+                again.Start();
+            }
             var quit = new System.Windows.Forms.Timer { Interval = Math.Max(1, (int)(seconds * 1000)) };
             quit.Tick += (o, e) => Close();
             quit.Start();
@@ -109,7 +196,7 @@ namespace SampleClient
             if (what == "settings")
             {
                 new Prefs { Note = "normal" }.Save();
-                File.WriteAllText(log, Prefs.File);
+                File.WriteAllText(log, Prefs.File + Environment.NewLine + AppDomain.CurrentDomain.BaseDirectory);
                 return 0;
             }
             bool first;
@@ -117,8 +204,28 @@ namespace SampleClient
             {
                 if (!first)
                     File.AppendAllText(log, "WRONG: already running" + Environment.NewLine);
-                bool restart = what == "restart" && !File.Exists(log);
-                Application.Run(new MainForm(log, double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture), restart));
+                string restart = what.StartsWith("restart", StringComparison.Ordinal) && !File.Exists(log) ? what : "";
+                // A client that connects, or keeps its account, on its way out.
+                foreach (var way in new[] { "exit", "unload" })
+                {
+                    EventHandler late = (o, e) =>
+                    {
+                        File.AppendAllText(log, way + Environment.NewLine);
+                        try
+                        {
+                            new Network().Connect("LATE");
+                        }
+                        catch (Exception x)
+                        {
+                            File.AppendAllText(log, "WRONG: " + x.Message + Environment.NewLine);
+                        }
+                    };
+                    if (way == "exit")
+                        AppDomain.CurrentDomain.ProcessExit += late;
+                    else
+                        AppDomain.CurrentDomain.DomainUnload += late;
+                }
+                Application.Run(new MainForm(log, double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture), restart, what == "press"));
             }
             return 7;
         }
