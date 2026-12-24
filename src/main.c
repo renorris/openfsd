@@ -22,7 +22,7 @@
 #include "fsd/server.h"
 #include "http/http.h"
 #include "link/link.h"
-#include "link/state.h"
+#include "adapter/state.h"
 #include "net/fs.h"
 #include "net/loop.h"
 #include "net/sock.h"
@@ -1487,7 +1487,7 @@ static int ask_p2p(void)
     line[strcspn(line, "\r\n")] = '\0';
     if (line[0] == '\0')
         return 0;
-    p = lnk_p2p_parse(line);
+    p = astate_p2p_parse(line);
     if (p < 0)
         fputs("not understood; using off\n", stdout);
     return p < 0 ? 0 : p;
@@ -1497,12 +1497,12 @@ static int link_main(int argc, char **argv)
 {
     olink_config cfg;
     olink *k;
-    lnk_state st;
+    astate st;
     char err[256], state_dir[1024], resume_path[1100];
     const char *listen_addr = "127.0.0.1:6809", *state = NULL, *p2p_group = NULL, *resume_file = NULL;
     int i, p2p = OLINK_P2P_UNSET, rc = 0;
     log_level lvl = LOG_INFO;
-    st.p2p = LNK_P2P_UNSET;
+    st.p2p = ASTATE_P2P_UNSET;
     olink_config_init(&cfg);
     for (i = 1; i < argc; i++) {
         const char *arg = argv[i], *val = i + 1 < argc ? argv[i + 1] : NULL;
@@ -1516,7 +1516,7 @@ static int link_main(int argc, char **argv)
             listen_addr = val;
             i++;
         } else if (val && strcmp(arg, "--p2p") == 0) {
-            p2p = lnk_p2p_parse(val);
+            p2p = astate_p2p_parse(val);
             if (p2p < 0) {
                 fputs("openfsd link: --p2p takes off, group or nearby\n", stderr);
                 return 2;
@@ -1594,14 +1594,14 @@ static int link_main(int argc, char **argv)
     }
     cfg.log_level = (int)lvl;
     log_set_level(lvl);
-    if (p2p == OLINK_P2P_UNSET && lnk_state_load(&st, state) == 0 && st.p2p == LNK_P2P_UNSET &&
+    if (p2p == OLINK_P2P_UNSET && astate_load(&st, state) == 0 && st.p2p == ASTATE_P2P_UNSET &&
         stdin_is_terminal()) {
         p2p = ask_p2p(); /* stored by olink_new */
-    } else if (p2p == OLINK_P2P_UNSET && st.p2p == LNK_P2P_UNSET) {
+    } else if (p2p == OLINK_P2P_UNSET && st.p2p == ASTATE_P2P_UNSET) {
         log_info("link: peer-to-peer not chosen (off); run interactively once, or pass --p2p");
     }
     /* "My group" needs a code: given, stored, or asked for now. */
-    if (lnk_state_load(&st, state) == 0) {
+    if (astate_load(&st, state) == 0) {
         int mode = p2p != OLINK_P2P_UNSET ? p2p : st.p2p;
         int changed = 0;
         if (p2p_group != NULL && strcmp(p2p_group, st.p2p_group) != 0) {
@@ -1613,7 +1613,7 @@ static int link_main(int argc, char **argv)
             else
                 log_warn("link: peer to peer \"my group\" needs a group code: pass --p2p-group CODE");
         }
-        if (changed && lnk_state_save(&st) != 0)
+        if (changed && astate_save(&st) != 0)
             return 1;
     }
     cfg.p2p = p2p;

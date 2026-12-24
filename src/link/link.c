@@ -10,13 +10,12 @@
 #include <string.h>
 #include <time.h>
 
-#include "app/keys.h"
+#include "adapter/state.h"
 #include "core/buf.h"
 #include "core/log.h"
 #include "core/slice.h"
 #include "crypto/crypto.h"
 #include "link/core.h"
-#include "link/state.h"
 #include "net/loop.h"
 #include "net/sock.h"
 #include "transport/driver.h"
@@ -34,12 +33,12 @@ struct olink {
     loop *lp;
     lnk *core;
     lnk_config lc;
-    lnk_state st;
+    astate st;
     int have_state;
     char resume_file[1024];
     char login_pw[1024]; /* ABI 3: the account the link logs in with (wiped at free) */
     char login_name[65];
-    lnk_resume saved;
+    astate_resume saved;
     uint8_t dev[64];
     char network[2 * 32 + 1];
     /* socket mode */
@@ -316,59 +315,23 @@ static void v2_freeing(void *ud, v2c *c)
 static int dev_registered(void *ud, const char *network, uint32_t cid)
 {
     olink *k = ud;
-    return k->have_state && lnk_state_device_registered(&k->st, network, cid);
+    return k->have_state && astate_device_registered(&k->st, network, cid);
 }
 
 static void dev_remember(void *ud, const char *network, uint32_t cid, int registered)
 {
     olink *k = ud;
-    if (!k->have_state)
-        return;
-    if (lnk_state_device_registered(&k->st, network, cid) == registered)
-        return;
-    if (lnk_state_set_device(&k->st, network, cid, registered) == 0)
-        (void)lnk_state_save(&k->st);
-    if (registered)
-        log_info("link: device key registered; the next logins send no password");
+    if (k->have_state)
+        astate_remember(&k->st, network, cid, registered);
 }
 
 /* ---- the resume state file ------------------------------------------------------- */
 
-static void resume_save(void *ud, const lnk_resume *r)
+static void resume_save(void *ud, const astate_resume *r)
 {
     olink *k = ud;
-    char text[LNK_RESUME_MAX];
-    int n;
-    if (k->resume_file[0] == '\0')
-        return;
-    if (r == NULL) {
-        (void)keys_private_remove(k->resume_file);
-        return;
-    }
-    n = lnk_resume_format(r, text, sizeof text);
-    if (n > 0)
-        (void)keys_private_write(k->resume_file, text, (size_t)n);
-    crypto_wipe_mem(text, sizeof text);
-}
-
-/* A token saved by an earlier run: used once if still valid, else the
- * file goes. 1 if *out holds one. */
-static int resume_load(olink *k, lnk_resume *out)
-{
-    char text[LNK_RESUME_MAX];
-    size_t n = 0;
-    int r = keys_private_read(k->resume_file, text, sizeof text, &n), ok = 0;
-    if (r == 0) {
-        ok = lnk_resume_parse(text, n, out) == 0 && out->r.expires > (long long)time(NULL);
-        if (!ok) {
-            log_info("link: the saved session in %s has expired or is unreadable; logging in afresh",
-                     k->resume_file);
-            crypto_wipe_mem(out, sizeof *out);
-            (void)keys_private_remove(k->resume_file);
-        }
-    }
-    crypto_wipe_mem(text, sizeof text);
-    return ok;
+    if (k->resume_file[0] != '\0')
+        astate_resume_write(k->resume_file, r);
 }
 
 static void on_wake(loop *l, sock_t s, unsigned events, void *ud);
@@ -470,7 +433,7 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
     k->lc.network = k->network;
     k->lc.p2p = cfg->p2p;
     if (cfg->state_dir != NULL) {
-        if (lnk_state_load(&k->st, cfg->state_dir) != 0 || lnk_state_device_key(&k->st, k->dev) != 0) {
+        if (astate_load(&k->st, cfg->state_dir) != 0 || astate_device_key(&k->st, k->dev) != 0) {
             set_err(err, err_cap, "cannot use the state directory");
             olink_free(k);
             return NULL;
@@ -480,14 +443,14 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
         k->lc.device_name = cfg->device_name ? cfg->device_name : "openfsd link";
         if (k->cfg.p2p_group != NULL && strcmp(k->st.p2p_group, k->cfg.p2p_group) != 0) {
             memcpy(k->st.p2p_group, k->cfg.p2p_group, strlen(k->cfg.p2p_group) + 1u);
-            (void)lnk_state_save(&k->st);
+            (void)astate_save(&k->st);
         }
         k->lc.p2p_group = k->st.p2p_group;
         if (cfg->p2p == OLINK_P2P_UNSET)
             k->lc.p2p = k->st.p2p;
         else if (k->st.p2p != cfg->p2p) {
             k->st.p2p = cfg->p2p;
-            (void)lnk_state_save(&k->st);
+            (void)astate_save(&k->st);
         }
         k->lc.dev_registered = dev_registered;
         k->lc.dev_remember = dev_remember;
@@ -510,7 +473,7 @@ olink *olink_new(const olink_config *cfg, char *err, size_t err_cap)
     k->lc.hold_ms = k->cfg.hold_s > 0 ? (uint32_t)(k->cfg.hold_s > 86400 ? 86400 : k->cfg.hold_s) * 1000u : 0u;
     if (k->resume_file[0] != '\0') {
         k->lc.resume_save = resume_save;
-        if (resume_load(k, &k->saved))
+        if (astate_resume_read(k->resume_file, (long long)time(NULL), &k->saved))
             k->lc.resume = &k->saved;
     }
     k->lp = loop_new();
