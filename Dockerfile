@@ -27,6 +27,7 @@ COPY src ./src
 COPY third_party ./third_party
 COPY tests ./tests
 COPY tools ./tools
+COPY adapters/native ./adapters/native
 ARG VERSION=docker
 RUN make VERSION="$VERSION" LDFLAGS=-static && make VERSION="$VERSION" test
 
