@@ -133,7 +133,7 @@ struct session {
     char ip[64];
     long long close_deadline_ms; /* SESS_CLOSING: force close after this */
     int pending_jobs;
-    int metar_jobs;     /* METAR requests on the worker pool */
+    int metar_jobs;     /* METAR requests waiting for their answer */
     addr_ent *addr;     /* per-address counters; holds one of addr->conns */
     double in_tokens;   /* input byte budget (token bucket) */
     long long in_ms;    /* last refill */

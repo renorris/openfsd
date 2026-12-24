@@ -57,7 +57,7 @@ static int count_lines(env *e, tclient *c, const char *prefix, int rounds)
 
 /* A gate the worker-side callbacks block on, and call counters. */
 static mutex_t gate, counter_mu;
-static int metar_calls, auth_calls;
+static int auth_calls;
 
 static int read_counter(int *v)
 {
@@ -68,17 +68,30 @@ static int read_counter(int *v)
     return n;
 }
 
-static int gated_metar(void *ctx, const char *icao, char *out, size_t cap)
+/* A weather source that answers when metar_release is called. */
+static struct {
+    fsd_metar_done done;
+    void *ud;
+    char station[8];
+} metar_held[16];
+static int metar_calls;
+
+static void held_metar(void *ctx, const char *station, fsd_metar_done done, void *ud)
 {
     (void)ctx;
-    (void)cap;
-    mutex_lock(&counter_mu);
+    T_ASSERT(metar_calls < 16);
+    metar_held[metar_calls].done = done;
+    metar_held[metar_calls].ud = ud;
+    memcpy(metar_held[metar_calls].station, station, strlen(station) + 1);
     metar_calls++;
-    mutex_unlock(&counter_mu);
-    mutex_lock(&gate);
-    mutex_unlock(&gate);
-    memcpy(out, icao, 5);
-    return 0;
+}
+
+static void metar_release(void)
+{
+    int i;
+    for (i = 0; i < metar_calls; i++)
+        metar_held[i].done(metar_held[i].ud, metar_held[i].station);
+    metar_calls = 0;
 }
 
 static void gated_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
@@ -300,22 +313,20 @@ static void relay_cases(void)
     env_stop(&f.e);
 }
 
-/* ---- METAR job bound ---- */
+/* ---- METAR requests at once ---- */
 
 static void metar_cases(void)
 {
     env e;
     fsd_config c;
     tclient p;
-    int i, er, ar;
+    int i, er;
     char lines[12 * 32];
     size_t n = 0;
 
-    mutex_init(&gate);
-    mutex_init(&counter_mu);
     T_CASE("sec: at most 8 METAR lookups per client; the rest answered at once");
     env_config(&c);
-    c.metar = gated_metar;
+    c.metar = held_metar;
     metar_calls = 0;
     if (env_start_cfg(&e, &c) != 0) {
         T_ASSERT(0);
@@ -323,7 +334,6 @@ static void metar_cases(void)
     }
     login_pilot(&e, &p, "MET1", 1000, 101);
     T_ASSERT(online(&e, &p, "MET1"));
-    mutex_lock(&gate);
     for (i = 0; i < 12; i++) {
         memcpy(lines + n, "$AXMET1:SERVER:METAR:EIDW\r\n", 27);
         n += 27;
@@ -333,21 +343,17 @@ static void metar_cases(void)
     T_EQ_INT(er, 4);
     tc_close(&p); /* close with lookups in flight (checked by ASan) */
     pump(&e, 5);
-    mutex_unlock(&gate);
-    for (i = 0; i < 200 && read_counter(&metar_calls) < 8; i++)
-        pump(&e, 1);
-    T_EQ_INT(read_counter(&metar_calls), 8);
+    T_EQ_INT(metar_calls, 8);
+    metar_release();
+    pump(&e, 5);
     login_pilot(&e, &p, "MET2", 1000, 101);
     T_ASSERT(online(&e, &p, "MET2"));
     tc_send(&e, &p, "$AXMET2:SERVER:METAR:KJFK");
-    ar = 0;
-    for (i = 0; i < 100 && ar == 0; i++)
-        ar = count_lines(&e, &p, "$ARserver:MET2:METAR:KJFK", 2);
-    T_EQ_INT(ar, 1);
+    T_EQ_INT(metar_calls, 1);
+    metar_release();
+    T_EQ_INT(count_lines(&e, &p, "$ARserver:MET2:METAR:KJFK", 5), 1);
     tc_close(&p);
     env_stop(&e);
-    mutex_destroy(&gate);
-    mutex_destroy(&counter_mu);
 }
 
 /* ---- connection caps ---- */

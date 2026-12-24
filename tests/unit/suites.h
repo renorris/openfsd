@@ -22,6 +22,7 @@
     X(fsd_sec)      \
     X(fsd_plans)    \
     X(app)          \
+    X(metar)        \
     X(migrate)      \
     X(store)        \
     X(web)          \
@@ -56,5 +57,7 @@
 #define X(name) void suite_##name(void);
 TEST_SUITES
 #undef X
+
+int metar_fake_curl(int argc, char **argv); /* test_metar.c */
 
 #endif

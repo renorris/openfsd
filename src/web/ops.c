@@ -382,6 +382,8 @@ static void serve_metrics(web *w, http_req *r)
     render_v2(w, &b);
     render_http(w, &b);
     render_backup(w, &b);
+    if (w->dep.metar_metrics)
+        w->dep.metar_metrics(w->dep.metar_ctx, &b);
     if (w->dep.cluster_metrics)
         w->dep.cluster_metrics(w->dep.cluster_ctx, &b);
     if (w->dep.roles_metrics)

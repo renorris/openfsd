@@ -11,6 +11,7 @@
 #include "app/auth.h"
 #include "app/cluster_cmd.h"
 #include "app/keys.h"
+#include "app/metar.h"
 #include "crypto/crypto.h"
 #include "app/migrate.h"
 #include "app/oldenv.h"
@@ -92,6 +93,9 @@ static void usage(FILE *out)
           "  --flight-plan-relink D  a stored flight plan is attached again when its account connects\n"
           "                    with its callsign within D of its last use: 90m, 24h, 2d (default 24h,\n"
           "                    at least 1m; env OPENFSD_FLIGHT_PLAN_RELINK)\n"
+          "  --metar-url URL   where weather reports (METARs) come from, with {station} for the\n"
+          "                    airport's code; off: none (default: the US National Weather\n"
+          "                    Service; env OPENFSD_METAR_URL). Needs curl; see docs/operations.md\n"
           "  --demo-pilots N   demo traffic: N simulated aircraft (1..1000) the server flies itself,\n"
           "                    seen by every client and the web view (default 0 = none; env\n"
           "                    OPENFSD_DEMO_PILOTS). All-in-one only\n"
@@ -843,6 +847,7 @@ static int server_main(int argc, char **argv)
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
     const char *fp_relink = env_or("OPENFSD_FLIGHT_PLAN_RELINK", "");
+    const char *metar_url = env_or("OPENFSD_METAR_URL", "");
     const char *demo_n = env_or("OPENFSD_DEMO_PILOTS", "");
     const char *demo_at = env_or("OPENFSD_DEMO_CENTER", "");
     int edge_id = 1, fsd_public = 0;
@@ -887,6 +892,7 @@ static int server_main(int argc, char **argv)
     fsd_server *fsd = NULL;
     http_server *http = NULL;
     web *wb = NULL;
+    metar *mt = NULL;
     health *hl = NULL;
     backup_sched *bk = NULL;
     auth a;
@@ -975,6 +981,9 @@ static int server_main(int argc, char **argv)
             i++;
         } else if (val && strcmp(arg, "--flight-plan-relink") == 0) {
             fp_relink = val;
+            i++;
+        } else if (val && strcmp(arg, "--metar-url") == 0) {
+            metar_url = val;
             i++;
         } else if (val && strcmp(arg, "--demo-pilots") == 0) {
             demo_n = val;
@@ -1093,6 +1102,10 @@ static int server_main(int argc, char **argv)
         return 2;
     if (demo_pilots > 0 && (ro.role != ROLE_ALL || !v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
         log_error("--demo-pilots needs an all-in-one server with the v2 server on (--v2-listen)");
+        return 2;
+    }
+    if (metar_url[0] && strcmp(metar_url, "off") != 0 && metar_url_problem(metar_url) != NULL) {
+        log_error("bad --metar-url: %s (e.g. " METAR_URL_DEFAULT ", or off)", metar_url_problem(metar_url));
         return 2;
     }
     if (queue >= 0)
@@ -1310,6 +1323,16 @@ static int server_main(int argc, char **argv)
         plans.relink_s = relink_s;
         app_fsd_plans(&plans, &fc.plans);
     }
+    if (ro.role != ROLE_CORE) { /* a core has no clients to ask for weather */
+        metar_config mtc;
+        memset(&mtc, 0, sizeof mtc);
+        mtc.url = metar_url;
+        mt = metar_new(l, &mtc);
+        if (mt == NULL)
+            goto out;
+        fc.metar = metar_lookup;
+        fc.metar_ctx = mt;
+    }
     fsd = fsd_server_start(&fc, l, w, NULL);
     if (fsd == NULL)
         goto out;
@@ -1354,6 +1377,8 @@ static int server_main(int argc, char **argv)
         vc.motd_ctx = &mc;
         vc.admin_notice = admin_notice;
         vc.admin_notice_ctx = &nc;
+        vc.metar = fc.metar;
+        vc.metar_ctx = fc.metar_ctx;
         vc.db = d;
         vc.fp_relink_s = (uint32_t)relink_s;
         vc.auth_gate = auth_gate;
@@ -1502,6 +1527,10 @@ static int server_main(int argc, char **argv)
             deps.roles_metrics = roles_metrics_cb;
             deps.roles_ctx = rl;
         }
+        if (mt) {
+            deps.metar_metrics = metar_metrics_cb;
+            deps.metar_ctx = mt;
+        }
         deps.v2 = v2;
         deps.fsd_plaintext_public = fsd_public;
         deps.fp_relink_s = ro.role == ROLE_EDGE ? 0 : relink_s;
@@ -1600,6 +1629,7 @@ out:
     http_stop(http);
     backup_cancel(bk);
     jobgate_stop(auth_gate); /* password checks not started yet are dropped, not run */
+    metar_stop(mt); /* before the servers: whoever waits for weather is answered */
     if (w)
         workers_stop(w);
     roles_stop(rl); /* its links ride on the v2 server's endpoint */
@@ -1610,6 +1640,7 @@ out:
     web_free(wb);
     if (fsd)
         fsd_server_stop(fsd);
+    metar_free(mt);
     jobgate_free(auth_gate);
     if (l)
         loop_free(l);

@@ -53,7 +53,7 @@ the server. Real clients (vPilot, xPilot, VRC, vatSys) never trigger these rules
 | Login attempts | 10 per address per minute, as a burst and refill; a successful login gives its attempt back. Over the limit: `$ER` 012 |
 | Credential checks | At most 8 bcrypt checks on the worker pool at once, shared with v2 logins; up to 256 further logins wait (`--auth-queue`), more get `$ER` 012 "Server busy" and are closed |
 | Input rate | 16 KiB/s per client with a 128 KiB burst. Over it, the server stops reading that socket (TCP pushes back); nothing is dropped |
-| `$AX` METAR requests | At most 8 in flight per client and 32 in total; extras get `$ER` 009 |
+| `$AX` METAR requests | At most 8 in flight per client and 32 in total; extras get `$ER` 009, as does a station that is not four letters or digits |
 | Server-built packets over 8 KiB (for example a very long MOTD line) | Dropped with a warning in the log, never sent truncated |
 
 The connection and login limits can be changed with `--fsd-max-clients`, `--fsd-max-per-ip` and
@@ -1299,7 +1299,7 @@ _"To all nearby ATCs, this is EIDW_S_APP. I assigned ROU1887's global data to 'a
 | From         | string | Source callsign                           |                   |
 | To           | string | Recipient callsign                        |                   |
 | Static Field | string | The value of this field is always `METAR` |                   |
-| Station      | string | The station code to query                 | ICAO airport code | 
+| Station      | string | The station code to query                 | ICAO airport code: four letters or digits, in either case |
 
 Example:
 ```text
@@ -1314,16 +1314,19 @@ _"Hello server, this is EIDW_GND. Give me the latest METAR report for Dublin Air
 
 - Respond to a [METAR Request](#metar-request-ax).
 - Always sent from the server to the requester client.
+- Without a report for the station, the server answers `$ER` 009 (no weather profile) with the
+  station as its parameter. Where reports come from: [weather reports](operations.md#weather-reports).
 
-| Field Name | Type   | Description               | Notes             |
-|------------|--------|---------------------------|-------------------|
-| From       | string | Source callsign           |                   |
-| To         | string | Recipient callsign        |                   |
-| METAR      | string | METAR value               |                   |
+| Field Name   | Type   | Description                               | Notes                                                                                       |
+|--------------|--------|-------------------------------------------|---------------------------------------------------------------------------------------------|
+| From         | string | Source callsign                           | `server`                                                                                    |
+| To           | string | Recipient callsign                        |                                                                                             |
+| Static Field | string | The value of this field is always `METAR` |                                                                                             |
+| METAR        | string | METAR value                               | One line of printable ASCII, at most 500 characters. A colon in the report becomes a space |
 
 Example:
 ```text
-$ARSERVER:EIDW_GND:EIDW 092330Z 28012KT 9999 FEW025 SCT040 12/07 Q1014 NOSIG
+$ARserver:EIDW_GND:METAR:EIDW 092330Z 28012KT 9999 FEW025 SCT040 12/07 Q1014 NOSIG
 ```
 
 _"Hello EIDW_GND, this is the server. Here is the latest METAR report I have for Dublin Airport EIDW."_

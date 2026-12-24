@@ -28,6 +28,8 @@ per address count IPv6 addresses per /64.
 | Flight plan | one line (4096 bytes); one plan per session, replaced | via `FSD_MAX_LINE` | `src/fsd/handle_atc.c:store_plan` | — |
 | Stored flight plan writes per plaintext pilot (filed or amended) | 1/s, burst 10; the lines are relayed regardless, the store gets the latest when the limit allows and at logoff; plans over 1023 bytes are relayed but not stored | const `FSD_PLAN_WRITES_PER_S`, `FSD_PLAN_WRITES_BURST` (`src/fsd/internal.h`) | `src/fsd/plans.c:plan_flush` | — |
 | Weather lookups | 8 per client, 32 in total | const `METAR_MAX_PER_CLIENT`, `METAR_MAX_TOTAL` | `src/fsd/handle.c:handle_metar` | `$ER` "no weather profile" |
+| Weather reports fetched from the source, both protocols together | one fetch per station in 5 min (no report: 2 min, failure: 1 min); 60/min, burst 40; 4 at once; none for 30 s to 10 min after 3 failures in a row | const `METAR_*` (`src/app/metar.h`); `--metar-url off` | `src/app/metar.c:metar_lookup` | "no weather profile" for a station not in memory; `openfsd_metar_requests_total{result="none"}` |
+| One fetch | 10 s, 16 KiB; the report cut to 500 characters of printable ASCII without colons | const (`src/app/metar.h`) | `src/net/child.c:child_run`, `src/app/metar.c:metar_parse` | "no weather profile"; `openfsd_metar_fetches_total{result="failed"}` |
 | Output queued per client | 512 KiB | const `out_limit` | `src/fsd/server.c:sess_append_slow` | disconnected "output overflow"; `openfsd_fsd_output_overflows_total` |
 | Output queued in total | 256 MiB | `--overload-backlog-mb` | `src/ops/health.c` | not ready, logins shed |
 
