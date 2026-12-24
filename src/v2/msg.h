@@ -85,6 +85,7 @@ typedef enum {
     V2_MSG_LABEL_RESULT = 0x13,
     V2_MSG_SESSION_NAME = 0x14,
     V2_MSG_PRESSURE_DELTA = 0x15,
+    V2_MSG_GROUND = 0x16,
     /* text 0x18-0x1F */
     V2_MSG_TEXT = 0x18,
     /* queries and peer information 0x20-0x2F */
@@ -193,6 +194,7 @@ enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_
 #define V2_CAP_SESSION_NAMES (1u << 8) /* SESSION_NAME */
 #define V2_CAP_PRESSURE_DELTA (1u << 9) /* PRESSURE_DELTA */
 #define V2_CAP_AIRCRAFT_CONFIG (1u << 10) /* lights, gear... of plaintext pilots are in STATE, both ways */
+#define V2_CAP_GROUND (1u << 11) /* GROUND */
 /* A server repeats a SESSION_NAME only once it has told a client this many
  * others since; a client remembers at least as many. */
 #define V2_SESSION_NAMES 64u
@@ -411,6 +413,20 @@ typedef struct {
     uint32_t handle;  /* the receiver's; 0 from a client: its own aircraft */
     int32_t delta_ft; /* +-V2_PDELTA_MAX_FT */
 } v2_pressure_delta;
+
+/* The terrain below an aircraft, above mean sea level, as its own simulator
+ * has it: known only while the aircraft is less than V2_GROUND_LOW_FT above
+ * it. A sender says so once it changed by V2_GROUND_STEP_FT, at most every
+ * V2_GROUND_MIN_MS; receivers ease the change in. */
+#define V2_GROUND_MAX_FT 30000
+#define V2_GROUND_LOW_FT 500
+#define V2_GROUND_STEP_FT 2
+#define V2_GROUND_MIN_MS 1000u
+typedef struct {
+    uint32_t handle;   /* the receiver's; 0 from a client: its own aircraft */
+    uint8_t known;     /* 0: not known, or not low; 0 ft is a valid terrain */
+    int32_t ground_ft; /* +-V2_GROUND_MAX_FT; 0 unless known */
+} v2_ground;
 
 typedef struct {
     uint32_t query_id;
@@ -648,6 +664,7 @@ typedef struct {
         v2_handle_unbind unbind;
         v2_session_name name;
         v2_pressure_delta pdelta;
+        v2_ground ground;
         v2_label_search search;
         v2_label_result result;
         v2_text text;

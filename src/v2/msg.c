@@ -204,6 +204,12 @@ static const field f_pdelta[] = {
     D_VU(v2_pressure_delta, handle, 0, 0x1FFFFFu),
     D_I32(v2_pressure_delta, delta_ft, V2_PDELTA_MAX_FT),
 };
+/* GROUND */
+static const field f_ground[] = {
+    D_VU(v2_ground, handle, 0, 0x1FFFFFu),
+    D_U8(v2_ground, known, 0, 1),
+    D_I32(v2_ground, ground_ft, V2_GROUND_MAX_FT),
+};
 /* LABEL_SEARCH */
 static const field f_search[] = {
     D_VU(v2_label_search, query_id, 0, 0xFFFFFFFFu),
@@ -440,6 +446,12 @@ static int check_login(const void *u)
     return 1;
 }
 
+static int check_ground(const void *u)
+{
+    const v2_ground *m = u;
+    return m->known || m->ground_ft == 0;
+}
+
 static int check_query(const void *u)
 {
     const v2_query *m = u;
@@ -504,6 +516,7 @@ static const msg_desc CATALOG[] = {
     MSG(LABEL_RESULT, S2C, f_result, NULL),
     MSG(SESSION_NAME, S2C, f_name, NULL),
     MSG(PRESSURE_DELTA, BOTH, f_pdelta, NULL),
+    MSG(GROUND, BOTH, f_ground, check_ground),
     MSG(TEXT, BOTH, f_text, NULL),
     MSG(QUERY, BOTH, f_query, check_query),
     MSG(REPLY, BOTH, f_query, check_query),
