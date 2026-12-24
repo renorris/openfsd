@@ -38,6 +38,7 @@ The adapter goes beside the openfsd client, never into your client's own folder.
 
 <!-- note:xpilot, for when its row says yes ("Yes, version 3.0.2"):
 - **xPilot:** in a start from the openfsd client
+  - you connect with a callsign and an aircraft type, and file your flight plan on your network's website;
   - settings are kept apart from those of a normal start. The first start copies your sound, window and
     simulator settings, without the account;
   - xPilot does not look for a new version of itself. To update it, start it the usual way, but only when the
@@ -46,6 +47,8 @@ The adapter goes beside the openfsd client, never into your client's own folder.
   - while the line under the buttons says *Reconnecting*, your session is kept: aircraft nearby fly on for
     15 seconds, then stand still until the connection is back;
   - when X-Plane closes, others see your aircraft standing for up to a minute. Connect again within it to go on;
+  - if xPilot ends unexpectedly, start it again from the openfsd client and connect with the same callsign within
+    two minutes: your session goes on;
   - an aircraft whose client does not say what type it is appears after about three seconds, as xPilot's
     default model.
 
