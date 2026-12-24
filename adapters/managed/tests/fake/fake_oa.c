@@ -298,6 +298,7 @@ int oa_pose_now(oa *k, uint64_t session, oa_pose *out)
     out->lat = o->lat;
     out->lon = o->lon;
     out->alt_ft = o->alt_ft;
+    out->pressure_alt_ft = o->pressure_alt_ft;
     out->pitch = o->pitch;
     out->bank = o->bank;
     out->heading = o->heading;
