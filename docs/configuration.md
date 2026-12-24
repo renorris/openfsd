@@ -19,10 +19,10 @@ instead: on the website under **Settings**, or **Server settings** in `sudo open
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | this server's edge number (top 16 bits of session ids), `1`–`65535` |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new v2 connections per second from everyone together; the rest retry, so a reconnect storm cannot starve the sessions already up |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | v2 logins per address per minute (also the burst); `0` lifts every per-address limit, for load tests only |
-| `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables. **[Officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**: any non-loopback address warns |
+| `--fsd-legacy ADDR[,ADDR...]` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809`; `:6809` when the accounts came from an older openfsd | plaintext FSD listen addresses; `off` disables. **[Officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**: any non-loopback address warns |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` |  | the same as `--fsd-legacy` (kept for compatibility) |
 | `--http ADDR` | `OPENFSD_HTTP_ADDR` | `:8000` | web and API listen address; empty disables |
-| `--db PATH\|URL` | `OPENFSD_DB` | `openfsd.db` | SQLite database file, or with a `PG=1` build a `postgres://` URL ([storage](storage.md)) |
+| `--db PATH\|URL` | `OPENFSD_DB` | `openfsd.db` | SQLite database file (one of an older openfsd is converted, and [kept](install.md#an-old-server-on-windows)), or with a `PG=1` build a `postgres://` URL ([storage](storage.md)) |
 | `--store URL` | `OPENFSD_STORE` |  | the same as `--db`; the environment variable wins over `OPENFSD_DB` |
 | `--trusted-proxy IP` | `OPENFSD_TRUSTED_PROXY` |  | reverse proxy whose `X-Forwarded-For` is trusted |
 | `--fsd-max-clients N` | `OPENFSD_FSD_MAX_CLIENTS` | `1024` | FSD connections in total |
@@ -57,6 +57,23 @@ instead: on the website under **Settings**, or **Server settings** in `sudo open
 Limits accept `0` to disable. Raise `--fsd-max-per-ip` for events where many pilots share
 one address. Server settings such as its name, public URL and welcome message live in the
 web interface under **Settings**.
+
+### Settings of an older openfsd
+
+A server started with the environment of an older one uses these, and says so in its log. The new names win.
+
+| Older name | Used as |
+|---|---|
+| `FSD_LISTEN_ADDRS` | `OPENFSD_FSD_LEGACY` ([officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)) |
+| `LISTEN_ADDR` | `OPENFSD_HTTP_ADDR` |
+| `CONNECTION_TIMEOUT_SECONDS` | `OPENFSD_FSD_IDLE_TIMEOUT` (at least 30 seconds) |
+| `DATABASE_SOURCE_NAME`, a SQLite file | the accounts and settings are copied from it at the first start; it is only read |
+| `DATABASE_DRIVER=postgres` | the server does not start with an empty database by mistake: [bring the data over](install.md#moving-from-an-older-openfsd) first |
+
+`DATABASE_AUTO_MIGRATE`, `DATABASE_MAX_CONNS`, `NUM_METAR_WORKERS`, `SERVICE_HTTP_LISTEN_ADDR`,
+`FSD_HTTP_SERVICE_ADDRESS` and `LOG_DEBUG` are not needed any more.
+
+### Behind a proxy, and health checks
 
 TLS belongs to a reverse proxy in front of port 8000; set `--trusted-proxy` to its address.
 
