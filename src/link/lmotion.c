@@ -132,7 +132,8 @@ int lnk_at_rest(const v2_motion *m, uint32_t now)
            p.vu > -REST_CMS;
 }
 
-int lnk_down_line(buf *out, slice name, const v2_motion *m, uint32_t now, int kind, int rating, const lnk_atc *atc)
+int lnk_down_line(buf *out, slice name, const v2_motion *m, uint32_t now, int kind, int rating, const lnk_atc *atc,
+                  int32_t pdelta_ft)
 {
     v2_fsd_position p;
     int k = kind;
@@ -156,7 +157,7 @@ int lnk_down_line(buf *out, slice name, const v2_motion *m, uint32_t now, int ki
         }
     } else if (k == V2_POS_PILOT) {
         p.flags = V2_POS_HAS_PDELTA; /* VRC needs all ten fields */
-        p.pdelta_ft = 0;
+        p.pdelta_ft = pdelta_ft;
     } else {
         /* v2 has no height above ground: 0 on the ground (receivers place
          * it on their own terrain, as v2 does); in the air the altitude, at

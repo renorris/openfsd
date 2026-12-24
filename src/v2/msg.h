@@ -84,6 +84,7 @@ typedef enum {
     V2_MSG_LABEL_SEARCH = 0x12,
     V2_MSG_LABEL_RESULT = 0x13,
     V2_MSG_SESSION_NAME = 0x14,
+    V2_MSG_PRESSURE_DELTA = 0x15,
     /* text 0x18-0x1F */
     V2_MSG_TEXT = 0x18,
     /* queries and peer information 0x20-0x2F */
@@ -190,6 +191,7 @@ enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_
 #define V2_CAP_DEVICE_LOGIN (1u << 6) /* LOGIN auth=device */
 #define V2_CAP_VIS_CENTERS (1u << 7)  /* VIS_CENTER */
 #define V2_CAP_SESSION_NAMES (1u << 8) /* SESSION_NAME */
+#define V2_CAP_PRESSURE_DELTA (1u << 9) /* PRESSURE_DELTA */
 /* A server repeats a SESSION_NAME only once it has told a client this many
  * others since; a client remembers at least as many. */
 #define V2_SESSION_NAMES 64u
@@ -397,6 +399,17 @@ typedef struct {
     uint8_t kind; /* V2_ROLE_* */
     slice label;
 } v2_session_name;
+
+/* Pressure altitude minus the altitude in STATE. 0: no difference known. A
+ * sender says so once it changed by V2_PDELTA_STEP_FT, at most every
+ * V2_PDELTA_MIN_MS; receivers ease the change in. */
+#define V2_PDELTA_MAX_FT 10000
+#define V2_PDELTA_STEP_FT 20
+#define V2_PDELTA_MIN_MS 3000u
+typedef struct {
+    uint32_t handle;  /* the receiver's; 0 from a client: its own aircraft */
+    int32_t delta_ft; /* +-V2_PDELTA_MAX_FT */
+} v2_pressure_delta;
 
 typedef struct {
     uint32_t query_id;
@@ -633,6 +646,7 @@ typedef struct {
         v2_handle_bind bind;
         v2_handle_unbind unbind;
         v2_session_name name;
+        v2_pressure_delta pdelta;
         v2_label_search search;
         v2_label_result result;
         v2_text text;

@@ -109,8 +109,10 @@ enum {
     PB_WANT = 82,      /* u32 handle (the sender's), u8 tier, u8 atc, u32 ceiling_mhz, u32 pos_cm, u32 refresh_ms */
     PB_ROUTE = 83,     /* u64 to (0: audience), u8 who, bytes v2 message */
     PB_ACK = 84,       /* nothing: carries the cumulative ack */
-    PB_NAME = 85       /* u64 session, u8 kind, str label: who a session is that the next PB_ROUTE is from or
+    PB_NAME = 85,      /* u64 session, u8 kind, str label: who a session is that the next PB_ROUTE is from or
                         * about and the receiver has no PB_BIND for (an older edge ignores it) */
+    PB_PDELTA = 86     /* u32 handle, i32: its pressure altitude minus altitude changed (an older edge ignores
+                        * it) */
 };
 
 /* Datagram types on control-plane connections. */

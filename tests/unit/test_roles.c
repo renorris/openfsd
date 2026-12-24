@@ -747,6 +747,57 @@ static void test_names(void)
     rn_free(&r);
 }
 
+/* What t shows for a session: pressure altitude minus altitude, rounded;
+ * -99999 if not in view. */
+static int shown_pdelta(cl *t, uint64_t session)
+{
+    const v2c_aircraft *a = v2c_find_session(t->c, session);
+    double d;
+    if (a == NULL)
+        return -99999;
+    d = v2c_pdelta_at(&a->pdelta, v2c_network_ms(t->c, sim_node_now(t->n)));
+    return (int)(d < 0 ? d - 0.5 : d + 0.5);
+}
+
+static void test_pressure(void)
+{
+    rn r;
+    node *n1, *n2;
+    cl *a, *b, *late;
+    uint64_t bs;
+    T_CASE("roles: pressure altitude across edges, for newcomers and after a move to another edge");
+    rn_init(&r, 18);
+    n1 = add_node(&r, NK_AIO, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    a = add_client(&r, n1, 1004, "DLH1", V2_ROLE_PILOT);
+    b = add_client(&r, n2, 1005, "DLH2", V2_ROLE_PILOT);
+    v2c_set_pressure_delta(b->c, 359, sim_node_now(b->n));
+    run_for(&r, 3 * SEC);
+    T_ASSERT(a->online && b->online);
+    fly(a, 53.42, -6.27, 1000.0, 0.0);
+    fly(b, 53.44, -6.27, 1000.0, 0.0);
+    run_for(&r, 12 * SEC);
+    T_EQ_INT(shown_pdelta(a, b->session), 359); /* with the binding */
+    v2c_set_pressure_delta(b->c, -540, sim_node_now(b->n));
+    run_for(&r, 12 * SEC);
+    T_EQ_INT(shown_pdelta(a, b->session), -540); /* a change */
+    late = add_client(&r, n1, 1006, "DLH3", V2_ROLE_PILOT);
+    run_for(&r, 3 * SEC);
+    fly(late, 53.40, -6.27, 1000.0, 0.0);
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(shown_pdelta(late, b->session), -540);
+    /* its edge drains: it resumes on the other one */
+    bs = b->session;
+    ctl_drain(n2->c);
+    run_for(&r, 15 * SEC);
+    T_EQ_INT(b->resumed, 1);
+    T_EQ_INT((long long)b->session, (long long)bs);
+    T_EQ_INT(shown_pdelta(a, bs), -540);
+    T_EQ_INT(shown_pdelta(late, bs), -540);
+    rn_free(&r);
+}
+
 static void query_server(cl *t, uint8_t kind, uint64_t target)
 {
     v2_msg m;
@@ -1150,13 +1201,71 @@ static void test_core_restart(void)
  * its lease, but edge A still reaches it, so their clients keep seeing
  * each other and talking (the data plane outlives the control plane). */
 static const tp_addr *g_cut_a, *g_cut_b;
+static const tp_addr *g_cut_c, *g_cut_d; /* a second pair, or NULL */
+
+static int cut_pair(const tp_addr *src, const tp_addr *dst, const tp_addr *a, const tp_addr *b)
+{
+    return a != NULL && ((tp_addr_eq(src, a) && tp_addr_eq(dst, b)) || (tp_addr_eq(src, b) && tp_addr_eq(dst, a)));
+}
 
 static int cut_pass(void *ud, const sim_node *to, const tp_addr *src, const tp_addr *dst)
 {
     (void)ud;
     (void)to;
-    return !((tp_addr_eq(src, g_cut_a) && tp_addr_eq(dst, g_cut_b)) ||
-             (tp_addr_eq(src, g_cut_b) && tp_addr_eq(dst, g_cut_a)));
+    return !cut_pair(src, dst, g_cut_a, g_cut_b) && !cut_pair(src, dst, g_cut_c, g_cut_d);
+}
+
+/* A pilot loses its edge and goes on at another one. The old edge is cut off
+ * from the core too, so nobody tells it, and it holds the dead connection
+ * until that times out: the copy it gets from the new edge waits there, and
+ * brings the newest pressure altitude when it takes over. */
+static void test_pressure_move(void)
+{
+    rn r;
+    node *n1, *n2, *n3;
+    cl *b, *w;
+    uint64_t bs;
+    int i, waited = 0;
+    T_CASE("roles: pressure altitude of an aircraft whose old edge has not noticed that it moved");
+    rn_init(&r, 19);
+    n1 = add_node(&r, NK_CORE, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 2 * SEC);
+    b = add_client(&r, n2, 1005, "DLH2", V2_ROLE_PILOT);
+    w = add_client(&r, n2, 1006, "DLH3", V2_ROLE_PILOT); /* stays */
+    v2c_set_pressure_delta(b->c, 359, sim_node_now(b->n));
+    run_for(&r, 3 * SEC);
+    fly(b, 53.42, -6.27, 1000.0, 0.0);
+    fly(w, 53.44, -6.27, 1000.0, 0.0);
+    run_for(&r, 8 * SEC);
+    bs = b->session;
+    T_EQ_INT(shown_pdelta(w, bs), 359);
+    g_cut_a = &b->n->addr;
+    g_cut_b = &n2->addr;
+    g_cut_c = &n1->addr;
+    g_cut_d = &n2->addr;
+    r.sm.pass = cut_pass;
+    for (i = 0; i < 40 && b->resumed == 0; i++)
+        run_for(&r, 1 * SEC);
+    T_EQ_INT(b->resumed, 1);
+    T_EQ_INT((long long)b->session, (long long)bs);
+    v2c_set_pressure_delta(b->c, 700, sim_node_now(b->n));
+    for (i = 0; i < 60; i++) {
+        v2srv_stats st;
+        v2srv_get_stats(n2->v, &st);
+        if (st.sessions == 1)
+            break; /* only w is left */
+        waited++;
+        run_for(&r, 1 * SEC);
+    }
+    T_ASSERT(waited > 4); /* the old edge did hold it: the change came meanwhile */
+    run_for(&r, 8 * SEC);
+    T_EQ_INT(shown_pdelta(w, bs), 700);
+    r.sm.pass = NULL;
+    g_cut_c = g_cut_d = NULL;
+    (void)n3;
+    rn_free(&r);
 }
 
 static void test_partition(void)
@@ -1546,6 +1655,8 @@ void suite_roles(void)
     log_set_level(verbose() ? LOG_INFO : LOG_ERROR);
     run_case("two_edges", test_two_edges);
     run_case("names", test_names);
+    run_case("pressure", test_pressure);
+    run_case("pressure_move", test_pressure_move);
     run_case("device", test_device_and_queries);
     run_case("p2p", test_p2p);
     run_case("sectors", test_sectors);

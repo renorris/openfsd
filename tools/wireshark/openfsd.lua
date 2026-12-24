@@ -206,6 +206,10 @@ local CATALOG = {
         {n="kind", t="u8"},
         {n="label", t="str", c="LABEL", lo=2, hi=10},
     }},
+    [0x15] = {name="PRESSURE_DELTA", dir="both", fields={
+        {n="handle", t="vu"},
+        {n="delta_ft", t="i32"},
+    }},
     [0x18] = {name="TEXT", dir="both", fields={
         {n="from", t="u64"},
         {n="to", t="dest"},
@@ -971,6 +975,8 @@ local function msg_summary(name, v)
         return string.format("HANDLE_BIND #%d=%s", v.handle or 0, v.label)
     elseif name == "SESSION_NAME" and v.label then
         return "SESSION_NAME " .. v.label
+    elseif name == "PRESSURE_DELTA" and v.delta_ft then
+        return string.format("PRESSURE_DELTA %+d ft", tonumber(v.delta_ft) or 0)
     elseif name == "HANDLE_UNBIND" and v.handle then
         return string.format("HANDLE_UNBIND #%d", v.handle)
     elseif name == "SERVER_INFO" and v.software then

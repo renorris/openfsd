@@ -17,6 +17,7 @@
 #include "suites.h"
 
 #include "client/client.h"
+#include "client/internal.h"
 #include "core/log.h"
 #include "crypto/keytext.h"
 #include "fsd/peer.h"
@@ -53,6 +54,7 @@ struct tcl {
     char from_cs[V2_LABEL_MAX + 1]; /* v2c_callsign of the sender as the text arrived ("" unknown) */
     uint8_t from_kind;
     char fp_cs[V2_LABEL_MAX + 1];   /* the same of a flight plan's subject */
+    int pdeltas; /* V2C_EV_PRESSURE_DELTA */
     int errors[64];
     int nerrors;
     int binds, unbinds, states, demands;
@@ -195,6 +197,7 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_BIND: t->binds++; break;
     case V2C_EV_UNBIND: t->unbinds++; break;
     case V2C_EV_STATE: t->states++; break;
+    case V2C_EV_PRESSURE_DELTA: t->pdeltas++; break;
     case V2C_EV_DEMAND:
         t->demands++;
         if (t->ntiers < 64)
@@ -1816,6 +1819,107 @@ static void test_fsd_interop(void)
     loop_free(f.e.l);
 }
 
+/* A plaintext server and a v2 server on it. 0 if both run. */
+static int fx_begin(fx *f)
+{
+    fsd_config fc;
+    v2srv_config vc;
+    noise_keypair key;
+    uint8_t priv[32];
+    memset(f, 0, sizeof *f);
+    env_config(&fc);
+    T_EQ_INT(env_start_cfg(&f->e, &fc), 0);
+    memset(priv, 3, sizeof priv);
+    noise_keypair_from_private(&key, priv);
+    v2srv_config_defaults(&vc);
+    vc.listen = "127.0.0.1:0";
+    vc.key = key;
+    vc.auth = fc.auth;
+    vc.build_threads = 1;
+    f->v = v2srv_start(&vc, f->e.l, f->e.w, f->e.srv);
+    T_ASSERT(f->v != NULL);
+    if (f->v == NULL)
+        env_stop(&f->e);
+    return f->v != NULL ? 0 : -1;
+}
+
+static void fx_end(fx *f)
+{
+    int i;
+    for (i = 0; i < f->nc; i++)
+        v2c_free(f->c[i]);
+    f->nc = 0;
+    workers_stop(f->e.w);
+    v2srv_stop(f->v);
+    fsd_server_stop(f->e.srv);
+    loop_free(f->e.l);
+}
+
+/* The last field of @ in both directions. */
+static void test_fsd_pressure(void)
+{
+    static const char at[] = "@N:FSD1:1200:1:53.42000:-6.27000:3000:0:0:";
+    fx f;
+    tclient fsd1;
+    v2c *a;
+    char line[512];
+    long long until, resend = 0;
+    const v2c_aircraft *x = NULL;
+    fsd_online o;
+    size_t n;
+    T_CASE("v2srv pressure altitude between plaintext FSD and v2 clients");
+    if (fx_begin(&f) != 0)
+        return;
+    login_pilot(&f.e, &fsd1, "FSD1", 1001, 100);
+    a = fx_client(&f, "DLH1", 1000);
+    T_ASSERT(fx_wait_online(&f, 1));
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("FSD1"), &o), 0);
+    /* v2 to FSD: never given, then given. (FSD1 has to be somewhere; its
+     * line without the last field says nothing about pressure.) */
+    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:53.42000:-6.27000:3000:0:0");
+    until = loop_now_ms() + FX_WAIT_MS;
+    line[0] = '\0';
+    while (fx_take(&fsd1, "@N:DLH1:1200:", line, sizeof line) != 0 && loop_now_ms() < until) {
+        fx_fly(a, 53.43, -6.27);
+        fx_pump(&f, 2);
+    }
+    n = strlen(line);
+    T_ASSERT(n > 2 && strcmp(line + n - 2, ":0") == 0);
+    v2c_set_pressure_delta(a, -540, tp_driver_now());
+    until = loop_now_ms() + FX_WAIT_MS;
+    line[0] = '\0';
+    do {
+        if (loop_now_ms() >= resend) {
+            char p[96];
+            fx_fly(a, 53.43, -6.27);
+            /* FSD to v2: a possible value, then nonsense, which changes nothing */
+            snprintf(p, sizeof p, "%s%d", at, x != NULL && x->pdelta.known ? 99999 : 359);
+            tc_send(&f.e, &fsd1, p);
+            resend = loop_now_ms() + 250;
+        }
+        fx_pump(&f, 1);
+        x = v2c_find_session(a, o.id);
+        (void)fx_take(&fsd1, "@N:DLH1:1200:", line, sizeof line);
+        n = strlen(line);
+    } while (loop_now_ms() < until && !(x != NULL && x->pdelta.known && n > 5 && strcmp(line + n - 5, ":-540") == 0));
+    T_ASSERT(n > 5 && strcmp(line + n - 5, ":-540") == 0);
+    T_ASSERT(x != NULL);
+    if (x != NULL)
+        T_EQ_INT(x->pdelta.to, 359);
+    until = loop_now_ms() + 4500; /* past the limit of one change in 3 s */
+    while (loop_now_ms() < until) {
+        fx_pump(&f, 1);
+        if (loop_now_ms() >= resend) {
+            tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:53.42000:-6.27000:3000:0:0:99999");
+            resend = loop_now_ms() + 250;
+        }
+    }
+    x = v2c_find_session(a, o.id);
+    T_ASSERT(x != NULL && x->pdelta.to == 359);
+    tc_close(&fsd1);
+    fx_end(&f);
+}
+
 /* A plaintext controller amends a v2 pilot's plan: relayed as before, and
  * the pilot's session keeps and stores the amended plan under its account
  * and label. */
@@ -1986,6 +2090,174 @@ static void relabel(tcl *t, const char *label)
     v2_msg_init(&m, V2_MSG_LABEL_SET);
     m.u.label_set.label = slice_cstr(label);
     T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+/* ---- pressure altitude ----------------------------------------------------------------------- */
+
+/* The difference t shows for a session now, rounded; -99999 if not in view. */
+static int shown_pdelta(tcl *t, uint64_t session)
+{
+    const v2c_aircraft *a = v2c_find_session(t->c, session);
+    double d;
+    if (a == NULL)
+        return -99999;
+    d = v2c_pdelta_at(&a->pdelta, v2c_network_ms(t->c, sim_node_now(t->n)));
+    return (int)(d < 0 ? d - 0.5 : d + 0.5);
+}
+
+static void set_pdelta(tcl *t, double ft) { v2c_set_pressure_delta(t->c, ft, sim_node_now(t->n)); }
+
+static int send_pdelta(tcl *t, uint32_t handle, int32_t ft)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_PRESSURE_DELTA);
+    m.u.pdelta.handle = handle;
+    m.u.pdelta.delta_ft = ft;
+    return v2c_send(t->c, &m);
+}
+
+typedef struct {
+    uint64_t to;
+    int n;
+} pdelta_tap;
+
+static void on_pdelta_tap(void *ud, uint64_t session, const uint8_t *msg, size_t n)
+{
+    pdelta_tap *pt = ud;
+    v2_msg m;
+    if (session == pt->to && v2_msg_decode(slice_make((const char *)msg, n), &m) == V2_MSG_OK &&
+        m.type == V2_MSG_PRESSURE_DELTA)
+        pt->n++;
+}
+
+static void test_pressure(void)
+{
+    h2 h;
+    pdelta_tap pt;
+    tcl *a, *b, *old, *atc, *late;
+    int i, n;
+    static const uint8_t beyond[] = {0x15, 0x00, 0x00, 0x00, 0x27, 0x11}; /* 10001 ft */
+    v2_msg m;
+    T_CASE("v2srv pressure altitude reaches whoever sees the aircraft");
+    memset(&pt, 0, sizeof pt);
+    h_init(&h, 43);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.cfg.msg_tap = on_pdelta_tap;
+    h.cfg.msg_tap_ud = &pt;
+    h_server(&h);
+    a = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    b = h_client(&h, 1005, "pw", "DLH2", V2_ROLE_PILOT, 1);
+    atc = h_client(&h, 1006, "pw", "EIDW_TWR", V2_ROLE_ATC, 4);
+    client_caps = V2_CAP_SESSION_NAMES;
+    old = h_client(&h, 1007, "pw", "OLD1", V2_ROLE_PILOT, 1); /* a client of an earlier build */
+    client_caps = V2C_CAPS;
+    set_pdelta(a, 359); /* before it is online: sent then */
+    run_for(&h, 2 * SEC);
+    T_ASSERT(a->online && b->online && atc->online && old->online);
+    pt.to = old->session;
+    fly(a, 53.42, -6.27, 1000.0, 0.0);
+    fly(b, 53.44, -6.27, 1000.0, 0.0);
+    fly(old, 53.46, -6.27, 1000.0, 0.0);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_pdelta(b, a->session), 359); /* the first one at once */
+    T_EQ_INT(shown_pdelta(a, b->session), 0);   /* never gave one */
+    T_EQ_INT(b->pdeltas, 1);
+    T_ASSERT(v2c_find_session(old->c, a->session) != NULL);
+
+    T_CASE("v2srv a change of pressure altitude is eased in, a small one not sent");
+    set_pdelta(a, 370);
+    run_for(&h, 5 * SEC);
+    T_EQ_INT(b->pdeltas, 1);
+    set_pdelta(a, 559);
+    for (i = 0; i < 50 && b->pdeltas == 1; i++)
+        run_for(&h, 50 * MS);
+    T_EQ_INT(b->pdeltas, 2);
+    run_for(&h, 1 * SEC);
+    n = shown_pdelta(b, a->session);
+    T_ASSERT(n > 359 + 20 && n < 559 - 80);
+    run_for(&h, 1 * SEC);
+    T_ASSERT(shown_pdelta(b, a->session) > n);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_pdelta(b, a->session), 559);
+
+    T_CASE("v2srv someone who comes later sees the pressure altitude");
+    late = h_client(&h, 1009, "pw", "DLH9", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_ASSERT(late->online);
+    fly(late, 53.40, -6.27, 1000.0, 0.0);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_pdelta(late, a->session), 559);
+    T_EQ_INT(late->pdeltas, 1);
+
+    T_CASE("v2srv pressure altitude: a flood reaches the others at most every three seconds");
+    n = b->pdeltas;
+    for (i = 0; i < 300; i++) {
+        T_EQ_INT(send_pdelta(a, 0, i % 2 ? 1000 : -1000), 0);
+        run_for(&h, 100 * MS);
+    }
+    run_for(&h, 9 * SEC);
+    T_ASSERT(b->pdeltas - n >= 2 && b->pdeltas - n <= 12);
+    T_EQ_INT(shown_pdelta(b, a->session), 1000); /* the last word counts */
+    T_EQ_INT(count_errors(a, V2_EC_RATE_LIMITED), 0);
+    T_EQ_INT(send_pdelta(a, 0, 2000), 0);
+    run_for(&h, 200 * MS);
+    T_EQ_INT(send_pdelta(a, 0, 1000), 0); /* too early: kept, and told once it may be */
+    run_for(&h, 1500 * MS);
+    T_ASSERT(shown_pdelta(b, a->session) > 1000);
+    run_for(&h, 9 * SEC);
+    T_EQ_INT(shown_pdelta(b, a->session), 1000);
+
+    T_CASE("v2srv pressure altitude: only the own aircraft's, only possible values");
+    T_ASSERT(send_pdelta(a, 0, V2_PDELTA_MAX_FT + 1) != 0);
+    T_ASSERT(v2_msg_decode(slice_make((const char *)beyond, sizeof beyond), &m) != V2_MSG_OK);
+    T_EQ_INT(send_pdelta(b, v2c_find_session(b->c, a->session)->handle, 5000), 0);
+    T_EQ_INT(send_pdelta(atc, 0, 5000), 0);
+    run_for(&h, 5 * SEC);
+    T_EQ_INT(count_errors(b, V2_EC_NOT_AUTHORIZED), 1);
+    T_EQ_INT(count_errors(atc, V2_EC_NOT_AUTHORIZED), 1);
+    T_EQ_INT(shown_pdelta(late, a->session), 1000);
+    T_EQ_INT(shown_pdelta(a, b->session), 0);
+    T_EQ_INT(pt.n, 0); /* the earlier client was never bothered */
+
+    T_CASE("v2srv pressure altitude after a resume, on both sides");
+    set_pdelta(a, 700);
+    run_for(&h, 9 * SEC);
+    T_EQ_INT(shown_pdelta(b, a->session), 700);
+    a->n->out.down = a->n->in_down = 1;
+    run_for(&h, 40 * SEC);
+    a->n->out.down = a->n->in_down = 0;
+    run_for(&h, 25 * SEC);
+    T_EQ_INT(a->resumed, 1);
+    T_EQ_INT(shown_pdelta(b, a->session), 700);
+    b->n->out.down = b->n->in_down = 1;
+    run_for(&h, 40 * SEC);
+    b->n->out.down = b->n->in_down = 0;
+    run_for(&h, 25 * SEC);
+    T_EQ_INT(b->resumed, 1);
+    T_EQ_INT(shown_pdelta(b, a->session), 700);
+    /* withdrawn while only the client believed itself offline: the server
+     * still has the old value when the new connection takes over */
+    a->n->in_down = 1;
+    for (i = 0; i < 100 && v2c_online(a->c); i++)
+        run_for(&h, 1 * SEC);
+    set_pdelta(a, 0);
+    a->n->in_down = 0;
+    run_for(&h, 15 * SEC);
+    T_EQ_INT(a->resumed, 2);
+    T_EQ_INT(shown_pdelta(b, a->session), 0);
+    set_pdelta(a, 1e9); /* nonsense from the host is none */
+    run_for(&h, 5 * SEC);
+    T_EQ_INT(shown_pdelta(b, a->session), 0);
+
+    T_CASE("v2srv pressure altitude is not sent to a server of an earlier build");
+    n = (int)a->c->st.messages_tx;
+    a->c->server_caps &= ~(uint64_t)V2_CAP_PRESSURE_DELTA;
+    set_pdelta(a, 900);
+    run_for(&h, 9 * SEC);
+    T_EQ_INT((int)a->c->st.messages_tx, n);
+    T_EQ_INT(shown_pdelta(b, a->session), 0);
+    h_free(&h);
 }
 
 /* t logs off, and another run of the program logs in from its address. */
@@ -2186,6 +2458,7 @@ void suite_v2srv(void)
     run_case("loss", test_loss);
     run_case("text", test_text_labels);
     run_case("names", test_names);
+    run_case("pressure", test_pressure);
     run_case("plans", test_plans_sectors);
     run_case("kill", test_kill_rate);
     run_case("writes", test_write_rate);
@@ -2197,6 +2470,7 @@ void suite_v2srv(void)
     run_case("resume reuse", test_resume_reuse);
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
+    run_case("fsd_pressure", test_fsd_pressure);
     run_case("fsd_amend", test_fsd_amend_v2);
     run_case("demo", test_demo);
     run_case("fsd_demo", test_fsd_demo);

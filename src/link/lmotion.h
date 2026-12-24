@@ -60,7 +60,8 @@ typedef struct {
 /* Append the FSD line of kind (V2_POS_PILOT, _FAST, _SLOW, _STOPPED, _ATC)
  * for model m at now, named name, to out. For _SLOW a model at rest
  * becomes _STOPPED. 0, or -1 (nothing appended). */
-int lnk_down_line(buf *out, slice name, const v2_motion *m, uint32_t now, int kind, int rating, const lnk_atc *atc);
+int lnk_down_line(buf *out, slice name, const v2_motion *m, uint32_t now, int kind, int rating, const lnk_atc *atc,
+                  int32_t pdelta_ft);
 /* 1 if m shows an aircraft at rest at now (STATIC, or under 0.5 kt). */
 int lnk_at_rest(const v2_motion *m, uint32_t now);
 

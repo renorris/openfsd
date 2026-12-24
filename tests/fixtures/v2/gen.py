@@ -320,6 +320,10 @@ CATALOG = [
         S("kind", "u8", "1 pilot, 2 ATC, 3 observer."),
         S("label", L, "Its label."),
     ]),
+    Msg(0x15, "PRESSURE_DELTA", "both", "Pressure altitude minus the altitude in the motion state, for one aircraft (see [Pressure altitude](#pressure-altitude)). A client sends it for its own aircraft; the server sends it to everyone who sees that aircraft. Capability `PRESSURE_DELTA`.", [
+        S("handle", "vu", "The aircraft's handle at the receiving client (1..2097151); 0 from a client: its own aircraft."),
+        S("delta_ft", "i32", "Pressure altitude − altitude, feet (±10000). 0: no difference known."),
+    ]),
     Msg(0x18, "TEXT", "both", "Text: private, radio (frequencies), broadcast, ATC chat, wallop.", [
         S("from", "u64", SID_FROM),
         S("to", "dest", "Recipient (any dest kind)."),
@@ -636,6 +640,10 @@ def build_fixtures():
                                     dict(session=0x0003C0FFEE000002, kind=1, distance_dnm=4310, label="BAW123")]))
     fx("SESSION_NAME", "session-name", "A supervisor out of view is about to write.",
        dict(session="ABC_SUP", kind=3, label="ABC_SUP"))
+    fx("PRESSURE_DELTA", "pressure-delta-own", "A pilot's own aircraft: QNH 1000 hPa, so pressure altitude reads 359 ft above true altitude.",
+       dict(handle=0, delta_ft=359))
+    fx("PRESSURE_DELTA", "pressure-delta-seen", "The aircraft with handle 300, on a day with high pressure.",
+       dict(handle=300, delta_ft=-540))
     fx("TEXT", "text-private", "Private message (colons in the text survive).",
        dict(**{"from": "JBU325"}, to="N7938C", text="Hello: any colons survive?"),
        fsd="#TMJBU325:N7938C:Hello: any colons survive?", self="JBU325")

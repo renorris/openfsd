@@ -1414,7 +1414,8 @@ static void send_server_info(v2s_sess *s)
     m.u.server_info.version = V2_APP_VERSION;
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
     m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
-                                    V2_CAP_DEVICE_LOGIN | V2_CAP_SESSION_NAMES | (v->cfg.p2p ? V2_CAP_P2P : 0u);
+                                    V2_CAP_DEVICE_LOGIN | V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA |
+                                    (v->cfg.p2p ? V2_CAP_P2P : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");
     (void)v2s_send(s, &m);
@@ -1482,6 +1483,8 @@ static void housekeep(v2srv *v)
         } else if (s->state == VS_ONLINE && s->conn && now - s->token_ms >= TOKEN_REFRESH_MS) {
             send_token(s);
         }
+        if (s->state == VS_ONLINE && s->pd.due)
+            v2s_pdelta_set(v, s->slot, &s->pd, s->pd.want);
         if (s->bad > 0 && now - s->bad_t >= 1000) {
             s->bad -= (int)((now - s->bad_t) / 1000);
             if (s->bad < 0)

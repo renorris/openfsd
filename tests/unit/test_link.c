@@ -190,22 +190,22 @@ static void test_lmotion(void)
     m.disc.xpdr_code = 01234;
     m.disc.xpdr_mode = V2_XPDR_MODE_C;
     buf_init(&b, 1024);
-    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_PILOT, 1, NULL), 0);
+    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_PILOT, 1, NULL, 0), 0);
     T_ASSERT(slice_has_prefix(buf_slice(&b), "@N:BAW1:1234:1:50.0000000:"));
     T_ASSERT(bhas(&b, ":10000:250:"));
     buf_reset(&b);
-    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_FAST, 1, NULL), 0);
+    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_FAST, 1, NULL, 0), 0);
     T_ASSERT(slice_has_prefix(buf_slice(&b), "^BAW1:50.0000000:"));
     T_ASSERT(bhas(&b, ":10000.00:10000.00:"));
     buf_reset(&b);
     m.vn = 0;
     m.kind = V2_MODEL_STATIC;
     m.flags = V2_MF_ON_GROUND;
-    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_SLOW, 1, NULL), 0);
+    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_SLOW, 1, NULL, 0), 0);
     T_ASSERT(slice_has_prefix(buf_slice(&b), "#STBAW1:50.0000000:"));
     T_ASSERT(bhas(&b, ":10000.00:0.00:"));
     buf_reset(&b);
-    T_EQ_INT(lnk_down_line(&b, slice_cstr("EDDF_TWR"), &m, 0, V2_POS_ATC, 5, NULL), 0);
+    T_EQ_INT(lnk_down_line(&b, slice_cstr("EDDF_TWR"), &m, 0, V2_POS_ATC, 5, NULL, 0), 0);
     T_ASSERT(slice_has_prefix(buf_slice(&b), "%EDDF_TWR:99998:0:0:5:50.0000000:"));
     buf_free(&b);
 }

@@ -269,6 +269,13 @@ void world_set_info(world *w, uint32_t slot, const world_info *info)
     e->info_gen++;
 }
 
+void world_set_pdelta(world *w, uint32_t slot, int32_t ft)
+{
+    world_ent *e = world_get(w, slot);
+    if (e != NULL)
+        e->pdelta_ft = ft;
+}
+
 void world_set_direct(world *w, uint32_t slot, const uint32_t *slots, uint8_t n)
 {
     world_ent *e = world_get(w, slot);

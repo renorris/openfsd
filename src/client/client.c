@@ -201,6 +201,7 @@ static void on_bind(v2c *c, const v2_handle_bind *b)
         /* A handle rebound to someone else: forget the old state. */
         a->have_state = 0;
         v2_hist_init(&a->hist);
+        memset(&a->pdelta, 0, sizeof a->pdelta);
     }
     a->session = b->session;
     a->kind = b->kind;
@@ -549,6 +550,7 @@ static void send_login(v2c *c)
 static void connect_now(v2c *c, uint64_t now)
 {
     c->conn = tp_endpoint_connect(c->ep, now, c->cfg.servers, c->cfg.nservers, NULL, 0, NULL, 0, c);
+    c->server_caps = 0;
     if (c->conn == NULL) {
         c->state = C_WAIT;
         c->retry_at = now + c->retry_us;
@@ -578,6 +580,63 @@ static void schedule_retry(v2c *c, uint64_t now)
         c->retry_us = c->cfg.reconnect_max_us;
 }
 
+/* Tell the server the own pressure altitude difference if it is due.
+ * Returns when to look again. */
+static uint64_t pdelta_send(v2c *c, uint64_t now)
+{
+    int32_t d = c->pd_want - c->pd_sent;
+    v2_msg m;
+    if (c->state != C_ONLINE || c->cfg.role != V2_ROLE_PILOT || !(c->server_caps & V2_CAP_PRESSURE_DELTA))
+        return UINT64_MAX;
+    if (c->pd_known && (d == 0 || (d > -V2_PDELTA_STEP_FT && d < V2_PDELTA_STEP_FT && c->pd_want != 0)))
+        return UINT64_MAX;
+    if (c->pd_at != 0 && now < c->pd_at + V2_PDELTA_MIN_MS * 1000u)
+        return c->pd_at + V2_PDELTA_MIN_MS * 1000u;
+    v2_msg_init(&m, V2_MSG_PRESSURE_DELTA);
+    m.u.pdelta.delta_ft = c->pd_want;
+    c->pd_at = now;
+    if (v2c_send_msg(c, &m) != 0)
+        return now + V2_PDELTA_MIN_MS * 1000u; /* the send buffer is full: later */
+    c->pd_sent = c->pd_want;
+    c->pd_known = 1;
+    return UINT64_MAX;
+}
+
+void v2c_set_pressure_delta(v2c *c, double delta_ft, uint64_t now)
+{
+    c->pd_want = 0;
+    if (delta_ft >= -V2_PDELTA_MAX_FT && delta_ft <= V2_PDELTA_MAX_FT) /* false for NaN */
+        c->pd_want = (int32_t)(delta_ft + (delta_ft < 0 ? -0.5 : 0.5));
+    (void)pdelta_send(c, now);
+}
+
+double v2c_pdelta_at(const v2c_pdelta *d, uint32_t net_ms)
+{
+    int32_t el = v2_time_diff(net_ms, d->t0);
+    if (el < 0 && el > -(int32_t)V2C_PDELTA_EASE_MS)
+        el = 0; /* the clock was set back a little */
+    if (el < 0 || el >= (int32_t)V2C_PDELTA_EASE_MS)
+        return d->to;
+    return d->from + (d->to - d->from) * el / V2C_PDELTA_EASE_MS;
+}
+
+static void on_pressure_delta(v2c *c, const v2_pressure_delta *p, uint64_t now)
+{
+    v2c_aircraft *a = v2c_find_handle(c, p->handle);
+    uint32_t t = v2c_network_ms(c, now);
+    v2c_event ev;
+    if (a == NULL)
+        return;
+    a->pdelta.from = a->pdelta.known ? v2c_pdelta_at(&a->pdelta, t) : p->delta_ft;
+    a->pdelta.to = p->delta_ft;
+    a->pdelta.t0 = t;
+    a->pdelta.known = 1;
+    memset(&ev, 0, sizeof ev);
+    ev.type = V2C_EV_PRESSURE_DELTA;
+    ev.ac = a;
+    emit(c, &ev);
+}
+
 static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t now)
 {
     v2c_event ev;
@@ -592,6 +651,10 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
     c->lost_at = 0;
     c->busy = 0;
     c->have_acked_disc = 0;
+    /* A new session has none; a resumed one may still have the last. */
+    c->pd_sent = 0;
+    c->pd_known = !resumed;
+    c->pd_at = 0;
     if (resumed)
         c->st.resumes++;
     else
@@ -617,6 +680,7 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
     ev.resumed = resumed;
     ev.code = c->login_auth;
     emit(c, &ev);
+    (void)pdelta_send(c, now);
     v2c_p2p_online(c, now);
 }
 
@@ -719,6 +783,8 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
     case V2_MSG_HANDLE_BIND: on_bind(c, &m.u.bind); return;
     case V2_MSG_HANDLE_UNBIND: on_unbind(c, &m.u.unbind); return;
     case V2_MSG_SESSION_NAME: on_name(c, &m.u.name); return;
+    case V2_MSG_PRESSURE_DELTA: on_pressure_delta(c, &m.u.pdelta, now); return;
+    case V2_MSG_SERVER_INFO: c->server_caps = m.u.server_info.caps; break;
     case V2_MSG_KILL:
         if (m.u.kill.target == c->session || m.u.kill.target == 0) {
             char t[257];
@@ -1019,7 +1085,9 @@ tp_endpoint *v2c_endpoint(v2c *c) { return c->ep; }
 
 uint64_t v2c_poll(v2c *c, uint64_t now)
 {
-    uint64_t next = v2c_p2p_poll(c, now);
+    uint64_t next = v2c_p2p_poll(c, now), pd = pdelta_send(c, now);
+    if (pd < next)
+        next = pd;
     if (c->migrate && c->conn != NULL) {
         /* Our edge is draining: resume on the next one now. */
         c->migrate = 0;

@@ -648,7 +648,7 @@ static void test_render(void)
     {
         static const uint32_t none[] = {V2_MSG_RESUME_TOKEN, V2_MSG_EDGE_LIST, V2_MSG_LABEL_SET,
                                         V2_MSG_LABEL_SEARCH, V2_MSG_LABEL_RESULT, V2_MSG_SESSION_NAME,
-                                        V2_MSG_ATC_CONFIG,
+                                        V2_MSG_PRESSURE_DELTA, V2_MSG_ATC_CONFIG,
                                         V2_MSG_SECTOR_CLAIM, V2_MSG_SECTOR_RELEASE, V2_MSG_SECTOR_RESULT,
                                         V2_MSG_DEVICE_KEY_REGISTER, V2_MSG_DEVICE_KEY_RESULT,
                                         V2_MSG_P2P_PREFS, V2_MSG_PEER_TICKET_REQUEST, V2_MSG_PEER_TICKET,
