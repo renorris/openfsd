@@ -181,10 +181,10 @@ who staffs a facility or has not sent its first position yet, like the FSD serve
 - Snapshots are built every tick (30 Hz) on several threads and sent as STATE datagrams. Lost
   datagrams are replaced with the newest state rather than resent (latest-state reliability).
 - Plaintext FSD clients get v2 aircraft as `@` lines every 5 s, and as `^` fast lines every
-  200 ms once they ask for them with `$SF`. Their own positions enter the world through a filter
-  on the server, so v2 clients see them like any other aircraft. The last field of `@`, the difference
-  between pressure altitude and altitude, is carried both ways
-  ([pressure altitude](protocol-v2.md#pressure-altitude)).
+  200 ms while a plaintext pilot of protocol revision 101 is within 5 nm. Their own positions
+  enter the world through a filter on the server, so v2 clients see them like any other aircraft.
+  The last field of `@`, the difference between pressure altitude and altitude, is carried both
+  ways ([pressure altitude](protocol-v2.md#pressure-altitude)).
 
 ## Resume and restarts
 

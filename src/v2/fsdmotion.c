@@ -128,6 +128,8 @@ int v2_fsd_from_motion(const v2_motion *m, uint32_t now, int kind, v2_fsd_positi
     bank = ((0x10000u - (uint32_t)(uint16_t)p.bank) & 0xffffu) >> 6;
     out->pbh = pitch << 22 | bank << 12 | (uint32_t)(p.hdg >> 6) << 2 |
                ((m->flags & V2_MF_ON_GROUND) ? 1u : 0u) << 1;
+    if (kind != V2_POS_PILOT)
+        out->flags = V2_POS_HAS_NOSE_GEAR; /* 0: the lines need the field */
     if (kind == V2_POS_FAST || kind == V2_POS_SLOW) {
         out->vel_e4[0] = clamp32((int64_t)p.ve * 100, INT32_MIN, INT32_MAX);
         out->vel_e4[1] = clamp32((int64_t)p.vu * 100, INT32_MIN, INT32_MAX);

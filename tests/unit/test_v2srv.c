@@ -1920,6 +1920,51 @@ static void test_fsd_pressure(void)
     fx_end(&f);
 }
 
+/* Fast lines of a v2 aircraft: they come while a plaintext pilot is close,
+ * and stop when it is not. */
+static void test_fsd_fast(void)
+{
+    fx f;
+    tclient fsd1;
+    v2c *a;
+    char line[512];
+    long long until, last;
+    int n = 0;
+    T_CASE("v2srv fast positions of a v2 aircraft for a plaintext FSD pilot close by");
+    if (fx_begin(&f) != 0)
+        return;
+    login_pilot(&f.e, &fsd1, "FSD1", 1001, 101);
+    a = fx_client(&f, "DLH1", 1000);
+    T_ASSERT(fx_wait_online(&f, 1));
+    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:53.42000:-6.27000:3000:0:0:0");
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (n < 10 && loop_now_ms() < until) {
+        fx_fly(a, 53.42, -6.26);
+        fx_pump(&f, 1);
+        while (fx_take(&fsd1, "^DLH1:", line, sizeof line) == 0)
+            n++;
+    }
+    T_ASSERT(n >= 10);
+    until = loop_now_ms() + FX_WAIT_MS;
+    last = loop_now_ms();
+    while (loop_now_ms() - last < 1500 && loop_now_ms() < until) {
+        v2_motion m;
+        memset(&m, 0, sizeof m); /* 8 nm away, still in range */
+        m.kind = V2_MODEL_STATIC;
+        m.lat = deg_lat(53.42);
+        m.lon = deg_lon(-6.50);
+        m.alt = 100000;
+        m.flags = V2_MF_TELEPORT;
+        (void)v2c_set_own(a, &m, tp_driver_now());
+        fx_pump(&f, 1);
+        while (fx_take(&fsd1, "^DLH1:", line, sizeof line) == 0)
+            last = loop_now_ms();
+    }
+    T_ASSERT(loop_now_ms() - last >= 1500);
+    tc_close(&fsd1);
+    fx_end(&f);
+}
+
 /* A plaintext controller amends a v2 pilot's plan: relayed as before, and
  * the pilot's session keeps and stores the amended plan under its account
  * and label. */
@@ -2471,6 +2516,7 @@ void suite_v2srv(void)
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
     run_case("fsd_pressure", test_fsd_pressure);
+    run_case("fsd_fast", test_fsd_fast);
     run_case("fsd_amend", test_fsd_amend_v2);
     run_case("demo", test_demo);
     run_case("fsd_demo", test_fsd_demo);

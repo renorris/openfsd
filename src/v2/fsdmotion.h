@@ -35,7 +35,8 @@ int v2_motion_from_fsd(const v2_fsd_position *p, uint32_t t0, v2_motion *truth);
 /* Render what model m shows at now as an FSD position of kind V2_POS_FAST,
  * V2_POS_SLOW, V2_POS_STOPPED or V2_POS_PILOT (the transponder from m's
  * discrete state; ground speed from the velocity; rotation rates as body
- * rates). Rating, AGL, pressure delta and nose gear are left 0 for the
+ * rates). The nose gear angle, which v2 has not, is given as 0: FSD refuses
+ * ^ #SL #ST without it. Rating, AGL and pressure delta are left 0 for the
  * caller. Returns 0, or -1 for another kind. */
 int v2_fsd_from_motion(const v2_motion *m, uint32_t now, int kind, v2_fsd_position *out);
 
