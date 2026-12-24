@@ -213,6 +213,45 @@ static void write_over(void *at, const void *with, size_t n)
     (void)FlushInstructionCache(GetCurrentProcess(), at, n);
 }
 
+static int(OAN_STDCALL *under_dial)(const char *host, int port);
+static int OAN_STDCALL over_dial(const char *host, int port) { return under_dial(host, port); }
+
+/* A hook over ours that goes on to it, and later the function as it was. */
+static DWORD WINAPI over_and_back(void *arg)
+{
+    unsigned char jump[14] = {0xe9}, *at = oan_address("dial");
+    void *cell = oan_address("fetch"), *over;
+    int(OAN_THISCALL *f)(void *, int) = over_fetch;
+    int(OAN_STDCALL *g)(const char *, int) = over_dial;
+    int32_t rel;
+    (void)arg;
+    if (strcmp(mode, "lost-then-gate") == 0) {
+        memcpy(&rel, at + 1, sizeof rel);
+        over = at + 5 + rel;
+        memcpy(&under_dial, &over, sizeof under_dial);
+        memcpy(&over, &g, sizeof over);
+#ifdef __x86_64__
+        jump[0] = 0xff; /* jmp [rip], and the address behind it */
+        jump[1] = 0x25;
+        memcpy(jump + 6, &over, sizeof over);
+        write_over(at, jump, sizeof jump);
+#else
+        rel = (int32_t)((unsigned char *)over - at - 5);
+        memcpy(jump + 1, &rel, sizeof rel);
+        write_over(at, jump, 5);
+#endif
+        Sleep(2600);
+        write_over(at, before_dial, sizeof before_dial);
+    } else {
+        memcpy(&under, cell, sizeof under);
+        memcpy(&over, &f, sizeof over);
+        write_over(cell, &over, sizeof over);
+        Sleep(2600);
+        write_over(cell, &before_fetch, sizeof before_fetch);
+    }
+    return 0;
+}
+
 static void meddle(void)
 {
     void *cell = oan_address("fetch"), *over;
@@ -222,6 +261,11 @@ static void meddle(void)
         write_over(oan_address("add"), before_add, 5);
     if (strcmp(mode, "lost-cell") == 0)
         write_over(cell, &before_fetch, sizeof before_fetch);
+    if (strncmp(mode, "lost-then", 9) == 0) {
+        HANDLE t = CreateThread(NULL, 0, over_and_back, NULL, 0, NULL);
+        Sleep(100); /* the other hook is in before the client goes on */
+        CloseHandle(t);
+    }
     if (strcmp(mode, "lost-over") == 0) {
         int(OAN_THISCALL *f)(void *, int) = over_fetch;
         memcpy(&under, cell, sizeof under);
@@ -296,6 +340,8 @@ static int on_loaded(void)
                    (unsigned)oan_get_settings()->cid);
     (void)oan_dialogs_adapt(dialogs, sizeof dialogs / sizeof dialogs[0]);
     (void)oan_title_add("sample", "Sample Client", oan_get_settings()->network);
+    if (strcmp(mode, "slow-load") == 0)
+        Sleep(4000);
     memcpy(before_dial, oan_address("dial"), sizeof before_dial);
     memcpy(before_add, oan_address("add"), sizeof before_add);
     memcpy(&before_fetch, oan_address("fetch"), sizeof before_fetch);

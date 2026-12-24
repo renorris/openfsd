@@ -212,7 +212,7 @@ const char *oan_refusal(void)
 #define PRESS_MS 1500u    /* a refusal this long after a press belongs to it */
 
 static volatile LONG presses, press_at; /* keys and buttons on the home thread, and the last one's tick */
-static volatile LONG box_open;
+static volatile LONG box_open, ending;
 static HANDLE box_thread;               /* its last one */
 static DWORD box_tid;
 
@@ -270,7 +270,7 @@ void oan_refused(void)
     int first = shown == 0;
     if (!oan_gates_closed()) {
         oan_log("adapter: refused: the original of a gate was called too early");
-    } else if (off != 3 && (first || (now != shown_press && GetTickCount() - (DWORD)press_at <= PRESS_MS)) &&
+    } else if (!ending && (first || (now != shown_press && GetTickCount() - (DWORD)press_at <= PRESS_MS)) &&
         InterlockedExchange(&box_open, 1) == 0) {
         HANDLE t;
         if (box_thread != NULL)
@@ -540,6 +540,7 @@ static VOID WINAPI on_exit_process(LONG status)
             if (oan_guard_begin_always(&g) && oan_guard_mark(&g) == 0)
                 oan_client_glue.on_shutdown();
         }
+        InterlockedExchange(&ending, 1); /* nobody is told anything now */
         oan_gates_close(); /* what the client still saves on its way out must not be the account */
         InterlockedExchange(&off, 3); /* passes behave like the originals from here on */
         SetEvent(quit_event);
