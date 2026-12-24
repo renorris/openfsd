@@ -36,13 +36,13 @@ enum {
     CHILD_ECRASH = -5  /* a signal ended it */
 };
 
-/* Run it to its end: its exit code (0 or more), or CHILD_E*. Standard output
- * is appended to out; input and errors go nowhere. Blocks: worker threads
- * only. Any number of threads may be in here at once. */
 /* Once, before the first child_run, in a program of our own (not in a
  * library: it may change what the process does with SIGCHLD). */
 void child_setup(void);
 
+/* Run it to its end: its exit code (0 or more), or CHILD_E*. Standard output
+ * is appended to out; input and errors go nowhere. Blocks: worker threads
+ * only. Any number of threads may be in here at once. */
 int child_run(const child_spec *c, buf *out);
 
 /* The path of an installed program: in $PATH, on Windows in the system
