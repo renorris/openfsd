@@ -9,6 +9,7 @@
 
 #include "app/migrate.h"
 #include "app/oldenv.h"
+#include "db/legacy.h"
 #include "app/settings.h"
 #include "core/buf.h"
 #include "crypto/crypto.h"
@@ -692,6 +693,63 @@ static void test_in_place(buf *rep)
     rm_db(conv);
 }
 
+/* What a start does with an old database it cannot convert: nothing. */
+static void test_in_place_refused(buf *rep)
+{
+    static const char path[] = "build/unit-bad.db", old[] = "build/unit-bad-old-server.db",
+                      conv[] = "build/unit-bad.db.converted", lock_path[] = "build/unit-bad.db.converting";
+    char kept[256], *before, *half;
+    size_t n = 0;
+    FILE *f;
+    int busy = 0;
+    legacy_lock *a, *b;
+
+    T_CASE("in place: a damaged database is left as it is, and nothing starts empty");
+    rm_db(old);
+    rm_db(conv);
+    rm_db(path);
+    T_ASSERT(from_dump(FIX "v1.0-sqlite.sql", path) == 0);
+    before = slurp(path, &n);
+    T_ASSERT(before != NULL && n > 8192);
+    if (before == NULL)
+        return;
+    half = malloc(n);
+    T_ASSERT(half != NULL);
+    if (half == NULL) {
+        free(before);
+        return;
+    }
+    memcpy(half, before, n);
+    memset(half + 4096, 0x5a, n - 4096); /* every page but the first, which holds the schema */
+    f = fopen(path, "wb");
+    T_ASSERT(f != NULL && fwrite(half, 1, n, f) == n && fclose(f) == 0);
+    T_ASSERT(migrate_in_place_needed(path));
+    T_EQ_INT(migrate_in_place(path, kept, sizeof kept, rep), -1);
+    T_ASSERT(same_file(path, half, n) && !exists(old) && !exists(conv) && !exists(lock_path));
+    T_CASE("in place: a database cut off in the middle is left as it is");
+    f = fopen(path, "wb");
+    T_ASSERT(f != NULL && fwrite(before, 1, n / 2, f) == n / 2 && fclose(f) == 0);
+    T_EQ_INT(migrate_in_place(path, kept, sizeof kept, rep), -1);
+    T_ASSERT(same_file(path, before, n / 2) && !exists(old) && !exists(conv));
+    free(half);
+    free(before);
+    rm_db(path);
+
+    T_CASE("lock file: one holder; removed with it, and free again");
+    a = legacy_lock_take(lock_path, 0, &busy);
+    T_ASSERT(a != NULL && exists(lock_path));
+    b = legacy_lock_take(lock_path, 50, &busy);
+    T_ASSERT(b == NULL && busy == 1);
+    legacy_lock_drop(a);
+    T_ASSERT(!exists(lock_path));
+    a = legacy_lock_take(lock_path, 0, &busy);
+    T_ASSERT(a != NULL && busy == 0);
+    legacy_lock_drop(a);
+    a = legacy_lock_take("build/no-such-directory/x", 0, &busy);
+    T_ASSERT(a == NULL && busy == 0);
+    legacy_lock_drop(NULL);
+}
+
 /* ---- the older servers' environment ---- */
 
 typedef struct {
@@ -751,6 +809,7 @@ void suite_migrate(void)
     test_bad_input(&rep);
     test_set_and_json(&rep);
     test_in_place(&rep);
+    test_in_place_refused(&rep);
     test_oldenv();
 #ifndef _WIN32
     test_read_only_wal(&rep);

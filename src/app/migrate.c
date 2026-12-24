@@ -21,6 +21,7 @@
 #define LINE_MAX_BYTES (1u << 20) /* one export line; a welcome message is the largest field */
 #define LINE_TOKENS 128
 #define DETAIL_MAX 100 /* per-account notes listed before "... and N more" */
+#define LOCK_WAIT_MS 60000 /* for another process that writes the same database */
 
 typedef struct {
     store_user u;
@@ -649,6 +650,8 @@ static int write_target(mig *m)
     store_close(d);
     return target_publish(m->o, m->out);
 fail:
+    log_error("migrate: cannot write the new database %s%s", store_spec_is_pg(m->out) ? "" : m->out,
+              store_spec_is_pg(m->out) ? "" : ": is the disk full, or its directory not writable?");
     store_close(d);
     discard_target(m->out);
     return -1;
@@ -945,6 +948,7 @@ int migrate_run(const migrate_opts *o, buf *report)
     mig m;
     buf notes;
     char out_path[4096];
+    legacy_lock *lock = NULL;
     int rc = -1;
     size_t i, imported = 0;
 
@@ -955,6 +959,20 @@ int migrate_run(const migrate_opts *o, buf *report)
     buf_init(&notes, 1u << 20);
     m.rep = &notes;
 
+    if (!o->dry_run && !store_spec_is_pg(o->target)) {
+        char lock_path[4096];
+        int busy = 0;
+        if (sidecar(o->target, ".lock", lock_path, sizeof lock_path) == 0)
+            lock = legacy_lock_take(lock_path, LOCK_WAIT_MS, &busy);
+        if (lock == NULL) {
+            if (busy)
+                log_error("migrate: another openfsd is writing %s right now", o->target);
+            else
+                log_error("migrate: cannot write beside %s (is its directory there, writable, and the disk not full?)",
+                          o->target);
+            goto out;
+        }
+    }
     if (!o->dry_run && !target_free(o->target)) {
         log_error("migrate: %s already exists; migrate into a new file", o->target);
         goto out;
@@ -1014,6 +1032,7 @@ int migrate_run(const migrate_opts *o, buf *report)
     }
     rc = 0;
 out:
+    legacy_lock_drop(lock);
     buf_free(&notes);
     for (i = 0; i < N_KNOWN; i++)
         free(m.config[i]);
@@ -1099,17 +1118,9 @@ static int pick_old_name(const char *path, int last, char *out, size_t cap)
  * So while `path` is there it is the old database with its -wal beside it,
  * and the conversion starts over; once it is gone, what is left to do is
  * the rest of the renames. */
-int migrate_in_place(const char *path, char *kept, size_t kept_cap, buf *report)
+static int convert_files(const char *path, const char *conv, const char *kept, buf *report)
 {
-    char conv[4096];
     migrate_opts o;
-    if (!migrate_in_place_needed(path))
-        return 0;
-    if (sidecar(path, ".converted", conv, sizeof conv) != 0 ||
-        pick_old_name(path, !file_exists(path), kept, kept_cap) != 0) {
-        log_error("db: the path %s is too long", path);
-        return -1;
-    }
     if (file_exists(path)) {
         if (legacy_in_use(path)) {
             log_error("db: %s was written by an older openfsd, and that server still has it open. Stop the old server "
@@ -1122,7 +1133,9 @@ int migrate_in_place(const char *path, char *kept, size_t kept_cap, buf *report)
         o.target = conv;
         o.password = MIGRATE_PW_FSD;
         if (migrate_run(&o, report) != 0) {
-            log_error("db: %s was written by an older openfsd and could not be converted; it is unchanged", path);
+            log_error("db: %s was written by an older openfsd and could not be converted; the reason is above. The "
+                      "file is unchanged and the old server still runs with it. Start this one again when the cause "
+                      "is gone", path);
             return -1;
         }
         if (rename(path, kept) != 0) {
@@ -1141,4 +1154,38 @@ int migrate_in_place(const char *path, char *kept, size_t kept_cap, buf *report)
         return -1;
     }
     return 1;
+}
+
+int migrate_in_place(const char *path, char *kept, size_t kept_cap, buf *report)
+{
+    char conv[4096], lock_path[4096];
+    legacy_lock *lock;
+    int busy, rc = -1;
+    if (!migrate_in_place_needed(path))
+        return 0;
+    if (sidecar(path, ".converted", conv, sizeof conv) != 0 ||
+        sidecar(path, ".converting", lock_path, sizeof lock_path) != 0) {
+        log_error("db: the path %s is too long", path);
+        return -1;
+    }
+    /* Two servers started together: one converts, the other waits and then
+     * finds nothing left to do. */
+    lock = legacy_lock_take(lock_path, LOCK_WAIT_MS, &busy);
+    if (lock == NULL) {
+        if (busy)
+            log_error("db: another openfsd is converting %s; start this one again when that one runs", path);
+        else
+            log_error("db: %s was written by an older openfsd and is converted where it is, but its directory cannot "
+                      "be written (or the disk is full). Give the user openfsd runs as write access there, or convert "
+                      "it into a new file with: openfsd migrate --db NEW.db %s; nothing was changed", path, path);
+        return -1;
+    }
+    if (!migrate_in_place_needed(path))
+        rc = 0;
+    else if (pick_old_name(path, !file_exists(path), kept, kept_cap) != 0)
+        log_error("db: the path %s is too long", path);
+    else
+        rc = convert_files(path, conv, kept, report);
+    legacy_lock_drop(lock);
+    return rc;
 }

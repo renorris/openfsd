@@ -43,13 +43,23 @@ typedef struct {
  * -wal are copied there, read, and the copy removed. */
 int legacy_read_sqlite(const char *path, const char *scratch, const legacy_sink *sink, char *kind, size_t kind_cap);
 
-/* 1 if the file at `path` is a legacy openfsd database, 0 if it is anything
- * else or missing. Reads only; quiet. */
+/* 1 if the file at `path` is a legacy openfsd database, also a damaged one
+ * (legacy_read_sqlite says so), 0 if it is anything else or missing. Reads
+ * only; quiet. */
 int legacy_detect(const char *path);
 
 /* 1 if another process has the WAL-mode database at `path` open (the old
  * server is running), 0 if not or if it cannot be told. Changes nothing in
  * the files. */
 int legacy_in_use(const char *path);
+
+/* A lock file, for work on a database's files that two processes must not do
+ * at once (two servers started together on the same old database). It is
+ * free again when the holder ends, however it ends. NULL when it cannot be
+ * had within wait_ms: *busy is 1 if another process holds it, 0 if the file
+ * cannot be made there. */
+typedef struct legacy_lock legacy_lock;
+legacy_lock *legacy_lock_take(const char *path, int wait_ms, int *busy);
+void legacy_lock_drop(legacy_lock *l); /* removes the file; NULL is fine */
 
 #endif
