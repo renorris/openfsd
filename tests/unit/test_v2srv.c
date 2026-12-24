@@ -1965,6 +1965,69 @@ static void test_fsd_fast(void)
     fx_end(&f);
 }
 
+/* A v2 aircraft at alt_cm with these flags, and the height above ground (the
+ * fourth number) of the next ^ line about it that has this altitude. */
+static int fx_agl(fx *f, tclient *c, v2c *a, int32_t alt_cm, uint8_t flags, const char *alt, char *out, size_t cap)
+{
+    char line[512], want[64];
+    long long until = loop_now_ms() + FX_WAIT_MS;
+    snprintf(want, sizeof want, ":%s:", alt);
+    while (loop_now_ms() < until) {
+        v2_motion m;
+        const char *p;
+        memset(&m, 0, sizeof m);
+        m.kind = V2_MODEL_LINEAR;
+        m.lat = deg_lat(53.42);
+        m.lon = deg_lon(-6.26);
+        m.alt = alt_cm;
+        m.ve = 7000;
+        m.flags = flags;
+        (void)v2c_set_own(a, &m, tp_driver_now());
+        fx_pump(f, 1);
+        while (fx_take(c, "^DLH1:", line, sizeof line) == 0) {
+            p = strstr(line, want);
+            if (p != NULL) {
+                size_t n = strcspn(p + strlen(want), ":");
+                if (n >= cap)
+                    return -1;
+                memcpy(out, p + strlen(want), n);
+                out[n] = '\0';
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
+
+/* The height above ground plaintext clients get for a v2 aircraft: pilot
+ * clients fit an aircraft near the ground to their own terrain with it. */
+static void test_fsd_agl(void)
+{
+    fx f;
+    tclient fsd1;
+    v2c *a;
+    char v[32];
+    T_CASE("v2srv height above ground of a v2 aircraft for plaintext FSD clients");
+    if (fx_begin(&f) != 0)
+        return;
+    login_pilot(&f.e, &fsd1, "FSD1", 1001, 101);
+    a = fx_client(&f, "DLH1", 1000);
+    T_ASSERT(fx_wait_online(&f, 1));
+    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:53.42000:-6.27000:3000:0:0:0");
+    /* on the runway (242 ft), just off it, back on it, then below sea level */
+    v[0] = '\0';
+    T_EQ_INT(fx_agl(&f, &fsd1, a, 7376, V2_MF_ON_GROUND, "241.99", v, sizeof v), 0);
+    T_EQ_STR(v, "0.00");
+    T_EQ_INT(fx_agl(&f, &fsd1, a, 7681, 0, "252.00", v, sizeof v), 0);
+    T_EQ_STR(v, "252.00");
+    T_EQ_INT(fx_agl(&f, &fsd1, a, 7376, V2_MF_ON_GROUND, "241.99", v, sizeof v), 0);
+    T_EQ_STR(v, "0.00");
+    T_EQ_INT(fx_agl(&f, &fsd1, a, -3048, 0, "-100.00", v, sizeof v), 0);
+    T_EQ_STR(v, "200.00");
+    tc_close(&fsd1);
+    fx_end(&f);
+}
+
 /* A plaintext controller amends a v2 pilot's plan: relayed as before, and
  * the pilot's session keeps and stores the amended plan under its account
  * and label. */
@@ -2517,6 +2580,7 @@ void suite_v2srv(void)
     run_case("fsd", test_fsd_interop);
     run_case("fsd_pressure", test_fsd_pressure);
     run_case("fsd_fast", test_fsd_fast);
+    run_case("fsd_agl", test_fsd_agl);
     run_case("fsd_amend", test_fsd_amend_v2);
     run_case("demo", test_demo);
     run_case("fsd_demo", test_fsd_demo);

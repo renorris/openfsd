@@ -345,8 +345,59 @@ static void test_level_turn(void)
     T_ASSERT(iabs(p.rot_e4[2] - 27) <= 5);
 }
 
+/* The height above ground of the lines a pilot client gets: 0 on the ground
+ * and never near the ground in the air, whatever the altitude is. */
+static int32_t agl(double alt_ft, uint8_t flags, int kind)
+{
+    v2_motion m;
+    v2_fsd_position p;
+    memset(&m, 0, sizeof m);
+    m.kind = V2_MODEL_LINEAR;
+    m.t0 = 1000;
+    m.lat = 1521134251u;
+    m.alt = (int32_t)(alt_ft * 30.48);
+    m.ve = 7000;
+    m.flags = flags;
+    p.agl_ft_e2 = -1;
+    T_EQ_INT(v2_fsd_from_motion(&m, 1000, kind, &p), 0);
+    return p.agl_ft_e2;
+}
+
+static void test_agl(void)
+{
+    static const int kinds[] = {V2_POS_FAST, V2_POS_SLOW, V2_POS_STOPPED};
+    v2_motion m;
+    v2_fsd_position p;
+    size_t i;
+    T_CASE("v2 fsd seam: height above ground");
+    for (i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+        T_ASSERT(iabs(agl(35000.0, 0, kinds[i]) - 3500000) <= 4);
+        T_EQ_INT(agl(35000.0, V2_MF_ON_GROUND, kinds[i]), 0);
+        /* a field at 242 ft: the flag alone decides, before and after */
+        T_EQ_INT(agl(242.0, V2_MF_ON_GROUND, kinds[i]), 0);
+        T_ASSERT(iabs(agl(242.0, 0, kinds[i]) - 24200) <= 4);
+        T_EQ_INT(agl(199.0, 0, kinds[i]), 20000);
+        T_EQ_INT(agl(0.0, 0, kinds[i]), 20000);
+        /* a field below sea level */
+        T_EQ_INT(agl(-1200.0, V2_MF_ON_GROUND, kinds[i]), 0);
+        T_EQ_INT(agl(-1200.0, 0, kinds[i]), 20000);
+    }
+    T_EQ_INT(agl(5000.0, 0, V2_POS_PILOT), 0); /* @ has no such field */
+    /* the altitude shown now counts, not the one the state began with */
+    memset(&m, 0, sizeof m);
+    m.kind = V2_MODEL_LINEAR;
+    m.t0 = 1000;
+    m.lat = 1521134251u;
+    m.alt = 30480; /* 1000 ft */
+    m.vu = 1000;
+    T_EQ_INT(v2_fsd_from_motion(&m, 2000, V2_POS_FAST, &p), 0);
+    T_EQ_INT(p.agl_ft_e2, p.alt_ft_e2);
+    T_ASSERT(p.agl_ft_e2 > 100000);
+}
+
 void suite_v2_fsdmotion(void)
 {
+    test_agl();
     test_level_turn();
     test_from_fsd();
     test_rate_signs();

@@ -88,9 +88,9 @@ each kind of client expects:
 
 These are the FSD server's distance tiers for `^`, and the 5 s period every FSD client sends at, so
 a client never gets more than it would from an FSD server. The client interpolates between them as
-usual. `^`/`#SL` carry the model's velocities and rotation rates; the AGL is 0 on the ground and at
-least 200 ft in the air (v2 has no height above ground, and xPilot takes an AGL under 100 ft as
-terrain data). A controller's `%` carries its frequency, facility and range from its `ATC_CONFIG`
+usual. `^`/`#SL` carry the model's velocities and rotation rates; the AGL is 0 on the ground, and in
+the air the altitude, at least 200 ft (v2 has no height above ground, and pilot clients take an AGL
+under 100 ft as terrain data). A controller's `%` carries its frequency, facility and range from its `ATC_CONFIG`
 (`99998` until it has one).
 
 **Who is there.** Someone coming into view is announced with `#AP`/`#AA` (name, rating, sim type

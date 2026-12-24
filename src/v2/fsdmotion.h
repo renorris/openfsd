@@ -35,9 +35,11 @@ int v2_motion_from_fsd(const v2_fsd_position *p, uint32_t t0, v2_motion *truth);
 /* Render what model m shows at now as an FSD position of kind V2_POS_FAST,
  * V2_POS_SLOW, V2_POS_STOPPED or V2_POS_PILOT (the transponder from m's
  * discrete state; ground speed from the velocity; rotation rates as body
- * rates). The nose gear angle, which v2 has not, is given as 0: FSD refuses
- * ^ #SL #ST without it. Rating, AGL and pressure delta are left 0 for the
- * caller. Returns 0, or -1 for another kind. */
+ * rates). The height above ground is not known: 0 on the ground, else the
+ * altitude and at least 200 ft, so that nobody takes an aircraft in the air
+ * for one near the ground. The nose gear angle, which v2 has not either, is
+ * given as 0: FSD refuses ^ #SL #ST without it. Rating and pressure delta
+ * are left 0 for the caller. Returns 0, or -1 for another kind. */
 int v2_fsd_from_motion(const v2_motion *m, uint32_t now, int kind, v2_fsd_position *out);
 
 #endif
