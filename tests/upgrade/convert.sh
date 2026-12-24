@@ -14,7 +14,7 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")/../.." && pwd)
 bin=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
-oldfsd=${2:-}
+oldfsd=${2:+$(cd "$(dirname "$2")" && pwd)/$(basename "$2")}
 work=$(mktemp -d)
 pids=() n_ok=0
 HTTP=127.0.0.1:18080 FSD=127.0.0.1:16809

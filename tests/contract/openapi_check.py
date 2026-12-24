@@ -80,17 +80,47 @@ def call(method, path, body=None, token=None, form=False):
         return e.code, json.load(e)
 
 
+def until(what, f, seconds=30):
+    """The first answer of f that is not empty; a slow machine gets its time."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        r = f()
+        if r:
+            return r
+        time.sleep(0.05)
+    raise SystemExit(f"FAIL no {what} after {seconds} s")
+
+
+def is_ready():
+    try:
+        return call("GET", "/readyz")[0] == 200
+    except (urllib.error.URLError, ConnectionError):
+        return False
+
+
+def online_now():
+    with urllib.request.urlopen(B + "/api/v1/online") as r:
+        return {c["callsign"]: c for c in json.load(r)["clients"]}
+
+
 def main():
     tmp = tempfile.mkdtemp()
-    log = open(os.path.join(tmp, "log"), "w+")
+    log = open(os.path.join(tmp, "log"), "w")
     db = os.environ.get("CONTRACT_DB") or os.path.join(tmp, "t.db")
     proc = subprocess.Popen([sys.argv[1], "--db", db, "--fsd", f"127.0.0.1:{FSD}",
                              "--http", f"127.0.0.1:{HTTP}", "--v2-listen", f"127.0.0.1:{V2}"],
                             stdout=log, stderr=log)
     try:
-        time.sleep(0.7)
-        log.seek(0)
-        pw = re.search(r"password (\S+)", log.read()).group(1)
+        def first_password():
+            ended = proc.poll()
+            with open(log.name) as f:  # not through log: the server writes where that one stands
+                text = f.read()
+            if ended is not None:
+                raise SystemExit(f"FAIL the server ended with {ended}:\n{text}")
+            return re.search(r"password (\S+) ", text)
+
+        pw = until("first password in the log", first_password).group(1)
+        until("server that is ready", is_ready)
 
         s, b = call("GET", "/healthz")
         check("healthz", "/healthz", "get", 200, s, b)
@@ -174,11 +204,16 @@ def main():
             c = socket.create_connection(("127.0.0.1", FSD)); c.settimeout(5); f = c.makefile("rb"); f.readline()
             c.sendall(f"$ID{cs}:SERVER:de1e:Test:1:0:1:1\r\n{add}\r\n".encode())
             socks.append((c, f))
-        time.sleep(0.5)
+        until("ADA1 and EIDW_TWR online", lambda: {"ADA1", "EIDW_TWR"} <= online_now().keys())
         socks[0][0].sendall(b"@N:ADA1:2000:1:53.42140:-6.27000:400:0:0:0\r\n"
                             b"$FPADA1:*A:I:H/B744/L:480:EIDW:1800:0:FL350:KJFK:5:5:7:0:EINN:/v/:DCT ROUTE\r\n")
         socks[1][0].sendall(b"%EIDW_TWR:18600:4:50:5:53.42140:-6.27000:0\r\n")
-        time.sleep(0.5)
+
+        def told():
+            now = online_now()
+            return now["ADA1"].get("flight_plan") and now["ADA1"].get("altitude") and now["EIDW_TWR"].get("latitude")
+
+        until("position and flight plan in the online list", told)
 
         r = urllib.request.urlopen(B + "/api/v1/online")
         online = json.load(r)
