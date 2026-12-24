@@ -64,6 +64,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(P p);
 }
 '@
 function Front-Id { $q = 0; [void][W]::GetWindowThreadProcessId([W]::GetForegroundWindow(), [ref]$q); $q }
@@ -149,6 +150,18 @@ function Close-Client {
 function In-Launcher([double]$x, [double]$y) { # its own units: 920 x 680 at 100 %
     $h = (Launchers)[0].MainWindowHandle; $p = New-Object W+P; [void][W]::ClientToScreen($h, [ref]$p); $k = [W]::GetDpiForWindow($h) / 96.0
     Click-At ([int]($p.X + $x * $k)) ([int]($p.Y + $y * $k)) 15 # quick fingers: shorter than a frame the processor draws
+}
+# the browser's empty page, at an edge that no other window covers
+function Click-Browser {
+    $b = @(Get-Process msedge -ErrorAction SilentlyContinue | ? { $_.SessionId -eq $session -and $_.MainWindowHandle -ne 0 })
+    if (-not $b.Count) { return $false }
+    $r = [Windows.Automation.AutomationElement]::FromHandle($b[0].MainWindowHandle).Current.BoundingRectangle
+    foreach ($at in (0.03, 0.96), (0.97, 0.96), (0.97, 0.6), (0.03, 0.6), (0.5, 0.96)) {
+        $p = New-Object W+P; $p.X = [int]($r.X + $r.Width * $at[0]); $p.Y = [int]($r.Y + $r.Height * $at[1]); $q = 0
+        [void][W]::GetWindowThreadProcessId([W]::WindowFromPoint($p), [ref]$q)
+        if ((Get-Process -Id $q -ErrorAction SilentlyContinue).ProcessName -eq 'msedge') { Click-At $p.X $p.Y; return $null -ne (Wait-For { (In-Front) -eq 'msedge' } 2) }
+    }
+    return $false
 }
 function To-Front { if ((In-Front) -ne 'openfsd-client') { Start-Process $exe; [void](Wait-For { (In-Front) -eq 'openfsd-client' } 5); Start-Sleep -Milliseconds 500 } } # one more start only brings it there
 function Press-Client {
@@ -310,9 +323,8 @@ try {
         # a third time, and the user reads the browser meanwhile: the app must not bring the client up. The client may do so itself
         if (-not $a) {
             Press-Client; Start-Sleep -Milliseconds 300
-            $r = (Control 'Address and search bar' ([Windows.Automation.ControlType]::Edit) 5); if ($r) { Click-On $r }
-            $f = In-Front; [void](Opened 60); Start-Sleep 5; Shot 'user-elsewhere'
-            Say "      the user went to $f while it started; in front now: $(In-Front)"
+            Is 'the user goes to the browser while it starts' (Click-Browser)
+            [void](Opened 60); Start-Sleep 5; Shot 'user-elsewhere'; Say "      in front once it is open: $(In-Front)"
             Close-Client; [void](Wait-For { -not (Adapters) } 15)
         }
     }
