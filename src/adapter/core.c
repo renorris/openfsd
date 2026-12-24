@@ -23,10 +23,13 @@
 #define OWN_GONE_US 15000000u    /* no frames for this long: the aircraft stands still */
 #define OWN_FIRST_US 300000u     /* the first frame waits this long for others that tell its speed */
 #define SEARCH_US 5000000u
-/* A message about someone without a callsign yet waits this long: the server
- * says who is new once a second. */
-#define NAME_US 1500000u
-#define WAIT_US 2000000u         /* and one from an aircraft whose first position is on the way */
+/* A message about someone without a callsign yet waits this long. The server
+ * says who is new in rounds of a second: a newcomer's position is read when
+ * the next one starts, and each receiver has its turn during that one. */
+#define NAME_US 2200000u
+/* and one from an aircraft in view, whose first position is on its way: an
+ * older server can take two and a half seconds to send it. */
+#define WAIT_US 4000000u
 #define MAX_SEARCH 4u
 #define MAX_WAIT 64u
 #define MAX_MOVED 256u
