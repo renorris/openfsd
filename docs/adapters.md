@@ -34,6 +34,22 @@ The adapter goes beside the openfsd client, never into your client's own folder.
   start from the openfsd client it saves them.
 -->
 
+<!-- note:xpilot, for when its row says yes ("Yes, version 3.0.2"):
+- **xPilot:** in a start from the openfsd client
+  - settings are kept apart from those of a normal start. The first start copies your sound, window and
+    simulator settings, without the account;
+  - xPilot does not look for a new version of itself. To update it, start it the usual way, but only when the
+    table above names the new version;
+  - aircraft models are installed in a normal start;
+  - while the line under the buttons says *Reconnecting*, your session is kept: aircraft nearby fly on for
+    15 seconds, then stand still until the connection is back;
+  - when X-Plane closes, others see your aircraft standing for up to a minute. Connect again within it to go on;
+  - an aircraft whose client does not say what type it is appears after about three seconds, as xPilot's
+    default model.
+
+  Where the scenery of two pilots differs, others may look a little high or low until just before they touch down.
+-->
+
 <!-- note:euroscope, for when its row says yes:
 - **EuroScope:** the mode where several windows share one connection is not available with openfsd.
 -->
