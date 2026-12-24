@@ -1241,6 +1241,15 @@ self_file() {
 # ----------------------------------------------------------------------------
 
 http_addr() { env_or OPENFSD_HTTP_ADDR ":8000"; }
+# The ports classic FSD clients can reach from outside, one per line (none:
+# only this machine). OPENFSD_FSD_LEGACY may be a list.
+fsd_public_ports() {
+    local a
+    for a in $(env_or OPENFSD_FSD_LEGACY 127.0.0.1:6809 | tr ',' ' '); do
+        case $a in off | 127.* | localhost:* | "[::1]"*) ;; *:[0-9]*) echo "${a##*:}" ;; esac
+    done
+    return 0
+}
 http_base() {
     local a host port
     a=$(http_addr)
@@ -1498,9 +1507,7 @@ fw_ports() {
     *) echo "${h##*:}/tcp" ;;
     esac
     [ "$(conf_or HTTPS off)" = caddy ] && echo 80/tcp && echo 443/tcp
-    f=$(env_or OPENFSD_FSD_LEGACY 127.0.0.1:6809)
-    case $f in off | "" | 127.* | localhost:* | "[::1]"*) ;; *) echo "${f##*:}/tcp" ;; esac
-    return 0
+    for f in $(fsd_public_ports); do echo "$f/tcp"; done
 }
 cmd_firewall() {
     local p
@@ -2661,7 +2668,7 @@ catalog() {
 OPENFSD_V2_PUBLIC_HOST|Network|text|Public address|The name or IP address clients connect to; it is part of the join link.
 OPENFSD_V2_LISTEN|Network|addr|v2 listen address|Encrypted v2 protocol (UDP). Default 0.0.0.0:6810; off disables it.
 OPENFSD_HTTP_ADDR|Network|addr|Web listen address|Website and API. Default :8000; empty disables it. 127.0.0.1:8000 behind a reverse proxy.
-OPENFSD_FSD_LEGACY|Network|addr|Classic FSD listen address|Plaintext FSD for clients without the link: 127.0.0.1:6809 (this machine only, the default), 0.0.0.0:6809 (everyone; passwords travel unencrypted) or off.
+OPENFSD_FSD_LEGACY|Network|addrs|Classic FSD listen address|Plaintext FSD for unmodified clients: 127.0.0.1:6809 (this machine only, the default of a new server), 0.0.0.0:6809 (everyone, the default after moving from an older openfsd; passwords travel unencrypted) or off. Several with commas between them.
 OPENFSD_FSD_ADDR|Network|addr|Classic FSD address (old name)|The same as the classic FSD listen address; kept for older setups.
 OPENFSD_TRUSTED_PROXY|Network|text|Trusted reverse proxy|The address of a reverse proxy whose X-Forwarded-For is believed (127.0.0.1 with HTTPS through Caddy).
 OPENFSD_P2P|Network|onoff|Peer to peer|Server-vetted direct links between nearby pilots who both opt in (default off; not yet reviewed by outside security experts).
@@ -2677,6 +2684,7 @@ OPENFSD_V2_HANDSHAKES_PER_S|Limits|int|New v2 connections per second|For everyon
 OPENFSD_FSD_MAX_CLIENTS|Limits|int|Classic FSD connections in total|Default 1024.
 OPENFSD_FSD_MAX_PER_IP|Limits|int|Classic FSD connections per address|Default 16 (IPv6 per /64).
 OPENFSD_FSD_LOGINS_PER_MIN|Limits|int|Classic FSD logins per address per minute|Default 10.
+OPENFSD_FSD_IDLE_TIMEOUT|Limits|dur|Classic FSD idle time|A client that sends nothing for this long is disconnected (default 5m, 30s to 1d).
 OPENFSD_AUTH_QUEUE|Limits|int|Password checks waiting|More logins are refused as busy (default 256).
 OPENFSD_FSD_FLUSH_MS|Performance|int|Write batching (ms)|Relayed positions wait up to this long to share one write per client (default 25; 0 writes at once).
 OPENFSD_FSD_FLUSH_LEADING|Performance|01|Leading write|1: a client written nothing for that long gets its next line at once (default 1).
@@ -2729,6 +2737,12 @@ validate() {
     dur) case $v in off | 0 | [0-9]*[smhd] | [0-9]*ms | [0-9]*) ;; *) echo "a duration such as 90s, 30m, 6h, 1d (or off)"; return 1 ;; esac ;;
     addr)
         case $v in off) ;; *:[0-9]*) ;; *) echo "an address such as 0.0.0.0:6810, :8000 or off"; return 1 ;; esac
+        ;;
+    addrs)
+        local a
+        [ "$v" = off ] || for a in ${v//,/ }; do
+            case $a in *:[0-9]*) ;; *) echo "off, an address such as 0.0.0.0:6809, or several with commas between them"; return 1 ;; esac
+        done
         ;;
     enum:*)
         list_has "${t#enum:}" "$v" || { echo "one of ${t#enum:}"; return 1; }
