@@ -3,8 +3,8 @@
 # SPDX-License-Identifier: MIT
 
 # Check a packaged client's signed manifest against the public key compiled
-# into the client (src/gui/update_key.h) and the files it names (the client's
-# and its adapters'), as an installed client will:
+# into the client (src/gui/update_key.h) and the file it names, as an
+# installed client will:
 # tools/client-verify.sh DIST PLATFORM.
 set -eu
 dist=$1 plat=$2
@@ -24,10 +24,3 @@ check() {
 }
 # shellcheck disable=SC2046 # the asset line is four words
 check $(sed -n 's/^asset //p' "$m")
-# adapter lines: ID PLATFORM FILE SHA256 SIZE
-sed -n 's/^adapter [^ ]* //p' "$m" | while read -r p f s n; do check "$p" "$f" "$s" "$n"; done
-if [ -n "${CLIENT_VERIFY_ADAPTERS:-}" ]; then
-    for id in $CLIENT_VERIFY_ADAPTERS; do
-        grep -q "^adapter $id $plat " "$m" || { echo "client-verify: the manifest names no $id adapter" >&2; exit 1; }
-    done
-fi

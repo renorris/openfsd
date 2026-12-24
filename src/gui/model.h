@@ -253,6 +253,7 @@ enum { GM_OFFLINE = 0, GM_CONNECTING, GM_ONLINE, GM_RECONNECTING, GM_FAILED };
 typedef struct {
     int state;               /* GM_* */
     char reason[160];        /* why it failed or dropped */
+    int refused;             /* GM_FAILED: the server refused the login (not: no server) */
     uint64_t session;
     char label[V2_LABEL_MAX + 1];
     char server[80];         /* host:port of the join link */
@@ -265,6 +266,7 @@ typedef struct {
     unsigned long long bytes_rx, bytes_tx;
     /* peer to peer */
     uint8_t p2p_mode;
+    int p2p_offered;         /* whether the network has it: 1, 0, -1 not known yet */
     size_t p2p_peers, p2p_direct;
     int device_registered;
 } gm_status;
@@ -354,6 +356,18 @@ void gm_chat_open(gm_model *m, int ch); /* show it: unread = 0 */
  * pixel of movement of the fastest aircraft on the screen, 16..1000 ms;
  * -1 if nothing on the screen moves. */
 int gm_anim_interval_ms(const gm_model *m, const gm_view *v);
+
+/* The pace of a window the processor draws, without a graphics driver: half
+ * the time at most goes into drawing, the rest is for input and the network. */
+typedef struct {
+    unsigned n;
+    double avg; /* seconds a frame takes, over the last few */
+} gm_pace;
+void gm_pace_add(gm_pace *p, double took_s);
+/* From the start of one frame to the next, frame_s at least. */
+double gm_pace_gap(const gm_pace *p, double frame_s);
+/* A map this slow helps nobody: known after a few frames. */
+int gm_pace_slow(const gm_pace *p);
 
 /* Convert a pose: degrees, feet, knots. */
 void gm_pose_to(const v2_pose *p, double *lat, double *lon, double *alt_ft, double *gs_kt, double *trk_deg,

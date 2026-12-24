@@ -6,62 +6,29 @@
 # .github/workflows/release.yml (and macos.yml for macOS) after `make client`
 # (or `make client-windows`) built it with VERSION set:
 #
-#   tools/client-dist.sh PLATFORM VERSION BINARY OUTDIR [ADAPTERS]
+#   tools/client-dist.sh PLATFORM VERSION BINARY OUTDIR
 #
-# ADAPTERS (Windows): a directory with one directory of built files per client
-# adapter (src/gui/adapters.h), e.g. ADAPTERS/vpilot from adapters/vpilot/build.ps1.
-# Each becomes openfsd-adapter-ID-PLATFORM.zip (stored, not compressed: the
-# client unpacks it itself), a component of the installer, and an adapter line
-# of the manifest.
+# Client adapters are not in it: they are published on their own
+# (tools/adapters-release.sh), and the client gets them when they are wanted.
 #
 # PLATFORM is macos, windows-x86_64, linux-x86_64 or linux-aarch64. OUTDIR gets:
 #   macos           openfsd-client-macos.zip (the .app; what updates download)
 #                   openfsd-client-macos.dmg (the installer: drag to Applications)
 #   windows-x86_64  openfsd-client-windows-x86_64.exe (what updates download)
 #                   openfsd-client-setup-windows-x86_64.exe (the installer, with makensis)
-#                   openfsd-adapter-ID-windows-x86_64.zip for each adapter
 #   linux-*         openfsd-client-linux-ARCH (what updates download)
 #                   openfsd-client-linux-ARCH.tar.gz (the binary, install.sh, a .desktop file)
 # and, with build/release-sign and OPENFSD_RELEASE_SIGNING_KEY set, the signed
 # manifest updates check: openfsd-client-PLATFORM.manifest and .manifest.sig.
 set -euo pipefail
 
-plat=$1 version=$2 bin=$3 out=$4 adapters=${5:-}
+plat=$1 version=$2 bin=$3 out=$4
 here=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 update_file=
-adapter_args=() # ID=ZIP for release-sign manifest
-
-# a directory as a zip of stored entries, sorted, with fixed times (reproducible)
-stored_zip() {
-    python3 - "$1" "$2" <<'PY'
-import os, sys, zipfile
-src, dst = sys.argv[1], sys.argv[2]
-with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_STORED) as z:
-    for root, dirs, files in os.walk(src):
-        dirs.sort()
-        for f in sorted(files):
-            p = os.path.join(root, f)
-            info = zipfile.ZipInfo(os.path.relpath(p, src).replace(os.sep, "/"), (2026, 1, 1, 0, 0, 0))
-            info.external_attr = 0o644 << 16
-            with open(p, "rb") as fh:
-                z.writestr(info, fh.read())
-PY
-}
-
-if [ -n "$adapters" ]; then
-    for d in "$adapters"/*/; do
-        [ -d "$d" ] || continue
-        id=$(basename "$d")
-        z="$out/openfsd-adapter-$id-$plat.zip"
-        stored_zip "$d" "$z"
-        adapter_args+=("$id=$z")
-        echo "client-dist: adapter $id: $(basename "$z")"
-    done
-fi
 
 case $plat in
 macos)
@@ -88,6 +55,19 @@ macos)
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>$short</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>openfsd join link</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>openfsd</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>$version</string>
 	<key>LSMinimumSystemVersion</key>
@@ -115,10 +95,8 @@ windows-x86_64)
     if command -v makensis >/dev/null; then
         cp "$bin" "$work/openfsd-client.exe"
         cp "$here/LICENSE" "$work/LICENSE.txt"
-        nsis_adapters=()
-        [ -d "$adapters/vpilot" ] && nsis_adapters+=("-DADAPTER_VPILOT=$(cd "$adapters/vpilot" && pwd)")
         makensis -V2 -DVERSION="$version" -DSRC="$work" -DOUT="$out/openfsd-client-setup-windows-x86_64.exe" \
-            ${nsis_adapters[@]+"${nsis_adapters[@]}"} "$here/tools/client-setup.nsi"
+            "$here/tools/client-setup.nsi"
     else
         echo "client-dist: makensis not found: no installer" >&2
     fi
@@ -141,6 +119,7 @@ set -e
 lib="$HOME/.local/lib/openfsd-client" bin="$HOME/.local/bin" apps="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 if [ "${1:-}" = --remove ]; then
     rm -rf "$lib" "$bin/openfsd-client" "$apps/openfsd-client.desktop"
+    update-desktop-database "$apps" 2>/dev/null || true
     echo "removed openfsd client (settings stay in ~/.openfsd-client)"
     exit 0
 fi
@@ -153,11 +132,15 @@ cat >"$apps/openfsd-client.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
 Name=openfsd client
-Comment=Watch an openfsd network
-Exec=$lib/openfsd-client
+Comment=Fly and control on an openfsd network
+Exec=$lib/openfsd-client %u
 Terminal=false
 Categories=Game;Simulation;
+MimeType=x-scheme-handler/openfsd;
 DESKTOP
+# join links (openfsd://) in a browser open it
+xdg-mime default openfsd-client.desktop x-scheme-handler/openfsd 2>/dev/null || true
+update-desktop-database "$apps" 2>/dev/null || true
 echo "installed openfsd client: run openfsd-client, or find it in your applications menu"
 SH
     chmod 0755 "$d/install.sh"
@@ -172,7 +155,7 @@ esac
 if [ -n "${OPENFSD_RELEASE_SIGNING_KEY:-}" ]; then
     rs=${RELEASE_SIGN:-$here/build/release-sign}
     m="$out/openfsd-client-$plat.manifest"
-    "$rs" manifest "$version" "$plat" "$out/$update_file" ${adapter_args[@]+"${adapter_args[@]}"} >"$m"
+    "$rs" manifest "$version" "$plat" "$out/$update_file" >"$m"
     "$rs" sign "$m" >"$m.sig"
     echo "client-dist: signed $m"
 else

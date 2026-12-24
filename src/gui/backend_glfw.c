@@ -59,6 +59,9 @@ struct gb {
     float force_scale;
     float scale;      /* framebuffer pixels per logical unit */
     float font_scale; /* the scale the font was baked for */
+    int soft;         /* drawn by the processor */
+    double pretend_s; /* a test: each frame takes this long */
+    double soft_s;
     unsigned events;
     char *clip; /* the last copied text */
 };
@@ -77,18 +80,18 @@ static float window_scale(gb *b)
     return s < 1.0f ? 1.0f : s > 4.0f ? 4.0f : s;
 }
 
-static int bake_font(gb *b)
+/* The fonts' texture with `detail` pixels per logical unit: NULL, or its image. */
+static const void *bake_at(gb *b, float detail, int *w, int *h)
 {
     const void *img;
-    int w = 0, h = 0, k;
-    float scale = window_scale(b);
+    int k;
     if (b->have_atlas)
         nk_font_atlas_clear(&b->atlas);
     nk_font_atlas_init_default(&b->atlas);
     b->have_atlas = 1;
     nk_font_atlas_begin(&b->atlas);
     for (k = 0; k < GB_FONTS; k++) {
-        struct nk_font_config cfg = nk_font_config(FONTS[k].px * scale);
+        struct nk_font_config cfg = nk_font_config(FONTS[k].px * detail);
         size_t n = 0;
         const unsigned char *ttf = gf_ttf(FONTS[k].file, &n);
         cfg.range = GLYPHS;
@@ -97,15 +100,32 @@ static int bake_font(gb *b)
         /* the atlas reads the file in place and never writes to it */
         b->font[k] = ttf != NULL && n > 0
                          ? nk_font_atlas_add_from_memory(&b->atlas, (void *)(uintptr_t)ttf, (nk_size)n,
-                                                         FONTS[k].px * scale, &cfg)
+                                                         FONTS[k].px * detail, &cfg)
                          : NULL;
         if (b->font[k] == NULL)
-            b->font[k] = nk_font_atlas_add_default(&b->atlas, FONTS[k].px * scale, NULL);
+            b->font[k] = nk_font_atlas_add_default(&b->atlas, FONTS[k].px * detail, NULL);
     }
-    img = nk_font_atlas_bake(&b->atlas, &w, &h, NK_FONT_ATLAS_RGBA32);
+    img = nk_font_atlas_bake(&b->atlas, w, h, NK_FONT_ATLAS_RGBA32);
     for (k = 0; k < GB_FONTS; k++)
         if (b->font[k] == NULL)
-            return -1;
+            return NULL;
+    return img;
+}
+
+static int bake_font(gb *b)
+{
+    const void *img;
+    int w = 0, h = 0, k;
+    GLint most = 0;
+    float scale = window_scale(b), detail = scale;
+    img = bake_at(b, detail, &w, &h);
+    /* Windows without a graphics driver draws textures up to 1024 pixels only:
+       softer text is better than none */
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &most);
+    while (img != NULL && most >= 256 && (w > most || h > most) && detail > 0.5f) {
+        detail *= 0.8f;
+        img = bake_at(b, detail, &w, &h);
+    }
     if (img == NULL)
         return -1;
     if (b->tex == 0)
@@ -333,8 +353,8 @@ gb *gb_open(const char *title, int w, int h, int min_w, int min_h, float scale, 
         goto fail_text;
     }
     b->force_scale = scale;
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
+    /* no version: everything drawn is OpenGL 1.1, which Windows has without
+       any graphics driver (a virtual machine, a remote desktop) */
     glfwWindowHint(GLFW_SCALE_TO_MONITOR, GLFW_TRUE);
     glfwWindowHint(GLFW_COCOA_RETINA_FRAMEBUFFER, GLFW_TRUE);
     b->win = glfwCreateWindow(w, h, title, NULL, NULL);
@@ -347,6 +367,16 @@ gb *gb_open(const char *title, int w, int h, int min_w, int min_h, float scale, 
     glfwSetWindowUserPointer(b->win, b);
     glfwMakeContextCurrent(b->win);
     glfwSwapInterval(1);
+    {
+        /* what Windows calls its own OpenGL, the one without a driver */
+        const char *r = (const char *)glGetString(GL_RENDERER), *t = getenv("OPENFSD_CLIENT_DRAW_MS");
+        uint64_t ms = 0;
+        b->soft = r != NULL && strstr(r, "GDI Generic") != NULL;
+        if (t != NULL && slice_to_u64(slice_cstr(t), 10, &ms) == 0 && ms <= 10000u) {
+            b->soft = 1;
+            b->pretend_s = (double)ms / 1000.0;
+        }
+    }
     glfwSetWindowSizeLimits(b->win, min_w, min_h, GLFW_DONT_CARE, GLFW_DONT_CARE);
     if (bake_font(b) != 0 || !nk_init_default(&b->ctx, &b->font[GB_FONT_UI]->handle)) {
         why = "cannot set up the font";
@@ -479,6 +509,7 @@ int gb_render(gb *b, buf *shot)
     const nk_draw_index *off;
     int fw = 0, fh = 0, rc = 0;
     float lw, lh;
+    double t0 = glfwGetTime();
     glfwGetFramebufferSize(b->win, &fw, &fh);
     lw = (float)fw / b->scale;
     lh = (float)fh / b->scale;
@@ -570,7 +601,11 @@ int gb_render(gb *b, buf *shot)
         }
     }
     glfwSwapBuffers(b->win);
+    if (b->soft)
+        b->soft_s = b->pretend_s > 0.0 ? b->pretend_s : glfwGetTime() - t0;
     b->events = 0;
     nk_input_begin(&b->ctx);
     return rc;
 }
+
+double gb_soft_s(const gb *b) { return b->soft_s; }

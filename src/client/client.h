@@ -314,6 +314,9 @@ const char *v2c_p2p_choice_text(void);
  * online, and again after every login. 0, or -1 (invalid, or no device key). */
 int v2c_p2p_set(v2c *c, uint8_t mode, const char *group);
 uint8_t v2c_p2p_mode(const v2c *c);
+/* Whether this network offers peer to peer at all: 1, 0 (the choice then has
+ * no effect), or -1 before the server has said (it does before the login). */
+int v2c_p2p_offered(const v2c *c);
 /* Block (on = 1) or unblock the account behind a session: the server never
  * pairs the two accounts again. 0 or -1 (offline). */
 int v2c_block(v2c *c, uint64_t session, int on);

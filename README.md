@@ -50,20 +50,28 @@ Every option is in [the install guide](docs/install.md).
 ## Get your pilots and controllers connected
 
 Each user needs an account (create them on the website, or in `sudo openfsdctl` under
-**Users**) and the join link. Then either:
+**Users**). Then:
 
-- install the **openfsd client** (Windows, macOS, Linux) from the
-  [releases page](https://github.com/renorris/openfsd/releases) and paste the link. It keeps
-  itself up to date: when a new version is downloaded it offers to restart, or waits until you
-  quit. Or
-- **vPilot pilots on Windows:** tick *vPilot adapter* in the client's installer (or install it
-  later from the client's **Programs** window), then start *vPilot (openfsd)* from the Start menu
-  and paste the link. It updates along with the client. Or
-- run **openfsd link** beside vPilot, xPilot, VRC or vatSys (`openfsd link 'openfsd://…'`)
-  and point the client at server `127.0.0.1` as usual.
+1. They install the **openfsd client** from the
+   [releases page](https://github.com/renorris/openfsd/releases). Each release lists the systems it has
+   a file for.
+2. They press **Join this network** on your network's web page, or paste its join link into the client.
+3. They sign in once, and press the button of the pilot or controller client they already have.
 
-Classic clients can also connect directly without the link, unencrypted, if you allow it in the
-setup. That is handy while people move over.
+The client keeps itself and its adapters up to date. It has a live traffic map too, which works
+without any other client.
+
+<!-- One entry per client, marked with its id: change "not yet" to "yes" when its row in
+     docs/adapters.md says so. -->
+
+| | vPilot <!-- adapter:vpilot --> | xPilot <!-- adapter:xpilot --> | swift <!-- adapter:swift --> | EuroScope <!-- adapter:euroscope --> | vatSys <!-- adapter:vatsys --> | VRC <!-- adapter:vrc --> |
+|---|---|---|---|---|---|---|
+| Starts from the openfsd client | not yet | not yet | not yet | not yet | not yet | not yet |
+
+[Client adapters](docs/adapters.md) says what changes in a client that is started this way.
+
+Until a client has its adapter, it can connect directly the classic way, unencrypted, if you allow it in
+the setup.
 
 ## Already running an older openfsd?
 
@@ -112,7 +120,7 @@ A release that cannot run beside older servers says so, and openfsdctl then upda
 - [Operations](docs/operations.md) and [runbook](docs/runbook.md): health checks, metrics,
   backups, restore, and what to do when something fails.
 - [Deployment](docs/deployment.md) and [clustering](docs/clustering.md): networks of servers.
-- [openfsd link](docs/link.md) and [openfsd client](docs/client.md): how users connect.
+- [openfsd client](docs/client.md) and [client adapters](docs/adapters.md): how users connect.
 - Protocols and internals: [FSD](docs/protocol.md), [v2](docs/protocol-v2.md),
   [v2 server](docs/v2-server.md), [HTTP API](docs/api/openapi.yaml), [storage](docs/storage.md).
 

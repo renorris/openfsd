@@ -52,6 +52,7 @@ typedef struct {
     char password[128]; /* until a login with it works */
     char status_path[1100], cmd_path[1100];
     double status_next;
+    gm_pace pace;       /* without a graphics driver */
     int registered;     /* the settings say the device key is registered here */
 } mapwin;
 
@@ -129,8 +130,11 @@ static void write_status(mapwin *w, int closing)
         return;
     memset(&st, 0, sizeof st);
     st.auth = -1;
+    st.p2p_offered = w->g.s != NULL ? w->m->st.p2p_offered : -1;
     if (closing)
         st.state = GMS_CLOSED;
+    else if (w->g.slow)
+        st.state = GMS_SLOW;
     else if (w->g.s == NULL)
         st.state = GMS_FAILED;
     else
@@ -142,7 +146,8 @@ static void write_status(mapwin *w, int closing)
     if (w->m->st.state == GM_ONLINE || w->m->st.logins)
         st.auth = w->m->st.auth;
     st.traffic = (unsigned)w->m->ntr;
-    if (st.state != GMS_ONLINE)
+    st.draw_ms = (unsigned)(w->pace.avg * 1000.0 + (w->pace.n > 0 ? 1.0 : 0.0));
+    if (st.state != GMS_ONLINE && st.state != GMS_SLOW)
         app_copy(st.reason, sizeof st.reason, w->m->st.reason);
     n = gms_format(&st, text, sizeof text);
     if (n < 0)
@@ -186,6 +191,23 @@ static void read_password(mapwin *w)
         } else {
             w->password[0] = '\0';
         }
+    }
+}
+
+/* macOS: a clicked join link came to this window (the app has several
+ * processes): it is for the launcher, which starts if it does not run. */
+static void on_url(void *ud, const char *url)
+{
+    const mapwin *w = ud;
+    char self[1100];
+    greq r;
+    memset(&r, 0, sizeof r);
+    r.kind = GREQ_JOIN;
+    if (greq_link(url, r.link) != 0 || !w->o->have_dir)
+        return;
+    if (plat_self_path(self, sizeof self) == 0) {
+        const char *argv[] = {self, "--config", w->o->dir, "--url", r.link, NULL};
+        (void)plat_detach(argv); /* it hands the link on if one runs */
     }
 }
 
@@ -277,10 +299,13 @@ int mapwin_run(const gopts *o)
         goto out_ui;
     }
 
+    plat_on_url(on_url, &w);
     w.b = gb_open("openfsd", o->win_w > 0 ? o->win_w : 1280, o->win_h > 0 ? o->win_h : 800, 800, 520,
                   (float)o->scale, err, sizeof err);
     if (w.b == NULL) {
         fprintf(stderr, "openfsd-client: %s\n", err);
+        if (o->exit_after <= 0.0)
+            plat_alert("openfsd client", CANNOT_OPEN);
         rc = 1;
         goto out_ui;
     }
@@ -313,7 +338,7 @@ int mapwin_run(const gopts *o)
         unsigned ev;
         /* sleep until the next reason to draw, input, or the network's turn */
         due = followup > 0 || w.m->changes != drawn || (next_anim >= 0.0 && now >= next_anim);
-        until = due ? last_draw + FRAME_S : (next_anim >= 0.0 ? next_anim : now + 1.0);
+        until = due ? last_draw + gm_pace_gap(&w.pace, FRAME_S) : (next_anim >= 0.0 ? next_anim : now + 1.0);
         if (until > w.status_next)
             until = w.status_next;
         if (o->exit_after > 0.0 && until > o->exit_after)
@@ -354,7 +379,7 @@ int mapwin_run(const gopts *o)
         }
         shoot = o->exit_after > 0.0 && now >= o->exit_after;
         due = ev > 0 || followup > 0 || w.m->changes != drawn || (next_anim >= 0.0 && now >= next_anim);
-        if (shoot || (due && now - last_draw >= FRAME_S)) {
+        if (shoot || (due && now - last_draw >= gm_pace_gap(&w.pace, FRAME_S))) {
             float fw, fh;
             buf shot;
             int anim;
@@ -388,6 +413,20 @@ int mapwin_run(const gopts *o)
             buf_free(&shot);
             last_draw = now;
             followup = ev > 0 ? 2 : followup > 0 ? followup - 1 : 0;
+            if (gb_soft_s(w.b) > 0.0 && !w.g.slow) {
+                gm_pace_add(&w.pace, gb_soft_s(w.b));
+                if (gm_pace_slow(&w.pace)) { /* say so, and leave the network */
+                    log_msg(LOG_WARN, "client: no graphics driver, a frame takes %d ms", (int)(w.pace.avg * 1000.0));
+                    w.g.slow = 1;
+                    if (w.g.s != NULL) {
+                        gs_free(w.g.s);
+                        w.g.s = NULL;
+                    }
+                    gm_reset_session(w.m);
+                    w.status_next = 0.0;
+                    followup = 2;
+                }
+            }
             anim = gm_anim_interval_ms(w.m, &w.g.v);
             if (anim < 0 && w.g.s != NULL)
                 anim = (int)(IDLE_S * 1000.0);

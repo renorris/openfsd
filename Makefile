@@ -81,7 +81,9 @@ LIB_SRC  = $(filter-out src/gui/%,$(sort $(wildcard src/*/*.c src/*/*/*.c)))
 GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c src/gui/session.c src/gui/settings.c \
                src/gui/mapstat.c
 # updates, the pure half: version order, release choice, the signed manifest
-GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c src/gui/adapters.c
+GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c
+# the user's clients, the pure half: where each is, its row's words, requests from outside
+GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 # The native client adapters' pure files (below): in the unit tests of every platform.
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o
@@ -134,7 +136,8 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
 .PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene hooks contract crash-test fuzz \
-        client client-windows gui-demo adapter-lib adapter-windows adapter-probe adapter-probe-windows \
+        client client-windows gui-demo clients-check adapters-check pixelformat-check \
+        adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
         adapters-native-stub-x86 adapters-native-stub-x64 \
         motion-replay motion-check motion-vectors dist ctl-check
@@ -427,7 +430,8 @@ adapters-native-stub-x64:
 # BSDs; needs the X11 and GL headers) or windows (Win32, WGL).
 CLIENT_BIN ?= openfsd-client
 GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/backend_glfw.c src/gui/fonts.c \
-              src/gui/main.c src/gui/launcher.c src/gui/mapwin.c src/gui/updater.c src/gui/platform.c
+              src/gui/main.c src/gui/launcher.c src/gui/mapwin.c src/gui/signin.c src/gui/clients.c src/gui/adchan.c \
+              src/gui/updater.c src/gui/fetch.c src/gui/platform.c
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
 NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
 $(GUI_UI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear -isystem third_party/glfw/include
@@ -445,12 +449,18 @@ GLFW_PLAT = cocoa_init.m cocoa_joystick.m cocoa_monitor.m cocoa_window.m cocoa_t
             posix_module.c posix_thread.c
 GLFW_DEFS = -D_GLFW_COCOA
 GUI_LIBS  = -framework Cocoa -framework IOKit -framework CoreFoundation -framework CoreVideo \
-            -framework QuartzCore -framework OpenGL -framework Security
+            -framework QuartzCore -framework OpenGL -framework Security -framework CoreServices
 else ifeq ($(GUI_OS),windows)
 GLFW_PLAT = win32_init.c win32_joystick.c win32_module.c win32_monitor.c win32_thread.c win32_time.c \
             win32_window.c wgl_context.c
 GLFW_DEFS = -D_GLFW_WIN32
-GUI_LIBS  = -lopengl32 -lgdi32 -luser32 -lshell32
+GUI_LIBS  = -lopengl32 -lgdi32 -luser32 -lshell32 -lversion
+# the application manifest (UTF-8 paths and arguments)
+WINDRES  ?= $(CC:%gcc=%windres)
+GUI_RES   = $(BUILD)/src/gui/client.res.o
+$(GUI_RES): src/gui/client.rc src/gui/client.exe.manifest Makefile
+	@mkdir -p $(dir $@)
+	$(WINDRES) -o $@ $<
 else
 GLFW_PLAT = x11_init.c x11_monitor.c x11_window.c xkb_unicode.c glx_context.c posix_module.c \
             posix_poll.c posix_thread.c posix_time.c linux_joystick.c
@@ -462,7 +472,7 @@ GLFW_FLAGS = $(GLFW_DEFS) -Ithird_party/glfw/include
 # The client needs the client core and what it stands on, not the server.
 CLIENT_LIB_OBJ = $(filter-out $(BUILD)/src/link/% $(BUILD)/src/adapter/%,$(LINK_LIB_OBJ))
 
-$(CLIENT_BIN): $(GUI_UI_OBJ) $(NK_OBJ) $(GUI_CORE_OBJ) $(GLFW_OBJ) $(CLIENT_LIB_OBJ)
+$(CLIENT_BIN): $(GUI_UI_OBJ) $(NK_OBJ) $(GUI_CORE_OBJ) $(GLFW_OBJ) $(CLIENT_LIB_OBJ) $(GUI_RES)
 	$(CC) $(LDFLAGS) -o $@ $^ $(GUI_LIBS) $(LDLIBS)
 
 client: $(CLIENT_BIN)
@@ -492,6 +502,25 @@ $(BUILD)/gui-demo: $(GUI_DEMO_OBJ) $(GUI_CORE_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 gui-demo: $(BUILD)/gui-demo
+
+# The launcher's clients without its window (tests/gui/clients.c): starts an
+# adapter as the launcher does and prints what its row says. clients-check
+# runs it with the fake adapter (tests/gui/clients.sh); no display needed.
+CLIENTS_TEST_OBJ = $(BUILD)/tests/gui/clients.o $(BUILD)/src/gui/clients.o $(BUILD)/src/gui/adchan.o \
+                   $(BUILD)/src/gui/updater.o $(BUILD)/src/gui/fetch.o $(BUILD)/src/gui/platform.o
+$(BUILD)/clients-test: $(CLIENTS_TEST_OBJ) $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
+
+clients-check: $(BUILD)/clients-test
+	bash tests/gui/clients.sh
+
+# The one change to the vendored GLFW (third_party/glfw/README.md).
+pixelformat-check:
+	CC="$(CC)" bash tests/gui/pixelformat.sh $(BUILD)/pixelformat
+
+# The adapter channel's publishing scripts, with made-up packages.
+adapters-check: $(BUILD)/release-sign
+	bash tests/gui/adapters-release.sh
 
 FUZZ_SECONDS ?= 60
 FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \

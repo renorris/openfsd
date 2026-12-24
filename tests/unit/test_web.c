@@ -12,6 +12,7 @@
 #include "fsd/control.h"
 #include "app/settings.h"
 #include "core/json.h"
+#include "crypto/noise.h"
 #include "store/store.h"
 #include "fsd/server.h"
 #include "harness.h"
@@ -21,6 +22,7 @@
 #include "net/workers.h"
 #include "store_env.h"
 #include "suites.h"
+#include "v2srv/v2srv.h"
 #include "web/internal.h"
 #include "web/web.h"
 
@@ -36,7 +38,10 @@ typedef struct {
     web *wb;
     http_server *http;
     int http_port, fsd_port;
+    v2srv *v2;
 } stack;
+
+static int with_v2; /* the next stack_start has a v2 server too */
 
 static void pump(stack *st, int rounds)
 {
@@ -96,6 +101,19 @@ static int stack_start(stack *st)
     deps.version = "test";
     deps.trusted_proxy = "127.0.0.1"; /* lets tests pose as many clients via X-Forwarded-For */
     deps.fp_relink_s = 86400;
+    if (with_v2) {
+        v2srv_config vc;
+        uint8_t priv[32];
+        memset(priv, 7, sizeof priv);
+        v2srv_config_defaults(&vc);
+        vc.listen = "127.0.0.1:0";
+        vc.join_host = "fly.example.net";
+        noise_keypair_from_private(&vc.key, priv);
+        vc.db = st->d;
+        vc.build_threads = 1;
+        vc.hs_threads = 0;
+        deps.v2 = st->v2 = v2srv_start(&vc, st->l, NULL, NULL);
+    }
     st->wb = web_new(&deps);
     http_config_defaults(&hc);
     hc.listen_addr = "127.0.0.1:0";
@@ -111,6 +129,8 @@ static void stack_stop(stack *st)
     http_stop(st->http);
     workers_stop(st->w);
     web_free(st->wb);
+    if (st->v2 != NULL)
+        v2srv_stop(st->v2);
     fsd_server_stop(st->fsd);
     loop_free(st->l);
     settings_free(st->s);
@@ -400,6 +420,35 @@ static void ops_endpoints(void)
 
     stack_stop(&st); /* delivers a probe in flight, which points at h */
     health_free(h);
+}
+
+/* The overview offers the network's join link: as a link to click, and as
+ * text (openfsdctl reads that from the page). */
+static void join_button(void)
+{
+    static char r[262144];
+    stack st;
+    char want[400];
+    T_CASE("web: the overview's join link");
+    with_v2 = 1;
+    if (stack_start(&st) != 0 || st.v2 == NULL) {
+        t_fail(__FILE__, __LINE__, "stack");
+        with_v2 = 0;
+        return;
+    }
+    with_v2 = 0;
+    T_ASSERT(req(&st, "GET", "/", NULL, NULL, r, sizeof r) > 0);
+    T_ASSERT(strncmp(v2srv_join_link(st.v2), "openfsd://fly.example.net:", 26) == 0);
+    snprintf(want, sizeof want, "<a class=\"button\" id=\"join\" href=\"%s\">", v2srv_join_link(st.v2));
+    T_ASSERT(strstr(r, want) != NULL);
+    snprintf(want, sizeof want, "id=\"join-link\">%s<", v2srv_join_link(st.v2));
+    T_ASSERT(strstr(r, want) != NULL);
+    stack_stop(&st);
+    if (stack_start(&st) == 0) { /* no v2 server: nothing to join with */
+        T_ASSERT(req(&st, "GET", "/", NULL, NULL, r, sizeof r) > 0);
+        T_ASSERT(strstr(r, "id=\"join") == NULL);
+        stack_stop(&st);
+    }
 }
 
 void suite_web(void)
@@ -1229,4 +1278,5 @@ void suite_web(void)
 
     stack_stop(&st);
     ops_endpoints();
+    join_button();
 }

@@ -50,6 +50,7 @@
     X(gui_mapstat)  \
     X(gui_session)  \
     X(gui_update)   \
+    X(gui_clients)  \
     X(adapter)          \
     X(adapter_start)    \
     X(adapter_native)
