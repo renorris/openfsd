@@ -382,6 +382,22 @@ groups:
           description: "A state received directly did not match what the sender sent the server: a modified client or a bug."
           runbook: "docs/runbook.md#openfsdv2p2pmismatches"
 
+  - name: openfsd-weather
+    rules:
+      # Only while clients ask: a failing source is tried again when one does.
+      - alert: OpenfsdMetarSourceFailing
+        expr: >
+          openfsd_metar_source_up == 0
+          and on (instance, job)
+          increase(openfsd_metar_requests_total{result="none"}[15m]) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} cannot fetch weather reports"
+          description: "Clients that ask for a METAR get \"no weather profile\"."
+          runbook: "docs/runbook.md#openfsdmetarsourcefailing"
+
   - name: openfsd-http
     rules:
       - alert: OpenfsdHttpErrors

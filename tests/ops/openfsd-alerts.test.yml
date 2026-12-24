@@ -221,3 +221,24 @@ tests:
               summary: "openfsd on a restarted 3 times in 30 minutes"
               description: "The supervisor keeps restarting the process (crash loop, watchdog kills or OOM)."
               runbook: "docs/runbook.md#openfsdrestarting"
+
+  # Weather: the source fails on both, but only a's clients ask for reports.
+  - interval: 1m
+    input_series:
+      - series: 'openfsd_metar_source_up{instance="a",job="openfsd"}'
+        values: '0x40'
+      - series: 'openfsd_metar_requests_total{instance="a",job="openfsd",result="none"}'
+        values: '0+2x40'
+      - series: 'openfsd_metar_source_up{instance="b",job="openfsd"}'
+        values: '0x40'
+      - series: 'openfsd_metar_requests_total{instance="b",job="openfsd",result="none"}'
+        values: '5x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: OpenfsdMetarSourceFailing
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: a, job: openfsd }
+            exp_annotations:
+              summary: "openfsd on a cannot fetch weather reports"
+              description: "Clients that ask for a METAR get \"no weather profile\"."
+              runbook: "docs/runbook.md#openfsdmetarsourcefailing"
