@@ -23,7 +23,7 @@ oa_login	cid	20	32
 oa_login	rating	24	36
 oa_login	sim_type	28	40
 oa_login	reserved	32	44
-oa_peer	*	216	216
+oa_peer	*	248	248
 oa_peer	session	0	0
 oa_peer	cid	8	8
 oa_peer	sim_type	12	12
@@ -35,7 +35,8 @@ oa_peer	callsign	32	32
 oa_peer	label	48	48
 oa_peer	aircraft	64	64
 oa_peer	real_name	88	88
-oa_pose	*	160	160
+oa_peer	reserved2	216	216
+oa_pose	*	192	192
 oa_pose	lat	0	0
 oa_pose	lon	8	8
 oa_pose	alt_ft	16	16
@@ -61,7 +62,10 @@ oa_pose	config	144	144
 oa_pose	flaps	148	148
 oa_pose	engines	152	152
 oa_pose	age_ms	156	156
-oa_own	*	152	152
+oa_pose	ground_alt_ft	160	160
+oa_pose	have_ground	168	168
+oa_pose	reserved	172	172
+oa_own	*	168	168
 oa_own	size	0	0
 oa_own	have_velocity	4	4
 oa_own	lat	8	8
@@ -87,6 +91,9 @@ oa_own	flaps	132	132
 oa_own	engines	136	136
 oa_own	have_pressure_alt	140	140
 oa_own	pressure_alt_ft	144	144
+oa_own	ground_alt_ft	152	152
+oa_own	have_ground	160	160
+oa_own	reserved	164	164
 oa_controller	*	120	120
 oa_controller	size	0	0
 oa_controller	facility	4	4
@@ -137,7 +144,7 @@ oa_msg	plan	116	136
 oa_msg	argc	120	144
 oa_msg	reserved	124	148
 oa_msg	argv	128	152
-oa_event	*	672	824
+oa_event	*	736	888
 oa_event	size	0	0
 oa_event	type	4	4
 oa_event	code	8	8
@@ -146,9 +153,9 @@ oa_event	flags	16	16
 oa_event	reserved	20	20
 oa_event	session	24	24
 oa_event	peer	32	32
-oa_event	pose	248	248
-oa_event	text	408	408
-oa_event	msg	416	416
+oa_event	pose	280	280
+oa_event	text	472	472
+oa_event	msg	480	480
 oa_status	*	104	104
 oa_status	size	0	0
 oa_status	state	4	4

@@ -13,7 +13,7 @@ namespace Openfsd.Adapters
     public static unsafe class OaNative
     {
         public const string Dll = "openfsd_adapter.dll";
-        public const uint OA_ABI = 1;
+        public const uint OA_ABI = 2;
 
         public const int OA_PILOT = 1, OA_ATC = 2, OA_OBSERVER = 3;
         public const int OA_P2P_UNSET = -1, OA_P2P_OFF = 0, OA_P2P_GROUP = 1, OA_P2P_NEARBY = 2;
@@ -71,6 +71,7 @@ namespace Openfsd.Adapters
             public fixed byte label[16];
             public fixed byte aircraft[24];
             public fixed byte real_name[128];
+            public fixed int reserved2[8];
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -221,16 +222,15 @@ namespace Openfsd.Adapters
         [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
         internal static extern IntPtr oa_version();
 
-        // The library that is loaded is the one this binding was written for. null, or what differs.
-        internal static string Check()
+        // Defaults, with this binding's own size and ABI, as the macro in adapter.h does it: oa_new
+        // refuses an adapter that does not belong to the library it finds, and says so.
+        internal static oa_config Defaults()
         {
             var cfg = new oa_config();
             oa_config_init(&cfg);
-            if (cfg.abi != OA_ABI)
-                return Dll + " has ABI " + cfg.abi + ", this adapter needs " + OA_ABI;
-            if (cfg.size < sizeof(oa_config))
-                return Dll + ": oa_config is " + cfg.size + " bytes, expected " + sizeof(oa_config);
-            return null;
+            cfg.size = (uint)sizeof(oa_config);
+            cfg.abi = OA_ABI;
+            return cfg;
         }
 
         internal static string Str(IntPtr p)

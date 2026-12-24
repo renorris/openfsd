@@ -29,6 +29,7 @@
 
 #include "adapter/adapter.h"
 #include "adapter/convert.h"
+#include "client/client.h"
 #include "v2/motion.h"
 
 #define HUB_MSGS_MAX 8192u             /* messages waiting for oa_next */
@@ -36,6 +37,10 @@
 #define HUB_OUT_MAX (1u << 20)         /* bytes of messages waiting to be sent */
 #define HUB_ENDS_MAX 64u               /* OFFLINE events waiting: no new session meanwhile */
 #define HUB_PASSWORD_MAX 2048u
+
+/* The size of a struct up to and with a field: with the last field a struct
+ * had when OA_ABI began, what its size 0 stands for. */
+#define HUB_FIRST(type, last) (offsetof(type, last) + sizeof(((type *)0)->last))
 
 typedef struct hub hub;
 typedef struct hub_node hub_node;
@@ -57,6 +62,7 @@ typedef struct hub_peer {
     int have_state, teleported;
     v2_motion m;
     v2_blend blend;
+    v2c_pdelta pdelta;                 /* pressure altitude minus altitude */
     uint32_t last_ms;                  /* network time the newest state arrived */
     int still;                         /* the connection was lost since: stands from still_at on */
     uint64_t still_at;
@@ -140,6 +146,7 @@ hub_peer *hub_peer_add(hub *h, const oa_peer *info, uint64_t sid); /* not shown 
 void hub_peer_update(hub *h, hub_peer *p, const oa_peer *info);
 /* Its newest motion. 1 if it is a controller whose place is new. */
 int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms);
+void hub_peer_pressure(hub *h, hub_peer *p, const v2c_pdelta *d);
 void hub_peer_show(hub *h, hub_peer *p);
 void hub_peer_position(hub *h, hub_peer *p);
 /* It left (code: OA_EV_PEER_LEAVE's). p is not valid afterwards. */

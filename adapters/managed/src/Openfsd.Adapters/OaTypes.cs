@@ -86,7 +86,7 @@ namespace Openfsd.Adapters
 
     // oa_pose: where an aircraft is now. For a controller only lat and lon are set.
     [StructLayout(LayoutKind.Sequential)]
-    public struct OaPose
+    public unsafe struct OaPose
     {
         public double lat, lon;
         public double alt_ft;
@@ -104,6 +104,9 @@ namespace Openfsd.Adapters
         public int flaps;
         public int engines;
         public uint age_ms;
+        public double ground_alt_ft;
+        public int have_ground;
+        internal fixed int reserved[5];
     }
 
     // oa_own: the own aircraft, one simulator frame. OaSession.SetOwn sets the size.
@@ -121,6 +124,9 @@ namespace Openfsd.Adapters
         public int lights, config, flaps, engines;
         public int have_pressure_alt;
         public double pressure_alt_ft;
+        public double ground_alt_ft;
+        public int have_ground;
+        internal int reserved;
     }
 
     public sealed class OaPeer

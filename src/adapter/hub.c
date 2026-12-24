@@ -23,6 +23,14 @@
 #define REVERSE_MARGIN 1.5
 #define REVERSE_MAX_MS 1500.0
 
+/* How much of the caller's struct there is (see "ABI" in adapter.h). */
+static size_t theirs(uint32_t size, size_t first, size_t ours)
+{
+    if (size == 0)
+        return first;
+    return size < ours ? size : ours;
+}
+
 struct hub_node {
     hub_node *prev, *next;
     hub_node *mnext;       /* messages only: the next message */
@@ -352,6 +360,16 @@ int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms)
     return placed;
 }
 
+void hub_peer_pressure(hub *h, hub_peer *p, const v2c_pdelta *d)
+{
+    const v2c_pdelta *o = &p->pdelta; /* only this thread writes it */
+    if (o->known == d->known && o->to == d->to && o->t0 == d->t0)
+        return;
+    mutex_lock(&h->mu);
+    p->pdelta = *d;
+    mutex_unlock(&h->mu);
+}
+
 void hub_heard(hub *h, uint64_t t)
 {
     if (t <= h->rx_at) /* only this thread writes it */
@@ -581,6 +599,7 @@ void hub_clock(hub *h, uint64_t now, int64_t offset_us)
 typedef struct {
     v2_motion m;
     v2_blend b;
+    v2c_pdelta pd;
     uint64_t net_us;
     uint32_t age_ms;
     int teleported, place, stands;
@@ -593,6 +612,7 @@ static void pose_take(hub *h, hub_peer *p, uint64_t now, pose_src *s)
     int32_t age = v2_time_diff((uint32_t)(net_us(h, now) / 1000u), p->last_ms);
     s->m = p->m;
     s->b = p->blend;
+    s->pd = p->pdelta;
     s->net_us = net_us(h, at);
     s->age_ms = age > 0 ? (uint32_t)age : 0u;
     s->stands = at != now;
@@ -608,6 +628,7 @@ static void pose_make(const pose_src *s, oa_pose *out)
         return;
     }
     track_pose(&s->m, &s->b, s->net_us, out);
+    out->pressure_alt_ft += v2c_pdelta_at(&s->pd, (uint32_t)(s->net_us / 1000u));
     out->teleported = s->teleported;
     out->age_ms = s->age_ms;
     if (s->stands) {
@@ -771,7 +792,7 @@ int hub_next(hub *h, uint64_t now, oa_event *out)
     oa_event ev;
     pose_src ps;
     int got = 0, with_pose = 0;
-    size_t n = out->size > 0 && out->size < sizeof ev ? out->size : sizeof ev;
+    size_t n = theirs(out->size, offsetof(oa_event, msg) + HUB_FIRST(oa_msg, argv), sizeof ev);
     memset(&ev, 0, sizeof ev);
     mutex_lock(&h->mu);
     while (!got && h->head != NULL) {
@@ -884,7 +905,7 @@ int hub_connect(hub *h, const oa_login *in)
     if (in == NULL)
         return -1;
     memset(&l, 0, sizeof l);
-    memcpy(&l, in, in->size > 0 && in->size < sizeof l ? in->size : sizeof l);
+    memcpy(&l, in, theirs(in->size, HUB_FIRST(oa_login, reserved), sizeof l));
     pn = l.password ? strlen(l.password) : 0u;
     if (l.role < OA_PILOT || l.role > OA_OBSERVER || l.callsign == NULL || !v2_label_valid(slice_cstr(l.callsign)) ||
         l.cid == 0 || pn >= HUB_PASSWORD_MAX || l.rating < -1 || l.rating > 255)
@@ -978,7 +999,7 @@ int hub_set_own(hub *h, const oa_own *own, uint64_t now)
     if (own == NULL)
         return -1;
     memset(&o, 0, sizeof o);
-    memcpy(&o, own, own->size > 0 && own->size < sizeof o ? own->size : sizeof o);
+    memcpy(&o, own, theirs(own->size, HUB_FIRST(oa_own, reserved), sizeof o));
     if (!isfinite(o.lat) || !isfinite(o.lon) || !isfinite(o.alt_ft) || o.lat < -90.0 || o.lat > 90.0)
         return -1;
     mutex_lock(&h->mu);
@@ -1013,7 +1034,7 @@ int hub_set_controller(hub *h, const oa_controller *in)
     if (in == NULL)
         return -1;
     memset(&c, 0, sizeof c);
-    memcpy(&c, in, in->size > 0 && in->size < sizeof c ? in->size : sizeof c);
+    memcpy(&c, in, theirs(in->size, HUB_FIRST(oa_controller, lon), sizeof c));
     if (c.facility < 0 || c.facility > 6 || c.nfreq > 8u || c.ncentres < 1u || c.ncentres > 4u)
         return -1;
     for (i = 0; i < c.nfreq; i++)
@@ -1068,7 +1089,7 @@ void hub_set_holding(hub *h, int holding)
 
 void hub_get_status(hub *h, oa_status *out)
 {
-    size_t n = out->size > 0 && out->size < sizeof *out ? out->size : sizeof *out;
+    size_t n = theirs(out->size, HUB_FIRST(oa_status, callsign), sizeof *out);
     mutex_lock(&h->mu);
     h->st.size = (uint32_t)n;
     memcpy(out, &h->st, n);

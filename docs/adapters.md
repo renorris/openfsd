@@ -33,7 +33,8 @@ resume, hold and P2P are all the same code as `openfsd link` ([link.md](link.md)
 `src/adapter/` is a library for programs that are not openfsd's own: a v2 session in typed calls and
 events, without FSD text. Its C interface is one header,
 [`adapter.h`](../src/adapter/adapter.h) (the `oa_*` functions). The comment at its top says what a client
-can rely on: the order of events, reconnects, callsigns and threads.
+can rely on: the order of events, reconnects, callsigns and threads. Ship an adapter with the library it was
+built for: `oa_new` refuses an adapter that was built with an incompatible `adapter.h`.
 
 The library runs the session on a thread of its own and does what every client needs:
 
