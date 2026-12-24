@@ -27,6 +27,7 @@
 #include "crypto/noise.h"
 #include "net/loop.h"
 #include "store/store.h"
+#include "v2srv/internal.h"
 #include "v2srv/v2srv.h"
 
 #define SEC 1000000u
@@ -57,9 +58,14 @@ typedef struct {
     oa_peer *there;
     size_t nthere, capthere;
     char own[16];
-    uint64_t early[64];        /* who sent something without being there */
+    struct {
+        uint64_t id;
+        char name[16];
+    } early[64];               /* who sent something without being there, and under which name */
     unsigned nearly;
-    int late_ok;               /* the test: they come into view later */
+    uint64_t gone[64];         /* whose session has ended */
+    unsigned ngone;
+    int renames;               /* the test changes callsigns out of view */
 } promised;
 
 static oa_peer *there(promised *p, uint64_t id)
@@ -79,6 +85,16 @@ static int pose_sane(const oa_pose *p)
         if (!isfinite(v[i]))
             return 0;
     return fabs(p->lat) <= 90.0 && fabs(p->lon) <= 180.0;
+}
+
+static void cut(char *dst, size_t cap, const char *src)
+{
+    size_t n = src ? strlen(src) : 0u;
+    if (n >= cap)
+        n = cap - 1u;
+    if (n)
+        memcpy(dst, src, n);
+    dst[n] = '\0';
 }
 
 /* Is ev allowed now? */
@@ -108,7 +124,7 @@ static void promises(promised *p, const oa_event *ev)
         T_EQ_INT((int)p->nthere, 0); /* everyone left before */
         p->state = 0;
         p->offlines++;
-        p->nearly = 0;
+        p->nearly = p->ngone = 0;
         return;
     default: break;
     }
@@ -118,8 +134,22 @@ static void promises(promised *p, const oa_event *ev)
         T_ASSERT(m->from_name && m->to_name && m->target_name && m->name && m->text);
         for (i = 0; i < m->argc; i++)
             T_ASSERT(m->argv[i] != NULL);
-        if (m->from != 0 && there(p, m->from) == NULL)
-            p->early[p->nearly++ % 64u] = m->from;
+        if (m->from == 0)
+            return;
+        if (q != NULL || (q = there(p, m->from)) != NULL) {
+            T_EQ_STR(m->from_name, q->callsign);
+            return;
+        }
+        for (i = 0; i < p->ngone && i < 64u; i++)
+            T_ASSERT(p->gone[i] != m->from); /* nothing after the last PEER_LEAVE */
+        for (i = 0; i < p->nearly && i < 64u && p->early[i].id != m->from; i++) {
+        }
+        if (i == p->nearly || i == 64u)
+            i = p->nearly++ % 64u;
+        else if (!p->renames && strncmp(p->early[i].name, "UNKNOWN", 7) != 0)
+            T_EQ_STR(m->from_name, p->early[i].name);
+        p->early[i].id = m->from;
+        cut(p->early[i].name, sizeof p->early[i].name, m->from_name);
         return;
     }
     T_ASSERT(ev->peer.session == ev->session);
@@ -128,8 +158,9 @@ static void promises(promised *p, const oa_event *ev)
         T_ASSERT(strcmp(ev->peer.callsign, p->own) != 0);
         for (i = 0; i < p->nthere; i++)
             T_ASSERT(strcmp(p->there[i].callsign, ev->peer.callsign) != 0);
-        for (i = 0; i < p->nearly && i < 64u && !p->late_ok; i++)
-            T_ASSERT(p->early[i] != ev->session); /* its message should have waited */
+        for (i = 0; i < p->nearly && i < 64u; i++)
+            if (p->early[i].id == ev->session && !p->renames && strncmp(p->early[i].name, "UNKNOWN", 7) != 0)
+                T_EQ_STR(ev->peer.callsign, p->early[i].name); /* the name its messages had */
         if (ev->peer.kind == OA_PILOT)
             T_ASSERT(pose_sane(&ev->pose) && ev->pose.lat != 0.0);
         if (p->nthere == p->capthere) {
@@ -156,20 +187,12 @@ static void promises(promised *p, const oa_event *ev)
         T_ASSERT(pose_sane(&ev->pose));
     else if (ev->type == OA_EV_PEER_CHANGED)
         *q = ev->peer;
-    else if (ev->type == OA_EV_PEER_LEAVE)
+    else if (ev->type == OA_EV_PEER_LEAVE) {
+        if (ev->code != V2_UNBIND_OUT_OF_VIEW)
+            p->gone[p->ngone++ % 64u] = ev->session;
         *q = p->there[--p->nthere];
-    else
+    } else
         t_fail(__FILE__, __LINE__, "event type %d", ev->type);
-}
-
-static void cut(char *dst, size_t cap, const char *src)
-{
-    size_t n = src ? strlen(src) : 0u;
-    if (n >= cap)
-        n = cap - 1u;
-    if (n)
-        memcpy(dst, src, n);
-    dst[n] = '\0';
 }
 
 /* ---- clients on a simulated network ------------------------------------------------------- */
@@ -902,6 +925,8 @@ static void restart(int forgets)
     uint64_t id, cid;
     oa_peer p;
     oa_status st;
+    const rec *r;
+    int i;
     T_CASE(forgets ? "adapter: a restarted server that forgot everyone: nobody leaves or appears"
                    : "adapter: a server restart (resume): nobody leaves or appears");
     h_init(&h, 30u + (unsigned)forgets);
@@ -930,7 +955,14 @@ static void restart(int forgets)
     if (forgets)
         server_forgets(&h);
     server_up(&h);
+    for (i = 0; i < 1000 && (state_of(a) != 2 || state_of(c) != 2); i++)
+        h_run(&h, 10 * MS);
+    T_EQ_INT(a_text(c, "EIN1", "back again"), 0); /* perhaps before a has c in view again */
     h_run(&h, 15 * SEC);
+    r = find_msg(a, ma, OA_MSG_TEXT, NULL);
+    T_ASSERT(r != NULL && strcmp(r->mtext, "back again") == 0 && strcmp(r->from, "EIDW_TWR") == 0);
+    r = find_msg(b, 0, OA_MSG_TEXT, NULL);
+    T_ASSERT(r != NULL && strcmp(r->from, "EIN1") == 0);
     T_EQ_INT(state_of(a), 2);
     T_EQ_INT(a->pr.offlines + b->pr.offlines + c->pr.offlines, 0);
     T_EQ_INT(count(a, ma, OA_EV_RECONNECTING, NULL), 1);
@@ -1266,8 +1298,9 @@ static void test_names(void)
     T_EQ_INT(count(a, mark, OA_EV_PEER_RENAMED, NULL), 0);
     h_free(&h);
 
-    T_CASE("adapter: a pilot who writes right after login: the callsign, after PEER_APPEAR");
+    T_CASE("adapter: a pilot who writes right after login: at once, under the name PEER_APPEAR has");
     for (i = 0; i < 24; i++) {
+        uint64_t t0;
         int k;
         h_init(&h, 80u + (unsigned)i);
         a = a_new(&h, NULL);
@@ -1275,7 +1308,7 @@ static void test_names(void)
         c = a_new(&h, NULL);
         a_atc(a, "EIDW_TWR", 1005);
         a_place(a, 4, 118600, LAT0, LON0);
-        a_pilot(c, "BAW1", 1004);
+        a_pilot(c, i & 2 ? "EIN123" : "BAW1", 1004); /* perhaps of the same callsign */
         a_fly(c, parked2, 10);
         h.sn->out.delay_us = 30000;
         h.sn->out.jitter_us = 20000;
@@ -1285,14 +1318,12 @@ static void test_names(void)
             h_run(&h, 5 * MS);
         a_fly(b, turning, i & 1 ? 30 : 10);
         h_run(&h, (uint64_t)(i % 4) * 150u * MS);
+        t0 = h.sm.now;
         T_EQ_INT(a_text(b, "EIDW_TWR", "one"), 0);
-        T_EQ_INT(a_text(b, "BAW1", "hi"), 0);
         T_EQ_INT(a_text(b, "EIDW_TWR", "two"), 0);
         h_run(&h, 100 * MS);
         T_EQ_INT(a_text(b, "EIDW_TWR", "three"), 0);
         h_run(&h, 5 * SEC);
-        r = find_msg(c, 0, OA_MSG_TEXT, "EIN123");
-        T_ASSERT(r != NULL && find(c, 0, OA_EV_PEER_APPEAR, "EIN123", 0) < r);
         T_EQ_INT(count_msg(a, 0, OA_MSG_TEXT, NULL), 3);
         for (k = 0, mark = 0; k < 3; k++) {
             static const char *const say[] = {"one", "two", "three"};
@@ -1300,33 +1331,43 @@ static void test_names(void)
             T_ASSERT(r != NULL);
             if (r == NULL)
                 break;
-            T_EQ_STR(r->from, "EIN123");
+            T_EQ_STR(r->from, i & 2 ? "EIN123_2" : "EIN123");
             T_EQ_STR(r->mtext, say[k]);
-            T_ASSERT(find(a, 0, OA_EV_PEER_APPEAR, "EIN123", 0) < r);
+            T_ASSERT(r->t < t0 + 600u * MS); /* with the search for EIDW_TWR */
+            T_EQ_INT(count(a, 0, OA_EV_PEER_APPEAR, r->from), 1);
+            T_ASSERT(find(a, 0, OA_EV_PEER_APPEAR, r->from, 0)->session == r->from_id);
             mark = (size_t)(r - a->ev) + 1u;
         }
+        T_EQ_INT(count(a, 0, OA_EV_PEER_RENAMED, NULL) + count(a, 0, OA_EV_PEER_LEAVE, NULL), 0);
         h_free(&h);
     }
 
-    T_CASE("adapter: a pilot who writes before the aircraft is there is not in view yet");
+    T_CASE("adapter: a pilot writes, and starts to fly later");
     h_init(&h, 110);
     a = a_new(&h, NULL);
     b = a_new(&h, NULL);
     a_atc(a, "EIDW_TWR", 1005);
     a_place(a, 4, 118600, LAT0, LON0);
-    a->pr.late_ok = 1;
     h_run(&h, 3 * SEC);
     a_pilot(b, "EIN123", 1003);
     h_run(&h, 1 * SEC);
     T_EQ_INT(a_text(b, "EIDW_TWR", "loading"), 0);
-    h_run(&h, 2 * SEC);
-    T_EQ_INT(count_msg(a, 0, OA_MSG_TEXT, NULL), 0);
-    h_run(&h, 500 * MS);
-    T_EQ_INT(count_msg(a, 0, OA_MSG_TEXT, "loading"), 1); /* it does not wait forever */
+    h_run(&h, 300 * MS);
+    T_EQ_INT(count_msg(a, 0, OA_MSG_TEXT, "loading"), 1);
+    h_run(&h, 5 * SEC);
     T_EQ_INT(count(a, 0, OA_EV_PEER_APPEAR, NULL), 0);
     a_fly(b, parked, 10);
     h_run(&h, 3 * SEC);
     T_EQ_INT(count(a, 0, OA_EV_PEER_APPEAR, "EIN123"), 1);
+
+    T_CASE("adapter: who logs off and on again has the same callsign");
+    mark = a->nev;
+    hub_disconnect(b->hb);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(count(a, mark, OA_EV_PEER_LEAVE, "EIN123"), 1);
+    a_pilot(b, "EIN123", 1003);
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(count(a, mark, OA_EV_PEER_APPEAR, "EIN123"), 1);
     h_free(&h);
 }
 
@@ -1372,6 +1413,104 @@ static void far_away(double t, oa_own *o)
     o->on_ground = 1;
 }
 
+/* The callsign is changed on the server's side of the client. */
+static void relabel(at *t, const char *label)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_LABEL_SET);
+    m.u.label_set.label = slice_cstr(label);
+    T_EQ_INT(v2c_send(acore_v2c(t->a), &m), 0);
+}
+
+static void test_strangers(void)
+{
+    ah h;
+    at *a, *s, *q, *u;
+    const rec *r;
+    size_t mark, i;
+    T_CASE("adapter: a controller out of view writes: at once, under the callsign");
+    h_init(&h, 120);
+    a = a_new(&h, NULL);
+    s = a_new(&h, NULL);
+    q = a_new(&h, NULL);
+    u = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_atc(s, "YSSY_TWR", 1005);
+    a_place(s, 4, 120500, -33.9, 151.2);
+    a_pilot(q, "QFA1", 1004);
+    a_atc(u, "YMML_TWR", 1002);
+    a_place(u, 4, 120500, -37.7, 144.8);
+    a_fly(a, parked, 10);
+    a_fly(q, far_away, 10);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(count(a, 0, OA_EV_PEER_APPEAR, NULL), 0);
+    T_EQ_INT(a_text(s, "EIN1", "hello from Sydney"), 0);
+    h_run(&h, 600 * MS); /* with the search for EIN1 */
+    r = find_msg(a, 0, OA_MSG_TEXT, "YSSY_TWR");
+    T_ASSERT(r != NULL && strcmp(r->mtext, "hello from Sydney") == 0);
+
+    T_EQ_INT(a_text(q, "EIN1", "and from the air"), 0); /* a pilot, too */
+    h_run(&h, 600 * MS);
+    r = find_msg(a, 0, OA_MSG_TEXT, "QFA1");
+    T_ASSERT(r != NULL && strcmp(r->mtext, "and from the air") == 0);
+
+    T_CASE("adapter: someone out of view changes the callsign");
+    mark = a->nev;
+    a->pr.renames = 1;
+    relabel(s, "YSSY_APP");
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(a_text(s, "EIN1", "new name"), 0);
+    h_run(&h, 200 * MS);
+    r = find_msg(a, mark, OA_MSG_TEXT, NULL);
+    T_ASSERT(r != NULL && strcmp(r->from, "YSSY_APP") == 0);
+    T_EQ_INT(count(a, mark, OA_EV_PEER_RENAMED, NULL), 0); /* it is no peer */
+
+    T_CASE("adapter: an older server does not say who it is: UNKNOWN, and the answer arrives");
+    {
+        v2s_sess *x;
+        for (x = h.v->all; x != NULL; x = x->all_next)
+            x->client_caps = 0;
+    }
+    mark = a->nev;
+    T_EQ_INT(a_text(u, "EIN1", "who am I"), 0);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(count_msg(a, mark, OA_MSG_TEXT, NULL), 0);
+    h_run(&h, 1 * SEC);
+    r = find_msg(a, mark, OA_MSG_TEXT, "UNKNOWN");
+    T_ASSERT(r != NULL && strcmp(r->mtext, "who am I") == 0);
+    T_EQ_INT(a_text(a, "UNKNOWN", "no idea"), 0);
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(count_msg(u, 0, OA_MSG_TEXT, "no idea"), 1);
+    h_free(&h);
+
+    T_CASE("adapter: a peer changes the callsign: one PEER_RENAMED, before the next message");
+    for (i = 0; i < 12; i++) {
+        h_init(&h, 130u + i);
+        a = a_new(&h, NULL);
+        q = a_new(&h, NULL);
+        a_pilot(a, "EIN1", 1003);
+        a_pilot(q, "BAW1", 1004);
+        a_fly(a, parked, 10);
+        a_fly(q, parked2, 10);
+        h.sn->out.delay_us = 30000;
+        h.sn->out.jitter_us = 20000;
+        h_run(&h, 5 * SEC + i * 90u * MS);
+        mark = a->nev;
+        relabel(q, "BAW9");
+        T_EQ_INT(a_text(q, "EIN1", "it is me"), 0);
+        h_run(&h, 6 * SEC);
+        T_EQ_INT(count(a, mark, OA_EV_PEER_RENAMED, NULL), 1);
+        r = find_msg(a, mark, OA_MSG_TEXT, "BAW9");
+        T_ASSERT(r != NULL && find(a, mark, OA_EV_PEER_RENAMED, "BAW9", 0) < r);
+        relabel(q, "EIN1"); /* the callsign of the one who looks */
+        h_run(&h, 3 * SEC);
+        T_EQ_INT(count(a, mark, OA_EV_PEER_RENAMED, NULL), 2);
+        T_EQ_INT(count(a, mark, OA_EV_PEER_RENAMED, "EIN1_2"), 1);
+        T_EQ_INT(count(a, mark, OA_EV_PEER_APPEAR, NULL) + count(a, mark, OA_EV_PEER_LEAVE, NULL), 0);
+        h_free(&h);
+    }
+}
+
 static void test_messages(void)
 {
     ah h;
@@ -1398,7 +1537,7 @@ static void test_messages(void)
     r = find_msg(b, 0, OA_MSG_TEXT, NULL);
     T_ASSERT(r != NULL && strcmp(r->mtext, "hello down under") == 0);
     if (r != NULL)
-        T_EQ_INT(a_text(b, r->from, "g'day"), 0); /* whatever name it came under */
+        T_EQ_INT(a_text(b, r->from, "g'day"), 0);
     h_run(&h, 3 * SEC);
     r = find_msg(a, 0, OA_MSG_TEXT, "QFA1");
     T_ASSERT(r != NULL && strcmp(r->mtext, "g'day") == 0);
@@ -1836,6 +1975,7 @@ static void test_queue(void)
     hub *h = hub_new(NULL, NULL);
     promised pr;
     hub_peer *p[FP];
+    uint64_t id[FP];
     sim rng;
     unsigned step, i, gen = 0, serial = 0;
     int up = 0;
@@ -1847,7 +1987,9 @@ static void test_queue(void)
     memset(big, 'x', sizeof big - 1u);
     big[sizeof big - 1u] = '\0';
     cut(pr.own, sizeof pr.own, "EIDW_TWR");
-    pr.late_ok = 1; /* they wrote while they were there, unseen by a client that fell behind */
+    pr.renames = 1;
+    for (i = 0; i < FP; i++)
+        id[i] = 1000u + i;
     sim_init(&rng, 5);
     hub_clock(h, 0, 0);
     for (step = 0; step < 200000; step++) {
@@ -1871,7 +2013,7 @@ static void test_queue(void)
         } else if (p[k] == NULL) {
             oa_peer pi;
             memset(&pi, 0, sizeof pi);
-            pi.session = 1000u + k; /* the same person comes back */
+            pi.session = id[k]; /* the same person comes back */
             pi.kind = k % 3u ? OA_PILOT : OA_ATC;
             cut(pi.callsign, sizeof pi.callsign, "A");
             pi.callsign[1] = (char)('A' + k / 26u);
@@ -1885,6 +2027,8 @@ static void test_queue(void)
         } else if (what < 300) {
             hub_peer_drop(h, p[k], 1 + (int)(what % 4u));
             p[k] = NULL;
+            if (what % 4u != 0)
+                id[k] += FP; /* logged off: another session the next time */
         } else if (what < 400) {
             oa_peer pi = p[k]->info;
             pi.callsign[0] = pi.callsign[0] == 'A' ? 'B' : 'A';
@@ -1911,10 +2055,39 @@ static void test_queue(void)
     take_some(h, &pr, 1000000);
     T_EQ_INT((int)hub_queued(h, NULL), 0);
     for (i = 0; i < FP; i++) {
-        const oa_peer *q = there(&pr, 1000u + i);
+        const oa_peer *q = there(&pr, id[i]);
         T_ASSERT((q != NULL) == (p[i] != NULL && p[i]->shown));
         if (q != NULL && p[i] != NULL)
             T_ASSERT(strcmp(q->callsign, p[i]->info.callsign) == 0 && strcmp(q->aircraft, p[i]->info.aircraft) == 0);
+    }
+
+    T_CASE("adapter: a client that is behind: messages have the name of the PEER_APPEAR to come");
+    if (up)
+        hub_end(h, gen, OA_OFF_ERROR, 0, "over");
+    take_some(h, &pr, 1000000);
+    pr.renames = 0;
+    T_EQ_INT(hub_login_ok(h), 0);
+    gen++;
+    hub_session(h, OA_EV_CONNECTING, 0, 0, "");
+    hub_session(h, OA_EV_ONLINE, 0, 1, "");
+    up = 1;
+    {
+        oa_peer pi;
+        hub_peer *q;
+        oa_msg m = msg(OA_MSG_TEXT, OA_TO_PEER, "", "x");
+        memset(&pi, 0, sizeof pi);
+        pi.session = 5;
+        pi.kind = OA_ATC;
+        cut(pi.callsign, sizeof pi.callsign, "OLD");
+        m.from = 5;
+        m.from_name = "OLD";
+        hub_message(h, &m, NULL);
+        q = hub_peer_add(h, &pi, 5);
+        cut(pi.callsign, sizeof pi.callsign, "NEW");
+        hub_peer_update(h, q, &pi);
+        hub_peer_show(h, q);
+        take_some(h, &pr, 1000000); /* the checker compares */
+        T_ASSERT(there(&pr, 5) != NULL);
     }
 
     T_CASE("adapter: too many messages: the oldest go");
@@ -2226,6 +2399,7 @@ void suite_adapter(void)
     test_kill();
     test_names();
     test_first_traffic();
+    test_strangers();
     test_messages();
     test_device();
     test_p2p();
