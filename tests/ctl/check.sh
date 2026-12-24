@@ -112,6 +112,27 @@ t_eq "$(dv 8 v1.0-beta.9 v2.0.0-rc.1 v2.0.0-dev.7)" v2.0.0-rc.1.dev.8 "dev-versi
 t_eq "$(dv 9 v2.0.0-rc.1 v2.0.0 v2.0.0-rc.1.dev.8)" v2.0.1-dev.9 "dev-version after a release"
 t_eq "$(dv 10 v2.0.0 v2.1.0-rc.2 v2.1.0-rc.10 v2.0.1-dev.9)" v2.1.0-rc.10.dev.10 "dev-version highest rc"
 t_eq "$(dv 11 v2.9.0 v2.10.0)" v2.10.1-dev.11 "dev-version numeric order"
+# the container image's tags (tools/image-tags.sh): moving tags only move forward
+it() { sh tools/image-tags.sh "$@" | paste -sd' ' -; }
+t_eq "$(it v2.0.0-dev.16 v1.0-beta.9 v2.0.0-dev.15)" "2 dev" "image tags: a dev build while there is no other v2"
+t_eq "$(it v2.0.0-rc.1 v2.0.0-dev.16)" "2.0.0-rc.1 2 beta dev" "image tags: the first candidate"
+t_eq "$(it v2.0.0-rc.1.dev.20 v2.0.0-rc.1)" "dev" "image tags: a dev build after a candidate"
+t_eq "$(it v2.0.0 v2.0.0-rc.1)" "2.0.0 2.0 2 latest beta dev" "image tags: the first release"
+t_eq "$(it v2.1.0-rc.1 v2.0.0)" "2.1.0-rc.1 beta dev" "image tags: a candidate after a release"
+t_eq "$(it v2.0.5 v2.1.0 v2.0.4)" "2.0.5 2.0" "image tags: a fix to an older line"
+t_eq "$(it v2.1.10 v2.1.9)" "2.1.10 2.1 2 latest beta dev" "image tags: numeric order"
+for v in fsd-latest web-latest v1 v2.0 ''; do
+    sh tools/image-tags.sh "$v" v2.0.0 >/dev/null 2>&1 && fail "image-tags takes '$v' for a version"
+done
+# the compose file: the published image, the older release's service names and volume
+need docker-compose.yml 'image: ghcr.io/renorris/openfsd:2' "the image docker compose runs"
+for f in '  fsd:' '  fsdweb:' '  sqlite:' '- sqlite:/old:ro' 'condition: service_completed_successfully' '"migrate", "--once"'; do
+    need docker-compose.yml "$f" "docker compose up in an older checkout upgrades it"
+done
+for f in '  fsd:' '  fsdweb:' '  sqlite:'; do
+    need tests/fixtures/legacy/v1.0-docker-compose.yml "$f" "the older compose file"
+done
+grep -nE '(fsd|web)-latest' docker-compose.yml .github/workflows/release.yml && fail "the older servers' image tags are used"
 ch_valid dev && ch_valid beta && ch_valid stable && ! ch_valid nightly || fail "ch_valid"
 ver_is_release v2.1.0 || fail "ver_is_release v2.1.0"
 ver_is_release v1.0-beta.9-385-ga5dec1d && fail "ver_is_release of a git describe"
@@ -140,6 +161,9 @@ validate OPENFSD_FSD_MAX_PER_IP x >/dev/null && fail "validate int rejects"
 validate OPENFSD_P2P on >/dev/null || fail "validate onoff"
 validate OPENFSD_HTTP_ADDR :8000 >/dev/null || fail "validate addr"
 validate OPENFSD_HTTP_ADDR nope >/dev/null && fail "validate addr rejects"
+validate OPENFSD_FSD_LEGACY :6809,127.0.0.1:6812 >/dev/null || fail "validate addrs"
+validate OPENFSD_FSD_LEGACY :6809,nope >/dev/null && fail "validate addrs rejects"
+validate OPENFSD_FSD_LEGACY off >/dev/null || fail "validate addrs off"
 validate OPENFSD_BACKUP_INTERVAL 6h >/dev/null || fail "validate dur"
 validate OPENFSD_RELAY_POLICY sometimes >/dev/null && fail "validate enum rejects"
 t_eq "$(json_str 'a"b\c')" '"a\"b\\c"' "json_str"

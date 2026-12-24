@@ -55,7 +55,7 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | see above | the host named in the join link |
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | the edge number, which is the top 16 bits of every session id (1–65535) |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` per handshake thread (`2000` on 8 CPUs), `500` on one CPU | new connections per second from all clients together. Clients over the limit retry, so a reconnect storm cannot starve the sessions already up. `0` means no limit |
-| `--p2p on\|off` | `OPENFSD_P2P` | `on` | server-vetted peer to peer between users who both opt in ([p2p.md](p2p.md)) |
+| `--p2p on\|off` | `OPENFSD_P2P` | `off` | server-vetted peer to peer between users who both opt in ([p2p.md](p2p.md)) |
 | `--p2p-range-nm N` | `OPENFSD_P2P_RANGE_NM` | `5` | close range for a peering ticket, 0.5–50 nm |
 | `--p2p-peers N` | `OPENFSD_P2P_PEERS` | `8` | direct peers per session, 1–16 |
 | `--flight-plan-relink D` | `OPENFSD_FLIGHT_PLAN_RELINK` | `24h` | how long after its last use a stored flight plan is attached again when its account connects with its label ([flight plans](#flight-plans)); `90m`, `24h`, `2d`, at least `1m`. Give the core and every edge the same value |

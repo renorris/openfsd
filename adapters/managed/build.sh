@@ -56,6 +56,16 @@ if [ -z "$lib" ]; then
 fi
 [ -f "$lib" ] || { echo "build.sh: no $lib" >&2; exit 1; }
 
+# FILE: stop unless it is a Windows program or library of this bitness
+check_bits() {
+    local at machine want=014c
+    [ "$arch" = x64 ] && want=8664
+    at=$(od -An -tu4 -j60 -N4 "$1" | tr -d ' ')
+    machine=$(od -An -tx1 -j$((at + 4)) -N2 "$1" | awk '{print $2 $1}')
+    [ "$machine" = $want ] || { echo "build.sh: $1 is not for $arch (machine $machine)" >&2; exit 1; }
+}
+check_bits "$lib"
+
 work=$root/build/managed/$id
 rm -rf "$work"
 mkdir -p "$work" "$out"
@@ -65,7 +75,7 @@ out=$(cd "$out" && pwd)
 "$DOTNET" restore "$here/src/Openfsd.Adapters.Launcher/Openfsd.Adapters.Launcher.csproj" --locked-mode -v:quiet
 "$DOTNET" build "$here/src/Openfsd.Adapters.Launcher/Openfsd.Adapters.Launcher.csproj" -c Release --no-restore -nologo -v:quiet \
     -p:AdapterId="$id" -p:AdapterProgram="$program" -p:AdapterRid="win7-$arch" -p:Version="$version"
-launcher=$here/src/Openfsd.Adapters.Launcher/bin/Release/$program
+launcher=$here/src/Openfsd.Adapters.Launcher/bin/Release/$program-win7-$arch
 
 # PROJECT DIR: build a project that imports Glue.props, wherever it lies
 glue_build() {
@@ -77,6 +87,7 @@ glue_build() {
 glue_build "$glue" "$work/glue"
 [ -f "$work/glue/bin/Openfsd.Adapter.$id.dll" ] || { echo "build.sh: $glue did not build Openfsd.Adapter.$id.dll" >&2; exit 1; }
 
+check_bits "$launcher/$program.exe"
 cp "$launcher/$program.exe" "$launcher/$program.exe.config" "$launcher/Openfsd.Adapters.dll" "$launcher/0Harmony.dll" "$out/"
 cp "$work"/glue/bin/*.dll "$out/"
 cp "$lib" "$out/openfsd_adapter.dll"

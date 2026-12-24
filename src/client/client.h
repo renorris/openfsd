@@ -246,6 +246,9 @@ void v2c_set_device(v2c *c, const uint8_t *secret, const char *name, int login, 
  * before the first time sample ever; v2c_time_valid says when there was one). */
 uint32_t v2c_network_ms(const v2c *c, uint64_t now);
 int v2c_time_valid(const v2c *c);
+/* Network time minus the endpoint's clock, in us (what v2c_network_ms adds):
+ * for a host that evaluates models on another thread. */
+int64_t v2c_clock_offset_us(const v2c *c);
 
 /* Send a reliable message. Fields naming the sender (from) are set by the
  * core. 0, or -1 (offline, invalid, or the send buffer is full). */

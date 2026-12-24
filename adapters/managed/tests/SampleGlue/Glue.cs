@@ -63,6 +63,14 @@ namespace SampleGlue
             h.Session.Handler = OnEvent;
             h.Patch(named("Connect"), typeof(SampleClientGlue), prefix: "Connect");
             h.Patch(named("SendText"), typeof(SampleClientGlue), prefix: "SendText");
+            h.Patch(Il.One(Il.Types(h.Client).SelectMany(t => t.GetMethods(Il.All)).Where(m => m.Name == "StartAgain"), "restart"),
+                typeof(SampleClientGlue), prefix: "Restart");
+        }
+
+        private static bool Restart()
+        {
+            host.RestartClient();
+            return false;
         }
 
         // The client's logic asks to go online: on its UI thread, whose loop runs now.

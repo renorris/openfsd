@@ -31,6 +31,16 @@ void mutex_destroy(mutex_t *m);
 void mutex_lock(mutex_t *m);
 void mutex_unlock(mutex_t *m);
 
+/* One lock for the whole process, ready without initialization: for the few
+ * things a library keeps per process (one-time setup, shared files). Code
+ * that holds it may log. */
+void process_lock(void);
+void process_unlock(void);
+/* A second one, for a library's log sink alone. It is taken inside every
+ * log_* call, so code that holds it must not log. */
+void process_log_lock(void);
+void process_log_unlock(void);
+
 void cond_init(cond_t *c);
 void cond_destroy(cond_t *c);
 void cond_wait(cond_t *c, mutex_t *m);

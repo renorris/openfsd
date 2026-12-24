@@ -1,0 +1,435 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The oa_* functions (see adapter.h): the library's thread, its event loop
+ * and sockets, and the state directory, around the hub and the session core. */
+#include "adapter/adapter.h"
+
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "adapter/core.h"
+#include "adapter/hub.h"
+#include "adapter/state.h"
+#include "core/buf.h"
+#include "core/log.h"
+#include "crypto/aead.h"
+#include "crypto/crypto.h"
+#include "net/loop.h"
+#include "net/sock.h"
+#include "transport/driver.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
+
+#define MAX_V2C 4u
+#define LOGOFF_US 400000u   /* oa_free waits this long for the server to take the logoff */
+#define HOLD_MAX_S 86400
+
+typedef char abi_matches[OA_ABI == 1 && sizeof(oa_event) > sizeof(oa_msg) ? 1 : -1];
+
+struct oa {
+    oa_config cfg;             /* the callbacks; its strings are not kept */
+    hub *h;
+    loop *lp;
+    acore *core;
+    sock_t wake[2];
+    thread_t thr;
+    int threaded;
+    mutex_t mu;
+    int stop;
+    /* the library's thread */
+    v2c *v2[MAX_V2C];
+    size_t nv2;
+    astate st;
+    int have_state;
+};
+
+/* The log lines of the process go to the oldest adapter with a callback. The
+ * list has a lock of its own: code under process_lock logs. */
+#define MAX_LOGS 8u
+static oa *g_logs[MAX_LOGS];
+static size_t g_nlogs;
+
+void oa_config_init(oa_config *cfg)
+{
+    memset(cfg, 0, sizeof *cfg);
+    cfg->size = sizeof *cfg;
+    cfg->abi = OA_ABI;
+    cfg->p2p = OA_P2P_UNSET;
+    cfg->hold_s = 60;
+    cfg->log_level = OA_LOG_INFO;
+}
+
+const char *oa_version(void) { return "openfsd-adapter " OPENFSD_VERSION; }
+
+static void set_err(char *err, size_t cap, const char *msg)
+{
+    size_t n = strlen(msg);
+    if (err == NULL || cap == 0)
+        return;
+    if (n >= cap)
+        n = cap - 1u;
+    memcpy(err, msg, n);
+    err[n] = '\0';
+}
+
+static void log_to_client(void *ud, log_level lvl, const char *line)
+{
+    (void)ud;
+    process_log_lock();
+    if (g_nlogs > 0)
+        g_logs[0]->cfg.log(g_logs[0]->cfg.ud, (int32_t)lvl, line);
+    process_log_unlock();
+}
+
+static void log_add(oa *k)
+{
+    process_log_lock();
+    if (g_nlogs < MAX_LOGS) {
+        g_logs[g_nlogs++] = k;
+        if (g_nlogs == 1)
+            log_set_sink(log_to_client, NULL);
+    }
+    process_log_unlock();
+}
+
+static void log_remove(const oa *k)
+{
+    size_t i;
+    process_log_lock();
+    for (i = 0; i < g_nlogs && g_logs[i] != k; i++) {
+    }
+    if (i < g_nlogs) {
+        for (g_nlogs--; i < g_nlogs; i++)
+            g_logs[i] = g_logs[i + 1u];
+        if (g_nlogs == 0)
+            log_set_sink(NULL, NULL);
+    }
+    process_log_unlock();
+}
+
+/* ---- the core's hooks (the library's thread) ------------------------------------- */
+
+static int v2_created(void *ud, v2c *c)
+{
+    oa *k = ud;
+    if (k->nv2 == MAX_V2C || v2c_attach(c, k->lp) != 0) {
+        log_error("adapter: cannot open a UDP socket");
+        return -1;
+    }
+    k->v2[k->nv2++] = c;
+    return 0;
+}
+
+static void v2_freeing(void *ud, v2c *c)
+{
+    oa *k = ud;
+    size_t i;
+    for (i = 0; i < k->nv2; i++)
+        if (k->v2[i] == c) {
+            k->v2[i] = k->v2[--k->nv2];
+            return;
+        }
+}
+
+/* Several adapters may share a state directory (a controller client's ATIS is
+ * a session of its own): read it again before each use, and keep one resume
+ * file per role and callsign. */
+static void reload(oa *k)
+{
+    char dir[sizeof k->st.dir]; /* astate_load clears the struct first */
+    memcpy(dir, k->st.dir, sizeof dir);
+    (void)astate_load(&k->st, dir);
+}
+
+static int dev_registered(void *ud, const char *network, uint32_t cid)
+{
+    oa *k = ud;
+    reload(k);
+    return astate_device_registered(&k->st, network, cid);
+}
+
+static void dev_remember(void *ud, const char *network, uint32_t cid, int registered)
+{
+    oa *k = ud;
+    process_lock();
+    reload(k);
+    astate_remember(&k->st, network, cid, registered);
+    process_unlock();
+}
+
+static int resume_path(oa *k, int role, const char *callsign, char *out, size_t cap)
+{
+    static const char *const roles[] = {"", "pilot", "atc", "observer"};
+    buf b;
+    int r;
+    buf_init(&b, 64);
+    buf_puts(&b, "resume-");
+    buf_puts(&b, roles[role]);
+    buf_putc(&b, '-');
+    buf_puts(&b, callsign);
+    buf_puts(&b, ".state");
+    buf_putc(&b, '\0');
+    r = b.err ? -1 : astate_path(&k->st, b.p, out, cap);
+    buf_free(&b);
+    return r;
+}
+
+static void resume_save(void *ud, int role, const char *callsign, const astate_resume *r)
+{
+    char path[640];
+    if (resume_path(ud, role, callsign, path, sizeof path) == 0)
+        astate_resume_write(path, r);
+}
+
+static int resume_load(void *ud, int role, const char *callsign, astate_resume *out)
+{
+    char path[640];
+    return resume_path(ud, role, callsign, path, sizeof path) == 0 &&
+           astate_resume_read(path, (long long)time(NULL), out);
+}
+
+/* ---- the thread --------------------------------------------------------------------- */
+
+/* From any thread, with the hub's mutex held: a call waits. */
+static void poke(void *ud)
+{
+    oa *k = ud;
+    (void)sock_send(k->wake[1], "w", 1);
+}
+
+static void on_wake(loop *l, sock_t s, unsigned events, void *ud)
+{
+    char tmp[64];
+    (void)l;
+    (void)events;
+    (void)ud;
+    while (sock_recv(s, tmp, sizeof tmp) > 0) {
+    }
+}
+
+static void service(oa *k)
+{
+    size_t i;
+    for (i = 0; i < k->nv2; i++)
+        v2c_service(k->v2[i]);
+}
+
+static int stopping(oa *k)
+{
+    int r;
+    mutex_lock(&k->mu);
+    r = k->stop;
+    mutex_unlock(&k->mu);
+    return r;
+}
+
+/* One pass: wait (until next at most), then everything that is due. */
+static uint64_t pass(oa *k, uint64_t next)
+{
+    uint64_t now = tp_driver_now(), wait = next > now ? (next - now + 999u) / 1000u : 0u;
+    int t = wait > 1000u ? 1000 : (int)wait;
+    size_t i;
+    for (i = 0; i < k->nv2; i++)
+        t = v2c_timeout_ms(k->v2[i], t);
+    (void)loop_run_once(k->lp, t);
+    service(k);
+    next = acore_poll(k->core, tp_driver_now());
+    service(k);
+    return next;
+}
+
+static void run(void *arg)
+{
+    oa *k = arg;
+    uint64_t next = 0, end;
+    while (!stopping(k)) {
+        next = pass(k, next);
+        if (hub_wake_due(k->h, tp_driver_now()) && k->cfg.wake)
+            k->cfg.wake(k->cfg.ud);
+    }
+    /* Log off, and stay until the server has it (or a moment). */
+    acore_logoff(k->core, tp_driver_now());
+    service(k);
+    end = tp_driver_now() + LOGOFF_US;
+    while (k->nv2 > 0 && tp_driver_now() < end) {
+        tp_conn_stats cs;
+        size_t i, busy = 0;
+        for (i = 0; i < k->nv2; i++)
+            busy += v2c_conn_stats(k->v2[i], &cs) == 0 && cs.bytes_in_flight > 0;
+        if (busy == 0)
+            break;
+        (void)pass(k, tp_driver_now() + 10000u);
+    }
+}
+
+/* ---- lifecycle ------------------------------------------------------------------------ */
+
+static int open_state(oa *k, const char *dir, acore_config *cc, uint8_t dev[64])
+{
+    int r;
+    process_lock(); /* the first one makes the device key */
+    r = astate_load(&k->st, dir) != 0 || astate_device_key(&k->st, dev) != 0 ? -1 : 0;
+    process_unlock();
+    if (r != 0)
+        return -1;
+    k->have_state = 1;
+    cc->device_secret = dev;
+    cc->dev_registered = dev_registered;
+    cc->dev_remember = dev_remember;
+    cc->resume_save = resume_save;
+    cc->resume_load = resume_load;
+    return 0;
+}
+
+/* The caller's choice wins and is remembered; else the stored one. */
+static int choose_p2p(oa *k, const oa_config *cfg, acore_config *cc)
+{
+    int changed = 0;
+    if (!k->have_state)
+        k->st.p2p = ASTATE_P2P_UNSET;
+    if (cfg->p2p_group != NULL && strcmp(cfg->p2p_group, k->st.p2p_group) != 0) {
+        if (strlen(cfg->p2p_group) >= sizeof k->st.p2p_group)
+            return -1;
+        memcpy(k->st.p2p_group, cfg->p2p_group, strlen(cfg->p2p_group) + 1u);
+        changed = 1;
+    }
+    if (cfg->p2p < OA_P2P_UNSET || cfg->p2p > OA_P2P_NEARBY)
+        return -1;
+    if (cfg->p2p != OA_P2P_UNSET && cfg->p2p != k->st.p2p) {
+        k->st.p2p = cfg->p2p;
+        changed = 1;
+    }
+    if (changed && k->have_state)
+        (void)astate_save(&k->st);
+    cc->p2p = k->st.p2p;
+    cc->p2p_group = k->st.p2p_group;
+    return 0;
+}
+
+static const char *start(oa *k, const oa_config *cfg)
+{
+    static int sockets_ready;
+    int ready;
+    acore_config cc;
+    v2c_config vc;
+    uint8_t dev[64];
+    char network[2 * 32 + 1];
+    process_lock();
+    ready = sockets_ready = sockets_ready || sock_global_init() == 0;
+    process_unlock();
+    if (!ready)
+        return "socket setup failed";
+    memset(&cc, 0, sizeof cc);
+    v2c_config_defaults(&vc);
+    if (cfg->join_link == NULL || v2c_config_link(&vc, cfg->join_link) != 0)
+        return "the join link is malformed or its host does not resolve";
+    hex_encode(vc.servers[0].pub, 32, network);
+    network[64] = '\0';
+    memcpy(cc.servers, vc.servers, sizeof cc.servers);
+    cc.nservers = vc.nservers;
+    cc.network = network;
+    cc.client_name = cfg->client_name;
+    if (cfg->state_dir != NULL && open_state(k, cfg->state_dir, &cc, dev) != 0)
+        return "cannot use the state directory";
+    if (choose_p2p(k, cfg, &cc) != 0)
+        return "bad peer-to-peer setting";
+    cc.hold_ms = cfg->hold_s > 0 ? (uint32_t)(cfg->hold_s > HOLD_MAX_S ? HOLD_MAX_S : cfg->hold_s) * 1000u : 0u;
+    cc.position_ms = cfg->position_ms;
+    cc.v2c_created = v2_created;
+    cc.v2c_freeing = v2_freeing;
+    cc.ud = k;
+    k->lp = loop_new();
+    if (k->lp == NULL || sock_pair(k->wake) != 0)
+        return "event loop setup failed";
+    (void)sock_set_nonblocking(k->wake[0]);
+    (void)sock_set_nonblocking(k->wake[1]);
+    if (loop_add(k->lp, k->wake[0], LOOP_READ, on_wake, k) != 0)
+        return "event loop setup failed";
+    k->h = hub_new(poke, k);
+    if (k->h == NULL)
+        return "out of memory";
+    k->core = acore_new(&cc, k->h, tp_driver_now());
+    crypto_wipe_mem(dev, sizeof dev);
+    if (k->core == NULL)
+        return "out of memory";
+    if (thread_start(&k->thr, run, k) != 0)
+        return "cannot start a thread";
+    k->threaded = 1;
+    return NULL;
+}
+
+oa *oa_new(const oa_config *in, char *err, size_t err_cap)
+{
+    oa_config cfg;
+    oa *k;
+    const char *why;
+    set_err(err, err_cap, "");
+    if (in == NULL || in->abi < 1u || in->abi > OA_ABI || in->size < sizeof cfg.size + sizeof cfg.abi) {
+        set_err(err, err_cap, "bad configuration: oa_config_init first");
+        return NULL;
+    }
+    oa_config_init(&cfg);
+    memcpy(&cfg, in, in->size < sizeof cfg ? in->size : sizeof cfg);
+    k = calloc(1, sizeof *k);
+    if (k == NULL) {
+        set_err(err, err_cap, "out of memory");
+        return NULL;
+    }
+    k->cfg = cfg;
+    k->cfg.join_link = k->cfg.state_dir = k->cfg.client_name = k->cfg.p2p_group = NULL;
+    k->wake[0] = k->wake[1] = SOCK_INVALID;
+    mutex_init(&k->mu);
+    if (cfg.log != NULL)
+        log_add(k);
+    log_set_level(cfg.log_level <= OA_LOG_DEBUG  ? LOG_DEBUG
+                  : cfg.log_level == OA_LOG_INFO ? LOG_INFO
+                  : cfg.log_level == OA_LOG_WARN ? LOG_WARN
+                                                 : LOG_ERROR);
+    why = start(k, &cfg);
+    if (why != NULL) {
+        set_err(err, err_cap, why);
+        oa_free(k);
+        return NULL;
+    }
+    return k;
+}
+
+void oa_free(oa *k)
+{
+    if (k == NULL)
+        return;
+    if (k->threaded) {
+        mutex_lock(&k->mu);
+        k->stop = 1;
+        mutex_unlock(&k->mu);
+        poke(k);
+        thread_join(k->thr);
+    }
+    acore_free(k->core);
+    hub_free(k->h);
+    if (k->wake[0] != SOCK_INVALID) {
+        loop_remove(k->lp, k->wake[0]);
+        sock_close(k->wake[0]);
+        sock_close(k->wake[1]);
+    }
+    if (k->lp != NULL)
+        loop_free(k->lp);
+    log_remove(k);
+    mutex_destroy(&k->mu);
+    free(k);
+}
+
+/* ---- the calls ---------------------------------------------------------------------------- */
+
+int oa_connect(oa *k, const oa_login *l) { return hub_connect(k->h, l); }
+void oa_disconnect(oa *k) { hub_disconnect(k->h); }
+void oa_abandon(oa *k) { hub_abandon(k->h); }
+int oa_next(oa *k, oa_event *out) { return hub_next(k->h, tp_driver_now(), out); }
+int oa_set_own(oa *k, const oa_own *own) { return hub_set_own(k->h, own, tp_driver_now()); }
+int oa_set_controller(oa *k, const oa_controller *c) { return hub_set_controller(k->h, c); }
+int oa_send(oa *k, const oa_msg *m) { return hub_send(k->h, m); }
+int oa_pose_now(oa *k, uint64_t session, oa_pose *out) { return hub_pose(k->h, session, tp_driver_now(), out); }
+size_t oa_peers(oa *k, oa_peer *out, size_t cap) { return hub_peers(k->h, out, cap); }
+int oa_find(oa *k, const char *callsign, oa_peer *out) { return hub_find(k->h, callsign, out); }
+void oa_get_status(oa *k, oa_status *out) { hub_get_status(k->h, out); }

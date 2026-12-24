@@ -84,12 +84,13 @@ namespace Openfsd.Adapters
         public const int OutOfView = 1, LoggedOff = 2, Killed = 3, TimedOut = 4;
     }
 
-    // oa_pose: where an aircraft is now.
+    // oa_pose: where an aircraft is now. For a controller only lat and lon are set.
     [StructLayout(LayoutKind.Sequential)]
     public struct OaPose
     {
         public double lat, lon;
         public double alt_ft;
+        public double pressure_alt_ft;
         public double pitch, bank, heading;
         public double vn, ve, vu;
         public double pitch_rate, bank_rate, yaw_rate;
@@ -118,7 +119,8 @@ namespace Openfsd.Adapters
         public int on_ground, paused, teleported;
         public int squawk, xpdr;
         public int lights, config, flaps, engines;
-        public int reserved;
+        public int have_pressure_alt;
+        public double pressure_alt_ft;
     }
 
     public sealed class OaPeer
@@ -174,7 +176,7 @@ namespace Openfsd.Adapters
         public bool Again;       // Online after Reconnecting: the client was connected all along
         public ulong Session;
         public OaPeer Peer;      // peer events and Position
-        public OaPose Pose;      // PeerAppear of an aircraft, Position
+        public OaPose Pose;      // PeerAppear of an aircraft; Position (a controller's: lat and lon)
         public string Text;
         public OaMessage Message;
     }

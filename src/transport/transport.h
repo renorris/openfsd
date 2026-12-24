@@ -283,6 +283,7 @@ typedef struct {
     uint64_t cwnd, pacing_rate, btl_bw, bytes_in_flight;
     uint64_t packets_sent, packets_received, packets_lost, bytes_sent, bytes_received;
     uint64_t dgrams_dropped;
+    uint64_t last_rx_us;       /* when the newest packet arrived (the endpoint's clock) */
     int64_t time_offset_us;
     int time_valid;
     tp_addr addr;

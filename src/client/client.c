@@ -330,6 +330,7 @@ uint32_t v2c_network_ms(const v2c *c, uint64_t now)
 }
 
 int v2c_time_valid(const v2c *c) { return c->time_valid; }
+int64_t v2c_clock_offset_us(const v2c *c) { return c->offset_us; }
 
 /* ---- datagrams in ------------------------------------------------------------------- */
 

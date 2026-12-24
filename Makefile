@@ -25,6 +25,11 @@
 #   make client     the GUI client ./openfsd-client (docs/client.md; macOS, Linux/BSD with X11)
 #   make client-windows  openfsd-client.exe with mingw-w64
 #   make gui-demo   build/gui-demo: a loopback v2 server with simulated traffic for the client
+#   make adapter-lib  the adapter library (src/adapter/adapter.h): static + shared for this host
+#   make adapter-windows  build/adapter-win32/ (x86) and build/adapter-win64/ (x64):
+#                   openfsd_adapter.dll and its import library libopenfsd_adapter.dll.a
+#   make adapter-probe  build/adapter-probe: another pilot or controller, scripted on the adapter
+#                   library (tests/adapter/probe.c); make adapter-probe-windows: the .exe
 #   make liblink    the FSD link library (src/link/link.h): static + shared for this host, and
 #                   link.dll + import library for Windows x64 and x86 (build/liblink*/)
 #   make adapters-native  the generic part of the native client adapters (adapters/native/) for Windows
@@ -79,7 +84,7 @@ GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c sr
 GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c src/gui/adapters.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 # The native client adapters' pure files (below): in the unit tests of every platform.
-NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o
+NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o
 
 # AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
 ifeq ($(XDP),1)
@@ -129,7 +134,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
 .PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene hooks contract crash-test fuzz \
-        client client-windows gui-demo \
+        client client-windows gui-demo adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
         adapters-native-stub-x86 adapters-native-stub-x64 \
         motion-replay motion-check motion-vectors dist ctl-check
@@ -265,7 +270,7 @@ windows:
 
 # liblink (src/link/link.h, docs/link.md): the FSD link as a library. Only
 # the olink_* functions are exported from the shared library.
-LINK_LIB_OBJ = $(filter $(BUILD)/src/link/% $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
+LINK_LIB_OBJ = $(filter $(BUILD)/src/link/% $(BUILD)/src/adapter/% $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
                         $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
                         $(BUILD)/src/net/loop%.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
                         $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o $(BUILD)/src/net/fjpool.o $(BUILD)/src/net/workers.o,$(LIB_OBJ)) $(MONO_OBJ)
@@ -307,15 +312,63 @@ liblink-windows:
 	        CFLAGS="$(LINK_LIB_CFLAGS)" LINK_LIB_LIBS="-lws2_32 -lbcrypt -ladvapi32" \
 	        build/liblink-win32/liblink.a build/liblink-win32/link.dll
 
+# The adapter library (src/adapter/adapter.h, docs/adapters.md). Only the oa_*
+# functions are exported from the shared library. The Windows DLLs need
+# nothing that Windows does not have (no mingw runtime DLLs).
+ADAPTER_LIB_OBJ = $(filter-out $(BUILD)/src/link/% $(BUILD)/src/proto/% $(BUILD)/src/v2/fsd%,$(LINK_LIB_OBJ))
+ADAPTER_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOA_BUILD_DLL
+ADAPTER_WIN_LIBS = -lws2_32 -lbcrypt -ladvapi32
+ifeq ($(shell uname -s),Darwin)
+ADAPTER_SHARED = libopenfsd_adapter.dylib
+ADAPTER_SHARED_FLAGS = -dynamiclib -install_name @rpath/libopenfsd_adapter.dylib
+else
+ADAPTER_SHARED = libopenfsd_adapter.so
+ADAPTER_SHARED_FLAGS = -shared -Wl,-soname,libopenfsd_adapter.so.1
+endif
+
+$(BUILD)/libopenfsd_adapter.a: $(ADAPTER_LIB_OBJ)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+$(BUILD)/$(ADAPTER_SHARED): $(ADAPTER_LIB_OBJ)
+	$(CC) $(LDFLAGS) $(ADAPTER_SHARED_FLAGS) -o $@ $^ $(LINK_LIB_LIBS)
+
+$(BUILD)/openfsd_adapter.dll: $(ADAPTER_LIB_OBJ)
+	$(CC) $(LDFLAGS) -shared -static-libgcc -o $@ $^ -Wl,--out-implib,$(BUILD)/libopenfsd_adapter.dll.a $(ADAPTER_WIN_LIBS)
+
+$(BUILD)/adapter-probe $(BUILD)/adapter-probe.exe: $(BUILD)/tests/adapter/probe.o $(ADAPTER_LIB_OBJ)
+	$(CC) $(LDFLAGS) $(ADAPTER_PROBE_FLAGS) -o $@ $^ $(LINK_LIB_LIBS)
+
+adapter-lib:
+	$(MAKE) BUILD=build/adapter CFLAGS="$(ADAPTER_CFLAGS) -fPIC" \
+	        build/adapter/libopenfsd_adapter.a build/adapter/$(ADAPTER_SHARED)
+
+# x86: a client's threads may call with the FPU set to single precision and a
+# stack aligned to 4 bytes only, so no x87 arithmetic and realigned entries.
+ADAPTER_X86_FLAGS = -msse2 -mfpmath=sse -mstackrealign
+
+adapter-windows:
+	$(MAKE) BUILD=build/adapter-win32 CC=i686-w64-mingw32-gcc CFLAGS="$(ADAPTER_CFLAGS) $(ADAPTER_X86_FLAGS)" \
+	        build/adapter-win32/openfsd_adapter.dll
+	$(MAKE) BUILD=build/adapter-win64 CC=x86_64-w64-mingw32-gcc CFLAGS="$(ADAPTER_CFLAGS)" \
+	        build/adapter-win64/openfsd_adapter.dll
+
+adapter-probe: $(BUILD)/adapter-probe
+
+adapter-probe-windows:
+	$(MAKE) BUILD=build/adapter-win64 CC=x86_64-w64-mingw32-gcc CFLAGS="$(ADAPTER_CFLAGS)" \
+	        LINK_LIB_LIBS="$(ADAPTER_WIN_LIBS)" ADAPTER_PROBE_FLAGS=-static-libgcc build/adapter-win64/adapter-probe.exe
+
 # The native client adapters (adapters/native/, docs/adapters.md): what is
 # generic, for Windows x86 and x64. libhost.a goes into an adapter's DLL,
 # launch.o and liblaunch.a into its launcher; adapters/native/build.sh links
-# them with a client's private part. scan.c and wire.c are pure and in the
+# them with a client's private part. scan.c, wire.c and layout.c are pure and in the
 # unit tests (NATIVE_PURE_OBJ, above).
 NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o
 NATIVE_COMMON = $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/winutil.o
 NATIVE_HOST   = $(NATIVE_COMMON) $(BUILD)/adapters/native/host.o $(BUILD)/adapters/native/guard.o \
-                $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/scan.o
+                $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/scan.o \
+                $(BUILD)/adapters/native/ui.o $(BUILD)/adapters/native/layout.o
 NATIVE_LAUNCH = $(NATIVE_COMMON) $(BUILD)/adapters/native/find.o $(BUILD)/adapters/native/inject.o
 NATIVE_OBJ    = $(sort $(NATIVE_HOST) $(NATIVE_LAUNCH) $(BUILD)/adapters/native/launch.o)
 $(sort $(NATIVE_OBJ) $(NATIVE_PURE_OBJ)): ALL_CFLAGS += -Iadapters/native -isystem third_party/minhook/include
@@ -407,7 +460,7 @@ endif
 GLFW_OBJ   = $(patsubst %,$(BUILD)/third_party/glfw/src/%.o,$(basename $(GLFW_COMMON) $(GLFW_PLAT)))
 GLFW_FLAGS = $(GLFW_DEFS) -Ithird_party/glfw/include
 # The client needs the client core and what it stands on, not the server.
-CLIENT_LIB_OBJ = $(filter-out $(BUILD)/src/link/%,$(LINK_LIB_OBJ))
+CLIENT_LIB_OBJ = $(filter-out $(BUILD)/src/link/% $(BUILD)/src/adapter/%,$(LINK_LIB_OBJ))
 
 $(CLIENT_BIN): $(GUI_UI_OBJ) $(NK_OBJ) $(GUI_CORE_OBJ) $(GLFW_OBJ) $(CLIENT_LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(GUI_LIBS) $(LDLIBS)
@@ -535,6 +588,6 @@ hooks:
 clean:
 	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe
 
--include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(BUILD)/tests/adapter/probe.d $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
          $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
-         $(CDRV_OBJ:.o=.d) $(NATIVE_OBJ:.o=.d)
+         $(CDRV_OBJ:.o=.d) $(NATIVE_OBJ:.o=.d) $(BUILD)/adapters/native/tests/stub.d

@@ -1,8 +1,8 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The link's state directory (see state.h). */
-#include "link/state.h"
+/* An adapter's state directory (see state.h). */
+#include "adapter/state.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -16,7 +16,7 @@
 #include "net/fs.h"
 #include "v2/msg.h"
 
-static int path_of(const lnk_state *s, const char *name, char *out, size_t cap)
+int astate_path(const astate *s, const char *name, char *out, size_t cap)
 {
     buf b;
     buf_init(&b, cap - 1u);
@@ -37,7 +37,7 @@ static int path_of(const lnk_state *s, const char *name, char *out, size_t cap)
     return 0;
 }
 
-int lnk_p2p_parse(const char *s)
+int astate_p2p_parse(const char *s)
 {
     if (strcmp(s, "off") == 0)
         return V2_P2P_OFF;
@@ -48,7 +48,7 @@ int lnk_p2p_parse(const char *s)
     return -1;
 }
 
-const char *lnk_p2p_name(int p2p)
+const char *astate_p2p_name(int p2p)
 {
     switch (p2p) {
     case V2_P2P_OFF: return "off";
@@ -58,7 +58,7 @@ const char *lnk_p2p_name(int p2p)
     }
 }
 
-static void add_line(lnk_state *s, slice line)
+static void add_line(astate *s, slice line)
 {
     if (s->n + line.n + 1u > sizeof s->text)
         return;
@@ -67,18 +67,18 @@ static void add_line(lnk_state *s, slice line)
     s->text[s->n++] = '\n';
 }
 
-int lnk_state_load(lnk_state *s, const char *dir)
+int astate_load(astate *s, const char *dir)
 {
-    char path[600], data[LNK_STATE_MAX];
+    char path[600], data[ASTATE_MAX];
     size_t n, off = 0;
     FILE *f;
     memset(s, 0, sizeof *s);
-    s->p2p = LNK_P2P_UNSET;
+    s->p2p = ASTATE_P2P_UNSET;
     n = strlen(dir);
     if (n == 0 || n >= sizeof s->dir)
         return -1;
     memcpy(s->dir, dir, n + 1u);
-    if (path_of(s, "link.conf", path, sizeof path) != 0)
+    if (astate_path(s, "link.conf", path, sizeof path) != 0)
         return -1;
     f = fopen(path, "rb");
     if (f == NULL)
@@ -86,7 +86,7 @@ int lnk_state_load(lnk_state *s, const char *dir)
     n = fread(data, 1, sizeof data, f);
     fclose(f);
     if (n == sizeof data) {
-        log_error("link: %s is too long", path);
+        log_error("adapter: %s is too long", path);
         return -1;
     }
     while (off < n) {
@@ -110,7 +110,7 @@ int lnk_state_load(lnk_state *s, const char *dir)
             if (val.n < sizeof v) {
                 memcpy(v, val.p, val.n);
                 v[val.n] = '\0';
-                s->p2p = lnk_p2p_parse(v);
+                s->p2p = astate_p2p_parse(v);
             }
             continue;
         }
@@ -120,22 +120,22 @@ int lnk_state_load(lnk_state *s, const char *dir)
     return 0;
 }
 
-int lnk_state_save(const lnk_state *s)
+int astate_save(const astate *s)
 {
     char path[600], tmp[620];
     FILE *f;
     int ok;
-    if (fs_mkdir(s->dir) != 0 || path_of(s, "link.conf", path, sizeof path) != 0 ||
-        path_of(s, "link.conf.new", tmp, sizeof tmp) != 0)
+    if (fs_mkdir(s->dir) != 0 || astate_path(s, "link.conf", path, sizeof path) != 0 ||
+        astate_path(s, "link.conf.new", tmp, sizeof tmp) != 0)
         return -1;
     f = fopen(tmp, "wb");
     if (f == NULL) {
-        log_error("link: cannot write %s", tmp);
+        log_error("adapter: cannot write %s", tmp);
         return -1;
     }
-    ok = fputs("# openfsd link settings\n", f) >= 0;
-    if (s->p2p != LNK_P2P_UNSET)
-        ok = ok && fputs("p2p ", f) >= 0 && fputs(lnk_p2p_name(s->p2p), f) >= 0 && fputs("\n", f) >= 0;
+    ok = fputs("# openfsd adapter settings\n", f) >= 0;
+    if (s->p2p != ASTATE_P2P_UNSET)
+        ok = ok && fputs("p2p ", f) >= 0 && fputs(astate_p2p_name(s->p2p), f) >= 0 && fputs("\n", f) >= 0;
     if (s->p2p_group[0])
         ok = ok && fputs("p2p-group ", f) >= 0 && fputs(s->p2p_group, f) >= 0 && fputs("\n", f) >= 0;
     if (s->n > 0)
@@ -144,7 +144,7 @@ int lnk_state_save(const lnk_state *s)
     if (fclose(f) != 0)
         ok = 0;
     if (!ok || file_replace(tmp, path) != 0) {
-        log_error("link: cannot write %s", path);
+        log_error("adapter: cannot write %s", path);
         (void)remove(tmp);
         return -1;
     }
@@ -160,7 +160,7 @@ static void device_line(buf *b, const char *network, uint32_t cid)
 }
 
 /* Offset of the line equal to want, or -1. */
-static long find_line(const lnk_state *s, slice want)
+static long find_line(const astate *s, slice want)
 {
     size_t off = 0;
     while (off < s->n) {
@@ -173,7 +173,7 @@ static long find_line(const lnk_state *s, slice want)
     return -1;
 }
 
-int lnk_state_device_registered(const lnk_state *s, const char *network, uint32_t cid)
+int astate_device_registered(const astate *s, const char *network, uint32_t cid)
 {
     buf b;
     int r;
@@ -184,7 +184,7 @@ int lnk_state_device_registered(const lnk_state *s, const char *network, uint32_
     return r;
 }
 
-int lnk_state_set_device(lnk_state *s, const char *network, uint32_t cid, int registered)
+int astate_set_device(astate *s, const char *network, uint32_t cid, int registered)
 {
     buf b;
     long at;
@@ -212,21 +212,21 @@ int lnk_state_set_device(lnk_state *s, const char *network, uint32_t cid, int re
     return r;
 }
 
-int lnk_state_device_key(const lnk_state *s, uint8_t secret[64])
+int astate_device_key(const astate *s, uint8_t secret[64])
 {
     char path[600];
     uint8_t pub[32];
     int created = 0;
     if (fs_mkdir(s->dir) != 0) {
-        log_error("link: cannot create %s", s->dir);
+        log_error("adapter: cannot create %s", s->dir);
         return -1;
     }
-    if (path_of(s, "device.key", path, sizeof path) != 0)
+    if (astate_path(s, "device.key", path, sizeof path) != 0)
         return -1;
     if (keys_load_or_create_identity(path, pub, secret, &created) != 0)
         return -1;
     if (created)
-        log_info("link: new device key in %s", path);
+        log_info("adapter: new device key in %s", path);
     return 0;
 }
 
@@ -234,7 +234,7 @@ int lnk_state_device_key(const lnk_state *s, uint8_t secret[64])
 
 #define RESUME_MAGIC "openfsd-resume-v1"
 
-void lnk_resume_check(const uint8_t salt[16], const char *pw, size_t n, uint8_t check[32])
+void astate_resume_check(const uint8_t salt[16], const char *pw, size_t n, uint8_t check[32])
 {
     hmac_sha256(salt, 16, pw, n, check);
 }
@@ -252,7 +252,7 @@ static void put_b64(buf *b, const uint8_t *p, size_t n)
     crypto_wipe_mem(tmp, sizeof tmp);
 }
 
-int lnk_resume_format(const lnk_resume *x, char *out, size_t cap)
+int astate_resume_format(const astate_resume *x, char *out, size_t cap)
 {
     buf b;
     char hex[33];
@@ -261,7 +261,7 @@ int lnk_resume_format(const lnk_resume *x, char *out, size_t cap)
     if (r->len == 0 || r->len > sizeof r->token || cap == 0)
         return -1;
     buf_init(&b, cap - 1u);
-    buf_puts(&b, "# openfsd link resume state. Secret; expires by itself; deleted at logoff.\n" RESUME_MAGIC "\n");
+    buf_puts(&b, "# openfsd resume state. Secret; expires by itself; deleted at logoff.\n" RESUME_MAGIC "\n");
     buf_puts(&b, "server ");
     buf_put_u64(&b, r->server.addr.family);
     buf_putc(&b, ' ');
@@ -350,7 +350,7 @@ static slice word(slice *s)
     return w;
 }
 
-int lnk_resume_parse(const char *text, size_t n, lnk_resume *x)
+int astate_resume_parse(const char *text, size_t n, astate_resume *x)
 {
     size_t off = 0;
     unsigned seen = 0;
@@ -440,4 +440,45 @@ int lnk_resume_parse(const char *text, size_t n, lnk_resume *x)
 bad:
     crypto_wipe_mem(x, sizeof *x);
     return -1;
+}
+
+void astate_resume_write(const char *path, const astate_resume *r)
+{
+    char text[ASTATE_RESUME_MAX];
+    int n;
+    if (r == NULL) {
+        (void)keys_private_remove(path);
+        return;
+    }
+    n = astate_resume_format(r, text, sizeof text);
+    if (n > 0)
+        (void)keys_private_write(path, text, (size_t)n);
+    crypto_wipe_mem(text, sizeof text);
+}
+
+int astate_resume_read(const char *path, long long unix_now, astate_resume *out)
+{
+    char text[ASTATE_RESUME_MAX];
+    size_t n = 0;
+    int ok = 0;
+    if (keys_private_read(path, text, sizeof text, &n) == 0) {
+        ok = astate_resume_parse(text, n, out) == 0 && out->r.expires > unix_now;
+        if (!ok) {
+            log_info("adapter: the saved session in %s has expired or is unreadable; logging in afresh", path);
+            crypto_wipe_mem(out, sizeof *out);
+            (void)keys_private_remove(path);
+        }
+    }
+    crypto_wipe_mem(text, sizeof text);
+    return ok;
+}
+
+void astate_remember(astate *s, const char *network, uint32_t cid, int registered)
+{
+    if (astate_device_registered(s, network, cid) == registered)
+        return;
+    if (astate_set_device(s, network, cid, registered) == 0)
+        (void)astate_save(s);
+    if (registered)
+        log_info("adapter: device key registered; the next logins send no password");
 }

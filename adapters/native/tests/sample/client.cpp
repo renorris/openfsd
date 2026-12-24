@@ -6,7 +6,12 @@
  * convention, a library. It knows nothing of the adapter; it writes what
  * its own functions return to the file --out names, and the tests compare.
  *
- *   sample.exe --out FILE [--mode MODE] */
+ *   sample.exe --out FILE [--mode MODE] [--font POINTS]
+ *
+ * Mode "dialog" opens its connect dialog twice and an about box, writes down
+ * what is in them, and saves a picture of each beside FILE. --font makes the
+ * dialogs larger the way a higher scaling does: all their measures follow
+ * the font. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -23,6 +28,8 @@ static FILE *out;
 static char mode[32] = "normal";
 static DWORD ui_thread;
 static int connected, received, ticks;
+static char out_path[MAX_PATH];
+static int font_points = 9;
 
 static void say_line(const char *key, long long v)
 {
@@ -148,6 +155,161 @@ static void use_everything()
     }
 }
 
+/* ---- dialogs ------------------------------------------------------------- */
+
+static void save_picture(HWND h, const char *name)
+{
+    RECT r;
+    char path[2 * MAX_PATH];
+    BITMAPINFOHEADER b = {};
+    BITMAPFILEHEADER f = {};
+    void *bits = NULL;
+    GetWindowRect(h, &r);
+    b.biSize = sizeof b;
+    b.biWidth = r.right - r.left;
+    b.biHeight = r.bottom - r.top;
+    b.biPlanes = 1;
+    b.biBitCount = 32;
+    b.biSizeImage = (DWORD)(b.biWidth * b.biHeight * 4);
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bm = CreateDIBSection(dc, (BITMAPINFO *)&b, DIB_RGB_COLORS, &bits, NULL, 0);
+    HGDIOBJ old = SelectObject(dc, bm);
+    PrintWindow(h, dc, 0);
+    GdiFlush();
+    f.bfType = 0x4d42;
+    f.bfOffBits = sizeof f + sizeof b;
+    f.bfSize = f.bfOffBits + b.biSizeImage;
+    snprintf(path, sizeof path, "%s.%s.bmp", out_path, name);
+    if (FILE *o = fopen(path, "wb")) {
+        fwrite(&f, sizeof f, 1, o);
+        fwrite(&b, sizeof b, 1, o);
+        fwrite(bits, b.biSizeImage, 1, o);
+        fclose(o);
+    }
+    SelectObject(dc, old);
+    DeleteObject(bm);
+    DeleteDC(dc);
+}
+
+static char dlg_name[16];
+
+static void write_down(HWND h)
+{
+    RECT c, w;
+    GetClientRect(h, &c);
+    GetWindowRect(h, &w);
+    fprintf(out, "%s.size=%ld %ld\n%s.focus=%d\n%s.default=%d\n", dlg_name, c.right, c.bottom, dlg_name,
+            GetDlgCtrlID(GetFocus()), dlg_name, (int)LOWORD(SendMessageW(h, DM_GETDEFID, 0, 0)));
+    for (HWND k = GetWindow(h, GW_CHILD); k != NULL; k = GetWindow(k, GW_HWNDNEXT)) {
+        RECT r;
+        char cls[32], text[128];
+        GetWindowRect(k, &r);
+        MapWindowPoints(NULL, h, (POINT *)&r, 2);
+        GetClassNameA(k, cls, sizeof cls);
+        GetWindowTextA(k, text, sizeof text);
+        fprintf(out, "%s.ctl id=%d shown=%d on=%d at=%ld %ld %ld %ld %s \"%s\"\n", dlg_name, GetDlgCtrlID(k),
+                (GetWindowLongW(k, GWL_STYLE) & WS_VISIBLE) != 0, IsWindowEnabled(k), r.left, r.top, r.right, r.bottom, cls, text);
+    }
+    fprintf(out, "%s.tabs=", dlg_name);
+    HWND first = GetNextDlgTabItem(h, NULL, FALSE), k = first;
+    int n = 0;
+    do {
+        fprintf(out, "%d ", GetDlgCtrlID(k));
+        k = GetNextDlgTabItem(h, k, FALSE);
+    } while (k != first && ++n < 30);
+    fprintf(out, "\n");
+    fflush(out);
+}
+
+static INT_PTR CALLBACK connect_proc(HWND h, UINT m, WPARAM w, LPARAM)
+{
+    static int step;
+    switch (m) {
+    case WM_INITDIALOG:
+        /* what a client puts there from its settings */
+        SetDlgItemTextA(h, 110, "7654321");
+        SetDlgItemTextA(h, 111, "the user's own secret");
+        SendDlgItemMessageA(h, 101, CB_ADDSTRING, 0, (LPARAM) "Some server");
+        SendDlgItemMessageA(h, 101, CB_SETCURSEL, 0, 0);
+        SendDlgItemMessageA(h, 121, CB_ADDSTRING, 0, (LPARAM) "A320");
+        SendDlgItemMessageA(h, 121, CB_ADDSTRING, 0, (LPARAM) "B738");
+        fprintf(out, "%s.visible_at_init=%d\n", dlg_name, IsWindowVisible(h));
+        step = 0;
+        SetTimer(h, 1, 100, NULL);
+        if (strcmp(mode, "dialog-focus") == 0) { /* it chooses the focus itself, on a field that is hidden later */
+            SetFocus(GetDlgItem(h, 110));
+            return FALSE;
+        }
+        return TRUE;
+    case WM_TIMER:
+        step++;
+        if (step == 1) { /* the client's own logic shows and enables its fields again */
+            ShowWindow(GetDlgItem(h, 110), SW_SHOW);
+            SetWindowPos(GetDlgItem(h, 101), NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
+        }
+        if (step == 2) {
+            write_down(h);
+            save_picture(h, dlg_name);
+            PostMessageW(GetFocus() != NULL ? GetFocus() : h, WM_KEYDOWN, VK_RETURN, 0);
+        }
+        if (step == 10)
+            EndDialog(h, -1);
+        return TRUE;
+    case WM_COMMAND:
+        if (LOWORD(w) == 2 || LOWORD(w) == 3 || LOWORD(w) == 1) {
+            char cid[32], secret[64], callsign[32];
+            GetDlgItemTextA(h, 110, cid, sizeof cid);
+            GetDlgItemTextA(h, 111, secret, sizeof secret);
+            GetDlgItemTextA(h, 120, callsign, sizeof callsign);
+            fprintf(out, "%s.pressed=%d\n%s.cid=%s\n%s.secret_kept=%d\n%s.callsign=%s\n", dlg_name, LOWORD(w), dlg_name, cid,
+                    dlg_name, strcmp(secret, "the user's own secret") == 0, dlg_name, callsign);
+            EndDialog(h, LOWORD(w));
+        }
+        return TRUE;
+    default: return FALSE;
+    }
+}
+
+static INT_PTR CALLBACK about_proc(HWND h, UINT m, WPARAM, LPARAM)
+{
+    if (m == WM_INITDIALOG)
+        SetTimer(h, 1, 100, NULL);
+    if (m == WM_TIMER) {
+        write_down(h);
+        save_picture(h, dlg_name);
+        EndDialog(h, 1);
+    }
+    return m == WM_INITDIALOG;
+}
+
+static void open_dialog(const char *name, const wchar_t *resource, DLGPROC p)
+{
+    HMODULE me = GetModuleHandleW(NULL);
+    HRSRC r = FindResourceW(me, resource, (LPCWSTR)RT_DIALOG);
+    DWORD n = SizeofResource(me, r);
+    WORD *t = (WORD *)malloc(n);
+    memcpy(t, LockResource(LoadResource(me, r)), n);
+    /* DLGTEMPLATEEX: 13 words, menu, class, title, then the font's size */
+    WORD *q = t + 13;
+    q += *q == 0xffff ? 2 : wcslen((wchar_t *)q) + 1;
+    q += *q == 0xffff ? 2 : wcslen((wchar_t *)q) + 1;
+    q += wcslen((wchar_t *)q) + 1;
+    *q = (WORD)font_points;
+    snprintf(dlg_name, sizeof dlg_name, "%s", name);
+    if (DialogBoxIndirectParamW(me, (LPCDLGTEMPLATEW)t, NULL, p, 0) == -1)
+        fprintf(out, "%s.failed=%lu\n", name, GetLastError());
+    free(t);
+}
+
+static void write_title(HWND h, const char *key)
+{
+    wchar_t w[256] = L"";
+    char s[512] = "";
+    InternalGetWindowText(h, w, 256);
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, s, sizeof s, NULL, NULL);
+    fprintf(out, "%s=%s\n", key, s);
+}
+
 static INT_PTR CALLBACK box(HWND h, UINT m, WPARAM, LPARAM)
 {
     if (m == WM_INITDIALOG)
@@ -162,6 +324,15 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     static int said;
     if (m == WM_TIMER) {
         ticks++;
+        if (ticks == 3) {
+            write_title(h, "title");
+            SetWindowTextW(h, L"Sample Client: EINN");
+            write_title(h, "title_changed");
+            char back[256];
+            GetWindowTextA(h, back, sizeof back);
+            SetWindowTextA(h, back);
+            write_title(h, "title_set_back");
+        }
         if (!said && (connected || ticks > 30)) {
             said = 1;
             say_line("say", radio->say("hello from the client"));
@@ -174,7 +345,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
                 say_line("modal_received", received);
             }
         }
-        if (received || ticks > 100) {
+        if ((received && ticks > 3 && (strcmp(mode, "slow") != 0 || ticks > 40)) || ticks > 100) {
+            if (strcmp(mode, "terminate") == 0)
+                TerminateProcess(GetCurrentProcess(), 7);
             if (strcmp(mode, "exitprocess") == 0)
                 CloseHandle(CreateThread(NULL, 0, quitter, NULL, 0, NULL));
             else
@@ -195,7 +368,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int)
     MSG m;
     for (int i = 1; i + 1 < __argc; i++) {
         if (strcmp(__argv[i], "--out") == 0)
-            out = fopen(__argv[++i], "w");
+            out = fopen(strncpy(out_path, __argv[++i], sizeof out_path - 1), "w");
+        else if (strcmp(__argv[i], "--font") == 0)
+            font_points = atoi(__argv[++i]);
         else if (strcmp(__argv[i], "--mode") == 0)
             snprintf(mode, sizeof mode, "%s", __argv[++i]);
     }
@@ -212,11 +387,17 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int)
         WaitForMultipleObjects(4, t, TRUE, INFINITE);
         say_line("bad", bad);
     }
+    if (strncmp(mode, "dialog", 6) == 0) { /* before the message loop, like a log-in window */
+        open_dialog("first", L"connect", connect_proc);
+        open_dialog("again", L"connect", connect_proc);
+        open_dialog("about", L"about", about_proc);
+    }
     c.lpfnWndProc = proc;
     c.hInstance = inst;
     c.lpszClassName = L"sample";
     RegisterClassW(&c);
     HWND h = CreateWindowW(L"sample", L"Sample Client", WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, NULL, NULL, inst, NULL);
+    ShowWindow(h, SW_SHOWNA);
     SetTimer(h, 1, 50, NULL);
     while (GetMessageW(&m, NULL, 0, 0) > 0) {
         TranslateMessage(&m);

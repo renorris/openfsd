@@ -239,9 +239,9 @@ Example:
 | True Altitude                       | floating-point number   | Aircraft [true altitude](https://en.wikipedia.org/wiki/Altitude#In_aviation)     | Unit is feet                 |
 | Altitude AGL                        | floating-point number   | Aircraft [altitude AGL](https://en.wikipedia.org/wiki/Height_above_ground_level) | Unit is feet                 |
 | Pitch/Bank/Heading                  | unsigned 32-bit integer | [Encoded pitch, bank, and heading](#pitchbankheading-encoding) information       |                              |
-| Positional Velocity Vector (X-axis) | floating-point number   | Aircraft positional velocity (X-axis)                                            | Unit is radians/second       |
-| Positional Velocity Vector (Y-axis) | floating-point number   | Aircraft positional velocity (Y-axis)                                            | Unit is radians/second       |
-| Positional Velocity Vector (Z-axis) | floating-point number   | Aircraft positional velocity (Z-axis)                                            | Unit is radians/second       |
+| Positional Velocity Vector (X-axis) | floating-point number   | Aircraft positional velocity (X-axis)                                            | Unit is meters/second        |
+| Positional Velocity Vector (Y-axis) | floating-point number   | Aircraft positional velocity (Y-axis)                                            | Unit is meters/second        |
+| Positional Velocity Vector (Z-axis) | floating-point number   | Aircraft positional velocity (Z-axis)                                            | Unit is meters/second        |
 | Rotational Velocity Vector (X-axis) | floating-point number   | Aircraft rotation about its lateral axis, positive nose down                     | Unit is radians/second       |
 | Rotational Velocity Vector (Y-axis) | floating-point number   | Aircraft rotation about its vertical axis, positive nose right                   | Unit is radians/second       |
 | Rotational Velocity Vector (Z-axis) | floating-point number   | Aircraft rotation about its longitudinal axis, positive rolling left             | Unit is radians/second       |

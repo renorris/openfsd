@@ -195,9 +195,9 @@ its own:
   session first; if nobody has it, the client gets `$ER 007 No such callsign`.
 - **Senders out of view** (a private message from far away, a supervisor) are named by the server
   right before their message (`SESSION_NAME`). Only a server of an earlier build does not: then they
-  show under a placeholder `X` + 7 hex digits of their session id until the link learns their
-  label. Answers to the placeholder reach the sender; once the client addresses the sender by
-  callsign, the search finds it and the real name replaces the placeholder.
+  show under a placeholder (`UNKNOWN`, `UNKNOWN_2`, ...) until the link learns their label. Answers to
+  the placeholder reach the sender; once the client addresses the sender by callsign, the search
+  finds it and the real name replaces the placeholder.
 
 Aliases exist only between the link and its client. The network, other clients and the server's
 logs see the session id and the real label.

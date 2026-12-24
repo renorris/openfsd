@@ -80,7 +80,7 @@ done
 # Static runtimes: Windows has no libgcc, libstdc++ or winpthread DLLs.
 # shellcheck disable=SC2086
 $triple-g++ -shared -static -static-libgcc -static-libstdc++ -Wl,--kill-at -o "$obj/openfsd-$id.dll" \
-    $objs "$obj/product.c.o" "$nat/libhost.a" "$implib" $(conf LIBS) -luser32 -lgdi32 -ladvapi32
+    $objs "$obj/product.c.o" "$nat/libhost.a" "$implib" $(conf LIBS) -luser32 -lgdi32 -lcomctl32 -ladvapi32
 $triple-gcc -static -static-libgcc -mwindows -municode -o "$obj/openfsd-$id.exe" \
     "$nat/adapters/native/launch.o" "$nat/launch-res.o" "$obj/product.c.o" "$nat/liblaunch.a" \
     -lshell32 -ladvapi32 -luser32 -lole32 -luuid -lbcrypt

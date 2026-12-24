@@ -13,7 +13,9 @@
     <RuntimeIdentifier>$(AdapterRid)</RuntimeIdentifier>
     <PlatformTarget Condition="'$(AdapterRid)' == 'win7-x86'">x86</PlatformTarget>
     <PlatformTarget Condition="'$(AdapterRid)' == 'win7-x64'">x64</PlatformTarget>
-    <OutputPath>bin\$(Configuration)\$(AdapterProgram)\</OutputPath>
+    <!-- per program and bitness: the build does not notice when only the bitness changes -->
+    <OutputPath>bin\$(Configuration)\$(AdapterProgram)-$(AdapterRid)\</OutputPath>
+    <IntermediateOutputPath>obj\$(Configuration)\$(AdapterProgram)-$(AdapterRid)\</IntermediateOutputPath>
     <AssemblyName>$(AdapterProgram)</AssemblyName>
     <RootNamespace>Openfsd.Adapters.Launcher</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>

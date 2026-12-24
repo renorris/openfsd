@@ -26,6 +26,16 @@
  *     valid from PEER_APPEAR on. A controller appears at once; its
  *     frequencies follow in an ATC_CONFIG message and its place in a
  *     POSITION event, when they are known and whenever they change.
+ *   - Traffic goes on while RECONNECTING: POSITION events keep coming and
+ *     oa_pose_now keeps answering. An aircraft moves on by its model until 15 s
+ *     after the last datagram from the server, then stands still: the same
+ *     place and attitude, velocities and rates zero, age_ms growing. Back
+ *     online, a small difference is blended in, a large one is reported once
+ *     as teleported. Never time peers out yourself.
+ *   - A message can come from someone who is not there (a controller far away,
+ *     a supervisor): it has no PEER_APPEAR, and from_name is UNKNOWN (then
+ *     UNKNOWN_2, ...) if the network does not say the callsign within 1.5
+ *     seconds. An answer to that name reaches them.
  *   - Callsigns are unique among the peers of one session: a second BAW123
  *     is BAW123_2 (label keeps what its user chose). PEER_RENAMED says when
  *     one changes. The own callsign never changes and is never a peer's.
@@ -98,7 +108,9 @@ typedef struct {
     uint32_t position_ms;
     int32_t log_level;         /* OA_LOG_* (INFO) */
     void (*wake)(void *ud);    /* events are waiting (see Threads) */
-    void (*log)(void *ud, int32_t level, const char *line); /* any library thread; NULL: stderr */
+    /* The library's log, from any thread, also inside your own calls; one line
+     * at a time. Call nothing of the library from it. NULL: stderr. */
+    void (*log)(void *ud, int32_t level, const char *line);
     void *ud;
 } oa_config;
 

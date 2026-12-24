@@ -46,7 +46,7 @@ void v2srv_config_defaults(v2srv_config *c)
     c->login_timeout_ms = 15000;
     c->pilot_range_nm = 50.0;
     c->max_vis_range_nm = 1500.0;
-    c->p2p = 1;
+    c->p2p = 0; /* the operator turns it on (docs/p2p.md) */
     c->p2p_range_nm = 5.0;
     c->p2p_peer_cap = 8;
     c->p2p_ticket_s = 300;
