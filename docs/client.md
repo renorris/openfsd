@@ -548,7 +548,8 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   the real mouse and keyboard: the installer, *Join this network* in a browser, signing in, the
   map, a client's button, a second click on a link, and the uninstaller.
   `tests/gui/windows-pack.sh DIR [ID=DIRECTORY]` makes what it needs, with stand-ins for the adapters
-  or with built ones.
+  or with built ones; `DIR --from DIRECTORY` takes exactly the files that `tools/adapters-release.sh`
+  left in `DIRECTORY`.
 - `make pixelformat-check` compares the choice the vendored GLFW makes on Windows with the original's
   (`third_party/glfw/README.md`).
 - **Update drills** (by hand, with a local release server and a test key): a `v8.0.0` client finds
