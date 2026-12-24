@@ -555,7 +555,13 @@ static void test_rows(void)
     in.a = gad_find("vatsys");
     ROW(GCS_RUNNING, 0, "vatSys is open: choose your position there and connect");
     in.a = gad_find("vpilot");
-    in.file.client_connected = 1;
+    T_EQ_INT(status(&in.file, "{\"online\":false,\"client_connected\":false,\"stopped\":false,"
+                              "\"error\":\"openfsd has stopped working in this window. Close it.\"}"), 0);
+    ROW(GCS_FAILED, 0, "openfsd has stopped working in this window. Close it.");
+    in.on = "Home";
+    ROW(GCS_FAILED, 0, "openfsd has stopped working in this window. Close it.");
+    in.on = "";
+    in.file.client_connected = 1; /* the user tries again: the last reason is old */
     ROW(GCS_RUNNING, 0, "Signing in\xe2\x80\xa6");
     in.file.reconnecting = 1;
     ROW(GCS_RUNNING, 0, "Reconnecting\xe2\x80\xa6");

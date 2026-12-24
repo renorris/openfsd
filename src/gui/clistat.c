@@ -217,6 +217,11 @@ void gcs_decide(const gcs_in *in, gcs_out *out)
         }
         return;
     }
+    if (fresh && f->error[0] && !f->online && !f->reconnecting && !f->client_connected) {
+        out->state = GCS_FAILED; /* open, and only closing it or connecting there helps: no button */
+        gm_str_puts(&s, f->error);
+        return;
+    }
     if (fresh) {
         if (f->online) {
             out->state = GCS_ONLINE;
