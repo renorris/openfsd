@@ -12,11 +12,15 @@
 # FOR A THROWAWAY MACHINE ONLY: it installs, removes and purges openfsd, and
 # makes services and users. Linux with systemd, as root, with python3, jq,
 # curl, sqlite3; the docker, postgres and mysql scenarios need docker.
+# HOWS="fail KILL INT back" picks how cut_* cuts a move short (default: all).
 # BUNDLE is from `make dist`. OLD_DIR has the older release's programs, fsd
 # and fsdweb, out of its images.
+# shellcheck disable=SC2120 # the optional arguments of small helpers
 set -uo pipefail
 here=$(cd "$(dirname "$0")/../.." && pwd)
-[ $# -ge 3 ] && [ "$(id -u)" = 0 ] || { sed -n '6,20p' "$0" >&2; exit 2; }
+[ $# -ge 3 ] && [ "$(id -u)" = 0 ] || { sed -n '6,21p' "$0" >&2; exit 2; }
+# started in the background, Ctrl-C would be ignored here and in all we start, and could not be tested
+[ -n "${DRILL_SIGNALS:-}" ] || DRILL_SIGNALS=1 exec env --default-signal "$0" "$@"
 bundle=$(readlink -f "$1") old=$(readlink -f "$2")
 shift 2
 work=$(mktemp -d)
@@ -89,7 +93,7 @@ wipe() {
 } 2>/dev/null
 
 # ---- the old servers ----
-DSN='openfsd.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)'
+OLD_DSN='openfsd.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)'
 old_files() { # USER
     id "$1" >/dev/null 2>&1 || useradd --system --no-create-home "$1"
     mkdir -p /srv/old
@@ -106,6 +110,7 @@ old_unit() { # NAME PROGRAM ENV...
     systemctl enable --now "$n" >/dev/null 2>&1
 }
 old_units() { # FSD-UNIT-NAME
+    DSN=$OLD_DSN
     old_files fsduser
     old_unit "$1" fsd "DATABASE_SOURCE_NAME=$DSN" DATABASE_AUTO_MIGRATE=true
     wait_for fsd_up
@@ -122,6 +127,7 @@ old_compose() {
     seed_old "$(docker logs openfsd_fsd 2>&1 | old_password)"
 }
 old_processes() {
+    DSN=$OLD_DSN
     old_files fsduser
     # as from a shell script: no service manager, a relative path, in the background
     (cd /srv/old && DATABASE_SOURCE_NAME=$DSN DATABASE_AUTO_MIGRATE=true setsid setpriv --reuid=fsduser --regid=fsduser --clear-groups ./fsd >/srv/old/fsd.log 2>&1 </dev/null &)
@@ -261,7 +267,8 @@ s_fail_killed() {
         old_processes
         # shellcheck disable=SC2016
         after_stop bash -c 'pkill -'$sig' -f "install.sh install --yes"'
-        install_new && fail "it says it worked"
+        install_new
+        [ $? = 130 ] || fail "it was not interrupted"
         check_old
     done
 }
@@ -279,9 +286,297 @@ s_fail_port() {
     check_old
 }
 
-trap 'umount /var/lib/openfsd 2>/dev/null; wipe; rm -rf "$work"' EXIT
+# ---- cut short between every two steps ----
+#
+# install.sh runs $OPENFSD_TEST_AT between its steps. This one notes the point, compares the databases byte for byte
+# (as they were when the servers had stopped, with what is there before they start again), and stops the move at $STOP.
+make_hook() {
+    cat >"$work/at" <<'HOOK'
+#!/usr/bin/env bash
+echo "$1" >>"$DRILL/points"
+echo "$1" >>"$DRILL/run"
+# the -shm has no data: it is where SQLite's readers note their locks and positions, our import too
+sums() { for f in $WATCH; do for s in "" -wal; do [ -e "$f$s" ] && sha256sum "$f$s"; done; [ -e "$f-shm" ] && echo "$f-shm is there"; done; }
+case $1 in
+stopped) sums >"$DRILL/bytes" ;;
+back-files) if [ -s "$DRILL/bytes" ]; then sums | cmp -s - "$DRILL/bytes" && echo same >>"$DRILL/compared" || { sums | diff "$DRILL/bytes" - >>"$DRILL/compared"; echo "differ at $STOP" >>"$DRILL/compared"; }; fi ;;
+esac
+[ "$1" = "$STOP" ] || exit 0
+[ "$HOW" = fail ] && exit 1
+if [ "$HOW" = full ]; then dd if=/dev/zero of="$FULL/full" bs=4k 2>/dev/null; exit 0; fi
+# the installer and its subshells, from the inside out
+p=$PPID all=
+while [ "$p" -gt 1 ] && tr '\0' ' ' <"/proc/$p/cmdline" | grep -qE 'install.sh|openfsdctl'; do all="$all $p"; p=$(awk '/^PPid/{print $2}' "/proc/$p/status"); done
+kill -"$HOW" $all
+sleep 1
+exit 1
+HOOK
+    chmod +x "$work/at"
+    export DRILL=$work OPENFSD_TEST_AT=$work/at STOP=none HOW=fail
+}
+cut_status() { # STATUS "HOW at POINT": it ended the way it was meant to
+    case $2:$1 in fail*:1 | INT*:130 | KILL*:137) ;; *) cat "$work/quiet"; fail "$2: status $1" ;; esac
+}
+points() { awk '!seen[$0]++' "$work/points"; }
+# After each way back. A move that ends before the servers were stopped has nothing to compare.
+same_bytes() { # WHAT
+    if grep -qx stopped "$work/run"; then
+        [ "$(tail -n 1 "$work/compared" 2>/dev/null)" = same ] || { cat "$work/run" "$work/bytes" "$work/compared"; fail "$1: a database is not what it was, byte for byte"; }
+    elif [ -e "$work/compared" ]; then
+        fail "$1: compared without having stopped anything"
+    fi
+    rm -f "$work/compared" "$work/bytes" "$work/run"
+}
+nothing_left() { # no database lost: each one there ever was is at some name
+    [ ! -e /etc/openfsd/old-server/parts ] || grep -qx "done" /etc/openfsd/old-server/parts || fail "$1: the record of a move is still open"
+}
+quiet() { ("$@") >"$work/quiet" 2>&1 || { cat "$work/quiet"; fail "$*"; }; }
+
+# The old server's database is exactly where the new server's goes, and its unit has our name.
+old_in_our_place() {
+    id fsduser >/dev/null 2>&1 || useradd --system --no-create-home fsduser
+    mkdir -p /srv/old /var/lib/openfsd
+    cp "$old/fsd" "$old/fsdweb" /srv/old/
+    chown -R fsduser: /srv/old /var/lib/openfsd
+    DSN='/var/lib/openfsd/openfsd.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)'
+    old_unit openfsd fsd "DATABASE_SOURCE_NAME=$DSN" DATABASE_AUTO_MIGRATE=true
+    wait_for fsd_up
+    old_unit fsdweb fsdweb "DATABASE_SOURCE_NAME=$DSN" FSD_HTTP_SERVICE_ADDRESS=http://127.0.0.1:13618
+    wait_for web_up
+    seed_old "$(journalctl -u openfsd --no-pager -o cat | old_password)"
+}
+# A new server with accounts of its own, and the database of an older one that is not running.
+own_and_old() {
+    old_units fsd
+    mv "$state" "$work/old-state"
+    systemctl disable --now fsd fsdweb >/dev/null 2>&1
+    rm -f /etc/systemd/system/fsd.service /etc/systemd/system/fsdweb.service
+    systemctl daemon-reload
+    STOP=none install_new --fresh --server-name OWN --host 192.0.2.10 >/dev/null || fail "install of the server that is there first"
+    probe seed "$state" "$WEB" "$(sed -n 's/.*CID 1, password \([^ ]*\) .*/\1/p' "$work/install.out")" 4
+    cp /etc/openfsd/openfsd.env "$work/own.env"
+}
+s_cut_old_in_our_place() {
+    step "every step cut short: the old server's database is where ours goes"
+    make_hook
+    old_in_our_place
+    export WATCH=/var/lib/openfsd/openfsd.db
+    local unit forward back p how
+    unit=$(sums /etc/systemd/system/openfsd.service)
+    old_again() { # WHAT
+        same_bytes "$1"
+        quiet check_old
+        nothing_left "$1"
+        [ "$(sums /etc/systemd/system/openfsd.service)" = "$unit" ] || fail "$1: the unit file is not the operator's"
+        [ "$(stat -c %U /var/lib/openfsd)" = fsduser ] || fail "$1: the folder is not the operator's"
+    }
+    rm -f "$work/points"
+    quiet install_new
+    check_new
+    forward=$(points)
+    rm -f "$work/points"
+    quiet go_back
+    back=$(points)
+    old_again "back"
+    "$CTL" legacy-rollback --yes >/dev/null 2>&1 && fail "a second legacy-rollback did something"
+    quiet check_old
+    echo "points of a move: $(echo $forward)"
+    echo "points of the way back: $(echo $back)"
+    for how in ${HOWS:-fail KILL INT back}; do
+        [ "$how" = back ] && continue
+        for p in $forward; do
+            STOP=$p HOW=$how install_new >"$work/quiet" 2>&1
+            cut_status $? "$how at $p"
+            if [ "$how" = KILL ]; then
+                # nothing could put it back: the next run does, and then moves over
+                quiet install_new
+                quiet check_new
+                # the first comparison is of the run that took the killed move back, the second is below
+                ! grep -q differ "$work/compared" 2>/dev/null || fail "KILL at $p, then again: a database is not what it was"
+                quiet go_back
+            fi
+            old_again "$how at $p"
+            echo "ok: $how at $p"
+        done
+    done
+    case " ${HOWS:-back} " in *" back "*) ;; *) return 0 ;; esac
+    for p in $back; do
+        quiet install_new
+        STOP=$p HOW=KILL "$CTL" legacy-rollback --yes >"$work/quiet" 2>&1 && fail "KILL at $p: it says it worked"
+        quiet go_back
+        old_again "KILL at $p on the way back"
+        echo "ok: KILL at $p on the way back, then again"
+    done
+}
+s_cut_own_database() {
+    step "every step cut short: the new server has a database of its own"
+    make_hook
+    own_and_old
+    export WATCH="/var/lib/openfsd/openfsd.db /srv/old/openfsd.db"
+    local forward p how
+    own_again() { # WHAT
+        same_bytes "$1"
+        wait_for web_up
+        probe check "$state" "$WEB" "$FSD" >/dev/null
+        nothing_left "$1"
+        cmp -s /etc/openfsd/openfsd.env "$work/own.env" || fail "$1: the settings are not what they were"
+        [ "$(systemctl is-active openfsd) $(systemctl is-enabled openfsd)" = "active enabled" ] || fail "$1: the server's service is not as it was"
+    }
+    rm -f "$work/points"
+    # the last step fails: all points are passed, and all of it is taken back
+    STOP=retired HOW=fail "$CTL" migrate-legacy /srv/old/openfsd.db >"$work/quiet" 2>&1 && fail "it says it worked"
+    own_again "fail at the last step"
+    forward=$(points | sed '/^retired$/q')
+    echo "points: $(echo $forward)"
+    for how in ${HOWS:-fail KILL INT}; do
+        for p in $forward; do
+            STOP=$p HOW=$how "$CTL" migrate-legacy /srv/old/openfsd.db >"$work/quiet" 2>&1
+            cut_status $? "$how at $p"
+            # at the first point nothing has been stopped or changed: there is nothing to go back from
+            if [ "$how" = KILL ] && [ "$p" != record ]; then quiet "$CTL" legacy-rollback --yes; fi
+            own_again "$how at $p"
+            echo "ok: $how at $p"
+        done
+    done
+    step "and one that works: the database this server had is kept"
+    systemctl stop openfsd
+    sums /var/lib/openfsd/openfsd.db | cut -d' ' -f1 >"$work/own.sum"
+    systemctl start openfsd
+    wait_for web_up
+    quiet "$CTL" migrate-legacy /srv/old/openfsd.db
+    # accounts and settings are the old server's; the address stays this server's, its join link has it
+    sed -i 's/"FSD_SERVER_HOSTNAME": "[^"]*"/"FSD_SERVER_HOSTNAME": "192.0.2.10"/' "$work/old-state"
+    probe check "$work/old-state" "$WEB" "$FSD"
+    sums /var/lib/openfsd/openfsd.db.before-import.* | cut -d' ' -f1 | grep -qxF "$(cat "$work/own.sum")" || fail "the database this server had is not kept as it was"
+    "$CTL" legacy-rollback --yes >/dev/null 2>&1 && fail "legacy-rollback without an older server did something"
+    probe check "$work/old-state" "$WEB" "$FSD"
+}
+# full_at POINT FOLDER COMMAND...: the disk of FOLDER is full from that point on
+full_at() {
+    local p=$1 f=$2
+    shift 2
+    FULL=$f STOP=$p HOW=full "$@" >"$work/quiet" 2>&1 && { cat "$work/quiet"; fail "$f full at $p: it says it worked"; }
+    rm -f "$f/full"
+}
+on_small_disk() { # FOLDER: what is in it now moves to a small disk
+    mkdir -p "$work/hold"
+    cp -a "$1/." "$work/hold/"
+    mount -t tmpfs -o size=8m tmpfs "$1"
+    chown --reference="$work/hold" "$1"
+    cp -a "$work/hold/." "$1/"
+    rm -rf "$work/hold"
+}
+s_full_disk() {
+    step "disks that fill up: the old server's database is where ours goes"
+    make_hook
+    old_in_our_place
+    export WATCH=/var/lib/openfsd/openfsd.db
+    local f p
+    systemctl stop openfsd fsdweb
+    on_small_disk /var/lib/openfsd
+    mkdir -p /etc/openfsd
+    on_small_disk /etc/openfsd
+    systemctl start openfsd fsdweb
+    for f in /var/lib/openfsd /etc/openfsd; do
+        for p in recorded stopped import-done; do
+            # past the import only the record and the settings need room
+            [ "$f $p" = "/var/lib/openfsd import-done" ] && continue
+            full_at $p "$f" install_new
+            same_bytes "$f full at $p"
+            quiet check_old
+            nothing_left "$f full at $p"
+            echo "ok: $f full at $p"
+        done
+    done
+    step "and with room again"
+    quiet install_new
+    check_new
+    quiet go_back
+    same_bytes back
+    check_old
+    systemctl stop openfsd fsdweb
+    umount /etc/openfsd /var/lib/openfsd
+}
+s_full_disk_own() {
+    step "disks that fill up: the new server has a database of its own"
+    make_hook
+    own_and_old
+    export WATCH="/var/lib/openfsd/openfsd.db /srv/old/openfsd.db"
+    systemctl stop openfsd
+    local f p
+    on_small_disk /var/lib/openfsd
+    on_small_disk /etc/openfsd
+    systemctl start openfsd
+    for f in /var/lib/openfsd /etc/openfsd; do
+        for p in recorded stopped; do
+            full_at $p "$f" "$CTL" migrate-legacy /srv/old/openfsd.db
+            same_bytes "$f full at $p"
+            # without a free byte this server cannot run; then the installer has to say so
+            if [ "$(systemctl is-active openfsd)" != active ]; then
+                grep -q 'the server does not run: .*openfsdctl start' "$work/quiet" || { cat "$work/quiet"; fail "$f full at $p: it does not say that the server is down"; }
+                grep -q 'runs as before' "$work/quiet" && fail "$f full at $p: it says that all is well"
+                "$CTL" start >/dev/null 2>&1 || fail "$f full at $p: openfsdctl start, with room again"
+            fi
+            wait_for web_up
+            probe check "$state" "$WEB" "$FSD" >/dev/null
+            nothing_left "$f full at $p"
+            cmp -s /etc/openfsd/openfsd.env "$work/own.env" || fail "the settings are not what they were"
+            echo "ok: $f full at $p"
+        done
+    done
+    systemctl stop openfsd
+    umount /etc/openfsd /var/lib/openfsd
+}
+s_refused_setting() {
+    step "a setting the new server refuses: the old server's database is where ours goes"
+    make_hook
+    old_in_our_place
+    export WATCH=/var/lib/openfsd/openfsd.db
+    mkdir -p /etc/openfsd
+    echo 'OPENFSD_FLIGHT_PLAN_RELINK=never' >/etc/openfsd/openfsd.env
+    install_new >"$work/quiet" 2>&1 && fail "it says it worked"
+    grep -q 'Start openfsd failed' "$work/install.out" || fail "it is not the start that failed"
+    same_bytes "refused setting"
+    check_old
+    wipe
+    step "the same, over a new server with a database of its own"
+    own_and_old
+    export WATCH="/var/lib/openfsd/openfsd.db /srv/old/openfsd.db"
+    # the running server does not read it before it is started again
+    echo 'OPENFSD_FLIGHT_PLAN_RELINK=never' >>/etc/openfsd/openfsd.env
+    "$CTL" migrate-legacy /srv/old/openfsd.db >"$work/quiet" 2>&1 && fail "it says it worked"
+    same_bytes "refused setting"
+    cp "$work/own.env" /etc/openfsd/openfsd.env
+    systemctl reset-failed openfsd
+    systemctl restart openfsd
+    wait_for web_up
+    probe check "$state" "$WEB" "$FSD"
+}
+s_uninstall_after_rollback() {
+    step "uninstall --purge after going back: the old server's files have our names"
+    make_hook
+    old_in_our_place
+    export WATCH=/var/lib/openfsd/openfsd.db
+    quiet install_new
+    quiet go_back
+    same_bytes back
+    "$CTL" uninstall --purge || fail "uninstall"
+    check_old
+    [ "$(systemctl is-enabled openfsd)" = enabled ] || fail "the old service does not start at boot"
+    step "uninstall --purge while the old server is replaced: its database stays"
+    quiet install_new
+    "$CTL" uninstall --purge || fail "uninstall"
+    ls /var/lib/openfsd/openfsd.db.old-server.* >/dev/null || fail "the old server's database is gone"
+    install -m 0755 "$here/install.sh" "$CTL"
+    quiet go_back
+    same_bytes "back after uninstall"
+    check_old
+}
+
+trap 'umount /etc/openfsd /var/lib/openfsd 2>/dev/null; wipe; rm -rf "$work"' EXIT
 for scenario in "$@"; do
-    umount /var/lib/openfsd 2>/dev/null
+    unset OPENFSD_TEST_AT
+    umount /etc/openfsd /var/lib/openfsd 2>/dev/null
     wipe
     "s_${scenario//-/_}" || fail "scenario"
     printf 'ok: %s\n' "$scenario"
