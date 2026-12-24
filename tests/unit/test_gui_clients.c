@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "../../adapters/native/wire.h"
+#include "core/buf.h"
 #include "gui/adapters.h"
 #include "gui/clistat.h"
 #include "gui/request.h"
@@ -607,8 +609,78 @@ static void test_settings(void)
     T_EQ_STR(small, "abcd\xc3\xa9"); /* whole characters only */
 }
 
+static int read_args(size_t m, const char **v, const oan_product *p, oan_opts *o, char *why, size_t cap)
+{
+    char *w[GCS_ARGS_MAX + 1];
+    memcpy(w, v, sizeof w);
+    return oan_opts_parse((int)m, w, p, o, why, cap);
+}
+
+/* The launch contract, both ends: what the launcher passes is what the
+ * adapters' shared launcher (adapters/native/wire.c) reads, and what that
+ * writes in status.json is what the launcher shows. */
+static void test_contract(void)
+{
+    static const oan_product prod; /* refuses no client options */
+    const char *v[GCS_ARGS_MAX + 1] = {NULL};
+    char why[160];
+    gset_net n;
+    oan_opts o;
+    oan_status st;
+    gcs_file f;
+    buf b;
+    size_t m;
+    T_CASE("the launch contract against the shared adapter launcher");
+    gset_net_init(&n, "openfsd://fsd.example.net:6810#" KEY);
+    n.p2p = V2_P2P_GROUP;
+    memcpy(n.p2p_group, "REDARROWS", 10);
+    memcpy(n.real_name, "Ann \"--hold 1\" EIDW", 20);
+    v[0] = "openfsd-vrc.exe";
+    m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "1000003", "C:\\s\\vrc", "--headless", "C:\\Program Files\\VRC");
+    T_ASSERT(m > 1 && m <= GCS_ARGS_MAX && v[m] == NULL);
+    T_EQ_INT(read_args(m, v, &prod, &o, why, sizeof why), 0);
+    T_ASSERT(o.headless && o.no_dialogs && o.password_stdin && o.rest == (int)m);
+    T_EQ_INT(o.cid, 1000003);
+    T_EQ_INT(o.p2p, OA_P2P_GROUP);
+    T_EQ_INT(o.hold_s, 60); /* the name's words stay a name */
+    T_EQ_STR(o.join, n.link);
+    T_EQ_STR(o.p2p_group, "REDARROWS");
+    T_EQ_STR(o.name, n.real_name);
+    T_EQ_STR(o.network, "--headless"); /* a value, whatever it looks like */
+    T_EQ_STR(o.state, "C:\\s\\vrc");
+    T_EQ_STR(o.client, "C:\\Program Files\\VRC");
+    T_EQ_INT((long long)gcs_args(v, GCS_ARGS_MAX - 1u, &n, "1", "s", "", ""), 0);
+    n.p2p = V2_P2P_OFF;
+    n.real_name[0] = '\0';
+    m = 1 + gcs_args(v + 1, GCS_ARGS_MAX, &n, "7", "s", "", "");
+    T_EQ_INT(read_args(m, v, &prod, &o, why, sizeof why), 0);
+    T_ASSERT(o.p2p == OA_P2P_OFF && o.name == NULL && o.network == NULL && o.client == NULL && o.p2p_group == NULL);
+
+    T_EQ_INT(OAN_EXIT_UNSUPPORTED, GCS_EXIT_UNSUPPORTED);
+    memset(&st, 0, sizeof st);
+    st.attached = st.client_connected = st.online = 1;
+    st.messages_in = st.messages_out = st.states_in = st.states_out = st.resumes = UINT64_MAX;
+    st.peers = st.peers_direct = st.rtt_ms = UINT32_MAX;
+    memcpy(st.callsign, "EIN123", 7);
+    buf_init(&b, 4096);
+    oan_status_json(&b, &st, 0, NULL, NULL);
+    T_EQ_INT(gcs_parse(&f, (const char *)b.p, b.len), 0);
+    T_ASSERT(f.have && f.client_connected && f.online && !f.reconnecting && !f.stopped);
+    T_EQ_STR(f.callsign, "EIN123");
+    T_EQ_STR(f.error, "");
+    buf_free(&b);
+    buf_init(&b, 4096);
+    memset(&st, 0, sizeof st);
+    oan_status_json(&b, &st, 1, "It says \"no\".", NULL);
+    T_EQ_INT(gcs_parse(&f, (const char *)b.p, b.len), 0);
+    T_ASSERT(f.stopped && !f.online);
+    T_EQ_STR(f.error, "It says \"no\".");
+    buf_free(&b);
+}
+
 void suite_gui_clients(void)
 {
+    test_contract();
     test_table();
     test_detect();
     test_dir_clean();

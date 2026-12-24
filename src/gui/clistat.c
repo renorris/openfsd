@@ -109,6 +109,43 @@ static void unsupported(gm_str *s, const gcs_in *in, const char *said)
     gm_str_puts(s, in->looking ? "Looking for a newer adapter\xe2\x80\xa6" : more);
 }
 
+size_t gcs_args(const char **argv, size_t cap, const gset_net *n, const char *cid, const char *state,
+                const char *network, const char *client_dir)
+{
+    size_t m = 0;
+    if (cap < GCS_ARGS_MAX)
+        return 0;
+    argv[m++] = "--headless";
+    argv[m++] = "--no-dialogs";
+    argv[m++] = "--join";
+    argv[m++] = n->link;
+    argv[m++] = "--state";
+    argv[m++] = state;
+    argv[m++] = "--p2p";
+    argv[m++] = gset_p2p_name(n->p2p);
+    if (n->p2p == V2_P2P_GROUP && n->p2p_group[0]) {
+        argv[m++] = "--p2p-group";
+        argv[m++] = n->p2p_group;
+    }
+    argv[m++] = "--cid";
+    argv[m++] = cid;
+    if (n->real_name[0]) {
+        argv[m++] = "--name";
+        argv[m++] = n->real_name;
+    }
+    if (network[0]) {
+        argv[m++] = "--network";
+        argv[m++] = network;
+    }
+    if (client_dir[0]) {
+        argv[m++] = "--client";
+        argv[m++] = client_dir;
+    }
+    argv[m++] = "--password-stdin";
+    argv[m] = NULL;
+    return m;
+}
+
 void gcs_decide(const gcs_in *in, gcs_out *out)
 {
     const char *name = in->a->name;

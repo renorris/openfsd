@@ -163,39 +163,12 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *password, double now
     if (gadc_runner() != NULL)
         argv[m++] = gadc_runner();
     argv[m++] = prog;
-    argv[m++] = "--headless";
-    argv[m++] = "--no-dialogs";
-    argv[m++] = "--join";
-    argv[m++] = n->link;
-    argv[m++] = "--state";
-    argv[m++] = state;
-    argv[m++] = "--p2p";
-    argv[m++] = gset_p2p_name(n->p2p);
-    if (n->p2p == V2_P2P_GROUP && n->p2p_group[0]) {
-        argv[m++] = "--p2p-group";
-        argv[m++] = n->p2p_group;
-    }
-    argv[m++] = "--cid";
-    argv[m++] = cid;
-    if (n->real_name[0]) {
-        argv[m++] = "--name";
-        argv[m++] = n->real_name;
-    }
-    if (v.installed[0] != 'v') {
-        /* adapters released with a client, before the channel, have a version
-           with a v and do not know these */
-        gset_net_name(n, name, sizeof name);
-        if (name[0]) {
-            argv[m++] = "--network";
-            argv[m++] = name;
-        }
-        if (k->found.found) {
-            argv[m++] = "--client";
-            argv[m++] = k->found.dir;
-        }
-    }
-    argv[m++] = "--password-stdin";
-    argv[m] = NULL;
+    gset_net_name(n, name, sizeof name);
+    m += gcs_args(argv + m, sizeof argv / sizeof argv[0] - m, n, cid, state,
+                  /* adapters released with a client, before the channel, have a version
+                     with a v and do not know these */
+                  v.installed[0] != 'v' ? name : "",
+                  v.installed[0] != 'v' && k->found.found ? k->found.dir : "");
     len = strlen(password);
     memcpy(pw, password, len);
     pw[len] = '\n';

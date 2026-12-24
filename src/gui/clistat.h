@@ -16,6 +16,7 @@
 #include <stddef.h>
 
 #include "gui/adapters.h"
+#include "gui/settings.h"
 #include "gui/model.h"
 
 #define GCS_STALE_S 4.0      /* a status file older than this is from an adapter that has gone */
@@ -30,6 +31,13 @@ typedef struct {
     char callsign[16];
     char error[200];
 } gcs_file;
+
+/* An adapter's arguments after its program (docs/adapters.md "The launch
+ * contract"), NULL at the end. network and client_dir: "" to leave them out.
+ * Their number, or 0 if argv has not room for GCS_ARGS_MAX. */
+#define GCS_ARGS_MAX 20u
+size_t gcs_args(const char **argv, size_t cap, const gset_net *n, const char *cid, const char *state,
+                const char *network, const char *client_dir);
 
 /* 0, or -1 (not a status; f->have is 0). The age is the caller's. */
 int gcs_parse(gcs_file *f, const char *text, size_t n);
