@@ -273,7 +273,9 @@ int setting_allowed(const char *key, const char *value)
         return 0;
     }
     for (; *p; p++) {
-        if (*p == '\n' || *p == '\t') {
+        if ((*p == ' ' || *p == '/') && strcmp(key, SETTINGS_KEY_HOSTNAME) == 0) {
+            return -1; /* a URL, not a name */
+        } else if (*p == '\n' || *p == '\t') {
             if (!multiline)
                 return -1;
         } else if (*p < 0x20 || *p == 0x7f || (*p == ':' && !multiline)) {
@@ -546,12 +548,14 @@ int start_password_job(web *w, http_req *r, wreq_fn work, wreq_fn finish, const 
         if (json_429)
             http_respond(r, 429, "application/json", "Retry-After: 60\r\n" NOSNIFF, json_429, strlen(json_429));
         else
-            http_respond(r, 429, "text/plain; charset=utf-8", "Retry-After: 60\r\n" NOSNIFF,
-                         "Too many sign-in attempts. Wait a minute and try again.\n", 56);
+            pages_note(w, r, 429, "Too many attempts", "Too many sign-in attempts. Wait a minute and try again.");
         return 0;
     }
     if (w->pw_inflight >= MAX_PASSWORD_JOBS) {
-        respond_text(r, 503, "Server busy. Try again shortly.\n");
+        if (json_429)
+            respond_text(r, 503, "Server busy. Try again shortly.\n");
+        else
+            pages_note(w, r, 503, "Server busy", "Many people are signing in. Go back and try again shortly.");
         return 0;
     }
     q = wreq_new(w, r, work, finish);

@@ -1163,7 +1163,15 @@ void suite_web(void)
         T_ASSERT(csrf_of(resp, csrf) == 0);
         snprintf(body, sizeof body, "csrf=%s&FSD_SERVER_IDENT=EV%%3AIL", csrf);
         req(&st, "POST", "/settings", hdr, body, resp, sizeof resp);
-        T_EQ_INT(status_of(resp), 303);
+        T_EQ_INT(status_of(resp), 400);
+        /* It says which one, shows what was typed, and stores none of it. */
+        snprintf(body, sizeof body, "csrf=%s&FSD_SERVER_LOCATION=Elsewhere&FSD_SERVER_HOSTNAME=https%%3A%%2F%%2Fx", csrf);
+        req(&st, "POST", "/settings", hdr, body, resp, sizeof resp);
+        T_EQ_INT(status_of(resp), 400);
+        T_ASSERT(strstr(resp, "Nothing was saved: Public hostname or IP needs only the name") != NULL);
+        T_ASSERT(strstr(resp, "value=\"Elsewhere\"") != NULL);
+        req(&st, "GET", "/settings", hdr, NULL, resp, sizeof resp);
+        T_ASSERT(strstr(resp, "Elsewhere") == NULL);
         req(&st, "GET", "/api/v1/data/openfsd-servers.txt", NULL, NULL, resp, sizeof resp);
         T_ASSERT(strstr(resp, "EV:IL") == NULL);
     }
