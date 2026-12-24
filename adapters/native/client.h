@@ -124,7 +124,8 @@ enum {
 enum {
     OAN_ROOT_HKCU = 1, OAN_ROOT_HKLM = 2, OAN_ROOT_HKLM32 = 3, /* HKLM32: the 32-bit view */
     OAN_ROOT_LOCALAPPDATA = 10, OAN_ROOT_APPDATA = 11, OAN_ROOT_PROGRAMFILES = 12, OAN_ROOT_PROGRAMFILES_X86 = 13,
-    OAN_ROOT_DOCUMENTS = 14, OAN_ROOT_SYSTEMDRIVE = 15
+    OAN_ROOT_DOCUMENTS = 14, OAN_ROOT_SYSTEMDRIVE = 15,
+    OAN_ROOT_INSTALL = 20 /* the install directory: for oan_product.start_in only */
 };
 typedef struct {
     int kind, root;
@@ -181,6 +182,15 @@ typedef struct {
     const char *unsupported;     /* for a build that is not supported: a sentence after the one that names the
                                   * supported versions, such as where to get them */
     const oan_prepare *prepare;
+    /* The folder that the client's own shortcut starts it in, when it is not the
+     * install directory and the client looks for files relative to it. One
+     * OAN_FIND_DIR: a folder below the user's own (APPDATA, LOCALAPPDATA,
+     * DOCUMENTS, wherever Windows has them for this user) or below INSTALL. The
+     * client and the program of `prepare` both start there. NULL, or the folder
+     * is not there or closed to this user (the log says so; it is never
+     * created): the install directory.
+     * Where the programs are and which builds are supported stays as it is. */
+    const oan_find *start_in;
 } oan_product;
 
 extern const oan_product oan_product_info;

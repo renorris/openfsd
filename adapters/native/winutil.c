@@ -44,6 +44,23 @@ wchar_t *oan_join(const wchar_t *dir, const wchar_t *name)
     return w;
 }
 
+wchar_t *oan_folder_below(const wchar_t *base, const char *rel)
+{
+    wchar_t *w = oan_wide(rel), *dir = w != NULL ? oan_join(base, w) : NULL;
+    DWORD a = dir != NULL && wcslen(dir) < MAX_PATH - 2u ? GetFileAttributesW(dir) : INVALID_FILE_ATTRIBUTES;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    free(w);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) != 0) /* opened as a new process opens it */
+        h = CreateFileW(dir, FILE_TRAVERSE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+        return dir;
+    }
+    free(dir);
+    return NULL;
+}
+
 static int write_all(HANDLE h, const char *p, size_t n)
 {
     while (n > 0) {
