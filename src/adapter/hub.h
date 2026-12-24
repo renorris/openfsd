@@ -1,0 +1,146 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* What the client's threads and the library's thread share: the peers, the
+ * event queue, the calls waiting for the library, and the status, under one
+ * mutex. The session itself (core.h) belongs to the library's thread alone.
+ *
+ * The event queue never loses what the lifecycle promises, and stays bounded
+ * when the client does not drain it:
+ *   - each peer has at most one of each of its events queued (a position, a
+ *     change, its frequencies); what they carry is read when they are taken,
+ *     so the client gets the newest;
+ *   - a peer that leaves before the client was told of it leaves no trace,
+ *     and one that comes back before the client was told it left never left;
+ *   - messages are limited in number and bytes: the oldest go first.
+ *
+ * Time is passed in (us, the loop's clock), so tests run it without threads. */
+#ifndef OPENFSD_ADAPTER_HUB_H
+#define OPENFSD_ADAPTER_HUB_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "adapter/adapter.h"
+#include "adapter/convert.h"
+#include "v2/motion.h"
+
+#define HUB_MSGS_MAX 8192u             /* messages waiting for oa_next */
+#define HUB_MSG_BYTES_MAX (4u << 20)
+#define HUB_OUT_MAX (1u << 20)         /* bytes of messages waiting to be sent */
+#define HUB_ENDS_MAX 64u               /* OFFLINE events waiting: no new session meanwhile */
+#define HUB_PASSWORD_MAX 2048u
+
+typedef struct hub hub;
+typedef struct hub_node hub_node;
+
+/* Someone the session has in view. Allocated and freed by the hub; the
+ * library's thread alone changes it (what other threads read, under the
+ * mutex), except for the part marked as the client's. */
+typedef struct hub_peer {
+    oa_peer info;
+    /* the library thread's own */
+    uint64_t sid;                      /* its v2 session now; info.session is its id for the client */
+    int bound;                         /* 0: not bound again yet after a reconnect */
+    int shown;                         /* the client was told, or will be when it drains */
+    uint64_t next_pos;
+    v2_atc_config atc;
+    int have_atc;
+    struct hub_peer *prev, *next;      /* everyone there */
+    /* shared */
+    int have_state, teleported;
+    v2_motion m;
+    v2_blend blend;
+    uint32_t last_ms;                  /* network time the newest state arrived */
+    /* the client's: what it was told */
+    oa_peer told;
+    int is_told, gone, sealed;         /* gone: LEAVE is queued; sealed: with its session */
+    hub_node *n_appear, *n_update, *n_pos, *n_atc, *n_leave;
+    struct hub_peer *hnext;
+} hub_peer;
+
+typedef struct {
+    int role, rating;
+    uint32_t cid, sim_type;
+    char callsign[V2_LABEL_MAX + 1];
+    char real_name[65];
+    char password[HUB_PASSWORD_MAX];
+    size_t password_n;
+} hub_login;
+
+enum { HUB_CONNECT = 1, HUB_DISCONNECT, HUB_ABANDON, HUB_SEND };
+
+typedef struct hub_cmd {
+    struct hub_cmd *next;
+    int type;
+    unsigned gen;                      /* which oa_connect it belongs to; 0: none is up */
+    hub_login *login;                  /* CONNECT */
+    /* SEND */
+    int msg_type;
+    conv_ref to, target;
+    uint64_t t;                        /* free for the library's thread */
+    unsigned tries;
+    size_t n;
+    unsigned char bytes[1];
+} hub_cmd;
+
+/* poke: called with the mutex held when a call waits for the library. */
+hub *hub_new(void (*poke)(void *ud), void *ud);
+void hub_free(hub *h);
+
+/* ---- any thread: the oa_* calls (adapter.h) ------------------------------- */
+
+int hub_connect(hub *h, const oa_login *l);
+void hub_disconnect(hub *h);
+void hub_abandon(hub *h);
+int hub_send(hub *h, const oa_msg *m);
+int hub_set_own(hub *h, const oa_own *own, uint64_t now);
+int hub_set_controller(hub *h, const oa_controller *c);
+int hub_next(hub *h, uint64_t now, oa_event *out);
+int hub_pose(hub *h, uint64_t id, uint64_t now, oa_pose *out);
+size_t hub_peers(hub *h, oa_peer *out, size_t cap);
+int hub_find(hub *h, const char *callsign, oa_peer *out);
+void hub_get_status(hub *h, oa_status *out);
+
+/* ---- the library's thread -------------------------------------------------- */
+
+/* The calls since the last time, oldest first (free each with hub_cmd_free). */
+hub_cmd *hub_take(hub *h);
+void hub_cmd_free(hub *h, hub_cmd *c);
+/* The newest frame or controller position not taken yet: 1, or 0. */
+int hub_take_own(hub *h, oa_own *out, uint64_t *t);
+int hub_take_controller(hub *h, oa_controller *out);
+
+/* Network time minus this clock; small corrections are spread over a second. */
+void hub_clock(hub *h, uint64_t now, int64_t offset_us);
+
+/* CONNECTING, ONLINE, RECONNECTING. */
+void hub_session(hub *h, int type, int flags, uint64_t session, const char *text);
+/* The session of oa_connect number gen is over: everyone leaves, then OFFLINE. */
+void hub_end(hub *h, unsigned gen, int code, int error, const char *text);
+
+hub_peer *hub_first(hub *h);
+hub_peer *hub_peer_by_id(hub *h, uint64_t id); /* there now, or NULL */
+hub_peer *hub_peer_add(hub *h, const oa_peer *info, uint64_t sid); /* not shown yet; NULL: out of memory */
+void hub_peer_update(hub *h, hub_peer *p, const oa_peer *info);
+/* Its newest motion. 1 if it is a controller whose place is new. */
+int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms);
+void hub_peer_show(hub *h, hub_peer *p);
+void hub_peer_position(hub *h, hub_peer *p);
+/* It left (code: OA_EV_PEER_LEAVE's). p is not valid afterwards. */
+void hub_peer_drop(hub *h, hub_peer *p, int code);
+/* atc_of: the controller whose ATC_CONFIG this is (the newest replaces one
+ * not taken yet), else NULL. */
+void hub_message(hub *h, const oa_msg *m, hub_peer *atc_of);
+
+/* Events wait and the client has not been woken for them lately. */
+int hub_wake_due(hub *h, uint64_t now);
+/* The state fields (state, holding, callsign) are published at once by
+ * hub_session and hub_end; the rest here, once per pass. */
+void hub_set_status(hub *h, const oa_status *st);
+void hub_set_holding(hub *h, int holding);
+
+/* Tests: what is queued. */
+size_t hub_queued(hub *h, size_t *bytes);
+
+#endif
