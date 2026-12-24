@@ -141,7 +141,7 @@ typedef struct {
     double pressure_alt_ft;    /* what a radar shows as the flight level; alt_ft when unknown */
     double pitch, bank, heading; /* degrees: nose up, right wing down, true */
     double vn, ve, vu;         /* m/s: north, east, up */
-    double pitch_rate, bank_rate, yaw_rate; /* degrees/s */
+    double pitch_rate, bank_rate, yaw_rate; /* degrees/s about the aircraft's own axes (see oa_own) */
     double gs_kt, track;       /* ground speed; true track in degrees */
     int32_t on_ground;
     int32_t paused;
@@ -156,7 +156,14 @@ typedef struct {
 
 /* The own aircraft, one simulator frame. Poll the simulator at up to 30 Hz
  * and hand over every sample, soon after it was taken: the library decides
- * what is worth sending, so a high rate costs no bandwidth. */
+ * what is worth sending, so a high rate costs no bandwidth.
+ *
+ * Rotation rates are body rates, as simulators measure and take them: about
+ * the aircraft's own lateral axis (nose up), longitudinal axis (rolling
+ * right) and vertical axis (nose right). They are not the change of pitch,
+ * bank and heading: in a level turn all three angles but the heading stand
+ * still, yet the pitch axis turns. The library converts to and from its
+ * motion model; the caller only fixes signs and units. */
 typedef struct {
     uint32_t size;             /* sizeof(oa_own) */
     int32_t have_velocity;     /* vn..yaw_rate are measured; 0: derived from successive frames */
