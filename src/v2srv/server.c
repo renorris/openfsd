@@ -1415,6 +1415,7 @@ static void send_server_info(v2s_sess *s)
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
     m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
                                     V2_CAP_DEVICE_LOGIN | V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA |
+                                    V2_CAP_AIRCRAFT_CONFIG |
                                     (v->cfg.p2p ? V2_CAP_P2P : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");

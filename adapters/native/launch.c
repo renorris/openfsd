@@ -6,7 +6,11 @@
  *
  *   openfsd-ID.exe --join LINK --cid N [--name NAME] [--network NAME] [--password-stdin]
  *                  [--p2p off|group|nearby] [--p2p-group CODE] [--state DIR] [--client DIR]
- *                  [--hold SECONDS] [--headless] [--no-dialogs] [-- client options]
+ *                  [--hold SECONDS] [--headless] [--no-dialogs] [--no-prepare] [-- client options]
+ *
+ * --headless is there because every adapter has it: this launcher has no
+ * window but its messages, which --no-dialogs turns off. --no-prepare leaves
+ * out the program that a product runs once before the client (oan_prepare).
  *
  * It runs as the user, changes no file of the client, and keeps status.json in
  * the state directory up to date for the openfsd client. Exit codes: wire.h. */
@@ -28,7 +32,7 @@ typedef struct {
 
 /* ---- status.json --------------------------------------------------------- */
 
-static int write_status(const run *r, const oan_status *s, int stopped, const char *error)
+static int write_status(const run *r, const oan_status *s, int stopped, const char *error, const char *preparing)
 {
     wchar_t *path, *tmp;
     buf b;
@@ -38,7 +42,7 @@ static int write_status(const run *r, const oan_status *s, int stopped, const ch
     path = oan_join(r->state, L"status.json");
     tmp = oan_join(r->state, L"status.json.new");
     buf_init(&b, 16384);
-    oan_status_json(&b, s, stopped, error);
+    oan_status_json(&b, s, stopped, error, preparing);
     if (path != NULL && tmp != NULL && !b.err) {
         DWORD done = 0;
         HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -66,7 +70,7 @@ static int fail(const run *r, const oan_status *s, int code, const char *text)
     oan_status none;
     memset(&none, 0, sizeof none);
     oan_log_line(r->log, text);
-    (void)write_status(r, s != NULL ? s : &none, 1, text);
+    (void)write_status(r, s != NULL ? s : &none, 1, text, NULL);
     (void)fprintf(stderr, "%s\n", text);
     if (r->dialogs) {
         wchar_t *w = oan_wide(text), title[128];
@@ -218,7 +222,7 @@ static int watch_client(const run *r, oan_child *c)
                            r->p->name, r->p->name);
         }
         if (end != WAIT_OBJECT_0)
-            (void)write_status(r, &st, 0, error);
+            (void)write_status(r, &st, 0, error, NULL);
     } while (end == WAIT_TIMEOUT);
     if (th != NULL)
         CloseHandle(th);
@@ -234,8 +238,79 @@ static int watch_client(const run *r, oan_child *c)
     }
     if (error[0] != '\0')
         return fail(r, &st, OAN_EXIT_ADAPTER, error);
-    (void)write_status(r, &st, 1, "");
+    (void)write_status(r, &st, 1, "", NULL);
     return OAN_EXIT_OK;
+}
+
+/* ---- before the client --------------------------------------------------- */
+
+/* oan_prepare: whatever happens here, the client is started afterwards. 1: a program ran. */
+static int prepare(const run *r, const oan_opts *o, const wchar_t *client)
+{
+    const oan_prepare *q = r->p->prepare;
+    char *client8, *state8, *exe8 = NULL, line[160];
+    wchar_t *rel = NULL, *exe = NULL, *cmd = NULL;
+    oan_status none;
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD code = 0;
+    size_t i;
+    int need, ran = 0;
+    buf b;
+    if (q == NULL || q->needed == NULL)
+        return 0;
+    client8 = oan_utf8(client);
+    state8 = oan_utf8(r->state);
+    need = client8 != NULL && state8 != NULL && q->needed(client8, state8);
+    free(client8);
+    free(state8);
+    if (!need)
+        return 0;
+    if (o->no_prepare) {
+        oan_log_line(r->log, "the client's own preparation is needed, but left out (--no-prepare)");
+        return 0;
+    }
+    memset(&none, 0, sizeof none);
+    (void)write_status(r, &none, 0, "", q->text);
+    if (r->dialogs) {
+        wchar_t *w = oan_wide(q->text), title[128];
+        (void)_snwprintf_s(title, 128, _TRUNCATE, L"openfsd for %hs", r->p->name);
+        if (w != NULL)
+            (void)MessageBoxW(NULL, w, title, MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
+        free(w);
+    }
+    buf_init(&b, 32000);
+    rel = oan_wide(q->exe);
+    exe = rel != NULL ? oan_join(client, rel) : NULL;
+    exe8 = exe != NULL ? oan_utf8(exe) : NULL;
+    if (exe8 != NULL)
+        oan_quote_arg(&b, exe8);
+    for (i = 0; i < q->nargs; i++)
+        oan_quote_arg(&b, q->args[i]);
+    buf_putc(&b, '\0');
+    cmd = exe8 == NULL || b.err ? NULL : oan_wide(b.p);
+    memset(&si, 0, sizeof si);
+    memset(&pi, 0, sizeof pi);
+    si.cb = sizeof si;
+    if (cmd != NULL && CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, client, &si, &pi)) {
+        ran = 1;
+        CloseHandle(pi.hThread);
+        while (WaitForSingleObject(pi.hProcess, 1000) == WAIT_TIMEOUT)
+            (void)write_status(r, &none, 0, "", q->text);
+        (void)GetExitCodeProcess(pi.hProcess, &code);
+        CloseHandle(pi.hProcess);
+        (void)snprintf(line, sizeof line, "the client's own preparation ended with %lu", (unsigned long)code);
+    } else {
+        (void)snprintf(line, sizeof line, "the client's own preparation could not be started (error %lu)", GetLastError());
+    }
+    oan_log_line(r->log, line);
+    (void)write_status(r, &none, 0, "", NULL);
+    buf_free(&b);
+    free(rel);
+    free(exe);
+    free(exe8);
+    free(cmd);
+    return ran;
 }
 
 /* ---- main ---------------------------------------------------------------- */
@@ -267,7 +342,7 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
         r->state = state;
         goto out;
     }
-    (void)write_status(r, &none, 0, "");
+    (void)write_status(r, &none, 0, "", NULL);
     if (o->password_stdin && read_password(s.password) != 0) {
         code = fail(r, NULL, OAN_EXIT_USAGE, "The password is too long.");
         goto out;
@@ -293,6 +368,10 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
         goto out;
     }
     build = oan_check_build(p, client, &held, why, sizeof why);
+    if (build != NULL && prepare(r, o, client)) { /* it may have changed something */
+        CloseHandle(held);
+        build = oan_check_build(p, client, &held, why, sizeof why);
+    }
     if (build == NULL) {
         if (why[0] == '\0')
             oan_unsupported_text(p, why, sizeof why);

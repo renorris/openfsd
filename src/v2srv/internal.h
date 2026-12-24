@@ -13,6 +13,7 @@
 #include "net/fjpool.h"
 #include "net/udp.h"
 #include "transport/driver.h"
+#include "v2/acconfig.h"
 #include "v2/filter.h"
 #include "v2/fsdmap.h"
 #include "v2/msg.h"
@@ -93,6 +94,9 @@ struct v2s_sess {
     uint32_t next_fsd_pos;
     uint32_t next_fsd_fast;
     uint8_t fsd_fast;        /* a plaintext pilot is close: $SF 1 */
+    uint8_t acc_told;        /* plaintext clients got acc_sent (acconfig.c) */
+    v2_acc acc_sent;
+    uint32_t acc_next;       /* the next change not before this */
     /* limits */
     double msg_tokens;       /* reliable messages */
     long long msg_t;
@@ -151,7 +155,21 @@ typedef struct {
     uint16_t seq;
     uint8_t have_truth, have_sent;
     v2s_pdelta pd;
+    /* aircraft configuration (acconfig.c) */
+    v2_acc acc;
+    uint8_t acc_known;       /* a whole one came */
+    uint8_t acc_asks;        /* times the server asked for it */
+    uint32_t acc_next;       /* ask again then */
+    uint32_t acc_until;      /* the next position tells it, if the filter let nothing pass by then */
 } v2s_fsdc;
+
+/* Something to do about a configuration at the next tick (acconfig.c). */
+#define V2S_ACC_JOBS 512u
+typedef struct {
+    uint64_t id;             /* the v2 aircraft asked about, or the plaintext client */
+    uint8_t what, nto;
+    char to[V2_FSD_CALLSIGN_MAX];
+} v2s_acc_job;
 
 /* What this server knows of a sector (the authority decides). */
 typedef struct {
@@ -215,6 +233,8 @@ struct v2srv {
     v2s_sess *all;
     v2s_idmap ids;
     v2s_idmap fsdc;         /* plaintext clients by id */
+    v2s_acc_job acc[V2S_ACC_JOBS];
+    unsigned nacc;
     struct v2s_names *names; /* sessions elsewhere, by the name their edge gave (names.c), or NULL */
     v2_fsdmap *map;
     uint32_t next_bridge_ms;
@@ -347,6 +367,22 @@ void v2s_bridge_positions(v2srv *v);
 void v2s_resolver(v2s_sess *s, v2_resolver *r);
 int v2s_is_fsd(v2srv *v, uint64_t id);
 
+/* The state of a plaintext pilot into the world between two positions, for
+ * its new configuration: 1 done, 0 later. */
+int v2s_bridge_client_now(v2srv *v, v2s_fsdc *c);
+
+/* acconfig.c: the aircraft configuration, FSD's JSON <-> the motion state.
+ * client: a plaintext pilot sent one. apply: what is known into c->truth
+ * (after each position). want: ask for it if it is missing and someone on
+ * v2 may see the aircraft. query: a line FSD delivered to the v2 (or demo)
+ * pilot id; 1 if it was about the configuration, and dealt with. step: each
+ * tick. */
+void v2s_acc_client(v2srv *v, v2s_fsdc *c, slice json);
+void v2s_acc_apply(v2s_fsdc *c);
+void v2s_acc_want(v2srv *v, v2s_fsdc *c, const world_ent *e);
+int v2s_acc_query(v2srv *v, uint64_t id, slice line);
+void v2s_acc_step(v2srv *v);
+
 /* demo.c: demo traffic (cfg.demo_pilots). start: 0 or -1 (out of memory).
  * step (each tick, before world_forward): fly them and send what the world
  * and plaintext clients need. peer_closed: FSD closed a demo aircraft's
@@ -355,6 +391,10 @@ int v2s_demo_start(v2srv *v);
 void v2s_demo_step(v2srv *v);
 void v2s_demo_peer_closed(void *v2srv_ud, void *demo);
 void v2s_demo_free(v2srv *v);
+/* The session id of a demo aircraft that is an FSD peer's user (0: none);
+ * its peer and world slot by that id (NULL: none). */
+uint64_t v2s_demo_id(const void *user);
+fsd_peer *v2s_demo_peer(v2srv *v, uint64_t id, uint32_t *slot);
 
 /* sector.c */
 void v2s_sectors_load(v2srv *v);

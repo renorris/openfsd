@@ -71,6 +71,9 @@ static int choosePixelFormatWGL(_GLFWwindow* window,
     int i, pixelFormat, nativeCount, usableCount = 0, attribCount = 0;
     int attribs[40];
     int values[sizeof(attribs) / sizeof(attribs[0])];
+    // openfsd: begin (see README.md)
+    int accelerated = GLFW_FALSE, software = GLFW_FALSE;
+    // openfsd: end
 
     nativeCount = DescribePixelFormat(window->context.wgl.dc,
                                       1,
@@ -136,6 +139,9 @@ static int choosePixelFormatWGL(_GLFWwindow* window,
 
     usableConfigs = _glfw_calloc(nativeCount, sizeof(_GLFWfbconfig));
 
+    // openfsd: begin
+again:
+    // openfsd: end
     for (i = 0;  i < nativeCount;  i++)
     {
         _GLFWfbconfig* u = usableConfigs + usableCount;
@@ -235,6 +241,13 @@ static int choosePixelFormatWGL(_GLFWwindow* window,
                 continue;
             }
 
+            // openfsd: begin
+            if ((pfd.dwFlags & PFD_GENERIC_ACCELERATED) ||
+                !(pfd.dwFlags & PFD_GENERIC_FORMAT))
+                accelerated = GLFW_TRUE;
+            else if (software)
+                pfd.dwFlags &= ~PFD_GENERIC_FORMAT;
+            // openfsd: end
             if (!(pfd.dwFlags & PFD_GENERIC_ACCELERATED) &&
                 (pfd.dwFlags & PFD_GENERIC_FORMAT))
             {
@@ -270,6 +283,14 @@ static int choosePixelFormatWGL(_GLFWwindow* window,
         usableCount++;
     }
 
+    // openfsd: begin
+    if (!usableCount && !accelerated && !software && !_glfw.wgl.ARB_pixel_format)
+    {
+        // No driver at all: Windows' own OpenGL 1.1, drawn by the processor
+        software = GLFW_TRUE;
+        goto again;
+    }
+    // openfsd: end
     if (!usableCount)
     {
         _glfwInputError(GLFW_API_UNAVAILABLE,

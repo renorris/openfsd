@@ -507,7 +507,7 @@ static void test_events(void)
     T_EQ_INT(m->st.resumes, 1);
     ev_simple(m, V2C_EV_LOGIN_FAILED, V2_EC_AUTH_FAILED, "Invalid CID/password", 2300);
     T_EQ_INT(m->st.state, GM_FAILED);
-    T_EQ_STR(m->st.reason, "AUTH_FAILED: Invalid CID/password");
+    T_EQ_STR(m->st.reason, "Invalid CID/password");
     T_EQ_INT(m->ntr, 0); /* a refused login forgets the view */
     ev_simple(m, V2C_EV_KILLED, 0, "bye", 2400);
     T_EQ_STR(m->st.reason, "disconnected by the server: bye");
@@ -697,6 +697,24 @@ static void test_pick_filter_anim(void)
     T_EQ_INT(gm_anim_interval_ms(m, &v), 1000);
     m->tr[0].on_screen = 0; /* off the screen it does not count */
     T_EQ_INT(gm_anim_interval_ms(m, &v), -1);
+    {
+        /* with a graphics driver nothing is measured, and the pace is the screen's */
+        gm_pace p = {0, 0.0};
+        int k;
+        T_ASSERT(gm_pace_gap(&p, 0.016) == 0.016 && !gm_pace_slow(&p));
+        for (k = 0; k < 40; k++)
+            gm_pace_add(&p, 0.0625); /* without: half the time is for the rest */
+        T_ASSERT(gm_pace_gap(&p, 0.016) == 0.125 && !gm_pace_slow(&p));
+        gm_pace_add(&p, 1.0); /* one hiccup is not a slow computer */
+        T_ASSERT(!gm_pace_slow(&p));
+        p.n = 0;
+        p.avg = 0.0;
+        for (k = 0; k < 9; k++)
+            gm_pace_add(&p, 0.5);
+        T_ASSERT(!gm_pace_slow(&p));
+        gm_pace_add(&p, 0.5);
+        T_ASSERT(gm_pace_slow(&p));
+    }
     gm_free(m);
 }
 

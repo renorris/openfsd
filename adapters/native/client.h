@@ -114,6 +114,23 @@ typedef struct {
     size_t nfiles;
 } oan_build;
 
+/* A program of the client's that has to run once before the client itself is
+ * started, such as its own first set-up. It runs as it is, without the adapter.
+ * The launcher checks the build first, shows `text`, runs the program once,
+ * waits until it ends, checks the build again and starts the client, whatever
+ * the program's result was. status.json has "preparing": true and `text` as
+ * "message" meanwhile. --headless changes nothing here: it is about the
+ * launcher's own windows. --no-prepare leaves the program out, with a line in
+ * the log (for scripts and tests). */
+typedef struct {
+    /* Is it needed now? Runs in the launcher; paths in UTF-8. */
+    int (*needed)(const char *client_dir, const char *state_dir);
+    const char *text;       /* one plain sentence for the user */
+    const char *exe;        /* relative to the install directory; list it in oan_build.files, so that it is checked */
+    const char *const *args;
+    size_t nargs;
+} oan_prepare;
+
 typedef struct {
     uint32_t abi;           /* OAN_ABI */
     const char *id;         /* "example": names the files and the default state directory */
@@ -128,6 +145,10 @@ typedef struct {
     const char *const *refused;  /* client options that do not work with the adapter ("-host") */
     size_t nrefused;
     uint32_t position_ms;        /* oa_config.position_ms */
+    /* added later: 0 or NULL when left out */
+    const char *unsupported;     /* for a build that is not supported: a sentence after the one that names the
+                                  * supported versions, such as where to get them */
+    const oan_prepare *prepare;
 } oan_product;
 
 extern const oan_product oan_product_info;

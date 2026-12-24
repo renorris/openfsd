@@ -1,10 +1,11 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* openfsd-client's two kinds of process (docs/client.md): the launcher
- * (launcher.c) and a map window (mapwin.c). main.c reads the command line
- * into gopts and runs one of them. The launcher starts each map window as
- * a process of its own: this binary with --map, its password on stdin.
+/* openfsd-client's kinds of process (docs/client.md): the launcher
+ * (launcher.c), a map window (mapwin.c) and the sign-in check (signin.c).
+ * main.c reads the command line into gopts and runs one of them. The
+ * launcher starts the others as processes of their own: this binary with
+ * --map or --sign-in, the password on stdin.
  */
 #ifndef OPENFSD_GUI_APP_H
 #define OPENFSD_GUI_APP_H
@@ -14,6 +15,7 @@
 
 #include "core/buf.h"
 #include "core/log.h"
+#include "gui/request.h"
 
 typedef struct {
     /* both */
@@ -32,7 +34,10 @@ typedef struct {
     int pw_stdin;        /* ... or from the first line of stdin */
     /* the launcher */
     int programs;        /* open on updates and adapters */
-    const char *launch;  /* --launch ADAPTER: start it, no window */
+    int show_all;        /* --all-clients: also those that are not here */
+    greq req;            /* --url LINK, --launch ID: what this start is for */
+    /* the sign-in check */
+    int sign_in;
     /* a map window */
     int map;
     int have_center, have_range;
@@ -42,6 +47,10 @@ typedef struct {
 
 int launcher_run(const gopts *o);
 int mapwin_run(const gopts *o);
+enum { SIGNIN_REFUSED = 1, SIGNIN_UNREACHABLE = 4 }; /* its exit codes, besides 0 and 2 (usage) */
+int signin_run(const gopts *o);
+/* Leave a request for the launcher that runs on dir. 0 or -1. */
+int app_forward(const char *dir, const greq *r);
 
 /* Shared by both. */
 void app_copy(char *dst, size_t cap, const char *src);

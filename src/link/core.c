@@ -474,6 +474,7 @@ static int start_v2(lnk *l, slice secret)
     cc.rating = (uint8_t)(l->rating > 0 ? l->rating : 0);
     cc.sim_type = (uint32_t)(l->sim_type > 0 ? l->sim_type : 0);
     cc.fsd_rev = (uint32_t)l->rev;
+    cc.caps &= ~(uint64_t)V2_CAP_AIRCRAFT_CONFIG; /* the FSD client answers these queries itself */
     cc.client_name = l->client_name[0] ? l->client_name : "openfsd-link";
     cc.tp = l->cfg.tp;
     cc.random = l->cfg.random;

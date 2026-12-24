@@ -22,7 +22,7 @@ typedef struct {
     int p2p;                /* OA_P2P_* */
     uint32_t cid;
     int hold_s;
-    int password_stdin, headless, no_dialogs;
+    int password_stdin, headless, no_dialogs, no_prepare;
     int rest;               /* argv index of the first client option; argc: none */
 } oan_opts;
 
@@ -80,10 +80,11 @@ typedef struct {
 } oan_status;
 
 void oan_status_from(oan_status *out, const oa_status *in);
-/* error: NULL or "" for none. */
-void oan_status_json(buf *b, const oan_status *s, int stopped, const char *error);
+/* error: NULL or "" for none. preparing: oan_prepare.text while that program runs, else NULL. */
+void oan_status_json(buf *b, const oan_status *s, int stopped, const char *error, const char *preparing);
 
-/* "This Example Radar version does not work with the openfsd adapter. It works with versions 1.0 and 1.1." */
+/* "This Example Radar version does not work with the openfsd adapter. It works with versions 1.0 and 1.1.
+ * [the product's own sentence.] If yours is newer: ..." */
 void oan_unsupported_text(const oan_product *p, char *out, size_t cap);
 
 #endif

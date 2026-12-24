@@ -1,49 +1,51 @@
 /* SPDX-FileCopyrightText: 2026 Reese Norris */
 /* SPDX-License-Identifier: MIT */
 
-/* The launcher (app.h): the saved networks and their accounts, the map
- * windows and vPilot it starts on them, the client's updates and its
+/* The launcher (app.h): the saved networks and their accounts, what it
+ * starts on them (the user's pilot and controller clients, map windows),
+ * joining a network from a clicked link, the client's updates and its
  * adapters.
  *
  * A map window is a process of its own (mapwin.c): this binary with --map
  * and the network's settings on its command line, the password on its
  * standard input. The launcher follows each one through its status file and
- * sends it commands through its command file (mapstat.h). When a map
- * reports a login with a typed password, the launcher keeps that password
- * in the key store if the network says so. The settings file is the
- * launcher's, except the lines maps write (device registrations and the
- * view): before each save it takes those from the file as it is on disk.
+ * sends it commands through its command file (mapstat.h). Clients are
+ * clients.h's. Whether an account works is asked by another short process
+ * of this binary (signin.c); the launcher keeps a typed password in the key
+ * store only once that said yes, if the network says so. The settings file
+ * is the launcher's, except the lines maps write (device registrations and
+ * the view): before each save it takes those from the file as it is on disk.
+ *
+ * One launcher runs per settings directory; another start leaves its
+ * request for it (request.h) and ends.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "app/keys.h"
-#include "core/json.h"
 #include "core/log.h"
 #include "core/slice.h"
 #include "crypto/aead.h"
 #include "gui/adapters.h"
+#include "gui/adchan.h"
 #include "gui/app.h"
 #include "gui/backend.h"
+#include "gui/clients.h"
 #include "gui/mapstat.h"
 #include "gui/model.h"
 #include "gui/platform.h"
+#include "gui/request.h"
 #include "gui/settings.h"
 #include "gui/ui.h"
 #include "gui/updater.h"
 
 #define FRAME_S (1.0 / 60.0)
-#define POLL_S 1.0        /* maps, vPilot and adapters: looked at this often */
+#define POLL_S 1.0        /* maps, clients and adapters: looked at this often */
+#define CMD_S 0.25        /* requests from other starts: this often */
 #define MAP_START_S 15.0  /* how long a new map window may take to write its first status */
-#ifdef _WIN32
-#define DIR_SEP "\\"
-#else
-#define DIR_SEP "/"
-#endif
-#define VP_STATE "vpilot" /* the vPilot adapter's state, in the client's directory */
-#define VP_STALE_S 4.0    /* it writes its status every second while it runs */
-#define VP_START_S 30.0   /* how long vPilot may take to start before it counts as not running */
+
+#define WANT_MAP ((int)GAD_COUNT) /* launcher.want: the traffic map */
 
 typedef struct {
     const gopts *o;
@@ -57,18 +59,27 @@ typedef struct {
     unsigned upd_seen;  /* the updater's serial last shown */
     char upd_hide[64];  /* a release whose banner the user put away */
     int relaunch;       /* start the new build once this one has closed */
-    unsigned prog_seen; /* the updates page: the updater's serial last shown */
-    double prog_next;   /* ... and when to look at the installed adapters again */
-    double poll_next;   /* maps and vPilot */
-    double vp_started;  /* when vPilot was started (gb_time), 0 never */
+    gadc *ad;           /* the adapters; NULL without a settings directory */
+    gcl *cl;            /* the clients; NULL without a settings directory */
+    double prog_next;   /* the updates page: when to look at the installed adapters again */
+    double poll_next;   /* maps and clients */
+    double cmd_next;
+    int locked;         /* this is the running launcher: it takes requests */
+    char url[JOINLINK_MAX + 1]; /* macOS: a clicked link, for the main loop */
+    int url_come;
     /* map windows */
     double map_started[GSET_NETS]; /* when one was started for network i (gb_time), 0 never */
     int map_seen[GSET_NETS];       /* GMS_* last read */
     plat_proc *child[GSET_NETS];   /* started here: reaped when they end */
-    /* a password typed for a login, to keep in the key store once that login works */
-    char pw_pending[128];
-    int pw_net;     /* ... for this network, -1 none */
-    int pw_map;     /* ... used by its map window (else by vPilot) */
+    /* the sign-in check */
+    plat_proc *sign;
+    int sign_net;       /* the network it is for, -1 none */
+    char sign_pw[128];  /* the password it was given */
+    int sign_state;     /* GUI_SIGN_* of the selected network's last check */
+    /* the password in use where the key store does not keep it: until the launcher closes */
+    char pw[128];
+    char pw_acct[80];   /* the account it is for (gset_secret_account) */
+    int want;           /* a client to start once signed in and its adapter is here, WANT_MAP, -1 none */
 } launcher;
 
 static void sink(void *ud, log_level lvl, const char *line)
@@ -76,6 +87,14 @@ static void sink(void *ud, log_level lvl, const char *line)
     launcher *a = ud;
     (void)lvl;
     (void)app_log_line(a->o->quiet, line);
+}
+
+/* The key store's name, or NULL. Tests turn it off (OPENFSD_CLIENT_KEYSTORE=off):
+ * it is the user's own, whatever the settings directory. */
+static const char *secret_store(void)
+{
+    const char *t = getenv("OPENFSD_CLIENT_KEYSTORE");
+    return t != NULL && strcmp(t, "off") == 0 ? NULL : plat_secret_store();
 }
 
 /* ---- settings ---------------------------------------------------------------------------- */
@@ -112,6 +131,13 @@ static void reload_devices(launcher *a)
     }
 }
 
+static int net_account(const launcher *a, int i, char out[80])
+{
+    if (i < 0 || (size_t)i >= a->set.nnet)
+        return -1;
+    return gset_secret_account(&a->set.net[i], out);
+}
+
 /* The form into the selected network (a new one if there is none yet and
  * the form has a link). Never the password. */
 static void form_to_settings(launcher *a)
@@ -138,6 +164,8 @@ static void form_to_settings(launcher *a)
             (void)plat_secret_delete(acct);
         n->saved = 0;
     }
+    if (strcmp(n->link, f->link) != 0)
+        n->signed_in = n->p2p_there = 0;
     if (f->title[0] == '\0' && f->link[0]) {
         /* untitled: named after its link's host */
         gset_net named;
@@ -148,7 +176,18 @@ static void form_to_settings(launcher *a)
     if (f->title[0])
         app_copy(n->title, sizeof n->title, f->title);
     app_copy(n->link, sizeof n->link, f->link);
-    n->cid = slice_to_u64(slice_cstr(f->cid), 10, &cid) == 0 && cid <= 0x7FFFFFFFu ? (uint32_t)cid : 0;
+    if (slice_to_u64(slice_cstr(f->cid), 10, &cid) != 0 || cid > 0x7FFFFFFFu)
+        cid = 0;
+    if (n->cid != (uint32_t)cid && n->saved) {
+        /* another account: the old one's password is of no more use */
+        char acct[80];
+        if (net_account(a, a->set.sel, acct) == 0)
+            (void)plat_secret_delete(acct);
+        n->saved = 0;
+    }
+    if (n->cid != (uint32_t)cid)
+        n->signed_in = 0;
+    n->cid = (uint32_t)cid;
     app_copy(n->label, sizeof n->label, f->label);
     app_copy(n->real_name, sizeof n->real_name, f->name);
     n->p2p = f->p2p;
@@ -163,7 +202,8 @@ static void net_to_form(launcher *a)
     gui_form *f = &a->g.form;
     gm_str s;
     crypto_wipe_mem(f->password, sizeof f->password);
-    a->g.form_error[0] = '\0';
+    a->g.form_error[0] = a->g.launch.sign_text[0] = '\0';
+    a->sign_state = GUI_SIGN_NONE;
     if (a->set.sel < 0) {
         memset(f, 0, sizeof *f);
         f->p2p = V2_P2P_OFF;
@@ -182,18 +222,20 @@ static void net_to_form(launcher *a)
         f->p2p = n->p2p;
         app_copy(f->group, sizeof f->group, n->p2p_group);
         f->remember = n->remember;
+        {
+            /* there is something to sign in with, and it was not refused last time */
+            char net[65], acct[80];
+            if (n->cid != 0 && n->signed_in >= 0 && gset_network_of(n->link, net) == 0 &&
+                (n->saved || (a->have_dev && gset_device_registered(&a->set, net, n->cid)) ||
+                 (a->pw[0] && net_account(a, a->set.sel, acct) == 0 && strcmp(a->pw_acct, acct) == 0)))
+                a->sign_state = GUI_SIGN_OK;
+        }
     }
 }
 
-static int net_account(const launcher *a, int i, char out[80])
-{
-    if (i < 0 || (size_t)i >= a->set.nnet)
-        return -1;
-    return gset_secret_account(&a->set.net[i], out);
-}
-
 /* The password for a login on the selected network: the one typed, else
- * the one in the key store. "" when there is neither (a device key may do). */
+ * the one in use, else the one in the key store. "" when there is none (a
+ * device key may do). */
 static void login_password(launcher *a, char *out, size_t cap)
 {
     gui_form *f = &a->g.form;
@@ -203,7 +245,13 @@ static void login_password(launcher *a, char *out, size_t cap)
         app_copy(out, cap, f->password);
         return;
     }
-    if (a->set.sel >= 0 && a->set.net[a->set.sel].saved && net_account(a, a->set.sel, acct) == 0) {
+    if (net_account(a, a->set.sel, acct) != 0)
+        return;
+    if (a->pw[0] && strcmp(a->pw_acct, acct) == 0) {
+        app_copy(out, cap, a->pw);
+        return;
+    }
+    if (a->set.net[a->set.sel].saved) {
         int r = plat_secret_get(acct, out, cap);
         if (r != 1) {
             out[0] = '\0';
@@ -233,7 +281,7 @@ static void remember_password(launcher *a, int i, const char *typed)
         }
         return;
     }
-    if (typed[0] == '\0' || plat_secret_store() == NULL || plat_secret_store()[0] == '\0')
+    if (typed[0] == '\0' || secret_store() == NULL)
         return;
     gm_str_init(&s, label, sizeof label);
     gm_str_puts(&s, "openfsd: ");
@@ -250,20 +298,22 @@ static void remember_password(launcher *a, int i, const char *typed)
     save_settings(a);
 }
 
-/* A login with the pending password worked: keep (or drop) it. */
-static void login_worked(launcher *a)
+/* Network i's account works, with this password ("": with the device key):
+ * keep it for what is started next, and in the key store if that is wanted. */
+static void login_worked(launcher *a, int i, const char *typed)
 {
-    if (a->pw_net < 0)
+    char acct[80];
+    if (i < 0 || (size_t)i >= a->set.nnet)
         return;
-    remember_password(a, a->pw_net, a->pw_pending);
-    crypto_wipe_mem(a->pw_pending, sizeof a->pw_pending);
-    a->pw_net = -1;
-}
-
-static void login_failed(launcher *a)
-{
-    crypto_wipe_mem(a->pw_pending, sizeof a->pw_pending);
-    a->pw_net = -1;
+    if (typed[0] && net_account(a, i, acct) == 0) {
+        app_copy(a->pw, sizeof a->pw, typed);
+        app_copy(a->pw_acct, sizeof a->pw_acct, acct);
+    }
+    remember_password(a, i, typed);
+    if (a->set.net[i].signed_in != 1) {
+        a->set.net[i].signed_in = 1;
+        save_settings(a);
+    }
 }
 
 static void device_ready(launcher *a)
@@ -290,10 +340,178 @@ static int form_check(launcher *a, uint64_t *cid, char *why, size_t cap)
         return -1;
     }
     if (f->p2p == V2_P2P_GROUP && f->group[0] == '\0') {
-        app_copy(why, cap, "Peer to peer in a group needs a group code.");
+        app_copy(why, cap, "Peer to peer in a group needs a group code (under Connection).");
         return -1;
     }
     return 0;
+}
+
+/* ---- signing in (signin.c) --------------------------------------------------------------- */
+
+static int run_path(const launcher *a, const char *leaf, char *out, size_t cap)
+{
+    gm_str s;
+    if (!a->o->have_dir)
+        return -1;
+    gm_str_init(&s, out, cap);
+    gm_str_puts(&s, a->o->dir);
+    gm_str_puts(&s, PLAT_SEP "run");
+    if (leaf[0]) {
+        gm_str_puts(&s, PLAT_SEP);
+        gm_str_puts(&s, leaf);
+    }
+    return s.n + 1u < cap ? 0 : -1;
+}
+
+/* Whether there is anything to sign in with on the selected network. */
+static int can_sign_in(launcher *a)
+{
+    char pw[128];
+    int r;
+    login_password(a, pw, sizeof pw);
+    r = pw[0] != '\0' || a->g.form.device_ready;
+    crypto_wipe_mem(pw, sizeof pw);
+    return r;
+}
+
+static void sign_stop(launcher *a)
+{
+    if (a->sign != NULL)
+        plat_kill(a->sign);
+    a->sign = NULL;
+    a->sign_net = -1;
+    crypto_wipe_mem(a->sign_pw, sizeof a->sign_pw);
+}
+
+/* Check the selected network's account. 0, or -1 with why. */
+static int sign_start(launcher *a, char *why, size_t cap)
+{
+    gui_form *f = &a->g.form;
+    char self[1100], cidz[16], pw[130], path[1100];
+    const char *argv[20];
+    size_t k = 0, n;
+    uint64_t cid = 0;
+    gm_str s;
+    if (form_check(a, &cid, why, cap) != 0)
+        return -1;
+    form_to_settings(a);
+    save_settings(a);
+    device_ready(a);
+    if (!can_sign_in(a)) {
+        app_copy(why, cap, "Type your password.");
+        return -1;
+    }
+    if (run_path(a, "signin.json", path, sizeof path) != 0 || plat_self_path(self, sizeof self) != 0) {
+        app_copy(why, cap, "Cannot find this program to sign in with.");
+        return -1;
+    }
+    (void)plat_remove(path);
+    gm_str_init(&s, cidz, sizeof cidz);
+    gm_str_u64(&s, cid);
+    argv[k++] = self;
+    argv[k++] = "--sign-in";
+    argv[k++] = "--quiet";
+    argv[k++] = "--config";
+    argv[k++] = a->o->dir;
+    argv[k++] = "--link";
+    argv[k++] = f->link;
+    argv[k++] = "--cid";
+    argv[k++] = cidz;
+    if (f->name[0]) {
+        argv[k++] = "--name";
+        argv[k++] = f->name;
+    }
+    argv[k++] = "--password-stdin";
+    argv[k] = NULL;
+    sign_stop(a);
+    login_password(a, pw, sizeof pw - 1u);
+    app_copy(a->sign_pw, sizeof a->sign_pw, f->password);
+    n = strlen(pw);
+    pw[n] = '\n';
+    a->sign = plat_spawn_input(argv, pw, n + 1u);
+    crypto_wipe_mem(pw, sizeof pw);
+    if (a->sign == NULL) {
+        crypto_wipe_mem(a->sign_pw, sizeof a->sign_pw);
+        app_copy(why, cap, "Cannot start signing in.");
+        return -1;
+    }
+    a->sign_net = a->set.sel;
+    a->sign_state = GUI_SIGN_CHECKING;
+    a->g.launch.sign_text[0] = '\0';
+    return 0;
+}
+
+/* What the check left about it, for one reading. */
+static void sign_result(const launcher *a, gms_status *st)
+{
+    char path[1100], text[GMS_MAX];
+    FILE *f;
+    size_t n;
+    memset(st, 0, sizeof *st);
+    st->p2p_offered = -1;
+    if (run_path(a, "signin.json", path, sizeof path) != 0 || (f = plat_fopen(path, "rb")) == NULL)
+        return;
+    n = fread(text, 1, sizeof text, f);
+    fclose(f);
+    if (n == 0 || n >= sizeof text || gms_parse(st, text, n) != 0)
+        st->reason[0] = '\0';
+    (void)plat_remove(path);
+}
+
+/* The server of network i has said whether it offers peer to peer. */
+static void p2p_known(launcher *a, int i, int offered)
+{
+    int there = offered > 0 ? 1 : -1;
+    if (offered < 0 || i < 0 || (size_t)i >= a->set.nnet || a->set.net[i].p2p_there == there)
+        return;
+    a->set.net[i].p2p_there = there;
+    save_settings(a);
+}
+
+/* The check's outcome, if it has one. 1 when anything changed. */
+static int sign_poll(launcher *a)
+{
+    gui_launcher *l = &a->g.launch;
+    int code, i = a->sign_net, here = i == a->set.sel;
+    gms_status st;
+    gm_str s;
+    if (a->sign == NULL || plat_poll(a->sign, &code) == 0)
+        return 0;
+    a->sign = NULL;
+    a->sign_net = -1;
+    reload_devices(a);
+    sign_result(a, &st);
+    p2p_known(a, i, st.p2p_offered);
+    if (code == 0) {
+        login_worked(a, i, a->sign_pw);
+        if (here) {
+            a->sign_state = GUI_SIGN_OK;
+            a->g.account_open = 0;
+            crypto_wipe_mem(a->g.form.password, sizeof a->g.form.password);
+        }
+    } else {
+        if (code == SIGNIN_REFUSED && i >= 0 && (size_t)i < a->set.nnet) {
+            a->set.net[i].signed_in = -1; /* a server that is away says nothing about the account */
+            save_settings(a);
+        }
+        a->want = -1;
+        if (here) {
+            a->sign_state = GUI_SIGN_FAILED;
+            gm_str_init(&s, l->sign_text, sizeof l->sign_text);
+            gm_str_puts(&s, "Couldn't sign in: ");
+            if (strcmp(st.reason, "Invalid CID/password") == 0) /* the server's words for it */
+                gm_str_puts(&s, "the CID or the password is wrong");
+            else
+                gm_str_puts(&s, st.reason[0] ? st.reason : "something went wrong");
+            if (code == SIGNIN_REFUSED) { /* ready to type it again */
+                crypto_wipe_mem(a->g.form.password, sizeof a->g.form.password);
+                a->g.account_open = a->g.focus = 1;
+            }
+        }
+    }
+    crypto_wipe_mem(a->sign_pw, sizeof a->sign_pw);
+    a->poll_next = 0.0;
+    return 1;
 }
 
 /* ---- map windows ------------------------------------------------------------------------- */
@@ -346,15 +564,16 @@ static int open_map(launcher *a, char *why, size_t cap)
     size_t k = 0, n;
     uint64_t cid = 0;
     gm_str s;
+    char label[V2_LABEL_MAX + 1u];
     int i;
     plat_proc *p;
     if (form_check(a, &cid, why, cap) != 0)
         return -1;
     gw_upper(f->label);
-    if (f->label[0] == '\0') {
-        app_copy(why, cap, "Choose a callsign for the map, such as OBS1.");
-        return -1;
-    }
+    if (f->label[0])
+        app_copy(label, sizeof label, f->label);
+    else
+        gui_map_label(f->cid, label);
     if (plat_self_path(self, sizeof self) != 0) {
         app_copy(why, cap, "Cannot find this program to start the map.");
         return -1;
@@ -362,7 +581,7 @@ static int open_map(launcher *a, char *why, size_t cap)
     form_to_settings(a);
     save_settings(a);
     i = a->set.sel;
-    if (i >= 0 && a->map_seen[i] == GMS_FAILED)
+    if (i >= 0 && (a->map_seen[i] == GMS_FAILED || a->map_seen[i] == GMS_SLOW))
         (void)map_command(a, i, GMS_CMD_CLOSE); /* its window gave up: this one takes its place */
     gm_str_init(&s, cidz, sizeof cidz);
     gm_str_u64(&s, cid);
@@ -378,7 +597,7 @@ static int open_map(launcher *a, char *why, size_t cap)
     argv[k++] = "--cid";
     argv[k++] = cidz;
     argv[k++] = "--label";
-    argv[k++] = f->label;
+    argv[k++] = label;
     if (f->name[0]) {
         argv[k++] = "--name";
         argv[k++] = f->name;
@@ -404,16 +623,11 @@ static int open_map(launcher *a, char *why, size_t cap)
     argv[k++] = "--password-stdin";
     argv[k] = NULL;
     login_password(a, pw, sizeof pw - 1u);
-    app_copy(a->pw_pending, sizeof a->pw_pending, f->password);
-    a->pw_net = f->password[0] ? i : -1;
-    a->pw_map = 1;
-    crypto_wipe_mem(f->password, sizeof f->password);
     n = strlen(pw);
     pw[n] = '\n';
     p = plat_spawn_input(argv, pw, n + 1u);
     crypto_wipe_mem(pw, sizeof pw);
     if (p == NULL) {
-        login_failed(a);
         app_copy(why, cap, "Cannot start the map window.");
         return -1;
     }
@@ -426,7 +640,7 @@ static int open_map(launcher *a, char *why, size_t cap)
     } else {
         plat_release(p);
     }
-    log_msg(LOG_INFO, "client: opened a map on %s as %s", f->title[0] ? f->title : f->link, f->label);
+    log_msg(LOG_INFO, "client: opened a map on %s as %s", f->title[0] ? f->title : f->link, label);
     return 0;
 }
 
@@ -448,7 +662,7 @@ static void map_poll(launcher *a, double now)
         shown = state == GMS_ONLINE         ? GUI_MAP_ONLINE
                 : state == GMS_CONNECTING   ? GUI_MAP_CONNECTING
                 : state == GMS_RECONNECTING ? GUI_MAP_RECONNECTING
-                : state == GMS_FAILED       ? GUI_MAP_FAILED
+                : state == GMS_FAILED || state == GMS_SLOW ? GUI_MAP_FAILED
                 : a->map_started[i] > 0.0 && now - a->map_started[i] < MAP_START_S && a->child[i] != NULL
                     ? GUI_MAP_STARTING
                     : GUI_MAP_NONE;
@@ -456,12 +670,8 @@ static void map_poll(launcher *a, double now)
             changed = 1;
         a->map_seen[i] = state;
         l->map[i] = shown;
-        if (a->pw_net == (int)i && a->pw_map) {
-            if (state == GMS_ONLINE)
-                login_worked(a);
-            else if (state == GMS_FAILED || (shown == GUI_MAP_NONE && a->map_started[i] == 0.0))
-                login_failed(a);
-        }
+        if (state == GMS_ONLINE)
+            p2p_known(a, (int)i, st.p2p_offered);
         if ((int)i == a->set.sel) {
             gm_str s;
             gm_str_init(&s, l->map_text, sizeof l->map_text);
@@ -488,6 +698,10 @@ static void map_poll(launcher *a, double now)
                 }
                 break;
             case GUI_MAP_FAILED:
+                if (state == GMS_SLOW) {
+                    gm_str_puts(&s, "The map is too slow here without a graphics driver");
+                    break;
+                }
                 gm_str_puts(&s, "Couldn't connect");
                 if (st.reason[0]) {
                     gm_str_puts(&s, ": ");
@@ -505,192 +719,301 @@ static void map_poll(launcher *a, double now)
         reload_devices(a); /* a login may have registered the device key */
 }
 
-/* ---- vPilot ------------------------------------------------------------------------------ */
+/* ---- the user's clients (clients.h) ------------------------------------------------------ */
 
-static int vp_path(const launcher *a, const char *leaf, char *out, size_t cap)
+/* Go on with what the user wants: sign in, then open the map, or get the
+ * client's adapter and start it.
+ * Each step that takes time leaves the rest for the next poll. */
+static void want_step(launcher *a, double now)
 {
-    gm_str s;
-    if (!a->o->have_dir)
-        return -1;
-    gm_str_init(&s, out, cap);
-    gm_str_puts(&s, a->o->dir);
-    gm_str_puts(&s, DIR_SEP VP_STATE);
-    if (leaf != NULL) {
-        gm_str_puts(&s, DIR_SEP);
-        gm_str_puts(&s, leaf);
+    gui_lwin *g = &a->g;
+    char pw[128], why[200], net[65];
+    gadc_view v;
+    int i = a->want;
+    if (i < 0 || a->sign != NULL || a->set.sel < 0)
+        return;
+    if (i != WANT_MAP && a->cl == NULL) {
+        a->want = -1;
+        return;
     }
-    return s.n + 1u < cap ? 0 : -1;
+    if (a->sign_state != GUI_SIGN_OK || g->form.password[0]) {
+        if (sign_start(a, why, sizeof why) != 0) {
+            a->want = -1;
+            g->account_open = g->focus = 1;
+            app_copy(g->form_error, sizeof g->form_error, why);
+        }
+        return;
+    }
+    if (i == WANT_MAP) {
+        a->want = -1;
+        if (open_map(a, why, sizeof why) != 0)
+            app_copy(g->form_error, sizeof g->form_error, why);
+        return;
+    }
+    login_password(a, pw, sizeof pw);
+    if (pw[0] == '\0' && gset_network_of(a->set.net[a->set.sel].link, net) == 0 &&
+        !gset_adapter_key(&a->set, i, net, a->set.net[a->set.sel].cid)) {
+        /* this computer's key signs in map windows; the adapter has its own from its first login on */
+        gm_str s;
+        a->want = -1;
+        g->account_open = g->focus = 1;
+        gm_str_init(&s, g->form_error, sizeof g->form_error);
+        gm_str_puts(&s, "The first start of ");
+        gm_str_puts(&s, gad_at((size_t)i)->name);
+        gm_str_puts(&s, " here needs your password: type it once more.");
+        return;
+    }
+    gadc_view_get(a->ad, i, &v);
+    if (v.installed[0] == '\0') {
+        if (v.state == GADC_FAILED)
+            a->want = -1; /* its row says why */
+        else if (v.state == GADC_IDLE)
+            gadc_install(a->ad, i);
+        crypto_wipe_mem(pw, sizeof pw);
+        return;
+    }
+    a->want = -1;
+    if (gcl_start(a->cl, i, &a->set.net[a->set.sel], pw, now, why, sizeof why) != 0)
+        app_copy(g->form_error, sizeof g->form_error, why);
+    crypto_wipe_mem(pw, sizeof pw);
 }
 
-/* Start vPilot with the adapter on the selected network, logged in with
- * its account: no window of the adapter's own, the password on stdin. */
-static int launch_vpilot(launcher *a, char *why, size_t cap)
+/* The button of client i. */
+static void want_client(launcher *a, int i)
 {
-    gui_form *f = &a->g.form;
-    char prog[1024], state[1100], cidz[16], pw[130];
-    const char *argv[24];
-    size_t k = 0;
     uint64_t cid = 0;
-    gm_str s;
-    int r;
-    if (gupd_adapter_program("vpilot", prog, sizeof prog, why, cap) != 0)
-        return -1;
-    if (form_check(a, &cid, why, cap) != 0)
-        return -1;
-    if (vp_path(a, NULL, state, sizeof state) != 0) {
-        app_copy(why, cap, "There is no settings directory for vPilot's state.");
-        return -1;
+    gadc_view v;
+    a->g.form_error[0] = '\0';
+    if (a->ad == NULL || a->cl == NULL) {
+        app_copy(a->g.form_error, sizeof a->g.form_error, "There is no settings directory to keep the adapter's state in.");
+        return;
+    }
+    if (form_check(a, &cid, a->g.form_error, sizeof a->g.form_error) != 0) {
+        a->g.account_open = a->g.focus = 1;
+        return;
     }
     form_to_settings(a);
     save_settings(a);
-    (void)plat_mkdir(a->o->dir);
-    (void)plat_mkdir(state);
-    gm_str_init(&s, cidz, sizeof cidz);
-    gm_str_u64(&s, cid);
-    if (gupd_adapter_runner() != NULL)
-        argv[k++] = gupd_adapter_runner(); /* Wine, outside Windows */
-    argv[k++] = prog;
-    argv[k++] = "--headless";
-    argv[k++] = "--no-dialogs";
-    argv[k++] = "--join";
-    argv[k++] = f->link;
-    argv[k++] = "--state";
-    argv[k++] = state;
-    argv[k++] = "--p2p";
-    argv[k++] = gset_p2p_name(f->p2p);
-    if (f->p2p == V2_P2P_GROUP && f->group[0]) {
-        argv[k++] = "--p2p-group";
-        argv[k++] = f->group;
-    }
-    argv[k++] = "--cid";
-    argv[k++] = cidz;
-    if (f->name[0]) {
-        argv[k++] = "--name";
-        argv[k++] = f->name;
-    }
-    argv[k++] = "--password-stdin";
-    argv[k] = NULL;
-    login_password(a, pw, sizeof pw - 1u);
-    app_copy(a->pw_pending, sizeof a->pw_pending, f->password);
-    a->pw_net = f->password[0] ? a->set.sel : -1;
-    a->pw_map = 0;
-    crypto_wipe_mem(f->password, sizeof f->password);
-    {
-        size_t n = strlen(pw);
-        pw[n] = '\n';
-        r = plat_detach_input(argv, pw, n + 1u);
-    }
-    crypto_wipe_mem(pw, sizeof pw);
-    if (r != 0) {
-        login_failed(a);
-        app_copy(why, cap, "Cannot start the vPilot adapter.");
-        return -1;
-    }
-    {
-        /* what an earlier run left says nothing about this one */
-        char st[1200];
-        if (vp_path(a, "status.json", st, sizeof st) == 0)
-            (void)remove(st);
-    }
-    log_msg(LOG_INFO, "client: started vPilot on %s as CID %s", f->title[0] ? f->title : f->link, cidz);
-    return 0;
+    gadc_view_get(a->ad, i, &v);
+    if (v.installed[0] == '\0')
+        gadc_install(a->ad, i); /* while the account is checked */
+    a->want = i;
+    want_step(a, gb_time());
 }
 
-/* The vPilot adapter's line on the launcher, from what is installed and
- * the status file it writes while it runs. */
-static void vp_status(launcher *a, double now)
+static void clients_poll(launcher *a, double now)
 {
     gui_launcher *l = &a->g.launch;
-    gupd_adapter_view v[GUI_ADAPTERS];
-    size_t n = gupd_adapter_views(a->upd, v, GUI_ADAPTERS), i;
-    const gupd_adapter_view *vp = NULL;
-    char path[1200], text[4096], callsign[16], err[160];
-    json_tok t[48];
-    double age = 0.0;
-    int nt = -1, stopped = 0, online = 0, reconnecting = 0, client = 0;
-    for (i = 0; i < n; i++)
-        if (strcmp(v[i].id, "vpilot") == 0)
-            vp = &v[i];
-    if (vp == NULL) {
-        l->vp = GUI_VP_HIDDEN;
+    gcs_out row[GAD_COUNT];
+    const gset_net *shown = a->set.sel >= 0 ? &a->set.net[a->set.sel] : NULL;
+    int i, which = -1, ev;
+    if (a->cl == NULL)
         return;
-    }
-    if (vp->state == GUPD_AD_WORKING) {
-        l->vp = GUI_VP_INSTALLING;
-        app_copy(l->vp_text, sizeof l->vp_text, "Installing the vPilot adapter\xe2\x80\xa6");
-        return;
-    }
-    if (!vp->installed[0]) {
-        l->vp = GUI_VP_MISSING;
-        app_copy(l->vp_text, sizeof l->vp_text,
-                 vp->state == GUPD_AD_FAILED ? vp->why
-                 : a->upd != NULL           ? "Install the adapter once to fly vPilot here."
-                                            : "Only a released client installs it.");
-        return;
-    }
-    callsign[0] = err[0] = '\0';
-    if (vp_path(a, "status.json", path, sizeof path) == 0 && plat_age_s(path, &age) == 0) {
-        FILE *fp = plat_fopen(path, "rb");
-        size_t got = 0;
-        if (fp != NULL) {
-            got = fread(text, 1, sizeof text, fp);
-            fclose(fp);
+    gcl_detect(a->cl, &a->set, now, 0);
+    ev = gcl_poll(a->cl, shown, now, row, &which);
+    if (ev == GCL_ONLINE) {
+        char net[65];
+        uint32_t cid;
+        if (gcl_account(a->cl, which, net, &cid) == 0 && !gset_adapter_key(&a->set, which, net, cid)) {
+            gset_set_adapter_key(&a->set, which, net, cid);
+            save_settings(a);
         }
-        if (got > 0 && got < sizeof text)
-            nt = json_parse(slice_make(text, got), t, (int)(sizeof t / sizeof t[0]));
+    } else if (ev == GCL_AGAIN && a->want < 0) {
+        a->want = which;
     }
-    if (nt > 0) {
-        int k;
-        if ((k = json_get(t, 0, "stopped")) >= 0)
-            (void)json_bool(&t[k], &stopped);
-        if ((k = json_get(t, 0, "online")) >= 0)
-            (void)json_bool(&t[k], &online);
-        if ((k = json_get(t, 0, "reconnecting")) >= 0)
-            (void)json_bool(&t[k], &reconnecting);
-        if ((k = json_get(t, 0, "client_connected")) >= 0)
-            (void)json_bool(&t[k], &client);
-        if ((k = json_get(t, 0, "callsign")) >= 0)
-            (void)json_string(&t[k], callsign, sizeof callsign);
-        if ((k = json_get(t, 0, "error")) >= 0)
-            (void)json_string(&t[k], err, sizeof err);
-    }
-    if (nt > 0 && stopped) {
-        l->vp = err[0] ? GUI_VP_FAILED : GUI_VP_READY;
-        app_copy(l->vp_text, sizeof l->vp_text, err[0] ? err : "vPilot closed.");
-        if (a->pw_net >= 0 && !a->pw_map)
-            login_failed(a);
-    } else if (nt > 0 && age <= VP_STALE_S) {
-        gm_str s;
-        gm_str_init(&s, l->vp_text, sizeof l->vp_text);
-        if (online) {
-            l->vp = GUI_VP_ONLINE;
-            gm_str_puts(&s, "vPilot is online");
-            if (callsign[0]) {
-                gm_str_puts(&s, " as ");
-                gm_str_puts(&s, callsign);
-            }
-            if (a->pw_net >= 0 && !a->pw_map)
-                login_worked(a);
-        } else {
-            l->vp = GUI_VP_RUNNING;
-            gm_str_puts(&s, reconnecting ? "vPilot is reconnecting\xe2\x80\xa6"
-                            : client     ? "vPilot is signing in\xe2\x80\xa6"
-                                         : "vPilot is open: press Connect in vPilot");
+    for (i = 0; i < GAD_COUNT; i++) {
+        const gad_found *f = gcl_found(a->cl, i);
+        l->cl[i].found = f->found || row[i].state == GCS_ONLINE || row[i].state == GCS_RUNNING ||
+                         row[i].state == GCS_PREPARING;
+        memcpy(l->cl[i].version, f->version, sizeof l->cl[i].version);
+        memcpy(l->cl[i].dir, f->dir, sizeof l->cl[i].dir);
+        l->cl[i].st = row[i];
+        if (a->want == i && a->sign != NULL) {
+            l->cl[i].st.state = GCS_STARTING;
+            app_copy(l->cl[i].st.text, sizeof l->cl[i].st.text, "Signing in\xe2\x80\xa6");
         }
-    } else if (a->vp_started > 0.0 && now - a->vp_started < VP_START_S) {
-        l->vp = GUI_VP_STARTING;
-        app_copy(l->vp_text, sizeof l->vp_text, "Starting vPilot\xe2\x80\xa6");
-    } else {
-        gm_str s;
-        l->vp = GUI_VP_READY;
-        gm_str_init(&s, l->vp_text, sizeof l->vp_text);
-        gm_str_puts(&s, "Adapter ");
-        gm_str_puts(&s, vp->installed);
-        gm_str_puts(&s, " installed");
     }
 }
 
-/* The left bar's list, the maps and vPilot: every second. */
+/* The user says where a client is. */
+static void client_dir(launcher *a, int i)
+{
+    gui_launcher *l = &a->g.launch;
+    gset *s = &a->set;
+    const gad_info *c = gad_at((size_t)i);
+    char dir[GAD_DIR_MAX];
+    if (c == NULL || a->cl == NULL)
+        return;
+    a->g.form_error[0] = '\0';
+    dir[0] = '\0';
+    if (l->dir_text[0] && gad_dir_clean(c, l->dir_text, dir) != 0) {
+        app_copy(a->g.form_error, sizeof a->g.form_error, "Give the folder's full path, such as C:\\Program Files\\...");
+        return;
+    }
+    memcpy(s->client_dir[i], dir, sizeof dir);
+    gcl_detect(a->cl, s, gb_time(), 1);
+    if (dir[0] && (!gcl_found(a->cl, i)->found || strcmp(gcl_found(a->cl, i)->dir, dir) != 0)) {
+        gm_str z;
+        s->client_dir[i][0] = '\0';
+        gm_str_init(&z, a->g.form_error, sizeof a->g.form_error);
+        gm_str_puts(&z, c->name);
+        gm_str_puts(&z, " is not in that folder.");
+        return;
+    }
+    l->dir_for = 0;
+    save_settings(a);
+}
+
+/* ---- requests from outside (request.h) --------------------------------------------------- */
+
+/* A join link the user clicked: the network it names, or the page that asks. */
+static void join_link(launcher *a, const char *link)
+{
+    gui_lwin *g = &a->g;
+    gui_launcher *l = &g->launch;
+    gui_form *f = &g->join;
+    char net[65];
+    gset_net n;
+    int i, m;
+    form_to_settings(a);
+    crypto_wipe_mem(f->password, sizeof f->password);
+    memset(f, 0, sizeof *f);
+    f->p2p = V2_P2P_OFF;
+    f->remember = 1;
+    l->page = GUI_PAGE_JOIN;
+    if (gset_network_of(link, net) != 0) {
+        l->join_kind = GUI_JOIN_BAD;
+        return;
+    }
+    m = greq_match(&a->set, link, &i);
+    if (m == GREQ_NET_SAVED) {
+        l->page = GUI_PAGE_NET;
+        if (i != a->set.sel) {
+            l->request = GUI_LREQ_SELECT;
+            l->req_index = i;
+        }
+        return;
+    }
+    if (m == GREQ_NET_NEW && a->set.nnet >= GSET_NETS) {
+        l->join_kind = GUI_JOIN_FULL;
+        return;
+    }
+    app_copy(f->link, sizeof f->link, link);
+    gset_net_init(&n, link);
+    app_copy(f->title, sizeof f->title, n.title);
+    l->join_kind = m == GREQ_NET_MOVED ? GUI_JOIN_MOVED : GUI_JOIN_NEW;
+    if (m == GREQ_NET_MOVED) {
+        const char *p = strstr(a->set.net[i].link, "://");
+        app_copy(l->join_name, sizeof l->join_name, a->set.net[i].title);
+        app_copy(l->join_was, sizeof l->join_was, p != NULL ? p + 3 : "");
+        l->join_was[strcspn(l->join_was, "#")] = '\0';
+    }
+    {
+        gm_str k;
+        gm_str_init(&k, l->join_key, sizeof l->join_key);
+        for (i = 0; i < 16; i += 4) {
+            if (i > 0)
+                gm_str_putc(&k, ' ');
+            gm_str_putn(&k, net + i, 4);
+        }
+    }
+    g->focus = 1;
+}
+
+/* "Join" on that page. */
+static void join_yes(launcher *a)
+{
+    gui_lwin *g = &a->g;
+    gui_form *f = &g->join;
+    gset_net n;
+    int i;
+    g->launch.page = GUI_PAGE_NET;
+    if (g->launch.join_kind == GUI_JOIN_MOVED) {
+        if (greq_match(&a->set, f->link, &i) == GREQ_NET_MOVED) {
+            app_copy(a->set.net[i].link, sizeof a->set.net[i].link, f->link); /* the key is the same: so is the account */
+            gset_net_select(&a->set, i);
+            net_to_form(a);
+            save_settings(a);
+        }
+        return;
+    }
+    gset_net_init(&n, f->link);
+    n.remember = f->remember;
+    if (gset_net_add(&a->set, &n) < 0)
+        return;
+    gset_net_select(&a->set, (int)a->set.nnet - 1);
+    net_to_form(a);
+    app_copy(g->form.cid, sizeof g->form.cid, f->cid);
+    app_copy(g->form.name, sizeof g->form.name, f->name);
+    app_copy(g->form.password, sizeof g->form.password, f->password);
+    crypto_wipe_mem(f->password, sizeof f->password);
+    g->launch.request = GUI_LREQ_SIGNIN;
+}
+
+static void take_request(launcher *a, const greq *r)
+{
+    if (r->kind == GREQ_JOIN)
+        join_link(a, r->link);
+    else if (r->kind == GREQ_LAUNCH) {
+        a->g.launch.page = GUI_PAGE_NET;
+        a->g.launch.request = GUI_LREQ_CLIENT;
+        a->g.launch.req_index = gad_index(r->id);
+    }
+}
+
+/* What another start of the program, or a map window, left. 1 if anything. */
+static int cmd_poll(launcher *a, double now)
+{
+    char path[1100], text[GREQ_MAX + 2];
+    greq r;
+    FILE *f;
+    size_t n;
+    if (a->url_come) { /* macOS: the system's event */
+        a->url_come = 0;
+        r.kind = GREQ_JOIN;
+        app_copy(r.link, sizeof r.link, a->url);
+        take_request(a, &r);
+        gb_focus(a->b);
+        return 1;
+    }
+    if (!a->locked || now < a->cmd_next)
+        return 0;
+    a->cmd_next = now + CMD_S;
+    if (run_path(a, "launcher.cmd", path, sizeof path) != 0 || !plat_exists(path, NULL) ||
+        (f = plat_fopen(path, "rb")) == NULL)
+        return 0;
+    n = fread(text, 1, sizeof text, f);
+    fclose(f);
+    (void)plat_remove(path);
+    if (greq_parse(&r, text, n) != 0)
+        return 0;
+    take_request(a, &r);
+    gb_focus(a->b);
+    return 1;
+}
+
+int app_forward(const char *dir, const greq *r)
+{
+    char text[GREQ_MAX + 2], path[1100];
+    gm_str s;
+    int n = greq_format(r, text, sizeof text);
+    gm_str_init(&s, path, sizeof path);
+    gm_str_puts(&s, dir);
+    gm_str_puts(&s, PLAT_SEP "run" PLAT_SEP "launcher.cmd");
+    if (n < 0 || s.n + 1u >= sizeof path)
+        return -1;
+    plat_allow_front();
+    return keys_private_write(path, text, (size_t)n);
+}
+
+static void on_url(void *ud, const char *url)
+{
+    launcher *a = ud;
+    (void)greq_link(url, a->url); /* "" when it is not one: the page says so */
+    a->url_come = 1;
+}
+
+/* The left bar's list, the maps and the clients: every second. */
 static int poll(launcher *a, double now)
 {
     gui_launcher *l = &a->g.launch;
@@ -702,11 +1025,24 @@ static int poll(launcher *a, double now)
     l->sel = a->set.sel;
     for (i = 0; i < a->set.nnet && i < GUI_NETS; i++)
         app_copy(l->title[i], sizeof l->title[i], a->set.net[i].title);
-    app_copy(l->store, sizeof l->store, plat_secret_store() != NULL ? plat_secret_store() : "");
+    app_copy(l->store, sizeof l->store, secret_store() != NULL ? secret_store() : "");
     l->saved = a->set.sel >= 0 && a->set.net[a->set.sel].saved;
     map_poll(a, now);
-    vp_status(a, now);
+    a->g.p2p_there = a->set.sel >= 0 ? a->set.net[a->set.sel].p2p_there : 0;
+    if (a->want == WANT_MAP && a->sign != NULL)
+        app_copy(l->map_text, sizeof l->map_text, "Signing in\xe2\x80\xa6");
     device_ready(a);
+    clients_poll(a, now);
+    want_step(a, now);
+    {
+        /* what the account's part shows; another CID in the form is not signed in */
+        const gset_net *n = a->set.sel >= 0 ? &a->set.net[a->set.sel] : NULL;
+        uint64_t cid = 0;
+        if (n != NULL && (slice_to_u64(slice_cstr(a->g.form.cid), 10, &cid) != 0 || cid != n->cid) &&
+            a->sign_state == GUI_SIGN_OK)
+            a->sign_state = GUI_SIGN_NONE;
+        l->sign = a->sign != NULL && a->sign_net == a->set.sel ? GUI_SIGN_CHECKING : a->sign_state;
+    }
     return 1;
 }
 
@@ -721,6 +1057,7 @@ static void launcher_request(launcher *a)
     why[0] = '\0';
     switch (req) {
     case GUI_LREQ_SELECT:
+        a->want = -1;
         form_to_settings(a);
         gset_net_select(&a->set, l->req_index);
         net_to_form(a);
@@ -741,6 +1078,8 @@ static void launcher_request(launcher *a)
     case GUI_LREQ_REMOVE:
         if (a->set.sel >= 0) {
             int i = a->set.sel;
+            sign_stop(a);
+            a->want = -1;
             if (a->map_seen[i] != GMS_NONE)
                 (void)map_command(a, i, GMS_CMD_CLOSE);
             if (a->set.net[i].saved && net_account(a, i, acct) == 0)
@@ -755,10 +1094,6 @@ static void launcher_request(launcher *a)
             a->child[GSET_NETS - 1u] = NULL;
             a->map_started[GSET_NETS - 1u] = 0.0;
             a->map_seen[GSET_NETS - 1u] = GMS_NONE;
-            if (a->pw_net == i)
-                login_failed(a);
-            else if (a->pw_net > i)
-                a->pw_net--;
             net_to_form(a);
             save_settings(a);
         }
@@ -768,30 +1103,45 @@ static void launcher_request(launcher *a)
             if (net_account(a, a->set.sel, acct) == 0)
                 (void)plat_secret_delete(acct);
             a->set.net[a->set.sel].saved = 0;
+            crypto_wipe_mem(a->pw, sizeof a->pw);
             save_settings(a);
         }
         break;
+    case GUI_LREQ_SIGNIN:
+        g->form_error[0] = '\0';
+        if (sign_start(a, why, sizeof why) != 0) {
+            a->sign_state = GUI_SIGN_FAILED;
+            app_copy(l->sign_text, sizeof l->sign_text, why);
+            g->focus = 1;
+        }
+        break;
+    case GUI_LREQ_CLIENT:
+        if (gad_at((size_t)l->req_index) != NULL)
+            want_client(a, l->req_index);
+        break;
+    case GUI_LREQ_DIR:
+        client_dir(a, l->req_index);
+        break;
+    case GUI_LREQ_JOIN:
+        join_yes(a);
+        break;
+    case GUI_LREQ_JOIN_NO:
+        crypto_wipe_mem(g->join.password, sizeof g->join.password);
+        l->page = GUI_PAGE_NET;
+        break;
     case GUI_LREQ_MAP:
         g->form_error[0] = '\0';
-        if (open_map(a, why, sizeof why) != 0)
+        if (a->o->have_dir) {
+            a->want = WANT_MAP;
+            want_step(a, gb_time());
+        } else if (open_map(a, why, sizeof why) != 0) { /* nowhere to check the account from */
             app_copy(g->form_error, sizeof g->form_error, why);
+        }
         break;
     case GUI_LREQ_MAP_SHOW:
     case GUI_LREQ_MAP_CLOSE:
         if (map_command(a, a->set.sel, req == GUI_LREQ_MAP_SHOW ? GMS_CMD_SHOW : GMS_CMD_CLOSE) != 0)
             app_copy(g->form_error, sizeof g->form_error, "Cannot reach the map window.");
-        break;
-    case GUI_LREQ_VPILOT:
-        g->form_error[0] = '\0';
-        if (launch_vpilot(a, why, sizeof why) != 0)
-            app_copy(g->form_error, sizeof g->form_error, why);
-        else
-            a->vp_started = gb_time();
-        break;
-    case GUI_LREQ_INSTALL:
-        if (a->upd == NULL || gupd_adapter_install(a->upd, "vpilot", why, sizeof why) != 0)
-            app_copy(g->form_error, sizeof g->form_error,
-                     why[0] ? why : "Only a released client installs adapters (see Updates and adapters).");
         break;
     default:
         break;
@@ -824,41 +1174,43 @@ static int update_poll(launcher *a, double now)
     return 1;
 }
 
-/* The updates page: refresh it from the updater when that changed, and
- * every second while it shows (installed versions are files). 1 if
- * anything was copied. */
+/* The updates page: what the updater says and what is installed, every
+ * second while it shows. 1 if anything was copied. */
 static int programs_poll(launcher *a, double now)
 {
     gui_programs *p = &a->g.prog;
-    gupd_adapter_view v[GUI_ADAPTERS];
-    size_t n, i;
-    unsigned serial = 0;
+    int i;
+    if (now < a->prog_next)
+        return 0;
+    a->prog_next = now + 1.0;
     if (a->upd != NULL) {
         gupd_view uv;
         gupd_view_get(a->upd, &uv);
-        serial = uv.serial;
         app_copy(p->note, sizeof p->note, uv.note);
     }
-    if (serial == a->prog_seen && now < a->prog_next)
-        return 0;
-    a->prog_seen = serial;
-    a->prog_next = now + 1.0;
     app_copy(p->version, sizeof p->version, OPENFSD_VERSION);
     p->release = a->upd != NULL;
-    n = gupd_adapter_views(a->upd, v, GUI_ADAPTERS);
-    p->nad = (int)n;
-    for (i = 0; i < n; i++) {
-        gui_adapter *d = &p->ad[i];
-        app_copy(d->id, sizeof d->id, v[i].id);
-        app_copy(d->title, sizeof d->title, v[i].title);
-        app_copy(d->about, sizeof d->about, v[i].about);
-        app_copy(d->installed, sizeof d->installed, v[i].installed);
-        app_copy(d->why, sizeof d->why, v[i].why);
-        d->percent = v[i].percent;
-        d->state = v[i].state == GUPD_AD_INSTALLED ? GUI_AD_INSTALLED
-                 : v[i].state == GUPD_AD_WORKING   ? GUI_AD_WORKING
-                 : v[i].state == GUPD_AD_FAILED    ? GUI_AD_FAILED
-                                                   : GUI_AD_NONE;
+    p->nad = 0;
+    for (i = 0; a->ad != NULL && i < GAD_COUNT; i++) {
+        gui_adapter *d = &p->ad[p->nad];
+        gadc_view v;
+        gm_str s;
+        gadc_view_get(a->ad, i, &v);
+        if (!v.installed[0])
+            continue;
+        app_copy(d->id, sizeof d->id, gad_at((size_t)i)->id);
+        app_copy(d->title, sizeof d->title, gad_at((size_t)i)->name);
+        app_copy(d->installed, sizeof d->installed, v.installed);
+        gm_str_init(&s, d->about, sizeof d->about);
+        if (v.needs_update) {
+            gm_str_puts(&s, "A newer one needs a newer openfsd client.");
+        } else if (v.supports[0]) {
+            gm_str_puts(&s, "Works with ");
+            gm_str_puts(&s, d->title);
+            gm_str_putc(&s, ' ');
+            gcs_versions(&s, v.supports);
+        }
+        p->nad++;
     }
     return 1;
 }
@@ -868,32 +1220,24 @@ static void programs_request(launcher *a)
 {
     gui_programs *p = &a->g.prog;
     char why[160];
-    int req = p->request, r = 0;
+    int req = p->request;
     p->request = GUI_PREQ_NONE;
     why[0] = '\0';
-    switch (req) {
-    case GUI_PREQ_CHECK:
+    if (req == GUI_PREQ_CHECK) {
         if (a->upd != NULL)
             gupd_check_now(a->upd);
-        break;
-    case GUI_PREQ_INSTALL:
-        r = a->upd != NULL ? gupd_adapter_install(a->upd, p->req_id, why, sizeof why) : -1;
-        break;
-    case GUI_PREQ_REMOVE:
-        r = gupd_adapter_remove(a->upd, p->req_id, why, sizeof why);
-        break;
-    case GUI_PREQ_LAUNCH:
-        r = gupd_adapter_launch(p->req_id, why, sizeof why);
-        break;
-    default:
-        break;
-    }
-    if (r != 0 && why[0]) {
-        log_msg(LOG_WARN, "client: %s", why);
-        app_copy(p->note, sizeof p->note, why);
+        if (a->ad != NULL)
+            gadc_check_now(a->ad);
+    } else if (req == GUI_PREQ_REMOVE && a->ad != NULL) {
+        (void)gadc_remove(a->ad, gad_index(p->req_id), why, sizeof why);
     }
     a->prog_next = 0.0; /* show the outcome now */
-    a->prog_seen = ~0u;
+    (void)programs_poll(a, gb_time());
+    if (why[0]) {
+        log_msg(LOG_WARN, "client: %s", why);
+        app_copy(p->note, sizeof p->note, why);
+        a->prog_next = gb_time() + 6.0; /* long enough to read */
+    }
     a->poll_next = 0.0;
 }
 
@@ -948,6 +1292,7 @@ static void update_finish(launcher *a)
     gupd_view_get(a->upd, &v);
     if (v.state == GUPD_READY && gupd_install(a->upd, why, sizeof why) != 0)
         log_msg(LOG_WARN, "client: cannot install the update: %s", why);
+    plat_unlock(); /* the new one is the launcher from here on */
     if (a->relaunch && gupd_relaunch(a->upd) != 0)
         log_msg(LOG_ERROR, "client: cannot start the new openfsd client; start it again by hand");
     gupd_free(a->upd);
@@ -969,13 +1314,34 @@ int launcher_run(const gopts *o)
 {
     static launcher a;
     struct nk_context *ctx;
-    char err[160], launch_why[200];
+    char err[160], path[1100];
     double last_draw = -1.0;
+    gm_pace pace = {0, 0.0};
     int followup = 2, rc = 0;
 
     a.o = o;
-    a.pw_net = -1;
+    a.sign_net = a.want = -1;
     log_set_sink(sink, &a);
+    /* one launcher: a scripted run (screenshots) goes on beside it, but takes no requests */
+    if (o->have_dir && run_path(&a, "launcher.lock", path, sizeof path) == 0) {
+        int r;
+        path[strlen(path) - strlen(PLAT_SEP "launcher.lock")] = '\0';
+        (void)plat_mkdir(o->dir);
+        (void)plat_mkdir(path);
+        (void)run_path(&a, "launcher.lock", path, sizeof path);
+        r = plat_lock(path);
+        a.locked = r == 1;
+        if (r == 0 && o->shot == NULL) {
+            greq q = o->req;
+            if (q.kind == GREQ_NONE)
+                q.kind = GREQ_SHOW;
+            log_set_sink(NULL, NULL);
+            if (app_forward(o->dir, &q) == 0)
+                return 0;
+            fputs("openfsd-client: it runs already, and cannot be reached\n", stderr);
+            return 1;
+        }
+    }
     gui_launcher_init(&a.g);
 
     /* settings and the device key */
@@ -992,7 +1358,6 @@ int launcher_run(const gopts *o)
             log_msg(LOG_WARN, "client: no device key in %s: every login needs the password", o->dir);
     }
     gset_migrate(&a.set);
-    launch_why[0] = '\0';
     if (o->link != NULL) {
         /* a link on the command line: its saved network, or a new one */
         size_t k;
@@ -1002,22 +1367,6 @@ int launcher_run(const gopts *o)
                 gset_net_select(&a.set, (int)k);
     }
     net_to_form(&a);
-    if (o->launch != NULL) {
-        /* vPilot on the network the launcher shows, logged in with its account; anything
-           else as it comes. Nothing saved yet: open the launcher to set one up. */
-        if (strcmp(o->launch, "vpilot") == 0 && a.set.sel >= 0 && a.set.net[a.set.sel].cid != 0) {
-            if (launch_vpilot(&a, launch_why, sizeof launch_why) == 0)
-                goto early;
-        } else if (strcmp(o->launch, "vpilot") != 0) {
-            rc = gupd_adapter_launch(o->launch, launch_why, sizeof launch_why) == 0 ? 0 : 1;
-            if (rc != 0)
-                fprintf(stderr, "openfsd-client: %s\n", launch_why);
-            goto early;
-        } else {
-            app_copy(launch_why, sizeof launch_why, "Set up a network to fly vPilot on: its join link and your CID.");
-        }
-    }
-
     /* not in scripted runs (screenshots), unless a test points it at its own release server */
     if (o->have_dir && a.set.updates &&
         ((o->shot == NULL && o->exit_after <= 0.0) || getenv("OPENFSD_CLIENT_UPDATE_URL") != NULL)) {
@@ -1029,18 +1378,30 @@ int launcher_run(const gopts *o)
         uc.work_dir = o->dir;
         a.upd = gupd_new(&uc);
     }
+    if (o->have_dir) {
+        int online = a.set.updates && ((o->shot == NULL && o->exit_after <= 0.0) ||
+                                       getenv("OPENFSD_CLIENT_UPDATE_URL") != NULL);
+        a.ad = gadc_new(o->dir, OPENFSD_VERSION, online);
+        a.cl = a.ad != NULL ? gcl_new(o->dir, a.ad) : NULL;
+        if (o->shot == NULL)
+            plat_register_links();
+    }
+    plat_on_url(on_url, &a);
 
     a.b = gb_open("openfsd", o->win_w > 0 ? o->win_w : 920, o->win_h > 0 ? o->win_h : 680, 760, 520,
                   (float)o->scale, err, sizeof err);
     if (a.b == NULL) {
         fprintf(stderr, "openfsd-client: %s\n", err);
+        if (o->exit_after <= 0.0) {
+            plat_alert("openfsd client", CANNOT_OPEN);
+        }
         rc = 1;
         goto early;
     }
     ctx = gb_nk(a.b);
     gw_style(ctx);
-    a.g.launch.page = o->programs ? 1 : 0;
-    app_copy(a.g.form_error, sizeof a.g.form_error, launch_why);
+    a.g.launch.page = o->programs ? GUI_PAGE_PROGRAMS : GUI_PAGE_NET;
+    a.g.launch.show_all = o->show_all;
     {
         gui_form *f = &a.g.form;
         gm_str s;
@@ -1065,31 +1426,44 @@ int launcher_run(const gopts *o)
         }
     }
     (void)programs_poll(&a, 0.0);
+    take_request(&a, &o->req);
+    if (a.g.launch.request != GUI_LREQ_NONE)
+        launcher_request(&a);
 
     for (;;) {
         double now = gb_time(), until;
         int wait_ms, shoot;
         unsigned ev;
-        until = followup > 0 ? last_draw + FRAME_S : a.poll_next;
+        until = followup > 0 ? last_draw + gm_pace_gap(&pace, FRAME_S) : a.poll_next;
         if (o->exit_after > 0.0 && until > o->exit_after)
             until = o->exit_after;
         wait_ms = (int)((until - now) * 1000.0);
         if (wait_ms < 0)
             wait_ms = 0;
-        if (a.upd != NULL && wait_ms > 250)
-            wait_ms = 250; /* the updater's downloads run on its steps */
+        if (wait_ms > 250)
+            wait_ms = 250; /* requests, and the downloads' steps */
         ev = gb_wait(a.b, wait_ms);
         now = gb_time();
         if (a.upd != NULL && update_poll(&a, now))
             followup = 2;
-        if (a.g.launch.page == 1 && programs_poll(&a, now))
+        if (a.ad != NULL) {
+            unsigned was = gadc_serial(a.ad);
+            gadc_step(a.ad, now);
+            if (gadc_serial(a.ad) != was) {
+                a.poll_next = 0.0;
+                followup = 2;
+            }
+        }
+        if (a.g.launch.page == GUI_PAGE_PROGRAMS && programs_poll(&a, now))
+            followup = 2;
+        if (sign_poll(&a) || cmd_poll(&a, now))
             followup = 2;
         if (gb_should_close(a.b))
             break;
         if (poll(&a, now))
             followup = followup > 1 ? followup : 1;
         shoot = o->exit_after > 0.0 && now >= o->exit_after;
-        if (shoot || ((ev > 0 || followup > 0) && now - last_draw >= FRAME_S)) {
+        if (shoot || ((ev > 0 || followup > 0) && now - last_draw >= gm_pace_gap(&pace, FRAME_S))) {
             float w, h;
             buf shot;
             gb_input_end(a.b);
@@ -1109,6 +1483,7 @@ int launcher_run(const gopts *o)
             }
             buf_free(&shot);
             last_draw = now;
+            gm_pace_add(&pace, gb_soft_s(a.b));
             followup = ev > 0 ? 2 : followup > 0 ? followup - 1 : 0;
             if (shoot)
                 break;
@@ -1121,11 +1496,11 @@ int launcher_run(const gopts *o)
                 programs_request(&a);
                 followup = 2;
             }
-            if (a.g.launch.request != GUI_LREQ_NONE) {
-                launcher_request(&a);
-                (void)poll(&a, gb_time());
-                followup = 2;
-            }
+        }
+        if (a.g.launch.request != GUI_LREQ_NONE) {
+            launcher_request(&a);
+            (void)poll(&a, gb_time());
+            followup = 2;
         }
     }
 
@@ -1137,17 +1512,15 @@ int launcher_run(const gopts *o)
         for (k = 0; k < GSET_NETS; k++)
             plat_release(a.child[k]);
     }
+    sign_stop(&a);
     gui_launcher_free(&a.g);
     gb_close(a.b);
+early: /* no window */
     log_set_sink(NULL, NULL);
-    crypto_wipe_mem(a.pw_pending, sizeof a.pw_pending);
+    gcl_free(a.cl);
+    gadc_free(a.ad);
+    crypto_wipe_mem(a.pw, sizeof a.pw);
     crypto_wipe_mem(a.dev, sizeof a.dev);
     update_finish(&a);
-    return rc;
-early: /* --launch, or no window */
-    log_set_sink(NULL, NULL);
-    crypto_wipe_mem(a.dev, sizeof a.dev);
-    if (a.upd != NULL)
-        gupd_free(a.upd);
     return rc;
 }

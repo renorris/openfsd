@@ -19,10 +19,29 @@
  *                                         (tools/release-sign.c)
  *
  * PLATFORM is macos (universal), windows-x86_64, linux-x86_64 or
- * linux-aarch64. An adapter line names a client adapter of that release for
- * the platform (adapters.h): a zip the client installs and updates beside
- * itself. Readers skip lines they do not know, so later releases may add
- * kinds of line.
+ * linux-aarch64. Adapter lines are from before the adapter channel below:
+ * releases no longer have them, and the reader still takes them. Readers
+ * skip lines they do not know, so later releases may add kinds of line.
+ *
+ * Client adapters (adapters.h) have a channel of their own, because their
+ * clients change on their own schedule: one release on GitHub under the
+ * fixed tag GUP_ADAPTERS_TAG (not a version, so clients from before the
+ * channel and servers pass over it), with the adapters' zips and one signed
+ * list of the newest of each:
+ *
+ *   openfsd-adapters.manifest
+ *       openfsd-adapters-manifest 1
+ *       serial 7                       one more with every publication; a
+ *                                      client never goes back to a lower one
+ *       adapter ID PLATFORM VERSION <file name> <sha256 hex> <size>
+ *       supports ID PLATFORM <version of the client>...   (for people)
+ *       needs ID PLATFORM <version>    the lowest openfsd client for it
+ *   openfsd-adapters.manifest.sig      as above, by the same key
+ *
+ * The first line keeps the two kinds of manifest apart: neither passes for
+ * the other, though one key signs both. A client installs the version
+ * listed, higher or lower than what it has, so a bad one can be taken back
+ * by listing the one before it under a higher serial.
  *
  * The client trusts a manifest only under the release key compiled into it
  * (update_key.h), and a download only if its SHA-256 and size match. The
@@ -104,5 +123,35 @@ int gup_adapter_id_ok(const char *id);
  * for this platform, a malformed line). */
 int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const char *platform, gup_manifest *out,
                       char *why, size_t why_cap);
+
+/* ---- the adapter channel ---- */
+
+#define GUP_ADAPTERS_TAG "adapters"
+#define GUP_ADAPTERS_NAME "openfsd-adapters.manifest"
+#define GUP_ADAPTERS_SIG "openfsd-adapters.manifest.sig"
+#define GUP_LIST_MAX 16384u
+#define GUP_LISTED 16u
+#define GUP_SUPPORTS_MAX 128u
+
+typedef struct {
+    char id[GUP_ADAPTER_ID_MAX];
+    char version[GUP_VERSION_MAX];
+    gup_file file;
+    char supports[GUP_SUPPORTS_MAX]; /* the client's versions it works with, space separated; "" not said */
+    char needs[GUP_VERSION_MAX];     /* the lowest openfsd client; "" any */
+} gup_listed;
+
+typedef struct {
+    uint64_t serial;
+    gup_listed ad[GUP_LISTED]; /* this platform's */
+    size_t n;
+} gup_list;
+
+/* As gup_manifest_read, for the adapter list. A platform with no adapters
+ * is fine (n is 0). */
+int gup_list_read(slice text, slice sig_b64, const uint8_t pub[32], const char *platform, gup_list *out, char *why,
+                  size_t why_cap);
+/* The list's adapter `id`, or NULL. */
+const gup_listed *gup_list_find(const gup_list *l, const char *id);
 
 #endif

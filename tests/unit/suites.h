@@ -36,6 +36,7 @@
     X(v2_state)     \
     X(v2_replay)    \
     X(v2_fsdmotion) \
+    X(v2_acconfig) \
     X(raft)         \
     X(raft_sim)     \
     X(cluster)      \
@@ -49,6 +50,7 @@
     X(gui_mapstat)  \
     X(gui_session)  \
     X(gui_update)   \
+    X(gui_clients)  \
     X(adapter)          \
     X(adapter_start)    \
     X(adapter_native)

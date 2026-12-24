@@ -19,6 +19,7 @@
 
 #include "client/client.h"
 #include "client/internal.h"
+#include "v2srv/internal.h"
 #include "core/log.h"
 #include "crypto/keytext.h"
 #include "fsd/peer.h"
@@ -1490,6 +1491,7 @@ static v2c *fx_client(fx *f, const char *label, int cid)
     cc.cid = (uint32_t)cid;
     cc.secret = "pw";
     cc.label = label;
+    cc.caps = client_caps;
     cc.on_event = on_cev;
     cc.ud = t;
     c = v2c_new(&cc, tp_driver_now());
@@ -1677,6 +1679,13 @@ static void test_fsd_demo(void)
     T_ASSERT(fx_expect(&f, &fsd1, "@N:EIN100:1000:1:", line, sizeof line) == 0);
     T_EQ_INT(fsd_find(f.e.srv, slice_cstr("RYR107"), &o), 0);
     T_ASSERT(o.lat > 53.2 && o.lat < 53.6);
+    /* they have lights and engines for whoever asks */
+    tc_send(&f.e, &fsd1, "$CQFSD1:EIN100:CAPS");
+    T_ASSERT(fx_expect(&f, &fsd1, "$CREIN100:FSD1:CAPS:VERSION=1:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, ":ACCONFIG=1") != NULL);
+    tc_send(&f.e, &fsd1, "$CQFSD1:EIN100:ACC:{\"request\":\"full\"}");
+    T_ASSERT(fx_expect(&f, &fsd1, "$CQEIN100:FSD1:ACC:{\"config\":{\"is_full_data\":true,\"lights\":", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, "\"nav_on\":true") != NULL && strstr(line, "\"gear_down\":false") != NULL);
     /* a kick: gone from FSD and the world, back after a while */
     T_EQ_INT(fsd_kick(f.e.srv, slice_cstr("RYR107"), "test"), 0);
     T_ASSERT(fx_expect(&f, &fsd1, "#DPRYR107", line, sizeof line) == 0);
@@ -2027,6 +2036,282 @@ static void test_fsd_agl(void)
     T_EQ_STR(v, "0.00");
     T_EQ_INT(fx_agl(&f, &fsd1, a, -3048, 0, "-100.00", v, sizeof v), 0);
     T_EQ_STR(v, "200.00");
+    tc_close(&fsd1);
+    fx_end(&f);
+}
+
+/* ---- aircraft configuration ---- */
+
+/* Fly a near 53.42 -6.26 with this discrete state for up to ms, until line
+ * (prefix) comes to c: 0, or -1. */
+static int fx_until(fx *f, v2c *a, const v2_discrete *d, tclient *c, const char *prefix, char *out, size_t cap, int ms)
+{
+    long long until = loop_now_ms() + ms;
+    if (cap > 0)
+        out[0] = '\0';
+    while (loop_now_ms() < until) {
+        v2_motion m;
+        if (a != NULL) {
+            memset(&m, 0, sizeof m);
+            m.kind = V2_MODEL_FULL;
+            m.lat = deg_lat(53.42);
+            m.lon = deg_lon(-6.26);
+            m.alt = 100000;
+            m.disc = *d;
+            (void)v2c_set_own(a, &m, tp_driver_now());
+        }
+        fx_pump(f, 1);
+        if (c != NULL && fx_take(c, prefix, out, cap) == 0)
+            return 0;
+    }
+    return -1;
+}
+
+/* The discrete state c sees of a session, all of it in one word: lights,
+ * config, flaps, engines; -1 while it sees none. */
+static long long fx_seen(v2c *c, uint64_t session)
+{
+    const v2c_aircraft *x = v2c_find_session(c, session);
+    if (x == NULL || !x->have_state)
+        return -1;
+    return (long long)x->m.disc.lights << 24 | (long long)x->m.disc.config << 16 | (long long)x->m.disc.flaps << 8 |
+           (long long)x->m.disc.engines;
+}
+
+static long long fx_see(fx *f, v2c *c, uint64_t session, long long want)
+{
+    static const v2_discrete none;
+    long long until = loop_now_ms() + FX_WAIT_MS;
+    while (fx_seen(c, session) != want && loop_now_ms() < until)
+        (void)fx_until(f, c, &none, NULL, "", NULL, 0, 1);
+    return fx_seen(c, session);
+}
+
+#define SEEN(lights, config, flaps, engines) \
+    ((long long)(lights) << 24 | (long long)(config) << 16 | (long long)(flaps) << 8 | (long long)(engines))
+
+/* A plaintext pilot's lights, gear... for v2 clients. */
+static void test_fsd_config_in(void)
+{
+    static const char ask[] = "$CQSERVER:FSD1:ACC:{\"request\":\"full\"}";
+    static const char at[] = "@N:FSD1:1200:1:53.42000:-6.27000:3000:120:0:0";
+    fx f;
+    tclient fsd1, fsd2;
+    v2c *a, *late;
+    v2s_fsdc *c;
+    fsd_online o;
+    char line[1024];
+    const long long lit = SEEN(V2_LIGHT_NAV | V2_LIGHT_BEACON, V2_CFG_GEAR_DOWN, 15, 3);
+    static const v2_discrete none;
+    int i;
+    T_CASE("v2srv aircraft configuration: a plaintext pilot's reaches v2 clients");
+    if (fx_begin(&f) != 0)
+        return;
+    login_pilot(&f.e, &fsd1, "FSD1", 1001, 101);
+    /* nobody on v2: nobody to ask for */
+    tc_send(&f.e, &fsd1, at);
+    T_EQ_INT(fx_until(&f, NULL, NULL, &fsd1, "$CQ", line, sizeof line, 300), -1);
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("FSD1"), &o), 0);
+    c = v2s_idmap_get(&f.v->fsdc, o.id);
+    T_ASSERT(c != NULL);
+    if (c != NULL) {
+        /* but somebody on another edge sees it: asked, and asked again */
+        world_set_ext_demand(f.v->wd, c->slot, V2_TIER_C, NULL);
+        tc_send(&f.e, &fsd1, at);
+        T_EQ_INT(fx_until(&f, NULL, NULL, &fsd1, "$CQ", line, sizeof line, FX_WAIT_MS), 0);
+        T_EQ_STR(line, ask);
+        tc_send(&f.e, &fsd1, at);
+        T_EQ_INT(fx_until(&f, NULL, NULL, &fsd1, "$CQ", line, sizeof line, 300), -1);
+        c->acc_next = f.v->now_ms;
+        world_set_ext_demand(f.v->wd, c->slot, V2_TIER_NOBODY, NULL);
+    }
+    a = fx_client(&f, "DLH1", 1000);
+    T_ASSERT(fx_wait_online(&f, 1));
+    tc_send(&f.e, &fsd1, at);
+    T_EQ_INT(fx_until(&f, a, &none, &fsd1, "$CQSERVER:", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line, ask);
+    /* a change before the whole of it says nothing, as between FSD clients */
+    tc_send(&f.e, &fsd1, "$CQFSD1:@94836:ACC:{\"config\":{\"flaps_pct\":40}}");
+    T_EQ_INT(fx_see(&f, a, o.id, 0), 0);
+    (void)fx_until(&f, a, &none, NULL, "", NULL, 0, 700);
+    T_EQ_INT(fx_seen(a, o.id), 0);
+    /* The answer, and at once: no other position comes. */
+    tc_send(&f.e, &fsd1,
+            "$CQFSD1:SERVER:ACC:{\"config\":{\"is_full_data\":true,\"lights\":{\"beacon_on\":true,\"nav_on\":true},"
+            "\"engines\":{\"1\":{\"on\":true,\"is_reversing\":false},\"2\":{\"on\":true,\"is_reversing\":false}},"
+            "\"gear_down\":true,\"flaps_pct\":15,\"spoilers_out\":false,\"on_ground\":false}}");
+    T_EQ_INT(fx_see(&f, a, o.id, lit), lit);
+    /* changes, to whoever they are sent */
+    tc_send(&f.e, &fsd1, "$CQFSD1:@94836:ACC:{\"config\":{\"flaps_pct\":30,\"gear_down\":false}}");
+    T_EQ_INT(fx_see(&f, a, o.id, SEEN(lit >> 24, 0, 30, 3)), SEEN(lit >> 24, 0, 30, 3));
+    tc_send(&f.e, &fsd1, "$CQFSD1:DLH1:ACC:{\"config\":{\"spoilers_out\":true}}");
+    T_EQ_INT(fx_see(&f, a, o.id, SEEN(lit >> 24, V2_CFG_SPOILERS, 30, 3)), SEEN(lit >> 24, V2_CFG_SPOILERS, 30, 3));
+    /* positions leave it alone, and so does nonsense */
+    tc_send(&f.e, &fsd1, "$CQFSD1:@94836:ACC:{\"config\":{\"flaps_pct\":0,\"gear_down\":\"no\"}}");
+    tc_send(&f.e, &fsd1, "$CQFSD1:@94836:ACC:{\"config\":{\"flaps_pct\":0}");
+    tc_send(&f.e, &fsd1, "$CQFSD1:@94836:ACC");
+    tc_send(&f.e, &fsd1, "$CQFSD1:@94836:ACC:");
+    tc_send(&f.e, &fsd1, at);
+    (void)fx_until(&f, a, &none, NULL, "", NULL, 0, 700);
+    T_EQ_INT(fx_seen(a, o.id), SEEN(lit >> 24, V2_CFG_SPOILERS, 30, 3));
+    T_EQ_INT(f.t[0].msgs[V2_MSG_QUERY], 0); /* the client heard none of these lines */
+    T_EQ_INT(fx_take(&fsd1, "$CQSERVER:", line, sizeof line), -1); /* asked once */
+
+    T_CASE("v2srv aircraft configuration: a v2 client that comes later sees it");
+    late = fx_client(&f, "DLH2", 1000);
+    T_ASSERT(fx_wait_online(&f, 2));
+    T_EQ_INT(fx_see(&f, late, o.id, SEEN(lit >> 24, V2_CFG_SPOILERS, 30, 3)), SEEN(lit >> 24, V2_CFG_SPOILERS, 30, 3));
+
+    T_CASE("v2srv aircraft configuration: a plaintext pilot that comes back is asked again");
+    tc_close(&fsd1);
+    for (i = 0; i < 1000 && fsd_find(f.e.srv, slice_cstr("FSD1"), &o) == 0; i++)
+        fx_pump(&f, 1);
+    login_pilot(&f.e, &fsd2, "FSD1", 1001, 101);
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("FSD1"), &o), 0);
+    tc_send(&f.e, &fsd2, "@N:FSD1:1200:1:53.42000:-6.27000:242:0:2:0"); /* on the ground */
+    T_EQ_INT(fx_until(&f, a, &none, &fsd2, "$CQSERVER:", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line, ask);
+    /* until it answers: nothing of the earlier one, and the gear down */
+    T_EQ_INT(fx_see(&f, a, o.id, SEEN(0, V2_CFG_GEAR_DOWN, 0, 0)), SEEN(0, V2_CFG_GEAR_DOWN, 0, 0));
+    tc_close(&fsd2);
+    fx_end(&f);
+}
+
+/* A v2 pilot's, for plaintext clients: the server speaks for it. */
+static void test_fsd_config_out(void)
+{
+    static const char full[] =
+        "$CQDLH1:FSD1:ACC:{\"config\":{\"is_full_data\":true,\"lights\":{\"strobe_on\":false,\"landing_on\":false,"
+        "\"taxi_on\":false,\"beacon_on\":true,\"nav_on\":true,\"logo_on\":false},\"engines\":{\"1\":{\"on\":true,"
+        "\"is_reversing\":false},\"2\":{\"on\":true,\"is_reversing\":false},\"3\":{\"on\":false,\"is_reversing\":"
+        "false},\"4\":{\"on\":false,\"is_reversing\":false}},\"gear_down\":true,\"flaps_pct\":15,\"spoilers_out\":"
+        "false,\"on_ground\":false}}";
+    static const char odd[] = "$CQFSD1:FSD2:ACC:{ \"config\" : {\"flaps_pct\" : 10 , \"x\":\"a:b\" }  }";
+    static const v2_discrete none;
+    fx f;
+    tclient fsd1, fsd2;
+    v2c *a, *old;
+    v2_discrete d;
+    char line[1024];
+    long long until;
+    int i, n;
+    T_CASE("v2srv aircraft configuration: plaintext pilots get a v2 pilot's");
+    if (fx_begin(&f) != 0)
+        return;
+    memset(&d, 0, sizeof d);
+    d.lights = V2_LIGHT_NAV | V2_LIGHT_BEACON;
+    d.config = V2_CFG_GEAR_DOWN;
+    d.flaps = 15;
+    d.engines = 3;
+    login_pilot(&f.e, &fsd1, "FSD1", 1001, 101);
+    a = fx_client(&f, "DLH1", 1000);
+    T_ASSERT(fx_wait_online(&f, 1));
+    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:53.42000:-6.27000:3000:0:0:0");
+    /* all of it with its first state */
+    T_EQ_INT(fx_until(&f, a, &d, &fsd1, "$CQDLH1:@94836:ACC:", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line + strlen("$CQDLH1:@94836:ACC:"), full + strlen("$CQDLH1:FSD1:ACC:"));
+    /* the capabilities that make clients ask, and what they ask */
+    tc_send(&f.e, &fsd1, "$CQFSD1:DLH1:CAPS");
+    T_EQ_INT(fx_until(&f, a, &d, &fsd1, "$CR", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line, "$CRDLH1:FSD1:CAPS:VERSION=1:ATCINFO=1:MODELDESC=1:ACCONFIG=1:VISUPDATE=1");
+    tc_send(&f.e, &fsd1, "$CQFSD1:DLH1:ACC:{\"request\":\"full\"}");
+    T_EQ_INT(fx_until(&f, a, &d, &fsd1, "$CQDLH1:", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line, full);
+    /* between two ticks the same question counts once, and there is a limit */
+    T_EQ_INT((int)f.v->nacc, 0);
+    for (i = 0; i < 3; i++) {
+        T_EQ_INT(v2s_acc_query(f.v, v2c_session(a), slice_cstr("$CQFSD1:DLH1:ACC:{\"request\":\"full\"}")), 1);
+        T_EQ_INT(v2s_acc_query(f.v, v2c_session(a), slice_cstr("$CQFSD1:DLH1:CAPS")), 1);
+    }
+    T_EQ_INT((int)f.v->nacc, 2);
+    for (i = 0; i < (int)V2S_ACC_JOBS + 10; i++) {
+        snprintf(line, sizeof line, "$CQX%d:DLH1:CAPS", i);
+        T_EQ_INT(v2s_acc_query(f.v, v2c_session(a), slice_cstr(line)), 1);
+    }
+    T_EQ_INT((int)f.v->nacc, (int)V2S_ACC_JOBS);
+    T_EQ_INT(fx_until(&f, a, &d, &fsd1, "$CQDLH1:", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line, full);
+    T_EQ_INT((int)f.v->nacc, 0);
+    /* nobody can make every aircraft in range answer with one line */
+    tc_send(&f.e, &fsd1, "$CQFSD1:@94836:ACC:{\"request\":\"full\"}");
+    T_EQ_INT(fx_until(&f, a, &d, &fsd1, "$CQDLH1:", line, sizeof line, 300), -1);
+    /* a change: what changed, lights whole */
+    d.lights |= V2_LIGHT_LANDING;
+    T_EQ_INT(fx_until(&f, a, &d, &fsd1, "$CQDLH1:", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line, "$CQDLH1:@94836:ACC:{\"config\":{\"lights\":{\"strobe_on\":false,\"landing_on\":true,\"taxi_on\":"
+                   "false,\"beacon_on\":true,\"nav_on\":true,\"logo_on\":false}}}");
+    /* switched on and off without end: a line every two seconds */
+    until = loop_now_ms() + 5000;
+    for (n = 0, i = 0; loop_now_ms() < until; i++) {
+        d.flaps = (uint8_t)(i % 101);
+        n += fx_until(&f, a, &d, &fsd1, "$CQDLH1:", line, sizeof line, 40) == 0;
+    }
+    T_ASSERT(n >= 1 && n <= 4);
+    d.flaps = 15;
+    d.lights = V2_LIGHT_NAV | V2_LIGHT_BEACON;
+    (void)fx_until(&f, a, &d, NULL, "", NULL, 0, 4500);
+
+    T_CASE("v2srv aircraft configuration: a plaintext pilot that comes later asks for it");
+    login_pilot(&f.e, &fsd2, "FSD2", 1001, 101);
+    tc_send(&f.e, &fsd2, "@N:FSD2:1200:1:53.42000:-6.27000:3000:0:0:0");
+    tc_send(&f.e, &fsd2, "$CQFSD2:DLH1:ACC:{\"request\":\"full\"}");
+    T_EQ_INT(fx_until(&f, a, &d, &fsd2, "$CQDLH1:FSD2:ACC:", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line + strlen("$CQDLH1:FSD2:ACC:"), full + strlen("$CQDLH1:FSD1:ACC:"));
+
+    T_CASE("v2srv aircraft configuration: between plaintext pilots nothing changes");
+    while (fx_take(&fsd2, "$CQ", line, sizeof line) == 0)
+        ;
+    tc_send(&f.e, &fsd1, odd);
+    T_EQ_INT(fx_until(&f, a, &d, &fsd2, "$CQFSD1:", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line, odd);
+    tc_send(&f.e, &fsd1, "$CQFSD1:FSD2:ACC:not json");
+    T_EQ_INT(fx_until(&f, a, &d, &fsd2, "$CQFSD1:", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line, "$CQFSD1:FSD2:ACC:not json");
+    tc_send(&f.e, &fsd2, "$CQFSD2:FSD1:ACC:{\"request\":\"full\"}");
+    T_EQ_INT(fx_until(&f, a, &d, &fsd1, "$CQFSD2:", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line, "$CQFSD2:FSD1:ACC:{\"request\":\"full\"}");
+    tc_close(&fsd2);
+    T_EQ_INT(f.t[0].msgs[V2_MSG_QUERY], 0); /* the v2 client heard nothing of all this */
+
+    T_CASE("v2srv aircraft configuration: a v2 pilot that comes back is told of again");
+    v2c_stop(a, tp_driver_now());
+    T_EQ_INT(fx_until(&f, NULL, NULL, &fsd1, "#DPDLH1", line, sizeof line, FX_WAIT_MS), 0);
+    while (fx_take(&fsd1, "$CQ", line, sizeof line) == 0)
+        ;
+    a = fx_client(&f, "DLH1", 1000);
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (!v2c_online(a) && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_INT(fx_until(&f, a, &d, &fsd1, "$CQDLH1:", line, sizeof line, FX_WAIT_MS), 0);
+    T_EQ_STR(line + strlen("$CQDLH1:@94836:ACC:"), full + strlen("$CQDLH1:FSD1:ACC:"));
+
+    T_CASE("v2srv aircraft configuration: a v2 client of an earlier build answers for itself");
+    client_caps = V2C_CAPS & ~(uint64_t)V2_CAP_AIRCRAFT_CONFIG;
+    old = fx_client(&f, "OLD1", 1000);
+    client_caps = V2C_CAPS;
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (!v2c_online(old) && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    tc_send(&f.e, &fsd1, "$CQFSD1:OLD1:CAPS");
+    tc_send(&f.e, &fsd1, "$CQFSD1:OLD1:ACC:{\"request\":\"full\"}");
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (f.t[2].msgs[V2_MSG_QUERY] < 2 && loop_now_ms() < until)
+        (void)fx_until(&f, old, &none, NULL, "", NULL, 0, 1);
+    T_EQ_INT(f.t[2].msgs[V2_MSG_QUERY], 2);
+    T_EQ_INT(fx_until(&f, old, &d, &fsd1, "$CQOLD1:", line, sizeof line, 500), -1);
+    T_EQ_INT(fx_take(&fsd1, "$CROLD1:", line, sizeof line), -1);
+
+    T_CASE("v2srv aircraft configuration: whoever comes when nobody was there gets all of it");
+    tc_close(&fsd1);
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (fsd_real_online(f.e.srv) > 0 && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    (void)fx_until(&f, a, &d, NULL, "", NULL, 0, 100);
+    login_pilot(&f.e, &fsd1, "FSD1", 1001, 101);
+    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:53.42000:-6.27000:3000:0:0:0");
+    d.flaps = 0; /* and what changed since the last one went out */
+    T_EQ_INT(fx_until(&f, a, &d, &fsd1, "$CQDLH1:", line, sizeof line, FX_WAIT_MS), 0);
+    T_ASSERT(strstr(line, "{\"config\":{\"is_full_data\":true,\"lights\":") != NULL);
     tc_close(&fsd1);
     fx_end(&f);
 }
@@ -2727,6 +3012,8 @@ void suite_v2srv(void)
     run_case("fsd_pressure", test_fsd_pressure);
     run_case("fsd_fast", test_fsd_fast);
     run_case("fsd_agl", test_fsd_agl);
+    run_case("fsd_config_in", test_fsd_config_in);
+    run_case("fsd_config_out", test_fsd_config_out);
     run_case("fsd_amend", test_fsd_amend_v2);
     run_case("demo", test_demo);
     run_case("fsd_demo", test_fsd_demo);

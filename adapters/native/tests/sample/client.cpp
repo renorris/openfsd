@@ -366,6 +366,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int)
 {
     WNDCLASSW c = {};
     MSG m;
+    if (__argc > 1 && strcmp(__argv[1], "--setup") == 0) { /* what has to run once before the client */
+        if (FILE *f = fopen(getenv("OPENFSD_SAMPLE_SETUP"), "a")) {
+            fprintf(f, "set up, adapter %d, value %d\n", GetModuleHandleW(L"openfsd_adapter.dll") != NULL,
+                    __argc == 3 && strcmp(__argv[2], "a value with \"quotes\"") == 0);
+            fclose(f);
+        }
+        Sleep(2500);
+        return 7;
+    }
     for (int i = 1; i + 1 < __argc; i++) {
         if (strcmp(__argv[i], "--out") == 0)
             out = fopen(strncpy(out_path, __argv[++i], sizeof out_path - 1), "w");
