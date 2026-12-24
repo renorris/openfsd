@@ -24,8 +24,8 @@ The adapter goes beside the openfsd client, never into your client's own folder.
 - **vPilot:** in a start from the openfsd client
   - you connect with a callsign and an aircraft type, and file your flight plan on your network's website;
   - loading another flight does not disconnect you. In the simulator's main menu you stay online for a minute;
-  - an aircraft whose client does not say what type it is appears after about ten seconds, as the model
-    you have chosen for unknown types;
+  - an aircraft whose client does not say what type it is appears after about three seconds, as the model
+    you have chosen for unknown types, and changes when its type comes later;
   - settings are kept apart from those of a normal start. The first start copies yours, without the account;
   - vPilot does not look for a new version of itself. To update it, start it the usual way. The openfsd client
     says so when the new version is not supported yet.
