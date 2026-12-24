@@ -288,7 +288,7 @@ try {
         Is 'the adapter runs on without the launcher' ($null -ne (Adapters))
         foreach ($v in '0.0.0', '99.0.0') { [void](New-Item -ItemType Directory "$ad\$v"); Set-Content "$ad\$v\readme.txt" 'made up' }
         [IO.File]::WriteAllText("$ad\current", "99.0.0`n"); [IO.File]::WriteAllText("$ad\old", "$ver`n0.0.0`n")
-        Start-Process $exe
+        Start-Process $exe -RedirectStandardError "$shots\app.log" # what it says about the next two starts
         Is 'an old adapter that nothing runs is removed' ($null -ne (Wait-For { -not (Test-Path "$ad\0.0.0") } 10))
         Start-Sleep 2
         Is "one that runs keeps its $files files" ((Test-Path $d) -and @(Get-ChildItem -Recurse -File $d).Count -eq $files)
