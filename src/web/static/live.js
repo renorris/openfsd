@@ -603,30 +603,49 @@
     live = now;
     state.classList.toggle('stale', !live);
     setText(state, live ? 'The map and the tables update by themselves.'
-      : 'No connection to the server since ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
-        '. What you see is from then. Trying again…');
+      : 'Not updating since ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
+        ': there is no live connection to the server. Trying again…');
   }
 
   /* The browser reopens a stream that broke, but gives up for good on an
    * answer that is none: a proxy's 502 while the server restarts, or 503
    * when too many are watching. Then it is up to us. */
+  var stream = null, retry = 0;
   function listen() {
-    var es = new EventSource('/api/v1/live');
+    var es = stream = new EventSource('/api/v1/live');
     es.addEventListener('error', function () {
+      if (es !== stream) return;
       unsynced();
       tell(false);
       if (es.readyState !== 2) return; /* 2: closed */
-      es.close();
-      setTimeout(listen, RETRY + Math.random() * RETRY);
+      stream = null;
+      retry = setTimeout(watch, RETRY + Math.random() * RETRY);
     });
     es.addEventListener('snapshot', function (ev) {
+      if (es !== stream) return;
       onSnapshot(JSON.parse(ev.data));
       tell(true);
     });
-    es.addEventListener('delta', function (ev) { onDelta(JSON.parse(ev.data)); });
+    es.addEventListener('delta', function (ev) {
+      if (es === stream) onDelta(JSON.parse(ev.data));
+    });
+  }
+
+  /* Only while someone looks. A browser has six connections to a server
+   * (without HTTP/2) and a stream keeps one: with the overview open in six
+   * tabs, no further page of the site would load. */
+  function watch() {
+    clearTimeout(retry);
+    if (document.hidden) {
+      if (stream) stream.close();
+      stream = null;
+    } else if (!stream) {
+      listen();
+    }
   }
   if (window.EventSource) {
-    listen();
+    document.addEventListener('visibilitychange', watch);
+    watch();
     setTimeout(unsynced, 3000);
   } else {
     synced = true;

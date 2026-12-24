@@ -189,7 +189,7 @@ const COLUMNS = { atc: columns('atc'), pilots: columns('pilots') };
 
 /* ---------- time, the stream, the map ---------- */
 
-let now, timers, frames, streams, drawn;
+let now, timers, frames, streams, drawn, timerIds = 0;
 
 function drawing() {
   const none = () => {};
@@ -317,12 +317,15 @@ function open(who, viewer) {
     getElementById: (id) => doc.querySelector('#' + id),
     querySelector: (s) => doc.querySelector(s),
     querySelectorAll: (s) => doc.querySelectorAll(s),
-    addEventListener: () => {}
+    hidden: false,
+    listeners: {},
+    addEventListener: (ev, fn) => { document.listeners[ev] = fn; }
   };
   const box = {
     document: document, console: console, EventSource: Stream, Path2D: function () {}, devicePixelRatio: 1,
     requestAnimationFrame: (fn) => frames.push(fn),
-    setTimeout: (fn, ms) => timers.push({ at: now + (ms || 0), fn: fn })
+    setTimeout: (fn, ms) => { timers.push({ at: now + (ms || 0), fn: fn, id: ++timerIds }); return timerIds; },
+    clearTimeout: (id) => { timers = timers.filter((t) => t.id !== id); }
   };
   box.window = box;
   vm.runInNewContext(fs.readFileSync(script, 'utf8'), box, { filename: script });
@@ -335,6 +338,8 @@ function open(who, viewer) {
   const page = {
     get stream() { return streams[streams.length - 1]; },
     map: box.L.the,
+    /* another tab comes to the front, or this one */
+    hide: (yes) => { document.hidden = yes; document.listeners.visibilitychange(); settle(); },
     count: () => document.getElementById('n-total').textContent,
     state: () => document.getElementById('live-state').textContent,
     row: (c) => doc.querySelectorAll('tr[data-cs]').filter((tr) => tr.dataset.cs === c.id)[0],
@@ -457,7 +462,7 @@ run('the stream breaks and comes back', () => {
   check(/update by themselves/.test(well), 'the page says that it is live: ' + well);
   page.stream.broken(false);
   settle();
-  check(/^No connection/.test(page.state()), 'the page says that it is not live: ' + page.state());
+  check(/^Not updating/.test(page.state()), 'the page says that it is not live: ' + page.state());
   agree(page, [a, b], 'broken');
   same(streams.length, 1, 'streams while the browser tries again by itself');
   a.altitude = 7000;
@@ -475,11 +480,31 @@ run('a proxy answers for the server while it restarts', () => {
     same(streams.length, i, 'streams right after answer ' + i);
     settle(15000);
     same(streams.length, i + 1, 'streams 15 s after answer ' + i);
-    check(/^No connection/.test(page.state()), 'the page says that it is not live: ' + page.state());
+    check(/^Not updating/.test(page.state()), 'the page says that it is not live: ' + page.state());
   }
   send(page, 'snapshot', [b]);
   agree(page, [b], 'back');
   check(/update by themselves/.test(page.state()), 'the page says that it is live: ' + page.state());
+});
+
+run('a tab nobody looks at', () => {
+  const a = pilot('EIN100'), b = pilot('RYR1'), page = open([a]);
+  const running = () => streams.filter((s) => s.readyState !== 2).length;
+  send(page, 'snapshot', [a]);
+  page.hide(true);
+  settle(60000);
+  same(running(), 0, 'streams of a hidden tab');
+  page.hide(false);
+  same(running(), 1, 'streams when it is looked at again');
+  send(page, 'snapshot', [b]);
+  agree(page, [b], 'looked at again');
+  page.stream.broken(true);
+  page.hide(true);
+  settle(60000);
+  same(running(), 0, 'streams of a hidden tab whose stream broke');
+  page.hide(false);
+  settle(60000);
+  same(running(), 1, 'streams after that');
 });
 
 run('nobody online, and the map', () => {
