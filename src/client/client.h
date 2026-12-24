@@ -226,7 +226,7 @@ int v2c_config_link(v2c_config *cfg, const char *link);
 int v2c_config_server(v2c_config *cfg, const char *hostport, const char *key_text);
 
 v2c *v2c_new(const v2c_config *cfg, uint64_t now);
-void v2c_free(v2c *c);
+void v2c_free(v2c *c); /* without another event */
 /* Connect and log in. 0, or -1 (no servers, or the endpoint is full). */
 int v2c_start(v2c *c, uint64_t now);
 /* Log off and close (the session ends on the server; no resume). */
@@ -268,6 +268,7 @@ typedef struct {
     char label[V2_LABEL_MAX + 1]; /* the label it was issued under */
     long long expires;         /* unix seconds: valid until at least then (the server keeps a session this
                                 * long after its connection is lost; a token is never valid past it) */
+    uint16_t seq;              /* the number of the own aircraft's newest state then */
 } v2c_resume;
 /* The current token, its server and expiry (unix_now: the wall clock, in
  * seconds, at now). 0, or -1 if there is none (before the first login,
@@ -277,7 +278,10 @@ int v2c_resume_get(const v2c *c, uint64_t now, long long unix_now, v2c_resume *o
  * expired at unix_now, or its account or role are not the config's; then
  * the core logs in normally. Its server is tried first (added in front of
  * the configured servers if it is not one of them). A token the server
- * refuses (RESUME_EXPIRED) also falls back to a normal login. 0 or -1. */
+ * refuses (RESUME_EXPIRED) also falls back to a normal login. 0 or -1.
+ * The own states go on from V2C_SEQ_SKIP above r->seq, so that they are newer
+ * than all the last run sent after it saved this (a token comes every minute). */
+#define V2C_SEQ_SKIP 16384u
 int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now);
 /* 1 if secret (n bytes) is the secret this client logs in with, in time
  * independent of where they differ; 0 otherwise (also with none). */

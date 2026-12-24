@@ -671,6 +671,256 @@ static void test_filter_discrete(void)
     }
 }
 
+/* ---- a filter in front of the real validator ---- */
+
+typedef struct {
+    v2_filter f;
+    v2_validator v;
+    uint32_t t, rng;
+    uint16_t seq;
+    unsigned sent, marked, refused[V2_VAL_JUMP + 1];
+    int thrown_out, silent;
+    struct {
+        v2_motion m;
+        int used, lost;
+    } way[8]; /* sent, outcome not known yet: it comes 4 frames later */
+} pair;
+
+static void pair_init(pair *p, int tier, uint32_t seed)
+{
+    v2_demand d;
+    memset(p, 0, sizeof *p);
+    v2_filter_init(&p->f, NULL);
+    v2_demand_default(tier, 0, &d);
+    v2_filter_set_demand(&p->f, &d);
+    v2_validator_init(&p->v, d.ceiling_mhz);
+    p->rng = seed;
+    p->t = 1000000u;
+}
+
+static uint32_t pair_rand(pair *p, uint32_t n) { return (p->rng = p->rng * 1664525u + 1013904223u) / 65536u % n; }
+
+static void pair_demand(pair *p, int tier)
+{
+    v2_demand d;
+    v2_demand_default(tier, 50000, &d);
+    v2_filter_set_demand(&p->f, &d);
+    v2_validator_set_ceiling(&p->v, d.ceiling_mhz, p->t);
+}
+
+/* One frame of truth, 33 ms after the last one; lost: what is sent does not
+ * get there. The trigger reasons. */
+static unsigned pair_frame(pair *p, v2_motion *truth, int lost)
+{
+    v2_motion out;
+    unsigned why, i;
+    p->t += 33;
+    truth->t0 = p->t;
+    for (i = 0; i < 8; i++) {
+        if (!p->way[i].used || p->t - p->way[i].m.t0 < 4u * 33u)
+            continue;
+        p->way[i].used = 0;
+        if (!p->way[i].lost && !p->silent)
+            v2_filter_arrived(&p->f, &p->way[i].m);
+        else if (!p->way[i].lost)
+            continue;
+        else if (p->way[i].m.seq == p->seq)
+            v2_filter_lost(&p->f);
+    }
+    why = v2_filter_step(&p->f, truth, &out);
+    if (!why)
+        return 0;
+    out.seq = ++p->seq;
+    v2_filter_commit(&p->f, &out);
+    p->sent++;
+    p->marked += (out.flags & V2_MF_TELEPORT) != 0;
+    p->way[p->seq % 8u].used = 1;
+    p->way[p->seq % 8u].lost = lost;
+    p->way[p->seq % 8u].m = out;
+    if (!lost) {
+        int bad = 0;
+        p->refused[v2_validate(&p->v, &out, p->t + 40, &bad)]++;
+        p->thrown_out |= bad;
+    }
+    return why;
+}
+
+/* Moves truth on for a frame at rate times its speed. */
+static void moved(v2_motion *truth, double rate)
+{
+    v2_pose p;
+    v2_pose_of(truth, &p);
+    v2_pose_shift(&p, (int32_t)(truth->vn * 0.033 * rate), (int32_t)(truth->ve * 0.033 * rate),
+                  (int32_t)(truth->vu * 0.033 * rate));
+    truth->lat = p.lat;
+    truth->lon = p.lon;
+    truth->alt = p.alt;
+}
+
+static void test_filter_jumps(void)
+{
+    static const int TIERS[] = {V2_TIER_A, V2_TIER_C, V2_TIER_E, V2_TIER_NOBODY};
+    pair p;
+    v2_motion truth;
+    unsigned i, k, told;
+
+    T_CASE("v2 filter: what the validator would refuse as a jump is marked, however long it has to wait");
+    for (i = 0; i < 4; i++)
+        for (told = 0; told < 2; told++)
+            for (k = 0; k < 6; k++) { /* up, down, far; the same on the ground: there the height does not count */
+                unsigned t, before, after;
+                pair_init(&p, TIERS[i], i);
+                airborne(&truth, 0);
+                truth.alt = 500000;
+                if (k >= 3) {
+                    truth.flags = V2_MF_ON_GROUND;
+                    truth.vn = 700;
+                }
+                for (t = 0; t < 200; t++) {
+                    moved(&truth, 1.0);
+                    (void)pair_frame(&p, &truth, 0);
+                }
+                before = p.sent;
+                T_EQ_INT((int)p.marked, 0);
+                if (k % 3u == 2)
+                    truth.lon += 5000000u;
+                else
+                    truth.alt += k % 3u ? -304800 : 304800;
+                for (t = 0; t < 2400; t++) { /* 79 s: the refresh of the slowest is 60 s */
+                    moved(&truth, 1.0);
+                    truth.flags &= (uint8_t)~V2_MF_TELEPORT;
+                    if (told && t == 0)
+                        truth.flags |= V2_MF_TELEPORT;
+                    (void)pair_frame(&p, &truth, 0);
+                }
+                after = p.sent - before;
+                T_EQ_INT((int)(p.refused[V2_VAL_JUMP] + p.refused[V2_VAL_RATE]), 0);
+                T_ASSERT(after >= 1u);
+                if (told || k < 3 || k == 5)
+                    T_ASSERT(p.marked >= (after > 1u ? 2u : 1u));
+                before = p.marked;
+                for (t = 0; t < 2400; t++) {
+                    moved(&truth, 1.0);
+                    (void)pair_frame(&p, &truth, 0);
+                }
+                T_EQ_INT((int)p.marked, (int)before); /* and then no more */
+            }
+
+    T_CASE("v2 filter: a mark whose update was lost is owed again");
+    for (i = 0; i < 4; i++) {
+        unsigned t, lost = 0;
+        pair_init(&p, TIERS[i], i);
+        airborne(&truth, 0);
+        for (t = 0; t < 9000; t++) {
+            unsigned was = p.marked;
+            moved(&truth, 1.0);
+            truth.flags = t == 700 || t == 4000 ? V2_MF_TELEPORT : 0u;
+            if (t == 700 || t == 4000 || t == 4100) /* the last one is not told */
+                truth.alt += 304800;
+            (void)pair_frame(&p, &truth, t >= 700 && lost < 2u);
+            lost += t >= 700 && p.marked > was;
+        }
+        T_ASSERT(lost >= 2u);
+        T_EQ_INT((int)(p.refused[V2_VAL_JUMP] + p.refused[V2_VAL_RATE]), 0);
+    }
+
+    T_CASE("v2 filter: a new run of the sender, elsewhere, and its first updates are lost");
+    for (i = 0; i < 4; i++) {
+        unsigned t, lost = 0;
+        pair_init(&p, TIERS[i], i);
+        airborne(&truth, 0);
+        for (t = 0; t < 1000; t++) {
+            moved(&truth, 1.0);
+            (void)pair_frame(&p, &truth, 0);
+        }
+        v2_filter_init(&p.f, NULL);
+        pair_demand(&p, TIERS[i]);
+        v2_filter_elsewhere(&p.f);
+        memset(p.way, 0, sizeof p.way);
+        truth.lon += 5000000u;
+        for (t = 0; t < 6000; t++) {
+            unsigned was = p.sent;
+            moved(&truth, 1.0);
+            (void)pair_frame(&p, &truth, t < 100u); /* longer than the 2 s */
+            lost += t < 100u ? p.sent - was : 0u;
+        }
+        T_ASSERT(lost >= 4u);
+        T_EQ_INT((int)p.refused[V2_VAL_JUMP], 0);
+    }
+
+    T_CASE("v2 filter: a destination that does not say what arrived");
+    for (i = 0; i < 4; i++) {
+        unsigned t;
+        pair_init(&p, TIERS[i], i);
+        p.silent = 1;
+        airborne(&truth, 0);
+        for (t = 0; t < 9000; t++) {
+            moved(&truth, 1.0);
+            if (t % 1000u == 999u)
+                truth.alt += t % 2000u == 999u ? 304800 : -304800;
+            (void)pair_frame(&p, &truth, 0);
+        }
+        T_EQ_INT((int)(p.refused[V2_VAL_JUMP] + p.refused[V2_VAL_RATE]), 0);
+    }
+
+    T_CASE("v2 filter: lost updates go again at once, and never faster than the ceiling allows");
+    for (i = 0; i < 3; i++) {
+        unsigned t, wait = 0, longest = 0, lost = 0;
+        pair_init(&p, TIERS[i], i);
+        airborne(&truth, 0);
+        for (t = 0; t < 9000; t++) {
+            unsigned was = p.sent, lose = (p.sent / 2u) % 2u; /* two get there, two do not */
+            truth.lat += t % 2u ? 40000u : 0u;
+            truth.lat -= t % 2u ? 0u : 40000u; /* wants to send all the time */
+            wait = p.f.have_sent && !p.f.have_last ? wait + 1u : 0u;
+            longest = wait > longest ? wait : longest;
+            (void)pair_frame(&p, &truth, (int)lose);
+            lost += lose && p.sent > was;
+        }
+        T_ASSERT(lost > 20u && longest <= 1u);
+        T_EQ_INT((int)p.refused[V2_VAL_RATE], 0);
+    }
+
+    T_CASE("v2 filter: whatever a simulator does, the validator refuses nothing");
+    for (i = 0; i < 60; i++) {
+        double rate = 1.0;
+        unsigned t, stands = 0, lossy = i % 3u == 2u;
+        pair_init(&p, V2_TIER_A, 1000u + i);
+        airborne(&truth, 0);
+        for (t = 0; t < 18000; t++) { /* 10 min */
+            if (pair_rand(&p, 300) == 0)
+                switch (pair_rand(&p, 10)) {
+                case 0: truth.alt = (int32_t)pair_rand(&p, 60000) * 20; break;
+                case 1: truth.lat += pair_rand(&p, 60000) * 1000u; break;
+                case 2: truth.lon -= pair_rand(&p, 60000) * 500u; break;
+                case 3: rate = (double)(1u << pair_rand(&p, 5)); break; /* 1 to 16 */
+                case 4: rate = 1.0; break;
+                case 5: stands = pair_rand(&p, 400); break; /* and does not say so */
+                case 6: truth.flags ^= V2_MF_PAUSED; break;
+                case 7: truth.flags ^= V2_MF_ON_GROUND; break;
+                case 8:
+                    truth.vn = (int32_t)pair_rand(&p, 50000) - 25000;
+                    truth.ve = (int32_t)pair_rand(&p, 50000) - 25000;
+                    truth.vu = (int32_t)pair_rand(&p, 20000) - 10000; /* 20000 ft/min and more */
+                    truth.yaw_rate = (int32_t)pair_rand(&p, 40000) - 20000;
+                    break;
+                default: pair_demand(&p, (int)pair_rand(&p, V2_TIER_COUNT)); break;
+                }
+            if (stands)
+                stands--;
+            else if (!(truth.flags & V2_MF_PAUSED))
+                moved(&truth, rate);
+            truth.alt = truth.alt < -100000 ? -100000 : truth.alt > 5000000 ? 5000000 : truth.alt;
+            (void)pair_frame(&p, &truth, lossy && pair_rand(&p, 10) == 0);
+        }
+        T_ASSERT(p.sent > 10u && !p.thrown_out);
+        /* Where updates are lost, one may be refused before the sender knows. Never a series. */
+        T_ASSERT(p.refused[V2_VAL_JUMP] <= (lossy ? 2u : 0u));
+        T_EQ_INT((int)p.refused[V2_VAL_RATE], 0);
+        T_EQ_INT((int)(p.refused[V2_VAL_RANGE] + p.refused[V2_VAL_TIME] + p.refused[V2_VAL_STALE]), 0);
+    }
+}
+
 static void test_filter_static(void)
 {
     v2_filter f;
@@ -1258,6 +1508,7 @@ void suite_v2_filter(void)
     test_filter_basics();
     test_filter_lookahead();
     test_filter_discrete();
+    test_filter_jumps();
     test_filter_static();
     test_filter_ceiling();
     test_filter_wrap();
