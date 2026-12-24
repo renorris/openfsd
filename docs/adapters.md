@@ -269,6 +269,37 @@ adapter for it, and `run.exe`, which goes through starts, hooks, faults, refusal
 the directory of one architecture to a Windows computer and start `run.exe` there. These tests use a stand-in for
 the adapter library and need no network.
 
+## .NET clients: the generic part
+
+[`adapters/managed/`](../adapters/managed) is the same for clients written for the .NET Framework: a binding of
+the [adapter library](../src/adapter/adapter.h) in C#, the launcher, and what a client's own part needs to hook and
+call the client. It knows no client either. A client's own part is one assembly with two classes: `ClientInfo` says
+which builds are supported, `ClientGlue` installs the hooks and handles the events.
+[`tests/SampleGlue`](../adapters/managed/tests/SampleGlue/Glue.cs) is a complete one, for a small client of our own.
+
+The launcher compares the SHA-256 of the client's program with the supported builds, and runs the original
+program in its own process, in a .NET application domain whose base is the client's directory. The hooks are
+installed there before the client's first instruction. No file of the client's is changed, and its settings from
+openfsd starts are kept apart from those of its normal starts.
+
+Each hook says what it is (`AdapterHost`):
+
+| Hook | For | After a fault in the adapter |
+|---|---|---|
+| `Gate`, `GateInside` | the client's own ways to a network: its code never runs, whatever the adapter does | refuses, with one sentence if the user clicked |
+| `GateWindow`, `AccountWindow` | windows in which someone could type an account | do not open; an open one closes |
+| `Pass` | everything else | back to the original |
+
+A gate that cannot be placed means that the client does not start. Once a second the adapter also looks whether
+all gates are still in place: a plug-in that uses the same hook library can take everyone's hooks away. The client
+is then closed at once, and the user is told why.
+
+```bash
+adapters/managed/ci.sh        # build it and run what can be tested without Windows
+```
+
+The rest needs Windows: copy `build/managed/ci` there and run `run-windows.ps1` in it.
+
 ## Testing
 
 - `adapter-probe` is another pilot or controller for a test
