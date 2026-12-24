@@ -352,6 +352,16 @@ int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms)
     return placed;
 }
 
+void hub_peer_pressure(hub *h, hub_peer *p, const v2c_pdelta *d)
+{
+    const v2c_pdelta *o = &p->pdelta; /* only this thread writes it */
+    if (o->known == d->known && o->to == d->to && o->t0 == d->t0)
+        return;
+    mutex_lock(&h->mu);
+    p->pdelta = *d;
+    mutex_unlock(&h->mu);
+}
+
 void hub_heard(hub *h, uint64_t t)
 {
     if (t <= h->rx_at) /* only this thread writes it */
@@ -581,6 +591,7 @@ void hub_clock(hub *h, uint64_t now, int64_t offset_us)
 typedef struct {
     v2_motion m;
     v2_blend b;
+    v2c_pdelta pd;
     uint64_t net_us;
     uint32_t age_ms;
     int teleported, place, stands;
@@ -593,6 +604,7 @@ static void pose_take(hub *h, hub_peer *p, uint64_t now, pose_src *s)
     int32_t age = v2_time_diff((uint32_t)(net_us(h, now) / 1000u), p->last_ms);
     s->m = p->m;
     s->b = p->blend;
+    s->pd = p->pdelta;
     s->net_us = net_us(h, at);
     s->age_ms = age > 0 ? (uint32_t)age : 0u;
     s->stands = at != now;
@@ -608,6 +620,7 @@ static void pose_make(const pose_src *s, oa_pose *out)
         return;
     }
     track_pose(&s->m, &s->b, s->net_us, out);
+    out->pressure_alt_ft += v2c_pdelta_at(&s->pd, (uint32_t)(s->net_us / 1000u));
     out->teleported = s->teleported;
     out->age_ms = s->age_ms;
     if (s->stands) {

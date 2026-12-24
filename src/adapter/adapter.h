@@ -193,7 +193,7 @@ typedef struct {
     int32_t squawk, xpdr;
     int32_t lights, config, flaps, engines;
     int32_t have_pressure_alt; /* pressure_alt_ft is the simulator's */
-    double pressure_alt_ft;    /* at standard pressure, 29.92 inHg */
+    double pressure_alt_ft;    /* at standard pressure, 29.92 inHg, in the same frame as alt_ft */
 } oa_own;
 
 /* The own controller position: call it when anything in it changes. */

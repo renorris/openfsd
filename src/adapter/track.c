@@ -286,7 +286,7 @@ void track_pose(const v2_motion *m, const v2_blend *b, uint64_t net_us, oa_pose 
     out->lat = mix(p.lat, q.lat, f) * UNIT_DEG - 90.0;
     out->lon = wrap180(((double)p.lon + (double)v2_lon_diff(q.lon, p.lon) * f) * UNIT_DEG);
     out->alt_ft = mix(p.alt, q.alt, f) / 100.0 / FT_M;
-    out->pressure_alt_ft = out->alt_ft; /* until the protocol carries it */
+    out->pressure_alt_ft = out->alt_ft; /* the hub adds the difference, if one is known */
     out->pitch = (p.pitch + v2_ang16_diff((uint16_t)q.pitch, (uint16_t)p.pitch) * f) * ANG_DEG;
     out->bank = (p.bank + v2_ang16_diff((uint16_t)q.bank, (uint16_t)p.bank) * f) * ANG_DEG;
     hdg = (p.hdg + v2_ang16_diff(q.hdg, p.hdg) * f) * ANG_DEG;

@@ -2129,6 +2129,126 @@ static void test_queue(void)
     hub_free(h);
 }
 
+/* A flight at a level: the pressure altitude its simulator shows is qnh_ft
+ * above the true one, or none if qnh_have is 0. */
+static double qnh_ft;
+static int qnh_have;
+
+static void level(double t, oa_own *o)
+{
+    straight(t, o);
+    o->have_pressure_alt = qnh_have;
+    o->pressure_alt_ft = qnh_have ? o->alt_ft + qnh_ft : 12345.0; /* not to be looked at */
+}
+
+/* What t shows of cs above its altitude; 1e9: not there. */
+static double shown_pd(const at *t, const char *cs)
+{
+    oa_peer p;
+    oa_pose o;
+    if (hub_find(t->hb, cs, &p) != 0 || hub_pose(t->hb, p.session, a_now(t), &o) != 0)
+        return 1e9;
+    return o.pressure_alt_ft - o.alt_ft;
+}
+
+static void test_pressure(void)
+{
+    ah h;
+    at *a, *b, *c;
+    const rec *r;
+    double last;
+    int i;
+    T_CASE("adapter: pressure altitude, from the simulator to the others");
+    h_init(&h, 150);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    c = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_atc(c, "EIDW_TWR", 1005);
+    a_place(c, 4, 118600, LAT0, LON0);
+    qnh_have = 0;
+    a_fly(a, level, 20);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(count(c, 0, OA_EV_PEER_APPEAR, "EIN1"), 1);
+    T_ASSERT(shown_pd(c, "EIN1") == 0.0); /* none known: the altitude */
+    qnh_have = 1;
+    qnh_ft = 359.0;
+    h_run(&h, 8 * SEC);
+    T_ASSERT(fabs(shown_pd(c, "EIN1") - 359.0) < 0.6);
+    a_pilot(b, "BAW1", 1004); /* a newcomer gets it with the aircraft */
+    a_fly(b, parked, 20);
+    h_run(&h, 3 * SEC);
+    r = find(b, 0, OA_EV_PEER_APPEAR, "EIN1", 0);
+    T_ASSERT(r != NULL && fabs(r->pose.pressure_alt_ft - r->pose.alt_ft - 359.0) < 0.6);
+
+    T_CASE("adapter: a change of the pressure altitude is eased in");
+    qnh_ft = -240.0;
+    last = shown_pd(c, "EIN1");
+    for (i = 0; i < 100; i++) {
+        double d;
+        h_run(&h, 100 * MS);
+        d = shown_pd(c, "EIN1");
+        T_ASSERT(d <= last + 1e-6 && last - d < 599.0 * 0.1 / 4.0 + 1.0);
+        last = d;
+    }
+    T_ASSERT(fabs(last + 240.0) < 0.6);
+
+    T_CASE("adapter: a reconnect does not show the altitude instead");
+    for (i = 0; i < 2; i++) {
+        int k;
+        server_down(&h);
+        h_run(&h, 5 * SEC);
+        if (i)
+            server_forgets(&h);
+        server_up(&h);
+        for (k = 0; k < 300; k++) {
+            h_run(&h, 50 * MS);
+            T_ASSERT(fabs(shown_pd(c, "EIN1") + 240.0) < 0.6);
+        }
+        T_EQ_INT(state_of(a), 2);
+        T_EQ_INT(state_of(c), 2);
+        T_EQ_INT(count(c, 0, OA_EV_PEER_LEAVE, "EIN1"), 0);
+    }
+
+    T_CASE("adapter: nor does it when the server learns the pressure after the position");
+    server_down(&h);
+    h_run(&h, 5 * SEC);
+    server_forgets(&h);
+    server_up(&h);
+    for (i = 0; i < 300; i++) {
+        v2s_sess *x;
+        h_run(&h, 50 * MS);
+        for (x = h.v->all; x != NULL && i <= 60; x = x->all_next)
+            if (x->role == V2_ROLE_PILOT && x->slot != WORLD_NONE)
+                world_set_pdelta(h.v->wd, x->slot, i < 60 ? 0 : -240);
+        T_ASSERT(fabs(shown_pd(c, "EIN1") + 240.0) < 0.6);
+    }
+
+    T_CASE("adapter: the simulator gives none any more, or one that cannot be");
+    qnh_have = 0;
+    h_run(&h, 9 * SEC);
+    T_ASSERT(shown_pd(c, "EIN1") == 0.0);
+    qnh_have = 1;
+    qnh_ft = 100.0;
+    h_run(&h, 9 * SEC);
+    T_ASSERT(fabs(shown_pd(c, "EIN1") - 100.0) < 0.6);
+    qnh_ft = NAN;
+    h_run(&h, 9 * SEC);
+    T_ASSERT(shown_pd(c, "EIN1") == 0.0);
+
+    T_CASE("adapter: another login starts without the old one");
+    qnh_ft = 500.0;
+    h_run(&h, 9 * SEC);
+    T_ASSERT(fabs(shown_pd(c, "EIN1") - 500.0) < 0.6);
+    hub_disconnect(a->hb);
+    qnh_have = 0;
+    h_run(&h, 2 * SEC);
+    a_pilot(a, "EIN1", 1003);
+    h_run(&h, 4 * SEC);
+    T_ASSERT(shown_pd(c, "EIN1") == 0.0);
+    h_free(&h);
+}
+
 /* ---- the library itself: its thread, real sockets, several callers --------------------------------- */
 
 /* The harness counts its checks without a lock: one thread checks at a time. */
@@ -2407,5 +2527,6 @@ void suite_adapter(void)
     test_smooth();
     test_stand();
     test_queue();
+    test_pressure();
     test_library();
 }
