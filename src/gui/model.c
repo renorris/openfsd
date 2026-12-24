@@ -1123,13 +1123,19 @@ void gm_on_event(gm_model *m, const v2c_event *ev, uint32_t t_ms)
         break;
     case V2C_EV_LOGIN_FAILED:
         m->st.state = GM_FAILED;
+        m->st.refused = 1;
         gm_str_init(&s, m->st.reason, sizeof m->st.reason);
         {
+            /* the server's own words; the code's name only when it has none */
             const char *name = v2_error_name(ev->code);
-            gm_str_puts(&s, name ? name : "login refused");
             if (ev->text != NULL && ev->text[0]) {
-                gm_str_puts(&s, ": ");
                 gm_str_text(&s, ev->text, strlen(ev->text));
+            } else {
+                gm_str_puts(&s, "the server refused the login");
+                if (name != NULL) {
+                    gm_str_puts(&s, ": ");
+                    gm_str_puts(&s, name);
+                }
             }
         }
         log_pair(m, t_ms, 2, "login failed: ", m->st.reason);

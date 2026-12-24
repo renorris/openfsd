@@ -1,0 +1,237 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* A client's row on the launcher, decided (clistat.h). */
+#include "gui/clistat.h"
+
+#include <string.h>
+
+#include "core/json.h"
+#include "core/slice.h"
+#include "gui/model.h"
+
+int gcs_parse(gcs_file *f, const char *text, size_t n)
+{
+    json_tok t[64];
+    int nt = json_parse(slice_make(text, n), t, (int)(sizeof t / sizeof t[0])), k;
+    double age = f->age;
+    char err[1024];
+    memset(f, 0, sizeof *f);
+    f->age = age;
+    if (nt <= 0 || t[0].kind != JSON_OBJECT)
+        return -1;
+    f->have = 1;
+    if ((k = json_get(t, 0, "client_connected")) >= 0)
+        (void)json_bool(&t[k], &f->client_connected);
+    if ((k = json_get(t, 0, "online")) >= 0)
+        (void)json_bool(&t[k], &f->online);
+    if ((k = json_get(t, 0, "reconnecting")) >= 0)
+        (void)json_bool(&t[k], &f->reconnecting);
+    if ((k = json_get(t, 0, "stopped")) >= 0)
+        (void)json_bool(&t[k], &f->stopped);
+    if ((k = json_get(t, 0, "callsign")) >= 0 && json_string(&t[k], f->callsign, sizeof f->callsign) != 0)
+        f->callsign[0] = '\0';
+    if ((k = json_get(t, 0, "error")) >= 0) {
+        gm_str s;
+        if (json_string(&t[k], err, sizeof err) != 0)
+            memcpy(err, "It stopped with an error.", sizeof "It stopped with an error.");
+        /* one line, and only what can be shown */
+        for (k = 0; err[k]; k++)
+            if ((unsigned char)err[k] < 0x20)
+                err[k] = ' ';
+        gm_str_init(&s, f->error, sizeof f->error);
+        gm_str_text(&s, err, strlen(err));
+    }
+    return 0;
+}
+
+/* "vPilot 3.12.1", or the name alone */
+static void named(gm_str *s, const gcs_in *in)
+{
+    gm_str_puts(s, in->a->name);
+    if (in->version[0]) {
+        gm_str_putc(s, ' ');
+        gm_str_puts(s, in->version);
+    }
+}
+
+/* "3.12.1 3.12.2" as "3.12.1 and 3.12.2" */
+static void versions(gm_str *s, const char *list)
+{
+    size_t left = 0, i;
+    const char *p;
+    for (p = list; *p;) {
+        size_t n = strcspn(p, " ");
+        left += n > 0;
+        p += n;
+        while (*p == ' ')
+            p++;
+    }
+    for (i = 0, p = list; *p; i++) {
+        size_t n = strcspn(p, " ");
+        if (i > 0)
+            gm_str_puts(s, i + 1u == left ? " and " : ", ");
+        gm_str_putn(s, p, n);
+        p += n;
+        while (*p == ' ')
+            p++;
+    }
+}
+
+static void unsupported(gm_str *s, const gcs_in *in)
+{
+    if (in->version[0] && in->supports[0] && gad_version_listed(in->version, in->supports) && !in->looking) {
+        /* the right version, but not the file its makers publish: patched for an
+           older openfsd server, most likely */
+        gm_str_puts(s, "This copy of ");
+        gm_str_puts(s, in->a->name);
+        gm_str_puts(s, " has been changed, and openfsd starts only the original: install ");
+        named(s, in);
+        gm_str_puts(s, " again from its own website");
+        return;
+    }
+    named(s, in);
+    gm_str_puts(s, " is not supported yet");
+    if (in->supports[0]) {
+        gm_str_puts(s, ": openfsd works with ");
+        gm_str_puts(s, in->a->name);
+        gm_str_putc(s, ' ');
+        versions(s, in->supports);
+    }
+    gm_str_puts(s, in->looking ? ". Looking for a newer adapter\xe2\x80\xa6"
+                               : ". A new adapter installs by itself as soon as there is one.");
+}
+
+void gcs_decide(const gcs_in *in, gcs_out *out)
+{
+    const char *name = in->a->name;
+    const gcs_file *f = &in->file;
+    int fresh = f->have && !f->stopped && f->age <= GCS_STALE_S;
+    int mine = in->since_start >= 0.0; /* started by this launcher */
+    /* what a status file says about the end, unless it is from before this start */
+    int ended = f->have && f->stopped && (!mine || f->age <= in->since_start + 1.0);
+    gm_str s, b;
+
+    memset(out, 0, sizeof *out);
+    gm_str_init(&s, out->text, sizeof out->text);
+    gm_str_init(&b, out->button, sizeof out->button);
+    gm_str_puts(&b, in->a->kind == GAD_ATC ? "Control with " : "Fly with ");
+    gm_str_puts(&b, name);
+
+    if (fresh) {
+        if (f->online) {
+            out->state = GCS_ONLINE;
+            gm_str_puts(&s, "Online");
+            if (f->callsign[0]) {
+                gm_str_puts(&s, " as ");
+                gm_str_text(&s, f->callsign, strlen(f->callsign));
+            }
+        } else {
+            out->state = GCS_RUNNING;
+            if (f->reconnecting) {
+                gm_str_puts(&s, "Reconnecting\xe2\x80\xa6");
+            } else if (f->client_connected) {
+                gm_str_puts(&s, "Signing in\xe2\x80\xa6");
+            } else {
+                gm_str_puts(&s, name);
+                gm_str_puts(&s, in->a->kind == GAD_ATC ? " is open: choose your position there and connect"
+                                                       : " is open: press Connect there");
+            }
+        }
+        if (in->on[0]) {
+            gm_str_puts(&s, " (on ");
+            gm_str_puts(&s, in->on);
+            gm_str_putc(&s, ')');
+        }
+        return;
+    }
+    if (in->working) {
+        out->state = GCS_WORKING;
+        gm_str_puts(&s, "Getting the ");
+        gm_str_puts(&s, name);
+        gm_str_puts(&s, " adapter\xe2\x80\xa6");
+        if (in->percent > 0) {
+            gm_str_putc(&s, ' ');
+            gm_str_u64(&s, (uint64_t)in->percent);
+            gm_str_putc(&s, '%');
+        }
+        return;
+    }
+    /* its program may end at once and leave the status to the adapter in the client */
+    if (mine && !ended && !in->seen && in->exit_code <= 0 && in->since_start < GCS_START_S) {
+        out->state = GCS_STARTING;
+        gm_str_puts(&s, "Starting ");
+        gm_str_puts(&s, name);
+        gm_str_puts(&s, "\xe2\x80\xa6");
+        return;
+    }
+    if (mine && !ended && in->alive) {
+        out->state = GCS_FAILED;
+        out->enabled = 1;
+        gm_str_puts(&s, name);
+        gm_str_puts(&s, in->seen ? " does not answer" : " has not started yet: close it and try again if it hangs");
+        return;
+    }
+    if (!in->found) {
+        out->state = GCS_ABSENT;
+        gm_str_puts(&s, "Not found on this computer");
+        return;
+    }
+    /* once it ran, the exit code is the client's own and says nothing here */
+    if (mine && !in->seen && in->exit_code == GCS_EXIT_UNSUPPORTED) {
+        out->state = GCS_UNSUPPORTED;
+        out->enabled = !in->looking;
+        unsupported(&s, in);
+        return;
+    }
+    if (in->why[0]) {
+        out->state = GCS_FAILED;
+        out->enabled = 1;
+        gm_str_puts(&s, "Couldn't get the ");
+        gm_str_puts(&s, name);
+        gm_str_puts(&s, " adapter: ");
+        gm_str_puts(&s, in->why);
+        return;
+    }
+    if (ended && f->error[0] && f->age <= GCS_FRESH_ERR_S) {
+        out->state = GCS_FAILED;
+        out->enabled = 1;
+        gm_str_puts(&s, f->error);
+        return;
+    }
+    if (mine && !in->seen && in->exit_code > 0) {
+        out->state = GCS_FAILED;
+        out->enabled = 1;
+        gm_str_puts(&s, name);
+        gm_str_puts(&s, " did not start (the adapter ended with code ");
+        gm_str_u64(&s, (uint64_t)in->exit_code);
+        gm_str_putc(&s, ')');
+        return;
+    }
+    if (in->installed[0] == '\0') {
+        if (in->listed == GCS_LIST_NO) {
+            out->state = GCS_NONE;
+            gm_str_puts(&s, "openfsd does not work with ");
+            gm_str_puts(&s, name);
+            gm_str_puts(&s, in->windows ? " yet" : " on this kind of computer yet");
+            return;
+        }
+        if (in->needs_update) {
+            out->state = GCS_NONE;
+            gm_str_puts(&s, "Its adapter needs a newer openfsd client: update this one first");
+            return;
+        }
+    }
+    out->state = GCS_READY;
+    out->enabled = 1;
+    if (!gad_version_listed(in->version, in->supports)) {
+        named(&s, in);
+        gm_str_puts(&s, " may not work yet: openfsd knows ");
+        gm_str_puts(&s, name);
+        gm_str_putc(&s, ' ');
+        versions(&s, in->supports);
+    } else if (mine && !in->alive) {
+        gm_str_puts(&s, name);
+        gm_str_puts(&s, " closed");
+    }
+}

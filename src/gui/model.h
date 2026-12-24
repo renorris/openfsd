@@ -253,6 +253,7 @@ enum { GM_OFFLINE = 0, GM_CONNECTING, GM_ONLINE, GM_RECONNECTING, GM_FAILED };
 typedef struct {
     int state;               /* GM_* */
     char reason[160];        /* why it failed or dropped */
+    int refused;             /* GM_FAILED: the server refused the login (not: no server) */
     uint64_t session;
     char label[V2_LABEL_MAX + 1];
     char server[80];         /* host:port of the join link */

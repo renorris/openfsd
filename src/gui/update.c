@@ -372,16 +372,13 @@ static int file_words(slice *rest, gup_file *f)
     return 0;
 }
 
-int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const char *platform, gup_manifest *out,
-                      char *why, size_t why_cap)
+/* The signature over text under pub: 0, or -1 with why. */
+static int signed_ok(slice text, size_t max, slice sig_b64, const uint8_t pub[32], char *why, size_t why_cap)
 {
     unsigned char sig[66];
-    size_t off = 0;
-    int header = 0, have_asset = 0;
-    memset(out, 0, sizeof *out);
     while (sig_b64.n > 0 && (sig_b64.p[sig_b64.n - 1u] == '\n' || sig_b64.p[sig_b64.n - 1u] == '\r'))
         sig_b64.n--;
-    if (text.n == 0 || text.n > GUP_MANIFEST_MAX) {
+    if (text.n == 0 || text.n > max) {
         say(why, why_cap, "the release's manifest is missing or too long");
         return -1;
     }
@@ -390,6 +387,17 @@ int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const ch
         say(why, why_cap, "the release's signature does not check out");
         return -1;
     }
+    return 0;
+}
+
+int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const char *platform, gup_manifest *out,
+                      char *why, size_t why_cap)
+{
+    size_t off = 0;
+    int header = 0, have_asset = 0;
+    memset(out, 0, sizeof *out);
+    if (signed_ok(text, GUP_MANIFEST_MAX, sig_b64, pub, why, why_cap) != 0)
+        return -1;
     while (off < text.n) {
         size_t e = off;
         slice line, rest, key;
@@ -452,6 +460,126 @@ int gup_manifest_read(slice text, slice sig_b64, const uint8_t pub[32], const ch
     }
     if (!have_asset) {
         say(why, why_cap, "the release has no client for this computer");
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- the adapter channel's list ------------------------------------------- */
+
+const gup_listed *gup_list_find(const gup_list *l, const char *id)
+{
+    size_t i;
+    for (i = 0; i < l->n; i++)
+        if (strcmp(l->ad[i].id, id) == 0)
+            return &l->ad[i];
+    return NULL;
+}
+
+/* A version into out: 0, or -1 when it is not one. */
+static int version_word(slice v, char out[GUP_VERSION_MAX])
+{
+    if (v.n == 0 || v.n >= GUP_VERSION_MAX)
+        return -1;
+    memcpy(out, v.p, v.n);
+    out[v.n] = '\0';
+    return gup_is_version(out) ? 0 : -1;
+}
+
+/* A client's own version, for people: digits, letters, dots, dashes. */
+static int plain_word(slice s)
+{
+    size_t i;
+    for (i = 0; i < s.n; i++)
+        if (!is_alnum(s.p[i]) && s.p[i] != '.' && s.p[i] != '-')
+            return 0;
+    return s.n > 0;
+}
+
+/* One line for this platform into l. 0, or -1 when it is malformed. */
+static int list_line(gup_list *l, slice key, slice id, slice rest)
+{
+    gup_listed *a = NULL;
+    size_t i;
+    if (!id_ok(id))
+        return -1;
+    for (i = 0; i < l->n; i++)
+        if (slice_eq_cstr(id, l->ad[i].id))
+            a = &l->ad[i];
+    if (slice_eq_cstr(key, "adapter")) {
+        if (a != NULL || l->n == GUP_LISTED)
+            return -1;
+        a = &l->ad[l->n];
+        memcpy(a->id, id.p, id.n);
+        a->id[id.n] = '\0';
+        if (version_word(word(&rest), a->version) != 0 || file_words(&rest, &a->file) != 0)
+            return -1;
+        l->n++;
+        return 0;
+    }
+    if (a == NULL)
+        return -1; /* what it speaks of comes first */
+    if (slice_eq_cstr(key, "needs"))
+        return version_word(word(&rest), a->needs);
+    /* supports */
+    a->supports[0] = '\0';
+    for (i = 0;;) {
+        slice v = word(&rest);
+        if (v.n == 0)
+            return 0;
+        if (!plain_word(v))
+            return -1;
+        if (i + v.n + 2u > sizeof a->supports)
+            return 0; /* more than there is room to say */
+        if (i > 0)
+            a->supports[i++] = ' ';
+        memcpy(a->supports + i, v.p, v.n);
+        i += v.n;
+        a->supports[i] = '\0';
+    }
+}
+
+int gup_list_read(slice text, slice sig_b64, const uint8_t pub[32], const char *platform, gup_list *out, char *why,
+                  size_t why_cap)
+{
+    size_t off = 0;
+    int header = 0;
+    memset(out, 0, sizeof *out);
+    if (signed_ok(text, GUP_LIST_MAX, sig_b64, pub, why, why_cap) != 0)
+        return -1;
+    while (off < text.n) {
+        size_t e = off;
+        slice rest, key;
+        while (e < text.n && text.p[e] != '\n')
+            e++;
+        rest = slice_make(text.p + off, e - off);
+        off = e + 1u;
+        key = word(&rest);
+        if (key.n == 0)
+            continue;
+        if (!header) {
+            if (!slice_eq_cstr(key, "openfsd-adapters-manifest") || !slice_eq_cstr(word(&rest), "1")) {
+                say(why, why_cap, "the list of adapters is of an unknown kind");
+                return -1;
+            }
+            header = 1;
+        } else if (slice_eq_cstr(key, "serial")) {
+            if (slice_to_u64(word(&rest), 10, &out->serial) != 0)
+                break;
+        } else if (slice_eq_cstr(key, "adapter") || slice_eq_cstr(key, "needs") || slice_eq_cstr(key, "supports")) {
+            slice id = word(&rest), plat = word(&rest);
+            if (!slice_eq_cstr(plat, platform))
+                continue;
+            if (list_line(out, key, id, rest) != 0) {
+                memset(out, 0, sizeof *out);
+                say(why, why_cap, "the list of adapters has a malformed line");
+                return -1;
+            }
+        }
+    }
+    if (!header || out->serial == 0) {
+        memset(out, 0, sizeof *out);
+        say(why, why_cap, "the list of adapters has no serial");
         return -1;
     }
     return 0;

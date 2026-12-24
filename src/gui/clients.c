@@ -1,0 +1,356 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The clients on this computer (clients.h). */
+#include "gui/clients.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "crypto/aead.h"
+#include "gui/fetch.h"
+#include "gui/platform.h"
+#include "gui/updater.h"
+
+#define LOOK_EVERY_S 10.0
+
+typedef struct {
+    gad_found found;
+    /* the one started here */
+    plat_proc *proc;
+    double started; /* < 0: none */
+    int exit_code;
+    int seen, was_online;
+    char network[65];
+    uint32_t cid;
+    char title[GSET_TITLE_MAX + 1];
+    /* after "not supported" */
+    int looking;       /* for a newer adapter */
+    unsigned checks;   /* the channel's count when that began */
+    int retried;
+    char tried[GUP_VERSION_MAX]; /* the adapter that said so */
+} one;
+
+struct gcl {
+    char dir[GFT_PATH];
+    gadc *ch;
+    double look_next;
+    one cl[GAD_COUNT];
+};
+
+/* ---- looking ------------------------------------------------------------------------ */
+
+static int p_env(void *ud, const char *name, char *out, size_t cap)
+{
+    (void)ud;
+    return plat_env(name, out, cap);
+}
+static int p_exists(void *ud, const char *path)
+{
+    (void)ud;
+    return plat_exists(path, NULL);
+}
+static int p_reg(void *ud, const char *key, const char *value, char *out, size_t cap)
+{
+    (void)ud;
+    return plat_reg_string(key, value, out, cap);
+}
+static int p_installed(void *ud, const char *listed, int i, char *dir, size_t cap)
+{
+    (void)ud;
+    return plat_installed(listed, i, dir, cap);
+}
+static int p_version(void *ud, const char *path, char *out, size_t cap)
+{
+    (void)ud;
+    return plat_file_version(path, out, cap);
+}
+
+/* What the test's file says about each client. */
+static void find_file(gcl *c, const char *path)
+{
+    char line[GAD_DIR_MAX + 64];
+    FILE *f = plat_fopen(path, "rb");
+    int i;
+    for (i = 0; i < GAD_COUNT; i++)
+        memset(&c->cl[i].found, 0, sizeof c->cl[i].found);
+    if (f == NULL)
+        return;
+    while (fgets(line, (int)sizeof line, f) != NULL) {
+        char *sp, *bar;
+        gad_found *d;
+        line[strcspn(line, "\r\n")] = '\0';
+        if ((sp = strchr(line, ' ')) == NULL)
+            continue;
+        *sp++ = '\0';
+        if ((i = gad_index(line)) < 0)
+            continue;
+        d = &c->cl[i].found;
+        if ((bar = strchr(sp, '|')) != NULL)
+            *bar++ = '\0';
+        d->found = gft_join(d->dir, sizeof d->dir, sp, "", "") == 0;
+        if (bar != NULL && gft_join(d->version, sizeof d->version, bar, "", "") != 0)
+            d->version[0] = '\0';
+    }
+    fclose(f);
+}
+
+void gcl_detect(gcl *c, const gset *s, double now, int force)
+{
+    const char *test = getenv("OPENFSD_CLIENT_FIND");
+    gad_probe p;
+    int i;
+    if (!force && now < c->look_next)
+        return;
+    c->look_next = now + LOOK_EVERY_S;
+    if (test != NULL && test[0]) {
+        find_file(c, test);
+        return;
+    }
+    memset(&p, 0, sizeof p);
+    p.os = plat_is_windows() ? GAD_WINDOWS
+           : gupd_platform() != NULL && strcmp(gupd_platform(), "macos") == 0 ? GAD_MACOS
+                                                                              : GAD_LINUX;
+    p.env = p_env;
+    p.exists = p_exists;
+    p.reg = p_reg;
+    p.installed = p_installed;
+    p.version = p_version;
+    for (i = 0; i < GAD_COUNT; i++)
+        gad_detect(gad_at((size_t)i), &p, s->client_dir[i], &c->cl[i].found);
+}
+
+const gad_found *gcl_found(const gcl *c, int i) { return &c->cl[i].found; }
+
+/* ---- starting ----------------------------------------------------------------------- */
+
+static int state_path(const gcl *c, int i, const char *leaf, char *out, size_t cap)
+{
+    int n = snprintf(out, cap, "%s" PLAT_SEP "%s%s%s", c->dir, gad_at((size_t)i)->id, leaf[0] ? PLAT_SEP : "", leaf);
+    return n < 0 || (size_t)n >= cap ? -1 : 0;
+}
+
+int gcl_start(gcl *c, int i, const gset_net *n, const char *password, double now, char *why, size_t cap)
+{
+    const gad_info *a = gad_at((size_t)i);
+    one *k = &c->cl[i];
+    gadc_view v;
+    char prog[GFT_PATH], state[GFT_PATH], status[GFT_PATH], cid[16], name[64], pw[130], reason[160], network[65];
+    const char *argv[32];
+    size_t m = 0, len;
+    plat_proc *p;
+    if (gset_network_of(n->link, network) != 0 || n->cid == 0) {
+        snprintf(why, cap, "Sign in to a network first.");
+        return -1;
+    }
+    if (gadc_program(c->ch, i, prog, sizeof prog, reason, sizeof reason) != 0) {
+        snprintf(why, cap, "Cannot start %s: %s.", a->name, reason);
+        return -1;
+    }
+    if (state_path(c, i, "", state, sizeof state) != 0 || state_path(c, i, "status.json", status, sizeof status) != 0 ||
+        strlen(password) + 2u > sizeof pw) {
+        snprintf(why, cap, "Cannot start %s: a path or the password is too long.", a->name);
+        return -1;
+    }
+    (void)plat_mkdir(state);
+    (void)plat_remove(status); /* an earlier run's says nothing about this one */
+    gadc_view_get(c->ch, i, &v);
+    snprintf(cid, sizeof cid, "%lu", (unsigned long)n->cid);
+    if (gadc_runner() != NULL)
+        argv[m++] = gadc_runner();
+    argv[m++] = prog;
+    argv[m++] = "--headless";
+    argv[m++] = "--no-dialogs";
+    argv[m++] = "--join";
+    argv[m++] = n->link;
+    argv[m++] = "--state";
+    argv[m++] = state;
+    argv[m++] = "--p2p";
+    argv[m++] = gset_p2p_name(n->p2p);
+    if (n->p2p == V2_P2P_GROUP && n->p2p_group[0]) {
+        argv[m++] = "--p2p-group";
+        argv[m++] = n->p2p_group;
+    }
+    argv[m++] = "--cid";
+    argv[m++] = cid;
+    if (n->real_name[0]) {
+        argv[m++] = "--name";
+        argv[m++] = n->real_name;
+    }
+    if (v.installed[0] != 'v') {
+        /* adapters released with a client, before the channel, have a version
+           with a v and do not know these */
+        gset_net_name(n, name, sizeof name);
+        if (name[0]) {
+            argv[m++] = "--network";
+            argv[m++] = name;
+        }
+        if (k->found.found) {
+            argv[m++] = "--client";
+            argv[m++] = k->found.dir;
+        }
+    }
+    argv[m++] = "--password-stdin";
+    argv[m] = NULL;
+    len = strlen(password);
+    memcpy(pw, password, len);
+    pw[len] = '\n';
+    p = plat_spawn_input(argv, pw, len + 1u);
+    crypto_wipe_mem(pw, sizeof pw);
+    if (p == NULL) {
+        snprintf(why, cap, "Cannot start the %s adapter.", a->name);
+        return -1;
+    }
+    if (k->proc != NULL)
+        plat_release(k->proc);
+    k->proc = p;
+    k->started = now;
+    k->exit_code = -1;
+    k->seen = k->was_online = 0;
+    k->looking = 0;
+    memcpy(k->network, network, sizeof k->network);
+    k->cid = n->cid;
+    gset_net_name(n, k->title, sizeof k->title);
+    memcpy(k->tried, v.installed, sizeof k->tried);
+    log_msg(LOG_INFO, "client: started %s on %s as CID %s (adapter %s)", a->name, k->title, cid, v.installed);
+    return 0;
+}
+
+int gcl_account(const gcl *c, int i, char network[65], uint32_t *cid)
+{
+    if (c->cl[i].started < 0.0)
+        return -1;
+    memcpy(network, c->cl[i].network, 65u);
+    *cid = c->cl[i].cid;
+    return 0;
+}
+
+/* ---- following ---------------------------------------------------------------------- */
+
+static void read_status(const gcl *c, int i, gcs_file *f)
+{
+    char path[GFT_PATH], text[4096];
+    double age = 0.0;
+    size_t n;
+    FILE *fp;
+    memset(f, 0, sizeof *f);
+    if (state_path(c, i, "status.json", path, sizeof path) != 0 || plat_age_s(path, &age) != 0 ||
+        (fp = plat_fopen(path, "rb")) == NULL)
+        return;
+    n = fread(text, 1, sizeof text, fp);
+    fclose(fp);
+    f->age = age;
+    if (n > 0 && n < sizeof text)
+        (void)gcs_parse(f, text, n);
+}
+
+/* "Not supported" is known: is there a newer adapter? 1 once it is installed. */
+static int look_newer(gcl *c, int i, const gadc_view *v)
+{
+    one *k = &c->cl[i];
+    if (!k->looking || gadc_checks(c->ch) == k->checks)
+        return 0;
+    if (v->listed != 1 || v->needs_update || v->state == GADC_FAILED || strcmp(v->offered, k->tried) == 0) {
+        k->looking = 0; /* there is none (or it cannot be had now) */
+        return 0;
+    }
+    if (strcmp(v->installed, v->offered) == 0) {
+        k->looking = 0;
+        k->retried = 1;
+        return 1;
+    }
+    if (v->state != GADC_WORKING)
+        gadc_install(c->ch, i);
+    return 0;
+}
+
+int gcl_poll(gcl *c, const gset_net *shown, double now, gcs_out row[GAD_COUNT], int *which)
+{
+    char net[65];
+    int i, ev = GCL_NOTHING;
+    net[0] = '\0';
+    if (shown != NULL)
+        (void)gset_network_of(shown->link, net);
+    for (i = 0; i < GAD_COUNT; i++) {
+        one *k = &c->cl[i];
+        gadc_view v;
+        gcs_in in;
+        int code;
+        if (k->proc != NULL && plat_poll(k->proc, &code)) {
+            k->proc = NULL;
+            k->exit_code = code;
+            if (code == GCS_EXIT_UNSUPPORTED && !k->seen && !k->retried) {
+                k->looking = 1;
+                k->checks = gadc_checks(c->ch);
+                gadc_check_now(c->ch);
+            }
+        }
+        gadc_view_get(c->ch, i, &v);
+        if (ev == GCL_NOTHING && look_newer(c, i, &v)) {
+            ev = GCL_AGAIN;
+            *which = i;
+        }
+        memset(&in, 0, sizeof in);
+        in.a = gad_at((size_t)i);
+        in.found = k->found.found;
+        in.version = k->found.version;
+        in.installed = v.installed;
+        in.listed = v.listed;
+        in.supports = v.supports;
+        in.needs_update = v.needs_update;
+        in.working = v.state == GADC_WORKING;
+        in.percent = v.percent;
+        in.why = v.state == GADC_FAILED ? v.why : "";
+        read_status(c, i, &in.file);
+        in.since_start = k->started >= 0.0 ? now - k->started : -1.0;
+        in.alive = k->proc != NULL;
+        in.exit_code = k->exit_code;
+        if (in.file.have && !in.file.stopped && in.file.age <= GCS_STALE_S)
+            k->seen = 1;
+        in.seen = k->seen;
+        in.looking = k->looking;
+        in.on = k->started >= 0.0 && shown != NULL && (strcmp(k->network, net) != 0 || k->cid != shown->cid)
+                    ? k->title
+                    : "";
+        in.windows = gadc_platform() != NULL && strncmp(gadc_platform(), "windows-", 8) == 0;
+        gcs_decide(&in, &row[i]);
+        if (row[i].state == GCS_ONLINE && !k->was_online) {
+            k->retried = 0;
+            if (k->started >= 0.0 && ev == GCL_NOTHING) {
+                k->was_online = 1;
+                ev = GCL_ONLINE;
+                *which = i;
+            }
+        }
+    }
+    return ev;
+}
+
+gcl *gcl_new(const char *dir, gadc *ch)
+{
+    gcl *c = calloc(1, sizeof *c);
+    int i;
+    if (c == NULL || ch == NULL || gft_join(c->dir, sizeof c->dir, dir, "", "") != 0) {
+        free(c);
+        return NULL;
+    }
+    c->ch = ch;
+    for (i = 0; i < GAD_COUNT; i++) {
+        c->cl[i].started = -1.0;
+        c->cl[i].exit_code = -1;
+    }
+    return c;
+}
+
+void gcl_free(gcl *c)
+{
+    int i;
+    if (c == NULL)
+        return;
+    for (i = 0; i < GAD_COUNT; i++)
+        if (c->cl[i].proc != NULL)
+            plat_release(c->cl[i].proc);
+    free(c);
+}

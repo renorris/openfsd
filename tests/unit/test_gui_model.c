@@ -507,7 +507,7 @@ static void test_events(void)
     T_EQ_INT(m->st.resumes, 1);
     ev_simple(m, V2C_EV_LOGIN_FAILED, V2_EC_AUTH_FAILED, "Invalid CID/password", 2300);
     T_EQ_INT(m->st.state, GM_FAILED);
-    T_EQ_STR(m->st.reason, "AUTH_FAILED: Invalid CID/password");
+    T_EQ_STR(m->st.reason, "Invalid CID/password");
     T_EQ_INT(m->ntr, 0); /* a refused login forgets the view */
     ev_simple(m, V2C_EV_KILLED, 0, "bye", 2400);
     T_EQ_STR(m->st.reason, "disconnected by the server: bye");

@@ -1,0 +1,78 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* A client's row on the launcher (docs/client.md "Your clients"): what its
+ * adapter's status file says, and from that, the adapter list and what is
+ * installed, the row's state, its words and its button. Pure, so every case
+ * is a unit test; clients.c gathers the facts.
+ *
+ * The status file (docs/adapters.md "The launch contract") is one JSON
+ * object an adapter rewrites every second. Read here: client_connected,
+ * online, reconnecting, callsign, stopped, error.
+ */
+#ifndef OPENFSD_GUI_CLISTAT_H
+#define OPENFSD_GUI_CLISTAT_H
+
+#include <stddef.h>
+
+#include "gui/adapters.h"
+
+#define GCS_STALE_S 4.0      /* a status file older than this is from an adapter that has gone */
+#define GCS_START_S 30.0     /* how long a start may take before it says nothing */
+#define GCS_FRESH_ERR_S 600.0 /* a failure is worth showing this long */
+#define GCS_EXIT_UNSUPPORTED 3 /* the contract's exit code: this build of the client is not supported */
+
+typedef struct {
+    int have;   /* there is one, and it parses */
+    double age; /* seconds since it was written */
+    int client_connected, online, reconnecting, stopped;
+    char callsign[16];
+    char error[200];
+} gcs_file;
+
+/* 0, or -1 (not a status; f->have is 0). The age is the caller's. */
+int gcs_parse(gcs_file *f, const char *text, size_t n);
+
+enum {
+    GCS_ABSENT = 0,  /* the client is not on this computer */
+    GCS_NONE,        /* it is, but has no adapter (yet) */
+    GCS_READY,       /* one press away (the adapter may still have to come) */
+    GCS_WORKING,     /* the adapter is being downloaded */
+    GCS_STARTING,
+    GCS_RUNNING,     /* the client runs, not online */
+    GCS_ONLINE,
+    GCS_UNSUPPORTED, /* this version of the client is not supported yet */
+    GCS_FAILED
+};
+enum { GCS_LIST_UNKNOWN = -1, GCS_LIST_NO = 0, GCS_LIST_YES = 1 };
+
+typedef struct {
+    const gad_info *a;
+    int found;               /* the client is on this computer */
+    const char *version;     /* its version, "" unknown */
+    const char *installed;   /* the adapter's version here, "" none */
+    int listed;              /* GCS_LIST_*: the adapter list has one for this computer */
+    const char *supports;    /* the client versions the listed adapter works with, "" unknown */
+    int needs_update;        /* the listed adapter needs a newer openfsd client */
+    int working, percent;    /* a download for it runs; -1 unknown */
+    const char *why;         /* the last install failed: why, else "" */
+    gcs_file file;
+    double since_start;      /* seconds since this launcher started it, < 0 never */
+    int alive;               /* that process still runs */
+    int exit_code;           /* what it ended with, -1: did not, or unknown */
+    int seen;                /* it has written a status since that start */
+    int looking;             /* looking for a newer adapter */
+    const char *on;          /* the network it runs on when that is not the one shown, else "" */
+    int windows;             /* this computer runs Windows adapters */
+} gcs_in;
+
+typedef struct {
+    int state;       /* GCS_* */
+    char text[320];  /* the line under the name */
+    char button[48]; /* "Fly with vPilot" */
+    int enabled;
+} gcs_out;
+
+void gcs_decide(const gcs_in *in, gcs_out *out);
+
+#endif

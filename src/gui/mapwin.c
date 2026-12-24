@@ -189,6 +189,23 @@ static void read_password(mapwin *w)
     }
 }
 
+/* macOS: a clicked join link came to this window (the app has several
+ * processes): it is for the launcher, which starts if it does not run. */
+static void on_url(void *ud, const char *url)
+{
+    const mapwin *w = ud;
+    char self[1100];
+    greq r;
+    memset(&r, 0, sizeof r);
+    r.kind = GREQ_JOIN;
+    if (greq_link(url, r.link) != 0 || !w->o->have_dir)
+        return;
+    if (plat_self_path(self, sizeof self) == 0) {
+        const char *argv[] = {self, "--config", w->o->dir, "--url", r.link, NULL};
+        (void)plat_detach(argv); /* it hands the link on if one runs */
+    }
+}
+
 static void window_title(mapwin *w)
 {
     char z[200];
@@ -277,6 +294,7 @@ int mapwin_run(const gopts *o)
         goto out_ui;
     }
 
+    plat_on_url(on_url, &w);
     w.b = gb_open("openfsd", o->win_w > 0 ? o->win_w : 1280, o->win_h > 0 ? o->win_h : 800, 800, 520,
                   (float)o->scale, err, sizeof err);
     if (w.b == NULL) {
