@@ -13,7 +13,7 @@
 #   --arch      the client's bitness: x86 or x64
 #   --lib       the network library (built here with make when it is not given)
 #   --test-module  also build this test module into OUTDIR/test; never for a package
-#   --symbols   keep the .pdb files; never for a package
+#   --symbols   build and keep the .pdb files; never for a package
 #
 # The glue project imports $(OpenfsdManaged)/Glue.props and nothing else of this directory. It may lie
 # outside the repository: everything built goes to build/managed/ID here. Needs the .NET SDK 8 or later,
@@ -72,15 +72,21 @@ mkdir -p "$work" "$out"
 work=$(cd "$work" && pwd)
 out=$(cd "$out" && pwd)
 
+# No program names a directory of the computer it was built on, neither for its symbols nor otherwise.
+glue_dir=$(cd "$(dirname "$glue")" && pwd)
+debug=(-p:DebugType=none -p:DebugSymbols=false)
+[ "$symbols" = 0 ] || debug=(-p:DebugType=portable -p:DebugSymbols=true)
+debug+=("-p:PathMap=$glue_dir=/glue%2C$root=/openfsd")
+
 "$DOTNET" restore "$here/src/Openfsd.Adapters.Launcher/Openfsd.Adapters.Launcher.csproj" --locked-mode -v:quiet
-"$DOTNET" build "$here/src/Openfsd.Adapters.Launcher/Openfsd.Adapters.Launcher.csproj" -c Release --no-restore -nologo -v:quiet \
-    -p:AdapterId="$id" -p:AdapterProgram="$program" -p:AdapterRid="win7-$arch" -p:Version="$version"
+"$DOTNET" build "$here/src/Openfsd.Adapters.Launcher/Openfsd.Adapters.Launcher.csproj" -c Release --no-restore --no-incremental -nologo -v:quiet \
+    "${debug[@]}" -p:AdapterId="$id" -p:AdapterProgram="$program" -p:AdapterRid="win7-$arch" -p:Version="$version"
 launcher=$here/src/Openfsd.Adapters.Launcher/bin/Release/$program-win7-$arch
 
 # PROJECT DIR: build a project that imports Glue.props, wherever it lies
 glue_build() {
     "$DOTNET" build "$1" -c Release -nologo -v:quiet \
-        -p:AdapterId="$id" -p:OpenfsdManaged="$here" -p:OpenfsdLib="$launcher" -p:Version="$version" \
+        "${debug[@]}" -p:AdapterId="$id" -p:OpenfsdManaged="$here" -p:OpenfsdLib="$launcher" -p:Version="$version" \
         -p:ImportDirectoryBuildProps=false \
         -p:BaseIntermediateOutputPath="$2/obj/" -p:MSBuildProjectExtensionsPath="$2/obj/" -p:OutputPath="$2/bin/"
 }
@@ -105,4 +111,25 @@ for t in ${tests[@]+"${tests[@]}"}; do
     mkdir -p "$out/test"
     cp "$work/test$n"/bin/*.dll "$out/test/"
 done
+
+# DIR: stop if a .NET file built here names the home directory, as text of one or two bytes per character.
+# The network library is made elsewhere and is not this script's to check.
+no_home() {
+    python3 - "$1" "$HOME" <<'PY'
+import os, sys
+top, home = sys.argv[1:]
+bad = []
+for d, _, files in os.walk(top):
+    for f in files:
+        if f.endswith((".exe", ".dll")) and f != "openfsd_adapter.dll":
+            with open(os.path.join(d, f), "rb") as o:
+                b = o.read()
+            if home.encode() in b or home.encode("utf-16-le") in b:
+                bad.append(os.path.join(d, f))
+for f in bad:
+    print("build.sh: a path of this computer is in " + f, file=sys.stderr)
+sys.exit(bool(bad))
+PY
+}
+no_home "$out"
 echo "$program.exe ($arch, $version) in $out"

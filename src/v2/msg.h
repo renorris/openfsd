@@ -192,6 +192,7 @@ enum { V2_PATH_CONNECTING = 0, V2_PATH_DIRECT = 1, V2_PATH_RELAYED = 2, V2_PATH_
 #define V2_CAP_VIS_CENTERS (1u << 7)  /* VIS_CENTER */
 #define V2_CAP_SESSION_NAMES (1u << 8) /* SESSION_NAME */
 #define V2_CAP_PRESSURE_DELTA (1u << 9) /* PRESSURE_DELTA */
+#define V2_CAP_AIRCRAFT_CONFIG (1u << 10) /* lights, gear... of plaintext pilots are in STATE, both ways */
 /* A server repeats a SESSION_NAME only once it has told a client this many
  * others since; a client remembers at least as many. */
 #define V2_SESSION_NAMES 64u

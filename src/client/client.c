@@ -784,7 +784,10 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
     case V2_MSG_HANDLE_UNBIND: on_unbind(c, &m.u.unbind); return;
     case V2_MSG_SESSION_NAME: on_name(c, &m.u.name); return;
     case V2_MSG_PRESSURE_DELTA: on_pressure_delta(c, &m.u.pdelta, now); return;
-    case V2_MSG_SERVER_INFO: c->server_caps = m.u.server_info.caps; break;
+    case V2_MSG_SERVER_INFO:
+        c->server_caps = m.u.server_info.caps;
+        c->p2p_offered = (m.u.server_info.caps & V2_CAP_P2P) != 0; /* kept while reconnecting */
+        break;
     case V2_MSG_KILL:
         if (m.u.kill.target == c->session || m.u.kill.target == 0) {
             char t[257];
@@ -954,6 +957,7 @@ v2c *v2c_new(const v2c_config *cfg, uint64_t now)
     if (c == NULL)
         return NULL;
     c->cfg = *cfg;
+    c->p2p_offered = -1;
     if (cfg->secret) {
         c->secret_len = strlen(cfg->secret);
         if (c->secret_len >= sizeof c->secret)

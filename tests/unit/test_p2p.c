@@ -764,6 +764,7 @@ static void test_matrix(void)
         int want = mutual(a[i], b[i]);
         want_pairs += want;
         T_ASSERT(a[i]->online == 1 && b[i]->online == 1);
+        T_EQ_INT(v2c_p2p_offered(a[i]->c), 1);
         T_EQ_INT(a[i]->tickets > 0, want);
         T_EQ_INT(b[i]->tickets > 0, want);
         T_EQ_INT(a[i]->rendezvous > 0, want);

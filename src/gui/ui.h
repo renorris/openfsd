@@ -5,7 +5,8 @@
  * as two kinds of process, each with one window:
  *
  *   - the launcher (ui_launcher.c): the saved networks and their accounts,
- *     what to start on each (a map window, vPilot), updates and adapters;
+ *     what to start on each (the user's pilot and controller clients, a map
+ *     window), joining a network from a link, updates and adapters;
  *   - a map window (ui_map.c): one session on one network: the traffic
  *     map, the traffic list, the selected aircraft and its flight plan,
  *     chat and the log.
@@ -20,6 +21,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "gui/adapters.h"
+#include "gui/clistat.h"
 #include "gui/geo.h"
 #include "gui/model.h"
 #include "gui/nk.h"
@@ -47,6 +50,7 @@ typedef struct {
     char chat[GM_TEXT_LEN];
     char tune[12];
     int show_log;      /* the bottom panel shows the log, not a chat channel */
+    int slow;          /* this computer draws the map too slowly: it says so instead */
     int panel_closed;  /* the bottom panel is folded away */
     int follow;        /* keep the map centred on the selection */
     int drag;          /* a drag on the map is in progress */
@@ -93,26 +97,46 @@ enum {
     GUI_LREQ_MAP,       /* open a map window on it */
     GUI_LREQ_MAP_SHOW,  /* bring its map window to the front */
     GUI_LREQ_MAP_CLOSE, /* close its map window */
-    GUI_LREQ_VPILOT,    /* start vPilot on it */
-    GUI_LREQ_INSTALL,   /* install the vPilot adapter */
-    GUI_LREQ_PROGRAMS   /* show the updates and adapters page */
+    GUI_LREQ_SIGNIN,    /* check the account */
+    GUI_LREQ_CLIENT,    /* start client req_index (adapters.h) on it */
+    GUI_LREQ_DIR,       /* client req_index is in dir_text ("" to look for it again) */
+    GUI_LREQ_JOIN,      /* the join page: yes */
+    GUI_LREQ_JOIN_NO
 };
 /* A network's map window, as its status file says (mapstat.h). */
 enum { GUI_MAP_NONE = 0, GUI_MAP_STARTING, GUI_MAP_CONNECTING, GUI_MAP_ONLINE, GUI_MAP_RECONNECTING,
        GUI_MAP_FAILED };
-enum { GUI_VP_HIDDEN = 0, GUI_VP_MISSING, GUI_VP_INSTALLING, GUI_VP_READY, GUI_VP_STARTING, GUI_VP_RUNNING,
-       GUI_VP_ONLINE, GUI_VP_FAILED };
+/* Whether the selected network's account works. */
+enum { GUI_SIGN_NONE = 0, GUI_SIGN_CHECKING, GUI_SIGN_OK, GUI_SIGN_FAILED };
+enum { GUI_PAGE_NET = 0, GUI_PAGE_PROGRAMS, GUI_PAGE_JOIN };
+/* What a clicked join link asks (request.h). */
+enum { GUI_JOIN_NEW = 0, GUI_JOIN_MOVED, GUI_JOIN_BAD, GUI_JOIN_FULL };
 #define GUI_NETS 16
+/* One of the user's clients (clients.h). */
+typedef struct {
+    int found;
+    char version[32];
+    char dir[GAD_DIR_MAX];
+    gcs_out st;
+} gui_client;
 typedef struct {
     char title[GUI_NETS][49];
     int map[GUI_NETS]; /* GUI_MAP_* of each network's map window */
     int nnet, sel;
-    int page;          /* 0 the selected network, 1 updates and adapters */
+    int page;          /* GUI_PAGE_* */
     char store[48];    /* the OS key store's name, "" if there is none */
     int saved;         /* a password is saved for the selected network's account */
     char map_text[160]; /* the selected network's map window, in words */
-    int vp;            /* GUI_VP_*: the vPilot adapter here (HIDDEN: not for this computer) */
-    char vp_text[160];
+    int sign;          /* GUI_SIGN_* */
+    char sign_text[200]; /* FAILED: why */
+    gui_client cl[GAD_COUNT];
+    int show_all;      /* also the clients that are not here */
+    int dir_for;       /* the client whose folder is being typed, + 1; 0 none */
+    char dir_text[GAD_DIR_MAX];
+    int join_kind;     /* GUI_JOIN_* */
+    char join_was[200]; /* MOVED: the address so far */
+    char join_name[49]; /* ... and the network's name here */
+    char join_key[24];  /* the start of the network's key, for comparing */
     int request;       /* GUI_LREQ_* */
     int req_index;
 } gui_launcher;
@@ -130,10 +154,10 @@ typedef struct {
 } gui_update;
 
 /* The updates and adapters page: this client's version and updates, and
- * the client adapters it installs, updates, removes and starts. */
+ * the adapters installed here. */
 enum { GUI_AD_NONE = 0, GUI_AD_INSTALLED, GUI_AD_WORKING, GUI_AD_FAILED };
-enum { GUI_PREQ_NONE = 0, GUI_PREQ_CHECK, GUI_PREQ_INSTALL, GUI_PREQ_REMOVE, GUI_PREQ_LAUNCH };
-#define GUI_ADAPTERS 4
+enum { GUI_PREQ_NONE = 0, GUI_PREQ_CHECK, GUI_PREQ_REMOVE };
+#define GUI_ADAPTERS GAD_COUNT
 typedef struct {
     char id[16];
     char title[48];
@@ -145,7 +169,7 @@ typedef struct {
 } gui_adapter;
 typedef struct {
     char version[64]; /* this client's */
-    int release;      /* a release build: it updates itself and installs adapters */
+    int release;      /* a release build: it updates itself */
     char note[160];   /* the last update check */
     gui_adapter ad[GUI_ADAPTERS];
     int nad;
@@ -156,14 +180,23 @@ typedef struct {
 typedef struct {
     gui_fonts f;
     gui_form form;
+    gui_form join;   /* the join page's: the link, and the account to add with it */
     gui_launcher launch;
     gui_update upd;
     gui_programs prog;
     char form_error[160];
     int settings_open; /* the network's connection settings are unfolded */
+    int account_open;  /* ... and its account */
     int settings_for;  /* ... for this network (they fold when another is chosen) */
+    int focus;         /* put the cursor in the first empty field of the account */
+    int p2p_there;     /* the shown network offers peer to peer: 1, -1 no, 0 not known yet */
+    int tab;           /* the account field Tab goes to next frame: 1 CID, 2 password, 3 name */
 } gui_lwin;
 
+/* The map's callsign when the user gives none: from the CID, so that two
+ * users do not meet on the same one. */
+#define GUI_P2P_NONE "This network doesn't offer direct connections. Your traffic goes through the server."
+void gui_map_label(const char *cid, char out[V2_LABEL_MAX + 1u]);
 void gui_launcher_init(gui_lwin *g);
 void gui_launcher_free(gui_lwin *g);
 void gui_launcher_draw(gui_lwin *g, struct nk_context *ctx, float w, float h);

@@ -278,13 +278,19 @@ static void overview_finish(wreq *q)
     buf_puts(b, "<section class=\"stats\"><div><strong id=\"n-total\">");
     buf_put_u64(b, fsd_count(q->w->dep.fsd));
     buf_puts(b, "</strong> online</div><div class=\"muted\">Live map and tables update automatically when "
-                "JavaScript is on. <a href=\"/\">Refresh</a></div></section>"
-                "<div id=\"map\" class=\"map\" hidden></div>");
+                "JavaScript is on. <a href=\"/\">Refresh</a></div></section>");
     if (q->w->dep.v2 && v2srv_join_link(q->w->dep.v2)[0]) {
-        buf_puts(b, "<p class=\"muted\">v2 clients join with <code id=\"join-link\">");
+        /* the link opens the openfsd client (docs/client.md); openfsdctl reads its text */
+        buf_puts(b, "<div class=\"join\"><a class=\"button\" id=\"join\" href=\"");
         html_put(b, v2srv_join_link(q->w->dep.v2));
-        buf_puts(b, "</code></p>");
+        buf_puts(b, "\">Join this network</a><p class=\"muted\">Opens in the openfsd client, for pilots and "
+                    "controllers. Nothing happens? <a href=\"https://github.com/renorris/openfsd/releases\" "
+                    "rel=\"noopener\">Get the openfsd client</a> first, then come back and join.<br>"
+                    "Or paste this link there: <code id=\"join-link\">");
+        html_put(b, v2srv_join_link(q->w->dep.v2));
+        buf_puts(b, "</code></p></div>");
     }
+    buf_puts(b, "<div id=\"map\" class=\"map\" hidden></div>");
     if (sup) {
         buf_puts(b, "<details class=\"panel\"><summary>Send a server message</summary>"
                     "<form method=\"post\" action=\"/online/broadcast\" class=\"row\">");

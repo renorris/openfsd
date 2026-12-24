@@ -2,23 +2,22 @@
 ; SPDX-License-Identifier: MIT
 
 ; The Windows installer of the GUI client (tools/client-dist.sh runs makensis):
-;   makensis -DVERSION=v2.1.0 -DSRC=dir-with-openfsd-client.exe-and-LICENSE.txt -DOUT=setup.exe
-;            [-DADAPTER_VPILOT=dir-with-the-built-adapter] client-setup.nsi
+;   makensis -DVERSION=v2.1.0 -DSRC=dir-with-openfsd-client.exe-and-LICENSE.txt -DOUT=setup.exe client-setup.nsi
 ; Per user, no administrator: %LOCALAPPDATA%\Programs\openfsd-client, so the
 ; client can replace itself and its adapters when it updates (docs/client.md).
-; A Start menu entry, an optional desktop shortcut, an entry in Apps &
-; features, and the client adapters as components, laid out as the client
-; keeps them (src/gui/adapters.h): adapters\ID\VERSION\ and adapters\ID\current.
+; A Start menu entry, openfsd:// links, an optional desktop shortcut and an
+; entry in Apps & features. Client adapters are not in it: the client gets
+; the one it needs (src/gui/adchan.h) into adapters\ID\VERSION\.
 
 Unicode true
 SetCompressor /SOLID lzma
 RequestExecutionLevel user
 
 !include "MUI2.nsh"
-!include "Sections.nsh"
 
 !define APP "openfsd client"
 !define EXE "openfsd-client.exe"
+!define LINK_KEY "Software\Classes\openfsd"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\openfsd-client"
 
 Name "${APP}"
@@ -30,9 +29,14 @@ BrandingText "openfsd ${VERSION}"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APP}"
-!insertmacro MUI_PAGE_WELCOME
+!define MUI_FINISHPAGE_SHOWREADME
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "Put a shortcut on the desktop"
+!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION desktop
+; two clicks: the licence (its button installs) and the end
+!define MUI_LICENSEPAGE_BUTTON "&Install"
+!define MUI_LICENSEPAGE_TEXT_BOTTOM "Choose Install to accept this and install ${APP} for you alone; no administrator is needed."
 !insertmacro MUI_PAGE_LICENSE "${SRC}\LICENSE.txt"
-!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -52,6 +56,12 @@ Section "${APP}" SecMain
     CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"
     CreateShortcut "$SMPROGRAMS\${APP} - Programs and updates.lnk" "$INSTDIR\${EXE}" "--programs"
     WriteRegStr HKCU "Software\openfsd-client" "InstallDir" "$INSTDIR"
+    ; join links in a browser (src/gui/request.h reads what comes; the client
+    ; writes the same keys when it finds them missing: plat_register_links)
+    WriteRegStr HKCU "${LINK_KEY}" "" "URL:openfsd join link"
+    WriteRegStr HKCU "${LINK_KEY}" "URL Protocol" ""
+    WriteRegStr HKCU "${LINK_KEY}\DefaultIcon" "" '"$INSTDIR\${EXE}",0'
+    WriteRegStr HKCU "${LINK_KEY}\shell\open\command" "" '"$INSTDIR\${EXE}" --url "%1"'
     WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP}"
     WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "openfsd"
@@ -62,52 +72,9 @@ Section "${APP}" SecMain
     WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 SectionEnd
 
-Section "Desktop shortcut" SecDesktop
+Function desktop
     CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}"
-SectionEnd
-
-!ifdef ADAPTER_VPILOT
-Section /o "vPilot adapter" SecVpilot
-    SetOutPath "$INSTDIR\adapters\vpilot\${VERSION}"
-    File /r "${ADAPTER_VPILOT}\*.*"
-    ; the version in use, as the client writes it (another one before it is
-    ; remembered, and its directory removed at the client's next start)
-    StrCpy $1 ""
-    FileOpen $0 "$INSTDIR\adapters\vpilot\current" r
-    IfErrors +3
-        FileRead $0 $1
-        FileClose $0
-    StrCmp $1 "" fresh
-    StrCmp $1 "${VERSION}$\n" fresh
-        Delete "$INSTDIR\adapters\vpilot\previous"
-        Rename "$INSTDIR\adapters\vpilot\current" "$INSTDIR\adapters\vpilot\previous"
-  fresh:
-    FileOpen $0 "$INSTDIR\adapters\vpilot\current" w
-    FileWrite $0 "${VERSION}$\n"
-    FileClose $0
-    CreateShortcut "$SMPROGRAMS\vPilot (openfsd).lnk" "$INSTDIR\${EXE}" "--launch vpilot"
-SectionEnd
-
-Function .onInit
-    ; offered ticked where vPilot is installed, or the adapter already was
-    StrCpy $1 "$LOCALAPPDATA\Programs\openfsd-client"
-    ReadRegStr $2 HKCU "Software\openfsd-client" "InstallDir"
-    StrCmp $2 "" +2 0
-        StrCpy $1 $2
-    IfFileExists "$1\adapters\vpilot\current" tick 0
-    IfFileExists "$LOCALAPPDATA\vPilot\vPilot.exe" tick 0
-    ; where the adapter's launcher looks too
-    ReadRegStr $2 HKCU "Software\vPilot" "Install_Dir"
-    StrCmp $2 "" 0 tick
-    ReadRegStr $2 HKLM "Software\vPilot" "Install_Dir"
-    StrCmp $2 "" done tick
-  tick:
-    SectionGetFlags ${SecVpilot} $0
-    IntOp $0 $0 | ${SF_SELECTED}
-    SectionSetFlags ${SecVpilot} $0
-  done:
 FunctionEnd
-!endif
 
 Section "Uninstall"
     Delete "$INSTDIR\${EXE}"
@@ -121,6 +88,10 @@ Section "Uninstall"
     Delete "$SMPROGRAMS\${APP} - Programs and updates.lnk"
     Delete "$SMPROGRAMS\vPilot (openfsd).lnk"
     Delete "$DESKTOP\${APP}.lnk"
+    ; links, unless something else has taken them over
+    ReadRegStr $0 HKCU "${LINK_KEY}\shell\open\command" ""
+    StrCmp $0 '"$INSTDIR\${EXE}" --url "%1"' 0 +2
+        DeleteRegKey HKCU "${LINK_KEY}"
     DeleteRegKey HKCU "${UNINST_KEY}"
     DeleteRegKey HKCU "Software\openfsd-client"
     ; settings and the device key stay in %APPDATA%\openfsd-client

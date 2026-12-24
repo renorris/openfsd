@@ -489,28 +489,90 @@ static void test_unzip(void)
     T_EQ_INT(entries, 0);
 }
 
-static void test_adapter_table(void)
+/* the adapter channel's list */
+static void test_list(void)
 {
-    const gad_info *a;
-    char name[96];
+#define H1 "1111111111111111111111111111111111111111111111111111111111111111"
+#define H2 "2222222222222222222222222222222222222222222222222222222222222222"
+    static const char text[] =
+        "openfsd-adapters-manifest 1\n"
+        "serial 7\n"
+        "adapter vpilot windows-x86_64 1.0.3 openfsd-adapter-vpilot-1.0.3-windows-x86_64.zip " H1 " 4144919\n"
+        "supports vpilot windows-x86_64 3.12.1 3.12.2\n"
+        "needs vpilot windows-x86_64 v2.1.0\n"
+        "someday vpilot windows-x86_64 what this client does not know\n"
+        "adapter vrc windows-x86_64 0.9.0 openfsd-adapter-vrc-0.9.0-windows-x86_64.zip " H2 " 99\n"
+        "adapter xpilot macos 1.2.0 openfsd-adapter-xpilot-1.2.0-macos.zip " H2 " 10\n";
+    static const char *const bad[] = {
+        "",
+        "openfsd-client-manifest 1\nversion v2.1.0\n",
+        "openfsd-adapters-manifest 2\nserial 7\n",
+        "openfsd-adapters-manifest 1\n",
+        "openfsd-adapters-manifest 1\nserial 0\n",
+        "openfsd-adapters-manifest 1\nserial -1\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 1.0.0 ../a.zip " H1 " 10\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 ../1 a.zip " H1 " 10\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 1.0.0 a.zip 00 10\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter A/b linux-x86_64 1.0.0 a.zip " H1 " 10\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 1.0.0 a.zip " H1 " 10\n"
+        "adapter a linux-x86_64 1.0.1 b.zip " H1 " 10\n",
+        "openfsd-adapters-manifest 1\nserial 7\nsupports a linux-x86_64 1.0\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 1.0.0 a.zip " H1 " 10\n"
+        "needs a linux-x86_64 soon\n",
+        "openfsd-adapters-manifest 1\nserial 7\nadapter a linux-x86_64 1.0.0 a.zip " H1 " 10\n"
+        "supports a linux-x86_64 1.0\x1b[2J\n",
+    };
+#undef H1
+#undef H2
+    uint8_t seed[32], pub[32], secret[64], other_pub[32], other_secret[64];
+    char sig[128], why[128];
+    gup_list l;
+    gup_manifest m;
+    const gup_listed *a;
     size_t i;
-    T_CASE("gui update: the adapters the client knows");
-    T_ASSERT(gad_count() >= 1);
-    a = gad_find("vpilot");
+    memset(seed, 9, sizeof seed);
+    ed25519_keypair(pub, secret, seed);
+    memset(seed, 10, sizeof seed);
+    ed25519_keypair(other_pub, other_secret, seed);
+
+    T_CASE("gui update: the adapter channel's list");
+    sign_b64(secret, text, sig, sizeof sig);
+    T_EQ_INT(gup_list_read(slice_cstr(text), slice_cstr(sig), pub, "windows-x86_64", &l, why, sizeof why), 0);
+    T_EQ_INT((long long)l.serial, 7);
+    T_EQ_INT((long long)l.n, 2);
+    a = gup_list_find(&l, "vpilot");
     T_ASSERT(a != NULL);
     if (a != NULL) {
-        T_EQ_STR(a->platform, "windows-x86_64");
-        T_EQ_STR(a->program, "OpenfsdVpilot.exe");
-        T_EQ_INT(gad_file_name(a, name, sizeof name), 0);
-        T_EQ_STR(name, "openfsd-adapter-vpilot-windows-x86_64.zip");
-        T_EQ_INT(gad_file_name(a, name, 10), -1);
+        T_EQ_STR(a->version, "1.0.3");
+        T_EQ_STR(a->supports, "3.12.1 3.12.2");
+        T_EQ_STR(a->needs, "v2.1.0");
+        T_EQ_STR(a->file.name, "openfsd-adapter-vpilot-1.0.3-windows-x86_64.zip");
+        T_EQ_INT((long long)a->file.size, 4144919);
     }
-    T_ASSERT(gad_find("nope") == NULL);
-    for (i = 0; i < gad_count(); i++) {
-        T_ASSERT(gup_adapter_id_ok(gad_at(i)->id));
-        T_ASSERT(gad_at(i)->title[0] && gad_at(i)->about[0]);
+    a = gup_list_find(&l, "vrc");
+    T_ASSERT(a != NULL && a->supports[0] == '\0' && a->needs[0] == '\0');
+    T_ASSERT(gup_list_find(&l, "xpilot") == NULL); /* another platform's */
+    T_EQ_INT(gup_list_read(slice_cstr(text), slice_cstr(sig), pub, "linux-x86_64", &l, why, sizeof why), 0);
+    T_EQ_INT((long long)l.n, 0); /* none for this platform is an answer */
+
+    T_CASE("gui update: the list and the client's manifest do not pass for each other");
+    T_EQ_INT(gup_manifest_read(slice_cstr(text), slice_cstr(sig), pub, "windows-x86_64", &m, why, sizeof why), -1);
+
+    T_CASE("gui update: a list that must not be believed");
+    T_EQ_INT(gup_list_read(slice_cstr(text), slice_cstr(sig), other_pub, "windows-x86_64", &l, why, sizeof why), -1);
+    T_EQ_INT((long long)l.n, 0);
+    {
+        char changed[sizeof text];
+        memcpy(changed, text, sizeof text);
+        changed[35] ^= 1; /* the serial */
+        T_EQ_INT(gup_list_read(slice_cstr(changed), slice_cstr(sig), pub, "windows-x86_64", &l, why, sizeof why), -1);
     }
-    T_ASSERT(gad_at(gad_count()) == NULL);
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        sign_b64(secret, bad[i], sig, sizeof sig);
+        if (gup_list_read(slice_cstr(bad[i]), slice_cstr(sig), pub, "linux-x86_64", &l, why, sizeof why) != -1 || l.n != 0)
+            t_fail(__FILE__, __LINE__, "bad list %d was read", (int)i);
+        t_checks++;
+    }
 }
 
 /* the update settings survive client.conf (settings.c) */
@@ -552,5 +614,5 @@ void suite_gui_update(void)
     test_manifest();
     test_manifest_adapters();
     test_unzip();
-    test_adapter_table();
+    test_list();
 }

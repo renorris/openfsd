@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "core/slice.h"
+#include "gui/adapters.h"
 #include "gui/app.h"
 #include "gui/settings.h"
 #include "net/sock.h"
@@ -35,7 +36,9 @@ static void usage(void)
           "  --version           print the version and exit\n"
           "launcher:\n"
           "  --programs          open on updates and adapters\n"
-          "  --launch ADAPTER    start an installed adapter (vpilot) and exit\n"
+          "  --all-clients       show the clients that are not on this computer too\n"
+          "  --launch CLIENT     press that client's button: vpilot, xpilot, swift, euroscope, vatsys, vrc\n"
+          "  --url LINK          a join link the user clicked; must come last\n"
           "map window (--map; --connect is the same):\n"
           "  --title TEXT        the network's name, for the window\n"
           "  --center LAT,LON    map centre (degrees)\n"
@@ -114,8 +117,21 @@ int main(int argc, char **argv)
 {
     static gopts o;
     const char *opt_dir = NULL;
+    char link[JOINLINK_MAX + 1];
     int i, rc;
 
+    /* First of all a clicked link: it is not trusted, and nothing may follow it. */
+    switch (greq_args(argc, argv, link)) {
+    case GREQ_ARGS_NONE: break;
+    case GREQ_ARGS_REFUSED:
+        fputs("openfsd-client: --url LINK must be the last option\n", stderr);
+        return 2;
+    default: /* one that is not a join link ("") is shown as that */
+        o.req.kind = GREQ_JOIN;
+        app_copy(o.req.link, sizeof o.req.link, link);
+        argc -= argc == 2 ? 1 : 2;
+        break;
+    }
     o.p2p = -1;
     for (i = 1; i < argc; i++) {
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
@@ -138,11 +154,24 @@ int main(int argc, char **argv)
         } else if (strcmp(a, "--programs") == 0) {
             o.programs = 1;
             takes = 0;
+        } else if (strcmp(a, "--all-clients") == 0) {
+            o.show_all = 1;
+            takes = 0;
+        } else if (strcmp(a, "--sign-in") == 0) {
+            o.sign_in = 1;
+            takes = 0;
         } else if (v == NULL) {
             fprintf(stderr, "openfsd-client: %s needs a value\n", a);
             return 2;
         } else if (strcmp(a, "--launch") == 0) {
-            o.launch = v; /* the Start menu's shortcut to an adapter: no window */
+            if (gad_find(v) == NULL) {
+                fputs("openfsd-client: --launch takes vpilot, xpilot, swift, euroscope, vatsys or vrc\n", stderr);
+                return 2;
+            }
+            if (o.req.kind == GREQ_NONE) {
+                o.req.kind = GREQ_LAUNCH;
+                app_copy(o.req.id, sizeof o.req.id, v);
+            }
         } else if (strcmp(a, "--link") == 0) {
             o.link = v;
         } else if (strcmp(a, "--cid") == 0) {
@@ -216,8 +245,8 @@ int main(int argc, char **argv)
         fputs("openfsd-client: --screenshot needs --exit-after\n", stderr);
         return 2;
     }
-    if (o.map && (o.link == NULL || o.cid == 0)) {
-        fputs("openfsd-client: a map window needs --link and --cid\n", stderr);
+    if ((o.map || o.sign_in) && (o.link == NULL || o.cid == 0)) {
+        fputs("openfsd-client: this needs --link and --cid\n", stderr);
         return 2;
     }
     if (opt_dir != NULL) {
@@ -230,6 +259,6 @@ int main(int argc, char **argv)
         fputs("openfsd-client: cannot start networking\n", stderr);
         return 1;
     }
-    rc = o.map ? mapwin_run(&o) : launcher_run(&o);
+    rc = o.sign_in ? signin_run(&o) : o.map ? mapwin_run(&o) : launcher_run(&o);
     return rc;
 }
