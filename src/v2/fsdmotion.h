@@ -23,7 +23,8 @@
  * attitude rates of @. The result is a filter input (kind FULL, every term
  * set, clamped to the limits of v2/motion.h, accelerations zero since FSD
  * carries none).
- *   ^ #SL   velocities and rotation rates as sent;
+ *   ^ #SL   velocities as sent; rotation rates converted from body rates to
+ *           the change of pitch, bank and heading (v2_rates_from_body);
  *   @       ground speed along the heading, vertical speed zero;
  *   #ST     stopped: no velocity, no rates;
  *   %       an ATC position: STATIC, on the ground, altitude 0.
@@ -33,9 +34,9 @@ int v2_motion_from_fsd(const v2_fsd_position *p, uint32_t t0, v2_motion *truth);
 
 /* Render what model m shows at now as an FSD position of kind V2_POS_FAST,
  * V2_POS_SLOW, V2_POS_STOPPED or V2_POS_PILOT (the transponder from m's
- * discrete state; ground speed from the velocity). Rating, AGL, pressure
- * delta and nose gear are left 0 for the caller. Returns 0, or -1 for
- * another kind. */
+ * discrete state; ground speed from the velocity; rotation rates as body
+ * rates). Rating, AGL, pressure delta and nose gear are left 0 for the
+ * caller. Returns 0, or -1 for another kind. */
 int v2_fsd_from_motion(const v2_motion *m, uint32_t now, int kind, v2_fsd_position *out);
 
 #endif

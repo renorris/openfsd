@@ -513,8 +513,8 @@ The local FSD adapter and the legacy edge turn FSD positions, in their neutral `
 - Latitude and longitude are converted exactly (degrees × 10⁷ → binary angles, rounded). Altitude is feet × 100 →
   cm.
 - Attitude: the 10-bit PBH fields become 16-bit angles. FSD stores pitch and bank negated. On-ground is PBH bit 1.
-- `^` and `#SL`: the velocities (x east, y up, z north, m/s) and rotation rates (pitch, heading, bank, rad/s) are
-  used as sent.
+- `^` and `#SL`: the velocities (x east, y up, z north, m/s) are used as sent. The rotation rates (rad/s) are
+  [body rates](#body-rates) and are converted to the change of pitch, bank and heading.
 - `@`: the ground speed lies along the heading, and the transponder code and mode update the discrete state.
 - `#ST`: no velocity and no rates.
 - `%`: a `STATIC` position on the ground.
@@ -523,9 +523,30 @@ The local FSD adapter and the legacy edge turn FSD positions, in their neutral `
 `v2_fsd_from_motion` renders a received state as `^`, `#SL`, `#ST` or `@` for a legacy client.
 
 The `^` and `#SL` rotation rates have the signs of the PBH field, where pitch and bank are stored negated: on the
-wire a positive pitch rate is nose down, a positive bank rate is rolling left, and a positive heading rate is
-turning right. Both functions negate the pitch and bank rates; the motion model itself is nose up and right wing
-down.
+wire a positive x rate is nose down, a positive z rate is rolling left, and a positive y rate is nose right. Both
+functions negate the x and z rates; the motion model itself is nose up and right wing down.
+
+### Body rates
+
+Simulators measure rotation about the aircraft's own axes, and FSD's fast positions carry it that way: roll `P`
+about the longitudinal axis, pitch `Q` about the lateral axis, yaw `R` about the vertical axis. The model's
+`roll_rate`, `pitch_rate` and `yaw_rate` are the change of the angles bank, pitch and heading. The two differ as
+soon as the aircraft banks. In a level turn of 3°/s at 25° of bank, pitch and bank stand still, yet `Q` is 1.27°/s:
+taken for a change of pitch, it would raise the nose until the next update.
+
+`v2_rates_from_body` and `v2_rates_to_body` convert, with `p` the pitch and `b` the bank (`v2_sin`, `v2_cos`, and
+`rdiv` for every division):
+
+```
+heading' = (Q sin b + R cos b) / cos p     pitch' = Q cos b - R sin b     bank' = P + heading' sin p
+
+P = bank' - heading' sin p     Q = pitch' cos b + heading' sin b cos p     R = heading' cos b cos p - pitch' sin b
+```
+
+- Every result is clamped to ±2²⁰ rate units.
+- Near the vertical, the heading of an aircraft is undefined and the division has no bound. Where |cos p| is below
+  C = cos 80°, `heading' = (Q sin b + R cos b) · cos p / C²`. That joins the formula above at 80° and falls to 0 at
+  90°, where all roll counts as a change of bank.
 
 ## Conformance
 
