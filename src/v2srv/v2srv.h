@@ -200,7 +200,12 @@ typedef struct {
     unsigned edge_id;            /* top 16 bits of session ids (default 1) */
     noise_keypair key;           /* static key (keys_load_or_create_static) */
     const char *server_version;  /* SERVER_INFO.software */
-    const char *network_name;    /* SERVER_INFO.network */
+    const char *network_name;    /* SERVER_INFO.network without the callback below; "" (default): not said */
+    /* The network's name now, for each new connection's SERVER_INFO: at most
+     * 64 bytes of it, "" or NULL while it is not known. Loop thread. An
+     * edge's comes from its core (ctl_v2srv_config). */
+    const char *(*network)(void *ctx);
+    void *network_ctx;
     fsd_auth_fn auth;            /* the FSD callback (worker thread) */
     void *auth_ctx;
     fsd_metar_fn metar;          /* may be NULL */

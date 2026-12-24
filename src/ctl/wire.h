@@ -100,6 +100,8 @@ enum {
     CT_P2P_BLOCKS_R = 49, /* u32 req, i32 rc, u16 n, n x i32 cid (BLOCK: rc only) */
     CT_MOVED_ALL = 50, /* as CT_MOVED, every moved session at registration: routes only (a copy on the
                           edge stays until the core has compared it with the one it knows) */
+    CT_NETWORK = 51,   /* str: the network's name for the edge's clients, after CT_WELCOME and when it
+                          changes (an older edge ignores it and says none) */
     /* edge <-> edge, inside CT_E2E */
     CT_E2E = 64,       /* u32 inc32, u32 seq, u32 ack, inner message */
     CT_RELAY = 65,     /* u16 edge (to the relay: destination; from it: source), payload */

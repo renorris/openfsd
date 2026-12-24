@@ -95,6 +95,10 @@ typedef struct {
     int allow_any_edge;          /* tests and labs: any key may register */
     size_t (*token_keys)(void *ud, uint8_t (*out)[32], size_t cap); /* NULL: derived from key */
     void *token_keys_ud;
+    /* The network's name (as v2srv_config.network), which the core hands its
+     * edges: they have no settings of their own to take it from. NULL: none. */
+    const char *(*network)(void *ctx);
+    void *network_ctx;
     /* Leadership of a core group: 1 and *term while this node may act
      * (NULL: always, term 1). leader_link names the leader's join link for
      * edges that reached a follower (NULL or "" if unknown). */

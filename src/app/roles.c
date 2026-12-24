@@ -294,6 +294,8 @@ roles *roles_new(const roles_opts *o, v2srv_config *vc, store *d, workers *w, gr
         cc.auth_gate = vc->auth_gate; /* the one FSD and v2 logins share */
         cc.token_keys = vc->token_keys; /* a group's, handed out to edges */
         cc.token_keys_ud = vc->token_keys_ud;
+        cc.network = vc->network;
+        cc.network_ctx = vc->network_ctx;
         if (grp != NULL) {
             cc.is_leader = group_is_leader;
             cc.leader_ud = grp;

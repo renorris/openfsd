@@ -958,6 +958,7 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
     case V2_MSG_SERVER_INFO:
         c->server_caps = m.u.server_info.caps;
         c->p2p_offered = (m.u.server_info.caps & V2_CAP_P2P) != 0; /* kept while reconnecting */
+        copy_slice(c->network, sizeof c->network, m.u.server_info.network);
         break;
     case V2_MSG_KILL:
         if (m.u.kill.target == c->session || m.u.kill.target == 0) {
@@ -1009,7 +1010,8 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         c->time_set = 0;
         c->time_kept = c->time_known;
         c->time_samples = 0;
-        send_login(c);
+        if (!c->cfg.look)
+            send_login(c);
         break;
     case TP_EV_MESSAGE:
         on_message(c, ev->data, ev->len, now);

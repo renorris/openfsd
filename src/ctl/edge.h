@@ -22,6 +22,7 @@ struct ctl_edge {
     uint64_t core_retry_us, core_opened_us, core_down_since_us;
     unsigned long long core_reconnects;
     uint64_t term;
+    char network[V2_NETWORK_MAX + 1]; /* its name, from the core; "" not known */
     uint32_t next_load_ms, next_pos_ms;
     int draining;
     /* requests waiting for the core */

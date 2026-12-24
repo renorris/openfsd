@@ -41,6 +41,7 @@ struct v2c {
     tp_conn *conn;
     int state;
     int p2p_offered; /* the server's SERVER_INFO: 1, 0, or -1 before it came */
+    char network[V2_NETWORK_MAX + 1]; /* its name for the network, "" none (yet) */
     uint64_t session;
     uint8_t token[TP_MAX_RESUME];
     size_t token_len;

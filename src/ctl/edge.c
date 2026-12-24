@@ -165,6 +165,20 @@ static void on_welcome(ctl_edge *e, cr *r)
     e->next_load_ms = 0;
 }
 
+static void on_network(ctl_edge *e, cr *r)
+{
+    char name[sizeof e->network];
+    cr_str(r, name, sizeof name);
+    if (!r->err)
+        memcpy(e->network, name, sizeof name);
+}
+
+static const char *edge_network(void *ctx)
+{
+    const ctl_edge *e = ctx;
+    return e->network;
+}
+
 static void on_not_leader(ctl_edge *e, cr *r)
 {
     char link[512];
@@ -879,6 +893,8 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
         vc->hooks.devkey_put = h_devkey_put;
         vc->hooks.p2p_blocks = h_p2p_blocks;
         vc->hooks.p2p_block_put = h_p2p_block_put;
+        vc->network = edge_network;
+        vc->network_ctx = e;
         vc->token_keys = ctl_token_keys;
         vc->token_keys_ud = e->c->cfg.keys;
         vc->db = NULL;
@@ -1065,6 +1081,7 @@ void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n)
         return;
     switch (type) {
     case CT_WELCOME: on_welcome(e, &r); break;
+    case CT_NETWORK: on_network(e, &r); break;
     case CT_NOT_LEADER: on_not_leader(e, &r); link_close(l, "not leader"); break;
     case CT_CORES: on_cores(e, &r); break;
     case CT_DIR: plane_on_dir(e, &r); break;
