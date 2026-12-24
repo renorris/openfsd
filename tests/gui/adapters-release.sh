@@ -221,5 +221,99 @@ ok "is gone" bash -c "! grep -q vpilot '$t/new/$list'"
 other=$(build/release-sign keygen | awk '$1 == "secret" { print $2 }')
 refused "another key" "another key" env OPENFSD_RELEASE_SIGNING_KEY="$other" tools/adapters-publish.sh 3 "$t/m5" "$t/new2"
 
+echo "adapters-release: publishing what an earlier run built"
+# a checkout of its own with these files, a remote beside it, and a gh that keeps the release in a directory
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.org GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.org
+co=$t/checkout
+mkdir "$co" "$t/bin" "$t/gh"
+git ls-files -z --cached --others --exclude-standard | tar --null -cf - -T - | tar -xf - -C "$co"
+git init -q --bare "$t/remote.git"
+git -C "$co" init -q
+git -C "$co" remote add origin "$t/remote.git"
+commit() { git -C "$co" add -A && git -C "$co" commit -q --allow-empty -m "$1"; }
+commit first
+first=$(git -C "$co" rev-parse HEAD)
+cat >"$t/bin/gh" <<SH
+#!/bin/bash
+# release VERB adapters --repo REPO ...
+echo "\$*" >>"$t/gh.log"
+[ "\$1 \$3 \$4 \$5" = "release adapters --repo example/openfsd" ] || { echo "gh: \$*" >&2; exit 2; }
+verb=\$2; shift 5
+case \$verb in
+view) [ -d "$t/gh/adapters" ] ;;
+create) mkdir "$t/gh/adapters" ;;
+download) cp "$t/gh/adapters/\$2" "\$4/" ;;
+upload) for f; do [ ! -e "$t/gh/adapters/\${f##*/}" ] || { echo "gh: \${f##*/} exists" >&2; exit 1; }; done; cp "\$@" "$t/gh/adapters/" ;;
+esac
+SH
+chmod +x "$t/bin/gh"
+: >"$t/gh.log"
+release() { (unset ADAPTERS_RELEASE_DIRTY; cd "$co" && PATH=$t/bin:$PATH OPENFSD_RELEASE_REPO=example/openfsd tools/adapters-release.sh "$@"); }
+sed -i.bak 's/^set -e$/set -e; echo run >>"$(dirname "$0")\/runs"; echo leftover >left; [ ! -e build ] || exit 9/' "$OPENFSD_ADAPTERS_PRIVATE/vrc/package.sh"
+runs() { wc -l <"$OPENFSD_ADAPTERS_PRIVATE/vrc/runs"; }
+d=$t/tested
+ship vrc "openfsd-vrc.exe" "$mine"
+ok "a build in a copy of the commit" release --needs v2.1.0 --out "$d" vrc=1.0.0 vpilot=1.0.0
+ok "leaves the checkout as it was" test -z "$(git -C "$co" status --porcelain)"
+ok "and says from which commit" grep -qx "commit $first" "$d/adapters.built"
+refused "another build over it" "is not empty" release --out "$d" vrc=1.0.0
+ok "looking at it" release --from "$d"
+commit second
+second=$(git -C "$co" rev-parse HEAD)
+
+# changed NAME WORDS COMMAND: a copy of it that COMMAND (in the copy) changed is refused
+changed() {
+    rm -rf "$t/bad" && cp -R "$d" "$t/bad" && (cd "$t/bad" && eval "$3")
+    refused "$1" "$2" release --publish --from "$t/bad"
+}
+# the hashes again, as somebody would who wants it to pass
+again='python3 -I -c "import hashlib,re
+z=[f for f in __import__(\"os\").listdir(\".\") if f.endswith(\".zip\")]; s=lambda b: \"%s %d\"%(hashlib.sha256(b).hexdigest(),len(b)); t=open(\"adapters.lines\").read()
+for f in z: t=re.sub(re.escape(f)+r\" \\S+ \\d+\",f+\" \"+s(open(f,\"rb\").read()),t)
+open(\"adapters.lines\",\"w\").write(t); b=open(\"adapters.built\").read(); open(\"adapters.built\",\"w\").write(re.sub(r\"lines .*\",\"lines \"+s(t.encode()),b))"'
+v=openfsd-adapter-vrc-1.0.0-windows-x86_64.zip
+changed "a zip with one byte changed" "$v is not the file that was built" "printf x | dd of=$v bs=1 seek=300 conv=notrunc 2>/dev/null"
+changed "a zip with something at its end" "$v is not the file that was built" "echo >>$v"
+changed "a missing zip" "$v is missing" "rm $v"
+changed "a link in place of a zip" "$v is missing" "mv $v ../elsewhere.zip; ln -s ../elsewhere.zip $v"
+changed "one zip more" "not in adapters.lines" "cp $v openfsd-adapter-vrc-1.0.1-windows-x86_64.zip"
+changed "a file nobody made" "not in adapters.lines" "touch .hidden"
+changed "a directory" "not in adapters.lines" "mkdir more"
+changed "changed lines" "adapters.lines has been changed" "sed -i.bak 's/^supports vrc .*/& 9.9/' adapters.lines; rm adapters.lines.bak"
+changed "no lines" "has no adapters.lines" "rm adapters.lines"
+changed "a build that did not end" "has no adapters.built" "rm adapters.built"
+changed "a zip that is no adapter, with its right hash" "adapter-check:" "echo text >x; rm $v; zip -q0 $v x; rm x; $again"
+changed "a zip without a licence text, with its right hash" "the licence text of openfsd is missing" "zip -q -d $v LICENSE.txt; $again"
+changed "lines that are not a list" "the lines are not a list" "sed -i.bak 's/^needs vrc.*/needs vrc/' adapters.lines; rm adapters.lines.bak; $again"
+changed "an adapter twice" "twice" "sed -n '/^adapter vrc/p' adapters.lines >x; cat x >>adapters.lines; rm x; $again"
+changed "another file name" "not a line of this script's" "mv $v x.zip; sed -i.bak 's/$v/x.zip/' adapters.lines; rm adapters.lines.bak; $again"
+changed "nothing in it" "has no adapters" "rm *.zip; : >adapters.lines; $again"
+changed "a commit nobody knows" "is not this checkout's commit" "sed -i.bak 's/^commit ..../commit 0123/' adapters.built; rm adapters.built.bak"
+git -C "$co" checkout -q --orphan elsewhere && commit other
+refused "a commit that is not before this one" "is not this checkout's commit" release --publish --from "$d"
+git -C "$co" checkout -q -f "$second"
+rm -rf "$t/dirty" && ok "a build from a checkout with changes" tools/adapters-release.sh --out "$t/dirty" vpilot=1.0.0
+refused "is not published" "a checkout with changes" release --publish --from "$t/dirty"
+refused "no directory" "no such directory" release --publish --from "$t/nowhere"
+refused "a version beside it" "as it is" release --publish --from "$d" vrc=1.0.0
+refused "a need beside it" "as it is" release --publish --needs v2.1.0 --from "$d"
+ok "none of these reached gh" test ! -s "$t/gh.log"
+ok "or the remote" test -z "$(git ls-remote "$t/remote.git")"
+
+n=$(runs)
+ok "publishing it, one commit later" release --publish --from "$d"
+ok "builds nothing" test "$(runs)" = "$n"
+for z in vrc vpilot; do z=openfsd-adapter-$z-1.0.0-windows-x86_64.zip; ok "uploads the very file: $z" cmp "$d/$z" "$t/gh/adapters/$z"; done
+git --git-dir "$t/remote.git" for-each-ref --format='%(contents)' refs/tags/adapters-1 >"$t/m6"
+ok "the tag names the commit" grep -qx "Built from commit $first." "$t/m6"
+ok "and is on the one it was published from" test "$(git --git-dir "$t/remote.git" rev-parse 'adapters-1^{commit}')" = "$(git -C "$co" rev-parse HEAD)"
+ok "its lines are those of the build" bash -c "grep -E '^(adapter|supports|builds|needs) ' '$t/m6' | cmp - '$d/adapters.lines'"
+ok "what the workflow then does" env ADAPTERS_FROM="$t/gh/adapters" tools/adapters-publish.sh 1 "$t/m6" "$t/new6"
+cp "$t"/new6/* "$t/gh/adapters/"
+refused "the same files a second time" "exists" release --publish --from "$d"
+ok "leaves no tag" test "$(git ls-remote --tags "$t/remote.git" 'refs/tags/adapters-2' | wc -l)" -eq 0
+ok "building and publishing at once" release --publish vrc=1.0.1
+ok "is the second list" bash -c "git --git-dir '$t/remote.git' cat-file tag adapters-2 | grep -q '^adapter vrc windows-x86_64 1.0.1 '"
+
 echo "adapters-release: $checks checks, $fails failures"
 [ "$fails" = 0 ]
