@@ -53,6 +53,12 @@ set -e
 while read -r name kind; do
     mkdir -p "\$1/\$(dirname "\$name")"
     case \$kind in
+    licence) case \$name in # from the checkout it runs in
+        *Harmony*) cp adapters/managed/licenses/Harmony.txt "\$1/\$name" ;;
+        *MinHook*) cp third_party/minhook/LICENSE.txt "\$1/\$name" ;;
+        *onocypher*) cp third_party/monocypher/LICENCE.md "\$1/\$name" ;;
+        *) cp LICENSE "\$1/\$name" ;;
+        esac ;;
     text) echo "text \$2" >"\$1/\$name" ;;
     harmony) cp "$harmony" "\$1/\$name" ;;
     home) python3 "$t/pe.py" "\$1/\$name"; printf %s "$HOME/src" >>"\$1/\$name" ;;
@@ -65,12 +71,13 @@ SH
     chmod +x "$OPENFSD_ADAPTERS_PRIVATE/$1/package.sh"
 }
 ship() { printf '%s\n' "${@:2}" >"$t/ship.$1"; }
-build() { tools/adapters-release.sh --out "$t/out" "$@"; }
+build() { rm -rf "$t/out"; tools/adapters-release.sh --out "$t/out" "$@"; }
 
 echo "adapters-release: what a package may hold"
 package vrc
 package vpilot
-ship vrc "openfsd-vrc.exe" "openfsd-vrc.dll" "openfsd_adapter.dll" "LICENSE.txt text"
+mine="LICENSE.txt licence"
+ship vrc "openfsd-vrc.exe" "openfsd-vrc.dll" "openfsd_adapter.dll" "$mine" "LICENSE-Monocypher.txt licence"
 ok "a good package" build vrc=1.0.0
 ok "its zip" test -s "$t/out/openfsd-adapter-vrc-1.0.0-windows-x86_64.zip"
 cp "$t/out/openfsd-adapter-vrc-1.0.0-windows-x86_64.zip" "$t/first.zip"
@@ -104,12 +111,32 @@ for form in has wide; do # as ASCII and as UTF-16
     bad "the private directory's name ($form)" "openfsd-vrc.dll $form:/src/made-up-private-parts/vrc/x.c" "private directory"
     bad "a test build ($form)" "openfsd-vrc.dll $form:never publish this file" "a test build"
 done
-ship vrc "openfsd-vrc.exe" "licenses/openfsd.txt text" "licenses/Harmony.txt text" "licenses/monocypher.txt text" \
-    "LICENSE-MinHook.txt text" "LICENSE-Monocypher.txt text"
+dotnet=("licenses/openfsd.txt licence" "licenses/Harmony.txt licence" "licenses/monocypher.txt licence")
+native=("$mine" "LICENSE-MinHook.txt licence" "LICENSE-Monocypher.txt licence")
+ship vrc "openfsd-vrc.exe" "${dotnet[@]}" "${native[@]}"
 ok "every licence text the builds add" build vrc=1.0.1
+hooks="openfsd-vrc.dll has:MH_ERROR_ALREADY_INITIALIZED" glue="Openfsd.Adapter.vrc.dll has:HarmonyLib"
+# lacks WHOSE FILE...: a package without that licence text
+lacks() { ship vrc "openfsd-vrc.exe" "${@:2}"; refused "no licence text of $1: ${*:2}" "the licence text of $1 is missing" build vrc=1.0.1; }
+ship vrc "openfsd-vrc.exe" "$hooks" "openfsd_adapter.dll" "${native[@]}"
+ok "a native package with its licence texts" build vrc=1.0.1
+ship vrc "openfsd-vrc.exe" "$glue" "Openfsd.Harmony.dll" "openfsd_adapter.dll" "${dotnet[@]}"
+ok "a .NET package with its licence texts" build vrc=1.0.1
+lacks openfsd "openfsd-vrc.dll"
+lacks openfsd "LICENSE.txt text"
+lacks openfsd "licence.txt licence"
+lacks MinHook "$hooks" "$mine" "licenses/Harmony.txt licence"
+lacks Harmony "Openfsd.Harmony.dll" "$mine" "LICENSE-MinHook.txt licence"
+lacks Harmony "$glue" "$mine"
+lacks Harmony "$glue" "$mine" "licenses/Harmony.txt text"
+lacks Monocypher "openfsd_adapter.dll" "${dotnet[@]:0:2}"
+lacks Monocypher "openfsd_adapter.dll" "${native[@]:0:2}"
+lacks Monocypher "openfsd-vrc.dll has:openfsd-adapter v1.0.1" "$mine"
 bad "Harmony under its makers' name" "0Harmony.dll" "not a file an adapter ships"
 if [ -f "$harmony" ]; then
-    ship vrc "openfsd-vrc.exe" "Openfsd.Harmony.dll harmony"
+    ship vrc "openfsd-vrc.exe" "Openfsd.Harmony.dll harmony" "$mine"
+    refused "the adapters' own Harmony alone" "the licence text of Harmony is missing" build vrc=1.0.1
+    ship vrc "openfsd-vrc.exe" "Openfsd.Harmony.dll harmony" "${dotnet[@]}"
     ok "the adapters' own Harmony" build vrc=1.0.1
 elif [ -n "${NEED_HARMONY:-}" ]; then
     echo "FAIL no $harmony: build adapters/managed first"; fails=$((fails + 1))
@@ -119,7 +146,7 @@ fi
 bad "text in a program's clothes" "openfsd-vrc.dll text" "not a Windows program"
 ship vrc "openfsd-vrc.dll"
 refused "no program to start" "openfsd-vrc.exe: missing" build vrc=1.0.1
-ship vrc "openfsd-vrc.exe" "helper.dll"
+ship vrc "openfsd-vrc.exe" "helper.dll" "$mine"
 echo helper.dll >"$OPENFSD_ADAPTERS_PRIVATE/vrc/ships"
 ok "a file that ID/ships names" build vrc=1.0.1
 rm "$OPENFSD_ADAPTERS_PRIVATE/vrc/ships"
@@ -139,8 +166,8 @@ echo "adapters-publish: the list"
 eval "$(build/release-sign keygen | awk '$1 == "secret" { print "sec=" $2 } $1 == "public" { print "pub=" $2 }')"
 export OPENFSD_RELEASE_SIGNING_KEY=$sec CLIENT_VERIFY_KEY=$pub ADAPTERS_FROM=$t/release
 list=openfsd-adapters.manifest
-ship vrc "openfsd-vrc.exe" "LICENSE.txt text"
-ship vpilot "OpenfsdVpilot.exe" "openfsd_adapter.dll" "licenses/Harmony.txt text"
+ship vrc "openfsd-vrc.exe" "$mine"
+ship vpilot "OpenfsdVpilot.exe" "openfsd_adapter.dll" "${dotnet[@]}"
 # message FILE: the lines as the tag's message has them
 message() { { echo "openfsd client adapters, list N"; echo; cat "$t/out/adapters.lines"; echo "-----BEGIN SSH SIGNATURE-----"; } >"$1"; }
 publish() { rm -rf "$t/new"; tools/adapters-publish.sh "$1" "$2" "$t/new"; }
@@ -169,7 +196,7 @@ ok "with what it needs" grep -qx "needs vrc windows-x86_64 v2.1.0" "$t/release/$
 ok "and still the other" grep -q "^adapter vpilot windows-x86_64 1.0.0 " "$t/release/$list"
 ok "with how its client's version is told" grep -qx "builds vpilot windows-x86_64 1.1=0.7.2" "$t/release/$list"
 
-ship vrc "openfsd-vrc.exe" "LICENSE.txt text" "NOTICE.txt text"
+ship vrc "openfsd-vrc.exe" "$mine" "NOTICE.txt text"
 ok "the same version built from something else" build vrc=1.0.1
 message "$t/m3"
 refused "other bytes under a published version" "give it a new version" publish 3 "$t/m3"
