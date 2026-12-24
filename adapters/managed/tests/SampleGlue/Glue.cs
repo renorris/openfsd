@@ -86,8 +86,9 @@ namespace SampleGlue
             net = net ?? __instance;
         }
 
-        // For the tests: where this glue throws. "start": it fails before the client runs; "early": at the first connect; "online": at the first
-        // text; "after": at the connect that follows a disconnect; "gate": a gate has no target.
+        // For the tests: where this glue throws. "start": it fails before the client runs; "early": at the
+        // first connect; "online": at the first text; "after": at the connect that follows a disconnect;
+        // "gate": a gate has no target. "unpatch" stands for a plug-in that takes everyone's hooks away.
         private static readonly string Break = Environment.GetEnvironmentVariable("OPENFSD_SAMPLE_BREAK") ?? "";
         private static bool disconnectedOnce;
 
@@ -110,22 +111,27 @@ namespace SampleGlue
             return false;
         }
 
-        // Offline, if the client was told that it is online. On its own thread, once it has one.
+        // Offline, if the client was told that it is online: that has given it a thread of its own.
         public override void Failed()
         {
-            if (told)
-                disconnected(net, "the adapter has stopped");
+            if (!told)
+                return;
             told = false;
+            if (SynchronizationContext.Current == ui)
+                disconnected(net, "the adapter has stopped");
+            else
+                ui.Post(_ => disconnected(net, "the adapter has stopped"), null);
         }
 
         private static bool told;
+        private static SynchronizationContext ui;
 
         // The client's logic asks to go online: on its UI thread, whose loop runs now.
         private static bool Connect(object __instance, string __0)
         {
             net = __instance;
             BreakAt(disconnectedOnce ? "after" : "early");
-            host.Session.Pump(SynchronizationContext.Current);
+            host.Session.Pump(ui = SynchronizationContext.Current);
             host.Connect(new OaLogin { Callsign = __0, Cid = 1 });
             return false;
         }
@@ -133,6 +139,8 @@ namespace SampleGlue
         private static bool SendText(string __0, string __1)
         {
             BreakAt("online");
+            if (Break == "unpatch")
+                new HarmonyLib.Harmony("a plug-in").UnpatchAll();
             host.Session.Send(new OaMessage { Type = OaMessageType.Text, Dest = OaDest.Peer, ToName = __0, Text = __1 });
             return false;
         }

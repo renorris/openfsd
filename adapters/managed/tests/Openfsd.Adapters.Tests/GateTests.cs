@@ -46,6 +46,9 @@ namespace Openfsd.Adapters.Tests
         public int Paint(int n) { Ran.Add("Paint"); return n; }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        public string News() { Ran.Add("News"); return "theirs"; }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public void ShowLogin() { Ran.Add("ShowLogin"); }
     }
 
@@ -76,6 +79,12 @@ namespace Openfsd.Adapters.Tests
         private static bool Servers(ref List<string> __result) { __result = new List<string> { "ours" }; return False("Servers"); }
         private static bool Lines(ref string[] __result) { __result = new[] { "ours" }; return False("Lines"); }
         private static bool False(string s) { return false; }
+
+        private static IEnumerable<HarmonyLib.CodeInstruction> Inside(IEnumerable<HarmonyLib.CodeInstruction> code)
+        {
+            yield return new HarmonyLib.CodeInstruction(System.Reflection.Emit.OpCodes.Ldstr, "inside");
+            yield return new HarmonyLib.CodeInstruction(System.Reflection.Emit.OpCodes.Ret);
+        }
         private static void NoAnswer() { }
         private static bool Paint(ref int __0) { __0++; return true; }
     }
@@ -224,6 +233,49 @@ namespace Openfsd.Adapters.Tests
                 w.ShowLogin();
                 Assert.Equal("ShowLogin", string.Join(",", Ways.Ran), "it does not open any more");
                 Assert.Equal(2, said.Count, "the sentence instead");
+            }
+            finally
+            {
+                Directory.Delete(dir, true);
+            }
+        }
+
+        // Another user of Harmony in the process takes all patches away, ours included.
+        public static void HooksTakenAway()
+        {
+            string dir;
+            var h = Host(out dir, new List<string>());
+            Ways.Ran.Clear();
+            WayHooks.Throw = WayHooks.True = false;
+            try
+            {
+                h.Gate(Way("Connect"), typeof(WayHooks), "Connect", byUser: true);
+                h.Gate(Way("Login"), typeof(WayHooks), "Login", byUser: false);
+                h.GateWindow(Way("ShowLogin"));
+                h.GateInside(Way("News"), typeof(WayHooks), "Inside");
+                Assert.True(Gates.Lost() == null, "all there: " + Gates.Lost());
+                var w = new Ways();
+                var other = new HarmonyLib.Harmony("a plug-in");
+
+                other.UnpatchAll("a plug-in");
+                Assert.True(Gates.Lost() == null, "its own only");
+                h.Harmony.Unpatch(Way("Login"), HarmonyLib.HarmonyPatchType.Finalizer, h.Harmony.Id);
+                Assert.Equal(typeof(Ways) + ".Login", Gates.Lost(), "one hook of one gate");
+                Gates.PutBack();
+                Assert.True(Gates.Lost() == null, "put back");
+
+                other.UnpatchAll();
+                Assert.True(Gates.Lost() != null, "all of them");
+                w.Connect("a");
+                Assert.Equal("Connect a", string.Join(",", Ways.Ran), "the client's own code can run now");
+                Gates.PutBack();
+                Assert.True(Gates.Lost() == null, "all back");
+                h.Fail("for the test");
+                w.Connect("b");
+                w.ShowLogin();
+                Assert.True(!w.Login(), "no login");
+                Assert.Equal("inside", w.News(), "the client's own call is out again");
+                Assert.Equal("Connect a", string.Join(",", Ways.Ran), "and now it cannot");
             }
             finally
             {
