@@ -314,22 +314,38 @@ static void draw_network_settings(gui_lwin *g, struct nk_context *ctx, nk_flags 
 }
 
 /* The account's fields, for a network page (f is its form) or the join page. */
+/* Account field k (1..3) was drawn: Tab in it goes to the next, Shift+Tab back. */
+static void tab_from(gui_lwin *g, struct nk_context *ctx, int k, nk_flags fl)
+{
+    if ((fl & NK_EDIT_ACTIVE) && nk_input_is_key_pressed(&ctx->input, NK_KEY_TAB))
+        g->tab = nk_input_is_key_down(&ctx->input, NK_KEY_SHIFT) ? (k + 1) % 3 + 1 : k % 3 + 1;
+}
+
 static void account_fields(gui_lwin *g, struct nk_context *ctx, gui_form *f, int saved, nk_flags *fl)
 {
     gui_launcher *l = &g->launch;
     const char *pw_hint = saved && f->remember ? "Saved: no need to type it" : f->device_ready ? "Not needed on this computer" : "";
-    int focus = g->focus;
-    g->focus = 0;
+    int to = g->tab ? g->tab : !g->focus ? 0 : f->cid[0] == '\0' ? 1 : 2;
+    nk_flags e;
+    g->focus = g->tab = 0;
     field_row(g, ctx, "CID");
-    if (focus && f->cid[0] == '\0')
+    if (to == 1)
         nk_edit_focus(ctx, NK_EDIT_FIELD);
-    *fl |= gw_edit(ctx, f->cid, (int)sizeof f->cid, nk_filter_decimal, "Your account number", NK_EDIT_SIG_ENTER);
+    e = gw_edit(ctx, f->cid, (int)sizeof f->cid, nk_filter_decimal, "Your account number", NK_EDIT_SIG_ENTER);
+    tab_from(g, ctx, 1, e);
+    *fl |= e;
     field_row(g, ctx, "Password");
-    if (focus && f->cid[0] != '\0')
+    if (to == 2)
         nk_edit_focus(ctx, NK_EDIT_FIELD);
-    *fl |= gw_password(ctx, f->password, sizeof f->password, pw_hint);
+    e = gw_password(ctx, f->password, sizeof f->password, pw_hint);
+    tab_from(g, ctx, 2, e);
+    *fl |= e;
     field_row(g, ctx, "Your name");
-    *fl |= gw_edit(ctx, f->name, (int)sizeof f->name, nk_filter_default, "Optional: shown to others", NK_EDIT_SIG_ENTER);
+    if (to == 3)
+        nk_edit_focus(ctx, NK_EDIT_FIELD);
+    e = gw_edit(ctx, f->name, (int)sizeof f->name, nk_filter_default, "Optional: shown to others", NK_EDIT_SIG_ENTER);
+    tab_from(g, ctx, 3, e);
+    *fl |= e;
     {
         static const float r[] = {LABEL_W, 1.0f - LABEL_W};
         nk_layout_row(ctx, NK_DYNAMIC, 26.0f, 2, r);

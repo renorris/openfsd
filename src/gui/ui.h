@@ -188,6 +188,7 @@ typedef struct {
     int account_open;  /* ... and its account */
     int settings_for;  /* ... for this network (they fold when another is chosen) */
     int focus;         /* put the cursor in the first empty field of the account */
+    int tab;           /* the account field Tab goes to next frame: 1 CID, 2 password, 3 name */
 } gui_lwin;
 
 /* The map's callsign when the user gives none: from the CID, so that two
