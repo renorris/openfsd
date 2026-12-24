@@ -292,6 +292,21 @@ s_one_key() {
     install_ui 'Move over now=>esc' -- || fail "quit"
     grep -q 'was not touched' "$work/install.out" || fail "it does not say that nothing happened"
     check_old
+    local at
+    for at in 'Bring over' 'Check that it answers'; do
+        step "the connection is lost while the old server is down ($at)"
+        rc=0
+        install_ui "$MOVE" "== $at=>hangup" -- || rc=$?
+        [ $rc = 129 ] || fail "the connection was not cut (status $rc)"
+        for _ in $(seq 60); do pgrep -f 'install --bundle' >/dev/null || break; sleep 1; done
+        pgrep -af 'install --bundle' && fail "the installer still runs"
+        check_old
+    done
+    step "moved, back, and moved again from openfsdctl"
+    install_ui "$MOVE" -- >/dev/null || fail "install"
+    quiet go_back
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" "$MOVE" -- "$CTL" install --bundle "$bundle" >"$work/install.out" 2>&1 || { cat "$work/screens"; fail "moving again"; }
+    check_new
 }
 s_one_key_docker() {
     old_compose
@@ -398,6 +413,10 @@ s_by_hand() {
         probe check "$state" "$WEB" "$FSD"
         ls /var/lib/openfsd/openfsd.db.before-import.* >/dev/null || fail "the database this server had is not kept"
     done
+    step "the password typed in, not in the command"
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" "Password of that database=>$PGPW,enter" -- "$CTL" migrate-legacy postgres://fsd@127.0.0.1/fsdnet >"$work/quiet" 2>&1 || { cat "$work/quiet"; fail "the password typed in"; }
+    grep -qF "$PGPW" "$work/quiet" && fail "the password is on the screen"
+    probe check "$state" "$WEB" "$FSD"
     systemctl stop postgresql
 }
 s_units() {
