@@ -72,8 +72,6 @@ static void no_text(const char *text, const char *part, const char *where)
     check(strstr(text, part) == NULL, what);
 }
 
-static const char *headless = "--headless ";
-
 static HANDLE begin(const char *client, const char *mode, const char *password, const char *more, const char *name)
 {
     char cmd[4096], path[2 * MAX_PATH];
@@ -87,10 +85,10 @@ static HANDLE begin(const char *client, const char *mode, const char *password, 
     (void)snprintf(path, sizeof path, "%s\\state\\%s", dir, name);
     CreateDirectoryA(path, NULL);
     (void)snprintf(cmd, sizeof cmd,
-                   "\"%s\\adapter\\openfsd-sample.exe\" %s--no-dialogs --join openfsd://127.0.0.1:1#key --cid 1000001 "
+                   "\"%s\\adapter\\openfsd-sample.exe\" --headless --no-dialogs --join openfsd://127.0.0.1:1#key --cid 1000001 "
                    "--name \"Test Pilot\" --network \"Test\tNetwork\" --p2p off --state \"%s\" --client \"%s\\%s\" --password-stdin "
                    "%s-- --mode %s --out \"%s\\client.txt\"",
-                   dir, headless, path, dir, client, more, mode, path);
+                   dir, path, dir, client, more, mode, path);
     memset(&sa, 0, sizeof sa);
     sa.nLength = sizeof sa;
     sa.bInheritHandle = TRUE;
@@ -341,14 +339,12 @@ static void setup(void)
     char path[2 * MAX_PATH], other[2 * MAX_PATH];
     HANDLE p;
     (void)snprintf(path, sizeof path, "%s\\state\\setup\\setup.txt", dir);
-    (void)snprintf(other, sizeof other, "%s\\state\\setup-headless\\setup.txt", dir);
+    (void)snprintf(other, sizeof other, "%s\\state\\no-prepare\\setup.txt", dir);
     (void)DeleteFileA(path);
     (void)DeleteFileA(other);
     start_case("setup");
     (void)SetEnvironmentVariableA("OPENFSD_SAMPLE_SETUP", path);
-    headless = "";
-    p = begin("client", "normal", "test-password", "", "setup");
-    headless = "--headless ";
+    p = begin("client", "normal", "test-password", "", "setup"); /* with --headless --no-dialogs, as always */
     Sleep(1500);
     read_state("setup", "status.json", status_text, sizeof status_text);
     want_text(status_text, "\"preparing\":true,\"message\":\"Sample Client has to be set up once. Its own window opens now.\"",
@@ -365,12 +361,14 @@ static void setup(void)
     want_text(text, "preparation ended with 7", "launcher.log");
 
     (void)SetEnvironmentVariableA("OPENFSD_SAMPLE_SETUP", other);
-    run_case("setup-headless", "client", "normal", "test-password", 0);
+    start_case("no-prepare");
+    check(finish(begin("client", "normal", "test-password", "--no-prepare ", "no-prepare"), "no-prepare") == 0, "the exit code is not 0");
     hooked();
-    read_state("setup-headless", "setup.txt", text, sizeof text);
-    check(text[0] == '\0', "the set-up ran with --headless");
-    read_state("setup-headless", "launcher.log", text, sizeof text);
-    want_text(text, "left out (--headless)", "launcher.log");
+    no_text(status_text, "preparing", "status.json");
+    read_state("no-prepare", "setup.txt", text, sizeof text);
+    check(text[0] == '\0', "the set-up ran with --no-prepare");
+    read_state("no-prepare", "launcher.log", text, sizeof text);
+    want_text(text, "left out (--no-prepare)", "launcher.log");
     (void)SetEnvironmentVariableA("OPENFSD_SAMPLE_SETUP", NULL);
 }
 

@@ -59,6 +59,8 @@ int oan_opts_parse(int argc, char *const *argv, const oan_product *p, oan_opts *
             o->headless = 1;
         } else if (strcmp(a, "--no-dialogs") == 0) {
             o->no_dialogs = 1;
+        } else if (strcmp(a, "--no-prepare") == 0) {
+            o->no_prepare = 1;
         } else if (text == NULL && !number) {
             (void)snprintf(why, cap, "unknown option %.100s", a);
             return -1;

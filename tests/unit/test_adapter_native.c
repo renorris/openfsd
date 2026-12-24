@@ -433,11 +433,13 @@ static void test_options(void)
     T_EQ_INT(parse(ARGS("--headless", "--no-dialogs", "--join", "openfsd://h:1#k", "--state", "C:\\s", "--p2p", "group", "--p2p-group",
                         "AB", "--cid", "1000001", "--name", "A B", "--network", "Net", "--client", "D:\\c", "--password-stdin",
                         "--hold", "0", "--", "-x", "--join"), &o), 0);
-    T_ASSERT(o.headless && o.no_dialogs && o.password_stdin);
+    T_ASSERT(o.headless && o.no_dialogs && o.password_stdin && !o.no_prepare);
     T_EQ_INT(o.p2p, OA_P2P_GROUP);
     T_EQ_INT(o.cid, 1000001);
     T_EQ_INT(o.hold_s, 0);
     T_EQ_INT(o.rest, 23);
+    T_EQ_INT(parse(ARGS("--headless", "--no-prepare"), &o), 0);
+    T_ASSERT(o.headless && o.no_prepare);
     T_EQ_INT(parse(ARGS("--headless"), &o), 0);
     T_ASSERT(o.p2p == OA_P2P_UNSET && o.hold_s == 60 && o.join == NULL && o.rest == 2);
     T_EQ_INT(parse(ARGS("--cid", "0"), &o), -1);

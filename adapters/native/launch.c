@@ -6,7 +6,11 @@
  *
  *   openfsd-ID.exe --join LINK --cid N [--name NAME] [--network NAME] [--password-stdin]
  *                  [--p2p off|group|nearby] [--p2p-group CODE] [--state DIR] [--client DIR]
- *                  [--hold SECONDS] [--headless] [--no-dialogs] [-- client options]
+ *                  [--hold SECONDS] [--headless] [--no-dialogs] [--no-prepare] [-- client options]
+ *
+ * --headless is there because every adapter has it: this launcher has no
+ * window but its messages, which --no-dialogs turns off. --no-prepare leaves
+ * out the program that a product runs once before the client (oan_prepare).
  *
  * It runs as the user, changes no file of the client, and keeps status.json in
  * the state directory up to date for the openfsd client. Exit codes: wire.h. */
@@ -262,8 +266,8 @@ static int prepare(const run *r, const oan_opts *o, const wchar_t *client)
     free(state8);
     if (!need)
         return 0;
-    if (o->headless) {
-        oan_log_line(r->log, "the client's own preparation is needed, but left out (--headless)");
+    if (o->no_prepare) {
+        oan_log_line(r->log, "the client's own preparation is needed, but left out (--no-prepare)");
         return 0;
     }
     memset(&none, 0, sizeof none);

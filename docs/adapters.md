@@ -278,7 +278,10 @@ is the interface between the two, [`ui.h`](../adapters/native/ui.h) the helpers 
 An adapter is three files in one directory: the launcher `openfsd-ID.exe`, the adapter `openfsd-ID.dll`
 and the library `openfsd_adapter.dll`. The launcher:
 
-1. finds the client and compares the SHA-256 of its files with the supported builds;
+1. finds the client and compares the SHA-256 of its files with the supported builds. If the client has
+   a program of its own that must run once first (its set-up), the launcher runs that now, without the
+   adapter, and waits for its end; `status.json` then has `"preparing": true` and a sentence for the user in
+   `"message"`. This happens with `--headless` too; `--no-prepare` leaves it out;
 2. creates its process suspended, with nothing inherited but two pipe ends;
 3. loads the library and the adapter into it by full path, and hands over the settings on a pipe. The
    password is never on a command line, in the environment or on disk;

@@ -22,7 +22,7 @@ typedef struct {
     int p2p;                /* OA_P2P_* */
     uint32_t cid;
     int hold_s;
-    int password_stdin, headless, no_dialogs;
+    int password_stdin, headless, no_dialogs, no_prepare;
     int rest;               /* argv index of the first client option; argc: none */
 } oan_opts;
 

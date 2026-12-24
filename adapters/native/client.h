@@ -119,7 +119,9 @@ typedef struct {
  * The launcher checks the build first, shows `text`, runs the program once,
  * waits until it ends, checks the build again and starts the client, whatever
  * the program's result was. status.json has "preparing": true and `text` as
- * "message" meanwhile. With --headless it is left out, with a line in the log. */
+ * "message" meanwhile. --headless changes nothing here: it is about the
+ * launcher's own windows. --no-prepare leaves the program out, with a line in
+ * the log (for scripts and tests). */
 typedef struct {
     /* Is it needed now? Runs in the launcher; paths in UTF-8. */
     int (*needed)(const char *client_dir, const char *state_dir);
