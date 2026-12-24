@@ -188,11 +188,13 @@ typedef struct {
     int account_open;  /* ... and its account */
     int settings_for;  /* ... for this network (they fold when another is chosen) */
     int focus;         /* put the cursor in the first empty field of the account */
+    int p2p_there;     /* the shown network offers peer to peer: 1, -1 no, 0 not known yet */
     int tab;           /* the account field Tab goes to next frame: 1 CID, 2 password, 3 name */
 } gui_lwin;
 
 /* The map's callsign when the user gives none: from the CID, so that two
  * users do not meet on the same one. */
+#define GUI_P2P_NONE "This network doesn't offer direct connections. Your traffic goes through the server."
 void gui_map_label(const char *cid, char out[V2_LABEL_MAX + 1u]);
 void gui_launcher_init(gui_lwin *g);
 void gui_launcher_free(gui_lwin *g);

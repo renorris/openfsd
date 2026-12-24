@@ -16,7 +16,7 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 dir=${1:?usage: tests/gui/launcher.sh DIR}
 mkdir -p "$dir"
 dir=$(cd "$dir" && pwd)
-rm -rf "$dir/cfg" "$dir/cfg2" "$dir/shots" "$dir/www" "$dir/fake" "$dir/srv" "$dir/adapters" "$dir/pk"
+rm -rf "$dir/cfg" "$dir/cfg2" "$dir/cfg3" "$dir/shots" "$dir/www" "$dir/fake" "$dir/srv" "$dir/adapters" "$dir/pk"
 mkdir -p "$dir/shots" "$dir/www/download/adapters" "$dir/fake" "$dir/srv" "$dir/pk"
 http=${LAUNCHER_TEST_PORT:-8951}
 pids=()
@@ -110,6 +110,10 @@ go 9 11-changed-client "${account[@]}" --launch vpilot
 PW=nonsense go 6 12-wrong-password --link "$link" --cid 1 --name "Jane Doe" --password-env PW --launch vpilot
 is "a wrong password starts nothing more" test "$(grep -c '^vpilot' "$dir/fake/starts")" -le 3
 go 2 13-updates --programs
+is "whether the network offers peer to peer is known" grep -qx 'net 1 p2p-offered off' "$dir/cfg/client.conf"
+go 2 14-no-peer-to-peer --link "$link" --cid 1 --p2p nearby
+"$here/openfsd-client" --map --config "$dir/cfg3" --link "$link" --cid 1 --label OBS2 --password-env PW --p2p nearby \
+    --exit-after 5 --screenshot "$dir/shots/15-map-no-peer-to-peer.png" >>"$dir/client.log" 2>&1
 
 # one launcher: a second start hands over its link and ends
 "$here/openfsd-client" --config "$dir/cfg2" --exit-after 6 >>"$dir/client.log" 2>&1 &

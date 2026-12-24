@@ -37,6 +37,7 @@ typedef struct {
     char label[V2_LABEL_MAX + 1]; /* its callsign */
     int auth;                     /* V2_AUTH_* of the login, -1 none yet */
     unsigned traffic;             /* sessions in view */
+    int p2p_offered;              /* the network has peer to peer: 1, 0, -1 not known */
     char reason[160];             /* why it failed or is reconnecting */
 } gms_status;
 

@@ -454,6 +454,8 @@ int v2c_p2p_set(v2c *c, uint8_t mode, const char *group)
     return 0;
 }
 
+int v2c_p2p_offered(const v2c *c) { return c->p2p_offered; }
+
 uint8_t v2c_p2p_mode(const v2c *c) { return c->p2p ? c->p2p->mode : V2_P2P_OFF; }
 
 int v2c_block(v2c *c, uint64_t session, int on)

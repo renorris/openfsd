@@ -57,6 +57,7 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
     uint32_t t = v2c_network_ms(c, tp_driver_now());
     switch (ev->type) {
     case V2C_EV_ONLINE:
+        s->m->st.p2p_offered = v2c_p2p_offered(s->c); /* said before the login */
         s->scope_sent = 0; /* a new session (or resumed): send the scope again */
         s->own_at = 0;
         break;
@@ -190,6 +191,7 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
     gm_str_u64(&srv, jl.port);
     gm_connecting(m, server, s->label);
     m->st.p2p_mode = cfg->p2p_mode;
+    m->st.p2p_offered = -1;
     if (v2c_start(s->c, tp_driver_now()) != 0) {
         gm_str_puts(&e, "cannot connect");
         gs_free(s);

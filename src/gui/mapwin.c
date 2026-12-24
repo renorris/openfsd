@@ -129,6 +129,7 @@ static void write_status(mapwin *w, int closing)
         return;
     memset(&st, 0, sizeof st);
     st.auth = -1;
+    st.p2p_offered = w->g.s != NULL ? w->m->st.p2p_offered : -1;
     if (closing)
         st.state = GMS_CLOSED;
     else if (w->g.s == NULL)

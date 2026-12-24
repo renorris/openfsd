@@ -21,7 +21,9 @@
  *                  net <n> <key> <value>       a saved network of the launcher (n from
  *                                              1): title, link, cid, name, label, p2p,
  *                                              p2p-group, remember on|off,
- *                                              saved on|off, signed on|off
+ *                                              saved on|off, signed on|off,
+ *                                              p2p-offered on|off (what the
+ *                                              server said at the last login)
  *                  net-selected <n>            the one the launcher shows
  *                  client-dir <id> <path>      where the user said a client is (adapters.h)
  *                  adapter-key <id> <network> <cid>   that client's adapter has signed
@@ -67,6 +69,7 @@ typedef struct {
     char p2p_group[V2_P2P_GROUP_MAX + 1];
     int remember;                   /* keep its password in the OS key store */
     int saved;                      /* a password is there */
+    int p2p_there;                  /* the network offers peer to peer: 1 yes, -1 no, 0 not known yet */
     int signed_in;                  /* a login with this account: 1 worked, -1 was refused, 0 not known */
 } gset_net;
 

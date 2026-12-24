@@ -565,6 +565,7 @@ static void test_settings(void)
     make_link(link, "fly.example.net", 6810, 1);
     gset_net_init(&n, link);
     n.signed_in = 1;
+    n.p2p_there = -1;
     n.cid = 100003;
     (void)gset_net_add(&a, &n);
     T_ASSERT(gset_format(&a, text, sizeof text) > 0);
@@ -574,7 +575,7 @@ static void test_settings(void)
     T_ASSERT(gset_adapter_key(&b, gad_index("vrc"), net, 100003));
     T_ASSERT(!gset_adapter_key(&b, gad_index("vrc"), net, 100004));
     T_ASSERT(!gset_adapter_key(&b, gad_index("vpilot"), net, 100003));
-    T_ASSERT(b.nnet == 1 && b.net[0].signed_in == 1);
+    T_ASSERT(b.nnet == 1 && b.net[0].signed_in == 1 && b.net[0].p2p_there == -1);
     {
         static const char bad[] = "client-dir nope C:\\x\nclient-dir vrc\nclient-dir vrc relative\nadapter-key vrc zz 1\n";
         gset_defaults(&b);

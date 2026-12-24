@@ -863,7 +863,7 @@ static void draw_top(gui_map *g, struct nk_context *ctx, struct nk_rect r)
         const char *state;
         struct nk_color sc;
         nk_flags fl;
-        int k, cur = 0;
+        int k, cur = 0, none = g->s != NULL && g->m->st.p2p_offered == 0;
         state_of(g, &state, &sc);
         nk_layout_row_begin(ctx, NK_STATIC, GW_ROW, 4);
         nk_layout_row_push(ctx, left > 60.0f ? left : 60.0f);
@@ -906,7 +906,7 @@ static void draw_top(gui_map *g, struct nk_context *ctx, struct nk_rect r)
         for (k = 0; k < 3; k++)
             if (p2p_modes[k] == g->p2p)
                 cur = k;
-        if (nk_combo_begin_label(ctx, p2p_names[cur], nk_vec2(200.0f, 120.0f))) {
+        if (nk_combo_begin_label(ctx, p2p_names[cur], nk_vec2(none ? 300.0f : 200.0f, none ? 176.0f : 120.0f))) {
             nk_layout_row_dynamic(ctx, 26.0f, 1);
             for (k = 0; k < 3; k++)
                 if (nk_combo_item_label(ctx, p2p_names[k] + 14, NK_TEXT_LEFT) && p2p_modes[k] != g->p2p) {
@@ -918,6 +918,8 @@ static void draw_top(gui_map *g, struct nk_context *ctx, struct nk_rect r)
                             (void)gs_set_p2p(g->s, (uint8_t)g->p2p, g->group);
                     }
                 }
+            if (none)
+                gw_wrapped(ctx, GUI_P2P_NONE, g->f.small, GW_WARN);
             nk_combo_end(ctx);
         }
         nk_layout_row_push(ctx, 84.0f);
@@ -1480,7 +1482,9 @@ static void draw_footer(gui_map *g, struct nk_context *ctx, struct nk_rect r)
         } else {
             gm_str_puts(&s, st->reason[0] ? st->reason : "Not connected");
         }
-        if (g->s != NULL && st->p2p_mode != V2_P2P_OFF) {
+        if (g->s != NULL && st->p2p_mode != V2_P2P_OFF && st->p2p_offered == 0) {
+            gm_str_puts(&s, "   \xc2\xb7   no direct connections on this network");
+        } else if (g->s != NULL && st->p2p_mode != V2_P2P_OFF) {
             gm_str_puts(&s, "   \xc2\xb7   peer to peer ");
             gm_str_puts(&s, gset_p2p_name(st->p2p_mode));
             gm_str_puts(&s, ": ");

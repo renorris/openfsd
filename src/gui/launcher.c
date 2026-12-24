@@ -165,7 +165,7 @@ static void form_to_settings(launcher *a)
         n->saved = 0;
     }
     if (strcmp(n->link, f->link) != 0)
-        n->signed_in = 0;
+        n->signed_in = n->p2p_there = 0;
     if (f->title[0] == '\0' && f->link[0]) {
         /* untitled: named after its link's host */
         gset_net named;
@@ -441,24 +441,31 @@ static int sign_start(launcher *a, char *why, size_t cap)
     return 0;
 }
 
-static void sign_reason(const launcher *a, char *out, size_t cap)
+/* What the check left about it, for one reading. */
+static void sign_result(const launcher *a, gms_status *st)
 {
     char path[1100], text[GMS_MAX];
-    gms_status st;
-    gm_str s;
     FILE *f;
-    size_t n = 0;
-    memset(&st, 0, sizeof st);
-    if (run_path(a, "signin.json", path, sizeof path) == 0 && (f = plat_fopen(path, "rb")) != NULL) {
-        n = fread(text, 1, sizeof text, f);
-        fclose(f);
-        if (n == 0 || n >= sizeof text || gms_parse(&st, text, n) != 0)
-            st.reason[0] = '\0';
-        (void)plat_remove(path);
-    }
-    gm_str_init(&s, out, cap);
-    gm_str_puts(&s, "Couldn't sign in: ");
-    gm_str_puts(&s, st.reason[0] ? st.reason : "something went wrong");
+    size_t n;
+    memset(st, 0, sizeof *st);
+    st->p2p_offered = -1;
+    if (run_path(a, "signin.json", path, sizeof path) != 0 || (f = plat_fopen(path, "rb")) == NULL)
+        return;
+    n = fread(text, 1, sizeof text, f);
+    fclose(f);
+    if (n == 0 || n >= sizeof text || gms_parse(st, text, n) != 0)
+        st->reason[0] = '\0';
+    (void)plat_remove(path);
+}
+
+/* The server of network i has said whether it offers peer to peer. */
+static void p2p_known(launcher *a, int i, int offered)
+{
+    int there = offered > 0 ? 1 : -1;
+    if (offered < 0 || i < 0 || (size_t)i >= a->set.nnet || a->set.net[i].p2p_there == there)
+        return;
+    a->set.net[i].p2p_there = there;
+    save_settings(a);
 }
 
 /* The check's outcome, if it has one. 1 when anything changed. */
@@ -466,11 +473,15 @@ static int sign_poll(launcher *a)
 {
     gui_launcher *l = &a->g.launch;
     int code, i = a->sign_net, here = i == a->set.sel;
+    gms_status st;
+    gm_str s;
     if (a->sign == NULL || plat_poll(a->sign, &code) == 0)
         return 0;
     a->sign = NULL;
     a->sign_net = -1;
     reload_devices(a);
+    sign_result(a, &st);
+    p2p_known(a, i, st.p2p_offered);
     if (code == 0) {
         login_worked(a, i, a->sign_pw);
         if (here) {
@@ -486,7 +497,9 @@ static int sign_poll(launcher *a)
         a->want = -1;
         if (here) {
             a->sign_state = GUI_SIGN_FAILED;
-            sign_reason(a, l->sign_text, sizeof l->sign_text);
+            gm_str_init(&s, l->sign_text, sizeof l->sign_text);
+            gm_str_puts(&s, "Couldn't sign in: ");
+            gm_str_puts(&s, st.reason[0] ? st.reason : "something went wrong");
         }
     }
     crypto_wipe_mem(a->sign_pw, sizeof a->sign_pw);
@@ -650,6 +663,8 @@ static void map_poll(launcher *a, double now)
             changed = 1;
         a->map_seen[i] = state;
         l->map[i] = shown;
+        if (state == GMS_ONLINE)
+            p2p_known(a, (int)i, st.p2p_offered);
         if ((int)i == a->set.sel) {
             gm_str s;
             gm_str_init(&s, l->map_text, sizeof l->map_text);
@@ -1001,6 +1016,7 @@ static int poll(launcher *a, double now)
     app_copy(l->store, sizeof l->store, secret_store() != NULL ? secret_store() : "");
     l->saved = a->set.sel >= 0 && a->set.net[a->set.sel].saved;
     map_poll(a, now);
+    a->g.p2p_there = a->set.sel >= 0 ? a->set.net[a->set.sel].p2p_there : 0;
     if (a->want == WANT_MAP && a->sign != NULL)
         app_copy(l->map_text, sizeof l->map_text, "Signing in\xe2\x80\xa6");
     device_ready(a);

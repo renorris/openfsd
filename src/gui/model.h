@@ -266,6 +266,7 @@ typedef struct {
     unsigned long long bytes_rx, bytes_tx;
     /* peer to peer */
     uint8_t p2p_mode;
+    int p2p_offered;         /* whether the network has it: 1, 0, -1 not known yet */
     size_t p2p_peers, p2p_direct;
     int device_registered;
 } gm_status;

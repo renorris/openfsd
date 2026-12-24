@@ -307,10 +307,11 @@ static void draw_network_settings(gui_lwin *g, struct nk_context *ctx, nk_flags 
         *fl |= gw_edit(ctx, f->group, (int)sizeof f->group, gw_filter_label, "Shared by your group", NK_EDIT_SIG_ENTER);
     }
     field_note(g, ctx,
-               f->p2p == V2_P2P_OFF      ? "Everything goes through the server."
+               g->p2p_there < 0         ? GUI_P2P_NONE
+               : f->p2p == V2_P2P_OFF   ? "Everything goes through the server."
                : f->p2p == V2_P2P_GROUP ? "Direct links to others with the same code."
                                         : "Direct links to traffic near you.",
-               GW_FAINT);
+               g->p2p_there < 0 && f->p2p != V2_P2P_OFF ? GW_WARN : GW_FAINT);
 }
 
 /* The account's fields, for a network page (f is its form) or the join page. */
@@ -634,6 +635,8 @@ static void draw_connection(gui_lwin *g, struct nk_context *ctx, int configured)
             gm_str_puts(&s, ", group ");
             gm_str_puts(&s, f->group);
         }
+        if (f->p2p != V2_P2P_OFF && g->p2p_there < 0)
+            gm_str_puts(&s, ": not offered by this network");
         if (folded(g, ctx, "Connection", z, none))
             g->settings_open = 1;
         return;

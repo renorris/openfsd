@@ -55,7 +55,7 @@ static void on_device(void *ud, int registered)
     (void)gset_save(&disk, w->o->dir);
 }
 
-static void result(const signin *w, int state, const char *reason)
+static void result(const signin *w, int state, const char *reason, int offered)
 {
     gms_status st;
     char text[GMS_MAX], path[1100];
@@ -64,6 +64,7 @@ static void result(const signin *w, int state, const char *reason)
     memset(&st, 0, sizeof st);
     st.state = state;
     st.auth = -1;
+    st.p2p_offered = offered;
     app_copy(st.reason, sizeof st.reason, reason);
     n = gms_format(&st, text, sizeof text);
     gm_str_init(&s, path, sizeof path);
@@ -138,12 +139,13 @@ int signin_run(const gopts *o)
     }
     refused = !ok && m->st.refused;
     if (ok)
-        result(&w, GMS_ONLINE, "");
+        result(&w, GMS_ONLINE, "", m->st.p2p_offered);
     else
         result(&w, GMS_FAILED,
                s == NULL                    ? err
                : m->st.state == GM_FAILED && m->st.reason[0] ? m->st.reason
-                                            : "the server does not answer");
+                                            : "the server does not answer",
+               -1);
     if (s != NULL)
         gs_free(s);
     gm_free(m);
