@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "adapter/adapter.h"
+#include "adapter/speed.h"
 #include "v2/motion.h"
 
 #define TRACK_HISTORY 32u
@@ -18,7 +19,7 @@ typedef struct {
     uint64_t t;                 /* us */
     double lat, lon, alt_m;     /* degrees, metres */
     double pitch, bank, heading;
-    double vn, ve, vu;          /* m/s */
+    double vn, ve, vu;          /* m/s, as the client gave them */
 } track_frame;
 
 typedef struct {
@@ -26,6 +27,7 @@ typedef struct {
     unsigned n, at;
     v2_motion truth;            /* the newest, at truth.t0 (network ms) */
     int have, moving_known;     /* moving_known: its velocity is measured or derived */
+    speed_fit speed;            /* corrects the simulator's speeds */
 } track;
 
 void track_init(track *t);
