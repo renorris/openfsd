@@ -499,7 +499,14 @@ static int sign_poll(launcher *a)
             a->sign_state = GUI_SIGN_FAILED;
             gm_str_init(&s, l->sign_text, sizeof l->sign_text);
             gm_str_puts(&s, "Couldn't sign in: ");
-            gm_str_puts(&s, st.reason[0] ? st.reason : "something went wrong");
+            if (strcmp(st.reason, "Invalid CID/password") == 0) /* the server's words for it */
+                gm_str_puts(&s, "the CID or the password is wrong");
+            else
+                gm_str_puts(&s, st.reason[0] ? st.reason : "something went wrong");
+            if (code == SIGNIN_REFUSED) { /* ready to type it again */
+                crypto_wipe_mem(a->g.form.password, sizeof a->g.form.password);
+                a->g.account_open = a->g.focus = 1;
+            }
         }
     }
     crypto_wipe_mem(a->sign_pw, sizeof a->sign_pw);
