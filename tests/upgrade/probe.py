@@ -99,7 +99,7 @@ def seed(path, base, admin_pw, n="8"):
                 "WELCOME_MESSAGE": "Welcome to the old network"}
     data("POST", base, "/api/v1/config/update",
          {"key_value_pairs": [{"key": k, "value": v} for k, v in settings.items()]}, access)
-    json.dump({"users": users, "settings": settings, "access": access, "refresh": tok["refresh_token"]},
+    json.dump({"users": users, "settings": settings, "access": access, "refresh": tok["refresh_token"], "at": time.time()},
               open(path, "w"))
     print(f"seeded {len(users)} accounts")
 
@@ -133,10 +133,11 @@ def check(path, base, fsd, *changed):
                 assert fsd_ok(fsd, f"TOK{i}", u["cid"], token), f"CID {u['cid']}: FSD login with a token"
                 assert fsd_ok(fsd, f"PWD{i}", u["cid"], u["password"]), f"CID {u['cid']}: FSD login with the password"
     if fsd != "-":
-        assert fsd_login(fsd, "BAD1", st["users"][1]["cid"], "wrong-password").startswith("$ER"), "wrong password"
+        assert fsd_login(fsd, "BAD1", st["users"][-1]["cid"], "wrong-password").startswith("$ER"), "wrong password"
     # signed in before the upgrade, still signed in: the token secret came along
     if st.get("access"):
-        data("POST", base, "/api/v1/user/load", {"cid": admin["cid"]}, st["access"])
+        if time.time() - st["at"] < 14 * 60:  # it is valid for 15 minutes, the refresh token for a day
+            data("POST", base, "/api/v1/user/load", {"cid": admin["cid"]}, st["access"])
         data("POST", base, "/api/v1/auth/refresh", {"refresh_token": st["refresh"]})
     kv = data("GET", base, "/api/v1/config/load", token=access)["key_value_pairs"]
     now = {p["key"]: p["value"] for p in kv}

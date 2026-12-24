@@ -38,7 +38,7 @@ done
 # every OPENFSD_ variable the script sets is known
 for v in $(grep -oE 'OPENFSD_[A-Z0-9_]+' "$S" | sort -u); do
     case $v in OPENFSD_REPO | OPENFSD_REF | OPENFSD_SSH_KEY | OPENFSD_NO_IP_LOOKUP | OPENFSD_ADMIN_PASSWORD | \
-        OPENFSD_BUILD_FALLBACK | OPENFSD_CTL_CALLER | OPENFSD_VERSION) continue ;; esac
+        OPENFSD_BUILD_FALLBACK | OPENFSD_CTL_CALLER | OPENFSD_VERSION | OPENFSD_TEST_AT) continue ;; esac
     grep -qx "$v" <<<"$server_vars" || fail "$S uses $v, which the server does not read"
 done
 
@@ -168,6 +168,200 @@ validate OPENFSD_BACKUP_INTERVAL 6h >/dev/null || fail "validate dur"
 validate OPENFSD_RELAY_POLICY sometimes >/dev/null && fail "validate enum rejects"
 t_eq "$(json_str 'a"b\c')" '"a\"b\\c"' "json_str"
 t_eq "$(curlq 'x"y')" '"x\"y"' "curlq"
+
+# ---- a move from an older server, cut short anywhere: no database gets lost --------------
+# The file work of a move (legacy_record, legacy_import, legacy_back) with stand-ins for the
+# server and systemd. tests/upgrade/installer.sh does the same with real ones.
+moves=$(mktemp -d) || exit 2
+# shellcheck disable=SC2034 # used by the functions of install.sh
+(
+    HAS_SYSTEMD=0 QUIET=1 RUN_LOG='' LOGF=/dev/null RUN=$moves/run ETC=$moves/etc OLDD=$moves/etc/old-server
+    DATA=$moves/data ENVF=$moves/etc/openfsd.env BIN=$moves/openfsd SVC_USER=$(id -un)
+    declare -A LG=()
+    id() { echo 0; } # root_fn runs things right here, as for root
+    chown() { :; }
+    legacy_source() { printf '%s\n' "$SRC"; }
+    # shellcheck disable=SC2016
+    stand_in='#!/bin/sh\n# OPENFSD_V2_PUBLIC_HOST\n[ "$1" = migrate ] || exit 0\n[ -z "$MIGRATE_FAILS" ] || exit 1\necho new password_hash >"$3"\n'
+    printf '%b' "$stand_in" >"$BIN"
+    chmod +x "$BIN"
+    export MIGRATE_FAILS=''
+    at() { echo "$1" >>"$moves/points"; [ "$1" != "$CUT" ]; }
+    state() { (cd "$moves" && grep -r . data old etc/openfsd.env 2>/dev/null | grep -v 'new-server\|incoming' | LC_ALL=C sort); }
+    begin() { # LAYOUT
+        rm -rf "${moves:?}"/{run,etc,data,old,points}
+        mkdir -p "$moves"/{run,etc,data,old}
+        echo SETTING=1 >"$ENVF"
+        SRC=$moves/old/openfsd.db
+        case $1 in
+        ours) SRC=$DATA/openfsd.db ;; # the old server's database is where ours goes
+        own) echo own password_hash >"$DATA/openfsd.db"; echo own-wal >"$DATA/openfsd.db-wal"; echo old >"$SRC" ;;
+        none) echo old >"$SRC" ;;
+        esac
+        [ "$1" = ours ] && { echo old >"$SRC"; echo old-shm >"$SRC-shm"; }
+        echo old-wal >"$SRC-wal"
+        CUT=''
+        before=$(state)
+    }
+    move() { legacy_record '' && legacy_import '' && keep_files "$ENVF" && echo SETTING=2 >"$ENVF" && echo new-wal >"$DATA/openfsd.db-wal"; }
+    bad() { echo "$*" >>"$moves/failed"; }
+    as_before() { [ "$(state)" = "$before" ] || bad "$1: not as it was before: $(state | tr '\n' ' ')"; }
+    points=' '
+    for layout in ours own none; do
+        begin $layout
+        move || bad "$layout: the move does not work"
+        [ "$(cat "$DATA/openfsd.db")" = 'new password_hash' ] || bad "$layout: the new database is not there"
+        forward=$(sort -u "$moves/points")
+        : >"$moves/points"
+        legacy_back || bad "$layout: no way back"
+        as_before "$layout, taken back at the end"
+        back=$(sort -u "$moves/points")
+        points+="$forward $back "
+        legacy_back && bad "$layout: a second way back does something"
+        as_before "$layout, taken back twice"
+        begin $layout
+        MIGRATE_FAILS=1
+        move && bad "$layout: a failed import is not noticed"
+        MIGRATE_FAILS=''
+        legacy_back || bad "$layout: no way back from a failed import"
+        as_before "$layout, the import fails"
+        for p in $forward; do
+            begin $layout
+            CUT=$p
+            W_MOVER=999999999 # of an openfsdctl that is gone
+            move && bad "$layout: not cut at $p"
+            CUT='' W_MOVER=''
+            rm -f "$RUN/old-stopped"
+            legacy_settle || bad "$layout: no way back from $p"
+            as_before "$layout, cut at $p"
+        done
+        for p in $back; do
+            begin $layout
+            move || bad "$layout: the move does not work"
+            CUT=$p
+            legacy_back && bad "$layout: the way back is not cut at $p"
+            CUT=''
+            legacy_back || bad "$layout: no way back from $p"
+            as_before "$layout, the way back cut at $p"
+        done
+        # finished: the way back leaves the new server's database, except where the old one belongs
+        begin $layout
+        move && note place "$moves/unit" - && legacy_retire && legacy_back || bad "$layout: no way back after the move"
+        case $layout in ours) want=old ;; *) want='new password_hash' ;; esac
+        [ "$(cat "$DATA/openfsd.db")" = "$want" ] || bad "$layout: rollback leaves the wrong database"
+        [ $layout = own ] && [ "$(cat "$DATA"/openfsd.db.before-import.*[0-9])" != 'own password_hash' ] && bad "own: the server's own database is not kept"
+        [ $layout = ours ] && [ "$(cat "$DATA"/openfsd.db.new-server.*[0-9])" != 'new password_hash' ] && bad "ours: the new server's database is not kept"
+    done
+    for p in record import import-done db-recorded aside-wal aside-shm aside-db new-db imported put-db put-wal put-shm back-files; do
+        case $(echo $points) in *"$p"*) ;; *) bad "the point $p is never passed" ;; esac
+    done
+    # a move that another openfsdctl is making is left alone
+    if [ -r /proc/self/stat ]; then
+        begin own
+        move
+        (W_MOVER=1; legacy_settle) && bad "a move in progress is taken back by another openfsdctl"
+        [ "$(cat "$DATA/openfsd.db")" = 'new password_hash' ] || bad "a move in progress is taken back"
+    fi
+    # in the EXIT trap a finished move is finished: "return" without a number gives the status from before the trap there
+    begin ours
+    if (trap 'legacy_undo; exit 0' EXIT; move && note place "$moves/unit" - && legacy_retire && exit 0; exit 1) 2>/dev/null; then :; fi
+    [ "$(cat "$DATA/openfsd.db")" = 'new password_hash' ] && [ -f "$OLDD/parts" ] || bad "a finished move is taken back at exit"
+    # a settings file is replaced whole or not at all
+    begin own
+    # uninstall --purge removes what is ours, and nothing that is, or may be, an older server's
+    if (
+        SHARE=$moves/share CACHE=$moves/cache UNIT=$moves/sys/openfsd.service DROPIN_DIR=$moves/sys/openfsd.service.d
+        DROPIN=$DROPIN_DIR/10-openfsdctl.conf UPD_SERVICE=$moves/sys/u.service UPD_TIMER=$moves/sys/u.timer
+        CTL=$moves/ctl NOT_OURS=$ETC/not-ours SVC_USER=openfsd
+        for v in DATA ETC OLDD NOT_OURS SHARE CACHE UNIT DROPIN_DIR DROPIN UPD_SERVICE UPD_TIMER CTL BIN; do
+            case ${!v} in "$moves"/?*) ;; *) bad "purge: $v is not in the test's folder"; exit 0 ;; esac
+        done
+        svc() { :; }
+        systemctl() { :; }
+        stat() { case $2 in %a) echo 700 ;; *) echo "$OWNER" ;; esac; }
+        id() { [ "${1:-}" = -u ] && echo 0; return 0; } # there is a user of every name
+        install() { # without the owner, which takes root and a real user
+            local a=()
+            while [ $# -gt 0 ]; do case $1 in -o | -g) shift ;; *) a+=("$1") ;; esac; shift; done
+            command install "${a[@]}"
+        }
+        userdel() { echo "$1" >"$moves/user-gone"; }
+        machine() { # what an installation of ours leaves
+            begin none
+            rm -rf "${moves:?}"/{share,cache,sys,user-gone}
+            mkdir -p "$DROPIN_DIR" "$SHARE" "$CACHE"
+            OWNER=openfsd
+            echo 'EnvironmentFile=-/etc/openfsd/openfsd.env' >"$UNIT"
+            printf '%b' "$stand_in" >"$BIN"
+            chmod +x "$BIN"
+            : >"$NOT_OURS"
+            echo 'the new one: password_hash' >"$DATA/openfsd.db"
+            echo key >"$DATA/openfsd-v2.key"
+        }
+        stays() { # WHAT: the data and the user are still there
+            cmd_uninstall --purge
+            [ -s "$DATA/openfsd.db" ] || bad "purge, $1: THE DATABASE IS GONE"
+            [ ! -e "$moves/user-gone" ] || bad "purge, $1: the user is gone"
+        }
+        machine
+        cmd_uninstall --purge
+        [ ! -e "$DATA" ] && [ ! -e "$ETC" ] && [ ! -e "$SHARE" ] && [ ! -e "$UNIT" ] && [ ! -e "$BIN" ] && [ -e "$moves/user-gone" ] || bad "purge: something of ours is left: $(find "$moves" | tr '\n' ' ')"
+        machine; echo "folder $DATA" >"$NOT_OURS"; echo "user openfsd" >>"$NOT_OURS"
+        stays "the folder was there before"
+        machine; rm "$NOT_OURS"; echo 'an old one' >"$DATA/openfsd.db"
+        stays "an old server's database under our user"
+        machine; rm "$NOT_OURS"; echo '[Service]' >"$UNIT"
+        stays "the unit is not ours"
+        [ -e "$UNIT" ] || bad "purge: a unit that is not ours is gone"
+        machine; OWNER=somebody
+        stays "another owner"
+        for l in olddb owner place; do
+            machine; mkdir -p "$OLDD"; printf 'stamp\t1\n%s\tx\ty\n' $l >"$OLDD/parts.done"
+            stays "an old server was put back ($l)"
+        done
+        machine; mkdir -p "$OLDD"; printf 'olddb\tx\ty\ndone\n' >"$OLDD/parts"; echo old >"$DATA/openfsd.db.old-server.1"
+        cmd_uninstall --purge
+        [ -s "$DATA/openfsd.db.old-server.1" ] && [ -f "$OLDD/parts" ] && [ ! -e "$DATA/openfsd.db" ] || bad "purge after a finished move: the old server's part is gone, or ours is not"
+        machine; rm "$NOT_OURS"
+        cmd_uninstall --purge
+        [ ! -e "$DATA" ] && [ ! -e "$moves/user-gone" ] || bad "purge without a list of what was here: the user goes, or the data stays"
+        # the list itself: written once, before the first installation, and not by a later one
+        machine; rm "$NOT_OURS" "$UNIT" "$BIN"; rm -rf "$SHARE"
+        note_not_ours
+        [ "$(LC_ALL=C sort "$NOT_OURS" | tr '\n' ' ')" = "folder $DATA folder $ETC user openfsd " ] || bad "what was here before: $(cat "$NOT_OURS")"
+        mkdir -p "$SHARE"; echo x >"$SHARE/x"
+        note_not_ours
+        grep -q "$SHARE" "$NOT_OURS" && bad "what was here before is written again"
+        # the way back without room to keep the new program: the old one is in its place, and we say what to do
+        machine
+        rm "$BIN" "$UNIT"; rm -rf "$DROPIN_DIR"
+        printf 'the old program\n' >"$BIN"
+        mkdir -p "$SHARE/staged"; printf '%b' "$stand_in" >"$SHARE/staged/openfsd"
+        legacy_record '' && legacy_take_places || bad "the new program does not take the old one's place"
+        bin_is_ours "$BIN" || bad "the new program is not in its place"
+        eval "real_$(declare -f put_file)"
+        put_file() { case $2 in "$SHARE"/staged/*) return 1 ;; esac; real_put_file "$@"; }
+        said=$(QUIET=0; legacy_back 2>&1) || bad "no way back without room for the new program: $said"
+        case $said in *'install openfsd again'*) ;; *) bad "it does not say that openfsd has to be installed again: $said" ;; esac
+        [ "$(cat "$BIN")" = 'the old program' ] && [ ! -e "$SHARE/staged" ] || bad "the old program is not back, or half of the new one is kept"
+        [ "$(new_bin)" != "$BIN" ] || bad "the old program would be run as the new one"
+        eval "$(declare -f real_put_file | sed '1s/real_//')"
+        # another older server's database at our path, when a file is brought over: also under a name purge keeps
+        machine; echo 'an old one' >"$DATA/openfsd.db"
+        move && legacy_retire
+        [ "$(cat "$DATA"/openfsd.db.old-server.*[0-9])" = 'an old one' ] || bad "an older server's database is kept under a name that purge removes"
+        exit 0
+    ); then :; else bad "the purge tests did not run to their end"; fi
+    begin own
+    printf() { return 1; }
+    kv_set "$ENVF" A 1 2>/dev/null && bad "kv_set does not notice that it cannot write"
+    kv_unset "$ENVF" A 2>/dev/null && bad "kv_unset does not notice that it cannot write"
+    unset -f printf
+    [ "$(cat "$ENVF")" = SETTING=1 ] || bad "a failed kv_set changed the file"
+    exit 0
+) >"$moves/out" 2>&1 || { cat "$moves/out" >&2; fail "the moves did not run to their end"; }
+while read -r l; do fail "moving over: $l"; done < <(cat "$moves/failed" 2>/dev/null)
+rm -rf "${moves:?}"
 
 if [ "$fails" -gt 0 ]; then
     printf 'ctl-check: %d failure(s)\n' "$fails" >&2
