@@ -108,7 +108,9 @@ typedef struct {
     uint32_t position_ms;
     int32_t log_level;         /* OA_LOG_* (INFO) */
     void (*wake)(void *ud);    /* events are waiting (see Threads) */
-    void (*log)(void *ud, int32_t level, const char *line); /* any library thread; NULL: stderr */
+    /* The library's log, from any thread, also inside your own calls; one line
+     * at a time. Call nothing of the library from it. NULL: stderr. */
+    void (*log)(void *ud, int32_t level, const char *line);
     void *ud;
 } oa_config;
 

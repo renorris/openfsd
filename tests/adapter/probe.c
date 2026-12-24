@@ -784,6 +784,13 @@ static int command(char *line)
     return 1;
 }
 
+/* Set although standard error is the library's default: clients set it. */
+static void on_log(void *ud, int32_t level, const char *line)
+{
+    (void)ud, (void)level;
+    (void)fprintf(stderr, "%s\n", line);
+}
+
 int main(int argc, char **argv)
 {
     static const char *const p2p[] = {"off", "group", "nearby"}, *const levels[] = {"debug", "info", "warn", "error"};
@@ -795,6 +802,7 @@ int main(int argc, char **argv)
     oa_config_init(&cfg);
     cfg.client_name = "adapter-probe";
     cfg.log_level = OA_LOG_WARN;
+    cfg.log = on_log;
     for (i = 1; i + 1 < argc; i += 2) {
         const char *o = argv[i], *v = argv[i + 1];
         if (strcmp(o, "--join") == 0)

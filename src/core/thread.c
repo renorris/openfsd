@@ -57,6 +57,9 @@ void cond_wait(cond_t *c, mutex_t *m) { SleepConditionVariableCS(c, m, INFINITE)
 static SRWLOCK g_process = SRWLOCK_INIT;
 void process_lock(void) { AcquireSRWLockExclusive(&g_process); }
 void process_unlock(void) { ReleaseSRWLockExclusive(&g_process); }
+static SRWLOCK g_process_log = SRWLOCK_INIT;
+void process_log_lock(void) { AcquireSRWLockExclusive(&g_process_log); }
+void process_log_unlock(void) { ReleaseSRWLockExclusive(&g_process_log); }
 void cond_signal(cond_t *c) { WakeConditionVariable(c); }
 void cond_broadcast(cond_t *c) { WakeAllConditionVariable(c); }
 
@@ -127,6 +130,9 @@ void cond_wait(cond_t *c, mutex_t *m) { pthread_cond_wait(c, m); }
 static pthread_mutex_t g_process = PTHREAD_MUTEX_INITIALIZER;
 void process_lock(void) { pthread_mutex_lock(&g_process); }
 void process_unlock(void) { pthread_mutex_unlock(&g_process); }
+static pthread_mutex_t g_process_log = PTHREAD_MUTEX_INITIALIZER;
+void process_log_lock(void) { pthread_mutex_lock(&g_process_log); }
+void process_log_unlock(void) { pthread_mutex_unlock(&g_process_log); }
 void cond_signal(cond_t *c) { pthread_cond_signal(c); }
 void cond_broadcast(cond_t *c) { pthread_cond_broadcast(c); }
 
