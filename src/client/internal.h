@@ -72,6 +72,10 @@ struct v2c {
     int32_t pd_want, pd_sent; /* own pressure altitude difference (v2c_set_pressure_delta) */
     int pd_known;            /* the server holds pd_sent */
     uint64_t pd_at;          /* when it was sent, 0: not on this connection */
+    /* the terrain below the own aircraft (v2c_set_ground), the same way */
+    int32_t gr_want, gr_sent;
+    int gr_want_known, gr_sent_known, gr_known;
+    uint64_t gr_at;
     v2_discrete acked_disc;
     int have_acked_disc;
     sent_rec sent[SENT_RING];

@@ -1237,6 +1237,7 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_KILLED: ended(a, OA_OFF_KILLED, 0, text[0] ? text : "Disconnected by a supervisor"); break;
     case V2C_EV_TOKEN: save_resume(a); break;
     case V2C_EV_PRESSURE_DELTA: on_pressure(a, ev->ac); break;
+    case V2C_EV_GROUND: break;
     case V2C_EV_DEMAND:
     case V2C_EV_PEER: break;
     }

@@ -202,6 +202,7 @@ static void on_bind(v2c *c, const v2_handle_bind *b)
         a->have_state = 0;
         v2_hist_init(&a->hist);
         memset(&a->pdelta, 0, sizeof a->pdelta);
+        memset(&a->ground, 0, sizeof a->ground);
     }
     a->session = b->session;
     a->kind = b->kind;
@@ -610,14 +611,74 @@ void v2c_set_pressure_delta(v2c *c, double delta_ft, uint64_t now)
     (void)pdelta_send(c, now);
 }
 
-double v2c_pdelta_at(const v2c_pdelta *d, uint32_t net_ms)
+/* The same for the terrain below it. */
+static uint64_t ground_send(v2c *c, uint64_t now)
+{
+    int32_t d = c->gr_want - c->gr_sent;
+    v2_msg m;
+    if (c->state != C_ONLINE || c->cfg.role != V2_ROLE_PILOT || !(c->server_caps & V2_CAP_GROUND))
+        return UINT64_MAX;
+    if (c->gr_known && c->gr_want_known == c->gr_sent_known &&
+        (!c->gr_want_known || (d > -V2_GROUND_STEP_FT && d < V2_GROUND_STEP_FT)))
+        return UINT64_MAX;
+    if (c->gr_at != 0 && now < c->gr_at + V2_GROUND_MIN_MS * 1000u)
+        return c->gr_at + V2_GROUND_MIN_MS * 1000u;
+    v2_msg_init(&m, V2_MSG_GROUND);
+    m.u.ground.known = (uint8_t)c->gr_want_known;
+    m.u.ground.ground_ft = c->gr_want;
+    c->gr_at = now;
+    if (v2c_send_msg(c, &m) != 0)
+        return now + V2_GROUND_MIN_MS * 1000u; /* the send buffer is full: later */
+    c->gr_sent = c->gr_want;
+    c->gr_sent_known = c->gr_want_known;
+    c->gr_known = 1;
+    return UINT64_MAX;
+}
+
+void v2c_set_ground(v2c *c, int known, double ground_ft, double alt_ft, uint64_t now)
+{
+    c->gr_want = 0;
+    /* false for NaN; far below its ground: the two do not belong together */
+    c->gr_want_known = known && ground_ft >= -V2_GROUND_MAX_FT && ground_ft <= V2_GROUND_MAX_FT &&
+                       alt_ft - ground_ft < V2_GROUND_LOW_FT && alt_ft - ground_ft > -V2_GROUND_LOW_FT;
+    if (c->gr_want_known)
+        c->gr_want = (int32_t)(ground_ft + (ground_ft < 0 ? -0.5 : 0.5));
+    (void)ground_send(c, now);
+}
+
+static double eased(const v2c_pdelta *d, uint32_t net_ms, uint32_t over_ms)
 {
     int32_t el = v2_time_diff(net_ms, d->t0);
-    if (el < 0 && el > -(int32_t)V2C_PDELTA_EASE_MS)
+    if (el < 0 && el > -(int32_t)over_ms)
         el = 0; /* the clock was set back a little */
-    if (el < 0 || el >= (int32_t)V2C_PDELTA_EASE_MS)
+    if (el < 0 || el >= (int32_t)over_ms)
         return d->to;
-    return d->from + (d->to - d->from) * el / V2C_PDELTA_EASE_MS;
+    return d->from + (d->to - d->from) * el / over_ms;
+}
+
+double v2c_pdelta_at(const v2c_pdelta *d, uint32_t net_ms) { return eased(d, net_ms, V2C_PDELTA_EASE_MS); }
+
+int v2c_ground_at(const v2c_ground *g, uint32_t net_ms, double *ft)
+{
+    *ft = g->known ? eased(g, net_ms, V2C_GROUND_EASE_MS) : 0;
+    return g->known;
+}
+
+static void on_ground(v2c *c, const v2_ground *p, uint64_t now)
+{
+    v2c_aircraft *a = v2c_find_handle(c, p->handle);
+    uint32_t t = v2c_network_ms(c, now);
+    v2c_event ev;
+    if (a == NULL)
+        return;
+    a->ground.from = a->ground.known ? eased(&a->ground, t, V2C_GROUND_EASE_MS) : p->ground_ft;
+    a->ground.to = p->ground_ft;
+    a->ground.t0 = t;
+    a->ground.known = p->known;
+    memset(&ev, 0, sizeof ev);
+    ev.type = V2C_EV_GROUND;
+    ev.ac = a;
+    emit(c, &ev);
 }
 
 static void on_pressure_delta(v2c *c, const v2_pressure_delta *p, uint64_t now)
@@ -655,6 +716,10 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
     c->pd_sent = 0;
     c->pd_known = !resumed;
     c->pd_at = 0;
+    c->gr_sent = 0;
+    c->gr_sent_known = 0;
+    c->gr_known = !resumed;
+    c->gr_at = 0;
     if (resumed)
         c->st.resumes++;
     else
@@ -681,6 +746,7 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
     ev.code = c->login_auth;
     emit(c, &ev);
     (void)pdelta_send(c, now);
+    (void)ground_send(c, now);
     v2c_p2p_online(c, now);
 }
 
@@ -784,6 +850,7 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
     case V2_MSG_HANDLE_UNBIND: on_unbind(c, &m.u.unbind); return;
     case V2_MSG_SESSION_NAME: on_name(c, &m.u.name); return;
     case V2_MSG_PRESSURE_DELTA: on_pressure_delta(c, &m.u.pdelta, now); return;
+    case V2_MSG_GROUND: on_ground(c, &m.u.ground, now); return;
     case V2_MSG_SERVER_INFO:
         c->server_caps = m.u.server_info.caps;
         c->p2p_offered = (m.u.server_info.caps & V2_CAP_P2P) != 0; /* kept while reconnecting */
@@ -1089,9 +1156,11 @@ tp_endpoint *v2c_endpoint(v2c *c) { return c->ep; }
 
 uint64_t v2c_poll(v2c *c, uint64_t now)
 {
-    uint64_t next = v2c_p2p_poll(c, now), pd = pdelta_send(c, now);
+    uint64_t next = v2c_p2p_poll(c, now), pd = pdelta_send(c, now), gr = ground_send(c, now);
     if (pd < next)
         next = pd;
+    if (gr < next)
+        next = gr;
     if (c->migrate && c->conn != NULL) {
         /* Our edge is draining: resume on the next one now. */
         c->migrate = 0;

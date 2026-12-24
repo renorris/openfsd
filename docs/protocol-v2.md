@@ -163,6 +163,37 @@ Why a message of its own:
 | a field in `HANDLE_BIND` | a field can only be added with a new application version, and every change would send the whole identity again |
 | a query, or text between clients | every receiver would have to ask every aircraft, and ask again for changes |
 
+## Ground elevation
+
+Simulators do not agree on how high the ground is. An aircraft in the flare at its true altitude then floats
+above the runway of another pilot's simulator, or sinks into it. So while an aircraft is low, its client also
+says how high the terrain below it is, and receivers can put it at the right height above their own.
+
+- **Value.** [`GROUND`](#0x16-ground): the terrain below the aircraft in feet above mean sea level, within ±30,000, as
+  the aircraft's own simulator has it. `known` 0 means there is none. That is a state of its own, because 0 ft is a
+  valid terrain. The aircraft's height is its altitude in `STATE` minus this value.
+- **Pilots** send it for their own aircraft (`handle` 0) while it is less than 500 ft above the terrain, on the
+  ground too: a change of 2 ft or more, at most every second, and again after a login or a resume. At 500 ft and
+  above they send `known` 0, once.
+- **The server** checks the range and keeps one value per aircraft. It sends the value to everyone who sees the
+  aircraft, with their handle for it: after `HANDLE_BIND` if there is one, and after a change of 2 ft or more. It
+  looks for changes once a second and sends only the newest value, so a client that floods the server reaches
+  nobody more often. Between servers it travels with the aircraft's identity. It does not compare the value
+  with the altitude: the two travel apart, and may arrive in either order.
+- **Receivers** ease a change in over about 1 s, and take a first value and "none" at once. The value can be about
+  3 s old: 1 s at the sender, up to 1 s at the server, 1 s of easing. On a runway that slopes by 1 % that is
+  7 ft at 140 kt, so a receiver keeps an aircraft in the air above its own ground, and one on the ground
+  (`ON_GROUND` in its `STATE`) on it. It ignores a value that does not go with the altitude, and should fade the
+  correction out towards 500 ft.
+- **Plaintext FSD.** `^`, `#SL` and `#ST` have the height above ground. From a plaintext pilot the server takes altitude
+  minus height, if the height is less than 500 ft. A height of 0 in the air counts as none. In the lines of a v2
+  aircraft it gives altitude minus terrain. If there is no terrain, the height is 0 on the ground, and in the air
+  the altitude, but at least 200 ft.
+- **Earlier builds** neither get nor send it (capability `GROUND`). They go on as before.
+
+It is a message of its own for the reasons given for [pressure altitude](#pressure-altitude). It is the terrain and
+not the height, because the height changes all the time in a descent, and the terrain below a runway hardly does.
+
 ## Aircraft configuration
 
 Lights, gear, flaps, spoilers, engines and reversers are bits of the motion state
@@ -290,6 +321,7 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x13 | [LABEL_RESULT](#0x13-label_result) | S→C | Candidates for a LABEL_SEARCH, nearest first. |
 | 0x14 | [SESSION_NAME](#0x14-session_name) | S→C | Who a session is, for a client that has no handle bound to it. The server sends it by itself, right before a message from or about that session (see [Session names](#session-names)). Capability `SESSION_NAMES`. |
 | 0x15 | [PRESSURE_DELTA](#0x15-pressure_delta) | both | Pressure altitude minus the altitude in the motion state, for one aircraft (see [Pressure altitude](#pressure-altitude)). A client sends it for its own aircraft; the server sends it to everyone who sees that aircraft. Capability `PRESSURE_DELTA`. |
+| 0x16 | [GROUND](#0x16-ground) | both | The terrain below one aircraft, as its own simulator has it, while it is low (see [Ground elevation](#ground-elevation)). A client sends it for its own aircraft; the server sends it to everyone who sees that aircraft. Capability `GROUND`. |
 | 0x18 | [TEXT](#0x18-text) | both | Text: private, radio (frequencies), broadcast, ATC chat, wallop. |
 | 0x20 | [QUERY](#0x20-query) | both | A client query (FSD `$CQ`), generalized: every FSD query type travels in this shape. |
 | 0x21 | [REPLY](#0x21-reply) | both | A client query response (FSD `$CR`); same layout as QUERY. |
@@ -673,6 +705,22 @@ Example (`messages/15-pressure-delta.txt`, fixture `pressure-delta-own`): A pilo
 
 ```text
 hex 15 00 00 00 01 67
+```
+
+### 0x16 GROUND
+
+The terrain below one aircraft, as its own simulator has it, while it is low (see [Ground elevation](#ground-elevation)). A client sends it for its own aircraft; the server sends it to everyone who sees that aircraft. Capability `GROUND`. Direction: both.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `handle` | vu | The aircraft's handle at the receiving client (1..2097151); 0 from a client: its own aircraft. |
+| 2 | `known` | u8 | 1: `ground_ft` is the terrain. 0: not known, or the aircraft is not low. |
+| 3 | `ground_ft` | i32 | Feet above mean sea level (±30000); 0 when `known` is 0. |
+
+Example (`messages/16-ground.txt`, fixture `ground-own`): A pilot's own aircraft on final at Dublin: the terrain below it is 202 ft above mean sea level.
+
+```text
+hex 16 00 01 00 00 00 ca
 ```
 
 ### 0x18 TEXT
@@ -1464,6 +1512,7 @@ answers a refused message with more bytes than it received (no amplification).
 | 8 | `SESSION_NAMES` | `SESSION_NAME`: set by a client that wants them, and by a server that sends them |
 | 9 | `PRESSURE_DELTA` | `PRESSURE_DELTA`: set by a client that wants it for the others, and by a server that takes and sends it |
 | 10 | `AIRCRAFT_CONFIG` | the [aircraft configuration](#aircraft-configuration) is in `STATE` only: set by a client that leaves FSD's `ACC` and `CAPS` queries to the server, and by a server that answers them |
+| 11 | `GROUND` | `GROUND`: set by a client that wants it for the others, and by a server that takes and sends it |
 
 FSD's own `CAPS` exchange is an ordinary `QUERY`/`REPLY` between clients, except that the server answers plaintext
 clients for a client with `AIRCRAFT_CONFIG`.
@@ -1572,7 +1621,7 @@ Section links point into [protocol.md](protocol.md); fixture names are in
 | `#AP` | [Add Pilot](protocol.md#add-pilot-ap) | `LOGIN` role 1 (client); `HANDLE_BIND` kind 1 renders it (server) | canonical | callsign → `label`; CID; password → `secret` (auth 2 if it has the JWT shape, else 1); rating; revision → `fsd_rev`; sim type; real name (control bytes dropped, ≤ 64) | `add-pilot-token`, `add-pilot-password`, `bind-pilot` |
 | `#AA` | [Add ATC](protocol.md#add-atc-aa) | `LOGIN` role 2; `HANDLE_BIND` kind 2 | canonical | callsign; real name; CID; password; rating; revision | `add-atc-token`, `bind-atc` |
 | `@` | [Pilot Position](protocol.md#pilot-position-) | `STATE` via `v2_fsd_position` | position | mode → `xpdr_mode`; squawk (octal) → `squawk`; rating; lat/lon ×10⁷; altitude ×100; ground speed; PBH as sent; field 9 → `pdelta_ft` → `PRESSURE_DELTA` | unit tests |
-| `^` | [Fast Pilot Position](protocol.md#fast-pilot-position) | `STATE` via `v2_fsd_position` | position | lat/lon ×10⁷; altitude and AGL ×100; PBH; velocities ×10⁴; nose gear ×100. v2 has no height above ground: written as 0 on the ground, else as the altitude and at least 200 ft | unit tests |
+| `^` | [Fast Pilot Position](protocol.md#fast-pilot-position) | `STATE` via `v2_fsd_position` | position | lat/lon ×10⁷; altitude and AGL ×100; PBH; velocities ×10⁴; nose gear ×100. height above ground ↔ `GROUND` while low ([ground elevation](#ground-elevation)); without one it is written as 0 on the ground, else as the altitude and at least 200 ft | unit tests |
 | `#SL` | [Slow Variant](protocol.md#fast-pilot-position-slow-variant-sl) | as `^` | position | as `^` | unit tests |
 | `#ST` | [Stopped Variant](protocol.md#fast-pilot-position-stopped-variant-st) | as `^` without velocities | position | as `^` | unit tests |
 | `%` | [ATC Position](protocol.md#atc-position) | `STATE` + `ATC_CONFIG` | position | frequencies (`28550` → 128550 kHz; `99998` → 199998) → `ATC_CONFIG.freqs`; facility; range (clamped to 65,535); rating; lat/lon; field 7 → `elevation` | `atc-config` |
@@ -1606,7 +1655,7 @@ Section links point into [protocol.md](protocol.md); fixture names are in
 
 Messages with no FSD form (an adapter consumes them itself or drops them): `LOGIN_RESULT` success,
 `RESUME_TOKEN`, `EDGE_LIST`, `LABEL_SET`, `LABEL_SEARCH`, `LABEL_RESULT`, `SESSION_NAME`,
-`PRESSURE_DELTA` (the last field of `@`), `ATC_CONFIG` (part of the `%` the adapter synthesizes), the three `SECTOR_*` messages and the P2P messages.
+`PRESSURE_DELTA` (the last field of `@`), `GROUND` (in the height above ground of `^`, `#SL` and `#ST`), `ATC_CONFIG` (part of the `%` the adapter synthesizes), the three `SECTOR_*` messages and the P2P messages.
 `SERVER_NOTICE` renders as `#TMserver:<self>:<text>` (the MOTD form), `METAR` as `$AR`,
 `HANDOFF` refuse as `HC` (FSD has no refuse).
 

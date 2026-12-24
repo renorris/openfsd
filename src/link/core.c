@@ -1260,6 +1260,7 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_FAILOVER: l->reconnecting = 1; break;
     case V2C_EV_TOKEN: save_resume(l); break;
     case V2C_EV_PRESSURE_DELTA: break; /* the next line of its position carries it */
+    case V2C_EV_GROUND: break;
     case V2C_EV_PEER:
         log_info("link: peer %016llx: %s", (unsigned long long)ev->session, ev->text ? ev->text : "");
         break;

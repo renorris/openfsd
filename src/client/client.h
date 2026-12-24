@@ -74,6 +74,16 @@ typedef struct {
  * touches no client, any thread may call it on its copy. */
 double v2c_pdelta_at(const v2c_pdelta *d, uint32_t net_ms);
 
+/* The terrain below someone, feet above mean sea level, as their simulator
+ * has it: a change eased in over V2C_GROUND_EASE_MS, a first one at once. */
+#define V2C_GROUND_EASE_MS 1000u
+typedef v2c_pdelta v2c_ground;
+/* The terrain to show at net_ms, like v2c_pdelta_at: 1, or 0 while it is
+ * not known (0 ft is a valid terrain). Known only while the aircraft is low.
+ * Their altitude minus this is their height above their own ground; it can
+ * be a few feet off, and below zero. */
+int v2c_ground_at(const v2c_ground *g, uint32_t net_ms, double *ft);
+
 /* Someone in view: bound by the server (HANDLE_BIND), updated by STATE. */
 typedef struct {
     uint32_t handle;
@@ -91,6 +101,7 @@ typedef struct {
     v2_blend blend;            /* convergence from what was shown */
     v2_hist hist;              /* delta baselines */
     v2c_pdelta pdelta;         /* pressure altitude: V2C_EV_PRESSURE_DELTA when it changes */
+    v2c_ground ground;         /* the terrain below: V2C_EV_GROUND when it changes */
     uint32_t last_ms;          /* network time of the newest state's arrival */
     unsigned long long updates;
     void *user;                /* the owner's */
@@ -114,7 +125,8 @@ typedef enum {
     V2C_EV_PEER,         /* a peer link changed: session = the peer, code = V2_PATH_* (how we receive it);
                             text: "ticket", "direct", "relayed", "closed" */
     V2C_EV_TOKEN,        /* a new resume token arrived (v2c_resume_get; a host may save it) */
-    V2C_EV_PRESSURE_DELTA /* ac->pdelta changed (someone's pressure altitude) */
+    V2C_EV_PRESSURE_DELTA, /* ac->pdelta changed (someone's pressure altitude) */
+    V2C_EV_GROUND        /* ac->ground changed (the terrain below someone low, or none) */
 } v2c_event_type;
 
 /* Logins refused UNAVAILABLE: retried this many times, the first after at
@@ -134,7 +146,8 @@ typedef struct {
 
 typedef void (*v2c_event_fn)(void *ud, v2c *c, const v2c_event *ev);
 
-#define V2C_CAPS ((uint64_t)(V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA | V2_CAP_AIRCRAFT_CONFIG))
+#define V2C_CAPS \
+    ((uint64_t)(V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA | V2_CAP_AIRCRAFT_CONFIG | V2_CAP_GROUND))
 
 typedef struct {
     tp_peer servers[V2C_MAX_SERVERS]; /* address + pinned static key, in failover order */
@@ -283,6 +296,15 @@ int v2c_set_own(v2c *c, const v2_motion *truth, uint64_t now);
  * core sends a change of V2_PDELTA_STEP_FT, at most every V2_PDELTA_MIN_MS,
  * again after a login or resume, and nothing to a server of an earlier build. */
 void v2c_set_pressure_delta(v2c *c, double delta_ft, uint64_t now);
+/* The terrain below the own aircraft, feet above mean sea level, as the
+ * simulator has it, and the altitude of the same frame (the one given to
+ * v2c_set_own). known 0: the simulator does not say. Call it with every
+ * frame, at any height and on the ground too: the core tells the others only
+ * while the aircraft is less than V2_GROUND_LOW_FT above it, a change of
+ * V2_GROUND_STEP_FT at most every V2_GROUND_MIN_MS, and otherwise once that
+ * there is none. After a login or resume, and with a server of an earlier
+ * build, as v2c_set_pressure_delta. */
+void v2c_set_ground(v2c *c, int known, double ground_ft, double alt_ft, uint64_t now);
 /* The demand in force for the own aircraft (tier A until told). */
 const v2_demand *v2c_demand(const v2c *c);
 

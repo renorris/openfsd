@@ -146,12 +146,12 @@ void world_obs_bound(world_obs *o, uint32_t idx, uint64_t off)
     v->flags = (uint8_t)(v->flags & ~(WV_NEW | WV_REBIND));
 }
 
-void world_obs_told_pdelta(world_obs *o, uint32_t idx, int32_t ft)
+void world_obs_told_slow(world_obs *o, uint32_t idx, const world_slow *s)
 {
     if (idx >= o->n)
         return;
-    o->v[idx].pdelta_ft = ft;
-    o->v[idx].flags = (uint8_t)(o->v[idx].flags & ~WV_PDELTA);
+    o->v[idx].slow = *s;
+    o->v[idx].flags = (uint8_t)(o->v[idx].flags & ~WV_SLOW);
 }
 
 void world_obs_unbound(world_obs *o, uint32_t idx, uint32_t now)

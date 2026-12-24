@@ -132,14 +132,16 @@ static void position_line(v2srv *v, v2s_sess *s, const v2_motion *m, int fast)
 {
     v2_fsd_position p;
     const char *alias = fsd_peer_alias(s->peer);
+    const world_ent *x = world_get(v->wd, s->slot);
     if (v2_fsd_from_motion(m, v->now_ms, fast ? V2_POS_FAST : V2_POS_PILOT, &p) != 0)
         return;
     p.rating = s->rating;
     if (!fast) {
         /* the last field of @, always there: 0 if the client gave none */
-        const world_ent *x = world_get(v->wd, s->slot);
         p.flags |= V2_POS_HAS_PDELTA;
-        p.pdelta_ft = x != NULL ? x->pdelta_ft : 0;
+        p.pdelta_ft = x != NULL ? x->slow.pdelta_ft : 0;
+    } else if (x != NULL && x->slow.ground_known) {
+        v2_fsd_set_ground(&p, x->slow.ground_ft);
     }
     if (s->role != V2_ROLE_PILOT) {
         p.kind = V2_POS_ATC;
@@ -370,6 +372,8 @@ static void on_client_position(void *ud, uint64_t id, slice line)
     v2_resolver r;
     v2_fsd_result res;
     world_ent *e;
+    int32_t ground = 0;
+    int low;
     if (c == NULL || (e = world_get(v->wd, c->slot)) == NULL)
         return;
     memset(&r, 0, sizeof r);
@@ -387,6 +391,8 @@ static void on_client_position(void *ud, uint64_t id, slice line)
     if (res.pos.kind == V2_POS_PILOT && (res.pos.flags & V2_POS_HAS_PDELTA) &&
         res.pos.pdelta_ft >= -V2_PDELTA_MAX_FT && res.pos.pdelta_ft <= V2_PDELTA_MAX_FT)
         v2s_pdelta_set(v, c->slot, &c->pd, res.pos.pdelta_ft);
+    if ((low = v2_fsd_ground(&res.pos, &ground)) >= 0)
+        v2s_ground_set(v, c->slot, low, ground);
     if (res.pos.kind == V2_POS_ATC) {
         world_scope sc;
         world_scope_default(&sc, res.pos.facility, (uint32_t)res.pos.vis_range_nm * V2_NM_CM);

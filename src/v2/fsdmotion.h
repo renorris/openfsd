@@ -42,4 +42,14 @@ int v2_motion_from_fsd(const v2_fsd_position *p, uint32_t t0, v2_motion *truth);
  * are left 0 for the caller. Returns 0, or -1 for another kind. */
 int v2_fsd_from_motion(const v2_motion *m, uint32_t now, int kind, v2_fsd_position *out);
 
+/* The real height above ground of p (^ #SL #ST from v2_fsd_from_motion),
+ * from the terrain below the aircraft. One that does not go with its
+ * altitude changes nothing. */
+void v2_fsd_set_ground(v2_fsd_position *p, int32_t ground_ft);
+
+/* The terrain below the sender of p, feet: 1, or 0 if it is not low enough
+ * for that (GROUND) or its height above ground cannot be right, or -1 if a
+ * line of this kind does not say. */
+int v2_fsd_ground(const v2_fsd_position *p, int32_t *ground_ft);
+
 #endif

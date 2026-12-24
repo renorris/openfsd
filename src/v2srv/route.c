@@ -723,6 +723,16 @@ static void on_pressure_delta(v2s_sess *s, const v2_msg *m)
     v2s_pdelta_set(s->srv, s->slot, &s->pd, m->u.pdelta.delta_ft);
 }
 
+/* The terrain below the own aircraft. The decoder checked the range. */
+static void on_ground(v2s_sess *s, const v2_msg *m)
+{
+    if (s->role != V2_ROLE_PILOT || m->u.ground.handle != 0) {
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Only for your own aircraft");
+        return;
+    }
+    v2s_ground_set(s->srv, s->slot, m->u.ground.known, m->u.ground.ground_ft);
+}
+
 static void on_label_set(v2s_sess *s, v2_msg *m)
 {
     v2srv *v = s->srv;
@@ -919,6 +929,7 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
     case V2_MSG_ATC_CONFIG: on_atc_config(s, &m); break;
     case V2_MSG_VIS_CENTER: on_vis_center(s, &m); break;
     case V2_MSG_PRESSURE_DELTA: on_pressure_delta(s, &m); break;
+    case V2_MSG_GROUND: on_ground(s, &m); break;
     case V2_MSG_SECTOR_CLAIM:
         if (!is_atc(s)) {
             refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");
