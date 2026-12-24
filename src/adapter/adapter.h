@@ -52,8 +52,19 @@
  * waiting: post to the client's own thread there and drain oa_next on it.
  * wake must not block or call back into the library.
  *
- * ABI: OA_ABI changes only by adding to the end of a struct that begins with
- * its size. Strings are UTF-8. Only the oa_* functions are exported.
+ * ABI: an adapter and the library it was packed with belong together. Both
+ * have OA_ABI compiled in, and oa_new refuses an adapter whose OA_ABI is not
+ * the library's. It stays the same as long as structs change only like this:
+ *   - oa_config, oa_login, oa_own, oa_controller, oa_msg and oa_status begin
+ *     with their size and grow at the end. The library reads and writes no
+ *     more of a struct than its size says; 0 stands for the size it had when
+ *     this OA_ABI began.
+ *   - oa_event grows only as oa_msg does, which is its last field.
+ *   - oa_pose and oa_peer have no size and lie inside oa_event: they never
+ *     grow. A new field takes the place of reserved ones, which are 0 until
+ *     then, so 0 has to mean "not known" in it.
+ *   - oa_plan never changes.
+ * Strings are UTF-8. Only the oa_* functions are exported.
  */
 #ifndef OPENFSD_ADAPTER_ADAPTER_H
 #define OPENFSD_ADAPTER_ADAPTER_H
@@ -75,7 +86,7 @@ extern "C" {
 #define OA_API
 #endif
 
-#define OA_ABI 1
+#define OA_ABI 2
 
 typedef struct oa oa;
 
@@ -101,7 +112,7 @@ enum {
 
 typedef struct {
     uint32_t size;             /* sizeof(oa_config); oa_config_init sets it */
-    uint32_t abi;              /* OA_ABI */
+    uint32_t abi;              /* the adapter's OA_ABI; oa_config_init sets it */
     const char *join_link;     /* "openfsd://host:port#key" */
     const char *state_dir;     /* private directory: device key, resume token, P2P choice; NULL: none */
     const char *client_name;   /* "vPilot 3.12.1": shown to staff and on the account's device list */
@@ -146,6 +157,7 @@ typedef struct {
     char label[16];            /* what the peer's user chose */
     char aircraft[24];         /* ICAO type, if known */
     char real_name[128];
+    int32_t reserved2[8];      /* 0 */
 } oa_peer;
 
 /* Where an aircraft is now, evaluated from its motion model, with every
@@ -170,6 +182,12 @@ typedef struct {
     int32_t flaps;             /* 0..100 percent */
     int32_t engines;           /* bit i: engine i + 1 is running */
     uint32_t age_ms;           /* since the newest update arrived */
+    /* The terrain below the aircraft, above mean sea level, as its own
+     * simulator sees it: only when it is low. have_ground is 0 when it is not
+     * known, and always until the network carries it. */
+    double ground_alt_ft;
+    int32_t have_ground;
+    int32_t reserved[5];       /* 0 */
 } oa_pose;
 
 /* The own aircraft, one simulator frame. Poll the simulator at up to 30 Hz
@@ -194,6 +212,9 @@ typedef struct {
     int32_t lights, config, flaps, engines;
     int32_t have_pressure_alt; /* pressure_alt_ft is the simulator's */
     double pressure_alt_ft;    /* at standard pressure, 29.92 inHg, in the same frame as alt_ft */
+    double ground_alt_ft;      /* the terrain below the aircraft, above mean sea level */
+    int32_t have_ground;       /* ground_alt_ft is the simulator's; not sent until the network carries it */
+    int32_t reserved;          /* 0 */
 } oa_own;
 
 /* The own controller position: call it when anything in it changes. */
@@ -329,7 +350,23 @@ typedef struct {
 
 /* ---- functions ----------------------------------------------------------- */
 
+/* Defaults for every field; do this first. The size and OA_ABI have to be
+ * those the adapter was built with, whatever library it finds, so they are
+ * filled in here and not by the library: use the name as it is, a macro. A
+ * program that calls the exported function itself (another language) zeroes
+ * the struct before, and sets size and abi from its own declarations after. */
 OA_API void oa_config_init(oa_config *cfg);
+static inline void oa_config_defaults(oa_config *cfg)
+{
+    unsigned char *p = (unsigned char *)cfg;
+    size_t i;
+    for (i = 0; i < sizeof *cfg; i++)
+        p[i] = 0;
+    oa_config_init(cfg);
+    cfg->size = (uint32_t)sizeof *cfg;
+    cfg->abi = OA_ABI;
+}
+#define oa_config_init(cfg) oa_config_defaults(cfg)
 /* Start the library's thread. NULL on error; err (may be NULL) says why. */
 OA_API oa *oa_new(const oa_config *cfg, char *err, size_t err_cap);
 /* Log off if online, stop the thread and free. No events or wakes after it. */

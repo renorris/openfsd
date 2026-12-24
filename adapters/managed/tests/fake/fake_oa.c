@@ -102,11 +102,9 @@ static void peer(oa_peer *p, uint64_t id)
     memset(p->real_name, 'n', sizeof p->real_name); /* full: no terminating zero */
 }
 
-void oa_config_init(oa_config *cfg)
+void (oa_config_init)(oa_config *cfg)
 {
-    memset(cfg, 0, sizeof *cfg);
-    cfg->size = sizeof *cfg;
-    cfg->abi = OA_ABI;
+    cfg->size = cfg->abi = 0; /* the adapter's, as in the real library */
     cfg->p2p = OA_P2P_UNSET;
     cfg->hold_s = 60;
     cfg->log_level = OA_LOG_INFO;
@@ -115,6 +113,10 @@ void oa_config_init(oa_config *cfg)
 oa *oa_new(const oa_config *cfg, char *err, size_t err_cap)
 {
     oa *k;
+    if (cfg->abi != OA_ABI) {
+        snprintf(err, err_cap, "ABI %u, not %u", (unsigned)cfg->abi, (unsigned)OA_ABI);
+        return NULL;
+    }
     if (cfg->size != sizeof *cfg || !cfg->join_link || strncmp(cfg->join_link, "openfsd://", 10)) {
         snprintf(err, err_cap, "bad join link: %s", cfg->join_link ? cfg->join_link : "(null)");
         return NULL;
@@ -299,6 +301,8 @@ int oa_pose_now(oa *k, uint64_t session, oa_pose *out)
     out->lon = o->lon;
     out->alt_ft = o->alt_ft;
     out->pressure_alt_ft = o->pressure_alt_ft;
+    out->ground_alt_ft = o->ground_alt_ft;
+    out->have_ground = o->have_ground;
     out->pitch = o->pitch;
     out->bank = o->bank;
     out->heading = o->heading;

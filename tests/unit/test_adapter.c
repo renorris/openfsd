@@ -2508,6 +2508,168 @@ static void test_p2p(void)
     h_free(&h);
 }
 
+/* ---- adapters of other builds ("ABI" in adapter.h) ------------------------------------------- */
+
+static int all_zero(const void *p, size_t n)
+{
+    const unsigned char *c = p;
+    while (n > 0 && c[n - 1u] == 0)
+        n--;
+    return n == 0;
+}
+
+/* A caller's struct of n bytes, all of them set: the address sanitizer sees any other byte that is
+ * read or written. */
+static void *theirs_of(size_t n)
+{
+    void *p = malloc(n);
+    if (p == NULL)
+        exit(1);
+    memset(p, 0xa5, n);
+    return p;
+}
+
+static void test_abi(void)
+{
+    static const uint32_t others[] = {0, 1, OA_ABI + 1, 0xffffffffu};
+    oa_config cfg;
+    char err[200], tiny[8];
+    size_t i;
+    T_CASE("adapter ABI: the size and the ABI in the configuration are the adapter's own");
+    memset(&cfg, 0xa5, sizeof cfg);
+    oa_config_init(&cfg);
+    T_ASSERT(cfg.size == sizeof cfg && cfg.abi == OA_ABI);
+    T_ASSERT(cfg.p2p == OA_P2P_UNSET && cfg.hold_s == 60 && cfg.log_level == OA_LOG_INFO && cfg.position_ms == 0);
+    T_ASSERT(cfg.join_link == NULL && cfg.state_dir == NULL && cfg.wake == NULL && cfg.log == NULL && cfg.ud == NULL);
+
+    T_CASE("adapter ABI: the library refuses an adapter that was built with another one");
+    cfg.join_link = "openfsd://nonsense";
+    for (i = 0; i < sizeof others / sizeof others[0]; i++) {
+        cfg.abi = others[i];
+        T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL);
+        T_ASSERT(strstr(err, "do not belong together: install the adapter again (library ABI ") != NULL);
+        T_ASSERT(err[strlen(err) - 1u] == ')' && strlen(err) < 128u); /* whole, in a buffer like the one in docs/adapters.md */
+        T_ASSERT(oa_new(&cfg, tiny, sizeof tiny) == NULL && strlen(tiny) == sizeof tiny - 1u);
+        T_ASSERT(oa_new(&cfg, NULL, 0) == NULL);
+    }
+    (oa_config_init)(&cfg); /* the exported function alone does not say who calls */
+    T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strstr(err, "do not belong together") != NULL);
+    oa_config_init(&cfg);
+    cfg.size = (uint32_t)offsetof(oa_config, ud);
+    T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strstr(err, "oa_config_init") != NULL);
+
+    T_CASE("adapter ABI: structs with a size may be shorter or longer than the library's");
+    {
+        const size_t old_own = offsetof(oa_own, ground_alt_ft), old_ev = offsetof(oa_event, text);
+        hub *hb = hub_new(NULL, NULL);
+        const size_t old_st = offsetof(oa_status, callsign);
+        oa_own *own, got;
+        oa_event *ev, sev;
+        oa_status st;
+        void *old; /* only as long as an older adapter's struct */
+        oa_login l;
+        oa_peer pi, *found;
+        oa_pose *pose;
+        hub_peer *pp;
+        v2_motion m;
+        track tr;
+        uint64_t t;
+        const uint64_t base = 50 * SEC;
+        memset(&got, 0, sizeof got);
+        got.size = (uint32_t)old_own;
+        got.lat = LAT0;
+        got.have_pressure_alt = 1;
+        got.pressure_alt_ft = 1234.0;
+        got.have_ground = 1; /* beyond its size: not the library's business */
+        old = theirs_of(old_own);
+        memcpy(old, &got, old_own);
+        T_EQ_INT(hub_set_own(hb, old, 1), 0);
+        T_ASSERT(hub_take_own(hb, &got, &t) && got.pressure_alt_ft == 1234.0 && got.have_pressure_alt == 1);
+        T_ASSERT(got.have_ground == 0 && got.ground_alt_ft == 0.0 && got.reserved == 0);
+        free(old);
+        own = theirs_of(sizeof *own + 64u);
+        memset(own, 0, sizeof *own);
+        own->size = (uint32_t)sizeof *own + 64u;
+        own->have_ground = 1;
+        own->ground_alt_ft = 242.0;
+        T_EQ_INT(hub_set_own(hb, own, 1), 0);
+        T_ASSERT(hub_take_own(hb, &got, &t) && got.have_ground == 1 && got.ground_alt_ft == 242.0);
+        own->size = 0;
+        T_EQ_INT(hub_set_own(hb, own, 1), 0);
+        T_ASSERT(hub_take_own(hb, &got, &t) && got.ground_alt_ft == 242.0);
+        free(own);
+
+        memset(&l, 0, sizeof l);
+        l.size = sizeof l;
+        l.role = OA_PILOT;
+        l.callsign = "EIN1";
+        l.password = "pw";
+        l.cid = 1;
+        T_EQ_INT(hub_connect(hb, &l), 0);
+        hub_clock(hb, base, 0);
+        hub_session(hb, OA_EV_CONNECTING, 0, 0, "");
+        hub_session(hb, OA_EV_ONLINE, 0, 7, "");
+        memset(&pi, 0, sizeof pi);
+        pi.session = 9;
+        pi.kind = OA_PILOT;
+        cut(pi.callsign, sizeof pi.callsign, "BAW1");
+        pp = hub_peer_add(hb, &pi, 9);
+        memset(&got, 0, sizeof got);
+        got.size = sizeof got;
+        straight(0.0, &got);
+        track_init(&tr);
+        T_EQ_INT(track_feed(&tr, &got, base, (uint32_t)(base / 1000u), &m), 0);
+        hub_heard(hb, base);
+        (void)hub_peer_state(hb, pp, &m, (uint32_t)(base / 1000u));
+        hub_peer_show(hb, pp);
+
+        memset(&sev, 0, sizeof sev);
+        sev.size = (uint32_t)old_ev;
+        old = theirs_of(old_ev);
+        memcpy(old, &sev, old_ev);
+        T_EQ_INT(hub_next(hb, base, old), 1);
+        memcpy(&sev, old, old_ev);
+        T_ASSERT(sev.type == OA_EV_CONNECTING && sev.size == old_ev);
+        free(old);
+        ev = theirs_of(sizeof *ev);
+        ev->size = 0;
+        T_ASSERT(hub_next(hb, base, ev) == 1 && ev->type == OA_EV_ONLINE && ev->size == sizeof *ev);
+        free(ev);
+        ev = theirs_of(sizeof *ev + 64u);
+        ev->size = (uint32_t)sizeof *ev + 64u;
+        T_ASSERT(hub_next(hb, base, ev) == 1 && ev->type == OA_EV_PEER_APPEAR && ev->size == sizeof *ev);
+        T_ASSERT(((unsigned char *)ev)[sizeof *ev] == 0xa5);
+        memset(&st, 0, sizeof st);
+        st.size = (uint32_t)old_st;
+        old = theirs_of(old_st);
+        memcpy(old, &st, old_st);
+        hub_get_status(hb, old);
+        memcpy(&st, old, old_st);
+        T_ASSERT(st.state == 2 && st.size == old_st);
+        free(old);
+
+        T_CASE("adapter ABI: reserved fields and the ground are 0 until there is something in them");
+        T_ASSERT(all_zero(ev->pose.reserved, sizeof ev->pose.reserved) && ev->pose.have_ground == 0 &&
+                 ev->pose.ground_alt_ft == 0.0);
+        T_ASSERT(all_zero(ev->peer.reserved2, sizeof ev->peer.reserved2) && ev->peer.reserved == 0);
+        T_ASSERT(ev->reserved == 0);
+        free(ev);
+        pose = theirs_of(sizeof *pose);
+        T_EQ_INT(hub_pose(hb, 9, base, pose), 0);
+        T_ASSERT(pose->alt_ft != 0.0 && pose->have_ground == 0 && pose->ground_alt_ft == 0.0);
+        T_ASSERT(all_zero(pose->reserved, sizeof pose->reserved));
+        free(pose);
+        found = theirs_of(sizeof *found);
+        T_EQ_INT(hub_find(hb, "BAW1", found), 0);
+        T_ASSERT(found->session == 9 && found->reserved == 0 && all_zero(found->reserved2, sizeof found->reserved2));
+        memset(found, 0xa5, sizeof *found);
+        T_EQ_INT((int)hub_peers(hb, found, 1), 1);
+        T_ASSERT(found->session == 9 && found->reserved == 0 && all_zero(found->reserved2, sizeof found->reserved2));
+        free(found);
+        hub_free(hb);
+    }
+}
+
 void suite_adapter(void)
 {
     test_login();
@@ -2528,5 +2690,6 @@ void suite_adapter(void)
     test_stand();
     test_queue();
     test_pressure();
+    test_abi();
     test_library();
 }

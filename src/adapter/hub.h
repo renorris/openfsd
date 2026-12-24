@@ -38,6 +38,10 @@
 #define HUB_ENDS_MAX 64u               /* OFFLINE events waiting: no new session meanwhile */
 #define HUB_PASSWORD_MAX 2048u
 
+/* The size of a struct up to and with a field: with the last field a struct
+ * had when OA_ABI began, what its size 0 stands for. */
+#define HUB_FIRST(type, last) (offsetof(type, last) + sizeof(((type *)0)->last))
+
 typedef struct hub hub;
 typedef struct hub_node hub_node;
 

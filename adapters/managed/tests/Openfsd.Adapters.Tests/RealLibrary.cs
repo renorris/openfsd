@@ -184,7 +184,7 @@ namespace Openfsd.Adapters.Tests
             }, (l, t) => Console.WriteLine("library: " + t)))
             {
                 pi.Do("connect pilot PRB1 " + pilot + " " + password + " Probe Pilot", "wait online",
-                    "xpdr ident 4321", "lights 90", "config 3", "flaps 40", "engines 3", "pos 53.42 -6.27 5000 90 250 600");
+                    "xpdr ident 4321", "lights 90", "config 3", "flaps 40", "engines 3", "pressure 359", "pos 53.42 -6.27 5000 90 250 600");
                 tw.Do("connect atc:3 EIDW_TWR " + atc + " " + password + " Tower Person", "wait online",
                     "controller 4 50 118600,121805 53.421 -6.27");
                 pi.Wait("\"ev\":\"online\"");
@@ -236,7 +236,8 @@ namespace Openfsd.Adapters.Tests
                 Near(0, q.vn, 1, "vn");
                 Near(600 * 0.3048 / 60, q.vu, 0.1, "vu");
                 Near(5000, q.alt_ft, 300, "alt_ft");
-                Near(q.alt_ft, q.pressure_alt_ft, 1, "pressure_alt_ft (the probe gives none)");
+                Near(q.alt_ft + 359, q.pressure_alt_ft, 1, "pressure_alt_ft");
+                Assert.True(q.have_ground == 0 && q.ground_alt_ft == 0, "the ground: not known yet");
                 Assert.True(q.lon > -6.27 && q.lon < -6.2, "lon " + q.lon);
                 Assert.Equal(4321, q.squawk, "squawk");
                 Assert.Equal(OaXpdr.Ident, q.xpdr, "xpdr");
@@ -254,6 +255,7 @@ namespace Openfsd.Adapters.Tests
                 Near(me.lat, Num(j, "lat"), 0.0008, "own lat");
                 Near(me.lon, Num(j, "lon"), 0.0012, "own lon");
                 Near(me.alt_ft, Num(j, "alt_ft"), 20, "own alt_ft");
+                Near(Num(j, "alt_ft") - 200, Num(j, "pressure_alt_ft"), 1, "own pressure_alt_ft");
                 Near(3.5, Num(j, "pitch"), 0.1, "own pitch");
                 Near(-11.5, Num(j, "bank"), 0.1, "own bank");
                 Near(45, Num(j, "heading"), 0.2, "own heading");
