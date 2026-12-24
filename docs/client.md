@@ -1,9 +1,10 @@
 # openfsd client
 
-`openfsd-client` is a desktop program for watching a [v2](protocol-v2.md) network. You log in as an
-observer and see a live traffic map. You can also chat by private message and on frequencies, read
-flight plans, find anyone on the network by callsign, and see your connection's state, including
-peer to peer. It needs no simulator. It is a native program, written in C like the server: a
+`openfsd-client` is the desktop program for using a [v2](protocol-v2.md) network. You click the
+network's join link, sign in once, and start the pilot or controller client you already have from it
+([which ones work](adapters.md#which-clients-work)). It also has a live traffic map: as an observer you
+can watch the network, chat by private message and on frequencies, read flight plans and find anyone
+by callsign. The map needs no simulator. It is a native program, written in C like the server: a
 launcher for your networks and accounts, and a map window for each network you open. It uses
 [Nuklear](https://github.com/Immediate-Mode-UI/Nuklear) for the interface and
 [GLFW](https://www.glfw.org/) with OpenGL to draw it, and both are vendored under `third_party/`.
@@ -22,17 +23,18 @@ key. Later logins sign with the key, and the password is never written anywhere.
 
 ## Installing
 
-Download the client from the [latest release](https://github.com/renorris/openfsd/releases/latest).
-None of them needs an administrator, and each updates itself afterwards (see *Updates*).
+Download the client from the [releases page](https://github.com/renorris/openfsd/releases). The notes
+of each release list the files it has for each system. None of them needs an administrator, and each
+updates itself afterwards (see *Updates*).
 
 | System | Download | Then |
 |---|---|---|
-| Windows 10 or 11 (64-bit) | `openfsd-client-setup-windows-x86_64.exe` | Run it. It installs for you alone, in `%LOCALAPPDATA%\Programs\openfsd-client`, with a Start menu entry and an entry in *Apps & features* to remove it. Tick *vPilot adapter* to fly vPilot on the network too (ticked already where vPilot is installed); see *Programs and adapters*. Windows may warn about an unknown publisher: choose *More info*, then *Run anyway* |
-| macOS 11 or later (Apple silicon or Intel) | `openfsd-client-macos.dmg` | Open it and drag *openfsd client* to *Applications*. The first time, right-click it and choose *Open*: the app is not notarized by Apple |
+| Windows 10 or 11 (64-bit) | `openfsd-client-setup-windows-x86_64.exe` | Run it and press *Install*, then *Finish*. It installs for you alone, in `%LOCALAPPDATA%\Programs\openfsd-client`, with a Start menu entry and an entry in *Apps & features* to remove it. Windows may warn about an unknown publisher: choose *More info*, then *Run anyway* |
 | Linux (x86_64 or aarch64, X11 or XWayland) | `openfsd-client-linux-ARCH.tar.gz` | Unpack it and run `sh install.sh` inside: the client goes in `~/.local/lib/openfsd-client`, the command `openfsd-client` in `~/.local/bin`, and an entry in your applications menu. `sh install.sh --remove` takes it away |
+| macOS 11 or later (Apple silicon or Intel) | `openfsd-client-macos.dmg`, in releases that list it | Open it and drag *openfsd client* to *Applications*. The first time, right-click it and choose *Open*: the app is not notarized by Apple. Not every release has a macOS file; without one, [build it](#building) with `make client` |
 
-Every release also has the bare program (`openfsd-client-windows-x86_64.exe`,
-`openfsd-client-linux-ARCH`), which runs from anywhere. Uninstalling keeps your settings and
+The bare program (`openfsd-client-windows-x86_64.exe`, `openfsd-client-linux-ARCH`) is there too, and
+runs from anywhere. Installed as in the table, the client also opens join links (*Join links* below). Uninstalling keeps your settings and
 device key (see *Settings and keys*).
 
 ## Building
@@ -67,55 +69,65 @@ while you watch, and closing it leaves the maps running.
 
 On the left are your saved networks, each with a dot while its map is open (green online, amber
 connecting, red failed), *+ Add a network*, and at the bottom *Updates and adapters* and the
-client's version. On the right is the selected network, in three parts:
+client's version. On the right is the selected network:
 
-**Network.** Once the join link is set this folds into one line (its peer-to-peer choice) with
-*Change*:
+**Account.** Your CID, your password and, if you like, a name shown to others. *Sign in* checks them
+with the server once. Then the account folds into one line with *Change*. The first login with the
+password registers this computer's device key (`DEVICE_KEY_REGISTER`), and later ones sign with the
+key. *Remember the password* keeps it in the operating system's key store: the Windows Credential
+Manager, the macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). It is saved once
+a login with it works, used for every later start on this network, and dropped when you untick this,
+press *Forget password* or remove the network. It is never in a file of the client's. Without a key
+store the box is not offered. A server that cannot be reached says nothing about your account: the
+sign-in stays as it was.
+
+**Your clients.** The pilot and controller clients found on this computer, each with one button
+(*Fly with vPilot*, *Control with VRC*). *Show all* lists the others too, and *Choose its folder* finds
+one that is installed somewhere unusual. The button installs the client's
+[adapter](adapters.md) if it is not here yet, then starts the client with this network and account.
+A line under the client follows it: getting the adapter, starting, open and waiting for you to
+connect, online with its callsign, reconnecting, or what went wrong. It also says when openfsd does
+not work with a client, or with its version, yet. The launcher looks for a client only where its
+installer puts it: Windows' list of installed programs and the usual folders. Each adapter keeps its
+state (its own device key, resume state, log and `status.json`) in a folder with its id in the settings
+directory.
+
+**Traffic map.** Press *Open map*: the map opens in its own window, connected as an observer (*The map*
+below). The callsign is `OBS` and digits of your CID unless you type another (letters, digits, `_` and
+`-`). While it is open the row has *Show* (brings its window to the front) and *Close*, and a line
+follows it as for the clients. Each network can have its own map open at the same time.
+
+**Connection.** Folded into one line with *Change*:
 
 | Field | |
 |---|---|
 | Join link | `openfsd://host:port#key`, as the network publishes it. The key in it is the server's static key; the connection fails if the server cannot prove it holds it |
 | Name | what the launcher calls the network (the join link's host to start with) |
-| Peer to peer | *Off*, *Group* (with a group code) or *Nearby*, as in [peer to peer](p2p.md); a line under it says what each does |
-
-**Account.**
-
-| Field | |
-|---|---|
-| CID | your account |
-| Your name | your real name, shown to others |
-| Password | needed once per program, computer and account, unless the launcher remembers it (below). The map logs in with it and registers this computer's device key (`DEVICE_KEY_REGISTER`); once it has, the field reads *Not needed on this computer* |
-| Remember it in ... | keep the password in the operating system's key store: the Windows Credential Manager, the macOS Keychain, or the Secret Service on Linux (GNOME Keyring, KWallet). It is saved once a login with it works, used for every later start on this network, and dropped when you untick this, press *Forget it* or remove the network. Never in a file of the client's. Without a key store (a Linux desktop with no keyring running) the box is not offered |
-
-**Start.**
-
-- **Traffic map**: type the callsign to show (letters, digits, `_` and `-`, uppercased; `OBS1`, say)
-  and press *Open map*. The map opens in its own window, connected as an observer (*The map* below).
-  While it is open the row shows its callsign with *Show* (brings its window to the front) and
-  *Close*, and a line under it follows it: opening, connecting, online with how it signed in and
-  how much is in view, reconnecting or why it could not connect. One map per network: each network
-  can have its own open at the same time.
-- **vPilot** (Windows, or with Wine below): *Install adapter* when the vPilot adapter is not
-  installed, then *Fly with vPilot*: starts vPilot at once, with the adapter loaded and no window
-  of the adapter's own. vPilot goes online on this network as this account, whatever CID and
-  password vPilot's own settings have; vPilot still chooses the callsign and aircraft in its Connect
-  dialog. The password reaches the adapter on its standard input, never on a command line. A line
-  beside the button follows it: starting, *press Connect in vPilot*, signing in, online as its
-  callsign, reconnecting, or what went wrong. The Start menu's *vPilot (openfsd)*
-  (`openfsd-client --launch vpilot`) starts it on the network the launcher shows, with no window;
-  with no network saved yet it opens the launcher. vPilot's adapter keeps its state (its own device
-  key, resume state, settings copy and `status.json`) in the `vpilot` folder of the settings
-  directory.
+| Peer to peer | *Off*, *Group* (with a group code) or *Nearby*, as in [peer to peer](p2p.md). It works only where the network offers it. The launcher learns that at the first login and says so at the choice when the network does not; the choice is kept |
 
 *Remove this network* is at the bottom; it closes the network's map and forgets its password.
-`--link` on the command line selects the saved network with that link, or starts a new one.
+
+#### Join links
+
+A network's web page has a **Join this network** button. It opens the client with that network filled
+in: the Windows installer, the macOS app and the Linux package register `openfsd://` links for you.
+A client that updated itself from a version without them adds them at its next start (Windows and Linux). If the client runs already, that
+one comes to the front; there is only ever one launcher per settings directory.
+
+A link can come from anywhere, so the client does not trust it:
+
+- It must be exactly a join link. Only its host, port and key are used, written out again from the
+  parsed values. Anything else in it is refused, and nothing in it can become an option of the program.
+- A network you have not saved is shown with its server and the beginning of its key, and nothing
+  is saved or sent until you press *Join* or *Join and sign in*.
+- A link with the key of a saved network at another address asks before the address changes.
 
 **Windows adapters on macOS and Linux (for testing).** With `OPENFSD_CLIENT_WINE` set to a command
 that runs a Windows program (Wine, or a script around a CrossOver bottle), the client counts the
-Windows adapters as this computer's and starts them as `COMMAND PROGRAM ARGUMENTS`; *Fly with
-vPilot* then works as on Windows. `OPENFSD_CLIENT_ADAPTERS=DIR` says where installed adapters are,
-in place of the `adapters` folder beside the client (inside a macOS app bundle nothing may be added).
-A release for macOS or Linux carries no Windows adapter, so that folder is filled by hand.
+Windows adapters as this computer's and starts them as `COMMAND PROGRAM ARGUMENTS`.
+`OPENFSD_CLIENT_ADAPTERS=DIR` says where installed adapters are, in place of the usual folder, and
+`OPENFSD_CLIENT_FIND=FILE` which clients there are (lines `ID DIRECTORY|VERSION`).
+`OPENFSD_CLIENT_KEYSTORE=off` leaves the key store alone.
 
 Options (`openfsd-client --help`):
 
@@ -126,7 +138,9 @@ Options (`openfsd-client --help`):
 | `--password-stdin` | take it from the first line of standard input (how the launcher hands it to a map) |
 | `--p2p off\|group\|nearby`, `--group CODE` | peer-to-peer choice |
 | `--programs` | open the launcher on *Updates and adapters* |
-| `--launch ADAPTER` | start an installed adapter (`vpilot`) and exit |
+| `--all-clients` | show the clients that are not on this computer too |
+| `--launch CLIENT` | press that client's button: `vpilot`, `xpilot`, `swift`, `euroscope`, `vatsys` or `vrc` |
+| `--url LINK` | a join link the user clicked. It must come last |
 | `--config DIR` | settings directory (default `~/.openfsd-client`, `%APPDATA%\openfsd-client` on Windows) |
 | `--size WxH`, `--scale F` | window size in screen units (launcher `920x680`, map `1280x800`); interface scale (default: the screen's, 2 on a Retina display) |
 | `--screenshot FILE --exit-after S` | after `S` seconds, write a PNG of the window to `FILE` and exit |
@@ -149,14 +163,16 @@ the launcher). The map's own options:
 
 The settings directory holds two files, both owner-only:
 
-- `device.key`: this computer's Ed25519 device key. The format is the one `openfsd link` uses, and
-  it is created on first start.
+- `device.key`: this computer's Ed25519 device key. It is created on first
+  start.
 - `client.conf`: one setting per line. The launcher writes it when you change networks, open a
   map, start a program and when it closes. A map writes only its own lines (the device
   registrations and its view, read afresh from the file and written back), and the launcher takes
   those lines from the file before each save of its own, so neither loses the other's. It holds the launcher's networks (`net N KEY VALUE`: `title`, `link`, `cid`, `name`,
-  `label`, `p2p`, `p2p-group`, `remember on|off`, and `saved on` while the key store has its
-  password; `net-selected N`), the map's centre and range, and the networks and accounts this device
+  `label`, `p2p`, `p2p-group`, `remember on|off`, `saved on` while the key store has its password,
+  `signed on|off` for how the last login went, and `p2p-offered on|off` for what the server said then;
+  `net-selected N`), folders you chose for clients (`client-dir ID PATH`), where each adapter's own key
+  is registered (`adapter-key ID NETWORK CID`), the map's centre and range, and the networks and accounts this device
   key is registered for, as `device <network key in hex> <cid>`. The selected network is also
   written as the single lines `link`, `cid`, `label`, `name`, `p2p` and `p2p-group` that clients
   before the launcher used; a file with only those (from such a client) becomes network 1. There is
@@ -176,7 +192,8 @@ owner-only and rewritten every second:
 
 `state` is `connecting`, `online`, `reconnecting`, `failed` or `closed`; `auth` is how it logged
 in (`device`, `password`, or empty before a login); `traffic` is how many sessions are in view; and
-`reason` says why it failed or is reconnecting. The map removes the file when it closes. The
+`reason` says why it failed or is reconnecting. `p2p_offered` (true or false) is there once the server
+has said whether it offers peer to peer. The map removes the file when it closes. The
 launcher reads it to show the map's state, and counts a file older than 4 s as a map that has gone.
 To ask a map to come to the front or close, the launcher writes `show` or `close` to the
 same name with `.cmd`; the map reads and removes it.
@@ -238,42 +255,56 @@ server, a test sets `OPENFSD_CLIENT_UPDATE_URL` (a base URL serving `/releases` 
 and `/download/TAG/FILE`) and `OPENFSD_CLIENT_UPDATE_KEY` (a base64 public key); the client then
 also checks in `--exit-after` runs.
 
-### Programs and adapters
+### Adapters
 
-*Updates and adapters* at the bottom of the launcher's left bar (or `openfsd-client --programs`; on
-Windows the Start menu's *openfsd client - Programs and updates*) shows this client's version, the
-last update check and *Check for updates*, and the **client adapters** for this computer: programs that let a
-pilot client use the network directly ([adapters.md](adapters.md)). Today that is the vPilot adapter,
-on Windows.
+An [adapter](adapters.md) comes when you first press its client's button, and then updates by itself,
+**apart from the client**: when a pilot or controller client publishes a new version, the adapter that
+works with it does not wait for a release of the openfsd client. *Updates and adapters*, at the bottom
+of the launcher's left bar (or `openfsd-client --programs`), lists the installed ones with *Remove*.
 
-| Button | Does |
-|---|---|
-| **Install** | downloads the adapter of this client's own release, checks it against the release's signed manifest, and unpacks it beside the client |
-| **Start** | starts it (`openfsd-client --launch vpilot` does the same, from the Start menu's *vPilot (openfsd)*) |
-| **Update** | shown when the adapter is of another release than the client: installs this client's |
-| **Remove** | removes it |
-
-Adapters follow the client: when the client updates, it brings each installed adapter to the same
-release, downloaded and checked like the client and put in place when the client's new version is.
-An adapter that cannot be downloaded keeps its version and says why on this page; the client
-update goes on. Each adapter is published in every release as `openfsd-adapter-ID-PLATFORM.zip`, its
-files stored uncompressed, and named in the platform's manifest:
-
-```text
-adapter vpilot windows-x86_64 openfsd-adapter-vpilot-windows-x86_64.zip SHA256 SIZE
-```
-
-Clients that predate adapters skip that line. Installed, an adapter lives beside the client:
+The client fetches the **adapter list** shortly after it starts and then every hour, from the release
+named `adapters`. The list is one file, `openfsd-adapters.manifest`, signed with the same release key
+as the client's own manifests. It names each adapter's version, file, size and SHA-256, and the client
+versions it works with. It is used only if the signature holds and its serial number is not lower than
+the last one seen, so an old list cannot be replayed to bring back an old adapter. A new version is
+downloaded, checked and unpacked beside the one in use, and the next start of the client takes it.
 
 | Path | Holds |
 |---|---|
-| `adapters/ID/VERSION/` | the adapter's files, one directory per release |
+| `adapters/ID/VERSION/` | the adapter's files, one directory per version |
 | `adapters/ID/current` | the version in use |
-| `adapters/ID/previous` | the one before, whose directory the client removes at its next start (an adapter still running keeps its files until then) |
+| `adapters/ID/old` | versions to remove once nothing runs them |
 
-The client unpacks a zip only if every entry is stored, unencrypted, matches its CRC-32 and has a
-plain relative name (no `..`, no absolute path, no drive, no backslash). A build made with
-`make client` installs no adapters: it has no release to take them from.
+The `adapters` folder is beside the client on Windows and in the settings directory elsewhere. A zip is
+unpacked only if every entry is stored, unencrypted, matches its CRC-32 and has a plain relative name
+(no `..`, no absolute path, no drive, no backslash).
+
+Clients released before the adapter list keep updating themselves as before. They ignore the
+`adapters` release.
+
+### Publishing adapters
+
+What is specific to a client is not in this repository, so CI cannot build adapters. The maintainer
+builds them, and a workflow checks, signs and publishes them:
+
+```sh
+export OPENFSD_ADAPTERS_PRIVATE=~/adapters-private
+tools/adapters-release.sh vrc=1.0.2 vpilot=1.3.0       # build and check only
+tools/adapters-release.sh --publish vrc=1.0.2          # and publish
+tools/adapters-release.sh --publish --remove vrc       # take one off the list
+```
+
+1. The script runs each adapter's `package.sh` and checks the result (`tools/adapter-check.py`): only
+   files an adapter may have, no debug symbols, nothing named like a file of the client's own, no path
+   of the maintainer's computer.
+2. With `--publish` it uploads the zips to the release `adapters` and pushes an annotated tag
+   `adapters-N`, whose message has each file's SHA-256 and size.
+3. `.github/workflows/adapters.yml` downloads the zips, checks them against those lines, adds them to
+   the published list, signs it with the release key and publishes it. It refuses a serial that does
+   not follow the last one, and other bytes under a version already published.
+
+`--needs vX.Y.Z` says which openfsd client an adapter needs at least. An older one says that it has to
+update first.
 
 ### Trying it without a network
 
@@ -347,7 +378,7 @@ The code is in three layers under `src/gui/`. Only the window layer knows about 
 with `--map`, the network's settings on the command line and the password on its standard input
 (never on a command line or in the environment). The launcher then follows the map through its
 status file and sends it `show` and `close` (*Settings and keys*). A map that crashes takes only
-its own window; the launcher, other maps and vPilot go on. Passwords stay the launcher's
+its own window; the launcher, other maps and your clients go on. Passwords stay the launcher's
 business: when a map reports that a login with a typed password worked, the launcher keeps the
 password in the key store if the network says so.
 
@@ -363,7 +394,12 @@ password in the key store if the network says so.
 | `fonts.c` | the fonts, compiled in from `third_party/fonts/` | |
 | `backend_glfw.c` | the window, input, HiDPI, fonts and OpenGL drawing; the only file with platform or GL code | the smoke test below |
 | `main.c` | options; runs the launcher or a map | |
-| `launcher.c` | the launcher: settings, the key store, starting maps and vPilot and following them, updates and adapters | |
+| `launcher.c` | the launcher: settings, the key store, starting maps and clients and following them, updates | `tests/gui/launcher.sh` |
+| `request.c` | join links and requests from a second start, and how a link stands to the saved networks. No I/O | `tests/unit/test_gui_clients.c` |
+| `signin.c` | one login to check an account, in a process of its own (`--sign-in`) | `tests/gui/launcher.sh` |
+| `adapters.c`, `clistat.c` | the six clients and how each is found; a client's row: its state, words and button. No I/O | `tests/unit/test_gui_clients.c` |
+| `clients.c` | finds the clients, starts their adapters and reads what they say | `make clients-check` |
+| `adchan.c`, `fetch.c` | the adapter list and the adapters on this computer; downloads with `curl` | `make clients-check`, `make adapters-check` |
 | `mapwin.c` | a map window: its session, its status file, the main loop | |
 | `update.c` | updates, the pure half: version order, channels, picking the release from GitHub's list, reading and checking a signed manifest | `tests/unit/test_gui_update.c` |
 | `updater.c`, `platform.c` | updates, the rest: runs `curl` as a child process polled from the main loop (no threads), checks the download, swaps the program; `platform.c` has the processes, files and paths for POSIX and Win32 | the update drills below |
@@ -471,6 +507,20 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   choice, picking a release (drafts, channels, skipped versions, missing manifests), manifest
   signatures (a changed byte, the wrong key, a different version or platform) and the update lines
   of `client.conf`.
+- `test_gui_clients.c` (`make test`, `make asan`) checks finding each client (registry, installed
+  programs, usual folders, none), every state and wording of a client's row, status files, join links
+  and command lines (quotes, extra arguments, control characters, near misses), requests between two
+  starts, and the settings for all of it.
+- `make clients-check` runs the code that starts adapters against one that follows the contract with
+  no client behind it, and installs adapters from a local release server with a list signed by a test
+  key. `make adapters-check` tests the publishing scripts: packages that must be refused, serials,
+  signatures and changed files. CI runs both.
+- `tests/gui/launcher.sh DIR` (by hand: it opens windows) walks through the launcher against a real
+  server and leaves a screenshot of each step in `DIR/shots`.
+- `tests/gui/windows.ps1` (by hand, on a Windows desktop, as an ordinary user) is the whole way in with
+  the real mouse and keyboard: the installer, *Join this network* in a browser, signing in, a
+  client's button, a second click on a link, and the uninstaller. `tests/gui/windows-pack.sh DIR`
+  makes what it needs.
 - **Update drills** (by hand, with a local release server and a test key): a `v8.0.0` client finds
   `v9.0.0`, downloads and checks it, shows the banner and installs it when it closes, on macOS (the
   `.app`) and on Linux (after the tarball's `install.sh`, under Xvfb). A download changed after
@@ -487,8 +537,8 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
 
 ## Limits
 
-- An observer only; no pilot or controller roles (use [openfsd link](link.md) with a pilot or ATC
-  client for those).
+- The map is an observer only. To fly or control, start a pilot or controller client
+  ([adapters](adapters.md)).
 - The base map has coastlines and land borders only: no airports, airspace, lakes or rivers.
 - Natural Earth draws borders as the line of control in force, which some countries dispute.
 - ASCII and Latin-1 text, and a few symbols (dashes, arrows, quotes): other characters show as `?`
