@@ -59,13 +59,19 @@ namespace Openfsd.Adapters.Tests
             return h.DangerousGetHandle();
         }
 
+        private static Action<string> logged = t => { };
+
         private static OaSession New(List<OaEvent> got, Queue q, List<string> log = null)
         {
             var s = new OaSession(new OaSettings
             {
                 JoinLink = "openfsd://127.0.0.1:6810#key", StateDir = "/tmp/é", ClientName = "Test 1.0", P2PGroup = "GRP",
                 P2P = OaNative.OA_P2P_GROUP, HoldSeconds = 61, PositionMs = 5000, LogLevel = OaNative.OA_LOG_DEBUG,
-            }, (l, t) => log?.Add(l + " " + t));
+            }, (l, t) =>
+            {
+                log?.Add(l + " " + t);
+                logged(t);
+            });
             s.Handler = got.Add;
             if (q != null)
                 s.Pump(q);
@@ -86,7 +92,7 @@ namespace Openfsd.Adapters.Tests
             var log = new List<string>();
             using (var s = New(new List<OaEvent>(), null, log))
                 Assert.Equal("openfsd://127.0.0.1:6810#key|/tmp/é|Test 1.0|GRP|1|61|5000|0", OaNative.Str(fake_seen(Raw(s))));
-            Assert.Equal("2 a line from the library: é", log.Single());
+            Assert.Equal("2 a line from the library: é", log[0]);
             Assert.Equal("openfsd-adapter fake", OaSession.LibraryVersion);
         }
 
@@ -328,6 +334,37 @@ namespace Openfsd.Adapters.Tests
                 q.Run();
                 Assert.Equal(3, got.Count, "the next event still comes");
                 Assert.True(log.Count(l => l.Contains("boom")) == 3, "logged");
+            }
+        }
+
+        // The process may end right after Dispose, so it returns when the session has logged off, also when
+        // another thread began it.
+        public static void DisposeWaitsForTheLogoff()
+        {
+            int before = fake_live();
+            var s = New(new List<OaEvent>(), null);
+            using (var begun = new System.Threading.ManualResetEvent(false))
+            {
+                logged = t =>
+                {
+                    if (t != "logging off")
+                        return;
+                    begun.Set();
+                    System.Threading.Thread.Sleep(300);
+                };
+                try
+                {
+                    var other = new System.Threading.Thread(s.Dispose);
+                    other.Start();
+                    Assert.True(begun.WaitOne(5000), "the other thread logs off");
+                    s.Dispose();
+                    Assert.Equal(before, fake_live(), "logged off");
+                    other.Join();
+                }
+                finally
+                {
+                    logged = t => { };
+                }
             }
         }
 

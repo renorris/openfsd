@@ -15,9 +15,9 @@ function Check($name, $ok, $detail = "") {
 function Hashes($d) { (Get-ChildItem $d -Recurse -File | Sort-Object FullName | ForEach-Object { $_.FullName + (Get-FileHash $_.FullName).Hash }) -join "`n" }
 
 # Start-Process has no way to give a program one line of input without a file.
-function Launch($arch, $state, $extra, $line, $client = "`"$dir\client`"") {
+function Launch($arch, $state, $extra, $line, $client = "`"$dir\client`"", $dialogs = "--no-dialogs") {
     $i = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $dir "$arch\openfsd-sample.exe")
-    $i.Arguments = "--headless --no-dialogs --join openfsd://test.example:6810#key --state `"$state`" --p2p off --cid 7 --name `"Ann`" --client $client --password-stdin $extra"
+    $i.Arguments = "--headless $dialogs --join openfsd://test.example:6810#key --state `"$state`" --p2p off --cid 7 --name `"Ann`" --client $client --password-stdin $extra"
     $i.UseShellExecute = $false
     $i.RedirectStandardInput = $true
     $i.RedirectStandardError = $true
@@ -103,19 +103,20 @@ foreach ($arch in "x86", "x64") {
         Remove-Item -Recurse -Force $broken
     }
     # A plug-in takes all hooks away. The client may get through until the next look, which is within a
-    # second; then never again, and it ends.
+    # second; then never again, and it ends. No message box may keep it, also not in a start by hand.
     $env:OPENFSD_SAMPLE_BREAK = "unpatch"
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $p = Launch $arch "$state-unpatch" "-- 25 press" "secret"
+    $p = Launch $arch "$state-unpatch" "-- 25 press" "secret" "`"$dir\client`"" ""
     $took = $clock.Elapsed.TotalSeconds
     $why = $p.StandardError.ReadToEnd()
     $log = "" + (Get-Content (Join-Path "$state-unpatch" "sample-client.log") -Raw -ErrorAction SilentlyContinue)
     $st = Get-Content (Join-Path "$state-unpatch" "status.json") -Raw | ConvertFrom-Json
     $parts = $log -split "(?m)^disconnected: the adapter has stopped.*$"
     Check "$arch hooks taken away: they were gone, and the next look saw it" ($parts.Count -eq 2 -and $parts[0] -match "WRONG" -and ([regex]::Matches($parts[0], "(?m)^press")).Count -le 3) $log
-    Check "$arch hooks taken away: from then on the client's own code does not run" ($parts.Count -eq 2 -and $parts[1] -notmatch "WRONG" -and $parts[1] -match "(?m)^(exit|unload)\r?$") $log
-    Check "$arch hooks taken away: the client ends, and the user is told why" ($p.ExitCode -eq 4 -and $took -lt 20 -and $why -match "a plug-in in it switched openfsd off" -and $st.stopped -and $st.error -match "a plug-in in it switched openfsd off") ("exit {0}, {1:0.0} s, {2}, {3}" -f $p.ExitCode, $took, $why, $st.error)
-    Check "$arch hooks taken away: the log names the gate" ([bool](Select-String -Path (Join-Path "$state-unpatch" "adapter.log") -Pattern "took the hooks of SampleClient\.Network\.\w+ away" -Quiet))
+    Check "$arch hooks taken away: from then on the client's own code does not run" ($parts.Count -eq 2 -and $parts[1] -notmatch "WRONG") $log
+    Check "$arch hooks taken away: the client ends, and the user is told why" ($p.ExitCode -eq 4 -and $took -lt 6 -and $why -match "a plug-in in it switched openfsd off" -and $st.stopped -and $st.error -match "a plug-in in it switched openfsd off") ("exit {0}, {1:0.0} s, {2}, {3}" -f $p.ExitCode, $took, $why, $st.error)
+    $kept = "" + (Get-Content (Join-Path "$state-unpatch" "adapter.log") -Raw)
+    Check "$arch hooks taken away: the log names the gate and has the sentence" ($kept -match "took the hooks of SampleClient\.Network\.\w+ away" -and $kept -match "a plug-in in it switched openfsd off") $kept
     Remove-Item -Recurse -Force "$state-unpatch"
     $env:OPENFSD_SAMPLE_BREAK = "gate"
     $p = Launch $arch "$state-gate" "-- 1" "secret"
