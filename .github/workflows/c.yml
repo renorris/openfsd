@@ -82,7 +82,7 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y mingw-w64
-      - run: make -j"$(nproc)" clients-check adapters-check pixelformat-check
+      - run: make -j"$(nproc)" clients-check pixelformat-check
       - name: Each part's own build and tests
         run: |
           ran=0
@@ -95,6 +95,8 @@ jobs:
           done
           echo "$ran parts"
           [ "$ran" -gt 0 ]
+      # after the parts: it needs the Harmony that adapters/managed restored
+      - run: make adapters-check NEED_HARMONY=1
 
   windows-native:
     runs-on: windows-latest

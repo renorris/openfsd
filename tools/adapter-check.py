@@ -11,7 +11,8 @@
   adapter-check.py zip ZIP ID
       a downloaded package: its entries, then the same checks
 
-An adapter ships its own program and libraries, Harmony, and licence texts.
+An adapter ships its own program and libraries, Harmony exactly as its makers
+publish it, and licence texts.
 Refused: anything else (FILE may allow more names, one per line), anything
 named like one of the six clients' own files or equal to a file under the
 --clients directory, debug symbols (separate, or still inside a program),
@@ -20,6 +21,7 @@ a path below anyone's home directory or the name of the private directory
 (adapters/native/build.sh --stub and --test-faults).
 """
 import argparse
+import hashlib
 import os
 import re
 import struct
@@ -31,7 +33,12 @@ LAUNCHER = {"vpilot": "OpenfsdVpilot.exe"}  # the others: openfsd-ID.exe
 CLIENTS = ("vpilot", "xpilot", "swift", "euroscope", "vatsys", "vrc")
 OURS = re.compile(r"openfsd[a-z0-9._-]*\.(exe|dll|exe\.config|txt)", re.I)
 TEXTS = re.compile(r"(licen[cs]e|copying|notice|readme)[a-z0-9._-]*", re.I)
-OTHERS = {"0harmony.dll", "link.dll", "harmony.txt"}
+OTHERS = {"0harmony.dll", "link.dll", "harmony.txt", "monocypher.txt"}
+# 0Harmony.dll is shipped as it comes, with its makers' own symbol reference and path in it: known by the
+# SHA-256 of the file in the NuGet package that adapters/managed locks. Another version: look at the file first.
+HARMONY = {
+    "e96fc01100b6bbdc094b900efe47850cf97aa9df7c6a78cbe723b1decf5a506a",  # Lib.Harmony 2.3.3, lib/net472
+}
 SYMBOLS = (".pdb", ".dbg", ".debug", ".map", ".sym", ".lib", ".exp", ".obj", ".o", ".a", ".ilk", ".mdb", ".idb", ".i64")
 HOMES = (r"/Users/[\w.-]", r"/home/[\w.-]", r"[A-Za-z]:[\\/]+[Uu]sers[\\/]+[\w.-]")
 TEST_BUILD = "never publish this file"
@@ -149,6 +156,11 @@ def check_dir(root, ident, allow=(), clients=None):
                 continue
             with open(p, "rb") as f:
                 data = f.read()
+            if low == "0harmony.dll":
+                if hashlib.sha256(data).hexdigest() not in HARMONY:
+                    bad.append(f"{rel}: not the Harmony that adapters/managed pins. If its version was raised: look at "
+                               "the new file, then put its SHA-256 into HARMONY in tools/adapter-check.py")
+                continue
             for other in known.get(len(data), ()):
                 with open(other, "rb") as f:
                     if f.read() == data:

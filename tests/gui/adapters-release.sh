@@ -11,6 +11,8 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$here"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
+# the real Harmony, where NuGet keeps it once adapters/managed was built
+harmony=${NUGET_PACKAGES:-$HOME/.nuget/packages}/lib.harmony/2.3.3/lib/net472/0Harmony.dll
 export HOME=$t/home/someone OPENFSD_ADAPTERS_PRIVATE=$t/made-up-private-parts ADAPTERS_RELEASE_DIRTY=1
 mkdir -p "$HOME" "$t/release" "$t/clients"
 fails=0 checks=0
@@ -52,6 +54,8 @@ while read -r name kind; do
     mkdir -p "\$1/\$(dirname "\$name")"
     case \$kind in
     text) echo "text \$2" >"\$1/\$name" ;;
+    harmony) cp "$harmony" "\$1/\$name" ;;
+    harmony+) cp "$harmony" "\$1/\$name"; printf '\1' | dd of="\$1/\$name" bs=1 seek=4096 conv=notrunc 2>/dev/null ;;
     home) python3 "$t/pe.py" "\$1/\$name"; printf %s "$HOME/src" >>"\$1/\$name" ;;
     has:*) python3 "$t/pe.py" "\$1/\$name"; printf %s "\${kind#has:}" >>"\$1/\$name" ;;
     wide:*) python3 "$t/pe.py" "\$1/\$name"; printf %s "\${kind#wide:}" | iconv -f UTF-8 -t UTF-16LE >>"\$1/\$name" ;;
@@ -90,6 +94,20 @@ for form in has wide; do # as ASCII and as UTF-16
     bad "the private directory's name ($form)" "openfsd-vrc.dll $form:/src/made-up-private-parts/vrc/x.c" "private directory"
     bad "a test build ($form)" "openfsd-vrc.dll $form:never publish this file" "a test build"
 done
+ship vrc "openfsd-vrc.exe" "licenses/openfsd.txt text" "licenses/Harmony.txt text" "licenses/monocypher.txt text" \
+    "LICENSE-MinHook.txt text" "LICENSE-Monocypher.txt text"
+ok "every licence text the builds add" build vrc=1.0.1
+bad "a made-up Harmony" "0Harmony.dll" "not the Harmony that adapters/managed pins"
+if [ -f "$harmony" ]; then
+    ship vrc "openfsd-vrc.exe" "0Harmony.dll harmony"
+    ok "the real Harmony" build vrc=1.0.1
+    bad "the real Harmony with one byte changed" "0Harmony.dll harmony+" "put its SHA-256 into HARMONY"
+    bad "Harmony under another name" "openfsd-vrc.dll harmony" "symbol file"
+elif [ -n "${NEED_HARMONY:-}" ]; then
+    echo "FAIL no $harmony: build adapters/managed first"; fails=$((fails + 1))
+else
+    echo "adapters-release: SKIPPED the real Harmony, not on this computer (adapters/managed/build.sh gets it)"
+fi
 bad "text in a program's clothes" "openfsd-vrc.dll text" "not a Windows program"
 ship vrc "openfsd-vrc.dll"
 refused "no program to start" "openfsd-vrc.exe: missing" build vrc=1.0.1
@@ -114,7 +132,7 @@ eval "$(build/release-sign keygen | awk '$1 == "secret" { print "sec=" $2 } $1 =
 export OPENFSD_RELEASE_SIGNING_KEY=$sec CLIENT_VERIFY_KEY=$pub ADAPTERS_FROM=$t/release
 list=openfsd-adapters.manifest
 ship vrc "openfsd-vrc.exe" "LICENSE.txt text"
-ship vpilot "OpenfsdVpilot.exe" "0Harmony.dll" "licenses/Harmony.txt text"
+ship vpilot "OpenfsdVpilot.exe" "openfsd_adapter.dll" "licenses/Harmony.txt text"
 # message FILE: the lines as the tag's message has them
 message() { { echo "openfsd client adapters, list N"; echo; cat "$t/out/adapters.lines"; echo "-----BEGIN SSH SIGNATURE-----"; } >"$1"; }
 publish() { rm -rf "$t/new"; tools/adapters-publish.sh "$1" "$2" "$t/new"; }
