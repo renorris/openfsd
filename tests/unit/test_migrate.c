@@ -49,7 +49,7 @@ static char *slurp(const char *path, size_t *len)
 
 static void rm_db(const char *path)
 {
-    char p[256];
+    char p[264];
     remove(path);
     snprintf(p, sizeof p, "%s-wal", path);
     remove(p);
@@ -464,7 +464,7 @@ static void test_read_only_wal(buf *rep)
  * the -wal file. */
 static int make_killed(const char *path)
 {
-    char wal[256], copy[256], copy_wal[256];
+    char wal[256], copy[256], copy_wal[264];
     sqlite3 *h = NULL;
     char *a = NULL, *b = NULL;
     size_t na = 0, nb = 0;

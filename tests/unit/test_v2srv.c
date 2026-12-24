@@ -2687,7 +2687,7 @@ static void test_names(void)
 {
     h2 h;
     name_tap nt;
-    tcl *p, *near, *sup, *sup2, *old;
+    tcl *p, *close_by, *sup, *sup2, *old;
     uint8_t kind;
     uint64_t first;
     v2_msg m;
@@ -2702,20 +2702,20 @@ static void test_names(void)
     h.cfg.login_burst = 0; /* one client logs in many times below */
     h_server(&h);
     p = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
-    near = h_client(&h, 1005, "pw", "DLH2", V2_ROLE_PILOT, 1);
+    close_by = h_client(&h, 1005, "pw", "DLH2", V2_ROLE_PILOT, 1);
     sup = h_client(&h, 1000, "pw", "ABC_SUP", V2_ROLE_ATC, 11);
     sup2 = h_client(&h, 1006, "pw", "EIDW_TWR", V2_ROLE_ATC, 4);
     client_caps = 0;
     old = h_client(&h, 1007, "pw", "OLD1", V2_ROLE_PILOT, 1); /* a client of an earlier build */
     client_caps = V2C_CAPS;
     run_for(&h, 2 * SEC);
-    T_ASSERT(p->online && near->online && sup->online && sup2->online && old->online);
+    T_ASSERT(p->online && close_by->online && sup->online && sup2->online && old->online);
     nt.to = p->session;
     fly(p, 53.42, -6.27, 1000.0, 0.0);
-    fly(near, 53.44, -6.27, 1000.0, 0.0);
+    fly(close_by, 53.44, -6.27, 1000.0, 0.0);
     run_for(&h, 3 * SEC);
     /* in view: the binding names it, nothing more is sent */
-    T_EQ_INT(send_text(near, V2_DEST_SESSION, p->session, "near"), 0);
+    T_EQ_INT(send_text(close_by, V2_DEST_SESSION, p->session, "near"), 0);
     run_for(&h, 1 * SEC);
     T_EQ_STR(p->from_cs, "DLH2");
     T_EQ_INT(nt.names, 0);
@@ -2766,7 +2766,7 @@ static void test_names(void)
     T_CASE("v2srv a flight plan brings its aircraft's callsign; an error names nobody");
     nt.to = sup->session;
     nt.names = 0;
-    file_plan(near, "NIMAT L15");
+    file_plan(close_by, "NIMAT L15");
     run_for(&h, 1 * SEC);
     T_EQ_INT(sup->fps, 1);
     T_EQ_STR(sup->fp_cs, "DLH2");
@@ -2948,7 +2948,8 @@ static void test_time(void)
     T_EQ_STR(time_log, "time +0 ");
     T_EQ_INT((int)(v2c_clock_at(v2c_clock_of(a->c), now) - off), 780000);
     T_EQ_INT((int)(v2c_clock_at(v2c_clock_of(a->c), now + SEC) - off), 790000);
-    a->c->time_set = a->c->time_samples = 0;
+    a->c->time_set = 0;
+    a->c->time_samples = 0;
     a->c->time_kept = 1;
     time_sample(a->c, off + 820000, 90000);
     T_EQ_STR(time_log, "time +0 ");
