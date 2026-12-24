@@ -19,17 +19,17 @@
 ARG ALPINE=docker.io/library/alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
 ARG BINARY=build
 
+# Only builds: somebody is waiting for a server here. The workflows run the
+# tests, on this Alpine too.
 FROM ${ALPINE} AS build
 RUN apk add --no-cache build-base
 WORKDIR /src
 COPY Makefile ./
 COPY src ./src
 COPY third_party ./third_party
-COPY tests ./tests
 COPY tools ./tools
-COPY adapters/native ./adapters/native
 ARG VERSION=docker
-RUN make VERSION="$VERSION" LDFLAGS=-static && make VERSION="$VERSION" test
+RUN make -j"$(nproc)" VERSION="$VERSION" LDFLAGS=-static openfsd
 
 # The release workflow has built and tested the binary already: it puts it
 # here and builds with --build-arg BINARY=prebuilt. (Makefile is named so that

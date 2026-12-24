@@ -2,7 +2,5 @@
 !Makefile
 !src
 !third_party
-!tests
 !tools
-!adapters/native
 !openfsd
