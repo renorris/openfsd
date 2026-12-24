@@ -4,7 +4,8 @@
 // TEST ONLY: see SampleClient.csproj. Prints what it shows to sample-client.log beside the state
 // directory it is given (its first argument), then quits after the seconds in its second. With a third,
 // "restart", it first starts itself again, once, and closes; with "restart-catch" it does so in a catch
-// block and stays; with "settings" it only writes its user settings.
+// block and stays; with "press" it disconnects once online and presses Connect again and again; with
+// "settings" it only writes its user settings.
 using System;
 using System.Collections.Generic;
 using System.Configuration;
@@ -23,6 +24,11 @@ namespace SampleClient
         public event Action<string> Disconnected;
 
         public void Connect(string callsign)
+        {
+            throw new InvalidOperationException("the sample client reached its own network code");
+        }
+
+        public void Disconnect()
         {
             throw new InvalidOperationException("the sample client reached its own network code");
         }
@@ -114,7 +120,25 @@ namespace SampleClient
             }
         }
 
-        public MainForm(string log, double seconds, string restart)
+        private void Press()
+        {
+            Say("press");
+            Try(() => Net.Connect("SMP1"));
+        }
+
+        private void Try(Action a)
+        {
+            try
+            {
+                a();
+            }
+            catch (Exception e)
+            {
+                Say("WRONG: " + e.Message);
+            }
+        }
+
+        public MainForm(string log, double seconds, string restart, bool press)
         {
             this.log = log;
             this.Text = "Sample client";
@@ -129,7 +153,9 @@ namespace SampleClient
             Net.Connected += () =>
             {
                 say("connected");
-                Net.SendText("SRV", "hello");
+                Try(() => Net.SendText("SRV", "hello"));
+                if (press)
+                    Try(Net.Disconnect);
                 if (restart.Length > 0)
                     BeginInvoke((Action)(() => Again(restart == "restart-catch")));
             };
@@ -141,8 +167,14 @@ namespace SampleClient
             {
                 if (Others() > 0)
                     Say("WRONG: a window of the start before is still there");
-                Net.Connect("SMP1");
+                Press();
             };
+            if (press)
+            {
+                var again = new System.Windows.Forms.Timer { Interval = 1000 };
+                again.Tick += (o, e) => Press();
+                again.Start();
+            }
             var quit = new System.Windows.Forms.Timer { Interval = Math.Max(1, (int)(seconds * 1000)) };
             quit.Tick += (o, e) => Close();
             quit.Start();
@@ -173,7 +205,27 @@ namespace SampleClient
                 if (!first)
                     File.AppendAllText(log, "WRONG: already running" + Environment.NewLine);
                 string restart = what.StartsWith("restart", StringComparison.Ordinal) && !File.Exists(log) ? what : "";
-                Application.Run(new MainForm(log, double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture), restart));
+                // A client that connects, or keeps its account, on its way out.
+                foreach (var way in new[] { "exit", "unload" })
+                {
+                    EventHandler late = (o, e) =>
+                    {
+                        File.AppendAllText(log, way + Environment.NewLine);
+                        try
+                        {
+                            new Network().Connect("LATE");
+                        }
+                        catch (Exception x)
+                        {
+                            File.AppendAllText(log, "WRONG: " + x.Message + Environment.NewLine);
+                        }
+                    };
+                    if (way == "exit")
+                        AppDomain.CurrentDomain.ProcessExit += late;
+                    else
+                        AppDomain.CurrentDomain.DomainUnload += late;
+                }
+                Application.Run(new MainForm(log, double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture), restart, what == "press"));
             }
             return 7;
         }

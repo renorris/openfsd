@@ -48,6 +48,7 @@ foreach ($arch in "x86", "x64") {
     Check "$arch the client's own exit code" ($p.ExitCode -eq 7) ("exit " + $p.ExitCode + ": " + $p.StandardError.ReadToEnd())
     $log = "" + (Get-Content (Join-Path $state "sample-client.log") -Raw -ErrorAction SilentlyContinue)
     Check "$arch events reach the client on its own thread" ($log -match "connected" -and $log -match "appeared PEER7" -and $log -match "text ECHO: hello" -and $log -notmatch "WRONG|TWICE|UNKNOWN") $log
+    Check "$arch a connect while the client ends does not reach its own code" ($log -match "(?m)^(exit|unload)\r?$" -and $log -notmatch "WRONG") $log
     $st = Get-Content (Join-Path $state "status.json") -Raw | ConvertFrom-Json
     Check "$arch the last status says stopped" ($st.stopped -and -not $st.error) ($st | ConvertTo-Json -Compress)
     Check "$arch no password in any file" (-not (Select-String -Path (Join-Path $state "*") -Pattern "secret" -SimpleMatch -Quiet))
@@ -83,6 +84,29 @@ foreach ($arch in "x86", "x64") {
         Check "$arch no password in any file after a $how" (-not (Select-String -Path (Join-Path $again "*") -Pattern "secret" -SimpleMatch -Quiet))
         Remove-Item -Recurse -Force $again
     }
+
+    # The adapter fails before the client runs, before it is online, online and after logging off; the user presses Connect again and again. The client's own code must
+    # not run, and each press is answered with the sentence.
+    foreach ($when in "start", "early", "online", "after") {
+        $env:OPENFSD_SAMPLE_BREAK = $when
+        $broken = "$state-$when"
+        $p = Launch $arch $broken "-- 6 press" "secret"
+        $log = "" + (Get-Content (Join-Path $broken "sample-client.log") -Raw -ErrorAction SilentlyContinue)
+        $st = Get-Content (Join-Path $broken "status.json") -Raw | ConvertFrom-Json
+        $said = ([regex]::Matches($log, "SAY openfsd has stopped working in this window\. Close it and start Sample client again from the openfsd app\.")).Count
+        $pressed = ([regex]::Matches($log, "(?m)^press")).Count
+        Check "$arch a fault, ${when}: the client's own code does not run" ($p.ExitCode -eq 7 -and $log -notmatch "WRONG") ("exit " + $p.ExitCode + ": " + $log)
+        Check "$arch a fault, ${when}: it is told that it is offline only if it was online" (([regex]::Matches($log, "(?m)^disconnected")).Count -eq ([regex]::Matches($log, "(?m)^connected")).Count) $log
+        Check "$arch a fault, ${when}: every later press is refused with the sentence" ($pressed -ge 4 -and $said -ge $pressed - 2 -and $said -ge 2) "$said of $pressed; $log"
+        Check "$arch a fault, ${when}: the status says so" ($st.stopped -and -not $st.online -and $st.error -match "^openfsd has stopped working") ($st | ConvertTo-Json -Compress)
+        Remove-Item -Recurse -Force $broken
+    }
+    $env:OPENFSD_SAMPLE_BREAK = "gate"
+    $p = Launch $arch "$state-gate" "-- 1" "secret"
+    $why = $p.StandardError.ReadToEnd()
+    Check "$arch a gate that cannot be placed: the client does not start" ($p.ExitCode -ne 0 -and $p.ExitCode -ne 7 -and $why -match "a gate: " -and -not (Test-Path "$state-gate\sample-client.log")) ("exit " + $p.ExitCode + ": " + $why)
+    Remove-Item -Recurse -Force "$state-gate"
+    $env:OPENFSD_SAMPLE_BREAK = ""
 
     $p = Launch $arch $state "-- 1 --server x" ""
     Check "$arch a refused client option" ($p.ExitCode -eq 2) $p.ExitCode

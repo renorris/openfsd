@@ -69,7 +69,7 @@ namespace Openfsd.Adapters.Launcher
                 ApplicationName = client.Name,
             });
             var b = (Bootstrap)domain.CreateInstanceFromAndUnwrap(typeof(Bootstrap).Assembly.Location, typeof(Bootstrap).FullName);
-            string why = b.Install(o, glue, client.ProgramAssembly, client.Name + " " + o.ClientVersion, new Restarter(this));
+            string why = b.Install(o, glue, client.ProgramAssembly, client.Name, new Restarter(this));
             o.Password = null; // the client's domain has its own copy
             if (why != null)
                 return Program.Fail(o, client, Program.ExitAdapter, "The openfsd adapter could not start: " + why);

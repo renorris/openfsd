@@ -96,6 +96,13 @@ namespace Openfsd.Adapters
             get { return 0; }
         }
 
+        // The adapter has failed (AdapterHost.Fail) and never comes back: no events come any more. Show the
+        // client as offline. On the thread where it happened, and at any time, also before the client has a
+        // window: tell it only what fits what it knows, so "disconnected" only if it was told "connected".
+        public virtual void Failed()
+        {
+        }
+
         // The client's entry point returned or the process is ending; the session is still up and
         // logs off after this.
         public virtual void Stopping()
