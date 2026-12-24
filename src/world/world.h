@@ -155,6 +155,13 @@ typedef struct {
     uint32_t freed_ms;
 } world_handle_free;
 
+/* A bind the receiver may not know yet: once it has acknowledged the stream
+ * up to off, that entry's state goes out at once. */
+typedef struct {
+    uint64_t off;
+    uint32_t idx;
+} world_fresh;
+
 struct world_obs {
     world_vis *v;          /* entries; an index is also the LSR slot */
     v2_lsr_entry *le;
@@ -171,6 +178,9 @@ struct world_obs {
     v2_lsr_rec *ring;
     uint32_t next_scan[WORLD_TIERS]; /* network ms; a tier is scanned when due */
     uint64_t acked_off;    /* owner: reliable stream bytes acknowledged */
+    world_fresh *fresh;    /* ring of the binds on their way, oldest (lowest off) first */
+    uint32_t fresh_head, nfresh, capfresh;
+    uint32_t next_fresh;   /* network ms: look at the oldest again */
     uint64_t next_cookie;  /* owner-assigned datagram cookies (rising) */
     uint32_t next_handle;
     world_handle_free *hfree;

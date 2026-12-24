@@ -108,6 +108,28 @@ void world_obs_change(world_obs *o, uint32_t idx)
     o->changes[o->nchanges++] = idx;
 }
 
+/* Remember a bind until the receiver has it. Without memory its state goes
+ * out with the tier's next scan. */
+static void fresh_add(world_obs *o, uint32_t idx, uint64_t off)
+{
+    world_fresh *f;
+    if (o->nfresh == o->capfresh) {
+        uint32_t ncap = o->capfresh ? o->capfresh * 2u : 16u, i;
+        world_fresh *nf = malloc(ncap * sizeof *nf);
+        if (nf == NULL)
+            return;
+        for (i = 0; i < o->nfresh; i++)
+            nf[i] = o->fresh[(o->fresh_head + i) % o->capfresh];
+        free(o->fresh);
+        o->fresh = nf;
+        o->capfresh = ncap;
+        o->fresh_head = 0;
+    }
+    f = &o->fresh[(o->fresh_head + o->nfresh++) % o->capfresh];
+    f->idx = idx;
+    f->off = off;
+}
+
 void world_obs_bound(world_obs *o, uint32_t idx, uint64_t off)
 {
     world_vis *v;
@@ -118,6 +140,8 @@ void world_obs_bound(world_obs *o, uint32_t idx, uint64_t off)
         /* A first bind: whatever this entry knew is void. */
         v2_lsr_clear(&o->lsr, idx);
         v->bind_off = off;
+        if (off != UINT64_MAX)
+            fresh_add(o, idx, off);
     }
     v->flags = (uint8_t)(v->flags & ~(WV_NEW | WV_REBIND));
 }
@@ -194,6 +218,10 @@ void world_obs_redue(const world *w, uint32_t slot)
                 due = o->next_scan[t];
             on = 1;
         }
+        if (o->nfresh > 0 && (!on || v2_time_diff(o->next_fresh, due) < 0)) {
+            due = o->next_fresh;
+            on = 1;
+        }
     }
     w->odue[slot] = due;
     w->odue_on[slot] = on;
@@ -227,7 +255,7 @@ int world_obs_due(const world *w, uint32_t obs_slot, uint32_t now)
     for (t = 0; t < WORLD_TIERS; t++)
         if (o->nb[t] && v2_time_diff(now, o->next_scan[t]) >= 0)
             return 1;
-    return 0;
+    return o->nfresh > 0 && v2_time_diff(now, o->next_fresh) >= 0;
 }
 
 /* Keep the LSR ring large enough for the records outstanding plus what one
@@ -349,12 +377,69 @@ static int put_record(const world *w, world_obs *o, build_ctx *b, uint32_t idx, 
     return -1;
 }
 
+/* What the receiver is owed of entry idx, by tier t's view. */
+static void build_entry(const world *w, world_obs *o, build_ctx *b, uint32_t idx, unsigned t)
+{
+    world_vis *v = &o->v[idx];
+    const world_ent *xe;
+    const v2_motion *m;
+    const v2_lsr_entry *le = &o->le[idx];
+    if ((v->flags & (WV_USED | WV_NEW | WV_GONE)) != WV_USED || v->bind_off > o->acked_off)
+        return;
+    xe = &w->e[v->slot];
+    if (xe->gen != v->gen || (xe->flags & (WE_USED | WE_DYING)) != WE_USED)
+        return;
+    m = world_tier_state(w, v->slot, t);
+    if (m == NULL)
+        return;
+    if (!(le->flags & V2_LSR_HAVE_NEWEST) || v2_seq_diff(m->seq, le->newest) > 0)
+        (void)v2_lsr_new_state(&o->lsr, idx, m->seq);
+    v->flags = (uint8_t)(v->flags & ~WV_PROMOTED);
+    if (!v2_lsr_needs_send(&o->lsr, idx))
+        return;
+    if (le->newest != m->seq) {
+        /* The newest this receiver is owed is newer than the tier's view (it
+         * came from a closer tier): send that one. */
+        const v2_motion *nm = world_find_state(w, v->slot, le->newest);
+        if (nm != NULL)
+            m = nm;
+        else
+            (void)v2_lsr_new_state(&o->lsr, idx, m->seq); /* fails if older: then skip */
+        if (m->seq != le->newest)
+            return;
+    }
+    (void)put_record(w, o, b, idx, v, m);
+}
+
+/* The entries whose binds the receiver has acknowledged by now: their first
+ * state, instead of up to a whole period later. The ring is in the order of
+ * the stream, so looking costs one comparison while the oldest is on its
+ * way. */
+static void build_fresh(const world *w, world_obs *o, build_ctx *b)
+{
+    while (o->nfresh > 0 && !b->stop) {
+        const world_fresh *f = &o->fresh[o->fresh_head];
+        const world_vis *v = &o->v[f->idx];
+        if (f->off > o->acked_off)
+            break;
+        if (v->bind_off == f->off) { /* else the entry is someone else's by now */
+            build_entry(w, o, b, f->idx, v->tier < WORLD_TIERS ? v->tier : V2_TIER_E);
+            if (b->stop)
+                break; /* no room in this tick: the next time */
+        }
+        o->fresh_head = (o->fresh_head + 1u) % o->capfresh;
+        o->nfresh--;
+    }
+    o->next_fresh = b->now + WORLD_FRESH_MS;
+}
+
 unsigned world_build_obs(const world *w, uint32_t obs_slot, uint32_t now, const world_sink *sink)
 {
     const world_ent *oe;
     world_obs *o;
     build_ctx b;
     unsigned t, due = 0;
+    int fresh;
     if (obs_slot >= w->used)
         return 0;
     oe = &w->e[obs_slot];
@@ -370,11 +455,13 @@ unsigned world_build_obs(const world *w, uint32_t obs_slot, uint32_t now, const 
             o->next_scan[t] = now + period - period / 4u;
         }
     }
-    if (due == 0) {
+    fresh = o->nfresh > 0 && v2_time_diff(now, o->next_fresh) >= 0;
+    if (due == 0 && (!fresh || o->fresh[o->fresh_head].off > o->acked_off)) {
+        if (fresh)
+            o->next_fresh = now + WORLD_FRESH_MS;
         world_obs_redue(w, obs_slot);
         return 0;
     }
-    world_obs_redue(w, obs_slot);
     ring_fit(o);
     b.sink = sink;
     b.open = b.stop = 0;
@@ -385,39 +472,14 @@ unsigned world_build_obs(const world *w, uint32_t obs_slot, uint32_t now, const 
         uint32_t i;
         if (!(due & (1u << t)))
             continue;
-        for (i = 0; i < o->nb[t] && !b.stop; i++) {
-            uint32_t idx = o->bucket[t][i];
-            world_vis *v = &o->v[idx];
-            const world_ent *xe;
-            const v2_motion *m;
-            const v2_lsr_entry *le = &o->le[idx];
-            if ((v->flags & (WV_USED | WV_NEW | WV_GONE)) != WV_USED || v->bind_off > o->acked_off)
-                continue;
-            xe = &w->e[v->slot];
-            if (xe->gen != v->gen || (xe->flags & (WE_USED | WE_DYING)) != WE_USED)
-                continue;
-            m = world_tier_state(w, v->slot, t);
-            if (m == NULL)
-                continue;
-            if (!(le->flags & V2_LSR_HAVE_NEWEST) || v2_seq_diff(m->seq, le->newest) > 0)
-                (void)v2_lsr_new_state(&o->lsr, idx, m->seq);
-            v->flags = (uint8_t)(v->flags & ~WV_PROMOTED);
-            if (!v2_lsr_needs_send(&o->lsr, idx))
-                continue;
-            if (le->newest != m->seq) {
-                /* The newest this receiver is owed is newer than the tier's
-                 * view (it came from a closer tier): send that one. */
-                const v2_motion *nm = world_find_state(w, v->slot, le->newest);
-                if (nm != NULL)
-                    m = nm;
-                else
-                    (void)v2_lsr_new_state(&o->lsr, idx, m->seq); /* fails if older: then skip */
-                if (m->seq != le->newest)
-                    continue;
-            }
-            (void)put_record(w, o, &b, idx, v, m);
-        }
+        for (i = 0; i < o->nb[t] && !b.stop; i++)
+            build_entry(w, o, &b, o->bucket[t][i], t);
     }
-    body_commit(o, &b);
+    body_commit(o, &b); /* what the scan has sent is not owed any more */
+    if (o->nfresh > 0) {
+        build_fresh(w, o, &b);
+        body_commit(o, &b);
+    }
+    world_obs_redue(w, obs_slot);
     return b.written;
 }
