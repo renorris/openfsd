@@ -309,22 +309,49 @@ int oan_guard_begin(oan_guard *g)
     return oan_guard_begin_always(g);
 }
 
-void oan_guard_end(oan_guard *g)
+/* Out of the guard. 1 and what happened, if there was a fault. */
+static int leave(oan_guard *g, char *why, size_t cap)
 {
     DWORD code = (DWORD)g->regs[REG_CODE];
-    if (!g->active)
-        return;
+    char at[160];
     g->active = 0;
     (void)TlsSetValue(tls, g->prev);
-    if (code != 0) {
-        char at[160], why[200];
-        if (code == EXCEPTION_STACK_OVERFLOW)
-            (void)_resetstkoflw();
-        oan_describe_address((const void *)g->regs[REG_ADDR], at, sizeof at);
-        (void)snprintf(why, sizeof why, "fault 0x%08lX at %s", (unsigned long)code, at);
+    if (code == 0)
+        return 0;
+    if (code == EXCEPTION_STACK_OVERFLOW)
+        (void)_resetstkoflw();
+    oan_describe_address((const void *)g->regs[REG_ADDR], at, sizeof at);
+    (void)snprintf(why, cap, "fault 0x%08lX at %s", (unsigned long)code, at);
+    return 1;
+}
+
+void oan_guard_end(oan_guard *g)
+{
+    char why[200];
+    if (!g->active)
+        return;
+    if (leave(g, why, sizeof why))
         oan_disable(why);
-    }
     SetLastError(g->last_error); /* a hook leaves the client's error code alone */
+}
+
+int oan_soft_begin(oan_soft *s, volatile LONG *broken)
+{
+    s->broken = broken;
+    s->g.active = 0;
+    return *broken == 0 && oan_guard_begin(&s->g);
+}
+
+void oan_soft_end(oan_soft *s)
+{
+    char why[200];
+    if (!s->g.active)
+        return;
+    if (leave(&s->g, why, sizeof why)) {
+        InterlockedExchange(s->broken, 1);
+        oan_log("adapter: %s; the client's windows are changed no further", why);
+    }
+    SetLastError(s->g.last_error);
 }
 
 void oan_describe_address(const void *p, char *out, size_t cap)

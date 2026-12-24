@@ -214,6 +214,116 @@ static void faulty(const char *name, const char *mode, long long tune)
     want_text(status_text, "stopped after a fault", "status.json");
 }
 
+/* One control in what the client wrote down: "dialog.ctl id=N", the nth of that id. */
+typedef struct {
+    int shown, on, left, top, right, bottom;
+    char rest[200];
+} ctl;
+
+static ctl control(const char *dialog, int id, const char *with)
+{
+    ctl c;
+    char head[64];
+    const char *p = out_text;
+    memset(&c, 0, sizeof c);
+    c.shown = -1;
+    (void)snprintf(head, sizeof head, "%s.ctl id=%d ", dialog, id);
+    while ((p = strstr(p, head)) != NULL) {
+        char line[400];
+        size_t n = strcspn(p, "\r\n");
+        (void)snprintf(line, sizeof line, "%.*s", (int)n, p);
+        p += n;
+        if (with != NULL && strstr(line, with) == NULL)
+            continue;
+        (void)sscanf(line + strlen(head), "shown=%d on=%d at=%d %d %d %d %199[^\r\n]", &c.shown, &c.on, &c.left, &c.top, &c.right,
+                     &c.bottom, c.rest);
+        break;
+    }
+    return c;
+}
+
+static void adapted(const char *d)
+{
+    static const int gone[] = {100, 101, 102, 103, 109 + 1000, 110, 111, 112}, kept[] = {109, 119, 120, 121, 2, 3};
+    static const char *const gone_labels[] = {"Server:", "rotocol:", "C&ID:", "&Password:", "Real &name:"};
+    char what[300], key[64];
+    int width = 0, height = 0, unit;
+    size_t i;
+    const char *p;
+    ctl line = control(d, 0x6f00, "Static"), account = control(d, 109, NULL), flight = control(d, 119, NULL), call, craft, connect, cancel;
+    for (i = 0; i < sizeof gone / sizeof gone[0]; i++) {
+        ctl c = control(d, gone[i], NULL);
+        (void)snprintf(what, sizeof what, "%s: control %d is still shown", d, gone[i]);
+        check(gone[i] > 1000 || (c.shown == 0 && !c.on), what);
+    }
+    for (i = 0; i < sizeof gone_labels / sizeof gone_labels[0]; i++) {
+        ctl c = control(d, -1, gone_labels[i]);
+        if (c.shown < 0)
+            c = control(d, 65535, gone_labels[i]);
+        (void)snprintf(what, sizeof what, "%s: label %s is still shown", d, gone_labels[i]);
+        check(c.shown == 0, what);
+    }
+    for (i = 0; i < sizeof kept / sizeof kept[0]; i++) {
+        ctl c = control(d, kept[i], NULL);
+        (void)snprintf(what, sizeof what, "%s: control %d is gone", d, kept[i]);
+        check(c.shown == 1 && c.on, what);
+    }
+    (void)snprintf(what, sizeof what, "%s: the account line is wrong: %s", d, line.rest);
+    check(line.shown == 1 && strstr(line.rest, "Test Network \xb7 Test Pilot (1000001)") != NULL, what);
+
+    /* the order from the top, no holes, nothing over anything else; `unit` is the height of a line */
+    call = control(d, 120, NULL);
+    craft = control(d, 121, NULL);
+    connect = control(d, 3, NULL);
+    cancel = control(d, 2, NULL);
+    (void)snprintf(key, sizeof key, "%s.size=", d);
+    p = strstr(out_text, key);
+    if (p != NULL)
+        (void)sscanf(p + strlen(key), "%d %d", &width, &height);
+    unit = line.bottom - line.top;
+    (void)snprintf(what, sizeof what,
+                   "%s: layout: line %d, account %d-%d, text %d-%d, flight %d-%d, callsign %d-%d, aircraft %d-%d, buttons %d-%d, height %d", d,
+                   unit, account.top, account.bottom, line.top, line.bottom, flight.top, flight.bottom, call.top, call.bottom, craft.top,
+                   craft.bottom, connect.top, connect.bottom, height);
+    check(unit >= 10 && account.top >= 0 && account.top <= unit && line.top > account.top && line.bottom < account.bottom &&
+              account.bottom - account.top <= 4 * unit && flight.top >= account.bottom && flight.top - account.bottom <= unit &&
+              call.top > flight.top && craft.top >= call.bottom && craft.bottom < flight.bottom && connect.top >= flight.bottom &&
+              connect.top == cancel.top && height - connect.bottom <= unit && height > connect.bottom && craft.bottom - craft.top < 3 * unit,
+          what);
+    check(line.left >= account.left && line.right <= account.right && width > 0, "the line is not inside its frame");
+
+    (void)snprintf(key, sizeof key, "%s.tabs=120 121 3 2 ", d);
+    want_text(out_text, key, "the client's file");
+    (void)snprintf(key, sizeof key, "%s.focus", d);
+    want(key, 120);
+    (void)snprintf(key, sizeof key, "%s.pressed", d);
+    want(key, 3);
+    (void)snprintf(key, sizeof key, "%s.cid", d);
+    want(key, 7654321); /* the client reads its own values as before */
+    (void)snprintf(key, sizeof key, "%s.secret_kept", d);
+    want(key, 1);
+    (void)snprintf(key, sizeof key, "%s.visible_at_init", d);
+    want(key, 0);
+    (void)snprintf(key, sizeof key, "%s.callsign=SAMPLE1", d);
+    want_text(out_text, key, "the client's file");
+}
+
+static void dialogs(const char *name, const char *mode)
+{
+    ctl c;
+    run_case(name, "client", mode, "test-password", 0);
+    adapted("first");
+    adapted("again");
+    c = control("about", 110, NULL); /* another dialog with one of the same ids */
+    check(c.shown == 1 && c.on && strstr(c.rest, "Copyright of the sample client") != NULL, "the about box was changed");
+    want_text(log_text, "ui: control 999: not there", "adapter.log");
+    want_text(log_text, "ui: control 2: not what was expected", "adapter.log");
+    want_text(out_text, "\ntitle=Sample Client - Test Network\r\n", "the client's file");
+    want_text(out_text, "\ntitle_changed=Sample Client: EINN - Test Network\r\n", "the client's file");
+    want_text(out_text, "\ntitle_set_back=Sample Client: EINN - Test Network\r\n", "the client's file");
+    want("say", 1);
+}
+
 /* The client must not have run, and the reason names the target. */
 static void refused(const char *name, const char *client, const char *mode, DWORD code, const char *reason)
 {
@@ -302,6 +412,14 @@ int main(void)
     hooked();
     want("end", 1);
     want_text(log_text, "sample: shutdown", "adapter.log");
+
+    dialogs("dialog", "dialog --font 9");
+    dialogs("dialog-150", "dialog --font 14");
+    dialogs("dialog-200", "dialog --font 18");
+    dialogs("dialog-focus", "dialog-focus");
+    run_case("dialog-fault", "client", "dialog-fault", "test-password", 0); /* only the window changes stop */
+    want("say", 1);
+    want_text(log_text, "changed no further", "adapter.log");
 
     start_case("refused-option");
     a = begin("client", "normal -Server=x", "test-password", "", "refused-option");
