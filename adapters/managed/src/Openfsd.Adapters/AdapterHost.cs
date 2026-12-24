@@ -19,21 +19,14 @@ namespace Openfsd.Adapters
         public string ClientDir { get { return Options.ClientDir; } }
         public string StateDir { get { return Options.StateDir; } }
 
-        // The network's account was given to the launcher (--cid): the client's own account settings do
-        // not matter then.
-        public bool HasAccount { get { return Options.Cid != 0; } }
-
-        // Log in with the launcher's account when it has one, else with what the client's own settings
-        // say. False: a session is up already, or a field is not valid.
+        // Log in with the launcher's account: the CID, password and name in `l` are filled in here. What
+        // the client's own settings hold is an account of another network, and is never read or sent.
+        // False: a session is up already, or a field is not valid.
         public bool Connect(OaLogin l)
         {
-            if (HasAccount)
-            {
-                l.Cid = Options.Cid;
-                l.Password = Options.Password ?? "";
-                if (!string.IsNullOrEmpty(Options.RealName))
-                    l.RealName = Options.RealName;
-            }
+            l.Cid = Options.Cid;
+            l.Password = Options.Password ?? "";
+            l.RealName = Options.RealName ?? "";
             Log.Write("connect as " + l.Callsign + ", CID " + l.Cid);
             bool ok = Session.Connect(l);
             if (!ok)

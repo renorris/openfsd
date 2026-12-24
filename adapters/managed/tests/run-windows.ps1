@@ -1,0 +1,55 @@
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
+# TEST ONLY: the part of the shared .NET adapter code that needs Windows. Copy build/managed/ci (made by
+# ci.sh) to a Windows machine, and run this there on a desktop:
+#   powershell -ExecutionPolicy Bypass -File run-windows.ps1
+$ErrorActionPreference = "Stop"
+$dir = $PSScriptRoot
+$bad = 0
+function Check($name, $ok, $detail = "") {
+    if (-not $ok) { $script:bad++ }
+    Write-Host ("{0}  {1}{2}" -f $(if ($ok) { "PASS" } else { "FAIL" }), $name, $(if ($ok -or -not $detail) { "" } else { "  ($detail)" }))
+}
+function Hashes($d) { (Get-ChildItem $d -Recurse -File | Sort-Object FullName | ForEach-Object { $_.FullName + (Get-FileHash $_.FullName).Hash }) -join "`n" }
+
+# Start-Process has no way to give a program one line of input without a file.
+function Launch($arch, $state, $extra, $line) {
+    $i = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $dir "$arch\openfsd-sample.exe")
+    $i.Arguments = "--headless --no-dialogs --join openfsd://test.example:6810#key --state `"$state`" --p2p off --cid 7 --name `"Ann`" --client `"$dir\client`" --password-stdin $extra"
+    $i.UseShellExecute = $false
+    $i.RedirectStandardInput = $true
+    $i.RedirectStandardError = $true
+    $p = [System.Diagnostics.Process]::Start($i)
+    $p.StandardInput.WriteLine($line)
+    $p.StandardInput.Close()
+    if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "the launcher did not end" }
+    $p
+}
+
+foreach ($arch in "x86", "x64") {
+    & (Join-Path $dir "tests-$arch\Openfsd.Adapters.Tests.exe") (Join-Path $dir "layout.tsv")
+    Check "$arch unit tests" ($LASTEXITCODE -eq 0)
+
+    $state = Join-Path $env:TEMP ("openfsd-sample-" + [guid]::NewGuid().ToString("N"))
+    $before = Hashes (Join-Path $dir "client")
+    $env:SAMPLE_CLIENT_SHA256 = (Get-FileHash (Join-Path $dir "client\SampleClient.exe")).Hash.ToLower()
+    $p = Launch $arch $state "-- 3" "secret"
+    Check "$arch the client's own exit code" ($p.ExitCode -eq 7) ("exit " + $p.ExitCode + ": " + $p.StandardError.ReadToEnd())
+    $log = Get-Content (Join-Path $state "sample-client.log") -Raw -ErrorAction SilentlyContinue
+    Check "$arch events reach the client on its own thread" ($log -match "connected" -and $log -match "appeared PEER7" -and $log -match "text ECHO: hello" -and $log -notmatch "WRONG|TWICE|UNKNOWN") $log
+    $st = Get-Content (Join-Path $state "status.json") -Raw | ConvertFrom-Json
+    Check "$arch the last status says stopped" ($st.stopped -and -not $st.error) ($st | ConvertTo-Json -Compress)
+    Check "$arch no password in any file" (-not (Select-String -Path (Join-Path $state "*") -Pattern "secret" -SimpleMatch -Quiet))
+    Check "$arch the client's directory is unchanged" ((Hashes (Join-Path $dir "client")) -eq $before)
+
+    $p = Launch $arch $state "-- 1 --server x" ""
+    Check "$arch a refused client option" ($p.ExitCode -eq 2) $p.ExitCode
+    $env:SAMPLE_CLIENT_SHA256 = "00"
+    $p = Launch $arch $state "-- 1" ""
+    $st = Get-Content (Join-Path $state "status.json") -Raw | ConvertFrom-Json
+    Check "$arch an unknown build: exit code 3 and the supported versions" ($p.ExitCode -eq 3 -and $st.stopped -and $st.error -match "1\.0") ("exit " + $p.ExitCode + " " + $st.error)
+    Remove-Item -Recurse -Force $state
+}
+Write-Host "$bad failed"
+exit $bad

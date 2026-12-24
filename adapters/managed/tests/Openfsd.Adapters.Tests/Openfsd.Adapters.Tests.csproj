@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- TEST ONLY. The library's sources, built again for the runtime at hand: net8.0 on any system (CI),
+       net472 on Windows (what the clients run on, x86 and x64). ci.sh builds the stand-in library
+       beside it and runs it. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework Condition="'$(AdapterTests)' != ''">$(AdapterTests)</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <OutputPath>bin\$(TargetFramework)\</OutputPath>
+    <AssemblyName>Openfsd.Adapters.Tests</AssemblyName>
+    <RootNamespace>Openfsd.Adapters.Tests</RootNamespace>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <RollForward>Major</RollForward>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <!-- old-style serialization and remoting: needed on .NET Framework, obsolete on .NET -->
+    <NoWarn>$(NoWarn);SYSLIB0051;SYSLIB0010;CS0672</NoWarn>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <Compile Include="..\..\src\Openfsd.Adapters\*.cs" LinkBase="Lib" />
+    <Compile Remove="..\..\src\Openfsd.Adapters\WinUi.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <Compile Remove="WinUiTests.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <PackageReference Include="Lib.Harmony" Version="[2.3.3]" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net472'">
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
+</Project>

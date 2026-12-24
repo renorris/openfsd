@@ -22,7 +22,7 @@ namespace Openfsd.Adapters
 
         public string JoinLink;
         public string Network;          // what the user calls the network; null: the join link's host
-        public uint Cid;                // 0: the account the client itself has
+        public uint Cid;                // the account on the network; never the client's own setting
         public string RealName;
         public string Password;         // null: none was given
         public bool PasswordStdin;
@@ -102,8 +102,8 @@ namespace Openfsd.Adapters
             }
             if (o.TestModule != null && !TestMode)
                 throw new ArgumentException("--test-module is for the adapters' own tests (" + TestVariable + "=1)");
-            if (o.Headless && string.IsNullOrWhiteSpace(o.JoinLink))
-                throw new ArgumentException("--headless needs --join");
+            if (o.Headless && (string.IsNullOrWhiteSpace(o.JoinLink) || o.Cid == 0))
+                throw new ArgumentException("--headless needs --join and --cid");
             return o;
         }
 
