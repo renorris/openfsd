@@ -1,0 +1,129 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+#include "winutil.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "wire.h"
+
+wchar_t *oan_wide(const char *s)
+{
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+    wchar_t *w = n > 0 ? malloc((size_t)n * sizeof *w) : NULL;
+    if (w != NULL && MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n) != n) {
+        free(w);
+        w = NULL;
+    }
+    return w;
+}
+
+char *oan_utf8(const wchar_t *w)
+{
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+    char *s = n > 0 ? malloc((size_t)n) : NULL;
+    if (s != NULL && WideCharToMultiByte(CP_UTF8, 0, w, -1, s, n, NULL, NULL) != n) {
+        free(s);
+        s = NULL;
+    }
+    return s;
+}
+
+wchar_t *oan_join(const wchar_t *dir, const wchar_t *name)
+{
+    size_t a = wcslen(dir), b = wcslen(name), k = 0;
+    wchar_t *w = malloc((a + b + 2u) * sizeof *w);
+    if (w == NULL)
+        return NULL;
+    memcpy(w, dir, a * sizeof *w);
+    if (a > 0 && dir[a - 1u] != L'\\' && dir[a - 1u] != L'/')
+        w[a + k++] = L'\\';
+    memcpy(w + a + k, name, (b + 1u) * sizeof *w);
+    return w;
+}
+
+static int write_all(HANDLE h, const char *p, size_t n)
+{
+    while (n > 0) {
+        DWORD done = 0;
+        if (!WriteFile(h, p, (DWORD)n, &done, NULL) || done == 0)
+            return -1;
+        p += done;
+        n -= done;
+    }
+    return 0;
+}
+
+static int read_all(HANDLE h, char *p, size_t n)
+{
+    while (n > 0) {
+        DWORD got = 0;
+        if (!ReadFile(h, p, (DWORD)n, &got, NULL) || got == 0)
+            return -1;
+        p += got;
+        n -= got;
+    }
+    return 0;
+}
+
+int oan_frame_write(HANDLE h, uint32_t type, const void *p, size_t n)
+{
+    uint32_t head[2];
+    if (n > OAN_FRAME_MAX)
+        return -1;
+    head[0] = type;
+    head[1] = (uint32_t)n;
+    return write_all(h, (const char *)head, sizeof head) != 0 || write_all(h, p, n) != 0 ? -1 : 0;
+}
+
+int oan_frame_read(HANDLE h, uint32_t *type, char **payload, size_t *n)
+{
+    uint32_t head[2];
+    char *p;
+    if (read_all(h, (char *)head, sizeof head) != 0 || head[1] > OAN_FRAME_MAX || (p = malloc((size_t)head[1] + 1u)) == NULL)
+        return -1;
+    if (read_all(h, p, head[1]) != 0) {
+        free(p);
+        return -1;
+    }
+    p[head[1]] = '\0';
+    *type = head[0];
+    *payload = p;
+    *n = head[1];
+    return 0;
+}
+
+HANDLE oan_log_open(const wchar_t *path)
+{
+    LARGE_INTEGER size;
+    HANDLE h = CreateFileW(path, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h != INVALID_HANDLE_VALUE && GetFileSizeEx(h, &size) && size.QuadPart > 4 * 1024 * 1024) {
+        CloseHandle(h);
+        h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS,
+                        FILE_ATTRIBUTE_NORMAL, NULL);
+    }
+    return h;
+}
+
+void oan_log_line(HANDLE file, const char *line)
+{
+    char b[2300];
+    SYSTEMTIME t;
+    DWORD done;
+    int n;
+    if (file == INVALID_HANDLE_VALUE || file == NULL)
+        return;
+    GetLocalTime(&t);
+    n = snprintf(b, sizeof b - 2u, "%04u-%02u-%02u %02u:%02u:%02u.%03u %s", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute,
+                 t.wSecond, t.wMilliseconds, line);
+    if (n < 0)
+        return;
+    if ((size_t)n > sizeof b - 3u)
+        n = (int)(sizeof b - 3u);
+    b[n++] = '\r';
+    b[n++] = '\n';
+    (void)WriteFile(file, b, (DWORD)n, &done, NULL);
+}

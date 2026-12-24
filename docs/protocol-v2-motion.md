@@ -522,8 +522,10 @@ The local FSD adapter and the legacy edge turn FSD positions, in their neutral `
 
 `v2_fsd_from_motion` renders a received state as `^`, `#SL`, `#ST` or `@` for a legacy client.
 
-The sign conventions of the `^` rotation rates are taken as positive heading rate = turning right, positive bank
-rate = rolling right and positive pitch rate = nose up. They still need checking against xPilot's source.
+The `^` and `#SL` rotation rates have the signs of the PBH field, where pitch and bank are stored negated: on the
+wire a positive pitch rate is nose down, a positive bank rate is rolling left, and a positive heading rate is
+turning right. Both functions negate the pitch and bank rates; the motion model itself is nose up and right wing
+down.
 
 ## Conformance
 

@@ -34,9 +34,9 @@ static void fast(v2_fsd_position *p)
     p->vel_e4[0] = 1000000; /* 100 m/s east */
     p->vel_e4[1] = -50000;  /* -5 m/s */
     p->vel_e4[2] = 0;
-    p->rot_e4[0] = 500;   /* pitch 0.05 rad/s */
+    p->rot_e4[0] = 500;   /* pitch 0.05 rad/s, nose down */
     p->rot_e4[1] = 524;   /* heading 0.0524 rad/s = 3 deg/s */
-    p->rot_e4[2] = -1000; /* bank -0.1 rad/s */
+    p->rot_e4[2] = -1000; /* bank -0.1 rad/s: rolling right */
 }
 
 static void test_from_fsd(void)
@@ -62,8 +62,8 @@ static void test_from_fsd(void)
     T_EQ_INT(m.vu, -500);
     T_EQ_INT(m.vn, 0);
     T_EQ_INT(m.yaw_rate, 4372);
-    T_EQ_INT(m.pitch_rate, 4172);
-    T_EQ_INT(m.roll_rate, -8344);
+    T_EQ_INT(m.pitch_rate, -4172);
+    T_EQ_INT(m.roll_rate, 8344);
     T_EQ_INT(m.disc.lights, V2_LIGHT_NAV); /* kept */
     T_ASSERT(v2_motion_valid(&m));
 
@@ -144,7 +144,7 @@ static void test_from_fsd(void)
     T_EQ_INT(m.alt, V2_ALT_MAX);
     T_EQ_INT(m.ve, V2_VEL_H_MAX);
     T_EQ_INT(m.yaw_rate, V2_RATE_MAX);
-    T_EQ_INT(m.pitch_rate, -V2_RATE_MAX);
+    T_EQ_INT(m.pitch_rate, V2_RATE_MAX);
     T_ASSERT(v2_motion_valid(&m));
     p.kind = V2_POS_PILOT;
     p.groundspeed_kt = INT32_MAX;
@@ -263,8 +263,44 @@ static void test_to_fsd(void)
     }
 }
 
+/* The wire's rotation rates must move the attitude the way the next PBH shows
+ * it: pitch and bank rates are negated there like the angles. */
+static void test_rate_signs(void)
+{
+    v2_fsd_position p, later;
+    v2_motion m;
+    v2_pose now;
+    fsd_pbh a, b;
+
+    T_CASE("v2 fsd seam: rotation rates agree with the attitude");
+    fast(&p);
+    p.pbh = pbh(2.0, 10.0, 90.0, 0);
+    p.vel_e4[1] = 0;
+    p.rot_e4[0] = -698;  /* nose up, 4 deg/s */
+    p.rot_e4[1] = 524;   /* turning right, 3 deg/s */
+    p.rot_e4[2] = -1745; /* rolling right, 10 deg/s */
+    memset(&m, 0, sizeof m);
+    T_EQ_INT(v2_motion_from_fsd(&p, 1000, &m), 0);
+    v2_model(&m, 1500, &now); /* half a second on: 4 up, 15 right, 91.5 */
+    T_ASSERT(iabs(now.pitch - 728) <= 72);
+    T_ASSERT(iabs(now.bank - 2731) <= 72);
+    T_ASSERT(iabs(v2_ang16_diff(now.hdg, 16657)) <= 72);
+
+    T_EQ_INT(v2_fsd_from_motion(&m, 1000, V2_POS_FAST, &p), 0);
+    T_ASSERT(iabs(p.rot_e4[0] + 698) <= 1);
+    T_ASSERT(iabs(p.rot_e4[1] - 524) <= 1);
+    T_ASSERT(iabs(p.rot_e4[2] + 1745) <= 1);
+    T_EQ_INT(v2_fsd_from_motion(&m, 1500, V2_POS_FAST, &later), 0);
+    fsd_pbh_unpack(p.pbh, &a);
+    fsd_pbh_unpack(later.pbh, &b);
+    T_ASSERT(b.pitch - a.pitch > 1.2 && b.pitch - a.pitch < 2.8);
+    T_ASSERT(b.bank - a.bank > 4.2 && b.bank - a.bank < 5.8);
+    T_ASSERT(b.heading > a.heading);
+}
+
 void suite_v2_fsdmotion(void)
 {
     test_from_fsd();
+    test_rate_signs();
     test_to_fsd();
 }
