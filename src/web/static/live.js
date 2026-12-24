@@ -155,10 +155,10 @@
   function fillRow(e) {
     var c = e.c, tr = rowFor(e);
     if (!tr) return;
-    var name = tr.cells[1], key = c.name + '\u0000' + c.cid;
+    var name = tr.cells[1], who = c.name + '\u0000' + c.cid;
     setText(tr.cells[0], c.callsign);
-    if (name.dataset.k !== key) {
-      name.dataset.k = key;
+    if (name.dataset.k !== who) {
+      name.dataset.k = who;
       name.replaceChildren(document.createTextNode(c.name + ' '), el('span', 'muted', String(c.cid)));
     }
     setText(tr.cells[2], rating(c.network_rating));
