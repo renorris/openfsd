@@ -15,6 +15,18 @@ using HarmonyLib;
 
 namespace Openfsd.Adapters
 {
+    // The launcher's side of AdapterHost.RestartClient; lives in the launcher's domain.
+    public abstract class ClientRestarter : MarshalByRefObject
+    {
+        // Returns at once; the client's domain is unloaded soon after.
+        public abstract void Restart(string password);
+
+        public override object InitializeLifetimeService()
+        {
+            return null;
+        }
+    }
+
     public sealed class Bootstrap : MarshalByRefObject
     {
         private readonly object ending = new object();
@@ -53,13 +65,17 @@ namespace Openfsd.Adapters
         private static extern bool SetDllDirectoryW(string path);
 
         // null, or why the adapter cannot run.
-        public string Install(LaunchOptions o, string glueFile, string programAssembly, string clientName)
+        public string Install(LaunchOptions o, string glueFile, string programAssembly, string clientName, ClientRestarter restarter)
         {
             Log log = null;
             try
             {
                 log = new Log(Path.Combine(o.StateDir, "adapter.log"));
                 log.Write("adapter starting; " + clientName + " in " + o.ClientDir);
+                // The domain has evidence of its own (see the launcher); it must not cost the client rights.
+                var domain = AppDomain.CurrentDomain;
+                if (!domain.IsFullyTrusted || !domain.PermissionSet.IsUnrestricted() || !Assembly.GetExecutingAssembly().IsFullyTrusted)
+                    return Failed(log, "the client's domain is not fully trusted");
 
                 // Loaded by full path, so that every later call by name binds to this one.
                 string dll = Path.Combine(o.AdapterDir, OaNative.Dll);
@@ -78,6 +94,7 @@ namespace Openfsd.Adapters
                     Harmony = new Harmony("org.openfsd.adapter"),
                     Client = Assembly.Load(programAssembly),
                 };
+                host.Restart = () => Restart(restarter);
                 var attr = Assembly.LoadFrom(glueFile).GetCustomAttribute<ClientAdapterAttribute>();
                 glue = (ClientGlue)Activator.CreateInstance(attr.Glue);
                 host.Session = new OaSession(new OaSettings
@@ -108,7 +125,7 @@ namespace Openfsd.Adapters
                     log.Write(clientName + " crashed: " + e.ExceptionObject);
                     host.Session.Abandon();
                 };
-                statusTimer = new Timer(_ => WriteStatus(false), null, 0, 1000);
+                statusTimer = new Timer(_ => WriteStatus(), null, 0, 1000);
                 return null;
             }
             catch (HookException e)
@@ -156,24 +173,32 @@ namespace Openfsd.Adapters
             return s;
         }
 
-        private void WriteStatus(bool last)
+        private void WriteStatus()
         {
             // Under the lock, so that nothing is written after the last one.
             lock (ending)
             {
-                if (ended && !last)
-                    return;
-                GetStatus().Write(host.StateDir);
+                if (!ended)
+                    GetStatus().Write(host.StateDir);
             }
         }
 
-        // Log off and say so; once, however the client ends.
-        private void End()
+        private void Restart(ClientRestarter restarter)
+        {
+            host.Log.Write("the client starts again");
+            if (End(true))
+                restarter.Restart(host.Options.Password ?? "");
+            Thread.Sleep(Timeout.Infinite); // until the domain is unloaded
+        }
+
+        // Log off and say so; once, however the client ends. Before a restart the last status is that of a
+        // client that is offline, not stopped. False: it had ended already.
+        private bool End(bool restarting = false)
         {
             lock (ending)
             {
                 if (ended)
-                    return;
+                    return false;
                 ended = true;
             }
             statusTimer?.Dispose();
@@ -187,7 +212,13 @@ namespace Openfsd.Adapters
             }
             host.Log.Write("adapter: logging off");
             host.Session.Dispose();
-            WriteStatus(true);
+            lock (ending)
+            {
+                var s = GetStatus();
+                s.Stopped = !restarting;
+                s.Write(host.StateDir);
+            }
+            return true;
         }
     }
 }

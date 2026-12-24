@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // The launcher's own window, for starting an adapter by hand (the openfsd client passes --headless and
-// it never appears): the join link and the peer-to-peer choice before the client starts, then the
-// connection's status while it runs. The choice is kept in launcher.conf in the state directory.
+// it never appears): the join link, the account and the peer-to-peer choice before the client starts,
+// then the connection's status while it runs. All but the password is kept in launcher.conf in the
+// state directory; after the first login the network knows this device, and the password may stay empty.
 using System;
 using System.Drawing;
 using System.IO;
@@ -18,6 +19,9 @@ namespace Openfsd.Adapters.Launcher
         private readonly ClientInfo client;
         private readonly Runner runner;
         private readonly TextBox join = new TextBox { Width = 420, Name = "JoinLink" };
+        private readonly TextBox cid = new TextBox { Width = 140, Name = "Cid" };
+        private readonly TextBox name = new TextBox { Width = 420, Name = "RealName" };
+        private readonly TextBox password = new TextBox { Width = 420, Name = "Password", UseSystemPasswordChar = true };
         private readonly ComboBox p2p = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 420, Name = "P2P" };
         private readonly Button start = new Button { AutoSize = true, Name = "Start" };
         private readonly Label status = new Label { AutoSize = true, Name = "Status", Text = "Not started" };
@@ -53,11 +57,19 @@ namespace Openfsd.Adapters.Launcher
             });
             p2p.SelectedIndex = o.P2P + 1;
             join.Text = o.JoinLink ?? "";
+            cid.Text = o.Cid != 0 ? o.Cid.ToString() : "";
+            name.Text = o.RealName ?? "";
 
             var layout = new TableLayoutPanel { ColumnCount = 1, AutoSize = true, Dock = DockStyle.Fill };
             layout.Controls.Add(new Label { AutoSize = true, Text = client.Name + " " + o.ClientVersion + " in " + o.ClientDir });
             layout.Controls.Add(new Label { AutoSize = true, Text = "Join link (openfsd://host:port#key):" });
             layout.Controls.Add(join);
+            layout.Controls.Add(new Label { AutoSize = true, Text = "Your CID on this network:" });
+            layout.Controls.Add(cid);
+            layout.Controls.Add(new Label { AutoSize = true, Text = "Your name:" });
+            layout.Controls.Add(name);
+            layout.Controls.Add(new Label { AutoSize = true, Text = "Password (empty when this computer has logged in before):" });
+            layout.Controls.Add(password);
             layout.Controls.Add(p2p);
             layout.Controls.Add(start);
             layout.Controls.Add(status);
@@ -68,7 +80,7 @@ namespace Openfsd.Adapters.Launcher
             poll.Tick += (s, e) => Poll();
             Shown += (s, e) =>
             {
-                if (o.Start && !string.IsNullOrWhiteSpace(o.JoinLink))
+                if (o.Start && !string.IsNullOrWhiteSpace(o.JoinLink) && o.Cid != 0)
                     StartClient();
             };
             FormClosing += (s, e) =>
@@ -91,8 +103,20 @@ namespace Openfsd.Adapters.Launcher
                 status.Text = "Enter the network's join link: openfsd://host:port#key";
                 return;
             }
+            uint n;
+            if (!uint.TryParse(cid.Text.Trim(), out n) || n == 0 || n > int.MaxValue)
+            {
+                status.Text = "Enter your CID on this network";
+                return;
+            }
+            o.Cid = n;
+            o.RealName = name.Text.Trim();
+            if (password.Text.Length > 0 || o.Password == null)
+                o.Password = password.Text;
+            password.Clear();
             Store();
-            join.Enabled = p2p.Enabled = start.Enabled = false;
+            foreach (var c in new Control[] { join, cid, name, password, p2p, start })
+                c.Enabled = false;
             status.Text = "Starting " + client.Name + "...";
             ExitCode = runner.Install();
             if (ExitCode != Program.ExitOk)
@@ -116,6 +140,11 @@ namespace Openfsd.Adapters.Launcher
 
         private void Poll()
         {
+            if (runner.Restarting)
+            {
+                Hide(); // the new start has its own window
+                return;
+            }
             AdapterStatus st = runner.Status();
             if (st == null)
                 return;
@@ -140,6 +169,10 @@ namespace Openfsd.Adapters.Launcher
                 string k = line.Substring(0, eq), v = line.Substring(eq + 1);
                 if (k == "join" && o.JoinLink == null)
                     o.JoinLink = v;
+                if (k == "cid" && o.Cid == 0)
+                    uint.TryParse(v, out o.Cid);
+                if (k == "name" && o.RealName == null)
+                    o.RealName = v;
                 if (k == "p2p" && o.P2P == OaNative.OA_P2P_UNSET && (v == "off" || v == "group" || v == "nearby"))
                     o.P2P = LaunchOptions.ParseP2P(v);
             }
@@ -147,7 +180,10 @@ namespace Openfsd.Adapters.Launcher
 
         private void Store()
         {
-            File.WriteAllLines(StoreFile, new[] { "join=" + o.JoinLink, "p2p=" + LaunchOptions.P2PName(o.P2P) });
+            File.WriteAllLines(StoreFile, new[]
+            {
+                "join=" + o.JoinLink, "cid=" + o.Cid, "name=" + o.RealName, "p2p=" + LaunchOptions.P2PName(o.P2P),
+            });
         }
     }
 }

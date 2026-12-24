@@ -174,7 +174,7 @@ namespace Openfsd.Adapters
                 Error = e.error,
                 Again = (e.flags & 1) != 0,
                 Session = e.session,
-                Text = OaNative.Str(e.text),
+                Text = Clean(e.text),
             };
             switch (r.Type)
             {
@@ -431,6 +431,12 @@ namespace Openfsd.Adapters
             }
         }
 
+        // Text from the network is safe to show before any glue sees it.
+        private static string Clean(IntPtr s)
+        {
+            return NetText.Clean(OaNative.Str(s), NetText.MessageLength);
+        }
+
         private static OaPeer Peer(OaNative.oa_peer* p)
         {
             return new OaPeer
@@ -441,10 +447,10 @@ namespace Openfsd.Adapters
                 Kind = (OaRole)p->kind,
                 Rating = p->rating,
                 Verified = p->verified != 0,
-                Callsign = OaNative.Str(p->callsign, 16),
-                Label = OaNative.Str(p->label, 16),
-                Aircraft = OaNative.Str(p->aircraft, 24),
-                RealName = OaNative.Str(p->real_name, 128),
+                Callsign = NetText.Clean(OaNative.Str(p->callsign, 16), 16),
+                Label = NetText.Clean(OaNative.Str(p->label, 16), 16),
+                Aircraft = NetText.Clean(OaNative.Str(p->aircraft, 24), 24),
+                RealName = NetText.Clean(OaNative.Str(p->real_name, 128), 128),
             };
         }
 
@@ -463,11 +469,11 @@ namespace Openfsd.Adapters
                 Facility = m->facility,
                 RangeNm = m->range_nm,
                 Revision = m->revision,
-                FromName = OaNative.Str(m->from_name),
-                ToName = OaNative.Str(m->to_name),
-                TargetName = OaNative.Str(m->target_name),
-                Name = OaNative.Str(m->name),
-                Text = OaNative.Str(m->text),
+                FromName = Clean(m->from_name),
+                ToName = Clean(m->to_name),
+                TargetName = Clean(m->target_name),
+                Name = Clean(m->name),
+                Text = Clean(m->text),
                 FreqKhz = new uint[Math.Min(8u, m->nfreq)],
                 Args = new string[Math.Min((uint)OaNative.MaxArgs, m->argc)],
             };
@@ -475,27 +481,27 @@ namespace Openfsd.Adapters
                 r.FreqKhz[i] = m->freq_khz[i];
             IntPtr* argv = (IntPtr*)&m->argv;
             for (int i = 0; i < r.Args.Length; i++)
-                r.Args[i] = OaNative.Str(argv[i]);
+                r.Args[i] = NetText.Clean(OaNative.Str(argv[i]), NetText.DataLength);
             if (m->plan != IntPtr.Zero)
             {
                 var p = (OaNative.oa_plan*)m->plan;
                 r.Plan = new OaPlan
                 {
-                    Rules = OaNative.Str(p->rules),
-                    Aircraft = OaNative.Str(p->aircraft),
-                    Tas = OaNative.Str(p->tas),
-                    Dep = OaNative.Str(p->dep),
-                    DepTime = OaNative.Str(p->dep_time),
-                    ActDepTime = OaNative.Str(p->act_dep_time),
-                    Alt = OaNative.Str(p->alt),
-                    Dest = OaNative.Str(p->dest),
-                    HrsEnroute = OaNative.Str(p->hrs_enroute),
-                    MinEnroute = OaNative.Str(p->min_enroute),
-                    HrsFuel = OaNative.Str(p->hrs_fuel),
-                    MinFuel = OaNative.Str(p->min_fuel),
-                    Alternate = OaNative.Str(p->alternate),
-                    Remarks = OaNative.Str(p->remarks),
-                    Route = OaNative.Str(p->route),
+                    Rules = Clean(p->rules),
+                    Aircraft = Clean(p->aircraft),
+                    Tas = Clean(p->tas),
+                    Dep = Clean(p->dep),
+                    DepTime = Clean(p->dep_time),
+                    ActDepTime = Clean(p->act_dep_time),
+                    Alt = Clean(p->alt),
+                    Dest = Clean(p->dest),
+                    HrsEnroute = Clean(p->hrs_enroute),
+                    MinEnroute = Clean(p->min_enroute),
+                    HrsFuel = Clean(p->hrs_fuel),
+                    MinFuel = Clean(p->min_fuel),
+                    Alternate = Clean(p->alternate),
+                    Remarks = Clean(p->remarks),
+                    Route = Clean(p->route),
                 };
             }
             return r;

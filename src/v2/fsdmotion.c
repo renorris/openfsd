@@ -73,9 +73,10 @@ int v2_motion_from_fsd(const v2_fsd_position *p, uint32_t t0, v2_motion *truth)
         m.ve = clamp32(v2_rdiv(p->vel_e4[0], 100), -V2_VEL_H_MAX, V2_VEL_H_MAX);
         m.vu = clamp32(v2_rdiv(p->vel_e4[1], 100), -V2_VEL_V_MAX, V2_VEL_V_MAX);
         m.vn = clamp32(v2_rdiv(p->vel_e4[2], 100), -V2_VEL_H_MAX, V2_VEL_H_MAX);
-        m.pitch_rate = rot_to_rate(p->rot_e4[0]);
+        /* pitch and bank rate are negated on the wire, like the angles in PBH */
+        m.pitch_rate = -rot_to_rate(p->rot_e4[0]);
         m.yaw_rate = rot_to_rate(p->rot_e4[1]);
-        m.roll_rate = rot_to_rate(p->rot_e4[2]);
+        m.roll_rate = -rot_to_rate(p->rot_e4[2]);
         break;
     case V2_POS_STOPPED:
         m.vn = m.ve = m.vu = 0;
@@ -124,9 +125,9 @@ int v2_fsd_from_motion(const v2_motion *m, uint32_t now, int kind, v2_fsd_positi
         out->vel_e4[0] = clamp32((int64_t)p.ve * 100, INT32_MIN, INT32_MAX);
         out->vel_e4[1] = clamp32((int64_t)p.vu * 100, INT32_MIN, INT32_MAX);
         out->vel_e4[2] = clamp32((int64_t)p.vn * 100, INT32_MIN, INT32_MAX);
-        out->rot_e4[0] = rate_to_rot(r.pitch);
+        out->rot_e4[0] = -rate_to_rot(r.pitch); /* negated, like PBH */
         out->rot_e4[1] = rate_to_rot(r.yaw);
-        out->rot_e4[2] = rate_to_rot(r.roll);
+        out->rot_e4[2] = -rate_to_rot(r.roll);
     } else if (kind == V2_POS_PILOT) {
         uint64_t gs = v2_isqrt((uint64_t)((int64_t)p.vn * p.vn + (int64_t)p.ve * p.ve));
         out->groundspeed_kt = (int32_t)v2_rdiv((int64_t)gs * 10000, KT_CMS_E4);

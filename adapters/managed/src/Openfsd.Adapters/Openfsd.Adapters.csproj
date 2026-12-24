@@ -12,5 +12,7 @@
   <ItemGroup>
     <!-- Harmony (MIT): runtime method patching. Pinned. -->
     <PackageReference Include="Lib.Harmony" Version="[2.3.3]" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
   </ItemGroup>
 </Project>

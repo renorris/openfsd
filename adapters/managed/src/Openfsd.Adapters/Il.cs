@@ -62,7 +62,8 @@ namespace Openfsd.Adapters
             }
         }
 
-        // Members of t, or none when listing them needs an assembly that is not there.
+        // t's own instance members (for static ones, t.GetMethods(Il.All)), or none when listing them
+        // needs an assembly that is not there.
         public static FieldInfo[] Fields(Type t)
         {
             try
