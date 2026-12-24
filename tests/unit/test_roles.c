@@ -762,13 +762,27 @@ static int shown_pdelta(cl *t, uint64_t session)
     return (int)(d < 0 ? d - 0.5 : d + 0.5);
 }
 
+/* The terrain t shows below a session, rounded; 99999 for none. */
+static int shown_ground(cl *t, uint64_t session)
+{
+    const v2c_aircraft *a = v2c_find_session(t->c, session);
+    double ft;
+    if (a == NULL)
+        return -99999;
+    if (!v2c_ground_at(&a->ground, v2c_network_ms(t->c, sim_node_now(t->n)), &ft))
+        return 99999;
+    return (int)(ft < 0 ? ft - 0.5 : ft + 0.5);
+}
+
+static void set_ground(cl *t, double ft) { v2c_set_ground(t->c, 1, ft, ft + 8, sim_node_now(t->n)); }
+
 static void test_pressure(void)
 {
     rn r;
     node *n1, *n2;
     cl *a, *b, *late;
     uint64_t bs;
-    T_CASE("roles: pressure altitude across edges, for newcomers and after a move to another edge");
+    T_CASE("roles: pressure altitude and terrain across edges, for newcomers and after a move to another edge");
     rn_init(&r, 18);
     n1 = add_node(&r, NK_AIO, 1, NULL);
     n2 = add_node(&r, NK_EDGE, 2, NULL);
@@ -776,20 +790,33 @@ static void test_pressure(void)
     a = add_client(&r, n1, 1004, "DLH1", V2_ROLE_PILOT);
     b = add_client(&r, n2, 1005, "DLH2", V2_ROLE_PILOT);
     v2c_set_pressure_delta(b->c, 359, sim_node_now(b->n));
+    set_ground(b, 0);
     run_for(&r, 3 * SEC);
     T_ASSERT(a->online && b->online);
     fly(a, 53.42, -6.27, 1000.0, 0.0);
     fly(b, 53.44, -6.27, 1000.0, 0.0);
     run_for(&r, 12 * SEC);
     T_EQ_INT(shown_pdelta(a, b->session), 359); /* with the binding */
+    T_EQ_INT(shown_ground(a, b->session), 0);
+    T_EQ_INT(shown_ground(b, a->session), 99999); /* never gave one */
     v2c_set_pressure_delta(b->c, -540, sim_node_now(b->n));
     run_for(&r, 12 * SEC);
     T_EQ_INT(shown_pdelta(a, b->session), -540); /* a change */
+    T_EQ_INT(shown_ground(a, b->session), 0);
+    set_ground(b, -11);
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(shown_ground(a, b->session), -11);
+    T_EQ_INT(shown_pdelta(a, b->session), -540);
+    v2c_set_ground(b->c, 0, 0, 0, sim_node_now(b->n));
+    run_for(&r, 5 * SEC);
+    T_EQ_INT(shown_ground(a, b->session), 99999);
+    set_ground(b, 242);
     late = add_client(&r, n1, 1006, "DLH3", V2_ROLE_PILOT);
     run_for(&r, 3 * SEC);
     fly(late, 53.40, -6.27, 1000.0, 0.0);
     run_for(&r, 5 * SEC);
     T_EQ_INT(shown_pdelta(late, b->session), -540);
+    T_EQ_INT(shown_ground(late, b->session), 242);
     /* its edge drains: it resumes on the other one */
     bs = b->session;
     ctl_drain(n2->c);
@@ -798,6 +825,8 @@ static void test_pressure(void)
     T_EQ_INT((long long)b->session, (long long)bs);
     T_EQ_INT(shown_pdelta(a, bs), -540);
     T_EQ_INT(shown_pdelta(late, bs), -540);
+    T_EQ_INT(shown_ground(a, bs), 242);
+    T_EQ_INT(shown_ground(late, bs), 242);
     rn_free(&r);
 }
 
@@ -1280,7 +1309,7 @@ static void test_pressure_move(void)
     cl *b, *w;
     uint64_t bs;
     int i, waited = 0;
-    T_CASE("roles: pressure altitude of an aircraft whose old edge has not noticed that it moved");
+    T_CASE("roles: pressure altitude and terrain of an aircraft whose old edge has not noticed that it moved");
     rn_init(&r, 19);
     n1 = add_node(&r, NK_CORE, 1, NULL);
     n2 = add_node(&r, NK_EDGE, 2, NULL);
@@ -1289,12 +1318,14 @@ static void test_pressure_move(void)
     b = add_client(&r, n2, 1005, "DLH2", V2_ROLE_PILOT);
     w = add_client(&r, n2, 1006, "DLH3", V2_ROLE_PILOT); /* stays */
     v2c_set_pressure_delta(b->c, 359, sim_node_now(b->n));
+    set_ground(b, 0);
     run_for(&r, 3 * SEC);
     fly(b, 53.42, -6.27, 1000.0, 0.0);
     fly(w, 53.44, -6.27, 1000.0, 0.0);
     run_for(&r, 8 * SEC);
     bs = b->session;
     T_EQ_INT(shown_pdelta(w, bs), 359);
+    T_EQ_INT(shown_ground(w, bs), 0);
     g_cut_a = &b->n->addr;
     g_cut_b = &n2->addr;
     g_cut_c = &n1->addr;
@@ -1305,6 +1336,7 @@ static void test_pressure_move(void)
     T_EQ_INT(b->resumed, 1);
     T_EQ_INT((long long)b->session, (long long)bs);
     v2c_set_pressure_delta(b->c, 700, sim_node_now(b->n));
+    set_ground(b, 242);
     for (i = 0; i < 60; i++) {
         v2srv_stats st;
         v2srv_get_stats(n2->v, &st);
@@ -1316,6 +1348,7 @@ static void test_pressure_move(void)
     T_ASSERT(waited > 4); /* the old edge did hold it: the change came meanwhile */
     run_for(&r, 8 * SEC);
     T_EQ_INT(shown_pdelta(w, bs), 700);
+    T_EQ_INT(shown_ground(w, bs), 242);
     r.sm.pass = NULL;
     g_cut_c = g_cut_d = NULL;
     (void)n3;

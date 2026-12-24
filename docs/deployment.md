@@ -169,6 +169,11 @@ own SQLite copies; PostgreSQL's redundancy is its own, see [storage](storage.md)
 
 An edge or core takes no plaintext FSD clients (`--fsd` is off).
 
+**Limit of this release:** an all-in-one with edges shows its plaintext FSD clients only the sessions connected
+to itself, not the pilots and controllers of the other edges. Its web map, online list and datafeed have the same
+limit. v2 clients are not affected: they see everyone, plaintext pilots of the all-in-one included. On a network
+with edges, give pilots and controllers v2 clients ([adapters](adapters.md)).
+
 ## How it works
 
 ### Control plane (edge ↔ core)

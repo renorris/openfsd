@@ -1239,6 +1239,7 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         hub_clock(a->h, v2c_clock_of(c), ev->code);
         a->trk.truth.t0 += (uint32_t)ev->code;
         break;
+    case V2C_EV_GROUND: break;
     case V2C_EV_DEMAND:
     case V2C_EV_PEER: break;
     }

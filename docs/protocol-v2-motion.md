@@ -33,7 +33,7 @@ Every quantity is an integer.
 | time (`t0`, `now`) | ms of network time | uint32, wraps every 49.7 days | compare with `diff(a, b)` = `(int32)(a − b)` only |
 | latitude | binary angle from the south pole: `(lat° + 90) · 2³² / 360` | uint32 | 0 (south pole) … 2³¹ (north pole) |
 | longitude | binary angle: `lon° · 2³² / 360` mod 2³² | uint32 | any; one unit ≈ 9.3 mm at the equator |
-| altitude | cm above mean sea level (pressure altitude is [sent apart](protocol-v2.md#pressure-altitude)) | int32 (24 bits on the wire) | −150 000 … 8 388 607 |
+| altitude | cm above mean sea level (pressure altitude and the [ground elevation](protocol-v2.md#ground-elevation) are [sent apart](protocol-v2.md#pressure-altitude)) | int32 (24 bits on the wire) | −150 000 … 8 388 607 |
 | heading | 16-bit binary angle, true, clockwise from north | uint16 | wraps |
 | pitch, bank | 16-bit binary angle; pitch positive nose up, bank positive right wing down | int16 | wraps |
 | velocity `vn ve vu` | cm/s, world frame: north, east, up | int32 | \|vn\|, \|ve\| ≤ 120 000; \|vu\| ≤ 50 000 |

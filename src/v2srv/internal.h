@@ -344,6 +344,10 @@ void v2s_names_forget(v2s_sess *s);
  * or more and once in V2_PDELTA_MIN_MS; a value that came too early waits
  * (pd->due: call again with pd->want). */
 void v2s_pdelta_set(v2srv *v, uint32_t slot, v2s_pdelta *pd, int32_t ft);
+/* The terrain below an aircraft (checked: within V2_GROUND_MAX_FT), a change
+ * of V2_GROUND_STEP_FT or more. No limit of its own: receivers and other
+ * edges are told of the newest one once in a pass (a second). */
+void v2s_ground_set(v2srv *v, uint32_t slot, int known, int32_t ft);
 void v2s_tick(v2srv *v);
 void v2s_pass(v2srv *v);
 void v2s_on_state(v2s_sess *s, const uint8_t *p, size_t n);

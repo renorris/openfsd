@@ -59,6 +59,7 @@ struct tcl {
     uint8_t from_kind;
     char fp_cs[V2_LABEL_MAX + 1];   /* the same of a flight plan's subject */
     int pdeltas; /* V2C_EV_PRESSURE_DELTA */
+    int grounds; /* V2C_EV_GROUND */
     int errors[64];
     int nerrors;
     int binds, unbinds, states, demands;
@@ -202,6 +203,7 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_UNBIND: t->unbinds++; break;
     case V2C_EV_STATE: t->states++; break;
     case V2C_EV_PRESSURE_DELTA: t->pdeltas++; break;
+    case V2C_EV_GROUND: t->grounds++; break;
     case V2C_EV_DEMAND:
         t->demands++;
         if (t->ntiers < 64)
@@ -2040,6 +2042,74 @@ static void test_fsd_agl(void)
     fx_end(&f);
 }
 
+#define NO_GROUND 99999 /* shown_ground, and below: none */
+
+/* The terrain below, from a plaintext pilot's #SL to v2, and from a v2
+ * aircraft into the height above ground of its ^. */
+static void test_fsd_ground(void)
+{
+    static const char head[] = "#SLFSD1:53.4200000:-6.2700000:", tail[] = ":12582912:0:0:0:0:0:0:0.00";
+    /* altitude and height; the terrain v2 then shows (NO_GROUND: none) */
+    static const struct {
+        const char *alt_agl;
+        int ground;
+    } in[] = {{"442.00:200.00", 242}, {"1242.00:1000.00", NO_GROUND}, {"250.10:8.10", 242}, {"250.00:0.00", NO_GROUND}};
+    fx f;
+    tclient fsd1;
+    v2c *a;
+    char v[32], line[256];
+    long long until;
+    fsd_online o;
+    size_t i;
+    T_CASE("v2srv the terrain below an aircraft between plaintext FSD and v2 clients");
+    if (fx_begin(&f) != 0)
+        return;
+    login_pilot(&f.e, &fsd1, "FSD1", 1001, 101);
+    a = fx_client(&f, "DLH1", 1000);
+    T_ASSERT(fx_wait_online(&f, 1));
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("FSD1"), &o), 0);
+    tc_send(&f.e, &fsd1, "@N:FSD1:1200:1:53.42000:-6.27000:442:0:0:0");
+    for (i = 0; i < sizeof in / sizeof in[0]; i++) {
+        const v2c_aircraft *x;
+        double ft = 0;
+        int known = -1;
+        long long resend = 0;
+        until = loop_now_ms() + FX_WAIT_MS;
+        while (loop_now_ms() < until) {
+            if (loop_now_ms() >= resend) {
+                snprintf(line, sizeof line, "%s%s%s", head, in[i].alt_agl, tail);
+                tc_send(&f.e, &fsd1, line);
+                fx_fly(a, 53.43, -6.27);
+                resend = loop_now_ms() + 250;
+            }
+            fx_pump(&f, 1);
+            x = v2c_find_session(a, o.id);
+            if (x == NULL)
+                continue;
+            known = v2c_ground_at(&x->ground, v2c_network_ms(a, tp_driver_now()), &ft);
+            if (in[i].ground == NO_GROUND ? !known : known && ft > in[i].ground - 0.01 && ft < in[i].ground + 0.01)
+                break;
+        }
+        T_EQ_INT(known, in[i].ground != NO_GROUND);
+        if (known == 1)
+            T_EQ_INT((int)(ft + 0.5), in[i].ground);
+    }
+    /* v2 to FSD: until it is known the rule of fsd_agl, then the real one */
+    v[0] = '\0';
+    T_EQ_INT(fx_agl(&f, &fsd1, a, 7681, V2_MF_TELEPORT, "252.00", v, sizeof v), 0); /* down from where it was */
+    T_EQ_STR(v, "252.00");
+    v2c_set_ground(a, 1, 242, 252, tp_driver_now());
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (strcmp(v, "10.00") != 0 && loop_now_ms() < until &&
+           fx_agl(&f, &fsd1, a, 7681, 0, "252.00", v, sizeof v) == 0) {
+    }
+    T_EQ_STR(v, "10.00");
+    T_EQ_INT(fx_agl(&f, &fsd1, a, 7620, V2_MF_ON_GROUND, "250.00", v, sizeof v), 0); /* standing on its wheels */
+    T_EQ_STR(v, "8.00");
+    tc_close(&fsd1);
+    fx_end(&f);
+}
+
 /* ---- aircraft configuration ---- */
 
 /* Fly a near 53.42 -6.26 with this discrete state for up to ms, until line
@@ -2522,7 +2592,7 @@ static void on_pdelta_tap(void *ud, uint64_t session, const uint8_t *msg, size_t
     pdelta_tap *pt = ud;
     v2_msg m;
     if (session == pt->to && v2_msg_decode(slice_make((const char *)msg, n), &m) == V2_MSG_OK &&
-        m.type == V2_MSG_PRESSURE_DELTA)
+        (m.type == V2_MSG_PRESSURE_DELTA || m.type == V2_MSG_GROUND))
         pt->n++;
 }
 
@@ -2653,6 +2723,188 @@ static void test_pressure(void)
     run_for(&h, 9 * SEC);
     T_EQ_INT((int)a->c->st.messages_tx, n);
     T_EQ_INT(shown_pdelta(b, a->session), 0);
+    h_free(&h);
+}
+
+/* ---- ground elevation ------------------------------------------------------------------------ */
+
+/* The terrain t shows below a session now, rounded; -99999 if not in view. */
+static int shown_ground(tcl *t, uint64_t session)
+{
+    const v2c_aircraft *a = v2c_find_session(t->c, session);
+    double ft;
+    if (a == NULL)
+        return -99999;
+    if (!v2c_ground_at(&a->ground, v2c_network_ms(t->c, sim_node_now(t->n)), &ft))
+        return NO_GROUND;
+    return (int)(ft < 0 ? ft - 0.5 : ft + 0.5);
+}
+
+static void set_ground(tcl *t, double ground_ft, double height_ft)
+{
+    v2c_set_ground(t->c, 1, ground_ft, ground_ft + height_ft, sim_node_now(t->n));
+}
+
+static int send_ground(tcl *t, uint32_t handle, uint8_t known, int32_t ft)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_GROUND);
+    m.u.ground.handle = handle;
+    m.u.ground.known = known;
+    m.u.ground.ground_ft = ft;
+    return v2c_send(t->c, &m);
+}
+
+static void test_ground(void)
+{
+    h2 h;
+    pdelta_tap pt;
+    tcl *a, *b, *old, *atc, *late;
+    int i, n;
+    static const uint8_t beyond[] = {0x16, 0x00, 0x01, 0x00, 0x00, 0x75, 0x31}; /* 30001 ft */
+    static const uint8_t none_ft[] = {0x16, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05}; /* none, yet 5 ft */
+    v2_msg m;
+    T_CASE("v2srv the terrain below a low aircraft reaches whoever sees it");
+    memset(&pt, 0, sizeof pt);
+    h_init(&h, 44);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.cfg.msg_tap = on_pdelta_tap;
+    h.cfg.msg_tap_ud = &pt;
+    h_server(&h);
+    a = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    b = h_client(&h, 1005, "pw", "DLH2", V2_ROLE_PILOT, 1);
+    atc = h_client(&h, 1006, "pw", "EIDW_TWR", V2_ROLE_ATC, 4);
+    client_caps = V2C_CAPS & ~(uint64_t)V2_CAP_GROUND;
+    old = h_client(&h, 1007, "pw", "OLD1", V2_ROLE_PILOT, 1); /* a client of an earlier build */
+    client_caps = V2C_CAPS;
+    set_ground(a, 0, 8); /* before it is online: sent then. 0 ft is a terrain */
+    run_for(&h, 2 * SEC);
+    T_ASSERT(a->online && b->online && atc->online && old->online);
+    pt.to = old->session;
+    fly(a, 53.42, -6.27, 1000.0, 0.0);
+    fly(b, 53.44, -6.27, 1000.0, 0.0);
+    fly(old, 53.46, -6.27, 1000.0, 0.0);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), 0);
+    T_EQ_INT(shown_ground(a, b->session), NO_GROUND); /* never gave one */
+    T_EQ_INT(b->grounds, 1);
+    T_ASSERT(v2c_find_session(old->c, a->session) != NULL);
+
+    T_CASE("v2srv a change of the terrain is eased in, a small one not sent");
+    set_ground(a, 1.4, 8);
+    run_for(&h, 4 * SEC);
+    T_EQ_INT(b->grounds, 1);
+    set_ground(a, 200, 8);
+    for (i = 0; i < 100 && b->grounds == 1; i++)
+        run_for(&h, 20 * MS);
+    T_EQ_INT(b->grounds, 2);
+    run_for(&h, 300 * MS);
+    n = shown_ground(b, a->session);
+    T_ASSERT(n > 20 && n < 180);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), 200);
+
+    T_CASE("v2srv someone who comes later sees the terrain");
+    late = h_client(&h, 1009, "pw", "DLH9", V2_ROLE_PILOT, 1);
+    run_for(&h, 1 * SEC);
+    T_ASSERT(late->online);
+    fly(late, 53.40, -6.27, 1000.0, 0.0);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(late, a->session), 200);
+    T_EQ_INT(late->grounds, 1);
+
+    T_CASE("v2srv the terrain only while the aircraft is low");
+    set_ground(a, 200, 499);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), 200);
+    set_ground(a, 200, 500);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), NO_GROUND);
+    n = b->grounds;
+    for (i = 0; i < 30; i++) { /* cruising over hills: nobody hears of them */
+        set_ground(a, 100.0 * i, 30000);
+        run_for(&h, 200 * MS);
+    }
+    T_EQ_INT(b->grounds, n);
+    set_ground(a, -11, 300); /* down again, elsewhere: at once, not eased from the old one */
+    for (i = 0; i < 150 && b->grounds == n; i++)
+        run_for(&h, 20 * MS);
+    T_EQ_INT(shown_ground(b, a->session), -11);
+    v2c_set_ground(a->c, 0, 200, 210, sim_node_now(a->n)); /* the simulator says nothing any more */
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), NO_GROUND);
+
+    T_CASE("v2srv a flood of terrain is held to the limit");
+    n = b->grounds;
+    for (i = 0; i < 100; i++) {
+        T_EQ_INT(send_ground(a, 0, i % 3 != 0, i % 3 != 0 ? i * 10 : 0), 0);
+        run_for(&h, 100 * MS);
+    }
+    run_for(&h, 3 * SEC);
+    T_ASSERT(b->grounds - n >= 4 && b->grounds - n <= 14); /* 13 s: once in a pass */
+    T_EQ_INT(shown_ground(b, a->session), NO_GROUND); /* the last word counts: 99 % 3 == 0 */
+    T_EQ_INT(count_errors(a, V2_EC_RATE_LIMITED), 0);
+
+    /* a client that does not hold small changes back: the server does */
+    T_EQ_INT(send_ground(a, 0, 1, 300), 0);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), 300);
+    T_EQ_INT(send_ground(a, 0, 1, 301), 0);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), 300);
+    T_EQ_INT(send_ground(a, 0, 0, 0), 0);
+    run_for(&h, 3 * SEC);
+
+    T_CASE("v2srv the terrain: only below the own aircraft, only possible values");
+    T_ASSERT(send_ground(a, 0, 1, V2_GROUND_MAX_FT + 1) != 0);
+    T_ASSERT(send_ground(a, 0, 0, 5) != 0);
+    T_ASSERT(v2_msg_decode(slice_make((const char *)beyond, sizeof beyond), &m) != V2_MSG_OK);
+    T_ASSERT(v2_msg_decode(slice_make((const char *)none_ft, sizeof none_ft), &m) != V2_MSG_OK);
+    T_EQ_INT(send_ground(b, v2c_find_session(b->c, a->session)->handle, 1, 5000), 0);
+    T_EQ_INT(send_ground(atc, 0, 1, 5000), 0);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(count_errors(b, V2_EC_NOT_AUTHORIZED), 1);
+    T_EQ_INT(count_errors(atc, V2_EC_NOT_AUTHORIZED), 1);
+    T_EQ_INT(shown_ground(late, a->session), NO_GROUND);
+    T_EQ_INT(shown_ground(a, b->session), NO_GROUND);
+    T_EQ_INT(pt.n, 0); /* the earlier client was never bothered */
+
+    T_CASE("v2srv the terrain after a resume, on both sides");
+    set_ground(a, 242, 8);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), 242);
+    b->n->out.down = b->n->in_down = 1;
+    run_for(&h, 40 * SEC);
+    b->n->out.down = b->n->in_down = 0;
+    run_for(&h, 25 * SEC);
+    T_EQ_INT(b->resumed, 1);
+    T_EQ_INT(shown_ground(b, a->session), 242);
+    /* it climbed away while the server still had the old value */
+    a->n->in_down = 1;
+    for (i = 0; i < 100 && v2c_online(a->c); i++)
+        run_for(&h, 1 * SEC);
+    set_ground(a, 242, 3000);
+    a->n->in_down = 0;
+    run_for(&h, 15 * SEC);
+    T_EQ_INT(a->resumed, 1);
+    T_EQ_INT(shown_ground(b, a->session), NO_GROUND);
+
+    T_CASE("v2srv nonsense from the host is no terrain, and earlier servers get none");
+    set_ground(a, 1e9, 8);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), NO_GROUND);
+    v2c_set_ground(a->c, 1, strtod("nan", NULL), 100, sim_node_now(a->n));
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), NO_GROUND);
+    set_ground(a, 5000, -5000); /* far below its terrain */
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), NO_GROUND);
+    n = (int)a->c->st.messages_tx;
+    a->c->server_caps &= ~(uint64_t)V2_CAP_GROUND;
+    set_ground(a, 242, 8);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT((int)a->c->st.messages_tx, n);
     h_free(&h);
 }
 
@@ -2996,6 +3248,7 @@ void suite_v2srv(void)
     run_case("text", test_text_labels);
     run_case("names", test_names);
     run_case("pressure", test_pressure);
+    run_case("ground", test_ground);
     run_case("plans", test_plans_sectors);
     run_case("kill", test_kill_rate);
     run_case("writes", test_write_rate);
@@ -3012,6 +3265,7 @@ void suite_v2srv(void)
     run_case("fsd_pressure", test_fsd_pressure);
     run_case("fsd_fast", test_fsd_fast);
     run_case("fsd_agl", test_fsd_agl);
+    run_case("fsd_ground", test_fsd_ground);
     run_case("fsd_config_in", test_fsd_config_in);
     run_case("fsd_config_out", test_fsd_config_out);
     run_case("fsd_amend", test_fsd_amend_v2);
