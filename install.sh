@@ -1869,6 +1869,14 @@ legacy_pick() {
     postgres://* | postgresql://*)
         n=$LG_N LG_N=$((LG_N + 1)) REPLY=$n
         LG["$n|title"]="its PostgreSQL database" LG["$n|src"]=postgres LG["$n|dsn"]=$1 LG["$n|active"]=0
+        # a password in the address would stay in the shell's history: it can be left out
+        if ! grep -q '^PGPASSWORD=' < <(dsn_pg_env "$1"); then
+            LG["$n|pw"]=${PGPASSWORD:-}
+            if [ -z "${LG["$n|pw"]}" ] && [ "${UI_ACTIVE:-0}" = 0 ] && [ -t 0 ]; then
+                read -rsp "Password of that database (empty for none): " f && echo >&2
+                LG["$n|pw"]=$f
+            fi
+        fi
         return 0
         ;;
     esac
@@ -2019,6 +2027,7 @@ legacy_export() {
     if [ "$src" = postgres ]; then
         tool=psql img=docker.io/library/postgres:17-alpine
         dsn_pg_env "${LG["$n|dsn"]}" >"$ef" || { log "cannot make out the old server's DATABASE_SOURCE_NAME (its form, not shown here)"; return 1; }
+        [ -n "${LG["$n|pw"]:-}" ] && printf 'PGPASSWORD=%s\n' "${LG["$n|pw"]}" >>"$ef"
         host=$(sed -n 's/^PGHOST=//p' "$ef" | tail -n1) port=$(sed -n 's/^PGPORT=//p' "$ef" | tail -n1)
         port=${port:-5432}
     else
@@ -4031,8 +4040,12 @@ wizard() {
                         menu_add "none$n" "${LG["$n|title"]}: nothing to bring over" "It kept its accounts in memory only. Stop it yourself before starting this one: they use the same ports."
                     else
                         local where=${LG["$n|db"]:-}
-                        case ${LG["$n|src"]} in postgres) where="its PostgreSQL database" ;; mysql) where="its MySQL database" ;; esac
-                        menu_add "$n" "Move over from ${LG["$n|title"]}" "Every account keeps its number, password and rating, and the clients people have keep working. Data from ${where:-its container}. The old server is stopped, not deleted, and is started again if anything fails."
+                        local keeps="its number, password and rating"
+                        case ${LG["$n|src"]} in
+                        postgres) where="its PostgreSQL database" ;;
+                        mysql) where="its MySQL database" keeps="its number, rating and FSD password (version 0.1 had a second one for the website; the FSD one now opens that too)" ;;
+                        esac
+                        menu_add "$n" "Move over from ${LG["$n|title"]}" "Every account keeps $keeps, and the clients people have keep working. Data from ${where:-its container}. The old server is stopped, not deleted, and is started again if anything fails."
                     fi
                 done
                 own_db_exists && went_back && menu_add own "Go on with the accounts the new server had" "As they were when you went back to the older one. Stop that one yourself first: they use the same ports."
@@ -4337,6 +4350,13 @@ sa_server_settings() {
 
 # The summary after setup, on screen and printed afterwards (it outlives
 # the full-screen view).
+moved_passwords() {
+    if [ "${LG["$W_MIGRATE|src"]}" = mysql ]; then # version 0.1; the new server has one password an account
+        echo "all ${LG["$W_MIGRATE|accounts"]} accounts came over. Of the two passwords version 0.1 had, the FSD one (in people's clients) now works everywhere, on the website too"
+    else
+        echo "as before: all ${LG["$W_MIGRATE|accounts"]} accounts came over with their passwords"
+    fi
+}
 setup_summary_text() {
     local web link pw ports p
     web=$(web_url)
@@ -4349,7 +4369,7 @@ setup_summary_text() {
     printf '  %-16s %s\n' "Website" "${C_ACC}$web${C_0}"
     [ -e "$RUN/https-failed" ] && printf '  %-16s %s\n' "" "${C_WARN}no HTTPS yet: $W_DOMAIN must point here and port 80 be open; then: sudo openfsdctl setup${C_0}"
     if [ -n "$W_MIGRATE" ]; then
-        printf '  %-16s %s\n' "Sign in" "as before: all ${LG["$W_MIGRATE|accounts"]} accounts came over with their passwords"
+        printf '  %-16s %s\n' "Sign in" "$(moved_passwords)"
     elif [ "$pw" = chosen ]; then
         printf '  %-16s %s\n' "Sign in" "CID 1 with the password you chose"
     elif [ -n "$pw" ]; then
