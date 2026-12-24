@@ -113,6 +113,12 @@ namespace Openfsd.Adapters
             return "openfsd has stopped working in this window. Close it and start " + client + " again from the openfsd app.";
         }
 
+        // Something else in the client's process took the adapter's hooks away.
+        public static string TakenOut(string client)
+        {
+            return "openfsd had to close " + client + ": a plug-in in it switched openfsd off. Start " + client + " again from the openfsd app.";
+        }
+
         // Why the session ended and what to do, from an Offline event.
         public static string Offline(OaEvent e, string network)
         {

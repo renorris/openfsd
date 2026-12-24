@@ -12,6 +12,7 @@
 // says so in one sentence (AdapterHost.Say). Once the client ends, they refuse in silence.
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
@@ -45,10 +46,17 @@ namespace Openfsd.Adapters
             host = h;
             lock (gates)
                 gates[target] = new Gate { ByUser = byUser, Refused = refused };
-            h.Harmony.Patch(target, finalizer: new HarmonyMethod(typeof(Gates).GetMethod(result ? "AfterResult" : "After", Own)));
-            h.Harmony.Patch(target, new HarmonyMethod(typeof(Gates).GetMethod("Shut", Own)) { priority = int.MinValue });
-            h.Harmony.Patch(target, new HarmonyMethod(typeof(Gates).GetMethod("Door", Own)) { priority = int.MaxValue });
-            h.Harmony.Patch(target, new HarmonyMethod(instead) { priority = Priority.Normal });
+            Put(target, HarmonyPatchType.Finalizer, typeof(Gates).GetMethod(result ? "AfterResult" : "After", Own), -1);
+            Put(target, HarmonyPatchType.Prefix, typeof(Gates).GetMethod("Shut", Own), int.MinValue);
+            Put(target, HarmonyPatchType.Prefix, typeof(Gates).GetMethod("Door", Own), int.MaxValue);
+            Put(target, HarmonyPatchType.Prefix, instead, Priority.Normal);
+        }
+
+        // A transpiler that takes the client's own call out of a method which goes on running.
+        internal static void PlaceInside(AdapterHost h, MethodBase target, MethodInfo transpiler)
+        {
+            host = h;
+            Put(target, HarmonyPatchType.Transpiler, transpiler, -1);
         }
 
         // A method that opens a window: the client's own runs, until the adapter has failed.
@@ -57,7 +65,71 @@ namespace Openfsd.Adapters
             host = h;
             lock (gates)
                 gates[opens] = new Gate { ByUser = byUser };
-            h.Harmony.Patch(opens, new HarmonyMethod(typeof(Gates).GetMethod("Door", Own)) { priority = int.MaxValue });
+            Put(opens, HarmonyPatchType.Prefix, typeof(Gates).GetMethod("Door", Own), int.MaxValue);
+        }
+
+        // ---- the hooks themselves ----
+        //
+        // Other code in the client's process, a plug-in for example, may use Harmony too, and its UnpatchAll
+        // without a name takes away everyone's patches. Every gate would be gone, and nothing would have
+        // failed. So the bootstrap asks once a second for a gate that has lost a hook, and ends the client
+        // when there is one. What this does not cover is the time between two looks: for up to a second
+        // the client's own code can run.
+
+        private sealed class Hook
+        {
+            public MethodBase Target;
+            public HarmonyPatchType Kind;
+            public HarmonyMethod Method;
+        }
+
+        private static readonly List<Hook> hooks = new List<Hook>(); // those of one target follow each other
+
+        private static void Put(MethodBase target, HarmonyPatchType kind, MethodInfo method, int priority)
+        {
+            var k = new Hook { Target = target, Kind = kind, Method = new HarmonyMethod(method) { priority = priority } };
+            Patch(k);
+            lock (hooks)
+                hooks.Add(k);
+        }
+
+        private static void Patch(Hook k)
+        {
+            host.Harmony.Patch(k.Target, k.Kind == HarmonyPatchType.Prefix ? k.Method : null, null,
+                k.Kind == HarmonyPatchType.Transpiler ? k.Method : null, k.Kind == HarmonyPatchType.Finalizer ? k.Method : null);
+        }
+
+        private static List<Hook> Missing()
+        {
+            Hook[] all;
+            lock (hooks)
+                all = hooks.ToArray();
+            var missing = new List<Hook>();
+            MethodBase target = null;
+            Patches there = null;
+            foreach (var k in all)
+            {
+                if (k.Target != target)
+                    there = Harmony.GetPatchInfo(target = k.Target);
+                var kind = there == null ? null : k.Kind == HarmonyPatchType.Prefix ? there.Prefixes :
+                    k.Kind == HarmonyPatchType.Transpiler ? there.Transpilers : there.Finalizers;
+                if (kind == null || !kind.Any(p => p.owner == host.Harmony.Id && p.PatchMethod == k.Method.method))
+                    missing.Add(k);
+            }
+            return missing;
+        }
+
+        // The first gate that is not whole any more, or null.
+        internal static string Lost()
+        {
+            var k = Missing().FirstOrDefault();
+            return k == null ? null : k.Target.DeclaringType + "." + k.Target.Name;
+        }
+
+        internal static void PutBack()
+        {
+            foreach (var k in Missing())
+                Patch(k);
         }
 
         // First: nothing of the glue runs once the adapter has failed.
