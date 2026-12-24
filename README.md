@@ -36,6 +36,13 @@ sudo openfsdctl
 That opens the console: who is online, users, settings, updates, backups, logs and your
 network of servers, all in one place.
 
+**On Windows**, make a folder for the server, open PowerShell in it, and run
+([more](docs/install.md#on-windows)):
+
+```powershell
+irm https://raw.githubusercontent.com/renorris/openfsd/dev/run-windows.bat -OutFile run-windows.bat; .\run-windows.bat
+```
+
 <details>
 <summary>Prefer no questions?</summary>
 
@@ -78,16 +85,25 @@ Until a client has its adapter, there is no supported way to connect it.
 
 ## Already running an older openfsd?
 
-Run the same command on that machine. The installer finds the old server (Docker or not),
-offers to bring over every account, password and setting, stops the old server, and starts
-the new one in its place. Users keep their CIDs and passwords. Nothing is deleted.
+Run the same command on that machine, whether the old server runs in Docker, as a service or by
+hand, with SQLite, PostgreSQL or MySQL. It finds the old server, shows what it found, and moves it
+over when you press Enter: every account with its number and password, and every setting. That takes
+a few seconds. The old server is stopped, not deleted. If anything goes wrong it is started again,
+and you can go back to it later:
+
+```sh
+sudo openfsdctl legacy-rollback
+```
+
+- **Staying with Docker Compose?** Run `git pull && docker compose up -d` in your old checkout.
+- **On Windows?** Stop the old server and start the new `run-windows.bat` in its folder.
 
 Port 6809 stays open after the move, so that nobody is cut off, but connecting that way is
 [officially unsupported](docs/v2-server.md#plaintext-fsd-officially-unsupported). Move your users to the
 openfsd client, then close it.
 
-For an old server on another machine, or one that stores its data in PostgreSQL or MySQL,
-see [moving from an older openfsd](docs/install.md#moving-from-an-older-openfsd).
+Everything else, such as an old server on another machine, is in
+[moving from an older openfsd](docs/install.md#moving-from-an-older-openfsd).
 
 ## More than one server
 
@@ -144,6 +160,9 @@ make            # ./openfsd
 make test       # unit tests
 make dist       # the Linux bundle the installer uses
 ```
+
+A server you run by hand like this needs `curl` on the machine for [weather
+reports](docs/operations.md#weather-reports); the installer and the container image bring it.
 
 Docker works too: `docker compose up -d`. See [configuration](docs/configuration.md) for every
 option and [AGENTS.md](AGENTS.md) for how the code is organised.
