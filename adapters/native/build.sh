@@ -4,7 +4,7 @@
 
 # Builds one native client adapter for Windows with mingw-w64:
 #
-#   OPENFSD_ADAPTERS_PRIVATE=DIR adapters/native/build.sh [--stub] ID [OUTDIR [VERSION]]
+#   OPENFSD_ADAPTERS_PRIVATE=DIR adapters/native/build.sh [--stub] [--test-faults] ID [OUTDIR [VERSION]]
 #
 # puts exactly the files to ship into OUTDIR (dist/adapters/ID), without debug symbols:
 #   openfsd-ID.exe        the launcher
@@ -20,19 +20,25 @@
 #
 # The adapter library comes from build/adapter-win32/ (x86) or build/adapter-win64/ (x64), with its
 # import library beside it. --stub takes the tests' stand-in (adapters/native/tests/stub.c), which
-# joins no network: never for a package anyone gets.
+# joins no network. --test-faults adds adapters/native/tests/fault.c, which makes the adapter fail when
+# OPENFSD_TEST_FAULT says so; without it, nothing of that is in the files. Neither is for a package
+# anyone gets: both leave the words "never publish this file" in what they make.
 set -eu
 
 die() { echo "adapters/native/build.sh: $*" >&2; exit 1; }
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-stub=0
-if [ "${1:-}" = --stub ]; then
-    stub=1
+stub=0 faults=0
+while :; do
+    case ${1:-} in
+    --stub) stub=1 ;;
+    --test-faults) faults=1 ;;
+    *) break ;;
+    esac
     shift
-fi
+done
 [ $# -ge 1 ] && [ $# -le 3 ] ||
-    die "usage: OPENFSD_ADAPTERS_PRIVATE=DIR adapters/native/build.sh [--stub] ID [OUTDIR [VERSION]]"
+    die "usage: OPENFSD_ADAPTERS_PRIVATE=DIR adapters/native/build.sh [--stub] [--test-faults] ID [OUTDIR [VERSION]]"
 id=$1 out=${2:-$root/dist/adapters/$1}
 version=${3:-$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo dev)}
 case $id in '' | *[!a-z0-9]*) die "a client id is a-z and 0-9" ;; esac
@@ -64,6 +70,12 @@ rm -rf "$obj"
 mkdir -p "$obj"
 cflags="-O2 -g -Wall -Wextra $archflags -I$root/src -I$root/adapters/native -DOA_USE_DLL $(conf CFLAGS)"
 objs=''
+if [ $faults = 1 ]; then # it stands before the glue, which gets another name
+    # shellcheck disable=SC2086
+    $triple-gcc -std=c99 $cflags -c -o "$obj/test-fault.o" "$root/adapters/native/tests/fault.c"
+    objs=$obj/test-fault.o
+    cflags="$cflags -Doan_client_glue=oan_client_glue_tested"
+fi
 for f in "$src"/*.c "$src"/*.cpp; do
     [ -f "$f" ] || continue
     o=$obj/$(basename "$f").o
@@ -75,7 +87,7 @@ for f in "$src"/*.c "$src"/*.cpp; do
     $cc $cflags -c -o "$o" "$f"
     [ "$f" = "$src/product.c" ] || objs="$objs $o"
 done
-[ -n "$objs" ] || die "no glue in $src"
+[ -n "${objs#"$obj/test-fault.o"}" ] || die "no glue in $src"
 
 # Static runtimes: Windows has no libgcc, libstdc++ or winpthread DLLs.
 # shellcheck disable=SC2086
@@ -90,4 +102,4 @@ $triple-strip -o "$out/openfsd_adapter.dll" "$lib/openfsd_adapter.dll"
 cp "$root/LICENSE" "$out/LICENSE.txt"
 cp "$root/third_party/minhook/LICENSE.txt" "$out/LICENSE-MinHook.txt"
 cp "$root/third_party/monocypher/LICENCE.md" "$out/LICENSE-Monocypher.txt"
-echo "$out: openfsd-$id $version ($arch$([ $stub = 0 ] || echo ', STUB adapter library'))"
+echo "$out: openfsd-$id $version ($arch$([ $stub = 0 ] || echo ', STUB adapter library')$([ $faults = 0 ] || echo ', TEST BUILD with forced faults'))"

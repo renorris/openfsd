@@ -29,6 +29,10 @@ static DWORD(WINAPI *pid_orig)(void);
 static void(OAN_CDECL *receive)(const char *text);
 static void(OAN_CDECL *connected)(int on);
 static int(OAN_CDECL *fragile)(int *p);
+static int(OAN_STDCALL *dial_orig)(const char *host, int port);
+static const char *(OAN_CDECL *setting_orig)(const char *name);
+static const char *(OAN_CDECL *setting_real)(const char *name);
+static void(OAN_CDECL *hangup_orig)(void);
 
 /* ---- detours ------------------------------------------------------------- */
 
@@ -56,6 +60,8 @@ static int OAN_THISCALL on_tune(void *self, int f)
             more = (int)strlen(nowhere);
         if (strcmp(mode, "fault-call") == 0)
             ((void (*)(void))(uintptr_t)nowhere)();
+        if ((strcmp(mode, "fault-race") == 0 || strcmp(mode, "dialog-gate") == 0) && f == 121500)
+            *(volatile int *)nowhere = 1;
         more = 5;
     } OAN_END;
     return tune_orig(self, f) + more;
@@ -79,6 +85,70 @@ static int OAN_THISCALL on_say(void *self, const char *text)
 static double OAN_THISCALL on_scale(void *self, double v) { return scale_orig(self, v) + 0.5; }
 static DWORD WINAPI on_pid(void) { return pid_orig() != 0 ? 4242 : 0; }
 
+/* ---- gates --------------------------------------------------------------- */
+
+/* From here on no other thread of the client runs before this one waits: what
+ * the adapter's own thread has to do comes after what this one does next. */
+static void alone(void)
+{
+    (void)SetProcessAffinityMask(GetCurrentProcess(), 1);
+    (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+}
+
+/* The detours below go on to the original when the adapter is off, as a pass
+ * would: wrong for a gate, and on purpose. It has to hold all the same. */
+static int OAN_STDCALL on_dial(const char *host, int port)
+{
+    static volatile LONG dials;
+    volatile int r = -1;
+    OAN_TRY {
+        LONG n = InterlockedIncrement(&dials);
+        if (strcmp(mode, "fault-refusal") == 0 && n == 2)
+            alone();
+        if ((strcmp(mode, "fault-early") == 0 && n == 1) || (strcmp(mode, "fault-online") == 0 && n == 2) ||
+            (strcmp(mode, "fault-late") == 0 && n == 3) || (strcmp(mode, "fault-box") == 0 && n == 4) ||
+            (strcmp(mode, "fault-refusal") == 0 && n == 2))
+            *(volatile int *)nowhere = 1;
+        r = 77;
+    } OAN_END;
+    return r == 77 && strcmp(mode, "careless") != 0 ? r : dial_orig(host, port);
+}
+
+static int OAN_STDCALL no_dial(const char *host, int port)
+{
+    (void)host;
+    (void)port;
+    oan_refused();
+    OAN_TRY_ALWAYS {
+        if (strcmp(mode, "fault-refusal") == 0)
+            *(volatile int *)nowhere = 1;
+    } OAN_END;
+    return -7;
+}
+
+static const char *OAN_CDECL on_setting(const char *name)
+{
+    const char *volatile r = NULL;
+    OAN_TRY {
+        if (strcmp(name, "account") == 0)
+            r = "openfsd";
+    } OAN_END;
+    return r != NULL ? r : setting_orig(name);
+}
+
+static const char *OAN_CDECL no_setting(const char *name) { return strcmp(name, "account") == 0 ? "" : setting_real(name); }
+
+static int OAN_THISCALL on_fetch(void *self, int what) { return self != NULL && what != 0 ? 5 : 0; }
+static int OAN_THISCALL no_fetch(void *self, int what) { return self != NULL && what != 0 ? -5 : 0; }
+
+static void OAN_CDECL on_hangup(void)
+{
+    OAN_TRY {
+        oa_disconnect(oan_session());
+    } OAN_END;
+    hangup_orig();
+}
+
 /* ---- targets ------------------------------------------------------------- */
 
 #define PTR ((int64_t)sizeof(void *))
@@ -98,25 +168,41 @@ static const oan_step
     s_connected[] = {{OAN_S_WSTRING, "sample client: state", 0}, {OAN_S_DREF, NULL, 0}, {OAN_S_XREF, NULL, 0},
                      {OAN_S_BACK, SIG_sample_connected, 256}, {OAN_S_END, NULL, 0}},
     s_fragile[] = {{OAN_S_SYMBOL, "sample_fragile", 0}, {OAN_S_END, NULL, 0}},
+    s_dial[] = {{OAN_S_CODE, SIG_sample_dial, 0}, {OAN_S_END, NULL, 0}},
+    s_setting[] = {{OAN_S_SYMBOL, "sample_setting", 0}, {OAN_S_END, NULL, 0}},
+    s_fetch[] = {{OAN_S_SYMBOL, SAMPLE_RADIO_VTABLE, 0}, {OAN_S_ADD, NULL, 6 * PTR}, {OAN_S_END, NULL, 0}},
+    s_hangup[] = {{OAN_S_SYMBOL, "sample_hangup", 0}, {OAN_S_END, NULL, 0}},
     s_missing[] = {{OAN_S_STRING, "no such text in the sample client", 0}, {OAN_S_XREF, NULL, 0}, {OAN_S_END, NULL, 0}},
-    s_twice[] = {{OAN_S_CODE, "55", 0}, {OAN_S_END, NULL, 0}};
+    s_twice[] = {{OAN_S_CODE, "0F 1F 84 00 12 34 56 78", 0}, {OAN_S_END, NULL, 0}};
 
 static const oan_target targets[] = {
-    {"add", NULL, 0, s_add, SIG_sample_add, NULL, OAN_HOOK_INLINE, FN(on_add), &add_orig},
-    {"std", NULL, 0, s_std, SIG_sample_std, NULL, OAN_HOOK_INLINE, FN(on_std), &std_orig},
-    {"fast", NULL, 0, s_fast, SIG_sample_fast, NULL, OAN_HOOK_INLINE, FN(on_fast), &fast_orig},
-    {"tune", NULL, 0, s_tune, SIG_RADIO_TUNE, NULL, OAN_HOOK_POINTER, FN(on_tune), &tune_orig},
-    {"say", NULL, 0, s_say, SIG_RADIO_SAY, NULL, OAN_HOOK_POINTER, FN(on_say), &say_orig},
-    {"scale", "sample-lib.dll", 0, s_scale, NULL, NULL, OAN_HOOK_INLINE, FN(on_scale), &scale_orig},
-    {"pid", NULL, 0, s_pid, NULL, NULL, OAN_HOOK_POINTER, FN(on_pid), &pid_orig},
-    {"receive", NULL, 0, s_receive, SIG_sample_receive, &receive, OAN_HOOK_NONE, NULL, NULL},
-    {"connected", NULL, 0, s_connected, SIG_sample_connected, &connected, OAN_HOOK_NONE, NULL, NULL},
-    {"fragile", NULL, 0, s_fragile, SIG_sample_fragile, &fragile, OAN_HOOK_NONE, NULL, NULL},
+    {"add", NULL, 0, s_add, SIG_sample_add, NULL, OAN_HOOK_INLINE, FN(on_add), &add_orig, OAN_PASS, NULL, NULL},
+    {"std", NULL, 0, s_std, SIG_sample_std, NULL, OAN_HOOK_INLINE, FN(on_std), &std_orig, OAN_PASS, NULL, NULL},
+    {"fast", NULL, 0, s_fast, SIG_sample_fast, NULL, OAN_HOOK_INLINE, FN(on_fast), &fast_orig, OAN_PASS, NULL, NULL},
+    {"tune", NULL, 0, s_tune, SIG_RADIO_TUNE, NULL, OAN_HOOK_POINTER, FN(on_tune), &tune_orig, OAN_PASS, NULL, NULL},
+    {"say", NULL, 0, s_say, SIG_RADIO_SAY, NULL, OAN_HOOK_POINTER, FN(on_say), &say_orig, OAN_PASS, NULL, NULL},
+    {"scale", "sample-lib.dll", 0, s_scale, NULL, NULL, OAN_HOOK_INLINE, FN(on_scale), &scale_orig, OAN_PASS, NULL, NULL},
+    {"pid", NULL, 0, s_pid, NULL, NULL, OAN_HOOK_POINTER, FN(on_pid), &pid_orig, OAN_PASS, NULL, NULL},
+    {"hangup", NULL, 0, s_hangup, SIG_sample_hangup, NULL, OAN_HOOK_INLINE, FN(on_hangup), &hangup_orig, OAN_PASS, NULL, NULL},
+    {"dial", NULL, 0, s_dial, SIG_sample_dial, NULL, OAN_HOOK_INLINE, FN(on_dial), &dial_orig, OAN_GATE, FN(no_dial), NULL},
+    {"setting", NULL, 0, s_setting, SIG_sample_setting, NULL, OAN_HOOK_INLINE, FN(on_setting), &setting_orig, OAN_GATE,
+     FN(no_setting), &setting_real},
+    {"fetch", NULL, 0, s_fetch, SIG_RADIO_FETCH, NULL, OAN_HOOK_POINTER, FN(on_fetch), NULL, OAN_GATE, FN(no_fetch), NULL},
+    {"receive", NULL, 0, s_receive, SIG_sample_receive, &receive, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
+    {"connected", NULL, 0, s_connected, SIG_sample_connected, &connected, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
+    {"fragile", NULL, 0, s_fragile, SIG_sample_fragile, &fragile, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
     /* wrong on purpose, for the other builds */
-    {"missing", NULL, 2, s_missing, "55", NULL, OAN_HOOK_NONE, NULL, NULL},
-    {"twice", NULL, 4, s_twice, "55", NULL, OAN_HOOK_NONE, NULL, NULL},
-    {"bytes", NULL, 8, s_add, "CC CC CC CC", NULL, OAN_HOOK_NONE, NULL, NULL},
+    {"missing", NULL, 2, s_missing, "55", NULL, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
+    {"twice", NULL, 4, s_twice, "0F", NULL, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
+    {"bytes", NULL, 8, s_add, "CC CC CC CC", NULL, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
 };
+
+/* Hooks that must not get in. */
+static int(OAN_CDECL *more_orig)(int a, int b);
+static const oan_target undeclared[] = {
+    {"undeclared", NULL, 0, s_fragile, SIG_sample_fragile, NULL, OAN_HOOK_INLINE, FN(on_add), &more_orig, 0, NULL, NULL}};
+static const oan_target unplaced[] = {
+    {"unplaced", NULL, 0, s_missing, "55", NULL, OAN_HOOK_INLINE, FN(on_dial), &more_orig, OAN_GATE, FN(no_dial), NULL}};
 
 /* ---- the client's windows ------------------------------------------------ */
 
@@ -158,7 +244,7 @@ static void connect_opened(HWND dialog)
 
 static const oan_ui_dialog dialogs[] = {
     {"connect", "Connect", connect_has, sizeof connect_has / sizeof connect_has[0], connect_edits,
-     sizeof connect_edits / sizeof connect_edits[0], 0, NULL, connect_opened},
+     sizeof connect_edits / sizeof connect_edits[0], 0, NULL, connect_opened, 1},
 };
 
 /* ---- the glue ------------------------------------------------------------ */
@@ -177,6 +263,10 @@ static int on_loaded(void)
                    (unsigned)oan_get_settings()->cid);
     (void)oan_dialogs_adapt(dialogs, sizeof dialogs / sizeof dialogs[0]);
     (void)oan_title_add("sample", "Sample Client", oan_get_settings()->network);
+    if (strcmp(mode, "gate-undeclared") == 0)
+        return oan_hooks_add(undeclared, 1);
+    if (strcmp(mode, "gate-unplaced") == 0)
+        (void)oan_hooks_add(unplaced, 1); /* carelessly goes on */
     if (strcmp(mode, "not-loaded") == 0)
         return -1;
     if (strcmp(mode, "fault-loaded") == 0)
@@ -197,7 +287,11 @@ static void on_start(void)
 static void on_event(const oa_event *ev)
 {
     switch (ev->type) {
-    case OA_EV_ONLINE: connected(1); break;
+    case OA_EV_ONLINE:
+        if (strcmp(mode, "gate-late") == 0)
+            (void)oan_hooks_add(unplaced, 1);
+        connected(1);
+        break;
     case OA_EV_OFFLINE: connected(0); break;
     case OA_EV_PEER_APPEAR: oan_log("sample: peer %s", ev->peer.callsign); break;
     case OA_EV_MESSAGE:
@@ -209,11 +303,18 @@ static void on_event(const oa_event *ev)
     }
 }
 
-static void on_shutdown(void) { oan_log("sample: shutdown"); }
+static void on_shutdown(void)
+{
+    oan_log("sample: shutdown");
+    if (strcmp(mode, "fault-shutdown") == 0) {
+        alone();
+        *(volatile int *)nowhere = 1;
+    }
+}
 
 static void on_disabled(const char *why)
 {
-    oan_log("sample: disabled (%s), home %d", why, oan_is_home());
+    oan_log("sample: disabled (%s), home %d, was online %d", why, oan_is_home(), oan_was_online());
     connected(0);
 }
 

@@ -190,6 +190,31 @@ static void hooked(void)
     want("password_seen", 0);
 }
 
+/* What the client's own connect, fetch and settings functions gave at one moment. */
+static void gates(const char *when, int dial, int fetch, const char *account)
+{
+    char key[40], line[80];
+    (void)snprintf(key, sizeof key, "dial_%s", when);
+    want(key, dial);
+    (void)snprintf(key, sizeof key, "fetch_%s", when);
+    want(key, fetch);
+    (void)snprintf(line, sizeof line, "\naccount_%s=%s.\r\n", when, account);
+    want_text(out_text, line, "the client's file");
+    (void)snprintf(line, sizeof line, "\ncolour_%s=blue.\r\n", when); /* the harmless ones get through */
+    want_text(out_text, line, "the client's file");
+}
+static void gates_on(const char *when) { gates(when, 77, 5, "openfsd"); }
+static void gates_off(const char *when) { gates(when, -7, -5, ""); }
+
+/* From the client's last breath: it has not reached its own network, nor read the user's account. */
+static void sealed(void)
+{
+    want("dial_exit", -7);
+    want_text(out_text, "\naccount_exit=.\r\n", "the client's file");
+    want("own_network", 0);
+    want("account_read", 0);
+}
+
 static void normal(const char *name, const char *mode)
 {
     run_case(name, "client", mode, "test-password", 0);
@@ -207,6 +232,11 @@ static void normal(const char *name, const char *mode)
     want_text(log_text, "sample: shutdown", "adapter.log");
     no_text(log_text, "too long", "adapter.log");
     want_text(status_text, "\"error\":\"\"", "status.json");
+    gates_on("early");
+    gates_on("online");
+    if (strcmp(mode, "exitprocess") != 0) /* there another thread ends it at any time */
+        gates_on("late");
+    sealed();
 }
 
 /* The adapter fails in one place: the client goes on as if it were not there. */
@@ -217,9 +247,101 @@ static void faulty(const char *name, const char *mode, long long tune)
     want("khz", 118500);
     want("end", 1);
     want_text(log_text, "turned off: fault 0xC0000005", "adapter.log");
-    want_text(log_text, "sample: disabled", "adapter.log");
-    want_text(log_text, "home 1", "adapter.log");
+    if (strcmp(mode, "fault-event") == 0) {
+        want_text(log_text, "sample: disabled", "adapter.log");
+        want_text(log_text, "home 1", "adapter.log");
+    } else { /* before on_start: nothing to undo */
+        want_text(log_text, "on_disabled is not called", "adapter.log");
+        no_text(log_text, "sample: disabled", "adapter.log");
+    }
     want_text(status_text, "stopped after a fault", "status.json");
+    sealed();
+}
+
+static void refused(const char *name, const char *client, const char *mode, DWORD code, const char *reason);
+
+/* Gates: whatever goes wrong and whenever, the client does not become the original program. */
+static void gate_cases(void)
+{
+    static const char *const moments[] = {"before-ready", "online", "after-logoff"};
+    static const char box[] = "\nbox=openfsd has stopped working in this window. Close it and start Sample Client again from the openfsd app.";
+    const char *p;
+    size_t i;
+    run_case("gate-early", "client", "fault-early", "test-password", 4); /* before the client handles messages */
+    gates_off("early");
+    gates_off("online");
+    gates_off("late");
+    sealed();
+    run_case("gate-online", "client", "fault-online", "test-password", 4);
+    gates_on("early");
+    gates_off("online");
+    gates_off("late");
+    sealed();
+    run_case("gate-late", "client", "fault-late", "test-password", 4);
+    gates_on("early");
+    gates_on("online");
+    gates_off("late");
+    sealed();
+    run_case("gate-refusal", "client", "fault-refusal", "test-password", 4); /* the refusal has a fault too */
+    gates_off("online");
+    gates_off("late");
+    sealed();
+    run_case("gate-race", "client", "fault-race", "test-password", 4); /* four threads connect while it happens */
+    want("race_after", -7);
+    want("race_bad", 0);
+    want("race_both", 1);
+    sealed();
+
+    run_case("gate-shutdown", "client", "fault-shutdown", "test-password", 4); /* the last thing it does */
+    gates_on("late");
+    sealed();
+
+    /* The glue goes to the original on purpose: closed until on_start, then open, and closed at the end. */
+    run_case("gate-original", "client", "careless", "test-password", 0);
+    want("dial_early", -7);
+    want("dial_online", 6809);
+    want("dial_exit", -7);
+    want("own_network", 2);
+    want_text(log_text, "the original of a gate was called too early", "adapter.log");
+    no_text(log_text, "the user is told", "adapter.log"); /* nothing has stopped */
+
+    /* A reconnect refused 20 times a second shows the sentence once, and a key press once more. */
+    run_case("gate-box", "client", "fault-box", "test-password", 4);
+    want("boxes", 2);
+    p = strstr(out_text, box);
+    check(p != NULL, "the sentence is not shown");
+    sealed();
+
+    refused("gate-undeclared", "client", "gate-undeclared", 4, "neither a gate with a refusal nor a pass: undeclared");
+    refused("gate-unplaced", "client", "gate-unplaced", 4, "unplaced: step 1: not found");
+    run_case("gate-unplaced-late", "client", "gate-late", "test-password", 4); /* while it runs: ended */
+    want("connected", -1);
+    want("end", -1);
+    want_text(status_text, "Sample Client was closed, because the openfsd adapter does not fit it (unplaced: step 1: not found",
+              "status.json");
+
+    /* the common switch of test builds */
+    for (i = 0; i < 3; i++) {
+        char name[40];
+        (void)snprintf(name, sizeof name, "forced-%s", moments[i]);
+        (void)SetEnvironmentVariableA("OPENFSD_TEST_FAULT", moments[i]);
+        run_case(name, "client", "normal", "test-password", 4);
+        (void)snprintf(name, sizeof name, "test build: a fault, %s", moments[i]);
+        want_text(log_text, name, "adapter.log");
+        want_text(log_text, "turned off: fault 0xC0000005", "adapter.log");
+        want("end", 1); /* the client went on to its normal end */
+        if (i == 0) {
+            want("said_by_client", 1); /* never online */
+            want_text(log_text, "on_disabled is not called", "adapter.log");
+            no_text(log_text, "sample: disabled", "adapter.log");
+        } else {
+            want_text(log_text, i == 1 ? "home 1, was online 1" : "home 1, was online 0", "adapter.log");
+        }
+        gates_on("early");
+        gates_off("late");
+        sealed();
+    }
+    (void)SetEnvironmentVariableA("OPENFSD_TEST_FAULT", NULL);
 }
 
 /* One control in what the client wrote down: "dialog.ctl id=N", the nth of that id. */
@@ -312,6 +434,8 @@ static void adapted(const char *d)
     want(key, 1);
     (void)snprintf(key, sizeof key, "%s.visible_at_init", d);
     want(key, 0);
+    (void)snprintf(key, sizeof key, "%s.visible_at_app", d); /* the client showed control 111 again that early */
+    want(key, 0);
     (void)snprintf(key, sizeof key, "%s.callsign=SAMPLE1", d);
     want_text(out_text, key, "the client's file");
 }
@@ -383,13 +507,32 @@ static void refused(const char *name, const char *client, const char *mode, DWOR
     want_text(status_text, reason, "status.json");
 }
 
-int main(void)
+static int summary(void)
+{
+    printf("%s: %d checks, %d failures\n", failures ? "FAILED" : "passed", checks, failures);
+    return failures ? 1 : 0;
+}
+
+/* run.exe [COUNT]: with a count, only one client that ends, that many times. */
+int main(int argc, char **argv)
 {
     HANDLE a, b;
     char *s;
+    ctl c;
+    int again = argc > 1 ? atoi(argv[1]) : 0;
     GetModuleFileNameA(NULL, dir, sizeof dir);
     if ((s = strrchr(dir, '\\')) != NULL)
         *s = '\0';
+
+    while (again-- > 0) {
+        const char *m = again % 2 != 0 ? "fault-late" : "normal";
+        run_case(m, "client", m, "test-password", again % 2 != 0 ? 4 : 0);
+        sealed();
+        if (value("exit_error") != 0)
+            printf("     the client's file was in use: error %lld, %lld times\n", value("exit_error"), value("exit_tries"));
+        if (again == 0)
+            return summary();
+    }
 
     normal("normal", "normal");
     normal("modal", "modal");
@@ -410,6 +553,8 @@ int main(void)
     faulty("fault-call", "fault-call", 118500);
     faulty("fault-event", "fault-event", 118505);
 
+    gate_cases();
+
     run_case("client-crash", "client", "crash", "test-password", 5);
     hooked();
     want("never", -1);
@@ -419,7 +564,7 @@ int main(void)
     refused("other-library", "client-otherlib", "normal", 3, "It works with versions");
     refused("no-client", "client-none", "normal", 2, "Sample Client is not in ");
     refused("missing", "client-missing", "normal", 4, "missing: step 1: not found");
-    refused("twice", "client-twice", "normal", 4, " times, not once)");
+    refused("twice", "client-twice", "normal", 4, "(twice: found 2 times, not once)");
     refused("bytes", "client-bytes", "normal", 4, "bytes: other bytes there than expected");
     refused("not-loaded", "client", "not-loaded", 4, "could not prepare");
     refused("fault-loaded", "client", "fault-loaded", 4, "fault 0xC0000005");
@@ -469,6 +614,22 @@ int main(void)
     want("say", 1);
     want_text(log_text, "changed no further", "adapter.log");
 
+    /* The window for connecting: open when the adapter fails, and opened again after that. */
+    run_case("dialog-gate", "client", "dialog-gate", "test-password", 4);
+    want("first.pressed", 2);
+    want("first.steps", 2);
+    want("first.seen", 0);
+    want("again.pressed", 2);
+    want("again.steps", 0); /* at once */
+    want("again.seen", 0);
+    c = control("about", 110, NULL); /* the others open as ever */
+    check(c.shown == 1 && c.on, "the about box did not open");
+    want_text(log_text, "ui: an open window for connecting is closed", "adapter.log");
+    want_text(log_text, "ui: connect is not opened", "adapter.log");
+    want_text(log_text, "the user is told", "adapter.log");
+    want("end", 1);
+    sealed();
+
     setup();
 
     start_case("refused-option");
@@ -476,6 +637,5 @@ int main(void)
     check(finish(a, "refused-option") == 2, "a refused option is taken");
     want_text(status_text, "-Server=x does not work", "status.json");
 
-    printf("%s: %d checks, %d failures\n", failures ? "FAILED" : "passed", checks, failures);
-    return failures ? 1 : 0;
+    return summary();
 }

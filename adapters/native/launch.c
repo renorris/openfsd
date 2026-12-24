@@ -175,6 +175,7 @@ typedef struct {
     SRWLOCK lock;
     oan_status st;
     char error[400];
+    int ended;              /* the adapter ended the client */
 } watch;
 
 static DWORD WINAPI reader(void *arg)
@@ -188,8 +189,9 @@ static DWORD WINAPI reader(void *arg)
         if (type == OAN_F_STATUS && n == sizeof w->st) {
             memcpy(&w->st, p, sizeof w->st);
             w->st.callsign[sizeof w->st.callsign - 1u] = '\0';
-        } else if (type == OAN_F_DISABLED && w->error[0] == '\0') {
+        } else if ((type == OAN_F_DISABLED && w->error[0] == '\0') || type == OAN_F_FAILED) {
             (void)snprintf(w->error, sizeof w->error, "%s", p);
+            w->ended = type == OAN_F_FAILED;
         }
         ReleaseSRWLockExclusive(&w->lock);
         free(p);
@@ -218,7 +220,8 @@ static int watch_client(const run *r, oan_child *c)
         ReleaseSRWLockShared(&w.lock);
         if (why[0] != '\0' && !told) {
             oan_log_line(r->log, why);
-            (void)snprintf(error, sizeof error, "The openfsd adapter in %s stopped after a fault. Close %s and start it again.",
+            (void)snprintf(error, sizeof error,
+                           "The openfsd adapter in %s stopped after a fault. Close %s and start it again from the openfsd app.",
                            r->p->name, r->p->name);
         }
         if (end != WAIT_OBJECT_0)
@@ -236,6 +239,8 @@ static int watch_client(const run *r, oan_child *c)
         (void)snprintf(error, sizeof error, "%s stopped unexpectedly (0x%08lX).", r->p->name, (unsigned long)code);
         return fail(r, &st, OAN_EXIT_CRASHED, error);
     }
+    if (w.ended) /* the reader has ended, or has nothing left to read */
+        (void)snprintf(error, sizeof error, "%s was closed, because the openfsd adapter does not fit it (%.200s).", r->p->name, why);
     if (error[0] != '\0')
         return fail(r, &st, OAN_EXIT_ADAPTER, error);
     (void)write_status(r, &st, 1, "", NULL);

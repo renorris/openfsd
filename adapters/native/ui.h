@@ -5,7 +5,8 @@
  * to show, the network's name in window titles, and changes to Win32 and MFC
  * dialogs given as data. Nothing here can stop the client: a change that does
  * not fit what is found is logged ("ui: ...") and skipped, and once the
- * adapter is off no further change is made.
+ * adapter is off no further change is made. The one exception is a dialog that
+ * takes an account or connects: see `gate` below.
  *
  * Controls are hidden, never destroyed: the client goes on reading them. */
 #ifndef OPENFSD_ADAPTERS_NATIVE_UI_H
@@ -86,6 +87,14 @@ typedef struct {
     /* The edits are made, the client has set the dialog up, and it is not
      * visible yet: fill in fields. May be NULL. */
     void (*opened)(HWND dialog);
+    /* 1: the user connects or types an account here ("Gates and passes" in
+     * client.h), so once the adapter is off the client's own form of it must not
+     * be seen: the user could type a real password into it. One that opens then
+     * is cancelled before it is visible, one that is open when the adapter is
+     * turned off is cancelled too, and oan_refused() says why. The client gets
+     * IDCANCEL, as from its Cancel button. Where one function of the client
+     * opens the window, make that a gate as well: then nothing opens at all. */
+    int gate;
 } oan_ui_dialog;
 
 /* Adapt these dialogs each time one opens, on any thread. Call it in

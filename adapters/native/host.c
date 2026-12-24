@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "client.h"
+#include "gate.h"
 #include "guard.h"
 #include "hook.h"
 #include "ui_int.h"
@@ -36,7 +37,12 @@ static oa *session;
 static volatile LONG off;               /* the adapter was turned off */
 static volatile LONG running;           /* the hooks are in */
 static char off_why[400];
+static volatile LONG why_done;          /* off_why is complete */
+static volatile LONG ready;             /* on_start is through, without a fault */
+static volatile LONG online;            /* see oan_was_online */
+static char gate_why[400];              /* a gate could not be placed */
 static DWORD main_tid;
+static HANDLE keeper_thread;
 
 static SRWLOCK post_lock = SRWLOCK_INIT;
 static post posts[POSTS];
@@ -73,6 +79,7 @@ static void on_library_log(void *ud, int32_t level, const char *line)
 const oan_settings *oan_get_settings(void) { return &settings; }
 oa *oan_session(void) { return session; }
 int oan_enabled(void) { return off == 0; }
+int oan_was_online(void) { return online != 0; }
 
 static void nudge(void)
 {
@@ -87,13 +94,27 @@ static void on_wake(void *ud)
     nudge();
 }
 
+/* One frame at a time, from any thread. 0, or -1: the launcher is gone. */
+static int tell(uint32_t type, const void *p, size_t n)
+{
+    static SRWLOCK one = SRWLOCK_INIT;
+    int r;
+    AcquireSRWLockExclusive(&one);
+    r = oan_frame_write(to_launcher, type, p, n);
+    ReleaseSRWLockExclusive(&one);
+    return r;
+}
+
 void oan_disable(const char *why)
 {
     DWORD err = GetLastError();
-    if (InterlockedExchange(&off, 1) == 0) {
+    /* first, and for every caller: a hook goes on right after this */
+    oan_gates_close();
+    if (InterlockedCompareExchange(&off, 1, 0) == 0) { /* the first reason counts */
         (void)snprintf(off_why, sizeof off_why, "%s", why);
         oan_log("adapter: turned off: %s", why);
-        InterlockedExchange(&off, 2); /* off_why is complete */
+        InterlockedExchange(&why_done, 1);
+        oan_ui_off();
         if (kick_event != NULL)
             SetEvent(kick_event);
         nudge();
@@ -114,15 +135,143 @@ int oan_connect(const oa_login *l)
     return oa_connect(session, &in);
 }
 
+/* ---- gates --------------------------------------------------------------- */
+
+/* Something that must be closed is open: the client must not run like this,
+ * whatever the glue makes of the error. */
+static void no_gate(const char *why)
+{
+    oan_gates_close();
+    if (gate_why[0] == '\0')
+        (void)snprintf(gate_why, sizeof gate_why, "%s", why);
+    if (!running)
+        return; /* start() sees gate_why */
+    oan_log("adapter: the client is ended: %s", why);
+    (void)tell(OAN_F_FAILED, why, strlen(why));
+    (void)TerminateProcess(GetCurrentProcess(), 1);
+}
+
 int oan_hooks_add(const oan_target *t, size_t n)
 {
     char why[300];
-    if (oan_hooks_resolve(t, n, settings.build, why, sizeof why) != 0 ||
-        oan_hooks_commit(t, n, settings.build, why, sizeof why) != 0) {
-        oan_log("adapter: %s", why);
-        return -1;
+    size_t i;
+    if (oan_hooks_resolve(t, n, settings.build, why, sizeof why) == 0 &&
+        oan_hooks_commit(t, n, settings.build, why, sizeof why) == 0)
+        return 0;
+    oan_log("adapter: %s", why);
+    for (i = 0; i < n; i++)
+        if (t[i].hook != OAN_HOOK_NONE && t[i].kind != OAN_PASS) {
+            no_gate(why);
+            break;
+        }
+    return -1;
+}
+
+int oan_hook_pointer(void *cell, oan_fn detour, void *original, int kind, oan_fn refuse)
+{
+    if ((kind == OAN_PASS ? refuse == NULL : refuse != NULL) &&
+        oan_hook_cell(cell, detour, original, kind, refuse, NULL, NULL) == 0)
+        return 0;
+    oan_log("adapter: a function pointer cannot be replaced");
+    if (kind != OAN_PASS)
+        no_gate("a function pointer cannot be replaced");
+    return -1;
+}
+
+const char *oan_refusal(void)
+{
+    static char text[300];
+    if (text[0] == '\0') /* start() is the first to call it */
+        (void)snprintf(text, sizeof text, "openfsd has stopped working in this window. Close it and start %s again from the openfsd app.",
+                       oan_product_info.name);
+    return text;
+}
+
+#define PRESS_MS 1500u    /* a refusal this long after a press belongs to it */
+
+static volatile LONG presses, press_at; /* keys and buttons on the home thread, and the last one's tick */
+static volatile LONG box_open;
+static HANDLE box_thread;               /* its last one */
+static DWORD box_tid;
+
+/* Keys that make a program do something; text does not count. */
+static int commands(const MSG *m)
+{
+    return (m->lParam & 0x40000000) == 0 && /* not held down */
+           (m->message == WM_SYSKEYDOWN || m->wParam == VK_RETURN || (m->wParam >= VK_F1 && m->wParam <= VK_F24) ||
+            GetKeyState(VK_CONTROL) < 0);
+}
+
+static LRESULT CALLBACK on_press(int code, WPARAM w, LPARAM l)
+{
+    const MSG *m = (const MSG *)l;
+    if (code == HC_ACTION && w == PM_REMOVE) {
+        switch (m->message) {
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+            if (!commands(m))
+                break;
+            /* fall through */
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:
+        case WM_NCLBUTTONDOWN:
+        case WM_RBUTTONDOWN:
+        case WM_POINTERDOWN: InterlockedIncrement(&presses);
+            /* fall through */
+        case WM_LBUTTONUP: /* where a click counts, the button may have been down for long */
+        case WM_NCLBUTTONUP:
+        case WM_RBUTTONUP:
+        case WM_POINTERUP: InterlockedExchange(&press_at, (LONG)GetTickCount()); break;
+        default: break;
+        }
     }
+    return CallNextHookEx(NULL, code, w, l);
+}
+
+static DWORD WINAPI refusal_box(void *arg)
+{
+    wchar_t *text = oan_wide(oan_refusal()), title[128];
+    (void)arg;
+    (void)_snwprintf_s(title, 128, _TRUNCATE, L"openfsd for %hs", oan_product_info.name);
+    if (text != NULL) /* no owner: that would tie this thread to the client's */
+        (void)MessageBoxW(NULL, text, title, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
+    free(text);
+    InterlockedExchange(&box_open, 0);
     return 0;
+}
+
+void oan_refused(void)
+{
+    static volatile LONG shown, shown_press;
+    DWORD err = GetLastError();
+    LONG now = presses;
+    int first = shown == 0;
+    if (!oan_gates_closed()) {
+        oan_log("adapter: refused: the original of a gate was called too early");
+    } else if (off != 3 && (first || (now != shown_press && GetTickCount() - (DWORD)press_at <= PRESS_MS)) &&
+        InterlockedExchange(&box_open, 1) == 0) {
+        HANDLE t;
+        if (box_thread != NULL)
+            CloseHandle(box_thread);
+        box_thread = t = CreateThread(NULL, 0, refusal_box, NULL, 0, &box_tid);
+        InterlockedExchange(&shown_press, now);
+        InterlockedExchange(&shown, 1);
+        oan_log("adapter: refused: the user is told to start again");
+        if (t == NULL)
+            InterlockedExchange(&box_open, 0);
+    }
+    SetLastError(err);
+}
+
+/* The process ends: close the box, and wait a moment for its thread. */
+static void close_box(void)
+{
+    int i;
+    for (i = 0; i < 50 && box_thread != NULL; i++) {
+        (void)PostThreadMessageW(box_tid, WM_QUIT, 0, 0); /* fails until it has a message queue */
+        if (WaitForSingleObject(box_thread, 10) == WAIT_OBJECT_0)
+            break;
+    }
 }
 
 /* ---- the home thread ----------------------------------------------------- */
@@ -166,10 +315,12 @@ static int next_post(post *p)
 static void tell_disabled(void)
 {
     static int told;
-    if (told || off != 2)
+    if (told || !why_done || off == 3)
         return;
     told = 1;
-    if (oan_client_glue.on_disabled != NULL) {
+    if (!ready) {
+        oan_log("adapter: turned off before the client was ready: on_disabled is not called");
+    } else if (oan_client_glue.on_disabled != NULL) {
         oan_guard g __attribute__((cleanup(oan_guard_end)));
         if (oan_guard_begin_always(&g) && oan_guard_mark(&g) == 0)
             oan_client_glue.on_disabled(off_why);
@@ -199,6 +350,10 @@ static void drain(void)
             OAN_TRY {
                 oan_client_glue.on_start();
             } OAN_END;
+        if (oan_enabled()) {
+            InterlockedExchange(&ready, 1);
+            oan_gates_open();
+        }
     }
     while (more && oan_enabled() && GetTickCount64() - t0 < DRAIN_MS) {
         more = 0;
@@ -214,6 +369,8 @@ static void drain(void)
         if (oan_enabled() && oa_next(session, &ev) == 1) {
             more = 1;
             in_event = 1;
+            if (ev.type == OA_EV_ONLINE || ev.type == OA_EV_OFFLINE)
+                InterlockedExchange(&online, ev.type == OA_EV_ONLINE);
             OAN_TRY {
                 oan_client_glue.on_event(&ev);
             } OAN_END;
@@ -253,6 +410,7 @@ int oan_home_here(void)
         SetLastError(err);
         return -1;
     }
+    (void)SetWindowsHookExW(WH_GETMESSAGE, on_press, NULL, GetCurrentThreadId()); /* for oan_refused; goes with the thread */
     old = home;
     InterlockedExchange(&home_tid, (LONG)GetCurrentThreadId());
     home = h;
@@ -289,7 +447,7 @@ static int send_status(void)
     if (session != NULL)
         oa_get_status(session, &in);
     oan_status_from(&st, &in);
-    return oan_frame_write(to_launcher, OAN_F_STATUS, &st, sizeof st);
+    return tell(OAN_F_STATUS, &st, sizeof st);
 }
 
 static DWORD WINAPI keeper(void *arg)
@@ -311,11 +469,11 @@ static DWORD WINAPI keeper(void *arg)
             if (pump_hook != NULL)
                 (void)PostThreadMessageW(main_tid, WM_NULL, 0, 0);
         }
-        if (off == 2 && !told_off) {
+        if (why_done && !told_off) {
             told_off = 1;
             oa_disconnect(session);
             if (launcher)
-                launcher = oan_frame_write(to_launcher, OAN_F_DISABLED, off_why, strlen(off_why)) == 0;
+                launcher = tell(OAN_F_DISABLED, off_why, strlen(off_why)) == 0;
         }
         if (home != NULL) {
             wait = 1000;
@@ -330,6 +488,8 @@ static DWORD WINAPI keeper(void *arg)
             }
         }
     }
+    if (why_done && !told_off && launcher) /* a fault just before the end */
+        launcher = tell(OAN_F_DISABLED, off_why, strlen(off_why)) == 0;
     if (session != NULL) {
         oa *k = session;
         oa_disconnect(k);
@@ -354,10 +514,17 @@ static VOID WINAPI on_exit_process(LONG status)
             if (oan_guard_begin_always(&g) && oan_guard_mark(&g) == 0)
                 oan_client_glue.on_shutdown();
         }
-        InterlockedExchange(&off, 3); /* hooks behave like the originals from here on */
+        oan_gates_close(); /* what the client still saves on its way out must not be the account */
+        InterlockedExchange(&off, 3); /* passes behave like the originals from here on */
         SetEvent(quit_event);
+        /* Done is not enough: when Windows has to kill a thread of ours that is
+         * just starting or ending, it can leave out the last call to every DLL
+         * of the client. */
         if (WaitForSingleObject(done_event, END_MS) != WAIT_OBJECT_0)
             oan_log("adapter: the logoff took too long");
+        else if (WaitForSingleObject(keeper_thread, 1000) != WAIT_OBJECT_0)
+            oan_log("adapter: its thread does not end");
+        close_box();
     }
     exit_orig(status);
 }
@@ -408,7 +575,6 @@ static int start(char *why, size_t cap)
     oa_config cfg;
     HMODULE nt = GetModuleHandleW(L"ntdll.dll");
     FARPROC exit_fn = nt != NULL ? GetProcAddress(nt, "RtlExitUserProcess") : NULL;
-    HANDLE th;
     void *fn;
     const oan_client *c = &oan_client_glue;
     if (c->abi != OAN_ABI || oan_product_info.abi != OAN_ABI || c->on_event == NULL) {
@@ -423,6 +589,7 @@ static int start(char *why, size_t cap)
         return -1;
     }
     oan_log("adapter: %s %s, %s", oan_product_info.name, wire.version, oa_version());
+    (void)oan_refusal(); /* written now, while there is one thread */
     if (oan_hooks_resolve(c->targets, c->ntargets, wire.build, why, cap) != 0)
         return -1;
     (void)snprintf(client_name, sizeof client_name, "%s %s", oan_product_info.name, wire.version);
@@ -447,9 +614,15 @@ static int start(char *why, size_t cap)
             r = c->on_loaded();
         } OAN_END;
         if (r != 0 || !oan_enabled()) {
-            (void)snprintf(why, cap, "%s", oan_enabled() ? "the adapter could not prepare (see adapter.log)" : off_why);
+            (void)snprintf(why, cap, "%s", gate_why[0] != '\0' ? gate_why
+                                           : oan_enabled()    ? "the adapter could not prepare (see adapter.log)"
+                                                              : off_why);
             return -1;
         }
+    }
+    if (gate_why[0] != '\0') { /* also when the glue did not mind */
+        (void)snprintf(why, cap, "%s", gate_why);
+        return -1;
     }
     if (oan_hooks_commit(c->targets, c->ntargets, wire.build, why, cap) != 0)
         return -1;
@@ -458,12 +631,11 @@ static int start(char *why, size_t cap)
         (void)snprintf(why, cap, "the end of the client cannot be watched");
         return -1;
     }
-    th = CreateThread(NULL, 0, keeper, NULL, 0, NULL);
-    if (th == NULL) {
+    keeper_thread = CreateThread(NULL, 0, keeper, NULL, 0, NULL);
+    if (keeper_thread == NULL) {
         (void)snprintf(why, cap, "no thread");
         return -1;
     }
-    CloseHandle(th);
     InterlockedExchange(&running, 1);
     return 0;
 }

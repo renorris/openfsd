@@ -6,7 +6,7 @@
  * convention, a library. It knows nothing of the adapter; it writes what
  * its own functions return to the file --out names, and the tests compare.
  *
- *   sample.exe --out FILE [--mode MODE] [--font POINTS]
+ *   sample.exe --out FILE [--mode MODE] [--font POINTS] [--dpi unaware|system|monitor]
  *
  * Mode "dialog" opens its connect dialog twice and an about box, writes down
  * what is in them, and saves a picture of each beside FILE. --font makes the
@@ -62,13 +62,52 @@ KEEP int __fastcall sample_fast(int a, int b, int c)
     return a * 100 + b * 10 + c;
 }
 
+/* What must never happen in a client that was started for openfsd. */
+static volatile LONG own_network, account_read;
+
+/* Logs in to the client's own network. */
+KEEP int __stdcall sample_dial(const char *host, int port)
+{
+    InterlockedIncrement(&own_network);
+    return host != NULL ? port : 0;
+}
+
+/* Reads any saved setting, the account among them. */
+KEEP const char *__cdecl sample_setting(const char *name)
+{
+    if (strcmp(name, "account") == 0) {
+        InterlockedIncrement(&account_read);
+        return "7654321";
+    }
+    return strcmp(name, "colour") == 0 ? "blue" : "";
+}
+
+/* The same bytes in two places: an instruction that does nothing. */
+#define TWIN __asm__ volatile(".byte 0x0f, 0x1f, 0x84, 0x00, 0x12, 0x34, 0x56, 0x78")
+
+KEEP void __cdecl sample_twin(void) { TWIN; }
+
+KEEP void __cdecl sample_hangup(void)
+{
+    static volatile int calls;
+    TWIN;
+    calls = calls + 1;
+}
+
 class Radio {
   public:
     int khz = 0;
     virtual ~Radio() {}
     virtual int tune(int f);
     virtual int say(const char *text);
+    virtual int fetch(int what); /* a timer that asks the client's own servers */
 };
+
+__attribute__((noipa)) int Radio::fetch(int what)
+{
+    InterlockedIncrement(&own_network);
+    return what;
+}
 
 __attribute__((noipa)) int Radio::tune(int f)
 {
@@ -123,6 +162,95 @@ static DWORD WINAPI hammer(void *arg)
             InterlockedIncrement(bad);
     }
     return 0;
+}
+
+static void use_network(const char *when)
+{
+    char key[40];
+    if (out == NULL)
+        return;
+    snprintf(key, sizeof key, "dial_%s", when);
+    say_line(key, sample_dial("own.example", 6809));
+    snprintf(key, sizeof key, "fetch_%s", when);
+    say_line(key, radio->fetch(80));
+    fprintf(out, "account_%s=%s.\ncolour_%s=%s.\n", when, sample_setting("account"), when, sample_setting("colour"));
+    fflush(out);
+}
+
+/* After the program's own code has ended: what a client saves on its way out. No C library any more. */
+static void last_words(void)
+{
+    char line[200];
+    DWORD n, error = 0;
+    HANDLE h;
+    int r, tries = 0;
+    const char *a;
+    /* something else may be reading the file it has just closed */
+    while ((h = CreateFileA(out_path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0,
+                            NULL)) == INVALID_HANDLE_VALUE && ++tries < 200) {
+        error = GetLastError();
+        Sleep(10);
+    }
+    /* a fault from here on would be swallowed by the system: each step shows */
+    wsprintfA(line, "\r\nexit_tries=%d\r\nexit_error=%d\r\n", tries, (int)error);
+    WriteFile(h, line, (DWORD)lstrlenA(line), &n, NULL);
+    r = sample_dial("own.example", 6809);
+    a = sample_setting("account");
+    wsprintfA(line, "\r\ndial_exit=%d\r\naccount_exit=%s.\r\nown_network=%d\r\naccount_read=%d\r\n", r, a, (int)own_network,
+              (int)account_read);
+    WriteFile(h, line, (DWORD)lstrlenA(line), &n, NULL);
+    CloseHandle(h);
+}
+
+/* Threads that connect all the time, while the adapter is turned off. */
+static volatile LONG race_stop, race_bad, race_done;
+static DWORD WINAPI racer(void *)
+{
+    while (!race_stop) {
+        int r = sample_dial("own.example", 6809);
+        const char *a = sample_setting("account");
+        if ((r != 77 && r != -7) || (strcmp(a, "openfsd") != 0 && a[0] != '\0'))
+            InterlockedIncrement(&race_bad);
+        InterlockedIncrement(&race_done);
+    }
+    return 0;
+}
+
+static void race(void)
+{
+    HANDLE t[4];
+    for (int i = 0; i < 4; i++)
+        t[i] = CreateThread(NULL, 0, racer, NULL, 0, NULL);
+    Sleep(100);
+    LONG before = race_done;
+    radio->tune(121500); /* the adapter fails here */
+    say_line("race_after", sample_dial("own.example", 6809));
+    Sleep(100);
+    race_stop = 1;
+    WaitForMultipleObjects(4, t, TRUE, INFINITE);
+    say_line("race_bad", race_bad);
+    say_line("race_both", before > 0 && race_done > before);
+}
+
+/* The adapter's message box: write down what it says, and close it. */
+static int boxes;
+static void close_box(void)
+{
+    HWND b = NULL;
+    while ((b = FindWindowExW(NULL, b, L"#32770", L"openfsd for Sample Client")) != NULL) {
+        DWORD pid = 0;
+        char text[300] = "";
+        GetWindowThreadProcessId(b, &pid);
+        if (pid != GetProcessId(GetCurrentProcess()))
+            continue;
+        if (boxes++ == 0) {
+            GetDlgItemTextA(b, 0xffff, text, sizeof text);
+            fprintf(out, "box=%s\n", text);
+        }
+        SendMessageW(b, WM_COMMAND, IDCANCEL, 0);
+        SendMessageW(b, WM_COMMAND, IDOK, 0);
+        return;
+    }
 }
 
 static DWORD WINAPI quitter(void *)
@@ -221,6 +349,23 @@ static void write_down(HWND h)
     fflush(out);
 }
 
+/* What a program's manifest says about scaling; without it Windows stretches the picture. */
+static void declare_dpi(const char *how)
+{
+    typedef BOOL(WINAPI * set_fn)(HANDLE);
+    typedef UINT(WINAPI * get_fn)(void);
+    HMODULE u = GetModuleHandleW(L"user32.dll");
+    set_fn set;
+    get_fn get;
+    FARPROC f = GetProcAddress(u, "SetProcessDpiAwarenessContext"), g = GetProcAddress(u, "GetDpiForSystem");
+    memcpy(&set, &f, sizeof set);
+    memcpy(&get, &g, sizeof get);
+    if (set == NULL || get == NULL)
+        return;
+    set((HANDLE)(INT_PTR)(strcmp(how, "monitor") == 0 ? -4 : strcmp(how, "system") == 0 ? -2 : -1));
+    say_line("dpi", get());
+}
+
 static INT_PTR CALLBACK connect_proc(HWND h, UINT m, WPARAM w, LPARAM)
 {
     static int step;
@@ -235,11 +380,16 @@ static INT_PTR CALLBACK connect_proc(HWND h, UINT m, WPARAM w, LPARAM)
         SendDlgItemMessageA(h, 121, CB_ADDSTRING, 0, (LPARAM) "B738");
         fprintf(out, "%s.visible_at_init=%d\n", dlg_name, IsWindowVisible(h));
         step = 0;
+        PostMessageW(h, WM_APP, 0, 0); /* arrives before the dialog is shown */
         SetTimer(h, 1, 100, NULL);
         if (strcmp(mode, "dialog-focus") == 0) { /* it chooses the focus itself, on a field that is hidden later */
             SetFocus(GetDlgItem(h, 110));
             return FALSE;
         }
+        return TRUE;
+    case WM_APP:
+        fprintf(out, "%s.visible_at_app=%d\n", dlg_name, IsWindowVisible(h));
+        ShowWindow(GetDlgItem(h, 111), SW_SHOW);
         return TRUE;
     case WM_TIMER:
         step++;
@@ -247,12 +397,24 @@ static INT_PTR CALLBACK connect_proc(HWND h, UINT m, WPARAM w, LPARAM)
             ShowWindow(GetDlgItem(h, 110), SW_SHOW);
             SetWindowPos(GetDlgItem(h, 101), NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_SHOWWINDOW);
         }
+        if (strcmp(mode, "dialog-gate") == 0) {
+            if (step == 2) /* the adapter fails while the user types */
+                radio->tune(121500);
+            if (step < 10)
+                return TRUE;
+        }
+        if (step == 2 && strcmp(mode, "dialog-show") == 0) { /* for a look at it */
+            write_down(h);
+            return TRUE;
+        }
+        if (strcmp(mode, "dialog-show") == 0 && step < 45)
+            return TRUE;
         if (step == 2) {
             write_down(h);
             save_picture(h, dlg_name);
             PostMessageW(GetFocus() != NULL ? GetFocus() : h, WM_KEYDOWN, VK_RETURN, 0);
         }
-        if (step == 10)
+        if (step >= 10)
             EndDialog(h, -1);
         return TRUE;
     case WM_COMMAND:
@@ -263,6 +425,9 @@ static INT_PTR CALLBACK connect_proc(HWND h, UINT m, WPARAM w, LPARAM)
             GetDlgItemTextA(h, 120, callsign, sizeof callsign);
             fprintf(out, "%s.pressed=%d\n%s.cid=%s\n%s.secret_kept=%d\n%s.callsign=%s\n", dlg_name, LOWORD(w), dlg_name, cid,
                     dlg_name, strcmp(secret, "the user's own secret") == 0, dlg_name, callsign);
+            BYTE alpha = 255;
+            GetLayeredWindowAttributes(h, NULL, &alpha, NULL);
+            fprintf(out, "%s.steps=%d\n%s.seen=%d\n", dlg_name, step, dlg_name, IsWindowVisible(h) && alpha != 0);
             EndDialog(h, LOWORD(w));
         }
         return TRUE;
@@ -274,7 +439,10 @@ static INT_PTR CALLBACK about_proc(HWND h, UINT m, WPARAM, LPARAM)
 {
     if (m == WM_INITDIALOG)
         SetTimer(h, 1, 100, NULL);
+    static int step;
     if (m == WM_TIMER) {
+        if (strcmp(mode, "dialog-show") == 0 && ++step < 25)
+            return FALSE;
         write_down(h);
         save_picture(h, dlg_name);
         EndDialog(h, 1);
@@ -321,9 +489,23 @@ static INT_PTR CALLBACK box(HWND h, UINT m, WPARAM, LPARAM)
 
 static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
-    static int said;
+    static int said, hung;
+    if (m == WM_KEYDOWN && w == VK_F5) { /* the user presses Connect */
+        sample_dial("own.example", 6809);
+        return 0;
+    }
     if (m == WM_TIMER) {
         ticks++;
+        if (strcmp(mode, "fault-box") == 0) {
+            if (ticks % 4 == 0)
+                close_box();
+            sample_dial("own.example", 6809); /* a reconnect that never gives up */
+            if (ticks == 40)
+                PostMessageW(h, WM_KEYDOWN, VK_F5, 0);
+            if (ticks < 80)
+                return 0;
+            say_line("boxes", boxes);
+        }
         if (ticks == 3) {
             write_title(h, "title");
             SetWindowTextW(h, L"Sample Client: EINN");
@@ -336,6 +518,9 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (!said && (connected || ticks > 30)) {
             said = 1;
             say_line("say", radio->say("hello from the client"));
+            if (strcmp(mode, "fault-race") == 0)
+                race();
+            use_network("online");
             if (strcmp(mode, "modal") == 0) { /* its messages arrive while a dialog has the loop */
                 struct {
                     DLGTEMPLATE t;
@@ -346,6 +531,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
             }
         }
         if ((received && ticks > 3 && (strcmp(mode, "slow") != 0 || ticks > 40)) || ticks > 100) {
+            if (!hung) { /* log off, and end a little later */
+                hung = ticks;
+                sample_hangup();
+                return 0;
+            }
+            if (ticks < hung + 4)
+                return 0;
+            use_network("late");
             if (strcmp(mode, "terminate") == 0)
                 TerminateProcess(GetCurrentProcess(), 7);
             if (strcmp(mode, "exitprocess") == 0)
@@ -380,12 +573,16 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int)
             out = fopen(strncpy(out_path, __argv[++i], sizeof out_path - 1), "w");
         else if (strcmp(__argv[i], "--font") == 0)
             font_points = atoi(__argv[++i]);
+        else if (strcmp(__argv[i], "--dpi") == 0)
+            declare_dpi(__argv[++i]);
         else if (strcmp(__argv[i], "--mode") == 0)
             snprintf(mode, sizeof mode, "%s", __argv[++i]);
     }
     ui_thread = GetCurrentThreadId();
     radio = new Radio;
     use_everything();
+    use_network("early");
+    sample_at_exit(last_words);
     if (strcmp(mode, "crash") == 0)
         say_line("never", sample_fragile(NULL));
     if (strcmp(mode, "hammer") == 0) {
@@ -398,7 +595,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int)
     }
     if (strncmp(mode, "dialog", 6) == 0) { /* before the message loop, like a log-in window */
         open_dialog("first", L"connect", connect_proc);
-        open_dialog("again", L"connect", connect_proc);
+        if (strcmp(mode, "dialog-show") != 0)
+            open_dialog("again", L"connect", connect_proc);
         open_dialog("about", L"about", about_proc);
     }
     c.lpfnWndProc = proc;

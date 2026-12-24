@@ -13,6 +13,7 @@
 
 #include <MinHook.h>
 
+#include "gate.h"
 #include "scan.h"
 
 #define ADDRESSES 1024u
@@ -21,6 +22,7 @@
 typedef struct {
     const oan_target *t;
     uint64_t va;
+    const void *old; /* what a pointer cell held */
 } address;
 
 static address found[ADDRESSES];
@@ -130,15 +132,13 @@ static int env_anchor(void *ud, const char *name, uint64_t *va)
     return -1;
 }
 
-static int env_target(const oan_target *t, uint64_t *va)
+static address *env_target(const oan_target *t)
 {
     size_t i;
     for (i = 0; i < nfound; i++)
-        if (found[i].t == t) {
-            *va = found[i].va;
-            return 0;
-        }
-    return -1;
+        if (found[i].t == t)
+            return &found[i];
+    return NULL;
 }
 
 void *oan_address(const char *name)
@@ -166,6 +166,10 @@ int oan_hooks_resolve(const oan_target *t, size_t n, uint32_t build, char *why, 
     env.module = env_module;
     env.symbol = env_symbol;
     env.anchor = env_anchor;
+    if (oan_check_kinds(t, n, why, cap) != 0) {
+        oan_log("adapter: %s", why);
+        return -1;
+    }
     AcquireSRWLockExclusive(&lock);
     before = nfound;
     for (i = 0; i < n; i++) {
@@ -194,7 +198,7 @@ int oan_hooks_resolve(const oan_target *t, size_t n, uint32_t build, char *why, 
                 (void)snprintf(why, cap, "%s: not in code", t[i].name);
                 goto fail;
             }
-            if (t[i].detour == NULL || t[i].original == NULL) {
+            if (t[i].detour == NULL || (t[i].original == NULL && t[i].kind != OAN_GATE)) {
                 (void)snprintf(why, cap, "%s: a hook needs a detour and a place for the original", t[i].name);
                 goto fail;
             }
@@ -206,6 +210,7 @@ int oan_hooks_resolve(const oan_target *t, size_t n, uint32_t build, char *why, 
         }
         found[nfound].t = &t[i];
         found[nfound].va = va;
+        found[nfound].old = NULL;
         nfound++;
         set_pointer(t[i].where, (const void *)(uintptr_t)va);
     }
@@ -243,19 +248,53 @@ static int swap_pointer(void *cell, const void *to, const void **old)
     return 0;
 }
 
-int oan_hook_pointer(void *cell, oan_fn detour, void *original)
+/* What a hook leads to: the detour itself, or a new gate in front of it. */
+typedef struct {
+    int gate;               /* its number, or -1 */
+    const void *entry, *original;
+} way;
+
+static int make_way(way *w, int kind, oan_fn detour, oan_fn refuse)
+{
+    w->gate = -1;
+    w->original = NULL;
+    memcpy(&w->entry, &detour, sizeof w->entry);
+    if (kind == OAN_PASS)
+        return 0;
+    w->gate = kind == OAN_GATE && refuse != NULL ? oan_gate_new(detour, refuse, &w->entry, &w->original) : -1;
+    return w->gate >= 0 ? 0 : -1;
+}
+
+/* The real original is known: tell the glue, before a call can arrive. */
+static void set_originals(const way *w, const void *real, void *original, void *for_refuse)
+{
+    if (w->gate >= 0) {
+        oan_gate_real(w->gate, real);
+        set_pointer(for_refuse, real);
+        set_pointer(original, w->original);
+    } else {
+        set_pointer(original, real);
+    }
+}
+
+int oan_hook_cell(void *cell, oan_fn detour, void *original, int kind, oan_fn refuse, void *real, const void **was)
 {
     const void *d, *old;
-    if (cell == NULL || detour == NULL || original == NULL || !readable(cell, sizeof(void *)))
+    way w;
+    if (cell == NULL || detour == NULL || (original == NULL && kind != OAN_GATE) || !readable(cell, sizeof(void *)))
         return -1;
     memcpy(&d, &detour, sizeof d);
     memcpy(&old, cell, sizeof old);
-    if (old == d) /* already ours: original is set */
+    if (oan_gate_is(old, detour)) /* already ours: original is set */
         return 0;
-    if (!executable(old))
+    if (old == d) /* the same, but as a pass: nothing would close it */
+        return kind == OAN_PASS ? 0 : -1;
+    if (!executable(old) || make_way(&w, kind, detour, refuse) != 0)
         return -1;
-    set_pointer(original, old); /* before a call can arrive */
-    return swap_pointer(cell, d, NULL);
+    set_originals(&w, old, original, real);
+    if (was != NULL)
+        *was = old;
+    return swap_pointer(cell, w.entry, NULL);
 }
 
 int oan_hook_function(void *fn, oan_fn detour, void *original)
@@ -274,7 +313,7 @@ int oan_hook_function(void *fn, oan_fn detour, void *original)
 int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, size_t cap)
 {
     size_t i, k;
-    uint64_t va;
+    address *a;
     MH_STATUS s = MH_OK;
     AcquireSRWLockExclusive(&lock);
     if (start_minhook() != 0) {
@@ -284,22 +323,23 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
     }
     for (i = 0; i < n; i++) { /* trampolines: nothing runs through them yet */
         void *d, *tramp = NULL;
+        way w;
         if (!for_build(&t[i], build) || t[i].hook != OAN_HOOK_INLINE)
             continue;
-        if (env_target(&t[i], &va) != 0) {
-            (void)snprintf(why, cap, "%s: not resolved", t[i].name);
+        if ((a = env_target(&t[i])) == NULL || make_way(&w, t[i].kind, t[i].detour, t[i].refuse) != 0) {
+            (void)snprintf(why, cap, "%s: %s", t[i].name, a == NULL ? "not resolved" : "no gate can be made");
             break;
         }
-        memcpy(&d, &t[i].detour, sizeof d);
-        s = MH_CreateHook((void *)(uintptr_t)va, d, &tramp);
+        memcpy(&d, &w.entry, sizeof d);
+        s = MH_CreateHook((void *)(uintptr_t)a->va, d, &tramp);
         if (s == MH_OK)
-            s = MH_QueueEnableHook((void *)(uintptr_t)va);
+            s = MH_QueueEnableHook((void *)(uintptr_t)a->va);
         if (s != MH_OK) {
             (void)snprintf(why, cap, "%s: cannot be hooked (%s)", t[i].name, MH_StatusToString(s));
             i++; /* this one too may have been created */
             break;
         }
-        set_pointer(t[i].original, tramp);
+        set_originals(&w, tramp, t[i].original, t[i].real);
     }
     if (i == n && s == MH_OK) {
         s = MH_ApplyQueued();
@@ -311,7 +351,8 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
     for (k = 0; s == MH_OK && k < n; k++) {
         if (!for_build(&t[k], build) || t[k].hook != OAN_HOOK_POINTER)
             continue;
-        if (env_target(&t[k], &va) != 0 || oan_hook_pointer((void *)(uintptr_t)va, t[k].detour, t[k].original) != 0) {
+        if ((a = env_target(&t[k])) == NULL || oan_hook_cell((void *)(uintptr_t)a->va, t[k].detour, t[k].original, t[k].kind,
+                                                             t[k].refuse, t[k].real, &a->old) != 0) {
             (void)snprintf(why, cap, "%s: cannot be replaced", t[k].name);
             s = MH_ERROR_MEMORY_PROTECT;
             break;
@@ -319,16 +360,13 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
     }
     if (s != MH_OK) { /* none: undo what is there */
         while (k-- > 0) {
-            const void *old;
-            if (!for_build(&t[k], build) || t[k].hook != OAN_HOOK_POINTER || env_target(&t[k], &va) != 0)
-                continue;
-            memcpy(&old, t[k].original, sizeof old);
-            (void)swap_pointer((void *)(uintptr_t)va, old, NULL);
+            if (for_build(&t[k], build) && t[k].hook == OAN_HOOK_POINTER && (a = env_target(&t[k])) != NULL && a->old != NULL)
+                (void)swap_pointer((void *)(uintptr_t)a->va, a->old, NULL);
         }
         while (i-- > 0)
-            if (for_build(&t[i], build) && t[i].hook == OAN_HOOK_INLINE && env_target(&t[i], &va) == 0) {
-                (void)MH_DisableHook((void *)(uintptr_t)va);
-                (void)MH_RemoveHook((void *)(uintptr_t)va);
+            if (for_build(&t[i], build) && t[i].hook == OAN_HOOK_INLINE && (a = env_target(&t[i])) != NULL) {
+                (void)MH_DisableHook((void *)(uintptr_t)a->va);
+                (void)MH_RemoveHook((void *)(uintptr_t)a->va);
             }
     }
     ReleaseSRWLockExclusive(&lock);

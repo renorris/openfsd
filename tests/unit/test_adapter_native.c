@@ -702,6 +702,55 @@ static void test_titles(void)
     T_EQ_INT(oan_title_text(plane, add, o, 0), 0);
 }
 
+/* ---- gates and passes ---------------------------------------------------- */
+
+static void a_function(void) {}
+static void its_refusal(void) {}
+
+static void test_kinds(void)
+{
+    static oan_fn real;
+    oan_target t[5];
+    char names[200], small[24];
+    T_CASE("adapter_native kinds");
+    memset(t, 0, sizeof t);
+    t[0].name = "none";
+    t[1].name = "pass";
+    t[1].hook = OAN_HOOK_INLINE;
+    t[1].kind = OAN_PASS;
+    t[2].name = "gate";
+    t[2].hook = OAN_HOOK_POINTER;
+    t[2].kind = OAN_GATE;
+    t[2].refuse = its_refusal;
+    t[2].real = &real;
+    t[3] = t[1];
+    t[4] = t[2];
+    t[1].detour = t[2].detour = t[3].detour = t[4].detour = a_function;
+    T_EQ_INT(oan_check_kinds(t, 5, names, sizeof names), 0);
+    T_EQ_INT(oan_check_kinds(NULL, 0, names, sizeof names), 0);
+    t[1].kind = 0; /* forgotten: every one is named */
+    t[2].kind = 0;
+    T_EQ_INT(oan_check_kinds(t, 5, names, sizeof names), -1);
+    T_EQ_STR(names, "neither a gate with a refusal nor a pass: pass, gate");
+    T_EQ_INT(oan_check_kinds(t, 5, small, sizeof small), -1); /* cut, not overrun */
+    T_EQ_INT(strlen(small), sizeof small - 1u);
+    t[1].kind = OAN_PASS;
+    t[2].kind = OAN_GATE;
+    t[2].refuse = NULL; /* a gate that cannot refuse */
+    T_EQ_INT(oan_check_kinds(t, 5, names, sizeof names), -1);
+    t[2].refuse = t[2].detour; /* or refuses with the detour */
+    T_EQ_INT(oan_check_kinds(t, 5, names, sizeof names), -1);
+    t[2].refuse = its_refusal;
+    t[1].refuse = its_refusal; /* a pass never refuses: one of the two is a mistake */
+    T_EQ_INT(oan_check_kinds(t, 5, names, sizeof names), -1);
+    t[1].refuse = NULL;
+    t[0].kind = OAN_GATE; /* no hook, so nothing would be closed */
+    T_EQ_INT(oan_check_kinds(t, 5, names, sizeof names), -1);
+    t[0].kind = 0;
+    t[3].kind = 3;
+    T_EQ_INT(oan_check_kinds(t, 5, names, sizeof names), -1);
+}
+
 void suite_adapter_native(void)
 {
     test_patterns();
@@ -715,4 +764,5 @@ void suite_adapter_native(void)
     test_clean_text();
     test_layout();
     test_titles();
+    test_kinds();
 }
