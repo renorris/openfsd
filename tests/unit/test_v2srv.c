@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "fsd_client.h"
 #include "harness.h"
@@ -22,11 +23,13 @@
 #include "crypto/keytext.h"
 #include "fsd/peer.h"
 #include "net/gate.h"
+#include "net/loop.h"
 #include "net/sock.h"
 #include "store/store.h"
 #include "transport/driver.h"
 #include "v2/filter.h"
 #include "v2srv/v2srv.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 #define SEC 1000000ull
 #define MS 1000ull
@@ -2547,6 +2550,36 @@ static void test_names(void)
     h_free(&h);
 }
 
+/* A server started again has the network time it had: Unix time when it
+ * starts, and not in whole seconds (each start would be off by up to one). */
+static void test_net_epoch(void)
+{
+    h2 h;
+    int64_t first = 0, off;
+    int i;
+    T_CASE("v2srv: network time stays the same over server restarts");
+    h_init(&h, 95);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.v = NULL;
+    h.cfg.net_epoch = 1;
+    h.cfg.unix_ms = NULL; /* the real clocks */
+    h.cfg.clock = NULL;
+    for (i = 0; i < 4; i++) {
+        v2srv *v = v2srv_start(&h.cfg, NULL, NULL, NULL);
+        T_ASSERT(v != NULL);
+        off = v2srv_net_offset_us(v);
+        v2srv_stop(v);
+        if (i == 0)
+            first = off;
+        T_ASSERT(off - first < 100000 && first - off < 100000);
+        off += loop_now_us();
+        T_ASSERT(off / 1000000 - (int64_t)time(NULL) <= 1 && (int64_t)time(NULL) - off / 1000000 <= 1);
+        thread_sleep_ms(270);
+    }
+    h_free(&h);
+}
+
 /* V2SRV_TEST=name runs one case (debugging). */
 static void run_case(const char *name, void (*fn)(void))
 {
@@ -2575,6 +2608,7 @@ void suite_v2srv(void)
     run_case("busy", test_busy);
     run_case("limits", test_session_limits);
     run_case("restart", test_restart);
+    run_case("net_epoch", test_net_epoch);
     run_case("resume reuse", test_resume_reuse);
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);

@@ -48,3 +48,24 @@ long long loop_now_us(void)
     return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000L;
 #endif
 }
+
+long long loop_unix_us(void)
+{
+#ifdef _WIN32
+    /* The precise clock is there from Windows 8 on; the other one ticks
+     * every 1 to 16 ms. Looked up, because client programs load this too. */
+    typedef void(WINAPI * precise_fn)(LPFILETIME);
+    HMODULE k = GetModuleHandleA("kernel32.dll");
+    precise_fn fn = k ? (precise_fn)(void (*)(void))GetProcAddress(k, "GetSystemTimePreciseAsFileTime") : NULL;
+    FILETIME f;
+    if (fn != NULL)
+        fn(&f);
+    else
+        GetSystemTimeAsFileTime(&f);
+    return (long long)((((unsigned long long)f.dwHighDateTime << 32) | f.dwLowDateTime) / 10u) - 11644473600000000LL;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000L;
+#endif
+}
