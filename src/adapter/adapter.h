@@ -32,10 +32,13 @@
  *     place and attitude, velocities and rates zero, age_ms growing. Back
  *     online, a small difference is blended in, a large one is reported once
  *     as teleported. Never time peers out yourself.
- *   - A message can come from someone who is not there (a controller far away,
- *     a supervisor): it has no PEER_APPEAR, and from_name is UNKNOWN (then
- *     UNKNOWN_2, ...) if the network does not say the callsign within 1.5
- *     seconds. An answer to that name reaches them.
+ *   - A message from a peer comes after its PEER_APPEAR: one that overtakes
+ *     it on the network is held back until then. Messages can also come from
+ *     someone who is not in view: a controller far away, a supervisor, a
+ *     pilot whose aircraft is not there yet. They have no PEER_APPEAR before
+ *     them (one follows if they come into view), and from_name may be
+ *     UNKNOWN (then UNKNOWN_2, ...) if the network does not say the callsign
+ *     within about two seconds. An answer to that name reaches them.
  *   - Callsigns are unique among the peers of one session: a second BAW123
  *     is BAW123_2 (label keeps what its user chose). PEER_RENAMED says when
  *     one changes. The own callsign never changes and is never a peer's.

@@ -14,6 +14,12 @@
  *     and one that comes back before the client was told it left never left;
  *   - messages are limited in number and bytes: the oldest go first.
  *
+ * Locks, in the order they may be taken: process_lock (the state directory,
+ * one-time setup), the hub's mutex, process_log_lock (inside every log_*
+ * call, around the client's log callback). Nothing here logs with the mutex
+ * held, and the client's wake is called with no lock at all. poke runs under
+ * the mutex: it only writes to a socket.
+ *
  * Time is passed in (us, the loop's clock), so tests run it without threads. */
 #ifndef OPENFSD_ADAPTER_HUB_H
 #define OPENFSD_ADAPTER_HUB_H
