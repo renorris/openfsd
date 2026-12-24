@@ -28,9 +28,10 @@ Adapters are for Windows. An adapter works with the client versions it names and
 client publishes a new version, the launcher says that it is not supported yet, and the new adapter
 installs by itself once there is one.
 
-Until a client has an adapter, it can connect to a network that allows classic FSD connections.
-Those are not encrypted, and each network decides whether to allow them
-([configuration](configuration.md)).
+Until a client has an adapter, there is no supported way to connect it. Some networks still open the
+classic FSD port, 6809. Connecting there is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**:
+your password crosses the internet unencrypted, nobody helps when it does not work, and it may go away
+in any release.
 
 ## What is different in your client
 
