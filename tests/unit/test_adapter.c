@@ -1659,6 +1659,7 @@ static void lively(double t, oa_own *o)
 
 typedef struct {
     double worst_err, slowest, fastest; /* metres; step length over the true one */
+    double step_err;                    /* metres: a step against the true one */
     double yaw_err, bank_err, rate_err; /* degrees, degrees/s */
     int back, jumps, n;
 } ride;
@@ -1696,6 +1697,8 @@ static ride watch(ah *h, at *a, const char *cs, path_fn fly, unsigned hz, double
             offset_m(p.lat, p.lon, was.lat, was.lon, &sn, &se);
             offset_m(o.lat, o.lon, ow.lat, ow.lon, &tn, &te);
             len = hypot(tn, te);
+            d = hypot(sn - tn, se - te);
+            r.step_err = d > r.step_err ? d : r.step_err;
             along = (sn * tn + se * te) / len / len;
             r.back += along <= 0.0;
             r.slowest = along < r.slowest ? along : r.slowest;
@@ -1755,6 +1758,175 @@ static void test_smooth(void)
                 T_ASSERT((int)st.states_out < b->frames / 3); /* a high rate costs nothing */
                 h_free(&h);
             }
+}
+
+/* ---- network time ------------------------------------------------------------------------- */
+
+typedef struct {
+    const char *what;
+    int first;                 /* the trouble is at the first connect, not after a restart */
+    int other;                 /* another server takes over */
+    int clock_ms;              /* its clock is this much ahead of the old one's */
+    unsigned stall_ms;         /* the server stops reading its socket right after a handshake */
+    unsigned up_ms, down_ms;   /* one-way delays */
+    unsigned slow_a, slow_b;   /* the way up of the one who watches, or of the pilot, is this slow for a while */
+    int late;                  /* 1: the one who watches comes back a little later, 2: the pilot */
+    double step_m;             /* a step may be off by this */
+} clock_case;
+
+static unsigned g_stall_ms;    /* clock_tap: at the server's next handshake packet */
+
+static void clock_tap(void *ud, const sim_node *from, const tp_addr *src, const tp_addr *dst, const uint8_t *p, size_t n,
+                      int delivered)
+{
+    ah *h = ud;
+    v2_header hd;
+    (void)src;
+    (void)dst;
+    if (delivered || from != h->sn || g_stall_ms == 0 || v2_parse_header(p, n, &hd) != 0 || hd.type != V2_PKT_HANDSHAKE)
+        return;
+    h->sn->stall_until = h->sm.now + g_stall_ms * MS;
+    g_stall_ms = 0;
+}
+
+static void clock_links(ah *h, const clock_case *c, int slow)
+{
+    size_t i;
+    for (i = 0; i < h->sm.nnodes; i++) {
+        sim_node *n = &h->sm.nodes[i];
+        unsigned ms = n->ud == &h->t[0] ? c->slow_a : c->slow_b;
+        n->out.delay_us = (n == h->sn ? c->down_ms : slow && ms != 0 ? ms : c->up_ms) * MS;
+    }
+}
+
+/* No packets to or from client number who (1, 2; 0: nobody). */
+static void clock_cut(ah *h, int who, int cut_it)
+{
+    size_t i;
+    for (i = 0; i < h->sm.nnodes; i++)
+        if (who != 0 && h->sm.nodes[i].ud == &h->t[who - 1])
+            h->sm.nodes[i].out.down = h->sm.nodes[i].in_down = cut_it;
+}
+
+/* a watches b, who flies straight, 30 times a second through the trouble. */
+static ride clock_ride(const clock_case *c, uint64_t seed, double *off)
+{
+    ah h;
+    at *a, *b;
+    ride r, end;
+    noise_keypair k2;
+    uint8_t priv[32];
+    int i;
+    memset(priv, 0x33, sizeof priv);
+    noise_keypair_from_private(&k2, priv);
+    second_key = k2.pub;
+    h_init(&h, seed);
+    server_down(&h);
+    h.cfg.net_epoch = 1;
+    server_up(&h);
+    h.sm.tap = clock_tap;
+    h.sm.tap_ud = &h;
+    a = a_new(&h, with_two_servers);
+    b = a_new(&h, with_two_servers);
+    b->measured = 1;
+    g_stall_ms = c->first ? c->stall_ms : 0u;
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "BAW1", 1004);
+    a_fly(a, parked, 30);
+    a_fly(b, straight, 30);
+    (void)a_step(a); /* the connections are made, and nothing sent yet */
+    (void)a_step(b);
+    clock_links(&h, c, c->first);
+    if (c->first) {
+        oa_pose p;
+        for (i = 0; i < 2000 && pose_of(a, "BAW1", &p) != 0; i++)
+            h_run(&h, 5 * MS);
+        r = watch(&h, a, "BAW1", straight, 30, 2.0);
+        clock_links(&h, c, 0);
+        end = watch(&h, a, "BAW1", straight, 30, 28.0);
+    } else {
+        h_run(&h, 8 * SEC);
+        server_down(&h);
+        h.unix_ms += c->clock_ms;
+        if (c->other) {
+            h.cfg.key = k2;
+            h.cfg.edge_id = 2;
+        }
+        g_stall_ms = c->stall_ms;
+        r = watch(&h, a, "BAW1", straight, 30, 2.0);
+        server_up(&h);
+        clock_links(&h, c, 1);
+        clock_cut(&h, c->late, 1);
+        end = watch(&h, a, "BAW1", straight, 30, 2.0);
+        r.step_err = end.step_err > r.step_err ? end.step_err : r.step_err;
+        r.jumps += end.jumps;
+        r.back += end.back;
+        clock_cut(&h, c->late, 0);
+        end = watch(&h, a, "BAW1", straight, 30, 6.0);
+        r.step_err = end.step_err > r.step_err ? end.step_err : r.step_err;
+    r.worst_err = end.worst_err > r.worst_err ? end.worst_err : r.worst_err;
+        r.jumps += end.jumps;
+        r.back += end.back;
+        clock_links(&h, c, 0);
+        end = watch(&h, a, "BAW1", straight, 30, 20.0);
+        T_EQ_INT(state_of(a), 2);
+        T_EQ_INT(count(a, 0, OA_EV_RECONNECTING, NULL), 1);
+        T_EQ_INT(count(b, 0, OA_EV_RECONNECTING, NULL), 1);
+    }
+    r.step_err = end.step_err > r.step_err ? end.step_err : r.step_err;
+    r.worst_err = end.worst_err > r.worst_err ? end.worst_err : r.worst_err;
+    r.jumps += end.jumps;
+    r.back += end.back;
+    *off = watch(&h, a, "BAW1", straight, 30, 3.0).worst_err;
+    T_EQ_INT(rejected(&h), 0);
+    h_free(&h);
+    return r;
+}
+
+static void test_clock(void)
+{
+    static const clock_case cases[] = {
+        {"a restarted server whose time is 0.78 s ahead", 0, 0, 780, 0, 10, 10, 0, 0, 0, 0.5},
+        {"a restarted server whose time is 0.61 s behind", 0, 0, -610, 0, 10, 10, 0, 0, 0, 0.5},
+        {"a restarted server that reads its socket 1.6 s late", 0, 0, 0, 1640, 10, 10, 0, 0, 0, 0.5},
+        {"that, and its time is 0.78 s ahead", 0, 0, 780, 1640, 10, 10, 0, 0, 0, 0.5},
+        {"a restart, and our way up takes 0.6 s for a while", 0, 0, 0, 0, 10, 10, 600, 0, 0, 0.5},
+        {"a restart, and the pilot's way up takes 0.6 s for a while", 0, 0, 0, 0, 10, 10, 0, 600, 0, 0.5},
+        {"a restart on a path of 100 ms up and 10 ms down", 0, 0, 0, 0, 100, 10, 0, 0, 0, 0.5},
+        /* So long a round trip that it takes two samples; the one who comes
+         * back first is flying again by then. */
+        {"a restart, 80 ms each way, 0.78 s ahead, we come back later", 0, 0, 780, 0, 80, 80, 0, 0, 1, 0.5},
+        {"a restart, 80 ms each way, 0.61 s behind, we come back later", 0, 0, -610, 0, 80, 80, 0, 0, 1, 0.5},
+        {"a restart, 80 ms each way, 0.78 s ahead, the pilot later", 0, 0, 780, 0, 80, 80, 0, 0, 2, 0.5},
+        {"a restart, 80 ms each way, 0.61 s behind, the pilot later", 0, 0, -610, 0, 80, 80, 0, 0, 2, 0.5},
+        {"a failover to a server 5 ms ahead", 0, 1, 5, 0, 10, 10, 0, 0, 0, 0.5},
+        {"a failover to a server 2 s ahead", 0, 1, 2000, 0, 10, 10, 0, 0, 0, 0.5},
+        {"the first connect: the server reads its socket 1.6 s late", 1, 0, 0, 1640, 10, 10, 0, 0, 0, 0.5},
+        {"the first connect: our way up takes 0.6 s for a while", 1, 0, 0, 0, 10, 10, 600, 0, 0, 0.5},
+        /* No sample tells that it is 0.3 s off, and stamps so far ahead
+         * the server refuses: once it is known, this cannot be eased. The
+         * others blend it in. */
+        {"the first connect: the pilot's way up takes 0.6 s for a while", 1, 0, 0, 0, 10, 10, 0, 600, 0, 6.0},
+    };
+    size_t i;
+    uint64_t seed;
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static char name[120];
+        (void)snprintf(name, sizeof name, "adapter: network time: %s", cases[i].what);
+        T_CASE(name);
+        for (seed = 1; seed <= 2; seed++) {
+            double off = 0;
+            ride r = clock_ride(&cases[i], 300u + seed, &off);
+            if (getenv("ADAPTER_VERBOSE"))
+                fprintf(stderr, "%-64s seed %d: a step off by at most %6.2f m, the place by %6.2f m, %d back, %d teleported, "
+                                "in the end %.2f m off\n",
+                        cases[i].what, (int)seed, r.step_err, r.worst_err, r.back, r.jumps, off);
+            T_ASSERT(r.step_err < cases[i].step_m);
+            T_ASSERT(off < 1.0);
+            T_EQ_INT(r.back, 0);
+            T_EQ_INT(r.jumps, 0); /* no aircraft moved: only the clock did */
+        }
+    }
 }
 
 static void test_stand(void)
@@ -1836,7 +2008,6 @@ static void test_stand(void)
         l.password = "pw";
         l.cid = 1;
         T_EQ_INT(hub_connect(hb, &l), 0);
-        hub_clock(hb, base, 0);
         hub_session(hb, OA_EV_CONNECTING, 0, 0, "");
         hub_session(hb, OA_EV_ONLINE, 0, 7, "");
         memset(&pi, 0, sizeof pi);
@@ -1991,7 +2162,6 @@ static void test_queue(void)
     for (i = 0; i < FP; i++)
         id[i] = 1000u + i;
     sim_init(&rng, 5);
-    hub_clock(h, 0, 0);
     for (step = 0; step < 200000; step++) {
         unsigned what = (unsigned)(sim_rand(&rng) % 1000u), k = (unsigned)(sim_rand(&rng) % FP);
         if (!up) {
@@ -2606,7 +2776,6 @@ static void test_abi(void)
         l.password = "pw";
         l.cid = 1;
         T_EQ_INT(hub_connect(hb, &l), 0);
-        hub_clock(hb, base, 0);
         hub_session(hb, OA_EV_CONNECTING, 0, 0, "");
         hub_session(hb, OA_EV_ONLINE, 0, 7, "");
         memset(&pi, 0, sizeof pi);
@@ -2687,6 +2856,7 @@ void suite_adapter(void)
     test_p2p();
     test_track();
     test_smooth();
+    test_clock();
     test_stand();
     test_queue();
     test_pressure();

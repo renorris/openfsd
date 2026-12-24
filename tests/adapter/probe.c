@@ -47,7 +47,8 @@
 #include "core/buf.h"
 #include "core/json.h"
 #include "core/slice.h"
-#include "core/thread.h"
+#include "net/loop.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 #define MAX_ARGS 40
 #define RING 256u
@@ -317,6 +318,7 @@ static void pump(void *arg)
 {
     oa_event e;
     unsigned step = 1000u / hz;
+    long long last = loop_now_us(), now;
     int stop;
     (void)arg;
     do {
@@ -324,8 +326,10 @@ static void pump(void *arg)
         while (oa_next(K, &e))
             print_event(&e);
         mutex_lock(&mu);
+        now = loop_now_us(); /* a pass takes longer than its sleep: fly as far as the speed says */
         if (flying)
-            frame((double)step / 1000.0);
+            frame((double)(now - last) / 1e6);
+        last = now;
         stop = done;
         mutex_unlock(&mu);
         thread_sleep_ms(step);

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "fsd_client.h"
 #include "harness.h"
@@ -23,11 +24,13 @@
 #include "crypto/keytext.h"
 #include "fsd/peer.h"
 #include "net/gate.h"
+#include "net/loop.h"
 #include "net/sock.h"
 #include "store/store.h"
 #include "transport/driver.h"
 #include "v2/filter.h"
 #include "v2srv/v2srv.h"
+#include "core/thread.h" /* after the socket headers (winsock2.h before windows.h) */
 
 #define SEC 1000000ull
 #define MS 1000ull
@@ -2832,6 +2835,147 @@ static void test_names(void)
     h_free(&h);
 }
 
+/* A server started again has the network time it had: Unix time when it
+ * starts, and not in whole seconds (each start would be off by up to one). */
+static void test_net_epoch(void)
+{
+    h2 h;
+    int64_t first = 0, off;
+    int i;
+    T_CASE("v2srv: network time stays the same over server restarts");
+    h_init(&h, 95);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.v = NULL;
+    h.cfg.net_epoch = 1;
+    h.cfg.unix_ms = NULL; /* the real clocks */
+    h.cfg.clock = NULL;
+    for (i = 0; i < 4; i++) {
+        v2srv *v = v2srv_start(&h.cfg, NULL, NULL, NULL);
+        T_ASSERT(v != NULL);
+        off = v2srv_net_offset_us(v);
+        v2srv_stop(v);
+        if (i == 0)
+            first = off;
+        T_ASSERT(off - first < 100000 && first - off < 100000);
+        off += loop_now_us();
+        T_ASSERT(off / 1000000 - (int64_t)time(NULL) <= 1 && (int64_t)time(NULL) - off / 1000000 <= 1);
+        thread_sleep_ms(270);
+    }
+    h_free(&h);
+}
+
+/* What the client core told its owner about time and states, in order. */
+static char time_log[256];
+static void time_event(void *ud, v2c *c, const v2c_event *ev)
+{
+    size_t n = strlen(time_log);
+    (void)ud;
+    (void)c;
+    if (ev->type == V2C_EV_TIME)
+        (void)snprintf(time_log + n, sizeof time_log - n, "time %+d ", ev->code);
+    else if (ev->type == V2C_EV_STATE)
+        (void)snprintf(time_log + n, sizeof time_log - n, "state %s ", ev->ac->label);
+}
+
+static void time_sample(v2c *c, int64_t offset, uint64_t rtt)
+{
+    tp_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = TP_EV_TIME_SAMPLE;
+    ev.user = c;
+    ev.offset_us = ev.sample_offset_us = offset;
+    ev.rtt_us = ev.sample_rtt_us = rtt;
+    v2c_dispatch(NULL, &ev);
+}
+
+/* A connection to a server whose time is 0.78 s ahead: the kept aircraft
+ * stays where it is, one the new server sends waits for the time. */
+static void test_time(void)
+{
+    h2 h;
+    tcl *a, *b, *x;
+    v2c_aircraft *kept, *sent;
+    v2_motion m;
+    v2_pose was, p;
+    uint64_t now;
+    int64_t off;
+    int i, k;
+    static const int64_t jumps[] = {1, -1, 700, -40000, 50000, 51000, -300000, 2000000, -5000000};
+    T_CASE("v2srv: a new connection's network time is settled before anything is timed by it");
+    h_init(&h, 96);
+    a = h_client(&h, 1003, "pw", "EIN1", V2_ROLE_PILOT, 1);
+    b = h_client(&h, 1004, "pw", "BAW1", V2_ROLE_PILOT, 1);
+    x = h_client(&h, 1005, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    fly(a, 53.42, -6.27, 1000.0, 0.0);
+    fly(b, 53.43, -6.27, 1200.0, 120.0);
+    fly(x, 53.44, -6.27, 1400.0, 120.0);
+    run_for(&h, 5 * SEC);
+    kept = v2c_find_session(a->c, b->session);
+    sent = v2c_find_session(a->c, x->session);
+    T_ASSERT(kept != NULL && kept->have_state && sent != NULL && sent->have_state && v2c_time_valid(a->c));
+    a->c->cfg.on_event = time_event;
+    time_log[0] = '\0';
+    now = tp_endpoint_now(a->c->ep);
+    off = v2c_clock_of(a->c)->to_us;
+    T_EQ_INT(v2c_pose(a->c, kept, now, &was), 0);
+    a->c->time_set = 0; /* as TP_EV_ESTABLISHED does */
+    a->c->time_kept = 1;
+    a->c->time_samples = 0;
+    m = sent->m;
+    m.t0 += 780;
+    m.seq++;
+    sent->have_state = 0; /* the new server has bound it, and sends its state */
+    T_EQ_INT(v2c_apply_state(a->c, sent, &m, v2c_network_ms(a->c, now)), 0);
+    T_ASSERT(v2c_pose(a->c, sent, now, &p) != 0 && !v2c_time_valid(a->c));
+    T_EQ_INT(v2c_set_own(a->c, &m, now), -1);
+    time_sample(a->c, off + 1000000, 500000); /* so slow that it may be far off */
+    T_ASSERT(!v2c_time_valid(a->c));
+    T_EQ_STR(time_log, "");
+    time_sample(a->c, off + 780000, 20000);
+    T_EQ_STR(time_log, "time +780 state DLH1 ");
+    T_ASSERT(v2c_time_valid(a->c));
+    T_EQ_INT(v2c_pose(a->c, kept, now, &p), 0);
+    T_ASSERT(v2_dist_cm(&was, &p, 0) <= 1);
+    T_EQ_INT(v2c_pose(a->c, sent, now, &p), 0);
+    v2_model(&m, v2c_network_ms(a->c, now), &was);
+    T_ASSERT(v2_dist_cm(&was, &p, 0) <= 1);
+
+    /* On the connection: eased in. A worse sample of a new one with nothing
+     * against the old estimate changes nothing. */
+    time_log[0] = '\0';
+    time_sample(a->c, off + 790000, 20000);
+    T_EQ_STR(time_log, "time +0 ");
+    T_EQ_INT((int)(v2c_clock_at(v2c_clock_of(a->c), now) - off), 780000);
+    T_EQ_INT((int)(v2c_clock_at(v2c_clock_of(a->c), now + SEC) - off), 790000);
+    a->c->time_set = a->c->time_samples = 0;
+    a->c->time_kept = 1;
+    time_sample(a->c, off + 820000, 90000);
+    T_EQ_STR(time_log, "time +0 ");
+    T_ASSERT(v2c_time_valid(a->c));
+    T_EQ_INT((int)(v2c_clock_of(a->c)->to_us - off), 790000);
+    time_sample(a->c, off + 791000, 200); /* a better one does */
+    T_EQ_INT((int)(v2c_clock_of(a->c)->to_us - off), 791000);
+    h_free(&h);
+
+    T_CASE("v2srv: network time is never set back and runs at most 5 % off");
+    for (i = 0; i < (int)(sizeof jumps / sizeof jumps[0]); i++) {
+        v2c_clock c;
+        int64_t last = 0;
+        c.from_us = 1000;
+        c.to_us = 1000 + jumps[i];
+        c.at = SEC;
+        T_EQ_INT((int)v2c_clock_at(&c, 0), 1000); /* a thread whose clock was read before */
+        for (k = 0; k < 7000; k++) {
+            uint64_t t = SEC + (uint64_t)k * 16667u;
+            int64_t n = (int64_t)t + v2c_clock_at(&c, t);
+            T_ASSERT(k == 0 || (n - last >= 16667 * 95 / 100 - 1 && n - last <= 16667 * 105 / 100 + 1));
+            last = n;
+        }
+        T_EQ_INT((int)v2c_clock_at(&c, 120 * SEC), (int)(1000 + jumps[i]));
+    }
+}
+
 /* V2SRV_TEST=name runs one case (debugging). */
 static void run_case(const char *name, void (*fn)(void))
 {
@@ -2860,6 +3004,8 @@ void suite_v2srv(void)
     run_case("busy", test_busy);
     run_case("limits", test_session_limits);
     run_case("restart", test_restart);
+    run_case("net_epoch", test_net_epoch);
+    run_case("time", test_time);
     run_case("resume reuse", test_resume_reuse);
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);

@@ -469,8 +469,7 @@ static void on_state(acore *a, v2c_aircraft *ac)
     on_pressure(a, ac);
     if (hub_peer_state(a->h, p, &ac->m, ac->last_ms))
         hub_peer_position(a->h, p); /* a controller's place is new */
-    if (v2c_time_valid(a->c))
-        show(a, p); /* else the next tick does */
+    show(a, p);
 }
 
 static void on_bind(acore *a, v2c_aircraft *ac)
@@ -1205,7 +1204,6 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     const char *text = ev->text != NULL ? ev->text : "";
     if (c != a->c)
         return; /* logged off, on its way out */
-    hub_clock(a->h, a->now, v2c_clock_offset_us(c));
     switch (ev->type) {
     case V2C_EV_ONLINE: on_online(a, ev); break;
     case V2C_EV_LOGIN_FAILED:
@@ -1237,6 +1235,10 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_KILLED: ended(a, OA_OFF_KILLED, 0, text[0] ? text : "Disconnected by a supervisor"); break;
     case V2C_EV_TOKEN: save_resume(a); break;
     case V2C_EV_PRESSURE_DELTA: on_pressure(a, ev->ac); break;
+    case V2C_EV_TIME:
+        hub_clock(a->h, v2c_clock_of(c), ev->code);
+        a->trk.truth.t0 += (uint32_t)ev->code;
+        break;
     case V2C_EV_DEMAND:
     case V2C_EV_PEER: break;
     }

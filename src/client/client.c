@@ -199,7 +199,7 @@ static void on_bind(v2c *c, const v2_handle_bind *b)
         }
     } else if (a->session != b->session) {
         /* A handle rebound to someone else: forget the old state. */
-        a->have_state = 0;
+        a->have_state = a->waiting = 0;
         v2_hist_init(&a->hist);
         memset(&a->pdelta, 0, sizeof a->pdelta);
     }
@@ -318,20 +318,107 @@ int v2c_pose(const v2c *c, const v2c_aircraft *a, uint64_t now, v2_pose *out)
 
 /* ---- time --------------------------------------------------------------------------- */
 
-/* The newest estimate, whichever connection made it (TP_EV_TIME_SAMPLE keeps
- * offset_us at the current connection's). A new connection (reconnect,
- * resume, failover) starts without a sample, and until its first one our own
- * clock is no stand-in: network time is the server's Unix-anchored clock, days
- * from ours, and a state stamped with ours (or a model evaluated at it) is
- * minutes or days off. The estimate holds across connections because every
- * server of a network anchors network time the same way. */
-uint32_t v2c_network_ms(const v2c *c, uint64_t now)
+/* A sample of the server's clock is wrong by at most half its round trip
+ * (docs/protocol-v2-transport.md, "Network time"), so an estimate is an
+ * interval, and grows with its age as the two clocks drift apart.
+ *
+ * A new connection (reconnect, resume, failover) may lead to a server whose
+ * network time differs from the last one's. Its time is settled once, before
+ * the first state is stamped with it or shown by it: if the old estimate is
+ * the narrower interval and the two overlap, it stays; otherwise the new one
+ * counts, and every time kept from before moves by the difference, so that
+ * no aircraft does. After that the server's time is one and the same, and
+ * what a better sample corrects is eased in. */
+#define EASE_US 1000000   /* a small correction takes this long ... */
+#define EASE_RATE 20      /* ... a larger one runs at 1/20 */
+#define DRIFT_DIV 5000u   /* 200 ppm */
+
+int64_t v2c_clock_at(const v2c_clock *k, uint64_t now)
 {
-    return (uint32_t)((uint64_t)((int64_t)now + c->offset_us) / 1000u);
+    int64_t d = k->to_us - k->from_us, a = d < 0 ? -d : d, m;
+    int64_t el = now > k->at ? (int64_t)(now - k->at) : 0;
+    if (a > EASE_US / EASE_RATE)
+        m = el / EASE_RATE;
+    else
+        m = el < EASE_US ? a * el / EASE_US : a;
+    return m >= a ? k->to_us : k->from_us + (d < 0 ? -m : m);
 }
 
-int v2c_time_valid(const v2c *c) { return c->time_valid; }
-int64_t v2c_clock_offset_us(const v2c *c) { return c->offset_us; }
+const v2c_clock *v2c_clock_of(const v2c *c) { return &c->clk; }
+
+uint32_t v2c_network_ms(const v2c *c, uint64_t now)
+{
+    return (uint32_t)((uint64_t)((int64_t)now + v2c_clock_at(&c->clk, now)) / 1000u);
+}
+
+int v2c_time_valid(const v2c *c) { return c->time_set; }
+
+/* The time own states are stamped with: the same, but while a large
+ * correction is eased in never so far off that the server refuses them. */
+static uint32_t own_ms(const v2c *c, uint64_t now)
+{
+    const int64_t ahead = V2_T0_AHEAD_MS * 1000 / 2, behind = V2_T0_BEHIND_MS * 1000 / 2;
+    int64_t off = v2c_clock_at(&c->clk, now), to = c->clk.to_us;
+    off = off > to + ahead ? to + ahead : off < to - behind ? to - behind : off;
+    return (uint32_t)((uint64_t)((int64_t)now + off) / 1000u);
+}
+
+/* The offset is off from now on: eased in, or (move) at once, with
+ * everything timed by the old one moved along. */
+static void set_clock(v2c *c, int64_t off, int move, uint64_t now)
+{
+    int64_t cur = c->time_known ? v2c_clock_at(&c->clk, now) : off;
+    uint32_t ms = 0;
+    v2c_event ev;
+    size_t i;
+    if (move) {
+        int64_t d = v2_rdiv(off - cur, 1000);
+        cur += d * 1000;
+        ms = (uint32_t)(uint64_t)d;
+    }
+    c->clk.from_us = cur;
+    c->clk.to_us = off;
+    c->clk.at = now;
+    for (i = 0; i < c->nac && ms != 0; i++) {
+        v2c_aircraft *a = c->ac[i];
+        a->pdelta.t0 += ms;
+        if (a->have_state) {
+            a->m.t0 += ms;
+            a->blend.start += ms;
+            a->last_ms += ms;
+        }
+    }
+    memset(&ev, 0, sizeof ev);
+    ev.type = V2C_EV_TIME;
+    ev.code = v2_time_diff(ms, 0);
+    emit(c, &ev);
+}
+
+static void shown_first(v2c *c, v2c_aircraft *a, uint32_t nowms);
+
+static void on_time_sample(v2c *c, const tp_event *ev, uint64_t now)
+{
+    uint64_t err = ev->rtt_us / 2u, old = c->time_err_us + (now - c->time_at) / DRIFT_DIV;
+    int64_t d = ev->offset_us - c->clk.to_us;
+    int settled = c->time_set;
+    size_t i;
+    c->time_samples++;
+    if (!settled && ev->sample_rtt_us > TP_TIME_SLOW_US && c->time_samples < 2)
+        return; /* maybe far off: the better of two, and the transport asks again at once */
+    c->time_set = 1;
+    if (!c->time_kept || old > err || (uint64_t)(d < 0 ? -d : d) > old + err) {
+        if (!c->time_known || c->time_kept || d != 0) {
+            set_clock(c, ev->offset_us, !settled, now);
+            c->time_at = now;
+        }
+        c->time_err_us = err;
+        c->time_known = 1;
+        c->time_kept = 0;
+    }
+    for (i = 0; i < c->nac && !settled; i++)
+        if (c->ac[i]->waiting)
+            shown_first(c, c->ac[i], v2c_network_ms(c, now));
+}
 
 /* ---- datagrams in ------------------------------------------------------------------- */
 
@@ -360,7 +447,7 @@ static void on_state(v2c *c, const uint8_t *p, size_t n, uint64_t now)
                 c->st.records_dropped++;
                 continue;
             }
-        } else if (v2_state_resolve(&rec, NULL, a->have_state ? &a->m.disc : NULL, &m) != 0) {
+        } else if (v2_state_resolve(&rec, NULL, a->have_state || a->waiting ? &a->m.disc : NULL, &m) != 0) {
             c->st.records_dropped++;
             continue;
         }
@@ -372,26 +459,42 @@ static void on_state(v2c *c, const uint8_t *p, size_t n, uint64_t now)
     }
 }
 
-int v2c_apply_state(v2c *c, v2c_aircraft *a, const v2_motion *m, uint32_t nowms)
+static void emit_state(v2c *c, v2c_aircraft *a, uint32_t nowms)
 {
     v2c_event ev;
-    if (a->have_state && v2_seq_diff(m->seq, a->m.seq) <= 0)
-        return 1;
-    if (a->have_state) {
-        v2_pose shown;
-        v2_blend_pose(&a->blend, &a->m, nowms, &shown);
-        v2_blend_start(&a->blend, &shown, m, nowms, 50u, 30u);
-    } else {
-        memset(&a->blend, 0, sizeof a->blend);
-    }
-    a->m = *m;
-    a->have_state = 1;
     a->last_ms = nowms;
     a->updates++;
     memset(&ev, 0, sizeof ev);
     ev.type = V2C_EV_STATE;
     ev.ac = a;
     emit(c, &ev);
+}
+
+static void shown_first(v2c *c, v2c_aircraft *a, uint32_t nowms)
+{
+    memset(&a->blend, 0, sizeof a->blend);
+    a->waiting = 0;
+    a->have_state = 1;
+    emit_state(c, a, nowms);
+}
+
+int v2c_apply_state(v2c *c, v2c_aircraft *a, const v2_motion *m, uint32_t nowms)
+{
+    if ((a->have_state || a->waiting) && v2_seq_diff(m->seq, a->m.seq) <= 0)
+        return 1;
+    if (a->have_state) {
+        v2_pose shown;
+        v2_blend_pose(&a->blend, &a->m, nowms, &shown);
+        v2_blend_start(&a->blend, &shown, m, nowms, 50u, 30u);
+        a->m = *m;
+        emit_state(c, a, nowms);
+    } else {
+        a->m = *m;
+        if (c->time_set)
+            shown_first(c, a, nowms);
+        else
+            a->waiting = 1; /* m.t0 means nothing yet: on_time_sample */
+    }
     return 0;
 }
 
@@ -421,13 +524,13 @@ const v2_demand *v2c_demand(const v2c *c) { return &c->demand; }
 
 /* ---- own state out ----------------------------------------------------------------- */
 
-static int send_state(v2c *c, const v2_motion *m, uint64_t now)
+static int send_state(v2c *c, const v2_motion *m)
 {
     uint8_t body[V2_STATE_HEADER + V2_STATE_RECORD_MAX];
     v2_state_writer w;
     size_t len;
     int with_disc = !c->have_acked_disc || !v2_discrete_eq(&c->acked_disc, &m->disc);
-    v2_state_begin(&w, body, sizeof body, v2c_network_ms(c, now));
+    v2_state_begin(&w, body, sizeof body, m->t0);
     if (v2_state_put_full(&w, 0, m, with_disc) != 0)
         return -1;
     len = v2_state_end(&w);
@@ -438,22 +541,22 @@ static int send_state(v2c *c, const v2_motion *m, uint64_t now)
     return 0;
 }
 
-static int own_uplink(v2c *c, const v2_motion *truth, uint64_t now);
+static int own_uplink(v2c *c, const v2_motion *truth);
 
 int v2c_set_own(v2c *c, const v2_motion *truth, uint64_t now)
 {
     v2_motion t = *truth;
     int r;
-    if (!v2c_online(c))
+    if (!v2c_online(c) || !c->time_set)
         return -1;
-    t.t0 = v2c_network_ms(c, now);
-    r = own_uplink(c, &t, now);
+    t.t0 = own_ms(c, now);
+    r = own_uplink(c, &t);
     v2c_p2p_frame(c, &t, r == 1, now); /* each peer has a filter of its own */
     return r;
 }
 
 /* The uplink's filter (the edge is one destination; each peer another). */
-static int own_uplink(v2c *c, const v2_motion *truth, uint64_t now)
+static int own_uplink(v2c *c, const v2_motion *truth)
 {
     v2_motion t = *truth, out;
     if (c->newest_lost) {
@@ -470,7 +573,7 @@ static int own_uplink(v2c *c, const v2_motion *truth, uint64_t now)
     if (v2_filter_step(&c->f, &t, &out) == 0)
         return 0;
     out.seq = ++c->seq;
-    if (send_state(c, &out, now) != 0)
+    if (send_state(c, &out) != 0)
         return 0; /* the filter fires again next frame */
     v2_filter_commit(&c->f, &out);
     c->newest = out;
@@ -835,6 +938,9 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         if (ev->remote_static != NULL)
             memcpy(c->cur.pub, ev->remote_static, 32);
         c->migrate = 0;
+        c->time_set = 0;
+        c->time_kept = c->time_known;
+        c->time_samples = 0;
         send_login(c);
         break;
     case TP_EV_MESSAGE:
@@ -850,10 +956,7 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
     case TP_EV_DGRAM_LOST:
         on_dgram_outcome(c, ev->cookie, ev->type == TP_EV_DGRAM_ACKED);
         break;
-    case TP_EV_TIME_SAMPLE:
-        c->time_valid = 1;
-        c->offset_us = ev->offset_us;
-        break;
+    case TP_EV_TIME_SAMPLE: on_time_sample(c, ev, now); break;
     case TP_EV_RESUME_TOKEN:
         break; /* the transport keeps it for failover */
     case TP_EV_FAILOVER:

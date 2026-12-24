@@ -46,6 +46,7 @@ struct sim_node {
     int64_t clock_offset; /* node clock = sim time + offset */
     sim_link out;
     int in_down;      /* drop everything arriving */
+    uint64_t stall_until; /* sim time: the process does nothing before; packets wait in its socket */
     uint64_t link_free_at;
     sim_pump_fn pump;
     void *ud;

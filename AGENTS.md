@@ -67,7 +67,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tests/unit/` | unit tests (`suites.h` registers suites; `sim.c` is the simulated network for the transport) | anything |
 | `tests/sim/` | deterministic Raft cluster simulation and linearizability checker (`make sim`) | anything |
 | `tests/gui/` | `gui-demo`: a loopback v2 server with simulated traffic for the GUI client (`make gui-demo`); the launcher and the adapter channel against fake adapters (`make clients-check`, `make adapters-check`), the change to the vendored GLFW (`make pixelformat-check`), and by hand `launcher.sh` (screenshots) and `windows.ps1` (the whole way in on a Windows desktop; `windows-pack.sh` makes what it needs) | anything |
-| `tests/adapter/` | `adapter-probe` (`make adapter-probe`): another pilot or controller on the adapter library, commands on stdin, events as JSON on stdout | `adapter/adapter.h`, `core/` |
+| `tests/adapter/` | `adapter-probe` (`make adapter-probe`): another pilot or controller on the adapter library, commands on stdin, events as JSON on stdout | `adapter/adapter.h`, `core/`, `net/loop.h` (its clock) |
 | `tests/fuzz/`, `tests/bench/` | the mutation fuzzer (`make fuzz`) and benchmarks | anything |
 | `tests/store/` | storage drills: failover write loop, migration round trip | anything |
 | `tests/cluster/` | cluster drills with real processes (`drill.sh`) and their driver (`make build/cluster-driver`) | anything |
