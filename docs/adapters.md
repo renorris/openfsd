@@ -20,6 +20,20 @@ The adapter goes beside the openfsd client, never into your client's own folder.
 | vatSys <!-- adapter:vatsys --> | controllers | not yet |
 | VRC <!-- adapter:vrc --> | controllers | not yet |
 
+<!-- note:vpilot, for when its row says yes:
+- **vPilot:** in a start from the openfsd client
+  - you connect with a callsign and an aircraft type, and file your flight plan on your network's website;
+  - loading another flight does not disconnect you. In the simulator's main menu you stay online for a minute;
+  - an aircraft whose client does not say what type it is appears after about ten seconds, as the model
+    you have chosen for unknown types;
+  - settings are kept apart from those of a normal start. The first start copies yours, without the account;
+  - vPilot does not look for a new version of itself. To update it, start it the usual way. The openfsd client
+    says so when the new version is not supported yet.
+
+  On a PC without a sound device vPilot saves no settings in a normal start, until its voice is switched off. In a
+  start from the openfsd client it saves them.
+-->
+
 <!-- note:euroscope, for when its row says yes:
 - **EuroScope:** the mode where several windows share one connection is not available with openfsd.
 -->
