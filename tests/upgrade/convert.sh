@@ -44,7 +44,7 @@ refused() {
     [ $? != 0 ] || fail "$1: the server started"
     grep -qE "$3" "$work/log" || fail "$1: no message with: $3"
     [ "$(sum "$2")" = "$before" ] || fail "$1: the old file changed"
-    ls "$(dirname "$2")" | grep -q 'old-server' && fail "$1: files were renamed"
+    grep -q 'old-server' < <(ls "$(dirname "$2")") && fail "$1: files were renamed"
     ok "$1"
 }
 
@@ -102,7 +102,7 @@ kill "$p"
 wait "$p" 2>/dev/null
 [ "$(accounts "$work/d/openfsd.db")" = "$total" ] || fail "accounts are missing after the kills"
 [ "$(sum "$work/d/openfsd-old-server.db")" = "$want" ] || fail "the old file changed"
-[ "$(ls "$work/d" | grep -cE 'converted|converting|importing|source|lock$')" = 0 ] || fail "files left over: $(ls "$work/d")"
+[ "$(cd "$work/d" && find . | grep -cE 'converted|converting|importing|source|lock$')" = 0 ] || fail "files left over: $(ls "$work/d")"
 ok "killed $kills times within ${took} ms, $converted of them after the last rename; then started: all $total accounts"
 
 # ---- two servers at once ----
@@ -161,7 +161,7 @@ if [ "$(id -u)" = 0 ] && [ "$(uname)" = Linux ]; then
         mount -t tmpfs -o "size=$((seedk + room + 8))k" tmpfs "$work/small" || fail "cannot mount a tmpfs"
         cp "$work/seed.db" "$work/small/openfsd.db" || fail "the tmpfs is too small for the old file"
         refused "disk full, ${room} KB left" "$work/small/openfsd.db" 'disk|full'
-        [ "$(ls "$work/small" | grep -cE 'converted|importing|source')" = 0 ] || fail "files left on the full disk: $(ls "$work/small")"
+        [ "$(cd "$work/small" && find . | grep -cE 'converted|importing|source')" = 0 ] || fail "files left on the full disk: $(ls "$work/small")"
         umount "$work/small"
     done
 else

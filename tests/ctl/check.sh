@@ -22,6 +22,8 @@ if command -v shellcheck >/dev/null 2>&1; then
 else
     echo "ctl-check: shellcheck not installed: lint skipped" >&2
 fi
+# grep -q ends at the first match, and with pipefail the pipe then fails although the line was there
+grep -nE '[^|]\| *(as_root )?grep -[a-zA-Z]*q' "$S" tests/upgrade/*.sh && fail "a pipe into grep -q: use grep -q ... < <(...)"
 
 # ---- settings catalog <-> the server's environment variables ------------------
 # Variables of the server (not of the client, link or GUI, nor debugging aids).

@@ -1490,7 +1490,7 @@ cmd_facts() {
 
 # fw_open PORT/PROTO [FROM_IP]: open a port in ufw or firewalld, when one runs.
 fw_kind() {
-    if have ufw && as_root ufw status 2>/dev/null | grep -q '^Status: active'; then echo ufw; return; fi
+    if have ufw && grep -q '^Status: active' < <(as_root ufw status 2>/dev/null); then echo ufw; return; fi
     if have firewall-cmd && as_root firewall-cmd --state >/dev/null 2>&1; then echo firewalld; return; fi
     echo none
 }
@@ -1685,7 +1685,7 @@ legacy_parts_containers() {
     for eng in docker podman; do
         have $eng || continue
         # podman's own "docker" command would show everything twice
-        [ $eng = docker ] && docker --version 2>/dev/null | grep -qi podman && continue
+        [ $eng = docker ] && grep -qi podman < <(docker --version 2>/dev/null) && continue
         ids=$($eng ps -aq 2>/dev/null)
         [ -n "$ids" ] || continue
         # shellcheck disable=SC2086
@@ -2077,7 +2077,7 @@ legacy_export_run() {
             MYSQL=$cmd sh "$script" mysql ${host:+-h "$host"} ${port:+-P "$port"} -u "$user" "$name"
         fi
     ) >"$out" 2>"$err" </dev/null || return 1
-    head -n1 "$out" | grep -q openfsd_export
+    grep -q openfsd_export < <(head -n1 "$out")
 }
 
 # ---- ports ----
@@ -2756,7 +2756,7 @@ pre_update_restore() {
     f=$(cat "$SHARE/$PRE_UPDATE_FILE" 2>/dev/null)
     [ -n "$f" ] && as_root test -f "$f" || return 1
     [ "$HAS_SYSTEMD" = 1 ] || return 1
-    as_root journalctl -u openfsd -n 80 --no-pager -o cat 2>/dev/null | grep -q "is newer than this binary" || return 1
+    grep -q "is newer than this binary" < <(as_root journalctl -u openfsd -n 80 --no-pager -o cat 2>/dev/null) || return 1
     aside="$db.from-$(date +%Y%m%d-%H%M%S)"
     log "openfsd $(bin_version) cannot read the database the update migrated: restoring the copy from before it"
     svc stop
@@ -3275,7 +3275,7 @@ fleet_ensure_self() { # SSH_TARGET_FOR_OTHERS
 
 fs_connect() { # TARGET
     ssh_to "$1" "true" || { log "cannot log in to $1 with SSH (keys only, no passwords; run openfsdctl as your own user, not with sudo, so it can use your SSH agent)"; return 1; }
-    ssh_to "$1" "command -v bash >/dev/null && id -u" | grep -qx 0 || { log "$1: needs root, or passwordless sudo for its user"; return 1; }
+    grep -qx 0 < <(ssh_to "$1" "command -v bash >/dev/null && id -u") || { log "$1: needs root, or passwordless sudo for its user"; return 1; }
 }
 fs_install() { # TARGET NAME
     local t=$1 n=$2 a v b

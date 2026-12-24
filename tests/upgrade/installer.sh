@@ -306,7 +306,7 @@ esac
 if [ "$HOW" = full ]; then dd if=/dev/zero of="$FULL/full" bs=4k 2>/dev/null; exit 0; fi
 # the installer and its subshells, from the inside out
 p=$PPID all=
-while [ "$p" -gt 1 ] && tr '\0' ' ' <"/proc/$p/cmdline" | grep -qE 'install.sh|openfsdctl'; do all="$all $p"; p=$(awk '/^PPid/{print $2}' "/proc/$p/status"); done
+while [ "$p" -gt 1 ] && grep -qE 'install.sh|openfsdctl' < <(tr '\0' ' ' <"/proc/$p/cmdline"); do all="$all $p"; p=$(awk '/^PPid/{print $2}' "/proc/$p/status"); done
 kill -"$HOW" $all
 sleep 1
 exit 1
@@ -447,7 +447,7 @@ s_cut_own_database() {
     # accounts and settings are the old server's; the address stays this server's, its join link has it
     sed -i 's/"FSD_SERVER_HOSTNAME": "[^"]*"/"FSD_SERVER_HOSTNAME": "192.0.2.10"/' "$work/old-state"
     probe check "$work/old-state" "$WEB" "$FSD"
-    sums /var/lib/openfsd/openfsd.db.before-import.* | cut -d' ' -f1 | grep -qxF "$(cat "$work/own.sum")" || fail "the database this server had is not kept as it was"
+    grep -qxF "$(cat "$work/own.sum")" < <(sums /var/lib/openfsd/openfsd.db.before-import.* | cut -d' ' -f1) || fail "the database this server had is not kept as it was"
     "$CTL" legacy-rollback --yes >/dev/null 2>&1 && fail "legacy-rollback without an older server did something"
     probe check "$work/old-state" "$WEB" "$FSD"
 }
