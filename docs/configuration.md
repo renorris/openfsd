@@ -19,7 +19,7 @@ instead: on the website under **Settings**, or **Server settings** in `sudo open
 | `--edge-id N` | `OPENFSD_EDGE_ID` | `1` (in a cluster: the node id) | this server's edge number (top 16 bits of session ids), `1`–`65535` |
 | `--v2-handshakes-per-s N` | `OPENFSD_V2_HANDSHAKES_PER_S` | `500` | new v2 connections per second from everyone together; the rest retry, so a reconnect storm cannot starve the sessions already up |
 | `--v2-logins-per-min N` | `OPENFSD_V2_LOGINS_PER_MIN` | `10` | v2 logins per address per minute (also the burst); `0` lifts every per-address limit, for load tests only |
-| `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables. Any non-loopback address warns |
+| `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables. **[Officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**: any non-loopback address warns |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` |  | the same as `--fsd-legacy` (kept for compatibility) |
 | `--http ADDR` | `OPENFSD_HTTP_ADDR` | `:8000` | web and API listen address; empty disables |
 | `--db PATH\|URL` | `OPENFSD_DB` | `openfsd.db` | SQLite database file, or with a `PG=1` build a `postgres://` URL ([storage](storage.md)) |
