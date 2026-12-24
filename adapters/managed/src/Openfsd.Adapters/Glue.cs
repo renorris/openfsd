@@ -52,13 +52,20 @@ namespace Openfsd.Adapters
         // What users call the client: "vatSys".
         public abstract string Name { get; }
 
-        // The client's program, a file name in its install directory. Its hash is what Builds lists.
+        // The client's program, a file name in ProgramFolder. Its hash is what Builds lists.
         public abstract string Program { get; }
 
         public abstract IList<ClientBuild> Builds { get; }
 
         // The install directory, or null when the client is not installed. --client overrides it.
         public abstract string FindInstall();
+
+        // The folder of the program in the installation `dir`, which is what --client names: `dir` itself, unless the
+        // client keeps its program in a folder below. Must take the program's own folder too: users choose either.
+        public virtual string ProgramFolder(string dir)
+        {
+            return dir;
+        }
 
         // The name of the program's assembly, whose entry point is run.
         public virtual string ProgramAssembly

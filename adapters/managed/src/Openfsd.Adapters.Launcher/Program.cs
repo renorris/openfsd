@@ -69,6 +69,8 @@ namespace Openfsd.Adapters.Launcher
         private static int Start(LaunchOptions o, ClientInfo client, string glue, FileStream running)
         {
             o.ClientDir = o.ClientDir ?? client.FindInstall();
+            if (o.ClientDir != null)
+                o.ClientDir = client.ProgramFolder(o.ClientDir);
             string exe = o.ClientDir != null ? Path.Combine(o.ClientDir, client.Program) : null;
             if (exe == null || !File.Exists(exe))
                 return Fail(o, client, ExitUsage, client.Name + " is not installed" +
