@@ -1653,7 +1653,10 @@ int main(int argc, char **argv)
     if (argc > 1 && strcmp(argv[1], "link") == 0) { /* removed: say what to use instead */
         fputs("openfsd link does not exist any more. Use the openfsd client: it takes the same join link and,\n"
               "on Windows, starts your pilot or controller client signed in. Get openfsd-client from\n"
-              "https://github.com/renorris/openfsd/releases\n",
+              "https://github.com/renorris/openfsd/releases\n"
+              "There is no supported way yet to connect a client that has no adapter (docs/adapters.md), or any\n"
+              "pilot or controller client on macOS or Linux. Connecting to a server's classic FSD port is\n"
+              "officially unsupported (docs/v2-server.md).\n",
               stderr);
         return 2;
     }

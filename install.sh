@@ -4115,8 +4115,8 @@ wizard() {
             ;;
         3)
             menu_reset
-            menu_add 0 "Encrypted only (recommended)" "Pilots and controllers use the openfsd client: everything is encrypted and their sessions survive restarts and network changes. It starts their own client too, on Windows."
-            menu_add 1 "Also let classic clients connect directly" "vPilot, xPilot, VRC and vatSys without the openfsd client, on port 6809 as before. Their passwords and traffic cross the internet unencrypted. Good for a transition, and for pilots on macOS or Linux."
+            menu_add 0 "Encrypted only (recommended)" "Pilots and controllers use the openfsd client: everything is encrypted and their sessions survive restarts and network changes. On Windows it starts the client they already have."
+            menu_add 1 "Also open the classic port (officially unsupported)" "vPilot, xPilot, VRC and vatSys without the openfsd client, on port 6809 as before. Their passwords and traffic cross the internet unencrypted, there is no help with it, and it may go away in any release."
             if [ -n "$W_MIGRATE" ]; then
                 # the other way round: closing it cuts off everyone the old server has
                 menu_reset
@@ -5014,7 +5014,7 @@ scr_share() {
         "Pilots and controllers paste it into the openfsd client, or click" "\"Join this network\" on the website." "")
     case $(env_or OPENFSD_FSD_LEGACY 127.0.0.1:6809) in
     127.* | off | "") ;;
-    *) VIEW_LINES+=("${C_B}Classic clients${C_0} (unencrypted)" "  server $host, port 6809" "") ;;
+    *) VIEW_LINES+=("${C_B}Classic clients${C_0} (unencrypted, officially unsupported)" "  server $host, port 6809" "") ;;
     esac
     VIEW_LINES+=("${C_B}Ports to open${C_0}" "  ${ports# }")
     ui_view "Share"
