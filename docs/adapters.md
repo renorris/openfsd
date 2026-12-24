@@ -20,6 +20,63 @@ The adapter goes beside the openfsd client, never into your client's own folder.
 | vatSys <!-- adapter:vatsys --> | controllers | not yet |
 | VRC <!-- adapter:vrc --> | controllers | not yet |
 
+<!-- note:vpilot, for when its row says yes:
+- **vPilot:** in a start from the openfsd client
+  - you connect with a callsign and an aircraft type, and file your flight plan on your network's website;
+  - loading another flight does not disconnect you. In the simulator's main menu you stay online for a minute;
+  - when the simulator crashes, vPilot closes as it always does. Others stop seeing you about ten seconds later.
+    Be online again within two minutes, with the same callsign, and your session goes on;
+  - an aircraft whose client does not say what type it is appears after about three seconds, as the model
+    you have chosen for unknown types, and changes when its type comes later;
+  - settings are kept apart from those of a normal start. The first start copies yours, without the account;
+  - vPilot does not look for a new version of itself. To update it, start it the usual way. The openfsd client
+    says so when the new version is not supported yet.
+
+  On a PC without a sound device vPilot saves no settings in a normal start, until its voice is switched off. In a
+  start from the openfsd client it saves them.
+-->
+
+<!-- note:xpilot, for when its row says yes ("Yes, version 3.0.2"):
+- **xPilot:** in a start from the openfsd client
+  - you connect with a callsign and an aircraft type, and file your flight plan on your network's website;
+  - settings are kept apart from those of a normal start. The first start copies your sound, window and
+    simulator settings, without the account;
+  - xPilot does not look for a new version of itself. To update it, start it the usual way, but only when the
+    table above names the new version;
+  - aircraft models are installed in a normal start;
+  - while the line under the buttons says *Reconnecting*, your session is kept: aircraft nearby fly on for
+    15 seconds, then stand still until the connection is back;
+  - when X-Plane closes, others see your aircraft standing for up to a minute. Connect again within it to go on;
+  - if xPilot ends unexpectedly, start it again from the openfsd client and connect with the same callsign within
+    two minutes: your session goes on;
+  - an aircraft whose client does not say what type it is appears after about three seconds, as xPilot's
+    default model.
+
+  Where the scenery of two pilots differs, others may look a little high or low until just before they touch down.
+-->
+
+<!-- note:vatsys, for when its row says yes ("Yes, version 1.4.20"):
+- **vatSys:** in a start from the openfsd client
+  - settings are kept apart from those of a normal start. The first start copies yours, without the account;
+  - when the profile has no position for your callsign, open your position from the *Position* menu before you
+    connect;
+  - there is no voice. Text and text ATIS work; the ATIS goes out when you press *Broadcast*;
+  - plug-ins work as always. openfsd does not control what they contact;
+  - vatSys does not look for a new version of itself. To update it, start it the usual way, but only when the
+    table above names the new version. Profile updates work.
+-->
+
+<!-- note:vrc, for when its row says yes ("Yes, version 1.3.0"):
+- **VRC:** in a start from the openfsd client
+  - install VRC once for each Windows user. Without its settings file it says *Could not read INI file!* and offers
+    no profile;
+  - traffic appears once a sector file is open (*File > Open Sector*), because VRC takes your place from it;
+  - tick *PRIM* for your frequency in the Communications panel before you send text on the radio;
+  - VRC does not look for a new version of itself;
+  - while the title says *Reconnecting*, your session is kept: aircraft fly on for 15 seconds, then stand still until
+    the connection is back.
+-->
+
 <!-- note:euroscope, for when its row says yes:
 - **EuroScope:** the mode where several windows share one connection is not available with openfsd.
 -->
@@ -83,7 +140,9 @@ openfsd-ID.exe --join LINK --cid N [--name NAME] [--password-stdin]
 
 `client_connected` is true once the user has connected in the client, and `online` once the network
 has accepted the session. The last write has `"stopped":true`, with the reason in `error` when it did
-not end well. An adapter may add fields.
+not end well. Before that, while the client is open and offline, `error` is the reason why, such as a
+refused login or an adapter that has stopped working. It is empty again once the network has accepted
+a session. An adapter may add fields.
 
 Some clients have a program of their own to run once, such as a first set-up. While that is open and
 the client waits for it, the file has `"preparing":true` and a sentence for the user in `message`; at
@@ -185,6 +244,11 @@ while (oa_next(k, &ev)) {
 A pilot client gives its own aircraft to `oa_set_own` with every frame and asks `oa_pose_now` right
 before it draws another one. A controller client gives its position and frequencies to
 `oa_set_controller`, and sets `cfg.position_ms` to get an `OA_EV_POSITION` for each aircraft that often.
+Give the speeds as the simulator has them, from the same frame as the position. The library compares them with
+where the aircraft really goes and corrects them, so others see it follow its positions even if the simulator's
+earth or axes differ from the network's, or it runs slower or faster than the clock.
+Say both again for every login: a new session starts without what was said in the last one. They can be
+given before `oa_connect`.
 
 ### Building it
 
@@ -233,7 +297,8 @@ An adapter is one directory: the launcher `openfsd-ID.exe`, the adapter `openfsd
    a program of its own that must run once first (its set-up), the launcher runs that now, without the
    adapter, and waits for its end; `status.json` then has `"preparing": true` and a sentence for the user in
    `"message"`. This happens with `--headless` too; `--no-prepare` leaves it out;
-2. creates its process suspended, with nothing inherited but two pipe ends;
+2. creates its process suspended, with nothing inherited but two pipe ends. It starts in the install directory, or
+   in the folder that the client's own shortcut uses, if the client's part names one (`start_in`) and it is there;
 3. loads the library and the adapter into it by full path, and hands over the settings on a pipe. The
    password is never on a command line, in the environment or on disk;
 4. waits until every hook target is found exactly once, holds the bytes expected there, and every hook is
@@ -327,6 +392,12 @@ Each hook says what it is (`AdapterHost`):
 A gate that cannot be placed means that the client does not start. Once a second the adapter also looks whether
 all gates are still in place: a plug-in that uses the same hook library can take everyone's hooks away. The client
 is then closed at once, and the user is told why.
+
+The hook library is [Harmony](https://github.com/pardeike/Harmony), in a copy with a name of its own
+(`Openfsd.Harmony.dll`, made by [`harmony/`](../adapters/managed/harmony/Program.cs)). A plug-in of the client that
+brings a Harmony gets the one it brings, and the two work side by side, also on the same method. That is tested
+with Harmony 2.0.4 to 2.4.3. A plug-in with Harmony 1 cannot hook a method that the adapter hooks; it gets an
+exception, and the adapter's hook stays.
 
 ```bash
 adapters/managed/ci.sh        # build it and run what can be tested without Windows

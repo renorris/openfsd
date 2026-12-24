@@ -83,6 +83,25 @@ log() {
     return 0
 }
 
+# $RUN: this run's working files. Some are secrets (an older server's accounts and its database's password, the first
+# administrator's password), so they go when the script ends, and what a killed one left goes the next time.
+run_dir() { # [new]
+    local d pid
+    [ "${1:-}" = new ] && run_clean
+    [ -z "${RUN:-}" ] || return 0
+    for d in /tmp/openfsdctl-run.*; do
+        pid=${d#/tmp/openfsdctl-run.} pid=${pid%%.*}
+        [ -d /proc/self ] && [ -O "$d" ] && [ ! -d "/proc/$pid" ] && rm -rf "$d"
+    done
+    RUN=$(mktemp -d "/tmp/openfsdctl-run.$$.XXXXXX") || die "cannot write to /tmp"
+}
+run_clean() {
+    case ${RUN:-} in
+    /tmp/openfsdctl-run.*) rm -rf "$RUN" 2>/dev/null || as_root rm -rf "$RUN" 2>/dev/null ;; # root_fn's are root's
+    esac
+    unset RUN
+}
+
 die() {
     [ "${UI_ACTIVE:-0}" = 1 ] && ui_stop
     printf '%serror:%s %s\n' "${C_ERR:-}" "${C_0:-}" "$*" >&2
@@ -1834,7 +1853,7 @@ legacy_scan() {
     local n k v f
     declare -gA LG=()
     LG_N=0
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     while IFS=$'\t' read -r n k v; do
         printf -v v '%b' "$v"
         LG["$n|$k"]=$v
@@ -2031,8 +2050,15 @@ dsn_pg_key() {
 # container, or a client in a container on its network. The password goes
 # through files only root can read and the environment, never an argument.
 legacy_export() {
-    local n=$1 out=$2 src=${LG["$1|src"]} ef host port eng='' via='' net c img tool err
-    ef=$(mktemp "$RUN/dbenv.XXXXXX") && err=$(mktemp "$RUN/err.XXXXXX") || return 1
+    local d rc
+    d=$(mktemp -d "$RUN/db.XXXXXX") || return 1
+    legacy_export_with "$1" "$2" "$d/env" "$d/err"
+    rc=$?
+    rm -rf "$d"
+    return $rc
+}
+legacy_export_with() { # N OUT ENVFILE ERRFILE
+    local n=$1 out=$2 ef=$3 err=$4 src=${LG["$1|src"]} host port eng='' via='' net c img tool
     if [ "$src" = postgres ]; then
         tool=psql img=docker.io/library/postgres:17-alpine
         dsn_pg_env "${LG["$n|dsn"]}" >"$ef" || { log "cannot make out the old server's DATABASE_SOURCE_NAME (its form, not shown here)"; return 1; }
@@ -3352,7 +3378,7 @@ fs_edges_relink() {
 # core group; the group must exist: see fleet_make_group).
 fleet_add() {
     local t=$1 n=$2 role=$3 host=$4 region=$5 caddr=${6:-} id
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     steps_reset
     step_add "Connect to $t" fs_connect "$t"
     step_add "Install openfsd $(fleet_version) on $n" fs_install "$t" "$n"
@@ -3435,7 +3461,7 @@ fs_cluster_firewall() { # TARGET_OR_NAME CADDR: open the cluster port on every m
 # the group is seeded from the server's database (a backup is taken first).
 fleet_make_group() {
     local cid=$1 a1=$2 t2=$3 n2=$4 a2=$5 h2=$6 t3=$7 n3=$8 a3=$9 h3=${10} r3=${11:-voter} me
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     me=$(fleet_self)
     steps_reset
     step_add "Connect to $t2 and $t3" fs_connect2 "$t2" "$t3"
@@ -3528,7 +3554,7 @@ fs_group_firewall() {
 # fleet_remove_node NAME: take a node out of the network (its files stay).
 fleet_remove_node() {
     local n=$1 role cnode
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     role=$(fleet_field "$n" 3)
     cnode=$(fleet_field "$n" 7)
     steps_reset
@@ -3588,7 +3614,7 @@ fleet_rolling_order() {
 # node is rolled back by itself).
 fleet_update() {
     local v=$1 n
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     fleet_refresh
     steps_reset
     for n in $(fleet_rolling_order); do
@@ -3620,7 +3646,7 @@ fs_settle() { sleep "${SETTLE_SECONDS:-20}"; node_ctl "$1" health; }
 
 fleet_restart() {
     local n
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     fleet_refresh
     steps_reset
     for n in $(fleet_rolling_order); do
@@ -3632,7 +3658,7 @@ fleet_restart() {
 # fleet_set_all KEY VALUE: one setting on every node, rolling.
 fleet_set_all() {
     local n
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     fleet_refresh
     steps_reset
     for n in $(fleet_rolling_order); do step_add "$n: $1" node_ctl "$n" set "$1=$2"; done
@@ -4260,7 +4286,7 @@ wizard() { # [welcome]
 # setup_apply: carry out W_* (steps). When an older server is replaced, everything that can go wrong is tried while
 # it still runs, and whatever goes wrong after that brings it back.
 setup_apply() {
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     rm -f "$RUN/old-stopped"
     trap 'exit 130' PIPE # so that the EXIT trap puts things back when nobody reads our output any more
     steps_reset
@@ -4467,7 +4493,8 @@ setup_summary_text() {
 
 cmd_setup() { # the interactive setup on an installed node
     ui_start || die "the setup needs a terminal; see openfsdctl help for flags"
-    if ! root_fn legacy_settle >"${RUN:=$(mktemp -d)}/settle" 2>&1; then ui_stop; cat "$RUN/settle"; return 1; fi
+    run_dir
+    if ! root_fn legacy_settle >"$RUN/settle" 2>&1; then ui_stop; cat "$RUN/settle"; return 1; fi
     if ! wizard welcome; then ui_stop; echo "Nothing was changed."; return 1; fi
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
     if setup_apply; then
@@ -4918,7 +4945,7 @@ scr_node() {
         backup) scr_apply "Back up $n" node_ctl "$n" backup ;;
         remove)
             ui_confirm "Remove $n?" "It stops serving and leaves the network; its files stay on the machine. Clients on it move to the other servers." no "Remove" "Keep" || continue
-            RUN=$(mktemp -d)
+            run_dir new
             fleet_remove_node "$n" && { ui_msg "Removed" "$n left the network." ok; return; }
             ;;
         esac
@@ -4957,7 +4984,7 @@ scr_add_server() {
         caddr=$REPLY
     fi
     ui_confirm "Add $name?" "$t becomes $role '$name' at $host. openfsd $(fleet_version) is installed there$([ "$role" = edge ] || [ "$role" = relay ] && echo ", and the core restarts once (one server at a time) to accept it")." yes "Add it" "Cancel" || return
-    RUN=$(mktemp -d)
+    run_dir new
     if fleet_add "$t" "$name" "$role" "$host" "$region" "$caddr"; then
         ui_msg "$name added" "$name is part of the network and healthy." ok
     fi
@@ -4994,7 +5021,7 @@ scr_make_group() {
     h3=$ip
     if [ "$r3" = voter ]; then ui_input "Third member: public address" "" "$ip" "" v_host || return; h3=$REPLY; fi
     ui_confirm "Make the core redundant?" "Group '$cid': this server ($a1), $n2 ($a2), $n3 ($a3, $r3). This server restarts once as member 1; a backup is taken first." yes "Go" "Cancel" || return
-    RUN=$(mktemp -d)
+    run_dir new
     fleet_make_group "$cid" "$a1" "$t2" "$n2" "$a2" "$h2" "$t3" "$n3" "$a3" "$h3" "$r3" && ui_msg "Redundant" "The core is a group of three. Any one member can fail without taking the network down." ok
 }
 
@@ -5016,7 +5043,7 @@ scr_fleet_update() {
     if [ "$(fleet_self)" != "" ] && [ "$latest" != "$(bin_version)" ]; then
         :
     fi
-    RUN=$(mktemp -d)
+    run_dir new
     fleet_update "$latest" && ui_msg "Updated" "Every server runs $latest." ok
 }
 
@@ -5039,7 +5066,7 @@ scr_updates() {
             busy "Asking GitHub…"
             if latest=$(rel_pick "$cur" "$(conf_or CHANNEL stable)" 0); then
                 if [ "$(fleet_count)" -gt 1 ]; then
-                    ui_confirm "openfsd $latest is out" "Update every server of the network, one at a time?" yes "Update the network" "Not now" && { RUN=$(mktemp -d); fleet_update "$latest" && ui_msg "Updated" "Every server runs $latest." ok; }
+                    ui_confirm "openfsd $latest is out" "Update every server of the network, one at a time?" yes "Update the network" "Not now" && { run_dir new; fleet_update "$latest" && ui_msg "Updated" "Every server runs $latest." ok; }
                 else
                     ui_confirm "openfsd $latest is out" "Install it now? The server restarts (clients resume) and goes back to $cur by itself if $latest does not come up healthy." yes "Update now" "Not now" && scr_apply "Update to $latest" cmd_update --version "$latest"
                 fi
@@ -5103,7 +5130,7 @@ scr_share() {
 console() {
     ui_start || die "the console needs a terminal (try: openfsdctl help)"
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
-    RUN=${RUN:-$(mktemp -d)}
+    run_dir
     while :; do
         hdr_refresh
         menu_reset
@@ -5212,7 +5239,7 @@ ins_hand_over() { # ARG...
             ins_fits "$d/install.sh" "${v:-this release}" "$@" || { rm -rf "$d"; die "nothing was changed"; }
             log "going on with the installer of openfsd ${v:-this release}"
             export OPENFSDCTL_HANDED_OVER=$d RUN_LOG
-            rm -rf "${RUN:?}"
+            run_clean
             exec bash "$d/install.sh" install "$@" --bundle "$b"
         fi
     fi
@@ -5289,7 +5316,7 @@ MSG
     need_root
     ui_open || true
     [ "$noconsole" = 1 ] && UI_TTY=0
-    RUN=${RUN:-$(mktemp -d)}
+    run_dir
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsd-install.XXXXXX)}
     [ "$UI_TTY" = 1 ] && ui_start
 
@@ -5400,7 +5427,7 @@ cmd_migrate_legacy() {
     local n i k
     need_root
     installed || die "install the new server first: openfsdctl install (it finds the older one by itself)"
-    RUN=${RUN:-$(mktemp -d)}
+    run_dir
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
     root_fn legacy_settle || die "see above; nothing new was started"
     legacy_scan
@@ -5453,7 +5480,7 @@ cml_start() {
 cmd_legacy_rollback() {
     local a
     need_root
-    RUN=${RUN:-$(mktemp -d)}
+    run_dir
     as_root test -f "$OLDD/parts" || die "no older server was replaced on this machine (or it is back already)"
     if [ "${1:-}" != --yes ] && [ "${ASSUME_YES:-0}" != 1 ] && { exec 4<>/dev/tty; } 2>/dev/null; then
         printf 'Stop the new openfsd and start the old one again (%s)?\nEveryone online is disconnected. Accounts and passwords changed since the move stay with the new server. [y/N] ' "$(as_root cat "$OLDD/title")" >&4
@@ -5489,7 +5516,7 @@ cmd_auto_update_config() {
 cmd_fleet() {
     local sub=${1:-list}
     shift || true
-    RUN=${RUN:-$(mktemp -d)}
+    run_dir
     case $sub in
     list) fleet_nodes | awk -F'\t' 'BEGIN{printf "%-16s %-26s %-8s %-24s %-6s %s\n","NAME","SSH","ROLE","HOST","EDGE","MEMBER"} {printf "%-16s %-26s %-8s %-24s %-6s %s\n",$1,$2,$3,$4,$5,$7}' ;;
     status)
@@ -5542,8 +5569,9 @@ main() {
     [ -t 2 ] || { C_0='' C_B='' C_D='' C_ACC='' C_ACC2='' C_OK='' C_WARN='' C_ERR='' C_SEL=''; }
     shopt -s extglob
     W_MOVER=$$
+    unset RUN # ours, whatever the environment says: it is deleted at the end
     # a move from an older server that is cut short (Ctrl-C, a lost connection) brings that server back
-    trap 'ui_stop; legacy_undo' EXIT
+    trap 'ui_stop; legacy_undo; run_clean' EXIT
     trap 'ui_stop; exit 130' INT TERM HUP
     local cmd=${1:-}
     [ $# -gt 0 ] && shift

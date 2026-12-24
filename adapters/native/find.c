@@ -133,32 +133,51 @@ static wchar_t *from_uninstall(const oan_product *p, const char *prefix)
     return dir;
 }
 
-static wchar_t *from_dir(const oan_product *p, const oan_find *f)
+/* One of OAN_ROOT_* for the user who runs this (malloc'd), or NULL. */
+static wchar_t *root_dir(int root)
 {
-    wchar_t *rel = oan_wide(f->path), *base = NULL, *dir = NULL;
+    wchar_t *base = NULL;
     PWSTR known = NULL;
-    const KNOWNFOLDERID *id = f->root == OAN_ROOT_LOCALAPPDATA       ? &FOLDERID_LocalAppData
-                              : f->root == OAN_ROOT_APPDATA          ? &FOLDERID_RoamingAppData
-                              : f->root == OAN_ROOT_PROGRAMFILES_X86 ? &FOLDERID_ProgramFilesX86
-                              : f->root == OAN_ROOT_DOCUMENTS        ? &FOLDERID_Documents
-                                                                     : NULL;
+    const KNOWNFOLDERID *id = root == OAN_ROOT_LOCALAPPDATA       ? &FOLDERID_LocalAppData
+                              : root == OAN_ROOT_APPDATA          ? &FOLDERID_RoamingAppData
+                              : root == OAN_ROOT_PROGRAMFILES_X86 ? &FOLDERID_ProgramFilesX86
+                              : root == OAN_ROOT_DOCUMENTS        ? &FOLDERID_Documents
+                                                                  : NULL;
     if (id != NULL && SHGetKnownFolderPath(id, 0, NULL, &known) == S_OK)
         base = _wcsdup(known);
     CoTaskMemFree(known);
-    if (id == NULL) { /* the 64-bit folder also for a 32-bit launcher */
+    if (root == OAN_ROOT_SYSTEMDRIVE || root == OAN_ROOT_PROGRAMFILES) { /* the 64-bit folder also for a 32-bit launcher */
         wchar_t v[MAX_PATH];
-        const wchar_t *name = f->root == OAN_ROOT_SYSTEMDRIVE ? L"SystemDrive" : L"ProgramW6432";
+        const wchar_t *name = root == OAN_ROOT_SYSTEMDRIVE ? L"SystemDrive" : L"ProgramW6432";
         DWORD n = GetEnvironmentVariableW(name, v, MAX_PATH);
         if (n > 0 && n < MAX_PATH - 1u) {
-            if (f->root == OAN_ROOT_SYSTEMDRIVE)
+            if (root == OAN_ROOT_SYSTEMDRIVE)
                 (void)wcscpy_s(v + n, MAX_PATH - n, L"\\");
             base = _wcsdup(v);
         }
     }
+    return base;
+}
+
+static wchar_t *from_dir(const oan_product *p, const oan_find *f)
+{
+    wchar_t *rel = oan_wide(f->path), *base = root_dir(f->root), *dir = NULL;
     if (base != NULL && rel != NULL)
         dir = with_program(p, oan_join(base, rel));
     free(base);
     free(rel);
+    return dir;
+}
+
+wchar_t *oan_start_dir(const oan_product *p, const wchar_t *client)
+{
+    const oan_find *f = p->start_in;
+    wchar_t *base, *dir;
+    if (f == NULL || f->kind != OAN_FIND_DIR)
+        return NULL;
+    base = f->root == OAN_ROOT_INSTALL ? _wcsdup(client) : root_dir(f->root);
+    dir = base != NULL ? oan_folder_below(base, f->path) : NULL;
+    free(base);
     return dir;
 }
 

@@ -10,8 +10,8 @@
     <RootNamespace>Openfsd.Adapters</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <!-- Harmony (MIT): runtime method patching. Pinned. -->
-    <PackageReference Include="Lib.Harmony" Version="[2.3.3]" />
+    <!-- Our own copy of Harmony, made by harmony/build.sh, which build.sh and ci.sh run first. -->
+    <Reference Include="Openfsd.Harmony"><HintPath>$(OwnHarmony)</HintPath></Reference>
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
   </ItemGroup>

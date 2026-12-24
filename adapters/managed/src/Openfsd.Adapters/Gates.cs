@@ -110,13 +110,25 @@ namespace Openfsd.Adapters
             foreach (var k in all)
             {
                 if (k.Target != target)
-                    there = Harmony.GetPatchInfo(target = k.Target);
+                    there = Read(target = k.Target);
                 var kind = there == null ? null : k.Kind == HarmonyPatchType.Prefix ? there.Prefixes :
                     k.Kind == HarmonyPatchType.Transpiler ? there.Transpilers : there.Finalizers;
                 if (kind == null || !kind.Any(p => p.owner == host.Harmony.Id && p.PatchMethod == k.Method.method))
                     missing.Add(k);
             }
             return missing;
+        }
+
+        private static Patches Read(MethodBase target)
+        {
+            try
+            {
+                return Harmony.GetPatchInfo(target);
+            }
+            catch (Exception)
+            {
+                return null; // written by a Harmony that ours cannot read: then ours is not in it
+            }
         }
 
         // The first gate that is not whole any more, or null.

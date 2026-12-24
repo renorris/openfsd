@@ -161,6 +161,10 @@ namespace Openfsd.Adapters
         // returns, however the threads interleave.
         internal sealed class Handle : SafeHandle
         {
+            // Set once the session has logged off and is freed. Dispose alone does not say that: it returns at
+            // once while another thread disposes, or is still in a call.
+            public readonly System.Threading.ManualResetEvent Freed = new System.Threading.ManualResetEvent(false);
+
             public Handle() : base(IntPtr.Zero, true)
             {
             }
@@ -173,6 +177,7 @@ namespace Openfsd.Adapters
             protected override bool ReleaseHandle()
             {
                 oa_free(handle);
+                Freed.Set();
                 return true;
             }
         }

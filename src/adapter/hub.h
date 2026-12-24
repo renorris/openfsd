@@ -122,9 +122,10 @@ void hub_get_status(hub *h, oa_status *out);
 /* The calls since the last time, oldest first (free each with hub_cmd_free). */
 hub_cmd *hub_take(hub *h);
 void hub_cmd_free(hub *h, hub_cmd *c);
-/* The newest frame or controller position not taken yet: 1, or 0. */
-int hub_take_own(hub *h, oa_own *out, uint64_t *t);
-int hub_take_controller(hub *h, oa_controller *out);
+/* The newest frame or controller position not taken yet: 1, or 0. Only what
+ * the client said about its oa_connect number gen. */
+int hub_take_own(hub *h, unsigned gen, oa_own *out, uint64_t *t);
+int hub_take_controller(hub *h, unsigned gen, oa_controller *out);
 
 /* V2C_EV_TIME: the clock of network time; every time kept from before moves
  * by shift_ms, so that the aircraft stay where they are. */

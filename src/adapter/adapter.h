@@ -170,7 +170,10 @@ typedef struct {
     double alt_ft;             /* true altitude (above mean sea level) */
     double pressure_alt_ft;    /* what a radar shows as the flight level; alt_ft when unknown */
     double pitch, bank, heading; /* degrees: nose up, right wing down, true */
-    double vn, ve, vu;         /* m/s: north, east, up */
+    /* m/s north, east and up, on the motion model's earth, a sphere of 6371 km:
+     * lat changes by vn / 111194.93 degrees a second. A simulator's own m/s
+     * for the same movement are up to 0.7 % more. */
+    double vn, ve, vu;
     double pitch_rate, bank_rate, yaw_rate; /* degrees/s about the aircraft's own axes (see oa_own) */
     double gs_kt, track;       /* ground speed; true track in degrees */
     int32_t on_ground;
@@ -206,7 +209,14 @@ typedef struct {
  * right) and vertical axis (nose right). They are not the change of pitch,
  * bank and heading: in a level turn all three angles but the heading stand
  * still, yet the pitch axis turns. The library converts to and from its
- * motion model; the caller only fixes signs and units. */
+ * motion model; the caller only fixes signs and units.
+ *
+ * Speeds too are given as the simulator has them, neither scaled nor turned.
+ * The positions decide: the library adds to the speeds what the positions of
+ * the last seconds showed them to be off by, whatever the reason (the
+ * simulator's earth, axes that are not quite the aircraft's north and up, a
+ * rate other than the clock's). So the position and the speeds of one call
+ * must be of the same simulator frame, and every new one is worth a call. */
 typedef struct {
     uint32_t size;             /* sizeof(oa_own) */
     int32_t have_velocity;     /* vn..yaw_rate are measured; 0: derived from successive frames */
@@ -400,6 +410,14 @@ OA_API void oa_abandon(oa *k);
  * until the next call. */
 OA_API int oa_next(oa *k, oa_event *out);
 
+/* The newest frame of the own aircraft, and the own position. 0, or -1: not
+ * valid. Both belong to one login: the next one may be someone else, or
+ * somewhere else, so it starts without them, and nobody sees an aircraft or
+ * the frequencies of a position before they were said again. That can be
+ * done before oa_connect, from oa_disconnect, oa_abandon or the taking of
+ * OFFLINE on; of the aircraft only a frame of the last 2 s before oa_connect
+ * counts. A reconnect keeps both, and so does a session taken back from a
+ * hold: until the first new frame the aircraft stands where it was. */
 OA_API int oa_set_own(oa *k, const oa_own *own);
 OA_API int oa_set_controller(oa *k, const oa_controller *c);
 /* Queue a message. 0, or -1: not connected, or not a valid message. While

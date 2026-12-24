@@ -18,6 +18,7 @@ probe() { python3 "$here/tests/upgrade/probe.py" "$@"; }
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf 'compose drill: FAILED: %s\n' "$*" >&2; exit 1; }
 image=ghcr.io/renorris/openfsd:2
+unpublished=ghcr.io/renorris/openfsd:not-published
 WEB=http://127.0.0.1:8000 FSD=127.0.0.1:6809
 P=ofsdrill
 export COMPOSE_PROJECT_NAME=$P
@@ -95,6 +96,21 @@ wait_web
 docker compose logs --no-log-prefix fsdweb | tail -n 1
 probe closed "$FSD"
 docker compose logs --no-log-prefix fsd | grep -F 'created administrator: CID 1' >/dev/null || fail "no administrator"
+
+step "no image that can be pulled: built from the checkout"
+docker compose down -v >/dev/null 2>&1
+if git -C "$here" rev-parse HEAD >/dev/null 2>&1; then
+    git -C "$here" ls-files -z | tar -C "$here" --null -T - -cf - | tar -xf - # what `git pull` brings, nothing else
+else
+    cp -a "$here/." .
+fi
+sed "s|image: $image|image: $unpublished|" "$here/docker-compose.yml" >docker-compose.yml
+docker compose up -d
+wait_web
+docker ps --format '{{.Names}} {{.Image}}' | grep -Fx "openfsd $unpublished" >/dev/null || fail "not built from the checkout"
+docker compose down -v >/dev/null 2>&1
+docker rmi "$unpublished" >/dev/null
+cp "$here/docker-compose.yml" docker-compose.yml
 
 step "an old database that cannot be read stops the start instead of being skipped"
 docker compose down -v >/dev/null 2>&1

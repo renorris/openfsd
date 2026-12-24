@@ -24,7 +24,7 @@ namespace Openfsd.Adapters
         // It has logged off. Returns at once; the client's domain is unloaded soon after.
         public abstract void Restart(string password);
 
-        // The same, but it does not start again, and the user is told why.
+        // It has logged off. The process ends now, and the user is told why.
         public abstract void End(string why);
 
         public override object InitializeLifetimeService()
@@ -40,7 +40,7 @@ namespace Openfsd.Adapters
         private ClientGlue glue;
         private Timer statusTimer;
         private string error;
-        private bool ended, leaving;
+        private bool ended, leaving, gone; // gone: the status is the launcher's now
         private int lost;
         private readonly ManualResetEvent loggedOff = new ManualResetEvent(false);
 
@@ -48,12 +48,24 @@ namespace Openfsd.Adapters
         {
             string dir = Path.GetDirectoryName(typeof(Bootstrap).Assembly.Location);
             AppDomain.CurrentDomain.AssemblyResolve += (o, e) => Resolve(new AssemblyName(e.Name), dir, AppDomain.CurrentDomain.GetAssemblies());
+            AppDomain.CurrentDomain.TypeResolve += (o, e) => Patched(e.Name, AppDomain.CurrentDomain.GetAssemblies());
         }
 
-        // This assembly, Harmony and the glue are loaded from the adapter's directory (load-from context),
+        // Where Harmony keeps its list of what is patched, for every copy of it in the process. A plug-in
+        // that brings a copy must find the list that ours has begun. Harmony 2.2 to 2.3 looks for it by the
+        // type's name alone, which finds nothing, and would begin a second list: where it then hooked a method
+        // that we hook, ours would be gone, and our own list would still show it. This event is the
+        // last question before that. Older and newer versions look through all assemblies by themselves.
+        internal static Assembly Patched(string type, Assembly[] loaded)
+        {
+            const string list = "HarmonySharedState";
+            return type == list ? loaded.FirstOrDefault(a => a.GetName().Name == list) : null;
+        }
+
+        // This assembly, our Harmony and the glue are loaded from the adapter's directory (load-from context),
         // outside the domain's application base, so requests by name that nobody else can answer end here: with
         // the file beside this assembly, or with what is loaded already. Never with an older version than
-        // was asked for: a plug-in of the client may bring a newer Harmony than ours.
+        // was asked for: a plug-in of the client may bring a newer copy of a library than another one.
         internal static Assembly Resolve(AssemblyName want, string dir, Assembly[] loaded)
         {
             string f = Path.Combine(dir, want.Name + ".dll");
@@ -210,7 +222,8 @@ namespace Openfsd.Adapters
         }
 
         // A gate has lost its hooks (Gates.cs). The client's own code may have run since the last look, so
-        // putting them back is not enough: the client ends.
+        // putting them back is not enough: the client ends. In this one case it ends at once, by no way of its
+        // own, and what it has not saved is lost: its code must not go on without the gates.
         private void Look(ClientRestarter restarter)
         {
             string gate = Gates.Lost();
@@ -232,8 +245,8 @@ namespace Openfsd.Adapters
                 System.Diagnostics.Process.GetCurrentProcess().Kill();
             }
             host.Fail("a gate was taken away");
-            Leave("the client ends", restarter, () => restarter.End(error));
-            // Whoever took them may not be done yet. Until this domain is gone:
+            Leave("the client ends", restarter, 1000, () => restarter.End(error));
+            // Whoever took them may not be done yet. Until the process is gone:
             for (bool noted = false; ; Thread.Sleep(100))
                 try
                 {
@@ -251,12 +264,16 @@ namespace Openfsd.Adapters
 
         private void Restart(ClientRestarter restarter)
         {
-            Leave("the client starts again", restarter, () => restarter.Restart(host.Options.Password ?? ""));
+            Leave("the client starts again", restarter, Timeout.Infinite, () =>
+            {
+                EndLoop();
+                restarter.Restart(host.Options.Password ?? "");
+            });
         }
 
         // On a thread of its own: .NET does not abort a thread that is in a catch or finally block, so a
         // caller waiting in one for its end would hold up the domain's.
-        private void Leave(string what, ClientRestarter restarter, Action then)
+        private void Leave(string what, ClientRestarter restarter, int patience, Action then)
         {
             lock (ending)
             {
@@ -268,15 +285,24 @@ namespace Openfsd.Adapters
             restarter.Ending();
             new Thread(() =>
             {
-                try
+                var off = new Thread(() =>
                 {
-                    End();
-                }
-                catch (Exception e)
+                    try
+                    {
+                        End();
+                    }
+                    catch (Exception e)
+                    {
+                        host.Log.Write("logging off: " + e);
+                    }
+                }) { Name = "log off", IsBackground = true };
+                off.Start();
+                if (!off.Join(patience))
                 {
-                    host.Log.Write("logging off: " + e);
+                    host.Log.Write("logging off takes too long");
+                    lock (ending)
+                        gone = true;
                 }
-                EndLoop();
                 then();
             }) { Name = "end the client", IsBackground = true }.Start();
         }
@@ -334,10 +360,20 @@ namespace Openfsd.Adapters
                 host.Log.Write("stopping: " + e);
             }
             host.Ending = true;
-            host.Log.Write("adapter: logging off");
-            host.Session.Dispose();
+            // The client gave the session up without its user asking, and now it ends, as some do when their
+            // simulator crashed. Logging off would end the session; left alone, a new start goes on with it. Not
+            // when only the client's domain goes: the library would call into what is no longer there.
+            if (!leaving && host.Session.Status().Holding)
+                host.Log.Write("adapter: not logged off: a new start within two minutes goes on with the session");
+            else
+            {
+                host.Log.Write("adapter: logging off");
+                host.Session.Dispose();
+            }
             lock (ending)
             {
+                if (gone)
+                    return;
                 var s = GetStatus();
                 s.Stopped = !leaving;
                 s.Write(host.StateDir);

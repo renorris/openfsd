@@ -18,6 +18,9 @@ wchar_t *oan_wide(const char *s);
 char *oan_utf8(const wchar_t *w);
 /* "dir\name", malloc'd, or NULL. */
 wchar_t *oan_join(const wchar_t *dir, const wchar_t *name);
+/* The folder rel (UTF-8) below base, malloc'd, or NULL: a program cannot be started in it, because it is not
+ * there, is no folder, may not be entered by this user, or its path is too long for that. */
+wchar_t *oan_folder_below(const wchar_t *base, const char *rel);
 /* A whole frame (wire.h). 0, or -1: the other end is gone. payload: malloc'd, NUL after it. */
 int oan_frame_write(HANDLE h, uint32_t type, const void *p, size_t n);
 int oan_frame_read(HANDLE h, uint32_t *type, char **payload, size_t *n);

@@ -85,7 +85,37 @@ int32_t track_squawk_out(uint16_t code)
     return ((code >> 9) & 7) * 1000 + ((code >> 6) & 7) * 100 + ((code >> 3) & 7) * 10 + (code & 7);
 }
 
-void track_init(track *t) { memset(t, 0, sizeof *t); }
+void track_init(track *t)
+{
+    memset(t, 0, sizeof *t);
+    speed_init(&t->speed);
+}
+
+/* The frame's speeds as the model needs them: those a simulator gives are
+ * corrected by where it really goes; those derived from positions are right. */
+static void model_speed(track *t, const oa_own *o, const track_frame *f, int moved, double *vn, double *ve, double *vu)
+{
+    *vn = f->vn;
+    *ve = f->ve;
+    *vu = f->vu;
+    if (moved)
+        speed_init(&t->speed);
+    if (!o->have_velocity || o->on_ground || o->paused) {
+        speed_break(&t->speed);
+    } else {
+        speed_frame x;
+        x.t = f->t;
+        x.lat = f->lat;
+        x.lon = f->lon;
+        x.alt_m = f->alt_m;
+        x.vn = f->vn;
+        x.ve = f->ve;
+        x.vu = f->vu;
+        speed_feed(&t->speed, &x);
+    }
+    if (o->have_velocity)
+        speed_apply(&t->speed, vn, ve, vu);
+}
 
 /* The frame `back` places before the newest (0: the newest). */
 static const track_frame *frame_at(const track *t, unsigned back)
@@ -106,7 +136,7 @@ static const track_frame *baseline(const track *t, uint64_t now)
     return f != NULL && now - f->t >= WINDOW_MIN_US && now - f->t <= GAP_US ? f : NULL;
 }
 
-/* Is a frame at lat, lon off the course of the newest one? */
+/* Is a frame off the course of the newest one, to the side or in height? */
 static int jumped(const track *t, const oa_own *o, uint64_t now)
 {
     const track_frame *p = frame_at(t, 0);
@@ -121,9 +151,10 @@ static int jumped(const track *t, const oa_own *o, uint64_t now)
         lim += UNKNOWN_SPEED_MS * dt;
     track_carry(&t->truth, t->truth.t0 + (uint32_t)((now - p->t) / 1000u), &was);
     track_still(o->lat, o->lon, &here);
+    here.alt = to_i32(o->alt_ft * FT_M * 100.0, V2_ALT_MAX);
     v2_pose_of(&was, &a);
     v2_pose_of(&here, &b);
-    return (double)v2_dist_cm(&a, &b, 1) / 100.0 > lim;
+    return (double)v2_dist_cm(&a, &b, 0) / 100.0 > lim;
 }
 
 int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_motion *out)
@@ -134,7 +165,7 @@ int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_moti
     track_frame f;
     v2_motion m;
     v2_rates r;
-    double aa = 0, av = 0;
+    double aa = 0, av = 0, vn, ve, vu;
     int tele = o->teleported != 0;
     size_t i;
     for (i = 0; i < sizeof all / sizeof all[0]; i++)
@@ -186,6 +217,7 @@ int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_moti
         f.ve = p->ve;
         f.vu = p->vu;
     }
+    model_speed(t, o, &f, tele, &vn, &ve, &vu);
     if (t->n == 0 || now > frame_at(t, 0)->t) {
         t->h[t->at] = f;
         t->at = (t->at + 1u) % TRACK_HISTORY;
@@ -202,9 +234,9 @@ int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_moti
     m.hdg = ang_unit(f.heading);
     m.pitch = (int16_t)ang_unit(f.pitch);
     m.bank = (int16_t)ang_unit(f.bank);
-    m.vn = to_i32(f.vn * 100.0, V2_VEL_H_MAX);
-    m.ve = to_i32(f.ve * 100.0, V2_VEL_H_MAX);
-    m.vu = to_i32(f.vu * 100.0, V2_VEL_V_MAX);
+    m.vn = to_i32(vn * 100.0, V2_VEL_H_MAX);
+    m.ve = to_i32(ve * 100.0, V2_VEL_H_MAX);
+    m.vu = to_i32(vu * 100.0, V2_VEL_V_MAX);
     m.pitch_rate = r.pitch;
     m.roll_rate = r.roll;
     m.yaw_rate = r.yaw;

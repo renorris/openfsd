@@ -14,6 +14,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "launch.h" /* its search for folders is tested here directly too */
+
 static int checks, failures;
 static const char *current = "";
 static char dir[MAX_PATH], out_text[65536], status_text[65536], log_text[262144];
@@ -501,6 +503,126 @@ static ULONGLONG written(const char *name) /* when its status.json was */
                ? ((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32 | a.ftLastWriteTime.dwLowDateTime) / 10000u : 0;
 }
 
+/* oan_start_dir for a folder below `root`: the same as `want`, or NULL as well. */
+static void starts(int root, const char *path, const wchar_t *client, const wchar_t *want, const char *what)
+{
+    oan_find f = {OAN_FIND_DIR, 0, NULL, NULL};
+    oan_product p;
+    wchar_t *got;
+    f.root = root;
+    f.path = path;
+    memset(&p, 0, sizeof p);
+    p.start_in = &f;
+    got = oan_start_dir(&p, client);
+    check(want == NULL ? got == NULL : got != NULL && _wcsicmp(got, want) == 0, what);
+    free(got);
+}
+
+/* An administrator's session can have it, and then every folder opens. A user who starts a client has not. */
+static void drop_backup_privilege(void)
+{
+    TOKEN_PRIVILEGES t;
+    HANDLE h = NULL;
+    memset(&t, 0, sizeof t);
+    t.PrivilegeCount = 1; /* Attributes 0: off */
+    if (OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &h) &&
+        LookupPrivilegeValueW(NULL, L"SeBackupPrivilege", &t.Privileges[0].Luid))
+        (void)AdjustTokenPrivileges(h, FALSE, &t, 0, NULL, NULL);
+    if (h != NULL)
+        CloseHandle(h);
+}
+
+/* The folder that the client's own shortcut would start it in. */
+static void start_folder(void)
+{
+    static const char zoe[] = "openfsd-sample Zo\xc3\xab \xd0\x96\xd1\x83\xd0\xba"; /* as in the sample's product.c */
+    static const char gone[] = "shortcut starts in is not there";
+    SECURITY_DESCRIPTOR nobody;
+    ACL empty;
+    char install[2 * MAX_PATH], text[8192], *u;
+    wchar_t local[MAX_PATH] = L"", *folder, *here = oan_wide(dir), *client, *moved, *sub;
+    oan_product none;
+    HANDLE f;
+    (void)GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    u = oan_utf8(local);
+    (void)snprintf(text, sizeof text, "%s\\%s", u, zoe);
+    folder = oan_wide(text);
+    free(u);
+    (void)snprintf(install, sizeof install, "started_in=%.400s\\client.", dir);
+    (void)RemoveDirectoryW(folder); /* left by a run that was cut off */
+
+    /* not there, or no folder: as without the field */
+    run_case("start-none", "client", "normal", "test-password", 0);
+    hooked();
+    want_text(out_text, install, "client.txt");
+    read_state("start-none", "launcher.log", text, sizeof text);
+    want_text(text, gone, "launcher.log");
+    check(GetFileAttributesW(folder) == INVALID_FILE_ATTRIBUTES, "the start folder was created");
+    f = CreateFileW(folder, GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL);
+    check(f != INVALID_HANDLE_VALUE, "no file in the place of the start folder");
+    CloseHandle(f);
+    run_case("start-file", "client", "normal", "test-password", 0);
+    want_text(out_text, install, "client.txt");
+    (void)DeleteFileW(folder);
+
+    /* there: the set-up and the client both start in it */
+    check(CreateDirectoryW(folder, NULL) != 0, "no start folder");
+    (void)snprintf(text, sizeof text, "%.400s\\state\\start-there\\setup.txt", dir);
+    (void)DeleteFileA(text);
+    (void)SetEnvironmentVariableA("OPENFSD_SAMPLE_SETUP", text);
+    run_case("start-there", "client", "normal", "test-password", 0);
+    (void)SetEnvironmentVariableA("OPENFSD_SAMPLE_SETUP", NULL);
+    hooked(); /* found, checked, loaded and hooked as ever */
+    want_text(out_text, "started_in=", "client.txt");
+    want_text(out_text, zoe, "client.txt");
+    read_state("start-there", "setup.txt", text, sizeof text);
+    want_text(text, "set up, adapter 0, value 1, in ", "setup.txt");
+    want_text(text, zoe, "setup.txt");
+    read_state("start-there", "launcher.log", text, sizeof text);
+    no_text(text, gone, "launcher.log");
+    starts(OAN_ROOT_LOCALAPPDATA, zoe, L"C:\\nowhere", folder, "a folder of the user's is not found");
+    check(RemoveDirectoryW(folder) != 0, "something was written into the start folder");
+    starts(OAN_ROOT_LOCALAPPDATA, zoe, L"C:\\nowhere", NULL, "a folder that is gone is found");
+
+    /* below the install directory, and none at all */
+    client = oan_join(here, L"client");
+    sub = oan_join(client, L"bin");
+    starts(OAN_ROOT_INSTALL, "bin", client, NULL, "a folder that is not in the install directory is found");
+    starts(OAN_ROOT_INSTALL, "sample.exe", client, NULL, "a file is taken for a folder");
+    (void)CreateDirectoryW(sub, NULL);
+    starts(OAN_ROOT_INSTALL, "bin", client, sub, "a folder in the install directory is not found");
+    (void)RemoveDirectoryW(sub);
+    memset(&none, 0, sizeof none);
+    check(oan_start_dir(&none, client) == NULL, "a start folder without the field");
+
+    /* what Windows says for a user whose documents were moved, with letters outside any one code page */
+    moved = oan_join(here, L"OneDrive - Zo\u00eb & S\u00f6hne \u0416\u0443\u043a \u98db\u884c");
+    (void)CreateDirectoryW(moved, NULL);
+    sub = (free(sub), oan_join(moved, L"T\u00f6ne"));
+    (void)CreateDirectoryW(sub, NULL);
+    folder = (free(folder), oan_folder_below(moved, "T\xc3\xb6ne"));
+    check(folder != NULL && wcscmp(folder, sub) == 0, "a folder below moved documents is not found");
+    free(folder);
+    folder = oan_folder_below(moved, "Tone");
+    check(folder == NULL, "another folder below moved documents is found");
+    InitializeSecurityDescriptor(&nobody, SECURITY_DESCRIPTOR_REVISION); /* there, but nobody may enter */
+    InitializeAcl(&empty, sizeof empty, ACL_REVISION);
+    SetSecurityDescriptorDacl(&nobody, TRUE, &empty, FALSE);
+    check(SetFileSecurityW(sub, DACL_SECURITY_INFORMATION, &nobody) != 0, "the folder cannot be closed");
+    check(GetFileAttributesW(sub) != INVALID_FILE_ATTRIBUTES, "the closed folder is not to be seen");
+    drop_backup_privilege();
+    check(oan_folder_below(moved, "T\xc3\xb6ne") == NULL, "a folder that nobody may enter is taken");
+    SetSecurityDescriptorDacl(&nobody, TRUE, NULL, FALSE); /* open again, to remove it */
+    (void)SetFileSecurityW(sub, DACL_SECURITY_INFORMATION, &nobody);
+    (void)RemoveDirectoryW(sub);
+    check(RemoveDirectoryW(moved) != 0, "the moved documents are not empty");
+    free(folder);
+    free(moved);
+    free(sub);
+    free(client);
+    free(here);
+}
+
 static void slow_load(void)
 {
     ULONGLONG t;
@@ -540,7 +662,9 @@ static void setup(void)
     hooked();
     no_text(status_text, "preparing", "status.json");
     read_state("setup", "setup.txt", text, sizeof text);
-    check(strcmp(text, "set up, adapter 0, value 1\r\n") == 0, "the set-up did not run exactly once and as it is");
+    (void)snprintf(other, sizeof other, "set up, adapter 0, value 1, in %.400s\\client.\r\n", dir);
+    check(strcmp(text, other) == 0, "the set-up did not run exactly once and as it is");
+    (void)snprintf(other, sizeof other, "%s\\state\\no-prepare\\setup.txt", dir);
     read_state("setup", "launcher.log", text, sizeof text);
     want_text(text, "preparation ended with 7", "launcher.log");
 
@@ -692,6 +816,7 @@ int main(int argc, char **argv)
 
     setup();
     slow_load();
+    start_folder();
 
     start_case("refused-option");
     a = begin("client", "normal -Server=x", "test-password", "", "refused-option");

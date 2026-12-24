@@ -31,6 +31,16 @@ static int connected, received, ticks;
 static char out_path[MAX_PATH];
 static int font_points = 9;
 
+/* The folder it was started in, as UTF-8. */
+static const char *started_in(void)
+{
+    static char text[1024];
+    wchar_t w[MAX_PATH] = L"";
+    GetCurrentDirectoryW(MAX_PATH, w);
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, text, sizeof text, NULL, NULL);
+    return text;
+}
+
 static void say_line(const char *key, long long v)
 {
     if (out != NULL) {
@@ -263,6 +273,7 @@ static void use_everything()
     Scaler s;
     s.factor = 2.0;
     say_line("early", early);
+    fprintf(out, "started_in=%s.\n", started_in());
     SetLastError(77);
     int r = sample_add(2, 3);
     DWORD e = GetLastError();
@@ -561,8 +572,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int)
     MSG m;
     if (__argc > 1 && strcmp(__argv[1], "--setup") == 0) { /* what has to run once before the client */
         if (FILE *f = fopen(getenv("OPENFSD_SAMPLE_SETUP"), "a")) {
-            fprintf(f, "set up, adapter %d, value %d\n", GetModuleHandleW(L"openfsd_adapter.dll") != NULL,
-                    __argc == 3 && strcmp(__argv[2], "a value with \"quotes\"") == 0);
+            fprintf(f, "set up, adapter %d, value %d, in %s.\n", GetModuleHandleW(L"openfsd_adapter.dll") != NULL,
+                    __argc == 3 && strcmp(__argv[2], "a value with \"quotes\"") == 0, started_in());
             fclose(f);
         }
         Sleep(2500);

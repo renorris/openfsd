@@ -65,7 +65,16 @@ seed_old() { # ADMIN-PASSWORD [WEB]
     probe add "$state" "${2:-$WEB}" 1 "$1" # the last change before the move
 }
 old_password() { sed -n 's/^.*Password: //p' | tail -n 1 | tr -d '[:space:]'; }
+# Nothing secret stays in /tmp once the installer is gone: password hashes, a database's password, tokens
+no_leftovers() {
+    local f
+    f=$(grep -rlaE --exclude-dir="$(basename "$work")" -e '\$2[aby]\$[0-9]{2}\$' -e '(PGPASSWORD|MYSQL_PWD|DATABASE_SOURCE_NAME)=|JWT_SECRET_KEY"' -e "$(printf '%s' "$PGPW" | sed 's/[^A-Za-z0-9]/./g')" /tmp 2>/dev/null)
+    [ -z "$f" ] || fail "secrets are left in $f"
+    compgen -G '/tmp/openfsdctl-run.*' && fail "working files are left"
+    return 0
+}
 check_new() { # [WEB]
+    no_leftovers
     [ "$(systemctl is-active openfsd)" = active ] || fail "the new service is not running"
     is_new "${1:-$WEB}" || fail "it is not the new server that answers"
     probe check "$state" "${1:-$WEB}" "$FSD"
@@ -75,6 +84,7 @@ check_new() { # [WEB]
     grep -q 'officially unsupported' "$work/install.out" || fail "the summary does not say that the old port is unsupported"
 }
 check_old() { # [WEB]
+    no_leftovers
     wait_for web_up "${1:-$WEB}"
     wait_for fsd_up
     is_new "${1:-$WEB}" && fail "the new server still answers"
@@ -85,7 +95,7 @@ wipe() {
     systemctl stop openfsd fsd fsdweb >/dev/null 2>&1
     [ -x "$CTL" ] && "$CTL" uninstall --purge >/dev/null 2>&1
     pkill -9 -x fsd; pkill -9 -x fsdweb
-    rm -rf /etc/systemd/system/{fsd,fsdweb,openfsd}.service /etc/systemd/system/openfsd.service.d /etc/openfsd /var/lib/openfsd /srv/old /usr/local/share/openfsd /usr/local/bin/openfsd /tmp/openfsd-install.*
+    rm -rf /etc/systemd/system/{fsd,fsdweb,openfsd}.service /etc/systemd/system/openfsd.service.d /etc/openfsd /var/lib/openfsd /srv/old /usr/local/share/openfsd /usr/local/bin/openfsd /tmp/openfsd-install* /tmp/openfsdctl*
     systemctl daemon-reload
     systemctl reset-failed >/dev/null 2>&1
     if command -v docker >/dev/null; then
@@ -292,6 +302,21 @@ s_one_key() {
     install_ui 'Move over now=>esc' -- || fail "quit"
     grep -q 'was not touched' "$work/install.out" || fail "it does not say that nothing happened"
     check_old
+    local at
+    for at in 'Bring over' 'Check that it answers'; do
+        step "the connection is lost while the old server is down ($at)"
+        rc=0
+        install_ui "$MOVE" "== $at=>hangup" -- || rc=$?
+        [ $rc = 129 ] || fail "the connection was not cut (status $rc)"
+        for _ in $(seq 60); do pgrep -f 'install --bundle' >/dev/null || break; sleep 1; done
+        pgrep -af 'install --bundle' && fail "the installer still runs"
+        check_old
+    done
+    step "moved, back, and moved again from openfsdctl"
+    install_ui "$MOVE" -- >/dev/null || fail "install"
+    quiet go_back
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" "$MOVE" -- "$CTL" install --bundle "$bundle" >"$work/install.out" 2>&1 || { cat "$work/screens"; fail "moving again"; }
+    check_new
 }
 s_one_key_docker() {
     old_compose
@@ -398,6 +423,10 @@ s_by_hand() {
         probe check "$state" "$WEB" "$FSD"
         ls /var/lib/openfsd/openfsd.db.before-import.* >/dev/null || fail "the database this server had is not kept"
     done
+    step "the password typed in, not in the command"
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" "Password of that database=>$PGPW,enter" -- "$CTL" migrate-legacy postgres://fsd@127.0.0.1/fsdnet >"$work/quiet" 2>&1 || { cat "$work/quiet"; fail "the password typed in"; }
+    grep -qF "$PGPW" "$work/quiet" && fail "the password is on the screen"
+    probe check "$state" "$WEB" "$FSD"
     systemctl stop postgresql
 }
 s_units() {

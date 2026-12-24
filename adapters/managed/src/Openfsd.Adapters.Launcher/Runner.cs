@@ -7,6 +7,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.Policy;
 using System.Text;
@@ -111,7 +112,10 @@ namespace Openfsd.Adapters.Launcher
         private static void WaitForTheEnd()
         {
             ClientWindows.CloseMine();
-            Thread.Sleep(Timeout.Infinite);
+            // Join and not Sleep: only that lets COM calls into this thread's apartment through. What the client
+            // held of COM is let go while its domain is unloaded, by calls to the thread that made it, and the
+            // unloading waits for them, without an end.
+            Thread.CurrentThread.Join();
         }
 
         // --headless: install and run here, on the main (STA) thread.
@@ -148,50 +152,59 @@ namespace Openfsd.Adapters.Launcher
             }
         }
 
-        // Unload the client's domain, so that nothing of it runs any more and nothing it holds (a mutex, a
-        // file, a port) is in a new one's way. False: something of it is still there.
+        private const int UnloadMs = 8000;
+
+        // Unload the client's domain, so that nothing it holds (a mutex, a file, a port) is in the new one's way.
+        // That runs its finalizers, and one that hangs holds it up for ever. So the user waits for it only so long;
+        // then false, and the new start has to do with what is left of the old one.
         private bool EndClient()
         {
             ClientWindows.Settle(OwnWindow, clientEnded);
-            for (int tries = 1; ; tries++)
+            bool done = false;
+            string why = "it takes too long";
+            var unload = new Thread(() =>
+            {
                 try
                 {
                     using (ClientWindows.Wake(OwnWindow))
                         AppDomain.Unload(domain);
-                    return true;
+                    done = true;
                 }
                 catch (CannotUnloadAppDomainException e)
                 {
-                    // It gives up after ten seconds.
-                    if (tries < 2)
-                        continue;
-                    Program.Note(o, "the client did not end cleanly: " + e.Message);
-                    return false;
+                    why = e.Message;
                 }
+            }) { Name = "unload", IsBackground = true };
+            unload.Start();
+            if (unload.Join(UnloadMs) && done)
+                return true;
+            Program.Note(o, "restart: the client did not end cleanly: " + why);
+            return false;
         }
 
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll")]
+        private static extern bool TerminateProcess(IntPtr process, uint code);
+
+        // End the client and this process, with nothing more run of the client's: no exit handler, and no
+        // finalizer. Unloading its domain would take seconds and run them all, and some clients crash in theirs.
         private void Stop(string why)
         {
-            try
-            {
-                if (!EndClient())
-                    o.NoDialogs = true; // a message would keep what is left of it alive
-            }
-            catch (Exception e)
-            {
-                Program.Note(o, "ending the client: " + e);
-                o.NoDialogs = true;
-            }
-            Environment.Exit(Program.Fail(o, client, Program.ExitAdapter, why));
+            o.NoDialogs = true; // while a message box is open, the client's code would go on
+            int rc = Program.Fail(o, client, Program.ExitAdapter, why); // the log, status.json and standard error
+            TerminateProcess(GetCurrentProcess(), (uint)rc);
         }
 
         // End the client, then start this program again as it was started, wait for it and end like it.
         private void StartAgain(string password)
         {
             int rc = Program.ExitAdapter;
+            bool clean = false;
             try
             {
-                EndClient();
+                clean = EndClient();
                 ReleaseState();
                 var a = Environment.GetCommandLineArgs().Skip(1).ToList();
                 int own = a.IndexOf("--");
@@ -219,6 +232,8 @@ namespace Openfsd.Adapters.Launcher
             {
                 rc = Program.Fail(o, client, Program.ExitAdapter, client.Name + " could not start again: " + e.GetBaseException().Message);
             }
+            if (!clean) // what hung then would do it again
+                TerminateProcess(GetCurrentProcess(), (uint)rc);
             Environment.Exit(rc);
         }
 

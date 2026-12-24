@@ -1218,6 +1218,369 @@ static void test_hold(void)
     h_free(&h);
 }
 
+/* ---- the next login ----------------------------------------------------------------------- */
+
+/* What t was told of the frequencies and facility of `from`: how often it was another facility than want. */
+static int other_facility(const at *t, size_t mark, const char *from, int want)
+{
+    int n = 0;
+    size_t i;
+    for (i = mark; i < t->nev; i++)
+        n += t->ev[i].type == OA_EV_MESSAGE && t->ev[i].mtype == OA_MSG_ATC_CONFIG && strcmp(t->ev[i].from, from) == 0 &&
+             t->ev[i].facility != want;
+    return n;
+}
+
+/* 20 nm north of parked: another airport, in the same view. */
+#define THERE_M 37000.0
+static void elsewhere(double t, oa_own *o)
+{
+    (void)t;
+    at_enu(THERE_M, 0.0, 70.0, o);
+    o->on_ground = 1;
+    o->squawk = 4321;
+}
+
+static void elsewhere_flying(double t, oa_own *o)
+{
+    straight(t, o);
+    o->lat += THERE_M / M_DEG;
+    o->squawk = 4321;
+}
+
+static double north_m(double lat) { return (lat - LAT0) * M_DEG; }
+
+/* Runs for us; b is asked every 20 ms where cs is. Returns how often it was seen near the place it left, or -1
+ * if it was never seen. *first: when it was first seen at the new one, after the start (us). */
+static int seen_at_old(ah *h, at *b, const char *cs, uint64_t us, uint64_t *first)
+{
+    uint64_t t0 = h->sm.now;
+    int old = 0, seen = 0;
+    oa_pose p;
+    *first = 0;
+    while (h->sm.now < t0 + us) {
+        h_run(h, 20 * MS);
+        if (pose_of(b, cs, &p) != 0)
+            continue;
+        seen = 1;
+        if (north_m(p.lat) < THERE_M / 2)
+            old++;
+        else if (*first == 0)
+            *first = h->sm.now - t0;
+    }
+    return seen ? old : -1;
+}
+
+static void test_next_login(void)
+{
+    ah h;
+    at *a, *b, *c, *d, *s;
+    const rec *r;
+    oa_msg m;
+    oa_pose p;
+    size_t ma, mb;
+    uint64_t first, was;
+    const char *gnd = "";
+    int k;
+
+    T_CASE("adapter: a controller logs off and in again as an observer: nothing of the position is left");
+    h_init(&h, 31);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    s = a_new(&h, NULL);
+    c = a_new(&h, NULL);
+    d = a_new(&h, NULL);
+    a_pilot(b, "BAW1", 1004);
+    a_fly(b, parked2, 10);
+    T_EQ_INT(a_login_pw(s, OA_ATC, "EIDW_SUP", 1000, 11, "pw"), 0);
+    a_place(s, 0, 0, LAT0, LON0);
+    a_atc(a, "EIDW_APP", 1005);
+    a_place(a, 5, 119550, LAT0, LON0);
+    h_run(&h, 5 * SEC);
+    r = find_msg(b, 0, OA_MSG_ATC_CONFIG, "EIDW_APP");
+    T_ASSERT(r != NULL && r->facility == 5);
+    hub_disconnect(a->hb);
+    h_run(&h, 2 * SEC);
+    ma = a->nev;
+    mb = b->nev;
+    T_EQ_INT(a_login_pw(a, OA_OBSERVER, "EIDW_OBS", 1005, 1, "pw"), 0);
+    h_run(&h, 4 * SEC);
+    T_EQ_INT(state_of(a), 2); /* not "Invalid position for rating" */
+    T_EQ_INT(count(a, ma, OA_EV_OFFLINE, NULL), 0);
+    T_ASSERT(find_msg(b, mb, OA_MSG_ATC_CONFIG, "EIDW_OBS") == NULL);
+    a_place(a, 0, 0, LAT0, LON0); /* what the client says once it is online */
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_EQ_INT(other_facility(b, mb, "EIDW_OBS", 0), 0);
+    T_ASSERT(find_msg(b, mb, OA_MSG_ATC_CONFIG, "EIDW_OBS") != NULL);
+
+    T_CASE("adapter: another position: nobody sees the last one's facility, frequency or place under the new callsign");
+    hub_disconnect(a->hb);
+    h_run(&h, 2 * SEC);
+    a_atc(a, "EIDW_APP", 1005);
+    a_place(a, 5, 119550, LAT0, LON0);
+    h_run(&h, 4 * SEC);
+    hub_disconnect(a->hb);
+    mb = b->nev;
+    a_atc(a, "EINN_TWR", 1005); /* at once */
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_ASSERT(find_msg(b, mb, OA_MSG_ATC_CONFIG, "EINN_TWR") == NULL);
+    T_EQ_INT(count(b, mb, OA_EV_POSITION, "EINN_TWR"), 0);
+    T_ASSERT(pose_of(b, "EINN_TWR", &p) != 0);
+    a_place(a, 4, 118700, LAT0 + 0.2, LON0);
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(other_facility(b, mb, "EINN_TWR", 4), 0);
+    T_EQ_INT(pose_of(b, "EINN_TWR", &p), 0);
+    T_ASSERT(fabs(p.lat - LAT0 - 0.2) < 1e-6);
+
+    T_CASE("adapter: a position given before oa_connect is the new login's");
+    a_place(d, 2, 121650, LAT0, LON0); /* the first login ever, too */
+    h_run(&h, 1 * SEC);
+    mb = b->nev;
+    a_atc(d, "EIDW_RMP", 1007);
+    h_run(&h, 3 * SEC);
+    r = find_msg(b, mb, OA_MSG_ATC_CONFIG, "EIDW_RMP");
+    T_ASSERT(r != NULL && r->facility == 2 && r->freq == 121650);
+    for (k = 0; k < 2; k++) {
+        gnd = k == 0 ? "EIDW_GND" : "EIDW_DEL";
+        hub_disconnect(a->hb);
+        if (k == 0)
+            h_run(&h, 2 * SEC); /* and once without giving the library time to notice the end */
+        mb = b->nev;
+        a_place(a, 3, 121800, LAT0 + 0.1, LON0);
+        if (k == 0)
+            h_run(&h, 3 * SEC);
+        a_atc(a, gnd, 1005);
+        h_run(&h, 3 * SEC);
+        T_EQ_INT(state_of(a), 2);
+        r = find_msg(b, mb, OA_MSG_ATC_CONFIG, gnd);
+        T_ASSERT(r != NULL && r->facility == 3 && r->freq == 121800);
+        T_EQ_INT(other_facility(b, mb, gnd, 3), 0);
+        T_EQ_INT(pose_of(b, gnd, &p), 0);
+        T_ASSERT(fabs(p.lat - LAT0 - 0.1) < 1e-6);
+    }
+
+    T_CASE("adapter: a restarted server and a hold do not lose the position");
+    server_down(&h); /* a new server only has what this one says */
+    server_forgets(&h);
+    server_up(&h);
+    h_run(&h, 12 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    a_fly(c, parked2, 10);
+    a_pilot(c, "KLM1", 1006); /* the others have it already */
+    h_run(&h, 3 * SEC);
+    r = find_msg(c, 0, OA_MSG_ATC_CONFIG, gnd);
+    T_ASSERT(r != NULL && r->facility == 3 && r->freq == 121800);
+    hub_abandon(a->hb);
+    h_run(&h, 2 * SEC);
+    a_atc(a, gnd, 1005);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    hub_disconnect(c->hb);
+    server_down(&h);
+    server_forgets(&h);
+    server_up(&h);
+    h_run(&h, 12 * SEC);
+    mb = c->nev;
+    a_pilot(c, "KLM1", 1006);
+    h_run(&h, 3 * SEC);
+    r = find_msg(c, mb, OA_MSG_ATC_CONFIG, gnd);
+    T_ASSERT(r != NULL && r->facility == 3 && r->freq == 121800);
+    T_EQ_INT(pose_of(b, gnd, &p), 0);
+    T_ASSERT(fabs(p.lat - LAT0 - 0.1) < 1e-6);
+
+    T_CASE("adapter: what a client says before it knows that its session was ended is not for the next login");
+    a->lazy = 1;
+    m = msg(OA_MSG_KILL, OA_TO_PEER, NULL, "Bye");
+    m.target_name = gnd;
+    T_EQ_INT(hub_send(s->hb, &m), 0);
+    h_run(&h, 2 * SEC);
+    a_place(a, 5, 119550, LAT0, LON0); /* it has not taken the OFFLINE yet */
+    a->lazy = 0;
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(a->ev[a->nev - 1u].type, OA_EV_OFFLINE);
+    T_EQ_INT(a->ev[a->nev - 1u].code, OA_OFF_KILLED);
+    ma = a->nev;
+    mb = b->nev;
+    T_EQ_INT(a_login_pw(a, OA_OBSERVER, "EIDW_OBS", 1005, 1, "pw"), 0);
+    h_run(&h, 4 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_EQ_INT(count(a, ma, OA_EV_OFFLINE, NULL), 0);
+    T_ASSERT(find_msg(b, mb, OA_MSG_ATC_CONFIG, "EIDW_OBS") == NULL);
+    m.target_name = "EIDW_OBS";
+    T_EQ_INT(hub_send(s->hb, &m), 0);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(state_of(a), 0);
+    a_place(a, 4, 118600, LAT0, LON0); /* now it knows: this is for the next one */
+    h_run(&h, 1 * SEC);
+    a_atc(a, "EIDW_TWR", 1005);
+    h_run(&h, 3 * SEC);
+    r = find_msg(b, mb, OA_MSG_ATC_CONFIG, "EIDW_TWR");
+    T_ASSERT(r != NULL && r->facility == 4 && r->freq == 118600);
+    h_free(&h);
+
+    T_CASE("adapter: two logins in a row, before the library has seen the first: each gets what was said about it");
+    {
+        hub *hb = hub_new(NULL, NULL);
+        oa_login l;
+        oa_controller pos, got;
+        oa_own o, f;
+        uint64_t t = 0;
+        memset(&l, 0, sizeof l);
+        l.size = sizeof l;
+        l.role = OA_ATC;
+        l.callsign = "EIDW_APP";
+        l.password = "pw";
+        l.cid = 1005;
+        memset(&pos, 0, sizeof pos);
+        pos.size = sizeof pos;
+        pos.ncentres = 1;
+        memset(&o, 0, sizeof o);
+        o.size = sizeof o;
+        T_EQ_INT(hub_connect(hb, &l), 0); /* 1 */
+        pos.facility = 5;
+        o.squawk = 1000;
+        o.teleported = 1;
+        T_EQ_INT(hub_set_controller(hb, &pos) + hub_set_own(hb, &o, 10), 0);
+        hub_disconnect(hb);
+        T_EQ_INT(hub_connect(hb, &l), 0); /* 2 */
+        T_ASSERT(!hub_take_controller(hb, 1, &got) && !hub_take_controller(hb, 2, &got));
+        T_ASSERT(!hub_take_own(hb, 1, &f, &t) && !hub_take_own(hb, 2, &f, &t));
+        pos.facility = 0;
+        o.squawk = 2000;
+        o.teleported = 0;
+        T_EQ_INT(hub_set_controller(hb, &pos) + hub_set_own(hb, &o, 20), 0);
+        T_ASSERT(!hub_take_controller(hb, 1, &got) && !hub_take_own(hb, 1, &f, &t)); /* the library is still at 1 */
+        T_ASSERT(hub_take_controller(hb, 2, &got) && got.facility == 0);
+        T_ASSERT(hub_take_own(hb, 2, &f, &t) && f.squawk == 2000 && f.teleported == 0 && t == 20);
+        hub_free(hb);
+    }
+
+    T_CASE("adapter: a pilot logs off at one airport and on at another: nobody sees the old place");
+    /* 0: the simulator is loading; 1: it still gave frames for a while after the logoff; 2: it is there before
+     * the login; 3: the last session's frame says teleported, and nothing more comes; 4: on again at once;
+     * 5: there is one frame before the login, and no other */
+    for (k = 0; k < 6; k++) {
+        h_init(&h, 32u + (unsigned)k);
+        a = a_new(&h, NULL);
+        b = a_new(&h, with_positions);
+        a_pilot(a, "EIN1", 1003);
+        a_pilot(b, "BAW1", 1004);
+        a->measured = 1;
+        a_fly(a, parked, 30);
+        a_fly(b, parked2, 10);
+        h_run(&h, 5 * SEC);
+        T_EQ_INT(pose_of(b, "EIN1", &p), 0);
+        was = find(a, 0, OA_EV_ONLINE, NULL, 0)->session;
+        if (k != 1)
+            a->fly = NULL;
+        if (k == 3) {
+            oa_own o;
+            memset(&o, 0, sizeof o);
+            o.size = sizeof o;
+            o.teleported = o.have_velocity = 1;
+            o.squawk = 1200;
+            parked(0.0, &o);
+            T_EQ_INT(hub_set_own(a->hb, &o, a_now(a)), 0);
+        }
+        hub_disconnect(a->hb);
+        h_run(&h, k == 4 ? 1 * SEC : 2 * SEC);
+        a->fly = NULL;
+        if (k != 4)
+            h_run(&h, 5 * SEC);
+        if (k == 2 || k == 5)
+            a_fly(a, elsewhere, 30);
+        h_run(&h, 20 * MS);
+        if (k == 5)
+            a->fly = NULL;
+        h_run(&h, 200 * MS);
+        ma = a->nev;
+        mb = b->nev;
+        a_pilot(a, "EIN1", 1003);
+        if (k != 2 && k != 5) {
+            T_EQ_INT(seen_at_old(&h, b, "EIN1", 5 * SEC, &first), -1); /* not there: nobody knows where it is */
+            T_EQ_INT(state_of(a), 2);
+            a_fly(a, elsewhere, 30);
+        }
+        T_EQ_INT(seen_at_old(&h, b, "EIN1", 5 * SEC, &first), 0);
+        if (getenv("ADAPTER_VERBOSE"))
+            fprintf(stderr, "next login %d: seen at the new airport after %d ms\n", k, (int)(first / 1000u));
+        T_ASSERT(first != 0 && first < 2 * SEC);
+        T_ASSERT(find(a, ma, OA_EV_ONLINE, NULL, 0)->session != was);
+        T_EQ_INT(count(b, mb, OA_EV_PEER_APPEAR, "EIN1"), 1);
+        r = find(b, mb, OA_EV_PEER_APPEAR, "EIN1", 0);
+        T_ASSERT(r != NULL && fabs(north_m(r->pose.lat) - THERE_M) < 1.0 && r->pose.squawk == 4321);
+        T_EQ_INT(pose_of(b, "EIN1", &p), 0);
+        T_ASSERT(fabs(north_m(p.lat) - THERE_M) < 1.0 && !p.paused && p.gs_kt == 0.0);
+        h_free(&h);
+    }
+
+    T_CASE("adapter: back within the hold at another airport: it stands at the old one, then it is at the new one");
+    /* The first frame comes 0: before oa_connect; 1: 5 s after; 2: while there is no server; 3: in flight, and
+     * the simulator does not say how fast */
+    for (k = 0; k < 4; k++) {
+        int jumps = 0, back = 0, there_ = 0;
+        uint64_t t0, at_new = 0;
+        double kt = 0.0;
+        h_init(&h, 36u + (unsigned)k);
+        a = a_new(&h, NULL);
+        b = a_new(&h, NULL);
+        a_pilot(a, "EIN1", 1003);
+        a_pilot(b, "BAW1", 1004);
+        a->measured = 1;
+        a_fly(a, straight, 30);
+        a_fly(b, parked2, 10);
+        h_run(&h, 5 * SEC);
+        a->fly = NULL;
+        hub_abandon(a->hb);
+        h_run(&h, 8 * SEC);
+        mb = b->nev;
+        if (k == 0)
+            a_fly(a, elsewhere, 30);
+        h_run(&h, 100 * MS);
+        a_pilot(a, "EIN1", 1003);
+        if (k > 0) {
+            T_EQ_INT(seen_at_old(&h, b, "EIN1", 5 * SEC, &first), 250);
+            T_EQ_INT(pose_of(b, "EIN1", &p), 0);
+            T_ASSERT(p.paused && p.gs_kt == 0.0); /* it did not come alive there again */
+            if (k == 2) {
+                server_down(&h);
+                h_run(&h, 1 * SEC);
+            }
+            a->measured = k != 3;
+            a_fly(a, k == 3 ? elsewhere_flying : elsewhere, 30);
+            if (k == 2)
+                server_up(&h);
+        }
+        t0 = h.sm.now;
+        while (h.sm.now < t0 + 12 * SEC) {
+            h_run(&h, 20 * MS);
+            if (pose_of(b, "EIN1", &p) != 0)
+                continue;
+            jumps += p.teleported;
+            if (north_m(p.lat) > THERE_M / 2) {
+                there_ = 1;
+                if (at_new == 0) {
+                    at_new = h.sm.now - t0;
+                    kt = p.gs_kt;
+                }
+            } else
+                back += there_;
+        }
+        if (getenv("ADAPTER_VERBOSE"))
+            fprintf(stderr, "held %d: seen at the new airport after %d ms, %d times teleported, %d times back\n", k,
+                    (int)(at_new / 1000u), jumps, back);
+        T_ASSERT(at_new != 0 && at_new < (k == 2 ? 10 * SEC : 1500 * MS));
+        T_EQ_INT(jumps, 1);
+        T_EQ_INT(back, 0);
+        T_EQ_INT(count(b, mb, OA_EV_PEER_LEAVE, NULL) + count(b, mb, OA_EV_PEER_APPEAR, NULL), 0);
+        T_ASSERT(fabs(north_m(p.lat) - THERE_M) < 1.0 && !p.paused && p.squawk == 4321);
+        T_ASSERT(k != 3 || kt > 200.0); /* not first standing, then flying */
+        h_free(&h);
+    }
+}
+
 static void test_kill(void)
 {
     ah h;
@@ -1252,6 +1615,31 @@ static void test_kill(void)
     h_run(&h, 1 * SEC);
     T_ASSERT(find_msg(b, 0, OA_MSG_ERROR, "SERVER") != NULL);
     h_free(&h);
+
+    /* Under the address sanitizer: the end of the connection must not be
+     * reported to a session that is being freed. */
+    T_CASE("adapter: the server ends the session, and the program ends before the connection does");
+    {
+        unsigned k;
+        for (k = 0; k < 40; k++) {
+            v2_msg again;
+            h_init(&h, 700u + k);
+            a = a_new(&h, NULL);
+            a_pilot(a, "EIN1", 1003);
+            a_fly(a, parked, 10);
+            h_run(&h, 3 * SEC);
+            T_EQ_INT(state_of(a), 2);
+            v2_msg_init(&again, V2_MSG_LOGIN);
+            again.u.login.auth = V2_AUTH_PASSWORD;
+            again.u.login.cid = 1003;
+            again.u.login.role = V2_ROLE_PILOT;
+            again.u.login.label = slice_cstr("EIN1");
+            T_EQ_INT(v2c_send(acore_v2c(a->a), &again), 0);
+            h.sn->out.loss = 0.5;
+            h_run(&h, 100 * MS + k * 10u * MS);
+            h_free(&h); /* a second login is refused, and that is fatal */
+        }
+    }
 }
 
 static void test_names(void)
@@ -2013,6 +2401,304 @@ static void test_first_seconds(void)
             }
 }
 
+/* ---- whatever the simulator does, the server refuses nothing ---- */
+
+typedef struct {
+    const char *name;
+    int ground;       /* parked, else 120 m/s east at 4 km */
+    double up_ft, up2_ft, east_m; /* at once, 3 s later, at once */
+    double slew_n, slew_u;        /* m/s that the speeds do not say */
+    double rate;                  /* of the simulator's clock; 0: 1 */
+    int flag;                     /* the simulator says teleported; 2: says paused */
+    int gone;                     /* no frames for this many s */
+    int off;                      /* the server cannot be reached meanwhile, s */
+    int crash;                    /* the program starts anew and resumes */
+    int turns;                    /* banks to and fro from then on, so fast: updates as often as it may */
+    int lossy;                    /* a tenth of all packets is lost: one may be refused, never a series */
+    int marks;                    /* most jumps others may see; -1: any, and the place may be off (the speeds were) */
+    int loose;                    /* the place may be off, though */
+} stunt;
+
+static const stunt *act;
+static double act_at; /* s; 0: not yet */
+
+static void stunts(double t, oa_own *o)
+{
+    double el = act_at > 0 && t > act_at ? t - act_at : 0.0, r = act->rate > 0 ? act->rate : 1.0, v, up = 0.0;
+    int on = el > 0.0;
+    if (act->ground)
+        parked(t, o);
+    else
+        straight(act_at > 0 ? act_at + el * r : t, o);
+    v = act->ground ? 0.0 : 3000.0;
+    if (on)
+        up = act->up_ft * 0.3048 + (el > 3.0 ? act->up2_ft * 0.3048 : 0.0) + act->slew_u * el;
+    o->alt_ft += (v + up) / 0.3048;
+    if (on) {
+        o->lat += act->slew_n * el / M_DEG;
+        o->lon += act->east_m / (M_DEG * cos(LAT0 * DEG));
+        o->teleported = act->flag == 1 && el < 0.05;
+        o->paused = act->flag == 2;
+        if (act->turns) {
+            o->bank = 40.0 * sin(act->turns * el);
+            o->bank_rate = 40.0 * act->turns * cos(act->turns * el);
+        }
+    }
+}
+
+/* Beside the pilot's old course, 100 m away, and stays on it. */
+static void beside(double t, oa_own *o)
+{
+    if (act->ground) {
+        parked2(t, o);
+        return;
+    }
+    straight(t, o);
+    o->lat += 100.0 / M_DEG;
+    o->alt_ft += 3000.0 / 0.3048;
+}
+
+/* 300 m/s down in truth and speeds, then out of it with 8 g. */
+static void diving(double t, oa_own *o)
+{
+    double el = act_at > 0 && t > act_at ? t - act_at : 0.0, w = 80.0 / 300.0, a, down, along;
+    if (el < 20.0) {
+        a = 0.0;
+        down = 300.0 * el;
+        along = 0.0;
+    } else {
+        a = (el - 20.0) * w > 90.0 * DEG ? 90.0 * DEG : (el - 20.0) * w;
+        down = 6000.0 + 300.0 / w * sin(a);
+        along = 300.0 / w * (1.0 - cos(a)) + (a >= 90.0 * DEG ? 300.0 * (el - 20.0 - a / w) : 0.0);
+    }
+    at_enu(0.0, along, 12000.0 - down, o);
+    o->heading = 90.0;
+    o->pitch = a / DEG - 90.0;
+    if (act_at > 0) {
+        o->ve = 300.0 * sin(a);
+        o->vu = -300.0 * cos(a);
+    }
+}
+
+static int marks_seen(const at *t, size_t mark, const char *cs)
+{
+    int n = 0;
+    size_t i;
+    for (i = mark; i < t->nev; i++)
+        n += t->ev[i].type == OA_EV_POSITION && strcmp(t->ev[i].peer.callsign, cs) == 0 && t->ev[i].pose.teleported;
+    return n;
+}
+
+/* The list of a network of 16 servers: with it the answer to a login no longer
+ * fits into one packet. */
+static void many_edges(v2srv *v)
+{
+    static const char key[32] = {1};
+    char host[V2_MAX_EDGES][40];
+    v2_msg m;
+    buf b;
+    unsigned i;
+    v2_msg_init(&m, V2_MSG_EDGE_LIST);
+    m.u.edge_list.serial = 1;
+    m.u.edge_list.count = V2_MAX_EDGES;
+    for (i = 0; i < V2_MAX_EDGES; i++) {
+        (void)snprintf(host[i], sizeof host[i], "edge-%02u.a-large-network.example.net", i);
+        m.u.edge_list.e[i].edge = (uint16_t)(i + 1u);
+        m.u.edge_list.e[i].flags = V2_EDGE_RELAY; /* none to change to */
+        m.u.edge_list.e[i].host = slice_cstr(host[i]);
+        m.u.edge_list.e[i].port = 6810;
+        m.u.edge_list.e[i].key = slice_make(key, 32);
+    }
+    m.u.edge_list.sig = slice_make("", 0);
+    buf_init(&b, V2_MSG_MAX);
+    T_EQ_INT(v2_msg_encode(&b, &m), V2_MSG_OK);
+    T_ASSERT(b.len > 1000u);
+    v2srv_set_edge_list(v, (const uint8_t *)b.p, b.len);
+    buf_free(&b);
+}
+
+static void test_jumps(void)
+{
+    static const stunt ACTS[] = {
+        {.name = "10,000 ft up in flight", .up_ft = 10000, .marks = 1},
+        {.name = "10,000 ft down in flight", .up_ft = -10000, .marks = 1},
+        {.name = "10,000 ft up on the ground", .ground = 1, .up_ft = 10000, .marks = 1},
+        {.name = "10,000 ft down on the ground", .ground = 1, .up_ft = -10000, .marks = 1},
+        {.name = "up, and down again after 3 s", .up_ft = 10000, .up2_ft = -10000, .marks = 2},
+        {.name = "up twice", .up_ft = 7750, .up2_ft = 7750, .marks = 2},
+        {.name = "20 km away", .east_m = 20000, .marks = 1},
+        {.name = "20 km away, and it says so", .east_m = 20000, .flag = 1, .marks = 1},
+        {.name = "20 km away on the ground", .ground = 1, .east_m = 20000, .marks = 1},
+        {.name = "up while the server cannot be reached", .up_ft = 10000, .off = 14, .marks = 1},
+        {.name = "20 km away while the server cannot be reached", .east_m = 20000, .off = 14, .marks = 1},
+        {.name = "slewed sideways at 500 m/s", .slew_n = 500, .marks = 1, .loose = 1},
+        {.name = "slewed up at 200 m/s", .slew_u = 200, .marks = 1},
+        {.name = "falls through the ground at 250 m/s", .ground = 1, .slew_u = -250, .loose = 1},
+        {.name = "falls from 4 km and through the ground", .slew_u = -250, .loose = 1},
+        {.name = "4 times the rate", .rate = 4, .marks = 1},
+        {.name = "16 times the rate", .rate = 16, .marks = -1},
+        {.name = "16 times the rate, and packets are lost", .rate = 16, .lossy = 1, .marks = -1},
+        {.name = "half the rate", .rate = 0.5},
+        {.name = "paused, and it says so", .rate = 0.0001, .flag = 2, .marks = 0},
+        {.name = "paused, and it does not", .rate = 0.0001},
+        {.name = "no frames for 20 s, then as if nothing were", .gone = 20, .marks = 1},
+        {.name = "a new flight: 20 s nothing, then on the ground elsewhere", .gone = 20, .east_m = -30000,
+         .up_ft = -12900, .marks = 1},
+        {.name = "crashed, and back at another place", .crash = 1, .east_m = 20000, .marks = 2},
+        {.name = "crashed, and back in a turn", .crash = 1, .east_m = 20000, .turns = 1, .marks = 2},
+    };
+    size_t i;
+    unsigned near, measured;
+    for (i = 0; i < sizeof ACTS / sizeof ACTS[0] + 1u; i++)
+        for (near = 0; near < 2; near++)
+            for (measured = 0; measured < 2; measured++) {
+                static const stunt DIVE = {.name = "a dive at 300 m/s, and out of it with 8 g", .marks = 0};
+                int dive = i == sizeof ACTS / sizeof ACTS[0], n, bad;
+                path_fn fly = dive ? diving : stunts;
+                size_t mark;
+                char what[128];
+                oa_pose p;
+                oa_own o;
+                ah h;
+                at *a, *b;
+                act = dive ? &DIVE : &ACTS[i];
+                act_at = 0;
+                (void)snprintf(what, sizeof what, "adapter: %s, %s, %s", act->name,
+                               near ? "someone near" : "nobody near", measured ? "speeds given" : "no speeds");
+                T_CASE(what);
+                h_init(&h, 300u + (unsigned)i);
+                a = a_new(&h, with_resume);
+                b = a_new(&h, with_positions);
+                a->measured = (int)measured;
+                a_pilot(a, "EIN1", 1003);
+                a_fly(a, fly, 30);
+                if (near) {
+                    a_pilot(b, "BAW1", 1004);
+                    a_fly(b, beside, 10);
+                }
+                h_run(&h, 12 * SEC);
+                h.sn->out.loss = act->lossy ? 0.1 : 0.0;
+                T_EQ_INT(state_of(a), 2);
+                mark = b->nev;
+                act_at = secs(&h, h.sm.now);
+                if (act->off) {
+                    h.sn->ep = NULL;
+                    h_run(&h, (uint64_t)act->off * SEC);
+                    h.sn->ep = v2srv_endpoint(h.v);
+                }
+                if (act->gone) {
+                    a->fly = NULL;
+                    h_run(&h, (uint64_t)act->gone * SEC);
+                    a->fly = fly;
+                }
+                if (act->crash) {
+                    astate_resume keep = a->saved;
+                    T_ASSERT(a->have_saved);
+                    a_kill(a);
+                    h_run(&h, 2 * SEC);
+                    a = a_new(&h, with_resume);
+                    a->saved = keep;
+                    a->have_saved = 1;
+                    a->measured = (int)measured;
+                    a_pilot(a, "EIN1", 1003);
+                    a_fly(a, fly, 30);
+                }
+                h_run(&h, 45 * SEC);
+                bad = rejected(&h);
+                n = marks_seen(b, mark, "EIN1");
+                T_ASSERT(bad <= (act->lossy ? 5 : 0));
+                T_EQ_INT(state_of(a), 2);
+                T_EQ_INT(count(a, 0, OA_EV_OFFLINE, NULL), 0);
+                if (!near) { /* who comes now sees where it is */
+                    a_pilot(b, "BAW1", 1004);
+                    if (act->crash) /* the new run was told how often it may send */
+                        T_EQ_INT(acore_v2c(a->a) ? (int)v2c_demand(acore_v2c(a->a))->tier : -1, V2_TIER_NOBODY);
+                    a_fly(b, beside, 10);
+                    h_run(&h, 5 * SEC);
+                    T_ASSERT(rejected(&h) == 0 || act->lossy);
+                }
+                memset(&o, 0, sizeof o);
+                fly(secs(&h, h.sm.now), &o);
+                if (o.alt_ft < V2_ALT_MIN / 30.48)
+                    o.alt_ft = V2_ALT_MIN / 30.48; /* no one is told of deeper ones */
+                if (fabs(o.lon - LON0) < 0.6) {
+                    T_EQ_INT(pose_of(b, "EIN1", &p), 0);
+                    if (getenv("ADAPTER_VERBOSE") || bad)
+                        fprintf(stderr, "%-90s refused %d, seen jumping %d, off by %.1f m, %.0f ft\n", what, bad, n,
+                                apart_m(&p, fly, secs(&h, h.sm.now)), p.alt_ft - o.alt_ft);
+                    if (act->marks >= 0)
+                        T_ASSERT(n <= act->marks + (measured || act->loose ? 0 : 1));
+                    if (act->marks >= 0 && !act->loose)
+                        T_ASSERT(fabs(p.alt_ft - o.alt_ft) < 100.0 && apart_m(&p, fly, secs(&h, h.sm.now)) < 60.0);
+                }
+                h_free(&h);
+            }
+
+    /* Without the server's DEMAND the new run would send as often as after a
+     * login. It comes with the answer to the login, in the same packet, and if
+     * that is lost, both go again together. */
+    T_CASE("adapter: crashed, and back in a turn, on a slow path or with losses: nothing is refused");
+    for (i = 0; i < 80; i++) {
+        static const stunt TURN = {.turns = 8};
+        astate_resume keep;
+        size_t k;
+        ah h;
+        at *a;
+        act = &TURN;
+        act_at = 0;
+        h_init(&h, 1100u + (unsigned)i);
+        if (i >= 40)
+            many_edges(h.v);
+        a = a_new(&h, with_resume);
+        a->measured = 1;
+        a_pilot(a, "EIN1", 1003);
+        a_fly(a, stunts, 30);
+        h_run(&h, 12 * SEC);
+        keep = a->saved;
+        a_kill(a);
+        act_at = secs(&h, h.sm.now);
+        h_run(&h, 2 * SEC);
+        a = a_new(&h, with_resume);
+        a->saved = keep;
+        a->have_saved = 1;
+        a->measured = 1;
+        a_pilot(a, "EIN1", 1003);
+        a_fly(a, stunts, 30);
+        h_run(&h, 1);
+        for (k = 0; k < h.sm.nnodes; k++)
+            h.sm.nodes[k].out.delay_us = (i % 2u ? 150u : 25u) * MS;
+        h.sn->out.loss = i % 40u >= 2 ? 0.4 : 0.0; /* of what the server sends */
+        h_run(&h, 6 * SEC);
+        T_ASSERT(state_of(a) == 2 || i % 40u >= 2);
+        T_EQ_INT(count(a, 0, OA_EV_OFFLINE, NULL), 0);
+        T_EQ_INT(rejected(&h), 0);
+        h_free(&h);
+    }
+
+    T_CASE("adapter: 16 times the rate, and a third of all packets is lost: never a series of refusals");
+    for (i = 0; i < 40; i++) {
+        static const stunt FAST = {.rate = 16};
+        ah h;
+        at *a, *b;
+        act = &FAST;
+        act_at = 0;
+        h_init(&h, 900u + (unsigned)i);
+        a = a_new(&h, NULL);
+        b = a_new(&h, NULL);
+        a->measured = 1;
+        a_pilot(a, "EIN1", 1003);
+        a_pilot(b, "BAW1", 1004);
+        a_fly(a, stunts, 30);
+        a_fly(b, beside, 10);
+        h_run(&h, 12 * SEC);
+        act_at = secs(&h, h.sm.now);
+        h.sn->out.loss = 0.3;
+        h_run(&h, 20 * SEC);
+        T_ASSERT(rejected(&h) <= 10);
+        h_free(&h);
+    }
+}
+
 static void test_stand(void)
 {
     ah h;
@@ -2174,6 +2860,24 @@ static void test_track(void)
         T_ASSERT(p.squawk == 7000 && p.lights == o.lights && p.config == o.config && p.flaps == 40 && p.engines == 3);
     }
     sim_free(&rng);
+    T_CASE("adapter: a jump in height, and a fall below the deepest height there is");
+    for (i = 0; i < 2; i++) {
+        unsigned k;
+        track_init(&t);
+        memset(&o, 0, sizeof o);
+        o.size = sizeof o;
+        o.lat = LAT0;
+        o.lon = LON0;
+        o.on_ground = (int32_t)i;
+        o.have_velocity = 1;
+        o.vu = -26.0 * 0.3048 * 30.0;
+        for (k = 0; k < 1000; k++) {
+            o.alt_ft = 3000.0 - k * 26.0 + (k >= 60 ? 10000.0 : 0.0); /* at -4,900 ft after 23 s */
+            T_EQ_INT(track_feed(&t, &o, SEC + k * 33333u, 5000u + k * 33u, &m), 0);
+            T_EQ_INT((m.flags & V2_MF_TELEPORT) != 0, k == 60);
+        }
+        T_EQ_INT(m.alt, V2_ALT_MIN);
+    }
     T_CASE("adapter: frames that are no position are refused");
     o.lat = nan("");
     T_EQ_INT(track_feed(&t, &o, 2 * SEC, 6000, &m), -1);
@@ -2189,6 +2893,333 @@ static void test_track(void)
         T_EQ_INT(track_squawk_in(1280, &c), -1);
         T_EQ_INT(track_squawk_in(-1, &c), -1);
     }
+}
+
+/* ---- the simulator's speeds and its positions ---------------------------------------------------- */
+
+/* An aircraft in a simulator with an earth of its own. */
+typedef struct {
+    double a, b;               /* the earth's radii, m; a == b: a sphere */
+    double lat, lon, alt;      /* degrees, m */
+    double course, v, vu;      /* degrees, m/s */
+    double turn;               /* degrees/s */
+    int axes;                  /* the speeds are along the axes of a point on a sphere: */
+    double axes_lat, axes_lon;
+} craft;
+
+static void craft_fly(craft *w, double dt)
+{
+    double left = dt, h, s, r, n, e, lat;
+    while (left > 1e-9) {
+        h = left > 0.05 ? 0.05 : left;
+        left -= h;
+        w->course += w->turn * h / 2.0;
+        s = 1.0 - (1.0 - w->b * w->b / (w->a * w->a)) * sin(w->lat * DEG) * sin(w->lat * DEG);
+        r = w->a / sqrt(s);
+        n = w->v * cos(w->course * DEG) * h / (r * w->b * w->b / (w->a * w->a) / s + w->alt);
+        e = w->v * sin(w->course * DEG) * h / (r + w->alt);
+        lat = w->lat;
+        w->lat += n / DEG;
+        w->lon += e / cos((lat + w->lat) / 2.0 * DEG) / DEG;
+        w->alt += w->vu * h;
+        w->course += w->turn * h / 2.0;
+    }
+}
+
+/* What it hands over. */
+static void craft_frame(const craft *w, oa_own *o)
+{
+    double n = w->v * cos(w->course * DEG), e = w->v * sin(w->course * DEG), u = w->vu;
+    memset(o, 0, sizeof *o);
+    o->size = sizeof *o;
+    o->have_velocity = 1;
+    o->lat = w->lat;
+    o->lon = remainder(w->lon, 360.0);
+    o->alt_ft = w->alt / 0.3048;
+    o->heading = fmod(w->course + 360.0, 360.0);
+    if (w->axes) {
+        double la = w->lat * DEG, l0 = w->axes_lat * DEG, d = (w->lon - w->axes_lon) * DEG;
+        double out = u * cos(la) - n * sin(la); /* from the earth's axis, at the aircraft */
+        double x = out * cos(d) - e * sin(d), z = n * cos(la) + u * sin(la);
+        e = out * sin(d) + e * cos(d);
+        n = z * cos(l0) - x * sin(l0);
+        u = z * sin(l0) + x * cos(l0);
+    }
+    o->vn = n;
+    o->ve = e;
+    o->vu = u;
+}
+
+typedef struct {
+    craft w;
+    track t;
+    v2_motion m, raw;          /* raw: with the speeds as they were given */
+    v2_filter f, fraw;
+    unsigned sent, sentraw;    /* corrections: not counting refreshes */
+    sim rng;
+    double clock, late, rate;  /* s; how late frames arrive at most, s; of the simulator */
+    double accel;              /* the largest between two frames, m/s^2 */
+} flight;
+
+static void flight_start(flight *f, double a, double b, double lat, double alt, double course, double v, uint64_t seed)
+{
+    v2_demand d;
+    memset(f, 0, sizeof *f);
+    f->w.a = a;
+    f->w.b = b;
+    f->w.lat = lat;
+    f->w.lon = 179.9; /* across the date line, some of them */
+    f->w.alt = alt;
+    f->w.course = course;
+    f->w.v = v;
+    f->clock = 100.0;
+    f->late = 0.010;
+    f->rate = 1.0;
+    track_init(&f->t);
+    sim_init(&f->rng, seed);
+    v2_demand_default(V2_TIER_C, 0, &d);
+    v2_filter_init(&f->f, NULL);
+    v2_filter_init(&f->fraw, NULL);
+    v2_filter_set_demand(&f->f, &d);
+    v2_filter_set_demand(&f->fraw, &d);
+}
+
+static unsigned corrected(v2_filter *f, const v2_motion *m)
+{
+    v2_motion out;
+    unsigned why = v2_filter_step(f, m, &out);
+    if (why)
+        v2_filter_commit(f, &out);
+    return (why & (V2_TRIG_DIVERGE | V2_TRIG_LOOKAHEAD)) != 0;
+}
+
+static void flight_hand(flight *f, const oa_own *o, double late)
+{
+    double at = f->clock + late;
+    uint64_t us = (uint64_t)(at * 1e6);
+    v2_motion was = f->m;
+    T_EQ_INT(track_feed(&f->t, o, us, (uint32_t)(us / 1000u), &f->m), 0);
+    f->raw = f->m;
+    f->raw.vn = (int32_t)lround(o->vn * 100.0);
+    f->raw.ve = (int32_t)lround(o->ve * 100.0);
+    f->raw.vu = (int32_t)lround(o->vu * 100.0);
+    if (was.t0 != 0 && f->w.turn == 0.0) {
+        double a = hypot(hypot(f->m.vn - was.vn, f->m.ve - was.ve), f->m.vu - was.vu) / 100.0 * 30.0;
+        f->accel = a > f->accel ? a : f->accel;
+    }
+    f->sent += corrected(&f->f, &f->m);
+    f->sentraw += corrected(&f->fraw, &f->raw);
+}
+
+/* How far the place m says for 9 s from now is off the one the aircraft then
+ * has, by the clock: along its way there and across, on the map and in height. */
+static double ahead(const flight *f, const v2_motion *m)
+{
+    craft w = f->w;
+    v2_pose p;
+    double n, e, u;
+    craft_fly(&w, 9.0 * f->rate);
+    v2_model(m, m->t0 + 9000u, &p);
+    offset_m(p.lat * (360.0 / 4294967296.0) - 90.0, 0.0, w.lat, 0.0, &n, &e);
+    e = remainder(p.lon * (360.0 / 4294967296.0) - w.lon, 360.0) * M_DEG * cos(w.lat * DEG);
+    u = p.alt / 100.0 - w.alt;
+    return hypot(hypot(n, e), u);
+}
+
+/* Flies on for secs; the worst forecast of its frames, one each second. */
+static double flight_go(flight *f, double secs, double *raw)
+{
+    double worst = 0.0, x;
+    unsigned i, n = (unsigned)(secs * 30.0 + 0.5);
+    oa_own o;
+    if (raw != NULL)
+        *raw = 0.0;
+    for (i = 0; i < n; i++) {
+        craft_fly(&f->w, f->rate / 30.0);
+        f->clock += 1.0 / 30.0;
+        craft_frame(&f->w, &o);
+        if (f->w.turn != 0.0)
+            o.yaw_rate = f->w.turn;
+        flight_hand(f, &o, sim_uniform(&f->rng) * f->late);
+        if (i % 30u != 29u)
+            continue;
+        x = ahead(f, &f->m);
+        worst = x > worst ? x : worst;
+        x = ahead(f, &f->raw);
+        if (raw != NULL && x > *raw)
+            *raw = x;
+    }
+    return worst;
+}
+
+#define WGS84 6378137.0, 6356752.314
+#define SPHERE(r) (r), (r)
+
+static void test_speeds(void)
+{
+    static const struct {
+        double a, b, off; /* what the speeds as given are off by at least, in 9 s at 250 kt */
+    } EARTHS[] = {{WGS84, 0.8}, {SPHERE(6378145.0), 1.2}, {SPHERE(6371000.0), 0.0}};
+    static const double LATS[] = {0.0, 53.42, 70.0}, ALTS[] = {100.0, 10668.0};
+    flight f;
+    double raw, d, start;
+    unsigned e, la, al, c, i;
+
+    T_CASE("adapter: others see an aircraft go where its simulator takes it, whatever earth that has");
+    for (e = 0; e < 3; e++)
+        for (la = 0; la < 3; la++)
+            for (al = 0; al < 2; al++)
+                for (c = 0; c < 4; c++) {
+                    flight_start(&f, EARTHS[e].a, EARTHS[e].b, LATS[la], ALTS[al], c * 90.0, 128.6, 100u * e + 10u * la + c);
+                    d = flight_go(&f, 20.0, &raw);
+                    T_ASSERT(d <= raw + 0.3); /* never worse than with the speeds as given */
+                    T_ASSERT(f.accel < 0.65); /* and no step in them: 2 cm/s from frame to frame */
+                    d = flight_go(&f, 40.0, &raw);
+                    T_ASSERT(d < 0.3);
+                    T_ASSERT(raw >= EARTHS[e].off);
+                    sim_free(&f.rng);
+                }
+
+    T_CASE("adapter: an even flight needs no corrections");
+    flight_start(&f, WGS84, 53.42, 10668.0, 90.0, 247.0, 7);
+    f.late = 0.004; /* the filter itself looks ahead by one frame's error, and so takes more for a drift */
+    (void)flight_go(&f, 20.0, NULL);
+    f.sent = f.sentraw = 0;
+    (void)flight_go(&f, 120.0, NULL);
+    T_EQ_INT((int)f.sent, 0);
+    T_ASSERT(f.sentraw >= 10u);
+    sim_free(&f.rng);
+
+    T_CASE("adapter: a simulator whose axes are turned and tilted, and move");
+    for (c = 0; c < 8; c++) {
+        flight_start(&f, SPHERE(6378145.0), 53.42, 1000.0, c * 45.0, 128.6, c);
+        f.w.axes = 1; /* turned by 1 degree, tilted by 0.7 to the east and 0.7 to the north */
+        f.w.axes_lat = 52.72;
+        f.w.axes_lon = 178.65;
+        (void)flight_go(&f, 20.0, NULL);
+        d = flight_go(&f, 40.0, &raw);
+        T_ASSERT(d < 0.8 && raw > 15.0);
+        f.w.axes_lon = 180.15;
+        (void)flight_go(&f, 16.0, NULL);
+        d = flight_go(&f, 40.0, &raw);
+        T_ASSERT(d < 0.8 && raw > 2.0);
+        sim_free(&f.rng);
+    }
+
+    T_CASE("adapter: a turn takes the correction along");
+    for (e = 0; e < 2; e++) {
+        flight_start(&f, EARTHS[e].a, EARTHS[e].b, 53.42, 1000.0, 90.0, 128.6, 3);
+        f.w.axes = e == 1;
+        f.w.axes_lat = 53.12;
+        f.w.axes_lon = 178.9;
+        (void)flight_go(&f, 40.0, NULL);
+        f.w.turn = -3.0;
+        (void)flight_go(&f, 30.0, NULL);
+        f.w.turn = 0.0;
+        d = flight_go(&f, 15.0, &raw);
+        T_ASSERT(d < (e == 0 ? 2.0 : 6.0));
+        d = flight_go(&f, 20.0, &raw);
+        T_ASSERT(d < 0.5);
+        sim_free(&f.rng);
+    }
+
+    T_CASE("adapter: a simulator that is too slow, or runs at twice the rate, is shown by the clock");
+    for (i = 0; i < 2; i++) {
+        flight_start(&f, WGS84, 53.42, 1000.0, 90.0, 128.6, 11 + i);
+        (void)flight_go(&f, 30.0, NULL);
+        f.rate = i ? 2.0 : 0.9;
+        (void)flight_go(&f, 3.0, NULL);
+        d = flight_go(&f, 27.0, &raw);
+        T_ASSERT(d < 5.0 && raw > 100.0);
+        f.rate = 1.0;
+        (void)flight_go(&f, 3.0, NULL);
+        T_ASSERT(flight_go(&f, 10.0, NULL) < 5.0);
+        T_ASSERT(flight_go(&f, 20.0, NULL) < 0.3);
+        f.rate = i ? 2.0 : 0.9; /* and lands so: the next flight does not begin with that */
+        (void)flight_go(&f, 10.0, NULL);
+        {
+            oa_own o;
+            craft_frame(&f.w, &o);
+            o.on_ground = 1;
+            o.vu = 0.0;
+            f.clock += 1.0 / 30.0;
+            flight_hand(&f, &o, 0.010);
+            T_ASSERT(f.m.vn == f.raw.vn && f.m.ve == f.raw.ve);
+        }
+        sim_free(&f.rng);
+    }
+
+    T_CASE("adapter: a stutter, a late frame and a pause do not make it swing");
+    for (e = 0; e < 3; e += 2)
+        for (i = 0; i < 4; i++) {
+            oa_own o;
+            unsigned k, j;
+            flight_start(&f, EARTHS[e].a, EARTHS[e].b, 53.42, 1000.0, 90.0, 128.6, 20 + i);
+            (void)flight_go(&f, 30.0, NULL);
+            for (k = 0; k < 5; k++) {
+                if (i == 0) { /* the simulator stops for 0.3 s */
+                    f.clock += 0.3;
+                } else if (i == 1) { /* one frame takes 0.28 s to get here, the others behind it are lost */
+                    f.clock += 1.0 / 30.0;
+                    craft_fly(&f.w, 1.0 / 30.0);
+                    craft_frame(&f.w, &o);
+                    flight_hand(&f, &o, 0.277);
+                    craft_fly(&f.w, 9.0 / 30.0);
+                    f.clock += 9.0 / 30.0;
+                } else { /* paused for 5 s; one of them says so, the other gives its speeds on */
+                    for (j = 0; j < 150; j++) {
+                        craft_frame(&f.w, &o);
+                        o.paused = i == 2;
+                        f.clock += 1.0 / 30.0;
+                        flight_hand(&f, &o, sim_uniform(&f.rng) * f.late);
+                    }
+                    T_ASSERT(abs(f.m.vn) < 100 && abs(f.m.ve) < 100); /* others see it stand */
+                }
+                f.accel = 0.0;
+                start = i == 3 ? 3.0 : 0.0;
+                (void)flight_go(&f, start, NULL);
+                d = flight_go(&f, 9.0 - start, &raw);
+                T_ASSERT(d < (i == 3 ? 2.5 : 0.5));
+                if (i < 2)
+                    T_ASSERT(f.accel < 0.65);
+            }
+            sim_free(&f.rng);
+        }
+
+    for (i = 0; i < 20; i++) { /* it sticks again and again, not evenly: no speed is right, so none is made up */
+        unsigned k;
+        if (i == 0) {
+            flight_start(&f, WGS84, 53.42, 1000.0, 90.0, 128.6, 30);
+            (void)flight_go(&f, 30.0, NULL);
+            f.accel = 0.0;
+        }
+        for (k = 0; k < 3; k++) {
+            (void)flight_go(&f, 0.4 + 0.4 * sim_uniform(&f.rng), NULL);
+            f.clock += 0.1;
+        }
+    }
+    T_ASSERT(f.accel < 0.65);
+    (void)flight_go(&f, 7.0, NULL);
+    T_ASSERT(flight_go(&f, 10.0, NULL) < 0.5);
+    sim_free(&f.rng);
+
+    T_CASE("adapter: the date line is no jump");
+    flight_start(&f, WGS84, 53.42, 1000.0, 90.0, 128.6, 41);
+    f.w.lon = 180.0 - 128.6 * 3.0 / (M_DEG * cos(53.42 * DEG)); /* there in 3 s */
+    (void)flight_go(&f, 7.0, NULL);
+    T_ASSERT(f.m.ve != f.raw.ve); /* 5 s are enough, also with it in between */
+    T_ASSERT(flight_go(&f, 10.0, NULL) < 1.5);
+    T_ASSERT(flight_go(&f, 10.0, NULL) < 0.3);
+    sim_free(&f.rng);
+
+    T_CASE("adapter: moved elsewhere, it begins with the speeds as they are given");
+    flight_start(&f, WGS84, 53.42, 1000.0, 90.0, 128.6, 40);
+    (void)flight_go(&f, 30.0, NULL);
+    T_ASSERT(f.m.ve != f.raw.ve);
+    f.w.lat = 1.0;
+    (void)flight_go(&f, 0.1, NULL);
+    T_EQ_INT(f.m.ve, f.raw.ve);
+    sim_free(&f.rng);
 }
 
 /* ---- a client that does not take its events ----------------------------------------------------- */
@@ -3017,7 +4048,7 @@ static void test_abi(void)
         old = theirs_of(old_own);
         memcpy(old, &got, old_own);
         T_EQ_INT(hub_set_own(hb, old, 1), 0);
-        T_ASSERT(hub_take_own(hb, &got, &t) && got.pressure_alt_ft == 1234.0 && got.have_pressure_alt == 1);
+        T_ASSERT(hub_take_own(hb, 0, &got, &t) && got.pressure_alt_ft == 1234.0 && got.have_pressure_alt == 1);
         T_ASSERT(got.have_ground == 0 && got.ground_alt_ft == 0.0 && got.reserved == 0);
         free(old);
         own = theirs_of(sizeof *own + 64u);
@@ -3026,10 +4057,10 @@ static void test_abi(void)
         own->have_ground = 1;
         own->ground_alt_ft = 242.0;
         T_EQ_INT(hub_set_own(hb, own, 1), 0);
-        T_ASSERT(hub_take_own(hb, &got, &t) && got.have_ground == 1 && got.ground_alt_ft == 242.0);
+        T_ASSERT(hub_take_own(hb, 0, &got, &t) && got.have_ground == 1 && got.ground_alt_ft == 242.0);
         own->size = 0;
         T_EQ_INT(hub_set_own(hb, own, 1), 0);
-        T_ASSERT(hub_take_own(hb, &got, &t) && got.ground_alt_ft == 242.0);
+        T_ASSERT(hub_take_own(hb, 0, &got, &t) && got.ground_alt_ft == 242.0);
         free(own);
 
         memset(&l, 0, sizeof l);
@@ -3110,6 +4141,7 @@ void suite_adapter(void)
     test_failover();
     test_resume();
     test_hold();
+    test_next_login();
     test_kill();
     test_names();
     test_first_traffic();
@@ -3118,6 +4150,8 @@ void suite_adapter(void)
     test_device();
     test_p2p();
     test_track();
+    test_speeds();
+    test_jumps();
     test_smooth();
     test_clock();
     test_first_seconds();

@@ -43,14 +43,15 @@ Every quantity is an integer.
 
 The latitude and longitude format is the one the FSD registry already uses. A position therefore moves between the
 FSD side and the v2 side without re-quantization. The earth is a sphere with circumference `C` = 4 003 017 359 cm
-(2π · 6371 km).
+(2π · 6371 km). Velocities are on that sphere. The speeds a simulator gives are on its own earth and can be up to 0.7 %
+more, so a sender corrects them before it uses them (the [adapter library](adapters.md) does).
 
 ## Motion state
 
 | Field | Meaning |
 |---|---|
 | `t0` | network time of the simulator frame sampled |
-| `seq` | per-aircraft sequence number. It increases by one for every new state the owner publishes; the server renumbers nothing |
+| `seq` | per-aircraft sequence number. It increases by one for every new state the owner publishes; the server renumbers nothing. A program that crashed and resumes its session in a new run must go on above the numbers of the last run, or its states are `STALE` (openfsd's client core saves the number with each resume token and goes on 16,384 above it) |
 | `kind` | the model: `STATIC` 0, `LINEAR` 1, `TURN` 2, `FULL` 3 |
 | `flags` | `ON_GROUND` 0x01 (receivers place it on their terrain; vertical terms are zero and ignored), `PAUSED` 0x02 (simulator paused; only with `STATIC`), `TELEPORT` 0x04 (slewed or moved: receivers snap, the validator skips its jump check) |
 | `lat lon alt hdg pitch bank` | the pose at `t0` |
@@ -254,8 +255,12 @@ most 1 token. A send needs 0.8 token and costs 1. A reason that finds no token w
 frame that has one. The 0.8 threshold lets a sender at its ceiling keep the cadence despite frame jitter. The
 server's bucket holds 2, so a sender that follows this rule is never dropped for rate.
 
-**Teleport.** When the simulator reports a teleport, every update for the next 2 s carries `TELEPORT`, so losing one
-packet cannot lose the flag.
+**Teleport.** From a teleport on, every update carries `TELEPORT` until 2 s after the first one that was sent with it,
+and at least the first two do, so losing one packet cannot lose the flag. At a low ceiling that first update may wait
+several seconds for its token. If it is lost and nothing newer has replaced it, the flag is owed again. A simulator
+does not report every teleport, so the sender also applies the server's `JUMP` rule (below) to what it is about to
+send, against its last update and the newest one it knows to have arrived, and sets the flag if the server would refuse
+it.
 
 ## Demand and tiers
 
@@ -341,6 +346,8 @@ an update. Since `t0` cannot go backwards and must stay inside the time window, 
 worth of tokens once.
 
 - A lowered ceiling takes effect after 2 s of grace, which covers the `DEMAND` in flight.
+- When a session resumes on a new connection, the server sends its `DEMAND` again: the sender may be a new run of the
+  program, which knows no demand.
 - Every rejection except `STALE` adds a strike. Strikes decay by one per second, and a sender with more than 20 net
   strikes is disconnected.
 

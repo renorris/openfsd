@@ -175,6 +175,9 @@ int v2_tier_select(uint32_t dist_cm, int32_t closing_cms, int current)
 
 /* ---- filter --------------------------------------------------------------------- */
 
+/* v2_filter.teleport_on: to be sent (again), sent once, sent more often */
+enum { TELE_NONE, TELE_OWED, TELE_ONCE, TELE_SENT };
+
 void v2_filter_params_default(v2_filter_params *p)
 {
     p->yaw_deadband = 728;     /* 0.5 deg/s */
@@ -273,14 +276,14 @@ unsigned v2_filter_step(v2_filter *f, const v2_motion *truth, v2_motion *out)
         f->tok_t = now;
     }
 
-    /* Teleport: the flag rides on every update for a while, so a lost one
-     * cannot leave receivers (or the validator) without it. */
+    /* Teleport: the flag rides on every update for a while from the first one
+     * on, so a lost one cannot leave receivers (or the validator) without it.
+     * That first one may have to wait many seconds for its token. */
     if (truth->flags & V2_MF_TELEPORT) {
-        f->teleport_on = 1;
-        f->teleport_t = now;
+        f->teleport_on = TELE_OWED;
         why |= V2_TRIG_DISCRETE;
-    } else if (f->teleport_on && since(now, f->teleport_t) >= p->teleport_hold_ms) {
-        f->teleport_on = 0;
+    } else if (f->teleport_on == TELE_SENT && since(now, f->teleport_t) >= p->teleport_hold_ms) {
+        f->teleport_on = TELE_NONE;
     }
 
     /* STATIC entry and exit (stopped on the ground, or paused). */
@@ -393,20 +396,65 @@ unsigned v2_filter_step(v2_filter *f, const v2_motion *truth, v2_motion *out)
     if (f->tokens < V2_SEND_MIN_TOKENS)
         return 0;
     build(f, truth, out);
+    if (!(out->flags & V2_MF_TELEPORT) &&
+        ((f->have_sent && v2_jumped(&f->last, out)) || (f->have_got && v2_jumped(&f->got, out)))) {
+        f->teleport_on = TELE_OWED;
+        build(f, truth, out);
+    }
     return why;
 }
 
 void v2_filter_commit(v2_filter *f, const v2_motion *sent)
 {
+    if (f->teleport_on == TELE_OWED && (sent->flags & V2_MF_TELEPORT)) {
+        f->teleport_on = TELE_ONCE;
+        f->teleport_t = sent->t0;
+    } else if (f->teleport_on == TELE_ONCE) {
+        f->teleport_on = TELE_SENT;
+    }
     f->last = *sent;
-    f->have_last = 1;
+    f->have_last = f->have_sent = 1;
     f->last_send = sent->t0;
     f->tokens -= V2_TOKEN;
     f->pending = 0;
     f->prev_valid = 0;
 }
 
+void v2_filter_lost(v2_filter *f)
+{
+    if (f->teleport_on != TELE_NONE && f->have_last && (f->last.flags & V2_MF_TELEPORT))
+        f->teleport_on = TELE_OWED;
+    if (f->have_last) /* the destination's bucket never saw it */
+        f->tokens = f->tokens > 0 ? V2_TOKEN : f->tokens + V2_TOKEN;
+    f->have_last = f->is_static = f->still_run = f->prev_valid = 0;
+    f->pending = 0;
+}
+
+void v2_filter_elsewhere(v2_filter *f) { f->teleport_on = TELE_OWED; }
+
+void v2_filter_arrived(v2_filter *f, const v2_motion *got)
+{
+    if (f->have_got && v2_time_diff(got->t0, f->got.t0) <= 0)
+        return;
+    f->got = *got;
+    f->have_got = 1;
+}
+
 /* ---- validator ------------------------------------------------------------------ */
+
+int v2_jumped(const v2_motion *last, const v2_motion *m)
+{
+    v2_pose pred, got;
+    int64_t dt = since(m->t0, last->t0), allowed;
+    if (dt > V2_HORIZON_MS)
+        dt = V2_HORIZON_MS;
+    allowed = V2_JUMP_BASE_CM + v2_rdiv((int64_t)V2_JUMP_ACC_CMS2 * dt * dt, 2000000);
+    if (allowed > V2_JUMP_MAX_CM)
+        allowed = V2_JUMP_MAX_CM;
+    v2_model(last, m->t0, &pred);
+    v2_pose_of(m, &got);
+    return (int64_t)v2_dist_cm(&pred, &got, (m->flags & V2_MF_ON_GROUND) != 0) > allowed;
+}
 
 void v2_validator_init(v2_validator *v, uint32_t ceiling_mhz)
 {
@@ -465,20 +513,8 @@ v2_val_result v2_validate(v2_validator *v, const v2_motion *m, uint32_t now, int
         if (v->tokens < V2_TOKEN)
             res = V2_VAL_RATE;
     }
-    if (res == V2_VAL_ACCEPT && v->have_last && !(m->flags & V2_MF_TELEPORT)) {
-        v2_pose pred, got;
-        int64_t dt = v2_time_diff(m->t0, v->last.t0); /* >= 0 here */
-        int64_t allowed;
-        if (dt > V2_HORIZON_MS)
-            dt = V2_HORIZON_MS;
-        allowed = V2_JUMP_BASE_CM + v2_rdiv((int64_t)V2_JUMP_ACC_CMS2 * dt * dt, 2000000);
-        if (allowed > V2_JUMP_MAX_CM)
-            allowed = V2_JUMP_MAX_CM;
-        v2_model(&v->last, m->t0, &pred);
-        v2_pose_of(m, &got);
-        if ((int64_t)v2_dist_cm(&pred, &got, (m->flags & V2_MF_ON_GROUND) != 0) > allowed)
-            res = V2_VAL_JUMP;
-    }
+    if (res == V2_VAL_ACCEPT && v->have_last && !(m->flags & V2_MF_TELEPORT) && v2_jumped(&v->last, m))
+        res = V2_VAL_JUMP;
 
     if (res == V2_VAL_ACCEPT) {
         v->tokens -= V2_TOKEN;
