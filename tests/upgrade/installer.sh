@@ -69,6 +69,7 @@ check_new() { # [WEB]
     [ "$(systemctl is-active openfsd)" = active ] || fail "the new service is not running"
     is_new "${1:-$WEB}" || fail "it is not the new server that answers"
     probe check "$state" "${1:-$WEB}" "$FSD"
+    grep -q 'openfsd://fsd.example.org:6810#' "$work/install.out" || fail "the old server's address is not used"
     grep -q 'legacy-rollback' "$work/install.out" || fail "the summary does not say how to go back"
     grep -q 'OPENFSD_FSD_LEGACY=127.0.0.1:6809' "$work/install.out" || fail "the summary does not say how to close 6809"
 }
@@ -222,7 +223,7 @@ services:
     restart: unless-stopped
     depends_on: {db: {condition: service_healthy}}
     ports: ["6809:6809/tcp", "8080:8080/tcp"]
-    environment: {GOMAXPROCS: 1, DOMAIN_NAME: fsd.example.org, MYSQL_USER: root, MYSQL_PASS: super$$ecret"pass, MYSQL_NET: tcp, MYSQL_ADDR: "db:3306", MYSQL_DBNAME: openfsd}
+    environment: {GOMAXPROCS: 1, DOMAIN_NAME: example.org, FSD_DOMAIN_NAME: fsd.example.org, MOTD: "Welcome: hello\nDublin", MYSQL_USER: root, MYSQL_PASS: super$$ecret"pass, MYSQL_NET: tcp, MYSQL_ADDR: "db:3306", MYSQL_DBNAME: openfsd}
 EOF
     docker compose -p ofsmy --project-directory "$work/my" up -d >"$work/my/up.log" 2>&1 || { cat "$work/my/up.log"; fail "version 0.1 does not start"; }
     wait_for fsd_up
@@ -247,7 +248,74 @@ no_secrets() { # PATTERN...
     rm -f "$work/leaks"
 }
 
+# install_ui KEYS... -- [ARGS]: the one-line command in a terminal, by hand (see screens.py)
+install_ui() {
+    local -a keys=()
+    while [ "$1" != -- ]; do keys+=("$1"); shift; done
+    shift
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" "${keys[@]}" -- \
+        bash -c 'f=$1; shift; cat "$f" | bash -s -- install --bundle "$@"' - "$here/install.sh" "$bundle" "$@" >"$work/install.out" 2>&1
+    local rc=$?
+    sed 's/^/  # /' "$work/screens"
+    sed 's/^/  | /' "$work/install.out"
+    return $rc
+}
+MOVE='Move over now=>enter'
+
 # ---- the moves ----
+# One key press is all a move takes, whatever the old server was: screens.py fails when anything else is asked.
+one_key() { # WHAT [WEB]
+    step "$1: one key press"
+    install_ui "$MOVE" -- || fail "$1"
+    check_new "${2:-$WEB}"
+    quiet go_back
+}
+s_one_key() {
+    old_units fsd
+    one_key "services"
+    wipe; old_processes
+    one_key "programs"
+    wipe; old_in_our_place
+    one_key "a service with our name and our database's place"
+    step "and Quit leaves everything as it was"
+    install_ui 'Move over now=>esc' -- || fail "quit"
+    grep -q 'was not touched' "$work/install.out" || fail "it does not say that nothing happened"
+    check_old
+}
+s_one_key_docker() {
+    old_compose
+    one_key "Docker Compose, SQLite"
+    if [ -z "${NO_DATABASES:-}" ]; then
+        wipe; old_postgres_compose
+        one_key "Docker Compose, PostgreSQL"
+        wipe; old_mysql_compose
+        one_key "version 0.1, MySQL" http://127.0.0.1:8080
+    fi
+}
+# Everything typed on the question screens arrives in the new server (name, address, website, ports, extras).
+s_questions() {
+    old_units fsd
+    install_ui 'Move over now=>down,enter' 'Name your server=>clear,NEW-NAME,enter' 'How will people reach=>down,down,down,enter' \
+        'The address clients use=>clear,sim.example.net,enter' 'How should clients connect=>down,enter' 'Extras=>enter' 'Ready=>enter' -- || fail "install"
+    ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "port 6809 is open to others"
+    probe check "$state" "$WEB" - FSD_SERVER_IDENT=NEW-NAME FSD_SERVER_HOSTNAME=sim.example.net API_SERVER_BASE_URL=
+    grep -qx 'OPENFSD_FSD_LEGACY=127.0.0.1:6809' /etc/openfsd/openfsd.env || fail "the old port is open"
+    grep -qx 'OPENFSD_V2_PUBLIC_HOST=sim.example.net' /etc/openfsd/openfsd.env || fail "the address typed is not used"
+    grep -qE '^OPENFSD_(BACKUP_INTERVAL|DEMO_PILOTS)=' /etc/openfsd/openfsd.env && fail "backups are off or demo traffic is on, and nobody chose that"
+    if [ "$(ufw status 2>/dev/null | head -n 1)" = 'Status: active' ]; then
+        grep -q '^6810/udp' < <(ufw status) || fail "the firewall was not opened"
+        grep -q 'opened in ufw' "$work/screens" || fail "the first screen does not say that the firewall is opened"
+    else
+        echo "(no ufw here: the firewall is not tested)"
+    fi
+    quiet go_back
+    check_old
+    step "a new server, all questions"
+    wipe
+    install_ui 'Welcome=>enter' 'Name your server=>clear,DUBLIN,enter' 'How will people reach=>enter' 'How should clients connect=>enter' \
+        'Administrator password=>long enough,enter' 'password, again=>long enough,enter' 'Extras=>down,space,enter' 'Backups on, updates manual=>enter' -- || fail "install"
+    curl -fsS -m 5 -H 'Content-Type: application/json' -d '{"cid":1,"password":"long enough"}' "$WEB/api/v1/auth/login" >/dev/null || fail "the password chosen does not work"
+}
 s_postgres_docker() {
     step "Docker Compose with PostgreSQL"
     old_postgres_compose
@@ -293,6 +361,8 @@ s_mysql() {
     no_secrets 'ecret"pass'
     check_new http://127.0.0.1:8080
     grep -q 'Of the two passwords' "$work/install.out" || fail "it does not say which password counts"
+    grep -q '^Our server was updated.*password you use in your pilot or controller client' "$work/install.out" || fail "there is no sentence for the members, on a line of its own"
+    [ "$(sqlite3 /var/lib/openfsd/openfsd.db "SELECT value FROM config WHERE key='WELCOME_MESSAGE'")" = $'Welcome: hello\nDublin' ] || fail "the message of the day did not come over"
     step "back"
     go_back
     wait_for fsd_up
