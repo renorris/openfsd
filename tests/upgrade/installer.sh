@@ -72,6 +72,7 @@ check_new() { # [WEB]
     grep -q 'openfsd://fsd.example.org:6810#' "$work/install.out" || fail "the old server's address is not used"
     grep -q 'legacy-rollback' "$work/install.out" || fail "the summary does not say how to go back"
     grep -q 'OPENFSD_FSD_LEGACY=127.0.0.1:6809' "$work/install.out" || fail "the summary does not say how to close 6809"
+    grep -q 'officially unsupported' "$work/install.out" || fail "the summary does not say that the old port is unsupported"
 }
 check_old() { # [WEB]
     wait_for web_up "${1:-$WEB}"
@@ -268,6 +269,16 @@ one_key() { # WHAT [WEB]
     step "$1: one key press"
     install_ui "$MOVE" -- || fail "$1"
     check_new "${2:-$WEB}"
+    grep -q 'officially' "$work/screens" || fail "the first screen does not say that the old port is unsupported"
+    # the console says it as long as the port is open, and how many use it
+    exec 9<>/dev/tcp/127.0.0.1/6809
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Home=>esc' -- "$CTL" >/dev/null || fail "the console"
+    exec 9>&-
+    grep -A3 'Port 6809 is open to classic clients (1' "$work/screens" || { cat "$work/screens"; fail "the console does not say that the old port is open"; }
+    "$CTL" set OPENFSD_FSD_LEGACY=127.0.0.1:6809 >/dev/null 2>&1 || fail "the command to close it"
+    ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "the port is still open"
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Home=>esc' -- "$CTL" >/dev/null || fail "the console"
+    grep -q 'classic clients' "$work/screens" && fail "the console says that the port is open, and it is not"
     quiet go_back
 }
 s_one_key() {
@@ -315,6 +326,7 @@ s_questions() {
     install_ui 'Welcome=>enter' 'Name your server=>clear,DUBLIN,enter' 'How will people reach=>enter' 'How should clients connect=>enter' \
         'Administrator password=>long enough,enter' 'password, again=>long enough,enter' 'Extras=>down,space,enter' 'Backups on, updates manual=>enter' -- || fail "install"
     curl -fsS -m 5 -H 'Content-Type: application/json' -d '{"cid":1,"password":"long enough"}' "$WEB/api/v1/auth/login" >/dev/null || fail "the password chosen does not work"
+    ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "a new server opened port 6809 and nobody chose that"
 }
 s_postgres_docker() {
     step "Docker Compose with PostgreSQL"

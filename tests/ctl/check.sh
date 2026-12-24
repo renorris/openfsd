@@ -25,6 +25,10 @@ fi
 # grep -q ends at the first match, and with pipefail the pipe then fails although the line was there
 grep -nE '[^|]\| *(as_root )?grep -[a-zA-Z]*q' "$S" tests/upgrade/*.sh && fail "a pipe into grep -q: use grep -q ... < <(...)"
 
+# Whoever reads about the classic port here also reads that it is unsupported (AGENTS.md)
+grep -nE '[Cc]lassic|port 6809|port \$\(fsd_port_list' "$S" | grep -vE '^[0-9]+: *#' | grep -vi 'unsupported' && fail "the classic FSD port without \"officially unsupported\" on the same line"
+grep -niE '(classic|old port|6809).*\(?recommended' "$S" && fail "the classic FSD port is recommended"
+
 # ---- settings catalog <-> the server's environment variables ------------------
 # Variables of the server (not of the client, link or GUI, nor debugging aids).
 server_vars=$(grep -rhoE '"OPENFSD_[A-Z0-9_]+"' src --include=*.c \
