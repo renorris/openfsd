@@ -496,6 +496,40 @@ static int plain_word(slice s)
     return s.n > 0;
 }
 
+/* "1.3.0=#5300000": a version, and how its program file is told. */
+static int build_word(slice s)
+{
+    size_t i = 0;
+    while (i < s.n && s.p[i] != '=')
+        i++;
+    if (i == s.n || !plain_word(slice_make(s.p, i)))
+        return 0;
+    i += i + 1u < s.n && s.p[i + 1u] == '#' ? 2u : 1u;
+    return plain_word(slice_make(s.p + i, s.n - i));
+}
+
+/* The rest of a line into out, its words with one space between them; those
+ * there is no room for are left out. 0, or -1 at a word that is not ok. */
+static int words(slice rest, int (*ok)(slice), char *out, size_t cap)
+{
+    size_t i = 0;
+    out[0] = '\0';
+    for (;;) {
+        slice v = word(&rest);
+        if (v.n == 0)
+            return 0;
+        if (!ok(v))
+            return -1;
+        if (i + v.n + 2u > cap)
+            return 0;
+        if (i > 0)
+            out[i++] = ' ';
+        memcpy(out + i, v.p, v.n);
+        i += v.n;
+        out[i] = '\0';
+    }
+}
+
 /* One line for this platform into l. 0, or -1 when it is malformed. */
 static int list_line(gup_list *l, slice key, slice id, slice rest)
 {
@@ -521,22 +555,9 @@ static int list_line(gup_list *l, slice key, slice id, slice rest)
         return -1; /* what it speaks of comes first */
     if (slice_eq_cstr(key, "needs"))
         return version_word(word(&rest), a->needs);
-    /* supports */
-    a->supports[0] = '\0';
-    for (i = 0;;) {
-        slice v = word(&rest);
-        if (v.n == 0)
-            return 0;
-        if (!plain_word(v))
-            return -1;
-        if (i + v.n + 2u > sizeof a->supports)
-            return 0; /* more than there is room to say */
-        if (i > 0)
-            a->supports[i++] = ' ';
-        memcpy(a->supports + i, v.p, v.n);
-        i += v.n;
-        a->supports[i] = '\0';
-    }
+    if (slice_eq_cstr(key, "builds"))
+        return words(rest, build_word, a->builds, sizeof a->builds);
+    return words(rest, plain_word, a->supports, sizeof a->supports);
 }
 
 int gup_list_read(slice text, slice sig_b64, const uint8_t pub[32], const char *platform, gup_list *out, char *why,
@@ -566,7 +587,8 @@ int gup_list_read(slice text, slice sig_b64, const uint8_t pub[32], const char *
         } else if (slice_eq_cstr(key, "serial")) {
             if (slice_to_u64(word(&rest), 10, &out->serial) != 0)
                 break;
-        } else if (slice_eq_cstr(key, "adapter") || slice_eq_cstr(key, "needs") || slice_eq_cstr(key, "supports")) {
+        } else if (slice_eq_cstr(key, "adapter") || slice_eq_cstr(key, "needs") || slice_eq_cstr(key, "supports") ||
+                   slice_eq_cstr(key, "builds")) {
             slice id = word(&rest), plat = word(&rest);
             if (!slice_eq_cstr(plat, platform))
                 continue;

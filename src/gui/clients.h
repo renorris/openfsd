@@ -32,6 +32,8 @@ void gcl_free(gcl *c); /* the clients run on */
 /* Look again when it is time (or now). s: the directories the user chose. */
 void gcl_detect(gcl *c, const gset *s, double now, int force);
 const gad_found *gcl_found(const gcl *c, int i);
+/* The version people know client i by, "" unknown; as of the last gcl_poll. */
+const char *gcl_version(const gcl *c, int i);
 
 /* Start client i on network n with its account. name: what its windows call
  * the network (gset_net_shown). password: "" for none. 0, or -1 with why[]

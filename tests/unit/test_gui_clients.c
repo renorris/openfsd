@@ -258,6 +258,37 @@ static void test_versions(void)
     T_ASSERT(gad_version_listed("3.12.1", "  "));
 }
 
+static void test_known_as(void)
+{
+    static const char list[] = "1.4.1=0.9.1 1.4.2=0.9.12 1.3.0=#5300000";
+    static const struct {
+        const char *id, *file, *builds, *shown;
+    } t[] = {
+        {"vpilot", "3.12.1", "", "3.12.1"},    /* what the file says is what people say */
+        {"vpilot", "3.12.1", list, "3.12.1"},
+        {"vatsys", "0.9.1", list, "1.4.1"},    /* it is not */
+        {"vatsys", "0.9.12", list, "1.4.2"},
+        {"vatsys", "0.9.123", list, ""},       /* a build nobody has listed: rather nothing */
+        {"vatsys", "0.9.1", "", ""},           /* no list yet */
+        {"vrc", "#5300000", list, "1.3.0"},    /* the file says nothing */
+        {"vrc", "#530000", list, ""},          /* never a size */
+        {"vrc", "#5300000", "", ""},
+        {"vrc", "", list, ""},
+        {"vrc", "1.3.1", list, "1.3.1"},       /* a later one that does say */
+        {"vrc", "#1", "=#1 x #1", ""},         /* lines the reader refuses */
+    };
+    char out[32], tiny[5];
+    size_t i;
+    T_CASE("gui clients: the version people know a client by");
+    for (i = 0; i < sizeof t / sizeof t[0]; i++) {
+        int r = gad_version_shown(gad_find(t[i].id), t[i].file, t[i].builds, out, sizeof out);
+        T_EQ_STR(out, t[i].shown);
+        T_EQ_INT(r, t[i].shown[0] ? 0 : -1);
+    }
+    T_EQ_INT(gad_version_shown(gad_find("vrc"), "#5300000", list, tiny, sizeof tiny), -1);
+    T_EQ_STR(tiny, "");
+}
+
 /* ---- links ---- */
 
 #define KEY "l7YkjccJPuSfqablrl8RBVasaCtjntQ3bk37e_hgpn4"
@@ -979,6 +1010,7 @@ void suite_gui_clients(void)
     test_detect();
     test_dir_clean();
     test_versions();
+    test_known_as();
     test_links();
     test_requests();
     test_match();

@@ -78,6 +78,17 @@ cp "$t/out/openfsd-adapter-vrc-1.0.0-windows-x86_64.zip" "$t/first.zip"
 ok "again" build vrc=1.0.0
 ok "the same files make the same zip" cmp "$t/first.zip" "$t/out/openfsd-adapter-vrc-1.0.0-windows-x86_64.zip"
 ok "what it works with" grep -qx "supports vrc windows-x86_64 1.0 1.1" "$t/out/adapters.lines"
+ok "and nothing about how to tell them" bash -c "! grep -q '^builds ' '$t/out/adapters.lines'"
+echo "1.0=#4096  1.1=0.7.2" >"$OPENFSD_ADAPTERS_PRIVATE/vrc/builds"
+ok "a client whose file has another version, or none" build vrc=1.0.0
+ok "how each is told" grep -qx "builds vrc windows-x86_64 1.0=#4096 1.1=0.7.2" "$t/out/adapters.lines"
+for b in "1.0" "1.0=" "=1" "1.0=a/b" "1.0=1=2"; do
+    echo "$b" >"$OPENFSD_ADAPTERS_PRIVATE/vrc/builds"
+    refused "builds that say '$b'" "not VERSION=WHAT" build vrc=1.0.0
+done
+echo "1.2=#1" >"$OPENFSD_ADAPTERS_PRIVATE/vrc/builds"
+refused "one it does not work with" "is not in" build vrc=1.0.0
+rm "$OPENFSD_ADAPTERS_PRIVATE/vrc/builds"
 bad() { ship vrc "openfsd-vrc.exe" "$2"; refused "$1" "$3" build vrc=1.0.1; }
 bad "a symbol file" "openfsd-vrc.pdb text" "debug symbols"
 bad "a program with its symbol table" "openfsd-vrc.dll symbols" "symbol table"
@@ -137,6 +148,7 @@ ship vpilot "OpenfsdVpilot.exe" "openfsd_adapter.dll" "licenses/Harmony.txt text
 message() { { echo "openfsd client adapters, list N"; echo; cat "$t/out/adapters.lines"; echo "-----BEGIN SSH SIGNATURE-----"; } >"$1"; }
 publish() { rm -rf "$t/new"; tools/adapters-publish.sh "$1" "$2" "$t/new"; }
 goes_out() { cp "$t/new/$list" "$t/new/$list.sig" "$t/release/"; }
+echo "1.1=0.7.2" >"$OPENFSD_ADAPTERS_PRIVATE/vpilot/builds"
 ok "two adapters" build vrc=1.0.0 vpilot=1.0.0
 message "$t/m1"
 refused "zips that are not uploaded" "upload it first" publish 1 "$t/m1"
@@ -158,6 +170,7 @@ ok "has the fix" grep -q "^adapter vrc windows-x86_64 1.0.1 " "$t/release/$list"
 ok "only once" test "$(grep -c '^adapter vrc ' "$t/release/$list")" = 1
 ok "with what it needs" grep -qx "needs vrc windows-x86_64 v2.1.0" "$t/release/$list"
 ok "and still the other" grep -q "^adapter vpilot windows-x86_64 1.0.0 " "$t/release/$list"
+ok "with how its client's version is told" grep -qx "builds vpilot windows-x86_64 1.1=0.7.2" "$t/release/$list"
 
 ship vrc "openfsd-vrc.exe" "LICENSE.txt text" "NOTICE.txt text"
 ok "the same version built from something else" build vrc=1.0.1

@@ -12,8 +12,8 @@
  *   release-sign adapters LINES [OLD-LIST] > openfsd-adapters.manifest
  *       the adapter channel's next list: OLD-LIST (none: the first one) with
  *       the adapters of LINES put in or replaced, one serial on. LINES is a
- *       file of "adapter", "supports", "needs" and "remove ID PLATFORM"
- *       lines (tools/adapters-release.sh prints them)
+ *       file of "adapter", "supports", "builds", "needs" and "remove ID
+ *       PLATFORM" lines (tools/adapters-release.sh prints them)
  *   release-sign sign MANIFEST > MANIFEST.sig
  *       the signature, with the secret key from $OPENFSD_RELEASE_SIGNING_KEY
  *   release-sign verify MANIFEST SIG PUBLIC-BASE64
@@ -125,7 +125,7 @@ static int manifest(const char *version, const char *platform, const char *path)
 typedef struct {
     slice id, platform;
     slice version, file, sha, size; /* the adapter line */
-    slice supports, needs;
+    slice supports, builds, needs;
     int gone;
 } entry;
 
@@ -253,12 +253,15 @@ static int list_read(list *l, const unsigned char *text, size_t n, int old)
             v.id = id;
             v.platform = platform;
             *x = v; /* what its last version supports and needs goes with it */
-        } else if (slice_eq_cstr(key, "supports") || slice_eq_cstr(key, "needs")) {
+        } else if (slice_eq_cstr(key, "supports") || slice_eq_cstr(key, "builds") ||
+                   slice_eq_cstr(key, "needs")) {
             x = entry_of(l, id, platform, 0);
             if (x == NULL || x->gone || trimmed(line).n == 0)
                 return list_bad("comes after its adapter line, with a value", whole);
             if (slice_eq_cstr(key, "supports"))
                 x->supports = trimmed(line);
+            else if (slice_eq_cstr(key, "builds"))
+                x->builds = trimmed(line);
             else
                 x->needs = trimmed(line);
         } else if (!old && slice_eq_cstr(key, "remove")) {
@@ -296,6 +299,8 @@ static int adapters(const char *lines, const char *old)
                    W(e->sha), W(e->size));
             if (e->supports.n > 0)
                 printf("supports %.*s %.*s %.*s\n", W(e->id), W(e->platform), W(e->supports));
+            if (e->builds.n > 0)
+                printf("builds %.*s %.*s %.*s\n", W(e->id), W(e->platform), W(e->builds));
             if (e->needs.n > 0)
                 printf("needs %.*s %.*s %.*s\n", W(e->id), W(e->platform), W(e->needs));
         }

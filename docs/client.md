@@ -144,7 +144,8 @@ A link can come from anywhere, so the client does not trust it:
 that runs a Windows program (Wine, or a script around a CrossOver bottle), the client counts the
 Windows adapters as this computer's and starts them as `COMMAND PROGRAM ARGUMENTS`.
 `OPENFSD_CLIENT_ADAPTERS=DIR` says where installed adapters are, in place of the usual folder, and
-`OPENFSD_CLIENT_FIND=FILE` which clients there are (lines `ID DIRECTORY|VERSION`).
+`OPENFSD_CLIENT_FIND=FILE` which clients there are (lines `ID DIRECTORY|VERSION`, with what the program
+file says for a version, or `#` and its size in bytes).
 `OPENFSD_CLIENT_KEYSTORE=off` leaves the key store alone. `OPENFSD_CLIENT_DRAW_MS=N` pretends that
 the processor draws, N ms a frame.
 
@@ -283,8 +284,9 @@ of the launcher's left bar (or `openfsd-client --programs`), lists the installed
 
 The client fetches the **adapter list** shortly after it starts and then every hour, from the release
 named `adapters`. The list is one file, `openfsd-adapters.manifest`, signed with the same release key
-as the client's own manifests. It names each adapter's version, file, size and SHA-256, and the client
-versions it works with. It is used only if the signature holds and its serial number is not lower than
+as the client's own manifests. It names each adapter's version, file, size and SHA-256, the client
+versions it works with and, where the client's program file does not say its version, how to tell them.
+It is used only if the signature holds and its serial number is not lower than
 the last one seen, so an old list cannot be replayed to bring back an old adapter. A new version is
 downloaded, checked and unpacked beside the one in use, and the next start of the client takes it.
 

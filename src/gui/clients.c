@@ -18,6 +18,7 @@
 
 typedef struct {
     gad_found found;
+    char version[32]; /* the one people know it by */
     /* the one started here */
     plat_proc *proc;
     double started; /* < 0: none */
@@ -64,8 +65,15 @@ static int p_installed(void *ud, const char *listed, int i, char *dir, size_t ca
 }
 static int p_version(void *ud, const char *path, char *out, size_t cap)
 {
+    uint64_t size = 0;
+    int n;
     (void)ud;
-    return plat_file_version(path, out, cap);
+    if (plat_file_version(path, out, cap) == 0)
+        return 0;
+    if (!plat_exists(path, &size) || size == 0)
+        return -1;
+    n = snprintf(out, cap, "#%llu", (unsigned long long)size);
+    return n < 0 || (size_t)n >= cap ? -1 : 0;
 }
 
 /* What the test's file says about each client. */
@@ -123,6 +131,7 @@ void gcl_detect(gcl *c, const gset *s, double now, int force)
 }
 
 const gad_found *gcl_found(const gcl *c, int i) { return &c->cl[i].found; }
+const char *gcl_version(const gcl *c, int i) { return c->cl[i].version; }
 
 /* ---- starting ----------------------------------------------------------------------- */
 
@@ -277,7 +286,8 @@ int gcl_poll(gcl *c, const gset_net *shown, double now, gcs_out row[GAD_COUNT], 
         memset(&in, 0, sizeof in);
         in.a = gad_at((size_t)i);
         in.found = k->found.found;
-        in.version = k->found.version;
+        (void)gad_version_shown(in.a, k->found.version, v.builds, k->version, sizeof k->version);
+        in.version = k->version;
         in.installed = v.installed;
         in.listed = v.listed;
         in.supports = v.supports;

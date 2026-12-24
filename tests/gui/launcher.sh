@@ -38,7 +38,7 @@ export PW
 eval "$("$here/build/release-sign" keygen | awk '$1 == "secret" { print "sec=" $2 } $1 == "public" { print "pub=" $2 }')"
 echo '[]' >"$dir/www/releases"
 : >"$dir/pk/lines"
-# adapter ID PROGRAM VERSION SUPPORTS: into the next list
+# adapter ID PROGRAM VERSION SUPPORTS [BUILDS]: into the next list
 adapter() {
     rm -rf "$dir/pk/files" && mkdir "$dir/pk/files"
     cp "$here/tests/gui/fake-adapter.sh" "$dir/pk/files/$2"
@@ -48,6 +48,7 @@ adapter() {
 d=open(sys.argv[1],"rb").read()
 print(hashlib.sha256(d).hexdigest(),len(d))' "$dir/www/download/adapters/$z")" >>"$dir/pk/lines"
     echo "supports $1 windows-x86_64 $4" >>"$dir/pk/lines"
+    [ -z "${5:-}" ] || echo "builds $1 windows-x86_64 $5" >>"$dir/pk/lines"
 }
 publish() {
     l=$dir/www/download/adapters/openfsd-adapters.manifest
@@ -58,7 +59,9 @@ publish() {
 }
 adapter vpilot OpenfsdVpilot.exe 1.0.0 "3.12.0 3.12.1"
 adapter euroscope openfsd-euroscope.exe 1.0.0 "3.2.14"
-adapter vrc openfsd-vrc.exe 1.0.0 "1.3.0"
+adapter vrc openfsd-vrc.exe 1.0.0 "1.3.0" "1.3.0=#4096"
+adapter swift openfsd-swift.exe 1.0.0 "0.15.170" "0.15.170=#8192"
+adapter vatsys openfsd-vatsys.exe 1.0.0 "1.4.20" "1.4.20=0.9.77.3"
 publish
 python3 -m http.server --bind 127.0.0.1 --directory "$dir/www" $((http + 1)) >"$dir/www.log" 2>&1 &
 pids+=($!)
@@ -113,11 +116,13 @@ go 4 17-its-name-in-the-window --launch vpilot
 is "the next window has it, whole" grep -qx 'Dublin "Náš" Virtual' "$dir/fake/vpilot.args"
 touch "$dir/fake/vpilot.close"; sleep 2
 
-found 'vpilot C:\Clients\vPilot|3.12.1' 'euroscope C:\Clients\EuroScope|3.2.14' 'vrc C:\Clients\VRC|1.3.1' 'swift C:\Clients\swift|0.0'
+found 'vpilot C:\Clients\vPilot|3.12.1' 'euroscope C:\Clients\EuroScope|3.2.14' 'vrc C:\Clients\VRC|#4096' \
+    'swift C:\Clients\swift|#8192' 'vatsys C:\Clients\vatSys|0.9.77.3'
 go 4 06-several-clients
 go 4 07-all-clients --all-clients
 echo wrong >"$dir/fake/euroscope"
 go 8 08-refused-account "${account[@]}" --launch euroscope
+found 'vpilot C:\Clients\vPilot|3.12.1' 'vrc C:\Clients\VRC|1.3.1' 'vatsys C:\Clients\vatSys|0.9.78.1'
 echo unsupported >"$dir/fake/vrc"
 go 9 09-unsupported-version "${account[@]}" --launch vrc
 adapter vrc openfsd-vrc.exe 1.0.1 "1.3.0 1.3.1"
