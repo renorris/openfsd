@@ -364,6 +364,13 @@ jobs:
             gh release create "$TAG" dist/* --verify-tag --title "openfsd $TAG" \
               --notes-file notes.md --generate-notes $pre
           fi
+      # GitHub's "latest" is no address for this: it is a 404 until there is a release that is no pre-release
+      - name: The one-line command in the README answers
+        if: github.repository == 'renorris/openfsd'
+        run: |
+          curl -fsSL --retry 5 https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh >one-line.sh
+          bash -n one-line.sh
+          tail -n 1 one-line.sh | grep -F 'main "$@"' # all of it arrived
       - name: Start the macOS client build
         env:
           GH_TOKEN: ${{ github.token }}
