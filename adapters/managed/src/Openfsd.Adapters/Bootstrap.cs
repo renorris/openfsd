@@ -69,9 +69,10 @@ namespace Openfsd.Adapters
         private static extern bool SetDllDirectoryW(string path);
 
         // null, or why the adapter cannot run.
-        public string Install(LaunchOptions o, string glueFile, string programAssembly, string clientName, ClientRestarter restarter)
+        public string Install(LaunchOptions o, string glueFile, string programAssembly, string name, ClientRestarter restarter)
         {
             Log log = null;
+            string clientName = name + " " + o.ClientVersion;
             try
             {
                 log = new Log(Path.Combine(o.StateDir, "adapter.log"));
@@ -97,10 +98,12 @@ namespace Openfsd.Adapters
                     Log = log,
                     Harmony = new Harmony("org.openfsd.adapter"),
                     Client = Assembly.Load(programAssembly),
+                    ClientName = name,
                 };
                 host.Restart = () => Restart(restarter);
                 var attr = Assembly.LoadFrom(glueFile).GetCustomAttribute<ClientAdapterAttribute>();
                 glue = (ClientGlue)Activator.CreateInstance(attr.Glue);
+                host.Failing = glue.Failed;
                 host.Session = new OaSession(new OaSettings
                 {
                     JoinLink = o.JoinLink,
@@ -113,6 +116,8 @@ namespace Openfsd.Adapters
                 }, log.Library);
                 log.Write(OaSession.LibraryVersion + " started");
                 glue.Install(host);
+                if (host.OpenGate != null)
+                    throw new HookException(host.OpenGate);
 
                 if (o.TestModule != null)
                 {
@@ -172,7 +177,7 @@ namespace Openfsd.Adapters
         public AdapterStatus GetStatus()
         {
             var s = host?.Session != null ? AdapterStatus.From(host.Session.Status()) : new AdapterStatus();
-            s.Error = error ?? host?.UserError ?? "";
+            s.Error = error ?? (host != null && host.HasFailed ? NetText.Stopped(host.ClientName) : host?.UserError) ?? "";
             s.Stopped = ended;
             return s;
         }
@@ -266,6 +271,7 @@ namespace Openfsd.Adapters
             {
                 host.Log.Write("stopping: " + e);
             }
+            host.Ending = true;
             host.Log.Write("adapter: logging off");
             host.Session.Dispose();
             lock (ending)

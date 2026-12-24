@@ -19,8 +19,8 @@
   <ItemGroup>
     <Compile Include="*.cs" />
     <Compile Include="..\..\src\Openfsd.Adapters\*.cs" LinkBase="Lib" />
-    <Compile Remove="..\..\src\Openfsd.Adapters\WinUi.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
-    <Compile Remove="WinUiTests.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <Compile Remove="..\..\src\Openfsd.Adapters\WinUi.cs;..\..\src\Openfsd.Adapters\AccountWindows.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <Compile Remove="WinUiTests.cs;GateTests.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
     <PackageReference Include="Lib.Harmony" Version="[2.3.3]" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net472'">

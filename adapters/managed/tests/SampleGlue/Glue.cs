@@ -61,10 +61,47 @@ namespace SampleGlue
             connected = Fast.Call<Action<object>>(named("OnConnected"));
             disconnected = Fast.Call<Action<object, string>>(named("OnDisconnected"));
             h.Session.Handler = OnEvent;
-            h.Patch(named("Connect"), typeof(SampleClientGlue), prefix: "Connect");
-            h.Patch(named("SendText"), typeof(SampleClientGlue), prefix: "SendText");
-            h.Patch(Il.One(Il.Types(h.Client).SelectMany(t => t.GetMethods(Il.All)).Where(m => m.Name == "StartAgain"), "restart"),
+            h.Say = s => text(net, "SAY " + s);
+            h.Pass(type.GetConstructors()[0], typeof(SampleClientGlue), postfix: "Made");
+            h.Gate(named("Connect"), typeof(SampleClientGlue), "Connect", byUser: true);
+            h.Gate(named("Disconnect"), typeof(SampleClientGlue), "Disconnect", byUser: true);
+            h.Gate(named("SendText"), typeof(SampleClientGlue), "SendText", byUser: false);
+            if (Break == "gate")
+                try
+                {
+                    h.Gate(null, typeof(SampleClientGlue), "Connect", byUser: true);
+                }
+                catch (Exception)
+                {
+                    // even so, the client must not start
+                }
+            h.Pass(Il.One(Il.Types(h.Client).SelectMany(t => t.GetMethods(Il.All)).Where(m => m.Name == "StartAgain"), "restart"),
                 typeof(SampleClientGlue), prefix: "Restart");
+            if (Break == "start")
+                h.Fail("a fault for the test: start");
+        }
+
+        private static void Made(object __instance)
+        {
+            net = net ?? __instance;
+        }
+
+        // For the tests: where this glue throws. "start": it fails before the client runs; "early": at the first connect; "online": at the first
+        // text; "after": at the connect that follows a disconnect; "gate": a gate has no target.
+        private static readonly string Break = Environment.GetEnvironmentVariable("OPENFSD_SAMPLE_BREAK") ?? "";
+        private static bool disconnectedOnce;
+
+        private static void BreakAt(string where)
+        {
+            if (Break == where)
+                throw new InvalidOperationException("a fault for the test: " + where);
+        }
+
+        private static bool Disconnect()
+        {
+            disconnectedOnce = true;
+            host.Session.Disconnect();
+            return false;
         }
 
         private static bool Restart()
@@ -73,10 +110,21 @@ namespace SampleGlue
             return false;
         }
 
+        // Offline, if the client was told that it is online. On its own thread, once it has one.
+        public override void Failed()
+        {
+            if (told)
+                disconnected(net, "the adapter has stopped");
+            told = false;
+        }
+
+        private static bool told;
+
         // The client's logic asks to go online: on its UI thread, whose loop runs now.
         private static bool Connect(object __instance, string __0)
         {
             net = __instance;
+            BreakAt(disconnectedOnce ? "after" : "early");
             host.Session.Pump(SynchronizationContext.Current);
             host.Connect(new OaLogin { Callsign = __0, Cid = 1 });
             return false;
@@ -84,6 +132,7 @@ namespace SampleGlue
 
         private static bool SendText(string __0, string __1)
         {
+            BreakAt("online");
             host.Session.Send(new OaMessage { Type = OaMessageType.Text, Dest = OaDest.Peer, ToName = __0, Text = __1 });
             return false;
         }
@@ -93,10 +142,12 @@ namespace SampleGlue
             switch (e.Type)
             {
                 case OaEventType.Online:
+                    told = true;
                     if (!e.Again)
                         connected(net);
                     break;
                 case OaEventType.Offline:
+                    told = false;
                     disconnected(net, e.Text);
                     break;
                 case OaEventType.PeerAppear:
