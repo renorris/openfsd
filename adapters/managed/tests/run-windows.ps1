@@ -87,6 +87,19 @@ foreach ($arch in "x86", "x64") {
         Remove-Item -Recurse -Force $again
     }
 
+    # The client ends while the network keeps its session: the library must not log off. In every other end it does.
+    foreach ($how in "crash", "quit") {
+        $p = Launch $arch "$state-end" "-- 2 $how" "secret"
+        $log = "" + (Get-Content (Join-Path "$state-end" "sample-client.log") -Raw -ErrorAction SilentlyContinue)
+        $kept = "" + (Get-Content (Join-Path "$state-end" "adapter.log") -Raw)
+        $st = Get-Content (Join-Path "$state-end" "status.json") -Raw | ConvertFrom-Json
+        $off = $kept -match "adapter: logging off" -and $kept -match "debug: logging off"
+        Check "$arch ${how}: the client ends as it always does" ($p.ExitCode -eq 7 -and $log -notmatch "WRONG" -and $log -match "(?m)^connected" -and $st.stopped -and -not $st.error) ("exit " + $p.ExitCode + ": " + $log)
+        if ($how -eq "quit") { Check "$arch ${how}: it is logged off" $off $kept }
+        else { Check "$arch ${how}: it is not logged off, and the log says so" (-not $off -and $kept -match "not logged off" -and $log -match "(?m)^disconnected: abandoned") ($kept + $log) }
+        Remove-Item -Recurse -Force "$state-end"
+    }
+
     # The adapter fails before the client runs, before it is online, online and after logging off; the user
     # presses Connect again and again. The client's own code must not run, and each press is answered with
     # the sentence.
