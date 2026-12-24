@@ -133,7 +133,7 @@ def check(path, base, fsd, *changed):
                 assert fsd_ok(fsd, f"TOK{i}", u["cid"], token), f"CID {u['cid']}: FSD login with a token"
                 assert fsd_ok(fsd, f"PWD{i}", u["cid"], u["password"]), f"CID {u['cid']}: FSD login with the password"
     if fsd != "-":
-        assert fsd_login(fsd, "BAD1", st["users"][1]["cid"], "wrong-password").startswith("$ER"), "wrong password"
+        assert fsd_login(fsd, "BAD1", st["users"][-1]["cid"], "wrong-password").startswith("$ER"), "wrong password"
     # signed in before the upgrade, still signed in: the token secret came along
     if st.get("access"):
         data("POST", base, "/api/v1/user/load", {"cid": admin["cid"]}, st["access"])
