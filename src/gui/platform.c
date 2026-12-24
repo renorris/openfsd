@@ -18,6 +18,7 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <wincred.h>
 
 struct plat_proc {
@@ -181,6 +182,124 @@ void plat_release(plat_proc *p)
         return;
     CloseHandle(p->h);
     free(p);
+}
+
+/* ---- a started program's windows ---- */
+
+plat_proc *plat_follow(const plat_proc *p)
+{
+    plat_proc *f = p != NULL ? malloc(sizeof *f) : NULL;
+    HANDLE me = GetCurrentProcess();
+    /* while a handle is open the system gives the process's number to no other */
+    if (f != NULL && !DuplicateHandle(me, p->h, me, &f->h, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        free(f);
+        f = NULL;
+    }
+    return f;
+}
+
+#define FAMILY_MAX 64
+typedef struct {
+    DWORD pid[FAMILY_MAX];
+    ULONGLONG born[FAMILY_MAX];
+    int n;
+    HWND w;
+} family;
+
+static int born(HANDLE h, ULONGLONG *t)
+{
+    FILETIME c, e, k, u;
+    if (!GetProcessTimes(h, &c, &e, &k, &u))
+        return -1;
+    *t = (ULONGLONG)c.dwHighDateTime << 32 | c.dwLowDateTime;
+    return 0;
+}
+
+/* p and every process below it. A process names its parent by a number that
+ * may have been given out again since: a child older than its parent is
+ * someone else's. */
+static void family_of(const plat_proc *p, family *f)
+{
+    HANDLE s;
+    PROCESSENTRY32W e;
+    int before;
+    memset(f, 0, sizeof *f);
+    if (p == NULL || (f->pid[0] = GetProcessId(p->h)) == 0 || born(p->h, &f->born[0]) != 0)
+        return;
+    f->n = 1;
+    s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (s == INVALID_HANDLE_VALUE)
+        return;
+    do { /* children may be listed before their parents: until nothing is new */
+        BOOL more;
+        before = f->n;
+        e.dwSize = sizeof e;
+        for (more = Process32FirstW(s, &e); more && f->n < FAMILY_MAX; more = Process32NextW(s, &e)) {
+            int i, parent = -1, known = 0;
+            ULONGLONG t = 0;
+            HANDLE h;
+            for (i = 0; i < f->n; i++) {
+                known |= f->pid[i] == e.th32ProcessID;
+                if (f->pid[i] == e.th32ParentProcessID)
+                    parent = i;
+            }
+            if (known || parent < 0 ||
+                (h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID)) == NULL)
+                continue;
+            if (born(h, &t) == 0 && t >= f->born[parent]) {
+                f->pid[f->n] = e.th32ProcessID;
+                f->born[f->n++] = t;
+            }
+            CloseHandle(h);
+        }
+    } while (f->n > before);
+    CloseHandle(s);
+}
+
+static BOOL CALLBACK family_window(HWND w, LPARAM ud)
+{
+    family *f = (family *)ud;
+    DWORD pid = 0;
+    RECT r;
+    int i;
+    if (!IsWindowVisible(w) || GetWindow(w, GW_OWNER) != NULL ||
+        (GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0 || !GetWindowRect(w, &r) || r.right <= r.left ||
+        r.bottom <= r.top)
+        return TRUE;
+    (void)GetWindowThreadProcessId(w, &pid);
+    for (i = 0; i < f->n && f->pid[i] != pid; i++)
+        ;
+    if (i == f->n)
+        return TRUE;
+    f->w = w;
+    return FALSE; /* the topmost one */
+}
+
+static HWND window_of(const plat_proc *p)
+{
+    family f;
+    family_of(p, &f);
+    if (f.n > 0)
+        (void)EnumWindows(family_window, (LPARAM)&f);
+    return f.w;
+}
+
+int plat_window(const plat_proc *p) { return p == NULL ? -1 : window_of(p) != NULL; }
+
+void plat_raise(const plat_proc *p)
+{
+    HWND w = window_of(p);
+    if (w != NULL && !IsIconic(w))
+        (void)SetForegroundWindow(w);
+}
+
+int plat_in_front(void)
+{
+    DWORD pid = 0;
+    HWND w = GetForegroundWindow();
+    if (w != NULL)
+        (void)GetWindowThreadProcessId(w, &pid);
+    return w != NULL && pid == GetCurrentProcessId();
 }
 
 /* ---- the Windows Credential Manager ---- */
@@ -808,6 +927,19 @@ plat_proc *plat_spawn_input(const char *const *argv, const char *input, size_t n
 }
 
 void plat_release(plat_proc *p) { free(p); }
+
+plat_proc *plat_follow(const plat_proc *p)
+{
+    (void)p;
+    return NULL;
+}
+int plat_window(const plat_proc *p)
+{
+    (void)p;
+    return -1;
+}
+void plat_raise(const plat_proc *p) { (void)p; }
+int plat_in_front(void) { return 0; }
 
 int plat_self_path(char *out, size_t cap)
 {

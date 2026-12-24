@@ -90,8 +90,10 @@ sign-in stays as it was.
 one that is installed somewhere unusual. The button installs the client's
 [adapter](adapters.md) if it is not here yet, then starts the client with this network and account.
 A line under the client follows it: getting the adapter, starting, a set-up of the client's own that
-you have to finish first, open and waiting for you to connect, online with its callsign, reconnecting, or what went wrong. It also says when openfsd does
-not work with a client, or with its version, yet. The launcher looks for a client only where its
+you have to finish first, open and waiting for you to connect, online with its callsign,
+reconnecting, or what went wrong. It also says when openfsd does not work with a client, or with its
+version, yet. On Windows, "starting" lasts until the client has a window (a minute at most), which
+then comes to the front, once, unless you have gone to another program meanwhile. The launcher looks for a client only where its
 installer puts it: Windows' list of installed programs and the usual folders. Each adapter keeps its
 state (its own device key, resume state, log and `status.json`) in a folder with its id in the settings
 directory.
@@ -535,9 +537,9 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   signatures (a changed byte, the wrong key, a different version or platform) and the update lines
   of `client.conf`.
 - `test_gui_clients.c` (`make test`, `make asan`) checks finding each client (registry, installed
-  programs, usual folders, none), every state and wording of a client's row, status files, join links
-  and command lines (quotes, extra arguments, control characters, near misses), requests between two
-  starts, and the settings for all of it.
+  programs, usual folders, none), every state and wording of a client's row, also over the seconds of
+  a start, status files, join links and command lines (quotes, extra arguments, control characters,
+  near misses), requests between two starts, and the settings for all of it.
 - `make clients-check` runs the code that starts adapters against one that follows the contract with
   no client behind it, and installs adapters from a local release server with a list signed by a test
   key. `make adapters-check` tests the publishing scripts: packages that must be refused, serials,
@@ -546,7 +548,9 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   server and leaves a screenshot of each step in `DIR/shots`.
 - `tests/gui/windows.ps1` (by hand, on a Windows desktop, as an ordinary user) is the whole way in with
   the real mouse and keyboard: the installer, *Join this network* in a browser, signing in, the
-  map, a client's button, a second click on a link, and the uninstaller.
+  map, a client's button, a download that breaks off and the button pressed again, a second click on
+  a link, the client closed and started again without a download, and the uninstaller. `times.txt`,
+  beside the pictures, says when each step showed.
   `tests/gui/windows-pack.sh DIR [ID=DIRECTORY]` makes what it needs, with stand-ins for the adapters
   or with built ones; `DIR --from DIRECTORY` takes exactly the files that `tools/adapters-release.sh`
   left in `DIRECTORY`.

@@ -22,7 +22,8 @@
 #include "gui/model.h"
 
 #define GCS_STALE_S 4.0      /* a status file older than this is from an adapter that has gone */
-#define GCS_START_S 30.0     /* how long a start may take before it says nothing */
+#define GCS_START_S 60.0     /* how long a start may take before the row says so */
+#define GCS_SLOW_S 15.0      /* and before it says that the first one can take longer */
 #define GCS_FRESH_ERR_S 600.0 /* a failure is worth showing this long */
 #define GCS_EXIT_UNSUPPORTED 3 /* the contract's exit code: this build of the client is not supported */
 
@@ -79,6 +80,7 @@ typedef struct {
     int alive;               /* that process still runs */
     int exit_code;           /* what it ended with, -1: did not, or unknown */
     int seen;                /* it has written a status since that start */
+    int no_window;           /* the system says that it has no window yet */
     int looking;             /* looking for a newer adapter */
     const char *on;          /* the network it runs on when that is not the one shown, else "" */
     int windows;             /* this computer runs Windows adapters */
@@ -90,6 +92,17 @@ typedef struct {
     char button[48]; /* "Fly with vPilot" */
     int enabled;
 } gcs_out;
+
+/* The window of a client that was started, looked for now and then. The app
+ * puts it in front of its own, where the user has just pressed the button:
+ * once a start, when its first window is there, and only if the user is
+ * still in the app. All zero at the start. */
+typedef struct {
+    int there; /* it has one, or had */
+} gcs_window;
+/* found: 1 it has a window, 0 none, -1 the system does not say; in_front:
+ * the user is in the app. 1: bring the window to the front now. */
+int gcs_window_step(gcs_window *w, int found, int in_front);
 
 void gcs_versions(gm_str *s, const char *list); /* "a b c" as "a, b and c" */
 void gcs_decide(const gcs_in *in, gcs_out *out);

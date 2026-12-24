@@ -21,6 +21,9 @@ typedef struct {
     char version[32]; /* the one people know it by */
     /* the one started here */
     plat_proc *proc;
+    plat_proc *family; /* the same, kept after it ended, to find the client's window by; NULL: not to be had */
+    gcs_window window;
+    int preparing;     /* what it said last: a set-up of the client's own comes first */
     double started; /* < 0: none */
     int exit_code;
     int seen, was_online;
@@ -213,7 +216,12 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *pa
     }
     if (k->proc != NULL)
         plat_release(k->proc);
+    if (k->family != NULL)
+        plat_release(k->family);
     k->proc = p;
+    k->family = plat_follow(p);
+    memset(&k->window, 0, sizeof k->window);
+    k->preparing = 0;
     k->started = now;
     k->exit_code = -1;
     k->seen = k->was_online = 0;
@@ -254,6 +262,15 @@ static int look_newer(gcl *c, int i, const gadc_view *v)
     }
     if (v->state != GADC_WORKING)
         gadc_install(c->ch, i);
+    return 0;
+}
+
+int gcl_starting(const gcl *c, double now)
+{
+    int i;
+    for (i = 0; i < GAD_COUNT; i++)
+        if (c->cl[i].family != NULL && !c->cl[i].window.there && now - c->cl[i].started < GCS_START_S)
+            return 1;
     return 0;
 }
 
@@ -299,12 +316,20 @@ int gcl_poll(gcl *c, const gset_net *shown, double now, gcs_out row[GAD_COUNT], 
         in.alive = k->proc != NULL;
         in.exit_code = k->exit_code;
         if (gcs_live(&in.file, in.alive)) {
+            if (k->preparing != in.file.preparing) { /* the set-up and the client: a window each */
+                k->preparing = in.file.preparing;
+                memset(&k->window, 0, sizeof k->window);
+            }
             if (!in.file.preparing)
                 k->seen = 1;
             else if (k->started >= 0.0)
                 k->started = now; /* the client itself starts after this */
         }
         in.since_start = k->started >= 0.0 ? now - k->started : -1.0;
+        if (k->started >= 0.0 && !k->window.there && (in.alive || gcs_live(&in.file, 0)) &&
+            gcs_window_step(&k->window, plat_window(k->family), plat_in_front()))
+            plat_raise(k->family);
+        in.no_window = !k->window.there;
         in.seen = k->seen;
         in.looking = k->looking;
         in.on = k->started >= 0.0 && shown != NULL && (strcmp(k->network, net) != 0 || k->cid != shown->cid)
@@ -345,8 +370,11 @@ void gcl_free(gcl *c)
     int i;
     if (c == NULL)
         return;
-    for (i = 0; i < GAD_COUNT; i++)
+    for (i = 0; i < GAD_COUNT; i++) {
         if (c->cl[i].proc != NULL)
             plat_release(c->cl[i].proc);
+        if (c->cl[i].family != NULL)
+            plat_release(c->cl[i].family);
+    }
     free(c);
 }

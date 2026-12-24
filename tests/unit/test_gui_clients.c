@@ -542,11 +542,92 @@ static void test_rows(void)
     in.alive = 0;
     in.exit_code = 0; /* its program has done its part: the adapter in the client says the rest */
     ROW(GCS_STARTING, 0, "Starting vPilot\xe2\x80\xa6");
-    in.since_start = 40.0;
+    in.since_start = 61.0;
     ROW(GCS_READY, 1, "vPilot closed");
     in.alive = 1;
     in.exit_code = -1;
     ROW(GCS_FAILED, 1, "vPilot has not started yet: close it and try again if it hangs");
+
+    T_CASE("gui clients: a start, second by second");
+    {
+#define STARTS "Starting vatSys\xe2\x80\xa6"
+#define SLOW STARTS " The first start can take longer."
+#define OPEN "vatSys is open: choose your position there and connect"
+        /* status: it writes one; window: it has one */
+        static const struct {
+            double t;
+            int status, window, state, on;
+            const char *text;
+        } v[] = {
+            /* the adapter's word comes long before the window */
+            {0.5, 0, 0, GCS_STARTING, 0, STARTS}, {3.0, 1, 0, GCS_STARTING, 0, STARTS},
+            {14.9, 1, 0, GCS_STARTING, 0, STARTS}, {15.0, 1, 0, GCS_STARTING, 0, SLOW},
+            {20.0, 1, 1, GCS_RUNNING, 0, OPEN}, {300.0, 1, 1, GCS_RUNNING, 0, OPEN},
+            /* a window at once */
+            {0.6, 1, 1, GCS_RUNNING, 0, OPEN},
+            /* a window, and nothing said yet */
+            {2.0, 0, 1, GCS_STARTING, 0, STARTS}, {59.9, 0, 1, GCS_STARTING, 0, SLOW},
+            /* never one: what the adapter says holds in the end */
+            {59.9, 1, 0, GCS_STARTING, 0, SLOW}, {60.0, 1, 0, GCS_RUNNING, 0, OPEN},
+            /* and never a word */
+            {59.9, 0, 0, GCS_STARTING, 0, SLOW},
+            {60.0, 0, 0, GCS_FAILED, 1, "vatSys has not started yet: close it and try again if it hangs"},
+        };
+        size_t k;
+        for (k = 0; k < sizeof v / sizeof v[0]; k++) {
+            in = row("vatsys");
+            in.installed = "1.0.0";
+            in.alive = 1;
+            in.exit_code = -1;
+            in.since_start = v[k].t;
+            in.no_window = !v[k].window;
+            if (v[k].status) {
+                T_EQ_INT(status(&in.file, "{\"online\":false,\"client_connected\":false,\"stopped\":false}"), 0);
+                in.seen = 1;
+            }
+            ROW(v[k].state, v[k].on, v[k].text);
+        }
+        /* no window is no news about these */
+        in.since_start = 5.0;
+        in.no_window = in.seen = 1;
+        T_EQ_INT(status(&in.file, online), 0);
+        ROW(GCS_ONLINE, 0, "Online as EIN123");
+        T_EQ_INT(status(&in.file, "{\"online\":false,\"stopped\":false,\"error\":\"It cannot.\"}"), 0);
+        ROW(GCS_FAILED, 0, "It cannot.");
+        /* started by a launcher before this one: nobody looked for its window */
+        T_EQ_INT(status(&in.file, "{\"online\":false,\"stopped\":false}"), 0);
+        in.alive = 0;
+        in.since_start = -1.0;
+        ROW(GCS_RUNNING, 0, OPEN);
+#undef STARTS
+#undef SLOW
+#undef OPEN
+    }
+
+    T_CASE("gui clients: its window comes to the front once, and only from the app");
+    {
+        gcs_window w;
+        memset(&w, 0, sizeof w);
+        T_EQ_INT(gcs_window_step(&w, 0, 1), 0); /* none yet */
+        T_EQ_INT(w.there, 0);
+        T_EQ_INT(gcs_window_step(&w, 1, 1), 1);
+        T_EQ_INT(w.there, 1);
+        T_EQ_INT(gcs_window_step(&w, 1, 1), 0); /* the user came back to the app */
+        T_EQ_INT(gcs_window_step(&w, 0, 1), 0); /* a splash screen went, the main window comes */
+        T_EQ_INT(gcs_window_step(&w, 1, 1), 0);
+        memset(&w, 0, sizeof w); /* the user is somewhere else, or the client came by itself */
+        T_EQ_INT(gcs_window_step(&w, 0, 1), 0);
+        T_EQ_INT(gcs_window_step(&w, 1, 0), 0);
+        T_EQ_INT(w.there, 1);
+        T_EQ_INT(gcs_window_step(&w, 1, 1), 0);
+        memset(&w, 0, sizeof w); /* a system that does not say: taken as there */
+        T_EQ_INT(gcs_window_step(&w, -1, 1), 0);
+        T_EQ_INT(w.there, 1);
+    }
+    in = row("vpilot");
+    in.installed = "1.0.0";
+    in.since_start = 61.0;
+    in.alive = 1;
 
     T_CASE("gui clients: what the status file says");
     in.seen = 1;

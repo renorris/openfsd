@@ -39,6 +39,19 @@ void plat_kill(plat_proc *p);
 plat_proc *plat_spawn_input(const char *const *argv, const char *input, size_t n);
 /* Forget p and leave the child running (it outlives this process). */
 void plat_release(plat_proc *p);
+
+/* The windows of a program that p is, or that it started (or one of those
+ * did): "a window" is one with a place of its own on the taskbar, not a
+ * tool window or a dialog of another one. Only Windows says so. */
+/* A second hold on p, to ask with after p has ended or was released. NULL:
+ * this system does not say (then so do the next two). Free it with
+ * plat_release. */
+plat_proc *plat_follow(const plat_proc *p);
+int plat_window(const plat_proc *p); /* 1 there is one, 0 none, -1 the system does not say */
+/* Bring that window to the front. One the user has minimised stays so. */
+void plat_raise(const plat_proc *p);
+/* 1 if a window of this very process is the one the user works in. */
+int plat_in_front(void);
 /* Start argv and leave it running on its own (the relaunch). 0 or -1. */
 int plat_detach(const char *const *argv);
 /* Seconds since the file last changed: 0, or -1 if it is not there. */
