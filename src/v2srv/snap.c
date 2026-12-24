@@ -95,6 +95,14 @@ static void send_demand(v2s_sess *s, const v2_demand *d)
     v2_validator_set_ceiling(&s->val, d->ceiling_mhz, v2s_now_ms(v));
 }
 
+void v2s_demand_resume(v2s_sess *s)
+{
+    /* It may be a new run of the program, which would go on at tier A's rate. */
+    world_ent *e = s->slot != WORLD_NONE ? world_get(s->srv->wd, s->slot) : NULL;
+    if (e != NULL)
+        send_demand(s, &e->demand);
+}
+
 static void on_demand_change(void *ud, uint32_t slot, world_ent *e)
 {
     (void)ud;

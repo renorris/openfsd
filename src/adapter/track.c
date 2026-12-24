@@ -106,7 +106,7 @@ static const track_frame *baseline(const track *t, uint64_t now)
     return f != NULL && now - f->t >= WINDOW_MIN_US && now - f->t <= GAP_US ? f : NULL;
 }
 
-/* Is a frame at lat, lon off the course of the newest one? */
+/* Is a frame off the course of the newest one, to the side or in height? */
 static int jumped(const track *t, const oa_own *o, uint64_t now)
 {
     const track_frame *p = frame_at(t, 0);
@@ -121,9 +121,10 @@ static int jumped(const track *t, const oa_own *o, uint64_t now)
         lim += UNKNOWN_SPEED_MS * dt;
     track_carry(&t->truth, t->truth.t0 + (uint32_t)((now - p->t) / 1000u), &was);
     track_still(o->lat, o->lon, &here);
+    here.alt = to_i32(o->alt_ft * FT_M * 100.0, V2_ALT_MAX);
     v2_pose_of(&was, &a);
     v2_pose_of(&here, &b);
-    return (double)v2_dist_cm(&a, &b, 1) / 100.0 > lim;
+    return (double)v2_dist_cm(&a, &b, 0) / 100.0 > lim;
 }
 
 int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_motion *out)

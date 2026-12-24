@@ -60,6 +60,7 @@ int astate_device_key(const astate *s, uint8_t secret[64]);
  *   role <decimal V2_ROLE_*>
  *   label <callsign>
  *   expires <unix seconds>
+ *   seq <decimal: the own aircraft's newest state then>
  *   check <salt, base64url (16 bytes)> <HMAC-SHA256(salt, password), base64url>
  *   token <base64url>
  *

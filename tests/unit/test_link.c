@@ -1132,6 +1132,7 @@ static void test_resume_file(void)
     x.r.role = V2_ROLE_PILOT;
     memcpy(x.r.label, "DLH1", 5);
     x.r.expires = 1800000120;
+    x.r.seq = 65535;
     for (i = 0; i < 16; i++)
         x.salt[i] = (uint8_t)i;
     astate_resume_check(x.salt, "pw", 2, x.check);
@@ -1146,8 +1147,8 @@ static void test_resume_file(void)
     T_EQ_INT(astate_resume_parse("openfsd-resume-v2\n", 18, &y), -1);
     {
         /* each field missing in turn */
-        static const char *const keys[] = {"server ", "session ", "cid ", "role ", "label ", "expires ", "check ",
-                                           "token "};
+        static const char *const keys[] = {"server ", "session ", "cid ", "role ", "label ", "expires ", "seq ",
+                                           "check ", "token "};
         for (i = 0; i < sizeof keys / sizeof keys[0]; i++) {
             char cut[ASTATE_RESUME_MAX];
             const char *at = strstr(text, keys[i]), *nl = strchr(at, '\n');

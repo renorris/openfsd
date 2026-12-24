@@ -1615,6 +1615,31 @@ static void test_kill(void)
     h_run(&h, 1 * SEC);
     T_ASSERT(find_msg(b, 0, OA_MSG_ERROR, "SERVER") != NULL);
     h_free(&h);
+
+    /* Under the address sanitizer: the end of the connection must not be
+     * reported to a session that is being freed. */
+    T_CASE("adapter: the server ends the session, and the program ends before the connection does");
+    {
+        unsigned k;
+        for (k = 0; k < 40; k++) {
+            v2_msg again;
+            h_init(&h, 700u + k);
+            a = a_new(&h, NULL);
+            a_pilot(a, "EIN1", 1003);
+            a_fly(a, parked, 10);
+            h_run(&h, 3 * SEC);
+            T_EQ_INT(state_of(a), 2);
+            v2_msg_init(&again, V2_MSG_LOGIN);
+            again.u.login.auth = V2_AUTH_PASSWORD;
+            again.u.login.cid = 1003;
+            again.u.login.role = V2_ROLE_PILOT;
+            again.u.login.label = slice_cstr("EIN1");
+            T_EQ_INT(v2c_send(acore_v2c(a->a), &again), 0);
+            h.sn->out.loss = 0.5;
+            h_run(&h, 100 * MS + k * 10u * MS);
+            h_free(&h); /* a second login is refused, and that is fatal */
+        }
+    }
 }
 
 static void test_names(void)
@@ -2376,6 +2401,235 @@ static void test_first_seconds(void)
             }
 }
 
+/* ---- whatever the simulator does, the server refuses nothing ---- */
+
+typedef struct {
+    const char *name;
+    int ground;       /* parked, else 120 m/s east at 4 km */
+    double up_ft, up2_ft, east_m; /* at once, 3 s later, at once */
+    double slew_n, slew_u;        /* m/s that the speeds do not say */
+    double rate;                  /* of the simulator's clock; 0: 1 */
+    int flag;                     /* the simulator says teleported; 2: says paused */
+    int gone;                     /* no frames for this many s */
+    int off;                      /* the server cannot be reached meanwhile, s */
+    int crash;                    /* the program starts anew and resumes */
+    int turns;                    /* banks to and fro from then on: updates as often as it may */
+    int lossy;                    /* a tenth of all packets is lost: one may be refused, never a series */
+    int marks;                    /* most jumps others may see; -1: any, and the place may be off (the speeds were) */
+    int loose;                    /* the place may be off, though */
+} stunt;
+
+static const stunt *act;
+static double act_at; /* s; 0: not yet */
+
+static void stunts(double t, oa_own *o)
+{
+    double el = act_at > 0 && t > act_at ? t - act_at : 0.0, r = act->rate > 0 ? act->rate : 1.0, v, up = 0.0;
+    int on = el > 0.0;
+    if (act->ground)
+        parked(t, o);
+    else
+        straight(act_at > 0 ? act_at + el * r : t, o);
+    v = act->ground ? 0.0 : 3000.0;
+    if (on)
+        up = act->up_ft * 0.3048 + (el > 3.0 ? act->up2_ft * 0.3048 : 0.0) + act->slew_u * el;
+    o->alt_ft += (v + up) / 0.3048;
+    if (on) {
+        o->lat += act->slew_n * el / M_DEG;
+        o->lon += act->east_m / (M_DEG * cos(LAT0 * DEG));
+        o->teleported = act->flag == 1 && el < 0.05;
+        o->paused = act->flag == 2;
+        if (act->turns) {
+            o->bank = 40.0 * sin(el);
+            o->bank_rate = 40.0 * cos(el);
+        }
+    }
+}
+
+/* Beside the pilot's old course, 100 m away, and stays on it. */
+static void beside(double t, oa_own *o)
+{
+    if (act->ground) {
+        parked2(t, o);
+        return;
+    }
+    straight(t, o);
+    o->lat += 100.0 / M_DEG;
+    o->alt_ft += 3000.0 / 0.3048;
+}
+
+/* 300 m/s down in truth and speeds, then out of it with 8 g. */
+static void diving(double t, oa_own *o)
+{
+    double el = act_at > 0 && t > act_at ? t - act_at : 0.0, w = 80.0 / 300.0, a, down, along;
+    if (el < 20.0) {
+        a = 0.0;
+        down = 300.0 * el;
+        along = 0.0;
+    } else {
+        a = (el - 20.0) * w > 90.0 * DEG ? 90.0 * DEG : (el - 20.0) * w;
+        down = 6000.0 + 300.0 / w * sin(a);
+        along = 300.0 / w * (1.0 - cos(a)) + (a >= 90.0 * DEG ? 300.0 * (el - 20.0 - a / w) : 0.0);
+    }
+    at_enu(0.0, along, 12000.0 - down, o);
+    o->heading = 90.0;
+    o->pitch = a / DEG - 90.0;
+    if (act_at > 0) {
+        o->ve = 300.0 * sin(a);
+        o->vu = -300.0 * cos(a);
+    }
+}
+
+static int marks_seen(const at *t, size_t mark, const char *cs)
+{
+    int n = 0;
+    size_t i;
+    for (i = mark; i < t->nev; i++)
+        n += t->ev[i].type == OA_EV_POSITION && strcmp(t->ev[i].peer.callsign, cs) == 0 && t->ev[i].pose.teleported;
+    return n;
+}
+
+static void test_jumps(void)
+{
+    static const stunt ACTS[] = {
+        {.name = "10,000 ft up in flight", .up_ft = 10000, .marks = 1},
+        {.name = "10,000 ft down in flight", .up_ft = -10000, .marks = 1},
+        {.name = "10,000 ft up on the ground", .ground = 1, .up_ft = 10000, .marks = 1},
+        {.name = "10,000 ft down on the ground", .ground = 1, .up_ft = -10000, .marks = 1},
+        {.name = "up, and down again after 3 s", .up_ft = 10000, .up2_ft = -10000, .marks = 2},
+        {.name = "up twice", .up_ft = 7750, .up2_ft = 7750, .marks = 2},
+        {.name = "20 km away", .east_m = 20000, .marks = 1},
+        {.name = "20 km away, and it says so", .east_m = 20000, .flag = 1, .marks = 1},
+        {.name = "20 km away on the ground", .ground = 1, .east_m = 20000, .marks = 1},
+        {.name = "up while the server cannot be reached", .up_ft = 10000, .off = 14, .marks = 1},
+        {.name = "20 km away while the server cannot be reached", .east_m = 20000, .off = 14, .marks = 1},
+        {.name = "slewed sideways at 500 m/s", .slew_n = 500, .marks = -1},
+        {.name = "slewed up at 200 m/s", .slew_u = 200, .marks = -1},
+        {.name = "falls through the ground at 250 m/s", .ground = 1, .slew_u = -250, .loose = 1},
+        {.name = "falls from 4 km and through the ground", .slew_u = -250, .loose = 1},
+        {.name = "4 times the rate", .rate = 4, .marks = -1},
+        {.name = "16 times the rate", .rate = 16, .marks = -1},
+        {.name = "16 times the rate, and packets are lost", .rate = 16, .lossy = 1, .marks = -1},
+        {.name = "half the rate", .rate = 0.5, .marks = -1},
+        {.name = "paused, and it says so", .rate = 0.0001, .flag = 2, .marks = 0},
+        {.name = "paused, and it does not", .rate = 0.0001, .marks = -1},
+        {.name = "no frames for 20 s, then as if nothing were", .gone = 20, .marks = 1},
+        {.name = "a new flight: 20 s nothing, then on the ground elsewhere", .gone = 20, .east_m = -30000,
+         .up_ft = -12900, .marks = 1},
+        {.name = "crashed, and back at another place", .crash = 1, .east_m = 20000, .marks = 2},
+        {.name = "crashed, and back in a turn", .crash = 1, .east_m = 20000, .turns = 1, .marks = 2},
+    };
+    size_t i;
+    unsigned near, measured;
+    for (i = 0; i < sizeof ACTS / sizeof ACTS[0] + 1u; i++)
+        for (near = 0; near < 2; near++)
+            for (measured = 0; measured < 2; measured++) {
+                static const stunt DIVE = {.name = "a dive at 300 m/s, and out of it with 8 g", .marks = 0};
+                int dive = i == sizeof ACTS / sizeof ACTS[0], n, bad;
+                path_fn fly = dive ? diving : stunts;
+                size_t mark;
+                char what[128];
+                oa_pose p;
+                oa_own o;
+                ah h;
+                at *a, *b;
+                act = dive ? &DIVE : &ACTS[i];
+                act_at = 0;
+                (void)snprintf(what, sizeof what, "adapter: %s, %s, %s", act->name,
+                               near ? "someone near" : "nobody near", measured ? "speeds given" : "no speeds");
+                T_CASE(what);
+                h_init(&h, 300u + (unsigned)i);
+                a = a_new(&h, with_resume);
+                b = a_new(&h, with_positions);
+                a->measured = (int)measured;
+                a_pilot(a, "EIN1", 1003);
+                a_fly(a, fly, 30);
+                if (near) {
+                    a_pilot(b, "BAW1", 1004);
+                    a_fly(b, beside, 10);
+                }
+                h_run(&h, 12 * SEC);
+                h.sn->out.loss = act->lossy ? 0.1 : 0.0;
+                T_EQ_INT(state_of(a), 2);
+                mark = b->nev;
+                act_at = secs(&h, h.sm.now);
+                if (act->off) {
+                    h.sn->ep = NULL;
+                    h_run(&h, (uint64_t)act->off * SEC);
+                    h.sn->ep = v2srv_endpoint(h.v);
+                }
+                if (act->gone) {
+                    a->fly = NULL;
+                    h_run(&h, (uint64_t)act->gone * SEC);
+                    a->fly = fly;
+                }
+                if (act->crash) {
+                    astate_resume keep = a->saved;
+                    T_ASSERT(a->have_saved);
+                    a_kill(a);
+                    h_run(&h, 2 * SEC);
+                    a = a_new(&h, with_resume);
+                    a->saved = keep;
+                    a->have_saved = 1;
+                    a->measured = (int)measured;
+                    a_pilot(a, "EIN1", 1003);
+                    a_fly(a, fly, 30);
+                }
+                h_run(&h, 45 * SEC);
+                bad = rejected(&h);
+                n = marks_seen(b, mark, "EIN1");
+                T_ASSERT(bad <= (act->lossy ? 5 : 0));
+                T_EQ_INT(state_of(a), 2);
+                T_EQ_INT(count(a, 0, OA_EV_OFFLINE, NULL), 0);
+                if (!near) { /* who comes now sees where it is */
+                    a_pilot(b, "BAW1", 1004);
+                    if (act->crash) /* the new run was told how often it may send */
+                        T_EQ_INT(acore_v2c(a->a) ? (int)v2c_demand(acore_v2c(a->a))->tier : -1, V2_TIER_NOBODY);
+                    a_fly(b, beside, 10);
+                    h_run(&h, 5 * SEC);
+                    T_ASSERT(rejected(&h) == 0 || act->lossy);
+                }
+                memset(&o, 0, sizeof o);
+                fly(secs(&h, h.sm.now), &o);
+                if (o.alt_ft < V2_ALT_MIN / 30.48)
+                    o.alt_ft = V2_ALT_MIN / 30.48; /* no one is told of deeper ones */
+                if (fabs(o.lon - LON0) < 0.6) {
+                    T_EQ_INT(pose_of(b, "EIN1", &p), 0);
+                    if (getenv("ADAPTER_VERBOSE") || bad)
+                        fprintf(stderr, "%-90s refused %d, seen jumping %d, off by %.1f m, %.0f ft\n", what, bad, n,
+                                apart_m(&p, fly, secs(&h, h.sm.now)), p.alt_ft - o.alt_ft);
+                    if (act->marks >= 0)
+                        T_ASSERT(n <= act->marks + (measured || act->loose ? 0 : 1));
+                    if (act->marks >= 0 && !act->loose)
+                        T_ASSERT(fabs(p.alt_ft - o.alt_ft) < 100.0 && apart_m(&p, fly, secs(&h, h.sm.now)) < 60.0);
+                }
+                h_free(&h);
+            }
+
+    T_CASE("adapter: 16 times the rate, and a third of all packets is lost: never a series of refusals");
+    for (i = 0; i < 40; i++) {
+        static const stunt FAST = {.rate = 16};
+        ah h;
+        at *a, *b;
+        act = &FAST;
+        act_at = 0;
+        h_init(&h, 900u + (unsigned)i);
+        a = a_new(&h, NULL);
+        b = a_new(&h, NULL);
+        a->measured = 1;
+        a_pilot(a, "EIN1", 1003);
+        a_pilot(b, "BAW1", 1004);
+        a_fly(a, stunts, 30);
+        a_fly(b, beside, 10);
+        h_run(&h, 12 * SEC);
+        act_at = secs(&h, h.sm.now);
+        h.sn->out.loss = 0.3;
+        h_run(&h, 20 * SEC);
+        T_ASSERT(rejected(&h) <= 10);
+        h_free(&h);
+    }
+}
+
 static void test_stand(void)
 {
     ah h;
@@ -2537,6 +2791,24 @@ static void test_track(void)
         T_ASSERT(p.squawk == 7000 && p.lights == o.lights && p.config == o.config && p.flaps == 40 && p.engines == 3);
     }
     sim_free(&rng);
+    T_CASE("adapter: a jump in height, and a fall below the deepest height there is");
+    for (i = 0; i < 2; i++) {
+        unsigned k;
+        track_init(&t);
+        memset(&o, 0, sizeof o);
+        o.size = sizeof o;
+        o.lat = LAT0;
+        o.lon = LON0;
+        o.on_ground = (int32_t)i;
+        o.have_velocity = 1;
+        o.vu = -26.0 * 0.3048 * 30.0;
+        for (k = 0; k < 1000; k++) {
+            o.alt_ft = 3000.0 - k * 26.0 + (k >= 60 ? 10000.0 : 0.0); /* at -4,900 ft after 23 s */
+            T_EQ_INT(track_feed(&t, &o, SEC + k * 33333u, 5000u + k * 33u, &m), 0);
+            T_EQ_INT((m.flags & V2_MF_TELEPORT) != 0, k == 60);
+        }
+        T_EQ_INT(m.alt, V2_ALT_MIN);
+    }
     T_CASE("adapter: frames that are no position are refused");
     o.lat = nan("");
     T_EQ_INT(track_feed(&t, &o, 2 * SEC, 6000, &m), -1);
@@ -3482,6 +3754,7 @@ void suite_adapter(void)
     test_device();
     test_p2p();
     test_track();
+    test_jumps();
     test_smooth();
     test_clock();
     test_first_seconds();
