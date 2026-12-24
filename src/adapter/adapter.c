@@ -25,7 +25,12 @@
 #define LOGOFF_US 400000u   /* oa_free waits this long for the server to take the logoff */
 #define HOLD_MAX_S 86400
 
-typedef char abi_matches[OA_ABI == 1 && sizeof(oa_event) > sizeof(oa_msg) ? 1 : -1];
+/* The rules under "ABI" in adapter.h: these two never grow, and the message
+ * stays the last thing in an event. */
+typedef char abi_matches[OA_ABI == 2 && sizeof(oa_pose) == 192 && sizeof(oa_peer) == 248 &&
+                                 offsetof(oa_event, msg) + sizeof(oa_msg) == sizeof(oa_event)
+                             ? 1
+                             : -1];
 
 struct oa {
     oa_config cfg;             /* the callbacks; its strings are not kept */
@@ -50,11 +55,13 @@ struct oa {
 static oa *g_logs[MAX_LOGS];
 static size_t g_nlogs;
 
-void oa_config_init(oa_config *cfg)
+/* The caller may be older or newer than this library: only fields that this
+ * OA_ABI began with are written here (later ones default to 0), and not the
+ * size and the ABI, which are the caller's to say. The macro of this name in
+ * adapter.h does that. */
+void (oa_config_init)(oa_config *cfg)
 {
-    memset(cfg, 0, sizeof *cfg);
-    cfg->size = sizeof *cfg;
-    cfg->abi = OA_ABI;
+    cfg->size = cfg->abi = 0;
     cfg->p2p = OA_P2P_UNSET;
     cfg->hold_s = 60;
     cfg->log_level = OA_LOG_INFO;
@@ -71,6 +78,24 @@ static void set_err(char *err, size_t cap, const char *msg)
         n = cap - 1u;
     memcpy(err, msg, n);
     err[n] = '\0';
+}
+
+/* Who reads this has files of two builds in one folder. */
+static void refuse_abi(uint32_t theirs, char *err, size_t cap)
+{
+    char text[128];
+    buf b;
+    buf_init(&b, sizeof text - 1u);
+    buf_puts(&b, "the adapter and openfsd_adapter do not belong together: install the adapter again (library ABI ");
+    buf_put_u64(&b, OA_ABI);
+    buf_puts(&b, ", adapter ABI ");
+    buf_put_u64(&b, theirs);
+    buf_putc(&b, ')');
+    memset(text, 0, sizeof text);
+    if (!b.err)
+        memcpy(text, b.p, b.len);
+    buf_free(&b);
+    set_err(err, cap, text);
 }
 
 static void log_to_client(void *ud, log_level lvl, const char *line)
@@ -365,7 +390,11 @@ oa *oa_new(const oa_config *in, char *err, size_t err_cap)
     oa *k;
     const char *why;
     set_err(err, err_cap, "");
-    if (in == NULL || in->abi < 1u || in->abi > OA_ABI || in->size < sizeof cfg.size + sizeof cfg.abi) {
+    if (in != NULL && in->abi != OA_ABI) {
+        refuse_abi(in->abi, err, err_cap);
+        return NULL;
+    }
+    if (in == NULL || in->size < HUB_FIRST(oa_config, ud)) {
         set_err(err, err_cap, "bad configuration: oa_config_init first");
         return NULL;
     }

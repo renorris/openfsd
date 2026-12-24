@@ -17,6 +17,7 @@
  *   disconnect | abandon | quit
  *   pos LAT LON ALT_FT HEADING GS_KT [VS_FPM]   put the aircraft there and fly on (--hz frames a second)
  *   turn DEG_PER_S | climb FPM | speed KT | ground 0|1 | pause 0|1 | freeze (no more frames)
+ *   pressure FT|-       pressure altitude minus altitude; -: the simulator gives none (the default)
  *   xpdr standby|c|ident [CODE] | lights BITS | config BITS | flaps PERCENT | engines BITS
  *   controller FACILITY RANGE_NM KHZ[,KHZ...]|- LAT LON [LAT LON ...]
  *   text TO TEXT        TO: CS, @KHZ[,KHZ...], server, all, supervisors, atc, pilots, atc-chat,
@@ -70,7 +71,7 @@ static struct {
 } ring[RING];
 static unsigned long ring_n, ring_seen;
 static oa_own own;
-static double turn_dps, gs_ms;
+static double turn_dps, gs_ms, pressure_ft;
 static int flying, done;
 static unsigned hz = 20;
 static int failed;
@@ -157,6 +158,7 @@ static void put_pose(buf *b, const oa_pose *p)
     put_d(b, "lat", p->lat, 7);
     put_d(b, "lon", p->lon, 7);
     put_d(b, "alt_ft", p->alt_ft, 1);
+    put_d(b, "pressure_alt_ft", p->pressure_alt_ft, 1);
     put_d(b, "pitch", p->pitch, 2);
     put_d(b, "bank", p->bank, 2);
     put_d(b, "heading", p->heading, 2);
@@ -304,6 +306,7 @@ static void frame(double dt)
     }
     own.vn = gs_ms * cos(own.heading * DEG);
     own.ve = gs_ms * sin(own.heading * DEG);
+    own.pressure_alt_ft = own.alt_ft + pressure_ft;
     own.size = sizeof own;
     own.have_velocity = 1;
     (void)oa_set_own(K, &own);
@@ -573,6 +576,9 @@ static int fly_command(char **a, int n)
         turn_dps = num(v);
     } else if (strcmp(c, "climb") == 0) {
         own.vu = num(v) * 0.3048 / 60.0;
+    } else if (strcmp(c, "pressure") == 0) {
+        own.have_pressure_alt = v != NULL && strcmp(v, "-") != 0;
+        pressure_ft = own.have_pressure_alt ? num(v) : 0.0;
     } else if (strcmp(c, "speed") == 0) {
         gs_ms = num(v) / 1.9438444924406048;
     } else if (strcmp(c, "ground") == 0) {

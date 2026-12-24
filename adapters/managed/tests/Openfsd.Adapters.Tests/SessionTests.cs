@@ -179,6 +179,20 @@ namespace Openfsd.Adapters.Tests
             }
         }
 
+        // The library decides who belongs to it, by the number this binding was built with.
+        public static unsafe void LibraryOfAnotherBuild()
+        {
+            var cfg = OaNative.Defaults();
+            Assert.Equal(OaNative.OA_ABI, cfg.abi);
+            Assert.Equal((uint)sizeof(OaNative.oa_config), cfg.size);
+            Assert.Equal(60, cfg.hold_s);
+            cfg.abi++;
+            byte* err = stackalloc byte[64];
+            using (var k = OaNative.oa_new(&cfg, err, (UIntPtr)64))
+                Assert.True(k.IsInvalid, "refused");
+            Assert.Equal("ABI " + cfg.abi + ", not " + OaNative.OA_ABI, OaNative.Str(err, 64));
+        }
+
         private static string Show(object o)
         {
             var a = o as Array;
