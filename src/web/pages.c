@@ -257,14 +257,11 @@ static void row(void *ctx, const fsd_online *o)
     html_put(b, o->client_name[0] ? o->client_name : "—");
     buf_puts(b, "</td>");
     if (t->can_kick && viewer_can_kick(&t->q->v, o->cid, o->max_rating)) {
-        buf_puts(b, "<td><form method=\"post\" action=\"/online/kick\" class=\"inline\">");
-        csrf_field(b, &t->q->v);
-        buf_puts(b, "<input type=\"hidden\" name=\"id\" value=\"");
-        buf_puts(b, id);
-        buf_puts(b, "\"><input name=\"reason\" placeholder=\"Reason\" size=\"12\">"
-                    "<button class=\"danger\">Kick</button></form></td>");
+        buf_puts(b, "<td class=\"act\">");
+        kick_form(b, &t->q->v, id);
+        buf_puts(b, "</td>");
     } else if (t->can_kick) {
-        buf_puts(b, "<td></td>");
+        buf_puts(b, "<td class=\"act\"></td>");
     }
     buf_puts(b, "</tr>");
 }
@@ -277,8 +274,8 @@ static void overview_finish(wreq *q)
     page_start(q, "Overview");
     buf_puts(b, "<section class=\"stats\"><div><strong id=\"n-total\">");
     buf_put_u64(b, fsd_count(q->w->dep.fsd));
-    buf_puts(b, "</strong> online</div><div class=\"muted\">Live map and tables update automatically when "
-                "JavaScript is on. <a href=\"/\">Refresh</a></div></section>");
+    buf_puts(b, "</strong> online</div><div class=\"muted\"><span id=\"live-state\">Live map and tables update "
+                "automatically when JavaScript is on.</span> <a href=\"/\">Refresh</a></div></section>");
     if (q->w->dep.v2 && v2srv_join_link(q->w->dep.v2)[0]) {
         /* the link opens the openfsd client (docs/client.md); openfsdctl reads its text */
         buf_puts(b, "<div class=\"join\"><a class=\"button\" id=\"join\" href=\"");
@@ -291,6 +288,32 @@ static void overview_finish(wreq *q)
         buf_puts(b, "</code></p></div>");
     }
     buf_puts(b, "<div id=\"map\" class=\"map\" hidden></div>");
+static void kick_form(buf *b, const viewer *v, const char *id)
+{
+    buf_puts(b, "<form method=\"post\" action=\"/online/kick\" class=\"inline\">");
+    csrf_field(b, v);
+    buf_puts(b, "<input type=\"hidden\" name=\"id\" value=\"");
+    buf_puts(b, id);
+    buf_puts(b, "\"><input name=\"reason\" placeholder=\"Reason\" size=\"12\">"
+                "<button class=\"danger\">Kick</button></form>");
+}
+
+static void live_head(buf *b, const char *table, const char *columns, int sup)
+{
+    buf_puts(b, "<table id=\"");
+    buf_puts(b, table);
+    buf_puts(b, sup ? "\" class=\"live sup\"><thead><tr>" : "\" class=\"live\"><thead><tr>");
+    buf_puts(b, columns);
+    buf_puts(b, sup ? "<th class=\"act\"></th></tr></thead><tbody>" : "</tr></thead><tbody>");
+}
+
+static void live_empty(buf *b, const char *text, int sup)
+{
+    buf_puts(b, sup ? "<tr class=\"empty\"><td colspan=\"8\">" : "<tr class=\"empty\"><td colspan=\"7\">");
+    buf_puts(b, text);
+    buf_puts(b, "</td></tr>");
+}
+
     if (sup) {
         buf_puts(b, "<details class=\"panel\"><summary>Send a server message</summary>"
                     "<form method=\"post\" action=\"/online/broadcast\" class=\"row\">");
@@ -306,25 +329,31 @@ static void overview_finish(wreq *q)
     memset(&t, 0, sizeof t);
     t.q = q;
     t.can_kick = sup;
-    buf_puts(b, "<h2>Controllers</h2><table id=\"atc\"><thead><tr><th>Callsign</th><th>Name</th><th>Rating</th>"
-                "<th>Frequency</th><th>Facility</th><th>Range</th><th>Client</th>");
-    if (sup)
-        buf_puts(b, "<th></th>");
-    buf_puts(b, "</tr></thead><tbody>");
+    if (sup) {
+        /* for the rows live.js adds (viewer_can_kick, as far as it can tell) */
+        buf_puts(b, "<template id=\"kick\" data-cid=\"");
+        buf_put_i64(b, q->v.u.cid);
+        buf_puts(b, "\" data-rating=\"");
+        buf_put_i64(b, q->v.u.network_rating);
+        buf_puts(b, "\">");
+        kick_form(b, &q->v, "");
+        buf_puts(b, "</template>");
+    }
+    buf_puts(b, "<h2>Controllers</h2>");
+    live_head(b, "atc", "<th>Callsign</th><th>Name</th><th>Rating</th><th>Frequency</th><th>Facility</th>"
+                        "<th>Range</th><th>Client</th>", sup);
     t.atc = 1;
     fsd_each_online(q->w->dep.fsd, row, &t);
     if (t.n == 0)
-        buf_puts(b, "<tr class=\"empty\"><td colspan=\"8\">No controllers online.</td></tr>");
-    buf_puts(b, "</tbody></table><h2>Pilots</h2><table id=\"pilots\"><thead><tr><th>Callsign</th><th>Name</th>"
-                "<th>Rating</th><th>Altitude</th><th>Speed</th><th>Squawk</th><th>Client</th>");
-    if (sup)
-        buf_puts(b, "<th></th>");
-    buf_puts(b, "</tr></thead><tbody>");
+        live_empty(b, "No controllers online.", sup);
+    buf_puts(b, "</tbody></table><h2>Pilots</h2>");
+    live_head(b, "pilots", "<th>Callsign</th><th>Name</th><th>Rating</th><th>Altitude</th><th>Speed</th>"
+                           "<th>Squawk</th><th>Client</th>", sup);
     t.atc = 0;
     t.n = 0;
     fsd_each_online(q->w->dep.fsd, row, &t);
     if (t.n == 0)
-        buf_puts(b, "<tr class=\"empty\"><td colspan=\"8\">No pilots online.</td></tr>");
+        live_empty(b, "No pilots online.", sup);
     buf_puts(b, "</tbody></table>");
     page_end(q, "/static/live.js");
     send_page(q, 200);

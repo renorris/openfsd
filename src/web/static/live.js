@@ -48,9 +48,12 @@
   var sprites = null, spriteDpr = 0;
   var framed = 0; /* 0: no view yet, 1: default world view, 2: fitted to traffic */
   var synced = false; /* first snapshot in, or the stream is unavailable */
+  var RETRY = 5000; /* ms until the stream is opened again, when the browser will not */
 
   var bodies = { atc: document.querySelector('#atc tbody'), pilot: document.querySelector('#pilots tbody') };
   var total = document.getElementById('n-total');
+  var state = document.getElementById('live-state');
+  var kick = document.getElementById('kick'); /* supervisors only: the form of a row's last cell */
 
   /* ---------- helpers ---------- */
 
@@ -136,6 +139,13 @@
     });
   }
 
+  /* As the server draws it. The account behind may be rated higher than the
+   * session; then the server refuses and says so. */
+  function mayKick(c) {
+    var mine = Number(kick.dataset.rating);
+    return !!c.id && (mine >= 12 || c.network_rating < mine || String(c.cid) === kick.dataset.cid);
+  }
+
   function rowFor(e) {
     if (e.tr) return e.tr;
     var tb = bodies[e.c.kind === 'atc' ? 'atc' : 'pilot'];
@@ -147,6 +157,13 @@
     var n = tb.closest('table').tHead.rows[0].cells.length;
     for (var i = 0; i < n; i++) tr.appendChild(el('td'));
     tr.cells[0].className = 'cs';
+    if (kick && tr.cells[7]) {
+      tr.cells[7].className = 'act';
+      if (mayKick(e.c)) {
+        tr.cells[7].appendChild(kick.content.cloneNode(true));
+        tr.cells[7].querySelector('[name=id]').value = e.c.id;
+      }
+    }
     tb.appendChild(tr);
     e.tr = tr;
     return tr;
@@ -156,7 +173,15 @@
     var c = e.c, tr = rowFor(e);
     if (!tr) return;
     var name = tr.cells[1], who = c.name + '\u0000' + c.cid;
-    setText(tr.cells[0], c.callsign);
+    if (tr.dataset.label !== c.callsign) {
+      tr.dataset.label = c.callsign;
+      tr.cells[0].textContent = c.callsign;
+      if (c.v2) {
+        var mark = el('span', 'muted', 'v2');
+        mark.title = 'v2 session';
+        tr.cells[0].append(' ', mark);
+      }
+    }
     if (name.dataset.k !== who) {
       name.dataset.k = who;
       name.replaceChildren(document.createTextNode(c.name + ' '), el('span', 'muted', String(c.cid)));
@@ -171,6 +196,7 @@
       setText(tr.cells[4], c.groundspeed + ' kt');
       setText(tr.cells[5], c.transponder);
     }
+    setText(tr.cells[6], c.client || '—');
     tr.classList.toggle('sel', key(c) === selected);
   }
 
@@ -569,12 +595,39 @@
     synced = true;
     fit();
   }
-  if (window.EventSource) {
+
+  /* Whether what is on the page is what is happening. */
+  var live = null; /* not known yet */
+  function tell(now) {
+    if (!state || now === live) return;
+    live = now;
+    state.classList.toggle('stale', !live);
+    setText(state, live ? 'The map and the tables update by themselves.'
+      : 'No connection to the server since ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) +
+        '. What you see is from then. Trying again…');
+  }
+
+  /* The browser reopens a stream that broke, but gives up for good on an
+   * answer that is none: a proxy's 502 while the server restarts, or 503
+   * when too many are watching. Then it is up to us. */
+  function listen() {
     var es = new EventSource('/api/v1/live');
-    es.addEventListener('error', unsynced);
-    setTimeout(unsynced, 3000);
-    es.addEventListener('snapshot', function (ev) { onSnapshot(JSON.parse(ev.data)); });
+    es.addEventListener('error', function () {
+      unsynced();
+      tell(false);
+      if (es.readyState !== 2) return; /* 2: closed */
+      es.close();
+      setTimeout(listen, RETRY + Math.random() * RETRY);
+    });
+    es.addEventListener('snapshot', function (ev) {
+      onSnapshot(JSON.parse(ev.data));
+      tell(true);
+    });
     es.addEventListener('delta', function (ev) { onDelta(JSON.parse(ev.data)); });
+  }
+  if (window.EventSource) {
+    listen();
+    setTimeout(unsynced, 3000);
   } else {
     synced = true;
   }

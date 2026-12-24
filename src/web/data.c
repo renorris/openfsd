@@ -131,6 +131,9 @@ void put_online_json(buf *b, const fsd_online *o, const char *server_ident)
     put_rfc3339(b, o->last_update_unix);
     buf_puts(b, "\",\"server\":");
     json_put_string(b, server_ident);
+    buf_puts(b, ",\"client\":");
+    json_put_string(b, o->client_name);
+    buf_puts(b, o->v2 ? ",\"v2\":true" : ",\"v2\":false");
     if (o->is_atc) {
         buf_puts(b, ",\"frequency\":");
         json_put_string(b, o->frequency[0] ? o->frequency : "199.998");

@@ -55,6 +55,7 @@ button.link { background: none; border: 0; color: var(--fg); padding: 0 }
 .row input { flex: 1; min-width: 8rem }
 .flash { padding: .6rem 1rem; border-radius: 6px; background: var(--card); border-left: 4px solid var(--ok) }
 .flash.error { border-left-color: var(--danger) }
+.stale { color: var(--danger) }
 .danger-zone { border-color: var(--danger) }
 .panel { margin: 1rem 0 }
 .panel summary { cursor: pointer }

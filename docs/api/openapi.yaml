@@ -1120,7 +1120,7 @@ components:
 
         `callsign` is not unique: two v2 sessions may use the same label (plaintext FSD clients see the
         second as `<label>_2`). Use `id` to tell clients apart.
-      required: [kind, id, callsign, cid, name, network_rating, latitude, longitude, logon_time, last_updated, server]
+      required: [kind, id, callsign, cid, name, network_rating, latitude, longitude, logon_time, last_updated, server, client, v2]
       properties:
         kind: { type: string, enum: [pilot, atc], description: New. }
         id: { $ref: "#/components/schemas/SessionId" }
@@ -1137,6 +1137,8 @@ components:
         logon_time: { type: string, format: date-time }
         last_updated: { type: string, format: date-time }
         server: { type: string }
+        client: { type: string, description: 'New. The name the client program gave; empty if it gave none.' }
+        v2: { type: boolean, description: 'New. true: connected over v2. false: over plaintext FSD, which is officially unsupported.' }
     Pilot:
       allOf:
         - $ref: "#/components/schemas/ClientBase"
