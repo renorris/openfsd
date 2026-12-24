@@ -21,6 +21,7 @@
 
 #include "gui/fonts.h"
 #include "gui/png.h"
+#include "gui/widgets.h"
 
 /* The fonts (gb_font), in logical units: interface, bold, title, small and
  * the map's monospaced data blocks. */
@@ -63,6 +64,7 @@ struct gb {
     double pretend_s; /* a test: each frame takes this long */
     double soft_s;
     unsigned events;
+    gin in;
     char *clip; /* the last copied text */
 };
 
@@ -160,23 +162,26 @@ static void to_logical(gb *b, double x, double y, float *lx, float *ly)
     *ly = (float)(y * r / (double)b->scale);
 }
 
-static void on_char(GLFWwindow *w, unsigned int cp)
+/* An event for this frame, or for a later one (input.h). */
+static void put(gb *b, gin_kind kind, int code, int down, float x, float y)
 {
-    gb *b = glfwGetWindowUserPointer(w);
+    gin_event e;
+    e.kind = kind;
+    e.code = code;
+    e.down = down;
+    e.x = (int)x;
+    e.y = (int)y;
     b->events++;
-    nk_input_unicode(&b->ctx, (nk_rune)cp);
+    gin_put(&b->in, &e);
+    gw_input(&b->ctx, &b->in);
 }
+
+static void on_char(GLFWwindow *w, unsigned int cp) { put(glfwGetWindowUserPointer(w), GIN_TEXT, (int)cp, 0, 0, 0); }
 
 static void key(gb *b, enum nk_keys k, int action)
 {
-    if (action == GLFW_RELEASE) {
-        nk_input_key(&b->ctx, k, 0);
-    } else if (action == GLFW_REPEAT) {
-        nk_input_key(&b->ctx, k, 0); /* a repeat is a press again */
-        nk_input_key(&b->ctx, k, 1);
-    } else {
-        nk_input_key(&b->ctx, k, 1);
-    }
+    gin_kind kind = k == NK_KEY_SHIFT || k == NK_KEY_CTRL ? GIN_MOD : action == GLFW_REPEAT ? GIN_REPEAT : GIN_KEY;
+    put(b, kind, (int)k, action != GLFW_RELEASE, 0, 0);
 }
 
 static void on_key(GLFWwindow *w, int k, int scancode, int action, int mods)
@@ -246,7 +251,6 @@ static void on_button(GLFWwindow *w, int button, int action, int mods)
     float lx, ly;
     enum nk_buttons nb;
     (void)mods;
-    b->events++;
     if (button == GLFW_MOUSE_BUTTON_LEFT)
         nb = NK_BUTTON_LEFT;
     else if (button == GLFW_MOUSE_BUTTON_RIGHT)
@@ -257,16 +261,15 @@ static void on_button(GLFWwindow *w, int button, int action, int mods)
         return;
     glfwGetCursorPos(w, &x, &y);
     to_logical(b, x, y, &lx, &ly);
-    nk_input_button(&b->ctx, nb, (int)lx, (int)ly, action == GLFW_PRESS);
+    put(b, GIN_BUTTON, (int)nb, action == GLFW_PRESS, lx, ly);
 }
 
 static void on_cursor(GLFWwindow *w, double x, double y)
 {
     gb *b = glfwGetWindowUserPointer(w);
     float lx, ly;
-    b->events++;
     to_logical(b, x, y, &lx, &ly);
-    nk_input_motion(&b->ctx, (int)lx, (int)ly);
+    put(b, GIN_MOVE, 0, 0, lx, ly);
 }
 
 static void on_scroll(GLFWwindow *w, double x, double y)
@@ -603,8 +606,10 @@ int gb_render(gb *b, buf *shot)
     glfwSwapBuffers(b->win);
     if (b->soft)
         b->soft_s = b->pretend_s > 0.0 ? b->pretend_s : glfwGetTime() - t0;
-    b->events = 0;
     nk_input_begin(&b->ctx);
+    gin_frame(&b->in);
+    b->events = b->in.n; /* what waited wants a frame of its own */
+    gw_input(&b->ctx, &b->in);
     return rc;
 }
 

@@ -517,3 +517,18 @@ void gw_card_end(struct nk_context *ctx)
     nk_style_pop_vec2(ctx);
     nk_style_pop_style_item(ctx);
 }
+
+void gw_input(struct nk_context *ctx, gin *g)
+{
+    gin_event e;
+    while (gin_next(g, &e)) {
+        switch (e.kind) {
+        case GIN_MOVE: nk_input_motion(ctx, e.x, e.y); break;
+        case GIN_BUTTON: nk_input_button(ctx, (enum nk_buttons)e.code, e.x, e.y, e.down != 0); break;
+        case GIN_REPEAT: nk_input_key(ctx, (enum nk_keys)e.code, 0); /* fall through */
+        case GIN_KEY:
+        case GIN_MOD: nk_input_key(ctx, (enum nk_keys)e.code, e.down != 0); break;
+        case GIN_TEXT: nk_input_unicode(ctx, (nk_rune)e.code); break;
+        }
+    }
+}

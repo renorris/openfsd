@@ -315,11 +315,14 @@ static void draw_network_settings(gui_lwin *g, struct nk_context *ctx, nk_flags 
 }
 
 /* The account's fields, for a network page (f is its form) or the join page. */
-/* Account field k (1..3) was drawn: Tab in it goes to the next, Shift+Tab back. */
+/* Account field k (1..3) was drawn: Tab in it goes to the next, Shift+Tab back.
+ * It lets go of the keyboard at once: what comes next is for the other field. */
 static void tab_from(gui_lwin *g, struct nk_context *ctx, int k, nk_flags fl)
 {
-    if ((fl & NK_EDIT_ACTIVE) && nk_input_is_key_pressed(&ctx->input, NK_KEY_TAB))
-        g->tab = nk_input_is_key_down(&ctx->input, NK_KEY_SHIFT) ? (k + 1) % 3 + 1 : k % 3 + 1;
+    if (!(fl & NK_EDIT_ACTIVE) || !nk_input_is_key_pressed(&ctx->input, NK_KEY_TAB))
+        return;
+    nk_edit_unfocus(ctx);
+    g->tab = nk_input_is_key_down(&ctx->input, NK_KEY_SHIFT) ? (k + 1) % 3 + 1 : k % 3 + 1;
 }
 
 static void account_fields(gui_lwin *g, struct nk_context *ctx, gui_form *f, int saved, nk_flags *fl)

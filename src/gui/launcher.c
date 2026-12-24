@@ -1317,6 +1317,7 @@ int launcher_run(const gopts *o)
     char err[160], path[1100];
     double last_draw = -1.0;
     gm_pace pace = {0, 0.0};
+    unsigned ev = 0; /* input since the last frame */
     int followup = 2, rc = 0;
 
     a.o = o;
@@ -1433,8 +1434,7 @@ int launcher_run(const gopts *o)
     for (;;) {
         double now = gb_time(), until;
         int wait_ms, shoot;
-        unsigned ev;
-        until = followup > 0 ? last_draw + gm_pace_gap(&pace, FRAME_S) : a.poll_next;
+        until = followup > 0 || ev > 0 ? last_draw + gm_pace_gap(&pace, FRAME_S) : a.poll_next;
         if (o->exit_after > 0.0 && until > o->exit_after)
             until = o->exit_after;
         wait_ms = (int)((until - now) * 1000.0);
@@ -1485,6 +1485,7 @@ int launcher_run(const gopts *o)
             last_draw = now;
             gm_pace_add(&pace, gb_soft_s(a.b));
             followup = ev > 0 ? 2 : followup > 0 ? followup - 1 : 0;
+            ev = 0;
             if (shoot)
                 break;
             if (a.g.upd.request != GUI_UREQ_NONE) {
