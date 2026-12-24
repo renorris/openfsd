@@ -41,7 +41,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - run: tools/ci-apt.sh shellcheck
       - run: make ctl-check
 
   api-contract:
@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - run: tools/ci-apt.sh mingw-w64
       - run: make windows
       - run: make adapter-windows adapter-probe-windows
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -83,7 +83,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - run: tools/ci-apt.sh mingw-w64
       - run: make -j"$(nproc)" clients-check pixelformat-check
       - name: Each part's own build and tests
         run: |
@@ -124,7 +124,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y sqlite3 musl-tools
+      - run: tools/ci-apt.sh sqlite3 musl-tools
       - run: make -j"$(nproc)" LDFLAGS=-static openfsd
       - name: Conversion drill
         run: |

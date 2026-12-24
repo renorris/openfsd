@@ -123,7 +123,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - run: tools/ci-apt.sh mingw-w64
       - run: make VERSION="$VERSION" windows
         env:
           VERSION: ${{ needs.version.outputs.tag }}
@@ -154,8 +154,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          sudo apt-get update
-          sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev libgl-dev
+          tools/ci-apt.sh libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev libgl-dev
       - name: Build, package and sign
         env:
           VERSION: ${{ needs.version.outputs.tag }}
@@ -181,7 +180,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y mingw-w64 nsis
+      - run: tools/ci-apt.sh mingw-w64 nsis
       - name: Build, package and sign
         env:
           VERSION: ${{ needs.version.outputs.tag }}
@@ -208,7 +207,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y xorriso zip
+      - run: tools/ci-apt.sh xorriso zip
       - name: Build (arm64 and x86_64 in one), package and sign
         env:
           VERSION: ${{ needs.version.outputs.tag }}
@@ -234,7 +233,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - run: tools/ci-apt.sh shellcheck
       - run: make ctl-check
 
   # The container image, one architecture at a time, from the binary the linux
