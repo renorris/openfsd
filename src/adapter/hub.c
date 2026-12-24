@@ -16,8 +16,6 @@
 
 #define BUCKETS 4096u
 #define REWAKE_US 250000u
-#define SLEW_US 1000000u
-#define SLEW_MAX_US 50000 /* larger corrections of the clock snap */
 #define TELEPORT_CM 100000u
 #define REVERSE_MIN_CMS 100.0 /* slower than this, backing up is not visible */
 #define REVERSE_MARGIN 1.5
@@ -75,9 +73,7 @@ struct hub {
     oa_controller ctl;
     int ctl_new;
     /* time */
-    int have_clock;
-    int64_t off_from, off_to;
-    uint64_t off_at;
+    v2c_clock clk;
     uint64_t rx_at;        /* the last datagram; 0: none in this session */
     oa_status st;
 };
@@ -282,14 +278,6 @@ void hub_peer_update(hub *h, hub_peer *p, const oa_peer *info)
     mutex_unlock(&h->mu);
 }
 
-static int64_t offset_at(const hub *h, uint64_t now)
-{
-    uint64_t dt = now > h->off_at ? now - h->off_at : 0u;
-    if (dt >= SLEW_US)
-        return h->off_to;
-    return h->off_from + (h->off_to - h->off_from) * (int64_t)dt / (int64_t)SLEW_US;
-}
-
 /* The moment p is shown at: now, or when it stopped for want of news. */
 static uint64_t shown_at(const hub *h, const hub_peer *p, uint64_t now)
 {
@@ -297,7 +285,7 @@ static uint64_t shown_at(const hub *h, const hub_peer *p, uint64_t now)
     return h->rx_at != 0 && end < now ? end : now;
 }
 
-static uint64_t net_us(const hub *h, uint64_t t) { return (uint64_t)((int64_t)t + offset_at(h, t)); }
+static uint64_t net_us(const hub *h, uint64_t t) { return (uint64_t)((int64_t)t + v2c_clock_at(&h->clk, t)); }
 
 /* The blend is the client core's (v2c_pose), with one addition for clients
  * that draw the aircraft: a correction backwards along the course takes at
@@ -581,18 +569,20 @@ void hub_message(hub *h, const oa_msg *m, hub_peer *atc_of)
 
 /* ---- time and poses ---------------------------------------------------------------- */
 
-void hub_clock(hub *h, uint64_t now, int64_t offset_us)
+void hub_clock(hub *h, const v2c_clock *k, int shift_ms)
 {
-    int64_t cur, d;
-    if (h->have_clock && offset_us == h->off_to) /* only this thread writes them */
-        return;
+    const uint32_t ms = (uint32_t)shift_ms;
+    hub_peer *p;
+    size_t i;
     mutex_lock(&h->mu);
-    cur = offset_at(h, now);
-    d = offset_us - cur;
-    h->off_from = h->have_clock && d <= SLEW_MAX_US && d >= -SLEW_MAX_US ? cur : offset_us;
-    h->off_to = offset_us;
-    h->off_at = now;
-    h->have_clock = 1;
+    h->clk = *k;
+    for (i = 0; i < BUCKETS && ms != 0; i++) /* also those with events still to take */
+        for (p = h->bucket[i]; p != NULL; p = p->hnext) {
+            p->m.t0 += ms;
+            p->blend.start += ms;
+            p->pdelta.t0 += ms;
+            p->last_ms += ms;
+        }
     mutex_unlock(&h->mu);
 }
 

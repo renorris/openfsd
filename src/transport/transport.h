@@ -77,6 +77,10 @@ enum {
     TP_CLOSE_APP = 0x100        /* first application-defined code */
 };
 
+/* A time sample that took longer than this may be far off: while a connection
+ * is new, the next request follows at once. */
+#define TP_TIME_SLOW_US 100000u
+
 /* ---- events --------------------------------------------------------------- */
 
 typedef struct tp_endpoint tp_endpoint;
@@ -90,7 +94,8 @@ typedef enum {
     TP_EV_DGRAM_ACKED,    /* cookie, pn: the packet carrying it was acknowledged */
     TP_EV_DGRAM_LOST,     /* cookie, pn (TP_PN_NONE: dropped unsent, queue full or too old) */
     TP_EV_ADDRESS_CHANGED, /* addr = the peer's new, validated address */
-    TP_EV_TIME_SAMPLE,    /* client: offset_us (server clock - ours, min-RTT filtered), rtt_us; raw sample */
+    TP_EV_TIME_SAMPLE,    /* client: offset_us (server clock - ours, min-RTT filtered), rtt_us; raw sample.
+                             The offset is wrong by at most rtt_us / 2 */
     TP_EV_RESUME_TOKEN,   /* client: data = token the server issued (also kept for failover) */
     TP_EV_FAILOVER,       /* client: silence or failed handshake; now trying server_index.
                              The reliable stream and datagram state were reset. */

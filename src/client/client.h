@@ -74,6 +74,15 @@ typedef struct {
  * touches no client, any thread may call it on its copy. */
 double v2c_pdelta_at(const v2c_pdelta *d, uint32_t net_ms);
 
+/* The clock of network time: network time = this clock + v2c_clock_at. A
+ * correction is eased in: network time runs at most 5 % faster or slower
+ * meanwhile, never backwards. Plain data like v2c_pdelta. */
+typedef struct {
+    int64_t from_us, to_us;    /* offset at `at`, and where it goes */
+    uint64_t at;               /* endpoint clock */
+} v2c_clock;
+int64_t v2c_clock_at(const v2c_clock *k, uint64_t now);
+
 /* Someone in view: bound by the server (HANDLE_BIND), updated by STATE. */
 typedef struct {
     uint32_t handle;
@@ -87,6 +96,7 @@ typedef struct {
     char aircraft[17];
     char real_name[65];
     int have_state;            /* m and blend are valid */
+    int waiting;               /* only m is: shown once this connection has a network time */
     v2_motion m;               /* newest state */
     v2_blend blend;            /* convergence from what was shown */
     v2_hist hist;              /* delta baselines */
@@ -114,7 +124,11 @@ typedef enum {
     V2C_EV_PEER,         /* a peer link changed: session = the peer, code = V2_PATH_* (how we receive it);
                             text: "ticket", "direct", "relayed", "closed" */
     V2C_EV_TOKEN,        /* a new resume token arrived (v2c_resume_get; a host may save it) */
-    V2C_EV_PRESSURE_DELTA /* ac->pdelta changed (someone's pressure altitude) */
+    V2C_EV_PRESSURE_DELTA, /* ac->pdelta changed (someone's pressure altitude) */
+    V2C_EV_TIME          /* the clock changed (v2c_clock_of). code: the network time of this server is
+                          * that many ms ahead of the last one's; add it (modulo 2^32) to every network
+                          * time the owner keeps, as the core did to its own, and nothing moves. It
+                          * comes before anything with a time of the new server */
 } v2c_event_type;
 
 /* Logins refused UNAVAILABLE: retried this many times, the first after at
@@ -258,13 +272,15 @@ int v2c_secret_equal(const v2c *c, const char *secret, size_t n);
  * config fields. secret may be NULL (none). */
 void v2c_set_device(v2c *c, const uint8_t *secret, const char *name, int login, int reg);
 /* Network time in ms at now: the server's clock once synchronized, and the
- * newest estimate across reconnects, resumes and failovers (our own clock only
- * before the first time sample ever; v2c_time_valid says when there was one). */
+ * last estimate across reconnects, resumes and failovers (our own clock only
+ * before the first time sample ever). */
 uint32_t v2c_network_ms(const v2c *c, uint64_t now);
+/* 1 once the network time of this connection is known, a round trip after it
+ * is up. Until then the own state is not sent and those of others wait. */
 int v2c_time_valid(const v2c *c);
-/* Network time minus the endpoint's clock, in us (what v2c_network_ms adds):
- * for a host that evaluates models on another thread. */
-int64_t v2c_clock_offset_us(const v2c *c);
+/* What v2c_network_ms adds, for a host that evaluates models on another
+ * thread: a copy is good until the next V2C_EV_TIME. */
+const v2c_clock *v2c_clock_of(const v2c *c);
 
 /* Send a reliable message. Fields naming the sender (from) are set by the
  * core. 0, or -1 (offline, invalid, or the send buffer is full). */
@@ -274,7 +290,8 @@ int v2c_text_to(v2c *c, uint64_t session, const char *text);
 
 /* One simulator frame of the own aircraft: truth->t0 is ignored (the core
  * stamps network time), every other term filled in (see v2_filter_step).
- * Returns 1 if a STATE was queued, 0 if the filter held it, -1 offline. */
+ * Returns 1 if a STATE was queued, 0 if the filter held it, -1 offline or
+ * without a network time yet (v2c_time_valid). */
 int v2c_set_own(v2c *c, const v2_motion *truth, uint64_t now);
 /* The own aircraft's pressure altitude minus the altitude given to
  * v2c_set_own, in feet. The client's own value, not one computed from the
