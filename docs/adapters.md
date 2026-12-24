@@ -97,7 +97,7 @@ starts nothing while a client is open or being prepared.
 | 0 | the client ran and closed |
 | 2 | wrong usage, the client is not installed, or it runs already |
 | 3 | this build of the client is not supported. Nothing was started |
-| 4 | the adapter could not start in the client |
+| 4 | the adapter could not start in the client, or had to end it |
 | 5 | the client crashed |
 
 The openfsd client removes an old `status.json` before it starts an adapter, so whatever is there
@@ -225,8 +225,8 @@ and the code that connects the client to the [adapter library](../src/adapter/ad
 outside this repository and is compiled in by the build script. [`client.h`](../adapters/native/client.h)
 is the interface between the two, [`ui.h`](../adapters/native/ui.h) the helpers for the client's windows.
 
-An adapter is three files in one directory: the launcher `openfsd-ID.exe`, the adapter `openfsd-ID.dll`
-and the library `openfsd_adapter.dll`. The launcher:
+An adapter is one directory: the launcher `openfsd-ID.exe`, the adapter `openfsd-ID.dll`, the library
+`openfsd_adapter.dll` and the licence texts. The launcher:
 
 1. finds the client and compares the SHA-256 of its files with the supported builds. If the client has
    a program of its own that must run once first (its set-up), the launcher runs that now, without the
@@ -237,7 +237,7 @@ and the library `openfsd_adapter.dll`. The launcher:
    password is never on a command line, in the environment or on disk;
 4. waits until every hook target is found exactly once, holds the bytes expected there, and every hook is
    installed. If not, it ends the process before the client's first instruction and names the target;
-5. lets the client run, and writes `status.json` in the state directory until it ends.
+5. lets the client run, and writes `status.json` in the state directory once a second until it ends.
 
 It runs as a normal user, changes no file of the client's and writes nothing in its directory.
 
@@ -246,21 +246,46 @@ It runs as a normal user, changes no file of the client's and writes nothing in 
 | 0 | the client ran and ended |
 | 2 | wrong options |
 | 3 | not a supported build; the message names the supported versions |
-| 4 | the adapter could not be loaded, a target was not found, or the adapter had a fault while the client ran |
+| 4 | the adapter could not be loaded, a target was not found, or the adapter had to stop while the client ran |
 | 5 | the client crashed |
+
+### Hooks, and what happens when the adapter stops
+
+Every hook has to say what it is. There is no default: a hook that does not say it stops the start.
+
+| Hook | For | Once the adapter is off |
+|---|---|---|
+| `OAN_GATE` | what connects, logs in, contacts the client's own servers, or reads or writes the account saved in the client | stays closed: calls go to a refusal, never to the client's own function |
+| `OAN_PASS` | everything else | back to the original function |
+| a dialog with `gate` set (`ui.h`) | windows in which someone could type an account | does not open; an open one closes |
 
 A fault in the adapter's own code does not take the client down. The adapter turns itself off for good and
 the session ends, but the client does not become the original program again: the user started it for openfsd,
-and its own Connect button would log in to another network with the account saved there. So nothing connects
-any more in that window, the saved account is neither read nor written, and the client's own window for
-connecting does not open, so that nobody types a password into it; who tries is told to close the window and
-start again from the openfsd app. Everything else in the client goes on, the log file and
-`status.json` say what happened, and the exit code is 4 when the client ends. Each hook therefore has to say
-whether it is a *gate* (stays closed) or a *pass* (may go back to the original function); there is no default.
-Another plug-in in the client can take a hook out again without any error, so the adapter looks once a second
-whether they are all there. When a gate is gone it ends the client at once; for any other hook it turns itself
-off. Both name the hook in the log file and in what the user reads, so a report from a user says which one.
+and its own Connect button would log in to another network with the account saved there. Who tries to connect
+is told to close the window and start again from the openfsd app. Everything else in the client goes on, the
+log file and `status.json` say what happened, and the exit code is 4 when the client ends.
+
+Something else in the client, such as a plug-in, can take a hook out again without any error. The adapter
+looks once a second:
+
+| Found | The adapter |
+|---|---|
+| the client's own function in the place of a gate | ends the client at once |
+| the client's own function in the place of a pass | turns itself off |
+| another hook over ours, which may well go on to it | writes one line to the log, and goes on looking |
+
+In the first two cases the log file and what the user reads name the hook, so a report from a user says which
+one. Give hooks names that a user can read, such as "connect". Up to a second can pass before the look, and a
+pointer hooked at run time in memory of the client's own is not looked at.
+
 A change to a window that does not fit what is found there is logged and skipped.
+
+### Building and testing one
+
+A client's own part is a directory `ID/native/` with an `adapter.conf`, a `product.c` (the supported builds and
+where the client is installed) and the hooks with their code; the top of
+[`build.sh`](../adapters/native/build.sh) says what goes where.
+[`tests/sample/native`](../adapters/native/tests/sample/native) is a complete one, for a small client of our own.
 
 ```bash
 make adapters-native                                              # the generic part, x86 and x64
@@ -272,6 +297,10 @@ adapters/native/ci.sh                                             # all that can
 adapter for it, and `run.exe`, which goes through starts, hooks, faults, refusals, dialogs and ways to end. Copy
 the directory of one architecture to a Windows computer and start `run.exe` there. These tests use a stand-in for
 the adapter library and need no network.
+
+To see how a client behaves when its adapter fails, build with `build.sh --test-faults` and set
+`OPENFSD_TEST_FAULT` to `before-ready`, `online` or `after-logoff`. Such a build, and one with the stand-in
+(`--stub`), is marked, and the publishing scripts refuse it.
 
 ## .NET clients: the generic part
 
