@@ -16,7 +16,7 @@ On a Linux server (Debian, Ubuntu, Fedora, RHEL, Rocky, Alma, Arch or openSUSE, 
 512 MB are plenty to start), run:
 
 ```sh
-curl -fsSL https://github.com/renorris/openfsd/releases/latest/download/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
 ```
 
 A few questions follow (your server's name, how people reach it, an administrator password),
@@ -40,7 +40,7 @@ network of servers, all in one place.
 <summary>Prefer no questions?</summary>
 
 ```sh
-curl -fsSL https://github.com/renorris/openfsd/releases/latest/download/install.sh |
+curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh |
   sudo bash -s -- --yes --server-name MYNET --domain fsd.example.org
 ```
 

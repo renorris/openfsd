@@ -451,6 +451,51 @@ s_docker() {
     go_back
     check_old
 }
+# The command in the README, with what GitHub has before the first release, during a release candidate, and after:
+# the newest release is found and installed by its own installer, whatever version this script is.
+s_one_line() {
+    local gh=$work/github real tags want t
+    real=$(command -v curl)
+    mkdir -p "$gh/bin"
+    cat >"$gh/bin/curl" <<EOF
+#!/usr/bin/env bash
+# GitHub's releases from files; everything else for real
+a=()
+for x in "\$@"; do case \$x in
+    https://api.github.com/repos/*/releases\\?*) x=file://$gh/releases.json ;;
+    https://github.com/*/releases/download/*) x=file://$gh/\${x##*/releases/download/} ;;
+esac; a+=("\$x"); done
+exec $real "\${a[@]}"
+EOF
+    chmod +x "$gh/bin/curl"
+    mkdir -p "$work/b" && tar -xzf "$bundle" -C "$work/b"
+    while read -r want tags; do
+        step "GitHub has $tags"
+        wipe
+        rm -rf "$gh"/v*
+        for t in $tags; do
+            mkdir -p "$gh/$t"
+            # each release's installer says who it is
+            sed -i "s/^    CTL_VERSION=.*/    CTL_VERSION=\"$t\"/" "$work/b/openfsd/install.sh"
+            tar -czf "$gh/$t/$(basename "$bundle")" -C "$work/b" openfsd
+            (cd "$gh/$t" && sha256sum -- * >../sums && mv ../sums SHA256SUMS)
+            jq -n -c --arg t "$t" --arg a "$(basename "$bundle")" '{tag_name: $t, prerelease: ($t | test("-")), draft: false, published_at: "", body: "", assets: [{name: $a}]}'
+        done | jq -s -c . >"$gh/releases.json"
+        # shellcheck disable=SC2002 # as people type it
+        cat "$here/install.sh" | PATH="$gh/bin:$PATH" bash -s -- --yes --server-name NEWNET --host 192.0.2.10 >"$work/install.out" 2>&1 || { cat "$work/install.out"; fail "install"; }
+        grep "installer of openfsd" "$work/install.out"
+        grep -qx "going on with the installer of openfsd $want" "$work/install.out" || fail "not the installer of $want"
+        grep -q "^    CTL_VERSION=\"$want\"" "$CTL" || fail "openfsdctl is not the one of $want"
+        [ "$(systemctl is-active openfsd)" = active ] || fail "it does not run"
+        compgen -G '/tmp/openfsd-installer.*' && fail "files left in /tmp"
+        done_with=$want
+    done <<'EOF'
+v2.0.0-dev.15 v2.0.0-dev.9 v2.0.0-dev.15 v2.0.0-dev.10
+v2.0.0-rc.1 v2.0.0-dev.15 v2.0.0-rc.1 v2.0.0-rc.1.dev.3
+v2.0.0 v2.0.0-rc.1 v2.0.0 v2.1.0-dev.4 v2.1.0-rc.1
+EOF
+    [ "${done_with:-}" = v2.0.0 ] || fail "not all cases ran"
+}
 s_fresh() {
     step "a new machine"
     install_new --server-name NEWNET --host 192.0.2.10 || fail "install"
