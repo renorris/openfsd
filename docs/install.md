@@ -6,15 +6,17 @@ bash script; it drives the `openfsd` binary, systemd, curl and SSH, and installs
 is missing.
 
 ```sh
-curl -fsSL https://github.com/renorris/openfsd/releases/latest/download/install.sh | sudo bash
-```
-
-A release's `install.sh` installs that release. To try the newest code before a release, take
-the script from a branch; with no release for the machine it offers to build from source:
-
-```sh
 curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
 ```
+
+This always works, whatever has been released. It installs the newest release; while there is none
+yet, the newest release candidate, or else the newest development build. A server that starts on one of
+those moves to the first release by itself. The script downloads the release, checks it, and then
+leaves the rest to the installer inside that release, so the two always fit. With no release for the
+machine's processor, it offers to build from source.
+
+To install one particular release, use the command in its
+[release notes](https://github.com/renorris/openfsd/releases), or `--version`.
 
 Supported: Linux with systemd on x86_64 or aarch64 (Debian 11+, Ubuntu 20.04+, Fedora, RHEL,
 Rocky and Alma 8+, openSUSE, Arch). On macOS and Windows, run `openfsd` directly or with Docker

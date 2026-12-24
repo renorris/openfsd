@@ -6,7 +6,10 @@
 #
 # Install (Linux, as a user with sudo, or as root):
 #
-#   curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
+#
+# That address always answers. It installs the newest release; before the first one, the newest release candidate or
+# development build; and it leaves the installing to the installer inside that release (ins_hand_over).
 #
 # The same file is installed as /usr/local/bin/openfsdctl. Run `sudo openfsdctl` for
 # the console (settings, users, clients online, logs, backups, updates, and the
@@ -5195,8 +5198,49 @@ ins_name() {
     printf '%s\n' "$n" | as_root tee "$ETC/node-name" >/dev/null
 }
 
+# This script may be newer than the release it downloaded (the one-line command takes it from a branch), and the two
+# are made for each other: the release's own installer goes on, with the same options.
+ins_hand_over() { # ARG...
+    local b d v
+    b=$(cat "$RUN/bundle" 2>/dev/null)
+    [ -z "$I_BUNDLE$I_SOURCE" ] && [ -n "$b" ] && [ -z "${OPENFSDCTL_HANDED_OVER:-}" ] || return 0
+    d=$(mktemp -d /tmp/openfsd-installer.XXXXXX) || return 0
+    if as_root tar -xzOf "$b" openfsd/install.sh >"$d/install.sh" && bash -n "$d/install.sh" 2>/dev/null; then
+        v=$(sed -n 's/^    CTL_VERSION="\(.*\)".*/\1/p' "$d/install.sh")
+        if [ "$v" != "$CTL_VERSION" ]; then
+            ui_stop
+            ins_fits "$d/install.sh" "${v:-this release}" "$@" || { rm -rf "$d"; die "nothing was changed"; }
+            log "going on with the installer of openfsd ${v:-this release}"
+            export OPENFSDCTL_HANDED_OVER=$d RUN_LOG
+            rm -rf "${RUN:?}"
+            exec bash "$d/install.sh" install "$@" --bundle "$b"
+        fi
+    fi
+    rm -rf "$d"
+}
+# Can the installer in FILE, of release VERSION, do what is asked of it here? Says what it cannot.
+ins_fits() { # FILE VERSION ARG...
+    local f=$1 v=$2 a known
+    shift 2
+    known=$(sed -n '/^cmd_install() {/,/^}/p' "$f")
+    for a in "$@"; do
+        case $a in --*) ;; *) continue ;; esac
+        grep -qE -- "^ *([a-z-]+ \| )*$a( \| [a-z-]+)*\)" <<<"$known" && continue
+        log "openfsd $v does not have $a yet; it comes with a later release"
+        return 1
+    done
+    # the first installers could lose an older server's accounts when something went wrong half-way
+    grep -q '^legacy_settle()' "$f" && return 0
+    legacy_scan
+    [ "$LG_N" = 0 ] && [ -z "${W_MIGRATE_ARG:-}" ] && return 0
+    log "an older openfsd server is on this machine (${LG["0|title"]:-$W_MIGRATE_ARG}), and openfsd $v, the newest release, cannot move it over safely yet. The next release can: run this command again when it is out"
+    return 1
+}
 cmd_install() {
     local nostart=0 noconsole=0
+    local -a given=("$@")
+    # the copy we were started from is not needed any more: bash has read all of it
+    case ${OPENFSDCTL_HANDED_OVER:-} in /tmp/openfsd-installer.*) rm -rf "$OPENFSDCTL_HANDED_OVER" ;; esac
     I_BUNDLE='' I_SOURCE='' I_VERSION='' I_NAME='' I_ALLOW_SOURCE=0 I_CHANNEL=''
     W_FIREWALL=1 W_AUTOUPD=1
     while [ $# -gt 0 ]; do
@@ -5271,8 +5315,6 @@ MSG
     else
         if [ -n "$I_BUNDLE" ]; then step_add "Check the bundle $(basename "$I_BUNDLE")" ins_get_bundle; else step_add "Download openfsd ${I_VERSION:-(latest release)} for $ARCH and check it" ins_get_bundle; fi
     fi
-    step_add "Install the server and its service" ins_install
-    step_add "Name this server" ins_name
     if ! steps_run "Installing openfsd" "On $OS_NAME ($ARCH)."; then
         if [ -z "$I_SOURCE" ] && [ -z "$I_BUNDLE" ] && ! installed; then
             local build=0
@@ -5285,8 +5327,6 @@ MSG
                 I_SOURCE=$REF
                 steps_reset
                 step_add "Build openfsd from source ($REF)" ins_get_bundle
-                step_add "Install the server and its service" ins_install
-                step_add "Name this server" ins_name
                 steps_run "Installing openfsd" "Building from source." || { ui_stop; die "installation failed; see $RUN_LOG"; }
             else
                 ui_stop
@@ -5297,6 +5337,11 @@ MSG
             die "installation failed; see $RUN_LOG"
         fi
     fi
+    ins_hand_over "${given[@]}"
+    steps_reset
+    step_add "Install the server and its service" ins_install
+    step_add "Name this server" ins_name
+    steps_run "Installing openfsd" "On $OS_NAME ($ARCH)." || { ui_stop; die "installation failed; see $RUN_LOG"; }
     if [ "$nostart" = 1 ]; then ui_stop; log "installed (not started)"; return 0; fi
 
     if [ "$UI_TTY" = 1 ]; then
