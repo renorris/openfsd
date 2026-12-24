@@ -38,6 +38,14 @@ enum { VS_HELLO, VS_AUTH, VS_ONLINE, VS_CLOSING };
 #define V2S_SESS_MAGIC 0x5332u /* v2s_sess.magic (V2SRV_FOREIGN_MAGIC marks the others) */
 #define V2S_DEMO_MAGIC 0x444d4fu /* the first member of a demo aircraft (demo.c), an FSD peer's user */
 
+/* The pressure altitude difference one aircraft's client gives
+ * (v2s_pdelta_set); the one in force is in its world entity. */
+typedef struct {
+    int32_t want;   /* the newest */
+    uint32_t at;    /* network ms of the last change, if set */
+    uint8_t set, due;
+} v2s_pdelta;
+
 typedef struct v2s_sess v2s_sess;
 struct v2s_sess {
     uint32_t magic;         /* V2S_SESS_MAGIC: the first member, like a foreign connection's */
@@ -63,6 +71,8 @@ struct v2s_sess {
      * they have it (docs/upgrades.md). */
     uint32_t client_proto;
     uint64_t client_caps;
+    v2s_pdelta pd;          /* its aircraft's pressure altitude (PRESSURE_DELTA) */
+    struct v2s_told *told;  /* the sessions it was sent a SESSION_NAME for (names.c), or NULL */
     char aircraft[17];
     /* ATC */
     uint8_t facility;
@@ -141,6 +151,7 @@ typedef struct {
     v2_motion truth, sent;
     uint16_t seq;
     uint8_t have_truth, have_sent;
+    v2s_pdelta pd;
 } v2s_fsdc;
 
 /* What this server knows of a sector (the authority decides). */
@@ -205,6 +216,7 @@ struct v2srv {
     v2s_sess *all;
     v2s_idmap ids;
     v2s_idmap fsdc;         /* plaintext clients by id */
+    struct v2s_names *names; /* sessions elsewhere, by the name their edge gave (names.c), or NULL */
     v2_fsdmap *map;
     uint32_t next_bridge_ms;
     v2s_sess *closing;
@@ -295,7 +307,24 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n);
 /* Deliver m (from field set) to one v2 session; 0 or -1. */
 int v2s_deliver(v2srv *v, uint64_t to, const v2_msg *m);
 
+/* names.c: SESSION_NAME */
+#define V2S_NAMES 1024u /* names of sessions elsewhere kept (hashed, 24 bytes each) */
+/* Before m goes to s: name the sessions m is from or about that s has no
+ * binding for and was not told of. */
+void v2s_names_before(v2s_sess *s, const v2_msg *m);
+/* Before m is routed to a session elsewhere (0: broadcast): their names for
+ * the edges it goes to (hooks.name). */
+void v2s_names_ahead(v2srv *v, uint64_t to, const v2_msg *m);
+/* A new connection (or the end): nothing was told. */
+void v2s_names_forget(v2s_sess *s);
+
 /* snap.c */
+/* An aircraft's pressure altitude minus its altitude (checked: within
+ * V2_PDELTA_MAX_FT), from its client or its FSD positions. Everyone who
+ * sees it is told of every change, so it changes only by V2_PDELTA_STEP_FT
+ * or more and once in V2_PDELTA_MIN_MS; a value that came too early waits
+ * (pd->due: call again with pd->want). */
+void v2s_pdelta_set(v2srv *v, uint32_t slot, v2s_pdelta *pd, int32_t ft);
 void v2s_tick(v2srv *v);
 void v2s_pass(v2srv *v);
 void v2s_on_state(v2s_sess *s, const uint8_t *p, size_t n);

@@ -190,22 +190,22 @@ static void test_lmotion(void)
     m.disc.xpdr_code = 01234;
     m.disc.xpdr_mode = V2_XPDR_MODE_C;
     buf_init(&b, 1024);
-    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_PILOT, 1, NULL), 0);
+    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_PILOT, 1, NULL, 0), 0);
     T_ASSERT(slice_has_prefix(buf_slice(&b), "@N:BAW1:1234:1:50.0000000:"));
     T_ASSERT(bhas(&b, ":10000:250:"));
     buf_reset(&b);
-    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_FAST, 1, NULL), 0);
+    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_FAST, 1, NULL, 0), 0);
     T_ASSERT(slice_has_prefix(buf_slice(&b), "^BAW1:50.0000000:"));
     T_ASSERT(bhas(&b, ":10000.00:10000.00:"));
     buf_reset(&b);
     m.vn = 0;
     m.kind = V2_MODEL_STATIC;
     m.flags = V2_MF_ON_GROUND;
-    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_SLOW, 1, NULL), 0);
+    T_EQ_INT(lnk_down_line(&b, slice_cstr("BAW1"), &m, 0, V2_POS_SLOW, 1, NULL, 0), 0);
     T_ASSERT(slice_has_prefix(buf_slice(&b), "#STBAW1:50.0000000:"));
     T_ASSERT(bhas(&b, ":10000.00:0.00:"));
     buf_reset(&b);
-    T_EQ_INT(lnk_down_line(&b, slice_cstr("EDDF_TWR"), &m, 0, V2_POS_ATC, 5, NULL), 0);
+    T_EQ_INT(lnk_down_line(&b, slice_cstr("EDDF_TWR"), &m, 0, V2_POS_ATC, 5, NULL, 0), 0);
     T_ASSERT(slice_has_prefix(buf_slice(&b), "%EDDF_TWR:99998:0:0:5:50.0000000:"));
     buf_free(&b);
 }
@@ -908,23 +908,12 @@ static void test_link_search_kill(void)
     T_EQ_INT(lt_count(a, 0, "#APQFA1"), 0);
     lt_send(a, "#TMDLH1:QFA1:hello down under");
     lh_run(&h, 2 * SEC);
-    /* v2 has no lookup from session to label: a sender out of view shows
-     * under a placeholder name (docs/link.md), and answers to it arrive */
-    T_EQ_INT(lt_expect(far_c, "#TMUNKNOWN:", line, sizeof line), 0);
-    T_ASSERT(strstr(line, ":QFA1:hello down under") != NULL);
-    {
-        char ph[16];
-        size_t k = (size_t)(strchr(line, ':') - line) - 3u;
-        memcpy(ph, line + 3, k);
-        ph[k] = '\0';
-        lt_send(far_c, "#TMQFA1:%s:g'day", ph);
-    }
+    /* the server names a sender out of view (SESSION_NAME), and answers
+     * to that name arrive */
+    T_EQ_INT(lt_expect(far_c, "#TMDLH1:QFA1:hello down under", NULL, 0), 0);
+    lt_send(far_c, "#TMQFA1:DLH1:g'day");
     lh_run(&h, 2 * SEC);
     T_EQ_INT(lt_expect(a, "#TMQFA1:DLH1:g'day", NULL, 0), 0);
-    /* addressing it by its callsign works too (a search finds it) */
-    lt_send(far_c, "#TMQFA1:DLH1:by name");
-    lh_run(&h, 2 * SEC);
-    T_EQ_INT(lt_expect(a, "#TMQFA1:DLH1:by name", NULL, 0), 0);
 
     T_CASE("link: kill delivers $!! and closes");
     lt_send(sup, "$!!SUP_X:QFA1:bye now");

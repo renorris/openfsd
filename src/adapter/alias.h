@@ -17,11 +17,13 @@
  *     known_ms after it leaves (it gets the same name back if it returns);
  *   - a released name is held for hold_ms before another session may take
  *     it, so the client has dropped the old one before a different one
- *     appears under that name.
+ *     appears under that name. Who logged off does not come back under
+ *     that session, so their name is free at once (alias_gone).
  *
  * Sessions enter the table from a bind (in view), from a label search
  * (addressed by the client but out of view) or when a message arrives from
- * a session never seen (named by a placeholder, see alias_stranger).
+ * a session never seen (named by the server, or by a placeholder if it says
+ * no name, see alias_stranger).
  * No I/O; time is passed in (ms, any monotonic clock).
  */
 #ifndef OPENFSD_ADAPTER_ALIAS_H
@@ -42,7 +44,9 @@ typedef struct {
     char name[ALIAS_NAME_MAX + 1];  /* what the client calls it; "" = none (lost to another session) */
     uint8_t state;                /* LA_VIEW, LA_KNOWN */
     uint8_t kind;                 /* V2_ROLE_* */
-    uint32_t since;               /* LA_KNOWN: when it left the view (or was learned) */
+    uint8_t seen;                 /* has been in view */
+    uint8_t gone;                 /* LA_KNOWN: the session has ended */
+    uint32_t since;               /* LA_KNOWN: when it left the view, or was last heard of */
 } alias;
 
 typedef struct {
@@ -72,6 +76,8 @@ int alias_bind(aliases *t, uint64_t session, slice label, uint8_t kind, uint32_t
                    char old_name[ALIAS_NAME_MAX + 1]);
 /* It left the view: its name is kept (LA_KNOWN). */
 void alias_unbind(aliases *t, uint64_t session, uint32_t now);
+/* The same, and the session has ended. */
+void alias_gone(aliases *t, uint64_t session, uint32_t now);
 /* Learned from a label search: known by this label, not in view. Returns
  * its name or NULL. */
 const char *alias_learn(aliases *t, uint64_t session, slice label, uint8_t kind, uint32_t now);

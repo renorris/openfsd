@@ -93,6 +93,7 @@ struct world {
     uint32_t ndlist, nolist, capdlist, capolist;
     uint32_t nolist_prio;     /* olist[0..nolist_prio) were priority entries */
     int round_on, round_done, round_ever;
+    uint32_t now;          /* of the last step */
     uint32_t round_t0, dcur, dtotal, ocur;
     /* What the round's work costs up to each item, by how crowded its cell
      * is (and how large an observer's table was): the steps take equal
@@ -136,6 +137,7 @@ size_t world_grid_each(const world *w, uint32_t lat, uint32_t lon, uint32_t radi
                        void (*fn)(void *ud, uint32_t slot), void *ud);
 void world_obs_free(world_obs *o);
 /* Observer table helpers (build.c). */
+#define WORLD_FRESH_MS 50u /* how often to look whether a bind has arrived */
 int world_obs_reserve(world_obs *o, uint32_t n);
 uint32_t world_obs_alloc(world_obs *o, uint32_t now);
 void world_obs_change(world_obs *o, uint32_t idx);

@@ -141,6 +141,40 @@ static void send_atc_config(v2s_sess *to, const v2s_sess *atc)
     (void)v2s_send(to, &m);
 }
 
+/* PRESSURE_DELTA, if the entity's is not what s was told. */
+static void send_pdelta(v2s_sess *s, world_obs *o, uint32_t idx, const world_vis *vis, const world_ent *x)
+{
+    if (x->pdelta_ft != vis->pdelta_ft && (s->client_caps & V2_CAP_PRESSURE_DELTA)) {
+        v2_msg m;
+        v2_msg_init(&m, V2_MSG_PRESSURE_DELTA);
+        m.u.pdelta.handle = vis->handle;
+        m.u.pdelta.delta_ft = x->pdelta_ft;
+        if (v2s_send(s, &m) != 0)
+            return; /* tried again after the next pass */
+    }
+    world_obs_told_pdelta(o, idx, x->pdelta_ft);
+}
+
+void v2s_pdelta_set(v2srv *v, uint32_t slot, v2s_pdelta *pd, int32_t ft)
+{
+    const world_ent *x = world_get(v->wd, slot);
+    int32_t d;
+    pd->want = ft;
+    pd->due = 0;
+    if (x == NULL || ft == x->pdelta_ft)
+        return;
+    d = ft - x->pdelta_ft;
+    if (d > -V2_PDELTA_STEP_FT && d < V2_PDELTA_STEP_FT && ft != 0)
+        return;
+    if (pd->set && v->now_ms - pd->at < V2_PDELTA_MIN_MS) {
+        pd->due = 1; /* the latest value, once it may change again */
+        return;
+    }
+    pd->set = 1;
+    pd->at = v->now_ms;
+    world_set_pdelta(v->wd, slot, ft);
+}
+
 static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, world_vis *vis)
 {
     v2srv *v = ud;
@@ -153,6 +187,7 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
             world_obs_unbound(o, idx, v->now_ms);
         else
             world_obs_bound(o, idx, UINT64_MAX);
+        world_obs_told_pdelta(o, idx, vis->pdelta_ft);
         return;
     }
     if (vis->flags & WV_GONE) {
@@ -174,6 +209,10 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
          * full stream ends the session). The rest stay new for later passes. */
         if (tp_conn_stream_pending(s->conn) > V2S_BIND_BACKLOG) {
             v->st.binds_deferred++;
+            return;
+        }
+        if (!(vis->flags & (WV_NEW | WV_REBIND))) {
+            send_pdelta(s, o, idx, vis, x);
             return;
         }
         v2_msg_init(&m, V2_MSG_HANDLE_BIND);
@@ -200,6 +239,7 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
                                         &m.u.atc_config.range_nm, &m.u.atc_config.nfreq, m.u.atc_config.freq_khz))
                 (void)v2s_send(s, &m);
         }
+        send_pdelta(s, o, idx, vis, x);
     }
 }
 

@@ -18,10 +18,11 @@
  *     "connected" from the first ONLINE to OFFLINE. RECONNECTING is for a
  *     status line only: a server restart or failover must not disconnect the
  *     client or clear its traffic.
- *   - PEER_APPEAR comes before anything else about a peer, and PEER_LEAVE
- *     after everything about it. Every peer that appeared leaves: OFFLINE is
- *     preceded by PEER_LEAVE for each one still there. Peers that are still
- *     there after a reconnect neither leave nor appear again.
+ *   - PEER_APPEAR comes before anything else about a peer (only messages can
+ *     come earlier, see below), and PEER_LEAVE after everything about it.
+ *     Every peer that appeared leaves: OFFLINE is preceded by PEER_LEAVE for
+ *     each one still there. Peers that are still there after a reconnect
+ *     neither leave nor appear again.
  *   - An aircraft appears once its first position is known, so its pose is
  *     valid from PEER_APPEAR on. A controller appears at once; its
  *     frequencies follow in an ATC_CONFIG message and its place in a
@@ -32,10 +33,15 @@
  *     place and attitude, velocities and rates zero, age_ms growing. Back
  *     online, a small difference is blended in, a large one is reported once
  *     as teleported. Never time peers out yourself.
- *   - A message can come from someone who is not there (a controller far away,
- *     a supervisor): it has no PEER_APPEAR, and from_name is UNKNOWN (then
- *     UNKNOWN_2, ...) if the network does not say the callsign within 1.5
- *     seconds. An answer to that name reaches them.
+ *   - A message can come from someone who is not in view: a controller far
+ *     away, a supervisor, a pilot whose aircraft is just about to appear.
+ *     from_name is the callsign they keep: if they come into view later,
+ *     PEER_APPEAR has the same session and callsign. (Someone else can get
+ *     it once nothing was heard of them for a minute.) No message of a peer
+ *     comes after its PEER_LEAVE, unless it only left the view. A server of
+ *     an earlier build does not say who someone out of view is: then the
+ *     message waits two seconds for the callsign, and after that from_name
+ *     is UNKNOWN (UNKNOWN_2, ...). An answer to that name reaches them.
  *   - Callsigns are unique among the peers of one session: a second BAW123
  *     is BAW123_2 (label keeps what its user chose). PEER_RENAMED says when
  *     one changes. The own callsign never changes and is never a peer's.

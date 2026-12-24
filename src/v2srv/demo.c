@@ -218,6 +218,7 @@ static void fsd_position(v2srv *v, v2s_demo *d, const v2_motion *m)
     if (v2_fsd_from_motion(m, v->now_ms, V2_POS_PILOT, &p) != 0)
         return;
     p.rating = 1;
+    p.flags |= V2_POS_HAS_PDELTA; /* 0: standard pressure */
     buf_reset(&v->lb);
     if (v2_fsd_put_position(&v->lb, slice_cstr(fsd_peer_alias(d->peer)), &p) != 0 || v->lb.err)
         return;

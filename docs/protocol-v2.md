@@ -93,6 +93,29 @@ client**: the server picks them and they reveal nothing global.
   the unbind (the reliable channel's acknowledgement is enough).
 - State datagrams naming an unknown handle are dropped by the receiver.
 
+### Session names
+
+A message names its sender, and whoever it is about, by session ID. Usually the receiver has a handle bound to
+that session and knows its label. It has none for a supervisor or a distant controller who writes to it, or for the
+aircraft of a flight plan from the other end of the network. So the server sends
+[`SESSION_NAME`](#0x14-session_name) by itself, on the reliable channel right before such a message:
+
+- **When.** Before a message whose `from`, `target`, `subject` or `owner` is a session the client has no
+  current `HANDLE_BIND` for. Once per client connection and session, and again after that session's label changed.
+- **Bounded memory.** The server repeats a name once it has told the client 64 others since. A client therefore
+  keeps at least the last 64 names.
+- **IDs are never reused**, so a name never goes over to someone else. When another session takes a callsign, it has
+  another ID and is named by itself.
+- **Nothing new is disclosed.** The receiver has the ID from the message itself and may address it, and
+  [`LABEL_SEARCH`](#0x12-label_search) makes labels public to everyone online. IDs that only repeat what the
+  receiver sent are not named: the subject of an `ERROR`, and the target in a `REPLY` from the server.
+- **Only to clients that set the capability** `SESSION_NAMES`. Others get the message alone, as before.
+- **Between servers.** The edge that routes a message to another edge sends the names ahead of it, unless that
+  edge already has the session's identity from its state feed.
+
+A lookup by the client (ID → label) was the alternative. It costs a round trip with the message already on screen,
+and a server would have to refuse guessing.
+
 ### Callsign aliases for FSD clients
 
 FSD clients assume callsigns are unique. The adapter that connects an FSD client to v2 (the link
@@ -109,6 +132,36 @@ client's lines, session ID → alias when writing to it), so the translation its
 | **Reliable** | ordered, acknowledged, retransmitted ([transport](protocol-v2-transport.md)) | every message in the [catalog](#message-catalog): login, text, flight plans, handoffs, queries and replies, kills, errors, MOTD, handle binds |
 | **State** | unreliable datagrams, latest wins | `STATE` (positions, attitude, transponder, velocities) and `DEMAND` ([registry](#datagram-type-registry), bodies in [motion](protocol-v2-motion.md)) |
 | **Legacy tunnel** | a message type ([`TUNNEL`](#0x7f-tunnel)) on the reliable channel | an FSD line the catalog does not model, carried verbatim with its type tag, so an adapter never blocks on an unmapped packet |
+
+## Pressure altitude
+
+`STATE` carries altitude above mean sea level. Radar shows pressure altitude (the flight level), and the two
+differ by the day's pressure and temperature, often by several hundred feet. Only the pilot's client knows its
+pressure altitude, so it sends the difference, and nobody on the way computes one.
+
+- **Value.** [`PRESSURE_DELTA`](#0x15-pressure_delta): pressure altitude minus the altitude in the aircraft's `STATE`, in
+  feet, within ±10,000. 0 means no difference is known: receivers then show the altitude as pressure altitude.
+- **Pilots** send it for their own aircraft (`handle` 0) when it has changed by 20 ft or more, at most every 3 s,
+  and again after a login or a resume. A client that stops knowing its pressure altitude sends 0.
+- **The server** checks the range and keeps one value per aircraft. It sends the value to everyone who sees the
+  aircraft, with their handle for it: after `HANDLE_BIND` if it is not 0, and at each change. It passes on a change
+  of 20 ft or more, at most every 3 s per aircraft. A value that comes earlier waits, and only the newest one goes
+  out, so a client that floods the server reaches nobody more often. Between servers it travels with the
+  aircraft's identity.
+- **Receivers** ease a change in over about 4 s, so a flight level does not flicker. A new `HANDLE_BIND` of the
+  same handle and session keeps the value.
+- **Plaintext FSD.** It is the last field of [`@`](protocol.md#pilot-position-), in both directions. An impossible value
+  there changes nothing.
+- **Earlier builds** neither get nor send it (capability `PRESSURE_DELTA`). They go on as before.
+
+Why a message of its own:
+
+| Option | Why not |
+|---|---|
+| reserved bits of the `STATE` record | receivers of earlier builds refuse a record with reserved bits set, so the whole aircraft would vanish for them. It would also cost bytes in every record, for a value that rarely changes |
+| a new datagram type | needs its own resends and refreshes, which the reliable channel already has |
+| a field in `HANDLE_BIND` | a field can only be added with a new application version, and every change would send the whole identity again |
+| a query, or text between clients | every receiver would have to ask every aircraft, and ask again for changes |
 
 ## Encoding
 
@@ -207,6 +260,8 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x11 | [HANDLE_UNBIND](#0x11-handle_unbind) | S→C | A session leaves this client's view; the handle is free. |
 | 0x12 | [LABEL_SEARCH](#0x12-label_search) | C→S | Find sessions by label. |
 | 0x13 | [LABEL_RESULT](#0x13-label_result) | S→C | Candidates for a LABEL_SEARCH, nearest first. |
+| 0x14 | [SESSION_NAME](#0x14-session_name) | S→C | Who a session is, for a client that has no handle bound to it. The server sends it by itself, right before a message from or about that session (see [Session names](#session-names)). Capability `SESSION_NAMES`. |
+| 0x15 | [PRESSURE_DELTA](#0x15-pressure_delta) | both | Pressure altitude minus the altitude in the motion state, for one aircraft (see [Pressure altitude](#pressure-altitude)). A client sends it for its own aircraft; the server sends it to everyone who sees that aircraft. Capability `PRESSURE_DELTA`. |
 | 0x18 | [TEXT](#0x18-text) | both | Text: private, radio (frequencies), broadcast, ATC chat, wallop. |
 | 0x20 | [QUERY](#0x20-query) | both | A client query (FSD `$CQ`), generalized: every FSD query type travels in this shape. |
 | 0x21 | [REPLY](#0x21-reply) | both | A client query response (FSD `$CR`); same layout as QUERY. |
@@ -559,6 +614,37 @@ Example (`messages/13-label-result.txt`, fixture `label-result`): Two sessions s
 ```text
 hex 13 01 02 00 01 c0 ff ee 00 00 01 01 0c 06 42 41 57 31 32 33 00 03 c0 ff
 hex ee 00 00 02 01 d6 21 06 42 41 57 31 32 33
+```
+
+### 0x14 SESSION_NAME
+
+Who a session is, for a client that has no handle bound to it. The server sends it by itself, right before a message from or about that session (see [Session names](#session-names)). Capability `SESSION_NAMES`. Direction: S→C.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `session` | u64 | Session id. |
+| 2 | `kind` | u8 | 1 pilot, 2 ATC, 3 observer. |
+| 3 | `label` | str LABEL, 2..10 bytes | Its label. |
+
+Example (`messages/14-session-name.txt`, fixture `session-name`): A supervisor out of view is about to write.
+
+```text
+hex 14 00 01 3c 37 d1 94 dd ec 03 07 41 42 43 5f 53 55 50
+```
+
+### 0x15 PRESSURE_DELTA
+
+Pressure altitude minus the altitude in the motion state, for one aircraft (see [Pressure altitude](#pressure-altitude)). A client sends it for its own aircraft; the server sends it to everyone who sees that aircraft. Capability `PRESSURE_DELTA`. Direction: both.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `handle` | vu | The aircraft's handle at the receiving client (1..2097151); 0 from a client: its own aircraft. |
+| 2 | `delta_ft` | i32 | Pressure altitude − altitude, feet (±10000). 0: no difference known. |
+
+Example (`messages/15-pressure-delta.txt`, fixture `pressure-delta-own`): A pilot's own aircraft: QNH 1000 hPa, so pressure altitude reads 359 ft above true altitude.
+
+```text
+hex 15 00 00 00 01 67
 ```
 
 ### 0x18 TEXT
@@ -1347,6 +1433,8 @@ answers a refused message with more bytes than it received (no amplification).
 | 5 | `EDGE_LIST` | `EDGE_LIST` |
 | 6 | `DEVICE_LOGIN` | `LOGIN` auth 3 |
 | 7 | `VIS_CENTERS` | `VIS_CENTER` |
+| 8 | `SESSION_NAMES` | `SESSION_NAME`: set by a client that wants them, and by a server that sends them |
+| 9 | `PRESSURE_DELTA` | `PRESSURE_DELTA`: set by a client that wants it for the others, and by a server that takes and sends it |
 
 FSD's own `CAPS` exchange is unaffected: it is an ordinary `QUERY`/`REPLY` between clients.
 
@@ -1453,7 +1541,7 @@ Section links point into [protocol.md](protocol.md); fixture names are in
 | `$ID` | [Client Identification](protocol.md#client-identification-id) | `CLIENT_INFO` | canonical | client ID (hex) → `client_id`; name; major; minor; CID; system UID → `machine_id`; the challenge (field 8) stays with the adapter | `client-ident-vpilot` |
 | `#AP` | [Add Pilot](protocol.md#add-pilot-ap) | `LOGIN` role 1 (client); `HANDLE_BIND` kind 1 renders it (server) | canonical | callsign → `label`; CID; password → `secret` (auth 2 if it has the JWT shape, else 1); rating; revision → `fsd_rev`; sim type; real name (control bytes dropped, ≤ 64) | `add-pilot-token`, `add-pilot-password`, `bind-pilot` |
 | `#AA` | [Add ATC](protocol.md#add-atc-aa) | `LOGIN` role 2; `HANDLE_BIND` kind 2 | canonical | callsign; real name; CID; password; rating; revision | `add-atc-token`, `bind-atc` |
-| `@` | [Pilot Position](protocol.md#pilot-position-) | `STATE` via `v2_fsd_position` | position | mode → `xpdr_mode`; squawk (octal) → `squawk`; rating; lat/lon ×10⁷; altitude ×100; ground speed; PBH as sent; field 9 → `pdelta_ft` | unit tests |
+| `@` | [Pilot Position](protocol.md#pilot-position-) | `STATE` via `v2_fsd_position` | position | mode → `xpdr_mode`; squawk (octal) → `squawk`; rating; lat/lon ×10⁷; altitude ×100; ground speed; PBH as sent; field 9 → `pdelta_ft` → `PRESSURE_DELTA` | unit tests |
 | `^` | [Fast Pilot Position](protocol.md#fast-pilot-position) | `STATE` via `v2_fsd_position` | position | lat/lon ×10⁷; altitude and AGL ×100; PBH; velocities ×10⁴; nose gear ×100 | unit tests |
 | `#SL` | [Slow Variant](protocol.md#fast-pilot-position-slow-variant-sl) | as `^` | position | as `^` | unit tests |
 | `#ST` | [Stopped Variant](protocol.md#fast-pilot-position-stopped-variant-st) | as `^` without velocities | position | as `^` | unit tests |
@@ -1487,8 +1575,8 @@ Section links point into [protocol.md](protocol.md); fixture names are in
 | `#MU`, `#DL`, unknown | client evidence, not yet in protocol.md | `TUNNEL` raw | raw | the whole line | `tunnel-raw-unknown` |
 
 Messages with no FSD form (an adapter consumes them itself or drops them): `LOGIN_RESULT` success,
-`RESUME_TOKEN`, `EDGE_LIST`, `LABEL_SET`, `LABEL_SEARCH`, `LABEL_RESULT`, `ATC_CONFIG` (it becomes
-part of the `%` the adapter synthesizes), the three `SECTOR_*` messages and the P2P messages.
+`RESUME_TOKEN`, `EDGE_LIST`, `LABEL_SET`, `LABEL_SEARCH`, `LABEL_RESULT`, `SESSION_NAME`,
+`PRESSURE_DELTA` (the last field of `@`), `ATC_CONFIG` (part of the `%` the adapter synthesizes), the three `SECTOR_*` messages and the P2P messages.
 `SERVER_NOTICE` renders as `#TMserver:<self>:<text>` (the MOTD form), `METAR` as `$AR`,
 `HANDOFF` refuse as `HC` (FSD has no refuse).
 

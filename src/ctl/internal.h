@@ -142,6 +142,7 @@ typedef struct {
     uint32_t slot, gen;
     uint64_t session;
     uint32_t info_gen;
+    int32_t pdelta_ft;
     uint32_t atc_sig;
     uint32_t last_sub_ms;
     uint32_t sent_ms;
@@ -223,6 +224,8 @@ typedef struct {
     uint8_t shadowed;            /* the session is still online here (moving): not in the world yet */
     uint16_t alt_owner;          /* another edge's binding, refused while the owner held it (0: none) ... */
     uint32_t alt_handle;         /* ... adopted if the owner lets go */
+    int32_t alt_pdelta_ft;       /* the difference that edge gave */
+    int32_t pdelta_ft;           /* pressure altitude minus altitude */
     world_info info;
     uint32_t range_nm;
     uint32_t freq[V2_MAX_FREQS];

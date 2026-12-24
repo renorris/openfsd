@@ -104,6 +104,7 @@ static int to_remote(v2srv *v, uint64_t to, const v2_msg *m)
     size_t n;
     if (v->cfg.hooks.route == NULL || (p = encode_for_hooks(v, m, &n)) == NULL)
         return -1;
+    v2s_names_ahead(v, to, m);
     return v->cfg.hooks.route(v->cfg.hooks.ud, to, p, n);
 }
 
@@ -113,6 +114,7 @@ static void to_remote_all(v2srv *v, int who, const v2_msg *m)
     size_t n;
     if (v->cfg.hooks.broadcast == NULL || (p = encode_for_hooks(v, m, &n)) == NULL)
         return;
+    v2s_names_ahead(v, 0, m);
     v->cfg.hooks.broadcast(v->cfg.hooks.ud, who, p, n);
 }
 
@@ -711,6 +713,16 @@ static void on_label_search(v2s_sess *s, v2_msg *m)
     free(sc.c);
 }
 
+/* The own aircraft's pressure altitude. The decoder checked the range. */
+static void on_pressure_delta(v2s_sess *s, const v2_msg *m)
+{
+    if (s->role != V2_ROLE_PILOT || m->u.pdelta.handle != 0) {
+        refuse(s, V2_EC_NOT_AUTHORIZED, m->type, 0, "Only for your own aircraft");
+        return;
+    }
+    v2s_pdelta_set(s->srv, s->slot, &s->pd, m->u.pdelta.delta_ft);
+}
+
 static void on_label_set(v2s_sess *s, v2_msg *m)
 {
     v2srv *v = s->srv;
@@ -905,6 +917,7 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
     case V2_MSG_ATIS: on_peer_to_peer(s, &m, &m.u.atis.from, m.u.atis.to); break;
     case V2_MSG_ATC_CONFIG: on_atc_config(s, &m); break;
     case V2_MSG_VIS_CENTER: on_vis_center(s, &m); break;
+    case V2_MSG_PRESSURE_DELTA: on_pressure_delta(s, &m); break;
     case V2_MSG_SECTOR_CLAIM:
         if (!is_atc(s)) {
             refuse(s, V2_EC_NOT_AUTHORIZED, m.type, 0, "Controllers only");

@@ -156,6 +156,10 @@ typedef struct {
     int (*route)(void *ud, uint64_t to, const uint8_t *msg, size_t n);
     /* An encoded message for every session elsewhere of an audience. */
     void (*broadcast)(void *ud, int who, const uint8_t *msg, size_t n);
+    /* Just before route (to) or broadcast (to 0): a session the message is
+     * from or about, for the edges it goes to (v2srv_name_in there). slot:
+     * its world entity here, or WORLD_NONE. */
+    void (*name)(void *ud, uint64_t to, uint64_t session, uint8_t kind, const char *label, uint32_t slot);
     /* A session elsewhere that this server sees (world entity WE_REMOTE):
      * its controller configuration. 1 and *out, or 0. */
     int (*remote_atc)(void *ud, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq,
@@ -390,6 +394,9 @@ int64_t v2srv_net_offset_us(const v2srv *v);
  * or to an audience here (to == 0, who = V2SRV_TO_*). 0, or -1 (no such
  * session here, or undecodable). */
 int v2srv_route_in(v2srv *v, uint64_t to, int who, const uint8_t *msg, size_t n);
+/* Who a session elsewhere is, from the edge that routes a message from or
+ * about it (hooks.name there), before that message. */
+void v2srv_name_in(v2srv *v, uint64_t session, uint8_t kind, const char *label);
 /* Answer a LABEL_SEARCH handed to hooks.search (sorted here). */
 void v2srv_label_result(v2srv *v, uint64_t session, uint32_t query_id, const v2srv_candidate *c, size_t n,
                         uint8_t max);

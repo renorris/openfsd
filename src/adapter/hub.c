@@ -44,6 +44,7 @@ struct hub {
     hub_node *head, *tail;
     hub_node *mhead, *mtail;
     size_t nmsgs, msg_bytes, nq, ends;
+    unsigned lost;         /* events there was no memory for; logged without the mutex */
     log_limit dropping;
     hub_node *link_down, *link_up; /* a RECONNECTING, and the ONLINE after it, not taken yet */
     int woken;
@@ -160,7 +161,7 @@ static void peer_event(hub *h, hub_peer *p, hub_node **slot, int type)
         return;
     e = node_new(type, NULL);
     if (e == NULL) {
-        log_error("adapter: out of memory: an event is lost");
+        h->lost++;
         return;
     }
     e->p = p;
@@ -468,7 +469,7 @@ void hub_session(hub *h, int type, int flags, uint64_t session, const char *text
         } else if (type == OA_EV_ONLINE && h->link_down != NULL)
             h->link_up = e;
     } else {
-        log_error("adapter: out of memory: an event is lost");
+        h->lost++;
     }
     mutex_unlock(&h->mu);
 }
@@ -496,7 +497,7 @@ void hub_end(hub *h, unsigned gen, int code, int error, const char *text)
         push(h, e);
         h->ends++;
     } else {
-        log_error("adapter: out of memory: an event is lost");
+        h->lost++;
     }
     mutex_unlock(&h->mu);
 }
@@ -667,17 +668,24 @@ int hub_find(hub *h, const char *callsign, oa_peer *out)
 
 /* ---- draining ------------------------------------------------------------------------ */
 
-/* The name of somebody the client knows is the one it was told last. */
+/* The name of somebody the client knows is the one it was told last; of a
+ * peer that is yet to appear, the one it will appear under. */
 static const char *told_name(hub *h, uint64_t id, const char *name, char out[16])
 {
-    const hub_peer *p;
-    if (id != 0)
-        for (p = h->bucket[bucket_of(id)]; p != NULL; p = p->hnext)
-            if (p->info.session == id && p->is_told) {
-                memcpy(out, p->told.callsign, 16);
-                return out;
-            }
-    return name;
+    const hub_peer *p, *next = NULL;
+    if (id == 0)
+        return name;
+    for (p = h->bucket[bucket_of(id)]; p != NULL; p = p->hnext)
+        if (p->info.session == id) {
+            if (p->is_told)
+                break;
+            if (!p->gone)
+                next = p;
+        }
+    if (p == NULL && next == NULL)
+        return name;
+    memcpy(out, p != NULL ? p->told.callsign : next->info.callsign, 16);
+    return out;
 }
 
 /* One event from the head of the queue into *ev. 1 returned, 0 this node held
@@ -791,13 +799,18 @@ int hub_next(hub *h, uint64_t now, oa_event *out)
 int hub_wake_due(hub *h, uint64_t now)
 {
     int due;
+    unsigned lost;
     mutex_lock(&h->mu);
+    lost = h->lost;
+    h->lost = 0;
     due = h->head != NULL && (!h->woken || now - h->woken_at >= REWAKE_US);
     if (due) {
         h->woken = 1;
         h->woken_at = now;
     }
     mutex_unlock(&h->mu);
+    if (lost > 0)
+        log_error("adapter: out of memory: %u events are lost", lost);
     return due;
 }
 

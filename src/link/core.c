@@ -277,6 +277,12 @@ static int r_to_callsign(void *user, uint64_t session, char *out, size_t cap)
     lnk *l = user;
     const char *n = alias_name(&l->al, session);
     size_t k;
+    if (n == NULL && session != 0 && l->c != NULL) {
+        uint8_t kind = 0;
+        const char *cs = v2c_callsign(l->c, session, &kind);
+        if (cs != NULL)
+            n = alias_learn(&l->al, session, slice_cstr(cs), kind, net_ms(l));
+    }
     if (n == NULL && session != 0) {
         n = alias_stranger(&l->al, session, net_ms(l));
         l->st.aliases++;
@@ -692,6 +698,8 @@ static void handle_position(lnk *l, const v2_fsd_result *r)
         }
     }
     own_state(l, &truth);
+    if (l->c != NULL && (r->pos.flags & V2_POS_HAS_PDELTA) && r->pos.kind == V2_POS_PILOT)
+        v2c_set_pressure_delta(l->c, r->pos.pdelta_ft, l->now);
 }
 
 static void hold_line(lnk *l, slice line)
@@ -1250,6 +1258,7 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
         break;
     case V2C_EV_FAILOVER: l->reconnecting = 1; break;
     case V2C_EV_TOKEN: save_resume(l); break;
+    case V2C_EV_PRESSURE_DELTA: break; /* the next line of its position carries it */
     case V2C_EV_PEER:
         log_info("link: peer %016llx: %s", (unsigned long long)ev->session, ev->text ? ev->text : "");
         break;
@@ -1457,7 +1466,8 @@ static uint32_t fast_interval(uint32_t dist_cm)
 static void emit_pos(lnk *l, const v2c_aircraft *a, const char *name, int kind, uint32_t now, const lnk_atc *atc)
 {
     buf_reset(&l->out);
-    if (lnk_down_line(&l->out, slice_cstr(name), &a->m, now, kind, a->rating, atc) == 0) {
+    if (lnk_down_line(&l->out, slice_cstr(name), &a->m, now, kind, a->rating, atc,
+                      (int32_t)v2c_pdelta_at(&a->pdelta, now)) == 0) {
         l->st.positions_out++;
         send_buf(l);
     }

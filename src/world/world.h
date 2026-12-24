@@ -105,6 +105,7 @@ typedef struct {
     uint8_t view_want;     /* bit t: tier t's view is maintained */
     uint8_t demand_dirty;  /* next differs from demand (set by the pass) */
     uint32_t info_gen;     /* bumps when info changes: receivers rebind */
+    int32_t pdelta_ft;     /* pressure altitude minus altitude (PRESSURE_DELTA), 0: not known */
     world_info info;
     world_scope scope;     /* ATC (info.kind == V2_ROLE_ATC) */
     uint8_t nvis;
@@ -137,12 +138,14 @@ typedef struct {
 #define WV_GONE 0x04u    /* needs HANDLE_UNBIND, then the entry is freed */
 #define WV_REBIND 0x08u  /* info changed: HANDLE_BIND again, same handle */
 #define WV_PROMOTED 0x10u
+#define WV_PDELTA 0x20u  /* the pressure altitude difference changed: PRESSURE_DELTA */
 
 typedef struct {
     uint64_t session;      /* the entity's, for HANDLE_UNBIND */
     uint32_t slot, gen;    /* the entity */
     uint32_t handle;
     uint32_t info_gen;     /* entity info_gen when last bound */
+    int32_t pdelta_ft;     /* the entity's as the receiver was last told (0 with a bind) */
     uint64_t bind_off;     /* stream offset after its HANDLE_BIND: state flows once acknowledged */
     uint8_t tier;          /* v2_tier, V2_TIER_ATC for scopes */
     uint8_t flags;         /* WV_* */
@@ -155,6 +158,13 @@ typedef struct {
     uint32_t freed_ms;
 } world_handle_free;
 
+/* A bind the receiver may not know yet: once it has acknowledged the stream
+ * up to off, that entry's state goes out at once. */
+typedef struct {
+    uint64_t off;
+    uint32_t idx;
+} world_fresh;
+
 struct world_obs {
     world_vis *v;          /* entries; an index is also the LSR slot */
     v2_lsr_entry *le;
@@ -165,12 +175,15 @@ struct world_obs {
     uint32_t nsorted, capsorted;
     uint32_t *bucket[WORLD_TIERS];
     uint32_t nb[WORLD_TIERS], capb[WORLD_TIERS];
-    uint32_t *changes;     /* entries with WV_NEW / WV_GONE / WV_REBIND since the last apply */
+    uint32_t *changes;     /* entries with WV_NEW / WV_GONE / WV_REBIND / WV_PDELTA since the last apply */
     uint32_t nchanges, capchanges;
     v2_lsr lsr;
     v2_lsr_rec *ring;
     uint32_t next_scan[WORLD_TIERS]; /* network ms; a tier is scanned when due */
     uint64_t acked_off;    /* owner: reliable stream bytes acknowledged */
+    world_fresh *fresh;    /* ring of the binds on their way, oldest (lowest off) first */
+    uint32_t fresh_head, nfresh, capfresh;
+    uint32_t next_fresh;   /* network ms: look at the oldest again */
     uint64_t next_cookie;  /* owner-assigned datagram cookies (rising) */
     uint32_t next_handle;
     world_handle_free *hfree;
@@ -210,6 +223,10 @@ uint32_t world_count(const world *w);                   /* entities in use, dyin
 uint32_t world_cap(const world *w);                     /* slots (iterate 0..cap, world_get) */
 /* Change bind information (label, flags...): receivers get HANDLE_BIND again. */
 void world_set_info(world *w, uint32_t slot, const world_info *info);
+/* The difference between pressure altitude and altitude: whoever sees the
+ * entity is told at the next pass (WV_PDELTA), whoever comes later with the
+ * bind. The caller limits how often it changes. */
+void world_set_pdelta(world *w, uint32_t slot, int32_t ft);
 /* Peer to peer: the observers in slots[0..n) receive slot's state directly,
  * so they do not count as its nearest observer for its Demand (the sender
  * then owes the edge only what everyone else needs). They still see it, at
@@ -296,6 +313,8 @@ typedef void (*world_change_fn)(void *ud, uint32_t obs_slot, world_obs *o, uint3
 void world_each_change(world *w, world_change_fn fn, void *ud);
 /* The bind was written to the stream ending at byte offset off. */
 void world_obs_bound(world_obs *o, uint32_t idx, uint64_t off);
+/* The receiver was told (or needs not be) that the difference is ft. */
+void world_obs_told_pdelta(world_obs *o, uint32_t idx, int32_t ft);
 /* The unbind was written: the entry is freed and its handle quarantined. */
 void world_obs_unbound(world_obs *o, uint32_t idx, uint32_t now);
 

@@ -734,6 +734,79 @@ static void test_due(void)
     world_free(w);
 }
 
+/* A bind's first state goes out as soon as the receiver has the bind: only
+ * that one, not a scan of the tier. */
+static void test_fresh(void)
+{
+    world *w = world_new(NULL);
+    changes c;
+    sink_rec *r = calloc(1, sizeof *r);
+    world_sink sk;
+    uint32_t now = 0xfffffff0u, o, a, b, la = lat_of(45.0), lo = lon_of(5.0);
+    const uint32_t *d;
+    world_obs *ob;
+    v2_motion m;
+    T_CASE("world: the first state follows the acknowledged bind, not the next scan");
+    memset(&c, 0, sizeof c);
+    sk.begin = sk_begin;
+    sk.commit = sk_commit;
+    sk.ud = r;
+    r->room = 400;
+    r->next_cookie = 1;
+    o = add_pilot(w, 1, "OBS", WE_V2);
+    a = add_pilot(w, 2, "A", WE_FSD);
+    state_at(&m, 1, now, la, lo, 0, 0);
+    world_update(w, o, &m);
+    state_at(&m, 1, now, north_of(la, 25.0), lo, 0, 0); /* a tier scanned every few seconds */
+    world_update(w, a, &m);
+    c.off = 100;
+    pass(w, now, &c);
+    world_forward(w, now);
+    ob = world_get(w, o)->obs;
+    T_EQ_INT(world_build_obs(w, o, now, &sk), 0); /* the scan comes too early */
+    T_EQ_INT(world_due(w, now + 49, &d), 0);
+    T_EQ_INT(world_due(w, now + 50, &d), 1);
+    ob->acked_off = 99;
+    T_EQ_INT(world_build_obs(w, o, now + 50, &sk), 0);
+    T_ASSERT(due_matches(w, now + 60));
+    ob->acked_off = 100;
+    T_EQ_INT(world_build_obs(w, o, now + 100, &sk), 1);
+    T_EQ_INT(world_due(w, now + 200, &d), 0); /* nothing to look for any more */
+    T_EQ_INT((int)ob->nfresh, 0);
+
+    /* A second one; the first has news that is not due yet. */
+    b = add_pilot(w, 3, "B", WE_FSD);
+    state_at(&m, 2, now + 110, north_of(la, 25.1), lo, 0, 0);
+    world_update(w, b, &m);
+    state_at(&m, 2, now + 110, north_of(la, 25.0), lo, 0, 0);
+    world_update(w, a, &m);
+    c.off = 200;
+    pass(w, now + 110, &c);
+    world_forward(w, now + 110);
+    (void)world_build_obs(w, o, now + 110, &sk); /* a new one makes its tier due once */
+    ob->acked_off = 200;
+    T_EQ_INT(world_build_obs(w, o, now + 170, &sk), 1);
+    T_ASSERT(due_matches(w, now + 170));
+
+    /* Gone, and its entry reused, before the receiver knew it. */
+    world_remove(w, b, V2_UNBIND_LOGOFF);
+    c.off = 300;
+    pass(w, now + 1200, &c);
+    b = add_pilot(w, 4, "C", WE_FSD);
+    state_at(&m, 1, now + 1200, north_of(la, 25.1), lo, 0, 0);
+    world_update(w, b, &m);
+    c.off = 400;
+    pass(w, now + 1201, &c);
+    world_remove(w, b, V2_UNBIND_LOGOFF);
+    c.off = 500;
+    pass(w, now + 1202, &c);
+    ob->acked_off = 500;
+    (void)world_build_obs(w, o, now + 1300, &sk);
+    T_EQ_INT((int)ob->nfresh, 0);
+    free(r);
+    world_free(w);
+}
+
 /* ---- parallel pass ------------------------------------------------------------------------------------ */
 
 static void fill_random(world *w, unsigned n, uint64_t seed)
@@ -1095,6 +1168,7 @@ void suite_world(void)
     test_forwarding();
     test_build_lsr();
     test_due();
+    test_fresh();
     test_parallel_pass();
     test_steps_equal_pass();
     test_steps_closing();

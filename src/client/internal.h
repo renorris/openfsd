@@ -11,6 +11,16 @@
 
 #define SENT_RING 16u /* own states remembered for acks (discrete baseline) */
 
+#define V2C_NAMES 128u /* sessions out of view whose names are kept (at least V2_SESSION_NAMES) */
+
+/* Told by SESSION_NAME. */
+typedef struct {
+    uint64_t session; /* 0: unused */
+    uint32_t at;      /* order of arrival: the oldest makes room */
+    uint8_t kind;
+    char label[V2_LABEL_MAX + 1];
+} v2c_name;
+
 enum { C_IDLE, C_CONNECTING, C_LOGIN, C_ONLINE, C_WAIT, C_STOPPED };
 
 typedef struct {
@@ -57,6 +67,10 @@ struct v2c {
     v2_motion newest;        /* the newest state sent */
     int have_newest, newest_lost;
     uint16_t seq;
+    uint64_t server_caps;    /* SERVER_INFO.caps of this connection */
+    int32_t pd_want, pd_sent; /* own pressure altitude difference (v2c_set_pressure_delta) */
+    int pd_known;            /* the server holds pd_sent */
+    uint64_t pd_at;          /* when it was sent, 0: not on this connection */
     v2_discrete acked_disc;
     int have_acked_disc;
     sent_rec sent[SENT_RING];
@@ -65,6 +79,8 @@ struct v2c {
     size_t nac, capac;
     uint32_t *hk;            /* handle -> index+1 (open addressing) */
     size_t hcap;
+    v2c_name *names;         /* V2C_NAMES of them, NULL until the first */
+    uint32_t name_at;
     /* EDGE_LIST: the servers to fail over to */
     uint32_t edge_serial;
     int have_edges;
