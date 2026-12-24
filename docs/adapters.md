@@ -15,7 +15,7 @@ The adapter goes beside the openfsd client, never into your client's own folder.
 |---|---|---|
 | vPilot <!-- adapter:vpilot --> | pilots: MSFS, Prepar3D, FSX | not yet |
 | xPilot <!-- adapter:xpilot --> | pilots: X-Plane | not yet |
-| swift <!-- adapter:swift --> | pilots: MSFS, X-Plane, Prepar3D, FSX, FlightGear | not yet |
+| swift <!-- adapter:swift --> | pilots: MSFS, X-Plane, Prepar3D, FlightGear | not yet |
 | EuroScope <!-- adapter:euroscope --> | controllers | not yet |
 | vatSys <!-- adapter:vatsys --> | controllers | not yet |
 | VRC <!-- adapter:vrc --> | controllers | not yet |
@@ -55,6 +55,23 @@ The adapter goes beside the openfsd client, never into your client's own folder.
     two minutes: your session goes on;
   - an aircraft whose client does not say what type it is appears after about three seconds, as xPilot's
     default model.
+
+  Where the scenery of two pilots differs, others may look a little high or low until just before they touch down.
+-->
+
+<!-- note:swift, for when its row says yes ("Yes, version 0.15.170"):
+- **swift:** in a start from the openfsd client
+  - if you have never set swift up, its own set-up opens first. swift itself opens when you are done;
+  - start your simulator before you connect. The aircraft type then fills itself in, and you only enter a callsign;
+  - you file your flight plan in swift itself. All settings are the same as in a normal start;
+  - while the login page says *Reconnecting*, your session is kept: aircraft nearby fly on for 15 seconds, then
+    stand still until the connection is back;
+  - when you close the simulator, swift logs you off after about 20 seconds;
+  - if swift ends unexpectedly, start it again from the openfsd client and connect with the same callsign within
+    two minutes: your session goes on;
+  - swift does not look for a new version of itself. To update it, start it the usual way, but only when the table
+    above names the new version. Its aircraft data is updated as ever;
+  - this version of swift is 64-bit and does not work with FSX or FS2004.
 
   Where the scenery of two pilots differs, others may look a little high or low until just before they touch down.
 -->
