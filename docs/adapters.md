@@ -6,118 +6,21 @@ The adapter goes beside the openfsd client, never into your client's own folder.
 
 ## Which clients work
 
-<!-- One row per client, marked with its id. To switch a client on: change its last cell to
-     "Yes, version X.Y" once its adapter has been tried against a real server and published
-     (client.md, "Publishing adapters"), and move its note, if it has one below, into view.
-     The launcher needs no change: it reads the signed adapter list. -->
-
 | Client | For | Works with openfsd |
 |---|---|---|
-| vPilot <!-- adapter:vpilot --> | pilots: MSFS, Prepar3D, FSX | not yet |
-| xPilot <!-- adapter:xpilot --> | pilots: X-Plane | not yet |
-| swift <!-- adapter:swift --> | pilots: MSFS, X-Plane, Prepar3D, FlightGear | not yet |
-| EuroScope <!-- adapter:euroscope --> | controllers | not yet |
-| vatSys <!-- adapter:vatsys --> | controllers | not yet |
-| VRC <!-- adapter:vrc --> | controllers | not yet |
+| vPilot | pilots: MSFS, Prepar3D, FSX | Yes, version 3.12.1 |
+| xPilot | pilots: X-Plane | Yes, version 3.0.2 |
+| swift | pilots: MSFS, X-Plane, Prepar3D, FlightGear | Yes, version 0.15.170 |
+| EuroScope | controllers | Yes, version 3.2.14 |
+| vatSys | controllers | Yes, version 1.4.20 |
+| VRC | controllers | Yes, version 1.3.0 |
 
-<!-- note:vpilot, for when its row says yes:
-- **vPilot:** in a start from the openfsd client
-  - you connect with a callsign and an aircraft type, and file your flight plan on your network's website;
-  - loading another flight does not disconnect you. In the simulator's main menu you stay online for a minute;
-  - when the simulator crashes, vPilot closes as it always does. Others stop seeing you about ten seconds later.
-    Be online again within two minutes, with the same callsign, and your session goes on;
-  - while vPilot says *Reconnecting*, your session is kept: aircraft nearby fly on for 15 seconds, then stand still
-    until the connection is back;
-  - an aircraft whose client does not say what type it is appears after about three seconds, as the model
-    you have chosen for unknown types, and changes when its type comes later;
-  - settings are kept apart from those of a normal start. The first start copies yours, without the account;
-  - vPilot does not look for a new version of itself. To update it, start it the usual way. The openfsd client
-    says so when the new version is not supported yet.
-
-  Where the scenery of two pilots differs, others may look a little high or low until just before they touch down.
-
-  On a PC without a sound device vPilot saves no settings in a normal start, until its voice is switched off. In a
-  start from the openfsd client it saves them.
--->
-
-<!-- note:xpilot, for when its row says yes ("Yes, version 3.0.2"):
-- **xPilot:** in a start from the openfsd client
-  - you connect with a callsign and an aircraft type, and file your flight plan on your network's website;
-  - settings are kept apart from those of a normal start. The first start copies your sound, window and
-    simulator settings, without the account;
-  - xPilot does not look for a new version of itself. To update it, start it the usual way, but only when the
-    table above names the new version;
-  - aircraft models are installed in a normal start;
-  - while the line under the buttons says *Reconnecting*, your session is kept: aircraft nearby fly on for
-    15 seconds, then stand still until the connection is back;
-  - when X-Plane closes, others see your aircraft standing for up to a minute. Connect again within it to go on;
-  - if xPilot ends unexpectedly, start it again from the openfsd client and connect with the same callsign within
-    two minutes: your session goes on;
-  - an aircraft whose client does not say what type it is appears after about three seconds, as xPilot's
-    default model.
-
-  Where the scenery of two pilots differs, others may look a little high or low until just before they touch down.
--->
-
-<!-- note:swift, for when its row says yes ("Yes, version 0.15.170"):
-- **swift:** in a start from the openfsd client
-  - if you have never set swift up, its own set-up opens first. swift itself opens when you are done;
-  - start your simulator before you connect. The aircraft type then fills itself in, and you only enter a callsign;
-  - you file your flight plan in swift itself. All settings are the same as in a normal start;
-  - while the login page says *Reconnecting*, your session is kept: aircraft nearby fly on for 15 seconds, then
-    stand still until the connection is back;
-  - when you close the simulator, swift logs you off after about 20 seconds;
-  - if swift ends unexpectedly, start it again from the openfsd client and connect with the same callsign within
-    two minutes: your session goes on;
-  - swift does not look for a new version of itself. To update it, start it the usual way, but only when the table
-    above names the new version. Its aircraft data is updated as ever;
-  - this version of swift is 64-bit and does not work with FSX or FS2004.
-
-  Where the scenery of two pilots differs, others may look a little high or low until just before they touch down.
--->
-
-<!-- note:vatsys, for when its row says yes ("Yes, version 1.4.20"):
-- **vatSys:** in a start from the openfsd client
-  - settings are kept apart from those of a normal start. The first start copies yours, without the account;
-  - when the profile has no position for your callsign, open your position from the *Position* menu before you
-    connect;
-  - there is no voice. Text and text ATIS work; the ATIS goes out when you press *Broadcast*;
-  - plug-ins work as always. openfsd does not control what they contact;
-  - vatSys does not look for a new version of itself. To update it, start it the usual way, but only when the
-    table above names the new version. Profile updates work.
--->
-
-<!-- note:vrc, for when its row says yes ("Yes, version 1.3.0"):
-- **VRC:** in a start from the openfsd client
-  - install VRC once for each Windows user. Without its settings file it says *Could not read INI file!* and offers
-    no profile;
-  - traffic appears once a sector file is open (*File > Open Sector*), because VRC takes your place from it;
-  - tick *PRIM* for your frequency in the Communications panel before you send text on the radio;
-  - VRC does not look for a new version of itself;
-  - while the title says *Reconnecting*, your session is kept: aircraft fly on for 15 seconds, then stand still until
-    the connection is back.
--->
-
-<!-- note:euroscope, for when its row says yes ("Yes, version 3.2.14"):
-- **EuroScope:** in a start from the openfsd client
-  - open a sector file, or a profile that names one, before you connect. Without one EuroScope does not know where
-    you are: you see no traffic and nobody sees you. When you open one later, the rest follows by itself;
-  - choose your facility and rating the first time. The callsign, facility, rating, range and INFO lines you last used
-    with openfsd are kept apart from those of a normal start. All other settings are the same in both;
-  - your INFO lines are your ATIS: whoever asks for it gets them. A separate connection for an ATIS station is not
-    available;
-  - EuroScope does not look for a new version of itself. Install a new one only when the table above names it;
-  - when the connection is lost, the *Message* tab says so and your session is kept: aircraft fly on for 15 seconds,
-    then stand still until the connection is back. The picture in the toolbar goes on saying *Connected*;
-  - simulator sessions, several windows that share one connection (proxy) and shift changes are not available.
--->
-
-Adapters are for Windows. An adapter works with the client versions it names and no others. When a
+Adapters are for Windows. An adapter works with the client version in the table and no other. When a
 client publishes a new version, the launcher says that it is not supported yet, and the new adapter
 installs by itself once there is one.
 
-Until a client has an adapter, and for every pilot and controller client on macOS and Linux, there is
-no supported way to connect it yet. Some networks still open the classic FSD port, 6809. Connecting
+On macOS and Linux the openfsd client has the live traffic map, but there is no supported way to connect
+a pilot or controller client. Some networks still open the classic FSD port, 6809. Connecting
 there is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**: your password
 crosses the internet unencrypted, nobody helps when it does not work, and it may go away in any
 release.
@@ -138,6 +41,93 @@ Every adapter keeps to this:
 
 Only the original program is started. A copy that was patched for an older openfsd server is refused,
 and the launcher says to install the client again from its own website.
+
+## What to know about each client
+
+All of this is about a start from the openfsd client. A normal start is the same as ever.
+
+In all three pilot clients, others may look a little high or low until just before they touch down where your
+scenery differs from theirs.
+
+### vPilot
+
+- you connect with a callsign and an aircraft type, and file your flight plan on your network's website;
+- loading another flight does not disconnect you. In the simulator's main menu you stay online for a minute;
+- when the simulator crashes, vPilot closes as it always does. Others stop seeing you about ten seconds later.
+  Be online again within two minutes, with the same callsign, and your session goes on;
+- while vPilot says *Reconnecting*, your session is kept: aircraft nearby fly on for 15 seconds, then stand still
+  until the connection is back;
+- an aircraft whose client does not say what type it is appears after about three seconds, as the model
+  you have chosen for unknown types, and changes when its type comes later;
+- settings are kept apart from those of a normal start. The first start copies yours, without the account;
+- vPilot does not look for a new version of itself. To update it, start it the usual way. The openfsd client
+  says so when the new version is not supported yet.
+
+On a PC without a sound device vPilot saves no settings in a normal start, until its voice is switched off. In a
+start from the openfsd client it saves them.
+
+### xPilot
+
+- you connect with a callsign and an aircraft type, and file your flight plan on your network's website;
+- settings are kept apart from those of a normal start. The first start copies your sound, window and
+  simulator settings, without the account;
+- xPilot does not look for a new version of itself. To update it, start it the usual way, but only when the
+  table above names the new version;
+- aircraft models are installed in a normal start;
+- while the line under the buttons says *Reconnecting*, your session is kept: aircraft nearby fly on for
+  15 seconds, then stand still until the connection is back;
+- when X-Plane closes, others see your aircraft standing for up to a minute. Connect again within it to go on;
+- if xPilot ends unexpectedly, start it again from the openfsd client and connect with the same callsign within
+  two minutes: your session goes on;
+- an aircraft whose client does not say what type it is appears after about three seconds, as xPilot's
+  default model.
+
+### swift
+
+- if you have never set swift up, its own set-up opens first. swift itself opens when you are done;
+- start your simulator before you connect. The aircraft type then fills itself in, and you only enter a callsign;
+- you file your flight plan in swift itself. All settings are the same as in a normal start;
+- while the login page says *Reconnecting*, your session is kept: aircraft nearby fly on for 15 seconds, then
+  stand still until the connection is back;
+- when you close the simulator, swift logs you off after about 20 seconds;
+- if swift ends unexpectedly, start it again from the openfsd client and connect with the same callsign within
+  two minutes: your session goes on;
+- swift does not look for a new version of itself. To update it, start it the usual way, but only when the table
+  above names the new version. Its aircraft data is updated as ever;
+- this version of swift is 64-bit and does not work with FSX or FS2004.
+
+### EuroScope
+
+- open a sector file, or a profile that names one, before you connect. Without one EuroScope does not know where
+  you are: you see no traffic and nobody sees you. When you open one later, the rest follows by itself;
+- choose your facility and rating the first time. The callsign, facility, rating, range and INFO lines you last used
+  with openfsd are kept apart from those of a normal start. All other settings are the same in both;
+- your INFO lines are your ATIS: whoever asks for it gets them. A separate connection for an ATIS station is not
+  available;
+- EuroScope does not look for a new version of itself. Install a new one only when the table above names it;
+- when the connection is lost, the *Message* tab says so and your session is kept: aircraft fly on for 15 seconds,
+  then stand still until the connection is back. The picture in the toolbar goes on saying *Connected*;
+- simulator sessions, several windows that share one connection (proxy) and shift changes are not available.
+
+### vatSys
+
+- settings are kept apart from those of a normal start. The first start copies yours, without the account;
+- when the profile has no position for your callsign, open your position from the *Position* menu before you
+  connect;
+- there is no voice. Text and text ATIS work; the ATIS goes out when you press *Broadcast*;
+- plug-ins work as always. openfsd does not control what they contact;
+- vatSys does not look for a new version of itself. To update it, start it the usual way, but only when the
+  table above names the new version. Profile updates work.
+
+### VRC
+
+- install VRC once for each Windows user. Without its settings file it says *Could not read INI file!* and offers
+  no profile;
+- traffic appears once a sector file is open (*File > Open Sector*), because VRC takes your place from it;
+- tick *PRIM* for your frequency in the Communications panel before you send text on the radio;
+- VRC does not look for a new version of itself;
+- while the title says *Reconnecting*, your session is kept: aircraft fly on for 15 seconds, then stand still until
+  the connection is back.
 
 ## The launch contract
 

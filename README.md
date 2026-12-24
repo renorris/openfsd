@@ -5,7 +5,8 @@
 Run your own network for flight simulator pilots and air traffic controllers: one shared sky,
 like VATSIM, on a server you control.
 
-- Pilots and controllers keep the clients they know: **vPilot, xPilot, VRC and vatSys**.
+- Pilots and controllers keep the clients they know: **vPilot, xPilot, swift,
+  EuroScope, vatSys and VRC**.
 - Connections are **encrypted**, and survive server restarts and updates without anyone noticing.
 - A **website** shows live traffic on a map, and lets you manage users and settings.
 - It **updates itself**, safely, and grows from one small server to several around the world.
@@ -60,24 +61,23 @@ Each user needs an account (create them on the website, or in `sudo openfsdctl` 
 **Users**). Then:
 
 1. They install the **openfsd client** from the
-   [releases page](https://github.com/renorris/openfsd/releases). Each release lists the systems it has
-   a file for.
+   [releases page](https://github.com/renorris/openfsd/releases), for Windows, macOS or Linux.
 2. They press **Join this network** on your network's web page, or paste its join link into the client.
 3. They sign in once, and press the button of the pilot or controller client they already have.
 
 The client keeps itself and its adapters up to date. It has a live traffic map too, which works
 without any other client.
 
-<!-- One entry per client, marked with its id: change "not yet" to "yes" when its row in
-     docs/adapters.md says so. -->
+These clients work, on Windows, in these versions:
 
-| | vPilot <!-- adapter:vpilot --> | xPilot <!-- adapter:xpilot --> | swift <!-- adapter:swift --> | EuroScope <!-- adapter:euroscope --> | vatSys <!-- adapter:vatsys --> | VRC <!-- adapter:vrc --> |
-|---|---|---|---|---|---|---|
-| Starts from the openfsd client | not yet | not yet | not yet | not yet | not yet | not yet |
+| Pilots | Version | Controllers | Version |
+|---|---|---|---|
+| vPilot | 3.12.1 | EuroScope | 3.2.14 |
+| xPilot | 3.0.2 | vatSys | 1.4.20 |
+| swift | 0.15.170 | VRC | 1.3.0 |
 
-[Client adapters](docs/adapters.md) says what changes in a client that is started this way.
-
-Until a client has its adapter, there is no supported way to connect it.
+Each opens signed in to your network, without asking for an account, password or server. There is no voice.
+[Client adapters](docs/adapters.md) says what else is different, client by client.
 
 > **Classic FSD connections on port 6809 are officially unsupported.** They send passwords
 > unencrypted, nobody helps with them or promises fixes, and they may go away in any release. The port is
