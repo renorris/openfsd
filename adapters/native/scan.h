@@ -66,6 +66,9 @@ typedef struct {
 /* Does every hook say what it is (OAN_GATE with a refuse function, or OAN_PASS)?
  * 0, or -1 with all that do not. */
 int oan_check_kinds(const oan_target *t, size_t n, char *why, size_t cap);
+/* A hook as it was found, as it was left, and as it is now: n bytes each. */
+enum { OAN_SEEN_OURS, OAN_SEEN_ORIGINAL, OAN_SEEN_OTHER };
+int oan_seen(const void *was, const void *ours, const void *now, size_t n);
 int oan_resolve(const oan_env *env, const oan_target *t, uint64_t *out, char *why, size_t cap);
 
 #endif

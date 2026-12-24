@@ -47,6 +47,8 @@ enum {
     OAN_F_SETTINGS = 1,     /* launcher -> DLL, once: JSON */
     OAN_F_READY = 2,        /* DLL -> launcher: hooks are in, let the client run */
     OAN_F_FAILED = 3,       /* stop the client, or, when it runs already: it was ended; text: why */
+    OAN_F_REMOVED = 6,      /* a gate was taken out and the client was ended; text: the gate's name */
+    OAN_F_LOST = 7,         /* a pass was taken out and the adapter is off; text: its name */
     OAN_F_STATUS = 4,       /* oan_status */
     OAN_F_DISABLED = 5      /* the adapter was turned off; text: why */
 };

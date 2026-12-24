@@ -620,3 +620,18 @@ int oan_check_kinds(const oan_target *t, size_t n, char *why, size_t cap)
     }
     return bad ? -1 : 0;
 }
+
+/* ---- hooks that are still there ------------------------------------------ */
+
+int oan_seen(const void *was, const void *ours, const void *now, size_t n)
+{
+    const unsigned char *a = was, *b = ours, *c = now;
+    size_t i;
+    int original = 1;
+    if (memcmp(b, c, n) == 0)
+        return OAN_SEEN_OURS;
+    for (i = 0; i < n; i++) /* only the bytes the hook changed say anything */
+        if (a[i] != b[i] && a[i] != c[i])
+            original = 0;
+    return original ? OAN_SEEN_ORIGINAL : OAN_SEEN_OTHER;
+}
