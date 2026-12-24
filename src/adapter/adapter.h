@@ -18,10 +18,11 @@
  *     "connected" from the first ONLINE to OFFLINE. RECONNECTING is for a
  *     status line only: a server restart or failover must not disconnect the
  *     client or clear its traffic.
- *   - PEER_APPEAR comes before anything else about a peer, and PEER_LEAVE
- *     after everything about it. Every peer that appeared leaves: OFFLINE is
- *     preceded by PEER_LEAVE for each one still there. Peers that are still
- *     there after a reconnect neither leave nor appear again.
+ *   - PEER_APPEAR comes before anything else about a peer (only messages can
+ *     come earlier, see below), and PEER_LEAVE after everything about it.
+ *     Every peer that appeared leaves: OFFLINE is preceded by PEER_LEAVE for
+ *     each one still there. Peers that are still there after a reconnect
+ *     neither leave nor appear again.
  *   - An aircraft appears once its first position is known, so its pose is
  *     valid from PEER_APPEAR on. A controller appears at once; its
  *     frequencies follow in an ATC_CONFIG message and its place in a

@@ -20,7 +20,7 @@
  *   xpdr standby|c|ident [CODE] | lights BITS | config BITS | flaps PERCENT | engines BITS
  *   controller FACILITY RANGE_NM KHZ[,KHZ...]|- LAT LON [LAT LON ...]
  *   text TO TEXT        TO: CS, @KHZ[,KHZ...], server, all, supervisors, atc, pilots, atc-chat,
- *                       atc-nearby or nearby
+ *                       atc-nearby or nearby. TEXT: the rest of the line as it is, without quotes
  *   query KIND TO [ARG ...] | reply KIND TO [ARG ...]   KIND: OA_Q_* number, or a name (sent as OTHER)
  *   query-about KIND TO TARGET_CS [ARG ...]
  *   plane-request CS | plane-info CS KEY VALUE ... | atis CS OP TEXT

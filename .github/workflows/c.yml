@@ -62,6 +62,7 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y mingw-w64
       - run: make windows
+      - run: make adapter-windows adapter-probe-windows
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openfsd-windows
