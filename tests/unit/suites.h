@@ -36,6 +36,7 @@
     X(v2_state)     \
     X(v2_replay)    \
     X(v2_fsdmotion) \
+    X(v2_acconfig) \
     X(raft)         \
     X(raft_sim)     \
     X(cluster)      \

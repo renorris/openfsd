@@ -273,6 +273,24 @@ void v2s_demo_peer_closed(void *v2srv_ud, void *demo)
     log_info("v2: demo %s removed; back in %u s", d->label, DEMO_RESPAWN_MS / 1000u);
 }
 
+uint64_t v2s_demo_id(const void *user)
+{
+    const v2s_demo *d = user;
+    return d != NULL && d->magic == V2S_DEMO_MAGIC && d->up ? d->id : 0;
+}
+
+fsd_peer *v2s_demo_peer(v2srv *v, uint64_t id, uint32_t *slot)
+{
+    unsigned i;
+    for (i = 0; v->demo != NULL && i < v->cfg.demo_pilots; i++) {
+        if (v->demo[i].up && v->demo[i].id == id) {
+            *slot = v->demo[i].slot;
+            return v->demo[i].peer;
+        }
+    }
+    return NULL;
+}
+
 void v2s_demo_free(v2srv *v)
 {
     unsigned i;
