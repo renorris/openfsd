@@ -351,6 +351,8 @@ void v2s_ground_set(v2srv *v, uint32_t slot, int known, int32_t ft);
 void v2s_tick(v2srv *v);
 void v2s_pass(v2srv *v);
 void v2s_on_state(v2s_sess *s, const uint8_t *p, size_t n);
+/* Resumed on a new connection: tells the sender its demand again. */
+void v2s_demand_resume(v2s_sess *s);
 void v2s_on_dgram_outcome(v2s_sess *s, uint64_t cookie, int acked);
 int v2s_snap_init(v2srv *v);
 void v2s_snap_free(v2srv *v);

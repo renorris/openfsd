@@ -2516,6 +2516,8 @@ static void test_jumps(void)
         {.name = "no frames for 20 s, then as if nothing were", .gone = 20, .marks = 1},
         {.name = "a new flight: 20 s nothing, then on the ground elsewhere", .gone = 20, .east_m = -30000,
          .up_ft = -12900, .marks = 1},
+        {.name = "crashed, and back at another place", .crash = 1, .east_m = 20000, .marks = 2},
+        {.name = "crashed, and back in a turn", .crash = 1, .east_m = 20000, .turns = 1, .marks = 2},
     };
     size_t i;
     unsigned near, measured;

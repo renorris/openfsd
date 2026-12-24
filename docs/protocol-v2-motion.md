@@ -50,7 +50,7 @@ FSD side and the v2 side without re-quantization. The earth is a sphere with cir
 | Field | Meaning |
 |---|---|
 | `t0` | network time of the simulator frame sampled |
-| `seq` | per-aircraft sequence number. It increases by one for every new state the owner publishes; the server renumbers nothing |
+| `seq` | per-aircraft sequence number. It increases by one for every new state the owner publishes; the server renumbers nothing. A program that crashed and resumes its session in a new run must go on above the numbers of the last run, or its states are `STALE` (openfsd's client core saves the number with each resume token and goes on 16,384 above it) |
 | `kind` | the model: `STATIC` 0, `LINEAR` 1, `TURN` 2, `FULL` 3 |
 | `flags` | `ON_GROUND` 0x01 (receivers place it on their terrain; vertical terms are zero and ignored), `PAUSED` 0x02 (simulator paused; only with `STATIC`), `TELEPORT` 0x04 (slewed or moved: receivers snap, the validator skips its jump check) |
 | `lat lon alt hdg pitch bank` | the pose at `t0` |
@@ -345,6 +345,8 @@ an update. Since `t0` cannot go backwards and must stay inside the time window, 
 worth of tokens once.
 
 - A lowered ceiling takes effect after 2 s of grace, which covers the `DEMAND` in flight.
+- When a session resumes on a new connection, the server sends its `DEMAND` again: the sender may be a new run of the
+  program, which knows no demand.
 - Every rejection except `STALE` adds a strike. Strikes decay by one per second, and a sender with more than 20 net
   strikes is disconnected.
 

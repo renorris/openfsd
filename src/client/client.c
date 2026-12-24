@@ -836,6 +836,8 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
         v2_filter_set_demand(&c->f, &c->demand);
     }
     c->newest_lost = c->have_newest;
+    if (resumed && !c->have_newest) /* another run of this program sent the last one */
+        v2_filter_elsewhere(&c->f);
     if (c->login_auth == V2_AUTH_DEVICE)
         c->dev_refused = 0;
     c->dev_sent = 0;
@@ -1335,6 +1337,7 @@ int v2c_resume_get(const v2c *c, uint64_t now, long long unix_now, v2c_resume *o
     copy_str(out->label, sizeof out->label, c->label);
     /* The lifetime counts from the drop; while online, from now. */
     from = c->lost_at != 0 && c->lost_at <= now ? c->lost_at : now;
+    out->seq = c->seq;
     out->expires = unix_now - (long long)((now - from) / 1000000u) + (long long)c->token_life_s;
     return 0;
 }
@@ -1370,6 +1373,7 @@ int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now)
     c->token_refused = 0;
     c->token_peer = r->server;
     c->session = r->session;
+    c->seq = (uint16_t)(r->seq + V2C_SEQ_SKIP);
     return 0;
 }
 

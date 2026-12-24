@@ -288,6 +288,8 @@ int astate_resume_format(const astate_resume *x, char *out, size_t cap)
     buf_puts(&b, r->label);
     buf_puts(&b, "\nexpires ");
     buf_put_i64(&b, r->expires);
+    buf_puts(&b, "\nseq ");
+    buf_put_u64(&b, r->seq);
     buf_puts(&b, "\ncheck ");
     put_b64(&b, x->salt, sizeof x->salt);
     buf_putc(&b, ' ');
@@ -416,6 +418,12 @@ int astate_resume_parse(const char *text, size_t n, astate_resume *x)
                 goto bad;
             x->r.expires = (long long)e;
             seen |= 32u;
+        } else if (slice_eq_cstr(key, "seq")) {
+            int seq;
+            if (slice_to_int(line, 0, 65535, &seq) != 0)
+                goto bad;
+            x->r.seq = (uint16_t)seq;
+            seen |= 256u;
         } else if (slice_eq_cstr(key, "check")) {
             if (b64_exact(word(&line), x->salt, sizeof x->salt) != 0 ||
                 b64_exact(word(&line), x->check, sizeof x->check) != 0 || line.n != 0)
@@ -435,7 +443,7 @@ int astate_resume_parse(const char *text, size_t n, astate_resume *x)
         }
         /* unknown keys: a later version's additions */
     }
-    if (version && seen == 255u)
+    if (version && seen == 511u)
         return 0;
 bad:
     crypto_wipe_mem(x, sizeof *x);

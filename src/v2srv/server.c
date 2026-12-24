@@ -1149,6 +1149,7 @@ static void resume(v2s_sess *s, const v2_login *lg)
             (void)send_raw(old, v->edge_list, v->edge_list_len);
         notify_session(old, V2SRV_SESSION_UP, 1, 0);
         v2s_sectors_resume(old);
+        v2s_demand_resume(old);
         v->st.resumes++;
         log_info("v2: %s resumed (%016llx) on a new connection", old->label, (unsigned long long)old->id);
         return;

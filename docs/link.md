@@ -156,6 +156,7 @@ cid <CID>
 role <role number>
 label <callsign>
 expires <unix seconds>
+seq <number of the own aircraft's newest state then>
 check <salt, base64url> <HMAC-SHA256(salt, password), base64url>
 token <resume token, base64url>
 ```
