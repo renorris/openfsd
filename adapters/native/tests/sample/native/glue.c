@@ -6,9 +6,11 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
+#include <stdio.h>
 #include <string.h>
 
 #include "client.h"
+#include "ui.h"
 
 #include "sample_gen.h" /* SIG_*: the first bytes of the functions, from the build */
 
@@ -116,6 +118,49 @@ static const oan_target targets[] = {
     {"bytes", NULL, 8, s_add, "CC CC CC CC", NULL, OAN_HOOK_NONE, NULL, NULL},
 };
 
+/* ---- the client's windows ------------------------------------------------ */
+
+static char account[200]; /* "Test Network \xc2\xb7 Test Pilot (1000001)" */
+
+static const oan_ctl connect_has[] = {{101, "ComboBox", NULL}, {110, "Edit", NULL}, {120, "Edit", NULL}, {3, "Button", "Connect"}};
+#define LABEL -1
+static const oan_ui_edit connect_edits[] = {
+    {OAN_UI_HIDE, {100, "Button", "Server"}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_HIDE, {LABEL, "Static", "Server:"}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_HIDE, {101, "ComboBox", NULL}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_HIDE, {102, "Button", "Refresh"}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_HIDE, {LABEL, "Static", "Protocol:"}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_HIDE, {103, "Edit", NULL}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_LABEL_INSTEAD, {LABEL, "Static", "CID:"}, account, "Change in the openfsd app", 0, 0, 0, 0, 0},
+    {OAN_UI_HIDE, {110, "Edit", NULL}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_HIDE, {LABEL, "Static", "Password:"}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_HIDE, {111, "Edit", NULL}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_HIDE, {LABEL, "Static", "Real name:"}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_HIDE, {112, "Edit", NULL}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_MOVE, {120, "Edit", NULL}, NULL, NULL, 0, 0, 20, 0, 0},
+    {OAN_UI_MOVE, {121, "ComboBox", NULL}, NULL, NULL, 0, 0, 20, 0, 0},
+    /* callsign, aircraft, connect, cancel */
+    {OAN_UI_TAB_AFTER, {121, "ComboBox", NULL}, NULL, NULL, 0, 0, 0, 0, 120},
+    {OAN_UI_TAB_AFTER, {3, "Button", "Connect"}, NULL, NULL, 0, 0, 0, 0, 121},
+    {OAN_UI_FOCUS, {120, "Edit", NULL}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_DEFAULT, {3, "Button", "Connect"}, NULL, NULL, 0, 0, 0, 0, 0},
+    /* not there, and not what is expected: skipped */
+    {OAN_UI_HIDE, {999, NULL, NULL}, NULL, NULL, 0, 0, 0, 0, 0},
+    {OAN_UI_HIDE, {2, "Button", "Close"}, NULL, NULL, 0, 0, 0, 0, 0},
+};
+
+static void connect_opened(HWND dialog)
+{
+    if (strcmp(mode, "dialog-fault") == 0)
+        *(volatile int *)nowhere = 1;
+    (void)SetDlgItemTextA(dialog, 120, "SAMPLE1");
+}
+
+static const oan_ui_dialog dialogs[] = {
+    {"connect", "Connect", connect_has, sizeof connect_has / sizeof connect_has[0], connect_edits,
+     sizeof connect_edits / sizeof connect_edits[0], 0, NULL, connect_opened},
+};
+
 /* ---- the glue ------------------------------------------------------------ */
 
 static int on_loaded(void)
@@ -128,6 +173,10 @@ static int on_loaded(void)
     mode = name;
     oan_log("sample: loaded, network \"%s\", user \"%s\" (%u)", oan_get_settings()->network,
             oan_get_settings()->real_name, (unsigned)oan_get_settings()->cid);
+    (void)snprintf(account, sizeof account, "%s \xc2\xb7 %s (%u)", oan_get_settings()->network, oan_get_settings()->real_name,
+                   (unsigned)oan_get_settings()->cid);
+    (void)oan_dialogs_adapt(dialogs, sizeof dialogs / sizeof dialogs[0]);
+    (void)oan_title_add("sample", "Sample Client", oan_get_settings()->network);
     if (strcmp(mode, "not-loaded") == 0)
         return -1;
     if (strcmp(mode, "fault-loaded") == 0)

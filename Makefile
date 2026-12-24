@@ -79,7 +79,7 @@ GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c sr
 GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c src/gui/adapters.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 # The native client adapters' pure files (below): in the unit tests of every platform.
-NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o
+NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o
 
 # AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
 ifeq ($(XDP),1)
@@ -310,12 +310,13 @@ liblink-windows:
 # The native client adapters (adapters/native/, docs/adapters.md): what is
 # generic, for Windows x86 and x64. libhost.a goes into an adapter's DLL,
 # launch.o and liblaunch.a into its launcher; adapters/native/build.sh links
-# them with a client's private part. scan.c and wire.c are pure and in the
+# them with a client's private part. scan.c, wire.c and layout.c are pure and in the
 # unit tests (NATIVE_PURE_OBJ, above).
 NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o
 NATIVE_COMMON = $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/winutil.o
 NATIVE_HOST   = $(NATIVE_COMMON) $(BUILD)/adapters/native/host.o $(BUILD)/adapters/native/guard.o \
-                $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/scan.o
+                $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/scan.o \
+                $(BUILD)/adapters/native/ui.o $(BUILD)/adapters/native/layout.o
 NATIVE_LAUNCH = $(NATIVE_COMMON) $(BUILD)/adapters/native/find.o $(BUILD)/adapters/native/inject.o
 NATIVE_OBJ    = $(sort $(NATIVE_HOST) $(NATIVE_LAUNCH) $(BUILD)/adapters/native/launch.o)
 $(sort $(NATIVE_OBJ) $(NATIVE_PURE_OBJ)): ALL_CFLAGS += -Iadapters/native -isystem third_party/minhook/include
