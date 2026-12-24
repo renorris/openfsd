@@ -67,7 +67,11 @@ namespace Openfsd.Adapters
         }
 
         // The client's arguments; `given` is what followed "--" on the launcher's command line. Runs
-        // after the state directory exists, so it may prepare files there. Throw ArgumentException,
+        // after the state directory exists, so it may prepare files there: the client must neither
+        // write the user's own settings nor use the account in them. What it keeps in .NET's user
+        // settings (user.config) goes to a place of the adapter's own already, empty at first; files of
+        // its own have to be pointed to the state directory. Copy what a user would miss from the
+        // originals by a fixed list of harmless names, on the first start, reading them only. Throw ArgumentException,
         // with a message for the user, to refuse an option.
         public virtual string[] Arguments(LaunchOptions o, string[] given)
         {
