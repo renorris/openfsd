@@ -77,8 +77,18 @@ The adapter goes beside the openfsd client, never into your client's own folder.
     the connection is back.
 -->
 
-<!-- note:euroscope, for when its row says yes:
-- **EuroScope:** the mode where several windows share one connection is not available with openfsd.
+<!-- note:euroscope, for when its row says yes ("Yes, version 3.2.14"):
+- **EuroScope:** in a start from the openfsd client
+  - open a sector file, or a profile that names one, before you connect. Without one EuroScope does not know where
+    you are: you see no traffic and nobody sees you. When you open one later, the rest follows by itself;
+  - choose your facility and rating the first time. The callsign, facility, rating, range and INFO lines you last used
+    with openfsd are kept apart from those of a normal start. All other settings are the same in both;
+  - your INFO lines are your ATIS: whoever asks for it gets them. A separate connection for an ATIS station is not
+    available;
+  - EuroScope does not look for a new version of itself. Install a new one only when the table above names it;
+  - when the connection is lost, the *Message* tab says so and your session is kept: aircraft fly on for 15 seconds,
+    then stand still until the connection is back. The picture in the toolbar goes on saying *Connected*;
+  - simulator sessions, several windows that share one connection (proxy) and shift changes are not available.
 -->
 
 Adapters are for Windows. An adapter works with the client versions it names and no others. When a
