@@ -84,7 +84,7 @@ static void usage(FILE *out)
           "                    handshake thread, 500 on one CPU; 0 = no limit; env\n"
           "                    OPENFSD_V2_HANDSHAKES_PER_S): the rest retry, so a reconnect\n"
           "                    storm cannot starve the sessions already up\n"
-          "  --p2p on|off      server-vetted peer to peer between pilots who both opt in (default on;\n"
+          "  --p2p on|off      server-vetted peer to peer between pilots who both opt in (default off;\n"
           "                    env OPENFSD_P2P); see docs/p2p.md\n"
           "  --p2p-range-nm N  pilots closer than this may peer (default 5, 0.5..50; env OPENFSD_P2P_RANGE_NM)\n"
           "  --p2p-peers N     direct peers per pilot at most (default 8, 1..16; env OPENFSD_P2P_PEERS)\n"
@@ -660,7 +660,7 @@ static int server_main(int argc, char **argv)
     const char *v2_hs = env_or("OPENFSD_V2_HANDSHAKES_PER_S", "");
     const char *v2_max = env_or("OPENFSD_V2_MAX_SESSIONS", "");
     const char *v2_per_ip = env_or("OPENFSD_V2_MAX_PER_IP", "");
-    const char *p2p_opt = env_or("OPENFSD_P2P", "on");
+    const char *p2p_opt = env_or("OPENFSD_P2P", "off");
     const char *p2p_range = env_or("OPENFSD_P2P_RANGE_NM", "");
     const char *p2p_peers = env_or("OPENFSD_P2P_PEERS", "");
     const char *fp_relink = env_or("OPENFSD_FLIGHT_PLAN_RELINK", "");

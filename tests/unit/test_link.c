@@ -369,6 +369,7 @@ static void lh_init(lh *h, uint64_t seed)
     h->db = lh_store();
     h->unix_ms = 1800000000000LL;
     v2srv_config_defaults(&h->cfg);
+    h->cfg.p2p = 1;
     h->cfg.external = 1;
     h->cfg.listen = "10.0.0.1:6810";
     h->cfg.key = h->key;

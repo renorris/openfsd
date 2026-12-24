@@ -13,7 +13,9 @@ The server stays in charge:
 - **It can end any link at any time**, and it spot-checks what peers say against what they told
   the server.
 
-P2P is on by default on the server, but nothing happens for a user until that user chooses it.
+P2P is off by default on the server, because it has not had an external security review yet. An
+operator can turn it on with `--p2p on`; then still nothing happens for a user until that user
+chooses it.
 It works the same at every deployment level, the all-in-one server included.
 
 Wire formats: [protocol-v2.md](protocol-v2.md#0x52-p2p_prefs). Transport and crypto:
@@ -327,7 +329,7 @@ the pair falls back to the relay, and the server again carries the formation.
 
 | Flag | Environment | Default | Meaning |
 |---|---|---|---|
-| `--p2p on\|off` | `OPENFSD_P2P` | `on` | Issue tickets at all. With `off`, the server does not advertise `CAP_P2P` and answers P2P messages with `UNKNOWN`. |
+| `--p2p on\|off` | `OPENFSD_P2P` | `off` | Issue tickets at all. With `off`, the server does not advertise `CAP_P2P` and answers P2P messages with `UNKNOWN`. |
 | `--p2p-range-nm N` | `OPENFSD_P2P_RANGE_NM` | `5` | Close range for a ticket, 0.5–50 nm. |
 | `--p2p-peers N` | `OPENFSD_P2P_PEERS` | `8` | Direct peers per session, 1–16. |
 
@@ -339,8 +341,8 @@ the pair falls back to the relay, and the server again carries the formation.
 
 ## For the security reviewer
 
-P2P must have an **external security review before it ships** to a public network. Check these
-points:
+P2P must have an **external security review before it is on by default**, and before anyone turns it
+on for a public network. Check these points:
 
 1. **Address release.** Find every path by which a client IP leaves the server: `RENDEZVOUS`
    from the edge, and anything else. Check that each one requires a currently valid,

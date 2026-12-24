@@ -2664,7 +2664,7 @@ OPENFSD_HTTP_ADDR|Network|addr|Web listen address|Website and API. Default :8000
 OPENFSD_FSD_LEGACY|Network|addr|Classic FSD listen address|Plaintext FSD for clients without the link: 127.0.0.1:6809 (this machine only, the default), 0.0.0.0:6809 (everyone; passwords travel unencrypted) or off.
 OPENFSD_FSD_ADDR|Network|addr|Classic FSD address (old name)|The same as the classic FSD listen address; kept for older setups.
 OPENFSD_TRUSTED_PROXY|Network|text|Trusted reverse proxy|The address of a reverse proxy whose X-Forwarded-For is believed (127.0.0.1 with HTTPS through Caddy).
-OPENFSD_P2P|Network|onoff|Peer to peer|Server-vetted direct links between nearby pilots who both opt in (default on).
+OPENFSD_P2P|Network|onoff|Peer to peer|Server-vetted direct links between nearby pilots who both opt in (default off; not yet reviewed by outside security experts).
 OPENFSD_P2P_RANGE_NM|Network|text|Peer-to-peer range (nm)|Pilots closer than this may peer (default 5, 0.5 to 50).
 OPENFSD_P2P_PEERS|Network|int|Peers per pilot|Direct peers per pilot at most (default 8, 1 to 16).
 OPENFSD_FLIGHT_PLAN_RELINK|Network|dur|Flight plan memory|A stored flight plan is attached again when its pilot reconnects with the same callsign within this time (default 24h).
