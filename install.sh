@@ -5209,6 +5209,7 @@ ins_hand_over() { # ARG...
         v=$(sed -n 's/^    CTL_VERSION="\(.*\)".*/\1/p' "$d/install.sh")
         if [ "$v" != "$CTL_VERSION" ]; then
             ui_stop
+            ins_fits "$d/install.sh" "${v:-this release}" "$@" || { rm -rf "$d"; die "nothing was changed"; }
             log "going on with the installer of openfsd ${v:-this release}"
             export OPENFSDCTL_HANDED_OVER=$d RUN_LOG
             rm -rf "${RUN:?}"
@@ -5216,6 +5217,24 @@ ins_hand_over() { # ARG...
         fi
     fi
     rm -rf "$d"
+}
+# Can the installer in FILE, of release VERSION, do what is asked of it here? Says what it cannot.
+ins_fits() { # FILE VERSION ARG...
+    local f=$1 v=$2 a known
+    shift 2
+    known=$(sed -n '/^cmd_install() {/,/^}/p' "$f")
+    for a in "$@"; do
+        case $a in --*) ;; *) continue ;; esac
+        grep -qE -- "^ *([a-z-]+ \| )*$a( \| [a-z-]+)*\)" <<<"$known" && continue
+        log "openfsd $v does not have $a yet; it comes with a later release"
+        return 1
+    done
+    # the first installers could lose an older server's accounts when something went wrong half-way
+    grep -q '^legacy_settle()' "$f" && return 0
+    legacy_scan
+    [ "$LG_N" = 0 ] && [ -z "${W_MIGRATE_ARG:-}" ] && return 0
+    log "an older openfsd server is on this machine (${LG["0|title"]:-$W_MIGRATE_ARG}), and openfsd $v, the newest release, cannot move it over safely yet. The next release can: run this command again when it is out"
+    return 1
 }
 cmd_install() {
     local nostart=0 noconsole=0

@@ -117,10 +117,26 @@ first_install() (
 t_eq "$(first_install v2.0.0-dev.9:pre v2.0.0-dev.15:pre v2.0.0-dev.10:pre)" v2.0.0-dev.15 "one-line command, only development builds"
 t_eq "$(first_install v2.0.0-dev.99:pre v2.0.0-rc.1:pre v2.0.0-rc.1.dev.3:pre)" v2.0.0-rc.1 "one-line command, a release candidate"
 t_eq "$(first_install v2.1.0-dev.4:pre v2.1.0-rc.1:pre v2.0.0 v2.0.0-rc.2:pre)" v2.0.0 "one-line command, a release"
+# the hand-over to an older release's installer is refused when that one cannot do what is asked
+old_inst=$(mktemp)
+# shellcheck disable=SC2034 # used by ins_fits
+fits() { ( LG_N=${N:-0}; declare -A LG=(["0|title"]="Docker containers"); legacy_scan() { :; }; ins_fits "$@" 2>&1 ); }
+t_eq "$(N=1 fits "$S" v2 --yes --fresh --domain fsd.example.org --channel dev)" "" "this installer fits itself"
+sed 's/^        --fresh)/        --other)/' "$S" >"$old_inst"
+t_eq "$(fits "$old_inst" v2 --yes --fresh)" "openfsd v2 does not have --fresh yet; it comes with a later release" "an option an older installer lacks"
+t_eq "$(fits "$old_inst" v2 --yes)" "" "an older installer without that option"
+sed 's/^legacy_settle()/other()/' "$S" >"$old_inst"
+t_eq "$(fits "$old_inst" v2 --yes)" "" "an older installer on a machine without an older server"
+case $(N=1 fits "$old_inst" v2 --yes) in *'(Docker containers)'*'cannot move it over safely yet'*) ;; *) fail "a move with an installer that may lose the accounts is not refused" ;; esac
+rm -f "$old_inst"
 # and the one address it is at: GitHub's "latest" is a 404 until there is a release that is no pre-release
 one_line='https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh'
 for f in README.md docs/install.md install.sh; do need "$f" "$one_line" "the one-line command"; done
 grep -rnE 'releases/latest/download/install\.sh|githubusercontent\.com/renorris/openfsd/main/' README.md docs/*.md install.sh .github && fail "an address that does not answer before the first release"
+# the same for Windows: the file a release has, and line endings cmd.exe reads
+need run-windows.bat "name = 'openfsd-windows-x86_64.exe'" "what run-windows.bat downloads"
+need .github/workflows/release.yml 'openfsd-windows-x86_64.exe' "the server for Windows in a release"
+[ "$(grep -c $'\r$' run-windows.bat)" = "$(grep -c '' run-windows.bat)" ] || fail "run-windows.bat has lines without a Windows line ending"
 need .github/workflows/release.yml "$one_line" "the check after publishing that the one-line command's address answers"
 # a menu with boxes: every tick belongs to its own item
 menu_reset

@@ -495,6 +495,16 @@ v2.0.0-rc.1 v2.0.0-dev.15 v2.0.0-rc.1 v2.0.0-rc.1.dev.3
 v2.0.0 v2.0.0-rc.1 v2.0.0 v2.1.0-dev.4 v2.1.0-rc.1
 EOF
     [ "${done_with:-}" = v2.0.0 ] || fail "not all cases ran"
+    step "the newest release cannot move a server over safely: refused before anything is touched"
+    wipe
+    old_units fsd
+    sed -i 's/^legacy_settle()/other()/' "$work/b/openfsd/install.sh"
+    tar -czf "$gh/v2.0.0/$(basename "$bundle")" -C "$work/b" openfsd
+    (cd "$gh/v2.0.0" && rm SHA256SUMS && sha256sum -- * >../sums && mv ../sums SHA256SUMS)
+    PATH="$gh/bin:$PATH" bash "$here/install.sh" --yes >"$work/install.out" 2>&1 && fail "it says it worked"
+    grep -q 'the service fsd.*cannot move it over safely yet' "$work/install.out" || { cat "$work/install.out"; fail "it does not say why"; }
+    [ -e "$CTL" ] || [ -e /etc/systemd/system/openfsd.service ] && fail "something was installed"
+    check_old
 }
 s_fresh() {
     step "a new machine"
