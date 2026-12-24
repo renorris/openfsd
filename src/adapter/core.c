@@ -21,8 +21,12 @@
 #define OWN_REFRESH_US 1000000u  /* the own state goes through the filter at least this often */
 #define OWN_STALE_US 2000000u    /* a frame older than this says where, no longer how fast */
 #define OWN_GONE_US 15000000u    /* no frames for this long: the aircraft stands still */
+#define OWN_FIRST_US 300000u     /* the first frame waits this long for others that tell its speed */
 #define SEARCH_US 5000000u
-#define WAIT_US 2000000u         /* a message from an aircraft that has not appeared waits this long */
+/* A message about someone without a callsign yet waits this long: the server
+ * says who is new once a second. */
+#define NAME_US 1500000u
+#define WAIT_US 2000000u         /* and one from an aircraft whose first position is on the way */
 #define MAX_SEARCH 4u
 #define MAX_WAIT 64u
 #define MAX_MOVED 256u
@@ -53,9 +57,9 @@ typedef struct {
 } search;
 
 typedef struct {
-    oa_msg *m;
-    uint64_t sid;
-    uint64_t until;
+    uint8_t *bytes;          /* the encoded message */
+    size_t n;
+    uint64_t from, t;
 } waiting;
 
 typedef struct {
@@ -101,11 +105,13 @@ struct acore {
     bucket msgs, finds;
     waiting wait[MAX_WAIT];
     unsigned nwait;
+    int unnamed;                  /* name_known had to pass */
     conv_in_t in;
     /* the own aircraft or position */
     track trk;
     uint64_t frame_at;            /* the newest frame came then; 0: none */
     int snap, stood;
+    int fresh;                    /* nothing sent yet: 1, 2 while the speed of the first frame is not known */
     oa_controller ctl;
     int have_ctl, ctl_unsent, nvis;
     uint64_t own_next;
@@ -222,6 +228,15 @@ static const char *name_of(void *ud, uint64_t sid)
     return n != NULL ? n : "UNKNOWN";
 }
 
+static const char *name_known(void *ud, uint64_t sid)
+{
+    acore *a = ud;
+    const char *n = sid == 0 ? "SERVER" : alias_name(&a->al, sid);
+    if (n == NULL)
+        a->unnamed = 1;
+    return n != NULL ? n : "";
+}
+
 /* A session the client knows as `from` is now `to`. */
 static void moved_add(acore *a, uint64_t from, uint64_t to)
 {
@@ -248,45 +263,93 @@ static uint64_t sid_of_id(acore *a, uint64_t id)
 
 /* ---- events to the client -------------------------------------------------------------- */
 
-static void release_waiting(acore *a, uint64_t sid, int all_due)
+/* A message can overtake the news of who its sender is, and always comes
+ * before an aircraft's first position. Such messages wait a moment, each
+ * sender's in order, so the client sees the callsign, and sees it appear
+ * first. */
+static int ready(acore *a, const v2_msg *m, uint64_t waited)
+{
+    conv_names n = {NULL, id_of, name_known};
+    const hub_peer *p = peer_of(a, conv_sender(m));
+    n.ud = a;
+    a->unnamed = 0;
+    if (!conv_in(&a->in, m, &n))
+        return 1;
+    if (a->unnamed)
+        return waited >= NAME_US;
+    return p == NULL || p->shown || waited >= WAIT_US;
+}
+
+static void give(acore *a, const v2_msg *m)
+{
+    conv_names n = {NULL, id_of, name_of};
+    n.ud = a;
+    if (!conv_in(&a->in, m, &n))
+        return;
+    a->st.messages_in++;
+    hub_message(a->h, &a->in.m, NULL);
+}
+
+static void give_waiting(acore *a, unsigned i)
+{
+    waiting w = a->wait[i];
+    v2_msg m;
+    a->nwait--;
+    memmove(&a->wait[i], &a->wait[i + 1u], (a->nwait - i) * sizeof w);
+    if (v2_msg_decode(slice_make((const char *)w.bytes, w.n), &m) == V2_MSG_OK)
+        give(a, &m);
+    free(w.bytes);
+}
+
+static int waits(const acore *a, uint64_t from, unsigned before)
+{
+    unsigned i;
+    for (i = 0; i < before; i++)
+        if (a->wait[i].from == from)
+            return 1;
+    return 0;
+}
+
+/* Those that need not wait any longer; leaving: everything from this session. */
+static void release_waiting(acore *a, uint64_t leaving)
 {
     unsigned i = 0;
     while (i < a->nwait) {
-        waiting *w = &a->wait[i];
-        if (!(all_due ? a->now >= w->until : w->sid == sid)) {
+        const waiting *w = &a->wait[i];
+        v2_msg m;
+        if (!waits(a, w->from, i) &&
+            ((leaving != 0 && w->from == leaving) ||
+             v2_msg_decode(slice_make((const char *)w->bytes, w->n), &m) != V2_MSG_OK || ready(a, &m, a->now - w->t)))
+            give_waiting(a, i);
+        else
             i++;
-            continue;
-        }
-        hub_message(a->h, w->m, NULL);
-        free(w->m);
-        memmove(w, w + 1, (a->nwait - i - 1u) * sizeof *w);
-        a->nwait--;
     }
 }
 
 static void deliver(acore *a, const v2_msg *m)
 {
-    static const conv_names fns = {NULL, id_of, name_of};
-    conv_names n = fns;
     uint64_t from = conv_sender(m);
-    const hub_peer *p = peer_of(a, from);
-    n.ud = a;
-    if (!conv_in(&a->in, m, &n))
+    buf b;
+    uint8_t *copy = NULL;
+    if (!waits(a, from, a->nwait) && ready(a, m, 0)) {
+        give(a, m);
         return;
-    a->st.messages_in++;
-    if (p != NULL && !p->shown && a->nwait < MAX_WAIT) {
-        /* In view, but its first position is still on the way. */
-        size_t bytes;
-        oa_msg *copy = conv_dup(&a->in.m, &bytes);
-        if (copy != NULL) {
-            a->wait[a->nwait].m = copy;
-            a->wait[a->nwait].sid = from;
-            a->wait[a->nwait].until = a->now + WAIT_US;
-            a->nwait++;
-            return;
-        }
     }
-    hub_message(a->h, &a->in.m, NULL);
+    buf_init(&b, V2_MSG_MAX);
+    if (v2_msg_encode(&b, m) == V2_MSG_OK && !b.err && (copy = malloc(b.len)) != NULL)
+        memcpy(copy, b.p, b.len);
+    if (a->nwait == MAX_WAIT)
+        give_waiting(a, 0);
+    if (copy != NULL) {
+        waiting *w = &a->wait[a->nwait++];
+        w->bytes = copy;
+        w->n = b.len;
+        w->from = from;
+        w->t = a->now;
+    } else {
+        give(a, m);
+    }
+    buf_free(&b);
 }
 
 static void deliver_error(acore *a, int code, int type, const char *name, const char *text)
@@ -337,14 +400,14 @@ static void show(acore *a, hub_peer *p)
         p->have_atc = 0;
         deliver_atc(a, p, &cfg);
     }
-    release_waiting(a, p->sid, 0);
+    release_waiting(a, 0);
 }
 
 /* p is gone from the client's traffic. */
 static void leave(acore *a, hub_peer *p, int code)
 {
     uint64_t sid = p->sid;
-    release_waiting(a, sid, 0);
+    release_waiting(a, sid);
     alias_unbind(&a->al, sid, ms_of(a));
     hub_peer_drop(a->h, p, code);
 }
@@ -510,6 +573,11 @@ static void own_refresh(acore *a)
         if (a->hold || a->now - a->frame_at > OWN_GONE_US)
             stand_still(a, net);
         track_carry(&a->trk.truth, net, &m);
+        if (a->snap && !a->stood) {
+            m.flags |= V2_MF_TELEPORT;
+            a->snap = 0;
+        }
+        a->fresh = 0;
         own_state(a, &m);
     } else if (a->have_ctl) {
         track_still(a->ctl.lat[0], a->ctl.lon[0], &m);
@@ -534,12 +602,19 @@ static void own_frame(acore *a)
         o.vn = o.ve = o.vu = o.pitch_rate = o.bank_rate = o.yaw_rate = 0.0;
         t = a->now;
     }
-    if (a->snap)
-        o.teleported = 1;
     if (track_feed(&a->trk, &o, t, v2c_network_ms(a->c, t), &m) != 0)
         return;
     a->frame_at = t;
-    a->stood = a->snap = 0;
+    a->stood = 0;
+    if (a->fresh && !a->trk.moving_known) { /* parked or flying? the next frames tell */
+        if (a->fresh == 1)
+            a->own_next = a->now + OWN_FIRST_US;
+        a->fresh = 2;
+        return;
+    }
+    if (a->snap)
+        m.flags |= V2_MF_TELEPORT;
+    a->fresh = a->snap = 0;
     if (a->now >= t + 2000u) { /* taken late: where it is by now */
         uint8_t tele = m.flags & V2_MF_TELEPORT;
         track_carry(&m, v2c_network_ms(a->c, a->now), &m);
@@ -742,7 +817,7 @@ static void reset(acore *a)
     unsigned i;
     out_clear(a);
     for (i = 0; i < a->nwait; i++)
-        free(a->wait[i].m);
+        free(a->wait[i].bytes);
     a->nwait = 0;
     a->nmoved = 0;
     a->sweep_at = 0;
@@ -843,7 +918,7 @@ static void reattach(acore *a)
     hub_set_holding(a->h, 0);
     a->state = S_CONNECTING;
     track_init(&a->trk);
-    a->snap = 1; /* the others saw it standing */
+    a->snap = a->fresh = 1; /* the others saw it standing */
     a->stood = 0;
     if (!v2c_online(a->c))
         return; /* ONLINE when the connection is back */
@@ -953,6 +1028,7 @@ static void do_connect(acore *a, const hub_cmd *cmd)
     a->busy_seen = 0;
     a->nvis = 0;
     a->stood = a->snap = 0;
+    a->fresh = 1;
     track_init(&a->trk);
     memcpy(a->callsign, l->callsign, sizeof a->callsign);
     rnd(a, a->salt, sizeof a->salt);
@@ -1077,10 +1153,19 @@ static void on_online(acore *a, const v2c_event *ev)
     }
 }
 
+/* When the newest datagram came. */
+static void heard(acore *a)
+{
+    tp_conn_stats cs;
+    if (a->state == S_ONLINE && v2c_online(a->c) && v2c_conn_stats(a->c, &cs) == 0)
+        hub_heard(a->h, cs.last_rx_us);
+}
+
 static void lost(acore *a, const char *why)
 {
     if (a->state != S_ONLINE)
         return;
+    hub_lost(a->h);
     log_info("adapter: %s: connection lost (%s); reconnecting", a->callsign, why);
     a->state = S_RECONNECTING;
     a->st.reconnects++;
@@ -1110,7 +1195,10 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_MESSAGE: on_message(a, ev->msg); break;
     case V2C_EV_BIND: on_bind(a, ev->ac); break;
     case V2C_EV_UNBIND: on_unbind(a, ev->ac, ev->code); break;
-    case V2C_EV_STATE: on_state(a, ev->ac); break;
+    case V2C_EV_STATE:
+        heard(a);
+        on_state(a, ev->ac);
+        break;
     case V2C_EV_OFFLINE:
         if (ev->code)
             lost(a, text[0] ? text : "connection lost");
@@ -1221,7 +1309,7 @@ static void tick(acore *a)
                     p->next_pos = a->now + (uint64_t)a->cfg.position_ms * 1000u;
             }
         }
-    release_waiting(a, 0, 1);
+    release_waiting(a, 0);
     if (a->now >= a->next_expire) {
         a->next_expire = a->now + 5000000u;
         alias_expire(&a->al, ms_of(a));
@@ -1233,6 +1321,8 @@ uint64_t acore_poll(acore *a, uint64_t now)
 {
     uint64_t next;
     a->now = now;
+    if (a->c != NULL)
+        heard(a);
     calls(a);
     if (a->c != NULL)
         (void)v2c_poll(a->c, now);

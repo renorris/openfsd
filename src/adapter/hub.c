@@ -69,6 +69,7 @@ struct hub {
     int have_clock;
     int64_t off_from, off_to;
     uint64_t off_at;
+    uint64_t rx_at;        /* the last datagram; 0: none in this session */
     oa_status st;
 };
 
@@ -272,6 +273,23 @@ void hub_peer_update(hub *h, hub_peer *p, const oa_peer *info)
     mutex_unlock(&h->mu);
 }
 
+static int64_t offset_at(const hub *h, uint64_t now)
+{
+    uint64_t dt = now > h->off_at ? now - h->off_at : 0u;
+    if (dt >= SLEW_US)
+        return h->off_to;
+    return h->off_from + (h->off_to - h->off_from) * (int64_t)dt / (int64_t)SLEW_US;
+}
+
+/* The moment p is shown at: now, or when it stopped for want of news. */
+static uint64_t shown_at(const hub *h, const hub_peer *p, uint64_t now)
+{
+    uint64_t end = p->still ? p->still_at : h->rx_at + HUB_STAND_US;
+    return h->rx_at != 0 && end < now ? end : now;
+}
+
+static uint64_t net_us(const hub *h, uint64_t t) { return (uint64_t)((int64_t)t + offset_at(h, t)); }
+
 /* The blend is the client core's (v2c_pose), with one addition for clients
  * that draw the aircraft: a correction backwards along the course takes at
  * least so long that the aircraft slows down instead of backing up. */
@@ -291,29 +309,76 @@ static void no_reverse(v2_blend *b, const v2_motion *m, uint32_t now)
         b->dur_ms = ms < REVERSE_MAX_MS ? (uint32_t)ms : (uint32_t)REVERSE_MAX_MS;
 }
 
+/* p, shown until now as it was at from_ms, goes on by m from now_ms. stood: it
+ * had stopped meanwhile, so whatever the blend does not cover is a jump. */
+static void go_on(hub_peer *p, const v2_motion *m, uint32_t from_ms, uint32_t now_ms, int stood)
+{
+    v2_pose shown, to;
+    uint32_t d;
+    int flagged = (m->flags & V2_MF_TELEPORT) != 0;
+    v2_blend_pose(&p->blend, &p->m, from_ms, &shown);
+    v2_model(m, now_ms, &to);
+    d = v2_dist_cm(&shown, &to, 0);
+    /* The flag rides on every update for a while after a jump. */
+    if (d > TELEPORT_CM || (stood && d > V2_SNAP_CM) ||
+        (flagged && (!(p->m.flags & V2_MF_TELEPORT) || d > V2_SNAP_CM)))
+        p->teleported = 1;
+    v2_blend_start(&p->blend, &shown, m, now_ms, 50u, 30u);
+    no_reverse(&p->blend, m, now_ms);
+}
+
 int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms)
 {
     int placed = p->info.kind == OA_ATC && (!p->have_state || p->m.lat != m->lat || p->m.lon != m->lon);
     mutex_lock(&h->mu);
     if (p->have_state) {
-        v2_pose shown, to;
-        uint32_t d;
-        v2_blend_pose(&p->blend, &p->m, arrived_ms, &shown);
-        v2_model(m, arrived_ms, &to);
-        d = v2_dist_cm(&shown, &to, 1);
-        /* The flag rides on every update for a while after a jump. */
-        if (d > TELEPORT_CM || ((m->flags & V2_MF_TELEPORT) && (!(p->m.flags & V2_MF_TELEPORT) || d > V2_SNAP_CM)))
-            p->teleported = 1;
-        v2_blend_start(&p->blend, &shown, m, arrived_ms, 50u, 30u);
-        no_reverse(&p->blend, m, arrived_ms);
+        uint32_t from = arrived_ms;
+        if (h->rx_at != 0) {
+            uint64_t end = p->still ? p->still_at : h->rx_at + HUB_STAND_US;
+            uint32_t end_ms = (uint32_t)(net_us(h, end) / 1000u);
+            if (v2_time_diff(arrived_ms, end_ms) > 0)
+                from = end_ms;
+        }
+        go_on(p, m, from, arrived_ms, from != arrived_ms);
     } else {
         memset(&p->blend, 0, sizeof p->blend);
     }
     p->m = *m;
     p->have_state = 1;
+    p->still = 0;
     p->last_ms = arrived_ms;
     mutex_unlock(&h->mu);
     return placed;
+}
+
+void hub_heard(hub *h, uint64_t t)
+{
+    if (t <= h->rx_at) /* only this thread writes it */
+        return;
+    mutex_lock(&h->mu);
+    if (h->rx_at != 0 && t > h->rx_at + HUB_STAND_US) {
+        /* News again on the same connection: those that stood go on. */
+        uint32_t from = (uint32_t)(net_us(h, h->rx_at + HUB_STAND_US) / 1000u);
+        uint32_t to = (uint32_t)(net_us(h, t) / 1000u);
+        hub_peer *p;
+        for (p = h->first; p != NULL; p = p->next)
+            if (p->have_state && !p->still)
+                go_on(p, &p->m, from, to, 1);
+    }
+    h->rx_at = t;
+    mutex_unlock(&h->mu);
+}
+
+void hub_lost(hub *h)
+{
+    hub_peer *p;
+    mutex_lock(&h->mu);
+    for (p = h->first; p != NULL; p = p->next)
+        if (!p->still && h->rx_at != 0) {
+            p->still = 1;
+            p->still_at = h->rx_at + HUB_STAND_US;
+        }
+    mutex_unlock(&h->mu);
 }
 
 void hub_peer_show(hub *h, hub_peer *p)
@@ -420,6 +485,7 @@ void hub_end(hub *h, unsigned gen, int code, int error, const char *text)
         for (p = h->bucket[i]; p != NULL; p = p->hnext)
             p->sealed = 1;
     h->link_down = h->link_up = NULL;
+    h->rx_at = 0;
     if (h->gen == gen) {
         h->up = 0;
         h->st.state = 0;
@@ -496,14 +562,6 @@ void hub_message(hub *h, const oa_msg *m, hub_peer *atc_of)
 
 /* ---- time and poses ---------------------------------------------------------------- */
 
-static int64_t offset_at(const hub *h, uint64_t now)
-{
-    uint64_t dt = now > h->off_at ? now - h->off_at : 0u;
-    if (dt >= SLEW_US)
-        return h->off_to;
-    return h->off_from + (h->off_to - h->off_from) * (int64_t)dt / (int64_t)SLEW_US;
-}
-
 void hub_clock(hub *h, uint64_t now, int64_t offset_us)
 {
     int64_t cur, d;
@@ -523,17 +581,20 @@ typedef struct {
     v2_motion m;
     v2_blend b;
     uint64_t net_us;
-    uint32_t last_ms;
-    int teleported, place;
+    uint32_t age_ms;
+    int teleported, place, stands;
 } pose_src;
 
 /* With the mutex held; the arithmetic is done after it. */
 static void pose_take(hub *h, hub_peer *p, uint64_t now, pose_src *s)
 {
+    uint64_t at = shown_at(h, p, now);
+    int32_t age = v2_time_diff((uint32_t)(net_us(h, now) / 1000u), p->last_ms);
     s->m = p->m;
     s->b = p->blend;
-    s->net_us = (uint64_t)((int64_t)now + offset_at(h, now));
-    s->last_ms = p->last_ms;
+    s->net_us = net_us(h, at);
+    s->age_ms = age > 0 ? (uint32_t)age : 0u;
+    s->stands = at != now;
     s->teleported = p->teleported;
     s->place = p->info.kind == OA_ATC;
     p->teleported = 0;
@@ -541,14 +602,17 @@ static void pose_take(hub *h, hub_peer *p, uint64_t now, pose_src *s)
 
 static void pose_make(const pose_src *s, oa_pose *out)
 {
-    int32_t age = v2_time_diff((uint32_t)(s->net_us / 1000u), s->last_ms);
     if (s->place) {
         track_place(&s->m, out);
         return;
     }
     track_pose(&s->m, &s->b, s->net_us, out);
     out->teleported = s->teleported;
-    out->age_ms = age > 0 ? (uint32_t)age : 0u;
+    out->age_ms = s->age_ms;
+    if (s->stands) {
+        out->vn = out->ve = out->vu = out->gs_kt = 0.0;
+        out->pitch_rate = out->bank_rate = out->yaw_rate = 0.0;
+    }
 }
 
 int hub_pose(hub *h, uint64_t id, uint64_t now, oa_pose *out)

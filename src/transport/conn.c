@@ -1753,6 +1753,7 @@ void tp_conn_get_stats(const tp_conn *c, tp_conn_stats *st)
     st->bytes_sent = c->st_bytes_sent;
     st->bytes_received = c->st_bytes_recv;
     st->dgrams_dropped = c->st_dg_dropped;
+    st->last_rx_us = c->last_rx;
     st->time_offset_us = c->time_offset;
     st->time_valid = c->time_valid;
     st->addr = c->addr;
