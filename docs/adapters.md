@@ -189,7 +189,7 @@ before it draws another one. A controller client gives its position and frequenc
 | Command | Result |
 |---|---|
 | `make adapter-lib` | `build/adapter/`: static and shared library for this computer |
-| `make adapter-windows` | `build/adapter-win32/` and `build/adapter-win64/`: `openfsd_adapter.dll` for x86 and x64, each with its import library `libopenfsd_adapter.dll.a` |
+| `make adapter-windows` | `build/adapter-win32/` and `build/adapter-win64/`: `openfsd_adapter.dll` for x86 and x64, each with its import library `libopenfsd_adapter.dll.a`; the same library with its symbols is in `symbols/` |
 | `make adapter-probe` | `build/adapter-probe` |
 | `make adapter-probe-windows` | `build/adapter-win64/adapter-probe.exe` |
 
