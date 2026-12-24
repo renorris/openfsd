@@ -34,9 +34,9 @@ static void fast(v2_fsd_position *p)
     p->vel_e4[0] = 1000000; /* 100 m/s east */
     p->vel_e4[1] = -50000;  /* -5 m/s */
     p->vel_e4[2] = 0;
-    p->rot_e4[0] = 500;   /* pitch 0.05 rad/s, nose down */
-    p->rot_e4[1] = 524;   /* heading 0.0524 rad/s = 3 deg/s */
-    p->rot_e4[2] = -1000; /* bank -0.1 rad/s: rolling right */
+    p->rot_e4[0] = 500;   /* 0.05 rad/s, nose down */
+    p->rot_e4[1] = 524;   /* 0.0524 rad/s = 3 deg/s, nose right */
+    p->rot_e4[2] = -1000; /* -0.1 rad/s: rolling right */
 }
 
 static void test_from_fsd(void)
@@ -61,9 +61,11 @@ static void test_from_fsd(void)
     T_EQ_INT(m.ve, 10000);
     T_EQ_INT(m.vu, -500);
     T_EQ_INT(m.vn, 0);
-    T_EQ_INT(m.yaw_rate, 4372);
-    T_EQ_INT(m.pitch_rate, -4172);
-    T_EQ_INT(m.roll_rate, 8344);
+    /* Body rates 4372 right, 4172 down, 8344 right at 5 up, 10 left (as PBH
+     * rounds them): the change of heading, pitch and bank. */
+    T_ASSERT(iabs(m.yaw_rate - 5040) <= 30);
+    T_ASSERT(iabs(m.pitch_rate + 3363) <= 45);
+    T_ASSERT(iabs(m.roll_rate - 8777) <= 30);
     T_EQ_INT(m.disc.lights, V2_LIGHT_NAV); /* kept */
     T_ASSERT(v2_motion_valid(&m));
 
@@ -144,7 +146,7 @@ static void test_from_fsd(void)
     T_EQ_INT(m.alt, V2_ALT_MAX);
     T_EQ_INT(m.ve, V2_VEL_H_MAX);
     T_EQ_INT(m.yaw_rate, V2_RATE_MAX);
-    T_EQ_INT(m.pitch_rate, V2_RATE_MAX);
+    T_ASSERT(m.pitch_rate > V2_RATE_MAX - 8192 && m.pitch_rate <= V2_RATE_MAX); /* this PBH has 0.35 deg of bank */
     T_ASSERT(v2_motion_valid(&m));
     p.kind = V2_POS_PILOT;
     p.groundspeed_kt = INT32_MAX;
@@ -204,7 +206,10 @@ static void test_to_fsd(void)
     T_EQ_INT(p.alt_ft_e2, 350000);
     T_EQ_INT(p.vel_e4[0], 1000000);
     T_EQ_INT(p.vel_e4[1], -50000);
-    T_EQ_INT(p.rot_e4[1], 524);
+    /* 3 deg/s of heading at 5 up, 10 left: nose right, nose down, rolling left. */
+    T_ASSERT(iabs(p.rot_e4[1] - 514) <= 1);
+    T_ASSERT(iabs(p.rot_e4[0] - 91) <= 1);
+    T_ASSERT(iabs(p.rot_e4[2] - 46) <= 1);
     {
         fsd_pbh a;
         fsd_pbh_unpack(p.pbh, &a);
@@ -276,9 +281,9 @@ static void test_rate_signs(void)
     fast(&p);
     p.pbh = pbh(2.0, 10.0, 90.0, 0);
     p.vel_e4[1] = 0;
-    p.rot_e4[0] = -698;  /* nose up, 4 deg/s */
-    p.rot_e4[1] = 524;   /* turning right, 3 deg/s */
-    p.rot_e4[2] = -1745; /* rolling right, 10 deg/s */
+    p.rot_e4[0] = -779;  /* pitch rising 4 deg/s, */
+    p.rot_e4[1] = 395;   /* heading turning right 3 deg/s, */
+    p.rot_e4[2] = -1727; /* bank rolling right 10 deg/s, as body rates */
     memset(&m, 0, sizeof m);
     T_EQ_INT(v2_motion_from_fsd(&p, 1000, &m), 0);
     v2_model(&m, 1500, &now); /* half a second on: 4 up, 15 right, 91.5 */
@@ -287,9 +292,9 @@ static void test_rate_signs(void)
     T_ASSERT(iabs(v2_ang16_diff(now.hdg, 16657)) <= 72);
 
     T_EQ_INT(v2_fsd_from_motion(&m, 1000, V2_POS_FAST, &p), 0);
-    T_ASSERT(iabs(p.rot_e4[0] + 698) <= 1);
-    T_ASSERT(iabs(p.rot_e4[1] - 524) <= 1);
-    T_ASSERT(iabs(p.rot_e4[2] + 1745) <= 1);
+    T_ASSERT(iabs(p.rot_e4[0] + 779) <= 1);
+    T_ASSERT(iabs(p.rot_e4[1] - 395) <= 1);
+    T_ASSERT(iabs(p.rot_e4[2] + 1727) <= 1);
     T_EQ_INT(v2_fsd_from_motion(&m, 1500, V2_POS_FAST, &later), 0);
     fsd_pbh_unpack(p.pbh, &a);
     fsd_pbh_unpack(later.pbh, &b);
@@ -298,8 +303,51 @@ static void test_rate_signs(void)
     T_ASSERT(b.heading > a.heading);
 }
 
+/* A level 3 deg/s turn at 25 degrees of bank. FSD gives it as body rates,
+ * with 1.27 deg/s about the lateral axis; pitch and bank must stand still
+ * until the next update, in both directions. */
+static void test_level_turn(void)
+{
+    v2_fsd_position p;
+    v2_motion m, out;
+    v2_pose a, b;
+    v2_filter f;
+    uint32_t t;
+
+    T_CASE("v2 fsd seam: a level turn keeps pitch and bank");
+    fast(&p);
+    p.pbh = pbh(3.0, 25.0, 90.0, 0);
+    p.vel_e4[1] = 0;
+    p.rot_e4[0] = -221; /* 3 sin 25 deg/s: nose up */
+    p.rot_e4[1] = 474;  /* 3 cos 25 deg/s: nose right */
+    p.rot_e4[2] = 27;   /* -3 sin 3 deg/s of roll */
+    memset(&m, 0, sizeof m);
+    T_EQ_INT(v2_motion_from_fsd(&p, 1000, &m), 0);
+    T_ASSERT(iabs(m.yaw_rate - 4369) <= 40);
+    T_ASSERT(iabs(m.pitch_rate) <= 40); /* 0.03 deg/s: the steps of PBH and of the rates */
+    T_ASSERT(iabs(m.roll_rate) <= 40);
+    v2_model(&m, 1000, &a);
+    for (t = 1100; t <= 3000; t += 100) {
+        v2_model(&m, t, &b);
+        T_ASSERT(iabs(b.pitch - a.pitch) <= 6 && iabs(b.bank - a.bank) <= 6);
+    }
+    T_ASSERT(iabs(v2_ang16_diff(b.hdg, a.hdg) - 1092) <= 10); /* 6 degrees in 2 s */
+    /* What the filter sends needs no pitch or roll rate: a TURN. */
+    v2_filter_init(&f, NULL);
+    T_ASSERT(v2_filter_step(&f, &m, &out) != 0);
+    T_EQ_INT(out.kind, V2_MODEL_TURN);
+
+    /* And out again: the same body rates, for clients that turn the
+     * aircraft about its own axes. */
+    T_EQ_INT(v2_fsd_from_motion(&out, 1000, V2_POS_FAST, &p), 0);
+    T_ASSERT(iabs(p.rot_e4[0] + 221) <= 5);
+    T_ASSERT(iabs(p.rot_e4[1] - 474) <= 5);
+    T_ASSERT(iabs(p.rot_e4[2] - 27) <= 5);
+}
+
 void suite_v2_fsdmotion(void)
 {
+    test_level_turn();
     test_from_fsd();
     test_rate_signs();
     test_to_fsd();

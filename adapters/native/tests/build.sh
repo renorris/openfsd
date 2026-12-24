@@ -24,8 +24,9 @@ for arch in ${1:-x86 x64}; do
     mkdir -p "$out/client" "$out/private/sample/native"
     $triple-g++ -std=c++17 -O2 -Wall -Wextra -shared -static -o "$out/client/sample-lib.dll" "$here/sample/lib.cpp" \
         -Wl,--out-implib,"$out/libsample.a"
+    $triple-windres -o "$out/sample-res.o" "$here/sample/client.rc"
     $triple-g++ -std=c++17 -O2 -Wall -Wextra -static -mwindows -Wl,--export-all-symbols,--dynamicbase \
-        -o "$out/client/sample.exe" "$here/sample/client.cpp" "$out/libsample.a"
+        -o "$out/client/sample.exe" "$here/sample/client.cpp" "$out/sample-res.o" "$out/libsample.a" -lgdi32
     n=2
     for v in missing twice bytes; do # other builds: a byte more at the end
         mkdir "$out/client-$v"

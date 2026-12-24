@@ -280,8 +280,8 @@ typedef struct {
     void (*random)(void *ud, void *out, size_t n); /* transport randomness (tests) */
     void *random_ud;
     /* Peer to peer (docs/p2p.md): server-vetted tickets, rendezvous and spot
-     * checks. On by default; each user still chooses (off unless they opt in). */
-    int p2p;                     /* 1: offered (default); 0: off (no tickets, P2P messages refused) */
+     * checks. Off by default; where it is on, each user still opts in. */
+    int p2p;                     /* 1: offered; 0: off (default: no tickets, P2P messages refused) */
     double p2p_range_nm;         /* tickets only within this distance (5); revoked beyond 120% of it */
     unsigned p2p_peer_cap;       /* tickets per session (8; at most 16) */
     uint32_t p2p_ticket_s;       /* ticket lifetime (300); renewed while under a minute is left */

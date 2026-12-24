@@ -210,6 +210,7 @@ static void node_start(node *x)
         v2srv_config *vc = &x->vc;
         char listen[40];
         v2srv_config_defaults(vc);
+        vc->p2p = 1;
         vc->external = 1;
         snprintf(listen, sizeof listen, "%s:6810", x->host);
         vc->listen = listen;

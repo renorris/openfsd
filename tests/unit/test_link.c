@@ -102,7 +102,8 @@ static void test_alias(void)
     T_CASE("link alias strangers and expiry");
     n = alias_stranger(&t, 0xABCDEF1234ull, 80000);
     T_ASSERT(n != NULL);
-    T_EQ_STR(n, "XDEF1234");
+    T_EQ_STR(n, "UNKNOWN");
+    T_EQ_STR(alias_stranger(&t, 0xABCDEF1235ull, 80000), "UNKNOWN_2");
     T_ASSERT(fsd_callsign_valid(slice_cstr(n)));
     T_EQ_STR(alias_learn(&t, 0xABCDEF1234ull, slice_cstr("OTHER"), 1, 80000), "OTHER");
     alias_expire(&t, 80000 + 600000);
@@ -369,6 +370,7 @@ static void lh_init(lh *h, uint64_t seed)
     h->db = lh_store();
     h->unix_ms = 1800000000000LL;
     v2srv_config_defaults(&h->cfg);
+    h->cfg.p2p = 1;
     h->cfg.external = 1;
     h->cfg.listen = "10.0.0.1:6810";
     h->cfg.key = h->key;
@@ -908,7 +910,7 @@ static void test_link_search_kill(void)
     lh_run(&h, 2 * SEC);
     /* v2 has no lookup from session to label: a sender out of view shows
      * under a placeholder name (docs/link.md), and answers to it arrive */
-    T_EQ_INT(lt_expect(far_c, "#TMX", line, sizeof line), 0);
+    T_EQ_INT(lt_expect(far_c, "#TMUNKNOWN:", line, sizeof line), 0);
     T_ASSERT(strstr(line, ":QFA1:hello down under") != NULL);
     {
         char ph[16];

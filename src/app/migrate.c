@@ -13,6 +13,7 @@
 #include "app/settings.h"
 #include "core/json.h"
 #include "core/log.h"
+#include "core/thread.h"
 #include "crypto/crypto.h"
 #include "store/store.h"
 #include "db/legacy.h"
@@ -20,6 +21,7 @@
 #define LINE_MAX_BYTES (1u << 20) /* one export line; a welcome message is the largest field */
 #define LINE_TOKENS 128
 #define DETAIL_MAX 100 /* per-account notes listed before "... and N more" */
+#define LOCK_WAIT_MS 60000 /* for another process that writes the same database */
 
 typedef struct {
     store_user u;
@@ -41,6 +43,7 @@ static const known_key known_keys[] = {
 
 typedef struct {
     const migrate_opts *o;
+    const char *out; /* where the target is written: a SQLite file moves to its name once complete */
     buf *rep; /* notes, in source order; the report is assembled at the end */
     char kind[128];
     user_rec *users;
@@ -297,6 +300,57 @@ static int add_config(void *ctx, const char *key, const char *value)
     return 0;
 }
 
+/* One "KEY=VALUE" of o->set: its index in known_keys and the value, or -1
+ * (logged). The rules are the settings page's: one line, and no ':' (it
+ * separates FSD fields) outside the web address and the welcome message. */
+static int parse_set(const char *kv, const char **value)
+{
+    const char *eq = strchr(kv, '='), *p;
+    size_t i, n = eq ? (size_t)(eq - kv) : 0;
+    int url, welcome;
+    for (i = 1; eq != NULL && i < N_KNOWN; i++) /* 0 is the token secret: never set from outside */
+        if (strlen(known_keys[i].key) == n && memcmp(kv, known_keys[i].key, n) == 0)
+            break;
+    if (eq == NULL || i == N_KNOWN) {
+        log_error("migrate: --set %s: not a server setting (FSD_SERVER_IDENT, FSD_SERVER_HOSTNAME, "
+                  "FSD_SERVER_LOCATION, API_SERVER_BASE_URL or WELCOME_MESSAGE=VALUE)", kv);
+        return -1;
+    }
+    *value = eq + 1;
+    url = strcmp(known_keys[i].key, SETTINGS_KEY_BASE_URL) == 0;
+    welcome = strcmp(known_keys[i].key, SETTINGS_KEY_WELCOME) == 0;
+    if (strlen(*value) >= known_keys[i].cap)
+        goto bad;
+    if (url && **value && strncmp(*value, "https://", 8) != 0 && strncmp(*value, "http://", 7) != 0)
+        goto bad;
+    for (p = *value; *p; p++)
+        if ((unsigned char)*p < 0x20 || *p == 0x7f || (*p == ':' && !url && !welcome))
+            goto bad;
+    return (int)i;
+bad:
+    log_error("migrate: --set %s: not a value this setting takes", kv);
+    return -1;
+}
+
+static int apply_sets(mig *m)
+{
+    size_t k;
+    for (k = 0; k < m->o->n_set; k++) {
+        const char *v;
+        int i = parse_set(m->o->set[k], &v);
+        if (i < 0)
+            return -1;
+        if (m->config[i] == NULL)
+            m->config[i] = malloc(known_keys[i].cap);
+        if (m->config[i] == NULL) {
+            log_error("migrate: out of memory");
+            return -1;
+        }
+        memcpy(m->config[i], v, strlen(v) + 1u);
+    }
+    return 0;
+}
+
 /* ---- JSON-lines export ---- */
 
 /* String field: missing or null reads as "". Longer than out: cut, *cut set. */
@@ -531,9 +585,40 @@ static void discard_target(const char *target)
         remove_db(target);
 }
 
+/* Where a target is written: a SQLite file beside its name, so the name
+ * only ever holds a complete database. A leftover of a run that was cut
+ * short is removed. */
+static int target_begin(const migrate_opts *o, char *out, size_t cap)
+{
+    if (store_spec_is_pg(o->target)) {
+        if (strlen(o->target) >= cap)
+            goto too_long;
+        memcpy(out, o->target, strlen(o->target) + 1u);
+        return 0;
+    }
+    if (sidecar(o->target, ".importing", out, cap) != 0)
+        goto too_long;
+    remove_db(out);
+    return 0;
+too_long:
+    log_error("migrate: the target's path is too long");
+    return -1;
+}
+
+static int target_publish(const migrate_opts *o, const char *out)
+{
+    if (store_spec_is_pg(o->target))
+        return 0;
+    if (file_replace(out, o->target) == 0)
+        return 0;
+    log_error("migrate: cannot rename %s to %s", out, o->target);
+    remove_db(out);
+    return -1;
+}
+
 static int write_target(mig *m)
 {
-    store *d = open_target(m->o->target);
+    store *d = open_target(m->out);
     size_t i;
     if (d == NULL)
         goto fail;
@@ -554,15 +639,21 @@ static int write_target(mig *m)
             goto fail;
         }
     }
+    if (store_config_set(d, MIGRATE_KEY_FROM, m->kind) != 0) {
+        store_rollback(d);
+        goto fail;
+    }
     if (store_commit(d) != 0) {
         store_rollback(d);
         goto fail;
     }
     store_close(d);
-    return 0;
+    return target_publish(m->o, m->out);
 fail:
+    log_error("migrate: cannot write the new database %s%s", store_spec_is_pg(m->out) ? "" : m->out,
+              store_spec_is_pg(m->out) ? "" : ": is the disk full, or its directory not writable?");
     store_close(d);
-    discard_target(m->o->target);
+    discard_target(m->out);
     return -1;
 }
 
@@ -625,13 +716,20 @@ static void put_target_name(buf *r, const char *target)
         buf_puts(r, target);
 }
 
-static int copy_run(const migrate_opts *o, buf *report)
+static int copy_json(store *src, buf *report);
+
+static int copy_run(const migrate_opts *o, const char *out_path, buf *report)
 {
     store_options so;
     store *src, *dst = NULL;
     buf notes;
     int rc = -1;
     size_t i;
+    for (i = 0; i < o->n_set; i++) {
+        const char *v;
+        if (parse_set(o->set[i], &v) < 0)
+            return -1;
+    }
     memset(&so, 0, sizeof so);
     so.spec = o->source;
     so.readonly = 1;
@@ -655,15 +753,28 @@ static int copy_run(const migrate_opts *o, buf *report)
             buf_puts(&notes, rows == 1 ? " row\n" : " rows\n");
         }
     } else {
-        dst = open_target(o->target);
+        int bad;
+        dst = open_target(out_path);
         if (dst == NULL)
             goto out;
-        if (migrate_copy(src, dst, &notes) != 0) {
-            store_close(dst);
-            dst = NULL;
-            discard_target(o->target);
+        bad = migrate_copy(src, dst, &notes) != 0;
+        for (i = 0; !bad && i < o->n_set; i++) {
+            const char *v;
+            int k = parse_set(o->set[i], &v);
+            bad = k < 0 || store_config_set(dst, known_keys[k].key, v) != 0;
+        }
+        store_close(dst);
+        dst = NULL;
+        if (bad) {
+            discard_target(out_path);
             goto out;
         }
+        if (target_publish(o, out_path) != 0)
+            goto out;
+    }
+    if (o->json) {
+        rc = copy_json(src, report);
+        goto out;
     }
     buf_puts(report, "source: this release's database (");
     buf_puts(report, store_backend(src));
@@ -728,6 +839,71 @@ static void summary(mig *m, buf *r, size_t imported)
     buf_puts(r, n_cfg ? "\n" : " none\n");
 }
 
+/* The report as one JSON object (migrate.h). */
+static void json_open(buf *r, const char *source, int older, size_t accounts, size_t skipped)
+{
+    buf_puts(r, "{\"source\":");
+    json_put_string(r, source);
+    buf_puts(r, older ? ",\"older\":true,\"accounts\":" : ",\"older\":false,\"accounts\":");
+    buf_put_u64(r, accounts);
+    buf_puts(r, ",\"skipped\":");
+    buf_put_u64(r, skipped);
+    buf_puts(r, ",\"administrators\":[");
+}
+
+static void json_setting(buf *r, size_t *n, size_t key, const char *value)
+{
+    buf_puts(r, (*n)++ ? "," : "");
+    json_put_string(r, known_keys[key].key);
+    buf_putc(r, ':');
+    json_put_string(r, value);
+}
+
+static void summary_json(mig *m, buf *r, size_t imported)
+{
+    size_t i, n = 0;
+    json_open(r, m->kind, 1, imported, m->skipped);
+    for (i = 0; i < m->n_users; i++) {
+        const store_user *u = &m->users[i].u;
+        if (u->network_rating >= 12 && (i == 0 || u->cid != m->users[i - 1].u.cid)) {
+            buf_puts(r, n++ ? "," : "");
+            buf_put_i64(r, u->cid);
+        }
+    }
+    buf_puts(r, "],\"settings\":{");
+    for (n = 0, i = 1; i < N_KNOWN; i++) /* not 0, the token secret */
+        if (m->config[i] != NULL)
+            json_setting(r, &n, i, m->config[i]);
+    buf_puts(r, "}}\n");
+}
+
+static int copy_json(store *src, buf *r)
+{
+    store_user page[64];
+    char value[2048];
+    size_t i, n = 0;
+    int got = 0, total = 0, at, k;
+    if (store_user_list(src, "", 0, page, 1, &got, &total) != 0)
+        return -1;
+    json_open(r, "this release's database", 0, (size_t)total, 0);
+    for (at = 0; at < total; at += got) {
+        if (store_user_list(src, "", at, page, 64, &got, &total) != 0 || got <= 0)
+            break;
+        for (k = 0; k < got; k++) {
+            if (page[k].network_rating >= 12) {
+                buf_puts(r, n++ ? "," : "");
+                buf_put_i64(r, page[k].cid);
+            }
+        }
+    }
+    buf_puts(r, "],\"settings\":{");
+    for (n = 0, i = 1; i < N_KNOWN; i++)
+        if (store_config_get(src, known_keys[i].key, value, sizeof value) == 0)
+            json_setting(r, &n, i, value);
+    buf_puts(r, "}}\n");
+    return 0;
+}
+
 static int read_source(mig *m)
 {
     unsigned char head[16];
@@ -743,11 +919,14 @@ static int read_source(mig *m)
     }
     if (is_sqlite) {
         legacy_sink sink;
+        char scratch[4096];
+        int have_scratch = !m->o->dry_run && !store_spec_is_pg(m->o->target) &&
+                           sidecar(m->o->target, ".source", scratch, sizeof scratch) == 0;
         fclose(f);
         sink.ctx = m;
         sink.user = add_user;
         sink.config = add_config;
-        rc = legacy_read_sqlite(m->o->source, &sink, m->kind, sizeof m->kind);
+        rc = legacy_read_sqlite(m->o->source, have_scratch ? scratch : NULL, &sink, m->kind, sizeof m->kind);
         if (rc == LEGACY_NOT_LEGACY) {
             m->copy = 1; /* this release's, or not openfsd's at all: copy_run tells */
             rc = 0;
@@ -768,26 +947,46 @@ int migrate_run(const migrate_opts *o, buf *report)
 {
     mig m;
     buf notes;
+    char out_path[4096];
+    legacy_lock *lock = NULL;
     int rc = -1;
     size_t i, imported = 0;
 
     memset(&m, 0, sizeof m);
     m.o = o;
+    m.out = out_path;
+    out_path[0] = '\0';
     buf_init(&notes, 1u << 20);
     m.rep = &notes;
 
+    if (!o->dry_run && !store_spec_is_pg(o->target)) {
+        char lock_path[4096];
+        int busy = 0;
+        if (sidecar(o->target, ".lock", lock_path, sizeof lock_path) == 0)
+            lock = legacy_lock_take(lock_path, LOCK_WAIT_MS, &busy);
+        if (lock == NULL) {
+            if (busy)
+                log_error("migrate: another openfsd is writing %s right now", o->target);
+            else
+                log_error("migrate: cannot write beside %s (is its directory there, writable, and the disk not full?)",
+                          o->target);
+            goto out;
+        }
+    }
     if (!o->dry_run && !target_free(o->target)) {
         log_error("migrate: %s already exists; migrate into a new file", o->target);
         goto out;
     }
+    if (!o->dry_run && target_begin(o, out_path, sizeof out_path) != 0)
+        goto out;
     if (store_spec_is_pg(o->source)) {
-        rc = copy_run(o, report);
+        rc = copy_run(o, out_path, report);
         goto out;
     }
     if (read_source(&m) != 0)
         goto out;
     if (m.copy) {
-        rc = copy_run(o, report);
+        rc = copy_run(o, out_path, report);
         goto out;
     }
 
@@ -809,8 +1008,15 @@ int migrate_run(const migrate_opts *o, buf *report)
         buf_put_u64(&notes, m.details_dropped);
         buf_puts(&notes, " more\n");
     }
+    if (apply_sets(&m) != 0)
+        goto out;
     if (!o->dry_run && write_target(&m) != 0)
         goto out;
+    if (o->json) {
+        summary_json(&m, report, imported);
+        rc = 0;
+        goto out;
+    }
 
     buf_puts(report, "source: ");
     buf_puts(report, m.kind);
@@ -826,9 +1032,160 @@ int migrate_run(const migrate_opts *o, buf *report)
     }
     rc = 0;
 out:
+    legacy_lock_drop(lock);
     buf_free(&notes);
     for (i = 0; i < N_KNOWN; i++)
         free(m.config[i]);
     free(m.users);
+    return rc;
+}
+
+/* ---- the server's own database, in place ---- */
+
+/* "<name>-old-server<ext>", or "...-old-server-N<ext>" from the second on. */
+static int old_name(const char *path, int n, char *out, size_t cap)
+{
+    const char *base = path, *p, *dot = NULL;
+    buf b;
+    int ok;
+    for (p = path; *p; p++) {
+        if (*p == '/' || *p == '\\') {
+            base = p + 1;
+            dot = NULL;
+        } else if (*p == '.' && p > base) {
+            dot = p;
+        }
+    }
+    if (dot == NULL)
+        dot = p;
+    buf_init(&b, cap);
+    buf_put(&b, path, (size_t)(dot - path));
+    buf_puts(&b, "-old-server");
+    if (n > 1) {
+        buf_putc(&b, '-');
+        buf_put_i64(&b, n);
+    }
+    buf_puts(&b, dot);
+    buf_putc(&b, '\0');
+    ok = !b.err;
+    if (ok)
+        memcpy(out, b.p, b.len);
+    buf_free(&b);
+    return ok ? 0 : -1;
+}
+
+/* Rename from+suffix to to+suffix. 0 also when there is no such file. */
+static int move_sidecar(const char *from, const char *to, const char *suffix)
+{
+    char a[4096], b[4096];
+    if (sidecar(from, suffix, a, sizeof a) != 0 || sidecar(to, suffix, b, sizeof b) != 0)
+        return -1;
+    if (!file_exists(a))
+        return 0;
+    return rename(a, b) == 0 ? 0 : -1;
+}
+
+int migrate_in_place_needed(const char *path)
+{
+    char conv[4096];
+    if (store_spec_is_pg(path) || strcmp(path, ":memory:") == 0)
+        return 0;
+    if (!file_exists(path))
+        return sidecar(path, ".converted", conv, sizeof conv) == 0 && file_exists(conv);
+    return legacy_detect(path);
+}
+
+/* The free name the old database gets, or (last: the one before it) the name
+ * it got when an earlier conversion was cut short. */
+static int pick_old_name(const char *path, int last, char *out, size_t cap)
+{
+    char wal[4096];
+    int n;
+    for (n = 1; n < 10000; n++) {
+        if (old_name(path, n, out, cap) != 0 || sidecar(out, "-wal", wal, sizeof wal) != 0)
+            return -1;
+        if (!file_exists(out) && (last || !file_exists(wal)))
+            break;
+    }
+    if (last && n > 1)
+        return old_name(path, n - 1, out, cap);
+    return 0;
+}
+
+/* The files change names in an order that can be picked up wherever it
+ * stops. The new database is complete, as "<path>.converted", before the
+ * first rename: the old database, then its -wal and -shm, last the new one.
+ * So while `path` is there it is the old database with its -wal beside it,
+ * and the conversion starts over; once it is gone, what is left to do is
+ * the rest of the renames. */
+static int convert_files(const char *path, const char *conv, const char *kept, buf *report)
+{
+    migrate_opts o;
+    if (file_exists(path)) {
+        if (legacy_in_use(path)) {
+            log_error("db: %s was written by an older openfsd, and that server still has it open. Stop the old server "
+                      "(close its window), then start this one again; nothing was changed", path);
+            return -1;
+        }
+        remove_db(conv);
+        memset(&o, 0, sizeof o);
+        o.source = path;
+        o.target = conv;
+        o.password = MIGRATE_PW_FSD;
+        if (migrate_run(&o, report) != 0) {
+            log_error("db: %s was written by an older openfsd and could not be converted; the reason is above. The "
+                      "file is unchanged and the old server still runs with it. Start this one again when the cause "
+                      "is gone", path);
+            return -1;
+        }
+        if (rename(path, kept) != 0) {
+            remove_db(conv);
+            log_error("db: cannot rename %s to %s (is the old server still running?); nothing was changed", path, kept);
+            return -1;
+        }
+    } else {
+        buf_puts(report, "finished the conversion an earlier start began\n");
+    }
+    /* The -shm is only an index SQLite rebuilds, but it must not stay beside
+     * the new database, and the -wal must not get lost. */
+    if (move_sidecar(path, kept, "-wal") != 0 || move_sidecar(path, kept, "-shm") != 0 ||
+        file_replace(conv, path) != 0) {
+        log_error("db: cannot rename the files beside %s; start openfsd again to finish the conversion", path);
+        return -1;
+    }
+    return 1;
+}
+
+int migrate_in_place(const char *path, char *kept, size_t kept_cap, buf *report)
+{
+    char conv[4096], lock_path[4096];
+    legacy_lock *lock;
+    int busy, rc = -1;
+    if (!migrate_in_place_needed(path))
+        return 0;
+    if (sidecar(path, ".converted", conv, sizeof conv) != 0 ||
+        sidecar(path, ".converting", lock_path, sizeof lock_path) != 0) {
+        log_error("db: the path %s is too long", path);
+        return -1;
+    }
+    /* Two servers started together: one converts, the other waits and then
+     * finds nothing left to do. */
+    lock = legacy_lock_take(lock_path, LOCK_WAIT_MS, &busy);
+    if (lock == NULL) {
+        if (busy)
+            log_error("db: another openfsd is converting %s; start this one again when that one runs", path);
+        else
+            log_error("db: %s was written by an older openfsd and is converted where it is, but its directory cannot "
+                      "be written (or the disk is full). Give the user openfsd runs as write access there, or convert "
+                      "it into a new file with: openfsd migrate --db NEW.db %s; nothing was changed", path, path);
+        return -1;
+    }
+    if (!migrate_in_place_needed(path))
+        rc = 0;
+    else if (pick_old_name(path, !file_exists(path), kept, kept_cap) != 0)
+        log_error("db: the path %s is too long", path);
+    else
+        rc = convert_files(path, conv, kept, report);
+    legacy_lock_drop(lock);
     return rc;
 }

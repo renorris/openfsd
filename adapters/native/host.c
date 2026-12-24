@@ -14,6 +14,7 @@
 #include "client.h"
 #include "guard.h"
 #include "hook.h"
+#include "ui_int.h"
 #include "wire.h"
 
 #define WM_HOME (WM_APP + 0x31)
@@ -178,6 +179,7 @@ static void tell_disabled(void)
 static void drain(void)
 {
     ULONGLONG t0 = GetTickCount64();
+    static ULONGLONG ui_last;
     static oa_event ev; /* home thread only, and never nested */
     post p;
     int more = 1;
@@ -185,6 +187,10 @@ static void drain(void)
     if (off != 0) {
         tell_disabled();
         return;
+    }
+    if (t0 - ui_last >= 1000u) {
+        ui_last = t0;
+        oan_ui_home();
     }
     if (!started) {
         started = 1;

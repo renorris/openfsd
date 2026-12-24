@@ -52,6 +52,8 @@ typedef struct hub_peer {
     v2_motion m;
     v2_blend blend;
     uint32_t last_ms;                  /* network time the newest state arrived */
+    int still;                         /* the connection was lost since: stands from still_at on */
+    uint64_t still_at;
     /* the client's: what it was told */
     oa_peer told;
     int is_told, gone, sealed;         /* gone: LEAVE is queued; sealed: with its session */
@@ -113,6 +115,13 @@ int hub_take_controller(hub *h, oa_controller *out);
 
 /* Network time minus this clock; small corrections are spread over a second. */
 void hub_clock(hub *h, uint64_t now, int64_t offset_us);
+
+/* Traffic without news: HUB_STAND_US after the last datagram every aircraft
+ * stands where it is by then. hub_heard: a datagram came at t. hub_lost: the
+ * connection is gone; each peer stands until its own next state. */
+#define HUB_STAND_US 15000000u
+void hub_heard(hub *h, uint64_t t);
+void hub_lost(hub *h);
 
 /* CONNECTING, ONLINE, RECONNECTING. */
 void hub_session(hub *h, int type, int flags, uint64_t session, const char *text);

@@ -31,7 +31,9 @@
  *   pose CS | peers | find CS | status
  *   sleep MS
  *   wait EVENT [CS] [SECONDS]   until such an event came since the last wait (10 s); EVENT: the "ev" of
- *                       the output, or "text", "query", ... for a message. Not seen: "wait-timeout", exit 1
+ *                       the output, or "text", "query", ... for a message. Not seen: "wait-timeout", exit 1.
+ *                       It skips what came before the event it finds: a later wait does not see that any more
+ *   seen EVENT [CS] [SECONDS]   the same, but events from before the last wait count too (the newest 256)
  *
  * An argument with spaces is written in double quotes. At the end of the
  * input the probe logs off and exits. */
@@ -457,6 +459,7 @@ static void do_wait(char **a, int n)
 {
     const char *cs = NULL;
     double secs = 10.0, waited = 0.0;
+    unsigned long at = strcmp(a[0], "seen") == 0 ? 0 : ring_seen;
     if (n > 2 && slice_to_double(slice_cstr(a[n - 1]), &secs) != 0)
         cs = a[n - 1];
     if (n > 3)
@@ -464,13 +467,14 @@ static void do_wait(char **a, int n)
     while (waited <= secs) {
         int hit = 0;
         mutex_lock(&mu);
-        if (ring_n > RING && ring_seen < ring_n - RING)
-            ring_seen = ring_n - RING;
-        while (!hit && ring_seen < ring_n) {
-            hit = strcmp(ring[ring_seen % RING].ev, a[1]) == 0 &&
-                  (cs == NULL || strcmp(ring[ring_seen % RING].cs, cs) == 0);
-            ring_seen++;
+        if (ring_n > RING && at < ring_n - RING)
+            at = ring_n - RING;
+        while (!hit && at < ring_n) {
+            hit = strcmp(ring[at % RING].ev, a[1]) == 0 && (cs == NULL || strcmp(ring[at % RING].cs, cs) == 0);
+            at++;
         }
+        if (at > ring_seen)
+            ring_seen = at;
         mutex_unlock(&mu);
         if (hit)
             return;
@@ -732,7 +736,7 @@ static int command(char *line)
         thread_sleep_ms(natural(n > 1 ? a[1] : "0"));
         return 1;
     }
-    if (strcmp(c, "wait") == 0 && n > 1) {
+    if ((strcmp(c, "wait") == 0 || strcmp(c, "seen") == 0) && n > 1) {
         do_wait(a, n);
         return 1;
     }

@@ -1,0 +1,41 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
+// The sample client's dialogs. "connect" is what its glue adapts, "about" is not to be touched.
+#include <windows.h>
+
+connect DIALOGEX 0, 0, 220, 214
+STYLE DS_MODALFRAME | DS_SHELLFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Connect"
+FONT 9, "Segoe UI"
+{
+    GROUPBOX "Server", 100, 7, 7, 206, 52
+    LTEXT "S&erver:", -1, 14, 21, 44, 8
+    COMBOBOX 101, 62, 19, 90, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON "&Refresh", 102, 158, 18, 48, 14
+    LTEXT "P&rotocol:", -1, 14, 39, 44, 8
+    EDITTEXT 103, 62, 37, 90, 12, ES_AUTOHSCROLL
+    GROUPBOX "Account", 109, 7, 63, 206, 66
+    LTEXT "C&ID:", -1, 14, 77, 44, 8
+    EDITTEXT 110, 62, 75, 90, 12, ES_AUTOHSCROLL
+    LTEXT "&Password:", -1, 14, 93, 44, 8
+    EDITTEXT 111, 62, 91, 90, 12, ES_AUTOHSCROLL | ES_PASSWORD
+    LTEXT "Real &name:", -1, 14, 109, 44, 8
+    EDITTEXT 112, 62, 107, 90, 12, ES_AUTOHSCROLL
+    GROUPBOX "Flight", 119, 7, 133, 206, 52
+    LTEXT "&Aircraft type:", -1, 14, 163, 44, 8
+    COMBOBOX 121, 62, 161, 60, 80, CBS_DROPDOWN | WS_VSCROLL | WS_TABSTOP
+    LTEXT "&Callsign:", -1, 14, 147, 44, 8
+    EDITTEXT 120, 62, 145, 60, 12, ES_AUTOHSCROLL | ES_UPPERCASE
+    PUSHBUTTON "Cancel", 2, 163, 193, 50, 14
+    PUSHBUTTON "Connect", 3, 109, 193, 50, 14
+}
+
+about DIALOGEX 0, 0, 160, 60
+STYLE DS_MODALFRAME | DS_SHELLFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "About Sample Client"
+FONT 9, "Segoe UI"
+{
+    LTEXT "Copyright of the sample client", 110, 7, 7, 146, 8
+    DEFPUSHBUTTON "OK", 1, 55, 38, 50, 14
+}

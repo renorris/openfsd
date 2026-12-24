@@ -11,6 +11,7 @@
 #include "harness.h"
 #include "suites.h"
 
+#include "../../adapters/native/layout.h"
 #include "../../adapters/native/scan.h"
 #include "../../adapters/native/wire.h"
 #include "core/json.h"
@@ -591,6 +592,98 @@ static void test_clean_text(void)
     T_EQ_STR(out, "");
 }
 
+/* ---- dialogs and titles -------------------------------------------------- */
+
+static void test_layout(void)
+{
+    /* two frames of two rows each, then buttons; the client area is 100 x 124 */
+    static const oan_box start[] = {
+        {5, 5, 90, 40, 0, 1},  {10, 15, 50, 10, 0, 0}, {10, 29, 50, 10, 0, 0}, {5, 50, 90, 40, 0, 1},
+        {10, 60, 50, 10, 0, 0}, {10, 74, 50, 10, 0, 0}, {60, 100, 30, 14, 0, 0},
+    };
+    enum { N = sizeof start / sizeof start[0] };
+    oan_box b[N], big[OAN_BOXES + 1u];
+    size_t i;
+    T_CASE("adapter_native layout");
+    memcpy(b, start, sizeof b);
+    T_EQ_INT(oan_close_gaps(b, N, 124), 0); /* nothing hidden, nothing moves */
+    T_ASSERT(memcmp(b, start, sizeof b) == 0);
+
+    b[1].hidden = 1; /* the first row: the second one moves up, its frame gets lower */
+    T_EQ_INT(oan_close_gaps(b, N, 124), 14);
+    T_EQ_INT(b[2].y, 15);
+    T_ASSERT(b[0].y == 5 && b[0].h == 26);
+    T_ASSERT(b[3].y == 36 && b[3].h == 40);
+    T_EQ_INT(b[6].y, 86);
+
+    memcpy(b, start, sizeof b); /* a whole frame */
+    b[0].hidden = b[1].hidden = b[2].hidden = 1;
+    T_EQ_INT(oan_close_gaps(b, N, 124), 45);
+    T_EQ_INT(b[3].y, 5);
+    T_EQ_INT(b[6].y, 55);
+
+    memcpy(b, start, sizeof b); /* the last thing: the distance to the edge stays */
+    b[6].hidden = 1;
+    T_EQ_INT(oan_close_gaps(b, N, 124), 24);
+    T_EQ_INT(b[3].y, 50);
+
+    memcpy(b, start, sizeof b); /* something beside it keeps the row open */
+    b[1].hidden = 1;
+    b[5].x = 70;
+    b[5].y = 15;
+    T_EQ_INT(oan_close_gaps(b, N, 124), 0);
+
+    memcpy(b, start, sizeof b); /* everything */
+    for (i = 0; i < N; i++)
+        b[i].hidden = 1;
+    T_EQ_INT(oan_close_gaps(b, N, 124), 114);
+    memset(big, 0, sizeof big);
+    T_EQ_INT(oan_close_gaps(big, OAN_BOXES + 1u, 10), 0);
+    T_EQ_INT(oan_close_gaps(big, OAN_BOXES, 10), 0);
+    T_EQ_INT(oan_close_gaps(NULL, 0, 10), 0);
+
+    memcpy(b, start, sizeof b);
+    oan_make_room(b, N, 29, 12);
+    T_ASSERT(b[0].h == 52 && b[1].y == 15 && b[2].y == 41 && b[3].y == 62 && b[3].h == 40 && b[6].y == 112);
+}
+
+static void titled(const char *title, const char *add, size_t cap, const char *want)
+{
+    uint16_t t[64], a[64], o[64];
+    char got[64];
+    size_t i, n;
+    for (i = 0; i == 0 || title[i - 1u] != '\0'; i++)
+        t[i] = (unsigned char)title[i];
+    for (i = 0; i == 0 || add[i - 1u] != '\0'; i++)
+        a[i] = (unsigned char)add[i];
+    n = oan_title_text(t, a, o, cap);
+    for (i = 0; i <= n; i++)
+        got[i] = (char)o[i];
+    T_ASSERT(n < cap && o[n] == 0);
+    T_EQ_STR(got, want);
+}
+
+static void test_titles(void)
+{
+    static const uint16_t plane[] = {'a', 0xd83d, 0xdeeb, 0}, add[] = {'N', 0};
+    uint16_t o[8];
+    T_CASE("adapter_native titles");
+    titled("Radar", "Net", 64, "Radar - Net");
+    titled("Radar - Net", "Net", 64, "Radar - Net");
+    titled("Radar - Net - Net", "Net", 64, "Radar - Net");
+    titled("Radar-Net", "Net", 64, "Radar-Net - Net");
+    titled("Net", "Net", 64, "Net - Net");
+    titled("", "Net", 64, " - Net");
+    titled("Radar", "", 64, "Radar");
+    titled("A long title", "Net", 12, "A lon - Net");
+    titled("Radar", "Net", 6, "Radar");
+    titled("Radar", "Net", 1, "");
+    T_EQ_INT(oan_title_text(plane, add, o, 7), 5); /* half a character does not stay */
+    T_ASSERT(o[0] == 'a' && o[1] == ' ' && o[4] == 'N' && o[5] == 0);
+    T_EQ_INT(oan_title_text(plane, add, o, 8), 7);
+    T_EQ_INT(oan_title_text(plane, add, o, 0), 0);
+}
+
 void suite_adapter_native(void)
 {
     test_patterns();
@@ -602,4 +695,6 @@ void suite_adapter_native(void)
     test_settings();
     test_status();
     test_clean_text();
+    test_layout();
+    test_titles();
 }
