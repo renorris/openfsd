@@ -11,19 +11,29 @@ namespace Openfsd.Adapters
 {
     public static class NetText
     {
-        public const int NameLength = 48;      // a network's or a person's name
+        public const int NameLength = 48;      // a network's or a person's name, where a window shows it
         public const int SentenceLength = 240; // a reason given by the server
+        public const int MessageLength = 2048; // any other text
+        public const int DataLength = 16384;   // a message's arguments, which may be data
 
         public const string AccountHint = "Change in the openfsd app";
 
-        // One line of plain text: no control or formatting characters (a line break becomes a space),
-        // no lone surrogates, runs of spaces made one, at most `max` characters.
+        // Every text that comes from outside goes through this: the launcher's --network and --name, and
+        // whatever the network sends (OaSession does it before an event reaches the glue). The result is
+        // one line of plain text of at most `max` characters: a line break, tab or other control
+        // character becomes a space; formatting characters (which can reverse or hide text), private-use
+        // characters and halves of characters are dropped; what is cut ends in "...".
         public static string Clean(string s, int max)
         {
-            var b = new StringBuilder();
-            bool space = false;
-            s = s ?? "";
-            for (int i = 0; i < s.Length; i++)
+            if (string.IsNullOrEmpty(s))
+                return "";
+            int i = 0;
+            while (i < s.Length && s[i] >= ' ' && s[i] < 0x7f)
+                i++;
+            if (i == s.Length && i <= max)
+                return s;
+            var b = new StringBuilder(Math.Min(s.Length, max));
+            for (i = 0; i < s.Length; i++)
             {
                 char c = s[i];
                 int n = 1;
@@ -32,28 +42,26 @@ namespace Openfsd.Adapters
                 else if (char.IsSurrogate(c))
                     continue;
                 var cat = CharUnicodeInfo.GetUnicodeCategory(s, i);
-                if (char.IsWhiteSpace(c) || cat == UnicodeCategory.Control)
-                {
-                    space = b.Length > 0;
-                    continue;
-                }
-                if (cat == UnicodeCategory.Format || cat == UnicodeCategory.PrivateUse || cat == UnicodeCategory.OtherNotAssigned)
+                if (cat == UnicodeCategory.Format || cat == UnicodeCategory.PrivateUse || cat == UnicodeCategory.OtherNotAssigned ||
+                    c == '\r' && i + 1 < s.Length && s[i + 1] == '\n')
                 {
                     i += n - 1;
                     continue;
                 }
-                int need = n + (space ? 1 : 0);
-                if (b.Length + need > max)
+                bool space = cat == UnicodeCategory.Control || cat == UnicodeCategory.LineSeparator || cat == UnicodeCategory.ParagraphSeparator;
+                if (b.Length + n > max)
                 {
-                    // room for the ellipsis, not in the middle of a character
-                    if (b.Length + 1 > max && b.Length > 0)
-                        b.Length -= b.Length > 1 && char.IsLowSurrogate(b[b.Length - 1]) ? 2 : 1;
-                    return b.Append('…').ToString();
+                    const string end = "...";
+                    int keep = Math.Max(0, max - end.Length);
+                    if (keep > 0 && char.IsHighSurrogate(b[keep - 1]))
+                        keep--;
+                    b.Length = Math.Min(b.Length, keep);
+                    return b.Append(end, 0, Math.Min(end.Length, max)).ToString();
                 }
                 if (space)
                     b.Append(' ');
-                space = false;
-                b.Append(s, i, n);
+                else
+                    b.Append(s, i, n);
                 i += n - 1;
             }
             return b.ToString();
@@ -62,15 +70,9 @@ namespace Openfsd.Adapters
         // The read-only line of a connect window: "<network> · <name> (<CID>)".
         public static string Account(LaunchOptions o)
         {
-            string name = Clean(o.RealName, NameLength);
+            string name = Clean(o.RealName, NameLength).Trim();
             string who = name.Length == 0 ? "CID " + o.Cid : name + " (" + o.Cid + ")";
-            return Network(o) + " · " + who;
-        }
-
-        public static string Network(LaunchOptions o)
-        {
-            string n = Clean(o.NetworkName, NameLength);
-            return n.Length > 0 ? n : "openfsd";
+            return o.NetworkName + " · " + who;
         }
 
         // One word for where the client shows its state.
@@ -108,7 +110,7 @@ namespace Openfsd.Adapters
         // Why the session ended and what to do, from an Offline event.
         public static string Offline(OaEvent e, string network)
         {
-            string why = Clean(e.Text, SentenceLength);
+            string why = Clean(e.Text, SentenceLength).Trim();
             switch (e.Code)
             {
                 case OaOffline.Requested:

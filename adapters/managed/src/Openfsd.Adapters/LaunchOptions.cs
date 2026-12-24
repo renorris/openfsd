@@ -12,6 +12,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text;
 
 namespace Openfsd.Adapters
 {
@@ -21,7 +22,7 @@ namespace Openfsd.Adapters
         public const string TestVariable = "OPENFSD_ADAPTER_TEST";
 
         public string JoinLink;
-        public string Network;          // what the user calls the network; null: the join link's host
+        public string Network;          // --network as given; show NetworkName
         public uint Cid;                // the account on the network; never the client's own setting
         public string RealName;
         public string Password;         // null: none was given
@@ -107,21 +108,52 @@ namespace Openfsd.Adapters
             return o;
         }
 
-        // For the client's window title and account line: --network, else the join link's host.
+        // For the client's window title and account line: --network, else the join link's host. Safe to
+        // show (NetText.Clean).
         public string NetworkName
         {
             get
             {
-                if (!string.IsNullOrWhiteSpace(Network))
-                    return Network.Trim();
+                string given = NetText.Clean(Network, NetText.NameLength).Trim();
+                if (given.Length > 0)
+                    return given;
                 string s = JoinLink ?? "";
                 int at = s.IndexOf("://", StringComparison.Ordinal);
                 s = at >= 0 ? s.Substring(at + 3) : s;
                 int end = s.IndexOfAny(new[] { '#', '/', '?' });
                 s = end >= 0 ? s.Substring(0, end) : s;
                 int colon = s.LastIndexOf(':');
-                return colon > 0 && s.IndexOf(']', colon) < 0 ? s.Substring(0, colon) : s.Length > 0 ? s : "openfsd";
+                s = NetText.Clean(colon > 0 && s.IndexOf(']', colon) < 0 ? s.Substring(0, colon) : s, NetText.NameLength).Trim();
+                return s.Length > 0 ? s : "openfsd";
             }
+        }
+
+        // Arguments as one Windows command line, quoted so that the program gets them back unchanged.
+        public static string CommandLine(IEnumerable<string> args)
+        {
+            var b = new StringBuilder();
+            foreach (string a in args)
+            {
+                if (b.Length > 0)
+                    b.Append(' ');
+                if (a.Length > 0 && a.IndexOfAny(new[] { ' ', '\t', '"' }) < 0)
+                {
+                    b.Append(a);
+                    continue;
+                }
+                b.Append('"');
+                int slashes = 0;
+                foreach (char c in a)
+                {
+                    // backslashes are doubled only before a quote
+                    if (c == '"')
+                        b.Append('\\', slashes + 1);
+                    slashes = c == '\\' ? slashes + 1 : 0;
+                    b.Append(c);
+                }
+                b.Append('\\', slashes).Append('"');
+            }
+            return b.ToString();
         }
 
         public static int ParseP2P(string v)

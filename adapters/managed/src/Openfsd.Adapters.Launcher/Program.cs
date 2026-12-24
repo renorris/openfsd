@@ -63,10 +63,10 @@ namespace Openfsd.Adapters.Launcher
                 return Fail(null, client, ExitUsage, there ? client.Name + " with the openfsd adapter is running already." : e.Message, o.NoDialogs);
             }
             using (running)
-                return Start(o, client, glue);
+                return Start(o, client, glue, running);
         }
 
-        private static int Start(LaunchOptions o, ClientInfo client, string glue)
+        private static int Start(LaunchOptions o, ClientInfo client, string glue, FileStream running)
         {
             o.ClientDir = o.ClientDir ?? client.FindInstall();
             string exe = o.ClientDir != null ? Path.Combine(o.ClientDir, client.Program) : null;
@@ -97,7 +97,7 @@ namespace Openfsd.Adapters.Launcher
                 using (var r = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false)))
                     o.Password = r.ReadLine() ?? "";
             }
-            var runner = new Runner(o, client, glue);
+            var runner = new Runner(o, client, glue) { ReleaseState = running.Dispose };
             if (o.Headless)
                 return runner.RunHere();
             var form = new MainForm(o, client, runner);
@@ -133,7 +133,7 @@ namespace Openfsd.Adapters.Launcher
             return code;
         }
 
-        private static void Note(LaunchOptions o, string line)
+        public static void Note(LaunchOptions o, string line)
         {
             new Log(Path.Combine(o.StateDir, "adapter.log")).Write("launcher: " + line);
         }

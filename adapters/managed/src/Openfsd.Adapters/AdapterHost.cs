@@ -34,6 +34,16 @@ namespace Openfsd.Adapters
             return ok;
         }
 
+        // For a client that restarts itself: call this instead of what it does. The session logs off, the
+        // client ends, and the launcher starts it again with the same command line and account; to the
+        // openfsd client it is the same start, still running. Does not return.
+        public void RestartClient()
+        {
+            Restart();
+        }
+
+        internal Action Restart;
+
         // Shown by the openfsd client's launcher (status.json "error"); null clears it.
         public string UserError { get; set; }
 

@@ -13,7 +13,7 @@
     <RollForward>Major</RollForward>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <!-- old-style serialization and remoting: needed on .NET Framework, obsolete on .NET -->
-    <NoWarn>$(NoWarn);SYSLIB0051;SYSLIB0010;CS0672</NoWarn>
+    <NoWarn>$(NoWarn);SYSLIB0051;SYSLIB0003;SYSLIB0010;CS0672</NoWarn>
     <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
   </PropertyGroup>
   <ItemGroup>

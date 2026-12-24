@@ -160,6 +160,25 @@ namespace Openfsd.Adapters.Tests
             }
         }
 
+        // What the network sends is safe to show before the glue sees it.
+        public static void TextIsCleaned()
+        {
+            var got = new List<OaEvent>();
+            var q = new Queue();
+            using (var s = Online(got, q))
+            {
+                Assert.True(s.Send(new OaMessage
+                {
+                    Type = OaMessageType.Text, Text = "a\r\nb\u202e" + new string('x', 5000), Name = "n\u0007", Args = new[] { "{\"k\":\"v\u200f\"}" },
+                    Plan = new OaPlan { Remarks = "r\n" },
+                }), "send");
+                q.Run();
+                var m = got.Single().Message;
+                Assert.True(m.Text.StartsWith("a bxxx") && m.Text.Length == NetText.MessageLength, "text");
+                Assert.Equal("n  {\"k\":\"v\"} r ", m.Name + " " + m.Args[0] + " " + m.Plan.Remarks);
+            }
+        }
+
         private static string Show(object o)
         {
             var a = o as Array;
@@ -180,7 +199,7 @@ namespace Openfsd.Adapters.Tests
                 Assert.True(s.SetOwn(ref o), "set own");
                 OaPose p;
                 Assert.True(s.PoseNow(7, out p), "pose");
-                foreach (var f in typeof(OaOwn).GetFields().Where(f => f.Name != "have_velocity" && f.Name != "reserved"))
+                foreach (var f in typeof(OaOwn).GetFields().Where(f => f.Name != "have_velocity" && f.Name != "have_pressure_alt"))
                     Assert.Equal(f.GetValue(o), typeof(OaPose).GetField(f.Name).GetValue(p), f.Name);
                 Assert.Equal(250.5, p.gs_kt);
                 Assert.Equal(90.25, p.track);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Linq;
@@ -44,6 +45,40 @@ namespace Openfsd.Adapters.Tests
             Assert.Equal("[::1]", P("--join openfsd://[::1]:6810#key").NetworkName);
             Assert.Equal("My", P("--join openfsd://h:1#k --network My").NetworkName);
             Assert.Equal("openfsd", P("").NetworkName);
+            var o = P("--join openfsd://h:1#k");
+            o.Network = " Dublin\u202e\nNet\u0007 " + new string('x', 500);
+            Assert.True(o.NetworkName.StartsWith("Dublin Net ") && o.NetworkName.Length <= NetText.NameLength, "cleaned: " + o.NetworkName);
+            o.Network = "\u202e\u200b \n";
+            Assert.Equal("h", o.NetworkName, "nothing left of it");
+        }
+
+        public static void PaceOfFrames()
+        {
+            // frames per second -> samples per second, with 2 ms of jitter
+            foreach (var c in new[] { new[] { 60, 29, 30 }, new[] { 30, 29, 30 }, new[] { 50, 24, 30 }, new[] { 144, 27, 30 }, new[] { 40, 25, 30 }, new[] { 20, 20, 20 } })
+            {
+                var pace = new Pace(Pace.OwnAircraftHz);
+                var used = new List<double>();
+                for (int i = 0; i < c[0] * 10; i++)
+                {
+                    double t = 500 + i * 1000.0 / c[0] + (i * 7 % 5 - 2);
+                    if (pace.Due(t))
+                        used.Add(t);
+                }
+                double hz = (used.Count - 1) / (used.Last() - used[0]) * 1000;
+                Assert.True(hz > c[1] - 0.5 && hz <= c[2] + 0.1, c[0] + " fps gives " + hz + " Hz");
+                for (int i = 0; i < used.Count; i++)
+                    Assert.True(used.Count(t => t >= used[i] && t < used[i] + 1000) <= 31, c[0] + " fps: too many in a second");
+            }
+            var p = new Pace(30);
+            Assert.True(p.Due(0) && !p.Due(10) && p.Due(5000), "after a stall");
+            Assert.True(!p.Due(5010) && p.Due(5030) && !p.Due(5040), "no burst");
+        }
+
+        public static void Quoting()
+        {
+            Assert.Equal(@"--a ""b c"" """" ""say \""hi\"""" C:\x\ ""C:\a b\\"" ""q\\\""q""",
+                LaunchOptions.CommandLine(new[] { "--a", "b c", "", "say \"hi\"", @"C:\x\", @"C:\a b\", "q\\\"q" }));
         }
     }
 
@@ -51,13 +86,16 @@ namespace Openfsd.Adapters.Tests
     {
         public static void Clean()
         {
-            Assert.Equal("a b c", NetText.Clean("  a\r\n\tb \u0007 c  ", 20));
+            Assert.Equal("a  b", NetText.Clean("a\r\n\tb", 20), "one line");
+            Assert.Equal("a b", NetText.Clean("a\u2028b", 20), "a line separator");
+            Assert.Equal("two  spaces ", NetText.Clean("two  spaces ", 20), "plain text is left alone");
+            Assert.Equal("a b", NetText.Clean("a\u0000b", 20));
             Assert.Equal("ab", NetText.Clean("a\u202e\u200bb", 20), "formatting characters");
             Assert.Equal("", NetText.Clean(null, 5));
             Assert.Equal("Dublin Tést", NetText.Clean("Dublin Tést", 11));
-            Assert.Equal("Dublin T…", NetText.Clean("Dublin Test", 9));
+            Assert.Equal("Dublin...", NetText.Clean("Dublin Test", 9));
             Assert.Equal("\U0001F6EB", NetText.Clean("\U0001F6EB", 2));
-            Assert.Equal("a…", NetText.Clean("a\U0001F6EB\U0001F6EB", 3));
+            Assert.Equal("a...", NetText.Clean("a\U0001F6EB\U0001F6EB\U0001F6EB", 5), "not half a character");
             Assert.Equal("ab", NetText.Clean("a\ud83db", 9), "half a character");
             for (int max = 1; max < 12; max++)
                 Assert.True(NetText.Clean("a\U0001F6EB b \U0001F6EB\U0001F6EBcdefg", max).Length <= max, "at most " + max);

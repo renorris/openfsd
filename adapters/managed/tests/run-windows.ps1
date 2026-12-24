@@ -27,21 +27,42 @@ function Launch($arch, $state, $extra, $line) {
     $p
 }
 
+# The client's own settings, as a normal start leaves them.
+$env:SAMPLE_CLIENT_SHA256 = (Get-FileHash (Join-Path $dir "client\SampleClient.exe")).Hash.ToLower()
+$plain = Join-Path $env:TEMP ("openfsd-sample-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory $plain | Out-Null
+Start-Process (Join-Path $dir "client\SampleClient.exe") -ArgumentList "`"$plain`" 1 settings" -Wait
+$own = Get-Content (Join-Path $plain "sample-client.log")
+$ownHash = (Get-FileHash $own).Hash
+$places = @()
+
 foreach ($arch in "x86", "x64") {
     & (Join-Path $dir "tests-$arch\Openfsd.Adapters.Tests.exe") (Join-Path $dir "layout.tsv")
     Check "$arch unit tests" ($LASTEXITCODE -eq 0)
 
     $state = Join-Path $env:TEMP ("openfsd-sample-" + [guid]::NewGuid().ToString("N"))
     $before = Hashes (Join-Path $dir "client")
-    $env:SAMPLE_CLIENT_SHA256 = (Get-FileHash (Join-Path $dir "client\SampleClient.exe")).Hash.ToLower()
     $p = Launch $arch $state "-- 3" "secret"
     Check "$arch the client's own exit code" ($p.ExitCode -eq 7) ("exit " + $p.ExitCode + ": " + $p.StandardError.ReadToEnd())
-    $log = Get-Content (Join-Path $state "sample-client.log") -Raw -ErrorAction SilentlyContinue
+    $log = "" + (Get-Content (Join-Path $state "sample-client.log") -Raw -ErrorAction SilentlyContinue)
     Check "$arch events reach the client on its own thread" ($log -match "connected" -and $log -match "appeared PEER7" -and $log -match "text ECHO: hello" -and $log -notmatch "WRONG|TWICE|UNKNOWN") $log
     $st = Get-Content (Join-Path $state "status.json") -Raw | ConvertFrom-Json
     Check "$arch the last status says stopped" ($st.stopped -and -not $st.error) ($st | ConvertTo-Json -Compress)
     Check "$arch no password in any file" (-not (Select-String -Path (Join-Path $state "*") -Pattern "secret" -SimpleMatch -Quiet))
     Check "$arch the client's directory is unchanged" ((Hashes (Join-Path $dir "client")) -eq $before)
+
+    $m = [regex]::Match($log, "settings note \[(.*)\] in (.*)")
+    $places += $m.Groups[2].Value.Trim()
+    Check "$arch the client's own settings are not read" ($m.Success -and $m.Groups[1].Value -ne "normal") $log
+    Check "$arch and not written" ((Get-FileHash $own).Hash -eq $ownHash)
+
+    $again = "$state-again"
+    $p = Launch $arch $again "-- 3 restart" "secret"
+    $log = "" + (Get-Content (Join-Path $again "sample-client.log") -Raw -ErrorAction SilentlyContinue)
+    Check "$arch a restart ends with the new start's exit code" ($p.ExitCode -eq 7) ("exit " + $p.ExitCode + ": " + $p.StandardError.ReadToEnd())
+    Check "$arch the client starts again, once, with nothing left of the first" (([regex]::Matches($log, "(?m)^connected")).Count -eq 2 -and $log -notmatch "WRONG|TWICE|UNKNOWN") $log
+    Check "$arch no password in any file after a restart" (-not (Select-String -Path (Join-Path $again "*") -Pattern "secret" -SimpleMatch -Quiet))
+    Remove-Item -Recurse -Force $again
 
     $p = Launch $arch $state "-- 1 --server x" ""
     Check "$arch a refused client option" ($p.ExitCode -eq 2) $p.ExitCode
@@ -51,5 +72,7 @@ foreach ($arch in "x86", "x64") {
     Check "$arch an unknown build: exit code 3 and the supported versions" ($p.ExitCode -eq 3 -and $st.stopped -and $st.error -match "1\.0") ("exit " + $p.ExitCode + " " + $st.error)
     Remove-Item -Recurse -Force $state
 }
+Check "one place for the settings of openfsd starts, wherever the adapter is" ($places[0] -and $places[0] -eq $places[1] -and $places[0] -ne $own) ($places -join " | ")
+Remove-Item -Recurse -Force $plain, (Split-Path (Split-Path $own)), (Split-Path (Split-Path $places[0])) -ErrorAction SilentlyContinue
 Write-Host "$bad failed"
 exit $bad
