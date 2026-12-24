@@ -25,7 +25,7 @@ typedef struct {
     int seen, was_online;
     char network[65];
     uint32_t cid;
-    char title[GSET_TITLE_MAX + 1];
+    char title[GSET_TITLE_MAX + 1]; /* that network's name when it started */
     /* after "not supported" */
     int looking;       /* for a newer adapter */
     unsigned checks;   /* the channel's count when that began */
@@ -149,13 +149,14 @@ static void read_status(const gcl *c, int i, gcs_file *f)
         (void)gcs_parse(f, text, n);
 }
 
-int gcl_start(gcl *c, int i, const gset_net *n, const char *password, double now, char *why, size_t cap)
+int gcl_start(gcl *c, int i, const gset_net *n, const char *name, const char *password, double now, char *why,
+              size_t cap)
 {
     const gad_info *a = gad_at((size_t)i);
     one *k = &c->cl[i];
     gadc_view v;
     gcs_file was;
-    char prog[GFT_PATH], state[GFT_PATH], status[GFT_PATH], cid[16], name[64], pw[130], reason[160], network[65];
+    char prog[GFT_PATH], state[GFT_PATH], status[GFT_PATH], cid[16], pw[130], reason[160], network[65];
     const char *argv[32];
     size_t m = 0, len;
     plat_proc *p;
@@ -187,7 +188,6 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *password, double now
     if (gadc_runner() != NULL)
         argv[m++] = gadc_runner();
     argv[m++] = prog;
-    gset_net_name(n, name, sizeof name);
     m += gcs_args(argv + m, sizeof argv / sizeof argv[0] - m, n, cid, state,
                   /* adapters released with a client, before the channel, have a version
                      with a v and do not know these */
@@ -211,7 +211,7 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *password, double now
     k->looking = 0;
     memcpy(k->network, network, sizeof k->network);
     k->cid = n->cid;
-    gset_net_name(n, k->title, sizeof k->title);
+    (void)gft_join(k->title, sizeof k->title, name, "", "");
     memcpy(k->tried, v.installed, sizeof k->tried);
     log_msg(LOG_INFO, "client: started %s on %s as CID %s (adapter %s)", a->name, k->title, cid, v.installed);
     return 0;

@@ -15,6 +15,8 @@
 #include "gui/update.h"
 #include "net/fs.h"
 
+#define NO_NAME "New network"
+
 void gset_defaults(gset *s)
 {
     memset(s, 0, sizeof *s);
@@ -25,35 +27,231 @@ void gset_defaults(gset *s)
     s->sel = -1;
 }
 
-void gset_net_init(gset_net *n, const char *link)
+/* ---- a network's name --------------------------------------------------------------------- */
+
+/* openfsd://HOST:port#key: the host (without an IPv6 address's brackets),
+ * with_port: as the link has it, up to the key. Its length, 0 when the link
+ * is not one. */
+static size_t link_host(const char *link, int with_port, const char **at)
 {
     joinlink jl;
+    const char *h;
+    if (joinlink_parse(slice_cstr(link), &jl) != 0)
+        return 0;
+    h = link + strlen("openfsd://");
+    if (*h == '[' && !with_port) {
+        *at = ++h;
+        return strcspn(h, "]");
+    }
+    *at = h;
+    return strcspn(h, with_port ? "/#" : ":/#");
+}
+
+/* The title of a network nobody has named. 0, or -1 without a (short enough)
+ * host: out as it was. */
+static int host_title(const char *link, char out[GSET_TITLE_MAX + 1])
+{
+    const char *h;
+    size_t n = link_host(link, 0, &h);
+    if (n == 0 || n > GSET_TITLE_MAX)
+        return -1;
+    memcpy(out, h, n);
+    out[n] = '\0';
+    return 0;
+}
+
+void gset_net_init(gset_net *n, const char *link)
+{
     memset(n, 0, sizeof *n);
     n->p2p = V2_P2P_OFF;
-    memcpy(n->title, "New network", sizeof "New network");
+    memcpy(n->title, NO_NAME, sizeof NO_NAME);
     if (link == NULL || link[0] == '\0')
         return;
     if (strlen(link) < sizeof n->link)
         memcpy(n->link, link, strlen(link) + 1u);
-    if (joinlink_parse(slice_cstr(link), &jl) == 0) {
-        /* openfsd://HOST:port#key: the host */
-        const char *h = link + strlen("openfsd://"), *e;
-        size_t len;
-        if (*h == '[') { /* [v6]:port */
-            h++;
-            for (e = h; *e && *e != ']'; e++) {
-            }
-        } else {
-            for (e = h; *e && *e != ':' && *e != '#' && *e != '/'; e++) {
-            }
-        }
-        len = (size_t)(e - h);
-        if (len > 0 && len < sizeof n->title) {
-            memcpy(n->title, h, len);
-            n->title[len] = '\0';
+    (void)host_title(link, n->title);
+}
+
+/* One UTF-8 character of valid text: its length, or 0. */
+static size_t one_char(const unsigned char *p, uint32_t *cp)
+{
+    size_t n = p[0] < 0x80u ? 1u : p[0] < 0xe0u ? 2u : p[0] < 0xf0u ? 3u : 4u, i;
+    for (i = 1; i < n; i++)
+        if (p[i] == '\0')
+            return 0;
+    if (n > 1u && !v2_text_valid(slice_make((const char *)p, n)))
+        return 0;
+    *cp = n == 1u ? p[0] : p[0] & (0xffu >> (n + 1u));
+    for (i = 1; i < n; i++)
+        *cp = *cp << 6 | (p[i] & 0x3fu);
+    return n;
+}
+
+/* Shows nothing, or turns the text around it: controls, joiners, direction
+ * marks, fillers, variation selectors, tags. */
+static int unseen(uint32_t c)
+{
+    static const uint32_t r[][2] = {{0x00, 0x1f},     {0x7f, 0x9f},     {0xad, 0xad},     {0x34f, 0x34f},
+                                    {0x61c, 0x61c},   {0x115f, 0x1160}, {0x17b4, 0x17b5}, {0x180b, 0x180f},
+                                    {0x200b, 0x200f}, {0x202a, 0x202e}, {0x2060, 0x206f}, {0x2800, 0x2800},
+                                    {0x3164, 0x3164}, {0xfe00, 0xfe0f}, {0xfeff, 0xfeff}, {0xffa0, 0xffa0},
+                                    {0xfff0, 0xfffb}, {0xe0000, 0xe0fff}};
+    size_t i;
+    for (i = 0; i < sizeof r / sizeof r[0]; i++)
+        if (c >= r[i][0] && c <= r[i][1])
+            return 1;
+    return (c & 0xfffeu) == 0xfffeu;
+}
+
+static int blank(uint32_t c)
+{
+    return c == ' ' || (c >= 0x09u && c <= 0x0du) || c == 0x85u || c == 0xa0u || c == 0x1680u ||
+           (c >= 0x2000u && c <= 0x200au) || c == 0x2028u || c == 0x2029u || c == 0x202fu || c == 0x205fu ||
+           c == 0x3000u;
+}
+
+size_t gset_name_clean(const char *in, char *out, size_t cap)
+{
+    const unsigned char *p = (const unsigned char *)in;
+    size_t n = 0, k;
+    int gap = 0;
+    for (; *p; p += k) {
+        uint32_t c = 0;
+        k = one_char(p, &c);
+        if (k == 0) {
+            k = 1;
+        } else if (blank(c)) {
+            gap = n > 0;
+        } else if (!unseen(c)) {
+            if (n + (size_t)gap + k + 1u > cap)
+                break;
+            if (gap)
+                out[n++] = ' ';
+            gap = 0;
+            memcpy(out + n, p, k);
+            n += k;
         }
     }
+    if (cap > 0)
+        out[n] = '\0';
+    return n;
 }
+
+int gset_net_named(gset_net *n, const char *name)
+{
+    char z[GSET_TITLE_MAX + 1];
+    if (n->own_title || gset_name_clean(name, z, sizeof z) == 0 || strcmp(z, "openfsd") == 0 ||
+        strcmp(z, n->title) == 0)
+        return 0;
+    memcpy(n->title, z, sizeof z);
+    return 1;
+}
+
+void gset_net_typed(gset_net *n, const char *title)
+{
+    size_t len = strlen(title);
+    n->own_title = 0;
+    if (len == 0) {
+        if (host_title(n->link, n->title) != 0 && n->link[0])
+            memcpy(n->title, NO_NAME, sizeof NO_NAME);
+    } else if (len <= GSET_TITLE_MAX) {
+        memcpy(n->title, title, len + 1u);
+        n->own_title = 1;
+    }
+}
+
+void gset_net_set_link(gset_net *n, const char *link)
+{
+    char was[65], is[65], host[GSET_TITLE_MAX + 1];
+    int moved = gset_network_of(n->link, was) == 0 && gset_network_of(link, is) == 0 && strcmp(was, is) == 0;
+    int by_host = host_title(n->link, host) == 0 && strcmp(host, n->title) == 0;
+    if (strlen(link) >= sizeof n->link || strcmp(n->link, link) == 0)
+        return;
+    memcpy(n->link, link, strlen(link) + 1u);
+    if (!n->own_title && (!moved || by_host) && host_title(link, n->title) != 0)
+        memcpy(n->title, NO_NAME, sizeof NO_NAME);
+}
+
+static char fold(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
+
+static int same_name(const char *a, const char *b)
+{
+    for (; *a && fold(*a) == fold(*b); a++, b++) {
+    }
+    return *a == *b;
+}
+
+void gset_net_where(const gset *s, size_t i, char out[GSET_WHERE_MAX])
+{
+    const char *h, *g;
+    size_t j, n, m, k;
+    int twin = 0, port = 0;
+    out[0] = '\0';
+    if (i >= s->nnet || (n = link_host(s->net[i].link, 0, &h)) == 0)
+        return;
+    for (j = 0; j < s->nnet; j++) {
+        if (j == i || !same_name(s->net[j].title, s->net[i].title) ||
+            (m = link_host(s->net[j].link, 0, &g)) == 0)
+            continue;
+        twin = 1;
+        for (k = 0; m == n && k < n && fold(g[k]) == fold(h[k]); k++) {
+        }
+        port |= m == n && k == n;
+    }
+    if (!twin)
+        return;
+    if (port)
+        n = link_host(s->net[i].link, 1, &h);
+    if (n < GSET_WHERE_MAX) {
+        memcpy(out, h, n);
+        out[n] = '\0';
+    } else { /* both ends of a very long one */
+        memcpy(out, h, 60);
+        memcpy(out + 60, "...", 3);
+        memcpy(out + 63, h + n - 60, 60);
+        out[123] = '\0';
+    }
+}
+
+void gset_net_shown(const gset *s, size_t i, char out[GSET_TITLE_MAX + 1])
+{
+    char where[GSET_WHERE_MAX], host[GSET_TITLE_MAX + 1];
+    const char *z;
+    gm_str t;
+    size_t n, w, head = 0, tail = 0;
+    out[0] = '\0';
+    if (i >= s->nnet)
+        return;
+    gset_net_where(s, i, where);
+    w = strlen(where);
+    if (w > 30u) { /* both ends of it */
+        head = 13u;
+        tail = 14u;
+        w = head + 3u + tail;
+    }
+    for (z = s->net[i].title; *z == '-' || *z == ' '; z++) {
+    }
+    n = gset_name_clean(z, out, GSET_TITLE_MAX + 1u - (w > 0 ? w + 3u : 0u));
+    if (n == 0) {
+        if (host_title(s->net[i].link, host) == 0)
+            memcpy(out, host, sizeof host);
+        return;
+    }
+    if (w == 0)
+        return;
+    gm_str_init(&t, out + n, GSET_TITLE_MAX + 1u - n);
+    gm_str_puts(&t, " (");
+    if (tail > 0) {
+        gm_str_putn(&t, where, head);
+        gm_str_puts(&t, "...");
+        gm_str_puts(&t, where + strlen(where) - tail);
+    } else {
+        gm_str_puts(&t, where);
+    }
+    gm_str_putc(&t, ')');
+}
+
+/* ---- the networks ------------------------------------------------------------------------- */
 
 int gset_net_add(gset *s, const gset_net *n)
 {
@@ -128,32 +326,6 @@ void gset_set_adapter_key(gset *s, int client, const char *network, uint32_t cid
     memcpy(s->adkey[s->nadkey].network, network, 65u);
     s->adkey[s->nadkey].cid = cid;
     s->nadkey++;
-}
-
-void gset_net_name(const gset_net *n, char *out, size_t cap)
-{
-    gset_net host;
-    const char *z = n->title;
-    size_t k = 0;
-    gset_net_init(&host, n->link);
-    while (*z == '-' || *z == ' ')
-        z++;
-    if (*z == '\0')
-        z = host.title;
-    for (; *z; z++) {
-        /* whole characters only */
-        size_t len = 1;
-        while (((unsigned char)z[len] & 0xc0u) == 0x80u)
-            len++;
-        if (k + len + 1u > cap)
-            break;
-        if ((unsigned char)*z >= 0x20 && *z != 0x7f) {
-            memcpy(out + k, z, len);
-            k += len;
-        }
-        z += len - 1u;
-    }
-    out[k] = '\0';
 }
 
 void gset_migrate(gset *s)
@@ -300,12 +472,16 @@ static void parse_line(gset *s, slice line)
             return;
         while (s->nnet < u) { /* net 3 before net 2: the gap fills in */
             gset_net_init(&s->net[s->nnet], NULL);
+            s->net[s->nnet].own_title = -1; /* until its line says */
             s->nnet++;
         }
         n = &s->net[u - 1u];
         if (slice_eq_cstr(k, "title")) {
             if (rest.n > 0 && rest.n <= GSET_TITLE_MAX && v2_text_valid(rest))
                 put_z(n->title, sizeof n->title, rest);
+        } else if (slice_eq_cstr(k, "title-own")) {
+            if (slice_eq_cstr(rest, "on") || slice_eq_cstr(rest, "off"))
+                n->own_title = slice_eq_cstr(rest, "on");
         } else if (slice_eq_cstr(k, "link")) {
             if (token_ok(rest, sizeof n->link - 1u))
                 put_z(n->link, sizeof n->link, rest);
@@ -374,7 +550,7 @@ static void parse_line(gset *s, slice line)
 
 int gset_parse(gset *s, const char *text, size_t n)
 {
-    size_t off = 0;
+    size_t off = 0, i;
     if (n > GSET_MAX)
         return -1;
     while (off < n) {
@@ -387,6 +563,14 @@ int gset_parse(gset *s, const char *text, size_t n)
             line.n--;
         parse_line(s, line);
         off = e + 1u;
+    }
+    for (i = 0; i < s->nnet; i++) {
+        /* from a client that did not say: its launcher only ever used the host */
+        gset_net *t = &s->net[i];
+        char host[GSET_TITLE_MAX + 1];
+        if (t->own_title < 0)
+            t->own_title = t->title[0] != '\0' && strcmp(t->title, NO_NAME) != 0 &&
+                           (host_title(t->link, host) != 0 || strcmp(host, t->title) != 0);
     }
     return 0;
 }
@@ -462,8 +646,10 @@ int gset_format(const gset *s, char *out, size_t cap)
         gm_str_puts(&t, v);                                                                                            \
         gm_str_putc(&t, '\n');                                                                                         \
     } while (0)
-        if (n->title[0])
+        if (n->title[0]) {
             NET_LINE("title", n->title);
+            NET_LINE("title-own", n->own_title ? "on" : "off");
+        }
         if (n->link[0])
             NET_LINE("link", n->link);
         if (n->cid) {

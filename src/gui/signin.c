@@ -10,6 +10,12 @@
  * SIGNIN_REFUSED, or SIGNIN_UNREACHABLE when no server answered about the
  * account, and the reason in DIR/run/signin.json, a status as map windows
  * write them (mapstat.h). No window; the password comes on standard input.
+ *
+ * openfsd-client --look: what does this network's server call itself, now?
+ * It connects, does not log in, and leaves what the server says of itself
+ * before any login in DIR/run/look.json. The launcher starts it beside a
+ * client that signs in with an account known to work, which tells the
+ * launcher nothing about the server.
  */
 #include <stdio.h>
 #include <string.h>
@@ -55,7 +61,8 @@ static void on_device(void *ud, int registered)
     (void)gset_save(&disk, w->o->dir);
 }
 
-static void result(const signin *w, int state, const char *reason, int offered)
+/* m: what the server said, NULL when it said nothing. */
+static void result(const signin *w, const char *leaf, int state, const char *reason, const gm_model *m)
 {
     gms_status st;
     char text[GMS_MAX], path[1100];
@@ -64,14 +71,17 @@ static void result(const signin *w, int state, const char *reason, int offered)
     memset(&st, 0, sizeof st);
     st.state = state;
     st.auth = -1;
-    st.p2p_offered = offered;
+    st.p2p_offered = m != NULL ? m->st.p2p_offered : -1;
+    if (m != NULL)
+        app_copy(st.network, sizeof st.network, m->st.network);
     app_copy(st.reason, sizeof st.reason, reason);
     n = gms_format(&st, text, sizeof text);
     gm_str_init(&s, path, sizeof path);
     gm_str_puts(&s, w->o->dir);
     gm_str_puts(&s, PLAT_SEP "run");
     (void)plat_mkdir(path);
-    gm_str_puts(&s, PLAT_SEP "signin.json");
+    gm_str_puts(&s, PLAT_SEP);
+    gm_str_puts(&s, leaf);
     if (n > 0 && s.n + 1u < sizeof path)
         (void)keys_private_write(path, text, (size_t)n);
 }
@@ -139,17 +149,48 @@ int signin_run(const gopts *o)
     }
     refused = !ok && m->st.refused;
     if (ok)
-        result(&w, GMS_ONLINE, "", m->st.p2p_offered);
+        result(&w, "signin.json", GMS_ONLINE, "", m);
     else
-        result(&w, GMS_FAILED,
+        result(&w, "signin.json", GMS_FAILED,
                s == NULL                    ? err
                : m->st.state == GM_FAILED && m->st.reason[0] ? m->st.reason
                                             : "the server does not answer",
-               -1);
+               NULL);
     if (s != NULL)
         gs_free(s);
     gm_free(m);
     crypto_wipe_mem(dev, sizeof dev);
     log_set_sink(NULL, NULL);
     return ok ? 0 : refused ? SIGNIN_REFUSED : SIGNIN_UNREACHABLE;
+}
+
+int look_run(const gopts *o)
+{
+    static signin w;
+    gs_config c;
+    gm_model *m;
+    gs *s;
+    char err[160];
+    int ok = 0;
+    long long t0;
+    w.o = o;
+    log_set_sink(sink, &w);
+    if (!o->have_dir || (m = gm_new()) == NULL)
+        return 2;
+    gs_config_defaults(&c);
+    c.link = o->link;
+    c.look = 1;
+    c.cid = 1; /* neither is sent */
+    c.label = "LOOK";
+    s = gs_new(&c, m, err, sizeof err);
+    t0 = loop_now_ms();
+    while (s != NULL && !ok && loop_now_ms() - t0 < TIMEOUT_MS && gs_pump(s, PUMP_MS) == 0)
+        ok = gs_looked(s);
+    if (ok)
+        result(&w, "look.json", GMS_ONLINE, "", m);
+    if (s != NULL)
+        gs_free(s);
+    gm_free(m);
+    log_set_sink(NULL, NULL);
+    return ok ? 0 : SIGNIN_UNREACHABLE;
 }

@@ -104,6 +104,10 @@ int gms_format(const gms_status *s, char *out, size_t cap)
     }
     if (s->p2p_offered >= 0)
         buf_puts(&b, s->p2p_offered ? ",\"p2p_offered\":true" : ",\"p2p_offered\":false");
+    if (s->network[0]) {
+        buf_puts(&b, ",\"network\":");
+        json_put_string(&b, s->network);
+    }
     buf_puts(&b, ",\"reason\":");
     json_put_string(&b, s->reason);
     buf_puts(&b, "}\n");
@@ -152,6 +156,8 @@ int gms_parse(gms_status *s, const char *text, size_t n)
         if (json_bool(&t[k], &on) == 0)
             s->p2p_offered = on;
     }
+    if ((k = json_get(t, 0, "network")) >= 0 && json_string(&t[k], s->network, sizeof s->network) != 0)
+        s->network[0] = '\0';
     if ((k = json_get(t, 0, "reason")) >= 0)
         (void)json_string(&t[k], s->reason, sizeof s->reason);
     return 0;

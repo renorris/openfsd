@@ -14,6 +14,7 @@
  * client could not be started.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "core/slice.h"
@@ -46,7 +47,7 @@ int main(int argc, char **argv)
     static gset s;
     gcs_out row[GAD_COUNT];
     gset_net n;
-    char pw[128], why[200], last[sizeof row[0].text + 16];
+    char pw[128], why[200], name[GSET_TITLE_MAX + 1], last[sizeof row[0].text + 16];
     uint64_t cid, most = 30, speed = 1;
     long long t0 = loop_now_ms();
     gadc *ch;
@@ -66,12 +67,16 @@ int main(int argc, char **argv)
     gset_defaults(&s);
     gset_net_init(&n, argv[3]);
     n.cid = (uint32_t)cid;
+    if (getenv("CLIENTS_NETWORK") != NULL) /* what the server calls itself */
+        (void)gset_net_named(&n, getenv("CLIENTS_NETWORK"));
     ch = gadc_new(argv[1], "v2.0.0", 0);
     c = ch != NULL ? gcl_new(argv[1], ch) : NULL;
     if (c == NULL)
         return 1;
     gcl_detect(c, &s, 0.0, 1);
-    if (gcl_start(c, i, &n, pw, 0.0, why, sizeof why) != 0) {
+    (void)gset_net_add(&s, &n);
+    gset_net_shown(&s, 0, name);
+    if (gcl_start(c, i, &n, name, pw, 0.0, why, sizeof why) != 0) {
         printf("not started: %s\n", why);
         return 1;
     }
@@ -95,7 +100,7 @@ int main(int argc, char **argv)
         if (row[i].state != tried && busy) { /* a second --launch in every state: it must start nothing */
             tried = row[i].state;
             printf("again while %s: %s\n", state_name(tried),
-                   row[i].enabled ? "the button is on" : gcl_start(c, i, &n, pw, now, why, sizeof why) != 0 ? why : "started");
+                   row[i].enabled ? "the button is on" : gcl_start(c, i, &n, name, pw, now, why, sizeof why) != 0 ? why : "started");
         }
         if (!busy && (begun || now > 1.0))
             break;

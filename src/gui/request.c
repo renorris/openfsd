@@ -128,3 +128,33 @@ int greq_match(const gset *s, const char *link, int *index)
     *index = moved;
     return GREQ_NET_MOVED;
 }
+
+static int put_n(char *out, size_t cap, size_t *at, char c, size_t n)
+{
+    if (cap < n + 1u || *at > cap - n - 1u)
+        return -1;
+    memset(out + *at, c, n);
+    *at += n;
+    out[*at] = '\0';
+    return 0;
+}
+
+int greq_quote(char *out, size_t cap, size_t *at, const char *arg)
+{
+    int quote = arg[0] == '\0' || strpbrk(arg, " \t\"") != NULL;
+    size_t bs = 0; /* backslashes seen just before: they count double before a quote */
+    if ((*at > 0 && put_n(out, cap, at, ' ', 1) != 0) || (quote && put_n(out, cap, at, '"', 1) != 0))
+        return -1;
+    for (; *arg; arg++) {
+        if (*arg == '\\') {
+            bs++;
+            continue;
+        }
+        if (put_n(out, cap, at, '\\', *arg == '"' ? 2u * bs + 1u : bs) != 0 || put_n(out, cap, at, *arg, 1) != 0)
+            return -1;
+        bs = 0;
+    }
+    if (put_n(out, cap, at, '\\', quote ? 2u * bs : bs) != 0)
+        return -1;
+    return quote ? put_n(out, cap, at, '"', 1) : 0;
+}

@@ -47,6 +47,11 @@ int greq_format(const greq *r, char *out, size_t cap);
 /* 0, or -1 (r->kind is GREQ_NONE). */
 int greq_parse(greq *r, const char *text, size_t n);
 
+/* One more argument (UTF-8) at the end of a Windows command line, out[*at],
+ * quoted so that CommandLineToArgvW and the C runtime split it into the same
+ * argument again. 0, or -1 when it does not fit. */
+int greq_quote(char *out, size_t cap, size_t *at, const char *arg);
+
 /* How a link stands to the saved networks: SAVED (*index has the same server
  * and key), MOVED (*index has the same key at another address), or NEW. */
 enum { GREQ_NET_NEW = 0, GREQ_NET_SAVED, GREQ_NET_MOVED };

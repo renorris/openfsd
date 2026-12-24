@@ -76,6 +76,9 @@ typedef struct {
     int sign_net;       /* the network it is for, -1 none */
     char sign_pw[128];  /* the password it was given */
     int sign_state;     /* GUI_SIGN_* of the selected network's last check */
+    /* what a server calls itself, asked without a login (--look) */
+    plat_proc *look;
+    char look_key[65];  /* the network asked */
     /* the password in use where the key store does not keep it: until the launcher closes */
     char pw[128];
     char pw_acct[80];   /* the account it is for (gset_secret_account) */
@@ -145,18 +148,18 @@ static void form_to_settings(launcher *a)
     gui_form *f = &a->g.form;
     gset_net *n;
     uint64_t cid = 0;
+    char was[GSET_TITLE_MAX + 1];
     if (a->set.sel < 0) {
         gset_net fresh;
         if (f->link[0] == '\0')
             return;
         gset_net_init(&fresh, f->link);
-        if (f->title[0] == '\0')
-            app_copy(f->title, sizeof f->title, fresh.title);
         if (gset_net_add(&a->set, &fresh) < 0)
             return;
         a->set.sel = (int)a->set.nnet - 1;
     }
     n = &a->set.net[a->set.sel];
+    app_copy(was, sizeof was, n->title);
     if (strcmp(n->link, f->link) != 0 && n->saved) {
         /* another network: what is in the key store is not for it */
         char acct[80];
@@ -166,16 +169,10 @@ static void form_to_settings(launcher *a)
     }
     if (strcmp(n->link, f->link) != 0)
         n->signed_in = n->p2p_there = 0;
-    if (f->title[0] == '\0' && f->link[0]) {
-        /* untitled: named after its link's host */
-        gset_net named;
-        gset_net_init(&named, f->link);
-        if (strcmp(named.title, "New network") != 0)
-            app_copy(f->title, sizeof f->title, named.title);
-    }
-    if (f->title[0])
-        app_copy(n->title, sizeof n->title, f->title);
-    app_copy(n->link, sizeof n->link, f->link);
+    gset_net_set_link(n, f->link);
+    if (strcmp(f->title, was) != 0) /* the user changed it, or emptied it */
+        gset_net_typed(n, f->title);
+    app_copy(f->title, sizeof f->title, n->title);
     if (slice_to_u64(slice_cstr(f->cid), 10, &cid) != 0 || cid > 0x7FFFFFFFu)
         cid = 0;
     if (n->cid != (uint32_t)cid && n->saved) {
@@ -268,7 +265,7 @@ static void login_password(launcher *a, char *out, size_t cap)
 static void remember_password(launcher *a, int i, const char *typed)
 {
     gset_net *n;
-    char acct[80], label[160];
+    char acct[80], label[160], name[GSET_TITLE_MAX + 1];
     gm_str s;
     if (i < 0 || (size_t)i >= a->set.nnet || net_account(a, i, acct) != 0)
         return;
@@ -284,14 +281,15 @@ static void remember_password(launcher *a, int i, const char *typed)
     if (typed[0] == '\0' || secret_store() == NULL)
         return;
     gm_str_init(&s, label, sizeof label);
+    gset_net_shown(&a->set, (size_t)i, name);
     gm_str_puts(&s, "openfsd: ");
-    gm_str_puts(&s, n->title);
+    gm_str_puts(&s, name);
     gm_str_puts(&s, " (CID ");
     gm_str_u64(&s, n->cid);
     gm_str_putc(&s, ')');
     if (plat_secret_set(acct, label, typed) == 0) {
         n->saved = 1;
-        log_msg(LOG_INFO, "client: saved the password for %s in %s", n->title, plat_secret_store());
+        log_msg(LOG_INFO, "client: saved the password for %s in %s", name, plat_secret_store());
     } else {
         log_msg(LOG_WARN, "client: cannot save the password in %s", plat_secret_store());
     }
@@ -441,15 +439,15 @@ static int sign_start(launcher *a, char *why, size_t cap)
     return 0;
 }
 
-/* What the check left about it, for one reading. */
-static void sign_result(const launcher *a, gms_status *st)
+/* What a check left in DIR/run/leaf, for one reading. */
+static void sign_result(const launcher *a, const char *leaf, gms_status *st)
 {
     char path[1100], text[GMS_MAX];
     FILE *f;
     size_t n;
     memset(st, 0, sizeof *st);
     st->p2p_offered = -1;
-    if (run_path(a, "signin.json", path, sizeof path) != 0 || (f = plat_fopen(path, "rb")) == NULL)
+    if (run_path(a, leaf, path, sizeof path) != 0 || (f = plat_fopen(path, "rb")) == NULL)
         return;
     n = fread(text, 1, sizeof text, f);
     fclose(f);
@@ -468,6 +466,65 @@ static void p2p_known(launcher *a, int i, int offered)
     save_settings(a);
 }
 
+/* The server of network i, where the user's account works, has said what it
+ * is called (settings.h: when that becomes the title). */
+static void server_named(launcher *a, int i, const char *name)
+{
+    gui_form *f = &a->g.form;
+    char was[GSET_TITLE_MAX + 1];
+    if (i < 0 || (size_t)i >= a->set.nnet)
+        return;
+    app_copy(was, sizeof was, a->set.net[i].title);
+    if (!gset_net_named(&a->set.net[i], name))
+        return;
+    if (i == a->set.sel && strcmp(f->title, was) == 0) /* else the user is typing one */
+        app_copy(f->title, sizeof f->title, a->set.net[i].title);
+    log_msg(LOG_INFO, "client: the network %s calls itself %s", was, a->set.net[i].title);
+    save_settings(a);
+}
+
+/* Ask the selected network's server what it is called now, if anybody wants
+ * to know: a client that is started with an account known to work does not
+ * tell. */
+static void look_start(launcher *a)
+{
+    const gset_net *n = a->set.sel >= 0 ? &a->set.net[a->set.sel] : NULL;
+    char self[1100], path[1100];
+    const char *argv[8];
+    size_t k = 0;
+    if (a->look != NULL || n == NULL || n->own_title || run_path(a, "look.json", path, sizeof path) != 0 ||
+        gset_network_of(n->link, a->look_key) != 0 || plat_self_path(self, sizeof self) != 0)
+        return;
+    (void)plat_remove(path);
+    argv[k++] = self;
+    argv[k++] = "--look";
+    argv[k++] = "--quiet";
+    argv[k++] = "--config";
+    argv[k++] = a->o->dir;
+    argv[k++] = "--link";
+    argv[k++] = n->link;
+    argv[k] = NULL;
+    a->look = plat_spawn_input(argv, "", 0);
+}
+
+static void look_poll(launcher *a)
+{
+    gms_status st;
+    char net[65];
+    size_t i;
+    int code;
+    if (a->look == NULL || plat_poll(a->look, &code) == 0)
+        return;
+    a->look = NULL;
+    sign_result(a, "look.json", &st);
+    for (i = 0; code == 0 && i < a->set.nnet; i++)
+        if (a->set.net[i].signed_in == 1 && gset_network_of(a->set.net[i].link, net) == 0 &&
+            strcmp(net, a->look_key) == 0) {
+            p2p_known(a, (int)i, st.p2p_offered);
+            server_named(a, (int)i, st.network);
+        }
+}
+
 /* The check's outcome, if it has one. 1 when anything changed. */
 static int sign_poll(launcher *a)
 {
@@ -480,9 +537,10 @@ static int sign_poll(launcher *a)
     a->sign = NULL;
     a->sign_net = -1;
     reload_devices(a);
-    sign_result(a, &st);
+    sign_result(a, "signin.json", &st);
     p2p_known(a, i, st.p2p_offered);
     if (code == 0) {
+        server_named(a, i, st.network);
         login_worked(a, i, a->sign_pw);
         if (here) {
             a->sign_state = GUI_SIGN_OK;
@@ -564,7 +622,7 @@ static int open_map(launcher *a, char *why, size_t cap)
     size_t k = 0, n;
     uint64_t cid = 0;
     gm_str s;
-    char label[V2_LABEL_MAX + 1u];
+    char label[V2_LABEL_MAX + 1u], title[GSET_TITLE_MAX + 1];
     int i;
     plat_proc *p;
     if (form_check(a, &cid, why, cap) != 0)
@@ -602,9 +660,12 @@ static int open_map(launcher *a, char *why, size_t cap)
         argv[k++] = "--name";
         argv[k++] = f->name;
     }
-    if (f->title[0]) {
+    title[0] = '\0';
+    if (i >= 0)
+        gset_net_shown(&a->set, (size_t)i, title);
+    if (title[0]) {
         argv[k++] = "--title";
-        argv[k++] = f->title;
+        argv[k++] = title;
     }
     argv[k++] = "--p2p";
     argv[k++] = gset_p2p_name(f->p2p);
@@ -640,7 +701,7 @@ static int open_map(launcher *a, char *why, size_t cap)
     } else {
         plat_release(p);
     }
-    log_msg(LOG_INFO, "client: opened a map on %s as %s", f->title[0] ? f->title : f->link, label);
+    log_msg(LOG_INFO, "client: opened a map on %s as %s", title[0] ? title : f->link, label);
     return 0;
 }
 
@@ -670,8 +731,10 @@ static void map_poll(launcher *a, double now)
             changed = 1;
         a->map_seen[i] = state;
         l->map[i] = shown;
-        if (state == GMS_ONLINE)
+        if (state == GMS_ONLINE) {
             p2p_known(a, (int)i, st.p2p_offered);
+            server_named(a, (int)i, st.network);
+        }
         if ((int)i == a->set.sel) {
             gm_str s;
             gm_str_init(&s, l->map_text, sizeof l->map_text);
@@ -727,7 +790,7 @@ static void map_poll(launcher *a, double now)
 static void want_step(launcher *a, double now)
 {
     gui_lwin *g = &a->g;
-    char pw[128], why[200], net[65];
+    char pw[128], why[200], net[65], name[GSET_TITLE_MAX + 1];
     gadc_view v;
     int i = a->want;
     if (i < 0 || a->sign != NULL || a->set.sel < 0)
@@ -773,8 +836,11 @@ static void want_step(launcher *a, double now)
         return;
     }
     a->want = -1;
-    if (gcl_start(a->cl, i, &a->set.net[a->set.sel], pw, now, why, sizeof why) != 0)
+    gset_net_shown(&a->set, (size_t)a->set.sel, name);
+    if (gcl_start(a->cl, i, &a->set.net[a->set.sel], name, pw, now, why, sizeof why) != 0)
         app_copy(g->form_error, sizeof g->form_error, why);
+    else
+        look_start(a);
     crypto_wipe_mem(pw, sizeof pw);
 }
 
@@ -904,7 +970,7 @@ static void join_link(launcher *a, const char *link)
     l->join_kind = m == GREQ_NET_MOVED ? GUI_JOIN_MOVED : GUI_JOIN_NEW;
     if (m == GREQ_NET_MOVED) {
         const char *p = strstr(a->set.net[i].link, "://");
-        app_copy(l->join_name, sizeof l->join_name, a->set.net[i].title);
+        gset_net_shown(&a->set, (size_t)i, l->join_name);
         app_copy(l->join_was, sizeof l->join_was, p != NULL ? p + 3 : "");
         l->join_was[strcspn(l->join_was, "#")] = '\0';
     }
@@ -930,7 +996,7 @@ static void join_yes(launcher *a)
     g->launch.page = GUI_PAGE_NET;
     if (g->launch.join_kind == GUI_JOIN_MOVED) {
         if (greq_match(&a->set, f->link, &i) == GREQ_NET_MOVED) {
-            app_copy(a->set.net[i].link, sizeof a->set.net[i].link, f->link); /* the key is the same: so is the account */
+            gset_net_set_link(&a->set.net[i], f->link); /* the key is the same: so is the account */
             gset_net_select(&a->set, i);
             net_to_form(a);
             save_settings(a);
@@ -1023,8 +1089,11 @@ static int poll(launcher *a, double now)
     a->poll_next = now + POLL_S;
     l->nnet = (int)a->set.nnet;
     l->sel = a->set.sel;
-    for (i = 0; i < a->set.nnet && i < GUI_NETS; i++)
+    look_poll(a);
+    for (i = 0; i < a->set.nnet && i < GUI_NETS; i++) {
         app_copy(l->title[i], sizeof l->title[i], a->set.net[i].title);
+        gset_net_where(&a->set, i, l->where[i]);
+    }
     app_copy(l->store, sizeof l->store, secret_store() != NULL ? secret_store() : "");
     l->saved = a->set.sel >= 0 && a->set.net[a->set.sel].saved;
     map_poll(a, now);
@@ -1514,6 +1583,8 @@ int launcher_run(const gopts *o)
             plat_release(a.child[k]);
     }
     sign_stop(&a);
+    if (a.look != NULL)
+        plat_kill(a.look);
     gui_launcher_free(&a.g);
     gb_close(a.b);
 early: /* no window */

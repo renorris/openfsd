@@ -131,6 +131,8 @@ static void write_status(mapwin *w, int closing)
     memset(&st, 0, sizeof st);
     st.auth = -1;
     st.p2p_offered = w->g.s != NULL ? w->m->st.p2p_offered : -1;
+    if (w->g.s != NULL)
+        app_copy(st.network, sizeof st.network, w->m->st.network);
     if (closing)
         st.state = GMS_CLOSED;
     else if (w->g.slow)

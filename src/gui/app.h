@@ -38,6 +38,7 @@ typedef struct {
     greq req;            /* --url LINK, --launch ID: what this start is for */
     /* the sign-in check */
     int sign_in;
+    int look;            /* no login: what the server calls itself */
     /* a map window */
     int map;
     int have_center, have_range;
@@ -49,6 +50,7 @@ int launcher_run(const gopts *o);
 int mapwin_run(const gopts *o);
 enum { SIGNIN_REFUSED = 1, SIGNIN_UNREACHABLE = 4 }; /* its exit codes, besides 0 and 2 (usage) */
 int signin_run(const gopts *o);
+int look_run(const gopts *o); /* 0, or SIGNIN_UNREACHABLE */
 /* Leave a request for the launcher that runs on dir. 0 or -1. */
 int app_forward(const char *dir, const greq *r);
 

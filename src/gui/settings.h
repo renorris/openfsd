@@ -19,7 +19,9 @@
  *                                              this build's own release)
  *                  update-skip <version>       a release not to offer again
  *                  net <n> <key> <value>       a saved network of the launcher (n from
- *                                              1): title, link, cid, name, label, p2p,
+ *                                              1): title, title-own on|off (the user
+ *                                              typed it: the server's name does not
+ *                                              replace it), link, cid, name, label, p2p,
  *                                              p2p-group, remember on|off,
  *                                              saved on|off, signed on|off,
  *                                              p2p-offered on|off (what the
@@ -61,6 +63,7 @@
 
 typedef struct {
     char title[GSET_TITLE_MAX + 1]; /* what the launcher calls it */
+    int own_title;                  /* the user typed that: nothing else changes it */
     char link[512];
     uint32_t cid;
     char real_name[65];
@@ -121,12 +124,37 @@ void gset_set_adapter_key(gset *s, int client, const char *network, uint32_t cid
 int gset_net_add(gset *s, const gset_net *n);
 void gset_net_remove(gset *s, size_t i);
 void gset_net_select(gset *s, int i);
-/* The network's name for another program: its title, else the join link's
- * host; no control characters, no leading '-' or space, cut to fit whole
- * characters. */
-void gset_net_name(const gset_net *n, char *out, size_t cap);
 /* A new network's defaults, titled after the join link's host if it has one. */
 void gset_net_init(gset_net *n, const char *link);
+/* A network's title is the join link's host until its server has said what
+ * it is called, at the first sign-in that works, and then that name, also
+ * when it changes; unless the user has typed one.
+ *
+ * named: the server says `name`. It is a stranger's: gset_name_clean makes
+ * it a title. Nothing changes when the user has a title of their own, or
+ * the name says nothing: "", or "openfsd", which servers of earlier releases
+ * say whatever they are called. 1 if the title changed.
+ * typed: what the title field holds: "" goes back to the server's own.
+ * set_link: another join link: a title that is not the user's own does not
+ * outlive the network (its key) or the host it came from. */
+int gset_net_named(gset_net *n, const char *name);
+void gset_net_typed(gset_net *n, const char *title);
+void gset_net_set_link(gset_net *n, const char *link);
+/* One line of text to show, from text by anybody: valid UTF-8, a space for
+ * every run of spaces and line ends, no control characters and nothing
+ * invisible or that turns the direction of the text around it, at most
+ * cap - 1 bytes of whole characters. Its length. */
+size_t gset_name_clean(const char *in, char *out, size_t cap);
+/* Two networks may have the same name (anybody can call theirs anything).
+ * Then an address tells network i from the others: the join link's host, or
+ * host:port if that is the same too. "" when its title is the only one like
+ * it (ASCII case ignored). */
+#define GSET_WHERE_MAX 128u
+void gset_net_where(const gset *s, size_t i, char out[GSET_WHERE_MAX]);
+/* Network i's name for another window or program: its title, else the host,
+ * with that address behind it: "OPENFSD (fsd.example.org)". Clean as above,
+ * no leading '-', and at most GSET_TITLE_MAX bytes: the title is cut first. */
+void gset_net_shown(const gset *s, size_t i, char out[GSET_TITLE_MAX + 1]);
 /* The name a network's password has in the OS key store ("NETWORK:CID",
  * NETWORK as in gset_network_of): 0, or -1 without a valid link and CID. */
 int gset_secret_account(const gset_net *n, char out[80]);

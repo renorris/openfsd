@@ -31,10 +31,12 @@ static const struct {
 } FONTS[GB_FONTS] = {{GF_REGULAR, 14.0f}, {GF_SEMIBOLD, 14.0f}, {GF_SEMIBOLD, 20.0f}, {GF_REGULAR, 12.0f},
                      {GF_MONO, 12.0f}};
 
-/* What the fonts are baked with: Latin-1, then the punctuation, arrows and
- * marks the screens use (dashes, bullet, ellipsis, arrows, minus, triangles,
- * dot, check). */
-static const nk_rune GLYPHS[] = {0x0020, 0x00FF, 0x2010, 0x2027, 0x2190, 0x2193, 0x2212, 0x2212, 0x25B2, 0x25B2,
+/* What the fonts are baked with: the letters of European languages, which
+ * networks and people have in their names (Latin, Greek, Cyrillic), then the
+ * punctuation, arrows and marks the screens use (dashes, bullet, ellipsis,
+ * arrows, minus, triangles, dot, check). Anything else shows as "?". */
+static const nk_rune GLYPHS[] = {0x0020, 0x017F, 0x0218, 0x021B, 0x0386, 0x03CE, 0x0400, 0x045F,
+                                 0x0490, 0x0491, 0x1E80, 0x1E85, 0x2010, 0x2027, 0x2190, 0x2193, 0x2212, 0x2212, 0x25B2, 0x25B2,
                                  0x25BC, 0x25BC, 0x25CF, 0x25CF, 0x2713, 0x2713, 0};
 
 struct vtx {
