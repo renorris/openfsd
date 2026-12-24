@@ -19,6 +19,7 @@ make hooks      # once per clone: the pre-commit hook adds those headers to stag
 make ctl-check  # install.sh (openfsdctl) against this tree: lint, helpers, what it relies on
 make adapter-lib      # the adapter library for this host; make adapter-windows: openfsd_adapter.dll, x86 and x64
 make clients-check adapters-check   # the launcher and the adapter channel against fake adapters
+make web-check  # the overview page's script (live.js) against a stand-in for the page and the stream; needs node
 make pixelformat-check  # the one change to the vendored GLFW: nothing differs where there is a graphics driver
 make adapter-probe    # build/adapter-probe: another pilot or controller, scripted (tests/adapter/probe.c)
 make dist       # dist/openfsd-linux-ARCH.tar.gz, the bundle install.sh installs
@@ -27,7 +28,8 @@ make PG=1 test  # also build the PostgreSQL backend (libpq); OPENFSD_TEST_PG=con
 ```
 
 A change is done when `make test`, `make asan` and `make windows` all pass with `-Werror`
-(and `make ctl-check` when it touches anything `install.sh` relies on).
+(and `make ctl-check` when it touches anything `install.sh` relies on, `make web-check` when it touches the
+overview page or its script).
 
 ## Layout and dependency direction
 
@@ -73,6 +75,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tests/cluster/` | cluster drills with real processes (`drill.sh`) and their driver (`make build/cluster-driver`) | anything |
 | `tests/roles/` | role drills with real processes, netem and partitions (`drill.sh`) and their client probe (`make roles-probe`) | anything |
 | `tests/fixtures/` | golden inputs: FSD packets, v2 messages/state/motion/transport (with their independent encoders `gen.py`), crypto test vectors, JWTs, legacy databases | — |
+| `tests/web/` | `live_check.js` (`make web-check`): runs `src/web/static/live.js` without a browser; people come, move, change and go, the stream breaks and comes back | node |
 | `tests/contract/`, `tests/crash/` | `make contract` (`openapi_check.py`: a running binary against `docs/api/openapi.yaml`) and `make crash-test` (`crash_restart.py`) | python3 |
 | `tests/ops/` | `check-metrics.sh` (every metric the alert rules and dashboard use is served by a running binary) and `promtool test rules` cases for the alerts | — |
 | `deploy/` | systemd unit, launchd plist, Prometheus alert rules, Grafana dashboard, `release.conf` (`min_upgrade_from` for the release workflow) | — |

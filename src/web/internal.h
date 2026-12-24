@@ -190,6 +190,8 @@ void live_free(web *w);
 void put_online_json(buf *b, const fsd_online *o, const char *server_ident);
 /* pages.c */
 int pages_route(web *w, http_req *r);
+/* Answer with a page that only says something: title (a few words), text. */
+void pages_note(web *w, http_req *r, int status, const char *title, const char *text);
 /* ops.c: /healthz, /readyz, /metrics */
 int ops_route(web *w, http_req *r);
 /* assets.c */

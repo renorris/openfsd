@@ -196,6 +196,34 @@ void peer_drain(fsd_server *srv, session *s)
     }
 }
 
+/* Why a peer is being closed, as its user will read it: UTF-8, or Latin-1
+ * from an FSD line. Control bytes are left out and it is cut at a character. */
+void peer_set_why(session *s, slice text, int latin1)
+{
+    enum { WHY_MAX = 200 };
+    char *o = malloc(WHY_MAX + 1u);
+    size_t i, n = 0;
+    if (o == NULL)
+        return;
+    for (i = 0; i < text.n; i++) {
+        unsigned char b = (unsigned char)text.p[i];
+        size_t more = b < 0x80 ? 0 : latin1 ? 1u : b >= 0xF0 ? 3u : b >= 0xE0 ? 2u : b >= 0xC0 ? 1u : 0u;
+        if (b < 0x20 || b == 0x7F)
+            continue;
+        if (n + 1u + more > WHY_MAX)
+            break;
+        if (latin1 && b >= 0x80) {
+            o[n++] = (char)(0xC0u | (b >> 6));
+            o[n++] = (char)(0x80u | (b & 0x3Fu));
+        } else {
+            o[n++] = (char)b;
+        }
+    }
+    o[n] = '\0';
+    free(s->peer_why);
+    s->peer_why = o;
+}
+
 void peer_close_pending(fsd_server *srv)
 {
     while (srv->peer_close) {
@@ -203,7 +231,7 @@ void peer_close_pending(fsd_server *srv)
         srv->peer_close = s->peer_next;
         s->peer_next = NULL;
         if (!s->dead)
-            sess_close(s, "closed");
+            sess_close(s, s->peer_why ? s->peer_why : "closed");
     }
 }
 

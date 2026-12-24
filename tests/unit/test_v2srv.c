@@ -46,6 +46,7 @@ struct tcl {
     v2c *c;
     sim_node *n;
     int online, resumed, failed, fail_code, killed, offline, failovers;
+    char kill_why[257];
     uint64_t session;
     /* flying: position at fly_t0 and velocity north (m/s) */
     int fly;
@@ -197,7 +198,10 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
         t->failed++;
         t->fail_code = ev->code;
         break;
-    case V2C_EV_KILLED: t->killed++; break;
+    case V2C_EV_KILLED:
+        t->killed++;
+        snprintf(t->kill_why, sizeof t->kill_why, "%s", ev->text ? ev->text : "");
+        break;
     case V2C_EV_OFFLINE: t->offline++; break;
     case V2C_EV_FAILOVER: t->failovers++; break;
     case V2C_EV_BIND: t->binds++; break;
@@ -1935,6 +1939,53 @@ static void test_fsd_pressure(void)
     fx_end(&f);
 }
 
+/* What the website and the API say to a v2 session arrives as it was written,
+ * and someone who is kicked is told why, whoever does it. */
+static void test_server_words(void)
+{
+    static const char words[] = "Gr\xc3\xbc\xc3\x9f" "e, \xd0\x9c\xd0\xb8\xd1\x80";
+    fx f;
+    fsd_online o;
+    tclient sup;
+    long long until;
+    T_CASE("v2srv words of the server: messages and the reason of a kick");
+    if (fx_begin(&f) != 0)
+        return;
+    fx_client(&f, "DLH1", 1001);
+    fx_client(&f, "DLH2", 1001);
+    fx_client(&f, "DLH3", 1001);
+    T_ASSERT(fx_wait_online(&f, 3));
+    T_EQ_INT(fsd_message(f.e.srv, slice_cstr("DLH1"), words), 0);
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (f.t[0].ntexts == 0 && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_ASSERT(strncmp(f.t[0].texts, words, sizeof words - 1u) == 0);
+    T_EQ_INT((long long)f.t[0].text_from, 0);
+    fsd_broadcast(f.e.srv, "to all");
+    until = loop_now_ms() + FX_WAIT_MS;
+    while ((f.t[0].ntexts < 2 || f.t[1].ntexts == 0) && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_STR(f.t[1].texts, "to all|");
+    /* from the website */
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("DLH1"), &o), 0);
+    T_EQ_INT(fsd_kick_id(f.e.srv, o.id, words), 0);
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (f.t[0].killed == 0 && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_STR(f.t[0].kill_why, words);
+    T_ASSERT(fsd_find(f.e.srv, slice_cstr("DLH1"), &o) != 0);
+    /* from a plaintext supervisor, in Latin-1 */
+    login_atc(&f.e, &sup, "SUP1", 1000, 11);
+    tc_send(&f.e, &sup, "$!!SUP1:DLH2:Gr\xfc" "nde");
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (f.t[1].killed == 0 && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_STR(f.t[1].kill_why, "Gr\xc3\xbc" "nde");
+    T_EQ_INT(f.t[2].killed, 0);
+    tc_close(&sup);
+    fx_end(&f);
+}
+
 /* Fast lines of a v2 aircraft: they come while a plaintext pilot is close,
  * and stop when it is not. */
 static void test_fsd_fast(void)
@@ -3275,6 +3326,7 @@ void suite_v2srv(void)
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
     run_case("fsd_pressure", test_fsd_pressure);
+    run_case("server_words", test_server_words);
     run_case("fsd_fast", test_fsd_fast);
     run_case("fsd_agl", test_fsd_agl);
     run_case("fsd_ground", test_fsd_ground);

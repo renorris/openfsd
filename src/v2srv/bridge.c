@@ -162,6 +162,17 @@ static void position_line(v2srv *v, v2s_sess *s, const v2_motion *m, int fast)
     v2s_bridge_lines(s->peer, v->lb.p, v->lb.len);
 }
 
+/* How often FSD hears where a v2 aircraft is. With no plaintext client online
+ * (real) that is for the overview page and the data feeds: as often, unless so
+ * many are online that it would cost the server for nobody's benefit. */
+uint32_t v2s_fsd_pos_ms(const v2srv *v, int real)
+{
+    uint32_t ms = (uint32_t)(((uint64_t)v->nonline + v->ndemo_up) * 1000u / V2S_FSD_IDLE_POS_PER_S);
+    if (real || ms < V2S_FSD_POS_MS)
+        return V2S_FSD_POS_MS;
+    return ms < V2S_FSD_IDLE_POS_MAX_MS ? ms : V2S_FSD_IDLE_POS_MAX_MS;
+}
+
 void v2s_bridge_positions(v2srv *v)
 {
     v2s_sess *s;
@@ -186,7 +197,7 @@ void v2s_bridge_positions(v2srv *v)
         if (fast) {
             s->next_fsd_fast = now + V2S_FSD_FAST_MS;
         } else {
-            s->next_fsd_pos = now + (real ? V2S_FSD_POS_MS : V2S_FSD_IDLE_POS_MS);
+            s->next_fsd_pos = now + v2s_fsd_pos_ms(v, real);
             s->next_fsd_fast = now + V2S_FSD_FAST_MS;
         }
     }
@@ -243,6 +254,23 @@ static void on_peer_line(void *ud, void *user, const char *line, size_t n)
     (void)v2s_send(s, &res.msg);
 }
 
+/* The website or the API wrote to a session, or to everyone. */
+static void on_peer_text(void *ud, void *user, const char *text)
+{
+    v2s_sess *s = user;
+    v2_msg m;
+    (void)ud;
+    if (s == NULL || s->magic != V2S_SESS_MAGIC || s->state != VS_ONLINE)
+        return; /* a demo aircraft hears nothing */
+    v2_msg_init(&m, V2_MSG_TEXT);
+    m.u.text.from = 0; /* the server */
+    m.u.text.to.kind = V2_DEST_SESSION;
+    m.u.text.to.session = s->id;
+    m.u.text.text = slice_cstr(text);
+    if (v2_text_valid(m.u.text.text))
+        (void)v2s_send(s, &m);
+}
+
 static void on_peer_closed(void *ud, void *user, const char *why)
 {
     v2s_sess *s = user;
@@ -258,9 +286,11 @@ static void on_peer_closed(void *ud, void *user, const char *why)
         v2_msg_init(&m, V2_MSG_KILL);
         m.u.kill.target = s->id;
         m.u.kill.reason = slice_cstr(why ? why : "");
+        if (!v2_text_valid(m.u.kill.reason))
+            m.u.kill.reason = slice_cstr("");
         (void)v2s_send(s, &m);
         s->srv->st.kicks++;
-        v2s_close(s, V2_UNBIND_KILLED, why ? why : "removed by FSD");
+        v2s_close(s, V2_UNBIND_KILLED, "kicked"); /* why does not outlive this call */
     }
 }
 
@@ -438,6 +468,7 @@ void v2s_bridge_init(v2srv *v)
     h.ud = v;
     h.line = on_peer_line;
     h.closed = on_peer_closed;
+    h.text = on_peer_text;
     h.client_login = on_client_login;
     h.client_logout = on_client_logout;
     h.client_position = on_client_position;

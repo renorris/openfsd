@@ -299,6 +299,8 @@ void handle_kill(fsd_server *srv, session *s, const fsd_packet *p)
     b = fwd(srv, p);
     sess_send(victim, b->p, b->len);
     log_info("fsd: %s killed %s", s->callsign, victim->callsign);
+    if (victim->is_peer && fsd_rest(p, 2).n > 0)
+        peer_set_why(victim, fsd_rest(p, 2), 1);
     sess_close_after_flush(victim, "killed");
 }
 
