@@ -50,6 +50,17 @@ The adapter goes beside the openfsd client, never into your client's own folder.
   Where the scenery of two pilots differs, others may look a little high or low until just before they touch down.
 -->
 
+<!-- note:vrc, for when its row says yes ("Yes, version 1.3.0"):
+- **VRC:** in a start from the openfsd client
+  - install VRC once for each Windows user. Without its settings file it says *Could not read INI file!* and offers
+    no profile;
+  - traffic appears once a sector file is open (*File > Open Sector*), because VRC takes your place from it;
+  - tick *PRIM* for your frequency in the Communications panel before you send text on the radio;
+  - VRC does not look for a new version of itself;
+  - while the title says *Reconnecting*, your session is kept: aircraft fly on for 15 seconds, then stand still until
+    the connection is back.
+-->
+
 <!-- note:euroscope, for when its row says yes:
 - **EuroScope:** the mode where several windows share one connection is not available with openfsd.
 -->
