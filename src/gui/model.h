@@ -370,6 +370,13 @@ double gm_pace_gap(const gm_pace *p, double frame_s);
 /* A map this slow helps nobody: known after a few frames. */
 int gm_pace_slow(const gm_pace *p);
 
+/* One axis of a window that has to be on the screen as a whole: *at and *size
+ * are its content, before and after are its frame's borders on either side,
+ * from and len the part of the screen that is free (without the taskbar). It
+ * gets smaller only when it does not fit, never below min; then it moves no
+ * further than it must. The near edge, where a title bar is, wins. */
+void gm_fit(int *at, int *size, int before, int after, int min, int from, int len);
+
 /* Convert a pose: degrees, feet, knots. */
 void gm_pose_to(const v2_pose *p, double *lat, double *lon, double *alt_ft, double *gs_kt, double *trk_deg,
                 double *hdg_deg, double *vs_fpm);

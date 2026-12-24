@@ -698,6 +698,31 @@ static void test_pick_filter_anim(void)
     m->tr[0].on_screen = 0; /* off the screen it does not count */
     T_EQ_INT(gm_anim_interval_ms(m, &v), -1);
     {
+        /* a window on the screen: 1080 pixels high, 60 of them the taskbar's, at 150 % */
+        static const struct {
+            int at, size, min, want_at, want_size;
+        } f[] = {
+            {100, 800, 520, 100, 800},   /* it fits: where it is, as it is */
+            {300, 800, 520, 208, 800},   /* its end is under the taskbar */
+            {-20, 800, 520, 45, 800},    /* its title bar is off the screen */
+            {150, 1020, 520, 45, 963},   /* too big: all there is */
+            {150, 1020, 1000, 45, 1000}, /* but never below its least size, and the title bar stays */
+        };
+        size_t k;
+        for (k = 0; k < sizeof f / sizeof f[0]; k++) {
+            int at = f[k].at, size = f[k].size;
+            gm_fit(&at, &size, 45, 12, f[k].min, 0, 1020);
+            T_EQ_INT(at, f[k].want_at);
+            T_EQ_INT(size, f[k].want_size);
+        }
+        {
+            int at = 50, size = 400; /* a screen to the left of the first, below its top */
+            gm_fit(&at, &size, 8, 8, 100, -1920, 1920);
+            T_EQ_INT(at, -408);
+            T_EQ_INT(size, 400);
+        }
+    }
+    {
         /* with a graphics driver nothing is measured, and the pace is the screen's */
         gm_pace p = {0, 0.0};
         int k;
