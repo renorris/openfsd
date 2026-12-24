@@ -9,7 +9,8 @@
 Waits until TEXT is on the screen, notes the screen in LOG, presses KEYS (enter, esc, up, down, space, clear, or
 text to type; several with commas), and goes on with the next one. After the last one the program has to end by
 itself: one that waits for a key nobody expected fails. What it prints outside its screens goes to stdout.
-The status is the program's. Python standard library only.
+The status is the program's. KEYS "hangup": the connection is lost as soon as TEXT is there, and the status is
+129. Python standard library only.
 """
 
 import fcntl
@@ -54,6 +55,11 @@ def main():
             if not data:
                 break
             seen += data.decode("utf-8", "replace")
+            if steps and steps[0][1] == "hangup" and steps[0][0] in screen():  # a screen that keeps moving
+                out.write(f"{screen()}\n---- hangup\n")
+                os.close(fd)
+                os.waitpid(pid, 0)
+                sys.exit(129)
         elif steps and steps[0][0] in screen():  # drawn, and quiet
             text, keys = steps.pop(0)
             out.write(f"{screen()}\n---- {keys}\n")
