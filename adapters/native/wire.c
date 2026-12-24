@@ -59,6 +59,8 @@ int oan_opts_parse(int argc, char *const *argv, const oan_product *p, oan_opts *
             o->headless = 1;
         } else if (strcmp(a, "--no-dialogs") == 0) {
             o->no_dialogs = 1;
+        } else if (strcmp(a, "--no-prepare") == 0) {
+            o->no_prepare = 1;
         } else if (text == NULL && !number) {
             (void)snprintf(why, cap, "unknown option %.100s", a);
             return -1;
@@ -333,7 +335,7 @@ static void put_u64(buf *b, const char *key, uint64_t v)
     buf_put_u64(b, v);
 }
 
-void oan_status_json(buf *b, const oan_status *s, int stopped, const char *error)
+void oan_status_json(buf *b, const oan_status *s, int stopped, const char *error, const char *preparing)
 {
     buf_putc(b, '{');
     put_bool(b, "attached", s->attached != 0);
@@ -355,6 +357,11 @@ void oan_status_json(buf *b, const oan_status *s, int stopped, const char *error
     put_bool(b, "stopped", stopped);
     buf_puts(b, ",\"error\":");
     json_put_string(b, error != NULL ? error : "");
+    if (preparing != NULL) {
+        put_bool(b, "preparing", 1);
+        buf_puts(b, ",\"message\":");
+        json_put_string(b, preparing);
+    }
     buf_puts(b, "}\n");
 }
 
@@ -372,7 +379,12 @@ void oan_unsupported_text(const oan_product *p, char *out, size_t cap)
             buf_puts(&b, i + 1u == p->nbuilds ? " and " : ", ");
         buf_puts(&b, p->builds[i].version);
     }
-    buf_puts(&b, ".");
+    buf_puts(&b, ". ");
+    if (p->unsupported != NULL) {
+        buf_puts(&b, p->unsupported);
+        buf_puts(&b, " ");
+    }
+    buf_puts(&b, "If yours is newer: the openfsd app installs support for new versions by itself once there is some.");
     (void)snprintf(out, cap, "%.*s", (int)b.len, b.len ? b.p : "");
     buf_free(&b);
 }

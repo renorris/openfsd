@@ -11,7 +11,6 @@
 #define YAW_MAX V2_RATE_PER_DEG(6)     /* a derived turn rate beyond 6 deg/s is noise */
 #define TURN_MIN_GS_CMS 1500           /* derive turns only when moving (15 m/s) */
 #define REST_CMS 26                    /* 0.5 kt */
-#define AIRBORNE_AGL_MIN_E2 20000      /* 200 ft: see lnk_down_line */
 #define TELEPORT_BASE_CM 100000        /* 1 km beyond what the speed explains */
 
 static int32_t clamp(int64_t v, int32_t lim) { return v < -lim ? -lim : v > lim ? lim : (int32_t)v; }
@@ -158,17 +157,6 @@ int lnk_down_line(buf *out, slice name, const v2_motion *m, uint32_t now, int ki
     } else if (k == V2_POS_PILOT) {
         p.flags = V2_POS_HAS_PDELTA; /* VRC needs all ten fields */
         p.pdelta_ft = pdelta_ft;
-    } else {
-        /* v2 has no height above ground: 0 on the ground (receivers place
-         * it on their own terrain, as v2 does); in the air the altitude, at
-         * least 200 ft, so xPilot never takes an airborne aircraft's AGL for
-         * terrain data (it does below 100 ft). */
-        p.flags = V2_POS_HAS_NOSE_GEAR;
-        p.nose_gear_e2 = 0;
-        if (m->flags & V2_MF_ON_GROUND)
-            p.agl_ft_e2 = 0;
-        else
-            p.agl_ft_e2 = p.alt_ft_e2 > AIRBORNE_AGL_MIN_E2 ? p.alt_ft_e2 : AIRBORNE_AGL_MIN_E2;
     }
     return v2_fsd_put_position(out, name, &p) == 0 && !out->err ? 0 : -1;
 }

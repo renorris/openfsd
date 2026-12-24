@@ -39,7 +39,9 @@ ExecStart=/usr/local/bin/openfsd
 WorkingDirectory=/var/lib/openfsd
 LimitNOFILE=65536
 
-# Unprivileged, with its own writable state directory and nothing else.
+# Unprivileged, with its own writable state directory and nothing else. This
+# holds for curl too, which openfsd runs to fetch weather reports: it needs
+# nothing that is closed off here (DNS and HTTPS out are allowed).
 DynamicUser=yes
 StateDirectory=openfsd
 StateDirectoryMode=0700

@@ -215,6 +215,7 @@ static void test_observer(void)
     T_ASSERT(run_until(&f, dev_seen, NULL));
     T_EQ_INT(f.dev_registered, 1);
     T_EQ_INT(f.m->st.device_registered, 1);
+    T_EQ_INT(f.m->st.p2p_offered, 0); /* this server has it off, as they do by default */
 
     /* the traffic: every pilot, with its type (from its flight plan), moving */
     T_ASSERT(run_until(&f, traffic_shown, NULL));

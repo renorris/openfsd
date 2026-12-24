@@ -83,8 +83,9 @@ Network time is the server's clock as the transport's time sync estimates it
 `floor(server_us / 1000)` mod 2³². A client computes it from its own clock plus the estimated offset. It wraps every 2³² ms, about 49.7 days. Implementations order times only by
 `diff(a, b)`, never with `<`, so the wrap is harmless as long as compared times are less than 24.8 days apart.
 
-A client keeps its estimate across a failover, a resume or a reconnect, until the new connection's first sample
-replaces it. Its own clock is never network time.
+A client keeps its estimate across a failover, a resume or a reconnect. Once it knows the new connection's
+network time, it moves the times it keeps by the difference, so that no aircraft jumps
+([network time](protocol-v2-transport.md#network-time-time_request-time_response)). Its own clock is never network time.
 
 Here is what happens when a client falls back to its own clock. A state is then stamped with a time days in the
 past. Every receiver runs that state to the horizon, so a moving aircraft shows 5 minutes ahead along its track.

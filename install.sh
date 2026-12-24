@@ -2675,6 +2675,7 @@ OPENFSD_P2P|Network|onoff|Peer to peer|Server-vetted direct links between nearby
 OPENFSD_P2P_RANGE_NM|Network|text|Peer-to-peer range (nm)|Pilots closer than this may peer (default 5, 0.5 to 50).
 OPENFSD_P2P_PEERS|Network|int|Peers per pilot|Direct peers per pilot at most (default 8, 1 to 16).
 OPENFSD_FLIGHT_PLAN_RELINK|Network|dur|Flight plan memory|A stored flight plan is attached again when its pilot reconnects with the same callsign within this time (default 24h).
+OPENFSD_METAR_URL|Network|text|Weather reports|Where METARs come from: a URL with {station} for the airport's code, or off (default: the US National Weather Service; the server fetches them with curl).
 OPENFSD_DEMO_PILOTS|Network|int|Demo traffic|Simulated aircraft the server flies itself, so you can see it working (0 = none, up to 1000).
 OPENFSD_DEMO_CENTER|Network|text|Demo traffic centre|Where demo aircraft fly: LAT,LON (default 53.42,-6.27, Dublin Airport).
 OPENFSD_V2_MAX_SESSIONS|Limits|int|v2 sessions in total|More logins are refused as full (default 20000, 0 = no limit).

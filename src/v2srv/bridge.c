@@ -28,8 +28,6 @@
 #include "v2/fsdmotion.h"
 #include "v2srv/internal.h"
 
-#define FAST_TIMEOUT_MS 30000u /* $SF 1 lasts this long without a refresh */
-
 /* ---- resolver ---------------------------------------------------------------------- */
 
 static int r_to_session(void *user, slice callsign, uint64_t *session)
@@ -181,8 +179,6 @@ void v2s_bridge_positions(v2srv *v)
         m = world_latest(v->wd, s->slot);
         if (m == NULL)
             continue;
-        if (s->fsd_fast && v2_time_diff(now, s->fast_until) >= 0)
-            s->fsd_fast = 0;
         fast = s->fsd_fast && real && s->role == V2_ROLE_PILOT && v2_time_diff(now, s->next_fsd_pos) < 0;
         position_line(v, s, m, fast);
         if (fast) {
@@ -206,8 +202,13 @@ static void on_peer_line(void *ud, void *user, const char *line, size_t n)
     slice l = slice_make(line, n);
     fsd_type t;
     int rc;
-    if (s == NULL || s->magic != V2S_SESS_MAGIC || s->state != VS_ONLINE)
-        return; /* a demo aircraft (demo.c) hears nothing */
+    if (s == NULL || s->magic != V2S_SESS_MAGIC || s->state != VS_ONLINE) {
+        /* A demo aircraft (demo.c) hears nothing, but has a configuration. */
+        uint64_t demo = v2s_demo_id(user);
+        if (demo != 0)
+            (void)v2s_acc_query(v, demo, l);
+        return;
+    }
     t = fsd_type_of(l);
     switch (t) {
     case FSD_PILOT_POSITION:
@@ -225,13 +226,14 @@ static void on_peer_line(void *ud, void *user, const char *line, size_t n)
     default:
         break;
     }
+    if (s->role == V2_ROLE_PILOT && (s->client_caps & V2_CAP_AIRCRAFT_CONFIG) && v2s_acc_query(v, s->id, l))
+        return;
     v2s_resolver(s, &r);
     v2_fsdmap_init(&map, &r, NULL);
     rc = v2_fsd_to_v2(&map, l, &res);
     if (t == FSD_SEND_FAST) {
         slice on = fsd_field(&res.pkt, 2);
-        s->fsd_fast = on.n == 1 && on.p[0] == '1';
-        s->fast_until = v->now_ms + FAST_TIMEOUT_MS;
+        s->fsd_fast = on.n == 1 && on.p[0] == '1'; /* until FSD says otherwise: it tells changes only */
         return;
     }
     if (rc != V2_FSD_MSG)
@@ -301,6 +303,65 @@ static void on_client_logout(void *ud, uint64_t id)
     free(c);
 }
 
+/* What c does now, t, into the world, if anyone should hear of it: 1 if so. */
+static int client_state(v2srv *v, v2s_fsdc *c, const world_ent *e, const v2_motion *t)
+{
+    v2_motion out;
+    v2_filter_set_demand(&c->f, &e->demand);
+    if (v2_filter_step(&c->f, t, &out) == 0)
+        return 0;
+    out.seq = ++c->seq;
+    v2_filter_commit(&c->f, &out);
+    world_update(v->wd, c->slot, &out);
+    v->st.states_in++;
+    return 1;
+}
+
+/* A new configuration does not wait for the next position, which may be 5 s
+ * away: it goes out now, with where the last position says the aircraft is
+ * by now. 0 if the sender filter wants it later. */
+int v2s_bridge_client_now(v2srv *v, v2s_fsdc *c)
+{
+    const world_ent *e = world_get(v->wd, c->slot);
+    v2_motion t = c->truth;
+    v2_pose p;
+    v2_rates r;
+    const v2_discrete *d = &c->truth.disc, *told = &c->f.last.disc;
+    if (e == NULL || !c->have_truth ||
+        (c->f.have_last && d->lights == told->lights && d->config == told->config && d->flaps == told->flaps &&
+         d->engines == told->engines))
+        return 1; /* nothing to tell, or a position took it along */
+    v2_model(&c->truth, v->now_ms, &p);
+    v2_model_rates(&c->truth, v->now_ms, &r);
+    t.t0 = v->now_ms;
+    t.lat = p.lat;
+    t.lon = p.lon;
+    t.alt = p.alt;
+    t.hdg = p.hdg;
+    t.pitch = p.pitch;
+    t.bank = p.bank;
+    t.vn = p.vn;
+    t.ve = p.ve;
+    t.vu = p.vu;
+    t.yaw_rate = r.yaw;
+    t.roll_rate = r.roll;
+    t.pitch_rate = r.pitch;
+    t.acc_along = r.acc_along;
+    t.acc_vert = r.acc_vert;
+    v2_motion_canon(&t);
+    return client_state(v, c, e, &t);
+}
+
+/* A plaintext client sent someone its aircraft's configuration. */
+static void on_client_config(void *ud, uint64_t id, slice json)
+{
+    v2srv *v = ud;
+    v2s_fsdc *c = v2s_idmap_get(&v->fsdc, id);
+    const world_ent *e;
+    if (c != NULL && (e = world_get(v->wd, c->slot)) != NULL && e->info.kind == V2_ROLE_PILOT)
+        v2s_acc_client(v, c, json);
+}
+
 static void on_client_position(void *ud, uint64_t id, slice line)
 {
     v2srv *v = ud;
@@ -308,7 +369,6 @@ static void on_client_position(void *ud, uint64_t id, slice line)
     v2_fsdmap map;
     v2_resolver r;
     v2_fsd_result res;
-    v2_motion out;
     world_ent *e;
     if (c == NULL || (e = world_get(v->wd, c->slot)) == NULL)
         return;
@@ -319,6 +379,10 @@ static void on_client_position(void *ud, uint64_t id, slice line)
     if (v2_motion_from_fsd(&res.pos, v->now_ms, &c->truth) != 0)
         return;
     c->have_truth = 1;
+    if (e->info.kind == V2_ROLE_PILOT) {
+        v2s_acc_apply(c);
+        v2s_acc_want(v, c, e);
+    }
     /* An impossible difference is no difference: the last one stays. */
     if (res.pos.kind == V2_POS_PILOT && (res.pos.flags & V2_POS_HAS_PDELTA) &&
         res.pos.pdelta_ft >= -V2_PDELTA_MAX_FT && res.pos.pdelta_ft <= V2_PDELTA_MAX_FT)
@@ -328,13 +392,7 @@ static void on_client_position(void *ud, uint64_t id, slice line)
         world_scope_default(&sc, res.pos.facility, (uint32_t)res.pos.vis_range_nm * V2_NM_CM);
         world_set_scope(v->wd, c->slot, &sc);
     }
-    v2_filter_set_demand(&c->f, &e->demand);
-    if (v2_filter_step(&c->f, &c->truth, &out) == 0)
-        return;
-    out.seq = ++c->seq;
-    v2_filter_commit(&c->f, &out);
-    world_update(v->wd, c->slot, &out);
-    v->st.states_in++;
+    (void)client_state(v, c, e, &c->truth);
 }
 
 /* A plaintext controller amended a v2 pilot's plan: FSD relayed the $AM
@@ -377,6 +435,7 @@ void v2s_bridge_init(v2srv *v)
     h.client_login = on_client_login;
     h.client_logout = on_client_logout;
     h.client_position = on_client_position;
+    h.client_config = on_client_config;
     h.plan = on_peer_plan;
     fsd_set_peer_hooks(v->fsd, &h);
     /* Plaintext clients already online (the v2 server started late). */
@@ -401,6 +460,8 @@ void v2s_bridge_join(v2s_sess *s)
     in.client_name = s->client_name;
     in.ip = s->ip;
     in.user = s;
+    s->fsd_fast = 0; /* the new peer has not been asked */
+    s->acc_told = 0;
     s->peer = fsd_peer_add(v->fsd, &in);
     if (s->peer == NULL)
         log_warn("v2: %s (%016llx) has no FSD alias: plaintext clients will not see it", s->label,

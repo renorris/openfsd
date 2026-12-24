@@ -261,7 +261,8 @@ to the aircraft's cell, from the cached subscription map:
     `openfsd_edge_core_reconnects_total`, `openfsd_edge_peers{state}`, `openfsd_edge_relays`,
     `openfsd_edge_subscribed_cells`, `openfsd_edge_aircraft{dir}`, `openfsd_edge_states_total{dir}`,
     `openfsd_edge_routed_total{dir}`, `openfsd_edge_path_switches_total`,
-    `openfsd_edge_pending_requests`;
+    `openfsd_edge_pending_requests`; and `openfsd_metar_*`, since each edge fetches the
+    [weather reports](operations.md#weather-reports) its own clients ask for;
   - relay: `openfsd_relay_forwarded_total{kind}`, `openfsd_relay_dropped_total`;
   - canaries, when results are reported: `openfsd_canary_ok{path}`,
     `openfsd_canary_latency_ms{path}`, `openfsd_canary_failures_total{path}`.

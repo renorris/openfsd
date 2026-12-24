@@ -8,6 +8,7 @@
 #endif
 #include "gui/platform.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -188,29 +189,6 @@ int plat_detach(const char *const *argv)
     return 0;
 }
 
-int plat_detach_input(const char *const *argv, const char *input, size_t n)
-{
-    SECURITY_ATTRIBUTES sa;
-    HANDLE rd, wr, h;
-    DWORD put = 0;
-    int r;
-    memset(&sa, 0, sizeof sa);
-    sa.nLength = sizeof sa;
-    sa.bInheritHandle = TRUE;
-    if (n > 65536u || !CreatePipe(&rd, &wr, &sa, 65536))
-        return -1;
-    (void)SetHandleInformation(wr, HANDLE_FLAG_INHERIT, 0); /* the child gets the read end only */
-    /* into the pipe's buffer first: no wait for the child to read */
-    r = n > 0 && (!WriteFile(wr, input, (DWORD)n, &put, NULL) || put != (DWORD)n) ? -1 : 0;
-    CloseHandle(wr); /* the child reads to the end, then sees it closed */
-    if (r == 0 && start(argv, NULL, NULL, rd, DETACHED_PROCESS, &h) == 0)
-        CloseHandle(h);
-    else
-        r = -1;
-    CloseHandle(rd);
-    return r;
-}
-
 plat_proc *plat_spawn_input(const char *const *argv, const char *input, size_t n)
 {
     SECURITY_ATTRIBUTES sa;
@@ -230,7 +208,7 @@ plat_proc *plat_spawn_input(const char *const *argv, const char *input, size_t n
     (void)SetHandleInformation(wr, HANDLE_FLAG_INHERIT, 0);
     r = n > 0 && (!WriteFile(wr, input, (DWORD)n, &put, NULL) || put != (DWORD)n) ? -1 : 0;
     CloseHandle(wr);
-    if (r == 0 && start(argv, NULL, NULL, rd, 0, &p->h) != 0)
+    if (r == 0 && start(argv, NULL, NULL, rd, CREATE_NO_WINDOW, &p->h) != 0)
         r = -1;
     CloseHandle(rd);
     if (r != 0) {
@@ -260,6 +238,15 @@ static wchar_t *cred_target(const char *account)
     memcpy(t, pre, sizeof pre - 1u);
     memcpy(t + sizeof pre - 1u, account, n + 1u);
     return wide(t);
+}
+
+void plat_alert(const char *title, const char *text)
+{
+    wchar_t *t = wide(title), *x = wide(text);
+    if (t != NULL && x != NULL)
+        (void)MessageBoxW(NULL, x, t, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    free(t);
+    free(x);
 }
 
 const char *plat_secret_store(void)
@@ -480,6 +467,227 @@ int plat_open_url(const char *url)
     return r > 32 ? 0 : -1;
 }
 
+int plat_is_windows(void) { return 1; }
+
+/* ---- where programs are installed ---- */
+
+static int utf8(const wchar_t *w, char *out, size_t cap)
+{
+    return cap <= 0x7fffffffu && WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL) > 0 ? 0 : -1;
+}
+
+int plat_env(const char *name, char *out, size_t cap)
+{
+    wchar_t *n = wide(name), v[2048];
+    DWORD k = n != NULL ? GetEnvironmentVariableW(n, v, 2048) : 0;
+    free(n);
+    return k > 0 && k < 2048 ? utf8(v, out, cap) : -1;
+}
+
+/* A string value of an open key. The registry's strings need not end in a
+ * NUL, so one is kept free for it. */
+static int reg_value(HKEY k, const wchar_t *value, wchar_t *out, size_t cap)
+{
+    DWORD type = 0, n = (DWORD)((cap - 1u) * sizeof *out);
+    if (RegQueryValueExW(k, value, NULL, &type, (BYTE *)out, &n) != ERROR_SUCCESS ||
+        (type != REG_SZ && type != REG_EXPAND_SZ))
+        return -1;
+    out[n / sizeof *out] = L'\0';
+    return 0;
+}
+
+/* The hives programs register in: this user's, then the machine's two. */
+static const struct {
+    HKEY root;
+    REGSAM view;
+} hives[] = {{HKEY_CURRENT_USER, 0}, {HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY}, {HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY}};
+
+int plat_reg_string(const char *key, const char *value, char *out, size_t cap)
+{
+    wchar_t *k = wide(key), *v = wide(value), z[1024];
+    size_t i;
+    int r = -1;
+    for (i = 0; k != NULL && v != NULL && r != 0 && i < sizeof hives / sizeof hives[0]; i++) {
+        HKEY h;
+        if (RegOpenKeyExW(hives[i].root, k, 0, KEY_READ | hives[i].view, &h) != ERROR_SUCCESS)
+            continue;
+        if (reg_value(h, v, z, 1024) == 0 && z[0])
+            r = utf8(z, out, cap);
+        RegCloseKey(h);
+    }
+    free(k);
+    free(v);
+    return r;
+}
+
+/* The directory part of a program's path, quotes and an icon's ",0" gone. */
+static void dir_of(wchar_t *z)
+{
+    size_t n = wcslen(z);
+    wchar_t *s;
+    if (z[0] == L'"') {
+        memmove(z, z + 1, n * sizeof *z);
+        s = wcschr(z, L'"');
+        if (s != NULL)
+            *s = L'\0';
+    }
+    s = wcsrchr(z, L'\\');
+    if (s != NULL)
+        *s = L'\0';
+    else
+        z[0] = L'\0';
+}
+
+int plat_installed(const char *listed, int i, char *dir, size_t cap)
+{
+    static const wchar_t list[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+    wchar_t *want = wide(listed), sub[256], name[256], z[1024];
+    size_t h, n = want != NULL ? wcslen(want) : 0;
+    int r = -1;
+    for (h = 0; n > 0 && r != 0 && h < sizeof hives / sizeof hives[0]; h++) {
+        HKEY k, e;
+        DWORD at;
+        if (RegOpenKeyExW(hives[h].root, list, 0, KEY_READ | hives[h].view, &k) != ERROR_SUCCESS)
+            continue;
+        for (at = 0; r != 0; at++) {
+            DWORD sn = 256;
+            LONG got = RegEnumKeyExW(k, at, sub, &sn, NULL, NULL, NULL, NULL);
+            if (got == ERROR_MORE_DATA)
+                continue;
+            if (got != ERROR_SUCCESS)
+                break;
+            if (RegOpenKeyExW(k, sub, 0, KEY_READ | hives[h].view, &e) != ERROR_SUCCESS)
+                continue;
+            if (reg_value(e, L"DisplayName", name, 256) == 0 && _wcsnicmp(name, want, n) == 0) {
+                /* some installers give the directory, others only a program in it */
+                if (reg_value(e, L"InstallLocation", z, 1024) != 0 || z[0] == L'\0') {
+                    if (reg_value(e, L"DisplayIcon", z, 1024) != 0 && reg_value(e, L"UninstallString", z, 1024) != 0)
+                        z[0] = L'\0';
+                    dir_of(z);
+                }
+                if (z[0] && i-- == 0)
+                    r = utf8(z, dir, cap);
+            }
+            RegCloseKey(e);
+        }
+        RegCloseKey(k);
+    }
+    free(want);
+    return r;
+}
+
+int plat_file_version(const char *path, char *out, size_t cap)
+{
+    wchar_t *w = wide(path);
+    DWORD skip, n = w != NULL ? GetFileVersionInfoSizeW(w, &skip) : 0;
+    void *p = n > 0 && n < (1u << 20) ? malloc(n) : NULL;
+    VS_FIXEDFILEINFO *f = NULL;
+    UINT fn = 0;
+    int r = -1;
+    if (p != NULL && GetFileVersionInfoW(w, 0, n, p) && VerQueryValueW(p, L"\\", (void **)&f, &fn) &&
+        fn >= sizeof *f) {
+        DWORD v[4];
+        int k = 4;
+        v[0] = f->dwProductVersionMS >> 16;
+        v[1] = f->dwProductVersionMS & 0xffffu;
+        v[2] = f->dwProductVersionLS >> 16;
+        v[3] = f->dwProductVersionLS & 0xffffu;
+        if (v[0] == 0 && v[1] == 0 && v[2] == 0) { /* only the file has one */
+            v[0] = f->dwFileVersionMS >> 16;
+            v[1] = f->dwFileVersionMS & 0xffffu;
+            v[2] = f->dwFileVersionLS >> 16;
+            v[3] = f->dwFileVersionLS & 0xffffu;
+        }
+        while (k > 2 && v[k - 1] == 0)
+            k--;
+        if (v[0] != 0 || v[1] != 0 || k > 2) {
+            int len = k == 2   ? snprintf(out, cap, "%lu.%lu", v[0], v[1])
+                      : k == 3 ? snprintf(out, cap, "%lu.%lu.%lu", v[0], v[1], v[2])
+                               : snprintf(out, cap, "%lu.%lu.%lu.%lu", v[0], v[1], v[2], v[3]);
+            r = len > 0 && (size_t)len < cap ? 0 : -1;
+        }
+    }
+    free(p);
+    free(w);
+    return r;
+}
+
+/* ---- one launcher, and the links that open it ---- */
+
+static HANDLE lock_h = INVALID_HANDLE_VALUE;
+
+int plat_lock(const char *path)
+{
+    wchar_t *w = wide(path);
+    DWORD e;
+    if (w == NULL)
+        return -1;
+    lock_h = CreateFileW(w, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    e = GetLastError();
+    free(w);
+    return lock_h != INVALID_HANDLE_VALUE ? 1 : e == ERROR_SHARING_VIOLATION ? 0 : -1;
+}
+
+void plat_unlock(void)
+{
+    if (lock_h != INVALID_HANDLE_VALUE)
+        CloseHandle(lock_h);
+    lock_h = INVALID_HANDLE_VALUE;
+}
+
+void plat_allow_front(void) { (void)AllowSetForegroundWindow(ASFW_ANY); }
+
+void plat_on_url(void (*fn)(void *ud, const char *url), void *ud)
+{
+    (void)fn;
+    (void)ud;
+}
+
+static int reg_put(const wchar_t *key, const wchar_t *value, const wchar_t *text)
+{
+    HKEY k;
+    LONG r;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, key, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS)
+        return -1;
+    r = RegSetValueExW(k, value, 0, REG_SZ, (const BYTE *)text, (DWORD)((wcslen(text) + 1u) * sizeof *text));
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS ? 0 : -1;
+}
+
+void plat_register_links(void)
+{
+    /* as tools/client-setup.nsi writes them */
+    static const wchar_t cls[] = L"Software\\Classes\\openfsd";
+    static const wchar_t cmd[] = L"Software\\Classes\\openfsd\\shell\\open\\command";
+    wchar_t self[2048], dir[2048], want[2100], have[2100];
+    DWORD n = GetModuleFileNameW(NULL, self, 2048);
+    size_t d;
+    HKEY k;
+    int is = -1;
+    if (n == 0 || n >= 2048)
+        return;
+    /* only the copy the installer put there */
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\openfsd-client", 0, KEY_READ, &k) != ERROR_SUCCESS)
+        return;
+    if (reg_value(k, L"InstallDir", dir, 2048) != 0)
+        dir[0] = L'\0';
+    RegCloseKey(k);
+    d = wcslen(dir);
+    if (d == 0 || _wcsnicmp(self, dir, d) != 0 || self[d] != L'\\' || wcschr(self + d + 1u, L'\\') != NULL)
+        return;
+    want[0] = L'"';
+    memcpy(want + 1, self, n * sizeof *self);
+    memcpy(want + 1 + n, L"\" --url \"%1\"", sizeof L"\" --url \"%1\"");
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, cmd, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        is = reg_value(k, NULL, have, 2100);
+        RegCloseKey(k);
+    }
+    if (is == 0 && wcscmp(have, want) == 0)
+        return;
+    if (reg_put(cls, NULL, L"URL:openfsd join link") == 0 && reg_put(cls, L"URL Protocol", L"") == 0)
+        (void)reg_put(cmd, NULL, want);
+}
+
 #else /* POSIX */
 
 #include <errno.h>
@@ -579,23 +787,6 @@ int plat_detach(const char *const *argv)
     return start(argv, NULL, NULL, &pid);
 }
 
-int plat_detach_input(const char *const *argv, const char *input, size_t n)
-{
-    int fd[2], r = 0;
-    pid_t pid;
-    if (n > 4096u || pipe(fd) != 0)
-        return -1;
-    /* Into the pipe's buffer before the child exists: no wait, and no
-     * SIGPIPE from a child that is gone already. */
-    if (n > 0 && write(fd[1], input, n) != (ssize_t)n)
-        r = -1;
-    if (r == 0)
-        r = start_in(argv, fd, NULL, NULL, &pid);
-    close(fd[0]);
-    close(fd[1]);
-    return r;
-}
-
 plat_proc *plat_spawn_input(const char *const *argv, const char *input, size_t n)
 {
     int fd[2], r = 0;
@@ -657,6 +848,12 @@ int plat_self_path(char *out, size_t cap)
 #endif
 }
 
+void plat_alert(const char *title, const char *text)
+{
+    (void)title;
+    (void)text;
+}
+
 const char *plat_curl(void)
 {
     if (access("/usr/bin/curl", X_OK) == 0)
@@ -673,7 +870,14 @@ int plat_remove(const char *path) { return unlink(path) == 0 ? 0 : -1; }
 int plat_remove_tree(const char *path)
 {
     const char *argv[] = {"/bin/rm", "-rf", path, NULL};
-    return plat_detach(argv);
+    pid_t pid;
+    int st = 0;
+    if (start(argv, NULL, NULL, &pid) != 0)
+        return -1;
+    while (waitpid(pid, &st, 0) < 0)
+        if (errno != EINTR)
+            return -1;
+    return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 0 : -1;
 }
 
 int plat_exists(const char *path, uint64_t *size)
@@ -711,6 +915,169 @@ int plat_open_url(const char *url)
 #endif
     return plat_detach(argv);
 }
+
+int plat_is_windows(void) { return 0; }
+
+int plat_env(const char *name, char *out, size_t cap)
+{
+    const char *v = getenv(name);
+    size_t n = v != NULL ? strlen(v) : 0;
+    if (n == 0 || n >= cap)
+        return -1;
+    memcpy(out, v, n + 1u);
+    return 0;
+}
+
+int plat_reg_string(const char *key, const char *value, char *out, size_t cap)
+{
+    (void)key;
+    (void)value;
+    (void)out;
+    (void)cap;
+    return -1;
+}
+
+int plat_installed(const char *listed, int i, char *dir, size_t cap)
+{
+    (void)listed;
+    (void)i;
+    (void)dir;
+    (void)cap;
+    return -1;
+}
+
+int plat_file_version(const char *path, char *out, size_t cap)
+{
+    (void)path;
+    (void)out;
+    (void)cap;
+    return -1;
+}
+
+/* A record lock: the programs this one starts do not inherit it. */
+static int lock_fd = -1;
+
+int plat_lock(const char *path)
+{
+    struct flock l;
+    int fd = open(path, O_RDWR | O_CREAT, 0600);
+    if (fd < 0)
+        return -1;
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    memset(&l, 0, sizeof l);
+    l.l_type = F_WRLCK;
+    l.l_whence = SEEK_SET;
+    if (fcntl(fd, F_SETLK, &l) != 0) {
+        int held = errno == EACCES || errno == EAGAIN;
+        close(fd);
+        return held ? 0 : -1;
+    }
+    lock_fd = fd;
+    return 1;
+}
+
+void plat_unlock(void)
+{
+    if (lock_fd >= 0)
+        close(lock_fd);
+    lock_fd = -1;
+}
+
+void plat_allow_front(void) {}
+
+#ifdef __APPLE__
+
+/* Apple's headers are not all -Wpedantic C99 */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wpedantic"
+#include <CoreServices/CoreServices.h>
+#pragma clang diagnostic pop
+
+static void (*url_fn)(void *ud, const char *url);
+static void *url_ud;
+
+static OSErr on_get_url(const AppleEvent *ev, AppleEvent *reply, SRefCon ref)
+{
+    char url[1024];
+    DescType type;
+    Size n = 0;
+    (void)reply;
+    (void)ref;
+    if (AEGetParamPtr(ev, keyDirectObject, typeUTF8Text, &type, url, (Size)sizeof url - 1, &n) != noErr || n < 0 ||
+        n >= (Size)sizeof url)
+        return errAECoercionFail;
+    url[n] = '\0';
+    if (url_fn != NULL)
+        url_fn(url_ud, url);
+    return noErr;
+}
+
+void plat_on_url(void (*fn)(void *ud, const char *url), void *ud)
+{
+    static const FourCharCode gurl = 0x4755524cu; /* 'GURL', both class and id */
+    url_fn = fn;
+    url_ud = ud;
+    (void)AEInstallEventHandler(gurl, gurl, NewAEEventHandlerUPP(on_get_url), 0, false);
+}
+
+void plat_register_links(void) {} /* the app's Info.plist says it */
+
+#else
+
+void plat_on_url(void (*fn)(void *ud, const char *url), void *ud)
+{
+    (void)fn;
+    (void)ud;
+}
+
+void plat_register_links(void)
+{
+    /* as tools/client-dist.sh's install.sh writes them */
+    char self[1024], home[512], apps[700], path[800], tmp[820], line[1200], exec[1200];
+    FILE *f, *o;
+    int mine = 0, has = 0, bad = 0;
+    if (plat_self_path(self, sizeof self) != 0)
+        return;
+    if (plat_env("XDG_DATA_HOME", home, sizeof home) == 0)
+        (void)snprintf(apps, sizeof apps, "%s/applications", home);
+    else if (plat_env("HOME", home, sizeof home) == 0)
+        (void)snprintf(apps, sizeof apps, "%s/.local/share/applications", home);
+    else
+        return;
+    (void)snprintf(path, sizeof path, "%s/openfsd-client.desktop", apps);
+    (void)snprintf(tmp, sizeof tmp, "%s.new", path);
+    (void)snprintf(exec, sizeof exec, "Exec=%s\n", self);
+    f = fopen(path, "rb");
+    if (f == NULL)
+        return;
+    while (fgets(line, (int)sizeof line, f) != NULL) {
+        mine |= strcmp(line, exec) == 0; /* as install.sh wrote it before links */
+        has |= strncmp(line, "MimeType=", 9) == 0;
+    }
+    if (!mine || has || (o = fopen(tmp, "wb")) == NULL) {
+        fclose(f);
+        return;
+    }
+    rewind(f);
+    while (fgets(line, (int)sizeof line, f) != NULL) {
+        if (strcmp(line, exec) == 0)
+            bad |= fprintf(o, "Exec=%s %%u\nMimeType=x-scheme-handler/openfsd;\n", self) < 0;
+        else
+            bad |= fputs(line, o) < 0;
+    }
+    fclose(f);
+    bad |= fclose(o) != 0;
+    if (bad || rename(tmp, path) != 0) {
+        (void)unlink(tmp);
+    } else {
+        const char *mime[] = {"xdg-mime", "default", "openfsd-client.desktop", "x-scheme-handler/openfsd", NULL};
+        const char *db[] = {"update-desktop-database", apps, NULL};
+        (void)plat_detach(mime);
+        (void)plat_detach(db);
+    }
+}
+
+#endif
 
 /* ---- the OS key store ---- */
 

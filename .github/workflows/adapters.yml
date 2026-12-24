@@ -1,0 +1,51 @@
+name: adapters
+
+# Publishes client adapters, apart from client releases (docs/client.md,
+# "Publishing adapters"). What is specific to a client is not in this
+# repository, so nothing is built here: the owner builds the packages with
+# tools/adapters-release.sh, which uploads them to the release "adapters" and
+# pushes an annotated tag adapters-N whose message has a line with the SHA-256
+# and size of each. This checks the packages against those lines, makes list
+# number N out of the published one, signs it with the release key and
+# publishes it. openfsd clients take it within the hour.
+#
+# The scripts are tested in every CI run (make adapters-check).
+
+on:
+  push:
+    tags: ["adapters-*"]
+
+permissions:
+  contents: read
+
+# one list after the other, none skipped
+concurrency:
+  group: adapters
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # gh release upload
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make -j"$(nproc)" build/release-sign
+      - name: Check the packages, make and sign the list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          OPENFSD_RELEASE_SIGNING_KEY: ${{ secrets.OPENFSD_RELEASE_SIGNING_KEY }}
+        run: |
+          [ -n "$OPENFSD_RELEASE_SIGNING_KEY" ] || { echo "::error::no OPENFSD_RELEASE_SIGNING_KEY secret"; exit 1; }
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object | select(.type == "tag") | .sha')
+          [ -n "$sha" ] || { echo "::error::$TAG is not an annotated tag"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .message >message
+          tools/adapters-publish.sh "${TAG#adapters-}" message list
+      - name: Publish the list
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload adapters list/openfsd-adapters.manifest list/openfsd-adapters.manifest.sig --repo "$GITHUB_REPOSITORY" --clobber

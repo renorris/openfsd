@@ -40,6 +40,7 @@ struct v2c {
     tp_driver *drv;
     tp_conn *conn;
     int state;
+    int p2p_offered; /* the server's SERVER_INFO: 1, 0, or -1 before it came */
     uint64_t session;
     uint8_t token[TP_MAX_RESUME];
     size_t token_len;
@@ -56,8 +57,13 @@ struct v2c {
     uint8_t login_auth;      /* the V2_AUTH_* of the LOGIN in flight */
     uint64_t retry_at, retry_us;
     uint64_t next_poll;      /* what the last v2c_poll asked for */
-    int time_valid;
-    int64_t offset_us;
+    /* network time (client.c) */
+    v2c_clock clk;
+    int time_known;          /* clk is an estimate, of this connection or an earlier one */
+    int time_set;            /* and settled on this connection */
+    int time_kept;           /* clk is still an earlier connection's */
+    unsigned time_samples;   /* on this connection */
+    uint64_t time_err_us, time_at; /* clk was at most this wrong then */
     buf mb;
     /* own aircraft */
     v2_filter f;

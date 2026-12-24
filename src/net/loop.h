@@ -53,5 +53,7 @@ int loop_run_once(loop *l, int timeout_ms);
 long long loop_now_ms(void);
 /* The same clock in microseconds, for timing short operations. Thread-safe. */
 long long loop_now_us(void);
+/* Unix time in microseconds: the system's clock, which can be set or slewed. */
+long long loop_unix_us(void);
 
 #endif

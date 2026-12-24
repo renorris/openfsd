@@ -143,6 +143,11 @@ void handle_client_query(fsd_server *srv, session *s, const fsd_packet *p)
     static const char *const anyone[] = {"ACC", "CAPS", "C?", "RN", "ATIS", "SV", NULL};
     slice to = fsd_field(p, 1), type = fsd_field(p, 2);
 
+    /* The v2 side reads along: the JSON, colons and all. */
+    if (p->type == FSD_CLIENT_QUERY && !s->is_peer && !s->is_atc && p->nf > 3 && slice_eq_cstr(type, "ACC")) {
+        const char *json = fsd_field(p, 3).p;
+        fsd_peer_config_hook(srv, s, slice_make(json, (size_t)(p->line.p + p->line.n - json)));
+    }
     if (slice_eq_cstr(to, "SERVER")) {
         server_query(srv, s, p);
         return;

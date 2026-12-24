@@ -474,6 +474,7 @@ static int start_v2(lnk *l, slice secret)
     cc.rating = (uint8_t)(l->rating > 0 ? l->rating : 0);
     cc.sim_type = (uint32_t)(l->sim_type > 0 ? l->sim_type : 0);
     cc.fsd_rev = (uint32_t)l->rev;
+    cc.caps &= ~(uint64_t)V2_CAP_AIRCRAFT_CONFIG; /* the FSD client answers these queries itself */
     cc.client_name = l->client_name[0] ? l->client_name : "openfsd-link";
     cc.tp = l->cfg.tp;
     cc.random = l->cfg.random;
@@ -1259,6 +1260,7 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_FAILOVER: l->reconnecting = 1; break;
     case V2C_EV_TOKEN: save_resume(l); break;
     case V2C_EV_PRESSURE_DELTA: break; /* the next line of its position carries it */
+    case V2C_EV_TIME: break; /* lines are made at the time of the moment */
     case V2C_EV_PEER:
         log_info("link: peer %016llx: %s", (unsigned long long)ev->session, ev->text ? ev->text : "");
         break;

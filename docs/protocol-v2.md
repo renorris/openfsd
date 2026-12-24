@@ -163,6 +163,34 @@ Why a message of its own:
 | a field in `HANDLE_BIND` | a field can only be added with a new application version, and every change would send the whole identity again |
 | a query, or text between clients | every receiver would have to ask every aircraft, and ask again for changes |
 
+## Aircraft configuration
+
+Lights, gear, flaps, spoilers, engines and reversers are bits of the motion state
+([discrete state](protocol-v2-motion.md)): everyone who sees an aircraft has them, newcomers too, and no v2
+client asks another for them. FSD pilot clients exchange the same as JSON in
+[`ACC`](protocol.md#acc-aircraft-configuration) queries. A server that takes plaintext FSD clients translates, and
+the capability `AIRCRAFT_CONFIG` says so: set by such a client, it means "my configuration is in my `STATE`, speak
+for me"; set by the server, that it does. No message is involved.
+
+- **From plaintext pilots.** The server reads every configuration a plaintext pilot sends, whoever it is for, and
+  puts it into the pilot's motion state. FSD clients still get the line exactly as it was sent. Changes count once
+  a whole configuration has come, as between FSD clients. While it has none, and someone on v2 may see the
+  aircraft, the server asks for one in its own name (`$CQSERVER:<callsign>:ACC:{"request":"full"}`), at most 4
+  times: at the first position, then after 10 s, 1 min and 5 min. Until the answer comes, an aircraft on the ground
+  has its gear down and nothing else is known.
+- **To plaintext clients.** For a v2 pilot with the capability, the server answers `ACC` requests with the whole
+  configuration, and `CAPS` with `ACCONFIG=1`, because FSD clients ask only those who say so. When the state
+  changes, it sends what changed to the plaintext clients in range (`@94836`), at most every 2 s per aircraft; the
+  first time it sends all of it. Lights and engines are always sent whole. A request to `@94836` is not answered.
+- **What does not fit.** FSD has no word for wing and other lights, and knows four engines. v2 has one bit for all
+  reversers: FSD clients then see every running engine reversing. v2 does not say how many engines there are, so
+  all four are listed. `static_cg_height` is not carried, and `on_ground` from FSD is not used, because positions
+  say it.
+- **Bad input.** JSON over 2,048 bytes or 128 values, malformed, or with a known field of the wrong type changes
+  nothing. Flaps beyond 0–100 % become the nearest value. Unknown fields are skipped.
+- **Earlier builds.** A client without the capability gets `CAPS` and `ACC` as [`QUERY`](#0x20-query) and answers them
+  itself, as before.
+
 ## Encoding
 
 A message on the reliable channel is
@@ -1280,7 +1308,7 @@ callsign in a payload field, which is taken out of `args`); `args` are the remai
 | 8 | `INF` | – / arg 0 | – / arg 0 | |
 | 9 | `FP` | arg 0 / – | – | [`FLIGHT_PLAN_QUERY`](#0x41-flight_plan_query) |
 | 10 | `IPC` | – | – | [`SQUAWK_ASSIGN`](#0x38-squawk_assign) |
-| 11 | `ACC` | – / arg 0 | – / arg 0 | |
+| 11 | `ACC` | – / arg 0 | – / arg 0 | in `STATE` ([aircraft configuration](#aircraft-configuration)) |
 | 12 | `NEWINFO` | – | – | |
 | 13 | `NEWATIS` | – | – | |
 | 14 | `SIMDATA` | – | – | |
@@ -1435,8 +1463,10 @@ answers a refused message with more bytes than it received (no amplification).
 | 7 | `VIS_CENTERS` | `VIS_CENTER` |
 | 8 | `SESSION_NAMES` | `SESSION_NAME`: set by a client that wants them, and by a server that sends them |
 | 9 | `PRESSURE_DELTA` | `PRESSURE_DELTA`: set by a client that wants it for the others, and by a server that takes and sends it |
+| 10 | `AIRCRAFT_CONFIG` | the [aircraft configuration](#aircraft-configuration) is in `STATE` only: set by a client that leaves FSD's `ACC` and `CAPS` queries to the server, and by a server that answers them |
 
-FSD's own `CAPS` exchange is unaffected: it is an ordinary `QUERY`/`REPLY` between clients.
+FSD's own `CAPS` exchange is an ordinary `QUERY`/`REPLY` between clients, except that the server answers plaintext
+clients for a client with `AIRCRAFT_CONFIG`.
 
 ## Security model
 
@@ -1542,7 +1572,7 @@ Section links point into [protocol.md](protocol.md); fixture names are in
 | `#AP` | [Add Pilot](protocol.md#add-pilot-ap) | `LOGIN` role 1 (client); `HANDLE_BIND` kind 1 renders it (server) | canonical | callsign → `label`; CID; password → `secret` (auth 2 if it has the JWT shape, else 1); rating; revision → `fsd_rev`; sim type; real name (control bytes dropped, ≤ 64) | `add-pilot-token`, `add-pilot-password`, `bind-pilot` |
 | `#AA` | [Add ATC](protocol.md#add-atc-aa) | `LOGIN` role 2; `HANDLE_BIND` kind 2 | canonical | callsign; real name; CID; password; rating; revision | `add-atc-token`, `bind-atc` |
 | `@` | [Pilot Position](protocol.md#pilot-position-) | `STATE` via `v2_fsd_position` | position | mode → `xpdr_mode`; squawk (octal) → `squawk`; rating; lat/lon ×10⁷; altitude ×100; ground speed; PBH as sent; field 9 → `pdelta_ft` → `PRESSURE_DELTA` | unit tests |
-| `^` | [Fast Pilot Position](protocol.md#fast-pilot-position) | `STATE` via `v2_fsd_position` | position | lat/lon ×10⁷; altitude and AGL ×100; PBH; velocities ×10⁴; nose gear ×100 | unit tests |
+| `^` | [Fast Pilot Position](protocol.md#fast-pilot-position) | `STATE` via `v2_fsd_position` | position | lat/lon ×10⁷; altitude and AGL ×100; PBH; velocities ×10⁴; nose gear ×100. v2 has no height above ground: written as 0 on the ground, else as the altitude and at least 200 ft | unit tests |
 | `#SL` | [Slow Variant](protocol.md#fast-pilot-position-slow-variant-sl) | as `^` | position | as `^` | unit tests |
 | `#ST` | [Stopped Variant](protocol.md#fast-pilot-position-stopped-variant-st) | as `^` without velocities | position | as `^` | unit tests |
 | `%` | [ATC Position](protocol.md#atc-position) | `STATE` + `ATC_CONFIG` | position | frequencies (`28550` → 128550 kHz; `99998` → 199998) → `ATC_CONFIG.freqs`; facility; range (clamped to 65,535); rating; lat/lon; field 7 → `elevation` | `atc-config` |

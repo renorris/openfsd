@@ -433,11 +433,13 @@ static void test_options(void)
     T_EQ_INT(parse(ARGS("--headless", "--no-dialogs", "--join", "openfsd://h:1#k", "--state", "C:\\s", "--p2p", "group", "--p2p-group",
                         "AB", "--cid", "1000001", "--name", "A B", "--network", "Net", "--client", "D:\\c", "--password-stdin",
                         "--hold", "0", "--", "-x", "--join"), &o), 0);
-    T_ASSERT(o.headless && o.no_dialogs && o.password_stdin);
+    T_ASSERT(o.headless && o.no_dialogs && o.password_stdin && !o.no_prepare);
     T_EQ_INT(o.p2p, OA_P2P_GROUP);
     T_EQ_INT(o.cid, 1000001);
     T_EQ_INT(o.hold_s, 0);
     T_EQ_INT(o.rest, 23);
+    T_EQ_INT(parse(ARGS("--headless", "--no-prepare"), &o), 0);
+    T_ASSERT(o.headless && o.no_prepare);
     T_EQ_INT(parse(ARGS("--headless"), &o), 0);
     T_ASSERT(o.p2p == OA_P2P_UNSET && o.hold_s == 60 && o.join == NULL && o.rest == 2);
     T_EQ_INT(parse(ARGS("--cid", "0"), &o), -1);
@@ -455,10 +457,17 @@ static void test_options(void)
 
     p = product(1);
     oan_unsupported_text(&p, text, sizeof text);
-    T_EQ_STR(text, "This Example version does not work with the openfsd adapter. It works with version 1.0.");
+    T_EQ_STR(text, "This Example version does not work with the openfsd adapter. It works with version 1.0. "
+                    "If yours is newer: the openfsd app installs support for new versions by itself once there is some.");
+    p.unsupported = "You find it at example.com.";
+    oan_unsupported_text(&p, text, sizeof text);
+    T_EQ_STR(text, "This Example version does not work with the openfsd adapter. It works with version 1.0. "
+                    "You find it at example.com. "
+                    "If yours is newer: the openfsd app installs support for new versions by itself once there is some.");
     p = product(3);
     oan_unsupported_text(&p, text, sizeof text);
-    T_EQ_STR(text, "This Example version does not work with the openfsd adapter. It works with versions 1.0, 1.1 and 2.0.");
+    T_EQ_STR(text, "This Example version does not work with the openfsd adapter. It works with versions 1.0, 1.1 and 2.0. "
+                    "If yours is newer: the openfsd app installs support for new versions by itself once there is some.");
 }
 
 static void quoted(const char *arg, const char *want)
@@ -537,7 +546,7 @@ static void test_status(void)
     T_EQ_INT(strlen(s.callsign), 15);
     memcpy(s.callsign, "EIN123", 7);
     buf_init(&b, 4096);
-    oan_status_json(&b, &s, 1, "It \"stopped\".\n");
+    oan_status_json(&b, &s, 1, "It \"stopped\".\n", NULL);
     n = json_parse(buf_slice(&b), t, 64);
     T_ASSERT(n > 0);
     T_ASSERT(json_bool(&t[json_get(t, 0, "stopped")], &v) == 0 && v);
@@ -549,6 +558,15 @@ static void test_status(void)
     T_ASSERT(json_string(&t[json_get(t, 0, "error")], text, sizeof text) == 0);
     T_EQ_STR(text, "It \"stopped\".\n");
     T_ASSERT(json_get(t, 0, "lines_in") > 0 && json_get(t, 0, "positions_out") > 0 && json_get(t, 0, "resumes") > 0);
+    T_ASSERT(json_get(t, 0, "preparing") < 0 && json_get(t, 0, "message") < 0);
+    buf_free(&b);
+    buf_init(&b, 4096);
+    oan_status_json(&b, &s, 0, "", "Its own \"window\" opens now.");
+    T_ASSERT(json_parse(buf_slice(&b), t, 64) > 0);
+    T_ASSERT(json_bool(&t[json_get(t, 0, "preparing")], &v) == 0 && v);
+    T_ASSERT(json_string(&t[json_get(t, 0, "message")], text, sizeof text) == 0);
+    T_EQ_STR(text, "Its own \"window\" opens now.");
+    T_ASSERT(json_bool(&t[json_get(t, 0, "stopped")], &v) == 0 && !v);
     buf_free(&b);
 }
 

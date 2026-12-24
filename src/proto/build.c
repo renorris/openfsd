@@ -111,6 +111,13 @@ void fsd_build_send_fast(buf *b, slice to, int enabled)
     buf_puts(b, enabled ? ":1" CRLF : ":0" CRLF);
 }
 
+void fsd_build_config_request(buf *b, slice to)
+{
+    buf_puts(b, "$CQSERVER:");
+    fsd_put_field(b, to);
+    buf_puts(b, ":ACC:{\"request\":\"full\"}" CRLF);
+}
+
 void fsd_build_metar(buf *b, slice to, slice metar)
 {
     buf_puts(b, "$ARserver:");

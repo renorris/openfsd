@@ -345,8 +345,10 @@ snapshot can be made at the last moment with exactly the room that is left.
 The client sends `TIME_REQUEST(t1)` with its clock; the server answers `TIME_RESPONSE(t1, t2, t3)`
 with t2 = when the request arrived and t3 = when the response was sent, both on the server's clock.
 The server's clock for this purpose is its network time. An openfsd server that runs the control
-plane (every `openfsd serve`) anchors it at Unix time when it starts, so that the edges of a group
-agree ([deployment](deployment.md)).
+plane (every `openfsd serve`) sets it to Unix time, to the microsecond, when it starts, so that the
+edges of a group agree ([deployment](deployment.md)) and a restarted server goes on with the time it
+had. They agree only as well as their system clocks do. Earlier builds took whole seconds, so their
+time moves by up to a second with every restart.
 On receipt at t4 the client has a sample:
 
     offset = ((t2 - t1) + (t3 - t4)) / 2        rtt = (t4 - t1) - (t3 - t2)
@@ -360,11 +362,28 @@ openfsd clients send a burst of 8 requests 250 ms apart after the handshake, the
 in a packet of its own. On a simulated path with 40 ms delay and 0–30 ms jitter each way the
 estimate is within 5 ms of the truth.
 
-A failover or a new connection (a reconnect with a resume token) starts without samples. Until its
-first sample, the client keeps the estimate it already has: the servers of a network agree on network
-time, so the old estimate is still good to a few milliseconds. The client's own clock is not a fallback,
-because it can be days from network time. Only before a client's very first sample does it have
-nothing better.
+**How wrong an estimate can be.** The two ways of a round trip need not take equally long, so a sample
+is wrong by up to `rtt / 2`, and an estimate that ages by its drift on top (openfsd counts 200 ppm).
+An estimate is therefore an interval, not a number.
+
+**A new connection** (a failover, or a reconnect with a resume token) may lead to a server whose network
+time differs. The client settles its time once, before it uses it:
+
+1. It keeps the estimate it has. Its own clock is not a fallback, because it can be days from network time.
+2. Until the first sample it SHOULD send no `STATE`, and SHOULD hold back those that arrive: their
+   times are the new server's, and the old estimate may not fit them.
+3. A first sample with an `rtt` over 100 ms may be far off (a server that starts up reads its socket
+   late). The client asks again at once and takes the better of the two.
+4. If the old estimate is the narrower interval and the two overlap, it stays. Otherwise the new one
+   counts, and the client adds the difference to every network time it keeps from before (`t0` of the
+   motion states it shows, the start of a blend). The aircraft then stay where they are. Without this
+   step they jump: at 250 kt, 0.78 s of difference are 100 m.
+
+**On the same connection** the server's time is one and the same, so a better sample only corrects the
+estimate. The client eases the correction in: network time runs at most 5 % faster or slower meanwhile
+and never backwards. The time it stamps its own states with follows the same way, but stays within
+half of what the server's [validator](protocol-v2-motion.md#server-validation) accepts (50 ms ahead, 1 s behind),
+because a state beyond that would be refused.
 
 A motion state stamped with the client's own clock looks days old. Every model then runs it to its
 5-minute horizon ([motion](protocol-v2-motion.md#time)).

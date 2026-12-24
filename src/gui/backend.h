@@ -57,5 +57,8 @@ void gb_input_end(gb *b);
 /* Draw the frame Nuklear holds, show it and open the next frame's input.
  * With shot != NULL, also append a PNG of the frame to it (0, or -1). */
 int gb_render(gb *b, buf *shot);
+/* How long the last gb_render took, in seconds, when the processor draws the
+ * window because Windows has no graphics driver; 0 with one. */
+double gb_soft_s(const gb *b);
 
 #endif
