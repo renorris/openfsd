@@ -30,8 +30,6 @@
 #                   openfsd_adapter.dll and its import library libopenfsd_adapter.dll.a
 #   make adapter-probe  build/adapter-probe: another pilot or controller, scripted on the adapter
 #                   library (tests/adapter/probe.c); make adapter-probe-windows: the .exe
-#   make liblink    the FSD link library (src/link/link.h): static + shared for this host, and
-#                   link.dll + import library for Windows x64 and x86 (build/liblink*/)
 #   make adapters-native  the generic part of the native client adapters (adapters/native/) for Windows
 #                   x86 and x64: build/adapters-native/ARCH/. adapters/native/build.sh makes an adapter of it
 #   make motion-replay   build the v2 motion replay tool (tools/motion-replay.c)
@@ -143,7 +141,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene hooks contract crash-test fuzz \
+.PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract crash-test fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
@@ -160,7 +158,8 @@ $(VARIANT): FORCE
 	@echo '$(BIN) $(PG)' | cmp -s - $@ || echo '$(BIN) $(PG)' > $@
 	@for f in build/*variant.stamp build/*/variant.stamp; do [ "$$f" = "$@" ] || rm -f "$$f"; done
 
-$(BIN): $(MAIN_OBJ) $(LIB_OBJ) $(VARIANT)
+# The adapter library is for client programs: not in the server binary either.
+$(BIN): $(MAIN_OBJ) $(filter-out $(BUILD)/src/adapter/%,$(LIB_OBJ)) $(VARIANT)
 	$(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
 $(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(GUI_CORE_OBJ) $(NATIVE_PURE_OBJ) $(LIB_OBJ)
@@ -279,57 +278,24 @@ windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
 	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32" openfsd.exe
 
-# liblink (src/link/link.h, docs/link.md): the FSD link as a library. Only
-# the olink_* functions are exported from the shared library.
-LINK_LIB_OBJ = $(filter $(BUILD)/src/link/% $(BUILD)/src/adapter/% $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
-                        $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
-                        $(BUILD)/src/net/loop%.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
-                        $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o $(BUILD)/src/net/fjpool.o $(BUILD)/src/net/workers.o,$(LIB_OBJ)) $(MONO_OBJ)
-LINK_LIB_LIBS ?= -lm -lpthread
 UNAME_S := $(shell uname -s)
-ifeq ($(UNAME_S),Darwin)
-LINK_SHARED = liblink.dylib
-LINK_SHARED_FLAGS = -dynamiclib -install_name @rpath/liblink.dylib
-else
-LINK_SHARED = liblink.so
-LINK_SHARED_FLAGS = -shared -Wl,-soname,liblink.so.1
-endif
 
-$(BUILD)/liblink.a: $(LINK_LIB_OBJ)
-	@rm -f $@
-	$(AR) rcs $@ $^
-
-$(BUILD)/$(LINK_SHARED): $(LINK_LIB_OBJ)
-	$(CC) $(LDFLAGS) $(LINK_SHARED_FLAGS) -o $@ $^ $(LINK_LIB_LIBS)
-
-# -static-libgcc: the i686 toolchain would otherwise make link.dll need
-# libgcc_s_sjlj-1.dll, which Windows does not have.
-$(BUILD)/link.dll: $(LINK_LIB_OBJ)
-	$(CC) $(LDFLAGS) -shared -static-libgcc -o $@ $^ -Wl,--out-implib,$(BUILD)/liblink.dll.a $(LINK_LIB_LIBS)
-
-LINK_LIB_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOLINK_BUILD_DLL
-
-liblink:
-	$(MAKE) BUILD=build/liblink CFLAGS="$(LINK_LIB_CFLAGS) -fPIC" build/liblink/liblink.a build/liblink/$(LINK_SHARED)
-	$(MAKE) liblink-windows
-
-# Windows x64 and x86 (mingw-w64): link.dll, its import library liblink.dll.a,
-# and the static liblink.a.
-liblink-windows:
-	$(MAKE) BUILD=build/liblink-win64 CC=x86_64-w64-mingw32-gcc AR=x86_64-w64-mingw32-ar \
-	        CFLAGS="$(LINK_LIB_CFLAGS)" LINK_LIB_LIBS="-lws2_32 -lbcrypt -ladvapi32" \
-	        build/liblink-win64/liblink.a build/liblink-win64/link.dll
-	$(MAKE) BUILD=build/liblink-win32 CC=i686-w64-mingw32-gcc AR=i686-w64-mingw32-ar \
-	        CFLAGS="$(LINK_LIB_CFLAGS)" LINK_LIB_LIBS="-lws2_32 -lbcrypt -ladvapi32" \
-	        build/liblink-win32/liblink.a build/liblink-win32/link.dll
+# What a v2 client is made of: the client core and what it stands on, without
+# the server. The adapter library and the GUI client link it.
+CLIENT_LIB_OBJ = $(filter $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
+                          $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
+                          $(BUILD)/src/net/loop%.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
+                          $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o $(BUILD)/src/net/fjpool.o $(BUILD)/src/net/workers.o,$(LIB_OBJ)) $(MONO_OBJ)
 
 # The adapter library (src/adapter/adapter.h, docs/adapters.md). Only the oa_*
 # functions are exported from the shared library. The Windows DLLs need
 # nothing that Windows does not have (no mingw runtime DLLs).
-ADAPTER_LIB_OBJ = $(filter-out $(BUILD)/src/link/% $(BUILD)/src/proto/% $(BUILD)/src/v2/fsd%,$(LINK_LIB_OBJ))
+ADAPTER_LIB_OBJ = $(filter $(BUILD)/src/adapter/%,$(LIB_OBJ)) \
+                  $(filter-out $(BUILD)/src/proto/% $(BUILD)/src/v2/fsd%,$(CLIENT_LIB_OBJ))
 ADAPTER_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOA_BUILD_DLL
+ADAPTER_LIBS ?= -lm -lpthread
 ADAPTER_WIN_LIBS = -lws2_32 -lbcrypt -ladvapi32
-ifeq ($(shell uname -s),Darwin)
+ifeq ($(UNAME_S),Darwin)
 ADAPTER_SHARED = libopenfsd_adapter.dylib
 ADAPTER_SHARED_FLAGS = -dynamiclib -install_name @rpath/libopenfsd_adapter.dylib
 else
@@ -342,7 +308,7 @@ $(BUILD)/libopenfsd_adapter.a: $(ADAPTER_LIB_OBJ)
 	$(AR) rcs $@ $^
 
 $(BUILD)/$(ADAPTER_SHARED): $(ADAPTER_LIB_OBJ)
-	$(CC) $(LDFLAGS) $(ADAPTER_SHARED_FLAGS) -o $@ $^ $(LINK_LIB_LIBS)
+	$(CC) $(LDFLAGS) $(ADAPTER_SHARED_FLAGS) -o $@ $^ $(ADAPTER_LIBS)
 
 # What packages get has no symbols; symbols/ keeps the same file with them, for crash dumps.
 $(BUILD)/openfsd_adapter.dll: $(ADAPTER_LIB_OBJ)
@@ -351,7 +317,7 @@ $(BUILD)/openfsd_adapter.dll: $(ADAPTER_LIB_OBJ)
 	$(CC:gcc=strip) -o $@ $(BUILD)/symbols/$(@F)
 
 $(BUILD)/adapter-probe $(BUILD)/adapter-probe.exe: $(BUILD)/tests/adapter/probe.o $(ADAPTER_LIB_OBJ)
-	$(CC) $(LDFLAGS) $(ADAPTER_PROBE_FLAGS) -o $@ $^ $(LINK_LIB_LIBS)
+	$(CC) $(LDFLAGS) $(ADAPTER_PROBE_FLAGS) -o $@ $^ $(ADAPTER_LIBS)
 
 adapter-lib:
 	$(MAKE) BUILD=build/adapter CFLAGS="$(ADAPTER_CFLAGS) -fPIC" \
@@ -371,7 +337,7 @@ adapter-probe: $(BUILD)/adapter-probe
 
 adapter-probe-windows:
 	$(MAKE) BUILD=build/adapter-win64 CC=x86_64-w64-mingw32-gcc CFLAGS="$(ADAPTER_CFLAGS)" \
-	        LINK_LIB_LIBS="$(ADAPTER_WIN_LIBS)" ADAPTER_PROBE_FLAGS=-static-libgcc build/adapter-win64/adapter-probe.exe
+	        ADAPTER_LIBS="$(ADAPTER_WIN_LIBS)" ADAPTER_PROBE_FLAGS=-static-libgcc build/adapter-win64/adapter-probe.exe
 
 # The native client adapters (adapters/native/, docs/adapters.md): what is
 # generic, for Windows x86 and x64. libhost.a goes into an adapter's DLL,
@@ -480,8 +446,6 @@ GUI_LIBS  = -lGL -ldl
 endif
 GLFW_OBJ   = $(patsubst %,$(BUILD)/third_party/glfw/src/%.o,$(basename $(GLFW_COMMON) $(GLFW_PLAT)))
 GLFW_FLAGS = $(GLFW_DEFS) -Ithird_party/glfw/include
-# The client needs the client core and what it stands on, not the server.
-CLIENT_LIB_OBJ = $(filter-out $(BUILD)/src/link/% $(BUILD)/src/adapter/%,$(LINK_LIB_OBJ))
 
 $(CLIENT_BIN): $(GUI_UI_OBJ) $(NK_OBJ) $(GUI_CORE_OBJ) $(GLFW_OBJ) $(CLIENT_LIB_OBJ) $(GUI_RES)
 	$(CC) $(LDFLAGS) -o $@ $^ $(GUI_LIBS) $(LDLIBS)

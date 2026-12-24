@@ -28,7 +28,8 @@ Adapters are for Windows. An adapter works with the client versions it names and
 client publishes a new version, the launcher says that it is not supported yet, and the new adapter
 installs by itself once there is one.
 
-Until a client has an adapter, it can connect to a network that allows classic FSD connections.
+Until a client has an adapter, and on macOS and Linux, it can connect to a network that allows
+classic FSD connections.
 Those are not encrypted, and each network decides whether to allow them
 ([configuration](configuration.md)).
 

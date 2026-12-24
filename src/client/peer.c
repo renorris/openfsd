@@ -72,19 +72,6 @@ struct v2c_p2p {
     uint8_t npeers;
 };
 
-/* ---- the first-run question ------------------------------------------------------- */
-
-const char *v2c_p2p_choice_text(void)
-{
-    return "Peer to peer lets your simulator exchange positions directly with nearby pilots who also chose it: "
-           "smoother formation flying and less delay.\n"
-           "A direct peer can see your IP address. The server only connects you with pilots who opted in too, "
-           "who are close to you (a few miles), whose accounts are in good standing and whom you have not "
-           "blocked; nobody else ever learns your address, or whether you chose peer to peer.\n"
-           "Off: never. My group: only with pilots who share your group code. Nearby: with any vetted pilot "
-           "close to you. You can change this at any time.";
-}
-
 /* ---- helpers ------------------------------------------------------------------------ */
 
 static void put_u64(uint8_t *p, uint64_t v)

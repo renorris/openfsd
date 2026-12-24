@@ -167,7 +167,8 @@ v0.1 kept separate web and FSD passwords; the FSD one is kept unless `--password
 ([storage](storage.md)).
 
 Users who connected with classic clients can keep doing so during the move: answer "also let
-classic clients connect directly" in the setup, and switch them to openfsd link at their pace.
+classic clients connect directly" in the setup, and switch them to the [openfsd client](client.md) at
+their pace.
 
 ## Networks of servers
 

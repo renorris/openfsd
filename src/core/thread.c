@@ -85,12 +85,6 @@ int file_replace(const char *from, const char *to)
 
 void thread_sleep_ms(unsigned ms) { Sleep(ms); }
 
-int stdin_is_terminal(void)
-{
-    DWORD mode;
-    return GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
-}
-
 #else
 
 #include <errno.h>
@@ -191,7 +185,5 @@ void thread_sleep_ms(unsigned ms)
     while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
         ;
 }
-
-int stdin_is_terminal(void) { return isatty(0) == 1; }
 
 #endif

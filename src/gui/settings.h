@@ -38,8 +38,8 @@
  * file; "saved on" says one is there. "signed on" says a login with this
  * account has worked.
  *
- * <network> is the first server's static key in hex, as for `openfsd link`
- * (docs/link.md). No password is ever written: after the first login with
+ * <network> is the first server's static key in hex, as in an adapter's
+ * state directory (adapter/state.h). No password is ever written: after the first login with
  * a password the device key is registered, and later logins use it.
  * Unknown lines are ignored. Parsing and formatting are pure; gset_load,
  * gset_save and gset_device_key touch the disk.

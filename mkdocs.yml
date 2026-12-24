@@ -20,7 +20,6 @@ nav:
   - 'abuse-limits.md'
   - 'protocol-v2-transport.md'
   - 'v2-server.md'
-  - 'link.md'
   - 'client.md'
   - 'p2p.md'
   - 'adapters.md'

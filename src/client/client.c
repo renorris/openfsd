@@ -65,30 +65,6 @@ int v2c_config_link(v2c_config *cfg, const char *link)
     return add_server(cfg, jl.host, jl.port, jl.pub);
 }
 
-int v2c_config_server(v2c_config *cfg, const char *hostport, const char *key_text)
-{
-    char host[256];
-    const char *colon;
-    size_t hn;
-    int port;
-    uint8_t pub[32];
-    if (hostport == NULL || key_text == NULL || key_text_parse(slice_cstr(key_text), pub) != 0)
-        return -1;
-    colon = strrchr(hostport, ':');
-    if (colon == NULL || slice_to_int(slice_cstr(colon + 1), 1, 65535, &port) != 0)
-        return -1;
-    hn = (size_t)(colon - hostport);
-    if (hn >= 2 && hostport[0] == '[' && hostport[hn - 1u] == ']') {
-        hostport++;
-        hn -= 2;
-    }
-    if (hn == 0 || hn >= sizeof host)
-        return -1;
-    memcpy(host, hostport, hn);
-    host[hn] = '\0';
-    return add_server(cfg, host, (uint16_t)port, pub);
-}
-
 /* ---- events ----------------------------------------------------------------------- */
 
 static void emit(v2c *c, v2c_event *ev)
@@ -1370,16 +1346,6 @@ int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now)
     c->token_peer = r->server;
     c->session = r->session;
     return 0;
-}
-
-int v2c_secret_equal(const v2c *c, const char *secret, size_t n)
-{
-    if (c->secret_len == 0 || n != c->secret_len) {
-        /* Still compare something of the same size: no early answer. */
-        (void)crypto_ct_equal(c->secret, c->secret, c->secret_len);
-        return 0;
-    }
-    return crypto_ct_equal(c->secret, secret, n);
 }
 
 int v2c_online(const v2c *c) { return c->state == C_ONLINE && c->conn != NULL; }

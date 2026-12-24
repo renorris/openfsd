@@ -119,8 +119,8 @@ and restart.
 in point at scanners or abuse); `openfsd_fsd_refused_total`.
 
 **Act.** If the load is real and the machine has headroom (loop lag, CPU), raise
-`--fsd-max-clients` and restart. Otherwise point users at v2 (`openfsd link`) or another
-server.
+`--fsd-max-clients` and restart. Otherwise point users at the
+[openfsd client](client.md), which connects over v2, or at another server.
 
 ### OpenfsdFsdOutputOverflows
 

@@ -4115,8 +4115,8 @@ wizard() {
             ;;
         3)
             menu_reset
-            menu_add 0 "Encrypted only (recommended)" "Pilots and controllers use openfsd link or the openfsd client: everything is encrypted and their sessions survive restarts and network changes."
-            menu_add 1 "Also let classic clients connect directly" "vPilot, xPilot, VRC and vatSys without the link, on port 6809 as before. Their passwords and traffic cross the internet unencrypted. Good for a transition."
+            menu_add 0 "Encrypted only (recommended)" "Pilots and controllers use the openfsd client: everything is encrypted and their sessions survive restarts and network changes. It starts their own client too, on Windows."
+            menu_add 1 "Also let classic clients connect directly" "vPilot, xPilot, VRC and vatSys without the openfsd client, on port 6809 as before. Their passwords and traffic cross the internet unencrypted. Good for a transition, and for pilots on macOS or Linux."
             if [ -n "$W_MIGRATE" ]; then
                 # the other way round: closing it cuts off everyone the old server has
                 menu_reset
@@ -4376,7 +4376,7 @@ setup_summary_text() {
         printf '  %-16s %s\n' "Sign in" "CID 1, password ${C_B}$pw${C_0}  (shown once: change it under Account)"
     fi
     printf '  %-16s %s\n' "Join link" "${C_B}${link:-starting…}${C_0}"
-    printf '  %-16s %s\n' "" "${C_D}users paste this into openfsd link or the openfsd client${C_0}"
+    printf '  %-16s %s\n' "" "${C_D}users paste this into the openfsd client${C_0}"
     if [ "$W_LEGACY" = 1 ]; then
         printf '  %-16s %s\n' "Classic clients" "server $W_HOST, port $(printf '%s' "$W_FSD" | sed 's/[^,]*://g; s/,/, /g') (unencrypted)"
         [ -n "$W_MIGRATE" ] && printf '  %-16s %s\n' "" "${C_D}your users' clients work unchanged. To close it once nobody needs it:${C_0}" \
@@ -5011,8 +5011,7 @@ scr_share() {
     ports=''
     for p in $(fw_ports); do ports="$ports $p"; done
     VIEW_LINES=("${C_B}Join link${C_0}" "  $link" ""
-        "Pilots and controllers paste it into the openfsd client, or run:" "  openfsd link '$link'"
-        "and point vPilot, xPilot, VRC or vatSys at 127.0.0.1." "")
+        "Pilots and controllers paste it into the openfsd client, or click" "\"Join this network\" on the website." "")
     case $(env_or OPENFSD_FSD_LEGACY 127.0.0.1:6809) in
     127.* | off | "") ;;
     *) VIEW_LINES+=("${C_B}Classic clients${C_0} (unencrypted)" "  server $host, port 6809" "") ;;

@@ -3,7 +3,7 @@
 
 /* The v2 client core: one v2 session on top of the transport (src/transport).
  *
- * What it does for its owner (a pilot client, the FSD link adapter, a
+ * What it does for its owner (the openfsd client, the adapter library, a
  * benchmark):
  *   - connect to a server pinned by its static key (a join link, or an
  *     address plus key), with failover across a list of servers;
@@ -219,9 +219,6 @@ void v2c_config_defaults(v2c_config *c);
  * cfg->servers; the host is resolved here (blocking). 0, or -1 (malformed,
  * unresolvable, or the list is full). */
 int v2c_config_link(v2c_config *cfg, const char *link);
-/* Add an address ("1.2.3.4:6810", "[::1]:6810", or a host name) with a
- * pinned key in key text (docs/crypto.md). 0 or -1. */
-int v2c_config_server(v2c_config *cfg, const char *hostport, const char *key_text);
 
 v2c *v2c_new(const v2c_config *cfg, uint64_t now);
 void v2c_free(v2c *c);
@@ -277,9 +274,6 @@ int v2c_resume_get(const v2c *c, uint64_t now, long long unix_now, v2c_resume *o
  * the configured servers if it is not one of them). A token the server
  * refuses (RESUME_EXPIRED) also falls back to a normal login. 0 or -1. */
 int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now);
-/* 1 if secret (n bytes) is the secret this client logs in with, in time
- * independent of where they differ; 0 otherwise (also with none). */
-int v2c_secret_equal(const v2c *c, const char *secret, size_t n);
 
 /* Use (or stop using) a device key from now on; the same rules as the
  * config fields. secret may be NULL (none). */
@@ -345,9 +339,6 @@ int v2c_pose(const v2c *c, const v2c_aircraft *ac, uint64_t now, v2_pose *out);
 
 /* ---- peer to peer ------------------------------------------------------------------- */
 
-/* What to show the user before they choose (the link core's first-run
- * question): plain text, one paragraph per line. */
-const char *v2c_p2p_choice_text(void);
 /* The user's choice, changeable at any time: V2_P2P_OFF, V2_P2P_GROUP (with a
  * group code shared by the members) or V2_P2P_NEARBY. Sent at once when
  * online, and again after every login. 0, or -1 (invalid, or no device key). */
