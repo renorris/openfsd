@@ -15,7 +15,7 @@ The adapter goes beside the openfsd client, never into your client's own folder.
 |---|---|---|
 | vPilot <!-- adapter:vpilot --> | pilots: MSFS, Prepar3D, FSX | not yet |
 | xPilot <!-- adapter:xpilot --> | pilots: X-Plane | not yet |
-| swift <!-- adapter:swift --> | pilots: MSFS, X-Plane, Prepar3D, FSX, FlightGear | not yet |
+| swift <!-- adapter:swift --> | pilots: MSFS, X-Plane, Prepar3D, FlightGear | not yet |
 | EuroScope <!-- adapter:euroscope --> | controllers | not yet |
 | vatSys <!-- adapter:vatsys --> | controllers | not yet |
 | VRC <!-- adapter:vrc --> | controllers | not yet |
