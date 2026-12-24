@@ -277,6 +277,12 @@ static int r_to_callsign(void *user, uint64_t session, char *out, size_t cap)
     lnk *l = user;
     const char *n = lnk_alias_name(&l->al, session);
     size_t k;
+    if (n == NULL && session != 0 && l->c != NULL) {
+        uint8_t kind = 0;
+        const char *cs = v2c_callsign(l->c, session, &kind);
+        if (cs != NULL)
+            n = lnk_alias_learn(&l->al, session, slice_cstr(cs), kind, net_ms(l));
+    }
     if (n == NULL && session != 0) {
         n = lnk_alias_stranger(&l->al, session, net_ms(l));
         l->st.aliases++;

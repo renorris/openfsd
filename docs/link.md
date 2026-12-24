@@ -193,10 +193,11 @@ its own:
 - **Lines to a name go to that session:** `#TMDLH1:BAW123_2:hi` reaches the second BAW123 only. A
   name the link does not know (someone out of view) is looked up with `LABEL_SEARCH`, nearest
   session first; if nobody has it, the client gets `$ER 007 No such callsign`.
-- **Senders out of view** (a private message from far away, a supervisor) show under a placeholder
-  `X` + 7 hex digits of their session id until the link learns their label: v2 has no lookup from
-  session to label. Answers to the placeholder reach the sender; once the client addresses the
-  sender by callsign, the search finds it and the real name replaces the placeholder.
+- **Senders out of view** (a private message from far away, a supervisor) are named by the server
+  right before their message (`SESSION_NAME`). Only a server of an earlier build does not: then they
+  show under a placeholder `X` + 7 hex digits of their session id until the link learns their
+  label. Answers to the placeholder reach the sender; once the client addresses the sender by
+  callsign, the search finds it and the real name replaces the placeholder.
 
 Aliases exist only between the link and its client. The network, other clients and the server's
 logs see the session id and the real label.
@@ -254,7 +255,7 @@ line. These are the differences, all expected:
 | D5 | `$CR…:IP:` the client's address | the link's public address | the server sees the link |
 | D6 | `$SF 0` only after the next own position | `$SF 0` as soon as the demand drops | demand is pushed by the server |
 | D7 | `#PCserver:<atc>:CCP:BC:<cs>:<code>` after a plan request | not sent | v2 keeps squawk assignments between controllers, not on the server |
-| D8 | — | senders out of view under a placeholder name | no session-to-label lookup in v2 yet |
+| D8 | — | senders out of view under a placeholder name with servers of an earlier build | those do not send `SESSION_NAME` |
 
 Other behavior worth knowing:
 

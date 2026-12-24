@@ -63,6 +63,8 @@ void plane_pass(ctl_edge *e);
 void plane_forward_hook(void *ud, uint32_t slot, unsigned tiers);
 int plane_route(ctl_edge *e, uint64_t to, int who, const uint8_t *msg, size_t n);
 void plane_broadcast(ctl_edge *e, int who, const uint8_t *msg, size_t n);
+/* Ahead of either (hooks.name): who a session in the message is. */
+void plane_name(ctl_edge *e, uint64_t to, uint64_t session, uint8_t kind, const char *label, uint32_t slot);
 int plane_remote_atc(ctl_edge *e, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq,
                      uint32_t *freq_khz);
 void plane_session_local(ctl_edge *e, uint64_t id);

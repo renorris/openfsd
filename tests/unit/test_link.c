@@ -906,23 +906,12 @@ static void test_link_search_kill(void)
     T_EQ_INT(lt_count(a, 0, "#APQFA1"), 0);
     lt_send(a, "#TMDLH1:QFA1:hello down under");
     lh_run(&h, 2 * SEC);
-    /* v2 has no lookup from session to label: a sender out of view shows
-     * under a placeholder name (docs/link.md), and answers to it arrive */
-    T_EQ_INT(lt_expect(far_c, "#TMX", line, sizeof line), 0);
-    T_ASSERT(strstr(line, ":QFA1:hello down under") != NULL);
-    {
-        char ph[16];
-        size_t k = (size_t)(strchr(line, ':') - line) - 3u;
-        memcpy(ph, line + 3, k);
-        ph[k] = '\0';
-        lt_send(far_c, "#TMQFA1:%s:g'day", ph);
-    }
+    /* the server names a sender out of view (SESSION_NAME), and answers
+     * to that name arrive */
+    T_EQ_INT(lt_expect(far_c, "#TMDLH1:QFA1:hello down under", NULL, 0), 0);
+    lt_send(far_c, "#TMQFA1:DLH1:g'day");
     lh_run(&h, 2 * SEC);
     T_EQ_INT(lt_expect(a, "#TMQFA1:DLH1:g'day", NULL, 0), 0);
-    /* addressing it by its callsign works too (a search finds it) */
-    lt_send(far_c, "#TMQFA1:DLH1:by name");
-    lh_run(&h, 2 * SEC);
-    T_EQ_INT(lt_expect(a, "#TMQFA1:DLH1:by name", NULL, 0), 0);
 
     T_CASE("link: kill delivers $!! and closes");
     lt_send(sup, "$!!SUP_X:QFA1:bye now");

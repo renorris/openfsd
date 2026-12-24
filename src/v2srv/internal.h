@@ -63,6 +63,7 @@ struct v2s_sess {
      * they have it (docs/upgrades.md). */
     uint32_t client_proto;
     uint64_t client_caps;
+    struct v2s_told *told;  /* the sessions it was sent a SESSION_NAME for (names.c), or NULL */
     char aircraft[17];
     /* ATC */
     uint8_t facility;
@@ -205,6 +206,7 @@ struct v2srv {
     v2s_sess *all;
     v2s_idmap ids;
     v2s_idmap fsdc;         /* plaintext clients by id */
+    struct v2s_names *names; /* sessions elsewhere, by the name their edge gave (names.c), or NULL */
     v2_fsdmap *map;
     uint32_t next_bridge_ms;
     v2s_sess *closing;
@@ -294,6 +296,17 @@ size_t v2s_token_keys(v2srv *v, uint8_t (*out)[32]);
 void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n);
 /* Deliver m (from field set) to one v2 session; 0 or -1. */
 int v2s_deliver(v2srv *v, uint64_t to, const v2_msg *m);
+
+/* names.c: SESSION_NAME */
+#define V2S_NAMES 1024u /* names of sessions elsewhere kept (hashed, 24 bytes each) */
+/* Before m goes to s: name the sessions m is from or about that s has no
+ * binding for and was not told of. */
+void v2s_names_before(v2s_sess *s, const v2_msg *m);
+/* Before m is routed to a session elsewhere (0: broadcast): their names for
+ * the edges it goes to (hooks.name). */
+void v2s_names_ahead(v2srv *v, uint64_t to, const v2_msg *m);
+/* A new connection (or the end): nothing was told. */
+void v2s_names_forget(v2s_sess *s);
 
 /* snap.c */
 void v2s_tick(v2srv *v);

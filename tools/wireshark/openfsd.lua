@@ -201,6 +201,11 @@ local CATALOG = {
             {n="label", t="str", c="LABEL", lo=2, hi=10},
         }},
     }},
+    [0x14] = {name="SESSION_NAME", dir="S→C", fields={
+        {n="session", t="u64"},
+        {n="kind", t="u8"},
+        {n="label", t="str", c="LABEL", lo=2, hi=10},
+    }},
     [0x18] = {name="TEXT", dir="both", fields={
         {n="from", t="u64"},
         {n="to", t="dest"},
@@ -964,6 +969,8 @@ local function msg_summary(name, v)
         return "TEXT " .. (v.to or "") .. " " .. q(v.text)
     elseif name == "HANDLE_BIND" and v.label then
         return string.format("HANDLE_BIND #%d=%s", v.handle or 0, v.label)
+    elseif name == "SESSION_NAME" and v.label then
+        return "SESSION_NAME " .. v.label
     elseif name == "HANDLE_UNBIND" and v.handle then
         return string.format("HANDLE_UNBIND #%d", v.handle)
     elseif name == "SERVER_INFO" and v.software then
