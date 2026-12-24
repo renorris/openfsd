@@ -279,7 +279,8 @@ An adapter is one directory: the launcher `openfsd-ID.exe`, the adapter `openfsd
    a program of its own that must run once first (its set-up), the launcher runs that now, without the
    adapter, and waits for its end; `status.json` then has `"preparing": true` and a sentence for the user in
    `"message"`. This happens with `--headless` too; `--no-prepare` leaves it out;
-2. creates its process suspended, with nothing inherited but two pipe ends;
+2. creates its process suspended, with nothing inherited but two pipe ends. It starts in the install directory, or
+   in the folder that the client's own shortcut uses, if the client's part names one (`start_in`) and it is there;
 3. loads the library and the adapter into it by full path, and hands over the settings on a pipe. The
    password is never on a command line, in the environment or on disk;
 4. waits until every hook target is found exactly once, holds the bytes expected there, and every hook is

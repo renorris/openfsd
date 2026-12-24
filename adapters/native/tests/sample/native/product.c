@@ -23,6 +23,7 @@ static const oan_find find[] = {
     {OAN_FIND_REG, OAN_ROOT_HKCU, "Software\\openfsd-sample-client", "Dir"},
     {OAN_FIND_DIR, OAN_ROOT_LOCALAPPDATA, "openfsd-sample-client", NULL},
 };
+static const oan_find start_in = {OAN_FIND_DIR, OAN_ROOT_LOCALAPPDATA, "openfsd-sample Zoë Жук", NULL};
 static const char *const args[] = {"--from-product", "a value with \"quotes\""};
 static const char *const refused[] = {"-server"};
 
@@ -46,4 +47,5 @@ const oan_product oan_product_info = {
     5000,
     "You find them at example.com.",
     &setup,
+    &start_in,
 };

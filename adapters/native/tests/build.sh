@@ -45,5 +45,6 @@ for arch in ${1:-x86 x64}; do
     echo "ARCH=$arch" > "$p/adapter.conf"
     echo "CFLAGS=-Werror" >> "$p/adapter.conf"
     OPENFSD_ADAPTERS_PRIVATE=$out/private "$root/adapters/native/build.sh" --stub --test-faults sample "$out/adapter" test
-    $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror -static -o "$out/run.exe" "$here/run.c"
+    $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror -static -I"$root/src" -I"$root/adapters/native" -o "$out/run.exe" \
+        "$here/run.c" "$root/build/adapters-native/$arch/liblaunch.a" -ladvapi32 -lshell32 -lole32 -luuid -lbcrypt
 done

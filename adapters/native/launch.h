@@ -12,6 +12,8 @@
 
 /* The install directory (malloc'd), or NULL. */
 wchar_t *oan_find_client(const oan_product *p);
+/* The product's start_in (malloc'd) for the client in that directory, or NULL: it has none, or it is not there. */
+wchar_t *oan_start_dir(const oan_product *p, const wchar_t *client);
 /* The build installed in dir, or NULL: why is "" when the program is there
  * but is no supported build. On success *held keeps the program's file from
  * being changed until it is closed. */

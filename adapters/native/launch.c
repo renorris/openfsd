@@ -295,12 +295,21 @@ static int watch_client(const run *r, oan_child *c)
 
 /* ---- before the client --------------------------------------------------- */
 
+/* oan_start_dir, with a line in the log when the product names a folder that is not there. */
+static wchar_t *start_dir(const run *r, const wchar_t *client)
+{
+    wchar_t *d = oan_start_dir(r->p, client);
+    if (d == NULL && r->p->start_in != NULL)
+        oan_log_line(r->log, "the folder that the client's own shortcut starts in is not there or closed: started in its install directory");
+    return d;
+}
+
 /* oan_prepare: whatever happens here, the client is started afterwards. 1: a program ran. */
 static int prepare(const run *r, const oan_opts *o, const wchar_t *client)
 {
     const oan_prepare *q = r->p->prepare;
     char *client8, *state8, *exe8 = NULL, line[160];
-    wchar_t *rel = NULL, *exe = NULL, *cmd = NULL;
+    wchar_t *rel = NULL, *exe = NULL, *cmd = NULL, *start = NULL;
     oan_status none;
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
@@ -343,7 +352,8 @@ static int prepare(const run *r, const oan_opts *o, const wchar_t *client)
     memset(&si, 0, sizeof si);
     memset(&pi, 0, sizeof pi);
     si.cb = sizeof si;
-    if (cmd != NULL && CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, client, &si, &pi)) {
+    start = start_dir(r, client);
+    if (cmd != NULL && CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, start != NULL ? start : client, &si, &pi)) {
         ran = 1;
         CloseHandle(pi.hThread);
         while (WaitForSingleObject(pi.hProcess, 1000) == WAIT_TIMEOUT)
@@ -361,6 +371,7 @@ static int prepare(const run *r, const oan_opts *o, const wchar_t *client)
     free(exe);
     free(exe8);
     free(cmd);
+    free(start);
     return ran;
 }
 
@@ -375,6 +386,7 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
     oan_child child;
     HANDLE held = INVALID_HANDLE_VALUE, running = INVALID_HANDLE_VALUE;
     wchar_t *client = NULL, *exe = NULL, *exe_rel = oan_wide(p->exe), *cmd = NULL, *own = own_dir(), *lock = NULL, *given = NULL;
+    wchar_t *start = NULL;
     char why[900] = "";
     buf b;
     int code = OAN_EXIT_USAGE, i;
@@ -460,7 +472,8 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
         code = fail(r, NULL, OAN_EXIT_USAGE, "The client's options are too long.");
         goto out;
     }
-    i = oan_inject(p, &s, exe, cmd, client, own, &child, why, sizeof why);
+    start = start_dir(r, client); /* only now: the preparation may have made it */
+    i = oan_inject(p, &s, exe, cmd, start != NULL ? start : client, own, &child, why, sizeof why);
     SecureZeroMemory(&s, sizeof s);
     if (i != 0) {
         code = fail(r, NULL, OAN_EXIT_ADAPTER, why);
@@ -482,6 +495,7 @@ out:
         CloseHandle(running);
     buf_free(&b);
     free(client);
+    free(start);
     free(given);
     free(exe);
     free(exe_rel);
