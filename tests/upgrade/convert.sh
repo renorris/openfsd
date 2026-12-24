@@ -117,7 +117,7 @@ for i in $(seq 20); do
     started "$work/log2" $p2 || fail "two at once ($i): the second did not start"
     kill $p1 $p2
     wait $p1 $p2 2>/dev/null
-    [ "$(grep -l 'has been converted' "$work/log1" "$work/log2" | wc -l)" = 1 ] || fail "two at once ($i): not converted once"
+    [ "$(grep -l 'has been converted' "$work/log1" "$work/log2" | wc -l)" -eq 1 ] || fail "two at once ($i): not converted once"
     [ "$(sum "$work/d/openfsd-old-server.db")" = "$want" ] || fail "two at once ($i): the old file changed"
     [ ! -e "$work/d/openfsd-old-server-2.db" ] || fail "two at once ($i): converted twice"
     [ "$(accounts "$work/d/openfsd.db")" = "$total" ] || fail "two at once ($i): accounts are missing"
