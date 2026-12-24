@@ -1,0 +1,2695 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The adapter library (src/adapter/). The session core and the hub run
+ * against a real v2 server on the simulated network; every event any client
+ * takes goes through promises(), which checks what adapter.h says about the
+ * order of events, whatever the test is about. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gui_world.h"
+#include "harness.h"
+#include "sim.h"
+#include "suites.h"
+
+#include "adapter/adapter.h"
+#include "adapter/convert.h"
+#include "adapter/core.h"
+#include "adapter/hub.h"
+#include "adapter/state.h"
+#include "adapter/track.h"
+#include "core/log.h"
+#include "core/thread.h"
+#include "crypto/aead.h"
+#include "crypto/noise.h"
+#include "net/loop.h"
+#include "store/store.h"
+#include "v2srv/internal.h"
+#include "v2srv/v2srv.h"
+
+#define SEC 1000000u
+#define MS 1000u
+#define MAXA 6
+#define LAT0 53.42
+#define LON0 (-6.27)
+#define PI 3.14159265358979323846
+#define DEG (PI / 180.0)
+#define M_DEG 111194.92664455873
+
+/* ---- what adapter.h promises ------------------------------------------------------------ */
+
+typedef struct {
+    int type, code, error, flags;
+    uint64_t session, t;
+    oa_peer peer;
+    oa_pose pose;
+    char text[160];
+    int mtype, op, dest, mcode, facility, range, freq, argc;
+    uint64_t from_id;
+    char from[16], to[16], target[16], name[32], mtext[160], route[64], arg0[32];
+} rec;
+
+typedef struct {
+    int state;                 /* of the client: 0 offline 1 connecting 2 online 3 reconnecting */
+    int connects, offlines;
+    oa_peer *there;
+    size_t nthere, capthere;
+    char own[16];
+    struct {
+        uint64_t id;
+        char name[16];
+    } early[64];               /* who sent something without being there, and under which name */
+    unsigned nearly;
+    uint64_t gone[64];         /* whose session has ended */
+    unsigned ngone;
+    int renames;               /* the test changes callsigns out of view */
+} promised;
+
+static oa_peer *there(promised *p, uint64_t id)
+{
+    size_t i;
+    for (i = 0; i < p->nthere; i++)
+        if (p->there[i].session == id)
+            return &p->there[i];
+    return NULL;
+}
+
+static int pose_sane(const oa_pose *p)
+{
+    const double *v = &p->lat;
+    size_t i;
+    for (i = 0; i < 14; i++) /* lat .. track */
+        if (!isfinite(v[i]))
+            return 0;
+    return fabs(p->lat) <= 90.0 && fabs(p->lon) <= 180.0;
+}
+
+static void cut(char *dst, size_t cap, const char *src)
+{
+    size_t n = src ? strlen(src) : 0u;
+    if (n >= cap)
+        n = cap - 1u;
+    if (n)
+        memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+/* Is ev allowed now? */
+static void promises(promised *p, const oa_event *ev)
+{
+    oa_peer *q = there(p, ev->session);
+    size_t i;
+    T_ASSERT(ev->text != NULL && ev->size == sizeof *ev);
+    switch (ev->type) {
+    case OA_EV_CONNECTING:
+        T_EQ_INT(p->state, 0);
+        T_EQ_INT((int)p->nthere, 0);
+        p->state = 1;
+        p->connects++;
+        return;
+    case OA_EV_ONLINE:
+        T_EQ_INT(p->state, ev->flags & OA_ONLINE_AGAIN ? 3 : 1);
+        T_ASSERT(ev->session != 0);
+        p->state = 2;
+        return;
+    case OA_EV_RECONNECTING:
+        T_EQ_INT(p->state, 2);
+        p->state = 3;
+        return;
+    case OA_EV_OFFLINE:
+        T_ASSERT(p->state != 0);
+        T_EQ_INT((int)p->nthere, 0); /* everyone left before */
+        p->state = 0;
+        p->offlines++;
+        p->nearly = p->ngone = 0;
+        return;
+    default: break;
+    }
+    T_ASSERT(p->state >= 2); /* everything else belongs to a session that was online */
+    if (ev->type == OA_EV_MESSAGE) {
+        const oa_msg *m = &ev->msg;
+        T_ASSERT(m->from_name && m->to_name && m->target_name && m->name && m->text);
+        for (i = 0; i < m->argc; i++)
+            T_ASSERT(m->argv[i] != NULL);
+        if (m->from == 0)
+            return;
+        if (q != NULL || (q = there(p, m->from)) != NULL) {
+            T_EQ_STR(m->from_name, q->callsign);
+            return;
+        }
+        for (i = 0; i < p->ngone && i < 64u; i++)
+            T_ASSERT(p->gone[i] != m->from); /* nothing after the last PEER_LEAVE */
+        for (i = 0; i < p->nearly && i < 64u && p->early[i].id != m->from; i++) {
+        }
+        if (i == p->nearly || i == 64u)
+            i = p->nearly++ % 64u;
+        else if (!p->renames && strncmp(p->early[i].name, "UNKNOWN", 7) != 0)
+            T_EQ_STR(m->from_name, p->early[i].name);
+        p->early[i].id = m->from;
+        cut(p->early[i].name, sizeof p->early[i].name, m->from_name);
+        return;
+    }
+    T_ASSERT(ev->peer.session == ev->session);
+    if (ev->type == OA_EV_PEER_APPEAR) {
+        T_ASSERT(q == NULL);
+        T_ASSERT(strcmp(ev->peer.callsign, p->own) != 0);
+        for (i = 0; i < p->nthere; i++)
+            T_ASSERT(strcmp(p->there[i].callsign, ev->peer.callsign) != 0);
+        for (i = 0; i < p->nearly && i < 64u; i++)
+            if (p->early[i].id == ev->session && !p->renames && strncmp(p->early[i].name, "UNKNOWN", 7) != 0)
+                T_EQ_STR(ev->peer.callsign, p->early[i].name); /* the name its messages had */
+        if (ev->peer.kind == OA_PILOT)
+            T_ASSERT(pose_sane(&ev->pose) && ev->pose.lat != 0.0);
+        if (p->nthere == p->capthere) {
+            p->capthere = p->capthere ? 2u * p->capthere : 16u;
+            p->there = realloc(p->there, p->capthere * sizeof *p->there);
+            T_ASSERT(p->there != NULL);
+        }
+        p->there[p->nthere++] = ev->peer;
+        return;
+    }
+    T_ASSERT(q != NULL); /* nothing about a peer before it appeared or after it left */
+    if (q == NULL)
+        return;
+    if (ev->type == OA_EV_PEER_RENAMED) {
+        T_EQ_STR(ev->text, q->callsign);
+        T_ASSERT(strcmp(ev->peer.callsign, q->callsign) != 0);
+        for (i = 0; i < p->nthere; i++)
+            T_ASSERT(strcmp(p->there[i].callsign, ev->peer.callsign) != 0);
+        *q = ev->peer;
+        return;
+    }
+    T_EQ_STR(ev->peer.callsign, q->callsign);
+    if (ev->type == OA_EV_POSITION)
+        T_ASSERT(pose_sane(&ev->pose));
+    else if (ev->type == OA_EV_PEER_CHANGED)
+        *q = ev->peer;
+    else if (ev->type == OA_EV_PEER_LEAVE) {
+        if (ev->code != V2_UNBIND_OUT_OF_VIEW)
+            p->gone[p->ngone++ % 64u] = ev->session;
+        *q = p->there[--p->nthere];
+    } else
+        t_fail(__FILE__, __LINE__, "event type %d", ev->type);
+}
+
+/* ---- clients on a simulated network ------------------------------------------------------- */
+
+typedef struct ah ah;
+typedef void (*path_fn)(double t, oa_own *o);
+
+typedef struct {
+    ah *h;
+    int idx;
+    hub *hb;
+    acore *a;
+    int64_t off;
+    uint16_t port;
+    acore_config cfg;
+    uint8_t dev[64];
+    int dev_reg;
+    astate_resume saved;
+    int have_saved, clears;
+    /* the client: takes its events unless lazy */
+    int lazy;
+    promised pr;
+    rec *ev;
+    size_t nev, capev;
+    /* its simulator */
+    path_fn fly;
+    uint64_t every, next_frame;
+    int frames, measured;
+} at;
+
+struct ah {
+    sim sm;
+    sim_node *sn;
+    v2srv *v;
+    v2srv_config cfg;
+    noise_keypair key;
+    store *db;
+    tp_addr saddr;
+    at t[MAXA];
+    int nt;
+    long long unix_ms;
+    uint64_t began;
+};
+
+static void h_auth(void *ctx, int cid, const char *secret, size_t len, fsd_auth_result *out)
+{
+    (void)ctx;
+    memset(out, 0, sizeof *out);
+    if (len != 2 || memcmp(secret, "pw", 2) != 0 || cid < 1000 || cid > 1010)
+        return;
+    out->ok = 1;
+    out->max_rating = cid == 1000 ? 12 : 5;
+}
+
+static const char *h_motd(void *ctx)
+{
+    (void)ctx;
+    return "Welcome";
+}
+
+static uint64_t h_clock(void *ud) { return ((ah *)ud)->sm.now; }
+static long long h_unix(void *ud) { return ((ah *)ud)->unix_ms + (long long)(((ah *)ud)->sm.now / 1000u); }
+static void h_emit(void *ud, const tp_addr *to, const uint8_t *p, size_t n)
+{
+    ah *h = ud;
+    sim_transmit(&h->sm, h->sn, to, p, n);
+}
+static uint64_t h_pump(sim *s, sim_node *n, uint64_t now)
+{
+    ah *h = n->ud;
+    (void)s;
+    return h->v ? v2srv_poll(h->v, now) : UINT64_MAX;
+}
+
+static void server_up(ah *h)
+{
+    h->v = v2srv_start(&h->cfg, NULL, NULL, NULL);
+    T_ASSERT(h->v != NULL);
+    if (h->sn == NULL) {
+        h->sn = sim_add(&h->sm, v2srv_endpoint(h->v), &h->saddr, 0);
+        h->sn->pump = h_pump;
+        h->sn->ud = h;
+    } else {
+        h->sn->ep = v2srv_endpoint(h->v);
+    }
+}
+
+static void server_down(ah *h)
+{
+    h->sn->ep = NULL;
+    v2srv_stop(h->v);
+    h->v = NULL;
+}
+
+static store *new_store(void)
+{
+    store *db = store_open(":memory:");
+    int i;
+    T_ASSERT(db != NULL);
+    for (i = 1000; i <= 1010; i++) {
+        store_user u;
+        memset(&u, 0, sizeof u);
+        u.cid = i;
+        cut(u.first_name, sizeof u.first_name, "User");
+        cut(u.password_hash, sizeof u.password_hash, "x");
+        u.network_rating = 5;
+        T_EQ_INT(store_user_create(db, &u), 0);
+    }
+    return db;
+}
+
+/* The server forgets everyone: a new database, and the tokens have expired. */
+static void server_forgets(ah *h)
+{
+    store_close(h->db);
+    h->db = new_store();
+    h->cfg.db = h->db;
+    h->unix_ms += 86400000LL;
+}
+
+static void h_init(ah *h, uint64_t seed)
+{
+    uint8_t priv[32];
+    memset(h, 0, sizeof *h);
+    sim_init(&h->sm, seed);
+    h->began = h->sm.now;
+    memset(priv, 0x21, sizeof priv);
+    noise_keypair_from_private(&h->key, priv);
+    h->saddr = sim_addr4(10, 0, 0, 1, 6810);
+    h->db = new_store();
+    h->unix_ms = 1800000000000LL;
+    v2srv_config_defaults(&h->cfg);
+    h->cfg.external = 1;
+    h->cfg.listen = "10.0.0.1:6810";
+    h->cfg.key = h->key;
+    h->cfg.auth = h_auth;
+    h->cfg.motd = h_motd;
+    h->cfg.emit = h_emit;
+    h->cfg.emit_ud = h;
+    h->cfg.random = sim_random_cb;
+    h->cfg.random_ud = &h->sm;
+    h->cfg.build_threads = 1;
+    h->cfg.db = h->db;
+    h->cfg.unix_ms = h_unix;
+    h->cfg.unix_ud = h;
+    h->cfg.clock = h_clock;
+    h->cfg.clock_ud = h;
+    server_up(h);
+}
+
+/* Seconds since the test began: the clock of the flights. */
+static double secs(const ah *h, uint64_t t) { return (double)(t - h->began) / 1e6; }
+
+static uint64_t a_now(const at *t) { return (uint64_t)((int64_t)t->h->sm.now + t->off); }
+
+static void a_drain(at *t)
+{
+    oa_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.size = sizeof ev;
+    while (hub_next(t->hb, a_now(t), &ev)) {
+        rec *r;
+        promises(&t->pr, &ev);
+        if (t->nev == t->capev) {
+            t->capev = t->capev ? 2u * t->capev : 64u;
+            t->ev = realloc(t->ev, t->capev * sizeof *t->ev);
+            T_ASSERT(t->ev != NULL);
+        }
+        r = &t->ev[t->nev++];
+        memset(r, 0, sizeof *r);
+        r->type = ev.type;
+        r->code = ev.code;
+        r->error = ev.error;
+        r->flags = ev.flags;
+        r->session = ev.session;
+        r->t = t->h->sm.now;
+        r->peer = ev.peer;
+        r->pose = ev.pose;
+        cut(r->text, sizeof r->text, ev.text);
+        if (ev.type == OA_EV_MESSAGE) {
+            r->mtype = ev.msg.type;
+            r->op = ev.msg.op;
+            r->dest = ev.msg.dest;
+            r->mcode = ev.msg.code;
+            r->facility = ev.msg.facility;
+            r->range = (int)ev.msg.range_nm;
+            r->freq = ev.msg.nfreq ? (int)ev.msg.freq_khz[0] : 0;
+            r->argc = (int)ev.msg.argc;
+            r->from_id = ev.msg.from;
+            cut(r->from, sizeof r->from, ev.msg.from_name);
+            cut(r->to, sizeof r->to, ev.msg.to_name);
+            cut(r->target, sizeof r->target, ev.msg.target_name);
+            cut(r->name, sizeof r->name, ev.msg.name);
+            cut(r->mtext, sizeof r->mtext, ev.msg.text);
+            cut(r->route, sizeof r->route, ev.msg.plan ? ev.msg.plan->route : "");
+            cut(r->arg0, sizeof r->arg0, ev.msg.argc ? ev.msg.argv[0] : "");
+        }
+        ev.size = sizeof ev;
+    }
+}
+
+/* One pass of the library's thread and one of the client's. */
+static uint64_t a_step(at *t)
+{
+    uint64_t now = a_now(t), next;
+    if (t->fly != NULL && t->h->sm.now >= t->next_frame) {
+        oa_own o;
+        memset(&o, 0, sizeof o);
+        o.size = sizeof o;
+        o.have_velocity = t->measured;
+        o.squawk = 1200;
+        o.xpdr = OA_XPDR_MODE_C;
+        t->fly(secs(t->h, t->h->sm.now), &o);
+        T_EQ_INT(hub_set_own(t->hb, &o, now), 0);
+        t->frames++;
+        t->next_frame = t->h->sm.now + t->every;
+    }
+    next = acore_poll(t->a, now);
+    if (!t->lazy)
+        a_drain(t);
+    next = (uint64_t)((int64_t)next - t->off);
+    return t->fly != NULL && t->next_frame < next ? t->next_frame : next;
+}
+
+static uint64_t a_pump(sim *s, sim_node *n, uint64_t now)
+{
+    at *t = n->ud;
+    uint64_t next;
+    (void)s;
+    (void)now;
+    if (t->a == NULL)
+        return UINT64_MAX;
+    next = a_step(t);
+    return (uint64_t)((int64_t)next + t->off);
+}
+
+static int a_created(void *ud, v2c *c)
+{
+    at *t = ud;
+    tp_addr a = sim_addr4(10, 0, 2, (uint8_t)(t->idx + 1), t->port++);
+    sim_node *n = sim_add(&t->h->sm, v2c_endpoint(c), &a, t->off);
+    n->pump = a_pump;
+    n->ud = t;
+    return 0;
+}
+
+static void a_freeing(void *ud, v2c *c)
+{
+    at *t = ud;
+    size_t i;
+    for (i = 0; i < t->h->sm.nnodes; i++)
+        if (t->h->sm.nodes[i].ep == v2c_endpoint(c))
+            t->h->sm.nodes[i].ep = NULL;
+}
+
+static int a_dev_registered(void *ud, const char *network, uint32_t cid)
+{
+    (void)network;
+    (void)cid;
+    return ((at *)ud)->dev_reg;
+}
+static void a_dev_remember(void *ud, const char *network, uint32_t cid, int registered)
+{
+    (void)network;
+    (void)cid;
+    ((at *)ud)->dev_reg = registered;
+}
+
+static void a_resume_save(void *ud, int role, const char *callsign, const astate_resume *r)
+{
+    at *t = ud;
+    T_ASSERT(role >= OA_PILOT && callsign[0] != '\0');
+    t->have_saved = r != NULL;
+    if (r != NULL)
+        t->saved = *r;
+    else
+        t->clears++;
+}
+static int a_resume_load(void *ud, int role, const char *callsign, astate_resume *out)
+{
+    at *t = ud;
+    (void)role;
+    (void)callsign;
+    if (t->have_saved)
+        *out = t->saved;
+    return t->have_saved;
+}
+static long long a_unix(void *ud) { return h_unix(((at *)ud)->h) / 1000; }
+
+/* A client. tune (may be NULL) changes its configuration before it starts. */
+static at *a_new(ah *h, void (*tune)(at *t))
+{
+    at *t = &h->t[h->nt];
+    memset(t, 0, sizeof *t);
+    t->h = h;
+    t->idx = h->nt++;
+    t->off = (int64_t)(t->idx + 1) * 700001;
+    t->port = 40000;
+    t->hb = hub_new(NULL, NULL);
+    t->cfg.servers[0].addr = h->saddr;
+    memcpy(t->cfg.servers[0].pub, h->key.pub, 32);
+    t->cfg.nservers = 1;
+    t->cfg.network = "testnet";
+    t->cfg.client_name = "unit test";
+    t->cfg.hold_ms = 60000;
+    t->cfg.v2c_created = a_created;
+    t->cfg.v2c_freeing = a_freeing;
+    t->cfg.ud = t;
+    t->cfg.random = sim_random_cb;
+    t->cfg.random_ud = &h->sm;
+    t->cfg.unix_s = a_unix;
+    if (tune)
+        tune(t);
+    t->a = acore_new(&t->cfg, t->hb, a_now(t));
+    T_ASSERT(t->hb != NULL && t->a != NULL);
+    return t;
+}
+
+static void with_device(at *t)
+{
+    uint8_t seed[32], pub[32];
+    memset(seed, 0x40 + t->idx, sizeof seed);
+    ed25519_keypair(pub, t->dev, seed);
+    t->cfg.device_secret = t->dev;
+    t->cfg.dev_registered = a_dev_registered;
+    t->cfg.dev_remember = a_dev_remember;
+}
+
+static void with_resume(at *t)
+{
+    t->cfg.resume_save = a_resume_save;
+    t->cfg.resume_load = a_resume_load;
+}
+
+static void with_positions(at *t) { t->cfg.position_ms = 1000; }
+
+static void h_run(ah *h, uint64_t us)
+{
+    uint64_t end = h->sm.now + us;
+    while (h->sm.now < end) {
+        int i;
+        for (i = 0; i < h->nt; i++) /* also those without a connection */
+            if (h->t[i].a != NULL)
+                (void)a_step(&h->t[i]);
+        (void)sim_run(&h->sm, h->sm.now + 20u * MS < end ? h->sm.now + 20u * MS : end, NULL, NULL);
+    }
+}
+
+static void a_kill(at *t) /* the process dies: no logoff */
+{
+    acore_free(t->a);
+    t->a = NULL;
+    hub_free(t->hb);
+    t->hb = NULL;
+}
+
+static void h_free(ah *h)
+{
+    int i;
+    size_t k;
+    for (i = 0; i < h->nt; i++) {
+        if (h->t[i].a != NULL)
+            a_kill(&h->t[i]);
+        free(h->t[i].ev);
+        free(h->t[i].pr.there);
+    }
+    for (k = 0; k < h->sm.nnodes; k++)
+        if (&h->sm.nodes[k] != h->sn)
+            h->sm.nodes[k].ep = NULL;
+    if (h->v)
+        server_down(h);
+    store_close(h->db);
+    sim_free(&h->sm);
+}
+
+static int a_login_pw(at *t, int role, const char *cs, uint32_t cid, int rating, const char *pw)
+{
+    oa_login l;
+    memset(&l, 0, sizeof l);
+    l.size = sizeof l;
+    l.role = role;
+    l.callsign = cs;
+    l.password = pw;
+    l.real_name = "Test User";
+    l.cid = cid;
+    l.rating = rating;
+    if (hub_connect(t->hb, &l) != 0)
+        return -1;
+    cut(t->pr.own, sizeof t->pr.own, cs);
+    return 0;
+}
+
+static void a_pilot(at *t, const char *cs, uint32_t cid) { T_EQ_INT(a_login_pw(t, OA_PILOT, cs, cid, 1, "pw"), 0); }
+static void a_atc(at *t, const char *cs, uint32_t cid) { T_EQ_INT(a_login_pw(t, OA_ATC, cs, cid, 5, "pw"), 0); }
+
+static void a_fly(at *t, path_fn fly, uint32_t hz)
+{
+    t->fly = fly;
+    t->every = SEC / hz;
+    t->next_frame = 0;
+}
+
+static void a_place(at *t, int facility, uint32_t freq, double lat, double lon)
+{
+    oa_controller c;
+    memset(&c, 0, sizeof c);
+    c.size = sizeof c;
+    c.facility = facility;
+    c.range_nm = 100;
+    c.nfreq = freq ? 1u : 0u;
+    c.freq_khz[0] = freq;
+    c.ncentres = 1;
+    c.lat[0] = lat;
+    c.lon[0] = lon;
+    T_EQ_INT(hub_set_controller(t->hb, &c), 0);
+}
+
+static oa_msg msg(int type, int dest, const char *to, const char *text)
+{
+    oa_msg m;
+    memset(&m, 0, sizeof m);
+    m.size = sizeof m;
+    m.type = type;
+    m.dest = dest;
+    m.to_name = to;
+    m.text = text;
+    return m;
+}
+
+static int a_text(at *t, const char *to, const char *text)
+{
+    oa_msg m = msg(OA_MSG_TEXT, OA_TO_PEER, to, text);
+    return hub_send(t->hb, &m);
+}
+
+/* ---- what a client was told ------------------------------------------------------------------ */
+
+/* The k-th event of this type (cs: of this peer, or NULL) since mark. */
+static const rec *find(const at *t, size_t mark, int type, const char *cs, int k)
+{
+    size_t i;
+    for (i = mark; i < t->nev; i++)
+        if (t->ev[i].type == type && (cs == NULL || strcmp(t->ev[i].peer.callsign, cs) == 0) && k-- == 0)
+            return &t->ev[i];
+    return NULL;
+}
+
+static int count(const at *t, size_t mark, int type, const char *cs)
+{
+    int n = 0;
+    while (find(t, mark, type, cs, n) != NULL)
+        n++;
+    return n;
+}
+
+static const rec *find_msg(const at *t, size_t mark, int mtype, const char *from)
+{
+    size_t i;
+    for (i = mark; i < t->nev; i++)
+        if (t->ev[i].type == OA_EV_MESSAGE && t->ev[i].mtype == mtype &&
+            (from == NULL || strcmp(t->ev[i].from, from) == 0))
+            return &t->ev[i];
+    return NULL;
+}
+
+static int count_msg(const at *t, size_t mark, int mtype, const char *text)
+{
+    size_t i;
+    int n = 0;
+    for (i = mark; i < t->nev; i++)
+        n += t->ev[i].type == OA_EV_MESSAGE && t->ev[i].mtype == mtype &&
+             (text == NULL || strcmp(t->ev[i].mtext, text) == 0);
+    return n;
+}
+
+static int state_of(at *t)
+{
+    oa_status st;
+    memset(&st, 0, sizeof st);
+    st.size = sizeof st;
+    hub_get_status(t->hb, &st);
+    return st.state;
+}
+
+static int pose_of(at *t, const char *cs, oa_pose *out)
+{
+    oa_peer p;
+    return hub_find(t->hb, cs, &p) == 0 ? hub_pose(t->hb, p.session, a_now(t), out) : -1;
+}
+
+static int sessions(ah *h)
+{
+    v2srv_stats st;
+    v2srv_get_stats(h->v, &st);
+    return (int)st.sessions;
+}
+
+static int rejected(ah *h)
+{
+    v2srv_stats st;
+    v2srv_get_stats(h->v, &st);
+    return (int)st.states_rejected;
+}
+
+/* ---- flights ----------------------------------------------------------------------------------- */
+
+static void at_enu(double n, double e, double alt_m, oa_own *o)
+{
+    o->lat = LAT0 + n / M_DEG;
+    o->lon = LON0 + e / (M_DEG * cos(LAT0 * DEG));
+    o->alt_ft = alt_m / 0.3048;
+}
+
+/* East at 120 m/s, 1 km up. */
+static void straight(double t, oa_own *o)
+{
+    at_enu(0.0, 120.0 * t, 1000.0, o);
+    o->heading = 90.0;
+    o->ve = 120.0;
+}
+
+/* A level 3 degrees/s turn at 25 degrees of bank, 85 m/s. */
+static void turning(double t, oa_own *o)
+{
+    double w = 3.0 * DEG, r = 85.0 / w, h = w * t;
+    at_enu(r * sin(h), r * (1.0 - cos(h)), 1000.0, o);
+    o->heading = fmod(h / DEG, 360.0);
+    o->bank = 25.0;
+    o->pitch = 3.0;
+    o->vn = 85.0 * cos(h);
+    o->ve = 85.0 * sin(h);
+    /* what gyros measure in it */
+    o->pitch_rate = 3.0 * sin(25.0 * DEG) * cos(3.0 * DEG);
+    o->bank_rate = -3.0 * sin(3.0 * DEG);
+    o->yaw_rate = 3.0 * cos(25.0 * DEG) * cos(3.0 * DEG);
+}
+
+static void parked(double t, oa_own *o)
+{
+    (void)t;
+    at_enu(300.0, 0.0, 70.0, o);
+    o->heading = 280.0;
+    o->on_ground = 1;
+}
+
+static void parked2(double t, oa_own *o)
+{
+    (void)t;
+    at_enu(300.0, 100.0, 70.0, o);
+    o->heading = 100.0;
+    o->on_ground = 1;
+}
+
+/* Metres north and east of a from b. */
+static void offset_m(double lat, double lon, double lat2, double lon2, double *n, double *e)
+{
+    *n = (lat - lat2) * M_DEG;
+    *e = (lon - lon2) * M_DEG * cos(lat2 * DEG);
+}
+
+static double apart_m(const oa_pose *p, path_fn fly, double t)
+{
+    oa_own o;
+    double n, e;
+    memset(&o, 0, sizeof o);
+    fly(t, &o);
+    offset_m(p->lat, p->lon, o.lat, o.lon, &n, &e);
+    return hypot(n, e);
+}
+
+/* ---- the session's life -------------------------------------------------------------------------- */
+
+static void test_login(void)
+{
+    ah h;
+    at *a, *b;
+    const rec *r;
+    oa_pose p;
+    oa_msg m;
+    size_t mark;
+    T_CASE("adapter: log in, see and be seen, log off");
+    h_init(&h, 1);
+    a = a_new(&h, with_positions);
+    b = a_new(&h, NULL);
+    T_EQ_INT(state_of(a), 0);
+    T_EQ_INT(a_text(a, "BAW1", "too early"), -1);
+    a_pilot(a, "EIN1", 1003);
+    T_EQ_INT(state_of(a), 1); /* at once, not when the library's thread gets to it */
+    T_EQ_INT(a_login_pw(a, OA_PILOT, "EIN1", 1003, 1, "pw"), -1); /* a session is up */
+    a_pilot(b, "BAW1", 1004);
+    a_fly(a, parked, 30);
+    a_fly(b, turning, 30);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_EQ_INT(a->ev[0].type, OA_EV_CONNECTING);
+    T_EQ_INT(a->ev[1].type, OA_EV_ONLINE);
+    T_EQ_INT(a->ev[1].flags, 0);
+    r = find_msg(a, 0, OA_MSG_NOTICE, "SERVER");
+    T_ASSERT(r != NULL && strcmp(r->mtext, "Welcome") == 0 && r->op == 1);
+    T_EQ_INT(count(a, 0, OA_EV_PEER_APPEAR, NULL), 1);
+    r = find(a, 0, OA_EV_PEER_APPEAR, "BAW1", 0);
+    T_ASSERT(r != NULL);
+    if (r != NULL) {
+        T_EQ_INT(r->peer.kind, OA_PILOT);
+        T_EQ_INT((int)r->peer.cid, 1004);
+        T_EQ_STR(r->peer.label, "BAW1");
+        T_EQ_STR(r->peer.real_name, "Test User");
+        T_EQ_INT(r->pose.squawk, 1200);
+        T_EQ_INT(r->pose.xpdr, OA_XPDR_MODE_C);
+        T_ASSERT(apart_m(&r->pose, turning, secs(&h, r->t)) < 20.0);
+    }
+    T_ASSERT(count(a, 0, OA_EV_POSITION, "BAW1") >= 2);
+    T_EQ_INT(count(b, 0, OA_EV_POSITION, NULL), 0); /* position_ms 0 */
+    T_EQ_INT(pose_of(b, "EIN1", &p), 0);
+    T_ASSERT(p.on_ground && p.gs_kt == 0.0 && fabs(p.heading - 280.0) < 0.01);
+    T_EQ_INT(a_text(a, "BAW1", "hello"), 0);
+    m = msg(OA_MSG_KILL, OA_TO_PEER, NULL, "");
+    T_EQ_INT(hub_send(a->hb, &m), -1); /* whom? */
+    m = msg(99, OA_TO_PEER, "BAW1", "");
+    T_EQ_INT(hub_send(a->hb, &m), -1);
+    h_run(&h, 1 * SEC);
+    r = find_msg(b, 0, OA_MSG_TEXT, "EIN1");
+    T_ASSERT(r != NULL && strcmp(r->mtext, "hello") == 0 && strcmp(r->to, "BAW1") == 0);
+    mark = b->nev;
+    hub_disconnect(a->hb);
+    T_EQ_INT(state_of(a), 0);
+    T_EQ_INT(a_text(a, "BAW1", "too late"), -1);
+    h_run(&h, 1 * SEC);
+    r = &a->ev[a->nev - 1u];
+    T_EQ_INT(r->type, OA_EV_OFFLINE);
+    T_EQ_INT(r->code, OA_OFF_REQUESTED);
+    T_EQ_INT(a->pr.offlines, 1);
+    T_EQ_INT(count(a, 0, OA_EV_PEER_LEAVE, "BAW1"), 1);
+    r = find(b, mark, OA_EV_PEER_LEAVE, "EIN1", 0);
+    T_ASSERT(r != NULL && r->code == 2);
+    T_EQ_INT(sessions(&h), 1);
+    hub_disconnect(a->hb); /* nothing is up: no event */
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(a->pr.offlines, 1);
+
+    T_CASE("adapter: the same client logs in again, as someone else");
+    a_atc(a, "EIDW_TWR", 1005);
+    a_place(a, 4, 118600, LAT0, LON0);
+    h_run(&h, 4 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    r = find(b, mark, OA_EV_PEER_APPEAR, "EIDW_TWR", 0);
+    T_ASSERT(r != NULL && r->peer.kind == OA_ATC && r->peer.rating == 5);
+    r = find_msg(b, mark, OA_MSG_ATC_CONFIG, "EIDW_TWR");
+    T_ASSERT(r != NULL && r->freq == 118600 && r->facility == 4 && r->range == 100);
+    T_EQ_INT(pose_of(b, "EIDW_TWR", &p), 0);
+    T_ASSERT(fabs(p.lat - LAT0) < 1e-6 && fabs(p.lon - LON0) < 1e-6 && p.alt_ft == 0.0);
+    T_EQ_INT(count(b, mark, OA_EV_POSITION, "EIDW_TWR"), 1);
+    a_place(a, 4, 121900, LAT0 + 0.01, LON0);
+    h_run(&h, 4 * SEC);
+    T_EQ_INT(count(b, mark, OA_EV_POSITION, "EIDW_TWR"), 2);
+    T_EQ_INT(count_msg(b, mark, OA_MSG_ATC_CONFIG, NULL), 2);
+    T_EQ_INT(rejected(&h), 0);
+    h_free(&h);
+}
+
+static void test_refused(void)
+{
+    ah h;
+    at *a, *b;
+    const rec *r;
+    oa_login l;
+    T_CASE("adapter: a refused login is one OFFLINE that says why");
+    h_init(&h, 2);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    T_EQ_INT(a_login_pw(a, OA_PILOT, "EIN1", 1003, 1, "wrong"), 0);
+    h_run(&h, 3 * SEC);
+    r = &a->ev[a->nev - 1u];
+    T_EQ_INT((int)a->nev, 2);
+    T_EQ_INT(r->type, OA_EV_OFFLINE);
+    T_EQ_INT(r->code, OA_OFF_REFUSED);
+    T_EQ_INT(r->error, V2_EC_AUTH_FAILED);
+    T_ASSERT(r->text[0] != '\0');
+    T_EQ_INT(a_login_pw(a, OA_PILOT, "EIN1", 1003, 1, ""), 0); /* no device key either */
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(a->pr.offlines, 2);
+    T_EQ_INT(a->ev[a->nev - 1u].error, V2_EC_AUTH_FAILED);
+    a_pilot(a, "EIN1", 1003); /* and then the right one */
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(state_of(a), 2);
+
+    T_CASE("adapter: oa_connect refuses fields that cannot be right");
+    memset(&l, 0, sizeof l);
+    l.size = sizeof l;
+    l.role = OA_PILOT;
+    l.callsign = "ei-1!";
+    l.password = "pw";
+    l.cid = 1004;
+    T_EQ_INT(hub_connect(b->hb, &l), -1);
+    l.callsign = NULL;
+    T_EQ_INT(hub_connect(b->hb, &l), -1);
+    l.callsign = "BAW1";
+    l.cid = 0;
+    T_EQ_INT(hub_connect(b->hb, &l), -1);
+    l.cid = 1004;
+    l.role = 9;
+    T_EQ_INT(hub_connect(b->hb, &l), -1);
+    h_run(&h, 1 * SEC);
+    T_EQ_INT((int)b->nev, 0);
+
+    T_CASE("adapter: the user gives up while connecting; a server that never answers");
+    server_down(&h);
+    a_pilot(b, "BAW1", 1004);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(state_of(b), 1);
+    hub_disconnect(b->hb);
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(b->pr.offlines, 1);
+    T_EQ_INT(b->ev[b->nev - 1u].code, OA_OFF_REQUESTED);
+    a_pilot(b, "BAW1", 1004);
+    h_run(&h, 29 * SEC);
+    T_EQ_INT(b->pr.offlines, 1);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(b->pr.offlines, 2);
+    T_EQ_INT(b->ev[b->nev - 1u].code, OA_OFF_UNREACHABLE);
+    h_free(&h);
+}
+
+/* Three clients and a server restart; forgets: it no longer knows them. */
+static void restart(int forgets)
+{
+    ah h;
+    at *a, *b, *c;
+    size_t ma, mc;
+    uint64_t id, cid;
+    oa_peer p;
+    oa_status st;
+    const rec *r;
+    int i;
+    T_CASE(forgets ? "adapter: a restarted server that forgot everyone: nobody leaves or appears"
+                   : "adapter: a server restart (resume): nobody leaves or appears");
+    h_init(&h, 30u + (unsigned)forgets);
+    a = a_new(&h, with_positions);
+    b = a_new(&h, NULL);
+    c = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "BAW1", 1004);
+    a_atc(c, "EIDW_TWR", 1005);
+    a_place(c, 4, 118600, LAT0, LON0);
+    a_fly(a, parked, 10);
+    a_fly(b, parked2, 10);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT((int)a->pr.nthere, 2);
+    T_EQ_INT((int)c->pr.nthere, 2);
+    T_EQ_INT(hub_find(a->hb, "BAW1", &p), 0);
+    id = p.session;
+    T_EQ_INT(hub_find(a->hb, "EIDW_TWR", &p), 0);
+    cid = p.session;
+    ma = a->nev;
+    mc = c->nev;
+    server_down(&h);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(state_of(a), 3);
+    T_EQ_INT(a_text(a, "BAW1", "sent while away"), 0);
+    if (forgets)
+        server_forgets(&h);
+    server_up(&h);
+    for (i = 0; i < 1000 && (state_of(a) != 2 || state_of(c) != 2); i++)
+        h_run(&h, 10 * MS);
+    T_EQ_INT(a_text(c, "EIN1", "back again"), 0); /* perhaps before a has c in view again */
+    h_run(&h, 15 * SEC);
+    r = find_msg(a, ma, OA_MSG_TEXT, NULL);
+    T_ASSERT(r != NULL && strcmp(r->mtext, "back again") == 0 && strcmp(r->from, "EIDW_TWR") == 0);
+    r = find_msg(b, 0, OA_MSG_TEXT, NULL);
+    T_ASSERT(r != NULL && strcmp(r->from, "EIN1") == 0);
+    T_EQ_INT(state_of(a), 2);
+    T_EQ_INT(a->pr.offlines + b->pr.offlines + c->pr.offlines, 0);
+    T_EQ_INT(count(a, ma, OA_EV_RECONNECTING, NULL), 1);
+    T_EQ_INT(count(a, ma, OA_EV_ONLINE, NULL), 1);
+    T_EQ_INT(find(a, ma, OA_EV_ONLINE, NULL, 0)->flags, OA_ONLINE_AGAIN);
+    T_EQ_INT(count(a, ma, OA_EV_PEER_APPEAR, NULL) + count(a, ma, OA_EV_PEER_LEAVE, NULL), 0);
+    T_EQ_INT(count(c, mc, OA_EV_PEER_APPEAR, NULL) + count(c, mc, OA_EV_PEER_LEAVE, NULL), 0);
+    T_EQ_INT(hub_find(a->hb, "BAW1", &p), 0);
+    T_ASSERT(p.session == id); /* the same person to the client, whatever the server calls them */
+    T_ASSERT(count(a, ma, OA_EV_POSITION, "BAW1") >= 15); /* also while away */
+    T_EQ_INT(count_msg(b, 0, OA_MSG_TEXT, "sent while away"), 1);
+    T_EQ_INT(count_msg(a, ma, OA_MSG_NOTICE, "Welcome"), 0); /* once is enough */
+    T_EQ_INT(count_msg(a, ma, OA_MSG_ATC_CONFIG, NULL), 0);  /* nothing changed */
+    memset(&st, 0, sizeof st);
+    st.size = sizeof st;
+    hub_get_status(a->hb, &st);
+    T_EQ_INT((int)st.resumes, forgets ? 0 : 1);
+    T_EQ_INT((int)st.reconnects, 1);
+    {   /* by the id it had before, too */
+        oa_msg m = msg(OA_MSG_TEXT, OA_TO_PEER, NULL, "by id");
+        m.to = cid;
+        T_EQ_INT(hub_send(a->hb, &m), 0);
+        h_run(&h, 1 * SEC);
+        T_EQ_INT(count_msg(c, mc, OA_MSG_TEXT, "by id"), 1);
+    }
+    /* The restarted server was told the controller's frequency again. */
+    b = a_new(&h, NULL);
+    a_pilot(b, "AFR1", 1006);
+    a_fly(b, parked, 10);
+    h_run(&h, 4 * SEC);
+    T_ASSERT(find_msg(b, 0, OA_MSG_ATC_CONFIG, "EIDW_TWR") != NULL);
+    T_ASSERT(find(b, 0, OA_EV_PEER_APPEAR, "BAW1", 0) != NULL);
+    h_free(&h);
+}
+
+static void test_restart(void)
+{
+    ah h;
+    at *a, *b, *c;
+    size_t mark;
+    const rec *r;
+    uint64_t back;
+    restart(0);
+    restart(1);
+
+    T_CASE("adapter: someone who is gone after a restart leaves, a few seconds later");
+    h_init(&h, 33);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    c = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "BAW1", 1004);
+    a_pilot(c, "AFR1", 1005);
+    a_fly(a, parked, 10);
+    a_fly(b, parked2, 10);
+    a_fly(c, parked2, 10);
+    h_run(&h, 5 * SEC);
+    mark = a->nev;
+    server_down(&h);
+    a_kill(b);
+    h_run(&h, 5 * SEC);
+    server_forgets(&h);
+    server_up(&h);
+    h_run(&h, 15 * SEC);
+    back = find(a, mark, OA_EV_ONLINE, NULL, 0)->t;
+    r = find(a, mark, OA_EV_PEER_LEAVE, "BAW1", 0);
+    T_ASSERT(r != NULL && r->t >= back + 4u * SEC && r->t <= back + 6u * SEC);
+    T_EQ_INT(count(a, mark, OA_EV_PEER_LEAVE, NULL), 1);
+    T_EQ_INT(count(a, mark, OA_EV_PEER_APPEAR, NULL), 0);
+
+    T_CASE("adapter: a disconnect while reconnecting");
+    server_down(&h);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(state_of(a), 3);
+    hub_disconnect(a->hb);
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(a->pr.offlines, 1);
+    T_EQ_INT(a->ev[a->nev - 1u].type, OA_EV_OFFLINE);
+    h_free(&h);
+}
+
+static const uint8_t *second_key;
+static void with_two_servers(at *t)
+{
+    t->cfg.servers[1] = t->cfg.servers[0];
+    memcpy(t->cfg.servers[1].pub, second_key, 32);
+    t->cfg.nservers = 2;
+}
+
+static void test_failover(void)
+{
+    ah h;
+    at *a, *b;
+    noise_keypair k2;
+    uint8_t priv[32];
+    size_t mark;
+    T_CASE("adapter: failover to another server");
+    memset(priv, 0x33, sizeof priv);
+    noise_keypair_from_private(&k2, priv);
+    second_key = k2.pub;
+    h_init(&h, 4);
+    a = a_new(&h, with_two_servers);
+    b = a_new(&h, with_two_servers);
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "BAW1", 1004);
+    a_fly(a, parked, 10);
+    a_fly(b, parked2, 10);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT((int)a->pr.nthere, 1);
+    mark = a->nev;
+    server_down(&h);
+    h.cfg.key = k2;
+    h.cfg.edge_id = 2;
+    h_run(&h, 1 * SEC);
+    server_up(&h);
+    h_run(&h, 25 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_EQ_INT(state_of(b), 2);
+    T_EQ_INT(a->pr.offlines, 0);
+    T_EQ_INT(count(a, mark, OA_EV_RECONNECTING, NULL), 1);
+    T_EQ_INT(count(a, mark, OA_EV_PEER_APPEAR, NULL) + count(a, mark, OA_EV_PEER_LEAVE, NULL), 0);
+    h_free(&h);
+}
+
+static void test_resume(void)
+{
+    ah h;
+    at *a, *b, *a2;
+    size_t mark;
+    uint64_t own;
+    T_CASE("adapter: a client that crashed resumes its session with the same login");
+    h_init(&h, 5);
+    a = a_new(&h, with_resume);
+    b = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "BAW1", 1004);
+    a_fly(a, parked, 10);
+    a_fly(b, parked2, 10);
+    h_run(&h, 5 * SEC);
+    T_ASSERT(a->have_saved);
+    own = find(a, 0, OA_EV_ONLINE, NULL, 0)->session;
+    mark = b->nev;
+    a_kill(a);
+    h_run(&h, 2 * SEC);
+    a2 = a_new(&h, with_resume);
+    a2->saved = a->saved;
+    a2->have_saved = 1;
+    a_pilot(a2, "EIN1", 1003);
+    a_fly(a2, parked, 10);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(state_of(a2), 2);
+    T_ASSERT(find(a2, 0, OA_EV_ONLINE, NULL, 0)->session == own);
+    T_EQ_INT(find(a2, 0, OA_EV_ONLINE, NULL, 0)->flags, 0); /* new to this client */
+    T_EQ_INT(count(a2, 0, OA_EV_PEER_APPEAR, "BAW1"), 1);
+    T_EQ_INT(count(b, mark, OA_EV_PEER_LEAVE, NULL) + count(b, mark, OA_EV_PEER_APPEAR, NULL), 0);
+
+    T_CASE("adapter: a logoff forgets the resume token; another password does not use it");
+    a->saved = a2->saved;
+    hub_disconnect(a2->hb);
+    h_run(&h, 1 * SEC);
+    T_ASSERT(!a2->have_saved && a2->clears >= 1);
+    a2->saved = a->saved;
+    a2->have_saved = 1;
+    T_EQ_INT(a_login_pw(a2, OA_PILOT, "EIN1", 1003, 1, "no"), 0);
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(a2->ev[a2->nev - 1u].code, OA_OFF_REFUSED);
+    h_free(&h);
+}
+
+static void test_hold(void)
+{
+    ah h;
+    at *a, *b;
+    size_t ma, mb;
+    uint64_t own;
+    oa_pose p, q;
+    T_CASE("adapter: the client goes away: the aircraft stands, the session stays");
+    h_init(&h, 6);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "BAW1", 1004);
+    a_fly(a, straight, 20);
+    a_fly(b, parked2, 10);
+    h_run(&h, 5 * SEC);
+    own = find(a, 0, OA_EV_ONLINE, NULL, 0)->session;
+    ma = a->nev;
+    mb = b->nev;
+    a->fly = NULL;
+    hub_abandon(a->hb);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(a->pr.offlines, 1);
+    T_EQ_INT(state_of(a), 0);
+    T_EQ_INT(sessions(&h), 2);
+    T_EQ_INT(pose_of(b, "EIN1", &p), 0);
+    h_run(&h, 20 * SEC);
+    T_EQ_INT(pose_of(b, "EIN1", &q), 0);
+    T_ASSERT(p.lat == q.lat && p.lon == q.lon && q.gs_kt == 0.0 && q.paused);
+    T_EQ_INT((int)a->nev - (int)ma, 2); /* BAW1's LEAVE and OFFLINE, then silence */
+
+    T_CASE("adapter: back within the hold: the same session, seen as a fresh login");
+    ma = a->nev;
+    a_pilot(a, "EIN1", 1003);
+    a_fly(a, straight, 20);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_ASSERT(find(a, ma, OA_EV_ONLINE, NULL, 0)->session == own);
+    T_EQ_INT(find(a, ma, OA_EV_ONLINE, NULL, 0)->flags, 0);
+    T_EQ_INT(count(a, ma, OA_EV_PEER_APPEAR, "BAW1"), 1);
+    T_EQ_INT(count(b, mb, OA_EV_PEER_LEAVE, NULL) + count(b, mb, OA_EV_PEER_APPEAR, NULL), 0);
+    T_EQ_INT(pose_of(b, "EIN1", &q), 0);
+    T_ASSERT(apart_m(&q, straight, secs(&h, h.sm.now)) < 30.0 && !q.paused);
+
+    T_CASE("adapter: a server restart during a hold");
+    a->fly = NULL;
+    hub_abandon(a->hb);
+    h_run(&h, 2 * SEC);
+    ma = a->nev;
+    server_down(&h);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT((int)(a->nev - ma), 0);
+    a_pilot(a, "EIN1", 1003); /* back while the connection is not */
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(state_of(a), 1);
+    server_up(&h);
+    h_run(&h, 15 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_EQ_INT(count(a, ma, OA_EV_RECONNECTING, NULL), 0);
+    T_EQ_INT(count(a, ma, OA_EV_ONLINE, NULL), 1);
+    T_EQ_INT(count(a, ma, OA_EV_PEER_APPEAR, "BAW1"), 1);
+
+    T_CASE("adapter: another login, a logoff and the end of the time end a hold");
+    hub_abandon(a->hb);
+    h_run(&h, 1 * SEC);
+    a_pilot(a, "EIN2", 1003);
+    h_run(&h, 4 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    T_ASSERT(find(a, ma, OA_EV_ONLINE, NULL, 1)->session != own);
+    T_EQ_INT(sessions(&h), 2);
+    hub_abandon(a->hb);
+    h_run(&h, 1 * SEC);
+    hub_disconnect(a->hb); /* the user logs off what is held */
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(sessions(&h), 1);
+    a_pilot(a, "EIN1", 1003);
+    h_run(&h, 4 * SEC);
+    hub_abandon(a->hb);
+    h_run(&h, 59 * SEC);
+    T_EQ_INT(sessions(&h), 2);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(sessions(&h), 1);
+    T_EQ_INT(a->pr.connects, a->pr.offlines);
+    h_free(&h);
+}
+
+static void test_kill(void)
+{
+    ah h;
+    at *a, *b, *s;
+    const rec *r;
+    oa_msg m;
+    T_CASE("adapter: a supervisor removes a pilot");
+    h_init(&h, 7);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    s = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "BAW1", 1004);
+    T_EQ_INT(a_login_pw(s, OA_ATC, "EIDW_SUP", 1000, 11, "pw"), 0);
+    a_place(s, 0, 0, LAT0, LON0);
+    a_fly(a, parked, 10);
+    a_fly(b, parked2, 10);
+    h_run(&h, 5 * SEC);
+    m = msg(OA_MSG_KILL, OA_TO_PEER, NULL, "Blocking the runway");
+    m.target_name = "EIN1";
+    T_EQ_INT(hub_send(s->hb, &m), 0);
+    h_run(&h, 3 * SEC);
+    r = &a->ev[a->nev - 1u];
+    T_EQ_INT(r->type, OA_EV_OFFLINE);
+    T_EQ_INT(r->code, OA_OFF_KILLED);
+    T_EQ_STR(r->text, "Blocking the runway");
+    T_EQ_INT(a->pr.offlines, 1);
+    T_EQ_INT(count(a, 0, OA_EV_RECONNECTING, NULL), 0);
+    r = find(b, 0, OA_EV_PEER_LEAVE, "EIN1", 0);
+    T_ASSERT(r != NULL && r->code == 3);
+    T_EQ_INT(hub_send(b->hb, &m), 0); /* a pilot may not */
+    h_run(&h, 1 * SEC);
+    T_ASSERT(find_msg(b, 0, OA_MSG_ERROR, "SERVER") != NULL);
+    h_free(&h);
+}
+
+static void test_names(void)
+{
+    ah h;
+    at *a, *b, *c, *d;
+    const rec *r;
+    oa_peer p;
+    int i;
+    size_t mark;
+    T_CASE("adapter: two of the same callsign, and one with the own callsign");
+    h_init(&h, 8);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    c = a_new(&h, NULL);
+    d = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "BAW123", 1004);
+    a_pilot(c, "BAW123", 1005);
+    a_pilot(d, "EIN1", 1006);
+    a_fly(a, parked, 10);
+    a_fly(b, parked2, 10);
+    a_fly(c, parked2, 10);
+    a_fly(d, parked2, 10);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT((int)a->pr.nthere, 3); /* the checker compares the names */
+    T_EQ_INT(hub_find(a->hb, "BAW123", &p), 0);
+    T_EQ_INT(hub_find(a->hb, "EIN1", &p), -1); /* the own callsign is no peer's */
+    T_EQ_INT(hub_find(a->hb, "EIN1_2", &p), 0);
+    T_EQ_INT((int)p.cid, 1006);
+    T_EQ_STR(p.label, "EIN1");
+    T_EQ_INT(hub_find(a->hb, "BAW123_2", &p), 0);
+    T_EQ_STR(p.label, "BAW123");
+    T_EQ_INT(a_text(a, "BAW123_2", "only you"), 0);
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(count_msg(p.cid == 1005 ? c : b, 0, OA_MSG_TEXT, "only you"), 1);
+    T_EQ_INT(count_msg(p.cid == 1005 ? b : c, 0, OA_MSG_TEXT, "only you"), 0);
+    /* names stay with their sessions when the other one goes */
+    mark = a->nev;
+    hub_disconnect(p.cid == 1005 ? b->hb : c->hb);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(count(a, mark, OA_EV_PEER_LEAVE, "BAW123"), 1);
+    T_EQ_INT(hub_find(a->hb, "BAW123_2", &p), 0);
+    T_EQ_INT(count(a, mark, OA_EV_PEER_RENAMED, NULL), 0);
+    h_free(&h);
+
+    T_CASE("adapter: a pilot who writes right after login: at once, under the name PEER_APPEAR has");
+    for (i = 0; i < 24; i++) {
+        uint64_t t0;
+        int k;
+        h_init(&h, 80u + (unsigned)i);
+        a = a_new(&h, NULL);
+        b = a_new(&h, NULL);
+        c = a_new(&h, NULL);
+        a_atc(a, "EIDW_TWR", 1005);
+        a_place(a, 4, 118600, LAT0, LON0);
+        a_pilot(c, i & 2 ? "EIN123" : "BAW1", 1004); /* perhaps of the same callsign */
+        a_fly(c, parked2, 10);
+        h.sn->out.delay_us = 30000;
+        h.sn->out.jitter_us = 20000;
+        h_run(&h, 3 * SEC + (uint64_t)i * 40u * MS); /* anywhere in the server's round */
+        a_pilot(b, "EIN123", 1003);
+        while (state_of(b) != 2)
+            h_run(&h, 5 * MS);
+        a_fly(b, turning, i & 1 ? 30 : 10);
+        h_run(&h, (uint64_t)(i % 4) * 150u * MS);
+        t0 = h.sm.now;
+        T_EQ_INT(a_text(b, "EIDW_TWR", "one"), 0);
+        T_EQ_INT(a_text(b, "EIDW_TWR", "two"), 0);
+        h_run(&h, 100 * MS);
+        T_EQ_INT(a_text(b, "EIDW_TWR", "three"), 0);
+        h_run(&h, 5 * SEC);
+        T_EQ_INT(count_msg(a, 0, OA_MSG_TEXT, NULL), 3);
+        for (k = 0, mark = 0; k < 3; k++) {
+            static const char *const say[] = {"one", "two", "three"};
+            r = find_msg(a, mark, OA_MSG_TEXT, NULL);
+            T_ASSERT(r != NULL);
+            if (r == NULL)
+                break;
+            T_EQ_STR(r->from, i & 2 ? "EIN123_2" : "EIN123");
+            T_EQ_STR(r->mtext, say[k]);
+            T_ASSERT(r->t < t0 + 600u * MS); /* with the search for EIDW_TWR */
+            T_EQ_INT(count(a, 0, OA_EV_PEER_APPEAR, r->from), 1);
+            T_ASSERT(find(a, 0, OA_EV_PEER_APPEAR, r->from, 0)->session == r->from_id);
+            mark = (size_t)(r - a->ev) + 1u;
+        }
+        T_EQ_INT(count(a, 0, OA_EV_PEER_RENAMED, NULL) + count(a, 0, OA_EV_PEER_LEAVE, NULL), 0);
+        h_free(&h);
+    }
+
+    T_CASE("adapter: a pilot writes, and starts to fly later");
+    h_init(&h, 110);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    a_atc(a, "EIDW_TWR", 1005);
+    a_place(a, 4, 118600, LAT0, LON0);
+    h_run(&h, 3 * SEC);
+    a_pilot(b, "EIN123", 1003);
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(a_text(b, "EIDW_TWR", "loading"), 0);
+    h_run(&h, 300 * MS);
+    T_EQ_INT(count_msg(a, 0, OA_MSG_TEXT, "loading"), 1);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(count(a, 0, OA_EV_PEER_APPEAR, NULL), 0);
+    a_fly(b, parked, 10);
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(count(a, 0, OA_EV_PEER_APPEAR, "EIN123"), 1);
+
+    T_CASE("adapter: who logs off and on again has the same callsign");
+    mark = a->nev;
+    hub_disconnect(b->hb);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(count(a, mark, OA_EV_PEER_LEAVE, "EIN123"), 1);
+    a_pilot(b, "EIN123", 1003);
+    h_run(&h, 3 * SEC);
+    T_EQ_INT(count(a, mark, OA_EV_PEER_APPEAR, "EIN123"), 1);
+    h_free(&h);
+}
+
+/* How long after login traffic that was there already shows up. */
+static void test_first_traffic(void)
+{
+    ah h;
+    at *a, *b, *c;
+    int i;
+    T_CASE("adapter: a newcomer sees the traffic at once, and is seen within two seconds");
+    for (i = 0; i < 8; i++) {
+        const rec *on, *app;
+        h_init(&h, 60u + (unsigned)i);
+        a = a_new(&h, NULL);
+        b = a_new(&h, NULL);
+        c = a_new(&h, NULL);
+        a_pilot(a, "EIN1", 1003);
+        a_atc(c, "EIDW_TWR", 1005);
+        a_place(c, 4, 118600, LAT0, LON0);
+        a_fly(a, straight, 30);
+        h_run(&h, 5 * SEC + (uint64_t)i * 130u * MS);
+        a_pilot(b, "BAW1", 1004);
+        a_fly(b, parked, 30);
+        h_run(&h, 4 * SEC);
+        on = find(b, 0, OA_EV_ONLINE, NULL, 0);
+        app = find(b, 0, OA_EV_PEER_APPEAR, "EIN1", 0);
+        T_ASSERT(on != NULL && app != NULL && app->t - on->t < 400u * MS);
+        app = find(a, 0, OA_EV_PEER_APPEAR, "BAW1", 0);
+        T_ASSERT(app != NULL && app->t - on->t < 1700u * MS);
+        app = find(c, 0, OA_EV_PEER_APPEAR, "BAW1", 0);
+        T_ASSERT(app != NULL && app->t - on->t < 1700u * MS);
+        h_free(&h);
+    }
+}
+
+static void far_away(double t, oa_own *o)
+{
+    (void)t;
+    memset(o, 0, sizeof *o);
+    o->size = sizeof *o;
+    o->lat = -33.9;
+    o->lon = 151.2;
+    o->on_ground = 1;
+}
+
+/* The callsign is changed on the server's side of the client. */
+static void relabel(at *t, const char *label)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_LABEL_SET);
+    m.u.label_set.label = slice_cstr(label);
+    T_EQ_INT(v2c_send(acore_v2c(t->a), &m), 0);
+}
+
+static void test_strangers(void)
+{
+    ah h;
+    at *a, *s, *q, *u;
+    const rec *r;
+    size_t mark, i;
+    T_CASE("adapter: a controller out of view writes: at once, under the callsign");
+    h_init(&h, 120);
+    a = a_new(&h, NULL);
+    s = a_new(&h, NULL);
+    q = a_new(&h, NULL);
+    u = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_atc(s, "YSSY_TWR", 1005);
+    a_place(s, 4, 120500, -33.9, 151.2);
+    a_pilot(q, "QFA1", 1004);
+    a_atc(u, "YMML_TWR", 1002);
+    a_place(u, 4, 120500, -37.7, 144.8);
+    a_fly(a, parked, 10);
+    a_fly(q, far_away, 10);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(count(a, 0, OA_EV_PEER_APPEAR, NULL), 0);
+    T_EQ_INT(a_text(s, "EIN1", "hello from Sydney"), 0);
+    h_run(&h, 600 * MS); /* with the search for EIN1 */
+    r = find_msg(a, 0, OA_MSG_TEXT, "YSSY_TWR");
+    T_ASSERT(r != NULL && strcmp(r->mtext, "hello from Sydney") == 0);
+
+    T_EQ_INT(a_text(q, "EIN1", "and from the air"), 0); /* a pilot, too */
+    h_run(&h, 600 * MS);
+    r = find_msg(a, 0, OA_MSG_TEXT, "QFA1");
+    T_ASSERT(r != NULL && strcmp(r->mtext, "and from the air") == 0);
+
+    T_CASE("adapter: someone out of view changes the callsign");
+    mark = a->nev;
+    a->pr.renames = 1;
+    relabel(s, "YSSY_APP");
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(a_text(s, "EIN1", "new name"), 0);
+    h_run(&h, 200 * MS);
+    r = find_msg(a, mark, OA_MSG_TEXT, NULL);
+    T_ASSERT(r != NULL && strcmp(r->from, "YSSY_APP") == 0);
+    T_EQ_INT(count(a, mark, OA_EV_PEER_RENAMED, NULL), 0); /* it is no peer */
+
+    T_CASE("adapter: an older server does not say who it is: UNKNOWN, and the answer arrives");
+    {
+        v2s_sess *x;
+        for (x = h.v->all; x != NULL; x = x->all_next)
+            x->client_caps = 0;
+    }
+    mark = a->nev;
+    T_EQ_INT(a_text(u, "EIN1", "who am I"), 0);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(count_msg(a, mark, OA_MSG_TEXT, NULL), 0);
+    h_run(&h, 1 * SEC);
+    r = find_msg(a, mark, OA_MSG_TEXT, "UNKNOWN");
+    T_ASSERT(r != NULL && strcmp(r->mtext, "who am I") == 0);
+    T_EQ_INT(a_text(a, "UNKNOWN", "no idea"), 0);
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(count_msg(u, 0, OA_MSG_TEXT, "no idea"), 1);
+    h_free(&h);
+
+    T_CASE("adapter: a peer changes the callsign: one PEER_RENAMED, before the next message");
+    for (i = 0; i < 12; i++) {
+        h_init(&h, 130u + i);
+        a = a_new(&h, NULL);
+        q = a_new(&h, NULL);
+        a_pilot(a, "EIN1", 1003);
+        a_pilot(q, "BAW1", 1004);
+        a_fly(a, parked, 10);
+        a_fly(q, parked2, 10);
+        h.sn->out.delay_us = 30000;
+        h.sn->out.jitter_us = 20000;
+        h_run(&h, 5 * SEC + i * 90u * MS);
+        mark = a->nev;
+        relabel(q, "BAW9");
+        T_EQ_INT(a_text(q, "EIN1", "it is me"), 0);
+        h_run(&h, 6 * SEC);
+        T_EQ_INT(count(a, mark, OA_EV_PEER_RENAMED, NULL), 1);
+        r = find_msg(a, mark, OA_MSG_TEXT, "BAW9");
+        T_ASSERT(r != NULL && find(a, mark, OA_EV_PEER_RENAMED, "BAW9", 0) < r);
+        relabel(q, "EIN1"); /* the callsign of the one who looks */
+        h_run(&h, 3 * SEC);
+        T_EQ_INT(count(a, mark, OA_EV_PEER_RENAMED, NULL), 2);
+        T_EQ_INT(count(a, mark, OA_EV_PEER_RENAMED, "EIN1_2"), 1);
+        T_EQ_INT(count(a, mark, OA_EV_PEER_APPEAR, NULL) + count(a, mark, OA_EV_PEER_LEAVE, NULL), 0);
+        h_free(&h);
+    }
+}
+
+static void test_messages(void)
+{
+    ah h;
+    at *a, *b, *c;
+    const rec *r;
+    oa_msg m;
+    oa_plan pl;
+    size_t mark;
+    T_CASE("adapter: to someone out of view, by callsign, and the answer");
+    h_init(&h, 9);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    c = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "QFA1", 1004);
+    a_atc(c, "EIDW_TWR", 1005);
+    a_place(c, 4, 118600, LAT0, LON0);
+    a_fly(a, parked, 10);
+    a_fly(b, far_away, 10);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(count(a, 0, OA_EV_PEER_APPEAR, "QFA1"), 0);
+    T_EQ_INT(a_text(a, "QFA1", "hello down under"), 0);
+    h_run(&h, 3 * SEC);
+    r = find_msg(b, 0, OA_MSG_TEXT, NULL);
+    T_ASSERT(r != NULL && strcmp(r->mtext, "hello down under") == 0);
+    if (r != NULL)
+        T_EQ_INT(a_text(b, r->from, "g'day"), 0);
+    h_run(&h, 3 * SEC);
+    r = find_msg(a, 0, OA_MSG_TEXT, "QFA1");
+    T_ASSERT(r != NULL && strcmp(r->mtext, "g'day") == 0);
+
+    T_CASE("adapter: nobody has that callsign");
+    T_EQ_INT(a_text(a, "NOBODY", "hello?"), 0);
+    T_EQ_INT(a_text(a, "EIDW_TWR", "does not wait for the search"), 0);
+    h_run(&h, 100 * MS);
+    T_EQ_INT(count_msg(c, 0, OA_MSG_TEXT, "does not wait for the search"), 1);
+    h_run(&h, 6 * SEC);
+    r = find_msg(a, 0, OA_MSG_ERROR, "SERVER");
+    T_ASSERT(r != NULL);
+    if (r != NULL) {
+        T_EQ_INT(r->mcode, V2_EC_NO_SUCH_SESSION);
+        T_EQ_INT(r->op, OA_MSG_TEXT);
+        T_EQ_STR(r->name, "NOBODY");
+    }
+
+    T_CASE("adapter: flight plan, frequency, squawk, handoff, query");
+    memset(&pl, 0, sizeof pl);
+    pl.rules = "I";
+    pl.aircraft = "B738";
+    pl.dep = "EIDW";
+    pl.dest = "EGLL";
+    pl.route = "NEVRI DCT";
+    m = msg(OA_MSG_FLIGHT_PLAN, OA_TO_SERVER, NULL, "");
+    m.op = 1;
+    m.plan = &pl;
+    mark = c->nev;
+    T_EQ_INT(hub_send(a->hb, &m), 0);
+    m = msg(OA_MSG_TEXT, OA_TO_FREQUENCY, NULL, "ready for departure");
+    m.nfreq = 1;
+    m.freq_khz[0] = 118600;
+    T_EQ_INT(hub_send(a->hb, &m), 0);
+    h_run(&h, 2 * SEC);
+    m = msg(OA_MSG_PLAN_REQUEST, OA_TO_SERVER, NULL, "");
+    m.target_name = "EIN1";
+    T_EQ_INT(hub_send(c->hb, &m), 0);
+    m = msg(OA_MSG_SQUAWK, OA_TO_PEER, "EIN1", "");
+    m.code = 4321;
+    m.flags = 1;
+    T_EQ_INT(hub_send(c->hb, &m), 0);
+    m = msg(OA_MSG_QUERY, OA_TO_PEER, "EIN1", "");
+    m.op = OA_Q_REALNAME;
+    T_EQ_INT(hub_send(c->hb, &m), 0);
+    h_run(&h, 2 * SEC);
+    r = find_msg(c, mark, OA_MSG_FLIGHT_PLAN, NULL);
+    T_ASSERT(r != NULL && strcmp(r->route, "NEVRI DCT") == 0 && strcmp(r->target, "EIN1") == 0);
+    T_EQ_INT(count_msg(c, mark, OA_MSG_TEXT, "ready for departure"), 1);
+    T_ASSERT(find(c, mark, OA_EV_PEER_CHANGED, "EIN1", 0) != NULL); /* the type of its plan */
+    r = find_msg(a, 0, OA_MSG_SQUAWK, "EIDW_TWR");
+    T_ASSERT(r != NULL && r->mcode == 4321);
+    r = find_msg(a, 0, OA_MSG_QUERY, "EIDW_TWR");
+    T_ASSERT(r != NULL && r->op == OA_Q_REALNAME);
+
+    T_CASE("adapter: a client that sends faster than the server allows loses nothing");
+    {
+        int i;
+        mark = c->nev;
+        for (i = 0; i < 300; i++)
+            T_EQ_INT(a_text(a, "EIDW_TWR", "burst"), 0);
+        h_run(&h, 20 * SEC);
+        T_EQ_INT(count_msg(c, mark, OA_MSG_TEXT, "burst"), 300);
+    }
+    h_free(&h);
+}
+
+static void test_device(void)
+{
+    ah h;
+    at *a;
+    oa_status st;
+    T_CASE("adapter: the password once, then the device key");
+    h_init(&h, 10);
+    a = a_new(&h, with_device);
+    a_pilot(a, "EIN1", 1003);
+    h_run(&h, 4 * SEC);
+    T_EQ_INT(a->dev_reg, 1);
+    hub_disconnect(a->hb);
+    h_run(&h, 1 * SEC);
+    T_EQ_INT(a_login_pw(a, OA_PILOT, "EIN1", 1003, 1, ""), 0);
+    h_run(&h, 4 * SEC);
+    memset(&st, 0, sizeof st);
+    st.size = sizeof st;
+    hub_get_status(a->hb, &st);
+    T_EQ_INT(st.state, 2);
+    T_EQ_INT(st.device_login, 1);
+    hub_disconnect(a->hb);
+    h_run(&h, 1 * SEC);
+
+    T_CASE("adapter: a key the server no longer knows: the password, and it is registered again");
+    server_down(&h);
+    server_forgets(&h);
+    server_up(&h);
+    a_pilot(a, "EIN1", 1003);
+    h_run(&h, 6 * SEC);
+    hub_get_status(a->hb, &st);
+    T_EQ_INT(st.state, 2);
+    T_EQ_INT(st.device_login, 0);
+    T_EQ_INT(a->dev_reg, 1);
+    T_EQ_INT(count(a, 0, OA_EV_OFFLINE, NULL), 2);
+    h_free(&h);
+}
+
+/* ---- motion --------------------------------------------------------------------------------------- */
+
+/* 120 m/s eastwards, climbing, speeding up and slowing down, wings rocking. */
+static void lively(double t, oa_own *o)
+{
+    double v = 120.0 + 30.0 * sin(t / 4.0);
+    at_enu(0.0, 120.0 * t - 120.0 * (cos(t / 4.0) - 1.0), 1000.0 + 5.0 * t, o);
+    o->heading = 90.0;
+    o->bank = 10.0 * sin(t);
+    o->pitch = 4.0;
+    o->ve = v;
+    o->vu = 5.0;
+    o->bank_rate = 10.0 * cos(t);
+}
+
+typedef struct {
+    double worst_err, slowest, fastest; /* metres; step length over the true one */
+    double yaw_err, bank_err, rate_err; /* degrees, degrees/s */
+    int back, jumps, n;
+} ride;
+
+/* a draws the peer `cs`, which flies fly, hz times a second for secs. */
+static ride watch(ah *h, at *a, const char *cs, path_fn fly, unsigned hz, double seconds)
+{
+    ride r;
+    oa_pose p, was;
+    oa_own o, ow;
+    int have = 0;
+    unsigned i;
+    memset(&r, 0, sizeof r);
+    r.slowest = 1e9;
+    for (i = 0; i < (unsigned)(seconds * hz); i++) {
+        double t, sn, se, tn, te, len, along, d;
+        (void)h_run(h, SEC / hz);
+        t = secs(h, h->sm.now);
+        if (pose_of(a, cs, &p) != 0) {
+            t_fail(__FILE__, __LINE__, "%s is not there", cs);
+            return r;
+        }
+        memset(&o, 0, sizeof o);
+        fly(t, &o);
+        r.jumps += p.teleported;
+        d = apart_m(&p, fly, t);
+        r.worst_err = d > r.worst_err ? d : r.worst_err;
+        d = fabs(remainder(p.heading - o.heading, 360.0));
+        r.yaw_err = d > r.yaw_err ? d : r.yaw_err;
+        d = fabs(remainder(p.bank - o.bank, 360.0));
+        r.bank_err = d > r.bank_err ? d : r.bank_err;
+        d = fabs(p.pitch_rate - o.pitch_rate) + fabs(p.bank_rate - o.bank_rate) + fabs(p.yaw_rate - o.yaw_rate);
+        r.rate_err = d > r.rate_err ? d : r.rate_err;
+        if (have) {
+            offset_m(p.lat, p.lon, was.lat, was.lon, &sn, &se);
+            offset_m(o.lat, o.lon, ow.lat, ow.lon, &tn, &te);
+            len = hypot(tn, te);
+            along = (sn * tn + se * te) / len / len;
+            r.back += along <= 0.0;
+            r.slowest = along < r.slowest ? along : r.slowest;
+            r.fastest = along > r.fastest ? along : r.fastest;
+        }
+        was = p;
+        ow = o;
+        have = 1;
+        r.n++;
+    }
+    return r;
+}
+
+static void test_smooth(void)
+{
+    static const unsigned rates[] = {30, 60, 144};
+    static const path_fn paths[] = {straight, turning, lively};
+    size_t i, k;
+    int measured;
+    T_CASE("adapter: poses at 30, 60 and 144 Hz: smooth, never backwards, no jumps");
+    for (i = 0; i < 3; i++)
+        for (k = 0; k < 3; k++)
+            for (measured = 0; measured < 2; measured++) {
+                ah h;
+                at *a, *b;
+                ride r;
+                oa_status st;
+                h_init(&h, 100u + (unsigned)(i * 6 + k * 2) + (unsigned)measured);
+                a = a_new(&h, NULL);
+                b = a_new(&h, NULL);
+                b->measured = measured;
+                a_pilot(a, "EIN1", 1003);
+                a_pilot(b, "BAW1", 1004);
+                a_fly(a, parked, 30);
+                a_fly(b, paths[k], measured ? 60 : 30); /* 60 Hz own frames, too */
+                h.sn->out.delay_us = 25000;             /* an ordinary connection */
+                h.sn->out.jitter_us = 8000;
+                h.sn->out.loss = 0.01;
+                h_run(&h, 8 * SEC);
+                r = watch(&h, a, "BAW1", paths[k], rates[i], 20.0);
+                if (getenv("ADAPTER_VERBOSE"))
+                    fprintf(stderr, "%u Hz, path %u, measured %d: off %.1f m, step %.2f..%.2f, back %d, heading %.2f, "
+                                    "bank %.2f, rates %.2f\n",
+                            rates[i], (unsigned)k, measured, r.worst_err, r.slowest, r.fastest, r.back, r.yaw_err,
+                            r.bank_err, r.rate_err);
+                T_EQ_INT(r.back, 0);
+                T_EQ_INT(r.jumps, 0);
+                T_ASSERT(r.worst_err < 12.0);
+                T_ASSERT(r.slowest > 0.5 && r.fastest < 1.5);
+                T_ASSERT(r.yaw_err < 1.0 && r.bank_err < 6.0); /* the filter lets 5 degrees pass */
+                if (k == 1) /* the gyros' rates arrive, not those of the angles */
+                    T_ASSERT(r.rate_err < 0.3);
+                T_EQ_INT(rejected(&h), 0);
+                memset(&st, 0, sizeof st);
+                st.size = sizeof st;
+                hub_get_status(b->hb, &st);
+                T_ASSERT((int)st.states_out < b->frames / 3); /* a high rate costs nothing */
+                h_free(&h);
+            }
+}
+
+static void test_stand(void)
+{
+    ah h;
+    at *a, *b;
+    oa_pose p, q;
+    size_t mark, i;
+    double t0;
+    int jumps = 0;
+    T_CASE("adapter: no news for 15 s: traffic flies on, then stands still");
+    h_init(&h, 12);
+    a = a_new(&h, with_positions);
+    b = a_new(&h, NULL);
+    b->measured = 1;
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "BAW1", 1004);
+    a_fly(a, parked, 30);
+    a_fly(b, straight, 30);
+    h_run(&h, 6 * SEC);
+    server_down(&h);
+    t0 = secs(&h, h.sm.now); /* the last datagram came up to a keepalive before */
+    h_run(&h, 13500 * MS);
+    T_EQ_INT(state_of(a), 3);
+    T_EQ_INT(pose_of(a, "BAW1", &p), 0);
+    T_ASSERT(apart_m(&p, straight, secs(&h, h.sm.now)) < 15.0 && fabs(p.gs_kt - 120.0 * 1.94384) < 2.0);
+    h_run(&h, 2 * SEC);
+    T_EQ_INT(pose_of(a, "BAW1", &p), 0);
+    T_ASSERT(p.gs_kt == 0.0 && p.vn == 0.0 && p.ve == 0.0 && p.vu == 0.0 && p.yaw_rate == 0.0);
+    T_ASSERT(p.lon > LON0 && apart_m(&p, straight, t0 + 15.0) < 150.0);
+    T_ASSERT(p.heading > 89.0 && p.heading < 91.0);
+    mark = a->nev;
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(pose_of(a, "BAW1", &q), 0);
+    T_ASSERT(p.lat == q.lat && p.lon == q.lon && p.alt_ft == q.alt_ft);
+    T_ASSERT(q.age_ms >= p.age_ms + 4900 && q.age_ms <= p.age_ms + 5100);
+    T_ASSERT(count(a, mark, OA_EV_POSITION, "BAW1") >= 4); /* they go on */
+    T_EQ_INT((int)a->pr.nthere, 1);
+
+    T_CASE("adapter: back online: a large difference is one jump");
+    server_up(&h);
+    h_run(&h, 15 * SEC);
+    T_EQ_INT(state_of(a), 2);
+    for (i = mark; i < a->nev; i++)
+        jumps += a->ev[i].type == OA_EV_POSITION && a->ev[i].pose.teleported;
+    T_EQ_INT(jumps, 1);
+    T_EQ_INT(pose_of(a, "BAW1", &p), 0);
+    T_ASSERT(apart_m(&p, straight, secs(&h, h.sm.now)) < 15.0 && !p.teleported);
+
+    T_CASE("adapter: a short outage does not show");
+    {
+        ride r;
+        server_down(&h);
+        r = watch(&h, a, "BAW1", straight, 60, 6.0);
+        T_ASSERT(r.back == 0 && r.jumps == 0 && r.worst_err < 15.0);
+        server_up(&h);
+        r = watch(&h, a, "BAW1", straight, 60, 12.0);
+        T_EQ_INT(state_of(a), 2);
+        T_ASSERT(r.back == 0 && r.jumps == 0 && r.worst_err < 15.0 && r.slowest > 0.5 && r.fastest < 1.5);
+    }
+    h_free(&h);
+
+    T_CASE("adapter: a small difference after the pause is blended, not a jump");
+    {
+        hub *hb = hub_new(NULL, NULL);
+        oa_login l;
+        oa_peer pi;
+        hub_peer *pp;
+        v2_motion m;
+        oa_own o;
+        track tr;
+        double lon, last;
+        uint64_t t;
+        const uint64_t base = 50 * SEC, back = base + HUB_STAND_US + 200 * MS;
+        memset(&l, 0, sizeof l);
+        l.size = sizeof l;
+        l.role = OA_PILOT;
+        l.callsign = "EIN1";
+        l.password = "pw";
+        l.cid = 1;
+        T_EQ_INT(hub_connect(hb, &l), 0);
+        hub_clock(hb, base, 0);
+        hub_session(hb, OA_EV_CONNECTING, 0, 0, "");
+        hub_session(hb, OA_EV_ONLINE, 0, 7, "");
+        memset(&pi, 0, sizeof pi);
+        pi.session = 9;
+        pi.kind = OA_PILOT;
+        cut(pi.callsign, sizeof pi.callsign, "BAW1");
+        pp = hub_peer_add(hb, &pi, 9);
+        memset(&o, 0, sizeof o);
+        o.size = sizeof o;
+        o.have_velocity = 1;
+        straight(0.0, &o);
+        track_init(&tr);
+        T_EQ_INT(track_feed(&tr, &o, base, (uint32_t)(base / 1000u), &m), 0);
+        hub_heard(hb, base);
+        (void)hub_peer_state(hb, pp, &m, (uint32_t)(base / 1000u));
+        hub_peer_show(hb, pp);
+        hub_lost(hb);
+        T_EQ_INT(hub_pose(hb, 9, base + HUB_STAND_US + 1000, &p), 0);
+        T_EQ_INT(hub_pose(hb, 9, back, &q), 0);
+        T_ASSERT(p.lon == q.lon && q.gs_kt == 0.0);
+        last = q.lon;
+        straight(15.2, &o); /* 24 m further on */
+        T_EQ_INT(track_feed(&tr, &o, back, (uint32_t)(back / 1000u), &m), 0);
+        hub_heard(hb, back);
+        (void)hub_peer_state(hb, pp, &m, (uint32_t)(back / 1000u));
+        for (t = back; t < back + SEC; t += 7 * MS) {
+            T_EQ_INT(hub_pose(hb, 9, t, &p), 0);
+            lon = p.lon;
+            T_ASSERT(!p.teleported && lon >= last && (lon - last) * M_DEG * cos(LAT0 * DEG) < 5.0);
+            last = lon;
+        }
+        T_ASSERT(apart_m(&p, straight, 15.0 + (double)(t - 7 * MS - base - HUB_STAND_US) / 1e6) < 1.0);
+        hub_free(hb);
+    }
+}
+
+static void test_track(void)
+{
+    track t;
+    v2_motion m;
+    v2_blend none;
+    oa_own o;
+    oa_pose p;
+    unsigned i;
+    sim rng;
+    T_CASE("adapter: a frame becomes a model and a pose again, whatever the attitude");
+    sim_init(&rng, 77);
+    memset(&none, 0, sizeof none);
+    for (i = 0; i < 20000; i++) {
+        memset(&o, 0, sizeof o);
+        o.size = sizeof o;
+        o.have_velocity = 1;
+        o.lat = sim_uniform(&rng) * 170.0 - 85.0;
+        o.lon = sim_uniform(&rng) * 360.0 - 180.0;
+        o.alt_ft = sim_uniform(&rng) * 60000.0 - 1000.0;
+        o.pitch = sim_uniform(&rng) * 180.0 - 90.0;
+        o.bank = sim_uniform(&rng) * 360.0 - 180.0;
+        o.heading = sim_uniform(&rng) * 360.0;
+        o.vn = sim_uniform(&rng) * 400.0 - 200.0;
+        o.ve = sim_uniform(&rng) * 400.0 - 200.0;
+        o.vu = sim_uniform(&rng) * 40.0 - 20.0;
+        o.pitch_rate = sim_uniform(&rng) * 20.0 - 10.0;
+        o.bank_rate = sim_uniform(&rng) * 40.0 - 20.0;
+        o.yaw_rate = sim_uniform(&rng) * 10.0 - 5.0;
+        o.squawk = 7000;
+        o.lights = OA_LIGHT_NAV | OA_LIGHT_STROBE;
+        o.config = OA_CFG_GEAR_DOWN;
+        o.flaps = 40;
+        o.engines = 3;
+        track_init(&t);
+        T_EQ_INT(track_feed(&t, &o, SEC, 5000, &m), 0);
+        track_pose(&m, &none, 5000u * 1000u, &p);
+        T_ASSERT(pose_sane(&p));
+        T_ASSERT(fabs(p.lat - o.lat) < 1e-6 && fabs(remainder(p.lon - o.lon, 360.0)) < 1e-6);
+        T_ASSERT(fabs(p.alt_ft - o.alt_ft) < 0.1 && fabs(remainder(p.heading - o.heading, 360.0)) < 0.01);
+        T_ASSERT(fabs(p.vn - o.vn) < 0.02 && fabs(p.ve - o.ve) < 0.02 && fabs(p.vu - o.vu) < 0.02);
+        if (fabs(o.pitch) < 75.0)
+            T_ASSERT(fabs(p.pitch_rate - o.pitch_rate) < 0.05 && fabs(p.bank_rate - o.bank_rate) < 0.05 &&
+                     fabs(p.yaw_rate - o.yaw_rate) < 0.05);
+        T_ASSERT(p.squawk == 7000 && p.lights == o.lights && p.config == o.config && p.flaps == 40 && p.engines == 3);
+    }
+    sim_free(&rng);
+    T_CASE("adapter: frames that are no position are refused");
+    o.lat = nan("");
+    T_EQ_INT(track_feed(&t, &o, 2 * SEC, 6000, &m), -1);
+    o.lat = 91.0;
+    T_EQ_INT(track_feed(&t, &o, 2 * SEC, 6000, &m), -1);
+    o.lat = 10.0;
+    o.yaw_rate = HUGE_VAL;
+    T_EQ_INT(track_feed(&t, &o, 2 * SEC, 6000, &m), -1);
+    {
+        uint16_t c;
+        T_EQ_INT(track_squawk_in(7777, &c), 0);
+        T_EQ_INT(track_squawk_out(c), 7777);
+        T_EQ_INT(track_squawk_in(1280, &c), -1);
+        T_EQ_INT(track_squawk_in(-1, &c), -1);
+    }
+}
+
+/* ---- a client that does not take its events ----------------------------------------------------- */
+
+static void take_some(hub *h, promised *pr, unsigned n)
+{
+    oa_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.size = sizeof ev;
+    while (n-- > 0 && hub_next(h, SEC, &ev)) {
+        promises(pr, &ev);
+        ev.size = sizeof ev;
+    }
+}
+
+static int hub_login_ok(hub *h)
+{
+    oa_login l;
+    int r;
+    hub_cmd *c, *next;
+    memset(&l, 0, sizeof l);
+    l.size = sizeof l;
+    l.role = OA_ATC;
+    l.callsign = "EIDW_TWR";
+    l.password = "pw";
+    l.cid = 1;
+    r = hub_connect(h, &l);
+    for (c = hub_take(h); c != NULL; c = next) {
+        next = c->next;
+        hub_cmd_free(h, c);
+    }
+    return r;
+}
+
+#define FP 120u
+
+static void test_queue(void)
+{
+    hub *h = hub_new(NULL, NULL);
+    promised pr;
+    hub_peer *p[FP];
+    uint64_t id[FP];
+    sim rng;
+    unsigned step, i, gen = 0, serial = 0;
+    int up = 0;
+    size_t bytes, most = 0;
+    char big[400];
+    T_CASE("adapter: whenever the client takes events, what it is told is in order and complete");
+    memset(&pr, 0, sizeof pr);
+    memset(p, 0, sizeof p);
+    memset(big, 'x', sizeof big - 1u);
+    big[sizeof big - 1u] = '\0';
+    cut(pr.own, sizeof pr.own, "EIDW_TWR");
+    pr.renames = 1;
+    for (i = 0; i < FP; i++)
+        id[i] = 1000u + i;
+    sim_init(&rng, 5);
+    hub_clock(h, 0, 0);
+    for (step = 0; step < 200000; step++) {
+        unsigned what = (unsigned)(sim_rand(&rng) % 1000u), k = (unsigned)(sim_rand(&rng) % FP);
+        if (!up) {
+            T_EQ_INT(hub_login_ok(h), 0);
+            gen++;
+            hub_session(h, OA_EV_CONNECTING, 0, 0, "");
+            hub_session(h, OA_EV_ONLINE, 0, 1, "");
+            up = 1;
+        }
+        if (what < 2) { /* the session ends */
+            hub_end(h, gen, OA_OFF_ERROR, 0, "over");
+            memset(p, 0, sizeof p);
+            up = 0;
+            if (pr.connects - pr.offlines > 40)
+                take_some(h, &pr, 1000000);
+        } else if (what < 12) { /* the connection comes and goes */
+            hub_session(h, OA_EV_RECONNECTING, 0, 1, "lost");
+            hub_session(h, OA_EV_ONLINE, OA_ONLINE_AGAIN, 1, "");
+        } else if (p[k] == NULL) {
+            oa_peer pi;
+            memset(&pi, 0, sizeof pi);
+            pi.session = id[k]; /* the same person comes back */
+            pi.kind = k % 3u ? OA_PILOT : OA_ATC;
+            cut(pi.callsign, sizeof pi.callsign, "A");
+            pi.callsign[1] = (char)('A' + k / 26u);
+            pi.callsign[2] = (char)('A' + k % 26u);
+            p[k] = hub_peer_add(h, &pi, pi.session);
+        } else if (!p[k]->shown) {
+            v2_motion m;
+            track_still(LAT0, LON0, &m);
+            (void)hub_peer_state(h, p[k], &m, 0);
+            hub_peer_show(h, p[k]);
+        } else if (what < 300) {
+            hub_peer_drop(h, p[k], 1 + (int)(what % 4u));
+            p[k] = NULL;
+            if (what % 4u != 0)
+                id[k] += FP; /* logged off: another session the next time */
+        } else if (what < 400) {
+            oa_peer pi = p[k]->info;
+            pi.callsign[0] = pi.callsign[0] == 'A' ? 'B' : 'A';
+            if (what < 350)
+                cut(pi.aircraft, sizeof pi.aircraft, what & 1u ? "B738" : "A320");
+            hub_peer_update(h, p[k], &pi);
+        } else if (what < 700) {
+            hub_peer_position(h, p[k]);
+        } else {
+            oa_msg m = msg(what < 750 ? OA_MSG_ATC_CONFIG : OA_MSG_TEXT, OA_TO_PEER, "", big);
+            m.from = p[k]->info.session;
+            m.from_name = p[k]->info.callsign;
+            hub_message(h, &m, what < 750 ? p[k] : NULL);
+        }
+        if (what % 100u == 0) /* a client that takes a few, or falls behind for long */
+            take_some(h, &pr, step / 20000u % 2u ? 1u : (unsigned)(sim_rand(&rng) % 200u));
+        if (step % 64u == 0) {
+            size_t n = hub_queued(h, &bytes);
+            most = n > most ? n : most;
+            T_ASSERT(bytes <= HUB_MSG_BYTES_MAX);
+        }
+    }
+    T_ASSERT(most <= HUB_MSGS_MAX + 64u * (3u * FP + 8u));
+    take_some(h, &pr, 1000000);
+    T_EQ_INT((int)hub_queued(h, NULL), 0);
+    for (i = 0; i < FP; i++) {
+        const oa_peer *q = there(&pr, id[i]);
+        T_ASSERT((q != NULL) == (p[i] != NULL && p[i]->shown));
+        if (q != NULL && p[i] != NULL)
+            T_ASSERT(strcmp(q->callsign, p[i]->info.callsign) == 0 && strcmp(q->aircraft, p[i]->info.aircraft) == 0);
+    }
+
+    T_CASE("adapter: a client that is behind: messages have the name of the PEER_APPEAR to come");
+    if (up)
+        hub_end(h, gen, OA_OFF_ERROR, 0, "over");
+    take_some(h, &pr, 1000000);
+    pr.renames = 0;
+    T_EQ_INT(hub_login_ok(h), 0);
+    gen++;
+    hub_session(h, OA_EV_CONNECTING, 0, 0, "");
+    hub_session(h, OA_EV_ONLINE, 0, 1, "");
+    up = 1;
+    {
+        oa_peer pi;
+        hub_peer *q;
+        oa_msg m = msg(OA_MSG_TEXT, OA_TO_PEER, "", "x");
+        memset(&pi, 0, sizeof pi);
+        pi.session = 5;
+        pi.kind = OA_ATC;
+        cut(pi.callsign, sizeof pi.callsign, "OLD");
+        m.from = 5;
+        m.from_name = "OLD";
+        hub_message(h, &m, NULL);
+        q = hub_peer_add(h, &pi, 5);
+        cut(pi.callsign, sizeof pi.callsign, "NEW");
+        hub_peer_update(h, q, &pi);
+        hub_peer_show(h, q);
+        take_some(h, &pr, 1000000); /* the checker compares */
+        T_ASSERT(there(&pr, 5) != NULL);
+    }
+
+    T_CASE("adapter: too many messages: the oldest go");
+    if (!up) {
+        T_EQ_INT(hub_login_ok(h), 0);
+        gen++;
+        hub_session(h, OA_EV_CONNECTING, 0, 0, "");
+        hub_session(h, OA_EV_ONLINE, 0, 1, "");
+        take_some(h, &pr, 10);
+    }
+    for (serial = 1; serial <= HUB_MSGS_MAX + 500u; serial++) {
+        oa_msg m = msg(OA_MSG_TEXT, OA_TO_PEER, "", "x");
+        m.code = (int32_t)serial;
+        hub_message(h, &m, NULL);
+    }
+    {
+        oa_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.size = sizeof ev;
+        T_EQ_INT(hub_next(h, SEC, &ev), 1);
+        T_EQ_INT(ev.msg.code, (int)(HUB_MSGS_MAX + 500u - hub_queued(h, NULL)));
+        T_ASSERT(hub_queued(h, NULL) > HUB_MSGS_MAX / 2u);
+        take_some(h, &pr, HUB_MSGS_MAX);
+    }
+
+    T_CASE("adapter: a client that never takes events cannot log in forever");
+    hub_end(h, gen, OA_OFF_ERROR, 0, "over");
+    for (i = 0; hub_login_ok(h) == 0 && i < 1000u; i++) {
+        gen++;
+        hub_session(h, OA_EV_CONNECTING, 0, 0, "");
+        hub_end(h, gen, OA_OFF_REFUSED, 0, "no");
+    }
+    T_ASSERT(i >= 60u && i <= HUB_ENDS_MAX);
+    take_some(h, &pr, 1000000);
+    T_EQ_INT(pr.connects, pr.offlines);
+    T_EQ_INT(hub_login_ok(h), 0);
+    sim_free(&rng);
+    free(pr.there);
+    hub_free(h);
+}
+
+/* A flight at a level: the pressure altitude its simulator shows is qnh_ft
+ * above the true one, or none if qnh_have is 0. */
+static double qnh_ft;
+static int qnh_have;
+
+static void level(double t, oa_own *o)
+{
+    straight(t, o);
+    o->have_pressure_alt = qnh_have;
+    o->pressure_alt_ft = qnh_have ? o->alt_ft + qnh_ft : 12345.0; /* not to be looked at */
+}
+
+/* What t shows of cs above its altitude; 1e9: not there. */
+static double shown_pd(const at *t, const char *cs)
+{
+    oa_peer p;
+    oa_pose o;
+    if (hub_find(t->hb, cs, &p) != 0 || hub_pose(t->hb, p.session, a_now(t), &o) != 0)
+        return 1e9;
+    return o.pressure_alt_ft - o.alt_ft;
+}
+
+static void test_pressure(void)
+{
+    ah h;
+    at *a, *b, *c;
+    const rec *r;
+    double last;
+    int i;
+    T_CASE("adapter: pressure altitude, from the simulator to the others");
+    h_init(&h, 150);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    c = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_atc(c, "EIDW_TWR", 1005);
+    a_place(c, 4, 118600, LAT0, LON0);
+    qnh_have = 0;
+    a_fly(a, level, 20);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(count(c, 0, OA_EV_PEER_APPEAR, "EIN1"), 1);
+    T_ASSERT(shown_pd(c, "EIN1") == 0.0); /* none known: the altitude */
+    qnh_have = 1;
+    qnh_ft = 359.0;
+    h_run(&h, 8 * SEC);
+    T_ASSERT(fabs(shown_pd(c, "EIN1") - 359.0) < 0.6);
+    a_pilot(b, "BAW1", 1004); /* a newcomer gets it with the aircraft */
+    a_fly(b, parked, 20);
+    h_run(&h, 3 * SEC);
+    r = find(b, 0, OA_EV_PEER_APPEAR, "EIN1", 0);
+    T_ASSERT(r != NULL && fabs(r->pose.pressure_alt_ft - r->pose.alt_ft - 359.0) < 0.6);
+
+    T_CASE("adapter: a change of the pressure altitude is eased in");
+    qnh_ft = -240.0;
+    last = shown_pd(c, "EIN1");
+    for (i = 0; i < 100; i++) {
+        double d;
+        h_run(&h, 100 * MS);
+        d = shown_pd(c, "EIN1");
+        T_ASSERT(d <= last + 1e-6 && last - d < 599.0 * 0.1 / 4.0 + 1.0);
+        last = d;
+    }
+    T_ASSERT(fabs(last + 240.0) < 0.6);
+
+    T_CASE("adapter: a reconnect does not show the altitude instead");
+    for (i = 0; i < 2; i++) {
+        int k;
+        server_down(&h);
+        h_run(&h, 5 * SEC);
+        if (i)
+            server_forgets(&h);
+        server_up(&h);
+        for (k = 0; k < 300; k++) {
+            h_run(&h, 50 * MS);
+            T_ASSERT(fabs(shown_pd(c, "EIN1") + 240.0) < 0.6);
+        }
+        T_EQ_INT(state_of(a), 2);
+        T_EQ_INT(state_of(c), 2);
+        T_EQ_INT(count(c, 0, OA_EV_PEER_LEAVE, "EIN1"), 0);
+    }
+
+    T_CASE("adapter: nor does it when the server learns the pressure after the position");
+    server_down(&h);
+    h_run(&h, 5 * SEC);
+    server_forgets(&h);
+    server_up(&h);
+    for (i = 0; i < 300; i++) {
+        v2s_sess *x;
+        h_run(&h, 50 * MS);
+        for (x = h.v->all; x != NULL && i <= 60; x = x->all_next)
+            if (x->role == V2_ROLE_PILOT && x->slot != WORLD_NONE)
+                world_set_pdelta(h.v->wd, x->slot, i < 60 ? 0 : -240);
+        T_ASSERT(fabs(shown_pd(c, "EIN1") + 240.0) < 0.6);
+    }
+
+    T_CASE("adapter: the simulator gives none any more, or one that cannot be");
+    qnh_have = 0;
+    h_run(&h, 9 * SEC);
+    T_ASSERT(shown_pd(c, "EIN1") == 0.0);
+    qnh_have = 1;
+    qnh_ft = 100.0;
+    h_run(&h, 9 * SEC);
+    T_ASSERT(fabs(shown_pd(c, "EIN1") - 100.0) < 0.6);
+    qnh_ft = NAN;
+    h_run(&h, 9 * SEC);
+    T_ASSERT(shown_pd(c, "EIN1") == 0.0);
+
+    T_CASE("adapter: another login starts without the old one");
+    qnh_ft = 500.0;
+    h_run(&h, 9 * SEC);
+    T_ASSERT(fabs(shown_pd(c, "EIN1") - 500.0) < 0.6);
+    hub_disconnect(a->hb);
+    qnh_have = 0;
+    h_run(&h, 2 * SEC);
+    a_pilot(a, "EIN1", 1003);
+    h_run(&h, 4 * SEC);
+    T_ASSERT(shown_pd(c, "EIN1") == 0.0);
+    h_free(&h);
+}
+
+/* ---- the library itself: its thread, real sockets, several callers --------------------------------- */
+
+/* The harness counts its checks without a lock: one thread checks at a time. */
+static mutex_t checks;
+
+typedef struct {
+    oa *k;
+    promised pr;
+    mutex_t mu;
+    int stop, wakes, state, seen, offlines, texts, lines;
+} lib;
+
+static void lib_wake(void *ud)
+{
+    lib *l = ud;
+    mutex_lock(&l->mu);
+    l->wakes++;
+    mutex_unlock(&l->mu);
+}
+
+/* As a client's window would: under a lock its other threads take, too. */
+static void lib_log(void *ud, int32_t level, const char *line)
+{
+    lib *l = ud;
+    (void)level;
+    mutex_lock(&l->mu);
+    l->lines += line[0] != '\0';
+    mutex_unlock(&l->mu);
+}
+
+static int lib_get(lib *l, const int *v)
+{
+    int r;
+    mutex_lock(&l->mu);
+    r = *v;
+    mutex_unlock(&l->mu);
+    return r;
+}
+
+/* The client's own thread: takes the events. */
+static void lib_take(void *arg)
+{
+    lib *l = arg;
+    oa_event ev;
+    memset(&ev, 0, sizeof ev);
+    while (!lib_get(l, &l->stop)) {
+        ev.size = sizeof ev;
+        while (oa_next(l->k, &ev)) {
+            mutex_lock(&checks);
+            promises(&l->pr, &ev);
+            mutex_unlock(&checks);
+            mutex_lock(&l->mu);
+            l->state = l->pr.state;
+            l->seen += ev.type == OA_EV_PEER_APPEAR;
+            l->offlines += ev.type == OA_EV_OFFLINE;
+            l->texts += ev.type == OA_EV_MESSAGE && ev.msg.type == OA_MSG_TEXT;
+            mutex_unlock(&l->mu);
+            ev.size = sizeof ev;
+        }
+        thread_sleep_ms(5);
+    }
+}
+
+/* Its simulator's: frames in, poses out, and everything else at once. */
+static void lib_draw(void *arg)
+{
+    lib *l = arg;
+    oa_peer p[16];
+    oa_pose pose;
+    oa_status st;
+    oa_own o;
+    unsigned i = 0;
+    memset(&st, 0, sizeof st);
+    while (!lib_get(l, &l->stop)) {
+        size_t n = oa_peers(l->k, p, 16), j;
+        for (j = 0; j < n && j < 16u; j++) {
+            (void)oa_pose_now(l->k, p[j].session, &pose);
+            (void)oa_find(l->k, p[j].callsign, &p[j]);
+        }
+        memset(&o, 0, sizeof o);
+        o.size = sizeof o;
+        straight(i * 0.002, &o);
+        (void)oa_set_own(l->k, &o);
+        st.size = sizeof st;
+        oa_get_status(l->k, &st);
+        if (i++ % 100u == 0) {
+            oa_msg m = msg(OA_MSG_TEXT, OA_TO_FREQUENCY, NULL, "on 122.8");
+            m.nfreq = 1;
+            m.freq_khz[0] = 122800;
+            (void)oa_send(l->k, &m);
+        }
+        thread_sleep_ms(2);
+    }
+}
+
+static int exists(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (f)
+        fclose(f);
+    return f != NULL;
+}
+
+static void serve(loop *lp, gw *w, long long ms, lib *l, const int *v, int want, int n)
+{
+    long long until = loop_now_ms() + ms;
+    int i, ok = 0;
+    while (!ok && loop_now_ms() < until) {
+        loop_run_once(lp, gw_timeout_ms(w, 5));
+        gw_service(w);
+        for (i = 0, ok = v != NULL; ok && i < n; i++)
+            ok = lib_get(&l[i], (const int *)((const char *)v + ((const char *)&l[i] - (const char *)&l[0]))) >= want;
+    }
+    mutex_lock(&checks);
+    T_ASSERT(v == NULL || ok);
+    mutex_unlock(&checks);
+}
+
+static void test_library(void)
+{
+    static const char dir[] = "build/test-adapter-state";
+    static const char res1[] = "build/test-adapter-state/resume-pilot-EIN9.state";
+    static const char res2[] = "build/test-adapter-state/resume-atc-EIDW_ATIS.state";
+    lib l[2];
+    thread_t th[4];
+    gw_config wc;
+    loop *lp = loop_new();
+    gw *w;
+    oa_config cfg;
+    oa_login lg;
+    char err[160];
+    int i;
+    T_CASE("adapter library: configuration errors have reasons");
+    oa_config_init(&cfg);
+    cfg.join_link = "openfsd://nonsense";
+    T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && err[0] != '\0');
+    T_ASSERT(oa_new(NULL, err, sizeof err) == NULL && err[0] != '\0');
+    oa_free(NULL);
+
+    T_CASE("adapter library: two sessions that share a state directory, called from several threads");
+    memset(&wc, 0, sizeof wc);
+    wc.listen = "127.0.0.1:0";
+    wc.pilots = 3;
+    wc.lat = LAT0;
+    wc.lon = LON0;
+    wc.l = lp;
+    w = gw_start(&wc);
+    T_ASSERT(w != NULL);
+    if (w == NULL)
+        return;
+    memset(l, 0, sizeof l);
+    memset(&lg, 0, sizeof lg);
+    lg.size = sizeof lg;
+    lg.password = GW_PASSWORD;
+    lg.real_name = "Test";
+    mutex_init(&checks);
+    for (i = 0; i < 2; i++) {
+        mutex_init(&l[i].mu);
+        mutex_lock(&checks);
+        cfg.join_link = gw_link(w);
+        cfg.state_dir = dir;
+        cfg.client_name = "unit test";
+        cfg.position_ms = 100;
+        cfg.log = lib_log;
+        cfg.log_level = OA_LOG_DEBUG;
+        cfg.wake = lib_wake;
+        cfg.ud = &l[i];
+        l[i].k = oa_new(&cfg, err, sizeof err);
+        T_ASSERT(l[i].k != NULL);
+        lg.role = i ? OA_ATC : OA_PILOT;
+        lg.rating = i ? 5 : 1;
+        lg.callsign = i ? "EIDW_ATIS" : "EIN9";
+        lg.cid = 2001;
+        cut(l[i].pr.own, sizeof l[i].pr.own, lg.callsign);
+        if (i) {
+            oa_controller c;
+            memset(&c, 0, sizeof c);
+            c.size = sizeof c;
+            c.range_nm = 50;
+            c.ncentres = 1;
+            c.lat[0] = LAT0;
+            c.lon[0] = LON0;
+            T_EQ_INT(oa_set_controller(l[i].k, &c), 0);
+        }
+        T_EQ_INT(oa_connect(l[i].k, &lg), 0);
+        T_EQ_INT(thread_start(&th[2 * i], lib_take, &l[i]), 0);
+        T_EQ_INT(thread_start(&th[2 * i + 1], lib_draw, &l[i]), 0);
+        mutex_unlock(&checks);
+    }
+    serve(lp, w, 20000, l, &l[0].seen, 3, 2); /* both see all the traffic */
+    serve(lp, w, 700, l, NULL, 0, 0);
+    mutex_lock(&checks);
+    T_ASSERT(exists(res1) && exists(res2) && exists("build/test-adapter-state/device.key"));
+    T_ASSERT(lib_get(&l[0], &l[0].wakes) > 0 && lib_get(&l[0], &l[0].lines) > 0);
+    mutex_unlock(&checks);
+    oa_disconnect(l[0].k);
+    serve(lp, w, 20000, l, &l[0].offlines, 1, 1);
+    serve(lp, w, 100, l, NULL, 0, 0);
+    mutex_lock(&checks);
+    T_ASSERT(!exists(res1) && exists(res2)); /* each its own */
+    T_EQ_INT(lib_get(&l[1], &l[1].offlines), 0);
+    mutex_unlock(&checks);
+    for (i = 0; i < 2; i++) {
+        mutex_lock(&l[i].mu);
+        l[i].stop = 1;
+        mutex_unlock(&l[i].mu);
+    }
+    for (i = 0; i < 4; i++)
+        thread_join(th[i]);
+    for (i = 0; i < 2; i++) {
+        oa_free(l[i].k); /* logs off by itself */
+        free(l[i].pr.there);
+        mutex_destroy(&l[i].mu);
+    }
+    mutex_destroy(&checks);
+    T_ASSERT(!exists(res2));
+    log_set_level(LOG_INFO);
+    gw_stop(w);
+    loop_free(lp);
+    (void)remove("build/test-adapter-state/device.key");
+    (void)remove("build/test-adapter-state/link.conf");
+    (void)remove(dir);
+}
+
+static void with_group(at *t)
+{
+    with_device(t);
+    t->cfg.p2p = OA_P2P_GROUP;
+    t->cfg.p2p_group = "wing1";
+}
+
+static void test_p2p(void)
+{
+    ah h;
+    at *a, *b;
+    oa_status st;
+    ride r;
+    T_CASE("adapter: peer to peer in a group");
+    h_init(&h, 13);
+    server_down(&h);
+    h.cfg.p2p = 1; /* the operator's choice */
+    server_up(&h);
+    a = a_new(&h, with_group);
+    b = a_new(&h, with_group);
+    b->measured = 1;
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "BAW1", 1004);
+    a_fly(a, parked, 30);
+    a_fly(b, turning, 30);
+    h_run(&h, 15 * SEC);
+    memset(&st, 0, sizeof st);
+    st.size = sizeof st;
+    hub_get_status(a->hb, &st);
+    T_EQ_INT((int)st.peers_direct, 1);
+    r = watch(&h, a, "BAW1", turning, 60, 10.0);
+    T_ASSERT(r.back == 0 && r.jumps == 0 && r.worst_err < 12.0);
+    h_free(&h);
+}
+
+/* ---- adapters of other builds ("ABI" in adapter.h) ------------------------------------------- */
+
+static int all_zero(const void *p, size_t n)
+{
+    const unsigned char *c = p;
+    while (n > 0 && c[n - 1u] == 0)
+        n--;
+    return n == 0;
+}
+
+/* A caller's struct of n bytes, all of them set: the address sanitizer sees any other byte that is
+ * read or written. */
+static void *theirs_of(size_t n)
+{
+    void *p = malloc(n);
+    if (p == NULL)
+        exit(1);
+    memset(p, 0xa5, n);
+    return p;
+}
+
+static void test_abi(void)
+{
+    static const uint32_t others[] = {0, 1, OA_ABI + 1, 0xffffffffu};
+    oa_config cfg;
+    char err[200], tiny[8];
+    size_t i;
+    T_CASE("adapter ABI: the size and the ABI in the configuration are the adapter's own");
+    memset(&cfg, 0xa5, sizeof cfg);
+    oa_config_init(&cfg);
+    T_ASSERT(cfg.size == sizeof cfg && cfg.abi == OA_ABI);
+    T_ASSERT(cfg.p2p == OA_P2P_UNSET && cfg.hold_s == 60 && cfg.log_level == OA_LOG_INFO && cfg.position_ms == 0);
+    T_ASSERT(cfg.join_link == NULL && cfg.state_dir == NULL && cfg.wake == NULL && cfg.log == NULL && cfg.ud == NULL);
+
+    T_CASE("adapter ABI: the library refuses an adapter that was built with another one");
+    cfg.join_link = "openfsd://nonsense";
+    for (i = 0; i < sizeof others / sizeof others[0]; i++) {
+        cfg.abi = others[i];
+        T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL);
+        T_ASSERT(strstr(err, "do not belong together: install the adapter again (library ABI ") != NULL);
+        T_ASSERT(err[strlen(err) - 1u] == ')' && strlen(err) < 128u); /* whole, in a buffer like the one in docs/adapters.md */
+        T_ASSERT(oa_new(&cfg, tiny, sizeof tiny) == NULL && strlen(tiny) == sizeof tiny - 1u);
+        T_ASSERT(oa_new(&cfg, NULL, 0) == NULL);
+    }
+    (oa_config_init)(&cfg); /* the exported function alone does not say who calls */
+    T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strstr(err, "do not belong together") != NULL);
+    oa_config_init(&cfg);
+    cfg.size = (uint32_t)offsetof(oa_config, ud);
+    T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strstr(err, "oa_config_init") != NULL);
+
+    T_CASE("adapter ABI: structs with a size may be shorter or longer than the library's");
+    {
+        const size_t old_own = offsetof(oa_own, ground_alt_ft), old_ev = offsetof(oa_event, text);
+        hub *hb = hub_new(NULL, NULL);
+        const size_t old_st = offsetof(oa_status, callsign);
+        oa_own *own, got;
+        oa_event *ev, sev;
+        oa_status st;
+        void *old; /* only as long as an older adapter's struct */
+        oa_login l;
+        oa_peer pi, *found;
+        oa_pose *pose;
+        hub_peer *pp;
+        v2_motion m;
+        track tr;
+        uint64_t t;
+        const uint64_t base = 50 * SEC;
+        memset(&got, 0, sizeof got);
+        got.size = (uint32_t)old_own;
+        got.lat = LAT0;
+        got.have_pressure_alt = 1;
+        got.pressure_alt_ft = 1234.0;
+        got.have_ground = 1; /* beyond its size: not the library's business */
+        old = theirs_of(old_own);
+        memcpy(old, &got, old_own);
+        T_EQ_INT(hub_set_own(hb, old, 1), 0);
+        T_ASSERT(hub_take_own(hb, &got, &t) && got.pressure_alt_ft == 1234.0 && got.have_pressure_alt == 1);
+        T_ASSERT(got.have_ground == 0 && got.ground_alt_ft == 0.0 && got.reserved == 0);
+        free(old);
+        own = theirs_of(sizeof *own + 64u);
+        memset(own, 0, sizeof *own);
+        own->size = (uint32_t)sizeof *own + 64u;
+        own->have_ground = 1;
+        own->ground_alt_ft = 242.0;
+        T_EQ_INT(hub_set_own(hb, own, 1), 0);
+        T_ASSERT(hub_take_own(hb, &got, &t) && got.have_ground == 1 && got.ground_alt_ft == 242.0);
+        own->size = 0;
+        T_EQ_INT(hub_set_own(hb, own, 1), 0);
+        T_ASSERT(hub_take_own(hb, &got, &t) && got.ground_alt_ft == 242.0);
+        free(own);
+
+        memset(&l, 0, sizeof l);
+        l.size = sizeof l;
+        l.role = OA_PILOT;
+        l.callsign = "EIN1";
+        l.password = "pw";
+        l.cid = 1;
+        T_EQ_INT(hub_connect(hb, &l), 0);
+        hub_clock(hb, base, 0);
+        hub_session(hb, OA_EV_CONNECTING, 0, 0, "");
+        hub_session(hb, OA_EV_ONLINE, 0, 7, "");
+        memset(&pi, 0, sizeof pi);
+        pi.session = 9;
+        pi.kind = OA_PILOT;
+        cut(pi.callsign, sizeof pi.callsign, "BAW1");
+        pp = hub_peer_add(hb, &pi, 9);
+        memset(&got, 0, sizeof got);
+        got.size = sizeof got;
+        straight(0.0, &got);
+        track_init(&tr);
+        T_EQ_INT(track_feed(&tr, &got, base, (uint32_t)(base / 1000u), &m), 0);
+        hub_heard(hb, base);
+        (void)hub_peer_state(hb, pp, &m, (uint32_t)(base / 1000u));
+        hub_peer_show(hb, pp);
+
+        memset(&sev, 0, sizeof sev);
+        sev.size = (uint32_t)old_ev;
+        old = theirs_of(old_ev);
+        memcpy(old, &sev, old_ev);
+        T_EQ_INT(hub_next(hb, base, old), 1);
+        memcpy(&sev, old, old_ev);
+        T_ASSERT(sev.type == OA_EV_CONNECTING && sev.size == old_ev);
+        free(old);
+        ev = theirs_of(sizeof *ev);
+        ev->size = 0;
+        T_ASSERT(hub_next(hb, base, ev) == 1 && ev->type == OA_EV_ONLINE && ev->size == sizeof *ev);
+        free(ev);
+        ev = theirs_of(sizeof *ev + 64u);
+        ev->size = (uint32_t)sizeof *ev + 64u;
+        T_ASSERT(hub_next(hb, base, ev) == 1 && ev->type == OA_EV_PEER_APPEAR && ev->size == sizeof *ev);
+        T_ASSERT(((unsigned char *)ev)[sizeof *ev] == 0xa5);
+        memset(&st, 0, sizeof st);
+        st.size = (uint32_t)old_st;
+        old = theirs_of(old_st);
+        memcpy(old, &st, old_st);
+        hub_get_status(hb, old);
+        memcpy(&st, old, old_st);
+        T_ASSERT(st.state == 2 && st.size == old_st);
+        free(old);
+
+        T_CASE("adapter ABI: reserved fields and the ground are 0 until there is something in them");
+        T_ASSERT(all_zero(ev->pose.reserved, sizeof ev->pose.reserved) && ev->pose.have_ground == 0 &&
+                 ev->pose.ground_alt_ft == 0.0);
+        T_ASSERT(all_zero(ev->peer.reserved2, sizeof ev->peer.reserved2) && ev->peer.reserved == 0);
+        T_ASSERT(ev->reserved == 0);
+        free(ev);
+        pose = theirs_of(sizeof *pose);
+        T_EQ_INT(hub_pose(hb, 9, base, pose), 0);
+        T_ASSERT(pose->alt_ft != 0.0 && pose->have_ground == 0 && pose->ground_alt_ft == 0.0);
+        T_ASSERT(all_zero(pose->reserved, sizeof pose->reserved));
+        free(pose);
+        found = theirs_of(sizeof *found);
+        T_EQ_INT(hub_find(hb, "BAW1", found), 0);
+        T_ASSERT(found->session == 9 && found->reserved == 0 && all_zero(found->reserved2, sizeof found->reserved2));
+        memset(found, 0xa5, sizeof *found);
+        T_EQ_INT((int)hub_peers(hb, found, 1), 1);
+        T_ASSERT(found->session == 9 && found->reserved == 0 && all_zero(found->reserved2, sizeof found->reserved2));
+        free(found);
+        hub_free(hb);
+    }
+}
+
+void suite_adapter(void)
+{
+    test_login();
+    test_refused();
+    test_restart();
+    test_failover();
+    test_resume();
+    test_hold();
+    test_kill();
+    test_names();
+    test_first_traffic();
+    test_strangers();
+    test_messages();
+    test_device();
+    test_p2p();
+    test_track();
+    test_smooth();
+    test_stand();
+    test_queue();
+    test_pressure();
+    test_abi();
+    test_library();
+}

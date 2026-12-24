@@ -87,7 +87,8 @@ typedef struct {
     char xpdr_mode;             /* @: 'S' standby, 'N' mode C, 'Y' ident */
     int32_t rating;             /* @ and % */
     int32_t vel_e4[3];          /* ^ #SL: m/s x 1e4, FSD order: x (east), y (up), z (north) */
-    int32_t rot_e4[3];          /* ^ #SL: rad/s x 1e4, FSD order: pitch (+ nose down), heading, bank rate (+ left) */
+    int32_t rot_e4[3];          /* ^ #SL: body rates, rad/s x 1e4, FSD order: about the
+                                  * lateral (+ nose down), vertical (+ right) and longitudinal (+ left) axis */
     int32_t nose_gear_e2;       /* ^ #SL #ST: degrees x 100 */
     /* % only */
     uint8_t facility;           /* 0..6 */

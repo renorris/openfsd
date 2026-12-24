@@ -51,14 +51,9 @@ namespace Openfsd.Adapters
             wake = OnWake;
             this.log = OnLog;
             drain = Drain;
-            string why = OaNative.Check();
-            if (why != null)
-                throw new InvalidOperationException(why);
             using (var str = new OaNative.Strings())
             {
-                var cfg = new OaNative.oa_config();
-                OaNative.oa_config_init(&cfg);
-                cfg.size = (uint)sizeof(OaNative.oa_config);
+                var cfg = OaNative.Defaults();
                 cfg.join_link = str.Add(s.JoinLink);
                 cfg.state_dir = str.Add(s.StateDir);
                 cfg.client_name = str.Add(s.ClientName);

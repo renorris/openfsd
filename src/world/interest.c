@@ -355,7 +355,7 @@ static void mark_gone(world_obs *o, uint32_t idx, uint8_t reason)
     world_vis *v = &o->v[idx];
     if (v->flags & WV_GONE)
         return;
-    v->flags = (uint8_t)((v->flags | WV_GONE) & ~(WV_REBIND | WV_PROMOTED));
+    v->flags = (uint8_t)((v->flags | WV_GONE) & ~(WV_REBIND | WV_PROMOTED | WV_PDELTA));
     v->reason = reason;
     world_obs_change(o, idx);
 }
@@ -471,9 +471,12 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
                     if (tr != v->tier)
                         o->next_scan[tr] = c->now; /* the new tier's state goes out now */
                     v->tier = (uint8_t)tr;
-                    if (v->info_gen != w->e[cs].info_gen && !(v->flags & (WV_NEW | WV_REBIND))) {
-                        v->flags |= WV_REBIND;
-                        world_obs_change(o, ei);
+                    if (!(v->flags & WV_NEW)) {
+                        unsigned due = (v->info_gen != w->e[cs].info_gen ? WV_REBIND : 0u) |
+                                       (v->pdelta_ft != w->e[cs].pdelta_ft ? WV_PDELTA : 0u);
+                        if (due != 0 && !(v->flags & (WV_REBIND | WV_PDELTA)))
+                            world_obs_change(o, ei); /* else it is in the list already */
+                        v->flags = (uint8_t)(v->flags | due);
                     }
                     nsorted[nn++] = ei;
                 }
@@ -867,6 +870,7 @@ static void step_time(world *w, long long t0)
 void world_pass(world *w, fjpool *pool, uint32_t now)
 {
     long long t0 = world_clock_us();
+    w->now = now;
     w->round_done = 0;
     if (w->round_on) /* finish the round in progress: its slots are freed at the next start */
         step_run(w, pool, now, w->dtotal - w->dcur, w->nobs - w->ocur);
@@ -922,6 +926,7 @@ void world_pass_step(world *w, fjpool *pool, uint32_t now, uint32_t period_ms)
     long long t0 = world_clock_us();
     uint32_t span = period_ms * 9u / 10u;
     int32_t el;
+    w->now = now;
     w->round_done = 0;
     if (span == 0)
         span = 1;
@@ -953,20 +958,21 @@ void world_each_change(world *w, world_change_fn fn, void *ud)
 {
     uint32_t k;
     for (k = 0; k < w->nolist; k++) {
-        uint32_t os = w->olist[k], i, keep = 0;
+        uint32_t os = w->olist[k], i, keep = 0, fresh;
         world_obs *o = w->e[os].obs;
         if (o == NULL || o->nchanges == 0)
             continue;
+        fresh = o->nfresh;
         for (i = 0; i < o->nchanges; i++) {
             uint32_t idx = o->changes[i];
             world_vis *v = &o->v[idx];
-            if (!(v->flags & WV_USED) || !(v->flags & (WV_NEW | WV_GONE | WV_REBIND)))
+            if (!(v->flags & WV_USED) || !(v->flags & (WV_NEW | WV_GONE | WV_REBIND | WV_PDELTA)))
                 continue;
             if (v->flags & WV_GONE)
                 w->st.unbinds++;
             else if (v->flags & WV_NEW)
                 w->st.binds++;
-            else
+            else if (v->flags & WV_REBIND)
                 w->st.rebinds++;
             fn(ud, os, o, idx, v);
         }
@@ -974,10 +980,14 @@ void world_each_change(world *w, world_change_fn fn, void *ud)
          * turn. */
         for (i = 0; i < o->nchanges; i++) {
             uint32_t idx = o->changes[i];
-            if ((o->v[idx].flags & WV_USED) && (o->v[idx].flags & (WV_NEW | WV_GONE | WV_REBIND)))
+            if ((o->v[idx].flags & WV_USED) && (o->v[idx].flags & (WV_NEW | WV_GONE | WV_REBIND | WV_PDELTA)))
                 o->changes[keep++] = idx;
         }
         o->nchanges = keep;
+        if (fresh == 0 && o->nfresh > 0) {
+            o->next_fresh = w->now + WORLD_FRESH_MS;
+            world_obs_redue(w, os);
+        }
     }
 }
 

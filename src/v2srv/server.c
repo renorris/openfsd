@@ -46,7 +46,7 @@ void v2srv_config_defaults(v2srv_config *c)
     c->login_timeout_ms = 15000;
     c->pilot_range_nm = 50.0;
     c->max_vis_range_nm = 1500.0;
-    c->p2p = 1;
+    c->p2p = 0; /* the operator turns it on (docs/p2p.md) */
     c->p2p_range_nm = 5.0;
     c->p2p_peer_cap = 8;
     c->p2p_ticket_s = 300;
@@ -225,6 +225,7 @@ int v2s_send(v2s_sess *s, const v2_msg *m)
     int r;
     if (s->conn == NULL)
         return -1;
+    v2s_names_before(s, m);
     buf_reset(&v->mb);
     r = v2_msg_encode(&v->mb, m);
     if (r != V2_MSG_OK || v->mb.err) {
@@ -338,6 +339,7 @@ static void unlink_sess(v2srv *v, v2s_sess *s)
 static void sess_free(v2s_sess *s)
 {
     v2s_p2p_sess_free(s);
+    v2s_names_forget(s);
     free(s->fp);
     free(s);
 }
@@ -1119,6 +1121,9 @@ static void resume(v2s_sess *s, const v2_login *lg)
         old->written = 0;
         old->demand_cookie = 0;
         old->have_disc = 0;
+        old->client_proto = s->client_proto;
+        old->client_caps = s->client_caps;
+        v2s_names_forget(old);
         v2_hist_init(&old->hist);
         if (old->slot != WORLD_NONE)
             (void)world_obs_reset(v->wd, old->slot);
@@ -1409,7 +1414,8 @@ static void send_server_info(v2s_sess *s)
     m.u.server_info.version = V2_APP_VERSION;
     m.u.server_info.edge = (uint16_t)v->cfg.edge_id;
     m.u.server_info.caps = V2_CAP_TUNNEL | V2_CAP_LABEL_SEARCH | V2_CAP_SECTORS | V2_CAP_RESUME | V2_CAP_VIS_CENTERS |
-                                    V2_CAP_DEVICE_LOGIN | (v->cfg.p2p ? V2_CAP_P2P : 0u);
+                                    V2_CAP_DEVICE_LOGIN | V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA |
+                                    (v->cfg.p2p ? V2_CAP_P2P : 0u);
     m.u.server_info.software = slice_cstr(v->cfg.server_version ? v->cfg.server_version : "openfsd");
     m.u.server_info.network = slice_cstr(v->cfg.network_name ? v->cfg.network_name : "");
     (void)v2s_send(s, &m);
@@ -1477,6 +1483,8 @@ static void housekeep(v2srv *v)
         } else if (s->state == VS_ONLINE && s->conn && now - s->token_ms >= TOKEN_REFRESH_MS) {
             send_token(s);
         }
+        if (s->state == VS_ONLINE && s->pd.due)
+            v2s_pdelta_set(v, s->slot, &s->pd, s->pd.want);
         if (s->bad > 0 && now - s->bad_t >= 1000) {
             s->bad -= (int)((now - s->bad_t) / 1000);
             if (s->bad < 0)
@@ -1845,6 +1853,7 @@ void v2srv_stop(v2srv *v)
     free(v->list);
     free(v->slist);
     free(v->sbuilt);
+    free(v->names);
     buf_free(&v->mb);
     buf_free(&v->lb);
     buf_free(&v->vb);

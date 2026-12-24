@@ -14,6 +14,12 @@
  *     and one that comes back before the client was told it left never left;
  *   - messages are limited in number and bytes: the oldest go first.
  *
+ * Locks, in the order they may be taken: process_lock (the state directory,
+ * one-time setup), the hub's mutex, process_log_lock (inside every log_*
+ * call, around the client's log callback). Nothing here logs with the mutex
+ * held, and the client's wake is called with no lock at all. poke runs under
+ * the mutex: it only writes to a socket.
+ *
  * Time is passed in (us, the loop's clock), so tests run it without threads. */
 #ifndef OPENFSD_ADAPTER_HUB_H
 #define OPENFSD_ADAPTER_HUB_H
@@ -23,6 +29,7 @@
 
 #include "adapter/adapter.h"
 #include "adapter/convert.h"
+#include "client/client.h"
 #include "v2/motion.h"
 
 #define HUB_MSGS_MAX 8192u             /* messages waiting for oa_next */
@@ -30,6 +37,10 @@
 #define HUB_OUT_MAX (1u << 20)         /* bytes of messages waiting to be sent */
 #define HUB_ENDS_MAX 64u               /* OFFLINE events waiting: no new session meanwhile */
 #define HUB_PASSWORD_MAX 2048u
+
+/* The size of a struct up to and with a field: with the last field a struct
+ * had when OA_ABI began, what its size 0 stands for. */
+#define HUB_FIRST(type, last) (offsetof(type, last) + sizeof(((type *)0)->last))
 
 typedef struct hub hub;
 typedef struct hub_node hub_node;
@@ -51,7 +62,10 @@ typedef struct hub_peer {
     int have_state, teleported;
     v2_motion m;
     v2_blend blend;
+    v2c_pdelta pdelta;                 /* pressure altitude minus altitude */
     uint32_t last_ms;                  /* network time the newest state arrived */
+    int still;                         /* the connection was lost since: stands from still_at on */
+    uint64_t still_at;
     /* the client's: what it was told */
     oa_peer told;
     int is_told, gone, sealed;         /* gone: LEAVE is queued; sealed: with its session */
@@ -114,6 +128,13 @@ int hub_take_controller(hub *h, oa_controller *out);
 /* Network time minus this clock; small corrections are spread over a second. */
 void hub_clock(hub *h, uint64_t now, int64_t offset_us);
 
+/* Traffic without news: HUB_STAND_US after the last datagram every aircraft
+ * stands where it is by then. hub_heard: a datagram came at t. hub_lost: the
+ * connection is gone; each peer stands until its own next state. */
+#define HUB_STAND_US 15000000u
+void hub_heard(hub *h, uint64_t t);
+void hub_lost(hub *h);
+
 /* CONNECTING, ONLINE, RECONNECTING. */
 void hub_session(hub *h, int type, int flags, uint64_t session, const char *text);
 /* The session of oa_connect number gen is over: everyone leaves, then OFFLINE. */
@@ -125,6 +146,7 @@ hub_peer *hub_peer_add(hub *h, const oa_peer *info, uint64_t sid); /* not shown 
 void hub_peer_update(hub *h, hub_peer *p, const oa_peer *info);
 /* Its newest motion. 1 if it is a controller whose place is new. */
 int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms);
+void hub_peer_pressure(hub *h, hub_peer *p, const v2c_pdelta *d);
 void hub_peer_show(hub *h, hub_peer *p);
 void hub_peer_position(hub *h, hub_peer *p);
 /* It left (code: OA_EV_PEER_LEAVE's). p is not valid afterwards. */

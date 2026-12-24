@@ -3,6 +3,7 @@
 
 // TEST ONLY: runs every public static method without parameters of the classes named *Tests.
 //   Openfsd.Adapters.Tests LAYOUT.tsv [NAME...]
+//   Openfsd.Adapters.Tests --real ...   (RealLibrary.cs)
 using System;
 using System.Linq;
 using System.Reflection;
@@ -16,6 +17,18 @@ namespace Openfsd.Adapters.Tests
         [STAThread]
         private static int Main(string[] args)
         {
+            if (args[0] == "--real")
+            {
+                try
+                {
+                    return RealLibrary.Run(args.Skip(1).ToArray());
+                }
+                catch (Exception e)
+                {
+                    Console.WriteLine("FAIL real library: " + e);
+                    return 1;
+                }
+            }
             LayoutFile = args[0];
             var want = args.Skip(1).ToList();
             int ok = 0, bad = 0;

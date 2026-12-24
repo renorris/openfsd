@@ -62,11 +62,9 @@ static void wake(oa *k)
         CloseHandle(t);
 }
 
-void oa_config_init(oa_config *cfg)
+void (oa_config_init)(oa_config *cfg)
 {
-    memset(cfg, 0, sizeof *cfg);
-    cfg->size = (uint32_t)sizeof *cfg;
-    cfg->abi = OA_ABI;
+    cfg->size = cfg->abi = 0; /* the adapter's, as in the real library */
     cfg->p2p = OA_P2P_UNSET;
     cfg->hold_s = 60;
     cfg->log_level = OA_LOG_INFO;

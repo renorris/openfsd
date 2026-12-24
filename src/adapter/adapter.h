@@ -18,14 +18,30 @@
  *     "connected" from the first ONLINE to OFFLINE. RECONNECTING is for a
  *     status line only: a server restart or failover must not disconnect the
  *     client or clear its traffic.
- *   - PEER_APPEAR comes before anything else about a peer, and PEER_LEAVE
- *     after everything about it. Every peer that appeared leaves: OFFLINE is
- *     preceded by PEER_LEAVE for each one still there. Peers that are still
- *     there after a reconnect neither leave nor appear again.
+ *   - PEER_APPEAR comes before anything else about a peer (only messages can
+ *     come earlier, see below), and PEER_LEAVE after everything about it.
+ *     Every peer that appeared leaves: OFFLINE is preceded by PEER_LEAVE for
+ *     each one still there. Peers that are still there after a reconnect
+ *     neither leave nor appear again.
  *   - An aircraft appears once its first position is known, so its pose is
  *     valid from PEER_APPEAR on. A controller appears at once; its
  *     frequencies follow in an ATC_CONFIG message and its place in a
  *     POSITION event, when they are known and whenever they change.
+ *   - Traffic goes on while RECONNECTING: POSITION events keep coming and
+ *     oa_pose_now keeps answering. An aircraft moves on by its model until 15 s
+ *     after the last datagram from the server, then stands still: the same
+ *     place and attitude, velocities and rates zero, age_ms growing. Back
+ *     online, a small difference is blended in, a large one is reported once
+ *     as teleported. Never time peers out yourself.
+ *   - A message can come from someone who is not in view: a controller far
+ *     away, a supervisor, a pilot whose aircraft is just about to appear.
+ *     from_name is the callsign they keep: if they come into view later,
+ *     PEER_APPEAR has the same session and callsign. (Someone else can get
+ *     it once nothing was heard of them for a minute.) No message of a peer
+ *     comes after its PEER_LEAVE, unless it only left the view. A server of
+ *     an earlier build does not say who someone out of view is: then the
+ *     message waits two seconds for the callsign, and after that from_name
+ *     is UNKNOWN (UNKNOWN_2, ...). An answer to that name reaches them.
  *   - Callsigns are unique among the peers of one session: a second BAW123
  *     is BAW123_2 (label keeps what its user chose). PEER_RENAMED says when
  *     one changes. The own callsign never changes and is never a peer's.
@@ -36,8 +52,19 @@
  * waiting: post to the client's own thread there and drain oa_next on it.
  * wake must not block or call back into the library.
  *
- * ABI: OA_ABI changes only by adding to the end of a struct that begins with
- * its size. Strings are UTF-8. Only the oa_* functions are exported.
+ * ABI: an adapter and the library it was packed with belong together. Both
+ * have OA_ABI compiled in, and oa_new refuses an adapter whose OA_ABI is not
+ * the library's. It stays the same as long as structs change only like this:
+ *   - oa_config, oa_login, oa_own, oa_controller, oa_msg and oa_status begin
+ *     with their size and grow at the end. The library reads and writes no
+ *     more of a struct than its size says; 0 stands for the size it had when
+ *     this OA_ABI began.
+ *   - oa_event grows only as oa_msg does, which is its last field.
+ *   - oa_pose and oa_peer have no size and lie inside oa_event: they never
+ *     grow. A new field takes the place of reserved ones, which are 0 until
+ *     then, so 0 has to mean "not known" in it.
+ *   - oa_plan never changes.
+ * Strings are UTF-8. Only the oa_* functions are exported.
  */
 #ifndef OPENFSD_ADAPTER_ADAPTER_H
 #define OPENFSD_ADAPTER_ADAPTER_H
@@ -59,7 +86,7 @@ extern "C" {
 #define OA_API
 #endif
 
-#define OA_ABI 1
+#define OA_ABI 2
 
 typedef struct oa oa;
 
@@ -85,7 +112,7 @@ enum {
 
 typedef struct {
     uint32_t size;             /* sizeof(oa_config); oa_config_init sets it */
-    uint32_t abi;              /* OA_ABI */
+    uint32_t abi;              /* the adapter's OA_ABI; oa_config_init sets it */
     const char *join_link;     /* "openfsd://host:port#key" */
     const char *state_dir;     /* private directory: device key, resume token, P2P choice; NULL: none */
     const char *client_name;   /* "vPilot 3.12.1": shown to staff and on the account's device list */
@@ -98,7 +125,9 @@ typedef struct {
     uint32_t position_ms;
     int32_t log_level;         /* OA_LOG_* (INFO) */
     void (*wake)(void *ud);    /* events are waiting (see Threads) */
-    void (*log)(void *ud, int32_t level, const char *line); /* any library thread; NULL: stderr */
+    /* The library's log, from any thread, also inside your own calls; one line
+     * at a time. Call nothing of the library from it. NULL: stderr. */
+    void (*log)(void *ud, int32_t level, const char *line);
     void *ud;
 } oa_config;
 
@@ -128,6 +157,7 @@ typedef struct {
     char label[16];            /* what the peer's user chose */
     char aircraft[24];         /* ICAO type, if known */
     char real_name[128];
+    int32_t reserved2[8];      /* 0 */
 } oa_peer;
 
 /* Where an aircraft is now, evaluated from its motion model, with every
@@ -152,6 +182,12 @@ typedef struct {
     int32_t flaps;             /* 0..100 percent */
     int32_t engines;           /* bit i: engine i + 1 is running */
     uint32_t age_ms;           /* since the newest update arrived */
+    /* The terrain below the aircraft, above mean sea level, as its own
+     * simulator sees it: only when it is low. have_ground is 0 when it is not
+     * known, and always until the network carries it. */
+    double ground_alt_ft;
+    int32_t have_ground;
+    int32_t reserved[5];       /* 0 */
 } oa_pose;
 
 /* The own aircraft, one simulator frame. Poll the simulator at up to 30 Hz
@@ -175,7 +211,10 @@ typedef struct {
     int32_t squawk, xpdr;
     int32_t lights, config, flaps, engines;
     int32_t have_pressure_alt; /* pressure_alt_ft is the simulator's */
-    double pressure_alt_ft;    /* at standard pressure, 29.92 inHg */
+    double pressure_alt_ft;    /* at standard pressure, 29.92 inHg, in the same frame as alt_ft */
+    double ground_alt_ft;      /* the terrain below the aircraft, above mean sea level */
+    int32_t have_ground;       /* ground_alt_ft is the simulator's; not sent until the network carries it */
+    int32_t reserved;          /* 0 */
 } oa_own;
 
 /* The own controller position: call it when anything in it changes. */
@@ -311,7 +350,23 @@ typedef struct {
 
 /* ---- functions ----------------------------------------------------------- */
 
+/* Defaults for every field; do this first. The size and OA_ABI have to be
+ * those the adapter was built with, whatever library it finds, so they are
+ * filled in here and not by the library: use the name as it is, a macro. A
+ * program that calls the exported function itself (another language) zeroes
+ * the struct before, and sets size and abi from its own declarations after. */
 OA_API void oa_config_init(oa_config *cfg);
+static inline void oa_config_defaults(oa_config *cfg)
+{
+    unsigned char *p = (unsigned char *)cfg;
+    size_t i;
+    for (i = 0; i < sizeof *cfg; i++)
+        p[i] = 0;
+    oa_config_init(cfg);
+    cfg->size = (uint32_t)sizeof *cfg;
+    cfg->abi = OA_ABI;
+}
+#define oa_config_init(cfg) oa_config_defaults(cfg)
 /* Start the library's thread. NULL on error; err (may be NULL) says why. */
 OA_API oa *oa_new(const oa_config *cfg, char *err, size_t err_cap);
 /* Log off if online, stop the thread and free. No events or wakes after it. */

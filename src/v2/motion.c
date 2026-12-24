@@ -191,6 +191,42 @@ void v2_motion_canon(v2_motion *m)
 
 void v2_pose_of(const v2_motion *m, v2_pose *out) { v2_model(m, m->t0, out); }
 
+/* ---- body rates ------------------------------------------------------------------ */
+
+#define COS_PITCH_FULL_Q30 INT64_C(186453111) /* cos(V2_PITCH_FULL_DEG) */
+
+static uint32_t ang32(int16_t a) { return (uint32_t)(uint16_t)a << 16; }
+
+static int32_t rate_of(int64_t v) { return (int32_t)clamp64(v, -V2_RATE_MAX, V2_RATE_MAX); }
+
+void v2_rates_from_body(int16_t pitch, int16_t bank, v2_rates *r)
+{
+    int64_t sb = v2_sin(ang32(bank)), cb = v2_cos(ang32(bank));
+    int64_t sp = v2_sin(ang32(pitch)), cp = v2_cos(ang32(pitch));
+    int64_t p = rate_of(r->roll), q = rate_of(r->pitch), w = rate_of(r->yaw);
+    int64_t x = q * sb + w * cb; /* heading rate x cos(pitch), Q30: below 2^52 */
+    int64_t yaw;
+    if (cp >= COS_PITCH_FULL_Q30 || cp <= -COS_PITCH_FULL_Q30)
+        yaw = rdiv_s(x, cp);
+    else /* x cos / cos(full)^2: continuous there, 0 at the vertical */
+        yaw = v2_rdiv(v2_rdiv(x, COS_PITCH_FULL_Q30) * cp, COS_PITCH_FULL_Q30);
+    yaw = rate_of(yaw);
+    r->yaw = (int32_t)yaw;
+    r->pitch = rate_of(v2_rdiv(q * cb - w * sb, INT64_C(1) << 30));
+    r->roll = rate_of(p + v2_rdiv(yaw * sp, INT64_C(1) << 30));
+}
+
+void v2_rates_to_body(int16_t pitch, int16_t bank, v2_rates *r)
+{
+    int64_t sb = v2_sin(ang32(bank)), cb = v2_cos(ang32(bank));
+    int64_t sp = v2_sin(ang32(pitch)), cp = v2_cos(ang32(pitch));
+    int64_t yaw = rate_of(r->yaw), dp = rate_of(r->pitch), db = rate_of(r->roll);
+    int64_t flat = v2_rdiv(yaw * cp, INT64_C(1) << 20); /* heading rate x cos(pitch), Q10 */
+    r->roll = rate_of(db - v2_rdiv(yaw * sp, INT64_C(1) << 30));
+    r->pitch = rate_of(v2_rdiv(dp * cb + v2_rdiv(flat * sb, 1 << 10), INT64_C(1) << 30));
+    r->yaw = rate_of(v2_rdiv(v2_rdiv(flat * cb, 1 << 10) - dp * sb, INT64_C(1) << 30));
+}
+
 /* ---- the model ------------------------------------------------------------------ */
 
 /* Chord factor of a turn, in microseconds: the displacement over `dur` ms is

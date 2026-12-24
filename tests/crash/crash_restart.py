@@ -27,11 +27,18 @@ def free_port():
         return s.getsockname()[1]
 
 
+def free_udp_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 class Server:
     def __init__(self, binary, tmp):
         self.binary, self.tmp = binary, tmp
         self.db = os.path.join(tmp, "crash.db")
         self.fsd, self.http = free_port(), free_port()
+        self.v2 = free_udp_port()  # not the default: another server may run here
         self.base = f"http://127.0.0.1:{self.http}"
         self.proc = None
         self.log = os.path.join(tmp, "log")
@@ -40,7 +47,8 @@ class Server:
         logf = open(self.log, "a")
         self.started = time.monotonic()
         self.proc = subprocess.Popen([self.binary, "--db", self.db, "--fsd", f"127.0.0.1:{self.fsd}",
-                                      "--http", f"127.0.0.1:{self.http}", "--workers", "4"],
+                                      "--http", f"127.0.0.1:{self.http}",
+                                      "--v2-listen", f"127.0.0.1:{self.v2}", "--workers", "4"],
                                      stdout=logf, stderr=logf)
         logf.close()
 

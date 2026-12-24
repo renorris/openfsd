@@ -62,6 +62,7 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y mingw-w64
       - run: make windows
+      - run: make adapter-windows adapter-probe-windows
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: openfsd-windows
@@ -98,15 +99,37 @@ jobs:
           install: make git mingw-w64-x86_64-gcc
       - run: make CC=gcc LDLIBS="-lws2_32 -lbcrypt" test
 
+  # The upgrade from the older servers, with their published images.
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y sqlite3 musl-tools
+      - run: make -j"$(nproc)" LDFLAGS=-static openfsd
+      - name: Conversion drill
+        run: |
+          c=$(docker create ghcr.io/renorris/openfsd:fsd-latest)
+          docker cp "$c:/fsd" ./old-fsd
+          docker rm "$c"
+          sudo tests/upgrade/convert.sh ./openfsd ./old-fsd
+      - name: Docker Compose drill
+        run: |
+          docker build -q --build-arg BINARY=prebuilt -t openfsd:drill .
+          tests/upgrade/compose.sh openfsd:drill
+
   # Every green build of dev is published as a development build (a
   # pre-release on the dev channel: release.yml). Release candidates and
   # releases are tags on main, made by hand.
   prerelease:
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
-    needs: [linux, ctl-check, api-contract, windows-cross, windows-native, adapter-vpilot]
+    needs: [linux, ctl-check, api-contract, windows-cross, windows-native, adapter-vpilot, upgrade]
     permissions:
       contents: write
       actions: write
+      packages: write # the container image
     uses: ./.github/workflows/release.yml
     secrets: inherit # OPENFSD_RELEASE_SIGNING_KEY: the client's signed manifests
     with:

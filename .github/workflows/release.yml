@@ -6,6 +6,8 @@ name: release
 # (installer and exe) and Linux (x86_64, aarch64), each with the signed
 # manifest its updates check (docs/client.md). The macOS client is built by
 # macos.yml, which this starts, and attached when a macOS runner gets to it.
+# The container image for x86_64 and aarch64, ghcr.io/OWNER/openfsd, goes out
+# with it, from the same binaries; tools/image-tags.sh decides its tags.
 #
 # - A tag v* on main: a release (v2.1.0), or a release candidate or other
 #   pre-release when the tag has a hyphen (v2.1.0-rc.1: the beta channel).
@@ -213,6 +215,97 @@ jobs:
           persist-credentials: false
       - run: sudo apt-get update && sudo apt-get install -y shellcheck
       - run: make ctl-check
+
+  # The container image, one architecture at a time, from the binary the linux
+  # job built and tested. Pushed by digest only: nobody gets it until
+  # image-tags names it, after the release is out.
+  image:
+    needs: [version, linux, ctl-check]
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist
+      - name: Build it, start it, push it by digest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          image=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          tar -xzf "dist/openfsd-linux-$ARCH.tar.gz" -C dist
+          install -m 0755 "$(find dist -type f -name openfsd | head -n1)" openfsd
+          ./openfsd --version | grep -F "$VERSION"
+          for i in 1 2 3 4 5; do docker buildx create --name image --driver docker-container --bootstrap --use && break; sleep $((i * 10)); done
+          for reg in public.ecr.aws/docker/library docker.io/library; do
+            alpine="$reg/alpine@$ALPINE_DIGEST"
+            docker buildx build --provenance=false --build-arg BINARY=prebuilt --build-arg ALPINE="$alpine" \
+              --load -t "openfsd:$ARCH" . && break
+          done
+          docker run -d --name trial -p 18000:8000 "openfsd:$ARCH"
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:18000/readyz && break; sleep 1; done
+          curl -fsS http://127.0.0.1:18000/readyz >/dev/null || { docker logs trial; exit 1; }
+          docker rm -f trial >/dev/null
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --provenance=false --build-arg BINARY=prebuilt --build-arg ALPINE="$alpine" \
+            --label "org.opencontainers.image.version=${VERSION#v}" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --output "type=image,name=$image,push-by-digest=true,name-canonical=true,push=true" --metadata-file meta.json .
+          mkdir -p digests
+          jq -r '."containerimage.digest"' meta.json | grep -E '^sha256:[0-9a-f]{64}$' >"digests/$ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-digest-${{ matrix.arch }}
+          path: digests/${{ matrix.arch }}
+          if-no-files-found: error
+
+  image-tags:
+    needs: [version, image, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # every tag, for tools/image-tags.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: digests
+          pattern: image-digest-*
+          merge-multiple: true
+      - name: Name the image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          image=ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          args=()
+          for t in $(sh tools/image-tags.sh "$TAG"); do
+            case $t in fsd-* | web-*) echo "::error::$t belongs to the older servers"; exit 1 ;; esac
+            args+=(-t "$image:$t")
+          done
+          [ ${#args[@]} -gt 0 ] || { echo "no tag for $TAG"; exit 0; }
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create "${args[@]}" "$image@$(cat digests/x86_64)" "$image@$(cat digests/aarch64)"
+          docker buildx imagetools inspect "${args[1]}"
 
   publish:
     needs: [version, linux, windows, client-linux, client-windows, ctl-check]

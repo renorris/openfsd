@@ -493,6 +493,8 @@ static void send_bind(ctl_edge *e, ctl_peer *p, uint32_t handle, ctl_pub *u, con
     cw_u8(b, nf);
     for (i = 0; i < nf && i < V2_MAX_FREQS; i++)
         cw_u32(b, fq[i]);
+    cw_u32(b, (uint32_t)x->pdelta_ft); /* added later: older edges stop reading before it */
+    u->pdelta_ft = x->pdelta_ft;
     {
         /* e2e_send copies through mb: use a private copy of the inner bytes */
         buf inner;
@@ -633,6 +635,13 @@ static void rent_drop_alt(ctl_edge *e, ctl_rent *r)
     r->alt_owner = 0;
 }
 
+static void rent_pdelta(ctl_edge *e, ctl_rent *r, int32_t ft)
+{
+    r->pdelta_ft = ft;
+    if (e->w != NULL && r->slot != WORLD_NONE)
+        world_set_pdelta(e->w, r->slot, ft);
+}
+
 /* The owner let go (unbound, or was lost): the edge whose binding we refused
  * meanwhile becomes the owner, instead of the aircraft leaving the world. */
 static int rent_adopt_alt(ctl_edge *e, ctl_rent *r)
@@ -649,6 +658,7 @@ static int rent_adopt_alt(ctl_edge *e, ctl_rent *r)
     r->have_seq = 0;
     r->have_sent = 0;
     r->gone = 0; /* its mapping in a->rent_by_handle is already there */
+    rent_pdelta(e, r, r->alt_pdelta_ft);
     return 1;
 }
 
@@ -715,6 +725,8 @@ static ctl_rent *rent_new(ctl_edge *e)
     return &e->rents[i];
 }
 
+static int32_t pdelta_checked(int32_t ft) { return ft >= -V2_PDELTA_MAX_FT && ft <= V2_PDELTA_MAX_FT ? ft : 0; }
+
 static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
 {
     uint32_t handle = cr_u32(r);
@@ -723,6 +735,7 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
     unsigned fac, nf, i;
     uint32_t range, fq[V2_MAX_FREQS];
     ctl_rent *x;
+    int32_t pdelta = 0;
     memset(&info, 0, sizeof info);
     info.kind = (uint8_t)cr_u8(r);
     info.flags = (uint8_t)cr_u8(r);
@@ -737,6 +750,8 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
     nf = cr_u8(r);
     for (i = 0; i < nf && i < V2_MAX_FREQS; i++)
         fq[i] = cr_u32(r);
+    if (r->n - r->pos >= 4u) /* an older edge sends none */
+        pdelta = pdelta_checked((int32_t)cr_u32(r));
     if (r->err || handle == 0 || session == 0 || e->w == NULL || info.kind < V2_ROLE_PILOT ||
         info.kind > V2_ROLE_OBSERVER)
         return;
@@ -757,6 +772,7 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
                 x->alt_handle = handle;
                 (void)ctl_map_put(&p->rent_by_handle, handle, (uint32_t)(x - e->rents) + 1u);
             }
+            x->alt_pdelta_ft = pdelta;
             return;
         }
         rent_drop_alt(e, x);
@@ -766,6 +782,7 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
              * there), and it would not bind again. */
             x->alt_owner = o->id;
             x->alt_handle = x->handle;
+            x->alt_pdelta_ft = x->pdelta_ft;
         } else if (o != NULL) {
             ctl_map_del(&o->rent_by_handle, x->handle);
         }
@@ -807,12 +824,27 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
     x->nfreq = (uint8_t)(nf < V2_MAX_FREQS ? nf : V2_MAX_FREQS);
     memcpy(x->freq, fq, x->nfreq * sizeof fq[0]);
     x->info = info;
+    rent_pdelta(e, x, pdelta);
     if (info.kind != V2_ROLE_PILOT && range > 0 && x->slot != WORLD_NONE) {
         world_scope sc;
         world_scope_default(&sc, (uint8_t)fac, range * V2_NM_CM);
         world_set_scope(e->w, x->slot, &sc);
     }
     (void)ctl_map_put(&p->rent_by_handle, handle, (uint32_t)(x - e->rents) + 1u);
+}
+
+static void on_pdelta(ctl_edge *e, ctl_peer *p, cr *r)
+{
+    uint32_t handle = cr_u32(r), i;
+    int32_t ft = pdelta_checked((int32_t)cr_u32(r));
+    ctl_rent *x;
+    if (r->err || !ctl_map_get(&p->rent_by_handle, handle, &i))
+        return;
+    x = &e->rents[i - 1u];
+    if (x->owner == p->id && !x->gone)
+        rent_pdelta(e, x, ft);
+    else if (x->alt_owner == p->id && x->alt_handle == handle)
+        x->alt_pdelta_ft = ft;
 }
 
 static void on_unbind(ctl_edge *e, ctl_peer *p, cr *r)
@@ -877,6 +909,16 @@ static void on_route(ctl_edge *e, cr *r)
     (void)v2srv_route_in(e->v, to, (int)who, msg, n);
 }
 
+static void on_name(ctl_edge *e, cr *r)
+{
+    uint64_t session = cr_u64(r);
+    unsigned kind = cr_u8(r);
+    char label[V2_LABEL_MAX + 1];
+    cr_str(r, label, sizeof label);
+    if (!r->err && e->v != NULL)
+        v2srv_name_in(e->v, session, (uint8_t)kind, label);
+}
+
 static void on_e2e(ctl_edge *e, ctl_peer *p, cr *r)
 {
     uint32_t from = cr_u32(r), to = cr_u32(r), seq = cr_u32(r), ack = cr_u32(r);
@@ -900,6 +942,8 @@ static void on_e2e(ctl_edge *e, ctl_peer *p, cr *r)
     case PB_UNBIND: on_unbind(e, p, r); break;
     case PB_WANT: on_want(e, p, r); break;
     case PB_ROUTE: on_route(e, r); break;
+    case PB_NAME: on_name(e, r); break;
+    case PB_PDELTA: on_pdelta(e, p, r); break;
     default: break;
     }
 }
@@ -1311,6 +1355,45 @@ void plane_broadcast(ctl_edge *e, int who, const uint8_t *msg, size_t n)
     }
 }
 
+/* The peer has the session's current identity from PB_BIND. */
+static int published(ctl_edge *e, const ctl_peer *p, uint32_t slot)
+{
+    const world_ent *x = slot != WORLD_NONE && e->w != NULL ? world_get(e->w, slot) : NULL;
+    uint32_t h;
+    return x != NULL && ctl_map_get(&p->pub_by_slot, slot, &h) && p->pubs[h - 1u].gen == x->gen &&
+           p->pubs[h - 1u].info_gen == x->info_gen;
+}
+
+static void send_name(ctl_edge *e, ctl_peer *p, uint64_t session, uint8_t kind, const char *label, uint32_t slot)
+{
+    buf inner;
+    if (published(e, p, slot) || where(e, session) == p)
+        return;
+    buf_init(&inner, CTL_MSG_MAX);
+    cw_u8(&inner, PB_NAME);
+    cw_u64(&inner, session);
+    cw_u8(&inner, kind);
+    cw_str(&inner, label);
+    e2e_send(e, p, &inner);
+    buf_free(&inner);
+}
+
+void plane_name(ctl_edge *e, uint64_t to, uint64_t session, uint8_t kind, const char *label, uint32_t slot)
+{
+    size_t i;
+    if (to != 0) {
+        ctl_peer *p = where(e, to);
+        if (p != NULL)
+            send_name(e, p, session, kind, label, slot);
+        return;
+    }
+    for (i = 0; i < e->npeers; i++) {
+        ctl_peer *p = e->peers[i];
+        if (alive(p) && p->role == CTL_ROLE_EDGE && p->have_inc)
+            send_name(e, p, session, kind, label, slot);
+    }
+}
+
 int plane_remote_atc(ctl_edge *e, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq,
                      uint32_t *freq_khz)
 {
@@ -1349,6 +1432,7 @@ void plane_session_gone(ctl_edge *e, uint64_t id)
     x->shadowed = 0;
     x->have_seq = 0;
     x->slot = world_add(e->w, id, WE_REMOTE, &x->info, NULL);
+    rent_pdelta(e, x, x->pdelta_ft);
     if (x->slot != WORLD_NONE && x->info.kind != V2_ROLE_PILOT && x->range_nm > 0) {
         world_scope sc;
         world_scope_default(&sc, x->facility, x->range_nm * V2_NM_CM);
@@ -1535,6 +1619,14 @@ static void publish(ctl_edge *e, ctl_peer *p, uint32_t slot, const world_ent *x,
                 u->info_gen = x->info_gen;
                 u->atc_sig = sig;
                 send_bind(e, p, h, u, x);
+            } else if (u->pdelta_ft != x->pdelta_ft) {
+                buf *b = &e->c->mb2;
+                u->pdelta_ft = x->pdelta_ft;
+                buf_reset(b);
+                cw_u8(b, PB_PDELTA);
+                cw_u32(b, h);
+                cw_u32(b, (uint32_t)x->pdelta_ft);
+                send_small(e, p, b);
             }
             return;
         }

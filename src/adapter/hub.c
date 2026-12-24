@@ -23,6 +23,14 @@
 #define REVERSE_MARGIN 1.5
 #define REVERSE_MAX_MS 1500.0
 
+/* How much of the caller's struct there is (see "ABI" in adapter.h). */
+static size_t theirs(uint32_t size, size_t first, size_t ours)
+{
+    if (size == 0)
+        return first;
+    return size < ours ? size : ours;
+}
+
 struct hub_node {
     hub_node *prev, *next;
     hub_node *mnext;       /* messages only: the next message */
@@ -44,6 +52,7 @@ struct hub {
     hub_node *head, *tail;
     hub_node *mhead, *mtail;
     size_t nmsgs, msg_bytes, nq, ends;
+    unsigned lost;         /* events there was no memory for; logged without the mutex */
     log_limit dropping;
     hub_node *link_down, *link_up; /* a RECONNECTING, and the ONLINE after it, not taken yet */
     int woken;
@@ -69,6 +78,7 @@ struct hub {
     int have_clock;
     int64_t off_from, off_to;
     uint64_t off_at;
+    uint64_t rx_at;        /* the last datagram; 0: none in this session */
     oa_status st;
 };
 
@@ -159,7 +169,7 @@ static void peer_event(hub *h, hub_peer *p, hub_node **slot, int type)
         return;
     e = node_new(type, NULL);
     if (e == NULL) {
-        log_error("adapter: out of memory: an event is lost");
+        h->lost++;
         return;
     }
     e->p = p;
@@ -272,6 +282,23 @@ void hub_peer_update(hub *h, hub_peer *p, const oa_peer *info)
     mutex_unlock(&h->mu);
 }
 
+static int64_t offset_at(const hub *h, uint64_t now)
+{
+    uint64_t dt = now > h->off_at ? now - h->off_at : 0u;
+    if (dt >= SLEW_US)
+        return h->off_to;
+    return h->off_from + (h->off_to - h->off_from) * (int64_t)dt / (int64_t)SLEW_US;
+}
+
+/* The moment p is shown at: now, or when it stopped for want of news. */
+static uint64_t shown_at(const hub *h, const hub_peer *p, uint64_t now)
+{
+    uint64_t end = p->still ? p->still_at : h->rx_at + HUB_STAND_US;
+    return h->rx_at != 0 && end < now ? end : now;
+}
+
+static uint64_t net_us(const hub *h, uint64_t t) { return (uint64_t)((int64_t)t + offset_at(h, t)); }
+
 /* The blend is the client core's (v2c_pose), with one addition for clients
  * that draw the aircraft: a correction backwards along the course takes at
  * least so long that the aircraft slows down instead of backing up. */
@@ -291,29 +318,86 @@ static void no_reverse(v2_blend *b, const v2_motion *m, uint32_t now)
         b->dur_ms = ms < REVERSE_MAX_MS ? (uint32_t)ms : (uint32_t)REVERSE_MAX_MS;
 }
 
+/* p, shown until now as it was at from_ms, goes on by m from now_ms. stood: it
+ * had stopped meanwhile, so whatever the blend does not cover is a jump. */
+static void go_on(hub_peer *p, const v2_motion *m, uint32_t from_ms, uint32_t now_ms, int stood)
+{
+    v2_pose shown, to;
+    uint32_t d;
+    int flagged = (m->flags & V2_MF_TELEPORT) != 0;
+    v2_blend_pose(&p->blend, &p->m, from_ms, &shown);
+    v2_model(m, now_ms, &to);
+    d = v2_dist_cm(&shown, &to, 0);
+    /* The flag rides on every update for a while after a jump. */
+    if (d > TELEPORT_CM || (stood && d > V2_SNAP_CM) ||
+        (flagged && (!(p->m.flags & V2_MF_TELEPORT) || d > V2_SNAP_CM)))
+        p->teleported = 1;
+    v2_blend_start(&p->blend, &shown, m, now_ms, 50u, 30u);
+    no_reverse(&p->blend, m, now_ms);
+}
+
 int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms)
 {
     int placed = p->info.kind == OA_ATC && (!p->have_state || p->m.lat != m->lat || p->m.lon != m->lon);
     mutex_lock(&h->mu);
     if (p->have_state) {
-        v2_pose shown, to;
-        uint32_t d;
-        v2_blend_pose(&p->blend, &p->m, arrived_ms, &shown);
-        v2_model(m, arrived_ms, &to);
-        d = v2_dist_cm(&shown, &to, 1);
-        /* The flag rides on every update for a while after a jump. */
-        if (d > TELEPORT_CM || ((m->flags & V2_MF_TELEPORT) && (!(p->m.flags & V2_MF_TELEPORT) || d > V2_SNAP_CM)))
-            p->teleported = 1;
-        v2_blend_start(&p->blend, &shown, m, arrived_ms, 50u, 30u);
-        no_reverse(&p->blend, m, arrived_ms);
+        uint32_t from = arrived_ms;
+        if (h->rx_at != 0) {
+            uint64_t end = p->still ? p->still_at : h->rx_at + HUB_STAND_US;
+            uint32_t end_ms = (uint32_t)(net_us(h, end) / 1000u);
+            if (v2_time_diff(arrived_ms, end_ms) > 0)
+                from = end_ms;
+        }
+        go_on(p, m, from, arrived_ms, from != arrived_ms);
     } else {
         memset(&p->blend, 0, sizeof p->blend);
     }
     p->m = *m;
     p->have_state = 1;
+    p->still = 0;
     p->last_ms = arrived_ms;
     mutex_unlock(&h->mu);
     return placed;
+}
+
+void hub_peer_pressure(hub *h, hub_peer *p, const v2c_pdelta *d)
+{
+    const v2c_pdelta *o = &p->pdelta; /* only this thread writes it */
+    if (o->known == d->known && o->to == d->to && o->t0 == d->t0)
+        return;
+    mutex_lock(&h->mu);
+    p->pdelta = *d;
+    mutex_unlock(&h->mu);
+}
+
+void hub_heard(hub *h, uint64_t t)
+{
+    if (t <= h->rx_at) /* only this thread writes it */
+        return;
+    mutex_lock(&h->mu);
+    if (h->rx_at != 0 && t > h->rx_at + HUB_STAND_US) {
+        /* News again on the same connection: those that stood go on. */
+        uint32_t from = (uint32_t)(net_us(h, h->rx_at + HUB_STAND_US) / 1000u);
+        uint32_t to = (uint32_t)(net_us(h, t) / 1000u);
+        hub_peer *p;
+        for (p = h->first; p != NULL; p = p->next)
+            if (p->have_state && !p->still)
+                go_on(p, &p->m, from, to, 1);
+    }
+    h->rx_at = t;
+    mutex_unlock(&h->mu);
+}
+
+void hub_lost(hub *h)
+{
+    hub_peer *p;
+    mutex_lock(&h->mu);
+    for (p = h->first; p != NULL; p = p->next)
+        if (!p->still && h->rx_at != 0) {
+            p->still = 1;
+            p->still_at = h->rx_at + HUB_STAND_US;
+        }
+    mutex_unlock(&h->mu);
 }
 
 void hub_peer_show(hub *h, hub_peer *p)
@@ -403,7 +487,7 @@ void hub_session(hub *h, int type, int flags, uint64_t session, const char *text
         } else if (type == OA_EV_ONLINE && h->link_down != NULL)
             h->link_up = e;
     } else {
-        log_error("adapter: out of memory: an event is lost");
+        h->lost++;
     }
     mutex_unlock(&h->mu);
 }
@@ -420,6 +504,7 @@ void hub_end(hub *h, unsigned gen, int code, int error, const char *text)
         for (p = h->bucket[i]; p != NULL; p = p->hnext)
             p->sealed = 1;
     h->link_down = h->link_up = NULL;
+    h->rx_at = 0;
     if (h->gen == gen) {
         h->up = 0;
         h->st.state = 0;
@@ -430,7 +515,7 @@ void hub_end(hub *h, unsigned gen, int code, int error, const char *text)
         push(h, e);
         h->ends++;
     } else {
-        log_error("adapter: out of memory: an event is lost");
+        h->lost++;
     }
     mutex_unlock(&h->mu);
 }
@@ -496,14 +581,6 @@ void hub_message(hub *h, const oa_msg *m, hub_peer *atc_of)
 
 /* ---- time and poses ---------------------------------------------------------------- */
 
-static int64_t offset_at(const hub *h, uint64_t now)
-{
-    uint64_t dt = now > h->off_at ? now - h->off_at : 0u;
-    if (dt >= SLEW_US)
-        return h->off_to;
-    return h->off_from + (h->off_to - h->off_from) * (int64_t)dt / (int64_t)SLEW_US;
-}
-
 void hub_clock(hub *h, uint64_t now, int64_t offset_us)
 {
     int64_t cur, d;
@@ -522,18 +599,23 @@ void hub_clock(hub *h, uint64_t now, int64_t offset_us)
 typedef struct {
     v2_motion m;
     v2_blend b;
+    v2c_pdelta pd;
     uint64_t net_us;
-    uint32_t last_ms;
-    int teleported, place;
+    uint32_t age_ms;
+    int teleported, place, stands;
 } pose_src;
 
 /* With the mutex held; the arithmetic is done after it. */
 static void pose_take(hub *h, hub_peer *p, uint64_t now, pose_src *s)
 {
+    uint64_t at = shown_at(h, p, now);
+    int32_t age = v2_time_diff((uint32_t)(net_us(h, now) / 1000u), p->last_ms);
     s->m = p->m;
     s->b = p->blend;
-    s->net_us = (uint64_t)((int64_t)now + offset_at(h, now));
-    s->last_ms = p->last_ms;
+    s->pd = p->pdelta;
+    s->net_us = net_us(h, at);
+    s->age_ms = age > 0 ? (uint32_t)age : 0u;
+    s->stands = at != now;
     s->teleported = p->teleported;
     s->place = p->info.kind == OA_ATC;
     p->teleported = 0;
@@ -541,14 +623,18 @@ static void pose_take(hub *h, hub_peer *p, uint64_t now, pose_src *s)
 
 static void pose_make(const pose_src *s, oa_pose *out)
 {
-    int32_t age = v2_time_diff((uint32_t)(s->net_us / 1000u), s->last_ms);
     if (s->place) {
         track_place(&s->m, out);
         return;
     }
     track_pose(&s->m, &s->b, s->net_us, out);
+    out->pressure_alt_ft += v2c_pdelta_at(&s->pd, (uint32_t)(s->net_us / 1000u));
     out->teleported = s->teleported;
-    out->age_ms = age > 0 ? (uint32_t)age : 0u;
+    out->age_ms = s->age_ms;
+    if (s->stands) {
+        out->vn = out->ve = out->vu = out->gs_kt = 0.0;
+        out->pitch_rate = out->bank_rate = out->yaw_rate = 0.0;
+    }
 }
 
 int hub_pose(hub *h, uint64_t id, uint64_t now, oa_pose *out)
@@ -603,17 +689,24 @@ int hub_find(hub *h, const char *callsign, oa_peer *out)
 
 /* ---- draining ------------------------------------------------------------------------ */
 
-/* The name of somebody the client knows is the one it was told last. */
+/* The name of somebody the client knows is the one it was told last; of a
+ * peer that is yet to appear, the one it will appear under. */
 static const char *told_name(hub *h, uint64_t id, const char *name, char out[16])
 {
-    const hub_peer *p;
-    if (id != 0)
-        for (p = h->bucket[bucket_of(id)]; p != NULL; p = p->hnext)
-            if (p->info.session == id && p->is_told) {
-                memcpy(out, p->told.callsign, 16);
-                return out;
-            }
-    return name;
+    const hub_peer *p, *next = NULL;
+    if (id == 0)
+        return name;
+    for (p = h->bucket[bucket_of(id)]; p != NULL; p = p->hnext)
+        if (p->info.session == id) {
+            if (p->is_told)
+                break;
+            if (!p->gone)
+                next = p;
+        }
+    if (p == NULL && next == NULL)
+        return name;
+    memcpy(out, p != NULL ? p->told.callsign : next->info.callsign, 16);
+    return out;
 }
 
 /* One event from the head of the queue into *ev. 1 returned, 0 this node held
@@ -699,7 +792,7 @@ int hub_next(hub *h, uint64_t now, oa_event *out)
     oa_event ev;
     pose_src ps;
     int got = 0, with_pose = 0;
-    size_t n = out->size > 0 && out->size < sizeof ev ? out->size : sizeof ev;
+    size_t n = theirs(out->size, offsetof(oa_event, msg) + HUB_FIRST(oa_msg, argv), sizeof ev);
     memset(&ev, 0, sizeof ev);
     mutex_lock(&h->mu);
     while (!got && h->head != NULL) {
@@ -727,13 +820,18 @@ int hub_next(hub *h, uint64_t now, oa_event *out)
 int hub_wake_due(hub *h, uint64_t now)
 {
     int due;
+    unsigned lost;
     mutex_lock(&h->mu);
+    lost = h->lost;
+    h->lost = 0;
     due = h->head != NULL && (!h->woken || now - h->woken_at >= REWAKE_US);
     if (due) {
         h->woken = 1;
         h->woken_at = now;
     }
     mutex_unlock(&h->mu);
+    if (lost > 0)
+        log_error("adapter: out of memory: %u events are lost", lost);
     return due;
 }
 
@@ -807,7 +905,7 @@ int hub_connect(hub *h, const oa_login *in)
     if (in == NULL)
         return -1;
     memset(&l, 0, sizeof l);
-    memcpy(&l, in, in->size > 0 && in->size < sizeof l ? in->size : sizeof l);
+    memcpy(&l, in, theirs(in->size, HUB_FIRST(oa_login, reserved), sizeof l));
     pn = l.password ? strlen(l.password) : 0u;
     if (l.role < OA_PILOT || l.role > OA_OBSERVER || l.callsign == NULL || !v2_label_valid(slice_cstr(l.callsign)) ||
         l.cid == 0 || pn >= HUB_PASSWORD_MAX || l.rating < -1 || l.rating > 255)
@@ -901,7 +999,7 @@ int hub_set_own(hub *h, const oa_own *own, uint64_t now)
     if (own == NULL)
         return -1;
     memset(&o, 0, sizeof o);
-    memcpy(&o, own, own->size > 0 && own->size < sizeof o ? own->size : sizeof o);
+    memcpy(&o, own, theirs(own->size, HUB_FIRST(oa_own, reserved), sizeof o));
     if (!isfinite(o.lat) || !isfinite(o.lon) || !isfinite(o.alt_ft) || o.lat < -90.0 || o.lat > 90.0)
         return -1;
     mutex_lock(&h->mu);
@@ -936,7 +1034,7 @@ int hub_set_controller(hub *h, const oa_controller *in)
     if (in == NULL)
         return -1;
     memset(&c, 0, sizeof c);
-    memcpy(&c, in, in->size > 0 && in->size < sizeof c ? in->size : sizeof c);
+    memcpy(&c, in, theirs(in->size, HUB_FIRST(oa_controller, lon), sizeof c));
     if (c.facility < 0 || c.facility > 6 || c.nfreq > 8u || c.ncentres < 1u || c.ncentres > 4u)
         return -1;
     for (i = 0; i < c.nfreq; i++)
@@ -991,7 +1089,7 @@ void hub_set_holding(hub *h, int holding)
 
 void hub_get_status(hub *h, oa_status *out)
 {
-    size_t n = out->size > 0 && out->size < sizeof *out ? out->size : sizeof *out;
+    size_t n = theirs(out->size, HUB_FIRST(oa_status, callsign), sizeof *out);
     mutex_lock(&h->mu);
     h->st.size = (uint32_t)n;
     memcpy(out, &h->st, n);

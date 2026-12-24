@@ -474,6 +474,7 @@ static void h_init(ph *h, uint64_t seed)
     h->unix_ms = 1800000000000LL;
     h->admit_filter = 1;
     v2srv_config_defaults(&h->cfg);
+    h->cfg.p2p = 1;
     h->cfg.external = 1;
     h->cfg.listen = "10.0.0.1:6810";
     h->cfg.key = h->key;

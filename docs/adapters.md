@@ -28,6 +28,98 @@ never wait on the network. The adapters do not reimplement anything liblink does
 emulation, aliases for duplicate labels, the device key, the sender filter, position synthesis,
 resume, hold and P2P are all the same code as `openfsd link` ([link.md](link.md)).
 
+## The adapter library
+
+`src/adapter/` is a library for programs that are not openfsd's own: a v2 session in typed calls and
+events, without FSD text. Its C interface is one header,
+[`adapter.h`](../src/adapter/adapter.h) (the `oa_*` functions). The comment at its top says what a client
+can rely on: the order of events, reconnects, callsigns and threads. Ship an adapter with the library it was
+built for: `oa_new` refuses an adapter that was built with an incompatible `adapter.h`.
+
+The library runs the session on a thread of its own and does what every client needs:
+
+- login with the password once, then with a device key; resume after a restart; failover;
+- one unique callsign per peer (a second `BAW123` is `BAW123_2`);
+- smooth positions at any frame rate from the motion model, with corrections blended in;
+- messages to someone out of view, by callsign;
+- peer to peer, if the user chose it.
+
+A client polls it from its own thread:
+
+```c
+oa_config cfg;
+oa_login lg;
+oa_event ev;
+char err[128];
+oa *k;
+
+oa_config_init(&cfg);
+cfg.join_link = "openfsd://host:port#key";
+cfg.state_dir = "/path/of/a/private/directory";
+cfg.client_name = "Example 1.0";
+cfg.wake = on_wake;                /* posts to this thread; calls nothing of the library */
+k = oa_new(&cfg, err, sizeof err); /* NULL: err says why */
+
+memset(&lg, 0, sizeof lg);
+lg.size = sizeof lg;
+lg.role = OA_PILOT;
+lg.callsign = "EIN123";
+lg.cid = 1000001;
+lg.password = "...";
+lg.real_name = "Example Pilot";
+lg.rating = 1;
+oa_connect(k, &lg);
+
+/* after every wake */
+memset(&ev, 0, sizeof ev);
+ev.size = sizeof ev;
+while (oa_next(k, &ev)) {
+    switch (ev.type) {
+    case OA_EV_PEER_APPEAR: /* ev.peer, ev.pose */ break;
+    case OA_EV_PEER_LEAVE: /* ev.session */ break;
+    case OA_EV_MESSAGE: /* ev.msg */ break;
+    case OA_EV_OFFLINE: /* exactly one for each oa_connect: ev.code, ev.text */ break;
+    default: break;
+    }
+}
+```
+
+A pilot client gives its own aircraft to `oa_set_own` with every frame and asks `oa_pose_now` right
+before it draws another one. A controller client gives its position and frequencies to
+`oa_set_controller`, and sets `cfg.position_ms` to get an `OA_EV_POSITION` for each aircraft that often.
+
+### Building it
+
+| Command | Result |
+|---|---|
+| `make adapter-lib` | `build/adapter/`: static and shared library for this computer |
+| `make adapter-windows` | `build/adapter-win32/` and `build/adapter-win64/`: `openfsd_adapter.dll` for x86 and x64, each with its import library `libopenfsd_adapter.dll.a` |
+| `make adapter-probe` | `build/adapter-probe` |
+| `make adapter-probe-windows` | `build/adapter-win64/adapter-probe.exe` |
+
+The DLLs need nothing but Windows' own libraries.
+
+### Another pilot or controller from the command line
+
+`adapter-probe` is a small program on the library that plays another user in tests: commands on standard
+input, one JSON object for each event on standard output. All commands are listed at the top of
+[`probe.c`](../tests/adapter/probe.c). This one flies at Dublin and writes to the tower:
+
+```
+build/adapter-probe --join 'openfsd://host:port#key' <<'END'
+connect pilot EIN123 1000001 PASSWORD Example Pilot
+wait online
+pos 53.42 -6.27 3000 280 180
+text EIDW_TWR hello tower
+wait text EIDW_TWR 30
+disconnect
+wait offline
+END
+```
+
+`make gui-demo` builds `build/gui-demo`, a loopback server with simulated traffic around Dublin to try it
+on. It prints its join link; the password of its accounts is `demo`.
+
 ## vPilot 3.12.1
 
 ### Supported builds

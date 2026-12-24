@@ -172,6 +172,24 @@ void v2_model_rates(const v2_motion *m, uint32_t now, v2_rates *out);
 /* The pose of a state itself (model at t0). */
 void v2_pose_of(const v2_motion *m, v2_pose *out);
 
+/* ---- body rates ------------------------------------------------------------------ */
+
+/* Simulators and FSD measure rotation about the aircraft's own axes (body
+ * rates): roll about the longitudinal axis (+ right), pitch about the
+ * lateral axis (+ nose up), yaw about the vertical axis (+ nose right). The
+ * model uses the change of the angles bank, pitch and heading instead; in a
+ * level turn, for one, only the heading changes while the aircraft turns
+ * about its lateral and vertical axes. These convert in place, for an
+ * aircraft at this pitch and bank. v2_rates carries either kind in roll,
+ * pitch and yaw (other members are left alone); results are clamped to
+ * V2_RATE_MAX.
+ * The heading of an aircraft near the vertical is undefined, so above
+ * V2_PITCH_FULL_DEG of pitch the heading rate fades to 0 at 90 degrees
+ * instead of growing without bound. */
+#define V2_PITCH_FULL_DEG 80
+void v2_rates_from_body(int16_t pitch, int16_t bank, v2_rates *r);
+void v2_rates_to_body(int16_t pitch, int16_t bank, v2_rates *r);
+
 /* ---- distances and errors ----------------------------------------------------- */
 
 /* Offset of b from a in cm (north, east, up), on the local tangent plane at

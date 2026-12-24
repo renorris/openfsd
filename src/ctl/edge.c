@@ -727,6 +727,11 @@ static void h_broadcast(void *ud, int who, const uint8_t *msg, size_t n)
     plane_broadcast(((ctl *)ud)->edge, who, msg, n);
 }
 
+static void h_name(void *ud, uint64_t to, uint64_t session, uint8_t kind, const char *label, uint32_t slot)
+{
+    plane_name(((ctl *)ud)->edge, to, session, kind, label, slot);
+}
+
 static int h_remote_atc(void *ud, uint64_t id, uint8_t *facility, uint32_t *range_nm, uint8_t *nfreq,
                         uint32_t *freq_khz)
 {
@@ -848,6 +853,7 @@ void edge_hooks(ctl_edge *e, v2srv_config *vc, int remote_core)
     vc->hooks.session = h_session;
     vc->hooks.route = h_route;
     vc->hooks.broadcast = h_broadcast;
+    vc->hooks.name = h_name;
     vc->hooks.remote_atc = h_remote_atc;
     vc->hooks.remote_info = h_remote_info;
     vc->hooks.search = h_search;

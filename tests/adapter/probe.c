@@ -17,10 +17,11 @@
  *   disconnect | abandon | quit
  *   pos LAT LON ALT_FT HEADING GS_KT [VS_FPM]   put the aircraft there and fly on (--hz frames a second)
  *   turn DEG_PER_S | climb FPM | speed KT | ground 0|1 | pause 0|1 | freeze (no more frames)
+ *   pressure FT|-       pressure altitude minus altitude; -: the simulator gives none (the default)
  *   xpdr standby|c|ident [CODE] | lights BITS | config BITS | flaps PERCENT | engines BITS
  *   controller FACILITY RANGE_NM KHZ[,KHZ...]|- LAT LON [LAT LON ...]
  *   text TO TEXT        TO: CS, @KHZ[,KHZ...], server, all, supervisors, atc, pilots, atc-chat,
- *                       atc-nearby or nearby
+ *                       atc-nearby or nearby. TEXT: the rest of the line as it is, without quotes
  *   query KIND TO [ARG ...] | reply KIND TO [ARG ...]   KIND: OA_Q_* number, or a name (sent as OTHER)
  *   query-about KIND TO TARGET_CS [ARG ...]
  *   plane-request CS | plane-info CS KEY VALUE ... | atis CS OP TEXT
@@ -31,7 +32,9 @@
  *   pose CS | peers | find CS | status
  *   sleep MS
  *   wait EVENT [CS] [SECONDS]   until such an event came since the last wait (10 s); EVENT: the "ev" of
- *                       the output, or "text", "query", ... for a message. Not seen: "wait-timeout", exit 1
+ *                       the output, or "text", "query", ... for a message. Not seen: "wait-timeout", exit 1.
+ *                       It skips what came before the event it finds: a later wait does not see that any more
+ *   seen EVENT [CS] [SECONDS]   the same, but events from before the last wait count too (the newest 256)
  *
  * An argument with spaces is written in double quotes. At the end of the
  * input the probe logs off and exits. */
@@ -68,7 +71,7 @@ static struct {
 } ring[RING];
 static unsigned long ring_n, ring_seen;
 static oa_own own;
-static double turn_dps, gs_ms;
+static double turn_dps, gs_ms, pressure_ft;
 static int flying, done;
 static unsigned hz = 20;
 static int failed;
@@ -155,6 +158,7 @@ static void put_pose(buf *b, const oa_pose *p)
     put_d(b, "lat", p->lat, 7);
     put_d(b, "lon", p->lon, 7);
     put_d(b, "alt_ft", p->alt_ft, 1);
+    put_d(b, "pressure_alt_ft", p->pressure_alt_ft, 1);
     put_d(b, "pitch", p->pitch, 2);
     put_d(b, "bank", p->bank, 2);
     put_d(b, "heading", p->heading, 2);
@@ -302,6 +306,7 @@ static void frame(double dt)
     }
     own.vn = gs_ms * cos(own.heading * DEG);
     own.ve = gs_ms * sin(own.heading * DEG);
+    own.pressure_alt_ft = own.alt_ft + pressure_ft;
     own.size = sizeof own;
     own.have_velocity = 1;
     (void)oa_set_own(K, &own);
@@ -457,6 +462,7 @@ static void do_wait(char **a, int n)
 {
     const char *cs = NULL;
     double secs = 10.0, waited = 0.0;
+    unsigned long at = strcmp(a[0], "seen") == 0 ? 0 : ring_seen;
     if (n > 2 && slice_to_double(slice_cstr(a[n - 1]), &secs) != 0)
         cs = a[n - 1];
     if (n > 3)
@@ -464,13 +470,14 @@ static void do_wait(char **a, int n)
     while (waited <= secs) {
         int hit = 0;
         mutex_lock(&mu);
-        if (ring_n > RING && ring_seen < ring_n - RING)
-            ring_seen = ring_n - RING;
-        while (!hit && ring_seen < ring_n) {
-            hit = strcmp(ring[ring_seen % RING].ev, a[1]) == 0 &&
-                  (cs == NULL || strcmp(ring[ring_seen % RING].cs, cs) == 0);
-            ring_seen++;
+        if (ring_n > RING && at < ring_n - RING)
+            at = ring_n - RING;
+        while (!hit && at < ring_n) {
+            hit = strcmp(ring[at % RING].ev, a[1]) == 0 && (cs == NULL || strcmp(ring[at % RING].cs, cs) == 0);
+            at++;
         }
+        if (at > ring_seen)
+            ring_seen = at;
         mutex_unlock(&mu);
         if (hit)
             return;
@@ -569,6 +576,9 @@ static int fly_command(char **a, int n)
         turn_dps = num(v);
     } else if (strcmp(c, "climb") == 0) {
         own.vu = num(v) * 0.3048 / 60.0;
+    } else if (strcmp(c, "pressure") == 0) {
+        own.have_pressure_alt = v != NULL && strcmp(v, "-") != 0;
+        pressure_ft = own.have_pressure_alt ? num(v) : 0.0;
     } else if (strcmp(c, "speed") == 0) {
         gs_ms = num(v) / 1.9438444924406048;
     } else if (strcmp(c, "ground") == 0) {
@@ -732,7 +742,7 @@ static int command(char *line)
         thread_sleep_ms(natural(n > 1 ? a[1] : "0"));
         return 1;
     }
-    if (strcmp(c, "wait") == 0 && n > 1) {
+    if ((strcmp(c, "wait") == 0 || strcmp(c, "seen") == 0) && n > 1) {
         do_wait(a, n);
         return 1;
     }
@@ -780,6 +790,13 @@ static int command(char *line)
     return 1;
 }
 
+/* Set although standard error is the library's default: clients set it. */
+static void on_log(void *ud, int32_t level, const char *line)
+{
+    (void)ud, (void)level;
+    (void)fprintf(stderr, "%s\n", line);
+}
+
 int main(int argc, char **argv)
 {
     static const char *const p2p[] = {"off", "group", "nearby"}, *const levels[] = {"debug", "info", "warn", "error"};
@@ -791,6 +808,7 @@ int main(int argc, char **argv)
     oa_config_init(&cfg);
     cfg.client_name = "adapter-probe";
     cfg.log_level = OA_LOG_WARN;
+    cfg.log = on_log;
     for (i = 1; i + 1 < argc; i += 2) {
         const char *o = argv[i], *v = argv[i + 1];
         if (strcmp(o, "--join") == 0)

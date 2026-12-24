@@ -87,7 +87,7 @@ static int taken(const aliases *t, const char *name, uint64_t session, uint32_t 
             continue;
         if (a->state == LA_VIEW)
             return 1;
-        if ((uint32_t)(now - a->since) < t->hold_ms)
+        if (!a->gone && (uint32_t)(now - a->since) < t->hold_ms)
             return 1;
     }
     return 0;
@@ -161,6 +161,8 @@ int alias_bind(aliases *t, uint64_t session, slice label, uint8_t kind, uint32_t
         } else {
             a->state = LA_VIEW;
             a->kind = kind;
+            a->seen = 1;
+            a->gone = 0;
             *name = a->name;
             return rc;
         }
@@ -183,6 +185,8 @@ int alias_bind(aliases *t, uint64_t session, slice label, uint8_t kind, uint32_t
     memcpy(a->name, nm, sizeof nm);
     a->state = LA_VIEW;
     a->kind = kind;
+    a->seen = 1;
+    a->gone = 0;
     a->since = now;
     if (rc == LA_RENAMED && strcmp(old_name, nm) != 0) {
         ghost(t, old_name, now); /* may move entries */
@@ -203,6 +207,14 @@ void alias_unbind(aliases *t, uint64_t session, uint32_t now)
     a->since = now;
 }
 
+void alias_gone(aliases *t, uint64_t session, uint32_t now)
+{
+    alias *a = alias_find(t, session);
+    alias_unbind(t, session, now);
+    if (a != NULL)
+        a->gone = 1;
+}
+
 const char *alias_learn(aliases *t, uint64_t session, slice label, uint8_t kind, uint32_t now)
 {
     alias *a = alias_find(t, session);
@@ -210,8 +222,10 @@ const char *alias_learn(aliases *t, uint64_t session, slice label, uint8_t kind,
     if (session == 0)
         return NULL;
     copy_name(lab, label);
-    if (a != NULL && a->name[0] != '\0' && (a->state == LA_VIEW || strcmp(a->label, lab) == 0))
+    if (a != NULL && a->name[0] != '\0' && (a->state == LA_VIEW || strcmp(a->label, lab) == 0)) {
+        a->since = now;
         return a->name;
+    }
     /* New, or known so far only by a placeholder (alias_stranger):
      * the real label gives it its proper name. */
     if (pick(t, session, lab, now, nm) != 0)
@@ -232,17 +246,7 @@ const char *alias_learn(aliases *t, uint64_t session, slice label, uint8_t kind,
 
 const char *alias_stranger(aliases *t, uint64_t session, uint32_t now)
 {
-    static const char hex[] = "0123456789ABCDEF";
-    char lab[ALIAS_NAME_MAX + 1];
-    uint64_t v = session;
-    int i;
-    lab[0] = 'X';
-    for (i = 7; i >= 1; i--) {
-        lab[i] = hex[v & 15u];
-        v >>= 4;
-    }
-    lab[8] = '\0';
-    return alias_learn(t, session, slice_cstr(lab), 0, now);
+    return alias_learn(t, session, slice_cstr("UNKNOWN"), 0, now);
 }
 
 void alias_move(aliases *t, uint64_t from, uint64_t to)
