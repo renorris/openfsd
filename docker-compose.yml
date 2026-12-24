@@ -1,44 +1,85 @@
-# openfsd: one container. v2 (encrypted UDP) on 6810, web UI and HTTP API on
-# 8000, SQLite and the v2 key in the openfsd-data volume. The first start logs
-# the administrator password once, and every start the v2 join link:
-# docker compose logs openfsd
+# openfsd in Docker. The first start and every later one, an update, and the
+# upgrade of an older openfsd are all the same command:
+#
+#   docker compose up -d                                  # start
+#   docker compose pull && docker compose up -d           # update
+#   git pull && docker compose up -d                      # from the older two-container release
+#   docker compose logs fsd                               # the administrator password (first start),
+#                                                         # and the join link for pilots and controllers
+#
+# Upgrading: the two services below have the names the older release used, so
+# they take the places (and the ports) of its two containers. The first copies
+# every account, password and setting out of the old volume, once, and only
+# reads it. To go back to the older server:
+#
+#   git checkout v1.0-beta.9 -- docker-compose.yml && docker compose up -d
+#
+# (Accounts made on the new server are not on the old one. The copy is not made
+# a second time either: before a later upgrade, `docker compose down` and remove
+# the new volume, `docker volume ls` shows its name, ending in openfsd-data.)
+#
+# Ports: 6810/udp is the encrypted protocol, 8000 the website. 6809 is classic
+# FSD, which sends passwords unencrypted: a new server only opens it inside
+# the container, where nobody can reach it, and one that was upgraded keeps it
+# open for the clients its users already have. OPENFSD_FSD_LEGACY decides it:
+# ":6809" open, "off" closed.
 #
 # Set OPENFSD_V2_PUBLIC_HOST to the name clients reach this host by, so the
 # join link names it (inside the container the server cannot know it).
 #
-# Plaintext FSD (vPilot, VRC, ... without the link adapter) is off: it would
-# carry passwords and traffic unencrypted. To enable it anyway, uncomment the
-# two FSD lines below; the server warns at startup and on the staff pages.
-#
-# Behind a reverse proxy (recommended, for TLS): publish 8000 only to the
+# Behind a reverse proxy (recommended, for HTTPS): publish 8000 only to the
 # proxy, set OPENFSD_TRUSTED_PROXY to the proxy's address as this container
-# sees it, and set the public https URL under Settings (API_SERVER_BASE_URL).
+# sees it, and set the public https address under Settings on the website.
+
+x-openfsd: &openfsd
+  # ":2" is the newest release 2.x. Built from this folder when it cannot be pulled.
+  image: ghcr.io/renorris/openfsd:2
+  build: .
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m,mode=1777
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  pids_limit: 64
+
 services:
-  openfsd:
-    build: .
-    image: openfsd:local
+  # Brings over an older openfsd's accounts and settings, then exits. With
+  # nothing to bring over, or when that is done already, it does nothing.
+  fsdweb:
+    <<: *openfsd
+    container_name: openfsd_import
+    command: ["migrate", "--once", "--db", "/data/openfsd.db", "/old/openfsd.db"]
+    restart: "no"
+    network_mode: none
+    volumes:
+      - openfsd-data:/data
+      - sqlite:/old:ro
+
+  # The server: FSD, website and database in one.
+  fsd:
+    <<: *openfsd
+    container_name: openfsd
     restart: unless-stopped
+    depends_on:
+      fsdweb:
+        condition: service_completed_successfully
     ports:
       - "6810:6810/udp"
       - "8000:8000/tcp"
-      # - "6809:6809/tcp"
+      - "6809:6809/tcp"
     environment:
-      OPENFSD_DB: /data/openfsd.db
-      OPENFSD_V2_LISTEN: ":6810"
       OPENFSD_V2_PUBLIC_HOST: ""
-      # OPENFSD_FSD_LEGACY: ":6809"
-      OPENFSD_HTTP_ADDR: ":8000"
       OPENFSD_TRUSTED_PROXY: ""
+      # OPENFSD_FSD_LEGACY: "off"
     volumes:
       - openfsd-data:/data
-    read_only: true
-    tmpfs:
-      - /tmp:size=16m,mode=1777
-    security_opt:
-      - no-new-privileges:true
-    cap_drop:
-      - ALL
-    pids_limit: 64
+    networks:
+      default:
+        # a reverse proxy on this network may know the website by its old names
+        aliases: [openfsd_web, fsdweb, openfsd_fsd]
 
 volumes:
   openfsd-data:
+  sqlite: # the older release's database: only read
