@@ -40,6 +40,13 @@ namespace Openfsd.Adapters
         public string AdapterDir;       // the launcher, the glue and openfsd_adapter.dll
         public string ClientVersion;    // of the supported build
 
+        // The client's domain starts from its directory as Windows starts a program there: with a backslash at
+        // the end. A client that takes its folder from it would otherwise look one level too high.
+        public static string DomainBase(string clientDir)
+        {
+            return clientDir.TrimEnd('\\') + "\\";
+        }
+
         public static bool TestMode
         {
             get { return Environment.GetEnvironmentVariable(TestVariable) == "1"; }
