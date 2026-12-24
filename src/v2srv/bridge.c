@@ -254,21 +254,27 @@ static void on_peer_line(void *ud, void *user, const char *line, size_t n)
     (void)v2s_send(s, &res.msg);
 }
 
-/* The website or the API wrote to a session, or to everyone. */
-static void on_peer_text(void *ud, void *user, const char *text)
+/* The website or the API wrote to a session, or to everyone. A line break or
+ * tab becomes a space: a v2 text is one line, and has no control bytes. */
+static int on_peer_text(void *ud, void *user, const char *text)
 {
+    v2srv *v = ud;
     v2s_sess *s = user;
     v2_msg m;
-    (void)ud;
     if (s == NULL || s->magic != V2S_SESS_MAGIC || s->state != VS_ONLINE)
-        return; /* a demo aircraft hears nothing */
+        return 0; /* a demo aircraft hears nothing */
+    buf_reset(&v->lb);
+    for (; *text; text++)
+        buf_putc(&v->lb, (unsigned char)*text < 0x20 || *text == 0x7F ? ' ' : *text);
     v2_msg_init(&m, V2_MSG_TEXT);
     m.u.text.from = 0; /* the server */
     m.u.text.to.kind = V2_DEST_SESSION;
     m.u.text.to.session = s->id;
-    m.u.text.text = slice_cstr(text);
-    if (v2_text_valid(m.u.text.text))
-        (void)v2s_send(s, &m);
+    m.u.text.text = slice_make(v->lb.p, v->lb.len);
+    if (v->lb.err || !v2_text_valid(m.u.text.text))
+        return -1;
+    (void)v2s_send(s, &m);
+    return 0;
 }
 
 static void on_peer_closed(void *ud, void *user, const char *why)

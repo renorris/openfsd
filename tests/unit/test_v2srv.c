@@ -1966,6 +1966,13 @@ static void test_server_words(void)
     while ((f.t[0].ntexts < 2 || f.t[1].ntexts == 0) && loop_now_ms() < until)
         fx_pump(&f, 1);
     T_EQ_STR(f.t[1].texts, "to all|");
+    /* What v2 does not carry as it is still arrives: line breaks, tabs, and bytes that are not UTF-8. */
+    fsd_broadcast(f.e.srv, "Gr\xc3\xbc\xc3\x9f" "e\nin two\tlines");
+    fsd_broadcast(f.e.srv, "Gr\xfc\xdf" "e");
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (f.t[1].ntexts < 3 && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_STR(f.t[1].texts, "to all|Gr\xc3\xbc\xc3\x9f" "e in two lines|Gr\xc3\xbc\xc3\x9f" "e|");
     /* from the website */
     T_EQ_INT(fsd_find(f.e.srv, slice_cstr("DLH1"), &o), 0);
     T_EQ_INT(fsd_kick_id(f.e.srv, o.id, words), 0);

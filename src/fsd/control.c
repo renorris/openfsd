@@ -138,10 +138,8 @@ int fsd_disconnect_cid(fsd_server *srv, int cid, const char *reason)
 
 static void send_text(fsd_server *srv, session *s, const char *text)
 {
-    if (s->is_peer && srv->hooks.text) {
-        srv->hooks.text(srv->hooks.ud, s->peer_user, text); /* FSD's lines would lose what is not Latin-1 */
-        return;
-    }
+    if (s->is_peer && srv->hooks.text && srv->hooks.text(srv->hooks.ud, s->peer_user, text) == 0)
+        return; /* FSD's lines would lose what is not Latin-1 */
     buf_reset(&srv->scratch);
     fsd_build_text(&srv->scratch, slice_cstr("server"), slice_make(s->callsign, s->callsign_len),
                    slice_cstr(text));
