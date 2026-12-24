@@ -33,7 +33,7 @@ LAUNCHER = {"vpilot": "OpenfsdVpilot.exe"}  # the others: openfsd-ID.exe
 CLIENTS = ("vpilot", "xpilot", "swift", "euroscope", "vatsys", "vrc")
 OURS = re.compile(r"openfsd[a-z0-9._-]*\.(exe|dll|exe\.config|txt)", re.I)
 TEXTS = re.compile(r"(licen[cs]e|copying|notice|readme)[a-z0-9._-]*", re.I)
-OTHERS = {"0harmony.dll", "link.dll", "harmony.txt", "monocypher.txt"}
+OTHERS = {"0harmony.dll", "harmony.txt", "monocypher.txt"}
 # 0Harmony.dll is shipped as it comes, with its makers' own symbol reference and path in it: known by the
 # SHA-256 of the file in the NuGet package that adapters/managed locks. Another version: look at the file first.
 HARMONY = {
