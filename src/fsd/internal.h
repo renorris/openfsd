@@ -148,6 +148,7 @@ struct session {
     unsigned char peer_closing;/* queued for closing after the flush (peer.c) */
     unsigned char peer_quiet;  /* closed by its owner: no closed hook */
     void *peer_user;
+    char *peer_why;            /* why it was closed, UTF-8, for its owner; or NULL */
     session *peer_next;        /* srv->peer_close list */
     char label[CALLSIGN_MAX + 1]; /* peers: the v2 label (callsign holds the FSD alias) */
     char callsign[CALLSIGN_MAX + 1];
@@ -322,6 +323,8 @@ void peer_ids_free(fsd_server *srv);
 uint64_t peer_new_id(fsd_server *srv);
 /* Hand a peer's queued output to its owner (from the flush). */
 void peer_drain(fsd_server *srv, session *s);
+/* Why a peer is being closed, for its user to read (UTF-8, or Latin-1). */
+void peer_set_why(session *s, slice text, int latin1);
 /* Close the peers queued by peer_drain (after a flush round). */
 void peer_close_pending(fsd_server *srv);
 
