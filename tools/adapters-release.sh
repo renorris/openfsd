@@ -71,6 +71,7 @@ for a in "${args[@]}"; do
     version=${a#*=}
     [[ $a == *=* && $version =~ ^[0-9]+(\.[0-9]+){1,3}(-[0-9a-z.]+)?$ ]] || die "$a: give ID=VERSION, such as $id=1.0.2"
     p=${OPENFSD_ADAPTERS_PRIVATE:?where the private parts are}/$id
+    export OPENFSD_ADAPTERS_PRIVATE # the check looks for its name in the package
     [ -x "$p/package.sh" ] || die "$id: no $p/package.sh"
     [ -s "$p/supports" ] || die "$id: no $p/supports (the client versions it works with)"
     supports=$(tr -s ' \t\r\n' ' ' <"$p/supports" | sed 's/^ //; s/ $//')

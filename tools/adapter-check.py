@@ -15,7 +15,9 @@ An adapter ships its own program and libraries, Harmony, and licence texts.
 Refused: anything else (FILE may allow more names, one per line), anything
 named like one of the six clients' own files or equal to a file under the
 --clients directory, debug symbols (separate, or still inside a program),
-and the build computer's home directory anywhere in a file.
+a path below anyone's home directory or the name of the private directory
+($OPENFSD_ADAPTERS_PRIVATE) anywhere in a file, and what only a test build has
+(adapters/native/build.sh --stub and --test-faults).
 """
 import argparse
 import os
@@ -31,6 +33,8 @@ OURS = re.compile(r"openfsd[a-z0-9._-]*\.(exe|dll|exe\.config|txt)", re.I)
 TEXTS = re.compile(r"(licen[cs]e|copying|notice|readme)[a-z0-9._-]*", re.I)
 OTHERS = {"0harmony.dll", "link.dll", "harmony.txt"}
 SYMBOLS = (".pdb", ".dbg", ".debug", ".map", ".sym", ".lib", ".exp", ".obj", ".o", ".a", ".ilk", ".mdb", ".idb", ".i64")
+HOMES = (r"/Users/[\w.-]", r"/home/[\w.-]", r"[A-Za-z]:[\\/]+[Uu]sers[\\/]+[\w.-]")
+TEST_BUILD = "never publish this file"
 MOST_BYTES = 64 << 20
 MOST_FILES = 64
 
@@ -78,6 +82,31 @@ def symbols(path, data):
     return None
 
 
+def wide(text):
+    return text.encode("utf-16-le")
+
+
+def leaks():
+    """(pattern, what it shows) for text that must not be in a file, as ASCII and as UTF-16."""
+    out = []
+    for h in HOMES:
+        out.append((re.compile(h.encode(), re.A), "a path in a home directory (build with paths mapped)"))
+        # the same with a zero byte after each character: sets are one character, the rest stands for itself
+        w = re.sub(r"(\[[^]]*\]\+?|\\?.)", lambda m: "(?:" + m[1].rstrip("+") + r"\x00)" + ("+" if m[1].endswith("+") else ""), h)
+        out.append((re.compile(w.encode(), re.A), "a path in a home directory (build with paths mapped)"))
+    names = [(TEST_BUILD, "a test build")]
+    home = os.path.expanduser("~")
+    if len(home) > 3:
+        names.append((home, "this computer's home directory (build with paths mapped)"))
+    private = os.path.basename(os.path.normpath(os.environ.get("OPENFSD_ADAPTERS_PRIVATE") or ""))
+    if len(private) > 3:
+        names.append((private, "the name of the private directory (build with paths mapped)"))
+    for text, what in names:
+        for form in (text.encode(), wide(text)):
+            out.append((re.compile(re.escape(form), re.I), what))
+    return out
+
+
 def client_files(root):
     """size -> paths, of every file under the clients' downloads."""
     by = {}
@@ -92,8 +121,7 @@ def client_files(root):
 def check_dir(root, ident, allow=(), clients=None):
     if ident not in CLIENTS:
         raise Refused(f"{ident}: not one of {', '.join(CLIENTS)}")
-    home = os.path.expanduser("~").encode()
-    homes = [h for h in (home, home.decode().encode("utf-16-le")) if len(home) > 3]
+    forbidden = leaks()
     known = client_files(clients)
     total, count, bad = 0, 0, []
     for base, dirs, names in os.walk(root):
@@ -133,8 +161,8 @@ def check_dir(root, ident, allow=(), clients=None):
                     why = str(e) if isinstance(e, Refused) else "a damaged program"
                 if why:
                     bad.append(f"{rel}: {why}")
-            if any(h in data for h in homes):
-                bad.append(f"{rel}: names this computer's home directory (build with paths mapped)")
+            for what in sorted({what for pattern, what in forbidden if pattern.search(data)}):
+                bad.append(f"{rel}: {what}")
     want = LAUNCHER.get(ident, f"openfsd-{ident}.exe")
     if not os.path.isfile(os.path.join(root, want)):
         bad.append(f"{want}: missing (the adapter's program, at the top level)")

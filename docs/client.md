@@ -301,7 +301,7 @@ tools/adapters-release.sh --publish --remove vrc       # take one off the list
 
 1. The script runs each adapter's `package.sh` and checks the result (`tools/adapter-check.py`): only
    files an adapter may have, no debug symbols, nothing named like a file of the client's own, no path
-   of the maintainer's computer.
+   in anyone's home directory, not the private directory's name, and no test build.
 2. With `--publish` it uploads the zips to the release `adapters` and pushes an annotated tag
    `adapters-N`, whose message has each file's SHA-256 and size.
 3. `.github/workflows/adapters.yml` downloads the zips, checks them against those lines, adds them to
@@ -523,9 +523,12 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
 - `tests/gui/launcher.sh DIR` (by hand: it opens windows) walks through the launcher against a real
   server and leaves a screenshot of each step in `DIR/shots`.
 - `tests/gui/windows.ps1` (by hand, on a Windows desktop, as an ordinary user) is the whole way in with
-  the real mouse and keyboard: the installer, *Join this network* in a browser, signing in, a
-  client's button, a second click on a link, and the uninstaller. `tests/gui/windows-pack.sh DIR`
-  makes what it needs.
+  the real mouse and keyboard: the installer, *Join this network* in a browser, signing in, the
+  map, a client's button, a second click on a link, and the uninstaller.
+  `tests/gui/windows-pack.sh DIR [ID=DIRECTORY]` makes what it needs, with stand-ins for the adapters
+  or with built ones.
+- `make pixelformat-check` compares the choice the vendored GLFW makes on Windows with the original's
+  (`third_party/glfw/README.md`).
 - **Update drills** (by hand, with a local release server and a test key): a `v8.0.0` client finds
   `v9.0.0`, downloads and checks it, shows the banner and installs it when it closes, on macOS (the
   `.app`) and on Linux (after the tarball's `install.sh`, under Xvfb). A download changed after

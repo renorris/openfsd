@@ -11,7 +11,7 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$here"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-export HOME=$t/home/someone OPENFSD_ADAPTERS_PRIVATE=$t/private ADAPTERS_RELEASE_DIRTY=1
+export HOME=$t/home/someone OPENFSD_ADAPTERS_PRIVATE=$t/made-up-private-parts ADAPTERS_RELEASE_DIRTY=1
 mkdir -p "$HOME" "$t/release" "$t/clients"
 fails=0 checks=0
 ok() { checks=$((checks + 1)); if "${@:2}" >"$t/log" 2>&1; then :; else echo "FAIL $1"; sed 's/^/    /' "$t/log"; fails=$((fails + 1)); fi; }
@@ -53,6 +53,8 @@ while read -r name kind; do
     case \$kind in
     text) echo "text \$2" >"\$1/\$name" ;;
     home) python3 "$t/pe.py" "\$1/\$name"; printf %s "$HOME/src" >>"\$1/\$name" ;;
+    has:*) python3 "$t/pe.py" "\$1/\$name"; printf %s "\${kind#has:}" >>"\$1/\$name" ;;
+    wide:*) python3 "$t/pe.py" "\$1/\$name"; printf %s "\${kind#wide:}" | iconv -f UTF-8 -t UTF-16LE >>"\$1/\$name" ;;
     *) python3 "$t/pe.py" "\$1/\$name" \$kind; printf %s "\$2" >>"\$1/\$name" ;;
     esac
 done <"$t/ship.$1"
@@ -82,6 +84,12 @@ bad "another client's library" "lib/vPilot.Core.dll" "client's own"
 bad "notes" "NOTES.md text" "not a file an adapter ships"
 bad "a test program" "TestSim.exe" "not a file an adapter ships"
 bad "the build computer's directories" "openfsd-vrc.dll home" "home directory"
+for form in has wide; do # as ASCII and as UTF-16
+    bad "another computer's directories ($form)" "openfsd-vrc.dll $form:/home/runner/work/x.c" "home directory"
+    bad "a Windows computer's directories ($form)" "openfsd-vrc.dll $form:C:\\\\Users\\\\someone\\\\x.cs" "home directory"
+    bad "the private directory's name ($form)" "openfsd-vrc.dll $form:/src/made-up-private-parts/vrc/x.c" "private directory"
+    bad "a test build ($form)" "openfsd-vrc.dll $form:never publish this file" "a test build"
+done
 bad "text in a program's clothes" "openfsd-vrc.dll text" "not a Windows program"
 ship vrc "openfsd-vrc.dll"
 refused "no program to start" "openfsd-vrc.exe: missing" build vrc=1.0.1
