@@ -28,8 +28,6 @@
 #include "v2/fsdmotion.h"
 #include "v2srv/internal.h"
 
-#define FAST_TIMEOUT_MS 30000u /* $SF 1 lasts this long without a refresh */
-
 /* ---- resolver ---------------------------------------------------------------------- */
 
 static int r_to_session(void *user, slice callsign, uint64_t *session)
@@ -181,8 +179,6 @@ void v2s_bridge_positions(v2srv *v)
         m = world_latest(v->wd, s->slot);
         if (m == NULL)
             continue;
-        if (s->fsd_fast && v2_time_diff(now, s->fast_until) >= 0)
-            s->fsd_fast = 0;
         fast = s->fsd_fast && real && s->role == V2_ROLE_PILOT && v2_time_diff(now, s->next_fsd_pos) < 0;
         position_line(v, s, m, fast);
         if (fast) {
@@ -198,7 +194,6 @@ void v2s_bridge_positions(v2srv *v)
 
 static void on_peer_line(void *ud, void *user, const char *line, size_t n)
 {
-    v2srv *v = ud;
     v2s_sess *s = user;
     v2_fsdmap map;
     v2_resolver r;
@@ -206,6 +201,7 @@ static void on_peer_line(void *ud, void *user, const char *line, size_t n)
     slice l = slice_make(line, n);
     fsd_type t;
     int rc;
+    (void)ud;
     if (s == NULL || s->magic != V2S_SESS_MAGIC || s->state != VS_ONLINE)
         return; /* a demo aircraft (demo.c) hears nothing */
     t = fsd_type_of(l);
@@ -230,8 +226,7 @@ static void on_peer_line(void *ud, void *user, const char *line, size_t n)
     rc = v2_fsd_to_v2(&map, l, &res);
     if (t == FSD_SEND_FAST) {
         slice on = fsd_field(&res.pkt, 2);
-        s->fsd_fast = on.n == 1 && on.p[0] == '1';
-        s->fast_until = v->now_ms + FAST_TIMEOUT_MS;
+        s->fsd_fast = on.n == 1 && on.p[0] == '1'; /* until FSD says otherwise: it tells changes only */
         return;
     }
     if (rc != V2_FSD_MSG)
@@ -401,6 +396,7 @@ void v2s_bridge_join(v2s_sess *s)
     in.client_name = s->client_name;
     in.ip = s->ip;
     in.user = s;
+    s->fsd_fast = 0; /* the new peer has not been asked */
     s->peer = fsd_peer_add(v->fsd, &in);
     if (s->peer == NULL)
         log_warn("v2: %s (%016llx) has no FSD alias: plaintext clients will not see it", s->label,

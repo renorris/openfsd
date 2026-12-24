@@ -92,8 +92,7 @@ struct v2s_sess {
     /* FSD synthesis */
     uint32_t next_fsd_pos;
     uint32_t next_fsd_fast;
-    uint32_t fast_until;     /* $SF 1 expires */
-    uint8_t fsd_fast;
+    uint8_t fsd_fast;        /* a plaintext pilot is close: $SF 1 */
     /* limits */
     double msg_tokens;       /* reliable messages */
     long long msg_t;
