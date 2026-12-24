@@ -35,7 +35,21 @@ typedef struct {
 
 /* Read every user and config row of the legacy database at `path`, opened
  * read-only. Names the release it came from in `kind`. Returns 0,
- * LEGACY_NOT_LEGACY, or -1 (logged). */
-int legacy_read_sqlite(const char *path, const legacy_sink *sink, char *kind, size_t kind_cap);
+ * LEGACY_NOT_LEGACY, or -1 (logged).
+ *
+ * The old server is often stopped hard and leaves recent changes in the
+ * -wal file, which SQLite cannot read on a read-only mount. `scratch` (may be
+ * NULL: refuse then) names a file that may be written: the database and its
+ * -wal are copied there, read, and the copy removed. */
+int legacy_read_sqlite(const char *path, const char *scratch, const legacy_sink *sink, char *kind, size_t kind_cap);
+
+/* 1 if the file at `path` is a legacy openfsd database, 0 if it is anything
+ * else or missing. Reads only; quiet. */
+int legacy_detect(const char *path);
+
+/* 1 if another process has the WAL-mode database at `path` open (the old
+ * server is running), 0 if not or if it cannot be told. Changes nothing in
+ * the files. */
+int legacy_in_use(const char *path);
 
 #endif
