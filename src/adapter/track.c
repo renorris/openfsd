@@ -169,7 +169,7 @@ int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_moti
     int tele = o->teleported != 0;
     size_t i;
     for (i = 0; i < sizeof all / sizeof all[0]; i++)
-        if (!isfinite(all[i]))
+        if (!track_finite(all[i]))
             return -1;
     if (o->lat < -90.0 || o->lat > 90.0)
         return -1;
@@ -189,7 +189,7 @@ int track_feed(track *t, const oa_own *o, uint64_t now, uint32_t net_ms, v2_moti
     b = baseline(t, now);
     if (o->have_velocity) {
         for (i = 0; i < sizeof vel / sizeof vel[0]; i++)
-            if (!isfinite(vel[i]))
+            if (!track_finite(vel[i]))
                 return -1;
         f.vn = o->vn;
         f.ve = o->ve;

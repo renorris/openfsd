@@ -23,5 +23,5 @@ part "$out/original.c" >"$out/choose_original.inc"
 part $src/wgl_context.c >"$out/choose_openfsd.inc"
 sed -n '/^const _GLFWfbconfig\* _glfwChooseFBConfig/,/^}/p' $src/context.c >"$out/closest.inc"
 grep -E '^#define WGL_[A-Z_]+ +0x' $src/win32_platform.h >"$out/wgl.inc"
-${CC:-cc} -std=c99 -O1 -w -I"$out" -I$src -Ithird_party/glfw/include -o "$out/pixelformat" tests/gui/pixelformat.c
+${CC:-cc} -std=c99 -D_DEFAULT_SOURCE -O1 -w -I"$out" -I$src -Ithird_party/glfw/include -o "$out/pixelformat" tests/gui/pixelformat.c
 "$out/pixelformat"

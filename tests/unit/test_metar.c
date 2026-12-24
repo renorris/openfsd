@@ -438,7 +438,7 @@ static void test_budget(void)
     metar *m;
     got g;
     int i;
-    char st[8];
+    char st[16];
     fake_now = 1000;
     m = start(l, 30);
     T_CASE("metar: all stations together: a burst, then one a second");

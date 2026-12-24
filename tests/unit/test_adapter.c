@@ -87,7 +87,7 @@ static int pose_sane(const oa_pose *p)
     const double *v = &p->lat;
     size_t i;
     for (i = 0; i < 14; i++) /* lat .. track */
-        if (!isfinite(v[i]))
+        if (!track_finite(v[i]))
             return 0;
     return fabs(p->lat) <= 90.0 && fabs(p->lon) <= 180.0;
 }
@@ -2624,9 +2624,9 @@ static void test_jumps(void)
         {.name = "crashed, and back in a turn", .crash = 1, .east_m = 20000, .turns = 1, .marks = 2},
     };
     size_t i;
-    unsigned near, measured;
+    unsigned watched, measured;
     for (i = 0; i < sizeof ACTS / sizeof ACTS[0] + 1u; i++)
-        for (near = 0; near < 2; near++)
+        for (watched = 0; watched < 2; watched++)
             for (measured = 0; measured < 2; measured++) {
                 static const stunt DIVE = {.name = "a dive at 300 m/s, and out of it with 8 g", .marks = 0};
                 int dive = i == sizeof ACTS / sizeof ACTS[0], n, bad;
@@ -2640,7 +2640,7 @@ static void test_jumps(void)
                 act = dive ? &DIVE : &ACTS[i];
                 act_at = 0;
                 (void)snprintf(what, sizeof what, "adapter: %s, %s, %s", act->name,
-                               near ? "someone near" : "nobody near", measured ? "speeds given" : "no speeds");
+                               watched ? "someone near" : "nobody near", measured ? "speeds given" : "no speeds");
                 T_CASE(what);
                 h_init(&h, 300u + (unsigned)i);
                 a = a_new(&h, with_resume);
@@ -2648,7 +2648,7 @@ static void test_jumps(void)
                 a->measured = (int)measured;
                 a_pilot(a, "EIN1", 1003);
                 a_fly(a, fly, 30);
-                if (near) {
+                if (watched) {
                     a_pilot(b, "BAW1", 1004);
                     a_fly(b, beside, 10);
                 }
@@ -2685,7 +2685,7 @@ static void test_jumps(void)
                 T_ASSERT(bad <= (act->lossy ? 5 : 0));
                 T_EQ_INT(state_of(a), 2);
                 T_EQ_INT(count(a, 0, OA_EV_OFFLINE, NULL), 0);
-                if (!near) { /* who comes now sees where it is */
+                if (!watched) { /* who comes now sees where it is */
                     a_pilot(b, "BAW1", 1004);
                     if (act->crash) /* the new run was told how often it may send */
                         T_EQ_INT(acore_v2c(a->a) ? (int)v2c_demand(acore_v2c(a->a))->tier : -1, V2_TIER_NOBODY);
@@ -3071,8 +3071,7 @@ static unsigned corrected(v2_filter *f, const v2_motion *m)
 
 static void flight_hand(flight *f, const oa_own *o, double late)
 {
-    double at = f->clock + late;
-    uint64_t us = (uint64_t)(at * 1e6);
+    uint64_t us = (uint64_t)((f->clock + late) * 1e6);
     v2_motion was = f->m;
     T_EQ_INT(track_feed(&f->t, o, us, (uint32_t)(us / 1000u), &f->m), 0);
     f->raw = f->m;
@@ -4225,8 +4224,8 @@ static void test_resume_file(void)
                                            "check ", "token "};
         for (i = 0; i < sizeof keys / sizeof keys[0]; i++) {
             char cut[ASTATE_RESUME_MAX];
-            const char *at = strstr(text, keys[i]), *nl = strchr(at, '\n');
-            size_t a = (size_t)(at - text);
+            const char *key = strstr(text, keys[i]), *nl = strchr(key, '\n');
+            size_t a = (size_t)(key - text);
             memcpy(cut, text, a);
             memcpy(cut + a, nl + 1, strlen(nl + 1) + 1u);
             T_EQ_INT(astate_resume_parse(cut, strlen(cut), &y), -1);

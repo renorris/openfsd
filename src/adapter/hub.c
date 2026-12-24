@@ -1024,7 +1024,7 @@ int hub_set_own(hub *h, const oa_own *own, uint64_t now)
         return -1;
     memset(&o, 0, sizeof o);
     memcpy(&o, own, theirs(own->size, HUB_FIRST(oa_own, reserved), sizeof o));
-    if (!isfinite(o.lat) || !isfinite(o.lon) || !isfinite(o.alt_ft) || o.lat < -90.0 || o.lat > 90.0)
+    if (!track_finite(o.lat) || !track_finite(o.lon) || !track_finite(o.alt_ft) || o.lat < -90.0 || o.lat > 90.0)
         return -1;
     mutex_lock(&h->mu);
     if (h->own_new && h->own_gen == h->mine && h->own.teleported)
@@ -1066,7 +1066,7 @@ int hub_set_controller(hub *h, const oa_controller *in)
         if (c.freq_khz[i] == 0 || c.freq_khz[i] > V2_MAX_FREQ_KHZ)
             return -1;
     for (i = 0; i < c.ncentres; i++)
-        if (!isfinite(c.lat[i]) || !isfinite(c.lon[i]) || c.lat[i] < -90.0 || c.lat[i] > 90.0 || c.lon[i] < -360.0 ||
+        if (!track_finite(c.lat[i]) || !track_finite(c.lon[i]) || c.lat[i] < -90.0 || c.lat[i] > 90.0 || c.lon[i] < -360.0 ||
             c.lon[i] > 360.0)
             return -1;
     mutex_lock(&h->mu);

@@ -25,7 +25,7 @@ typedef struct {
 } rbits;
 static unsigned bit(rbits *r)
 {
-    unsigned v = r->at < r->n * 8u ? r->p[r->at / 8u] >> (r->at % 8u) & 1u : 0;
+    unsigned v = r->at < r->n * 8u ? (unsigned)r->p[r->at / 8u] >> (r->at % 8u) & 1u : 0u;
     r->at++;
     return v;
 }
@@ -196,7 +196,7 @@ static void test_ico(void)
                     o[1] = q[1];
                     o[2] = q[0];
                     o[3] = q[3];
-                    masks += (m[x / 8u] >> (7u - x % 8u) & 1u) != (o[3] < 128);
+                    masks += ((m[x / 8u] >> (7u - x % 8u) & 1) != 0) != (o[3] < 128) ? 1u : 0u;
                 }
             T_EQ_INT(masks, 0);
         }

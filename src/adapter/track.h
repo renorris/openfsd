@@ -7,6 +7,8 @@
 #ifndef OPENFSD_ADAPTER_TRACK_H
 #define OPENFSD_ADAPTER_TRACK_H
 
+#include <float.h>
+#include <math.h>
 #include <stdint.h>
 
 #include "adapter/adapter.h"
@@ -14,6 +16,13 @@
 #include "v2/motion.h"
 
 #define TRACK_HISTORY 32u
+
+/* Neither infinite nor NaN. Not isfinite(): with some of mingw's headers that is
+ * a macro that converts to float, and the compiler warns. */
+static inline int track_finite(double v)
+{
+    return fabs(v) <= DBL_MAX;
+}
 
 typedef struct {
     uint64_t t;                 /* us */
