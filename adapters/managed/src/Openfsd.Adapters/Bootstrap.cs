@@ -48,12 +48,24 @@ namespace Openfsd.Adapters
         {
             string dir = Path.GetDirectoryName(typeof(Bootstrap).Assembly.Location);
             AppDomain.CurrentDomain.AssemblyResolve += (o, e) => Resolve(new AssemblyName(e.Name), dir, AppDomain.CurrentDomain.GetAssemblies());
+            AppDomain.CurrentDomain.TypeResolve += (o, e) => Patched(e.Name, AppDomain.CurrentDomain.GetAssemblies());
         }
 
-        // This assembly, Harmony and the glue are loaded from the adapter's directory (load-from context),
+        // Where Harmony keeps its list of what is patched, for every copy of it in the process. A plug-in
+        // that brings a copy must find the list that ours has begun. Harmony 2.2 to 2.3 looks for it by the
+        // type's name alone, which finds nothing, and would begin a second list: where it then hooked a method
+        // that we hook, ours would be gone, and our own list would still show it. This event is the
+        // last question before that. Older and newer versions look through all assemblies by themselves.
+        internal static Assembly Patched(string type, Assembly[] loaded)
+        {
+            const string list = "HarmonySharedState";
+            return type == list ? loaded.FirstOrDefault(a => a.GetName().Name == list) : null;
+        }
+
+        // This assembly, our Harmony and the glue are loaded from the adapter's directory (load-from context),
         // outside the domain's application base, so requests by name that nobody else can answer end here: with
         // the file beside this assembly, or with what is loaded already. Never with an older version than
-        // was asked for: a plug-in of the client may bring a newer Harmony than ours.
+        // was asked for: a plug-in of the client may bring a newer copy of a library than another one.
         internal static Assembly Resolve(AssemblyName want, string dir, Assembly[] loaded)
         {
             string f = Path.Combine(dir, want.Name + ".dll");

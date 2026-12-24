@@ -5,7 +5,8 @@
 // directory it is given (its first argument), then quits after the seconds in its second (20). With a third,
 // "restart", it first starts itself again, once, and closes; with "restart-catch" it does so in a catch
 // block and stays; with "press" it disconnects once online and presses Connect again and again; with
-// "settings" it only writes its user settings.
+// "settings" it only writes its user settings. SAMPLE_CLIENT_PLUGIN names a plug-in to load
+// (tests/SamplePlugin).
 using System;
 using System.Collections.Generic;
 using System.Configuration;
@@ -23,19 +24,25 @@ namespace SampleClient
         public event Action Connected;
         public event Action<string> Disconnected;
 
-        public void Connect(string callsign)
+        // A method that only throws is one that older versions of Harmony cannot hook.
+        private static void Reached()
         {
             throw new InvalidOperationException("the sample client reached its own network code");
+        }
+
+        public void Connect(string callsign)
+        {
+            Reached();
         }
 
         public void Disconnect()
         {
-            throw new InvalidOperationException("the sample client reached its own network code");
+            Reached();
         }
 
         public void SendText(string to, string text)
         {
-            throw new InvalidOperationException("the sample client reached its own network code");
+            Reached();
         }
 
         public void OnAppeared(string cs) { Appeared?.Invoke(cs); }
@@ -120,7 +127,7 @@ namespace SampleClient
             }
         }
 
-        private void Press()
+        public void Press()
         {
             Say("press");
             Try(() => Net.Connect("SMP1"));
@@ -225,6 +232,10 @@ namespace SampleClient
                     else
                         AppDomain.CurrentDomain.DomainUnload += late;
                 }
+                string plugin = Environment.GetEnvironmentVariable("SAMPLE_CLIENT_PLUGIN");
+                if (!string.IsNullOrEmpty(plugin))
+                    System.Reflection.Assembly.LoadFrom(plugin).GetType("SamplePlugin.Plugin").GetMethod("Start")
+                        .Invoke(null, new object[] { (Action<string>)(s => File.AppendAllText(log, s + Environment.NewLine)) });
                 Application.Run(new MainForm(log, args.Length > 1 ? double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 20, restart, what == "press"));
             }
             return 7;

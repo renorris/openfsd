@@ -78,6 +78,7 @@ debug=(-p:DebugType=none -p:DebugSymbols=false)
 [ "$symbols" = 0 ] || debug=(-p:DebugType=portable -p:DebugSymbols=true)
 debug+=("-p:PathMap=$glue_dir=/glue%2C$root=/openfsd")
 
+bash "$here/harmony/build.sh"
 "$DOTNET" restore "$here/src/Openfsd.Adapters.Launcher/Openfsd.Adapters.Launcher.csproj" --locked-mode -v:quiet
 "$DOTNET" build "$here/src/Openfsd.Adapters.Launcher/Openfsd.Adapters.Launcher.csproj" -c Release --no-restore --no-incremental -nologo -v:quiet \
     "${debug[@]}" -p:AdapterId="$id" -p:AdapterProgram="$program" -p:AdapterRid="win7-$arch" -p:Version="$version"
@@ -94,7 +95,7 @@ glue_build "$glue" "$work/glue"
 [ -f "$work/glue/bin/Openfsd.Adapter.$id.dll" ] || { echo "build.sh: $glue did not build Openfsd.Adapter.$id.dll" >&2; exit 1; }
 
 check_bits "$launcher/$program.exe"
-cp "$launcher/$program.exe" "$launcher/$program.exe.config" "$launcher/Openfsd.Adapters.dll" "$launcher/0Harmony.dll" "$out/"
+cp "$launcher/$program.exe" "$launcher/$program.exe.config" "$launcher/Openfsd.Adapters.dll" "$launcher/Openfsd.Harmony.dll" "$out/"
 cp "$work"/glue/bin/*.dll "$out/"
 cp "$lib" "$out/openfsd_adapter.dll"
 if [ "$symbols" = 1 ]; then

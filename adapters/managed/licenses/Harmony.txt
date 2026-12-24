@@ -21,7 +21,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-0Harmony.dll includes MonoMod.Core and its dependencies:
+Openfsd.Harmony.dll is 0Harmony.dll of Harmony 2.3.3 (https://github.com/pardeike/Harmony) under
+another name and with two empty lists added to its record of patches, for use beside other versions.
+It includes MonoMod.Core and its dependencies:
 
 == MonoMod
 

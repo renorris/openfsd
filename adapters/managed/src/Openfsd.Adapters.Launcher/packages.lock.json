@@ -11,21 +11,13 @@
           "Microsoft.NETFramework.ReferenceAssemblies.net472": "1.0.3"
         }
       },
-      "Lib.Harmony": {
-        "type": "Transitive",
-        "resolved": "2.3.3",
-        "contentHash": "qxO8d2q7luoY8mTfCStQFOgRSd3dWZSS0Ffi5nrjX4qFkZxEBAEvNh5b/ZejTl2kY0fJs62LmfRJkBBTeiuuyQ=="
-      },
       "Microsoft.NETFramework.ReferenceAssemblies.net472": {
         "type": "Transitive",
         "resolved": "1.0.3",
         "contentHash": "0E7evZXHXaDYYiLRfpyXvCh+yzM2rNTyuZDI+ZO7UUqSc6GfjePiXTdqJGtgIKUwdI81tzQKmaWprnUiPj9hAw=="
       },
       "openfsd.adapters": {
-        "type": "Project",
-        "dependencies": {
-          "Lib.Harmony": "[2.3.3, 2.3.3]"
-        }
+        "type": "Project"
       }
     },
     ".NETFramework,Version=v4.7.2/win7-x64": {},

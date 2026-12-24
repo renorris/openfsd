@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- TEST ONLY: a plug-in of SampleClient that brings its own Harmony, -p:PluginHarmony=VERSION. ci.sh
+       builds it with an older one than ours and with newer ones. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <OutputType>Library</OutputType>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <AssemblyName>SamplePlugin</AssemblyName>
+    <RootNamespace>SamplePlugin</RootNamespace>
+    <DebugType>none</DebugType>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony" Version="[$(PluginHarmony)]" />
+    <Reference Include="SampleClient"><HintPath>..\SampleClient\bin\$(Configuration)\SampleClient.exe</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Windows.Forms" />
+  </ItemGroup>
+</Project>
