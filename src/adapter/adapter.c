@@ -44,7 +44,8 @@ struct oa {
     int have_state;
 };
 
-/* The log lines of the process go to the oldest adapter with a callback. */
+/* The log lines of the process go to the oldest adapter with a callback. The
+ * list has a lock of its own: code under process_lock logs. */
 #define MAX_LOGS 8u
 static oa *g_logs[MAX_LOGS];
 static size_t g_nlogs;
@@ -75,27 +76,27 @@ static void set_err(char *err, size_t cap, const char *msg)
 static void log_to_client(void *ud, log_level lvl, const char *line)
 {
     (void)ud;
-    process_lock();
+    process_log_lock();
     if (g_nlogs > 0)
         g_logs[0]->cfg.log(g_logs[0]->cfg.ud, (int32_t)lvl, line);
-    process_unlock();
+    process_log_unlock();
 }
 
 static void log_add(oa *k)
 {
-    process_lock();
+    process_log_lock();
     if (g_nlogs < MAX_LOGS) {
         g_logs[g_nlogs++] = k;
         if (g_nlogs == 1)
             log_set_sink(log_to_client, NULL);
     }
-    process_unlock();
+    process_log_unlock();
 }
 
 static void log_remove(const oa *k)
 {
     size_t i;
-    process_lock();
+    process_log_lock();
     for (i = 0; i < g_nlogs && g_logs[i] != k; i++) {
     }
     if (i < g_nlogs) {
@@ -104,7 +105,7 @@ static void log_remove(const oa *k)
         if (g_nlogs == 0)
             log_set_sink(NULL, NULL);
     }
-    process_unlock();
+    process_log_unlock();
 }
 
 /* ---- the core's hooks (the library's thread) ------------------------------------- */
