@@ -29,7 +29,7 @@ cleanup() {
 trap cleanup EXIT
 
 wait_web() { for _ in $(seq 60); do curl -fsS -o /dev/null "$WEB/login" 2>/dev/null && return 0; sleep 1; done; fail "no website"; }
-wait_fsd() { for _ in $(seq 60); do (exec 3<>/dev/tcp/127.0.0.1/6809 && head -c 3 <&3 | grep -q DI) 2>/dev/null && return 0; sleep 1; done; fail "no FSD server"; }
+wait_fsd() { for _ in $(seq 60); do (exec 3<>/dev/tcp/127.0.0.1/6809 && grep -q DI < <(head -c 3 <&3)) 2>/dev/null && return 0; sleep 1; done; fail "no FSD server"; }
 # the old volume's files, as they are on disk
 old_sums() { docker run --rm -v "${P}_sqlite:/old:ro" --entrypoint sh "$image" -c 'cd /old && sha256sum openfsd.db openfsd.db-wal 2>/dev/null'; }
 

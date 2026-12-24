@@ -22,6 +22,8 @@ if command -v shellcheck >/dev/null 2>&1; then
 else
     echo "ctl-check: shellcheck not installed: lint skipped" >&2
 fi
+# grep -q ends at the first match, and with pipefail the pipe then fails although the line was there
+grep -nE '[^|]\| *(as_root )?grep -[a-zA-Z]*q' "$S" tests/upgrade/*.sh && fail "a pipe into grep -q: use grep -q ... < <(...)"
 
 # ---- settings catalog <-> the server's environment variables ------------------
 # Variables of the server (not of the client, link or GUI, nor debugging aids).
@@ -94,6 +96,20 @@ t_eq "$(ver_cmp v2.0.0-rc.1 v2.0.0)" -1 "ver_cmp prerelease"
 t_eq "$(ver_cmp v2.0.0-rc.2 v2.0.0-rc.10)" -1 "ver_cmp prerelease numbers"
 t_eq "$(ver_cmp v1.0-beta.9-385-ga5dec1d-dirty v1.0.0)" -1 "ver_cmp checkout below releases"
 t_eq "$(ver_cmp dev v0.0.1)" -1 "ver_cmp dev"
+# an older server's DATABASE_SOURCE_NAME, in the forms its Go driver took
+dsn() { dsn_pg_env "$1" | LC_ALL=C sort | tr '\n' '|'; }
+t_eq "$(dsn 'postgres://fsd:p%40ss%3A%2F@db.example.org:5433/net?sslmode=disable')" \
+    'PGDATABASE=net|PGHOST=db.example.org|PGPASSWORD=p@ss:/|PGPORT=5433|PGSSLMODE=disable|PGUSER=fsd|' "database address, percent-encoded"
+t_eq "$(dsn 'postgresql://fsd@db/net')" 'PGDATABASE=net|PGHOST=db|PGUSER=fsd|' "database address without a password"
+t_eq "$(dsn 'postgres://fsd:a:b@[2001:db8::1]:5433/net')" 'PGDATABASE=net|PGHOST=2001:db8::1|PGPASSWORD=a:b|PGPORT=5433|PGUSER=fsd|' "database address, IPv6"
+t_eq "$(dsn 'postgres:///net?host=/run/postgresql&user=fsd')" 'PGDATABASE=net|PGHOST=/run/postgresql|PGUSER=fsd|' "database address, a socket"
+t_eq "$(dsn "host=127.0.0.1 port=5432  user=fsd password='it\\'s a \\\\ %40' dbname = net sslmode=disable")" \
+    "PGDATABASE=net|PGHOST=127.0.0.1|PGPASSWORD=it's a \\ %40|PGPORT=5432|PGSSLMODE=disable|PGUSER=fsd|" "database words, quoted"
+t_eq "$(dsn "user=fsd password='' dbname=net")" 'PGDATABASE=net|PGPASSWORD=|PGUSER=fsd|' "database words, empty password"
+dsn_pg_env nonsense >/dev/null && fail "something that is no database address is taken for one"
+need src/main.c '"--once"' "openfsd migrate --once"
+need src/main.c '"--set"' "openfsd migrate --set"
+need src/main.c '"--json"' "openfsd migrate --json"
 # development builds (tools/dev-version.sh): between the releases around them
 t_eq "$(ver_cmp v2.0.0-dev.9 v2.0.0-dev.10)" -1 "ver_cmp dev builds count up"
 t_eq "$(ver_cmp v2.0.0-dev.99 v2.0.0-rc.1)" -1 "ver_cmp dev build below rc"
