@@ -2413,7 +2413,7 @@ typedef struct {
     int gone;                     /* no frames for this many s */
     int off;                      /* the server cannot be reached meanwhile, s */
     int crash;                    /* the program starts anew and resumes */
-    int turns;                    /* banks to and fro from then on: updates as often as it may */
+    int turns;                    /* banks to and fro from then on, so fast: updates as often as it may */
     int lossy;                    /* a tenth of all packets is lost: one may be refused, never a series */
     int marks;                    /* most jumps others may see; -1: any, and the place may be off (the speeds were) */
     int loose;                    /* the place may be off, though */
@@ -2440,8 +2440,8 @@ static void stunts(double t, oa_own *o)
         o->teleported = act->flag == 1 && el < 0.05;
         o->paused = act->flag == 2;
         if (act->turns) {
-            o->bank = 40.0 * sin(el);
-            o->bank_rate = 40.0 * cos(el);
+            o->bank = 40.0 * sin(act->turns * el);
+            o->bank_rate = 40.0 * act->turns * cos(act->turns * el);
         }
     }
 }
@@ -2503,16 +2503,16 @@ static void test_jumps(void)
         {.name = "20 km away on the ground", .ground = 1, .east_m = 20000, .marks = 1},
         {.name = "up while the server cannot be reached", .up_ft = 10000, .off = 14, .marks = 1},
         {.name = "20 km away while the server cannot be reached", .east_m = 20000, .off = 14, .marks = 1},
-        {.name = "slewed sideways at 500 m/s", .slew_n = 500, .marks = -1},
-        {.name = "slewed up at 200 m/s", .slew_u = 200, .marks = -1},
+        {.name = "slewed sideways at 500 m/s", .slew_n = 500, .marks = 1, .loose = 1},
+        {.name = "slewed up at 200 m/s", .slew_u = 200, .marks = 1},
         {.name = "falls through the ground at 250 m/s", .ground = 1, .slew_u = -250, .loose = 1},
         {.name = "falls from 4 km and through the ground", .slew_u = -250, .loose = 1},
-        {.name = "4 times the rate", .rate = 4, .marks = -1},
+        {.name = "4 times the rate", .rate = 4, .marks = 1},
         {.name = "16 times the rate", .rate = 16, .marks = -1},
         {.name = "16 times the rate, and packets are lost", .rate = 16, .lossy = 1, .marks = -1},
-        {.name = "half the rate", .rate = 0.5, .marks = -1},
+        {.name = "half the rate", .rate = 0.5},
         {.name = "paused, and it says so", .rate = 0.0001, .flag = 2, .marks = 0},
-        {.name = "paused, and it does not", .rate = 0.0001, .marks = -1},
+        {.name = "paused, and it does not", .rate = 0.0001},
         {.name = "no frames for 20 s, then as if nothing were", .gone = 20, .marks = 1},
         {.name = "a new flight: 20 s nothing, then on the ground elsewhere", .gone = 20, .east_m = -30000,
          .up_ft = -12900, .marks = 1},
@@ -2824,6 +2824,333 @@ static void test_track(void)
         T_EQ_INT(track_squawk_in(1280, &c), -1);
         T_EQ_INT(track_squawk_in(-1, &c), -1);
     }
+}
+
+/* ---- the simulator's speeds and its positions ---------------------------------------------------- */
+
+/* An aircraft in a simulator with an earth of its own. */
+typedef struct {
+    double a, b;               /* the earth's radii, m; a == b: a sphere */
+    double lat, lon, alt;      /* degrees, m */
+    double course, v, vu;      /* degrees, m/s */
+    double turn;               /* degrees/s */
+    int axes;                  /* the speeds are along the axes of a point on a sphere: */
+    double axes_lat, axes_lon;
+} craft;
+
+static void craft_fly(craft *w, double dt)
+{
+    double left = dt, h, s, r, n, e, lat;
+    while (left > 1e-9) {
+        h = left > 0.05 ? 0.05 : left;
+        left -= h;
+        w->course += w->turn * h / 2.0;
+        s = 1.0 - (1.0 - w->b * w->b / (w->a * w->a)) * sin(w->lat * DEG) * sin(w->lat * DEG);
+        r = w->a / sqrt(s);
+        n = w->v * cos(w->course * DEG) * h / (r * w->b * w->b / (w->a * w->a) / s + w->alt);
+        e = w->v * sin(w->course * DEG) * h / (r + w->alt);
+        lat = w->lat;
+        w->lat += n / DEG;
+        w->lon += e / cos((lat + w->lat) / 2.0 * DEG) / DEG;
+        w->alt += w->vu * h;
+        w->course += w->turn * h / 2.0;
+    }
+}
+
+/* What it hands over. */
+static void craft_frame(const craft *w, oa_own *o)
+{
+    double n = w->v * cos(w->course * DEG), e = w->v * sin(w->course * DEG), u = w->vu;
+    memset(o, 0, sizeof *o);
+    o->size = sizeof *o;
+    o->have_velocity = 1;
+    o->lat = w->lat;
+    o->lon = remainder(w->lon, 360.0);
+    o->alt_ft = w->alt / 0.3048;
+    o->heading = fmod(w->course + 360.0, 360.0);
+    if (w->axes) {
+        double la = w->lat * DEG, l0 = w->axes_lat * DEG, d = (w->lon - w->axes_lon) * DEG;
+        double out = u * cos(la) - n * sin(la); /* from the earth's axis, at the aircraft */
+        double x = out * cos(d) - e * sin(d), z = n * cos(la) + u * sin(la);
+        e = out * sin(d) + e * cos(d);
+        n = z * cos(l0) - x * sin(l0);
+        u = z * sin(l0) + x * cos(l0);
+    }
+    o->vn = n;
+    o->ve = e;
+    o->vu = u;
+}
+
+typedef struct {
+    craft w;
+    track t;
+    v2_motion m, raw;          /* raw: with the speeds as they were given */
+    v2_filter f, fraw;
+    unsigned sent, sentraw;    /* corrections: not counting refreshes */
+    sim rng;
+    double clock, late, rate;  /* s; how late frames arrive at most, s; of the simulator */
+    double accel;              /* the largest between two frames, m/s^2 */
+} flight;
+
+static void flight_start(flight *f, double a, double b, double lat, double alt, double course, double v, uint64_t seed)
+{
+    v2_demand d;
+    memset(f, 0, sizeof *f);
+    f->w.a = a;
+    f->w.b = b;
+    f->w.lat = lat;
+    f->w.lon = 179.9; /* across the date line, some of them */
+    f->w.alt = alt;
+    f->w.course = course;
+    f->w.v = v;
+    f->clock = 100.0;
+    f->late = 0.010;
+    f->rate = 1.0;
+    track_init(&f->t);
+    sim_init(&f->rng, seed);
+    v2_demand_default(V2_TIER_C, 0, &d);
+    v2_filter_init(&f->f, NULL);
+    v2_filter_init(&f->fraw, NULL);
+    v2_filter_set_demand(&f->f, &d);
+    v2_filter_set_demand(&f->fraw, &d);
+}
+
+static unsigned corrected(v2_filter *f, const v2_motion *m)
+{
+    v2_motion out;
+    unsigned why = v2_filter_step(f, m, &out);
+    if (why)
+        v2_filter_commit(f, &out);
+    return (why & (V2_TRIG_DIVERGE | V2_TRIG_LOOKAHEAD)) != 0;
+}
+
+static void flight_hand(flight *f, const oa_own *o, double late)
+{
+    double at = f->clock + late;
+    uint64_t us = (uint64_t)(at * 1e6);
+    v2_motion was = f->m;
+    T_EQ_INT(track_feed(&f->t, o, us, (uint32_t)(us / 1000u), &f->m), 0);
+    f->raw = f->m;
+    f->raw.vn = (int32_t)lround(o->vn * 100.0);
+    f->raw.ve = (int32_t)lround(o->ve * 100.0);
+    f->raw.vu = (int32_t)lround(o->vu * 100.0);
+    if (was.t0 != 0 && f->w.turn == 0.0) {
+        double a = hypot(hypot(f->m.vn - was.vn, f->m.ve - was.ve), f->m.vu - was.vu) / 100.0 * 30.0;
+        f->accel = a > f->accel ? a : f->accel;
+    }
+    f->sent += corrected(&f->f, &f->m);
+    f->sentraw += corrected(&f->fraw, &f->raw);
+}
+
+/* How far the place m says for 9 s from now is off the one the aircraft then
+ * has, by the clock: along its way there and across, on the map and in height. */
+static double ahead(const flight *f, const v2_motion *m)
+{
+    craft w = f->w;
+    v2_pose p;
+    double n, e, u;
+    craft_fly(&w, 9.0 * f->rate);
+    v2_model(m, m->t0 + 9000u, &p);
+    offset_m(p.lat * (360.0 / 4294967296.0) - 90.0, 0.0, w.lat, 0.0, &n, &e);
+    e = remainder(p.lon * (360.0 / 4294967296.0) - w.lon, 360.0) * M_DEG * cos(w.lat * DEG);
+    u = p.alt / 100.0 - w.alt;
+    return hypot(hypot(n, e), u);
+}
+
+/* Flies on for secs; the worst forecast of its frames, one each second. */
+static double flight_go(flight *f, double secs, double *raw)
+{
+    double worst = 0.0, x;
+    unsigned i, n = (unsigned)(secs * 30.0 + 0.5);
+    oa_own o;
+    if (raw != NULL)
+        *raw = 0.0;
+    for (i = 0; i < n; i++) {
+        craft_fly(&f->w, f->rate / 30.0);
+        f->clock += 1.0 / 30.0;
+        craft_frame(&f->w, &o);
+        if (f->w.turn != 0.0)
+            o.yaw_rate = f->w.turn;
+        flight_hand(f, &o, sim_uniform(&f->rng) * f->late);
+        if (i % 30u != 29u)
+            continue;
+        x = ahead(f, &f->m);
+        worst = x > worst ? x : worst;
+        x = ahead(f, &f->raw);
+        if (raw != NULL && x > *raw)
+            *raw = x;
+    }
+    return worst;
+}
+
+#define WGS84 6378137.0, 6356752.314
+#define SPHERE(r) (r), (r)
+
+static void test_speeds(void)
+{
+    static const struct {
+        double a, b, off; /* what the speeds as given are off by at least, in 9 s at 250 kt */
+    } EARTHS[] = {{WGS84, 0.8}, {SPHERE(6378145.0), 1.2}, {SPHERE(6371000.0), 0.0}};
+    static const double LATS[] = {0.0, 53.42, 70.0}, ALTS[] = {100.0, 10668.0};
+    flight f;
+    double raw, d, start;
+    unsigned e, la, al, c, i;
+
+    T_CASE("adapter: others see an aircraft go where its simulator takes it, whatever earth that has");
+    for (e = 0; e < 3; e++)
+        for (la = 0; la < 3; la++)
+            for (al = 0; al < 2; al++)
+                for (c = 0; c < 4; c++) {
+                    flight_start(&f, EARTHS[e].a, EARTHS[e].b, LATS[la], ALTS[al], c * 90.0, 128.6, 100u * e + 10u * la + c);
+                    d = flight_go(&f, 20.0, &raw);
+                    T_ASSERT(d <= raw + 0.3); /* never worse than with the speeds as given */
+                    T_ASSERT(f.accel < 0.65); /* and no step in them: 2 cm/s from frame to frame */
+                    d = flight_go(&f, 40.0, &raw);
+                    T_ASSERT(d < 0.3);
+                    T_ASSERT(raw >= EARTHS[e].off);
+                    sim_free(&f.rng);
+                }
+
+    T_CASE("adapter: an even flight needs no corrections");
+    flight_start(&f, WGS84, 53.42, 10668.0, 90.0, 247.0, 7);
+    f.late = 0.004; /* the filter itself looks ahead by one frame's error, and so takes more for a drift */
+    (void)flight_go(&f, 20.0, NULL);
+    f.sent = f.sentraw = 0;
+    (void)flight_go(&f, 120.0, NULL);
+    T_EQ_INT((int)f.sent, 0);
+    T_ASSERT(f.sentraw >= 10u);
+    sim_free(&f.rng);
+
+    T_CASE("adapter: a simulator whose axes are turned and tilted, and move");
+    for (c = 0; c < 8; c++) {
+        flight_start(&f, SPHERE(6378145.0), 53.42, 1000.0, c * 45.0, 128.6, c);
+        f.w.axes = 1; /* turned by 1 degree, tilted by 0.7 to the east and 0.7 to the north */
+        f.w.axes_lat = 52.72;
+        f.w.axes_lon = 178.65;
+        (void)flight_go(&f, 20.0, NULL);
+        d = flight_go(&f, 40.0, &raw);
+        T_ASSERT(d < 0.8 && raw > 15.0);
+        f.w.axes_lon = 180.15;
+        (void)flight_go(&f, 16.0, NULL);
+        d = flight_go(&f, 40.0, &raw);
+        T_ASSERT(d < 0.8 && raw > 2.0);
+        sim_free(&f.rng);
+    }
+
+    T_CASE("adapter: a turn takes the correction along");
+    for (e = 0; e < 2; e++) {
+        flight_start(&f, EARTHS[e].a, EARTHS[e].b, 53.42, 1000.0, 90.0, 128.6, 3);
+        f.w.axes = e == 1;
+        f.w.axes_lat = 53.12;
+        f.w.axes_lon = 178.9;
+        (void)flight_go(&f, 40.0, NULL);
+        f.w.turn = -3.0;
+        (void)flight_go(&f, 30.0, NULL);
+        f.w.turn = 0.0;
+        d = flight_go(&f, 15.0, &raw);
+        T_ASSERT(d < (e == 0 ? 2.0 : 6.0));
+        d = flight_go(&f, 20.0, &raw);
+        T_ASSERT(d < 0.5);
+        sim_free(&f.rng);
+    }
+
+    T_CASE("adapter: a simulator that is too slow, or runs at twice the rate, is shown by the clock");
+    for (i = 0; i < 2; i++) {
+        flight_start(&f, WGS84, 53.42, 1000.0, 90.0, 128.6, 11 + i);
+        (void)flight_go(&f, 30.0, NULL);
+        f.rate = i ? 2.0 : 0.9;
+        (void)flight_go(&f, 3.0, NULL);
+        d = flight_go(&f, 27.0, &raw);
+        T_ASSERT(d < 5.0 && raw > 100.0);
+        f.rate = 1.0;
+        (void)flight_go(&f, 3.0, NULL);
+        T_ASSERT(flight_go(&f, 10.0, NULL) < 5.0);
+        T_ASSERT(flight_go(&f, 20.0, NULL) < 0.3);
+        f.rate = i ? 2.0 : 0.9; /* and lands so: the next flight does not begin with that */
+        (void)flight_go(&f, 10.0, NULL);
+        {
+            oa_own o;
+            craft_frame(&f.w, &o);
+            o.on_ground = 1;
+            o.vu = 0.0;
+            f.clock += 1.0 / 30.0;
+            flight_hand(&f, &o, 0.010);
+            T_ASSERT(f.m.vn == f.raw.vn && f.m.ve == f.raw.ve);
+        }
+        sim_free(&f.rng);
+    }
+
+    T_CASE("adapter: a stutter, a late frame and a pause do not make it swing");
+    for (e = 0; e < 3; e += 2)
+        for (i = 0; i < 4; i++) {
+            oa_own o;
+            unsigned k, j;
+            flight_start(&f, EARTHS[e].a, EARTHS[e].b, 53.42, 1000.0, 90.0, 128.6, 20 + i);
+            (void)flight_go(&f, 30.0, NULL);
+            for (k = 0; k < 5; k++) {
+                if (i == 0) { /* the simulator stops for 0.3 s */
+                    f.clock += 0.3;
+                } else if (i == 1) { /* one frame takes 0.28 s to get here, the others behind it are lost */
+                    f.clock += 1.0 / 30.0;
+                    craft_fly(&f.w, 1.0 / 30.0);
+                    craft_frame(&f.w, &o);
+                    flight_hand(&f, &o, 0.277);
+                    craft_fly(&f.w, 9.0 / 30.0);
+                    f.clock += 9.0 / 30.0;
+                } else { /* paused for 5 s; one of them says so, the other gives its speeds on */
+                    for (j = 0; j < 150; j++) {
+                        craft_frame(&f.w, &o);
+                        o.paused = i == 2;
+                        f.clock += 1.0 / 30.0;
+                        flight_hand(&f, &o, sim_uniform(&f.rng) * f.late);
+                    }
+                    T_ASSERT(abs(f.m.vn) < 100 && abs(f.m.ve) < 100); /* others see it stand */
+                }
+                f.accel = 0.0;
+                start = i == 3 ? 3.0 : 0.0;
+                (void)flight_go(&f, start, NULL);
+                d = flight_go(&f, 9.0 - start, &raw);
+                T_ASSERT(d < (i == 3 ? 2.5 : 0.5));
+                if (i < 2)
+                    T_ASSERT(f.accel < 0.65);
+            }
+            sim_free(&f.rng);
+        }
+
+    for (i = 0; i < 20; i++) { /* it sticks again and again, not evenly: no speed is right, so none is made up */
+        unsigned k;
+        if (i == 0) {
+            flight_start(&f, WGS84, 53.42, 1000.0, 90.0, 128.6, 30);
+            (void)flight_go(&f, 30.0, NULL);
+            f.accel = 0.0;
+        }
+        for (k = 0; k < 3; k++) {
+            (void)flight_go(&f, 0.4 + 0.4 * sim_uniform(&f.rng), NULL);
+            f.clock += 0.1;
+        }
+    }
+    T_ASSERT(f.accel < 0.65);
+    (void)flight_go(&f, 7.0, NULL);
+    T_ASSERT(flight_go(&f, 10.0, NULL) < 0.5);
+    sim_free(&f.rng);
+
+    T_CASE("adapter: the date line is no jump");
+    flight_start(&f, WGS84, 53.42, 1000.0, 90.0, 128.6, 41);
+    f.w.lon = 180.0 - 128.6 * 3.0 / (M_DEG * cos(53.42 * DEG)); /* there in 3 s */
+    (void)flight_go(&f, 7.0, NULL);
+    T_ASSERT(f.m.ve != f.raw.ve); /* 5 s are enough, also with it in between */
+    T_ASSERT(flight_go(&f, 10.0, NULL) < 1.5);
+    T_ASSERT(flight_go(&f, 10.0, NULL) < 0.3);
+    sim_free(&f.rng);
+
+    T_CASE("adapter: moved elsewhere, it begins with the speeds as they are given");
+    flight_start(&f, WGS84, 53.42, 1000.0, 90.0, 128.6, 40);
+    (void)flight_go(&f, 30.0, NULL);
+    T_ASSERT(f.m.ve != f.raw.ve);
+    f.w.lat = 1.0;
+    (void)flight_go(&f, 0.1, NULL);
+    T_EQ_INT(f.m.ve, f.raw.ve);
+    sim_free(&f.rng);
 }
 
 /* ---- a client that does not take its events ----------------------------------------------------- */
@@ -3754,6 +4081,7 @@ void suite_adapter(void)
     test_device();
     test_p2p();
     test_track();
+    test_speeds();
     test_jumps();
     test_smooth();
     test_clock();
