@@ -15,14 +15,17 @@ using HarmonyLib;
 
 namespace Openfsd.Adapters
 {
-    // The launcher's side of AdapterHost.RestartClient; lives in the launcher's domain.
+    // The launcher's side of an end of the client that the adapter brings about; lives in the launcher's domain.
     public abstract class ClientRestarter : MarshalByRefObject
     {
-        // The client will start again; its session logs off now.
-        public abstract void Starting();
+        // The client will end; its session logs off now.
+        public abstract void Ending();
 
         // It has logged off. Returns at once; the client's domain is unloaded soon after.
         public abstract void Restart(string password);
+
+        // The same, but it does not start again, and the user is told why.
+        public abstract void End(string why);
 
         public override object InitializeLifetimeService()
         {
@@ -37,7 +40,8 @@ namespace Openfsd.Adapters
         private ClientGlue glue;
         private Timer statusTimer;
         private string error;
-        private bool ended, restarting;
+        private bool ended, leaving;
+        private int lost;
         private readonly ManualResetEvent loggedOff = new ManualResetEvent(false);
 
         public Bootstrap()
@@ -134,7 +138,11 @@ namespace Openfsd.Adapters
                     log.Write(clientName + " crashed: " + e.ExceptionObject);
                     host.Session.Abandon();
                 };
-                statusTimer = new Timer(_ => WriteStatus(), null, 0, 1000);
+                statusTimer = new Timer(_ =>
+                {
+                    Look(restarter);
+                    WriteStatus();
+                }, null, 0, 1000);
                 return null;
             }
             catch (HookException e)
@@ -192,18 +200,63 @@ namespace Openfsd.Adapters
             }
         }
 
+        // A gate has lost its hooks (Gates.cs). The client's own code may have run since the last look, so
+        // putting them back is not enough: the client ends.
+        private void Look(ClientRestarter restarter)
+        {
+            string gate = Gates.Lost();
+            if (gate == null || Interlocked.Exchange(ref lost, 1) != 0)
+                return;
+            error = NetText.TakenOut(host.ClientName);
+            host.Log.Write("something else in this process took the hooks of " + gate + " away; the client ends");
+            try
+            {
+                Gates.PutBack();
+            }
+            catch (Exception e)
+            {
+                // It must not run without them, not even for its way out.
+                host.Log.Write("they cannot be put back: " + e);
+                ended = true;
+                var s = GetStatus();
+                s.Write(host.StateDir);
+                System.Diagnostics.Process.GetCurrentProcess().Kill();
+            }
+            host.Fail("a gate was taken away");
+            Leave("the client ends", restarter, () => restarter.End(error));
+            // Whoever took them may not be done yet. Until this domain is gone:
+            for (bool noted = false; ; Thread.Sleep(100))
+                try
+                {
+                    Gates.PutBack();
+                }
+                catch (Exception e) when (!(e is ThreadAbortException) && !noted)
+                {
+                    noted = true;
+                    host.Log.Write("putting hooks back: " + e);
+                }
+                catch (Exception e) when (!(e is ThreadAbortException))
+                {
+                }
+        }
+
+        private void Restart(ClientRestarter restarter)
+        {
+            Leave("the client starts again", restarter, () => restarter.Restart(host.Options.Password ?? ""));
+        }
+
         // On a thread of its own: .NET does not abort a thread that is in a catch or finally block, so a
         // caller waiting in one for its end would hold up the domain's.
-        private void Restart(ClientRestarter restarter)
+        private void Leave(string what, ClientRestarter restarter, Action then)
         {
             lock (ending)
             {
-                if (ended || restarting)
+                if (ended || leaving)
                     return;
-                restarting = true;
+                leaving = true;
             }
-            host.Log.Write("the client starts again");
-            restarter.Starting();
+            host.Log.Write(what);
+            restarter.Ending();
             new Thread(() =>
             {
                 try
@@ -215,8 +268,8 @@ namespace Openfsd.Adapters
                     host.Log.Write("logging off: " + e);
                 }
                 EndLoop();
-                restarter.Restart(host.Options.Password ?? "");
-            }) { Name = "restart", IsBackground = true }.Start();
+                then();
+            }) { Name = "end the client", IsBackground = true }.Start();
         }
 
         // The client's message loop ends, and with it, in most clients, the program, by its own way out. Aborting
@@ -235,8 +288,8 @@ namespace Openfsd.Adapters
 #endif
         }
 
-        // Log off and say so; once, however the client ends. Before a restart the last status is that of a
-        // client that is offline, not stopped. A second caller waits for the first.
+        // Log off and say so; once, however the client ends. When the launcher goes on after it (Leave), the
+        // last status from here is that of a client that is offline, not stopped. A second caller waits for the first.
         private void End()
         {
             bool first;
@@ -277,7 +330,7 @@ namespace Openfsd.Adapters
             lock (ending)
             {
                 var s = GetStatus();
-                s.Stopped = !restarting;
+                s.Stopped = !leaving;
                 s.Write(host.StateDir);
             }
         }

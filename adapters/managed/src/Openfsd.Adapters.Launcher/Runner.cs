@@ -23,7 +23,7 @@ namespace Openfsd.Adapters.Launcher
         private volatile Bootstrap boot;
         private AppDomain domain;
         private string[] args;
-        private volatile bool restarting;
+        private volatile bool leaving; // the adapter ends the client, and the process ends with that
 
         // Lets another process use the state directory; set by Program.
         public Action ReleaseState = () => { };
@@ -84,18 +84,18 @@ namespace Openfsd.Adapters.Launcher
             {
                 int rc = boot.Run(client.ProgramAssembly, args);
                 clientEnded.Set();
-                if (restarting) // the client asked for it and then ended by itself
-                    WaitForRestart();
+                if (leaving) // and then the client ended by itself
+                    WaitForTheEnd();
                 return rc;
             }
             catch (Exception e)
             {
-                if (restarting)
+                if (leaving)
                 {
                     // The domain was unloaded under this call.
                     if (e is ThreadAbortException)
                         Thread.ResetAbort();
-                    WaitForRestart();
+                    WaitForTheEnd();
                 }
                 return Program.Fail(o, client, Program.ExitAdapter, client.Name + " stopped: " + e.GetBaseException().Message);
             }
@@ -107,8 +107,8 @@ namespace Openfsd.Adapters.Launcher
 
         private readonly ManualResetEvent clientEnded = new ManualResetEvent(false);
 
-        // The restart ends the process, with the exit code of the new start.
-        private static void WaitForRestart()
+        // StartAgain or Stop ends the process.
+        private static void WaitForTheEnd()
         {
             ClientWindows.CloseMine();
             Thread.Sleep(Timeout.Infinite);
@@ -121,7 +121,7 @@ namespace Openfsd.Adapters.Launcher
             return rc != Program.ExitOk ? rc : Run();
         }
 
-        // AdapterHost.RestartClient, called in the client's domain.
+        // Called in the client's domain.
         private sealed class Restarter : ClientRestarter
         {
             private readonly Runner r;
@@ -131,9 +131,9 @@ namespace Openfsd.Adapters.Launcher
                 r = runner;
             }
 
-            public override void Starting()
+            public override void Ending()
             {
-                r.restarting = true;
+                r.leaving = true;
                 ClientWindows.Hide(r.OwnWindow);
             }
 
@@ -141,31 +141,57 @@ namespace Openfsd.Adapters.Launcher
             {
                 new Thread(() => r.StartAgain(password)) { Name = "restart", IsBackground = false }.Start();
             }
+
+            public override void End(string why)
+            {
+                new Thread(() => r.Stop(why)) { Name = "stop", IsBackground = false }.Start();
+            }
         }
 
-        // End the client by unloading its domain, so that nothing it holds (a mutex, a file, a port) is in
-        // the new one's way; then start this program again as it was started, wait for it and end like it.
+        // Unload the client's domain, so that nothing of it runs any more and nothing it holds (a mutex, a
+        // file, a port) is in a new one's way. False: something of it is still there.
+        private bool EndClient()
+        {
+            ClientWindows.Settle(OwnWindow, clientEnded);
+            for (int tries = 1; ; tries++)
+                try
+                {
+                    using (ClientWindows.Wake(OwnWindow))
+                        AppDomain.Unload(domain);
+                    return true;
+                }
+                catch (CannotUnloadAppDomainException e)
+                {
+                    // It gives up after ten seconds.
+                    if (tries < 2)
+                        continue;
+                    Program.Note(o, "the client did not end cleanly: " + e.Message);
+                    return false;
+                }
+        }
+
+        private void Stop(string why)
+        {
+            try
+            {
+                if (!EndClient())
+                    o.NoDialogs = true; // a message would keep what is left of it alive
+            }
+            catch (Exception e)
+            {
+                Program.Note(o, "ending the client: " + e);
+                o.NoDialogs = true;
+            }
+            Environment.Exit(Program.Fail(o, client, Program.ExitAdapter, why));
+        }
+
+        // End the client, then start this program again as it was started, wait for it and end like it.
         private void StartAgain(string password)
         {
             int rc = Program.ExitAdapter;
             try
             {
-                ClientWindows.Settle(OwnWindow, clientEnded);
-                for (int tries = 1; ; tries++)
-                    try
-                    {
-                        using (ClientWindows.Wake(OwnWindow))
-                            AppDomain.Unload(domain);
-                        break;
-                    }
-                    catch (CannotUnloadAppDomainException e)
-                    {
-                        // It gives up after ten seconds. What the client still holds would be in the new one's way.
-                        if (tries < 2)
-                            continue;
-                        Program.Note(o, "restart: the client did not end cleanly: " + e.Message);
-                        break;
-                    }
+                EndClient();
                 ReleaseState();
                 var a = Environment.GetCommandLineArgs().Skip(1).ToList();
                 int own = a.IndexOf("--");
@@ -196,9 +222,9 @@ namespace Openfsd.Adapters.Launcher
             Environment.Exit(rc);
         }
 
-        public bool Restarting
+        public bool Leaving
         {
-            get { return restarting; }
+            get { return leaving; }
         }
 
         public bool Running
