@@ -84,6 +84,8 @@ GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c sr
 GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c
 # the user's clients, the pure half: where each is, its row's words, requests from outside
 GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
+# input between two frames, in order
+GUI_CORE_SRC += src/gui/input.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 # The native client adapters' pure files (below): in the unit tests of every platform.
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o
@@ -511,7 +513,13 @@ CLIENTS_TEST_OBJ = $(BUILD)/tests/gui/clients.o $(BUILD)/src/gui/clients.o $(BUI
 $(BUILD)/clients-test: $(CLIENTS_TEST_OBJ) $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
 
-clients-check: $(BUILD)/clients-test
+# Input that comes faster than frames, on the real widgets (tests/gui/input.c); no display needed.
+$(BUILD)/tests/gui/input.o: ALL_CFLAGS += -isystem third_party/nuklear
+$(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUILD)/src/gui/input.o $(NK_OBJ) $(CLIENT_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+clients-check: $(BUILD)/clients-test $(BUILD)/input-test
+	$(BUILD)/input-test
 	bash tests/gui/clients.sh
 
 # The one change to the vendored GLFW (third_party/glfw/README.md).

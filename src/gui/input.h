@@ -1,0 +1,47 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* What the user does between two frames, in order. The screens see the state
+ * of a frame, not its events: a button pressed and released within one frame
+ * was never down, and text after a Tab would go to the field before it. A
+ * window the processor draws has long frames, so this happens to people with
+ * quick fingers. The queue gives each frame only what it can tell apart and
+ * keeps the rest for the next one. Pure. */
+#ifndef OPENFSD_GUI_INPUT_H
+#define OPENFSD_GUI_INPUT_H
+
+typedef enum {
+    GIN_MOVE,   /* the pointer is at x, y */
+    GIN_BUTTON, /* button `code` (0..31) went down or up at x, y */
+    GIN_KEY,    /* key `code` went down or up */
+    GIN_REPEAT, /* key `code` is held: a press again, left out when others wait */
+    GIN_MOD,    /* Shift, Control: a key that changes what others mean */
+    GIN_TEXT    /* the character `code` */
+} gin_kind;
+
+typedef struct {
+    gin_kind kind;
+    int code;
+    int down;
+    int x, y;
+} gin_event;
+
+#define GIN_MAX 256u      /* events that wait */
+#define GIN_TEXT_BYTES 15 /* UTF-8 text one frame takes (Nuklear's limit) */
+
+typedef struct {
+    gin_event q[GIN_MAX];
+    unsigned head, n;
+    /* this frame's */
+    unsigned buttons; /* those that changed, a bit each */
+    int pressed, keys, text;
+} gin;
+
+/* Add an event. When too many wait, presses, moves and text are dropped. */
+void gin_put(gin *g, const gin_event *e);
+/* The next event this frame can take into e: 1, or 0 when it has all it can. */
+int gin_next(gin *g, gin_event *e);
+/* The frame was drawn; the next one begins. */
+void gin_frame(gin *g);
+
+#endif

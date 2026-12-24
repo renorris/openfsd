@@ -239,6 +239,7 @@ int mapwin_run(const gopts *o)
     double last_draw = -1.0, next_anim = -1.0;
     unsigned long long drawn = ~0ull;
     int followup = 2, rc = 0;
+    unsigned ev = 0; /* input since the last frame */
     const char *opt_select = o->select;
     char err[160];
 
@@ -335,9 +336,8 @@ int mapwin_run(const gopts *o)
     for (;;) {
         double now = gb_time(), until;
         int wait_ms, due, shoot;
-        unsigned ev;
         /* sleep until the next reason to draw, input, or the network's turn */
-        due = followup > 0 || w.m->changes != drawn || (next_anim >= 0.0 && now >= next_anim);
+        due = ev > 0 || followup > 0 || w.m->changes != drawn || (next_anim >= 0.0 && now >= next_anim);
         until = due ? last_draw + gm_pace_gap(&w.pace, FRAME_S) : (next_anim >= 0.0 ? next_anim : now + 1.0);
         if (until > w.status_next)
             until = w.status_next;
@@ -413,6 +413,7 @@ int mapwin_run(const gopts *o)
             buf_free(&shot);
             last_draw = now;
             followup = ev > 0 ? 2 : followup > 0 ? followup - 1 : 0;
+            ev = 0;
             if (gb_soft_s(w.b) > 0.0 && !w.g.slow) {
                 gm_pace_add(&w.pace, gb_soft_s(w.b));
                 if (gm_pace_slow(&w.pace)) { /* say so, and leave the network */
