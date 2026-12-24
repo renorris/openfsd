@@ -245,9 +245,11 @@ namespace Openfsd.Adapters.Tests
                 Assert.Equal("PEER7", s.Find("PEER7").Callsign);
                 Assert.True(s.Find("NOBODY") == null, "not found");
                 var st = s.Status();
-                Assert.Equal("Online True True 11 12 13 14.5 15 16 17 18 19 20 21 VPT123", string.Join(" ", st.State, st.Holding, st.DeviceLogin, st.Peers,
+                Assert.Equal("Online False True 11 12 13 14.5 15 16 17 18 19 20 21 VPT123", string.Join(" ", st.State, st.Holding, st.DeviceLogin, st.Peers,
                     st.PeersDirect, st.RttMs, st.DemandHz.ToString(System.Globalization.CultureInfo.InvariantCulture), st.Events, st.MessagesIn, st.MessagesOut,
                     st.StatesIn, st.StatesOut, st.Reconnects, st.Resumes, st.Callsign));
+                s.Abandon();
+                Assert.True(s.Status().Holding && s.Status().State == OaState.Offline, "held");
             }
         }
 

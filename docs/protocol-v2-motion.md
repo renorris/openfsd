@@ -43,7 +43,8 @@ Every quantity is an integer.
 
 The latitude and longitude format is the one the FSD registry already uses. A position therefore moves between the
 FSD side and the v2 side without re-quantization. The earth is a sphere with circumference `C` = 4 003 017 359 cm
-(2π · 6371 km).
+(2π · 6371 km). Velocities are on that sphere. The speeds a simulator gives are on its own earth and can be up to 0.7 %
+more, so a sender corrects them before it uses them (the [adapter library](adapters.md) does).
 
 ## Motion state
 

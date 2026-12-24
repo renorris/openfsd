@@ -26,7 +26,7 @@ struct oa {
     char seen[1024]; /* what oa_new and oa_connect got */
     node *head, **tail, *out;
     oa_own own;
-    int state;
+    int state, holding;
 };
 
 static int live; /* sessions not freed */
@@ -169,6 +169,7 @@ int oa_connect(oa *k, const oa_login *l)
     snprintf(k->seen, sizeof k->seen, "%s|%s|%s|%d|%u|%d|%u", l->callsign, l->password, l->real_name, (int)l->role,
              (unsigned)l->cid, (int)l->rating, (unsigned)l->sim_type);
     k->state = 2;
+    k->holding = 0;
     add(k, OA_EV_CONNECTING);
     n = add(k, OA_EV_ONLINE);
     n->ev.session = 0x1122334455667788ull;
@@ -205,6 +206,7 @@ void oa_disconnect(oa *k)
 
 void oa_abandon(oa *k)
 {
+    k->holding = k->state != 0;
     offline(k, OA_OFF_ERROR, "abandoned");
 }
 
@@ -350,7 +352,7 @@ int oa_find(oa *k, const char *callsign, oa_peer *out)
 void oa_get_status(oa *k, oa_status *out)
 {
     out->state = k->state;
-    out->holding = 1;
+    out->holding = k->holding;
     out->device_login = 1;
     out->peers = 11;
     out->peers_direct = 12;

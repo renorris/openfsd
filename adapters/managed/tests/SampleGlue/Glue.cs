@@ -66,6 +66,7 @@ namespace SampleGlue
             h.Gate(named("Connect"), typeof(SampleClientGlue), "Connect", byUser: true);
             h.Gate(named("Disconnect"), typeof(SampleClientGlue), "Disconnect", byUser: true);
             h.Gate(named("SendText"), typeof(SampleClientGlue), "SendText", byUser: false);
+            h.Pass(named("SimulatorCrashed"), typeof(SampleClientGlue), prefix: "Abandon");
             if (Break == "gate")
                 try
                 {
@@ -102,6 +103,12 @@ namespace SampleGlue
         {
             disconnectedOnce = true;
             host.Session.Disconnect();
+            return false;
+        }
+
+        private static bool Abandon()
+        {
+            host.Session.Abandon();
             return false;
         }
 
