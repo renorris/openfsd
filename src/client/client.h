@@ -60,6 +60,20 @@
 
 typedef struct v2c v2c;
 
+/* Someone's pressure altitude minus their altitude, a change eased in over
+ * V2C_PDELTA_EASE_MS. Plain data: copy it by value like v2_blend. */
+#define V2C_PDELTA_EASE_MS 4000u
+typedef struct {
+    double from;               /* feet, at t0 */
+    int32_t to;                /* feet */
+    uint32_t t0;               /* network ms */
+    uint8_t known;             /* the server gave one (it may be 0) */
+} v2c_pdelta;
+/* The difference in feet to show at network time net_ms (as v2_blend_pose);
+ * 0 while none is known, so that pressure altitude equals altitude. Pure:
+ * touches no client, any thread may call it on its copy. */
+double v2c_pdelta_at(const v2c_pdelta *d, uint32_t net_ms);
+
 /* Someone in view: bound by the server (HANDLE_BIND), updated by STATE. */
 typedef struct {
     uint32_t handle;
@@ -76,6 +90,7 @@ typedef struct {
     v2_motion m;               /* newest state */
     v2_blend blend;            /* convergence from what was shown */
     v2_hist hist;              /* delta baselines */
+    v2c_pdelta pdelta;         /* pressure altitude: V2C_EV_PRESSURE_DELTA when it changes */
     uint32_t last_ms;          /* network time of the newest state's arrival */
     unsigned long long updates;
     void *user;                /* the owner's */
@@ -98,7 +113,8 @@ typedef enum {
     V2C_EV_DEVICE_REFUSED, /* the server refused the device key; the core logs in with the secret next */
     V2C_EV_PEER,         /* a peer link changed: session = the peer, code = V2_PATH_* (how we receive it);
                             text: "ticket", "direct", "relayed", "closed" */
-    V2C_EV_TOKEN         /* a new resume token arrived (v2c_resume_get; a host may save it) */
+    V2C_EV_TOKEN,        /* a new resume token arrived (v2c_resume_get; a host may save it) */
+    V2C_EV_PRESSURE_DELTA /* ac->pdelta changed (someone's pressure altitude) */
 } v2c_event_type;
 
 /* Logins refused UNAVAILABLE: retried this many times, the first after at
@@ -118,7 +134,7 @@ typedef struct {
 
 typedef void (*v2c_event_fn)(void *ud, v2c *c, const v2c_event *ev);
 
-#define V2C_CAPS ((uint64_t)V2_CAP_SESSION_NAMES)
+#define V2C_CAPS ((uint64_t)(V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA))
 
 typedef struct {
     tp_peer servers[V2C_MAX_SERVERS]; /* address + pinned static key, in failover order */
@@ -260,6 +276,13 @@ int v2c_text_to(v2c *c, uint64_t session, const char *text);
  * stamps network time), every other term filled in (see v2_filter_step).
  * Returns 1 if a STATE was queued, 0 if the filter held it, -1 offline. */
 int v2c_set_own(v2c *c, const v2_motion *truth, uint64_t now);
+/* The own aircraft's pressure altitude minus the altitude given to
+ * v2c_set_own, in feet. The client's own value, not one computed from the
+ * altitude on the way. 0 (or an impossible value, beyond V2_PDELTA_MAX_FT):
+ * none, also when a client stops giving one. Call it with every frame: the
+ * core sends a change of V2_PDELTA_STEP_FT, at most every V2_PDELTA_MIN_MS,
+ * again after a login or resume, and nothing to a server of an earlier build. */
+void v2c_set_pressure_delta(v2c *c, double delta_ft, uint64_t now);
 /* The demand in force for the own aircraft (tier A until told). */
 const v2_demand *v2c_demand(const v2c *c);
 

@@ -67,6 +67,10 @@ struct v2c {
     v2_motion newest;        /* the newest state sent */
     int have_newest, newest_lost;
     uint16_t seq;
+    uint64_t server_caps;    /* SERVER_INFO.caps of this connection */
+    int32_t pd_want, pd_sent; /* own pressure altitude difference (v2c_set_pressure_delta) */
+    int pd_known;            /* the server holds pd_sent */
+    uint64_t pd_at;          /* when it was sent, 0: not on this connection */
     v2_discrete acked_disc;
     int have_acked_disc;
     sent_rec sent[SENT_RING];

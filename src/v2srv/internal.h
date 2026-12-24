@@ -38,6 +38,14 @@ enum { VS_HELLO, VS_AUTH, VS_ONLINE, VS_CLOSING };
 #define V2S_SESS_MAGIC 0x5332u /* v2s_sess.magic (V2SRV_FOREIGN_MAGIC marks the others) */
 #define V2S_DEMO_MAGIC 0x444d4fu /* the first member of a demo aircraft (demo.c), an FSD peer's user */
 
+/* The pressure altitude difference one aircraft's client gives
+ * (v2s_pdelta_set); the one in force is in its world entity. */
+typedef struct {
+    int32_t want;   /* the newest */
+    uint32_t at;    /* network ms of the last change, if set */
+    uint8_t set, due;
+} v2s_pdelta;
+
 typedef struct v2s_sess v2s_sess;
 struct v2s_sess {
     uint32_t magic;         /* V2S_SESS_MAGIC: the first member, like a foreign connection's */
@@ -63,6 +71,7 @@ struct v2s_sess {
      * they have it (docs/upgrades.md). */
     uint32_t client_proto;
     uint64_t client_caps;
+    v2s_pdelta pd;          /* its aircraft's pressure altitude (PRESSURE_DELTA) */
     struct v2s_told *told;  /* the sessions it was sent a SESSION_NAME for (names.c), or NULL */
     char aircraft[17];
     /* ATC */
@@ -142,6 +151,7 @@ typedef struct {
     v2_motion truth, sent;
     uint16_t seq;
     uint8_t have_truth, have_sent;
+    v2s_pdelta pd;
 } v2s_fsdc;
 
 /* What this server knows of a sector (the authority decides). */
@@ -309,6 +319,12 @@ void v2s_names_ahead(v2srv *v, uint64_t to, const v2_msg *m);
 void v2s_names_forget(v2s_sess *s);
 
 /* snap.c */
+/* An aircraft's pressure altitude minus its altitude (checked: within
+ * V2_PDELTA_MAX_FT), from its client or its FSD positions. Everyone who
+ * sees it is told of every change, so it changes only by V2_PDELTA_STEP_FT
+ * or more and once in V2_PDELTA_MIN_MS; a value that came too early waits
+ * (pd->due: call again with pd->want). */
+void v2s_pdelta_set(v2srv *v, uint32_t slot, v2s_pdelta *pd, int32_t ft);
 void v2s_tick(v2srv *v);
 void v2s_pass(v2srv *v);
 void v2s_on_state(v2s_sess *s, const uint8_t *p, size_t n);

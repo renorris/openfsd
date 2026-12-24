@@ -199,6 +199,11 @@ static const field f_name[] = {
     D_U8(v2_session_name, kind, 1, 3),
     D_STR(v2_session_name, label, C_LABEL, V2_LABEL_MIN, V2_LABEL_MAX),
 };
+/* PRESSURE_DELTA */
+static const field f_pdelta[] = {
+    D_VU(v2_pressure_delta, handle, 0, 0x1FFFFFu),
+    D_I32(v2_pressure_delta, delta_ft, V2_PDELTA_MAX_FT),
+};
 /* LABEL_SEARCH */
 static const field f_search[] = {
     D_VU(v2_label_search, query_id, 0, 0xFFFFFFFFu),
@@ -498,6 +503,7 @@ static const msg_desc CATALOG[] = {
     MSG(LABEL_SEARCH, C2S, f_search, NULL),
     MSG(LABEL_RESULT, S2C, f_result, NULL),
     MSG(SESSION_NAME, S2C, f_name, NULL),
+    MSG(PRESSURE_DELTA, BOTH, f_pdelta, NULL),
     MSG(TEXT, BOTH, f_text, NULL),
     MSG(QUERY, BOTH, f_query, check_query),
     MSG(REPLY, BOTH, f_query, check_query),
