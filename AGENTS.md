@@ -177,7 +177,9 @@ screens own it). Bump `CTL_PROTO` when a node command or its output changes inco
 
 Releases: every green CI build of `dev` publishes a development build (`v2.1.0-dev.N`, the `dev`
 update channel). Release candidates (`v2.1.0-rc.1`) and releases (`v2.1.0`) are tags on `main`,
-made only when the owner asks for one. Keep a rolling update working (servers of the previous
+made only when the owner asks for one. No Mac tests a push (GitHub often has none to give): before a
+release, `make test` and `make macos-check` on a Mac, or `gh workflow run macos-tests.yml --ref dev`.
+Keep a rolling update working (servers of the previous
 release run beside the new one; clients never have to update with the servers). A change that
 cannot sets `min_upgrade_from` in `deploy/release.conf` and says how to update in the release notes.
 

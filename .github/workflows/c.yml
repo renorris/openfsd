@@ -55,6 +55,20 @@ jobs:
       - run: openapi-spec-validator docs/api/openapi.yaml
       - run: make && make contract
 
+  # Built on Linux, without a Mac, like the release's client (tools/macos/).
+  # Running the tests needs one: macos-tests.yml, by hand.
+  macos-cross:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          settings=$(tools/macos/tools.sh "$RUNNER_TEMP/macos-tools")
+          eval "$settings"
+          tools/macos/build.sh --compile
+
   windows-cross:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -142,7 +156,7 @@ jobs:
   # releases are tags on main, made by hand.
   prerelease:
     if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
-    needs: [linux, ctl-check, api-contract, windows-cross, windows-native, adapters, upgrade]
+    needs: [linux, ctl-check, api-contract, macos-cross, windows-cross, windows-native, adapters, upgrade]
     permissions:
       contents: write
       packages: write # the container image
