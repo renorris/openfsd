@@ -1,0 +1,396 @@
+# Prometheus alerting rules for openfsd.
+#
+# Load with `rule_files: [openfsd-alerts.yml]` in prometheus.yml. The rules
+# assume the scrape job is called "openfsd" (only OpenfsdDown uses the job
+# name); see docs/operations.md for the scrape configuration and token.
+# Every alert has a section in docs/runbook.md; the runbook annotation names
+# it (the anchor is the alert name in lower case).
+#
+# Some series exist only with a feature on, and alerts on them stay silent
+# without it:
+#   openfsd_v2_*            v2 listener on (the default; not with --v2-listen off)
+#   openfsd_backup*         --backup-dir with a SQLite store
+#   openfsd_cluster_*       cluster mode (--cluster-id); replication lag and
+#                           member ack series only on the current leader
+#
+# Check: promtool check rules openfsd-alerts.yml
+#        promtool test rules tests/ops/openfsd-alerts.test.yml
+#        tests/ops/check-metrics.sh URL   (every series named here is real)
+
+groups:
+  - name: openfsd-availability
+    rules:
+      - alert: OpenfsdDown
+        expr: up{job="openfsd"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} is not answering scrapes"
+          description: "Prometheus could not scrape /metrics for 1 minute: the process is down, hung, or the network or token is wrong."
+          runbook: "docs/runbook.md#openfsddown"
+
+      - alert: OpenfsdNotReady
+        expr: openfsd_ready == 0 and openfsd_draining == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} is not ready"
+          description: "/readyz has answered 503 for 1 minute while not draining. Its reasons field says why."
+          runbook: "docs/runbook.md#openfsdnotready"
+
+      - alert: OpenfsdRestarting
+        expr: changes(process_start_time_seconds[30m]) >= 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} restarted {{ $value }} times in 30 minutes"
+          description: "The supervisor keeps restarting the process (crash loop, watchdog kills or OOM)."
+          runbook: "docs/runbook.md#openfsdrestarting"
+
+      - alert: OpenfsdEventLoopLag
+        expr: histogram_quantile(0.99, rate(openfsd_loop_lag_seconds_bucket[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "openfsd event loop on {{ $labels.instance }} is late (p99 {{ $value | humanizeDuration }})"
+          description: "The loop's 250 ms timer fires more than 100 ms late at the 99th percentile. Everything on the loop (FSD relay, v2 ticks, HTTP) is delayed."
+          runbook: "docs/runbook.md#openfsdeventlooplag"
+
+  - name: openfsd-overload
+    rules:
+      - alert: OpenfsdOverloaded
+        expr: openfsd_overloaded == 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} is overloaded"
+          description: "A load threshold (loop lag, store probe, worker queue, FSD output backlog) has failed for 2 minutes. New FSD logins are refused while --overload-shed is on."
+          runbook: "docs/runbook.md#openfsdoverloaded"
+
+      - alert: OpenfsdSheddingLogins
+        expr: openfsd_fsd_shedding_logins == 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} has refused new FSD logins for 5 minutes"
+          description: "Users trying to connect get 'Server busy'."
+          runbook: "docs/runbook.md#openfsdsheddinglogins"
+
+      - alert: OpenfsdFsdConnectionsNearLimit
+        expr: openfsd_fsd_connections / openfsd_fsd_max_connections > 0.9 and openfsd_fsd_max_connections > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} is at {{ $value | humanizePercentage }} of --fsd-max-clients"
+          description: "New FSD connections are refused once the limit is reached."
+          runbook: "docs/runbook.md#openfsdfsdconnectionsnearlimit"
+
+      - alert: OpenfsdFsdOutputOverflows
+        expr: increase(openfsd_fsd_output_overflows_total[10m]) > 5
+        labels:
+          severity: warning
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} dropped {{ $value | humanize }} FSD clients for a full output queue in 10 minutes"
+          description: "Clients that cannot read fast enough are disconnected. A few are normal (bad links); many at once point at the server's uplink or a broadcast storm."
+          runbook: "docs/runbook.md#openfsdfsdoutputoverflows"
+
+      - alert: OpenfsdFsdPerIpRefusals
+        expr: increase(openfsd_fsd_refused_total{reason="per_ip"}[10m]) > 50
+        labels:
+          severity: info
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} refused {{ $value | humanize }} FSD connections over the per-address limit in 10 minutes"
+          description: "Either one address is opening many connections (abuse) or many users share one address (an event behind NAT)."
+          runbook: "docs/runbook.md#openfsdfsdperiprefusals"
+
+  - name: openfsd-store
+    rules:
+      - alert: OpenfsdStoreProbeFailing
+        expr: increase(openfsd_store_probe_failures_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "openfsd store probes are failing on {{ $labels.instance }}"
+          description: "The database health query returned errors in the last 5 minutes: logins and web writes are failing or about to."
+          runbook: "docs/runbook.md#openfsdstoreprobefailing"
+
+      - alert: OpenfsdStoreSlow
+        expr: histogram_quantile(0.99, rate(openfsd_store_latency_seconds_bucket[5m])) > 0.25
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "openfsd store on {{ $labels.instance }} is slow (p99 {{ $value | humanizeDuration }})"
+          description: "The health probe query takes more than 250 ms at the 99th percentile."
+          runbook: "docs/runbook.md#openfsdstoreslow"
+
+  - name: openfsd-backup
+    rules:
+      - alert: OpenfsdBackupFailed
+        expr: increase(openfsd_backups_total{result="error"}[1d]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "a scheduled backup failed on {{ $labels.instance }}"
+          description: "At least one scheduled backup failed in the last day; the log says why."
+          runbook: "docs/runbook.md#openfsdbackupfailed"
+
+      # 13 h = two default intervals (6 h) and an hour of slack. With a
+      # different --backup-interval, change both thresholds to 2 x interval + 1h.
+      - alert: OpenfsdBackupStale
+        expr: >
+          (openfsd_backup_last_success_timestamp_seconds > 0
+            and time() - openfsd_backup_last_success_timestamp_seconds > 13 * 3600)
+          or
+          (openfsd_backup_last_success_timestamp_seconds == 0
+            and time() - process_start_time_seconds > 13 * 3600)
+        labels:
+          severity: warning
+        annotations:
+          summary: "no successful backup on {{ $labels.instance }} for over 13 hours"
+          description: "The newest backup is older than two backup intervals (or none succeeded since the process started 13 hours ago)."
+          runbook: "docs/runbook.md#openfsdbackupstale"
+
+      - alert: OpenfsdBackupStuck
+        expr: openfsd_backup_running == 1
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "a backup on {{ $labels.instance }} has been running for over an hour"
+          runbook: "docs/runbook.md#openfsdbackupstuck"
+
+  - name: openfsd-cluster
+    rules:
+      - alert: OpenfsdClusterNoLeader
+        expr: openfsd_cluster_leader == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "cluster member {{ $labels.instance }} knows no leader"
+          description: "An election normally ends within 1-2 s. Without a leader the member is read-only."
+          runbook: "docs/runbook.md#openfsdclusternoleader"
+
+      - alert: OpenfsdClusterReadOnly
+        expr: openfsd_cluster_writable == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "cluster member {{ $labels.instance }} is read-only (no quorum)"
+          description: "No leader with a majority is reachable: new logins, sector claims, API writes and settings changes are refused on this member."
+          runbook: "docs/runbook.md#openfsdclusterreadonly"
+
+      - alert: OpenfsdClusterTermChurn
+        expr: increase(openfsd_cluster_term_changes_total[15m]) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "cluster member {{ $labels.instance }} saw {{ $value | humanize }} term changes in 15 minutes"
+          description: "Repeated elections: a flapping network link, an overloaded member or clocks paused (VM stalls)."
+          runbook: "docs/runbook.md#openfsdclustertermchurn"
+
+      - alert: OpenfsdClusterLeaderChurn
+        expr: increase(openfsd_cluster_leader_changes_total[15m]) > 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "cluster member {{ $labels.instance }} saw {{ $value | humanize }} leader changes in 15 minutes"
+          runbook: "docs/runbook.md#openfsdclusterleaderchurn"
+
+      - alert: OpenfsdClusterMemberUnreachable
+        expr: openfsd_cluster_member_last_ack_seconds > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "cluster member {{ $labels.node }} has not answered the leader ({{ $labels.instance }}) for {{ $value | humanizeDuration }}"
+          description: "The group has lost one member's vote. Losing another may cost the majority."
+          runbook: "docs/runbook.md#openfsdclustermemberunreachable"
+
+      - alert: OpenfsdClusterReplicationLag
+        expr: openfsd_cluster_replication_lag > 1000
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "cluster member {{ $labels.node }} is {{ $value | humanize }} log entries behind the leader"
+          description: "A member that stays behind is slow (disk, CPU) or catching up from a snapshot."
+          runbook: "docs/runbook.md#openfsdclusterreplicationlag"
+
+      - alert: OpenfsdClusterApplyLag
+        expr: openfsd_cluster_apply_lag > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "cluster member {{ $labels.instance }} has {{ $value | humanize }} committed entries not yet applied"
+          runbook: "docs/runbook.md#openfsdclusterapplylag"
+
+      - alert: OpenfsdClusterWritesFailing
+        expr: increase(openfsd_cluster_writes_failed_total[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "cluster writes are failing on {{ $labels.instance }}"
+          description: "Writes were refused or timed out in the last 5 minutes (read-only periods, elections)."
+          runbook: "docs/runbook.md#openfsdclusterwritesfailing"
+
+  - name: openfsd-v2
+    rules:
+      - alert: OpenfsdV2HandshakesShed
+        expr: rate(openfsd_v2_handshakes_shed_total[5m]) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} is dropping {{ $value | humanize }} v2 handshakes per second"
+          description: "New connections are refused by the handshake rate limit, a full handshake queue or a receive backlog for 10 minutes. Short bursts during a reconnect storm are expected; clients retry."
+          runbook: "docs/runbook.md#openfsdv2handshakesshed"
+
+      - alert: OpenfsdV2SessionsNearLimit
+        expr: >
+          sum by (instance, job) (openfsd_v2_sessions)
+            / on (instance, job) openfsd_v2_max_sessions > 0.9
+          and on (instance, job) openfsd_v2_max_sessions > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} is at {{ $value | humanizePercentage }} of --v2-max-sessions"
+          description: "New v2 logins are refused (SERVER_FULL) once the limit is reached."
+          runbook: "docs/runbook.md#openfsdv2sessionsnearlimit"
+
+      - alert: OpenfsdV2PerIpRefusals
+        expr: sum by (instance, job) (increase(openfsd_v2_refused_total{reason=~"per_ip|per_ip_handshake"}[10m])) > 50
+        labels:
+          severity: info
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} refused {{ $value | humanize }} v2 connections over the per-address limit in 10 minutes"
+          description: "Either one address is opening many sessions (abuse) or many users share one address (an event behind NAT)."
+          runbook: "docs/runbook.md#openfsdv2periprefusals"
+
+      - alert: OpenfsdV2ReceiveDrops
+        expr: rate(openfsd_v2_receive_kernel_drops_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "the kernel is dropping v2 datagrams on {{ $labels.instance }}"
+          description: "A UDP receive queue overflowed: the loop is not reading fast enough or the socket buffer is too small (Linux only)."
+          runbook: "docs/runbook.md#openfsdv2receivedrops"
+
+      - alert: OpenfsdV2ResumeFailures
+        expr: >
+          rate(openfsd_v2_resume_failures_total[15m]) > 0.05
+          and
+          rate(openfsd_v2_resume_failures_total[15m])
+            / (rate(openfsd_v2_resumes_total[15m]) + rate(openfsd_v2_resume_failures_total[15m])) > 0.5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "most v2 resumes are refused on {{ $labels.instance }}"
+          description: "More than half of the resume tokens presented in 15 minutes were refused (expired, replayed or not verifiable). After a key change or a long outage this is expected."
+          runbook: "docs/runbook.md#openfsdv2resumefailures"
+
+      - alert: OpenfsdV2AbuseDisconnects
+        expr: rate(openfsd_v2_abuse_disconnects_total[10m]) > 0.1
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} is closing v2 sessions for abuse ({{ $value | humanize }}/s)"
+          runbook: "docs/runbook.md#openfsdv2abusedisconnects"
+
+      - alert: OpenfsdV2LoginFailures
+        expr: rate(openfsd_v2_login_failures_total[10m]) > 1
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} refuses {{ $value | humanize }} v2 logins per second"
+          description: "Sustained failed logins: password guessing, or a client with a stale password retrying."
+          runbook: "docs/runbook.md#openfsdv2loginfailures"
+
+      - alert: OpenfsdFsdLoginsRateLimited
+        expr: rate(openfsd_fsd_login_failures_total{reason="rate_limited"}[10m]) > 0.5
+        for: 10m
+        labels:
+          severity: info
+        annotations:
+          summary: "openfsd on {{ $labels.instance }} rate-limits {{ $value | humanize }} FSD logins per second"
+          runbook: "docs/runbook.md#openfsdfsdloginsratelimited"
+
+      - alert: OpenfsdV2TickSlow
+        expr: openfsd_v2_tick_max_seconds > 0.03
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "v2 snapshot ticks on {{ $labels.instance }} take up to {{ $value | humanizeDuration }}"
+          description: "Ticks above 30 ms mean the server is near its capacity."
+          runbook: "docs/runbook.md#openfsdv2tickslow"
+
+      - alert: OpenfsdV2InterestStepSlow
+        expr: openfsd_v2_interest_step_seconds > 0.03
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "the longest interest step on {{ $labels.instance }} takes {{ $value | humanizeDuration }}"
+          description: "One step of the tier pass holds the loop for over 30 ms; the box is near its limit."
+          runbook: "docs/runbook.md#openfsdv2intereststepslow"
+
+      - alert: OpenfsdV2InterestPassSlow
+        expr: openfsd_v2_interest_pass_seconds > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "the v2 interest pass on {{ $labels.instance }} takes {{ $value | humanizeDuration }} of its 1 s period"
+          runbook: "docs/runbook.md#openfsdv2interestpassslow"
+
+      # Each live ticket is one pair; openfsd_v2_p2p_direct counts each
+      # direction reported direct, so a fully direct pair counts 2.
+      - alert: OpenfsdV2P2PMostlyRelayed
+        expr: >
+          1 - openfsd_v2_p2p_direct / (2 * openfsd_v2_p2p_tickets) > 0.5
+          and
+          openfsd_v2_p2p_tickets >= 20
+        for: 30m
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of P2P directions on {{ $labels.instance }} are relayed"
+          description: "Most ticketed peer pairs fall back to the server relay. Expected behind symmetric NAT; the server carries their traffic."
+          runbook: "docs/runbook.md#openfsdv2p2pmostlyrelayed"
+
+      - alert: OpenfsdV2P2PMismatches
+        expr: increase(openfsd_v2_p2p_mismatches_total[15m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "P2P spot checks on {{ $labels.instance }} found {{ $value | humanize }} mismatches in 15 minutes"
+          description: "A state received directly did not match what the sender sent the server: a modified client or a bug."
+          runbook: "docs/runbook.md#openfsdv2p2pmismatches"
+
+  - name: openfsd-http
+    rules:
+      - alert: OpenfsdHttpErrors
+        expr: >
+          sum by (instance, job) (rate(openfsd_http_requests_total{code="500"}[5m]))
+            / sum by (instance, job) (rate(openfsd_http_requests_total[5m])) > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of HTTP responses on {{ $labels.instance }} are 500"
+          runbook: "docs/runbook.md#openfsdhttperrors"

@@ -1,0 +1,193 @@
+// SPDX-FileCopyrightText: 2026 Reese Norris
+// SPDX-License-Identifier: MIT
+
+// Runs inside the AppDomain the launcher creates for the client (application base: the client's
+// install directory, configuration: the client's own). Loads the network library and the glue,
+// installs the hooks, then runs the client's own entry point. Nothing is written to the client's
+// directory.
+using System;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using HarmonyLib;
+
+namespace Openfsd.Adapters
+{
+    public sealed class Bootstrap : MarshalByRefObject
+    {
+        private readonly object ending = new object();
+        private AdapterHost host;
+        private ClientGlue glue;
+        private Timer statusTimer;
+        private string error;
+        private bool ended;
+
+        public Bootstrap()
+        {
+            // This assembly, Harmony and the glue are loaded from the adapter's directory (load-from
+            // context), outside the domain's application base. Requests by name are answered with what
+            // is loaded already, or with the file beside this assembly.
+            string dir = Path.GetDirectoryName(typeof(Bootstrap).Assembly.Location);
+            AppDomain.CurrentDomain.AssemblyResolve += (o, e) =>
+            {
+                string name = new AssemblyName(e.Name).Name;
+                foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+                    if (a.GetName().Name == name)
+                        return a;
+                string f = Path.Combine(dir, name + ".dll");
+                return File.Exists(f) ? Assembly.LoadFrom(f) : null;
+            };
+        }
+
+        public override object InitializeLifetimeService()
+        {
+            return null; // as long as the domain
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr LoadLibraryW(string path);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool SetDllDirectoryW(string path);
+
+        // null, or why the adapter cannot run.
+        public string Install(LaunchOptions o, string glueFile, string programAssembly, string clientName)
+        {
+            Log log = null;
+            try
+            {
+                log = new Log(Path.Combine(o.StateDir, "adapter.log"));
+                log.Write("adapter starting; " + clientName + " in " + o.ClientDir);
+
+                // Loaded by full path, so that every later call by name binds to this one.
+                string dll = Path.Combine(o.AdapterDir, OaNative.Dll);
+                if (LoadLibraryW(dll) == IntPtr.Zero)
+                    return Failed(log, "cannot load " + dll + " (error " + Marshal.GetLastWin32Error() + ")");
+
+                // The client's native libraries are found in its directory when it runs as its own
+                // program; this process's directory is the launcher's.
+                SetDllDirectoryW(o.ClientDir);
+                Environment.CurrentDirectory = o.ClientDir;
+
+                host = new AdapterHost
+                {
+                    Options = o,
+                    Log = log,
+                    Harmony = new Harmony("org.openfsd.adapter"),
+                    Client = Assembly.Load(programAssembly),
+                };
+                var attr = Assembly.LoadFrom(glueFile).GetCustomAttribute<ClientAdapterAttribute>();
+                glue = (ClientGlue)Activator.CreateInstance(attr.Glue);
+                host.Session = new OaSession(new OaSettings
+                {
+                    JoinLink = o.JoinLink,
+                    StateDir = o.StateDir,
+                    ClientName = clientName,
+                    P2P = o.P2P,
+                    P2PGroup = o.P2PGroup,
+                    HoldSeconds = o.HoldSeconds,
+                    PositionMs = glue.PositionMs,
+                }, log.Library);
+                log.Write(OaSession.LibraryVersion + " started");
+                glue.Install(host);
+
+                if (o.TestModule != null)
+                {
+                    if (!LaunchOptions.TestMode)
+                        return Failed(log, "test modules run only in test mode");
+                    var t = Assembly.LoadFrom(o.TestModule).GetTypes().First(x => x.IsPublic && typeof(ITestModule).IsAssignableFrom(x));
+                    ((ITestModule)Activator.CreateInstance(t)).Install(host, o.TestArgument);
+                    log.Write("test mode: " + t.FullName + " installed");
+                }
+
+                AppDomain.CurrentDomain.ProcessExit += (s, e) => End();
+                AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+                {
+                    log.Write(clientName + " crashed: " + e.ExceptionObject);
+                    host.Session.Abandon();
+                };
+                statusTimer = new Timer(_ => WriteStatus(false), null, 0, 1000);
+                return null;
+            }
+            catch (HookException e)
+            {
+                return Failed(log, "this build of " + clientName + " does not have the expected structure (" + e.Message + ")");
+            }
+            catch (Exception e)
+            {
+                log?.Write(e.ToString());
+                return Failed(log, e.GetBaseException().Message);
+            }
+        }
+
+        private string Failed(Log log, string why)
+        {
+            log?.Write("adapter: " + why);
+            host?.Session?.Dispose();
+            return error = why;
+        }
+
+        // The client's own entry point, on the calling (STA) thread, in this domain.
+        public int Run(string programAssembly, string[] args)
+        {
+            try
+            {
+                return AppDomain.CurrentDomain.ExecuteAssemblyByName(programAssembly, args);
+            }
+            catch (Exception e)
+            {
+                host.Log.Write("the client stopped: " + e);
+                error = e.GetBaseException().Message;
+                throw new InvalidOperationException(error); // a type the launcher's domain knows
+            }
+            finally
+            {
+                End();
+            }
+        }
+
+        public AdapterStatus GetStatus()
+        {
+            var s = host?.Session != null ? AdapterStatus.From(host.Session.Status()) : new AdapterStatus();
+            s.Error = error ?? host?.UserError ?? "";
+            s.Stopped = ended;
+            return s;
+        }
+
+        private void WriteStatus(bool last)
+        {
+            // Under the lock, so that nothing is written after the last one.
+            lock (ending)
+            {
+                if (ended && !last)
+                    return;
+                GetStatus().Write(host.StateDir);
+            }
+        }
+
+        // Log off and say so; once, however the client ends.
+        private void End()
+        {
+            lock (ending)
+            {
+                if (ended)
+                    return;
+                ended = true;
+            }
+            statusTimer?.Dispose();
+            try
+            {
+                glue.Stopping();
+            }
+            catch (Exception e)
+            {
+                host.Log.Write("stopping: " + e);
+            }
+            host.Log.Write("adapter: logging off");
+            host.Session.Dispose();
+            WriteStatus(true);
+        }
+    }
+}

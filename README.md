@@ -1,64 +1,148 @@
 # openfsd
 
-[![license](https://img.shields.io/github/license/renorris/openfsd)](https://github.com/renorris/openfsd/blob/main/LICENSE)
+[![license](https://img.shields.io/github/license/renorris/openfsd)](LICENSE)
 
-**openfsd** is an open-source multiplayer flight simulation server implementing the modern VATSIM FSD protocol. It connects pilots and air traffic controllers in a shared virtual environment.
+Run your own network for flight simulator pilots and air traffic controllers: one shared sky,
+like VATSIM, on a server you control.
 
-## About
+- Pilots and controllers keep the clients they know: **vPilot, xPilot, VRC and vatSys**.
+- Connections are **encrypted**, and survive server restarts and updates without anyone noticing.
+- A **website** shows live traffic on a map, and lets you manage users and settings.
+- It **updates itself**, safely, and grows from one small server to several around the world.
 
-Flight Sim Daemon (colloquially known as FSD) is the software/protocol responsible for connecting home flight simulator clients to a single, shared multiplayer world on hobbyist networks such as [VATSIM](https://vatsim.net/docs/about/about-vatsim) and [IVAO](https://www.ivao.aero/).
-FSD was originally written in the late 90's by [Marty Bochane](https://github.com/kuroneko/fsd) for [SATCO](https://web.archive.org/web/20000619145015/http://www.satco.org/), later to be forked and taken closed-source by VATSIM in 2001.
-As of May 2025, FSD is still used to facilitate over 140,000 active members connecting their flight simulators to the [network](https://vatsim-radar.com/).
+## Start a server
 
-## Features
+On a Linux server (Debian, Ubuntu, Fedora, RHEL, Rocky, Alma, Arch or openSUSE, 1 CPU and
+512 MB are plenty to start), run:
 
-- Facilitate multiplayer flight simulation with VATSIM protocol compatibility.
-- Integrate web-based management for users, settings, and connections.
-- Support SQLite and PostgreSQL for persistent storage.
-
-## Quick Start with Docker
-
-The preferred way to run openfsd is using **Docker** and **Docker Compose**. See the [Deployment Wiki](https://github.com/renorris/openfsd/wiki/Deployment).
-
-### Prerequisites
-
-- [Docker](https://docs.docker.com/get-docker/)
-- [Docker Compose](https://docs.docker.com/compose/install/)
-
-### Steps
-
-1. **Clone the Repository**:
-   ```bash
-   git clone https://github.com/renorris/openfsd.git
-   cd openfsd
-   ```
-
-2. **Start with Docker Compose**:
-   ```bash
-   docker-compose up -d
-   ```
-   This launches the FSD server and web server sharing an SQLite database persisted in a named Docker volume. This setup will work great for most people running small servers.
-
-3. **Configure the Server via Web Interface**:
-    - Open `http://localhost:8000` in a browser.
-    - Log in with the default administrator credentials (printed in the FSD server logs on first startup).
-    - Navigate to the **Configure Server** menu
-    - Set configuration values. See the [Configuration](https://github.com/renorris/openfsd/wiki/Configuration) wiki.
-
-4. **Connect**:
-   See the [Client Connection Wiki](https://github.com/renorris/openfsd/wiki/Client-Connection) for client-specific instructions.
-
-## API
-
-The web server exposes APIs under `/api/v1` for authentication, user management, and configuration. Although a basic web interface is provided, users are encouraged to call this API from their own external applications. See the [API](https://github.com/renorris/openfsd/tree/main/web) documentation.
-
-## Docs
-
-Unofficial reverse-engineered protocol documentation is included in this repository:
-
+```sh
+curl -fsSL https://github.com/renorris/openfsd/releases/latest/download/install.sh | sudo bash
 ```
-pip install mkdocs
-git clone git@github.com:renorris/openfsd.git
-cd openfsd/
-mkdocs serve
+
+A few questions follow (your server's name, how people reach it, an administrator password),
+and two minutes later it is running. At the end you get:
+
+- the **website** address, and how to sign in as the administrator;
+- the **join link**, which you give to your pilots and controllers;
+- the ports to open if your cloud provider has a firewall (UDP 6810 and TCP 8000, or 80 and 443
+  with HTTPS).
+
+You can come back to everything later with:
+
+```sh
+sudo openfsdctl
 ```
+
+That opens the console: who is online, users, settings, updates, backups, logs and your
+network of servers, all in one place.
+
+<details>
+<summary>Prefer no questions?</summary>
+
+```sh
+curl -fsSL https://github.com/renorris/openfsd/releases/latest/download/install.sh |
+  sudo bash -s -- --yes --server-name MYNET --domain fsd.example.org
+```
+
+Every option is in [the install guide](docs/install.md).
+</details>
+
+## Get your pilots and controllers connected
+
+Each user needs an account (create them on the website, or in `sudo openfsdctl` under
+**Users**) and the join link. Then either:
+
+- install the **openfsd client** (Windows, macOS, Linux) from the
+  [releases page](https://github.com/renorris/openfsd/releases) and paste the link. It keeps
+  itself up to date: when a new version is downloaded it offers to restart, or waits until you
+  quit. Or
+- **vPilot pilots on Windows:** tick *vPilot adapter* in the client's installer (or install it
+  later from the client's **Programs** window), then start *vPilot (openfsd)* from the Start menu
+  and paste the link. It updates along with the client. Or
+- run **openfsd link** beside vPilot, xPilot, VRC or vatSys (`openfsd link 'openfsd://…'`)
+  and point the client at server `127.0.0.1` as usual.
+
+Classic clients can also connect directly without the link, unencrypted, if you allow it in the
+setup. That is handy while people move over.
+
+## Already running an older openfsd?
+
+Run the same command on that machine. The installer finds the old server (Docker or not),
+offers to bring over every account, password and setting, stops the old server, and starts
+the new one in its place. Users keep their CIDs and passwords. Nothing is deleted.
+
+For an old server on another machine, or one that stores its data in PostgreSQL or MySQL,
+see [moving from an older openfsd](docs/install.md#moving-from-an-older-openfsd).
+
+## More than one server
+
+When you want servers in other regions, or no single machine your network depends on:
+
+```sh
+sudo openfsdctl      # Network › Add a server
+```
+
+Give it SSH access to a fresh Linux machine and pick what it should be:
+
+- an **edge** takes the pilots and controllers near it;
+- **core members** (three, or two and a small witness) keep accounts and settings in step, so
+  the network keeps working when any one of them fails.
+
+openfsdctl installs openfsd there, exchanges the keys, and restarts what needs it, one server at
+a time. The list of servers is kept on every one of them, so you can manage the network from any
+server, or from your own computer. See [deployment](docs/deployment.md) for how it fits together.
+
+## Updates
+
+New releases are installed automatically, a day after they come out, one server at a time,
+during an hour you can choose. Each server checks that it comes back healthy and goes back to
+the previous version by itself if not. Administrators get a message when they log in while an
+update is waiting. You can also update by hand, change the timing, or turn it off under
+**Updates** in `sudo openfsdctl`.
+
+Clients ride through updates: their sessions move to another server or resume within seconds.
+A release that cannot run beside older servers says so, and openfsdctl then updates in steps
+([versions and compatibility](docs/install.md#versions-and-compatibility)).
+
+## Help
+
+- [Install guide](docs/install.md): every installer option, openfsdctl commands, files, updates
+  and networks of servers.
+- [Configuration](docs/configuration.md): every server setting.
+- [Operations](docs/operations.md) and [runbook](docs/runbook.md): health checks, metrics,
+  backups, restore, and what to do when something fails.
+- [Deployment](docs/deployment.md) and [clustering](docs/clustering.md): networks of servers.
+- [openfsd link](docs/link.md) and [openfsd client](docs/client.md): how users connect.
+- Protocols and internals: [FSD](docs/protocol.md), [v2](docs/protocol-v2.md),
+  [v2 server](docs/v2-server.md), [HTTP API](docs/api/openapi.yaml), [storage](docs/storage.md).
+
+`mkdocs serve` renders the documentation as a site.
+
+## Build from source
+
+openfsd is one C99 program with no dependencies beyond a C compiler and make, on Linux, macOS
+and Windows.
+
+```sh
+make            # ./openfsd
+./openfsd       # web on :8000, v2 on UDP :6810; prints the administrator password once
+make test       # unit tests
+make dist       # the Linux bundle the installer uses
+```
+
+Docker works too: `docker compose up -d`. See [configuration](docs/configuration.md) for every
+option and [AGENTS.md](AGENTS.md) for how the code is organised.
+
+## History
+
+FSD was written in the late 1990s by [Marty Bochane](https://github.com/kuroneko/fsd) for
+SATCO, then forked closed-source by VATSIM, where it still runs the network. openfsd is an
+independent implementation, written from public sources and study of the clients.
+
+## License
+
+[MIT](LICENSE), with no liability of any kind: you run openfsd at your own risk.
+
+openfsd is an independent project. It is not affiliated or associated with, nor endorsed by,
+VATSIM or any other flight simulation network. Names of networks and programs are their owners'
+trademarks, used only to describe compatibility.

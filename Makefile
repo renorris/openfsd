@@ -1,0 +1,476 @@
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
+# openfsd — single C99 binary.
+#
+#   make            build ./openfsd
+#   make test       build and run unit tests
+#   make asan       unit tests under AddressSanitizer + UBSan
+#   make tsan       unit tests under ThreadSanitizer (worker pool, wakeups)
+#   make poll       unit tests on the portable poll() event loop (what Windows runs)
+#   make sim        Raft simulation sweep (SIM_SEEDS, SIM_STEPS, SIM_START; SIM_STORE=1 runs the
+#                   replicated SQLite state machine instead of the key-value model)
+#   make bench      ranging and broadcast benchmark (BENCH_ARGS="pilots controllers event%")
+#   make build/loadtest   end-to-end load test over loopback (tests/bench/bench_load.c)
+#   make build/bench_udp  v2 transport packets/s (tests/bench/bench_udp.c: mem|udp [conns] [seconds],
+#                         or server/client on two machines)
+#   make bench-v2load     v2 server load test: build/bench_v2load serve | load LINK (tests/bench/bench_v2load.c)
+#   make build/p2p_nat    peer-to-peer NAT drill (tests/bench/p2p_nat.c; run by tests/bench/p2p_nat.sh)
+#   make build/store-writer   write loop and verifier for storage failover drills (tests/store/)
+#   make build/cluster-driver writes, outage timing and verifier for cluster drills (tests/cluster/)
+#   make sim-roles  long seeded simulation of every role (tests/unit/test_roles.c: ROLES_SIM_SEEDS,
+#                   default 200, ROLES_SIM_SECONDS 60, ROLES_SIM_FIRST 1)
+#   make roles-probe  build/roles-probe, the client side of the role drills (tests/roles/)
+#   make windows    cross-compile openfsd.exe with mingw-w64
+#   make client     the GUI client ./openfsd-client (docs/client.md; macOS, Linux/BSD with X11)
+#   make client-windows  openfsd-client.exe with mingw-w64
+#   make gui-demo   build/gui-demo: a loopback v2 server with simulated traffic for the client
+#   make liblink    the FSD link library (src/link/link.h): static + shared for this host, and
+#                   link.dll + import library for Windows x64 and x86 (build/liblink*/)
+#   make motion-replay   build the v2 motion replay tool (tools/motion-replay.c)
+#   make motion-check    replay the synthetic corpus and assert the motion acceptance rule
+#   make motion-vectors  regenerate tests/fixtures/v2/motion/*.tsv (after a deliberate model change)
+#   make fuzz       mutation-fuzz the parsers under ASan+UBSan (FUZZ_SECONDS, default 60)
+#   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
+#                   (needs python3 with jsonschema and pyyaml; CONTRACT_DB=URL runs it on PostgreSQL)
+#   make crash-test SIGKILL ./openfsd mid-write, restart, check the data and time to ready
+#                   (python3, standard library only)
+#   make clean
+#
+#   PG=1            add the PostgreSQL-wire storage backend (links libpq, found with pg_config,
+#                   or set PG_CONFIG, PG_CFLAGS, PG_LIBS). Objects go to build/pg; the default
+#                   build needs nothing beyond libc. OPENFSD_TEST_PG=conninfo runs the store and
+#                   web tests on that database too (docs/storage.md).
+#
+# Works with GNU make 3.81+ and any C99 compiler (cc/gcc/clang/mingw).
+
+CC      ?= cc
+PG      ?=
+ifeq ($(PG),1)
+BUILD   ?= build/pg
+else
+BUILD   ?= build
+endif
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+
+WARN    = -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion \
+          -Wstrict-prototypes -Wmissing-prototypes -Wformat=2 -Wundef \
+          -Wvla -Wcast-qual -Wwrite-strings
+STD     = -std=c99
+DEFS    = -D_POSIX_C_SOURCE=200809L -DOPENFSD_VERSION='"$(VERSION)"'
+OPT     ?= -O2 -g
+CFLAGS  ?=
+WERROR  ?= -Werror
+ALL_CFLAGS = $(STD) $(OPT) $(WARN) $(WERROR) $(DEFS) -Isrc -I$(BUILD)/gen -Ithird_party/sqlite -Ithird_party/monocypher $(CFLAGS)
+LDFLAGS ?=
+LDLIBS  ?= -lm -lpthread
+BIN     ?= openfsd
+
+# First-party library sources (everything except the process entry point).
+# src/gui/ is the GUI client's (make client): never in the server binary.
+LIB_SRC  = $(filter-out src/gui/%,$(sort $(wildcard src/*/*.c src/*/*/*.c)))
+# The GUI client's headless half (view model, settings, session, PNG): pure
+# or socket code only, so the unit tests link it; the window half is below.
+GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c src/gui/session.c src/gui/settings.c \
+               src/gui/mapstat.c
+# updates, the pure half: version order, release choice, the signed manifest
+GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c src/gui/adapters.c
+GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
+
+# AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
+ifeq ($(XDP),1)
+ifneq ($(shell uname -s),Linux)
+$(error XDP=1 needs Linux (AF_XDP))
+endif
+DEFS   += -DOPENFSD_XDP
+LDLIBS += -lxdp -lbpf
+endif
+
+# PostgreSQL-wire backend (src/store/pg.c): only with PG=1.
+ifeq ($(PG),1)
+PG_CONFIG ?= pg_config
+PG_CFLAGS ?= -I$(shell $(PG_CONFIG) --includedir)
+PG_LIBS   ?= -L$(shell $(PG_CONFIG) --libdir) -lpq
+DEFS     += -DOPENFSD_PG
+LDLIBS   += $(PG_LIBS)
+$(BUILD)/src/store/pg.o: ALL_CFLAGS += $(PG_CFLAGS)
+else
+LIB_SRC  := $(filter-out src/store/pg.c,$(LIB_SRC))
+endif
+LIB_OBJ  = $(LIB_SRC:%.c=$(BUILD)/%.o)
+MAIN_OBJ = $(BUILD)/src/main.o
+
+# Vendored SQLite amalgamation: its own flags, never -Werror or our warnings.
+# The database holds password hashes and the JWT secret, so SQLite creates it
+# (and its -wal/-shm files, which copy its mode) owner-only on POSIX.
+SQLITE_OBJ   = $(BUILD)/third_party/sqlite/sqlite3.o
+SQLITE_FLAGS = -DSQLITE_THREADSAFE=1 -DSQLITE_DQS=0 -DSQLITE_DEFAULT_MEMSTATUS=0 \
+               -DSQLITE_DEFAULT_FILE_PERMISSIONS=0600 \
+               -DSQLITE_DEFAULT_WAL_SYNCHRONOUS=1 -DSQLITE_LIKE_DOESNT_MATCH_BLOBS \
+               -DSQLITE_OMIT_DEPRECATED -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_SHARED_CACHE \
+               -DSQLITE_USE_ALLOCA
+LIB_OBJ += $(SQLITE_OBJ)
+
+# Vendored Monocypher (X25519, Ed25519, ChaCha20-Poly1305, BLAKE2b): also its
+# own flags, no -Werror. Only src/crypto/aead.c includes its headers.
+MONO_OBJ   = $(BUILD)/third_party/monocypher/monocypher.o \
+             $(BUILD)/third_party/monocypher/optional/monocypher-ed25519.o
+MONO_FLAGS = -std=c99 -Ithird_party/monocypher
+LIB_OBJ += $(MONO_OBJ)
+
+TEST_SRC = $(sort $(wildcard tests/unit/*.c))
+TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
+# Deterministic Raft simulation (tests/sim/): a short run is part of the unit
+# tests; `make sim` runs long sweeps.
+SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
+
+.PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene hooks contract crash-test fuzz \
+        client client-windows gui-demo \
+        motion-replay motion-check motion-vectors dist ctl-check
+
+all: $(BIN)
+
+# ./openfsd is shared by the default and PG=1 builds: relink when the
+# variant changes, even if the other variant's objects are older.
+VARIANT = $(BUILD)/variant.stamp
+$(VARIANT): FORCE
+	@mkdir -p $(dir $@)
+	@echo '$(BIN) $(PG)' | cmp -s - $@ || echo '$(BIN) $(PG)' > $@
+	@for f in build/*variant.stamp build/*/variant.stamp; do [ "$$f" = "$@" ] || rm -f "$$f"; done
+
+$(BIN): $(MAIN_OBJ) $(LIB_OBJ) $(VARIANT)
+	$(CC) $(LDFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
+
+$(BUILD)/unit-tests: $(TEST_OBJ) $(SIM_OBJ) $(GUI_CORE_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+test: $(BUILD)/unit-tests
+	./$(BUILD)/unit-tests
+
+asan:
+	$(MAKE) BUILD=$(BUILD)/asan OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" \
+	        LDFLAGS="-fsanitize=address,undefined" test
+
+tsan:
+	$(MAKE) BUILD=$(BUILD)/tsan OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=thread" \
+	        LDFLAGS="-fsanitize=thread" test
+
+# Linux and macOS/BSD use epoll and kqueue; this runs the suite on the
+# fallback loop that other systems (and Windows, through WSAPoll) get.
+poll:
+	$(MAKE) BUILD=$(BUILD)/poll CFLAGS="$(CFLAGS) -DOPENFSD_LOOP_POLL" test
+
+SIM_SEEDS ?= 1000
+SIM_STEPS ?= 20000
+SIM_START ?= 1
+
+# Seeded simulation of all roles (core, edges, relay) with drops, delays,
+# partitions, crashes and restarts; a short run is part of the unit tests.
+ROLES_SIM_SEEDS ?= 200
+ROLES_SIM_SECONDS ?= 60
+ROLES_SIM_FIRST ?= 1
+sim-roles: $(BUILD)/unit-tests
+	ROLES_TEST=sim ROLES_SIM_SEEDS=$(ROLES_SIM_SEEDS) ROLES_SIM_SECONDS=$(ROLES_SIM_SECONDS) \
+	ROLES_SIM_FIRST=$(ROLES_SIM_FIRST) ROLES_VERBOSE=$(ROLES_VERBOSE) ./$(BUILD)/unit-tests roles
+
+# The client side of the role drills (tests/roles/drill.sh).
+$(BUILD)/roles-probe: $(BUILD)/tests/roles/probe.o $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+roles-probe: $(BUILD)/roles-probe
+
+$(BUILD)/sim: $(BUILD)/tests/sim/main.o $(SIM_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+sim: $(BUILD)/sim
+	./$(BUILD)/sim -s $(SIM_START) -n $(SIM_SEEDS) -t $(SIM_STEPS) $(if $(filter 1,$(SIM_STORE)),-S)
+
+BENCH_ARGS ?= 5000 600 20
+BENCH_OBJ   = $(BUILD)/tests/bench/bench_registry.o
+
+$(BUILD)/bench: $(BENCH_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+bench: $(BUILD)/bench
+	./$(BUILD)/bench $(BENCH_ARGS)
+
+# v2 transport packets/s, in memory or over loopback: see tests/bench/bench_udp.c.
+UDPB_OBJ = $(BUILD)/tests/bench/bench_udp.o
+
+$(BUILD)/bench_udp: $(UDPB_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+# v2 load test: simulated v2 clients and a bench server (tests/bench/bench_v2load.c).
+V2LOAD_OBJ = $(BUILD)/tests/bench/bench_v2load.o
+
+$(BUILD)/bench_v2load: $(V2LOAD_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+bench-v2load: $(BUILD)/bench_v2load
+
+# Peer-to-peer NAT drill: a server and single peers on real sockets (tests/bench/p2p_nat.c, p2p_nat.sh).
+P2PNAT_OBJ = $(BUILD)/tests/bench/p2p_nat.o
+
+$(BUILD)/p2p_nat: $(P2PNAT_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+# End-to-end load test over loopback: see tests/bench/bench_load.c.
+LOAD_OBJ = $(BUILD)/tests/bench/bench_load.o
+
+$(BUILD)/loadtest: $(LOAD_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+# v2 motion contract: synthetic corpus replay (tools/motion-replay.c).
+MR_OBJ = $(BUILD)/tools/motion-replay.o $(filter $(BUILD)/src/core/% $(BUILD)/src/v2/motion.o $(BUILD)/src/v2/filter.o \
+         $(BUILD)/src/v2/state.o,$(LIB_OBJ))
+
+$(BUILD)/motion-replay: $(MR_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+motion-replay: $(BUILD)/motion-replay
+
+# The GUI client's signed release manifests (tools/release-sign.c; the release workflow).
+RS_OBJ = $(BUILD)/tools/release-sign.o $(filter $(BUILD)/src/core/slice.o $(BUILD)/src/crypto/%,$(LIB_OBJ)) $(MONO_OBJ)
+
+$(BUILD)/release-sign: $(RS_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+motion-check: $(BUILD)/motion-replay
+	./$(BUILD)/motion-replay --check
+
+motion-vectors: $(BUILD)/motion-replay
+	./$(BUILD)/motion-replay --vectors tests/fixtures/v2/motion
+
+# Storage drills (tests/store/): build with PG=1 for PostgreSQL and YugabyteDB.
+WRITER_OBJ = $(BUILD)/tests/store/store_writer.o
+
+$(BUILD)/store-writer: $(WRITER_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+# Cluster drills (tests/cluster/drill.sh).
+CDRV_OBJ = $(BUILD)/tests/cluster/driver.o
+
+$(BUILD)/cluster-driver: $(CDRV_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+windows:
+	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc BIN=openfsd.exe \
+	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32" openfsd.exe
+
+# liblink (src/link/link.h, docs/link.md): the FSD link as a library. Only
+# the olink_* functions are exported from the shared library.
+LINK_LIB_OBJ = $(filter $(BUILD)/src/link/% $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
+                        $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
+                        $(BUILD)/src/net/loop%.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
+                        $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o $(BUILD)/src/net/fjpool.o $(BUILD)/src/net/workers.o,$(LIB_OBJ)) $(MONO_OBJ)
+LINK_LIB_LIBS ?= -lm -lpthread
+UNAME_S := $(shell uname -s)
+ifeq ($(UNAME_S),Darwin)
+LINK_SHARED = liblink.dylib
+LINK_SHARED_FLAGS = -dynamiclib -install_name @rpath/liblink.dylib
+else
+LINK_SHARED = liblink.so
+LINK_SHARED_FLAGS = -shared -Wl,-soname,liblink.so.1
+endif
+
+$(BUILD)/liblink.a: $(LINK_LIB_OBJ)
+	@rm -f $@
+	$(AR) rcs $@ $^
+
+$(BUILD)/$(LINK_SHARED): $(LINK_LIB_OBJ)
+	$(CC) $(LDFLAGS) $(LINK_SHARED_FLAGS) -o $@ $^ $(LINK_LIB_LIBS)
+
+# -static-libgcc: the i686 toolchain would otherwise make link.dll need
+# libgcc_s_sjlj-1.dll, which Windows does not have.
+$(BUILD)/link.dll: $(LINK_LIB_OBJ)
+	$(CC) $(LDFLAGS) -shared -static-libgcc -o $@ $^ -Wl,--out-implib,$(BUILD)/liblink.dll.a $(LINK_LIB_LIBS)
+
+LINK_LIB_CFLAGS = $(CFLAGS) -fvisibility=hidden -DOLINK_BUILD_DLL
+
+liblink:
+	$(MAKE) BUILD=build/liblink CFLAGS="$(LINK_LIB_CFLAGS) -fPIC" build/liblink/liblink.a build/liblink/$(LINK_SHARED)
+	$(MAKE) liblink-windows
+
+# Windows x64 and x86 (mingw-w64): link.dll, its import library liblink.dll.a,
+# and the static liblink.a.
+liblink-windows:
+	$(MAKE) BUILD=build/liblink-win64 CC=x86_64-w64-mingw32-gcc AR=x86_64-w64-mingw32-ar \
+	        CFLAGS="$(LINK_LIB_CFLAGS)" LINK_LIB_LIBS="-lws2_32 -lbcrypt -ladvapi32" \
+	        build/liblink-win64/liblink.a build/liblink-win64/link.dll
+	$(MAKE) BUILD=build/liblink-win32 CC=i686-w64-mingw32-gcc AR=i686-w64-mingw32-ar \
+	        CFLAGS="$(LINK_LIB_CFLAGS)" LINK_LIB_LIBS="-lws2_32 -lbcrypt -ladvapi32" \
+	        build/liblink-win32/liblink.a build/liblink-win32/link.dll
+
+# The GUI client (make client, make client-windows; docs/client.md): the
+# headless half above (GUI_CORE_OBJ) plus the Nuklear screens, the GLFW
+# window and main. Vendored GLFW and Nuklear are compiled with their own
+# flags (no warnings, no -Werror); project files see their headers through
+# -isystem. Nothing here is in the server binary or needs a graphics library
+# to build it. GUI_OS: macos (Cocoa, NSGL), x11 (X11, GLX: Linux and the
+# BSDs; needs the X11 and GL headers) or windows (Win32, WGL).
+CLIENT_BIN ?= openfsd-client
+GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/backend_glfw.c src/gui/fonts.c \
+              src/gui/main.c src/gui/launcher.c src/gui/mapwin.c src/gui/updater.c src/gui/platform.c
+GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
+NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
+$(GUI_UI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear -isystem third_party/glfw/include
+ifeq ($(GUI_OS),)
+ifeq ($(UNAME_S),Darwin)
+GUI_OS = macos
+else
+GUI_OS = x11
+endif
+endif
+GLFW_COMMON = context.c init.c input.c monitor.c platform.c vulkan.c window.c egl_context.c \
+              osmesa_context.c null_init.c null_joystick.c null_monitor.c null_window.c
+ifeq ($(GUI_OS),macos)
+GLFW_PLAT = cocoa_init.m cocoa_joystick.m cocoa_monitor.m cocoa_window.m cocoa_time.c nsgl_context.m \
+            posix_module.c posix_thread.c
+GLFW_DEFS = -D_GLFW_COCOA
+GUI_LIBS  = -framework Cocoa -framework IOKit -framework CoreFoundation -framework CoreVideo \
+            -framework QuartzCore -framework OpenGL -framework Security
+else ifeq ($(GUI_OS),windows)
+GLFW_PLAT = win32_init.c win32_joystick.c win32_module.c win32_monitor.c win32_thread.c win32_time.c \
+            win32_window.c wgl_context.c
+GLFW_DEFS = -D_GLFW_WIN32
+GUI_LIBS  = -lopengl32 -lgdi32 -luser32 -lshell32
+else
+GLFW_PLAT = x11_init.c x11_monitor.c x11_window.c xkb_unicode.c glx_context.c posix_module.c \
+            posix_poll.c posix_thread.c posix_time.c linux_joystick.c
+GLFW_DEFS = -D_GLFW_X11 -D_DEFAULT_SOURCE
+GUI_LIBS  = -lGL -ldl
+endif
+GLFW_OBJ   = $(patsubst %,$(BUILD)/third_party/glfw/src/%.o,$(basename $(GLFW_COMMON) $(GLFW_PLAT)))
+GLFW_FLAGS = $(GLFW_DEFS) -Ithird_party/glfw/include
+# The client needs the client core and what it stands on, not the server.
+CLIENT_LIB_OBJ = $(filter-out $(BUILD)/src/link/%,$(LINK_LIB_OBJ))
+
+$(CLIENT_BIN): $(GUI_UI_OBJ) $(NK_OBJ) $(GUI_CORE_OBJ) $(GLFW_OBJ) $(CLIENT_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(GUI_LIBS) $(LDLIBS)
+
+client: $(CLIENT_BIN)
+
+client-windows:
+	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc GUI_OS=windows CLIENT_BIN=openfsd-client.exe \
+	        LDLIBS="-lws2_32 -lbcrypt -ladvapi32" LDFLAGS="-mwindows" openfsd-client.exe
+
+$(NK_OBJ): src/gui/nk_impl.c src/gui/nk.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) -std=c99 -Isrc -Ithird_party/nuklear $(CFLAGS) -w -c -o $@ $<
+
+$(BUILD)/third_party/glfw/src/%.o: third_party/glfw/src/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
+
+$(BUILD)/third_party/glfw/src/%.o: third_party/glfw/src/%.m Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
+
+# A demo network for the client: a v2 server on loopback with simulated
+# pilots that fly, file flight plans and talk (tests/gui/demo.c).
+GUI_DEMO_OBJ = $(BUILD)/tests/gui/demo.o $(BUILD)/tests/unit/gui_world.o
+$(BUILD)/tests/gui/demo.o: ALL_CFLAGS += -Itests/unit
+
+$(BUILD)/gui-demo: $(GUI_DEMO_OBJ) $(GUI_CORE_OBJ) $(LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+gui-demo: $(BUILD)/gui-demo
+
+FUZZ_SECONDS ?= 60
+FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \
+           $(filter-out $(BUILD)/src/transport/driver.o, \
+             $(filter $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/crypto/% \
+                      $(BUILD)/src/v2/% $(BUILD)/src/transport/% \
+                      $(BUILD)/src/cluster/raft_wire.o,$(LIB_OBJ))) $(MONO_OBJ)
+
+$(BUILD)/fuzz: $(FUZZ_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+fuzz:
+	$(MAKE) BUILD=build/fuzz OPT="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" \
+	        LDFLAGS="-fsanitize=address,undefined" build/fuzz/fuzz
+	./build/fuzz/fuzz -t $(FUZZ_SECONDS) -o build/fuzz $(wildcard tests/fixtures/packets/*.tsv) \
+	    $(wildcard tests/fixtures/v2/messages/*.txt) $(wildcard tests/fixtures/v2/state/*.tsv)
+
+# Web assets (src/web/static/) are compiled in by a small host tool. HOST_CC
+# stays the native compiler when CC is a cross compiler.
+HOST_CC   ?= cc
+EMBED     = $(BUILD)/tools/embed
+ASSETS    = src/web/static/app.css src/web/static/live.js
+ASSETS_H  = $(BUILD)/gen/web_assets.h
+
+$(EMBED): tools/embed.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -std=c99 -O2 -o $@ $<
+
+$(ASSETS_H): $(EMBED) $(ASSETS)
+	@mkdir -p $(dir $@)
+	$(EMBED) $@ APP_CSS=src/web/static/app.css LIVE_JS=src/web/static/live.js
+
+$(BUILD)/src/web/assets.o: $(ASSETS_H)
+
+# The GUI client's coastlines and borders (third_party/naturalearth), the same way.
+GEO_H = $(BUILD)/gen/gui_geo.h
+$(GEO_H): $(EMBED) third_party/naturalearth/geo.bin
+	@mkdir -p $(dir $@)
+	$(EMBED) $@ GEO_BIN=third_party/naturalearth/geo.bin
+
+$(BUILD)/src/gui/geo_data.o: $(GEO_H)
+
+# The GUI client's fonts (third_party/fonts), the same way.
+FONTS_H = $(BUILD)/gen/gui_fonts.h
+$(FONTS_H): $(EMBED) third_party/fonts/Inter-Regular.ttf third_party/fonts/Inter-SemiBold.ttf \
+            third_party/fonts/JetBrainsMonoNL-Medium.ttf
+	@mkdir -p $(dir $@)
+	$(EMBED) $@ FONT_REGULAR=third_party/fonts/Inter-Regular.ttf FONT_SEMIBOLD=third_party/fonts/Inter-SemiBold.ttf \
+	    FONT_MONO=third_party/fonts/JetBrainsMonoNL-Medium.ttf
+
+$(BUILD)/src/gui/fonts.o: $(FONTS_H)
+
+$(SQLITE_OBJ): third_party/sqlite/sqlite3.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(SQLITE_FLAGS) $(CFLAGS) -w -c -o $@ $<
+
+$(BUILD)/third_party/monocypher/%.o: third_party/monocypher/%.c Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(OPT) $(MONO_FLAGS) $(CFLAGS) -w -c -o $@ $<
+
+$(BUILD)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(ALL_CFLAGS) -MMD -MP -c -o $@ $<
+
+contract: $(BIN)
+	python3 tests/contract/openapi_check.py ./$(BIN)
+
+crash-test: $(BIN)
+	python3 tests/crash/crash_restart.py ./$(BIN)
+
+# The Linux server bundle install.sh installs (the release workflow builds it
+# statically in Alpine): dist/openfsd-linux-ARCH.tar.gz.
+DIST_ARCH ?= $(shell uname -m | sed 's/arm64/aarch64/; s/amd64/x86_64/')
+DIST_OUT  ?= dist/openfsd-linux-$(DIST_ARCH).tar.gz
+dist: $(BIN)
+	sh tools/dist.sh ./$(BIN) $(VERSION) $(DIST_OUT)
+
+# install.sh (openfsdctl) against this tree: lint, its helpers, and every
+# setting, API path, log line and CLI command it relies on (AGENTS.md).
+ctl-check:
+	bash tests/ctl/check.sh
+
+hygiene:
+	@! git ls-files | grep -E '\.(exe|dll|nupkg|pdb|db|db-wal|db-shm|db-journal|sqlite3?|pem|key|p12)$$|^\.research/|^docs/(design|research|security)/|^adapters/private|(^|/)\.env(\..*)?$$' || \
+	    (echo "hygiene: binaries, databases, secrets, .research or private docs tracked" && false)
+	@! grep -nE '\b(strcpy|strcat|sprintf|vsprintf|gets|atoi|atol|strtok)\s*\(' $(LIB_SRC) src/main.c $(wildcard src/gui/*.c) || \
+	    (echo "hygiene: banned libc call (see AGENTS.md)" && false)
+	@sh tools/license-headers.sh --check
+
+# This repository's git hooks (.githooks/pre-commit: SPDX license headers on staged source files).
+hooks:
+	git config core.hooksPath .githooks
+
+clean:
+	rm -rf $(BUILD) openfsd openfsd.exe openfsd-client openfsd-client.exe
+
+-include $(filter-out $(SQLITE_OBJ:.o=.d) $(MONO_OBJ:.o=.d),$(LIB_OBJ:.o=.d)) $(MAIN_OBJ:.o=.d) $(GUI_CORE_OBJ:.o=.d) $(GUI_UI_OBJ:.o=.d) $(GUI_DEMO_OBJ:.o=.d) $(TEST_OBJ:.o=.d) $(BENCH_OBJ:.o=.d) $(LOAD_OBJ:.o=.d) $(UDPB_OBJ:.o=.d) \
+         $(SIM_OBJ:.o=.d) $(BUILD)/tests/sim/main.d $(BUILD)/tools/motion-replay.d $(WRITER_OBJ:.o=.d) \
+         $(CDRV_OBJ:.o=.d)

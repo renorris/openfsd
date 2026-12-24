@@ -1,0 +1,71 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* Web layer: pages, JSON API v1, data feeds and the live stream.
+ * Runs on the loop thread; uses fsd/control.h for live state and worker jobs
+ * for anything that touches SQLite or bcrypt.
+ */
+#ifndef OPENFSD_WEB_WEB_H
+#define OPENFSD_WEB_WEB_H
+
+#include "app/auth.h"
+#include "app/settings.h"
+#include "store/store.h"
+#include "fsd/control.h"
+#include "http/http.h"
+#include "net/loop.h"
+#include "net/workers.h"
+#include "ops/backup.h"
+#include "ops/health.h"
+#include "v2srv/v2srv.h"
+
+typedef struct web web;
+
+typedef struct {
+    loop *l;
+    workers *w;
+    fsd_server *fsd;
+    store *d;
+    settings *s;
+    auth *a;
+    const char *version;
+    /* If set, requests from this peer IP (a reverse proxy) are attributed to
+     * the last X-Forwarded-For address for rate limiting and caps. */
+    const char *trusted_proxy;
+    /* Operations (all optional): /readyz and /metrics read these. */
+    health *health;
+    backup_sched *backup;
+    /* /metrics needs "Authorization: Bearer <this>" when set; when NULL it is
+     * served to loopback clients only. */
+    const char *metrics_token;
+    /* A clustered node (optional): /readyz adds the group's state (a JSON
+     * object), /metrics appends the group's lines. Loop thread, cheap. */
+    void (*cluster_json)(void *ctx, buf *out);
+    void (*cluster_metrics)(void *ctx, buf *out);
+    void *cluster_ctx;
+    /* The node's role in a multi-server network (optional, src/ctl):
+     * /readyz adds "roles" (a JSON object), /metrics the role's lines. */
+    void (*roles_json)(void *ctx, buf *out);
+    void (*roles_metrics)(void *ctx, buf *out);
+    void *roles_ctx;
+    /* The v2 server (optional): join link on the overview, v2 in /readyz
+     * and /metrics. Its sessions are listed through fsd/control.h. */
+    v2srv *v2;
+    /* Plaintext FSD listens on a non-loopback address: staff pages say so. */
+    int fsd_plaintext_public;
+    /* Flight plans relink within this long (s) of their last activity
+     * (--flight-plan-relink); 0: plans are not kept here (an edge: the
+     * core's store has them), so prefiling is refused. */
+    long long fp_relink_s;
+} web_deps;
+
+web *web_new(const web_deps *deps);
+/* http_handler for http_config.handler (ctx = the web). */
+void web_handle(void *ctx, http_req *r);
+/* The HTTP server serving this web, for its request counters in /metrics. */
+void web_set_http(web *w, http_server *http);
+/* Call about once a second: pushes live-stream deltas and heartbeats. */
+void web_tick(web *w);
+void web_free(web *w);
+
+#endif

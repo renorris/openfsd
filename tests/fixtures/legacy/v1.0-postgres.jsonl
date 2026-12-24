@@ -1,0 +1,9 @@
+{"openfsd_export" : 1, "source" : "openfsd v1.0 (PostgreSQL)"}
+{"cid": 1, "type": "user", "password": "$2a$10$/NSetVa8hgeaXr1S46GNye0jkuFcFz7XVCn.Q33EprPKPnRiwxTyS", "last_name": null, "first_name": "Default Administrator", "network_rating": 12}
+{"cid": 1000002, "type": "user", "password": "$2a$10$HK1eltG72CnEnuY9iiFZ8eCD1alneF0bkvRIa4.AnjEG9VS4TAdFC", "last_name": "O'Brien \"Line\"", "first_name": "Dee", "network_rating": 2}
+{"cid": 1000003, "type": "user", "password": "not-a-hash                                                  ", "last_name": "Hash", "first_name": "Bad", "network_rating": 3}
+{"cid": 1000004, "type": "user", "password": "$2a$10$HK1eltG72CnEnuY9iiFZ8eCD1alneF0bkvRIa4.AnjEG9VS4TAdFC", "last_name": "TooHigh", "first_name": "Rating", "network_rating": 99}
+{"type" : "config", "key" : "FSD_SERVER_IDENT", "value" : "PGSRV"}
+{"type" : "config", "key" : "JWT_SECRET_KEY", "value" : "abcdef0123456789abcdef0123456789"}
+{"type" : "config", "key" : "SOMETHING_ELSE", "value" : "x"}
+{"type" : "config", "key" : "WELCOME_MESSAGE", "value" : "Postgres says \"hi\"\nand \\ bye"}

@@ -1,0 +1,7 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
+# Installed by `make hooks` (git config core.hooksPath .githooks).
+# Puts the SPDX license header on staged source files that lack it.
+exec tools/license-headers.sh --staged

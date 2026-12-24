@@ -34,6 +34,74 @@
 | [Plane Information](#plane-information-sb)                               | `#SB`      | Pilot-specific data exchange                                                                    |
 | [Text Message](#text-message-tm)                                         | `#TM`      | Send a text message                                                                             |
 
+## Server enforcement (openfsd)
+
+openfsd relays most packets verbatim, but it refuses or limits some input to protect other clients and
+the server. Real clients (vPilot, xPilot, VRC, vatSys) never trigger these rules in normal use.
+
+| Rule | Server behavior |
+|---|---|
+| A CR or NUL inside a line (one trailing NUL is tolerated) | `$ER` 004 "Invalid character in packet"; the line is dropped. A bare CR would let a client forge packets to clients that frame on CR. |
+| Line longer than the input limit | `$ER` 004 "Line too long", then disconnect |
+| `$CQ`/`$CR` addressed to `*` | Controllers only (VRC uses it for `NEWINFO`); pilots get `$ER` 014 |
+| `$CQ`/`$CR` of type `ATC` or `IP` | Answered by the server only, never relayed between clients |
+| `^`, `#SL`, `#ST` from a controller | Ignored, as `@` from a controller already is |
+| ATC visibility range (`%` field 4) | Clamped to 1500 nm; not refused |
+| ATC frequency | Stored only if it is five digits (`28550`) or digits and dots; anything else is stored empty |
+| Client name (`$ID`) and real name | Control bytes (below 0x20 and DEL) are dropped; Latin-1 is kept |
+| Connections | 1024 in total and 16 per address (IPv6 grouped by /64); extra connections get `$ER` 012 and are closed |
+| Login attempts | 10 per address per minute, as a burst and refill; a successful login gives its attempt back. Over the limit: `$ER` 012 |
+| Credential checks | At most 8 bcrypt checks on the worker pool at once, shared with v2 logins; up to 256 further logins wait (`--auth-queue`), more get `$ER` 012 "Server busy" and are closed |
+| Input rate | 16 KiB/s per client with a 128 KiB burst. Over it, the server stops reading that socket (TCP pushes back); nothing is dropped |
+| `$AX` METAR requests | At most 8 in flight per client and 32 in total; extras get `$ER` 009 |
+| Server-built packets over 8 KiB (for example a very long MOTD line) | Dropped with a warning in the log, never sent truncated |
+
+The connection and login limits can be changed with `--fsd-max-clients`, `--fsd-max-per-ip` and
+`--fsd-logins-per-min` (or `OPENFSD_FSD_MAX_CLIENTS`, `OPENFSD_FSD_MAX_PER_IP`, `OPENFSD_FSD_LOGINS_PER_MIN`);
+0 disables a limit. Raise the per-address limit for events where many pilots share one NAT address.
+
+Relayed positions and other broadcasts are written to each client in batches: a line waits up to
+25 ms (`--fsd-flush-ms` or `OPENFSD_FSD_FLUSH_MS`; 0 disables the wait) so that the many lines a
+client in busy airspace receives share one write. The wait applies only while a client is busy: a
+client that has been written nothing for a whole interval gets its next line at once, and only the
+lines that follow it within the interval wait (`--fsd-flush-leading 0` makes every line wait). Lines
+addressed to one client (private messages, pings, query replies, errors) are written at once, and a
+client always receives lines in the order the server relayed them.
+
+### Fast positions by distance
+
+Fast positions (`^`, sent five times a second while another velocity-capable pilot is within 5 nm)
+are relayed to each pilot in range at a rate set by how far apart the two aircraft are, measured in
+3D from the sender's latest position (in the `^` itself) to the receiver's latest `@`, `^`, `#SL` or
+`#ST`. The default tiers (`--fsd-tiers`, `OPENFSD_FSD_TIERS`):
+
+| Distance | Fast positions relayed |
+|---|---|
+| up to 2 nm | every line |
+| 2–5 nm | at most one per 400 ms |
+| 5–15 nm | at most one per 1.2 s |
+| beyond 15 nm (up to the 50 nm pilot range) | at most one per 2.4 s |
+
+- Lines are dropped whole; the ones that are relayed are byte-for-byte what the sender sent, and a
+  receiver gets a sender's lines in the order they were sent.
+- A tier gets the first line of each of its intervals. The intervals of each sender start at a
+  random offset, so receivers far away do not get every sender's line at the same moment.
+- A line goes to every tier when it is the first of a stream (or the first after a gap longer than
+  the interval), or when it differs from the last line every tier received by more than 5° of
+  heading, 5° of pitch, 10° of bank or 2.5 m/s of velocity, or in the on-ground bit of the
+  pitch/bank/heading field. Starting or stopping a turn, a climb, a takeoff roll or a pause therefore
+  reaches every receiver at once.
+- `@`, `#SL` and `#ST` are never thinned: they are sent every 5 s, `@` is the only position
+  controller clients read, and clients drop an aircraft they have not heard from for 10–15 s.
+- Controllers (including velocity-capable observers and tower views) get every fast position in
+  their range.
+- vPilot and xPilot move other aircraft between updates with the velocities in the fast position
+  and, when no velocity update arrives for 500 ms, hold the last reported attitude. Within 5 nm the
+  default keeps the gap between lines under that (every line, or one per 400 ms); beyond it a
+  receiver sees what it would see of a sender with nobody near (`#SL` every 5 s), only more often.
+- `--fsd-tiers off` relays every fast position to every velocity-capable client in range, as
+  before.
+
 <br>
 
 ## Server Identification (`$DI`)
@@ -101,6 +169,9 @@ $IDN172SP:SERVER:88e4:vPilot:3:8:123456:-582057156:6d6973746176
 - Indicates that a client wishes to connect as a pilot.
 - Sent immediately after the [Client Identification](#client-identification-id) packet.
 - Upon successful login, retransmitted by the server to all other clients with the Token field omitted.
+- openfsd then sends the welcome message as `#TMserver:<callsign>:<line>`, one packet per line, and
+  to accounts holding the Administrator rating one more line when a newer openfsd release is
+  waiting ([v2 server](v2-server.md#login)).
 
 Example:
 ```text
@@ -153,7 +224,7 @@ Example:
 
 Example:
 ```text
-@S:GTI8197:2000:1:40.65906:-73.79891:26:0:4290776072:359
+@S:GTI8197:2000:1:53.42730:-6.24410:242:0:4290776072:359
 ```
 
 <br>
@@ -178,12 +249,13 @@ Example:
 
 - Sent by pilot clients supporting protocol revision `101` at **5Hz** intervals when:<br>
 1\. A [Send Fast](#send-fast) packet flagged as `true` is received.<br>
-- Retransmitted by the server to all other clients within visibility range supporting protocol revision `101`.
+- Retransmitted by the server to all other clients within visibility range supporting protocol revision `101`;
+  openfsd relays it to distant pilots less often (see [Fast positions by distance](#fast-positions-by-distance)).
 - See [Notes on Fast Pilot Positions](#fast-pilot-positions)
 
 Example:
 ```text
-^DAL1151:40.6354992:-73.7795597:16.81:8.10:12582828:0.0015:0.0001:0.0005:0.0001:0.0000:-0.0029:-0.40
+^DAL1151:53.4209815:-6.2869431:250.81:8.10:12582828:0.0015:0.0001:0.0005:0.0001:0.0000:-0.0029:-0.40
 ```
 
 <br>
@@ -200,7 +272,7 @@ Example:
 
 Example:
 ```text
-#SLPRM4211:41.0844150:-73.1060790:26684.57:26961.66:4269806144:196.8918:-1.4936:174.1947:-0.0000:-0.0000:-0.0001:-2.11
+#SLPRM4211:53.6912070:-5.6531940:26684.57:26961.66:4269806144:196.8918:-1.4936:174.1947:-0.0000:-0.0000:-0.0001:-2.11
 ```
 
 <br>
@@ -216,7 +288,7 @@ Example:
 
 Example:
 ```text
-#STDAL2119:40.6453400:-73.7743400:13.56:-0.03:29360076:0.00
+#STDAL2119:53.4251400:-6.2504600:242.56:-0.03:29360076:0.00
 ```
 
 <br>
@@ -239,7 +311,7 @@ Example:
 
 Example:
 ```text
-%EWR_P_APP:28550:5:150:4:40.67317:-74.18533:0
+%EIDW_P_APP:28550:5:150:4:53.42140:-6.27000:0
 ```
 
 <br>
@@ -332,17 +404,17 @@ Response Payload Fields:
 
 Request Example:
 ```text
-$CQSAN_GND:SERVER:ATC:SAN_GND
+$CQEIDW_GND:SERVER:ATC:EIDW_GND
 ```
 
-_"This is SAN_GND. Does SAN_GND have active ATC privileges?"_
+_"This is EIDW_GND. Does EIDW_GND have active ATC privileges?"_
 
 Response Example:
 ```text
-$CRSERVER:SAN_GND:ATC:Y:SAN_GND
+$CRSERVER:EIDW_GND:ATC:Y:EIDW_GND
 ```
 
-_"Yes, SAN_GND has active ATC privileges."_
+_"Yes, EIDW_GND has active ATC privileges."_
 
 <br>
 
@@ -481,10 +553,10 @@ N/A
 
 Request Example:
 ```text
-$CQJBU325:KSAN_ATIS:ATIS
+$CQJBU325:EIDW_ATIS:ATIS
 ```
 
-_"This is JBU325. I would like the ATIS from KSAN_ATIS."_
+_"This is JBU325. I would like the ATIS from EIDW_ATIS."_
 
 #### Letter Variant
 
@@ -497,10 +569,10 @@ _"This is JBU325. I would like the ATIS from KSAN_ATIS."_
 
 ATIS Letter Response Example:
 ```text
-$CRKSAN_ATIS:JBU325:ATIS:A:D
+$CREIDW_ATIS:JBU325:ATIS:A:D
 ```
 
-_"This is KSAN_ATIS. Information Delta is current."_
+_"This is EIDW_ATIS. Information Delta is current."_
 
 #### Text Variant
 
@@ -514,7 +586,7 @@ _"This is KSAN_ATIS. Information Delta is current."_
 
 ATIS Letter Response Example:
 ```text
-$CRKSAN_ATIS:JBU325:ATIS:T:(THREE ZERO ZERO NINER). LOC, RNAV, AND VIS APPS IN USE. LDG AND
+$CREIDW_ATIS:JBU325:ATIS:T:(THREE ZERO ZERO NINER). LOC, RNAV, AND VIS APPS IN USE. LDG AND
 ```
 
 #### Logoff Time Variant
@@ -528,10 +600,10 @@ $CRKSAN_ATIS:JBU325:ATIS:T:(THREE ZERO ZERO NINER). LOC, RNAV, AND VIS APPS IN U
 
 ATIS Logoff Time Response Example:
 ```text
-$CRKSAN_ATIS:JBU325:ATIS:Z:0900z
+$CREIDW_ATIS:JBU325:ATIS:Z:0900z
 ```
 
-_"This is KSAN_ATIS. I plan to log off the network at 0900 zulu time."_
+_"This is EIDW_ATIS. I plan to log off the network at 0900 zulu time."_
 
 #### Voice Server Variant
 
@@ -544,10 +616,10 @@ _"This is KSAN_ATIS. I plan to log off the network at 0900 zulu time."_
 
 ATIS Logoff Time Response Example:
 ```text
-$CRKSAN_ATIS:JBU325:ATIS:V:123.123.123.123
+$CREIDW_ATIS:JBU325:ATIS:V:123.123.123.123
 ```
 
-_"This is KSAN_ATIS. My voice server address can be reached at 123.123.123.123."_
+_"This is EIDW_ATIS. My voice server address can be reached at 123.123.123.123."_
 
 #### End Marker Variant
 
@@ -560,10 +632,10 @@ _"This is KSAN_ATIS. My voice server address can be reached at 123.123.123.123."
 
 ATIS End Marker Response Example:
 ```text
-$CRKSAN_ATIS:JBU325:ATIS:E:5
+$CREIDW_ATIS:JBU325:ATIS:E:5
 ```
 
-_"This is KSAN_ATIS. Including this final packet, I have sent 5 ATIS messages in response to your request."_
+_"This is EIDW_ATIS. Including this final packet, I have sent 5 ATIS messages in response to your request."_
 
 #### Text Message Alternative
 
@@ -572,19 +644,19 @@ Some clients alternatively format the above ATIS response variants as [Text Mess
 Examples:
 
 ```
-$CRKSAN_ATIS:JBU325:ATIS:A:D
+$CREIDW_ATIS:JBU325:ATIS:A:D
 
 becomes...
 
-#TMKSAN_ATIS:JBU325:ATIS A D
+#TMEIDW_ATIS:JBU325:ATIS A D
 ```
 
 ```
-$CRKSAN_ATIS:JBU325:ATIS:T:(THREE ZERO ZERO NINER). LOC, RNAV, AND VIS APPS IN USE
+$CREIDW_ATIS:JBU325:ATIS:T:(THREE ZERO ZERO NINER). LOC, RNAV, AND VIS APPS IN USE
 
 becomes...
 
-#TMKSAN_ATIS:JBU325:ATIS T (THREE ZERO ZERO NINER). LOC, RNAV, AND VIS APPS IN USE
+#TMEIDW_ATIS:JBU325:ATIS T (THREE ZERO ZERO NINER). LOC, RNAV, AND VIS APPS IN USE
 ```
 
 <br>
@@ -644,7 +716,7 @@ _"Hello JBU325, this is the server. Send me your INF string."_
 
 Response Example:
 ```text
-$CRJBU325:SERVER:INF:vPilot 3.8.1 PID=100000 (John Doe) IP=127.0.0.1 SYS_UID=99999 FSVER=Msfs LT=41.34555 LO=-84.79253 AL=13
+$CRJBU325:SERVER:INF:vPilot 3.8.1 PID=100000 (John Doe) IP=127.0.0.1 SYS_UID=99999 FSVER=Msfs LT=53.42870 LO=-6.24260 AL=242
 ```
 
 _"Hello server, this is JBU325. Here is my INF string."_
@@ -671,10 +743,10 @@ N/A
 
 Request Example:
 ```text
-$CQSAN_GND:SERVER:FP:JBU325
+$CQEIDW_GND:SERVER:FP:JBU325
 ```
 
-_"Hello server, this is SAN_GND. Give me the flight plan for JBU325 if one is filed."_
+_"Hello server, this is EIDW_GND. Give me the flight plan for JBU325 if one is filed."_
 
 Response Example:
 
@@ -698,10 +770,10 @@ Request Payload Fields:
 
 Request Example:
 ```text
-$CQTOR_CTR:ACA365:IPC:W:852:4378
+$CQEISN_CTR:ACA365:IPC:W:852:4378
 ```
 
-_"Hello ACA365, this is TOR_CTR. I'm forcing you to change your squawk code to 4378."_
+_"Hello ACA365, this is EISN_CTR. I'm forcing you to change your squawk code to 4378."_
 
 <br>
 
@@ -714,10 +786,10 @@ _"Hello ACA365, this is TOR_CTR. I'm forcing you to change your squawk code to 4
 
 Request Example:
 ```text
-$CQTOR_CTR:@94835:BY
+$CQEISN_CTR:@94835:BY
 ```
 
-_"To all nearby ATCs, this is TOR_CTR. I'm logging off soon, and I'm requesting to be relieved of my position."_
+_"To all nearby ATCs, this is EISN_CTR. I'm logging off soon, and I'm requesting to be relieved of my position."_
 
 Response Example:
 
@@ -735,10 +807,10 @@ N/A
 
 Request Example:
 ```text
-$CQTOR_CTR:@94835:HI
+$CQEISN_CTR:@94835:HI
 ```
 
-_"To all nearby ATCs, this is TOR_CTR. Never mind, I won't be logging off for a while."_
+_"To all nearby ATCs, this is EISN_CTR. Never mind, I won't be logging off for a while."_
 
 Response Example:
 
@@ -763,10 +835,10 @@ Request Payload Fields:
 
 Request Example:
 ```text
-$CQTOR_CTR:@94835:HLP:Heeeelp meeee!!!
+$CQEISN_CTR:@94835:HLP:Heeeelp meeee!!!
 ```
 
-_"To all nearby ATCs, this is TOR_CTR. I'm going down the tubes!"_
+_"To all nearby ATCs, this is EISN_CTR. I'm going down the tubes!"_
 
 <br>
 
@@ -784,10 +856,10 @@ Request Payload Fields:
 
 Request Example:
 ```text
-$CQTOR_CTR:@94835:NOHLP:Never mind, I'm good.
+$CQEISN_CTR:@94835:NOHLP:Never mind, I'm good.
 ```
 
-_"To all nearby ATCs, this is TOR_CTR. I'm good actually."_
+_"To all nearby ATCs, this is EISN_CTR. I'm good actually."_
 
 <br>
 
@@ -809,10 +881,10 @@ N/A
 
 Request Example:
 ```text
-$CQSCT_S_APP:@94835:WH:N7938C
+$CQEIDW_S_APP:@94835:WH:N7938C
 ```
 
-_"To all nearby ATCs, this is SCT_S_APP. Who is currently tracking N7938C?"_
+_"To all nearby ATCs, this is EIDW_S_APP. Who is currently tracking N7938C?"_
 
 Response Example:
 
@@ -843,10 +915,10 @@ N/A
 
 Request Example:
 ```text
-$CQSCT_S_APP:@94835:IT:ROU1887
+$CQEIDW_S_APP:@94835:IT:ROU1887
 ```
 
-_"To all nearby ATCs, this is SCT_S_APP. I have acquired the track for ROU1887."_
+_"To all nearby ATCs, this is EIDW_S_APP. I have acquired the track for ROU1887."_
 
 <br>
 
@@ -870,10 +942,10 @@ N/A
 
 Request Example:
 ```text
-$CQSCT_S_APP:@94835:DR:ROU1887
+$CQEIDW_S_APP:@94835:DR:ROU1887
 ```
 
-_"To all nearby ATCs, this is SCT_S_APP. I have dropped my track for ROU1887."_
+_"To all nearby ATCs, this is EIDW_S_APP. I have dropped my track for ROU1887."_
 
 <br>
 
@@ -898,10 +970,10 @@ N/A
 
 Request Example:
 ```text
-$CQSCT_S_APP:@94835:HT:ROU1887
+$CQEIDW_S_APP:@94835:HT:ROU1887
 ```
 
-_"To all nearby ATCs, this is SCT_S_APP. I have acquired ROU1887's track from another controller."_
+_"To all nearby ATCs, this is EIDW_S_APP. I have acquired ROU1887's track from another controller."_
 
 <br>
 
@@ -926,10 +998,10 @@ N/A
 
 Request Example:
 ```text
-$CQSCT_S_APP:@94835:TA:ROU1887:23000
+$CQEIDW_S_APP:@94835:TA:ROU1887:23000
 ```
 
-_"To all nearby ATCs, this is SCT_S_APP. I assigned temporary altitude 23000ft to ROU1887."_
+_"To all nearby ATCs, this is EIDW_S_APP. I assigned temporary altitude 23000ft to ROU1887."_
 
 <br>
 
@@ -954,10 +1026,10 @@ N/A
 
 Request Example:
 ```text
-$CQSCT_S_APP:@94835:FA:ROU1887:35000
+$CQEIDW_S_APP:@94835:FA:ROU1887:35000
 ```
 
-_"To all nearby ATCs, this is SCT_S_APP. I assigned final altitude 23000ft to ROU1887."_
+_"To all nearby ATCs, this is EIDW_S_APP. I assigned final altitude 23000ft to ROU1887."_
 
 <br>
 
@@ -982,10 +1054,10 @@ N/A
 
 Request Example:
 ```text
-$CQSCT_S_APP:@94835:BC:ROU1887:7032
+$CQEIDW_S_APP:@94835:BC:ROU1887:7032
 ```
 
-_"To all nearby ATCs, this is SCT_S_APP. I assigned beacon code 7032 to ROU1887."_
+_"To all nearby ATCs, this is EIDW_S_APP. I assigned beacon code 7032 to ROU1887."_
 
 <br>
 
@@ -1010,10 +1082,10 @@ N/A
 
 Request Example:
 ```text
-$CQSCT_S_APP:@94835:SC:N7938C:SFR
+$CQEIDW_S_APP:@94835:SC:N7938C:SFR
 ```
 
-_"To all nearby ATCs, this is SCT_S_APP. I assigned scratchpad code 'SFR' to N7938C."_
+_"To all nearby ATCs, this is EIDW_S_APP. I assigned scratchpad code 'SFR' to N7938C."_
 
 <br>
 
@@ -1031,10 +1103,10 @@ _"To all nearby ATCs, this is SCT_S_APP. I assigned scratchpad code 'SFR' to N79
 
 Example Request:
 ```text
-$CQSCT_S_APP:@94835:VT:ROU1887:v
+$CQEIDW_S_APP:@94835:VT:ROU1887:v
 ```
 
-_"To all nearby ATCs, this is SCT_S_APP. I assigned ROU1887's the voice type to 'Send and Receive'."_
+_"To all nearby ATCs, this is EIDW_S_APP. I assigned ROU1887's the voice type to 'Send and Receive'."_
 
 <br>
 
@@ -1143,10 +1215,10 @@ _"To all nearby pilots, this is SKW3272. My flaps are now 10 percent deployed."_
 
 Example Request:
 ```text
-$CQKSAN_ATIS:@94835:NEWINFO:B
+$CQEIDW_ATIS:@94835:NEWINFO:B
 ```
 
-_"To all nearby ATCs, this is KSAN_ATIS. Information Bravo is now current."_
+_"To all nearby ATCs, this is EIDW_ATIS. Information Bravo is now current."_
 
 <br>
 
@@ -1161,14 +1233,14 @@ _"To all nearby ATCs, this is KSAN_ATIS. Information Bravo is now current."_
 | Request Field             | Description                                                                                          |
 |---------------------------|------------------------------------------------------------------------------------------------------|
 | New ATIS Letter String    | New letter for current ATIS information, formatted as `ATIS {letter}` e.g. `ATIS B`                  |
-| Surface Wind and Pressure | Surface wind and pressure string, formatted as `DEG at VELOCITY - PRESSURE` e.g. `220 at 12 - 29.92` |
+| Surface Wind and Pressure | Surface wind and pressure string, formatted as `DEG at VELOCITY - PRESSURE` e.g. `280 at 12 - 1014` |
 
 Example Request:
 ```text
-$CQKSAN_ATIS:@94835:NEWATIS:ATIS B:220 at 12 - 29.92
+$CQEIDW_ATIS:@94835:NEWATIS:ATIS B:280 at 12 - 1014
 ```
 
-_"To all nearby ATCs, this is KSAN_ATIS. Information Bravo is now current. Wind 220 at 12, altimeter 29.92."_
+_"To all nearby ATCs, this is EIDW_ATIS. Information Bravo is now current. Wind 280 at 12, QNH 1014."_
 
 <br>
 
@@ -1188,10 +1260,10 @@ _"To all nearby ATCs, this is KSAN_ATIS. Information Bravo is now current. Wind 
 
 Example Request:
 ```text
-$CQSCT_S_APP:@94835:EST:ROU1887:ZZOOO:0:2025-01-08T14:12:42
+$CQEIDW_S_APP:@94835:EST:ROU1887:ZZOOO:0:2025-01-08T14:12:42
 ```
 
-_"To all nearby ATCs, this is SCT_S_APP. I estimate ROU1887 to be over ZZOOO intersection at 2025-01-08T14:12:42 zulu time."_
+_"To all nearby ATCs, this is EIDW_S_APP. I estimate ROU1887 to be over ZZOOO intersection at 2025-01-08T14:12:42 zulu time."_
 
 <br>
 
@@ -1208,10 +1280,10 @@ _"To all nearby ATCs, this is SCT_S_APP. I estimate ROU1887 to be over ZZOOO int
 
 Example Request:
 ```text
-$CQSCT_S_APP:@94835:GD:ROU1887:abcdefg
+$CQEIDW_S_APP:@94835:GD:ROU1887:abcdefg
 ```
 
-_"To all nearby ATCs, this is SCT_S_APP. I assigned ROU1887's global data to 'abcdefg'"_
+_"To all nearby ATCs, this is EIDW_S_APP. I assigned ROU1887's global data to 'abcdefg'"_
 
 <br>
 
@@ -1229,10 +1301,10 @@ _"To all nearby ATCs, this is SCT_S_APP. I assigned ROU1887's global data to 'ab
 
 Example:
 ```text
-$AXSAN_GND:SERVER:METAR:KSAN
+$AXEIDW_GND:SERVER:METAR:EIDW
 ```
 
-_"Hello server, this is SAN_GND. Give me the latest METAR report for Lindbergh Field KSAN."_
+_"Hello server, this is EIDW_GND. Give me the latest METAR report for Dublin Airport EIDW."_
 
 <br>
 
@@ -1249,10 +1321,10 @@ _"Hello server, this is SAN_GND. Give me the latest METAR report for Lindbergh F
 
 Example:
 ```text
-$ARSERVER:SAN_GND:KSAN 092351Z 30003KT 10SM CLR 18/05 A3008 RMK AO2 SLP185 T01830050 10211 20172 55001 $
+$ARSERVER:EIDW_GND:EIDW 092330Z 28012KT 9999 FEW025 SCT040 12/07 Q1014 NOSIG
 ```
 
-_"Hello SAN_GND, this is the server. Here is the latest METAR report I have for Lindbergh Field KSAN."_
+_"Hello EIDW_GND, this is the server. Here is the latest METAR report I have for Dublin Airport EIDW."_
 
 <br>
 
@@ -1271,7 +1343,7 @@ _"Hello SAN_GND, this is the server. Here is the latest METAR report I have for 
 
 Example:
 ```text
-#WXAAL365:SERVER:KDFW
+#WXAAL365:SERVER:EIDW
 ```
 
 <br>
@@ -1316,7 +1388,7 @@ Example:
 
 Example:
 ```text
-#WDSERVER:DFW_GND:-1:-1:0:0:0:0:10400:2500:19:0:0:0:22600:10400:359:0:0:0:90000:22700:15:0:0:0
+#WDSERVER:EIDW_DEL:-1:-1:0:0:0:0:10400:2500:19:0:0:0:22600:10400:359:0:0:0:90000:22700:15:0:0:0
 ```
 
 <br>
@@ -1352,7 +1424,7 @@ Example:
 
 Example:
 ```text
-#CDSERVER:DFW_GND:-1:-1:0:0:0:-1:-1:0:0:0:-1:-1:0:0:0:10.00
+#CDSERVER:EIDW_DEL:-1:-1:0:0:0:-1:-1:0:0:0:-1:-1:0:0:0:10.00
 ```
 
 <br>
@@ -1382,7 +1454,7 @@ Example:
 
 Example:
 ```text
-#TDSERVER:DFW_GND:100:0:10000:-9:18000:-28:35000:-61:2992
+#TDSERVER:EIDW_DEL:100:0:10000:-9:18000:-28:35000:-61:2992
 ```
 
 <br>
@@ -1401,10 +1473,10 @@ Example:
 
 Example:
 ```text
-$HOSAN_APP:LAX_35_CTR:ROU1887
+$HOEIDW_APP:EISN_E_CTR:ROU1887
 ```
 
-_"Hello LAX_35_CTR, this is SAN_APP. Handing off ROU1887 to you."_
+_"Hello EISN_E_CTR, this is EIDW_APP. Handing off ROU1887 to you."_
 
 <br>
 
@@ -1422,10 +1494,10 @@ _"Hello LAX_35_CTR, this is SAN_APP. Handing off ROU1887 to you."_
 
 Example:
 ```text
-$HOLAX_35_CTR:SAN_APP:ROU1887
+$HOEISN_E_CTR:EIDW_APP:ROU1887
 ```
 
-_"Hello SAN_APP, this is LAX_35_CTR. I accept your handoff request. I will now track ROU1887."_
+_"Hello EIDW_APP, this is EISN_E_CTR. I accept your handoff request. I will now track ROU1887."_
 
 <br>
 
@@ -1459,7 +1531,7 @@ _"Hello SAN_APP, this is LAX_35_CTR. I accept your handoff request. I will now t
 
 Example:
 ```text
-$FPAAL152:SAN_TWR:I:H/B772/L:487:KLAX:250:250:35000:KDFW:2:40:4:5:KOKC:PBN/A1B1D1S2T1 DOF/250111 REG/N755SB EET/KZAB0032 KZFW0138 OPR/AAL PER/D RMK/TCAS SIMBRIEF /V/:DOTSS2 CNERY BLH J169 TFD J50 SSO J4 INK GEEKY BOOVE7
+$FPAAL152:EIDW_TWR:I:H/B772/L:487:EIDW:250:250:35000:KJFK:7:10:8:45:KBOS:PBN/A1B1D1S2T1 DOF/250111 REG/N755SB EET/EGGX0040 CZQX0215 KZNY0645 OPR/AAL PER/D RMK/TCAS SIMBRIEF /V/:SUROX2C SUROX DCT 54N015W 54N020W 53N030W 51N040W 47N050W DCT ALLRY CAMRN4
 ```
 
 <br>
@@ -1494,7 +1566,7 @@ $FPAAL152:SAN_TWR:I:H/B772/L:487:KLAX:250:250:35000:KDFW:2:40:4:5:KOKC:PBN/A1B1D
 
 ### Example:
 ```text
-$AMAAL123:SAN_TWR:AAL123:I:H/B737/L:420:KLAX:230:240:35000:KORD:3:15:3:30:KDEN:2:50:4:10:KMEM:RMK/TCAS SIMBRIEF /V/:DOTSS2 CNERY J169 TFD J50 SSO INK GEEKY BOOVE7
+$AMAAL123:EIDW_TWR:AAL123:I:H/B737/L:420:EIDW:230:240:35000:EGLL:1:05:3:30:EGKK:2:50:4:10:EGSS:RMK/TCAS SIMBRIEF /V/:LIFFY UL975 WAL UY53 NUGRA
 ```
 
 <br>
@@ -1523,7 +1595,7 @@ $AMAAL123:SAN_TWR:AAL123:I:H/B737/L:420:KLAX:230:240:35000:KORD:3:15:3:30:KDEN:2
 
 Example:
 ```text
-#PCSCT_APP:SAN_APP:CCP:VER
+#PCEIDW_F_APP:EIDW_APP:CCP:VER
 ```
 
 _"Example TODO"_
@@ -1541,7 +1613,7 @@ TODO
 
 Example:
 ```text
-#PCSCT_APP:SAN_APP:CCP:ID
+#PCEIDW_F_APP:EIDW_APP:CCP:ID
 ```
 
 _"Example TODO"_
@@ -1559,7 +1631,7 @@ TODO
 
 Example:
 ```text
-#PCSCT_APP:SAN_APP:CCP:DI
+#PCEIDW_F_APP:EIDW_APP:CCP:DI
 ```
 
 _"Example TODO"_
@@ -1585,10 +1657,10 @@ Request Fields:
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:IH:ROU1887
+#PCEIDW_F_APP:@94835:CCP:IH:ROU1887
 ```
 
-_"To all nearby controllers, this is SCT_APP. I am tracking the target ROU1887."_
+_"To all nearby controllers, this is EIDW_F_APP. I am tracking the target ROU1887."_
 
 <br>
 
@@ -1607,10 +1679,10 @@ Request Fields:
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:ABC
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:ABC
 ```
 
-_"To all nearby controllers, this is SCT_APP. I set the scratchpad data for ROU1887 to 'ABC'."_
+_"To all nearby controllers, this is EIDW_F_APP. I set the scratchpad data for ROU1887 to 'ABC'."_
 
 <br>
 
@@ -1623,10 +1695,10 @@ _"To all nearby controllers, this is SCT_APP. I set the scratchpad data for ROU1
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:ABC123
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:ABC123
 ```
 
-_"To all nearby controllers, this is SCT_APP. I set the scratchpad data for ROU1887 to 'ABC123'."_
+_"To all nearby controllers, this is EIDW_F_APP. I set the scratchpad data for ROU1887 to 'ABC123'."_
 
 ---
 
@@ -1637,10 +1709,10 @@ _"To all nearby controllers, this is SCT_APP. I set the scratchpad data for ROU1
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:R1500
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:R1500
 ```
 
-_"To all nearby controllers, this is SCT_APP. I set the rate of climb/descent for ROU1887 to 1500 feet per minute."_
+_"To all nearby controllers, this is EIDW_F_APP. I set the rate of climb/descent for ROU1887 to 1500 feet per minute."_
 
 <br>
 
@@ -1651,10 +1723,10 @@ _"To all nearby controllers, this is SCT_APP. I set the rate of climb/descent fo
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:H270
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:H270
 ```
 
-_"To all nearby controllers, this is SCT_APP. I set the heading for ROU1887 to 270 degrees."_
+_"To all nearby controllers, this is EIDW_F_APP. I set the heading for ROU1887 to 270 degrees."_
 
 <br>
 
@@ -1665,10 +1737,10 @@ _"To all nearby controllers, this is SCT_APP. I set the heading for ROU1887 to 2
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:S250
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:S250
 ```
 
-_"To all nearby controllers, this is SCT_APP. I set the speed for ROU1887 to 250 knots."_
+_"To all nearby controllers, this is EIDW_F_APP. I set the speed for ROU1887 to 250 knots."_
 
 <br>
 
@@ -1679,10 +1751,10 @@ _"To all nearby controllers, this is SCT_APP. I set the speed for ROU1887 to 250
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:0.84
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:0.84
 ```
 
-_"To all nearby controllers, this is SCT_APP. I set the Mach number for ROU1887 to 0.84."_
+_"To all nearby controllers, this is EIDW_F_APP. I set the Mach number for ROU1887 to 0.84."_
 
 <br>
 
@@ -1693,10 +1765,10 @@ _"To all nearby controllers, this is SCT_APP. I set the Mach number for ROU1887 
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:/ASP=/
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:/ASP=/
 ```
 
-_"To all nearby controllers, this is SCT_APP. I set the speed operator for ROU1887 to 'exactly'."_
+_"To all nearby controllers, this is EIDW_F_APP. I set the speed operator for ROU1887 to 'exactly'."_
 
 <br>
 
@@ -1707,10 +1779,10 @@ _"To all nearby controllers, this is SCT_APP. I set the speed operator for ROU18
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:/ARC+/
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:/ARC+/
 ```
 
-_"To all nearby controllers, this is SCT_APP. I set the climb/descent rate operator for ROU1887 to 'or greater'."_
+_"To all nearby controllers, this is EIDW_F_APP. I set the climb/descent rate operator for ROU1887 to 'or greater'."_
 
 <br>
 
@@ -1721,10 +1793,10 @@ _"To all nearby controllers, this is SCT_APP. I set the climb/descent rate opera
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:GRP/S/GATE12
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:GRP/S/GATE12
 ```
 
-_"To all nearby controllers, this is SCT_APP. I set the stand for ROU1887 to 'GATE12'."_
+_"To all nearby controllers, this is EIDW_F_APP. I set the stand for ROU1887 to 'GATE12'."_
 
 ---
 
@@ -1735,10 +1807,10 @@ _"To all nearby controllers, this is SCT_APP. I set the stand for ROU1887 to 'GA
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:GRP/S/
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:GRP/S/
 ```
 
-_"To all nearby controllers, this is SCT_APP. I cancelled the stand assignment for ROU1887."_
+_"To all nearby controllers, this is EIDW_F_APP. I cancelled the stand assignment for ROU1887."_
 
 <br>
 
@@ -1749,10 +1821,10 @@ _"To all nearby controllers, this is SCT_APP. I cancelled the stand assignment f
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:GRP/M/GATE12/BAY2
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:GRP/M/GATE12/BAY2
 ```
 
-_"To all nearby controllers, this is SCT_APP. I manually set the stand for ROU1887 to 'GATE12/BAY2'."_
+_"To all nearby controllers, this is EIDW_F_APP. I manually set the stand for ROU1887 to 'GATE12/BAY2'."_
 
 <br>
 
@@ -1763,10 +1835,10 @@ _"To all nearby controllers, this is SCT_APP. I manually set the stand for ROU18
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:GRP/M/
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:GRP/M/
 ```
 
-_"To all nearby controllers, this is SCT_APP. I cancelled the manual stand assignment for ROU1887."_
+_"To all nearby controllers, this is EIDW_F_APP. I cancelled the manual stand assignment for ROU1887."_
 
 <br>
 
@@ -1777,10 +1849,10 @@ _"To all nearby controllers, this is SCT_APP. I cancelled the manual stand assig
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:CLEA
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:CLEA
 ```
 
-_"To all nearby controllers, this is SCT_APP. I gave clearance to ROU1887."_
+_"To all nearby controllers, this is EIDW_F_APP. I gave clearance to ROU1887."_
 
 <br>
 
@@ -1791,10 +1863,10 @@ _"To all nearby controllers, this is SCT_APP. I gave clearance to ROU1887."_
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:NOTC
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:NOTC
 ```
 
-_"To all nearby controllers, this is SCT_APP. I cancelled clearance for ROU1887."_
+_"To all nearby controllers, this is EIDW_F_APP. I cancelled clearance for ROU1887."_
 
 <br>
 
@@ -1820,10 +1892,10 @@ Ground State Examples:
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:SC:ROU1887:TAXI
+#PCEIDW_F_APP:@94835:CCP:SC:ROU1887:TAXI
 ```
 
-_"To all nearby controllers, this is SCT_APP. I set the ground state for ROU1887 to 'Taxi'."_
+_"To all nearby controllers, this is EIDW_F_APP. I set the ground state for ROU1887 to 'Taxi'."_
 
 <br>
 
@@ -1841,10 +1913,10 @@ Request Fields:
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:GD:ROU1887:XYZ
+#PCEIDW_F_APP:@94835:CCP:GD:ROU1887:XYZ
 ```
 
-_"To all nearby controllers, this is SCT_APP. I set the global data for ROU1887 to 'XYZ'."_
+_"To all nearby controllers, this is EIDW_F_APP. I set the global data for ROU1887 to 'XYZ'."_
 
 <br>
 
@@ -1862,10 +1934,10 @@ Request Fields:
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:TA:ROU1887:23000
+#PCEIDW_F_APP:@94835:CCP:TA:ROU1887:23000
 ```
 
-_"To all nearby controllers, this is SCT_APP. I assigned ROU1887's temporary altitude to 23000 feet."_
+_"To all nearby controllers, this is EIDW_F_APP. I assigned ROU1887's temporary altitude to 23000 feet."_
 
 <br>
 
@@ -1883,10 +1955,10 @@ Request Fields:
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:FA:ROU1887:35000
+#PCEIDW_F_APP:@94835:CCP:FA:ROU1887:35000
 ```
 
-_"To all nearby controllers, this is SCT_APP. I assigned ROU1887's final altitude to 35000 feet."_
+_"To all nearby controllers, this is EIDW_F_APP. I assigned ROU1887's final altitude to 35000 feet."_
 
 <br>
 
@@ -1904,10 +1976,10 @@ Request Fields:
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:VT:ROU1887:v
+#PCEIDW_F_APP:@94835:CCP:VT:ROU1887:v
 ```
 
-_"To all nearby controllers, this is SCT_APP. I assigned ROU1887's voice type to 'Send and Receive Voice'."_
+_"To all nearby controllers, this is EIDW_F_APP. I assigned ROU1887's voice type to 'Send and Receive Voice'."_
 
 <br>
 
@@ -1925,10 +1997,10 @@ Request Fields:
 
 Example:
 ```text
-#PCSCT_APP:@94835:CCP:BC:ROU1887:6342
+#PCEIDW_F_APP:@94835:CCP:BC:ROU1887:6342
 ```
 
-_"To all nearby controllers, this is SCT_APP. I assigned ROU1887's beacon code to 6342."_
+_"To all nearby controllers, this is EIDW_F_APP. I assigned ROU1887's beacon code to 6342."_
 
 <br>
 
@@ -1944,10 +2016,10 @@ Request Fields:
 
 Example:
 ```text
-#PCSAN_APP:LAX_35_CTR:CCP:HC:ROU1887
+#PCEIDW_APP:EISN_E_CTR:CCP:HC:ROU1887
 ```
 
-_"LAX_35_CTR, this is SAN_APP. Disregard my handoff request for ROU1887."_
+_"EISN_E_CTR, this is EIDW_APP. Disregard my handoff request for ROU1887."_
 
 <br>
 
@@ -1963,10 +2035,10 @@ Request Fields:
 
 Example:
 ```text
-#PCSAN_APP:LAX_35_CTR:CCP:PT:ROU1887
+#PCEIDW_APP:EISN_E_CTR:CCP:PT:ROU1887
 ```
 
-_"LAX_35_CTR, this is SAN_APP. You will see a pointout for ROU1887 on your scope."_
+_"EISN_E_CTR, this is EIDW_APP. You will see a pointout for ROU1887 on your scope."_
 
 <br>
 
@@ -1983,11 +2055,11 @@ Request Fields:
 
 Example:
 ```text
-#PCSAN_TWR:SAN_APP:CCP:DP:ROU1887
+#PCEIDW_TWR:EIDW_APP:CCP:DP:ROU1887
 ```
 
 TODO: verify
-_"SAN_APP, this is SAN_TWR. Push ROU1887 to your departure list."_
+_"EIDW_APP, this is EIDW_TWR. Push ROU1887 to your departure list."_
 
 <br>
 
@@ -2007,11 +2079,11 @@ Request Fields:
 TODO: find flight strip format identifier and finish the example.
 Example:
 ```text
-#PCSAN_TWR:SAN_APP:CCP:ST:
+#PCEIDW_TWR:EIDW_APP:CCP:ST:
 ```
 
 TODO: verify
-_"SAN_APP, this is SAN_TWR. TODO."_
+_"EIDW_APP, this is EIDW_TWR. TODO."_
 
 <br>
 
@@ -2040,10 +2112,10 @@ All landline packets with the 'Request' or 'Approve' commands contain two additi
 
 Example:
 ```text
-#PCSAN_TWR:SAN_APP:CCP:IK:127.0.0.1:6789
+#PCEIDW_TWR:EIDW_APP:CCP:IK:127.0.0.1:6789
 ```
 
-_"SAN_APP, this is SAN_TWR. I accept your intercom landline call. Dial me at 127.0.0.1:6789."_
+_"EIDW_APP, this is EIDW_TWR. I accept your intercom landline call. Dial me at 127.0.0.1:6789."_
 
 <br>
 
@@ -2180,7 +2252,7 @@ Example:
 
 Example:
 ```text
-#SBDLH478:GBOZI:VI:43.12578:-72.15841:12008:400:25132146
+#SBDLH478:GBOZI:VI:53.55210:-5.93120:12008:400:25132146
 ```
 
 <br>
@@ -2219,7 +2291,7 @@ Example:
 
 Example:
 ```text
-#TMSAN_GND:@49999:Yo SAN_TWR, you got any coffee up there?
+#TMEIDW_GND:@49999:Yo EIDW_TWR, you got any coffee up there?
 ```
 
 <br>
@@ -2232,7 +2304,7 @@ Example:
 
 Example:
 ```text
-#TMSAN_TWR:*S:N7938C just crashed on the runway and he isn't disconnecting.
+#TMEIDW_TWR:*S:N7938C just crashed on the runway and he isn't disconnecting.
 ```
 
 <br>
@@ -2305,7 +2377,7 @@ Example:
 
 Example:
 ```text
-#DASAN_TWR:1555555
+#DAEIDW_TWR:1555555
 ```
 
 <br>

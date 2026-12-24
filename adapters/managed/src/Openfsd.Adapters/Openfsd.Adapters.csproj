@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Loaded twice: by the launcher (to describe the client) and into the client's AppDomain (session,
+       event pump, hooks). Free of anything specific to a client. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <OutputType>Library</OutputType>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+    <AssemblyName>Openfsd.Adapters</AssemblyName>
+    <RootNamespace>Openfsd.Adapters</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Harmony (MIT): runtime method patching. Pinned. -->
+    <PackageReference Include="Lib.Harmony" Version="[2.3.3]" />
+  </ItemGroup>
+</Project>

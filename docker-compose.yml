@@ -1,35 +1,44 @@
+# openfsd: one container. v2 (encrypted UDP) on 6810, web UI and HTTP API on
+# 8000, SQLite and the v2 key in the openfsd-data volume. The first start logs
+# the administrator password once, and every start the v2 join link:
+# docker compose logs openfsd
+#
+# Set OPENFSD_V2_PUBLIC_HOST to the name clients reach this host by, so the
+# join link names it (inside the container the server cannot know it).
+#
+# Plaintext FSD (vPilot, VRC, ... without the link adapter) is off: it would
+# carry passwords and traffic unencrypted. To enable it anyway, uncomment the
+# two FSD lines below; the server warns at startup and on the staff pages.
+#
+# Behind a reverse proxy (recommended, for TLS): publish 8000 only to the
+# proxy, set OPENFSD_TRUSTED_PROXY to the proxy's address as this container
+# sees it, and set the public https URL under Settings (API_SERVER_BASE_URL).
 services:
-  fsd:
-    image: ghcr.io/renorris/openfsd:fsd-latest
-    restart: unless-stopped
-    container_name: openfsd_fsd
-    hostname: openfsd_fsd
-    expose:
-      - "13618/tcp" # Internal HTTP REST API service. The webserver talks to this in order to obtain FSD state info.
-    ports:
-      - "6809:6809/tcp"
-    environment:
-      DATABASE_SOURCE_NAME: /db/openfsd.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)
-      DATABASE_AUTO_MIGRATE: true
-    volumes:
-      - sqlite:/db
-
-  fsdweb:
-    image: ghcr.io/renorris/openfsd:web-latest
-    restart: unless-stopped
-    container_name: openfsd_web
-    hostname: openfsd_web
-    ports:
-      - "8000:8000/tcp"
-    environment:
-      DATABASE_SOURCE_NAME: /db/openfsd.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)
-      FSD_HTTP_SERVICE_ADDRESS: "http://openfsd_fsd:13618"
-    volumes:
-      - sqlite:/db
-
-networks:
   openfsd:
-    name: openfsd_net
+    build: .
+    image: openfsd:local
+    restart: unless-stopped
+    ports:
+      - "6810:6810/udp"
+      - "8000:8000/tcp"
+      # - "6809:6809/tcp"
+    environment:
+      OPENFSD_DB: /data/openfsd.db
+      OPENFSD_V2_LISTEN: ":6810"
+      OPENFSD_V2_PUBLIC_HOST: ""
+      # OPENFSD_FSD_LEGACY: ":6809"
+      OPENFSD_HTTP_ADDR: ":8000"
+      OPENFSD_TRUSTED_PROXY: ""
+    volumes:
+      - openfsd-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 64
 
 volumes:
-  sqlite:
+  openfsd-data:

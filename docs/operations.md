@@ -1,0 +1,468 @@
+# Operations
+
+Running one openfsd server reliably: health checks, metrics, supervision, shutdown, durability,
+backups and restore, and what to expect when something fails.
+
+A single server is one process on one machine. Nothing survives the loss of that machine, so
+the goal is: a crashed or hung process is back within seconds with no acknowledged write lost,
+and a lost disk costs at most the time since the last backup.
+
+## Recovery targets (single server)
+
+| Failure | What happens | Clients notice | Target | Measured |
+|---|---|---|---|---|
+| Process crash (`kill -9`, segfault, OOM kill) | the supervisor restarts it; SQLite recovers from its WAL | disconnect, reconnect (the clients' own retry) | back and ready < 5 s | ready ~10 ms after restart, no acknowledged write lost (`make crash-test`, macOS laptop) |
+| Event loop hung | systemd's watchdog misses its ping and restarts the process (Linux); elsewhere an external `/healthz` probe must do it | as for a crash, after `WatchdogSec` | `WatchdogSec` + restart | — |
+| Planned restart or upgrade (`SIGTERM`) | not ready at once, stops listening, tells every client, flushes, exits | a text message, then a disconnect | drained in ≤ 5 s | — |
+| Overload | not ready (load balancers stop sending), new FSD logins refused with "Server busy" | new logins wait; nobody online is affected | — | — |
+| Disk lost or database destroyed | restore the newest backup | accounts and settings changed since that backup are gone | ≤ backup interval (6 h default) of changes | — |
+
+Resuming sessions without a disconnect is not part of the FSD protocol; a restart always drops
+the connections, and clients reconnect.
+
+## Health endpoints
+
+Both are unauthenticated, answered on the event loop from memory (they never wait for the
+database), and cheap enough to poll every second. `HEAD` works too. Contract:
+[openapi.yaml](api/openapi.yaml).
+
+### `GET /healthz`: alive
+
+```json
+{"status":"ok","uptime_s":3600,"loop_lag_ms":1}
+```
+
+Always `200` while the process serves HTTP (draining included). The answer comes from the
+event loop itself, so **no answer within the probe's timeout means the loop is stuck**. Use it
+for liveness: Docker `HEALTHCHECK`, Kubernetes `livenessProbe` with a 1–5 s timeout, or a
+restart script.
+
+### `GET /readyz`: ready for traffic
+
+```json
+{"ready":false,"status":"not ready","draining":false,"overloaded":true,"loop_lag_ms":12,
+ "store_ms":2,"reasons":["worker queue 412 jobs (limit 256)"]}
+```
+
+`200` when ready, `503` with `reasons` otherwise. Not ready while any of these holds:
+
+| Reason | Threshold (flag; `0` disables) |
+|---|---|
+| `starting: store not probed yet` | until the first database probe answers (a few ms after start) |
+| `draining: shutting down` | from `SIGTERM` until exit |
+| `store: last probe failed` | the last database probe returned an error |
+| `store: no answer for N ms` / `store: last probe took N ms` | `--overload-store-ms` (2000) |
+| `event loop lag N ms` | worst lag over the last 5 s above `--overload-loop-lag-ms` (500) |
+| `worker queue N jobs` | more jobs waiting for a worker than `--overload-queue` (256) |
+| `output backlog N bytes` | FSD output queued for all clients above `--overload-backlog-mb` (256) |
+| `fsd: at the connection limit` | `--fsd-max-clients` reached |
+
+`reasons` is for people; alert on the status code and on the metrics, not on the text.
+
+### What is measured
+
+- **Event-loop lag**: a 250 ms timer on the loop records how late it fires. Anything that holds
+  the loop (a huge broadcast, a slow callback) shows up here first.
+- **Store latency**: every second a trivial query is queued on the worker pool. Its time from
+  submit to answer covers both the database and the wait for a worker (password hashing and
+  database work share the pool).
+- **Flush lag**: how late coalesced FSD broadcasts are written after their `--fsd-flush-ms`
+  deadline, and how long each flush spends writing.
+- **Worker queue depth**, **output backlog** (sum and largest per-client FSD queue) and
+  **connection counts**, sampled every second.
+
+### Load shedding
+
+When the load checks (lag, store, worker queue, backlog) fail for **3 seconds in a row**, the
+server logs `health: overloaded (...)` and refuses new logins before any password check runs:
+FSD clients get `$ER` 12 "Server busy; try again in a minute", v2 clients `UNAVAILABLE` (they
+retry after a growing delay), and on a core the logins its edges forward are answered busy.
+v2 resumes still go through. Clients already online are not touched. After **5 good seconds** it logs `health: load back under the limits` and accepts
+logins again. The warning repeats every minute while overloaded.
+`--overload-shed off` keeps the warnings and `/readyz` but never refuses logins.
+
+Independently of the overload state, password checks have a bounded queue: 8 run on the
+workers at once, FSD and v2 logins (and a core's forwarded ones) together, and at most
+`--auth-queue N` (`OPENFSD_AUTH_QUEUE`, default 256) wait. A login that would wait beyond
+that is refused the same way at once, so a login burst can never queue more bcrypt work than
+the workers finish within a few seconds, nor starve the database jobs on the same pool.
+
+## Metrics
+
+`GET /metrics` serves the [Prometheus text format](https://prometheus.io/docs/instrumenting/exposition_formats/).
+
+**Access.** Without a token it is served only to loopback clients that did not come through a
+proxy (no `X-Forwarded-For`, `Forwarded` or `X-Real-IP`); others get `403`. To scrape from
+another machine, set a token with `--metrics-token T`, preferably through the environment
+(`OPENFSD_METRICS_TOKEN`) so it stays out of `ps`:
+
+```sh
+OPENFSD_METRICS_TOKEN=$(openssl rand -hex 24) openfsd ...
+```
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: openfsd
+    scrape_interval: 15s
+    authorization: { type: Bearer, credentials_file: /etc/prometheus/openfsd.token }
+    static_configs: [{ targets: ["fsd.example.org:8000"] }]
+```
+
+Behind a TLS proxy, scrape through the proxy (the token is then required) or block `/metrics`
+there and scrape port 8000 directly over a private network.
+
+| Metric | Type | Meaning |
+|---|---|---|
+| `openfsd_build_info{version}` | gauge | always 1 |
+| `process_start_time_seconds` | gauge | unix time the process started |
+| `openfsd_ready` | gauge | 1 when `/readyz` would answer 200 |
+| `openfsd_draining` | gauge | 1 while shutting down |
+| `openfsd_overloaded` | gauge | 1 in the overload state |
+| `openfsd_overload_episodes_total` | counter | times it entered the overload state |
+| `openfsd_loop_lag_seconds` | histogram | event-loop timer lateness |
+| `openfsd_store_latency_seconds` | histogram | health probe query time on its worker |
+| `openfsd_store_probe_seconds` | gauge | last probe, submit to answer (−1 before the first) |
+| `openfsd_store_probes_total`, `openfsd_store_probe_failures_total` | counter | probes answered, failed |
+| `openfsd_worker_threads` | gauge | worker threads |
+| `openfsd_worker_queue_depth` | gauge | jobs waiting for a worker |
+| `openfsd_worker_jobs_running` | gauge | jobs running |
+| `openfsd_worker_jobs_total` | counter | jobs finished |
+| `openfsd_fsd_connections`, `openfsd_fsd_max_connections` | gauge | FSD sockets open (any state), the limit |
+| `openfsd_fsd_clients{type="pilot"\|"atc"}` | gauge | clients online |
+| `openfsd_fsd_accepts_total` | counter | FSD connections accepted |
+| `openfsd_fsd_refused_total{reason="full"\|"per_ip"}` | counter | refused at accept |
+| `openfsd_fsd_logins_total` | counter | successful logins |
+| `openfsd_fsd_login_failures_total{reason}` | counter | `credentials`, `rating`, `callsign_in_use`, `rate_limited`, `overloaded` |
+| `openfsd_fsd_kicks_total` | counter | kicks and per-account disconnects |
+| `openfsd_fsd_output_overflows_total` | counter | clients dropped for a full output queue (too slow) |
+| `openfsd_fsd_lines_received_total` | counter | lines from clients |
+| `openfsd_fsd_lines_relayed_total` | counter | lines queued to other clients, one per recipient |
+| `openfsd_fsd_received_bytes_total`, `openfsd_fsd_sent_bytes_total` | counter | FSD bytes |
+| `openfsd_fsd_fast_positions_thinned_total` | counter | fast positions (`^`) not relayed to a distant pilot, one per recipient (`--fsd-tiers`) |
+| `openfsd_fsd_socket_writes_total` | counter | socket sends from output flushes, one per client with output |
+| `openfsd_fsd_leading_writes_total` | counter | of those, sent at once: a client's first output after a quiet spell (`--fsd-flush-leading`) |
+| `openfsd_fsd_output_backlog_bytes`, `openfsd_fsd_output_backlog_max_bytes` | gauge | FSD output queued: total, largest client |
+| `openfsd_fsd_shedding_logins` | gauge | 1 while new logins are refused |
+| `openfsd_fsd_flush_lag_seconds` | histogram | coalesced flush lateness (leading writes have no deadline and are not in it) |
+| `openfsd_fsd_flush_duration_seconds` | histogram | socket writing time per flush |
+| `openfsd_write_pool_threads` | gauge | threads sharing socket writes |
+| `openfsd_write_pool_shared_batches_total`, `openfsd_write_pool_helper_items_total` | counter | flushes shared, writes done by helpers |
+| `openfsd_v2_*` | | v2 sessions, logins, packets, ticks and pass times: see [the v2 server](v2-server.md#operations) |
+| `openfsd_v2_writes_limited_total` | counter | v2 flight plans and sector claims refused by the per-session store write limit (1/s, burst 10) |
+| `openfsd_v2_flight_plans_relinked_total` | counter | stored flight plans attached to a v2 session at a login, resume or label change ([flight plans](v2-server.md#flight-plans)) |
+| `openfsd_v2_refused_total{reason="full"\|"per_ip"\|"per_ip_handshake"}` | counter | v2 sessions refused for `--v2-max-sessions` or `--v2-max-per-ip` at login, or new connections dropped before key work from an address at twice its limit |
+| `openfsd_v2_logins_busy_total` | counter | v2 logins refused `UNAVAILABLE`: password checks full or shed ([load shedding](#load-shedding)) |
+| `openfsd_core_logins_total{result="checked"\|"busy"}` | counter | a core: logins its edges forwarded, checked or answered busy |
+| `openfsd_v2_handshake_threads`, `openfsd_v2_handshakes_pending` | gauge | threads for new connections' key work, connections waiting for it |
+| `openfsd_v2_handshakes_shed_total` | counter | INITIALs dropped unanswered (rate, queue full, receive backlog); clients retry |
+| `openfsd_v2_handshakes_dropped_total{reason="address_rate"\|"limit"\|"bad_cookie"\|"reply_budget"}` | counter | INITIALs dropped for the per-address handshake rate, the connection or half-open limit (or a refused hello), a cookie not valid for the address; RETRY and VERSION replies not sent over their budget |
+| `openfsd_v2_max_sessions` | gauge | `--v2-max-sessions` (0 = none) |
+| `openfsd_v2_receive_overload_total` | counter | receive passes that found the queues filling, so new handshakes were shed for 200 ms |
+| `openfsd_v2_receive_kernel_drops_total` | counter | datagrams the kernel dropped for a full receive queue (Linux) |
+| `openfsd_v2_receive_sockets` | gauge | UDP sockets the v2 port is read from |
+| `openfsd_http_connections` | gauge | HTTP connections open |
+| `openfsd_http_connections_accepted_total` | counter | HTTP connections accepted |
+| `openfsd_http_requests_total{code}` | counter | HTTP responses by status code |
+| `openfsd_backups_total{result="ok"\|"error"}` | counter | scheduled backups since start |
+| `openfsd_backup_last_success_timestamp_seconds` | gauge | last good backup since start (0 = none) |
+| `openfsd_backup_last_duration_seconds`, `openfsd_backup_last_size_bytes` | gauge | that backup's duration and size |
+| `openfsd_backup_running` | gauge | 1 while a backup is written |
+
+Suggested alerts: `openfsd_ready == 0` for 1 min; `openfsd_overloaded == 1`;
+`histogram_quantile(0.99, rate(openfsd_loop_lag_seconds_bucket[5m])) > 0.1`;
+`increase(openfsd_backups_total{result="error"}[1d]) > 0`;
+`time() - openfsd_backup_last_success_timestamp_seconds > 2 * interval` (after the first backup);
+`rate(openfsd_fsd_output_overflows_total[5m]) > 0`; for v2,
+`rate(openfsd_v2_receive_kernel_drops_total[5m]) > 0` together with
+`openfsd_v2_tick_max_seconds > 0.03` or `openfsd_v2_interest_pass_seconds > 0.5` (the pass is
+spread over the ticks: the box is near its limit, see [capacity](v2-server.md#capacity)).
+These and more are ready to load in `deploy/prometheus/openfsd-alerts.yml` (below).
+
+### Monitoring files
+
+| File | What it is |
+|---|---|
+| `deploy/prometheus/openfsd-alerts.yml` | Prometheus alerting rules: availability, overload, store, backups, cluster, v2, P2P, HTTP. Each alert's `runbook` annotation names its section in the [runbook](runbook.md). |
+| `deploy/grafana/openfsd.json` | Grafana dashboard (import it; pick the Prometheus data source, then the job and instances): clients, traffic, v2 handshakes, tick and interest times, loop and store health, P2P, cluster, backups. |
+| `tests/ops/openfsd-alerts.test.yml` | `promtool test rules` unit tests for the alerts that combine series. |
+| `tests/ops/check-metrics.sh` | Scrapes a running server and fails if a metric the rules or the dashboard use is not served. |
+
+```yaml
+# prometheus.yml
+rule_files: [/etc/prometheus/openfsd-alerts.yml]
+scrape_configs:
+  - job_name: openfsd        # OpenfsdDown matches up{job="openfsd"}
+    ...
+```
+
+Some series exist only when their feature is on, and the alerts and panels on them stay
+empty otherwise:
+
+| Series | Needs |
+|---|---|
+| `openfsd_v2_*` | the v2 listener (on by default; absent with `--v2-listen off`) |
+| `openfsd_backup*` | `--backup-dir` (SQLite store or cluster member) |
+| `openfsd_cluster_*` | cluster mode (`--cluster-id` ...) |
+| `openfsd_cluster_replication_lag`, `openfsd_cluster_member_last_ack_seconds` | the member that is leader at the time |
+
+Every name the rules and dashboard use was checked against real scrapes: a single server with
+`--v2-listen` and `--backup-dir` serves all but `openfsd_cluster_*`, and a one-member cluster
+(`--cluster-id ops --node-id 1 --peers 1@127.0.0.1:17100#KEY --cluster-bootstrap`, plus
+`--backup-dir`) serves all of them:
+
+```sh
+tests/ops/check-metrics.sh http://127.0.0.1:8000/metrics                  # cluster member, all features
+tests/ops/check-metrics.sh --allow-missing openfsd_cluster_ http://127.0.0.1:8000/metrics
+OPENFSD_METRICS_TOKEN=... tests/ops/check-metrics.sh https://fsd.example.org/metrics
+promtool check rules deploy/prometheus/openfsd-alerts.yml
+promtool test rules tests/ops/openfsd-alerts.test.yml
+```
+
+Loss and round-trip time per v2 connection are not exported yet, so no alert or panel covers
+them; the server-side drops (kernel receive drops, handshakes shed, rate-limited messages) are.
+
+## Supervision
+
+### Linux: systemd (recommended)
+
+`deploy/openfsd.service` in the repository runs openfsd as `Type=notify` with a
+watchdog, restart on any exit, a private state directory and a strict sandbox.
+
+```sh
+install -m 0755 openfsd /usr/local/bin/openfsd
+install -m 0644 deploy/openfsd.service /etc/systemd/system/
+install -d -m 0700 /etc/openfsd     # optional: openfsd.env with OPENFSD_METRICS_TOKEN=...
+systemctl daemon-reload && systemctl enable --now openfsd
+journalctl -u openfsd               # the first start prints the administrator password
+systemctl status openfsd            # shows openfsd's STATUS= line: clients online, ready or why not
+```
+
+openfsd speaks the `sd_notify` protocol itself (no libsystemd): `READY=1` once it listens,
+`STATUS=` every 10 s, `STOPPING=1` when it drains, and `WATCHDOG=1` at half of `WatchdogSec`.
+The pings come from the event loop, so a stuck loop stops them and systemd kills and restarts
+the process. `WatchdogSec=5s` leaves room for a large event's busiest second; lower it if you
+want faster detection. The unit's other settings: `Restart=always`, `RestartSec=1s`,
+`TimeoutStopSec=15s` (more than the 5 s drain), `LimitNOFILE=65536`, `DynamicUser=yes`,
+`StateDirectory=openfsd` (`/var/lib/openfsd`, mode 0700), and hardening (`ProtectSystem=strict`,
+`NoNewPrivileges`, no capabilities, `RestrictAddressFamilies`, `SystemCallFilter=@system-service`,
+`MemoryDenyWriteExecute`, ...). The default ports (6809, 8000) need no privileges; to bind
+below 1024 add `AmbientCapabilities=CAP_NET_BIND_SERVICE` and the same to
+`CapabilityBoundingSet=`.
+
+### macOS: launchd
+
+`deploy/openfsd.plist` in the repository restarts openfsd whenever it exits
+(`KeepAlive`), sends `SIGTERM` on stop and `SIGKILL` 15 s later.
+
+```sh
+# a service user (pick a free UniqueID below 500)
+sudo dscl . -create /Users/_openfsd UniqueID 450
+sudo dscl . -create /Users/_openfsd PrimaryGroupID 20
+sudo dscl . -create /Users/_openfsd UserShell /usr/bin/false
+sudo dscl . -create /Users/_openfsd NFSHomeDirectory /usr/local/var/openfsd
+sudo install -m 0755 openfsd /usr/local/bin/openfsd
+sudo install -d -m 0700 -o _openfsd /usr/local/var/openfsd
+sudo install -m 0644 deploy/openfsd.plist /Library/LaunchDaemons/org.openfsd.server.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/org.openfsd.server.plist
+sudo launchctl kickstart -k system/org.openfsd.server   # restart
+```
+
+launchd has no watchdog for a process that hangs without exiting. If you want one, run a
+probe every 30 s (another launchd job or cron) that restarts the job when `/healthz` does not
+answer:
+
+```sh
+curl -fsS -m 5 http://127.0.0.1:8000/healthz >/dev/null || launchctl kickstart -k system/org.openfsd.server
+```
+
+### Windows: service
+
+`openfsd.exe --service` runs under the Service Control Manager: it reports *running* once it
+listens, turns *Stop* (or system shutdown) into the same graceful drain as `SIGTERM`, and exits
+with a nonzero code on failure so the recovery actions apply. Services start in
+`C:\Windows\System32`, so give absolute paths, and log to a file (a service has no console).
+From an elevated prompt:
+
+```bat
+mkdir C:\ProgramData\openfsd
+sc.exe create openfsd start= auto binPath= "\"C:\Program Files\openfsd\openfsd.exe\" --service --db C:\ProgramData\openfsd\openfsd.db --backup-dir C:\ProgramData\openfsd\backups --log-file C:\ProgramData\openfsd\openfsd.log"
+sc.exe description openfsd "openfsd FSD server"
+rem restart after 1 s, then 5 s, then 30 s; forget failures after a day
+sc.exe failure openfsd reset= 86400 actions= restart/1000/restart/5000/restart/30000
+rem also restart when it exits with an error, not only when it crashes
+sc.exe failureflag openfsd 1
+sc.exe start openfsd
+```
+
+Restrict `C:\ProgramData\openfsd` to the service account and Administrators: the database
+holds password hashes and the JWT secret. The SCM restarts a crashed or failed service but
+cannot see a hung one; a scheduled task that runs every minute can:
+
+```bat
+powershell -Command "try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 http://127.0.0.1:8000/healthz | Out-Null } catch { Restart-Service openfsd -Force }"
+```
+
+Running `openfsd.exe` in a console stays as before: Ctrl+C drains and exits.
+
+### Docker
+
+The image's `HEALTHCHECK` probes `/healthz` every 10 s; `docker compose` restarts the
+container (`restart: unless-stopped`) when it exits. Docker itself does not restart an
+*unhealthy* container; under Swarm or Kubernetes, use `/healthz` for liveness and `/readyz`
+for readiness. `docker stop` sends `SIGTERM` and waits 10 s, longer than the drain.
+
+## Shutdown
+
+The first `SIGTERM` or `SIGINT` (or a Windows service stop) starts a graceful shutdown:
+
+1. `/readyz` answers `503` ("draining") and systemd gets `STOPPING=1`;
+2. the FSD listener closes (no new clients) and a scheduled backup in progress is cancelled
+   (its temporary file is removed);
+3. every FSD client gets `#TM` from `server`: "Server shutting down. Please reconnect in a
+   minute.", and is disconnected once its queued output is written;
+4. when every FSD connection is gone, or after `--shutdown-grace-ms` (5000), the web server
+   closes, worker jobs finish, and the database is closed (checkpointing its WAL).
+
+A second signal skips the wait. The exit code is 0 after a clean shutdown.
+
+## Durability
+
+The database runs in WAL mode with `synchronous=FULL`: every committed write (accounts,
+passwords, ratings, tokens, settings) is on disk before the API answers, so neither a crash nor
+a power cut loses an acknowledged write. No real-time traffic touches the database (positions
+and sessions live in memory), and all database work runs on worker threads, so this never
+slows the event loop. Measured on an Apple-silicon laptop: an account update takes ~30 µs
+instead of ~10 µs; reads are unchanged. On disks with slow `fsync` expect about one `fsync` per
+write.
+
+## Flight plans
+
+Flight plans are kept in the store by account and callsign and attached again when the account
+connects with that callsign ([details](v2-server.md#flight-plans)).
+
+| Flag | Environment | |
+|---|---|---|
+| `--flight-plan-relink D` | `OPENFSD_FLIGHT_PLAN_RELINK` | `24h`; `90m`, `2d`, at least `1m`. A plan is attached within this long of its last use (filing, prefiling, amendment, the end of the session it was attached to); older plans are deleted hourly. On an edge-and-core network give every node the same value |
+
+## Backups
+
+Everything here is for the SQLite store. With PostgreSQL or YugabyteDB
+([storage](storage.md)) use the database's own backups (`pg_dump`, point-in-time recovery,
+YugabyteDB snapshots): `--backup-dir` is ignored with a warning and `openfsd backup` refuses
+a PostgreSQL URL. The `/readyz` store probe works with every backend (with PostgreSQL it is
+one `SELECT 1` round trip).
+
+### Scheduled
+
+```sh
+openfsd --backup-dir /var/lib/openfsd/backups            # every 6 h, keep 12
+openfsd --backup-dir D --backup-interval 1h --backup-keep 48
+```
+
+| Flag | Environment | Default |
+|---|---|---|
+| `--backup-dir DIR` | `OPENFSD_BACKUP_DIR` | off; created (mode 0700) if missing |
+| `--backup-interval D` | `OPENFSD_BACKUP_INTERVAL` | `6h` with a directory; `90s`, `30m`, `6h`, `1d`; at least `60s`; `0` or `off` disables |
+| `--backup-keep N` | `OPENFSD_BACKUP_KEEP` | `12` newest kept |
+
+Each backup is a complete, self-contained SQLite file named `openfsd-YYYYMMDDTHHMMSSZ.db` (UTC).
+It is taken with SQLite's online backup API on a worker thread, from a separate read-only
+connection: the server keeps serving and writing meanwhile. The copy is written to
+`NAME.tmp`, switched out of WAL mode, checked with `PRAGMA quick_check`, then renamed into
+place (and the directory synced), so a file with the final name is always a good backup.
+Leftover `.tmp` files from an interrupted run are removed; after each backup only the newest
+`--backup-keep` are kept. The schedule survives restarts: every minute the server checks
+whether the newest backup in the directory is older than the interval. Backup files are
+created owner-only (0600) because they hold password hashes and the JWT secret.
+
+Backups on the same disk do not survive that disk. Copy them off the machine, for example:
+
+```sh
+rsync -a /var/lib/openfsd/backups/ backup-host:/srv/openfsd/
+```
+
+### On demand
+
+```sh
+openfsd backup --db /var/lib/openfsd/openfsd.db /root/openfsd-before-upgrade.db
+openfsd backup --check /root/openfsd-before-upgrade.db      # PRAGMA integrity_check
+```
+
+`openfsd backup` is safe while the server runs (it reads through SQLite, never copies the file
+underneath it) and writes the same checked, self-contained file. Never back up with `cp` while
+the server runs: the newest writes may still be in `openfsd.db-wal`.
+
+### Restore
+
+1. Pick the backup and check it: `openfsd backup --check openfsd-20261212T060000Z.db`.
+2. Stop the server (`systemctl stop openfsd`, `launchctl bootout system/org.openfsd.server`,
+   `sc.exe stop openfsd`, `docker compose stop`).
+3. Move the current database and its companions aside, all three together:
+   `mv openfsd.db openfsd.db-wal openfsd.db-shm /root/broken/` (the last two may not exist).
+4. Copy the backup into place under the database's name, owned by the service user, mode 0600:
+   `install -m 0600 -o openfsd openfsd-20261212T060000Z.db /var/lib/openfsd/openfsd.db`
+   (with `DynamicUser=yes`, `chown` to the directory's owner instead).
+5. Start the server and check `/readyz`.
+
+Everything written after the backup (accounts, password changes, tokens, settings) is lost;
+web sessions and API tokens created since then stop working and users sign in again. Live FSD
+state is not in the database, so nothing else is affected. Restoring into a newer openfsd
+release is fine: the schema is migrated on first start.
+
+## Testing recovery
+
+- `make crash-test` starts the server, creates accounts from two threads, `SIGKILL`s it in the
+  middle of those writes, restarts it, and checks that every acknowledged account is there,
+  `PRAGMA integrity_check` passes and `/readyz` is back in under 5 s (three rounds).
+- The unit tests (`make test`) take a backup while another thread writes and check that it opens
+  and passes `integrity_check`, and cover retention, cancellation, the health thresholds, login
+  shedding, the drain and the `sd_notify` messages.
+- On real hardware, repeat the crash test under load and with the machine's power cut, and
+  restore a backup into a scratch directory now and then.
+
+## v2 UDP transport tuning (Linux)
+
+The v2 transport ([wire format](protocol-v2-transport.md)) runs on UDP sockets in `src/net/udp.c`.
+Every option below is optional: when the kernel refuses one, the socket carries on without it.
+`tests/bench/bench_udp.c` exposes each as an environment variable for measuring (`BENCH_*`,
+listed at the top of that file).
+
+| Knob | Default | What it does |
+|---|---|---|
+| UDP GSO (`UDP_SEGMENT`) | on when the kernel accepts it | One `sendmmsg` entry carries a run of up to 64 datagrams to the same address. Helps bulk sends to one peer; a server answering many clients rarely has such runs. Turned off for the socket for good if the kernel or NIC rejects a segmented send. `UDP_NO_GSO` disables it. |
+| UDP GRO | off (`UDP_RECV_GRO` turns it on) | The kernel coalesces back-to-back datagrams of one flow into one buffer, which the driver splits again. At one client's packet rate (tens to hundreds per second) there is nothing to coalesce, and under overload it measured slower, so it stays opt-in. |
+| Socket buffers (`udp_set_buffers`) | kernel default; the v2 server asks for 16 MiB per socket | Larger receive buffers absorb bursts (a tick holds the loop for up to a few tens of milliseconds at 50k clients). Tries `SO_RCVBUFFORCE` (needs `CAP_NET_ADMIN`), then `SO_RCVBUF`, which the kernel caps at `net.core.rmem_max`: raise that sysctl (for example to 64 MiB) for an unprivileged server. The kernel charges a small datagram a few KiB of buffer (more on virtual NICs), so 16 MiB holds a few thousand. Same for send buffers and `net.core.wmem_max`. `openfsd_v2_receive_kernel_drops_total` counts what overflowed. |
+| Busy polling (`udp_set_busy_poll`) | off | `SO_BUSY_POLL` (and `SO_PREFER_BUSY_POLL`) make a receive spin on the NIC queue for up to the given microseconds. Raising it above `net.core.busy_read` needs `CAP_NET_ADMIN`. Costs a spinning core; only worth it on dedicated machines. |
+| Socket groups (`SO_REUSEPORT`) | the v2 server: half the CPUs, at most 4 | Several sockets on the same port; the kernel spreads clients across them by address hash. The v2 server reads and writes them from its snapshot threads in parallel (`tp_driver_shard_rx`), so the system calls leave the loop thread while every datagram is still processed there. Pair with a NIC that has several receive queues (RSS) so the softirq work spreads too. |
+| AF_XDP (`make XDP=1`) | not built | See below. |
+
+Kernel settings that show up in profiles: reverse-path filtering (`net.ipv4.conf.*.rp_filter`)
+costs a route lookup per received datagram (`fib_validate_source`); on a server with one
+interface and a firewall in front, `rp_filter=0` or `2` saves it. Packet steering and interrupt
+moderation are the NIC's and the hypervisor's business; on a VM most of the per-packet kernel
+cost is the virtual NIC.
+
+### AF_XDP (`make XDP=1`)
+
+A Linux build with `make XDP=1` (needs `libxdp-dev` and `libbpf-dev`, for example on Debian 13)
+adds `udp_xdp_attach(sock, ifname, queue, flags)`. It loads a small XDP program on the interface
+that hands IPv4 UDP datagrams for the socket's port arriving on receive queue `queue` to an
+AF_XDP socket, and sends replies through that socket. Everything else on the interface (other
+ports, IPv6, ARP, fragments, GSO aggregates, other queues) takes the normal kernel path, and
+peers whose link-layer address the path has not learned yet are answered through the kernel
+socket. The program is attached by a BPF link, so it disappears when the process exits.
+
+- Needs root, or `CAP_NET_ADMIN` and `CAP_BPF`. Without them, or without driver support,
+  attaching fails and the socket stays on kernel UDP.
+- Native (driver) mode is tried first. On some drivers, `virtio_net` among them, attaching an
+  XDP program in native mode resets the device's queues and turns receive offloads off while it
+  is attached: try it on a maintenance window, not on a live server's only interface.
+  `UDP_XDP_GENERIC` forces generic mode, which needs no driver support but saves little.
+- Each socket keeps 8192 frames of 2 KiB (16 MiB); 4096 of them buffer received datagrams,
+  less than a large kernel receive buffer, so a long stall drops more.
+- The gain depends on the NIC: with a driver that supports zero-copy (for example `ice`, `i40e`,
+  `mlx5`) the kernel's per-packet receive and send work mostly disappears. On a veth pair
+  (native mode, copy) the loop thread's cost per datagram measured the same as kernel UDP within
+  noise, because the copy, the wakeup syscalls and the encryption remain.
+

@@ -1,0 +1,72 @@
+name: macos
+
+# The macOS build and tests, apart from c.yml: hosted macOS runners are
+# sometimes not to be had for a long time, and a job that never starts must
+# not fail CI or hold up the dev pre-release. Pause and resume with
+#   gh workflow disable macos / gh workflow enable macos
+
+#
+# With a release (release.yml starts it: gh workflow run macos.yml --ref TAG
+# -f release=TAG) it builds the macOS client instead: universal (arm64 and
+# x86_64), the .app zip updates download, the .dmg, and the signed manifest,
+# and attaches them to that release.
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: attach the macOS client to this release (a tag)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    if: github.event_name != 'workflow_dispatch' || inputs.release == ''
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make && make test && make asan
+
+  client:
+    if: github.event_name == 'workflow_dispatch' && inputs.release != ''
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # gh release upload
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.release }}
+      - name: Build (universal), package and sign
+        env:
+          VERSION: ${{ inputs.release }}
+          OPENFSD_RELEASE_SIGNING_KEY: ${{ secrets.OPENFSD_RELEASE_SIGNING_KEY }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          case $VERSION in v[0-9]*) ;; *) echo "::error::not a version: $VERSION"; exit 1 ;; esac
+          [ -n "$OPENFSD_RELEASE_SIGNING_KEY" ] || { echo "::error::no OPENFSD_RELEASE_SIGNING_KEY secret"; exit 1; }
+          for a in arm64 x86_64; do
+            make -j"$(sysctl -n hw.ncpu)" VERSION="$VERSION" BUILD="build/$a" CFLAGS="-arch $a" LDFLAGS="-arch $a" \
+              CLIENT_BIN="build/$a/openfsd-client" "build/$a/openfsd-client"
+          done
+          lipo -create -output openfsd-client build/arm64/openfsd-client build/x86_64/openfsd-client
+          lipo -info openfsd-client
+          ./openfsd-client --version
+          make -j"$(sysctl -n hw.ncpu)" build/release-sign
+          tools/client-dist.sh macos "$VERSION" openfsd-client dist
+          sh tools/client-verify.sh dist macos
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.release }}
+        run: gh release upload "$VERSION" dist/openfsd-client-macos.* --repo "$GITHUB_REPOSITORY" --clobber
