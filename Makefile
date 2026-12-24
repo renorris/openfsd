@@ -40,6 +40,7 @@
 #   make fuzz       mutation-fuzz the parsers under ASan+UBSan (FUZZ_SECONDS, default 60)
 #   make contract   run ./openfsd and check its HTTP API against docs/api/openapi.yaml
 #                   (needs python3 with jsonschema and pyyaml; CONTRACT_DB=URL runs it on PostgreSQL)
+#   make web-check  the overview page's script against a stand-in for the page and the stream (node)
 #   make crash-test SIGKILL ./openfsd mid-write, restart, check the data and time to ready
 #                   (python3, standard library only)
 #   make clean
@@ -144,7 +145,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
 .PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene hooks contract crash-test fuzz \
-        client client-windows gui-demo clients-check adapters-check pixelformat-check \
+        client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
         adapters-native-stub-x86 adapters-native-stub-x64 \
@@ -530,6 +531,14 @@ $(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUI
 clients-check: $(BUILD)/clients-test $(BUILD)/input-test
 	$(BUILD)/input-test
 	bash tests/gui/clients.sh
+
+# The overview page's script, run by node against a stand-in for the page, the
+# stream and the map (tests/web/live_check.js). Without node it says so and
+# passes, except in CI.
+web-check:
+	@if command -v node >/dev/null 2>&1; then node tests/web/live_check.js; \
+	elif [ -n "$$CI" ]; then echo "web-check: no node here, and CI has to run it" >&2; exit 1; \
+	else echo "web-check: NOT RUN: it needs node"; fi
 
 # The one change to the vendored GLFW (third_party/glfw/README.md).
 pixelformat-check:
