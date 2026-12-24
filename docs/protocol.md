@@ -242,15 +242,17 @@ Example:
 | Positional Velocity Vector (X-axis) | floating-point number   | Aircraft positional velocity (X-axis)                                            | Unit is radians/second       |
 | Positional Velocity Vector (Y-axis) | floating-point number   | Aircraft positional velocity (Y-axis)                                            | Unit is radians/second       |
 | Positional Velocity Vector (Z-axis) | floating-point number   | Aircraft positional velocity (Z-axis)                                            | Unit is radians/second       |
-| Rotational Velocity Vector (X-axis) | floating-point number   | Aircraft rotational velocity (X-axis): pitch rate, positive nose down            | Unit is radians/second       |
-| Rotational Velocity Vector (Y-axis) | floating-point number   | Aircraft rotational velocity (Y-axis): heading rate, positive turning right      | Unit is radians/second       |
-| Rotational Velocity Vector (Z-axis) | floating-point number   | Aircraft rotational velocity (Z-axis): bank rate, positive rolling left          | Unit is radians/second       |
+| Rotational Velocity Vector (X-axis) | floating-point number   | Aircraft rotation about its lateral axis, positive nose down                     | Unit is radians/second       |
+| Rotational Velocity Vector (Y-axis) | floating-point number   | Aircraft rotation about its vertical axis, positive nose right                   | Unit is radians/second       |
+| Rotational Velocity Vector (Z-axis) | floating-point number   | Aircraft rotation about its longitudinal axis, positive rolling left             | Unit is radians/second       |
 | Nose Gear Angle                     | floating-point number   | Aircraft nose gear tiller angle                                                  | Unit is degrees              |
 
 - Sent by pilot clients supporting protocol revision `101` at **5Hz** intervals when:<br>
 1\. A [Send Fast](#send-fast) packet flagged as `true` is received.<br>
 - Retransmitted by the server to all other clients within visibility range supporting protocol revision `101`;
   openfsd relays it to distant pilots less often (see [Fast positions by distance](#fast-positions-by-distance)).
+- The rotational velocities are body rates: about the aircraft's own axes, not the change of pitch, bank and
+  heading. In a level turn the X-axis rate is not zero although the pitch stands still.
 - See [Notes on Fast Pilot Positions](#fast-pilot-positions)
 
 Example:

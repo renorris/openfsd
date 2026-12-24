@@ -740,8 +740,140 @@ static void test_vectors(void)
     T_ASSERT(n >= 100);
 }
 
+/* ---- body rates --------------------------------------------------------------------- */
+
+/* The attitude matrix (body to north, east, down) of heading, pitch, bank. */
+static void att_matrix(double h, double p, double b, double m[3][3])
+{
+    double ch = cos(h), sh = sin(h), cp = cos(p), sp = sin(p), cb = cos(b), sb = sin(b);
+    m[0][0] = cp * ch;
+    m[0][1] = sb * sp * ch - cb * sh;
+    m[0][2] = cb * sp * ch + sb * sh;
+    m[1][0] = cp * sh;
+    m[1][1] = sb * sp * sh + cb * ch;
+    m[1][2] = cb * sp * sh - sb * ch;
+    m[2][0] = -sp;
+    m[2][1] = sb * cp;
+    m[2][2] = cb * cp;
+}
+
+/* Turn the attitude for dt seconds about its own axes (Rodrigues) and read
+ * the angles back: a reference that shares no formula with the code. */
+static void att_after(double h, double p, double b, const double w[3], double dt, double out[3])
+{
+    double m[3][3], r[3][3], n[3][3], a = sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+    double x = a > 0 ? w[0] / a : 0, y = a > 0 ? w[1] / a : 0, z = a > 0 ? w[2] / a : 0;
+    double c = cos(a * dt), s = sin(a * dt), v = 1 - c;
+    int i, j;
+    r[0][0] = c + x * x * v;
+    r[0][1] = x * y * v - z * s;
+    r[0][2] = x * z * v + y * s;
+    r[1][0] = y * x * v + z * s;
+    r[1][1] = c + y * y * v;
+    r[1][2] = y * z * v - x * s;
+    r[2][0] = z * x * v - y * s;
+    r[2][1] = z * y * v + x * s;
+    r[2][2] = c + z * z * v;
+    att_matrix(h, p, b, m);
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 3; j++)
+            n[i][j] = m[i][0] * r[0][j] + m[i][1] * r[1][j] + m[i][2] * r[2][j];
+    out[0] = atan2(n[1][0], n[0][0]);
+    out[1] = -asin(n[2][0]);
+    out[2] = atan2(n[2][1], n[2][2]);
+}
+
+static double wrap_pi(double a) { return a > PI_D ? a - 2 * PI_D : a < -PI_D ? a + 2 * PI_D : a; }
+
+static void test_body_rates(void)
+{
+    static const int16_t edge[] = {-32768, -32767, -16385, -16384, -16383, -14564, -14563, -8192, -1, 0,
+                                   1,      8192,   14563,  14564,  16383,  16384,  16385,  32767};
+    static const int32_t far[] = {INT32_MIN, -V2_RATE_MAX, -1, 0, 1, V2_RATE_MAX, INT32_MAX};
+    const double u = 524288.0 / (2 * PI_D), a16 = 2 * PI_D / 65536.0, dt = 1e-4;
+    v2_rates r, q;
+    int i, k, bad = 0;
+    size_t a, b, c, d, e;
+
+    T_CASE("v2 motion: body rates of a level turn");
+    memset(&r, 0, sizeof r);
+    r.yaw = 4369; /* 3 deg/s of heading at 25 degrees of bank */
+    v2_rates_to_body(0, 4551, &r);
+    T_EQ_INT(r.roll, 0);
+    T_ASSERT(abs(r.pitch - 1846) <= 1); /* 1.27 deg/s nose up */
+    T_ASSERT(abs(r.yaw - 3960) <= 1);   /* 2.72 deg/s nose right */
+    v2_rates_from_body(0, 4551, &r);
+    T_ASSERT(abs(r.yaw - 4369) <= 1 && abs(r.pitch) <= 1 && r.roll == 0);
+
+    T_CASE("v2 motion: body rates against a rotated attitude, and back");
+    for (i = 0; i < 20000 && !bad; i++) {
+        int16_t pit = (int16_t)rnd_range(-14563, 14563), ban = (int16_t)rnd_range(-32768, 32767);
+        double w[3], lo[3], hi[3], h = 1.0, want[3];
+        for (k = 0; k < 3; k++)
+            w[k] = (double)rnd_range(-29000, 29000); /* up to 20 deg/s */
+        memset(&r, 0, sizeof r);
+        r.roll = (int32_t)w[0];
+        r.pitch = (int32_t)w[1];
+        r.yaw = (int32_t)w[2];
+        r.acc_along = 7;
+        for (k = 0; k < 3; k++)
+            w[k] /= u;
+        att_after(h, pit * a16, ban * a16, w, -dt, lo);
+        att_after(h, pit * a16, ban * a16, w, dt, hi);
+        for (k = 0; k < 3; k++)
+            want[k] = wrap_pi(hi[k] - lo[k]) / (2 * dt) * u; /* heading, pitch, bank */
+        q = r;
+        v2_rates_from_body(pit, ban, &q);
+        if (fabs(q.yaw - want[0]) > 3 || fabs(q.pitch - want[1]) > 3 || fabs(q.roll - want[2]) > 3 ||
+            q.acc_along != 7) {
+            t_fail(__FILE__, __LINE__, "pitch %d bank %d: %d %d %d, want %.1f %.1f %.1f", pit, ban, (int)q.yaw,
+                   (int)q.pitch, (int)q.roll, want[0], want[1], want[2]);
+            bad = 1;
+        }
+        v2_rates_to_body(pit, ban, &q);
+        if (abs(q.roll - r.roll) > 3 || abs(q.pitch - r.pitch) > 3 || abs(q.yaw - r.yaw) > 3) {
+            t_fail(__FILE__, __LINE__, "round trip at pitch %d bank %d differs", pit, ban);
+            bad = 1;
+        }
+    }
+
+    T_CASE("v2 motion: body rates stay bounded at every attitude");
+    for (a = 0; a < sizeof edge / sizeof edge[0]; a++)
+        for (b = 0; b < sizeof edge / sizeof edge[0]; b++)
+            for (c = 0; c < sizeof far / sizeof far[0]; c++)
+                for (d = 0; d < sizeof far / sizeof far[0]; d++)
+                    for (e = 0; e < sizeof far / sizeof far[0]; e++) {
+                        memset(&r, 0, sizeof r);
+                        r.roll = far[c];
+                        r.pitch = far[d];
+                        r.yaw = far[e];
+                        q = r;
+                        v2_rates_from_body(edge[a], edge[b], &r);
+                        v2_rates_to_body(edge[a], edge[b], &q);
+                        bad += abs(r.roll) > V2_RATE_MAX || abs(r.pitch) > V2_RATE_MAX || abs(r.yaw) > V2_RATE_MAX;
+                        bad += abs(q.roll) > V2_RATE_MAX || abs(q.pitch) > V2_RATE_MAX || abs(q.yaw) > V2_RATE_MAX;
+                    }
+    T_EQ_INT(bad, 0);
+    /* Straight up: no heading rate, and rolling is all bank. */
+    memset(&r, 0, sizeof r);
+    r.roll = 5000;
+    r.yaw = 9000;
+    v2_rates_from_body(16384, 0, &r);
+    T_EQ_INT(r.yaw, 0);
+    T_EQ_INT(r.roll, 5000);
+    /* No step where the fade starts. */
+    memset(&r, 0, sizeof r);
+    r.yaw = 9000;
+    q = r;
+    v2_rates_from_body(14563, 0, &r);
+    v2_rates_from_body(14564, 0, &q);
+    T_ASSERT(abs(r.yaw - q.yaw) <= 40);
+    T_ASSERT(r.yaw > 51000 && r.yaw < 52500); /* 9000 / cos 80 = 51829 */
+}
+
 void suite_v2_motion(void)
 {
+    test_body_rates();
     test_arith();
     test_trig();
     test_valid();
