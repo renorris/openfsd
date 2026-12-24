@@ -118,6 +118,29 @@ foreach ($arch in "x86", "x64") {
     $kept = "" + (Get-Content (Join-Path "$state-unpatch" "adapter.log") -Raw)
     Check "$arch hooks taken away: the log names the gate and has the sentence" ($kept -match "took the hooks of SampleClient\.Network\.\w+ away" -and $kept -match "a plug-in in it switched openfsd off") $kept
     Remove-Item -Recurse -Force "$state-unpatch"
+    $env:OPENFSD_SAMPLE_BREAK = ""
+
+    # A plug-in brings its own Harmony, older or newer than ours, and hooks a gate too.
+    foreach ($v in Get-ChildItem (Join-Path $dir "plugins") -Directory | ForEach-Object Name) {
+        if ("$arch $v" -eq "x86 2.2.2") { continue } # it loops for ever in this client, also without the adapter
+        $env:SAMPLE_CLIENT_PLUGIN = Join-Path $dir "plugins\$v\SamplePlugin.dll"
+        $p = Launch $arch "$state-plugin" "-- 3 press" "secret"
+        $log = "" + (Get-Content (Join-Path "$state-plugin" "sample-client.log") -Raw -ErrorAction SilentlyContinue)
+        Check "$arch a plug-in with Harmony ${v}: it gets its own" ($log -match "(?m)^plugin: Harmony $([regex]::Escape($v))\.0, its own\r?$") $log
+        Check "$arch a plug-in with Harmony ${v}: its hooks work, and so do ours" ($p.ExitCode -eq 7 -and $log -match "(?m)^connected" -and $log -notmatch "WRONG" -and
+            ([regex]::Matches($log, "(?m)^plugin: press")).Count -eq ([regex]::Matches($log, "(?m)^press")).Count -and
+            ([regex]::Matches($log, "(?m)^plugin: connect")).Count -ge ([regex]::Matches($log, "(?m)^press")).Count) ("exit " + $p.ExitCode + ": " + $log)
+        Remove-Item -Recurse -Force "$state-plugin"
+        $env:SAMPLE_PLUGIN_TAKES = "1"
+        $p = Launch $arch "$state-plugin" "-- 25 press" "secret"
+        $log = "" + (Get-Content (Join-Path "$state-plugin" "sample-client.log") -Raw -ErrorAction SilentlyContinue)
+        $kept = "" + (Get-Content (Join-Path "$state-plugin" "adapter.log") -Raw)
+        Check "$arch a plug-in with Harmony ${v} takes everybody's hooks: seen at the next look, and the client ends" ($p.ExitCode -eq 4 -and $kept -match "took the hooks of \S+ away" -and
+            ([regex]::Matches($log, "(?m)^press")).Count -le 5) ("exit " + $p.ExitCode + ": " + $log)
+        $env:SAMPLE_PLUGIN_TAKES = ""
+        Remove-Item -Recurse -Force "$state-plugin"
+    }
+    $env:SAMPLE_CLIENT_PLUGIN = ""
     $env:OPENFSD_SAMPLE_BREAK = "gate"
     $p = Launch $arch "$state-gate" "-- 1" "secret"
     $why = $p.StandardError.ReadToEnd()

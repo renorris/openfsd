@@ -95,7 +95,7 @@ jobs:
           done
           echo "$ran parts"
           [ "$ran" -gt 0 ]
-      # after the parts: it needs the Harmony that adapters/managed restored
+      # after the parts: it needs the copy of Harmony that adapters/managed made
       - run: make adapters-check NEED_HARMONY=1
 
   windows-native:

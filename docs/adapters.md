@@ -328,6 +328,12 @@ A gate that cannot be placed means that the client does not start. Once a second
 all gates are still in place: a plug-in that uses the same hook library can take everyone's hooks away. The client
 is then closed at once, and the user is told why.
 
+The hook library is [Harmony](https://github.com/pardeike/Harmony), in a copy with a name of its own
+(`Openfsd.Harmony.dll`, made by [`harmony/`](../adapters/managed/harmony/Program.cs)). A plug-in of the client that
+brings a Harmony gets the one it brings, and the two work side by side, also on the same method. That is tested
+with Harmony 2.0.4 to 2.4.3. A plug-in with Harmony 1 cannot hook a method that the adapter hooks; it gets an
+exception, and the adapter's hook stays.
+
 ```bash
 adapters/managed/ci.sh        # build it and run what can be tested without Windows
 ```

@@ -11,8 +11,8 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$here"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-# the real Harmony, where NuGet keeps it once adapters/managed was built
-harmony=${NUGET_PACKAGES:-$HOME/.nuget/packages}/lib.harmony/2.3.3/lib/net472/0Harmony.dll
+# the adapters' own copy of Harmony, once adapters/managed was built
+harmony=$here/build/managed/harmony/Openfsd.Harmony.dll
 export HOME=$t/home/someone OPENFSD_ADAPTERS_PRIVATE=$t/made-up-private-parts ADAPTERS_RELEASE_DIRTY=1
 mkdir -p "$HOME" "$t/release" "$t/clients"
 fails=0 checks=0
@@ -55,7 +55,6 @@ while read -r name kind; do
     case \$kind in
     text) echo "text \$2" >"\$1/\$name" ;;
     harmony) cp "$harmony" "\$1/\$name" ;;
-    harmony+) cp "$harmony" "\$1/\$name"; printf '\1' | dd of="\$1/\$name" bs=1 seek=4096 conv=notrunc 2>/dev/null ;;
     home) python3 "$t/pe.py" "\$1/\$name"; printf %s "$HOME/src" >>"\$1/\$name" ;;
     has:*) python3 "$t/pe.py" "\$1/\$name"; printf %s "\${kind#has:}" >>"\$1/\$name" ;;
     wide:*) python3 "$t/pe.py" "\$1/\$name"; printf %s "\${kind#wide:}" | iconv -f UTF-8 -t UTF-16LE >>"\$1/\$name" ;;
@@ -108,16 +107,14 @@ done
 ship vrc "openfsd-vrc.exe" "licenses/openfsd.txt text" "licenses/Harmony.txt text" "licenses/monocypher.txt text" \
     "LICENSE-MinHook.txt text" "LICENSE-Monocypher.txt text"
 ok "every licence text the builds add" build vrc=1.0.1
-bad "a made-up Harmony" "0Harmony.dll" "not the Harmony that adapters/managed pins"
+bad "Harmony under its makers' name" "0Harmony.dll" "not a file an adapter ships"
 if [ -f "$harmony" ]; then
-    ship vrc "openfsd-vrc.exe" "0Harmony.dll harmony"
-    ok "the real Harmony" build vrc=1.0.1
-    bad "the real Harmony with one byte changed" "0Harmony.dll harmony+" "put its SHA-256 into HARMONY"
-    bad "Harmony under another name" "openfsd-vrc.dll harmony" "symbol file"
+    ship vrc "openfsd-vrc.exe" "Openfsd.Harmony.dll harmony"
+    ok "the adapters' own Harmony" build vrc=1.0.1
 elif [ -n "${NEED_HARMONY:-}" ]; then
     echo "FAIL no $harmony: build adapters/managed first"; fails=$((fails + 1))
 else
-    echo "adapters-release: SKIPPED the real Harmony, not on this computer (adapters/managed/build.sh gets it)"
+    echo "adapters-release: SKIPPED the adapters' own Harmony, not on this computer (adapters/managed/build.sh gets it)"
 fi
 bad "text in a program's clothes" "openfsd-vrc.dll text" "not a Windows program"
 ship vrc "openfsd-vrc.dll"
