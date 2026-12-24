@@ -3,12 +3,12 @@
 
 :root {
   --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --card: #fff; --line: #e2e2dd;
-  --accent: #1f5fbf; --danger: #b3261e; --ok: #1e7b34; --select: #fff4c2;
+  --accent: #1f5fbf; --danger: #b3261e; --ok: #1e7b34; --select: #fff4c2; --on: #fff;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #141413; --fg: #ececea; --muted: #9a9a94; --card: #1e1e1c; --line: #33332f;
-    --accent: #7aa7ff; --danger: #ff8a80; --ok: #7bd88f; --select: #3a3420;
+    --accent: #7aa7ff; --danger: #ff8a80; --ok: #7bd88f; --select: #3a3420; --on: #141413;
   }
 }
 
@@ -46,7 +46,7 @@ input, select, textarea { font: inherit; padding: .4rem .55rem; border: 1px soli
 .card input:not([type=checkbox]), .card select, .card textarea { display: block; width: 100%; margin-top: .2rem }
 button, .button {
   font: inherit; padding: .4rem .9rem; border-radius: 6px; border: 1px solid var(--accent);
-  background: var(--accent); color: #fff; cursor: pointer; text-decoration: none; display: inline-block;
+  background: var(--accent); color: var(--on); cursor: pointer; text-decoration: none; display: inline-block;
 }
 button.danger { background: var(--danger); border-color: var(--danger) }
 button.link { background: none; border: 0; color: var(--fg); padding: 0 }
@@ -87,8 +87,17 @@ dl.card dd { margin: 0 0 .6rem }
 .map-legend { left: .75rem; bottom: .75rem; padding: .3rem .55rem; font-size: .72rem; display: flex; gap: .6rem; align-items: center }
 .map-legend i { display: inline-block; width: .6rem; height: .6rem; border-radius: 50%; margin-right: .25rem; vertical-align: -1px }
 
+/* A phone shows what tells the rows apart, and what can be done with them. */
 @media (max-width: 700px) {
-  td:nth-child(n+5), th:nth-child(n+5) { display: none }
+  main { padding: 1rem }
+  th, td { padding: .45rem .5rem }
+  td { overflow-wrap: anywhere }
+  td.cs, .act { white-space: nowrap }
+  .act [name=reason] { display: none }
+  .live :is(td, th):nth-child(n+5):not(.act), .live.sup :is(td, th):nth-child(3) { display: none }
+  .users :is(td, th):nth-child(3) { display: none } /* email */
+  .tokens :is(td, th):is(:nth-child(2), :nth-child(4)) { display: none } /* created, last used */
+  .plans :is(td, th):is(:nth-child(3), :nth-child(4)) { display: none } /* updated, relinks until */
   .map-card { left: .75rem; width: auto }
   .join { display: block }
   .join p { margin-top: .6rem }

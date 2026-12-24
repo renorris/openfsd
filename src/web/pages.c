@@ -534,7 +534,8 @@ static void users_finish(wreq *q)
                 "<input name=\"q\" placeholder=\"CID, name or email\" value=\"");
     html_put(b, q->str2);
     buf_puts(b, "\"><button>Search</button><a class=\"button\" href=\"/users/new\">New user</a></form>");
-    buf_puts(b, "<table><thead><tr><th>CID</th><th>Name</th><th>Email</th><th>Rating</th><th></th></tr></thead><tbody>");
+    buf_puts(b, "<table class=\"users\"><thead><tr><th>CID</th><th>Name</th><th>Email</th><th>Rating</th>"
+                "<th class=\"act\"></th></tr></thead><tbody>");
     for (i = 0; i < q->n; i++) {
         store_user *u = &q->users[i];
         buf_puts(b, "<tr><td>");
@@ -547,7 +548,7 @@ static void users_finish(wreq *q)
         html_put(b, u->email);
         buf_puts(b, "</td><td>");
         buf_puts(b, rating_name(u->network_rating));
-        buf_puts(b, "</td><td><a href=\"/users/");
+        buf_puts(b, "</td><td class=\"act\"><a href=\"/users/");
         buf_put_i64(b, u->cid);
         buf_puts(b, "\">Edit</a></td></tr>");
     }
@@ -897,7 +898,8 @@ static void tokens_render(wreq *q, const char *new_token)
         html_put(b, new_token);
         buf_puts(b, "</code></div>");
     }
-    buf_puts(b, "<table><thead><tr><th>Name</th><th>Created</th><th>Expires</th><th>Last used</th><th></th></tr>"
+    buf_puts(b, "<table class=\"tokens\"><thead><tr><th>Name</th><th>Created</th><th>Expires</th>"
+                "<th>Last used</th><th class=\"act\"></th></tr>"
                 "</thead><tbody>");
     for (i = 0; i < q->n; i++) {
         store_token *t = &q->toks[i];
@@ -915,7 +917,7 @@ static void tokens_render(wreq *q, const char *new_token)
             put_rfc3339(b, t->last_used_at);
         else
             buf_puts(b, "never");
-        buf_puts(b, "</td><td><form method=\"post\" class=\"inline\" action=\"/tokens/");
+        buf_puts(b, "</td><td class=\"act\"><form method=\"post\" class=\"inline\" action=\"/tokens/");
         buf_put_i64(b, t->id);
         buf_puts(b, "/delete\">");
         csrf_field(b, &q->v);
@@ -1072,7 +1074,8 @@ static void plans_render(wreq *q, const char *const form[WEB_PLAN_FIELDS + 1])
                 "callsign within ");
     buf_put_i64(b, q->w->dep.fp_relink_s / 3600);
     buf_puts(b, " h of its last use, and controllers see it as filed.</p>"
-                "<table><thead><tr><th>Callsign</th><th>Route</th><th>Updated</th><th>Relinks until</th><th></th>"
+                "<table class=\"plans\"><thead><tr><th>Callsign</th><th>Route</th><th>Updated</th>"
+                "<th>Relinks until</th><th class=\"act\"></th>"
                 "</tr></thead><tbody>");
     for (i = 0; i < q->n; i++) {
         store_flightplan *fp = &q->fps[i];
@@ -1093,7 +1096,7 @@ static void plans_render(wreq *q, const char *const form[WEB_PLAN_FIELDS + 1])
         put_rfc3339(b, fp->updated_at);
         buf_puts(b, "</td><td>");
         put_rfc3339(b, fp->active_at + q->w->dep.fp_relink_s);
-        buf_puts(b, "</td><td><form method=\"post\" class=\"inline\" action=\"/flightplans/delete\">");
+        buf_puts(b, "</td><td class=\"act\"><form method=\"post\" class=\"inline\" action=\"/flightplans/delete\">");
         csrf_field(b, &q->v);
         buf_puts(b, "<input type=\"hidden\" name=\"callsign\" value=\"");
         html_put(b, fp->callsign);
