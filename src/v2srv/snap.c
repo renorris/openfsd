@@ -490,6 +490,7 @@ void v2s_tick(v2srv *v)
     world_forward(v->wd, v->now_ms);
     v2s_pass(v);
     v2s_bridge_positions(v);
+    v2s_acc_step(v);
     build(v);
     if (v->cfg.hooks.tick != NULL)
         v->cfg.hooks.tick(v->cfg.hooks.ud);

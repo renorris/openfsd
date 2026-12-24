@@ -1126,6 +1126,8 @@ Request Payload Fields:
 - Aircraft Configuration data is formatted as JSON.
 - Updates to aircraft configuration state may be broadcast unsolicited to other clients.
 - Unsolicited aircraft configuration updates are sent to the special recipient [@94836](#94836).
+- openfsd relays these lines as they are. With the v2 server on, it also asks pilots for their configuration itself
+  (from `SERVER`), and answers for v2 pilots ([aircraft configuration](protocol-v2.md#aircraft-configuration)).
 - Any `"config": {}` field may be omitted if `"is_full_data"` is set to `false`. This is common for unsolicited broadcast packets, in the case where say only one variable changes e.g. the pilot turns their landing lights on.
 
 A client may request the configuration of another client:

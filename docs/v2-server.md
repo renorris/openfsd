@@ -186,7 +186,9 @@ who staffs a facility or has not sent its first position yet, like the FSD serve
   [each other](protocol.md#fast-positions-by-distance). Their own positions
   enter the world through a filter on the server, so v2 clients see them like any other aircraft.
   The last field of `@`, the difference between pressure altitude and altitude, is carried both
-  ways ([pressure altitude](protocol-v2.md#pressure-altitude)).
+  ways ([pressure altitude](protocol-v2.md#pressure-altitude)). So are lights, gear, flaps, spoilers and
+  engines, which FSD clients send as JSON: the server translates, and answers their requests for v2 aircraft
+  ([aircraft configuration](protocol-v2.md#aircraft-configuration)).
 
 ## Resume and restarts
 

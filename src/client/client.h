@@ -134,7 +134,7 @@ typedef struct {
 
 typedef void (*v2c_event_fn)(void *ud, v2c *c, const v2c_event *ev);
 
-#define V2C_CAPS ((uint64_t)(V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA))
+#define V2C_CAPS ((uint64_t)(V2_CAP_SESSION_NAMES | V2_CAP_PRESSURE_DELTA | V2_CAP_AIRCRAFT_CONFIG))
 
 typedef struct {
     tp_peer servers[V2C_MAX_SERVERS]; /* address + pinned static key, in failover order */

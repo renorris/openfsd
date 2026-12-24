@@ -45,6 +45,9 @@ typedef struct {
     /* A plaintext client reported a position (@ ^ #SL #ST %), the line as
      * received without CRLF. */
     void (*client_position)(void *ud, uint64_t id, slice line);
+    /* A plaintext client sent someone (whoever it is) its aircraft's
+     * configuration: the JSON of an ACC query as received. */
+    void (*client_config)(void *ud, uint64_t id, slice json);
     /* A plaintext controller amended the plan of a peer (a v2 pilot): the
      * $AM fields after the aircraft, as they were relayed. */
     void (*plan)(void *ud, void *user, slice fields);
@@ -95,9 +98,13 @@ int fsd_id_of(fsd_server *s, slice callsign, uint64_t *id);
 int fsd_callsign_of(fsd_server *s, uint64_t id, char *out, size_t cap);
 /* 1 if id is a plaintext client. */
 int fsd_id_is_real(fsd_server *s, uint64_t id);
+/* Ask the plaintext client id for its aircraft's configuration, in the
+ * server's name. */
+void fsd_ask_config(fsd_server *s, uint64_t id);
 /* fsd_find_id (the view of one session by id) is in fsd/control.h. */
 
-/* Internal: the position hook from the FSD handlers. */
+/* Internal: the position and configuration hooks from the FSD handlers. */
 void fsd_peer_position_hook(fsd_server *s, struct session *from, slice line);
+void fsd_peer_config_hook(fsd_server *s, struct session *from, slice json);
 
 #endif

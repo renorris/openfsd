@@ -31,6 +31,8 @@ void fsd_build_add_atc(buf *b, slice cs, slice realname, int cid, int rating, in
 void fsd_build_delete(buf *b, int is_atc, slice cs, int cid);
 /* $SFSERVER:<to>:<0|1> */
 void fsd_build_send_fast(buf *b, slice to, int enabled);
+/* $CQSERVER:<to>:ACC:{"request":"full"} */
+void fsd_build_config_request(buf *b, slice to);
 /* $ARserver:<to>:METAR:<metar> */
 void fsd_build_metar(buf *b, slice to, slice metar);
 /* $CRSERVER:<to>:ATC:<Y|N>:<callsign> */

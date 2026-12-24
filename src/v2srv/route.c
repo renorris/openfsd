@@ -745,6 +745,7 @@ static void on_label_set(v2s_sess *s, v2_msg *m)
         world_set_info(v->wd, s->slot, &in);
     if (s->peer)
         (void)fsd_peer_relabel(s->peer, s->label);
+    s->acc_told = 0; /* someone new for plaintext clients */
     v2s_session_changed(s);
     (void)v2s_send(s, m); /* the accepted label */
     v2s_fp_lookup(s);
