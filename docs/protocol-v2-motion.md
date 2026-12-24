@@ -254,8 +254,12 @@ most 1 token. A send needs 0.8 token and costs 1. A reason that finds no token w
 frame that has one. The 0.8 threshold lets a sender at its ceiling keep the cadence despite frame jitter. The
 server's bucket holds 2, so a sender that follows this rule is never dropped for rate.
 
-**Teleport.** When the simulator reports a teleport, every update for the next 2 s carries `TELEPORT`, so losing one
-packet cannot lose the flag.
+**Teleport.** From a teleport on, every update carries `TELEPORT` until 2 s after the first one that was sent with it,
+and at least the first two do, so losing one packet cannot lose the flag. At a low ceiling that first update may wait
+several seconds for its token. If it is lost and nothing newer has replaced it, the flag is owed again. A simulator
+does not report every teleport, so the sender also applies the server's `JUMP` rule (below) to what it is about to
+send, against its last update and the newest one it knows to have arrived, and sets the flag if the server would refuse
+it.
 
 ## Demand and tiers
 

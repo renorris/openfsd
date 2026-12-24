@@ -715,10 +715,7 @@ void v2c_p2p_frame(v2c *c, const v2_motion *truth, int uplinked, uint64_t now)
             v2_filter_set_demand(&p->f, &d);
         }
         if (p->newest_lost) {
-            v2_filter_params fp;
-            v2_filter_params_default(&fp);
-            v2_filter_init(&p->f, &fp);
-            v2_filter_set_demand(&p->f, &p->demand);
+            v2_filter_lost(&p->f);
             p->newest_lost = 0;
         }
         if (v2_filter_step(&p->f, truth, &out) == 0)

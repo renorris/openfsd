@@ -538,8 +538,8 @@ static int send_state(v2c *c, const v2_motion *m)
     len = v2_state_end(&w);
     if (tp_conn_queue_datagram(c->conn, V2_DGRAM_STATE, body, len, 0, m->seq) != 0)
         return -1;
-    c->sent[m->seq % SENT_RING].seq = m->seq;
-    c->sent[m->seq % SENT_RING].disc = m->disc;
+    c->sent[m->seq % SENT_RING].used = 1;
+    c->sent[m->seq % SENT_RING].m = *m;
     return 0;
 }
 
@@ -565,10 +565,7 @@ static int own_uplink(v2c *c, const v2_motion *truth)
         /* Latest-state reliability: the newest state was lost and nothing
          * newer replaced it. A copy would be stale by now, so the filter
          * starts over and sends the current state in full. */
-        v2_filter_params fp;
-        v2_filter_params_default(&fp);
-        v2_filter_init(&c->f, &fp);
-        v2_filter_set_demand(&c->f, &c->demand);
+        v2_filter_lost(&c->f);
         c->newest_lost = 0;
         c->st.states_resent++;
     }
@@ -590,9 +587,10 @@ static void on_dgram_outcome(v2c *c, uint64_t cookie, int acked)
     uint16_t seq = (uint16_t)cookie;
     if (acked) {
         const sent_rec *s = &c->sent[seq % SENT_RING];
-        if (s->seq == seq) {
-            c->acked_disc = s->disc;
+        if (s->used && s->m.seq == seq) {
+            c->acked_disc = s->m.disc;
             c->have_acked_disc = 1;
+            v2_filter_arrived(&c->f, &s->m);
         }
         return;
     }
