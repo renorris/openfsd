@@ -1,0 +1,28 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* Small Windows helpers of the launcher and the DLL. */
+#ifndef OPENFSD_ADAPTERS_NATIVE_WINUTIL_H
+#define OPENFSD_ADAPTERS_NATIVE_WINUTIL_H
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* UTF-8 <-> UTF-16, NUL-terminated. malloc'd, or NULL. */
+wchar_t *oan_wide(const char *s);
+char *oan_utf8(const wchar_t *w);
+/* "dir\name", malloc'd, or NULL. */
+wchar_t *oan_join(const wchar_t *dir, const wchar_t *name);
+/* A whole frame (wire.h). 0, or -1: the other end is gone. payload: malloc'd, NUL after it. */
+int oan_frame_write(HANDLE h, uint32_t type, const void *p, size_t n);
+int oan_frame_read(HANDLE h, uint32_t *type, char **payload, size_t *n);
+/* "2026-12-23 19:00:00 line\r\n" at the end of the file. */
+void oan_log_line(HANDLE file, const char *line);
+HANDLE oan_log_open(const wchar_t *path); /* appends; starts again above 4 MB */
+
+#endif

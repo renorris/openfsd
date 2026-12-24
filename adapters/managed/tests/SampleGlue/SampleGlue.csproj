@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- TEST ONLY, and the example to start from: the glue for SampleClient. Built by build.sh like any
+       client's. -->
+  <Import Project="$(OpenfsdManaged)/Glue.props" />
+</Project>

@@ -1,0 +1,31 @@
+<Project>
+  <!-- For a client's glue project, which lives in OPENFSD_ADAPTERS_PRIVATE and is built by build.sh:
+
+         <Project Sdk="Microsoft.NET.Sdk">
+           <Import Project="$(OpenfsdManaged)/Glue.props" />
+         </Project>
+
+       build.sh gives AdapterId, OpenfsdManaged (this directory) and OpenfsdLib (the built library). Add
+       references or packages of your own to the project; a test module imports this too and sets its own
+       AssemblyName. -->
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <OutputType>Library</OutputType>
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <AssemblyName>Openfsd.Adapter.$(AdapterId)</AssemblyName>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="[1.0.3]" PrivateAssets="all" />
+    <Reference Include="Openfsd.Adapters"><HintPath>$(OpenfsdLib)/Openfsd.Adapters.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="0Harmony"><HintPath>$(OpenfsdLib)/0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Drawing" />
+  </ItemGroup>
+</Project>

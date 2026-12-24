@@ -1,0 +1,93 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
+# Builds one native client adapter for Windows with mingw-w64:
+#
+#   OPENFSD_ADAPTERS_PRIVATE=DIR adapters/native/build.sh [--stub] ID [OUTDIR [VERSION]]
+#
+# puts exactly the files to ship into OUTDIR (dist/adapters/ID), without debug symbols:
+#   openfsd-ID.exe        the launcher
+#   openfsd-ID.dll        the adapter, loaded into the client
+#   openfsd_adapter.dll   the adapter library (src/adapter/)
+#   LICENSE*.txt          openfsd's licence and those of the third-party code in them
+#
+# The client's private part is $OPENFSD_ADAPTERS_PRIVATE/ID/native/:
+#   adapter.conf   ARCH=x86|x64, and optionally LIBS=... and CFLAGS=... (one KEY=VALUE per line)
+#   product.c      defines oan_product_info: goes into the launcher and the DLL
+#   *.c *.cpp      everything else, oan_client_glue among it: the DLL only
+# See adapters/native/client.h. The DLL with its symbols stays in build/adapters-native/.
+#
+# The adapter library comes from build/adapter-win32/ (x86) or build/adapter-win64/ (x64), with its
+# import library beside it. --stub takes the tests' stand-in (adapters/native/tests/stub.c), which
+# joins no network: never for a package anyone gets.
+set -eu
+
+die() { echo "adapters/native/build.sh: $*" >&2; exit 1; }
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+stub=0
+if [ "${1:-}" = --stub ]; then
+    stub=1
+    shift
+fi
+[ $# -ge 1 ] && [ $# -le 3 ] ||
+    die "usage: OPENFSD_ADAPTERS_PRIVATE=DIR adapters/native/build.sh [--stub] ID [OUTDIR [VERSION]]"
+id=$1 out=${2:-$root/dist/adapters/$1}
+version=${3:-$(git -C "$root" describe --tags --always --dirty 2>/dev/null || echo dev)}
+case $id in '' | *[!a-z0-9]*) die "a client id is a-z and 0-9" ;; esac
+[ -n "${OPENFSD_ADAPTERS_PRIVATE:-}" ] || die "OPENFSD_ADAPTERS_PRIVATE is not set"
+src=$OPENFSD_ADAPTERS_PRIVATE/$id/native
+[ -f "$src/product.c" ] || die "no $src/product.c"
+[ -f "$src/adapter.conf" ] || die "no $src/adapter.conf"
+
+conf() { sed -n "s/^$1=//p" "$src/adapter.conf" | tr -d '\r' | tail -n 1; }
+arch=$(conf ARCH)
+case $arch in
+x86) triple=i686-w64-mingw32 lib=$root/build/adapter-win32 archflags='-msse2 -mfpmath=sse -mstackrealign' ;;
+x64) triple=x86_64-w64-mingw32 lib=$root/build/adapter-win64 archflags='' ;;
+*) die "$src/adapter.conf: ARCH=x86 or ARCH=x64" ;;
+esac
+[ $stub = 0 ] || lib=$root/build/adapters-native/$arch/stub
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+
+make -C "$root" adapters-native-"$arch" VERSION="$version" >&2
+[ $stub = 0 ] || make -C "$root" adapters-native-stub-"$arch" >&2
+[ -f "$lib/openfsd_adapter.dll" ] || die "no $lib/openfsd_adapter.dll: build the adapter library first (or --stub for tests)"
+implib=$lib/libopenfsd_adapter.dll.a
+[ -f "$implib" ] || die "no import library $implib"
+
+nat=$root/build/adapters-native/$arch
+obj=$nat/client-$id
+rm -rf "$obj"
+mkdir -p "$obj"
+cflags="-O2 -g -Wall -Wextra $archflags -I$root/src -I$root/adapters/native -DOA_USE_DLL $(conf CFLAGS)"
+objs=''
+for f in "$src"/*.c "$src"/*.cpp; do
+    [ -f "$f" ] || continue
+    o=$obj/$(basename "$f").o
+    case $f in
+    *.cpp) cc="$triple-g++ -std=c++17" ;;
+    *) cc="$triple-gcc -std=c99" ;;
+    esac
+    # shellcheck disable=SC2086 # flags are words
+    $cc $cflags -c -o "$o" "$f"
+    [ "$f" = "$src/product.c" ] || objs="$objs $o"
+done
+[ -n "$objs" ] || die "no glue in $src"
+
+# Static runtimes: Windows has no libgcc, libstdc++ or winpthread DLLs.
+# shellcheck disable=SC2086
+$triple-g++ -shared -static -static-libgcc -static-libstdc++ -Wl,--kill-at -o "$obj/openfsd-$id.dll" \
+    $objs "$obj/product.c.o" "$nat/libhost.a" "$implib" $(conf LIBS) -luser32 -lgdi32 -ladvapi32
+$triple-gcc -static -static-libgcc -mwindows -municode -o "$obj/openfsd-$id.exe" \
+    "$nat/adapters/native/launch.o" "$nat/launch-res.o" "$obj/product.c.o" "$nat/liblaunch.a" \
+    -lshell32 -ladvapi32 -luser32 -lole32 -luuid -lbcrypt
+$triple-strip -o "$out/openfsd-$id.dll" "$obj/openfsd-$id.dll"
+$triple-strip -o "$out/openfsd-$id.exe" "$obj/openfsd-$id.exe"
+$triple-strip -o "$out/openfsd_adapter.dll" "$lib/openfsd_adapter.dll"
+cp "$root/LICENSE" "$out/LICENSE.txt"
+cp "$root/third_party/minhook/LICENSE.txt" "$out/LICENSE-MinHook.txt"
+cp "$root/third_party/monocypher/LICENCE.md" "$out/LICENSE-Monocypher.txt"
+echo "$out: openfsd-$id $version ($arch$([ $stub = 0 ] || echo ', STUB adapter library'))"
