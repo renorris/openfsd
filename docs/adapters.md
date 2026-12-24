@@ -43,8 +43,8 @@ Every adapter keeps to this:
 - Pilots connect as they always do. Controllers choose their callsign and position in their own
   client.
 - The CID, password and server saved in the client's own settings are not read, sent or changed.
-- Started the usual way, without the openfsd client, it is the same as ever. Nothing in its folder
-  is changed.
+- Started the usual way, without the openfsd client, it is the same as ever, and not on your
+  openfsd network. Nothing in its folder is changed.
 - There is no voice.
 
 Only the original program is started. A copy that was patched for an older openfsd server is refused,

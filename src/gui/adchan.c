@@ -631,7 +631,11 @@ gadc *gadc_new(const char *dir, const char *version, int online)
     c->next_check = -1.0;
     if (gft_join(c->version, sizeof c->version, version, "", "") != 0)
         c->version[0] = '\0';
-    if (gft_source_get(&c->src) != 0 || find_root(dir, c->root, sizeof c->root) != 0 ||
+    if (gft_source_get(&c->src) != 0) { /* what is installed still works */
+        log_msg(LOG_WARN, "client: no updates: OPENFSD_CLIENT_UPDATE_URL needs OPENFSD_CLIENT_UPDATE_KEY");
+        c->online = 0;
+    }
+    if (find_root(dir, c->root, sizeof c->root) != 0 ||
         gft_join(c->dir, sizeof c->dir, dir, PLAT_SEP, "update") != 0 || plat_mkdir(dir) != 0 ||
         plat_mkdir(c->dir) != 0) {
         free(c);
