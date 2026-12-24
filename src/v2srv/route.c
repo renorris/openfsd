@@ -104,6 +104,7 @@ static int to_remote(v2srv *v, uint64_t to, const v2_msg *m)
     size_t n;
     if (v->cfg.hooks.route == NULL || (p = encode_for_hooks(v, m, &n)) == NULL)
         return -1;
+    v2s_names_ahead(v, to, m);
     return v->cfg.hooks.route(v->cfg.hooks.ud, to, p, n);
 }
 
@@ -113,6 +114,7 @@ static void to_remote_all(v2srv *v, int who, const v2_msg *m)
     size_t n;
     if (v->cfg.hooks.broadcast == NULL || (p = encode_for_hooks(v, m, &n)) == NULL)
         return;
+    v2s_names_ahead(v, 0, m);
     v->cfg.hooks.broadcast(v->cfg.hooks.ud, who, p, n);
 }
 

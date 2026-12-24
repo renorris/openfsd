@@ -50,6 +50,9 @@ struct tcl {
     char texts[2048];
     int ntexts;
     uint64_t text_from;
+    char from_cs[V2_LABEL_MAX + 1]; /* v2c_callsign of the sender as the text arrived ("" unknown) */
+    uint8_t from_kind;
+    char fp_cs[V2_LABEL_MAX + 1];   /* the same of a flight plan's subject */
     int errors[64];
     int nerrors;
     int binds, unbinds, states, demands;
@@ -165,10 +168,17 @@ static uint64_t cl_pump(sim *s, sim_node *n, uint64_t now)
     return next;
 }
 
+static void callsign_of(v2c *c, uint64_t session, char out[V2_LABEL_MAX + 1], uint8_t *kind)
+{
+    const char *cs;
+    *kind = 0;
+    cs = v2c_callsign(c, session, kind);
+    snprintf(out, V2_LABEL_MAX + 1, "%s", cs ? cs : "");
+}
+
 static void on_cev(void *ud, v2c *c, const v2c_event *ev)
 {
     tcl *t = ud;
-    (void)c;
     switch (ev->type) {
     case V2C_EV_ONLINE:
         t->online++;
@@ -203,6 +213,7 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             }
             t->ntexts++;
             t->text_from = m->u.text.from;
+            callsign_of(c, m->u.text.from, t->from_cs, &t->from_kind);
         } else if (m->type == V2_MSG_ERROR) {
             if (t->nerrors < 64)
                 t->errors[t->nerrors++] = m->u.error.code;
@@ -215,7 +226,9 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             }
         } else if (m->type == V2_MSG_FLIGHT_PLAN) {
             size_t k = m->u.fp.plan.route.n < sizeof t->fp_route - 1u ? m->u.fp.plan.route.n : sizeof t->fp_route - 1u;
+            uint8_t kind;
             t->fps++;
+            callsign_of(c, m->u.fp.subject, t->fp_cs, &kind);
             memcpy(t->fp_route, m->u.fp.plan.route.p, k);
             t->fp_route[k] = '\0';
         } else if (m->type == V2_MSG_LABEL_RESULT) {
@@ -312,6 +325,7 @@ static const tp_addr *client_ip;  /* h_client_key: this address (a new port each
 static const uint8_t *client_priv;
 static const v2c_resume *client_resume;
 static struct { sim *sm; const uint8_t *priv; } fixed_rng;
+static uint64_t client_caps = V2C_CAPS; /* h_client_key: what the next clients announce */
 
 static void fixed_first_cb(void *ud, void *out, size_t n)
 {
@@ -353,6 +367,7 @@ static tcl *h_client_key(h2 *h, int cid, const char *pw, const char *label, uint
     cc.role = role;
     cc.rating = rating;
     cc.real_name = "Test User";
+    cc.caps = client_caps;
     cc.random = sim_random_cb;
     cc.random_ud = &h->sm;
     if (client_priv != NULL) {
@@ -1675,7 +1690,7 @@ static void test_fsd_interop(void)
     fx f;
     fsd_config fc;
     v2srv_config vc;
-    tclient fsd1;
+    tclient fsd1, fsd2;
     noise_keypair key;
     v2c *a, *b, *first, *second;
     tcl *t_first, *t_second;
@@ -1760,6 +1775,18 @@ static void test_fsd_interop(void)
         }
         T_ASSERT(found);
     }
+    /* a plaintext client out of everyone's view writes: named all the same */
+    login_pilot(&f.e, &fsd2, "FSD2", 1001, 100);
+    tc_send(&f.e, &fsd2, "#TMFSD2:DUP_2:from afar");
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (t_second->ntexts == 0 && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_STR(t_second->texts, "from afar|");
+    T_EQ_STR(t_second->from_cs, "FSD2");
+    T_EQ_INT(t_second->from_kind, V2_ROLE_PILOT);
+    tc_close(&fsd2);
+    t_second->texts[0] = '\0';
+    t_second->ntexts = 0;
     /* text FSD -> v2 (by alias) and v2 -> FSD (by session id) */
     tc_send(&f.e, &fsd1, "#TMFSD1:DUP_2:hello two");
     until = loop_now_ms() + FX_WAIT_MS;
@@ -1930,6 +1957,216 @@ static void test_fsd_amend_v2(void)
     store_close(db);
 }
 
+/* ---- names of sessions without a binding ----------------------------------------------------- */
+
+/* The SESSION_NAMEs one client was sent. */
+typedef struct {
+    uint64_t to;
+    int names;
+    uint64_t last;
+    char label[V2_LABEL_MAX + 1];
+} name_tap;
+
+static void on_name_tap(void *ud, uint64_t session, const uint8_t *msg, size_t n)
+{
+    name_tap *nt = ud;
+    v2_msg m;
+    if (session != nt->to || v2_msg_decode(slice_make((const char *)msg, n), &m) != V2_MSG_OK ||
+        m.type != V2_MSG_SESSION_NAME)
+        return;
+    nt->names++;
+    nt->last = m.u.name.session;
+    memcpy(nt->label, m.u.name.label.p, m.u.name.label.n);
+    nt->label[m.u.name.label.n] = '\0';
+}
+
+static void relabel(tcl *t, const char *label)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_LABEL_SET);
+    m.u.label_set.label = slice_cstr(label);
+    T_EQ_INT(v2c_send(t->c, &m), 0);
+}
+
+/* t logs off, and another run of the program logs in from its address. */
+static void login_again(h2 *h, tcl *t, int cid, const char *label, uint8_t role, uint8_t rating)
+{
+    v2c_config cc;
+    v2c_stop(t->c, sim_node_now(t->n));
+    run_for(h, 300 * MS);
+    t->n->ep = NULL;
+    v2c_free(t->c);
+    v2c_config_defaults(&cc);
+    cc.servers[0].addr = h->saddr;
+    memcpy(cc.servers[0].pub, h->key.pub, 32);
+    cc.nservers = 1;
+    cc.cid = (uint32_t)cid;
+    cc.secret = "pw";
+    cc.label = label;
+    cc.role = role;
+    cc.rating = rating;
+    cc.random = sim_random_cb;
+    cc.random_ud = &h->sm;
+    cc.on_event = on_cev;
+    cc.ud = t;
+    t->c = v2c_new(&cc, sim_node_now(t->n));
+    T_ASSERT(t->c != NULL);
+    t->n->ep = v2c_endpoint(t->c);
+    T_EQ_INT(v2c_start(t->c, sim_node_now(t->n)), 0);
+}
+
+static void test_names(void)
+{
+    h2 h;
+    name_tap nt;
+    tcl *p, *near, *sup, *sup2, *old;
+    uint8_t kind;
+    uint64_t first;
+    v2_msg m;
+    int i;
+    T_CASE("v2srv a message from someone out of view brings the callsign");
+    memset(&nt, 0, sizeof nt);
+    h_init(&h, 41);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.cfg.msg_tap = on_name_tap;
+    h.cfg.msg_tap_ud = &nt;
+    h.cfg.login_burst = 0; /* one client logs in many times below */
+    h_server(&h);
+    p = h_client(&h, 1004, "pw", "DLH1", V2_ROLE_PILOT, 1);
+    near = h_client(&h, 1005, "pw", "DLH2", V2_ROLE_PILOT, 1);
+    sup = h_client(&h, 1000, "pw", "ABC_SUP", V2_ROLE_ATC, 11);
+    sup2 = h_client(&h, 1006, "pw", "EIDW_TWR", V2_ROLE_ATC, 4);
+    client_caps = 0;
+    old = h_client(&h, 1007, "pw", "OLD1", V2_ROLE_PILOT, 1); /* a client of an earlier build */
+    client_caps = V2C_CAPS;
+    run_for(&h, 2 * SEC);
+    T_ASSERT(p->online && near->online && sup->online && sup2->online && old->online);
+    nt.to = p->session;
+    fly(p, 53.42, -6.27, 1000.0, 0.0);
+    fly(near, 53.44, -6.27, 1000.0, 0.0);
+    run_for(&h, 3 * SEC);
+    /* in view: the binding names it, nothing more is sent */
+    T_EQ_INT(send_text(near, V2_DEST_SESSION, p->session, "near"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(p->from_cs, "DLH2");
+    T_EQ_INT(nt.names, 0);
+    /* out of view: named before the first message, once */
+    T_ASSERT(v2c_callsign(p->c, sup->session, NULL) == NULL);
+    T_EQ_INT(send_text(sup, V2_DEST_SESSION, p->session, "one"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(p->from_cs, "ABC_SUP");
+    T_EQ_INT(p->from_kind, V2_ROLE_ATC);
+    T_EQ_INT(nt.names, 1);
+    T_EQ_INT((long long)nt.last, (long long)sup->session);
+    T_EQ_INT(send_text(sup, V2_DEST_SESSION, p->session, "two"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(p->texts, "near|one|two|");
+    T_EQ_INT(nt.names, 1);
+    T_EQ_INT(p->msgs[V2_MSG_SESSION_NAME], 0); /* the core keeps it */
+    /* itself, the server and a stranger */
+    T_EQ_STR(v2c_callsign(p->c, p->session, &kind), "DLH1");
+    T_EQ_INT(kind, V2_ROLE_PILOT);
+    T_ASSERT(v2c_callsign(p->c, 0, NULL) == NULL);
+    T_ASSERT(v2c_callsign(p->c, sup2->session, NULL) == NULL);
+    /* an earlier client gets the message alone */
+    nt.to = old->session;
+    nt.names = 0;
+    T_EQ_INT(send_text(sup, V2_DEST_SESSION, old->session, "hi"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(old->texts, "hi|");
+    T_EQ_INT(nt.names, 0);
+
+    T_CASE("v2srv a callsign passed on names the new session, and both keep their own");
+    nt.to = p->session;
+    first = sup->session;
+    run_for(&h, 5 * SEC);
+    relabel(sup, "XYZ_SUP");
+    run_for(&h, 1 * SEC);
+    relabel(sup2, "ABC_SUP");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(send_text(sup2, V2_DEST_SESSION, p->session, "three"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(p->from_cs, "ABC_SUP");
+    T_EQ_INT((long long)p->text_from, (long long)sup2->session);
+    T_EQ_INT(send_text(sup, V2_DEST_SESSION, p->session, "four"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(p->from_cs, "XYZ_SUP");
+    T_EQ_INT(nt.names, 2);
+    T_EQ_STR(v2c_callsign(p->c, sup2->session, NULL), "ABC_SUP");
+
+    T_CASE("v2srv a flight plan brings its aircraft's callsign; an error names nobody");
+    nt.to = sup->session;
+    nt.names = 0;
+    file_plan(near, "NIMAT L15");
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(sup->fps, 1);
+    T_EQ_STR(sup->fp_cs, "DLH2");
+    T_EQ_INT(nt.names, 1);
+    nt.to = p->session;
+    nt.names = 0;
+    v2_msg_init(&m, V2_MSG_KILL); /* refused: a pilot; the ERROR's subject is what it asked */
+    m.u.kill.target = old->session;
+    T_EQ_INT(v2c_send(p->c, &m), 0);
+    v2_msg_init(&m, V2_MSG_QUERY); /* "is that a controller?": answered by the server */
+    m.u.query.to.kind = V2_DEST_SERVER;
+    m.u.query.kind = V2_Q_ATC;
+    m.u.query.target = old->session;
+    T_EQ_INT(v2c_send(p->c, &m), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_INT(count_errors(p, V2_EC_NOT_AUTHORIZED), 1);
+    T_EQ_INT(p->msgs[V2_MSG_REPLY], 1);
+    T_EQ_INT(nt.names, 0);
+
+    T_CASE("v2srv names are kept within bounds and told again after they ran out");
+    for (i = 0; i < (int)V2_SESSION_NAMES; i++) {
+        /* a new session each time */
+        login_again(&h, sup, 1000, "XYZ_SUP", V2_ROLE_ATC, 11);
+        run_for(&h, 700 * MS);
+        T_ASSERT(v2c_online(sup->c));
+        T_EQ_INT(send_text(sup, V2_DEST_SESSION, p->session, "x"), 0);
+        run_for(&h, 200 * MS);
+        if (strcmp(p->from_cs, "XYZ_SUP") != 0 || p->text_from != sup->session)
+            t_fail(__FILE__, __LINE__, "login %d is not named", i);
+    }
+    T_ASSERT(first != sup->session);
+    T_EQ_INT(nt.names, (int)V2_SESSION_NAMES);
+    T_EQ_INT(send_text(sup2, V2_DEST_SESSION, p->session, "five"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(p->from_cs, "ABC_SUP");
+    T_EQ_INT(nt.names, (int)V2_SESSION_NAMES + 1); /* it had dropped out */
+
+    T_CASE("v2srv a resumed client is told again on its new connection");
+    nt.names = 0;
+    p->n->out.down = p->n->in_down = 1;
+    run_for(&h, 40 * SEC);
+    p->n->out.down = p->n->in_down = 0;
+    run_for(&h, 20 * SEC);
+    T_ASSERT(v2c_online(p->c));
+    T_EQ_INT(p->resumed, 1);
+    T_EQ_INT((long long)p->session, (long long)nt.to);
+    T_EQ_INT(send_text(sup2, V2_DEST_SESSION, p->session, "six"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(p->from_cs, "ABC_SUP");
+    T_EQ_INT(nt.names, 1);
+    /* only the client hears nothing any more: it is back before the server
+     * gave the old connection up, which the new one takes over */
+    p->n->in_down = 1;
+    for (i = 0; i < 100 && v2c_online(p->c); i++)
+        run_for(&h, 1 * SEC);
+    T_ASSERT(!v2c_online(p->c));
+    p->n->in_down = 0;
+    run_for(&h, 5 * SEC);
+    T_ASSERT(v2c_online(p->c));
+    T_EQ_INT(p->resumed, 2);
+    nt.names = 0;
+    T_EQ_INT(send_text(sup2, V2_DEST_SESSION, p->session, "seven"), 0);
+    run_for(&h, 1 * SEC);
+    T_EQ_STR(p->from_cs, "ABC_SUP");
+    T_EQ_INT(nt.names, 1);
+    h_free(&h);
+}
+
 /* V2SRV_TEST=name runs one case (debugging). */
 static void run_case(const char *name, void (*fn)(void))
 {
@@ -1948,6 +2185,7 @@ void suite_v2srv(void)
     run_case("tiers", test_tiers);
     run_case("loss", test_loss);
     run_case("text", test_text_labels);
+    run_case("names", test_names);
     run_case("plans", test_plans_sectors);
     run_case("kill", test_kill_rate);
     run_case("writes", test_write_rate);

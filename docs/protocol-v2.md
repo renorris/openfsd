@@ -93,6 +93,29 @@ client**: the server picks them and they reveal nothing global.
   the unbind (the reliable channel's acknowledgement is enough).
 - State datagrams naming an unknown handle are dropped by the receiver.
 
+### Session names
+
+A message names its sender, and whoever it is about, by session ID. Usually the receiver has a handle bound to
+that session and knows its label. It has none for a supervisor or a distant controller who writes to it, or for the
+aircraft of a flight plan from the other end of the network. So the server sends
+[`SESSION_NAME`](#0x14-session_name) by itself, on the reliable channel right before such a message:
+
+- **When.** Before a message whose `from`, `target`, `subject` or `owner` is a session the client has no
+  current `HANDLE_BIND` for. Once per client connection and session, and again after that session's label changed.
+- **Bounded memory.** The server repeats a name once it has told the client 64 others since. A client therefore
+  keeps at least the last 64 names.
+- **IDs are never reused**, so a name never goes over to someone else. When another session takes a callsign, it has
+  another ID and is named by itself.
+- **Nothing new is disclosed.** The receiver has the ID from the message itself and may address it, and
+  [`LABEL_SEARCH`](#0x12-label_search) makes labels public to everyone online. IDs that only repeat what the
+  receiver sent are not named: the subject of an `ERROR`, and the target in a `REPLY` from the server.
+- **Only to clients that set the capability** `SESSION_NAMES`. Others get the message alone, as before.
+- **Between servers.** The edge that routes a message to another edge sends the names ahead of it, unless that
+  edge already has the session's identity from its state feed.
+
+A lookup by the client (ID → label) was the alternative. It costs a round trip with the message already on screen,
+and a server would have to refuse guessing.
+
 ### Callsign aliases for FSD clients
 
 FSD clients assume callsigns are unique. The adapter that connects an FSD client to v2 (the link
@@ -207,6 +230,7 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x11 | [HANDLE_UNBIND](#0x11-handle_unbind) | S→C | A session leaves this client's view; the handle is free. |
 | 0x12 | [LABEL_SEARCH](#0x12-label_search) | C→S | Find sessions by label. |
 | 0x13 | [LABEL_RESULT](#0x13-label_result) | S→C | Candidates for a LABEL_SEARCH, nearest first. |
+| 0x14 | [SESSION_NAME](#0x14-session_name) | S→C | Who a session is, for a client that has no handle bound to it. The server sends it by itself, right before a message from or about that session (see [Session names](#session-names)). Capability `SESSION_NAMES`. |
 | 0x18 | [TEXT](#0x18-text) | both | Text: private, radio (frequencies), broadcast, ATC chat, wallop. |
 | 0x20 | [QUERY](#0x20-query) | both | A client query (FSD `$CQ`), generalized: every FSD query type travels in this shape. |
 | 0x21 | [REPLY](#0x21-reply) | both | A client query response (FSD `$CR`); same layout as QUERY. |
@@ -559,6 +583,22 @@ Example (`messages/13-label-result.txt`, fixture `label-result`): Two sessions s
 ```text
 hex 13 01 02 00 01 c0 ff ee 00 00 01 01 0c 06 42 41 57 31 32 33 00 03 c0 ff
 hex ee 00 00 02 01 d6 21 06 42 41 57 31 32 33
+```
+
+### 0x14 SESSION_NAME
+
+Who a session is, for a client that has no handle bound to it. The server sends it by itself, right before a message from or about that session (see [Session names](#session-names)). Capability `SESSION_NAMES`. Direction: S→C.
+
+| # | Field | Wire type | Meaning |
+|---|---|---|---|
+| 1 | `session` | u64 | Session id. |
+| 2 | `kind` | u8 | 1 pilot, 2 ATC, 3 observer. |
+| 3 | `label` | str LABEL, 2..10 bytes | Its label. |
+
+Example (`messages/14-session-name.txt`, fixture `session-name`): A supervisor out of view is about to write.
+
+```text
+hex 14 00 01 3c 37 d1 94 dd ec 03 07 41 42 43 5f 53 55 50
 ```
 
 ### 0x18 TEXT
@@ -1347,6 +1387,7 @@ answers a refused message with more bytes than it received (no amplification).
 | 5 | `EDGE_LIST` | `EDGE_LIST` |
 | 6 | `DEVICE_LOGIN` | `LOGIN` auth 3 |
 | 7 | `VIS_CENTERS` | `VIS_CENTER` |
+| 8 | `SESSION_NAMES` | `SESSION_NAME`: set by a client that wants them, and by a server that sends them |
 
 FSD's own `CAPS` exchange is unaffected: it is an ordinary `QUERY`/`REPLY` between clients.
 
@@ -1487,8 +1528,8 @@ Section links point into [protocol.md](protocol.md); fixture names are in
 | `#MU`, `#DL`, unknown | client evidence, not yet in protocol.md | `TUNNEL` raw | raw | the whole line | `tunnel-raw-unknown` |
 
 Messages with no FSD form (an adapter consumes them itself or drops them): `LOGIN_RESULT` success,
-`RESUME_TOKEN`, `EDGE_LIST`, `LABEL_SET`, `LABEL_SEARCH`, `LABEL_RESULT`, `ATC_CONFIG` (it becomes
-part of the `%` the adapter synthesizes), the three `SECTOR_*` messages and the P2P messages.
+`RESUME_TOKEN`, `EDGE_LIST`, `LABEL_SET`, `LABEL_SEARCH`, `LABEL_RESULT`, `SESSION_NAME`, `ATC_CONFIG`
+(it becomes part of the `%` the adapter synthesizes), the three `SECTOR_*` messages and the P2P messages.
 `SERVER_NOTICE` renders as `#TMserver:<self>:<text>` (the MOTD form), `METAR` as `$AR`,
 `HANDOFF` refuse as `HC` (FSD has no refuse).
 
