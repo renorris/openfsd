@@ -24,7 +24,8 @@
  *     there after a reconnect neither leave nor appear again.
  *   - An aircraft appears once its first position is known, so its pose is
  *     valid from PEER_APPEAR on. A controller appears at once; its
- *     frequencies follow in an ATC_CONFIG message.
+ *     frequencies follow in an ATC_CONFIG message and its place in a
+ *     POSITION event, when they are known and whenever they change.
  *   - Callsigns are unique among the peers of one session: a second BAW123
  *     is BAW123_2 (label keeps what its user chose). PEER_RENAMED says when
  *     one changes. The own callsign never changes and is never a peer's.
@@ -129,11 +130,15 @@ typedef struct {
     char real_name[128];
 } oa_peer;
 
-/* Where an aircraft is now, evaluated from its motion model: ask at any
- * rate, it moves smoothly between updates. */
+/* Where an aircraft is now, evaluated from its motion model, with every
+ * correction blended in: it moves smoothly at any rate. A client that draws
+ * aircraft asks right before each write to its simulator and writes this
+ * pose as it is; its own extrapolation and smoothing stay out of the way.
+ * For a controller only lat and lon are set, everything else is zero. */
 typedef struct {
     double lat, lon;           /* degrees, WGS84 */
-    double alt_ft;             /* true altitude */
+    double alt_ft;             /* true altitude (above mean sea level) */
+    double pressure_alt_ft;    /* what a radar shows as the flight level; alt_ft when unknown */
     double pitch, bank, heading; /* degrees: nose up, right wing down, true */
     double vn, ve, vu;         /* m/s: north, east, up */
     double pitch_rate, bank_rate, yaw_rate; /* degrees/s */
@@ -149,8 +154,9 @@ typedef struct {
     uint32_t age_ms;           /* since the newest update arrived */
 } oa_pose;
 
-/* The own aircraft, one simulator frame. Call it on every frame (up to
- * 60 Hz): the library decides what is worth sending. */
+/* The own aircraft, one simulator frame. Poll the simulator at up to 30 Hz
+ * and hand over every sample, soon after it was taken: the library decides
+ * what is worth sending, so a high rate costs no bandwidth. */
 typedef struct {
     uint32_t size;             /* sizeof(oa_own) */
     int32_t have_velocity;     /* vn..yaw_rate are measured; 0: derived from successive frames */
@@ -161,7 +167,8 @@ typedef struct {
     int32_t on_ground, paused, teleported;
     int32_t squawk, xpdr;
     int32_t lights, config, flaps, engines;
-    int32_t reserved;
+    int32_t have_pressure_alt; /* pressure_alt_ft is the simulator's */
+    double pressure_alt_ft;    /* at standard pressure, 29.92 inHg */
 } oa_own;
 
 /* The own controller position: call it when anything in it changes. */
@@ -258,7 +265,7 @@ typedef enum {
     OA_EV_PEER_RENAMED,    /* peer (the new callsign); text: the old one */
     OA_EV_PEER_CHANGED,    /* peer: its type, name, rating or verified flag */
     OA_EV_PEER_LEAVE,      /* peer; code: 1 out of view 2 logged off 3 killed 4 timed out */
-    OA_EV_POSITION,        /* peer, pose (cfg.position_ms) */
+    OA_EV_POSITION,        /* peer, pose: aircraft every cfg.position_ms, controllers on a change */
     OA_EV_MESSAGE          /* msg */
 } oa_event_type;
 
@@ -323,7 +330,8 @@ OA_API int oa_set_controller(oa *k, const oa_controller *c);
  * reconnecting, messages wait and go out afterwards. */
 OA_API int oa_send(oa *k, const oa_msg *m);
 
-/* Where a peer is now. 0, or -1: not there, or a controller. */
+/* Where a peer is now. 0, or -1: not there, or a controller whose place is
+ * not known yet. */
 OA_API int oa_pose_now(oa *k, uint64_t session, oa_pose *out);
 /* Everyone there: fills up to cap and returns how many there are. */
 OA_API size_t oa_peers(oa *k, oa_peer *out, size_t cap);
