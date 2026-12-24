@@ -331,8 +331,8 @@ static void on_query(v2s_sess *s, v2_msg *m)
             }
         }
         if (m->type == V2_MSG_QUERY && (q->kind == V2_Q_IP || q->kind == V2_Q_CAPS)) {
-            /* Answered here, as the FSD server answers them (FSD clients
-             * behind a link ask; docs/link.md). */
+            /* Answered here, as the FSD server answers them (clients with an
+             * adapter ask, and `openfsd link` of earlier releases). */
             v2_msg r = *m;
             r.type = V2_MSG_REPLY;
             r.u.query.from = 0;

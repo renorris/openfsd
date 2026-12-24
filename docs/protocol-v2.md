@@ -118,10 +118,12 @@ and a server would have to refuse guessing.
 
 ### Callsign aliases for FSD clients
 
-FSD clients assume callsigns are unique. The adapter that connects an FSD client to v2 (the link
-core) keeps, for its one client, a map between session IDs and **aliases**: a label that is unique in
-that client's view is shown as it is; a duplicate gets a stable alias within the callsign rule.
-`src/v2/fsdmap.c` takes this map as a resolver callback (callsign → session ID when reading the
+FSD clients assume callsigns are unique. Whoever connects one to v2 keeps a map between session IDs
+and **aliases**: a label that is unique in that client's view is shown as it is; a duplicate gets a
+stable alias within the callsign rule. For plaintext FSD clients the server does that
+([v2 server](v2-server.md)), in a client with an [adapter](adapters.md) the adapter library
+(`src/adapter/alias.c`).
+`src/v2/fsdmap.c` takes the server's map as a resolver callback (callsign → session ID when reading the
 client's lines, session ID → alias when writing to it), so the translation itself has no table. See
 [FSD mapping](#fsd-mapping).
 
@@ -1573,9 +1575,8 @@ clients for a client with `AIRCRAFT_CONFIG`.
 
 ## FSD mapping
 
-`src/v2/fsdmap.c` translates between FSD lines and v2 in both directions. It is used by the
-link core (an FSD client on one side, v2 on the other) and can be used by the server's plaintext
-listener. It is pure: the caller supplies the resolver (aliases) and buffers.
+`src/v2/fsdmap.c` translates between FSD lines and v2 in both directions, for the server's plaintext
+clients. It is pure: the caller supplies the resolver (aliases) and buffers.
 
 ### Rules
 

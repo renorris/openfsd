@@ -515,7 +515,7 @@ sweep) with handle 300 and seq 9.
 
 ## FSD positions
 
-The local FSD adapter and the legacy edge turn FSD positions, in their neutral `v2_fsd_position` form
+The server turns FSD positions, in their neutral `v2_fsd_position` form
 ([the seam](protocol-v2.md#datagram-type-registry)), into a filter truth with `v2_motion_from_fsd`:
 
 - Latitude and longitude are converted exactly (degrees × 10⁷ → binary angles, rounded). Altitude is feet × 100 →

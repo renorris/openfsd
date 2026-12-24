@@ -63,7 +63,4 @@ int file_replace(const char *from, const char *to);
  * the storage backends back off with it between retries). */
 void thread_sleep_ms(unsigned ms);
 
-/* 1 if standard input is an interactive terminal (a person can answer). */
-int stdin_is_terminal(void);
-
 #endif

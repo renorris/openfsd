@@ -4473,7 +4473,7 @@ setup_summary_text() {
         printf '  %-16s %s\n' "Sign in" "CID 1, password ${C_B}$pw${C_0}  (shown once: change it under Account)"
     fi
     printf '  %-16s %s\n' "Join link" "${C_B}${link:-starting…}${C_0}"
-    printf '  %-16s %s\n' "" "${C_D}users paste this into openfsd link or the openfsd client${C_0}"
+    printf '  %-16s %s\n' "" "${C_D}users paste this into the openfsd client${C_0}"
     if [ "$W_LEGACY" = 1 ]; then
         printf '  %-16s %s\n' "Old FSD port" "$(fsd_port_list) $([ -n "$W_MIGRATE" ] && echo "stays open, so nobody is cut off today" || echo "is open to the network")" \
             "" "${C_WARN}Connecting there is officially unsupported${C_0}: it is unencrypted, there is no" \
@@ -5117,8 +5117,7 @@ scr_share() {
     ports=''
     for p in $(fw_ports); do ports="$ports $p"; done
     VIEW_LINES=("${C_B}Join link${C_0}" "  $link" ""
-        "Pilots and controllers paste it into the openfsd client, or run:" "  openfsd link '$link'"
-        "and point vPilot, xPilot, VRC or vatSys at 127.0.0.1." "")
+        "Pilots and controllers paste it into the openfsd client, or click" "\"Join this network\" on the website." "")
     case $(env_or OPENFSD_FSD_LEGACY 127.0.0.1:6809) in
     127.* | off | "") ;;
     *) VIEW_LINES+=("${C_B}Classic clients${C_0} (officially unsupported, unencrypted)" "  server $host, port $(fsd_public_ports | paste -sd, -). It may go away in any release: move people to" "  the openfsd client, then close it: sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809" "") ;;
@@ -5308,7 +5307,7 @@ cmd_install() {
 This installer sets up Linux servers. On $OS:
   - Docker:      docker compose up -d   (in a checkout of $REPO)
   - From source: make && ./openfsd       (see docs/install.md)
-  - The openfsd client and link: https://github.com/$REPO/releases
+  - The openfsd client: https://github.com/$REPO/releases
 MSG
         return 1
     fi

@@ -33,7 +33,7 @@ LAUNCHER = {"vpilot": "OpenfsdVpilot.exe"}  # the others: openfsd-ID.exe
 CLIENTS = ("vpilot", "xpilot", "swift", "euroscope", "vatsys", "vrc")
 OURS = re.compile(r"openfsd[a-z0-9._-]*\.(exe|dll|exe\.config|txt)", re.I)
 TEXTS = re.compile(r"(licen[cs]e|copying|notice|readme)[a-z0-9._-]*", re.I)
-OTHERS = {"link.dll", "harmony.txt", "monocypher.txt"}
+OTHERS = {"harmony.txt", "monocypher.txt"}
 # whose text: its names in native and in .NET packages, words of it, and what in a program shows that it is inside
 LICENCES = {
     "openfsd": (("license.txt", "licenses/openfsd.txt"), b"Reese Norris", None),

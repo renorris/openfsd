@@ -248,7 +248,7 @@ static void admin_notice_case(void)
 void suite_fsd(void)
 {
     env e;
-    tclient p1, p2, a1, bad;
+    tclient p1, p2, a1, a2, bad;
     char line[1024];
     ev_counts evc = {0, 0, 0};
     fsd_online view;
@@ -335,6 +335,19 @@ void suite_fsd(void)
     T_EQ_INT(view.altitude, 500);
     T_ASSERT(evc.updates >= 2);
 
+    T_CASE("a parked aircraft's #ST reaches pilots near it, not controllers");
+    login_pilot(&e, &p2, "EIN3", 1000, 101);
+    T_ASSERT(tc_expect(&e, &p2, "#TMserver:EIN3:Welcome", NULL, 0) == 0);
+    tc_send(&e, &p2, "@N:EIN3:1200:1:53.42500:-6.27000:300:0:0:0");
+    T_ASSERT(tc_expect(&e, &p1, "@N:EIN3:1200:1:53.42500:-6.27000:300:0:0:0", NULL, 0) == 0);
+    tc_send(&e, &p2, "#STEIN3:53.4250000:-6.2700000:300.00:-0.03:29360076:0.00");
+    T_ASSERT(tc_expect(&e, &p1, "#STEIN3:53.4250000:-6.2700000:300.00:-0.03:29360076:0.00", NULL, 0) == 0);
+    T_ASSERT(tc_none(&e, &a1, "#ST"));
+    tc_send(&e, &p2, "#STEIN3:53.4250000:-6.2700000:300.00:-0.03:29360076"); /* a field short */
+    T_ASSERT(tc_expect(&e, &p2, "$ERserver:EIN3:004:", NULL, 0) == 0);
+    tc_close(&p2);
+    T_ASSERT(tc_expect(&e, &a1, "#DPEIN3:1000", NULL, 0) == 0);
+
     T_CASE("far pilot does not see local traffic");
     login_pilot(&e, &p2, "DAL2", 1000, 101);
     T_ASSERT(tc_expect(&e, &p2, "#TMserver:DAL2:Welcome", NULL, 0) == 0);
@@ -365,6 +378,42 @@ void suite_fsd(void)
                        0) == 0);
     tc_send(&e, &a1, "$CQEIDW_TWR:SERVER:FP:AAL1");
     T_ASSERT(tc_expect(&e, &a1, "$FPAAL1:*A:I:B738/L", NULL, 0) == 0);
+
+    T_CASE("handoffs between controllers; a pilot's is dropped");
+    login_atc(&e, &a2, "EIDW_APP", 1000, 5);
+    T_ASSERT(tc_expect(&e, &a2, "#TMserver:EIDW_APP:Welcome", NULL, 0) == 0);
+    tc_send(&e, &a2, "#PCEIDW_APP:EIDW_TWR:CCP:VER"); /* open to a controller without a position */
+    T_ASSERT(tc_expect(&e, &a1, "#PCEIDW_APP:EIDW_TWR:CCP:VER", NULL, 0) == 0);
+    tc_send(&e, &a2, "#PCEIDW_APP:EIDW_TWR:CCP:IH:AAL1"); /* tracking an aircraft is not */
+    T_ASSERT(tc_expect(&e, &a2, "$ERserver:EIDW_APP:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, "Invalid control") != NULL);
+    tc_send(&e, &a2, "$HOEIDW_APP:EIDW_TWR:AAL1");
+    T_ASSERT(tc_none(&e, &a1, "$HO"));
+    T_ASSERT(tc_none(&e, &a1, "#PCEIDW_APP:EIDW_TWR:CCP:IH"));
+    tc_send(&e, &a2, "%EIDW_APP:21100:5:100:5:53.42833:-6.26250:0");
+    tc_send(&e, &a1, "$HOEIDW_TWR:EIDW_APP:AAL1");
+    T_ASSERT(tc_expect(&e, &a2, "$HOEIDW_TWR:EIDW_APP:AAL1", NULL, 0) == 0);
+    tc_send(&e, &a2, "$HAEIDW_APP:EIDW_TWR:AAL1");
+    T_ASSERT(tc_expect(&e, &a1, "$HAEIDW_APP:EIDW_TWR:AAL1", NULL, 0) == 0);
+    tc_send(&e, &p1, "$HOAAL1:EIDW_APP:DAL2");
+    T_ASSERT(tc_none(&e, &a2, "$HOAAL1"));
+
+    T_CASE("coordination between controllers: direct, to those in range, and never to pilots");
+    tc_send(&e, &a1, "#PCEIDW_TWR:EIDW_APP:CCP:SC:AAL1:DCT");
+    T_ASSERT(tc_expect(&e, &a2, "#PCEIDW_TWR:EIDW_APP:CCP:SC:AAL1:DCT", NULL, 0) == 0);
+    tc_send(&e, &a1, "#PCEIDW_TWR:@94835:CCP:BC:AAL1:4321");
+    T_ASSERT(tc_expect(&e, &a2, "#PCEIDW_TWR:@94835:CCP:BC:AAL1:4321", NULL, 0) == 0);
+    T_ASSERT(tc_none(&e, &p1, "#PC"));
+    tc_send(&e, &a2, "$CQEIDW_APP:SERVER:FP:AAL1"); /* the server remembers the code */
+    T_ASSERT(tc_expect(&e, &a2, "$FPAAL1:*A:I:B738/L", NULL, 0) == 0);
+    T_ASSERT(tc_expect(&e, &a2, "#PCserver:EIDW_APP:CCP:BC:AAL1:4321", NULL, 0) == 0);
+    tc_send(&e, &p1, "#PCAAL1:EIDW_APP:CCP:IH:DAL2");
+    T_ASSERT(tc_none(&e, &a2, "#PCAAL1"));
+    tc_send(&e, &a1, "#PCEIDW_TWR::CCP:IH:AAL1");
+    T_ASSERT(tc_expect(&e, &a1, "$ERserver:EIDW_TWR:", line, sizeof line) == 0);
+    T_ASSERT(strstr(line, "Invalid recipient") != NULL);
+    tc_close(&a2);
+    T_ASSERT(tc_expect(&e, &a1, "#DAEIDW_APP:1000", NULL, 0) == 0);
 
     T_CASE("ping SERVER -> pong");
     tc_send(&e, &p1, "$PIAAL1:SERVER:12345");

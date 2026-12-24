@@ -14,7 +14,7 @@
 --     (positions in degrees, altitude, speeds, transponder; handles named by
 --     their HANDLE_BIND label).
 --
--- Keys: run the client (openfsd-client, openfsd link, the vPilot adapter)
+-- Keys: run the client (openfsd-client, or an adapter)
 -- with OPENFSD_KEYLOG=/path/to/file, and point this dissector at that file
 -- (Preferences > Protocols > OPENFSD > Key log file, or start Wireshark with
 -- the same OPENFSD_KEYLOG in its environment). The file is re-read when a

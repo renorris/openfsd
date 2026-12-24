@@ -317,7 +317,6 @@ static int to_v2(const char *self, const char *line)
 static void test_positions(void)
 {
     v2_fsd_position p;
-    v2_msg m;
     buf b;
     T_CASE("v2 fsdmap positions");
     buf_init(&b, 1024);
@@ -399,14 +398,6 @@ static void test_positions(void)
     buf_reset(&b);
     T_EQ_INT(v2_fsd_put_position(&b, slice_cstr("EIDW_P_APP"), &p), 0);
     T_EQ_MEM(b.p, b.len, "%EIDW_P_APP:28550:5:150:4:53.4214000:-6.2700000:0\r\n");
-    /* the ATC_CONFIG it implies is the atc-config fixture */
-    v2_fsd_atc_config(&p, v2fx_session("EIDW_P_APP"), &m);
-    T_EQ_INT(m.type, V2_MSG_ATC_CONFIG);
-    T_EQ_INT(m.u.atc_config.facility, 5);
-    T_EQ_INT(m.u.atc_config.range_nm, 150);
-    T_EQ_INT(m.u.atc_config.nfreq, 1);
-    T_EQ_INT(m.u.atc_config.freq_khz[0], 128550);
-    T_EQ_INT(v2_msg_check(&m, NULL), 0);
     /* multiple frequencies, the "none" frequency, huge range clamped */
     T_EQ_INT(to_v2(NULL, "%EIDW_APP:24500&99998:5:99999999:4:53.4:-6.3"), V2_FSD_POSITION);
     T_EQ_INT(g_res.pos.nfreq, 2);
