@@ -668,17 +668,24 @@ int hub_find(hub *h, const char *callsign, oa_peer *out)
 
 /* ---- draining ------------------------------------------------------------------------ */
 
-/* The name of somebody the client knows is the one it was told last. */
+/* The name of somebody the client knows is the one it was told last; of a
+ * peer that is yet to appear, the one it will appear under. */
 static const char *told_name(hub *h, uint64_t id, const char *name, char out[16])
 {
-    const hub_peer *p;
-    if (id != 0)
-        for (p = h->bucket[bucket_of(id)]; p != NULL; p = p->hnext)
-            if (p->info.session == id && p->is_told) {
-                memcpy(out, p->told.callsign, 16);
-                return out;
-            }
-    return name;
+    const hub_peer *p, *next = NULL;
+    if (id == 0)
+        return name;
+    for (p = h->bucket[bucket_of(id)]; p != NULL; p = p->hnext)
+        if (p->info.session == id) {
+            if (p->is_told)
+                break;
+            if (!p->gone)
+                next = p;
+        }
+    if (p == NULL && next == NULL)
+        return name;
+    memcpy(out, p != NULL ? p->told.callsign : next->info.callsign, 16);
+    return out;
 }
 
 /* One event from the head of the queue into *ev. 1 returned, 0 this node held

@@ -23,13 +23,11 @@
 #define OWN_GONE_US 15000000u    /* no frames for this long: the aircraft stands still */
 #define OWN_FIRST_US 300000u     /* the first frame waits this long for others that tell its speed */
 #define SEARCH_US 5000000u
-/* A message about someone without a callsign yet waits this long. The server
- * says who is new in rounds of a second: a newcomer's position is read when
- * the next one starts, and each receiver has its turn during that one. */
+/* A message about someone without a callsign waits this long for it: a server
+ * of an earlier build says it only once they come into view. It binds
+ * newcomers in rounds of a second: their position is read when the next one
+ * starts, and each receiver has its turn during that one. */
 #define NAME_US 2200000u
-/* and one from an aircraft in view, whose first position is on its way: an
- * older server can take two and a half seconds to send it. */
-#define WAIT_US 4000000u
 #define MAX_SEARCH 4u
 #define MAX_WAIT 64u
 #define MAX_MOVED 256u
@@ -219,23 +217,41 @@ static uint64_t id_of(void *ud, uint64_t sid)
     return p != NULL ? p->info.session : sid;
 }
 
+/* The callsign, or NULL. Of someone out of view the server's word counts: it
+ * says it before each message, and it may be a new one. */
+static const char *known(acore *a, uint64_t sid)
+{
+    const alias *al = alias_find(&a->al, sid);
+    const char *label = NULL;
+    uint8_t kind = 0;
+    if (a->c != NULL && sid != a->own_id && (al == NULL || al->state != LA_VIEW))
+        label = v2c_callsign(a->c, sid, &kind);
+    if (label != NULL)
+        (void)alias_learn(&a->al, sid, slice_cstr(label), kind, ms_of(a));
+    return alias_name(&a->al, sid);
+}
+
 static const char *name_of(void *ud, uint64_t sid)
 {
     acore *a = ud;
     const char *n;
     if (sid == 0)
         return "SERVER";
-    n = alias_name(&a->al, sid);
-    if (n == NULL)
+    n = known(a, sid);
+    if (n == NULL) /* a server of an earlier build */
         n = alias_stranger(&a->al, sid, ms_of(a));
     return n != NULL ? n : "UNKNOWN";
 }
 
+/* Someone new just after a reconnect may be a peer who has another session
+ * now. That shows when the server binds them again (returning), and until
+ * then the callsign seems to be taken: by themselves. */
 static const char *name_known(void *ud, uint64_t sid)
 {
     acore *a = ud;
-    const char *n = sid == 0 ? "SERVER" : alias_name(&a->al, sid);
-    if (n == NULL)
+    const char *n = sid == 0 ? "SERVER" : known(a, sid);
+    const alias *al = a->sweep_at != 0 ? alias_find(&a->al, sid) : NULL;
+    if (n == NULL || (al != NULL && !al->seen))
         a->unnamed = 1;
     return n != NULL ? n : "";
 }
@@ -266,21 +282,14 @@ static uint64_t sid_of_id(acore *a, uint64_t id)
 
 /* ---- events to the client -------------------------------------------------------------- */
 
-/* A message can overtake the news of who its sender is, and always comes
- * before an aircraft's first position. Such messages wait a moment, each
- * sender's in order, so the client sees the callsign, and sees it appear
- * first. */
+/* A message is delivered at once under the callsign its sender keeps. While
+ * that is not known it waits a moment, and each sender's later ones with it. */
 static int ready(acore *a, const v2_msg *m, uint64_t waited)
 {
     conv_names n = {NULL, id_of, name_known};
-    const hub_peer *p = peer_of(a, conv_sender(m));
     n.ud = a;
     a->unnamed = 0;
-    if (!conv_in(&a->in, m, &n))
-        return 1;
-    if (a->unnamed)
-        return waited >= NAME_US;
-    return p == NULL || p->shown || waited >= WAIT_US;
+    return !conv_in(&a->in, m, &n) || !a->unnamed || waited >= NAME_US;
 }
 
 static void give(acore *a, const v2_msg *m)
@@ -403,7 +412,6 @@ static void show(acore *a, hub_peer *p)
         p->have_atc = 0;
         deliver_atc(a, p, &cfg);
     }
-    release_waiting(a, 0);
 }
 
 /* p is gone from the client's traffic. */
@@ -411,7 +419,10 @@ static void leave(acore *a, hub_peer *p, int code)
 {
     uint64_t sid = p->sid;
     release_waiting(a, sid);
-    alias_unbind(&a->al, sid, ms_of(a));
+    if (code == V2_UNBIND_OUT_OF_VIEW)
+        alias_unbind(&a->al, sid, ms_of(a));
+    else
+        alias_gone(&a->al, sid, ms_of(a));
     hub_peer_drop(a->h, p, code);
 }
 
@@ -501,6 +512,7 @@ static void on_bind(acore *a, v2c_aircraft *ac)
         show(a, r->p);
     if (r->have_atc)
         deliver_atc(a, r->p, &r->atc);
+    release_waiting(a, 0);
 }
 
 static void on_unbind(acore *a, v2c_aircraft *ac, int code)
