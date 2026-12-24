@@ -31,6 +31,11 @@ void mutex_destroy(mutex_t *m);
 void mutex_lock(mutex_t *m);
 void mutex_unlock(mutex_t *m);
 
+/* One lock for the whole process, ready without initialization: for the few
+ * things a library keeps per process (its log sink, one-time setup). */
+void process_lock(void);
+void process_unlock(void);
+
 void cond_init(cond_t *c);
 void cond_destroy(cond_t *c);
 void cond_wait(cond_t *c, mutex_t *m);
