@@ -155,7 +155,9 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *password, double now
         return -1;
     }
     (void)plat_mkdir(state);
-    (void)plat_remove(status); /* an earlier run's says nothing about this one */
+    /* an earlier run's says nothing about this one; gone before the start,
+       since an adapter that refuses at once writes its only one right away */
+    (void)plat_remove(status);
     gadc_view_get(c->ch, i, &v);
     snprintf(cid, sizeof cid, "%lu", (unsigned long)n->cid);
     if (gadc_runner() != NULL)

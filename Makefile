@@ -136,7 +136,8 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
 .PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows liblink liblink-windows clean format-check hygiene hooks contract crash-test fuzz \
-        client client-windows gui-demo adapter-lib adapter-windows adapter-probe adapter-probe-windows \
+        client client-windows gui-demo clients-check adapters-check \
+        adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
         adapters-native-stub-x86 adapters-native-stub-x64 \
         motion-replay motion-check motion-vectors dist ctl-check
@@ -501,6 +502,21 @@ $(BUILD)/gui-demo: $(GUI_DEMO_OBJ) $(GUI_CORE_OBJ) $(LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 gui-demo: $(BUILD)/gui-demo
+
+# The launcher's clients without its window (tests/gui/clients.c): starts an
+# adapter as the launcher does and prints what its row says. clients-check
+# runs it with the fake adapter (tests/gui/clients.sh); no display needed.
+CLIENTS_TEST_OBJ = $(BUILD)/tests/gui/clients.o $(BUILD)/src/gui/clients.o $(BUILD)/src/gui/adchan.o \
+                   $(BUILD)/src/gui/updater.o $(BUILD)/src/gui/fetch.o $(BUILD)/src/gui/platform.o
+$(BUILD)/clients-test: $(CLIENTS_TEST_OBJ) $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
+
+clients-check: $(BUILD)/clients-test
+	bash tests/gui/clients.sh
+
+# The adapter channel's publishing scripts, with made-up packages.
+adapters-check: $(BUILD)/release-sign
+	bash tests/gui/adapters-release.sh
 
 FUZZ_SECONDS ?= 60
 FUZZ_OBJ = $(BUILD)/tests/fuzz/fuzz.o \

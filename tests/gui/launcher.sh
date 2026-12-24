@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
+# The launcher from a join link to an open client, on this desktop: a real
+# openfsd server, a release server on loopback with an adapter list signed by
+# a test key, and the fake adapter (fake-adapter.sh) in place of clients.
+# Every step leaves a screenshot in DIR/shots to look at.
+#
+#   make client openfsd build/release-sign && tests/gui/launcher.sh DIR
+#
+# macOS and Linux with a display. It has settings of its own (DIR/cfg) and
+# leaves the user's key store alone.
+set -euo pipefail
+here=$(cd "$(dirname "$0")/../.." && pwd)
+dir=${1:?usage: tests/gui/launcher.sh DIR}
+mkdir -p "$dir"
+dir=$(cd "$dir" && pwd)
+rm -rf "$dir/cfg" "$dir/cfg2" "$dir/shots" "$dir/www" "$dir/fake" "$dir/srv" "$dir/adapters" "$dir/pk"
+mkdir -p "$dir/shots" "$dir/www/download/adapters" "$dir/fake" "$dir/srv" "$dir/pk"
+http=${LAUNCHER_TEST_PORT:-8951}
+pids=()
+trap 'for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done' EXIT
+fails=0 checks=0
+is() { checks=$((checks + 1)); if "${@:2}" >/dev/null 2>&1; then :; else echo "FAIL $1"; fails=$((fails + 1)); fi; }
+until_ok() { for _ in $(seq 1 60); do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; done; return 1; }
+
+# ---- the network
+"$here/openfsd" --db "$dir/srv/openfsd.db" --http "127.0.0.1:$http" --v2-listen "127.0.0.1:$((http - 2000))" \
+    --v2-public-host 127.0.0.1 --fsd-legacy off --demo-pilots 6 >"$dir/srv/log" 2>&1 &
+pids+=($!)
+until_ok grep -q 'v2 join link' "$dir/srv/log" || { tail "$dir/srv/log"; exit 1; }
+link=$(sed -n 's/.*v2 join link: //p' "$dir/srv/log" | head -1)
+PW=$(sed -n 's/.*created administrator: CID 1, password \([^ ]*\).*/\1/p' "$dir/srv/log")
+export PW
+
+# ---- the releases: no client release, and the adapter channel
+eval "$("$here/build/release-sign" keygen | awk '$1 == "secret" { print "sec=" $2 } $1 == "public" { print "pub=" $2 }')"
+echo '[]' >"$dir/www/releases"
+: >"$dir/pk/lines"
+# adapter ID PROGRAM VERSION SUPPORTS: into the next list
+adapter() {
+    rm -rf "$dir/pk/files" && mkdir "$dir/pk/files"
+    cp "$here/tests/gui/fake-adapter.sh" "$dir/pk/files/$2"
+    z=openfsd-adapter-$1-$3-windows-x86_64.zip
+    python3 -I "$here/tools/adapter-check.py" pack "$dir/pk/files" "$dir/www/download/adapters/$z"
+    echo "adapter $1 windows-x86_64 $3 $z $(python3 -I -c 'import hashlib,sys
+d=open(sys.argv[1],"rb").read()
+print(hashlib.sha256(d).hexdigest(),len(d))' "$dir/www/download/adapters/$z")" >>"$dir/pk/lines"
+    echo "supports $1 windows-x86_64 $4" >>"$dir/pk/lines"
+}
+publish() {
+    l=$dir/www/download/adapters/openfsd-adapters.manifest
+    if [ -f "$l" ]; then mv "$l" "$dir/pk/old"; "$here/build/release-sign" adapters "$dir/pk/lines" "$dir/pk/old" >"$l"
+    else "$here/build/release-sign" adapters "$dir/pk/lines" >"$l"; fi
+    OPENFSD_RELEASE_SIGNING_KEY=$sec "$here/build/release-sign" sign "$l" >"$l.sig"
+    : >"$dir/pk/lines"
+}
+adapter vpilot OpenfsdVpilot.exe 1.0.0 "3.12.0 3.12.1"
+adapter euroscope openfsd-euroscope.exe 1.0.0 "3.2.14"
+adapter vrc openfsd-vrc.exe 1.0.0 "1.3.0"
+publish
+python3 -m http.server --bind 127.0.0.1 --directory "$dir/www" $((http + 1)) >"$dir/www.log" 2>&1 &
+pids+=($!)
+until_ok curl -fsS "http://127.0.0.1:$((http + 1))/releases"
+export OPENFSD_CLIENT_UPDATE_URL=http://127.0.0.1:$((http + 1)) OPENFSD_CLIENT_UPDATE_KEY=$pub OPENFSD_CLIENT_KEYSTORE=off
+export OPENFSD_CLIENT_WINE=/bin/sh OPENFSD_CLIENT_FIND=$dir/find OPENFSD_CLIENT_ADAPTERS=$dir/adapters FAKE_DIR=$dir/fake
+
+# ---- the launcher
+# go SECONDS SHOT ARGS...: run it for so long, then take its picture
+go() { "$here/openfsd-client" --config "$dir/cfg" --exit-after "$1" --screenshot "$dir/shots/$2.png" "${@:3}" >>"$dir/client.log" 2>&1; }
+found() { printf '%s\n' "$@" >"$dir/find"; }
+account=(--link "$link" --cid 1 --name "Jane Doe" --password-env PW)
+
+found
+go 1 01-first-start
+go 1 02-join-link --url "$link"
+is "a link alone saves nothing" bash -c "! grep -q '^net 1 link' '$dir/cfg/client.conf'"
+go 1 03-bad-link --url "openfsd://not-a-link"
+go 4 04-no-clients "${account[@]}"
+found 'vpilot C:\Clients\vPilot|3.12.1'
+go 9 05-one-client-online "${account[@]}" --launch vpilot
+is "the account was checked first" grep -q 'S1 logged in' "$dir/srv/log"
+is "the adapter was installed" test -f "$dir/adapters/vpilot/1.0.0/OpenfsdVpilot.exe"
+is "and started once" test "$(wc -l <"$dir/fake/starts")" -eq 1
+is "with the password" grep -qx password "$dir/fake/vpilot.pw"
+is "not on its command line" bash -c "! grep -qF -- '$PW' '$dir/fake/vpilot.args'"
+is "nor in the settings or the log" bash -c "! grep -rqF -- '$PW' '$dir/cfg' '$dir/client.log'"
+is "with the client's directory" grep -qxF 'C:\Clients\vPilot' "$dir/fake/vpilot.args"
+is "with the network's name" grep -qx -- --network "$dir/fake/vpilot.args"
+is "the account is known to work" grep -qx 'net 1 signed on' "$dir/cfg/client.conf"
+touch "$dir/fake/vpilot.close"; sleep 2
+
+found 'vpilot C:\Clients\vPilot|3.12.1' 'euroscope C:\Clients\EuroScope|3.2.14' 'vrc C:\Clients\VRC|1.3.1' 'swift C:\Clients\swift|0.0'
+go 4 06-several-clients
+go 4 07-all-clients --all-clients
+echo wrong >"$dir/fake/euroscope"
+go 8 08-refused-account "${account[@]}" --launch euroscope
+echo unsupported >"$dir/fake/vrc"
+go 9 09-unsupported-version "${account[@]}" --launch vrc
+adapter vrc openfsd-vrc.exe 1.0.1 "1.3.0 1.3.1"
+publish
+echo run >"$dir/fake/vrc.1.0.1"
+go 12 10-newer-adapter-helps "${account[@]}" --launch vrc
+is "the newer adapter was installed and started by itself" grep -q '^vrc 1.0.1 run' "$dir/fake/starts"
+touch "$dir/fake/vrc.close"; sleep 2
+found 'vpilot C:\Clients\vPilot|3.12.1'
+echo unsupported >"$dir/fake/vpilot"
+go 9 11-changed-client "${account[@]}" --launch vpilot
+PW=nonsense go 6 12-wrong-password --link "$link" --cid 1 --name "Jane Doe" --password-env PW --launch vpilot
+is "a wrong password starts nothing more" test "$(grep -c '^vpilot' "$dir/fake/starts")" -le 3
+go 2 13-updates --programs
+
+# one launcher: a second start hands over its link and ends
+"$here/openfsd-client" --config "$dir/cfg2" --exit-after 6 >>"$dir/client.log" 2>&1 &
+first=$!
+sleep 2
+"$here/openfsd-client" --config "$dir/cfg2" --url "$link" >>"$dir/client.log" 2>&1 &
+second=$!
+sleep 1.5
+is "a second start ends at once" bash -c "! kill -0 $second"
+is "its link was taken" test ! -f "$dir/cfg2/run/launcher.cmd"
+is "by the first, which goes on" kill -0 "$first"
+wait "$first" || true
+
+echo "launcher: $checks checks, $fails failures; look at $dir/shots"
+[ "$fails" = 0 ]

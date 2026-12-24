@@ -16,6 +16,7 @@
 #include <stddef.h>
 
 #include "gui/adapters.h"
+#include "gui/model.h"
 
 #define GCS_STALE_S 4.0      /* a status file older than this is from an adapter that has gone */
 #define GCS_START_S 30.0     /* how long a start may take before it says nothing */
@@ -73,6 +74,7 @@ typedef struct {
     int enabled;
 } gcs_out;
 
+void gcs_versions(gm_str *s, const char *list); /* "a b c" as "a, b and c" */
 void gcs_decide(const gcs_in *in, gcs_out *out);
 
 #endif

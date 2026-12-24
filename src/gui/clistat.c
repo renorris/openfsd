@@ -56,7 +56,7 @@ static void named(gm_str *s, const gcs_in *in)
 }
 
 /* "3.12.1 3.12.2" as "3.12.1 and 3.12.2" */
-static void versions(gm_str *s, const char *list)
+void gcs_versions(gm_str *s, const char *list)
 {
     size_t left = 0, i;
     const char *p;
@@ -78,8 +78,9 @@ static void versions(gm_str *s, const char *list)
     }
 }
 
-static void unsupported(gm_str *s, const gcs_in *in)
+static void unsupported(gm_str *s, const gcs_in *in, const char *said)
 {
+    static const char more[] = "A new adapter installs by itself as soon as there is one.";
     if (in->version[0] && in->supports[0] && gad_version_listed(in->version, in->supports) && !in->looking) {
         /* the right version, but not the file its makers publish: patched for an
            older openfsd server, most likely */
@@ -90,16 +91,22 @@ static void unsupported(gm_str *s, const gcs_in *in)
         gm_str_puts(s, " again from its own website");
         return;
     }
+    if (in->supports[0] == '\0' && said[0]) { /* only the adapter knows which versions are */
+        gm_str_puts(s, said);
+        gm_str_putc(s, ' ');
+        gm_str_puts(s, in->looking ? "Looking for a newer adapter\xe2\x80\xa6" : more);
+        return;
+    }
     named(s, in);
     gm_str_puts(s, " is not supported yet");
     if (in->supports[0]) {
         gm_str_puts(s, ": openfsd works with ");
         gm_str_puts(s, in->a->name);
         gm_str_putc(s, ' ');
-        versions(s, in->supports);
+        gcs_versions(s, in->supports);
     }
-    gm_str_puts(s, in->looking ? ". Looking for a newer adapter\xe2\x80\xa6"
-                               : ". A new adapter installs by itself as soon as there is one.");
+    gm_str_puts(s, ". ");
+    gm_str_puts(s, in->looking ? "Looking for a newer adapter\xe2\x80\xa6" : more);
 }
 
 void gcs_decide(const gcs_in *in, gcs_out *out)
@@ -181,7 +188,7 @@ void gcs_decide(const gcs_in *in, gcs_out *out)
     if (mine && !in->seen && in->exit_code == GCS_EXIT_UNSUPPORTED) {
         out->state = GCS_UNSUPPORTED;
         out->enabled = !in->looking;
-        unsupported(&s, in);
+        unsupported(&s, in, ended ? f->error : "");
         return;
     }
     if (in->why[0]) {
@@ -229,7 +236,7 @@ void gcs_decide(const gcs_in *in, gcs_out *out)
         gm_str_puts(&s, " may not work yet: openfsd knows ");
         gm_str_puts(&s, name);
         gm_str_putc(&s, ' ');
-        versions(&s, in->supports);
+        gcs_versions(&s, in->supports);
     } else if (mine && !in->alive) {
         gm_str_puts(&s, name);
         gm_str_puts(&s, " closed");

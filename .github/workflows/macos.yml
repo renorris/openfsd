@@ -9,7 +9,7 @@ name: macos
 # With a release (release.yml starts it: gh workflow run macos.yml --ref TAG
 # -f release=TAG) it builds the macOS client instead: universal (arm64 and
 # x86_64), the .app zip updates download, the .dmg, and the signed manifest,
-# and attaches them to that release.
+# attaches them to that release, and only then names them in its notes.
 
 on:
   push:
@@ -69,4 +69,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.release }}
-        run: gh release upload "$VERSION" dist/openfsd-client-macos.* --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          gh release upload "$VERSION" dist/openfsd-client-macos.* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json body --jq .body >notes.md
+          line=$(sh tools/client-notes.sh dist)
+          if ! grep -qF -- "$line" notes.md; then
+            # after the other systems' lines, or at the end
+            awk -v line="$line" '
+              /^- openfsd client for / { seen = 1 }
+              seen == 1 && !/^- openfsd client for / { print line; seen = 2 }
+              { print }
+              END { if (seen != 2) print line }' notes.md >notes.new
+            gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --notes-file notes.new
+          fi

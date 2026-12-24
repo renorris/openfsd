@@ -1180,7 +1180,7 @@ static int programs_poll(launcher *a, double now)
             gm_str_puts(&s, "Works with ");
             gm_str_puts(&s, d->title);
             gm_str_putc(&s, ' ');
-            gm_str_puts(&s, v.supports);
+            gcs_versions(&s, v.supports);
         }
         p->nad++;
     }

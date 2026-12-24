@@ -526,6 +526,16 @@ static void test_rows(void)
         "This copy of vPilot has been changed, and openfsd starts only the original: install vPilot 3.12.1 again from "
         "its own website");
 
+    in.version = "3.13.0"; /* the list does not say: the adapter's own words */
+    in.supports = "";
+    T_EQ_INT(status(&in.file, "{\"stopped\":true,\"error\":\"The adapter works with vPilot 3.12.1.\"}"), 0);
+    in.file.age = 0.0;
+    ROW(GCS_UNSUPPORTED, 1,
+        "The adapter works with vPilot 3.12.1. A new adapter installs by itself as soon as there is one.");
+    in.file.age = 60.0; /* from before this start: not about it */
+    ROW(GCS_UNSUPPORTED, 1,
+        "vPilot 3.13.0 is not supported yet. A new adapter installs by itself as soon as there is one.");
+
     T_CASE("gui clients: what is not a status");
     T_EQ_INT(status(&in.file, ""), -1);
     T_EQ_INT(status(&in.file, "[1]"), -1);
