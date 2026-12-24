@@ -41,6 +41,7 @@ ctl_consts() {
     ETC=/etc/openfsd
     ENVF=$ETC/openfsd.env
     CONF=$ETC/openfsdctl.conf
+    NOT_OURS=$ETC/not-ours # what was here before the first installation
     OLDD=$ETC/old-server # what was stopped when an older server was replaced
     DATA=/var/lib/openfsd
     CACHE=/var/cache/openfsd
@@ -1199,6 +1200,7 @@ bundle_install() {
     local d v prev
     d=$(bundle_unpack "$1") || return 1
     v=$(bin_version "$d/openfsd")
+    root_fn note_not_ours || return 1
     ensure_user || return 1
     as_root install -d -m 0750 "$ETC"
     as_root install -d -m 0755 "$SHARE" "$CACHE"
@@ -1648,10 +1650,32 @@ unit_taken() {
 places_taken() {
     { [ -e "$BIN" ] && ! bin_is_ours "$BIN"; } && return 0
     unit_taken && return 0
-    as_root test -f "$DATA/openfsd.db" && [ "$(as_root stat -c %U "$DATA")" != "$SVC_USER" ]
+    as_root test -f "$DATA/openfsd.db" && { [ "$(as_root stat -c %U "$DATA")" != "$SVC_USER" ] || db_is_old "$DATA/openfsd.db"; }
+}
+# A database an older server wrote (this one's users table has a password_hash; the word can still be in the -wal only)
+db_is_old() { as_root test -s "$1" && ! as_root grep -aqs password_hash "$1" "$1-wal"; }
+# (root) What was on this machine before the first installation is not ours to remove: noted once, before anything is
+# put there. No such list: installed before there was one, so nobody can tell.
+note_not_ours() {
+    local d l=''
+    if [ -e "$NOT_OURS" ] || unit_is_ours "$UNIT" || bin_is_ours "$BIN"; then return 0; fi
+    id "$SVC_USER" >/dev/null 2>&1 && l+="user $SVC_USER"$'\n'
+    for d in "$DATA" "$ETC" "$SHARE"; do
+        [ -n "$(ls -A "$d" 2>/dev/null)" ] && l+="folder $d"$'\n'
+    done
+    [ -d "$ETC" ] || install -d -m 0750 "$ETC" || return 1
+    printf '%s' "$l" >"$NOT_OURS.new" && mv -f "$NOT_OURS.new" "$NOT_OURS"
 }
 # The new server's program: beside its place while something else has that.
-new_bin() { if [ -x "$SHARE/staged/openfsd" ]; then printf '%s' "$SHARE/staged/openfsd"; else printf '%s' "$BIN"; fi; }
+new_bin() { # never an older server's program: asked for its version, that one would start
+    if [ -x "$SHARE/staged/openfsd" ]; then
+        printf '%s' "$SHARE/staged/openfsd"
+    elif bin_is_ours "$BIN"; then
+        printf '%s' "$BIN"
+    else
+        printf '%s' "$SHARE/none-installed"
+    fi
+}
 
 # ---- finding them ----
 
@@ -2146,7 +2170,7 @@ note() {
         l+=$'\t'$f
     done
     if { cat "$OLDD/parts" && printf '%s\n' "$l"; } >"$OLDD/parts.new" && sync "$OLDD/parts.new" &&
-        [ "$(tail -n 1 "$OLDD/parts.new")" = "$l" ] && mv -f "$OLDD/parts.new" "$OLDD/parts"; then
+        [ "$(tail -n 1 "$OLDD/parts.new")" = "$l" ] && mv -f "$OLDD/parts.new" "$OLDD/parts" && sync "$OLDD"; then
         return 0
     fi
     rm -f "$OLDD/parts.new"
@@ -2250,10 +2274,10 @@ legacy_record() {
         prev=$OLDD.$stamp
         printf 'before\t%s\n' "$prev" >>"$new/parts" || return 1
     fi
-    sync "$new/parts" && : >"$RUN/old-stopped" || return 1 # from here on a failure puts everything back
+    find "$new" -exec sync {} + && : >"$RUN/old-stopped" || return 1 # from here on a failure puts everything back
     if [ -n "$prev" ]; then mv "$OLDD" "$prev" || return 1; fi
     at record || return 1
-    mv "$new" "$OLDD"
+    mv "$new" "$OLDD" && sync "$ETC"
 }
 
 # (root) legacy_stop N: stop old server N, and this one if it runs
@@ -2311,7 +2335,7 @@ legacy_take_places() {
     install -m 0755 "$st/openfsd" "$BIN.new" && mv -f "$BIN.new" "$BIN" || return 1
     if [ "$HAS_SYSTEMD" = 1 ]; then NO_ENABLE=1 write_units "$st/openfsd.service" || return 1; fi
     at units || return 1
-    if [ -d "$DATA" ] && [ "$(stat -c %U "$DATA")" != "$SVC_USER" ]; then
+    if [ -d "$DATA" ]; then
         note owner "$DATA" "$(stat -c %u:%g "$DATA")" "$(stat -c %a "$DATA")" || return 1
     fi
     install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA" || return 1
@@ -2378,8 +2402,11 @@ legacy_back() {
     if grep -q $'^place\t' "$r"; then
         # the new server's files make room again, and wait where setup finds them
         install -d -m 0755 "$SHARE/staged"
-        if bin_is_ours "$BIN"; then put_file "$BIN" "$SHARE/staged/openfsd"; fi
-        if unit_is_ours "$UNIT"; then put_file "$UNIT" "$SHARE/staged/openfsd.service"; fi
+        if { bin_is_ours "$BIN" && ! put_file "$BIN" "$SHARE/staged/openfsd"; } ||
+            { unit_is_ours "$UNIT" && ! put_file "$UNIT" "$SHARE/staged/openfsd.service"; }; then
+            rm -rf "$SHARE/staged" # half of it is of no use
+            log "there was no room to keep the new server's program: to try it again, install openfsd again"
+        fi
         while IFS=$'\t' read -r kind a b _; do
             [ "$kind" = place ] || continue
             at "back-${a##*/}" || return 1
@@ -2428,7 +2455,8 @@ legacy_back() {
     else
         log "everything is in its place again, but the server does not run: ${HEALTH:-it does not start} (is the disk full?). When that is fixed: sudo openfsdctl start"
     fi
-    mv "$r" "$OLDD/parts.done" || return 1
+    sync # what was put back, on every disk, before the record of it is closed
+    mv "$r" "$OLDD/parts.done" && sync "$OLDD" || return 1
     # an earlier move is again the last one
     if [ $undo = 1 ] && [ -n "$prev" ] && exists "$prev"; then mv "$OLDD" "$OLDD.undone.$stamp" && mv "$prev" "$OLDD"; fi
     [ $up = 1 ]
@@ -2495,8 +2523,9 @@ legacy_retire() {
         esac
     done <"$OLDD/parts"
     at retired || return 1
+    sync
     note 'done' || return 1
-    if grep -qE $'^(container|unit|process|place)\t' "$OLDD/parts"; then
+    if grep -qE $'^(container|unit|process|place|olddb)\t' "$OLDD/parts"; then
         log "the old server is stopped and does not start by itself any more; nothing of it was deleted"
         grep -q $'^process\t' "$OLDD/parts" && log "if a script or a cron job started it at boot, take it out there"
     else
@@ -2532,7 +2561,8 @@ legacy_import() {
     at import-done || return 1
     if exists "$db"; then
         kept=$db.before-import.$stamp
-        if [ "$src" -ef "$db" ]; then kind=olddb kept=$db.old-server.$stamp; fi
+        # its own or, after a way back, that of another older server
+        if [ "$src" -ef "$db" ] || db_is_old "$db"; then kind=olddb kept=$db.old-server.$stamp; fi
     else # a -wal nobody has the database of would be read into the new one
         for s in -wal -shm; do if exists "$db$s"; then mv "$db$s" "$db.stray.$stamp$s" || return 1; fi; done
     fi
@@ -3786,41 +3816,72 @@ cmd_restore() {
 }
 
 cmd_uninstall() { # [--purge]
-    local left='' f
+    local left='' data=0
     root_fn legacy_settle || die "a move from an older server is not finished; see above"
     if as_root test -f "$OLDD/parts"; then
         log "the older server this one replaced stays stopped, with its files where they are. To have it back, install openfsd again and run: openfsdctl legacy-rollback"
     fi
-    # after legacy-rollback the unit, the program and the data folder of these names can be the older server's
+    root_fn data_is_theirs && data=1 # looked at first: what it goes by is removed below
+    # after legacy-rollback the unit and the program of these names can be the older server's
     if unit_is_ours "$UNIT"; then
         svc stop 2>/dev/null
         as_root systemctl disable openfsd >/dev/null 2>&1
         as_root rm -f "$UNIT" "$DROPIN" "$DROPIN_DIR/20-low-ports.conf"
         as_root rmdir "$DROPIN_DIR" 2>/dev/null
+    elif unit_taken; then
+        left+="  the service openfsd.service: it is an older server's"$'\n'
     fi
     as_root systemctl disable --now openfsd-update.timer >/dev/null 2>&1
-    bin_is_ours "$BIN" && as_root rm -f "$BIN"
+    if bin_is_ours "$BIN"; then as_root rm -f "$BIN"; elif [ -e "$BIN" ]; then left+="  $BIN: an older server's program"$'\n'; fi
     as_root rm -f "$UPD_SERVICE" "$UPD_TIMER" "$CTL"
-    as_root rm -rf "$SHARE" "$CACHE"
     [ "$HAS_SYSTEMD" = 1 ] && as_root systemctl daemon-reload
     if [ "${1:-}" != --purge ]; then
+        purge_dir "$SHARE" "programs and tools"
+        as_root rm -rf "$CACHE"
         log "removed openfsd; its data stays in $DATA and settings in $ETC"
+        [ -n "$left" ] && log "left alone, because an older server uses it or may use it:"$'\n'"${left%$'\n'}"
         return 0
     fi
-    if as_root test -d "$DATA" && [ "$(as_root stat -c %U "$DATA")" != "$SVC_USER" ]; then
-        left="$DATA (an older server's folder)"
+    if [ $data = 1 ]; then
+        left+="  $DATA: an older server's data is or was in it (this server's own files there: openfsd-v2.key, backups, *.new-server.*)"$'\n'
     else
-        purge_dir "$DATA"
-        as_root userdel "$SVC_USER" 2>/dev/null
+        purge_dir "$DATA" "an older server's database"
     fi
-    purge_dir "$ETC"
-    for f in "$DATA" "$ETC"; do as_root test -d "$f" && case $left in *"$f "*) ;; *) left+="${left:+, }$f (what is kept of an older server)" ;; esac; done
-    log "removed openfsd and its data${left:+; left alone: $left}"
+    if ! id "$SVC_USER" >/dev/null 2>&1; then
+        :
+    elif [ $data = 0 ] && as_root test -f "$NOT_OURS" && ! not_ours "user $SVC_USER"; then
+        as_root userdel "$SVC_USER" 2>/dev/null
+    else
+        left+="  the user $SVC_USER: it was here before, or nothing says that it was not"$'\n'
+    fi
+    purge_dir "$SHARE" "programs and tools"
+    purge_dir "$ETC" "the settings, and what is kept of an older server"
+    as_root rm -rf "$CACHE"
+    log "removed openfsd and its data"
+    [ -n "$left" ] && log "left alone, because an older server uses it or may use it:"$'\n'"${left%$'\n'}"
+    return 0
 }
-purge_dir() { # DIR: everything in it but an older server's database and the record of it
+not_ours() { as_root grep -qxF "$1" "$NOT_OURS" 2>/dev/null; }
+# (root) Is $DATA, or was it, an older server's? Any sign of that is enough.
+data_is_theirs() {
+    [ -d "$DATA" ] || return 1
+    not_ours "folder $DATA" && return 0
+    unit_taken && return 0
+    [ "$(stat -c %U "$DATA")" = "$SVC_USER" ] || return 0
+    db_is_old "$DATA/openfsd.db" && return 0
+    # put back there by legacy-rollback, or after a move that failed
+    [ ! -f "$OLDD/parts" ] && grep -qsE $'^(olddb|owner|place)\t' "$OLDD/parts.done"
+}
+purge_dir() { # DIR WHAT: everything in it but an older server's database and the record of it (cmd_uninstall's left)
     as_root test -d "$1" || return 0
-    as_root find "$1" -mindepth 1 -maxdepth 1 ! -name '*.old-server.*' ! -name 'old-server*' -exec rm -rf {} +
-    as_root rmdir "$1" 2>/dev/null
+    if not_ours "folder $1"; then
+        left+="  $1: it was here before openfsd was installed"$'\n'
+        return 0
+    fi
+    as_root find "$1" -mindepth 1 -maxdepth 1 ! -name '*.old-server.*' ! -name 'old-server*' ! -name not-ours -exec rm -rf {} +
+    # the list of what is not ours goes last, with the folder
+    if [ "$(as_root ls -A "$1")" = not-ours ]; then as_root rm -f "$1/not-ours"; fi
+    as_root rmdir "$1" 2>/dev/null || left+="  $1: $2"$'\n'
 }
 
 cmd_status() {

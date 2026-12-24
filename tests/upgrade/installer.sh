@@ -103,7 +103,7 @@ old_files() { # USER
 old_unit() { # NAME PROGRAM ENV...
     local n=$1 p=$2
     shift 2
-    { printf '[Unit]\nDescription=my %s\n[Service]\nUser=fsduser\nWorkingDirectory=/srv/old\nExecStart=/srv/old/%s\nRestart=always\n' "$n" "$p"
+    { printf '[Unit]\nDescription=my %s\n[Service]\nUser=%s\nWorkingDirectory=/srv/old\nExecStart=/srv/old/%s\nRestart=always\n' "$n" "${UNIT_USER:-fsduser}" "$p"
         printf 'Environment="%s"\n' "$@"
         printf '[Install]\nWantedBy=multi-user.target\n'; } >"/etc/systemd/system/$n.service"
     systemctl daemon-reload
@@ -571,6 +571,55 @@ s_uninstall_after_rollback() {
     quiet go_back
     same_bytes "back after uninstall"
     check_old
+}
+s_purge_same_user() {
+    make_hook
+    local layout how
+    # its user has our user's name, and its database is where ours goes; and with its own unit names, or our unit's too
+    for layout in fsd openfsd; do
+        for how in recorded imported settings back; do
+            step "unit $layout.service, user openfsd, $([ $how = back ] && echo "moved and back" || echo "a move that fails at $how"), then uninstall --purge"
+            wipe
+            userdel openfsd 2>/dev/null
+            useradd --system --no-create-home openfsd
+            mkdir -p /srv/old /var/lib/openfsd
+            cp "$old/fsd" "$old/fsdweb" /srv/old/
+            chown openfsd: /srv/old /var/lib/openfsd
+            DSN='/var/lib/openfsd/openfsd.db?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)' UNIT_USER=openfsd
+            old_unit $layout fsd "DATABASE_SOURCE_NAME=$DSN" DATABASE_AUTO_MIGRATE=true
+            wait_for fsd_up
+            old_unit fsdweb fsdweb "DATABASE_SOURCE_NAME=$DSN" FSD_HTTP_SERVICE_ADDRESS=http://127.0.0.1:13618
+            UNIT_USER=''
+            wait_for web_up
+            seed_old "$(journalctl -u $layout --no-pager -o cat | old_password)"
+            export WATCH=/var/lib/openfsd/openfsd.db
+            if [ $how = back ]; then
+                quiet install_new
+                quiet check_new
+                quiet go_back
+            else
+                STOP=$how HOW=fail install_new >"$work/quiet" 2>&1
+                cut_status $? "fail at $how"
+            fi
+            same_bytes "$layout, $how"
+            local pid
+            pid=$(systemctl show $layout -p MainPID --value)
+            "$CTL" uninstall --purge || fail "uninstall"
+            [ "$(systemctl show $layout -p MainPID --value)" = "$pid" ] || fail "the old server was stopped"
+            id openfsd >/dev/null || fail "the old server's user is gone"
+            systemctl restart $layout fsdweb
+            check_old
+            [ "$(systemctl is-enabled $layout)" = enabled ] || fail "the old service does not start at boot"
+        done
+    done
+    wipe
+    userdel openfsd 2>/dev/null
+    step "and a server that is all ours: nothing is left"
+    install_new --server-name NEWNET --host 192.0.2.10 >/dev/null || fail "install"
+    "$CTL" uninstall --purge || fail "uninstall"
+    ls -d /var/lib/openfsd /etc/openfsd /usr/local/share/openfsd /usr/local/bin/openfsd* /etc/systemd/system/openfsd* 2>/dev/null && fail "something is left"
+    id openfsd >/dev/null 2>&1 && fail "the user is left"
+    true
 }
 
 trap 'umount /etc/openfsd /var/lib/openfsd 2>/dev/null; wipe; rm -rf "$work"' EXIT
