@@ -2,3 +2,5 @@
 /* SPDX-License-Identifier: MIT */
 /* The Windows client's application manifest (id 1, type 24: RT_MANIFEST). */
 1 24 "src/gui/client.exe.manifest"
+/* Its icon (tools/icon.c), under the name by which GLFW looks for a window's. */
+GLFW_ICON ICON "openfsd.ico"

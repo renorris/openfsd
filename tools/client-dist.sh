@@ -29,6 +29,8 @@ out=$(cd "$out" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 update_file=
+# icon ico|icns: draws it (tools/icon.c) and says where it is
+icon() { "${MAKE:-make}" -s -C "$here" BUILD=build "build/gen/openfsd.$1" >&2 && echo "$here/build/gen/openfsd.$1"; }
 
 case $plat in
 macos)
@@ -36,6 +38,8 @@ macos)
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "$bin" "$app/Contents/MacOS/openfsd-client"
     chmod 0755 "$app/Contents/MacOS/openfsd-client"
+    icns=$(icon icns)
+    cp "$icns" "$app/Contents/Resources/openfsd.icns"
     short=${version#v}
     short=${short%%-*}
     cat >"$app/Contents/Info.plist" <<PLIST
@@ -47,6 +51,8 @@ macos)
 	<string>openfsd client</string>
 	<key>CFBundleExecutable</key>
 	<string>openfsd-client</string>
+	<key>CFBundleIconFile</key>
+	<string>openfsd</string>
 	<key>CFBundleIdentifier</key>
 	<string>org.openfsd.client</string>
 	<key>CFBundleName</key>
@@ -95,7 +101,8 @@ windows-x86_64)
     if command -v makensis >/dev/null; then
         cp "$bin" "$work/openfsd-client.exe"
         cp "$here/LICENSE" "$work/LICENSE.txt"
-        makensis -V2 -DVERSION="$version" -DSRC="$work" -DOUT="$out/openfsd-client-setup-windows-x86_64.exe" \
+        ico=$(icon ico)
+        makensis -V2 -DVERSION="$version" -DSRC="$work" -DICON="$ico" -DOUT="$out/openfsd-client-setup-windows-x86_64.exe" \
             "$here/tools/client-setup.nsi"
     else
         echo "client-dist: makensis not found: no installer" >&2
