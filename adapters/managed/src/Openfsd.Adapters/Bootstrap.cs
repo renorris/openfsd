@@ -46,19 +46,28 @@ namespace Openfsd.Adapters
 
         public Bootstrap()
         {
-            // This assembly, Harmony and the glue are loaded from the adapter's directory (load-from
-            // context), outside the domain's application base. Requests by name are answered with what
-            // is loaded already, or with the file beside this assembly.
             string dir = Path.GetDirectoryName(typeof(Bootstrap).Assembly.Location);
-            AppDomain.CurrentDomain.AssemblyResolve += (o, e) =>
-            {
-                string name = new AssemblyName(e.Name).Name;
-                foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
-                    if (a.GetName().Name == name)
-                        return a;
-                string f = Path.Combine(dir, name + ".dll");
-                return File.Exists(f) ? Assembly.LoadFrom(f) : null;
-            };
+            AppDomain.CurrentDomain.AssemblyResolve += (o, e) => Resolve(new AssemblyName(e.Name), dir, AppDomain.CurrentDomain.GetAssemblies());
+        }
+
+        // This assembly, Harmony and the glue are loaded from the adapter's directory (load-from context),
+        // outside the domain's application base, so requests by name that nobody else can answer end here: with
+        // the file beside this assembly, or with what is loaded already. Never with an older version than
+        // was asked for: a plug-in of the client may bring a newer Harmony than ours.
+        internal static Assembly Resolve(AssemblyName want, string dir, Assembly[] loaded)
+        {
+            string f = Path.Combine(dir, want.Name + ".dll");
+            if (File.Exists(f) && Enough(AssemblyName.GetAssemblyName(f), want))
+                return Assembly.LoadFrom(f);
+            foreach (var a in loaded)
+                if (Enough(a.GetName(), want))
+                    return a;
+            return null;
+        }
+
+        private static bool Enough(AssemblyName have, AssemblyName want)
+        {
+            return string.Equals(have.Name, want.Name, StringComparison.OrdinalIgnoreCase) && (want.Version == null || have.Version >= want.Version);
         }
 
         public override object InitializeLifetimeService()
