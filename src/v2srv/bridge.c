@@ -254,6 +254,23 @@ static void on_peer_line(void *ud, void *user, const char *line, size_t n)
     (void)v2s_send(s, &res.msg);
 }
 
+/* The website or the API wrote to a session, or to everyone. */
+static void on_peer_text(void *ud, void *user, const char *text)
+{
+    v2s_sess *s = user;
+    v2_msg m;
+    (void)ud;
+    if (s == NULL || s->magic != V2S_SESS_MAGIC || s->state != VS_ONLINE)
+        return; /* a demo aircraft hears nothing */
+    v2_msg_init(&m, V2_MSG_TEXT);
+    m.u.text.from = 0; /* the server */
+    m.u.text.to.kind = V2_DEST_SESSION;
+    m.u.text.to.session = s->id;
+    m.u.text.text = slice_cstr(text);
+    if (v2_text_valid(m.u.text.text))
+        (void)v2s_send(s, &m);
+}
+
 static void on_peer_closed(void *ud, void *user, const char *why)
 {
     v2s_sess *s = user;
@@ -269,9 +286,11 @@ static void on_peer_closed(void *ud, void *user, const char *why)
         v2_msg_init(&m, V2_MSG_KILL);
         m.u.kill.target = s->id;
         m.u.kill.reason = slice_cstr(why ? why : "");
+        if (!v2_text_valid(m.u.kill.reason))
+            m.u.kill.reason = slice_cstr("");
         (void)v2s_send(s, &m);
         s->srv->st.kicks++;
-        v2s_close(s, V2_UNBIND_KILLED, why ? why : "removed by FSD");
+        v2s_close(s, V2_UNBIND_KILLED, "kicked"); /* why does not outlive this call */
     }
 }
 
@@ -449,6 +468,7 @@ void v2s_bridge_init(v2srv *v)
     h.ud = v;
     h.line = on_peer_line;
     h.closed = on_peer_closed;
+    h.text = on_peer_text;
     h.client_login = on_client_login;
     h.client_logout = on_client_logout;
     h.client_position = on_client_position;

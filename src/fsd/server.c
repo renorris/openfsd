@@ -229,6 +229,8 @@ void sess_close_after_flush(session *s, const char *why)
     if (s->dead || s->state == SESS_CLOSING)
         return;
     log_debug("fsd: closing %s (%s) %s", s->callsign_len ? s->callsign : "-", s->ip, why);
+    if (s->is_peer && s->peer_why == NULL)
+        peer_set_why(s, slice_cstr(why), 0);
     unregister(s);
     s->state = SESS_CLOSING;
     s->close_deadline_ms = loop_now_ms() + CLOSE_GRACE_MS;
@@ -260,6 +262,7 @@ static void session_free(session *s)
     buf_free(&s->in);
     buf_free(&s->out);
     free(s->flight_plan);
+    free(s->peer_why);
     free(((void **)s)[-1]);
 }
 
