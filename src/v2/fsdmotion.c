@@ -13,6 +13,7 @@
 #define RAD_E4_PER_TURN_E3 62831853LL /* 2 pi x 1e4, x 1e3 */
 #define ROT_E4_CLAMP 200000           /* 20 rad/s: beyond V2_RATE_MAX */
 #define FT_E2_CM 3048LL               /* ft x 100 -> cm: x 3048 / 10000 */
+#define GROUND_SLACK_E2 5000          /* 50 ft below the terrain may still be right */
 #define AIRBORNE_AGL_MIN_E2 20000     /* 200 ft: see agl_of */
 
 static int32_t clamp32(int64_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v > hi ? hi : (int32_t)v; }
@@ -108,8 +109,8 @@ int v2_motion_from_fsd(const v2_fsd_position *p, uint32_t t0, v2_motion *truth)
     return 0;
 }
 
-/* The height above ground of ^ #SL #ST. v2 has none, and pilot clients use
- * it: near the ground they fit others to their own terrain with it (below
+/* The height above ground of ^ #SL #ST while the terrain below is not known
+ * (v2_fsd_set_ground). Pilot clients use it: near the ground they fit others to their own terrain with it (below
  * about 100 ft). So 0 on the ground, where receivers of v2 do the same, and
  * in the air the altitude, but at least AIRBORNE_AGL_MIN_E2: an aircraft in
  * the air is never taken for one near the ground, wherever sea level is. */
@@ -118,6 +119,31 @@ static int32_t agl_of(const v2_motion *m, int32_t alt_ft_e2)
     if (m->flags & V2_MF_ON_GROUND)
         return 0;
     return alt_ft_e2 > AIRBORNE_AGL_MIN_E2 ? alt_ft_e2 : AIRBORNE_AGL_MIN_E2;
+}
+
+void v2_fsd_set_ground(v2_fsd_position *p, int32_t ground_ft)
+{
+    int64_t h = (int64_t)p->alt_ft_e2 - (int64_t)ground_ft * 100;
+    /* Twice the limit: it climbs while "not low any more" is on its way. A
+     * little below the terrain: the two were not measured together. */
+    if (p->kind != V2_POS_PILOT && h > -GROUND_SLACK_E2 && h < 2 * V2_GROUND_LOW_FT * 100)
+        p->agl_ft_e2 = h > 0 ? (int32_t)h : 0;
+}
+
+int v2_fsd_ground(const v2_fsd_position *p, int32_t *ground_ft)
+{
+    int64_t ft;
+    int on_ground = (int)((p->pbh >> 1) & 1u);
+    if (p->kind != V2_POS_FAST && p->kind != V2_POS_SLOW && p->kind != V2_POS_STOPPED)
+        return -1;
+    /* 0 in the air: a client that does not fill the field in */
+    if (p->agl_ft_e2 >= V2_GROUND_LOW_FT * 100 || p->agl_ft_e2 <= (on_ground ? -GROUND_SLACK_E2 : 0))
+        return 0;
+    ft = v2_rdiv((int64_t)p->alt_ft_e2 - p->agl_ft_e2, 100);
+    if (ft < -V2_GROUND_MAX_FT || ft > V2_GROUND_MAX_FT)
+        return 0;
+    *ground_ft = (int32_t)ft;
+    return 1;
 }
 
 int v2_fsd_from_motion(const v2_motion *m, uint32_t now, int kind, v2_fsd_position *out)

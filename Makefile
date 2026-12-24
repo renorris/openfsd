@@ -68,7 +68,13 @@ DEFS    = -D_POSIX_C_SOURCE=200809L -DOPENFSD_VERSION='"$(VERSION)"'
 OPT     ?= -O2 -g
 CFLAGS  ?=
 WERROR  ?= -Werror
-ALL_CFLAGS = $(STD) $(OPT) $(WARN) $(WERROR) $(DEFS) -Isrc -I$(BUILD)/gen -Ithird_party/sqlite -Ithird_party/monocypher $(CFLAGS)
+# No path of the computer that builds in what it builds (debug information and
+# __FILE__ have them): the checkout becomes ".". Twice, because a shell may have
+# come here through a link. Compilers that do not know the option go without,
+# and so does a checkout with a blank in its path.
+PATH_MAP := $(if $(word 2,x$(CURDIR)x$(PWD)x),,$(shell $(CC) -Werror -ffile-prefix-map=a=b -E -x c /dev/null >/dev/null 2>&1 && \
+              echo '-ffile-prefix-map=$(CURDIR)=. -ffile-prefix-map=$(or $(PWD),/nowhere)=.'))
+ALL_CFLAGS = $(STD) $(OPT) $(PATH_MAP) $(WARN) $(WERROR) $(DEFS) -Isrc -I$(BUILD)/gen -Ithird_party/sqlite -Ithird_party/monocypher $(CFLAGS)
 LDFLAGS ?=
 LDLIBS  ?= -lm -lpthread
 BIN     ?= openfsd
@@ -84,6 +90,8 @@ GUI_CORE_SRC = src/gui/model.c src/gui/geo.c src/gui/geo_data.c src/gui/png.c sr
 GUI_CORE_SRC += src/gui/update.c src/gui/unzip.c
 # the user's clients, the pure half: where each is, its row's words, requests from outside
 GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
+# input between two frames, in order
+GUI_CORE_SRC += src/gui/input.c
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 # The native client adapters' pure files (below): in the unit tests of every platform.
 NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o
@@ -336,8 +344,11 @@ $(BUILD)/libopenfsd_adapter.a: $(ADAPTER_LIB_OBJ)
 $(BUILD)/$(ADAPTER_SHARED): $(ADAPTER_LIB_OBJ)
 	$(CC) $(LDFLAGS) $(ADAPTER_SHARED_FLAGS) -o $@ $^ $(LINK_LIB_LIBS)
 
+# What packages get has no symbols; symbols/ keeps the same file with them, for crash dumps.
 $(BUILD)/openfsd_adapter.dll: $(ADAPTER_LIB_OBJ)
-	$(CC) $(LDFLAGS) -shared -static-libgcc -o $@ $^ -Wl,--out-implib,$(BUILD)/libopenfsd_adapter.dll.a $(ADAPTER_WIN_LIBS)
+	@mkdir -p $(BUILD)/symbols
+	$(CC) $(LDFLAGS) -shared -static-libgcc -o $(BUILD)/symbols/$(@F) $^ -Wl,--out-implib,$(BUILD)/libopenfsd_adapter.dll.a $(ADAPTER_WIN_LIBS)
+	$(CC:gcc=strip) -o $@ $(BUILD)/symbols/$(@F)
 
 $(BUILD)/adapter-probe $(BUILD)/adapter-probe.exe: $(BUILD)/tests/adapter/probe.o $(ADAPTER_LIB_OBJ)
 	$(CC) $(LDFLAGS) $(ADAPTER_PROBE_FLAGS) -o $@ $^ $(LINK_LIB_LIBS)
@@ -380,7 +391,7 @@ $(sort $(NATIVE_OBJ) $(NATIVE_PURE_OBJ)): ALL_CFLAGS += -Iadapters/native -isyst
 MINHOOK_OBJ = $(patsubst %.c,$(BUILD)/%.o,$(wildcard third_party/minhook/src/*.c third_party/minhook/src/hde/*.c))
 $(BUILD)/third_party/minhook/%.o: third_party/minhook/%.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) $(CFLAGS) -w -c -o $@ $<
 
 $(BUILD)/libhost.a: $(NATIVE_HOST) $(NATIVE_CORE) $(MINHOOK_OBJ)
 	@rm -f $@
@@ -483,15 +494,15 @@ client-windows:
 
 $(NK_OBJ): src/gui/nk_impl.c src/gui/nk.h Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) -std=c99 -Isrc -Ithird_party/nuklear $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) -std=c99 -Isrc -Ithird_party/nuklear $(CFLAGS) -w -c -o $@ $<
 
 $(BUILD)/third_party/glfw/src/%.o: third_party/glfw/src/%.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
 
 $(BUILD)/third_party/glfw/src/%.o: third_party/glfw/src/%.m Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) $(GLFW_FLAGS) $(CFLAGS) -w -c -o $@ $<
 
 # A demo network for the client: a v2 server on loopback with simulated
 # pilots that fly, file flight plans and talk (tests/gui/demo.c).
@@ -511,7 +522,13 @@ CLIENTS_TEST_OBJ = $(BUILD)/tests/gui/clients.o $(BUILD)/src/gui/clients.o $(BUI
 $(BUILD)/clients-test: $(CLIENTS_TEST_OBJ) $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
 
-clients-check: $(BUILD)/clients-test
+# Input that comes faster than frames, on the real widgets (tests/gui/input.c); no display needed.
+$(BUILD)/tests/gui/input.o: ALL_CFLAGS += -isystem third_party/nuklear
+$(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUILD)/src/gui/input.o $(NK_OBJ) $(CLIENT_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+clients-check: $(BUILD)/clients-test $(BUILD)/input-test
+	$(BUILD)/input-test
 	bash tests/gui/clients.sh
 
 # The one change to the vendored GLFW (third_party/glfw/README.md).
@@ -575,11 +592,11 @@ $(BUILD)/src/gui/fonts.o: $(FONTS_H)
 
 $(SQLITE_OBJ): third_party/sqlite/sqlite3.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) $(SQLITE_FLAGS) $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) $(SQLITE_FLAGS) $(CFLAGS) -w -c -o $@ $<
 
 $(BUILD)/third_party/monocypher/%.o: third_party/monocypher/%.c Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(OPT) $(MONO_FLAGS) $(CFLAGS) -w -c -o $@ $<
+	$(CC) $(OPT) $(PATH_MAP) $(MONO_FLAGS) $(CFLAGS) -w -c -o $@ $<
 
 $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)

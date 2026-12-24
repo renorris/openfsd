@@ -106,8 +106,8 @@ static void page_start(wreq *q, const char *title)
     }
     buf_puts(b, "</nav></header><main>");
     if (q->w->dep.fsd_plaintext_public && viewer_at_least(&q->v, FSD_RATING_SUPERVISOR))
-        buf_puts(b, "<p class=\"flash error\" id=\"plaintext-fsd\">plaintext FSD is enabled: passwords and traffic are "
-                    "readable on the network</p>");
+        buf_puts(b, "<p class=\"flash error\" id=\"plaintext-fsd\">plaintext FSD is enabled: it is officially "
+                    "unsupported, and passwords and traffic are readable on the network</p>");
     if (http_form_get(http_query(q->r), "msg", flash, sizeof flash) == 0 && known_flash(flash)) {
         buf_puts(b, "<p class=\"flash\">");
         html_put(b, flash);

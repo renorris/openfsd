@@ -9,6 +9,9 @@ per address count IPv6 addresses per /64.
 
 ## Plaintext FSD (TCP, default `127.0.0.1:6809`)
 
+Plaintext FSD is [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported). These limits protect the server while
+the port is open; they do not make it safe for its users.
+
 | Limit | Default | Flag / constant | Enforced at | Past the limit |
 |---|---|---|---|---|
 | Connections in total | 1024 | `--fsd-max-clients` (`OPENFSD_FSD_MAX_CLIENTS`, 0 = none) | `src/fsd/server.c:on_accept` | `$ER` "Server full", closed; `openfsd_fsd_refused_total{reason="full"}` |
@@ -71,6 +74,7 @@ per address count IPv6 addresses per /64.
 | Messages per session | 20/s, burst 100 | const `MSG_RATE_PER_S`, `MSG_BURST` | `src/v2srv/route.c:v2s_on_message` | RATE_LIMITED, a strike; `openfsd_v2_rate_limited_total` |
 | Label searches; label changes | 1/s, burst 5; one per 5 s | const `SEARCH_*`, `LABEL_SET_MIN_MS` | `src/v2srv/route.c` | RATE_LIMITED |
 | Pressure altitude passed on | a change of 20 ft or more, one per 3 s per aircraft, ±10,000 ft | const `V2_PDELTA_*` (`src/v2/msg.h`) | `src/v2srv/snap.c:v2s_pdelta_set`; range in the decoder | the newest value waits its turn; out of range: refused (syntax), a strike |
+| Ground elevation passed on | a change of 2 ft or more, one per second per aircraft (the interest pass), ±30,000 ft | const `V2_GROUND_*` (`src/v2/msg.h`) | `src/v2srv/snap.c:v2s_ground_set`, `src/world/interest.c`; range in the decoder | the newest value goes out; out of range: refused (syntax), a strike |
 | Aircraft configurations from plaintext pilots | 2,048 bytes, 128 values of JSON; into the world as fast as the sender filter lets any state | const `V2_ACC_JSON_MAX`, `V2_ACC_TOKENS` | `src/v2/acconfig.c`, `src/v2srv/acconfig.c` | ignored; relayed to FSD clients as ever |
 | Aircraft configurations for plaintext clients | changes: 1 line in 2 s per aircraft; answers: 1 per tick (33 ms) for the same question, 512 different ones | const `CHANGE_MS`, `V2S_ACC_JOBS` | `src/v2srv/acconfig.c` | the newest state goes out later; the question is dropped |
 | Names of sessions out of view | 64 remembered per client, 1024 per server for other edges | const `V2_SESSION_NAMES`, `V2S_NAMES` | `src/v2srv/names.c` | the oldest is forgotten and told again |

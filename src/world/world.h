@@ -84,6 +84,14 @@ typedef struct {
     char real_name[65];
 } world_info;
 
+/* What changes slowly and goes to receivers as messages, not in STATE. All
+ * zero: nothing known. */
+typedef struct {
+    int32_t pdelta_ft;     /* pressure altitude minus altitude (PRESSURE_DELTA), 0: not known */
+    int32_t ground_ft;     /* the terrain below it (GROUND), if ground_known */
+    uint8_t ground_known;
+} world_slow;
+
 /* ATC scope of an observer (or of a plaintext ATC client). */
 typedef struct {
     uint8_t facility;      /* 0..6 */
@@ -105,7 +113,7 @@ typedef struct {
     uint8_t view_want;     /* bit t: tier t's view is maintained */
     uint8_t demand_dirty;  /* next differs from demand (set by the pass) */
     uint32_t info_gen;     /* bumps when info changes: receivers rebind */
-    int32_t pdelta_ft;     /* pressure altitude minus altitude (PRESSURE_DELTA), 0: not known */
+    world_slow slow;
     world_info info;
     world_scope scope;     /* ATC (info.kind == V2_ROLE_ATC) */
     uint8_t nvis;
@@ -138,14 +146,14 @@ typedef struct {
 #define WV_GONE 0x04u    /* needs HANDLE_UNBIND, then the entry is freed */
 #define WV_REBIND 0x08u  /* info changed: HANDLE_BIND again, same handle */
 #define WV_PROMOTED 0x10u
-#define WV_PDELTA 0x20u  /* the pressure altitude difference changed: PRESSURE_DELTA */
+#define WV_SLOW 0x20u    /* a slow value changed: PRESSURE_DELTA, GROUND */
 
 typedef struct {
     uint64_t session;      /* the entity's, for HANDLE_UNBIND */
     uint32_t slot, gen;    /* the entity */
     uint32_t handle;
     uint32_t info_gen;     /* entity info_gen when last bound */
-    int32_t pdelta_ft;     /* the entity's as the receiver was last told (0 with a bind) */
+    world_slow slow;       /* the entity's as the receiver was last told (none with a bind) */
     uint64_t bind_off;     /* stream offset after its HANDLE_BIND: state flows once acknowledged */
     uint8_t tier;          /* v2_tier, V2_TIER_ATC for scopes */
     uint8_t flags;         /* WV_* */
@@ -175,7 +183,7 @@ struct world_obs {
     uint32_t nsorted, capsorted;
     uint32_t *bucket[WORLD_TIERS];
     uint32_t nb[WORLD_TIERS], capb[WORLD_TIERS];
-    uint32_t *changes;     /* entries with WV_NEW / WV_GONE / WV_REBIND / WV_PDELTA since the last apply */
+    uint32_t *changes;     /* entries with WV_NEW / WV_GONE / WV_REBIND / WV_SLOW since the last apply */
     uint32_t nchanges, capchanges;
     v2_lsr lsr;
     v2_lsr_rec *ring;
@@ -223,10 +231,12 @@ uint32_t world_count(const world *w);                   /* entities in use, dyin
 uint32_t world_cap(const world *w);                     /* slots (iterate 0..cap, world_get) */
 /* Change bind information (label, flags...): receivers get HANDLE_BIND again. */
 void world_set_info(world *w, uint32_t slot, const world_info *info);
-/* The difference between pressure altitude and altitude: whoever sees the
- * entity is told at the next pass (WV_PDELTA), whoever comes later with the
- * bind. The caller limits how often it changes. */
-void world_set_pdelta(world *w, uint32_t slot, int32_t ft);
+/* The slow values: whoever sees the entity is told at the next pass
+ * (WV_SLOW), whoever comes later with the bind. The caller limits how often
+ * they change. */
+void world_set_slow(world *w, uint32_t slot, const world_slow *s);
+void world_set_pdelta(world *w, uint32_t slot, int32_t ft); /* only this one */
+int world_slow_eq(const world_slow *a, const world_slow *b);
 /* Peer to peer: the observers in slots[0..n) receive slot's state directly,
  * so they do not count as its nearest observer for its Demand (the sender
  * then owes the edge only what everyone else needs). They still see it, at
@@ -313,8 +323,8 @@ typedef void (*world_change_fn)(void *ud, uint32_t obs_slot, world_obs *o, uint3
 void world_each_change(world *w, world_change_fn fn, void *ud);
 /* The bind was written to the stream ending at byte offset off. */
 void world_obs_bound(world_obs *o, uint32_t idx, uint64_t off);
-/* The receiver was told (or needs not be) that the difference is ft. */
-void world_obs_told_pdelta(world_obs *o, uint32_t idx, int32_t ft);
+/* The receiver was told (or needs not be) that the slow values are s. */
+void world_obs_told_slow(world_obs *o, uint32_t idx, const world_slow *s);
 /* The unbind was written: the entry is freed and its handle quarantined. */
 void world_obs_unbound(world_obs *o, uint32_t idx, uint32_t now);
 

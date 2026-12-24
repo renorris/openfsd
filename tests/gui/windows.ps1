@@ -14,11 +14,13 @@ installed here, -Row which one's button to press, from 0, the first one. Run it 
 ordinary user, on a computer where that user has no openfsd client: it stops
 if there are settings already. It needs Microsoft Edge, and one of the six
 clients installed; that client is started only when DIR has its real adapter,
-and closed again without connecting.
+and closed again without connecting. -Then names a script of your own for that
+client: it runs with "open" once the client is open, for what the client asks
+then, and with "close" to end it. It can take pictures with Shot.
 Screenshots and the outcome are in DIR\shots.
 #>
 param([string]$Dir, [string]$Page, [string]$Cid, [string]$Password, [int]$Row = 0, [int]$Rows = 6, [int]$Serve = 0, [int]$Port = 8099,
-      [switch]$KeepClient)
+      [string]$Then, [switch]$KeepClient)
 $ErrorActionPreference = 'Stop'
 
 if ($Serve) {
@@ -77,9 +79,9 @@ function Control([string]$name, $type, [int]$s = 20) {
         (New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::ControlTypeProperty), $type))
     Wait-For { [Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Descendants, $c) } $s
 }
-function Click-At([int]$x, [int]$y) {
+function Click-At([int]$x, [int]$y, [int]$hold = 60) {
     [void][W]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 120
-    [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 60; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
+    [W]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds $hold; [W]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
     $script:clicks++
 }
 function Click-On($e) { $r = $e.Current.BoundingRectangle; Click-At ([int]($r.X + $r.Width / 2)) ([int]($r.Y + $r.Height / 2)) }
@@ -92,10 +94,12 @@ function Adapters { Get-Process | ? { $_.SessionId -eq $session -and $_.Path -li
 function Clients { foreach ($a in @(Adapters)) { Get-CimInstance Win32_Process -Filter "ParentProcessId=$($a.Id)" | % { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue } } }
 function In-Launcher([double]$x, [double]$y) { # its own units: 920 x 680 at 100 %
     $h = (Launchers)[0].MainWindowHandle; $p = New-Object W+P; [void][W]::ClientToScreen($h, [ref]$p); $k = [W]::GetDpiForWindow($h) / 96.0
-    Click-At ([int]($p.X + $x * $k)) ([int]($p.Y + $y * $k))
+    Click-At ([int]($p.X + $x * $k)) ([int]($p.Y + $y * $k)) 15 # quick fingers: shorter than a frame the processor draws
 }
 function In-Front { $q = 0; [void][W]::GetWindowThreadProcessId([W]::GetForegroundWindow(), [ref]$q); (Get-Process -Id $q -ErrorAction SilentlyContinue).ProcessName }
 function Saved { @(cmdkey /list | Select-String 'target=(openfsd\S*)' | % { $_.Matches[0].Groups[1].Value }) } # passwords in the key store
+# the client's files that hold this text (the lock's file cannot be read)
+function Holds([string]$text) { Get-ChildItem -Recurse -File $settings -Exclude *.lock | Select-String -List -SimpleMatch $text | % { $_.Path } }
 function Conf([string]$re) { (Test-Path "$settings\client.conf") -and (Select-String -Quiet -Path "$settings\client.conf" -Pattern $re) }
 
 if ((Test-Path $settings) -or (Test-Path $inst)) { throw "this user has an openfsd client already ($settings or $inst): not touching it" }
@@ -139,12 +143,11 @@ try {
     Is 'nothing is saved before the user says so' (-not (Conf '^net 1 link'))
 
     # ---- sign in, by keyboard alone; the first try with a slip in the password
-    [Windows.Forms.SendKeys]::SendWait($Cid + '{TAB}'); Start-Sleep -Milliseconds 300
-    [Windows.Forms.SendKeys]::SendWait('a slip{ENTER}')
+    [Windows.Forms.SendKeys]::SendWait($Cid + '{TAB}a slip{ENTER}') # in one go, as a password manager does
     Is 'a wrong password is refused' ($null -ne (Wait-For { Conf '^net 1 signed off' } 20))
     Start-Sleep 1; Shot 'wrong-password'
     Is 'nothing of it is in the key store' (-not (Saved | ? { $secrets -notcontains $_ }))
-    Is 'nor in the settings' ((-not (Conf '^net 1 saved')) -and -not (Get-ChildItem -Recurse -File $settings -Exclude *.lock | Select-String -Quiet -SimpleMatch 'a slip'))
+    Is 'nor in the settings' ((-not (Conf '^net 1 saved')) -and $null -eq (Holds 'a slip'))
     # the password's field is empty and has the keyboard again
     [Windows.Forms.SendKeys]::SendWait(($Password -replace '([+^%~(){}\[\]])', '{$1}')); Start-Sleep -Milliseconds 300
     Shot 'typed'
@@ -152,7 +155,7 @@ try {
     Is 'signed in' ($null -ne (Wait-For { Conf '^net 1 signed on' } 20))
     Start-Sleep 2; Shot 'signed-in'
     Is 'the password is in the key store' (@(Saved | ? { $secrets -notcontains $_ }).Count -eq 1)
-    Is 'and not in the settings' (-not (Get-ChildItem -Recurse -File $settings -Exclude *.lock | Select-String -Quiet -SimpleMatch $Password))
+    Is 'and not in the settings' ($null -eq (Holds $Password) -and $null -ne (Holds 'openfsd://'))
 
     # ---- the map: below the clients. On a computer without a graphics driver it may say that it is too slow
     $mark = $script:clicks
@@ -188,20 +191,29 @@ try {
         } else {
             Say "      it is $first itself: $((Get-Content -Raw $st[0]).Trim())"
             $c = @(Clients); Is 'its program runs' ($c.Count -gt 0)
-            $c | % { Say "      $($_.Path), window `"$($_.MainWindowTitle)`"" }
+            if ($Then) { . $Then open | % { Say "      $_" } }
+            $c = @(Clients); $c | % { Say "      $($_.Path), window `"$($_.MainWindowTitle)`"" }
             $all = Get-CimInstance Win32_Process | ? { $_.CommandLine -and $_.CommandLine.Contains($Password) -and $_.ProcessId -ne $PID -and $_.CommandLine -notlike '*windows.ps1*' }
             Is 'the password is on no command line' ($null -eq $all)
         }
     }
     Say "from the browser to the open client: $($script:clicks - $before) clicks"
 
-    # ---- its files are its own while it runs: removing or updating an adapter starts with this rename
+    # ---- the client starts again, as if a newer adapter had come while this one runs, and one from before were still there
     $run = Adapters | Select-Object -First 1
     if ($run) {
-        $d = Split-Path $run.Path; $moved = $true
-        try { [IO.Directory]::Move($d, "$d.x") } catch { $moved = $false }
-        if ($moved) { [IO.Directory]::Move("$d.x", $d) }
-        Is 'the files of a running adapter cannot be moved away' (-not $moved)
+        $d = Split-Path $run.Path; $ver = Split-Path -Leaf $d; $ad = Split-Path $d; $n = @(Get-ChildItem -Recurse -File $d).Count
+        Launchers | % { [void]$_.CloseMainWindow(); [void]$_.WaitForExit(5000) }
+        Is 'the adapter runs on without the launcher' ($null -ne (Adapters))
+        foreach ($v in '0.0.0', '99.0.0') { [void](New-Item -ItemType Directory "$ad\$v"); Set-Content "$ad\$v\readme.txt" 'made up' }
+        [IO.File]::WriteAllText("$ad\current", "99.0.0`n"); [IO.File]::WriteAllText("$ad\old", "$ver`n0.0.0`n")
+        Start-Process $exe
+        Is 'an old adapter that nothing runs is removed' ($null -ne (Wait-For { -not (Test-Path "$ad\0.0.0") } 10))
+        Start-Sleep 2
+        Is "one that runs keeps its $n files" ((Test-Path $d) -and @(Get-ChildItem -Recurse -File $d).Count -eq $n)
+        Is 'and stays on the list' ((Get-Content "$ad\old" -ErrorAction SilentlyContinue) -contains $ver)
+        Shot 'started-again'
+        [IO.File]::WriteAllText("$ad\current", "$ver`n"); Remove-Item "$ad\old" -ErrorAction SilentlyContinue; Remove-Item -Recurse "$ad\99.0.0"
     }
 
     # ---- a second click on a link
@@ -216,6 +228,7 @@ finally {
     # ---- away again
     if (-not $KeepClient) {
         # the real client first: its adapter's program ends with it
+        if ($Then -and @(Clients).Count) { try { . $Then close | % { Say "      $_" } } catch { Say "      $_" } }
         foreach ($c in @(Clients)) {
             [void]$c.CloseMainWindow()
             if ($c.WaitForExit(6000)) { Say "      $($c.ProcessName) closed" } else { Shot 'closing'; $c.Kill(); Say "      $($c.ProcessName) asked something: ended" }

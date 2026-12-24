@@ -67,6 +67,14 @@
  * original already when the adapter is turned off: put the gate at the function where a connection starts, not
  * at one in the middle of it, and use `original` of a gate only for what
  * cannot reach the client's own servers.
+ * Something else in the client (a plug-in, an overlay) can take a hook out
+ * again without any error: by putting back what was there before, or by its own
+ * hook in the same place. The adapter looks once a second. Where the client's
+ * own function runs again, a gate ends the client and a pass turns the adapter
+ * off, both with the hook's name in the log and in what the user reads; another
+ * hook over ours, which may well go on to it, is only logged. So up to a second
+ * can pass, and a pointer (oan_hook_pointer) in memory that is not part of a
+ * module is not watched, because the client may free it.
  * There is no default; a hook that does not say it stops the start. In doubt
  * it is a gate. A gate that cannot be placed stops the start too, or ends the
  * client if that happens while it runs.

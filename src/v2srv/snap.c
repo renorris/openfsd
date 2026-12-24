@@ -141,18 +141,44 @@ static void send_atc_config(v2s_sess *to, const v2s_sess *atc)
     (void)v2s_send(to, &m);
 }
 
-/* PRESSURE_DELTA, if the entity's is not what s was told. */
-static void send_pdelta(v2s_sess *s, world_obs *o, uint32_t idx, const world_vis *vis, const world_ent *x)
+/* PRESSURE_DELTA and GROUND, if the entity's are not what s was told. */
+static void send_slow(v2s_sess *s, world_obs *o, uint32_t idx, const world_vis *vis, const world_ent *x)
 {
-    if (x->pdelta_ft != vis->pdelta_ft && (s->client_caps & V2_CAP_PRESSURE_DELTA)) {
-        v2_msg m;
+    v2_msg m;
+    world_slow was = vis->slow, now = x->slow;
+    if (now.pdelta_ft != was.pdelta_ft && (s->client_caps & V2_CAP_PRESSURE_DELTA)) {
         v2_msg_init(&m, V2_MSG_PRESSURE_DELTA);
         m.u.pdelta.handle = vis->handle;
-        m.u.pdelta.delta_ft = x->pdelta_ft;
+        m.u.pdelta.delta_ft = now.pdelta_ft;
         if (v2s_send(s, &m) != 0)
             return; /* tried again after the next pass */
     }
-    world_obs_told_pdelta(o, idx, x->pdelta_ft);
+    was.pdelta_ft = now.pdelta_ft;
+    if (!world_slow_eq(&was, &now) && (s->client_caps & V2_CAP_GROUND)) {
+        v2_msg_init(&m, V2_MSG_GROUND);
+        m.u.ground.handle = vis->handle;
+        m.u.ground.known = now.ground_known;
+        m.u.ground.ground_ft = now.ground_known ? now.ground_ft : 0;
+        if (v2s_send(s, &m) != 0)
+            return;
+    }
+    world_obs_told_slow(o, idx, &now);
+}
+
+void v2s_ground_set(v2srv *v, uint32_t slot, int known, int32_t ft)
+{
+    const world_ent *x = world_get(v->wd, slot);
+    world_slow s;
+    int32_t d;
+    if (x == NULL)
+        return;
+    s = x->slow;
+    d = ft - s.ground_ft;
+    if (s.ground_known == (known != 0) && (!known || (d > -V2_GROUND_STEP_FT && d < V2_GROUND_STEP_FT)))
+        return;
+    s.ground_known = known != 0;
+    s.ground_ft = known ? ft : 0;
+    world_set_slow(v->wd, slot, &s);
 }
 
 void v2s_pdelta_set(v2srv *v, uint32_t slot, v2s_pdelta *pd, int32_t ft)
@@ -161,9 +187,9 @@ void v2s_pdelta_set(v2srv *v, uint32_t slot, v2s_pdelta *pd, int32_t ft)
     int32_t d;
     pd->want = ft;
     pd->due = 0;
-    if (x == NULL || ft == x->pdelta_ft)
+    if (x == NULL || ft == x->slow.pdelta_ft)
         return;
-    d = ft - x->pdelta_ft;
+    d = ft - x->slow.pdelta_ft;
     if (d > -V2_PDELTA_STEP_FT && d < V2_PDELTA_STEP_FT && ft != 0)
         return;
     if (pd->set && v->now_ms - pd->at < V2_PDELTA_MIN_MS) {
@@ -187,7 +213,7 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
             world_obs_unbound(o, idx, v->now_ms);
         else
             world_obs_bound(o, idx, UINT64_MAX);
-        world_obs_told_pdelta(o, idx, vis->pdelta_ft);
+        world_obs_told_slow(o, idx, &vis->slow);
         return;
     }
     if (vis->flags & WV_GONE) {
@@ -212,7 +238,7 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
             return;
         }
         if (!(vis->flags & (WV_NEW | WV_REBIND))) {
-            send_pdelta(s, o, idx, vis, x);
+            send_slow(s, o, idx, vis, x);
             return;
         }
         v2_msg_init(&m, V2_MSG_HANDLE_BIND);
@@ -239,7 +265,7 @@ static void on_change(void *ud, uint32_t obs_slot, world_obs *o, uint32_t idx, w
                                         &m.u.atc_config.range_nm, &m.u.atc_config.nfreq, m.u.atc_config.freq_khz))
                 (void)v2s_send(s, &m);
         }
-        send_pdelta(s, o, idx, vis, x);
+        send_slow(s, o, idx, vis, x);
     }
 }
 

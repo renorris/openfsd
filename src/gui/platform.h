@@ -68,6 +68,10 @@ int plat_remove(const char *path);
 /* A directory and everything in it, as far as it goes (on Windows a file a
  * running program holds stays). 0, or -1 if anything stayed. */
 int plat_remove_tree(const char *path);
+/* 1 if a program runs from this directory, or has a file in it loaded or
+ * open: removing it would take the rest of its files away. Only Windows
+ * says so; elsewhere 0. */
+int plat_tree_held(const char *path);
 /* 1 if path exists (*size set when it is a file and size not NULL). */
 int plat_exists(const char *path, uint64_t *size);
 /* A directory that may be created (and its parents' existence assumed). */

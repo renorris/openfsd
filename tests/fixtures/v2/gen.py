@@ -324,6 +324,11 @@ CATALOG = [
         S("handle", "vu", "The aircraft's handle at the receiving client (1..2097151); 0 from a client: its own aircraft."),
         S("delta_ft", "i32", "Pressure altitude − altitude, feet (±10000). 0: no difference known."),
     ]),
+    Msg(0x16, "GROUND", "both", "The terrain below one aircraft, as its own simulator has it, while it is low (see [Ground elevation](#ground-elevation)). A client sends it for its own aircraft; the server sends it to everyone who sees that aircraft. Capability `GROUND`.", [
+        S("handle", "vu", "The aircraft's handle at the receiving client (1..2097151); 0 from a client: its own aircraft."),
+        S("known", "u8", "1: `ground_ft` is the terrain. 0: not known, or the aircraft is not low."),
+        S("ground_ft", "i32", "Feet above mean sea level (±30000); 0 when `known` is 0."),
+    ]),
     Msg(0x18, "TEXT", "both", "Text: private, radio (frequencies), broadcast, ATC chat, wallop.", [
         S("from", "u64", SID_FROM),
         S("to", "dest", "Recipient (any dest kind)."),
@@ -644,6 +649,12 @@ def build_fixtures():
        dict(handle=0, delta_ft=359))
     fx("PRESSURE_DELTA", "pressure-delta-seen", "The aircraft with handle 300, on a day with high pressure.",
        dict(handle=300, delta_ft=-540))
+    fx("GROUND", "ground-own", "A pilot's own aircraft on final at Dublin: the terrain below it is 202 ft above mean sea level.",
+       dict(handle=0, known=1, ground_ft=202))
+    fx("GROUND", "ground-below-sea", "The aircraft with handle 300 at Schiphol, where the ground is below sea level.",
+       dict(handle=300, known=1, ground_ft=-11))
+    fx("GROUND", "ground-none", "The aircraft with handle 300 climbed away: no terrain any more.",
+       dict(handle=300, known=0, ground_ft=0))
     fx("TEXT", "text-private", "Private message (colons in the text survive).",
        dict(**{"from": "JBU325"}, to="N7938C", text="Hello: any colons survive?"),
        fsd="#TMJBU325:N7938C:Hello: any colons survive?", self="JBU325")

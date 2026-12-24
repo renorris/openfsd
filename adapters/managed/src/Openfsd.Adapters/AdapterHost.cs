@@ -72,7 +72,7 @@ namespace Openfsd.Adapters
         // client's own call out for good.
         public void GateInside(MethodBase target, Type hooks, string transpiler)
         {
-            Placing(target, () => Harmony.Patch(target, transpiler: Hook(hooks, transpiler)));
+            Placing(target, () => Gates.PlaceInside(this, target, Method(hooks, transpiler)));
         }
 
         // Harmony's own rules: a prefix that returns true lets the client's code run, and an exception

@@ -395,8 +395,73 @@ static void test_agl(void)
     T_ASSERT(p.agl_ft_e2 > 100000);
 }
 
+/* The height above ground of a ^ line of an aircraft at alt_ft (x 100),
+ * once the terrain below it is known. */
+static int32_t agl_over(int32_t alt_ft_e2, int32_t ground_ft, int kind)
+{
+    v2_fsd_position p;
+    memset(&p, 0, sizeof p);
+    p.kind = (uint8_t)kind;
+    p.alt_ft_e2 = alt_ft_e2;
+    p.agl_ft_e2 = 77777; /* what it was without */
+    v2_fsd_set_ground(&p, ground_ft);
+    return p.agl_ft_e2;
+}
+
+/* The terrain a line says: its feet, NO_GROUND, or NOT_SAID. */
+#define NO_GROUND 99999
+#define NOT_SAID 99998
+static int32_t ground_of(int kind, int32_t alt_ft_e2, int32_t agl_ft_e2, int on_ground)
+{
+    v2_fsd_position p;
+    int32_t ft = 12345;
+    int r;
+    memset(&p, 0, sizeof p);
+    p.kind = (uint8_t)kind;
+    p.alt_ft_e2 = alt_ft_e2;
+    p.agl_ft_e2 = agl_ft_e2;
+    p.pbh = on_ground ? 2u : 0u;
+    r = v2_fsd_ground(&p, &ft);
+    return r == 1 ? ft : r == 0 ? NO_GROUND : NOT_SAID;
+}
+
+static void test_ground(void)
+{
+    static const int kinds[] = {V2_POS_FAST, V2_POS_SLOW, V2_POS_STOPPED};
+    size_t i;
+    T_CASE("v2 fsd seam: the terrain below, both ways");
+    T_EQ_INT(ground_of(V2_POS_PILOT, 25081, 810, 1), NOT_SAID);
+    T_EQ_INT(ground_of(V2_POS_ATC, 0, 0, 1), NOT_SAID);
+    T_EQ_INT(agl_over(25000, 242, V2_POS_PILOT), 77777); /* @ has no such field */
+    for (i = 0; i < sizeof kinds / sizeof kinds[0]; i++) {
+        int k = kinds[i];
+        T_EQ_INT(ground_of(k, 25081, 810, 1), 243); /* the example in docs/protocol.md, parked */
+        T_EQ_INT(ground_of(k, 64200, 40000, 0), 242);
+        T_EQ_INT(ground_of(k, 74100, 49999, 0), 241);
+        T_EQ_INT(ground_of(k, 74200, 50000, 0), NO_GROUND); /* not low */
+        T_EQ_INT(ground_of(k, 800, 800, 0), 0);             /* the sea is a terrain */
+        T_EQ_INT(ground_of(k, 0, 1100, 0), -11);
+        T_EQ_INT(ground_of(k, 24200, 0, 1), 242);
+        T_EQ_INT(ground_of(k, 24200, -3, 1), 242);
+        T_EQ_INT(ground_of(k, 24200, -6000, 1), NO_GROUND);
+        T_EQ_INT(ground_of(k, 24200, 0, 0), NO_GROUND);  /* in the air at no height: never filled in */
+        T_EQ_INT(ground_of(k, 24200, -3, 0), NO_GROUND);
+        T_EQ_INT(ground_of(k, 3100000, 1000, 0), NO_GROUND); /* no such mountain */
+        T_EQ_INT(ground_of(k, INT32_MIN, 1000, 0), NO_GROUND);
+        T_EQ_INT(agl_over(25000, 242, k), 800);
+        T_EQ_INT(agl_over(24000, 242, k), 0);           /* a little below it: on it */
+        T_EQ_INT(agl_over(500, -11, k), 1600);
+        T_EQ_INT(agl_over(124100, 242, k), 99900);      /* climbing away */
+        T_EQ_INT(agl_over(124200, 242, k), 77777);      /* they do not go together */
+        T_EQ_INT(agl_over(10000, 242, k), 77777);
+        T_EQ_INT(agl_over(INT32_MAX, -30000, k), 77777);
+        T_EQ_INT(agl_over(INT32_MIN, 30000, k), 77777);
+    }
+}
+
 void suite_v2_fsdmotion(void)
 {
+    test_ground();
     test_agl();
     test_level_turn();
     test_from_fsd();

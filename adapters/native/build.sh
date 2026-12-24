@@ -68,7 +68,10 @@ nat=$root/build/adapters-native/$arch
 obj=$nat/client-$id
 rm -rf "$obj"
 mkdir -p "$obj"
-cflags="-O2 -g -Wall -Wextra $archflags -I$root/src -I$root/adapters/native -DOA_USE_DLL $(conf CFLAGS)"
+# Neither where this checkout is nor where the private part is shows in what is built; the last match
+# wins, and the private part may be below the checkout.
+maps="-ffile-prefix-map=$root=. -ffile-prefix-map=$src=$id"
+cflags="-O2 -g $maps -Wall -Wextra $archflags -I$root/src -I$root/adapters/native -DOA_USE_DLL $(conf CFLAGS)"
 objs=''
 if [ $faults = 1 ]; then # it stands before the glue, which gets another name
     # shellcheck disable=SC2086
@@ -98,7 +101,7 @@ $triple-gcc -static -static-libgcc -mwindows -municode -o "$obj/openfsd-$id.exe"
     -lshell32 -ladvapi32 -luser32 -lole32 -luuid -lbcrypt
 $triple-strip -o "$out/openfsd-$id.dll" "$obj/openfsd-$id.dll"
 $triple-strip -o "$out/openfsd-$id.exe" "$obj/openfsd-$id.exe"
-$triple-strip -o "$out/openfsd_adapter.dll" "$lib/openfsd_adapter.dll"
+$triple-strip -o "$out/openfsd_adapter.dll" "$lib/openfsd_adapter.dll" # the stand-in has symbols
 cp "$root/LICENSE" "$out/LICENSE.txt"
 cp "$root/third_party/minhook/LICENSE.txt" "$out/LICENSE-MinHook.txt"
 cp "$root/third_party/monocypher/LICENCE.md" "$out/LICENSE-Monocypher.txt"

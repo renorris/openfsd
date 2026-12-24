@@ -12,6 +12,7 @@
 
 #include <stddef.h>
 
+#include "gui/input.h"
 #include "gui/nk.h"
 
 /* The fonts the screens use, from the window (backend.h's gb_font). */
@@ -115,5 +116,8 @@ void gw_pop_bg(struct nk_context *ctx);
  * its height. */
 int gw_card_begin(struct nk_context *ctx, const char *id, float h);
 void gw_card_end(struct nk_context *ctx);
+
+/* Give this frame the events it can take. */
+void gw_input(struct nk_context *ctx, gin *g);
 
 #endif

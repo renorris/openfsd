@@ -387,7 +387,9 @@ int plat_age_s(const char *path, double *age)
     return 0;
 }
 
-static int remove_tree_w(const wchar_t *dir)
+/* Every entry of dir to fn, by its whole path: 0, or -1 once fn said so or
+ * memory ran out; the others are still visited. */
+static int each_w(const wchar_t *dir, int (*fn)(const wchar_t *path, DWORD attr))
 {
     size_t n = wcslen(dir);
     wchar_t *pat = malloc((n + 3u) * sizeof *pat), *child;
@@ -402,30 +404,68 @@ static int remove_tree_w(const wchar_t *dir)
     pat[n + 2u] = L'\0';
     f = FindFirstFileW(pat, &d);
     free(pat);
-    if (f != INVALID_HANDLE_VALUE) {
-        do {
-            size_t k = wcslen(d.cFileName);
-            if (wcscmp(d.cFileName, L".") == 0 || wcscmp(d.cFileName, L"..") == 0)
-                continue;
-            child = malloc((n + k + 2u) * sizeof *child);
-            if (child == NULL) {
-                bad = 1;
-                continue;
-            }
-            memcpy(child, dir, n * sizeof *child);
-            child[n] = L'\\';
-            memcpy(child + n + 1u, d.cFileName, (k + 1u) * sizeof *child);
-            if ((d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
-                bad |= remove_tree_w(child) != 0;
-            else if (!DeleteFileW(child) && !(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY && RemoveDirectoryW(child)))
-                bad = 1;
-            free(child);
-        } while (FindNextFileW(f, &d));
-        FindClose(f);
-    }
+    if (f == INVALID_HANDLE_VALUE)
+        return 0;
+    do {
+        size_t k = wcslen(d.cFileName);
+        if (wcscmp(d.cFileName, L".") == 0 || wcscmp(d.cFileName, L"..") == 0)
+            continue;
+        child = malloc((n + k + 2u) * sizeof *child);
+        if (child == NULL) {
+            bad = 1;
+            continue;
+        }
+        memcpy(child, dir, n * sizeof *child);
+        child[n] = L'\\';
+        memcpy(child + n + 1u, d.cFileName, (k + 1u) * sizeof *child);
+        bad |= fn(child, d.dwFileAttributes) != 0;
+        free(child);
+    } while (FindNextFileW(f, &d));
+    FindClose(f);
+    return bad ? -1 : 0;
+}
+
+static int is_dir(DWORD attr) { return (attr & FILE_ATTRIBUTE_DIRECTORY) && !(attr & FILE_ATTRIBUTE_REPARSE_POINT); }
+
+static int remove_tree_w(const wchar_t *dir);
+
+static int remove_w(const wchar_t *path, DWORD attr)
+{
+    if (is_dir(attr))
+        return remove_tree_w(path);
+    return DeleteFileW(path) || ((attr & FILE_ATTRIBUTE_DIRECTORY) && RemoveDirectoryW(path)) ? 0 : -1;
+}
+
+static int remove_tree_w(const wchar_t *dir)
+{
+    int bad = each_w(dir, remove_w) != 0;
     if (!RemoveDirectoryW(dir) && GetLastError() != ERROR_FILE_NOT_FOUND && GetLastError() != ERROR_PATH_NOT_FOUND)
         bad = 1;
     return bad ? -1 : 0;
+}
+
+/* A program that runs and a library that is loaded cannot be opened for
+ * writing. (Their directory can be renamed, so that says nothing.) */
+static int held_w(const wchar_t *path, DWORD attr)
+{
+    HANDLE h;
+    if (is_dir(attr))
+        return each_w(path, held_w);
+    if (attr & FILE_ATTRIBUTE_DIRECTORY)
+        return 0;
+    h = CreateFileW(path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : -1;
+    CloseHandle(h);
+    return 0;
+}
+
+int plat_tree_held(const char *path)
+{
+    wchar_t *w = wide(path);
+    int r = w == NULL || each_w(w, held_w) != 0;
+    free(w);
+    return r;
 }
 
 int plat_remove_tree(const char *path)
@@ -866,6 +906,12 @@ const char *plat_curl(void)
 int plat_rename(const char *from, const char *to) { return rename(from, to) == 0 ? 0 : -1; }
 
 int plat_remove(const char *path) { return unlink(path) == 0 ? 0 : -1; }
+
+int plat_tree_held(const char *path)
+{
+    (void)path;
+    return 0; /* a removed file stays whole for those who have it open */
+}
 
 int plat_remove_tree(const char *path)
 {

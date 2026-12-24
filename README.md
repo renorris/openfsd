@@ -70,14 +70,21 @@ without any other client.
 
 [Client adapters](docs/adapters.md) says what changes in a client that is started this way.
 
-Until a client has its adapter, it can connect directly the classic way, unencrypted, if you allow it in
-the setup.
+Until a client has its adapter, there is no supported way to connect it.
+
+> **Classic FSD connections on port 6809 are officially unsupported.** They send passwords
+> unencrypted, nobody helps with them or promises fixes, and they may go away in any release. The port is
+> closed to the network on a new server. [What that means](docs/v2-server.md#plaintext-fsd-officially-unsupported).
 
 ## Already running an older openfsd?
 
 Run the same command on that machine. The installer finds the old server (Docker or not),
 offers to bring over every account, password and setting, stops the old server, and starts
 the new one in its place. Users keep their CIDs and passwords. Nothing is deleted.
+
+Port 6809 stays open after the move, so that nobody is cut off, but connecting that way is
+[officially unsupported](docs/v2-server.md#plaintext-fsd-officially-unsupported). Move your users to the
+openfsd client, then close it.
 
 For an old server on another machine, or one that stores its data in PostgreSQL or MySQL,
 see [moving from an older openfsd](docs/install.md#moving-from-an-older-openfsd).

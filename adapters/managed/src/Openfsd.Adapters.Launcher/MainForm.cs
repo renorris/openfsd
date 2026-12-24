@@ -141,9 +141,9 @@ namespace Openfsd.Adapters.Launcher
 
         private void Poll()
         {
-            if (runner.Restarting)
+            if (runner.Leaving)
             {
-                Hide(); // the new start has its own window
+                Hide(); // a new start has its own window
                 return;
             }
             AdapterStatus st = runner.Status();

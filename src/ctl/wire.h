@@ -111,8 +111,8 @@ enum {
     PB_ACK = 84,       /* nothing: carries the cumulative ack */
     PB_NAME = 85,      /* u64 session, u8 kind, str label: who a session is that the next PB_ROUTE is from or
                         * about and the receiver has no PB_BIND for (an older edge ignores it) */
-    PB_PDELTA = 86     /* u32 handle, i32: its pressure altitude minus altitude changed (an older edge ignores
-                        * it) */
+    PB_SLOW = 86       /* u32 handle, i32 pressure altitude minus altitude, u8 terrain known, i32 terrain: one of
+                        * them changed (an older edge ignores the message, or stops before the terrain) */
 };
 
 /* Datagram types on control-plane connections. */

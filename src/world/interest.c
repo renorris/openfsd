@@ -355,7 +355,7 @@ static void mark_gone(world_obs *o, uint32_t idx, uint8_t reason)
     world_vis *v = &o->v[idx];
     if (v->flags & WV_GONE)
         return;
-    v->flags = (uint8_t)((v->flags | WV_GONE) & ~(WV_REBIND | WV_PROMOTED | WV_PDELTA));
+    v->flags = (uint8_t)((v->flags | WV_GONE) & ~(WV_REBIND | WV_PROMOTED | WV_SLOW));
     v->reason = reason;
     world_obs_change(o, idx);
 }
@@ -473,8 +473,8 @@ static void table_task(void *vctx, size_t a, size_t b, unsigned worker)
                     v->tier = (uint8_t)tr;
                     if (!(v->flags & WV_NEW)) {
                         unsigned due = (v->info_gen != w->e[cs].info_gen ? WV_REBIND : 0u) |
-                                       (v->pdelta_ft != w->e[cs].pdelta_ft ? WV_PDELTA : 0u);
-                        if (due != 0 && !(v->flags & (WV_REBIND | WV_PDELTA)))
+                                       (world_slow_eq(&v->slow, &w->e[cs].slow) ? 0u : WV_SLOW);
+                        if (due != 0 && !(v->flags & (WV_REBIND | WV_SLOW)))
                             world_obs_change(o, ei); /* else it is in the list already */
                         v->flags = (uint8_t)(v->flags | due);
                     }
@@ -966,7 +966,7 @@ void world_each_change(world *w, world_change_fn fn, void *ud)
         for (i = 0; i < o->nchanges; i++) {
             uint32_t idx = o->changes[i];
             world_vis *v = &o->v[idx];
-            if (!(v->flags & WV_USED) || !(v->flags & (WV_NEW | WV_GONE | WV_REBIND | WV_PDELTA)))
+            if (!(v->flags & WV_USED) || !(v->flags & (WV_NEW | WV_GONE | WV_REBIND | WV_SLOW)))
                 continue;
             if (v->flags & WV_GONE)
                 w->st.unbinds++;
@@ -980,7 +980,7 @@ void world_each_change(world *w, world_change_fn fn, void *ud)
          * turn. */
         for (i = 0; i < o->nchanges; i++) {
             uint32_t idx = o->changes[i];
-            if ((o->v[idx].flags & WV_USED) && (o->v[idx].flags & (WV_NEW | WV_GONE | WV_REBIND | WV_PDELTA)))
+            if ((o->v[idx].flags & WV_USED) && (o->v[idx].flags & (WV_NEW | WV_GONE | WV_REBIND | WV_SLOW)))
                 o->changes[keep++] = idx;
         }
         o->nchanges = keep;

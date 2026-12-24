@@ -28,9 +28,10 @@ Adapters are for Windows. An adapter works with the client versions it names and
 client publishes a new version, the launcher says that it is not supported yet, and the new adapter
 installs by itself once there is one.
 
-Until a client has an adapter, it can connect to a network that allows classic FSD connections.
-Those are not encrypted, and each network decides whether to allow them
-([configuration](configuration.md)).
+Until a client has an adapter, there is no supported way to connect it. Some networks still open the
+classic FSD port, 6809. Connecting there is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**:
+your password crosses the internet unencrypted, nobody helps when it does not work, and it may go away
+in any release.
 
 ## What is different in your client
 
@@ -189,7 +190,7 @@ before it draws another one. A controller client gives its position and frequenc
 | Command | Result |
 |---|---|
 | `make adapter-lib` | `build/adapter/`: static and shared library for this computer |
-| `make adapter-windows` | `build/adapter-win32/` and `build/adapter-win64/`: `openfsd_adapter.dll` for x86 and x64, each with its import library `libopenfsd_adapter.dll.a` |
+| `make adapter-windows` | `build/adapter-win32/` and `build/adapter-win64/`: `openfsd_adapter.dll` for x86 and x64, each with its import library `libopenfsd_adapter.dll.a`; the same library with its symbols is in `symbols/` |
 | `make adapter-probe` | `build/adapter-probe` |
 | `make adapter-probe-windows` | `build/adapter-win64/adapter-probe.exe` |
 
@@ -256,6 +257,9 @@ connecting does not open, so that nobody types a password into it; who tries is 
 start again from the openfsd app. Everything else in the client goes on, the log file and
 `status.json` say what happened, and the exit code is 4 when the client ends. Each hook therefore has to say
 whether it is a *gate* (stays closed) or a *pass* (may go back to the original function); there is no default.
+Another plug-in in the client can take a hook out again without any error, so the adapter looks once a second
+whether they are all there. When a gate is gone it ends the client at once; for any other hook it turns itself
+off. Both name the hook in the log file and in what the user reads, so a report from a user says which one.
 A change to a window that does not fit what is found there is logged and skipped.
 
 ```bash
@@ -268,6 +272,37 @@ adapters/native/ci.sh                                             # all that can
 adapter for it, and `run.exe`, which goes through starts, hooks, faults, refusals, dialogs and ways to end. Copy
 the directory of one architecture to a Windows computer and start `run.exe` there. These tests use a stand-in for
 the adapter library and need no network.
+
+## .NET clients: the generic part
+
+[`adapters/managed/`](../adapters/managed) is the same for clients written for the .NET Framework: a binding of
+the [adapter library](../src/adapter/adapter.h) in C#, the launcher, and what a client's own part needs to hook and
+call the client. It knows no client either. A client's own part is one assembly with two classes: `ClientInfo` says
+which builds are supported, `ClientGlue` installs the hooks and handles the events.
+[`tests/SampleGlue`](../adapters/managed/tests/SampleGlue/Glue.cs) is a complete one, for a small client of our own.
+
+The launcher compares the SHA-256 of the client's program with the supported builds, and runs the original
+program in its own process, in a .NET application domain whose base is the client's directory. The hooks are
+installed there before the client's first instruction. No file of the client's is changed, and its settings from
+openfsd starts are kept apart from those of its normal starts.
+
+Each hook says what it is (`AdapterHost`):
+
+| Hook | For | After a fault in the adapter |
+|---|---|---|
+| `Gate`, `GateInside` | the client's own ways to a network: its code never runs, whatever the adapter does | refuses, with one sentence if the user clicked |
+| `GateWindow`, `AccountWindow` | windows in which someone could type an account | do not open; an open one closes |
+| `Pass` | everything else | back to the original |
+
+A gate that cannot be placed means that the client does not start. Once a second the adapter also looks whether
+all gates are still in place: a plug-in that uses the same hook library can take everyone's hooks away. The client
+is then closed at once, and the user is told why.
+
+```bash
+adapters/managed/ci.sh        # build it and run what can be tested without Windows
+```
+
+The rest needs Windows: copy `build/managed/ci` there and run `run-windows.ps1` in it.
 
 ## Testing
 

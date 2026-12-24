@@ -9,8 +9,8 @@ safe, and what a change to openfsd has to do to keep it so.
 ## What operators see
 
 Nothing, normally. Each server restarts once; v2 clients fail over or resume within seconds and
-keep their sessions; classic FSD clients reconnect. Clients never have to update when servers
-do.
+keep their sessions; classic FSD clients, which are [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported),
+have to reconnect. Clients never have to update when servers do.
 
 Behind that, every server knows its **compatibility level**, a number that goes up when a
 release adds something older servers would not understand: a new kind of replicated write, a
@@ -83,7 +83,7 @@ clients to update. The parts that cross a version boundary, and what to do with 
 | PostgreSQL schema (`src/store/pg.c`) | Additive only (tables, nullable columns or columns with defaults, indexes), idempotent; the previous release keeps running on it. |
 | Cluster, control-plane and transport messages | Append fields; readers skip what they do not know. Never bump a strict format byte (`RSM_VERSION`, `SNAP_VERSION`, `HELLO_VERSION`, `RAFT_WIRE_VERSION`, `CTL_VERSION`): a server of the previous release would drop every peer of the new one. |
 | v2 client protocol | New messages and fields are optional; a client that does not know them still works. Features clients may lack are negotiated through `CLIENT_INFO` / `SERVER_INFO` capabilities. |
-| Classic FSD | Unchanged lines, relayed verbatim. |
+| Classic FSD | Unchanged lines, relayed verbatim, while the server still has it: it is [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported), so nothing new is added for it and it may go away. |
 | What openfsdctl reads | `make ctl-check` fails until `install.sh` follows (docs/install.md). |
 
 `OPENFSD_COMPAT_MIN` is the lowest level a binary still runs at; it keeps the code for every

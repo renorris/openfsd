@@ -5,8 +5,9 @@
 - **v2**: encrypted UDP on port 6810 ([protocol](protocol-v2.md), [motion](protocol-v2-motion.md),
   [transport](protocol-v2-transport.md), [crypto](crypto.md)). Clients pin the server's key, so
   nobody on the path can read passwords or traffic or pretend to be the server.
-- **Plaintext FSD**: the classic TCP protocol ([protocol](protocol.md)) on port 6809. By default
-  it listens on `127.0.0.1` only, for a link adapter running on the same machine.
+- **Plaintext FSD**: the classic TCP protocol ([protocol](protocol.md)) on port 6809. It is
+  **[officially unsupported](#plaintext-fsd-officially-unsupported)**, and by default it listens on
+  `127.0.0.1` only, where nobody else can reach it.
 
 Both kinds of client share one world. A plaintext FSD pilot sees v2 aircraft as ordinary position
 lines, and a v2 controller sees FSD aircraft on its scope. Text, flight plans and ATC messages pass
@@ -16,7 +17,7 @@ between the two kinds of client.
 
 | Level | Who | What to run |
 |---|---|---|
-| **0. LAN / local** | friends on one network, a training room, tests | `./openfsd`. If clients connect without an adapter, also pass `--fsd-legacy 0.0.0.0:6809`. That sends their passwords unencrypted. |
+| **0. LAN / local** | friends on one network, a training room, tests | `./openfsd` with no options. Users open the join link in the openfsd client. |
 | **1. Small community** | a group on the internet, on one small VPS or a home PC | `./openfsd` with no options. Users open the join link in the adapter or in a v2 client. |
 | **2. One big box** | a large community or an event | The same command. Snapshot and write threads size themselves to the CPU. |
 | **3. A few regions** | users on several continents | The existing server becomes the core; `./openfsd serve --role edge --core LINK` near the users. See [deployment](deployment.md). |
@@ -65,11 +66,10 @@ the handshake and the client sees an error; nothing falls back to plaintext.
 | `--v2-max-sessions N` | `OPENFSD_V2_MAX_SESSIONS` | `20000` | sessions online at most on this server (each edge counts its own); more logins get `SERVER_FULL`. The default is below what one 8-CPU server held in the [capacity](#capacity) tests (33–57k); raise it on such a machine. `0` means no limit |
 | `--v2-max-per-ip N` | `OPENFSD_V2_MAX_PER_IP` | `16` (as `--fsd-max-per-ip`) | sessions online per address (IPv6 per /64); more get `SERVER_FULL` "Too many sessions from your address", and new connections from an address with twice as many sessions (online or logging in) are dropped before any key work. A resume that takes over a session still online is not counted twice. Raise it for shared NAT at events. `0` (or `--v2-logins-per-min 0`) means no limit |
 | `--auth-queue N` | `OPENFSD_AUTH_QUEUE` | `256` | password checks waiting for a worker, FSD and v2 logins together (8 run at once); more logins are refused as busy and v2 clients retry later ([login](#login)) |
-| `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it |
+| `--fsd-legacy ADDR` | `OPENFSD_FSD_LEGACY` | `127.0.0.1:6809` | plaintext FSD listen address; `off` disables it. **[Officially unsupported](#plaintext-fsd-officially-unsupported)** |
 | `--fsd ADDR` | `OPENFSD_FSD_ADDR` | | an older name for `--fsd-legacy` |
 
-Why port 6810: it is next to FSD's 6809, so one firewall rule covers both, and no common service
-uses it.
+Why port 6810: it is next to FSD's 6809, so it is easy to remember, and no common service uses it.
 
 ### Demo traffic
 
@@ -91,17 +91,36 @@ online and every 30 s otherwise.
 
 The server logs at startup: `v2: demo traffic: N aircraft around LAT,LON`.
 
-### Plaintext FSD
+### Plaintext FSD: officially unsupported
 
-Plaintext FSD sends the password, private messages and every position unencrypted. It is
-therefore off the network by default and listens on `127.0.0.1:6809`, where only a link adapter
-on the same machine can reach it. Any other address works, `--fsd-legacy 0.0.0.0:6809` for
-example, but then:
+**Connecting clients over plaintext FSD, the classic protocol on TCP port 6809, is officially
+unsupported.** The supported way to connect is the [openfsd client](client.md) with an
+[adapter](adapters.md), over the encrypted protocol on UDP port 6810. The old port is still in the
+server for networks whose users have not changed over yet. If you open it, you do so at your own
+risk:
 
-- the server logs at startup: `plaintext FSD is enabled on ADDR: passwords and traffic are
-  readable on the network`
-- supervisors and administrators see a notice on every web page: *plaintext FSD is enabled:
-  passwords and traffic are readable on the network*
+- **It is not secure, and cannot be made so.** Passwords, private messages and every position cross
+  the network unencrypted. Anyone on the path can read a password and log in with it.
+- **There is no help with it.** Problems with a client that connects this way are not looked into,
+  and faults that only show there may stay.
+- **It may change or go away in any release.** Do not build anything on it, and do not plan a new
+  network around it.
+- **It does less.** Sessions do not survive a server restart, other aircraft move less smoothly, and
+  on a network of several servers its clients do not see everyone
+  ([deployment](deployment.md#options)).
+
+A new server therefore keeps it off the network: it listens on `127.0.0.1:6809`, which only
+programs on the same machine can reach. A server that took over the accounts of an older openfsd
+leaves the port open, so that nobody is cut off on the day of the move. That is a transition, not a
+supported setup: move your users to the openfsd client, then close the port with
+`--fsd-legacy 127.0.0.1:6809`, or `off`.
+
+While the port is open to the network:
+
+- the server logs at startup: `plaintext FSD is enabled on ADDR: it is officially unsupported, and
+  passwords and traffic are readable on the network`
+- supervisors and administrators see a notice on every web page: *plaintext FSD is enabled: it is
+  officially unsupported, and passwords and traffic are readable on the network*
 
 `--fsd` and `OPENFSD_FSD_ADDR` keep working. A deployment that sets them to a public address gets
 the same warning.
@@ -186,7 +205,8 @@ who staffs a facility or has not sent its first position yet, like the FSD serve
   [each other](protocol.md#fast-positions-by-distance). Their own positions
   enter the world through a filter on the server, so v2 clients see them like any other aircraft.
   The last field of `@`, the difference between pressure altitude and altitude, is carried both
-  ways ([pressure altitude](protocol-v2.md#pressure-altitude)). So are lights, gear, flaps, spoilers and
+  ways ([pressure altitude](protocol-v2.md#pressure-altitude)), and so is the height above ground of a low
+  aircraft in `^` and `#SL` ([ground elevation](protocol-v2.md#ground-elevation)). So are lights, gear, flaps, spoilers and
   engines, which FSD clients send as JSON: the server translates, and answers their requests for v2 aircraft
   ([aircraft configuration](protocol-v2.md#aircraft-configuration)).
 

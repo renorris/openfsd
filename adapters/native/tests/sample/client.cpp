@@ -530,7 +530,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
                 say_line("modal_received", received);
             }
         }
-        if ((received && ticks > 3 && (strcmp(mode, "slow") != 0 || ticks > 40)) || ticks > 100) {
+        if ((received && ticks > 3 && ((strcmp(mode, "slow") != 0 && strncmp(mode, "lost", 4) != 0) || ticks > 50)) || ticks > 100) {
             if (!hung) { /* log off, and end a little later */
                 hung = ticks;
                 sample_hangup();
