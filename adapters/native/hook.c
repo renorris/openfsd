@@ -34,7 +34,9 @@ typedef struct {
     const unsigned char *at;
     size_t n;
     unsigned char was[SEEN], ours[SEEN];
-    int gate, told;
+    unsigned char other[SEEN]; /* what somebody else had put there when it was logged last */
+    int gate;
+    int lost;               /* a pass that is gone: told once */
 } watched;
 
 static watched watch[ADDRESSES];
@@ -370,7 +372,7 @@ int oan_hooks_look(const char **name, int *gate)
         watched *w = &watch[i];
         unsigned char now[SEEN];
         int seen;
-        if (w->told || !readable(w->at, w->n)) /* its library was unloaded */
+        if (w->lost || !readable(w->at, w->n)) /* its library was unloaded */
             continue;
         memcpy(now, w->at, w->n);
         seen = oan_seen(w->was, w->ours, now, w->n);
@@ -379,11 +381,13 @@ int oan_hooks_look(const char **name, int *gate)
         Sleep(20); /* someone may be in the middle of writing */
         if (!readable(w->at, w->n) || memcmp(now, w->at, w->n) != 0)
             continue;
-        w->told = 1;
-        if (seen == OAN_SEEN_OTHER) {
-            oan_log("adapter: %s: something else in the client has put its own hook over ours", w->name);
+        if (seen == OAN_SEEN_OTHER) { /* and go on looking: the original may come back when that hook goes */
+            if (memcmp(w->other, now, w->n) != 0)
+                oan_log("adapter: %s: something else in the client has put its own hook over ours", w->name);
+            memcpy(w->other, now, w->n);
             continue;
         }
+        w->lost = !w->gate;
         oan_log("adapter: %s: something else in the client has taken our hook out", w->name);
         *name = w->name;
         *gate = w->gate;

@@ -96,6 +96,45 @@ t_eq "$(ver_cmp v2.0.0-rc.1 v2.0.0)" -1 "ver_cmp prerelease"
 t_eq "$(ver_cmp v2.0.0-rc.2 v2.0.0-rc.10)" -1 "ver_cmp prerelease numbers"
 t_eq "$(ver_cmp v1.0-beta.9-385-ga5dec1d-dirty v1.0.0)" -1 "ver_cmp checkout below releases"
 t_eq "$(ver_cmp dev v0.0.1)" -1 "ver_cmp dev"
+# a menu with boxes: every tick belongs to its own item
+menu_reset
+menu_tick one One '' 1
+menu_add plain Plain
+menu_tick two Two '' 0
+menu_tick three Three '' 1
+t_eq "${M_KEYS[*]}|${M_CHECK[*]}" "one plain two three|1 0 0 1" "menu_tick"
+# version 0.1 keeps its settings in the environment, a later one in its database: neither hides the other
+look() { # JSON-SETTINGS
+    legacy_look_json() { printf '{"accounts":3,"source":"x","administrators":[1],"settings":%s}' "$1"; }
+    eval "legacy_look_json() { printf '%s' '$(legacy_look_json "$1")'; }"
+    root_fn() { "$@"; }
+    legacy_look 0
+    printf '%s|%s|%s' "${LG["0|host"]:-}" "${LG["0|url"]:-}" "${LG["0|ident"]:-}"
+}
+t_eq "$(declare -A LG=(["0|host"]=fsd.example.org ["0|url"]=https://www.example.org); look '{}')" "fsd.example.org|https://www.example.org|" "the environment's address"
+t_eq "$(declare -A LG=(["0|host"]=''); look '{"FSD_SERVER_IDENT":"EUROPE","FSD_SERVER_HOSTNAME":"localhost","API_SERVER_BASE_URL":"https://fsd.example.org:8443/x"}')" \
+    "fsd.example.org|https://fsd.example.org:8443/x|EUROPE" "the address from the website's"
+t_eq "$(declare -A LG=(["0|host"]=''); look '{"FSD_SERVER_HOSTNAME":"myopenfsdserver.com","API_SERVER_BASE_URL":"http://localhost"}')" "||" "the address an old server came with"
+# what is read from a container (docker inspect): a setting of several lines, a certificate of its own
+insp='[{"Name":"/ofs","State":{"Running":true},"HostConfig":{"PortBindings":{"6809/tcp":[{"HostIp":"","HostPort":"6809"}],"443/tcp":[{"HostIp":"0.0.0.0","HostPort":"443"}]}},
+    "Config":{"Image":"docker.io/renorris/openfsd:latest","Cmd":["/openfsd"],"Env":["MOTD=Welcome: hello\nDublin","MYSQL_USER=u","MYSQL_PASS=a\nb=c","HTTP_ADDR=:443",
+    "DOMAIN_NAME=example.org","FSD_DOMAIN_NAME=fsd.example.org","TLS_CERT_FILE=/c.pem","TLS_ENABLED=true"]}}]'
+got=$(
+    have() { [ "$1" = docker ] || [ "$1" = jq ]; }
+    docker() { case $1 in ps) echo x ;; inspect) printf '%s' "$insp" ;; esac; }
+    legacy_parts_host() { :; }
+    root_fn() { "$@"; }
+    as_root() { :; }
+    legacy_scan
+    # shellcheck disable=SC2034 # used by the functions of install.sh
+    W_MIGRATE=0 W_WEB='' W_HTTPS='' W_HOST='' W_DOMAIN='' W_FSD='' W_NAME=X W_LOCATION=''
+    wiz_defaults 192.0.2.1
+    printf '%s|' "$W_HOST" "$W_HTTPS" "$W_DOMAIN" "$W_WEB" "$W_FSD" "$(web_url)" "${LG["0|motd"]}"
+    grep -qx 'MYSQL_USER=u' <<<"${LG["0|dsn"]}" && old_changes 0 | tr '\0' '|'
+)
+t_eq "$got" "fsd.example.org|caddy|example.org|:8000|:6809|https://example.org|Welcome: hello
+Dublin|FSD_SERVER_IDENT=X|FSD_SERVER_HOSTNAME=fsd.example.org|API_SERVER_BASE_URL=https://example.org|WELCOME_MESSAGE=Welcome: hello
+Dublin|" "version 0.1 with its own certificate"
 # an older server's DATABASE_SOURCE_NAME, in the forms its Go driver took
 dsn() { dsn_pg_env "$1" | LC_ALL=C sort | tr '\n' '|'; }
 t_eq "$(dsn 'postgres://fsd:p%40ss%3A%2F@db.example.org:5433/net?sslmode=disable')" \

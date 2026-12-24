@@ -531,8 +531,9 @@ static void test_set_and_json(buf *rep)
 {
     static const char src[] = "build/unit-set-src.db", dst[] = "build/unit-set.db";
     static const char *const sets[] = {"FSD_SERVER_IDENT=EUROPE", "API_SERVER_BASE_URL=https://fsd.example.org",
-                                       "FSD_SERVER_HOSTNAME=fsd.example.org"};
+                                       "FSD_SERVER_HOSTNAME=fsd.example.org", "WELCOME_MESSAGE=Welcome: hello\nDublin"};
     static const char *const bad[] = {"JWT_SECRET_KEY=0123456789012345678901234567890123456789", "NOPE=1",
+                                      "FSD_SERVER_LOCATION=two\nlines", "WELCOME_MESSAGE=a\tb",
                                       "FSD_SERVER_IDENT=a:b", "API_SERVER_BASE_URL=fsd.example.org",
                                       "FSD_SERVER_IDENT"};
     migrate_opts o;
@@ -548,7 +549,7 @@ static void test_set_and_json(buf *rep)
     o.source = src;
     o.target = dst;
     o.set = sets;
-    o.n_set = 3;
+    o.n_set = sizeof sets / sizeof sets[0];
     buf_reset(rep);
     T_EQ_INT(migrate_run(&o, rep), 0);
     secret[0] = '\0';
@@ -564,6 +565,7 @@ static void test_set_and_json(buf *rep)
         T_ASSERT(store_config_get(d, "FSD_SERVER_IDENT", v, sizeof v) == 0 && strcmp(v, "EUROPE") == 0);
         T_ASSERT(store_config_get(d, "API_SERVER_BASE_URL", v, sizeof v) == 0 &&
                  strcmp(v, "https://fsd.example.org") == 0);
+        T_ASSERT(store_config_get(d, "WELCOME_MESSAGE", v, sizeof v) == 0 && strcmp(v, "Welcome: hello\nDublin") == 0);
         T_ASSERT(store_config_get(d, "JWT_SECRET_KEY", v, sizeof v) == 0 && secret[0] && strcmp(v, secret) == 0);
         T_ASSERT(store_config_get(d, MIGRATE_KEY_FROM, v, sizeof v) == 0 && strcmp(v, "openfsd v1.0 (SQLite)") == 0);
     }

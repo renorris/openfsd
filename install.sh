@@ -554,6 +554,7 @@ menu_add() {
     M_RIGHT+=("${4:-}")
     M_CHECK+=(0)
 }
+menu_tick() { menu_add "$1" "$2" "$3"; M_CHECK[${#M_CHECK[@]} - 1]=$4; } # KEY LABEL DESC 1|0: one with a box
 menu_sep() { menu_add "-$((${#M_KEYS[@]}))" "$1"; }
 
 ui_menu() {
@@ -1694,7 +1695,7 @@ legacy_parts_containers() {
             def hostport: (.HostIp // "") as $ip
                 | (if $ip == "" or $ip == "0.0.0.0" or $ip == "::" then "" else $ip end) + ":" + (.HostPort // "");
             .[]
-            | ([.Config.Env[]? | capture("^(?<key>[^=]+)=(?<value>.*)$"; "s")] | from_entries) as $e
+            | ([.Config.Env[]? | capture("^(?<key>[^=]+)=(?<value>.*)$"; "p")] | from_entries) as $e
             | ((.Config.Entrypoint // []) | if type == "string" then [.] else . end) as $ep
             | (($ep + (.Config.Cmd // []))[0] // "" ) as $prog
             | ((.Config.Image // "") + " " + (.ImageName // "")) as $img
@@ -1713,7 +1714,7 @@ legacy_parts_containers() {
               ((.Name // "") | ltrimstr("/")) as $name
             | (.Config.Labels["com.docker.compose.project"] // .Config.Labels["io.podman.compose.project"] // "") as $proj
             | {kind: "container", id: ($eng + " " + $name), eng: $eng, name: $name, group: ($eng + "/" + $proj), role: $role,
-               env: ($e | with_entries(select(.key | test("^(DATABASE_|FSD_|LISTEN_ADDR|MYSQL_|IN_MEMORY_DB|HTTP_ADDR|DOMAIN_NAME|CONNECTION_TIMEOUT)")))),
+               env: ($e | with_entries(select(.key | test("^(DATABASE_|FSD_|LISTEN_ADDR|MYSQL_|IN_MEMORY_DB|HTTP_|DOMAIN_NAME|TLS_|MOTD$|CONNECTION_TIMEOUT)")))),
                cwd: (.Config.WorkingDir // "/"), active: (.State.Running // false),
                mounts: [.Mounts[]? | {s: .Source, d: .Destination}],
                fsd: [(if $role == "v0.1" then ($e.FSD_ADDR // ":6809") else ($e.FSD_LISTEN_ADDRS // ":6809") end)
@@ -1745,7 +1746,7 @@ legacy_parts_host() {
         jq -n -c --rawfile env "$p/environ" --arg unit "$unit" --arg pid "$pid" --arg exe "$exe" --arg role "$role" \
             --arg cwd "$(readlink "$p/cwd")" '{kind: (if $unit != "" then "unit" else "process" end),
                 id: (if $unit != "" then $unit else $pid end), name: ($exe | sub("^.*/"; "")), role: $role, cwd: $cwd, active: true,
-                env: ([$env | split("\u0000")[] | capture("^(?<key>[^=]+)=(?<value>.*)$"; "s")] | from_entries)}'
+                env: ([$env | split("\u0000")[] | capture("^(?<key>[^=]+)=(?<value>.*)$"; "p")] | from_entries)}'
     done
     [ "$HAS_SYSTEMD" = 1 ] || return 0
     for f in /etc/systemd/system/*.service /usr/local/lib/systemd/system/*.service; do
@@ -1818,7 +1819,10 @@ legacy_group() {
            else map(if .kind == "unit" then "the service " + (.id | sub("\\.service$"; "")) else "the program " + .name + " (process " + .id + ")" end) | join(" and ") end) as $title
         | {title: $title, parts: (map(.kind + " " + .id) | unique | join("\n")), src: ($d.src // "none"), db: ($d.db // ""), cp: ($d.cp // ""),
            dsn: ($d.dsn // ""), via: ($d.via // ""), fsd: (map(.fsd[]) | addrs), web: (map(.web[]) | addrs | split(",")[0] // ""),
-           idle: (map(.env.CONNECTION_TIMEOUT_SECONDS // empty)[0] // ""), host: (map(.env.DOMAIN_NAME // empty)[0] // ""),
+           idle: (map(.env.CONNECTION_TIMEOUT_SECONDS // empty)[0] // ""), host: (map(.env.FSD_DOMAIN_NAME // .env.DOMAIN_NAME // empty)[0] // ""),
+           url: (map(select(.role == "v0.1" and ((.env.TLS_ENABLED // "") | test("^(1|t|true)$"; "i"))) | .env.HTTP_DOMAIN_NAME // .env.DOMAIN_NAME // empty | "https://" + .)[0] // ""),
+           tls: (map(select(.role == "v0.1" and (.env.TLS_CERT_FILE // "") != "") | .env.HTTP_DOMAIN_NAME // .env.DOMAIN_NAME // empty)[0] // ""),
+           motd: (map(select(.role == "v0.1") | .env.MOTD // empty)[0] // ""),
            active: (if any(.[]; .active) then "1" else "0" end)}
         | to_entries[] | [$n, .key, .value] | @tsv'
 }
@@ -1929,12 +1933,14 @@ legacy_look() {
         LG["$n|$k"]=$v
     done < <(printf '%s' "$j" | jq -r '[["accounts", .accounts], ["from", .source], ["admin", (.administrators[0] // "")],
         ["ident", (.settings.FSD_SERVER_IDENT // "")], ["location", (.settings.FSD_SERVER_LOCATION // "")],
-        ["url", (.settings.API_SERVER_BASE_URL // "")]][] | @tsv')
-    v=$(printf '%s' "$j" | jq -r '.settings.FSD_SERVER_HOSTNAME // empty')
-    [ -n "$v" ] && LG["$n|host"]=$v
+        ["url", .settings.API_SERVER_BASE_URL], ["host", .settings.FSD_SERVER_HOSTNAME]][] | select((.[1] // "") != "" or (.[0] | IN("url", "host") | not)) | @tsv')
     # what an old server came with, when nobody set it
     case ${LG["$n|host"]:-} in localhost | 127.* | myopenfsdserver.com) LG["$n|host"]='' ;; esac
-    case ${LG["$n|url"]:-} in http://localhost* | http://127.*) LG["$n|url"]='' ;; esac
+    case ${LG["$n|url"]:-} in http://localhost* | http://127.* | http*://myopenfsdserver.com*) LG["$n|url"]='' ;; esac
+    if [ -z "${LG["$n|host"]:-}" ] && [ -n "${LG["$n|url"]:-}" ]; then # the website's name is on this machine too
+        v=${LG["$n|url"]#*://} v=${v%%/*}
+        case $v in \[*) ;; *) LG["$n|host"]=${v%:*} ;; esac
+    fi
     [ -n "${LG["$n|accounts"]:-}" ]
 }
 # (root)
@@ -3948,10 +3954,10 @@ wiz_welcome() {
     UI_TITLE=''
     UI_BODY=("")
     for i in "${LOGO[@]}"; do UI_BODY+=("  ${C_ACC}${C_B}${i}${C_0}"); done
-    UI_BODY+=("" "  ${C_B}Welcome.${C_0} This sets up an openfsd server on this machine: a shared world for"
-        "  flight simulators and air traffic control clients."
-        "" "  A few questions, about two minutes. Nothing changes until you confirm at the end,"
-        "  and you can come back to every answer later with ${C_ACC}sudo openfsdctl${C_0}."
+    UI_BODY+=("" "  ${C_B}Welcome.${C_0} This sets up an openfsd server on this machine: a shared"
+        "  world for flight simulators and air traffic control clients."
+        "" "  A few questions, about two minutes. Nothing changes until you confirm at"
+        "  the end, and you can change every answer later: ${C_ACC}sudo openfsdctl${C_0}."
         "" "  ${C_D}Installed: openfsd $(bin_version) on ${OS_NAME} (${ARCH})${C_0}")
     UI_HINT="⏎ start  esc quit"
     ui_draw
@@ -3973,6 +3979,37 @@ v_domain() {
 
 # Answers not given yet get their defaults: the older server's own, when one
 # is replaced (W_MIGRATE: its index in LG), else this machine's.
+wiz_where() { # N: where that server's data is, for people
+    case ${LG["$1|src"]} in
+    postgres) printf 'its PostgreSQL database' ;;
+    mysql) printf 'its MySQL database' ;;
+    *) printf '%s' "${LG["$1|db"]:-its container}" ;;
+    esac
+}
+wiz_move_text() { # what was found, and what the new server will do with it
+    local n=$W_MIGRATE new fwk ports
+    printf 'Found: %s, with %s account%s.\n' "${LG["$n|title"]}" "${LG["$n|accounts"]}" "$([ "${LG["$n|accounts"]}" = 1 ] || echo s)"
+    if [ "${LG["$n|src"]}" = mysql ]; then
+        echo "Kept: every account with its number, rating and FSD password, which now opens the website too (version 0.1 had a second one for that)."
+    else
+        echo "Kept: every account with its number, password and rating, and the settings."
+    fi
+    printf 'Server name: %s%s\n' "$W_NAME" "$([ -n "${LG["$n|ident"]:-}" ] || echo " (the old server had none)")"
+    printf 'Address: %s%s, website %s\n' "$W_HOST" "$([ -n "${LG["$n|host"]:-}" ] || echo " (this machine's: the old server had none set)")" "$(web_url)"
+    ports=$(printf '%s' "$W_FSD" | sed 's/[^,]*://g; s/,/, /g')
+    if [ "$W_LEGACY" = 1 ]; then
+        echo "Clients: port $ports stays open: the clients people have go on unchanged."
+    else
+        echo "Clients: encrypted only. The clients people have now CANNOT connect any more."
+    fi
+    new=", encrypted connections (UDP 6810)"
+    [ "$W_BACKUPS" = 1 ] && new+=", a backup every 6 hours"
+    [ "$W_AUTOUPD" = 1 ] && new+=", automatic updates"
+    fwk=$(fw_kind)
+    [ "$W_FIREWALL" = 1 ] && [ "$fwk" != none ] && new+=", the ports it needs opened in $fwk"
+    [ "$W_HTTPS" = caddy ] && new+=", HTTPS for $W_DOMAIN with a free certificate"
+    echo "New: ${new#, }."
+}
 wiz_defaults() { # PUBLIC-IP
     local n=${W_MIGRATE:-} pub=$1
     if [ -n "$n" ]; then
@@ -3981,6 +4018,11 @@ wiz_defaults() { # PUBLIC-IP
         if [ -z "${W_HOST:-}" ] && [ -n "${LG["$n|host"]:-}" ]; then
             W_HOST=${LG["$n|host"]}
             W_HTTPS=${W_HTTPS:-keep}
+        fi
+        # version 0.1 with a certificate of its own: this server leaves HTTPS to Caddy
+        if [ -n "${LG["$n|tls"]:-}" ] && [ "${W_HTTPS:-keep}" = keep ]; then
+            W_HTTPS=caddy W_DOMAIN=${W_DOMAIN:-${LG["$n|tls"]}}
+            case ${LG["$n|web"]:-} in *:443 | *:80) W_WEB=${W_WEB:-:8000} ;; esac
         fi
         # its users' clients connect to 6809 and to the website's address: both stay as they are
         W_LEGACY=${W_LEGACY:-1}
@@ -4014,66 +4056,93 @@ web_url() {
 went_back() { as_root test -f "$OLDD/parts.done" && ! as_root test -f "$OLDD/parts"; } # legacy-rollback was the last thing done
 own_db_exists() { as_root test -f "$(env_or OPENFSD_DB "$DATA/openfsd.db")" && ! places_taken; }
 
-# The questions. Results in W_* variables; status 1 when the user quits.
-wizard() {
-    local step=1 total=6 pub dns ans n
-    local g_name=${W_NAME:-} g_host=${W_HOST:-} g_loc=${W_LOCATION:-} g_legacy=${W_LEGACY:-} g_https=${W_HTTPS:-}
+# The questions. Results in W_* variables; status 1 when the user quits. An older server on this machine has
+# answered them already: then there is one screen, and the questions only for who wants to change something.
+wizard() { # [welcome]
+    local step=1 total=6 pub dns ans n picked=''
+    local g_name=${W_NAME:-} g_host=${W_HOST:-} g_loc=${W_LOCATION:-} g_legacy=${W_LEGACY:-} g_https=${W_HTTPS:-} g_domain=${W_DOMAIN:-}
+    local -a old=()
+    W_MIGRATE=''
     busy "Looking at this machine…"
     pub=$(public_ip)
     legacy_scan
+    for ((n = 0; n < LG_N; n++)); do [ "${LG["$n|src"]}" = none ] || old+=("$n"); done
     if [ -n "${W_MIGRATE_ARG:-}" ]; then
         legacy_pick "$W_MIGRATE_ARG" || { ui_msg "No old database there" "$W_MIGRATE_ARG is not a file. Give --migrate the path of the older server's openfsd.db, or nothing: an older server on this machine is found by itself." err; return 1; }
-        W_MIGRATE=$REPLY W_SEEN_LEGACY=1
+        W_MIGRATE=$REPLY step=move
         legacy_look "$W_MIGRATE" || { ui_msg "Cannot read the old data" "$(tail -n 3 "$RUN_LOG")" err; return 1; }
+    elif [ "$LG_N" -gt 0 ] && [ "${W_FRESH:-0}" != 1 ]; then
+        step=pick
+    elif [ "${1:-}" = welcome ]; then
+        wiz_welcome || return 1
     fi
-    if [ "$LG_N" = 0 ] || [ "${W_FRESH:-0}" = 1 ]; then W_SEEN_LEGACY=1; fi
-    [ -n "${W_SEEN_LEGACY:-}" ] && wiz_defaults "$pub"
+    [ $step = pick ] || wiz_defaults "$pub"
     while :; do
-        UI_STEP="step $step of $total"
+        case $step in [1-9]) UI_STEP="step $step of $total" ;; *) UI_STEP='' ;; esac
         case $step in
-        1)
-            if [ -z "${W_SEEN_LEGACY:-}" ]; then
+        pick)
+            if [ -z "$picked" ] && [ ${#old[@]} = 1 ] && { ! own_db_exists || went_back; }; then
+                REPLY_KEY=${old[0]} # no choice to make
+            else
                 menu_reset
                 own_db_exists && ! went_back && menu_add own "Keep the accounts this server has" "The older server is left alone."
                 for ((n = 0; n < LG_N; n++)); do
                     if [ "${LG["$n|src"]}" = none ]; then
-                        menu_add "none$n" "${LG["$n|title"]}: nothing to bring over" "It kept its accounts in memory only. Stop it yourself before starting this one: they use the same ports."
+                        menu_add "none$n" "${LG["$n|title"]}: nothing to bring over" "It kept its accounts in memory only."
                     else
-                        local where=${LG["$n|db"]:-}
-                        local keeps="its number, password and rating"
-                        case ${LG["$n|src"]} in
-                        postgres) where="its PostgreSQL database" ;;
-                        mysql) where="its MySQL database" keeps="its number, rating and FSD password (version 0.1 had a second one for the website; the FSD one now opens that too)" ;;
-                        esac
-                        menu_add "$n" "Move over from ${LG["$n|title"]}" "Every account keeps $keeps, and the clients people have keep working. Data from ${where:-its container}. The old server is stopped, not deleted, and is started again if anything fails."
+                        menu_add "$n" "Move over from ${LG["$n|title"]}" "With its data from $(wiz_where "$n")."
                     fi
                 done
                 own_db_exists && went_back && menu_add own "Go on with the accounts the new server had" "As they were when you went back to the older one. Stop that one yourself first: they use the same ports."
                 own_db_exists || menu_add none "Start fresh" "Leave the old server alone. Stop it yourself before starting this one: they use the same ports."
-                ui_menu "An older openfsd server is on this machine" "Its users can go on with the new server as they are." || return 1
-                case $REPLY_KEY in none*) [ "$REPLY_KEY" = none ] || continue ;; esac
-                W_MIGRATE=''
-                W_NAME=$g_name W_HOST=$g_host W_LOCATION=$g_loc W_LEGACY=$g_legacy W_HTTPS=$g_https W_WEB='' W_FSD='' W_IDLE=''
-                case $REPLY_KEY in
-                own | none) ;;
-                *)
-                    busy "Reading the old server's accounts…"
-                    if ! legacy_look "$REPLY_KEY"; then
-                        ui_msg "Cannot read the old data" "Nothing was changed. $(tail -n 3 "$RUN_LOG")" err
-                        continue
-                    fi
-                    W_MIGRATE=$REPLY_KEY
-                    ;;
-                esac
-                W_SEEN_LEGACY=1
-                wiz_defaults "$pub"
+                n=''
+                [ ${#old[@]} = 0 ] && n=none
+                if ! ui_menu "An older openfsd server is on this machine" "Its users can go on with the new server as they are." "$n"; then
+                    [ -n "$W_MIGRATE" ] || return 1
+                    step=move
+                    continue
+                fi
             fi
+            picked=1
+            case $REPLY_KEY in
+            none?*)
+                ui_msg "Nothing to bring over" "That server kept its accounts in memory only: they are gone when it stops. Start fresh, and stop it yourself first, because both use the same ports."
+                continue
+                ;;
+            esac
+            W_NAME=$g_name W_HOST=$g_host W_LOCATION=$g_loc W_LEGACY=$g_legacy W_HTTPS=$g_https W_DOMAIN=$g_domain W_WEB='' W_FSD='' W_IDLE=''
+            W_MIGRATE='' step=1
+            case $REPLY_KEY in
+            own | none) ;;
+            *)
+                busy "Reading the old server's accounts…"
+                if ! legacy_look "$REPLY_KEY"; then
+                    ui_msg "Cannot read the old data" "Nothing was changed. $(tail -n 3 "$RUN_LOG")" err
+                    step=pick
+                    continue
+                fi
+                W_MIGRATE=$REPLY_KEY step=move
+                ;;
+            esac
+            wiz_defaults "$pub"
+            ;;
+        move)
+            menu_reset
+            n=''
+            [ "${LG["$W_MIGRATE|active"]}" = 1 ] && n="The old server is stopped for less than a minute, not deleted, and started again if anything fails. "
+            menu_add go "Move over now" "${n}You can go back to it later."
+            menu_add change "Change something first" "Name, address, HTTPS, ports, backups and updates, one question at a time."
+            if [ -z "${W_MIGRATE_ARG:-}" ]; then menu_add other "Something else" "Start fresh, or use another server's accounts."; fi
+            menu_add quit "Quit" "The old server goes on as it is."
+            ui_menu "Move your server to the new openfsd" "$(wiz_move_text)" go || return 1
+            case $REPLY_KEY in go) return 0 ;; change) step=1 ;; other) step=pick ;; quit) return 1 ;; esac
+            ;;
+        1)
             if ui_input "Name your server" "Shown to pilots and controllers in their clients and on the website (for example EUROPE or VIRTUAL-OPS)." "$W_NAME" "" v_name; then
                 W_NAME=$REPLY
                 step=2
             else
-                [ "$LG_N" -gt 0 ] && [ -z "${W_MIGRATE_ARG:-}" ] && [ "${W_FRESH:-0}" = 0 ] && { W_SEEN_LEGACY=''; continue; }
-                return 1
+                if [ -n "$W_MIGRATE" ]; then step=move; elif [ -n "$picked" ]; then step=pick; else return 1; fi
             fi
             ;;
         2)
@@ -4124,7 +4193,7 @@ wizard() {
                 menu_add 0 "Encrypted only" "The clients your users have now cannot connect any more until each of them has changed over."
                 ans="Your old server's users connect directly."
             else
-                ans="How clients may connect."
+                ans="You can change this later."
             fi
             ui_menu "How should clients connect?" "$ans" "$W_LEGACY" || { step=2; continue; }
             W_LEGACY=$REPLY_KEY
@@ -4143,19 +4212,14 @@ wizard() {
         5)
             menu_reset
             M_CHECKMODE=1
-            M_CHECK=()
             local fwk
             fwk=$(fw_kind)
-            menu_add backups "Automatic backups" "A copy of the database every 6 hours, the newest 12 kept (in $DATA/backups)."
-            M_CHECK+=("$W_BACKUPS")
-            menu_add autoupd "Automatic updates" "Checks GitHub for new releases every hour and installs one a day after it is published; a release that does not start cleanly is rolled back by itself."
-            M_CHECK+=("$W_AUTOUPD")
+            menu_tick backups "Automatic backups" "A copy of the database every 6 hours, the newest 12 kept (in $DATA/backups)." "$W_BACKUPS"
+            menu_tick autoupd "Automatic updates" "Checks GitHub for new releases every hour and installs one a day after it is published; a release that does not start cleanly is rolled back by itself." "$W_AUTOUPD"
             if [ "$fwk" != none ]; then
-                menu_add firewall "Open the firewall ports ($fwk)" "Opens the ports openfsd needs in this machine's firewall. Cloud firewalls (security groups) are yours to open."
-                M_CHECK+=("$W_FIREWALL")
+                menu_tick firewall "Open the firewall ports ($fwk)" "Opens the ports openfsd needs in this machine's firewall. Cloud firewalls (security groups) are yours to open." "$W_FIREWALL"
             fi
-            menu_add demo "Demo traffic" "20 simulated aircraft fly around Dublin Airport, so you can see it all working. Turn it off later in Configuration."
-            M_CHECK+=("$([ "$W_DEMO" != 0 ] && echo 1 || echo 0)")
+            menu_tick demo "Demo traffic" "20 simulated aircraft fly around Dublin Airport, so you can see it all working. Turn it off later in Configuration." "$([ "$W_DEMO" != 0 ] && echo 1 || echo 0)"
             ui_menu "Extras" "Space turns an item on or off." || { step=4; [ -n "$W_MIGRATE" ] && step=3; continue; }
             local i
             W_DEMO=0
@@ -4178,7 +4242,7 @@ wizard() {
             local summary
             summary="Server name: $W_NAME"$'\n'"Address: $W_HOST"$'\n'"Website: $(web_url)"
             summary+=$'\n'"Clients: $([ "$W_LEGACY" = 1 ] && echo "encrypted (UDP 6810) and classic FSD ($W_FSD, unencrypted)" || echo "encrypted (UDP 6810)")"
-            [ -n "$W_MIGRATE" ] && summary+=$'\n'"Accounts: all ${LG["$W_MIGRATE|accounts"]} of the old server. ${LG["$W_MIGRATE|title"]} $([ "${LG["$W_MIGRATE|active"]}" = 1 ] && echo "is stopped for the change (under a minute), not deleted, and started again if anything fails" || echo "is not deleted")"
+            [ -n "$W_MIGRATE" ] && summary+=$'\n'"Accounts: all ${LG["$W_MIGRATE|accounts"]} of the old server, which is $([ "${LG["$W_MIGRATE|active"]}" = 1 ] && echo "stopped for the change (under a minute), started again if anything fails, and ")not deleted"
             [ -z "$W_MIGRATE" ] && summary+=$'\n'"Administrator: CID 1, $([ -n "$W_ADMIN_PW" ] && echo "the password you chose" || echo "a random password shown at the end")"
             summary+=$'\n'"Backups $([ "$W_BACKUPS" = 1 ] && echo on || echo off), updates $([ "$W_AUTOUPD" = 1 ] && echo automatic || echo manual), firewall $([ "$W_FIREWALL" = 1 ] && echo opened || echo "not changed"), demo traffic $([ "$W_DEMO" != 0 ] && echo on || echo off)"
             ui_menu "Ready" "$summary" go || { step=5; continue; }
@@ -4235,16 +4299,18 @@ sa_old_try_root() {
 }
 # The settings that differ from the old server's
 old_changes() {
-    local n=$1 url=''
-    [ "$W_NAME" = "${LG["$n|ident"]:-}" ] || echo "FSD_SERVER_IDENT=$W_NAME"
-    echo "FSD_SERVER_HOSTNAME=$W_HOST"
-    [ "$W_LOCATION" = "${LG["$n|location"]:-}" ] || echo "FSD_SERVER_LOCATION=$W_LOCATION"
+    local n=$1 url='' v
+    [ "$W_NAME" = "${LG["$n|ident"]:-}" ] || printf 'FSD_SERVER_IDENT=%s\0' "$W_NAME"
+    printf 'FSD_SERVER_HOSTNAME=%s\0' "$W_HOST"
+    [ "$W_LOCATION" = "${LG["$n|location"]:-}" ] || printf 'FSD_SERVER_LOCATION=%s\0' "$W_LOCATION"
     case $W_HTTPS in caddy) url=https://$W_DOMAIN ;; keep) url=${LG["$n|url"]:-} ;; esac
-    echo "API_SERVER_BASE_URL=$url" # empty: taken from each request
+    printf 'API_SERVER_BASE_URL=%s\0' "$url" # empty: taken from each request
+    v=${LG["$n|motd"]:-} # version 0.1 had it in its environment
+    [ -z "$v" ] || printf 'WELCOME_MESSAGE=%s\0' "$v"
 }
 sa_old_import() {
     local -a ch
-    mapfile -t ch < <(old_changes "$1")
+    mapfile -d '' -t ch < <(old_changes "$1")
     root_fn legacy_import "$1" "${ch[@]}"
 }
 sa_old_retire() { root_fn legacy_retire; }
@@ -4385,22 +4451,19 @@ setup_summary_text() {
     printf '  %-16s %s\n' "Open ports" "${ports# }"
     printf '  %-16s %s\n' "" "${C_D}also in your cloud provider's firewall, if it has one${C_0}"
     [ -n "$W_MIGRATE" ] && [ -f "$OLDD/parts" ] && printf '  %-16s %s\n' "The old server" "is stopped, with its data as it was. Back to it: ${C_ACC}sudo openfsdctl legacy-rollback${C_0}"
+    if [ -n "$W_MIGRATE" ] && [ "${LG["$W_MIGRATE|src"]}" = mysql ]; then # on one line, to copy
+        printf '\n  %s\n\n%s\n' "${C_WARN}Tell your members${C_0}, whose separate website password no longer works. For example:" \
+            "Our server was updated. On its website, please sign in with your CID and the password you use in your pilot or controller client. The separate website password no longer works. Nothing else changes for you."
+    fi
     printf '\n  %s\n' "Manage it any time with ${C_ACC}sudo openfsdctl${C_0}."
 }
 
 cmd_setup() { # the interactive setup on an installed node
     ui_start || die "the setup needs a terminal; see openfsdctl help for flags"
     if ! root_fn legacy_settle >"${RUN:=$(mktemp -d)}/settle" 2>&1; then ui_stop; cat "$RUN/settle"; return 1; fi
-    if ! wiz_welcome || ! wizard; then ui_stop; echo "Nothing was changed."; return 1; fi
+    if ! wizard welcome; then ui_stop; echo "Nothing was changed."; return 1; fi
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
     if setup_apply; then
-        local -a lines
-        mapfile -t lines < <(setup_summary_text)
-        UI_TITLE="Done"
-        UI_BODY=("${lines[@]}")
-        UI_HINT="press any key"
-        ui_draw
-        ui_key
         ui_stop
         setup_summary_text
     else
@@ -5053,7 +5116,6 @@ console() {
         logs) scr_logs ;;
         share) scr_share ;;
         setup)
-            W_SEEN_LEGACY='' W_MIGRATE=''
             root_fn legacy_settle >>"${RUN_LOG:-/dev/null}" 2>&1
             if wizard; then
                 if setup_apply; then ui_msg "Setup" "Applied." ok; else ui_start; ui_msg "Setup" "A step failed; what was there before still runs. Details: $RUN_LOG" err; fi
@@ -5173,7 +5235,7 @@ MSG
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsd-install.XXXXXX)}
     [ "$UI_TTY" = 1 ] && ui_start
 
-    if installed && [ -z "$I_BUNDLE" ] && [ "$nostart" = 0 ] && [ "$UI_TTY" = 1 ] && [ -z "${W_MIGRATE_ARG:-}" ]; then
+    if installed && [ -z "$I_BUNDLE" ] && [ "$nostart" = 0 ] && [ "$UI_TTY" = 1 ] && [ -z "${W_MIGRATE_ARG:-}" ] && ! went_back; then
         menu_reset
         menu_add console "Open the console" "Manage this server."
         menu_add update "Update openfsd" "Check for a newer release and install it (with automatic rollback)."
@@ -5224,17 +5286,13 @@ MSG
     if [ "$nostart" = 1 ]; then ui_stop; log "installed (not started)"; return 0; fi
 
     if [ "$UI_TTY" = 1 ]; then
-        if ! wiz_welcome || ! wizard; then
+        if ! wizard welcome; then
             ui_stop
+            [ "$LG_N" = 0 ] || echo "The older server was not touched."
             echo "openfsd is installed but not started. Run: sudo openfsdctl setup"
             return 0
         fi
         if setup_apply; then
-            local -a lines
-            mapfile -t lines < <(setup_summary_text)
-            UI_TITLE="Done" UI_BODY=("${lines[@]}") UI_HINT="press any key"
-            ui_draw
-            ui_key
             ui_stop
             setup_summary_text
         else

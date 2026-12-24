@@ -16,8 +16,9 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
 /* One pointer cell (oan_hook_pointer). real as in oan_target; *was: what it held, when it was replaced now. */
 int oan_hook_cell(void *cell, oan_fn detour, void *original, int kind, oan_fn refuse, void *real, const void **was);
 /* Are the hooks still there? Called about once a second by one thread.
- * 0; or 1 when the client's own function runs again instead of one, each told
- * once: *name is the target's, *gate says what it was. */
+ * 0; or 1 when the client's own function runs again instead of one: *name is
+ * the target's, *gate says what it was. A pass is told once, a gate each time:
+ * the client has to end. */
 int oan_hooks_look(const char **name, int *gate);
 /* One inline hook at a known address, a pass (the library's own). */
 int oan_hook_function(void *fn, oan_fn detour, void *original);
