@@ -25,6 +25,7 @@
 #define GCS_START_S 60.0     /* how long a start may take before the row says so */
 #define GCS_SLOW_S 15.0      /* and before it says that the first one can take longer */
 #define GCS_FRESH_ERR_S 600.0 /* a failure is worth showing this long */
+#define GCS_END_S 3.0        /* an adapter that said why it ends is given this long to end */
 #define GCS_EXIT_UNSUPPORTED 3 /* the contract's exit code: this build of the client is not supported */
 
 #define GCS_SAY_MAX 520u /* what an adapter says is cut to this, the final 0 included */

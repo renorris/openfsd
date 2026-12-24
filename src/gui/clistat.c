@@ -285,6 +285,11 @@ void gcs_decide(const gcs_in *in, gcs_out *out)
         }
         return;
     }
+    /* it has said why it ends, and which kind of end that is comes a moment later: its exit code */
+    if (mine && ended && in->alive && !in->seen && f->error[0] && f->age <= GCS_END_S) {
+        starting(in, out, &s);
+        return;
+    }
     /* its program may end at once and leave the status to the adapter in the client */
     if (mine && !ended && !in->seen && in->exit_code <= 0 && in->since_start < GCS_START_S) {
         starting(in, out, &s);

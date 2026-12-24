@@ -672,6 +672,26 @@ static void test_rows(void)
     in.file.have = 0;
     ROW(GCS_FAILED, 1, "vPilot did not start (the adapter ended with code 4)");
 
+    T_CASE("gui clients: it said why it ends, and its exit code is still to come");
+    in = row("vpilot");
+    in.installed = "1.0.0";
+    in.version = "3.13.0";
+    in.since_start = 1.0;
+    in.alive = 1;
+    T_EQ_INT(status(&in.file, "{\"stopped\":true,\"error\":\"The adapter works with vPilot 3.12.1.\"}"), 0);
+    in.file.age = 0.0;
+    ROW(GCS_STARTING, 0, "Starting vPilot\xe2\x80\xa6");
+    in.file.age = 3.5; /* it hangs: what it said is all there is */
+    in.since_start = 4.5;
+    ROW(GCS_FAILED, 1, "The adapter works with vPilot 3.12.1.");
+    in.file.age = 0.0;
+    in.alive = 0;
+    in.exit_code = 4;
+    ROW(GCS_FAILED, 1, "The adapter works with vPilot 3.12.1.");
+    in.exit_code = GCS_EXIT_UNSUPPORTED;
+    ROW(GCS_UNSUPPORTED, 1,
+        "The adapter works with vPilot 3.12.1. A new adapter installs by itself as soon as there is one.");
+
     T_CASE("gui clients: a version that is not supported");
     in = row("vpilot");
     in.installed = "1.0.0";
