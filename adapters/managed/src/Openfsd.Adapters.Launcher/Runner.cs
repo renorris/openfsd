@@ -180,16 +180,8 @@ namespace Openfsd.Adapters.Launcher
         // finalizer. Unloading its domain would take seconds and run them all, and some clients crash in theirs.
         private void Stop(string why)
         {
-            bool tell = !o.NoDialogs;
-            o.NoDialogs = true;
-            int rc = Program.Fail(o, client, Program.ExitAdapter, why);
-            if (tell)
-            {
-                // The client's windows are hidden and its gates are shut, but it still runs: not for long.
-                var box = new Thread(() => MessageBox.Show(why, "openfsd for " + client.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning)) { IsBackground = true };
-                box.Start();
-                box.Join(30000);
-            }
+            o.NoDialogs = true; // while a message box is open, the client's code would go on
+            int rc = Program.Fail(o, client, Program.ExitAdapter, why); // the log, status.json and standard error
             TerminateProcess(GetCurrentProcess(), (uint)rc);
         }
 
