@@ -348,7 +348,8 @@ paths:
         `POST /api/v1/config/resetsecretkey` to replace it with a random one (v1.0 accepted any key,
         which let a stolen administrator token install a known secret and forge tokens). Every pair
         is checked before any is applied: `FSD_SERVER_IDENT`, `FSD_SERVER_HOSTNAME` and
-        `FSD_SERVER_LOCATION` are one line without `:`; `WELCOME_MESSAGE` may span lines;
+        `FSD_SERVER_LOCATION` are one line without `:`, the host name also without spaces and `/`;
+        `WELCOME_MESSAGE` may span lines;
         `API_SERVER_BASE_URL` is empty or an `http://`/`https://` URL. Anything else is a `400`.
       security: [{ bearer: [] }]
       requestBody:
