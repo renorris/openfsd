@@ -10,7 +10,7 @@
  *   | * Demo       |  ACCOUNT    Jane Doe, CID 1000003     Change   |
  *   |   Home       |  YOUR CLIENTS                                  |
  *   | + Add        |    vPilot 3.12.1            [Fly with vPilot]  |
- *   |              |    EuroScope 3.2.9 [Control with EuroScope]    |
+ *   |              |    EuroScope 3.2.14 [Control with EuroScope]   |
  *   +--------------+  TRAFFIC MAP    [OBS1] [Open map]              |
  *   | Updates and  |  CONNECTION     peer to peer off      Change   |
  *   | adapters     |                                                |
