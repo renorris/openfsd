@@ -89,8 +89,8 @@ sign-in stays as it was.
 (*Fly with vPilot*, *Control with VRC*). *Show all* lists the others too, and *Choose its folder* finds
 one that is installed somewhere unusual. The button installs the client's
 [adapter](adapters.md) if it is not here yet, then starts the client with this network and account.
-A line under the client follows it: getting the adapter, starting, open and waiting for you to
-connect, online with its callsign, reconnecting, or what went wrong. It also says when openfsd does
+A line under the client follows it: getting the adapter, starting, a set-up of the client's own that
+you have to finish first, open and waiting for you to connect, online with its callsign, reconnecting, or what went wrong. It also says when openfsd does
 not work with a client, or with its version, yet. The launcher looks for a client only where its
 installer puts it: Windows' list of installed programs and the usual folders. Each adapter keeps its
 state (its own device key, resume state, log and `status.json`) in a folder with its id in the settings

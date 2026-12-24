@@ -458,6 +458,50 @@ static void test_rows(void)
     in.why = "the download was damaged";
     ROW(GCS_FAILED, 1, "Couldn't get the vPilot adapter: the download was damaged");
 
+    T_CASE("gui clients: a set-up of the client's own first");
+    in = row("swift");
+    in.installed = "1.0.0";
+    in.alive = 1;
+    in.since_start = 1000.0; /* no time limit */
+    T_EQ_INT(status(&in.file, "{\"online\":false,\"stopped\":false,\"preparing\":true,\"message\":\"Finish  it\\u0000\"}"), 0);
+    T_EQ_INT(status(&in.file, "{\"online\":false,\"stopped\":false,\"preparing\":true,"
+                              "\"message\":\" Finish\\n\\u0007the \\u0085 set-up\\u007f. \"}"), 0);
+    ROW(GCS_PREPARING, 0, "Finish the set-up .");
+    in.file.age = 100.0; /* the computer slept: still, while its process is there */
+    ROW(GCS_PREPARING, 0, "Finish the set-up .");
+    T_EQ_INT(gcs_live(&in.file, 1), 1);
+    T_EQ_INT(gcs_live(&in.file, 0), 0);
+    in.file.age = 0.0;
+    in.alive = 0; /* started by an openfsd client before this one */
+    in.since_start = -1.0;
+    ROW(GCS_PREPARING, 0, "Finish the set-up .");
+    T_EQ_INT(status(&in.file, "{\"stopped\":false,\"preparing\":true}"), 0);
+    ROW(GCS_PREPARING, 0, "Finish the set-up of swift that is open: it starts after that");
+    T_EQ_INT(status(&in.file, "{\"stopped\":true,\"preparing\":true,\"message\":\"x\"}"), 0);
+    ROW(GCS_READY, 1, "");
+    {
+        /* a text of any length: cut between characters, never through one */
+        static const char head[] = "{\"preparing\":true,\"message\":\"";
+        char z[3000];
+        size_t n, k;
+        for (n = 0; n < 4; n++) {
+            gcs_file f;
+            char *p = z;
+            memset(&f, 0, sizeof f);
+            memcpy(p, head, sizeof head - 1u);
+            p += sizeof head - 1u;
+            for (k = 0; k < n; k++)
+                *p++ = 'a';
+            for (k = 0; k < 800; k++, p += 3)
+                memcpy(p, "\xe2\x82\xac", 3); /* the euro sign: three bytes */
+            memcpy(p, "\"}", 3);
+            T_EQ_INT(status(&f, z), 0);
+            k = strlen(f.message);
+            T_ASSERT(f.preparing && k < GCS_SAY_MAX && k > GCS_SAY_MAX - 8u);
+            T_EQ_STR(f.message + k - 6, "\xe2\x82\xac...");
+        }
+    }
+
     T_CASE("gui clients: a start");
     in = row("vpilot");
     in.installed = "1.0.0";
@@ -528,10 +572,15 @@ static void test_rows(void)
         "This copy of vPilot has been changed, and openfsd starts only the original: install vPilot 3.12.1 again from "
         "its own website");
 
-    in.version = "3.13.0"; /* the list does not say: the adapter's own words */
-    in.supports = "";
+    in.version = "3.13.0"; /* another version: the adapter's own words, when it said any */
     T_EQ_INT(status(&in.file, "{\"stopped\":true,\"error\":\"The adapter works with vPilot 3.12.1.\"}"), 0);
     in.file.age = 0.0;
+    ROW(GCS_UNSUPPORTED, 1,
+        "The adapter works with vPilot 3.12.1. A new adapter installs by itself as soon as there is one.");
+    in.looking = 1;
+    ROW(GCS_UNSUPPORTED, 0, "The adapter works with vPilot 3.12.1. Looking for a newer adapter\xe2\x80\xa6");
+    in.looking = 0;
+    in.supports = "";
     ROW(GCS_UNSUPPORTED, 1,
         "The adapter works with vPilot 3.12.1. A new adapter installs by itself as soon as there is one.");
     in.file.age = 60.0; /* from before this start: not about it */
@@ -668,6 +717,7 @@ static void test_contract(void)
     T_ASSERT(f.have && f.client_connected && f.online && !f.reconnecting && !f.stopped);
     T_EQ_STR(f.callsign, "EIN123");
     T_EQ_STR(f.error, "");
+    T_ASSERT(!f.preparing && f.message[0] == '\0');
     buf_free(&b);
     buf_init(&b, 4096);
     memset(&st, 0, sizeof st);
@@ -676,6 +726,45 @@ static void test_contract(void)
     T_ASSERT(f.stopped && !f.online);
     T_EQ_STR(f.error, "It says \"no\".");
     buf_free(&b);
+
+    /* a program of the client's own runs first */
+    buf_init(&b, 4096);
+    oan_status_json(&b, &st, 0, "", "Finish the \"first set-up\": the client starts after it.");
+    T_EQ_INT(gcs_parse(&f, (const char *)b.p, b.len), 0);
+    T_ASSERT(f.preparing && !f.stopped && gcs_live(&f, 1));
+    T_EQ_STR(f.message, "Finish the \"first set-up\": the client starts after it.");
+    buf_free(&b);
+
+    /* what it says about a version it does not know shows whole, with a long sentence of the product's own */
+    {
+        static const oan_build builds[3] = {{.version = "3.11.2.100"}, {.version = "3.12.0.200"}, {.version = "3.12.1.300"}};
+        static const char own[] = "You can get a version that works from the client's own website, under downloads for "
+                                  "older versions; take the one for all users, and start it once by itself before you "
+                                  "start it here, so that it can finish its own set-up on this computer.";
+        oan_product p = prod;
+        char text[900];
+        gcs_in in;
+        gcs_out out;
+        p.name = "Example Radar Client";
+        p.builds = builds;
+        p.nbuilds = 3;
+        p.unsupported = own;
+        oan_unsupported_text(&p, text, sizeof text);
+        T_ASSERT(strlen(text) > 400 && strstr(text, own) != NULL);
+        buf_init(&b, 4096);
+        oan_status_json(&b, &st, 1, text, NULL);
+        in = row("vrc");
+        in.version = "3.13.0";
+        T_EQ_INT(gcs_parse(&in.file, (const char *)b.p, b.len), 0);
+        T_EQ_STR(in.file.error, text);
+        in.installed = "1.0.0";
+        in.exit_code = OAN_EXIT_UNSUPPORTED;
+        in.since_start = 1.0;
+        gcs_decide(&in, &out);
+        T_EQ_INT(out.state, GCS_UNSUPPORTED);
+        T_EQ_STR(out.text, text);
+        buf_free(&b);
+    }
 }
 
 void suite_gui_clients(void)

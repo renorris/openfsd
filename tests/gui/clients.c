@@ -32,6 +32,7 @@ static const char *state_name(int st)
     case GCS_READY: return "ready";
     case GCS_WORKING: return "working";
     case GCS_STARTING: return "starting";
+    case GCS_PREPARING: return "preparing";
     case GCS_RUNNING: return "running";
     case GCS_ONLINE: return "online";
     case GCS_UNSUPPORTED: return "unsupported";
@@ -46,14 +47,16 @@ int main(int argc, char **argv)
     gcs_out row[GAD_COUNT];
     gset_net n;
     char pw[128], why[200], last[sizeof row[0].text + 16];
-    uint64_t cid, most = 30;
+    uint64_t cid, most = 30, speed = 1;
     long long t0 = loop_now_ms();
     gadc *ch;
     gcl *c;
-    int i, which, begun = 0;
+    int i, which, begun = 0, busy, tried = -1;
     if (argc < 5 || (i = gad_index(argv[2])) < 0 || slice_to_u64(slice_cstr(argv[4]), 10, &cid) != 0 ||
-        (argc > 5 && slice_to_u64(slice_cstr(argv[5]), 10, &most) != 0)) {
-        fputs("usage: clients-test DIR ID LINK CID [SECONDS] < password\n", stderr);
+        (argc > 5 && slice_to_u64(slice_cstr(argv[5]), 10, &most) != 0) ||
+        (argc > 6 && slice_to_u64(slice_cstr(argv[6]), 10, &speed) != 0)) {
+        /* SPEED: the launcher's clock runs that much faster, to try its time limits */
+        fputs("usage: clients-test DIR ID LINK CID [SECONDS [SPEED]] < password\n", stderr);
         return 2;
     }
     pw[0] = '\0';
@@ -74,7 +77,7 @@ int main(int argc, char **argv)
     }
     last[0] = '\0';
     for (;;) {
-        double now = (double)(loop_now_ms() - t0) / 1000.0;
+        double now = (double)(loop_now_ms() - t0) / 1000.0 * (double)speed;
         char line[sizeof last];
         int ev = gcl_poll(c, &n, now, row, &which);
         gadc_step(ch, now);
@@ -86,11 +89,17 @@ int main(int argc, char **argv)
         }
         if (ev == GCL_ONLINE)
             puts("(online with this account)");
-        begun |= row[i].state == GCS_STARTING || row[i].state == GCS_RUNNING || row[i].state == GCS_ONLINE;
-        if (row[i].state != GCS_STARTING && row[i].state != GCS_RUNNING && row[i].state != GCS_ONLINE &&
-            (begun || now > 1.0))
+        busy = row[i].state == GCS_STARTING || row[i].state == GCS_PREPARING || row[i].state == GCS_RUNNING ||
+               row[i].state == GCS_ONLINE;
+        begun |= busy;
+        if (row[i].state != tried && busy) { /* a second --launch in every state: it must start nothing */
+            tried = row[i].state;
+            printf("again while %s: %s\n", state_name(tried),
+                   row[i].enabled ? "the button is on" : gcl_start(c, i, &n, pw, now, why, sizeof why) != 0 ? why : "started");
+        }
+        if (!busy && (begun || now > 1.0))
             break;
-        if (now > (double)most)
+        if (now > (double)most * (double)speed)
             break;
         thread_sleep_ms(20);
     }

@@ -82,7 +82,14 @@ openfsd-ID.exe --join LINK --cid N [--name NAME] [--password-stdin]
 
 `client_connected` is true once the user has connected in the client, and `online` once the network
 has accepted the session. The last write has `"stopped":true`, with the reason in `error` when it did
-not end well. The text in `error` is shown to the user as it is. An adapter may add fields.
+not end well. An adapter may add fields.
+
+Some clients have a program of their own to run once, such as a first set-up. While that is open and
+the client waits for it, the file has `"preparing":true` and a sentence for the user in `message`; at
+all other times both are absent. There is no time limit on this.
+
+The openfsd client shows `error` and `message` as one line of plain text, up to about 500 bytes. It
+starts nothing while a client is open or being prepared.
 
 | Exit code | Meaning |
 |---|---|

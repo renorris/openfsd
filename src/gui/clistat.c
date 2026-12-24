@@ -10,12 +10,54 @@
 #include "core/slice.h"
 #include "gui/model.h"
 
+/* The bytes of the character at p, or 0: not UTF-8. */
+static size_t char_len(const unsigned char *p)
+{
+    size_t m = p[0] < 0x80u ? 1u : p[0] < 0xc2u ? 0u : p[0] < 0xe0u ? 2u : p[0] < 0xf0u ? 3u : p[0] < 0xf5u ? 4u : 0u, k;
+    for (k = 1; k < m; k++)
+        if ((p[k] & 0xc0u) != 0x80u) /* the final 0 too */
+            return 0;
+    return m;
+}
+
+/* What an adapter says, as one line of plain text, cut at the end of a
+ * character. */
+static void say(const json_tok *t, char out[GCS_SAY_MAX], const char *unreadable)
+{
+    char z[4096]; /* as long as a whole status file */
+    const unsigned char *p = (const unsigned char *)z;
+    size_t n = 0, m;
+    if (json_string(t, z, sizeof z) != 0) {
+        memcpy(out, unreadable, strlen(unreadable) + 1u);
+        return;
+    }
+    for (; *p; p += m > 0 ? m : 1u) {
+        m = char_len(p);
+        if (m == 0)
+            continue;
+        if (*p <= 0x20u || *p == 0x7fu || (*p == 0xc2u && p[1] < 0xa0u)) { /* controls and spaces: one space */
+            if (n > 0 && out[n - 1u] != ' ' && n + 4u < GCS_SAY_MAX)
+                out[n++] = ' ';
+            continue;
+        }
+        if (n + m + 4u > GCS_SAY_MAX) {
+            memcpy(out + n, "...", 3u);
+            n += 3u;
+            break;
+        }
+        memcpy(out + n, p, m);
+        n += m;
+    }
+    while (n > 0 && out[n - 1u] == ' ')
+        n--;
+    out[n] = '\0';
+}
+
 int gcs_parse(gcs_file *f, const char *text, size_t n)
 {
     json_tok t[64];
     int nt = json_parse(slice_make(text, n), t, (int)(sizeof t / sizeof t[0])), k;
     double age = f->age;
-    char err[1024];
     memset(f, 0, sizeof *f);
     f->age = age;
     if (nt <= 0 || t[0].kind != JSON_OBJECT)
@@ -31,17 +73,12 @@ int gcs_parse(gcs_file *f, const char *text, size_t n)
         (void)json_bool(&t[k], &f->stopped);
     if ((k = json_get(t, 0, "callsign")) >= 0 && json_string(&t[k], f->callsign, sizeof f->callsign) != 0)
         f->callsign[0] = '\0';
-    if ((k = json_get(t, 0, "error")) >= 0) {
-        gm_str s;
-        if (json_string(&t[k], err, sizeof err) != 0)
-            memcpy(err, "It stopped with an error.", sizeof "It stopped with an error.");
-        /* one line, and only what can be shown */
-        for (k = 0; err[k]; k++)
-            if ((unsigned char)err[k] < 0x20)
-                err[k] = ' ';
-        gm_str_init(&s, f->error, sizeof f->error);
-        gm_str_text(&s, err, strlen(err));
-    }
+    if ((k = json_get(t, 0, "error")) >= 0)
+        say(&t[k], f->error, "It stopped with an error.");
+    if ((k = json_get(t, 0, "preparing")) >= 0)
+        (void)json_bool(&t[k], &f->preparing);
+    if ((k = json_get(t, 0, "message")) >= 0)
+        say(&t[k], f->message, "");
     return 0;
 }
 
@@ -91,10 +128,12 @@ static void unsupported(gm_str *s, const gcs_in *in, const char *said)
         gm_str_puts(s, " again from its own website");
         return;
     }
-    if (in->supports[0] == '\0' && said[0]) { /* only the adapter knows which versions are */
+    if (said[0]) { /* the adapter's own words: they may say where to get a version that works */
         gm_str_puts(s, said);
-        gm_str_putc(s, ' ');
-        gm_str_puts(s, in->looking ? "Looking for a newer adapter\xe2\x80\xa6" : more);
+        if (in->looking || strstr(said, "by itself") == NULL) { /* some end with that themselves */
+            gm_str_putc(s, ' ');
+            gm_str_puts(s, in->looking ? "Looking for a newer adapter\xe2\x80\xa6" : more);
+        }
         return;
     }
     named(s, in);
@@ -107,6 +146,11 @@ static void unsupported(gm_str *s, const gcs_in *in, const char *said)
     }
     gm_str_puts(s, ". ");
     gm_str_puts(s, in->looking ? "Looking for a newer adapter\xe2\x80\xa6" : more);
+}
+
+int gcs_live(const gcs_file *f, int proc)
+{
+    return f->have && !f->stopped && (f->age <= GCS_STALE_S || (f->preparing && proc));
 }
 
 size_t gcs_args(const char **argv, size_t cap, const gset_net *n, const char *cid, const char *state,
@@ -162,6 +206,17 @@ void gcs_decide(const gcs_in *in, gcs_out *out)
     gm_str_puts(&b, in->a->kind == GAD_ATC ? "Control with " : "Fly with ");
     gm_str_puts(&b, name);
 
+    if (f->preparing && !f->online && gcs_live(f, in->alive)) {
+        out->state = GCS_PREPARING;
+        if (f->message[0]) {
+            gm_str_puts(&s, f->message);
+        } else {
+            gm_str_puts(&s, "Finish the set-up of ");
+            gm_str_puts(&s, name);
+            gm_str_puts(&s, " that is open: it starts after that");
+        }
+        return;
+    }
     if (fresh) {
         if (f->online) {
             out->state = GCS_ONLINE;

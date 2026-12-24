@@ -454,6 +454,7 @@ static struct nk_color client_color(int st)
     case GCS_ONLINE: return GW_OK;
     case GCS_WORKING:
     case GCS_STARTING:
+    case GCS_PREPARING:
     case GCS_RUNNING:
     case GCS_UNSUPPORTED: return GW_WARN;
     case GCS_FAILED: return GW_ERR;

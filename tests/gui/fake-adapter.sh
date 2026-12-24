@@ -13,6 +13,8 @@
 #   unsupported  exit code 3 at once, as for a build of the client it does not know
 #   crash        exit code 4 without a word
 #   wrong        the server refuses the account
+#   prepare      a program of the client's own is open for three seconds first, then as run
+#   prepare-no   the same, but then exit code 3
 # It writes its command line to FAKE_DIR/<id>.args and "password" or "none"
 # to FAKE_DIR/<id>.pw: whether it was given one, never the password.
 set -u
@@ -57,6 +59,20 @@ wrong)
     sleep 1
     say false false "" true "The server refused the account: wrong CID or password."
     exit 0
+    ;;
+esac
+case $mode in
+prepare*)
+    for i in 1 2 3; do
+        printf '{"client_connected":false,"online":false,"stopped":false,"preparing":true,"message":"%s","error":""}' \
+            "Finish the set-up of $id\u0007\n that is open." >"$state/status.json.new" &&
+            mv -f "$state/status.json.new" "$state/status.json"
+        sleep 1
+    done
+    if [ "$mode" = prepare-no ]; then
+        say false false "" true "This version of $id is not supported yet. The adapter works with $id 1.0."
+        exit 3
+    fi
     ;;
 esac
 say false false "" false ""

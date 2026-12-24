@@ -816,7 +816,8 @@ static void clients_poll(launcher *a, double now)
     }
     for (i = 0; i < GAD_COUNT; i++) {
         const gad_found *f = gcl_found(a->cl, i);
-        l->cl[i].found = f->found || row[i].state == GCS_ONLINE || row[i].state == GCS_RUNNING;
+        l->cl[i].found = f->found || row[i].state == GCS_ONLINE || row[i].state == GCS_RUNNING ||
+                         row[i].state == GCS_PREPARING;
         memcpy(l->cl[i].version, f->version, sizeof l->cl[i].version);
         memcpy(l->cl[i].dir, f->dir, sizeof l->cl[i].dir);
         l->cl[i].st = row[i];

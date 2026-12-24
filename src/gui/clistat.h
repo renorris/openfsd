@@ -8,7 +8,9 @@
  *
  * The status file (docs/adapters.md "The launch contract") is one JSON
  * object an adapter rewrites every second. Read here: client_connected,
- * online, reconnecting, callsign, stopped, error.
+ * online, reconnecting, callsign, stopped, error, and preparing with message:
+ * a program of the client's own, its first set-up say, is open and has to end
+ * before the client starts. Both texts are for the user, and untrusted.
  */
 #ifndef OPENFSD_GUI_CLISTAT_H
 #define OPENFSD_GUI_CLISTAT_H
@@ -24,12 +26,14 @@
 #define GCS_FRESH_ERR_S 600.0 /* a failure is worth showing this long */
 #define GCS_EXIT_UNSUPPORTED 3 /* the contract's exit code: this build of the client is not supported */
 
+#define GCS_SAY_MAX 520u /* what an adapter says is cut to this, the final 0 included */
+
 typedef struct {
     int have;   /* there is one, and it parses */
     double age; /* seconds since it was written */
-    int client_connected, online, reconnecting, stopped;
+    int client_connected, online, reconnecting, stopped, preparing;
     char callsign[16];
-    char error[200];
+    char error[GCS_SAY_MAX], message[GCS_SAY_MAX]; /* one line of plain text */
 } gcs_file;
 
 /* An adapter's arguments after its program (docs/adapters.md "The launch
@@ -41,6 +45,10 @@ size_t gcs_args(const char **argv, size_t cap, const gset_net *n, const char *ci
 
 /* 0, or -1 (not a status; f->have is 0). The age is the caller's. */
 int gcs_parse(gcs_file *f, const char *text, size_t n);
+/* The file is of a client that is open or being prepared; proc: the process
+ * this launcher started for it still runs. A preparation has no time limit
+ * while it does: the user may be reading a licence. */
+int gcs_live(const gcs_file *f, int proc);
 
 enum {
     GCS_ABSENT = 0,  /* the client is not on this computer */
@@ -48,6 +56,7 @@ enum {
     GCS_READY,       /* one press away (the adapter may still have to come) */
     GCS_WORKING,     /* the adapter is being downloaded */
     GCS_STARTING,
+    GCS_PREPARING,   /* a program of the client's own is open first */
     GCS_RUNNING,     /* the client runs, not online */
     GCS_ONLINE,
     GCS_UNSUPPORTED, /* this version of the client is not supported yet */
@@ -77,7 +86,7 @@ typedef struct {
 
 typedef struct {
     int state;       /* GCS_* */
-    char text[320];  /* the line under the name */
+    char text[GCS_SAY_MAX + 100u]; /* the line under the name */
     char button[48]; /* "Fly with vPilot" */
     int enabled;
 } gcs_out;

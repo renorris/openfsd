@@ -132,11 +132,29 @@ static int state_path(const gcl *c, int i, const char *leaf, char *out, size_t c
     return n < 0 || (size_t)n >= cap ? -1 : 0;
 }
 
+static void read_status(const gcl *c, int i, gcs_file *f)
+{
+    char path[GFT_PATH], text[4096];
+    double age = 0.0;
+    size_t n;
+    FILE *fp;
+    memset(f, 0, sizeof *f);
+    if (state_path(c, i, "status.json", path, sizeof path) != 0 || plat_age_s(path, &age) != 0 ||
+        (fp = plat_fopen(path, "rb")) == NULL)
+        return;
+    n = fread(text, 1, sizeof text, fp);
+    fclose(fp);
+    f->age = age;
+    if (n > 0 && n < sizeof text)
+        (void)gcs_parse(f, text, n);
+}
+
 int gcl_start(gcl *c, int i, const gset_net *n, const char *password, double now, char *why, size_t cap)
 {
     const gad_info *a = gad_at((size_t)i);
     one *k = &c->cl[i];
     gadc_view v;
+    gcs_file was;
     char prog[GFT_PATH], state[GFT_PATH], status[GFT_PATH], cid[16], name[64], pw[130], reason[160], network[65];
     const char *argv[32];
     size_t m = 0, len;
@@ -147,6 +165,12 @@ int gcl_start(gcl *c, int i, const gset_net *n, const char *password, double now
     }
     if (gadc_program(c->ch, i, prog, sizeof prog, reason, sizeof reason) != 0) {
         snprintf(why, cap, "Cannot start %s: %s.", a->name, reason);
+        return -1;
+    }
+    read_status(c, i, &was);
+    if (gcs_live(&was, k->proc != NULL) ||
+        (k->proc != NULL && !k->seen && now - k->started < GCS_START_S)) { /* a second --launch, say */
+        snprintf(why, cap, "%s is open already.", a->name);
         return -1;
     }
     if (state_path(c, i, "", state, sizeof state) != 0 || state_path(c, i, "status.json", status, sizeof status) != 0 ||
@@ -203,23 +227,6 @@ int gcl_account(const gcl *c, int i, char network[65], uint32_t *cid)
 }
 
 /* ---- following ---------------------------------------------------------------------- */
-
-static void read_status(const gcl *c, int i, gcs_file *f)
-{
-    char path[GFT_PATH], text[4096];
-    double age = 0.0;
-    size_t n;
-    FILE *fp;
-    memset(f, 0, sizeof *f);
-    if (state_path(c, i, "status.json", path, sizeof path) != 0 || plat_age_s(path, &age) != 0 ||
-        (fp = plat_fopen(path, "rb")) == NULL)
-        return;
-    n = fread(text, 1, sizeof text, fp);
-    fclose(fp);
-    f->age = age;
-    if (n > 0 && n < sizeof text)
-        (void)gcs_parse(f, text, n);
-}
 
 /* "Not supported" is known: is there a newer adapter? 1 once it is installed. */
 static int look_newer(gcl *c, int i, const gadc_view *v)
@@ -279,11 +286,15 @@ int gcl_poll(gcl *c, const gset_net *shown, double now, gcs_out row[GAD_COUNT], 
         in.percent = v.percent;
         in.why = v.state == GADC_FAILED ? v.why : "";
         read_status(c, i, &in.file);
-        in.since_start = k->started >= 0.0 ? now - k->started : -1.0;
         in.alive = k->proc != NULL;
         in.exit_code = k->exit_code;
-        if (in.file.have && !in.file.stopped && in.file.age <= GCS_STALE_S)
-            k->seen = 1;
+        if (gcs_live(&in.file, in.alive)) {
+            if (!in.file.preparing)
+                k->seen = 1;
+            else if (k->started >= 0.0)
+                k->started = now; /* the client itself starts after this */
+        }
+        in.since_start = k->started >= 0.0 ? now - k->started : -1.0;
         in.seen = k->seen;
         in.looking = k->looking;
         in.on = k->started >= 0.0 && shown != NULL && (strcmp(k->network, net) != 0 || k->cid != shown->cid)

@@ -19,7 +19,7 @@ adapter() {
     echo 1.0.0 >"$t/adapters/$1/current"
     echo "$1 C:\\Clients\\$1|2.0" >>"$t/find"
 }
-run() { echo "${3-secret word}" | "$here/build/clients-test" "$t/cfg" "$1" "$link" 1000003 "${2:-10}" >"$t/log" 2>&1 || true; }
+run() { echo "${3-secret word}" | "$here/build/clients-test" "$t/cfg" "$1" "$link" 1000003 "${2:-10}" "${4:-1}" >"$t/log" 2>&1 || true; }
 has() { checks=$((checks + 1)); grep -qF -- "$2" "${3:-$t/log}" || { echo "FAIL $1: no \"$2\" in"; sed 's/^/    /' "${3:-$t/log}"; fails=$((fails + 1)); }; }
 hasnt() { checks=$((checks + 1)); ! grep -qF -- "$2" "${3:-$t/log}" || { echo "FAIL $1: \"$2\" in"; sed 's/^/    /' "${3:-$t/log}"; fails=$((fails + 1)); }; }
 adapter vrc openfsd-vrc.exe
@@ -43,12 +43,32 @@ echo crash >"$t/fake/vrc"
 run vrc
 has "an adapter that fails without a word" "failed: VRC did not start (the adapter ended with code 4)"
 
+# A program of the client's own is open first, for a minute of the launcher's clock: its words show,
+# no time limit counts, nothing is started twice, and the client's own start is timed from its end.
+echo prepare >"$t/fake/vrc"
+: >"$t/fake/starts"
+(sleep 6 && touch "$t/fake/vrc.close") &
+run vrc 20 "secret word" 20
+wait
+has "a set-up first" "preparing: Finish the set-up of vrc that is open."
+has "a set-up first: not twice" "again while preparing: VRC is open already."
+has "a set-up first: then the client" "online: Online as TST1000003"
+hasnt "a set-up has no time limit" "failed:"
+hasnt "a set-up has no time limit" "does not answer"
+checks=$((checks + 1))
+[ "$(wc -l <"$t/fake/starts")" -eq 1 ] || { echo "FAIL started $(wc -l <"$t/fake/starts") times"; fails=$((fails + 1)); }
+echo prepare-no >"$t/fake/vrc"
+run vrc 20
+has "a set-up, then an unknown version" "unsupported: This version of vrc is not supported yet."
+
 echo run >"$t/fake/vpilot"
 (sleep 4 && touch "$t/fake/vpilot.close") &
 run vpilot 20
 has "a flight" "starting: Starting vPilot"
 has "a flight" "running: vPilot is open: press Connect there"
 has "a flight" "online: Online as TST1000003"
+has "a flight: not twice" "again while online: vPilot is open already."
+has "a flight: not twice" "again while starting: vPilot is open already."
 has "a flight" "(online with this account)"
 has "a flight" "ready: vPilot closed"
 has "the password" password "$t/fake/vpilot.pw"
