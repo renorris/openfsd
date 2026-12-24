@@ -2,7 +2,7 @@
 
 Status: **draft** (network v2, phase 1). Nothing in a release speaks v2 yet; the codec
 (`src/v2/msg.c`) and the FSD translation (`src/v2/fsdmap.c`) exist and are tested, and this page is
-their specification. Plaintext FSD ([protocol.md](protocol.md)) is unchanged and stays available.
+their specification. Plaintext FSD ([protocol.md](protocol.md)) is unchanged, and [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported).
 
 ## Overview
 

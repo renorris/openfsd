@@ -28,10 +28,11 @@ Adapters are for Windows. An adapter works with the client versions it names and
 client publishes a new version, the launcher says that it is not supported yet, and the new adapter
 installs by itself once there is one.
 
-Until a client has an adapter, and on macOS and Linux, it can connect to a network that allows
-classic FSD connections.
-Those are not encrypted, and each network decides whether to allow them
-([configuration](configuration.md)).
+Until a client has an adapter, and for every pilot and controller client on macOS and Linux, there is
+no supported way to connect it yet. Some networks still open the classic FSD port, 6809. Connecting
+there is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)**: your password
+crosses the internet unencrypted, nobody helps when it does not work, and it may go away in any
+release.
 
 ## What is different in your client
 
@@ -257,6 +258,9 @@ connecting does not open, so that nobody types a password into it; who tries is 
 start again from the openfsd app. Everything else in the client goes on, the log file and
 `status.json` say what happened, and the exit code is 4 when the client ends. Each hook therefore has to say
 whether it is a *gate* (stays closed) or a *pass* (may go back to the original function); there is no default.
+Another plug-in in the client can take a hook out again without any error, so the adapter looks once a second
+whether they are all there. When a gate is gone it ends the client at once; for any other hook it turns itself
+off. Both name the hook in the log file and in what the user reads, so a report from a user says which one.
 A change to a window that does not fit what is found there is logged and skipped.
 
 ```bash

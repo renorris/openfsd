@@ -31,6 +31,22 @@ namespace Openfsd.Adapters.Tests
             Assert.Equal("-x --join", string.Join(" ", o.ClientArguments));
         }
 
+        // A plug-in may bring a newer library than the adapter's own; neither gets the other's.
+        public static void AssembliesByName()
+        {
+            string dir = Path.GetDirectoryName(typeof(HarmonyLib.Harmony).Assembly.Location);
+            var none = new Assembly[0];
+            var harmony = typeof(HarmonyLib.Harmony).Assembly;
+            var name = harmony.GetName();
+            Func<string, Assembly[], Assembly> ask = (n, loaded) => Bootstrap.Resolve(new AssemblyName(n), dir, loaded);
+            Assert.Equal(harmony.FullName, ask(name.FullName, none).FullName, "the file beside the adapter");
+            Assert.Equal(harmony.FullName, ask(name.Name, none).FullName, "no version asked for");
+            Assert.True(ask(name.Name + ", Version=99.0.0.0", new[] { harmony }) == null, "a newer one is not ours to give");
+            var other = typeof(Assert).Assembly;
+            Assert.True(Bootstrap.Resolve(other.GetName(), Path.GetTempPath(), new[] { harmony, other }) == other, "one that is loaded already");
+            Assert.True(ask("NotThere", new[] { harmony }) == null, "unknown");
+        }
+
         public static void BaseOfTheDomain()
         {
             Assert.Equal(@"C:\a b\client\", LaunchOptions.DomainBase(@"C:\a b\client"));

@@ -101,7 +101,8 @@ static void usage(FILE *out)
           "                    Airport; latitude within 80; env OPENFSD_DEMO_CENTER)\n"
           ,
           out);
-    fputs("  --fsd-legacy ADDR[,ADDR...]  plaintext FSD listen address, off to disable (default\n"
+    fputs("  --fsd-legacy ADDR[,ADDR...]  plaintext FSD, which is OFFICIALLY UNSUPPORTED (see\n"
+          "                    docs/v2-server.md): its listen address, off to disable (default\n"
           "                    127.0.0.1:6809, this machine only; :6809 when the database was\n"
           "                    brought over from an older openfsd, whose users connect that way;\n"
           "                    env OPENFSD_FSD_LEGACY). On another address passwords and traffic\n"
@@ -1205,7 +1206,8 @@ static int server_main(int argc, char **argv)
             store_config_get(d, MIGRATE_KEY_FROM, from, sizeof from) == 0) {
             fsd_addr = ":6809";
             log_info("this network came from an older server (%s): the classic FSD port stays open for the clients "
-                     "its users have. To close it: --fsd-legacy 127.0.0.1:6809 (OPENFSD_FSD_LEGACY)", from);
+                     "its users have. Connecting there is officially unsupported: move them to the openfsd client, "
+                     "then close it with --fsd-legacy 127.0.0.1:6809 (OPENFSD_FSD_LEGACY)", from);
         }
     }
 
@@ -1319,8 +1321,8 @@ static int server_main(int argc, char **argv)
     if (fsd == NULL)
         goto out;
     if (fsd_public)
-        log_warn("plaintext FSD is enabled on %s: passwords and traffic are readable on the network "
-                 "(the openfsd client and the adapters are encrypted; see docs/v2-server.md)",
+        log_warn("plaintext FSD is enabled on %s: it is officially unsupported, and passwords and traffic are "
+                 "readable on the network (the openfsd client is encrypted; see docs/v2-server.md)",
                  fsd_addr);
 
     if (v2_listen[0] && strcmp(v2_listen, "off") != 0) {

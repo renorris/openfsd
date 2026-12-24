@@ -751,6 +751,27 @@ static void test_kinds(void)
     T_EQ_INT(oan_check_kinds(t, 5, names, sizeof names), -1);
 }
 
+static void test_seen(void)
+{
+    /* a jump over the first five bytes; the sixth never changed */
+    static const unsigned char was[] = {0x55, 0x89, 0xe5, 0x83, 0xec, 0x10}, ours[] = {0xe9, 0x89, 0x01, 0x02, 0x03, 0x10};
+    unsigned char now[6];
+    T_CASE("adapter_native hooks seen");
+    memcpy(now, ours, 6);
+    T_EQ_INT(oan_seen(was, ours, now, 6), OAN_SEEN_OURS);
+    T_EQ_INT(oan_seen(was, ours, was, 6), OAN_SEEN_ORIGINAL);
+    memcpy(now, was, 6);
+    now[5] = 0x20; /* a byte the hook had not touched */
+    T_EQ_INT(oan_seen(was, ours, now, 6), OAN_SEEN_ORIGINAL);
+    memcpy(now, ours, 6);
+    now[2] = 0x77; /* another jump over ours */
+    T_EQ_INT(oan_seen(was, ours, now, 6), OAN_SEEN_OTHER);
+    memcpy(now, was, 6);
+    now[0] = 0xe9;
+    T_EQ_INT(oan_seen(was, ours, now, 6), OAN_SEEN_OTHER);
+    T_EQ_INT(oan_seen(was, ours, now, 0), OAN_SEEN_OURS); /* nothing to compare */
+}
+
 void suite_adapter_native(void)
 {
     test_patterns();
@@ -765,4 +786,5 @@ void suite_adapter_native(void)
     test_layout();
     test_titles();
     test_kinds();
+    test_seen();
 }

@@ -197,6 +197,39 @@ static const oan_target targets[] = {
     {"bytes", NULL, 8, s_add, "CC CC CC CC", NULL, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
 };
 
+/* What another plug-in in the client may do to our hooks: put back what was
+ * there before (kept in on_loaded, when no hook is in yet), or hook over them. */
+static unsigned char before_dial[16], before_add[16];
+static void *before_fetch;
+static int(OAN_THISCALL *under)(void *self, int what);
+static int OAN_THISCALL over_fetch(void *self, int what) { return under(self, what); }
+
+static void write_over(void *at, const void *with, size_t n)
+{
+    DWORD was;
+    (void)VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &was);
+    memcpy(at, with, n);
+    (void)VirtualProtect(at, n, was, &was);
+    (void)FlushInstructionCache(GetCurrentProcess(), at, n);
+}
+
+static void meddle(void)
+{
+    void *cell = oan_address("fetch"), *over;
+    if (strcmp(mode, "lost-gate") == 0)
+        write_over(oan_address("dial"), before_dial, 5);
+    if (strcmp(mode, "lost-pass") == 0)
+        write_over(oan_address("add"), before_add, 5);
+    if (strcmp(mode, "lost-cell") == 0)
+        write_over(cell, &before_fetch, sizeof before_fetch);
+    if (strcmp(mode, "lost-over") == 0) {
+        int(OAN_THISCALL *f)(void *, int) = over_fetch;
+        memcpy(&under, cell, sizeof under);
+        memcpy(&over, &f, sizeof over);
+        write_over(cell, &over, sizeof over);
+    }
+}
+
 /* Hooks that must not get in. */
 static int(OAN_CDECL *more_orig)(int a, int b);
 static const oan_target undeclared[] = {
@@ -263,6 +296,9 @@ static int on_loaded(void)
                    (unsigned)oan_get_settings()->cid);
     (void)oan_dialogs_adapt(dialogs, sizeof dialogs / sizeof dialogs[0]);
     (void)oan_title_add("sample", "Sample Client", oan_get_settings()->network);
+    memcpy(before_dial, oan_address("dial"), sizeof before_dial);
+    memcpy(before_add, oan_address("add"), sizeof before_add);
+    memcpy(&before_fetch, oan_address("fetch"), sizeof before_fetch);
     if (strcmp(mode, "gate-undeclared") == 0)
         return oan_hooks_add(undeclared, 1);
     if (strcmp(mode, "gate-unplaced") == 0)
@@ -290,6 +326,7 @@ static void on_event(const oa_event *ev)
     case OA_EV_ONLINE:
         if (strcmp(mode, "gate-late") == 0)
             (void)oan_hooks_add(unplaced, 1);
+        meddle();
         connected(1);
         break;
     case OA_EV_OFFLINE: connected(0); break;
