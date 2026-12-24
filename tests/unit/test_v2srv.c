@@ -2843,6 +2843,16 @@ static void test_ground(void)
     T_EQ_INT(shown_ground(b, a->session), NO_GROUND); /* the last word counts: 99 % 3 == 0 */
     T_EQ_INT(count_errors(a, V2_EC_RATE_LIMITED), 0);
 
+    /* a client that does not hold small changes back: the server does */
+    T_EQ_INT(send_ground(a, 0, 1, 300), 0);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), 300);
+    T_EQ_INT(send_ground(a, 0, 1, 301), 0);
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(shown_ground(b, a->session), 300);
+    T_EQ_INT(send_ground(a, 0, 0, 0), 0);
+    run_for(&h, 3 * SEC);
+
     T_CASE("v2srv the terrain: only below the own aircraft, only possible values");
     T_ASSERT(send_ground(a, 0, 1, V2_GROUND_MAX_FT + 1) != 0);
     T_ASSERT(send_ground(a, 0, 0, 5) != 0);
