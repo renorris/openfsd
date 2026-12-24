@@ -57,6 +57,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
 | `third_party/monocypher/` | vendored Monocypher 4.0.3 + its Ed25519 option (see its README); own flags, no `-Werror` | — |
 | `third_party/glfw/`, `third_party/nuklear/` | vendored GLFW 3.4 and Nuklear 4.13.4 for the GUI client only (see their READMEs); own flags, no `-Werror` | — |
+| `third_party/minhook/` | vendored MinHook 1.3.4 for `adapters/native/` only (see its README); own flags, no `-Werror` | — |
 | `third_party/fonts/` | Inter 4.1 and JetBrains Mono 2.304 (SIL OFL 1.1) for the GUI client, embedded at build time (see its README) | — |
 | `third_party/naturalearth/` | Natural Earth 5.1.2 coastlines and land borders for the GUI client's map, packed by `tools/naturalearth.py` (see its README); public domain | — |
 | `tests/unit/` | unit tests (`suites.h` registers suites; `sim.c` is the simulated network for the transport) | anything |
@@ -71,6 +72,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tests/ops/` | `check-metrics.sh` (every metric the alert rules and dashboard use is served by a running binary) and `promtool test rules` cases for the alerts | — |
 | `deploy/` | systemd unit, launchd plist, Prometheus alert rules, Grafana dashboard, `release.conf` (`min_upgrade_from` for the release workflow) | — |
 | `tests/ctl/` | `check.sh` (`make ctl-check`): lints `install.sh`, tests its helpers, and checks every setting, API path and field, log line, CLI command and bundle file it relies on against this tree | bash |
+| `adapters/native/` | the generic part of adapters for native Windows clients, x86 and x64 (`make adapters-native`): the launcher (`launch.c`, `find.c`, `inject.c`), and in the client's process the target resolver (`scan.c`: pure), hooks (`hook.c` on MinHook), fault guard (`guard.c`), session, home thread and status (`host.c`); `wire.c` (pure): command line, settings pipe, status.json. `client.h` is the interface a client's private part implements; `build.sh` makes an adapter from the two. Windows-only outside the pure files, GNU C where marked; `tests/` has a sample client and the runner for Windows | `core/`, `crypto/crypto.h`, `adapter/adapter.h`; `third_party/minhook` from `hook.c` only |
 | `adapters/vpilot/` | the vPilot 3.12.1 adapter (`docs/adapters.md`): C# for .NET Framework 4.7.2/x86, Harmony hooks into vPilot's FSD session that hand its lines to liblink in-process, and the launcher that loads it; `tests/` has the test-only synthetic simulator, the UI Automation driver and the end-to-end script. Not C99 and outside the C rules below; built by `build.ps1` (Windows, or Linux with the .NET SDK and pwsh: CI builds it in every run and ships it with each client release), never by the default build | liblink (`link.dll`, P/Invoke), Harmony (NuGet, pinned, locked) |
 
 ## C rules
