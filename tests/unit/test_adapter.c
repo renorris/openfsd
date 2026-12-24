@@ -1864,7 +1864,7 @@ static ride clock_ride(const clock_case *c, uint64_t seed, double *off)
         clock_cut(&h, c->late, 0);
         end = watch(&h, a, "BAW1", straight, 30, 6.0);
         r.step_err = end.step_err > r.step_err ? end.step_err : r.step_err;
-    r.worst_err = end.worst_err > r.worst_err ? end.worst_err : r.worst_err;
+        r.worst_err = end.worst_err > r.worst_err ? end.worst_err : r.worst_err;
         r.jumps += end.jumps;
         r.back += end.back;
         clock_links(&h, c, 0);
@@ -2419,6 +2419,185 @@ static void test_pressure(void)
     h_free(&h);
 }
 
+/* A low pass over terrain of gr_ft, gr_up feet above it; gr_have 0: the
+ * simulator does not say. */
+static double gr_ft, gr_up;
+static int gr_have;
+
+static void low(double t, oa_own *o)
+{
+    straight(t, o);
+    o->alt_ft = gr_ft + gr_up;
+    o->have_ground = gr_have;
+    o->ground_alt_ft = gr_have ? gr_ft : 4321.0; /* not to be looked at */
+}
+
+/* The terrain t shows below cs; -1e9: none, 1e9: cs is not there. */
+static double shown_gr(const at *t, const char *cs)
+{
+    oa_peer p;
+    oa_pose o;
+    if (hub_find(t->hb, cs, &p) != 0 || hub_pose(t->hb, p.session, a_now(t), &o) != 0)
+        return 1e9;
+    T_ASSERT(o.have_ground == 1 || (o.have_ground == 0 && o.ground_alt_ft == 0.0));
+    return o.have_ground ? o.ground_alt_ft : -1e9;
+}
+
+static void no_ground(double t, oa_own *o)
+{
+    low(t, o);
+    o->ground_alt_ft = NAN;
+}
+
+static void test_ground(void)
+{
+    ah h;
+    at *a, *b, *c;
+    const rec *r;
+    double last;
+    int i, k;
+    T_CASE("adapter: the terrain below, from the simulator to the others");
+    h_init(&h, 151);
+    a = a_new(&h, NULL);
+    b = a_new(&h, NULL);
+    c = a_new(&h, NULL);
+    a_pilot(a, "EIN1", 1003);
+    a_pilot(b, "BAW1", 1004);
+    a_fly(b, parked, 20);
+    gr_have = 0;
+    gr_ft = 242.0;
+    gr_up = 60.0;
+    a_fly(a, low, 20);
+    h_run(&h, 5 * SEC);
+    T_EQ_INT(count(b, 0, OA_EV_PEER_APPEAR, "EIN1"), 1);
+    T_ASSERT(shown_gr(b, "EIN1") == -1e9);
+    gr_have = 1;
+    h_run(&h, 5 * SEC);
+    T_ASSERT(fabs(shown_gr(b, "EIN1") - 242.0) < 0.6);
+    a_pilot(c, "DLH1", 1005); /* a newcomer gets it with the aircraft */
+    a_fly(c, parked, 20);
+    h_run(&h, 3 * SEC);
+    r = find(c, 0, OA_EV_PEER_APPEAR, "EIN1", 0);
+    T_ASSERT(r != NULL && r->pose.have_ground == 1 && fabs(r->pose.ground_alt_ft - 242.0) < 0.6);
+
+    T_CASE("adapter: a change of the terrain is eased in");
+    gr_ft = 202.0;
+    last = shown_gr(b, "EIN1");
+    for (i = 0; i < 150; i++) {
+        double d;
+        h_run(&h, 33 * MS);
+        d = shown_gr(b, "EIN1");
+        T_ASSERT(d <= last + 1e-6 && last - d < 40.0 * 0.033 * 1.06 + 0.1);
+        last = d;
+    }
+    T_ASSERT(fabs(last - 202.0) < 0.6);
+
+    T_CASE("adapter: the terrain stays over a reconnect, also to a server of another time");
+    h.cfg.net_epoch = 1;
+    for (k = 0; k < 3; k++) {
+        server_down(&h);
+        h_run(&h, 5 * SEC);
+        if (k == 1)
+            server_forgets(&h);
+        h.unix_ms += k == 2 ? 3000 : 0;
+        server_up(&h);
+        for (i = 0; i < 300; i++) {
+            h_run(&h, 50 * MS);
+            T_ASSERT(fabs(shown_gr(b, "EIN1") - 202.0) < 0.6);
+        }
+        T_EQ_INT(state_of(a), 2);
+        T_EQ_INT(state_of(b), 2);
+    }
+
+    T_CASE("adapter: other terrain after a reconnect is eased in too");
+    server_down(&h);
+    h_run(&h, 3 * SEC);
+    gr_ft = 242.0;
+    server_forgets(&h);
+    server_up(&h);
+    {
+        /* One of them hears the old terrain again first, the other does not. */
+        const at *who[2];
+        double was[2] = {202.0, 202.0};
+        who[0] = b;
+        who[1] = c;
+        for (i = 0; i < 600; i++) {
+            h_run(&h, 33 * MS);
+            for (k = 0; k < 2; k++) {
+                double d = shown_gr(who[k], "EIN1");
+                T_ASSERT(d >= was[k] - 1e-6 && d - was[k] < 40.0 * 0.033 * 1.06 + 0.1);
+                was[k] = d;
+            }
+        }
+        T_ASSERT(fabs(was[0] - 242.0) < 0.6 && fabs(was[1] - 242.0) < 0.6);
+    }
+
+    T_CASE("adapter: it stays when the server learns it after the position");
+    server_down(&h);
+    h_run(&h, 5 * SEC);
+    server_forgets(&h);
+    server_up(&h);
+    for (i = 0; i < 3000; i++) {
+        v2s_sess *x;
+        h_run(&h, 5 * MS);
+        for (x = h.v->all; x != NULL && i <= 600; x = x->all_next)
+            if (x->role == V2_ROLE_PILOT && x->slot != WORLD_NONE) {
+                world_slow sl;
+                memset(&sl, 0, sizeof sl);
+                sl.ground_known = i == 600;
+                sl.ground_ft = i == 600 ? 242 : 0;
+                world_set_slow(h.v->wd, x->slot, &sl);
+            }
+        T_ASSERT(fabs(shown_gr(b, "EIN1") - 242.0) < 0.6);
+    }
+
+    T_CASE("adapter: a change of the terrain under way when the time of the server differs");
+    {
+        /* As when an edge hands its clients to the next one: no outage. */
+        static const int by[] = {3000, -3000, -610, 610};
+        hub_peer *p = hub_first(b->hb);
+        const v2c_clock ck = *v2c_clock_of(acore_v2c(b->a));
+        v2c_ground g;
+        while (p != NULL && strcmp(p->info.callsign, "EIN1") != 0)
+            p = p->next;
+        T_ASSERT(p != NULL);
+        for (i = 0; i < 4 && p != NULL; i++) {
+            v2c_clock n = ck;
+            n.from_us += by[i] * 1000;
+            n.to_us += by[i] * 1000;
+            g.from = 200.0 + i;
+            g.to = 300.0;
+            g.t0 = (uint32_t)((uint64_t)((int64_t)a_now(b) + v2c_clock_at(&ck, a_now(b))) / 1000u) - 400u;
+            g.known = 1;
+            hub_peer_ground(b->hb, p, &g);
+            last = shown_gr(b, "EIN1");
+            T_ASSERT(last > 230.0 && last < 250.0);
+            hub_clock(b->hb, &n, by[i]);
+            T_ASSERT(fabs(shown_gr(b, "EIN1") - last) < 0.2);
+            hub_clock(b->hb, &ck, -by[i]);
+        }
+    }
+    h_run(&h, 4 * SEC);
+
+    T_CASE("adapter: no terrain high up, when the simulator gives none, or one that cannot be");
+    gr_up = 900.0;
+    h_run(&h, 4 * SEC);
+    T_ASSERT(shown_gr(b, "EIN1") == -1e9);
+    gr_up = 100.0;
+    h_run(&h, 4 * SEC);
+    T_ASSERT(fabs(shown_gr(b, "EIN1") - 242.0) < 0.6);
+    gr_have = 0;
+    h_run(&h, 4 * SEC);
+    T_ASSERT(shown_gr(b, "EIN1") == -1e9);
+    gr_have = 1;
+    h_run(&h, 4 * SEC);
+    T_ASSERT(fabs(shown_gr(b, "EIN1") - 242.0) < 0.6);
+    a_fly(a, no_ground, 20);
+    h_run(&h, 4 * SEC);
+    T_ASSERT(shown_gr(b, "EIN1") == -1e9);
+    h_free(&h);
+}
+
 /* ---- the library itself: its thread, real sockets, several callers --------------------------------- */
 
 /* The harness counts its checks without a lock: one thread checks at a time. */
@@ -2860,6 +3039,7 @@ void suite_adapter(void)
     test_stand();
     test_queue();
     test_pressure();
+    test_ground();
     test_abi();
     test_library();
 }

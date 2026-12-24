@@ -41,6 +41,8 @@ ctl_consts() {
     ETC=/etc/openfsd
     ENVF=$ETC/openfsd.env
     CONF=$ETC/openfsdctl.conf
+    NOT_OURS=$ETC/not-ours # what was here before the first installation
+    OLDD=$ETC/old-server # what was stopped when an older server was replaced
     DATA=/var/lib/openfsd
     CACHE=/var/cache/openfsd
     UNIT=/etc/systemd/system/openfsd.service
@@ -268,36 +270,41 @@ kv_get() { # FILE KEY -> value; status 1 when unset
 
 # kv_set FILE KEY VALUE: replace (or append) the line; atomic rename.
 kv_set() {
-    local f=$1 k=$2 v=$3 tmp line done=0
+    local f=$1 k=$2 v=$3 tmp line done=0 bad=0
     tmp=$(mktemp "${f}.XXXXXX") || return 1
     if [ -f "$f" ]; then
         while IFS='' read -r line || [ -n "$line" ]; do
             case $line in
             "$k="*)
-                if [ $done = 0 ]; then printf '%s=%s\n' "$k" "$(kv_quote "$v")"; fi
+                if [ $done = 0 ]; then printf '%s=%s\n' "$k" "$(kv_quote "$v")" || bad=1; fi
                 done=1
                 ;;
-            *) printf '%s\n' "$line" ;;
+            *) printf '%s\n' "$line" || bad=1 ;;
             esac
-        done <"$f" >"$tmp"
+        done <"$f" >"$tmp" || bad=1
     fi
-    [ $done = 0 ] && printf '%s=%s\n' "$k" "$(kv_quote "$v")" >>"$tmp"
-    chmod "${KV_MODE:-0640}" "$tmp"
-    mv -f "$tmp" "$f"
+    if [ $done = 0 ]; then printf '%s=%s\n' "$k" "$(kv_quote "$v")" >>"$tmp" || bad=1; fi
+    kv_done "$tmp" "$f" $bad
 }
 
 kv_unset() {
-    local f=$1 k=$2 tmp line
+    local f=$1 k=$2 tmp line bad=0
     [ -f "$f" ] || return 0
     tmp=$(mktemp "${f}.XXXXXX") || return 1
     while IFS='' read -r line || [ -n "$line" ]; do
         case $line in
         "$k="*) ;;
-        *) printf '%s\n' "$line" ;;
+        *) printf '%s\n' "$line" || bad=1 ;;
         esac
-    done <"$f" >"$tmp"
-    chmod "${KV_MODE:-0640}" "$tmp"
-    mv -f "$tmp" "$f"
+    done <"$f" >"$tmp" || bad=1
+    kv_done "$tmp" "$f" $bad
+}
+# kv_done NEW FILE BAD: only a file that was written completely takes the old one's place
+kv_done() {
+    if [ "$3" = 0 ] && chmod "${KV_MODE:-0640}" "$1" && mv -f "$1" "$2"; then return 0; fi
+    rm -f "$1"
+    echo "cannot write $2 (is the disk full?): it is as it was" >&2
+    return 1
 }
 
 env_get() { kv_get "$ENVF" "$1"; }
@@ -1111,8 +1118,8 @@ src_bundle() {
 # Installing and updating this node
 # ----------------------------------------------------------------------------
 
-installed() { [ -x "$BIN" ] && [ -f "$UNIT" ]; }
-bin_version() { "${1:-$BIN}" --version 2>/dev/null | awk '{print $2}'; }
+installed() { [ -x "$BIN" ] && unit_is_ours "$UNIT"; }
+bin_version() { "${1:-$(new_bin)}" --version 2>/dev/null | awk '{print $2}'; }
 # Compatibility levels of a binary (docs/upgrades.md): "HIGHEST LOWEST". A
 # release before `openfsd --compat` runs level 1 only.
 bin_compat() {
@@ -1128,11 +1135,13 @@ bundle_unpack() {
     local b=$1 d v
     d=$(mktemp -d /tmp/openfsd-bundle.XXXXXX)
     tar -xzf "$b" -C "$d" || { rm -rf "$d"; return 1; }
-    [ -d "$d/openfsd" ] && d="$d/openfsd"
-    if [ ! -x "$d/openfsd" ] || [ ! -f "$d/install.sh" ]; then
+    # always in a folder of its own: callers remove the folder above it when they are done
+    if [ ! -x "$d/openfsd/openfsd" ] || [ ! -f "$d/openfsd/install.sh" ]; then
+        rm -rf "$d"
         log "$b is not an openfsd bundle"
         return 1
     fi
+    d=$d/openfsd
     v=$("$d/openfsd" --version 2>/dev/null) || { log "the server in $b does not run on this machine"; return 1; }
     log "bundle: $v"
     printf '%s\n' "$d"
@@ -1167,6 +1176,8 @@ write_units() {
         "OnUnitActiveSec=1h" "RandomizedDelaySec=15min" "Persistent=true" "" "[Install]" "WantedBy=timers.target" |
         as_root tee "$UPD_TIMER" >/dev/null
     as_root systemctl daemon-reload
+    # not while an older server is still in use here: both would start at boot
+    if [ "${NO_ENABLE:-0}" = 1 ]; then return 0; fi
     as_root systemctl enable openfsd.service >/dev/null 2>&1
     # always on: it keeps the administrators' update notice current; it
     # installs releases only with AUTO_UPDATE=on
@@ -1189,14 +1200,27 @@ bundle_install() {
     local d v prev
     d=$(bundle_unpack "$1") || return 1
     v=$(bin_version "$d/openfsd")
+    root_fn note_not_ours || return 1
     ensure_user || return 1
     as_root install -d -m 0750 "$ETC"
     as_root install -d -m 0755 "$SHARE" "$CACHE"
+    if places_taken; then
+        as_root rm -rf "$SHARE/staged"
+        as_root install -d -m 0755 "$SHARE/staged"
+        as_root install -m 0755 "$d/openfsd" "$SHARE/staged/openfsd" || return 1
+        as_root install -m 0644 "$d/openfsd.service" "$SHARE/staged/openfsd.service" || return 1
+        [ -f "$d/legacy-export.sh" ] && as_root install -m 0755 "$d/legacy-export.sh" "$SHARE/legacy-export.sh"
+        ctl_install_file "$d/install.sh" || return 1
+        env_file_init
+        rm -rf "$(dirname "$d")"
+        log "openfsd $v is ready; it takes its place when the older server there is stopped"
+        return 0
+    fi
     as_root install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA"
     if [ -x "$BIN" ]; then
         prev=$(bin_version)
         if [ "$prev" != "$v" ]; then
-            as_root cp -p "$BIN" "$SHARE/openfsd.prev"
+            root_fn put_file "$BIN" "$SHARE/openfsd.prev" || return 1
             printf '%s\n' "$prev" | as_root tee "$SHARE/openfsd.prev.version" >/dev/null
         fi
     fi
@@ -1347,24 +1371,28 @@ svc() { # start|stop|restart
 cfg_begin() {
     as_root install -d -m 0750 "$ETC/history"
     CFG_SNAP="$ETC/history/openfsd.env.$(date +%Y%m%d-%H%M%S).$$"
-    as_root cp -p "$ENVF" "$CFG_SNAP" 2>/dev/null || as_root touch "$CFG_SNAP"
+    if ! as_root test -f "$ENVF"; then
+        as_root touch "$CFG_SNAP"
+    elif ! root_fn put_file "$ENVF" "$CFG_SNAP"; then
+        CFG_SNAP='' # half a copy is nothing to go back to
+    fi
     # keep the newest 30
     as_root sh -c "ls -1t '$ETC/history'/openfsd.env.* 2>/dev/null | tail -n +31 | xargs -r rm -f"
 }
 cfg_set() { KV_MODE=0640 as_root_kv set "$ENVF" "$1" "$2"; }
 cfg_unset() { KV_MODE=0640 as_root_kv unset "$ENVF" "$1"; }
 as_root_kv() { # set|unset FILE KEY [VALUE]: kv_* as root
+    local q rc
     if [ "$(id -u)" = 0 ]; then
         if [ "$1" = set ]; then kv_set "$2" "$3" "$4"; else kv_unset "$2" "$3"; fi
+        rc=$?
         [ "$2" = "$ENVF" ] && chgrp "$SVC_USER" "$ENVF" 2>/dev/null
-        return 0
+        return $rc
     fi
-    local q
     q=$(printf '%q ' "$@")
-    as_root bash -c "$(declare -f kv_set kv_unset kv_quote); KV_MODE=${KV_MODE:-0640}; set -- $q; if [ \"\$1\" = set ]; then kv_set \"\$2\" \"\$3\" \"\$4\"; else kv_unset \"\$2\" \"\$3\"; fi"
+    as_root bash -c "$(declare -f kv_set kv_unset kv_quote kv_done); KV_MODE=${KV_MODE:-0640}; set -- $q; if [ \"\$1\" = set ]; then kv_set \"\$2\" \"\$3\" \"\$4\"; else kv_unset \"\$2\" \"\$3\"; fi"
 }
-cfg_commit() { # [no-restart]
-    if [ "${1:-}" = no-restart ]; then return 0; fi
+cfg_commit() {
     svc restart || true
     if wait_healthy "${CFG_WAIT:-120}"; then
         log "configuration applied"
@@ -1372,7 +1400,7 @@ cfg_commit() { # [no-restart]
     fi
     log "the server is not healthy with the new settings ($HEALTH): putting the old ones back"
     if [ -n "${CFG_SNAP:-}" ] && [ -f "$CFG_SNAP" ]; then
-        as_root cp -p "$CFG_SNAP" "$ENVF"
+        root_fn put_file "$CFG_SNAP" "$ENVF"
         svc restart || true
         wait_healthy 60 || log "still not healthy after the rollback: $HEALTH"
     fi
@@ -1558,74 +1586,1015 @@ caddy_setup() { # DOMAIN
 }
 
 # ----------------------------------------------------------------------------
-# Older openfsd servers (v1.0 and the Go development line)
+# Older openfsd servers (v1.0 and the Go development line; v0.1-alpha)
 # ----------------------------------------------------------------------------
+#
+# legacy_scan finds the ones on this machine: Docker or Podman containers,
+# systemd services and plain programs, by the settings only they had. One
+# server is usually two parts (fsd and fsdweb). What it finds is in
+# LG["N|FIELD"], N from 0 to LG_N - 1:
+#
+#   title   for people
+#   parts   one per line: "container ENGINE NAME", "unit NAME", "process PID"
+#   src     sqlite, postgres, mysql or none (it kept everything in memory)
+#   db      the SQLite file on this machine
+#   cp      "ENGINE NAME PATH" instead, when only the container has the file
+#   dsn     how it reaches PostgreSQL, or its MYSQL_* settings (one per line).
+#           The password is in there: never print or log it
+#   via     "ENGINE NAME": a container on the database's network
+#   fsd web its listen addresses on this machine ("" none), and idle seconds
+#
+# legacy_look adds what is in it: accounts, ident, host, location, url.
+#
+# The order of a move (setup_apply): a full trial import while the old server
+# runs; the ports; only then the old server stops, its data is copied once
+# more, and the new one starts. If anything fails before the new server is
+# healthy, or this script is interrupted, legacy_back brings the old one back
+# as it was. The old server's data is only read, and nothing of it is deleted.
+# What was stopped is recorded in $OLDD, so `openfsdctl legacy-rollback` can
+# still do that later.
+#
+# Functions marked (root) run as root, through root_fn.
 
-# legacy_find: one line per old server found here: KIND<TAB>WHAT<TAB>DB.
-# KIND is docker (WHAT: its containers) or file.
-legacy_find() {
-    local eng c img dbs src m
+# Run one of this script's functions as root.
+root_fn() {
+    # "return" alone would, in the EXIT trap, give the status from before the trap
+    if [ "$(id -u)" = 0 ]; then "$@"; return $?; fi
+    local f
+    f=$(mktemp "$RUN/fn.XXXXXX") || return 1
+    { # LG has secrets: a file only this user can read, not an argument
+        declare -f
+        declare -p LG LG_N RUN RUN_LOG 2>/dev/null | sed 's/^declare /declare -g /'
+        declare -p "${!W_@}" 2>/dev/null | sed 's/^declare /declare -g /'
+        echo 'ctl_consts; sys_detect; C_0= C_B= C_D= C_ACC= C_OK= C_ERR='
+        printf '%q ' "$@"
+        echo
+    } >"$f"
+    as_root bash "$f"
+    local rc=$?
+    rm -f "$f"
+    return $rc
+}
+
+# A program or unit under our names that is not ours: the older release's
+# v0.1 program is called openfsd too, and so is many an operator's unit.
+bin_is_ours() { grep -aq OPENFSD_V2_PUBLIC_HOST "$1" 2>/dev/null; }
+unit_is_ours() { grep -qF 'EnvironmentFile=-/etc/openfsd/openfsd.env' "$1" 2>/dev/null; }
+# Is a place the new server needs in the older one's use? Then nothing changes there until that is stopped: the new
+# files wait in $SHARE/staged (bundle_install), and legacy_take_places puts them in place.
+unit_taken() {
+    local f=$UNIT
+    if [ ! -f "$f" ] && [ "$HAS_SYSTEMD" = 1 ]; then f=$(systemctl show openfsd.service -p FragmentPath --value 2>/dev/null); fi
+    [ -n "$f" ] && [ -f "$f" ] && ! unit_is_ours "$f"
+}
+places_taken() {
+    { [ -e "$BIN" ] && ! bin_is_ours "$BIN"; } && return 0
+    unit_taken && return 0
+    as_root test -f "$DATA/openfsd.db" && { [ "$(as_root stat -c %U "$DATA")" != "$SVC_USER" ] || db_is_old "$DATA/openfsd.db"; }
+}
+# A database an older server wrote (this one's users table has a password_hash; the word can still be in the -wal only)
+db_is_old() { as_root test -s "$1" && ! as_root grep -aqs password_hash "$1" "$1-wal"; }
+# (root) What was on this machine before the first installation is not ours to remove: noted once, before anything is
+# put there. No such list: installed before there was one, so nobody can tell.
+note_not_ours() {
+    local d l=''
+    if [ -e "$NOT_OURS" ] || unit_is_ours "$UNIT" || bin_is_ours "$BIN"; then return 0; fi
+    id "$SVC_USER" >/dev/null 2>&1 && l+="user $SVC_USER"$'\n'
+    for d in "$DATA" "$ETC" "$SHARE"; do
+        [ -n "$(ls -A "$d" 2>/dev/null)" ] && l+="folder $d"$'\n'
+    done
+    [ -d "$ETC" ] || install -d -m 0750 "$ETC" || return 1
+    printf '%s' "$l" >"$NOT_OURS.new" && mv -f "$NOT_OURS.new" "$NOT_OURS"
+}
+# The new server's program: beside its place while something else has that.
+new_bin() { # never an older server's program: asked for its version, that one would start
+    if [ -x "$SHARE/staged/openfsd" ]; then
+        printf '%s' "$SHARE/staged/openfsd"
+    elif bin_is_ours "$BIN"; then
+        printf '%s' "$BIN"
+    else
+        printf '%s' "$SHARE/none-installed"
+    fi
+}
+
+# ---- finding them ----
+
+# (root) The older servers' parts among the containers, one JSON object each.
+legacy_parts_containers() {
+    local eng ids
     for eng in docker podman; do
         have $eng || continue
-        local names=()
-        while IFS=' ' read -r c img; do
-            case "$c $img" in *openfsd*) names+=("$c") ;; esac
-        done < <(as_root $eng ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null)
-        [ ${#names[@]} = 0 ] && continue
-        dbs=''
-        for c in "${names[@]}"; do
-            while IFS='' read -r src; do
-                [ -n "$src" ] || continue
-                for m in "$src/openfsd.db" "$src"/*.db; do
-                    if as_root test -f "$m"; then dbs=$m; break 2; fi
-                done
-            done < <(as_root $eng inspect -f '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$c" 2>/dev/null)
-        done
-        if [ -n "$dbs" ]; then
-            printf '%s\t%s\t%s\n' "$eng" "${names[*]}" "$dbs"
-        else
-            # no SQLite file: a PostgreSQL deployment (export it with legacy-export.sh)
-            printf '%s\t%s\t%s\n' "$eng" "${names[*]}" "-"
-        fi
+        # podman's own "docker" command would show everything twice
+        [ $eng = docker ] && docker --version 2>/dev/null | grep -qi podman && continue
+        ids=$($eng ps -aq 2>/dev/null)
+        [ -n "$ids" ] || continue
+        # shellcheck disable=SC2086
+        $eng inspect $ids 2>/dev/null | jq -c --arg eng $eng '
+            def base: sub("^.*/"; "");
+            def hostport: (.HostIp // "") as $ip
+                | (if $ip == "" or $ip == "0.0.0.0" or $ip == "::" then "" else $ip end) + ":" + (.HostPort // "");
+            .[]
+            | ([.Config.Env[]? | capture("^(?<key>[^=]+)=(?<value>.*)$"; "s")] | from_entries) as $e
+            | ((.Config.Entrypoint // []) | if type == "string" then [.] else . end) as $ep
+            | (($ep + (.Config.Cmd // []))[0] // "" ) as $prog
+            | ((.Config.Image // "") + " " + (.ImageName // "")) as $img
+            | (if $prog == "/usr/local/bin/openfsd" then null
+               elif $e.FSD_HTTP_SERVICE_ADDRESS or ($prog | base) == "fsdweb" or ($img | test("openfsd:web-")) then "web"
+               elif ($prog | base) == "fsd" or ($img | test("openfsd:fsd-"))
+                    or ($e.DATABASE_SOURCE_NAME and ($e.FSD_LISTEN_ADDRS or $e.DATABASE_AUTO_MIGRATE)) then "fsd"
+               elif ($prog | base) == "openfsd" and ($e.MYSQL_USER or $e.IN_MEMORY_DB or ($img | test("renorris/openfsd")))
+                    then "v0.1"
+               else null end) as $role
+            | select($role)
+            | (.HostConfig.NetworkMode // "") as $net
+            | (.HostConfig.PortBindings // {}) as $pb
+            | def published($port): if $net == "host" then [":" + $port]
+                  else [($pb[$port + "/tcp"] // [])[] | hostport] end;
+              ((.Name // "") | ltrimstr("/")) as $name
+            | (.Config.Labels["com.docker.compose.project"] // .Config.Labels["io.podman.compose.project"] // "") as $proj
+            | {kind: "container", id: ($eng + " " + $name), eng: $eng, name: $name, group: ($eng + "/" + $proj), role: $role,
+               env: ($e | with_entries(select(.key | test("^(DATABASE_|FSD_|LISTEN_ADDR|MYSQL_|IN_MEMORY_DB|HTTP_ADDR|DOMAIN_NAME|CONNECTION_TIMEOUT)")))),
+               cwd: (.Config.WorkingDir // "/"), active: (.State.Running // false),
+               mounts: [.Mounts[]? | {s: .Source, d: .Destination}],
+               fsd: [(if $role == "v0.1" then ($e.FSD_ADDR // ":6809") else ($e.FSD_LISTEN_ADDRS // ":6809") end)
+                     | split(",")[] | sub("^.*:"; "") | published(.)[]],
+               web: [(if $role == "v0.1" then ($e.HTTP_ADDR // ":8080") else ($e.LISTEN_ADDR // ":8000") end)
+                     | sub("^.*:"; "") | published(.)[]]}'
     done
-    for m in /opt/openfsd/openfsd.db /srv/openfsd/openfsd.db /root/openfsd/openfsd.db /home/*/openfsd/openfsd.db; do
-        [ -f "$m" ] && [ "$m" != "$DATA/openfsd.db" ] && printf 'file\t%s\t%s\n' "$m" "$m"
+}
+
+# (root) The same among this machine's processes, systemd services included,
+# and the services that are installed but not running now.
+legacy_parts_host() {
+    local p pid exe unit self seen=' ' f name envf role
+    self=$(readlink /proc/self/ns/pid)
+    for p in /proc/[0-9]*; do
+        pid=${p#/proc/}
+        # a container's processes have a PID namespace of their own
+        [ "$(readlink "$p/ns/pid" 2>/dev/null)" = "$self" ] || continue
+        grep -zqE '^(DATABASE_SOURCE_NAME|FSD_HTTP_SERVICE_ADDRESS|MYSQL_USER|IN_MEMORY_DB)=' "$p/environ" 2>/dev/null || continue
+        exe=$(readlink "$p/exe" 2>/dev/null)
+        exe=${exe% (deleted)}
+        role=$(legacy_role "$exe" "$p/environ") || continue
+        # a shell that started one has the same environment: only the program counts
+        bin_is_ours "$p/exe" && continue
+        unit=$(sed -n 's#^.*/\([^/]*\.service\).*$#\1#p' "$p/cgroup" 2>/dev/null | tail -n1)
+        case $unit in user@*) unit='' ;; esac
+        [ -n "$unit" ] && grep -q '/user\.slice/' "$p/cgroup" && unit='' # a user's own service: handled as a program
+        seen="$seen$unit "
+        jq -n -c --rawfile env "$p/environ" --arg unit "$unit" --arg pid "$pid" --arg exe "$exe" --arg role "$role" \
+            --arg cwd "$(readlink "$p/cwd")" '{kind: (if $unit != "" then "unit" else "process" end),
+                id: (if $unit != "" then $unit else $pid end), name: ($exe | sub("^.*/"; "")), role: $role, cwd: $cwd, active: true,
+                env: ([$env | split("\u0000")[] | capture("^(?<key>[^=]+)=(?<value>.*)$"; "s")] | from_entries)}'
+    done
+    [ "$HAS_SYSTEMD" = 1 ] || return 0
+    for f in /etc/systemd/system/*.service /usr/local/lib/systemd/system/*.service; do
+        [ -f "$f" ] && ! unit_is_ours "$f" || continue
+        name=$(basename "$f")
+        case $seen in *" $name "*) continue ;; esac
+        envf=$(mktemp "$RUN/unit.XXXXXX") || return 1
+        # KEY=VALUE per line: the environment files, then Environment=, which systemd lets win the other way round
+        systemctl show "$name" -p Environment --value 2>/dev/null | xargs -n1 printf '%s\n' 2>/dev/null >"$envf"
+        systemctl show "$name" -p EnvironmentFiles --value 2>/dev/null | sed 's/ (ignore_errors=.*$//' | while read -r p; do
+            [ -f "$p" ] && sed -E 's/^export +//; s/^([A-Z_]+)="(.*)"$/\1=\2/; s/^([A-Z_]+)='"'(.*)'"'$/\1=\2/' "$p"
+        done >>"$envf"
+        exe=$(systemctl show "$name" -p ExecStart --value 2>/dev/null | sed -n 's/^{ path=\([^ ;]*\).*/\1/p' | head -n1)
+        tr '\n' '\0' <"$envf" >"$envf.0"
+        if role=$(legacy_role "$exe" "$envf.0"); then
+            jq -n -c --rawfile env "$envf" --arg unit "$name" --arg exe "$exe" --arg role "$role" \
+                --arg cwd "$(systemctl show "$name" -p WorkingDirectory --value 2>/dev/null)" '{kind: "unit", id: $unit, name: ($exe | sub("^.*/"; "")),
+                    role: $role, cwd: (if $cwd == "" then "/" else $cwd end), active: false,
+                    env: ([$env | split("\n")[] | capture("^(?<key>[A-Z_]+)=(?<value>.*)$")] | from_entries)}'
+        fi
+        rm -f "$envf" "$envf.0"
     done
     return 0
 }
+# legacy_role PROGRAM ENVIRON(NUL-separated): fsd, web or v0.1; status 1 for anything else
+legacy_role() {
+    local b=${1##*/}
+    has() { grep -zqE "^$1=" "$2" 2>/dev/null; }
+    if has FSD_HTTP_SERVICE_ADDRESS "$2"; then
+        case $b in *sh | sudo | su | env | screen | tmux* | go) return 1 ;; esac
+        echo web
+    elif has DATABASE_SOURCE_NAME "$2"; then
+        case $b in
+        *sh | sudo | su | env | screen | tmux* | go) return 1 ;;
+        fsd* | openfsd*) echo fsd ;;
+        *) if has FSD_LISTEN_ADDRS "$2" || has DATABASE_AUTO_MIGRATE "$2"; then echo fsd; else return 1; fi ;;
+        esac
+    elif has MYSQL_USER "$2" || has IN_MEMORY_DB "$2"; then
+        case $b in openfsd*) echo v0.1 ;; *) return 1 ;; esac
+    else
+        return 1
+    fi
+}
 
-# legacy_stop KIND CONTAINERS: stop an old server's containers and keep them
-# from starting again (they are not deleted).
-legacy_stop() {
-    local eng=$1 c
+# Parts (JSON, one per line) to servers: N<TAB>FIELD<TAB>VALUE lines, values as jq's @tsv writes them.
+legacy_group() {
+    jq -r -s '
+        def abs($cwd): if startswith("/") then . else ($cwd | sub("/$"; "")) + "/" + . end
+            | reduce (split("/")[] | select(. != "" and . != ".")) as $s ([]; if $s == ".." then .[:-1] else . + [$s] end)
+            | "/" + join("/");
+        def addrs: [.[] | select(. != "" and . != ":")] | unique | join(",");
+        map((.env.DATABASE_SOURCE_NAME // "") as $dsn
+            | . + (if .role == "v0.1" then (if .env.MYSQL_USER then {src: "mysql",
+                       dsn: (.env | to_entries | map(select(.key | startswith("MYSQL_")) | .key + "=" + .value) | join("\n"))} else {src: "none"} end)
+                   elif (.env.DATABASE_DRIVER // "sqlite") == "postgres" then {src: "postgres", dsn: $dsn}
+                   elif $dsn == "" or ($dsn | startswith(":memory:")) then {src: "none"}
+                   else (.cwd // "/") as $cwd | ($dsn | sub("^file:(//)?"; "") | sub("\\?.*$"; "") | abs($cwd)) as $p
+                       | if .kind != "container" then {src: "sqlite", db: $p}
+                         else ([.mounts[] | . as $m | select($p == $m.d or ($p | startswith($m.d + "/")))] | max_by(.d | length)) as $m
+                             | if $m then {src: "sqlite", db: ($m.s + $p[($m.d | length):])} else {src: "sqlite", cp: (.id + " " + $p)} end end end)
+            | if .kind == "container" then .via = .id else
+                .group = "host/" + (.db // .dsn // "")
+                | .fsd = (if .role == "web" then [] elif .role == "v0.1" then [.env.FSD_ADDR // ":6809"] else ((.env.FSD_LISTEN_ADDRS // ":6809") | split(",")) end)
+                | .web = (if .role == "fsd" then [] elif .role == "v0.1" then [.env.HTTP_ADDR // ":8080"] else [.env.LISTEN_ADDR // ":8000"] end) end
+            | if .role == "web" then .fsd = [] elif .role == "fsd" then .web = [] else . end)
+        | group_by(.group) | to_entries[] | .key as $n | .value
+        | ([.[] | select(.src == "sqlite" or .src == "postgres" or .src == "mysql")] | sort_by(.role)[0]) as $d
+        | (if .[0].kind == "container" then (if .[0].eng == "docker" then "Docker" else "Podman" end) + " container" + (if length > 1 then "s " else " " end)
+               + (map(.name) | join(" and "))
+           else map(if .kind == "unit" then "the service " + (.id | sub("\\.service$"; "")) else "the program " + .name + " (process " + .id + ")" end) | join(" and ") end) as $title
+        | {title: $title, parts: (map(.kind + " " + .id) | unique | join("\n")), src: ($d.src // "none"), db: ($d.db // ""), cp: ($d.cp // ""),
+           dsn: ($d.dsn // ""), via: ($d.via // ""), fsd: (map(.fsd[]) | addrs), web: (map(.web[]) | addrs | split(",")[0] // ""),
+           idle: (map(.env.CONNECTION_TIMEOUT_SECONDS // empty)[0] // ""), host: (map(.env.DOMAIN_NAME // empty)[0] // ""),
+           active: (if any(.[]; .active) then "1" else "0" end)}
+        | to_entries[] | [$n, .key, .value] | @tsv'
+}
+
+legacy_scan() {
+    local n k v f
+    declare -gA LG=()
+    LG_N=0
+    : "${RUN:=$(mktemp -d)}"
+    while IFS=$'\t' read -r n k v; do
+        printf -v v '%b' "$v"
+        LG["$n|$k"]=$v
+        LG_N=$((n + 1))
+    done < <({ root_fn legacy_parts_containers; root_fn legacy_parts_host; } 2>/dev/null | legacy_group)
+    # databases of servers that are gone or were started by hand
+    while IFS= read -r f; do
+        for ((n = 0; n < LG_N; n++)); do [ "${LG["$n|db"]}" = "$f" ] && continue 2; done
+        [ "$(root_fn legacy_json "$f" 2>/dev/null | jq -r '.older' 2>/dev/null)" = true ] && legacy_add_file "$f"
+    done < <(as_root sh -c 'for f in /opt/openfsd/openfsd.db /srv/openfsd/openfsd.db /root/openfsd/openfsd.db /home/*/openfsd/openfsd.db; do [ -f "$f" ] && echo "$f"; done' 2>/dev/null)
+    return 0
+}
+
+# A database given by its path (or found lying about), with whoever has it open.
+legacy_add_file() {
+    local f=$1 n=$LG_N pids p
+    LG["$n|title"]=$f LG["$n|src"]=sqlite LG["$n|db"]=$f LG["$n|active"]=0
+    pids=$(root_fn legacy_file_users "$f")
+    for p in $pids; do
+        LG["$n|parts"]+="${LG["$n|parts"]:+$'\n'}process $p"
+        LG["$n|active"]=1
+    done
+    LG_N=$((n + 1))
+}
+# (root) PIDs that have FILE open, containers' processes too
+legacy_file_users() {
+    local id l
+    id=$(stat -Lc '%d:%i' "$1" 2>/dev/null) || return 0
+    for l in /proc/[0-9]*/fd/*; do
+        [ "$(stat -Lc '%d:%i' "$l" 2>/dev/null)" = "$id" ] && printf '%s\n' "$l"
+    done | sed 's#^/proc/\([0-9]*\)/.*#\1#' | sort -un
+}
+
+# legacy_pick PATH|URL: the server whose database that is, as an index in REPLY. PATH may be an export
+# (legacy-export.sh) too.
+legacy_pick() {
+    local f n
+    case $1 in
+    postgres://* | postgresql://*)
+        n=$LG_N LG_N=$((LG_N + 1)) REPLY=$n
+        LG["$n|title"]="its PostgreSQL database" LG["$n|src"]=postgres LG["$n|dsn"]=$1 LG["$n|active"]=0
+        return 0
+        ;;
+    esac
+    f=$(as_root readlink -f "$1" 2>/dev/null)
+    as_root test -f "$f" || { log "no such file: $1"; return 1; }
+    for ((n = 0; n < LG_N; n++)); do
+        if [ "$(as_root readlink -f "${LG["$n|db"]:-/}" 2>/dev/null)" = "$f" ]; then REPLY=$n; return 0; fi
+    done
+    legacy_add_file "$f"
+    REPLY=$((LG_N - 1))
+}
+
+# ---- reading them ----
+
+# (root) What `openfsd migrate` says is in SOURCE, as one JSON object
+legacy_json() { "$(new_bin)" migrate --dry-run --json "$1"; }
+
+# (root) Write server N's data to a source `openfsd migrate` reads; its path is printed.
+legacy_source() {
+    local n=$1 out eng name path s
+    case ${LG["$n|src"]} in
+    sqlite)
+        if [ -n "${LG["$n|db"]}" ]; then
+            [ -f "${LG["$n|db"]}" ] || { log "the old server's database ${LG["$n|db"]} is not there"; return 1; }
+            printf '%s\n' "${LG["$n|db"]}"
+            return 0
+        fi
+        read -r eng name path <<<"${LG["$n|cp"]}"
+        out=$(mktemp -d "$RUN/old.XXXXXX") || return 1
+        $eng cp "$name:$path" "$out/openfsd.db" >/dev/null || { log "cannot copy $path out of the container $name"; return 1; }
+        $eng cp "$name:$path-wal" "$out/openfsd.db-wal" >/dev/null 2>&1
+        printf '%s\n' "$out/openfsd.db"
+        ;;
+    postgres | mysql)
+        out=$(mktemp "$RUN/export.XXXXXX") || return 1
+        legacy_export "$n" "$out" || return 1
+        printf '%s\n' "$out"
+        ;;
+    *) log "this old server kept its accounts in memory only: there is nothing to bring over"; return 1 ;;
+    esac
+}
+
+# legacy_look N: what is in it, into LG. Changes nothing.
+legacy_look() {
+    local n=$1 j k v
+    [ -n "${LG["$n|accounts"]:-}" ] && return 0
+    j=$(root_fn legacy_look_json "$n" 2>>"${RUN_LOG:-/dev/null}") || return 1
+    while IFS=$'\t' read -r k v; do
+        printf -v v '%b' "$v"
+        LG["$n|$k"]=$v
+    done < <(printf '%s' "$j" | jq -r '[["accounts", .accounts], ["from", .source], ["admin", (.administrators[0] // "")],
+        ["ident", (.settings.FSD_SERVER_IDENT // "")], ["location", (.settings.FSD_SERVER_LOCATION // "")],
+        ["url", (.settings.API_SERVER_BASE_URL // "")]][] | @tsv')
+    v=$(printf '%s' "$j" | jq -r '.settings.FSD_SERVER_HOSTNAME // empty')
+    [ -n "$v" ] && LG["$n|host"]=$v
+    # what an old server came with, when nobody set it
+    case ${LG["$n|host"]:-} in localhost | 127.* | myopenfsdserver.com) LG["$n|host"]='' ;; esac
+    case ${LG["$n|url"]:-} in http://localhost* | http://127.*) LG["$n|url"]='' ;; esac
+    [ -n "${LG["$n|accounts"]:-}" ]
+}
+# (root)
+legacy_look_json() {
+    local s
+    s=$(legacy_source "$1") || return 1
+    legacy_json "$s"
+}
+
+url_decode() { # %XX to bytes
+    local s=${1//\\/\\\\}
+    printf '%b' "${s//%/\\x}"
+}
+# dsn_pg_env DSN: a Go server's PostgreSQL setting, URL or key=value form, as
+# the PG* variables psql reads, one per line
+dsn_pg_env() {
+    local d=$1 rest q auth host port k v kv
+    case $d in
+    postgres://* | postgresql://*)
+        rest=${d#*://}
+        q=''
+        case $rest in *\?*) q=${rest#*\?} rest=${rest%%\?*} ;; esac
+        case $rest in */*) printf 'PGDATABASE=%s\n' "$(url_decode "${rest#*/}")"; rest=${rest%%/*} ;; esac
+        case $rest in
+        *@*)
+            auth=${rest%@*} rest=${rest##*@}
+            printf 'PGUSER=%s\n' "$(url_decode "${auth%%:*}")"
+            case $auth in *:*) printf 'PGPASSWORD=%s\n' "$(url_decode "${auth#*:}")" ;; esac
+            ;;
+        esac
+        case $rest in
+        \[*\]*) host=${rest%%\]*} host=${host#\[} port=${rest##*\]} port=${port#:} ;;
+        *:*) host=${rest%:*} port=${rest##*:} ;;
+        *) host=$rest port='' ;;
+        esac
+        [ -n "$host" ] && printf 'PGHOST=%s\n' "$host"
+        [ -n "$port" ] && printf 'PGPORT=%s\n' "$port"
+        while [ -n "$q" ]; do
+            kv=${q%%&*}
+            case $q in *\&*) q=${q#*&} ;; *) q='' ;; esac
+            dsn_pg_key "${kv%%=*}" "$(url_decode "${kv#*=}")"
+        done
+        ;;
+    *=*)
+        # key=value pairs; a value may be in single quotes, with \ before ' and \
+        while :; do
+            d=${d#"${d%%[![:space:]]*}"}
+            case $d in *=*) ;; *) break ;; esac
+            k=${d%%=*} d=${d#*=} v=''
+            k=${k%"${k##*[![:space:]]}"}
+            d=${d#"${d%%[![:space:]]*}"}
+            if [ "${d:0:1}" = "'" ]; then
+                d=${d:1}
+                while [ -n "$d" ] && [ "${d:0:1}" != "'" ]; do
+                    [ "${d:0:1}" = "\\" ] && d=${d:1}
+                    v+=${d:0:1} d=${d:1}
+                done
+                d=${d:1}
+            else
+                while [ -n "$d" ]; do
+                    case ${d:0:1} in [[:space:]]) break ;; \\) d=${d:1} ;; esac
+                    v+=${d:0:1} d=${d:1}
+                done
+            fi
+            dsn_pg_key "$k" "$v"
+        done
+        ;;
+    *) return 1 ;;
+    esac
+}
+dsn_pg_key() {
+    case $1 in
+    host) printf 'PGHOST=%s\n' "$2" ;;
+    port) printf 'PGPORT=%s\n' "$2" ;;
+    user) printf 'PGUSER=%s\n' "$2" ;;
+    password) printf 'PGPASSWORD=%s\n' "$2" ;;
+    dbname) printf 'PGDATABASE=%s\n' "$2" ;;
+    sslmode) printf 'PGSSLMODE=%s\n' "$2" ;;
+    sslrootcert) printf 'PGSSLROOTCERT=%s\n' "$2" ;;
+    esac
+}
+
+# (root) legacy_export N OUT: export server N's PostgreSQL or MySQL database
+# with whatever can reach it: a client on this machine, the database's own
+# container, or a client in a container on its network. The password goes
+# through files only root can read and the environment, never an argument.
+legacy_export() {
+    local n=$1 out=$2 src=${LG["$1|src"]} ef host port eng='' via='' net c img tool err
+    ef=$(mktemp "$RUN/dbenv.XXXXXX") && err=$(mktemp "$RUN/err.XXXXXX") || return 1
+    if [ "$src" = postgres ]; then
+        tool=psql img=docker.io/library/postgres:17-alpine
+        dsn_pg_env "${LG["$n|dsn"]}" >"$ef" || { log "cannot make out the old server's DATABASE_SOURCE_NAME (its form, not shown here)"; return 1; }
+        host=$(sed -n 's/^PGHOST=//p' "$ef" | tail -n1) port=$(sed -n 's/^PGPORT=//p' "$ef" | tail -n1)
+        port=${port:-5432}
+    else
+        tool=mysql img=docker.io/library/mysql:8.4
+        my() { printf '%s\n' "${LG["$n|dsn"]}" | sed -n "s/^MYSQL_$1=//p" | tail -n1; }
+        host=$(my ADDR)
+        case $host in *:*) port=${host##*:} host=${host%:*} ;; *) port=3306 ;; esac
+        host=${host:-127.0.0.1}
+        printf 'MYSQL_PWD=%s\nMYSQL_HOST=%s\nDB_USER=%s\nDB_NAME=%s\n' "$(my PASS)" "$host" "$(my USER)" "$(my DBNAME)" >"$ef"
+    fi
+    read -r eng via <<<"${LG["$n|via"]}"
+    if [ -n "$via" ]; then
+        # the database's own container has a client that fits
+        for net in $($eng inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$via" 2>/dev/null); do
+            c=$($eng ps -q | xargs -r "$eng" inspect 2>/dev/null | jq -r --arg net "$net" --arg h "$host" '.[]
+                | select((.Name | ltrimstr("/")) == $h or ((.NetworkSettings.Networks[$net].Aliases // []) | index($h))) | .Name | ltrimstr("/")' | head -n1)
+            if [ -n "$c" ]; then
+                legacy_export_run "$src" "$ef" "$out" "$err" "$port" "$eng exec -i --env-file $ef $c $tool" && return 0
+                img=$($eng inspect -f '{{.Config.Image}}' "$c")
+            fi
+            legacy_export_run "$src" "$ef" "$out" "$err" "$port" "$eng run --rm -i --network $net --env-file $ef $img $tool" && return 0
+        done
+    else
+        if ! have $tool; then
+            # a database in a container that publishes its port here
+            for eng in docker podman; do
+                have $eng || continue
+                case $host in localhost | 127.* | '') ;; *) continue ;; esac
+                c=$($eng ps -q | xargs -r "$eng" inspect 2>/dev/null | jq -r --arg p "$port" --arg t "$tool" '.[]
+                    | select(.Config.Image | test(if $t == "psql" then "postg" else "mysql|maria" end))
+                    | select([.HostConfig.PortBindings[]?[]?.HostPort] | index($p)) | .Name | ltrimstr("/")' | head -n1)
+                [ -n "$c" ] || continue
+                grep -vE '^(PGHOST|PGPORT|MYSQL_HOST)=' "$ef" >"$ef.local"
+                legacy_export_run "$src" "$ef.local" "$out" "$err" "" "$eng exec -i --env-file $ef.local $c $tool" && return 0
+            done
+            if [ $tool = psql ]; then pkg_install postgresql-client || pkg_install postgresql; else pkg_install default-mysql-client || pkg_install mariadb-client || pkg_install mysql; fi
+        fi
+        legacy_export_run "$src" "$ef" "$out" "$err" "$port" "$tool" && return 0
+    fi
+    log "cannot read the old server's $src database${host:+ on $host}: $(tail -n 2 "$err" | tr '\n' ' ')"
+    log "is the database running? If it needs something this script cannot do: $SHARE/legacy-export.sh, then openfsdctl migrate-legacy EXPORT"
+    return 1
+}
+# (root) legacy_export_run KIND ENVFILE OUT ERR PORT CLIENT...: status 0 with a complete export in OUT
+legacy_export_run() {
+    local kind=$1 ef=$2 out=$3 err=$4 port=$5 cmd=$6 script=$SHARE/legacy-export.sh
+    [ -f "$script" ] || script=$SHARE/staged/legacy-export.sh
+    (
+        local kv host user name
+        while IFS= read -r kv; do export "${kv?}"; done <"$ef"
+        if [ "$kind" = postgres ]; then
+            PSQL=$cmd sh "$script" postgres "${PGDATABASE:-${PGUSER:-postgres}}"
+        else
+            host=${MYSQL_HOST:-} user=${DB_USER:-root} name=${DB_NAME:-openfsd}
+            unset MYSQL_HOST
+            MYSQL=$cmd sh "$script" mysql ${host:+-h "$host"} ${port:+-P "$port"} -u "$user" "$name"
+        fi
+    ) >"$out" 2>"$err" </dev/null || return 1
+    head -n1 "$out" | grep -q openfsd_export
+}
+
+# ---- ports ----
+
+# port_holder tcp|udp PORT: who listens there, "NAME PID" (PID 0: not known), or nothing
+port_holder() {
+    local fl=-t l
+    [ "$1" = udp ] && fl=-u
+    have ss || return 0
+    l=$(as_root ss -H -l -n -p $fl "sport = :$2" 2>/dev/null | head -n1)
+    [ -n "$l" ] || return 0
+    if [[ $l =~ \(\(\"([^\"]+)\",pid=([0-9]+) ]]; then printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"; else echo "another program 0"; fi
+}
+# The ports the new server will listen on, "tcp 8000" lines, from the answers (W_*)
+want_ports() {
+    local a
+    echo "udp 6810"
+    printf 'tcp %s\n' "${W_WEB##*:}"
+    [ "$W_LEGACY" = 1 ] && for a in ${W_FSD//,/ }; do printf 'tcp %s\n' "${a##*:}"; done
+    [ "$W_HTTPS" = caddy ] && printf 'tcp 80\ntcp 443\n'
+    return 0
+}
+# shellcheck disable=SC2120
+# ports_free [N]: none of them is held by anything but this service, Caddy and, before it stops, the old server N
+ports_free() {
+    local n=${1:-} proto port name pid bad=0
+    while read -r proto port; do
+        read -r name pid <<<"$(port_holder "$proto" "$port")"
+        [ -n "$name" ] || continue
+        [ "$name" = caddy ] && continue
+        [ "$(as_root readlink "/proc/$pid/exe" 2>/dev/null)" = "$BIN" ] && ! legacy_owns "$n" "$pid" && [ -z "${PORTS_STRICT:-}" ] && continue
+        if [ -n "$n" ] && { legacy_owns "$n" "$pid" || legacy_publishes "$n" "$port"; }; then continue; fi
+        [ -n "${PORTS_QUIET:-}" ] || log "port $port is in use by $name$([ "$pid" != 0 ] && echo " (process $pid)")"
+        bad=1
+    done < <(want_ports)
+    return $bad
+}
+legacy_owns() { # N PID
+    local p
+    [ -n "$1" ] || return 1
+    while IFS= read -r p; do
+        case $p in
+        "process $2") return 0 ;;
+        "unit "*) as_root grep -q "/${p#unit }\$" "/proc/$2/cgroup" 2>/dev/null && return 0 ;;
+        esac
+    done <<<"${LG["$1|parts"]:-}"
+    return 1
+}
+legacy_publishes() { # N PORT: one of its containers' ports
+    local a
+    [ -n "${LG["$1|via"]:-}" ] || return 1
+    for a in ${LG["$1|fsd"]//,/ } ${LG["$1|web"]}; do [ "${a##*:}" = "$2" ] && return 0; done
+    return 1
+}
+
+# ---- stopping one, and bringing it back ----
+#
+# Whatever a move changes is written down first, in $OLDD/parts, and done second. So wherever it is cut short (a full
+# disk, Ctrl-C, kill -9, the power), the record says what to put back, and legacy_back can itself be cut short and run
+# again. Nothing here deletes a database: one that is in the way gets another name in its own folder. That is a rename
+# on one disk, so a database is always whole, at one name or at the other.
+#
+# A line of the record, tab-separated:
+#   stamp TIME               part of the names this move gives
+#   by PID START             the openfsdctl that makes it
+#   before PATH              the record of an earlier move, kept there
+#   ours ACTIVE ENABLED      this server, when it was installed already
+#   container ENGINE NAME RUNNING RESTART-POLICY
+#   unit NAME ACTIVE ENABLED
+#   process DIRECTORY        its program, environment, arguments, user
+#   place PATH KEPT          a unit or program of the old server's under our name; KEPT "-": there was none
+#   owner PATH UID:GID MODE
+#   olddb PATH KEPT          the old server's database, which was where ours goes
+#   owndb PATH KEPT          the database this server had; KEPT "-": none
+#   file PATH KEPT           a settings file (KEPT is a copy of it as it was); "-": there was none
+#   done                     the new server runs and was checked: from here on only legacy-rollback goes back
+
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+# For the drills (tests/upgrade/installer.sh): a program that runs between two steps, and may fail or kill us there.
+at() { [ -z "${OPENFSD_TEST_AT:-}" ] || "$OPENFSD_TEST_AT" "$1"; }
+rec() { awk -F'\t' -v k="$1" '$1 == k { print $2; exit }' "${2:-$OLDD/parts}" 2>/dev/null; } # KEY [FILE]: its first field
+proc_start() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f20; }
+
+# (root) note KIND FIELD...: a line in the record, on the disk before what it describes is done
+note() {
+    local l=$1 f
     shift
-    for c in "$@"; do
-        as_root "$eng" update --restart=no "$c" >/dev/null 2>&1
-        as_root "$eng" stop "$c" >/dev/null 2>&1
-        log "stopped old container $c (not deleted; '$eng start $c' brings it back)"
+    for f in "$@"; do
+        case $f in *$'\t'* | *$'\n'*) log "cannot handle a name with a tab or a line break: $f"; return 1 ;; esac
+        l+=$'\t'$f
+    done
+    if { cat "$OLDD/parts" && printf '%s\n' "$l"; } >"$OLDD/parts.new" && sync "$OLDD/parts.new" &&
+        [ "$(tail -n 1 "$OLDD/parts.new")" = "$l" ] && mv -f "$OLDD/parts.new" "$OLDD/parts" && sync "$OLDD"; then
+        return 0
+    fi
+    rm -f "$OLDD/parts.new"
+    log "cannot write to $OLDD (is the disk full?)"
+    return 1
+}
+legacy_unfinished() { [ -f "$OLDD/parts" ] && ! grep -qx 'done' "$OLDD/parts"; }
+
+# (root) db_aside DB KEPT: a database gets another name in its folder, its -wal and -shm before the file itself. So as
+# long as the file is at DB, a -wal at either name is its own; once it is at KEPT, all of it is.
+db_aside() {
+    local s
+    for s in -wal -shm ''; do
+        at "aside${s:--db}" || return 1
+        exists "$1$s" || continue
+        if exists "$2$s"; then log "$2$s is there already: not touching it"; return 1; fi
+        mv "$1$s" "$2$s" || return 1
+    done
+}
+# (root) db_putback DB KEPT NEW: the way back, also from half of db_aside or half of itself. What is at DB when the old
+# file is at KEPT is another database: it goes to NEW, with its -wal, which must not stay beside the old one.
+db_putback() {
+    local s
+    if exists "$2"; then
+        db_aside "$1" "$3" || return 1
+        at put-db || return 1
+        mv "$2" "$1" || return 1
+    fi
+    for s in -wal -shm; do
+        at "put$s" || return 1
+        exists "$2$s" || continue
+        if exists "$1$s"; then log "both $1$s and $2$s are there: not touching them"; return 1; fi
+        mv "$2$s" "$1$s" || return 1
+    done
+}
+# (root) db_replace DB FILE KEPT: a copy of FILE becomes the database; the one that was there is at KEPT
+db_replace() {
+    if ! { cp -p "$2" "$1.restore" && cmp -s "$2" "$1.restore" && chown "$SVC_USER:$SVC_USER" "$1.restore"; }; then
+        rm -f "$1.restore"
+        log "cannot copy $2 to $1.restore (is the disk full?); the database is as it was"
+        return 1
+    fi
+    if db_aside "$1" "$3" && mv "$1.restore" "$1"; then return 0; fi
+    db_putback "$1" "$3" "$1.unused.$(date +%Y%m%d-%H%M%S)"
+    log "cannot put $2 in the place of $1; the database is as it was"
+    return 1
+}
+# (root) put_file FROM TO: replace a file whole or not at all
+put_file() {
+    if cp -p "$1" "$2.new" && cmp -s "$1" "$2.new" && mv -f "$2.new" "$2"; then return 0; fi
+    rm -f "$2.new"
+    log "cannot write $2 (is the disk full?)"
+    return 1
+}
+# (root) keep_files FILE...: during a move, a copy of each settings file as it is, before we change it
+keep_files() {
+    local f kept
+    legacy_unfinished || return 0
+    for f in "$@"; do
+        grep -qF $'file\t'"$f"$'\t' "$OLDD/parts" && continue
+        kept=-
+        if [ -f "$f" ]; then
+            kept=$OLDD/was.$(basename "$f")
+            put_file "$f" "$kept" && sync "$kept" || return 1
+        fi
+        note file "$f" "$kept" || return 1
     done
 }
 
-# legacy_import SOURCE: copy an old database into a new, empty one at the
-# server's database path. The server must be stopped. An existing new
-# database is moved aside first.
-legacy_import() {
-    local src=$1 db tmp
-    db=$(env_or OPENFSD_DB "$DATA/openfsd.db")
-    tmp=$(mktemp -d /tmp/openfsd-import.XXXXXX)
-    as_root cp -p "$src" "$tmp/old.db" || return 1
-    as_root sh -c "for s in -wal -shm; do [ -f '$src'\$s ] && cp -p '$src'\$s '$tmp/old.db'\$s; done; true"
-    as_root chown -R "$SVC_USER:$SVC_USER" "$tmp"
-    if as_root test -f "$db"; then
-        local aside
-        aside="$db.before-import.$(date +%Y%m%d-%H%M%S)"
-        as_root mv "$db" "$aside"
-        as_root sh -c "for s in -wal -shm; do [ -f '$db'\$s ] && mv '$db'\$s '$aside'\$s; done; true"
-        log "moved the existing database aside: $aside"
+# (root) legacy_record N: start the record, with every part of old server N (none: "") as it is now. Changes nothing.
+legacy_record() {
+    local n=$1 kind a b d s new=$OLDD.new stamp prev=''
+    stamp=$(date +%Y%m%d-%H%M%S)
+    [ -d "$ETC" ] || install -d -m 0750 "$ETC" || return 1
+    rm -rf "$new" # half a record: that run had not changed anything yet
+    install -d -m 0700 "$new" || return 1
+    printf '%s\n' "${LG["$n|title"]:-}" >"$new/title" && printf '%s\n' "${LG["$n|fsd"]:-}" >"$new/fsd" || return 1
+    printf 'stamp\t%s\nby\t%s\t%s\n' "$stamp" "${W_MOVER:-$$}" "$(proc_start "${W_MOVER:-$$}")" >"$new/parts" || return 1
+    if [ "$HAS_SYSTEMD" = 1 ] && unit_is_ours "$UNIT"; then
+        printf 'ours\t%s\t%s\n' "$(systemctl is-active openfsd.service)" "$(systemctl is-enabled openfsd.service 2>/dev/null)" >>"$new/parts" || return 1
     fi
-    as_svc "$BIN" migrate --db "$db" "$tmp/old.db" || { as_root rm -rf "$tmp"; return 1; }
-    as_root rm -rf "$tmp"
-    as_root chown "$SVC_USER:$SVC_USER" "$db"*
+    while read -r kind a b; do
+        case $kind in
+        container)
+            s=$($a inspect -f '{{.State.Running}}{{"\t"}}{{.HostConfig.RestartPolicy.Name}}' "$b") || return 1
+            printf 'container\t%s\t%s\t%s\n' "$a" "$b" "$s" || return 1
+            ;;
+        unit)
+            printf 'unit\t%s\t%s\t%s\n' "$a" "$(systemctl is-active "$a")" "$(systemctl is-enabled "$a" 2>/dev/null)" || return 1 ;;
+        process)
+            d=$new/process-$a
+            install -d -m 0700 "$d"
+            cat "/proc/$a/environ" >"$d/environ" && cat "/proc/$a/cmdline" >"$d/cmdline" && readlink "/proc/$a/cwd" >"$d/cwd" &&
+                awk '/^Uid:/{u=$2} /^Gid:/{g=$2} END{print u, g}' "/proc/$a/status" >"$d/ids" && cp "/proc/$a/exe" "$d/exe" &&
+                readlink "/proc/$a/exe" >"$d/path" || { log "cannot see enough of process $a to start it again later: not stopping it"; return 1; }
+            printf 'process\t%s\n' "$OLDD/process-$a" || return 1
+            ;;
+        esac
+    done <<<"${LG["$n|parts"]:-}" >>"$new/parts" || return 1
+    if exists "$OLDD"; then
+        prev=$OLDD.$stamp
+        printf 'before\t%s\n' "$prev" >>"$new/parts" || return 1
+    fi
+    find "$new" -exec sync {} + && : >"$RUN/old-stopped" || return 1 # from here on a failure puts everything back
+    if [ -n "$prev" ]; then mv "$OLDD" "$prev" || return 1; fi
+    at record || return 1
+    mv "$new" "$OLDD" && sync "$ETC"
+}
+
+# (root) legacy_stop N: stop old server N, and this one if it runs
+legacy_stop() {
+    local n=$1 kind a b i
+    legacy_record "$n" || { log "nothing was stopped"; return 1; }
+    at recorded || return 1
+    if grep -q $'^ours\t' "$OLDD/parts"; then systemctl stop openfsd.service || return 1; fi
+    while read -r kind a b; do
+        case $kind in
+        container) $a stop "$b" >/dev/null || return 1; log "stopped the container $b" ;;
+        unit) systemctl stop "$a" || return 1; log "stopped the service $a" ;;
+        process)
+            kill "$a" 2>/dev/null
+            for ((i = 0; i < 100; i++)); do kill -0 "$a" 2>/dev/null || break; sleep 0.1; done
+            kill -0 "$a" 2>/dev/null && kill -9 "$a"
+            log "stopped the program $(cat "$OLDD/process-$a/path") (process $a)"
+            ;;
+        esac
+    done <<<"${LG["$n|parts"]:-}"
+    # gone for good, or does something start it again?
+    for ((i = 0; i < 20; i++)); do
+        PORTS_STRICT=1 PORTS_QUIET=1 ports_free && break
+        sleep 0.5
+    done
+    sleep 1
+    PORTS_STRICT=1 ports_free || {
+        log "something started the old server again, or took its port. Stop what starts it (a supervisor, a script with a loop), then try again"
+        return 1
+    }
+    at stopped || return 1
+    legacy_take_places
+}
+
+# (root) Put the new server's files where the old one had its own under the same names.
+legacy_take_places() {
+    local st=$SHARE/staged
+    [ -d "$st" ] || return 0
+    legacy_unfinished || legacy_record "" || return 1
+    place() { # PATH: an old server's file, out of our way
+        local kept=-
+        if exists "$1"; then kept=$1.old-server.$(rec stamp); fi
+        note place "$1" "$kept" || return 1
+        at "place-${1##*/}" || return 1
+        [ "$kept" = - ] || mv "$1" "$kept"
+    }
+    if unit_taken; then
+        grep -q $'^unit\topenfsd.service\t' "$OLDD/parts" ||
+            note unit openfsd.service inactive "$(systemctl is-enabled openfsd.service 2>/dev/null)" || return 1
+        systemctl disable openfsd.service >/dev/null 2>&1
+        place "$UNIT" && place "$DROPIN_DIR" || return 1
+    fi
+    if [ -e "$BIN" ] && ! bin_is_ours "$BIN"; then place "$BIN" || return 1; fi
+    at placed || return 1
+    install -m 0755 "$st/openfsd" "$BIN.new" && mv -f "$BIN.new" "$BIN" || return 1
+    if [ "$HAS_SYSTEMD" = 1 ]; then NO_ENABLE=1 write_units "$st/openfsd.service" || return 1; fi
+    at units || return 1
+    if [ -d "$DATA" ]; then
+        note owner "$DATA" "$(stat -c %u:%g "$DATA")" "$(stat -c %a "$DATA")" || return 1
+    fi
+    install -d -m 0700 -o "$SVC_USER" -g "$SVC_USER" "$DATA" || return 1
+    at owner || return 1
+    rm -rf "$st"
+}
+
+# (root) What we put at PATH goes. Only files that are ours are removed; anything else there stays, or gets another
+# name when the old server's file is waiting for the place (KEPT).
+ours_away() { # PATH KEPT STAMP
+    exists "$1" || return 0
+    case $1 in
+    "$BIN") if bin_is_ours "$1"; then rm -f "$1"; return $?; fi ;;
+    "$UNIT") if unit_is_ours "$1"; then rm -f "$1"; return $?; fi ;;
+    "$DROPIN_DIR") rm -f "$DROPIN" "$DROPIN_DIR/20-low-ports.conf"; rmdir "$1" 2>/dev/null && return 0 ;;
+    esac
+    [ "$2" = - ] || mv "$1" "$1.new-server.$3"
+}
+
+# (root) legacy_back: the old server as it was, from whatever point of a move. After a finished move the new server's
+# database and settings stay; before that they were this move's, and everything is put back.
+legacy_back() {
+    local r=$OLDD/parts kind a b c d i ok=1 undo=1 up=1 stamp line prev
+    [ -f "$r" ] || { log "no older server was replaced on this machine, or it is back already"; return 1; }
+    trap '' INT TERM HUP PIPE # not to be cut short in turn
+    grep -qx 'done' "$r" && undo=0
+    stamp=$(rec stamp) prev=$(rec before)
+    line='everything as it was'
+    grep -qE $'^(container|unit|process)\t' "$r" && line=$(cat "$OLDD/title" 2>/dev/null)
+    log "bringing back $line"
+    if [ "$HAS_SYSTEMD" = 1 ]; then
+        if unit_is_ours "$UNIT"; then
+            systemctl stop openfsd.service || { log "the new server does not stop"; return 1; }
+            systemctl disable openfsd.service >/dev/null 2>&1
+            systemctl reset-failed openfsd.service >/dev/null 2>&1
+        fi
+        systemctl disable --now openfsd-update.timer >/dev/null 2>&1
+    fi
+    at back-stopped || return 1
+    # databases and settings first: nothing may start without them
+    while IFS=$'\t' read -r kind a b c; do
+        case $kind in
+        olddb) # both servers' databases had the same place
+            db_putback "$a" "$b" "$a.new-server.$stamp" || ok=0
+            exists "$a.new-server.$stamp" && log "the new server's database is kept: $a.new-server.$stamp"
+            ;;
+        owndb)
+            [ $undo = 1 ] || continue
+            if [ "$b" = - ]; then db_aside "$a" "$a.new-server.$stamp" || ok=0; else db_putback "$a" "$b" "$a.new-server.$stamp" || ok=0; fi
+            exists "$a.new-server.$stamp" && log "the database this move made is kept: $a.new-server.$stamp"
+            ;;
+        file)
+            [ $undo = 1 ] || continue
+            if [ "$b" = - ]; then rm -f "$a"; else put_file "$b" "$a" || ok=0; fi
+            ;;
+        owner) chown "$b" "$a" && chmod "$c" "$a" || ok=0 ;;
+        esac
+    done <"$r"
+    if [ $ok = 0 ]; then
+        log "not everything could be put back, so nothing was started. Free some space or see $r, then: openfsdctl legacy-rollback"
+        return 1
+    fi
+    at back-files || return 1
+    if grep -q $'^place\t' "$r"; then
+        # the new server's files make room again, and wait where setup finds them
+        install -d -m 0755 "$SHARE/staged"
+        if { bin_is_ours "$BIN" && ! put_file "$BIN" "$SHARE/staged/openfsd"; } ||
+            { unit_is_ours "$UNIT" && ! put_file "$UNIT" "$SHARE/staged/openfsd.service"; }; then
+            rm -rf "$SHARE/staged" # half of it is of no use
+            log "there was no room to keep the new server's program: to try it again, install openfsd again"
+        fi
+        while IFS=$'\t' read -r kind a b _; do
+            [ "$kind" = place ] || continue
+            at "back-${a##*/}" || return 1
+            if [ "$b" = - ]; then
+                ours_away "$a" - "$stamp" || ok=0
+            elif exists "$b"; then
+                ours_away "$a" "$b" "$stamp" && mv "$b" "$a" || ok=0
+            fi
+        done <"$r"
+    fi
+    [ "$HAS_SYSTEMD" = 1 ] && systemctl daemon-reload
+    at back-start || return 1
+    while IFS=$'\t' read -r kind a b c d; do
+        case $kind in
+        container)
+            $a update --restart="${d:-no}" "$b" >/dev/null 2>&1
+            [ "$c" = true ] && { $a start "$b" >/dev/null || ok=0; }
+            ;;
+        unit)
+            case $c in enabled*) systemctl enable "$a" >/dev/null 2>&1 ;; esac
+            case $b in active | activating | reloading) systemctl start "$a" || ok=0 ;; esac
+            ;;
+        process) legacy_process_start "$a" || ok=0 ;;
+        ours)
+            [ $undo = 1 ] || continue
+            case $b in enabled*) systemctl enable openfsd.service openfsd-update.timer >/dev/null 2>&1; systemctl start openfsd-update.timer ;; esac
+            case $a in active | activating | reloading) systemctl start openfsd.service && wait_healthy 60 || up=0 ;; esac
+            ;;
+        esac
+    done <"$r"
+    at back-started || return 1
+    [ $ok = 1 ] || { log "not everything could be started again (see above); to try once more: openfsdctl legacy-rollback"; return 1; }
+    # it answers again
+    line=$(cat "$OLDD/fsd" 2>/dev/null)
+    line=${line%%,*}
+    if [ -n "$line" ] && grep -qE $'^(container\t.*\ttrue(\t|$)|unit\t[^\t]*\tactive|process)' "$r"; then
+        for ((i = 0; i < 60; i++)); do fsd_answers "$line" && break; sleep 0.5; done
+        if fsd_answers "$line"; then
+            log "the old server runs again, with its own data as it was"
+        else
+            log "the old server has its data and was started, but does not answer on $line yet: look at its own log"
+            up=0
+        fi
+    elif [ $up = 1 ]; then
+        log "everything is as it was before"
+    else
+        log "everything is in its place again, but the server does not run: ${HEALTH:-it does not start} (is the disk full?). When that is fixed: sudo openfsdctl start"
+    fi
+    sync # what was put back, on every disk, before the record of it is closed
+    mv "$r" "$OLDD/parts.done" && sync "$OLDD" || return 1
+    # an earlier move is again the last one
+    if [ $undo = 1 ] && [ -n "$prev" ] && exists "$prev"; then mv "$OLDD" "$OLDD.undone.$stamp" && mv "$prev" "$OLDD"; fi
+    [ $up = 1 ]
+}
+# (root) Before anything new: a move that was killed, or that the power cut short, is taken back.
+legacy_settle() {
+    local pid start prev
+    if ! exists "$OLDD"; then # cut short between the two renames of legacy_record
+        prev=$(rec before "$OLDD.new/parts")
+        if [ -n "$prev" ] && exists "$prev"; then mv "$prev" "$OLDD" || return 1; fi
+    fi
+    legacy_unfinished || return 0
+    IFS=$'\t' read -r _ pid start < <(grep $'^by\t' "$OLDD/parts")
+    if [ "${pid:-0}" != "${W_MOVER:-$$}" ] && [ -n "$start" ] && [ "$(proc_start "$pid")" = "$start" ]; then
+        log "another openfsdctl (process $pid) is moving this machine's server right now"
+        return 1
+    fi
+    log "an earlier move was cut short: putting everything back first"
+    legacy_back
+}
+# fsd_answers ADDR: an FSD server greets there
+fsd_answers() {
+    local h=${1%:*} l
+    h=${h#\[} h=${h%\]}
+    case $h in '' | 0.0.0.0 | ::) h=127.0.0.1 ;; esac
+    l=$(timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1" && head -c 3 <&3' "$h" "${1##*:}" 2>/dev/null)
+    [ "$l" = '$DI' ]
+}
+# (root) Start a program legacy_stop ended: same user, folder, arguments and environment.
+legacy_process_start() {
+    local d=$1 path uid gid cwd p log=/var/log/openfsd-old-server.log
+    path=$(cat "$d/path") cwd=$(cat "$d/cwd")
+    for p in /proc/[0-9]*; do # by an earlier try to bring it back
+        [ "$(readlink "$p/cwd" 2>/dev/null)" = "$cwd" ] && cmp -s "$p/cmdline" "$d/cmdline" && return 0
+    done
+    [ -x "$path" ] || path=$d/exe
+    [ "$path" = "$d/exe" ] && chmod 0755 "$d/exe" # its original is gone ("go run"): the copy runs
+    if [ "$path" = "$d/exe" ]; then cp "$d/exe" /usr/local/bin/openfsd-old-server && path=/usr/local/bin/openfsd-old-server; fi
+    read -r uid gid <"$d/ids"
+    # the environment (it may hold a password) is read from the file, never an argument
+    # shellcheck disable=SC2016
+    local run='cd "$(cat "$1/cwd")" || exit 1
+        mapfile -d "" -t args <"$1/cmdline"
+        while IFS= read -r -d "" kv; do export "$kv" 2>/dev/null; done <"$1/environ"
+        exec setpriv --reuid="$3" --regid="$4" --init-groups -- "$2" "${args[@]:1}"'
+    if [ "$HAS_SYSTEMD" = 1 ]; then
+        (trap - INT TERM HUP PIPE; exec systemd-run --scope --quiet --collect env -i bash -c "$run" bash "$d" "$path" "$uid" "$gid") >>"$log" 2>&1 </dev/null &
+    else
+        (trap - INT TERM HUP PIPE; exec setsid env -i bash -c "$run" bash "$d" "$path" "$uid" "$gid") >>"$log" 2>&1 </dev/null &
+    fi
+    disown
+    sleep 0.5
+    log "started $path again (its output: $log)"
+}
+
+# (root) The new server is healthy: the old one must not start by itself again. This ends the move.
+legacy_retire() {
+    local kind a b stamp prev
+    legacy_unfinished || return 0
+    while IFS=$'\t' read -r kind a b _; do
+        case $kind in
+        container) $a update --restart=no "$b" >/dev/null 2>&1 ;;
+        unit) [ "$a" = openfsd.service ] || systemctl disable "$a" >/dev/null 2>&1 ;;
+        esac
+    done <"$OLDD/parts"
+    at retired || return 1
+    sync
+    note 'done' || return 1
+    if grep -qE $'^(container|unit|process|place|olddb)\t' "$OLDD/parts"; then
+        log "the old server is stopped and does not start by itself any more; nothing of it was deleted"
+        grep -q $'^process\t' "$OLDD/parts" && log "if a script or a cron job started it at boot, take it out there"
+    else
+        # only a database was brought over: there is no server to go back to, except one replaced earlier
+        stamp=$(rec stamp) prev=$(rec before)
+        mv "$OLDD" "$OLDD.import.$stamp" && [ -n "$prev" ] && exists "$prev" && mv "$prev" "$OLDD"
+    fi
+    return 0
+}
+
+# (root) legacy_import N [KEY=VALUE...]: server N's accounts and settings, with those settings changed, into the
+# server's database. Both servers are stopped. The database that is in its place keeps its files, under another name.
+legacy_import() {
+    local n=$1 src db new stamp kind=owndb kept=- s
+    shift
+    local -a sets=()
+    for s in "$@"; do sets+=(--set "$s"); done
+    legacy_unfinished || { log "no record of this move in $OLDD"; return 1; }
+    stamp=$(rec stamp)
+    src=$(legacy_source "$n") || return 1
+    db=$(env_or OPENFSD_STORE "$(env_or OPENFSD_DB "$DATA/openfsd.db")")
+    case $db in
+    postgres://* | postgresql://*) # it must be empty (migrate checks); the address has a password: not an argument
+        OPENFSD_STORE=$db "$BIN" migrate "${sets[@]}" "$src"
+        return
+        ;;
+    esac
+    new=$db.incoming
+    rm -f "$new" "$new-wal" "$new-shm" # an import that was cut short: never in use
+    at import || return 1
+    "$BIN" migrate --db "$new" "${sets[@]}" "$src" || return 1
+    chown "$SVC_USER:$SVC_USER" "$new" && chmod 0600 "$new" && sync "$new" || return 1
+    at import-done || return 1
+    if exists "$db"; then
+        kept=$db.before-import.$stamp
+        # its own or, after a way back, that of another older server
+        if [ "$src" -ef "$db" ] || db_is_old "$db"; then kind=olddb kept=$db.old-server.$stamp; fi
+    else # a -wal nobody has the database of would be read into the new one
+        for s in -wal -shm; do if exists "$db$s"; then mv "$db$s" "$db.stray.$stamp$s" || return 1; fi; done
+    fi
+    note $kind "$db" "$kept" || return 1
+    at db-recorded || return 1
+    if [ "$kept" != - ]; then
+        db_aside "$db" "$kept" || return 1
+        log "the $([ $kind = olddb ] && echo "old server's database" || echo "database this server had") is kept: $kept"
+    fi
+    at new-db || return 1
+    mv "$new" "$db" || return 1
+    at imported
+}
+
+# Called when a move fails or is interrupted: everything as it was before.
+legacy_undo() {
+    [ -n "${RUN:-}" ] && [ -e "$RUN/old-stopped" ] || return 0
+    rm -f "$RUN/old-stopped"
+    root_fn legacy_unfinished || return 0
+    trap : INT TERM HUP PIPE
+    root_fn legacy_back
+}
+# The steps of a move failed: put everything back and say so.
+move_failed() {
+    [ -e "$RUN/old-stopped" ] || return 0
+    ui_stop
+    echo "The move did not work out. Putting everything back..."
+    if legacy_undo; then
+        echo "Nothing was lost: everything runs as before. The reason is above, and in $RUN_LOG"
+    else
+        echo "Your data is untouched, but the server is not running as before yet; see above and $RUN_LOG" >&2
+    fi
 }
 
 # ----------------------------------------------------------------------------
@@ -1791,9 +2760,7 @@ pre_update_restore() {
     aside="$db.from-$(date +%Y%m%d-%H%M%S)"
     log "openfsd $(bin_version) cannot read the database the update migrated: restoring the copy from before it"
     svc stop
-    as_root sh -c "mv -f '$db' '$aside' && rm -f '$db-wal' '$db-shm' && cp -p '$f' '$db.restore' && mv -f '$db.restore' '$db'" ||
-        return 1
-    as_root chown "$SVC_USER:$SVC_USER" "$db"
+    root_fn db_replace "$db" "$f" "$aside" || return 1
     log "restored $f; the database as the update left it is in $aside (changes made since the update are only there)"
     svc start
     wait_healthy 120
@@ -2835,32 +3802,87 @@ done; }
 
 # restore FILE: replace the database with a backup (single server only).
 cmd_restore() {
-    local f=$1 db
+    local f=$1 db kept rc
     in_cluster && die "a cluster member is restored by seeding a new group (docs/runbook.md)"
     as_root "$BIN" backup --check "$f" || die "$f fails the integrity check"
     db=$(env_or OPENFSD_DB "$DATA/openfsd.db")
     cmd_backup "$DATA/backups/before-restore-$(date +%Y%m%d-%H%M%S).db" || true
     svc stop
-    as_root sh -c "rm -f '$db-wal' '$db-shm'; cp -p '$f' '$db.restore' && mv -f '$db.restore' '$db'"
-    as_root chown "$SVC_USER:$SVC_USER" "$db"
+    kept=$db.before-restore.$(date +%Y%m%d-%H%M%S)
+    root_fn db_replace "$db" "$f" "$kept"
+    rc=$?
+    [ $rc = 0 ] && log "the database as it was before is kept: $kept"
     svc start
-    wait_healthy 90
+    wait_healthy 90 && return $rc
 }
 
 cmd_uninstall() { # [--purge]
-    svc stop 2>/dev/null
-    as_root systemctl disable --now openfsd openfsd-update.timer >/dev/null 2>&1
-    as_root rm -f "$UNIT" "$DROPIN" "$UPD_SERVICE" "$UPD_TIMER" "$BIN" "$CTL"
-    as_root rmdir "$DROPIN_DIR" 2>/dev/null
-    as_root rm -rf "$SHARE" "$CACHE"
-    [ "$HAS_SYSTEMD" = 1 ] && as_root systemctl daemon-reload
-    if [ "${1:-}" = --purge ]; then
-        as_root rm -rf "$DATA" "$ETC"
-        as_root userdel "$SVC_USER" 2>/dev/null
-        log "removed openfsd and its data"
-    else
-        log "removed openfsd; its data stays in $DATA and settings in $ETC"
+    local left='' data=0
+    root_fn legacy_settle || die "a move from an older server is not finished; see above"
+    if as_root test -f "$OLDD/parts"; then
+        log "the older server this one replaced stays stopped, with its files where they are. To have it back, install openfsd again and run: openfsdctl legacy-rollback"
     fi
+    root_fn data_is_theirs && data=1 # looked at first: what it goes by is removed below
+    # after legacy-rollback the unit and the program of these names can be the older server's
+    if unit_is_ours "$UNIT"; then
+        svc stop 2>/dev/null
+        as_root systemctl disable openfsd >/dev/null 2>&1
+        as_root rm -f "$UNIT" "$DROPIN" "$DROPIN_DIR/20-low-ports.conf"
+        as_root rmdir "$DROPIN_DIR" 2>/dev/null
+    elif unit_taken; then
+        left+="  the service openfsd.service: it is an older server's"$'\n'
+    fi
+    as_root systemctl disable --now openfsd-update.timer >/dev/null 2>&1
+    if bin_is_ours "$BIN"; then as_root rm -f "$BIN"; elif [ -e "$BIN" ]; then left+="  $BIN: an older server's program"$'\n'; fi
+    as_root rm -f "$UPD_SERVICE" "$UPD_TIMER" "$CTL"
+    [ "$HAS_SYSTEMD" = 1 ] && as_root systemctl daemon-reload
+    if [ "${1:-}" != --purge ]; then
+        purge_dir "$SHARE" "programs and tools"
+        as_root rm -rf "$CACHE"
+        log "removed openfsd; its data stays in $DATA and settings in $ETC"
+        [ -n "$left" ] && log "left alone, because an older server uses it or may use it:"$'\n'"${left%$'\n'}"
+        return 0
+    fi
+    if [ $data = 1 ]; then
+        left+="  $DATA: an older server's data is or was in it (this server's own files there: openfsd-v2.key, backups, *.new-server.*)"$'\n'
+    else
+        purge_dir "$DATA" "an older server's database"
+    fi
+    if ! id "$SVC_USER" >/dev/null 2>&1; then
+        :
+    elif [ $data = 0 ] && as_root test -f "$NOT_OURS" && ! not_ours "user $SVC_USER"; then
+        as_root userdel "$SVC_USER" 2>/dev/null
+    else
+        left+="  the user $SVC_USER: it was here before, or nothing says that it was not"$'\n'
+    fi
+    purge_dir "$SHARE" "programs and tools"
+    purge_dir "$ETC" "the settings, and what is kept of an older server"
+    as_root rm -rf "$CACHE"
+    log "removed openfsd and its data"
+    [ -n "$left" ] && log "left alone, because an older server uses it or may use it:"$'\n'"${left%$'\n'}"
+    return 0
+}
+not_ours() { as_root grep -qxF "$1" "$NOT_OURS" 2>/dev/null; }
+# (root) Is $DATA, or was it, an older server's? Any sign of that is enough.
+data_is_theirs() {
+    [ -d "$DATA" ] || return 1
+    not_ours "folder $DATA" && return 0
+    unit_taken && return 0
+    [ "$(stat -c %U "$DATA")" = "$SVC_USER" ] || return 0
+    db_is_old "$DATA/openfsd.db" && return 0
+    # put back there by legacy-rollback, or after a move that failed
+    [ ! -f "$OLDD/parts" ] && grep -qsE $'^(olddb|owner|place)\t' "$OLDD/parts.done"
+}
+purge_dir() { # DIR WHAT: everything in it but an older server's database and the record of it (cmd_uninstall's left)
+    as_root test -d "$1" || return 0
+    if not_ours "folder $1"; then
+        left+="  $1: it was here before openfsd was installed"$'\n'
+        return 0
+    fi
+    as_root find "$1" -mindepth 1 -maxdepth 1 ! -name '*.old-server.*' ! -name 'old-server*' ! -name not-ours -exec rm -rf {} +
+    # the list of what is not ours goes last, with the folder
+    if [ "$(as_root ls -A "$1")" = not-ours ]; then as_root rm -f "$1/not-ours"; fi
+    as_root rmdir "$1" 2>/dev/null || left+="  $1: $2"$'\n'
 }
 
 cmd_status() {
@@ -2874,8 +3896,9 @@ openfsdctl: install and manage openfsd servers (docs/install.md)
 
   openfsdctl                     the console (or the installer on a new machine)
   openfsdctl install [--yes] [--name N] [--host H] [--domain D] [--server-name S]
-                     [--legacy-fsd] [--demo N] [--channel C] [--version V | --bundle F | --source DIR|REF]
-                     [--migrate DB] [--no-start] [--no-firewall] [--no-auto-update]
+                     [--legacy-fsd | --no-legacy-fsd] [--demo N] [--channel C]
+                     [--version V | --bundle F | --source DIR|REF] [--migrate DATABASE | --fresh]
+                     [--no-start] [--no-firewall] [--no-auto-update]
   openfsdctl setup               run the setup questions again
   openfsdctl status | facts | health | version | link | key
   openfsdctl get KEY | set [--no-restart] KEY=VALUE... | unset KEY...
@@ -2883,7 +3906,10 @@ openfsdctl: install and manage openfsd servers (docs/install.md)
   openfsdctl backup [FILE] | backups | restore FILE
   openfsdctl update [--version V | --bundle F] | rollback | auto-update
   openfsdctl auto-update-config [on|off] [--channel stable|beta|dev] [--window HH-HH] [--soak H] [--stagger MIN]
-  openfsdctl firewall | migrate-legacy [DB] | bundle [FILE] | uninstall [--purge]
+  openfsdctl migrate-legacy [DATABASE]   bring over an older server's accounts (its openfsd.db, an
+                     export or a postgres:// address; without one, the older server on this machine)
+  openfsdctl legacy-rollback     stop this server and start the older one it replaced again
+  openfsdctl firewall | bundle [FILE] | uninstall [--purge]
   openfsdctl cluster ARGS        openfsd cluster ARGS with this node's settings
   openfsdctl fleet list | status | sync | push
   openfsdctl fleet add SSH --name N --role edge|relay|voter|witness|spare --host H [--region R] [--cluster-addr IP:PORT]
@@ -2936,60 +3962,121 @@ v_domain() {
     return 1
 }
 
+# Answers not given yet get their defaults: the older server's own, when one
+# is replaced (W_MIGRATE: its index in LG), else this machine's.
+wiz_defaults() { # PUBLIC-IP
+    local n=${W_MIGRATE:-} pub=$1
+    if [ -n "$n" ]; then
+        W_NAME=${W_NAME:-${LG["$n|ident"]:-}}
+        W_LOCATION=${W_LOCATION:-${LG["$n|location"]:-}}
+        if [ -z "${W_HOST:-}" ] && [ -n "${LG["$n|host"]:-}" ]; then
+            W_HOST=${LG["$n|host"]}
+            W_HTTPS=${W_HTTPS:-keep}
+        fi
+        # its users' clients connect to 6809 and to the website's address: both stay as they are
+        W_LEGACY=${W_LEGACY:-1}
+        W_WEB=${W_WEB:-${LG["$n|web"]:-:8000}}
+        W_FSD=${W_FSD:-${LG["$n|fsd"]:-0.0.0.0:6809}}
+        W_IDLE=${W_IDLE:-${LG["$n|idle"]:-}}
+    fi
+    W_NAME=${W_NAME:-$(conf_or SERVER_NAME "$(hostname -s | tr '[:lower:]' '[:upper:]')")}
+    W_LOCATION=${W_LOCATION:-$(conf_or LOCATION "")}
+    W_HOST=${W_HOST:-$(env_or OPENFSD_V2_PUBLIC_HOST "$pub")}
+    if [ -n "$(fsd_public_ports)" ]; then
+        W_LEGACY=${W_LEGACY:-1} W_FSD=${W_FSD:-$(env_get OPENFSD_FSD_LEGACY)}
+    fi
+    if [ "$(conf_or HTTPS none)" = caddy ] && [ -z "${W_HTTPS:-}" ]; then W_HTTPS=caddy W_DOMAIN=${W_DOMAIN:-$(conf_or DOMAIN "")}; fi
+    if [ -z "${W_WEB:-}" ]; then
+        W_WEB=$(http_addr)
+        case $W_WEB in 127.0.0.1:*) [ "${W_HTTPS:-}" = caddy ] && W_WEB=:${W_WEB##*:} ;; '') W_WEB=:8000 ;; esac
+    fi
+    W_LEGACY=${W_LEGACY:-0} W_BACKUPS=${W_BACKUPS:-1} W_FIREWALL=${W_FIREWALL:-1} W_AUTOUPD=${W_AUTOUPD:-1}
+    W_DEMO=${W_DEMO:-0} W_HTTPS=${W_HTTPS:-none} W_DOMAIN=${W_DOMAIN:-} W_ADMIN_PW=${W_ADMIN_PW:-}
+    W_FSD=${W_FSD:-0.0.0.0:6809} W_IDLE=${W_IDLE:-}
+}
+# The website's address as people type it
+web_url() {
+    case $W_HTTPS in
+    caddy) printf 'https://%s' "$W_DOMAIN" ;;
+    keep) printf '%s' "${LG["$W_MIGRATE|url"]:-http://$W_HOST:${W_WEB##*:}}" ;;
+    *) printf 'http://%s:%s' "$W_HOST" "${W_WEB##*:}" ;;
+    esac
+}
+went_back() { as_root test -f "$OLDD/parts.done" && ! as_root test -f "$OLDD/parts"; } # legacy-rollback was the last thing done
+own_db_exists() { as_root test -f "$(env_or OPENFSD_DB "$DATA/openfsd.db")" && ! places_taken; }
+
 # The questions. Results in W_* variables; status 1 when the user quits.
 wizard() {
-    local step=1 total=6 pub dns ans
-    W_NAME=${W_NAME:-$(conf_or SERVER_NAME "$(hostname -s | tr '[:lower:]' '[:upper:]')")}
-    W_LEGACY=${W_LEGACY:-0} W_BACKUPS=${W_BACKUPS:-1} W_FIREWALL=${W_FIREWALL:-1} W_AUTOUPD=${W_AUTOUPD:-1}
-    W_DEMO=${W_DEMO:-0} W_HTTPS=${W_HTTPS:-none} W_DOMAIN=${W_DOMAIN:-} W_ADMIN_PW=${W_ADMIN_PW:-} W_MIGRATE=${W_MIGRATE:-}
-    W_LOCATION=${W_LOCATION:-$(conf_or LOCATION "")}
+    local step=1 total=6 pub dns ans n
+    local g_name=${W_NAME:-} g_host=${W_HOST:-} g_loc=${W_LOCATION:-} g_legacy=${W_LEGACY:-} g_https=${W_HTTPS:-}
+    busy "Looking at this machine…"
     pub=$(public_ip)
-    W_HOST=${W_HOST:-$(env_or OPENFSD_V2_PUBLIC_HOST "$pub")}
-    local -a legacy=()
-    mapfile -t legacy < <(legacy_find)
+    legacy_scan
+    if [ -n "${W_MIGRATE_ARG:-}" ]; then
+        legacy_pick "$W_MIGRATE_ARG" || { ui_msg "No old database there" "$W_MIGRATE_ARG is not a file. Give --migrate the path of the older server's openfsd.db, or nothing: an older server on this machine is found by itself." err; return 1; }
+        W_MIGRATE=$REPLY W_SEEN_LEGACY=1
+        legacy_look "$W_MIGRATE" || { ui_msg "Cannot read the old data" "$(tail -n 3 "$RUN_LOG")" err; return 1; }
+    fi
+    if [ "$LG_N" = 0 ] || [ "${W_FRESH:-0}" = 1 ]; then W_SEEN_LEGACY=1; fi
+    [ -n "${W_SEEN_LEGACY:-}" ] && wiz_defaults "$pub"
     while :; do
         UI_STEP="step $step of $total"
         case $step in
         1)
-            if [ ${#legacy[@]} -gt 0 ] && [ -z "${W_SEEN_LEGACY:-}" ]; then
+            if [ -z "${W_SEEN_LEGACY:-}" ]; then
                 menu_reset
-                local l kind what db
-                for l in "${legacy[@]}"; do
-                    IFS=$'\t' read -r kind what db <<<"$l"
-                    if [ "$db" = - ]; then
-                        menu_add "pg|$kind|$what" "Its data is in PostgreSQL ($what)" "Export it with $SHARE/legacy-export.sh (docs/install.md), then run openfsdctl migrate-legacy EXPORT."
+                own_db_exists && ! went_back && menu_add own "Keep the accounts this server has" "The older server is left alone."
+                for ((n = 0; n < LG_N; n++)); do
+                    if [ "${LG["$n|src"]}" = none ]; then
+                        menu_add "none$n" "${LG["$n|title"]}: nothing to bring over" "It kept its accounts in memory only. Stop it yourself before starting this one: they use the same ports."
                     else
-                        menu_add "db|$kind|$what|$db" "Bring over its users and settings from $what" "Copies accounts (CIDs, passwords, ratings) and settings from $db. The old server is stopped, not deleted."
+                        local where=${LG["$n|db"]:-}
+                        case ${LG["$n|src"]} in postgres) where="its PostgreSQL database" ;; mysql) where="its MySQL database" ;; esac
+                        menu_add "$n" "Move over from ${LG["$n|title"]}" "Every account keeps its number, password and rating, and the clients people have keep working. Data from ${where:-its container}. The old server is stopped, not deleted, and is started again if anything fails."
                     fi
                 done
-                menu_add none "Start fresh" "Leave the old server alone. Stop it yourself before starting this one: they use the same ports."
-                if ui_menu "An older openfsd server is on this machine" "openfsd found an earlier release here. Its users can keep their CIDs and passwords on the new server."; then
-                    W_SEEN_LEGACY=1
-                    case $REPLY_KEY in
-                    db\|*) W_MIGRATE=$REPLY_KEY ;;
-                    *) W_MIGRATE='' ;;
-                    esac
-                else
-                    return 1
-                fi
+                own_db_exists && went_back && menu_add own "Go on with the accounts the new server had" "As they were when you went back to the older one. Stop that one yourself first: they use the same ports."
+                own_db_exists || menu_add none "Start fresh" "Leave the old server alone. Stop it yourself before starting this one: they use the same ports."
+                ui_menu "An older openfsd server is on this machine" "Its users can go on with the new server as they are." || return 1
+                case $REPLY_KEY in none*) [ "$REPLY_KEY" = none ] || continue ;; esac
+                W_MIGRATE=''
+                W_NAME=$g_name W_HOST=$g_host W_LOCATION=$g_loc W_LEGACY=$g_legacy W_HTTPS=$g_https W_WEB='' W_FSD='' W_IDLE=''
+                case $REPLY_KEY in
+                own | none) ;;
+                *)
+                    busy "Reading the old server's accounts…"
+                    if ! legacy_look "$REPLY_KEY"; then
+                        ui_msg "Cannot read the old data" "Nothing was changed. $(tail -n 3 "$RUN_LOG")" err
+                        continue
+                    fi
+                    W_MIGRATE=$REPLY_KEY
+                    ;;
+                esac
+                W_SEEN_LEGACY=1
+                wiz_defaults "$pub"
             fi
             if ui_input "Name your server" "Shown to pilots and controllers in their clients and on the website (for example EUROPE or VIRTUAL-OPS)." "$W_NAME" "" v_name; then
                 W_NAME=$REPLY
                 step=2
             else
-                [ ${#legacy[@]} -gt 0 ] && { W_SEEN_LEGACY=''; continue; }
+                [ "$LG_N" -gt 0 ] && [ -z "${W_MIGRATE_ARG:-}" ] && [ "${W_FRESH:-0}" = 0 ] && { W_SEEN_LEGACY=''; continue; }
                 return 1
             fi
             ;;
         2)
             menu_reset
+            if [ -n "$W_MIGRATE" ] && [ -n "${LG["$W_MIGRATE|host"]:-}" ]; then
+                menu_add keep "Keep the address it has: ${LG["$W_MIGRATE|host"]}" "Nobody has to change anything. The website stays at $(W_HTTPS=keep W_HOST=${LG["$W_MIGRATE|host"]} web_url)."
+            fi
             menu_add domain "I have a domain name for it" "Recommended: for example fsd.example.org, pointed at this server's address ($pub). The website gets a free HTTPS certificate."
-            menu_add ip "Use the address $pub" "Clients connect to this IP address; the website is plain http on port 8000."
+            menu_add ip "Use the address $pub" "Clients connect to this IP address; the website is plain http on port ${W_WEB##*:}."
             menu_add other "Type another address" "A name or address of your own (a LAN address for a server at home, a DNS name you manage elsewhere)."
             local def=ip
             [ -n "$W_DOMAIN" ] && def=domain
+            [ "$W_HTTPS" = keep ] && def=keep
             if ! ui_menu "How will people reach this server?" "Clients connect to it by a name or an IP address. It becomes part of the join link users paste into their client." "$def"; then step=1; continue; fi
             case $REPLY_KEY in
+            keep) W_HOST=${LG["$W_MIGRATE|host"]} W_DOMAIN='' W_HTTPS=keep ;;
             domain)
                 ui_input "Your domain name" "Point an A record for it at $pub first (it can be done now; the certificate is requested once the server starts)." "${W_DOMAIN:-}" "" v_domain || continue
                 W_DOMAIN=$REPLY W_HOST=$REPLY
@@ -3000,8 +4087,8 @@ wizard() {
                     ui_confirm "That name does not resolve yet" "$W_DOMAIN has no address yet. Fine if you are about to create the DNS record; HTTPS starts working once it points here. Go on?" yes "Go on" "Choose again" || continue
                 fi
                 menu_reset
-                menu_add caddy "Yes, set up HTTPS (recommended)" "Installs Caddy, which gets and renews a free certificate. The website moves to https://$W_DOMAIN on ports 80 and 443."
-                menu_add none "No, plain http on port 8000" "Or put your own reverse proxy in front later."
+                menu_add caddy "Yes, set up HTTPS (recommended)" "Installs Caddy, which gets and renews a free certificate. The website is then at https://$W_DOMAIN (ports 80 and 443).$([ -n "$W_MIGRATE" ] && echo " Port ${W_WEB##*:} stays open too: your users' clients may be set to it.")"
+                menu_add none "No, plain http on port ${W_WEB##*:}" "Or put your own reverse proxy in front later."
                 ui_menu "Secure the website with HTTPS?" "Passwords are typed on the website; HTTPS keeps them private." "$([ "$W_HTTPS" = caddy ] || [ -z "${W_HTTPS_ASKED:-}" ] && echo caddy || echo none)" || continue
                 W_HTTPS=$REPLY_KEY W_HTTPS_ASKED=1
                 ;;
@@ -3017,7 +4104,15 @@ wizard() {
             menu_reset
             menu_add 0 "Encrypted only (recommended)" "Pilots and controllers use openfsd link or the openfsd client: everything is encrypted and their sessions survive restarts and network changes."
             menu_add 1 "Also let classic clients connect directly" "vPilot, xPilot, VRC and vatSys without the link, on port 6809 as before. Their passwords and traffic cross the internet unencrypted. Good for a transition."
-            if [ -n "$W_MIGRATE" ]; then ans="Your old server's users connected directly. If they keep doing so during the move, choose the second option and switch them over to openfsd link at their pace."; else ans="How clients may connect."; fi
+            if [ -n "$W_MIGRATE" ]; then
+                # the other way round: closing it cuts off everyone the old server has
+                menu_reset
+                menu_add 1 "Everyone goes on as before (recommended)" "Port $(printf '%s' "$W_FSD" | sed 's/[^,]*://g; s/,/, /g') stays open for the clients your users have, unchanged; new clients can connect encrypted. Passwords on the old port travel unencrypted, as they always did. Close it later with: sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809"
+                menu_add 0 "Encrypted only" "The clients your users have now cannot connect any more until each of them has changed over."
+                ans="Your old server's users connect directly."
+            else
+                ans="How clients may connect."
+            fi
             ui_menu "How should clients connect?" "$ans" "$W_LEGACY" || { step=2; continue; }
             W_LEGACY=$REPLY_KEY
             step=4
@@ -3068,11 +4163,9 @@ wizard() {
             menu_add back "Go back" ""
             menu_add quit "Quit without changing anything" ""
             local summary
-            summary="Server name: $W_NAME"$'\n'"Address: $W_HOST"
-            [ -n "$W_DOMAIN" ] && summary+=$'\n'"Website: $([ "$W_HTTPS" = caddy ] && echo "https://$W_DOMAIN" || echo "http://$W_DOMAIN:8000")"
-            [ -z "$W_DOMAIN" ] && summary+=$'\n'"Website: http://$W_HOST:8000"
-            summary+=$'\n'"Clients: $([ "$W_LEGACY" = 1 ] && echo "encrypted (UDP 6810) and classic FSD (TCP 6809, unencrypted)" || echo "encrypted (UDP 6810)")"
-            [ -n "$W_MIGRATE" ] && summary+=$'\n'"Users: brought over from the old server ($(echo "$W_MIGRATE" | cut -d'|' -f3))"
+            summary="Server name: $W_NAME"$'\n'"Address: $W_HOST"$'\n'"Website: $(web_url)"
+            summary+=$'\n'"Clients: $([ "$W_LEGACY" = 1 ] && echo "encrypted (UDP 6810) and classic FSD ($W_FSD, unencrypted)" || echo "encrypted (UDP 6810)")"
+            [ -n "$W_MIGRATE" ] && summary+=$'\n'"Accounts: all ${LG["$W_MIGRATE|accounts"]} of the old server. ${LG["$W_MIGRATE|title"]} $([ "${LG["$W_MIGRATE|active"]}" = 1 ] && echo "is stopped for the change (under a minute), not deleted, and started again if anything fails" || echo "is not deleted")"
             [ -z "$W_MIGRATE" ] && summary+=$'\n'"Administrator: CID 1, $([ -n "$W_ADMIN_PW" ] && echo "the password you chose" || echo "a random password shown at the end")"
             summary+=$'\n'"Backups $([ "$W_BACKUPS" = 1 ] && echo on || echo off), updates $([ "$W_AUTOUPD" = 1 ] && echo automatic || echo manual), firewall $([ "$W_FIREWALL" = 1 ] && echo opened || echo "not changed"), demo traffic $([ "$W_DEMO" != 0 ] && echo on || echo off)"
             ui_menu "Ready" "$summary" go || { step=5; continue; }
@@ -3082,55 +4175,145 @@ wizard() {
     done
 }
 
-# setup_apply: carry out W_* (steps), then show the result.
+# setup_apply: carry out W_* (steps). When an older server is replaced, everything that can go wrong is tried while
+# it still runs, and whatever goes wrong after that brings it back.
 setup_apply() {
     : "${RUN:=$(mktemp -d)}"
+    rm -f "$RUN/old-stopped"
+    trap 'exit 130' PIPE # so that the EXIT trap puts things back when nobody reads our output any more
     steps_reset
     if [ -n "$W_MIGRATE" ]; then
-        step_add "Stop the old server" sa_legacy_stop "$W_MIGRATE"
-        step_add "Bring over its users and settings" sa_legacy_import "$W_MIGRATE"
+        step_add "Try the move with a copy of the old server's data" sa_old_try "$W_MIGRATE"
+        step_add "Check that the ports are free" ports_free "$W_MIGRATE"
+        step_add "Stop the old server (it is not deleted)" root_fn legacy_stop "$W_MIGRATE"
+        step_add "Bring over its accounts and settings" sa_old_import "$W_MIGRATE"
+    else
+        step_add "Check that the ports are free" ports_free
+        [ -d "$SHARE/staged" ] && step_add "Put the new server in place" root_fn legacy_take_places
     fi
     step_add "Write the settings" sa_settings
     [ "$W_FIREWALL" = 1 ] && step_add "Open the firewall" cmd_firewall
     step_add "Start openfsd" sa_start
-    [ "$W_HTTPS" = caddy ] && step_add "Set up HTTPS for $W_DOMAIN" caddy_setup "$W_DOMAIN"
-    step_add "Name the server and secure the administrator" sa_server_settings
-    steps_run "Setting up" "openfsd $(bin_version) on $(hostname)"
-}
-sa_legacy_stop() { local eng what; eng=$(echo "$1" | cut -d'|' -f2); what=$(echo "$1" | cut -d'|' -f3); svc stop 2>/dev/null; legacy_stop "$eng" $what; }
-sa_legacy_import() { legacy_import "$(echo "$1" | cut -d'|' -f4)"; }
-sa_settings() {
-    cfg_begin
-    cfg_set OPENFSD_V2_PUBLIC_HOST "$W_HOST"
-    if [ "$W_HTTPS" = caddy ]; then
-        cfg_set OPENFSD_HTTP_ADDR "127.0.0.1:8000"
-        cfg_set OPENFSD_TRUSTED_PROXY 127.0.0.1
+    if [ -n "$W_MIGRATE" ]; then
+        step_add "Check that it answers" sa_answers
+        step_add "Keep the old server from starting again" sa_old_retire
     else
-        cfg_unset OPENFSD_TRUSTED_PROXY
-        [ "$(env_or OPENFSD_HTTP_ADDR ":8000")" = "127.0.0.1:8000" ] && cfg_unset OPENFSD_HTTP_ADDR
+        step_add "Name the server and secure the administrator" sa_server_settings
     fi
-    if [ "$W_LEGACY" = 1 ]; then cfg_set OPENFSD_FSD_LEGACY "0.0.0.0:6809"; else cfg_unset OPENFSD_FSD_LEGACY; fi
+    [ -z "$W_MIGRATE" ] && [ -d "$SHARE/staged" ] && step_add "Finish" root_fn legacy_retire
+    [ "$W_HTTPS" = caddy ] && step_add "Set up HTTPS for $W_DOMAIN" sa_https
+    if steps_run "Setting up" "openfsd $(bin_version) on $(hostname)"; then return 0; fi
+    move_failed
+    return 1
+}
+# (as this user) A full import into a throw-away database, while the old server runs.
+sa_old_try() { root_fn sa_old_try_root "$1"; }
+sa_old_try_root() {
+    local src t rc on=$SHARE
+    src=$(legacy_source "$1") || return 1
+    # on the disk it will be on, unless that place is still the old server's
+    [ -d "$DATA" ] && ! places_taken && on=$DATA
+    t=$(mktemp -d "$on/trial.XXXXXX") || return 1
+    "$(new_bin)" migrate --db "$t/openfsd.db" "$src"
+    rc=$?
+    rm -rf "$t"
+    [ $rc = 0 ] || log "the old server's data cannot be brought over; nothing was changed"
+    return $rc
+}
+# The settings that differ from the old server's
+old_changes() {
+    local n=$1 url=''
+    [ "$W_NAME" = "${LG["$n|ident"]:-}" ] || echo "FSD_SERVER_IDENT=$W_NAME"
+    echo "FSD_SERVER_HOSTNAME=$W_HOST"
+    [ "$W_LOCATION" = "${LG["$n|location"]:-}" ] || echo "FSD_SERVER_LOCATION=$W_LOCATION"
+    case $W_HTTPS in caddy) url=https://$W_DOMAIN ;; keep) url=${LG["$n|url"]:-} ;; esac
+    echo "API_SERVER_BASE_URL=$url" # empty: taken from each request
+}
+sa_old_import() {
+    local -a ch
+    mapfile -t ch < <(old_changes "$1")
+    root_fn legacy_import "$1" "${ch[@]}"
+}
+sa_old_retire() { root_fn legacy_retire; }
+# The new server greets classic clients, and has the old accounts: what the old one's users need.
+sa_answers() {
+    local a i
+    [ "$W_LEGACY" = 1 ] || return 0
+    for a in ${W_FSD//,/ }; do
+        for ((i = 0; i < 20; i++)); do fsd_answers "$a" && break; sleep 0.5; done
+        fsd_answers "$a" || { log "no FSD server answers on $a"; return 1; }
+    done
+}
+# A certificate can wait (DNS, port 80); the server cannot: without one it stays reachable over http.
+sa_https() {
+    caddy_setup "$W_DOMAIN" && return 0
+    log "HTTPS for $W_DOMAIN is not set up; the website is at http://$W_HOST:${W_WEB##*:} until it is (sudo openfsdctl setup)"
+    : >"$RUN/https-failed"
+    if [ "$(http_addr)" = "127.0.0.1:${W_WEB##*:}" ]; then
+        cfg_set OPENFSD_HTTP_ADDR ":${W_WEB##*:}"
+        svc restart && wait_healthy 120
+    fi
+    as_root_kv set "$CONF" HTTPS none
+    return 3
+}
+sa_settings() {
+    local web=$W_WEB fsd=127.0.0.1:6809 low='' p
+    root_fn keep_files "$ENVF" "$CONF" "$DROPIN_DIR/20-low-ports.conf" || return 1
+    at settings || return 1
+    cfg_begin
+    cfg_set OPENFSD_V2_PUBLIC_HOST "$W_HOST" || return 1
+    # behind Caddy only this machine needs it, except for clients that are set to the old address
+    [ -z "$W_MIGRATE" ] || as_root_kv set "$CONF" MOVED 1
+    [ "$W_HTTPS" = caddy ] && [ "$(conf_or MOVED 0)" = 0 ] && web=127.0.0.1:${W_WEB##*:}
+    if [ "$web" = :8000 ]; then cfg_unset OPENFSD_HTTP_ADDR; else cfg_set OPENFSD_HTTP_ADDR "$web" || return 1; fi
+    # a reverse proxy on this machine: Caddy, or the operator's own in front of the old server
+    case $W_HTTPS:$web:$([ "$W_HTTPS" = keep ] && web_url) in
+    caddy:* | *:127.0.0.1:* | keep:*:https://*) cfg_set OPENFSD_TRUSTED_PROXY 127.0.0.1 ;;
+    *) cfg_unset OPENFSD_TRUSTED_PROXY ;;
+    esac
+    if [ "$W_LEGACY" = 1 ]; then
+        fsd=$W_FSD
+        cfg_set OPENFSD_FSD_LEGACY "$fsd" || return 1
+    elif [ -n "$W_MIGRATE" ]; then
+        cfg_set OPENFSD_FSD_LEGACY "$fsd" || return 1 # said outright: with old accounts the server's own default is open
+    else
+        cfg_unset OPENFSD_FSD_LEGACY
+    fi
+    case $W_IDLE in '' | *[!0-9]*) ;; *) cfg_set OPENFSD_FSD_IDLE_TIMEOUT "$([ "$W_IDLE" -lt 30 ] && echo 30 || echo "$W_IDLE")s" ;; esac
+    for p in $web ${fsd//,/ }; do [ "${p##*:}" -lt 1024 ] 2>/dev/null && low=1; done
+    low_ports "$low"
     if [ "$W_BACKUPS" = 1 ]; then cfg_unset OPENFSD_BACKUP_INTERVAL; else cfg_set OPENFSD_BACKUP_INTERVAL off; fi
     if [ "$W_DEMO" != 0 ]; then cfg_set OPENFSD_DEMO_PILOTS "$W_DEMO"; else cfg_unset OPENFSD_DEMO_PILOTS; fi
     as_root_kv set "$CONF" SERVER_NAME "$W_NAME"
-    as_root_kv set "$CONF" HTTPS "$W_HTTPS"
+    as_root_kv set "$CONF" HTTPS "$([ "$W_HTTPS" = caddy ] && echo caddy || echo none)"
     as_root_kv set "$CONF" DOMAIN "$W_DOMAIN"
     as_root_kv set "$CONF" AUTO_UPDATE "$([ "$W_AUTOUPD" = 1 ] && echo on || echo off)"
     [ -z "${I_CHANNEL:-}" ] || as_root_kv set "$CONF" CHANNEL "$I_CHANNEL"
     [ -f "$ETC/node-name" ] || hostname -s | as_root tee "$ETC/node-name" >/dev/null
     return 0
 }
+# The service user may only listen below 1024 when the unit allows it (an old server on port 80 did, as root).
+low_ports() {
+    local f=$DROPIN_DIR/20-low-ports.conf
+    [ "$HAS_SYSTEMD" = 1 ] || return 0
+    if [ -n "$1" ]; then
+        as_root install -d -m 0755 "$DROPIN_DIR"
+        printf '%s\n' "# Written by openfsdctl: a listen address below port 1024" "[Service]" \
+            "CapabilityBoundingSet=CAP_NET_BIND_SERVICE" "AmbientCapabilities=CAP_NET_BIND_SERVICE" | as_root tee "$f" >/dev/null
+    else
+        [ -f "$f" ] || return 0
+        as_root rm -f "$f"
+    fi
+    as_root systemctl daemon-reload
+}
 sa_start() {
     as_root systemctl enable openfsd >/dev/null 2>&1
+    as_root systemctl enable --now openfsd-update.timer >/dev/null 2>&1
     svc restart
     wait_healthy 120
 }
 sa_server_settings() {
     local pw url kv
-    if [ -n "$W_MIGRATE" ]; then
-        log "accounts came from the old server: sign in with yours"
-        return 0
-    fi
     pw=$(first_admin_password)
     if [ -z "$pw" ]; then
         log "no first-start password in the journal (the server already had users): skipping"
@@ -3156,15 +4339,17 @@ sa_server_settings() {
 # the full-screen view).
 setup_summary_text() {
     local web link pw ports p
-    if [ "$W_HTTPS" = caddy ]; then web="https://$W_DOMAIN"; else web="http://$W_HOST:8000"; fi
+    web=$(web_url)
+    [ -e "$RUN/https-failed" ] && web="http://$W_HOST:${W_WEB##*:}"
     link=$(join_link)
     pw=$(cat "$RUN/admin_pw" 2>/dev/null)
     ports=''
     for p in $(fw_ports); do ports="$ports $p"; done
     printf '%s\n' "${C_OK}${G_OK}${C_0} ${C_B}Your server is running.${C_0}" ""
     printf '  %-16s %s\n' "Website" "${C_ACC}$web${C_0}"
+    [ -e "$RUN/https-failed" ] && printf '  %-16s %s\n' "" "${C_WARN}no HTTPS yet: $W_DOMAIN must point here and port 80 be open; then: sudo openfsdctl setup${C_0}"
     if [ -n "$W_MIGRATE" ]; then
-        printf '  %-16s %s\n' "Sign in" "with your existing account from the old server"
+        printf '  %-16s %s\n' "Sign in" "as before: all ${LG["$W_MIGRATE|accounts"]} accounts came over with their passwords"
     elif [ "$pw" = chosen ]; then
         printf '  %-16s %s\n' "Sign in" "CID 1 with the password you chose"
     elif [ -n "$pw" ]; then
@@ -3172,14 +4357,20 @@ setup_summary_text() {
     fi
     printf '  %-16s %s\n' "Join link" "${C_B}${link:-starting…}${C_0}"
     printf '  %-16s %s\n' "" "${C_D}users paste this into openfsd link or the openfsd client${C_0}"
-    [ "$W_LEGACY" = 1 ] && printf '  %-16s %s\n' "Classic clients" "server $W_HOST, port 6809 (unencrypted)"
+    if [ "$W_LEGACY" = 1 ]; then
+        printf '  %-16s %s\n' "Classic clients" "server $W_HOST, port $(printf '%s' "$W_FSD" | sed 's/[^,]*://g; s/,/, /g') (unencrypted)"
+        [ -n "$W_MIGRATE" ] && printf '  %-16s %s\n' "" "${C_D}your users' clients work unchanged. To close it once nobody needs it:${C_0}" \
+            "" "${C_D}sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809${C_0}"
+    fi
     printf '  %-16s %s\n' "Open ports" "${ports# }"
     printf '  %-16s %s\n' "" "${C_D}also in your cloud provider's firewall, if it has one${C_0}"
+    [ -n "$W_MIGRATE" ] && [ -f "$OLDD/parts" ] && printf '  %-16s %s\n' "The old server" "is stopped, with its data as it was. Back to it: ${C_ACC}sudo openfsdctl legacy-rollback${C_0}"
     printf '\n  %s\n' "Manage it any time with ${C_ACC}sudo openfsdctl${C_0}."
 }
 
 cmd_setup() { # the interactive setup on an installed node
     ui_start || die "the setup needs a terminal; see openfsdctl help for flags"
+    if ! root_fn legacy_settle >"${RUN:=$(mktemp -d)}/settle" 2>&1; then ui_stop; cat "$RUN/settle"; return 1; fi
     if ! wiz_welcome || ! wizard; then ui_stop; echo "Nothing was changed."; return 1; fi
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
     if setup_apply; then
@@ -3530,7 +4721,7 @@ scr_config_history() {
     ui_confirm "Put this version back?" "The server restarts with it (and the current one goes to the history)." no "Put it back" "Cancel" || return
     scr_apply "Restore settings" sh_restore_env "$f"
 }
-sh_restore_env() { cfg_begin; as_root cp -p "$1" "$ENVF"; cfg_commit; }
+sh_restore_env() { cfg_begin; root_fn put_file "$1" "$ENVF" && cfg_commit; }
 
 # scr_apply TITLE CMD...: run a change as one step, show the outcome.
 scr_apply() {
@@ -3842,7 +5033,13 @@ console() {
         backups) scr_backups ;;
         logs) scr_logs ;;
         share) scr_share ;;
-        setup) if wizard; then setup_apply; ui_msg "Setup" "Applied." ok; fi ;;
+        setup)
+            W_SEEN_LEGACY='' W_MIGRATE=''
+            root_fn legacy_settle >>"${RUN_LOG:-/dev/null}" 2>&1
+            if wizard; then
+                if setup_apply; then ui_msg "Setup" "Applied." ok; else ui_start; ui_msg "Setup" "A step failed; what was there before still runs. Details: $RUN_LOG" err; fi
+            fi
+            ;;
         quit) break ;;
         esac
     done
@@ -3889,7 +5086,14 @@ ins_get_bundle() { # writes the bundle's path to $RUN/bundle
     fi
     printf '%s' "$b" >"$RUN/bundle"
 }
-ins_install() { bundle_install "$(cat "$RUN/bundle")"; }
+ins_install() {
+    local n
+    root_fn legacy_settle || return 1
+    legacy_scan
+    # an older server in use here goes on starting at boot until it is replaced
+    for ((n = 0; n < LG_N; n++)); do [ -n "${LG["$n|parts"]:-}" ] && ! installed && NO_ENABLE=1; done
+    bundle_install "$(cat "$RUN/bundle")"
+}
 ins_name() {
     local n=${I_NAME:-$(cat "$ETC/node-name" 2>/dev/null)}
     n=${n:-$(hostname -s)}
@@ -3919,8 +5123,10 @@ cmd_install() {
         --server-name) W_NAME=$2; shift ;;
         --location) W_LOCATION=$2; shift ;;
         --legacy-fsd) W_LEGACY=1 ;;
+        --no-legacy-fsd) W_LEGACY=0 ;;
         --demo) W_DEMO=$2; shift ;;
-        --migrate) W_MIGRATE="db|file|$2|$2"; shift ;;
+        --migrate) W_MIGRATE_ARG=$2; shift ;;
+        --fresh) W_FRESH=1 ;;
         --no-firewall) W_FIREWALL=0 ;;
         --no-auto-update) W_AUTOUPD=0 ;;
         --no-backups) W_BACKUPS=0 ;;
@@ -3948,7 +5154,7 @@ MSG
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsd-install.XXXXXX)}
     [ "$UI_TTY" = 1 ] && ui_start
 
-    if installed && [ -z "$I_BUNDLE" ] && [ "$nostart" = 0 ] && [ "$UI_TTY" = 1 ]; then
+    if installed && [ -z "$I_BUNDLE" ] && [ "$nostart" = 0 ] && [ "$UI_TTY" = 1 ] && [ -z "${W_MIGRATE_ARG:-}" ]; then
         menu_reset
         menu_add console "Open the console" "Manage this server."
         menu_add update "Update openfsd" "Check for a newer release and install it (with automatic rollback)."
@@ -4019,28 +5225,105 @@ MSG
             return 1
         fi
     else
-        W_NAME=${W_NAME:-$(hostname -s | tr '[:lower:]' '[:upper:]')}
-        W_HOST=${W_HOST:-$(public_ip)}
-        W_HTTPS=${W_HTTPS:-none} W_LEGACY=${W_LEGACY:-0} W_BACKUPS=${W_BACKUPS:-1} W_DEMO=${W_DEMO:-0}
-        if [ -n "$W_MIGRATE" ] && [ "${W_MIGRATE#db|file|}" = "$W_MIGRATE" ]; then :; fi
+        legacy_choose
+        wiz_defaults "$(public_ip)"
         setup_apply || die "setup failed; see $RUN_LOG"
         setup_summary_text
     fi
 }
 
-cmd_migrate_legacy() { # [DB]
-    local src=${1:-} l kind what db
-    if [ -z "$src" ]; then
-        l=$(legacy_find | awk -F'\t' '$3!="-"' | head -n1)
-        [ -n "$l" ] || die "no older openfsd database found; give its path"
-        IFS=$'\t' read -r kind what db <<<"$l"
-        src=$db
-        [ "$kind" != file ] && legacy_stop "$kind" $what
+# Without questions (--yes): the one older server on this machine is replaced, unless --fresh says not to or this
+# server has accounts of its own already.
+legacy_choose() {
+    local n found=()
+    W_MIGRATE=''
+    [ "${W_FRESH:-0}" = 1 ] && return 0
+    legacy_scan
+    if [ -n "${W_MIGRATE_ARG:-}" ]; then
+        legacy_pick "$W_MIGRATE_ARG" || die "nothing was changed"
+        W_MIGRATE=$REPLY
+    else
+        own_db_exists && ! went_back && return 0
+        for ((n = 0; n < LG_N; n++)); do
+            [ "${LG["$n|src"]}" = none ] && continue
+            if [ -n "${LG["$n|parts"]:-}" ]; then found+=("$n"); else log "an older server's database is at ${LG["$n|db"]}; to use it: --migrate ${LG["$n|db"]}"; fi
+        done
+        if [ ${#found[@]} -gt 1 ]; then
+            for n in "${found[@]}"; do log "  ${LG["$n|title"]}: ${LG["$n|db"]:-${LG["$n|src"]}}"; done
+            die "more than one older openfsd server is on this machine. Say which to replace with --migrate DATABASE, or none with --fresh; nothing was changed"
+        fi
+        [ ${#found[@]} = 1 ] || return 0
+        W_MIGRATE=${found[0]}
     fi
-    svc stop
-    legacy_import "$src" || { svc start; return 1; }
-    svc start
-    wait_healthy 90
+    legacy_look "$W_MIGRATE" || die "cannot read the data of ${LG["$W_MIGRATE|title"]} (see $RUN_LOG); nothing was changed"
+    log "moving over from ${LG["$W_MIGRATE|title"]}: ${LG["$W_MIGRATE|accounts"]} accounts"
+}
+
+# migrate-legacy [DATABASE]: replace this server's accounts and settings with an older server's
+cmd_migrate_legacy() {
+    local n i
+    need_root
+    installed || die "install the new server first: openfsdctl install (it finds the older one by itself)"
+    RUN=${RUN:-$(mktemp -d)}
+    RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
+    root_fn legacy_settle || die "see above; nothing new was started"
+    legacy_scan
+    if [ -n "${1:-}" ]; then
+        legacy_pick "$1" || die "nothing was changed"
+        n=$REPLY
+    else
+        n=''
+        for ((i = 0; i < LG_N; i++)); do
+            [ "${LG["$i|src"]}" = none ] && continue
+            [ -z "$n" ] || die "more than one older server is here: give the path of the database to bring over"
+            n=$i
+        done
+        [ -n "$n" ] || die "no older openfsd server found; give the path of its database"
+    fi
+    legacy_look "$n" || die "cannot read it (see $RUN_LOG); nothing was changed"
+    # name, address and everything else come from the old server or stay as they are here
+    W_MIGRATE=$n W_HTTPS=keep W_DOMAIN='' W_WEB=$(http_addr)
+    W_NAME=${LG["$n|ident"]:-} W_LOCATION=${LG["$n|location"]:-}
+    W_HOST=$(env_or OPENFSD_V2_PUBLIC_HOST "${LG["$n|host"]:-}")
+    if env_get OPENFSD_FSD_LEGACY >/dev/null 2>&1; then W_FSD=$(env_get OPENFSD_FSD_LEGACY); else W_FSD=${LG["$n|fsd"]:-0.0.0.0:6809}; fi
+    W_LEGACY=1
+    [ "$W_FSD" = off ] && W_LEGACY=0
+    rm -f "$RUN/old-stopped"
+    trap 'exit 130' PIPE
+    steps_reset
+    step_add "Try it with a copy" sa_old_try "$n"
+    step_add "Check that the ports are free" ports_free "$n"
+    step_add "Stop this server and the old one" root_fn legacy_stop "$n"
+    step_add "Bring over ${LG["$n|accounts"]} accounts and the settings" sa_old_import "$n"
+    step_add "Start openfsd" cml_start
+    step_add "Check that it answers" sa_answers
+    step_add "Keep the old server from starting again" sa_old_retire
+    if steps_run "Moving over" "From ${LG["$n|title"]}"; then return 0; fi
+    move_failed
+    return 1
+}
+cml_start() {
+    root_fn keep_files "$ENVF" "$CONF" || return 1
+    env_get OPENFSD_FSD_LEGACY >/dev/null 2>&1 || cfg_set OPENFSD_FSD_LEGACY "$W_FSD" || return 1
+    cmd_firewall
+    sa_start
+}
+
+# legacy-rollback: the older server runs again, this one stops
+cmd_legacy_rollback() {
+    local a
+    need_root
+    RUN=${RUN:-$(mktemp -d)}
+    as_root test -f "$OLDD/parts" || die "no older server was replaced on this machine (or it is back already)"
+    if [ "${1:-}" != --yes ] && [ "${ASSUME_YES:-0}" != 1 ] && { exec 4<>/dev/tty; } 2>/dev/null; then
+        printf 'Stop the new openfsd and start the old one again (%s)?\nEveryone online is disconnected. Accounts and passwords changed since the move stay with the new server. [y/N] ' "$(as_root cat "$OLDD/title")" >&4
+        read -r a <&4
+        exec 4>&-
+        case $a in y* | Y*) ;; *) echo "Nothing was changed."; return 1 ;; esac
+    fi
+    if root_fn legacy_unfinished; then root_fn legacy_settle; return; fi
+    root_fn legacy_back || return 1
+    log "the new server is stopped; its accounts and settings stay in $DATA. To move again: sudo openfsdctl install"
 }
 
 cmd_auto_update_config() {
@@ -4118,8 +5401,10 @@ main() {
     ui_colors
     [ -t 2 ] || { C_0='' C_B='' C_D='' C_ACC='' C_ACC2='' C_OK='' C_WARN='' C_ERR='' C_SEL=''; }
     shopt -s extglob
-    trap 'ui_stop' EXIT
-    trap 'ui_stop; exit 130' INT TERM
+    W_MOVER=$$
+    # a move from an older server that is cut short (Ctrl-C, a lost connection) brings that server back
+    trap 'ui_stop; legacy_undo' EXIT
+    trap 'ui_stop; exit 130' INT TERM HUP
     local cmd=${1:-}
     [ $# -gt 0 ] && shift
     case $cmd in
@@ -4152,7 +5437,10 @@ main() {
     unset) cmd_unset "$@" ;;
     list-add) cmd_list_edit add "$@" ;;
     list-del) cmd_list_edit del "$@" ;;
-    start) svc start && wait_healthy 120 ;;
+    start)
+        [ "$HAS_SYSTEMD" = 1 ] && as_root systemctl reset-failed openfsd 2>/dev/null # it may have given up
+        svc start && wait_healthy 120
+        ;;
     stop) svc stop ;;
     stop-disable) as_root systemctl disable --now openfsd ;;
     restart)
@@ -4173,6 +5461,7 @@ main() {
     cluster) ocluster "$@" ;;
     cluster-caught-up) if cluster_caught_up; then echo yes; else echo "$CLUSTER_WHY"; return 1; fi ;;
     migrate-legacy) cmd_migrate_legacy "$@" ;;
+    legacy-rollback) cmd_legacy_rollback "$@" ;;
     bundle) cmd_bundle "$@" ;;
     fleet-receive) cmd_fleet_receive ;;
     fleet) cmd_fleet "$@" ;;

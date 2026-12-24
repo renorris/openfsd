@@ -269,11 +269,24 @@ void world_set_info(world *w, uint32_t slot, const world_info *info)
     e->info_gen++;
 }
 
+void world_set_slow(world *w, uint32_t slot, const world_slow *s)
+{
+    world_ent *e = world_get(w, slot);
+    if (e != NULL)
+        e->slow = *s;
+}
+
 void world_set_pdelta(world *w, uint32_t slot, int32_t ft)
 {
     world_ent *e = world_get(w, slot);
     if (e != NULL)
-        e->pdelta_ft = ft;
+        e->slow.pdelta_ft = ft;
+}
+
+int world_slow_eq(const world_slow *a, const world_slow *b)
+{
+    return a->pdelta_ft == b->pdelta_ft && a->ground_known == b->ground_known &&
+           (!a->ground_known || a->ground_ft == b->ground_ft);
 }
 
 void world_set_direct(world *w, uint32_t slot, const uint32_t *slots, uint8_t n)

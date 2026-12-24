@@ -102,9 +102,8 @@ static int current(const gadc *c, int i, char out[GUP_VERSION_MAX])
     return 0;
 }
 
-/* Remove a directory nothing uses: it is moved aside first, which Windows
- * refuses while a program in it runs, so a running one keeps all its files.
- * 0 when it is gone. */
+/* Remove a directory nothing uses: a running adapter keeps all its files. It
+ * is moved aside first, so nothing starts from half of one. 0 when it is gone. */
 static int drop_tree(const char *path)
 {
     char gone[GFT_PATH];
@@ -114,7 +113,7 @@ static int drop_tree(const char *path)
         (void)plat_remove_tree(gone);
     if (!plat_exists(path, NULL))
         return 0;
-    if (plat_exists(gone, NULL) || plat_rename(path, gone) != 0)
+    if (plat_exists(gone, NULL) || plat_tree_held(path) || plat_rename(path, gone) != 0)
         return -1;
     (void)plat_remove_tree(gone);
     return 0;

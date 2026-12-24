@@ -63,6 +63,7 @@ typedef struct hub_peer {
     v2_motion m;
     v2_blend blend;
     v2c_pdelta pdelta;                 /* pressure altitude minus altitude */
+    v2c_ground ground;                 /* the terrain below it */
     uint32_t last_ms;                  /* network time the newest state arrived */
     int still;                         /* the connection was lost since: stands from still_at on */
     uint64_t still_at;
@@ -148,6 +149,7 @@ void hub_peer_update(hub *h, hub_peer *p, const oa_peer *info);
 /* Its newest motion. 1 if it is a controller whose place is new. */
 int hub_peer_state(hub *h, hub_peer *p, const v2_motion *m, uint32_t arrived_ms);
 void hub_peer_pressure(hub *h, hub_peer *p, const v2c_pdelta *d);
+void hub_peer_ground(hub *h, hub_peer *p, const v2c_ground *g);
 void hub_peer_show(hub *h, hub_peer *p);
 void hub_peer_position(hub *h, hub_peer *p);
 /* It left (code: OA_EV_PEER_LEAVE's). p is not valid afterwards. */

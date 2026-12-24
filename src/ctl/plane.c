@@ -465,6 +465,13 @@ static uint32_t atc_sig(ctl_edge *e, uint64_t session)
     return h | 1u;
 }
 
+static void put_slow(buf *b, const world_slow *s)
+{
+    cw_u32(b, (uint32_t)s->pdelta_ft);
+    cw_u8(b, s->ground_known);
+    cw_u32(b, (uint32_t)s->ground_ft);
+}
+
 static void send_bind(ctl_edge *e, ctl_peer *p, uint32_t handle, ctl_pub *u, const world_ent *x)
 {
     buf *b = &e->c->mb2;
@@ -493,8 +500,8 @@ static void send_bind(ctl_edge *e, ctl_peer *p, uint32_t handle, ctl_pub *u, con
     cw_u8(b, nf);
     for (i = 0; i < nf && i < V2_MAX_FREQS; i++)
         cw_u32(b, fq[i]);
-    cw_u32(b, (uint32_t)x->pdelta_ft); /* added later: older edges stop reading before it */
-    u->pdelta_ft = x->pdelta_ft;
+    put_slow(b, &x->slow); /* added later: older edges stop reading before it */
+    u->slow = x->slow;
     {
         /* e2e_send copies through mb: use a private copy of the inner bytes */
         buf inner;
@@ -635,11 +642,11 @@ static void rent_drop_alt(ctl_edge *e, ctl_rent *r)
     r->alt_owner = 0;
 }
 
-static void rent_pdelta(ctl_edge *e, ctl_rent *r, int32_t ft)
+static void rent_slow(ctl_edge *e, ctl_rent *r, const world_slow *s)
 {
-    r->pdelta_ft = ft;
+    r->slow = *s;
     if (e->w != NULL && r->slot != WORLD_NONE)
-        world_set_pdelta(e->w, r->slot, ft);
+        world_set_slow(e->w, r->slot, s);
 }
 
 /* The owner let go (unbound, or was lost): the edge whose binding we refused
@@ -658,7 +665,7 @@ static int rent_adopt_alt(ctl_edge *e, ctl_rent *r)
     r->have_seq = 0;
     r->have_sent = 0;
     r->gone = 0; /* its mapping in a->rent_by_handle is already there */
-    rent_pdelta(e, r, r->alt_pdelta_ft);
+    rent_slow(e, r, &r->alt_slow);
     return 1;
 }
 
@@ -725,7 +732,26 @@ static ctl_rent *rent_new(ctl_edge *e)
     return &e->rents[i];
 }
 
-static int32_t pdelta_checked(int32_t ft) { return ft >= -V2_PDELTA_MAX_FT && ft <= V2_PDELTA_MAX_FT ? ft : 0; }
+static int within(int32_t x, int32_t max) { return x >= -max && x <= max; }
+
+/* The slow values at the end of a message. An older edge ends it before
+ * them, or before the terrain; an impossible value is none. */
+static void get_slow(cr *r, world_slow *s)
+{
+    memset(s, 0, sizeof *s);
+    if (r->n - r->pos >= 4u) {
+        int32_t ft = (int32_t)cr_u32(r);
+        s->pdelta_ft = within(ft, V2_PDELTA_MAX_FT) ? ft : 0;
+    }
+    if (r->n - r->pos >= 5u) {
+        int known = cr_u8(r) == 1;
+        int32_t ft = (int32_t)cr_u32(r);
+        if (known && within(ft, V2_GROUND_MAX_FT)) {
+            s->ground_known = 1;
+            s->ground_ft = ft;
+        }
+    }
+}
 
 static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
 {
@@ -735,7 +761,7 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
     unsigned fac, nf, i;
     uint32_t range, fq[V2_MAX_FREQS];
     ctl_rent *x;
-    int32_t pdelta = 0;
+    world_slow slow;
     memset(&info, 0, sizeof info);
     info.kind = (uint8_t)cr_u8(r);
     info.flags = (uint8_t)cr_u8(r);
@@ -750,8 +776,7 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
     nf = cr_u8(r);
     for (i = 0; i < nf && i < V2_MAX_FREQS; i++)
         fq[i] = cr_u32(r);
-    if (r->n - r->pos >= 4u) /* an older edge sends none */
-        pdelta = pdelta_checked((int32_t)cr_u32(r));
+    get_slow(r, &slow);
     if (r->err || handle == 0 || session == 0 || e->w == NULL || info.kind < V2_ROLE_PILOT ||
         info.kind > V2_ROLE_OBSERVER)
         return;
@@ -772,7 +797,7 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
                 x->alt_handle = handle;
                 (void)ctl_map_put(&p->rent_by_handle, handle, (uint32_t)(x - e->rents) + 1u);
             }
-            x->alt_pdelta_ft = pdelta;
+            x->alt_slow = slow;
             return;
         }
         rent_drop_alt(e, x);
@@ -782,7 +807,7 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
              * there), and it would not bind again. */
             x->alt_owner = o->id;
             x->alt_handle = x->handle;
-            x->alt_pdelta_ft = x->pdelta_ft;
+            x->alt_slow = x->slow;
         } else if (o != NULL) {
             ctl_map_del(&o->rent_by_handle, x->handle);
         }
@@ -824,7 +849,7 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
     x->nfreq = (uint8_t)(nf < V2_MAX_FREQS ? nf : V2_MAX_FREQS);
     memcpy(x->freq, fq, x->nfreq * sizeof fq[0]);
     x->info = info;
-    rent_pdelta(e, x, pdelta);
+    rent_slow(e, x, &slow);
     if (info.kind != V2_ROLE_PILOT && range > 0 && x->slot != WORLD_NONE) {
         world_scope sc;
         world_scope_default(&sc, (uint8_t)fac, range * V2_NM_CM);
@@ -833,18 +858,19 @@ static void on_bind(ctl_edge *e, ctl_peer *p, cr *r)
     (void)ctl_map_put(&p->rent_by_handle, handle, (uint32_t)(x - e->rents) + 1u);
 }
 
-static void on_pdelta(ctl_edge *e, ctl_peer *p, cr *r)
+static void on_slow(ctl_edge *e, ctl_peer *p, cr *r)
 {
     uint32_t handle = cr_u32(r), i;
-    int32_t ft = pdelta_checked((int32_t)cr_u32(r));
+    world_slow slow;
     ctl_rent *x;
+    get_slow(r, &slow);
     if (r->err || !ctl_map_get(&p->rent_by_handle, handle, &i))
         return;
     x = &e->rents[i - 1u];
     if (x->owner == p->id && !x->gone)
-        rent_pdelta(e, x, ft);
+        rent_slow(e, x, &slow);
     else if (x->alt_owner == p->id && x->alt_handle == handle)
-        x->alt_pdelta_ft = ft;
+        x->alt_slow = slow;
 }
 
 static void on_unbind(ctl_edge *e, ctl_peer *p, cr *r)
@@ -943,7 +969,7 @@ static void on_e2e(ctl_edge *e, ctl_peer *p, cr *r)
     case PB_WANT: on_want(e, p, r); break;
     case PB_ROUTE: on_route(e, r); break;
     case PB_NAME: on_name(e, r); break;
-    case PB_PDELTA: on_pdelta(e, p, r); break;
+    case PB_SLOW: on_slow(e, p, r); break;
     default: break;
     }
 }
@@ -1432,7 +1458,7 @@ void plane_session_gone(ctl_edge *e, uint64_t id)
     x->shadowed = 0;
     x->have_seq = 0;
     x->slot = world_add(e->w, id, WE_REMOTE, &x->info, NULL);
-    rent_pdelta(e, x, x->pdelta_ft);
+    rent_slow(e, x, &x->slow);
     if (x->slot != WORLD_NONE && x->info.kind != V2_ROLE_PILOT && x->range_nm > 0) {
         world_scope sc;
         world_scope_default(&sc, x->facility, x->range_nm * V2_NM_CM);
@@ -1619,13 +1645,13 @@ static void publish(ctl_edge *e, ctl_peer *p, uint32_t slot, const world_ent *x,
                 u->info_gen = x->info_gen;
                 u->atc_sig = sig;
                 send_bind(e, p, h, u, x);
-            } else if (u->pdelta_ft != x->pdelta_ft) {
+            } else if (!world_slow_eq(&u->slow, &x->slow)) {
                 buf *b = &e->c->mb2;
-                u->pdelta_ft = x->pdelta_ft;
+                u->slow = x->slow;
                 buf_reset(b);
-                cw_u8(b, PB_PDELTA);
+                cw_u8(b, PB_SLOW);
                 cw_u32(b, h);
-                cw_u32(b, (uint32_t)x->pdelta_ft);
+                put_slow(b, &x->slow);
                 send_small(e, p, b);
             }
             return;

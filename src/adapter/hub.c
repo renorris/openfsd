@@ -358,6 +358,19 @@ void hub_peer_pressure(hub *h, hub_peer *p, const v2c_pdelta *d)
     mutex_unlock(&h->mu);
 }
 
+void hub_peer_ground(hub *h, hub_peer *p, const v2c_ground *g)
+{
+    const v2c_ground *o = &p->ground; /* only this thread writes it */
+    v2c_ground n = *g;
+    if (o->known == n.known && o->to == n.to && o->t0 == n.t0)
+        return;
+    if (o->known && n.known && n.from == n.to) /* the first since a reconnect: from what was shown */
+        (void)v2c_ground_at(o, n.t0, &n.from);
+    mutex_lock(&h->mu);
+    p->ground = n;
+    mutex_unlock(&h->mu);
+}
+
 void hub_heard(hub *h, uint64_t t)
 {
     if (t <= h->rx_at) /* only this thread writes it */
@@ -581,6 +594,7 @@ void hub_clock(hub *h, const v2c_clock *k, int shift_ms)
             p->m.t0 += ms;
             p->blend.start += ms;
             p->pdelta.t0 += ms;
+            p->ground.t0 += ms;
             p->last_ms += ms;
         }
     mutex_unlock(&h->mu);
@@ -590,6 +604,7 @@ typedef struct {
     v2_motion m;
     v2_blend b;
     v2c_pdelta pd;
+    v2c_ground gr;
     uint64_t net_us;
     uint32_t age_ms;
     int teleported, place, stands;
@@ -603,6 +618,7 @@ static void pose_take(hub *h, hub_peer *p, uint64_t now, pose_src *s)
     s->m = p->m;
     s->b = p->blend;
     s->pd = p->pdelta;
+    s->gr = p->ground;
     s->net_us = net_us(h, at);
     s->age_ms = age > 0 ? (uint32_t)age : 0u;
     s->stands = at != now;
@@ -619,6 +635,7 @@ static void pose_make(const pose_src *s, oa_pose *out)
     }
     track_pose(&s->m, &s->b, s->net_us, out);
     out->pressure_alt_ft += v2c_pdelta_at(&s->pd, (uint32_t)(s->net_us / 1000u));
+    out->have_ground = v2c_ground_at(&s->gr, (uint32_t)(s->net_us / 1000u), &out->ground_alt_ft);
     out->teleported = s->teleported;
     out->age_ms = s->age_ms;
     if (s->stands) {
