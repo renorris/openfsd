@@ -43,7 +43,6 @@
     X(cluster)      \
     X(world)        \
     X(v2srv)        \
-    X(link)         \
     X(roles)        \
     X(p2p)          \
     X(gui_model)    \

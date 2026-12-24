@@ -16,7 +16,7 @@ static const gad_info known[GAD_COUNT] = {
      {"%ProgramFiles%\\xPilot", "%ProgramFiles(x86)%\\xPilot", "%LOCALAPPDATA%\\xPilot", NULL},
      {"/Applications/xPilot/xPilot.app", "/Applications/xPilot.app", "~/Applications/xPilot.app"},
      {"~/xPilot/xPilot.AppImage", "/opt/xPilot/xPilot.AppImage", NULL}},
-    {"swift", "swift", "Pilot client for MSFS, X-Plane, Prepar3D, FSX and FlightGear", GAD_PILOT, "openfsd-swift", 0,
+    {"swift", "swift", "Pilot client for MSFS, X-Plane, Prepar3D and FlightGear", GAD_PILOT, "openfsd-swift", 0,
      {"bin\\swiftguistd.exe", "swiftguistd.exe", NULL}, NULL, NULL, "swift",
      {"%ProgramFiles%\\swift", "%ProgramFiles(x86)%\\swift", "%LOCALAPPDATA%\\swift", NULL},
      {"/Applications/swift/swiftguistd.app", "/Applications/swiftguistd.app", NULL},

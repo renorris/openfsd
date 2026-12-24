@@ -19,6 +19,7 @@ make hooks      # once per clone: the pre-commit hook adds those headers to stag
 make ctl-check  # install.sh (openfsdctl) against this tree: lint, helpers, what it relies on
 make adapter-lib      # the adapter library for this host; make adapter-windows: openfsd_adapter.dll, x86 and x64
 make clients-check adapters-check   # the launcher and the adapter channel against fake adapters
+make web-check  # the overview page's script (live.js) against a stand-in for the page and the stream; needs node
 make pixelformat-check  # the one change to the vendored GLFW: nothing differs where there is a graphics driver
 make adapter-probe    # build/adapter-probe: another pilot or controller, scripted (tests/adapter/probe.c)
 make dist       # dist/openfsd-linux-ARCH.tar.gz, the bundle install.sh installs
@@ -27,7 +28,8 @@ make PG=1 test  # also build the PostgreSQL backend (libpq); OPENFSD_TEST_PG=con
 ```
 
 A change is done when `make test`, `make asan` and `make windows` all pass with `-Werror`
-(and `make ctl-check` when it touches anything `install.sh` relies on).
+(and `make ctl-check` when it touches anything `install.sh` relies on, `make web-check` when it touches the
+overview page or its script).
 
 ## Layout and dependency direction
 
@@ -42,7 +44,6 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/world/` | v2 server world store: latest motion model per aircraft and per-tier forwarded views, spatial grid, tiered interest (demand per sender, visible tables and handles per receiver), latest-state reliability, STATE records of each receiver's snapshot. No I/O; time passed in | `core/ v2/ net/fjpool.h`; `net/loop.h` for step timings only (`world_clock_us`) |
 | `src/fsd/` | sessions, login, registry, routing, handlers; peers (`peer.h`): server-side sessions that stand for v2 sessions, so plaintext clients see them | `core/ proto/ crypto/ net/ db/` |
 | `src/v2srv/` | the v2 server (all-in-one): UDP listener and sessions, login, message routing, rate limits, sector authority (`v2srv_authority`), flight plans, resume tokens, names of sessions out of view (`names.c`), aircraft configuration for and from plaintext clients (`acconfig.c`), snapshot ticks on `world/`, peer-to-peer tickets and rendezvous (`p2p.c`, core and edge halves kept apart), demo traffic the server flies itself (`demo.c`), and the bridge to plaintext FSD through `fsd/peer.h`. See `docs/v2-server.md`, `docs/p2p.md` | `core/ crypto/ net/ transport/ v2/ world/ store/`, `fsd/peer.h`, `fsd/server.h` |
-| `src/link/` | the FSD link (`openfsd link`, liblink): one FSD client on one side, a v2 session on the other; FSD server emulation, callsign aliases, motion derivation and synthesis, device keys. Public C ABI in `link.h` (`olink_*`), engine in `core.h`. See `docs/link.md` | `core/ crypto/ proto/ net/ transport/ v2/ client/`, `app/keys.h` |
 | `src/adapter/` | the adapter library (`adapter.h`, the `oa_*` C ABI): a v2 session in typed calls and events for programs that are not openfsd's own, with the session lifecycle, unique callsigns, device key, resume and hold. No FSD text. `core.c` is the session (pure, time-injected), `hub.c` everything the client's threads and the library's share (peers, event queue, calls: one mutex), `convert.c` messages, `track.c` motion, `speed.c` the simulator's speeds corrected by its positions, `alias.c` callsigns, `state.c` the state directory, `adapter.c` the thread and sockets. Client adapters in `adapters/` are built on it. See `docs/adapters.md` | `core/ crypto/ net/ transport/ v2/ client/`, `app/keys.h` |
 | `src/ctl/` | multi-server roles (`ctl.h`): the edge↔core control plane (registration, leases, session registry, logins/plans/sectors forwarded to the core, subscriptions, edge list), the edge↔edge data plane (per-tier STATE forwarding with latest-state reliability, routed messages) and relays. Loop thread only; the core's store calls run on workers. See `docs/deployment.md` | `core/ crypto/ net/ transport/ v2/ world/ store/`, `v2srv/v2srv.h`, `fsd/server.h` |
 | `src/client/` | the reusable v2 client core (`client.h`): connect, login, own-aircraft sender filter, received view, reliable messages, resume, network time, peer to peer (`peer.c`). No threads | `core/ crypto/ net/ transport/ v2/` |
@@ -73,6 +74,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tests/cluster/` | cluster drills with real processes (`drill.sh`) and their driver (`make build/cluster-driver`) | anything |
 | `tests/roles/` | role drills with real processes, netem and partitions (`drill.sh`) and their client probe (`make roles-probe`) | anything |
 | `tests/fixtures/` | golden inputs: FSD packets, v2 messages/state/motion/transport (with their independent encoders `gen.py`), crypto test vectors, JWTs, legacy databases | — |
+| `tests/web/` | `live_check.js` (`make web-check`): runs `src/web/static/live.js` without a browser; people come, move, change and go, the stream breaks and comes back | node |
 | `tests/contract/`, `tests/crash/` | `make contract` (`openapi_check.py`: a running binary against `docs/api/openapi.yaml`) and `make crash-test` (`crash_restart.py`) | python3 |
 | `tests/ops/` | `check-metrics.sh` (every metric the alert rules and dashboard use is served by a running binary) and `promtool test rules` cases for the alerts | — |
 | `deploy/` | systemd unit, launchd plist, Prometheus alert rules, Grafana dashboard, `release.conf` (`min_upgrade_from` for the release workflow) | — |
@@ -80,7 +82,6 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `tests/upgrade/` | upgrade drills with real older servers, there and back: `convert.sh` (the server on an old database), `compose.sh` (Docker Compose), `installer.sh` (install.sh, on a machine that can be thrown away: it takes the ports and `/etc/openfsd`), with `probe.py` (what users see before and after) and `screens.py` (a person at a terminal) | bash, python3, docker, the older release's programs |
 | `adapters/native/` | the generic part of adapters for native Windows clients, x86 and x64 (`make adapters-native`): the launcher (`launch.c`, `find.c`, `inject.c`), and in the client's process the target resolver (`scan.c`: pure), hooks (`hook.c` on MinHook), gates that stay closed once the adapter is off (`gate.c`), fault guard (`guard.c`), session, home thread and status (`host.c`); `wire.c` (pure): command line, settings pipe, status.json. `client.h` is the interface a client's private part implements; `build.sh` makes an adapter from the two. Windows-only outside the pure files, GNU C where marked; `tests/` has a sample client and the runner for Windows | `core/`, `crypto/crypto.h`, `adapter/adapter.h`; `third_party/minhook` from `hook.c` only |
 | `adapters/managed/` | the generic part of adapters for .NET Framework clients, x86 and x64 (`adapters/managed/ci.sh`): the binding of `adapter.h` (`OaTypes.cs`; `abi/layout.py` checks it against the header), the launcher, the bootstrap in the client's AppDomain, gates and passes (`Gates.cs`), account windows, status, IL and reflection helpers. `build.sh` makes an adapter from it and a client's private glue; `tests/` has a sample client, its glue and `run-windows.ps1`. C# for .NET Framework 4.7.2, not C99 | `adapter/adapter.h` through P/Invoke; Harmony (NuGet, pinned, locked) under a name of our own (`harmony/`) |
-| `adapters/vpilot/` | the first vPilot adapter, on liblink: C# for .NET Framework 4.7.2/x86. `tests/` has its synthetic simulator, UI driver and end-to-end script. Not C99 and outside the C rules below; built by `build.ps1` (Windows, or Linux with the .NET SDK and pwsh), never by the default build or CI | liblink (`link.dll`, P/Invoke), NuGet packages (pinned, locked) |
 
 ## C rules
 

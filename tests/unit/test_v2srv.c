@@ -46,6 +46,7 @@ struct tcl {
     v2c *c;
     sim_node *n;
     int online, resumed, failed, fail_code, killed, offline, failovers;
+    char kill_why[257];
     uint64_t session;
     /* flying: position at fly_t0 and velocity north (m/s) */
     int fly;
@@ -60,6 +61,8 @@ struct tcl {
     uint8_t from_kind;
     char fp_cs[V2_LABEL_MAX + 1];   /* the same of a flight plan's subject */
     int pdeltas; /* V2C_EV_PRESSURE_DELTA */
+    int tokens;  /* V2C_EV_TOKEN */
+    char notices[256];
     int grounds; /* V2C_EV_GROUND */
     int errors[64];
     int nerrors;
@@ -197,13 +200,17 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
         t->failed++;
         t->fail_code = ev->code;
         break;
-    case V2C_EV_KILLED: t->killed++; break;
+    case V2C_EV_KILLED:
+        t->killed++;
+        snprintf(t->kill_why, sizeof t->kill_why, "%s", ev->text ? ev->text : "");
+        break;
     case V2C_EV_OFFLINE: t->offline++; break;
     case V2C_EV_FAILOVER: t->failovers++; break;
     case V2C_EV_BIND: t->binds++; break;
     case V2C_EV_UNBIND: t->unbinds++; break;
     case V2C_EV_STATE: t->states++; break;
     case V2C_EV_PRESSURE_DELTA: t->pdeltas++; break;
+    case V2C_EV_TOKEN: t->tokens++; break;
     case V2C_EV_GROUND: t->grounds++; break;
     case V2C_EV_DEMAND:
         t->demands++;
@@ -224,6 +231,9 @@ static void on_cev(void *ud, v2c *c, const v2c_event *ev)
             t->ntexts++;
             t->text_from = m->u.text.from;
             callsign_of(c, m->u.text.from, t->from_cs, &t->from_kind);
+        } else if (m->type == V2_MSG_SERVER_NOTICE) {
+            size_t k = strlen(t->notices);
+            snprintf(t->notices + k, sizeof t->notices - k, "%.*s|", (int)m->u.notice.text.n, m->u.notice.text.p);
         } else if (m->type == V2_MSG_ERROR) {
             if (t->nerrors < 64)
                 t->errors[t->nerrors++] = m->u.error.code;
@@ -1305,6 +1315,134 @@ static void test_resume_reuse(void)
     h_free(&h);
 }
 
+/* ---- what a host keeps over its own restart (v2c_resume_get, v2c_resume_set) --------------- */
+
+static void test_client_token(void)
+{
+    h2 h;
+    tcl *a, *b;
+    v2c *c;
+    v2c_config cc;
+    v2c_resume tok, bad;
+    long long unix_now;
+    T_CASE("client core: the resume token survives a restart of its host");
+    h_init(&h, 41);
+    a = h_client(&h, 1006, "pw", "RAW1", V2_ROLE_PILOT, 1);
+    T_EQ_INT(v2c_resume_get(a->c, sim_node_now(a->n), 0, &tok), -1); /* none before the login */
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(a->online, 1);
+    T_ASSERT(a->tokens >= 1);
+    unix_now = fake_unix(&h) / 1000;
+    T_EQ_INT(v2c_resume_get(a->c, sim_node_now(a->n), unix_now, &tok), 0);
+    T_ASSERT(tok.len >= 16 && tok.session == a->session);
+    T_ASSERT(memcmp(tok.server.pub, h.key.pub, 32) == 0);
+    T_ASSERT(tok.expires >= unix_now + 100 && tok.expires <= unix_now + 300);
+    T_EQ_STR(tok.label, "RAW1");
+    a->n->out.down = a->n->in_down = 1; /* it crashes: nothing more leaves it */
+    run_for(&h, 5 * SEC);
+
+    T_CASE("client core: refused tokens: expired, another account");
+    unix_now = fake_unix(&h) / 1000;
+    v2c_config_defaults(&cc);
+    cc.servers[0].addr = h.saddr;
+    memcpy(cc.servers[0].pub, h.key.pub, 32);
+    cc.nservers = 1;
+    cc.cid = 1006;
+    cc.secret = "pw";
+    cc.label = "RAW1";
+    cc.random = sim_random_cb;
+    cc.random_ud = &h.sm;
+    c = v2c_new(&cc, h.sm.now);
+    T_ASSERT(c != NULL);
+    bad = tok;
+    bad.expires = unix_now;
+    T_EQ_INT(v2c_resume_set(c, &bad, unix_now), -1);
+    bad = tok;
+    bad.cid = 1007;
+    T_EQ_INT(v2c_resume_set(c, &bad, unix_now), -1);
+    v2c_free(c);
+
+    T_CASE("client core: a new process resumes the same session");
+    client_resume = &tok;
+    b = h_client(&h, 1006, "pw", "RAW1", V2_ROLE_PILOT, 1);
+    client_resume = NULL;
+    run_for(&h, 3 * SEC);
+    T_EQ_INT(b->online, 1);
+    T_EQ_INT(b->resumed, 1);
+    T_ASSERT(b->session == tok.session);
+    T_CASE("client core: no token after a logoff");
+    v2c_stop(b->c, sim_node_now(b->n));
+    T_EQ_INT(v2c_resume_get(b->c, sim_node_now(b->n), unix_now, &bad), -1);
+    h_free(&h);
+}
+
+/* A real server's network time is Unix time, years away from its clients' clocks. A new connection
+ * has no estimate of it yet; a position stamped with the own clock then would be days old, and every
+ * receiver's model would run it to its horizon, 20 nm ahead at 250 kt. */
+static void test_client_time(void)
+{
+    h2 h;
+    tcl *p;
+    uint64_t t;
+    uint32_t ms0;
+    int i, worst = 0;
+    T_CASE("client core: network time goes on over a server restart");
+    h_init(&h, 43);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.cfg.net_epoch = 1;
+    h_server(&h);
+    p = h_client(&h, 1003, "pw", "EIN1", V2_ROLE_PILOT, 1);
+    fly(p, 53.42, -6.27, 900.0, 128.0);
+    run_for(&h, 5 * SEC);
+    T_ASSERT(v2c_online(p->c) && v2c_time_valid(p->c));
+    T_ASSERT(v2c_clock_of(p->c)->to_us / 1000000 > 1700000000LL);
+    t = sim_node_now(p->n);
+    ms0 = v2c_network_ms(p->c, t);
+    for (i = 0; i < 20000; i++) { /* 20 s: down after 1 s, up again after 4 s */
+        int off;
+        if (i == 1000) {
+            h.sn->ep = NULL;
+            v2srv_stop(h.v);
+            h.v = NULL;
+        } else if (i == 4000) {
+            h_server(&h);
+        }
+        run_for(&h, 1 * MS);
+        off = (int32_t)(v2c_network_ms(p->c, sim_node_now(p->n)) - ms0 - (uint32_t)((sim_node_now(p->n) - t) / 1000u));
+        off = off < 0 ? -off : off;
+        worst = off > worst ? off : worst;
+    }
+    T_EQ_INT(p->online, 2);
+    T_ASSERT(worst < 100);
+    h_free(&h);
+}
+
+static const char *update_notice(void *ctx)
+{
+    (void)ctx;
+    return "Administrators: openfsd v9.9.9 is available";
+}
+
+static void test_admin_notice(void)
+{
+    h2 h;
+    tcl *p, *sup;
+    T_CASE("v2srv update notice: administrators only, after the MOTD");
+    h_init(&h, 42);
+    h.sn->ep = NULL;
+    v2srv_stop(h.v);
+    h.cfg.admin_notice = update_notice;
+    h_server(&h);
+    p = h_client(&h, 1003, "pw", "EIN1", V2_ROLE_PILOT, 1);
+    sup = h_client(&h, 1000, "pw", "SUP_X", V2_ROLE_ATC, 11);
+    run_for(&h, 3 * SEC);
+    T_ASSERT(v2c_online(p->c) && v2c_online(sup->c));
+    T_EQ_STR(p->notices, "Connected to openfsd|");
+    T_EQ_STR(sup->notices, "Connected to openfsd|Administrators: openfsd v9.9.9 is available|");
+    h_free(&h);
+}
+
 static void test_restart(void)
 {
     h2 h;
@@ -1932,6 +2070,60 @@ static void test_fsd_pressure(void)
     x = v2c_find_session(a, o.id);
     T_ASSERT(x != NULL && x->pdelta.to == 359);
     tc_close(&fsd1);
+    fx_end(&f);
+}
+
+/* What the website and the API say to a v2 session arrives as it was written,
+ * and someone who is kicked is told why, whoever does it. */
+static void test_server_words(void)
+{
+    static const char words[] = "Gr\xc3\xbc\xc3\x9f" "e, \xd0\x9c\xd0\xb8\xd1\x80";
+    fx f;
+    fsd_online o;
+    tclient sup;
+    long long until;
+    T_CASE("v2srv words of the server: messages and the reason of a kick");
+    if (fx_begin(&f) != 0)
+        return;
+    fx_client(&f, "DLH1", 1001);
+    fx_client(&f, "DLH2", 1001);
+    fx_client(&f, "DLH3", 1001);
+    T_ASSERT(fx_wait_online(&f, 3));
+    T_EQ_INT(fsd_message(f.e.srv, slice_cstr("DLH1"), words), 0);
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (f.t[0].ntexts == 0 && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_ASSERT(strncmp(f.t[0].texts, words, sizeof words - 1u) == 0);
+    T_EQ_INT((long long)f.t[0].text_from, 0);
+    fsd_broadcast(f.e.srv, "to all");
+    until = loop_now_ms() + FX_WAIT_MS;
+    while ((f.t[0].ntexts < 2 || f.t[1].ntexts == 0) && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_STR(f.t[1].texts, "to all|");
+    /* What v2 does not carry as it is still arrives: line breaks, tabs, and bytes that are not UTF-8. */
+    fsd_broadcast(f.e.srv, "Gr\xc3\xbc\xc3\x9f" "e\nin two\tlines");
+    fsd_broadcast(f.e.srv, "Gr\xfc\xdf" "e");
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (f.t[1].ntexts < 3 && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_STR(f.t[1].texts, "to all|Gr\xc3\xbc\xc3\x9f" "e in two lines|Gr\xc3\xbc\xc3\x9f" "e|");
+    /* from the website */
+    T_EQ_INT(fsd_find(f.e.srv, slice_cstr("DLH1"), &o), 0);
+    T_EQ_INT(fsd_kick_id(f.e.srv, o.id, words), 0);
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (f.t[0].killed == 0 && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_STR(f.t[0].kill_why, words);
+    T_ASSERT(fsd_find(f.e.srv, slice_cstr("DLH1"), &o) != 0);
+    /* from a plaintext supervisor, in Latin-1 */
+    login_atc(&f.e, &sup, "SUP1", 1000, 11);
+    tc_send(&f.e, &sup, "$!!SUP1:DLH2:Gr\xfc" "nde");
+    until = loop_now_ms() + FX_WAIT_MS;
+    while (f.t[1].killed == 0 && loop_now_ms() < until)
+        fx_pump(&f, 1);
+    T_EQ_STR(f.t[1].kill_why, "Gr\xc3\xbc" "nde");
+    T_EQ_INT(f.t[2].killed, 0);
+    tc_close(&sup);
     fx_end(&f);
 }
 
@@ -3272,9 +3464,13 @@ void suite_v2srv(void)
     run_case("net_epoch", test_net_epoch);
     run_case("time", test_time);
     run_case("resume reuse", test_resume_reuse);
+    run_case("client token", test_client_token);
+    run_case("client time", test_client_time);
+    run_case("admin notice", test_admin_notice);
     run_case("node_switch", test_node_switch);
     run_case("fsd", test_fsd_interop);
     run_case("fsd_pressure", test_fsd_pressure);
+    run_case("server_words", test_server_words);
     run_case("fsd_fast", test_fsd_fast);
     run_case("fsd_agl", test_fsd_agl);
     run_case("fsd_ground", test_fsd_ground);

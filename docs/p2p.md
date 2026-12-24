@@ -33,12 +33,11 @@ Wire formats: [protocol-v2.md](protocol-v2.md#0x52-p2p_prefs). Transport and cry
   `P2P_PREFS` again, and the server revokes every ticket the new choice no longer allows.
 - **Nothing is sent until the user chooses.** A client set to Off, or one that never asked, sends
   nothing about P2P: no preferences, no device key, no addresses.
-- **`openfsd link` asks once.** The first time it runs on a terminal it asks the question
-  ([link.md](link.md#peer-to-peer)), and for "my group" it also asks for the code. Both answers
-  are stored in `link.conf`. `--p2p` and `--p2p-group` change them. The link passes them to the
-  client core, so FSD clients behind the link (vPilot, xPilot, ...) get P2P too.
-- **Other v2 clients** use `v2c_config.p2p_mode` / `p2p_group`, or `v2c_p2p_set()` at any time.
-  `v2c_p2p_choice_text()` gives the text to show the user.
+- **The user chooses in the [openfsd client](client.md)**, once for each network. Its map uses the
+  choice, and it goes to every [adapter](adapters.md) started from there (`--p2p`, `--p2p-group`), so
+  pilots in the client they already have get P2P too.
+- **In code:** `v2c_config.p2p_mode` / `p2p_group`, or `v2c_p2p_set()` at any time; in the adapter
+  library `oa_config.p2p` / `p2p_group`.
 
 **My group** has no server-side group object. It is an explicit code (TOKEN, 1–32 bytes) that
 the members agree on, for example the formation's callsign plus a word. A pair is allowed when:

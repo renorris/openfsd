@@ -139,14 +139,6 @@ None of these has a flag; the defaults are in `src/http/http.c:http_config_defau
 | Appends in flight per follower; pending reads | 256; 4096 | `RAFT_MAX_INFLIGHT`, `RAFT_MAX_PENDING_READS` | `src/cluster/raft.c` | busy |
 | Members | 16 per configuration | `RAFT_MAX_MEMBERS` | `src/cluster/raft.c` | refused |
 
-## Link (`openfsd link`, `src/link/`)
-
-| Limit | Default | Enforced at | Past the limit |
-|---|---|---|---|
-| Listen address | loopback only (`--listen`) | `src/link/link.c:loopback_addr` | refuses to start |
-| FSD clients | one at a time | `src/link/link.c:on_listener` | `$ER` "one client at a time" |
-| Input, line, lines held while connecting, output | 16 KiB, 4096, 256 KiB, 1 MiB | `src/link/core.c:lnk_client_input`, `src/link/link.c:to_client` | `$ER` "Line too long" / client dropped |
-
 ## Gaps
 
 Inputs that are not limited, or only loosely, at the time of writing:

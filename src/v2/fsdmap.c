@@ -1101,19 +1101,6 @@ int v2_fsd_put_position(buf *out, slice callsign, const v2_fsd_position *p)
     return 0;
 }
 
-void v2_fsd_atc_config(const v2_fsd_position *p, uint64_t from, v2_msg *out)
-{
-    v2_atc_config *a = &out->u.atc_config;
-    size_t i;
-    v2_msg_init(out, V2_MSG_ATC_CONFIG);
-    a->from = from;
-    a->facility = p->facility;
-    a->range_nm = p->vis_range_nm;
-    a->nfreq = p->nfreq <= V2_MAX_FREQS ? p->nfreq : (uint8_t)V2_MAX_FREQS;
-    for (i = 0; i < a->nfreq; i++)
-        a->freq_khz[i] = p->freq_khz[i];
-}
-
 /* ---- tunnel --------------------------------------------------------------------- */
 
 /* Types whose first two fields are from and to. */

@@ -44,7 +44,7 @@ int keys_load_or_create_identity(const char *path, uint8_t pub[32], uint8_t secr
 int keys_format(char *out, size_t cap, const char *kind, const uint8_t key[32], const uint8_t pub[32]);
 int keys_parse(const char *text, size_t n, const char *kind, uint8_t key[32]);
 
-/* Small private files beside the keys (a link's resume state): the same
+/* Small private files beside the keys (an adapter's resume state): the same
  * owner-only rules. read: 0 and *n, 1 if the file does not exist, -1 on
  * error (logged; also too open, or n would reach cap). write: replaces the
  * file atomically (written to <path>.new, flushed, renamed over it), 0 or

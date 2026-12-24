@@ -129,8 +129,8 @@ depends on three things:
   server verifies the tokens signed with its own key (derived from its v2 static key) and, in a
   group, those signed with the group's replicated token keys. A client whose token is refused
   logs in again with its stored password; nothing is weakened to carry tokens across.
-- **Plaintext FSD clients** (`--fsd-legacy`, officially unsupported, or through `openfsd link`) have no tokens: they
-  reconnect after any restart. `openfsd link` does it by itself and resumes on the v2 side.
+- **Plaintext FSD clients** (`--fsd-legacy`, officially unsupported) have no tokens: their users
+  reconnect after any restart.
 
 | From → to | Commands | Automatic | By hand | Downtime | Clients see |
 |---|---|---|---|---|---|

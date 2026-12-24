@@ -3,9 +3,8 @@
 
 /* Translation between FSD lines and v2 messages, in both directions.
  *
- * PURE module: no I/O, no mutable globals, no allocation. Used by the link
- * core (an FSD client on one side, v2 on the other) and by the server's
- * plaintext FSD listener. The mapping table, with evidence, is in
+ * PURE module: no I/O, no mutable globals, no allocation. Used by the server
+ * for its plaintext FSD clients. The mapping table, with evidence, is in
  * docs/protocol-v2.md ("FSD mapping").
  *
  * FSD names peers by callsign; v2 by session id. The caller supplies a
@@ -101,9 +100,6 @@ typedef struct {
 /* Append the FSD line (with CRLF) for a position. 0, or V2_FSD_NOSPACE /
  * V2_FSD_MALFORMED (unknown kind or a value FSD cannot carry). */
 int v2_fsd_put_position(buf *out, slice callsign, const v2_fsd_position *p);
-
-/* The ATC_CONFIG message an ATC position (%) implies. */
-void v2_fsd_atc_config(const v2_fsd_position *p, uint64_t from, v2_msg *out);
 
 /* ---- the translator ------------------------------------------------------------- */
 

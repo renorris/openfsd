@@ -84,6 +84,8 @@ unsigned long fsd_generation(fsd_server *srv) { return srv->generation; }
 
 static void kill_session(fsd_server *srv, session *s, const char *reason)
 {
+    if (s->is_peer && reason && *reason)
+        peer_set_why(s, slice_cstr(reason), 0);
     buf_reset(&srv->scratch);
     buf_puts(&srv->scratch, "$!!SERVER:");
     fsd_put_field(&srv->scratch, slice_make(s->callsign, s->callsign_len));
@@ -136,6 +138,8 @@ int fsd_disconnect_cid(fsd_server *srv, int cid, const char *reason)
 
 static void send_text(fsd_server *srv, session *s, const char *text)
 {
+    if (s->is_peer && srv->hooks.text && srv->hooks.text(srv->hooks.ud, s->peer_user, text) == 0)
+        return; /* FSD's lines would lose what is not Latin-1 */
     buf_reset(&srv->scratch);
     fsd_build_text(&srv->scratch, slice_cstr("server"), slice_make(s->callsign, s->callsign_len),
                    slice_cstr(text));

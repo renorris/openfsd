@@ -35,7 +35,12 @@ typedef struct {
     void *ud;
     /* A line FSD delivered to a peer (without CRLF). user: fsd_peer_info.user. */
     void (*line)(void *ud, void *user, const char *line, size_t n);
-    /* FSD closed a peer (kill, kick, disconnect by CID). The peer is gone
+    /* A message from the server itself (the website, the API) to a peer, in
+     * UTF-8. When it is NULL or does not return 0, the message comes as a #TM
+     * line instead, which is Latin-1. */
+    int (*text)(void *ud, void *user, const char *text);
+    /* FSD closed a peer (kill, kick, disconnect by CID). why is UTF-8 and may
+     * be shown to the user; it does not outlive the call. The peer is gone
      * when this returns; the owner closes its v2 session later. */
     void (*closed)(void *ud, void *user, const char *why);
     /* A plaintext client logged in / out (after registration / before the

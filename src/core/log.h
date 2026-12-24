@@ -35,7 +35,7 @@ void log_msg(log_level lvl, const char *fmt, ...) OPENFSD_PRINTF(2, 3);
 
 /* Send finished lines (timestamp, level, escaped message; no newline) to
  * fn instead of stderr; NULL restores stderr. Process-wide: set it before
- * other threads log (liblink hands lines to its host application). */
+ * other threads log (the adapter library hands lines to its host application). */
 typedef void (*log_sink)(void *ud, log_level lvl, const char *line);
 void log_set_sink(log_sink fn, void *ud);
 

@@ -17,8 +17,8 @@ between the two kinds of client.
 
 | Level | Who | What to run |
 |---|---|---|
-| **0. LAN / local** | friends on one network, a training room, tests | `./openfsd` with no options. Users open the join link in the openfsd client. |
-| **1. Small community** | a group on the internet, on one small VPS or a home PC | `./openfsd` with no options. Users open the join link in the adapter or in a v2 client. |
+| **0. LAN / local** | friends on one network, a training room, tests | `./openfsd` with no options. Users open the join link in the [openfsd client](client.md). |
+| **1. Small community** | a group on the internet, on one small VPS or a home PC | `./openfsd` with no options. Users open the join link in the [openfsd client](client.md). |
 | **2. One big box** | a large community or an event | The same command. Snapshot and write threads size themselves to the CPU. |
 | **3. A few regions** | users on several continents | The existing server becomes the core; `./openfsd serve --role edge --core LINK` near the users. See [deployment](deployment.md). |
 | **4. Massive** | very large networks | A core group, edges in every region, relays per continent ([deployment](deployment.md)). |
@@ -168,8 +168,8 @@ Plaintext FSD clients get the same lines as `#TMserver:<callsign>:<text>`.
 server sheds load ([operations](operations.md#load-shedding)), is refused at once with
 `UNAVAILABLE` ("Server busy; try again shortly") before any password check or per-address login
 attempt is spent; `openfsd_v2_logins_busy_total` counts these. Clients retry later: openfsd's
-client core (and so `openfsd link`) waits 2 s, then doubles the wait up to 8 s, each wait ±50 %,
-and gives up after 8 refusals in a row. Resumes need no password check and are never refused as
+client core (in the openfsd client and the adapters) waits 2 s, then doubles the wait up to 8 s, each
+wait ±50 %, and gives up after 8 refusals in a row. Resumes need no password check and are never refused as
 busy. On an edge the core checks the passwords: the edge lets at most 8 + 256 logins wait for
 the core, and the core answers busy from its own gate the same way
 (`openfsd_core_logins_total{result="busy"}`).
@@ -185,7 +185,7 @@ its password. Ratings, suspensions and bans are checked as for any login. There 
 or revoke device keys yet (revoking: change the password). An account holds at most 16 keys of
 its current epoch; a 17th is refused (`DEVICE_KEY_RESULT` `SERVER_FULL`, logged at info) and the
 client keeps using its password. On an edge the core keeps the keys and applies the limit.
-`openfsd link` uses this ([link](link.md)).
+The openfsd client and the [adapters](adapters.md) use this.
 
 **Server queries.** `QUERY` to `SERVER` kinds `IP` and `CAPS` are answered by the v2 server itself,
 as the FSD server answers `$CQ…:SERVER:IP` and `CAPS`: the session's address, and

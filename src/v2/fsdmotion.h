@@ -2,9 +2,9 @@
 /* SPDX-License-Identifier: MIT */
 
 /* The seam between FSD positions (v2_fsd_position, v2/fsdmap.h) and the
- * motion contract (v2/motion.h): what the local FSD adapter and the legacy
- * edge use to turn @ ^ #SL #ST % into a motion "truth" for the sender filter,
- * and a received STATE back into an FSD position for a legacy client.
+ * motion contract (v2/motion.h): what the server uses to turn a plaintext
+ * client's @ ^ #SL #ST % into a motion "truth" for the sender filter, and a
+ * STATE back into an FSD position for such a client.
  *
  * PURE module: no I/O, no allocation, no mutable globals, no floating point.
  * Spec: docs/protocol-v2-motion.md, "FSD positions".

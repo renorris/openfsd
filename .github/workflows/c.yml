@@ -29,6 +29,8 @@ jobs:
       - run: make CC=${{ matrix.cc }} test
       - run: make CC=${{ matrix.cc }} asan
       - run: make hygiene
+      # the overview page's script; the runners have node
+      - run: make web-check
 
   # install.sh (openfsdctl) against this tree: every server setting, API
   # path and log line it relies on still exists (AGENTS.md).
