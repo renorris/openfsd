@@ -242,9 +242,9 @@ Example:
 | Positional Velocity Vector (X-axis) | floating-point number   | Aircraft positional velocity (X-axis)                                            | Unit is radians/second       |
 | Positional Velocity Vector (Y-axis) | floating-point number   | Aircraft positional velocity (Y-axis)                                            | Unit is radians/second       |
 | Positional Velocity Vector (Z-axis) | floating-point number   | Aircraft positional velocity (Z-axis)                                            | Unit is radians/second       |
-| Rotational Velocity Vector (X-axis) | floating-point number   | Aircraft rotational velocity (X-axis)                                            | Unit is radians/second       |
-| Rotational Velocity Vector (Y-axis) | floating-point number   | Aircraft rotational velocity (Y-axis)                                            | Unit is radians/second       |
-| Rotational Velocity Vector (Z-axis) | floating-point number   | Aircraft rotational velocity (Z-axis)                                            | Unit is radians/second       |
+| Rotational Velocity Vector (X-axis) | floating-point number   | Aircraft rotational velocity (X-axis): pitch rate, positive nose down            | Unit is radians/second       |
+| Rotational Velocity Vector (Y-axis) | floating-point number   | Aircraft rotational velocity (Y-axis): heading rate, positive turning right      | Unit is radians/second       |
+| Rotational Velocity Vector (Z-axis) | floating-point number   | Aircraft rotational velocity (Z-axis): bank rate, positive rolling left          | Unit is radians/second       |
 | Nose Gear Angle                     | floating-point number   | Aircraft nose gear tiller angle                                                  | Unit is degrees              |
 
 - Sent by pilot clients supporting protocol revision `101` at **5Hz** intervals when:<br>
