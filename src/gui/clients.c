@@ -326,9 +326,11 @@ int gcl_poll(gcl *c, const gset_net *shown, double now, gcs_out row[GAD_COUNT], 
                 k->started = now; /* the client itself starts after this */
         }
         in.since_start = k->started >= 0.0 ? now - k->started : -1.0;
-        if (k->started >= 0.0 && !k->window.there && (in.alive || gcs_live(&in.file, 0)) &&
-            gcs_window_step(&k->window, plat_window(k->family), plat_in_front()))
-            plat_raise(k->family);
+        if (k->started >= 0.0 && !k->window.there && (in.alive || gcs_live(&in.file, 0))) {
+            int found = plat_window(k->family);
+            if (gcs_window_step(&k->window, found, plat_in_front()))
+                plat_raise(k->family);
+        }
         in.no_window = !k->window.there;
         in.seen = k->seen;
         in.looking = k->looking;

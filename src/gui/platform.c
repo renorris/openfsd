@@ -256,6 +256,9 @@ static void family_of(const plat_proc *p, family *f)
     CloseHandle(s);
 }
 
+/* Nothing here waits for the other program: only what the system itself knows
+ * is asked for, and a window that does not answer (its program is busy with
+ * its start) is not there yet. */
 static BOOL CALLBACK family_window(HWND w, LPARAM ud)
 {
     family *f = (family *)ud;
@@ -264,7 +267,7 @@ static BOOL CALLBACK family_window(HWND w, LPARAM ud)
     int i;
     if (!IsWindowVisible(w) || GetWindow(w, GW_OWNER) != NULL ||
         (GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0 || !GetWindowRect(w, &r) || r.right <= r.left ||
-        r.bottom <= r.top)
+        r.bottom <= r.top || IsHungAppWindow(w))
         return TRUE;
     (void)GetWindowThreadProcessId(w, &pid);
     for (i = 0; i < f->n && f->pid[i] != pid; i++)
@@ -289,7 +292,7 @@ int plat_window(const plat_proc *p) { return p == NULL ? -1 : window_of(p) != NU
 void plat_raise(const plat_proc *p)
 {
     HWND w = window_of(p);
-    if (w != NULL && !IsIconic(w))
+    if (w != NULL && !IsIconic(w) && plat_in_front()) /* asked last: the user may just have left */
         (void)SetForegroundWindow(w);
 }
 

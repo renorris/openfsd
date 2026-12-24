@@ -48,7 +48,8 @@ void plat_release(plat_proc *p);
  * plat_release. */
 plat_proc *plat_follow(const plat_proc *p);
 int plat_window(const plat_proc *p); /* 1 there is one, 0 none, -1 the system does not say */
-/* Bring that window to the front. One the user has minimised stays so. */
+/* Bring that window to the front, if plat_in_front(): never from another
+ * program that the user has gone to. A minimised one stays so. */
 void plat_raise(const plat_proc *p);
 /* 1 if a window of this very process is the one the user works in. */
 int plat_in_front(void);
