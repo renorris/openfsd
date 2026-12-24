@@ -867,6 +867,7 @@ static void step_time(world *w, long long t0)
 void world_pass(world *w, fjpool *pool, uint32_t now)
 {
     long long t0 = world_clock_us();
+    w->now = now;
     w->round_done = 0;
     if (w->round_on) /* finish the round in progress: its slots are freed at the next start */
         step_run(w, pool, now, w->dtotal - w->dcur, w->nobs - w->ocur);
@@ -922,6 +923,7 @@ void world_pass_step(world *w, fjpool *pool, uint32_t now, uint32_t period_ms)
     long long t0 = world_clock_us();
     uint32_t span = period_ms * 9u / 10u;
     int32_t el;
+    w->now = now;
     w->round_done = 0;
     if (span == 0)
         span = 1;
@@ -953,10 +955,11 @@ void world_each_change(world *w, world_change_fn fn, void *ud)
 {
     uint32_t k;
     for (k = 0; k < w->nolist; k++) {
-        uint32_t os = w->olist[k], i, keep = 0;
+        uint32_t os = w->olist[k], i, keep = 0, fresh;
         world_obs *o = w->e[os].obs;
         if (o == NULL || o->nchanges == 0)
             continue;
+        fresh = o->nfresh;
         for (i = 0; i < o->nchanges; i++) {
             uint32_t idx = o->changes[i];
             world_vis *v = &o->v[idx];
@@ -978,6 +981,10 @@ void world_each_change(world *w, world_change_fn fn, void *ud)
                 o->changes[keep++] = idx;
         }
         o->nchanges = keep;
+        if (fresh == 0 && o->nfresh > 0) {
+            o->next_fresh = w->now + WORLD_FRESH_MS;
+            world_obs_redue(w, os);
+        }
     }
 }
 

@@ -110,6 +110,7 @@ void world_obs_free(world_obs *o)
     free(o->changes);
     free(o->ring);
     free(o->hfree);
+    free(o->fresh);
     free(o);
 }
 
