@@ -29,11 +29,11 @@
 #include "core/log.h"
 #include "crypto/aead.h"
 #include "crypto/crypto.h"
-#include "link/alias.h"
+#include "adapter/alias.h"
 #include "link/core.h"
 #include "link/link.h"
 #include "link/lmotion.h"
-#include "link/state.h"
+#include "adapter/state.h"
 #include "proto/fsd.h"
 #include "store/store.h"
 #include "v2srv/v2srv.h"
@@ -46,69 +46,69 @@
 
 static void test_alias(void)
 {
-    lnk_aliases t;
+    aliases t;
     const char *n = NULL;
-    char old[LNK_NAME_MAX + 1], f[LNK_NAME_MAX + 1];
+    char old[ALIAS_NAME_MAX + 1], f[ALIAS_NAME_MAX + 1];
     uint64_t s = 0;
     T_CASE("link alias form");
-    T_EQ_INT((int)lnk_alias_form("BAW123", 2, f), 8);
+    T_EQ_INT((int)alias_form("BAW123", 2, f), 8);
     T_EQ_STR(f, "BAW123_2");
-    T_EQ_INT((int)lnk_alias_form("ABCDEFGHIJ", 2, f), 10);
+    T_EQ_INT((int)alias_form("ABCDEFGHIJ", 2, f), 10);
     T_EQ_STR(f, "ABCDEFGH_2");
-    T_EQ_INT((int)lnk_alias_form("ABCDEFGHIJ", 12, f), 10);
+    T_EQ_INT((int)alias_form("ABCDEFGHIJ", 12, f), 10);
     T_EQ_STR(f, "ABCDEFG_12");
-    T_EQ_INT((int)lnk_alias_form("BAW123", 1, f), 0);
+    T_EQ_INT((int)alias_form("BAW123", 1, f), 0);
 
     T_CASE("link alias bind and duplicates");
-    lnk_alias_init(&t, 60000u, 600000u);
-    lnk_alias_set_own(&t, "DLH1", 0x100);
-    T_EQ_INT(lnk_alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 1000, &n, old), LA_NEW);
+    alias_init(&t, 60000u, 600000u);
+    alias_set_own(&t, "DLH1", 0x100);
+    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 1000, &n, old), LA_NEW);
     T_EQ_STR(n, "BAW123");
-    T_EQ_INT(lnk_alias_bind(&t, 0x300, slice_cstr("BAW123"), 1, 1000, &n, old), LA_NEW);
+    T_EQ_INT(alias_bind(&t, 0x300, slice_cstr("BAW123"), 1, 1000, &n, old), LA_NEW);
     T_EQ_STR(n, "BAW123_2");
     /* the own callsign is never given to someone else */
-    T_EQ_INT(lnk_alias_bind(&t, 0x400, slice_cstr("DLH1"), 1, 1000, &n, old), LA_NEW);
+    T_EQ_INT(alias_bind(&t, 0x400, slice_cstr("DLH1"), 1, 1000, &n, old), LA_NEW);
     T_EQ_STR(n, "DLH1_2");
-    T_EQ_INT(lnk_alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 2000, &n, old), LA_SAME);
-    T_EQ_INT(lnk_alias_session(&t, slice_cstr("BAW123_2"), &s), 0);
+    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 2000, &n, old), LA_SAME);
+    T_EQ_INT(alias_session(&t, slice_cstr("BAW123_2"), &s), 0);
     T_EQ_INT((int)s, 0x300);
-    T_EQ_INT(lnk_alias_session(&t, slice_cstr("DLH1"), &s), 0);
+    T_EQ_INT(alias_session(&t, slice_cstr("DLH1"), &s), 0);
     T_EQ_INT((int)s, 0x100);
-    T_EQ_INT(lnk_alias_session(&t, slice_cstr("NOPE"), &s), -1);
+    T_EQ_INT(alias_session(&t, slice_cstr("NOPE"), &s), -1);
 
     T_CASE("link alias stable while away, held before reuse");
-    lnk_alias_unbind(&t, 0x200, 3000);
+    alias_unbind(&t, 0x200, 3000);
     /* a newcomer with the label cannot take BAW123 within the hold time */
-    T_EQ_INT(lnk_alias_bind(&t, 0x500, slice_cstr("BAW123"), 1, 4000, &n, old), LA_NEW);
+    T_EQ_INT(alias_bind(&t, 0x500, slice_cstr("BAW123"), 1, 4000, &n, old), LA_NEW);
     T_EQ_STR(n, "BAW123_3");
     /* the one who left comes back: same name */
-    T_EQ_INT(lnk_alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 5000, &n, old), LA_NEW);
+    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 5000, &n, old), LA_NEW);
     T_EQ_STR(n, "BAW123");
-    lnk_alias_unbind(&t, 0x200, 6000);
+    alias_unbind(&t, 0x200, 6000);
     /* after the hold time a newcomer may take it; the old one gets another */
-    T_EQ_INT(lnk_alias_bind(&t, 0x600, slice_cstr("BAW123"), 1, 6000 + 60000, &n, old), LA_NEW);
+    T_EQ_INT(alias_bind(&t, 0x600, slice_cstr("BAW123"), 1, 6000 + 60000, &n, old), LA_NEW);
     T_EQ_STR(n, "BAW123");
-    T_EQ_INT(lnk_alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 6000 + 61000, &n, old), LA_NEW);
+    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 6000 + 61000, &n, old), LA_NEW);
     T_EQ_STR(n, "BAW123_4");
 
     T_CASE("link alias rename");
-    T_EQ_INT(lnk_alias_bind(&t, 0x300, slice_cstr("EZY9"), 1, 70000, &n, old), LA_RENAMED);
+    T_EQ_INT(alias_bind(&t, 0x300, slice_cstr("EZY9"), 1, 70000, &n, old), LA_RENAMED);
     T_EQ_STR(n, "EZY9");
     T_EQ_STR(old, "BAW123_2");
     /* the old name is held for a while: not given to someone else at once */
-    T_EQ_INT(lnk_alias_bind(&t, 0x700, slice_cstr("BAW123"), 1, 70001, &n, old), LA_NEW);
+    T_EQ_INT(alias_bind(&t, 0x700, slice_cstr("BAW123"), 1, 70001, &n, old), LA_NEW);
     T_ASSERT(strcmp(n, "BAW123_2") != 0);
 
     T_CASE("link alias strangers and expiry");
-    n = lnk_alias_stranger(&t, 0xABCDEF1234ull, 80000);
+    n = alias_stranger(&t, 0xABCDEF1234ull, 80000);
     T_ASSERT(n != NULL);
     T_EQ_STR(n, "XDEF1234");
     T_ASSERT(fsd_callsign_valid(slice_cstr(n)));
-    T_EQ_STR(lnk_alias_learn(&t, 0xABCDEF1234ull, slice_cstr("OTHER"), 1, 80000), "OTHER");
-    lnk_alias_expire(&t, 80000 + 600000);
-    T_ASSERT(lnk_alias_name(&t, 0xABCDEF1234ull) == NULL);
-    T_ASSERT(lnk_alias_name(&t, 0x300) != NULL); /* in view: never expires */
-    lnk_alias_free(&t);
+    T_EQ_STR(alias_learn(&t, 0xABCDEF1234ull, slice_cstr("OTHER"), 1, 80000), "OTHER");
+    alias_expire(&t, 80000 + 600000);
+    T_ASSERT(alias_name(&t, 0xABCDEF1234ull) == NULL);
+    T_ASSERT(alias_name(&t, 0x300) != NULL); /* in view: never expires */
+    alias_free(&t);
 }
 
 /* ---- motion ------------------------------------------------------------------------------- */
@@ -213,31 +213,31 @@ static void test_lmotion(void)
 
 static void test_state(void)
 {
-    lnk_state s, r;
+    astate s, r;
     uint8_t k1[64], k2[64];
     char dir[128];
     T_CASE("link state file and device key");
     snprintf(dir, sizeof dir, "build/test-link-state");
     (void)remove("build/test-link-state/link.conf");
     (void)remove("build/test-link-state/device.key");
-    T_EQ_INT(lnk_state_load(&s, dir), 0);
-    T_EQ_INT(s.p2p, LNK_P2P_UNSET);
-    T_EQ_INT(lnk_state_device_registered(&s, "net", 1000), 0);
+    T_EQ_INT(astate_load(&s, dir), 0);
+    T_EQ_INT(s.p2p, ASTATE_P2P_UNSET);
+    T_EQ_INT(astate_device_registered(&s, "net", 1000), 0);
     s.p2p = V2_P2P_GROUP;
-    T_EQ_INT(lnk_state_set_device(&s, "net", 1000, 1), 0);
-    T_EQ_INT(lnk_state_set_device(&s, "net", 1001, 1), 0);
-    T_EQ_INT(lnk_state_set_device(&s, "net", 1001, 0), 0);
-    T_EQ_INT(lnk_state_save(&s), 0);
-    T_EQ_INT(lnk_state_load(&r, dir), 0);
+    T_EQ_INT(astate_set_device(&s, "net", 1000, 1), 0);
+    T_EQ_INT(astate_set_device(&s, "net", 1001, 1), 0);
+    T_EQ_INT(astate_set_device(&s, "net", 1001, 0), 0);
+    T_EQ_INT(astate_save(&s), 0);
+    T_EQ_INT(astate_load(&r, dir), 0);
     T_EQ_INT(r.p2p, V2_P2P_GROUP);
-    T_EQ_INT(lnk_state_device_registered(&r, "net", 1000), 1);
-    T_EQ_INT(lnk_state_device_registered(&r, "net", 1001), 0);
-    T_EQ_INT(lnk_state_device_registered(&r, "other", 1000), 0);
-    T_EQ_INT(lnk_state_device_key(&r, k1), 0);
-    T_EQ_INT(lnk_state_device_key(&r, k2), 0);
+    T_EQ_INT(astate_device_registered(&r, "net", 1000), 1);
+    T_EQ_INT(astate_device_registered(&r, "net", 1001), 0);
+    T_EQ_INT(astate_device_registered(&r, "other", 1000), 0);
+    T_EQ_INT(astate_device_key(&r, k1), 0);
+    T_EQ_INT(astate_device_key(&r, k2), 0);
     T_ASSERT(memcmp(k1, k2, 64) == 0);
-    T_EQ_INT(lnk_p2p_parse("nearby"), V2_P2P_NEARBY);
-    T_EQ_INT(lnk_p2p_parse("on"), -1);
+    T_EQ_INT(astate_p2p_parse("nearby"), V2_P2P_NEARBY);
+    T_EQ_INT(astate_p2p_parse("on"), -1);
     (void)remove("build/test-link-state/link.conf");
     (void)remove("build/test-link-state/device.key");
     (void)remove(dir);
@@ -260,7 +260,7 @@ typedef struct {
     uint8_t dev[64];
     int dev_reg;       /* what the link remembers */
     lnk_config cfg;
-    lnk_resume saved;  /* the resume state the link last saved */
+    astate_resume saved;  /* the resume state the link last saved */
     int saves, clears;
 } lt;
 
@@ -278,7 +278,7 @@ struct lh {
     int p2p_set, p2p;  /* next lh_link: the stored P2P choice */
     const char *p2p_group;
     uint32_t hold_ms;          /* next lh_link: cfg.hold_ms */
-    const lnk_resume *resume;  /* next lh_link: a saved token to resume with */
+    const astate_resume *resume;  /* next lh_link: a saved token to resume with */
     int keep_resume;           /* next lh_link: save the token (cfg.resume_save) */
     uint32_t login_cid;        /* next lh_link: the launcher's account (cfg.login_*) */
     const char *login_secret, *login_name;
@@ -444,7 +444,7 @@ static void lt_dev_remember(void *ud, const char *network, uint32_t cid, int reg
     t->dev_reg = registered;
 }
 
-static void lt_resume_save(void *ud, const lnk_resume *r)
+static void lt_resume_save(void *ud, const astate_resume *r)
 {
     lt *t = ud;
     if (r == NULL) {
@@ -1123,8 +1123,8 @@ static void test_link_restart_motion(void)
 
 static void test_resume_file(void)
 {
-    lnk_resume x, y;
-    char text[LNK_RESUME_MAX], back[LNK_RESUME_MAX];
+    astate_resume x, y;
+    char text[ASTATE_RESUME_MAX], back[ASTATE_RESUME_MAX];
     const char *path = "build/test-link-resume.state";
     size_t i, n = 0;
     int len;
@@ -1143,27 +1143,27 @@ static void test_resume_file(void)
     x.r.expires = 1800000120;
     for (i = 0; i < 16; i++)
         x.salt[i] = (uint8_t)i;
-    lnk_resume_check(x.salt, "pw", 2, x.check);
-    len = lnk_resume_format(&x, text, sizeof text);
+    astate_resume_check(x.salt, "pw", 2, x.check);
+    len = astate_resume_format(&x, text, sizeof text);
     T_ASSERT(len > 0);
     T_ASSERT(strstr(text, "openfsd-resume-v1\n") != NULL);
     T_ASSERT(strstr(text, "\nsession 0001abcdef123456\n") != NULL);
     T_ASSERT(strstr(text, "pw") == NULL);
-    T_EQ_INT(lnk_resume_parse(text, (size_t)len, &y), 0);
+    T_EQ_INT(astate_resume_parse(text, (size_t)len, &y), 0);
     T_ASSERT(memcmp(&x, &y, sizeof x) == 0);
     T_CASE("link resume state: refused when malformed");
-    T_EQ_INT(lnk_resume_parse("openfsd-resume-v2\n", 18, &y), -1);
+    T_EQ_INT(astate_resume_parse("openfsd-resume-v2\n", 18, &y), -1);
     {
         /* each field missing in turn */
         static const char *const keys[] = {"server ", "session ", "cid ", "role ", "label ", "expires ", "check ",
                                            "token "};
         for (i = 0; i < sizeof keys / sizeof keys[0]; i++) {
-            char cut[LNK_RESUME_MAX];
+            char cut[ASTATE_RESUME_MAX];
             const char *at = strstr(text, keys[i]), *nl = strchr(at, '\n');
             size_t a = (size_t)(at - text);
             memcpy(cut, text, a);
             memcpy(cut + a, nl + 1, strlen(nl + 1) + 1u);
-            T_EQ_INT(lnk_resume_parse(cut, strlen(cut), &y), -1);
+            T_EQ_INT(astate_resume_parse(cut, strlen(cut), &y), -1);
         }
     }
     T_CASE("link resume state: the file is owner-only, replaced, wiped and deleted");
@@ -1320,7 +1320,7 @@ static void test_link_resume(void)
 {
     lh h;
     lt *a, *a2, *a3;
-    lnk_resume saved;
+    astate_resume saved;
     uint64_t sid;
     T_CASE("link: resume state saved while online");
     lh_init(&h, 43);
@@ -2136,8 +2136,8 @@ static void test_olink_api(void)
     T_CASE("olink: an expired or unreadable resume file is deleted at start");
     {
         const char *path = "build/test-olink-resume.state";
-        lnk_resume x;
-        char text[LNK_RESUME_MAX], back[LNK_RESUME_MAX];
+        astate_resume x;
+        char text[ASTATE_RESUME_MAX], back[ASTATE_RESUME_MAX];
         size_t n = 0;
         int len;
         memset(&x, 0, sizeof x);
@@ -2149,7 +2149,7 @@ static void test_olink_api(void)
         x.r.role = V2_ROLE_PILOT;
         memcpy(x.r.label, "DLH1", 5);
         x.r.expires = 1000; /* 1970 */
-        len = lnk_resume_format(&x, text, sizeof text);
+        len = astate_resume_format(&x, text, sizeof text);
         T_ASSERT(len > 0);
         T_EQ_INT(keys_private_write(path, text, (size_t)len), 0);
         olink_config_init(&cfg);

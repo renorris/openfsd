@@ -8,10 +8,10 @@
 #include <string.h>
 #include <time.h>
 
+#include "adapter/alias.h"
 #include "core/buf.h"
 #include "core/log.h"
 #include "crypto/crypto.h"
-#include "link/alias.h"
 #include "link/lmotion.h"
 #include "proto/build.h"
 #include "proto/fsd.h"
@@ -39,7 +39,7 @@ typedef struct {
 typedef struct {
     uint32_t qid;
     uint32_t t;
-    char name[LNK_NAME_MAX + 1];
+    char name[ALIAS_NAME_MAX + 1];
     char *line;
     size_t n;
 } pending;
@@ -55,7 +55,7 @@ struct lnk {
     uint64_t now;
     /* the client */
     char challenge[17];
-    char callsign[LNK_NAME_MAX + 1];
+    char callsign[ALIAS_NAME_MAX + 1];
     int cid, rating, rev, sim_type, is_atc, got_ident;
     char real_name[65];
     char client_name[33];
@@ -73,7 +73,7 @@ struct lnk {
     int replay_at_sweep;
     int have_demand;
     int sf;
-    lnk_aliases al;
+    aliases al;
     lnk_up up;
     uint32_t own_refresh;
     v2_atc_config atc_sent;
@@ -87,7 +87,7 @@ struct lnk {
     uint8_t *own_fp;
     size_t own_fp_len;
     /* resume after a restart of the link */
-    lnk_resume saved;
+    astate_resume saved;
     int have_saved;
     uint8_t pw_salt[16], pw_check[32];
     int have_check;
@@ -95,7 +95,7 @@ struct lnk {
     int hold;
     uint64_t hold_until;
     int hold_cid, hold_atc;
-    char hold_cs[LNK_NAME_MAX + 1];
+    char hold_cs[ALIAS_NAME_MAX + 1];
     v2_motion frozen;        /* the own aircraft, stopped where it was */
     int frozen_on;
     uint32_t frozen_next;
@@ -232,8 +232,8 @@ static void reset_v2side(lnk *l)
     l->have_demand = 0;
     l->sf = 0;
     l->have_atc_sent = 0;
-    lnk_alias_free(&l->al);
-    lnk_alias_init(&l->al, l->cfg.alias_hold_ms ? l->cfg.alias_hold_ms : 60000u,
+    alias_free(&l->al);
+    alias_init(&l->al, l->cfg.alias_hold_ms ? l->cfg.alias_hold_ms : 60000u,
                    l->cfg.alias_known_ms ? l->cfg.alias_known_ms : 600000u);
     lnk_up_init(&l->up);
 }
@@ -269,16 +269,16 @@ static void fsd_fail(lnk *l, int code, const char *msg)
 static int r_to_session(void *user, slice callsign, uint64_t *session)
 {
     lnk *l = user;
-    return lnk_alias_session(&l->al, callsign, session);
+    return alias_session(&l->al, callsign, session);
 }
 
 static int r_to_callsign(void *user, uint64_t session, char *out, size_t cap)
 {
     lnk *l = user;
-    const char *n = lnk_alias_name(&l->al, session);
+    const char *n = alias_name(&l->al, session);
     size_t k;
     if (n == NULL && session != 0) {
-        n = lnk_alias_stranger(&l->al, session, net_ms(l));
+        n = alias_stranger(&l->al, session, net_ms(l));
         l->st.aliases++;
     }
     if (n == NULL || (k = strlen(n)) > cap)
@@ -325,7 +325,7 @@ lnk *lnk_new(const lnk_config *cfg)
     buf_init(&l->held, HELD_LIMIT);
     buf_init(&l->out, FSD_MAX_LINE * 2u + 64u);
     buf_init(&l->vb, FSD_MAX_LINE + 64u);
-    lnk_alias_init(&l->al, 60000u, 600000u);
+    alias_init(&l->al, 60000u, 600000u);
     reset_client(l);
     return l;
 }
@@ -339,7 +339,7 @@ void lnk_free(lnk *l)
     if (l->dying)
         free_v2c(l, l->dying);
     reset_client(l);
-    lnk_alias_free(&l->al);
+    alias_free(&l->al);
     buf_free(&l->in);
     buf_free(&l->held);
     buf_free(&l->out);
@@ -355,7 +355,7 @@ int lnk_online(const lnk *l) { return l->state == F_ONLINE && l->c != NULL && v2
 int lnk_holding(const lnk *l) { return l->hold; }
 const char *lnk_callsign(const lnk *l) { return l->callsign[0] || !l->hold ? l->callsign : l->hold_cs; }
 void lnk_get_stats(const lnk *l, lnk_stats *out) { *out = l->st; }
-const char *lnk_name_of(lnk *l, uint64_t session) { return lnk_alias_name(&l->al, session); }
+const char *lnk_name_of(lnk *l, uint64_t session) { return alias_name(&l->al, session); }
 
 void lnk_client_open(lnk *l, uint64_t now)
 {
@@ -439,7 +439,7 @@ static long long unix_s(lnk *l)
 /* The current token, saved for a restart of the link (cfg.resume_save). */
 static void save_resume(lnk *l)
 {
-    lnk_resume x;
+    astate_resume x;
     if (l->cfg.resume_save == NULL || l->c == NULL || !l->have_check)
         return;
     if (v2c_resume_get(l->c, l->now, unix_s(l), &x.r) != 0)
@@ -493,7 +493,7 @@ static int start_v2(lnk *l, slice secret)
             l->cfg.random(l->cfg.random_ud, l->pw_salt, sizeof l->pw_salt);
         else
             (void)crypto_random(l->pw_salt, sizeof l->pw_salt);
-        lnk_resume_check(l->pw_salt, secret.p, secret.n, l->pw_check);
+        astate_resume_check(l->pw_salt, secret.p, secret.n, l->pw_check);
         l->have_check = 1;
     }
     if (l->c != NULL && l->have_saved) {
@@ -501,7 +501,7 @@ static int start_v2(lnk *l, slice secret)
          * it is this account, callsign and password, and still valid. */
         uint8_t chk[32];
         int same;
-        lnk_resume_check(l->saved.salt, secret.p, secret.n, chk);
+        astate_resume_check(l->saved.salt, secret.p, secret.n, chk);
         same = crypto_ct_equal(chk, l->saved.check, sizeof chk);
         crypto_wipe_mem(chk, sizeof chk);
         if (same && l->saved.r.cid == cc.cid && l->saved.r.role == cc.role && strcmp(l->saved.r.label, l->callsign) == 0 &&
@@ -622,7 +622,7 @@ static void handle_add(lnk *l, const fsd_packet *p)
         log_info("link: %s: another login; the held session of %s logs off", l->callsign, l->hold_cs);
         end_hold(l);
     }
-    lnk_alias_set_own(&l->al, l->callsign, 0);
+    alias_set_own(&l->al, l->callsign, 0);
     l->state = F_LOGIN;
     if (start_v2(l, token) != 0)
         fsd_fail(l, FSD_ERR_SERVER_FULL, "Server unreachable");
@@ -714,7 +714,7 @@ static void search_label(lnk *l, slice name, slice line)
             p = &l->pend[i];
             break;
         }
-    if (p == NULL || name.n > LNK_NAME_MAX || !v2_label_valid(name)) {
+    if (p == NULL || name.n > ALIAS_NAME_MAX || !v2_label_valid(name)) {
         send_error(l, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
         return;
     }
@@ -989,19 +989,19 @@ static void announce(lnk *l, const v2c_aircraft *a, const char *name, int add)
 static void on_bind(lnk *l, v2c_aircraft *a)
 {
     const char *name = NULL;
-    char old[LNK_NAME_MAX + 1];
+    char old[ALIAS_NAME_MAX + 1];
     lnk_peer *pe = a->user;
     int rc;
     if (a->session == v2c_session(l->c))
         return; /* ourselves (never bound by the server, but be safe) */
-    if (l->sweep_at != 0 && lnk_alias_find(&l->al, a->session) == NULL) {
+    if (l->sweep_at != 0 && alias_find(&l->al, a->session) == NULL) {
         /* Just back after a reconnect that was not a resume (a server
          * restart): everyone has a new session id. Someone shown before
          * under this label, not bound again yet, is the same aircraft: it
          * keeps its name and the client sees nothing. */
         size_t i;
         for (i = 0; i < l->al.n; i++) {
-            lnk_alias *e = &l->al.e[i];
+            alias *e = &l->al.e[i];
             if (e->state == LA_VIEW && e->session != 0 && e->kind == a->kind && strcmp(e->label, a->label) == 0 &&
                 v2c_find_session(l->c, e->session) == NULL) {
                 e->session = a->session;
@@ -1009,7 +1009,7 @@ static void on_bind(lnk *l, v2c_aircraft *a)
             }
         }
     }
-    rc = lnk_alias_bind(&l->al, a->session, slice_cstr(a->label), a->kind, net_ms(l), &name, old);
+    rc = alias_bind(&l->al, a->session, slice_cstr(a->label), a->kind, net_ms(l), &name, old);
     if (rc == LA_FAIL) {
         log_warn("link: %s: no name for %s (%016llx)", l->callsign, a->label, (unsigned long long)a->session);
         return;
@@ -1034,15 +1034,15 @@ static void on_bind(lnk *l, v2c_aircraft *a)
 
 static void on_unbind(lnk *l, v2c_aircraft *a)
 {
-    const char *name = lnk_alias_name(&l->al, a->session);
+    const char *name = alias_name(&l->al, a->session);
     free(a->user);
     a->user = NULL;
     if (l->reconnecting)
         return; /* the server binds everyone again after the resume; the sweep decides */
-    if (name != NULL && lnk_alias_find(&l->al, a->session) != NULL &&
-        lnk_alias_find(&l->al, a->session)->state == LA_VIEW) {
+    if (name != NULL && alias_find(&l->al, a->session) != NULL &&
+        alias_find(&l->al, a->session)->state == LA_VIEW) {
         announce(l, a, name, 0);
-        lnk_alias_unbind(&l->al, a->session, net_ms(l));
+        alias_unbind(&l->al, a->session, net_ms(l));
     }
 }
 
@@ -1051,7 +1051,7 @@ static void sweep(lnk *l)
 {
     size_t i;
     for (i = 0; i < l->al.n; i++) {
-        lnk_alias *e = &l->al.e[i];
+        alias *e = &l->al.e[i];
         if (e->state != LA_VIEW || e->session == 0 || (l->c && v2c_find_session(l->c, e->session) != NULL))
             continue;
         buf_reset(&l->out);
@@ -1077,7 +1077,7 @@ static void on_label_result(lnk *l, const v2_label_result *r)
         if (r->count > 0) {
             /* Nearest first: FSD has one of each callsign, so the nearest
              * one with the label is the one the client means. */
-            (void)lnk_alias_learn(&l->al, r->c[0].session, r->c[0].label, r->c[0].kind, net_ms(l));
+            (void)alias_learn(&l->al, r->c[0].session, r->c[0].label, r->c[0].kind, net_ms(l));
             online_line(l, slice_make(line, n), 1);
         } else {
             send_error(l, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
@@ -1168,7 +1168,7 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     }
     switch (ev->type) {
     case V2C_EV_ONLINE:
-        lnk_alias_set_own(&l->al, l->callsign, ev->session);
+        alias_set_own(&l->al, l->callsign, ev->session);
         if (ev->code == V2_AUTH_DEVICE)
             l->st.device_logins++;
         else if (ev->code == V2_AUTH_PASSWORD || ev->code == V2_AUTH_TOKEN)
@@ -1258,7 +1258,7 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
          * FSD server. */
         const char *from = NULL;
         if (ev->msg != NULL && ev->msg->u.kill.from != 0)
-            from = lnk_alias_name(&l->al, ev->msg->u.kill.from);
+            from = alias_name(&l->al, ev->msg->u.kill.from);
         buf_reset(&l->out);
         buf_puts(&l->out, "$!!");
         buf_puts(&l->out, from ? from : "SERVER");
@@ -1351,10 +1351,10 @@ static void reattach(lnk *l)
     /* Its next position starts afresh and snaps (receivers saw it frozen). */
     lnk_up_init(&l->up);
     l->snap_next = 1;
-    lnk_alias_free(&l->al);
-    lnk_alias_init(&l->al, l->cfg.alias_hold_ms ? l->cfg.alias_hold_ms : 60000u,
+    alias_free(&l->al);
+    alias_init(&l->al, l->cfg.alias_hold_ms ? l->cfg.alias_hold_ms : 60000u,
                    l->cfg.alias_known_ms ? l->cfg.alias_known_ms : 600000u);
-    lnk_alias_set_own(&l->al, l->callsign, v2c_session(l->c));
+    alias_set_own(&l->al, l->callsign, v2c_session(l->c));
     l->sweep_at = 0;
     l->replay_at_sweep = 0;
     v2c_each(l->c, rebind_one, l);
@@ -1471,7 +1471,7 @@ static void synth_one(void *vctx, v2c_aircraft *a)
     lnk_peer *pe = a->user;
     const char *name;
     int velocity = l->rev >= FSD_PROTO_REV_VATSIM2022;
-    if (pe == NULL || !a->have_state || (name = lnk_alias_name(&l->al, a->session)) == NULL)
+    if (pe == NULL || !a->have_state || (name = alias_name(&l->al, a->session)) == NULL)
         return;
     if (a->kind != V2_ROLE_PILOT) {
         if (v2_time_diff(x->now, pe->next_slow) >= 0) {
@@ -1585,7 +1585,7 @@ uint64_t lnk_poll(lnk *l, uint64_t now)
                 send_error(l, FSD_ERR_NO_SUCH_CALLSIGN, "", "No such callsign");
             }
         if (v2_time_diff(ms, l->next_expire) >= 0) {
-            lnk_alias_expire(&l->al, ms);
+            alias_expire(&l->al, ms);
             l->next_expire = ms + 5000u;
         }
     }

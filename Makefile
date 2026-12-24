@@ -259,7 +259,7 @@ windows:
 
 # liblink (src/link/link.h, docs/link.md): the FSD link as a library. Only
 # the olink_* functions are exported from the shared library.
-LINK_LIB_OBJ = $(filter $(BUILD)/src/link/% $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
+LINK_LIB_OBJ = $(filter $(BUILD)/src/link/% $(BUILD)/src/adapter/% $(BUILD)/src/client/% $(BUILD)/src/transport/% $(BUILD)/src/v2/% \
                         $(BUILD)/src/crypto/% $(BUILD)/src/core/% $(BUILD)/src/proto/% $(BUILD)/src/app/keys.o \
                         $(BUILD)/src/net/loop%.o $(BUILD)/src/net/sock.o $(BUILD)/src/net/udp.o \
                         $(BUILD)/src/net/xdp.o $(BUILD)/src/net/fs.o $(BUILD)/src/net/fjpool.o $(BUILD)/src/net/workers.o,$(LIB_OBJ)) $(MONO_OBJ)
@@ -343,7 +343,7 @@ endif
 GLFW_OBJ   = $(patsubst %,$(BUILD)/third_party/glfw/src/%.o,$(basename $(GLFW_COMMON) $(GLFW_PLAT)))
 GLFW_FLAGS = $(GLFW_DEFS) -Ithird_party/glfw/include
 # The client needs the client core and what it stands on, not the server.
-CLIENT_LIB_OBJ = $(filter-out $(BUILD)/src/link/%,$(LINK_LIB_OBJ))
+CLIENT_LIB_OBJ = $(filter-out $(BUILD)/src/link/% $(BUILD)/src/adapter/%,$(LINK_LIB_OBJ))
 
 $(CLIENT_BIN): $(GUI_UI_OBJ) $(NK_OBJ) $(GUI_CORE_OBJ) $(GLFW_OBJ) $(CLIENT_LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(GUI_LIBS) $(LDLIBS)
