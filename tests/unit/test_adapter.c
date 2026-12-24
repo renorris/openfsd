@@ -1929,6 +1929,90 @@ static void test_clock(void)
     }
 }
 
+/* 250 kt, from the first frame on. */
+static void fast(double t, oa_own *o)
+{
+    at_enu(0.0, 128.6 * t, 1000.0, o);
+    o->heading = 90.0;
+    o->ve = 128.6;
+}
+
+/* Its network time minus the server's, ms. */
+static double clock_err(const at *t)
+{
+    int64_t mine = (int64_t)a_now(t) + v2c_clock_at(v2c_clock_of(acore_v2c(t->a)), a_now(t));
+    return (double)(mine - (int64_t)t->h->sm.now - v2srv_net_offset_us(t->h->v)) / 1000.0;
+}
+
+/* Whoever is there first sees a pilot log in who is flying already: from the
+ * first pose on where the pilot is, with nothing left to settle. */
+static void test_first_seconds(void)
+{
+    static const unsigned ways[] = {0, 20, 80};
+    size_t i;
+    int measured, both;
+    T_CASE("adapter: the first seconds after a login in flight: the place is right from the first pose on");
+    for (i = 0; i < sizeof ways / sizeof ways[0]; i++)
+        for (measured = 0; measured < 2; measured++)
+            for (both = 0; both < 2; both++) {
+                ah h;
+                at *a, *b;
+                oa_pose p;
+                double worst = 0, clock_a = 0, clock_b = 0, first = 0;
+                uint64_t t0, seen = 0;
+                size_t k;
+                h_init(&h, 500u + (unsigned)i);
+                server_down(&h);
+                h.cfg.net_epoch = 1;
+                server_up(&h);
+                a = a_new(&h, NULL);
+                b = a_new(&h, NULL);
+                b->measured = measured;
+                a_fly(a, parked, 30);
+                a_fly(b, fast, 30);
+                a_pilot(a, "EIN1", 1003);
+                (void)a_step(a);
+                for (k = 0; k < h.sm.nnodes; k++)
+                    h.sm.nodes[k].out.delay_us = ways[i] * MS;
+                if (!both)
+                    h_run(&h, 5 * SEC);
+                a_pilot(b, "BAW1", 1004);
+                (void)a_step(b);
+                for (k = 0; k < h.sm.nnodes; k++)
+                    h.sm.nodes[k].out.delay_us = ways[i] * MS;
+                t0 = h.sm.now;
+                while (h.sm.now < t0 + 10 * SEC) {
+                    double e, n;
+                    oa_own o;
+                    h_run(&h, 5 * MS);
+                    if (pose_of(a, "BAW1", &p) != 0)
+                        continue;
+                    memset(&o, 0, sizeof o);
+                    fast(secs(&h, h.sm.now), &o);
+                    offset_m(p.lat, p.lon, o.lat, o.lon, &n, &e);
+                    if (seen == 0) {
+                        seen = h.sm.now;
+                        first = e;
+                    }
+                    worst = fabs(e) > worst ? fabs(e) : worst;
+                    clock_a = fabs(clock_err(a)) > clock_a ? fabs(clock_err(a)) : clock_a;
+                    clock_b = fabs(clock_err(b)) > clock_b ? fabs(clock_err(b)) : clock_b;
+                    if (getenv("ADAPTER_VERBOSE") && (h.sm.now - seen) % (250 * MS) == 0 && h.sm.now - seen <= 2 * SEC)
+                        fprintf(stderr, "    %2u ms, velocity %d, together %d: %4d ms after the first pose: clocks %+.3f and %+.3f ms, "
+                                        "along %+.2f m, across %+.2f m\n",
+                                ways[i], measured, both, (int)((h.sm.now - seen) / 1000u), clock_err(a), clock_err(b), e, n);
+                }
+                T_ASSERT(seen != 0);
+                if (getenv("ADAPTER_VERBOSE"))
+                    fprintf(stderr, "first seconds: %2u ms each way, velocity %d, together %d: seen after %4d ms, first %+.2f m, worst %.2f m, "
+                                    "clocks off by at most %.3f (who watches) and %.3f ms\n",
+                            ways[i], measured, both, (int)((seen - t0) / 1000u), first, worst, clock_a, clock_b);
+                T_ASSERT(worst < 1.0);
+                T_ASSERT(clock_a < 2.0 && clock_b < 2.0);
+                h_free(&h);
+            }
+}
+
 static void test_stand(void)
 {
     ah h;
@@ -3036,6 +3120,7 @@ void suite_adapter(void)
     test_track();
     test_smooth();
     test_clock();
+    test_first_seconds();
     test_stand();
     test_queue();
     test_pressure();

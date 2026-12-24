@@ -343,6 +343,17 @@ static void gate_cases(void)
     no_text(log_text, "taken our hook out", "adapter.log");
     gates_on("late");
     sealed();
+    /* and when that other hook goes, and leaves the original behind */
+    for (i = 0; i < 2; i++) {
+        static const char over[] = "put its own hook over ours";
+        run_case(i == 0 ? "lost-then-gate" : "lost-then-cell", "client", i == 0 ? "lost-then-gate" : "lost-then-cell", "test-password", 4);
+        gates_on("online"); /* through both hooks */
+        want("end", -1);
+        want_text(status_text, i == 0 ? "a part of the openfsd adapter (dial)." : "a part of the openfsd adapter (fetch).", "status.json");
+        want_text(log_text, "has taken our hook out", "adapter.log");
+        p = strstr(log_text, over);
+        check(p != NULL && strstr(p + 1, over) == NULL, "the other hook is not logged exactly once");
+    }
 
     /* the common switch of test builds */
     for (i = 0; i < 3; i++) {
@@ -481,6 +492,31 @@ static void dialogs(const char *name, const char *mode)
 }
 
 /* The program that has to run once before the client. */
+static ULONGLONG written(const char *name) /* when its status.json was */
+{
+    char path[2 * MAX_PATH];
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    (void)snprintf(path, sizeof path, "%s\\state\\%s\\status.json", dir, name);
+    return GetFileAttributesExA(path, GetFileExInfoStandard, &a)
+               ? ((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32 | a.ftLastWriteTime.dwLowDateTime) / 10000u : 0;
+}
+
+static void slow_load(void)
+{
+    ULONGLONG t;
+    HANDLE p;
+    start_case("slow-load");
+    p = begin("client", "slow-load", "test-password", "", "slow-load");
+    Sleep(1800);
+    t = written("slow-load");
+    Sleep(1800); /* still loading */
+    check(t != 0 && written("slow-load") >= t + 900u, "status.json is not kept fresh while the adapter is loaded");
+    read_state("slow-load", "status.json", status_text, sizeof status_text);
+    want_text(status_text, "\"stopped\":false", "status.json");
+    check(finish(p, "slow-load") == 0, "the exit code is not 0");
+    hooked();
+}
+
 static void setup(void)
 {
     static char text[4096];
@@ -655,6 +691,7 @@ int main(int argc, char **argv)
     sealed();
 
     setup();
+    slow_load();
 
     start_case("refused-option");
     a = begin("client", "normal -Server=x", "test-password", "", "refused-option");

@@ -64,10 +64,43 @@ static int write_status(const run *r, const oan_status *s, int stopped, const ch
     return ok ? 0 : -1;
 }
 
+/* While files are checked and the adapter is loaded, which security software
+ * can make slow, status.json is written once a second like later: who reads it
+ * takes an old one for a launcher that is gone. */
+static HANDLE busy_stop, busy_thread;
+
+static DWORD WINAPI busy(void *arg)
+{
+    const run *r = arg;
+    oan_status none;
+    memset(&none, 0, sizeof none);
+    while (WaitForSingleObject(busy_stop, 1000) == WAIT_TIMEOUT)
+        (void)write_status(r, &none, 0, "", NULL);
+    return 0;
+}
+
+static void busy_begin(run *r)
+{
+    busy_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    busy_thread = busy_stop != NULL ? CreateThread(NULL, 0, busy, r, 0, NULL) : NULL;
+}
+
+static void busy_end(void) /* before anyone else writes it */
+{
+    if (busy_thread == NULL)
+        return;
+    SetEvent(busy_stop);
+    (void)WaitForSingleObject(busy_thread, INFINITE);
+    CloseHandle(busy_thread);
+    CloseHandle(busy_stop);
+    busy_thread = NULL;
+}
+
 /* The end, with something to say. */
 static int fail(const run *r, const oan_status *s, int code, const char *text)
 {
     oan_status none;
+    busy_end();
     memset(&none, 0, sizeof none);
     oan_log_line(r->log, text);
     (void)write_status(r, s != NULL ? s : &none, 1, text, NULL);
@@ -388,7 +421,10 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
     build = oan_check_build(p, client, &held, why, sizeof why);
     if (build != NULL && prepare(r, o, client)) { /* it may have changed something */
         CloseHandle(held);
+        busy_begin(r);
         build = oan_check_build(p, client, &held, why, sizeof why);
+    } else if (build != NULL) {
+        busy_begin(r);
     }
     if (build == NULL) {
         if (why[0] == '\0')
@@ -436,6 +472,7 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
     held = INVALID_HANDLE_VALUE;
     (void)snprintf(why, sizeof why, "started %s %s", p->name, build->version);
     oan_log_line(r->log, why);
+    busy_end();
     code = watch_client(r, &child);
 out:
     SecureZeroMemory(&s, sizeof s);

@@ -554,7 +554,7 @@ static void draw_clients(gui_lwin *g, struct nk_context *ctx, int ready)
     if (n > 0)
         gw_wrapped(ctx,
                    "Started from here, your client opens signed in to this network, without its own server and "
-                   "login fields. Started the usual way it is the same as ever.",
+                   "login fields. Started the usual way it is the same as ever, and not on this network.",
                    g->f.small, GW_DIM);
     else
         gw_wrapped(ctx,

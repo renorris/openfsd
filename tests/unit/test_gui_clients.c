@@ -432,9 +432,9 @@ static void test_rows(void)
     ROW(GCS_ABSENT, 0, "Not found on this computer");
     in = row("vrc");
     in.listed = GCS_LIST_NO;
-    ROW(GCS_NONE, 0, "openfsd does not work with VRC yet");
+    ROW(GCS_NONE, 0, "VRC is not supported yet");
     in.windows = 0;
-    ROW(GCS_NONE, 0, "openfsd does not work with VRC on this kind of computer yet");
+    ROW(GCS_NONE, 0, "VRC is not supported on this kind of computer yet");
     in.installed = "1.0.0"; /* taken off the list: what is here still starts */
     ROW(GCS_READY, 1, "");
     in = row("vrc");
