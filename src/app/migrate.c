@@ -302,7 +302,8 @@ static int add_config(void *ctx, const char *key, const char *value)
 
 /* One "KEY=VALUE" of o->set: its index in known_keys and the value, or -1
  * (logged). The rules are the settings page's: one line, and no ':' (it
- * separates FSD fields) outside the web address and the welcome message. */
+ * separates FSD fields). The web address may have a ':', and the welcome
+ * message that and several lines. */
 static int parse_set(const char *kv, const char **value)
 {
     const char *eq = strchr(kv, '='), *p;
@@ -324,7 +325,7 @@ static int parse_set(const char *kv, const char **value)
     if (url && **value && strncmp(*value, "https://", 8) != 0 && strncmp(*value, "http://", 7) != 0)
         goto bad;
     for (p = *value; *p; p++)
-        if ((unsigned char)*p < 0x20 || *p == 0x7f || (*p == ':' && !url && !welcome))
+        if (((unsigned char)*p < 0x20 && !(*p == '\n' && welcome)) || *p == 0x7f || (*p == ':' && !url && !welcome))
             goto bad;
     return (int)i;
 bad:

@@ -202,7 +202,7 @@ try {
     # ---- the client starts again, as if a newer adapter had come while this one runs, and one from before were still there
     $run = Adapters | Select-Object -First 1
     if ($run) {
-        $d = Split-Path $run.Path; $ver = Split-Path -Leaf $d; $ad = Split-Path $d; $n = @(Get-ChildItem -Recurse -File $d).Count
+        $d = Split-Path $run.Path; $ver = Split-Path -Leaf $d; $ad = Split-Path $d; $files = @(Get-ChildItem -Recurse -File $d).Count
         Launchers | % { [void]$_.CloseMainWindow(); [void]$_.WaitForExit(5000) }
         Is 'the adapter runs on without the launcher' ($null -ne (Adapters))
         foreach ($v in '0.0.0', '99.0.0') { [void](New-Item -ItemType Directory "$ad\$v"); Set-Content "$ad\$v\readme.txt" 'made up' }
@@ -210,7 +210,7 @@ try {
         Start-Process $exe
         Is 'an old adapter that nothing runs is removed' ($null -ne (Wait-For { -not (Test-Path "$ad\0.0.0") } 10))
         Start-Sleep 2
-        Is "one that runs keeps its $n files" ((Test-Path $d) -and @(Get-ChildItem -Recurse -File $d).Count -eq $n)
+        Is "one that runs keeps its $files files" ((Test-Path $d) -and @(Get-ChildItem -Recurse -File $d).Count -eq $files)
         Is 'and stays on the list' ((Get-Content "$ad\old" -ErrorAction SilentlyContinue) -contains $ver)
         Shot 'started-again'
         [IO.File]::WriteAllText("$ad\current", "$ver`n"); Remove-Item "$ad\old" -ErrorAction SilentlyContinue; Remove-Item -Recurse "$ad\99.0.0"

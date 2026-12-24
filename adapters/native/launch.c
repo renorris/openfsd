@@ -64,10 +64,43 @@ static int write_status(const run *r, const oan_status *s, int stopped, const ch
     return ok ? 0 : -1;
 }
 
+/* While files are checked and the adapter is loaded, which security software
+ * can make slow, status.json is written once a second like later: who reads it
+ * takes an old one for a launcher that is gone. */
+static HANDLE busy_stop, busy_thread;
+
+static DWORD WINAPI busy(void *arg)
+{
+    const run *r = arg;
+    oan_status none;
+    memset(&none, 0, sizeof none);
+    while (WaitForSingleObject(busy_stop, 1000) == WAIT_TIMEOUT)
+        (void)write_status(r, &none, 0, "", NULL);
+    return 0;
+}
+
+static void busy_begin(run *r)
+{
+    busy_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    busy_thread = busy_stop != NULL ? CreateThread(NULL, 0, busy, r, 0, NULL) : NULL;
+}
+
+static void busy_end(void) /* before anyone else writes it */
+{
+    if (busy_thread == NULL)
+        return;
+    SetEvent(busy_stop);
+    (void)WaitForSingleObject(busy_thread, INFINITE);
+    CloseHandle(busy_thread);
+    CloseHandle(busy_stop);
+    busy_thread = NULL;
+}
+
 /* The end, with something to say. */
 static int fail(const run *r, const oan_status *s, int code, const char *text)
 {
     oan_status none;
+    busy_end();
     memset(&none, 0, sizeof none);
     oan_log_line(r->log, text);
     (void)write_status(r, s != NULL ? s : &none, 1, text, NULL);
@@ -175,7 +208,7 @@ typedef struct {
     SRWLOCK lock;
     oan_status st;
     char error[400];
-    int ended;              /* the adapter ended the client */
+    uint32_t how;           /* the frame that said it: OAN_F_* */
 } watch;
 
 static DWORD WINAPI reader(void *arg)
@@ -189,9 +222,10 @@ static DWORD WINAPI reader(void *arg)
         if (type == OAN_F_STATUS && n == sizeof w->st) {
             memcpy(&w->st, p, sizeof w->st);
             w->st.callsign[sizeof w->st.callsign - 1u] = '\0';
-        } else if ((type == OAN_F_DISABLED && w->error[0] == '\0') || type == OAN_F_FAILED) {
+        } else if (((type == OAN_F_DISABLED || type == OAN_F_LOST) && w->error[0] == '\0') || type == OAN_F_FAILED ||
+                   type == OAN_F_REMOVED) {
             (void)snprintf(w->error, sizeof w->error, "%s", p);
-            w->ended = type == OAN_F_FAILED;
+            w->how = type;
         }
         ReleaseSRWLockExclusive(&w->lock);
         free(p);
@@ -205,6 +239,8 @@ static int watch_client(const run *r, oan_child *c)
     HANDLE th;
     oan_status st;
     char error[640] = "", why[400];
+    const char *name = r->p->name;
+    uint32_t how;
     DWORD code = 0, end;
     InitializeSRWLock(&w.lock);
     w.from = c->from;
@@ -217,12 +253,18 @@ static int watch_client(const run *r, oan_child *c)
         AcquireSRWLockShared(&w.lock);
         st = w.st;
         (void)snprintf(why, sizeof why, "%s", w.error);
+        how = w.how;
         ReleaseSRWLockShared(&w.lock);
         if (why[0] != '\0' && !told) {
             oan_log_line(r->log, why);
-            (void)snprintf(error, sizeof error,
-                           "The openfsd adapter in %s stopped after a fault. Close %s and start it again from the openfsd app.",
-                           r->p->name, r->p->name);
+            if (how == OAN_F_LOST)
+                (void)snprintf(error, sizeof error,
+                               "Something else in %s, such as a plug-in, has taken out a part of the openfsd adapter (%.100s), so it "
+                               "has stopped. Close %s and start it again from the openfsd app.", name, why, name);
+            else
+                (void)snprintf(error, sizeof error,
+                               "The openfsd adapter in %s stopped after a fault. Close %s and start it again from the openfsd app.",
+                               name, name);
         }
         if (end != WAIT_OBJECT_0)
             (void)write_status(r, &st, 0, error, NULL);
@@ -239,8 +281,12 @@ static int watch_client(const run *r, oan_child *c)
         (void)snprintf(error, sizeof error, "%s stopped unexpectedly (0x%08lX).", r->p->name, (unsigned long)code);
         return fail(r, &st, OAN_EXIT_CRASHED, error);
     }
-    if (w.ended) /* the reader has ended, or has nothing left to read */
-        (void)snprintf(error, sizeof error, "%s was closed, because the openfsd adapter does not fit it (%.200s).", r->p->name, why);
+    if (how == OAN_F_FAILED)
+        (void)snprintf(error, sizeof error, "%s was closed, because the openfsd adapter does not fit it (%.200s).", name, why);
+    if (how == OAN_F_REMOVED)
+        (void)snprintf(error, sizeof error,
+                       "%s was closed, because something else in it, such as a plug-in, has taken out a part of the openfsd adapter "
+                       "(%.100s). Start it again from the openfsd app.", name, why);
     if (error[0] != '\0')
         return fail(r, &st, OAN_EXIT_ADAPTER, error);
     (void)write_status(r, &st, 1, "", NULL);
@@ -375,7 +421,10 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
     build = oan_check_build(p, client, &held, why, sizeof why);
     if (build != NULL && prepare(r, o, client)) { /* it may have changed something */
         CloseHandle(held);
+        busy_begin(r);
         build = oan_check_build(p, client, &held, why, sizeof why);
+    } else if (build != NULL) {
+        busy_begin(r);
     }
     if (build == NULL) {
         if (why[0] == '\0')
@@ -423,6 +472,7 @@ static int launch(run *r, const oan_opts *o, int argc, char *const *argv)
     held = INVALID_HANDLE_VALUE;
     (void)snprintf(why, sizeof why, "started %s %s", p->name, build->version);
     oan_log_line(r->log, why);
+    busy_end();
     code = watch_client(r, &child);
 out:
     SecureZeroMemory(&s, sizeof s);

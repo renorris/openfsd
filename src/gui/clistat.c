@@ -310,9 +310,8 @@ void gcs_decide(const gcs_in *in, gcs_out *out)
     if (in->installed[0] == '\0') {
         if (in->listed == GCS_LIST_NO) {
             out->state = GCS_NONE;
-            gm_str_puts(&s, "openfsd does not work with ");
             gm_str_puts(&s, name);
-            gm_str_puts(&s, in->windows ? " yet" : " on this kind of computer yet");
+            gm_str_puts(&s, in->windows ? " is not supported yet" : " is not supported on this kind of computer yet");
             return;
         }
         if (in->needs_update) {

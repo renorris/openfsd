@@ -25,6 +25,23 @@ typedef struct {
     const void *old; /* what a pointer cell held */
 } address;
 
+/* Hooks that are in, to see whether they stay. */
+#define BEFORE 5u           /* a jump may be in front of the function, with a short one to it at its start */
+#define SEEN 12u
+
+typedef struct {
+    const char *name;
+    const unsigned char *at;
+    size_t n;
+    unsigned char was[SEEN], ours[SEEN];
+    unsigned char other[SEEN]; /* what somebody else had put there when it was logged last */
+    int gate;
+    int lost;               /* a pass that is gone: told once */
+} watched;
+
+static watched watch[ADDRESSES];
+static size_t nwatch;
+
 static address found[ADDRESSES];
 static size_t nfound;
 
@@ -310,12 +327,84 @@ int oan_hook_function(void *fn, oan_fn detour, void *original)
     return -1;
 }
 
+/* Under the lock. What is there before the hook: the function's first bytes and
+ * those before it, or the pointer. */
+static void watch_begin(const char *name, uint64_t va, int inline_hook, int gate)
+{
+    watched *w = &watch[nwatch];
+    size_t before = inline_hook ? BEFORE : 0;
+    if (nwatch >= ADDRESSES)
+        return;
+    memset(w, 0, sizeof *w);
+    w->name = name;
+    w->gate = gate;
+    w->n = inline_hook ? 2u * BEFORE : sizeof(void *);
+    w->at = (const unsigned char *)(uintptr_t)va - before;
+    if (before != 0 && !readable(w->at, w->n)) { /* the function is the first thing in its section */
+        w->at += before;
+        w->n -= before;
+    }
+    memcpy(w->was, w->at, w->n);
+    nwatch++;
+}
+
+/* The hooks from number `from` on are in. */
+static void watch_ours(size_t from)
+{
+    for (; from < nwatch; from++) {
+        watched *w = &watch[from];
+        memcpy(w->ours, w->at, w->n);
+        if (w->n > BEFORE && memcmp(w->was, w->ours, BEFORE) == 0) { /* not used: it belongs to something else */
+            w->at += BEFORE;
+            w->n -= BEFORE;
+            memmove(w->was, w->was + BEFORE, w->n);
+            memmove(w->ours, w->ours + BEFORE, w->n);
+        }
+    }
+}
+
+int oan_hooks_look(const char **name, int *gate)
+{
+    size_t i;
+    int r = 0;
+    AcquireSRWLockExclusive(&lock);
+    for (i = 0; i < nwatch && r == 0; i++) {
+        watched *w = &watch[i];
+        unsigned char now[SEEN];
+        int seen;
+        if (w->lost || !readable(w->at, w->n)) /* its library was unloaded */
+            continue;
+        memcpy(now, w->at, w->n);
+        seen = oan_seen(w->was, w->ours, now, w->n);
+        if (seen == OAN_SEEN_OURS)
+            continue;
+        Sleep(20); /* someone may be in the middle of writing */
+        if (!readable(w->at, w->n) || memcmp(now, w->at, w->n) != 0)
+            continue;
+        if (seen == OAN_SEEN_OTHER) { /* and go on looking: the original may come back when that hook goes */
+            if (memcmp(w->other, now, w->n) != 0)
+                oan_log("adapter: %s: something else in the client has put its own hook over ours", w->name);
+            memcpy(w->other, now, w->n);
+            continue;
+        }
+        w->lost = !w->gate;
+        oan_log("adapter: %s: something else in the client has taken our hook out", w->name);
+        *name = w->name;
+        *gate = w->gate;
+        r = 1;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return r;
+}
+
 int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, size_t cap)
 {
     size_t i, k;
     address *a;
     MH_STATUS s = MH_OK;
+    size_t before;
     AcquireSRWLockExclusive(&lock);
+    before = nwatch;
     if (start_minhook() != 0) {
         (void)snprintf(why, cap, "the hook engine did not start");
         ReleaseSRWLockExclusive(&lock);
@@ -331,6 +420,7 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
             break;
         }
         memcpy(&d, &w.entry, sizeof d);
+        watch_begin(t[i].name, a->va, 1, t[i].kind == OAN_GATE);
         s = MH_CreateHook((void *)(uintptr_t)a->va, d, &tramp);
         if (s == MH_OK)
             s = MH_QueueEnableHook((void *)(uintptr_t)a->va);
@@ -351,6 +441,8 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
     for (k = 0; s == MH_OK && k < n; k++) {
         if (!for_build(&t[k], build) || t[k].hook != OAN_HOOK_POINTER)
             continue;
+        if ((a = env_target(&t[k])) != NULL)
+            watch_begin(t[k].name, a->va, 0, t[k].kind == OAN_GATE);
         if ((a = env_target(&t[k])) == NULL || oan_hook_cell((void *)(uintptr_t)a->va, t[k].detour, t[k].original, t[k].kind,
                                                              t[k].refuse, t[k].real, &a->old) != 0) {
             (void)snprintf(why, cap, "%s: cannot be replaced", t[k].name);
@@ -368,7 +460,9 @@ int oan_hooks_commit(const oan_target *t, size_t n, uint32_t build, char *why, s
                 (void)MH_DisableHook((void *)(uintptr_t)a->va);
                 (void)MH_RemoveHook((void *)(uintptr_t)a->va);
             }
+        nwatch = before;
     }
+    watch_ours(before);
     ReleaseSRWLockExclusive(&lock);
     return s == MH_OK ? 0 : -1;
 }

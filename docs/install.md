@@ -6,15 +6,17 @@ bash script; it drives the `openfsd` binary, systemd, curl and SSH, and installs
 is missing.
 
 ```sh
-curl -fsSL https://github.com/renorris/openfsd/releases/latest/download/install.sh | sudo bash
-```
-
-A release's `install.sh` installs that release. To try the newest code before a release, take
-the script from a branch; with no release for the machine it offers to build from source:
-
-```sh
 curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
 ```
+
+This always works, whatever has been released. It installs the newest release; while there is none
+yet, the newest release candidate, or else the newest development build. A server that starts on one of
+those moves to the first release by itself. The script downloads the release, checks it, and then
+leaves the rest to the installer inside that release, so the two always fit. With no release for the
+machine's processor, it offers to build from source.
+
+To install one particular release, use the command in its
+[release notes](https://github.com/renorris/openfsd/releases), or `--version`.
 
 Supported: Linux with systemd on x86_64 or aarch64 (Debian 11+, Ubuntu 20.04+, Fedora, RHEL,
 Rocky and Alma 8+, openSUSE, Arch). On macOS and Windows, run `openfsd` directly or with Docker
@@ -46,7 +48,7 @@ Run again on a machine that has openfsd, it offers the console, an update or the
 | `--host HOST` | the name or address clients connect to (default: this machine's public IP) |
 | `--domain DOMAIN` | the server's domain; also sets up HTTPS with Caddy (`--no-https` to skip) |
 | `--location TEXT` | the location shown in the server list |
-| `--legacy-fsd` | also accept classic FSD clients on TCP 6809, unencrypted |
+| `--legacy-fsd` | also accept classic FSD clients on TCP 6809, unencrypted. **[Officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)** |
 | `--demo N` | N demo aircraft fly around Dublin |
 | `--migrate DB` | bring over the users and settings of an older openfsd's database file |
 | `--version V` | install release V instead of the newest |
@@ -166,8 +168,14 @@ v0.1 kept separate web and FSD passwords; the FSD one is kept unless `--password
 `openfsd migrate` also copies this release's databases between SQLite and PostgreSQL
 ([storage](storage.md)).
 
-Users who connected with classic clients can keep doing so during the move: answer "also let
-classic clients connect directly" in the setup, and switch them to openfsd link at their pace.
+The port your users connect to today, 6809, stays open after the move, so that nobody is cut off.
+Connecting that way is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)** from this version
+on: it is unencrypted, there is no help with it, and it may go away in any release. Move your users to the
+[openfsd client](client.md), then close the port:
+
+```sh
+sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809
+```
 
 ## Networks of servers
 

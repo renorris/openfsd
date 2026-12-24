@@ -139,6 +139,13 @@ int oan_connect(const oa_login *l)
 
 /* Something that must be closed is open: the client must not run like this,
  * whatever the glue makes of the error. */
+static void end_client(uint32_t frame, const char *why)
+{
+    oan_log("adapter: the client is ended: %s", why);
+    (void)tell(frame, why, strlen(why));
+    (void)TerminateProcess(GetCurrentProcess(), 1);
+}
+
 static void no_gate(const char *why)
 {
     oan_gates_close();
@@ -146,9 +153,24 @@ static void no_gate(const char *why)
         (void)snprintf(gate_why, sizeof gate_why, "%s", why);
     if (!running)
         return; /* start() sees gate_why */
-    oan_log("adapter: the client is ended: %s", why);
-    (void)tell(OAN_F_FAILED, why, strlen(why));
-    (void)TerminateProcess(GetCurrentProcess(), 1);
+    end_client(OAN_F_FAILED, why);
+}
+
+/* Once a second, also when the adapter is off: its gates must hold. */
+static void look(void)
+{
+    const char *name;
+    char why[200];
+    int gate;
+    while (oan_hooks_look(&name, &gate)) {
+        if (gate) {
+            oan_gates_close();
+            end_client(OAN_F_REMOVED, name);
+        }
+        (void)tell(OAN_F_LOST, name, strlen(name)); /* before oan_disable's own words */
+        (void)snprintf(why, sizeof why, "something else in the client has taken out the hook \"%s\"", name);
+        oan_disable(why);
+    }
 }
 
 int oan_hooks_add(const oan_target *t, size_t n)
@@ -190,7 +212,7 @@ const char *oan_refusal(void)
 #define PRESS_MS 1500u    /* a refusal this long after a press belongs to it */
 
 static volatile LONG presses, press_at; /* keys and buttons on the home thread, and the last one's tick */
-static volatile LONG box_open;
+static volatile LONG box_open, ending;
 static HANDLE box_thread;               /* its last one */
 static DWORD box_tid;
 
@@ -248,7 +270,7 @@ void oan_refused(void)
     int first = shown == 0;
     if (!oan_gates_closed()) {
         oan_log("adapter: refused: the original of a gate was called too early");
-    } else if (off != 3 && (first || (now != shown_press && GetTickCount() - (DWORD)press_at <= PRESS_MS)) &&
+    } else if (!ending && (first || (now != shown_press && GetTickCount() - (DWORD)press_at <= PRESS_MS)) &&
         InterlockedExchange(&box_open, 1) == 0) {
         HANDLE t;
         if (box_thread != NULL)
@@ -480,8 +502,12 @@ static DWORD WINAPI keeper(void *arg)
             nudge();
         }
         {
-            static ULONGLONG last;
+            static ULONGLONG last, looked;
             ULONGLONG now = GetTickCount64();
+            if (now - looked >= 1000u) {
+                looked = now;
+                look();
+            }
             if (launcher && now - last >= 1000u) {
                 last = now;
                 launcher = send_status() == 0; /* the launcher may be gone: the client goes on */
@@ -514,6 +540,7 @@ static VOID WINAPI on_exit_process(LONG status)
             if (oan_guard_begin_always(&g) && oan_guard_mark(&g) == 0)
                 oan_client_glue.on_shutdown();
         }
+        InterlockedExchange(&ending, 1); /* nobody is told anything now */
         oan_gates_close(); /* what the client still saves on its way out must not be the account */
         InterlockedExchange(&off, 3); /* passes behave like the originals from here on */
         SetEvent(quit_event);

@@ -197,6 +197,83 @@ static const oan_target targets[] = {
     {"bytes", NULL, 8, s_add, "CC CC CC CC", NULL, OAN_HOOK_NONE, NULL, NULL, 0, NULL, NULL},
 };
 
+/* What another plug-in in the client may do to our hooks: put back what was
+ * there before (kept in on_loaded, when no hook is in yet), or hook over them. */
+static unsigned char before_dial[16], before_add[16];
+static void *before_fetch;
+static int(OAN_THISCALL *under)(void *self, int what);
+static int OAN_THISCALL over_fetch(void *self, int what) { return under(self, what); }
+
+static void write_over(void *at, const void *with, size_t n)
+{
+    DWORD was;
+    (void)VirtualProtect(at, n, PAGE_EXECUTE_READWRITE, &was);
+    memcpy(at, with, n);
+    (void)VirtualProtect(at, n, was, &was);
+    (void)FlushInstructionCache(GetCurrentProcess(), at, n);
+}
+
+static int(OAN_STDCALL *under_dial)(const char *host, int port);
+static int OAN_STDCALL over_dial(const char *host, int port) { return under_dial(host, port); }
+
+/* A hook over ours that goes on to it, and later the function as it was. */
+static DWORD WINAPI over_and_back(void *arg)
+{
+    unsigned char jump[14] = {0xe9}, *at = oan_address("dial");
+    void *cell = oan_address("fetch"), *over;
+    int(OAN_THISCALL *f)(void *, int) = over_fetch;
+    int(OAN_STDCALL *g)(const char *, int) = over_dial;
+    int32_t rel;
+    (void)arg;
+    if (strcmp(mode, "lost-then-gate") == 0) {
+        memcpy(&rel, at + 1, sizeof rel);
+        over = at + 5 + rel;
+        memcpy(&under_dial, &over, sizeof under_dial);
+        memcpy(&over, &g, sizeof over);
+#ifdef __x86_64__
+        jump[0] = 0xff; /* jmp [rip], and the address behind it */
+        jump[1] = 0x25;
+        memcpy(jump + 6, &over, sizeof over);
+        write_over(at, jump, sizeof jump);
+#else
+        rel = (int32_t)((unsigned char *)over - at - 5);
+        memcpy(jump + 1, &rel, sizeof rel);
+        write_over(at, jump, 5);
+#endif
+        Sleep(2600);
+        write_over(at, before_dial, sizeof before_dial);
+    } else {
+        memcpy(&under, cell, sizeof under);
+        memcpy(&over, &f, sizeof over);
+        write_over(cell, &over, sizeof over);
+        Sleep(2600);
+        write_over(cell, &before_fetch, sizeof before_fetch);
+    }
+    return 0;
+}
+
+static void meddle(void)
+{
+    void *cell = oan_address("fetch"), *over;
+    if (strcmp(mode, "lost-gate") == 0)
+        write_over(oan_address("dial"), before_dial, 5);
+    if (strcmp(mode, "lost-pass") == 0)
+        write_over(oan_address("add"), before_add, 5);
+    if (strcmp(mode, "lost-cell") == 0)
+        write_over(cell, &before_fetch, sizeof before_fetch);
+    if (strncmp(mode, "lost-then", 9) == 0) {
+        HANDLE t = CreateThread(NULL, 0, over_and_back, NULL, 0, NULL);
+        Sleep(100); /* the other hook is in before the client goes on */
+        CloseHandle(t);
+    }
+    if (strcmp(mode, "lost-over") == 0) {
+        int(OAN_THISCALL *f)(void *, int) = over_fetch;
+        memcpy(&under, cell, sizeof under);
+        memcpy(&over, &f, sizeof over);
+        write_over(cell, &over, sizeof over);
+    }
+}
+
 /* Hooks that must not get in. */
 static int(OAN_CDECL *more_orig)(int a, int b);
 static const oan_target undeclared[] = {
@@ -263,6 +340,11 @@ static int on_loaded(void)
                    (unsigned)oan_get_settings()->cid);
     (void)oan_dialogs_adapt(dialogs, sizeof dialogs / sizeof dialogs[0]);
     (void)oan_title_add("sample", "Sample Client", oan_get_settings()->network);
+    if (strcmp(mode, "slow-load") == 0)
+        Sleep(4000);
+    memcpy(before_dial, oan_address("dial"), sizeof before_dial);
+    memcpy(before_add, oan_address("add"), sizeof before_add);
+    memcpy(&before_fetch, oan_address("fetch"), sizeof before_fetch);
     if (strcmp(mode, "gate-undeclared") == 0)
         return oan_hooks_add(undeclared, 1);
     if (strcmp(mode, "gate-unplaced") == 0)
@@ -290,6 +372,7 @@ static void on_event(const oa_event *ev)
     case OA_EV_ONLINE:
         if (strcmp(mode, "gate-late") == 0)
             (void)oan_hooks_add(unplaced, 1);
+        meddle();
         connected(1);
         break;
     case OA_EV_OFFLINE: connected(0); break;

@@ -9,6 +9,9 @@ per address count IPv6 addresses per /64.
 
 ## Plaintext FSD (TCP, default `127.0.0.1:6809`)
 
+Plaintext FSD is [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported). These limits protect the server while
+the port is open; they do not make it safe for its users.
+
 | Limit | Default | Flag / constant | Enforced at | Past the limit |
 |---|---|---|---|---|
 | Connections in total | 1024 | `--fsd-max-clients` (`OPENFSD_FSD_MAX_CLIENTS`, 0 = none) | `src/fsd/server.c:on_accept` | `$ER` "Server full", closed; `openfsd_fsd_refused_total{reason="full"}` |

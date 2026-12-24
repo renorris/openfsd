@@ -1,5 +1,9 @@
 # Protocol
 
+> **openfsd does not officially support clients that connect over this protocol.** This page describes it for
+> reference. openfsd's own clients use [v2](protocol-v2.md), which is encrypted.
+> [What unsupported means](v2-server.md#plaintext-fsd-officially-unsupported).
+
 | Name                                                                     | Identifier | Purpose                                                                                         |
 |--------------------------------------------------------------------------|------------|-------------------------------------------------------------------------------------------------|
 | [Server Identification](#server-identification-di)                       | `$DI`      | Server identification                                                                           |

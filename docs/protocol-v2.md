@@ -2,7 +2,7 @@
 
 Status: **draft** (network v2, phase 1). Nothing in a release speaks v2 yet; the codec
 (`src/v2/msg.c`) and the FSD translation (`src/v2/fsdmap.c`) exist and are tested, and this page is
-their specification. Plaintext FSD ([protocol.md](protocol.md)) is unchanged and stays available.
+their specification. Plaintext FSD ([protocol.md](protocol.md)) is unchanged, and [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported).
 
 ## Overview
 
@@ -171,7 +171,9 @@ says how high the terrain below it is, and receivers can put it at the right hei
 
 - **Value.** [`GROUND`](#0x16-ground): the terrain below the aircraft in feet above mean sea level, within ±30,000, as
   the aircraft's own simulator has it. `known` 0 means there is none. That is a state of its own, because 0 ft is a
-  valid terrain. The aircraft's height is its altitude in `STATE` minus this value.
+  valid terrain. The aircraft's height is its altitude in `STATE` minus this value, so both are in the same frame: a
+  simulator whose altitude carries an altimetry error (X-Plane 12 on a cold day) sends the altitude less its height
+  above ground, not the bare elevation.
 - **Pilots** send it for their own aircraft (`handle` 0) while it is less than 500 ft above the terrain, on the
   ground too: a change of 2 ft or more, at most every second, and again after a login or a resume. At 500 ft and
   above they send `known` 0, once.

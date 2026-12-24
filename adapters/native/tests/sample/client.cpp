@@ -407,7 +407,7 @@ static INT_PTR CALLBACK connect_proc(HWND h, UINT m, WPARAM w, LPARAM)
             write_down(h);
             return TRUE;
         }
-        if (strcmp(mode, "dialog-show") == 0 && step < 45)
+        if (strcmp(mode, "dialog-show") == 0 && step < 200)
             return TRUE;
         if (step == 2) {
             write_down(h);
@@ -530,7 +530,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
                 say_line("modal_received", received);
             }
         }
-        if ((received && ticks > 3 && (strcmp(mode, "slow") != 0 || ticks > 40)) || ticks > 100) {
+        if ((received && ticks > 3 && strncmp(mode, "lost-then", 9) != 0 && ((strcmp(mode, "slow") != 0 && strncmp(mode, "lost", 4) != 0) || ticks > 50)) || ticks > 100) {
             if (!hung) { /* log off, and end a little later */
                 hung = ticks;
                 sample_hangup();

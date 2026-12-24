@@ -182,8 +182,8 @@ typedef struct {
     int32_t flaps;             /* 0..100 percent */
     int32_t engines;           /* bit i: engine i + 1 is running */
     uint32_t age_ms;           /* since the newest update arrived */
-    /* The terrain below the aircraft, above mean sea level, as its own
-     * simulator has it: only while it is less than 500 ft above it, and only
+    /* The terrain below the aircraft, as its own simulator has it and in the
+     * same frame as alt_ft: only while it is less than 500 ft above it, and only
      * if its client says (have_ground 0: not known).
      *
      * A pilot client uses it to have others touch down on the runway of its
@@ -219,7 +219,13 @@ typedef struct {
     int32_t lights, config, flaps, engines;
     int32_t have_pressure_alt; /* pressure_alt_ft is the simulator's */
     double pressure_alt_ft;    /* at standard pressure, 29.92 inHg, in the same frame as alt_ft */
-    double ground_alt_ft;      /* the terrain below the aircraft, above mean sea level */
+    /* The terrain below the aircraft, above mean sea level, in the same frame
+     * as alt_ft: what counts is the difference, the height above the ground.
+     * Where alt_ft carries an error of the altimetry, as in X-Plane 12 on a
+     * cold day, the bare elevation of the terrain would put a parked aircraft
+     * below its own ground: give alt_ft less the simulator's height above
+     * ground. */
+    double ground_alt_ft;
     int32_t have_ground;       /* ground_alt_ft is the simulator's. Give it at any height and on the ground
                                 * too: the library sends it only while others need it */
     int32_t reserved;          /* 0 */

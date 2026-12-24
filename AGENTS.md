@@ -191,6 +191,13 @@ Adapters update apart from it: the release `adapters` holds the signed list and 
 (`docs/client.md`, "Publishing adapters"). A client's row in `docs/adapters.md` and `README.md` says
 "not yet" until its adapter is verified and published.
 
+## Plaintext FSD is officially unsupported
+
+Clients that connect over plaintext FSD (TCP 6809, `--fsd-legacy`) are officially unsupported
+([docs/v2-server.md](docs/v2-server.md#plaintext-fsd-officially-unsupported)). Say so wherever docs, help texts, log lines or setup screens mention
+the port, and link there. Never recommend it or offer it as a way to connect. The port stays off the network on
+a new server.
+
 ## HTTP API changes
 
 - `docs/api/openapi.yaml` is the contract. Change it in the same commit as the handler, and keep

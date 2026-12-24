@@ -22,6 +22,12 @@ if command -v shellcheck >/dev/null 2>&1; then
 else
     echo "ctl-check: shellcheck not installed: lint skipped" >&2
 fi
+# grep -q ends at the first match, and with pipefail the pipe then fails although the line was there
+grep -nE '[^|]\| *(as_root )?grep -[a-zA-Z]*q' "$S" tests/upgrade/*.sh && fail "a pipe into grep -q: use grep -q ... < <(...)"
+
+# Whoever reads about the classic port here also reads that it is unsupported (AGENTS.md)
+grep -nE '[Cc]lassic|port 6809|port \$\(fsd_port_list' "$S" | grep -vE '^[0-9]+: *#' | grep -vi 'unsupported' && fail "the classic FSD port without \"officially unsupported\" on the same line"
+grep -niE '(classic|old port|6809).*\(?recommended' "$S" && fail "the classic FSD port is recommended"
 
 # ---- settings catalog <-> the server's environment variables ------------------
 # Variables of the server (not of the client, link or GUI, nor debugging aids).
@@ -94,6 +100,81 @@ t_eq "$(ver_cmp v2.0.0-rc.1 v2.0.0)" -1 "ver_cmp prerelease"
 t_eq "$(ver_cmp v2.0.0-rc.2 v2.0.0-rc.10)" -1 "ver_cmp prerelease numbers"
 t_eq "$(ver_cmp v1.0-beta.9-385-ga5dec1d-dirty v1.0.0)" -1 "ver_cmp checkout below releases"
 t_eq "$(ver_cmp dev v0.0.1)" -1 "ver_cmp dev"
+# which release the one-line command installs: never nothing while there is one of any kind (rel_newest)
+rels() { # TAG[:pre]...
+    local t
+    for t in "$@"; do printf '{"tag_name":"%s","prerelease":%s,"draft":false,"published_at":"","body":"","assets":[{"name":"openfsd-linux-x86_64.tar.gz"}]}\n' "${t%:pre}" "$([ "${t%:pre}" = "$t" ] && echo false || echo true)"; done | jq -s -c .
+}
+# shellcheck disable=SC2034 # used by the functions of install.sh
+first_install() (
+    ARCH=x86_64 RUN=$(mktemp -d) I_BUNDLE='' I_SOURCE='' I_VERSION='' I_CHANNEL='' QUIET=1
+    REL_JSON_CACHE=$(rels "$@")
+    as_root() { case $1 in bash) echo "${3##* }" ;; esac; } # the folder it would download to
+    conf_or() { echo "$2"; }
+    ins_get_bundle && basename "$(cat "$RUN/bundle")"
+    rm -rf "$RUN"
+)
+t_eq "$(first_install v2.0.0-dev.9:pre v2.0.0-dev.15:pre v2.0.0-dev.10:pre)" v2.0.0-dev.15 "one-line command, only development builds"
+t_eq "$(first_install v2.0.0-dev.99:pre v2.0.0-rc.1:pre v2.0.0-rc.1.dev.3:pre)" v2.0.0-rc.1 "one-line command, a release candidate"
+t_eq "$(first_install v2.1.0-dev.4:pre v2.1.0-rc.1:pre v2.0.0 v2.0.0-rc.2:pre)" v2.0.0 "one-line command, a release"
+# and the one address it is at: GitHub's "latest" is a 404 until there is a release that is no pre-release
+one_line='https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh'
+for f in README.md docs/install.md install.sh; do need "$f" "$one_line" "the one-line command"; done
+grep -rnE 'releases/latest/download/install\.sh|githubusercontent\.com/renorris/openfsd/main/' README.md docs/*.md install.sh .github && fail "an address that does not answer before the first release"
+need .github/workflows/release.yml "$one_line" "the check after publishing that the one-line command's address answers"
+# a menu with boxes: every tick belongs to its own item
+menu_reset
+menu_tick one One '' 1
+menu_add plain Plain
+menu_tick two Two '' 0
+menu_tick three Three '' 1
+t_eq "${M_KEYS[*]}|${M_CHECK[*]}" "one plain two three|1 0 0 1" "menu_tick"
+# version 0.1 keeps its settings in the environment, a later one in its database: neither hides the other
+look() { # JSON-SETTINGS
+    legacy_look_json() { printf '{"accounts":3,"source":"x","administrators":[1],"settings":%s}' "$1"; }
+    eval "legacy_look_json() { printf '%s' '$(legacy_look_json "$1")'; }"
+    root_fn() { "$@"; }
+    legacy_look 0
+    printf '%s|%s|%s' "${LG["0|host"]:-}" "${LG["0|url"]:-}" "${LG["0|ident"]:-}"
+}
+t_eq "$(declare -A LG=(["0|host"]=fsd.example.org ["0|url"]=https://www.example.org); look '{}')" "fsd.example.org|https://www.example.org|" "the environment's address"
+t_eq "$(declare -A LG=(["0|host"]=''); look '{"FSD_SERVER_IDENT":"EUROPE","FSD_SERVER_HOSTNAME":"localhost","API_SERVER_BASE_URL":"https://fsd.example.org:8443/x"}')" \
+    "fsd.example.org|https://fsd.example.org:8443/x|EUROPE" "the address from the website's"
+t_eq "$(declare -A LG=(["0|host"]=''); look '{"FSD_SERVER_HOSTNAME":"myopenfsdserver.com","API_SERVER_BASE_URL":"http://localhost"}')" "||" "the address an old server came with"
+# what is read from a container (docker inspect): a setting of several lines, a certificate of its own
+insp='[{"Name":"/ofs","State":{"Running":true},"HostConfig":{"PortBindings":{"6809/tcp":[{"HostIp":"","HostPort":"6809"}],"443/tcp":[{"HostIp":"0.0.0.0","HostPort":"443"}]}},
+    "Config":{"Image":"docker.io/renorris/openfsd:latest","Cmd":["/openfsd"],"Env":["MOTD=Welcome: hello\nDublin","MYSQL_USER=u","MYSQL_PASS=a\nb=c","HTTP_ADDR=:443",
+    "DOMAIN_NAME=example.org","FSD_DOMAIN_NAME=fsd.example.org","TLS_CERT_FILE=/c.pem","TLS_ENABLED=true"]}}]'
+got=$(
+    have() { [ "$1" = docker ] || [ "$1" = jq ]; }
+    docker() { case $1 in ps) echo x ;; inspect) printf '%s' "$insp" ;; esac; }
+    legacy_parts_host() { :; }
+    root_fn() { "$@"; }
+    as_root() { :; }
+    legacy_scan
+    # shellcheck disable=SC2034 # used by the functions of install.sh
+    W_MIGRATE=0 W_WEB='' W_HTTPS='' W_HOST='' W_DOMAIN='' W_FSD='' W_NAME=X W_LOCATION=''
+    wiz_defaults 192.0.2.1
+    printf '%s|' "$W_HOST" "$W_HTTPS" "$W_DOMAIN" "$W_WEB" "$W_FSD" "$(web_url)" "${LG["0|motd"]}"
+    grep -qx 'MYSQL_USER=u' <<<"${LG["0|dsn"]}" && old_changes 0 | tr '\0' '|'
+)
+t_eq "$got" "fsd.example.org|caddy|example.org|:8000|:6809|https://example.org|Welcome: hello
+Dublin|FSD_SERVER_IDENT=X|FSD_SERVER_HOSTNAME=fsd.example.org|API_SERVER_BASE_URL=https://example.org|WELCOME_MESSAGE=Welcome: hello
+Dublin|" "version 0.1 with its own certificate"
+# an older server's DATABASE_SOURCE_NAME, in the forms its Go driver took
+dsn() { dsn_pg_env "$1" | LC_ALL=C sort | tr '\n' '|'; }
+t_eq "$(dsn 'postgres://fsd:p%40ss%3A%2F@db.example.org:5433/net?sslmode=disable')" \
+    'PGDATABASE=net|PGHOST=db.example.org|PGPASSWORD=p@ss:/|PGPORT=5433|PGSSLMODE=disable|PGUSER=fsd|' "database address, percent-encoded"
+t_eq "$(dsn 'postgresql://fsd@db/net')" 'PGDATABASE=net|PGHOST=db|PGUSER=fsd|' "database address without a password"
+t_eq "$(dsn 'postgres://fsd:a:b@[2001:db8::1]:5433/net')" 'PGDATABASE=net|PGHOST=2001:db8::1|PGPASSWORD=a:b|PGPORT=5433|PGUSER=fsd|' "database address, IPv6"
+t_eq "$(dsn 'postgres:///net?host=/run/postgresql&user=fsd')" 'PGDATABASE=net|PGHOST=/run/postgresql|PGUSER=fsd|' "database address, a socket"
+t_eq "$(dsn "host=127.0.0.1 port=5432  user=fsd password='it\\'s a \\\\ %40' dbname = net sslmode=disable")" \
+    "PGDATABASE=net|PGHOST=127.0.0.1|PGPASSWORD=it's a \\ %40|PGPORT=5432|PGSSLMODE=disable|PGUSER=fsd|" "database words, quoted"
+t_eq "$(dsn "user=fsd password='' dbname=net")" 'PGDATABASE=net|PGPASSWORD=|PGUSER=fsd|' "database words, empty password"
+dsn_pg_env nonsense >/dev/null && fail "something that is no database address is taken for one"
+need src/main.c '"--once"' "openfsd migrate --once"
+need src/main.c '"--set"' "openfsd migrate --set"
+need src/main.c '"--json"' "openfsd migrate --json"
 # development builds (tools/dev-version.sh): between the releases around them
 t_eq "$(ver_cmp v2.0.0-dev.9 v2.0.0-dev.10)" -1 "ver_cmp dev builds count up"
 t_eq "$(ver_cmp v2.0.0-dev.99 v2.0.0-rc.1)" -1 "ver_cmp dev build below rc"

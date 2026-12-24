@@ -69,8 +69,10 @@ check_new() { # [WEB]
     [ "$(systemctl is-active openfsd)" = active ] || fail "the new service is not running"
     is_new "${1:-$WEB}" || fail "it is not the new server that answers"
     probe check "$state" "${1:-$WEB}" "$FSD"
+    grep -q 'openfsd://fsd.example.org:6810#' "$work/install.out" || fail "the old server's address is not used"
     grep -q 'legacy-rollback' "$work/install.out" || fail "the summary does not say how to go back"
     grep -q 'OPENFSD_FSD_LEGACY=127.0.0.1:6809' "$work/install.out" || fail "the summary does not say how to close 6809"
+    grep -q 'officially unsupported' "$work/install.out" || fail "the summary does not say that the old port is unsupported"
 }
 check_old() { # [WEB]
     wait_for web_up "${1:-$WEB}"
@@ -137,7 +139,267 @@ old_processes() {
     seed_old "$(old_password </srv/old/fsd.log)"
 }
 
+# Old servers on PostgreSQL. The released v1.0 fails to make its tables there (people made them by hand, and their
+# accounts), so the tables are made here, with the rows of a real v1.0 server on SQLite.
+PGPW='p@ss:w/ord%21 #1'
+rows_for_postgres() { # SQLITE-FILE
+    cat <<'SQL'
+CREATE TABLE users (cid serial PRIMARY KEY, password char(60) NOT NULL, first_name varchar(255), last_name varchar(255), network_rating smallint NOT NULL);
+CREATE TABLE config (key varchar NOT NULL, value varchar NOT NULL);
+CREATE UNIQUE INDEX config_key_uindex ON config (key);
+SQL
+    sqlite3 "$1" "SELECT 'INSERT INTO users VALUES (' || cid || ',' || quote(CAST(password AS TEXT)) || ',' || quote(first_name) || ',' || quote(last_name) || ',' || network_rating || ');' FROM users"
+    sqlite3 "$1" "SELECT 'INSERT INTO config VALUES (' || quote(key) || ',' || quote(value) || ');' FROM config"
+}
+seed_rows() { # accounts and settings of a real v1.0 server, which is gone afterwards; SQL in $work/rows.sql
+    old_units fsd
+    systemctl disable --now fsd fsdweb >/dev/null 2>&1
+    rm -f /etc/systemd/system/fsd.service /etc/systemd/system/fsdweb.service
+    systemctl daemon-reload
+    rows_for_postgres /srv/old/openfsd.db >"$work/rows.sql"
+    rm -rf /srv/old
+}
+old_postgres_compose() {
+    seed_rows
+    mkdir -p "$work/pg"
+    cat >"$work/pg/docker-compose.yml" <<EOF
+services:
+  db:
+    image: postgres:17-alpine
+    environment: {POSTGRES_USER: fsd, POSTGRES_PASSWORD: '$PGPW', POSTGRES_DB: fsdnet}
+    healthcheck: {test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fsd", "-d", "fsdnet"], interval: 1s, retries: 60}
+  fsd:
+    image: ghcr.io/renorris/openfsd:fsd-latest
+    container_name: openfsd_fsd
+    restart: unless-stopped
+    ports: ["6809:6809/tcp"]
+    environment: &env
+      DATABASE_DRIVER: postgres
+      DATABASE_SOURCE_NAME: 'postgres://fsd:p%40ss%3Aw%2Ford%2521%20%231@db:5432/fsdnet?sslmode=disable'
+      DATABASE_AUTO_MIGRATE: "false"
+  web:
+    image: ghcr.io/renorris/openfsd:web-latest
+    container_name: openfsd_web
+    restart: unless-stopped
+    ports: ["8000:8000/tcp"]
+    environment: {<<: *env, FSD_HTTP_SERVICE_ADDRESS: "http://fsd:13618"}
+EOF
+    docker compose -p ofspg --project-directory "$work/pg" up -d --wait db >/dev/null 2>&1 || fail "PostgreSQL does not start"
+    docker compose -p ofspg --project-directory "$work/pg" exec -T db psql -q -v ON_ERROR_STOP=1 -U fsd fsdnet <"$work/rows.sql" || fail "the rows"
+    docker compose -p ofspg --project-directory "$work/pg" up -d >/dev/null 2>&1
+    wait_for web_up
+    wait_for fsd_up
+    probe check "$state" "$WEB" "$FSD"
+}
+old_postgres_units() { # PostgreSQL as a service of this machine
+    seed_rows
+    systemctl start postgresql
+    wait_for runuser -u postgres -- psql -c 'select 1'
+    runuser -u postgres -- psql -q -c "DROP DATABASE IF EXISTS fsdnet" -c "DROP ROLE IF EXISTS fsd" -c "CREATE ROLE fsd LOGIN PASSWORD '$PGPW'" -c "CREATE DATABASE fsdnet OWNER fsd" 2>/dev/null
+    PGPASSWORD=$PGPW psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -U fsd fsdnet <"$work/rows.sql" || fail "the rows"
+    old_files fsduser
+    # the other way to write a connection: words, with quotes (% doubled for systemd)
+    printf "DATABASE_DRIVER=postgres\nDATABASE_SOURCE_NAME=\"host=127.0.0.1 port=5432 user=fsd password='%s' dbname=fsdnet sslmode=disable\"\nFSD_HTTP_SERVICE_ADDRESS=http://127.0.0.1:13618\n" "$PGPW" >/srv/old/env
+    chmod 0600 /srv/old/env
+    for p in fsd fsdweb; do
+        printf '[Service]\nUser=fsduser\nWorkingDirectory=/srv/old\nEnvironmentFile=/srv/old/env\nExecStart=/srv/old/%s\nRestart=always\n[Install]\nWantedBy=multi-user.target\n' $p >/etc/systemd/system/$p.service
+    done
+    systemctl daemon-reload
+    systemctl enable --now fsd fsdweb >/dev/null 2>&1
+    wait_for web_up
+    wait_for fsd_up
+    probe check "$state" "$WEB" "$FSD"
+}
+old_mysql_compose() { # version 0.1, as its docker-compose.yml had it
+    mkdir -p "$work/my"
+    cat >"$work/my/docker-compose.yml" <<'EOF'
+services:
+  db:
+    image: docker.io/mysql:8.4
+    restart: unless-stopped
+    environment: {MYSQL_ROOT_PASSWORD: super$$ecret"pass, MYSQL_DATABASE: openfsd, MYSQL_ROOT_HOST: '%'}
+    healthcheck: {test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1"], start_period: 5s, interval: 2s, timeout: 15s, retries: 60}
+  openfsd:
+    image: docker.io/renorris/openfsd:latest
+    restart: unless-stopped
+    depends_on: {db: {condition: service_healthy}}
+    ports: ["6809:6809/tcp", "8080:8080/tcp"]
+    environment: {GOMAXPROCS: 1, DOMAIN_NAME: example.org, FSD_DOMAIN_NAME: fsd.example.org, MOTD: "Welcome: hello\nDublin", MYSQL_USER: root, MYSQL_PASS: super$$ecret"pass, MYSQL_NET: tcp, MYSQL_ADDR: "db:3306", MYSQL_DBNAME: openfsd}
+EOF
+    docker compose -p ofsmy --project-directory "$work/my" up -d >"$work/my/up.log" 2>&1 || { cat "$work/my/up.log"; fail "version 0.1 does not start"; }
+    wait_for fsd_up
+    wait_for curl -fsS -m 3 -o /dev/null http://127.0.0.1:8080/api/v1/data/status.txt
+    local l
+    l=$(docker compose -p ofsmy --project-directory "$work/my" logs --no-log-prefix openfsd)
+    pw() { sed -n "s/^.*$1 PASSWORD: *//p" <<<"$l" | tail -n 1 | tr -d '[:space:]'; }
+    probe seed01 "$state" http://127.0.0.1:8080 100000 "$(pw PRIMARY)" "$(pw FSD)"
+}
+# watch_secrets PATTERN: note every command line that has it while the installer runs
+watch_secrets() {
+    (while :; do ps -eo args | grep -F -- "$1" | grep -v -e 'grep -F' -e installer.sh >>"$work/leaks"; sleep 0.05; done) 2>/dev/null &
+    secrets_pid=$!
+}
+no_secrets() { # PATTERN...
+    kill $secrets_pid
+    local p
+    for p in "$@"; do
+        grep -F -- "$p" "$work/leaks" && fail "a password was in a command line"
+        grep -rlF -- "$p" "$work/install.out" /tmp/openfsd-install.* /var/log/openfsdctl.log /etc/openfsd/openfsd.env /etc/openfsd/openfsdctl.conf /etc/openfsd/history 2>/dev/null && fail "a password was written down"
+    done
+    rm -f "$work/leaks"
+}
+
+# install_ui KEYS... -- [ARGS]: the one-line command in a terminal, by hand (see screens.py)
+install_ui() {
+    local -a keys=()
+    while [ "$1" != -- ]; do keys+=("$1"); shift; done
+    shift
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" "${keys[@]}" -- \
+        bash -c 'f=$1; shift; cat "$f" | bash -s -- install --bundle "$@"' - "$here/install.sh" "$bundle" "$@" >"$work/install.out" 2>&1
+    local rc=$?
+    sed 's/^/  # /' "$work/screens"
+    sed 's/^/  | /' "$work/install.out"
+    return $rc
+}
+MOVE='Move over now=>enter'
+
 # ---- the moves ----
+# One key press is all a move takes, whatever the old server was: screens.py fails when anything else is asked.
+one_key() { # WHAT [WEB]
+    step "$1: one key press"
+    install_ui "$MOVE" -- || fail "$1"
+    check_new "${2:-$WEB}"
+    grep -q 'officially' "$work/screens" || fail "the first screen does not say that the old port is unsupported"
+    # the console says it as long as the port is open, and how many use it
+    exec 9<>/dev/tcp/127.0.0.1/6809
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Home=>esc' -- "$CTL" >/dev/null || fail "the console"
+    exec 9>&-
+    grep -A3 'Port 6809 is open to classic clients (1' "$work/screens" || { cat "$work/screens"; fail "the console does not say that the old port is open"; }
+    "$CTL" set OPENFSD_FSD_LEGACY=127.0.0.1:6809 >/dev/null 2>&1 || fail "the command to close it"
+    ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "the port is still open"
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Home=>esc' -- "$CTL" >/dev/null || fail "the console"
+    grep -q 'classic clients' "$work/screens" && fail "the console says that the port is open, and it is not"
+    quiet go_back
+}
+s_one_key() {
+    old_units fsd
+    one_key "services"
+    wipe; old_processes
+    one_key "programs"
+    wipe; old_in_our_place
+    one_key "a service with our name and our database's place"
+    step "and Quit leaves everything as it was"
+    install_ui 'Move over now=>esc' -- || fail "quit"
+    grep -q 'was not touched' "$work/install.out" || fail "it does not say that nothing happened"
+    check_old
+}
+s_one_key_docker() {
+    old_compose
+    one_key "Docker Compose, SQLite"
+    if [ -z "${NO_DATABASES:-}" ]; then
+        wipe; old_postgres_compose
+        one_key "Docker Compose, PostgreSQL"
+        wipe; old_mysql_compose
+        one_key "version 0.1, MySQL" http://127.0.0.1:8080
+    fi
+}
+# Everything typed on the question screens arrives in the new server (name, address, website, ports, extras).
+s_questions() {
+    old_units fsd
+    install_ui 'Move over now=>down,enter' 'Name your server=>clear,NEW-NAME,enter' 'How will people reach=>down,down,down,enter' \
+        'The address clients use=>clear,sim.example.net,enter' 'How should clients connect=>down,enter' 'Extras=>enter' 'Ready=>enter' -- || fail "install"
+    ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "port 6809 is open to others"
+    probe check "$state" "$WEB" - FSD_SERVER_IDENT=NEW-NAME FSD_SERVER_HOSTNAME=sim.example.net API_SERVER_BASE_URL=
+    grep -qx 'OPENFSD_FSD_LEGACY=127.0.0.1:6809' /etc/openfsd/openfsd.env || fail "the old port is open"
+    grep -qx 'OPENFSD_V2_PUBLIC_HOST=sim.example.net' /etc/openfsd/openfsd.env || fail "the address typed is not used"
+    grep -qE '^OPENFSD_(BACKUP_INTERVAL|DEMO_PILOTS)=' /etc/openfsd/openfsd.env && fail "backups are off or demo traffic is on, and nobody chose that"
+    if [ "$(ufw status 2>/dev/null | head -n 1)" = 'Status: active' ]; then
+        grep -q '^6810/udp' < <(ufw status) || fail "the firewall was not opened"
+        grep -q 'opened in ufw' "$work/screens" || fail "the first screen does not say that the firewall is opened"
+    else
+        echo "(no ufw here: the firewall is not tested)"
+    fi
+    quiet go_back
+    check_old
+    step "a new server, all questions"
+    wipe
+    install_ui 'Welcome=>enter' 'Name your server=>clear,DUBLIN,enter' 'How will people reach=>enter' 'How should clients connect=>enter' \
+        'Administrator password=>long enough,enter' 'password, again=>long enough,enter' 'Extras=>down,space,enter' 'Backups on, updates manual=>enter' -- || fail "install"
+    curl -fsS -m 5 -H 'Content-Type: application/json' -d '{"cid":1,"password":"long enough"}' "$WEB/api/v1/auth/login" >/dev/null || fail "the password chosen does not work"
+    ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "a new server opened port 6809 and nobody chose that"
+}
+s_postgres_docker() {
+    step "Docker Compose with PostgreSQL"
+    old_postgres_compose
+    step "install"
+    watch_secrets "$PGPW"
+    install_new || fail "install"
+    no_secrets "$PGPW" 'p%40ss'
+    check_new
+    [ -z "$(docker ps -q --filter name=openfsd_)" ] || fail "an old container still runs"
+    [ -n "$(docker ps -q --filter name=ofspg-db)" ] || fail "the database was stopped too"
+    step "back"
+    go_back
+    check_old
+    step "PostgreSQL is down: refused, and the old server is left alone"
+    docker stop ofspg-db-1 >/dev/null
+    local id
+    id=$(docker inspect -f '{{.State.StartedAt}}' openfsd_fsd)
+    install_new && fail "it says it worked"
+    grep -q 'nothing was changed' "$work/install.out" || fail "it does not say that nothing was changed"
+    [ "$(docker inspect -f '{{.State.StartedAt}}' openfsd_fsd)" = "$id" ] || fail "the old server was restarted"
+    docker start ofspg-db-1 >/dev/null
+}
+s_postgres_units() {
+    step "services with PostgreSQL on this machine"
+    old_postgres_units
+    step "install"
+    watch_secrets "$PGPW"
+    install_new || fail "install"
+    no_secrets "$PGPW"
+    check_new
+    step "back"
+    go_back
+    check_old
+    systemctl stop postgresql
+}
+s_mysql() {
+    step "version 0.1 with MySQL, in Docker Compose"
+    old_mysql_compose
+    probe check01 "$state" http://127.0.0.1:8080 "$FSD"
+    step "install"
+    watch_secrets 'ecret"pass'
+    install_new || fail "install"
+    no_secrets 'ecret"pass'
+    check_new http://127.0.0.1:8080
+    grep -q 'Of the two passwords' "$work/install.out" || fail "it does not say which password counts"
+    grep -q '^Our server was updated.*password you use in your pilot or controller client' "$work/install.out" || fail "there is no sentence for the members, on a line of its own"
+    [ "$(sqlite3 /var/lib/openfsd/openfsd.db "SELECT value FROM config WHERE key='WELCOME_MESSAGE'")" = $'Welcome: hello\nDublin' ] || fail "the message of the day did not come over"
+    step "back"
+    go_back
+    wait_for fsd_up
+    probe check01 "$state" http://127.0.0.1:8080 "$FSD"
+}
+s_by_hand() {
+    step "an old server that ran on another machine: its database's address, then an export file"
+    old_postgres_units
+    systemctl disable --now fsd fsdweb >/dev/null 2>&1
+    rm -rf /etc/systemd/system/fsd.service /etc/systemd/system/fsdweb.service /srv/old
+    systemctl daemon-reload
+    install_new --server-name NEWNET --host 192.0.2.10 >/dev/null || fail "install"
+    # accounts and settings are the old server's; the address stays this server's, its join link has it
+    sed -i 's/"FSD_SERVER_HOSTNAME": "[^"]*"/"FSD_SERVER_HOSTNAME": "192.0.2.10"/' "$state"
+    local from
+    PGPASSWORD=wrong "$CTL" migrate-legacy postgres://fsd@127.0.0.1/fsdnet && fail "a wrong password works"
+    [ "$(systemctl is-active openfsd)" = active ] || fail "the server was stopped for nothing"
+    PGPASSWORD=$PGPW PGHOST=127.0.0.1 PGUSER=fsd sh "$here/tools/legacy-export.sh" postgres fsdnet >"$work/export.jsonl" || fail "the export"
+    for from in postgres://fsd@127.0.0.1/fsdnet "$work/export.jsonl"; do
+        PGPASSWORD=$PGPW "$CTL" migrate-legacy "$from" || fail "$from"
+        probe check "$state" "$WEB" "$FSD"
+        ls /var/lib/openfsd/openfsd.db.before-import.* >/dev/null || fail "the database this server had is not kept"
+    done
+    systemctl stop postgresql
+}
 s_units() {
     step "two services of the operator's own (fsd, fsdweb)"
     old_units fsd
@@ -188,6 +450,51 @@ s_docker() {
     step "back"
     go_back
     check_old
+}
+# The command in the README, with what GitHub has before the first release, during a release candidate, and after:
+# the newest release is found and installed by its own installer, whatever version this script is.
+s_one_line() {
+    local gh=$work/github real tags want t
+    real=$(command -v curl)
+    mkdir -p "$gh/bin"
+    cat >"$gh/bin/curl" <<EOF
+#!/usr/bin/env bash
+# GitHub's releases from files; everything else for real
+a=()
+for x in "\$@"; do case \$x in
+    https://api.github.com/repos/*/releases\\?*) x=file://$gh/releases.json ;;
+    https://github.com/*/releases/download/*) x=file://$gh/\${x##*/releases/download/} ;;
+esac; a+=("\$x"); done
+exec $real "\${a[@]}"
+EOF
+    chmod +x "$gh/bin/curl"
+    mkdir -p "$work/b" && tar -xzf "$bundle" -C "$work/b"
+    while read -r want tags; do
+        step "GitHub has $tags"
+        wipe
+        rm -rf "$gh"/v*
+        for t in $tags; do
+            mkdir -p "$gh/$t"
+            # each release's installer says who it is
+            sed -i "s/^    CTL_VERSION=.*/    CTL_VERSION=\"$t\"/" "$work/b/openfsd/install.sh"
+            tar -czf "$gh/$t/$(basename "$bundle")" -C "$work/b" openfsd
+            (cd "$gh/$t" && sha256sum -- * >../sums && mv ../sums SHA256SUMS)
+            jq -n -c --arg t "$t" --arg a "$(basename "$bundle")" '{tag_name: $t, prerelease: ($t | test("-")), draft: false, published_at: "", body: "", assets: [{name: $a}]}'
+        done | jq -s -c . >"$gh/releases.json"
+        # shellcheck disable=SC2002 # as people type it
+        cat "$here/install.sh" | PATH="$gh/bin:$PATH" bash -s -- --yes --server-name NEWNET --host 192.0.2.10 >"$work/install.out" 2>&1 || { cat "$work/install.out"; fail "install"; }
+        grep "installer of openfsd" "$work/install.out"
+        grep -qx "going on with the installer of openfsd $want" "$work/install.out" || fail "not the installer of $want"
+        grep -q "^    CTL_VERSION=\"$want\"" "$CTL" || fail "openfsdctl is not the one of $want"
+        [ "$(systemctl is-active openfsd)" = active ] || fail "it does not run"
+        compgen -G '/tmp/openfsd-installer.*' && fail "files left in /tmp"
+        done_with=$want
+    done <<'EOF'
+v2.0.0-dev.15 v2.0.0-dev.9 v2.0.0-dev.15 v2.0.0-dev.10
+v2.0.0-rc.1 v2.0.0-dev.15 v2.0.0-rc.1 v2.0.0-rc.1.dev.3
+v2.0.0 v2.0.0-rc.1 v2.0.0 v2.1.0-dev.4 v2.1.0-rc.1
+EOF
+    [ "${done_with:-}" = v2.0.0 ] || fail "not all cases ran"
 }
 s_fresh() {
     step "a new machine"
@@ -306,7 +613,7 @@ esac
 if [ "$HOW" = full ]; then dd if=/dev/zero of="$FULL/full" bs=4k 2>/dev/null; exit 0; fi
 # the installer and its subshells, from the inside out
 p=$PPID all=
-while [ "$p" -gt 1 ] && tr '\0' ' ' <"/proc/$p/cmdline" | grep -qE 'install.sh|openfsdctl'; do all="$all $p"; p=$(awk '/^PPid/{print $2}' "/proc/$p/status"); done
+while [ "$p" -gt 1 ] && grep -qE 'install.sh|openfsdctl' < <(tr '\0' ' ' <"/proc/$p/cmdline"); do all="$all $p"; p=$(awk '/^PPid/{print $2}' "/proc/$p/status"); done
 kill -"$HOW" $all
 sleep 1
 exit 1
@@ -447,7 +754,7 @@ s_cut_own_database() {
     # accounts and settings are the old server's; the address stays this server's, its join link has it
     sed -i 's/"FSD_SERVER_HOSTNAME": "[^"]*"/"FSD_SERVER_HOSTNAME": "192.0.2.10"/' "$work/old-state"
     probe check "$work/old-state" "$WEB" "$FSD"
-    sums /var/lib/openfsd/openfsd.db.before-import.* | cut -d' ' -f1 | grep -qxF "$(cat "$work/own.sum")" || fail "the database this server had is not kept as it was"
+    grep -qxF "$(cat "$work/own.sum")" < <(sums /var/lib/openfsd/openfsd.db.before-import.* | cut -d' ' -f1) || fail "the database this server had is not kept as it was"
     "$CTL" legacy-rollback --yes >/dev/null 2>&1 && fail "legacy-rollback without an older server did something"
     probe check "$work/old-state" "$WEB" "$FSD"
 }

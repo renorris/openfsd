@@ -8,9 +8,9 @@
 # v2 clients connect over UDP 6810 with the join link the server logs (and
 # shows on the web overview). Plaintext FSD is off in the container (it
 # listens on the container's own loopback) unless its accounts came from an
-# older openfsd; to accept FSD clients over the network anyway, add
-# -e OPENFSD_FSD_LEGACY=:6809 -p 6809:6809: passwords and traffic then cross
-# the network unencrypted.
+# older openfsd. Connecting that way is officially unsupported: passwords and
+# traffic cross the network unencrypted (docs/v2-server.md). It is opened with
+# -e OPENFSD_FSD_LEGACY=:6809 -p 6809:6809.
 # The first start logs the administrator password once (docker logs).
 #
 # Base image pinned by digest (alpine 3.21.10, multi-arch index). To update:

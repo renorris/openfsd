@@ -1,5 +1,9 @@
 # About
 
+> **openfsd does not officially support clients that connect over this protocol.** This page describes it for
+> reference. openfsd's own clients use [v2](protocol-v2.md), which is encrypted.
+> [What unsupported means](v2-server.md#plaintext-fsd-officially-unsupported).
+
 The FSD protocol functions primarily as a message forwarder.
 Aside from a few direct client-server interactions, its main purpose is to relay messages between flight simulator clients via a centralized server.
 This architecture is not peer-to-peer; all communication is routed through the central server.

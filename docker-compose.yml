@@ -21,8 +21,9 @@
 # Ports: 6810/udp is the encrypted protocol, 8000 the website. 6809 is classic
 # FSD, which sends passwords unencrypted: a new server only opens it inside
 # the container, where nobody can reach it, and one that was upgraded keeps it
-# open for the clients its users already have. OPENFSD_FSD_LEGACY decides it:
-# ":6809" open, "off" closed.
+# open for the clients its users already have. Connecting there is OFFICIALLY
+# UNSUPPORTED (docs/v2-server.md): move your users to the openfsd client, then
+# close it. OPENFSD_FSD_LEGACY decides it: ":6809" open, "off" closed.
 #
 # Set OPENFSD_V2_PUBLIC_HOST to the name clients reach this host by, so the
 # join link names it (inside the container the server cannot know it).

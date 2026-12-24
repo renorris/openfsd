@@ -20,7 +20,7 @@ core of a larger network as soon as edges point at it.
 
 | Level | Who | Nodes | Command |
 |---|---|---|---|
-| **0. LAN** | friends on one network, a training room, tests | 1 | `./openfsd` (add `--fsd-legacy 0.0.0.0:6809` for clients without an adapter; their passwords then travel in clear) |
+| **0. LAN** | friends on one network, a training room, tests | 1 | `./openfsd` |
 | **1. Small community** | a group on the internet: one small VPS or a home PC | 1 | `./openfsd` |
 | **2. One big box** | a large community or an event | 1 | `./openfsd`: snapshot, write, receive and handshake threads size themselves to the CPU |
 | **3. A few regions** | users on several continents | 1 core (or a core group of 3) + edges near the users | the existing server stays; `./openfsd serve --role edge --core LINK` on each new box |
@@ -129,7 +129,7 @@ depends on three things:
   server verifies the tokens signed with its own key (derived from its v2 static key) and, in a
   group, those signed with the group's replicated token keys. A client whose token is refused
   logs in again with its stored password; nothing is weakened to carry tokens across.
-- **Plaintext FSD clients** (`--fsd-legacy`, or through `openfsd link`) have no tokens: they
+- **Plaintext FSD clients** (`--fsd-legacy`, officially unsupported, or through `openfsd link`) have no tokens: they
   reconnect after any restart. `openfsd link` does it by itself and resumes on the v2 side.
 
 | From → to | Commands | Automatic | By hand | Downtime | Clients see |
@@ -167,7 +167,8 @@ own SQLite copies; PostgreSQL's redundancy is its own, see [storage](storage.md)
 | `--margin-nm N` | `OPENFSD_MARGIN_NM` | edge | subscribe to the world this far beyond what the edge's clients can see (default 30) |
 | `--v2-public-host HOST` | `OPENFSD_V2_PUBLIC_HOST` | all | the name in this server's join link, and in the edge list |
 
-An edge or core takes no plaintext FSD clients (`--fsd` is off).
+An edge or core takes no plaintext FSD clients (`--fsd` is off). On an all-in-one they are
+[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported).
 
 **Limit of this release:** an all-in-one with edges shows its plaintext FSD clients only the sessions connected
 to itself, not the pilots and controllers of the other edges. Its web map, online list and datafeed have the same
