@@ -35,7 +35,7 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 | `src/proto/` | FSD wire format: parse, serialize, validate. **Pure**: no I/O, no globals, no allocation | `core/` |
 | `src/v2/` | v2 wire format (`docs/protocol-v2*.md`): application message catalog, FSD ↔ v2 translation, transport packets and frames (`packet.h`); the motion contract (`motion.c` model, `filter.c` sender filter/tiers/validator, `state.c` STATE/DEMAND bodies, `fsdmotion.c` FSD positions, `p2p.c` peer-to-peer pair and STATE rules). **Pure** like `proto/`; the motion files use no floating point | `core/ proto/` |
 | `src/crypto/` | md5, sha256, hmac, bcrypt, base64, CSPRNG; ChaCha20-Poly1305, X25519, Ed25519, BLAKE2b (`aead.h`), Noise IK (`noise.h`), key text and join links (`keytext.h`). See `docs/crypto.md` | `core/`; `third_party/monocypher` from `aead.c` only |
-| `src/net/` | event loop backends, sockets, UDP sockets (`udp.h`), timers, worker pool and the bounded gate password checks take to it (`gate.c`), fork-join pool (`fjpool.c`) and the write pool on it (`sendpool.c`), service-manager notify (`svc.c`), file helpers for backups (`fs.c`) | `core/` |
+| `src/net/` | event loop backends, sockets, UDP sockets (`udp.h`), timers, worker pool and the bounded gate password checks take to it (`gate.c`), fork-join pool (`fjpool.c`) and the write pool on it (`sendpool.c`), service-manager notify (`svc.c`), file helpers for backups (`fs.c`), child processes (`child.c`: runs `curl` for `app/metar.c`, without a shell and without the server's descriptors) | `core/` |
 | `src/transport/` | v2 connections: cookies, Noise handshake, packet protection, ACKs and loss recovery, reliable stream, datagrams, network time, migration, failover, congestion control. **Pure and time-injected** (no I/O, no clocks; allocation bounded per connection); `driver.c` alone runs an endpoint on a UDP socket from the loop. See `docs/protocol-v2-transport.md` | `core/ crypto/ v2/`; `driver.c` also `net/` |
 | `src/world/` | v2 server world store: latest motion model per aircraft and per-tier forwarded views, spatial grid, tiered interest (demand per sender, visible tables and handles per receiver), latest-state reliability, STATE records of each receiver's snapshot. No I/O; time passed in | `core/ v2/ net/fjpool.h`; `net/loop.h` for step timings only (`world_clock_us`) |
 | `src/fsd/` | sessions, login, registry, routing, handlers; peers (`peer.h`): server-side sessions that stand for v2 sessions, so plaintext clients see them | `core/ proto/ crypto/ net/ db/` |
@@ -82,7 +82,8 @@ A change is done when `make test`, `make asan` and `make windows` all pass with 
 
 - C99, `-std=c99 -Wpedantic`. No VLAs, no GNU extensions outside `#if` guards, no C11 headers.
 - Platform code (Win32 vs POSIX) only in `src/core/thread.c` (threads, plus `file_sync`/`file_replace` for
-  durable files), `src/crypto/encode.c` (CSPRNG), `src/app/keys.c` (owner-only key files), `src/net/`,
+  durable files), `src/crypto/encode.c` (CSPRNG), `src/app/keys.c` (owner-only key files), `src/net/`
+  (`child.c` is the only place in the server that starts a process),
   `src/gui/backend_glfw.c` (the GUI client's window and OpenGL) and `src/gui/platform.c` and `updater.c`
   (the GUI client's child processes, files and how it replaces itself). Everything else is portable.
 - Crypto goes through `src/crypto/aead.h` and `noise.h`; never include Monocypher elsewhere. Compare secrets with
