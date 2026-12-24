@@ -132,6 +132,14 @@ static DWORD finish(HANDLE p, const char *name)
     return code;
 }
 
+/* A file of a case's state directory. */
+static void read_state(const char *name, const char *file, char *b, size_t cap)
+{
+    char path[2 * MAX_PATH];
+    (void)snprintf(path, sizeof path, "%s\\state\\%s\\%s", dir, name, file);
+    read_text(path, b, cap);
+}
+
 /* The process id of the sample client that runs, or 0. */
 static DWORD client_pid(void)
 {
@@ -245,7 +253,7 @@ static ctl control(const char *dialog, int id, const char *with)
 static void adapted(const char *d)
 {
     static const int gone[] = {100, 101, 102, 103, 109 + 1000, 110, 111, 112}, kept[] = {109, 119, 120, 121, 2, 3};
-    static const char *const gone_labels[] = {"Server:", "rotocol:", "C&ID:", "&Password:", "Real &name:"};
+    static const char *const gone_labels[] = {"S&erver:", "rotocol:", "C&ID:", "&Password:", "Real &name:"};
     char what[300], key[64];
     int width = 0, height = 0, unit;
     size_t i;
@@ -322,6 +330,46 @@ static void dialogs(const char *name, const char *mode)
     want_text(out_text, "\ntitle_changed=Sample Client: EINN - Test Network\r\n", "the client's file");
     want_text(out_text, "\ntitle_set_back=Sample Client: EINN - Test Network\r\n", "the client's file");
     want("say", 1);
+}
+
+/* The program that has to run once before the client. */
+static void setup(void)
+{
+    static char text[4096];
+    char path[2 * MAX_PATH], other[2 * MAX_PATH];
+    HANDLE p;
+    (void)snprintf(path, sizeof path, "%s\\state\\setup\\setup.txt", dir);
+    (void)snprintf(other, sizeof other, "%s\\state\\no-prepare\\setup.txt", dir);
+    (void)DeleteFileA(path);
+    (void)DeleteFileA(other);
+    start_case("setup");
+    (void)SetEnvironmentVariableA("OPENFSD_SAMPLE_SETUP", path);
+    p = begin("client", "normal", "test-password", "", "setup"); /* with --headless --no-dialogs, as always */
+    Sleep(1500);
+    read_state("setup", "status.json", status_text, sizeof status_text);
+    want_text(status_text, "\"preparing\":true,\"message\":\"Sample Client has to be set up once. Its own window opens now.\"",
+              "status.json");
+    want_text(status_text, "\"stopped\":false", "status.json");
+    read_state("setup", "client.txt", text, sizeof text);
+    check(text[0] == '\0', "the client did not wait");
+    check(finish(p, "setup") == 0, "the exit code is not 0");
+    hooked();
+    no_text(status_text, "preparing", "status.json");
+    read_state("setup", "setup.txt", text, sizeof text);
+    check(strcmp(text, "set up, adapter 0, value 1\r\n") == 0, "the set-up did not run exactly once and as it is");
+    read_state("setup", "launcher.log", text, sizeof text);
+    want_text(text, "preparation ended with 7", "launcher.log");
+
+    (void)SetEnvironmentVariableA("OPENFSD_SAMPLE_SETUP", other);
+    start_case("no-prepare");
+    check(finish(begin("client", "normal", "test-password", "--no-prepare ", "no-prepare"), "no-prepare") == 0, "the exit code is not 0");
+    hooked();
+    no_text(status_text, "preparing", "status.json");
+    read_state("no-prepare", "setup.txt", text, sizeof text);
+    check(text[0] == '\0', "the set-up ran with --no-prepare");
+    read_state("no-prepare", "launcher.log", text, sizeof text);
+    want_text(text, "left out (--no-prepare)", "launcher.log");
+    (void)SetEnvironmentVariableA("OPENFSD_SAMPLE_SETUP", NULL);
 }
 
 /* The client must not have run, and the reason names the target. */
@@ -420,6 +468,8 @@ int main(void)
     run_case("dialog-fault", "client", "dialog-fault", "test-password", 0); /* only the window changes stop */
     want("say", 1);
     want_text(log_text, "changed no further", "adapter.log");
+
+    setup();
 
     start_case("refused-option");
     a = begin("client", "normal -Server=x", "test-password", "", "refused-option");

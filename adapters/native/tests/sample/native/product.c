@@ -3,6 +3,8 @@
 
 /* The sample client as a product: what a client's private part has in its
  * product.c. The hashes come from the build (adapters/native/tests/build.sh). */
+#include <stdlib.h>
+
 #include "client.h"
 
 #include "sample_gen.h"
@@ -24,6 +26,17 @@ static const oan_find find[] = {
 static const char *const args[] = {"--from-product", "a value with \"quotes\""};
 static const char *const refused[] = {"-server"};
 
+/* The sample client's own set-up: the tests ask for it with an environment variable. */
+static int setup_needed(const char *client_dir, const char *state_dir)
+{
+    return client_dir[0] != '\0' && state_dir[0] != '\0' && getenv("OPENFSD_SAMPLE_SETUP") != NULL;
+}
+static const char *const setup_args[] = {"--setup", "a value with \"quotes\""};
+static const oan_prepare setup = {
+    setup_needed, "Sample Client has to be set up once. Its own window opens now.", "sample.exe",
+    setup_args, sizeof setup_args / sizeof setup_args[0],
+};
+
 const oan_product oan_product_info = {
     OAN_ABI, "sample", "Sample Client", "sample.exe",
     find, sizeof find / sizeof find[0],
@@ -31,4 +44,6 @@ const oan_product oan_product_info = {
     args, sizeof args / sizeof args[0],
     refused, sizeof refused / sizeof refused[0],
     5000,
+    "You find them at example.com.",
+    &setup,
 };

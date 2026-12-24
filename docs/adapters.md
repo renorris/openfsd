@@ -267,6 +267,53 @@ The install directory is hashed before and after; it must not change. An unknown
 
 The adapter's own dependencies are MIT-licensed (Harmony, the .NET reference assemblies).
 
+## Native Windows clients: the generic part
+
+[`adapters/native/`](../adapters/native) is what every adapter for a native Windows program (x86 or
+x64) has in common. It knows no client. A client's own part (which builds it supports, what to hook,
+and the code that connects the client to the [adapter library](../src/adapter/adapter.h)) is kept
+outside this repository and is compiled in by the build script. [`client.h`](../adapters/native/client.h)
+is the interface between the two, [`ui.h`](../adapters/native/ui.h) the helpers for the client's windows.
+
+An adapter is three files in one directory: the launcher `openfsd-ID.exe`, the adapter `openfsd-ID.dll`
+and the library `openfsd_adapter.dll`. The launcher:
+
+1. finds the client and compares the SHA-256 of its files with the supported builds. If the client has
+   a program of its own that must run once first (its set-up), the launcher runs that now, without the
+   adapter, and waits for its end; `status.json` then has `"preparing": true` and a sentence for the user in
+   `"message"`. This happens with `--headless` too; `--no-prepare` leaves it out;
+2. creates its process suspended, with nothing inherited but two pipe ends;
+3. loads the library and the adapter into it by full path, and hands over the settings on a pipe. The
+   password is never on a command line, in the environment or on disk;
+4. waits until every hook target is found exactly once, holds the bytes expected there, and every hook is
+   installed. If not, it ends the process before the client's first instruction and names the target;
+5. lets the client run, and writes `status.json` in the state directory until it ends.
+
+It runs as a normal user, changes no file of the client's and writes nothing in its directory.
+
+| Exit code | |
+|---|---|
+| 0 | the client ran and ended |
+| 2 | wrong options |
+| 3 | not a supported build; the message names the supported versions |
+| 4 | the adapter could not be loaded, a target was not found, or the adapter had a fault while the client ran |
+| 5 | the client crashed |
+
+A fault in the adapter's own code does not take the client down: the hooks then do what the original
+functions did, the session ends, and the log file and `status.json` say what happened. A change to a window
+that does not fit what is found there is logged and skipped.
+
+```bash
+make adapters-native                                              # the generic part, x86 and x64
+OPENFSD_ADAPTERS_PRIVATE=DIR adapters/native/build.sh ID OUTDIR VERSION   # one adapter (after make adapter-windows)
+adapters/native/ci.sh                                             # all that can be tested without Windows
+```
+
+`ci.sh` also builds the tests for Windows, in `build/adapters-native/tests/`: a sample client of our own, an
+adapter for it, and `run.exe`, which goes through starts, hooks, faults, refusals, dialogs and ways to end. Copy
+the directory of one architecture to a Windows computer and start `run.exe` there. These tests use a stand-in for
+the adapter library and need no network.
+
 ## Other clients
 
 - **VRC and vatSys.** These have no adapter yet; they use `openfsd link`.
