@@ -3,11 +3,12 @@ name: release
 # Publishes a release: static Linux server bundles (x86_64, aarch64) that
 # install.sh/openfsdctl installs and updates from, the Windows server,
 # install.sh, SHA256SUMS and release.json; and the GUI client for Windows
-# (installer and exe) and Linux (x86_64, aarch64), each with the signed
-# manifest its updates check (docs/client.md). The macOS client is built by
-# macos.yml, which this starts, and attached when a macOS runner gets to it:
-# a release never waits for it, and its notes name only files it has. Client
-# adapters are not part of a release (adapters.yml).
+# (installer and exe), macOS (universal: .dmg and .zip) and Linux (x86_64,
+# aarch64), each with the signed manifest its updates check (docs/client.md).
+# Nothing is published until every one of them is built. When GitHub has no
+# macOS runner to give, the run fails and the last release stays the newest:
+# run the failed jobs again (gh run rerun RUN --failed). Client adapters are
+# not part of a release (adapters.yml).
 # The container image for x86_64 and aarch64, ghcr.io/OWNER/openfsd, goes out
 # with it, from the same binaries; tools/image-tags.sh decides its tags.
 #
@@ -200,6 +201,38 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  client-macos:
+    needs: version
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build (arm64 and x86_64 in one), package and sign
+        env:
+          VERSION: ${{ needs.version.outputs.tag }}
+          OPENFSD_RELEASE_SIGNING_KEY: ${{ secrets.OPENFSD_RELEASE_SIGNING_KEY }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          [ -n "$OPENFSD_RELEASE_SIGNING_KEY" ] || { echo "::error::no OPENFSD_RELEASE_SIGNING_KEY secret"; exit 1; }
+          for a in arm64 x86_64; do
+            make -j"$(sysctl -n hw.ncpu)" VERSION="$VERSION" BUILD="build/$a" CFLAGS="-arch $a" LDFLAGS="-arch $a" \
+              CLIENT_BIN="build/$a/openfsd-client" "build/$a/openfsd-client"
+          done
+          lipo -create -output openfsd-client build/arm64/openfsd-client build/x86_64/openfsd-client
+          lipo openfsd-client -verify_arch arm64 x86_64
+          ./openfsd-client --version | grep -F "$VERSION"
+          make -j"$(sysctl -n hw.ncpu)" build/release-sign
+          tools/client-dist.sh macos "$VERSION" openfsd-client dist
+          sh tools/client-verify.sh dist macos
+          hdiutil verify -quiet dist/openfsd-client-macos.dmg
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-client-macos
+          path: dist/*
+          if-no-files-found: error
+
   ctl-check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -302,12 +335,11 @@ jobs:
           docker buildx imagetools inspect "${args[1]}"
 
   publish:
-    needs: [version, linux, windows, client-linux, client-windows, ctl-check]
+    needs: [version, linux, windows, client-linux, client-windows, client-macos, ctl-check]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
-      actions: write # start macos.yml for the macOS client
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -322,6 +354,13 @@ jobs:
           TAG: ${{ needs.version.outputs.tag }}
           DEV: ${{ needs.version.outputs.dev }}
         run: |
+          for f in openfsd-linux-x86_64.tar.gz openfsd-linux-aarch64.tar.gz openfsd-windows-x86_64.exe \
+            openfsd-client-setup-windows-x86_64.exe openfsd-client-windows-x86_64.exe \
+            openfsd-client-macos.dmg openfsd-client-macos.zip \
+            openfsd-client-linux-{x86_64,aarch64} openfsd-client-linux-{x86_64,aarch64}.tar.gz \
+            openfsd-client-{windows-x86_64,macos,linux-x86_64,linux-aarch64}.manifest{,.sig}; do
+            [ -s "dist/$f" ] || { echo "::error::the release would go out without $f"; exit 1; }
+          done
           . deploy/release.conf
           cp install.sh dist/install.sh
           sed -i "s/@VERSION@/$TAG/" dist/install.sh
@@ -371,15 +410,6 @@ jobs:
           curl -fsSL --retry 5 https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh >one-line.sh
           bash -n one-line.sh
           tail -n 1 one-line.sh | grep -F 'main "$@"' # all of it arrived
-      - name: Start the macOS client build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-        # macos.yml attaches it to this release; while that workflow is paused
-        # (no macOS runner to be had) the release goes out without it
-        run: |
-          gh workflow run macos.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG" -f release="$TAG" ||
-            echo "::notice::the macOS client was not started (the macos workflow is paused?): gh workflow run macos.yml --ref $TAG -f release=$TAG"
       - name: Keep the newest 20 development builds
         if: needs.version.outputs.dev == '1'
         env:

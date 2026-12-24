@@ -3,8 +3,7 @@
 # SPDX-License-Identifier: MIT
 
 # The openfsd client's lines of a release's notes: one per system, for the
-# files that are there and no others (release.yml, and macos.yml when it
-# attaches the macOS client later):
+# files that are there and no others (release.yml):
 #   tools/client-notes.sh DIST
 set -eu
 dist=$1

@@ -31,7 +31,7 @@ updates itself afterwards (see *Updates*).
 |---|---|---|
 | Windows 10 or 11 (64-bit) | `openfsd-client-setup-windows-x86_64.exe` | Run it and press *Install*, then *Finish*. It installs for you alone, in `%LOCALAPPDATA%\Programs\openfsd-client`, with a Start menu entry and an entry in *Apps & features* to remove it. Windows may warn about an unknown publisher: choose *More info*, then *Run anyway* |
 | Linux (x86_64 or aarch64, X11 or XWayland) | `openfsd-client-linux-ARCH.tar.gz` | Unpack it and run `sh install.sh` inside: the client goes in `~/.local/lib/openfsd-client`, the command `openfsd-client` in `~/.local/bin`, and an entry in your applications menu. `sh install.sh --remove` takes it away |
-| macOS 11 or later (Apple silicon or Intel) | `openfsd-client-macos.dmg`, in releases that list it | Open it and drag *openfsd client* to *Applications*. The first time, right-click it and choose *Open*: the app is not notarized by Apple. Not every release has a macOS file; without one, [build it](#building) with `make client` |
+| macOS 11 or later (Apple silicon or Intel) | `openfsd-client-macos.dmg` | Open it and drag *openfsd client* to *Applications*. The app is not notarized by Apple, so the first time macOS refuses to open it: go to *System Settings*, *Privacy & Security*, and press *Open Anyway* there (up to macOS 14 you can also right-click the app and choose *Open*) |
 
 The bare program (`openfsd-client-windows-x86_64.exe`, `openfsd-client-linux-ARCH`) is there too, and
 runs from anywhere. Installed as in the table, the client also opens join links (*Join links* below). Uninstalling keeps your settings and
