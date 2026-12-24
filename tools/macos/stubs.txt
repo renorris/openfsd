@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+#
+# Which of macOS' libraries has each symbol that the openfsd client uses, for linking it
+# without Apple's SDK (stubs.py). A line with a path starts a library: name, path, and the
+# compatibility version it is linked with. The C library is not here: the compiler has it.
+
+libobjc /usr/lib/libobjc.A.dylib 1
+    _OBJC_CLASS_$_NSObject _OBJC_METACLASS_$_NSObject __objc_empty_cache _objc_alloc _objc_alloc_init
+    _objc_autorelease _objc_autoreleasePoolPop _objc_autoreleasePoolPush _objc_enumerationMutation
+    _objc_msgSend _objc_msgSendSuper2 _objc_msgSendSuper2_stret _objc_msgSend_stret _objc_opt_class
+    _objc_opt_isKindOfClass _objc_opt_new _objc_opt_respondsToSelector _objc_opt_self _objc_release
+    _objc_retain _objc_retainAutoreleasedReturnValue
+
+CoreFoundation /System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation 150
+    _CFArrayAppendValue _CFArrayCreateMutable _CFArrayGetCount _CFArrayGetValueAtIndex
+    _CFArraySortValues _CFBundleCopyPrivateFrameworksURL _CFBundleCopyResourcesDirectoryURL
+    _CFBundleGetBundleWithIdentifier _CFBundleGetDataPointerForName _CFBundleGetFunctionPointerForName
+    _CFBundleGetMainBundle _CFDataCreate _CFDataGetBytePtr _CFDataGetLength _CFDataGetTypeID
+    _CFDictionaryCreateMutable _CFDictionaryGetValue _CFDictionaryGetValueIfPresent
+    _CFDictionarySetValue _CFGetTypeID _CFNumberCreate _CFNumberGetValue _CFRelease _CFRunLoopGetMain
+    _CFRunLoopRunInMode _CFStringCompare _CFStringCreateWithCString _CFStringCreateWithCharactersNoCopy
+    _CFStringGetCString _CFStringGetLength _CFStringGetMaximumSizeForEncoding
+    _CFURLCopyLastPathComponent _CFURLCreateCopyAppendingPathComponent _CFURLGetFileSystemRepresentation
+    _NSDefaultRunLoopMode _OBJC_CLASS_$_NSArray _OBJC_CLASS_$_NSDate _OBJC_CLASS_$_NSDictionary
+    _OBJC_CLASS_$_NSURL _OBJC_CLASS_$_NSUserDefaults ___CFConstantStringClassReference
+    ___kCFBooleanFalse ___kCFBooleanTrue _kCFAllocatorDefault _kCFAllocatorNull _kCFBooleanTrue
+    _kCFRunLoopDefaultMode _kCFTypeArrayCallBacks _kCFTypeDictionaryKeyCallBacks
+    _kCFTypeDictionaryValueCallBacks
+
+Foundation /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation 300
+    _NSMouseInRect _NSSelectorFromString _OBJC_CLASS_$_NSAttributedString _OBJC_CLASS_$_NSBundle
+    _OBJC_CLASS_$_NSMutableAttributedString _OBJC_CLASS_$_NSNotificationCenter
+    _OBJC_CLASS_$_NSNumber _OBJC_CLASS_$_NSString _OBJC_CLASS_$_NSThread
+
+AppKit /System/Library/Frameworks/AppKit.framework/Versions/C/AppKit 45
+    _NSApp _NSCalibratedRGBColorSpace _NSPasteboardTypeString _NSPasteboardTypeURL
+    _NSPasteboardURLReadingFileURLsOnlyKey _NSTextInputContextKeyboardSelectionDidChangeNotification
+    _OBJC_CLASS_$_NSApplication _OBJC_CLASS_$_NSBitmapImageRep _OBJC_CLASS_$_NSColor
+    _OBJC_CLASS_$_NSCursor _OBJC_CLASS_$_NSEvent _OBJC_CLASS_$_NSImage _OBJC_CLASS_$_NSMenu
+    _OBJC_CLASS_$_NSMenuItem _OBJC_CLASS_$_NSOpenGLContext _OBJC_CLASS_$_NSOpenGLPixelFormat
+    _OBJC_CLASS_$_NSPasteboard _OBJC_CLASS_$_NSRunningApplication _OBJC_CLASS_$_NSScreen
+    _OBJC_CLASS_$_NSTrackingArea _OBJC_CLASS_$_NSView _OBJC_CLASS_$_NSWindow _OBJC_METACLASS_$_NSView
+    _OBJC_METACLASS_$_NSWindow
+
+CoreGraphics /System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics 64
+    _CGAcquireDisplayFadeReservation _CGAssociateMouseAndMouseCursorPosition _CGDisplayBounds
+    _CGDisplayCopyAllDisplayModes _CGDisplayCopyDisplayMode _CGDisplayFade _CGDisplayGammaTableCapacity
+    _CGDisplayIsAsleep _CGDisplayModeGetHeight _CGDisplayModeGetIOFlags _CGDisplayModeGetRefreshRate
+    _CGDisplayModeGetWidth _CGDisplayModeRelease _CGDisplayModelNumber _CGDisplayMoveCursorToPoint
+    _CGDisplayScreenSize _CGDisplaySetDisplayMode _CGDisplayUnitNumber _CGDisplayVendorNumber
+    _CGEventSourceCreate _CGEventSourceSetLocalEventsSuppressionInterval _CGGetDisplayTransferByTable
+    _CGGetOnlineDisplayList _CGMainDisplayID _CGOpenGLDisplayMaskToDisplayID
+    _CGReleaseDisplayFadeReservation _CGSetDisplayTransferByTable _CGWarpMouseCursorPosition
+
+IOKit /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit 1
+    _IODisplayCreateInfoDictionary _IOHIDDeviceCopyMatchingElements _IOHIDDeviceGetProperty
+    _IOHIDDeviceGetValue _IOHIDElementGetLogicalMax _IOHIDElementGetLogicalMin _IOHIDElementGetType
+    _IOHIDElementGetTypeID _IOHIDElementGetUsage _IOHIDElementGetUsagePage _IOHIDManagerCreate
+    _IOHIDManagerOpen _IOHIDManagerRegisterDeviceMatchingCallback
+    _IOHIDManagerRegisterDeviceRemovalCallback _IOHIDManagerScheduleWithRunLoop
+    _IOHIDManagerSetDeviceMatchingMultiple _IOHIDValueGetIntegerValue _IOIteratorNext _IOObjectRelease
+    _IORegistryEntryCreateCFProperty _IOServiceGetMatchingServices _IOServiceMatching
+
+OpenGL /System/Library/Frameworks/OpenGL.framework/Versions/A/OpenGL 1
+    _glBindTexture _glBlendFunc _glClear _glClearColor _glColorPointer _glDeleteTextures _glDisable
+    _glDisableClientState _glDrawElements _glEnable _glEnableClientState _glGenTextures _glGetIntegerv
+    _glGetString _glLoadIdentity _glMatrixMode _glOrtho _glPixelStorei _glPopAttrib _glPopMatrix
+    _glPushAttrib _glPushMatrix _glReadBuffer _glReadPixels _glScissor _glTexCoordPointer _glTexImage2D
+    _glTexParameteri _glVertexPointer _glViewport
+
+Security /System/Library/Frameworks/Security.framework/Versions/A/Security 1
+    _SecItemAdd _SecItemCopyMatching _SecItemDelete _kSecAttrAccount _kSecAttrLabel _kSecAttrService
+    _kSecClass _kSecClassGenericPassword _kSecMatchLimit _kSecMatchLimitOne _kSecReturnData
+    _kSecValueData
+
+CoreServices /System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices 1
+    _AEGetParamPtr _AEInstallEventHandler _UCKeyTranslate

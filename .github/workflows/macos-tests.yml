@@ -1,0 +1,32 @@
+name: macos-tests
+
+# The unit tests on a Mac, and the declarations that the macOS client is built
+# with on Linux (tools/macos/) against Apple's SDK. A workflow of its own:
+# GitHub often has no macOS runner to give, and no release waits for one.
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make -j"$(sysctl -n hw.ncpu)"
+      - run: make -j"$(sysctl -n hw.ncpu)" client
+      - run: make macos-check
+      - run: make -j"$(sysctl -n hw.ncpu)" test
+      - run: make -j"$(sysctl -n hw.ncpu)" asan

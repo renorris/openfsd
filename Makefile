@@ -24,6 +24,8 @@
 #   make windows    cross-compile openfsd.exe with mingw-w64
 #   make client     the GUI client ./openfsd-client (docs/client.md; macOS, Linux/BSD with X11)
 #   make client-windows  openfsd-client.exe with mingw-w64
+#   make client-macos    the client for macOS, built on Linux (tools/macos/build.sh)
+#   make macos-check     on a Mac: what client-macos is built with against Apple's SDK
 #   make gui-demo   build/gui-demo: a loopback v2 server with simulated traffic for the client
 #   make adapter-lib  the adapter library (src/adapter/adapter.h): static + shared for this host
 #   make adapter-windows  build/adapter-win32/ (x86) and build/adapter-win64/ (x64):
@@ -142,7 +144,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract crash-test fuzz \
+.PHONY: client-macos macos-check FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract crash-test fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
@@ -426,8 +428,8 @@ ifeq ($(GUI_OS),macos)
 GLFW_PLAT = cocoa_init.m cocoa_joystick.m cocoa_monitor.m cocoa_window.m cocoa_time.c nsgl_context.m \
             posix_module.c posix_thread.c
 GLFW_DEFS = -D_GLFW_COCOA
-GUI_LIBS  = -framework Cocoa -framework IOKit -framework CoreFoundation -framework CoreVideo \
-            -framework QuartzCore -framework OpenGL -framework Security -framework CoreServices
+GUI_LIBS  = -framework AppKit -framework Foundation -framework CoreFoundation -framework CoreGraphics \
+            -framework IOKit -framework OpenGL -framework Security -framework CoreServices -lobjc
 else ifeq ($(GUI_OS),windows)
 GLFW_PLAT = win32_init.c win32_joystick.c win32_module.c win32_monitor.c win32_thread.c win32_time.c \
             win32_window.c wgl_context.c
@@ -452,6 +454,14 @@ $(CLIENT_BIN): $(GUI_UI_OBJ) $(NK_OBJ) $(GUI_CORE_OBJ) $(GLFW_OBJ) $(CLIENT_LIB_
 	$(CC) $(LDFLAGS) -o $@ $^ $(GUI_LIBS) $(LDLIBS)
 
 client: $(CLIENT_BIN)
+
+# On Linux, without Apple's SDK (tools/macos/); on a Mac, make client.
+client-macos:
+	settings=$$(tools/macos/tools.sh build/macos-tools) && eval "$$settings" && tools/macos/build.sh "$(VERSION)" openfsd-client
+
+# What that is built with, compared with Apple's SDK. On a Mac.
+macos-check:
+	bash tools/macos/check.sh
 
 client-windows:
 	$(MAKE) BUILD=build/win CC=x86_64-w64-mingw32-gcc GUI_OS=windows CLIENT_BIN=openfsd-client.exe \

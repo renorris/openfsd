@@ -46,11 +46,19 @@ need no graphics library.
 |---|---|---|
 | `make client` | `./openfsd-client` (macOS, Linux and the BSDs) | macOS: Xcode command line tools. Linux: the X11 and OpenGL headers (Debian: `libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxext-dev libgl-dev`) |
 | `make client-windows` | `openfsd-client.exe`, cross-built with mingw-w64 like `make windows` | `x86_64-w64-mingw32-gcc` |
+| `make client-macos` | `openfsd-client` for macOS, Apple silicon and Intel in one, cross-built on Linux | `python3`, `curl`; it downloads its compiler and signing tool, about 120 MB, into `build/macos-tools` |
 | `make gui-demo` | `build/gui-demo`, a demo network on loopback | nothing more |
 
 The icon is drawn at build time (`tools/icon.c`): the ring beside the name in the app, as an `.ico`
 in the Windows program and its installer and as an `.icns` in the macOS app. On Linux the window has
 none of its own.
+
+Releases have the macOS app from `make client-macos`, so that no Mac is needed to make one. The
+compiler is zig's clang, which has macOS' C library headers. Of Apple's frameworks it uses our own
+declarations of just what the client calls (`tools/macos/include/`, `stubs.txt`), nothing of Apple's SDK.
+`make macos-check`, on a Mac, compiles the code that uses them against both and compares the
+instructions: run it after changing them, after using something new of macOS in the client, and after an
+update of GLFW. `tools/client-dist.sh` packages the app on Linux too.
 
 GLFW and Nuklear are compiled with their own flags, without the project's warnings, the way SQLite
 and Monocypher are. Project code is built with `-Werror`. GLFW's Wayland backend is not vendored.

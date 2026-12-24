@@ -84,16 +84,25 @@ macos)
 </plist>
 PLIST
     # ad hoc signature: Apple silicon runs only signed code (no Developer ID:
-    # the first start needs right-click > Open, docs/client.md)
-    codesign --force --sign - "$app/Contents/MacOS/openfsd-client"
-    codesign --force --sign - "$app"
+    # the first start needs Privacy & Security > Open Anyway, docs/client.md)
     update_file=openfsd-client-macos.zip
-    (cd "$work" && ditto -c -k --keepParent openfsd-client.app "$out/$update_file")
+    rm -f "$out/$update_file" "$out/openfsd-client-macos.dmg"
     mkdir "$work/dmg"
-    cp -R "$app" "$work/dmg/"
     ln -s /Applications "$work/dmg/Applications"
-    hdiutil create -quiet -volname "openfsd client" -srcfolder "$work/dmg" -format UDZO -ov \
-        "$out/openfsd-client-macos.dmg"
+    if [ "$(uname -s)" = Darwin ]; then
+        codesign --force --sign - "$app/Contents/MacOS/openfsd-client"
+        codesign --force --sign - "$app"
+        (cd "$work" && ditto -c -k --keepParent openfsd-client.app "$out/$update_file")
+        cp -R "$app" "$work/dmg/"
+        hdiutil create -quiet -volname "openfsd client" -srcfolder "$work/dmg" -format UDZO -ov \
+            "$out/openfsd-client-macos.dmg"
+    else # without Apple's tools: tools/macos/tools.sh, zip and xorriso
+        "${RCODESIGN:-rcodesign}" sign "$app"
+        (cd "$work" && zip -qrX "$out/$update_file" openfsd-client.app)
+        cp -R "$app" "$work/dmg/"
+        xorriso -as mkisofs -quiet -R -D -dir-mode 0755 -V "openfsd client" -o "$work/raw.iso" "$work/dmg"
+        python3 -I "$here/tools/macos/dmg.py" "$work/raw.iso" "$out/openfsd-client-macos.dmg"
+    fi
     ;;
 windows-x86_64)
     update_file=openfsd-client-windows-x86_64.exe

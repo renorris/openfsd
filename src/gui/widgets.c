@@ -377,7 +377,7 @@ nk_flags gw_password(struct nk_context *ctx, char *pw, size_t cap, const char *z
     old = len;
     for (i = 0; i < len; i++)
         shown[i] = '*';
-    fl = nk_edit_string(ctx, NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, shown, &len, max, nk_filter_default);
+    fl = nk_edit_string(ctx, (nk_flags)NK_EDIT_FIELD | NK_EDIT_SIG_ENTER, shown, &len, max, nk_filter_default);
     if (len > old) {
         int k = len - old, p = 0;
         while (p < old && shown[p] == '*')
