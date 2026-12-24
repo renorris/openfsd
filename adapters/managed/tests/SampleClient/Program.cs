@@ -4,7 +4,8 @@
 // TEST ONLY: see SampleClient.csproj. Prints what it shows to sample-client.log beside the state
 // directory it is given (its first argument), then quits after the seconds in its second (20). With a third,
 // "restart", it first starts itself again, once, and closes; with "restart-catch" it does so in a catch
-// block and stays; with "press" it disconnects once online and presses Connect again and again; with
+// block and stays; with "restart-com" it has COM objects that let go when it is unloaded, and with
+// "restart-stuck" a finalizer that never ends; with "press" it disconnects once online and presses Connect again and again; with
 // "settings" it only writes its user settings. SAMPLE_CLIENT_PLUGIN names a plug-in to load
 // (tests/SamplePlugin).
 using System;
@@ -72,6 +73,35 @@ namespace SampleClient
         public static void StartAgain()
         {
             throw new InvalidOperationException("the sample client started itself");
+        }
+    }
+
+    // Belongs to the thread that made it, and calls it when it is finalized.
+    public sealed class ComObject
+    {
+        public static readonly List<ComObject> All = new List<ComObject>();
+        private readonly object com = Activator.CreateInstance(Type.GetTypeFromProgID("Scripting.Dictionary", true));
+
+        ~ComObject()
+        {
+            try
+            {
+                com.GetType().InvokeMember("RemoveAll", System.Reflection.BindingFlags.InvokeMethod, null, com, null);
+            }
+            catch (Exception)
+            {
+                // it can be gone already
+            }
+        }
+    }
+
+    public sealed class Stuck
+    {
+        public static Stuck One;
+
+        ~Stuck()
+        {
+            Thread.Sleep(Timeout.Infinite);
         }
     }
 
@@ -212,6 +242,10 @@ namespace SampleClient
                 if (!first)
                     File.AppendAllText(log, "WRONG: already running" + Environment.NewLine);
                 string restart = what.StartsWith("restart", StringComparison.Ordinal) && !File.Exists(log) ? what : "";
+                for (int i = 0; restart == "restart-com" && i < 10; i++)
+                    ComObject.All.Add(new ComObject());
+                if (restart == "restart-stuck")
+                    Stuck.One = new Stuck();
                 // A client that connects, or keeps its account, on its way out.
                 foreach (var way in new[] { "exit", "unload" })
                 {
