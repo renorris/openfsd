@@ -320,6 +320,30 @@ static void gate_cases(void)
     want_text(status_text, "Sample Client was closed, because the openfsd adapter does not fit it (unplaced: step 1: not found",
               "status.json");
 
+    /* Something else in the client takes a hook out, or puts its own over it. */
+    run_case("lost-gate", "client", "lost-gate", "test-password", 4);
+    want("connected", 1);
+    want("end", -1);
+    want_text(status_text, "Sample Client was closed, because something else in it, such as a plug-in, has taken out a part of the "
+                           "openfsd adapter (dial).", "status.json");
+    want_text(log_text, "adapter: dial: something else in the client has taken our hook out", "adapter.log");
+    run_case("lost-cell", "client", "lost-cell", "test-password", 4);
+    want("end", -1);
+    want_text(status_text, "a part of the openfsd adapter (fetch).", "status.json");
+    run_case("lost-pass", "client", "lost-pass", "test-password", 4);
+    want("end", 1);
+    want_text(status_text, "Something else in Sample Client, such as a plug-in, has taken out a part of the openfsd adapter (add), so "
+                           "it has stopped.", "status.json");
+    want_text(log_text, "turned off: something else in the client has taken out the hook \"add\"", "adapter.log");
+    gates_off("late");
+    sealed();
+    run_case("lost-over", "client", "lost-over", "test-password", 0);
+    want("end", 1);
+    want_text(log_text, "adapter: fetch: something else in the client has put its own hook over ours", "adapter.log");
+    no_text(log_text, "taken our hook out", "adapter.log");
+    gates_on("late");
+    sealed();
+
     /* the common switch of test builds */
     for (i = 0; i < 3; i++) {
         char name[40];
