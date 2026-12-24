@@ -183,8 +183,15 @@ typedef struct {
     int32_t engines;           /* bit i: engine i + 1 is running */
     uint32_t age_ms;           /* since the newest update arrived */
     /* The terrain below the aircraft, above mean sea level, as its own
-     * simulator sees it: only when it is low. have_ground is 0 when it is not
-     * known, and always until the network carries it. */
+     * simulator has it: only while it is less than 500 ft above it, and only
+     * if its client says (have_ground 0: not known).
+     *
+     * A pilot client uses it to have others touch down on the runway of its
+     * own scenery: while an aircraft is low, put it as high above the ground
+     * here as it is above its own (alt_ft - ground_alt_ft), fade that out
+     * towards 500 ft, and never show it below the ground. The value may be 3 s
+     * old, so the height is a few feet off on a slope, even below zero:
+     * on_ground says whether it stands on its wheels. */
     double ground_alt_ft;
     int32_t have_ground;
     int32_t reserved[5];       /* 0 */
@@ -213,7 +220,8 @@ typedef struct {
     int32_t have_pressure_alt; /* pressure_alt_ft is the simulator's */
     double pressure_alt_ft;    /* at standard pressure, 29.92 inHg, in the same frame as alt_ft */
     double ground_alt_ft;      /* the terrain below the aircraft, above mean sea level */
-    int32_t have_ground;       /* ground_alt_ft is the simulator's; not sent until the network carries it */
+    int32_t have_ground;       /* ground_alt_ft is the simulator's. Give it at any height and on the ground
+                                * too: the library sends it only while others need it */
     int32_t reserved;          /* 0 */
 } oa_own;
 

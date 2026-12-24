@@ -7,6 +7,7 @@
  * plans, sectors and fencing, kills, rate limits, resume across a restart,
  * key pinning. The plaintext FSD interop runs over real loopback sockets
  * (test_v2srv_fsd at the end). */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -3152,6 +3153,7 @@ static void test_time(void)
     v2_pose was, p;
     uint64_t now;
     int64_t off;
+    double pd, gr;
     int i, k;
     static const int64_t jumps[] = {1, -1, 700, -40000, 50000, 51000, -300000, 2000000, -5000000};
     T_CASE("v2srv: a new connection's network time is settled before anything is timed by it");
@@ -3171,6 +3173,13 @@ static void test_time(void)
     now = tp_endpoint_now(a->c->ep);
     off = v2c_clock_of(a->c)->to_us;
     T_EQ_INT(v2c_pose(a->c, kept, now, &was), 0);
+    /* its pressure altitude and the terrain below it are changing as well */
+    kept->pdelta.from = kept->ground.from = 0.0;
+    kept->pdelta.to = kept->ground.to = 100.0;
+    kept->pdelta.t0 = kept->ground.t0 = v2c_network_ms(a->c, now) - 400u;
+    kept->pdelta.known = kept->ground.known = 1;
+    pd = v2c_pdelta_at(&kept->pdelta, v2c_network_ms(a->c, now));
+    T_ASSERT(v2c_ground_at(&kept->ground, v2c_network_ms(a->c, now), &gr) && fabs(gr - 40.0) < 0.2);
     a->c->time_set = 0; /* as TP_EV_ESTABLISHED does */
     a->c->time_kept = 1;
     a->c->time_samples = 0;
@@ -3189,6 +3198,8 @@ static void test_time(void)
     T_ASSERT(v2c_time_valid(a->c));
     T_EQ_INT(v2c_pose(a->c, kept, now, &p), 0);
     T_ASSERT(v2_dist_cm(&was, &p, 0) <= 1);
+    T_ASSERT(pd > 0.0 && fabs(v2c_pdelta_at(&kept->pdelta, v2c_network_ms(a->c, now)) - pd) < 0.2);
+    T_ASSERT(v2c_ground_at(&kept->ground, v2c_network_ms(a->c, now), &gr) && fabs(gr - 40.0) < 0.2);
     T_EQ_INT(v2c_pose(a->c, sent, now, &p), 0);
     v2_model(&m, v2c_network_ms(a->c, now), &was);
     T_ASSERT(v2_dist_cm(&was, &p, 0) <= 1);

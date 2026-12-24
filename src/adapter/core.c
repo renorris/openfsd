@@ -450,14 +450,16 @@ static hub_peer *returning(acore *a, const v2c_aircraft *ac)
     return NULL;
 }
 
-/* Someone's pressure altitude. None is known of a peer the server has just
- * bound again after a reconnect: the old one stays until it is, or until the
- * server has had the time to say it. */
-static void on_pressure(acore *a, const v2c_aircraft *ac)
+/* Someone's pressure altitude and the terrain below them. None is known of a
+ * peer the server has just bound again after a reconnect: the old one stays
+ * until it is, or until the server has had the time to say it. */
+static void on_slow(acore *a, const v2c_aircraft *ac)
 {
     hub_peer *p = ac->user != NULL ? ((const arec *)ac->user)->p : NULL;
     if (p != NULL && (ac->pdelta.known || a->sweep_at == 0))
         hub_peer_pressure(a->h, p, &ac->pdelta);
+    if (p != NULL && (ac->ground.known || a->sweep_at == 0))
+        hub_peer_ground(a->h, p, &ac->ground);
 }
 
 static void on_state(acore *a, v2c_aircraft *ac)
@@ -466,7 +468,7 @@ static void on_state(acore *a, v2c_aircraft *ac)
     a->st.states_in++;
     if (p == NULL)
         return;
-    on_pressure(a, ac);
+    on_slow(a, ac);
     if (hub_peer_state(a->h, p, &ac->m, ac->last_ms))
         hub_peer_position(a->h, p); /* a controller's place is new */
     show(a, p);
@@ -632,6 +634,7 @@ static void own_frame(acore *a)
     a->frame_at = t;
     a->stood = 0;
     v2c_set_pressure_delta(a->c, o.have_pressure_alt ? o.pressure_alt_ft - o.alt_ft : 0.0, a->now);
+    v2c_set_ground(a->c, o.have_ground, o.ground_alt_ft, o.alt_ft, a->now);
     if (a->fresh && !a->trk.moving_known) { /* parked or flying? the next frames tell */
         if (a->fresh == 1)
             a->own_next = a->now + OWN_FIRST_US;
@@ -1234,12 +1237,15 @@ static void on_v2(void *ud, v2c *c, const v2c_event *ev)
     case V2C_EV_FAILOVER: lost(a, "changing servers"); break;
     case V2C_EV_KILLED: ended(a, OA_OFF_KILLED, 0, text[0] ? text : "Disconnected by a supervisor"); break;
     case V2C_EV_TOKEN: save_resume(a); break;
-    case V2C_EV_PRESSURE_DELTA: on_pressure(a, ev->ac); break;
+    case V2C_EV_PRESSURE_DELTA: on_slow(a, ev->ac); break;
     case V2C_EV_TIME:
         hub_clock(a->h, v2c_clock_of(c), ev->code);
         a->trk.truth.t0 += (uint32_t)ev->code;
         break;
-    case V2C_EV_GROUND: break;
+    case V2C_EV_GROUND: /* said, so also when it is none */
+        if (ev->ac->user != NULL && ((const arec *)ev->ac->user)->p != NULL)
+            hub_peer_ground(a->h, ((const arec *)ev->ac->user)->p, &ev->ac->ground);
+        break;
     case V2C_EV_DEMAND:
     case V2C_EV_PEER: break;
     }

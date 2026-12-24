@@ -18,6 +18,7 @@
  *   pos LAT LON ALT_FT HEADING GS_KT [VS_FPM]   put the aircraft there and fly on (--hz frames a second)
  *   turn DEG_PER_S | climb FPM | speed KT | ground 0|1 | pause 0|1 | freeze (no more frames)
  *   pressure FT|-       pressure altitude minus altitude; -: the simulator gives none (the default)
+ *   terrain FT|-        the ground below the aircraft, above mean sea level; the same
  *   xpdr standby|c|ident [CODE] | lights BITS | config BITS | flaps PERCENT | engines BITS
  *   controller FACILITY RANGE_NM KHZ[,KHZ...]|- LAT LON [LAT LON ...]
  *   text TO TEXT        TO: CS, @KHZ[,KHZ...], server, all, supervisors, atc, pilots, atc-chat,
@@ -167,6 +168,8 @@ static void put_pose(buf *b, const oa_pose *p)
     put_d(b, "track", p->track, 1);
     put_d(b, "vs_fpm", p->vu / 0.3048 * 60.0, 0);
     put_i(b, "on_ground", p->on_ground);
+    put_i(b, "have_ground", p->have_ground);
+    put_d(b, "ground_alt_ft", p->ground_alt_ft, 1);
     put_i(b, "paused", p->paused);
     put_i(b, "teleported", p->teleported);
     put_i(b, "squawk", p->squawk);
@@ -583,6 +586,9 @@ static int fly_command(char **a, int n)
     } else if (strcmp(c, "pressure") == 0) {
         own.have_pressure_alt = v != NULL && strcmp(v, "-") != 0;
         pressure_ft = own.have_pressure_alt ? num(v) : 0.0;
+    } else if (strcmp(c, "terrain") == 0) {
+        own.have_ground = v != NULL && strcmp(v, "-") != 0;
+        own.ground_alt_ft = own.have_ground ? num(v) : 0.0;
     } else if (strcmp(c, "speed") == 0) {
         gs_ms = num(v) / 1.9438444924406048;
     } else if (strcmp(c, "ground") == 0) {
