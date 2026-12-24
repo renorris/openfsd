@@ -2489,6 +2489,34 @@ static int marks_seen(const at *t, size_t mark, const char *cs)
     return n;
 }
 
+/* The list of a network of 16 servers: with it the answer to a login no longer
+ * fits into one packet. */
+static void many_edges(v2srv *v)
+{
+    static const char key[32] = {1};
+    char host[V2_MAX_EDGES][40];
+    v2_msg m;
+    buf b;
+    unsigned i;
+    v2_msg_init(&m, V2_MSG_EDGE_LIST);
+    m.u.edge_list.serial = 1;
+    m.u.edge_list.count = V2_MAX_EDGES;
+    for (i = 0; i < V2_MAX_EDGES; i++) {
+        (void)snprintf(host[i], sizeof host[i], "edge-%02u.a-large-network.example.net", i);
+        m.u.edge_list.e[i].edge = (uint16_t)(i + 1u);
+        m.u.edge_list.e[i].flags = V2_EDGE_RELAY; /* none to change to */
+        m.u.edge_list.e[i].host = slice_cstr(host[i]);
+        m.u.edge_list.e[i].port = 6810;
+        m.u.edge_list.e[i].key = slice_make(key, 32);
+    }
+    m.u.edge_list.sig = slice_make("", 0);
+    buf_init(&b, V2_MSG_MAX);
+    T_EQ_INT(v2_msg_encode(&b, &m), V2_MSG_OK);
+    T_ASSERT(b.len > 1000u);
+    v2srv_set_edge_list(v, (const uint8_t *)b.p, b.len);
+    buf_free(&b);
+}
+
 static void test_jumps(void)
 {
     static const stunt ACTS[] = {
@@ -2605,6 +2633,47 @@ static void test_jumps(void)
                 }
                 h_free(&h);
             }
+
+    /* Without the server's DEMAND the new run would send as often as after a
+     * login. It comes with the answer to the login, in the same packet, and if
+     * that is lost, both go again together. */
+    T_CASE("adapter: crashed, and back in a turn, on a slow path or with losses: nothing is refused");
+    for (i = 0; i < 80; i++) {
+        static const stunt TURN = {.turns = 8};
+        astate_resume keep;
+        size_t k;
+        ah h;
+        at *a;
+        act = &TURN;
+        act_at = 0;
+        h_init(&h, 1100u + (unsigned)i);
+        if (i >= 40)
+            many_edges(h.v);
+        a = a_new(&h, with_resume);
+        a->measured = 1;
+        a_pilot(a, "EIN1", 1003);
+        a_fly(a, stunts, 30);
+        h_run(&h, 12 * SEC);
+        keep = a->saved;
+        a_kill(a);
+        act_at = secs(&h, h.sm.now);
+        h_run(&h, 2 * SEC);
+        a = a_new(&h, with_resume);
+        a->saved = keep;
+        a->have_saved = 1;
+        a->measured = 1;
+        a_pilot(a, "EIN1", 1003);
+        a_fly(a, stunts, 30);
+        h_run(&h, 1);
+        for (k = 0; k < h.sm.nnodes; k++)
+            h.sm.nodes[k].out.delay_us = (i % 2u ? 150u : 25u) * MS;
+        h.sn->out.loss = i % 40u >= 2 ? 0.4 : 0.0; /* of what the server sends */
+        h_run(&h, 6 * SEC);
+        T_ASSERT(state_of(a) == 2 || i % 40u >= 2);
+        T_EQ_INT(count(a, 0, OA_EV_OFFLINE, NULL), 0);
+        T_EQ_INT(rejected(&h), 0);
+        h_free(&h);
+    }
 
     T_CASE("adapter: 16 times the rate, and a third of all packets is lost: never a series of refusals");
     for (i = 0; i < 40; i++) {
