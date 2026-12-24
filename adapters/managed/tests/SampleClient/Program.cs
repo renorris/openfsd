@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 // TEST ONLY: see SampleClient.csproj. Prints what it shows to sample-client.log beside the state
-// directory it is given (its first argument), then quits after the seconds in its second. With a third,
+// directory it is given (its first argument), then quits after the seconds in its second (20). With a third,
 // "restart", it first starts itself again, once, and closes; with "restart-catch" it does so in a catch
 // block and stays; with "press" it disconnects once online and presses Connect again and again; with
 // "settings" it only writes its user settings.
@@ -225,7 +225,7 @@ namespace SampleClient
                     else
                         AppDomain.CurrentDomain.DomainUnload += late;
                 }
-                Application.Run(new MainForm(log, double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture), restart, what == "press"));
+                Application.Run(new MainForm(log, args.Length > 1 ? double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 20, restart, what == "press"));
             }
             return 7;
         }

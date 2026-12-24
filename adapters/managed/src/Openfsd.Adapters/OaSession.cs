@@ -410,6 +410,7 @@ namespace Openfsd.Adapters
         {
             disposed = true;
             k.Dispose();
+            k.Freed.WaitOne(5000); // the caller may end the process next
         }
 
         // ---- conversions ----

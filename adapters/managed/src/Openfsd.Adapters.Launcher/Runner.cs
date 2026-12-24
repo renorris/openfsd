@@ -7,6 +7,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.Policy;
 using System.Text;
@@ -148,9 +149,8 @@ namespace Openfsd.Adapters.Launcher
             }
         }
 
-        // Unload the client's domain, so that nothing of it runs any more and nothing it holds (a mutex, a
-        // file, a port) is in a new one's way. False: something of it is still there.
-        private bool EndClient()
+        // Unload the client's domain, so that nothing it holds (a mutex, a file, a port) is in the new one's way.
+        private void EndClient()
         {
             ClientWindows.Settle(OwnWindow, clientEnded);
             for (int tries = 1; ; tries++)
@@ -158,31 +158,39 @@ namespace Openfsd.Adapters.Launcher
                 {
                     using (ClientWindows.Wake(OwnWindow))
                         AppDomain.Unload(domain);
-                    return true;
+                    return;
                 }
                 catch (CannotUnloadAppDomainException e)
                 {
                     // It gives up after ten seconds.
                     if (tries < 2)
                         continue;
-                    Program.Note(o, "the client did not end cleanly: " + e.Message);
-                    return false;
+                    Program.Note(o, "restart: the client did not end cleanly: " + e.Message);
+                    return;
                 }
         }
 
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr GetCurrentProcess();
+
+        [DllImport("kernel32.dll")]
+        private static extern bool TerminateProcess(IntPtr process, uint code);
+
+        // End the client and this process, with nothing more run of the client's: no exit handler, and no
+        // finalizer. Unloading its domain would take seconds and run them all, and some clients crash in theirs.
         private void Stop(string why)
         {
-            try
+            bool tell = !o.NoDialogs;
+            o.NoDialogs = true;
+            int rc = Program.Fail(o, client, Program.ExitAdapter, why);
+            if (tell)
             {
-                if (!EndClient())
-                    o.NoDialogs = true; // a message would keep what is left of it alive
+                // The client's windows are hidden and its gates are shut, but it still runs: not for long.
+                var box = new Thread(() => MessageBox.Show(why, "openfsd for " + client.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning)) { IsBackground = true };
+                box.Start();
+                box.Join(30000);
             }
-            catch (Exception e)
-            {
-                Program.Note(o, "ending the client: " + e);
-                o.NoDialogs = true;
-            }
-            Environment.Exit(Program.Fail(o, client, Program.ExitAdapter, why));
+            TerminateProcess(GetCurrentProcess(), (uint)rc);
         }
 
         // End the client, then start this program again as it was started, wait for it and end like it.

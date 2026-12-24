@@ -113,8 +113,8 @@ foreach ($arch in "x86", "x64") {
     $st = Get-Content (Join-Path "$state-unpatch" "status.json") -Raw | ConvertFrom-Json
     $parts = $log -split "(?m)^disconnected: the adapter has stopped.*$"
     Check "$arch hooks taken away: they were gone, and the next look saw it" ($parts.Count -eq 2 -and $parts[0] -match "WRONG" -and ([regex]::Matches($parts[0], "(?m)^press")).Count -le 3) $log
-    Check "$arch hooks taken away: from then on the client's own code does not run" ($parts.Count -eq 2 -and $parts[1] -notmatch "WRONG" -and $parts[1] -match "(?m)^(exit|unload)\r?$") $log
-    Check "$arch hooks taken away: the client ends, and the user is told why" ($p.ExitCode -eq 4 -and $took -lt 20 -and $why -match "a plug-in in it switched openfsd off" -and $st.stopped -and $st.error -match "a plug-in in it switched openfsd off") ("exit {0}, {1:0.0} s, {2}, {3}" -f $p.ExitCode, $took, $why, $st.error)
+    Check "$arch hooks taken away: from then on the client's own code does not run" ($parts.Count -eq 2 -and $parts[1] -notmatch "WRONG") $log
+    Check "$arch hooks taken away: the client ends, and the user is told why" ($p.ExitCode -eq 4 -and $took -lt 6 -and $why -match "a plug-in in it switched openfsd off" -and $st.stopped -and $st.error -match "a plug-in in it switched openfsd off") ("exit {0}, {1:0.0} s, {2}, {3}" -f $p.ExitCode, $took, $why, $st.error)
     Check "$arch hooks taken away: the log names the gate" ([bool](Select-String -Path (Join-Path "$state-unpatch" "adapter.log") -Pattern "took the hooks of SampleClient\.Network\.\w+ away" -Quiet))
     Remove-Item -Recurse -Force "$state-unpatch"
     $env:OPENFSD_SAMPLE_BREAK = "gate"
