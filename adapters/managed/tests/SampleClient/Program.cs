@@ -6,6 +6,7 @@
 // "restart", it first starts itself again, once, and closes; with "restart-catch" it does so in a catch
 // block and stays; with "restart-com" it has COM objects that let go when it is unloaded, and with
 // "restart-stuck" a finalizer that never ends; with "press" it disconnects once online and presses Connect again and again; with
+// "crash" its simulator crashes once it is online; with
 // "settings" it only writes its user settings. SAMPLE_CLIENT_PLUGIN names a plug-in to load
 // (tests/SamplePlugin).
 using System;
@@ -42,6 +43,11 @@ namespace SampleClient
         }
 
         public void SendText(string to, string text)
+        {
+            Reached();
+        }
+
+        public void SimulatorCrashed()
         {
             Reached();
         }
@@ -175,7 +181,7 @@ namespace SampleClient
             }
         }
 
-        public MainForm(string log, double seconds, string restart, bool press)
+        public MainForm(string log, double seconds, string restart, bool press, bool crash)
         {
             this.log = log;
             this.Text = "Sample client";
@@ -193,6 +199,8 @@ namespace SampleClient
                 Try(() => Net.SendText("SRV", "hello"));
                 if (press)
                     Try(Net.Disconnect);
+                if (crash)
+                    BeginInvoke((Action)(() => Try(Net.SimulatorCrashed)));
                 if (restart.Length > 0)
                     BeginInvoke((Action)(() => Again(restart == "restart-catch")));
             };
@@ -270,7 +278,7 @@ namespace SampleClient
                 if (!string.IsNullOrEmpty(plugin))
                     System.Reflection.Assembly.LoadFrom(plugin).GetType("SamplePlugin.Plugin").GetMethod("Start")
                         .Invoke(null, new object[] { (Action<string>)(s => File.AppendAllText(log, s + Environment.NewLine)) });
-                Application.Run(new MainForm(log, args.Length > 1 ? double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 20, restart, what == "press"));
+                Application.Run(new MainForm(log, args.Length > 1 ? double.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture) : 20, restart, what == "press", what == "crash"));
             }
             return 7;
         }
