@@ -42,76 +42,6 @@
 #define MS 1000ull
 #define MAXL 8
 
-/* ---- aliases ----------------------------------------------------------------------------- */
-
-static void test_alias(void)
-{
-    aliases t;
-    const char *n = NULL;
-    char old[ALIAS_NAME_MAX + 1], f[ALIAS_NAME_MAX + 1];
-    uint64_t s = 0;
-    T_CASE("link alias form");
-    T_EQ_INT((int)alias_form("BAW123", 2, f), 8);
-    T_EQ_STR(f, "BAW123_2");
-    T_EQ_INT((int)alias_form("ABCDEFGHIJ", 2, f), 10);
-    T_EQ_STR(f, "ABCDEFGH_2");
-    T_EQ_INT((int)alias_form("ABCDEFGHIJ", 12, f), 10);
-    T_EQ_STR(f, "ABCDEFG_12");
-    T_EQ_INT((int)alias_form("BAW123", 1, f), 0);
-
-    T_CASE("link alias bind and duplicates");
-    alias_init(&t, 60000u, 600000u);
-    alias_set_own(&t, "DLH1", 0x100);
-    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 1000, &n, old), LA_NEW);
-    T_EQ_STR(n, "BAW123");
-    T_EQ_INT(alias_bind(&t, 0x300, slice_cstr("BAW123"), 1, 1000, &n, old), LA_NEW);
-    T_EQ_STR(n, "BAW123_2");
-    /* the own callsign is never given to someone else */
-    T_EQ_INT(alias_bind(&t, 0x400, slice_cstr("DLH1"), 1, 1000, &n, old), LA_NEW);
-    T_EQ_STR(n, "DLH1_2");
-    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 2000, &n, old), LA_SAME);
-    T_EQ_INT(alias_session(&t, slice_cstr("BAW123_2"), &s), 0);
-    T_EQ_INT((int)s, 0x300);
-    T_EQ_INT(alias_session(&t, slice_cstr("DLH1"), &s), 0);
-    T_EQ_INT((int)s, 0x100);
-    T_EQ_INT(alias_session(&t, slice_cstr("NOPE"), &s), -1);
-
-    T_CASE("link alias stable while away, held before reuse");
-    alias_unbind(&t, 0x200, 3000);
-    /* a newcomer with the label cannot take BAW123 within the hold time */
-    T_EQ_INT(alias_bind(&t, 0x500, slice_cstr("BAW123"), 1, 4000, &n, old), LA_NEW);
-    T_EQ_STR(n, "BAW123_3");
-    /* the one who left comes back: same name */
-    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 5000, &n, old), LA_NEW);
-    T_EQ_STR(n, "BAW123");
-    alias_unbind(&t, 0x200, 6000);
-    /* after the hold time a newcomer may take it; the old one gets another */
-    T_EQ_INT(alias_bind(&t, 0x600, slice_cstr("BAW123"), 1, 6000 + 60000, &n, old), LA_NEW);
-    T_EQ_STR(n, "BAW123");
-    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 6000 + 61000, &n, old), LA_NEW);
-    T_EQ_STR(n, "BAW123_4");
-
-    T_CASE("link alias rename");
-    T_EQ_INT(alias_bind(&t, 0x300, slice_cstr("EZY9"), 1, 70000, &n, old), LA_RENAMED);
-    T_EQ_STR(n, "EZY9");
-    T_EQ_STR(old, "BAW123_2");
-    /* the old name is held for a while: not given to someone else at once */
-    T_EQ_INT(alias_bind(&t, 0x700, slice_cstr("BAW123"), 1, 70001, &n, old), LA_NEW);
-    T_ASSERT(strcmp(n, "BAW123_2") != 0);
-
-    T_CASE("link alias strangers and expiry");
-    n = alias_stranger(&t, 0xABCDEF1234ull, 80000);
-    T_ASSERT(n != NULL);
-    T_EQ_STR(n, "UNKNOWN");
-    T_EQ_STR(alias_stranger(&t, 0xABCDEF1235ull, 80000), "UNKNOWN_2");
-    T_ASSERT(fsd_callsign_valid(slice_cstr(n)));
-    T_EQ_STR(alias_learn(&t, 0xABCDEF1234ull, slice_cstr("OTHER"), 1, 80000), "OTHER");
-    alias_expire(&t, 80000 + 600000);
-    T_ASSERT(alias_name(&t, 0xABCDEF1234ull) == NULL);
-    T_ASSERT(alias_name(&t, 0x300) != NULL); /* in view: never expires */
-    alias_free(&t);
-}
-
 /* ---- motion ------------------------------------------------------------------------------- */
 
 static uint32_t pbh_of(int hdg_deg, int on_ground)
@@ -210,40 +140,6 @@ static void test_lmotion(void)
     buf_free(&b);
 }
 
-/* ---- the state file --------------------------------------------------------------------- */
-
-static void test_state(void)
-{
-    astate s, r;
-    uint8_t k1[64], k2[64];
-    char dir[128];
-    T_CASE("link state file and device key");
-    snprintf(dir, sizeof dir, "build/test-link-state");
-    (void)remove("build/test-link-state/link.conf");
-    (void)remove("build/test-link-state/device.key");
-    T_EQ_INT(astate_load(&s, dir), 0);
-    T_EQ_INT(s.p2p, ASTATE_P2P_UNSET);
-    T_EQ_INT(astate_device_registered(&s, "net", 1000), 0);
-    s.p2p = V2_P2P_GROUP;
-    T_EQ_INT(astate_set_device(&s, "net", 1000, 1), 0);
-    T_EQ_INT(astate_set_device(&s, "net", 1001, 1), 0);
-    T_EQ_INT(astate_set_device(&s, "net", 1001, 0), 0);
-    T_EQ_INT(astate_save(&s), 0);
-    T_EQ_INT(astate_load(&r, dir), 0);
-    T_EQ_INT(r.p2p, V2_P2P_GROUP);
-    T_EQ_INT(astate_device_registered(&r, "net", 1000), 1);
-    T_EQ_INT(astate_device_registered(&r, "net", 1001), 0);
-    T_EQ_INT(astate_device_registered(&r, "other", 1000), 0);
-    T_EQ_INT(astate_device_key(&r, k1), 0);
-    T_EQ_INT(astate_device_key(&r, k2), 0);
-    T_ASSERT(memcmp(k1, k2, 64) == 0);
-    T_EQ_INT(astate_p2p_parse("nearby"), V2_P2P_NEARBY);
-    T_EQ_INT(astate_p2p_parse("on"), -1);
-    (void)remove("build/test-link-state/link.conf");
-    (void)remove("build/test-link-state/device.key");
-    (void)remove(dir);
-}
-
 /* ---- the link on the simulated network ------------------------------------------------------ */
 
 typedef struct lh lh;
@@ -299,12 +195,6 @@ static const char *l_motd(void *ctx)
 {
     (void)ctx;
     return "Welcome\nSecond line";
-}
-
-static const char *l_admin_notice(void *ctx)
-{
-    (void)ctx;
-    return "Administrators: openfsd v9.9.9 is available";
 }
 
 static uint64_t lh_clock(void *ud) { return ((lh *)ud)->sm.now; }
@@ -376,7 +266,6 @@ static void lh_init(lh *h, uint64_t seed)
     h->cfg.key = h->key;
     h->cfg.auth = l_auth;
     h->cfg.motd = l_motd;
-    h->cfg.admin_notice = l_admin_notice;
     h->cfg.emit = lh_emit;
     h->cfg.emit_ud = h;
     h->cfg.random = sim_random_cb;
@@ -896,11 +785,6 @@ static void test_link_search_kill(void)
     lt_login(far_c, "$IDQFA1:SERVER:de1e:vPilot:3:8:1004:12345", "#APQFA1:SERVER:1004:pw:1:101:16:Pilot F");
     lt_login(sup, "$IDSUP_X:SERVER:5fc3:VRC:1:0:1000:12345", "#AASUP_X:SERVER:Supervisor:1000:pw:11:100");
     lh_run(&h, 3 * SEC);
-    T_CASE("update notice over v2: administrators only, after the MOTD");
-    T_EQ_INT(lt_expect(sup, "#TMserver:SUP_X:Second line", NULL, 0), 0);
-    T_EQ_INT(lt_expect(sup, "#TMserver:SUP_X:Administrators: openfsd v9.9.9 is available", NULL, 0), 0);
-    T_EQ_INT(lt_count(a, 0, "#TMserver:DLH1:Administrators"), 0);
-    T_CASE("link: text to someone out of view (label search), continued");
     pilot_at(a, "DLH1", 50.0, 8.0, 3000, 01200);
     pilot_at(far_c, "QFA1", -33.9, 151.2, 3000, 01200);
     lt_send(sup, "%%SUP_X:99998:11:300:11:20.0:100.0:0");
@@ -1107,203 +991,6 @@ static void test_link_restart_motion(void)
     if (worst >= 1.0)
         fprintf(stderr, "  worst error after the restart: %.2f nm\n", worst);
     T_ASSERT(worst < 1.0); /* the receiver's 5 s FSD cadence alone: up to 0.35 nm */
-    lh_free(&h);
-}
-
-/* ---- the resume state (part of a restart of the link) ---------------------------------------- */
-
-static void test_resume_file(void)
-{
-    astate_resume x, y;
-    char text[ASTATE_RESUME_MAX], back[ASTATE_RESUME_MAX];
-    const char *path = "build/test-link-resume.state";
-    size_t i, n = 0;
-    int len;
-    T_CASE("link resume state: format and parse");
-    memset(&x, 0, sizeof x);
-    for (i = 0; i < 40; i++)
-        x.r.token[i] = (uint8_t)(i * 7u + 1u);
-    x.r.len = 40;
-    x.r.server.addr = sim_addr4(10, 0, 0, 1, 6810);
-    for (i = 0; i < 32; i++)
-        x.r.server.pub[i] = (uint8_t)(255u - i);
-    x.r.session = 0x0001abcdef123456ull;
-    x.r.cid = 1003;
-    x.r.role = V2_ROLE_PILOT;
-    memcpy(x.r.label, "DLH1", 5);
-    x.r.expires = 1800000120;
-    for (i = 0; i < 16; i++)
-        x.salt[i] = (uint8_t)i;
-    astate_resume_check(x.salt, "pw", 2, x.check);
-    len = astate_resume_format(&x, text, sizeof text);
-    T_ASSERT(len > 0);
-    T_ASSERT(strstr(text, "openfsd-resume-v1\n") != NULL);
-    T_ASSERT(strstr(text, "\nsession 0001abcdef123456\n") != NULL);
-    T_ASSERT(strstr(text, "pw") == NULL);
-    T_EQ_INT(astate_resume_parse(text, (size_t)len, &y), 0);
-    T_ASSERT(memcmp(&x, &y, sizeof x) == 0);
-    T_CASE("link resume state: refused when malformed");
-    T_EQ_INT(astate_resume_parse("openfsd-resume-v2\n", 18, &y), -1);
-    {
-        /* each field missing in turn */
-        static const char *const keys[] = {"server ", "session ", "cid ", "role ", "label ", "expires ", "check ",
-                                           "token "};
-        for (i = 0; i < sizeof keys / sizeof keys[0]; i++) {
-            char cut[ASTATE_RESUME_MAX];
-            const char *at = strstr(text, keys[i]), *nl = strchr(at, '\n');
-            size_t a = (size_t)(at - text);
-            memcpy(cut, text, a);
-            memcpy(cut + a, nl + 1, strlen(nl + 1) + 1u);
-            T_EQ_INT(astate_resume_parse(cut, strlen(cut), &y), -1);
-        }
-    }
-    T_CASE("link resume state: the file is owner-only, replaced, wiped and deleted");
-    (void)keys_private_remove(path);
-    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
-    T_EQ_INT(keys_private_write(path, text, (size_t)len), 0);
-    T_EQ_INT(keys_private_write(path, text, (size_t)len), 0); /* replaces */
-    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 0);
-    T_EQ_INT((int)n, len);
-    T_ASSERT(memcmp(back, text, n) == 0);
-#ifndef _WIN32
-    {
-        struct stat st;
-        T_EQ_INT(stat(path, &st), 0);
-        T_EQ_INT((int)(st.st_mode & 0777), 0600);
-        /* group or others able to read it: refused */
-        T_EQ_INT(chmod(path, 0644), 0);
-        T_EQ_INT(keys_private_read(path, back, sizeof back, &n), -1);
-        T_EQ_INT(chmod(path, 0600), 0);
-    }
-#endif
-    T_EQ_INT(keys_private_remove(path), 0);
-    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
-    T_EQ_INT(keys_private_remove(path), 0); /* none: not an error */
-}
-
-/* A raw client core on the link harness's network. */
-typedef struct {
-    int online, resumed, tokens;
-    uint64_t session;
-} raw_ev;
-
-static void raw_on_event(void *ud, v2c *c, const v2c_event *ev)
-{
-    raw_ev *r = ud;
-    (void)c;
-    if (ev->type == V2C_EV_ONLINE) {
-        r->online++;
-        r->resumed += ev->resumed;
-        r->session = ev->session;
-    } else if (ev->type == V2C_EV_TOKEN) {
-        r->tokens++;
-    }
-}
-
-static uint64_t raw_pump(sim *s, sim_node *n, uint64_t now)
-{
-    (void)s;
-    return n->ud ? v2c_poll((v2c *)n->ud, now) : UINT64_MAX;
-}
-
-static v2c *raw_client(lh *h, raw_ev *r, uint16_t port, sim_node **node)
-{
-    v2c_config cc;
-    v2c *c;
-    tp_addr a = sim_addr4(10, 0, 3, 1, port);
-    v2c_config_defaults(&cc);
-    cc.servers[0].addr = h->saddr;
-    memcpy(cc.servers[0].pub, h->key.pub, 32);
-    cc.nservers = 1;
-    cc.cid = 1006;
-    cc.secret = "pw";
-    cc.label = "RAW1";
-    cc.on_event = raw_on_event;
-    cc.ud = r;
-    cc.random = sim_random_cb;
-    cc.random_ud = &h->sm;
-    c = v2c_new(&cc, h->sm.now);
-    T_ASSERT(c != NULL);
-    *node = sim_add(&h->sm, v2c_endpoint(c), &a, 0);
-    (*node)->pump = raw_pump;
-    (*node)->ud = c;
-    return c;
-}
-
-/* The process dies: nothing more leaves its endpoint. */
-static void raw_crash(sim_node *n, v2c *c)
-{
-    n->ep = NULL;
-    n->ud = NULL;
-    v2c_free(c);
-}
-
-static void test_client_resume(void)
-{
-    lh h;
-    raw_ev r1, r2, r3;
-    sim_node *n1, *n2, *n3;
-    v2c *c1, *c2, *c3;
-    v2c_resume tok, bad;
-    long long unix_now;
-    T_CASE("client core: the resume token survives a restart of its host");
-    lh_init(&h, 41);
-    memset(&r1, 0, sizeof r1);
-    c1 = raw_client(&h, &r1, 41000, &n1);
-    T_EQ_INT(v2c_resume_get(c1, h.sm.now, 0, &tok), -1); /* none before the login */
-    T_EQ_INT(v2c_start(c1, h.sm.now), 0);
-    lh_run(&h, 3 * SEC);
-    T_EQ_INT(r1.online, 1);
-    T_ASSERT(r1.tokens >= 1);
-    unix_now = (h.unix_ms + (long long)(h.sm.now / 1000u)) / 1000;
-    T_EQ_INT(v2c_resume_get(c1, h.sm.now, unix_now, &tok), 0);
-    T_ASSERT(tok.len >= 16);
-    T_ASSERT(tok.session == r1.session);
-    T_ASSERT(memcmp(tok.server.pub, h.key.pub, 32) == 0);
-    T_ASSERT(tok.expires >= unix_now + 100 && tok.expires <= unix_now + 300);
-    T_EQ_STR(tok.label, "RAW1");
-    T_ASSERT(v2c_secret_equal(c1, "pw", 2));
-    T_ASSERT(!v2c_secret_equal(c1, "pX", 2));
-    T_ASSERT(!v2c_secret_equal(c1, "pw2", 3));
-    raw_crash(n1, c1);
-    lh_run(&h, 5 * SEC);
-
-    T_CASE("client core: refused tokens: expired, another account");
-    memset(&r2, 0, sizeof r2);
-    c2 = raw_client(&h, &r2, 41001, &n2);
-    unix_now = (h.unix_ms + (long long)(h.sm.now / 1000u)) / 1000;
-    bad = tok;
-    bad.expires = unix_now;
-    T_EQ_INT(v2c_resume_set(c2, &bad, unix_now), -1);
-    bad = tok;
-    bad.cid = 1007;
-    T_EQ_INT(v2c_resume_set(c2, &bad, unix_now), -1);
-    T_CASE("client core: a new process resumes the same session");
-    T_EQ_INT(v2c_resume_set(c2, &tok, unix_now), 0);
-    T_EQ_INT(v2c_start(c2, h.sm.now), 0);
-    lh_run(&h, 3 * SEC);
-    T_EQ_INT(r2.online, 1);
-    T_EQ_INT(r2.resumed, 1);
-    T_ASSERT(r2.session == tok.session);
-    T_CASE("client core: a used token falls back to a normal login");
-    memset(&r3, 0, sizeof r3);
-    c3 = raw_client(&h, &r3, 41002, &n3);
-    T_EQ_INT(v2c_resume_set(c3, &tok, unix_now), 0); /* the server refuses it: used */
-    T_EQ_INT(v2c_start(c3, h.sm.now), 0);
-    lh_run(&h, 5 * SEC);
-    T_EQ_INT(r3.online, 1);
-    T_EQ_INT(r3.resumed, 0);
-    T_ASSERT(r3.session != tok.session);
-    T_CASE("client core: no token after a logoff");
-    v2c_stop(c2, h.sm.now);
-    T_EQ_INT(v2c_resume_get(c2, h.sm.now, unix_now, &bad), -1);
-    lh_run(&h, 1 * SEC);
-    n2->ud = NULL;
-    n2->ep = NULL;
-    v2c_free(c2);
-    n3->ud = NULL;
-    n3->ep = NULL;
-    v2c_free(c3);
     lh_free(&h);
 }
 
@@ -2123,49 +1810,13 @@ static void test_olink_api(void)
         T_ASSERT(k != NULL);
         olink_free(k);
     }
-
-    T_CASE("olink: an expired or unreadable resume file is deleted at start");
-    {
-        const char *path = "build/test-olink-resume.state";
-        astate_resume x;
-        char text[ASTATE_RESUME_MAX], back[ASTATE_RESUME_MAX];
-        size_t n = 0;
-        int len;
-        memset(&x, 0, sizeof x);
-        memset(x.r.token, 7, 32);
-        x.r.len = 32;
-        x.r.server.addr = sim_addr4(127, 0, 0, 1, 6810);
-        x.r.session = 42;
-        x.r.cid = 1003;
-        x.r.role = V2_ROLE_PILOT;
-        memcpy(x.r.label, "DLH1", 5);
-        x.r.expires = 1000; /* 1970 */
-        len = astate_resume_format(&x, text, sizeof text);
-        T_ASSERT(len > 0);
-        T_EQ_INT(keys_private_write(path, text, (size_t)len), 0);
-        olink_config_init(&cfg);
-        cfg.server = "127.0.0.1:6810";
-        cfg.server_key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        cfg.resume_file = path;
-        k = olink_new(&cfg, err, sizeof err);
-        T_ASSERT(k != NULL);
-        T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
-        olink_free(k);
-        T_EQ_INT(keys_private_write(path, "openfsd-resume-v1\ngarbage\n", 26), 0);
-        k = olink_new(&cfg, err, sizeof err);
-        T_ASSERT(k != NULL);
-        T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
-        olink_free(k);
-    }
 }
 
 void suite_link(void)
 {
     log_level saved = log_get_level();
     log_set_level(LOG_ERROR);
-    test_alias();
     test_lmotion();
-    test_state();
     test_link_login();
     test_link_login_as();
     test_link_alias_e2e();
@@ -2177,8 +1828,6 @@ void suite_link(void)
     test_link_restart_atc(0);
     test_link_restart_atc(1);
     test_link_restart_motion();
-    test_resume_file();
-    test_client_resume();
     test_link_resume();
     test_link_hold();
     test_link_p2p();

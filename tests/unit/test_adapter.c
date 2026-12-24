@@ -9,6 +9,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #include "gui_world.h"
 #include "harness.h"
@@ -16,11 +19,13 @@
 #include "suites.h"
 
 #include "adapter/adapter.h"
+#include "adapter/alias.h"
 #include "adapter/convert.h"
 #include "adapter/core.h"
 #include "adapter/hub.h"
 #include "adapter/state.h"
 #include "adapter/track.h"
+#include "app/keys.h"
 #include "core/log.h"
 #include "core/thread.h"
 #include "crypto/aead.h"
@@ -335,6 +340,7 @@ static void h_init(ah *h, uint64_t seed)
     h->cfg.random = sim_random_cb;
     h->cfg.random_ud = &h->sm;
     h->cfg.build_threads = 1;
+    h->cfg.net_epoch = 1; /* like every real server: network time is years away from anyone's clock */
     h->cfg.db = h->db;
     h->cfg.unix_ms = h_unix;
     h->cfg.unix_ud = h;
@@ -1556,7 +1562,7 @@ static void test_messages(void)
         T_EQ_STR(r->name, "NOBODY");
     }
 
-    T_CASE("adapter: flight plan, frequency, squawk, handoff, query");
+    T_CASE("adapter: flight plan, frequency, squawk, query");
     memset(&pl, 0, sizeof pl);
     pl.rules = "I";
     pl.aircraft = "B738";
@@ -1592,6 +1598,52 @@ static void test_messages(void)
     T_ASSERT(r != NULL && r->mcode == 4321);
     r = find_msg(a, 0, OA_MSG_QUERY, "EIDW_TWR");
     T_ASSERT(r != NULL && r->op == OA_Q_REALNAME);
+    m = msg(OA_MSG_QUERY, OA_TO_SERVER, NULL, "");
+    m.op = OA_Q_CAPS;
+    T_EQ_INT(hub_send(c->hb, &m), 0);
+    h_run(&h, 1 * SEC);
+    r = find_msg(c, mark, OA_MSG_REPLY, NULL);
+    T_ASSERT(r != NULL && r->op == OA_Q_CAPS && r->argc == 4 && strcmp(r->arg0, "ATCINFO=1") == 0);
+
+    T_CASE("adapter: controllers hand an aircraft over and coordinate; a pilot cannot");
+    {
+        static const char *const beacon[] = {"4321"};
+        at *d = a_new(&h, NULL);
+        a_atc(d, "EIDW_APP", 1006);
+        a_place(d, 5, 121100, LAT0, LON0);
+        h_run(&h, 4 * SEC);
+        mark = c->nev;
+        m = msg(OA_MSG_HANDOFF, OA_TO_PEER, "EIDW_APP", "");
+        m.op = V2_HANDOFF_REQUEST;
+        m.target_name = "EIN1";
+        T_EQ_INT(hub_send(c->hb, &m), 0);
+        m = msg(OA_MSG_ATC_DATA, OA_TO_PEER, "EIDW_APP", "");
+        m.op = OA_ATC_BEACON;
+        m.target_name = "EIN1";
+        m.argc = 1;
+        m.argv[0] = beacon[0];
+        T_EQ_INT(hub_send(c->hb, &m), 0);
+        h_run(&h, 1 * SEC);
+        r = find_msg(d, 0, OA_MSG_HANDOFF, "EIDW_TWR");
+        T_ASSERT(r != NULL && r->op == V2_HANDOFF_REQUEST && strcmp(r->target, "EIN1") == 0);
+        r = find_msg(d, 0, OA_MSG_ATC_DATA, "EIDW_TWR");
+        T_ASSERT(r != NULL && r->op == OA_ATC_BEACON && strcmp(r->target, "EIN1") == 0 && strcmp(r->arg0, "4321") == 0);
+        m = msg(OA_MSG_HANDOFF, OA_TO_PEER, "EIDW_TWR", "");
+        m.op = V2_HANDOFF_ACCEPT;
+        m.target_name = "EIN1";
+        T_EQ_INT(hub_send(d->hb, &m), 0);
+        h_run(&h, 1 * SEC);
+        r = find_msg(c, mark, OA_MSG_HANDOFF, "EIDW_APP");
+        T_ASSERT(r != NULL && r->op == V2_HANDOFF_ACCEPT && strcmp(r->target, "EIN1") == 0);
+        mark = d->nev;
+        m = msg(OA_MSG_HANDOFF, OA_TO_PEER, "EIDW_APP", "");
+        m.op = V2_HANDOFF_REQUEST;
+        m.target_name = "QFA1";
+        T_EQ_INT(hub_send(a->hb, &m), 0);
+        h_run(&h, 1 * SEC);
+        T_EQ_INT(count_msg(d, mark, OA_MSG_HANDOFF, NULL), 0);
+        T_EQ_INT(count_msg(a, 0, OA_MSG_ERROR, NULL), 2); /* the first: nobody has that callsign */
+    }
 
     T_CASE("adapter: a client that sends faster than the server allows loses nothing");
     {
@@ -1639,6 +1691,30 @@ static void test_device(void)
     T_EQ_INT(st.device_login, 0);
     T_EQ_INT(a->dev_reg, 1);
     T_EQ_INT(count(a, 0, OA_EV_OFFLINE, NULL), 2);
+
+    T_CASE("adapter: a key from before the account's password changed: the same");
+    {
+        store_user u;
+        hub_disconnect(a->hb);
+        h_run(&h, 1 * SEC);
+        T_EQ_INT(store_user_get(h.db, 1003, &u), 0);
+        u.token_epoch++;
+        T_EQ_INT(store_user_update(h.db, &u), 0);
+        T_EQ_INT(a_login_pw(a, OA_PILOT, "EIN1", 1003, 1, ""), 0);
+        h_run(&h, 6 * SEC);
+        hub_get_status(a->hb, &st);
+        T_EQ_INT(st.state, 0); /* the key alone does not do any more */
+        a_pilot(a, "EIN1", 1003);
+        h_run(&h, 6 * SEC);
+        hub_get_status(a->hb, &st);
+        T_ASSERT(st.state == 2 && st.device_login == 0 && a->dev_reg == 1);
+        hub_disconnect(a->hb);
+        h_run(&h, 1 * SEC);
+        T_EQ_INT(a_login_pw(a, OA_PILOT, "EIN1", 1003, 1, ""), 0);
+        h_run(&h, 4 * SEC);
+        hub_get_status(a->hb, &st);
+        T_ASSERT(st.state == 2 && st.device_login == 1);
+    }
     h_free(&h);
 }
 
@@ -2737,7 +2813,7 @@ static void test_library(void)
     T_ASSERT(oa_new(NULL, err, sizeof err) == NULL && err[0] != '\0');
     oa_free(NULL);
 
-    T_CASE("adapter library: two sessions that share a state directory, called from several threads");
+    T_CASE("adapter library: the choice of peer to peer is kept in the state directory");
     memset(&wc, 0, sizeof wc);
     wc.listen = "127.0.0.1:0";
     wc.pilots = 3;
@@ -2748,6 +2824,40 @@ static void test_library(void)
     T_ASSERT(w != NULL);
     if (w == NULL)
         return;
+    {
+        static const char pdir[] = "build/test-adapter-choice";
+        char long_code[80];
+        astate st;
+        oa *k;
+        cfg.join_link = gw_link(w);
+        cfg.state_dir = pdir;
+        cfg.p2p = OA_P2P_GROUP;
+        cfg.p2p_group = "wing1";
+        k = oa_new(&cfg, err, sizeof err);
+        T_ASSERT(k != NULL);
+        oa_free(k);
+        cfg.p2p = OA_P2P_UNSET; /* what the directory says */
+        cfg.p2p_group = NULL;
+        k = oa_new(&cfg, err, sizeof err);
+        T_ASSERT(k != NULL);
+        oa_free(k);
+        T_EQ_INT(astate_load(&st, pdir), 0);
+        T_EQ_INT(st.p2p, V2_P2P_GROUP);
+        T_EQ_STR(st.p2p_group, "wing1");
+        memset(long_code, 'x', sizeof long_code - 1u);
+        long_code[sizeof long_code - 1u] = '\0';
+        cfg.p2p_group = long_code;
+        T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strstr(err, "peer-to-peer") != NULL);
+        cfg.p2p_group = NULL;
+        cfg.p2p = 3;
+        T_ASSERT(oa_new(&cfg, err, sizeof err) == NULL && strstr(err, "peer-to-peer") != NULL);
+        cfg.p2p = OA_P2P_UNSET;
+        (void)remove("build/test-adapter-choice/device.key");
+        (void)remove("build/test-adapter-choice/link.conf");
+        (void)remove(pdir);
+    }
+
+    T_CASE("adapter library: two sessions that share a state directory, called from several threads");
     memset(l, 0, sizeof l);
     memset(&lg, 0, sizeof lg);
     lg.size = sizeof lg;
@@ -2855,6 +2965,192 @@ static void test_p2p(void)
     r = watch(&h, a, "BAW1", turning, 60, 10.0);
     T_ASSERT(r.back == 0 && r.jumps == 0 && r.worst_err < 12.0);
     h_free(&h);
+}
+
+/* ---- callsigns: the table alone -------------------------------------------------------------- */
+
+static void test_alias(void)
+{
+    aliases t;
+    const char *n = NULL;
+    char old[ALIAS_NAME_MAX + 1], f[ALIAS_NAME_MAX + 1];
+    uint64_t s = 0;
+    T_CASE("adapter callsigns: form");
+    T_EQ_INT((int)alias_form("BAW123", 2, f), 8);
+    T_EQ_STR(f, "BAW123_2");
+    T_EQ_INT((int)alias_form("ABCDEFGHIJ", 2, f), 10);
+    T_EQ_STR(f, "ABCDEFGH_2");
+    T_EQ_INT((int)alias_form("ABCDEFGHIJ", 12, f), 10);
+    T_EQ_STR(f, "ABCDEFG_12");
+    T_EQ_INT((int)alias_form("BAW123", 1, f), 0);
+
+    T_CASE("adapter callsigns: bind and duplicates");
+    alias_init(&t, 60000u, 600000u);
+    alias_set_own(&t, "DLH1", 0x100);
+    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 1000, &n, old), LA_NEW);
+    T_EQ_STR(n, "BAW123");
+    T_EQ_INT(alias_bind(&t, 0x300, slice_cstr("BAW123"), 1, 1000, &n, old), LA_NEW);
+    T_EQ_STR(n, "BAW123_2");
+    /* the own callsign is never given to someone else */
+    T_EQ_INT(alias_bind(&t, 0x400, slice_cstr("DLH1"), 1, 1000, &n, old), LA_NEW);
+    T_EQ_STR(n, "DLH1_2");
+    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 2000, &n, old), LA_SAME);
+    T_EQ_INT(alias_session(&t, slice_cstr("BAW123_2"), &s), 0);
+    T_EQ_INT((int)s, 0x300);
+    T_EQ_INT(alias_session(&t, slice_cstr("DLH1"), &s), 0);
+    T_EQ_INT((int)s, 0x100);
+    T_EQ_INT(alias_session(&t, slice_cstr("NOPE"), &s), -1);
+
+    T_CASE("adapter callsigns: stable while away, held before reuse");
+    alias_unbind(&t, 0x200, 3000);
+    /* a newcomer with the label cannot take BAW123 within the hold time */
+    T_EQ_INT(alias_bind(&t, 0x500, slice_cstr("BAW123"), 1, 4000, &n, old), LA_NEW);
+    T_EQ_STR(n, "BAW123_3");
+    /* the one who left comes back: same name */
+    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 5000, &n, old), LA_NEW);
+    T_EQ_STR(n, "BAW123");
+    alias_unbind(&t, 0x200, 6000);
+    /* after the hold time a newcomer may take it; the old one gets another */
+    T_EQ_INT(alias_bind(&t, 0x600, slice_cstr("BAW123"), 1, 6000 + 60000, &n, old), LA_NEW);
+    T_EQ_STR(n, "BAW123");
+    T_EQ_INT(alias_bind(&t, 0x200, slice_cstr("BAW123"), 1, 6000 + 61000, &n, old), LA_NEW);
+    T_EQ_STR(n, "BAW123_4");
+
+    T_CASE("adapter callsigns: rename");
+    T_EQ_INT(alias_bind(&t, 0x300, slice_cstr("EZY9"), 1, 70000, &n, old), LA_RENAMED);
+    T_EQ_STR(n, "EZY9");
+    T_EQ_STR(old, "BAW123_2");
+    /* the old name is held for a while: not given to someone else at once */
+    T_EQ_INT(alias_bind(&t, 0x700, slice_cstr("BAW123"), 1, 70001, &n, old), LA_NEW);
+    T_ASSERT(strcmp(n, "BAW123_2") != 0);
+
+    T_CASE("adapter callsigns: strangers and expiry");
+    n = alias_stranger(&t, 0xABCDEF1234ull, 80000);
+    T_ASSERT(n != NULL);
+    T_EQ_STR(n, "UNKNOWN");
+    T_EQ_STR(alias_stranger(&t, 0xABCDEF1235ull, 80000), "UNKNOWN_2");
+    T_ASSERT(v2_label_valid(slice_cstr(n)));
+    T_EQ_STR(alias_learn(&t, 0xABCDEF1234ull, slice_cstr("OTHER"), 1, 80000), "OTHER");
+    alias_expire(&t, 80000 + 600000);
+    T_ASSERT(alias_name(&t, 0xABCDEF1234ull) == NULL);
+    T_ASSERT(alias_name(&t, 0x300) != NULL); /* in view: never expires */
+    alias_free(&t);
+}
+
+/* ---- the state directory -------------------------------------------------------------------- */
+
+static void test_state(void)
+{
+    astate s, r;
+    uint8_t k1[64], k2[64];
+    char dir[128];
+    T_CASE("adapter state: the choice, the keys that are registered, the device key");
+    snprintf(dir, sizeof dir, "build/test-adapter-astate");
+    (void)remove("build/test-adapter-astate/link.conf");
+    (void)remove("build/test-adapter-astate/device.key");
+    T_EQ_INT(astate_load(&s, dir), 0);
+    T_EQ_INT(s.p2p, ASTATE_P2P_UNSET);
+    T_EQ_INT(astate_device_registered(&s, "net", 1000), 0);
+    s.p2p = V2_P2P_GROUP;
+    T_EQ_INT(astate_set_device(&s, "net", 1000, 1), 0);
+    T_EQ_INT(astate_set_device(&s, "net", 1001, 1), 0);
+    T_EQ_INT(astate_set_device(&s, "net", 1001, 0), 0);
+    T_EQ_INT(astate_save(&s), 0);
+    T_EQ_INT(astate_load(&r, dir), 0);
+    T_EQ_INT(r.p2p, V2_P2P_GROUP);
+    T_EQ_INT(astate_device_registered(&r, "net", 1000), 1);
+    T_EQ_INT(astate_device_registered(&r, "net", 1001), 0);
+    T_EQ_INT(astate_device_registered(&r, "other", 1000), 0);
+    T_EQ_INT(astate_device_key(&r, k1), 0);
+    T_EQ_INT(astate_device_key(&r, k2), 0);
+    T_ASSERT(memcmp(k1, k2, 64) == 0);
+    T_EQ_INT(astate_p2p_parse("nearby"), V2_P2P_NEARBY);
+    T_EQ_INT(astate_p2p_parse("on"), -1);
+    (void)remove("build/test-adapter-astate/link.conf");
+    (void)remove("build/test-adapter-astate/device.key");
+    (void)remove(dir);
+}
+
+static void test_resume_file(void)
+{
+    astate_resume x, y;
+    char text[ASTATE_RESUME_MAX], back[ASTATE_RESUME_MAX];
+    const char *path = "build/test-adapter-resume.state";
+    size_t i, n = 0;
+    int len;
+    T_CASE("adapter state: the saved session, written and read");
+    memset(&x, 0, sizeof x);
+    for (i = 0; i < 40; i++)
+        x.r.token[i] = (uint8_t)(i * 7u + 1u);
+    x.r.len = 40;
+    x.r.server.addr = sim_addr4(10, 0, 0, 1, 6810);
+    for (i = 0; i < 32; i++)
+        x.r.server.pub[i] = (uint8_t)(255u - i);
+    x.r.session = 0x0001abcdef123456ull;
+    x.r.cid = 1003;
+    x.r.role = V2_ROLE_PILOT;
+    memcpy(x.r.label, "DLH1", 5);
+    x.r.expires = 1800000120;
+    for (i = 0; i < 16; i++)
+        x.salt[i] = (uint8_t)i;
+    astate_resume_check(x.salt, "pw", 2, x.check);
+    len = astate_resume_format(&x, text, sizeof text);
+    T_ASSERT(len > 0);
+    T_ASSERT(strstr(text, "openfsd-resume-v1\n") != NULL);
+    T_ASSERT(strstr(text, "\nsession 0001abcdef123456\n") != NULL);
+    T_ASSERT(strstr(text, "pw") == NULL);
+    T_EQ_INT(astate_resume_parse(text, (size_t)len, &y), 0);
+    T_ASSERT(memcmp(&x, &y, sizeof x) == 0);
+    T_CASE("adapter state: a saved session with something missing is refused");
+    T_EQ_INT(astate_resume_parse("openfsd-resume-v2\n", 18, &y), -1);
+    {
+        /* each field missing in turn */
+        static const char *const keys[] = {"server ", "session ", "cid ", "role ", "label ", "expires ", "check ",
+                                           "token "};
+        for (i = 0; i < sizeof keys / sizeof keys[0]; i++) {
+            char cut[ASTATE_RESUME_MAX];
+            const char *at = strstr(text, keys[i]), *nl = strchr(at, '\n');
+            size_t a = (size_t)(at - text);
+            memcpy(cut, text, a);
+            memcpy(cut + a, nl + 1, strlen(nl + 1) + 1u);
+            T_EQ_INT(astate_resume_parse(cut, strlen(cut), &y), -1);
+        }
+    }
+    T_CASE("adapter state: the file is the user's alone, replaced, wiped and deleted");
+    (void)keys_private_remove(path);
+    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
+    T_EQ_INT(keys_private_write(path, text, (size_t)len), 0);
+    T_EQ_INT(keys_private_write(path, text, (size_t)len), 0); /* replaces */
+    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 0);
+    T_EQ_INT((int)n, len);
+    T_ASSERT(memcmp(back, text, n) == 0);
+#ifndef _WIN32
+    {
+        struct stat st;
+        T_EQ_INT(stat(path, &st), 0);
+        T_EQ_INT((int)(st.st_mode & 0777), 0600);
+        /* group or others able to read it: refused */
+        T_EQ_INT(chmod(path, 0644), 0);
+        T_EQ_INT(keys_private_read(path, back, sizeof back, &n), -1);
+        T_EQ_INT(chmod(path, 0600), 0);
+    }
+#endif
+    T_EQ_INT(keys_private_remove(path), 0);
+    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
+    T_EQ_INT(keys_private_remove(path), 0); /* none: not an error */
+
+    T_CASE("adapter state: a saved session that has expired or cannot be read is deleted");
+    astate_resume_write(path, &x);
+    T_EQ_INT(astate_resume_read(path, x.r.expires - 1, &y), 1);
+    T_ASSERT(memcmp(&x, &y, sizeof x) == 0);
+    T_EQ_INT(astate_resume_read(path, x.r.expires, &y), 0);
+    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
+    T_EQ_INT(keys_private_write(path, "openfsd-resume-v1\ngarbage\n", 26), 0);
+    T_EQ_INT(astate_resume_read(path, 0, &y), 0);
+    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
+    astate_resume_write(path, &x);
+    astate_resume_write(path, NULL); /* a logoff */
+    T_EQ_INT(keys_private_read(path, back, sizeof back, &n), 1);
 }
 
 /* ---- adapters of other builds ("ABI" in adapter.h) ------------------------------------------- */
@@ -3039,6 +3335,9 @@ void suite_adapter(void)
     test_stand();
     test_queue();
     test_pressure();
+    test_alias();
+    test_state();
+    test_resume_file();
     test_ground();
     test_abi();
     test_library();
