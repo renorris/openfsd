@@ -140,6 +140,8 @@ void oa_free(oa *k)
     node *n, *next;
     if (!k)
         return;
+    if (k->cfg.log)
+        k->cfg.log(k->cfg.ud, OA_LOG_DEBUG, "logging off");
     for (n = k->head; n; n = next) {
         next = n->next;
         done(n);

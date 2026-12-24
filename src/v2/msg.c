@@ -87,7 +87,7 @@ static const field f_server_info[] = {
     D_U16(v2_server_info, edge, 0, 0xFFFF),
     D_VU64(v2_server_info, caps),
     D_STR(v2_server_info, software, C_TEXT, 0, 64),
-    D_STR(v2_server_info, network, C_TEXT, 0, 64),
+    D_STR(v2_server_info, network, C_TEXT, 0, V2_NETWORK_MAX),
 };
 /* CLIENT_INFO */
 static const field f_client_info[] = {

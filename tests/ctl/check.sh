@@ -25,6 +25,10 @@ fi
 # grep -q ends at the first match, and with pipefail the pipe then fails although the line was there
 grep -nE '[^|]\| *(as_root )?grep -[a-zA-Z]*q' "$S" tests/upgrade/*.sh && fail "a pipe into grep -q: use grep -q ... < <(...)"
 
+# Whoever reads about the classic port here also reads that it is unsupported (AGENTS.md)
+grep -nE '[Cc]lassic|port 6809|port \$\(fsd_port_list' "$S" | grep -vE '^[0-9]+: *#' | grep -vi 'unsupported' && fail "the classic FSD port without \"officially unsupported\" on the same line"
+grep -niE '(classic|old port|6809).*\(?recommended' "$S" && fail "the classic FSD port is recommended"
+
 # ---- settings catalog <-> the server's environment variables ------------------
 # Variables of the server (not of the client, link or GUI, nor debugging aids).
 server_vars=$(grep -rhoE '"OPENFSD_[A-Z0-9_]+"' src --include=*.c \
@@ -96,6 +100,44 @@ t_eq "$(ver_cmp v2.0.0-rc.1 v2.0.0)" -1 "ver_cmp prerelease"
 t_eq "$(ver_cmp v2.0.0-rc.2 v2.0.0-rc.10)" -1 "ver_cmp prerelease numbers"
 t_eq "$(ver_cmp v1.0-beta.9-385-ga5dec1d-dirty v1.0.0)" -1 "ver_cmp checkout below releases"
 t_eq "$(ver_cmp dev v0.0.1)" -1 "ver_cmp dev"
+# which release the one-line command installs: never nothing while there is one of any kind (rel_newest)
+rels() { # TAG[:pre]...
+    local t
+    for t in "$@"; do printf '{"tag_name":"%s","prerelease":%s,"draft":false,"published_at":"","body":"","assets":[{"name":"openfsd-linux-x86_64.tar.gz"}]}\n' "${t%:pre}" "$([ "${t%:pre}" = "$t" ] && echo false || echo true)"; done | jq -s -c .
+}
+# shellcheck disable=SC2034 # used by the functions of install.sh
+first_install() (
+    ARCH=x86_64 RUN=$(mktemp -d) I_BUNDLE='' I_SOURCE='' I_VERSION='' I_CHANNEL='' QUIET=1
+    REL_JSON_CACHE=$(rels "$@")
+    as_root() { case $1 in bash) echo "${3##* }" ;; esac; } # the folder it would download to
+    conf_or() { echo "$2"; }
+    ins_get_bundle && basename "$(cat "$RUN/bundle")"
+    rm -rf "$RUN"
+)
+t_eq "$(first_install v2.0.0-dev.9:pre v2.0.0-dev.15:pre v2.0.0-dev.10:pre)" v2.0.0-dev.15 "one-line command, only development builds"
+t_eq "$(first_install v2.0.0-dev.99:pre v2.0.0-rc.1:pre v2.0.0-rc.1.dev.3:pre)" v2.0.0-rc.1 "one-line command, a release candidate"
+t_eq "$(first_install v2.1.0-dev.4:pre v2.1.0-rc.1:pre v2.0.0 v2.0.0-rc.2:pre)" v2.0.0 "one-line command, a release"
+# the hand-over to an older release's installer is refused when that one cannot do what is asked
+old_inst=$(mktemp)
+# shellcheck disable=SC2034 # used by ins_fits
+fits() { ( LG_N=${N:-0}; declare -A LG=(["0|title"]="Docker containers"); legacy_scan() { :; }; ins_fits "$@" 2>&1 ); }
+t_eq "$(N=1 fits "$S" v2 --yes --fresh --domain fsd.example.org --channel dev)" "" "this installer fits itself"
+sed 's/^        --fresh)/        --other)/' "$S" >"$old_inst"
+t_eq "$(fits "$old_inst" v2 --yes --fresh)" "openfsd v2 does not have --fresh yet; it comes with a later release" "an option an older installer lacks"
+t_eq "$(fits "$old_inst" v2 --yes)" "" "an older installer without that option"
+sed 's/^legacy_settle()/other()/' "$S" >"$old_inst"
+t_eq "$(fits "$old_inst" v2 --yes)" "" "an older installer on a machine without an older server"
+case $(N=1 fits "$old_inst" v2 --yes) in *'(Docker containers)'*'cannot move it over safely yet'*) ;; *) fail "a move with an installer that may lose the accounts is not refused" ;; esac
+rm -f "$old_inst"
+# and the one address it is at: GitHub's "latest" is a 404 until there is a release that is no pre-release
+one_line='https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh'
+for f in README.md docs/install.md install.sh; do need "$f" "$one_line" "the one-line command"; done
+grep -rnE 'releases/latest/download/install\.sh|githubusercontent\.com/renorris/openfsd/main/' README.md docs/*.md install.sh .github && fail "an address that does not answer before the first release"
+# the same for Windows: the file a release has, and line endings cmd.exe reads
+need run-windows.bat "name = 'openfsd-windows-x86_64.exe'" "what run-windows.bat downloads"
+need .github/workflows/release.yml 'openfsd-windows-x86_64.exe' "the server for Windows in a release"
+[ "$(grep -c $'\r$' run-windows.bat)" = "$(grep -c '' run-windows.bat)" ] || fail "run-windows.bat has lines without a Windows line ending"
+need .github/workflows/release.yml "$one_line" "the check after publishing that the one-line command's address answers"
 # a menu with boxes: every tick belongs to its own item
 menu_reset
 menu_tick one One '' 1
@@ -223,6 +265,34 @@ validate OPENFSD_BACKUP_INTERVAL 6h >/dev/null || fail "validate dur"
 validate OPENFSD_RELAY_POLICY sometimes >/dev/null && fail "validate enum rejects"
 t_eq "$(json_str 'a"b\c')" '"a\"b\\c"' "json_str"
 t_eq "$(curlq 'x"y')" '"x\"y"' "curlq"
+
+# ---- working files: secrets among them, so nothing stays --------------------------------
+(
+    mine=$(mktemp -d) && echo keep >"$mine/file" || exit 1
+    RUN=$mine run_clean
+    [ -e "$mine/file" ] || { echo "run_clean deletes a directory that is not one of ours"; exit 1; }
+    rm -rf "${mine:?}"
+    unset RUN
+    run_dir && first=$RUN && echo secret >"$RUN/admin_pw" && run_dir && [ "$RUN" = "$first" ] || { echo "run_dir makes a second one"; exit 1; }
+    run_dir new && [ "$RUN" != "$first" ] && [ ! -e "$first" ] || { echo "run_dir new keeps the one before"; exit 1; }
+    legacy_export_with() { echo PGPASSWORD=x >"$3" && : >"$3.local" && return 3; }
+    legacy_export 0 "$RUN/out"
+    [ $? = 3 ] && [ -z "$(ls "$RUN")" ] || { echo "the password of the old database stays in a file"; exit 1; }
+    last=$RUN
+    run_clean
+    [ ! -e "$last" ] && [ -z "${RUN:-}" ] || { echo "run_clean leaves files"; exit 1; }
+    [ -d /proc/self ] || exit 0
+    dead=$(bash -c 'echo $$') # what a killed one left goes, what one that runs has stays
+    mkdir -p "/tmp/openfsdctl-run.$dead.check" "/tmp/openfsdctl-run.$PPID.check"
+    run_dir
+    [ ! -e "/tmp/openfsdctl-run.$dead.check" ] && [ -e "/tmp/openfsdctl-run.$PPID.check" ] || { echo "run_dir: a killed run's files stay, or a running one's go"; exit 1; }
+    rmdir "/tmp/openfsdctl-run.$PPID.check"
+    run_clean
+) >"${TMPDIR:-/tmp}/ctl-check.$$" 2>&1 || fail "working files: $(cat "${TMPDIR:-/tmp}/ctl-check.$$")"
+rm -f "${TMPDIR:-/tmp}/ctl-check.$$"
+n=$(grep -c 'RUN=.*mktemp -d' "$S")
+t_eq "$n" 1 "working directories made in one place (run_dir)"
+grep -q "legacy_undo; run_clean' EXIT" "$S" || fail "the working files are not deleted at the end"
 
 # ---- a move from an older server, cut short anywhere: no database gets lost --------------
 # The file work of a move (legacy_record, legacy_import, legacy_back) with stand-ins for the
@@ -416,7 +486,7 @@ moves=$(mktemp -d) || exit 2
     exit 0
 ) >"$moves/out" 2>&1 || { cat "$moves/out" >&2; fail "the moves did not run to their end"; }
 while read -r l; do fail "moving over: $l"; done < <(cat "$moves/failed" 2>/dev/null)
-rm -rf "${moves:?}"
+rm -rf "${moves:?}" /tmp/openfsdctl-run.$$.* # the second: of functions called here without main's EXIT trap
 
 if [ "$fails" -gt 0 ]; then
     printf 'ctl-check: %d failure(s)\n' "$fails" >&2

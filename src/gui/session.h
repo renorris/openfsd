@@ -33,6 +33,7 @@ typedef struct {
     uint8_t rating;              /* requested rating (1) */
     const uint8_t *device_secret; /* Ed25519 seed || public key (64), or NULL */
     const char *device_name;
+    int look;                    /* no login: only what the server says of itself (gs_looked) */
     int device_login;            /* the key is registered for this account: log in with it */
     uint8_t p2p_mode;            /* V2_P2P_* */
     const char *p2p_group;
@@ -53,6 +54,9 @@ void gs_free(gs *s);
 loop *gs_loop(gs *s);
 v2c *gs_client(gs *s);
 int gs_online(const gs *s);
+/* With look: 1 once the server has said what it is, which is then in the
+ * model's status (p2p_offered and network). */
+int gs_looked(gs *s);
 /* Network time now, ms. */
 uint32_t gs_net_ms(const gs *s);
 

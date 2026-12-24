@@ -129,6 +129,12 @@ static int plan_known(fx *f, void *ctx)
     return p != NULL && (p->state == GM_PLAN_HAVE || p->state == GM_PLAN_MISSING);
 }
 
+static int looked(fx *f, void *ctx)
+{
+    (void)ctx;
+    return gs_looked(f->s);
+}
+
 static int search_done(fx *f, void *ctx)
 {
     (void)ctx;
@@ -216,6 +222,7 @@ static void test_observer(void)
     T_EQ_INT(f.dev_registered, 1);
     T_EQ_INT(f.m->st.device_registered, 1);
     T_EQ_INT(f.m->st.p2p_offered, 0); /* this server has it off, as they do by default */
+    T_EQ_STR(f.m->st.network, "openfsd demo");
 
     /* the traffic: every pilot, with its type (from its flight plan), moving */
     T_ASSERT(run_until(&f, traffic_shown, NULL));
@@ -350,6 +357,29 @@ static void test_observer(void)
         c.label = "OBS1";
         c.link = "openfsd://nokey";
         T_ASSERT(gs_new(&c, f.m, err, sizeof err) == NULL);
+    }
+    {
+        /* only a look: what the server says of itself, and nobody logs in */
+        gs_config c;
+        char err[160];
+        gs_free(f.s);
+        gs_config_defaults(&c);
+        c.link = gw_link(f.w);
+        c.cid = 1;
+        c.label = "LOOK";
+        c.look = 1;
+        c.l = f.l;
+        f.s = gs_new(&c, f.m, err, sizeof err);
+        T_ASSERT(f.s != NULL);
+        if (f.s == NULL)
+            goto out;
+        T_EQ_STR(f.m->st.network, "");
+        T_EQ_INT(gs_looked(f.s), 0);
+        T_ASSERT(run_until(&f, looked, NULL));
+        T_EQ_STR(f.m->st.network, "openfsd demo");
+        T_EQ_INT(f.m->st.p2p_offered, 0);
+        run_for(&f, 300);
+        T_ASSERT(!gs_online(f.s) && f.m->st.state == GM_CONNECTING);
     }
 out:
     gs_free(f.s);

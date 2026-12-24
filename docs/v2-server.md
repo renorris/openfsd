@@ -142,6 +142,10 @@ the same warning.
 
 ## Login
 
+**The network's name.** Before the login the server says what it is (`SERVER_INFO`). Its `network` is the
+server name in the settings (**Settings** on the website, or openfsdctl), which the openfsd client shows as
+the network's name. A change goes to connections made after it. An edge has the name from its core.
+
 A v2 client logs in over the reliable channel with its CID and its password or API token. The
 server checks it the same way as an FSD login: the same accounts, ratings, suspensions and bans,
 with bcrypt run on worker threads. Failed logins are rate-limited per address. A refused login

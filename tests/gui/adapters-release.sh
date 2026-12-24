@@ -11,8 +11,8 @@ here=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$here"
 t=$(mktemp -d)
 trap 'rm -rf "$t"' EXIT
-# the real Harmony, where NuGet keeps it once adapters/managed was built
-harmony=${NUGET_PACKAGES:-$HOME/.nuget/packages}/lib.harmony/2.3.3/lib/net472/0Harmony.dll
+# the adapters' own copy of Harmony, once adapters/managed was built
+harmony=$here/build/managed/harmony/Openfsd.Harmony.dll
 export HOME=$t/home/someone OPENFSD_ADAPTERS_PRIVATE=$t/made-up-private-parts ADAPTERS_RELEASE_DIRTY=1
 mkdir -p "$HOME" "$t/release" "$t/clients"
 fails=0 checks=0
@@ -55,7 +55,6 @@ while read -r name kind; do
     case \$kind in
     text) echo "text \$2" >"\$1/\$name" ;;
     harmony) cp "$harmony" "\$1/\$name" ;;
-    harmony+) cp "$harmony" "\$1/\$name"; printf '\1' | dd of="\$1/\$name" bs=1 seek=4096 conv=notrunc 2>/dev/null ;;
     home) python3 "$t/pe.py" "\$1/\$name"; printf %s "$HOME/src" >>"\$1/\$name" ;;
     has:*) python3 "$t/pe.py" "\$1/\$name"; printf %s "\${kind#has:}" >>"\$1/\$name" ;;
     wide:*) python3 "$t/pe.py" "\$1/\$name"; printf %s "\${kind#wide:}" | iconv -f UTF-8 -t UTF-16LE >>"\$1/\$name" ;;
@@ -78,6 +77,17 @@ cp "$t/out/openfsd-adapter-vrc-1.0.0-windows-x86_64.zip" "$t/first.zip"
 ok "again" build vrc=1.0.0
 ok "the same files make the same zip" cmp "$t/first.zip" "$t/out/openfsd-adapter-vrc-1.0.0-windows-x86_64.zip"
 ok "what it works with" grep -qx "supports vrc windows-x86_64 1.0 1.1" "$t/out/adapters.lines"
+ok "and nothing about how to tell them" bash -c "! grep -q '^builds ' '$t/out/adapters.lines'"
+echo "1.0=#4096  1.1=0.7.2" >"$OPENFSD_ADAPTERS_PRIVATE/vrc/builds"
+ok "a client whose file has another version, or none" build vrc=1.0.0
+ok "how each is told" grep -qx "builds vrc windows-x86_64 1.0=#4096 1.1=0.7.2" "$t/out/adapters.lines"
+for b in "1.0" "1.0=" "=1" "1.0=a/b" "1.0=1=2"; do
+    echo "$b" >"$OPENFSD_ADAPTERS_PRIVATE/vrc/builds"
+    refused "builds that say '$b'" "not VERSION=WHAT" build vrc=1.0.0
+done
+echo "1.2=#1" >"$OPENFSD_ADAPTERS_PRIVATE/vrc/builds"
+refused "one it does not work with" "is not in" build vrc=1.0.0
+rm "$OPENFSD_ADAPTERS_PRIVATE/vrc/builds"
 bad() { ship vrc "openfsd-vrc.exe" "$2"; refused "$1" "$3" build vrc=1.0.1; }
 bad "a symbol file" "openfsd-vrc.pdb text" "debug symbols"
 bad "a program with its symbol table" "openfsd-vrc.dll symbols" "symbol table"
@@ -97,16 +107,14 @@ done
 ship vrc "openfsd-vrc.exe" "licenses/openfsd.txt text" "licenses/Harmony.txt text" "licenses/monocypher.txt text" \
     "LICENSE-MinHook.txt text" "LICENSE-Monocypher.txt text"
 ok "every licence text the builds add" build vrc=1.0.1
-bad "a made-up Harmony" "0Harmony.dll" "not the Harmony that adapters/managed pins"
+bad "Harmony under its makers' name" "0Harmony.dll" "not a file an adapter ships"
 if [ -f "$harmony" ]; then
-    ship vrc "openfsd-vrc.exe" "0Harmony.dll harmony"
-    ok "the real Harmony" build vrc=1.0.1
-    bad "the real Harmony with one byte changed" "0Harmony.dll harmony+" "put its SHA-256 into HARMONY"
-    bad "Harmony under another name" "openfsd-vrc.dll harmony" "symbol file"
+    ship vrc "openfsd-vrc.exe" "Openfsd.Harmony.dll harmony"
+    ok "the adapters' own Harmony" build vrc=1.0.1
 elif [ -n "${NEED_HARMONY:-}" ]; then
     echo "FAIL no $harmony: build adapters/managed first"; fails=$((fails + 1))
 else
-    echo "adapters-release: SKIPPED the real Harmony, not on this computer (adapters/managed/build.sh gets it)"
+    echo "adapters-release: SKIPPED the adapters' own Harmony, not on this computer (adapters/managed/build.sh gets it)"
 fi
 bad "text in a program's clothes" "openfsd-vrc.dll text" "not a Windows program"
 ship vrc "openfsd-vrc.dll"
@@ -137,6 +145,7 @@ ship vpilot "OpenfsdVpilot.exe" "openfsd_adapter.dll" "licenses/Harmony.txt text
 message() { { echo "openfsd client adapters, list N"; echo; cat "$t/out/adapters.lines"; echo "-----BEGIN SSH SIGNATURE-----"; } >"$1"; }
 publish() { rm -rf "$t/new"; tools/adapters-publish.sh "$1" "$2" "$t/new"; }
 goes_out() { cp "$t/new/$list" "$t/new/$list.sig" "$t/release/"; }
+echo "1.1=0.7.2" >"$OPENFSD_ADAPTERS_PRIVATE/vpilot/builds"
 ok "two adapters" build vrc=1.0.0 vpilot=1.0.0
 message "$t/m1"
 refused "zips that are not uploaded" "upload it first" publish 1 "$t/m1"
@@ -158,6 +167,7 @@ ok "has the fix" grep -q "^adapter vrc windows-x86_64 1.0.1 " "$t/release/$list"
 ok "only once" test "$(grep -c '^adapter vrc ' "$t/release/$list")" = 1
 ok "with what it needs" grep -qx "needs vrc windows-x86_64 v2.1.0" "$t/release/$list"
 ok "and still the other" grep -q "^adapter vpilot windows-x86_64 1.0.0 " "$t/release/$list"
+ok "with how its client's version is told" grep -qx "builds vpilot windows-x86_64 1.1=0.7.2" "$t/release/$list"
 
 ship vrc "openfsd-vrc.exe" "LICENSE.txt text" "NOTICE.txt text"
 ok "the same version built from something else" build vrc=1.0.1

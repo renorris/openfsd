@@ -514,8 +514,8 @@ static int send_state(v2c *c, const v2_motion *m)
     len = v2_state_end(&w);
     if (tp_conn_queue_datagram(c->conn, V2_DGRAM_STATE, body, len, 0, m->seq) != 0)
         return -1;
-    c->sent[m->seq % SENT_RING].seq = m->seq;
-    c->sent[m->seq % SENT_RING].disc = m->disc;
+    c->sent[m->seq % SENT_RING].used = 1;
+    c->sent[m->seq % SENT_RING].m = *m;
     return 0;
 }
 
@@ -541,10 +541,7 @@ static int own_uplink(v2c *c, const v2_motion *truth)
         /* Latest-state reliability: the newest state was lost and nothing
          * newer replaced it. A copy would be stale by now, so the filter
          * starts over and sends the current state in full. */
-        v2_filter_params fp;
-        v2_filter_params_default(&fp);
-        v2_filter_init(&c->f, &fp);
-        v2_filter_set_demand(&c->f, &c->demand);
+        v2_filter_lost(&c->f);
         c->newest_lost = 0;
         c->st.states_resent++;
     }
@@ -566,9 +563,10 @@ static void on_dgram_outcome(v2c *c, uint64_t cookie, int acked)
     uint16_t seq = (uint16_t)cookie;
     if (acked) {
         const sent_rec *s = &c->sent[seq % SENT_RING];
-        if (s->seq == seq) {
-            c->acked_disc = s->disc;
+        if (s->used && s->m.seq == seq) {
+            c->acked_disc = s->m.disc;
             c->have_acked_disc = 1;
+            v2_filter_arrived(&c->f, &s->m);
         }
         return;
     }
@@ -814,6 +812,8 @@ static void went_online(v2c *c, const v2_login_result *r, int resumed, uint64_t 
         v2_filter_set_demand(&c->f, &c->demand);
     }
     c->newest_lost = c->have_newest;
+    if (resumed && !c->have_newest) /* another run of this program sent the last one */
+        v2_filter_elsewhere(&c->f);
     if (c->login_auth == V2_AUTH_DEVICE)
         c->dev_refused = 0;
     c->dev_sent = 0;
@@ -934,6 +934,7 @@ static void on_message(v2c *c, const uint8_t *p, size_t n, uint64_t now)
     case V2_MSG_SERVER_INFO:
         c->server_caps = m.u.server_info.caps;
         c->p2p_offered = (m.u.server_info.caps & V2_CAP_P2P) != 0; /* kept while reconnecting */
+        copy_slice(c->network, sizeof c->network, m.u.server_info.network);
         break;
     case V2_MSG_KILL:
         if (m.u.kill.target == c->session || m.u.kill.target == 0) {
@@ -985,7 +986,8 @@ static void handle_event(v2c *c, const tp_event *ev, uint64_t now)
         c->time_set = 0;
         c->time_kept = c->time_known;
         c->time_samples = 0;
-        send_login(c);
+        if (!c->cfg.look)
+            send_login(c);
         break;
     case TP_EV_MESSAGE:
         on_message(c, ev->data, ev->len, now);
@@ -1186,6 +1188,7 @@ void v2c_free(v2c *c)
 {
     if (c == NULL)
         return;
+    c->cfg.on_event = NULL; /* closing the connection below would still report it */
     v2c_p2p_free(c);
     if (c->conn) {
         tp_conn_set_user(c->conn, NULL);
@@ -1310,6 +1313,7 @@ int v2c_resume_get(const v2c *c, uint64_t now, long long unix_now, v2c_resume *o
     copy_str(out->label, sizeof out->label, c->label);
     /* The lifetime counts from the drop; while online, from now. */
     from = c->lost_at != 0 && c->lost_at <= now ? c->lost_at : now;
+    out->seq = c->seq;
     out->expires = unix_now - (long long)((now - from) / 1000000u) + (long long)c->token_life_s;
     return 0;
 }
@@ -1345,6 +1349,7 @@ int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now)
     c->token_refused = 0;
     c->token_peer = r->server;
     c->session = r->session;
+    c->seq = (uint16_t)(r->seq + V2C_SEQ_SKIP);
     return 0;
 }
 

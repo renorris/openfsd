@@ -102,7 +102,8 @@ typedef struct {
     uint32_t static_refresh_ms;/* refresh while STATIC (30 s) */
     uint32_t lookahead_ms;     /* lookahead trigger horizon (100 ms) */
     uint32_t trigger_pct;      /* divergence/lookahead fire at this % of the budgets */
-    uint32_t teleport_hold_ms; /* teleport flag stays on this long (2 s) */
+    uint32_t teleport_hold_ms; /* teleport flag stays on this long from when it was first sent (2 s), and for at
+                                * least two updates */
 } v2_filter_params;
 
 void v2_filter_params_default(v2_filter_params *p);
@@ -127,11 +128,13 @@ typedef struct {
     v2_filter_params p;
     v2_demand d;
     v2_motion last;          /* exactly what the destination is predicting */
+    v2_motion got;           /* the newest state known to have arrived there */
     uint32_t last_send;      /* network time of the last commit */
     uint32_t tok_t;          /* token bucket */
     int64_t tokens;
     unsigned pending;        /* reasons waiting for a slot */
     uint8_t have_last, tok_init, is_static, still_run, prev_valid, teleport_on;
+    uint8_t have_sent, have_got; /* last (kept after a loss), got */
     uint32_t still_since, prev_t, prev_err, prev_att, teleport_t;
 } v2_filter;
 
@@ -145,10 +148,22 @@ void v2_filter_set_demand(v2_filter *f, const v2_demand *d);
  * flags (on ground, paused, teleport) and discrete state.
  * Returns 0 (send nothing) or the trigger reasons; then *out is the state to
  * send, with the simplest model that fits. The caller sets out->seq, sends
- * it, and calls v2_filter_commit; until it does, the next step fires again. */
+ * it, and calls v2_filter_commit; until it does, the next step fires again.
+ *
+ * What the validator would refuse as a jump gets the teleport flag, whether
+ * truth has it or not. */
 unsigned v2_filter_step(v2_filter *f, const v2_motion *truth, v2_motion *out);
 /* Record that `sent` went to this destination. */
 void v2_filter_commit(v2_filter *f, const v2_motion *sent);
+/* The newest state sent was lost, or may have been: the next frame sends the
+ * current one in full. A teleport flag it had is owed again. */
+void v2_filter_lost(v2_filter *f);
+/* The destination may know another place from before this filter began: what is
+ * sent next has the teleport flag. */
+void v2_filter_elsewhere(v2_filter *f);
+/* A state sent earlier arrived. Not needed, but with it the jump check knows
+ * where the destination is after updates were lost. */
+void v2_filter_arrived(v2_filter *f, const v2_motion *got);
 
 /* ---- server: validation ------------------------------------------------------ */
 
@@ -178,6 +193,10 @@ typedef struct {
     int64_t tokens, strikes;
     uint8_t have_last, tok_init;
 } v2_validator;
+
+/* Is m further from what last predicts than physics allows? (V2_VAL_JUMP,
+ * unless m has the teleport flag.) */
+int v2_jumped(const v2_motion *last, const v2_motion *m);
 
 void v2_validator_init(v2_validator *v, uint32_t ceiling_mhz);
 /* A new ceiling; a lower one takes effect after V2_CEILING_GRACE_MS. */

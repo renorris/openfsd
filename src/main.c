@@ -401,6 +401,14 @@ static const char *motd(void *ctx)
     return m->cur.welcome_message;
 }
 
+/* The server's name in its settings, which the website shows too. */
+static const char *network_name(void *ctx)
+{
+    motd_ctx *m = ctx;
+    settings_get(m->s, &m->cur);
+    return m->cur.server_ident;
+}
+
 /* The update notice for administrators. openfsdctl checks for releases and
  * writes the newest one this server may move to into a file (one line, the
  * version), removing it when there is none; the server only reads it, at
@@ -1355,6 +1363,8 @@ static int server_main(int argc, char **argv)
             vc.token_keys_ud = grp;
         }
         vc.server_version = "openfsd " OPENFSD_VERSION;
+        vc.network = network_name;
+        vc.network_ctx = &mc;
         vc.auth = auth_fsd_callback;
         vc.auth_ctx = &a;
         vc.motd = motd;

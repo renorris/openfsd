@@ -16,8 +16,10 @@
 # what that built (tools/adapter-check.py: no debug symbols, nothing of the
 # client's own), and makes DIR/openfsd-adapter-ID-VERSION-PLATFORM.zip and
 # DIR/adapters.lines, the lines of the signed list with each file's hash.
-# What the adapter works with is ID/supports beside package.sh; ID/ships may
-# name more files it ships.
+# What the adapter works with is ID/supports beside package.sh; ID/builds may
+# say how those versions are told where the client's program file does not say
+# them (VERSION=WHAT, docs/adapters.md), and ID/ships may name more files it
+# ships.
 #
 # --publish then uploads the zips to the release "adapters" and pushes an
 # annotated tag adapters-N with those lines, N one more than the published
@@ -76,6 +78,14 @@ for a in "${args[@]}"; do
     [ -s "$p/supports" ] || die "$id: no $p/supports (the client versions it works with)"
     supports=$(tr -s ' \t\r\n' ' ' <"$p/supports" | sed 's/^ //; s/ $//')
     [[ $supports =~ ^[0-9A-Za-z._\ -]+$ ]] || die "$id: $p/supports is not a list of versions"
+    builds=
+    if [ -s "$p/builds" ]; then
+        builds=$(tr -s ' \t\r\n' ' ' <"$p/builds" | sed 's/^ //; s/ $//')
+        for b in $builds; do
+            [[ $b =~ ^([0-9A-Za-z.-]+)=#?[0-9A-Za-z.-]+$ ]] || die "$id: $p/builds: not VERSION=WHAT: $b"
+            [[ " $supports " == *" ${BASH_REMATCH[1]} "* ]] || die "$id: $p/builds: ${BASH_REMATCH[1]} is not in $p/supports"
+        done
+    fi
     echo "adapters-release: building $id $version"
     mkdir "$work/$id"
     "$p/package.sh" "$work/$id" "$version" >"$out/$id.log" 2>&1 || {
@@ -95,6 +105,7 @@ print(hashlib.sha256(d).hexdigest(),len(d))' "$out/$z")
     {
         echo "adapter $id $plat $version $z $sum $size"
         echo "supports $id $plat $supports"
+        [ -z "$builds" ] || echo "builds $id $plat $builds"
         [ -z "$needs" ] || echo "needs $id $plat $needs"
     } >>"$lines"
 done

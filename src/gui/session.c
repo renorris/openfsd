@@ -49,6 +49,22 @@ void gs_config_defaults(gs_config *c)
 loop *gs_loop(gs *s) { return s->l; }
 v2c *gs_client(gs *s) { return s->c; }
 int gs_online(const gs *s) { return s->c != NULL && v2c_online(s->c); }
+
+/* What the server said of itself, before the login: into the model. */
+static void server_said(gs *s)
+{
+    const char *z = v2c_network_name(s->c);
+    s->m->st.p2p_offered = v2c_p2p_offered(s->c);
+    memcpy(s->m->st.network, z, strlen(z) + 1u);
+}
+
+int gs_looked(gs *s)
+{
+    if (s->c == NULL || v2c_p2p_offered(s->c) < 0)
+        return 0;
+    server_said(s);
+    return 1;
+}
 uint32_t gs_net_ms(const gs *s) { return v2c_network_ms(s->c, tp_driver_now()); }
 
 static void on_event(void *ud, v2c *c, const v2c_event *ev)
@@ -57,7 +73,7 @@ static void on_event(void *ud, v2c *c, const v2c_event *ev)
     uint32_t t = v2c_network_ms(c, tp_driver_now());
     switch (ev->type) {
     case V2C_EV_ONLINE:
-        s->m->st.p2p_offered = v2c_p2p_offered(s->c); /* said before the login */
+        server_said(s);
         s->scope_sent = 0; /* a new session (or resumed): send the scope again */
         s->own_at = 0;
         break;
@@ -114,7 +130,8 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
         gm_str_puts(&e, "the callsign needs 2 to 10 of A-Z 0-9 - _");
         return NULL;
     }
-    if ((cfg->password == NULL || cfg->password[0] == '\0') && !(cfg->device_login && cfg->device_secret)) {
+    if (!cfg->look && (cfg->password == NULL || cfg->password[0] == '\0') &&
+        !(cfg->device_login && cfg->device_secret)) {
         gm_str_puts(&e, "enter your password (this device is not registered yet)");
         return NULL;
     }
@@ -143,6 +160,7 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
         gs_free(s);
         return NULL;
     }
+    vc.look = cfg->look;
     vc.role = cfg->role ? cfg->role : V2_ROLE_OBSERVER;
     vc.cid = cfg->cid;
     vc.auth = V2_AUTH_PASSWORD;
@@ -192,13 +210,14 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
     gm_connecting(m, server, s->label);
     m->st.p2p_mode = cfg->p2p_mode;
     m->st.p2p_offered = -1;
+    m->st.network[0] = '\0';
     if (v2c_start(s->c, tp_driver_now()) != 0) {
         gm_str_puts(&e, "cannot connect");
         gs_free(s);
         return NULL;
     }
     log_info("client: connecting to %s as %s (CID %u, %s)", server, s->label, (unsigned)cfg->cid,
-             cfg->device_login && s->have_dev ? "device key" : "password");
+             cfg->look ? "no login" : cfg->device_login && s->have_dev ? "device key" : "password");
     return s;
 }
 

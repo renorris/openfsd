@@ -15,9 +15,9 @@ function Check($name, $ok, $detail = "") {
 function Hashes($d) { (Get-ChildItem $d -Recurse -File | Sort-Object FullName | ForEach-Object { $_.FullName + (Get-FileHash $_.FullName).Hash }) -join "`n" }
 
 # Start-Process has no way to give a program one line of input without a file.
-function Launch($arch, $state, $extra, $line, $client = "`"$dir\client`"") {
+function Launch($arch, $state, $extra, $line, $client = "`"$dir\client`"", $dialogs = "--no-dialogs") {
     $i = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $dir "$arch\openfsd-sample.exe")
-    $i.Arguments = "--headless --no-dialogs --join openfsd://test.example:6810#key --state `"$state`" --p2p off --cid 7 --name `"Ann`" --client $client --password-stdin $extra"
+    $i.Arguments = "--headless $dialogs --join openfsd://test.example:6810#key --state `"$state`" --p2p off --cid 7 --name `"Ann`" --client $client --password-stdin $extra"
     $i.UseShellExecute = $false
     $i.RedirectStandardInput = $true
     $i.RedirectStandardError = $true
@@ -72,7 +72,7 @@ foreach ($arch in "x86", "x64") {
     } finally { subst $drive /d }
     Remove-Item -Recurse -Force "$state-root"
 
-    foreach ($how in @("restart", "restart-catch") * $Restarts) {
+    foreach ($how in @("restart", "restart-catch", "restart-com", "restart-stuck") * $Restarts) {
         $again = "$state-again"
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         $p = Launch $arch $again "-- 3 $how" "secret"
@@ -80,7 +80,9 @@ foreach ($arch in "x86", "x64") {
         $log = "" + (Get-Content (Join-Path $again "sample-client.log") -Raw -ErrorAction SilentlyContinue)
         Check "$arch a $how ends with the new start's exit code" ($p.ExitCode -eq 7) ("exit " + $p.ExitCode + ": " + $p.StandardError.ReadToEnd())
         Check "$arch ${how}: the client starts again, once, with nothing left of the first" (([regex]::Matches($log, "(?m)^connected")).Count -eq 2 -and $log -notmatch "WRONG|TWICE|UNKNOWN") $log
-        Check "$arch ${how}: at once" ($took -lt 15) ("{0:0.0} s" -f $took)
+        $noted = "" + (Get-Content (Join-Path $again "adapter.log") -Raw) -match "did not end cleanly"
+        if ($how -eq "restart-stuck") { Check "$arch ${how}: after a limited wait, and the log says so" ($took -lt 25 -and $noted) ("{0:0.0} s, {1}" -f $took, $noted) }
+        else { Check "$arch ${how}: at once" ($took -lt 15 -and -not $noted) ("{0:0.0} s, {1}" -f $took, $noted) }
         Check "$arch no password in any file after a $how" (-not (Select-String -Path (Join-Path $again "*") -Pattern "secret" -SimpleMatch -Quiet))
         Remove-Item -Recurse -Force $again
     }
@@ -103,20 +105,44 @@ foreach ($arch in "x86", "x64") {
         Remove-Item -Recurse -Force $broken
     }
     # A plug-in takes all hooks away. The client may get through until the next look, which is within a
-    # second; then never again, and it ends.
+    # second; then never again, and it ends. No message box may keep it, also not in a start by hand.
     $env:OPENFSD_SAMPLE_BREAK = "unpatch"
     $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $p = Launch $arch "$state-unpatch" "-- 25 press" "secret"
+    $p = Launch $arch "$state-unpatch" "-- 25 press" "secret" "`"$dir\client`"" ""
     $took = $clock.Elapsed.TotalSeconds
     $why = $p.StandardError.ReadToEnd()
     $log = "" + (Get-Content (Join-Path "$state-unpatch" "sample-client.log") -Raw -ErrorAction SilentlyContinue)
     $st = Get-Content (Join-Path "$state-unpatch" "status.json") -Raw | ConvertFrom-Json
     $parts = $log -split "(?m)^disconnected: the adapter has stopped.*$"
     Check "$arch hooks taken away: they were gone, and the next look saw it" ($parts.Count -eq 2 -and $parts[0] -match "WRONG" -and ([regex]::Matches($parts[0], "(?m)^press")).Count -le 3) $log
-    Check "$arch hooks taken away: from then on the client's own code does not run" ($parts.Count -eq 2 -and $parts[1] -notmatch "WRONG" -and $parts[1] -match "(?m)^(exit|unload)\r?$") $log
-    Check "$arch hooks taken away: the client ends, and the user is told why" ($p.ExitCode -eq 4 -and $took -lt 20 -and $why -match "a plug-in in it switched openfsd off" -and $st.stopped -and $st.error -match "a plug-in in it switched openfsd off") ("exit {0}, {1:0.0} s, {2}, {3}" -f $p.ExitCode, $took, $why, $st.error)
-    Check "$arch hooks taken away: the log names the gate" ([bool](Select-String -Path (Join-Path "$state-unpatch" "adapter.log") -Pattern "took the hooks of SampleClient\.Network\.\w+ away" -Quiet))
+    Check "$arch hooks taken away: from then on the client's own code does not run" ($parts.Count -eq 2 -and $parts[1] -notmatch "WRONG") $log
+    Check "$arch hooks taken away: the client ends, and the user is told why" ($p.ExitCode -eq 4 -and $took -lt 6 -and $why -match "a plug-in in it switched openfsd off" -and $st.stopped -and $st.error -match "a plug-in in it switched openfsd off") ("exit {0}, {1:0.0} s, {2}, {3}" -f $p.ExitCode, $took, $why, $st.error)
+    $kept = "" + (Get-Content (Join-Path "$state-unpatch" "adapter.log") -Raw)
+    Check "$arch hooks taken away: the log names the gate and has the sentence" ($kept -match "took the hooks of SampleClient\.Network\.\w+ away" -and $kept -match "a plug-in in it switched openfsd off") $kept
     Remove-Item -Recurse -Force "$state-unpatch"
+    $env:OPENFSD_SAMPLE_BREAK = ""
+
+    # A plug-in brings its own Harmony, older or newer than ours, and hooks a gate too.
+    foreach ($v in Get-ChildItem (Join-Path $dir "plugins") -Directory | ForEach-Object Name) {
+        if ("$arch $v" -eq "x86 2.2.2") { continue } # it loops for ever in this client, also without the adapter
+        $env:SAMPLE_CLIENT_PLUGIN = Join-Path $dir "plugins\$v\SamplePlugin.dll"
+        $p = Launch $arch "$state-plugin" "-- 3 press" "secret"
+        $log = "" + (Get-Content (Join-Path "$state-plugin" "sample-client.log") -Raw -ErrorAction SilentlyContinue)
+        Check "$arch a plug-in with Harmony ${v}: it gets its own" ($log -match "(?m)^plugin: Harmony $([regex]::Escape($v))\.0, its own\r?$") $log
+        Check "$arch a plug-in with Harmony ${v}: its hooks work, and so do ours" ($p.ExitCode -eq 7 -and $log -match "(?m)^connected" -and $log -notmatch "WRONG" -and
+            ([regex]::Matches($log, "(?m)^plugin: press")).Count -eq ([regex]::Matches($log, "(?m)^press")).Count -and
+            ([regex]::Matches($log, "(?m)^plugin: connect")).Count -ge ([regex]::Matches($log, "(?m)^press")).Count) ("exit " + $p.ExitCode + ": " + $log)
+        Remove-Item -Recurse -Force "$state-plugin"
+        $env:SAMPLE_PLUGIN_TAKES = "1"
+        $p = Launch $arch "$state-plugin" "-- 25 press" "secret"
+        $log = "" + (Get-Content (Join-Path "$state-plugin" "sample-client.log") -Raw -ErrorAction SilentlyContinue)
+        $kept = "" + (Get-Content (Join-Path "$state-plugin" "adapter.log") -Raw)
+        Check "$arch a plug-in with Harmony ${v} takes everybody's hooks: seen at the next look, and the client ends" ($p.ExitCode -eq 4 -and $kept -match "took the hooks of \S+ away" -and
+            ([regex]::Matches($log, "(?m)^press")).Count -le 5) ("exit " + $p.ExitCode + ": " + $log)
+        $env:SAMPLE_PLUGIN_TAKES = ""
+        Remove-Item -Recurse -Force "$state-plugin"
+    }
+    $env:SAMPLE_CLIENT_PLUGIN = ""
     $env:OPENFSD_SAMPLE_BREAK = "gate"
     $p = Launch $arch "$state-gate" "-- 1" "secret"
     $why = $p.StandardError.ReadToEnd()

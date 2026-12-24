@@ -78,8 +78,16 @@ for a in --headless --no-dialogs --join "$link" --state --cid 1000003 --network 
 done
 wait
 echo wrong >"$t/fake/vpilot"
-run vpilot 10 ""
+CLIENTS_NETWORK='The "Náš"  net \ $HOME ✈' run vpilot 10 ""
+has "what the server calls itself" 'The "Náš" net \ $HOME ✈' "$t/fake/vpilot.args"
 has "no password" none "$t/fake/vpilot.pw"
+# a release server without its key is refused; the clients whose adapters are here still start
+echo run >"$t/fake/vpilot"
+(sleep 2 && touch "$t/fake/vpilot.close") &
+OPENFSD_CLIENT_UPDATE_URL=http://127.0.0.1:1 run vpilot
+has "a release server without a key" "no updates: OPENFSD_CLIENT_UPDATE_URL needs"
+has "a release server without a key" "online: Online as TST1000003"
+wait
 rm -r "$t/adapters/vpilot"
 run vpilot
 has "no adapter" "not started: "

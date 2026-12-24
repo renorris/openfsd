@@ -400,6 +400,14 @@ OA_API void oa_abandon(oa *k);
  * until the next call. */
 OA_API int oa_next(oa *k, oa_event *out);
 
+/* The newest frame of the own aircraft, and the own position. 0, or -1: not
+ * valid. Both belong to one login: the next one may be someone else, or
+ * somewhere else, so it starts without them, and nobody sees an aircraft or
+ * the frequencies of a position before they were said again. That can be
+ * done before oa_connect, from oa_disconnect, oa_abandon or the taking of
+ * OFFLINE on; of the aircraft only a frame of the last 2 s before oa_connect
+ * counts. A reconnect keeps both, and so does a session taken back from a
+ * hold: until the first new frame the aircraft stands where it was. */
 OA_API int oa_set_own(oa *k, const oa_own *own);
 OA_API int oa_set_controller(oa *k, const oa_controller *c);
 /* Queue a message. 0, or -1: not connected, or not a valid message. While

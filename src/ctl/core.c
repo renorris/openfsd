@@ -20,6 +20,7 @@
 #define CORE_MAX_EDGES 256u
 #define CORE_MAX_CANARY 32u
 #define CORE_PUSH_MAX 1500u /* subscription changes per message */
+#define NETWORK_LOOK_MS 1000 /* how often the settings are asked for the network's name */
 #define P2P_WANT_MS 5000    /* both sides' wants must be this fresh */
 #define P2P_TICKET_S 300u   /* lifetime of tickets across edges */
 #define P2P_SKEW_S 5u
@@ -62,6 +63,8 @@ struct ctl_core {
     ctl_map by_id;
     uint32_t dir_serial, el_serial;
     int dir_dirty, el_dirty;
+    char network[V2_NETWORK_MAX + 1]; /* its name as the edges have it */
+    long long network_ms;             /* when to look at the settings again */
     buf subs_push;               /* pending (cell, edge, on) triples */
     unsigned npush;
     buf moved;                   /* pending (session, edge) pairs */
@@ -448,6 +451,33 @@ static void send_keys(ctl_core *k, buf *b, int welcome, uint16_t id)
     crypto_wipe_mem(keys, sizeof keys);
 }
 
+/* The network's name into k->network. 1 if it changed. */
+static int network_look(ctl_core *k)
+{
+    const char *z = k->c->cfg.network != NULL ? k->c->cfg.network(k->c->cfg.network_ctx) : NULL;
+    char now[sizeof k->network];
+    size_t n = z != NULL ? strlen(z) : 0;
+    if (n > V2_NETWORK_MAX) { /* whole characters */
+        n = V2_NETWORK_MAX;
+        while (n > 0 && ((unsigned char)z[n] & 0xc0u) == 0x80u)
+            n--;
+    }
+    memset(now, 0, sizeof now);
+    if (n > 0)
+        memcpy(now, z, n);
+    if (memcmp(now, k->network, sizeof now) == 0)
+        return 0;
+    memcpy(k->network, now, sizeof now);
+    return 1;
+}
+
+static void put_network(const ctl_core *k, buf *b)
+{
+    buf_reset(b);
+    cw_u8(b, CT_NETWORK);
+    cw_str(b, k->network);
+}
+
 /* ---- registration ------------------------------------------------------------------------------ */
 
 int core_accept(ctl_core *k, ctl_link *l, const ctl_hello *h)
@@ -625,6 +655,8 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
     build_dir(k, b);
     (void)link_send_buf(l, b);
     if (e->role == CTL_ROLE_EDGE) {
+        put_network(k, b);
+        (void)link_send_buf(l, b);
         send_edge_list(k, l);
         send_subs_full(k, l);
         send_moved_full(k, l);
@@ -1590,6 +1622,13 @@ void core_tick(ctl_core *k, uint64_t now_us)
             sess_del(k, s);
         }
     }
+    if (now >= k->network_ms) {
+        k->network_ms = now + NETWORK_LOOK_MS;
+        if (network_look(k)) {
+            put_network(k, &k->c->mb2);
+            send_all(k, &k->c->mb2);
+        }
+    }
     if (k->dir_dirty) {
         build_dir(k, &k->c->mb2);
         send_all(k, &k->c->mb2);
@@ -1637,6 +1676,7 @@ ctl_core *core_new(ctl *c)
         }
     }
     check_leader(k);
+    (void)network_look(k);
     return k;
 }
 

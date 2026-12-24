@@ -65,15 +65,26 @@ seed_old() { # ADMIN-PASSWORD [WEB]
     probe add "$state" "${2:-$WEB}" 1 "$1" # the last change before the move
 }
 old_password() { sed -n 's/^.*Password: //p' | tail -n 1 | tr -d '[:space:]'; }
+# Nothing secret stays in /tmp once the installer is gone: password hashes, a database's password, tokens
+no_leftovers() {
+    local f
+    f=$(grep -rlaE --exclude-dir="$(basename "$work")" -e '\$2[aby]\$[0-9]{2}\$' -e '(PGPASSWORD|MYSQL_PWD|DATABASE_SOURCE_NAME)=|JWT_SECRET_KEY"' -e "$(printf '%s' "$PGPW" | sed 's/[^A-Za-z0-9]/./g')" /tmp 2>/dev/null)
+    [ -z "$f" ] || fail "secrets are left in $f"
+    compgen -G '/tmp/openfsdctl-run.*' && fail "working files are left"
+    return 0
+}
 check_new() { # [WEB]
+    no_leftovers
     [ "$(systemctl is-active openfsd)" = active ] || fail "the new service is not running"
     is_new "${1:-$WEB}" || fail "it is not the new server that answers"
     probe check "$state" "${1:-$WEB}" "$FSD"
     grep -q 'openfsd://fsd.example.org:6810#' "$work/install.out" || fail "the old server's address is not used"
     grep -q 'legacy-rollback' "$work/install.out" || fail "the summary does not say how to go back"
     grep -q 'OPENFSD_FSD_LEGACY=127.0.0.1:6809' "$work/install.out" || fail "the summary does not say how to close 6809"
+    grep -q 'officially unsupported' "$work/install.out" || fail "the summary does not say that the old port is unsupported"
 }
 check_old() { # [WEB]
+    no_leftovers
     wait_for web_up "${1:-$WEB}"
     wait_for fsd_up
     is_new "${1:-$WEB}" && fail "the new server still answers"
@@ -84,7 +95,7 @@ wipe() {
     systemctl stop openfsd fsd fsdweb >/dev/null 2>&1
     [ -x "$CTL" ] && "$CTL" uninstall --purge >/dev/null 2>&1
     pkill -9 -x fsd; pkill -9 -x fsdweb
-    rm -rf /etc/systemd/system/{fsd,fsdweb,openfsd}.service /etc/systemd/system/openfsd.service.d /etc/openfsd /var/lib/openfsd /srv/old /usr/local/share/openfsd /usr/local/bin/openfsd /tmp/openfsd-install.*
+    rm -rf /etc/systemd/system/{fsd,fsdweb,openfsd}.service /etc/systemd/system/openfsd.service.d /etc/openfsd /var/lib/openfsd /srv/old /usr/local/share/openfsd /usr/local/bin/openfsd /tmp/openfsd-install* /tmp/openfsdctl*
     systemctl daemon-reload
     systemctl reset-failed >/dev/null 2>&1
     if command -v docker >/dev/null; then
@@ -268,6 +279,16 @@ one_key() { # WHAT [WEB]
     step "$1: one key press"
     install_ui "$MOVE" -- || fail "$1"
     check_new "${2:-$WEB}"
+    grep -q 'officially' "$work/screens" || fail "the first screen does not say that the old port is unsupported"
+    # the console says it as long as the port is open, and how many use it
+    exec 9<>/dev/tcp/127.0.0.1/6809
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Home=>esc' -- "$CTL" >/dev/null || fail "the console"
+    exec 9>&-
+    grep -A3 'Port 6809 is open to classic clients (1' "$work/screens" || { cat "$work/screens"; fail "the console does not say that the old port is open"; }
+    "$CTL" set OPENFSD_FSD_LEGACY=127.0.0.1:6809 >/dev/null 2>&1 || fail "the command to close it"
+    ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "the port is still open"
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" 'Home=>esc' -- "$CTL" >/dev/null || fail "the console"
+    grep -q 'classic clients' "$work/screens" && fail "the console says that the port is open, and it is not"
     quiet go_back
 }
 s_one_key() {
@@ -281,6 +302,21 @@ s_one_key() {
     install_ui 'Move over now=>esc' -- || fail "quit"
     grep -q 'was not touched' "$work/install.out" || fail "it does not say that nothing happened"
     check_old
+    local at
+    for at in 'Bring over' 'Check that it answers'; do
+        step "the connection is lost while the old server is down ($at)"
+        rc=0
+        install_ui "$MOVE" "== $at=>hangup" -- || rc=$?
+        [ $rc = 129 ] || fail "the connection was not cut (status $rc)"
+        for _ in $(seq 60); do pgrep -f 'install --bundle' >/dev/null || break; sleep 1; done
+        pgrep -af 'install --bundle' && fail "the installer still runs"
+        check_old
+    done
+    step "moved, back, and moved again from openfsdctl"
+    install_ui "$MOVE" -- >/dev/null || fail "install"
+    quiet go_back
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" "$MOVE" -- "$CTL" install --bundle "$bundle" >"$work/install.out" 2>&1 || { cat "$work/screens"; fail "moving again"; }
+    check_new
 }
 s_one_key_docker() {
     old_compose
@@ -315,6 +351,7 @@ s_questions() {
     install_ui 'Welcome=>enter' 'Name your server=>clear,DUBLIN,enter' 'How will people reach=>enter' 'How should clients connect=>enter' \
         'Administrator password=>long enough,enter' 'password, again=>long enough,enter' 'Extras=>down,space,enter' 'Backups on, updates manual=>enter' -- || fail "install"
     curl -fsS -m 5 -H 'Content-Type: application/json' -d '{"cid":1,"password":"long enough"}' "$WEB/api/v1/auth/login" >/dev/null || fail "the password chosen does not work"
+    ss -Hltn 'sport = :6809' | awk '$4 != "127.0.0.1:6809"{bad=1} END{exit bad}' || fail "a new server opened port 6809 and nobody chose that"
 }
 s_postgres_docker() {
     step "Docker Compose with PostgreSQL"
@@ -386,6 +423,10 @@ s_by_hand() {
         probe check "$state" "$WEB" "$FSD"
         ls /var/lib/openfsd/openfsd.db.before-import.* >/dev/null || fail "the database this server had is not kept"
     done
+    step "the password typed in, not in the command"
+    python3 "$here/tests/upgrade/screens.py" "$work/screens" "Password of that database=>$PGPW,enter" -- "$CTL" migrate-legacy postgres://fsd@127.0.0.1/fsdnet >"$work/quiet" 2>&1 || { cat "$work/quiet"; fail "the password typed in"; }
+    grep -qF "$PGPW" "$work/quiet" && fail "the password is on the screen"
+    probe check "$state" "$WEB" "$FSD"
     systemctl stop postgresql
 }
 s_units() {
@@ -437,6 +478,61 @@ s_docker() {
     [ -z "$(docker ps -q --filter label=com.docker.compose.project=openfsd)" ] || fail "an old container still runs"
     step "back"
     go_back
+    check_old
+}
+# The command in the README, with what GitHub has before the first release, during a release candidate, and after:
+# the newest release is found and installed by its own installer, whatever version this script is.
+s_one_line() {
+    local gh=$work/github real tags want t
+    real=$(command -v curl)
+    mkdir -p "$gh/bin"
+    cat >"$gh/bin/curl" <<EOF
+#!/usr/bin/env bash
+# GitHub's releases from files; everything else for real
+a=()
+for x in "\$@"; do case \$x in
+    https://api.github.com/repos/*/releases\\?*) x=file://$gh/releases.json ;;
+    https://github.com/*/releases/download/*) x=file://$gh/\${x##*/releases/download/} ;;
+esac; a+=("\$x"); done
+exec $real "\${a[@]}"
+EOF
+    chmod +x "$gh/bin/curl"
+    mkdir -p "$work/b" && tar -xzf "$bundle" -C "$work/b"
+    while read -r want tags; do
+        step "GitHub has $tags"
+        wipe
+        rm -rf "$gh"/v*
+        for t in $tags; do
+            mkdir -p "$gh/$t"
+            # each release's installer says who it is
+            sed -i "s/^    CTL_VERSION=.*/    CTL_VERSION=\"$t\"/" "$work/b/openfsd/install.sh"
+            tar -czf "$gh/$t/$(basename "$bundle")" -C "$work/b" openfsd
+            (cd "$gh/$t" && sha256sum -- * >../sums && mv ../sums SHA256SUMS)
+            jq -n -c --arg t "$t" --arg a "$(basename "$bundle")" '{tag_name: $t, prerelease: ($t | test("-")), draft: false, published_at: "", body: "", assets: [{name: $a}]}'
+        done | jq -s -c . >"$gh/releases.json"
+        # shellcheck disable=SC2002 # as people type it
+        cat "$here/install.sh" | PATH="$gh/bin:$PATH" bash -s -- --yes --server-name NEWNET --host 192.0.2.10 >"$work/install.out" 2>&1 || { cat "$work/install.out"; fail "install"; }
+        grep "installer of openfsd" "$work/install.out"
+        grep -qx "going on with the installer of openfsd $want" "$work/install.out" || fail "not the installer of $want"
+        grep -q "^    CTL_VERSION=\"$want\"" "$CTL" || fail "openfsdctl is not the one of $want"
+        [ "$(systemctl is-active openfsd)" = active ] || fail "it does not run"
+        compgen -G '/tmp/openfsd-installer.*' && fail "files left in /tmp"
+        done_with=$want
+    done <<'EOF'
+v2.0.0-dev.15 v2.0.0-dev.9 v2.0.0-dev.15 v2.0.0-dev.10
+v2.0.0-rc.1 v2.0.0-dev.15 v2.0.0-rc.1 v2.0.0-rc.1.dev.3
+v2.0.0 v2.0.0-rc.1 v2.0.0 v2.1.0-dev.4 v2.1.0-rc.1
+EOF
+    [ "${done_with:-}" = v2.0.0 ] || fail "not all cases ran"
+    step "the newest release cannot move a server over safely: refused before anything is touched"
+    wipe
+    old_units fsd
+    sed -i 's/^legacy_settle()/other()/' "$work/b/openfsd/install.sh"
+    tar -czf "$gh/v2.0.0/$(basename "$bundle")" -C "$work/b" openfsd
+    (cd "$gh/v2.0.0" && rm SHA256SUMS && sha256sum -- * >../sums && mv ../sums SHA256SUMS)
+    PATH="$gh/bin:$PATH" bash "$here/install.sh" --yes >"$work/install.out" 2>&1 && fail "it says it worked"
+    grep -q 'the service fsd.*cannot move it over safely yet' "$work/install.out" || { cat "$work/install.out"; fail "it does not say why"; }
+    [ -e "$CTL" ] || [ -e /etc/systemd/system/openfsd.service ] && fail "something was installed"
     check_old
 }
 s_fresh() {

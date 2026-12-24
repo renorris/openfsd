@@ -24,7 +24,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="[1.0.3]" PrivateAssets="all" />
     <Reference Include="Openfsd.Adapters"><HintPath>$(OpenfsdLib)/Openfsd.Adapters.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="0Harmony"><HintPath>$(OpenfsdLib)/0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Openfsd.Harmony"><HintPath>$(OpenfsdLib)/Openfsd.Harmony.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Drawing" />
   </ItemGroup>

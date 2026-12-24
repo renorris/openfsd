@@ -166,6 +166,8 @@ typedef void (*v2c_event_fn)(void *ud, v2c *c, const v2c_event *ev);
 typedef struct {
     tp_peer servers[V2C_MAX_SERVERS]; /* address + pinned static key, in failover order */
     size_t nservers;
+    int look;                  /* 1: no login. The server says what it is (v2c_p2p_offered,
+                                * v2c_network_name) and nothing else; the owner then ends it */
     /* login */
     uint8_t role;              /* V2_ROLE_PILOT (default), ATC, OBSERVER */
     uint32_t cid;
@@ -221,7 +223,7 @@ void v2c_config_defaults(v2c_config *c);
 int v2c_config_link(v2c_config *cfg, const char *link);
 
 v2c *v2c_new(const v2c_config *cfg, uint64_t now);
-void v2c_free(v2c *c);
+void v2c_free(v2c *c); /* without another event */
 /* Connect and log in. 0, or -1 (no servers, or the endpoint is full). */
 int v2c_start(v2c *c, uint64_t now);
 /* Log off and close (the session ends on the server; no resume). */
@@ -263,6 +265,7 @@ typedef struct {
     char label[V2_LABEL_MAX + 1]; /* the label it was issued under */
     long long expires;         /* unix seconds: valid until at least then (the server keeps a session this
                                 * long after its connection is lost; a token is never valid past it) */
+    uint16_t seq;              /* the number of the own aircraft's newest state then */
 } v2c_resume;
 /* The current token, its server and expiry (unix_now: the wall clock, in
  * seconds, at now). 0, or -1 if there is none (before the first login,
@@ -272,7 +275,10 @@ int v2c_resume_get(const v2c *c, uint64_t now, long long unix_now, v2c_resume *o
  * expired at unix_now, or its account or role are not the config's; then
  * the core logs in normally. Its server is tried first (added in front of
  * the configured servers if it is not one of them). A token the server
- * refuses (RESUME_EXPIRED) also falls back to a normal login. 0 or -1. */
+ * refuses (RESUME_EXPIRED) also falls back to a normal login. 0 or -1.
+ * The own states go on from V2C_SEQ_SKIP above r->seq, so that they are newer
+ * than all the last run sent after it saved this (a token comes every minute). */
+#define V2C_SEQ_SKIP 16384u
 int v2c_resume_set(v2c *c, const v2c_resume *r, long long unix_now);
 
 /* Use (or stop using) a device key from now on; the same rules as the
@@ -347,6 +353,11 @@ uint8_t v2c_p2p_mode(const v2c *c);
 /* Whether this network offers peer to peer at all: 1, 0 (the choice then has
  * no effect), or -1 before the server has said (it does before the login). */
 int v2c_p2p_offered(const v2c *c);
+/* What the server calls its network: "" before it has said (as above), or
+ * when it has no name. Text from the server: at most V2_NETWORK_MAX bytes of
+ * valid UTF-8 without control characters, and that is all that is known of
+ * it. */
+const char *v2c_network_name(const v2c *c);
 /* Block (on = 1) or unblock the account behind a session: the server never
  * pairs the two accounts again. 0 or -1 (offline). */
 int v2c_block(v2c *c, uint64_t session, int on);

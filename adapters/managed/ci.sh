@@ -15,6 +15,9 @@ mkdir -p "$out/ci"
 echo "== struct layouts against adapter.h"
 python3 "$here/abi/layout.py" --check
 
+echo "== our own copy of Harmony"
+bash "$here/harmony/build.sh"
+
 echo "== tests on this system"
 proj=$here/tests/Openfsd.Adapters.Tests
 "$DOTNET" build "$proj/Openfsd.Adapters.Tests.csproj" -c Release -nologo -v:quiet
@@ -24,13 +27,18 @@ ${CC:-cc} -std=c99 -Wall -Wextra -Werror -fPIC -shared -o "$proj/bin/net8.0/open
 
 echo "== the launcher, a glue and the Windows tests, x86 and x64"
 "$DOTNET" build "$here/tests/SampleClient/SampleClient.csproj" -c Release -nologo -v:quiet
+rm -rf "$out/ci/plugins"
+for v in 2.0.4 2.2.2 2.3.6 2.4.3; do # a plug-in's own Harmony: older and newer than ours
+    "$DOTNET" build "$here/tests/SamplePlugin/SamplePlugin.csproj" -c Release -nologo -v:quiet -p:PluginHarmony=$v \
+        -p:BaseIntermediateOutputPath="$out/ci/obj-plugin-$v/" -p:MSBuildProjectExtensionsPath="$out/ci/obj-plugin-$v/" -p:OutputPath="$out/ci/plugins/$v/"
+done
 for arch in x86 x64; do
     cc=i686-w64-mingw32-gcc
     [ $arch = x64 ] && cc=x86_64-w64-mingw32-gcc
     $cc -std=c99 -Wall -Wextra -Werror -shared -static-libgcc -o "$out/ci/fake-$arch.dll" "$here/tests/fake/fake_oa.c"
     rm -rf "$out/ci/$arch"
     bash "$here/build.sh" --id sample --glue "$here/tests/SampleGlue/SampleGlue.csproj" --arch $arch --lib "$out/ci/fake-$arch.dll" --out "$out/ci/$arch"
-    for f in openfsd-sample.exe openfsd-sample.exe.config Openfsd.Adapter.sample.dll Openfsd.Adapters.dll 0Harmony.dll openfsd_adapter.dll \
+    for f in openfsd-sample.exe openfsd-sample.exe.config Openfsd.Adapter.sample.dll Openfsd.Adapters.dll Openfsd.Harmony.dll openfsd_adapter.dll \
         licenses/openfsd.txt licenses/Harmony.txt licenses/monocypher.txt; do
         [ -s "$out/ci/$arch/$f" ] || { echo "ci.sh: the $arch build has no $f" >&2; exit 1; }
     done

@@ -20,6 +20,47 @@ The adapter goes beside the openfsd client, never into your client's own folder.
 | vatSys <!-- adapter:vatsys --> | controllers | not yet |
 | VRC <!-- adapter:vrc --> | controllers | not yet |
 
+<!-- note:vpilot, for when its row says yes:
+- **vPilot:** in a start from the openfsd client
+  - you connect with a callsign and an aircraft type, and file your flight plan on your network's website;
+  - loading another flight does not disconnect you. In the simulator's main menu you stay online for a minute;
+  - an aircraft whose client does not say what type it is appears after about three seconds, as the model
+    you have chosen for unknown types, and changes when its type comes later;
+  - settings are kept apart from those of a normal start. The first start copies yours, without the account;
+  - vPilot does not look for a new version of itself. To update it, start it the usual way. The openfsd client
+    says so when the new version is not supported yet.
+
+  On a PC without a sound device vPilot saves no settings in a normal start, until its voice is switched off. In a
+  start from the openfsd client it saves them.
+-->
+
+<!-- note:xpilot, for when its row says yes ("Yes, version 3.0.2"):
+- **xPilot:** in a start from the openfsd client
+  - settings are kept apart from those of a normal start. The first start copies your sound, window and
+    simulator settings, without the account;
+  - xPilot does not look for a new version of itself. To update it, start it the usual way, but only when the
+    table above names the new version;
+  - aircraft models are installed in a normal start;
+  - while the line under the buttons says *Reconnecting*, your session is kept: aircraft nearby fly on for
+    15 seconds, then stand still until the connection is back;
+  - when X-Plane closes, others see your aircraft standing for up to a minute. Connect again within it to go on;
+  - an aircraft whose client does not say what type it is appears after about three seconds, as xPilot's
+    default model.
+
+  Where the scenery of two pilots differs, others may look a little high or low until just before they touch down.
+-->
+
+<!-- note:vrc, for when its row says yes ("Yes, version 1.3.0"):
+- **VRC:** in a start from the openfsd client
+  - install VRC once for each Windows user. Without its settings file it says *Could not read INI file!* and offers
+    no profile;
+  - traffic appears once a sector file is open (*File > Open Sector*), because VRC takes your place from it;
+  - tick *PRIM* for your frequency in the Communications panel before you send text on the radio;
+  - VRC does not look for a new version of itself;
+  - while the title says *Reconnecting*, your session is kept: aircraft fly on for 15 seconds, then stand still until
+    the connection is back.
+-->
+
 <!-- note:euroscope, for when its row says yes:
 - **EuroScope:** the mode where several windows share one connection is not available with openfsd.
 -->
@@ -44,8 +85,8 @@ Every adapter keeps to this:
 - Pilots connect as they always do. Controllers choose their callsign and position in their own
   client.
 - The CID, password and server saved in the client's own settings are not read, sent or changed.
-- Started the usual way, without the openfsd client, it is the same as ever. Nothing in its folder
-  is changed.
+- Started the usual way, without the openfsd client, it is the same as ever, and not on your
+  openfsd network. Nothing in its folder is changed.
 - There is no voice.
 
 Only the original program is started. A copy that was patched for an older openfsd server is refused,
@@ -98,7 +139,7 @@ starts nothing while a client is open or being prepared.
 | 0 | the client ran and closed |
 | 2 | wrong usage, the client is not installed, or it runs already |
 | 3 | this build of the client is not supported. Nothing was started |
-| 4 | the adapter could not start in the client |
+| 4 | the adapter could not start in the client, or had to end it |
 | 5 | the client crashed |
 
 The openfsd client removes an old `status.json` before it starts an adapter, so whatever is there
@@ -121,6 +162,7 @@ its own, named by `OPENFSD_ADAPTERS_PRIVATE`, with one folder per adapter:
 |---|---|
 | `ID/package.sh OUTDIR VERSION` | builds the adapter's files into `OUTDIR`; run from the root of a clean checkout |
 | `ID/supports` | the client versions it works with, separated by spaces |
+| `ID/builds` | optional, for a client whose program file does not say the version its users know: `VERSION=WHAT` for each, where `WHAT` is the version the file says, or `#` and the file's size in bytes when it says none. The launcher shows `VERSION` |
 | `ID/ships` | optional: further file names the package may have |
 
 `tools/adapters-release.sh` runs these, checks what they built and publishes it: see
@@ -185,6 +227,8 @@ while (oa_next(k, &ev)) {
 A pilot client gives its own aircraft to `oa_set_own` with every frame and asks `oa_pose_now` right
 before it draws another one. A controller client gives its position and frequencies to
 `oa_set_controller`, and sets `cfg.position_ms` to get an `OA_EV_POSITION` for each aircraft that often.
+Say both again for every login: a new session starts without what was said in the last one. They can be
+given before `oa_connect`.
 
 ### Building it
 
@@ -226,8 +270,8 @@ and the code that connects the client to the [adapter library](../src/adapter/ad
 outside this repository and is compiled in by the build script. [`client.h`](../adapters/native/client.h)
 is the interface between the two, [`ui.h`](../adapters/native/ui.h) the helpers for the client's windows.
 
-An adapter is three files in one directory: the launcher `openfsd-ID.exe`, the adapter `openfsd-ID.dll`
-and the library `openfsd_adapter.dll`. The launcher:
+An adapter is one directory: the launcher `openfsd-ID.exe`, the adapter `openfsd-ID.dll`, the library
+`openfsd_adapter.dll` and the licence texts. The launcher:
 
 1. finds the client and compares the SHA-256 of its files with the supported builds. If the client has
    a program of its own that must run once first (its set-up), the launcher runs that now, without the
@@ -238,7 +282,7 @@ and the library `openfsd_adapter.dll`. The launcher:
    password is never on a command line, in the environment or on disk;
 4. waits until every hook target is found exactly once, holds the bytes expected there, and every hook is
    installed. If not, it ends the process before the client's first instruction and names the target;
-5. lets the client run, and writes `status.json` in the state directory until it ends.
+5. lets the client run, and writes `status.json` in the state directory once a second until it ends.
 
 It runs as a normal user, changes no file of the client's and writes nothing in its directory.
 
@@ -247,21 +291,46 @@ It runs as a normal user, changes no file of the client's and writes nothing in 
 | 0 | the client ran and ended |
 | 2 | wrong options |
 | 3 | not a supported build; the message names the supported versions |
-| 4 | the adapter could not be loaded, a target was not found, or the adapter had a fault while the client ran |
+| 4 | the adapter could not be loaded, a target was not found, or the adapter had to stop while the client ran |
 | 5 | the client crashed |
+
+### Hooks, and what happens when the adapter stops
+
+Every hook has to say what it is. There is no default: a hook that does not say it stops the start.
+
+| Hook | For | Once the adapter is off |
+|---|---|---|
+| `OAN_GATE` | what connects, logs in, contacts the client's own servers, or reads or writes the account saved in the client | stays closed: calls go to a refusal, never to the client's own function |
+| `OAN_PASS` | everything else | back to the original function |
+| a dialog with `gate` set (`ui.h`) | windows in which someone could type an account | does not open; an open one closes |
 
 A fault in the adapter's own code does not take the client down. The adapter turns itself off for good and
 the session ends, but the client does not become the original program again: the user started it for openfsd,
-and its own Connect button would log in to another network with the account saved there. So nothing connects
-any more in that window, the saved account is neither read nor written, and the client's own window for
-connecting does not open, so that nobody types a password into it; who tries is told to close the window and
-start again from the openfsd app. Everything else in the client goes on, the log file and
-`status.json` say what happened, and the exit code is 4 when the client ends. Each hook therefore has to say
-whether it is a *gate* (stays closed) or a *pass* (may go back to the original function); there is no default.
-Another plug-in in the client can take a hook out again without any error, so the adapter looks once a second
-whether they are all there. When a gate is gone it ends the client at once; for any other hook it turns itself
-off. Both name the hook in the log file and in what the user reads, so a report from a user says which one.
+and its own Connect button would log in to another network with the account saved there. Who tries to connect
+is told to close the window and start again from the openfsd app. Everything else in the client goes on, the
+log file and `status.json` say what happened, and the exit code is 4 when the client ends.
+
+Something else in the client, such as a plug-in, can take a hook out again without any error. The adapter
+looks once a second:
+
+| Found | The adapter |
+|---|---|
+| the client's own function in the place of a gate | ends the client at once |
+| the client's own function in the place of a pass | turns itself off |
+| another hook over ours, which may well go on to it | writes one line to the log, and goes on looking |
+
+In the first two cases the log file and what the user reads name the hook, so a report from a user says which
+one. Give hooks names that a user can read, such as "connect". Up to a second can pass before the look, and a
+pointer hooked at run time in memory of the client's own is not looked at.
+
 A change to a window that does not fit what is found there is logged and skipped.
+
+### Building and testing one
+
+A client's own part is a directory `ID/native/` with an `adapter.conf`, a `product.c` (the supported builds and
+where the client is installed) and the hooks with their code; the top of
+[`build.sh`](../adapters/native/build.sh) says what goes where.
+[`tests/sample/native`](../adapters/native/tests/sample/native) is a complete one, for a small client of our own.
 
 ```bash
 make adapters-native                                              # the generic part, x86 and x64
@@ -273,6 +342,10 @@ adapters/native/ci.sh                                             # all that can
 adapter for it, and `run.exe`, which goes through starts, hooks, faults, refusals, dialogs and ways to end. Copy
 the directory of one architecture to a Windows computer and start `run.exe` there. These tests use a stand-in for
 the adapter library and need no network.
+
+To see how a client behaves when its adapter fails, build with `build.sh --test-faults` and set
+`OPENFSD_TEST_FAULT` to `before-ready`, `online` or `after-logoff`. Such a build, and one with the stand-in
+(`--stub`), is marked, and the publishing scripts refuse it.
 
 ## .NET clients: the generic part
 
@@ -298,6 +371,12 @@ Each hook says what it is (`AdapterHost`):
 A gate that cannot be placed means that the client does not start. Once a second the adapter also looks whether
 all gates are still in place: a plug-in that uses the same hook library can take everyone's hooks away. The client
 is then closed at once, and the user is told why.
+
+The hook library is [Harmony](https://github.com/pardeike/Harmony), in a copy with a name of its own
+(`Openfsd.Harmony.dll`, made by [`harmony/`](../adapters/managed/harmony/Program.cs)). A plug-in of the client that
+brings a Harmony gets the one it brings, and the two work side by side, also on the same method. That is tested
+with Harmony 2.0.4 to 2.4.3. A plug-in with Harmony 1 cannot hook a method that the adapter hooks; it gets an
+exception, and the adapter's hook stays.
 
 ```bash
 adapters/managed/ci.sh        # build it and run what can be tested without Windows

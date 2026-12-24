@@ -6,19 +6,21 @@ bash script; it drives the `openfsd` binary, systemd, curl and SSH, and installs
 is missing.
 
 ```sh
-curl -fsSL https://github.com/renorris/openfsd/releases/latest/download/install.sh | sudo bash
-```
-
-A release's `install.sh` installs that release. To try the newest code before a release, take
-the script from a branch; with no release for the machine it offers to build from source:
-
-```sh
 curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
 ```
 
+This always works, whatever has been released. It installs the newest release; while there is none
+yet, the newest release candidate, or else the newest development build. A server that starts on one of
+those moves to the first release by itself. The script downloads the release, checks it, and then
+leaves the rest to the installer inside that release, so the two always fit. With no release for the
+machine's processor, it offers to build from source.
+
+To install one particular release, use the command in its
+[release notes](https://github.com/renorris/openfsd/releases), or `--version`.
+
 Supported: Linux with systemd on x86_64 or aarch64 (Debian 11+, Ubuntu 20.04+, Fedora, RHEL,
-Rocky and Alma 8+, openSUSE, Arch). On macOS and Windows, run `openfsd` directly or with Docker
-([configuration](configuration.md)).
+Rocky and Alma 8+, openSUSE, Arch). There is [a start file for Windows](#on-windows). On macOS, run `openfsd` directly or with
+Docker ([configuration](configuration.md)). Moving from an older server: [below](#moving-from-an-older-openfsd).
 
 ## What the installer does
 
@@ -48,7 +50,9 @@ Run again on a machine that has openfsd, it offers the console, an update or the
 | `--location TEXT` | the location shown in the server list |
 | `--legacy-fsd` | also accept classic FSD clients on TCP 6809, unencrypted. **[Officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)** |
 | `--demo N` | N demo aircraft fly around Dublin |
-| `--migrate DB` | bring over the users and settings of an older openfsd's database file |
+| `--migrate DB` | bring over the accounts and settings of this older openfsd's database (an older server on this machine is found by itself) |
+| `--fresh` | leave an older server on this machine alone |
+| `--no-legacy-fsd` | with an older server: close port 6809 at once |
 | `--version V` | install release V instead of the newest |
 | `--channel C` | `stable` (the default), `beta` or `dev`: which releases it installs and updates to (below) |
 | `--bundle FILE` | install from a bundle file (`make dist`) |
@@ -69,6 +73,7 @@ one is printed once.
 | `/etc/openfsd/openfsd.env` | server settings ([configuration](configuration.md)) |
 | `/etc/openfsd/history/` | the last 30 versions of `openfsd.env`, for undo |
 | `/etc/openfsd/openfsdctl.conf` | openfsdctl's own settings: update policy, HTTPS, status of the last check |
+| `/etc/openfsd/old-server*` | how the older server was running that this one replaced, for `legacy-rollback` |
 | `/etc/openfsd/fleet.conf` | the servers of the network (on every one of them) |
 | `/var/lib/openfsd/` | the database, the v2 key, backups, the cluster directory, `update-available` |
 | `/etc/systemd/system/openfsd.service` (+ `.d/10-openfsdctl.conf`) | the service, as the `openfsd` user |
@@ -125,46 +130,85 @@ it: `https://DOMAIN` on ports 80 and 443, with a certificate renewed by Caddy. o
 listens on `127.0.0.1:8000` and trusts Caddy's `X-Forwarded-For`. v2 clients are unaffected
 (they use UDP 6810 and pin the server's key).
 
+## On Windows
+
+Make a folder for the server, open PowerShell in it, and run:
+
+```powershell
+irm https://raw.githubusercontent.com/renorris/openfsd/dev/run-windows.bat -OutFile run-windows.bat; .\run-windows.bat
+```
+
+The first start gets the server program, `openfsd.exe`, from the newest release, checks it, and starts it.
+Windows asks whether openfsd may use the network: allow it, or nobody can connect. The window shows the
+administrator's password (once) and the join link for your users; the website is at `http://localhost:8000`.
+
+From then on, a double click on `run-windows.bat` starts the server. Everything it keeps is in that folder.
+Settings go after its name, for example `run-windows.bat --http :8080` ([all of them](configuration.md)).
+
+- **It does not update by itself.** For a newer version, stop the server, delete `openfsd.exe`, and start
+  `run-windows.bat` again.
+- **It is not a service.** It runs while its window is open, and does not start with Windows. Setting up a
+  service is [a few commands by hand](operations.md#windows-service).
+
 ## Moving from an older openfsd
 
-On the machine that runs the old server, run the installer. It looks for it:
+Every account comes over with its number, password, name and rating, and so do the server's settings. People
+who are signed in stay signed in. The old server is stopped, not deleted, and its database is only ever read.
 
-- Docker or Podman containers whose image or name contains `openfsd` (v1.0 ran
-  `openfsd_fsd` and `openfsd_web` with the database in the `sqlite` volume), and
-- `openfsd.db` in the usual places.
+| Your old server | What you do | The way back |
+|---|---|---|
+| **on Linux**, however it runs: Docker or Podman, services, or programs started by hand; with SQLite, PostgreSQL or MySQL | [one command](#on-linux) | one command |
+| **in Docker Compose**, and you want to stay with Docker (SQLite only) | [`git pull && docker compose up -d`](#staying-with-docker-compose) | put the old `docker-compose.yml` back |
+| **on Windows** | [start `run-windows.bat`](#an-old-server-on-windows) in its folder | rename two files |
+| **on another machine**, or you only have its database | [`openfsdctl migrate-legacy`](#from-another-machine) | the old server is not touched |
 
-If it finds one, the first question offers to bring its data over. It then copies the database
-(the original is only read), stops the old containers and sets them not to restart (they are not
-removed), imports every account (CID, password, names, ratings) and setting, including the token
-secret, so web sessions stay valid, and starts the new server on the same ports. FSD
-passwords keep working.
+### On Linux
 
-By hand, on any machine with the old database file:
-
-```sh
-sudo openfsdctl migrate-legacy /path/to/old/openfsd.db
-```
-
-PostgreSQL, MySQL and rqlite deployments export first, with the script the installer leaves in
-`/usr/local/share/openfsd`:
+On the machine the old server runs on:
 
 ```sh
-/usr/local/share/openfsd/legacy-export.sh postgres -h HOST -U USER openfsd > export.jsonl   # v1.0
-/usr/local/share/openfsd/legacy-export.sh mysql -h HOST -u USER -p openfsd > export.jsonl   # v0.1-alpha
-/usr/local/share/openfsd/legacy-export.sh rqlite http://HOST:4001 > export.db               # Go dev line
-sudo openfsdctl migrate-legacy export.jsonl
+curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
 ```
 
-`openfsdctl migrate-legacy` runs `openfsd migrate`, which can also be used directly:
+It looks for the old server and shows one screen: what it found, how many accounts, and the name, address and
+ports it takes over from it. Press Enter to move. That is the only question; `sudo bash -s -- --yes` after the
+pipe asks nothing at all. To change the name, the address or something else on the way, choose **Change
+something first**.
+
+It then
+
+1. tries the whole move with a copy, while the old server still runs;
+2. stops the old server and brings over its accounts and settings;
+3. starts the new server on the same ports, and checks that it answers;
+4. keeps the old server from starting again by itself.
+
+Your users are disconnected for a few seconds, and can then connect again as before.
+
+If a step fails, the old server is started again and everything is as it was; the reason is on the screen. The
+same happens when you press Ctrl-C or the connection to the machine is lost. After a power cut, run
+`sudo openfsdctl legacy-rollback`.
+
+Useful options, after `sudo bash -s --`:
+
+| Option | |
+|---|---|
+| `--migrate DATABASE` | use this database file, when there is more than one old server |
+| `--fresh` | leave the old server alone and start with no accounts (stop it yourself first: both use the same ports) |
+| `--no-legacy-fsd` | close port 6809 at once; nobody can connect until they have changed to the openfsd client |
+
+**To go back** to the old server, at any time:
 
 ```sh
-./openfsd migrate --db openfsd.db /path/to/old/openfsd.db      # --dry-run reports without writing
-docker compose run --rm -v openfsd_sqlite:/old:ro openfsd migrate /old/openfsd.db
+sudo openfsdctl legacy-rollback
 ```
 
-v0.1 kept separate web and FSD passwords; the FSD one is kept unless `--password web` is given.
-`openfsd migrate` also copies this release's databases between SQLite and PostgreSQL
-([storage](storage.md)).
+It runs again as it did before the move. What changed since the move, such as new accounts and passwords, stays
+with the new server. `sudo openfsdctl install` moves over again.
+
+**When you are sure** you will not go back, the old server can go: its containers and volumes, its folder and
+service files, and in `/var/lib/openfsd` any file with `.old-server.` in its name. openfsdctl never deletes these.
+
+### Port 6809 after the move
 
 The port your users connect to today, 6809, stays open after the move, so that nobody is cut off.
 Connecting that way is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)** from this version
@@ -174,6 +218,88 @@ on: it is unencrypted, there is no help with it, and it may go away in any relea
 ```sh
 sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809
 ```
+
+`sudo openfsdctl` shows on its first screen how many people are still connected that way.
+
+### Version 0.1
+
+Version 0.1 (with MySQL) had two passwords for each account: one for the website, and an "FSD password" for the
+pilot or controller client. The new server has one. The FSD password is kept, so clients go on working, and it
+now opens the website too. Tell your members, for example:
+
+> Our server was updated. On its website, please sign in with your CID and the password you use in your pilot or
+> controller client. The separate website password no longer works. Nothing else changes for you.
+
+### Staying with Docker Compose
+
+In the folder you started the old server from:
+
+```sh
+git pull && docker compose up -d
+```
+
+The first start copies the accounts and settings out of the old volume into a new one, and then runs the new
+server in place of the two old containers. Later starts copy nothing. When there is no image to download, Docker
+builds it from the folder, which takes some minutes; the old server runs until that is done. To go back, or to
+update later, see the top of
+[`docker-compose.yml`](https://github.com/renorris/openfsd/blob/dev/docker-compose.yml).
+
+If you changed the old `docker-compose.yml`, `git pull` stops and says so. Note your changes, run
+`git checkout docker-compose.yml`, and try again. The old names for the ports and the timeout still work
+([configuration](configuration.md#settings-of-an-older-openfsd)). With PostgreSQL or MySQL, use
+[the command for Linux](#on-linux).
+
+### An old server on Windows
+
+1. Stop the old server: close its window.
+2. Open PowerShell in its folder (the one with `openfsd.db`) and run the command under [On Windows](#on-windows).
+   After a `git pull` or with a fresh download of openfsd, a double click on the new `run-windows.bat` does the same.
+
+The new server converts `openfsd.db`, says so, and keeps the old file next to it, unchanged, as
+`openfsd-old-server.db`. If the old server still runs, it stops and tells you.
+
+The port your users connect to today, 6809, stays open after the move, so that nobody is cut off.
+Connecting that way is **[officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported)** from this version
+on: it is unencrypted, there is no help with it, and it may go away in any release. Move your users to the
+[openfsd client](client.md), then close the port with this option, from then on at every start (a shortcut to
+`run-windows.bat` can hold it):
+
+```powershell
+.\run-windows.bat --fsd-legacy 127.0.0.1:6809
+```
+
+To go back: stop the new server, move `openfsd.db` and the files that start with `openfsd.db-` somewhere else,
+take `-old-server` out of the names of the old ones, and start the old server.
+
+The server does the same on every system when `--db` names an older openfsd's database. It never does it while
+the old server runs, and it never changes the old file.
+
+### From another machine
+
+Install the new server first, then give it the old server's data. It takes a copy of the old `openfsd.db`, the
+address of a PostgreSQL database (it asks for the password), or an export:
+
+```sh
+sudo openfsdctl migrate-legacy /path/to/old/openfsd.db
+sudo openfsdctl migrate-legacy postgres://USER@HOST/openfsd
+sudo openfsdctl migrate-legacy export.jsonl
+```
+
+The accounts and settings replace those of the new server, which keeps its own address. Its database from before
+stays in `/var/lib/openfsd` with `.before-import.` in its name. Copy an old `openfsd.db` only while the old server
+is stopped, together with `openfsd.db-wal` if there is one: that file holds the latest changes.
+
+An export can be made on any machine that reaches the old database, with a script that comes with the server:
+
+```sh
+/usr/local/share/openfsd/legacy-export.sh postgres -h HOST -U USER openfsd > export.jsonl   # version 1.0
+/usr/local/share/openfsd/legacy-export.sh mysql -h HOST -u USER -p openfsd > export.jsonl   # version 0.1
+/usr/local/share/openfsd/legacy-export.sh rqlite http://HOST:4001 > export.db               # development versions
+```
+
+Without openfsdctl, `openfsd migrate --db openfsd.db SOURCE` does the import (`--dry-run` only reports,
+`--password web` keeps version 0.1's website passwords instead). It also copies this version's databases between
+SQLite and PostgreSQL ([storage](storage.md)).
 
 ## Networks of servers
 

@@ -6,7 +6,10 @@
 #
 # Install (Linux, as a user with sudo, or as root):
 #
-#   curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
+#
+# That address always answers. It installs the newest release; before the first one, the newest release candidate or
+# development build; and it leaves the installing to the installer inside that release (ins_hand_over).
 #
 # The same file is installed as /usr/local/bin/openfsdctl. Run `sudo openfsdctl` for
 # the console (settings, users, clients online, logs, backups, updates, and the
@@ -78,6 +81,25 @@ log() {
     if [ -w "$(dirname "$LOGF")" ] || [ -w "$LOGF" ]; then printf '%s\n' "$line" >>"$LOGF" 2>/dev/null; fi
     if [ "${UI_ACTIVE:-0}" != 1 ] && [ "${QUIET:-0}" != 1 ]; then printf '%s\n' "$*" >&2; fi
     return 0
+}
+
+# $RUN: this run's working files. Some are secrets (an older server's accounts and its database's password, the first
+# administrator's password), so they go when the script ends, and what a killed one left goes the next time.
+run_dir() { # [new]
+    local d pid
+    [ "${1:-}" = new ] && run_clean
+    [ -z "${RUN:-}" ] || return 0
+    for d in /tmp/openfsdctl-run.*; do
+        pid=${d#/tmp/openfsdctl-run.} pid=${pid%%.*}
+        [ -d /proc/self ] && [ -O "$d" ] && [ ! -d "/proc/$pid" ] && rm -rf "$d"
+    done
+    RUN=$(mktemp -d "/tmp/openfsdctl-run.$$.XXXXXX") || die "cannot write to /tmp"
+}
+run_clean() {
+    case ${RUN:-} in
+    /tmp/openfsdctl-run.*) rm -rf "$RUN" 2>/dev/null || as_root rm -rf "$RUN" 2>/dev/null ;; # root_fn's are root's
+    esac
+    unset RUN
 }
 
 die() {
@@ -1831,7 +1853,7 @@ legacy_scan() {
     local n k v f
     declare -gA LG=()
     LG_N=0
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     while IFS=$'\t' read -r n k v; do
         printf -v v '%b' "$v"
         LG["$n|$k"]=$v
@@ -2028,8 +2050,15 @@ dsn_pg_key() {
 # container, or a client in a container on its network. The password goes
 # through files only root can read and the environment, never an argument.
 legacy_export() {
-    local n=$1 out=$2 src=${LG["$1|src"]} ef host port eng='' via='' net c img tool err
-    ef=$(mktemp "$RUN/dbenv.XXXXXX") && err=$(mktemp "$RUN/err.XXXXXX") || return 1
+    local d rc
+    d=$(mktemp -d "$RUN/db.XXXXXX") || return 1
+    legacy_export_with "$1" "$2" "$d/env" "$d/err"
+    rc=$?
+    rm -rf "$d"
+    return $rc
+}
+legacy_export_with() { # N OUT ENVFILE ERRFILE
+    local n=$1 out=$2 ef=$3 err=$4 src=${LG["$1|src"]} host port eng='' via='' net c img tool
     if [ "$src" = postgres ]; then
         tool=psql img=docker.io/library/postgres:17-alpine
         dsn_pg_env "${LG["$n|dsn"]}" >"$ef" || { log "cannot make out the old server's DATABASE_SOURCE_NAME (its form, not shown here)"; return 1; }
@@ -3349,7 +3378,7 @@ fs_edges_relink() {
 # core group; the group must exist: see fleet_make_group).
 fleet_add() {
     local t=$1 n=$2 role=$3 host=$4 region=$5 caddr=${6:-} id
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     steps_reset
     step_add "Connect to $t" fs_connect "$t"
     step_add "Install openfsd $(fleet_version) on $n" fs_install "$t" "$n"
@@ -3432,7 +3461,7 @@ fs_cluster_firewall() { # TARGET_OR_NAME CADDR: open the cluster port on every m
 # the group is seeded from the server's database (a backup is taken first).
 fleet_make_group() {
     local cid=$1 a1=$2 t2=$3 n2=$4 a2=$5 h2=$6 t3=$7 n3=$8 a3=$9 h3=${10} r3=${11:-voter} me
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     me=$(fleet_self)
     steps_reset
     step_add "Connect to $t2 and $t3" fs_connect2 "$t2" "$t3"
@@ -3525,7 +3554,7 @@ fs_group_firewall() {
 # fleet_remove_node NAME: take a node out of the network (its files stay).
 fleet_remove_node() {
     local n=$1 role cnode
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     role=$(fleet_field "$n" 3)
     cnode=$(fleet_field "$n" 7)
     steps_reset
@@ -3585,7 +3614,7 @@ fleet_rolling_order() {
 # node is rolled back by itself).
 fleet_update() {
     local v=$1 n
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     fleet_refresh
     steps_reset
     for n in $(fleet_rolling_order); do
@@ -3617,7 +3646,7 @@ fs_settle() { sleep "${SETTLE_SECONDS:-20}"; node_ctl "$1" health; }
 
 fleet_restart() {
     local n
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     fleet_refresh
     steps_reset
     for n in $(fleet_rolling_order); do
@@ -3629,7 +3658,7 @@ fleet_restart() {
 # fleet_set_all KEY VALUE: one setting on every node, rolling.
 fleet_set_all() {
     local n
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     fleet_refresh
     steps_reset
     for n in $(fleet_rolling_order); do step_add "$n: $1" node_ctl "$n" set "$1=$2"; done
@@ -3650,8 +3679,8 @@ catalog() {
 OPENFSD_V2_PUBLIC_HOST|Network|text|Public address|The name or IP address clients connect to; it is part of the join link.
 OPENFSD_V2_LISTEN|Network|addr|v2 listen address|Encrypted v2 protocol (UDP). Default 0.0.0.0:6810; off disables it.
 OPENFSD_HTTP_ADDR|Network|addr|Web listen address|Website and API. Default :8000; empty disables it. 127.0.0.1:8000 behind a reverse proxy.
-OPENFSD_FSD_LEGACY|Network|addrs|Classic FSD listen address|Plaintext FSD for unmodified clients: 127.0.0.1:6809 (this machine only, the default of a new server), 0.0.0.0:6809 (everyone, the default after moving from an older openfsd; passwords travel unencrypted) or off. Several with commas between them.
-OPENFSD_FSD_ADDR|Network|addr|Classic FSD address (old name)|The same as the classic FSD listen address; kept for older setups.
+OPENFSD_FSD_LEGACY|Network|addrs|Classic FSD listen address (officially unsupported)|Plaintext FSD for unmodified clients. Officially unsupported: unencrypted, no help with it, and it may go away in any release (docs/v2-server.md). 127.0.0.1:6809: this machine only, the default of a new server. 0.0.0.0:6809: everyone, the default after moving from an older openfsd, until your users have changed over. off: nobody. Several addresses with commas between them.
+OPENFSD_FSD_ADDR|Network|addr|Classic FSD address (old name)|The same as the classic FSD listen address, officially unsupported like it; kept for older setups.
 OPENFSD_TRUSTED_PROXY|Network|text|Trusted reverse proxy|The address of a reverse proxy whose X-Forwarded-For is believed (127.0.0.1 with HTTPS through Caddy).
 OPENFSD_P2P|Network|onoff|Peer to peer|Server-vetted direct links between nearby pilots who both opt in (default off; not yet reviewed by outside security experts).
 OPENFSD_P2P_RANGE_NM|Network|text|Peer-to-peer range (nm)|Pilots closer than this may peer (default 5, 0.5 to 50).
@@ -3664,10 +3693,10 @@ OPENFSD_V2_MAX_SESSIONS|Limits|int|v2 sessions in total|More logins are refused 
 OPENFSD_V2_MAX_PER_IP|Limits|int|v2 sessions per address|Raise for events where many users share one address (default 16).
 OPENFSD_V2_LOGINS_PER_MIN|Limits|int|v2 logins per address per minute|Also the burst (default 10). 0 lifts every per-address limit: load tests only.
 OPENFSD_V2_HANDSHAKES_PER_S|Limits|int|New v2 connections per second|For everyone together, so a reconnect storm cannot starve the sessions already up (default 500 per handshake thread).
-OPENFSD_FSD_MAX_CLIENTS|Limits|int|Classic FSD connections in total|Default 1024.
-OPENFSD_FSD_MAX_PER_IP|Limits|int|Classic FSD connections per address|Default 16 (IPv6 per /64).
-OPENFSD_FSD_LOGINS_PER_MIN|Limits|int|Classic FSD logins per address per minute|Default 10.
-OPENFSD_FSD_IDLE_TIMEOUT|Limits|dur|Classic FSD idle time|A client that sends nothing for this long is disconnected (default 5m, 30s to 1d).
+OPENFSD_FSD_MAX_CLIENTS|Limits|int|Classic FSD connections in total|Default 1024. Connecting this way is officially unsupported.
+OPENFSD_FSD_MAX_PER_IP|Limits|int|Classic FSD connections per address|Default 16 (IPv6 per /64). Connecting this way is officially unsupported.
+OPENFSD_FSD_LOGINS_PER_MIN|Limits|int|Classic FSD logins per address per minute|Default 10. Connecting this way is officially unsupported.
+OPENFSD_FSD_IDLE_TIMEOUT|Limits|dur|Classic FSD idle time|A client that sends nothing for this long is disconnected (default 5m, 30s to 1d). Connecting this way is officially unsupported.
 OPENFSD_AUTH_QUEUE|Limits|int|Password checks waiting|More logins are refused as busy (default 256).
 OPENFSD_FSD_FLUSH_MS|Performance|int|Write batching (ms)|Relayed positions wait up to this long to share one write per client (default 25; 0 writes at once).
 OPENFSD_FSD_FLUSH_LEADING|Performance|01|Leading write|1: a client written nothing for that long gets its next line at once (default 1).
@@ -3914,6 +3943,8 @@ openfsdctl: install and manage openfsd servers (docs/install.md)
                      [--legacy-fsd | --no-legacy-fsd] [--demo N] [--channel C]
                      [--version V | --bundle F | --source DIR|REF] [--migrate DATABASE | --fresh]
                      [--no-start] [--no-firewall] [--no-auto-update]
+                     (--legacy-fsd opens port 6809 to classic clients: OFFICIALLY UNSUPPORTED, unencrypted;
+                     docs/v2-server.md. A move from an older server keeps it open until you close it.)
   openfsdctl setup               run the setup questions again
   openfsdctl status | facts | health | version | link | key
   openfsdctl get KEY | set [--no-restart] KEY=VALUE... | unset KEY...
@@ -3979,6 +4010,7 @@ v_domain() {
 
 # Answers not given yet get their defaults: the older server's own, when one
 # is replaced (W_MIGRATE: its index in LG), else this machine's.
+fsd_port_list() { printf '%s' "$W_FSD" | sed 's/[^,]*://g; s/,/, /g'; }
 wiz_where() { # N: where that server's data is, for people
     case ${LG["$1|src"]} in
     postgres) printf 'its PostgreSQL database' ;;
@@ -3987,26 +4019,25 @@ wiz_where() { # N: where that server's data is, for people
     esac
 }
 wiz_move_text() { # what was found, and what the new server will do with it
-    local n=$W_MIGRATE new fwk ports
+    local n=$W_MIGRATE new fwk
     printf 'Found: %s, with %s account%s.\n' "${LG["$n|title"]}" "${LG["$n|accounts"]}" "$([ "${LG["$n|accounts"]}" = 1 ] || echo s)"
     if [ "${LG["$n|src"]}" = mysql ]; then
-        echo "Kept: every account with its number, rating and FSD password, which now opens the website too (version 0.1 had a second one for that)."
+        echo "Kept: every account. Its FSD password now opens the website too."
     else
         echo "Kept: every account with its number, password and rating, and the settings."
     fi
     printf 'Server name: %s%s\n' "$W_NAME" "$([ -n "${LG["$n|ident"]:-}" ] || echo " (the old server had none)")"
     printf 'Address: %s%s, website %s\n' "$W_HOST" "$([ -n "${LG["$n|host"]:-}" ] || echo " (this machine's: the old server had none set)")" "$(web_url)"
-    ports=$(printf '%s' "$W_FSD" | sed 's/[^,]*://g; s/,/, /g')
     if [ "$W_LEGACY" = 1 ]; then
-        echo "Clients: port $ports stays open: the clients people have go on unchanged."
+        echo "Clients: port $(fsd_port_list) stays open, so nobody is cut off today. Connecting there is officially unsupported (unencrypted, and may go away in any release): move people to the openfsd client, then close it."
     else
         echo "Clients: encrypted only. The clients people have now CANNOT connect any more."
     fi
-    new=", encrypted connections (UDP 6810)"
+    new=", encryption (UDP 6810)"
     [ "$W_BACKUPS" = 1 ] && new+=", a backup every 6 hours"
     [ "$W_AUTOUPD" = 1 ] && new+=", automatic updates"
     fwk=$(fw_kind)
-    [ "$W_FIREWALL" = 1 ] && [ "$fwk" != none ] && new+=", the ports it needs opened in $fwk"
+    [ "$W_FIREWALL" = 1 ] && [ "$fwk" != none ] && new+=", its ports opened in $fwk"
     [ "$W_HTTPS" = caddy ] && new+=", HTTPS for $W_DOMAIN with a free certificate"
     echo "New: ${new#, }."
 }
@@ -4184,12 +4215,12 @@ wizard() { # [welcome]
             ;;
         3)
             menu_reset
-            menu_add 0 "Encrypted only (recommended)" "Pilots and controllers use the openfsd client: everything is encrypted and their sessions survive restarts and network changes. On Windows it starts the client they already have."
-            menu_add 1 "Also open the classic port (officially unsupported)" "vPilot, xPilot, VRC and vatSys without the openfsd client, on port 6809 as before. Their passwords and traffic cross the internet unencrypted, there is no help with it, and it may go away in any release."
+            menu_add 0 "Encrypted only (recommended)" "Pilots and controllers use the openfsd client: everything is encrypted, and their sessions survive restarts and network changes."
+            menu_add 1 "Also let classic clients connect directly (officially unsupported)" "Opens port ${W_FSD##*:} to the network. Unencrypted: anyone on the way can read passwords. There is no help with it, and it may go away in any release."
             if [ -n "$W_MIGRATE" ]; then
                 # the other way round: closing it cuts off everyone the old server has
                 menu_reset
-                menu_add 1 "Everyone goes on as before (recommended)" "Port $(printf '%s' "$W_FSD" | sed 's/[^,]*://g; s/,/, /g') stays open for the clients your users have, unchanged; new clients can connect encrypted. Passwords on the old port travel unencrypted, as they always did. Close it later with: sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809"
+                menu_add 1 "Keep the old port open for now" "Port $(fsd_port_list) stays open so that nobody is cut off today. Connecting that way is officially unsupported: it is unencrypted and may go away in any release. Move people to the openfsd client, then close it: sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809"
                 menu_add 0 "Encrypted only" "The clients your users have now cannot connect any more until each of them has changed over."
                 ans="Your old server's users connect directly."
             else
@@ -4241,7 +4272,7 @@ wizard() { # [welcome]
             menu_add quit "Quit without changing anything" ""
             local summary
             summary="Server name: $W_NAME"$'\n'"Address: $W_HOST"$'\n'"Website: $(web_url)"
-            summary+=$'\n'"Clients: $([ "$W_LEGACY" = 1 ] && echo "encrypted (UDP 6810) and classic FSD ($W_FSD, unencrypted)" || echo "encrypted (UDP 6810)")"
+            summary+=$'\n'"Clients: $([ "$W_LEGACY" = 1 ] && echo "encrypted (UDP 6810), and the old FSD port ($W_FSD: officially unsupported, unencrypted)" || echo "encrypted (UDP 6810)")"
             [ -n "$W_MIGRATE" ] && summary+=$'\n'"Accounts: all ${LG["$W_MIGRATE|accounts"]} of the old server, which is $([ "${LG["$W_MIGRATE|active"]}" = 1 ] && echo "stopped for the change (under a minute), started again if anything fails, and ")not deleted"
             [ -z "$W_MIGRATE" ] && summary+=$'\n'"Administrator: CID 1, $([ -n "$W_ADMIN_PW" ] && echo "the password you chose" || echo "a random password shown at the end")"
             summary+=$'\n'"Backups $([ "$W_BACKUPS" = 1 ] && echo on || echo off), updates $([ "$W_AUTOUPD" = 1 ] && echo automatic || echo manual), firewall $([ "$W_FIREWALL" = 1 ] && echo opened || echo "not changed"), demo traffic $([ "$W_DEMO" != 0 ] && echo on || echo off)"
@@ -4255,7 +4286,7 @@ wizard() { # [welcome]
 # setup_apply: carry out W_* (steps). When an older server is replaced, everything that can go wrong is tried while
 # it still runs, and whatever goes wrong after that brings it back.
 setup_apply() {
-    : "${RUN:=$(mktemp -d)}"
+    run_dir
     rm -f "$RUN/old-stopped"
     trap 'exit 130' PIPE # so that the EXIT trap puts things back when nobody reads our output any more
     steps_reset
@@ -4444,9 +4475,11 @@ setup_summary_text() {
     printf '  %-16s %s\n' "Join link" "${C_B}${link:-starting…}${C_0}"
     printf '  %-16s %s\n' "" "${C_D}users paste this into the openfsd client${C_0}"
     if [ "$W_LEGACY" = 1 ]; then
-        printf '  %-16s %s\n' "Classic clients" "server $W_HOST, port $(printf '%s' "$W_FSD" | sed 's/[^,]*://g; s/,/, /g') (unencrypted)"
-        [ -n "$W_MIGRATE" ] && printf '  %-16s %s\n' "" "${C_D}your users' clients work unchanged. To close it once nobody needs it:${C_0}" \
-            "" "${C_D}sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809${C_0}"
+        printf '  %-16s %s\n' "Old FSD port" "$(fsd_port_list) $([ -n "$W_MIGRATE" ] && echo "stays open, so nobody is cut off today" || echo "is open to the network")" \
+            "" "${C_WARN}Connecting there is officially unsupported${C_0}: it is unencrypted, there is no" \
+            "" "help with it, and it may go away in any release. Move your users to the" \
+            "" "openfsd client, then close it:" \
+            "" "${C_ACC}sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809${C_0}"
     fi
     printf '  %-16s %s\n' "Open ports" "${ports# }"
     printf '  %-16s %s\n' "" "${C_D}also in your cloud provider's firewall, if it has one${C_0}"
@@ -4460,7 +4493,8 @@ setup_summary_text() {
 
 cmd_setup() { # the interactive setup on an installed node
     ui_start || die "the setup needs a terminal; see openfsdctl help for flags"
-    if ! root_fn legacy_settle >"${RUN:=$(mktemp -d)}/settle" 2>&1; then ui_stop; cat "$RUN/settle"; return 1; fi
+    run_dir
+    if ! root_fn legacy_settle >"$RUN/settle" 2>&1; then ui_stop; cat "$RUN/settle"; return 1; fi
     if ! wizard welcome; then ui_stop; echo "Nothing was changed."; return 1; fi
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
     if setup_apply; then
@@ -4478,6 +4512,15 @@ cmd_setup() { # the interactive setup on an installed node
 # The console
 # ----------------------------------------------------------------------------
 
+# While classic clients can connect from the network: one line for the console's first screen
+old_port_note() {
+    local ports n
+    ports=$(fsd_public_ports | paste -sd, -)
+    [ -n "$ports" ] || return 0
+    n=$(curl -s -m 2 -H @<(printf 'Authorization: Bearer %s\n' "$(env_or OPENFSD_METRICS_TOKEN "")") "$(http_base)/metrics" 2>/dev/null | sed -n 's/^openfsd_fsd_connections \([0-9]*\).*/\1/p')
+    printf 'Port %s is open to classic clients%s. That is officially unsupported: unencrypted, and it may go away in any release. Close it: %s' \
+        "$ports" "${n:+ ($n connected now)}" "sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809"
+}
 hdr_refresh() {
     local net me st
     net=$(fleet_network)
@@ -4902,7 +4945,7 @@ scr_node() {
         backup) scr_apply "Back up $n" node_ctl "$n" backup ;;
         remove)
             ui_confirm "Remove $n?" "It stops serving and leaves the network; its files stay on the machine. Clients on it move to the other servers." no "Remove" "Keep" || continue
-            RUN=$(mktemp -d)
+            run_dir new
             fleet_remove_node "$n" && { ui_msg "Removed" "$n left the network." ok; return; }
             ;;
         esac
@@ -4941,7 +4984,7 @@ scr_add_server() {
         caddr=$REPLY
     fi
     ui_confirm "Add $name?" "$t becomes $role '$name' at $host. openfsd $(fleet_version) is installed there$([ "$role" = edge ] || [ "$role" = relay ] && echo ", and the core restarts once (one server at a time) to accept it")." yes "Add it" "Cancel" || return
-    RUN=$(mktemp -d)
+    run_dir new
     if fleet_add "$t" "$name" "$role" "$host" "$region" "$caddr"; then
         ui_msg "$name added" "$name is part of the network and healthy." ok
     fi
@@ -4978,7 +5021,7 @@ scr_make_group() {
     h3=$ip
     if [ "$r3" = voter ]; then ui_input "Third member: public address" "" "$ip" "" v_host || return; h3=$REPLY; fi
     ui_confirm "Make the core redundant?" "Group '$cid': this server ($a1), $n2 ($a2), $n3 ($a3, $r3). This server restarts once as member 1; a backup is taken first." yes "Go" "Cancel" || return
-    RUN=$(mktemp -d)
+    run_dir new
     fleet_make_group "$cid" "$a1" "$t2" "$n2" "$a2" "$h2" "$t3" "$n3" "$a3" "$h3" "$r3" && ui_msg "Redundant" "The core is a group of three. Any one member can fail without taking the network down." ok
 }
 
@@ -5000,7 +5043,7 @@ scr_fleet_update() {
     if [ "$(fleet_self)" != "" ] && [ "$latest" != "$(bin_version)" ]; then
         :
     fi
-    RUN=$(mktemp -d)
+    run_dir new
     fleet_update "$latest" && ui_msg "Updated" "Every server runs $latest." ok
 }
 
@@ -5023,7 +5066,7 @@ scr_updates() {
             busy "Asking GitHub…"
             if latest=$(rel_pick "$cur" "$(conf_or CHANNEL stable)" 0); then
                 if [ "$(fleet_count)" -gt 1 ]; then
-                    ui_confirm "openfsd $latest is out" "Update every server of the network, one at a time?" yes "Update the network" "Not now" && { RUN=$(mktemp -d); fleet_update "$latest" && ui_msg "Updated" "Every server runs $latest." ok; }
+                    ui_confirm "openfsd $latest is out" "Update every server of the network, one at a time?" yes "Update the network" "Not now" && { run_dir new; fleet_update "$latest" && ui_msg "Updated" "Every server runs $latest." ok; }
                 else
                     ui_confirm "openfsd $latest is out" "Install it now? The server restarts (clients resume) and goes back to $cur by itself if $latest does not come up healthy." yes "Update now" "Not now" && scr_apply "Update to $latest" cmd_update --version "$latest"
                 fi
@@ -5077,7 +5120,7 @@ scr_share() {
         "Pilots and controllers paste it into the openfsd client, or click" "\"Join this network\" on the website." "")
     case $(env_or OPENFSD_FSD_LEGACY 127.0.0.1:6809) in
     127.* | off | "") ;;
-    *) VIEW_LINES+=("${C_B}Classic clients${C_0} (unencrypted, officially unsupported)" "  server $host, port 6809" "") ;;
+    *) VIEW_LINES+=("${C_B}Classic clients${C_0} (officially unsupported, unencrypted)" "  server $host, port $(fsd_public_ports | paste -sd, -). It may go away in any release: move people to" "  the openfsd client, then close it: sudo openfsdctl set OPENFSD_FSD_LEGACY=127.0.0.1:6809" "") ;;
     esac
     VIEW_LINES+=("${C_B}Ports to open${C_0}" "  ${ports# }")
     ui_view "Share"
@@ -5086,7 +5129,7 @@ scr_share() {
 console() {
     ui_start || die "the console needs a terminal (try: openfsdctl help)"
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
-    RUN=${RUN:-$(mktemp -d)}
+    run_dir
     while :; do
         hdr_refresh
         menu_reset
@@ -5102,7 +5145,7 @@ console() {
         menu_add share "Join link and ports" "What to give your users."
         menu_add setup "Run the setup again" "The questions from the first install."
         menu_add quit "Quit"
-        ui_menu "Home" "" "${LAST_HOME:-overview}" || break
+        ui_menu "Home" "$(old_port_note)" "${LAST_HOME:-overview}" || break
         LAST_HOME=$REPLY_KEY
         case $REPLY_KEY in
         overview) scr_overview ;;
@@ -5181,8 +5224,49 @@ ins_name() {
     printf '%s\n' "$n" | as_root tee "$ETC/node-name" >/dev/null
 }
 
+# This script may be newer than the release it downloaded (the one-line command takes it from a branch), and the two
+# are made for each other: the release's own installer goes on, with the same options.
+ins_hand_over() { # ARG...
+    local b d v
+    b=$(cat "$RUN/bundle" 2>/dev/null)
+    [ -z "$I_BUNDLE$I_SOURCE" ] && [ -n "$b" ] && [ -z "${OPENFSDCTL_HANDED_OVER:-}" ] || return 0
+    d=$(mktemp -d /tmp/openfsd-installer.XXXXXX) || return 0
+    if as_root tar -xzOf "$b" openfsd/install.sh >"$d/install.sh" && bash -n "$d/install.sh" 2>/dev/null; then
+        v=$(sed -n 's/^    CTL_VERSION="\(.*\)".*/\1/p' "$d/install.sh")
+        if [ "$v" != "$CTL_VERSION" ]; then
+            ui_stop
+            ins_fits "$d/install.sh" "${v:-this release}" "$@" || { rm -rf "$d"; die "nothing was changed"; }
+            log "going on with the installer of openfsd ${v:-this release}"
+            export OPENFSDCTL_HANDED_OVER=$d RUN_LOG
+            run_clean
+            exec bash "$d/install.sh" install "$@" --bundle "$b"
+        fi
+    fi
+    rm -rf "$d"
+}
+# Can the installer in FILE, of release VERSION, do what is asked of it here? Says what it cannot.
+ins_fits() { # FILE VERSION ARG...
+    local f=$1 v=$2 a known
+    shift 2
+    known=$(sed -n '/^cmd_install() {/,/^}/p' "$f")
+    for a in "$@"; do
+        case $a in --*) ;; *) continue ;; esac
+        grep -qE -- "^ *([a-z-]+ \| )*$a( \| [a-z-]+)*\)" <<<"$known" && continue
+        log "openfsd $v does not have $a yet; it comes with a later release"
+        return 1
+    done
+    # the first installers could lose an older server's accounts when something went wrong half-way
+    grep -q '^legacy_settle()' "$f" && return 0
+    legacy_scan
+    [ "$LG_N" = 0 ] && [ -z "${W_MIGRATE_ARG:-}" ] && return 0
+    log "an older openfsd server is on this machine (${LG["0|title"]:-$W_MIGRATE_ARG}), and openfsd $v, the newest release, cannot move it over safely yet. The next release can: run this command again when it is out"
+    return 1
+}
 cmd_install() {
     local nostart=0 noconsole=0
+    local -a given=("$@")
+    # the copy we were started from is not needed any more: bash has read all of it
+    case ${OPENFSDCTL_HANDED_OVER:-} in /tmp/openfsd-installer.*) rm -rf "$OPENFSDCTL_HANDED_OVER" ;; esac
     I_BUNDLE='' I_SOURCE='' I_VERSION='' I_NAME='' I_ALLOW_SOURCE=0 I_CHANNEL=''
     W_FIREWALL=1 W_AUTOUPD=1
     while [ $# -gt 0 ]; do
@@ -5223,7 +5307,7 @@ cmd_install() {
 This installer sets up Linux servers. On $OS:
   - Docker:      docker compose up -d   (in a checkout of $REPO)
   - From source: make && ./openfsd       (see docs/install.md)
-  - The openfsd client and link: https://github.com/$REPO/releases
+  - The openfsd client: https://github.com/$REPO/releases
 MSG
         return 1
     fi
@@ -5231,7 +5315,7 @@ MSG
     need_root
     ui_open || true
     [ "$noconsole" = 1 ] && UI_TTY=0
-    RUN=${RUN:-$(mktemp -d)}
+    run_dir
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsd-install.XXXXXX)}
     [ "$UI_TTY" = 1 ] && ui_start
 
@@ -5257,8 +5341,6 @@ MSG
     else
         if [ -n "$I_BUNDLE" ]; then step_add "Check the bundle $(basename "$I_BUNDLE")" ins_get_bundle; else step_add "Download openfsd ${I_VERSION:-(latest release)} for $ARCH and check it" ins_get_bundle; fi
     fi
-    step_add "Install the server and its service" ins_install
-    step_add "Name this server" ins_name
     if ! steps_run "Installing openfsd" "On $OS_NAME ($ARCH)."; then
         if [ -z "$I_SOURCE" ] && [ -z "$I_BUNDLE" ] && ! installed; then
             local build=0
@@ -5271,8 +5353,6 @@ MSG
                 I_SOURCE=$REF
                 steps_reset
                 step_add "Build openfsd from source ($REF)" ins_get_bundle
-                step_add "Install the server and its service" ins_install
-                step_add "Name this server" ins_name
                 steps_run "Installing openfsd" "Building from source." || { ui_stop; die "installation failed; see $RUN_LOG"; }
             else
                 ui_stop
@@ -5283,6 +5363,11 @@ MSG
             die "installation failed; see $RUN_LOG"
         fi
     fi
+    ins_hand_over "${given[@]}"
+    steps_reset
+    step_add "Install the server and its service" ins_install
+    step_add "Name this server" ins_name
+    steps_run "Installing openfsd" "On $OS_NAME ($ARCH)." || { ui_stop; die "installation failed; see $RUN_LOG"; }
     if [ "$nostart" = 1 ]; then ui_stop; log "installed (not started)"; return 0; fi
 
     if [ "$UI_TTY" = 1 ]; then
@@ -5338,10 +5423,10 @@ legacy_choose() {
 
 # migrate-legacy [DATABASE]: replace this server's accounts and settings with an older server's
 cmd_migrate_legacy() {
-    local n i
+    local n i k
     need_root
     installed || die "install the new server first: openfsdctl install (it finds the older one by itself)"
-    RUN=${RUN:-$(mktemp -d)}
+    run_dir
     RUN_LOG=${RUN_LOG:-$(mktemp /tmp/openfsdctl.XXXXXX)}
     root_fn legacy_settle || die "see above; nothing new was started"
     legacy_scan
@@ -5375,7 +5460,11 @@ cmd_migrate_legacy() {
     step_add "Start openfsd" cml_start
     step_add "Check that it answers" sa_answers
     step_add "Keep the old server from starting again" sa_old_retire
-    if steps_run "Moving over" "From ${LG["$n|title"]}"; then return 0; fi
+    if steps_run "Moving over" "From ${LG["$n|title"]}"; then
+        k=$(old_port_note)
+        [ -z "$k" ] || log "$k"
+        return 0
+    fi
     move_failed
     return 1
 }
@@ -5390,7 +5479,7 @@ cml_start() {
 cmd_legacy_rollback() {
     local a
     need_root
-    RUN=${RUN:-$(mktemp -d)}
+    run_dir
     as_root test -f "$OLDD/parts" || die "no older server was replaced on this machine (or it is back already)"
     if [ "${1:-}" != --yes ] && [ "${ASSUME_YES:-0}" != 1 ] && { exec 4<>/dev/tty; } 2>/dev/null; then
         printf 'Stop the new openfsd and start the old one again (%s)?\nEveryone online is disconnected. Accounts and passwords changed since the move stay with the new server. [y/N] ' "$(as_root cat "$OLDD/title")" >&4
@@ -5426,7 +5515,7 @@ cmd_auto_update_config() {
 cmd_fleet() {
     local sub=${1:-list}
     shift || true
-    RUN=${RUN:-$(mktemp -d)}
+    run_dir
     case $sub in
     list) fleet_nodes | awk -F'\t' 'BEGIN{printf "%-16s %-26s %-8s %-24s %-6s %s\n","NAME","SSH","ROLE","HOST","EDGE","MEMBER"} {printf "%-16s %-26s %-8s %-24s %-6s %s\n",$1,$2,$3,$4,$5,$7}' ;;
     status)
@@ -5479,8 +5568,9 @@ main() {
     [ -t 2 ] || { C_0='' C_B='' C_D='' C_ACC='' C_ACC2='' C_OK='' C_WARN='' C_ERR='' C_SEL=''; }
     shopt -s extglob
     W_MOVER=$$
+    unset RUN # ours, whatever the environment says: it is deleted at the end
     # a move from an older server that is cut short (Ctrl-C, a lost connection) brings that server back
-    trap 'ui_stop; legacy_undo' EXIT
+    trap 'ui_stop; legacy_undo; run_clean' EXIT
     trap 'ui_stop; exit 130' INT TERM HUP
     local cmd=${1:-}
     [ $# -gt 0 ] && shift

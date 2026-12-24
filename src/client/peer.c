@@ -442,6 +442,7 @@ int v2c_p2p_set(v2c *c, uint8_t mode, const char *group)
 }
 
 int v2c_p2p_offered(const v2c *c) { return c->p2p_offered; }
+const char *v2c_network_name(const v2c *c) { return c->network; }
 
 uint8_t v2c_p2p_mode(const v2c *c) { return c->p2p ? c->p2p->mode : V2_P2P_OFF; }
 
@@ -701,10 +702,7 @@ void v2c_p2p_frame(v2c *c, const v2_motion *truth, int uplinked, uint64_t now)
             v2_filter_set_demand(&p->f, &d);
         }
         if (p->newest_lost) {
-            v2_filter_params fp;
-            v2_filter_params_default(&fp);
-            v2_filter_init(&p->f, &fp);
-            v2_filter_set_demand(&p->f, &p->demand);
+            v2_filter_lost(&p->f);
             p->newest_lost = 0;
         }
         if (v2_filter_step(&p->f, truth, &out) == 0)

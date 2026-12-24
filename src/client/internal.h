@@ -9,7 +9,7 @@
 #include "core/buf.h"
 #include "transport/driver.h"
 
-#define SENT_RING 16u /* own states remembered for acks (discrete baseline) */
+#define SENT_RING 16u /* own states remembered for acks */
 
 #define V2C_NAMES 128u /* sessions out of view whose names are kept (at least V2_SESSION_NAMES) */
 
@@ -24,8 +24,8 @@ typedef struct {
 enum { C_IDLE, C_CONNECTING, C_LOGIN, C_ONLINE, C_WAIT, C_STOPPED };
 
 typedef struct {
-    uint16_t seq;
-    v2_discrete disc;
+    int used;
+    v2_motion m;
 } sent_rec;
 
 struct v2c {
@@ -41,6 +41,7 @@ struct v2c {
     tp_conn *conn;
     int state;
     int p2p_offered; /* the server's SERVER_INFO: 1, 0, or -1 before it came */
+    char network[V2_NETWORK_MAX + 1]; /* its name for the network, "" none (yet) */
     uint64_t session;
     uint8_t token[TP_MAX_RESUME];
     size_t token_len;

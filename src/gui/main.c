@@ -160,6 +160,9 @@ int main(int argc, char **argv)
         } else if (strcmp(a, "--sign-in") == 0) {
             o.sign_in = 1;
             takes = 0;
+        } else if (strcmp(a, "--look") == 0) {
+            o.look = 1;
+            takes = 0;
         } else if (v == NULL) {
             fprintf(stderr, "openfsd-client: %s needs a value\n", a);
             return 2;
@@ -249,6 +252,10 @@ int main(int argc, char **argv)
         fputs("openfsd-client: this needs --link and --cid\n", stderr);
         return 2;
     }
+    if (o.look && o.link == NULL) {
+        fputs("openfsd-client: --look needs --link\n", stderr);
+        return 2;
+    }
     if (opt_dir != NULL) {
         app_copy(o.dir, sizeof o.dir, opt_dir);
         o.have_dir = 1;
@@ -259,6 +266,6 @@ int main(int argc, char **argv)
         fputs("openfsd-client: cannot start networking\n", stderr);
         return 1;
     }
-    rc = o.sign_in ? signin_run(&o) : o.map ? mapwin_run(&o) : launcher_run(&o);
+    rc = o.sign_in ? signin_run(&o) : o.look ? look_run(&o) : o.map ? mapwin_run(&o) : launcher_run(&o);
     return rc;
 }

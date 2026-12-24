@@ -20,7 +20,8 @@
  *   pressure FT|-       pressure altitude minus altitude; -: the simulator gives none (the default)
  *   terrain FT|-        the ground below the aircraft, above mean sea level; the same
  *   xpdr standby|c|ident [CODE] | lights BITS | config BITS | flaps PERCENT | engines BITS
- *   controller FACILITY RANGE_NM KHZ[,KHZ...]|- LAT LON [LAT LON ...]
+ *   controller FACILITY RANGE_NM KHZ[,KHZ...]|- LAT LON [LAT LON ...]   for one login: say it again for the
+ *                       next one, before or after its connect
  *   text TO TEXT        TO: CS, @KHZ[,KHZ...], server, all, supervisors, atc, pilots, atc-chat,
  *                       atc-nearby or nearby. TEXT: the rest of the line as it is, without quotes
  *   query KIND TO [ARG ...] | reply KIND TO [ARG ...]   KIND: OA_Q_* number, or a name (sent as OTHER)

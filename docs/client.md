@@ -106,10 +106,24 @@ follows it as for the clients. Each network can have its own map open at the sam
 | Field | |
 |---|---|
 | Join link | `openfsd://host:port#key`, as the network publishes it. The key in it is the server's static key; the connection fails if the server cannot prove it holds it |
-| Name | what the launcher calls the network (the join link's host to start with) |
+| Name | what the launcher, the maps and the clients started from it call the network (*A network's name* below). Type your own, or leave it empty for the network's |
 | Peer to peer | *Off*, *Group* (with a group code) or *Nearby*, as in [peer to peer](p2p.md). It works only where the network offers it. The launcher learns that at the first login and says so at the choice when the network does not; the choice is kept |
 
 *Remove this network* is at the bottom; it closes the network's map and forgets its password.
+
+#### A network's name
+
+A network you have just added has its address for a name. Once your account has worked there, the
+launcher calls it what its server calls itself (the server name in the server's settings), and
+follows when that changes: it hears it at a sign-in, from a map, and beside each client it starts
+(it asks the server then, without logging in). A name you typed stays. The address is always under the
+name on the network's page.
+
+The name is a stranger's text. It is cut to 48 bytes and one line, and control characters, invisible
+ones and those that turn the direction of the text around are left out. Anybody can give a server any
+name, also one that is taken, so where two of your networks have the same name each is shown with its
+address, in the list and in the windows of maps and clients: `OPENFSD (fsd.example.org)`. The page of a
+clicked join link never shows a name: nobody has checked anything by then.
 
 #### Join links
 
@@ -130,7 +144,8 @@ A link can come from anywhere, so the client does not trust it:
 that runs a Windows program (Wine, or a script around a CrossOver bottle), the client counts the
 Windows adapters as this computer's and starts them as `COMMAND PROGRAM ARGUMENTS`.
 `OPENFSD_CLIENT_ADAPTERS=DIR` says where installed adapters are, in place of the usual folder, and
-`OPENFSD_CLIENT_FIND=FILE` which clients there are (lines `ID DIRECTORY|VERSION`).
+`OPENFSD_CLIENT_FIND=FILE` which clients there are (lines `ID DIRECTORY|VERSION`, with what the program
+file says for a version, or `#` and its size in bytes).
 `OPENFSD_CLIENT_KEYSTORE=off` leaves the key store alone. `OPENFSD_CLIENT_DRAW_MS=N` pretends that
 the processor draws, N ms a frame.
 
@@ -173,7 +188,7 @@ The settings directory holds two files, both owner-only:
 - `client.conf`: one setting per line. The launcher writes it when you change networks, open a
   map, start a program and when it closes. A map writes only its own lines (the device
   registrations and its view, read afresh from the file and written back), and the launcher takes
-  those lines from the file before each save of its own, so neither loses the other's. It holds the launcher's networks (`net N KEY VALUE`: `title`, `link`, `cid`, `name`,
+  those lines from the file before each save of its own, so neither loses the other's. It holds the launcher's networks (`net N KEY VALUE`: `title`, `title-own on|off` for whether you typed it, `link`, `cid`, `name`,
   `label`, `p2p`, `p2p-group`, `remember on|off`, `saved on` while the key store has its password,
   `signed on|off` for how the last login went, and `p2p-offered on|off` for what the server said then;
   `net-selected N`), folders you chose for clients (`client-dir ID PATH`), where each adapter's own key
@@ -198,7 +213,7 @@ owner-only and rewritten every second:
 `state` is `connecting`, `online`, `reconnecting`, `failed` or `closed`; `auth` is how it logged
 in (`device`, `password`, or empty before a login); `traffic` is how many sessions are in view; and
 `reason` says why it failed or is reconnecting. `p2p_offered` (true or false) is there once the server
-has said whether it offers peer to peer. The map removes the file when it closes. The
+has said whether it offers peer to peer, and `network` is what it calls itself, if it does. The map removes the file when it closes. The
 launcher reads it to show the map's state, and counts a file older than 4 s as a map that has gone.
 To ask a map to come to the front or close, the launcher writes `show` or `close` to the
 same name with `.cmd`; the map reads and removes it.
@@ -269,8 +284,9 @@ of the launcher's left bar (or `openfsd-client --programs`), lists the installed
 
 The client fetches the **adapter list** shortly after it starts and then every hour, from the release
 named `adapters`. The list is one file, `openfsd-adapters.manifest`, signed with the same release key
-as the client's own manifests. It names each adapter's version, file, size and SHA-256, and the client
-versions it works with. It is used only if the signature holds and its serial number is not lower than
+as the client's own manifests. It names each adapter's version, file, size and SHA-256, the client
+versions it works with and, where the client's program file does not say its version, how to tell them.
+It is used only if the signature holds and its serial number is not lower than
 the last one seen, so an old list cannot be replayed to bring back an old adapter. A new version is
 downloaded, checked and unpacked beside the one in use, and the next start of the client takes it.
 
