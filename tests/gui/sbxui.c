@@ -871,6 +871,103 @@ static void here(const char *leaf, char *out, size_t cap)
     snprintf(out, cap, "%s/%s/%s", d, TMP, leaf);
 }
 
+/* ---- several windows, links, files that are not to be written ---- */
+
+static int has(const char *path, const char *want)
+{
+    static char z[20000];
+    FILE *f = fopen(path, "rb");
+    size_t n = f != NULL ? fread(z, 1, sizeof z - 1u, f) : 0;
+    z[n] = '\0';
+    if (f != NULL)
+        (void)fclose(f);
+    return f != NULL && strstr(z, want) != NULL;
+}
+
+/* Two windows with the same settings file, the first one open all the time. */
+static void test_two_windows(void)
+{
+    char conf[800], a[800], c[800], old[800], z[900];
+    sbw *w1, *w2;
+    buf b;
+    (void)mkdir(TMP, 0755);
+    here("two.conf", conf, sizeof conf);
+    here("a.scenario.json", a, sizeof a);
+    here("c.scenario.json", c, sizeof c);
+    here("old.scenario.json", old, sizeof old);
+    (void)put_file(a, SCENARIO, sizeof SCENARIO - 1u);
+    (void)put_file(c, SCENARIO, sizeof SCENARIO - 1u);
+    snprintf(z, sizeof z, "both=0\nkept=yes\nrecent.0=%s\n", old);
+    (void)put_file(conf, z, strlen(z));
+    bn_open(1000, 700, 1.0f, conf);
+    w1 = bn_w;
+    w2 = bn_second(conf);
+    if (w2 != NULL) {
+        buf_init(&b, SBX_FILE_MAX);
+        CHECK(sbw_load(w1, a, &b) == 0);
+        buf_free(&b);
+        sbw_conf_set(w1, "first", "1");
+        sbw_conf_set(w1, "both", "1");
+        buf_init(&b, SBX_FILE_MAX);
+        CHECK(sbw_load(w2, c, &b) == 0);
+        buf_free(&b);
+        sbw_conf_set(w2, "second", "2");
+        sbw_conf_set(w2, "both", "2");
+        sbw_free(w2);
+    }
+    CHECK(has(conf, "second=2") && has(conf, "both=2") && !has(conf, "first="));
+    bn_close(); /* the first: its file is on top, and nothing of the second is gone */
+    CHECK(has(conf, "first=1") && has(conf, "second=2") && has(conf, "both=1") && has(conf, "kept=yes"));
+    snprintf(z, sizeof z, "recent.0=%s\nrecent.1=%s\nrecent.2=%s\n", a, c, old);
+    CHECK(has(conf, z));
+    bn_open(1000, 700, 1.0f, conf); /* what is not changed is not written: another window's stays */
+    (void)put_file(conf, "both=3\n", 7);
+    sbw_conf_set(bn_w, "first", "4");
+    bn_close();
+    CHECK(has(conf, "both=3\n") && has(conf, "first=4") && !has(conf, "second"));
+}
+
+static void test_store(void)
+{
+    char real[800], link[800], dead[800], shut[800], other[800];
+    struct stat st;
+    (void)mkdir(TMP, 0755);
+    here("real.apt", real, sizeof real);
+    here("link.apt", link, sizeof link);
+    here("dead.apt", dead, sizeof dead);
+    here("new.apt", other, sizeof other);
+    here("shut.apt", shut, sizeof shut);
+    (void)unlink(link);
+    (void)unlink(dead);
+    (void)unlink(other);
+    (void)chmod(shut, 0644);
+    bn_open(1000, 700, 1.0f, "");
+    /* a link stays one, the file it leads to is written and keeps its mode */
+    (void)put_file(real, "old", 3);
+    CHECK(chmod(real, 0600) == 0 && symlink("real.apt", link) == 0);
+    CHECK(sbw_store(bn_w, link, "new", 3) == 0);
+    CHECK(lstat(link, &st) == 0 && S_ISLNK(st.st_mode));
+    CHECK(has(real, "new") && stat(real, &st) == 0 && (st.st_mode & 0777) == 0600);
+    /* one that leads to nothing yet */
+    CHECK(symlink("new.apt", dead) == 0);
+    CHECK(sbw_store(bn_w, dead, "made", 4) == 0);
+    CHECK(has(other, "made") && lstat(dead, &st) == 0 && S_ISLNK(st.st_mode));
+    /* read-only: refused, as it was, and it says so */
+    (void)put_file(shut, "mine", 4);
+    CHECK(chmod(shut, 0440) == 0);
+    CHECK(sbw_store(bn_w, shut, "yours", 5) != 0);
+    bn_frames(3);
+    CHECK(bn_sees("shut.apt is read-only: nothing was saved"));
+    CHECK(has(shut, "mine") && stat(shut, &st) == 0 && (st.st_mode & 0777) == 0440);
+    /* somebody's file with the name we would take beside it is left alone */
+    here("real.apt.new", other, sizeof other);
+    (void)put_file(other, "not ours", 8);
+    CHECK(sbw_store(bn_w, real, "again", 5) == 0);
+    CHECK(has(real, "again") && has(other, "not ours"));
+    (void)unlink(other);
+    bn_close();
+}
+
 /* The button in the session's bar; the chip before the command line has the same word on it. */
 static void open_desk(void)
 {
@@ -1504,6 +1601,8 @@ int main(int argc, char **argv)
         return bn_fails != 0;
     }
     test_dir();
+    test_two_windows();
+    test_store();
     test_canvas();
     test_control();
     test_flight();
