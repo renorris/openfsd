@@ -45,6 +45,19 @@ typedef struct {
 } said;
 static said outbox[256];
 static int noutbox;
+/* The library's contents, and what was asked for and has yet to be sent. */
+static struct {
+    int kind;
+    char name[V2_SBX_FILENAME_MAX + 1];
+    char *p;
+    size_t n;
+} shelf[16];
+static int nshelf;
+static struct {
+    uint32_t id;
+    int shelf;
+} wanted[8];
+static int nwanted;
 static uint64_t told_gone[DESK_AC];
 static int ngone;
 
@@ -84,6 +97,73 @@ static void note(uint64_t aircraft, const char *line)
     nsent++;
 }
 
+static int on_shelf(int kind, slice name)
+{
+    int i;
+    for (i = 0; i < nshelf; i++)
+        if (shelf[i].kind == kind && slice_eq_cstr(name, shelf[i].name))
+            return i;
+    return -1;
+}
+
+void desk_shelve(int kind, const char *name, const char *p, size_t n)
+{
+    int i = on_shelf(kind, slice_cstr(name));
+    if (i < 0) {
+        CHECK(nshelf < 16);
+        i = nshelf++;
+        shelf[i].kind = kind;
+        shelf[i].p = NULL;
+        gw_copy(shelf[i].name, sizeof shelf[i].name, name);
+    }
+    free(shelf[i].p);
+    shelf[i].p = malloc(n + 1u);
+    memcpy(shelf[i].p, p, n);
+    shelf[i].n = n;
+    for (i = 0; i < desk_files; i++)
+        if (desk_file[i].kind == kind && strcmp(desk_file[i].name, name) == 0)
+            break;
+    if (i == desk_files) {
+        memset(&desk_file[i], 0, sizeof desk_file[i]);
+        desk_file[i].kind = (uint8_t)kind;
+        gw_copy(desk_file[i].name, sizeof desk_file[i].name, name);
+        gw_copy(desk_file[i].owner, sizeof desk_file[i].owner, "SBX1");
+        desk_file[i].mine = 1;
+        desk_files++;
+    }
+    desk_file[i].size = (uint32_t)n;
+    tell = 1;
+}
+
+const char *desk_shelf(int kind, const char *name, size_t *n)
+{
+    int i = on_shelf(kind, slice_cstr(name));
+    *n = i < 0 ? 0 : shelf[i].n;
+    return i < 0 ? NULL : shelf[i].p;
+}
+
+/* A piece of a file the window sends: the first one makes room for all of it. */
+static void shelve_piece(const v2_sweatbox_file *f)
+{
+    static char *p;
+    static size_t have;
+    char name[V2_SBX_FILENAME_MAX + 1];
+    if (f->offset == 0) {
+        free(p);
+        p = malloc((size_t)f->total + 1u);
+        have = 0;
+    }
+    CHECK(p != NULL && f->offset == have && have + f->data.n <= f->total);
+    if (p == NULL || f->offset != have || have + f->data.n > f->total)
+        return;
+    memcpy(p + have, f->data.p, f->data.n);
+    have += f->data.n;
+    if (have == f->total) {
+        snprintf(name, sizeof name, "%.*s", (int)f->name.n, f->name.p);
+        desk_shelve(f->kind, name, p, have);
+    }
+}
+
 int v2c_send(v2c *c, v2_msg *m)
 {
     (void)c;
@@ -99,6 +179,16 @@ int v2c_send(v2c *c, v2_msg *m)
             note(a->aircraft, a->line);
     } else if (m->type == V2_MSG_SWEATBOX_FILE && ninbox < 64) {
         const v2_sweatbox_file *f = &m->u.sbx_file;
+        if (f->op == V2_SBX_OP_GET) {
+            int i = on_shelf(f->kind, f->name);
+            if (i >= 0 && nwanted < 8) {
+                wanted[nwanted].id = f->id;
+                wanted[nwanted++].shelf = i;
+            }
+            return 0;
+        }
+        if (refuse_why[0] == '\0' || strcmp(refuse_word, "(put)") != 0)
+            shelve_piece(f);
         if (f->op == V2_SBX_OP_PUT && f->offset + f->data.n == f->total) {
             asked *a = &inbox[ninbox++];
             a->id = f->id;
@@ -261,6 +351,25 @@ void desk_step(sbw *w, int first)
     for (i = 0; i < ninbox; i++)
         obey(&inbox[i]);
     ninbox = 0;
+    for (i = 0; i < nwanted; i++) {
+        size_t off = 0, n = shelf[wanted[i].shelf].n;
+        do {
+            v2_msg_init(&m, V2_MSG_SWEATBOX_FILE);
+            m.u.sbx_file.id = wanted[i].id;
+            m.u.sbx_file.op = V2_SBX_OP_DATA;
+            m.u.sbx_file.kind = (uint8_t)shelf[wanted[i].shelf].kind;
+            m.u.sbx_file.name = slice_cstr(shelf[wanted[i].shelf].name);
+            m.u.sbx_file.total = (uint32_t)n;
+            m.u.sbx_file.offset = (uint32_t)off;
+            m.u.sbx_file.data = slice_make(shelf[wanted[i].shelf].p + off, n - off < V2_SBX_BODY_MAX ? n - off : V2_SBX_BODY_MAX);
+            off += m.u.sbx_file.data.n;
+            e.type = V2C_EV_MESSAGE;
+            e.msg = &m;
+            sbw_event(w, &client, &e);
+        } while (off < n);
+        say(wanted[i].id, V2_SBX_R_OK, 0, "");
+    }
+    nwanted = 0;
     if (tell) {
         tell = 0;
         if (body.p == NULL)
@@ -325,6 +434,7 @@ void desk_reset(void)
     desk_server.max_sessions = 8;
     desk_server.max_aircraft = 200;
     desk_sessions = desk_nac = desk_files = desk_retries = desk_silent = 0;
+    nshelf = nwanted = 0;
     desk_current = 0;
     desk_supported = 1;
     ninbox = noutbox = nsent = ngone = 0;

@@ -417,6 +417,18 @@ int fsd_callsign_of(fsd_server *srv, uint64_t id, char *out, size_t cap)
     return (int)s->callsign_len;
 }
 
+int fsd_tell(fsd_server *srv, uint64_t id, slice line)
+{
+    session *s = peer_ids_find(srv, id);
+    if (s == NULL || s->is_peer || s->state != SESS_ONLINE)
+        return -1;
+    buf_reset(&srv->scratch);
+    buf_put_slice(&srv->scratch, line);
+    buf_puts(&srv->scratch, "\r\n");
+    sess_send_buf(s, &srv->scratch);
+    return 0;
+}
+
 void fsd_ask_config(fsd_server *srv, uint64_t id)
 {
     session *s = peer_ids_find(srv, id);

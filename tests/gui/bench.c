@@ -273,6 +273,12 @@ void bn_click(float x, float y)
     bn_frames(0);
 }
 
+void bn_hold(int k, int down)
+{
+    ev(GIN_MOD, k, down);
+    bn_frames(0);
+}
+
 void bn_drag(float x0, float y0, float x1, float y1)
 {
     int i;
@@ -413,6 +419,20 @@ int bn_cut_text(void)
                     (double)t->r.y, (double)t->r.w, (double)t->clip.x, (double)(t->clip.x + t->clip.w));
             n++;
         }
+    }
+    return n;
+}
+
+int bn_dots(void)
+{
+    int i, n = 0;
+    for (i = 0; i < ntext; i++) {
+        size_t len = strlen(texts[i].text);
+        if (!visible(&texts[i]) || len < 3 || strcmp(texts[i].text + len - 3u, "\xe2\x80\xa6") != 0)
+            continue;
+        fprintf(stderr, "ends in dots: \"%s\" at %.0f,%.0f in a window of %.0f x %.0f\n", texts[i].text, (double)texts[i].r.x,
+                (double)texts[i].r.y, (double)W, (double)H);
+        n++;
     }
     return n;
 }

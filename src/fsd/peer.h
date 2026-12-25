@@ -53,9 +53,13 @@ typedef struct {
     /* A plaintext client sent someone (whoever it is) its aircraft's
      * configuration: the JSON of an ACC query as received. */
     void (*client_config)(void *ud, uint64_t id, slice json);
-    /* A plaintext controller amended the plan of a peer (a v2 pilot): the
-     * $AM fields after the aircraft, as they were relayed. */
-    void (*plan)(void *ud, void *user, slice fields);
+    /* The plaintext controller `by` amended the plan of a peer (a v2 pilot):
+     * the $AM fields after the aircraft, as they were relayed. */
+    void (*plan)(void *ud, void *user, uint64_t by, slice fields);
+    /* A plaintext client sent text on a frequency, or to a callsign nobody
+     * has: to is the recipient as it wrote it ("@22800", "@22800&@99997"),
+     * text Latin-1. 1: the owner took it, and nobody else gets it from FSD. */
+    int (*client_text)(void *ud, uint64_t id, slice to, slice text);
 } fsd_peer_hooks;
 
 void fsd_set_peer_hooks(fsd_server *s, const fsd_peer_hooks *h);
@@ -103,6 +107,9 @@ int fsd_id_of(fsd_server *s, slice callsign, uint64_t *id);
 int fsd_callsign_of(fsd_server *s, uint64_t id, char *out, size_t cap);
 /* 1 if id is a plaintext client. */
 int fsd_id_is_real(fsd_server *s, uint64_t id);
+/* One line (without CRLF) to the plaintext client id and nobody else, as it
+ * is. 0, or -1: no such client. */
+int fsd_tell(fsd_server *s, uint64_t id, slice line);
 /* Ask the plaintext client id for its aircraft's configuration, in the
  * server's name. */
 void fsd_ask_config(fsd_server *s, uint64_t id);

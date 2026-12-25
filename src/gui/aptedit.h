@@ -37,6 +37,8 @@
 #define APE_WHY 200u                    /* a reason: one sentence for the user */
 #define APE_LINKED_FT 25.0              /* points of others this close move along when one is dragged */
 
+#define APE_MODEL_YEAR 2025.0 /* of the magnetic model, as the checks and a file without a variation have it */
+
 typedef struct {
     int s; /* surface */
     int p; /* point, or -1: the whole surface */
@@ -147,7 +149,6 @@ typedef struct {
     int draft_s;         /* the surface it goes on with, -1: a new one */
     int draft_end;       /* 0: before its first point, 1: after its last */
     ape_route route;
-    double year;         /* now, for the magnetic model: 2026.98 (2027) */
     /* the checks */
     sbx_issues issues;
     unsigned long checked; /* the rev they are of */
@@ -168,6 +169,8 @@ void ape_reset(ape *e, sbx_apt *d, int saved);
 int ape_replace(ape *e, sbx_apt *d, const char *label);
 int ape_dirty(const ape *e);
 void ape_mark_saved(ape *e);
+/* How many steps it is away from what is saved; -1: nothing is, or it is too long ago. */
+int ape_changes(const ape *e);
 /* Nothing at all in it, and never was. */
 int ape_blank(const ape *e);
 
@@ -327,6 +330,7 @@ int ape_fix(ape *e, const sbx_issue *i);
 /* Everything a click can do, as one step (not what may be meant that way:
  * places far away): how many, or -1. */
 int ape_fix_all(ape *e);
+int ape_fix_kind(ape *e, int code); /* those of one kind (SBX_I_*), also places far away */
 /* The magnetic model's variation at the airport, west positive. 0, or -1: no
  * places in it yet. */
 int ape_model_variation(const ape *e, double *west);

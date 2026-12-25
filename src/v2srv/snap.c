@@ -522,6 +522,7 @@ void v2s_tick(v2srv *v)
     long long t0 = loop_now_us();
     v2s_virtual_run(v);
     v2s_demo_step(v);
+    v2s_sbx_step(v);
     world_forward(v->wd, v->now_ms);
     v2s_pass(v);
     v2s_bridge_positions(v);

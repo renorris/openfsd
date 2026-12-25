@@ -263,7 +263,25 @@ static void on_text(v2s_sess *s, v2_msg *m)
 {
     if (!fix_from(s, &m->u.text.from, m->type))
         return;
+    if (m->u.text.to.kind == V2_DEST_FREQUENCY &&
+        v2s_sbx_radio(s->srv, s->id, m->u.text.to.freq_khz, m->u.text.to.nfreq, m->u.text.text))
+        return;
     (void)route_dest(s, &m->u.text.to, m);
+}
+
+void v2s_virtual_radio(v2s_sess *s, const v2_msg *m)
+{
+    v2srv *v = s->srv;
+    v2s_sess *t;
+    for (t = v->all; t; t = t->all_next) {
+        world_ent *e;
+        if (!v2s_online(t) || t->slot == WORLD_NONE)
+            continue;
+        e = world_get(v->wd, t->slot);
+        if (e != NULL && e->obs != NULL && world_obs_find_slot(e->obs, s->slot) != NULL)
+            (void)v2s_send(t, m);
+    }
+    v2s_bridge_send(s, m);
 }
 
 static void on_query(v2s_sess *s, v2_msg *m)
@@ -665,6 +683,7 @@ static void on_label_search(v2s_sess *s, v2_msg *m)
         refuse(s, V2_EC_RATE_LIMITED, m->type, 0, "Too many searches");
         return;
     }
+    (void)v2s_sbx_call(v, s->id, q->label, slice_make(NULL, 0));
     memset(&sc, 0, sizeof sc);
     sc.s = s;
     sc.label = q->label;
@@ -888,7 +907,7 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
     }
     if (s->state != VS_ONLINE)
         return;
-    if (!rate_ok(&s->msg_tokens, &s->msg_t, v2s_wall_ms(v), MSG_RATE_PER_S, MSG_BURST)) {
+    if (!v2s_sbx_piece(s, &m) && !rate_ok(&s->msg_tokens, &s->msg_t, v2s_wall_ms(v), MSG_RATE_PER_S, MSG_BURST)) {
         v->st.rate_limited++;
         refuse(s, V2_EC_RATE_LIMITED, m.type, 0, "Slow down");
         return;
@@ -973,8 +992,8 @@ void v2s_on_message(v2s_sess *s, const uint8_t *p, size_t n)
         }
         break;
     default:
-        /* Peer to peer (p2p.c), then server-to-client types. */
-        if (!v2s_p2p_on_message(s, &m))
+        /* The sweatbox, peer to peer (p2p.c), then server-to-client types. */
+        if (!v2s_sbx_message(s, &m) && !v2s_p2p_on_message(s, &m))
             refuse(s, V2_EC_UNKNOWN_MESSAGE, m.type, 0, "Not supported by this server");
         break;
     }

@@ -101,6 +101,22 @@ static void usage(FILE *out)
           "                    Airport; latitude within 80; env OPENFSD_DEMO_CENTER)\n"
           ,
           out);
+    fputs("  --sweatbox on|off|auto  aircraft the server flies for controllers in training, steered by\n"
+          "                    instructors; auto: as an administrator switched it (default auto, off\n"
+          "                    at first; env OPENFSD_SWEATBOX). All-in-one only; see docs/sweatbox.md\n"
+          "  --sweatbox-min-rating N  account rating it takes to steer them, 1..12 (default: as set with\n"
+          "                    the command 'sweatbox rating', 8 = I1 at first; env\n"
+          "                    OPENFSD_SWEATBOX_MIN_RATING)\n"
+          "  --sweatbox-sessions N  training sessions at once (default 16, 1..64; env\n"
+          "                    OPENFSD_SWEATBOX_SESSIONS)\n"
+          "  --sweatbox-aircraft N  aircraft in one session (default 200, 1..500; env\n"
+          "                    OPENFSD_SWEATBOX_AIRCRAFT)\n"
+          "  --sweatbox-total N     aircraft in all sessions (default 500, 1..2000; env\n"
+          "                    OPENFSD_SWEATBOX_TOTAL)\n"
+          "  --sweatbox-library-mb N  airports, scenarios and saved sessions kept in the database, in\n"
+          "                    all (default 64, 1..1024; env OPENFSD_SWEATBOX_LIBRARY_MB)\n"
+          ,
+          out);
     fputs("  --fsd-legacy ADDR[,ADDR...]  plaintext FSD, which is OFFICIALLY UNSUPPORTED (see\n"
           "                    docs/v2-server.md): its listen address, off to disable (default\n"
           "                    127.0.0.1:6809, this machine only; :6809 when the database was\n"
@@ -673,6 +689,48 @@ static int parse_demo(const char *n, const char *at, int *pilots, double *lat, d
     return 0;
 }
 
+/* --sweatbox and what goes with it (each may be empty). 0, or -1 (logged). */
+typedef struct {
+    const char *mode, *rating, *sessions, *aircraft, *total, *lib_mb;
+} sweatbox_opts;
+
+static int parse_sweatbox(const sweatbox_opts *o, int have_v2, int all_in_one, v2srv_config *c)
+{
+    int rating = 0, sessions = (int)c->sweatbox_sessions, aircraft = (int)c->sweatbox_aircraft;
+    int total = (int)c->sweatbox_total, mb = (int)c->sweatbox_lib_mb, mode;
+    if (strcmp(o->mode, "auto") == 0) {
+        mode = V2SRV_SBX_AUTO;
+    } else if (strcmp(o->mode, "on") == 0) {
+        mode = V2SRV_SBX_ON;
+    } else if (strcmp(o->mode, "off") == 0) {
+        mode = V2SRV_SBX_OFF;
+    } else {
+        log_error("bad --sweatbox: %s (on, off or auto)", o->mode);
+        return -1;
+    }
+    if (opt_int("--sweatbox-min-rating (1..12)", o->rating, 1, 12, &rating) != 0 ||
+        opt_int("--sweatbox-sessions", o->sessions, 1, (int)V2SRV_SBX_MAX_SESSIONS, &sessions) != 0 ||
+        opt_int("--sweatbox-aircraft", o->aircraft, 1, (int)V2SRV_SBX_MAX_AIRCRAFT, &aircraft) != 0 ||
+        opt_int("--sweatbox-total", o->total, 1, (int)V2SRV_SBX_MAX_TOTAL, &total) != 0 ||
+        opt_int("--sweatbox-library-mb", o->lib_mb, 1, (int)V2SRV_SBX_MAX_LIB_MB, &mb) != 0)
+        return -1;
+    if (!have_v2 || !all_in_one) {
+        if (mode == V2SRV_SBX_ON) {
+            log_error(all_in_one ? "--sweatbox on needs the v2 server (--v2-listen)"
+                                 : "--sweatbox on needs an all-in-one server: an edge, core or relay has none");
+            return -1;
+        }
+        mode = V2SRV_SBX_NONE;
+    }
+    c->sweatbox = mode;
+    c->sweatbox_min_rating = rating;
+    c->sweatbox_sessions = (unsigned)sessions;
+    c->sweatbox_aircraft = (unsigned)aircraft;
+    c->sweatbox_total = (unsigned)total;
+    c->sweatbox_lib_mb = (unsigned)mb;
+    return 0;
+}
+
 /* "A" or "A,B,...": pointers into tmp, spaces around each dropped. The
  * number of addresses (0 if none), or -1 if they do not fit. */
 static int split_addrs(const char *list, char *tmp, size_t tmp_cap, const char **out, size_t cap)
@@ -841,6 +899,11 @@ static int server_main(int argc, char **argv)
     const char *metar_url = env_or("OPENFSD_METAR_URL", "");
     const char *demo_n = env_or("OPENFSD_DEMO_PILOTS", "");
     const char *demo_at = env_or("OPENFSD_DEMO_CENTER", "");
+    sweatbox_opts sbx_opt = {
+        env_or("OPENFSD_SWEATBOX", "auto"), env_or("OPENFSD_SWEATBOX_MIN_RATING", ""),
+        env_or("OPENFSD_SWEATBOX_SESSIONS", ""), env_or("OPENFSD_SWEATBOX_AIRCRAFT", ""),
+        env_or("OPENFSD_SWEATBOX_TOTAL", ""), env_or("OPENFSD_SWEATBOX_LIBRARY_MB", "")
+    };
     int edge_id = 1, fsd_public = 0;
     v2srv *v2 = NULL;
     const char *http_addr = env_or("OPENFSD_HTTP_ADDR", NULL); /* NULL: not given */
@@ -982,6 +1045,24 @@ static int server_main(int argc, char **argv)
         } else if (val && strcmp(arg, "--demo-center") == 0) {
             demo_at = val;
             i++;
+        } else if (val && strcmp(arg, "--sweatbox") == 0) {
+            sbx_opt.mode = val;
+            i++;
+        } else if (val && strcmp(arg, "--sweatbox-min-rating") == 0) {
+            sbx_opt.rating = val;
+            i++;
+        } else if (val && strcmp(arg, "--sweatbox-sessions") == 0) {
+            sbx_opt.sessions = val;
+            i++;
+        } else if (val && strcmp(arg, "--sweatbox-aircraft") == 0) {
+            sbx_opt.aircraft = val;
+            i++;
+        } else if (val && strcmp(arg, "--sweatbox-total") == 0) {
+            sbx_opt.total = val;
+            i++;
+        } else if (val && strcmp(arg, "--sweatbox-library-mb") == 0) {
+            sbx_opt.lib_mb = val;
+            i++;
         } else if (val && strcmp(arg, "--fsd-logins-per-min") == 0) {
             fsd_logins = val;
             i++;
@@ -1094,6 +1175,12 @@ static int server_main(int argc, char **argv)
     if (demo_pilots > 0 && (ro.role != ROLE_ALL || !v2_listen[0] || strcmp(v2_listen, "off") == 0)) {
         log_error("--demo-pilots needs an all-in-one server with the v2 server on (--v2-listen)");
         return 2;
+    }
+    {
+        v2srv_config probe;
+        v2srv_config_defaults(&probe);
+        if (parse_sweatbox(&sbx_opt, v2_listen[0] && strcmp(v2_listen, "off") != 0, ro.role == ROLE_ALL, &probe) != 0)
+            return 2;
     }
     if (metar_url[0] && strcmp(metar_url, "off") != 0 && metar_url_problem(metar_url) != NULL) {
         log_error("bad --metar-url: %s (e.g. " METAR_URL_DEFAULT ", or off)", metar_url_problem(metar_url));
@@ -1436,6 +1523,10 @@ static int server_main(int argc, char **argv)
         vc.demo_pilots = (unsigned)demo_pilots;
         vc.demo_lat = demo_lat;
         vc.demo_lon = demo_lon;
+        if (parse_sweatbox(&sbx_opt, 1, ro.role == ROLE_ALL, &vc) != 0) { /* checked at the start already */
+            crypto_wipe_mem(&vc.key, sizeof vc.key);
+            goto out;
+        }
         rl = roles_new(&ro, &vc, d, w, grp, auth_fsd_callback, &a);
         if (rl == NULL) {
             crypto_wipe_mem(&vc.key, sizeof vc.key);
@@ -1603,8 +1694,10 @@ static int server_main(int argc, char **argv)
             health_tick(hl, now, &load);
             if (!draining)
                 backup_tick(bk, now);
-            if (config_watch_take(&cw))
+            if (config_watch_take(&cw)) {
                 settings_reload(st);
+                v2srv_config_changed(v2, NULL);
+            }
             if (now - last_status >= 10000) {
                 last_status = now;
                 put_status(fsd, hl);

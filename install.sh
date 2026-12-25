@@ -3690,6 +3690,12 @@ OPENFSD_FLIGHT_PLAN_RELINK|Network|dur|Flight plan memory|A stored flight plan i
 OPENFSD_METAR_URL|Network|text|Weather reports|Where METARs come from: a URL with {station} for the airport's code, or off (default: the US National Weather Service; the server fetches them with curl).
 OPENFSD_DEMO_PILOTS|Network|int|Demo traffic|Simulated aircraft the server flies itself, so you can see it working (0 = none, up to 1000).
 OPENFSD_DEMO_CENTER|Network|text|Demo traffic centre|Where demo aircraft fly: LAT,LON (default 53.42,-6.27, Dublin Airport).
+OPENFSD_SWEATBOX|Network|enum:auto,on,off|Sweatbox|Aircraft the server flies for controllers in training, steered by instructors (docs/sweatbox.md). auto (default): as an administrator switched it with the command "sweatbox on"; off at first.
+OPENFSD_SWEATBOX_MIN_RATING|Network|int|Sweatbox: rating of instructors|The account rating it takes to steer the aircraft, 1 to 12 (8 = I1, the default). Set here, it wins over the command "sweatbox rating".
+OPENFSD_SWEATBOX_SESSIONS|Limits|int|Sweatbox sessions|Training sessions at once (default 16, 1 to 64).
+OPENFSD_SWEATBOX_AIRCRAFT|Limits|int|Sweatbox aircraft per session|Default 200, 1 to 500.
+OPENFSD_SWEATBOX_TOTAL|Limits|int|Sweatbox aircraft in all|All sessions together (default 500, 1 to 2000).
+OPENFSD_SWEATBOX_LIBRARY_MB|Limits|int|Sweatbox library (MB)|Airports, scenarios and saved sessions kept in the database, in all (default 64, 1 to 1024); an account may use an eighth of it.
 OPENFSD_V2_MAX_SESSIONS|Limits|int|v2 sessions in total|More logins are refused as full (default 20000, 0 = no limit).
 OPENFSD_V2_MAX_PER_IP|Limits|int|v2 sessions per address|Raise for events where many users share one address (default 16).
 OPENFSD_V2_LOGINS_PER_MIN|Limits|int|v2 logins per address per minute|Also the burst (default 10). 0 lifts every per-address limit: load tests only.

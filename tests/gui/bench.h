@@ -47,6 +47,7 @@ void bn_wheel(float by);
 void bn_type(const char *z);          /* characters; then bn_frames(0) */
 void bn_key(int nk_key);              /* NK_KEY_* */
 void bn_chord(int code, int mods);    /* GK_* */
+void bn_hold(int nk_key, int down);   /* NK_KEY_SHIFT or NK_KEY_CTRL, until it is let go */
 
 /* ---- what is on the screen: the text of the last frame ---- */
 typedef struct {
@@ -62,6 +63,8 @@ int bn_count(const char *z);          /* how many texts are exactly z */
 int bn_click_on(const char *z);       /* the last text that is exactly z: 1, or 0 and a failed check */
 /* Text cut off at the side of what it is in, of the last frame: how many (they are printed). */
 int bn_cut_text(void);
+/* Text shortened to fit, with an ellipsis: how many (printed). With a test's own short names there should be none. */
+int bn_dots(void);
 /* A sum over everything the last frame would draw: the same picture, the same number. */
 uint64_t bn_hash(void);
 size_t bn_vertices(void);
