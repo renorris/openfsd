@@ -266,7 +266,7 @@ static void test_flight(void)
     }
 
     T_CASE("an arrival and a departure on a heading");
-    jet = add(s, "i l j 28R 12");
+    jet = add(s, "i m j 28R 12 C56X");
     T_EQ_INT(at(s, jet)->st, SBX_ST_FINAL);
     UNTIL(jet, SBX_ST_LANDING, 500);
     UNTIL(jet, SBX_ST_CLEAR, 200);
@@ -281,6 +281,85 @@ static void test_flight(void)
 }
 
 /* ---- saved, loaded, back in time ------------------------------------------------ */
+
+/* Generated aircraft: types of today, with the airlines that fly them. */
+static void test_types(void)
+{
+    static const char *const old[] = {"B732", "DC93", "B722", "MD82", "B712", "DC10", "B742", "L101"};
+    const char *types, *line;
+    sbx_sim *s;
+    sbx_apt a;
+    size_t i, k, n = 0, narrow = 0;
+    T_CASE("the airlines' types are in the table");
+    for (i = 0; (line = fleet_at(i, &types)) != NULL; i++) {
+        slice rest = slice_cstr(types), w;
+        T_EQ_INT(strlen(line), 3);
+        for (k = 0; k < i; k++) {
+            const char *none;
+            T_ASSERT(strcmp(fleet_at(k, &none), line) != 0);
+        }
+        while (rest.n > 0) {
+            char one[16], *colon;
+            const sbx_type *t;
+            for (k = 0; k < rest.n && rest.p[k] != ' '; k++) {}
+            w = slice_make(rest.p, k);
+            rest = slice_make(rest.p + k + (k < rest.n), rest.n - k - (k < rest.n));
+            snprintf(one, sizeof one, "%.*s", (int)w.n, w.p);
+            colon = strchr(one, ':');
+            T_ASSERT(colon != NULL);
+            if (colon != NULL)
+                *colon = '\0';
+            t = sbx_type_find(one);
+            if (t == NULL || strcmp(t->icao, one) != 0 || fleet_share(line, t) == 0)
+                t_fail(__FILE__, __LINE__, "%s of %s", one, line);
+        }
+    }
+    T_CASE("what is generated flies today, for an airline that has it");
+    s = start(9);
+    for (i = 0; i < 40; i++) {
+        sbx_sim_delete_all(s);
+        OK(0, i % 2u == 0 ? "arrivals 28R 12 jjjt" : "departures 8 jjtp");
+        for (k = 0; k < sbx_sim_count(s); k++) {
+            const sbx_ac *c = sbx_sim_at(s, k);
+            const sbx_type *t = sbx_type_find(c->type);
+            char al[4];
+            size_t j;
+            T_ASSERT(t != NULL && strcmp(t->icao, c->type) == 0); /* no "/L" in Europe */
+            if (t == NULL)
+                continue;
+            for (j = 0; j < sizeof old / sizeof old[0]; j++)
+                T_ASSERT(strcmp(old[j], t->icao) != 0);
+            snprintf(al, sizeof al, "%.3s", c->callsign);
+            n++;
+            narrow += strcmp(t->icao, "A320") == 0 || strcmp(t->icao, "B738") == 0;
+            if (t->engine == 'J' || t->engine == 'T')
+                T_ASSERT(fleet_share(al, t) > 0 && !type_private(t));
+        }
+    }
+    T_ASSERT(n > 200 && narrow > n / 8u);
+    sbx_sim_delete_all(s);
+    T_EQ_STR(at(s, add(s, "i l j 28R 8 b732"))->type, "B732"); /* as it was named */
+    T_EQ_STR(at(s, add(s, "i h j 28R 20 H/B742/A"))->type, "H/B742/A");
+    k = 0;
+    for (i = 0; i < 20; i++) /* who flies that type? */
+        k += strncmp(at(s, add(s, "i l j -90 30 9000 b38m"))->callsign, "RYR", 3) != 0;
+    T_EQ_INT(k, 0);
+    T_EQ_INT(strcspn(at(s, add(s, "i s j -90 40 9000"))->callsign, "0123456789"), 5); /* no airline has those: a registration */
+    OK(0, "setairline ein");
+    T_ASSERT(strncmp(at(s, add(s, "i h j -90 50 9000"))->type, "A33", 3) == 0);
+    sbx_sim_free(s);
+
+    T_CASE("the equipment after the type is American");
+    read_airport(EIDW, &a);
+    snprintf(a.icao, sizeof a.icao, "KDUB");
+    s = start_on(&a, 4);
+    sbx_apt_free(&a);
+    for (i = 0; i < 10; i++) {
+        const char *type = at(s, add(s, "i h j -90 50 9000"))->type;
+        T_ASSERT(strncmp(type, "H/", 2) == 0 && strlen(type) == 8 && type[6] == '/');
+    }
+    sbx_sim_free(s);
+}
 
 static int nobody_free(void *ud, const char *callsign)
 {
@@ -592,6 +671,7 @@ void suite_sbx_sim(void)
 {
     test_table();
     test_flight();
+    test_types();
     test_save();
     test_airport();
     test_back();

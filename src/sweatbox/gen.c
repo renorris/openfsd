@@ -28,40 +28,6 @@ int callsign_ok(sbx_sim *s, const char *cs)
     return s->cfg.callsign_free == NULL || s->cfg.callsign_free(s->cfg.ud, cs);
 }
 
-/* One of "AAL,ACA,DAL": 0, or -1 when there is none. */
-static int pick_airline(sbx_sim *s, const char *list, char out[4])
-{
-    size_t n = 0, i, k;
-    const char *p = list;
-    uint32_t which;
-    for (i = 0; list[i] != '\0'; i++)
-        n += list[i] == ',';
-    n = list[0] != '\0' ? n + 1u : 0;
-    if (n == 0)
-        return -1;
-    which = sim_random(s, (uint32_t)n);
-    while (which-- > 0)
-        p = strchr(p, ',') + 1;
-    while (*p == ' ')
-        p++;
-    for (k = 0; k < 3u && p[k] != '\0' && p[k] != ',' && p[k] != ' '; k++)
-        out[k] = upper(p[k]);
-    out[k] = '\0';
-    return k == 0 ? -1 : 0;
-}
-
-/* The airline an aircraft of that kind has, "" none: it has a registration. */
-static void airline_for(sbx_sim *s, char rules, char engine, char out[4])
-{
-    out[0] = '\0';
-    if (rules != 'I' || (engine != 'J' && engine != 'T'))
-        return;
-    if (s->st.airline[0] != '\0')
-        copy_str(out, 4, s->st.airline);
-    else if (pick_airline(s, engine == 'J' ? s->apt.jets : s->apt.turboprops, out) != 0)
-        out[0] = '\0';
-}
-
 static char letter(sbx_sim *s)
 {
     static const char abc[] = "ABCDEFGHJKLMNPQRSTUVWXYZ"; /* no I, no O */
@@ -115,31 +81,99 @@ typedef struct {
     char weight;             /* 0: any */
     double runway_ft;        /* 0: any */
     double span_ft;          /* the widest, 0: any */
+    const sbx_type *type;    /* this one, NULL: any */
 } wish;
 
-static const sbx_type *pick_type(sbx_sim *s, const wish *w)
+static int fits(const wish *w, const sbx_type *t)
 {
-    size_t i, n = 0, pass;
-    uint32_t k;
-    for (pass = 0; pass < 2; pass++) { /* common ones, else any */
-        for (i = n = 0; i < sbx_type_count(); i++) {
-            const sbx_type *t = sbx_type_at(i);
-            n += t->engine == w->engine && (w->weight == 0 || t->weight == w->weight) && (pass == 1 || t->common) &&
-                 (w->runway_ft <= 0.0 || needs_ft(t) < w->runway_ft) && (w->span_ft <= 0.0 || t->span_ft <= w->span_ft);
-        }
-        if (n > 0)
-            break;
+    if (w->type != NULL)
+        return t == w->type;
+    return t->engine == w->engine && (w->weight == 0 || t->weight == w->weight) && (w->runway_ft <= 0.0 || needs_ft(t) < w->runway_ft) &&
+           (w->span_ft <= 0.0 || t->span_ft <= w->span_ft);
+}
+
+/* Shares, the best first: what that airline flies; what airlines fly or, for
+ * one without, what people fly themselves; what is usual; anything. */
+static unsigned share(const sbx_type *t, const char *airline, int pass)
+{
+    switch (pass) {
+    case 0: return airline[0] != '\0' ? fleet_share(airline, t) : 0u;
+    case 1: return (airline[0] == '\0') == type_private(t) ? t->common : 0u;
+    case 2: return t->common;
+    default: return 1u;
     }
-    if (n == 0)
-        return NULL;
-    k = sim_random(s, (uint32_t)n);
-    for (i = 0; i < sbx_type_count(); i++) {
-        const sbx_type *t = sbx_type_at(i);
-        if (t->engine == w->engine && (w->weight == 0 || t->weight == w->weight) && (pass == 1 || t->common) &&
-            (w->runway_ft <= 0.0 || needs_ft(t) < w->runway_ft) && (w->span_ft <= 0.0 || t->span_ft <= w->span_ft) && k-- == 0)
-            return t;
+}
+
+/* A type for that airline ("": none). */
+static const sbx_type *pick_type(sbx_sim *s, const wish *w, const char *airline)
+{
+    int pass;
+    for (pass = 0; pass < 4; pass++) {
+        size_t i;
+        uint32_t sum = 0, k;
+        for (i = 0; i < sbx_type_count(); i++)
+            if (fits(w, sbx_type_at(i)))
+                sum += share(sbx_type_at(i), airline, pass);
+        if (sum == 0)
+            continue;
+        k = sim_random(s, sum);
+        for (i = 0; i < sbx_type_count(); i++) {
+            const sbx_type *t = sbx_type_at(i);
+            uint32_t n = fits(w, t) ? share(t, airline, pass) : 0u;
+            if (k < n)
+                return t;
+            k -= n;
+        }
     }
     return NULL;
+}
+
+static int flies(const char *airline, const wish *w)
+{
+    size_t i;
+    for (i = 0; i < sbx_type_count(); i++)
+        if (fits(w, sbx_type_at(i)) && fleet_share(airline, sbx_type_at(i)) > 0)
+            return 1;
+    return 0;
+}
+
+/* The next of "AAL,ACA,DAL": what follows it, NULL when there is none. */
+static const char *next_airline(const char *p, char out[4])
+{
+    size_t k = 0;
+    while (*p == ' ' || *p == ',')
+        p++;
+    if (*p == '\0')
+        return NULL;
+    for (; *p != '\0' && *p != ','; p++)
+        if (k < 3u && *p != ' ')
+            out[k++] = upper(*p);
+    out[k] = '\0';
+    return p;
+}
+
+/* The airline an aircraft of that kind has: one of the airport's that flies
+ * such a type. "": none, it goes by its registration. */
+static void airline_for(sbx_sim *s, char rules, const wish *w, char out[4])
+{
+    const char *list = w->engine == 'J' ? s->apt.jets : s->apt.turboprops, *p;
+    char one[4];
+    int pass;
+    out[0] = '\0';
+    if (rules != 'I' || (w->engine != 'J' && w->engine != 'T'))
+        return;
+    if (s->st.airline[0] != '\0') {
+        copy_str(out, 4, s->st.airline);
+        return;
+    }
+    for (pass = 0; pass < 2; pass++) {
+        uint32_t n = 0; /* any of them, with the same chance */
+        for (p = list; (p = next_airline(p, one)) != NULL;)
+            if ((pass > 0 || flies(one, w)) && sim_random(s, ++n) == 0)
+                copy_str(out, 4, one);
+        if (n > 0 || (w->type != NULL && type_private(w->type)) || w->weight == 'S' || w->weight == 'M')
+            return; /* none has business jets and the like */
+    }
 }
 
 /* ---- putting one there -------------------------------------------------------------------- */
@@ -276,9 +310,13 @@ static void plan_for(const sbx_sim *s, sbx_acdef *d, const sbx_type *t, char rul
     d->cruise_ft = t->engine == 'J' ? 34000 : t->engine == 'T' ? 16000 : rules == 'I' ? 6000 : t->engine == 'H' ? 1500 : 3500;
 }
 
-/* The type as it is filed: "H/B763/L", as TWRTrainer does. */
-static void file_type(char *out, size_t cap, const sbx_type *t)
+/* The type as it is filed: "H/B763/L" in the United States. */
+static void file_type(const sbx_sim *s, char *out, size_t cap, const sbx_type *t)
 {
+    if (upper(s->apt.icao[0]) != 'K' && upper(s->apt.icao[0]) != 'P') {
+        copy_str(out, cap, t->icao);
+        return;
+    }
     snprintf(out, cap, "%s%s/%c", t->weight == 'H' ? "H/" : "", t->icao, t->equip != 0 ? t->equip : 'A');
 }
 
@@ -366,9 +404,11 @@ int gen_add(sbx_sim *s, const char *args, char *text, size_t cap)
     if (named[0] != '\0') {
         if (strlen(named) > SBX_TYPE_MAX)
             return add_no(text, cap, "Invalid aircraft type.");
-        t = sbx_type_like(named, engine, weight);
-    } else
-        t = pick_type(s, &wi);
+        wi.type = t = sbx_type_like(named, engine, weight);
+    }
+    airline_for(s, rules, &wi, airline);
+    if (t == NULL)
+        t = pick_type(s, &wi, airline);
     if (t == NULL)
         return add_no(text, cap, "Invalid combination of weight class and engine type.");
     if (stand >= 0) {
@@ -383,14 +423,13 @@ int gen_add(sbx_sim *s, const char *args, char *text, size_t cap)
     if (named[0] != '\0')
         copy_upper(d.type, sizeof d.type, named);
     else
-        file_type(d.type, sizeof d.type, t);
+        file_type(s, d.type, sizeof d.type, t);
     if (form == STAND)
         rc = sbx_place_parking(&d, &s->apt, w[3] + 1, err, sizeof err);
     else if (form == FINAL)
         rc = sbx_place_final(&d, &s->apt, w[3], nm, err, sizeof err);
     else
         rc = sbx_place_radial(&d, &s->apt, bearing, nm, alt, err, sizeof err);
-    airline_for(s, rules, engine, airline);
     if (rc == 0 && new_callsign(s, airline, d.callsign) != 0) {
         copy_str(err, sizeof err, "Too many tries to get unique callsign. Giving up.");
         rc = -1;
@@ -509,7 +548,9 @@ int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
         memset(&wi, 0, sizeof wi);
         wi.engine = upper(mix[sim_random(s, (uint32_t)m)]);
         wi.runway_ft = len;
-        t = pick_type(s, &wi);
+        rules = wi.engine == 'J' || wi.engine == 'T' ? 'I' : 'V';
+        airline_for(s, rules, &wi, airline);
+        t = pick_type(s, &wi, airline);
         if (t == NULL) {
             copy_str(err, sizeof err, "No aircraft of that kind can land on this runway.");
             break;
@@ -522,11 +563,9 @@ int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
             copy_str(err, sizeof err, "The next would be more than 200 miles away.");
             break;
         }
-        rules = t->engine == 'J' || t->engine == 'T' ? 'I' : 'V';
-        airline_for(s, rules, t->engine, airline);
         sbx_acdef_init(&d);
         plan_for(s, &d, t, rules, 0);
-        file_type(d.type, sizeof d.type, t);
+        file_type(s, d.type, sizeof d.type, t);
         rc = sbx_place_final(&d, &s->apt, w[0], nm, err, sizeof err);
         if (rc == 0 && new_callsign(s, airline, d.callsign) != 0) {
             copy_str(err, sizeof err, "Too many tries to get unique callsign. Giving up.");
@@ -666,11 +705,11 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
             wi.engine = upper(mix[sim_random(s, (uint32_t)strlen(mix))]);
             wi.runway_ft = longest;
             wi.span_ft = tries > 6 ? 120.0 : 0.0; /* smaller ones, if there is little room */
-            t = pick_type(s, &wi);
+            rules = wi.engine == 'J' || wi.engine == 'T' ? 'I' : 'V';
+            airline_for(s, rules, &wi, airline);
+            t = pick_type(s, &wi, airline);
             if (t == NULL)
                 continue;
-            rules = t->engine == 'J' || t->engine == 'T' ? 'I' : 'V';
-            airline_for(s, rules, t->engine, airline);
             for (i = 0; i < s->apt.ns; i++) {
                 int q;
                 if (s->apt.s[i].kind != SBX_PARKING)
@@ -687,7 +726,7 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
                 continue;
             sbx_acdef_init(&d);
             plan_for(s, &d, t, rules, 1);
-            file_type(d.type, sizeof d.type, t);
+            file_type(s, d.type, sizeof d.type, t);
             rc = sbx_place_parking(&d, &s->apt, s->apt.s[at].name, err, sizeof err);
             if (rc == 0 && new_callsign(s, airline, d.callsign) != 0) {
                 copy_str(err, sizeof err, "Too many tries to get unique callsign. Giving up.");
