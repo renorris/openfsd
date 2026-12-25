@@ -17,19 +17,32 @@ static void test_words(void)
 {
     st_do d;
     char err[200], one[32];
+    const char *k2;
+    size_t n;
     int i;
     T_CASE("no word of its own hides a command");
     for (i = 0; i < ST_WORDS; i++) {
         const st_word *w = st_word_at(i);
         const sbx_cmd *k = sbx_cmd_find(w->name, strlen(w->name));
         T_ASSERT(k == NULL || (k->flags & SBX_C_HIDDEN));
-        T_ASSERT(w->also[0] == '\0' || sbx_cmd_find(w->also, strlen(w->also)) == NULL);
+        for (k2 = w->also; *k2 != '\0'; k2 += n + (k2[n] == ' ')) {
+            n = strcspn(k2, " ");
+            k = sbx_cmd_find(k2, n);
+            T_ASSERT(k == NULL || (k->flags & SBX_C_HIDDEN));
+            T_EQ_INT(st_word_find(k2, n), i);
+            T_EQ_INT(st_word_find(k2, n - 1u), -1);
+        }
         T_EQ_INT(st_word_find(w->name, strlen(w->name)), i);
         memcpy(one, w->name, strlen(w->name) + 1u);
         one[0] = (char)(one[0] - 32);
         T_EQ_INT(st_word_find(one, strlen(one)), i);
     }
     T_EQ_INT(st_word_find("exit", 4), ST_QUIT);
+    T_EQ_INT(st_word_find("Upload", 6), ST_PUT);
+    T_EQ_INT(st_word_find("send", 4), ST_PUT);
+    T_EQ_INT(st_word_find("load", 4), ST_USE);
+    T_EQ_INT(st_word_find("download", 8), ST_GET);
+    T_EQ_INT(st_word_find("upload send", 11), -1);
     T_EQ_INT(st_word_find("pu", 2), -1);
     T_EQ_INT(st_word_find("", 0), -1);
     T_ASSERT(st_word_at(-1) == NULL && st_word_at(ST_WORDS) == NULL);
