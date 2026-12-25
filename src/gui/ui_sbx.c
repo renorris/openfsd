@@ -683,9 +683,13 @@ void sbw_event(sbw *w, v2c *c, const v2c_event *ev)
 
 void sbw_poll(sbw *w)
 {
+    int i;
     if (w->l.c != NULL)
         sbxc_poll(w->x, w->l.c, w->h.clock_ms(w->h.ud));
     session_airport(w);
+    for (i = 0; i < SBW_TABS; i++)
+        if (tabs[i]->poll != NULL)
+            tabs[i]->poll(w->t[i]);
     if (w->conf_dirty && w->now - w->conf_at > 2.0)
         conf_save(w);
 }

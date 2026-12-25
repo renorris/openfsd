@@ -1008,6 +1008,68 @@ static void test_files(void)
     bn_close();
 }
 
+/* What takes several steps goes on while another tab is in front, and leaves the user there. */
+static void test_away(void)
+{
+    char path[900];
+    bn_text row, x;
+    int i;
+    buf b;
+    (void)mkdir(TMP, 0755);
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbx_airport_write(desk_apt(0), &b) == 0);
+    here("EIAW.airport.json", path, sizeof path);
+    (void)put_file(path, (const char *)b.p, b.len);
+    buf_free(&b);
+
+    /* sent, then used */
+    control(1360, 860, 1.0f, 6);
+    open_desk();
+    bn_click_on("Airports");
+    bn_click_on("From a file\xe2\x80\xa6");
+    bn_type(path);
+    desk_hold = 1;
+    bn_key(NK_KEY_ENTER);
+    bn_click_on("Scenario");
+    CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO && strcmp(desk_last(), "airport EIAW") != 0);
+    desk_hold = 0;
+    bn_wait(0.5);
+    CHECK(strcmp(desk_line(-2), "(put) airport EIAW") == 0 && strcmp(desk_line(-1), "airport EIAW") == 0);
+    CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO);
+    /* refused: it is said where the user is, and still there on the way back */
+    bn_click_on("Control");
+    bn_wait(0.2);
+    desk_hold = 1;
+    ctl_write(tab(), "add i l j -EIDW10099 b738");
+    bn_wait(0.1);
+    desk_refuse("add", "There is no room for another aircraft.");
+    bn_key(NK_KEY_ENTER);
+    bn_click_on("Scenario");
+    desk_hold = 0;
+    bn_wait(0.3);
+    CHECK(bn_sees("There is no room for another aircraft."));
+    bn_click_on("Control");
+    CHECK(tab()->toast_on && bn_sees("There is no room for another aircraft."));
+    desk_refuse("", "");
+    /* fetched for an editor: it opens when the user is back, not over what they do */
+    if (tab()->desk == DESK_SHUT)
+        open_desk();
+    bn_click_on("Airports");
+    desk_hold = 1;
+    CHECK(bn_find("EIAW", 1, 0, &row));
+    for (i = 0; bn_find("Edit", 1, i, &x) && (x.r.y < row.r.y - 15.0f || x.r.y > row.r.y + 25.0f); i++) {
+    }
+    bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
+    bn_click_on("Scenario");
+    desk_hold = 0;
+    bn_wait(0.5);
+    CHECK(sbw_tab_shown(bn_w) == SBW_SCENARIO);
+    bn_click_on("Control");
+    bn_wait(0.2);
+    CHECK(sbw_tab_shown(bn_w) == SBW_AIRPORT);
+    bn_close();
+}
+
 /* What the settings page changes, each with the command it shows. */
 static void test_settings(void)
 {
@@ -1345,6 +1407,7 @@ int main(int argc, char **argv)
     test_states();
     test_add();
     test_files();
+    test_away();
     test_settings();
     test_long();
     test_many();
