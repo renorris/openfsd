@@ -1659,6 +1659,30 @@ static void test_backlog(void)
     rn_free(&r);
 }
 
+/* Handles and slots come and go for as long as a server runs. */
+static void test_map(void)
+{
+    ctl_map m;
+    uint32_t i, v;
+    int bad = 0;
+    T_CASE("roles: a hash table with few entries that change all the time stays small");
+    memset(&m, 0, sizeof m);
+    for (i = 0; i < 200000u; i++) {
+        bad += ctl_map_put(&m, i, i * 3u) != 0;
+        if (i >= 20u)
+            ctl_map_del(&m, i - 20u);
+    }
+    T_EQ_INT(bad, 0);
+    T_ASSERT(m.cap <= 256u);
+    T_EQ_INT((long long)m.n, 20);
+    for (i = 200000u - 40u; i < 200000u; i++) {
+        T_EQ_INT(ctl_map_get(&m, i, &v), i >= 200000u - 20u);
+        if (i >= 200000u - 20u)
+            T_EQ_INT((long long)v, (long long)i * 3);
+    }
+    ctl_map_free(&m);
+}
+
 static void test_partition(void)
 {
     rn r;
@@ -2063,6 +2087,7 @@ void suite_roles(void)
     run_case("partition", test_partition);
     run_case("relay", test_relay);
     run_case("backlog", test_backlog);
+    run_case("map", test_map);
     run_case("sim", test_sim);
     log_set_level(LOG_INFO);
 }

@@ -26,7 +26,8 @@ static size_t mh(uint64_t k, size_t cap)
 
 static int map_grow(ctl_map *m)
 {
-    size_t ncap = m->cap ? m->cap * 2u : 64u, i;
+    /* mostly tombstones: rehash in place */
+    size_t ncap = m->cap == 0 ? 64u : m->n * 4u < m->cap ? m->cap : m->cap * 2u, i;
     uint64_t *nk = calloc(ncap, sizeof *nk);
     uint32_t *nv = calloc(ncap, sizeof *nv);
     if (nk == NULL || nv == NULL) {
