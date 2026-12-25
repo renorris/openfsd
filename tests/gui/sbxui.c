@@ -4,6 +4,7 @@
 /* The sweatbox window driven like a person does, without a display (bench.h,
  * desk.h): make sbx-check. With a directory it leaves pictures there. */
 #define _POSIX_C_SOURCE 200809L /* mkdir, getcwd */
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1828,10 +1829,16 @@ static void home_gone(void) { (void)rmdir(home); } /* a test that left something
 
 int main(int argc, char **argv)
 {
+    int i, rc;
     shots = argc > 1 ? argv[1] : NULL;
-    /* The file dialog starts in the user's folder: nothing of a test may go there. */
-    snprintf(home, sizeof home, "/tmp/sbxui-home-%ld", (long)getpid());
-    if (mkdir(home, 0700) != 0 || setenv("HOME", home, 1) != 0) {
+    /* The file dialog starts in the user's folder: nothing of a test may go there. A run that was killed leaves its
+     * folder, and process numbers come again. */
+    i = 0;
+    do {
+        snprintf(home, sizeof home, "/tmp/sbxui-home-%ld-%d", (long)getpid(), i);
+        rc = mkdir(home, 0700);
+    } while (rc != 0 && errno == EEXIST && ++i < 1000);
+    if (rc != 0 || setenv("HOME", home, 1) != 0) {
         printf("sbxui: no folder for the tests\n");
         return 1;
     }
