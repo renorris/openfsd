@@ -743,7 +743,7 @@ static void fuzz_noise(const char *data, size_t n)
 
 static void fuzz_aead(const char *data, size_t n)
 {
-    static uint8_t buf[MAX_INPUT], out[MAX_INPUT];
+    static uint8_t work[MAX_INPUT], out[MAX_INPUT];
     const uint8_t *in = (const uint8_t *)data;
     size_t len;
     int r, in_place = (int)rnd(2);
@@ -754,17 +754,17 @@ static void fuzz_aead(const char *data, size_t n)
         return;
     }
     len = n - AEAD_TAG_LEN;
-    memcpy(buf, in, len);
+    memcpy(work, in, len);
     memset(out, 0xa5, len);
-    r = aead_open(AEAD_KEY, rnd(8) == 0 ? rnd64() : 7, AEAD_AD, sizeof AEAD_AD, buf, len, in + len,
-                  in_place ? buf : out);
+    r = aead_open(AEAD_KEY, rnd(8) == 0 ? rnd64() : 7, AEAD_AD, sizeof AEAD_AD, work, len, in + len,
+                  in_place ? work : out);
     if (r == 0) {
         g_accept[T_AEAD]++;
         CHECK(n == sizeof g_sealed && memcmp(in, g_sealed, n) == 0);
-        CHECK(memcmp(in_place ? buf : out, AEAD_PT, len) == 0);
+        CHECK(memcmp(in_place ? work : out, AEAD_PT, len) == 0);
     } else {
         CHECK(r == -1);
-        CHECK(all_bytes(in_place ? buf : out, len, 0));
+        CHECK(all_bytes(in_place ? work : out, len, 0));
     }
 }
 
