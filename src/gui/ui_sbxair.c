@@ -171,28 +171,13 @@ static int doc_load(void *ud, slice text, const char *path, int saved, char *why
     sbx_air a;
     sbx_issues bad;
     sbx_format fmt = SBX_FMT_UNKNOWN;
-    size_t i;
-    int out = 0;
     sbx_issues_init(&bad);
     if (sbx_scenario_read(text, &a, &bad, &fmt) != 0) {
         gw_copy(why, cap, bad.n > 0 ? bad.v[bad.n - 1u].text : "this is not a scenario.");
         sbx_issues_free(&bad);
         return -1;
     }
-    for (i = 0; i < bad.n; i++) {
-        if (bad.v[i].severity != SBX_ERROR)
-            continue;
-        if (out++ == 0) {
-            gm_str s;
-            gm_str_init(&s, why, cap);
-            if (bad.v[i].line > 0) {
-                gm_str_puts(&s, "line ");
-                gm_str_u64(&s, (uint64_t)bad.v[i].line);
-                gm_str_puts(&s, ": ");
-            }
-            gm_str_puts(&s, bad.v[i].text);
-        }
-    }
+    edd_read_issues(&bad, why, cap);
     sbx_issues_free(&bad);
     no_source(t);
     aed_reset(&t->e, &a, saved);
@@ -1019,7 +1004,7 @@ static void place(airtab *t)
     why[0] = '\0';
     if (i >= 0 && e->apt == NULL && i != 3)
         air_refuse(t, r, "The airport is needed for that. Choose it on the map.");
-    else if (i >= 0) {
+    else if (i >= 0 && (i != now || many)) {
         aed_seal(e);
         if (i == 0) {
             char s[SBX_NAME_MAX + 1];
@@ -1033,8 +1018,8 @@ static void place(airtab *t)
         } else if (i == 2) {
             if (aed_place_radial(e, 360.0, 10.0, e->apt->pattern_ft > 0.0 ? e->apt->pattern_ft + 1000.0 : e->apt->field_ft + 2500.0, why, sizeof why) != 0)
                 air_refuse(t, r, why);
-        } else
-            (void)aed_place_at(e, d->pos);
+        } else if (aed_place_free(e, why, sizeof why) != 0)
+            air_refuse(t, r, why);
         aed_seal(e);
         t->reveal = 2;
         aed_update(e);
@@ -1059,7 +1044,7 @@ static void place(airtab *t)
         r = edk_row(k, "Heading");
         number(z, sizeof z, d->heading, 0);
         (void)edk_field(k, AF_HDG, edk_part(r, 0, 2), d->have_heading ? z : "", z, 0);
-        unit(t, edk_part(r, 1, 2), d->have_heading ? "\xc2\xb0 magnetic" : "as the stand has it");
+        unit(t, edk_part(r, 1, 2), d->have_heading ? "\xc2\xb0 magnetic" : "of the stand");
         r = edk_row(k, "");
         unit(t, r, many ? "The others: next free ones" : "It stands there, ready to go");
     } else if (now == 1) {
@@ -1082,7 +1067,7 @@ static void place(airtab *t)
         } else {
             number(z, sizeof z, d->speed_kt, 0);
             (void)edk_field(k, AF_SPEED, nk_rect(r.x, r.y, 62.0f, r.h), d->have_speed ? z : "", z, 0);
-            unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), d->have_speed ? "kt" : "kt, usual for the type");
+            unit(t, nk_rect(r.x + 68.0f, r.y, r.w - 68.0f, r.h), d->have_speed ? "kt" : "kt, as usual");
         }
     } else {
         char lat[24];

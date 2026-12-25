@@ -178,7 +178,9 @@ int aptdat_index_feed(aptdat_index *x, const char *p, size_t n)
             x->len += k;
         }
         if (i < n) {
-            slice s = x->len > 0 ? slice_make(x->line, x->len) : slice_make(p + from, i - from);
+            /* the same of a row, whether it comes in one piece or in several */
+            size_t k = i - from < LINE_KEEP ? i - from : LINE_KEEP;
+            slice s = x->len > 0 ? slice_make(x->line, x->len) : slice_make(p + from, k);
             if (s.n > 0 && row(x, s) != 0)
                 return -1;
             x->len = 0;
@@ -328,7 +330,7 @@ size_t aptdat_index_search(const aptdat_index *x, const char *text, const aptdat
     slice t = sbxt_trim(slice_cstr(text));
     size_t i, k, n = 0, len = fold(text, want, sizeof want);
     hit *v;
-    if (len == 0 || cap == 0 || x->n == 0)
+    if (t.n == 0 || cap == 0 || x->n == 0)
         return 0;
     v = malloc(x->n * sizeof *v);
     if (v == NULL)
@@ -343,7 +345,7 @@ size_t aptdat_index_search(const aptdat_index *x, const char *text, const aptdat
             if (c < class)
                 class = c;
         }
-        if (class == 9) {
+        if (class == 9 && len > 0) {
             fold(e->name, name, sizeof name);
             at = strstr(name, want);
             for (; at != NULL && class != 4; at = strstr(at + 1, want)) /* where a word begins, or inside of one */
@@ -480,7 +482,7 @@ aptdat_index *aptdat_index_load(slice in, uint64_t file_size, int64_t file_time)
 {
     aptdat_index *x;
     reader r;
-    size_t i, n;
+    size_t i, k, n;
     if (in.n < HEAD + 8u || memcmp(in.p, MAGIC, 8) != 0)
         return NULL;
     r.bad = 0;
@@ -517,7 +519,9 @@ aptdat_index *aptdat_index_load(slice in, uint64_t file_size, int64_t file_time)
         e->runways = (uint16_t)get_int(&r, 2);
         e->taxi_edges = (uint16_t)get_int(&r, 2);
         e->ramps = (uint16_t)get_int(&r, 2);
-        if (e->id[0] == '\0' || e->off > file_size || e->len > file_size - e->off || !(fabs((double)e->lat) <= 90) ||
+        for (k = 0; e->id[k] != '\0'; k++)
+            r.bad |= (unsigned char)e->id[k] <= ' '; /* no word of a row */
+        if (k == 0 || e->off > file_size || e->len > file_size - e->off || !(fabs((double)e->lat) <= 90) ||
             !(fabs((double)e->lon) <= 180))
             r.bad = 1;
     }
