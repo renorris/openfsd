@@ -22,6 +22,7 @@ namespace Openfsd.Adapters
         public const int WM_SHOW_AGAIN = 0x8001; // WM_APP + 1: come to the front
         private const string Title = "openfsd sweatbox";
         private const string PlaceFile = "sweatbox-window.txt";
+        private string seenPlace, storedPlace;
         private const int FirstId = 100;         // of the parts, as in the native window: one test uses both
         private const int PollMs = 250, FileShownMs = 12000; // how a file's way ended stays to be seen
         private const int HoldMs = 3000;         // buttons under the mouse stay as they are this long at most
@@ -182,7 +183,11 @@ namespace Openfsd.Adapters
             line.LostFocus += (o, e) => choices.Visible = false;
             line.GotFocus += (o, e) => choices.Visible = completions.Length > 0;
             choices.Picked = Accept;
-            timer.Tick += (o, e) => Look();
+            timer.Tick += (o, e) =>
+            {
+                Look();
+                StorePlace(false);
+            };
         }
 
         private Control P(SbxPart p)
@@ -304,7 +309,7 @@ namespace Openfsd.Adapters
                     return;
                 case SbxNative.WM_DESTROY: // also when the thread is told to end
                     timer.Stop();
-                    StorePlace();
+                    StorePlace(true);
                     break;
             }
             base.WndProc(ref m);
@@ -1054,7 +1059,8 @@ namespace Openfsd.Adapters
             return new SbxPlace();
         }
 
-        private void StorePlace()
+        // While the window is open, too, once nothing of it moves: a client that ends takes it away without a message.
+        private void StorePlace(bool now)
         {
             var p = new SbxNative.WINDOWPLACEMENT { length = (uint)sizeof(SbxNative.WINDOWPLACEMENT) };
             if (dpi == 0 || !looked || !SbxNative.GetWindowPlacement(Handle, ref p))
@@ -1071,9 +1077,15 @@ namespace Openfsd.Adapters
             place.Col = table.Col;
             place.Down = table.Down;
             ReadColumns();
+            string text = place.ToString();
+            bool still = text == seenPlace;
+            seenPlace = text;
+            if (text == storedPlace || !now && !still)
+                return;
+            storedPlace = text;
             try
             {
-                File.WriteAllText(PlacePath, place.ToString());
+                File.WriteAllText(PlacePath, text);
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {

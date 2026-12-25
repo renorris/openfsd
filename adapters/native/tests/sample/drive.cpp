@@ -347,6 +347,18 @@ static str write_file(const char *name, const char *begins, size_t n)
     return path;
 }
 
+static str read_file(const char *name)
+{
+    char t[600];
+    size_t n = 0;
+    if (FILE *f = fopen(beside(name).c_str(), "rb")) {
+        n = fread(t, 1, sizeof t, f);
+        fclose(f);
+    }
+    return str(t, n);
+}
+static bool begins(const str &s, const char *with) { return s.compare(0, strlen(with), with) == 0; }
+
 static bool exists(const str &path) { return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
 static int real_dpi(void)
@@ -750,6 +762,10 @@ static void again(void)
                                                                       std::to_string(GetWindowLongW(win(), GWL_EXSTYLE)));
     SetWindowPos(win(), NULL, 60, 40, 940, 760, SWP_NOZORDER | SWP_NOACTIVATE);
     GetWindowRect(win(), &was);
+    char want[80];
+    snprintf(want, sizeof want, "v1 %ld %ld %ld %ld ", was.left, was.top, was.right - was.left, was.bottom - was.top);
+    say("its place is kept while it is open", until([&] { return begins(read_file("sweatbox-window.txt"), want); }, 3000),
+        read_file("sweatbox-window.txt"));
     say("it closes", close_window());
     open_from(WM_COMMAND);
     say("the menu bar opens it too", until([] { return win() != NULL && part(OSW_HINT) != NULL; }));
