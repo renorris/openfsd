@@ -12,6 +12,8 @@
  *   run.exe server OPENFSD.EXE FILES
  *                               the window with the real library (in adapter-real/) and a server that
  *                               this starts on 127.0.0.1 and ends again; FILES has EIDW.apt and EIDW.air
+ *   run.exe ... managed         either of the last two for the .NET sample client and its adapter, which
+ *                               tests/adapter/sweatbox-pack.sh puts beside it in the same way
  *
  * The sweatbox's window needs a desktop. Its pictures are in state/, beside
  * what the client wrote down. */
@@ -28,7 +30,7 @@
 
 static int checks, failures;
 static const char *current = "";
-static char dir[MAX_PATH], out_text[65536], status_text[65536], log_text[262144];
+static char dir[MAX_PATH], out_text[1048576], status_text[65536], log_text[262144];
 
 static void check(int ok, const char *what)
 {
@@ -87,6 +89,7 @@ static void no_text(const char *text, const char *part, const char *where)
 /* What the launcher is given; the server's case changes it. */
 static const char *adapter_dir = "adapter", *join = "openfsd://127.0.0.1:1#key", *cid = "1000001";
 static DWORD patience = 40000;
+static int managed; /* the .NET sample client (adapters/managed/tests), whose own exit code is 7 */
 
 static HANDLE begin(const char *client, const char *mode, const char *password, const char *more, const char *name)
 {
@@ -708,17 +711,19 @@ static void refused(const char *name, const char *client, const char *mode, DWOR
 /* ---- the sweatbox's window ----------------------------------------------- */
 
 /* What the user at the window found (sample/drive.cpp): every line that begins with "sbx.". */
-static void window_case(const char *name, const char *mode, const char *password, DWORD code, int least)
+static void looks(const char *name, const char *mode, const char *password, DWORD code, int least)
 {
     char line[1200];
     const char *p, *end;
     int n = 0;
-    patience = 240000;
-    run_case(name, "client", mode, password, code);
+    patience = 400000;
+    run_case(name, "client", mode, password, managed ? 7 : code);
     patience = 40000;
     for (p = out_text; *p != '\0'; p = *end != '\0' ? end + 1 : end) {
         const char *eq;
         end = p + strcspn(p, "\n");
+        if (strncmp(p, "skip.", 5) == 0)
+            printf("     SKIPPED: %.*s\n", (int)(end - p - 5), p + 5);
         if (strncmp(p, "sbx.", 4) != 0 || (eq = strchr(p, '=')) == NULL || eq > end)
             continue;
         n++;
@@ -728,25 +733,64 @@ static void window_case(const char *name, const char *mode, const char *password
     (void)snprintf(line, sizeof line, "only %d of %d looks at the window", n, least);
     check(n >= least, line);
     want_text(log_text, "sweatbox: the window is open", "adapter.log");
-    want_text(log_text, "sweatbox: the window is closed", "adapter.log");
-    no_text(log_text, "sweatbox: its window does not close", "adapter.log");
     no_text(log_text, "that part of it is off now", "adapter.log");
     no_text(log_text, "too long", "adapter.log");
 }
 
+static void window_case(const char *name, const char *mode, const char *password, DWORD code, int least)
+{
+    looks(name, mode, password, code, least);
+    want_text(log_text, "sweatbox: the window is closed", "adapter.log");
+    no_text(log_text, "sweatbox: its window does not close", "adapter.log");
+    if (strstr(log_text, "sweatbox: its window takes long to close") != NULL) /* no failure, but good to know */
+        printf("     it took long: see adapter.log\n");
+}
+
+static void ended(void)
+{
+    if (managed)
+        return;
+    want("end", 1);
+    sealed();
+}
+
 static void window_cases(void)
 {
-    static const char *const ends[] = {"sweatbox-open", "sweatbox-dialog", "sweatbox-question", "sweatbox-quit"};
+    static const char *const ends[] = {"sweatbox-open", "sweatbox-question", "sweatbox-quit"};
+    char name[40];
+    ULONGLONG t0;
     size_t i;
     window_case("sweatbox", "sweatbox", "test-password", 0, 70);
-    window_case("sweatbox-system", "sweatbox-open --dpi system", "test-password", 0, 1);
-    window_case("sweatbox-monitor", "sweatbox-open --dpi monitor", "test-password", 0, 1);
+    if (managed) {
+        window_case("sweatbox-classic", "sweatbox-classic", "test-password", 0, 1);
+        window_case("sweatbox-restart", "sweatbox-restart", "test-password", 0, 1);
+        no_text(log_text, "did not end cleanly", "adapter.log");
+        want_text(log_text, "the client starts again", "adapter.log");
+    } else {
+        window_case("sweatbox-system", "sweatbox-open --dpi system", "test-password", 0, 1);
+        window_case("sweatbox-monitor", "sweatbox-open --dpi monitor", "test-password", 0, 1);
+    }
     window_case("sweatbox-fault", "sweatbox-fault", "test-password", 4, 3);
-    want("end", 1);
+    if (!managed)
+        want("end", 1);
     for (i = 0; i < sizeof ends / sizeof ends[0]; i++) { /* the client ends with the window open */
         window_case(ends[i], ends[i], "test-password", 0, 1);
-        sealed();
+        if (!managed)
+            sealed();
     }
+    for (i = 0; i < 20; i++) { /* or a file dialog, that has just appeared or been there for a while */
+        (void)snprintf(name, sizeof name, "sweatbox-dialog%u", (unsigned)i * 50u);
+        window_case(name, name, "test-password", 0, 2);
+        ended();
+    }
+    /* the window's thread does not end, whatever is done: the client does, a little later and in order */
+    t0 = GetTickCount64();
+    looks("sweatbox-stuck", "sweatbox-stuck", "test-password", 0, 3);
+    want_text(log_text, "sweatbox: its window does not close: it is in a dialog", "adapter.log");
+    ended();
+    check(GetTickCount64() - t0 < 15000, "the client took long to end");
+    if (!managed) /* a question to Windows: once is enough */
+        looks("sweatbox-quits", "sweatbox-quits", "test-password", 0, 2);
 }
 
 /* After `label` in the server's log, up to a blank. */
@@ -832,6 +876,10 @@ int main(int argc, char **argv)
     GetModuleFileNameA(NULL, dir, sizeof dir);
     if ((s = strrchr(dir, '\\')) != NULL)
         *s = '\0';
+    if (argc > 2 && strcmp(argv[argc - 1], "managed") == 0) {
+        managed = 1;
+        argc--;
+    }
     if (argc == 2 && strcmp(argv[1], "sweatbox") == 0) {
         window_cases();
         return summary();

@@ -598,7 +598,6 @@ void ape_init(ape *e)
     e->draft_s = e->ring = -1;
     e->linked = e->connect = e->numbers_auto = 1;
     e->stand_heading = -1.0;
-    e->year = 2027.0;
 }
 
 static void drop_past(ape *e)
@@ -665,6 +664,20 @@ void ape_mark_saved(ape *e)
 {
     ape_seal(e);
     e->saved = e->now.rev;
+}
+
+int ape_changes(const ape *e)
+{
+    size_t i;
+    if (!ape_dirty(e))
+        return 0;
+    for (i = e->npast; i > 0; i--)
+        if (e->past[i - 1u].rev == e->saved)
+            return (int)(e->npast - i + 1u);
+    for (i = e->nfuture; i > 0; i--)
+        if (e->future[i - 1u].rev == e->saved)
+            return (int)(e->nfuture - i + 1u);
+    return -1;
 }
 
 int ape_blank(const ape *e) { return e->now.d.ns == 0 && e->npast == 0 && e->nfuture == 0; }
@@ -861,6 +874,8 @@ int ape_name_check(const ape *e, sbx_kind kind, const char *name, int except, ch
             return refuse(why, cap, "A name has at most 15 characters.", NULL, NULL);
         if (a[0] == '\0')
             return refuse(why, cap, "It needs a name.", NULL, NULL);
+        if (kind != SBX_PARKING && sbx_name_ok(SBX_RUNWAY, a, 0)) /* "taxi a 27" would mean the runway */
+            return refuse(why, cap, a, " is what a runway is called; commands could not tell them apart.", NULL);
         if (!sbx_name_ok(kind, a, 0))
             return refuse(why, cap, "One word of letters, digits, - and _: ", kind == SBX_PARKING ? "GA1, 104R." : "A, B1.",
                           NULL);
@@ -1050,7 +1065,8 @@ static int ring_at(const ape *e, sbx_pt at)
     return found;
 }
 
-ape_hit ape_hit_test(const ape *e, sbx_pt at, double tol)
+/* handle: the one that turns a chosen stand counts. */
+static ape_hit hit(const ape *e, sbx_pt at, double tol, int handle)
 {
     ape_hit best, line;
     size_t i, k;
@@ -1059,7 +1075,7 @@ ape_hit ape_hit_test(const ape *e, sbx_pt at, double tol)
     best.s = best.p = -1;
     best.ft = tol;
     line = best;
-    if (e->tool == APE_T_SELECT && e->now.nsel == 1 && e->now.d.s[e->now.sel[0].s].kind == SBX_PARKING) {
+    if (handle && e->tool == APE_T_SELECT && e->now.nsel == 1 && e->now.d.s[e->now.sel[0].s].kind == SBX_PARKING) {
         const sbx_surface *s = &e->now.d.s[e->now.sel[0].s];
         double hdg = s->have_heading ? s->heading : 0.0;
         xy h = flat(at, sbx_offset(s->pt[0], hdg, APE_HANDLE * tol / FT_PER_NM));
@@ -1121,6 +1137,8 @@ ape_hit ape_hit_test(const ape *e, sbx_pt at, double tol)
     }
     return best.kind != APE_H_NONE ? best : line;
 }
+
+ape_hit ape_hit_test(const ape *e, sbx_pt at, double tol) { return hit(e, at, tol, 1); }
 
 static int held_surface(const ape *e, int s)
 {
@@ -1431,7 +1449,7 @@ static int selects(const ape *e, const ape_hit *h)
 
 int ape_press(ape *e, sbx_pt at, double tol, int mods)
 {
-    ape_hit h = ape_hit_test(e, at, tol);
+    ape_hit h = hit(e, at, tol, !(mods & APE_M_ADD));
     e->moved = 0;
     e->click_only = 0;
     e->from = e->to = at;
@@ -1637,7 +1655,11 @@ void ape_release(ape *e, sbx_pt at, double tol, int mods)
     if (e->moved || was == APE_D_NONE)
         return;
     if (was == APE_D_WAIT) {
-        if (e->click_only) /* one of several: now only this one */
+        if (h.kind == APE_H_HEADING) { /* the handle may lie on the next stand: a click means that one */
+            h = hit(e, at, tol, 0);
+            if ((h.kind == APE_H_POINT || h.kind == APE_H_LINE) && h.s != e->grab.s)
+                ape_select(e, h.s, h.kind == APE_H_POINT ? h.p : -1, 0);
+        } else if (e->click_only) /* one of several: now only this one */
             ape_select(e, h.s, h.kind == APE_H_POINT ? h.p : -1, 0);
         return;
     }
@@ -3042,7 +3064,7 @@ int ape_model_variation(const ape *e, double *west)
     sbx_pt c;
     if (sbx_apt_centre(&e->now.d, &c) != 0)
         return -1;
-    *west = floor(sbx_magvar_west(c.lat, c.lon, e->now.d.field_ft, e->year) * 10.0 + 0.5) / 10.0;
+    *west = floor(sbx_magvar_west(c.lat, c.lon, e->now.d.field_ft, APE_MODEL_YEAR) * 10.0 + 0.5) / 10.0;
     return 0;
 }
 
@@ -3129,6 +3151,11 @@ int ape_fix_label(const ape *e, const sbx_issue *i, char *label, size_t cap)
     f = i->surface >= 0 ? &e->now.d.s[i->surface] : NULL;
     switch (i->code) {
     case SBX_I_ICAO: put(label, cap, "Enter it", NULL, NULL); return APE_FIX_USER;
+    case SBX_I_VALUE:
+        if (i->surface >= 0)
+            break;
+        put(label, cap, "Change it", NULL, NULL);
+        return APE_FIX_USER;
     case SBX_I_VARIATION_SIGN:
         put_variation(-e->now.d.magvar, z, sizeof z);
         put(label, cap, "Make it ", z, NULL);
@@ -3262,18 +3289,19 @@ static int by_surface(const void *a, const void *b)
     return x->surface != y->surface ? (x->surface > y->surface ? -1 : 1) : x->point > y->point ? -1 : x->point < y->point;
 }
 
-int ape_fix_all(ape *e)
+/* code 0: every kind but places far away, which may be meant. */
+static int fix_many(ape *e, int code)
 {
     int round, n = 0;
     ape_check(e);
     if (step(e, "fix problems", 0) != 0)
         return -1;
     e->nest++;
-    for (round = 0; round < 3; round++) {
+    for (round = 0; round < (code ? 40 : 3); round++) {
         sbx_issue *v;
         size_t k, m;
         int did = 0;
-        if (round == 0) {
+        if (round == 0 && code == 0) {
             int c = ape_connect(e, -1);
             n += c > 0 ? c : 0;
         }
@@ -3286,10 +3314,18 @@ int ape_fix_all(ape *e)
         qsort(v, m, sizeof *v, by_surface); /* from the back: what goes moves nothing that is still to come */
         for (k = 0; k < m; k++) {
             char z[64];
-            if (v[k].code == SBX_I_FAR_AWAY || (k > 0 && v[k].surface >= 0 && v[k].surface == v[k - 1u].surface))
-                continue; /* perhaps it is meant; one at a time */
-            if (ape_fix_label(e, &v[k], z, sizeof z) == APE_FIX_DO && fix_now(e, &v[k]) == 0)
+            int last = -1; /* the surface dealt with: one at a time, for its points have moved */
+            size_t j;
+            for (j = k; j > 0 && last < 0 && v[j - 1u].surface == v[k].surface; j--)
+                last = v[j - 1u].code < 0 ? v[k].surface : -1;
+            if (code ? v[k].code != code : v[k].code == SBX_I_FAR_AWAY)
+                continue;
+            if (last >= 0)
+                continue;
+            if (ape_fix_label(e, &v[k], z, sizeof z) == APE_FIX_DO && fix_now(e, &v[k]) == 0) {
                 did++;
+                v[k].code = -1;
+            }
         }
         free(v);
         n += did;
@@ -3301,6 +3337,9 @@ int ape_fix_all(ape *e)
     done(e);
     return n;
 }
+
+int ape_fix_all(ape *e) { return fix_many(e, 0); }
+int ape_fix_kind(ape *e, int code) { return code > 0 ? fix_many(e, code) : -1; }
 
 /* ---- places as text --------------------------------------------------------------------------- */
 

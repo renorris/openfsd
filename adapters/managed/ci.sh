@@ -42,6 +42,10 @@ for arch in x86 x64; do
         licenses/openfsd.txt licenses/Harmony.txt licenses/monocypher.txt; do
         [ -s "$out/ci/$arch/$f" ] || { echo "ci.sh: the $arch build has no $f" >&2; exit 1; }
     done
+    # Who presses the buttons of the sweatbox's window; tests/adapter/sweatbox-pack.sh says how to run it.
+    cxx=${cc%gcc}g++
+    $cxx -std=c++17 -O2 -Wall -Wextra -shared -static -I"$root/src" -I"$root/adapters/native" -o "$out/ci/sweatbox-drive-$arch.dll" \
+        "$root/adapters/native/tests/sample/drive.cpp" "$root/adapters/native/tests/sample/drive_lib.cpp" -lgdi32 -ldbghelp
     if find "$out/ci/$arch" -name '*.pdb' | grep .; then
         echo "ci.sh: symbols in the $arch build" >&2
         exit 1

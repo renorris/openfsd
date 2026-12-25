@@ -155,14 +155,14 @@ void osw_layout(const osw_size *s, osw_box out[OSW_PARTS])
     for (i = 0; i < 3; i++)
         choice(&p, label[i], list[i], files[i], file_w, 3, mid + p.edge, right, y + i * step);
     y += 3 * step;
-    if (s->file) {
-        set(&p, OSW_CLOCK, p.edge, y + pad, mid - p.edge, s->text_h);
+    set(&p, OSW_CLOCK, p.edge, y + pad, (s->file ? mid : right) - p.edge, s->text_h);
+    if (s->file == 1) {
         end = from_right(&p, cancel, cancel_w, 1, right, y);
         rest = end - mid - p.edge;
         set(&p, OSW_FILE_TEXT, mid + p.edge, y + pad, rest * 2 / 3 - p.gap, s->text_h);
         set(&p, OSW_FILE_BAR, mid + p.edge + rest * 2 / 3, y + pad, rest - rest * 2 / 3, s->text_h);
-    } else {
-        set(&p, OSW_CLOCK, p.edge, y + pad, right - p.edge, s->text_h);
+    } else if (s->file) {
+        set(&p, OSW_FILE_TEXT, mid + p.edge, y + pad, right - mid - p.edge, s->text_h);
     }
     y += step;
 

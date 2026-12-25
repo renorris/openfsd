@@ -197,6 +197,8 @@ size_t net_exits(const net *g, const rwview *rv, rw_exit *out, size_t cap); /* b
 enum { NAV_HEADING = 0, NAV_LEG, NAV_PATH, NAV_DIRECT, NAV_SPOT, NAV_LIFT };
 enum { MAN_NONE = 0, MAN_360, MAN_ORBIT, MAN_S };
 
+#define PASS_MAX 4
+
 typedef struct {
     sbx_ac pub;           /* also the state of the motion: pos, alt_ft, hdg, bank, pitch, gs_kt, vs_fpm */
     const sbx_type *t;
@@ -212,7 +214,7 @@ typedef struct {
     int at_park;          /* the parking space it stands on, or -1 */
     int line_up;          /* told to go into position */
     int no_stop;          /* go on when clear of the runway */
-    uint32_t pass;        /* overtakes that aircraft */
+    uint32_t pass[PASS_MAX]; /* goes past those aircraft, the last one first */
     uint32_t behind;      /* stopped for that aircraft */
     double gap_s;         /* spacing: stop at this place of the way, < 0 none */
     double wait_s;        /* seconds it has been waiting for `behind` */
@@ -309,6 +311,7 @@ typedef struct {
 struct sbx_sim {
     sbx_sim_config cfg;
     sbx_apt apt;
+    buf apt_text;         /* its file, "" when it was not given */
     int have_apt;
     net g;
     state st;
@@ -348,6 +351,7 @@ double sim_field(const sbx_sim *s);
 double to_mag(const sbx_sim *s, double true_deg); /* 1..360 */
 double to_true(const sbx_sim *s, double mag_deg);
 void snaps_clear(sbx_sim *s);
+int sim_use_airport(sbx_sim *s, sbx_apt *a, buf *text); /* both taken over, also when it fails. 0 or -1 */
 #define FAR_FT (600.0 * NM_FT)           /* nobody comes back from there */
 void copy_str(char *dst, size_t cap, const char *src);
 void copy_upper(char *dst, size_t cap, const char *src);
@@ -431,6 +435,10 @@ int gen_add(sbx_sim *s, const char *args, char *text, size_t cap);
 int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx);
 int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx);
 int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t *id); /* err: also what did not work of it */
+double needs_ft(const sbx_type *t);      /* of a runway, to land and to take off again */
+unsigned fleet_share(const char *airline, const sbx_type *t); /* 0: it has none. An airline not known: the usual ones */
+const char *fleet_at(size_t i, const char **types); /* NULL: no more */
+int type_private(const sbx_type *t);  /* not an airliner */
 int callsign_ok(sbx_sim *s, const char *cs);      /* well formed and nobody has it */
 void gen_waiting(sbx_sim *s);                     /* those whose time has come */
 void waitdef_drop(waitdef *d);

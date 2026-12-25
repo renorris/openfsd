@@ -68,6 +68,7 @@ struct sbw {
     uint32_t seen_gen;
     /* text fields */
     int focus, focus_select; /* to give the keyboard to, -1 nothing */
+    size_t focus_at;         /* with the cursor there */
     int focused;
     unsigned char drawn[256];
 };
@@ -425,7 +426,14 @@ void sbw_focus(sbw *w, int id, int select)
 {
     w->focus = id;
     w->focus_select = select;
+    w->focus_at = SIZE_MAX;
     w->changes++;
+}
+
+void sbw_focus_at(sbw *w, int id, size_t cursor)
+{
+    sbw_focus(w, id, 0);
+    w->focus_at = cursor;
 }
 
 int sbw_focused(const sbw *w) { return w->focused; }
@@ -437,8 +445,12 @@ nk_flags sbw_edit(const sbw_frame *f, int id, char *text, int cap, nk_plugin_fil
     struct nk_window *me = f->ctx->current;
     nk_flags r;
     me->edit.seq = (unsigned)id;
-    if (w->focus == id && id > 0) {
+    if (w->focus == id && id > 0 && nk_input_is_mouse_pressed(&f->ctx->input, NK_BUTTON_LEFT))
+        w->changes++; /* a press beside a field takes the keyboard from it: in the next frame */
+    else if (w->focus == id && id > 0) {
         gw_edit_focus(f->ctx, text, w->focus_select ? strlen(text) : 0);
+        if (w->focus_at < strlen(text))
+            me->edit.cursor = me->edit.sel_start = me->edit.sel_end = nk_utf_len(text, (int)w->focus_at);
         w->focus = -1;
     }
     r = gw_edit(f->ctx, text, cap, filter, hint, flags);
@@ -671,9 +683,13 @@ void sbw_event(sbw *w, v2c *c, const v2c_event *ev)
 
 void sbw_poll(sbw *w)
 {
+    int i;
     if (w->l.c != NULL)
         sbxc_poll(w->x, w->l.c, w->h.clock_ms(w->h.ud));
     session_airport(w);
+    for (i = 0; i < SBW_TABS; i++)
+        if (tabs[i]->poll != NULL)
+            tabs[i]->poll(w->t[i]);
     if (w->conf_dirty && w->now - w->conf_at > 2.0)
         conf_save(w);
 }
@@ -901,13 +917,21 @@ static void help_line(struct nk_command_buffer *cv, const gui_fonts *f, float x,
 {
     char z[160];
     float kw = 118.0f;
+    gw_copy(z, sizeof z, key);
 #ifdef __APPLE__
-    if (strncmp(key, "Ctrl+", 5) == 0) {
-        gw_copy(z, sizeof z, "Cmd+");
-        gw_copy(z + 4, sizeof z - 4u, key + 5);
-    } else
+    {
+        gm_str s;
+        gm_str_init(&s, z, sizeof z);
+        while (*key != '\0') {
+            int ctrl = strncmp(key, "Ctrl+", 5) == 0;
+            if (ctrl)
+                gm_str_puts(&s, "Cmd+");
+            else
+                gm_str_putc(&s, *key);
+            key += ctrl ? 5 : 1;
+        }
+    }
 #endif
-        gw_copy(z, sizeof z, key);
     gw_text(cv, x, y, z, f->mono, GW_TEXT);
     if (gw_text_w(f->mono, z) + 10.0f > kw)
         kw = gw_text_w(f->mono, z) + 10.0f;
@@ -927,9 +951,10 @@ static void draw_help(sbw *w, struct nk_context *ctx, const gui_fonts *f, float 
     while (h != NULL && h[n] != NULL)
         n += 2;
     total = n / 2 + 5;
-    cols = width > 900.0f && total > 12 ? 2 : 1;
+    cols = width >= 1100.0f && total > 12 ? 2 : 1;
     per = (total + cols - 1) / cols;
-    pw = width - 40.0f < 440.0f * (float)cols ? width - 40.0f : 440.0f * (float)cols;
+    pw = cols == 1 ? 620.0f : 1080.0f;
+    pw = width - 40.0f < pw ? width - 40.0f : pw;
     ph = 84.0f + 24.0f * (float)per;
     ph = ph > height - 24.0f ? height - 24.0f : ph;
     r = nk_rect((float)(int)((width - pw) / 2.0f), (float)(int)((height - ph) / 2.0f), pw, ph);

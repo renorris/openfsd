@@ -14,7 +14,7 @@ typedef struct {
     char icao[5];
     char engine;            /* 'P' 'T' 'J' 'H' */
     char weight;            /* 'S' 'M' 'L' 'H' (small, small+, large, heavy) */
-    uint8_t common;         /* `add` may pick it (0: only when named) */
+    uint8_t common;         /* how often generated traffic is one, against the others (0: only when named) */
     char equip;             /* equipment suffix `add` files: 'L', 'A', 'G' ... */
     double taxi_kt;
     double rotate_kt, climb_kt, cruise_kt, downwind_kt, base_kt, final_kt, max_kt, min_kt;

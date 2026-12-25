@@ -60,9 +60,12 @@ int sct_match(const v2_sbx_aircraft *a, const char *f)
         n = strcspn(f, " ");
         if (n == 0)
             return 1;
-        if (!has(a->callsign, f, n) && !has(a->type, f, n) && !has(a->status, f, n) && !has(a->todo, f, n) && !has(sq, f, n) &&
+        if (n >= 4u && has("waiting", f, n)) { /* for whoever asks, not behind another aircraft */
+            if (sct_waits(a) != 2)
+                return 0;
+        } else if (!has(a->callsign, f, n) && !has(a->type, f, n) && !has(a->status, f, n) && !has(a->todo, f, n) && !has(sq, f, n) &&
             !has(a->rules == 'I' ? "ifr" : "vfr", f, n) && !has(a->on_ground ? "ground" : "air", f, n) &&
-            !(sct_waits(a) == 2 && has("waiting", f, n)) && !has(a->dep, f, n) && !has(a->arr, f, n))
+            !has(a->dep, f, n) && !has(a->arr, f, n))
             return 0;
         f += n;
     }

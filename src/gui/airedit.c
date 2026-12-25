@@ -20,7 +20,7 @@
 #define PI 3.14159265358979323846
 #define DEG (PI / 180.0)
 
-enum { K_HEAD = 1, K_PLACE = 0x100, K_ALT, K_SPEED, K_HEADING, K_DRAG };
+enum { K_HEAD = 1, K_PLACE = 0x100, K_ALT, K_SPEED, K_HEADING, K_DRAG, K_TIME, K_SPREAD };
 
 /* ---- small things ------------------------------------------------------------------------ */
 
@@ -222,7 +222,7 @@ static int col_number(const sbx_acdef *d, int col, double *v)
 }
 
 /* Text with its numbers in their order: "2" before "10". */
-static int natural(const char *a, const char *b)
+int aed_natural(const char *a, const char *b)
 {
     while (*a && *b) {
         if (is_digit(*a) && is_digit(*b)) {
@@ -265,21 +265,21 @@ static int row_cmp(const aed *e, size_t a, size_t b)
         case AED_C_PLACE:
             c = x->at - y->at;
             if (c == 0 && x->at != SBX_AT_POSITION) {
-                c = natural(x->at_name, y->at_name);
+                c = aed_natural(x->at_name, y->at_name);
                 if (c == 0)
                     c = x->at_nm < y->at_nm ? -1 : x->at_nm > y->at_nm;
             }
             break;
-        case AED_C_CALLSIGN: c = natural(x->callsign, y->callsign); break;
-        case AED_C_TYPE: c = natural(x->type, y->type); break;
-        case AED_C_DEP: c = natural(x->dep, y->dep); break;
-        case AED_C_ARR: c = natural(x->arr, y->arr); break;
-        case AED_C_ROUTE: c = natural(x->route, y->route); break;
-        case AED_C_REMARKS: c = natural(x->remarks, y->remarks); break;
+        case AED_C_CALLSIGN: c = aed_natural(x->callsign, y->callsign); break;
+        case AED_C_TYPE: c = aed_natural(x->type, y->type); break;
+        case AED_C_DEP: c = aed_natural(x->dep, y->dep); break;
+        case AED_C_ARR: c = aed_natural(x->arr, y->arr); break;
+        case AED_C_ROUTE: c = aed_natural(x->route, y->route); break;
+        case AED_C_REMARKS: c = aed_natural(x->remarks, y->remarks); break;
         case AED_C_RULES: c = x->rules - y->rules; break;
         case AED_C_XPDR: c = x->mode - y->mode; break;
         case AED_C_ENGINE: c = x->engine - y->engine; break;
-        case AED_C_NOTE: c = natural(x->note, y->note); break;
+        case AED_C_NOTE: c = aed_natural(x->note, y->note); break;
         default:
             (void)aed_find_id(e, 0);
             s[0] = t[0] = '\0';
@@ -287,7 +287,7 @@ static int row_cmp(const aed *e, size_t a, size_t b)
                 put(s, sizeof s, x->cmd[0], NULL, NULL);
             if (y->ncmd > 0)
                 put(t, sizeof t, y->cmd[0], NULL, NULL);
-            c = natural(s, t);
+            c = aed_natural(s, t);
             break;
         }
     }
@@ -901,6 +901,23 @@ int aed_dirty(const aed *e)
     if (e->rev == e->saved)
         return 0;
     return !(e->open && e->before_rev == e->saved && !changed(e));
+}
+
+int aed_changes(const aed *e)
+{
+    size_t i;
+    int open = e->open && changed(e);
+    if (!aed_dirty(e))
+        return 0;
+    if (open && e->before_rev == e->saved)
+        return 1;
+    for (i = e->npast; i > 0; i--)
+        if (e->past[i - 1u].was_rev == e->saved)
+            return (int)(e->npast - i + 1u) + open;
+    for (i = e->nfuture; i > 0; i--)
+        if (e->future[i - 1u].is_rev == e->saved)
+            return (int)(e->nfuture - i + 1u);
+    return -1;
 }
 
 void aed_mark_saved(aed *e)
@@ -1794,6 +1811,46 @@ int aed_fill_down(aed *e, aed_col c, char *why, size_t cap)
     return (int)n - 1;
 }
 
+/* ---- when they join -------------------------------------------------------------------------------------- */
+
+static int clip_time(long v) { return v < 0 ? 0 : v > 86399 ? 86399 : (int)v; }
+
+int aed_shift_time(aed *e, size_t row, int seconds)
+{
+    size_t n, i;
+    size_t *v = targets(e, 0, &n);
+    int going = e->open && e->open_key == K_TIME;
+    long by;
+    if (v == NULL || n == 0 || aed_aircraft(e, row) == NULL || begin(e, "change when aircraft join", K_TIME) != 0) {
+        free(v);
+        return -1;
+    }
+    if (!going || e->before.n != e->d.n)
+        going = 0;
+    /* from where they were when it began: one that reached the start comes back to its place */
+    by = (long)seconds - (going ? e->before.e[e->view[row]].ac.delay_s : e->d.e[e->view[row]].ac.delay_s);
+    for (i = 0; i < n; i++)
+        e->d.e[v[i]].ac.delay_s = clip_time((going ? e->before.e[v[i]].ac.delay_s : e->d.e[v[i]].ac.delay_s) + by);
+    free(v);
+    done(e);
+    return 0;
+}
+
+int aed_spread(aed *e, int first_s, int every_s)
+{
+    size_t n, i;
+    size_t *v = targets(e, 0, &n);
+    if (v == NULL || n == 0 || begin(e, "change when aircraft join", K_SPREAD) != 0) {
+        free(v);
+        return -1;
+    }
+    for (i = 0; i < n; i++)
+        e->d.e[v[i]].ac.delay_s = clip_time(first_s + (long)every_s * (long)i);
+    free(v);
+    done(e);
+    return (int)n;
+}
+
 /* ---- names -------------------------------------------------------------------------------------------- */
 
 static int callsign_free(const aed *e, const sbx_air *also, const char *z)
@@ -1945,32 +2002,91 @@ int aed_insert(aed *e, const sbx_acdef *d, const char *label)
     return 0;
 }
 
+/* One like the aircraft at the cursor, or the last one before it: the next callsign, the next free stand. */
+static void like(const aed *e, sbx_acdef *d, int at_end)
+{
+    const sbx_acdef *was = at_end ? NULL : aed_current(e);
+    char why[AED_WHY], name[SBX_NAME_MAX + 1];
+    size_t i;
+    if (was == NULL)
+        for (i = at_end ? e->d.n : below(e); i > 0 && was == NULL; i--)
+            if (e->d.e[i - 1u].is_ac)
+                was = &e->d.e[i - 1u].ac;
+    sbx_acdef_init(d);
+    if (was != NULL) {
+        memcpy(d->type, was->type, sizeof d->type);
+        d->engine = was->engine;
+        d->rules = was->rules;
+    }
+    aed_next_callsign(e, was != NULL ? was->callsign : "", d->callsign);
+    put(d->dep, 5, e->head.airport, NULL, NULL);
+    d->squawk = aed_vfr_code(e);
+    aed_next_stand(e, was != NULL && was->at == SBX_AT_PARKING ? was->at_name : "", d->type, name);
+    if (name[0] && e->apt != NULL)
+        (void)sbx_place_parking(d, e->apt, name, why, sizeof why);
+    else if (e->apt != NULL && sbx_apt_centre(e->apt, &d->pos) == 0)
+        d->alt_ft = e->apt->field_ft;
+}
+
 int aed_new(aed *e)
 {
     sbx_acdef d;
-    const sbx_acdef *was = aed_current(e);
-    char why[AED_WHY], name[SBX_NAME_MAX + 1];
-    size_t i;
     int rc;
-    if (was == NULL) /* on a heading: like the last aircraft before it */
-        for (i = below(e); i > 0 && was == NULL; i--)
-            if (e->d.e[i - 1u].is_ac)
-                was = &e->d.e[i - 1u].ac;
-    sbx_acdef_init(&d);
-    if (was != NULL) {
-        memcpy(d.type, was->type, sizeof d.type);
-        d.engine = was->engine;
-        d.rules = was->rules;
-    }
-    aed_next_callsign(e, was != NULL ? was->callsign : "", d.callsign);
-    put(d.dep, 5, e->head.airport, NULL, NULL);
-    d.squawk = aed_vfr_code(e);
-    aed_next_stand(e, was != NULL && was->at == SBX_AT_PARKING ? was->at_name : "", d.type, name);
-    if (name[0] && e->apt != NULL)
-        (void)sbx_place_parking(&d, e->apt, name, why, sizeof why);
-    else if (e->apt != NULL && sbx_apt_centre(e->apt, &d.pos) == 0)
-        d.alt_ft = e->apt->field_ft;
+    like(e, &d, 0);
     rc = aed_insert(e, &d, "add an aircraft");
+    sbx_acdef_free(&d);
+    return rc;
+}
+
+int aed_add(aed *e, aed_col c, const char *text, int commit, char *why, size_t cap)
+{
+    sbx_acdef d;
+    int rc = 0;
+    like(e, &d, 1);
+    if (text != NULL && text[0])
+        rc = cell(e, e->d.n, c, text, &d, why, cap);
+    if (rc == 0 && commit) {
+        if (e->sort >= 0)
+            aed_sort(e, -1, 0); /* it comes at the end, and is seen there */
+        marks_none(e);
+        e->cur = e->nview;
+        rc = aed_insert(e, &d, "add an aircraft");
+        if (rc != 0)
+            (void)refuse(why, cap, "There is no room for more.", NULL, NULL);
+    }
+    sbx_acdef_free(&d);
+    return rc;
+}
+
+/* A definition put where a spot is. */
+static int put_spot(const aed *e, sbx_acdef *d, const aed_spot *s, char *why, size_t cap)
+{
+    if (e->apt != NULL && s->at == SBX_AT_PARKING)
+        return sbx_place_parking(d, e->apt, s->name, why, cap);
+    if (e->apt != NULL && s->at == SBX_AT_FINAL)
+        return sbx_place_final(d, e->apt, s->name, s->nm, why, cap);
+    if (e->apt != NULL && s->at == SBX_AT_RADIAL)
+        return sbx_place_radial(d, e->apt, s->bearing, s->nm, d->alt_ft, why, cap);
+    d->at = SBX_AT_POSITION;
+    d->at_name[0] = '\0';
+    d->pos = s->pos;
+    d->resolved = 1;
+    return 0;
+}
+
+int aed_new_at(aed *e, const aed_spot *s)
+{
+    sbx_acdef d;
+    char why[AED_WHY];
+    int rc;
+    like(e, &d, 0);
+    if (s->at != SBX_AT_PARKING) { /* it comes from somewhere */
+        put(d.arr, sizeof d.arr, d.dep, NULL, NULL);
+        d.dep[0] = '\0';
+    }
+    rc = put_spot(e, &d, s, why, sizeof why);
+    if (rc == 0)
+        rc = aed_insert(e, &d, "add an aircraft");
     sbx_acdef_free(&d);
     return rc;
 }
@@ -2495,11 +2611,11 @@ int aed_place_stand(aed *e, const char *stand, char *why, size_t cap)
     return 0;
 }
 
-int aed_place_final(aed *e, const char *runway, double nm, char *why, size_t cap)
+int aed_place_final(aed *e, const char *runway, double nm, double every, char *why, size_t cap)
 {
     size_t n, i;
     size_t *v = targets(e, 0, &n);
-    if (e->apt == NULL || v == NULL || n == 0 || !(nm >= 0.1 && nm <= 100.0) || begin(e, "change a place", K_PLACE) != 0) {
+    if (e->apt == NULL || v == NULL || n == 0 || !(nm >= 0.1 && every >= 0.0 && nm + every * (double)(n - 1u) <= 100.0) || begin(e, "change a place", K_PLACE) != 0) {
         free(v);
         return refuse(why, cap, e->apt == NULL ? "This needs the airport." : "A distance from 0.1 to 100 nm.", NULL, NULL);
     }
@@ -2507,7 +2623,7 @@ int aed_place_final(aed *e, const char *runway, double nm, char *why, size_t cap
         sbx_acdef *d = &e->d.e[v[i]].ac;
         int alt = d->at == SBX_AT_FINAL && d->have_alt, kt = d->at == SBX_AT_FINAL && d->have_speed;
         double a = d->alt_ft, s = d->speed_kt;
-        if (sbx_place_final(d, e->apt, runway, nm, why, cap) != 0)
+        if (sbx_place_final(d, e->apt, runway, nm + every * (double)i, why, cap) != 0)
             break;
         d->have_alt = alt; /* what was said about altitude and speed stays */
         d->have_speed = kt;
@@ -2797,6 +2913,16 @@ static aed_spot spot_at(const aed *e, sbx_pt at, double tol, int freely, const s
     return s;
 }
 
+aed_spot aed_spot_at(const aed *e, sbx_pt at, double tol, int freely)
+{
+    sbx_acdef d;
+    aed_spot s;
+    sbx_acdef_init(&d);
+    s = spot_at(e, at, tol, freely, &d);
+    sbx_acdef_free(&d);
+    return s;
+}
+
 int aed_drag(aed *e, sbx_pt at, double tol, int freely)
 {
     size_t row = aed_find_id(e, e->grab);
@@ -3013,8 +3139,7 @@ int aed_fix_label(const aed *e, const sbx_issue *i, char *label, size_t cap)
     }
 }
 
-/* Where the cursor goes for one the user has to do. */
-static int col_of(int code)
+int aed_issue_col(int code)
 {
     return code == SBX_I_CALLSIGN_BAD || code == SBX_I_CALLSIGN_TWICE ? AED_C_CALLSIGN : code == SBX_I_COMMAND ? AED_C_DO
                                                                                                              : AED_C_PLACE;
@@ -3031,7 +3156,7 @@ static int fix_now(aed *e, const sbx_issue *i)
     if (i->code == SBX_I_AIRPORT)
         return aed_set_head(e, AED_F_AIRPORT, e->apt->icao, NULL, 0);
     if (how == 2) {
-        aed_go(e, aed_row_of(e, at), col_of(i->code), 0);
+        aed_go(e, aed_row_of(e, at), aed_issue_col(i->code), 0);
         return 1;
     }
     if (sbx_acdef_copy(&d, &e->d.e[at].ac) != 0)
@@ -3084,7 +3209,7 @@ int aed_fix(aed *e, const sbx_issue *i)
     return -1;
 }
 
-int aed_fix_all(aed *e)
+static int fix_many(aed *e, int code)
 {
     int n = 0, did, round;
     size_t first;
@@ -3096,7 +3221,7 @@ int aed_fix_all(aed *e)
         did = 0;
         aed_check(e);
         for (k = 0; k < e->issues.n && !did; k++)
-            if (e->issues.v[k].code != SBX_I_AIRPORT && aed_fix_label(e, &e->issues.v[k], z, sizeof z) == 1) {
+            if ((code ? e->issues.v[k].code == code : e->issues.v[k].code != SBX_I_AIRPORT) && aed_fix_label(e, &e->issues.v[k], z, sizeof z) == 1) {
                 sbx_issue i = e->issues.v[k];
                 did = fix_now(e, &i) == 0;
             }
@@ -3131,3 +3256,6 @@ int aed_fix_all(aed *e)
     }
     return n;
 }
+
+int aed_fix_all(aed *e) { return fix_many(e, 0); }
+int aed_fix_kind(aed *e, int code) { return code > 0 ? fix_many(e, code) : -1; }

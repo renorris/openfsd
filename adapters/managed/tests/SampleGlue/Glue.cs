@@ -36,7 +36,7 @@ namespace SampleGlue
         {
             if (given.Contains("--server"))
                 throw new ArgumentException("the option --server is not supported on openfsd");
-            return new[] { o.StateDir }.Concat(given).ToArray();
+            return new[] { o.StateDir }.Concat(given.Contains("--mode") ? SweatboxRun.Arguments(given) : given).ToArray();
         }
     }
 
@@ -61,6 +61,9 @@ namespace SampleGlue
             connected = Fast.Call<Action<object>>(named("OnConnected"));
             disconnected = Fast.Call<Action<object, string>>(named("OnDisconnected"));
             h.Session.Handler = OnEvent;
+            h.Sweatbox.Use();
+            h.Pass(Il.One(Il.Types(h.Client).Where(t => typeof(Form).IsAssignableFrom(t)), "window").GetConstructors()[0], typeof(SampleClientGlue),
+                postfix: "WindowMade");
             h.Say = s => text(net, "SAY " + s);
             h.Pass(type.GetConstructors()[0], typeof(SampleClientGlue), postfix: "Made");
             h.Gate(named("Connect"), typeof(SampleClientGlue), "Connect", byUser: true);
@@ -85,6 +88,11 @@ namespace SampleGlue
         private static void Made(object __instance)
         {
             net = net ?? __instance;
+        }
+
+        private static void WindowMade(Form __instance)
+        {
+            host.Sweatbox.Entry(__instance.Controls.OfType<MenuStrip>().First());
         }
 
         // For the tests: where this glue throws. "start": it fails before the client runs; "early": at the
@@ -157,6 +165,8 @@ namespace SampleGlue
             switch (e.Type)
             {
                 case OaEventType.Online:
+                    if (!told && SweatboxRun.Mode.Length > 0)
+                        SweatboxRun.Start(host);
                     told = true;
                     if (!e.Again)
                         connected(net);
@@ -164,6 +174,11 @@ namespace SampleGlue
                 case OaEventType.Offline:
                     told = false;
                     disconnected(net, e.Text);
+                    break;
+                case OaEventType.Sweatbox:
+                    string news = host.Sweatbox.News();
+                    if (news != null)
+                        host.Log.Write("sample: news: " + news);
                     break;
                 case OaEventType.PeerAppear:
                     appeared(net, e.Peer.Callsign);

@@ -1745,7 +1745,7 @@ static int plan_taxi(const net *g, way *w, const manners *m, const sbx_type *t, 
             add_hold(w, hold_place(g, w, w->dep_surf, q, t), q, w->dep_surf, H_DEPARTURE, last->name);
     }
     place_holds(g, w, &k, t);
-    if (r->rw_surf >= 0 && r->surf == r->rw_surf && last->kind != SBX_RUNWAY) {
+    if (r->rw_surf >= 0 && r->surf == r->rw_surf && w->dep_surf != r->rw_surf) {
         /* It has landed: clear of the runway it waits for a word (`nostop` or `res`). */
         rwview rv;
         if (rw_view(g, r->rw_surf, r->rw_end, &rv) == 0) {
@@ -1782,7 +1782,7 @@ way *way_plan(const net *g, const wayreq *r, char *err, size_t cap)
     }
     w->refs = 1;
     w->req = *r;
-    w->dep_surf = w->park = -1;
+    w->dep_surf = w->dep_end = w->park = -1;
     m.radius = turn_radius_ft(t);
     m.cut = 12.0 + 0.15 * t->length_ft;
     m.side = TAXI_SIDE_FT;

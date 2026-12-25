@@ -1,0 +1,764 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The sweatbox (sweatbox.h): what people get from it. Operators' clients are
+ * told what changed (records of v2/sweatbox.h) and get files, only as fast as
+ * their connection takes them: each thing has the number of its last change,
+ * a client the number it was told up to, so a slow one skips what is out of date.
+ * Everyone else is spoken to in text, on a frequency or in private. */
+#include "v2srv/sweatbox.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "proto/fsd.h"
+
+/* ---- text to people --------------------------------------------------------------- */
+
+/* A text as a plaintext client's line, to one of them. */
+static void tell_fsd(sbox *b, uint64_t to, const v2_msg *m)
+{
+    v2srv *v = b->v;
+    v2_fsdmap map;
+    v2_resolver r;
+    size_t n;
+    if (v->fsd == NULL || v->all == NULL)
+        return;
+    v2s_resolver(v->all, &r); /* any session will do: names come from FSD */
+    v2_fsdmap_init(&map, &r, &v->vb);
+    buf_reset(&v->lb);
+    if (v2_fsd_from_v2(&map, m, &v->lb) != 1 || v->lb.err)
+        return;
+    for (n = v->lb.len; n > 0 && (v->lb.p[n - 1u] == '\n' || v->lb.p[n - 1u] == '\r'); n--) {
+    }
+    if (n > 0 && memchr(v->lb.p, '\n', n) == NULL)
+        (void)fsd_tell(v->fsd, to, slice_make(v->lb.p, n));
+}
+
+static void text_msg(v2_msg *m, uint64_t from, uint64_t to, uint32_t khz, slice text)
+{
+    v2_msg_init(m, V2_MSG_TEXT);
+    m->u.text.from = from;
+    if (khz != 0) {
+        m->u.text.to.kind = V2_DEST_FREQUENCY;
+        m->u.text.to.nfreq = 1;
+        m->u.text.to.freq_khz[0] = khz;
+    } else {
+        m->u.text.to.kind = V2_DEST_SESSION;
+        m->u.text.to.session = to;
+    }
+    m->u.text.text = text;
+}
+
+/* One line to one client: on a frequency (khz) or in private (0). */
+static void line_to(sbox *b, v2s_sess *from, uint64_t to, uint32_t khz, slice text)
+{
+    v2s_sess *t = v2s_find(b->v, to);
+    v2_msg m;
+    if (from == NULL || text.n == 0 || !v2_text_valid(text))
+        return;
+    text_msg(&m, from->id, to, khz, text);
+    if (t != NULL)
+        (void)v2s_deliver(b->v, to, &m);
+    else
+        tell_fsd(b, to, &m);
+}
+
+/* How much of s goes into one line of a chat window: broken at a blank. */
+static size_t chat_cut(const char *s, size_t n)
+{
+    size_t k;
+    if (n <= SB_CHAT_WIDTH)
+        return n;
+    for (k = SB_CHAT_WIDTH; k > SB_CHAT_WIDTH / 2u && s[k] != ' '; k--) {
+    }
+    if (s[k] == ' ')
+        return k;
+    for (k = SB_CHAT_WIDTH; k > 0 && ((unsigned char)s[k] & 0xC0u) == 0x80u; k--) {
+    }
+    return k;
+}
+
+static void lines_to(sbox *b, v2s_sess *from, uint64_t to, uint32_t khz, const char *text)
+{
+    size_t n = strlen(text);
+    while (n > 0) {
+        size_t k = chat_cut(text, n);
+        line_to(b, from, to, khz, slice_make(text, k));
+        text += k;
+        n -= k;
+        while (n > 0 && *text == ' ') {
+            text++;
+            n--;
+        }
+    }
+}
+
+void sb_private(sbox *b, v2s_sess *from, uint64_t to, const char *text) { lines_to(b, from, to, 0, text); }
+
+static int tuned(const uint32_t *f, unsigned n, uint32_t khz)
+{
+    unsigned i;
+    for (i = 0; i < n; i++)
+        if (f[i] == khz)
+            return 1;
+    return 0;
+}
+
+void sb_radio(sbox *b, uint64_t from, uint32_t khz, slice text, uint64_t except)
+{
+    v2srv *v = b->v;
+    v2s_sess *t;
+    v2_msg m;
+    size_t i;
+    if (from == 0 || text.n == 0 || !v2_text_valid(text))
+        return;
+    text_msg(&m, from, 0, khz, text);
+    for (t = v->all; t; t = t->all_next)
+        if (t->nfreq > 0 && v2s_online(t) && t->id != except && t->id != from && tuned(t->freq_khz, t->nfreq, khz))
+            (void)v2s_send(t, &m);
+    for (i = 0; i < v->fsdc.cap; i++) {
+        const v2s_fsdc *f = v->fsdc.k[i] > 1u ? v->fsdc.v[i] : NULL;
+        if (f != NULL && f->id != except && tuned(f->freq_khz, f->nfreq, khz))
+            tell_fsd(b, f->id, &m);
+    }
+    /* A client's position names its frequencies, but not every one names all:
+     * who gave a command here listens here. */
+    for (i = 0; i < b->ncl; i++) {
+        const sb_client *c = b->cl[i];
+        const v2s_fsdc *f;
+        if (c->radio_khz != khz || c->id == except)
+            continue;
+        if (c->v2) {
+            t = v2s_find(v, c->id);
+            if (t != NULL && v2s_online(t) && !tuned(t->freq_khz, t->nfreq, khz))
+                (void)v2s_send(t, &m);
+        } else if ((f = v2s_idmap_get(&v->fsdc, c->id)) != NULL && !tuned(f->freq_khz, f->nfreq, khz)) {
+            tell_fsd(b, c->id, &m);
+        }
+    }
+}
+
+/* ---- answers and news ---------------------------------------------------------------- */
+
+static void v2_reply(sbox *b, const sb_client *c, uint32_t id, int kind, uint64_t plane, const char *text)
+{
+    v2s_sess *s = v2s_find(b->v, c->id);
+    char line[V2_SBX_LINE_MAX + 1], *q;
+    v2_msg m;
+    if (s == NULL || !v2s_online(s))
+        return;
+    v2_msg_init(&m, V2_MSG_SWEATBOX_REPLY);
+    m.u.sbx_reply.id = id;
+    m.u.sbx_reply.kind = (uint8_t)kind;
+    m.u.sbx_reply.aircraft = plane;
+    sb_cut(line, sizeof line, slice_cstr(text));
+    if (!v2_text_valid(slice_cstr(line))) /* from a file: nothing else has such */
+        for (q = line; *q; q++)
+            if ((unsigned char)*q < 0x20 || (unsigned char)*q >= 0x7F)
+                *q = '?';
+    m.u.sbx_reply.text = slice_cstr(line);
+    (void)v2s_send(s, &m);
+}
+
+void sb_reply(sbox *b, sb_client *c, const sb_ask *a, int kind, uint64_t plane, const char *text)
+{
+    v2s_sess *from = b->desk;
+    sb_plane *p;
+    if (a->way == SB_WAY_V2) {
+        v2_reply(b, c, a->id, kind, plane, text);
+        return;
+    }
+    if (*text == '\0')
+        return; /* done without a word */
+    if (c->q != NULL && a == &c->q->ask)
+        c->q->said = 1;
+    /* The aircraft itself answers, as long as it is there. */
+    if ((p = sb_plane_find(b, plane != 0 ? plane : a->plane)) != NULL)
+        from = p->s;
+    if (a->way == SB_WAY_RADIO && p != NULL) { /* on the air */
+        size_t n = strlen(text);
+        while (n > 0) {
+            size_t k = chat_cut(text, n);
+            sb_radio(b, from->id, a->khz, slice_make(text, k), 0);
+            text += k;
+            n -= k;
+            while (n > 0 && *text == ' ') {
+                text++;
+                n--;
+            }
+        }
+        return;
+    }
+    lines_to(b, from, c->id, a->way == SB_WAY_RADIO ? a->khz : 0, text);
+}
+
+void sb_tell(sb_sess *ss, int kind, sb_plane *p, const char *text)
+{
+    sbox *b = ss->b;
+    v2s_sess *from = p != NULL && p->s != NULL ? p->s : b->desk;
+    size_t i, n = strlen(text);
+    for (i = 0; i < b->ncl; i++)
+        if (b->cl[i]->watch && b->cl[i]->cur == ss->id && b->cl[i]->id != b->hush)
+            v2_reply(b, b->cl[i], 0, kind, p != NULL && p->s != NULL ? p->s->id : 0, text);
+    while (n > 0) {
+        size_t k = chat_cut(text, n);
+        sb_radio(b, from != NULL ? from->id : 0, ss->khz, slice_make(text, k), b->hush);
+        text += k;
+        n -= k;
+        while (n > 0 && *text == ' ') {
+            text++;
+            n--;
+        }
+    }
+}
+
+void sb_echo(sb_sess *ss, const sb_client *by, const char *line)
+{
+    sbox *b = ss->b;
+    sb_text t;
+    size_t i;
+    sbt_init(&t);
+    sbt_cat(&t, by->label, ": ", line, (const char *)NULL);
+    for (i = 0; i < b->ncl; i++)
+        if (b->cl[i] != by && b->cl[i]->watch && b->cl[i]->cur == ss->id)
+            v2_reply(b, b->cl[i], 0, V2_SBX_R_COMMAND, 0, t.s);
+}
+
+/* ---- records -------------------------------------------------------------------------- */
+
+void sb_gone(sb_tombs *g, uint64_t seq, uint8_t kind, uint64_t id, uint8_t fkind, const char *name)
+{
+    sb_tomb *t = &g->t[g->n++ % SB_TOMBS];
+    memset(t, 0, sizeof *t);
+    t->seq = seq;
+    t->kind = kind;
+    t->id = id;
+    t->fkind = fkind;
+    v2s_strcpy(t->name, sizeof t->name, name);
+}
+
+/* Some that a client told up to seen should hear of are not there any more. */
+static int tombs_lost(const sb_tombs *g, uint64_t seen)
+{
+    return g->n > SB_TOMBS && g->t[g->n % SB_TOMBS].seq > seen;
+}
+
+void sb_session_record(const sbox *b, const sb_sess *ss, v2_sbx_session *r)
+{
+    const sbx_apt *apt = sbx_sim_airport(ss->sim);
+    sbx_sim_state st;
+    int next = 0;
+    size_t i, k = 0;
+    memset(r, 0, sizeof *r); /* compared as bytes */
+    sbx_sim_get_state(ss->sim, &st);
+    r->id = ss->id;
+    v2s_strcpy(r->name, sizeof r->name, ss->name);
+    if (apt != NULL)
+        v2s_strcpy(r->icao, sizeof r->icao, apt->icao);
+    v2s_strcpy(r->airport, sizeof r->airport, ss->airport);
+    v2s_strcpy(r->owner, sizeof r->owner, ss->owner);
+    r->owner_cid = ss->owner_cid > 0 ? (uint32_t)ss->owner_cid : 0;
+    r->paused = st.paused != 0 && ss->skip_steps == 0;
+    r->delete_parked = st.delete_parked != 0;
+    r->spacing = st.spacing != 0;
+    r->reports = st.reports != 0;
+    r->elapsed_s = st.elapsed_ms / 1000u;
+    r->arrivals = st.arrivals;
+    r->departures = st.departures;
+    r->aircraft = (uint32_t)sbx_sim_count(ss->sim);
+    r->waiting = (uint32_t)sbx_sim_waiting(ss->sim, &next);
+    r->next_s = next > 0 ? (uint32_t)next : 0;
+    r->freq_khz = ss->khz;
+    r->rewind_s = r->elapsed_s < SBX_REWIND_S ? r->elapsed_s : SBX_REWIND_S;
+    for (i = 0; i < b->ncl; i++) {
+        size_t n = strlen(b->cl[i]->label);
+        if (b->cl[i]->cur != ss->id || k + n + 2u > sizeof r->operators)
+            continue;
+        if (k > 0)
+            r->operators[k++] = ' ';
+        memcpy(r->operators + k, b->cl[i]->label, n);
+        k += n;
+    }
+}
+
+typedef struct {
+    sbox *b;
+    v2s_sess *s;
+    size_t room;             /* bytes of the stream still to fill */
+    int full;                /* no more this time */
+} writer;
+
+static void flush_body(writer *w)
+{
+    v2_msg m;
+    if (w->b->body.len == 0)
+        return;
+    v2_msg_init(&m, V2_MSG_SWEATBOX_STATE);
+    m.u.sbx_state.body = slice_make(w->b->body.p, w->b->body.len);
+    if (v2s_send(w->s, &m) != 0)
+        w->full = 1;
+    w->room = w->b->body.len < w->room ? w->room - w->b->body.len : 0;
+    if (w->room == 0)
+        w->full = 1;
+    buf_reset(&w->b->body);
+}
+
+/* 1 if it went into a body. */
+static int put(writer *w, const v2_sbx_record *r)
+{
+    if (w->full)
+        return 0;
+    if (v2_sbx_put(&w->b->body, r) == 0)
+        return 1;
+    flush_body(w);
+    return !w->full && v2_sbx_put(&w->b->body, r) == 0;
+}
+
+typedef struct {
+    uint64_t seq;
+    uint8_t what;            /* 1 session, 2 file, 3 aircraft, 4 gone */
+    const void *p;
+} item;
+
+static int by_seq(const void *a, const void *b)
+{
+    const item *x = a, *y = b;
+    return x->seq < y->seq ? -1 : x->seq > y->seq;
+}
+
+static size_t add_tombs(item *it, size_t n, const sb_tombs *g, uint64_t seen)
+{
+    size_t i;
+    for (i = 0; i < SB_TOMBS && i < g->n; i++)
+        if (g->t[i].seq > seen) {
+            it[n].seq = g->t[i].seq;
+            it[n].what = 4;
+            it[n++].p = &g->t[i];
+        }
+    return n;
+}
+
+static void to_record(sbox *b, const sb_client *c, const item *it, v2_sbx_record *r)
+{
+    memset(r, 0, sizeof *r);
+    switch (it->what) {
+    case 1: {
+        const sb_sess *ss = it->p;
+        r->kind = V2_SBX_K_SESSION;
+        r->u.session = ss->rec;
+        r->u.session.mine = (uint8_t)sb_may_steer(b, c, ss);
+        break;
+    }
+    case 2: {
+        const sb_file *f = it->p;
+        r->kind = V2_SBX_K_FILE;
+        r->u.file.kind = f->kind;
+        v2s_strcpy(r->u.file.name, sizeof r->u.file.name, f->name);
+        v2s_strcpy(r->u.file.icao, sizeof r->u.file.icao, f->icao);
+        v2s_strcpy(r->u.file.owner, sizeof r->u.file.owner, f->owner);
+        r->u.file.owner_cid = f->cid > 0 ? (uint32_t)f->cid : 0;
+        r->u.file.mine = (uint8_t)sb_lib_mine(c, f);
+        r->u.file.size = f->size;
+        r->u.file.aircraft = f->aircraft;
+        r->u.file.changed = f->changed > 0 ? (uint64_t)f->changed : 0;
+        break;
+    }
+    case 3:
+        r->kind = V2_SBX_K_AIRCRAFT;
+        r->u.ac = ((const sb_plane *)it->p)->rec;
+        break;
+    default: {
+        const sb_tomb *t = it->p;
+        r->kind = t->kind;
+        if (t->kind == V2_SBX_K_SESSION_GONE) {
+            r->u.id = (uint32_t)t->id;
+        } else if (t->kind == V2_SBX_K_GONE) {
+            r->u.gone = t->id;
+        } else {
+            r->u.file.kind = t->fkind;
+            v2s_strcpy(r->u.file.name, sizeof r->u.file.name, t->name);
+        }
+        break;
+    }
+    }
+}
+
+/* In the order of their changes; *seen follows. 1 if all went out. */
+static int put_items(writer *w, const sb_client *c, item *it, size_t n, uint64_t *seen, uint64_t upto)
+{
+    v2_sbx_record r;
+    size_t i;
+    qsort(it, n, sizeof *it, by_seq);
+    for (i = 0; i < n; i++) {
+        to_record(w->b, c, &it[i], &r);
+        if (!put(w, &r))
+            return 0;
+        *seen = it[i].seq;
+    }
+    *seen = upto;
+    return 1;
+}
+
+static int put_global(writer *w, sb_client *c)
+{
+    sbox *b = w->b;
+    sb_sess *ss;
+    size_t i, n = 0;
+    item *it;
+    int all;
+    if (c->seen == b->seq)
+        return 1;
+    it = malloc((b->nss + SB_SLOTS + SB_TOMBS) * sizeof *it);
+    if (it == NULL)
+        return 0;
+    n = add_tombs(it, n, &b->gone, c->seen);
+    for (ss = b->ss; ss; ss = ss->next)
+        if (ss->chg > c->seen) {
+            it[n].seq = ss->chg;
+            it[n].what = 1;
+            it[n++].p = ss;
+        }
+    for (i = 0; i < SB_SLOTS; i++)
+        if (b->files[i].used == 1 && b->files[i].chg > c->seen) {
+            it[n].seq = b->files[i].chg;
+            it[n].what = 2;
+            it[n++].p = &b->files[i];
+        }
+    all = put_items(w, c, it, n, &c->seen, b->seq);
+    free(it);
+    return all;
+}
+
+static int put_planes(writer *w, sb_client *c, sb_sess *ss)
+{
+    size_t i, n = 0;
+    item *it;
+    int all;
+    if (c->ac_seen == ss->seq)
+        return 1;
+    it = malloc((ss->npl + SB_TOMBS) * sizeof *it);
+    if (it == NULL)
+        return 0;
+    if (c->ac_seen > 0)
+        n = add_tombs(it, n, &ss->gone, c->ac_seen);
+    for (i = 0; i < ss->npl; i++)
+        if (ss->pl[i]->chg > c->ac_seen && ss->pl[i]->s != NULL) {
+            it[n].seq = ss->pl[i]->chg;
+            it[n].what = 3;
+            it[n++].p = ss->pl[i];
+        }
+    all = put_items(w, c, it, n, &c->ac_seen, ss->seq);
+    free(it);
+    return all;
+}
+
+/* ---- files to a client ----------------------------------------------------------------- */
+
+static void out_free(sb_out *o)
+{
+    sb_blob_drop(o->blob);
+    free(o);
+}
+
+void sb_view_free(sb_client *c)
+{
+    while (c->out != NULL) {
+        sb_out *o = c->out;
+        c->out = o->next;
+        out_free(o);
+    }
+    c->nout = 0;
+}
+
+static void out_add(sb_client *c, uint32_t id, uint8_t op, uint8_t kind, const char *name, sb_blob *blob)
+{
+    sb_out *o = calloc(1, sizeof *o), **at;
+    if (o == NULL) {
+        sb_blob_drop(blob);
+        return;
+    }
+    o->id = id;
+    o->op = op;
+    o->kind = kind;
+    v2s_strcpy(o->name, sizeof o->name, name);
+    o->blob = blob;
+    for (at = &c->out; *at; at = &(*at)->next) {
+    }
+    *at = o;
+    c->nout++;
+}
+
+void sb_send_file(sbox *b, sb_client *c, uint32_t id, uint8_t kind, const char *name, sb_blob *blob)
+{
+    (void)b;
+    out_add(c, id, V2_SBX_OP_DATA, kind, name, blob);
+}
+
+/* The airport of the session it is in, once: LIVE with no bytes says there is
+ * none. One still on its way for another airport ends where it is. */
+static void put_live(sb_client *c, sb_sess *ss)
+{
+    sb_out **at = &c->out;
+    if (c->live_told == ss->live_gen + 1u)
+        return;
+    while (*at != NULL) {
+        sb_out *o = *at;
+        if (o->op == V2_SBX_OP_LIVE) {
+            *at = o->next;
+            c->nout--;
+            out_free(o);
+        } else {
+            at = &o->next;
+        }
+    }
+    c->live_told = ss->live_gen + 1u;
+    if (ss->live != NULL)
+        ss->live->refs++;
+    out_add(c, 0, V2_SBX_OP_LIVE, V2_SBX_F_AIRPORT, ss->airport, ss->live);
+}
+
+static void put_files(writer *w, sb_client *c)
+{
+    while (c->out != NULL && !w->full && w->room > 0) {
+        sb_out *o = c->out;
+        size_t all = o->blob != NULL ? o->blob->n : 0, k = all - o->off;
+        v2_msg m;
+        if (k > V2_SBX_BODY_MAX)
+            k = V2_SBX_BODY_MAX;
+        v2_msg_init(&m, V2_MSG_SWEATBOX_FILE);
+        m.u.sbx_file.id = o->id;
+        m.u.sbx_file.op = o->op;
+        m.u.sbx_file.kind = o->kind;
+        m.u.sbx_file.name = slice_cstr(o->name);
+        m.u.sbx_file.total = (uint32_t)all;
+        m.u.sbx_file.offset = (uint32_t)o->off;
+        m.u.sbx_file.data = slice_make(o->blob != NULL ? o->blob->p + o->off : "", k);
+        if (v2s_send(w->s, &m) != 0) {
+            w->full = 1;
+            return;
+        }
+        w->room = k + 64u < w->room ? w->room - k - 64u : 0;
+        o->off += k;
+        if (o->off < all)
+            continue;
+        if (o->op == V2_SBX_OP_DATA)
+            v2_reply(w->b, c, o->id, V2_SBX_R_OK, 0, "");
+        c->out = o->next;
+        c->nout--;
+        out_free(o);
+    }
+}
+
+void sb_view(sbox *b, sb_client *c)
+{
+    v2s_sess *s = c->v2 ? v2s_find(b->v, c->id) : NULL;
+    sb_sess *ss;
+    v2_sbx_record r;
+    size_t pending;
+    writer w;
+    if (s == NULL || !v2s_online(s))
+        return;
+    pending = tp_conn_stream_pending(s->conn);
+    if (pending >= SB_STREAM_FILL)
+        return;
+    memset(&w, 0, sizeof w);
+    w.b = b;
+    w.s = s;
+    w.room = SB_STREAM_FILL - pending;
+    buf_reset(&b->body);
+    if (!c->watch)
+        goto files;
+    if (tombs_lost(&b->gone, c->seen) && c->seen > 0)
+        c->full = 1;
+    if (c->full) { /* from the beginning: SERVER makes the client forget what it had */
+        memset(&r, 0, sizeof r);
+        r.kind = V2_SBX_K_SERVER;
+        r.u.server.enabled = b->on;
+        r.u.server.forced = b->v->cfg.sweatbox != V2SRV_SBX_AUTO;
+        r.u.server.may_operate = (uint8_t)sb_may_operate(b, c);
+        r.u.server.may_admin = c->max_rating >= SB_ADMIN;
+        r.u.server.min_rating = (uint8_t)b->min_rating;
+        r.u.server.max_sessions = b->v->cfg.sweatbox_sessions;
+        r.u.server.max_aircraft = b->v->cfg.sweatbox_aircraft;
+        if (!put(&w, &r))
+            return;
+        c->full = 0;
+        c->seen = c->ac_seen = 0;
+        c->cur_told = 0;
+        c->live_told = 0;
+    }
+    if (!sb_may_operate(b, c)) {
+        flush_body(&w);
+        return;
+    }
+    if (!put_global(&w, c)) {
+        flush_body(&w);
+        return;
+    }
+    ss = sb_sess_find(b, c->cur);
+    if (c->cur_told != c->cur) {
+        memset(&r, 0, sizeof r);
+        r.kind = V2_SBX_K_CURRENT;
+        r.u.id = c->cur;
+        if (!put(&w, &r))
+            return;
+        c->cur_told = c->cur;
+        c->ac_seen = 0;
+        c->live_told = 0;
+    }
+    if (ss != NULL) {
+        if (c->ac_seen > 0 && tombs_lost(&ss->gone, c->ac_seen)) {
+            memset(&r, 0, sizeof r);
+            r.kind = V2_SBX_K_RESET;
+            if (!put(&w, &r))
+                return;
+            c->ac_seen = 0;
+        }
+        (void)put_planes(&w, c, ss);
+        put_live(c, ss);
+    }
+    flush_body(&w);
+files:
+    put_files(&w, c);
+}
+
+/* ---- files from a client ---------------------------------------------------------------- */
+
+void sb_upload_drop(sbox *b, sb_client *c)
+{
+    if (c->up.id == 0)
+        return;
+    b->up_bytes -= c->up.total;
+    free(c->up.p);
+    memset(&c->up, 0, sizeof c->up);
+}
+
+void sb_uploads_expire(sbox *b)
+{
+    size_t i;
+    for (i = 0; i < b->ncl; i++) {
+        sb_client *c = b->cl[i];
+        if (c->up.id != 0 && v2_time_diff(b->v->now_ms, c->up.t) >= SB_UPLOAD_MS) {
+            uint32_t id = c->up.id;
+            sb_upload_drop(b, c);
+            c->up_dead = id;
+            v2_reply(b, c, id, V2_SBX_R_ERROR, 0, "The rest of the file did not come.");
+        }
+    }
+}
+
+static void refuse_upload(sbox *b, sb_client *c, uint32_t id, const char *why)
+{
+    if (c->up.id == id)
+        sb_upload_drop(b, c);
+    c->up_dead = id;
+    b->st.uploads_refused++;
+    v2_reply(b, c, id, V2_SBX_R_ERROR, 0, why);
+}
+
+int sb_piece_take(sbox *b, sb_client *c)
+{
+    long long now = v2s_wall_ms(b->v);
+    c->piece_tokens += (double)(now - c->piece_t) * SB_PIECES_PER_S / 1000.0;
+    c->piece_t = now;
+    if (c->piece_tokens > SB_PIECES_PER_S)
+        c->piece_tokens = SB_PIECES_PER_S;
+    if (c->piece_tokens < 1.0)
+        return 0;
+    c->piece_tokens -= 1.0;
+    c->piece_paid = 1;
+    return 1;
+}
+
+static void on_put(sbox *b, sb_client *c, const v2_sweatbox_file *f)
+{
+    char name[V2_SBX_FILENAME_MAX + 1];
+    int paid = c->piece_paid || sb_piece_take(b, c);
+    c->piece_paid = 0;
+    if (!paid) {
+        if (f->id != c->up_dead)
+            refuse_upload(b, c, f->id, "Too fast: at most 40 pieces of a file a second.");
+        return;
+    }
+    if (f->offset != 0) {
+        /* The next piece of the one that is coming; anything else is late,
+         * doubled or of one that is over, and changes nothing. */
+        if (f->id != c->up.id || f->offset != c->up.n || f->total != c->up.total)
+            return;
+    } else {
+        if (f->id == c->up_dead || (f->id == c->up.id && c->up.n > 0))
+            return;
+        sb_upload_drop(b, c); /* a new one takes the place of one that is not finished */
+        if (!sb_may_operate(b, c)) {
+            refuse_upload(b, c, f->id, b->on ? "This account may not store files here." : "The sweatbox is off.");
+            return;
+        }
+        if (f->kind != V2_SBX_F_AIRPORT && f->kind != V2_SBX_F_SCENARIO) {
+            refuse_upload(b, c, f->id, "Only airports and scenarios can be uploaded.");
+            return;
+        }
+        if (f->total == 0 || f->total > V2_SBX_FILE_MAX) {
+            refuse_upload(b, c, f->id, "A file has 1 MB at most, and is not empty.");
+            return;
+        }
+        if (sb_lib_name(f->name, name) != 0) {
+            refuse_upload(b, c, f->id, "That is no name for a file: letters, digits, blanks and . _ - ( ).");
+            return;
+        }
+        if (c->storing) {
+            refuse_upload(b, c, f->id, "The file before it is still being stored.");
+            return;
+        }
+        if (b->up_bytes + f->total > SB_UPLOADS_BYTES || (c->up.p = malloc(f->total)) == NULL) {
+            refuse_upload(b, c, f->id, "The server is busy. Try again in a moment.");
+            return;
+        }
+        b->up_bytes += f->total;
+        c->up.id = f->id;
+        c->up.kind = f->kind;
+        c->up.total = f->total;
+        c->up.n = 0;
+        v2s_strcpy(c->up.name, sizeof c->up.name, name);
+    }
+    if (f->data.n == 0 || f->data.n > c->up.total - c->up.n)
+        return;
+    memcpy(c->up.p + c->up.n, f->data.p, f->data.n);
+    c->up.n += f->data.n;
+    c->up.t = b->v->now_ms;
+    if (c->up.n == c->up.total) {
+        char *p = c->up.p;
+        size_t n = c->up.n;
+        uint32_t id = c->up.id;
+        uint8_t kind = c->up.kind;
+        v2s_strcpy(name, sizeof name, c->up.name);
+        c->up.p = NULL;
+        sb_upload_drop(b, c);
+        c->up_dead = id;
+        c->storing = 1;
+        sb_lib_upload(b, c, id, kind, name, p, n);
+    }
+}
+
+void sb_on_file(sbox *b, sb_client *c, const v2_sweatbox_file *f)
+{
+    char name[V2_SBX_FILENAME_MAX + 1], err[200];
+    if (f->op == V2_SBX_OP_PUT) {
+        on_put(b, c, f);
+        return;
+    }
+    if (f->op != V2_SBX_OP_GET)
+        return;
+    if (!sb_may_operate(b, c))
+        v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0,
+                 b->on ? "This account may not read files here." : "The sweatbox is off.");
+    else if (sb_lib_name(f->name, name) != 0)
+        v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0, "There is no such file.");
+    else if (c->nout + c->gets >= SB_MAX_OUT)
+        v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0, "Too many files at once.");
+    else if (sb_lib_read(b, c, SB_FOR_GET, f->id, f->kind, name, err, sizeof err) != 0)
+        v2_reply(b, c, f->id, V2_SBX_R_ERROR, 0, err);
+    else
+        c->gets++;
+}

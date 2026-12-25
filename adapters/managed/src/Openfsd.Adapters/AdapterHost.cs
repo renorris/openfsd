@@ -134,6 +134,7 @@ namespace Openfsd.Adapters
             if (s != null) // logging off takes a moment, and this may be the client's window
                 new Thread(s.Dispose) { Name = "log off", IsBackground = true }.Start();
             CloseAccountWindows();
+            EndSweatbox(false);
             try
             {
                 Failing?.Invoke();
@@ -145,6 +146,12 @@ namespace Openfsd.Adapters
         }
 
         partial void CloseAccountWindows(); // AccountWindows.cs
+        partial void EndSweatbox(bool wait); // Sweatbox.cs
+
+        internal void CloseWindows() // of ours, at the client's end
+        {
+            EndSweatbox(true);
+        }
 
         internal Action Failing;
 

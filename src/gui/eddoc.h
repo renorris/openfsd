@@ -1,0 +1,108 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The file an editor of the sweatbox window has open: opening and saving it,
+ * exporting it for TWRTrainer, the server's library and the session, the
+ * question about changes that are not saved, and what a crash left. The same
+ * for both editors (ui_sbxapt.c, ui_sbxair.c), which say through edd_ops how
+ * their documents are read and written.
+ *
+ * Saving always writes openfsd's format. A document that came from an .apt or
+ * .air keeps no path: its first save asks for a new name beside it, so the
+ * original is never written over.
+ */
+#ifndef OPENFSD_GUI_EDDOC_H
+#define OPENFSD_GUI_EDDOC_H
+
+#include "gui/edkit.h"
+#include "gui/edsave.h"
+#include "gui/sbxwin.h"
+
+typedef struct {
+    const char *what;        /* "airport" */
+    const char *An;          /* "An airport" */
+    int kind;                /* V2_SBX_F_* */
+    const char *filter;      /* "Airports" */
+    const char *exts, *ext, *old_ext; /* ".airport.json .apt", ".airport.json", ".apt" */
+    int (*write)(void *ud, buf *out);                        /* openfsd's format. 0, -1 */
+    int (*old)(void *ud, buf *out, sbx_issues *lost);        /* TWRTrainer's */
+    /* Another document. saved: it is on disk as it is. 0, or -1 with why. */
+    int (*load)(void *ud, slice text, const char *path, int saved, char *why, size_t cap);
+    void (*fresh)(void *ud);                                 /* an empty one */
+    int (*dirty)(void *ud);
+    unsigned long (*rev)(void *ud);
+    void (*saved)(void *ud);
+    int (*changes)(void *ud);                                /* steps since then, -1 not known */
+    const char *(*label)(void *ud, int redo);                /* what undo or redo would do, NULL */
+    void (*undo)(void *ud, int redo);
+    void (*suggest)(void *ud, char *out, size_t cap);        /* a name for a file of it: "EIDW" */
+} edd_ops;
+
+enum { EDD_NOTHING = 0, EDD_NEW, EDD_LOAD, EDD_LEFT, EDD_OTHER };
+
+typedef struct {
+    sbw *w;
+    edk *k;
+    const edd_ops *o;
+    void *ud;
+    char path[FL_PATH];      /* where saving puts it, "" ask */
+    char name[FL_NAME];      /* what it is called, "" a new one */
+    int open;                /* there is a document (else the tab shows how to begin) */
+    eds save;
+    /* what waits for the answer about unsaved changes */
+    int then;                /* EDD_* */
+    void (*other)(void *ud); /* EDD_OTHER */
+    char *text;
+    size_t ntext;
+    char from[FL_PATH], from_name[FL_NAME];
+    int asked_save;          /* the dialog open now is for the window's close */
+    int home;                /* it was opened from the server's library: saving puts it back there */
+    int saving;              /* ... and that is under way: what waits for it goes on after the answer */
+    unsigned long up_rev;    /* what of it was sent */
+    unsigned doc, up_doc;    /* counts the documents: an answer may come when another one is open */
+    /* the server */
+    char server[V2_SBX_FILENAME_MAX + 1]; /* its name there, "" as suggested */
+    char there[V2_SBX_FILENAME_MAX + 1];  /* the file in the library that is this document, "" none */
+    uint32_t up, down, use;  /* commands on their way */
+    int use_after;           /* the session gets it once it is there */
+    char up_name[V2_SBX_FILENAME_MAX + 1], down_name[V2_SBX_FILENAME_MAX + 1];
+    char *old_text;          /* an export waiting for its place */
+    size_t old_n;
+} edd;
+
+void edd_init(edd *d, sbw *w, edk *k, const edd_ops *o, void *ud);
+void edd_free(edd *d);       /* when the tab closes */
+
+/* In every frame, between edk_begin and edk_end: transfers and the copy for a
+ * crash (busy: not in the middle of a drag); then the shortcuts. */
+void edd_poll(edd *d, int busy);
+void edd_keys(edd *d);
+double edd_next(const edd *d);
+/* File, Undo, Redo and the name at the left of the bar, Save at its right. more:
+ * the tab's own entries of the File menu, before the others (ids from 100);
+ * edd_picked gives the one chosen, 0 none. Returns where the free part begins
+ * and ends. */
+struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nmore);
+int edd_picked(edd *d);
+/* The rows "On the server" of a panel. id: a field's. */
+void edd_server(edd *d, int id);
+/* apply() of that field. */
+int edd_server_name(edd *d, const char *text, int commit, char *why, size_t cap);
+/* A bar about what a crash left, at the top of r: the height it takes, 0 none. */
+float edd_offer(edd *d, struct nk_rect r);
+
+/* The window's side (sbw_tab). */
+int edd_file(edd *d, const char *path, const char *name, slice text);
+int edd_unsaved(edd *d, char *name, size_t cap);
+int edd_save(edd *d);        /* 0 saved, -1 not, 1 a dialog is open, or the server has yet to answer */
+
+/* Do it when nothing would be lost by that: asks first if there are changes. */
+void edd_then(edd *d, void (*fn)(void *ud));
+void edd_new(edd *d);
+/* The document came from somewhere else (X-Plane's data): it has no file yet. */
+void edd_made(edd *d);
+/* Files of the library as a menu. */
+void edd_library(edd *d, struct nk_rect at);
+int edd_has_library(const edd *d);
+
+#endif

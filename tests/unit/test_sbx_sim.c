@@ -266,7 +266,7 @@ static void test_flight(void)
     }
 
     T_CASE("an arrival and a departure on a heading");
-    jet = add(s, "i l j 28R 12");
+    jet = add(s, "i m j 28R 12 C56X");
     T_EQ_INT(at(s, jet)->st, SBX_ST_FINAL);
     UNTIL(jet, SBX_ST_LANDING, 500);
     UNTIL(jet, SBX_ST_CLEAR, 200);
@@ -280,8 +280,399 @@ static void test_flight(void)
     sbx_sim_free(s);
 }
 
+/* ---- saved, loaded, back in time ------------------------------------------------ */
+
+/* Generated aircraft: types of today, with the airlines that fly them. */
+static void test_types(void)
+{
+    static const char *const old[] = {"B732", "DC93", "B722", "MD82", "B712", "DC10", "B742", "L101"};
+    const char *types, *line;
+    sbx_sim *s;
+    sbx_apt a;
+    size_t i, k, n = 0, narrow = 0;
+    T_CASE("the airlines' types are in the table");
+    for (i = 0; (line = fleet_at(i, &types)) != NULL; i++) {
+        slice rest = slice_cstr(types), w;
+        T_EQ_INT(strlen(line), 3);
+        for (k = 0; k < i; k++) {
+            const char *none;
+            T_ASSERT(strcmp(fleet_at(k, &none), line) != 0);
+        }
+        while (rest.n > 0) {
+            char one[16], *colon;
+            const sbx_type *t;
+            for (k = 0; k < rest.n && rest.p[k] != ' '; k++) {}
+            w = slice_make(rest.p, k);
+            rest = slice_make(rest.p + k + (k < rest.n), rest.n - k - (k < rest.n));
+            snprintf(one, sizeof one, "%.*s", (int)w.n, w.p);
+            colon = strchr(one, ':');
+            T_ASSERT(colon != NULL);
+            if (colon != NULL)
+                *colon = '\0';
+            t = sbx_type_find(one);
+            if (t == NULL || strcmp(t->icao, one) != 0 || fleet_share(line, t) == 0)
+                t_fail(__FILE__, __LINE__, "%s of %s", one, line);
+        }
+    }
+    T_CASE("what is generated flies today, for an airline that has it");
+    s = start(9);
+    for (i = 0; i < 40; i++) {
+        sbx_sim_delete_all(s);
+        OK(0, i % 2u == 0 ? "arrivals 28R 12 jjjt" : "departures 8 jjtp");
+        for (k = 0; k < sbx_sim_count(s); k++) {
+            const sbx_ac *c = sbx_sim_at(s, k);
+            const sbx_type *t = sbx_type_find(c->type);
+            char al[4];
+            size_t j;
+            T_ASSERT(t != NULL && strcmp(t->icao, c->type) == 0); /* no "/L" in Europe */
+            if (t == NULL)
+                continue;
+            for (j = 0; j < sizeof old / sizeof old[0]; j++)
+                T_ASSERT(strcmp(old[j], t->icao) != 0);
+            snprintf(al, sizeof al, "%.3s", c->callsign);
+            n++;
+            narrow += strcmp(t->icao, "A320") == 0 || strcmp(t->icao, "B738") == 0;
+            if (t->engine == 'J' || t->engine == 'T')
+                T_ASSERT(fleet_share(al, t) > 0 && !type_private(t));
+        }
+    }
+    T_ASSERT(n > 200 && narrow > n / 8u);
+    sbx_sim_delete_all(s);
+    T_EQ_STR(at(s, add(s, "i l j 28R 8 b732"))->type, "B732"); /* as it was named */
+    T_EQ_STR(at(s, add(s, "i h j 28R 20 H/B742/A"))->type, "H/B742/A");
+    k = 0;
+    for (i = 0; i < 20; i++) /* who flies that type? */
+        k += strncmp(at(s, add(s, "i l j -90 30 9000 b38m"))->callsign, "RYR", 3) != 0;
+    T_EQ_INT(k, 0);
+    T_EQ_INT(strcspn(at(s, add(s, "i s j -90 40 9000"))->callsign, "0123456789"), 5); /* no airline has those: a registration */
+    OK(0, "setairline ein");
+    T_ASSERT(strncmp(at(s, add(s, "i h j -90 50 9000"))->type, "A33", 3) == 0);
+    sbx_sim_free(s);
+
+    T_CASE("the equipment after the type is American");
+    read_airport(EIDW, &a);
+    snprintf(a.icao, sizeof a.icao, "KDUB");
+    s = start_on(&a, 4);
+    sbx_apt_free(&a);
+    for (i = 0; i < 10; i++) {
+        const char *type = at(s, add(s, "i h j -90 50 9000"))->type;
+        T_ASSERT(strncmp(type, "H/", 2) == 0 && strlen(type) == 8 && type[6] == '/');
+    }
+    sbx_sim_free(s);
+}
+
+static int nobody_free(void *ud, const char *callsign)
+{
+    (void)ud;
+    return strcmp(callsign, "TAKEN") != 0;
+}
+
+static void saved(const sbx_sim *s, buf *b)
+{
+    buf_init(b, 1u << 24);
+    T_EQ_INT(sbx_sim_save(s, b), 0);
+}
+
+static int same_text(const buf *a, const buf *b)
+{
+    return slice_eq(buf_slice(a), buf_slice(b));
+}
+
+/* A session with something of everything in it. */
+static sbx_sim *busy(void)
+{
+    sbx_sim *s = start(11);
+    sbx_air air;
+    sbx_acdef d;
+    sbx_issues is;
+    char err[200];
+    uint32_t a, b;
+    a = add(s, "v s p @GA1 C172");
+    b = add(s, "i l j 28R 9");
+    add(s, "i m t -200 12 4000");
+    OK(a, "taxi g1 m f b b7 28l hs b4");
+    OK(a, "in 200 cross b4");
+    OK(b, "in 30 el");
+    OK(0, "seed 99");
+    sbx_air_init(&air);
+    sbx_issues_init(&is);
+    sbx_acdef_init(&d);
+    copy_str(d.callsign, sizeof d.callsign, "EIWAIT");
+    copy_str(d.remarks, sizeof d.remarks, "100% \"late\" =x");
+    T_EQ_INT(sbx_place_final(&d, sbx_sim_airport(s), "16", 5.0, err, sizeof err), 0);
+    d.delay_s = 400;
+    sbx_acdef_add_cmd(&d, "tg");
+    T_EQ_INT(sbx_air_insert(&air, 0, &d), 0);
+    sbx_acdef_free(&d);
+    T_EQ_INT(sbx_sim_add_scenario(s, &air, &is), 1);
+    T_EQ_INT(is.n, 0);
+    sbx_issues_free(&is);
+    sbx_air_free(&air);
+    sbx_sim_set_paused(s, 0);
+    return s;
+}
+
+static void test_save(void)
+{
+    sbx_sim *s = busy(), *t;
+    sbx_sim_config cfg;
+    sbx_sim_state st;
+    buf x, y, z;
+    char err[200], *p;
+    size_t i, n;
+    int next, k;
+    T_CASE("saved and loaded, it goes on as it was");
+    memset(&cfg, 0, sizeof cfg);
+    cfg.callsign_free = nobody_free;
+    t = sbx_sim_new(&cfg);
+    for (k = 0; k < 8; k++) { /* at the hold, on final, waiting, on the way to the stand... */
+        run(s, 70);
+        saved(s, &x);
+        if (sbx_sim_load(t, buf_slice(&x), err, sizeof err) != 0) {
+            t_fail(__FILE__, __LINE__, "%s", err);
+            break;
+        }
+        sbx_sim_get_state(t, &st);
+        T_ASSERT(st.paused);
+        T_EQ_INT(sbx_sim_count(t), sbx_sim_count(s));
+        T_EQ_INT(sbx_sim_waiting(t, &next), sbx_sim_waiting(s, NULL));
+        T_EQ_STR(sbx_sim_airport(t)->icao, "EIDW");
+        T_EQ_INT(sbx_apt_equal(sbx_sim_airport(t), sbx_sim_airport(s)), 1);
+        T_EQ_INT(sbx_sim_rewind(t, 10), -1); /* it has no past */
+        if (k == 0) { /* a fresh simulation keeps the ids, a used one gives new ones */
+            T_EQ_INT(sbx_sim_at(t, 0)->id, sbx_sim_at(s, 0)->id);
+            saved(t, &y);
+            T_ASSERT(same_text(&x, &y));
+            buf_free(&y);
+        } else
+            T_ASSERT(sbx_sim_at(t, 0)->id > sbx_sim_at(s, 0)->id);
+        T_EQ_STR(sbx_sim_at(t, 0)->status, sbx_sim_at(s, 0)->status);
+        sbx_sim_set_paused(t, 0);
+        for (i = 0; i < 200; i++) {
+            step(s);
+            sbx_sim_step(t);
+            for (n = 0; n < sbx_sim_count(s) && n < sbx_sim_count(t); n++) {
+                const sbx_ac *a = sbx_sim_at(s, n), *b = sbx_sim_at(t, n);
+                if (a->pos.lat != b->pos.lat || a->pos.lon != b->pos.lon || a->alt_ft != b->alt_ft || a->hdg != b->hdg ||
+                    strcmp(a->status, b->status) != 0 || strcmp(a->todo, b->todo) != 0) {
+                    t_fail(__FILE__, __LINE__, "%s: %s, %s is %s, %s", a->callsign, a->status, a->todo, b->status, b->todo);
+                    i = 200;
+                }
+            }
+        }
+        T_EQ_INT(sbx_sim_count(t), sbx_sim_count(s));
+        buf_free(&x);
+    }
+
+    T_CASE("what is not a session changes nothing");
+    saved(s, &x);
+    saved(t, &y);
+    T_EQ_INT(sbx_sim_load(t, slice_make("", 0), err, sizeof err), -1);
+    T_EQ_STR(err, "This is not a saved sweatbox session.");
+    T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 2\n"), err, sizeof err), -1);
+    T_EQ_STR(err, "This session was saved by a newer version of openfsd.");
+    T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 1\nairport bytes=99999\n{}\n"), err, sizeof err), -1);
+    T_EQ_STR(err, "The airport is missing in this session.");
+    for (n = x.len - 2u; n > 0; n -= n > 400u ? 397u : n) /* cut off anywhere */
+        if (sbx_sim_load(t, slice_make(x.p, n), err, sizeof err) == 0)
+            t_fail(__FILE__, __LINE__, "%zu of %zu bytes are a session", n, x.len);
+    buf_putc(&x, '\0');
+    x.len--;
+    p = strstr(x.p, " hdg=");
+    T_ASSERT(p != NULL);
+    memcpy(p + 5, "7ff8000000000000", 16); /* not a number */
+    T_EQ_INT(sbx_sim_load(t, buf_slice(&x), err, sizeof err), -1);
+    T_ASSERT(strstr(err, "damaged: aircraft hdg") != NULL);
+    saved(t, &z);
+    T_ASSERT(same_text(&y, &z));
+    buf_free(&x);
+    buf_free(&y);
+    buf_free(&z);
+    sbx_sim_free(t);
+
+    T_CASE("a callsign that is somebody else's now");
+    OK(sbx_sim_at(s, 0)->id, "rename TAKEN");
+    n = sbx_sim_count(s);
+    saved(s, &x);
+    cfg.say = on_say;
+    t = sbx_sim_new(&cfg);
+    heard[0] = '\0';
+    T_EQ_INT(sbx_sim_load(t, buf_slice(&x), err, sizeof err), 0);
+    T_EQ_INT(sbx_sim_count(t), n - 1u);
+    T_ASSERT(sbx_sim_find(t, "TAKEN") == NULL && strstr(heard, "TAKEN is left out") != NULL);
+    buf_free(&x);
+    sbx_sim_free(t);
+    sbx_sim_free(s);
+}
+
+/* The airport by itself: from a file, or prepared elsewhere. */
+static void test_airport(void)
+{
+    static const char *const files[] = {EIDW, "tests/fixtures/sweatbox/EIDW.airport.json"};
+    sbx_sim_config cfg;
+    sbx_sim *s, *from, *t;
+    sbx_apt a;
+    buf text, x;
+    char err[200] = "", b[4096];
+    size_t i, n, k;
+    uint32_t id;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.seed = 5;
+    T_CASE("an airport prepared in another simulation");
+    sbx_check_init(&check);
+    s = sbx_sim_new(&cfg);
+    from = sbx_sim_new(&cfg);
+    T_EQ_INT(sbx_sim_take_airport(s, from, err, sizeof err), -1);
+    T_EQ_STR(err, "No airport loaded.");
+    T_EQ_INT(sbx_sim_take_airport(s, s, err, sizeof err), -1);
+    T_EQ_INT(sbx_sim_set_airport_file(from, slice_cstr("hello"), err, sizeof err), -1);
+    T_EQ_STR(err, "This is not an airport file.");
+    for (i = 0; i < 4; i++) { /* again and again, into one that had one */
+        FILE *f = fopen(files[i % 2u], "rb");
+        buf_init(&text, SBX_FILE_MAX);
+        while (f != NULL && (n = fread(b, 1, sizeof b, f)) > 0)
+            buf_put(&text, b, n);
+        if (f != NULL)
+            fclose(f);
+        T_EQ_INT(sbx_sim_set_airport_file(from, buf_slice(&text), err, sizeof err), 0);
+        sbx_sim_command(from, 0, "add v s p @GA1", NULL, NULL);
+        sbx_sim_command(s, 0, "spacing off", NULL, NULL);
+        T_EQ_INT(sbx_sim_take_airport(s, from, err, sizeof err), 0);
+        T_ASSERT(sbx_sim_airport(from) == NULL && sbx_sim_count(from) == 0);
+        T_EQ_STR(sbx_sim_airport(s)->icao, "EIDW");
+        T_ASSERT(!s->st.spacing);
+        id = add(s, "v s p @GA1 C172");
+        OK(id, "taxi g1 m f b b7 28l");
+        run(s, 20);
+        T_EQ_INT(sbx_sim_set_airport(from, sbx_sim_airport(s), err, sizeof err), 0);
+        T_EQ_INT(sbx_sim_take_airport(s, from, err, sizeof err), -1);
+        T_EQ_STR(err, "There are aircraft: delete them first.");
+        T_ASSERT(sbx_sim_airport(from) != NULL && sbx_sim_airport(s) != NULL);
+        saved(s, &x); /* with the file's own bytes */
+        {
+            slice rest = buf_slice(&x), line;
+            T_ASSERT(slice_next_line(&rest, &line) && slice_next_line(&rest, &line) && slice_has_prefix(line, "airport bytes="));
+            T_ASSERT(rest.n > text.len && text.len > 0 && memcmp(rest.p, text.p, text.len) == 0);
+        }
+        buf_free(&x);
+        buf_free(&text);
+        run(s, 20);
+        sbx_sim_delete_all(s);
+    }
+    sbx_sim_free(from);
+    sbx_sim_free(s);
+
+    T_CASE("saved without the airport's file");
+    read_airport(EIDW, &a);
+    for (i = 0; i < a.ns; i++) /* more digits than a file has */
+        for (k = 0; k < a.s[i].npt; k++) {
+            a.s[i].pt[k].lat += 3e-8 * ((i * 7u + k) % 3u);
+            a.s[i].pt[k].lon -= 3e-8 * ((i + k * 5u) % 3u);
+        }
+    sbx_apt_move(&a, 0, a.ns - 1u);
+    s = start_on(&a, 3);
+    sbx_apt_free(&a);
+    id = add(s, "v s p @GA1 C172");
+    OK(id, "taxi g1 m f b b7 28l");
+    id = add(s, "i l j 28R 3");
+    t = sbx_sim_new(&cfg);
+    for (i = 0; i < 6; i++) {
+        run(s, 40);
+        saved(s, &x);
+        T_EQ_INT(sbx_sim_load(t, buf_slice(&x), err, sizeof err), 0);
+        buf_free(&x);
+        sbx_sim_set_paused(t, 0);
+        for (k = 0; k < 100; k++) {
+            step(s);
+            sbx_sim_step(t);
+        }
+        T_EQ_INT(sbx_sim_count(t), 2);
+        for (k = 0; k < 2 && k < sbx_sim_count(t); k++) {
+            T_ASSERT(sbx_dist_ft(sbx_sim_at(s, k)->pos, sbx_sim_at(t, k)->pos) < 0.5);
+            T_EQ_STR(sbx_sim_at(t, k)->status, sbx_sim_at(s, k)->status);
+            T_EQ_STR(sbx_sim_at(t, k)->todo, sbx_sim_at(s, k)->todo);
+            T_EQ_STR(sbx_sim_at(t, k)->on, sbx_sim_at(s, k)->on);
+        }
+    }
+    sbx_sim_free(t);
+    sbx_sim_free(s);
+}
+
+static void test_back(void)
+{
+    sbx_sim *s = busy();
+    buf x, y;
+    uint32_t id;
+    char err[200];
+    int went;
+    T_CASE("back to the beginning, however near that is");
+    run(s, 3.4);
+    saved(s, &x);
+    T_EQ_INT(sbx_sim_load(s, buf_slice(&x), err, sizeof err), 0);
+    buf_free(&x);
+    NO(0, "back 20", "There is nothing to go back to.");
+    sbx_sim_set_paused(s, 0);
+    sbx_check_init(&check);
+    run(s, 4);
+    OK(0, "back 30");
+    T_EQ_INT(s->st.ms, 3400);
+    sbx_sim_free(s);
+    s = busy();
+    id = sbx_sim_at(s, 0)->id;
+    T_CASE("back in time, and the same again");
+    NO(0, "back 20", "");
+    run(s, 100);
+    OK(id, "hold");
+    run(s, 25);
+    went = sbx_sim_rewind(s, 20);
+    T_ASSERT(went >= 15 && went <= 25);
+    T_EQ_INT(at(s, id)->jumps, 1);
+    T_ASSERT(s->st.paused);
+    sbx_sim_set_paused(s, 0);
+    OK(id, "res");
+    run(s, 200);
+    saved(s, &x);
+    went = sbx_sim_rewind(s, 185);
+    T_ASSERT(went >= 180 && went <= 190);
+    sbx_sim_set_paused(s, 0);
+    run(s, went);
+    saved(s, &y);
+    /* only that it was put somewhere is another: jumps */
+    {
+        char *a = x.p, *b = y.p;
+        size_t i = 0, j = 0;
+        unsigned other = 0;
+        while (i < x.len && j < y.len) {
+            size_t e = i, f = j;
+            while (e < x.len && x.p[e] != ' ' && x.p[e] != '\n')
+                e++;
+            while (f < y.len && y.p[f] != ' ' && y.p[f] != '\n')
+                f++;
+            if (strncmp(b + j, "jumps=", 6) == 0) {
+                if (strncmp(a + i, "jumps=", 6) != 0) {
+                    j = f + 1u; /* it was 0 */
+                    continue;
+                }
+            } else if (e - i != f - j || memcmp(a + i, b + j, e - i) != 0) {
+                if (other++ == 0)
+                    t_fail(__FILE__, __LINE__, "%.*s is %.*s", (int)(e - i), a + i, (int)(f - j), b + j);
+            }
+            i = e + 1u;
+            j = f + 1u;
+        }
+        T_EQ_INT(other, 0);
+    }
+    buf_free(&x);
+    buf_free(&y);
+    sbx_sim_free(s);
+}
+
 void suite_sbx_sim(void)
 {
     test_table();
     test_flight();
+    test_types();
+    test_save();
+    test_airport();
+    test_back();
 }
