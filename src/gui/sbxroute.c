@@ -309,6 +309,32 @@ static int runway_of(const sbr *g, const char *name)
     return -1;
 }
 
+/* The way to the runway `to` leaves the taxiway clicked before where it came onto it (`last`): it was clicked for
+ * nothing then, unless as the way onto the runway. The place on the runway where the two meet, or NONE: they do
+ * not, or the taxiway is on the way. */
+static uint32_t entry(const sbr *g, const search *q, uint32_t last, uint32_t best, uint32_t to)
+{
+    uint32_t on = g->v[last].surf, v, step = best, i, k, found = NONE;
+    const place *s = &g->s[on];
+    double least = 1e30;
+    if (s->kind != SBX_TAXIWAY)
+        return NONE;
+    for (v = best; q->from[v] != NONE; v = q->from[v])
+        if (g->v[v].surf != on)
+            step = v; /* at the end: the first place that is not on it any more */
+    if (g->v[step].surf == to || dist(g->v[step].p, g->v[last].p) > 50.0)
+        return NONE;
+    for (v = s->first; v < s->first + s->n; v++)
+        for (i = 0; i < g->v[v].njoin; i++) {
+            k = g->join[g->v[v].join + i];
+            if (g->v[k].surf == to && q->d[v] < least) {
+                least = q->d[v];
+                found = k;
+            }
+        }
+    return found;
+}
+
 /* From the clicks to the line. 0, or -1: there is no way, the line is as it was. */
 static int build(const sbr *g, sbr_route *r)
 {
@@ -390,11 +416,18 @@ static int build(const sbr *g, sbr_route *r)
             }
         if (best == NONE)
             goto out;
-        for (v = best; q.from[v] != NONE && g->v[q.from[v]].surf == g->v[best].surf; v = q.from[v]) {}
-        if (q.from[v] != NONE)
-            came = g->v[q.from[v]].surf;
-        last = v;
-        for (v = best; v != NONE; v = q.from[v]) /* its names, from the end */
+        v = t->kind == SBX_RUNWAY && last != NONE ? entry(g, &q, last, best, (uint32_t)r->click[k].surface) : NONE;
+        if (v != NONE) { /* straight onto it */
+            came = g->v[last].surf;
+            last = v;
+            chain[nc++] = g->v[v].surf;
+        } else {
+            for (v = best; q.from[v] != NONE && g->v[q.from[v]].surf == g->v[best].surf; v = q.from[v]) {}
+            if (q.from[v] != NONE)
+                came = g->v[q.from[v]].surf;
+            last = v;
+        }
+        for (v = nc > 0 ? NONE : best; v != NONE; v = q.from[v]) /* its names, from the end */
             if (nc == 0 || chain[nc - 1] != g->v[v].surf) {
                 if (nc == (int)(sizeof chain / sizeof chain[0]))
                     goto out;

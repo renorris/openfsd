@@ -73,8 +73,11 @@ to look around.
 
 1. Press **Go on** at the top left. The clock runs.
 2. Click **EIN123**, on the list or on the map. It is parked at stand 200.
-3. Press **Taxi...**, and click the way on the map: taxiway **F**, then **B4**, then runway **28L**. The way turns blue.
+3. Press **Taxi...**, and click the red sign **28L** on the map. openfsd finds the way there and draws it in blue.
 4. Press **Send**.
+
+You can also choose the way yourself: click taxiways one after the other, and the runway last. In the picture that was **B4**, then
+**28L**, to take off from the middle of the runway.
 
 ![Drawing the way to the runway: it is blue, and shows where the aircraft will stop](images/sweatbox/taxi.png)
 

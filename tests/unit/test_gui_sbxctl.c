@@ -377,6 +377,15 @@ static void test_route(void)
     T_EQ_STR(r.line, "taxi a d 27");
     sbr_undo(g, &r);
     T_EQ_STR(r.line, "taxi a d");
+    T_EQ_INT(sbr_click(g, &r, 0, grid(6000, 1000)), 0); /* onto it from there, not back for all of it */
+    T_EQ_STR(r.line, "taxi a d 27");
+    T_EQ_INT(sbr_click(g, &r, 1, grid(5000, 0)), 0);    /* a taxiway that leads on: that is on the way */
+    T_EQ_STR(r.line, "taxi a d a");
+    T_EQ_INT(sbr_click(g, &r, 0, grid(6000, 1000)), 0);
+    T_EQ_STR(r.line, "taxi a d a b 27");
+    sbr_undo(g, &r);
+    sbr_undo(g, &r);
+    T_EQ_STR(r.line, "taxi a d");
     sbr_undo(g, &r);
     T_EQ_STR(r.line, "taxi ");
     /* arrivals: from the runway's exit to the stand */

@@ -441,7 +441,7 @@ The buttons show the command they stand for, and the log has it afterwards. So y
 and type what you do often. A button that is grey says why when the pointer rests on it.
 
 **To taxi**, select an aircraft, press *Taxi* and click where it is to go: a runway, a stand, or taxiways one
-after the other. The way is drawn on the map with the places where it holds short, and a right-click adds one. Nothing happens until you press
+after the other. A taxiway clicked right before the runway is where it enters that. The way is drawn on the map with the places where it holds short, and a right-click adds one. Nothing happens until you press
 Enter or *Send*.
 
 **To add aircraft**, press *Add*, choose what it is, and click a free stand, or choose a runway and how far out it is on
