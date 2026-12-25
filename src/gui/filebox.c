@@ -8,6 +8,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "gui/edkit.h"
 #include "gui/model.h"
 #include "gui/platform.h"
 
@@ -43,6 +44,9 @@ struct filebox {
     int nrecent;
     double now, clicked; /* for a double click */
     int clicked_row;
+    const char *why, *why_next; /* of the grey button under the mouse, or NULL */
+    struct nk_rect why_at;
+    double why_since;
 };
 
 filebox *filebox_new(void)
@@ -285,8 +289,7 @@ static void take_it(filebox *b)
         return;
     }
     if (b->text[0] == '\0') {
-        if (b->save)
-            say(b, "Type a name for the file.", "");
+        say(b, b->save ? "Type a name for the file." : "Choose a file first.", "");
         return;
     }
     if (b->text[0] == '~' && (b->text[1] == '\0' || fl_is_sep(b->text[1], win)) && b->npl > 0) {
@@ -557,6 +560,26 @@ static void over_question(filebox *b, struct nk_context *ctx, struct nk_rect r, 
         finish(b, b->target);
 }
 
+/* A button that is grey, at r (of the screen): it says why, as the tabs' do (edkit.h). */
+static void grey(filebox *b, struct nk_context *ctx, struct nk_rect r, const char *why)
+{
+    if (!nk_input_is_mouse_hovering_rect(&ctx->input, r))
+        return;
+    b->why_next = why;
+    b->why_at = r;
+    if (nk_input_is_mouse_pressed(&ctx->input, NK_BUTTON_LEFT))
+        gw_copy(b->note, sizeof b->note, why);
+}
+
+static void grey_card(filebox *b, struct nk_context *ctx, struct nk_rect in, const gui_fonts *f)
+{
+    if (b->why_next != b->why || nk_input_is_mouse_pressed(&ctx->input, NK_BUTTON_LEFT))
+        b->why_since = b->now;
+    b->why = b->why_next;
+    if (b->why != NULL && b->now - b->why_since >= EDK_TIP_S)
+        edk_card(nk_window_get_canvas(ctx), f->small, in, b->why_at, b->why, GW_LINE, 0);
+}
+
 void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const gui_fonts *f, int chord, double now)
 {
     struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
@@ -565,7 +588,9 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
     char z[FL_PATH];
     nk_flags fl;
     int i, enter, ok, hit;
+    struct nk_rect up, order, take;
     b->now = now;
+    b->why_next = NULL;
     nk_fill_rect(cv, r, 10.0f, GW_CARD);
     nk_stroke_rect(cv, r, 10.0f, 1.0f, GW_LINE);
     gw_text(cv, r.x + 20.0f, r.y + 14.0f, b->title, f->title, GW_TEXT);
@@ -575,7 +600,13 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
     }
     /* where */
     y = r.y + 50.0f;
-    nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + 20.0f + side, y, 56.0f, 26.0f)));
+    up = nk_rect(r.x + 20.0f + side, y, 56.0f, 26.0f);
+    order = nk_rect(r.x + w - 126.0f, y, 106.0f, 26.0f);
+    if (b->dir[0] == '\0') {
+        grey(b, ctx, up, "These are the files you used last. Choose a folder on the left.");
+        grey(b, ctx, order, "The files you used last are in that order.");
+    }
+    nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, up));
     if (gw_button(ctx, "Up", b->dir[0] != '\0') && fl_parent(b->dir, plat_is_windows(), z, sizeof z) == 0) {
         char leaf[FL_NAME];
         gw_copy(leaf, sizeof leaf, fl_leaf(b->dir, plat_is_windows()));
@@ -584,7 +615,7 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
     }
     fit_path(f->ui, b->dir[0] ? b->dir : "Recent files", w - side - 230.0f, z, sizeof z);
     gw_text(cv, r.x + side + 88.0f, y + 5.0f, z, f->ui, GW_DIM);
-    nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + w - 126.0f, y, 106.0f, 26.0f)));
+    nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, order));
     if (gw_button(ctx, b->by == FL_BY_TIME ? "Newest first" : "By name", b->dir[0] != '\0')) {
         b->by = b->by == FL_BY_TIME ? FL_BY_NAME : FL_BY_TIME;
         go(b, b->dir, b->sel >= 0 ? b->l.v[b->row[b->sel]].name : NULL);
@@ -659,8 +690,12 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
     nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + w - 230.0f, y, 100.0f, GW_ROW)));
     hit = gw_button(ctx, "Cancel", 1);
     ok = b->save ? b->text[0] != '\0' : b->sel >= 0 || b->text[0] != '\0';
-    nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, nk_rect(r.x + w - 120.0f, y, 100.0f, GW_ROW)));
+    take = nk_rect(r.x + w - 120.0f, y, 100.0f, GW_ROW);
+    if (!ok)
+        grey(b, ctx, take, b->save ? "Type a name for the file." : "Choose a file first.");
+    nk_layout_space_push(ctx, nk_layout_space_rect_to_local(ctx, take));
     i = gw_button_primary(ctx, b->save ? "Save" : "Open", ok);
+    grey_card(b, ctx, in, f);
     if (hit || chord == GK_ESC)
         finish(b, NULL);
     else if (i || enter)
