@@ -17,6 +17,7 @@
 
 #include "client/client.h"
 #include "client/sweatbox.h"
+#include "app/migrate.h"
 #include "store/store.h"
 #include "v2srv/internal.h"
 #include "v2srv/sweatbox.h"
@@ -1779,6 +1780,106 @@ static void test_restart(void)
     w_free(w);
 }
 
+/* The scenario of the fixtures with its airport in the same file. */
+static char *own_airport(size_t *n)
+{
+    size_t na, ns;
+    char *apt = fixture("EIDW.airport.json", &na), *air = fixture("EIDW.scenario.json", &ns);
+    sbx_air s;
+    buf b;
+    T_EQ_INT(sbx_scenario_read(slice_make(air, ns), &s, NULL, NULL), 0);
+    s.own_airport = malloc(sizeof *s.own_airport);
+    T_ASSERT(s.own_airport != NULL);
+    if (s.own_airport != NULL)
+        T_EQ_INT(sbx_airport_read(slice_make(apt, na), s.own_airport, NULL, NULL), 0);
+    buf_init(&b, V2_SBX_FILE_MAX);
+    T_EQ_INT(sbx_scenario_write(&s, &b), 0);
+    sbx_air_free(&s);
+    free(apt);
+    free(air);
+    *n = b.len;
+    return b.p;
+}
+
+static void test_library(void)
+{
+    sw *w = w_new(29);
+    ucl *ins;
+    store *copy_db, *old;
+    char *p, key[64], b[256];
+    static char part[16384];
+    size_t n;
+    buf rep;
+    w->cfg.sweatbox = V2SRV_SBX_AUTO;
+    T_EQ_INT(store_config_set(w->db, "sweatbox.enabled", "1"), 0);
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+
+    T_CASE("sweatbox files: a scenario with its own airport needs none on the server");
+    p = own_airport(&n);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_SCENARIO, "Own.scenario.json", p, n), V2_SBX_R_OK);
+    free(p);
+    T_EQ_INT(cmd(w, ins, "scenario own"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "The airport is the one in the scenario's own file.") != NULL &&
+             strstr(ans, "EIDW: runways 10L/28R") != NULL);
+    T_ASSERT(sbxc_get(ins->s)->nac > 0 && sbxc_get(ins->s)->airport != NULL);
+    T_EQ_INT(cmd(w, ins, "EIN123, taxi f b4 28l; save on its way; close"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox files: copied to another database with everything else, and all of it there");
+    p = big_airport(&n);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "Big", p, n), V2_SBX_R_OK);
+    free(p);
+    copy_db = store_open(":memory:");
+    buf_init(&rep, 65536);
+    T_ASSERT(copy_db != NULL);
+    T_EQ_INT(migrate_copy(w->db, copy_db, &rep), 0);
+    T_EQ_INT(store_compare(w->db, copy_db, NULL), 0);
+    buf_free(&rep);
+    w_stop(w);
+    old = w->db;
+    w->db = w->cfg.db = copy_db;
+    w_server(w);
+    store_close(old);
+    ins = w_client(w, CID_INS, "EIDW_I2", V2_ROLE_ATC, 8, 1);
+    run(w, 1000);
+    T_EQ_INT((long long)sbxc_get(ins->s)->nfiles, 3);
+    T_EQ_INT(cmd(w, ins, "resume on its way"), V2_SBX_R_OK);
+    T_ASSERT(sbxc_by_callsign(ins->s, "EIN123") != NULL);
+    T_EQ_INT(cmd(w, ins, "open; airport big"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox files: what another server of the group changed shows here");
+    snprintf(key, sizeof key, "sweatbox.file.%04u", (unsigned)sb_lib_find(w->v->sbx, V2_SBX_F_SCENARIO, "Own")->slot);
+    T_ASSERT(store_config_get(w->db, key, b, sizeof b) == 0 && strstr(b, "Own") != NULL);
+    T_EQ_INT(store_config_set(w->db, key, ""), 0); /* it was deleted there */
+    v2srv_config_changed(w->v, key);
+    run(w, 5000);
+    T_ASSERT(sb_lib_find(w->v->sbx, V2_SBX_F_SCENARIO, "Own") == NULL && sbxc_get(ins->s)->nfiles == 2);
+    T_EQ_INT(store_config_set(w->db, key, b), 0); /* and is there again */
+    v2srv_config_changed(w->v, NULL);
+    run(w, 5000);
+    T_EQ_INT((long long)sbxc_get(ins->s)->nfiles, 3);
+    T_EQ_INT(store_config_set(w->db, "sweatbox.min_rating", "9"), 0);
+    v2srv_config_changed(w->v, "sweatbox.min_rating");
+    run(w, 5000);
+    T_EQ_INT(sbxc_get(ins->s)->state, SBXC_FORBIDDEN);
+    T_EQ_INT(store_config_set(w->db, "sweatbox.min_rating", "8"), 0);
+    v2srv_config_changed(w->v, "sweatbox.min_rating");
+    run(w, 5000);
+    T_EQ_INT(sbxc_get(ins->s)->state, SBXC_READY);
+
+    T_CASE("sweatbox files: one that was damaged in the store is refused, and nothing else suffers");
+    snprintf(key, sizeof key, "sweatbox.data.%04u.%04u",
+             (unsigned)sb_lib_find(w->v->sbx, V2_SBX_F_AIRPORT, "Big")->slot, 3u);
+    T_ASSERT(store_config_get(w->db, key, part, sizeof part) == 0 && part[0] != 0);
+    T_EQ_INT(store_config_set(w->db, key, "{\"x\":"), 0);
+    T_EQ_INT(cmd(w, ins, "open; airport big"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, "The file in the store is damaged") != NULL);
+    T_EQ_INT(answer(w, ins, sbxc_download(ins->s, ins->c, V2_SBX_F_AIRPORT, "Big", w_ms(w)), 5000), V2_SBX_R_ERROR);
+    T_EQ_INT(cmd(w, ins, "scenario own; un"), V2_SBX_R_OK);
+    w_free(w);
+}
+
 static void test_table(void)
 {
     sw *w = w_new(26);
@@ -1921,4 +2022,5 @@ void suite_sbx_server(void)
     test_table();
     test_hostile();
     test_chat();
+    test_library();
 }
