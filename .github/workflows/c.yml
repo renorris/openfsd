@@ -1,11 +1,16 @@
 name: c
 
+# Only main: dev is pushed without a run, and main when its work is to be
+# built, tested and published. Pull requests into main are tested, and
+# publish nothing.
 on:
   push:
-    branches: [dev, main]
+    branches: [main]
   pull_request:
+    branches: [main]
 
-# Read-only token for every job; nothing here publishes or writes.
+# Read-only token for every job; the one that publishes (prerelease, at the
+# end) asks for more.
 permissions:
   contents: read
 
@@ -85,11 +90,11 @@ jobs:
           path: openfsd.exe
           if-no-files-found: error
 
-  # The client adapters' generic parts (docs/adapters.md): each
-  # adapters/PART/ci.sh builds its part and runs its tests. What is specific
-  # to a client is not in this repository; finished adapters are built and
-  # published by tools/adapters-release.sh. And the openfsd client's side of
-  # them: the launcher against a fake adapter, and the publishing scripts.
+  # The client adapters (docs/adapters.md): each adapters/PART/ci.sh builds
+  # its part and runs its tests: the generic ones, native and managed, and
+  # what can be tested of the six clients' own without them. And the openfsd
+  # client's side of them: the launcher against a fake adapter, and how the
+  # adapters of a release are built, checked, signed and installed.
   adapters:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -113,6 +118,26 @@ jobs:
           [ "$ran" -gt 0 ]
       # after the parts: it needs the copy of Harmony that adapters/managed made
       - run: make adapters-check NEED_HARMONY=1
+
+  # The six adapters as a release has them, built and checked, but not signed:
+  # to test with the real clients, also from a pull request.
+  adapter-packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/ci-apt.sh mingw-w64
+      - run: tools/adapters-build.sh v0.0.0-ci dist/adapters
+        env:
+          MAKEFLAGS: -j4
+          JOBS: 4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openfsd-adapters # not release-*: release.yml takes those
+          path: dist/adapters
+          if-no-files-found: error
 
   windows-native:
     runs-on: windows-latest
@@ -151,12 +176,12 @@ jobs:
           docker build -q --build-arg BINARY=prebuilt -t openfsd:drill .
           tests/upgrade/compose.sh openfsd:drill
 
-  # Every green build of dev is published as a development build (a
+  # Every green build of main is published as a development build (a
   # pre-release on the dev channel: release.yml). Release candidates and
   # releases are tags on main, made by hand.
   prerelease:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
-    needs: [linux, ctl-check, api-contract, macos-cross, windows-cross, windows-native, adapters, upgrade]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [linux, ctl-check, api-contract, macos-cross, windows-cross, windows-native, adapters, adapter-packages, upgrade]
     permissions:
       contents: write
       packages: write # the container image

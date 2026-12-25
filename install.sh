@@ -1040,7 +1040,7 @@ resolve_host() { # the first IPv4 address of a name
 
 # Channels: stable takes releases (v2.1.0); beta also release candidates and
 # other pre-releases (v2.1.0-rc.1); dev also the development builds CI
-# publishes from every green dev branch build (v2.1.0-dev.42,
+# publishes from every green build of main (v2.1.0-dev.42,
 # v2.1.0-rc.1.dev.43). A development build sorts above the release before it
 # and below the next release candidate or release.
 ch_valid() { case $1 in stable | beta | dev) return 0 ;; *) return 1 ;; esac; }
