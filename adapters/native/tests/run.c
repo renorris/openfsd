@@ -789,8 +789,6 @@ static void window_cases(void)
     want_text(log_text, "sweatbox: its window does not close: it is in a dialog", "adapter.log");
     ended();
     check(GetTickCount64() - t0 < 15000, "the client took long to end");
-    if (!managed) /* a question to Windows: once is enough */
-        looks("sweatbox-quits", "sweatbox-quits", "test-password", 0, 2);
 }
 
 /* After `label` in the server's log, up to a blank. */

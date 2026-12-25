@@ -22,6 +22,7 @@ static void usage(void)
           "       openfsd-client --map [options]    a map window on one network\n"
           "       openfsd-client --sweatbox [options] [FILE...]\n"
           "                                         the sweatbox: training aircraft; without --link, its editors\n"
+          "       openfsd-client --sweatbox-cli ...  the sweatbox in a terminal, for people and scripts\n"
           "  --link URL          join link openfsd://host:port#key\n"
           "  --cid N             account (CID)\n"
           "  --label CALLSIGN    callsign shown to others\n"
@@ -50,63 +51,9 @@ static void usage(void)
           "  --tune FREQ         open a frequency channel (122.800)\n"
           "sweatbox (--sweatbox):\n"
           "  --tab NAME          control, scenario or airport\n"
-          "  FILE                an airport or scenario to open\n",
+          "  FILE                an airport or scenario to open\n"
+          "terminal: openfsd-client --sweatbox-cli --help\n",
           stderr);
-}
-
-static int default_dir(char *out, size_t cap)
-{
-#ifdef _WIN32
-    const char *base = getenv("APPDATA");
-    const char *leaf = "\\openfsd-client";
-#else
-    const char *base = getenv("HOME");
-    const char *leaf = "/.openfsd-client";
-#endif
-    size_t bn, ln = strlen(leaf);
-    if (base == NULL || base[0] == '\0')
-        return -1;
-    bn = strlen(base);
-    if (bn + ln + 1u > cap)
-        return -1;
-    memcpy(out, base, bn);
-    memcpy(out + bn, leaf, ln + 1u);
-    return 0;
-}
-
-void app_copy(char *dst, size_t cap, const char *src)
-{
-    size_t n = strlen(src);
-    if (cap == 0)
-        return;
-    if (n >= cap)
-        n = cap - 1u;
-    memmove(dst, src, n);
-    dst[n] = '\0';
-}
-
-int app_write_file(const char *path, const buf *b)
-{
-    FILE *f = fopen(path, "wb");
-    int rc = 0;
-    if (f == NULL)
-        return -1;
-    if (fwrite(b->p, 1, b->len, f) != b->len)
-        rc = -1;
-    if (fclose(f) != 0)
-        rc = -1;
-    return rc;
-}
-
-const char *app_log_line(int quiet, const char *line)
-{
-    if (!quiet) {
-        fputs(line, stderr);
-        fputc('\n', stderr);
-    }
-    if (strlen(line) > 11u && line[10] == 'T')
-        line += 11; /* keep the time of day, drop the date */
-    return line;
 }
 
 static int parse_pair(const char *z, char sep, double *a, double *b)
@@ -126,6 +73,12 @@ int main(int argc, char **argv)
     char link[JOINLINK_MAX + 1];
     int i, rc;
 
+    /* The terminal reads its own. A clicked link never comes this way: "--url" is first then. */
+    if (argc > 1 && strcmp(argv[1], "--sweatbox-cli") == 0) {
+        if (sock_global_init() != 0)
+            return 1;
+        return sbxcli_run(argc - 2, argv + 2);
+    }
     /* First of all a clicked link: it is not trusted, and nothing may follow it. */
     switch (greq_args(argc, argv, link)) {
     case GREQ_ARGS_NONE: break;
@@ -280,7 +233,7 @@ int main(int argc, char **argv)
         app_copy(o.dir, sizeof o.dir, opt_dir);
         o.have_dir = 1;
     } else {
-        o.have_dir = default_dir(o.dir, sizeof o.dir) == 0;
+        o.have_dir = app_default_dir(o.dir, sizeof o.dir) == 0;
     }
     if (sock_global_init() != 0) {
         fputs("openfsd-client: cannot start networking\n", stderr);

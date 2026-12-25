@@ -9,7 +9,7 @@
 
 #include "core/buf.h"
 #include "core/json.h"
-#include "sweatbox/apt.h"
+#include "sweatbox/native.h"
 
 /* ---- reading ---------------------------------------------------------------- */
 
@@ -73,7 +73,10 @@ void nj_put_extra_of(buf *b, const char *extra, const char *section, const char 
 void nj_swap_ends(char **extra);
 int nj_has_extra(const char *extra, const char *section);
 
-/* Then in the one layout. compact is JSON written by the functions above. 0 or -1. */
-int nj_layout(slice compact, buf *out);
+/* Then in the one layout; dense: one record to a line, no blanks. compact is JSON
+ * written by the functions above. 0 or -1. */
+int nj_layout(slice compact, int dense, buf *out);
+/* More than any text of a document can have: what is read, all of it Latin-1. */
+#define NJ_TEXT_MAX (2u * SBX_COPY_MAX)
 
 #endif

@@ -77,7 +77,7 @@ void aptrow_text(char *dst, size_t cap, slice s)
     s = sbxt_trim(s);
     if (s.n > 4u * cap)
         s.n = 4u * cap;
-    t = memchr(s.p, '\0', s.n) == NULL ? sbxt_load(s, &n, NULL) : NULL;
+    t = memchr(s.p, '\0', s.n) == NULL ? sbxt_load(s, SBX_FILE_MAX, &n, NULL) : NULL;
     if (t != NULL)
         sbxt_copy(dst, cap, sbxt_trim(slice_make(t, n)));
     free(t);

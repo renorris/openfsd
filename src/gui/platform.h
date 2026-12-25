@@ -113,6 +113,32 @@ void plat_alert(const char *title, const char *text);
     "Install the newest driver from the maker of your graphics card (NVIDIA, AMD or Intel), restart the computer and "  \
     "open openfsd again."
 
+/* ---- a terminal (--sweatbox-cli) ---- */
+
+/* The standard streams, and the terminal itself. On Windows the client is no
+ * console program: what it prints goes to the console it was started from
+ * (which does not wait for it), and typed: a person writes commands, for
+ * which it opens a console of its own. Whatever is a pipe or a file stays so.
+ * Returns what is there. From then on Ctrl+C and the like only set
+ * plat_term_stopped(). */
+enum { PLAT_TERM_IN = 1,   /* the input is a person's keyboard */
+       PLAT_TERM_OUT = 2,  /* the output is seen, not a pipe or file */
+       PLAT_TERM_ERR = 4,
+       PLAT_TERM_OWN = 8,  /* the window goes when the program ends */
+       PLAT_TERM_PLAIN = 16 /* it knows no escape sequences: no colours, nothing drawn in place */ };
+unsigned plat_term_open(int typed);
+void plat_term_close(void); /* as it was before */
+/* Keys come one by one and are not shown. 0, or -1: this terminal cannot. */
+int plat_term_raw(int on);
+/* What has come in, without waiting: bytes (keys as a VT terminal sends them),
+ * 0 nothing yet, -1 the end. */
+int plat_term_read(char *out, size_t cap);
+/* UTF-8, all of it. 0, or -1: nobody reads it any more. PLAT_TERM_IN: to the
+ * terminal, also when the output goes elsewhere. */
+int plat_term_write(int to, const char *p, size_t n);
+void plat_term_size(int *w, int *h);
+int plat_term_stopped(void);
+
 /* ---- where programs are installed (adapters.h's gad_probe) ---- */
 
 /* The environment's `name`. 0, or -1 if it is not set or does not fit. */

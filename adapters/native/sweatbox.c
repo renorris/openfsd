@@ -14,7 +14,6 @@
 
 #define ENTRY_ID 0x6FB0u /* a system command (the low four bits are 0) and a menu's id: far from what clients use */
 #define END_MS 1500u       /* the client waits this long for the window at its end, then goes on without it */
-#define ASK_MS 1000u       /* of that, for a dialog to go by being cancelled */
 #define SLOW_MS 400u
 #define KINDS 4u
 #define WINDOWS 32u
@@ -53,7 +52,13 @@ static volatile LONG asking;             /* see osw_asking */
 oa *osw_session(void)
 {
     oa *k;
-    AcquireSRWLockShared(&calls);
+    /* At the end the lock is taken for good: who waited for it then, as the window's timer did while a dialog was
+     * open, would wait for ever, and the window would not close. */
+    while (!TryAcquireSRWLockShared(&calls)) {
+        if (ended)
+            return NULL;
+        Sleep(0);
+    }
     k = ended ? NULL : oan_session();
     if (k == NULL)
         ReleaseSRWLockShared(&calls);
@@ -196,14 +201,14 @@ static BOOL CALLBACK find_dialog(HWND h, LPARAM l)
     return o->found == NULL;
 }
 
-/* A step towards the thread's end. Its loops end by a message, but not while it is in a dialog: what one of the
- * system's makes of that, half way through opening or closing, is not known. A dialog is cancelled, as its user
- * would do it, and one over another first. */
-static void leave(int dialogs)
+/* A step towards the thread's end. Its loops end by a message, but never while it is in a dialog: one of the
+ * system's for files that is ended so can crash the client. A dialog is cancelled, as its user would do it, and
+ * one over another first. If that does not help, the thread is left to Windows. */
+static void leave(void)
 {
     over_it o;
     int deep;
-    if (!dialogs || asking == 0) {
+    if (asking == 0) {
         (void)PostThreadMessageW(thread_id, WM_QUIT, 0, 0); /* fails until it has a message queue */
         return;
     }
@@ -225,7 +230,7 @@ void oan_sweatbox_off(void)
     DWORD err = GetLastError();
     InterlockedExchange(&offered, 0);
     if (window != NULL)
-        leave(1);
+        leave();
     SetLastError(err);
 }
 
@@ -246,7 +251,7 @@ void oan_sweatbox_end(void)
         now = GetTickCount64();
         if (now - asked >= 50u) {
             asked = now;
-            leave(now - t0 < ASK_MS);
+            leave();
         }
         if (WaitForSingleObject(thread, 10) == WAIT_OBJECT_0) {
             if (said)
@@ -366,7 +371,7 @@ void oan_sweatbox_home(void)
     if (!used)
         return;
     if (!oan_enabled() && window != NULL) /* it was in a dialog that was still opening */
-        leave(1);
+        leave();
     look();
     want = oan_sweatbox_offered();
     if (!want && !had)

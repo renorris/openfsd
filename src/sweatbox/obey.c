@@ -11,7 +11,7 @@
 #include "sweatbox/internal.h"
 
 #define IDENT_S 20.0
-#define SKIP_MAX_S 600
+#define SKIP_MAX_S 1800
 
 typedef struct {
     sbx_sim *s;

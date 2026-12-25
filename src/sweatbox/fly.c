@@ -244,7 +244,8 @@ void fly_spot(sbx_sim *s, ac *c, int parking, xy to)
     c->pub.landing = SBX_LAND_FULL_STOP;
 }
 
-/* To a place on the ground: slower and lower the nearer it is, the last feet straight down. */
+/* To a place on the ground: slower and lower the nearer it is, the last feet straight
+ * down. */
 static void spot_step(sbx_sim *s, ac *c)
 {
     double d = sbx_xy_dist(c->p, c->aim), agl = c->pub.alt_ft - sim_field(s), v = ac_fps(c), kt, vs, bank = 0.0, e, h;
@@ -255,8 +256,14 @@ static void spot_step(sbx_sim *s, ac *c)
         kt = fmin(kt, fmax(4.0, d * 0.08 / KT));
     if (d < 12.0 && fabs(sbx_angle(c->pub.hdg, xy_bearing(c->p, c->aim))) > 60.0)
         kt = 0.0;
-    bank = fly_to_heading(c, sbx_norm360(c->pub.hdg + e), 0, v < 60.0 ? 18.0 : bank_limit(c, 8.0));
     h = d > 40.0 ? 12.0 + (d - 40.0) * 0.13 : 0.0;
+    if (agl > 500.0 && (agl - h) * 60.0 / (0.8 * c->t->descend_fpm) > d / (60.0 * KT)) {
+        /* too high to come straight down to it: round it, lower and lower */
+        double side = e < 0.0 ? -1.0 : 1.0, round = 2000.0;
+        e = sbx_angle(c->pub.hdg, xy_bearing(c->p, c->aim) - side * (90.0 - clampd((d - round) / round * 60.0, -45.0, 80.0)));
+        kt = c->hold_kt > 0.0 ? fmin(c->hold_kt, 60.0) : 60.0;
+    }
+    bank = fly_to_heading(c, sbx_norm360(c->pub.hdg + e), 0, v < 60.0 ? 18.0 : bank_limit(c, 8.0));
     if (agl > h + 3.0) {
         double most = d > 250.0 ? c->t->descend_fpm * 0.8 : agl > 40.0 ? 450.0 : agl > 12.0 ? 250.0 : 130.0;
         vs = -fmin(most, 60.0 * ((agl - h) / 4.0) + v * 0.13 * 60.0 * (d > 40.0 ? 1.0 : 0.0));

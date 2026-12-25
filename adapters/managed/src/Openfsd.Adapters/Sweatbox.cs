@@ -32,7 +32,7 @@ namespace Openfsd.Adapters
     public sealed class Sweatbox
     {
         public const string EntryText = "openfsd sweatbox...";
-        private const int EndMs = 1500, AskMs = 1000, SlowMs = 400; // as in adapters/native/sweatbox.c
+        private const int EndMs = 1500, SlowMs = 400; // as in adapters/native/sweatbox.c
 
         private readonly AdapterHost host;
         private readonly object mu = new object();
@@ -248,7 +248,7 @@ namespace Openfsd.Adapters
                 if (clock.ElapsedMilliseconds - asked >= 50)
                 {
                     asked = clock.ElapsedMilliseconds;
-                    Leave(asked < AskMs);
+                    Leave();
                 }
                 if (t.Join(10))
                 {
@@ -270,9 +270,9 @@ namespace Openfsd.Adapters
             }
         }
 
-        // A step towards the thread's end. Its loops end by a message, but not while it is in a dialog: that one
-        // is cancelled, as its user would do it, and one over another first.
-        private void Leave(bool dialogs)
+        // A step towards the thread's end. Its loops end by a message, but never while it is in a dialog, which can
+        // crash the client: that one is cancelled, as its user would do it, and one over another first.
+        private void Leave()
         {
             uint id;
             IntPtr top;
@@ -283,7 +283,7 @@ namespace Openfsd.Adapters
             }
             if (id == 0)
                 return;
-            if (!dialogs || Volatile.Read(ref asking) == 0)
+            if (Volatile.Read(ref asking) == 0)
             {
                 SbxNative.PostThreadMessageW(id, SbxNative.WM_QUIT, IntPtr.Zero, IntPtr.Zero);
                 return;

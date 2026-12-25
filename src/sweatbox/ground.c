@@ -127,7 +127,7 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
     int nostop = c->no_stop;
     ground_make_req(s, c, &r);
     copy_str(r.path, sizeof r.path, path);
-    if (c->pub.st == SBX_ST_LANDING && c->surf == c->rw_surf) {
+    if (c->pub.st == SBX_ST_CLEARING || (c->pub.st == SBX_ST_LANDING && c->surf == c->rw_surf)) {
         r.rw_surf = c->rw_surf;
         r.rw_end = c->rw_end;
     }
@@ -300,7 +300,7 @@ static void way_state(sbx_sim *s, ac *c)
         c->pub.st = SBX_ST_FOLLOW;
         return;
     }
-    if (w->req.rw_surf >= 0 && c->s < w->s_off) {
+    if (w->req.rw_surf >= 0 && c->s < w->s_off && was != SBX_ST_CLEARING) {
         c->pub.st = SBX_ST_LANDING;
     } else if (w->req.kind == W_EXIT) {
         c->pub.st = SBX_ST_CLEARING;
@@ -557,6 +557,11 @@ static int take_exit(sbx_sim *s, ac *c, const rw_exit *e, int end)
     w = way_plan(&s->g, &r, err, sizeof err);
     if (w == NULL)
         return -1;
+    /* Too fast for it, or not on that runway at all: a damaged session can do that. */
+    if (stop_ft(ac_fps(c), 7.0) > w->len + 20.0 || sbx_xy_dist(c->p, w->p[0].p) > 500.0) {
+        way_drop(w);
+        return -1;
+    }
     ground_drive(s, c, w);
     return 0;
 }

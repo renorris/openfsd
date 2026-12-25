@@ -542,7 +542,7 @@ int sbx_air_read(slice text, sbx_air *a, sbx_issues *issues)
     size_t n;
     char *mem;
     sbx_air_init(a);
-    mem = sbxt_load(text, &n, issues);
+    mem = sbxt_load(text, SBX_FILE_MAX, &n, issues);
     if (mem == NULL)
         return -1;
     memset(&r, 0, sizeof r);
