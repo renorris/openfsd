@@ -25,7 +25,8 @@ while read -r _ sha ref _; do
     if why=$(next "${version:-0.0.0}" 2>&1); then continue; fi
 
     echo "$why" >&2
-    if ! { exec 3<"$tty"; } 2>/dev/null; then
+    # tried in a subshell: dash would end here, without a word
+    if ! (exec 3<"$tty") 2>/dev/null; then
         echo "Ask the engineer which version comes next, set version=X.Y.Z in $conf, commit it and push again." >&2
         exit 1
     fi
@@ -33,6 +34,7 @@ while read -r _ sha ref _; do
         echo "Set version=X.Y.Z in $conf on that branch, commit it and push again." >&2
         exit 1
     fi
+    exec 3<"$tty"
     while :; do
         printf 'Which version comes next (X.Y.Z)? ' >&2
         read -r want <&3 && [ -n "$want" ] || { echo "Nothing was pushed." >&2; exit 1; }

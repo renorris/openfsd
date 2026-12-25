@@ -242,7 +242,7 @@ The first start copies the accounts and settings out of the old volume into a ne
 server in place of the two old containers. Later starts copy nothing. When there is no image to download, Docker
 builds it from the folder, which takes some minutes; the old server runs until that is done. To go back, or to
 update later, see the top of
-[`docker-compose.yml`](https://github.com/renorris/openfsd/blob/dev/docker-compose.yml).
+[`docker-compose.yml`](https://github.com/renorris/openfsd/blob/beta/docker-compose.yml).
 
 If you changed the old `docker-compose.yml`, `git pull` stops and says so. Note your changes, run
 `git checkout docker-compose.yml`, and try again. The old names for the ports and the timeout still work
