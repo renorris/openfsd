@@ -366,6 +366,8 @@ typedef struct {
     size_t rx_queued;                     /* bytes in the sockets' receive queues now (Linux) */
     unsigned rx_sockets;                  /* sockets read (rx_sockets) */
     size_t demo_pilots;                   /* demo aircraft flying now (cfg.demo_pilots) */
+    size_t virtual_sessions;              /* the sweatbox's aircraft and desk (not in sessions, pilots ...) */
+    unsigned long long virtual_dropped;   /* messages for them dropped: too many waiting */
 } v2srv_stats;
 
 void v2srv_get_stats(v2srv *v, v2srv_stats *out);

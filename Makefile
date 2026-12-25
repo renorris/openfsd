@@ -94,10 +94,17 @@ GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
 # input between two frames, in order
 GUI_CORE_SRC += src/gui/input.c
 # the sweatbox window, the pure half: its map's geometry, file names
-GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c
+GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sbxroute.c
+# its editors without their screens; edstub.c stands in for the route planner while that is not there (also below)
+GUI_CORE_SRC += src/gui/aptedit.c src/gui/airedit.c src/gui/airgen.c
+ED_WAY = $(wildcard src/sweatbox/way.c)
+ifeq ($(ED_WAY),)
+GUI_CORE_SRC += src/gui/edstub.c
+endif
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
 # The native client adapters' pure files (below): in the unit tests of every platform.
-NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o
+NATIVE_PURE_OBJ = $(BUILD)/adapters/native/scan.o $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/layout.o \
+                  $(BUILD)/adapters/native/sweatbox_view.o
 
 # AF_XDP fast path for v2 UDP sockets (src/net/xdp.c): only with XDP=1, Linux, libxdp + libbpf.
 ifeq ($(XDP),1)
@@ -146,7 +153,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: client-macos macos-check FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract crash-test fuzz \
+.PHONY: client-macos macos-check FORCE all test sbx-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract crash-test fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
@@ -347,13 +354,15 @@ adapter-probe-windows:
 # The native client adapters (adapters/native/, docs/adapters.md): what is
 # generic, for Windows x86 and x64. libhost.a goes into an adapter's DLL,
 # launch.o and liblaunch.a into its launcher; adapters/native/build.sh links
-# them with a client's own part. scan.c, wire.c and layout.c are pure and in the
-# unit tests (NATIVE_PURE_OBJ, above).
+# them with a client's own part. scan.c, wire.c, layout.c and sweatbox_view.c are pure
+# and in the unit tests (NATIVE_PURE_OBJ, above).
 NATIVE_CORE   = $(BUILD)/src/core/buf.o $(BUILD)/src/core/slice.o $(BUILD)/src/core/json.o
 NATIVE_COMMON = $(BUILD)/adapters/native/wire.o $(BUILD)/adapters/native/winutil.o
 NATIVE_HOST   = $(NATIVE_COMMON) $(BUILD)/adapters/native/host.o $(BUILD)/adapters/native/guard.o \
                 $(BUILD)/adapters/native/hook.o $(BUILD)/adapters/native/gate.o $(BUILD)/adapters/native/scan.o \
-                $(BUILD)/adapters/native/ui.o $(BUILD)/adapters/native/layout.o
+                $(BUILD)/adapters/native/ui.o $(BUILD)/adapters/native/layout.o \
+                $(BUILD)/adapters/native/sweatbox.o $(BUILD)/adapters/native/sweatbox_win.o \
+                $(BUILD)/adapters/native/sweatbox_file.o $(BUILD)/adapters/native/sweatbox_view.o
 NATIVE_LAUNCH = $(NATIVE_COMMON) $(BUILD)/adapters/native/find.o $(BUILD)/adapters/native/inject.o
 NATIVE_OBJ    = $(sort $(NATIVE_HOST) $(NATIVE_LAUNCH) $(BUILD)/adapters/native/launch.o)
 $(sort $(NATIVE_OBJ) $(NATIVE_PURE_OBJ)): ALL_CFLAGS += -Iadapters/native -isystem third_party/minhook/include
@@ -376,7 +385,11 @@ $(BUILD)/launch-res.o: adapters/native/launch.rc adapters/native/launch.manifest
 	@mkdir -p $(dir $@)
 	$(WINDRES) -I adapters/native -o $@ $<
 
-native-parts: $(BUILD)/libhost.a $(BUILD)/liblaunch.a $(BUILD)/adapters/native/launch.o $(BUILD)/launch-res.o
+$(BUILD)/sweatbox-res.o: adapters/native/sweatbox.rc adapters/native/sweatbox.manifest
+	@mkdir -p $(dir $@)
+	$(WINDRES) -I adapters/native -o $@ $<
+
+native-parts: $(BUILD)/libhost.a $(BUILD)/liblaunch.a $(BUILD)/adapters/native/launch.o $(BUILD)/launch-res.o $(BUILD)/sweatbox-res.o
 
 # SSE arithmetic: a client may run its threads with the x87 unit in single
 # precision. The stack is realigned: the client's compiler keeps it at 4 bytes.
@@ -417,13 +430,11 @@ GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/b
 # the sweatbox window
 SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxair.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c \
               src/gui/filebox.c
-ifeq ($(wildcard src/sweatbox/native.c),)
-SBX_UI_SRC += src/gui/sbxstub.c
-endif
 GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
-ifneq ($(wildcard src/sweatbox/apt.c),)
-$(BUILD)/src/gui/sbxstub.o: ALL_CFLAGS += -DSBX_HAVE_APT
+$(BUILD)/tests/unit/test_gui_aptedit.o: $(ED_WAY)
+ifeq ($(ED_WAY),)
+$(BUILD)/tests/unit/test_gui_aptedit.o: ALL_CFLAGS += -DSBX_NO_WAY
 endif
 NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
 $(GUI_UI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear -isystem third_party/glfw/include
@@ -514,8 +525,22 @@ $(BUILD)/tests/gui/input.o: ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUILD)/src/gui/input.o $(NK_OBJ) $(CLIENT_LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-clients-check: $(BUILD)/clients-test $(BUILD)/input-test
+# The sweatbox window's real screens, driven without a display (tests/gui/bench.h).
+SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui bench desk)
+$(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
+$(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
+                $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute) \
+                $(filter $(BUILD)/src/gui/edstub.o,$(GUI_CORE_OBJ)) \
+                $(filter $(BUILD)/src/client/sweatbox.o $(BUILD)/src/v2/%.o $(BUILD)/src/proto/%.o $(BUILD)/src/sweatbox/%.o $(BUILD)/src/core/%.o \
+                         $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
+
+sbx-check: $(BUILD)/sbxui
+	$(BUILD)/sbxui
+
+clients-check: $(BUILD)/clients-test $(BUILD)/input-test $(BUILD)/sbxui
 	$(BUILD)/input-test
+	$(BUILD)/sbxui
 	bash tests/gui/clients.sh
 
 # The overview page's script, run by node against a stand-in for the page, the

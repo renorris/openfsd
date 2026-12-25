@@ -114,7 +114,9 @@ void v2s_bridge_send(v2s_sess *s, const v2_msg *m)
         }
         return; /* the next % carries it */
     }
-    if (fsd_real_online(v->fsd) == 0)
+    /* Nobody plaintext: only the plan of a virtual session, for the web pages
+     * and whoever comes later. */
+    if (fsd_real_online(v->fsd) == 0 && !(s->virt != NULL && m->type == V2_MSG_FLIGHT_PLAN))
         return;
     v2s_resolver(s, &r);
     v2_fsdmap_init(&map, &r, &v->vb);
@@ -167,7 +169,7 @@ static void position_line(v2srv *v, v2s_sess *s, const v2_motion *m, int fast)
  * many are online that it would cost the server for nobody's benefit. */
 uint32_t v2s_fsd_pos_ms(const v2srv *v, int real)
 {
-    uint32_t ms = (uint32_t)(((uint64_t)v->nonline + v->ndemo_up) * 1000u / V2S_FSD_IDLE_POS_PER_S);
+    uint32_t ms = (uint32_t)(((uint64_t)v->nonline + v->nvirtual + v->ndemo_up) * 1000u / V2S_FSD_IDLE_POS_PER_S);
     if (real || ms < V2S_FSD_POS_MS)
         return V2S_FSD_POS_MS;
     return ms < V2S_FSD_IDLE_POS_MAX_MS ? ms : V2S_FSD_IDLE_POS_MAX_MS;
@@ -449,6 +451,10 @@ static void on_peer_plan(void *ud, void *user, slice fields)
     if (v2s_fp_set_fields(s, fields, s->fp_rev + 1u) != 0)
         return;
     v2s_fp_changed(s);
+    if (s->virt != NULL) {
+        v2s_virtual_amended(s, 0);
+        return;
+    }
     /* The pilot's write allowance: a flood of amendments is stored at
      * most once a second (the latest), never refused. */
     if (v2s_write_take(s)) {

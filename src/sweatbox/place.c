@@ -68,7 +68,8 @@ static void put_on_stand(sbx_acdef *d, const sbx_apt *a, int stand, double true_
     d->pos = sbxt_round_pt(a->s[stand].pt[0]);
     d->alt_ft = a->field_ft;
     d->speed_kt = 0;
-    d->heading = heading_of(true_heading + a->magvar);
+    if (!d->have_heading)
+        d->heading = heading_of(true_heading + a->magvar);
     d->resolved = 1;
 }
 
@@ -127,7 +128,7 @@ static void name_place(sbx_acdef *d, int at, const char *name, double nm, double
     sbxt_copy(d->at_name, sizeof d->at_name, slice_cstr(name));
     d->at_nm = sbxt_round(nm, SBX_DEC_NM);
     d->at_bearing = bearing;
-    d->have_alt = d->have_speed = d->resolved = 0;
+    d->have_alt = d->have_speed = d->have_heading = d->resolved = 0;
 }
 
 int sbx_place_parking(sbx_acdef *d, const sbx_apt *a, const char *space, char *err, size_t cap)

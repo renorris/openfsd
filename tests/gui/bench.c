@@ -1,0 +1,593 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The sweatbox window without a display: see bench.h. */
+#include "bench.h"
+
+#include <math.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "desk.h"
+#include "gui/fonts.h"
+#include "gui/png.h"
+#include "gui/sbxcanvas.h"
+
+int bn_checks, bn_fails;
+sbw *bn_w;
+struct nk_context bn_ctx;
+double bn_now;
+
+static struct nk_font_atlas atlas;
+static int have_atlas;
+static struct nk_font *font[5];
+static struct nk_draw_null_texture null_tex;
+static uint8_t *tex;
+static int texw, texh;
+static gin in;
+static float W, H, S, mx, my;
+static double dt = 1.0 / 60.0;
+static struct nk_buffer cmds, verts, idx;
+static int converted;
+static gm_model *model;
+static int net;
+static char reason[160];
+static int leftover;
+static float wheel;
+
+static bn_text texts[4096];
+static int ntext;
+
+void bn_check(int ok, const char *file, int line, const char *what)
+{
+    bn_checks++;
+    if (ok)
+        return;
+    bn_fails++;
+    fprintf(stderr, "FAIL %s:%d: %s\n", file, line, what);
+}
+
+/* ---- fonts, as backend_glfw.c bakes them ---- */
+
+static const nk_rune GLYPHS[] = {0x0020, 0x017F, 0x0386, 0x03CE, 0x0400, 0x045F, 0x2010, 0x2027, 0x2190, 0x2193,
+                                 0x2212, 0x2212, 0x25B2, 0x25B2, 0x25BC, 0x25BC, 0x25CF, 0x25CF, 0x2713, 0x2713, 0};
+
+static void bake(float scale)
+{
+    static const struct {
+        int file;
+        float px;
+    } F[5] = {{GF_REGULAR, 14}, {GF_SEMIBOLD, 14}, {GF_SEMIBOLD, 20}, {GF_REGULAR, 12}, {GF_MONO, 12}};
+    const void *img;
+    int k;
+    if (have_atlas)
+        nk_font_atlas_clear(&atlas);
+    nk_font_atlas_init_default(&atlas);
+    have_atlas = 1;
+    nk_font_atlas_begin(&atlas);
+    for (k = 0; k < 5; k++) {
+        struct nk_font_config cfg = nk_font_config(F[k].px * scale);
+        size_t n = 0;
+        const unsigned char *ttf = gf_ttf(F[k].file, &n);
+        cfg.range = GLYPHS;
+        cfg.oversample_h = 2;
+        cfg.oversample_v = 1;
+        font[k] = nk_font_atlas_add_from_memory(&atlas, (void *)(uintptr_t)ttf, (nk_size)n, F[k].px * scale, &cfg);
+    }
+    img = nk_font_atlas_bake(&atlas, &texw, &texh, NK_FONT_ATLAS_RGBA32);
+    free(tex);
+    tex = malloc((size_t)texw * (size_t)texh * 4u);
+    memcpy(tex, img, (size_t)texw * (size_t)texh * 4u);
+    nk_font_atlas_end(&atlas, nk_handle_id(1), &null_tex);
+    for (k = 0; k < 5; k++)
+        font[k]->handle.height = F[k].px;
+}
+
+/* ---- the window ---- */
+
+static long long clock_ms(void *ud)
+{
+    (void)ud;
+    return (long long)(bn_now * 1000.0);
+}
+
+static void retry(void *ud)
+{
+    (void)ud;
+    desk_retries++;
+}
+
+void bn_open(int w, int h, float scale, const char *conf)
+{
+    sbw_host host;
+    if (scale != S || !have_atlas)
+        bake(scale);
+    W = (float)w;
+    H = (float)h;
+    S = scale;
+    host.clock_ms = clock_ms;
+    host.retry = retry;
+    host.ud = NULL;
+    memset(&in, 0, sizeof in);
+    nk_init_default(&bn_ctx, &font[0]->handle);
+    nk_buffer_init_default(&cmds);
+    nk_buffer_init_default(&verts);
+    nk_buffer_init_default(&idx);
+    gw_style(&bn_ctx);
+    nk_input_begin(&bn_ctx);
+    model = gm_new();
+    net = SBW_NO_NET;
+    dt = 1.0 / 60.0;
+    bn_w = sbw_new(&host, conf);
+    mx = my = -100.0f;
+    desk_reset();
+    bn_frames(1);
+}
+
+void bn_close(void)
+{
+    sbw_free(bn_w);
+    bn_w = NULL;
+    gm_free(model);
+    nk_buffer_free(&cmds);
+    nk_buffer_free(&verts);
+    nk_buffer_free(&idx);
+    nk_free(&bn_ctx);
+}
+
+void bn_resize(int w, int h)
+{
+    W = (float)w;
+    H = (float)h;
+    bn_frames(2);
+}
+
+void bn_net(int n, const char *why)
+{
+    net = n;
+    gw_copy(reason, sizeof reason, why != NULL ? why : "");
+    bn_frames(2);
+}
+
+void bn_frame_s(double s) { dt = s; }
+
+static void gather(void);
+
+static void all_fonts(gui_fonts *f)
+{
+    f->ui = &font[0]->handle;
+    f->bold = &font[1]->handle;
+    f->title = &font[2]->handle;
+    f->small = &font[3]->handle;
+    f->mono = &font[4]->handle;
+}
+
+/* The next frame's input. */
+static void begin(void)
+{
+    if (leftover) { /* what the last frame drew has been looked at */
+        nk_clear(&bn_ctx);
+        nk_input_begin(&bn_ctx);
+    }
+    gin_frame(&in);
+    gw_input(&bn_ctx, &in);
+    if (wheel != 0.0f)
+        nk_input_scroll(&bn_ctx, nk_vec2(0, wheel));
+    wheel = 0.0f;
+    bn_now += dt;
+    leftover = 1;
+}
+
+static void one(void)
+{
+    static gui_fonts f;
+    static int was_online;
+    sbw_link l;
+    int chord, mods;
+    begin();
+    all_fonts(&f);
+    memset(&l, 0, sizeof l);
+    l.net = net;
+    l.reason = reason;
+    l.name = net == SBW_NO_NET ? "" : "Test network";
+    l.c = net == SBW_ONLINE ? desk_client() : NULL;
+    l.m = model;
+    sbw_link_set(bn_w, &l);
+    if (net == SBW_ONLINE)
+        desk_step(bn_w, !was_online);
+    was_online = net == SBW_ONLINE;
+    sbw_poll(bn_w);
+    nk_input_end(&bn_ctx);
+    chord = in.chord;
+    mods = in.mods;
+    sbw_draw(bn_w, &bn_ctx, &f, W, H, S, bn_now, chord, mods);
+    converted = 0;
+    gather();
+}
+
+void bn_canvas(struct sbc *c)
+{
+    gui_fonts f;
+    begin();
+    all_fonts(&f);
+    nk_input_end(&bn_ctx);
+    if (nk_begin(&bn_ctx, "canvas", nk_rect(0, 0, W, H), NK_WINDOW_NO_SCROLLBAR)) {
+        sbc_begin(c, &bn_ctx, nk_rect(0, 0, W, H), &f, S, bn_now, 1);
+        sbc_end(c);
+    }
+    nk_end(&bn_ctx);
+    converted = 0;
+    gather();
+}
+
+void bn_frames(int n)
+{
+    int i;
+    if (n > 0) {
+        while (n-- > 0)
+            one();
+        return;
+    }
+    for (i = 0; i < 2000 && in.n > 0; i++)
+        one();
+    for (i = 0; i < 3; i++)
+        one();
+}
+
+void bn_wait(double s)
+{
+    double until = bn_now + s;
+    while (bn_now < until)
+        one();
+}
+
+/* ---- a person ---- */
+
+static void ev(gin_kind kind, int code, int down)
+{
+    gin_event e;
+    e.kind = kind;
+    e.code = code;
+    e.down = down;
+    e.x = (int)mx;
+    e.y = (int)my;
+    gin_put(&in, &e);
+}
+
+void bn_move(float x, float y)
+{
+    mx = x;
+    my = y;
+    ev(GIN_MOVE, 0, 0);
+}
+
+void bn_press(int button, int down) { ev(GIN_BUTTON, button, down); }
+
+void bn_click(float x, float y)
+{
+    bn_move(x, y);
+    bn_press(NK_BUTTON_LEFT, 1);
+    bn_press(NK_BUTTON_LEFT, 0);
+    bn_frames(0);
+}
+
+void bn_drag(float x0, float y0, float x1, float y1)
+{
+    int i;
+    bn_move(x0, y0);
+    bn_press(NK_BUTTON_LEFT, 1);
+    bn_frames(1);
+    for (i = 1; i <= 8; i++) {
+        bn_move(x0 + (x1 - x0) * (float)i / 8.0f, y0 + (y1 - y0) * (float)i / 8.0f);
+        bn_frames(1);
+    }
+    bn_press(NK_BUTTON_LEFT, 0);
+    bn_frames(0);
+}
+
+void bn_wheel(float by)
+{
+    wheel += by;
+    bn_frames(1);
+}
+
+void bn_type(const char *z)
+{
+    while (*z) {
+        nk_rune r = 0;
+        z += nk_utf_decode(z, &r, (int)strlen(z));
+        ev(GIN_TEXT, (int)r, 0);
+    }
+    bn_frames(0);
+}
+
+void bn_key(int k)
+{
+    ev(GIN_KEY, k, 1);
+    ev(GIN_KEY, k, 0);
+    bn_frames(0);
+}
+
+void bn_chord(int code, int mods)
+{
+    ev(GIN_CHORD, code, mods);
+    bn_frames(0);
+}
+
+/* ---- what is on the screen ---- */
+
+static void add_text(struct nk_rect r, struct nk_rect clip, const char *z, size_t n, struct nk_color col)
+{
+    bn_text *t;
+    if (ntext == (int)(sizeof texts / sizeof texts[0]) || n == 0)
+        return;
+    t = &texts[ntext++];
+    t->r = r;
+    t->clip = clip;
+    t->col = col;
+    if (n >= sizeof t->text)
+        n = sizeof t->text - 1u;
+    memcpy(t->text, z, n);
+    t->text[n] = '\0';
+}
+
+static void canvas_text(void *ud, float x, float y, float w, float h, const char *z, struct nk_color col)
+{
+    add_text(nk_rect(x, y, w, h), *(const struct nk_rect *)ud, z, strlen(z), col);
+}
+
+static void gather(void)
+{
+    const struct nk_command *c;
+    struct nk_rect clip = nk_rect(0, 0, W, H);
+    ntext = 0;
+    nk_foreach(c, &bn_ctx)
+    {
+        if (c->type == NK_COMMAND_SCISSOR) {
+            const struct nk_command_scissor *s = (const struct nk_command_scissor *)c;
+            clip = nk_rect(s->x, s->y, s->w, s->h);
+        } else if (c->type == NK_COMMAND_TEXT) {
+            const struct nk_command_text *t = (const struct nk_command_text *)c;
+            struct nk_rect r = nk_rect(t->x, t->y, t->font->width(t->font->userdata, t->height, t->string, t->length), t->height);
+            add_text(r, clip, t->string, (size_t)t->length, t->foreground);
+        } else if (c->type == NK_COMMAND_CUSTOM) {
+            const struct nk_command_custom *t = (const struct nk_command_custom *)c;
+            sbc_each_text(t->callback_data.ptr, canvas_text, &clip);
+        }
+    }
+}
+
+static int visible(const bn_text *t)
+{
+    float x = t->r.x + t->r.w / 2.0f, y = t->r.y + t->r.h / 2.0f;
+    return gw_in_rect(t->clip, x, y);
+}
+
+int bn_find(const char *z, int exact, int nth, bn_text *out)
+{
+    int i;
+    for (i = 0; i < ntext; i++)
+        if (visible(&texts[i]) && (exact ? strcmp(texts[i].text, z) == 0 : strstr(texts[i].text, z) != NULL) && nth-- == 0) {
+            if (out != NULL)
+                *out = texts[i];
+            return 1;
+        }
+    return 0;
+}
+
+int bn_sees(const char *z) { return bn_find(z, 0, 0, NULL); }
+
+int bn_count(const char *z)
+{
+    int n = 0;
+    while (bn_find(z, 1, n, NULL))
+        n++;
+    return n;
+}
+
+int bn_click_on(const char *z)
+{
+    bn_text t;
+    int n = bn_count(z);
+    if (n == 0) {
+        fprintf(stderr, "no \"%s\" to click on\n", z);
+        bn_check(0, __FILE__, __LINE__, z);
+        return 0;
+    }
+    (void)bn_find(z, 1, n - 1, &t);
+    bn_click(t.r.x + t.r.w / 2.0f, t.r.y + t.r.h / 2.0f);
+    return 1;
+}
+
+int bn_cut_text(void)
+{
+    int i, n = 0;
+    for (i = 0; i < ntext; i++) {
+        const bn_text *t = &texts[i];
+        if (!visible(t) || t->r.w < 1.0f)
+            continue;
+        if (t->r.x + t->r.w > t->clip.x + t->clip.w + 1.5f || t->r.x < t->clip.x - 1.5f) {
+            fprintf(stderr, "cut off: \"%s\" at %.0f,%.0f, %.0f wide, in %.0f..%.0f\n", t->text, (double)t->r.x,
+                    (double)t->r.y, (double)t->r.w, (double)t->clip.x, (double)(t->clip.x + t->clip.w));
+            n++;
+        }
+    }
+    return n;
+}
+
+/* ---- pictures: Nuklear's triangles, drawn here ---- */
+
+struct vtx {
+    float pos[2], uv[2];
+    nk_byte col[4];
+};
+
+static void convert(void)
+{
+    static const struct nk_draw_vertex_layout_element layout[] = {
+        {NK_VERTEX_POSITION, NK_FORMAT_FLOAT, offsetof(struct vtx, pos)},
+        {NK_VERTEX_TEXCOORD, NK_FORMAT_FLOAT, offsetof(struct vtx, uv)},
+        {NK_VERTEX_COLOR, NK_FORMAT_R8G8B8A8, offsetof(struct vtx, col)},
+        {NK_VERTEX_LAYOUT_END}};
+    struct nk_convert_config cfg;
+    if (converted)
+        return;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.vertex_layout = layout;
+    cfg.vertex_size = sizeof(struct vtx);
+    cfg.vertex_alignment = 4;
+    cfg.tex_null = null_tex;
+    cfg.circle_segment_count = 48;
+    cfg.curve_segment_count = 22;
+    cfg.arc_segment_count = 22;
+    cfg.global_alpha = 1.0f;
+    cfg.shape_AA = NK_ANTI_ALIASING_ON;
+    cfg.line_AA = NK_ANTI_ALIASING_ON;
+    nk_buffer_clear(&cmds);
+    nk_buffer_clear(&verts);
+    nk_buffer_clear(&idx);
+    CHECK(nk_convert(&bn_ctx, &cmds, &verts, &idx, &cfg) == NK_CONVERT_SUCCESS);
+    converted = 1;
+}
+
+size_t bn_vertices(void)
+{
+    convert();
+    return (size_t)verts.needed / sizeof(struct vtx);
+}
+
+uint64_t bn_hash(void)
+{
+    const unsigned char *p;
+    uint64_t h = 1469598103934665603ull;
+    size_t i, n;
+    convert();
+    p = nk_buffer_memory_const(&verts);
+    n = (size_t)verts.needed;
+    for (i = 0; i < n; i++)
+        h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+static void texel(float u, float v, float out[4])
+{
+    float x = u * (float)texw - 0.5f, y = v * (float)texh - 0.5f, fx = floorf(x), fy = floorf(y), ax = x - fx, ay = y - fy;
+    int i, j, k;
+    out[0] = out[1] = out[2] = out[3] = 0.0f;
+    for (j = 0; j < 2; j++)
+        for (i = 0; i < 2; i++) {
+            int tx = (int)fx + i, ty = (int)fy + j;
+            float w = (i ? ax : 1.0f - ax) * (j ? ay : 1.0f - ay);
+            tx = tx < 0 ? 0 : tx >= texw ? texw - 1 : tx;
+            ty = ty < 0 ? 0 : ty >= texh ? texh - 1 : ty;
+            for (k = 0; k < 4; k++)
+                out[k] += w * (float)tex[4 * (ty * texw + tx) + k];
+        }
+}
+
+static double edge(const double *a, const double *b, double x, double y)
+{
+    return (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+}
+
+/* Is a pixel right on this edge the triangle's (as graphics hardware decides)? */
+static int owns(const double *a, const double *b) { return a[1] == b[1] ? b[0] > a[0] : b[1] < a[1]; }
+
+static void triangle(uint8_t *px, int pw, int ph, const struct vtx *t[3], const int clip[4])
+{
+    double p[3][2], ar, x, y;
+    int k, x0, x1, y0, y1, ix, iy;
+    for (k = 0; k < 3; k++) {
+        p[k][0] = (double)(t[k]->pos[0] * S);
+        p[k][1] = (double)(t[k]->pos[1] * S);
+    }
+    ar = edge(p[0], p[1], p[2][0], p[2][1]);
+    if (ar == 0.0)
+        return;
+    if (ar < 0.0) {
+        const struct vtx *q = t[1];
+        double q0 = p[1][0], q1 = p[1][1];
+        t[1] = t[2];
+        t[2] = q;
+        p[1][0] = p[2][0], p[1][1] = p[2][1], p[2][0] = q0, p[2][1] = q1;
+        ar = -ar;
+    }
+    x0 = (int)floor(fmax(fmin(fmin(p[0][0], p[1][0]), p[2][0]), clip[0]));
+    x1 = (int)ceil(fmin(fmax(fmax(p[0][0], p[1][0]), p[2][0]), clip[2]));
+    y0 = (int)floor(fmax(fmin(fmin(p[0][1], p[1][1]), p[2][1]), clip[1]));
+    y1 = (int)ceil(fmin(fmax(fmax(p[0][1], p[1][1]), p[2][1]), clip[3]));
+    x1 = x1 > pw ? pw : x1;
+    y1 = y1 > ph ? ph : y1;
+    for (iy = y0 < 0 ? 0 : y0; iy < y1; iy++)
+        for (ix = x0 < 0 ? 0 : x0; ix < x1; ix++) {
+            double w[3];
+            float tx[4], c[4], a;
+            uint8_t *o = px + 4 * (iy * pw + ix);
+            x = ix + 0.5;
+            y = iy + 0.5;
+            w[0] = edge(p[1], p[2], x, y);
+            w[1] = edge(p[2], p[0], x, y);
+            w[2] = edge(p[0], p[1], x, y);
+            if (w[0] < 0 || w[1] < 0 || w[2] < 0 || (w[0] == 0 && !owns(p[1], p[2])) || (w[1] == 0 && !owns(p[2], p[0])) ||
+                (w[2] == 0 && !owns(p[0], p[1])))
+                continue;
+            texel((float)((w[0] * (double)t[0]->uv[0] + w[1] * (double)t[1]->uv[0] + w[2] * (double)t[2]->uv[0]) / ar),
+                  (float)((w[0] * (double)t[0]->uv[1] + w[1] * (double)t[1]->uv[1] + w[2] * (double)t[2]->uv[1]) / ar), tx);
+            for (k = 0; k < 4; k++)
+                c[k] = (float)((w[0] * t[0]->col[k] + w[1] * t[1]->col[k] + w[2] * t[2]->col[k]) / ar) * tx[k] / 255.0f;
+            a = c[3] / 255.0f;
+            for (k = 0; k < 3; k++)
+                o[k] = (uint8_t)(c[k] * a + (float)o[k] * (1.0f - a) + 0.5f);
+        }
+}
+
+int bn_shot(const char *path)
+{
+    int pw = (int)(W * S), ph = (int)(H * S), i, rc;
+    uint8_t *px = malloc((size_t)pw * (size_t)ph * 4u);
+    const struct nk_draw_command *cmd;
+    const struct vtx *v;
+    const nk_draw_index *off;
+    buf b;
+    FILE *f;
+    if (px == NULL)
+        return -1;
+    for (i = 0; i < pw * ph; i++) {
+        px[4 * i] = 13;
+        px[4 * i + 1] = 17;
+        px[4 * i + 2] = 23;
+        px[4 * i + 3] = 255;
+    }
+    convert();
+    v = nk_buffer_memory_const(&verts);
+    off = nk_buffer_memory_const(&idx);
+    nk_draw_foreach(cmd, &bn_ctx, &cmds)
+    {
+        int clip[4];
+        unsigned k;
+        clip[0] = (int)(fmaxf(cmd->clip_rect.x, 0.0f) * S);
+        clip[1] = (int)(fmaxf(cmd->clip_rect.y, 0.0f) * S);
+        clip[2] = (int)(fminf(cmd->clip_rect.x + cmd->clip_rect.w, W) * S);
+        clip[3] = (int)(fminf(cmd->clip_rect.y + cmd->clip_rect.h, H) * S);
+        for (k = 0; k + 2 < cmd->elem_count; k += 3) {
+            const struct vtx *t[3];
+            t[0] = &v[off[k]];
+            t[1] = &v[off[k + 1]];
+            t[2] = &v[off[k + 2]];
+            triangle(px, pw, ph, t, clip);
+        }
+        off += cmd->elem_count;
+    }
+    buf_init(&b, 256u * 1024u * 1024u);
+    rc = gpng_encode(&b, px, (uint32_t)pw, (uint32_t)ph, 0);
+    free(px);
+    f = rc == 0 ? fopen(path, "wb") : NULL;
+    rc = f != NULL && fwrite(b.p, 1, b.len, f) == b.len ? 0 : -1;
+    if (f != NULL)
+        fclose(f);
+    buf_free(&b);
+    CHECK(rc == 0);
+    return rc;
+}

@@ -301,6 +301,43 @@ static void test_labels(void)
     sbv_placer_free(&p);
 }
 
+/* Labels that are shown together or not at all, and what is shown instead. */
+static void test_groups(void)
+{
+    sbv_placer p;
+    sbv_label l[4];
+    sbv_rect view = {0, 0, 400, 300}, keep = {190, 90, 150, 60};
+    int i;
+    sbv_placer_init(&p);
+    for (i = 0; i < 2; i++) {
+        int k;
+        for (k = 0; k < 3; k++) {
+            label(&l[k], (uint64_t)k + 1, 40, 60.0f + 90.0f * (float)k, 120);
+            l[k].group = 1;
+        }
+        label(&l[3], 9, 41, 100, 250);
+        l[3].instead = 1;
+        sbv_place(&p, l, 4, view, &keep, i == 0 ? 0 : 1);
+        T_ASSERT((l[0].slot >= 0) == (i == 0));
+        T_ASSERT((l[1].slot >= 0) == (i == 0));
+        T_ASSERT((l[2].slot >= 0) == (i == 0));
+        T_ASSERT((l[3].slot >= 0) == (i == 1));
+    }
+    sbv_placer_free(&p);
+}
+
+static void test_bands(void)
+{
+    sbv_rect r = {100, 100, 40, 12};
+    T_ASSERT(sbv_band_meets(0, 106, 300, 106, 5, r));   /* right through */
+    T_ASSERT(!sbv_band_meets(0, 90, 300, 90, 5, r));    /* above */
+    T_ASSERT(sbv_band_meets(0, 96, 300, 96, 5, r));
+    T_ASSERT(!sbv_band_meets(0, 106, 90, 106, 5, r));   /* ends before it */
+    T_ASSERT(!sbv_band_meets(60, 100, 110, 50, 5, r));  /* past its corner, though their boxes meet */
+    T_ASSERT(sbv_band_meets(60, 140, 160, 60, 5, r));
+    T_ASSERT(sbv_band_meets(120, 106, 120, 106, 1, r)); /* no length */
+}
+
 void suite_gui_sbxview(void)
 {
     T_CASE("sbxview: plane");
@@ -313,4 +350,8 @@ void suite_gui_sbxview(void)
     test_triangles();
     T_CASE("sbxview: labels");
     test_labels();
+    T_CASE("sbxview: groups of labels");
+    test_groups();
+    T_CASE("sbxview: bands");
+    test_bands();
 }

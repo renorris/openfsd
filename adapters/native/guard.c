@@ -356,7 +356,7 @@ void oan_soft_end(oan_soft *s)
         return;
     if (leave(&s->g, why, sizeof why)) {
         InterlockedExchange(s->broken, 1);
-        oan_log("adapter: %s; the client's windows are changed no further", why);
+        oan_log("adapter: %s; that part of it is off now", why);
     }
     SetLastError(s->g.last_error);
 }

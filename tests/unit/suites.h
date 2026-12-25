@@ -32,6 +32,7 @@
     X(v2_sweatbox)  \
     X(sbx_cmd)      \
     X(sbx_files)    \
+    X(sbx_native)   \
     X(v2)           \
     X(transport)    \
     X(udp)          \
@@ -46,6 +47,7 @@
     X(cluster)      \
     X(world)        \
     X(v2srv)        \
+    X(sbx_server)   \
     X(roles)        \
     X(p2p)          \
     X(gui_model)    \
@@ -56,13 +58,18 @@
     X(gui_clients)  \
     X(gui_input)    \
     X(gui_sbxview)  \
+    X(gui_sbxctl)   \
+    X(gui_sbxroute) \
     X(gui_filelist) \
+    X(gui_aptedit)  \
+    X(gui_airedit)  \
     X(gui_icon)     \
     X(adapter)          \
     X(adapter_start)    \
     X(adapter_sweatbox) \
     X(sbx_sim)          \
     X(sbx_fly)          \
+    X(adapter_window)   \
     X(adapter_native)
 
 #define X(name) void suite_##name(void);

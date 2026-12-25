@@ -38,6 +38,9 @@ void ui_titles(void) { rec("title%d", G.phase); }
 INT_PTR d_connect_dialog(HWND a, UINT b, WPARAM c, LPARAM d) { (void)a; (void)b; (void)c; (void)d; return 0; }
 INT_PTR r_connect_dialog(HWND a, UINT b, WPARAM c, LPARAM d) { (void)a; (void)b; (void)c; (void)d; return 0; }
 void d_title(void *w) { (void)w; }
+static int sweatbox_used; static const char *news;
+void oan_sweatbox_use(void) { sweatbox_used++; }
+const char *oan_sweatbox_news(void) { const char *n = news; news = NULL; return n; }
 extern const oan_client oan_client_glue;
 const oan_target vrc_targets[1];
 /* the client's callbacks */
@@ -96,7 +99,7 @@ int main(void)
     *(char **)(void *)(NM + NM_SESSION) = S; p_manager = &nm;
     o_get_string = r_get; o_get_int = r_geti; o_set_string = r_set; o_set_int = r_seti; o_set_dirty = r_dirty; f_assign = h_assign; f_delete = h_delete;
     { char d[] = "/tmp/vrc-host-XXXXXX"; (void)d; SET.state_dir = getenv("VRC_TEST_STATE"); }
-    OK(oan_client_glue.on_loaded() == 0);
+    OK(oan_client_glue.on_loaded() == 0); OK(sweatbox_used == 1);
     /* profile */
     OK(get_is("CID", "1234567")); OK(get_is("Password", "openfsd")); OK(get_is("Server", "Test Network")); OK(get_is("RealName", "Test \xc9ire"));
     OK(get_is("Callsign", "")); OK(d_get_int(NULL, str("Rating")) == 1); OK(d_get_int(NULL, str("Facility")) == 0);
@@ -129,6 +132,9 @@ int main(void)
 #define LT T[(nm_ - 1) & 7]
     clear(); d_text(S, "EIN123", "caf\xe9"); OK(LAST.type == OA_MSG_TEXT && LAST.dest == OA_TO_PEER && !strcmp(LT[0], "EIN123") && !strcmp(LT[2], "caf\xc3\xa9"));
     d_text(S, "*S", "x"); OK(LAST.dest == OA_TO_SUPERVISORS); d_text(S, "*", "x"); OK(LAST.dest == OA_TO_ALL); d_text(S, "@19550&@21800", "x"); OK(LAST.dest == OA_TO_FREQUENCY && LAST.nfreq == 2 && LAST.freq_khz[1] == 121800);
+    /* what a sweatbox takes for commands goes out as it was typed, also to a name nobody has */
+    { int f = 199997; clear(); d_freq_text(S, 1, &f, "AAL123, taxi a b; hs 28L"); OK(nm_ == 1 && LAST.type == OA_MSG_TEXT && LAST.dest == OA_TO_FREQUENCY && LAST.nfreq == 1 && LAST.freq_khz[0] == 199997 && !strcmp(LT[2], "AAL123, taxi a b; hs 28L")); }
+    clear(); d_text(S, "SWEATBOX", "p"); OK(nm_ == 1 && LAST.dest == OA_TO_PEER && !strcmp(LT[0], "SWEATBOX") && !strcmp(LT[2], "p")); d_text(S, "AAL123", "in 30 cto 28L"); OK(LAST.dest == OA_TO_PEER && !strcmp(LT[0], "AAL123") && !strcmp(LT[2], "in 30 cto 28L"));
     { int f[2] = {119550, 121800}, c = VRC_ATC_CHAT; d_freq_text(S, 2, f, "hi"); OK(LAST.dest == OA_TO_FREQUENCY && LAST.nfreq == 2 && LAST.freq_khz[0] == 119550); d_freq_text(S, 1, &c, "hi"); OK(LAST.dest == OA_TO_ATC_CHAT && LAST.nfreq == 0); }
     { int none = VRC_NO_FREQ, two[2] = {VRC_NO_FREQ, 119550}, was = nm_; /* no primary frequency: said, not lost in silence */
       clear(); d_freq_text(S, 1, &none, "x"); OK(nm_ == 0 && HAS("err5 Not sent: you have no primary frequency.")); clear(); d_text(S, "@99998", "x"); OK(nm_ == 0 && HAS("Not sent"));
@@ -151,6 +157,8 @@ int main(void)
     { oa_msg *m = msg(OA_MSG_ATC_CONFIG, 0); clear(); m->facility = 4; m->range_nm = 40; m->nfreq = 1; m->freq_khz[0] = 118600; go(); OK(HAS("atc EIDW_TWR 118600 f4 r40 R5 @51.25")); clear(); peer(OA_EV_POSITION, 5, OA_ATC, "EIDW_TWR", NULL); OK(HAS("atc EIDW_TWR 118600 f4 r40 R5 @53.42")); clear(); peer(OA_EV_POSITION, 77, OA_ATC, "EGLL_TWR", NULL); OK(!HAS("atc")); m->from = 6; go(); OK(HAS("@53.42")); m->from = 5; clear(); peer(OA_EV_PEER_CHANGED, 5, OA_ATC, "EIDW_TWR", NULL); OK(HAS("atc EIDW_TWR 118600 f4 r40 R3")); }
     { oa_msg *m = msg(OA_MSG_HANDOFF, 1); clear(); m->target = 3; m->target_name = "EIN123"; go(); OK(HAS("two EIDW_TWR,EIN123")); clear(); d_ho_cancel(S, "EIDW_TWR", "EIN123"); OK(LAST.op == 3); m = msg(OA_MSG_HANDOFF, 2); m->target_name = "EIN123"; go(); OK(HAS("three EIDW_APP,EIDW_TWR,EIN123")); }
     { oa_msg *m = msg(OA_MSG_ATC_DATA, OA_ATC_TEMP_ALT); clear(); m->target_name = "EIN123"; m->argc = 1; m->argv[0] = "090"; go(); OK(HAS("shared EIDW_TWR EIN123 4 090")); m = msg(OA_MSG_POINTOUT, 0); m->target_name = "EIN123"; go(); OK(HAS("track EIDW_TWR EIN123 4")); m = msg(OA_MSG_ATC_DATA, OA_ATC_STRIP); m->target_name = "EIN123"; m->argc = 2; m->argv[0] = "1"; m->argv[1] = "n"; go(); OK(HAS("strip EIDW_TWR EIN123 1 n")); }
+    clear(); ev(OA_EV_SWEATBOX, 0, 0, NULL); OK(log_[0] == 0); news = "There is a sweatbox."; ev(OA_EV_SWEATBOX, 0, 0, NULL); OK(HAS("text SERVER>EIDW_APP:There is a sweatbox."));
+    { oa_msg *m = msg(OA_MSG_TEXT, 0); clear(); m->dest = OA_TO_PEER; m->to = 9; m->from_name = "SWEATBOX"; m->text = "AAL123: taxi: there is no taxiway Q"; go(); OK(HAS("text SWEATBOX>EIDW_APP:AAL123: taxi: there is no taxiway Q")); }
     { oa_msg *m = msg(OA_MSG_TEXT, 0); clear(); m->dest = OA_TO_PEER; m->to = 9; m->text = "hello"; go(); OK(HAS("text EIDW_TWR>EIDW_APP:hello")); m->dest = OA_TO_FREQUENCY; m->nfreq = 1; m->freq_khz[0] = 119550; go(); OK(HAS("freq EIDW_TWR 1 119550:hello")); m->dest = OA_TO_ATC_CHAT; go(); OK(HAS("freq EIDW_TWR 1 149999:hello")); m->text = "a\r\nb\x07"; m->dest = OA_TO_PEER; go(); OK(HAS(":a  b |")); m->text = "hello"; m->dest = OA_TO_SUPERVISORS; go(); OK(HAS(">*S:hello")); m = msg(OA_MSG_NOTICE, 1); m->from = 0; m->from_name = ""; m->text = "motd"; go(); OK(HAS("text SERVER>EIDW_APP:motd")); }
     { oa_msg *m = msg(OA_MSG_REPLY, OA_Q_ATC); clear(); m->from = 0; m->from_name = ""; m->target = 9; m->argc = 1; m->argv[0] = "Y"; go(); OK(HAS("reply SERVER 6 Y EIDW_APP")); m = msg(OA_MSG_REPLY, OA_Q_CAPS); m->argc = 1; m->argv[0] = "ATCINFO=1"; go(); OK(HAS("pairs EIDW_TWR|ATCINFO=1")); m = msg(OA_MSG_QUERY, OA_Q_ATIS); go(); OK(HAS("query EIDW_TWR 3")); m = msg(OA_MSG_QUERY, OA_Q_CAPS); go(); OK(LAST.type == OA_MSG_REPLY && LAST.argc == 2 && !strcmp(LAST.argv[1], "SECPOS=1")); m = msg(OA_MSG_ATIS, 2); m->text = "line"; go(); OK(HAS("atis EIDW_TWR T line")); }
     { oa_msg *m = msg(OA_MSG_FLIGHT_PLAN, 3); oa_plan p; clear(); memset(&p, 0, sizeof p); p.rules = "V"; p.aircraft = "C172"; p.tas = "110"; p.dep = "EIDW"; p.dest = "EICK"; p.alt = "4500"; p.hrs_enroute = "1"; p.min_enroute = "20"; p.route = "DCT"; m->target_name = "EIN123"; m->plan = &p; go(); OK(HAS("plan EIN123 V C172 tas110 EIDW-EICK 4500 1:20 r=DCT")); }
