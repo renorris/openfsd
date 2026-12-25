@@ -428,6 +428,12 @@ int sbw_load(sbw *w, const char *path, buf *out)
     return 0;
 }
 
+void sbw_forget(sbw *w, const char *path)
+{
+    filebox_recent_drop(w->fb, path);
+    recents(w);
+}
+
 int sbw_store(sbw *w, const char *path, const char *data, size_t n)
 {
     int rc = plat_save(path, data, n);
@@ -470,9 +476,10 @@ static void open_path(sbw *w, const char *path, int dropped)
     if (sbw_load(w, path, &b) == 0) {
         slice text = slice_make(b.p != NULL ? b.p : "", b.len);
         tab = tab_of(text);
-        if (tab < 0)
+        if (tab < 0) {
+            sbw_forget(w, path);
             say_file(w, SBW_ERROR, "", path, " is neither an airport nor a scenario.");
-        else if (!(dropped && w->tab == SBW_CONTROL && sbw_can_send(w) && tabs[SBW_CONTROL]->file != NULL &&
+        } else if (!(dropped && w->tab == SBW_CONTROL && sbw_can_send(w) && tabs[SBW_CONTROL]->file != NULL &&
                    tabs[SBW_CONTROL]->file(w->t[SBW_CONTROL], path, fl_leaf(path, plat_is_windows()), text)))
             open_in(w, tab, path, fl_leaf(path, plat_is_windows()), text);
     }
@@ -787,6 +794,24 @@ const char *sbw_dir(const sbw *w) { return w->dir; }
 
 /* ---- the window ----------------------------------------------------------------------- */
 
+/* What a crash left is in a tab that may not be the one in front. */
+static void say_waits(sbw *w)
+{
+    char z[200];
+    gm_str s;
+    int i, n = 0;
+    gm_str_init(&s, z, sizeof z);
+    gm_str_puts(&s, "This window did not close properly the last time. What was not saved then is in the tab ");
+    for (i = 0; i < SBW_TABS; i++)
+        if (tabs[i]->waits != NULL && tabs[i]->waits(w->t[i])) {
+            gm_str_puts(&s, n++ > 0 ? " and in " : "");
+            gm_str_puts(&s, tabs[i]->name);
+        }
+    gm_str_putc(&s, '.');
+    if (n > 0)
+        sbw_say(w, SBW_WARN, z);
+}
+
 sbw *sbw_new(const sbw_host *h, const char *conf_path)
 {
     sbw *w = calloc(1, sizeof *w);
@@ -812,6 +837,7 @@ sbw *sbw_new(const sbw_host *h, const char *conf_path)
         sbw_free(w);
         return NULL;
     }
+    say_waits(w);
     return w;
 }
 
@@ -884,6 +910,8 @@ static void bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width)
             sbw_go(w, i);
         if (tabs[i]->unsaved != NULL && tabs[i]->unsaved(w->t[i], u, sizeof u))
             gw_dot(cv, x + tw - 9.0f, BAR_H / 2.0f + 1.0f, 3.0f, GW_WARN); /* not saved */
+        if (tabs[i]->waits != NULL && tabs[i]->waits(w->t[i]))
+            gw_dot(cv, x + tw - 9.0f, BAR_H / 2.0f + 1.0f, 4.0f, GW_ERR);
         x += tw + 4.0f;
     }
     switch (w->l.net) {

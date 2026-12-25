@@ -276,7 +276,7 @@ int ape_set_use(ape *e, int use);                          /* SBX_USE_*, 0 */
 int ape_set_airlines(ape *e, const char *text, char *why, size_t cap);
 /* The hold points chosen: SBX_HOLD_* and the runway it is for, either end ("": none). */
 int ape_set_hold(ape *e, int kind, const char *runway, char *why, size_t cap);
-/* Frequencies. text: "118.6". i == nfreq: a new one. */
+/* Frequencies. mhz: "118.6"; name or mhz NULL: as it is. i == nfreq: a new one, which needs its number. */
 int ape_set_freq(ape *e, int i, const char *name, const char *mhz, char *why, size_t cap);
 int ape_drop_freq(ape *e, int i);
 /* Pavement: remove a ring (an outline goes with its holes), or all (-1). */

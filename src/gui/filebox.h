@@ -45,6 +45,7 @@ void filebox_draw(filebox *b, struct nk_context *ctx, struct nk_rect in, const g
  * keeps both in its settings. */
 #define FILEBOX_RECENT 12
 void filebox_recent_add(filebox *b, const char *path);
+void filebox_recent_drop(filebox *b, const char *path);
 const char *filebox_recent(const filebox *b, int i); /* NULL: no more */
 void filebox_dir_set(filebox *b, const char *dir);
 const char *filebox_dir(const filebox *b);

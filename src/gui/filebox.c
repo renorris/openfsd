@@ -84,6 +84,18 @@ void filebox_recent_add(filebox *b, const char *path)
     gw_copy(b->recent[0], FL_PATH, path);
 }
 
+void filebox_recent_drop(filebox *b, const char *path)
+{
+    int i;
+    for (i = 0; i < b->nrecent && strcmp(b->recent[i], path) != 0; i++)
+        ;
+    if (i == b->nrecent)
+        return;
+    b->nrecent--;
+    for (; i < b->nrecent; i++)
+        memcpy(b->recent[i], b->recent[i + 1], FL_PATH);
+}
+
 /* ---- the list ------------------------------------------------------------------------- */
 
 static void on_entry(void *ud, const char *name, int dir, uint64_t size, int64_t mtime)
