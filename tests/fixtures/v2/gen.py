@@ -532,12 +532,12 @@ user takes part (a client set to Off sends nothing for P2P)."""),
         S("aircraft", "u64", "The aircraft it is about, 0 for none."),
         S("text", T(0, 1024), "The line."),
     ]),
-    Msg(0x72, "SWEATBOX_FILE", "both", "A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport of the session the operator is in (LIVE). Capability `SWEATBOX`.", [
+    Msg(0x72, "SWEATBOX_FILE", "both", "A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`.", [
         S("id", "vu", "The transfer's number, counted with the commands; 0 in LIVE."),
         S("op", "u8", "1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C)."),
         S("kind", "u8", "1 airport, 2 scenario, 3 saved session."),
         S("name", T(0, 48), "Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library."),
-        S("total", "vu", "Bytes in the whole file, 0..524288; 0 in a GET. LIVE with 0: there is no airport."),
+        S("total", "vu", "Bytes in the whole file, 0..1048576; 0 in a GET. LIVE with 0: there is no airport."),
         S("offset", "vu", "Where `data` goes: the pieces come in order, without gaps. 0 in a GET."),
         S("data", "bytes:0:7168", "The piece; `offset` and its length are at most `total` together."),
     ]),
@@ -1047,6 +1047,7 @@ def build_fixtures():
 
 def build_sweatbox_fixtures():
     apt = b"[INFO]\r\nicao = EIDW\r\nmagnetic variation = 1.5\r\n"
+    own = b'{\n  "format": "openfsd airport",\n  "version": 1,\n  "icao": "EIDW"\n}\n'
     fx("SWEATBOX_COMMAND", "sweatbox-taxi", "An operator sends a simulated aircraft to the runway.",
        dict(id=7, aircraft="AAL123", line="taxi a b 28l"))
     fx("SWEATBOX_COMMAND", "sweatbox-watch", "The first command of an operator's client: tell me everything from now on.",
@@ -1059,14 +1060,14 @@ def build_sweatbox_fixtures():
        dict(id=0, kind=4, aircraft="AAL123", text="Holding short of 28L."))
     fx("SWEATBOX_REPLY", "sweatbox-done-silent", "Done, with nothing to say.",
        dict(id=9, kind=2, aircraft=0, text=""))
-    fx("SWEATBOX_FILE", "sweatbox-put", "The first piece of an airport on its way to the library.",
+    fx("SWEATBOX_FILE", "sweatbox-put", "The first piece of an airport on its way to the library, here in TWRTrainer's format.",
        dict(id=10, op=1, kind=1, name="EIDW", total=4096, offset=0, data=apt))
     fx("SWEATBOX_FILE", "sweatbox-get", "Asking for a scenario.",
        dict(id=11, op=2, kind=2, name="EIDW morning (2)", total=0, offset=0, data=b""))
     fx("SWEATBOX_FILE", "sweatbox-data", "Its last piece.",
        dict(id=11, op=3, kind=2, name="EIDW morning (2)", total=7178, offset=7168, data=b";@ delay=\n"))
     fx("SWEATBOX_FILE", "sweatbox-live", "The airport of the session the operator just joined.",
-       dict(id=0, op=4, kind=1, name="EIDW", total=len(apt), offset=0, data=apt))
+       dict(id=0, op=4, kind=1, name="EIDW", total=len(own), offset=0, data=own))
     fx("SWEATBOX_FILE", "sweatbox-live-none", "The session has no airport yet.",
        dict(id=0, op=4, kind=1, name="", total=0, offset=0, data=b""))
 

@@ -1,0 +1,733 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* An operator's side of the sweatbox: see sweatbox.h. What the server says
+ * is kept as it comes (SWEATBOX_STATE's records); everything here is
+ * bounded, whatever a server sends. */
+#include <stdlib.h>
+#include <string.h>
+
+#include "client/internal.h"
+#include "client/sweatbox.h"
+
+#define ANSWER_MS 15000     /* a command without an answer, a transfer without progress */
+#define PENDING_MAX 64u     /* commands waiting for their answers */
+#define TRANSFERS_MAX 16u   /* files each way, the one under way included */
+#define TAKE_MAX 4u         /* fetched files nobody took: the oldest makes room */
+#define SESSIONS_MAX 256u
+#define AIRCRAFT_MAX 2000u
+#define FILES_MAX 8192u
+/* Pieces of an upload wait here, not in the stream: a command typed
+ * meanwhile goes out after this much at most. */
+#define STREAM_BACKLOG (2u * V2_SBX_BODY_MAX)
+/* Below what the server allows (docs/protocol-v2.md, "Sweatbox"). */
+#define PIECES_PER_S 32
+#define PIECES_BURST 8
+
+typedef struct {
+    uint32_t cmd;
+    long long at;
+} pending;
+
+typedef struct {
+    uint32_t cmd;
+    uint8_t kind;
+    char name[V2_SBX_FILENAME_MAX + 1];
+    char *data;
+    size_t n, done;          /* n: all of it, 0 not known yet (a fetch) */
+    int started, complete;   /* complete: all pieces are here, or sent */
+    size_t backlog;          /* the stream's, when it last moved */
+    long long at;            /* the last progress */
+    long long t0;            /* when it started */
+} transfer;
+
+struct sbxc {
+    sbxc_view v;
+    size_t capsessions, capac, capfiles;
+    int online, supported;
+    int stale;               /* the view is of an earlier connection: the first SERVER clears it */
+    uint32_t last_cmd;
+    uint32_t watch;          /* the number of our own `watch`, 0: answered */
+    long long watch_at;
+    pending wait[PENDING_MAX];
+    size_t nwait;
+    transfer up[TRANSFERS_MAX], down[TRANSFERS_MAX], taken[TAKE_MAX];
+    size_t nup, ndown, ntaken;
+    char *live;              /* the airport on its way */
+    size_t live_n, live_have;
+    sbxc_line *line;         /* a ring once it is SBXC_LINES long */
+    size_t nline, capline, first;
+    uint64_t seq;
+};
+
+/* ---- small things ----------------------------------------------------------- */
+
+static void copy_z(char *dst, size_t cap, const char *src, size_t n)
+{
+    if (n >= cap)
+        n = cap - 1u;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+/* The place of key in a sorted array: 1 it is there, 0 it goes there. */
+static int find_at(const void *a, size_t n, size_t size, const void *key, int (*cmp)(const void *, const void *),
+                   size_t *at)
+{
+    size_t lo = 0, hi = n;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        int c = cmp((const char *)a + mid * size, key);
+        if (c == 0) {
+            *at = mid;
+            return 1;
+        }
+        if (c < 0)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    *at = lo;
+    return 0;
+}
+
+/* Put item at its place in a sorted array, in place of its equal. The array
+ * (it may have moved), or NULL: no memory, or max of them already. */
+static void *put_sorted(void *a, size_t *n, size_t *cap, size_t max, size_t size, const void *item,
+                        int (*cmp)(const void *, const void *))
+{
+    size_t at;
+    char *p = a;
+    if (find_at(a, *n, size, item, cmp, &at)) {
+        memcpy(p + at * size, item, size);
+        return a;
+    }
+    if (*n >= max)
+        return NULL;
+    if (*n == *cap) {
+        size_t ncap = *cap ? *cap * 2u : 16u;
+        p = realloc(a, ncap * size);
+        if (p == NULL)
+            return NULL;
+        *cap = ncap;
+    }
+    memmove(p + (at + 1u) * size, p + at * size, (*n - at) * size);
+    memcpy(p + at * size, item, size);
+    ++*n;
+    return p;
+}
+
+static void remove_at(void *a, size_t *n, size_t size, size_t at)
+{
+    char *p = a;
+    memmove(p + at * size, p + (at + 1u) * size, (*n - at - 1u) * size);
+    --*n;
+}
+
+static int by_id(const void *a, const void *b)
+{
+    uint32_t x = ((const v2_sbx_session *)a)->id, y = ((const v2_sbx_session *)b)->id;
+    return x < y ? -1 : x > y;
+}
+
+static int by_callsign(const void *a, const void *b)
+{
+    const v2_sbx_aircraft *x = a, *y = b;
+    int c = strcmp(x->callsign, y->callsign);
+    return c != 0 ? c : x->session < y->session ? -1 : x->session > y->session;
+}
+
+static int by_kind_name(const void *a, const void *b)
+{
+    const v2_sbx_file *x = a, *y = b;
+    return x->kind != y->kind ? (x->kind < y->kind ? -1 : 1) : strcmp(x->name, y->name);
+}
+
+/* ---- the conversation --------------------------------------------------------- */
+
+static void add_line(sbxc *s, uint32_t cmd, uint8_t kind, uint64_t aircraft, const char *text, size_t n, long long now)
+{
+    const v2_sbx_aircraft *a;
+    sbxc_line *l;
+    if (s->nline == SBXC_LINES) {
+        l = &s->line[s->first];
+        s->first = (s->first + 1u) % SBXC_LINES;
+    } else {
+        if (s->nline == s->capline) {
+            size_t ncap = s->capline ? s->capline * 2u : 32u;
+            if (ncap > SBXC_LINES)
+                ncap = SBXC_LINES;
+            l = realloc(s->line, ncap * sizeof *l);
+            if (l == NULL)
+                return;
+            s->line = l;
+            s->capline = ncap;
+        }
+        l = &s->line[s->nline++];
+    }
+    memset(l, 0, sizeof *l);
+    l->seq = ++s->seq;
+    l->cmd = cmd;
+    l->kind = kind;
+    l->aircraft = aircraft;
+    l->at_ms = now;
+    if (aircraft != 0 && (a = sbxc_aircraft(s, aircraft)) != NULL)
+        memcpy(l->callsign, a->callsign, sizeof l->callsign);
+    copy_z(l->text, sizeof l->text, text, n);
+    s->v.gen++;
+}
+
+static void add_error(sbxc *s, uint32_t cmd, const char *text, long long now)
+{
+    add_line(s, cmd, V2_SBX_R_ERROR, 0, text, strlen(text), now);
+}
+
+size_t sbxc_lines(const sbxc *s, uint64_t after, const sbxc_line **out, size_t cap)
+{
+    /* The numbers have no gaps: the newest is seq, the oldest seq - nline + 1. */
+    uint64_t oldest = s->seq - s->nline;
+    size_t skip = after > oldest ? (after > s->seq ? s->nline : (size_t)(after - oldest)) : 0, n = 0;
+    for (; skip < s->nline && n < cap; skip++)
+        out[n++] = &s->line[(s->first + skip) % (s->nline == SBXC_LINES ? SBXC_LINES : s->nline)];
+    return n;
+}
+
+static uint32_t next_number(sbxc *s)
+{
+    if (++s->last_cmd == 0)
+        s->last_cmd = 1;
+    return s->last_cmd;
+}
+
+/* Its last line came (or will not): 1 if it was waited for. */
+static int answered(sbxc *s, uint32_t cmd)
+{
+    size_t i;
+    for (i = 0; i < s->nwait; i++)
+        if (s->wait[i].cmd == cmd) {
+            remove_at(s->wait, &s->nwait, sizeof s->wait[0], i);
+            return 1;
+        }
+    return 0;
+}
+
+/* ---- transfers ------------------------------------------------------------------- */
+
+static transfer *transfer_of(transfer *t, size_t n, uint32_t cmd)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (t[i].cmd == cmd)
+            return &t[i];
+    return NULL;
+}
+
+static void transfer_end(transfer *t, size_t *n, transfer *x)
+{
+    free(x->data);
+    remove_at(t, n, sizeof *t, (size_t)(x - t));
+}
+
+static void transfers_clear(transfer *t, size_t *n)
+{
+    while (*n > 0)
+        transfer_end(t, n, &t[*n - 1u]);
+}
+
+/* A fetched file is whole and the server said so: it waits for sbxc_take. */
+static void fetched(sbxc *s, transfer *x)
+{
+    if (s->ntaken == TAKE_MAX)
+        transfer_end(s->taken, &s->ntaken, &s->taken[0]);
+    s->taken[s->ntaken++] = *x;
+    x->data = NULL;
+    transfer_end(s->down, &s->ndown, x);
+}
+
+int sbxc_take(sbxc *s, uint32_t cmd, char **data, size_t *n)
+{
+    transfer *x = transfer_of(s->taken, s->ntaken, cmd);
+    if (x == NULL)
+        return 0;
+    *data = x->data;
+    *n = x->n;
+    x->data = NULL;
+    transfer_end(s->taken, &s->ntaken, x);
+    return 1;
+}
+
+int sbxc_progress(const sbxc *s, uint32_t cmd, size_t *done, size_t *all)
+{
+    size_t i;
+    for (i = 0; i < s->nup + s->ndown; i++) {
+        const transfer *x = i < s->nup ? &s->up[i] : &s->down[i - s->nup];
+        if (x->cmd != cmd)
+            continue;
+        *done = x->done;
+        *all = x->n;
+        return 1;
+    }
+    return 0;
+}
+
+static uint32_t transfer_new(sbxc *s, transfer *t, size_t *count, int kind, const char *name)
+{
+    transfer *x;
+    if (!s->online || !s->supported || *count == TRANSFERS_MAX || kind < V2_SBX_F_AIRPORT || kind > V2_SBX_F_SAVED ||
+        !v2_sbx_filename_ok(slice_cstr(name)))
+        return 0;
+    x = &t[(*count)++];
+    memset(x, 0, sizeof *x);
+    x->cmd = next_number(s);
+    x->kind = (uint8_t)kind;
+    copy_z(x->name, sizeof x->name, name, strlen(name));
+    s->v.gen++;
+    return x->cmd;
+}
+
+uint32_t sbxc_upload(sbxc *s, v2c *c, int kind, const char *name, const char *data, size_t n, long long now)
+{
+    char *copy;
+    uint32_t cmd;
+    if (n == 0 || n > V2_SBX_FILE_MAX || (copy = malloc(n)) == NULL)
+        return 0;
+    if ((cmd = transfer_new(s, s->up, &s->nup, kind, name)) == 0) {
+        free(copy);
+        return 0;
+    }
+    memcpy(copy, data, n);
+    s->up[s->nup - 1u].data = copy;
+    s->up[s->nup - 1u].n = n;
+    sbxc_poll(s, c, now);
+    return cmd;
+}
+
+uint32_t sbxc_download(sbxc *s, v2c *c, int kind, const char *name, long long now)
+{
+    uint32_t cmd = transfer_new(s, s->down, &s->ndown, kind, name);
+    if (cmd != 0)
+        sbxc_poll(s, c, now);
+    return cmd;
+}
+
+/* The next pieces of the upload under way, as the connection takes them. */
+static void upload_go(sbxc *s, v2c *c, long long now)
+{
+    transfer *x = &s->up[0];
+    size_t backlog = tp_conn_stream_pending(c->conn);
+    if (!x->started) {
+        x->started = 1;
+        x->at = x->t0 = now;
+        x->backlog = backlog;
+    }
+    if (backlog != x->backlog)
+        x->at = now; /* it moves */
+    while (!x->complete && backlog < STREAM_BACKLOG &&
+           (long long)(x->done / V2_SBX_BODY_MAX) < PIECES_BURST + (now - x->t0) * PIECES_PER_S / 1000) {
+        v2_msg m;
+        size_t k = x->n - x->done < V2_SBX_BODY_MAX ? x->n - x->done : V2_SBX_BODY_MAX;
+        v2_msg_init(&m, V2_MSG_SWEATBOX_FILE);
+        m.u.sbx_file.id = x->cmd;
+        m.u.sbx_file.op = V2_SBX_OP_PUT;
+        m.u.sbx_file.kind = x->kind;
+        m.u.sbx_file.name = slice_cstr(x->name);
+        m.u.sbx_file.total = (uint32_t)x->n;
+        m.u.sbx_file.offset = (uint32_t)x->done;
+        m.u.sbx_file.data = slice_make(x->data + x->done, k);
+        if (v2c_send(c, &m) != 0)
+            break;
+        x->done += k;
+        x->complete = x->done == x->n;
+        x->at = now;
+        backlog = tp_conn_stream_pending(c->conn);
+        s->v.gen++;
+    }
+    x->backlog = backlog;
+}
+
+static void download_go(sbxc *s, v2c *c, long long now)
+{
+    transfer *x = &s->down[0];
+    v2_msg m;
+    if (x->started)
+        return;
+    v2_msg_init(&m, V2_MSG_SWEATBOX_FILE);
+    m.u.sbx_file.id = x->cmd;
+    m.u.sbx_file.op = V2_SBX_OP_GET;
+    m.u.sbx_file.kind = x->kind;
+    m.u.sbx_file.name = slice_cstr(x->name);
+    x->at = now;
+    x->started = v2c_send(c, &m) == 0;
+}
+
+/* A piece in order into *p (made at offset 0 for total bytes and a NUL).
+ * 1 the last one, 0 more to come, -1 out of order or too large. */
+static int piece(char **p, size_t *total, size_t *have, const v2_sweatbox_file *f)
+{
+    if (f->offset == 0) {
+        char *np;
+        if (f->total > V2_SBX_FILE_MAX || (np = malloc((size_t)f->total + 1u)) == NULL)
+            return -1;
+        free(*p);
+        *p = np;
+        *total = f->total;
+        *have = 0;
+    }
+    if (*p == NULL || f->total != *total || f->offset != *have || f->data.n > *total - *have ||
+        (f->data.n == 0 && *total != 0))
+        return -1;
+    memcpy(*p + *have, f->data.p, f->data.n);
+    *have += f->data.n;
+    (*p)[*have] = '\0';
+    return *have == *total;
+}
+
+static void live_forget(sbxc *s)
+{
+    free(s->live);
+    s->live = NULL;
+    s->live_n = s->live_have = 0;
+}
+
+static void airport_set(sbxc *s, char *p, size_t n)
+{
+    if (p == NULL && s->v.airport == NULL)
+        return;
+    free(s->v.airport);
+    s->v.airport = p;
+    s->v.airport_len = p ? n : 0;
+    s->v.airport_gen++;
+}
+
+static void on_file(sbxc *s, const v2_sweatbox_file *f, long long now)
+{
+    if (f->op == V2_SBX_OP_LIVE) {
+        int r;
+        if (f->total == 0) {
+            live_forget(s);
+            airport_set(s, NULL, 0);
+            return;
+        }
+        r = piece(&s->live, &s->live_n, &s->live_have, f);
+        if (r == 1) {
+            airport_set(s, s->live, s->live_n);
+            s->live = NULL;
+        }
+        if (r != 0)
+            live_forget(s);
+        return;
+    }
+    if (f->op == V2_SBX_OP_DATA && s->ndown > 0 && s->down[0].cmd == f->id) {
+        transfer *x = &s->down[0];
+        int r = piece(&x->data, &x->n, &x->done, f);
+        x->at = now;
+        x->complete = r == 1;
+        if (r < 0) {
+            add_error(s, x->cmd, "The file did not arrive whole.", now);
+            transfer_end(s->down, &s->ndown, x);
+        }
+    }
+}
+
+/* ---- what the server says --------------------------------------------------------- */
+
+static void ac_clear(sbxc *s) { s->v.nac = 0; }
+
+/* All that only an operator is told. */
+static void clear_all(sbxc *s)
+{
+    ac_clear(s);
+    s->v.nsessions = 0;
+    s->v.nfiles = 0;
+    s->v.current = 0;
+    live_forget(s);
+    airport_set(s, NULL, 0);
+}
+
+static size_t ac_index(const sbxc *s, uint64_t session)
+{
+    size_t i;
+    for (i = 0; i < s->v.nac; i++)
+        if (s->v.ac[i].session == session)
+            break;
+    return i;
+}
+
+static void on_record(sbxc *s, const v2_sbx_record *r)
+{
+    void *p;
+    size_t at;
+    if (s->stale && r->kind == V2_SBX_K_SERVER) {
+        clear_all(s);
+        s->stale = 0;
+    }
+    if (s->stale)
+        return; /* before the answer to our `watch`: it all comes again */
+    switch (r->kind) {
+    case V2_SBX_K_SERVER:
+        s->v.server = r->u.server;
+        s->v.state = !r->u.server.enabled ? SBXC_OFF : !r->u.server.may_operate ? SBXC_FORBIDDEN : SBXC_READY;
+        if (s->v.state != SBXC_READY)
+            clear_all(s);
+        break;
+    case V2_SBX_K_SESSION:
+        p = put_sorted(s->v.sessions, &s->v.nsessions, &s->capsessions, SESSIONS_MAX, sizeof *s->v.sessions,
+                       &r->u.session, by_id);
+        if (p != NULL)
+            s->v.sessions = p;
+        break;
+    case V2_SBX_K_CURRENT:
+        if (r->u.id != s->v.current) {
+            ac_clear(s);
+            live_forget(s);
+            airport_set(s, NULL, 0);
+        }
+        s->v.current = r->u.id;
+        break;
+    case V2_SBX_K_SESSION_GONE: {
+        v2_sbx_session key;
+        key.id = r->u.id;
+        if (find_at(s->v.sessions, s->v.nsessions, sizeof key, &key, by_id, &at))
+            remove_at(s->v.sessions, &s->v.nsessions, sizeof key, at);
+        break;
+    }
+    case V2_SBX_K_AIRCRAFT:
+        /* By callsign, which it may have changed: out, and in at its place. */
+        if ((at = ac_index(s, r->u.ac.session)) < s->v.nac) {
+            if (strcmp(s->v.ac[at].callsign, r->u.ac.callsign) == 0) {
+                s->v.ac[at] = r->u.ac;
+                break;
+            }
+            remove_at(s->v.ac, &s->v.nac, sizeof *s->v.ac, at);
+        }
+        p = put_sorted(s->v.ac, &s->v.nac, &s->capac, AIRCRAFT_MAX, sizeof *s->v.ac, &r->u.ac, by_callsign);
+        if (p != NULL)
+            s->v.ac = p;
+        break;
+    case V2_SBX_K_GONE:
+        if ((at = ac_index(s, r->u.gone)) < s->v.nac)
+            remove_at(s->v.ac, &s->v.nac, sizeof *s->v.ac, at);
+        break;
+    case V2_SBX_K_FILE:
+        p = put_sorted(s->v.files, &s->v.nfiles, &s->capfiles, FILES_MAX, sizeof *s->v.files, &r->u.file, by_kind_name);
+        if (p != NULL)
+            s->v.files = p;
+        break;
+    case V2_SBX_K_FILE_GONE:
+        if (find_at(s->v.files, s->v.nfiles, sizeof *s->v.files, &r->u.file, by_kind_name, &at))
+            remove_at(s->v.files, &s->v.nfiles, sizeof *s->v.files, at);
+        break;
+    case V2_SBX_K_RESET: ac_clear(s); break;
+    default: break;
+    }
+}
+
+static void on_reply(sbxc *s, const v2_sweatbox_reply *r, long long now)
+{
+    int last = r->kind == V2_SBX_R_OK || r->kind == V2_SBX_R_ERROR;
+    transfer *x;
+    if (r->id != 0 && r->id == s->watch) {
+        if (last && r->kind == V2_SBX_R_OK)
+            s->watch = 0; /* refused: asked again later */
+        return;
+    }
+    if (r->id != 0 && last) {
+        (void)answered(s, r->id);
+        if ((x = transfer_of(s->up, s->nup, r->id)) != NULL)
+            transfer_end(s->up, &s->nup, x);
+        if ((x = transfer_of(s->down, s->ndown, r->id)) != NULL) {
+            if (r->kind == V2_SBX_R_OK && x->complete) {
+                fetched(s, x);
+            } else {
+                transfer_end(s->down, &s->ndown, x);
+                if (r->kind == V2_SBX_R_OK) {
+                    add_error(s, r->id, "The file did not arrive whole.", now);
+                    return;
+                }
+            }
+        }
+    } else if (r->id != 0) {
+        size_t i;
+        for (i = 0; i < s->nwait; i++)
+            if (s->wait[i].cmd == r->id)
+                s->wait[i].at = now; /* more to come */
+    }
+    add_line(s, r->id, r->kind, r->aircraft, r->text.p, r->text.n, now);
+}
+
+int sbxc_message(sbxc *s, const v2_msg *m, long long now)
+{
+    v2_sbx_record *r;
+    size_t at = 0;
+    switch (m->type) {
+    case V2_MSG_SWEATBOX_REPLY: on_reply(s, &m->u.sbx_reply, now); return 1;
+    case V2_MSG_SWEATBOX_FILE: on_file(s, &m->u.sbx_file, now); break;
+    case V2_MSG_SWEATBOX_STATE:
+        if ((r = malloc(sizeof *r)) == NULL)
+            return 1;
+        while (v2_sbx_next(m->u.sbx_state.body, &at, r) == 1)
+            on_record(s, r);
+        free(r);
+        break;
+    default: return 0;
+    }
+    s->v.gen++;
+    return 1;
+}
+
+/* ---- sending ------------------------------------------------------------------------- */
+
+static int send_line(v2c *c, uint32_t cmd, uint64_t aircraft, slice line)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_SWEATBOX_COMMAND);
+    m.u.sbx_command.id = cmd;
+    m.u.sbx_command.aircraft = aircraft;
+    m.u.sbx_command.line = line;
+    return v2c_send(c, &m);
+}
+
+uint32_t sbxc_command(sbxc *s, v2c *c, uint64_t aircraft, const char *line, long long now)
+{
+    slice l = slice_cstr(line);
+    uint32_t cmd;
+    while (l.n > 0 && l.p[0] == ' ')
+        l = slice_drop(l, 1);
+    while (l.n > 0 && l.p[l.n - 1u] == ' ')
+        l.n--;
+    if (!s->online || !s->supported || l.n == 0 || l.n > V2_SBX_LINE_MAX || s->nwait == PENDING_MAX)
+        return 0;
+    cmd = next_number(s);
+    if (send_line(c, cmd, aircraft, l) != 0)
+        return 0;
+    s->wait[s->nwait].cmd = cmd;
+    s->wait[s->nwait++].at = now;
+    add_line(s, cmd, 0, aircraft, l.p, l.n, now);
+    return cmd;
+}
+
+int sbxc_pending(const sbxc *s, uint32_t cmd)
+{
+    size_t i, done, all;
+    for (i = 0; i < s->nwait; i++)
+        if (s->wait[i].cmd == cmd)
+            return 1;
+    return cmd != 0 && sbxc_progress(s, cmd, &done, &all);
+}
+
+static void watch(sbxc *s, v2c *c, long long now)
+{
+    s->watch = next_number(s);
+    s->watch_at = now;
+    (void)send_line(c, s->watch, 0, slice_cstr("watch"));
+}
+
+/* End what waits for an answer that will not come: older than limit (0: all). */
+static void give_up(sbxc *s, long long now, long long limit, const char *why)
+{
+    size_t i;
+    for (i = 0; i < s->nwait;) {
+        uint32_t cmd = s->wait[i].cmd;
+        if (limit != 0 && now - s->wait[i].at < limit) {
+            i++;
+            continue;
+        }
+        (void)answered(s, cmd);
+        add_error(s, cmd, why, now);
+    }
+    while (s->nup > 0 && (limit == 0 || (s->up[0].started && now - s->up[0].at >= limit))) {
+        add_error(s, s->up[0].cmd, why, now);
+        transfer_end(s->up, &s->nup, &s->up[0]);
+    }
+    while (s->ndown > 0 && (limit == 0 || (s->down[0].started && now - s->down[0].at >= limit))) {
+        add_error(s, s->down[0].cmd, why, now);
+        transfer_end(s->down, &s->ndown, &s->down[0]);
+    }
+}
+
+void sbxc_poll(sbxc *s, v2c *c, long long now)
+{
+    if (!s->online || !s->supported || !v2c_online(c))
+        return;
+    if ((s->watch != 0 || s->v.state == SBXC_UNKNOWN) && now - s->watch_at >= ANSWER_MS)
+        watch(s, c, now);
+    if (s->nup > 0)
+        upload_go(s, c, now);
+    if (s->ndown > 0)
+        download_go(s, c, now);
+    give_up(s, now, ANSWER_MS, "The server did not answer.");
+}
+
+void sbxc_online(sbxc *s, v2c *c, uint64_t server_caps, long long now)
+{
+    sbxc_offline(s);
+    s->online = 1;
+    s->supported = (server_caps & V2_CAP_SWEATBOX) != 0;
+    s->v.state = s->supported ? SBXC_UNKNOWN : SBXC_UNSUPPORTED;
+    if (!s->supported) {
+        clear_all(s);
+        memset(&s->v.server, 0, sizeof s->v.server);
+        return;
+    }
+    s->stale = 1;
+    watch(s, c, now);
+}
+
+void sbxc_offline(sbxc *s)
+{
+    long long now = s->nline > 0 ? s->line[(s->first + s->nline - 1u) % s->nline].at_ms : 0;
+    if (!s->online)
+        return;
+    s->online = 0;
+    s->watch = 0;
+    s->v.state = SBXC_UNKNOWN;
+    s->v.gen++;
+    live_forget(s);
+    give_up(s, now, 0, "The connection was lost.");
+}
+
+/* ---- life, looking ------------------------------------------------------------------ */
+
+sbxc *sbxc_new(void) { return calloc(1, sizeof(sbxc)); }
+
+void sbxc_free(sbxc *s)
+{
+    if (s == NULL)
+        return;
+    transfers_clear(s->up, &s->nup);
+    transfers_clear(s->down, &s->ndown);
+    transfers_clear(s->taken, &s->ntaken);
+    free(s->live);
+    free(s->v.airport);
+    free(s->v.sessions);
+    free(s->v.ac);
+    free(s->v.files);
+    free(s->line);
+    free(s);
+}
+
+const sbxc_view *sbxc_get(const sbxc *s) { return &s->v; }
+
+const v2_sbx_session *sbxc_current(const sbxc *s)
+{
+    size_t i;
+    for (i = 0; s->v.current != 0 && i < s->v.nsessions; i++)
+        if (s->v.sessions[i].id == s->v.current)
+            return &s->v.sessions[i];
+    return NULL;
+}
+
+const v2_sbx_aircraft *sbxc_aircraft(const sbxc *s, uint64_t session)
+{
+    size_t i = ac_index(s, session);
+    return i < s->v.nac ? &s->v.ac[i] : NULL;
+}
+
+const v2_sbx_aircraft *sbxc_by_callsign(const sbxc *s, const char *callsign)
+{
+    size_t i;
+    for (i = 0; i < s->v.nac; i++)
+        if (strcmp(s->v.ac[i].callsign, callsign) == 0)
+            return &s->v.ac[i];
+    return NULL;
+}

@@ -2,15 +2,20 @@
 /* SPDX-License-Identifier: MIT */
 
 /* The sweatbox on the wire: the records of SWEATBOX_STATE against the golden
- * bytes of an independent encoder (tests/fixtures/v2/sweatbox.tsv). */
+ * bytes of an independent encoder (tests/fixtures/v2/sweatbox.tsv), and an
+ * operator's client (client/sweatbox.h) against a server that does as the
+ * test says, on the simulated network. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "harness.h"
+#include "sim.h"
 #include "suites.h"
 #include "v2_fixture.h"
 
+#include "client/client.h"
+#include "client/sweatbox.h"
 #include "core/buf.h"
 #include "v2/msg.h"
 #include "v2/sweatbox.h"
@@ -287,6 +292,497 @@ static void test_file_message(void)
     buf_free(&b);
 }
 
+/* ---- an operator's client ------------------------------------------------------ */
+
+#define SEC 1000000u
+
+/* What the server under test got: the newest messages. */
+typedef struct {
+    sim sm;
+    tp_endpoint *ep;
+    tp_conn *conn;
+    uint64_t caps;        /* what it says it can do */
+    uint64_t session;
+    int logins, mute;     /* mute: it does not answer a `watch` */
+    uint32_t cmd;         /* the newest SWEATBOX_COMMAND but `watch` */
+    uint64_t cmd_ac;
+    char line[256];
+    int watches;
+    uint32_t watch;
+    char *put;            /* what PUT pieces brought */
+    size_t put_n, put_total, pieces;
+    uint32_t put_id, get_id;
+    char get_name[64];
+    uint8_t put_kind;
+    uint64_t put_first, put_last; /* sim times */
+    size_t cmd_after;     /* pieces here when the newest command came */
+    v2c *c;
+    sbxc *s;
+    int online;
+} fake;
+
+static long long ms_of(const fake *f) { return (long long)(f->sm.now / 1000u); }
+
+static void f_send(fake *f, const v2_msg *m)
+{
+    buf b;
+    buf_init(&b, V2_MSG_MAX);
+    T_EQ_INT(v2_msg_encode(&b, m), V2_MSG_OK);
+    T_ASSERT(f->conn != NULL && tp_conn_send_message(f->conn, b.p, b.len) == 0);
+    buf_free(&b);
+}
+
+static void f_reply(fake *f, uint32_t id, uint8_t kind, uint64_t ac, const char *text)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_SWEATBOX_REPLY);
+    m.u.sbx_reply.id = id;
+    m.u.sbx_reply.kind = kind;
+    m.u.sbx_reply.aircraft = ac;
+    m.u.sbx_reply.text = slice_cstr(text);
+    f_send(f, &m);
+}
+
+/* Golden records, one body: names with a blank between. */
+static void f_state(fake *f, const char *names)
+{
+    v2_msg m;
+    buf b;
+    slice rest = slice_cstr(names), w;
+    buf_init(&b, V2_SBX_BODY_MAX);
+    while (rest.n > 0) {
+        char z[40];
+        size_t k = 0;
+        while (k < rest.n && rest.p[k] != ' ')
+            k++;
+        w = gold_of((memcpy(z, rest.p, k), z[k] = '\0', z));
+        buf_put(&b, w.p, w.n);
+        rest = slice_drop(rest, k < rest.n ? k + 1u : k);
+    }
+    v2_msg_init(&m, V2_MSG_SWEATBOX_STATE);
+    m.u.sbx_state.body = buf_slice(&b);
+    f_send(f, &m);
+    buf_free(&b);
+}
+
+static void f_file(fake *f, uint32_t id, uint8_t op, const char *name, const char *data, size_t total, size_t off, size_t n)
+{
+    v2_msg m;
+    v2_msg_init(&m, V2_MSG_SWEATBOX_FILE);
+    m.u.sbx_file.id = id;
+    m.u.sbx_file.op = op;
+    m.u.sbx_file.kind = V2_SBX_F_AIRPORT;
+    m.u.sbx_file.name = slice_cstr(name);
+    m.u.sbx_file.total = (uint32_t)total;
+    m.u.sbx_file.offset = (uint32_t)off;
+    m.u.sbx_file.data = slice_make(data + off, n);
+    f_send(f, &m);
+}
+
+static void f_message(fake *f, slice b)
+{
+    v2_msg m, r;
+    if (v2_msg_decode(b, &m) != V2_MSG_OK) {
+        t_fail(__FILE__, __LINE__, "the client sent a message that does not decode");
+        return;
+    }
+    switch (m.type) {
+    case V2_MSG_LOGIN:
+        f->logins++;
+        v2_msg_init(&r, V2_MSG_SERVER_INFO);
+        r.u.server_info.version = 2;
+        r.u.server_info.software = slice_cstr("fake");
+        r.u.server_info.caps = f->caps;
+        f_send(f, &r);
+        v2_msg_init(&r, V2_MSG_LOGIN_RESULT);
+        r.u.login_result.result = V2_EC_OK;
+        r.u.login_result.session = f->session;
+        f_send(f, &r);
+        v2_msg_init(&r, V2_MSG_RESUME_TOKEN);
+        r.u.resume_token.token = slice_cstr("0123456789abcdef");
+        r.u.resume_token.lifetime_s = 600;
+        f_send(f, &r);
+        break;
+    case V2_MSG_SWEATBOX_COMMAND:
+        if (slice_eq_cstr(m.u.sbx_command.line, "watch")) {
+            f->watches++;
+            f->watch = m.u.sbx_command.id;
+            if (!f->mute) {
+                f_state(f, "server-on session-dublin session-new current aircraft-pattern aircraft-holding file-scenario");
+                f_file(f, 0, V2_SBX_OP_LIVE, "EIDW", "{\"icao\": \"EIDW\"}", 16, 0, 10);
+                f_file(f, 0, V2_SBX_OP_LIVE, "EIDW", "{\"icao\": \"EIDW\"}", 16, 10, 6);
+                f_reply(f, f->watch, V2_SBX_R_OK, 0, "");
+            }
+            break;
+        }
+        f->cmd = m.u.sbx_command.id;
+        f->cmd_ac = m.u.sbx_command.aircraft;
+        f->cmd_after = f->pieces;
+        snprintf(f->line, sizeof f->line, "%.*s", (int)m.u.sbx_command.line.n, m.u.sbx_command.line.p);
+        break;
+    case V2_MSG_SWEATBOX_FILE: {
+        const v2_sweatbox_file *x = &m.u.sbx_file;
+        if (x->op == V2_SBX_OP_GET) {
+            f->get_id = x->id;
+            snprintf(f->get_name, sizeof f->get_name, "%.*s", (int)x->name.n, x->name.p);
+            break;
+        }
+        T_EQ_INT(x->op, V2_SBX_OP_PUT);
+        if (x->offset == 0) {
+            free(f->put);
+            f->put = malloc(x->total);
+            f->put_n = 0;
+            f->pieces = 0;
+            f->put_total = x->total;
+            f->put_id = x->id;
+            f->put_kind = x->kind;
+            f->put_first = f->sm.now;
+        }
+        T_ASSERT(f->put != NULL && x->id == f->put_id && x->offset == f->put_n && x->total == f->put_total);
+        if (f->put == NULL || x->offset != f->put_n)
+            break;
+        memcpy(f->put + x->offset, x->data.p, x->data.n);
+        f->put_n += x->data.n;
+        f->put_last = f->sm.now;
+        f->pieces++;
+        break;
+    }
+    default: break;
+    }
+}
+
+static void f_event(void *ud, const tp_event *ev)
+{
+    fake *f = ud;
+    if (ev->type == TP_EV_ESTABLISHED)
+        f->conn = ev->conn;
+    else if (ev->type == TP_EV_MESSAGE)
+        f_message(f, slice_make((const char *)ev->data, ev->len));
+    else if (ev->type == TP_EV_CLOSED && ev->conn == f->conn)
+        f->conn = NULL;
+}
+
+static void f_cev(void *ud, v2c *c, const v2c_event *ev)
+{
+    fake *f = ud;
+    if (ev->type == V2C_EV_ONLINE) {
+        f->online = 1;
+        sbxc_online(f->s, c, v2c_server_caps(c), ms_of(f));
+    } else if (ev->type == V2C_EV_OFFLINE || ev->type == V2C_EV_FAILOVER) {
+        f->online = 0;
+        sbxc_offline(f->s);
+    } else if (ev->type == V2C_EV_MESSAGE) {
+        (void)sbxc_message(f->s, ev->msg, ms_of(f));
+    }
+}
+
+static uint64_t f_pump(sim *sm, sim_node *n, uint64_t now)
+{
+    fake *f = n->ud;
+    (void)sm;
+    (void)v2c_poll(f->c, now);
+    sbxc_poll(f->s, f->c, ms_of(f));
+    return now + 20000u;
+}
+
+static void f_run(fake *f, unsigned ms) { (void)sim_run(&f->sm, f->sm.now + (uint64_t)ms * 1000u, NULL, NULL); }
+
+static void f_init(fake *f, uint64_t caps, uint64_t delay_us)
+{
+    tp_config tc;
+    v2c_config cc;
+    tp_peer peer;
+    noise_keypair key;
+    uint8_t priv[32];
+    sim_node *n;
+    size_t i;
+    memset(f, 0, sizeof *f);
+    sim_init(&f->sm, 42);
+    f->sm.now = 5u * SEC;
+    f->caps = caps;
+    f->session = 77;
+    for (i = 0; i < sizeof priv; i++)
+        priv[i] = (uint8_t)(i * 5u + 3u);
+    noise_keypair_from_private(&key, priv);
+    tp_config_default(&tc);
+    tc.static_key = key;
+    tc.accept_incoming = 1;
+    tc.random = sim_random_cb;
+    tc.random_ud = &f->sm;
+    tc.on_event = f_event;
+    tc.ud = f;
+    f->ep = tp_endpoint_new(&tc, f->sm.now);
+    memset(&peer, 0, sizeof peer);
+    peer.addr = sim_addr4(10, 0, 0, 1, 6810);
+    memcpy(peer.pub, key.pub, 32);
+    n = sim_add(&f->sm, f->ep, &peer.addr, 0);
+    n->out.delay_us = delay_us;
+    f->s = sbxc_new();
+    v2c_config_defaults(&cc);
+    cc.servers[0] = peer;
+    cc.nservers = 1;
+    cc.cid = 1000;
+    cc.secret = "pw";
+    cc.label = "EIDW_I_TWR";
+    cc.role = V2_ROLE_ATC;
+    cc.rating = 5;
+    cc.caps = V2C_CAPS | V2_CAP_SWEATBOX;
+    cc.reconnect = 1;
+    cc.random = sim_random_cb;
+    cc.random_ud = &f->sm;
+    cc.on_event = f_cev;
+    cc.ud = f;
+    f->c = v2c_new(&cc, f->sm.now);
+    T_ASSERT(f->ep != NULL && f->c != NULL && f->s != NULL);
+    {
+        tp_addr a = sim_addr4(10, 0, 0, 2, 5000);
+        n = sim_add(&f->sm, v2c_endpoint(f->c), &a, 0);
+        n->out.delay_us = delay_us;
+        n->pump = f_pump;
+        n->ud = f;
+    }
+    T_EQ_INT(v2c_start(f->c, f->sm.now), 0);
+    f_run(f, 1000);
+}
+
+static void f_free(fake *f)
+{
+    v2c_free(f->c);
+    sbxc_free(f->s);
+    tp_endpoint_free(f->ep);
+    sim_free(&f->sm);
+    free(f->put);
+}
+
+/* The newest line of the conversation. */
+static const sbxc_line *newest(const fake *f)
+{
+    static const sbxc_line none;
+    const sbxc_line *l[SBXC_LINES];
+    size_t n = sbxc_lines(f->s, 0, l, SBXC_LINES);
+    return n ? l[n - 1u] : &none;
+}
+
+static void test_view(void)
+{
+    fake *f = calloc(1, sizeof *f);
+    const sbxc_view *v;
+    const sbxc_line *l[8];
+    uint32_t id, gen;
+    uint64_t a1 = v2fx_session("AAL123"), a2 = v2fx_session("GBOZI");
+    T_CASE("sbxc: everything after `watch`");
+    if (f == NULL)
+        return;
+    f_init(f, V2_CAP_SWEATBOX, 10000);
+    v = sbxc_get(f->s);
+    T_EQ_INT(f->watches, 1);
+    T_EQ_INT(v->state, SBXC_READY);
+    T_EQ_INT(v->server.max_aircraft, 200);
+    T_EQ_INT(v->nsessions, 2);
+    T_ASSERT(sbxc_current(f->s) != NULL && strcmp(sbxc_current(f->s)->name, "Evening class") == 0);
+    T_EQ_INT(v->nac, 2);
+    T_EQ_STR(v->ac[0].callsign, "AAL123"); /* by callsign, though it came second */
+    T_ASSERT(sbxc_aircraft(f->s, a2) == &v->ac[1] && sbxc_by_callsign(f->s, "GBOZI") == &v->ac[1]);
+    T_ASSERT(sbxc_aircraft(f->s, 1) == NULL && sbxc_by_callsign(f->s, "X") == NULL);
+    T_EQ_INT(v->nfiles, 1);
+    T_EQ_INT(v->airport_len, 16);
+    T_EQ_STR(v->airport, "{\"icao\": \"EIDW\"}");
+    T_EQ_INT(v->airport_gen, 1);
+    T_EQ_INT(sbxc_lines(f->s, 0, l, 8), 0); /* the answer to `watch` is not conversation */
+
+    T_CASE("sbxc: changes");
+    gen = v->gen;
+    f_state(f, "gone file-gone session-gone");
+    f_run(f, 100);
+    T_ASSERT(v->gen != gen);
+    T_EQ_INT(v->nac, 1);
+    T_EQ_INT(v->nfiles, 0);
+    T_EQ_INT(v->nsessions, 1);
+    f_state(f, "aircraft-holding");
+    f_run(f, 100);
+    T_EQ_INT(v->nac, 2);
+    f_state(f, "reset");
+    f_run(f, 100);
+    T_EQ_INT(v->nac, 0);
+    f_state(f, "aircraft-holding current-none");
+    f_run(f, 100);
+    T_ASSERT(sbxc_current(f->s) == NULL && v->nac == 0 && v->airport == NULL && v->airport_gen == 2);
+    f_state(f, "current aircraft-holding");
+    f_run(f, 100);
+
+    T_CASE("sbxc: commands and answers");
+    T_EQ_INT(sbxc_command(f->s, f->c, 0, "   ", ms_of(f)), 0);
+    id = sbxc_command(f->s, f->c, a1, " taxi a b 28l ", ms_of(f));
+    T_ASSERT(id != 0 && sbxc_pending(f->s, id));
+    f_run(f, 100);
+    T_EQ_STR(f->line, "taxi a b 28l");
+    T_ASSERT(f->cmd == id && f->cmd_ac == a1);
+    f_reply(f, id, V2_SBX_R_LINE, a1, "one");
+    f_run(f, 100);
+    T_ASSERT(sbxc_pending(f->s, id));
+    f_reply(f, id, V2_SBX_R_OK, a1, "two");
+    f_reply(f, 0, V2_SBX_R_REPORT, a1, "Holding short of 28L.");
+    f_run(f, 100);
+    T_ASSERT(!sbxc_pending(f->s, id));
+    T_EQ_INT(sbxc_lines(f->s, 0, l, 8), 4);
+    T_ASSERT(l[0]->kind == 0 && l[0]->cmd == id && l[0]->seq == 1);
+    T_EQ_STR(l[0]->text, "taxi a b 28l");
+    T_EQ_STR(l[0]->callsign, "AAL123");
+    T_ASSERT(l[2]->kind == V2_SBX_R_OK && l[3]->kind == V2_SBX_R_REPORT && l[3]->cmd == 0);
+    T_EQ_INT(sbxc_lines(f->s, 3, l, 8), 1);
+    T_EQ_INT(l[0]->seq, 4);
+    T_EQ_INT(sbxc_lines(f->s, 4, l, 8), 0);
+    T_EQ_INT(sbxc_lines(f->s, 99, l, 8), 0);
+    /* no answer: it makes one up */
+    id = sbxc_command(f->s, f->c, 0, "sessions", ms_of(f));
+    f_run(f, 14000);
+    T_ASSERT(sbxc_pending(f->s, id));
+    f_run(f, 1500);
+    T_ASSERT(!sbxc_pending(f->s, id));
+    T_ASSERT(newest(f)->kind == V2_SBX_R_ERROR && newest(f)->cmd == id);
+    /* too many lines: the oldest go, the numbers stay */
+    {
+        int i;
+        for (i = 0; i < 1100; i++) {
+            f_reply(f, 0, V2_SBX_R_NOTICE, 0, "x");
+            if (i % 50 == 0)
+                f_run(f, 50);
+        }
+        f_run(f, 500);
+        T_EQ_INT(newest(f)->seq, 6 + 1100);
+        T_EQ_INT(sbxc_lines(f->s, 0, l, 1), 1);
+        T_EQ_INT(l[0]->seq, 6 + 1100 - SBXC_LINES + 1);
+    }
+
+    T_CASE("sbxc: switched off, and on again");
+    f_state(f, "server-off");
+    f_run(f, 100);
+    T_EQ_INT(v->state, SBXC_OFF);
+    T_ASSERT(v->nsessions == 0 && v->current == 0 && v->nac == 0);
+
+    T_CASE("sbxc: a new connection");
+    f_state(f, "server-on session-dublin current aircraft-holding");
+    f_run(f, 100);
+    T_EQ_INT(v->nac, 1);
+    id = sbxc_command(f->s, f->c, 0, "who", ms_of(f));
+    f->mute = 1;
+    tp_conn_close(f->conn, TP_CLOSE_APP, "go away");
+    f_run(f, 100);
+    T_ASSERT(!f->online && !sbxc_pending(f->s, id) && newest(f)->kind == V2_SBX_R_ERROR);
+    T_EQ_INT(sbxc_command(f->s, f->c, 0, "who", ms_of(f)), 0);
+    f_run(f, 8000);
+    T_ASSERT(f->online);
+    T_EQ_INT(v->state, SBXC_UNKNOWN);
+    T_EQ_INT(v->nac, 1);         /* what was, until the answer */
+    f->mute = 0;
+    f_run(f, 16000);             /* and it asks again */
+    T_EQ_INT(v->state, SBXC_READY);
+    T_EQ_INT(v->nac, 2);
+    f_free(f);
+
+    T_CASE("sbxc: a server without a sweatbox");
+    f_init(f, 0, 10000);
+    T_EQ_INT(sbxc_get(f->s)->state, SBXC_UNSUPPORTED);
+    T_ASSERT(f->watches == 0 && sbxc_command(f->s, f->c, 0, "who", ms_of(f)) == 0);
+    T_ASSERT(sbxc_upload(f->s, f->c, V2_SBX_F_AIRPORT, "X", "x", 1, ms_of(f)) == 0);
+    f_free(f);
+    free(f);
+}
+
+static void test_transfers(void)
+{
+    fake *f = calloc(1, sizeof *f);
+    char *big = malloc(V2_SBX_FILE_MAX), *got = NULL;
+    size_t i, n = 0, done, all;
+    uint32_t id, id2, id3;
+    T_CASE("sbxc: an upload");
+    if (f == NULL || big == NULL) {
+        free(f);
+        free(big);
+        return;
+    }
+    for (i = 0; i < V2_SBX_FILE_MAX; i++)
+        big[i] = (char)(' ' + i * 7u % 90u);
+    f_init(f, V2_CAP_SWEATBOX, 20000);
+    T_EQ_INT(sbxc_upload(f->s, f->c, V2_SBX_F_AIRPORT, "a/b", big, 10, ms_of(f)), 0);
+    T_EQ_INT(sbxc_upload(f->s, f->c, V2_SBX_F_AIRPORT, "a", big, V2_SBX_FILE_MAX + 1u, ms_of(f)), 0);
+    id = sbxc_upload(f->s, f->c, V2_SBX_F_AIRPORT, "EIDW", big, V2_SBX_FILE_MAX, ms_of(f));
+    id2 = sbxc_upload(f->s, f->c, V2_SBX_F_SCENARIO, "Morning", "abc", 3, ms_of(f));
+    T_ASSERT(id != 0 && id2 != 0 && id != id2);
+    f_run(f, 1000);
+    T_ASSERT(sbxc_progress(f->s, id, &done, &all) && done > 0 && done < all && all == V2_SBX_FILE_MAX);
+    T_ASSERT(sbxc_progress(f->s, id2, &done, &all) && done == 0); /* waits */
+    /* a command typed meanwhile does not wait for the file */
+    {
+        size_t before = f->pieces;
+        id3 = sbxc_command(f->s, f->c, 0, "who", ms_of(f));
+        f_run(f, 200);
+        T_EQ_INT(f->cmd, id3);
+        T_ASSERT(f->cmd_after <= before + 4u);
+    }
+    f_run(f, 9000);
+    T_EQ_INT(f->put_n, V2_SBX_FILE_MAX);
+    T_ASSERT(f->put_n == V2_SBX_FILE_MAX && memcmp(f->put, big, V2_SBX_FILE_MAX) == 0);
+    T_EQ_INT(f->put_kind, V2_SBX_F_AIRPORT);
+    /* never above the server's limit: 40 at once, 40 a second */
+    T_ASSERT((f->put_last - f->put_first) / 1000u >= (f->pieces - 40u) * 1000u / 40u);
+    T_ASSERT(sbxc_pending(f->s, id));
+    f_reply(f, id, V2_SBX_R_OK, 0, "Stored.");
+    f_run(f, 200);
+    T_ASSERT(!sbxc_pending(f->s, id));
+    T_EQ_INT(f->put_id, id2); /* the next one went */
+    T_EQ_INT(f->put_n, 3);
+    f_reply(f, id2, V2_SBX_R_ERROR, 0, "Not a scenario.");
+    f_run(f, 200);
+    T_ASSERT(!sbxc_pending(f->s, id2) && newest(f)->kind == V2_SBX_R_ERROR);
+
+    T_CASE("sbxc: a download");
+    id = sbxc_download(f->s, f->c, V2_SBX_F_AIRPORT, "EIDW", ms_of(f));
+    f_run(f, 100);
+    T_ASSERT(id != 0 && f->get_id == id);
+    T_EQ_STR(f->get_name, "EIDW");
+    f_file(f, id, V2_SBX_OP_DATA, "EIDW", big, 10000, 0, 7000);
+    f_run(f, 100);
+    T_ASSERT(sbxc_progress(f->s, id, &done, &all) && done == 7000 && all == 10000);
+    f_file(f, id, V2_SBX_OP_DATA, "EIDW", big, 10000, 7000, 3000);
+    f_run(f, 100);
+    T_ASSERT(!sbxc_take(f->s, id, &got, &n)); /* the last word is the reply's */
+    f_reply(f, id, V2_SBX_R_OK, 0, "");
+    f_run(f, 100);
+    T_ASSERT(sbxc_take(f->s, id, &got, &n));
+    T_ASSERT(n == 10000 && got != NULL && memcmp(got, big, n) == 0 && got[n] == '\0');
+    free(got);
+    T_ASSERT(!sbxc_take(f->s, id, &got, &n));
+    /* a hole in it, nothing at all, and an answer too early */
+    id = sbxc_download(f->s, f->c, V2_SBX_F_AIRPORT, "EIDW", ms_of(f));
+    f_run(f, 100);
+    f_file(f, id, V2_SBX_OP_DATA, "EIDW", big, 10000, 0, 7000);
+    f_file(f, id, V2_SBX_OP_DATA, "EIDW", big, 10000, 7001, 2000);
+    f_run(f, 100);
+    T_ASSERT(!sbxc_pending(f->s, id) && newest(f)->kind == V2_SBX_R_ERROR);
+    id = sbxc_download(f->s, f->c, V2_SBX_F_AIRPORT, "EIDW", ms_of(f));
+    f_run(f, 100);
+    f_reply(f, id, V2_SBX_R_OK, 0, "");
+    f_run(f, 100);
+    T_ASSERT(!sbxc_pending(f->s, id) && newest(f)->kind == V2_SBX_R_ERROR);
+    id = sbxc_download(f->s, f->c, V2_SBX_F_AIRPORT, "EIDW", ms_of(f));
+    f_run(f, 15500);
+    T_ASSERT(!sbxc_pending(f->s, id) && newest(f)->cmd == id && newest(f)->kind == V2_SBX_R_ERROR);
+    /* pieces nobody asked for */
+    f_file(f, 12345, V2_SBX_OP_DATA, "EIDW", big, 10, 0, 10);
+    f_run(f, 100);
+    T_ASSERT(!sbxc_take(f->s, 12345, &got, &n));
+    /* one under way when the connection goes */
+    id = sbxc_upload(f->s, f->c, V2_SBX_F_AIRPORT, "EIDW", big, V2_SBX_FILE_MAX, ms_of(f));
+    f_run(f, 300);
+    tp_conn_close(f->conn, TP_CLOSE_APP, "go away");
+    f_run(f, 100);
+    T_ASSERT(!sbxc_pending(f->s, id));
+    f_free(f);
+    free(f);
+    free(big);
+}
+
 void suite_v2_sweatbox(void)
 {
     gold_load();
@@ -294,4 +790,6 @@ void suite_v2_sweatbox(void)
     test_lenient();
     test_names();
     test_file_message();
+    test_view();
+    test_transfers();
 }

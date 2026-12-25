@@ -240,7 +240,10 @@ text alone. A client made for operators uses four messages instead, if the serve
 - **Commands.** `SWEATBOX_COMMAND` carries a line as a person types it and the aircraft it is for. The answer is one or more
   [`SWEATBOX_REPLY`](#0x71-sweatbox_reply) with the command's `id`; the last one has kind 2 (done) or 3 (refused).
 - **Files.** A client stores a file with PUT pieces, in order, and gets the last `SWEATBOX_REPLY` once it is stored or
-  refused. It asks for one with GET and gets DATA pieces, then the `SWEATBOX_REPLY`. One transfer at a time each way.
+  refused. It asks for one with GET and gets DATA pieces, then the `SWEATBOX_REPLY`. One transfer at a time each way. A PUT may
+  hold any of the four formats of [the files](sweatbox-files.md); the server tells them apart by what is in them, and stores and
+  sends openfsd's own. The pieces have a rate limit of their own: 40 a second, 40 at once. A client that sends them at
+  32 a second and never has more than a few in flight stays below it, and commands go out in between.
 - **Not trusted.** The server checks every message against the account's rating and the session's owner; the `may_operate`,
   `mine` and `may_admin` fields only tell a client what to show.
 
@@ -596,7 +599,7 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x59 | [USER_BLOCK](#0x59-user_block) | C→S | Block (or unblock) the account behind a session for peer to peer: no ticket is ever issued between the two accounts again. |
 | 0x70 | [SWEATBOX_COMMAND](#0x70-sweatbox_command) | C→S | A command for the server's sweatbox (see [Sweatbox](#sweatbox)). Capability `SWEATBOX`. |
 | 0x71 | [SWEATBOX_REPLY](#0x71-sweatbox_reply) | S→C | A line of the answer to a command or transfer, or something an operator should know. Only to clients that set the capability `SWEATBOX`. |
-| 0x72 | [SWEATBOX_FILE](#0x72-sweatbox_file) | both | A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport of the session the operator is in (LIVE). Capability `SWEATBOX`. |
+| 0x72 | [SWEATBOX_FILE](#0x72-sweatbox_file) | both | A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`. |
 | 0x73 | [SWEATBOX_STATE](#0x73-sweatbox_state) | S→C | What an operator's client is told about the sweatbox: [records](#sweatbox-records). Only to clients that set the capability `SWEATBOX`. |
 | 0x7F | [TUNNEL](#0x7f-tunnel) | both | Legacy tunnel: an FSD line the catalog does not model, carried verbatim. |
 
@@ -1596,7 +1599,7 @@ hex 76 69 61 20 41 20 42 2e
 
 ### 0x72 SWEATBOX_FILE
 
-A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport of the session the operator is in (LIVE). Capability `SWEATBOX`. Direction: both.
+A piece of a file: stored in the server's library (PUT), asked for (GET), sent (DATA), or the airport of the session the operator is in (LIVE). The server sends openfsd's own formats; a PUT may also be a TWRTrainer file. Capability `SWEATBOX`. Direction: both.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
@@ -1604,11 +1607,11 @@ A piece of a file: stored in the server's library (PUT), asked for (GET), sent (
 | 2 | `op` | u8 | 1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C). |
 | 3 | `kind` | u8 | 1 airport, 2 scenario, 3 saved session. |
 | 4 | `name` | str TEXT, 0..48 bytes | Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library. |
-| 5 | `total` | vu | Bytes in the whole file, 0..524288; 0 in a GET. LIVE with 0: there is no airport. |
+| 5 | `total` | vu | Bytes in the whole file, 0..1048576; 0 in a GET. LIVE with 0: there is no airport. |
 | 6 | `offset` | vu | Where `data` goes: the pieces come in order, without gaps. 0 in a GET. |
 | 7 | `data` | bytes, 0..7168 | The piece; `offset` and its length are at most `total` together. |
 
-Example (`messages/72-sweatbox-file.txt`, fixture `sweatbox-put`): The first piece of an airport on its way to the library.
+Example (`messages/72-sweatbox-file.txt`, fixture `sweatbox-put`): The first piece of an airport on its way to the library, here in TWRTrainer's format.
 
 ```text
 hex 72 0a 01 01 04 45 49 44 57 80 20 00 2f 5b 49 4e 46 4f 5d 0d 0a 69 63 61

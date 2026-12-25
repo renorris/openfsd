@@ -8,7 +8,12 @@
  *
  * No I/O, no threads: feed it every V2C_EV_MESSAGE and V2C_EV_ONLINE/OFFLINE
  * of the v2c, poll it, read its fields (they are this struct's, valid until
- * the next call). After a reconnect it asks for everything again by itself.
+ * the next call). After a reconnect it asks for everything again by itself;
+ * until the answer the view shows what was, with state SBXC_UNKNOWN.
+ *
+ * The server sends these messages only to a client that set V2_CAP_SWEATBOX in
+ * v2c_config.caps (V2C_CAPS | V2_CAP_SWEATBOX). sbxc_online wants
+ * v2c_server_caps.
  */
 #ifndef OPENFSD_CLIENT_SWEATBOX_H
 #define OPENFSD_CLIENT_SWEATBOX_H
