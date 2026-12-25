@@ -162,7 +162,8 @@ double sbxt_round(double v, int decimals)
         ip += 1.0;
         f = 0.0;
     }
-    a = ip + f / pow10[decimals];
+    /* in one division where that is exact: then it is what reading its digits gives */
+    a = ip < 9e15 / pow10[decimals] ? (ip * pow10[decimals] + f) / pow10[decimals] : ip + f / pow10[decimals];
     return v < 0 && a > 0 ? -a : a;
 }
 

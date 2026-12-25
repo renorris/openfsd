@@ -129,6 +129,37 @@ start from the openfsd client it saves them.
 - while the title says *Reconnecting*, your session is kept: aircraft fly on for 15 seconds, then stand still until
   the connection is back.
 
+## Training aircraft in a controller client
+
+On a network with a [sweatbox](sweatbox.md), EuroScope, vatSys and VRC have a window for it: an instructor opens
+airports and scenarios and tells the training aircraft what to do, without another program. The entry
+**openfsd sweatbox...** opens it:
+
+| Client | Where the entry is |
+|---|---|
+| EuroScope | right-click the title bar of the main window, or press Alt+Space |
+| vatSys | at the end of the menu bar |
+| VRC | at the end of the menu bar |
+
+The entry is there while you are connected to a server that has a sweatbox, also when it is switched off or your account may
+not use it: the window says so. If you may use it, or switch it on, a message in the client tells you about it once.
+
+From top to bottom the window has:
+
+- **the state of the sweatbox**, with *Turn on* and *Turn off* for administrators, and *Keep on top*;
+- **the sessions**: join one, open a new one, leave or close yours, pause it and go on, 30 seconds back or ahead;
+- **the files**: load an airport or a scenario from the server, or upload one from this computer (`.airport.json`, `.apt`,
+  `.scenario.json`, `.air`, up to 1 MB). What the server found wrong in a file is in the conversation. The small arrow
+  saves a file on this computer or deletes it from the server. *Save...* and *Resume* are for whole sessions;
+- **the aircraft**, with what each one does and what it was told. Click a heading to sort;
+- **buttons for the chosen aircraft**, those that fit what it is doing now. A click with the right mouse button on an
+  aircraft has the same;
+- **the conversation**, and a line for [commands](sweatbox.md#commands). It offers what can come next: Tab takes it,
+  and the arrow keys bring back earlier lines. A command is for the chosen aircraft unless you name another one.
+
+The window can stay open beside the client while you work, and comes back where it was. It closes with the client.
+Commands as text, on the session's frequency or in a private message, work too ([ways in](sweatbox.md#ways-in)).
+
 ## The launch contract
 
 The openfsd client knows nothing about a client's inside, and an adapter nothing about the launcher.
@@ -272,6 +303,11 @@ earth or axes differ from the network's, or it runs slower or faster than the cl
 Say both again for every login: a new session starts without what was said in the last one. They can be
 given before `oa_connect`.
 
+A client that has a window for the server's [sweatbox](sweatbox.md) says so once with `oa_sweatbox_enable`; without
+that, nothing about it is sent. The window then asks for what it shows, from any thread and as often as it likes:
+`oa_sweatbox_status` has a number for each list that changes with it, and the others copy the sessions, aircraft,
+files and lines of the conversation, or send a command or a file.
+
 ### Building it
 
 | Command | Result |
@@ -368,6 +404,13 @@ pointer hooked at run time in memory of the client's own is not looked at.
 
 A change to a window that does not fit what is found there is logged and skipped.
 
+### The sweatbox's window
+
+[`sweatbox.h`](../adapters/native/sweatbox.h) is a complete window for
+[training aircraft](#training-aircraft-in-a-controller-client). A client's own part says that it wants it and which of
+the client's menus gets the entry. The window runs on a thread of its own and touches nothing of the client, so the
+client goes on while a file dialog is open. A fault in it closes this window and nothing else.
+
 ### Building and testing one
 
 A client's own part is a directory `ID/native/` with an `adapter.conf`, a `product.c` (the supported builds and
@@ -427,6 +470,9 @@ adapters/managed/ci.sh        # build it and run what can be tested without Wind
 
 The rest needs Windows: copy `build/managed/ci` there and run `run-windows.ps1` in it.
 
+`host.Sweatbox` is the [sweatbox's window](#the-sweatboxs-window) again, with the same rules, for a client with a
+`ToolStrip` for a menu bar. A change to one of the two belongs in the other.
+
 ## Testing
 
 - `adapter-probe` is another pilot or controller for a test
@@ -434,5 +480,8 @@ The rest needs Windows: copy `build/managed/ci` there and run `run-windows.ps1` 
 - `make clients-check` runs the openfsd client's side of the contract against
   `tests/gui/fake-adapter.sh`, an adapter with no client behind it: a flight, a
   refused account, an adapter that refuses at once, and one that fails without a word.
+- `tests/adapter/sweatbox-pack.sh DIR` builds what it takes to try the sweatbox's windows on a Windows desktop.
+  `sweatbox.ps1` there opens them in the sample clients, presses their buttons, also with a server of its own on
+  127.0.0.1, and takes pictures.
 - `tests/gui/windows.ps1` goes the whole way on a Windows desktop, from the installer to an open
   client ([client.md](client.md#tests)).

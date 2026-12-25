@@ -394,7 +394,10 @@ static void rec_ac(io *f, ac *c, const net *g, char flies[8], double way_len[1],
     f_int(f, "stand", &c->at_park, -1, ns - 1);
     f_int(f, "lineup", &c->line_up, 0, 1);
     f_int(f, "nostop", &c->no_stop, 0, 1);
-    f_u32(f, "pass", &c->pass, ID_MAX);
+    f_u32(f, "pass", &c->pass[0], ID_MAX);
+    f_u32(f, "pass2", &c->pass[1], ID_MAX);
+    f_u32(f, "pass3", &c->pass[2], ID_MAX);
+    f_u32(f, "pass4", &c->pass[3], ID_MAX);
     f_u32(f, "behind", &c->behind, ID_MAX);
     f_dbl(f, "gap", &c->gap_s, -1.0, FAR_OUT);
     f_dbl(f, "wait", &c->wait_s, 0.0, 1e9);
@@ -887,7 +890,8 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
         ac *c = &t->st.a[i];
         c->pub.id += shift;
         c->behind += c->behind != 0 ? shift : 0;
-        c->pass += c->pass != 0 ? shift : 0;
+        for (k = 0; k < PASS_MAX; k++)
+            c->pass[k] += c->pass[k] != 0 ? shift : 0;
         if (s->cfg.callsign_free != NULL && !s->cfg.callsign_free(s->cfg.ud, c->pub.callsign)) {
             for (k = 0; k < s->st.n && strcmp(s->st.a[k].pub.callsign, c->pub.callsign) != 0; k++)
                 ;

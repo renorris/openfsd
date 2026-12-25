@@ -248,7 +248,8 @@ static int do_pass(call *k)
         return no(k, "Not taxiing.");
     if (c->behind == 0)
         return no(k, "Nobody is in the way.");
-    c->pass = c->behind;
+    memmove(c->pass + 1, c->pass, sizeof c->pass - sizeof c->pass[0]);
+    c->pass[0] = c->behind;
     c->behind = 0;
     c->gap_s = -1.0;
     return 0;
