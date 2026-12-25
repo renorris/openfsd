@@ -1036,7 +1036,7 @@ void ac_refresh(sbx_sim *s, ac *c)
     }
     copy_str(c->pub.runway, sizeof c->pub.runway, c->rw_surf >= 0 ? rw_name(&s->g, c->rw_surf, c->rw_end) : "");
     c->pub.hold_short[0] = '\0';
-    if (h >= 0 && !(c->way->hold[h].flags & H_CLEAR))
+    if (c->pub.st == SBX_ST_HOLD_SHORT && h >= 0 && !(c->way->hold[h].flags & H_CLEAR))
         copy_str(c->pub.hold_short, sizeof c->pub.hold_short, c->way->hold[h].name);
     else if (c->pub.st == SBX_ST_STOPPED && c->lahso >= 0)
         copy_str(c->pub.hold_short, sizeof c->pub.hold_short, rw_name(&s->g, c->lahso, 0));
