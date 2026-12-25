@@ -117,8 +117,7 @@ typedef struct {
     struct {
         float x, y; /* the top left corner */
     } place[SBV_PLACES];
-    int group;    /* not 0: all labels of this group are shown, or none (they need the same prio) */
-    int instead;  /* not 0: only shown when that group is not */
+    int fixed;    /* not 0: at its first place whatever is there; the others go around it (give it the highest prio) */
     int slot;     /* out: which one, or -1: no room */
 } sbv_label;
 typedef struct {

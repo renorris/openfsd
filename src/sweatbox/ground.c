@@ -92,7 +92,7 @@ void ground_drive(sbx_sim *s, ac *c, way *w)
     c->pass = 0;
     c->wait_s = 0.0;
     c->told_stuck = 0;
-    if (w->dep_surf >= 0) {
+    if (w->req.rw_surf < 0) { /* else it is still about the runway it has landed on */
         c->rw_surf = w->dep_surf;
         c->rw_end = w->dep_end;
     }
@@ -258,12 +258,15 @@ static void way_ended(sbx_sim *s, ac *c)
     } else if (w->park >= 0) {
         ground_parked(s, c, w->park);
     } else if (w->dep_surf >= 0) {
+        c->rw_surf = w->dep_surf;
+        c->rw_end = w->dep_end;
         ground_no_way(c);
         c->surf = c->rw_surf;
         c->line_up = 0;
         c->pub.st = SBX_ST_POSITION;
     } else {
         ground_no_way(c);
+        c->rw_surf = c->rw_end = -1;
         c->pub.st = SBX_ST_HOLD;
         sim_report(s, c, "Holding at the end of %s.", surf_name(s, c->surf));
     }
@@ -291,6 +294,8 @@ static void drive_step(sbx_sim *s, ac *c)
     if (c->pub.cleared_takeoff && w->dep_surf >= 0 && rw_view(&s->g, w->dep_surf, w->dep_end, &rv) == 0 && c->s > w->back &&
         fabs(sbx_angle(c->pub.hdg, rv.course)) < 1.5 && fabs(rw_w(&rv, c->p)) < 8.0 && (h < 0 || c->s > w->hold[h].at) &&
         w->len - c->s < 90.0 + c->t->length_ft) {
+        c->rw_surf = w->dep_surf;
+        c->rw_end = w->dep_end;
         ground_begin_roll(s, c);
         ground_step(s, c);
         return;
@@ -327,7 +332,7 @@ static void drive_step(sbx_sim *s, ac *c)
         ds = fmax(d, 0.0);
         v2 = 0.0;
     }
-    c->s += ds;
+    c->s = fmin(c->s + ds, w->len);
     way_at(w, c->s, &c->wi, &q);
     /* what is left of having been beside the way */
     most = sqrt(c->off.x * c->off.x + c->off.y * c->off.y);
@@ -360,6 +365,14 @@ static void drive_step(sbx_sim *s, ac *c)
         c->held &= ~(1u << k);
         if (w->hold[k].flags & H_CLEAR)
             say_clear(s, c, w->req.rw_surf, w->req.rw_end);
+    }
+    if (w->req.kind == W_TAXI && w->req.rw_surf >= 0 && c->s > w->s_off) { /* done with the runway it has landed on */
+        for (k = 0; k < w->nhold && !((w->hold[k].flags & H_CLEAR) && (c->held & (1u << k))); k++)
+            ;
+        if (k == w->nhold) {
+            c->rw_surf = w->dep_surf;
+            c->rw_end = w->dep_end;
+        }
     }
     if (c->s >= w->len - 0.05 && v2 < STILL) {
         way_ended(s, c);
@@ -409,7 +422,9 @@ static void drive_step(sbx_sim *s, ac *c)
 /* One step along the runway, kept near its middle. */
 static void roll(ac *c, const rwview *rv, double v, double v2)
 {
-    double ds = (v + v2) * 0.5 * DT, w = rw_w(rv, c->p), h, off, most;
+    double ds, w = rw_w(rv, c->p), h, off, most;
+    v2 = fmax(v2, 0.0);
+    ds = (v + v2) * 0.5 * DT;
     off = clampd(-w / fmax(v * 3.0, 60.0) / RAD, -4.0, 4.0);
     h = sbx_angle(c->pub.hdg, sbx_norm360(rv->course + off));
     most = fmin(3.0 * DT, ds / (0.45 * turn_radius_ft(c->t)) / RAD);

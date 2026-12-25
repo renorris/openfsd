@@ -629,9 +629,8 @@ static int is_free(const sbv_placer *p, const sbv_rect *view, float x, float y, 
     return 1;
 }
 
-/* All labels in their order; those of group `dead` are left out. The group of
- * which one had no room, 0 when none failed, or -1 (no memory). */
-static int place_all(sbv_placer *p, sbv_label *l, size_t n, const sbv_rect *view, const sbv_rect *keep, size_t nkeep, int dead)
+/* All labels in their order. 0, or -1 (no memory). */
+static int place_all(sbv_placer *p, sbv_label *l, size_t n, const sbv_rect *view, const sbv_rect *keep, size_t nkeep)
 {
     size_t i;
     memset(p->head, 0xff, sizeof p->head);
@@ -641,10 +640,7 @@ static int place_all(sbv_placer *p, sbv_label *l, size_t n, const sbv_rect *view
             return -1;
     for (i = 0; i < n; i++) {
         sbv_label *a = &l[p->order[i]];
-        int was = slot_before(p, a->key), k, got = -1;
-        a->slot = -1;
-        if ((dead != 0 && a->group == dead) || (a->instead != 0 && a->instead != dead))
-            continue;
+        int was = slot_before(p, a->key), k, got = a->fixed ? 0 : -1;
         for (k = -1; k < a->nplace && got < 0; k++) {
             int s = k < 0 ? was : k;
             float m = k < 0 ? 0.0f : ROOM, x, y;
@@ -665,8 +661,7 @@ static int place_all(sbv_placer *p, sbv_label *l, size_t n, const sbv_rect *view
             r.h = a->h;
             if (take(p, view, &r) != 0)
                 return -1;
-        } else if (a->group != 0)
-            return a->group;
+        }
         a->slot = got;
     }
     return 0;
@@ -694,9 +689,7 @@ void sbv_place(sbv_placer *p, sbv_label *l, size_t n, sbv_rect view, const sbv_r
             p->order[i - 1u] = t;
             sift(p->order, i - 1u, 0, l);
         }
-        bad = place_all(p, l, n, &view, keep, nkeep, 0);
-        if (bad > 0) /* a group that did not fit: again without it (there is one) */
-            bad = place_all(p, l, n, &view, keep, nkeep, bad);
+        bad = place_all(p, l, n, &view, keep, nkeep);
     }
     v = p->seen;
     if (bad || grow(&v, &p->cap, n, sizeof *p->seen) != 0) {

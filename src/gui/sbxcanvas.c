@@ -18,6 +18,8 @@
 #define RUNWAY_FT 150.0   /* widths of an airport that does not say */
 #define TAXIWAY_FT 75.0
 #define RUNWAY_PRIO 40
+#define SMALL_AIRPORT 200.0 /* units on the screen: only below it an airport shows its name for want of room */
+#define LOD_MARKS 0.045    /* edges and centre lines of runways, wide and narrow ones alike */
 #define GAP 5.0f          /* between a symbol and its name: more than sbv_place keeps free around a new one */
 #define NOWHERE -1e9f     /* a place that cannot be had */
 #define EDGE 60.0         /* what is drawn around the view: symbols reach into it */
@@ -173,7 +175,8 @@ struct sbc {
     vec shown;             /* shown: tags as drawn last */
     vec keep;              /* sbv_rect: what labels do not cover */
     vec strip;             /* strip: runways, no place for other names */
-    sbv_placer placer;
+    sbv_placer placer, numbers; /* the runways' numbers have their own: nothing else counts for them */
+    size_t num_at, num_n;  /* which of lab they are */
     sbc_stats stat;
 };
 
@@ -216,6 +219,7 @@ sbc *sbc_new(void)
     dub.lon = -6.27;
     sbv_plane_at(&c->plane, dub);
     sbv_placer_init(&c->placer);
+    sbv_placer_init(&c->numbers);
     c->show = SBC_SHOW_ALL;
     c->v.ppf = 0.0025;
     c->v.w = 800.0f;
@@ -247,6 +251,7 @@ void sbc_free(sbc *c)
     free(c->tri.v);
     gg_free(&c->geo);
     sbv_placer_free(&c->placer);
+    sbv_placer_free(&c->numbers);
     free(c);
 }
 
@@ -1126,7 +1131,7 @@ static void draw_runway(sbc *c, const surf *s, int index)
     if (s->mark)
         sbc_band(c, SBC_LINES, p, s->n, s->width + 6.0 / ppf, 4.0f, pave_col);
     sbc_band(c, SBC_LINES, p, s->n, s->width, 2.0f, C_RUNWAY);
-    if (s->width * ppf > 7.0) { /* edges and centre line */
+    if (ppf > LOD_MARKS && s->width * ppf > 3.0) { /* edges and centre line */
         for (e = -1; e <= 1; e += 2) {
             sbv_xy q[2];
             for (i = 0; i + 1u < s->n; i++) {
@@ -1144,7 +1149,7 @@ static void draw_runway(sbc *c, const surf *s, int index)
         double moved = s->displaced[e] > 0 && s->displaced[e] < s->length ? s->displaced[e] : 0.0;
         sbv_xy end = e ? p[s->n - 1u] : p[0], thr = along(c, s, e ? s->length - moved : moved, NULL), q[4];
         dir = e ? plane_dir(p[s->n - 1u], p[s->n - 2u]) : plane_dir(p[0], p[1]);
-        if (s->width * ppf > 7.0) {
+        if (ppf > LOD_MARKS && s->width * ppf > 3.0) {
             double k;
             q[0] = off(thr, dir, 0.0, -half);
             q[1] = off(thr, dir, 0.0, half);
@@ -1170,21 +1175,20 @@ static void draw_runway(sbc *c, const surf *s, int index)
         if (ppf > LOD_PAINT && in_view(c, off(thr, dir, 230.0, 0.0)))
             paint(c, off(thr, dir, 210.0, 0.0), dir, name);
         if ((c->show & SBC_SHOW_NAMES) && c->longest * ppf > 26.0 && name[0] != '\0' && in_view(c, end)) {
-            spot o[5]; /* before the end, then beside it */
+            spot o[9]; /* before the end, then beside it, then farther out */
             float sn = (float)sin(dir * RAD), cs = (float)cos(dir * RAD);
-            sbv_label *l;
-            for (i = 0; i < 5; i++) {
-                static const float by[5][2] = {{-1, 0}, {-1, 1.2f}, {-1, -1.2f}, {0, 1.5f}, {0, -1.5f}}; /* ahead, right */
+            for (i = 0; i < 9; i++) {
+                static const float by[9][2] = {{-1, 0}, {-1, 1.2f}, {-1, -1.2f}, {0, 1.5f}, {0, -1.5f}, /* ahead, right */
+                                               {-3.4f, 0}, {-5.8f, 0}, {0, 4.2f}, {0, -4.2f}};
                 float x = by[i][0] * sn + by[i][1] * cs, y = -by[i][0] * cs + by[i][1] * sn;
                 o[i].dx = x * GAP;
                 o[i].dy = y * GAP;
                 o[i].x = x;
                 o[i].y = y;
             }
-            l = own_label(c, 1ull << 40 | (uint64_t)index << 8 | (uint64_t)e, RUNWAY_PRIO, end, name, c->f->bold, C_RUNWAY_NAME,
-                          C_RUNWAY_BACK, o, 5);
-            if (l != NULL)
-                l->group = c->whole ? 1 : 0;
+            if (own_label(c, 1ull << 40 | (uint64_t)index << 8 | (uint64_t)e, RUNWAY_PRIO, end, name, c->f->bold, C_RUNWAY_NAME,
+                          C_RUNWAY_BACK, o, 9) != NULL)
+                c->num_n++;
         }
     }
 }
@@ -1444,13 +1448,11 @@ static void draw_coast(sbc *c)
     }
 }
 
-/* Where the runways are on the screen, and whether all of the airport is seen:
- * then every runway shows its numbers, or none does and the airport its name. */
+/* Where the runways are on the screen, and whether all of the airport is seen. */
 static void runways_for_names(sbc *c)
 {
     double ppf = c->v.ppf;
     size_t i, k;
-    sbv_xy m;
     c->longest = 0.0;
     c->whole = c->all.x0 > c->seen.x0 && c->all.x1 < c->seen.x1 && c->all.y0 > c->seen.y0 && c->all.y1 < c->seen.y1;
     for (i = 0; i < c->s.n; i++) {
@@ -1472,16 +1474,76 @@ static void runways_for_names(sbc *c)
             c->strip.n++;
         }
     }
-    if (c->whole && (c->show & SBC_SHOW_NAMES) && (c->show & SBC_SHOW_RUNWAYS)) {
+}
+
+/* The scale in the lower left corner. */
+static struct nk_rect scale_at(const sbc *c) { return nk_rect(c->area.x + 8.0f, c->area.y + c->area.h - 34.0f, 146.0f, 28.0f); }
+
+/* Labels of the map itself, lab[at..at + n): each gets its place, and stays
+ * there. First clear of stands and holds, then only of what is in front of the
+ * map, then of the scale, then only of each other. Returns how many have none. */
+static size_t fix_labels(sbc *c, sbv_placer *p, size_t at, size_t n)
+{
+    size_t i, none = 0, first;
+    sbv_rect view;
+    int tier;
+    view.x = c->area.x + 2.0f;
+    view.y = c->area.y + 2.0f;
+    view.w = c->area.w - 4.0f;
+    view.h = c->area.h - 4.0f;
+    first = c->keep.n;
+    for (i = 0; i < (size_t)c->nblock; i++)
+        sbc_avoid(c, c->block[i]);
+    sbc_avoid(c, scale_at(c));
+    for (tier = 0; tier < 4; tier++) {
+        sbv_label *l = (sbv_label *)c->lab.v + at;
+        const sbv_rect *keep = c->keep.v;
+        size_t from = tier == 0 ? 0 : tier == 1 ? first : tier == 2 && c->keep.n > 0 ? c->keep.n - 1u : c->keep.n;
+        p->nseen = 0; /* the best place that is free now, not the last one: only the view changes it */
+        sbv_place(p, l, n, view, keep != NULL ? keep + from : NULL, c->keep.n - from);
+        for (i = 0, none = 0; i < n; i++) {
+            if (l[i].slot < 0) {
+                none++;
+                continue;
+            }
+            l[i].place[0] = l[i].place[l[i].slot];
+            l[i].nplace = l[i].fixed = 1;
+            l[i].prio = 100000;
+        }
+        if (none == 0)
+            break;
+    }
+    c->keep.n = first;
+    return none;
+}
+
+/* The runways' numbers belong to the map, as the pavement does: where they are
+ * comes from the airport and the view alone, aircraft pass over them and tags go
+ * around. An airport so small that they have no room beside each other has its name. */
+static void number_runways(sbc *c)
+{
+    size_t none, i;
+    if (c->num_n == 0)
+        return;
+    none = fix_labels(c, &c->numbers, c->num_at, c->num_n);
+    if (none > 0 && c->whole && fmax(c->all.x1 - c->all.x0, c->all.y1 - c->all.y0) * c->v.ppf < SMALL_AIRPORT) {
         spot o[4];
-        sbv_label *l;
+        sbv_xy m;
+        double ppf = c->v.ppf;
+        for (i = 0; i < c->num_n; i++)
+            ((sbv_label *)c->lab.v)[c->num_at + i].nplace = ((sbv_label *)c->lab.v)[c->num_at + i].fixed = 0;
         m.x = (c->all.x0 + c->all.x1) / 2.0;
         m.y = (c->all.y0 + c->all.y1) / 2.0;
         around(o, (float)((c->all.x1 - c->all.x0) * ppf / 2.0), (float)((c->all.y1 - c->all.y0) * ppf / 2.0));
-        l = own_label(c, 5ull << 40, RUNWAY_PRIO + 1, m, c->icao, c->f->bold, C_RUNWAY_NAME, C_NAME_BACK, o, 4);
-        if (l != NULL)
-            l->instead = 1;
+        c->num_at = c->lab.n;
+        c->num_n = own_label(c, 5ull << 40, RUNWAY_PRIO, m, c->icao, c->f->bold, C_RUNWAY_NAME, C_NAME_BACK, o, 4) != NULL;
+        if (c->num_n == 0)
+            return;
+        (void)fix_labels(c, &c->numbers, c->num_at, 1);
     }
+    for (i = 0; i < c->num_n; i++) /* its end is just outside of the view */
+        if (((sbv_label *)c->lab.v)[c->num_at + i].slot < 0)
+            ((sbv_label *)c->lab.v)[c->num_at + i].nplace = 0;
 }
 
 static void draw_airport(sbc *c)
@@ -1525,6 +1587,8 @@ static void draw_airport(sbc *c)
                 if (pass == 1 && (c->show & SBC_SHOW_NAMES) && ppf > LOD_TAXI_NAME)
                     taxi_names(c, s, (int)i);
             }
+    c->num_at = c->lab.n;
+    c->num_n = 0;
     if (c->show & SBC_SHOW_RUNWAYS)
         for (i = 0; i < c->s.n; i++)
             if (SURF(c)[i].kind == SBX_RUNWAY)
@@ -1539,6 +1603,7 @@ static void draw_airport(sbc *c)
                 sbc_symbol(c, SBC_LINES, PT(c)[SURF(c)[i].first + k], SBC_SQUARE, ppf > 0.05 ? 2.5f : 1.5f, 0.0f,
                            mark_col(SURF(c)[i].mark, C_CENTRE));
     }
+    number_runways(c);
 }
 
 /* ---- what is under the mouse ---------------------------------------------------------- */
@@ -1674,13 +1739,39 @@ uint64_t sbc_tag_at(const sbc *c, float x, float y)
 
 static float held_in(float v, float lo, float hi) { return v > hi ? (hi > lo ? hi : lo) : v < lo ? lo : v; }
 
+/* A tag that must be seen, with no free place: over other names if it has to
+ * be, but not over a runway's number. */
+static struct nk_rect squeezed_in(const sbc *c, size_t at, const sbv_rect *view)
+{
+    const sbv_label *l = c->lab.v, *a = &l[at];
+    const tag *t = (const tag *)c->tags.v + at;
+    struct nk_rect best = nk_rect(a->place[0].x, a->place[0].y, a->w, a->h);
+    int far_out, k;
+    size_t i;
+    for (far_out = 0; far_out < 8; far_out++)
+        for (k = 0; k < a->nplace; k++) {
+            float dx = a->place[k].x + a->w / 2.0f - t->x, dy = a->place[k].y + a->h / 2.0f - t->y, d = hypotf(dx, dy),
+                  by = d > 1.0f ? 14.0f * (float)far_out / d : 0.0f;
+            struct nk_rect r = nk_rect(a->place[k].x + dx * by, a->place[k].y + dy * by, a->w, a->h);
+            if (r.x < view->x || r.y < view->y || r.x + r.w > view->x + view->w || r.y + r.h > view->y + view->h)
+                continue;
+            for (i = c->num_at; i < c->num_at + c->num_n && i < c->lab.n; i++)
+                if (l[i].fixed && r.x < l[i].place[0].x + l[i].w && r.x + r.w > l[i].place[0].x && r.y < l[i].place[0].y + l[i].h &&
+                    r.y + r.h > l[i].place[0].y)
+                    break;
+            if (i >= c->num_at + c->num_n || i >= c->lab.n)
+                return r;
+        }
+    return best;
+}
+
 static void place_labels(sbc *c, const sbv_rect *keep, size_t nkeep)
 {
     sbv_label *l = c->lab.v;
     const tag *t = c->tags.v;
     sbv_rect view;
     size_t i;
-    int k, pass;
+    int k, pass, layer;
     view.x = c->area.x + 2.0f;
     view.y = c->area.y + 2.0f;
     view.w = c->area.w - 4.0f;
@@ -1694,10 +1785,11 @@ static void place_labels(sbc *c, const sbv_rect *keep, size_t nkeep)
             float y;
             if ((t[i].must != 0) != pass || (l[i].slot < 0 && !t[i].must))
                 continue;
-            k = l[i].slot < 0 ? 0 : l[i].slot;
-            r = nk_rect(l[i].place[k].x, l[i].place[k].y, l[i].w, l[i].h);
+            r = l[i].slot < 0 ? squeezed_in(c, i, &view)
+                              : nk_rect(l[i].place[l[i].slot].x, l[i].place[l[i].slot].y, l[i].w, l[i].h);
             r.x = snap(c, held_in(r.x, view.x, view.x + view.w - r.w));
             r.y = snap(c, held_in(r.y, view.y, view.y + view.h - r.h));
+            layer = l[i].fixed ? SBC_LINES : SBC_NAMES; /* aircraft pass over the runways' numbers */
             if (t[i].leader) {
                 float ex = held_in(t[i].x, r.x, r.x + r.w), ey = held_in(t[i].y, r.y + 2.0f, r.y + r.h - 2.0f),
                       dx = ex - t[i].x, dy = ey - t[i].y, d = hypotf(dx, dy), in = t[i].gap * 0.75f;
@@ -1709,10 +1801,10 @@ static void place_labels(sbc *c, const sbv_rect *keep, size_t nkeep)
                 }
             }
             if (t[i].edge.a) {
-                sbc_fill(c, SBC_NAMES, nk_rect(r.x - 1.0f, r.y - 1.0f, r.w + 2.0f, r.h + 2.0f), 4.0f, t[i].edge);
+                sbc_fill(c, layer, nk_rect(r.x - 1.0f, r.y - 1.0f, r.w + 2.0f, r.h + 2.0f), 4.0f, t[i].edge);
             }
             if (t[i].back.a)
-                sbc_fill(c, SBC_NAMES, r, 3.0f, t[i].back);
+                sbc_fill(c, layer, r, 3.0f, t[i].back);
             y = r.y + (t[i].nline > 1 || t[i].key < OWN ? 2.0f : 1.0f);
             for (k = 0; k < t[i].nline; k++) {
                 size_t at = t[i].text[k], n = strlen((const char *)c->text.v + at), first = c->dp.n;
@@ -1726,7 +1818,7 @@ static void place_labels(sbc *c, const sbv_rect *keep, size_t nkeep)
                 if (put_pt(c, snap(c, t[i].key < OWN ? r.x + 4.0f : r.x + (r.w - w) / 2.0f), snap(c, y)) != 0 ||
                     put_pt(c, w, t[i].font->height) != 0)
                     return;
-                it = add_item(c, SBC_NAMES, I_TEXT, t[i].col[k]);
+                it = add_item(c, layer, I_TEXT, t[i].col[k]);
                 if (it == NULL)
                     return;
                 it->font = t[i].font;
@@ -1860,7 +1952,7 @@ void sbc_begin(sbc *c, struct nk_context *ctx, struct nk_rect area, const gui_fo
         c->asked = 0;
     }
     c->area = area;
-    c->it.n = c->dp.n = c->text.n = c->lab.n = c->tags.n = c->keep.n = c->strip.n = 0;
+    c->it.n = c->dp.n = c->text.n = c->lab.n = c->tags.n = c->keep.n = c->strip.n = c->num_at = c->num_n = 0;
     memset(&c->stat, 0, sizeof c->stat);
     for (i = 0; i < SBC_LAYERS; i++)
         c->head[i] = c->tail[i] = -1;
@@ -1892,8 +1984,9 @@ void sbc_end(sbc *c)
     int i;
     for (i = 0; i < c->nblock; i++)
         sbc_avoid(c, c->block[i]);
-    sbc_avoid(c, nk_rect(x - 6.0f, y - 20.0f, 146.0f, 28.0f));
+    sbc_avoid(c, scale_at(c));
     place_labels(c, c->keep.v, c->keep.n);
+    sbc_fill(c, SBC_TOP, nk_rect(x - 6.0f, y - 20.0f, w + 12.0f, 26.0f), 4.0f, nk_rgba(12, 16, 22, 200));
     first = c->dp.n;
     if (put_pt(c, x, y - 5.0f) == 0 && put_pt(c, x, y) == 0 && put_pt(c, x + w, y) == 0 && put_pt(c, x + w, y - 5.0f) == 0)
         points_item(c, SBC_TOP, I_LINE, first, 1.5f, GW_DIM);
