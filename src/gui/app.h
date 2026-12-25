@@ -2,8 +2,8 @@
 /* SPDX-License-Identifier: MIT */
 
 /* openfsd-client's kinds of process (docs/client.md): the launcher
- * (launcher.c), a map window (mapwin.c), the sweatbox window (sbxwin.c) and
- * the sign-in check (signin.c).
+ * (launcher.c), a map window (mapwin.c), the sweatbox window (sbxwin.c), the
+ * sweatbox terminal (sbxcli.c) and the sign-in check (signin.c).
  * main.c reads the command line into gopts and runs one of them. The
  * launcher starts the others as processes of their own: this binary with
  * --map, --sweatbox or --sign-in, the password on stdin.
@@ -58,10 +58,13 @@ int sbxwin_run(const gopts *o);
 enum { SIGNIN_REFUSED = 1, SIGNIN_UNREACHABLE = 4 }; /* its exit codes, besides 0 and 2 (usage) */
 int signin_run(const gopts *o);
 int look_run(const gopts *o); /* 0, or SIGNIN_UNREACHABLE */
+/* The sweatbox terminal (sbxcli.c): what follows --sweatbox-cli, which it reads itself. */
+int sbxcli_run(int n, char **arg);
 /* Leave a request for the launcher that runs on dir. 0 or -1. */
 int app_forward(const char *dir, const greq *r);
 
 /* Shared by both. */
+int app_default_dir(char *out, size_t cap); /* the settings directory without --config: 0 or -1 */
 void app_copy(char *dst, size_t cap, const char *src);
 int app_write_file(const char *path, const buf *b);
 /* The log on stderr unless quiet, keeping the time of day and dropping the

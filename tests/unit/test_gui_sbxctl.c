@@ -258,6 +258,17 @@ static void test_split(void)
     T_EQ_STR(cmd, "p");
     T_ASSERT(!sct_for_aircraft(cmd));
     T_EQ_INT(sct_next(&at, to, cmd, sizeof cmd, err, sizeof err), 0);
+    { /* one that does not fit is not left out without a word */
+        static char big[V2_SBX_LINE_MAX + 40];
+        memset(big, 'x', sizeof big - 1u);
+        memcpy(big, "p; remarks ", 11);
+        at = big;
+        T_EQ_INT(sct_next(&at, to, cmd, sizeof cmd, err, sizeof err), 1);
+        T_EQ_INT(sct_next(&at, to, cmd, sizeof cmd, err, sizeof err), -1);
+        T_EQ_STR(err, "That is too long.");
+        at = " ;; p";
+        T_EQ_INT(sct_next(&at, to, cmd, sizeof cmd, err, sizeof err), 1);
+    }
     to[0] = '\0';
     at = "in 30 cto";
     T_EQ_INT(sct_next(&at, to, cmd, sizeof cmd, err, sizeof err), -1);

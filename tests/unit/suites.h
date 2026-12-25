@@ -62,6 +62,7 @@
     X(gui_sbxctl)   \
     X(gui_sbxroute) \
     X(gui_filelist) \
+    X(gui_sbxterm) \
     X(gui_aptedit)  \
     X(gui_airedit)  \
     X(gui_icon)     \
