@@ -1,0 +1,1014 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The sweatbox window's frame: tab bar, status line, dialogs, files, settings
+ * and the operator's session (sbxwin.h). No window or OpenGL code. */
+#include "gui/sbxwin.h"
+
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/thread.h"
+#include "gui/platform.h"
+#include "sweatbox/native.h"
+
+#define BAR_H 38.0f
+#define STATUS_H 25.0f
+#define SAY_S 8.0       /* a note stays this long */
+#define SAY_ERROR_S 20.0
+#define FRESH_S 0.25    /* a question that just appeared does not take a click meant for something else */
+#define CONF_MAX 96
+#define CONF_BYTES (256u * 1024u)
+
+typedef struct {
+    char key[32];
+    char *value;
+} conf;
+
+struct sbw {
+    sbw_host h;
+    sbw_link l;
+    sbxc *x;
+    int tab;
+    void *t[SBW_TABS];
+    filebox *fb;
+    /* the question */
+    int asking;
+    char q_title[120], q_text[400], q_answer[3][32];
+    int q_n, q_danger;
+    void (*q_done)(void *ud, int answer);
+    void *q_ud;
+    double modal_at;      /* when the question or dialog came up; < 0: in this frame */
+    int help;
+    /* the status line */
+    int say_level;
+    char say[300];
+    double say_at;
+    int say_new;
+    double now;
+    /* settings */
+    char conf_path[1100];
+    conf c[CONF_MAX];
+    int nc;
+    int conf_dirty;
+    double conf_at;
+    /* closing */
+    int closing, closing_tab, closed;
+    /* airports */
+    const sbx_apt *apt[SBW_APTS];
+    uint32_t apt_gen[SBW_APTS];
+    sbx_apt session_apt;
+    int have_session_apt;
+    uint32_t seen_airport;
+    double watch_lat, watch_lon, watch_nm;
+    unsigned long long changes;
+    uint32_t seen_gen;
+    /* text fields */
+    int focus, focus_select; /* to give the keyboard to, -1 nothing */
+    int focused;
+    unsigned char drawn[256];
+};
+
+static const sbw_tab *const tabs[SBW_TABS] = {&sbx_tab_control, &sbx_tab_scenario, &sbx_tab_airport};
+
+/* ---- settings ------------------------------------------------------------------------- */
+
+const char *sbw_conf(const sbw *w, const char *key)
+{
+    int i;
+    for (i = 0; i < w->nc; i++)
+        if (strcmp(w->c[i].key, key) == 0)
+            return w->c[i].value;
+    return "";
+}
+
+void sbw_conf_set(sbw *w, const char *key, const char *value)
+{
+    size_t n = strcspn(value, "\r\n");
+    char *v;
+    int i;
+    if (strcmp(sbw_conf(w, key), value) == 0 || strlen(key) >= sizeof w->c[0].key || n > 2000u)
+        return;
+    for (i = 0; i < w->nc && strcmp(w->c[i].key, key) != 0; i++)
+        ;
+    if (i == CONF_MAX || (v = malloc(n + 1u)) == NULL)
+        return;
+    memcpy(v, value, n);
+    v[n] = '\0';
+    if (i == w->nc) {
+        gw_copy(w->c[i].key, sizeof w->c[i].key, key);
+        w->nc++;
+    } else
+        free(w->c[i].value);
+    w->c[i].value = v;
+    w->conf_dirty = 1;
+}
+
+static int read_file(const char *path, buf *out)
+{
+    FILE *f = plat_fopen(path, "rb");
+    char b[16384];
+    size_t n;
+    int bad;
+    if (f == NULL)
+        return -1;
+    while ((n = fread(b, 1, sizeof b, f)) > 0)
+        buf_put(out, b, n);
+    bad = ferror(f) != 0 || out->err;
+    fclose(f);
+    return bad ? -1 : 0;
+}
+
+/* All of it or nothing: beside it first, then in its place. */
+static int write_file(const char *path, const char *data, size_t n)
+{
+    char tmp[FL_PATH + 8];
+    FILE *f;
+    int bad;
+    size_t k = strlen(path);
+    if (k + 5u > sizeof tmp)
+        return -1;
+    memcpy(tmp, path, k);
+    memcpy(tmp + k, ".new", 5);
+    f = plat_fopen(tmp, "wb");
+    if (f == NULL)
+        return -1;
+    bad = fwrite(data, 1, n, f) != n || fflush(f) != 0 || file_sync(f) != 0;
+    bad |= fclose(f) != 0;
+    if (bad || file_replace(tmp, path) != 0) {
+        (void)plat_remove(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+static void recents(sbw *w)
+{
+    char key[16];
+    int i;
+    for (i = 0; i < FILEBOX_RECENT; i++) {
+        gm_str s;
+        gm_str_init(&s, key, sizeof key);
+        gm_str_puts(&s, "recent.");
+        gm_str_u64(&s, (uint64_t)i);
+        sbw_conf_set(w, key, filebox_recent(w->fb, i) != NULL ? filebox_recent(w->fb, i) : "");
+    }
+    sbw_conf_set(w, "dir", filebox_dir(w->fb));
+}
+
+static void conf_load(sbw *w)
+{
+    buf b;
+    slice rest, line;
+    int i;
+    if (w->conf_path[0] == '\0')
+        return;
+    buf_init(&b, CONF_BYTES);
+    if (read_file(w->conf_path, &b) == 0) {
+        rest = slice_make(b.p, b.len);
+        while (rest.n > 0) {
+            char key[32], value[2001];
+            const char *nl = memchr(rest.p, '\n', rest.n), *eq;
+            line = slice_make(rest.p, nl != NULL ? (size_t)(nl - rest.p) : rest.n);
+            rest = slice_make(rest.p + line.n + (nl != NULL), rest.n - line.n - (nl != NULL));
+            eq = memchr(line.p, '=', line.n);
+            if (eq == NULL || (size_t)(eq - line.p) >= sizeof key || line.n - (size_t)(eq - line.p) > 2000u)
+                continue;
+            memcpy(key, line.p, (size_t)(eq - line.p));
+            key[eq - line.p] = '\0';
+            memcpy(value, eq + 1, line.n - (size_t)(eq - line.p) - 1u);
+            value[line.n - (size_t)(eq - line.p) - 1u] = '\0';
+            sbw_conf_set(w, key, value);
+        }
+    }
+    buf_free(&b);
+    w->conf_dirty = 0;
+    for (i = FILEBOX_RECENT - 1; i >= 0; i--) {
+        char key[16];
+        gm_str s;
+        gm_str_init(&s, key, sizeof key);
+        gm_str_puts(&s, "recent.");
+        gm_str_u64(&s, (uint64_t)i);
+        filebox_recent_add(w->fb, sbw_conf(w, key));
+    }
+    filebox_dir_set(w->fb, sbw_conf(w, "dir"));
+}
+
+static void conf_save(sbw *w)
+{
+    buf b;
+    int i;
+    w->conf_dirty = 0;
+    w->conf_at = w->now;
+    if (w->conf_path[0] == '\0')
+        return;
+    buf_init(&b, CONF_BYTES);
+    for (i = 0; i < w->nc; i++)
+        if (w->c[i].value[0]) {
+            buf_puts(&b, w->c[i].key);
+            buf_puts(&b, "=");
+            buf_puts(&b, w->c[i].value);
+            buf_puts(&b, "\n");
+        }
+    if (!b.err)
+        (void)write_file(w->conf_path, b.p != NULL ? b.p : "", b.len);
+    buf_free(&b);
+}
+
+/* ---- the status line, questions, files ------------------------------------------------- */
+
+void sbw_say(sbw *w, int level, const char *text)
+{
+    w->say_level = level;
+    gw_copy(w->say, sizeof w->say, text);
+    w->say_new = 1;
+    w->changes++;
+}
+
+static void say_file(sbw *w, int level, const char *before, const char *path, const char *after)
+{
+    char z[300];
+    gm_str s;
+    gm_str_init(&s, z, sizeof z);
+    gm_str_puts(&s, before);
+    gm_str_puts(&s, fl_leaf(path, plat_is_windows()));
+    gm_str_puts(&s, after);
+    sbw_say(w, level, z);
+}
+
+static int modal(const sbw *w) { return w->asking || filebox_is_open(w->fb) || w->help; }
+
+void sbw_file(sbw *w, const filebox_ask *a)
+{
+    if (w->asking || filebox_is_open(w->fb)) {
+        if (a->done != NULL)
+            a->done(a->ud, NULL);
+        return;
+    }
+    w->help = 0;
+    filebox_open(w->fb, a);
+    w->modal_at = -1.0;
+    w->changes++;
+}
+
+void sbw_ask(sbw *w, const sbw_question *q)
+{
+    int i;
+    if (w->asking || filebox_is_open(w->fb)) {
+        if (q->done != NULL)
+            q->done(q->ud, -1);
+        return;
+    }
+    w->help = 0;
+    w->asking = 1;
+    gw_copy(w->q_title, sizeof w->q_title, q->title);
+    gw_copy(w->q_text, sizeof w->q_text, q->text != NULL ? q->text : "");
+    w->q_n = 0;
+    for (i = 0; i < 3 && q->answer[i] != NULL; i++)
+        gw_copy(w->q_answer[w->q_n++], sizeof w->q_answer[0], q->answer[i]);
+    w->q_danger = q->danger;
+    w->q_done = q->done;
+    w->q_ud = q->ud;
+    w->modal_at = -1.0;
+    w->changes++;
+}
+
+static void answer(sbw *w, int a)
+{
+    void (*done)(void *, int) = w->q_done;
+    w->asking = 0;
+    w->q_done = NULL;
+    if (done != NULL)
+        done(w->q_ud, a); /* it may ask the next question */
+}
+
+int sbw_load(sbw *w, const char *path, buf *out)
+{
+    uint64_t size = 0;
+    if (plat_exists(path, &size) && size > SBX_FILE_MAX) {
+        say_file(w, SBW_ERROR, "", path, " is too large: an airport or scenario has at most 1 MB.");
+        return -1;
+    }
+    if (read_file(path, out) != 0) {
+        say_file(w, SBW_ERROR, "Cannot read ", path, ".");
+        return -1;
+    }
+    filebox_recent_add(w->fb, path);
+    recents(w);
+    return 0;
+}
+
+int sbw_store(sbw *w, const char *path, const char *data, size_t n)
+{
+    if (write_file(path, data, n) != 0) {
+        say_file(w, SBW_ERROR, "Cannot write ", path, ". Is the directory writable, and the disk not full?");
+        return -1;
+    }
+    filebox_recent_add(w->fb, path);
+    recents(w);
+    say_file(w, SBW_GOOD, "Saved ", path, ".");
+    return 0;
+}
+
+static int tab_of(slice text)
+{
+    switch (sbx_format_of(text)) {
+    case SBX_FMT_AIRPORT:
+    case SBX_FMT_APT: return SBW_AIRPORT;
+    case SBX_FMT_SCENARIO:
+    case SBX_FMT_AIR: return SBW_SCENARIO;
+    default: return -1;
+    }
+}
+
+static void open_in(sbw *w, int tab, const char *path, const char *name, slice text)
+{
+    if (tabs[tab]->file == NULL || !tabs[tab]->file(w->t[tab], path, name, text))
+        say_file(w, SBW_ERROR, "Cannot open ", name, " here.");
+    else if (tab != SBW_CONTROL)
+        sbw_go(w, tab);
+}
+
+static void open_path(sbw *w, const char *path, int dropped)
+{
+    buf b;
+    int tab;
+    buf_init(&b, SBX_FILE_MAX + 1u);
+    if (sbw_load(w, path, &b) == 0) {
+        slice text = slice_make(b.p != NULL ? b.p : "", b.len);
+        tab = tab_of(text);
+        if (tab < 0)
+            say_file(w, SBW_ERROR, "", path, " is neither an airport nor a scenario.");
+        else if (!(dropped && w->tab == SBW_CONTROL && sbw_can_send(w) && tabs[SBW_CONTROL]->file != NULL &&
+                   tabs[SBW_CONTROL]->file(w->t[SBW_CONTROL], path, fl_leaf(path, plat_is_windows()), text)))
+            open_in(w, tab, path, fl_leaf(path, plat_is_windows()), text);
+    }
+    buf_free(&b);
+}
+
+void sbw_open(sbw *w, const char *path) { open_path(w, path, 0); }
+void sbw_open_text(sbw *w, int tab, const char *name, slice text) { open_in(w, tab, "", name, text); }
+
+void sbw_drop(sbw *w, const char *path)
+{
+    if (w->asking || filebox_is_open(w->fb)) {
+        sbw_say(w, SBW_WARN, "Answer the question that is open first, then drop the file again.");
+        return;
+    }
+    w->help = 0;
+    open_path(w, path, 1);
+}
+
+static void opened(void *ud, const char *path)
+{
+    if (path != NULL)
+        sbw_open(ud, path);
+}
+
+static void open_any(sbw *w)
+{
+    filebox_ask a;
+    memset(&a, 0, sizeof a);
+    a.title = "Open an airport or a scenario";
+    a.what = "Sweatbox files";
+    a.exts = SBW_EXT_AIRPORT " " SBW_EXT_SCENARIO;
+    a.done = opened;
+    a.ud = w;
+    sbw_file(w, &a);
+}
+
+void sbw_go(sbw *w, int tab)
+{
+    static const char *const names[SBW_TABS] = {"control", "scenario", "airport"};
+    if (tab < 0 || tab >= SBW_TABS)
+        return;
+    if (w->tab != tab && w->focus < 0)
+        w->focus = 0; /* the other tab's fields are not these */
+    w->tab = tab;
+    w->changes++;
+    sbw_conf_set(w, "tab", names[tab]);
+}
+
+/* ---- text fields ---------------------------------------------------------------------- */
+
+void sbw_focus(sbw *w, int id, int select)
+{
+    w->focus = id;
+    w->focus_select = select;
+    w->changes++;
+}
+
+int sbw_focused(const sbw *w) { return w->focused; }
+
+nk_flags sbw_edit(const sbw_frame *f, int id, char *text, int cap, nk_plugin_filter filter, const char *hint,
+                  nk_flags flags)
+{
+    sbw *w = f->w;
+    struct nk_window *me = f->ctx->current;
+    nk_flags r;
+    me->edit.seq = (unsigned)id;
+    if (w->focus == id && id > 0) {
+        gw_edit_focus(f->ctx, text, w->focus_select ? strlen(text) : 0);
+        w->focus = -1;
+    }
+    r = gw_edit(f->ctx, text, cap, filter, hint, flags);
+    if (id > 0 && id < 256)
+        w->drawn[id] = 1;
+    return r;
+}
+
+/* Before and after the tab draws: the field that has the keyboard is one of its own, and still there. */
+static void fields_begin(sbw *w, struct nk_window *me)
+{
+    memset(w->drawn, 0, sizeof w->drawn);
+    if (w->focus == 0) {
+        me->edit.active = 0;
+        me->edit.name = 0;
+        w->focus = -1;
+    }
+}
+
+static void fields_end(sbw *w, struct nk_window *me)
+{
+    if (me->edit.active && (me->edit.name >= 256u || !w->drawn[me->edit.name]))
+        me->edit.active = 0;
+    w->focused = me->edit.active ? (int)me->edit.name : 0;
+    me->edit.seq = me->edit.old = 1000; /* Nuklear's own check, which would drop it, has nothing to see */
+}
+
+/* ---- closing -------------------------------------------------------------------------- */
+
+static void close_next(sbw *w);
+
+static void on_unsaved(void *ud, int a)
+{
+    sbw *w = ud;
+    int r;
+    if (!w->closing)
+        return;
+    if (a == 1) { /* not saved, on purpose */
+        w->closing_tab++;
+        close_next(w);
+        return;
+    }
+    if (a != 0) {
+        w->closing = 0;
+        return;
+    }
+    r = tabs[w->closing_tab]->save != NULL ? tabs[w->closing_tab]->save(w->t[w->closing_tab]) : 0;
+    if (r <= 0)
+        sbw_saved(w, r == 0);
+}
+
+void sbw_saved(sbw *w, int ok)
+{
+    if (!w->closing)
+        return;
+    if (!ok) {
+        w->closing = 0;
+        return;
+    }
+    w->closing_tab++;
+    close_next(w);
+}
+
+static void close_next(sbw *w)
+{
+    char name[160], title[200];
+    gm_str s;
+    sbw_question q;
+    for (; w->closing_tab < SBW_TABS; w->closing_tab++) {
+        const sbw_tab *t = tabs[w->closing_tab];
+        name[0] = '\0';
+        if (t->unsaved == NULL || !t->unsaved(w->t[w->closing_tab], name, sizeof name))
+            continue;
+        sbw_go(w, w->closing_tab);
+        gm_str_init(&s, title, sizeof title);
+        gm_str_puts(&s, "Save ");
+        gm_str_puts(&s, name[0] ? name : "your work");
+        gm_str_puts(&s, " before closing?");
+        memset(&q, 0, sizeof q);
+        q.title = title;
+        q.text = "Changes that are not saved are lost.";
+        q.answer[0] = "Save";
+        q.answer[1] = "Don't save";
+        q.answer[2] = "Cancel";
+        q.danger = 1;
+        q.done = on_unsaved;
+        q.ud = w;
+        sbw_ask(w, &q);
+        return;
+    }
+    w->closed = 1;
+}
+
+void sbw_close(sbw *w)
+{
+    if (w->closing && modal(w))
+        return; /* it is being asked */
+    w->closing = 0;
+    w->help = 0;
+    filebox_cancel(w->fb);
+    if (w->asking)
+        answer(w, -1);
+    w->closing = 1;
+    w->closing_tab = 0;
+    close_next(w);
+}
+
+int sbw_closed(const sbw *w) { return w->closed; }
+
+/* ---- the server ----------------------------------------------------------------------- */
+
+int sbw_net(const sbw *w, const char **reason)
+{
+    if (reason != NULL)
+        *reason = w->l.reason != NULL ? w->l.reason : "";
+    return w->l.net;
+}
+
+const char *sbw_net_name(const sbw *w) { return w->l.name != NULL ? w->l.name : ""; }
+const sbxc *sbw_box(const sbw *w) { return w->x; }
+const gm_model *sbw_model(const sbw *w) { return w->l.m; }
+int sbw_can_send(const sbw *w) { return w->l.net == SBW_ONLINE && w->l.c != NULL && sbxc_get(w->x)->state == SBXC_READY; }
+
+static int online(sbw *w)
+{
+    if (w->l.net == SBW_ONLINE && w->l.c != NULL)
+        return 1;
+    sbw_say(w, SBW_ERROR, w->l.net == SBW_NO_NET ? "There is no network: this window was opened without one."
+                                                  : "Not sent: there is no connection to the server.");
+    return 0;
+}
+
+static uint32_t sent(sbw *w, uint32_t n)
+{
+    if (n == 0)
+        sbw_say(w, SBW_ERROR, "Not sent: too long, or too much is on its way already.");
+    w->changes++;
+    return n;
+}
+
+uint32_t sbw_send(sbw *w, uint64_t aircraft, const char *line)
+{
+    return online(w) ? sent(w, sbxc_command(w->x, w->l.c, aircraft, line, w->h.clock_ms(w->h.ud))) : 0;
+}
+
+uint32_t sbw_upload(sbw *w, int kind, const char *name, const char *data, size_t n)
+{
+    return online(w) ? sent(w, sbxc_upload(w->x, w->l.c, kind, name, data, n, w->h.clock_ms(w->h.ud))) : 0;
+}
+
+uint32_t sbw_download(sbw *w, int kind, const char *name)
+{
+    return online(w) ? sent(w, sbxc_download(w->x, w->l.c, kind, name, w->h.clock_ms(w->h.ud))) : 0;
+}
+
+int sbw_take(sbw *w, uint32_t cmd, char **data, size_t *n) { return sbxc_take(w->x, cmd, data, n); }
+
+void sbw_retry(sbw *w)
+{
+    if (w->h.retry != NULL)
+        w->h.retry(w->h.ud);
+}
+
+void sbw_watch(sbw *w, double lat, double lon, double range_nm)
+{
+    w->watch_lat = lat;
+    w->watch_lon = lon;
+    w->watch_nm = range_nm;
+}
+
+void sbw_watching(const sbw *w, double *lat, double *lon, double *range_nm)
+{
+    *lat = w->watch_lat;
+    *lon = w->watch_lon;
+    *range_nm = w->watch_nm;
+}
+
+const sbx_apt *sbw_apt(const sbw *w, int which, uint32_t *gen)
+{
+    if (gen != NULL)
+        *gen = w->apt_gen[which];
+    return w->apt[which];
+}
+
+void sbw_apt_set(sbw *w, int which, const sbx_apt *a)
+{
+    w->apt[which] = a;
+    w->apt_gen[which]++;
+}
+
+/* The airport of the session, as the server has it. */
+static void session_airport(sbw *w)
+{
+    const sbxc_view *v = sbxc_get(w->x);
+    if (v->airport_gen == w->seen_airport)
+        return;
+    w->seen_airport = v->airport_gen;
+    if (w->have_session_apt) {
+        sbx_apt_free(&w->session_apt);
+        w->have_session_apt = 0;
+    }
+    if (v->airport != NULL) {
+        w->have_session_apt = sbx_airport_read(slice_make(v->airport, v->airport_len), &w->session_apt, NULL, NULL) == 0;
+        if (!w->have_session_apt)
+            sbw_say(w, SBW_ERROR, "The airport the server sent cannot be read by this version of the program.");
+    }
+    sbw_apt_set(w, SBW_APT_SESSION, w->have_session_apt ? &w->session_apt : NULL);
+}
+
+void sbw_link_set(sbw *w, const sbw_link *l)
+{
+    if (l->net != w->l.net)
+        w->changes++;
+    if (l->c != w->l.c && w->l.c != NULL)
+        sbxc_offline(w->x);
+    w->l = *l;
+}
+
+void sbw_event(sbw *w, v2c *c, const v2c_event *ev)
+{
+    long long now = w->h.clock_ms(w->h.ud);
+    if (ev->type == V2C_EV_ONLINE)
+        sbxc_online(w->x, c, v2c_server_caps(c), now);
+    else if (ev->type == V2C_EV_OFFLINE)
+        sbxc_offline(w->x);
+    else if (ev->type == V2C_EV_MESSAGE && ev->msg != NULL)
+        (void)sbxc_message(w->x, ev->msg, now);
+    session_airport(w);
+}
+
+void sbw_poll(sbw *w)
+{
+    if (w->l.c != NULL)
+        sbxc_poll(w->x, w->l.c, w->h.clock_ms(w->h.ud));
+    session_airport(w);
+    if (w->conf_dirty && w->now - w->conf_at > 2.0)
+        conf_save(w);
+}
+
+unsigned long long sbw_changes(const sbw *w) { return w->changes * 0x10000ull + sbxc_get(w->x)->gen; }
+
+/* ---- the window ----------------------------------------------------------------------- */
+
+sbw *sbw_new(const sbw_host *h, const char *conf_path)
+{
+    sbw *w = calloc(1, sizeof *w);
+    int i, ok;
+    if (w == NULL)
+        return NULL;
+    w->h = *h;
+    gw_copy(w->conf_path, sizeof w->conf_path, conf_path);
+    w->say_at = -100.0;
+    w->focus = -1;
+    w->fb = filebox_new();
+    w->x = sbxc_new();
+    ok = w->fb != NULL && w->x != NULL;
+    if (ok)
+        conf_load(w);
+    for (i = 0; i < SBW_TABS && ok; i++) {
+        w->t[i] = tabs[i]->open(w);
+        ok = w->t[i] != NULL;
+    }
+    if (!ok) {
+        sbw_free(w);
+        return NULL;
+    }
+    return w;
+}
+
+void sbw_free(sbw *w)
+{
+    int i;
+    if (w == NULL)
+        return;
+    for (i = 0; i < SBW_TABS; i++)
+        if (w->t[i] != NULL)
+            tabs[i]->close(w->t[i]);
+    if (w->conf_dirty)
+        conf_save(w);
+    for (i = 0; i < w->nc; i++)
+        free(w->c[i].value);
+    if (w->have_session_apt)
+        sbx_apt_free(&w->session_apt);
+    filebox_free(w->fb);
+    sbxc_free(w->x);
+    free(w);
+}
+
+void *sbw_tab_state(const sbw *w, int tab) { return w->t[tab]; }
+int sbw_tab_shown(const sbw *w) { return w->tab; }
+
+void sbw_title(const sbw *w, char *out, size_t cap)
+{
+    gm_str s;
+    char name[160];
+    name[0] = '\0';
+    gm_str_init(&s, out, cap);
+    if (w->tab != SBW_CONTROL && tabs[w->tab]->unsaved != NULL && tabs[w->tab]->unsaved(w->t[w->tab], name, sizeof name))
+        gm_str_puts(&s, "* ");
+    if (name[0]) {
+        gm_str_puts(&s, name);
+        gm_str_puts(&s, " \xe2\x80\x94 ");
+    }
+    gm_str_puts(&s, "Sweatbox");
+    if (sbw_net_name(w)[0]) {
+        gm_str_puts(&s, " \xe2\x80\x94 ");
+        gm_str_puts(&s, sbw_net_name(w));
+    }
+}
+
+double sbw_next(sbw *w, double now)
+{
+    double n = tabs[w->tab]->next != NULL ? tabs[w->tab]->next(w->t[w->tab], now) : -1.0,
+           until = w->say_at + (w->say_level >= SBW_WARN ? SAY_ERROR_S : SAY_S);
+    if (w->say[0] && until > now && (n < 0.0 || until < n))
+        n = until;
+    return n;
+}
+
+static void bar(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width)
+{
+    struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
+    float x = 10.0f, right;
+    int i;
+    const char *name = sbw_net_name(w), *state;
+    char z[160], u[8];
+    struct nk_color dot;
+    nk_fill_rect(cv, nk_rect(0, 0, width, BAR_H), 0.0f, GW_PANEL);
+    nk_stroke_line(cv, 0, BAR_H - 0.5f, width, BAR_H - 0.5f, 1.0f, GW_LINE);
+    for (i = 0; i < SBW_TABS; i++) {
+        float tw = gw_text_w(f->ui, tabs[i]->name) + 34.0f;
+        gw_at(ctx, nk_rect(x, 3.0f, tw, BAR_H - 4.0f));
+        if (gw_tab(ctx, tabs[i]->name, w->tab == i, 0, f->small) && w->tab != i)
+            sbw_go(w, i);
+        if (tabs[i]->unsaved != NULL && tabs[i]->unsaved(w->t[i], u, sizeof u))
+            gw_dot(cv, x + tw - 9.0f, BAR_H / 2.0f + 1.0f, 3.0f, GW_WARN); /* not saved */
+        x += tw + 4.0f;
+    }
+    switch (w->l.net) {
+    case SBW_ONLINE: dot = GW_OK, state = ""; break;
+    case SBW_CONNECTING: dot = GW_WARN, state = "connecting"; break;
+    case SBW_LOST: dot = GW_WARN, state = "reconnecting"; break;
+    case SBW_FAILED: dot = GW_ERR, state = "not connected"; break;
+    default: dot = GW_FAINT, state = "no network"; name = ""; break;
+    }
+    right = width - 14.0f;
+    if (state[0]) {
+        right -= gw_text_w(f->small, state);
+        gw_text(cv, right, 13.0f, state, f->small, GW_DIM);
+        right -= 10.0f;
+    }
+    if (right - x > 60.0f && name[0]) {
+        gw_fit(f->ui, name, right - x - 30.0f, z, sizeof z);
+        right -= gw_text_w(f->ui, z);
+        gw_text(cv, right, 12.0f, z, f->ui, GW_TEXT);
+        right -= 10.0f;
+    }
+    gw_dot(cv, right - 2.0f, BAR_H / 2.0f, 4.0f, dot);
+}
+
+static void status(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, float height)
+{
+    struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
+    struct nk_rect r = nk_rect(0, height - STATUS_H, width, STATUS_H);
+    static const char hint[] = "F1 help";
+    float hw = gw_text_w(f->small, hint);
+    char z[320];
+    nk_fill_rect(cv, r, 0.0f, GW_PANEL);
+    nk_stroke_line(cv, 0, r.y + 0.5f, width, r.y + 0.5f, 1.0f, GW_LINE);
+    if (w->say_new) {
+        w->say_at = w->now;
+        w->say_new = 0;
+    }
+    if (w->say[0] && w->now - w->say_at < (w->say_level >= SBW_WARN ? SAY_ERROR_S : SAY_S)) {
+        static const struct nk_color none = {0, 0, 0, 0};
+        struct nk_color c = w->say_level == SBW_ERROR ? GW_ERR : w->say_level == SBW_WARN ? GW_WARN
+                            : w->say_level == SBW_GOOD ? GW_OK : none;
+        if (c.a)
+            gw_dot(cv, 16.0f, r.y + STATUS_H / 2.0f, 3.5f, c);
+        gw_fit(f->small, w->say, width - hw - 60.0f, z, sizeof z);
+        gw_text(cv, c.a ? 26.0f : 12.0f, r.y + 6.0f, z, f->small, w->say_level == SBW_ERROR ? GW_TEXT : GW_DIM);
+    }
+    gw_at(ctx, nk_rect(width - hw - 42.0f, r.y + 2.0f, hw + 36.0f, STATUS_H - 3.0f));
+    nk_style_push_font(ctx, f->small);
+    if (gw_button_flat(ctx, hint, GW_FAINT)) {
+        w->help = 1;
+        w->modal_at = -1.0;
+    }
+    nk_style_pop_font(ctx);
+}
+
+/* Text over several lines, cut between words: the height it takes. draw 0: only that. */
+static float lines(struct nk_command_buffer *cv, const struct nk_user_font *f, const char *z, float x, float y, float w,
+                   struct nk_color c, int draw)
+{
+    float at = 0.0f;
+    while (*z) {
+        char l[400];
+        size_t n = 0, good = 0;
+        while (z[n] && z[n] != '\n' && n + 1u < sizeof l) {
+            l[n] = z[n];
+            l[n + 1u] = '\0';
+            if ((z[n + 1u] == ' ' || z[n + 1u] == '\0' || z[n + 1u] == '\n')) {
+                if (gw_text_w(f, l) > w && good > 0)
+                    break;
+                good = n + 1u;
+            }
+            n++;
+        }
+        if (good == 0)
+            good = n;
+        memcpy(l, z, good);
+        l[good] = '\0';
+        if (draw)
+            gw_text(cv, x, y + at, l, f, c);
+        at += f->height + 5.0f;
+        z += good;
+        while (*z == ' ' || *z == '\n')
+            z++;
+    }
+    return at;
+}
+
+static void draw_question(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, float height, int chord, int ripe)
+{
+    struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
+    const struct nk_input *in = &ctx->input;
+    float pw = width - 40.0f < 480.0f ? width - 40.0f : 480.0f, th = lines(cv, f->ui, w->q_text, 0, 0, pw - 48.0f, GW_DIM, 0),
+          tt = lines(cv, f->bold, w->q_title, 0, 0, pw - 48.0f, GW_TEXT, 0), ph = tt + th + 110.0f, x;
+    struct nk_rect r = nk_rect((float)(int)((width - pw) / 2.0f), (float)(int)((height - ph) / 2.0f), pw, ph);
+    int i, hit = -2;
+    nk_fill_rect(cv, r, 10.0f, GW_CARD);
+    nk_stroke_rect(cv, r, 10.0f, 1.0f, GW_LINE);
+    (void)lines(cv, f->bold, w->q_title, r.x + 24.0f, r.y + 22.0f, pw - 48.0f, GW_TEXT, 1);
+    (void)lines(cv, f->ui, w->q_text, r.x + 24.0f, r.y + 28.0f + tt, pw - 48.0f, GW_DIM, 1);
+    x = r.x + pw - 24.0f;
+    for (i = 0; i < w->q_n; i++) { /* the first, which Enter takes, at the right */
+        float bw = gw_text_w(f->ui, w->q_answer[i]) + 34.0f;
+        int b;
+        bw = bw < 96.0f ? 96.0f : bw;
+        x -= bw;
+        gw_at(ctx, nk_rect(x, r.y + ph - 50.0f, bw, GW_ROW));
+        b = i == w->q_danger ? gw_button_danger(ctx, w->q_answer[i])
+            : i == 0 ? gw_button_primary(ctx, w->q_answer[i], 1) : gw_button(ctx, w->q_answer[i], 1);
+        if (b && ripe)
+            hit = i;
+        x -= 10.0f;
+    }
+    if (chord == GK_ESC)
+        hit = -1;
+    else if (ripe && in->keyboard.keys[NK_KEY_ENTER].down && in->keyboard.keys[NK_KEY_ENTER].clicked)
+        hit = 0;
+    if (hit > -2)
+        answer(w, hit);
+}
+
+static void help_line(struct nk_command_buffer *cv, const gui_fonts *f, float x, float y, float w, const char *key, const char *what)
+{
+    char z[160];
+    float kw = 118.0f;
+#ifdef __APPLE__
+    if (strncmp(key, "Ctrl+", 5) == 0) {
+        gw_copy(z, sizeof z, "Cmd+");
+        gw_copy(z + 4, sizeof z - 4u, key + 5);
+    } else
+#endif
+        gw_copy(z, sizeof z, key);
+    gw_text(cv, x, y, z, f->mono, GW_TEXT);
+    if (gw_text_w(f->mono, z) + 10.0f > kw)
+        kw = gw_text_w(f->mono, z) + 10.0f;
+    gw_fit(f->ui, what, w - kw, z, sizeof z);
+    gw_text(cv, x + kw, y - 1.0f, z, f->ui, GW_DIM);
+}
+
+static void draw_help(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, float height, int chord, int ripe)
+{
+    static const char *const own[] = {"Ctrl+1 2 3", "Control, Scenario, Airport", "Ctrl+O", "Open an airport or scenario file",
+                                      "F1", "This help", "Esc", "Close, cancel, clear", NULL};
+    struct nk_command_buffer *cv = nk_window_get_canvas(ctx);
+    const char *const *h = tabs[w->tab]->help;
+    int n = 0, i, cols, per, total;
+    float pw, ph, x, y, cw;
+    struct nk_rect r;
+    while (h != NULL && h[n] != NULL)
+        n += 2;
+    total = n / 2 + 5;
+    cols = width > 900.0f && total > 12 ? 2 : 1;
+    per = (total + cols - 1) / cols;
+    pw = width - 40.0f < 440.0f * (float)cols ? width - 40.0f : 440.0f * (float)cols;
+    ph = 84.0f + 24.0f * (float)per;
+    ph = ph > height - 24.0f ? height - 24.0f : ph;
+    r = nk_rect((float)(int)((width - pw) / 2.0f), (float)(int)((height - ph) / 2.0f), pw, ph);
+    cw = (pw - 48.0f) / (float)cols;
+    nk_fill_rect(cv, r, 10.0f, GW_CARD);
+    nk_stroke_rect(cv, r, 10.0f, 1.0f, GW_LINE);
+    gw_text(cv, r.x + 24.0f, r.y + 18.0f, "Keys", f->title, GW_TEXT);
+    x = r.x + 24.0f;
+    y = r.y + 58.0f;
+    for (i = 0; i < total; i++) {
+        if (i > 0 && i % per == 0) {
+            x += cw;
+            y = r.y + 58.0f;
+        }
+        if (y + 20.0f < r.y + ph) {
+            if (i < 4)
+                help_line(cv, f, x, y, cw - 16.0f, own[2 * i], own[2 * i + 1]);
+            else if (i > 4)
+                help_line(cv, f, x, y, cw - 16.0f, h[2 * (i - 5)], h[2 * (i - 5) + 1]);
+        }
+        y += 24.0f;
+    }
+    if (chord != 0 || (ripe && (nk_input_is_mouse_pressed(&ctx->input, NK_BUTTON_LEFT) ||
+                                (ctx->input.keyboard.keys[NK_KEY_ENTER].down && ctx->input.keyboard.keys[NK_KEY_ENTER].clicked))))
+        w->help = 0;
+}
+
+void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, float height, float scale, double now,
+              int chord, int mods)
+{
+    static const nk_flags flags = (nk_flags)NK_WINDOW_NO_SCROLLBAR | (nk_flags)NK_WINDOW_BACKGROUND;
+    struct nk_rect all = nk_rect(0, 0, width, height);
+    int was = modal(w), tab_chord = 0;
+    gw_mute m;
+    m.used = 0;
+    w->now = now;
+    if (w->seen_gen != sbxc_get(w->x)->gen)
+        w->seen_gen = sbxc_get(w->x)->gen;
+    if (!was) { /* the window's own shortcuts; the rest are the tab's */
+        if (chord == GK_F1) {
+            w->help = 1;
+            w->modal_at = -1.0;
+        } else if ((mods & GK_MOD_CMD) && chord >= '1' && chord < '1' + SBW_TABS)
+            sbw_go(w, chord - '1');
+        else if ((mods & GK_MOD_CMD) && chord == 'O')
+            open_any(w);
+        else
+            tab_chord = chord;
+    }
+    nk_style_push_vec2(ctx, &ctx->style.window.padding, nk_vec2(0, 0));
+    nk_style_push_vec2(ctx, &ctx->style.window.spacing, nk_vec2(0, 0));
+    gw_push_bg(ctx, GW_BG);
+    if (nk_begin(ctx, "sbx", all, flags)) {
+        sbw_frame fr;
+        struct nk_window *me = ctx->current;
+        nk_layout_space_begin(ctx, NK_STATIC, height, INT_MAX);
+        nk_style_pop_vec2(ctx); /* what is inside has the usual spacing */
+        if (was)
+            gw_mute_begin(ctx, &m, 1);
+        bar(w, ctx, f, width);
+        status(w, ctx, f, width, height);
+        fr.w = w;
+        fr.ctx = ctx;
+        fr.area = nk_rect(0, BAR_H, width, height - BAR_H - STATUS_H);
+        fr.f = f;
+        fr.scale = scale;
+        fr.now = now;
+        fr.chord = tab_chord;
+        fr.mods = tab_chord ? mods : 0;
+        fr.typing = w->focused;
+        fr.live = !was;
+        fields_begin(w, me);
+        tabs[w->tab]->frame(w->t[w->tab], &fr);
+        fields_end(w, me);
+        gw_mute_end(ctx, &m);
+        nk_style_push_vec2(ctx, &ctx->style.window.spacing, nk_vec2(0, 0));
+        nk_layout_space_end(ctx);
+    }
+    nk_end(ctx);
+    gw_pop_bg(ctx);
+    if (modal(w)) { /* above everything, and all input is its own */
+        int ripe;
+        if (w->modal_at < 0.0) {
+            w->modal_at = now;
+            gw_mute_begin(ctx, &m, 1); /* what opened it is not for it */
+            chord = 0;
+        }
+        ripe = now - w->modal_at >= FRESH_S;
+        gw_push_bg(ctx, nk_rgba(6, 8, 11, 150));
+        nk_style_push_color(ctx, &ctx->style.window.border_color, nk_rgba(0, 0, 0, 0));
+        if (nk_begin(ctx, "sbx-modal", all, NK_WINDOW_NO_SCROLLBAR)) {
+            nk_layout_space_begin(ctx, NK_STATIC, height, INT_MAX);
+            nk_style_pop_color(ctx);
+            nk_style_push_color(ctx, &ctx->style.window.border_color, GW_LINE);
+            if (w->asking)
+                draw_question(w, ctx, f, width, height, chord, ripe);
+            else if (filebox_is_open(w->fb)) {
+                filebox_draw(w->fb, ctx, all, f, chord, now);
+                if (!filebox_is_open(w->fb))
+                    recents(w);
+            } else
+                draw_help(w, ctx, f, width, height, chord, ripe);
+            nk_layout_space_end(ctx);
+        }
+        nk_end(ctx);
+        nk_style_pop_color(ctx);
+        gw_pop_bg(ctx);
+        gw_mute_end(ctx, &m);
+    }
+    nk_style_pop_vec2(ctx);
+    nk_style_pop_vec2(ctx);
+}

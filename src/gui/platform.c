@@ -18,6 +18,7 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <tlhelp32.h>
 #include <wincred.h>
 
@@ -595,6 +596,60 @@ static int utf8(const wchar_t *w, char *out, size_t cap)
     return cap <= 0x7fffffffu && WideCharToMultiByte(CP_UTF8, 0, w, -1, out, (int)cap, NULL, NULL) > 0 ? 0 : -1;
 }
 
+int plat_list(const char *path, void (*fn)(void *ud, const char *name, int is_dir, uint64_t size, int64_t mtime),
+              void *ud)
+{
+    size_t n = strlen(path);
+    char *pat = malloc(n + 3u), name[1024];
+    wchar_t *w;
+    WIN32_FIND_DATAW d;
+    HANDLE h;
+    if (pat == NULL)
+        return -1;
+    memcpy(pat, path, n);
+    if (n > 0 && path[n - 1u] != '\\' && path[n - 1u] != '/')
+        pat[n++] = '\\';
+    pat[n++] = '*';
+    pat[n] = '\0';
+    w = wide(pat);
+    free(pat);
+    h = w != NULL ? FindFirstFileW(w, &d) : INVALID_HANDLE_VALUE;
+    free(w);
+    if (h == INVALID_HANDLE_VALUE)
+        return -1;
+    do {
+        uint64_t t = (uint64_t)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime;
+        if (wcscmp(d.cFileName, L".") == 0 || wcscmp(d.cFileName, L"..") == 0 ||
+            (d.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) != 0 ||
+            utf8(d.cFileName, name, sizeof name) != 0)
+            continue;
+        fn(ud, name, (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0,
+           (uint64_t)d.nFileSizeHigh << 32 | d.nFileSizeLow, (int64_t)(t / 10000000u) - 11644473600);
+    } while (FindNextFileW(h, &d));
+    FindClose(h);
+    return 0;
+}
+
+void plat_places(void (*fn)(void *ud, const char *name, const char *path), void *ud)
+{
+    static const struct {
+        const char *name;
+        int id;
+    } known[] = {{"Documents", CSIDL_PERSONAL}, {"Desktop", CSIDL_DESKTOPDIRECTORY}, {"Home", CSIDL_PROFILE}};
+    wchar_t w[MAX_PATH];
+    char path[1024];
+    DWORD drives = GetLogicalDrives();
+    size_t i;
+    for (i = 0; i < sizeof known / sizeof known[0]; i++)
+        if (SHGetFolderPathW(NULL, known[i].id, NULL, 0, w) == S_OK && utf8(w, path, sizeof path) == 0)
+            fn(ud, known[i].name, path);
+    for (i = 0; i < 26; i++)
+        if (drives & 1u << i) {
+            char d[4] = {(char)('A' + i), ':', '\\', '\0'};
+            fn(ud, d, d);
+        }
+}
+
 int plat_env(const char *name, char *out, size_t cap)
 {
     wchar_t *n = wide(name), v[2048];
@@ -809,6 +864,7 @@ void plat_register_links(void)
 
 #else /* POSIX */
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -1055,6 +1111,50 @@ int plat_open_url(const char *url)
 }
 
 int plat_is_windows(void) { return 0; }
+
+int plat_list(const char *path, void (*fn)(void *ud, const char *name, int is_dir, uint64_t size, int64_t mtime),
+              void *ud)
+{
+    DIR *d = opendir(path);
+    size_t n = strlen(path);
+    struct dirent *e;
+    if (d == NULL)
+        return -1;
+    while ((e = readdir(d)) != NULL) {
+        char full[2048];
+        size_t k = strlen(e->d_name);
+        struct stat st;
+        if (e->d_name[0] == '.' || n + k + 2u > sizeof full)
+            continue; /* hidden ones too */
+        memcpy(full, path, n);
+        full[n] = '/';
+        memcpy(full + n + 1u, e->d_name, k + 1u);
+        if (stat(full, &st) != 0) /* a link to nowhere */
+            continue;
+        fn(ud, e->d_name, S_ISDIR(st.st_mode) != 0, (uint64_t)st.st_size, (int64_t)st.st_mtime);
+    }
+    closedir(d);
+    return 0;
+}
+
+void plat_places(void (*fn)(void *ud, const char *name, const char *path), void *ud)
+{
+    static const char *const sub[] = {"Documents", "Desktop", "Downloads"};
+    const char *home = getenv("HOME");
+    char path[1024];
+    size_t i, n = home != NULL ? strlen(home) : 0;
+    struct stat st;
+    if (n == 0 || n + 16u > sizeof path)
+        return;
+    fn(ud, "Home", home);
+    for (i = 0; i < sizeof sub / sizeof sub[0]; i++) {
+        memcpy(path, home, n);
+        path[n] = '/';
+        memcpy(path + n + 1u, sub[i], strlen(sub[i]) + 1u);
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+            fn(ud, sub[i], path);
+    }
+}
 
 int plat_env(const char *name, char *out, size_t cap)
 {
