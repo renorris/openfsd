@@ -525,6 +525,7 @@ out:
 static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
 {
     static const char *const names[] = {"stand", "final", "radial", "position", "distance", "altitude", "speed", "heading"};
+    static const char goes_with[4][5] = {"---h", "das-", "das-", "-ash"}; /* the last four, by the first */
     int at[8], k, ways = 0, way = -1, bad = 0;
     double v;
     buf x;
@@ -547,6 +548,9 @@ static int read_place(nj_doc *d, int tok, int obj, sbx_acdef *a, buf *extra)
         nj_say(d, SBX_ERROR, tok, "\"at\" has one of \"stand\", \"final\", \"radial\" and \"position\": left out.");
         return -1;
     }
+    for (k = 0; k < 4; k++)
+        if (at[4 + k] >= 0 && goes_with[way][k] == '-')
+            nj_say(d, SBX_WARN, at[4 + k], "\"%s\" does not go with \"%s\": left out.", names[4 + k], names[way]);
     a->have_alt = nj_number(d, at[5], "\"altitude\"", -2000, 100000, SBX_DEC_NUM, &a->alt_ft) == 0;
     a->have_speed = nj_number(d, at[6], "\"speed\"", 0, 2000, SBX_DEC_NUM, &a->speed_kt) == 0;
     a->have_heading = nj_number(d, at[7], "\"heading\"", 0, 360, SBX_DEC_NUM, &a->heading) == 0;
