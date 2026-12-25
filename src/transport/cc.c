@@ -292,14 +292,7 @@ void cc_on_lost(tp_cc *cc, uint32_t bytes) { cc->lost += bytes; }
 
 int cc_can_send(tp_cc *cc, uint64_t now, uint64_t inflight)
 {
-    refill(cc, now);
-    if (inflight >= cc->cwnd)
-        return 0;
-    if (cc->pace_tokens < 0)
-        return 0;
-    if (cc->budget_rate && cc->budget_tokens < 0)
-        return 0;
-    return 1;
+    return cc_ready_at(cc, now, inflight) <= now; /* one answer to both questions */
 }
 
 uint64_t cc_ready_at(tp_cc *cc, uint64_t now, uint64_t inflight)

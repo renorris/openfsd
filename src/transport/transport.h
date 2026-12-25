@@ -331,7 +331,7 @@ typedef struct {
     uint8_t pt[V2_MAX_PACKET];
     v2_writer w;
     size_t max_pt;
-    int ack_eliciting, has_data, data_allowed, has_ack, has_token, has_stream, has_time_req;
+    int ack_eliciting, has_data, data_allowed, has_ack, has_token, has_stream, has_time_req, has_time_resp;
     uint64_t stream_off;
     size_t stream_len;
     uint64_t dg_first;
@@ -394,8 +394,9 @@ void tp_hs_job_discard(tp_hs_job *job);
  * backlog. */
 void tp_endpoint_set_busy(tp_endpoint *ep, uint64_t until);
 
-/* When congestion control will next allow a data packet: now if it does, a
- * later time for pacing/budget, UINT64_MAX while the window is full. */
+/* When a data packet may go next: now if one may, a later time for
+ * pacing/budget, UINT64_MAX while the window is full or as many packets are
+ * under way as can be remembered. */
 uint64_t tp_conn_data_ready_at(tp_conn *c, uint64_t now);
 
 /* Tests and fuzzing only: process `pt` as the decrypted payload of the next

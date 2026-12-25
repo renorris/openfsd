@@ -105,6 +105,13 @@ enum {
 #define TP_DGREC_MAX 4096u
 #define TP_TIME_SAMPLES 32u /* min-RTT filter window (client side only) */
 #define TP_PATH_PROBE_US 200000u /* probe interval once the peer has been silent > keepalive */
+/* With less than this left of what an unvalidated address may be sent, it is
+ * sent nothing. So every packet has room for 35 bytes of frames, and
+ * whatever asks for a packet at once has to fit in there or wait (conn.c,
+ * "what can go now"). */
+#define TP_PATH_MIN 64u
+/* Without room to note what a packet carried, data tries again after this. */
+#define TP_REC_RETRY_US 10000u
 #define TP_ACK_THRESHOLD_DEFAULT 2u /* eliciting packets per immediate ACK until the peer asks otherwise */
 
 typedef struct {
@@ -171,6 +178,7 @@ struct tp_conn {
     uint32_t sent_cap, sent_head, sent_n;
     uint32_t eliciting_in_flight;
     uint64_t bytes_in_flight;
+    uint64_t rec_retry; /* no data before: there was no room for a record of it */
     uint64_t loss_time, last_eliciting_sent;
     unsigned pto_count;
     int probe_pending, ping_pending;

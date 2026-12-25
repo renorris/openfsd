@@ -444,6 +444,16 @@ so far arrives from a new address, the server:
 4. if no response arrives within max(3 × PTO, 1 s), or a packet arrives again from the old address,
    returns to the old address.
 
+While the challenge is unanswered, the allowance also decides what a packet can hold. openfsd sends
+nothing with less than 64 bytes of it left, and otherwise:
+
+- An ACK leaves room for a `PATH_CHALLENGE` or `PATH_RESPONSE` that waits: with fewer ranges, only
+  its newest or, in the smallest packets, in the packet after them. So the challenge goes out with
+  the first packet the allowance permits.
+- A `RESUME_TOKEN`, `ACK_FREQUENCY` and datagrams that are too large for the allowance wait until
+  the address is validated.
+- A CLOSE whose reason does not fit goes without the reason.
+
 The client answers every `PATH_CHALLENGE` with a `PATH_RESPONSE` carrying the same 8 bytes. Clients
 do not migrate servers (they fail over instead). Reordered or replayed packets from an old address
 never move the path, because only the highest-numbered packet counts and replays are dropped before

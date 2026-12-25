@@ -1388,6 +1388,463 @@ static void test_migration(void)
     pair_free(&p);
 }
 
+/* ---- what is due can be sent ----
+ *
+ * conn_wants_send and conn_deadline say that something is due, packet_begin
+ * writes it. If something is due that cannot be written, the loop runs in
+ * circles at full speed. These tests give the endpoint its turn after every
+ * step and then ask whether anything is still due at that very moment. */
+
+/* Timers, then everything there is to send. 1 if nothing is due afterwards. */
+static int turn(tp_endpoint *ep, uint64_t now)
+{
+    uint8_t out[V2_MAX_PACKET];
+    tp_addr to;
+    unsigned n = 0;
+    tp_endpoint_on_timeout(ep, now);
+    while (n < 5000 && tp_endpoint_send(ep, now, out, sizeof out, &to) > 0)
+        n++;
+    return n < 5000 && tp_endpoint_next_timeout(ep) > now;
+}
+
+/* A peer that writes its packets itself: what ours would never send, too. */
+typedef struct {
+    tp_endpoint *ep; /* who gets them */
+    tp_conn *c;      /* its connection */
+    uint8_t key[32];
+    uint64_t pn;
+    tp_addr addr;
+    uint64_t now;
+} forger;
+
+static void forger_init(forger *f, pair *p, int client)
+{
+    tp_conn *own = client ? p->cc : p->sa.conn;
+    f->ep = client ? p->srv : p->cli;
+    f->c = client ? p->sa.conn : p->cc;
+    memcpy(f->key, own->tx_key, 32);
+    f->pn = own->next_pn;
+    f->addr = client ? p->caddr : p->saddr;
+    f->now = tp_endpoint_now(f->ep);
+}
+
+static void forge(forger *f, const v2_writer *w)
+{
+    uint8_t out[V2_MAX_PACKET + 64];
+    size_t h = v2_write_short_header(out, sizeof out, f->c->local_cid, f->pn, 4);
+    T_EQ_INT(w->err, 0);
+    aead_seal(f->key, f->pn, out, h, w->p, w->len, out + h, out + h + w->len);
+    tp_endpoint_receive(f->ep, f->now, &f->addr, out, h + w->len + V2_TAG_LEN);
+    f->pn++;
+}
+
+/* Its connection has ended and is freed. */
+static int gone(const forger *f)
+{
+    tp_endpoint_stats st;
+    tp_endpoint_get_stats(f->ep, &st);
+    return st.conns == 0;
+}
+
+/* A PING with this much padding. */
+static void forge_ping(forger *f, size_t pad)
+{
+    uint8_t pt[V2_MAX_PACKET];
+    v2_writer w;
+    v2_writer_init(&w, pt, sizeof pt);
+    v2_put_ping(&w);
+    if (pad)
+        v2_put_padding(&w, pad);
+    forge(f, &w);
+}
+
+static void due_pair(pair *p, uint64_t seed)
+{
+    sim_link l;
+    memset(&l, 0, sizeof l);
+    l.delay_us = 10 * MS;
+    pair_init(p, seed);
+    pair_start(p, 0);
+    set_links(p, &l, &l);
+    pair_connect(p);
+    sim_run(&p->s, p->s.now + 5 * SEC, both_up, p);
+    sim_run(&p->s, p->s.now + 3 * SEC, NULL, NULL);
+    T_ASSERT(p->sa.conn != NULL && tp_conn_established(p->cc));
+}
+
+/* From an address not validated yet comes one small packet a second, and the
+ * server owes a long acknowledgment. */
+static void test_due_small_allowance(void)
+{
+    size_t pad;
+    unsigned circles = 0, unasked = 0;
+    T_CASE("address change: whatever the allowance, the PATH_CHALLENGE goes out and nothing stays due");
+    for (pad = 0; pad < 60; pad++) {
+        static pair p; /* large; pair_init clears it */
+        forger f;
+        int i;
+        due_pair(&p, 700);
+        forger_init(&f, &p, 1);
+        for (i = 0; i < 20; i++) { /* ranges for the ACK, eight bytes each */
+            f.pn += 1000000;
+            f.now += 2 * MS;
+            forge_ping(&f, 0);
+            T_ASSERT(turn(f.ep, f.now));
+        }
+        for (i = 0; i < 5; i++) {
+            f.addr = sim_addr4(10, 0, 0, 2, (uint16_t)(7000 + i));
+            f.pn += 1000000;
+            f.now += SEC + 10 * MS;
+            forge_ping(&f, pad);
+            circles += !turn(f.ep, f.now);
+            T_EQ_INT(f.c->path_validating, 1);
+            unasked += f.c->path_chal_pending != 0;
+        }
+        T_EQ_INT(p.sa.closed, 0);
+        pair_free(&p);
+    }
+    T_EQ_INT(circles, 0);
+    T_EQ_INT(unasked, 0);
+}
+
+/* Every allowance that changes anything, with everything that can wait at
+ * once in every combination, and an ACK of one range or of many. */
+static void test_due_every_allowance(void)
+{
+    static const uint8_t token[30] = {1};
+    static pair p; /* large; pair_init clears it */
+    forger f;
+    unsigned many, what, circles = 0, empty = 0, lost = 0, over = 0;
+    T_CASE("address change: every allowance with every combination of frames that wait");
+    due_pair(&p, 705);
+    forger_init(&f, &p, 1);
+    f.addr = sim_addr4(10, 0, 0, 2, 7000);
+    for (many = 0; many < 2; many++) {
+        int i;
+        for (i = 0; many && i < 20; i++) {
+            f.pn += 1000000;
+            forge_ping(&f, 0);
+        }
+        for (what = 0; what < 128; what++) {
+            uint64_t allow;
+            for (allow = 40; allow < 330; allow++) {
+                tp_conn *c = f.c;
+                uint8_t out[V2_MAX_PACKET];
+                tp_packet pk;
+                tp_addr to;
+                uint64_t sent = c->path_tx;
+                c->path_validating = 1;
+                c->path_deadline = f.now + 10 * SEC;
+                c->path_rx = 100000;
+                c->path_tx = 300000 - allow;
+                c->ack_pending = (what & 1u) != 0;
+                c->path_resp_pending = (what & 2u) != 0;
+                c->path_chal_pending = (what & 4u) != 0;
+                c->time_resp_pending = (what & 8u) != 0;
+                c->time_t1 = ((uint64_t)1 << 61) - 1u;
+                c->ping_pending = (what & 16u) != 0;
+                c->probe_pending = (what & 32u) != 0;
+                if ((what & 64u) && c->rtok_state != 1)
+                    tp_conn_set_resume_token(c, token, sizeof token);
+                sent = c->path_tx;
+                if (tp_conn_packet_begin(c, f.now, &pk) == 0) {
+                    lost += tp_conn_packet_finish(&pk, out, sizeof out, &to) == 0 && (what & 0x36u);
+                    /* gone if and only if this packet has it */
+                    lost += (what & 8u) && c->time_resp_pending == pk.has_time_resp;
+                    empty += c->path_tx == sent && (what & 0x37u);
+                } else {
+                    empty += allow >= TP_PATH_MIN && (what & 0x37u);
+                }
+                circles += !turn(f.ep, f.now);
+                over += c->path_tx > 3u * c->path_rx;
+                /* An ACK of ours, so that there is always a record left. */
+                if (c->sent_n > 500) {
+                    uint8_t pt[64];
+                    v2_writer w;
+                    v2_range r;
+                    r.largest = c->next_pn - 1u;
+                    r.smallest = 0;
+                    v2_writer_init(&w, pt, sizeof pt);
+                    v2_put_ack(&w, &r, 1, 0);
+                    forge(&f, &w);
+                }
+            }
+        }
+    }
+    T_EQ_INT(circles, 0);
+    T_EQ_INT(empty, 0);
+    T_EQ_INT(lost, 0);
+    T_EQ_INT(over, 0);
+    pair_free(&p);
+}
+
+/* An ordinary client whose packets were lost now and then. */
+static void test_due_after_loss(void)
+{
+    uint64_t seed;
+    T_CASE("address change: after some loss the new address is validated in one round trip");
+    for (seed = 710; seed < 716; seed++) {
+        static pair p; /* large; pair_init clears it */
+        sim_link l, lossy;
+        uint64_t moved;
+        uint8_t body[20];
+        int i;
+        due_pair(&p, seed);
+        memset(&l, 0, sizeof l);
+        l.delay_us = 20 * MS;
+        lossy = l;
+        lossy.loss = 0.01;
+        set_links(&p, &lossy, &l);
+        memset(body, 0, sizeof body);
+        for (i = 0; i < 4000; i++) {
+            tp_conn_queue_datagram(p.cc, 3, body, sizeof body, 0, DG_MAX);
+            sim_run(&p.s, p.s.now + 5 * MS, NULL, NULL);
+        }
+        set_links(&p, &l, &l);
+        sim_run(&p.s, p.s.now + 200 * MS, NULL, NULL);
+        T_ASSERT(p.sa.conn->rx_pns.n >= TP_ACK_RANGES_SENT);
+        p.nc->addr = sim_addr4(10, 0, 0, 2, 6123);
+        moved = p.s.now;
+        while (!p.sa.conn->path_validating && p.s.now < moved + 2 * SEC) /* with its next keepalive */
+            sim_run(&p.s, p.s.now + 1 * MS, NULL, NULL);
+        moved = p.s.now;
+        while (!p.sa.addr_changed && p.s.now < moved + 2 * SEC)
+            sim_run(&p.s, p.s.now + 1 * MS, NULL, NULL);
+        T_ASSERT(p.s.now - moved <= 42 * MS);
+        pair_free(&p);
+    }
+}
+
+/* What does not fit into a small packet waits for the address. */
+static void test_due_wait_for_address(void)
+{
+    static const uint8_t token[TP_MAX_RESUME] = {7};
+    uint8_t big[800], pt[V2_MAX_PACKET];
+    char reason[V2_MAX_CLOSE_REASON + 1];
+    v2_writer w;
+    static pair p; /* large; pair_init clears it */
+    forger f;
+    uint64_t sent;
+    T_CASE("address change: a resume token and a large datagram wait until the address is validated");
+    due_pair(&p, 720);
+    forger_init(&f, &p, 1);
+    T_EQ_INT(turn(f.ep, f.now), 1);
+    f.addr = sim_addr4(10, 0, 0, 2, 7000);
+    forge_ping(&f, 60);
+    T_EQ_INT(tp_conn_set_resume_token(f.c, token, sizeof token), 0);
+    memset(big, 1, sizeof big);
+    T_EQ_INT(tp_conn_queue_datagram(f.c, 3, big, sizeof big, 0, 1), 0);
+    T_EQ_INT(turn(f.ep, f.now), 1);
+    T_EQ_INT(f.c->path_chal_pending, 0);
+    T_EQ_INT(f.c->rtok_state, 1);
+    T_EQ_INT(f.c->nlive, 1);
+    f.now += 20 * MS;
+    v2_writer_init(&w, pt, sizeof pt);
+    v2_put_path(&w, V2_FRAME_PATH_RESPONSE, f.c->path_chal);
+    forge(&f, &w);
+    T_EQ_INT(p.sa.addr_changed, 1);
+    T_EQ_INT(turn(f.ep, f.now), 1);
+    T_EQ_INT(f.c->rtok_state, 2);
+    T_EQ_INT(f.c->nlive, 0);
+
+    T_CASE("address change: a CLOSE that is too long for the allowance goes without its reason");
+    f.addr.port++;
+    memset(reason, 'r', sizeof reason - 1);
+    reason[sizeof reason - 1] = '\0';
+    f.now += 20 * MS;
+    forge_ping(&f, 0);
+    sent = f.c->st_sent;
+    tp_conn_close(f.c, 1234, reason);
+    T_EQ_INT(turn(f.ep, f.now), 1);
+    T_EQ_INT(f.c->st_sent, sent + 1);
+    T_EQ_INT(f.c->close_send, 0);
+    T_ASSERT(f.c->path_tx <= 3u * f.c->path_rx);
+    pair_free(&p);
+
+    T_CASE("address change: a CLOSE with no allowance left waits for the next packet");
+    due_pair(&p, 721);
+    forger_init(&f, &p, 1);
+    f.addr = sim_addr4(10, 0, 0, 2, 7000);
+    forge_ping(&f, 0);
+    f.c->path_tx = 3u * f.c->path_rx;
+    tp_conn_close(f.c, 1234, "bye");
+    T_EQ_INT(turn(f.ep, f.now), 1);
+    T_EQ_INT(f.c->close_send, 1);
+    forge_ping(&f, 0);
+    T_EQ_INT(turn(f.ep, f.now), 1);
+    T_EQ_INT(f.c->close_send, 0);
+    T_ASSERT(f.c->path_tx <= 3u * f.c->path_rx);
+    pair_free(&p);
+}
+
+/* As many packets under way as can be remembered, and the peer lost all. */
+static void test_due_records_full(void)
+{
+    static pair p; /* large; pair_init clears it */
+    forger f;
+    uint8_t pt[64], b = 0;
+    v2_writer w;
+    v2_range r;
+    uint64_t last;
+    unsigned i, circles = 0;
+    T_CASE("no record left for another packet: data waits, a probe still goes, its ACK frees them");
+    due_pair(&p, 730);
+    forger_init(&f, &p, 1);
+    f.c->cc.cwnd = 1u << 24;
+    f.c->cc.pacing_rate = 1u << 30;
+    for (i = 0; i < TP_SENT_MAX + 200u; i++) {
+        T_EQ_INT(tp_conn_queue_datagram(f.c, 3, &b, 1, 0, DG_MAX), 0);
+        f.now += 200;
+        circles += !turn(f.ep, f.now);
+    }
+    T_EQ_INT(f.c->sent_n, TP_SENT_MAX);
+    T_ASSERT(f.c->nlive > 0);
+    last = f.c->next_pn;
+    for (i = 0; i < 4000 && f.c->next_pn == last; i++) {
+        f.now += MS;
+        circles += !turn(f.ep, f.now);
+    }
+    T_EQ_INT(circles, 0);
+    T_ASSERT(f.c->next_pn > last);
+    r.largest = r.smallest = f.c->next_pn - 1u;
+    v2_writer_init(&w, pt, sizeof pt);
+    v2_put_ack(&w, &r, 1, 0);
+    forge(&f, &w);
+    T_EQ_INT(turn(f.ep, f.now), 1);
+    T_EQ_INT(tp_conn_queue_datagram(f.c, 3, &b, 1, 0, DG_MAX), 0);
+    T_EQ_INT(turn(f.ep, f.now), 1);
+    T_ASSERT(f.c->sent_n > 0 && f.c->sent_n < 4);
+    T_EQ_INT(f.c->nlive, 0);
+    pair_free(&p);
+
+    T_CASE("no record left for another datagram: it waits for an ACK");
+    due_pair(&p, 731);
+    forger_init(&f, &p, 1);
+    f.c->cc.cwnd = 1u << 24;
+    f.c->cc.pacing_rate = 1u << 30;
+    circles = 0;
+    for (i = 0; i < TP_DGREC_MAX + 10u; i++) {
+        T_EQ_INT(tp_conn_queue_datagram(f.c, 3, &b, 1, 0, DG_MAX), 0);
+        if (i % 64u == 63u) {
+            f.now += 200;
+            circles += !turn(f.ep, f.now);
+        }
+    }
+    circles += !turn(f.ep, f.now);
+    T_EQ_INT(circles, 0);
+    T_EQ_INT(f.c->nlive, 10);
+    r.largest = r.smallest = f.c->next_pn - 1u;
+    v2_writer_init(&w, pt, sizeof pt);
+    v2_put_ack(&w, &r, 1, 0);
+    forge(&f, &w);
+    f.now += 10 * MS;
+    T_EQ_INT(turn(f.ep, f.now), 1);
+    T_EQ_INT(f.c->nlive, 0);
+    pair_free(&p);
+}
+
+/* One packet with whatever comes to mind. */
+static void forge_any(sim *s, forger *f, int client)
+{
+    uint8_t pt[V2_MAX_PACKET], rnd[8];
+    unsigned what = (unsigned)sim_rand(s);
+    v2_writer w;
+    v2_writer_init(&w, pt, 1100);
+    if (what & 1u)
+        v2_put_ping(&w);
+    if ((what & 6u) == 6u)
+        v2_put_time_request(&w, sim_rand(s) >> (2u + sim_rand(s) % 60u));
+    if ((what & 0x18u) == 0x18u) {
+        sim_random_cb(s, rnd, sizeof rnd);
+        v2_put_path(&w, V2_FRAME_PATH_CHALLENGE, rnd);
+    }
+    if ((what & 0x60u) == 0x60u && client)
+        v2_put_path(&w, V2_FRAME_PATH_RESPONSE, f->c->path_chal);
+    if ((what & 0x180u) && f->c->next_pn > 4) {
+        v2_range r[2];
+        size_t n = 1;
+        r[0].largest = f->c->next_pn - 1u - sim_rand(s) % (f->c->next_pn > 40 ? 40 : f->c->next_pn);
+        r[0].smallest = r[0].largest - sim_rand(s) % (r[0].largest + 1u);
+        if (r[0].smallest > 3) {
+            r[1].largest = r[0].smallest - 2u;
+            r[1].smallest = r[1].largest / 2u;
+            n = 2;
+        }
+        v2_put_ack(&w, r, n, sim_rand(s) % 30000u);
+    }
+    if (w.len == 0 || (what & 0x600u) == 0)
+        v2_put_padding(&w, 1u + (size_t)(sim_rand(s) % ((what & 0x3000u) ? 40u : 1000u)));
+    if ((what & 0xc000u) == 0)
+        f->pn += (uint64_t)1 << sim_rand(s) % 22u; /* a gap: one more range */
+    forge(f, &w);
+}
+
+static void test_due_any(void)
+{
+    static uint8_t junk[5000];
+    unsigned round, circles = 0, over = 0, steps = 0, moves = 0;
+    T_CASE("whatever comes and whatever waits: nothing stays due that cannot be sent");
+    for (round = 0; round < 120; round++) {
+        static pair p; /* large; pair_init clears it */
+        forger f;
+        int client = round % 4u != 3u; /* who is played: mostly the client, against a server */
+        unsigned k, last = 100000;
+        due_pair(&p, 5000 + round);
+        forger_init(&f, &p, client);
+        for (k = 0; k < 300 && !gone(&f); k++) {
+            sim *s = &p.s;
+            uint64_t due;
+            unsigned act = (unsigned)(sim_rand(s) % 20u), i, n;
+            if (f.c->state == CS_ESTABLISHED && act < 2 && client) {
+                f.addr = sim_addr4(10, 0, 0, 2, (uint16_t)(7000 + sim_rand(s) % 5u));
+                moves++;
+            }
+            if (act < 8) {
+                forge_any(s, &f, client);
+            } else if (act < 10) {
+                tp_conn_send_message(f.c, junk, (size_t)(1 + sim_rand(s) % sizeof junk));
+            } else if (act < 13) {
+                n = (unsigned)(1 + sim_rand(s) % 30u);
+                for (i = 0; i < n; i++)
+                    tp_conn_queue_datagram(f.c, 3, junk, (size_t)(sim_rand(s) % ((act & 1u) ? 60u : TP_MAX_DATAGRAM + 1u)),
+                                           (uint8_t)(sim_rand(s) % 3u), DG_MAX);
+            } else if (act == 13) {
+                tp_conn_set_resume_token(f.c, junk, (size_t)(1 + sim_rand(s) % TP_MAX_RESUME));
+            } else if (act == 14) {
+                f.c->probe_pending = 1;
+                tp_conn_queue_datagram(f.c, 3, junk, 1, 0, DG_MAX);
+            } else if (act == 15) { /* as if there were no memory */
+                f.c->rec_retry = f.now + sim_rand(s) % 20000u;
+                tp_conn_send_message(f.c, junk, 100);
+            } else if (act == 16 && last == 100000 && sim_rand(s) % 20u == 0) {
+                char why[V2_MAX_CLOSE_REASON + 1];
+                n = (unsigned)(sim_rand(s) % sizeof why);
+                memset(why, 'w', sizeof why);
+                why[n] = '\0';
+                tp_conn_close(f.c, sim_rand(s) >> 2, why);
+                last = k;
+            }
+            steps++;
+            circles += !turn(f.ep, f.now);
+            if (gone(&f))
+                break;
+            over += f.c->path_validating && f.c->path_tx > 3u * f.c->path_rx;
+            due = tp_endpoint_next_timeout(f.ep);
+            if (sim_rand(s) % 3u == 0 && due != UINT64_MAX && due < f.now + 100 * MS)
+                f.now = due;
+            else
+                f.now += sim_rand(s) % (sim_rand(s) % 8u == 0 ? 300000u : 5000u);
+            circles += !turn(f.ep, f.now);
+            if (last != 100000 && k > last + 20)
+                break; /* it was closed a while ago */
+        }
+        pair_free(&p);
+    }
+    T_ASSERT(steps > 15000 && moves > 1000);
+    T_EQ_INT(circles, 0);
+    T_EQ_INT(over, 0);
+}
+
 /* ---- congestion control --------------------------------------------------------------------- */
 
 typedef struct {
@@ -2279,6 +2736,12 @@ void suite_transport(void)
     test_spoofing();
     test_amplification();
     test_migration();
+    test_due_small_allowance();
+    test_due_every_allowance();
+    test_due_after_loss();
+    test_due_wait_for_address();
+    test_due_records_full();
+    test_due_any();
     test_congestion();
     test_idle();
     test_idle_far_clock();

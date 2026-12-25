@@ -81,6 +81,7 @@ void conn_reset_transport(tp_conn *c, uint64_t now)
     c->ackf_seq = 0;
     c->ackf_rx_next = 0;
     c->bytes_in_flight = 0;
+    c->rec_retry = 0;
     c->eliciting_in_flight = 0;
     c->loss_time = 0;
     c->last_eliciting_sent = 0;
@@ -1047,6 +1048,8 @@ void conn_receive_short(tp_conn *c, uint64_t now, const tp_addr *from, const uin
         return;
     }
     if (c->state == CS_CLOSING) {
+        if (c->path_validating && tp_addr_eq(from, &c->addr))
+            c->path_rx += len;
         /* The peer has not seen our CLOSE yet: repeat it a few times. */
         if (c->close_resends < 3) {
             c->close_resends++;
@@ -1152,6 +1155,90 @@ void tp_conn_close(tp_conn *c, uint64_t code, const char *reason)
     conn_close_local(c, c->ep->now, code, reason, n);
 }
 
+/* ---- what can go now ------------------------------------------------------------------------
+ *
+ * conn_wants_send and conn_deadline say when something is due, packet_begin
+ * writes it. What is due but cannot be written keeps the loop running in
+ * circles, so both sides go by the functions here, and this holds:
+ * - A frame that asks for a packet at once fits into every packet: PATH
+ *   frames, PING, the newest range of an ACK, a CLOSE without its reason.
+ *   Of the ACK and the PATH frames together the PATH frames go first if the
+ *   packet is too small for all; then the ACK has the next one.
+ * - Or it is not due as long as it cannot go: a resume token (up to 131
+ *   bytes) and data that is too large for what an unvalidated address may be
+ *   sent, and both without room for a record of the packet.
+ * - Or it only comes along: TIME_RESPONSE, ACK_FREQUENCY. */
+
+/* Bytes of frames that the next packet may hold. 0: none may go, an address
+ * that is not validated has had 3x what it sent. */
+static size_t packet_room(const tp_conn *c)
+{
+    size_t size = V2_MAX_PACKET;
+    if (c->path_validating) {
+        uint64_t got = 3u * c->path_rx, allow = got > c->path_tx ? got - c->path_tx : 0;
+        if (allow < TP_PATH_MIN)
+            return 0;
+        if (allow < size)
+            size = (size_t)allow;
+    }
+    return size - (1u + V2_CID_LEN + v2_pn_len(c->next_pn, c->largest_acked)) - V2_TAG_LEN;
+}
+
+static int amp_blocked(const tp_conn *c) { return c->path_validating && packet_room(c) == 0; }
+
+/* When there is room for the record of another packet. Data and the resume
+ * token need one; everything else can go without. UINT64_MAX: TP_SENT_MAX
+ * are under way, and an ACK or a loss has to free one (if all are lost, a
+ * PING without a record gets the ACK that says so). */
+static uint64_t record_at(const tp_conn *c, uint64_t now)
+{
+    if (c->sent_n >= TP_SENT_MAX)
+        return UINT64_MAX;
+    return max64(now, c->rec_retry);
+}
+
+/* Stream data leaves this much of a packet to queued datagrams. */
+static size_t stream_leaves(const tp_conn *c) { return c->nlive ? 600u : 0u; }
+
+/* Does any of the waiting data fit into the next packet? */
+static int data_fits(const tp_conn *c)
+{
+    size_t i, room;
+    if (!c->path_validating)
+        return 1; /* TP_MAX_DATAGRAM is what a full packet holds */
+    room = packet_room(c);
+    if (stream_has_data(c) && room > stream_leaves(c) + 16u)
+        return 1;
+    for (i = 0; i < c->ndgq; i++)
+        if (!c->dgq[i].dropped && v2_datagram_overhead(c->dgq[i].len) + c->dgq[i].len <= room)
+            return 1;
+    return 0;
+}
+
+/* When waiting data can go; UINT64_MAX: none waits, or something else has to
+ * happen first (an ACK, or a packet from the new address). */
+static uint64_t data_at(tp_conn *c, uint64_t now)
+{
+    if ((c->nlive == 0 && !stream_has_data(c)) || !data_fits(c))
+        return UINT64_MAX;
+    return max64(record_at(c, now), cc_ready_at(&c->cc, now, c->bytes_in_flight));
+}
+
+/* The resume token waits for a new address to be validated. */
+static int token_due(const tp_conn *c) { return c->rtok_state == 1 && !c->path_validating; }
+
+/* When something other than data and an ACK asks for a packet. */
+static uint64_t control_at(const tp_conn *c, uint64_t now)
+{
+    if (amp_blocked(c))
+        return UINT64_MAX;
+    /* A TIME_RESPONSE is not urgent: its request was eliciting, so it goes
+     * out with that ACK (within the max ACK delay), and t3 says when. */
+    if (c->path_resp_pending || c->path_chal_pending || c->ping_pending || c->probe_pending)
+        return now;
+    return token_due(c) ? record_at(c, now) : UINT64_MAX;
+}
+
 /* ---- sending ------------------------------------------------------------------------------ */
 
 static uint64_t keepalive_due(const tp_conn *c, uint64_t now)
@@ -1201,8 +1288,8 @@ void tp_conn_packet_settle(tp_conn *c)
 
 static int packet_begin(tp_conn *c, uint64_t now, tp_packet *p, int mt)
 {
-    size_t room;
-    int can_record;
+    size_t room, cap;
+    int can_record, keepalive;
     if (c == NULL)
         return -1;
     p->mt = mt;
@@ -1220,30 +1307,39 @@ static int packet_begin(tp_conn *c, uint64_t now, tp_packet *p, int mt)
     p->pn_len = v2_pn_len(p->pn, c->largest_acked);
     p->hdr_len = v2_write_short_header(p->hdr, sizeof p->hdr, c->remote_cid, p->pn, p->pn_len);
     p->ack_eliciting = p->has_data = p->data_allowed = p->has_ack = p->has_token = p->has_stream = 0;
-    p->has_time_req = 0;
+    p->has_time_req = p->has_time_resp = 0;
     p->has_ackf = 0;
     p->stream_off = 0;
     p->stream_len = 0;
     p->dg_first = 0;
     p->dg_count = 0;
-    p->max_pt = V2_MAX_PACKET - p->hdr_len - V2_TAG_LEN;
-    if (c->path_validating) {
-        /* Unvalidated address: at most 3x what it sent us. */
-        uint64_t allow = 3u * c->path_rx > c->path_tx ? 3u * c->path_rx - c->path_tx : 0;
-        if (allow < p->hdr_len + V2_TAG_LEN + 16u)
-            return -1;
-        if (allow < V2_MAX_PACKET)
-            p->max_pt = (size_t)allow - p->hdr_len - V2_TAG_LEN;
-    }
+    p->max_pt = packet_room(c);
+    if (p->max_pt == 0)
+        return -1;
     v2_writer_init(&p->w, p->pt, p->max_pt);
 
     if (c->state == CS_CLOSING) {
         v2_put_close(&p->w, c->close_code, c->close_reason, c->close_reason_len);
+        if (p->w.err) { /* little may go to this address: the code is what counts */
+            v2_writer_init(&p->w, p->pt, p->max_pt);
+            v2_put_close(&p->w, c->close_code, c->close_reason, 0);
+        }
         return 0;
     }
 
-    can_record = sent_room(c) == 0;
+    can_record = record_at(c, now) <= now;
+    if (can_record && sent_room(c) != 0) {
+        c->rec_retry = now + TP_REC_RETRY_US;
+        can_record = 0;
+    }
+    keepalive = now >= keepalive_due(c, now);
 
+    /* The ACK leaves room for the PATH frames after it, and it and the
+     * TIME_RESPONSE for a PING. (In a packet of full size there is room for
+     * all frames up to the data at once: under 500 bytes.) */
+    cap = p->w.cap;
+    p->w.cap = cap - (c->path_resp_pending ? 1u + V2_PATH_DATA_LEN : 0u) -
+               (c->path_chal_pending ? 1u + V2_PATH_DATA_LEN : 0u) - 1u;
     if (c->ack_pending && c->rx_pns.n) {
         v2_range rg[TP_ACK_RANGES_SENT];
         size_t nr = 0, save = p->w.len;
@@ -1267,48 +1363,55 @@ static int packet_begin(tp_conn *c, uint64_t now, tp_packet *p, int mt)
             p->w.len = save;
         }
     }
+    p->w.cap = cap;
     if (c->path_resp_pending)
         v2_put_path(&p->w, V2_FRAME_PATH_RESPONSE, c->path_resp);
     if (c->path_chal_pending)
         v2_put_path(&p->w, V2_FRAME_PATH_CHALLENGE, c->path_chal);
-    if (c->time_resp_pending)
+    if (c->time_resp_pending) {
+        size_t save = p->w.len;
+        p->w.cap = cap - 1u;
         v2_put_time_response(&p->w, c->time_t1, (uint64_t)((int64_t)c->time_t2 + c->ep->cfg.time_offset_us),
                              (uint64_t)((int64_t)now + c->ep->cfg.time_offset_us));
-    if (can_record) {
-        int keepalive = now >= keepalive_due(c, now);
-        if (c->rtok_state == 1) {
-            v2_put_resume_token(&p->w, c->rtok, c->rtok_len);
-            p->has_token = 1;
-            p->ack_eliciting = 1;
+        p->has_time_resp = !p->w.err;
+        if (p->w.err) { /* it goes with a later packet */
+            p->w.err = 0;
+            p->w.len = save;
         }
-        if (c->ackf_state == 1 && !c->path_validating) {
-            v2_put_ack_frequency(&p->w, c->ackf_seq, c->ackf_want);
-            p->has_ackf = 1;
-            p->ack_eliciting = 1;
-        }
-        if (c->initiator && (now >= c->time_next_req || keepalive)) {
-            v2_put_time_request(&p->w, now);
-            p->ack_eliciting = 1;
-            p->has_time_req = 1;
-        }
-        if (c->path_resp_pending || c->path_chal_pending)
-            p->ack_eliciting = 1;
-        /* A responder's keepalive only has to exist: any packet will do. */
-        if (!p->ack_eliciting &&
-            (c->ping_pending || c->probe_pending || (keepalive && (c->initiator || p->w.len == 0)))) {
-            v2_put_ping(&p->w);
-            p->ack_eliciting = 1;
-        }
-        p->data_allowed = cc_can_send(&c->cc, now, c->bytes_in_flight);
+        p->w.cap = cap;
     }
-    if (p->w.err) { /* control frames never exceed the smallest allowed packet */
+    if (can_record && token_due(c)) {
+        v2_put_resume_token(&p->w, c->rtok, c->rtok_len);
+        p->has_token = 1;
+        p->ack_eliciting = 1;
+    }
+    if (can_record && c->ackf_state == 1 && !c->path_validating) {
+        v2_put_ack_frequency(&p->w, c->ackf_seq, c->ackf_want);
+        p->has_ackf = 1;
+        p->ack_eliciting = 1;
+    }
+    if (c->initiator && (now >= c->time_next_req || keepalive)) {
+        v2_put_time_request(&p->w, now);
+        p->ack_eliciting = 1;
+        p->has_time_req = 1;
+    }
+    if (c->path_resp_pending || c->path_chal_pending)
+        p->ack_eliciting = 1;
+    /* A responder's keepalive only has to exist: any packet will do. */
+    if (!p->ack_eliciting &&
+        (c->ping_pending || c->probe_pending || (keepalive && (c->initiator || p->w.len == 0)))) {
+        v2_put_ping(&p->w);
+        p->ack_eliciting = 1;
+    }
+    p->data_allowed = can_record && cc_can_send(&c->cc, now, c->bytes_in_flight);
+    if (p->w.err) { /* cannot be: see above */
         p->w.err = 0;
         p->w.len = 0;
         return -1;
     }
 
     if (p->data_allowed && stream_has_data(c)) {
-        size_t reserve = c->nlive ? 600u : 0u, budget;
+        size_t reserve = stream_leaves(c), budget;
         room = p->w.cap - p->w.len;
         if (room > reserve + 16u) {
             uint64_t off, end;
@@ -1355,8 +1458,10 @@ int tp_packet_add_datagram(tp_packet *p, uint8_t type, const void *body, size_t 
         return -1;
     if (p->dg_count == 0)
         p->dg_first = c->dg_next;
-    if (dgrec_push(c, p, cookie) != 0)
+    if (dgrec_push(c, p, cookie) != 0) {
+        c->rec_retry = p->now + TP_REC_RETRY_US;
         return -1;
+    }
     v2_put_datagram(&p->w, type, body, len);
     p->dg_count++;
     p->has_data = 1;
@@ -1409,36 +1514,33 @@ size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to
     aead_seal(c->tx_key, p->pn, p->hdr, p->hdr_len, p->pt, p->w.len, out + p->hdr_len, out + p->hdr_len + p->w.len);
     room_left = p->w.cap - p->w.len;
 
-    if (p->ack_eliciting) {
-        tp_sent *s;
-        (void)sent_room(c); /* checked in begin; may still fail on OOM */
-        if (c->sent_n < c->sent_cap) {
-            s = sent_at(c, c->sent_n);
-            c->sent_n++;
-            memset(s, 0, sizeof *s);
-            s->pn = p->pn;
-            s->flags = (uint8_t)(SF_USED | SF_ELICITING | (p->has_data ? SF_DATA : 0u) |
-                                 (p->has_token ? SF_TOKEN : 0u) | (p->has_stream ? SF_STREAM : 0u) |
-                                 (p->has_ackf ? SF_ACKFREQ : 0u));
-            s->stream_off = p->stream_off;
-            s->stream_len = (uint32_t)p->stream_len;
-            s->dg_first = p->dg_first;
-            s->dg_count = (uint16_t)p->dg_count;
-            cc_on_sent(&c->cc, p->now, (uint32_t)size, p->has_data, c->bytes_in_flight, &s->cc);
-            c->bytes_in_flight += size;
-            c->eliciting_in_flight++;
-            c->last_eliciting_sent = p->now;
-            c->avg_pkt = c->avg_pkt ? (uint32_t)((7u * (uint64_t)c->avg_pkt + size) / 8u) : (uint32_t)size;
-            if (p->has_ackf) {
-                c->ackf_sent = c->ackf_want;
-                c->ackf_seq++;
-                c->ackf_state = 2;
-            }
+    if (p->ack_eliciting && sent_room(c) == 0) {
+        tp_sent *s = sent_at(c, c->sent_n);
+        c->sent_n++;
+        memset(s, 0, sizeof *s);
+        s->pn = p->pn;
+        s->flags = (uint8_t)(SF_USED | SF_ELICITING | (p->has_data ? SF_DATA : 0u) |
+                             (p->has_token ? SF_TOKEN : 0u) | (p->has_stream ? SF_STREAM : 0u) |
+                             (p->has_ackf ? SF_ACKFREQ : 0u));
+        s->stream_off = p->stream_off;
+        s->stream_len = (uint32_t)p->stream_len;
+        s->dg_first = p->dg_first;
+        s->dg_count = (uint16_t)p->dg_count;
+        cc_on_sent(&c->cc, p->now, (uint32_t)size, p->has_data, c->bytes_in_flight, &s->cc);
+        c->bytes_in_flight += size;
+        c->eliciting_in_flight++;
+        c->avg_pkt = c->avg_pkt ? (uint32_t)((7u * (uint64_t)c->avg_pkt + size) / 8u) : (uint32_t)size;
+        if (p->has_ackf) {
+            c->ackf_sent = c->ackf_want;
+            c->ackf_seq++;
+            c->ackf_state = 2;
         }
     } else {
         tp_cc_pkt dummy;
         cc_on_sent(&c->cc, p->now, (uint32_t)size, 0, c->bytes_in_flight, &dummy);
     }
+    if (p->ack_eliciting)
+        c->last_eliciting_sent = p->now;
     if (p->data_allowed && room_left > 200u && !stream_has_data(c) && c->nlive == 0)
         cc_app_limited(&c->cc, c->bytes_in_flight);
     if (p->has_ack) {
@@ -1452,7 +1554,8 @@ size_t tp_conn_packet_finish(tp_packet *p, uint8_t *out, size_t cap, tp_addr *to
         c->path_chal_pending = 0;
         c->path_resend = p->now + conn_pto(c);
     }
-    c->time_resp_pending = 0;
+    if (p->has_time_resp)
+        c->time_resp_pending = 0;
     if (p->has_time_req) {
         c->time_reqs++;
         c->time_next_req = p->now + (c->time_reqs < TIME_BURST ? TIME_BURST_US : c->ep->cfg.time_sync_interval_us);
@@ -1491,32 +1594,16 @@ uint64_t tp_conn_data_ready_at(tp_conn *c, uint64_t now)
 {
     if (c == NULL || !alive(c))
         return UINT64_MAX;
-    return cc_ready_at(&c->cc, now, c->bytes_in_flight);
+    return max64(record_at(c, now), cc_ready_at(&c->cc, now, c->bytes_in_flight));
 }
 
 /* ---- scheduling ----------------------------------------------------------------------------- */
-
-/* Sending to an unvalidated address has used up its 3x allowance. */
-static int amp_blocked(const tp_conn *c)
-{
-    return c->path_validating && 3u * c->path_rx < c->path_tx + 64u;
-}
-
-static int control_pending(const tp_conn *c)
-{
-    if (amp_blocked(c))
-        return 0;
-    /* A TIME_RESPONSE is not urgent: its request was eliciting, so it goes
-     * out with that ACK (within the max ACK delay), and t3 says when. */
-    return c->path_resp_pending || c->path_chal_pending || c->rtok_state == 1 || c->ping_pending ||
-           c->probe_pending;
-}
 
 int conn_wants_send(tp_conn *c, uint64_t now)
 {
     switch (c->state) {
     case CS_CLOSING:
-        return c->close_send;
+        return c->close_send && !amp_blocked(c);
     case CS_CLIENT_INITIAL:
         return c->hs_send_now || now >= c->hs_next_send;
     case CS_SERVER_HANDSHAKE:
@@ -1526,15 +1613,13 @@ int conn_wants_send(tp_conn *c, uint64_t now)
             return 0;
         if (c->ack_pending && (c->ack_immediate || now >= c->ack_deadline))
             return 1;
-        if (control_pending(c))
+        if (control_at(c, now) <= now)
             return 1;
         if (time_req_due(c, now))
             return 1;
         if (now >= keepalive_due(c, now))
             return 1;
-        if ((stream_has_data(c) || c->nlive) && cc_can_send(&c->cc, now, c->bytes_in_flight))
-            return 1;
-        return 0;
+        return data_at(c, now) <= now;
     default:
         return 0;
     }
@@ -1547,7 +1632,7 @@ uint64_t conn_deadline(tp_conn *c, uint64_t now)
     switch (c->state) {
     case CS_CLOSING:
     case CS_DRAINING:
-        return c->state == CS_CLOSING && c->close_send ? now : c->drain_until;
+        return conn_wants_send(c, now) ? now : c->drain_until;
     case CS_CLIENT_INITIAL:
         if (c->hs_send_now)
             return now;
@@ -1565,8 +1650,7 @@ uint64_t conn_deadline(tp_conn *c, uint64_t now)
         return min64(c->path_deadline, c->last_rx + (c->initiator ? cfg->failover_us : cfg->idle_timeout_us));
     if (c->ack_pending)
         d = min64(d, c->ack_immediate ? now : c->ack_deadline);
-    if (control_pending(c))
-        d = now;
+    d = min64(d, control_at(c, now));
     if (c->loss_time)
         d = min64(d, c->loss_time);
     if (c->eliciting_in_flight)
@@ -1581,8 +1665,7 @@ uint64_t conn_deadline(tp_conn *c, uint64_t now)
             if (!c->dgq[i].dropped)
                 d = min64(d, c->dgq[i].enq + cfg->dgram_max_age_us);
     }
-    if (c->nlive || stream_has_data(c))
-        d = min64(d, cc_ready_at(&c->cc, now, c->bytes_in_flight));
+    d = min64(d, data_at(c, now));
     if (c->path_validating)
         d = min64(d, min64(c->path_deadline, c->path_chal_pending ? now : c->path_resend));
     if (c->ndgq > c->nlive)
