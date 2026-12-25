@@ -102,11 +102,11 @@ can only ask whether it is on, and for `help`.
 | Commands of all clients | 8 ms of a tick, in turn | const `SB_CMD_BUDGET_US` | `src/v2srv/sweatbox_cmd.c:sb_commands` | the rest at the next tick |
 | Simulations | 12 ms of a tick, 3 steps of a session in one | const `SB_STEP_BUDGET_US` | `src/v2srv/sweatbox.c:v2s_sbx_step` | simulated time falls behind; more than 1 s is dropped, `openfsd_sweatbox_dropped_seconds_total` |
 | File | 1 MB | const `V2_SBX_FILE_MAX` | `src/v2srv/sweatbox_view.c:on_put` | refused |
-| Upload pieces | 40/s, burst 40, for operators only and beside the limit of messages; above it each is a message like others | const `SB_PIECES_PER_S` | `src/v2srv/sweatbox.c:v2s_sbx_piece`, `src/v2srv/sweatbox_view.c:sb_piece_take` | the upload is refused; past the limit of messages RATE_LIMITED, a strike |
+| Upload pieces of one client | 40/s, burst 40, for operators only and beside the limit of messages; above it each is a message like others | const `SB_PIECES_PER_S` | `src/v2srv/sweatbox.c:v2s_sbx_piece`, `src/v2srv/sweatbox_view.c:sb_piece_take` | the upload is refused; past the limit of messages RATE_LIMITED, a strike |
 | Unfinished uploads | one per client, 32 MB of all, forgotten after 30 s without a piece | const `SB_UPLOADS_BYTES`, `SB_UPLOAD_MS` | `src/v2srv/sweatbox_view.c` | refused; forgotten |
 | Checking files, loading airports | one at a time on the server | the lane `reads` | `src/v2srv/sweatbox_lib.c:submit_to` | they wait |
-| Library | 64 MB and 1000 files; an account an eighth of the bytes and a quarter of the places | `--sweatbox-library-mb`; const `SB_SLOTS`, `MAX_FILES_SHARE` | `src/v2srv/sweatbox_lib.c:store_file` | refused |
-| Bytes an account stores | 64 KB/s, burst 8 MB | const `SB_STORE_*` | `src/v2srv/sweatbox_lib.c:store_file` | refused |
+| Library | 64 MB and 1000 files; an account below rating 12 an eighth of the bytes and a quarter of the places | `--sweatbox-library-mb`; const `SB_SLOTS`, `MAX_FILES_SHARE` | `src/v2srv/sweatbox_lib.c:store_file` | refused |
+| Bytes an account stores, whichever of its clients sends them | 64 KB/s, burst 8 MB | const `SB_STORE_*` | `src/v2srv/sweatbox_lib.c:store_file` | refused |
 | Files and records to a client | as fast as it takes them: 48 KB under way | const `SB_STREAM_FILL` | `src/v2srv/sweatbox_view.c` | they wait; other messages go on |
 
 Names of files are checked and never become keys of the store: a file has a numbered place there. No command or file

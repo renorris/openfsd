@@ -54,7 +54,7 @@ read along; nobody else does. The frequency works from every client connected to
 over plaintext FSD, which is [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported).
 
 If the desk is not there because the sweatbox is off, an administrator writes to `SWEATBOX` all the same: it comes, answers,
-and leaves again after ten minutes.
+and leaves again after ten minutes. With `--sweatbox off` it does not come.
 
 ## A first session
 
@@ -115,17 +115,19 @@ each with a frequency of its own for commands. `airport` or `scenario` opens one
 
 - **Yours are the ones you opened**, and those whose operator let you in: `allow EIDW_I_GND` lets that person `join`. Accounts
   rated 11 (SUP) and higher may join every session.
-- An account has four sessions open at most.
+- An account has four sessions open at most, those that wait for their operators included. For accounts rated 11 and higher
+  only the server's limit counts.
 - **Everybody in it sees what the others do**: commands, reports of the pilots, and notices. In a window that is the log, as
   text it is the session's frequency.
 - **Nobody there**: when all its operators are offline, a session is paused after two minutes, and closed after an hour. If it had
   aircraft it is saved first, among its owner's files, as `NAME autosave`, or `NAME autosave 2` and so on up to 9 if there
-  is such a file already; then the owner's oldest of them gives way. A session that cannot be saved, because the library is
-  full for example, stays open and paused, and the log says so. Come back in time and you are in it again.
+  is such a file already; then the owner's oldest of them gives way. A session that cannot be saved, because the library or
+  its owner's share of it is full for example, stays open and paused, and the server's log says so. It is tried again every ten
+  minutes. Come back in time and you are in it again.
 - **The server restarts**, or the sweatbox is switched off and on: sessions are kept and there again afterwards, paused.
   After a crash they are there as they were at the last such stop, and those opened since are gone. A session you close is
   gone for good. One that cannot be brought back, because it is damaged or there are too many now, stays in the database,
-  and the server's log names it and says why.
+  and the server's log names it and says why. It is tried again at each start, and each time the sweatbox is switched on.
 
 ## Files
 
@@ -170,9 +172,9 @@ The aircraft are also on the website's map and in the lists of who is online, un
 | `--sweatbox-total N` | `OPENFSD_SWEATBOX_TOTAL` | `500` | aircraft in all sessions, 1–2000 |
 | `--sweatbox-library-mb N` | `OPENFSD_SWEATBOX_LIBRARY_MB` | `64` | size of all files together, 1–1024 |
 
-A file may be 1 MB. An account may use an eighth of the library, and a quarter of its 1000 places. It may store 8 MB at
-once and 64 KB a second after that. More, and what limits a client that sends too much, is in
-[abuse limits](abuse-limits.md#sweatbox).
+A file may be 1 MB. An account may use an eighth of the library, and a quarter of its 1000 places; an administrator's may
+use all of it. An account may store 8 MB at once and 64 KB a second after that, and send 120 commands at once and 30 a second
+after that. This is for all its clients together. The other limits are in [abuse limits](abuse-limits.md#sweatbox).
 
 `sudo openfsdctl` has these settings under **Configuration**.
 
@@ -185,7 +187,7 @@ once and 64 KB a second after that. More, and what limits a client that sends to
 - The simulations run on the server's event loop, in steps of 200 ms, for at most 12 ms of each tick. When the server is
   too busy to keep up, the simulated time falls behind and `openfsd_sweatbox_dropped_seconds_total` counts it: the network
   comes first. 200 flying aircraft took 0.3 % of one core of an Apple M4 Pro, with an instructor and a student watching.
-- Files are rows of the settings table, so backups, copies to another database and [clusters](clustering.md) have them. On a
-  cluster the servers share the files, and each runs its own sessions.
+- Files are rows of the settings table, and so are the sessions kept over a restart. So backups, copies to another database
+  and [clusters](clustering.md) have them. On a cluster the servers share the files, and each runs and keeps its own sessions.
 - Kicking a training aircraft deletes it. Kicking `SWEATBOX` makes the desk leave for a minute.
   Nobody else can take that name: the server refuses it at every login, also while the sweatbox is off.
