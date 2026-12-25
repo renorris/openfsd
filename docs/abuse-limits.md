@@ -104,7 +104,7 @@ can only ask whether it is on, and for `help`.
 | First commands of a scenario, commands of `in` | in the time of the simulations: each session has an equal share of it for them | const `SB_STEP_BUDGET_US` | `src/v2srv/sweatbox.c:sess_run`, `src/sweatbox/sim.c:sim_advance` | the time of that session stands still until they are done |
 | Commands that wait | 16 first ones for each aircraft, 1000 of `in` in a session | const `SBX_AIR_MAX_DO`, `SIM_MAX_LATER` | `src/sweatbox/sim.c:sim_later` | refused |
 | Work for one command | 800,000 pieces of taxiway and the like looked at: 3 to 6 ms | const `WAY_WORK_MAX` | `src/sweatbox/way.c`, `src/sweatbox/gen.c:gen_departures` | refused with a sentence |
-| Airport of a session | 20,000 points, 20,000 places where taxiways meet | const `NET_POINTS_MAX`, `NET_LINKS_MAX` | `src/sweatbox/net.c:net_make` | refused with a sentence |
+| Airport of a session | 10,000 points of runways and taxiways together, those where they meet included | const `SBX_APT_MAX_WAY_POINTS`, and behind it `NET_POINTS_MAX`, `NET_LINKS_MAX` | the readers of `.airport.json` and `.apt`; `src/sweatbox/net.c:net_make` | refused with a sentence |
 | Taxi routes of a session | 32 MB | const `WAYS_BYTES` | `src/sweatbox/ground.c:ground_taxi` | refused |
 | Past of a session (`back`) | 15 minutes, 32 MB | const `SBX_REWIND_S`, `SBX_HISTORY_BYTES` | `src/sweatbox/sim.c:snap_push` | the oldest is forgotten |
 | File | 1 MB | const `V2_SBX_FILE_MAX` | `src/v2srv/sweatbox_view.c:on_put` | refused |

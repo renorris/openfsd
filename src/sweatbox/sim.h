@@ -89,7 +89,8 @@ typedef struct {
     int landing;             /* SBX_LAND_* */
     int cleared_takeoff;
     int traffic;             /* -1 left, 1 right, 0 not in the pattern */
-    char on[SBX_NAME_MAX + 1]; /* the parking space, taxiway or runway it is on, "" */
+    char on[SBX_NAME_MAX + 1]; /* the parking space, taxiway or runway it is on, ""; a runway it uses is
+                                * "28L", one it only crosses or stands on "10R/28L" */
 } sbx_ac;
 
 /* Lines for the operators that no command asked for. */

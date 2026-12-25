@@ -285,9 +285,6 @@ with the line. Then the whole is checked, and what is doubtful is a warning: the
 - **Scenarios**: a callsign that is there twice, a stand or runway the airport does not have, two aircraft on one
   spot, one on the ground but not on any surface, speeds and altitudes that cannot be, commands that do not exist.
 
-An airport may have 20,000 points, and 20,000 places where taxiways and runways meet. The largest real ones have a tenth
-of that. No session takes one with more.
-
 ## TWRTrainer's files
 
 openfsd reads TWRTrainer's airports (`.apt`) and aircraft files (`.air`), and writes them for those who train with

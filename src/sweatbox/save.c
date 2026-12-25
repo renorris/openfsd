@@ -300,7 +300,7 @@ static void rec_wait(io *f, waiting *w, sbx_acdef *d)
     f_int(f, "have.speed", &d->have_speed, 0, 1);
     f_int(f, "have.heading", &d->have_heading, 0, 1);
     f_str(f, "note", d->note, sizeof d->note);
-    f_int(f, "unsaid", &unsaid, 0, SBX_AC_UNSAID); /* older ones have none: then all was said */
+    f_int(f, "unsaid", &unsaid, 0, SBX_AC_UNSAID);
     f_dyn(f, "extra", &d->extra, 1);
     f_int(f, "do", &n, 0, (int)SBX_AIR_MAX_DO);
     for (i = 0; i < (size_t)n; i++) {

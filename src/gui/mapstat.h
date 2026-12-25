@@ -11,6 +11,8 @@
  *        "reason":""}
  *       state: connecting, online, reconnecting, failed or closed
  *       network: what the server calls itself, if it does
+ *       p2p_offered, sweatbox: whether the network has these, once the
+ *       server has said
  *   DIR/run/map-NETWORK-CID.cmd   a command for it: "show" (come to the
  *       front) or "close" (log off and close); it removes the file
  *
@@ -42,6 +44,7 @@ typedef struct {
     int auth;                     /* V2_AUTH_* of the login, -1 none yet */
     unsigned traffic;             /* sessions in view */
     int p2p_offered;              /* the network has peer to peer: 1, 0, -1 not known */
+    int sweatbox;                 /* ... a sweatbox, also one that is switched off */
     char network[V2_NETWORK_MAX + 1]; /* what the server calls the network, as it came; "" nothing */
     unsigned draw_ms;             /* a frame, drawn without a graphics driver; 0 with one */
     char reason[160];             /* why it failed or is reconnecting */

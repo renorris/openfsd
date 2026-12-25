@@ -1167,9 +1167,21 @@ void ac_refresh(sbx_sim *s, ac *c)
         copy_str(c->pub.hold_short, sizeof c->pub.hold_short, rw_name(&s->g, c->lahso, 0));
     if (c->pub.on_ground && c->at_park >= 0)
         copy_str(c->pub.on, sizeof c->pub.on, s->apt.s[c->at_park].name);
-    else if (c->pub.on_ground && c->surf >= 0)
-        copy_str(c->pub.on, sizeof c->pub.on, s->apt.s[c->surf].name);
-    else
+    else if (c->pub.on_ground && c->surf >= 0) {
+        const sbx_surface *q = &s->apt.s[c->surf];
+        copy_str(c->pub.on, sizeof c->pub.on, q->name);
+        if (q->kind == SBX_RUNWAY && c->rw_surf == c->surf) /* in the direction it uses it */
+            copy_str(c->pub.on, sizeof c->pub.on, c->pub.runway);
+        else if (q->kind == SBX_RUNWAY && q->name2[0] != '\0') {
+            txt t = text_in(c->pub.on, sizeof c->pub.on);
+            char end[8];
+            copy_str(end, sizeof end, q->name);
+            put_s(&t, end);
+            put_s(&t, "/");
+            copy_str(end, sizeof end, q->name2);
+            put_s(&t, end);
+        }
+    } else
         c->pub.on[0] = '\0';
     c->pub.want_hdg = !c->pub.on_ground && c->nav == NAV_HEADING ? to_mag(s, c->want) : c->dep_hdg >= 0.0 ? to_mag(s, c->dep_hdg) : -1.0;
     c->pub.want_alt = c->pub.on_ground ? -1.0 : c->hold_alt;

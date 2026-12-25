@@ -34,7 +34,10 @@ The commands are the same everywhere. Use what you like, also several at once.
 
 **The openfsd client.** Its sweatbox window has a map of the airport, a list of the aircraft, buttons for what an aircraft
 can do now, and a line to type commands in. It also has editors for airports and scenarios. Each button shows the
-command it stands for, so you learn them on the way.
+command it stands for, so you learn them on the way. [The client's page](client.md#the-sweatbox-window) describes it.
+
+**A terminal.** `openfsd-client --sweatbox-cli` takes the commands typed, from a file or from a script, and answers in
+text or JSON ([how to use it](client.md#the-sweatbox-in-a-terminal)).
 
 **The window in a controller client.** The openfsd [adapters](adapters.md#training-aircraft-in-a-controller-client) add
 a sweatbox window to EuroScope, vatSys and VRC, so that an instructor needs no other program. *openfsd sweatbox...* in the
@@ -61,7 +64,7 @@ and leaves again after ten minutes. With `--sweatbox off` it does not come.
 This uses text from a controller client. In a window, type the same lines without the callsign of the desk.
 
 1. As an administrator, once: a private message `sweatbox on` to `SWEATBOX`.
-2. Bring an airport. The windows send files from your computer, openfsd's own and those of
+2. Bring an airport. The windows and the terminal send files from your computer, openfsd's own and those of
    TWRTrainer (`.apt`, `.air`). `files` shows what is on the server.
 3. `airport EIDW` opens a session with that airport. The answer names its runways and stands.
 4. `add i l j @101` puts a large IFR jet on stand 101. `add i l j 28l 10` puts one on a 10 mile final for runway 28L. The answer
@@ -143,7 +146,7 @@ Whoever stored a file, or an administrator, can replace or delete it.
   loaded. An `.air` file does not say which airport it is for: the server takes the one its name begins with (`EIDW morning`),
   that of your session, or the one most of its flights go from or to.
 - A **saved session** is everything as it was: positions, clearances, the pattern of each aircraft.
-- Sending files needs a window. Everything else works as text.
+- Sending files needs a window or the terminal. Everything else works as text.
 
 ## What students see
 
@@ -187,8 +190,8 @@ after that. This is for all its clients together. The other limits are in [abuse
 - The simulations run on the server's event loop, in steps of 200 ms, for at most 12 ms of each tick. When the server is
   too busy to keep up, the simulated time falls behind and `openfsd_sweatbox_dropped_seconds_total` counts it: the network
   comes first. The same holds while a session has many commands to carry out at once, such as the first ones of a large
-  scenario: its time stands still until they are done, and the other sessions go on. 200 flying aircraft took 0.3 % of
-  one core of an Apple M4 Pro, with an instructor and a student watching.
+  scenario: its time stands still until they are done, and the other sessions go on. 200 flying aircraft took 0.3 % of one
+  core of an Apple M4 Pro, with an instructor and a student watching.
 - Files are rows of the settings table, and so are the sessions kept over a restart. So backups, copies to another database
   and [clusters](clustering.md) have them. On a cluster the servers share the files, and each runs and keeps its own sessions.
 - Kicking a training aircraft deletes it. Kicking `SWEATBOX` makes the desk leave for a minute.
