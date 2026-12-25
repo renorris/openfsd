@@ -858,6 +858,72 @@ static void files(void)
     aed_free(&e);
 }
 
+/* The document as a file of openfsd's. */
+static void written(const aed *e, buf *b)
+{
+    sbx_air d;
+    buf_reset(b);
+    T_EQ_INT(aed_document(e, &d), 0);
+    T_EQ_INT(sbx_scenario_write(&d, b), 0);
+    buf_putc(b, '\0');
+    T_ASSERT(!b->err);
+    sbx_air_free(&d);
+}
+
+/* What a file did not say, it does not say after another aircraft was changed, with or without its airport. */
+static void left_open(void)
+{
+    static const char text[] =
+        "{\"format\": \"openfsd scenario\", \"version\": 1, \"airport\": \"EITT\", \"aircraft\": ["
+        "{\"notes\": \"First wave\", \"colour\": \"red\"},"
+        "{\"callsign\": \"EIN1\", \"at\": {\"position\": [53.42, -6.27]}, \"plan\": {\"to\": \"EGLL\"}},"
+        "{\"callsign\": \"EIN2\", \"type\": \"A320\", \"at\": {\"stand\": \"101\"}}]}";
+    static const char same[] = "{\"callsign\": \"EIN1\", \"at\": {\"position\": [53.42, -6.27]}, \"plan\": {\"to\": \"EGLL\"}}";
+    int with;
+    T_CASE("what a file leaves open stays open");
+    for (with = 0; with < 2; with++) {
+        aed e;
+        sbx_air d;
+        buf b;
+        size_t one;
+        if (with)
+            begin(&e);
+        else
+            aed_init(&e);
+        T_EQ_INT(sbx_scenario_read(slice_cstr(text), &d, NULL, NULL), 0);
+        aed_reset(&e, &d, 1);
+        aed_update(&e);
+        aed_check(&e);
+        one = e.nview - 2u;
+        buf_init(&b, 1u << 16);
+        SET(&e, e.nview - 1u, AED_C_ARR, "EHAM");
+        aed_update(&e);
+        written(&e, &b);
+        T_ASSERT(b.p != NULL && strstr(b.p, same) != NULL && strstr(b.p, "{\"notes\": \"First wave\", \"colour\": \"red\"}") != NULL);
+        T_EQ_STR(get(&e, one, AED_C_PLACE), "53.42000 -6.27000 360\xc2\xb0");
+        SET(&e, one, AED_C_PLACE, "53.43 -6.28 360\xc2\xb0"); /* it moves, and is on the ground as before */
+        aed_update(&e);
+        written(&e, &b);
+        T_ASSERT(strstr(b.p, "\"at\": {\"position\": [53.43, -6.28]}") != NULL);
+        aed_go(&e, one, -1, 0);
+        T_EQ_INT(aed_set_alt(&e, 0.0), 0); /* somebody says it, also when it is that already */
+        aed_update(&e);
+        written(&e, &b);
+        T_ASSERT(strstr(b.p, "\"at\": {\"position\": [53.43, -6.28], \"altitude\": 0}") != NULL);
+        T_EQ_INT(aed_set_alt(&e, -1.0), 0); /* the field is empty again */
+        aed_update(&e);
+        T_ASSERT(e.d.e[1].ac.alt_ft == (with ? 200.0 : 0.0));
+        written(&e, &b);
+        T_ASSERT(strstr(b.p, "\"at\": {\"position\": [53.43, -6.28]}") != NULL);
+        SET(&e, one, AED_C_TYPE, "C172");
+        SET(&e, one, AED_C_RULES, "VFR");
+        written(&e, &b);
+        T_ASSERT(strstr(b.p, "\"type\": \"C172\", \"at\"") != NULL && strstr(b.p, "{\"rules\": \"VFR\", \"to\"") != NULL);
+        buf_free(&b);
+        aed_free(&e);
+    }
+}
+
 static void rest(void)
 {
     aed e;
@@ -1353,6 +1419,7 @@ void suite_gui_airedit(void)
     problems();
     dozens();
     files();
+    left_open();
     rest();
     on_screen();
     random_steps();

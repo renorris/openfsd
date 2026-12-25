@@ -35,12 +35,26 @@
 #define SBX_ROUTE_MAX 511u
 #define SBX_REMARKS_MAX 255u
 #define SBX_LINE_MAX 511u     /* a command line */
+#define SBX_NOTE_MAX 511u     /* the note of an aircraft */
+#define SBX_TITLE_MAX 255u
 
 /* How the place of an aircraft is given. An .air has coordinates only.
  * openfsd's format can name the place, so a scenario still fits after the
  * airport was corrected: sbx_air_resolve works out pos, altitude, heading and
  * speed from it and the airport. */
 enum { SBX_AT_POSITION = 0, SBX_AT_PARKING = 1, SBX_AT_FINAL = 2, SBX_AT_RADIAL = 3 };
+
+/* What a file did not say, so that writing it does not say it either: there is
+ * a value (what its absence means), but nobody gave it. sbx_acdef_unsaid. */
+enum {
+    SBX_AC_UNSAID_ALT = 1,           /* of a position: it is on the ground */
+    SBX_AC_UNSAID_SPEED = 2,         /* of a position: 0, or a usual one in the air */
+    SBX_AC_UNSAID_TYPE = 4,
+    SBX_AC_UNSAID_ENGINE = 8,        /* of a type that is not known */
+    SBX_AC_UNSAID_RULES = 16,        /* of a plan with other things in it */
+    SBX_AC_UNSAID = 31,
+    SBX_AC_WORKED_OUT = 32           /* ALT and SPEED are those at an airport (sbx_air_resolve) */
+};
 
 typedef struct {
     char callsign[SBX_CALLSIGN_MAX + 1];
@@ -60,7 +74,7 @@ typedef struct {
     int delay_s;
     char *cmd[SBX_AIR_MAX_DO];
     size_t ncmd;
-    char note[64];                   /* text after the heading, without the ';' */
+    char note[SBX_NOTE_MAX + 1];     /* text after the heading, without the ';' */
     int at;                          /* SBX_AT_* */
     char at_name[SBX_NAME_MAX + 1];  /* the parking space, or the runway of the final */
     double at_nm, at_bearing;        /* final, radial: distance; radial: magnetic bearing from the field */
@@ -68,6 +82,9 @@ typedef struct {
                                       * Position: only looked at while it is not resolved */
     int have_heading;                /* parking: heading is given, not as the space says */
     int resolved;                    /* pos, alt_ft, speed_kt, heading are valid */
+    int unsaid;                      /* SBX_AC_UNSAID_*. It counts only as long as the value is still the one */
+    double unsaid_alt_ft, unsaid_speed_kt; /* that stands in for it, and these are those of a position: whoever */
+                                     /* sets another one need not know of this, who sets the same one takes the bit off */
     char *extra;                     /* members this version does not know, as JSON text, kept */
 } sbx_acdef;
 
@@ -76,13 +93,14 @@ typedef struct {
     int line;                        /* in the file read, 0: new */
     sbx_acdef ac;
     char *text;
+    char *extra;                     /* text: members this version does not know, as in sbx_acdef */
 } sbx_air_entry;
 
 typedef struct {
     sbx_air_entry *e;
     size_t n, cap;
     /* only in openfsd's format */
-    char title[80];
+    char title[SBX_TITLE_MAX + 1];
     char airport[SBX_NAME_MAX + 1];  /* "EIDW", "" */
     char *briefing;                  /* for the instructor, UTF-8, or NULL */
     sbx_apt *own_airport;            /* the airport travels in the same file, or NULL */
@@ -96,12 +114,17 @@ int sbx_air_equal(const sbx_air *a, const sbx_air *b);
 void sbx_acdef_init(sbx_acdef *d);   /* a parked C172 with nothing filed */
 void sbx_acdef_free(sbx_acdef *d);   /* its commands */
 int sbx_acdef_copy(sbx_acdef *dst, const sbx_acdef *src);
+/* Which of `what` (SBX_AC_UNSAID_*) the file left open, and nobody has set since. */
+int sbx_acdef_unsaid(const sbx_acdef *d, int what);
+/* Leave the altitude, the speed of a position open: alt_ft, speed_kt stand in. */
+void sbx_acdef_leave_open(sbx_acdef *d, int what);
 
 /* 0, perhaps with issues (lines with an error are left out, as TWRTrainer
  * does; issue.surface is the entry's index), or -1 as sbx_apt_read. */
 int sbx_air_read(slice text, sbx_air *a, sbx_issues *issues);
-/* Work out the places given by name. Entries that do not fit the airport stay
- * unresolved, with an issue. Returns how many those are. */
+/* Work out the places given by name, and the altitude and speed of a position that
+ * nobody gave (again, if the airport is another one). Entries that do not fit the
+ * airport stay unresolved, with an issue. Returns how many those are. */
 int sbx_air_resolve(sbx_air *a, const sbx_apt *apt, sbx_issues *issues);
 /* CRLF. Everything must be resolved (-1). What the format has no field for goes
  * into comments or is left out, and `lost` (may be NULL) says so. A scenario

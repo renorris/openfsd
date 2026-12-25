@@ -346,6 +346,7 @@ static void put_pavement(const sbx_apt *a, buf *b)
     nj_key(b, "pavement");
     buf_putc(b, '[');
     while (i < a->nring) {
+        const char *extra = a->ring[i].extra;
         int hole;
         nj_open_in(b, '{');
         for (hole = 0; i < a->nring && (hole == 0 || a->ring[i].hole); i++, hole++) {
@@ -362,6 +363,7 @@ static void put_pavement(const sbx_apt *a, buf *b)
         }
         if (hole > 1)
             buf_putc(b, ']');
+        nj_put_extra(b, extra, NULL, NULL);
         buf_putc(b, '}');
     }
     buf_putc(b, ']');
@@ -380,13 +382,31 @@ static void put_variation(double west, buf *b)
     buf_free(&v);
 }
 
+/* An object that is only written when there is something in it. */
+static size_t begin(buf *b, const char *name)
+{
+    size_t from = b->len;
+    nj_key(b, name);
+    buf_putc(b, '{');
+    return from;
+}
+
+static void end(buf *b, size_t from)
+{
+    if (b->len > from && b->p[b->len - 1u] == '{')
+        b->len = from;
+    else
+        buf_putc(b, '}');
+}
+
 int nf_put_airport(const sbx_apt *a, buf *b)
 {
     static const char *const lists[] = {"runways", "taxiways", "holds", "stands"};
     static const sbx_kind kinds[] = {SBX_RUNWAY, SBX_TAXIWAY, SBX_HOLD, SBX_PARKING};
+    const int unsaid = sbx_apt_unsaid(a, SBX_APT_UNSAID);
     lean l;
     int *order;
-    size_t i, k;
+    size_t i, k, from;
     if (lean_make(&l, a) != 0)
         return -1;
     order = malloc((l.a.ns + 1u) * sizeof *order);
@@ -398,37 +418,45 @@ int nf_put_airport(const sbx_apt *a, buf *b)
     nj_open_in(b, '{');
     nj_put_text(b, "format", NF_AIRPORT);
     nj_put_number(b, "version", SBX_NATIVE_VERSION, 0);
-    nj_put_text(b, "icao", a->icao);
+    if (!(unsaid & SBX_APT_UNSAID_ICAO))
+        nj_put_text(b, "icao", a->icao);
     if (a->name[0] != '\0')
         nj_put_text(b, "name", a->name);
-    nj_put_number(b, "elevation", a->field_ft, SBX_DEC_NUM);
-    put_variation(a->magvar, b);
-    nj_key(b, "pattern");
-    buf_putc(b, '{');
-    nj_put_number(b, "altitude", a->pattern_ft, SBX_DEC_NUM);
-    nj_put_number(b, "size", a->pattern_nm, SBX_DEC_NM);
+    if (!(unsaid & SBX_APT_UNSAID_ELEVATION))
+        nj_put_number(b, "elevation", a->field_ft, SBX_DEC_NUM);
+    if (!(unsaid & SBX_APT_UNSAID_VARIATION))
+        put_variation(a->magvar, b);
+    from = begin(b, "pattern");
+    if (!(unsaid & SBX_APT_UNSAID_PATTERN_FT))
+        nj_put_number(b, "altitude", a->pattern_ft, SBX_DEC_NUM);
+    if (!(unsaid & SBX_APT_UNSAID_PATTERN_NM))
+        nj_put_number(b, "size", a->pattern_nm, SBX_DEC_NM);
     nj_put_extra(b, a->extra, "pattern", NULL);
-    buf_putc(b, '}');
-    nj_key(b, "climb");
-    buf_putc(b, '{');
-    nj_put_number(b, "props", a->climb_props_ft, SBX_DEC_NUM);
-    nj_put_number(b, "jets", a->climb_jets_ft, SBX_DEC_NUM);
+    end(b, from);
+    from = begin(b, "climb");
+    if (!(unsaid & SBX_APT_UNSAID_CLIMB_PROPS))
+        nj_put_number(b, "props", a->climb_props_ft, SBX_DEC_NUM);
+    if (!(unsaid & SBX_APT_UNSAID_CLIMB_JETS))
+        nj_put_number(b, "jets", a->climb_jets_ft, SBX_DEC_NUM);
     nj_put_extra(b, a->extra, "climb", NULL);
-    buf_putc(b, '}');
-    nj_key(b, "callsigns");
-    buf_putc(b, '{');
-    nj_put_list(b, "jets", a->jets);
-    nj_put_list(b, "turboprops", a->turboprops);
-    nj_put_text(b, "registration", a->registration);
+    end(b, from);
+    from = begin(b, "callsigns");
+    if (!(unsaid & SBX_APT_UNSAID_JETS))
+        nj_put_list(b, "jets", a->jets);
+    if (!(unsaid & SBX_APT_UNSAID_TURBOPROPS))
+        nj_put_list(b, "turboprops", a->turboprops);
+    if (!(unsaid & SBX_APT_UNSAID_REGISTRATION))
+        nj_put_text(b, "registration", a->registration);
     nj_put_extra(b, a->extra, "callsigns", NULL);
-    buf_putc(b, '}');
+    end(b, from);
     if (a->nfreq > 0) {
         nj_key(b, "frequencies");
         buf_putc(b, '[');
         for (i = 0; i < a->nfreq; i++) {
             unsigned khz = a->freq[i].khz;
             nj_open_in(b, '{');
-            nj_put_text(b, "name", a->freq[i].name);
+            if (a->freq[i].name[0] != '\0')
+                nj_put_text(b, "name", a->freq[i].name);
             nj_key(b, "mhz");
             buf_putc(b, '"');
             buf_put_i64(b, khz / 1000u);
@@ -436,7 +464,9 @@ int nf_put_airport(const sbx_apt *a, buf *b)
             buf_putc(b, (char)('0' + khz / 100u % 10u));
             buf_putc(b, (char)('0' + khz / 10u % 10u));
             buf_putc(b, (char)('0' + khz % 10u));
-            buf_puts(b, "\"}");
+            buf_putc(b, '"');
+            nj_put_extra(b, a->freq[i].extra, NULL, NULL);
+            buf_putc(b, '}');
         }
         buf_putc(b, ']');
     }
@@ -485,6 +515,17 @@ static const char *word_for(char c, const char *letters, const char *const *word
     return words[p != NULL ? p - letters : 0];
 }
 
+int nf_filed(const sbx_acdef *d)
+{
+    return d->dep[0] || d->arr[0] || d->cruise_ft || d->route[0] || d->remarks[0] || nj_has_extra(d->extra, "plan");
+}
+
+/* Is it at a position, and did nobody say how high? */
+static int on_ground(const sbx_acdef *d)
+{
+    return d->at == SBX_AT_POSITION && ((!d->have_alt && !d->resolved) || sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT));
+}
+
 static void put_place(const sbx_acdef *d, buf *b)
 {
     int alt = d->have_alt, speed = d->have_speed;
@@ -506,15 +547,15 @@ static void put_place(const sbx_acdef *d, buf *b)
     default:
         nj_key(b, "position");
         nj_put_point(b, d->pos);
-        alt = alt || d->resolved;
-        speed = speed || d->resolved;
+        alt = !on_ground(d);
+        speed = (speed || d->resolved) && !sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED);
         break;
     }
     if (alt)
         nj_put_number(b, "altitude", d->alt_ft, SBX_DEC_NUM);
     if (speed)
         nj_put_number(b, "speed", d->speed_kt, SBX_DEC_NUM);
-    if (d->at == SBX_AT_POSITION || (d->at == SBX_AT_PARKING && d->have_heading))
+    if (d->at == SBX_AT_POSITION ? d->heading != 360 : d->at == SBX_AT_PARKING && d->have_heading)
         nj_put_number(b, "heading", d->heading, SBX_DEC_NUM);
     nj_put_extra(b, d->extra, "at", NULL);
     buf_putc(b, '}');
@@ -523,20 +564,22 @@ static void put_place(const sbx_acdef *d, buf *b)
 static void put_aircraft(const sbx_acdef *d, buf *b)
 {
     const sbx_type *type = sbx_type_find(d->type);
-    char usual = d->at == SBX_AT_PARKING || (d->at == SBX_AT_POSITION && !d->have_alt && !d->resolved) ? 'S' : 'N';
+    const int unsaid = sbx_acdef_unsaid(d, SBX_AC_UNSAID);
+    char usual = d->at == SBX_AT_PARKING || on_ground(d) ? 'S' : 'N';
     char squawk[5];
     size_t i;
     nj_open_in(b, '{');
     nj_put_text(b, "callsign", d->callsign);
-    nj_put_text(b, "type", d->type);
-    if (type == NULL || type->engine != d->engine)
+    if (!(unsaid & SBX_AC_UNSAID_TYPE))
+        nj_put_text(b, "type", d->type);
+    if (!(unsaid & SBX_AC_UNSAID_ENGINE) && (type == NULL || type->engine != d->engine))
         nj_put_text(b, "engine", word_for(d->engine, nf_engine_letters, nf_engines));
     put_place(d, b);
-    if (d->rules != 'V' || d->dep[0] || d->arr[0] || d->cruise_ft || d->route[0] || d->remarks[0] ||
-        nj_has_extra(d->extra, "plan")) {
+    if (d->rules != 'V' || nf_filed(d)) {
         nj_key(b, "plan");
         buf_putc(b, '{');
-        nj_put_text(b, "rules", word_for(d->rules, nf_rule_letters, nf_rules));
+        if (!(unsaid & SBX_AC_UNSAID_RULES))
+            nj_put_text(b, "rules", word_for(d->rules, nf_rule_letters, nf_rules));
         if (d->dep[0])
             nj_put_text(b, "from", d->dep);
         if (d->arr[0])
@@ -595,18 +638,22 @@ int nf_put_scenario(const sbx_air *a, buf *b)
     }
     if (a->briefing != NULL && a->briefing[0] != '\0')
         nj_put_lines(b, "briefing", a->briefing);
-    nj_key(b, "aircraft");
-    buf_putc(b, '[');
+    if (a->n > 0) {
+        nj_key(b, "aircraft");
+        buf_putc(b, '[');
+    }
     for (i = 0; i < a->n && !b->err; i++) {
         if (a->e[i].is_ac) {
             put_aircraft(&a->e[i].ac, b);
-        } else if (!sbxt_blank(a->e[i].text)) {
+        } else if (!sbxt_blank(a->e[i].text) || a->e[i].extra != NULL) {
             nj_open_in(b, '{');
-            nj_put_lines(b, "notes", a->e[i].text);
+            nj_put_lines(b, "notes", a->e[i].text != NULL ? a->e[i].text : "");
+            nj_put_extra(b, a->e[i].extra, NULL, NULL);
             buf_putc(b, '}');
         }
     }
-    buf_putc(b, ']');
+    if (a->n > 0)
+        buf_putc(b, ']');
     nj_put_extra(b, a->extra, NULL, NULL);
     buf_putc(b, '}');
     return b->err ? -1 : 0;

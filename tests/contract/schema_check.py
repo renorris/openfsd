@@ -94,12 +94,14 @@ WRONG = {
         (["runways", 0, "ends", 0, "at"], [91, 0]), (["taxiways", 0, "lines", 0], [[10, 20]]), (["taxiways", 0, "name"], ""),
         (["holds", 0, "kind"], "stop"), (["stands", 0, "size"], "G"), (["stands", 0, "airlines"], "RCH"),
         (["frequencies", 0, "mhz"], 118.6), (["pavement", 0, "outline"], [[10, 20], [10, 21]]), (["notes"], 5),
+        (["stands", 0, "airlines"], ["RCH"] * 17), (["callsigns", "jets"], ["RCH"] * 129),
     ],
     "scenario": [
         (["version"], None), (["aircraft", 1, "callsign"], None), (["aircraft", 1, "at"], None), (["aircraft", 1, "squawk"], 2000),
         (["aircraft", 1, "squawk"], "20000"), (["aircraft", 1, "engine"], "rocket"), (["aircraft", 1, "after"], -1),
         (["aircraft", 2, "at", "distance"], None), (["aircraft", 2, "at", "stand"], "T-1"), (["aircraft", 4, "at"], {"altitude": 900}),
         (["aircraft", 1, "plan", "rules"], "I"), (["aircraft", 1, "do"], "ct"), (["aircraft", 0, "notes"], {}),
+        (["aircraft", 0, "after"], 5), (["aircraft", 1, "notes"], "x" * 512), (["title"], "x" * 256),
     ],
 }
 
@@ -115,7 +117,7 @@ for kind in ("airport", "scenario"):
     every = load(os.path.join(FIXTURES, f"every.{kind}.json"))
     described(schema, every, schema, seen)
     for path, s in properties(schema):
-        if id(s) not in seen and "/anyOf" not in path:
+        if s is not False and id(s) not in seen and "/anyOf" not in path:
             fail(f"every.{kind}.json does not have {path}")
     for path, new in WRONG[kind]:
         if not check(schema, change(every, path, new)):

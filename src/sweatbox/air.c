@@ -9,18 +9,23 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "sweatbox/text.h"
+#include "sweatbox/nformat.h"
+#include "sweatbox/types.h"
 
 #define DELAY_MAX 86400
 
 /* ---- the document ---------------------------------------------------------- */
 
+#define NEW_TYPE "C172"
+#define NEW_ENGINE 'P'
+#define NEW_RULES 'V'
+
 void sbx_acdef_init(sbx_acdef *d)
 {
     memset(d, 0, sizeof *d);
-    sbxt_copy(d->type, sizeof d->type, slice_cstr("C172"));
-    d->engine = 'P';
-    d->rules = 'V';
+    sbxt_copy(d->type, sizeof d->type, slice_cstr(NEW_TYPE));
+    d->engine = NEW_ENGINE;
+    d->rules = NEW_RULES;
     d->squawk = 1200;
     d->mode = 'S';
     d->heading = 360;
@@ -56,6 +61,31 @@ fail:
     return -1;
 }
 
+int sbx_acdef_unsaid(const sbx_acdef *d, int what)
+{
+    what &= d->unsaid & SBX_AC_UNSAID;
+    if ((what & SBX_AC_UNSAID_ALT) && (d->at != SBX_AT_POSITION || d->alt_ft != d->unsaid_alt_ft))
+        what &= ~SBX_AC_UNSAID_ALT;
+    if ((what & SBX_AC_UNSAID_SPEED) && (d->at != SBX_AT_POSITION || d->speed_kt != d->unsaid_speed_kt))
+        what &= ~SBX_AC_UNSAID_SPEED;
+    if ((what & SBX_AC_UNSAID_TYPE) && strcmp(d->type, NEW_TYPE) != 0)
+        what &= ~SBX_AC_UNSAID_TYPE;
+    if ((what & SBX_AC_UNSAID_ENGINE) && (d->engine != NEW_ENGINE || sbx_type_find(d->type) != NULL))
+        what &= ~SBX_AC_UNSAID_ENGINE;
+    if ((what & SBX_AC_UNSAID_RULES) && (d->rules != NEW_RULES || !nf_filed(d)))
+        what &= ~SBX_AC_UNSAID_RULES;
+    return what;
+}
+
+void sbx_acdef_leave_open(sbx_acdef *d, int what)
+{
+    d->unsaid |= what & (SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED);
+    if (what & SBX_AC_UNSAID_ALT)
+        d->unsaid_alt_ft = d->alt_ft;
+    if (what & SBX_AC_UNSAID_SPEED)
+        d->unsaid_speed_kt = d->speed_kt;
+}
+
 int sbx_acdef_add_cmd(sbx_acdef *d, const char *line)
 {
     char text[SBX_LINE_MAX + 1];
@@ -81,15 +111,18 @@ void sbx_acdef_remove_cmd(sbx_acdef *d, size_t i)
 
 static int same_num(double a, double b) { return sbxt_round(a, SBX_DEC_NUM) == sbxt_round(b, SBX_DEC_NUM); }
 
+/* Did somebody give the altitude (speed) of a position? */
+static int said(const sbx_acdef *d, int have, int what) { return (d->resolved || have) && !sbx_acdef_unsaid(d, what); }
+
 static int same_place(const sbx_acdef *a, const sbx_acdef *b)
 {
     if (a->at != b->at)
         return 0;
     if (a->at == SBX_AT_POSITION) {
         sbx_pt p = sbxt_round_pt(a->pos), q = sbxt_round_pt(b->pos);
-        int alt = a->resolved || a->have_alt, spd = a->resolved || a->have_speed;
+        int alt = said(a, a->have_alt, SBX_AC_UNSAID_ALT), spd = said(a, a->have_speed, SBX_AC_UNSAID_SPEED);
         if (p.lat != q.lat || p.lon != q.lon || !same_num(a->heading, b->heading) ||
-            alt != (b->resolved || b->have_alt) || spd != (b->resolved || b->have_speed))
+            alt != said(b, b->have_alt, SBX_AC_UNSAID_ALT) || spd != said(b, b->have_speed, SBX_AC_UNSAID_SPEED))
             return 0;
         return (!alt || same_num(a->alt_ft, b->alt_ft)) && (!spd || same_num(a->speed_kt, b->speed_kt));
     }
@@ -106,12 +139,14 @@ static int same_place(const sbx_acdef *a, const sbx_acdef *b)
 
 static int same_ac(const sbx_acdef *a, const sbx_acdef *b)
 {
+    const int words = SBX_AC_UNSAID_TYPE | SBX_AC_UNSAID_ENGINE | SBX_AC_UNSAID_RULES;
     size_t i;
     if (strcmp(a->callsign, b->callsign) != 0 || strcmp(a->type, b->type) != 0 || a->engine != b->engine ||
         a->rules != b->rules || strcmp(a->dep, b->dep) != 0 || strcmp(a->arr, b->arr) != 0 ||
         a->cruise_ft != b->cruise_ft || strcmp(a->route, b->route) != 0 || strcmp(a->remarks, b->remarks) != 0 ||
         a->squawk != b->squawk || a->mode != b->mode || a->delay_s != b->delay_s || a->ncmd != b->ncmd ||
-        strcmp(a->note, b->note) != 0 || !sbxt_same(a->extra, b->extra))
+        strcmp(a->note, b->note) != 0 || !sbxt_same(a->extra, b->extra) ||
+        sbx_acdef_unsaid(a, words) != sbx_acdef_unsaid(b, words))
         return 0;
     for (i = 0; i < a->ncmd; i++)
         if (strcmp(a->cmd[i], b->cmd[i]) != 0)
@@ -126,6 +161,7 @@ static void entry_free(sbx_air_entry *e)
     if (e->is_ac)
         sbx_acdef_free(&e->ac);
     free(e->text);
+    free(e->extra);
 }
 
 void sbx_air_free(sbx_air *a)
@@ -245,6 +281,8 @@ int sbx_air_copy(sbx_air *dst, const sbx_air *src)
         if ((e->is_ac ? sbx_air_insert(dst, i, &e->ac) : sbx_air_insert_text(dst, i, e->text ? e->text : "")) != 0)
             goto fail;
         dst->e[i].line = e->line;
+        if (e->extra != NULL && (dst->e[i].extra = sbxt_dup(e->extra, strlen(e->extra))) == NULL)
+            goto fail;
     }
     return 0;
 fail:
@@ -262,7 +300,8 @@ int sbx_air_equal(const sbx_air *a, const sbx_air *b)
         return 0;
     for (i = 0; i < a->n; i++) {
         const sbx_air_entry *x = &a->e[i], *y = &b->e[i];
-        if (x->is_ac != y->is_ac || (x->is_ac ? !same_ac(&x->ac, &y->ac) : !sbxt_same(x->text, y->text)))
+        if (x->is_ac != y->is_ac || 
+            (x->is_ac ? !same_ac(&x->ac, &y->ac) : !sbxt_same(x->text, y->text) || !sbxt_same(x->extra, y->extra)))
             return 0;
     }
     return 1;
@@ -411,6 +450,12 @@ static int valid_callsign(const char *s)
 
 #define FIELDS 16
 
+static void cut(reader *r, const char *callsign, const char *what, int was_cut)
+{
+    if (was_cut)
+        sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, "%s: its %s was too long and was cut.", callsign, what);
+}
+
 /* One aircraft. Returns NULL, or why the line cannot be used. */
 static const char *read_aircraft(reader *r, slice line, sbx_acdef *d)
 {
@@ -418,7 +463,6 @@ static const char *read_aircraft(reader *r, slice line, sbx_acdef *d)
     char cs[2 * SBX_CALLSIGN_MAX];
     size_t n, i, k;
     double v;
-    int cut = 0;
     for (n = 0; n + 1u < FIELDS; n++) {
         const char *colon = line.n > 0 ? memchr(line.p, ':', line.n) : NULL;
         if (colon == NULL)
@@ -438,15 +482,15 @@ static const char *read_aircraft(reader *r, slice line, sbx_acdef *d)
     if (k != f[0].n)
         sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, "The callsign is %s now, without the blank.", cs);
     memcpy(d->callsign, cs, k + 1u);
-    cut |= sbxt_copy_up(d->type, sizeof d->type, f[1]);
+    cut(r, cs, "type", sbxt_copy_up(d->type, sizeof d->type, f[1]));
     if (f[2].n != 1 || memchr("PTJH", sbxt_up(f[2].p[0]), 4) == NULL)
         return "the engine is P, T, J or H";
     d->engine = sbxt_up(f[2].p[0]);
     if (f[3].n != 1 || memchr("VIDS", sbxt_up(f[3].p[0]), 4) == NULL)
         return "the flight rules are V, I, D or S";
     d->rules = sbxt_up(f[3].p[0]);
-    cut |= sbxt_copy_up(d->dep, sizeof d->dep, f[4]);
-    cut |= sbxt_copy_up(d->arr, sizeof d->arr, f[5]);
+    cut(r, cs, "departure", sbxt_copy_up(d->dep, sizeof d->dep, f[4]));
+    cut(r, cs, "destination", sbxt_copy_up(d->arr, sizeof d->arr, f[5]));
     s = f[6];
     if (sbxt_iprefix(s, "fl")) {
         odd(r);
@@ -462,8 +506,8 @@ static const char *read_aircraft(reader *r, slice line, sbx_acdef *d)
     } else {
         d->cruise_ft = (int)v;
     }
-    cut |= sbxt_copy(d->route, sizeof d->route, f[7]);
-    cut |= sbxt_copy(d->remarks, sizeof d->remarks, f[8]);
+    cut(r, cs, "route", sbxt_copy(d->route, sizeof d->route, f[7]));
+    cut(r, cs, "remarks", sbxt_copy(d->remarks, sizeof d->remarks, f[8]));
     if (f[9].n == 0 || f[9].n > 4 || slice_to_int(f[9], 0, 9999, &d->squawk) != 0)
         return "the squawk has four digits";
     if (f[9].n != 4)
@@ -488,9 +532,7 @@ static const char *read_aircraft(reader *r, slice line, sbx_acdef *d)
         rest = sbxt_trim(slice_drop(rest, 1));
     else if (rest.n > 0)
         odd(r);
-    cut |= sbxt_copy(d->note, sizeof d->note, rest);
-    if (cut)
-        sbx_issue_add(r->is, SBX_WARN, r->line, (int)r->a->n, -1, "%s: some of the text was too long and was cut.", cs);
+    cut(r, cs, "note after the heading", sbxt_copy(d->note, sizeof d->note, rest));
     d->have_alt = d->have_speed = d->resolved = 1;
     return NULL;
 }
@@ -669,7 +711,7 @@ static void put_text(buf *b, const char *text)
 }
 
 typedef struct {
-    int callsign, airport, below, named, extra, changed;
+    int callsign, airport, below, named, extra, changed, no_alt;
     const char *first_callsign, *first_airport;
 } losses;
 
@@ -681,6 +723,7 @@ static void look_at(const sbx_acdef *d, losses *l)
     if ((dep < 3 || dep > 5 || arr < 3 || arr > 5) && l->airport++ == 0)
         l->first_airport = d->callsign;
     l->below += d->alt_ft < 0;
+    l->no_alt += !(d->unsaid & SBX_AC_WORKED_OUT) && sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) != 0;
     l->named += d->at != SBX_AT_POSITION;
     l->extra += d->extra != NULL;
 }
@@ -714,6 +757,7 @@ int sbx_air_write(const sbx_air *a, buf *out, sbx_issues *lost)
                     buf_puts(out, EOL);
                 put_text(out, e->text);
             }
+            l.extra += e->extra != NULL;
             continue;
         }
         if (d->delay_s > 0) {
@@ -748,6 +792,9 @@ int sbx_air_write(const sbx_air *a, buf *out, sbx_issues *lost)
                       l.airport, l.first_airport);
     if (l.below)
         sbx_issue_add(lost, SBX_WARN, 0, -1, -1, "TWRTrainer leaves out %d aircraft: they are below sea level.", l.below);
+    if (l.no_alt)
+        sbx_issue_add(lost, SBX_WARN, 0, -1, -1, "%d aircraft are on the ground at 0 ft: how high that is, only the airport knows.",
+                      l.no_alt);
     if (l.changed)
         sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "The text of %d aircraft had colons, which are blanks in the .air.", l.changed);
     if (l.named)

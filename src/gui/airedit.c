@@ -119,6 +119,7 @@ static void ent_free(sbx_air_entry *x)
     if (x->is_ac)
         sbx_acdef_free(&x->ac);
     free(x->text);
+    free(x->extra);
     memset(x, 0, sizeof *x);
 }
 
@@ -131,7 +132,7 @@ static int ent_copy(sbx_air_entry *out, const sbx_air_entry *x)
         memset(out, 0, sizeof *out);
         return -1;
     }
-    if (x->text != NULL && (out->text = dup(x->text)) == NULL) {
+    if ((x->text != NULL && (out->text = dup(x->text)) == NULL) || (x->extra != NULL && (out->extra = dup(x->extra)) == NULL)) {
         ent_free(out);
         return -1;
     }
@@ -156,7 +157,8 @@ static int def_equal(const sbx_acdef *a, const sbx_acdef *b)
         a->cruise_ft != b->cruise_ft || strcmp(a->route, b->route) != 0 || strcmp(a->remarks, b->remarks) != 0 ||
         a->squawk != b->squawk || a->mode != b->mode || a->delay_s != b->delay_s || a->ncmd != b->ncmd ||
         strcmp(a->note, b->note) != 0 || a->at != b->at || a->have_alt != b->have_alt ||
-        a->have_speed != b->have_speed || strcmp(or_empty(a->extra), or_empty(b->extra)) != 0)
+        a->have_speed != b->have_speed || strcmp(or_empty(a->extra), or_empty(b->extra)) != 0 ||
+        sbx_acdef_unsaid(a, SBX_AC_UNSAID) != sbx_acdef_unsaid(b, SBX_AC_UNSAID))
         return 0;
     for (i = 0; i < a->ncmd; i++)
         if (strcmp(a->cmd[i], b->cmd[i]) != 0)
@@ -174,7 +176,8 @@ static int ent_equal(const sbx_air_entry *a, const sbx_air_entry *b)
 {
     if (a->is_ac != b->is_ac)
         return 0;
-    return a->is_ac ? def_equal(&a->ac, &b->ac) : strcmp(or_empty(a->text), or_empty(b->text)) == 0;
+    return a->is_ac ? def_equal(&a->ac, &b->ac) : strcmp(or_empty(a->text), or_empty(b->text)) == 0 &&
+                                                      strcmp(or_empty(a->extra), or_empty(b->extra)) == 0;
 }
 
 static size_t ent_bytes(const sbx_air_entry *x)
@@ -182,6 +185,8 @@ static size_t ent_bytes(const sbx_air_entry *x)
     size_t n = sizeof *x + sizeof(unsigned), i;
     if (x->text != NULL)
         n += strlen(x->text);
+    if (x->extra != NULL)
+        n += strlen(x->extra);
     if (x->is_ac)
         for (i = 0; i < x->ac.ncmd; i++)
             n += strlen(x->ac.cmd[i]) + 16u;
@@ -940,7 +945,7 @@ int aed_set_head(aed *e, aed_field f, const char *text, char *why, size_t cap)
     static const char *const what[] = {"change the title", "change the airport", "change the briefing"};
     char z[sizeof e->head.title], *b = NULL;
     if (f == AED_F_TITLE && tidy(text, z, sizeof z, 0) != 0)
-        return refuse(why, cap, "At most 79 characters.", NULL, NULL);
+        return refuse(why, cap, "At most 255 characters.", NULL, NULL);
     if (f == AED_F_AIRPORT) {
         size_t i;
         if (tidy(text, z, sizeof e->head.airport, 1) != 0)
@@ -1172,12 +1177,12 @@ void aed_put_place(const sbx_acdef *d, char *out, size_t cap)
         gm_str_fixed(&s, d->pos.lon, 5);
         break;
     }
-    if (d->at == SBX_AT_POSITION || d->have_alt) {
+    if (d->at == SBX_AT_POSITION ? !sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) : d->have_alt) {
         gm_str_putc(&s, ' ');
         put_num(&s, d->alt_ft, 1);
         gm_str_puts(&s, " ft");
     }
-    if (d->at == SBX_AT_POSITION || d->have_speed) {
+    if (d->at == SBX_AT_POSITION ? !sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED) : d->have_speed) {
         gm_str_putc(&s, ' ');
         put_num(&s, d->speed_kt, 1);
         gm_str_puts(&s, " kt");
@@ -1358,11 +1363,19 @@ int aed_parse_place(const aed *e, const char *text, sbx_acdef *d, char *why, siz
             d->have_alt = d->have_speed = 0;
             d->pos = p;
             d->resolved = 1;
-            if (take(v, &n, 'f', &a))
+            d->unsaid &= ~(SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED);
+            if (take(v, &n, 'f', &a)) {
                 d->alt_ft = a;
-            else
+            } else {
                 d->alt_ft = e->apt != NULL ? e->apt->field_ft : 0.0;
-            d->speed_kt = take(v, &n, 'k', &a) ? a : 0.0;
+                sbx_acdef_leave_open(d, SBX_AC_UNSAID_ALT);
+            }
+            if (take(v, &n, 'k', &a)) {
+                d->speed_kt = a;
+            } else {
+                d->speed_kt = 0.0;
+                sbx_acdef_leave_open(d, SBX_AC_UNSAID_SPEED);
+            }
             if (take(v, &n, 'd', &a)) {
                 if (!(a >= 0.0 && a <= 360.0))
                     return refuse(why, cap, "A heading is 0 to 360.", NULL, NULL);
@@ -1533,6 +1546,7 @@ static int cell(const aed *e, size_t entry, aed_col c, const char *text, sbx_acd
             if (!is_alnum(z[i]) && z[i] != '/' && z[i] != '-')
                 return refuse(why, cap, "An aircraft type, as in A320, H/B763 or C172/G.", NULL, NULL);
         put(d->type, sizeof d->type, z, NULL, NULL);
+        d->unsaid &= ~SBX_AC_UNSAID_TYPE;
         engine_of_type(d);
         if (entry >= e->d.n || (e->fresh != 0 && e->id[entry] == e->fresh))
             d->rules = d->engine == 'J' || d->engine == 'T' ? 'I' : 'V'; /* as the server does */
@@ -1543,6 +1557,7 @@ static int cell(const aed *e, size_t entry, aed_col c, const char *text, sbx_acd
                                                 !same(z, "SVFR") && (strlen(z) != 1 || strchr("IVDS", z[0]) == NULL)))
             return refuse(why, cap, "IFR or VFR (or SVFR, DVFR).", NULL, NULL);
         d->rules = z[0];
+        d->unsaid &= ~SBX_AC_UNSAID_RULES;
         return 0;
     case AED_C_DEP:
     case AED_C_ARR:
@@ -1600,6 +1615,7 @@ static int cell(const aed *e, size_t entry, aed_col c, const char *text, sbx_acd
         if (tidy(text, z, sizeof z, 1) != 0 || z[0] == '\0' || strchr("PTJH", z[0]) == NULL)
             return refuse(why, cap, "Piston, turboprop, jet or helicopter.", NULL, NULL);
         d->engine = z[0];
+        d->unsaid &= ~SBX_AC_UNSAID_ENGINE;
         return 0;
     case AED_C_NOTE: return text_cell(text, d->note, sizeof d->note, 0, why, cap);
     default: return -1;
@@ -2112,6 +2128,8 @@ static int put_spot(const aed *e, sbx_acdef *d, const aed_spot *s, char *why, si
         return sbx_place_final(d, e->apt, s->name, s->nm, why, cap);
     if (e->apt != NULL && s->at == SBX_AT_RADIAL)
         return sbx_place_radial(d, e->apt, s->bearing, s->nm, d->alt_ft, why, cap);
+    if (d->at != SBX_AT_POSITION)
+        d->unsaid &= ~(SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED);
     d->at = SBX_AT_POSITION;
     d->at_name[0] = '\0';
     d->pos = s->pos;
@@ -2741,6 +2759,8 @@ static void free_place(const aed *e, sbx_acdef *d, sbx_pt at)
         d->speed_kt = 0.0;
         d->heading = 360.0;
     }
+    if (d->at != SBX_AT_POSITION)
+        d->unsaid &= ~(SBX_AC_UNSAID_ALT | SBX_AC_UNSAID_SPEED);
     d->at = SBX_AT_POSITION;
     d->at_name[0] = '\0';
     d->at_nm = d->at_bearing = 0.0;
@@ -2811,10 +2831,16 @@ static int set_number(aed *e, const char *label, unsigned key, int what, double 
             d->have_alt = d->at != SBX_AT_POSITION && (x >= 0.0 || d->at == SBX_AT_RADIAL);
             if (x >= 0.0 || d->at == SBX_AT_POSITION)
                 d->alt_ft = x >= 0.0 || e->apt == NULL ? (x < 0.0 ? 0.0 : x) : e->apt->field_ft;
+            d->unsaid &= ~SBX_AC_UNSAID_ALT;
+            if (x < 0.0) /* the field is empty now: on the ground */
+                sbx_acdef_leave_open(d, SBX_AC_UNSAID_ALT);
         } else {
             d->have_speed = d->at != SBX_AT_POSITION && x >= 0.0;
             if (x >= 0.0 || d->at == SBX_AT_POSITION)
                 d->speed_kt = x < 0.0 ? 0.0 : x;
+            d->unsaid &= ~SBX_AC_UNSAID_SPEED;
+            if (x < 0.0)
+                sbx_acdef_leave_open(d, SBX_AC_UNSAID_SPEED);
         }
     }
     free(v);

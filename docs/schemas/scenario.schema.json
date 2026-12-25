@@ -7,7 +7,7 @@
   "properties": {
     "format": {"const": "openfsd scenario"},
     "version": {"description": "Of this format. An openfsd that is older than the version refuses the file.", "const": 1},
-    "title": {"type": "string", "maxLength": 79},
+    "title": {"type": "string", "maxLength": 255},
     "airport": {
       "description": "The airport it is for: its code, or the airport itself (airport.schema.json), so that one file is enough. Missing: the airport that is loaded.",
       "anyOf": [
@@ -17,11 +17,17 @@
     },
     "briefing": {"description": "For the instructor.", "$ref": "#/$defs/notes"},
     "aircraft": {
-      "description": "In the order they are listed. An entry that has only \"notes\" is a heading.",
+      "description": "In the order they are listed. An entry with \"notes\" and nothing else of an aircraft is a heading.",
       "type": "array",
       "maxItems": 4000,
       "items": {
-        "if": {"required": ["notes"], "maxProperties": 1},
+        "if": {
+          "required": ["notes"],
+          "properties": {
+            "callsign": false, "type": false, "engine": false, "at": false, "plan": false, "squawk": false, "transponder": false,
+            "after": false, "do": false
+          }
+        },
         "then": {"type": "object", "properties": {"notes": {"$ref": "#/$defs/notes"}}},
         "else": {"$ref": "#/$defs/aircraft"}
       }
@@ -64,7 +70,7 @@
           "items": {"type": "string", "maxLength": 511},
           "examples": [["ef 16", "tg"]]
         },
-        "notes": {"description": "For the instructor, one line.", "type": "string", "maxLength": 63}
+        "notes": {"description": "For the instructor, one line.", "type": "string", "maxLength": 511}
       }
     },
     "place": {

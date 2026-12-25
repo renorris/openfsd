@@ -710,7 +710,7 @@ static void put_header(const sbx_apt *a, buf *b, sbx_issues *lost)
                       reg ? reg : '-');
 }
 
-static void put_surface(const sbx_surface *s, const char *name, buf *b)
+static void put_surface(const sbx_surface *s, buf *b)
 {
     size_t k;
     buf_puts(b, EOL);
@@ -722,7 +722,7 @@ static void put_surface(const sbx_surface *s, const char *name, buf *b)
         buf_putc(b, '/');
         buf_puts(b, s->name2);
     } else {
-        buf_puts(b, name);
+        buf_puts(b, s->name);
     }
     buf_puts(b, "]" EOL);
     if (s->kind == SBX_RUNWAY) {
@@ -817,16 +817,21 @@ int sbx_apt_write(const sbx_apt *src, buf *out, sbx_issues *lost)
     if (refused(src, lost) || sbx_apt_copy(&a, src) != 0)
         return -1;
     names = calloc(a.ns + 1u, sizeof *names);
+    if (names == NULL || (a.ns > 0 && apt_names(&a, names, lost) != 0))
+        goto done;
+    for (i = 0; i < a.ns; i++) /* before joining: whoever reads the file joins them under these names */
+        if (a.s[i].kind != SBX_RUNWAY)
+            memcpy(a.s[i].name, names[i], sizeof names[i]);
     n = sbx_apt_join(&a, -1);
+    if (n < 0)
+        goto done;
     if (n > 0)
         sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "%d points were added where runways and taxiways meet.", n);
-    if (names == NULL || n < 0 || (a.ns > 0 && apt_names(&a, names, lost) != 0))
-        goto done;
     if (a.lead != NULL)
         sbxt_put_comment(out, a.lead, EOL);
     put_header(&a, out, lost);
     for (i = 0; i < a.ns && !out->err; i++)
-        put_surface(&a.s[i], names[i], out);
+        put_surface(&a.s[i], out);
     say_lost(&a, lost);
     if (!out->err && out->len - start > SBX_FILE_MAX) {
         sbx_issue_add(lost, SBX_ERROR, 0, -1, -1, "The .apt would be larger than %u kB.", SBX_FILE_MAX / 1024u);
