@@ -84,6 +84,7 @@ typedef struct {
     unsigned long ed_about;
     char *text, *was, *tried; /* EDK_TEXT each */
     char *shown;
+    char *wrapped, *as_is;    /* a field with several lines: with breaks, and without them */
     char why[EDK_WHY];
     int bad, drawn;
     double typed_at;          /* while it is being typed nothing is said against it, only after a moment */
