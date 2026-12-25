@@ -769,7 +769,7 @@ static void window_cases(void)
     } else {
         window_case("sweatbox-system", "sweatbox-open --dpi system", "test-password", 0, 1);
         window_case("sweatbox-monitor", "sweatbox-open --dpi monitor", "test-password", 0, 1);
-        window_case("sweatbox-button", "sweatbox-button", "test-password", 0, 10);
+        window_case("sweatbox-button", "sweatbox-button", "test-password", 0, 9);
     }
     window_case("sweatbox-fault", "sweatbox-fault", "test-password", 4, 3);
     if (!managed)
