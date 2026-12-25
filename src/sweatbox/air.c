@@ -96,7 +96,7 @@ static int same_place(const sbx_acdef *a, const sbx_acdef *b)
     if (a->at != SBX_AT_RADIAL && sbxt_icmp(a->at_name, b->at_name) != 0)
         return 0;
     if (a->at == SBX_AT_PARKING)
-        return 1;
+        return a->have_heading == b->have_heading && (!a->have_heading || same_num(a->heading, b->heading));
     if (sbxt_round(a->at_nm, SBX_DEC_NM) != sbxt_round(b->at_nm, SBX_DEC_NM) ||
         (a->at == SBX_AT_RADIAL && !same_num(a->at_bearing, b->at_bearing)))
         return 0;
@@ -281,14 +281,17 @@ typedef struct {
     int have_add;
 } reader;
 
+/* The comment is over: an entry of its own, without empty lines around it. */
 static void flush_text(reader *r)
 {
     sbx_air_entry *e;
     if (!r->have_text)
         return;
     r->have_text = 0;
-    if (r->text.len > 0)
-        r->text.len--; /* the last LF */
+    while (r->text.len > 0 && r->text.p[r->text.len - 1u] == '\n')
+        r->text.len--;
+    if (r->text.len == 0 && !r->text.err)
+        return;
     buf_putc(&r->text, '\0');
     e = r->text.err ? NULL : open_entry(r->a, r->a->n);
     if (e == NULL) {
@@ -306,6 +309,8 @@ static void flush_text(reader *r)
 
 static void add_text(reader *r, slice s)
 {
+    if (!r->have_text && s.n == 0)
+        return;
     if (!r->have_text)
         r->text_line = r->line;
     r->have_text = 1;
@@ -498,10 +503,6 @@ static void read_line(reader *r, slice raw)
     sbx_acdef d;
     if (line.n == 0) {
         flush_text(r);
-        /* one blank line for several, none at the top */
-        if (r->a->n > 0 && (r->a->e[r->a->n - 1u].is_ac || r->a->e[r->a->n - 1u].text[0] != '\0') &&
-            sbx_air_insert_text(r->a, r->a->n, "") != 0)
-            r->full = 1;
         return;
     }
     if (line.p[0] == ';') {
@@ -563,8 +564,6 @@ int sbx_air_read(slice text, sbx_air *a, sbx_issues *issues)
     }
     if (!r.full)
         flush_text(&r);
-    while (a->n > 0 && !a->e[a->n - 1u].is_ac && a->e[a->n - 1u].text[0] == '\0')
-        sbx_air_remove(a, a->n - 1u);
     if (r.full)
         sbx_issue_add(issues, SBX_ERROR, r.line, -1, -1,
                       a->n >= SBX_AIR_MAX_ENTRIES ? "There are more than %u aircraft and comments: the rest was left out." :
@@ -658,11 +657,6 @@ int sbx_acdef_write(const sbx_acdef *d, buf *out)
 static void put_text(buf *b, const char *text)
 {
     slice rest = slice_cstr(text), line, v;
-    size_t n = rest.n;
-    if (n == 0) {
-        buf_puts(b, EOL);
-        return;
-    }
     while (sbxt_line(&rest, &line)) {
         if (line.n > 0 && line.p[0] == '@' && addition(line, &v) == ADD_NONE) {
             buf_putc(b, ';'); /* of a later version: as it was */
@@ -672,8 +666,6 @@ static void put_text(buf *b, const char *text)
             sbxt_put_comment_line(b, line, EOL);
         }
     }
-    if (text[n - 1u] == '\n')
-        buf_puts(b, ";" EOL);
 }
 
 typedef struct {
@@ -709,14 +701,19 @@ int sbx_air_write(const sbx_air *a, buf *out, sbx_issues *lost)
     if (a->briefing != NULL && a->briefing[0] != '\0')
         put_text(out, a->briefing);
     if (out->len > start) {
-        buf_puts(out, EOL);
+        if (a->n > 0 && a->e[0].is_ac)
+            buf_puts(out, EOL);
         sbx_issue_add(lost, SBX_INFO, 0, -1, -1, "The title and the briefing are comments in the .air.");
     }
     for (i = 0; i < a->n && !out->err; i++) {
         const sbx_air_entry *e = &a->e[i];
         const sbx_acdef *d = &e->ac;
         if (!e->is_ac) {
-            put_text(out, e->text ? e->text : "");
+            if (!sbxt_blank(e->text)) {
+                if (out->len > start)
+                    buf_puts(out, EOL);
+                put_text(out, e->text);
+            }
             continue;
         }
         if (d->delay_s > 0) {

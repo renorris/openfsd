@@ -10,10 +10,11 @@
  *   - It says what it means: "3.1W" and not a number with a sign to guess,
  *     {"stand": "101"} and not coordinates to look up, names instead of codes.
  *   - What can be worked out is not written: where surfaces meet, the engine of
- *     a known type, the altitude on a final. What is written wins.
- *   - Made for version control: one canonical layout, points on one line,
- *     order kept, so that a small change is a small diff, and reading and
- *     writing a file gives the same bytes.
+ *     a known type, the altitude on a final. What is written wins. What says
+ *     nothing is not written either: a displacement of 0, squawk 1200.
+ *   - Made for version control: one canonical layout, a stand or a hold on one
+ *     line, order kept, so that a small change is a small diff, and reading and
+ *     writing a file gives the same bytes. Notes of several lines are a list.
  *   - Room to grow: "version" goes up only when an older reader would get it
  *     wrong. Members a reader does not know are kept and written back.
  */
@@ -39,7 +40,9 @@ sbx_format sbx_format_of(slice text);
 /* An airport from either format. As sbx_apt_read; -1 also for a newer version
  * than this reader's (the issue says so). *fmt may be NULL. */
 int sbx_airport_read(slice text, sbx_apt *a, sbx_issues *issues, sbx_format *fmt);
-/* openfsd's format, canonical. 0, or -1 (no memory, over SBX_FILE_MAX). */
+/* openfsd's format, canonical. 0, or -1 (no memory, over SBX_FILE_MAX). A runway
+ * or taxiway with fewer than two points, or a stand without a place, is not
+ * written: it is not there yet. */
 int sbx_airport_write(const sbx_apt *a, buf *out);
 
 /* A scenario from either format, not resolved yet (sbx_air_resolve) as far as
@@ -48,7 +51,8 @@ int sbx_scenario_read(slice text, sbx_air *a, sbx_issues *issues, sbx_format *fm
 int sbx_scenario_write(const sbx_air *a, buf *out);
 /* A scenario read from an .air has coordinates: name the places that are a
  * parking space, or on a final, of this airport. Nothing moves by more than a
- * few feet. Returns how many were named. */
+ * few feet. The scenario's airport is set too when it has none. Returns how many
+ * were named. */
 int sbx_scenario_name_places(sbx_air *a, const sbx_apt *apt);
 
 #endif
