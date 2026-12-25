@@ -14,9 +14,26 @@
 
 #include "gui/request.h"
 
+/* A name beside path for what is to take its place. */
+static int beside(const char *path, int i, char *out, size_t cap)
+{
+    static const char ext[] = ".new";
+    size_t n = strlen(path);
+    if (n + sizeof ext + 1u > cap)
+        return -1;
+    memcpy(out, path, n);
+    memcpy(out + n, ext, sizeof ext);
+    if (i > 0) {
+        out[n + sizeof ext - 1u] = (char)('0' + i);
+        out[n + sizeof ext] = '\0';
+    }
+    return 0;
+}
+
 #ifdef _WIN32
 
 #include <windows.h>
+#include <io.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <tlhelp32.h>
@@ -577,6 +594,75 @@ FILE *plat_fopen(const char *path, const char *mode)
     free(w);
     free(m);
     return f;
+}
+
+/* Fill f and close it; what it says is on the disk then. */
+static int fill(FILE *f, const void *data, size_t n)
+{
+    int bad = (n > 0 && fwrite(data, 1, n, f) != n) || fflush(f) != 0 || _commit(_fileno(f)) != 0;
+    return fclose(f) != 0 || bad ? -1 : 0;
+}
+
+/* Where a link leads; anything else as it is. */
+static int link_end(const char *path, char *out, size_t cap)
+{
+    wchar_t *w = wide(path), full[1024];
+    const wchar_t *z = full;
+    DWORD a = w != NULL ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES, n;
+    size_t at = 0;
+    HANDLE h;
+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_REPARSE_POINT) == 0) {
+        free(w);
+        if (strlen(path) >= cap)
+            return -1;
+        memcpy(out, path, strlen(path) + 1u);
+        return 0;
+    }
+    h = CreateFileW(w, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    free(w);
+    if (h == INVALID_HANDLE_VALUE)
+        return -1;
+    n = GetFinalPathNameByHandleW(h, full, 1024, FILE_NAME_NORMALIZED);
+    CloseHandle(h);
+    if (n == 0 || n >= 1024 || cap < 8)
+        return -1;
+    if (wcsncmp(z, L"\\\\?\\UNC\\", 8) == 0) {
+        z += 8;
+        out[at++] = '\\';
+        out[at++] = '\\';
+    } else if (wcsncmp(z, L"\\\\?\\", 4) == 0)
+        z += 4;
+    return WideCharToMultiByte(CP_UTF8, 0, z, -1, out + at, (int)(cap - at), NULL, NULL) > 0 ? 0 : -1;
+}
+
+int plat_save(const char *path, const void *data, size_t n)
+{
+    char to[2048], tmp[2060];
+    wchar_t *w;
+    DWORD a;
+    FILE *f;
+    int i;
+    if (link_end(path, to, sizeof to) != 0 || (w = wide(to)) == NULL)
+        return -1;
+    a = GetFileAttributesW(w);
+    free(w);
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY))
+        return -1;
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY))
+        return PLAT_READ_ONLY;
+    for (i = 0; i < 10; i++) {
+        if (beside(to, i, tmp, sizeof tmp) != 0)
+            return -1;
+        if (!plat_exists(tmp, NULL))
+            break;
+    }
+    if (i == 10 || (f = plat_fopen(tmp, "wb")) == NULL)
+        return -1;
+    if (fill(f, data, n) != 0 || plat_rename(tmp, to) != 0) {
+        (void)plat_remove(tmp);
+        return -1;
+    }
+    return 0;
 }
 
 int plat_open_url(const char *url)
@@ -1332,6 +1418,82 @@ int plat_mkdir(const char *path) { return mkdir(path, 0700) == 0 || errno == EEX
 int plat_make_exec(const char *path) { return chmod(path, 0755) == 0 ? 0 : -1; }
 
 FILE *plat_fopen(const char *path, const char *mode) { return fopen(path, mode); }
+
+/* Fill f and close it; what it says is on the disk then. */
+static int fill(FILE *f, const void *data, size_t n)
+{
+    int bad = (n > 0 && fwrite(data, 1, n, f) != n) || fflush(f) != 0 || fsync(fileno(f)) != 0;
+    return fclose(f) != 0 || bad ? -1 : 0;
+}
+
+/* Where a link leads, also when nothing is there yet; anything else as it is. */
+static int link_end(const char *path, char *out, size_t cap)
+{
+    char l[2048];
+    const char *slash;
+    size_t dir;
+    ssize_t n;
+    int i;
+    if (strlen(path) >= cap)
+        return -1;
+    memcpy(out, path, strlen(path) + 1u);
+    for (i = 0; i < 40; i++) {
+        n = readlink(out, l, sizeof l - 1u);
+        if (n < 0)
+            return 0;
+        slash = strrchr(out, '/');
+        dir = l[0] != '/' && slash != NULL ? (size_t)(slash - out) + 1u : 0;
+        if (dir + (size_t)n >= cap)
+            return -1;
+        memcpy(out + dir, l, (size_t)n);
+        out[dir + (size_t)n] = '\0';
+    }
+    return -1; /* round and round */
+}
+
+int plat_save(const char *path, const void *data, size_t n)
+{
+    char to[2048], tmp[2060];
+    struct stat st;
+    mode_t mode;
+    FILE *f;
+    int fd = -1, i, there;
+    if (stat(path, &st) == 0 && !S_ISREG(st.st_mode)) { /* /dev/stdout: nothing to replace */
+        int bad;
+        if (S_ISDIR(st.st_mode) || (f = fopen(path, "wb")) == NULL)
+            return -1;
+        bad = n > 0 && fwrite(data, 1, n, f) != n;
+        return fclose(f) != 0 || bad ? -1 : 0;
+    }
+    if (link_end(path, to, sizeof to) != 0)
+        return -1;
+    there = stat(to, &st) == 0;
+    if (there && ((st.st_mode & 0222) == 0 || access(to, W_OK) != 0))
+        return PLAT_READ_ONLY;
+    for (i = 0; i < 10 && fd < 0; i++) {
+        if (beside(to, i, tmp, sizeof tmp) != 0)
+            return -1;
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, there ? 0600 : 0666);
+        if (fd < 0 && errno != EEXIST)
+            return -1;
+    }
+    if (fd < 0)
+        return -1;
+    if (there) {
+        mode = st.st_mode & 0777;
+        if (fchown(fd, (uid_t)-1, st.st_gid) != 0)
+            mode &= (mode_t)~070; /* what its group may is not for another one */
+        (void)fchmod(fd, mode);
+    }
+    f = fdopen(fd, "wb");
+    if (f == NULL)
+        (void)close(fd);
+    if (f == NULL || fill(f, data, n) != 0 || rename(tmp, to) != 0) {
+        (void)unlink(tmp);
+        return -1;
+    }
+    return 0;
+}
 
 int plat_open_url(const char *url)
 {

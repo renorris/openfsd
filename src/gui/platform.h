@@ -101,6 +101,12 @@ void plat_places(void (*fn)(void *ud, const char *name, const char *path), void 
 /* Mark a file executable (POSIX 0755; nothing on Windows). */
 int plat_make_exec(const char *path);
 FILE *plat_fopen(const char *path, const char *mode);
+/* A file of the user's: n bytes at path, all of them or nothing (written
+ * beside it, then put in its place). Where path is a link, what it points to
+ * is written and the link stays; a file that is there keeps its mode. 0,
+ * PLAT_READ_ONLY when nobody is to write it (nothing was), or -1. */
+enum { PLAT_READ_ONLY = -2 };
+int plat_save(const char *path, const void *data, size_t n);
 /* Open a web page in the user's browser. 0 or -1. */
 int plat_open_url(const char *url);
 

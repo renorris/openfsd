@@ -191,10 +191,18 @@ static void key(gb *b, enum nk_keys k, int action)
     put(b, kind, (int)k, action != GLFW_RELEASE, 0, 0);
 }
 
-/* A shortcut (input.h), or 0: letters by what is on the key, not where it is. */
-static int chord_of(int k, int scancode, int cmd)
+static int key_char(int k, int scancode)
 {
-    const char *z;
+    const char *name[26];
+    int i;
+    for (i = 0; i < 26; i++)
+        name[i] = glfwGetKeyName(GLFW_KEY_A + i, 0);
+    return gin_key_char(k, glfwGetKeyName(k, scancode), gin_latin(name));
+}
+
+/* A shortcut (input.h), or 0. c is key_char's. */
+static int chord_of(int k, int c, int cmd)
+{
     if (k == GLFW_KEY_ESCAPE)
         return GK_ESC;
     if (k == GLFW_KEY_PAUSE)
@@ -211,14 +219,7 @@ static int chord_of(int k, int scancode, int cmd)
         return '0' + (k - GLFW_KEY_KP_0);
     if (k == GLFW_KEY_SPACE)
         return ' ';
-    z = glfwGetKeyName(k, scancode);
-    if (z != NULL && z[0] != '\0' && z[1] == '\0') {
-        if (z[0] >= 'a' && z[0] <= 'z')
-            return z[0] - 'a' + 'A';
-        if (z[0] > ' ' && z[0] < 0x7F)
-            return z[0];
-    }
-    return 0;
+    return c;
 }
 
 static void on_key(GLFWwindow *w, int k, int scancode, int action, int mods)
@@ -229,9 +230,11 @@ static void on_key(GLFWwindow *w, int k, int scancode, int action, int mods)
 #else
     int cmd = (mods & GLFW_MOD_CONTROL) != 0;
 #endif
+    int letter;
+    letter = cmd ? key_char(k, scancode) : 0;
     b->events++;
     if (action != GLFW_RELEASE) {
-        int c = chord_of(k, scancode, cmd);
+        int c = chord_of(k, letter, cmd);
         /* copy, paste, cut, select all and undo are the widgets' */
         if (c != 0 && c != 'C' && c != 'V' && c != 'X' && c != 'A' && c != 'Z')
             put(b, GIN_CHORD, c, (cmd ? GK_MOD_CMD : 0) | (mods & GLFW_MOD_SHIFT ? GK_MOD_SHIFT : 0) |
@@ -263,26 +266,14 @@ static void on_key(GLFWwindow *w, int k, int scancode, int action, int mods)
     case GLFW_KEY_RIGHT_SUPER: key(b, NK_KEY_CTRL, action); break;
     case GLFW_KEY_LEFT: key(b, cmd ? NK_KEY_TEXT_WORD_LEFT : NK_KEY_LEFT, action); break;
     case GLFW_KEY_RIGHT: key(b, cmd ? NK_KEY_TEXT_WORD_RIGHT : NK_KEY_RIGHT, action); break;
-    case GLFW_KEY_C:
-        if (cmd)
-            key(b, NK_KEY_COPY, action);
-        break;
-    case GLFW_KEY_V:
-        if (cmd)
-            key(b, NK_KEY_PASTE, action);
-        break;
-    case GLFW_KEY_X:
-        if (cmd)
-            key(b, NK_KEY_CUT, action);
-        break;
-    case GLFW_KEY_Z:
-        if (cmd)
-            key(b, (mods & GLFW_MOD_SHIFT) ? NK_KEY_TEXT_REDO : NK_KEY_TEXT_UNDO, action);
-        break;
-    case GLFW_KEY_A:
-        if (cmd)
-            key(b, NK_KEY_TEXT_SELECT_ALL, action);
-        break;
+    default: break;
+    }
+    switch (letter) {
+    case 'C': key(b, NK_KEY_COPY, action); break;
+    case 'V': key(b, NK_KEY_PASTE, action); break;
+    case 'X': key(b, NK_KEY_CUT, action); break;
+    case 'Z': key(b, (mods & GLFW_MOD_SHIFT) ? NK_KEY_TEXT_REDO : NK_KEY_TEXT_UNDO, action); break;
+    case 'A': key(b, NK_KEY_TEXT_SELECT_ALL, action); break;
     default: break;
     }
 }

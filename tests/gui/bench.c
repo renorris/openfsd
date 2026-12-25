@@ -128,6 +128,20 @@ static void clip_paste(nk_handle ud, struct nk_text_edit *to)
 void bn_clip_put(const char *z) { clip_copy(nk_handle_ptr(NULL), z, (int)strlen(z)); }
 const char *bn_clip(void) { return board != NULL ? board : ""; }
 
+static void at_home(sbw_host *host)
+{
+    host->clock_ms = clock_ms;
+    host->retry = retry;
+    host->ud = NULL;
+}
+
+sbw *bn_second(const char *conf)
+{
+    sbw_host host;
+    at_home(&host);
+    return sbw_new(&host, conf);
+}
+
 void bn_open(int w, int h, float scale, const char *conf)
 {
     sbw_host host;
@@ -136,9 +150,7 @@ void bn_open(int w, int h, float scale, const char *conf)
     W = (float)w;
     H = (float)h;
     S = scale;
-    host.clock_ms = clock_ms;
-    host.retry = retry;
-    host.ud = NULL;
+    at_home(&host);
     memset(&in, 0, sizeof in);
     nk_init_default(&bn_ctx, &font[0]->handle);
     bn_ctx.clip.copy = clip_copy;

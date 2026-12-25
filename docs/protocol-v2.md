@@ -1603,7 +1603,7 @@ A piece of a file: stored in the server's library (PUT), asked for (GET), sent (
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|
-| 1 | `id` | vu | The transfer's number, counted with the commands; 0 in LIVE. |
+| 1 | `id` | vu | The transfer's number, counted with the commands. Never 0, which the server refuses, but in LIVE. |
 | 2 | `op` | u8 | 1 PUT (C→S), 2 GET (C→S, no data), 3 DATA (S→C), 4 LIVE (S→C). |
 | 3 | `kind` | u8 | 1 airport, 2 scenario, 3 saved session. |
 | 4 | `name` | str TEXT, 0..48 bytes | Its name in the library: letters, digits, blank and `. _ - ( )`, neither first nor last a blank or a dot. LIVE: empty if it is not from the library. |

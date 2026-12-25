@@ -21,10 +21,13 @@
 #define FRESH_S 0.25    /* a question that just appeared does not take a click meant for something else */
 #define CONF_MAX 96
 #define CONF_BYTES (256u * 1024u)
+#define CONF_VALUE 2000u
+#define CONF_TRIES 5
 
 typedef struct {
     char key[32];
     char *value;
+    int mine; /* changed in this window since the file was written */
 } conf;
 
 struct sbw {
@@ -55,6 +58,9 @@ struct sbw {
     int nc;
     int conf_dirty;
     double conf_at;
+    int conf_tries;
+    char *used[FILEBOX_RECENT]; /* files used since it was written, the last one first */
+    char *gone[FILEBOX_RECENT]; /* files to forget when it is written next, the last one first */
     /* closing */
     int closing, closing_tab, closed;
     /* airports */
@@ -85,25 +91,38 @@ const char *sbw_conf(const sbw *w, const char *key)
     return "";
 }
 
-void sbw_conf_set(sbw *w, const char *key, const char *value)
+/* Several windows share the file. 1 when the value is another one now. */
+static int conf_put(conf *c, int *n, const char *key, const char *value)
 {
-    size_t n = strcspn(value, "\r\n");
+    size_t k = strcspn(value, "\r\n");
     char *v;
     int i;
-    if (strcmp(sbw_conf(w, key), value) == 0 || strlen(key) >= sizeof w->c[0].key || n > 2000u)
-        return;
-    for (i = 0; i < w->nc && strcmp(w->c[i].key, key) != 0; i++)
+    for (i = 0; i < *n && strcmp(c[i].key, key) != 0; i++)
         ;
-    if (i == CONF_MAX || (v = malloc(n + 1u)) == NULL)
-        return;
-    memcpy(v, value, n);
-    v[n] = '\0';
-    if (i == w->nc) {
-        gw_copy(w->c[i].key, sizeof w->c[i].key, key);
-        w->nc++;
+    if (i < *n ? strcmp(c[i].value, value) == 0 : value[0] == '\0')
+        return 0;
+    if (strlen(key) >= sizeof c->key || k > CONF_VALUE || i == CONF_MAX || (v = malloc(k + 1u)) == NULL)
+        return 0;
+    memcpy(v, value, k);
+    v[k] = '\0';
+    if (i == *n) {
+        gw_copy(c[i].key, sizeof c[i].key, key);
+        ++*n;
     } else
-        free(w->c[i].value);
-    w->c[i].value = v;
+        free(c[i].value);
+    c[i].value = v;
+    c[i].mine = 0;
+    return 1;
+}
+
+void sbw_conf_set(sbw *w, const char *key, const char *value)
+{
+    int i;
+    if (!conf_put(w->c, &w->nc, key, value))
+        return;
+    for (i = 0; i < w->nc; i++)
+        if (strcmp(w->c[i].key, key) == 0)
+            w->c[i].mine = 1;
     w->conf_dirty = 1;
 }
 
@@ -122,100 +141,209 @@ static int read_file(const char *path, buf *out)
     return bad ? -1 : 0;
 }
 
-/* All of it or nothing: beside it first, then in its place. */
-static int write_file(const char *path, const char *data, size_t n)
+/* A file was opened or saved: it is the first of the recent ones. */
+/* path to the front of the list, or out of it. */
+static void path_put(char *list[FILEBOX_RECENT], const char *path)
 {
-    char tmp[FL_PATH + 8];
-    FILE *f;
-    int bad;
-    size_t k = strlen(path);
-    if (k + 5u > sizeof tmp)
-        return -1;
-    memcpy(tmp, path, k);
-    memcpy(tmp + k, ".new", 5);
-    f = plat_fopen(tmp, "wb");
-    if (f == NULL)
-        return -1;
-    bad = fwrite(data, 1, n, f) != n || fflush(f) != 0 || file_sync(f) != 0;
-    bad |= fclose(f) != 0;
-    if (bad || file_replace(tmp, path) != 0) {
-        (void)plat_remove(tmp);
-        return -1;
-    }
-    return 0;
-}
-
-static void recents(sbw *w)
-{
-    char key[16];
+    size_t n = strlen(path);
+    char *z = n > 0 && n < FL_PATH ? malloc(n + 1u) : NULL;
     int i;
-    for (i = 0; i < FILEBOX_RECENT; i++) {
-        gm_str s;
-        gm_str_init(&s, key, sizeof key);
-        gm_str_puts(&s, "recent.");
-        gm_str_u64(&s, (uint64_t)i);
-        sbw_conf_set(w, key, filebox_recent(w->fb, i) != NULL ? filebox_recent(w->fb, i) : "");
-    }
-    sbw_conf_set(w, "dir", filebox_dir(w->fb));
+    if (z == NULL)
+        return;
+    memcpy(z, path, n + 1u);
+    for (i = 0; i < FILEBOX_RECENT - 1 && list[i] != NULL && strcmp(list[i], path) != 0; i++)
+        ;
+    free(list[i]);
+    for (; i > 0; i--)
+        list[i] = list[i - 1];
+    list[0] = z;
 }
 
-static void conf_load(sbw *w)
+static void path_drop(char *list[FILEBOX_RECENT], const char *path)
+{
+    int i, k = 0;
+    for (i = 0; i < FILEBOX_RECENT; i++) {
+        char *z = list[i];
+        list[i] = NULL;
+        if (z != NULL && strcmp(z, path) == 0)
+            free(z);
+        else if (z != NULL)
+            list[k++] = z;
+    }
+}
+
+static void used(sbw *w, const char *path)
+{
+    path_put(w->used, path);
+    path_drop(w->gone, path);
+    filebox_recent_add(w->fb, path);
+    sbw_conf_set(w, "dir", filebox_dir(w->fb));
+    w->conf_dirty = 1;
+}
+
+static void conf_free(conf *c, int n, char *recent[FILEBOX_RECENT])
+{
+    int i;
+    for (i = 0; i < n; i++)
+        free(c[i].value);
+    for (i = 0; i < FILEBOX_RECENT; i++)
+        free(recent[i]);
+}
+
+/* What the file says now: settings, and the recent files. 1, 0 when there is none, -1 when it cannot be read. */
+static int conf_read(const char *path, conf *c, int *n, char *recent[FILEBOX_RECENT])
 {
     buf b;
     slice rest, line;
-    int i;
-    if (w->conf_path[0] == '\0')
-        return;
+    int i, k = 0, rc = -1;
+    memset(recent, 0, FILEBOX_RECENT * sizeof *recent);
+    *n = 0;
+    if (path[0] == '\0' || !plat_exists(path, NULL))
+        return 0;
     buf_init(&b, CONF_BYTES);
-    if (read_file(w->conf_path, &b) == 0) {
+    if (read_file(path, &b) == 0) {
+        rc = 1;
         rest = slice_make(b.p, b.len);
         while (rest.n > 0) {
-            char key[32], value[2001];
+            char key[sizeof c->key], value[CONF_VALUE + 1u];
             const char *nl = memchr(rest.p, '\n', rest.n), *eq;
             line = slice_make(rest.p, nl != NULL ? (size_t)(nl - rest.p) : rest.n);
             rest = slice_make(rest.p + line.n + (nl != NULL), rest.n - line.n - (nl != NULL));
             eq = memchr(line.p, '=', line.n);
-            if (eq == NULL || (size_t)(eq - line.p) >= sizeof key || line.n - (size_t)(eq - line.p) > 2000u)
+            if (eq == NULL || (size_t)(eq - line.p) >= sizeof key || line.n - (size_t)(eq - line.p) > CONF_VALUE)
                 continue;
             memcpy(key, line.p, (size_t)(eq - line.p));
             key[eq - line.p] = '\0';
             memcpy(value, eq + 1, line.n - (size_t)(eq - line.p) - 1u);
             value[line.n - (size_t)(eq - line.p) - 1u] = '\0';
-            sbw_conf_set(w, key, value);
+            (void)conf_put(c, n, key, value);
         }
     }
     buf_free(&b);
-    w->conf_dirty = 0;
-    for (i = FILEBOX_RECENT - 1; i >= 0; i--) {
-        char key[16];
+    for (i = 0; i < *n;) /* they are written in order */
+        if (strncmp(c[i].key, "recent.", 7) == 0) {
+            if (k < FILEBOX_RECENT)
+                recent[k++] = c[i].value;
+            else
+                free(c[i].value);
+            memmove(&c[i], &c[i + 1], (size_t)(*n - i - 1) * sizeof *c);
+            --*n;
+        } else
+            i++;
+    return rc;
+}
+
+/* The recent files of all windows, those of this one first. Not while the dialog is open. */
+static void recents(sbw *w, char *recent[FILEBOX_RECENT])
+{
+    int i;
+    for (i = 0; i < FILEBOX_RECENT; i++)
+        if (w->gone[i] != NULL)
+            path_drop(recent, w->gone[i]);
+    for (i = FILEBOX_RECENT - 1; i >= 0; i--)
+        if (recent[i] != NULL)
+            filebox_recent_add(w->fb, recent[i]);
+    for (i = FILEBOX_RECENT - 1; i >= 0; i--)
+        if (w->used[i] != NULL)
+            filebox_recent_add(w->fb, w->used[i]);
+}
+
+static void recents_read(sbw *w)
+{
+    conf c[CONF_MAX];
+    char *recent[FILEBOX_RECENT];
+    int n;
+    (void)conf_read(w->conf_path, c, &n, recent);
+    recents(w, recent);
+    conf_free(c, n, recent);
+}
+
+static void conf_load(sbw *w)
+{
+    char *recent[FILEBOX_RECENT];
+    (void)conf_read(w->conf_path, w->c, &w->nc, recent);
+    recents(w, recent);
+    conf_free(NULL, 0, recent);
+    filebox_dir_set(w->fb, sbw_conf(w, "dir"));
+}
+
+static int listed(const char *list[FILEBOX_RECENT], int n, const char *path)
+{
+    int i;
+    for (i = 0; i < n && path != NULL; i++)
+        if (strcmp(list[i], path) == 0)
+            return n;
+    if (path != NULL && n < FILEBOX_RECENT)
+        list[n++] = path;
+    return n;
+}
+
+/* The file as it is now, with what this window changed: another window may have written it meanwhile. 0, or -1 when it
+ * is to be tried again. */
+static int conf_write(sbw *w, int whole)
+{
+    conf c[CONF_MAX];
+    char *recent[FILEBOX_RECENT];
+    const char *list[FILEBOX_RECENT];
+    buf b;
+    int i, n, nl = 0, there = conf_read(w->conf_path, c, &n, recent), rc;
+    if (there < 0 && !whole) {
+        conf_free(c, n, recent);
+        return -1;
+    }
+    for (i = 0; i < w->nc; i++)
+        if (there != 1 || w->c[i].mine)
+            (void)conf_put(c, &n, w->c[i].key, w->c[i].value);
+    /* the dialog's own list stays as it is: it may be open, and its rows are numbers in it */
+    for (i = 0; i < FILEBOX_RECENT; i++)
+        if (w->gone[i] != NULL)
+            path_drop(recent, w->gone[i]);
+    for (i = 0; i < FILEBOX_RECENT; i++)
+        nl = listed(list, nl, w->used[i]);
+    for (i = 0; i < FILEBOX_RECENT; i++)
+        nl = listed(list, nl, there == 1 ? recent[i] : filebox_recent(w->fb, i));
+    buf_init(&b, CONF_BYTES);
+    for (i = 0; i < n; i++)
+        if (c[i].value[0]) {
+            buf_puts(&b, c[i].key);
+            buf_puts(&b, "=");
+            buf_puts(&b, c[i].value);
+            buf_puts(&b, "\n");
+        }
+    for (i = 0; i < nl; i++) {
+        char key[32];
         gm_str s;
         gm_str_init(&s, key, sizeof key);
         gm_str_puts(&s, "recent.");
         gm_str_u64(&s, (uint64_t)i);
-        filebox_recent_add(w->fb, sbw_conf(w, key));
+        buf_puts(&b, key);
+        buf_puts(&b, "=");
+        buf_puts(&b, list[i]);
+        buf_puts(&b, "\n");
     }
-    filebox_dir_set(w->fb, sbw_conf(w, "dir"));
+    rc = b.err ? 0 : plat_save(w->conf_path, b.p != NULL ? b.p : "", b.len);
+    buf_free(&b);
+    conf_free(c, n, recent);
+    return rc == -1 ? -1 : 0;
 }
 
+/* A few tries: on Windows a file that another window reads or writes at this moment cannot be replaced. */
 static void conf_save(sbw *w)
 {
-    buf b;
     int i;
-    w->conf_dirty = 0;
     w->conf_at = w->now;
-    if (w->conf_path[0] == '\0')
+    if (w->conf_path[0] != '\0' && conf_write(w, w->conf_tries >= CONF_TRIES) != 0 && w->conf_tries < CONF_TRIES) {
+        w->conf_tries++;
         return;
-    buf_init(&b, CONF_BYTES);
+    }
+    w->conf_tries = w->conf_dirty = 0;
     for (i = 0; i < w->nc; i++)
-        if (w->c[i].value[0]) {
-            buf_puts(&b, w->c[i].key);
-            buf_puts(&b, "=");
-            buf_puts(&b, w->c[i].value);
-            buf_puts(&b, "\n");
-        }
-    if (!b.err)
-        (void)write_file(w->conf_path, b.p != NULL ? b.p : "", b.len);
-    buf_free(&b);
+        w->c[i].mine = 0;
+    for (i = 0; i < FILEBOX_RECENT; i++) {
+        free(w->used[i]);
+        free(w->gone[i]);
+        w->used[i] = w->gone[i] = NULL;
+    }
 }
 
 /* ---- the status line, questions, files ------------------------------------------------- */
@@ -249,6 +377,7 @@ void sbw_file(sbw *w, const filebox_ask *a)
         return;
     }
     w->help = 0;
+    recents_read(w);
     filebox_open(w->fb, a);
     w->modal_at = -1.0;
     w->changes++;
@@ -323,25 +452,29 @@ int sbw_load(sbw *w, const char *path, buf *out)
         say_file(w, SBW_ERROR, "Cannot read ", path, ".");
         return -1;
     }
-    filebox_recent_add(w->fb, path);
-    recents(w);
+    used(w, path);
     return 0;
 }
 
 void sbw_forget(sbw *w, const char *path)
 {
+    path_drop(w->used, path);
+    path_put(w->gone, path);
     filebox_recent_drop(w->fb, path);
-    recents(w);
+    w->conf_dirty = 1;
 }
 
 int sbw_store(sbw *w, const char *path, const char *data, size_t n)
 {
-    if (write_file(path, data, n) != 0) {
-        say_file(w, SBW_ERROR, "Cannot write ", path, ". Is the directory writable, and the disk not full?");
+    int rc = plat_save(path, data, n);
+    if (rc != 0) {
+        if (rc == PLAT_READ_ONLY)
+            say_file(w, SBW_ERROR, "", path, " is read-only: nothing was saved. Save it as another file.");
+        else
+            say_file(w, SBW_ERROR, "Cannot write ", path, ". Is the directory writable, and the disk not full?");
         return -1;
     }
-    filebox_recent_add(w->fb, path);
-    recents(w);
+    used(w, path);
     say_file(w, SBW_GOOD, "Saved ", path, ".");
     return 0;
 }
@@ -746,10 +879,13 @@ void sbw_free(sbw *w)
     for (i = 0; i < SBW_TABS; i++)
         if (w->t[i] != NULL)
             tabs[i]->close(w->t[i]);
-    if (w->conf_dirty)
+    for (i = 0; w->conf_dirty && i <= CONF_TRIES; i++) {
+        if (i > 0)
+            thread_sleep_ms(20);
         conf_save(w);
-    for (i = 0; i < w->nc; i++)
-        free(w->c[i].value);
+    }
+    conf_free(w->c, w->nc, w->used);
+    conf_free(NULL, 0, w->gone);
     if (w->have_session_apt)
         sbx_apt_free(&w->session_apt);
     filebox_free(w->fb);
@@ -1066,7 +1202,7 @@ void sbw_draw(sbw *w, struct nk_context *ctx, const gui_fonts *f, float width, f
             else if (filebox_is_open(w->fb)) {
                 filebox_draw(w->fb, ctx, all, f, chord, now);
                 if (!filebox_is_open(w->fb))
-                    recents(w);
+                    sbw_conf_set(w, "dir", filebox_dir(w->fb));
             } else
                 draw_help(w, ctx, f, width, height, chord, ripe);
             nk_layout_space_end(ctx);

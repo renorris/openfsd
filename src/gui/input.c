@@ -4,7 +4,32 @@
 /* Input between frames, in order: see input.h. */
 #include "gui/input.h"
 
+#include <stddef.h>
+
 #define ROOM_FOR_UPS 64u /* only for buttons and keys that go up: none stays down for ever */
+
+int gin_latin(const char *const name[26])
+{
+    int i, other = 0;
+    for (i = 0; i < 26; i++) { /* from U+0370 on: Greek, Cyrillic and all after them */
+        const unsigned char *z = (const unsigned char *)name[i];
+        other += z != NULL && (z[0] >= 0xCE || (z[0] == 0xCD && z[1] >= 0xB0)) && (z[0] & 0xC0) == 0xC0;
+    }
+    return other <= 13;
+}
+
+int gin_key_char(int key, const char *name, int latin)
+{
+    int plain = key > ' ' && key < 0x7F, c;
+    if (name == NULL || name[0] == '\0')
+        return key >= 'A' && key <= 'Z' ? key : 0;
+    if (!latin && plain)
+        return key;
+    c = (unsigned char)name[0];
+    if (name[1] != '\0' || c <= ' ' || c >= 0x7F)
+        return 0;
+    return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c;
+}
 
 void gin_put(gin *g, const gin_event *e)
 {
