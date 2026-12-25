@@ -257,9 +257,12 @@ static void test_gate(void)
     for (i = 0; i < 400 && nlog < 5; i++)
         loop_run_once(l, 10);
     T_EQ_INT(nlog, 5);
-    /* 1 and 2 ran first (either order), then 4 ran, 5 was skipped */
-    T_ASSERT((log[1] == 1 && log[2] == 2) || (log[1] == 2 && log[2] == 1));
-    T_ASSERT((log[3] == 4 && log[4] == -5) || (log[3] == -5 && log[4] == 4));
+    /* 4 starts as soon as one of 1 and 2 is done, and then may be done before
+     * the other one: a pool has no order at the end. The next slot is for 5,
+     * which is skipped at once. */
+    T_ASSERT(log[1] == 1 || log[1] == 2);
+    T_EQ_INT(log[3], -5);
+    T_ASSERT((log[2] == 4 && log[4] == 3 - log[1]) || (log[2] == 3 - log[1] && log[4] == 4));
     jobgate_get_stats(g, &st);
     T_EQ_INT(st.running, 0);
     T_EQ_INT(st.waiting, 0);
