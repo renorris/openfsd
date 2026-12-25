@@ -10,7 +10,7 @@ like VATSIM, on a server you control.
 - Connections are **encrypted**, and survive server restarts and updates without anyone noticing.
 - A **website** shows live traffic on a map, and lets you manage users and settings.
 - Controllers can train on **aircraft the server flies**, steered by an instructor: the
-  [sweatbox](docs/sweatbox.md).
+  [sweatbox](docs/sweatbox.md) ([manual](docs/sweatbox-manual.md)).
 - It **updates itself**, safely, and grows from one small server to several around the world.
 
 ## Start a server

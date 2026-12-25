@@ -107,7 +107,8 @@ typedef struct {
     double units;     /* how far that is on the screen; 0 on a runway's pavement */
 } sbc_hit;
 /* The best thing of the airport within so many units of (x, y): stands and
- * holds before lines, taxiways before runways. 1, or 0. */
+ * holds before lines, taxiways before runways. A runway's number counts as
+ * that end of the runway, before all else. 1, or 0. */
 int sbc_pick(const sbc *c, float x, float y, double within, unsigned what, sbc_hit *out);
 
 /* ---- drawing on it -------------------------------------------------------------------- */

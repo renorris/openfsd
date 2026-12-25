@@ -4,6 +4,9 @@ A sweatbox trains air traffic controllers. The server flies aircraft that nobody
 to do, and a student works them like real traffic, on the controller client they always use. openfsd has one built in:
 there is nothing to install, and no computer of the instructor's has to send the aircraft.
 
+**New here? [The manual](sweatbox-manual.md)** takes you through a first lesson step by step, with pictures. This page is for
+looking things up.
+
 - [Switching it on](#switching-it-on)
 - [Ways in](#ways-in)
 - [A first session](#a-first-session)
@@ -57,7 +60,8 @@ read along; nobody else does. The frequency works from every client connected to
 over plaintext FSD, which is [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported).
 
 The answer to `open` names the session's frequency, and so does `sessions`. It is the first free one from 136.975 downwards,
-in steps of 25 kHz: every controller client can tune these, and nobody controls on them. `freq 136.500` takes another.
+in steps of 25 kHz, where nobody controls. `freq 136.500` takes another. vatSys tunes only frequencies of its profile: give the
+session one of those, or write to `SWEATBOX`.
 Outside 118.000 to 136.975, some clients cannot tune it.
 
 If the desk is not there because the sweatbox is off, an administrator writes to `SWEATBOX` all the same: it comes, answers,

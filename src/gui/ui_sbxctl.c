@@ -362,7 +362,8 @@ void ctl_write(ctl *t, const char *line)
     gw_copy(t->line, sizeof t->line, line);
     t->hist_at = t->nhist;
     t->offer = 0;
-    t->offer_shut = 0;
+    t->offer_shut = ctl_taxiing(t); /* the way is clicked on the map, and the list would hang over that */
+    t->put = 1;
     sbw_focus(t->w, EDIT_CMD, 0);
 }
 
@@ -431,11 +432,13 @@ static size_t cursor_of(const ctl *t)
 static void hints(ctl *t)
 {
     size_t at = cursor_of(t);
+    int put = t->put;
+    t->put = 0;
     if (strcmp(t->line, t->hint_line) == 0 && at == t->hint_cursor && t->seen_gen == t->v->gen)
         return;
     if (strcmp(t->line, t->hint_line) != 0) {
         t->offer = 0;
-        if (t->hist_at == t->nhist)
+        if (t->hist_at == t->nhist && !put)
             t->offer_shut = 0;
     }
     {
@@ -641,8 +644,12 @@ static void command_line(ctl *t, struct nk_rect r)
                 history(t, 1);
         }
         if (key_taken(ctx, NK_KEY_TAB)) {
-            if (here && t->hint.n > 0 && t->line[0] != '\0')
-                take_offer(t, t->offer);
+            if (here && t->hint.n > 0 && t->line[0] != '\0') {
+                if (t->offer_shut) /* to see them first */
+                    t->offer_shut = 0;
+                else
+                    take_offer(t, t->offer);
+            }
             else
                 sbw_focus(t->w, EDIT_CMD, 0);
         }

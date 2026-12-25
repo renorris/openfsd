@@ -245,12 +245,17 @@ static size_t past_less(shared *x, size_t bytes)
     return --x->past == 0 ? bytes : 0;
 }
 
+size_t waitdef_text(const waitdef *d)
+{
+    size_t i, n = d->d.extra != NULL ? strlen(d->d.extra) : 0;
+    for (i = 0; i < d->d.ncmd; i++)
+        n += strlen(d->d.cmd[i]);
+    return n;
+}
+
 static size_t def_bytes(const waitdef *d)
 {
-    size_t i, n = sizeof *d + (d->d.extra != NULL ? strlen(d->d.extra) : 0);
-    for (i = 0; i < d->d.ncmd; i++)
-        n += strlen(d->d.cmd[i]) + sizeof(char *);
-    return n;
+    return sizeof *d + waitdef_text(d);
 }
 
 static size_t line_bytes(const oneline *l)

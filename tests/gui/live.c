@@ -199,10 +199,21 @@ int main(int argc, char **argv)
     bn_wait(0.5);
     shot("selected");
     CHECK(bn_click_on("Taxi\xe2\x80\xa6"));
+    CHECK(bn_click_on("28L")); /* its number on the map */
+    CHECK(strcmp(tab()->line, "taxi f b b7 28l") == 0);
+    /* or a way of one's own, as in the manual: the taxiway first */
+    bn_chord(GK_ESC, 0);
+    if (tab()->sel == 0)
+        CHECK(bn_click_on("EIN123"));
+    bn_wait(0.6);
+    CHECK(bn_click_on("Taxi\xe2\x80\xa6"));
+    at.lat = 53.42220; /* on B4 */
+    at.lon = -6.27018;
+    click_at(at);
     at.lat = 53.42024; /* runway 28L, at its beginning */
     at.lon = -6.24986;
     click_at(at);
-    CHECK(strcmp(tab()->line, "taxi f b b7 28l") == 0);
+    CHECK(strcmp(tab()->line, "taxi f b4 28l") == 0);
     shot("taxi");
     CHECK(tab()->planned == 1);
     bn_key(NK_KEY_ENTER);
@@ -212,10 +223,22 @@ int main(int argc, char **argv)
     bn_wait(0.6); /* a press right after the buttons have changed is not taken */
     shot("holding");
 
-    /* and up */
+    /* onto it, and up */
+    CHECK(bn_click_on("Line up"));
+    UNTIL(is("EIN123", SBX_ST_POSITION));
+    line("skip 60");
+    UNTIL(ac("EIN123")->gs_kt == 0 && bn_sees("In position on 28L"));
+    bn_wait(0.6);
     CHECK(bn_click_on("Take off"));
-    UNTIL(!is("EIN123", SBX_ST_HOLD_SHORT));
-    line("skip 120");
+    UNTIL(!is("EIN123", SBX_ST_POSITION));
+    line("skip 60");
+    UNTIL(ac("EIN123") != NULL && !ac("EIN123")->on_ground);
+    bn_wait(0.6);
+    CHECK(bn_click_on("ALT"));
+    bn_type("5000");
+    bn_key(NK_KEY_ENTER);
+    UNTIL(bn_sees("Climb to 5000 ft"));
+    line("skip 60");
     UNTIL(ac("EIN123") != NULL && !ac("EIN123")->on_ground && ac("EIN123")->alt_ft > 1500);
     bn_wait(0.5);
     shot("airborne");
@@ -225,6 +248,24 @@ int main(int argc, char **argv)
         said.lat = ac("EIN123")->lat_e7 * 1e-7;
         said.lon = ac("EIN123")->lon_e7 * 1e-7;
         CHECK(p != NULL && sbx_dist_nm(p->at, said) < 0.15);
+    }
+
+    /* one on final, and a minute back: it is not there any more */
+    {
+        size_t was = sbxc_get(box())->nac;
+        CHECK(bn_click_on("Add"));
+        CHECK(bn_click_on("On final"));
+        CHECK(bn_click_on("28R"));
+        shot("adding");
+        CHECK(bn_click_on("Add"));
+        UNTIL(sbxc_get(box())->nac == was + 1);
+        bn_chord(GK_ESC, 0);
+        CHECK(bn_click_on("\xe2\x88\x92" "1 min"));
+        UNTIL(tab()->s->paused);
+        UNTIL(sbxc_get(box())->nac == was);
+        shot("back");
+        CHECK(bn_click_on("Go on"));
+        UNTIL(!tab()->s->paused);
     }
 
     /* kept on the server, closed, and gone on with */

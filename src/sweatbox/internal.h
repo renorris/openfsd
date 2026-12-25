@@ -486,7 +486,7 @@ typedef struct {
 } want;
 void pattern_step(sbx_sim *s, ac *c, want *w);
 void pattern_path(sbx_sim *s, ac *c, want *w);    /* on the way into it (NAV_PATH) */
-int pattern_app(sbx_sim *s, ac *c, const rwview *rv); /* on this heading if that leads there: 1; else 0 */
+int pattern_app(sbx_sim *s, ac *c, const rwview *rv); /* on this heading: 0; that does not lead there, so straight to it: 1; no way: -1 */
 void pattern_resize(sbx_sim *s, ac *c);           /* the legs still to come, after `ps` */
 void pattern_leave(ac *c);                        /* no longer in it, nor landing */
 int pattern_s_turns(sbx_sim *s, ac *c, int dir, int n); /* 0, or -1: not enough distance */
@@ -521,5 +521,7 @@ int type_private(const sbx_type *t);  /* not an airliner */
 int callsign_ok(sbx_sim *s, const char *cs);      /* well formed and nobody has it */
 int gen_next(sbx_sim *s);                         /* the next whose time has come: 0 if there is none */
 void waitdef_drop(waitdef *d);
+size_t waitdef_text(const waitdef *d);            /* bytes of its commands and the like */
+#define WAIT_TEXT_MAX (2u * 1024u * 1024u)        /* of all that wait: twice the largest file */
 
 #endif

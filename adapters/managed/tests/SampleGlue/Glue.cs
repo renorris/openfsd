@@ -62,8 +62,6 @@ namespace SampleGlue
             disconnected = Fast.Call<Action<object, string>>(named("OnDisconnected"));
             h.Session.Handler = OnEvent;
             h.Sweatbox.Use();
-            h.Pass(Il.One(Il.Types(h.Client).Where(t => typeof(Form).IsAssignableFrom(t)), "window").GetConstructors()[0], typeof(SampleClientGlue),
-                postfix: "WindowMade");
             h.Say = s => text(net, "SAY " + s);
             h.Pass(type.GetConstructors()[0], typeof(SampleClientGlue), postfix: "Made");
             h.Gate(named("Connect"), typeof(SampleClientGlue), "Connect", byUser: true);
@@ -81,6 +79,10 @@ namespace SampleGlue
                 }
             h.Pass(Il.One(Il.Types(h.Client).SelectMany(t => t.GetMethods(Il.All)).Where(m => m.Name == "StartAgain"), "restart"),
                 typeof(SampleClientGlue), prefix: "Restart");
+            // Last: it makes the network, and a hook compiles its target at once. A small method without a hook of its
+            // own by then, such as the network's constructor, can become part of it, and a later hook never runs.
+            h.Pass(Il.One(Il.Types(h.Client).Where(t => typeof(Form).IsAssignableFrom(t)), "window").GetConstructors()[0], typeof(SampleClientGlue),
+                postfix: "WindowMade");
             if (Break == "start")
                 h.Fail("a fault for the test: start");
         }

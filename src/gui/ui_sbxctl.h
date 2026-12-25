@@ -111,6 +111,7 @@ typedef struct {
     int nhist, hist_at;      /* hist_at == nhist: not in the history */
     sct_hint hint;
     int offer, offer_shut;   /* the one chosen; Esc closed the offers until the line changes */
+    int put;                 /* the line was not typed, but put there (ctl_write) */
     char hint_line[V2_SBX_LINE_MAX + 1]; /* what the hint was worked out for */
     size_t hint_cursor;
     char tip[200];           /* the command of the button under the mouse, for the hint line */
