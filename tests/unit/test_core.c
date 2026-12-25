@@ -126,6 +126,38 @@ static void test_json_hardening(void)
     T_EQ_INT(json_parse(slice_cstr("[1-2]"), t, 16), -1);
     T_EQ_INT(json_parse(slice_cstr("[+1]"), t, 16), -1);
 
+    T_CASE("json numbers as doubles, and where a text is broken");
+    {
+        static const struct {
+            const char *text;
+            double want;
+        } good[] = {{"1e5", 1e5}, {"-3.25", -3.25}, {"2E-3", 2e-3}, {"6.02e+23", 6.02e23}, {"0e999999999", 0},
+                    {"1e-999999999", 0}, {"-0", 0}, {"1e308", 1e308}};
+        static const char *const large[] = {"1e309", "-1e309", "12e999999999999999999"};
+        size_t i, bad = 99;
+        double v;
+        for (i = 0; i < sizeof good / sizeof good[0]; i++) {
+            T_EQ_INT(json_parse(slice_cstr(good[i].text), t, 16), 1);
+            v = 7;
+            T_EQ_INT(json_double(&t[0], &v), 0);
+            T_ASSERT(v >= good[i].want - 1e-12 * (good[i].want < 0 ? -good[i].want : good[i].want) &&
+                     v <= good[i].want + 1e-12 * (good[i].want < 0 ? -good[i].want : good[i].want));
+        }
+        for (i = 0; i < sizeof large / sizeof large[0]; i++) {
+            T_EQ_INT(json_parse(slice_cstr(large[i]), t, 16), 1);
+            T_EQ_INT(json_double(&t[0], &v), -1);
+        }
+        T_EQ_INT(json_parse(slice_cstr("\"1\""), t, 16), 1);
+        T_EQ_INT(json_double(&t[0], &v), -1);
+        T_EQ_INT(json_parse_at(slice_cstr("{\"a\": 1,\n \"b\" 2}"), t, 16, &bad), -1);
+        T_EQ_INT(bad, 14);
+        T_EQ_INT(json_parse_at(slice_cstr("[1, 2"), t, 16, &bad), -1);
+        T_EQ_INT(bad, 5);
+        T_EQ_INT(json_parse_at(slice_cstr("[1, 2]"), t, 16, &bad), 3);
+        T_EQ_INT(json_parse_at(slice_make(NULL, 0), t, 16, &bad), -1);
+        T_EQ_INT(bad, 0);
+    }
+
     T_CASE("json output is always valid UTF-8");
     buf_init(&b, 256);
 #define JW(in, want)                                    \

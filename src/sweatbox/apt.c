@@ -232,7 +232,10 @@ static int same_surface(const sbx_surface *a, const sbx_surface *b)
                 return 0;
         return a->turnoff == b->turnoff && same_num(a->width_ft, b->width_ft, SBX_DEC_NUM);
     case SBX_TAXIWAY: return same_num(a->width_ft, b->width_ft, SBX_DEC_NUM);
-    case SBX_HOLD: return a->hold == b->hold && sbxt_icmp(a->hold_runway, b->hold_runway) == 0;
+    case SBX_HOLD: /* naming the runway says what kind it is */
+        return (a->hold ? a->hold : a->hold_runway[0] ? SBX_HOLD_RUNWAY : 0) ==
+                   (b->hold ? b->hold : b->hold_runway[0] ? SBX_HOLD_RUNWAY : 0) &&
+               sbxt_icmp(a->hold_runway, b->hold_runway) == 0;
     default:
         return a->have_heading == b->have_heading &&
                (!a->have_heading || same_num(a->heading, b->heading, SBX_DEC_NUM)) && a->size == b->size &&

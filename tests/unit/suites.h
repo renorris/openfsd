@@ -32,6 +32,7 @@
     X(v2_sweatbox)  \
     X(sbx_cmd)      \
     X(sbx_files)    \
+    X(sbx_native)   \
     X(v2)           \
     X(transport)    \
     X(udp)          \
