@@ -1,0 +1,54 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The server for the bench (bench.h): it speaks the real messages to the real
+ * operator's client (client/sweatbox.h), and does only what a test tells it.
+ * It obeys the few commands a window cannot do without (watch, sessions,
+ * pausing, loading files, deleting) and says "ok" to all others; the test
+ * moves aircraft by changing desk_ac and calling desk_tell.
+ */
+#ifndef OPENFSD_TESTS_GUI_DESK_H
+#define OPENFSD_TESTS_GUI_DESK_H
+
+#include "gui/sbxwin.h"
+
+#define DESK_AC 200
+
+extern v2_sbx_server desk_server;
+extern v2_sbx_session desk_session[8];
+extern int desk_sessions;
+extern uint32_t desk_current;
+extern v2_sbx_aircraft desk_ac[DESK_AC];
+extern int desk_nac;
+extern v2_sbx_file desk_file[32];
+extern int desk_files;
+extern int desk_retries;       /* how often the window asked to connect again */
+extern int desk_supported;     /* the server knows of sweatboxes (1) */
+extern int desk_silent;        /* it does not answer (0) */
+
+void desk_reset(void);         /* a server that is on, with no session */
+/* A session joined at the made-up airport of desk_apt, and n aircraft in
+ * every state there is. */
+void desk_scene(int n);
+v2c *desk_client(void);
+void desk_step(sbw *w, int first); /* the bench calls it each frame */
+void desk_tell(void);          /* everything is sent again in the next frame, with what has changed */
+
+/* The next command (or the next that begins with `word`) is refused with this. */
+void desk_refuse(const char *word, const char *why);
+void desk_say(int kind, uint64_t aircraft, const char *text); /* a line nobody asked for */
+
+/* Lines the window sent, the newest last ("EIN12A: taxi a 28r"; without an
+ * aircraft just the line). */
+int desk_sent(void);
+const char *desk_line(int i);  /* < 0 from the end */
+/* The last line sent; "" none. */
+const char *desk_last(void);
+
+/* EIZZ, made up: two parallel runways and one across, taxiways with a fork,
+ * stands with headings, holds, pavement. rich 0: as an .apt has it. */
+const sbx_apt *desk_apt(int rich);
+sbx_pt desk_at(double east_ft, double north_ft); /* from its middle */
+v2_sbx_aircraft *desk_find(const char *callsign);
+
+#endif

@@ -1,0 +1,628 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The server for the bench: see desk.h. */
+#include "desk.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bench.h"
+#include "client/internal.h"
+#include "gui/sbxview.h"
+#include "sweatbox/sim.h"
+
+v2_sbx_server desk_server;
+v2_sbx_session desk_session[8];
+int desk_sessions;
+uint32_t desk_current;
+v2_sbx_aircraft desk_ac[DESK_AC];
+int desk_nac;
+v2_sbx_file desk_file[32];
+int desk_files;
+int desk_retries, desk_supported, desk_silent;
+
+static struct v2c client;
+static int tell, reset_ac;
+static char sent[512][V2_SBX_LINE_MAX + 32];
+static int nsent;
+static char refuse_word[32], refuse_why[200];
+
+typedef struct {
+    uint32_t id;
+    uint64_t aircraft;
+    char line[V2_SBX_LINE_MAX + 1];
+} asked;
+static asked inbox[64];
+static int ninbox;
+typedef struct {
+    uint32_t id;
+    int kind;
+    uint64_t aircraft;
+    char text[400];
+} said;
+static said outbox[256];
+static int noutbox;
+static uint64_t told_gone[DESK_AC];
+static int ngone;
+
+/* ---- what client/sweatbox.c wants of the client core ---- */
+
+v2c *desk_client(void) { return &client; }
+uint64_t v2c_server_caps(const v2c *c)
+{
+    (void)c;
+    return desk_supported ? V2_CAP_SWEATBOX : 0u;
+}
+int v2c_online(const v2c *c)
+{
+    (void)c;
+    return 1;
+}
+size_t tp_conn_stream_pending(const tp_conn *c)
+{
+    (void)c;
+    return 0;
+}
+
+static const v2_sbx_aircraft *by_id(uint64_t id)
+{
+    int i;
+    for (i = 0; i < desk_nac; i++)
+        if (desk_ac[i].session == id)
+            return &desk_ac[i];
+    return NULL;
+}
+
+static void note(uint64_t aircraft, const char *line)
+{
+    const v2_sbx_aircraft *a = by_id(aircraft);
+    char *z = sent[nsent % 512];
+    snprintf(z, sizeof sent[0], "%s%s%s", aircraft ? (a != NULL ? a->callsign : "?") : "", aircraft ? ": " : "", line);
+    nsent++;
+}
+
+int v2c_send(v2c *c, v2_msg *m)
+{
+    (void)c;
+    if (m->type == V2_MSG_SWEATBOX_COMMAND && ninbox < 64) {
+        asked *a = &inbox[ninbox++];
+        size_t n = m->u.sbx_command.line.n;
+        a->id = m->u.sbx_command.id;
+        a->aircraft = m->u.sbx_command.aircraft;
+        n = n < V2_SBX_LINE_MAX ? n : V2_SBX_LINE_MAX;
+        memcpy(a->line, m->u.sbx_command.line.p, n);
+        a->line[n] = '\0';
+        if (strcmp(a->line, "watch") != 0)
+            note(a->aircraft, a->line);
+    } else if (m->type == V2_MSG_SWEATBOX_FILE && ninbox < 64) {
+        const v2_sweatbox_file *f = &m->u.sbx_file;
+        if (f->op == V2_SBX_OP_PUT && f->offset + f->data.n == f->total) {
+            asked *a = &inbox[ninbox++];
+            a->id = f->id;
+            a->aircraft = 0;
+            snprintf(a->line, sizeof a->line, "(put) %s %.*s", f->kind == V2_SBX_F_AIRPORT ? "airport" : "scenario", (int)f->name.n,
+                     f->name.p);
+            note(0, a->line);
+        }
+    }
+    return 0;
+}
+
+/* ---- the server's side ---- */
+
+int desk_sent(void) { return nsent; }
+const char *desk_line(int i)
+{
+    if (i < 0)
+        i += nsent;
+    return i < 0 || i >= nsent ? "" : sent[i % 512];
+}
+const char *desk_last(void) { return desk_line(-1); }
+void desk_tell(void) { tell = 1; }
+
+void desk_refuse(const char *word, const char *why)
+{
+    gw_copy(refuse_word, sizeof refuse_word, word);
+    gw_copy(refuse_why, sizeof refuse_why, why);
+}
+
+static void say(uint32_t id, int kind, uint64_t aircraft, const char *text)
+{
+    said *s;
+    if (noutbox == 256)
+        return;
+    s = &outbox[noutbox++];
+    s->id = id;
+    s->kind = kind;
+    s->aircraft = aircraft;
+    gw_copy(s->text, sizeof s->text, text);
+}
+
+void desk_say(int kind, uint64_t aircraft, const char *text) { say(0, kind, aircraft, text); }
+
+static v2_sbx_session *current(void)
+{
+    int i;
+    for (i = 0; i < desk_sessions; i++)
+        if (desk_session[i].id == desk_current)
+            return &desk_session[i];
+    return NULL;
+}
+
+static void forget(uint64_t id)
+{
+    int i;
+    for (i = 0; i < desk_nac; i++)
+        if (desk_ac[i].session == id) {
+            memmove(&desk_ac[i], &desk_ac[i + 1], (size_t)(desk_nac - i - 1) * sizeof desk_ac[0]);
+            desk_nac--;
+            if (ngone < DESK_AC)
+                told_gone[ngone++] = id;
+            return;
+        }
+}
+
+static int begins(const char *z, const char *word)
+{
+    size_t n = strlen(word);
+    return strncmp(z, word, n) == 0 && (z[n] == '\0' || z[n] == ' ');
+}
+
+static void obey(const asked *a)
+{
+    v2_sbx_session *s = current();
+    if (refuse_why[0] && (refuse_word[0] == '\0' || begins(a->line, refuse_word))) {
+        say(a->id, V2_SBX_R_ERROR, a->aircraft, refuse_why);
+        refuse_why[0] = '\0';
+        return;
+    }
+    tell = 1;
+    if (strcmp(a->line, "watch") == 0)
+        reset_ac = 1;
+    else if (strcmp(a->line, "p") == 0 && s != NULL)
+        s->paused = 1;
+    else if (strcmp(a->line, "un") == 0 && s != NULL)
+        s->paused = 0;
+    else if (strcmp(a->line, "sweatbox on") == 0)
+        desk_server.enabled = 1;
+    else if (strcmp(a->line, "sweatbox off") == 0)
+        desk_server.enabled = 0, desk_current = 0, desk_sessions = 0, desk_nac = 0, reset_ac = 1;
+    else if (begins(a->line, "open") && desk_sessions < 8) {
+        s = &desk_session[desk_sessions++];
+        memset(s, 0, sizeof *s);
+        s->id = (uint32_t)desk_sessions + 10u;
+        gw_copy(s->name, sizeof s->name, a->line[4] ? a->line + 5 : "Session");
+        gw_copy(s->owner, sizeof s->owner, "SBX1");
+        s->mine = 1;
+        s->paused = 1;
+        desk_current = s->id;
+        desk_nac = 0;
+        reset_ac = 1;
+    } else if (begins(a->line, "join")) {
+        desk_current = (uint32_t)(a->line[5] - '0') + (a->line[6] ? 0u : 0u);
+        reset_ac = 1;
+    } else if (strcmp(a->line, "leave") == 0)
+        desk_current = 0, desk_nac = 0, reset_ac = 1;
+    else if (begins(a->line, "airport") && a->line[7] && s != NULL) {
+        gw_copy(s->airport, sizeof s->airport, a->line + 8);
+        gw_copy(s->icao, sizeof s->icao, "EIZZ");
+        sbw_apt_set(bn_w, SBW_APT_SESSION, desk_apt(1));
+    } else if (strcmp(a->line, "del") == 0)
+        forget(a->aircraft);
+    else if (strcmp(a->line, "delall") == 0)
+        while (desk_nac > 0)
+            forget(desk_ac[0].session);
+    say(a->id, V2_SBX_R_OK, a->aircraft, "");
+}
+
+static v2_msg state;
+static buf body;
+
+static void flush(sbw *w)
+{
+    v2c_event e;
+    if (body.len == 0)
+        return;
+    v2_msg_init(&state, V2_MSG_SWEATBOX_STATE);
+    state.u.sbx_state.body = slice_make(body.p, body.len);
+    memset(&e, 0, sizeof e);
+    e.type = V2C_EV_MESSAGE;
+    e.msg = &state;
+    sbw_event(w, &client, &e);
+    body.len = 0;
+}
+
+static void put(sbw *w, const v2_sbx_record *r)
+{
+    if (v2_sbx_put(&body, r) != 0) {
+        flush(w);
+        CHECK(v2_sbx_put(&body, r) == 0);
+    }
+}
+
+void desk_step(sbw *w, int first)
+{
+    v2_sbx_record r;
+    v2c_event e;
+    v2_msg m;
+    int i;
+    memset(&e, 0, sizeof e);
+    if (first) {
+        e.type = V2C_EV_ONLINE;
+        sbw_event(w, &client, &e);
+    }
+    if (desk_silent) {
+        ninbox = 0;
+        return;
+    }
+    for (i = 0; i < ninbox; i++)
+        obey(&inbox[i]);
+    ninbox = 0;
+    if (tell) {
+        tell = 0;
+        if (body.p == NULL)
+            buf_init(&body, V2_SBX_BODY_MAX);
+        memset(&r, 0, sizeof r);
+        r.kind = V2_SBX_K_SERVER;
+        r.u.server = desk_server;
+        put(w, &r);
+        if (desk_server.enabled && desk_server.may_operate) {
+            for (i = 0; i < desk_sessions; i++) {
+                r.kind = V2_SBX_K_SESSION;
+                r.u.session = desk_session[i];
+                r.u.session.aircraft = desk_session[i].id == desk_current ? (uint32_t)desk_nac : 3u;
+                put(w, &r);
+            }
+            r.kind = V2_SBX_K_CURRENT;
+            r.u.id = desk_current;
+            put(w, &r);
+            if (reset_ac) {
+                r.kind = V2_SBX_K_RESET;
+                put(w, &r);
+            }
+            for (i = 0; i < ngone; i++) {
+                r.kind = V2_SBX_K_GONE;
+                r.u.gone = told_gone[i];
+                put(w, &r);
+            }
+            for (i = 0; i < desk_nac; i++) {
+                r.kind = V2_SBX_K_AIRCRAFT;
+                r.u.ac = desk_ac[i];
+                put(w, &r);
+            }
+            for (i = 0; i < desk_files; i++) {
+                r.kind = V2_SBX_K_FILE;
+                r.u.file = desk_file[i];
+                put(w, &r);
+            }
+        }
+        ngone = 0;
+        reset_ac = 0;
+        flush(w);
+    }
+    for (i = 0; i < noutbox; i++) {
+        v2_msg_init(&m, V2_MSG_SWEATBOX_REPLY);
+        m.u.sbx_reply.id = outbox[i].id;
+        m.u.sbx_reply.kind = (uint8_t)outbox[i].kind;
+        m.u.sbx_reply.aircraft = outbox[i].aircraft;
+        m.u.sbx_reply.text = slice_cstr(outbox[i].text);
+        e.type = V2C_EV_MESSAGE;
+        e.msg = &m;
+        sbw_event(w, &client, &e);
+    }
+    noutbox = 0;
+}
+
+void desk_reset(void)
+{
+    memset(&client, 0, sizeof client);
+    memset(&desk_server, 0, sizeof desk_server);
+    desk_server.enabled = desk_server.may_operate = desk_server.may_admin = 1;
+    desk_server.min_rating = 8;
+    desk_server.max_sessions = 8;
+    desk_server.max_aircraft = 200;
+    desk_sessions = desk_nac = desk_files = desk_retries = desk_silent = 0;
+    desk_current = 0;
+    desk_supported = 1;
+    ninbox = noutbox = nsent = ngone = 0;
+    refuse_why[0] = '\0';
+    tell = reset_ac = 1;
+}
+
+/* ---- the airport ---- */
+
+static sbv_plane plane;
+static int have_plane;
+
+sbx_pt desk_at(double e, double n)
+{
+    sbx_pt mid;
+    sbv_xy p;
+    if (!have_plane) {
+        mid.lat = 53.42;
+        mid.lon = -6.27;
+        sbv_plane_at(&plane, mid);
+        have_plane = 1;
+    }
+    p.x = e;
+    p.y = n;
+    return sbv_from(&plane, p);
+}
+
+static sbx_surface *surface(sbx_apt *a, sbx_kind kind, const char *name, const char *name2, const double *xy, size_t n)
+{
+    sbx_surface *s;
+    size_t i;
+    a->s = realloc(a->s, (a->ns + 1u) * sizeof *a->s);
+    s = &a->s[a->ns++];
+    a->caps = a->ns;
+    memset(s, 0, sizeof *s);
+    s->kind = kind;
+    gw_copy(s->name, sizeof s->name, name);
+    gw_copy(s->name2, sizeof s->name2, name2);
+    s->pt = malloc(n * sizeof *s->pt);
+    s->npt = s->cappt = n;
+    for (i = 0; i < n; i++)
+        s->pt[i] = desk_at(xy[2u * i], xy[2u * i + 1u]);
+    return s;
+}
+
+static void ring(sbx_apt *a, const double *xy, size_t n, int hole)
+{
+    size_t i;
+    a->ring = realloc(a->ring, (a->nring + 1u) * sizeof *a->ring);
+    a->ring[a->nring].pt = malloc(n * sizeof(sbx_pt));
+    a->ring[a->nring].npt = n;
+    a->ring[a->nring].hole = hole;
+    for (i = 0; i < n; i++)
+        a->ring[a->nring].pt[i] = desk_at(xy[2u * i], xy[2u * i + 1u]);
+    a->nring++;
+}
+
+#define N(a) (sizeof(a) / sizeof(a)[0] / 2u)
+
+const sbx_apt *desk_apt(int rich)
+{
+    static sbx_apt apt[2];
+    static int made[2];
+    sbx_apt *a = &apt[rich != 0];
+    static const double north[] = {-5200, 2600, -3000, 2600, -1000, 2600, 1500, 2600, 3500, 2600, 5000, 2600};
+    static const double south[] = {-4000, -2800, -1500, -2800, 1000, -2800, 3000, -2800, 4500, -2800};
+    static const double cross[] = {2300, 4200, 1900, 2600, 1650, 1700, 900, -1100, 500, -2800, 300, -3700};
+    static const double ta[] = {-5200, 1700, -3000, 1700, -1000, 1700, 1650, 1700, 3500, 1700, 5000, 1700};
+    static const double ta1[] = {-5200, 2600, -5200, 1700}, ta2[] = {5000, 2600, 5000, 1700}, te[] = {-3000, 2600, -3000, 1700},
+                        tf[] = {-1000, 2600, -1000, 1700}, tg[] = {3500, 2600, 3500, 1700};
+    static const double tb[] = {-4000, -1900, -1500, -1900, 700, -1900, 1000, -1900, 3000, -1900, 4500, -1900};
+    static const double tb1[] = {-4000, -2800, -4000, -1900}, tb2[] = {4500, -2800, 4500, -1900}, tb3[] = {-1500, -2800, -1500, -1900},
+                        tb4[] = {3000, -2800, 3000, -1900};
+    static const double tk[] = {-1500, -1900, -1700, -1000, -1700, 0, -1500, 900, -1000, 1700}, tk2[] = {-1700, 0, -900, 300, -200, 900, -1000, 1700};
+    static const double tl[] = {3000, -1900, 2700, -300, 2500, 900, 3500, 1700};
+    static const double outline[] = {-5400, 1500, -5400, 2750, 5150, 2750, 5150, 1500, 3900, 1500, 2850, 700, 3300, -1700, 4700, -1700,
+                                     4700, -2950, -4200, -2950, -4200, -1700, -3500, -1700, -3400, 800, -2000, 1500};
+    static const double grass1[] = {-4900, 1850, -4900, 2450, -3150, 2450, -3150, 1850}, grass2[] = {-2850, 1850, -2850, 2450, -1150, 2450, -1150, 1850},
+                        grass3[] = {-850, 1850, -850, 2450, 1700, 2450, 1550, 1850}, grass4[] = {2000, 1850, 2150, 2450, 3350, 2450, 3350, 1850},
+                        grass5[] = {-3800, -2650, -3800, -2050, -1650, -2050, -1650, -2650}, grass6[] = {-1350, -2650, -1350, -2050, 450, -2050, 350, -2650},
+                        grass7[] = {-1400, 700, -1200, -1700, 550, -1700, 1400, 1500, 0, 1500, -100, 900, -800, 100};
+    sbx_surface *s;
+    int i;
+    char name[8];
+    if (made[rich != 0])
+        return a;
+    made[rich != 0] = 1;
+    memset(a, 0, sizeof *a);
+    gw_copy(a->icao, sizeof a->icao, "EIZZ");
+    a->magvar = 3.0;
+    a->field_ft = 240;
+    a->pattern_ft = 1240;
+    a->pattern_nm = 1;
+    s = surface(a, SBX_RUNWAY, "10L", "28R", north, N(north));
+    if (rich)
+        s->width_ft = 200, s->have_displaced = 1, s->displaced_ft[0] = 800;
+    s = surface(a, SBX_RUNWAY, "10R", "28L", south, N(south));
+    if (rich)
+        s->width_ft = 150;
+    s = surface(a, SBX_RUNWAY, "19", "01", cross, N(cross));
+    if (rich)
+        s->width_ft = 100;
+    surface(a, SBX_TAXIWAY, "A", "", ta, N(ta));
+    surface(a, SBX_TAXIWAY, "A1", "", ta1, N(ta1));
+    surface(a, SBX_TAXIWAY, "A2", "", ta2, N(ta2));
+    surface(a, SBX_TAXIWAY, "E", "", te, N(te));
+    surface(a, SBX_TAXIWAY, "F", "", tf, N(tf));
+    surface(a, SBX_TAXIWAY, "G", "", tg, N(tg));
+    surface(a, SBX_TAXIWAY, "B", "", tb, N(tb));
+    surface(a, SBX_TAXIWAY, "B1", "", tb1, N(tb1));
+    surface(a, SBX_TAXIWAY, "B2", "", tb2, N(tb2));
+    surface(a, SBX_TAXIWAY, "B3", "", tb3, N(tb3));
+    surface(a, SBX_TAXIWAY, "B4", "", tb4, N(tb4));
+    surface(a, SBX_TAXIWAY, "K", "", tk, N(tk));
+    surface(a, SBX_TAXIWAY, rich ? "K" : "K1", "", tk2, N(tk2));
+    surface(a, SBX_TAXIWAY, "L", "", tl, N(tl));
+    for (i = 0; i < 9; i++) { /* a pier of stands */
+        double p[2];
+        p[0] = -2050;
+        p[1] = -1200 + 220 * i;
+        snprintf(name, sizeof name, "%d", 101 + i);
+        s = surface(a, SBX_PARKING, name, "", p, 1);
+        if (rich)
+            s->have_heading = 1, s->heading = 270, s->size = i < 6 ? 'C' : 'D';
+        p[0] = -2600;
+        snprintf(name, sizeof name, "%d", 201 + i);
+        s = surface(a, SBX_PARKING, name, "", p, 1);
+        if (rich)
+            s->have_heading = 1, s->heading = 90, s->size = i < 6 ? 'C' : 'E';
+    }
+    for (i = 0; i < 5; i++) {
+        double p[2];
+        p[0] = 3000 + 100 * i;
+        p[1] = 1100 - 160 * i;
+        snprintf(name, sizeof name, "GA%d", i + 1);
+        surface(a, SBX_PARKING, name, "", p, 1);
+    }
+    {
+        static const struct {
+            const char *name, *rwy;
+            double x, y;
+            int kind;
+        } h[] = {{"A1H", "10L", -5200, 2250, SBX_HOLD_RUNWAY}, {"A2H", "28R", 5000, 2250, SBX_HOLD_RUNWAY}, {"EH", "10L", -3000, 2300, SBX_HOLD_RUNWAY},
+                 {"FH", "10L", -1000, 2300, SBX_HOLD_ILS}, {"GH", "28R", 3500, 2300, SBX_HOLD_RUNWAY}, {"B1H", "10R", -4000, -2500, SBX_HOLD_RUNWAY},
+                 {"B2H", "28L", 4500, -2500, SBX_HOLD_RUNWAY}, {"K9", "", -1700, -500, SBX_HOLD_INTERMEDIATE}};
+        for (i = 0; i < (int)(sizeof h / sizeof h[0]); i++) {
+            double p[2];
+            p[0] = h[i].x;
+            p[1] = h[i].y;
+            s = surface(a, SBX_HOLD, h[i].name, "", p, 1);
+            if (rich) {
+                s->hold = h[i].kind;
+                gw_copy(s->hold_runway, sizeof s->hold_runway, h[i].rwy);
+            }
+        }
+    }
+    if (rich) {
+        gw_copy(a->name, sizeof a->name, "Made-up International");
+        ring(a, outline, N(outline), 0);
+        ring(a, grass1, N(grass1), 1);
+        ring(a, grass2, N(grass2), 1);
+        ring(a, grass3, N(grass3), 1);
+        ring(a, grass4, N(grass4), 1);
+        ring(a, grass5, N(grass5), 1);
+        ring(a, grass6, N(grass6), 1);
+        ring(a, grass7, N(grass7), 1);
+        a->nfreq = 2;
+        gw_copy(a->freq[0].name, sizeof a->freq[0].name, "Tower");
+        a->freq[0].khz = 118600;
+        gw_copy(a->freq[1].name, sizeof a->freq[1].name, "Ground");
+        a->freq[1].khz = 121800;
+    }
+    return a;
+}
+
+/* ---- aircraft in every state ---- */
+
+v2_sbx_aircraft *desk_find(const char *cs)
+{
+    int i;
+    for (i = 0; i < desk_nac; i++)
+        if (strcmp(desk_ac[i].callsign, cs) == 0)
+            return &desk_ac[i];
+    return NULL;
+}
+
+typedef struct {
+    const char *cs, *type;
+    char engine, weight, rules;
+    int st;
+    double x, y;
+    int alt, gs, hdg, vs;
+    const char *status, *todo, *runway, *hs, *on;
+} actor;
+
+static const actor cast[] = {
+    {"EIN12A", "A320", 'J', 'L', 'I', SBX_ST_HOLD_SHORT, 4990, 2240, 240, 0, 3, 0, "Holding short of 28R", "Taxi to 28R via A A2", "28R", "28R", "A2"},
+    {"RYR4CX", "B738", 'J', 'L', 'I', SBX_ST_TAXI, 1200, 1700, 240, 14, 93, 0, "Taxiing", "Taxi to 28R via K A G, hold short 01", "28R", "", "A"},
+    {"BAW837", "A20N", 'J', 'L', 'I', SBX_ST_PARKED, -2050, -540, 240, 0, 273, 0, "Parked at 104", "", "", "", "104"},
+    {"EIN45P", "AT76", 'T', 'L', 'I', SBX_ST_POSITION, 4900, 2600, 240, 0, 273, 0, "Lined up on 28R", "Waiting for takeoff clearance", "28R", "", "28R"},
+    {"EIABC", "C172", 'P', 'S', 'V', SBX_ST_DOWNWIND, 2000, 9300, 1240, 92, 93, 0, "Left downwind 28R", "Touch and go", "28R", "", ""},
+    {"EIDEF", "PA28", 'P', 'S', 'V', SBX_ST_FINAL, 13500, 2600, 760, 71, 273, -480, "Final 28R, 1.4 nm", "Full stop", "28R", "", ""},
+    {"DLH4WN", "A321", 'J', 'L', 'I', SBX_ST_FINAL, 42000, 2600, 2150, 158, 273, -760, "Final 28R, 6.1 nm", "Full stop", "28R", "", ""},
+    {"AFR61JK", "A318", 'J', 'L', 'I', SBX_ST_CLEAR, -3000, 2250, 240, 0, 183, 0, "Clear of 28R on E", "Waiting for taxi instructions", "", "", "E"},
+    {"UAE161", "B77W", 'J', 'H', 'I', SBX_ST_DEPARTING, -14000, 3400, 2900, 187, 281, 2350, "Climbing out", "Climb 5000", "28R", "", ""},
+    {"EIN9KR", "A320", 'J', 'L', 'I', SBX_ST_FOLLOW, 700, 1700, 240, 0, 93, 0, "Waiting behind RYR4CX", "Taxi to 28R via K A G", "28R", "", "A"},
+    {"EIXYZ", "R44", 'H', 'S', 'V', SBX_ST_FLYING, 6000, -9000, 1000, 80, 330, 0, "Flying heading 330", "", "", "", ""},
+    {"EIGHI", "C152", 'P', 'S', 'V', SBX_ST_STOPPED, 2600, -2800, 240, 0, 273, 0, "Stopped on 28L", "Stop and go: waiting for go", "28L", "", "28L"},
+    {"SAS1Q", "CRJ9", 'J', 'L', 'I', SBX_ST_HOLD, -1700, -900, 240, 0, 3, 0, "Holding position", "Taxi to 28R via K A G", "28R", "", "K"},
+    {"KLM93B", "E190", 'J', 'L', 'I', SBX_ST_LANDING, -400, 2600, 240, 96, 273, 0, "Landing on 28R", "Exit left", "28R", "", "28R"},
+    {"EICRW", "C172", 'P', 'S', 'V', SBX_ST_BASE, 11500, 6500, 980, 74, 183, -500, "Left base 28R", "Touch and go", "28R", "", ""},
+    {"WZZ7QT", "A21N", 'J', 'L', 'I', SBX_ST_TAKEOFF, -300, -2800, 240, 88, 273, 0, "Taking off from 28L", "", "28L", "", "28L"},
+};
+
+void desk_scene(int n)
+{
+    int i, k = (int)(sizeof cast / sizeof cast[0]);
+    v2_sbx_session *s;
+    desk_sessions = 2;
+    s = &desk_session[0];
+    memset(desk_session, 0, sizeof desk_session);
+    s->id = 1;
+    gw_copy(s->name, sizeof s->name, "Tower exam");
+    gw_copy(s->icao, sizeof s->icao, "EIZZ");
+    gw_copy(s->airport, sizeof s->airport, "EIZZ");
+    gw_copy(s->owner, sizeof s->owner, "SBX1");
+    gw_copy(s->operators, sizeof s->operators, "SBX1");
+    s->mine = s->delete_parked = s->spacing = s->reports = 1;
+    s->elapsed_s = 1834;
+    s->arrivals = 7;
+    s->departures = 5;
+    s->waiting = 2;
+    s->next_s = 45;
+    s->rewind_s = 900;
+    s->freq_khz = 199998;
+    s = &desk_session[1];
+    s->id = 2;
+    gw_copy(s->name, sizeof s->name, "Ground practice");
+    gw_copy(s->icao, sizeof s->icao, "EICK");
+    gw_copy(s->airport, sizeof s->airport, "EICK");
+    gw_copy(s->owner, sizeof s->owner, "EICK_I_GND");
+    s->elapsed_s = 300;
+    s->paused = 1;
+    desk_current = 1;
+    desk_nac = 0;
+    for (i = 0; i < n && i < DESK_AC; i++) {
+        const actor *c = &cast[i % k];
+        v2_sbx_aircraft *a = &desk_ac[desk_nac++];
+        sbx_pt p = desk_at(c->x + 300.0 * (i / k), c->y - 1200.0 * (i / k));
+        memset(a, 0, sizeof *a);
+        a->session = 1000u + (uint64_t)i;
+        if (i < k)
+            gw_copy(a->callsign, sizeof a->callsign, c->cs);
+        else
+            snprintf(a->callsign, sizeof a->callsign, "TST%d", 100 + i);
+        gw_copy(a->type, sizeof a->type, c->type);
+        a->engine = (uint8_t)c->engine;
+        a->weight = (uint8_t)c->weight;
+        a->rules = (uint8_t)c->rules;
+        gw_copy(a->dep, sizeof a->dep, c->st >= SBX_ST_UPWIND ? "EGLL" : "EIZZ");
+        gw_copy(a->arr, sizeof a->arr, c->st >= SBX_ST_UPWIND ? "EIZZ" : "EHAM");
+        a->cruise_ft = c->rules == 'I' ? 34000 : 2500;
+        gw_copy(a->route, sizeof a->route, "NEVRI UL975 LIFFY UL9 KONAN");
+        a->squawk = c->rules == 'I' ? 2201u + (unsigned)i % 7u : 7000u;
+        a->xpdr = 1;
+        a->lat_e7 = (int32_t)(p.lat * 1e7);
+        a->lon_e7 = (int32_t)(p.lon * 1e7);
+        a->alt_ft = c->alt;
+        a->gs_kt = (uint32_t)c->gs;
+        a->hdg = (uint32_t)c->hdg;
+        a->track = (uint32_t)((c->hdg + 357) % 360);
+        a->vs_fpm = c->vs;
+        a->on_ground = c->alt == 240;
+        a->st = (uint8_t)c->st;
+        gw_copy(a->status, sizeof a->status, c->status);
+        gw_copy(a->todo, sizeof a->todo, c->todo);
+        gw_copy(a->runway, sizeof a->runway, c->runway);
+        gw_copy(a->hold_short, sizeof a->hold_short, c->hs);
+        gw_copy(a->on, sizeof a->on, c->on);
+        a->want_hdg = a->want_alt = a->want_kt = -1;
+        a->traffic = c->st == SBX_ST_DOWNWIND || c->st == SBX_ST_BASE ? -1 : 0;
+        a->helo = c->engine == 'H';
+        a->landing = strstr(c->todo, "Touch") != NULL ? SBX_LAND_TOUCH_GO : SBX_LAND_FULL_STOP;
+    }
+    desk_file[0].kind = V2_SBX_F_AIRPORT;
+    desk_files = 5;
+    for (i = 0; i < desk_files; i++) {
+        static const char *const names[] = {"EIZZ", "EICK", "EIZZ easy", "EIZZ busy evening", "exam 3"};
+        memset(&desk_file[i], 0, sizeof desk_file[i]);
+        desk_file[i].kind = (uint8_t)(i < 2 ? V2_SBX_F_AIRPORT : i < 4 ? V2_SBX_F_SCENARIO : V2_SBX_F_SAVED);
+        gw_copy(desk_file[i].name, sizeof desk_file[i].name, names[i]);
+        gw_copy(desk_file[i].icao, sizeof desk_file[i].icao, i == 1 ? "EICK" : "EIZZ");
+        gw_copy(desk_file[i].owner, sizeof desk_file[i].owner, "SBX1");
+        desk_file[i].mine = i != 1;
+        desk_file[i].size = 14000u + 900u * (unsigned)i;
+        desk_file[i].aircraft = i == 2 ? 6 : i == 3 ? 24 : 0;
+        desk_file[i].changed = 1798000000u + 86400u * (unsigned)i;
+    }
+    sbw_apt_set(bn_w, SBW_APT_SESSION, desk_apt(1));
+    reset_ac = tell = 1;
+}

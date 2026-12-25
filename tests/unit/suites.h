@@ -46,6 +46,7 @@
     X(cluster)      \
     X(world)        \
     X(v2srv)        \
+    X(sbx_server)   \
     X(roles)        \
     X(p2p)          \
     X(gui_model)    \
@@ -56,7 +57,11 @@
     X(gui_clients)  \
     X(gui_input)    \
     X(gui_sbxview)  \
+    X(gui_sbxctl)   \
+    X(gui_sbxroute) \
     X(gui_filelist) \
+    X(gui_aptedit)  \
+    X(gui_airedit)  \
     X(gui_icon)     \
     X(adapter)          \
     X(adapter_start)    \

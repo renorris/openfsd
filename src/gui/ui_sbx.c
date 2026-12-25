@@ -49,7 +49,7 @@ struct sbw {
     int say_new;
     double now;
     /* settings */
-    char conf_path[1100];
+    char conf_path[1100], dir[1100];
     conf c[CONF_MAX];
     int nc;
     int conf_dirty;
@@ -652,6 +652,8 @@ void sbw_poll(sbw *w)
 
 unsigned long long sbw_changes(const sbw *w) { return w->changes * 0x10000ull + sbxc_get(w->x)->gen; }
 
+const char *sbw_dir(const sbw *w) { return w->dir; }
+
 /* ---- the window ----------------------------------------------------------------------- */
 
 sbw *sbw_new(const sbw_host *h, const char *conf_path)
@@ -662,6 +664,8 @@ sbw *sbw_new(const sbw_host *h, const char *conf_path)
         return NULL;
     w->h = *h;
     gw_copy(w->conf_path, sizeof w->conf_path, conf_path);
+    if (conf_path[0] != '\0' && fl_parent(conf_path, plat_is_windows(), w->dir, sizeof w->dir) != 0)
+        gw_copy(w->dir, sizeof w->dir, "."); /* only a name */
     w->say_at = -100.0;
     w->focus = -1;
     w->fb = filebox_new();

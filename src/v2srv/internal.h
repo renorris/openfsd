@@ -50,10 +50,32 @@ typedef struct {
 } v2s_pdelta;
 
 typedef struct v2s_sess v2s_sess;
+
+/* What a virtual session does with what reaches it. A virtual session has no
+ * connection and no person behind it: the server is its client (the sweatbox's
+ * aircraft and desk, sweatbox.c). It is online, in the world (it observes
+ * nothing) and an FSD peer like any other, so text, plans, queries, searches,
+ * kicks, the web pages and plaintext clients find it by the code that is
+ * there. It has no limits, no resume token and no peer to peer, it counts as
+ * nobody's login, and nothing about it is written to the store. */
+typedef struct {
+    /* A message for it (V2_MSG_*, see v2s_virtual_takes): from a tick, never
+     * from inside the call that sent it, so it may answer. */
+    void (*message)(v2s_sess *s, const v2_msg *m);
+    /* Someone else ended it (a kill, a kick, the server stopping): it goes
+     * when this returns, and its owner is forgotten. May run inside FSD
+     * handling: take a note, send nothing. Not called for v2s_virtual_close. */
+    void (*closed)(v2s_sess *s, const char *why);
+} v2s_virtual;
+#define V2S_VIRTUAL_QUEUE (256u * 1024u) /* bytes of messages waiting for the next tick; more are dropped */
+#define V2S_VIRTUAL_PER_TICK 64u         /* messages handled in one */
+
 struct v2s_sess {
     uint32_t magic;         /* V2S_SESS_MAGIC: the first member, like a foreign connection's */
     struct v2srv *srv;
     tp_conn *conn;          /* NULL once the transport closed (or before a resume attaches one) */
+    const v2s_virtual *virt; /* a virtual session: conn is always NULL */
+    void *owner;            /* of a virtual session: whose it is, NULL once it is given up */
     int state;
     uint64_t id;
     uint32_t slot;          /* world slot, WORLD_NONE before login */
@@ -241,7 +263,10 @@ struct v2srv {
     v2_fsdmap *map;
     uint32_t next_bridge_ms;
     v2s_sess *closing;
-    size_t nsess, nonline;
+    size_t nsess, nonline;  /* virtual ones are in neither */
+    size_t nvirtual;        /* virtual sessions online */
+    buf vq;                 /* messages for them: id (8), length (4), the message */
+    size_t vq_off;          /* handled so far */
     /* auth */
     unsigned auth_inflight;  /* checks out: on the gate (waiting or running) or at the core */
     jobgate *gate;           /* cfg.auth_gate or own_gate */
@@ -313,6 +338,19 @@ void v2s_close(v2s_sess *s, uint8_t unbind_reason, const char *why);
 void v2s_close_pending(v2srv *v);
 void v2s_login(v2s_sess *s, const v2_msg *m);
 int v2s_online(const v2s_sess *s);
+/* Online with a client that is connected, or virtual: a message for it gets there. */
+int v2s_reachable(const v2s_sess *s);
+/* A new virtual session, online at once: in names it (cid 0: nobody's
+ * account). NULL: out of memory, or the server is stopping. */
+v2s_sess *v2s_virtual_open(v2srv *v, const v2s_virtual *ops, void *owner, const world_info *in);
+/* Its owner has done with it (V2_UNBIND_*): it goes at the end of this tick. */
+void v2s_virtual_close(v2s_sess *s, uint8_t unbind_reason, const char *why);
+/* Another callsign, as LABEL_SET does. */
+void v2s_virtual_relabel(v2s_sess *s, const char *label);
+/* A controller (0: unknown) amended its plan, now s->fp: its owner gets it. */
+void v2s_virtual_amended(v2s_sess *s, uint64_t by);
+/* Hand waiting messages to the virtual sessions they are for (each tick). */
+void v2s_virtual_run(v2srv *v);
 /* Label or other registered fields changed (hooks.session UPDATE). */
 void v2s_session_changed(v2s_sess *s);
 /* Network time in ms (the server's clock). */
