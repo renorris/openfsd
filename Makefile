@@ -146,7 +146,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: client-macos macos-check FORCE all test asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract crash-test fuzz \
+.PHONY: client-macos macos-check FORCE all test sbx-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract crash-test fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
@@ -514,8 +514,21 @@ $(BUILD)/tests/gui/input.o: ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUILD)/src/gui/input.o $(NK_OBJ) $(CLIENT_LIB_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-clients-check: $(BUILD)/clients-test $(BUILD)/input-test
+# The sweatbox window's real screens, driven without a display (tests/gui/bench.h).
+SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui bench desk)
+$(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
+$(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
+                $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist) \
+                $(filter $(BUILD)/src/client/sweatbox.o $(BUILD)/src/v2/%.o $(BUILD)/src/proto/%.o $(BUILD)/src/sweatbox/%.o $(BUILD)/src/core/%.o \
+                         $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
+
+sbx-check: $(BUILD)/sbxui
+	$(BUILD)/sbxui
+
+clients-check: $(BUILD)/clients-test $(BUILD)/input-test $(BUILD)/sbxui
 	$(BUILD)/input-test
+	$(BUILD)/sbxui
 	bash tests/gui/clients.sh
 
 # The overview page's script, run by node against a stand-in for the page, the

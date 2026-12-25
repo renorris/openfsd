@@ -149,6 +149,9 @@ typedef struct {
     int below;                       /* a name of something fixed: below it first */
 } sbc_tag_def;
 void sbc_tag(sbc *c, const sbc_tag_def *t);
+/* A part of the window no name or tag may cover: symbols of yours. Leave a tag's
+ * gap 5 units more than its own symbol reaches. */
+void sbc_avoid(sbc *c, struct nk_rect r);
 /* The tag under a point of the window, as they were drawn last: its key, or 0. */
 uint64_t sbc_tag_at(const sbc *c, float x, float y);
 
@@ -157,5 +160,7 @@ typedef struct {
     size_t items, points, labels, shown;
 } sbc_stats;
 sbc_stats sbc_stat(const sbc *c);
+void sbc_each_text(const sbc *c, void (*fn)(void *ud, float x, float y, float w, float h, const char *z, struct nk_color col),
+                   void *ud);
 
 #endif

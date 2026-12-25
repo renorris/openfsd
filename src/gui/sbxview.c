@@ -494,6 +494,18 @@ out:
     return rc;
 }
 
+int sbv_band_meets(double ax, double ay, double bx, double by, double half, sbv_rect r)
+{
+    double w = (double)r.w / 2.0, h = (double)r.h / 2.0, cx = (double)r.x + w, cy = (double)r.y + h, dx = bx - ax, dy = by - ay,
+           len = hypot(dx, dy), mx = (ax + bx) / 2.0 - cx, my = (ay + by) / 2.0 - cy, u, v;
+    u = len > 0.0 ? dx / len : 1.0;
+    v = len > 0.0 ? dy / len : 0.0;
+    len /= 2.0;
+    /* two boxes are apart if they are along a side of one of them */
+    return fabs(mx) < w + fabs(u) * len + fabs(v) * half && fabs(my) < h + fabs(v) * len + fabs(u) * half &&
+           fabs(mx * u + my * v) < len + fabs(u) * w + fabs(v) * h && fabs(my * u - mx * v) < half + fabs(v) * w + fabs(u) * h;
+}
+
 /* ---- placing labels ------------------------------------------------------------------- */
 
 #define ROOM 4.0f /* what a label that did not show needs around it */
@@ -504,7 +516,7 @@ void sbv_placer_free(sbv_placer *p)
 {
     free(p->seen);
     free(p->order);
-    free(p->taken);
+    free(p->cell);
     memset(p, 0, sizeof *p);
 }
 
@@ -570,40 +582,69 @@ static int grow(void **p, size_t *cap, size_t want, size_t each)
     return 0;
 }
 
-void sbv_place(sbv_placer *p, sbv_label *l, size_t n, sbv_rect view, const sbv_rect *keep, size_t nkeep)
+/* The cells a rectangle reaches into, held within the grid. */
+static void cells(const sbv_rect *view, float x, float y, float w, float h, int at[4])
 {
-    size_t i, j, nt = 0;
-    void *v;
-    int bad;
-    v = p->order;
-    bad = grow(&v, &p->order_cap, n, sizeof *p->order);
-    p->order = v;
-    v = p->taken;
-    bad |= grow(&v, &p->taken_cap, n + nkeep, sizeof *p->taken);
-    p->taken = v;
-    if (bad) {
-        for (i = 0; i < n; i++)
-            l[i].slot = -1;
-        return;
-    }
+    float cw = view->w / SBV_GRID, ch = view->h / SBV_GRID, v[4];
+    int i;
+    v[0] = (x - view->x) / (cw > 0.0f ? cw : 1.0f);
+    v[1] = (y - view->y) / (ch > 0.0f ? ch : 1.0f);
+    v[2] = (x + w - view->x) / (cw > 0.0f ? cw : 1.0f);
+    v[3] = (y + h - view->y) / (ch > 0.0f ? ch : 1.0f);
+    for (i = 0; i < 4; i++)
+        at[i] = v[i] > 0.0f ? v[i] < (float)SBV_GRID ? (int)v[i] : SBV_GRID - 1 : 0;
+}
+
+static int take(sbv_placer *p, const sbv_rect *view, const sbv_rect *r)
+{
+    int at[4], x, y;
+    if (r->x > view->x + view->w || r->y > view->y + view->h || r->x + r->w < view->x || r->y + r->h < view->y)
+        return 0;
+    cells(view, r->x, r->y, r->w, r->h, at);
+    for (y = at[1]; y <= at[3]; y++)
+        for (x = at[0]; x <= at[2]; x++) {
+            void *v = p->cell;
+            if (grow(&v, &p->cell_cap, p->ncell + 1u, sizeof *p->cell) != 0)
+                return -1;
+            p->cell = v;
+            p->cell[p->ncell].r = *r;
+            p->cell[p->ncell].next = p->head[y][x];
+            p->head[y][x] = (int32_t)p->ncell++;
+        }
+    return 0;
+}
+
+static int is_free(const sbv_placer *p, const sbv_rect *view, float x, float y, float w, float h)
+{
+    int at[4], i, j;
+    int32_t k;
+    cells(view, x, y, w, h, at);
+    for (j = at[1]; j <= at[3]; j++)
+        for (i = at[0]; i <= at[2]; i++)
+            for (k = p->head[j][i]; k >= 0; k = p->cell[k].next) {
+                const sbv_rect *t = &p->cell[k].r;
+                if (x < t->x + t->w && x + w > t->x && y < t->y + t->h && y + h > t->y)
+                    return 0;
+            }
+    return 1;
+}
+
+/* All labels in their order; those of group `dead` are left out. The group of
+ * which one had no room, 0 when none failed, or -1 (no memory). */
+static int place_all(sbv_placer *p, sbv_label *l, size_t n, const sbv_rect *view, const sbv_rect *keep, size_t nkeep, int dead)
+{
+    size_t i;
+    memset(p->head, 0xff, sizeof p->head);
+    p->ncell = 0;
     for (i = 0; i < nkeep; i++)
-        p->taken[nt++] = keep[i];
-    for (i = 0; i < n; i++) {
-        l[i].slot = slot_before(p, l[i].key);
-        p->order[i] = (uint32_t)i;
-    }
-    /* heap sort, the last first: stays quick for any input, needs no context */
-    for (i = n / 2u; i-- > 0;)
-        sift(p->order, n, i, l);
-    for (i = n; i > 1u; i--) {
-        uint32_t t = p->order[0];
-        p->order[0] = p->order[i - 1u];
-        p->order[i - 1u] = t;
-        sift(p->order, i - 1u, 0, l);
-    }
+        if (take(p, view, &keep[i]) != 0)
+            return -1;
     for (i = 0; i < n; i++) {
         sbv_label *a = &l[p->order[i]];
-        int was = a->slot, k, got = -1;
+        int was = slot_before(p, a->key), k, got = -1;
+        a->slot = -1;
+        if ((dead != 0 && a->group == dead) || (a->instead != 0 && a->instead != dead))
+            continue;
         for (k = -1; k < a->nplace && got < 0; k++) {
             int s = k < 0 ? was : k;
             float m = k < 0 ? 0.0f : ROOM, x, y;
@@ -611,30 +652,61 @@ void sbv_place(sbv_placer *p, sbv_label *l, size_t n, sbv_rect view, const sbv_r
                 continue;
             x = a->place[s].x;
             y = a->place[s].y;
-            if (x < view.x || y < view.y || x + a->w > view.x + view.w || y + a->h > view.y + view.h)
+            if (x < view->x || y < view->y || x + a->w > view->x + view->w || y + a->h > view->y + view->h)
                 continue;
-            for (j = 0; j < nt; j++) {
-                const sbv_rect *t = &p->taken[j];
-                if (x - m < t->x + t->w && x + a->w + m > t->x && y - m < t->y + t->h && y + a->h + m > t->y)
-                    break;
-            }
-            if (j == nt)
+            if (is_free(p, view, x - m, y - m, a->w + 2.0f * m, a->h + 2.0f * m))
                 got = s;
         }
-        a->slot = got;
         if (got >= 0) {
-            p->taken[nt].x = a->place[got].x;
-            p->taken[nt].y = a->place[got].y;
-            p->taken[nt].w = a->w;
-            p->taken[nt++].h = a->h;
+            sbv_rect r;
+            r.x = a->place[got].x;
+            r.y = a->place[got].y;
+            r.w = a->w;
+            r.h = a->h;
+            if (take(p, view, &r) != 0)
+                return -1;
+        } else if (a->group != 0)
+            return a->group;
+        a->slot = got;
+    }
+    return 0;
+}
+
+void sbv_place(sbv_placer *p, sbv_label *l, size_t n, sbv_rect view, const sbv_rect *keep, size_t nkeep)
+{
+    size_t i;
+    void *v;
+    int bad;
+    v = p->order;
+    bad = grow(&v, &p->order_cap, n, sizeof *p->order);
+    p->order = v;
+    for (i = 0; i < n && !bad; i++) {
+        l[i].slot = slot_before(p, l[i].key);
+        p->order[i] = (uint32_t)i;
+    }
+    if (!bad) {
+        /* heap sort, the last first: stays quick for any input, needs no context */
+        for (i = n / 2u; i-- > 0;)
+            sift(p->order, n, i, l);
+        for (i = n; i > 1u; i--) {
+            uint32_t t = p->order[0];
+            p->order[0] = p->order[i - 1u];
+            p->order[i - 1u] = t;
+            sift(p->order, i - 1u, 0, l);
         }
+        bad = place_all(p, l, n, &view, keep, nkeep, 0);
+        if (bad > 0) /* a group that did not fit: again without it (there is one) */
+            bad = place_all(p, l, n, &view, keep, nkeep, bad);
     }
     v = p->seen;
-    bad = grow(&v, &p->cap, n, sizeof *p->seen);
+    if (bad || grow(&v, &p->cap, n, sizeof *p->seen) != 0) {
+        for (i = 0; i < n; i++)
+            l[i].slot = -1;
+        p->nseen = 0;
+        return;
+    }
     p->seen = v;
     p->nseen = 0;
-    if (bad)
-        return;
     for (i = 0; i < n; i++)
         if (l[i].slot >= 0) {
             p->seen[p->nseen].key = l[i].key;
