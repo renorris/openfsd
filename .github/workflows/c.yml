@@ -154,7 +154,7 @@ jobs:
         with:
           msystem: MINGW64
           install: make git mingw-w64-x86_64-gcc
-      - run: make CC=gcc LDLIBS="-lws2_32 -lbcrypt" test
+      - run: make CC=gcc LDLIBS="-lws2_32 -lbcrypt -liphlpapi" test
 
   # The upgrade from the older servers, with their published images.
   upgrade:

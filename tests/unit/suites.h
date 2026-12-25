@@ -45,6 +45,7 @@
     X(v2srv)        \
     X(roles)        \
     X(p2p)          \
+    X(portmap)      \
     X(gui_model)    \
     X(gui_geo)      \
     X(gui_mapstat)  \
