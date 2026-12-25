@@ -41,8 +41,6 @@
 #define RATING_KEY "sweatbox.min_rating"
 #define HOME_FLIGHTS 500u /* of a scenario that are looked at to find its airport */
 #define MAX_FILES_SHARE 4u   /* of the slots, one account has a quarter at most */
-#define STORE_BYTES_PER_S (64.0 * 1024.0) /* an account may write in the long run, */
-#define STORE_BYTES_BURST (8.0 * 1024.0 * 1024.0)
 #define RUN_MAX (4u * 1024u * 1024u) /* a session put away */
 #define RUN_SLOTS 50u /* rows for them: three times as many as can run, for those that cannot be brought back */
 #define INDEX_AGAIN_MS 3000u
@@ -1086,17 +1084,12 @@ static int make_room(sbox *b, int cid, int admin, const sb_file *old, size_t n, 
     return -1;
 }
 
-/* May this much be written now? */
-static int store_allowance(sbox *b, sb_client *c, size_t n)
+/* May this account write so much now? */
+static int store_allowance(sb_client *c, size_t n)
 {
-    long long now = v2s_wall_ms(b->v);
-    c->store_bytes += (double)(now - c->store_t) * STORE_BYTES_PER_S / 1000.0;
-    c->store_t = now;
-    if (c->store_bytes > STORE_BYTES_BURST)
-        c->store_bytes = STORE_BYTES_BURST;
-    if (c->store_bytes < (double)n)
+    if (c->acct->store_bytes < (double)n)
         return 0;
-    c->store_bytes -= (double)n;
+    c->acct->store_bytes -= (double)n;
     return 1;
 }
 
@@ -1117,7 +1110,7 @@ static int store_file(sbox *b, sb_client *c, sb_job *j, int cid, int admin, cons
     }
     if (make_room(b, cid, admin, old, j->n, &slot, j->err, sizeof j->err) != 0)
         return -1;
-    if (c != NULL && !store_allowance(b, c, j->n)) {
+    if (c != NULL && !store_allowance(c, j->n)) {
         v2s_strcpy(j->err, sizeof j->err, "Not stored: too much was stored in a short time. Try again in a minute.");
         return -1;
     }

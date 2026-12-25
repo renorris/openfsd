@@ -17,8 +17,6 @@
 #include "core/log.h"
 #include "fsd/server.h"
 
-#define CMDS_PER_S 30.0       /* of one client, */
-#define CMDS_BURST 120.0
 #define OUT_LINES 300u        /* of an answer to a client that shows it in a window */
 #define PENDING_MAX 65536u    /* reliable bytes under way to a client: its commands wait */
 #define OWN_SESSIONS 4u       /* one account opens, unless it may steer everything */
@@ -1606,27 +1604,18 @@ static void one(sbox *b, sb_client *c)
 
 void sb_commands(sbox *b)
 {
-    long long now = v2s_wall_ms(b->v), t0 = loop_now_us(), t1;
+    long long t0 = loop_now_us(), t1;
     size_t i;
     int again = 1;
-    for (i = 0; i < b->ncl; i++) {
-        sb_client *c = b->cl[i];
-        double s = (double)(now - c->cmd_t) / 1000.0;
-        c->cmd_t = now;
-        c->cmd_us += s * SB_CMD_US_PER_S;
-        if (c->cmd_us > SB_CMD_US_BURST)
-            c->cmd_us = SB_CMD_US_BURST;
-        c->cmd_n += s * CMDS_PER_S;
-        if (c->cmd_n > CMDS_BURST)
-            c->cmd_n = CMDS_BURST;
-    }
+    sb_accounts_refill(b);
     while (again) {
         again = 0;
         for (i = 0; i < b->ncl; i++) {
             sb_client *c = b->cl[(b->turn + i) % b->ncl];
+            sb_account *a = c->acct;
             const v2s_sess *s;
             long long before;
-            if (c->q == NULL || c->job || c->cmd_us <= 0.0 || c->cmd_n < 1.0)
+            if (c->q == NULL || c->job || a->cmd_us <= 0.0 || a->cmd_n < 1.0)
                 continue;
             if (c->v2 && ((s = v2s_find(b->v, c->id)) == NULL || !v2s_online(s) ||
                           tp_conn_stream_pending(s->conn) > PENDING_MAX))
@@ -1634,10 +1623,10 @@ void sb_commands(sbox *b)
             before = loop_now_us();
             one(b, c);
             t1 = loop_now_us();
-            c->cmd_us -= (double)(t1 - before);
-            if (c->cmd_us < -SB_CMD_US_BURST) /* the machine stood still: not the client's doing */
-                c->cmd_us = -SB_CMD_US_BURST;
-            c->cmd_n -= 1.0;
+            a->cmd_us -= (double)(t1 - before);
+            if (a->cmd_us < -SB_CMD_US_BURST) /* the machine stood still: nobody's doing */
+                a->cmd_us = -SB_CMD_US_BURST;
+            a->cmd_n -= 1.0;
             again = 1;
             if (t1 - t0 >= SB_CMD_BUDGET_US) {
                 b->turn = b->ncl > 0 ? (b->turn + i + 1u) % b->ncl : 0;
