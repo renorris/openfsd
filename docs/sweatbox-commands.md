@@ -206,8 +206,7 @@ These break the laws of physics. Students see the aircraft jump.
 - **`fhn HEADING`**: point this way at once, without a turn. Example: `fhn 120`.
 - **`sln KNOTS`**, also `isn`: fly this speed at once. Example: `sln 210`.
 - **`getcoords`**: where the aircraft is, in coordinates. Example: `getcoords`.
-- **`moveto LAT LON`**: put the aircraft somewhere else. A runway or `@STAND` will do too, with anything after it.
-  Example: `moveto 53.42 -6.27`.
+- **`moveto LAT LON`**: put the aircraft somewhere else. Example: `moveto 53.42 -6.27`.
 - **`appmode approach|tower`**: taken for old habits: there is no difference here. Example: `appmode tower`.
 - **`setairline [AIRLINE]`**: airliners added from now on get this airline. Without one, the airport's airlines again.
   Example: `setairline EIN`.
