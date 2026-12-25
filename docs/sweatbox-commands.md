@@ -82,7 +82,8 @@ These work at any time from taxiing on. The aircraft remembers them.
 - **`app RUNWAY`** (*new*): fly this heading until the final, turn onto it, descend and land, as after radar vectors.
   Example: `app 28r`.
 - **`orbit l|r`** (*new*): circle to the left or right until told something else. Example: `orbit l`.
-- **`land [@STAND]`**: a helicopter lands ahead of where it is, or on a stand. Example: `land @helipad`.
+- **`land [@STAND]`**: a helicopter lands ahead of where it is, or on a stand. From high above, it circles down.
+  Example: `land @helipad`.
 
 ## Pattern and landing
 

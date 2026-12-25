@@ -382,6 +382,17 @@ static void test_air(void)
     for (i = 0; i < 3000 && !play_at(s, h)->on_ground; i++)
         play_step(s);
     T_ASSERT(play_at(s, h)->on_ground && sbx_xy_dist(sim_get(s, h)->p, was) < 1.5 * NM_FT);
+    /* from high above, it comes down on a way, not from a hover */
+    sbx_sim_delete(s, h);
+    h = play_add(s, "v s h -270 1 3000 EC35");
+    OK(h, "land @GA3");
+    for (i = 0; i < 4000 && sbx_sim_get(s, h) != NULL; i++) {
+        play_step(s);
+        if (sbx_sim_get(s, h) != NULL && play_at(s, h)->alt_ft > s->apt.field_ft + 150.0 && play_at(s, h)->gs_kt < 20.0)
+            break;
+    }
+    T_ASSERT(sbx_sim_get(s, h) == NULL);
+    h = play_add(s, "v s h @GA3 EC35");
     OK(h, "ctopp 90");
     play_run(s, 60);
     T_ASSERT(!play_at(s, h)->on_ground && off(mag(s, h), 90.0) < 1.0);
