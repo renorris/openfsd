@@ -4,8 +4,7 @@
 /* A taxi instruction put together by clicking on the map: each click is a
  * place on a taxiway or runway, or a stand, and the names between the last one
  * and that are found by the shortest way, along runways only when there is no
- * other. A taxiway that is clicked before the runway it leads onto is where to
- * enter that. The result is a command line, "taxi k a 28r hs 01"; whether an
+ * other. The result is a command line, "taxi k a 28r hs 01"; whether an
  * aircraft can go that way is up to sbx_route_plan (sweatbox/sim.h). PURE.
  */
 #ifndef OPENFSD_GUI_SBXROUTE_H

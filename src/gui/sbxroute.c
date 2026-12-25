@@ -219,9 +219,11 @@ static heapent pop(search *q)
 static double dist(sbv_xy a, sbv_xy b) { return hypot(a.x - b.x, a.y - b.y); }
 
 /* From everything pushed so far to everywhere. `to` is the runway it goes to: along that it may
- * have to go back, but not without need. It is on `on`, and came there from `came` (NONE: neither). */
-static void run(const sbr *g, search *q, uint32_t to, uint32_t on, uint32_t came)
+ * have to go back, but not without need. It came onto a way at `last`, from `came` (NONE: neither): off it
+ * again onto that is turning back, and on the way to a runway so is leaving it right there onto any other. */
+static void run(const sbr *g, search *q, uint32_t to, uint32_t last, uint32_t came)
 {
+    uint32_t on = last != NONE ? g->v[last].surf : NONE;
     while (q->n > 0 && !q->bad) {
         heapent e = pop(q);
         const node *v = &g->v[e.v];
@@ -235,9 +237,10 @@ static void run(const sbr *g, search *q, uint32_t to, uint32_t on, uint32_t came
         if (e.v + 1u < s->first + s->n)
             push(q, e.v + 1u, e.d + k * dist(v->p, g->v[e.v + 1u].p), e.v);
         for (i = 0; i < v->njoin; i++) {
-            uint32_t w = g->join[v->join + i];
-            push(q, w, e.d + dist(v->p, g->v[w].p) + (same(g->s[g->v[w].surf].name, s->name) ? 0.0 : TURN_FT) +
-                           (v->surf == on && g->v[w].surf == came ? TURN_BACK : 0.0), e.v);
+            uint32_t w = g->join[v->join + i], onto = g->v[w].surf;
+            int back = v->surf == on && onto != on &&
+                       (onto == came || (to != NONE && onto != to && dist(v->p, g->v[last].p) < 50.0));
+            push(q, w, e.d + dist(v->p, g->v[w].p) + (same(g->s[onto].name, s->name) ? 0.0 : TURN_FT) + (back ? TURN_BACK : 0.0), e.v);
         }
     }
 }
@@ -309,32 +312,6 @@ static int runway_of(const sbr *g, const char *name)
     return -1;
 }
 
-/* The way to the runway `to` leaves the taxiway clicked before where it came onto it (`last`): it was clicked for
- * nothing then, unless as the way onto the runway. The place on the runway where the two meet, or NONE: they do
- * not, or the taxiway is on the way. */
-static uint32_t entry(const sbr *g, const search *q, uint32_t last, uint32_t best, uint32_t to)
-{
-    uint32_t on = g->v[last].surf, v, step = best, i, k, found = NONE;
-    const place *s = &g->s[on];
-    double least = 1e30;
-    if (s->kind != SBX_TAXIWAY)
-        return NONE;
-    for (v = best; q->from[v] != NONE; v = q->from[v])
-        if (g->v[v].surf != on)
-            step = v; /* at the end: the first place that is not on it any more */
-    if (g->v[step].surf == to || dist(g->v[step].p, g->v[last].p) > 50.0)
-        return NONE;
-    for (v = s->first; v < s->first + s->n; v++)
-        for (i = 0; i < g->v[v].njoin; i++) {
-            k = g->join[g->v[v].join + i];
-            if (g->v[k].surf == to && q->d[v] < least) {
-                least = q->d[v];
-                found = k;
-            }
-        }
-    return found;
-}
-
 /* From the clicks to the line. 0, or -1: there is no way, the line is as it was. */
 static int build(const sbr *g, sbr_route *r)
 {
@@ -390,7 +367,7 @@ static int build(const sbr *g, sbr_route *r)
                 if (g->s[i].kind == SBX_TAXIWAY && g->s[i].n > 1u && off(g, (uint32_t)i, me) < 1.5 * nearest + 60.0)
                     push_on(g, &q, (uint32_t)i, me, 0.0, 2.0);
         }
-        run(g, &q, t->kind == SBX_RUNWAY ? (uint32_t)r->click[k].surface : NONE, last != NONE ? g->v[last].surf : NONE, came);
+        run(g, &q, t->kind == SBX_RUNWAY ? (uint32_t)r->click[k].surface : NONE, last, came);
         if (q.bad)
             goto out;
         if (t->kind == SBX_RUNWAY) { /* to the end that is nearer, along as little of it as can be */
@@ -416,18 +393,11 @@ static int build(const sbr *g, sbr_route *r)
             }
         if (best == NONE)
             goto out;
-        v = t->kind == SBX_RUNWAY && last != NONE ? entry(g, &q, last, best, (uint32_t)r->click[k].surface) : NONE;
-        if (v != NONE) { /* straight onto it */
-            came = g->v[last].surf;
-            last = v;
-            chain[nc++] = g->v[v].surf;
-        } else {
-            for (v = best; q.from[v] != NONE && g->v[q.from[v]].surf == g->v[best].surf; v = q.from[v]) {}
-            if (q.from[v] != NONE)
-                came = g->v[q.from[v]].surf;
-            last = v;
-        }
-        for (v = nc > 0 ? NONE : best; v != NONE; v = q.from[v]) /* its names, from the end */
+        for (v = best; q.from[v] != NONE && g->v[q.from[v]].surf == g->v[best].surf; v = q.from[v]) {}
+        if (q.from[v] != NONE)
+            came = g->v[q.from[v]].surf;
+        last = v;
+        for (v = best; v != NONE; v = q.from[v]) /* its names, from the end */
             if (nc == 0 || chain[nc - 1] != g->v[v].surf) {
                 if (nc == (int)(sizeof chain / sizeof chain[0]))
                     goto out;
