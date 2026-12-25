@@ -246,7 +246,8 @@ static int make_runways(conv *c)
         sbx_issue_add(c->notes, SBX_WARN, 0, -1, -1, "%d runways that cannot be right were left out.", bad);
     if (land == 0 && c->nrw > 0)
         sbx_issue_add(c->notes, SBX_INFO, 0, -1, -1, "It has runways on water only.");
-    qsort(c->rw, c->nrw, sizeof *c->rw, by_runway);
+    if (c->nrw > 0)
+        qsort(c->rw, c->nrw, sizeof *c->rw, by_runway);
     return 0;
 }
 

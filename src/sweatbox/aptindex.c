@@ -231,7 +231,8 @@ static int make_idents(aptdat_index *x)
             x->by[x->nby++].rank = (uint8_t)k;
         }
     }
-    qsort(x->by, x->nby, sizeof *x->by, by_code);
+    if (x->nby > 0)
+        qsort(x->by, x->nby, sizeof *x->by, by_code);
     return 0;
 }
 

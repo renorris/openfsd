@@ -561,7 +561,8 @@ static long find_node(const aptdat_airport *a, uint32_t id)
 static void link_edges(aptdat_airport *a)
 {
     size_t i, n = 0;
-    qsort(a->node, a->nnode, sizeof *a->node, by_id);
+    if (a->nnode > 0)
+        qsort(a->node, a->nnode, sizeof *a->node, by_id);
     for (i = 0; i < a->nedge; i++) {
         long p = find_node(a, a->edge[i].a), q = find_node(a, a->edge[i].b);
         if (p < 0 || q < 0 || p == q)
