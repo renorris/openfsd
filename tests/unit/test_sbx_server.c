@@ -931,7 +931,7 @@ static void test_session(void)
     run(w, 500);
     v = sbxc_get(ins->s);
     T_ASSERT(v->nsessions == 1 && v->current == v->sessions[0].id && v->sessions[0].mine && v->sessions[0].paused);
-    T_ASSERT(strcmp(v->sessions[0].icao, "EIDW") == 0 && v->sessions[0].freq_khz == 199997);
+    T_ASSERT(strcmp(v->sessions[0].icao, "EIDW") == 0 && v->sessions[0].freq_khz == 136975);
     T_EQ_STR(v->sessions[0].operators, "EIDW_I_TWR");
     T_ASSERT(v->airport != NULL && sbx_airport_read(slice_make(v->airport, v->airport_len), &apt, NULL, NULL) == 0);
     T_ASSERT(sbx_apt_find(&apt, SBX_RUNWAY, "28L", NULL) >= 0);
@@ -1156,8 +1156,8 @@ static void test_text(void)
     snprintf(b, sizeof b, "@N:%s:", cs);
     T_ASSERT(f_expect(w, &fs, b, line, sizeof line) || f_expect(w, &fs, "@S:", line, sizeof line));
     snprintf(b, sizeof b, "%s, taxi f b4 28l", cs);
-    f_text(w, &fi, "EIDW_I", "@99997", b); /* on its frequency, though it has not tuned it in */
-    snprintf(b, sizeof b, "#TM%s:@99997:", cs);
+    f_text(w, &fi, "EIDW_I", "@36975", b); /* on its frequency, though it has not tuned it in */
+    snprintf(b, sizeof b, "#TM%s:@36975:", cs);
     T_ASSERT(f_expect(w, &fi, b, line, sizeof line)); /* the aircraft says what it does now */
     for (i = 0; line[i]; i++)
         line[i] = (char)(line[i] >= 'A' && line[i] <= 'Z' ? line[i] + 32 : line[i]);
@@ -1172,7 +1172,7 @@ static void test_text(void)
 
     T_CASE("sweatbox by text: what is not a command goes where it always went, and students hear none of it");
     f_send(w, &fs, "%EIDW_TWR:18600:4:100:5:53.42640:-6.24990:0");
-    f_text(w, &fi, "EIDW_I", "@99997", "good morning everybody");
+    f_text(w, &fi, "EIDW_I", "@36975", "good morning everybody");
     run(w, 500);
     f_text(w, &fi, "EIDW_I", "@18600", "EIDW_TWR, are you ready");
     T_ASSERT(f_expect(w, &fs, "#TMEIDW_I:@18600:EIDW_TWR, are you ready", line, sizeof line));
@@ -1180,8 +1180,8 @@ static void test_text(void)
     T_ASSERT(strstr(fs.in, "taxi f b4") == NULL && strstr(fs.in, "nonsense") == NULL);
     T_ASSERT(strstr(stu->texts, "taxi") == NULL && strstr(stu->texts, "3401") == NULL);
     T_ASSERT(strstr(stu->texts, "good morning everybody") != NULL); /* FSD sends text on a frequency to all in range */
-    f_text(w, &fs, "EIDW_TWR", "@99997", "EIN1, hold"); /* a student's is no command */
-    T_ASSERT(f_expect(w, &fi, "#TMEIDW_TWR:@99997:EIN1, hold", line, sizeof line));
+    f_text(w, &fs, "EIDW_TWR", "@36975", "EIN1, hold"); /* a student's is no command */
+    T_ASSERT(f_expect(w, &fi, "#TMEIDW_TWR:@36975:EIN1, hold", line, sizeof line));
     f_text(w, &fs, "EIDW_TWR", "SWEATBOX", "delall");
     T_ASSERT(f_expect(w, &fs, "#TMSWEATBOX:EIDW_TWR:This account may not operate the sweatbox", line, sizeof line));
     T_EQ_INT((long long)w->v->sbx->ss->npl, 1);
@@ -1189,22 +1189,22 @@ static void test_text(void)
     T_CASE("sweatbox by text: another instructor with the frequency hears it all");
     {
         ucl *in2 = w_client(w, CID_INS2, "EIDW_I2", V2_ROLE_ATC, 8, 0);
-        c_atc(in2, 53.4264, -6.2499, 0, 199997);
+        c_atc(in2, 53.4264, -6.2499, 0, 136975);
         run(w, 500);
         snprintf(b, sizeof b, "%s, hold", cs);
-        f_text(w, &fi, "EIDW_I", "@99997", b);
+        f_text(w, &fi, "EIDW_I", "@36975", b);
         run(w, 1000);
         T_ASSERT(strstr(in2->texts, b) != NULL);
-        c_say(in2, 0, 199997, b); /* not let in: nothing but text */
-        T_ASSERT(f_expect(w, &fi, "#TMEIDW_I2:@99997:", line, sizeof line));
+        c_say(in2, 0, 136975, b); /* not let in: nothing but text */
+        T_ASSERT(f_expect(w, &fi, "#TMEIDW_I2:@36975:", line, sizeof line));
         f_text(w, &fi, "EIDW_I", "SWEATBOX", "allow EIDW_I2");
         T_ASSERT(f_expect(w, &fi, "#TMSWEATBOX:EIDW_I:EIDW_I2 can join now", line, sizeof line));
         run(w, 300);
         T_ASSERT(strstr(in2->texts, "SWEATBOX>EIDW_I lets you into the session") != NULL);
         snprintf(b, sizeof b, "%s, res", cs);
-        c_say(in2, 0, 199997, b);
+        c_say(in2, 0, 136975, b);
         /* the sender of the last one listens here */
-        T_ASSERT(f_expect(w, &fi, "#TMEIDW_I2:@99997:", line, sizeof line));
+        T_ASSERT(f_expect(w, &fi, "#TMEIDW_I2:@36975:", line, sizeof line));
         T_ASSERT(strstr(line, ", res") != NULL);
     }
     T_CASE("sweatbox by text: save, close, resume, off");
@@ -1297,7 +1297,7 @@ static void test_chat(void)
     ins = w_client(w, CID_ADMIN, "UP", V2_ROLE_ATC, 12, 1);
     login_atc(&w->e, &fi, "EIDW_I", CID_INS, 8);
     run(w, 200);
-    f_send(w, &fi, "%EIDW_I:99997:0:100:8:53.42640:-6.24990:0");
+    f_send(w, &fi, "%EIDW_I:36975:0:100:8:53.42640:-6.24990:0");
     run(w, 500);
     morning(w, ins);
     T_EQ_INT(cmd(w, ins, "close"), V2_SBX_R_OK);
@@ -1308,7 +1308,7 @@ static void test_chat(void)
     T_EQ_STR(ans, "EIN123>Taxiing. Taxi to 28L via F B4|");
     T_EQ_INT(chat(w, &fi, "EIN123", "sq 4321; id"), 1);
     T_EQ_STR(ans, "EIN123>Taxiing. Taxi to 28L via F B4. Squawk 4321, ident|");
-    T_EQ_INT(chat(w, &fi, "@99997", "EIN123, cto"), 1);
+    T_EQ_INT(chat(w, &fi, "@36975", "EIN123, cto"), 1);
     T_ASSERT(strstr(ans, "EIN123>Taxiing, cleared for takeoff. ") == ans);
     T_EQ_INT(chat(w, &fi, "EIN123", "remarks hello"), 1);
     T_ASSERT(strstr(ans, "Remarks: hello|") != NULL);
@@ -1380,7 +1380,7 @@ static void test_chat(void)
     T_ASSERT(f_expect(w, &ft, "#TMEIN123:@18600:hello tower", line, sizeof line));
     T_EQ_INT(chat(w, &fi, "RYR45P", "in 1 say later"), 1);
     run(w, 2000);
-    T_ASSERT(f_expect(w, &fi, "#TMRYR45P:@99997:On which frequency?", line, sizeof line));
+    T_ASSERT(f_expect(w, &fi, "#TMRYR45P:@36975:On which frequency?", line, sizeof line));
 
     T_CASE("sweatbox by text: a word that is no command leads to the right one");
     (void)chat(w, &fi, "EIN123", "status");
@@ -1516,7 +1516,7 @@ static void test_operators(void)
             for (b = a->next; b; b = b->next)
                 T_ASSERT(a->khz != b->khz);
     }
-    T_EQ_INT(cmd(w, in2, "freq 199.997"), V2_SBX_R_ERROR);
+    T_EQ_INT(cmd(w, in2, "freq 136.975"), V2_SBX_R_ERROR);
     T_EQ_INT(cmd(w, in2, "freq 199.9"), V2_SBX_R_OK);
     T_ASSERT(strstr(ans, "199.900") != NULL);
     for (n = 0; n < 4; n++) {
@@ -2431,8 +2431,6 @@ static void test_refused(void)
     w_free(w);
 }
 
-#define TURN_MS (20.0 * SLOW)
-
 static sb_sess *owned(sw *w, int cid)
 {
     sb_sess *ss;
@@ -2440,6 +2438,92 @@ static sb_sess *owned(sw *w, int cid)
     }
     return ss;
 }
+
+/* Command frequencies: such as every controller client can tune, and free. */
+static void test_freqs(void)
+{
+    sw *w = w_new(35);
+    ucl *ins, *two, *twr, *adm, *sup;
+    sb_sess *ss;
+    tclient fi;
+    char line[1024];
+    int i;
+    w->cfg.sweatbox = V2SRV_SBX_AUTO;
+    w->cfg.sweatbox_sessions = 64;
+    w_server(w);
+    adm = w_client(w, CID_ADMIN, "ADM", V2_ROLE_ATC, 12, 1);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    two = w_client(w, CID_INS2, "EIDW_I2", V2_ROLE_ATC, 8, 1);
+    twr = w_client(w, CID_STU, "EIDW_TWR", V2_ROLE_ATC, 5, 0);
+    login_atc(&w->e, &fi, "EIDW_GND", CID_STU2, 5);
+    run(w, 200);
+    c_atc(ins, 53.4264, -6.2499, 0, 136975);  /* its operator has it from the last time */
+    c_atc(twr, 53.4264, -6.2499, 4, 136950);
+    f_send(w, &fi, "%EIDW_GND:36920:3:100:5:53.42640:-6.24990:0"); /* the last digit cut off */
+    run(w, 500);
+    T_EQ_INT(cmd(w, adm, "sweatbox on"), V2_SBX_R_OK);
+    run(w, 200);
+
+    T_CASE("sweatbox: a session has a frequency that nobody else works on");
+    T_EQ_INT(cmd(w, ins, "open one"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "Its frequency is 136.975.") != NULL);
+    T_EQ_INT(cmd(w, two, "open two"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "Its frequency is 136.900.") != NULL);
+    c_atc(twr, 53.4264, -6.2499, 4, 118600);
+    run(w, 200);
+    T_EQ_INT(cmd(w, two, "open three"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "Its frequency is 136.950.") != NULL);
+
+    T_CASE("sweatbox: the frequency of a session can be another");
+    T_EQ_INT(cmd(w, two, "freq 136.975"), V2_SBX_R_ERROR);
+    T_EQ_INT(cmd(w, two, "freq 136.970"), V2_SBX_R_ERROR); /* the same one */
+    T_EQ_INT(cmd(w, two, "freq 130.120"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "takes commands on 130.125.") != NULL && strstr(ans, "cannot tune") == NULL);
+    T_EQ_INT(cmd(w, two, "freq 199.997"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "Some controller clients cannot tune it: they go from 118.000 to 136.975.") != NULL);
+    T_EQ_INT(cmd(w, two, "freq"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "199.997") != NULL && strstr(ans, "cannot tune") == NULL);
+
+    T_CASE("sweatbox: a client that cuts the last digit off gives and hears commands there");
+    f_close(&fi);
+    login_atc(&w->e, &fi, "EIDW_I", CID_INS, 8);
+    run(w, 200);
+    f_send(w, &fi, "%EIDW_I:36970:0:100:8:53.42640:-6.24990:0");
+    run(w, 500);
+    morning(w, ins);
+    f_text(w, &fi, "EIDW_I", "@36970", "EIN123, sq 1234");
+    T_ASSERT(f_expect(w, &fi, "#TMEIN123:@36975:", line, sizeof line));
+    T_EQ_INT(sbx_sim_find(owned(w, CID_INS)->sim, "EIN123")->squawk, 1234);
+    c_say(ins, 0, 136975, "RYR45P, sq 2222");
+    T_ASSERT(f_expect(w, &fi, "#TMEIDW_I1:@36975:RYR45P, sq 2222", line, sizeof line));
+
+    T_CASE("sweatbox: kept sessions keep theirs, unless it is taken by now");
+    T_EQ_INT(cmd(w, two, "join three; airport EIDW; freq 136.925; join two; airport EIDW; freq 136.900"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, adm, "sweatbox off"), V2_SBX_R_OK);
+    run(w, 500);
+    c_atc(twr, 53.4264, -6.2499, 4, 136900);
+    run(w, 500);
+    T_EQ_INT(cmd(w, adm, "sweatbox on"), V2_SBX_R_OK);
+    T_ASSERT(sessions(w, 3));
+    for (ss = w->v->sbx->ss; ss; ss = ss->next)
+        T_EQ_INT(ss->khz, strcmp(ss->name, "two") == 0 ? 136950 : strcmp(ss->name, "three") == 0 ? 136925 : 136975);
+
+    T_CASE("sweatbox: as many frequencies as there can be sessions");
+    sup = w_client(w, CID_SUP, "EIDW_S", V2_ROLE_ATC, 11, 1);
+    run(w, 500);
+    for (i = 3; i < 64; i++)
+        T_EQ_INT(cmd(w, sup, "open"), V2_SBX_R_OK);
+    for (ss = w->v->sbx->ss; ss; ss = ss->next) {
+        const sb_sess *x;
+        T_ASSERT(ss->khz >= 135000 && ss->khz <= 136975 && ss->khz % 25u == 0 && ss->khz != 136900);
+        for (x = ss->next; x; x = x->next)
+            T_ASSERT(x->khz != ss->khz);
+    }
+    f_close(&fi);
+    w_free(w);
+}
+
+#define TURN_MS (20.0 * SLOW)
 
 /* 300 commands that will be due at the same time, for the one aircraft there. */
 static void dense_wait(sw *w, ucl *ins)
@@ -2850,6 +2934,7 @@ void suite_sbx_server(void)
     test_kept();
     test_dense();
     test_refused();
+    test_freqs();
     test_table();
     test_busy();
     test_hostile();

@@ -125,17 +125,23 @@ int sb_may_operate(const sbox *b, const sb_client *c)
     return b->on && c->cid > 0 && c->max_rating >= b->min_rating;
 }
 
-int sb_may_steer(const sbox *b, const sb_client *c, const sb_sess *ss)
+/* Its owner's account, or one that was let in. */
+static int cid_in(const sb_sess *ss, int cid)
 {
     unsigned i;
-    if (!sb_may_operate(b, c))
-        return 0;
-    if (c->max_rating >= SB_SUPERVISOR || ss->owner_cid == c->cid)
+    if (ss->owner_cid == cid)
         return 1;
     for (i = 0; i < ss->nallowed; i++)
-        if (ss->allowed[i] == c->cid)
+        if (ss->allowed[i] == cid)
             return 1;
     return 0;
+}
+
+int sb_may_steer(const sbox *b, const sb_client *c, const sb_sess *ss)
+{
+    if (!sb_may_operate(b, c))
+        return 0;
+    return c->max_rating >= SB_SUPERVISOR || cid_in(ss, c->cid);
 }
 
 int sb_may_close(const sb_client *c, const sb_sess *ss)
@@ -386,7 +392,7 @@ static int working_khz(const sbox *b, uint32_t khz)
     if (khz < 118000u || khz / 1000u == 199u)
         return 0;
     for (x = b->ss; x; x = x->next)
-        if (x->khz == khz)
+        if (x->khz == sb_channel_khz(khz))
             return 0;
     return 1;
 }
@@ -642,17 +648,61 @@ void sb_sess_free(sb_sess *ss)
     free(ss);
 }
 
-uint32_t sb_free_khz(const sbox *b)
+uint32_t sb_channel_khz(uint32_t khz)
 {
-    uint32_t k = SB_FREQ_KHZ;
-    const sb_sess *ss;
-    for (;;) {
-        for (ss = b->ss; ss && ss->khz != k; ss = ss->next) {
-        }
-        if (ss == NULL)
-            return k;
-        k--;
+    return khz % 100u == 20u || khz % 100u == 70u ? khz + 5u : khz;
+}
+
+/* Does another session take commands there? */
+static int session_has(const sbox *b, const sb_sess *ss, uint32_t khz)
+{
+    const sb_sess *x;
+    for (x = b->ss; x; x = x->next)
+        if (x != ss && x->khz == khz)
+            return 1;
+    return 0;
+}
+
+/* Does somebody online work there who is not in this session? Its operators
+ * may have it tuned already, from the last time. */
+static int controller_has(sbox *b, const sb_sess *ss, uint32_t khz)
+{
+    v2srv *v = b->v;
+    const v2s_sess *s;
+    sb_client who;
+    size_t i;
+    for (s = v->all; s; s = s->all_next)
+        if (s->virt == NULL && s->state == VS_ONLINE && s->nfreq > 0 && sb_channel_khz(s->freq_khz[0]) == khz &&
+            !cid_in(ss, s->cid))
+            return 1;
+    for (i = 0; i < v->fsdc.cap; i++) {
+        const v2s_fsdc *f = v->fsdc.k[i] > 1u ? v->fsdc.v[i] : NULL;
+        if (f == NULL || f->nfreq == 0 || sb_channel_khz(f->freq_khz[0]) != khz)
+            continue;
+        memset(&who, 0, sizeof who);
+        if (!identify(b, v->fsdc.k[i], &who) || !cid_in(ss, who.cid))
+            return 1;
     }
+    return 0;
+}
+
+static uint32_t free_khz(sbox *b, const sb_sess *ss)
+{
+    uint32_t k;
+    for (k = SB_FREQ_KHZ; k >= SB_FREQ_LOW_KHZ; k -= SB_FREQ_STEP_KHZ)
+        if (!session_has(b, ss, k) && !controller_has(b, ss, k))
+            return k;
+    for (k = SB_FREQ_KHZ; session_has(b, ss, k); k -= SB_FREQ_STEP_KHZ) { /* there are 64 sessions at most */
+    }
+    return k;
+}
+
+void sb_khz_check(sbox *b, sb_sess *ss)
+{
+    if (!session_has(b, ss, ss->khz) && !controller_has(b, ss, ss->khz))
+        return;
+    ss->khz = free_khz(b, ss);
+    sb_sess_changed(ss);
 }
 
 static void say_why(char *err, size_t cap, const char *why) { v2s_strcpy(err, cap, why); }
@@ -700,8 +750,8 @@ sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, ch
         v2s_strcpy(ss->name, sizeof ss->name, "Session ");
         ss->name[v2s_putu(ss->name, sizeof ss->name, strlen(ss->name), ss->id, 10)] = '\0';
     }
-    if (ss->khz == 0)
-        ss->khz = sb_free_khz(b);
+    if (ss->khz == 0) /* kept ones have one */
+        ss->khz = free_khz(b, ss);
     ss->due = b->v->now_ms + ss->id * 37u % SBX_STEP_MS; /* not all of them in the same tick */
     ss->used_ms = b->v->now_ms;
     ss->say_t = v2s_wall_ms(b->v);
@@ -1390,8 +1440,8 @@ int v2s_sbx_radio(v2srv *v, uint64_t from, const uint32_t *khz, size_t n, slice 
     spoken_to(b, from, khz, n, text);
     for (i = 0; i < n && on == 0; i++)
         for (x = b->ss; x; x = x->next)
-            if (x->khz == khz[i])
-                on = khz[i];
+            if (x->khz == sb_channel_khz(khz[i]))
+                on = x->khz;
     if (on == 0)
         return 0;
     memset(&who, 0, sizeof who);

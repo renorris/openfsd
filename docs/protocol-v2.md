@@ -321,7 +321,7 @@ Example (`sweatbox.tsv`, `session-dublin`): A session at Dublin with two operato
 ```text
 hex 02 4b 01 0d 45 76 65 6e 69 6e 67 20 63 6c 61 73 73 04 45 49 44 57 04 45
 hex 49 44 57 0a 45 49 44 57 5f 49 5f 54 57 52 c1 84 3d 00 01 01 01 00 f2 05
-hex 03 05 0c 04 2e bd 9a 0c ee 05 12 45 49 44 57 5f 49 5f 54 57 52 20 41 42
+hex 03 05 0c 04 2e 8f ae 08 ee 05 12 45 49 44 57 5f 49 5f 54 57 52 20 41 42
 hex 43 5f 53 55 50
 ```
 
