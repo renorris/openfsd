@@ -14,6 +14,7 @@
 #define TURN_FT 250.0  /* what one more name costs */
 #define ON_RUNWAY 6.0  /* how much longer a runway counts */
 #define BACKTRACK 2.0
+#define TURN_BACK 20000.0 /* onto what it came from: it was sent this way to go on */
 #define NONE UINT32_MAX
 
 typedef struct {
@@ -218,8 +219,8 @@ static heapent pop(search *q)
 static double dist(sbv_xy a, sbv_xy b) { return hypot(a.x - b.x, a.y - b.y); }
 
 /* From everything pushed so far to everywhere. `to` is the runway it goes to: along that it may
- * have to go back, but not without need. */
-static void run(const sbr *g, search *q, uint32_t to)
+ * have to go back, but not without need. It is on `on`, and came there from `came` (NONE: neither). */
+static void run(const sbr *g, search *q, uint32_t to, uint32_t on, uint32_t came)
 {
     while (q->n > 0 && !q->bad) {
         heapent e = pop(q);
@@ -235,7 +236,8 @@ static void run(const sbr *g, search *q, uint32_t to)
             push(q, e.v + 1u, e.d + k * dist(v->p, g->v[e.v + 1u].p), e.v);
         for (i = 0; i < v->njoin; i++) {
             uint32_t w = g->join[v->join + i];
-            push(q, w, e.d + dist(v->p, g->v[w].p) + (same(g->s[g->v[w].surf].name, s->name) ? 0.0 : TURN_FT), e.v);
+            push(q, w, e.d + dist(v->p, g->v[w].p) + (same(g->s[g->v[w].surf].name, s->name) ? 0.0 : TURN_FT) +
+                           (v->surf == on && g->v[w].surf == came ? TURN_BACK : 0.0), e.v);
         }
     }
 }
@@ -315,7 +317,7 @@ static int build(const sbr *g, sbr_route *r)
     search q;
     size_t i;
     int k, rc = -1;
-    uint32_t last = NONE; /* the node where the click before was */
+    uint32_t last = NONE, came = NONE; /* where it came onto what was clicked before, and from what */
     gm_str s;
     char line[sizeof r->line];
     w.name = buf;
@@ -362,7 +364,7 @@ static int build(const sbr *g, sbr_route *r)
                 if (g->s[i].kind == SBX_TAXIWAY && g->s[i].n > 1u && off(g, (uint32_t)i, me) < 1.5 * near + 60.0)
                     push_on(g, &q, (uint32_t)i, me, 0.0, 2.0);
         }
-        run(g, &q, t->kind == SBX_RUNWAY ? (uint32_t)r->click[k].surface : NONE);
+        run(g, &q, t->kind == SBX_RUNWAY ? (uint32_t)r->click[k].surface : NONE, last != NONE ? g->v[last].surf : NONE, came);
         if (q.bad)
             goto out;
         if (t->kind == SBX_RUNWAY) { /* to the end that is nearer, along as little of it as can be */
@@ -388,6 +390,10 @@ static int build(const sbr *g, sbr_route *r)
             }
         if (best == NONE)
             goto out;
+        for (v = best; q.from[v] != NONE && g->v[q.from[v]].surf == g->v[best].surf; v = q.from[v]) {}
+        if (q.from[v] != NONE)
+            came = g->v[q.from[v]].surf;
+        last = v;
         for (v = best; v != NONE; v = q.from[v]) /* its names, from the end */
             if (nc == 0 || chain[nc - 1] != g->v[v].surf) {
                 if (nc == (int)(sizeof chain / sizeof chain[0]))
@@ -409,7 +415,6 @@ static int build(const sbr *g, sbr_route *r)
         }
         if (t->kind == SBX_PARKING && add_name(&w, t->name, 1) != 0)
             goto out;
-        last = best;
     }
     gm_str_init(&s, line, sizeof line);
     gm_str_puts(&s, "taxi");
