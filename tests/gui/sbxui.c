@@ -1389,9 +1389,19 @@ static void test_question(void)
     }
 }
 
+static char home[64];
+static void home_gone(void) { (void)rmdir(home); } /* a test that left something there keeps it */
+
 int main(int argc, char **argv)
 {
     shots = argc > 1 ? argv[1] : NULL;
+    /* The file dialog starts in the user's folder: nothing of a test may go there. */
+    snprintf(home, sizeof home, "/tmp/sbxui-home-%ld", (long)getpid());
+    if (mkdir(home, 0700) != 0 || setenv("HOME", home, 1) != 0) {
+        printf("sbxui: no folder for the tests\n");
+        return 1;
+    }
+    (void)atexit(home_gone);
     if (argc > 2) {
         airports(argc - 2, argv + 2);
         return bn_fails != 0;
