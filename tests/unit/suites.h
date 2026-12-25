@@ -31,6 +31,7 @@
     X(v2_fsdmap)    \
     X(v2_sweatbox)  \
     X(sbx_cmd)      \
+    X(sbx_files)    \
     X(v2)           \
     X(transport)    \
     X(udp)          \
