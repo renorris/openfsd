@@ -141,6 +141,22 @@ static void test_canvas(void)
     }
 }
 
+/* ---- the window's own files ------------------------------------------------------------ */
+
+static void test_dir(void)
+{
+    /* nothing is written before a setting changes, so these need not be there */
+    bn_open(1000, 700, 1.0f, "");
+    CHECK(strcmp(sbw_dir(bn_w), "") == 0);
+    bn_close();
+    bn_open(1000, 700, 1.0f, "/nowhere/of client/sweatbox.conf");
+    CHECK(strcmp(sbw_dir(bn_w), "/nowhere/of client") == 0);
+    bn_close();
+    bn_open(1000, 700, 1.0f, "sweatbox.conf");
+    CHECK(strcmp(sbw_dir(bn_w), ".") == 0);
+    bn_close();
+}
+
 int main(int argc, char **argv)
 {
     shots = argc > 1 ? argv[1] : NULL;
@@ -148,6 +164,7 @@ int main(int argc, char **argv)
         airports(argc - 2, argv + 2);
         return bn_fails != 0;
     }
+    test_dir();
     test_canvas();
     bn_open(1360, 860, 1.0f, "");
     bn_net(SBW_ONLINE, NULL);
