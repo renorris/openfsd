@@ -16,7 +16,7 @@ enum { AIR_ONE = 0, AIR_MANY, AIR_FILE, AIR_PROBLEMS, AIR_PANELS }; /* the panel
 enum { AIR_TABLE = 0, AIR_TIMES };                                  /* what is below the map */
 
 /* Fields. Those of an aircraft in the panel: AF_ONE + AED_C_*. */
-enum { AF_CELL = 1, AF_FIND, AF_TITLE, AF_AIRPORT, AF_BRIEF, AF_SERVER, AF_HEADING_TEXT, AF_ONE = 20, AF_NM = 40, AF_EVERY_NM, AF_BEARING,
+enum { AF_CELL = 1, AF_FIND, AF_TITLE, AF_AIRPORT, AF_BRIEF, AF_SERVER, AF_HEADING_TEXT, AF_NEW_CODE, AF_ONE = 20, AF_NM = 40, AF_EVERY_NM, AF_BEARING,
        AF_ALT, AF_SPEED, AF_HDG, AF_POS, AF_FIRST_S, AF_EVERY_S, AF_CMD = 60, AF_CMD_END = AF_CMD + 16,
        AF_GEN = 90, AG_COUNT = AF_GEN, AG_AIRLINES, AG_TYPES, AG_PLACES, AG_JETS, AG_TURBOPROPS, AG_PROPS, AG_FIRST_S, AG_EVERY_S,
        AG_FIRST_NM, AG_EVERY_NM, AG_SQUAWK, AG_HEADING };
@@ -43,6 +43,9 @@ typedef struct {
     int can;
     unsigned long seen;   /* the checks wait until nothing changes any more */
     double changed_at;
+    int offer;            /* an .air was opened: offer to name its places */
+    char new_code[8];     /* the airport of a new one, and whether the user said it */
+    int code_touched;
     int started;          /* a new scenario was begun: the editor and not the page with the ways to begin */
 
     /* below the map */
@@ -78,6 +81,7 @@ typedef struct {
     int src;              /* AIR_* */
     char src_path[FL_PATH], src_name[64];
     uint32_t src_gen;
+    char src_code[SBX_NAME_MAX + 1]; /* what the scenario said its airport was then */
     unsigned long looked_for; /* the document whose airport was looked for */
     uint32_t want;        /* a download from the library */
     unsigned long shown;  /* the generation on the map */
@@ -94,7 +98,9 @@ typedef struct {
     int g_ready;
     char g_heading[80];
     sbx_air made;         /* the preview */
-    int have_made;
+    int have_made, made_ready;
+    double every_nm;      /* several on final: how far behind another */
+    int every_s;          /* several that join: how much later */
     unsigned long made_rev, made_gen;
     aed_gen made_g;
     char made_why[AED_WHY];
@@ -114,6 +120,7 @@ void air_type_words(const char *type, char *out, size_t cap);
 
 /* ---- ui_sbxairmap.c ---- */
 void air_map(airtab *t, struct nk_rect r);
+void air_name_places(airtab *t);                      /* and says how many */
 void air_source(airtab *t);                           /* in every frame: the airport the places are for */
 void air_source_menu(airtab *t, struct nk_rect at);
 void air_source_picked(airtab *t);

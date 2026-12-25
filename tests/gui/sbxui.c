@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 200809L /* mkdir, getcwd */
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -1395,6 +1396,14 @@ int main(int argc, char **argv)
         airports(argc - 2, argv + 2);
         return bn_fails != 0;
     }
+    if (getenv("SBXUI_ONLY") != NULL) { /* one tab, while it is worked on */
+        if (strcmp(getenv("SBXUI_ONLY"), "air") == 0)
+            scenario_tab(shots);
+        else
+            airport_tab(shots);
+        printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
+        return bn_fails != 0;
+    }
     test_dir();
     test_canvas();
     test_control();
@@ -1415,6 +1424,7 @@ int main(int argc, char **argv)
     test_sizes();
     test_question();
     airport_tab(shots);
+    scenario_tab(shots);
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
     return bn_fails != 0;
 }

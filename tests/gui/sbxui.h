@@ -6,6 +6,7 @@
 #ifndef OPENFSD_TESTS_GUI_SBXUI_H
 #define OPENFSD_TESTS_GUI_SBXUI_H
 
-void airport_tab(const char *shots); /* sbxui_apt.c */
+void airport_tab(const char *shots);  /* sbxui_apt.c */
+void scenario_tab(const char *shots); /* sbxui_air.c */
 
 #endif

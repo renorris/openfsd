@@ -941,6 +941,7 @@ void airport_tab(const char *to)
     snprintf(dir, sizeof dir, "%s/sbxui-%ld", tmp != NULL && tmp[0] ? tmp : "/tmp", (long)getpid());
     (void)plat_remove_tree(dir);
     CHECK(plat_mkdir(dir) == 0);
+    CHECK(setenv("HOME", dir, 1) == 0); /* nothing of these tests goes to the user's own */
     pictures();
     from_nothing();
     panel_fields();
