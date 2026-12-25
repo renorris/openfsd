@@ -433,7 +433,7 @@ void edk_drop(edk *k)
     k->bubble_until = 0.0;
 }
 
-int edk_pending(edk *k, int (*ours)(int id), void (*fn)(void *ud, int id, unsigned long about, const char *text), void *ud)
+int edk_pending(edk *k, int (*ours)(int id), edk_each fn, void *ud)
 {
     char why[EDK_WHY];
     int i, n = 0;
@@ -444,27 +444,31 @@ int edk_pending(edk *k, int (*ours)(int id), void (*fn)(void *ud, int id, unsign
         else
             i++;
     }
-#define EACH(i_, about_, text_)                      \
+#define EACH(i_, about_, text_, why_)                \
     if (ours == NULL || ours(i_)) {                  \
         n++;                                         \
         if (fn != NULL)                              \
-            fn(ud, (i_), (about_), (text_));         \
+            fn(ud, (i_), (about_), (text_), (why_)); \
     }
     for (i = 0; i < k->nkept; i++)
         if (!(k->ed == k->kept[i].id && k->ed_about == k->kept[i].about)) /* else it is being put right */
-            EACH(k->kept[i].id, k->kept[i].about, k->kept[i].text)
+            EACH(k->kept[i].id, k->kept[i].about, k->kept[i].text, k->kept[i].waits ? "" : k->kept[i].why)
     for (i = 0; i < k->nlate; i++)
-        EACH(k->late[i].id, k->late[i].about, k->late[i].text)
+        EACH(k->late[i].id, k->late[i].about, k->late[i].text, "")
     if (k->ed && (strcmp(k->text, k->was) != 0 || kept_find(k, k->ed, k->ed_about) >= 0))
-        EACH(k->ed, k->ed_about, k->text)
+        EACH(k->ed, k->ed_about, k->text, k->bad ? k->why : "")
 #undef EACH
     return n;
 }
 
-void edk_retype(edk *k, int id, unsigned long about, const char *text)
+void edk_retype(edk *k, int id, unsigned long about, const char *text, const char *refused)
 {
     char why[EDK_WHY];
     int rc;
+    if (refused[0]) { /* it could be taken now, as something else is not there yet: that was not what was wanted */
+        keep(k, id, about, text, refused, 0);
+        return;
+    }
     why[0] = '\0';
     rc = k->apply(k->ud, id, about, text, 1, why, sizeof why);
     if (rc != 0 && strcmp(why, EDK_GONE) != 0)

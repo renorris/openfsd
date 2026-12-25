@@ -968,8 +968,22 @@ int aed_set_head(aed *e, aed_field f, const char *text, char *why, size_t cap)
             if (!is_alnum(z[i]))
                 return refuse(why, cap, "Four letters or digits, as in EIDW.", NULL, NULL);
     }
-    if (f == AED_F_BRIEFING && text[0] != '\0' && (b = dup(text)) == NULL)
-        return refuse(why, cap, "Out of memory.", NULL, NULL);
+    if (f == AED_F_BRIEFING) { /* as a file has it: no blanks at the end, nothing that cannot be seen */
+        size_t i, n = 0;
+        b = dup(text);
+        if (b == NULL)
+            return refuse(why, cap, "Out of memory.", NULL, NULL);
+        for (i = 0; b[i]; i++)
+            if ((unsigned char)b[i] >= ' ' || b[i] == '\n')
+                b[n++] = b[i];
+        while (n > 0 && (b[n - 1u] == ' ' || b[n - 1u] == '\n'))
+            n--;
+        b[n] = '\0';
+        if (n == 0) {
+            free(b);
+            b = NULL;
+        }
+    }
     if (begin(e, what[f], K_HEAD + (unsigned)f) != 0) {
         free(b);
         return refuse(why, cap, "Out of memory.", NULL, NULL);
@@ -2653,8 +2667,10 @@ int aed_copy(aed *e, buf *out)
     e->clip_text = NULL;
     if (out->err || i < n)
         return -1;
+    if (out->len == start && sbx_scenario_write(&e->clip, out) != 0) /* none has a place without the airport: as openfsd writes them */
+        return -1;
     e->clip_text = malloc(out->len - start + 1u);
-    if (e->clip_text != NULL) {
+    if (e->clip_text != NULL && out->len > start) {
         memcpy(e->clip_text, out->p + start, out->len - start);
         e->clip_text[out->len - start] = '\0';
     }

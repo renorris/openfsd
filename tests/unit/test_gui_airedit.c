@@ -253,6 +253,8 @@ static void cells(void)
     T_CASE("title, briefing: typing is one step");
     T_EQ_INT(aed_set_head(&e, AED_F_TITLE, "M", why, sizeof why), 0);
     T_EQ_INT(aed_set_head(&e, AED_F_TITLE, "Morning", why, sizeof why), 0);
+    T_EQ_INT(aed_set_head(&e, AED_F_BRIEFING, " \x01\n ", why, sizeof why), 0); /* nothing that a file would have */
+    T_ASSERT(e.head.briefing == NULL);
     T_EQ_INT(aed_set_head(&e, AED_F_BRIEFING, "Two\nlines", why, sizeof why), 0);
     T_EQ_INT(aed_set_head(&e, AED_F_AIRPORT, "ei dw", why, sizeof why), -1);
     there_and_back(&e, "change the briefing");
@@ -1541,6 +1543,37 @@ static void many(void)
     aed_free(&e);
 }
 
+/* Rows whose places are only names, as the airport is not there: they can be copied all the same. */
+static void copied(void)
+{
+    static const char TWO[] = "{\"format\":\"openfsd scenario\",\"version\":1,\"aircraft\":[{\"callsign\":\"EIN1\",\"type\":\"A320\",\"at\":{\"stand\":\"101\"}},"
+                              "{\"callsign\":\"EIN2\",\"type\":\"A320\",\"at\":{\"final\":\"27\",\"distance\":8}}]}";
+    aed e, f;
+    sbx_air d;
+    buf b;
+    T_CASE("copied without the airport");
+    T_EQ_INT(sbx_scenario_read(slice_cstr(TWO), &d, NULL, NULL), 0);
+    aed_init(&e);
+    aed_reset(&e, &d, 1);
+    aed_mark_all(&e);
+    buf_init(&b, 1u << 16);
+    T_EQ_INT(aed_copy(&e, &b), 0);
+    T_ASSERT(b.len > 0);
+    aed_init(&f);
+    T_EQ_INT(aed_paste(&f, buf_slice(&b), why, sizeof why), 2);
+    T_EQ_STR(get(&f, 0, AED_C_PLACE), "101");
+    T_EQ_STR(get(&f, 1, AED_C_PLACE), "final 27 8 nm");
+    buf_reset(&b);
+    T_CASE("nothing at all is copied without a mistake, too");
+    aed_free(&e);
+    aed_init(&e);
+    aed_mark_all(&e);
+    (void)aed_copy(&e, &b);
+    buf_free(&b);
+    aed_free(&e);
+    aed_free(&f);
+}
+
 /* ---- numbers as people write them ------------------------------------------------------------ */
 
 static void figures(void)
@@ -1613,6 +1646,7 @@ static void figures(void)
 void suite_gui_airedit(void)
 {
     many();
+    copied();
     figures();
     cells();
     rows();

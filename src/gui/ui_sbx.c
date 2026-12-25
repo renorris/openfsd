@@ -3,6 +3,7 @@
 
 /* The sweatbox window's frame: tab bar, status line, dialogs, files, settings
  * and the operator's session (sbxwin.h). No window or OpenGL code. */
+#include "gui/sbxeds.h"
 #include "gui/sbxwin.h"
 
 #include <limits.h>
@@ -366,6 +367,8 @@ static void say_file(sbw *w, int level, const char *before, const char *path, co
     gm_str_puts(&s, after);
     sbw_say(w, level, z);
 }
+
+const char *sbw_file_dir(const sbw *w) { return filebox_is_open(w->fb) ? filebox_dir(w->fb) : NULL; }
 
 static int modal(const sbw *w) { return w->asking || filebox_is_open(w->fb) || w->help; }
 
