@@ -69,7 +69,7 @@ static int new_callsign(sbx_sim *s, const char *airline, char cs[SBX_CALLSIGN_MA
 /* ---- types ------------------------------------------------------------------------------ */
 
 /* What a type needs of a runway to land and to take off again. */
-static double needs_ft(const sbx_type *t)
+double needs_ft(const sbx_type *t)
 {
     double v = t->final_kt * KT, r = t->rotate_kt * KT * 1.06;
     double land = v * 2.0 + v * v / (2.0 * 0.8 * t->brake * KT), off = r * r / (2.0 * t->roll_accel * KT) / 0.85;
