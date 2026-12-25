@@ -74,7 +74,8 @@ typedef struct {
     double turn_dps;         /* change of heading, right positive */
     int on_ground;
     uint32_t jumps;          /* +1 whenever it was put somewhere else at once: do not glide */
-    int gear_down, flaps, lights_landing, lights_strobe, engines_on;
+    int gear_down, lights_landing, lights_strobe, engines_on;
+    int flaps;               /* percent */
     /* what it is doing, for people */
     sbx_status st;
     char status[64];         /* "Holding short of 27" */

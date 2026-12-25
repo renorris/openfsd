@@ -1,0 +1,30 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* What must be true of every aircraft of a sweatbox after every step. */
+#ifndef OPENFSD_TEST_SBX_CHECK_H
+#define OPENFSD_TEST_SBX_CHECK_H
+
+#include "sweatbox/internal.h"
+
+typedef struct {
+    uint32_t id, jumps;
+    sbx_ac was;
+    double s;            /* along its way */
+    const way *way;
+    double still_s;      /* seconds without moving although nothing stops it */
+    double air_s;        /* it takes too long to get into the pattern: said already */
+} sbx_seen;
+
+typedef struct {
+    sbx_seen v[SBX_SIM_MAX_AIRCRAFT];
+    size_t n;
+    unsigned bad;        /* violations so far */
+    char first[900];     /* the first one */
+    double most_turn, most_decel, most_vs;
+} sbx_check;
+
+void sbx_check_init(sbx_check *k);
+void sbx_check_step(sbx_check *k, sbx_sim *s); /* after each sbx_sim_step */
+
+#endif

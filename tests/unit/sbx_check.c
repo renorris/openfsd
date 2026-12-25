@@ -1,0 +1,156 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+#include "sbx_check.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+void sbx_check_init(sbx_check *k)
+{
+    memset(k, 0, sizeof *k);
+}
+
+#if defined(__GNUC__)
+__attribute__((format(printf, 4, 5)))
+#endif
+static void bad(sbx_check *k, const sbx_sim *s, const ac *c, const char *fmt, ...)
+{
+    va_list ap;
+    char text[200];
+    if (k->bad++ > 0)
+        return;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    snprintf(k->first, sizeof k->first, "at %.1f s, %s (%s, \"%s\", %.0f kt, %.0f ft, %.1f %.1f): %s", s->st.ms / 1000.0,
+             c->pub.callsign, c->t->icao, c->pub.status, c->pub.gs_kt, c->pub.alt_ft, c->p.x, c->p.y, text);
+    if (c->way != NULL) {
+        const wayreq *r = &c->way->req;
+        size_t n = strlen(k->first);
+        snprintf(k->first + n, sizeof k->first - n, " [at %.1f of %.1f of %s \"%s\" from %.1f %.1f %.1f, %.1f ft/s, on %d, rw %d/%d]", c->s,
+                 c->way->len, r->kind == W_EXIT ? "exit" : "taxi", r->path, r->from.p.x, r->from.p.y, r->from.h, r->v, r->surf,
+                 r->rw_surf, r->rw_end);
+    }
+}
+
+static int fine(double v)
+{
+    return v == v && fabs(v) < 1e9;
+}
+
+static void one(sbx_check *k, sbx_sim *s, const ac *c, sbx_seen *o)
+{
+    const sbx_ac *a = &c->pub, *b = &o->was;
+    double field = s->apt.field_ft, moved, v0, v1, dh, da, acc;
+    int heli = c->t->engine == 'H', i;
+
+    if (!fine(a->pos.lat) || !fine(a->pos.lon) || !fine(a->alt_ft) || !fine(a->hdg) || !fine(a->bank) || !fine(a->pitch) ||
+        !fine(a->gs_kt) || !fine(a->vs_fpm) || !fine(a->turn_dps) || !fine(c->p.x) || !fine(c->p.y) || !fine(a->track)) {
+        bad(k, s, c, "not a number");
+        return;
+    }
+    if (a->alt_ft < field - 0.01)
+        bad(k, s, c, "%.1f ft under the ground", field - a->alt_ft);
+    if (a->on_ground && (fabs(a->alt_ft - field) > 0.01 || fabs(a->bank) > 12.0))
+        bad(k, s, c, "on the ground, but in the air");
+    if (a->hdg < 0.0 || a->hdg >= 360.0 || a->track < 0.0 || a->track >= 360.0 || a->gs_kt < 0.0)
+        bad(k, s, c, "heading %.3f, track %.3f, speed %.3f", a->hdg, a->track, a->gs_kt);
+    if (fabs(a->bank) > (heli ? 20.0 : c->t->bank) + 1.0)
+        bad(k, s, c, "bank %.1f", a->bank);
+    if (a->pitch < -13.0 || a->pitch > 20.0)
+        bad(k, s, c, "pitch %.1f", a->pitch);
+    if (!a->on_ground) {
+        if (a->gs_kt > sbx_type_max_kt(c->t, a->alt_ft) + 1.0)
+            bad(k, s, c, "faster than it can");
+        if (!heli && a->gs_kt < c->t->min_kt * 0.97 && a->alt_ft - field > 80.0)
+            bad(k, s, c, "slower than it can");
+        if (a->vs_fpm > c->t->climb_fpm * 1.05 + 50.0 || a->vs_fpm < -c->t->descend_fpm * 1.05 - 50.0)
+            bad(k, s, c, "%.0f ft/min", a->vs_fpm);
+        if (!heli && fabs(a->turn_dps) > 7.5)
+            bad(k, s, c, "turns %.1f degrees a second", a->turn_dps);
+    }
+    if (a->st <= 0 || a->st >= SBX_ST_COUNT || a->status[0] == '\0')
+        bad(k, s, c, "status %d", (int)a->st);
+    if (a->on_ground != (a->st <= SBX_ST_TAKEOFF || a->st >= SBX_ST_LANDING))
+        bad(k, s, c, "status %d on ground %d", (int)a->st, a->on_ground);
+    /* a hold that holds is not crossed */
+    if (c->way != NULL)
+        for (i = 0; i < (int)c->way->nhold; i++) {
+            const wayhold *h = &c->way->hold[i];
+            if ((c->held & (1u << i)) && !((h->flags & H_DEPARTURE) && (c->line_up || a->cleared_takeoff)) &&
+                !((h->flags & H_CLEAR) && c->no_stop) && c->s > h->s + 1.0)
+                bad(k, s, c, "%.1f ft past the hold at %s", c->s - h->s, h->name);
+        }
+
+    if (o->jumps != a->jumps)
+        return; /* put somewhere else: nothing to compare */
+    v0 = b->gs_kt * KT;
+    v1 = a->gs_kt * KT;
+    moved = sbx_dist_ft(a->pos, b->pos);
+    {
+        double most = (v0 > v1 ? v0 : v1) * DT, least = (v0 < v1 ? v0 : v1) * DT;
+        if (moved > most * 1.03 + (a->on_ground ? 0.35 : 0.1) || moved < least * 0.97 - (a->on_ground ? 0.35 : 0.1))
+            bad(k, s, c, "moved %.2f ft at %.2f to %.2f ft/s", moved, v0, v1);
+    }
+    dh = sbx_angle(b->hdg, a->hdg);
+    if (fabs(dh - a->turn_dps * DT) > 0.02)
+        bad(k, s, c, "turned %.3f degrees at %.3f a second", dh, a->turn_dps);
+    if (moved > 0.5 && fabs(sbx_angle(a->track, a->on_ground && c->way != NULL && c->way->back > 0.0 && c->s <= c->way->back + 0.02 ? sbx_norm360(a->hdg + 180.0) : a->hdg)) > 50.0)
+        bad(k, s, c, "slides: nose %.1f, moves %.1f", a->hdg, a->track);
+    if (a->on_ground && moved < 0.02 && fabs(dh) > 0.5)
+        bad(k, s, c, "turns on the spot by %.2f", dh);
+    if (a->on_ground && fabs(a->turn_dps) > 40.0)
+        bad(k, s, c, "turns %.1f degrees a second on the ground", a->turn_dps);
+    da = a->alt_ft - b->alt_ft;
+    if (fabs(da - (a->vs_fpm + b->vs_fpm) / 120.0 * DT) > 0.6)
+        bad(k, s, c, "altitude changed %.2f at %.0f to %.0f ft/min", da, b->vs_fpm, a->vs_fpm);
+    if (fabs(a->bank - b->bank) > 15.0 * DT)
+        bad(k, s, c, "bank from %.1f to %.1f", b->bank, a->bank);
+    if (fabs(a->pitch - b->pitch) > 4.0 * DT)
+        bad(k, s, c, "pitch from %.2f to %.2f", b->pitch, a->pitch);
+    acc = (v1 - v0) / DT;
+    if (acc > (b->on_ground ? c->t->roll_accel * 1.75 : c->t->accel) * KT + 0.6)
+        bad(k, s, c, "gets faster by %.1f ft/s2", acc);
+    if (acc < -(a->on_ground ? 12.5 : fmax(c->t->decel * KT, b->on_ground ? 9.0 : 0.0) + 0.3))
+        bad(k, s, c, "slows down by %.1f ft/s2", -acc);
+
+    /* stands although nothing keeps it */
+    if (a->on_ground && c->way != NULL && !c->stop && at_hold(c) < 0 && c->gap_s < 0.0 && c->pause_s <= 0.0 && moved < 0.001)
+        o->still_s += DT;
+    else
+        o->still_s = 0.0;
+    if (o->still_s > 30.0) {
+        bad(k, s, c, "stands for nothing at %.1f of %.1f", c->s, c->way->len);
+        o->still_s = 0.0;
+    }
+    if (!a->on_ground && c->nav == NAV_PATH && c->man == MAN_NONE &&
+        c->enter_s > c->path.total / (0.8 * fmax(c->t->min_kt, 25.0) * KT) + 60.0 + o->air_s) {
+        bad(k, s, c, "never gets into the pattern: %.0f s for %.0f ft", c->enter_s, c->path.total);
+        o->air_s = 1e9;
+    }
+}
+
+void sbx_check_step(sbx_check *k, sbx_sim *s)
+{
+    size_t i, j = 0, n = 0;
+    static const sbx_seen none;
+    sbx_seen next;
+    for (i = 0; i < s->st.n; i++) {
+        const ac *c = &s->st.a[i];
+        while (j < k->n && k->v[j].id < c->pub.id)
+            j++;
+        next = none;
+        if (j < k->n && k->v[j].id == c->pub.id) {
+            next = k->v[j++];
+            one(k, s, c, &next);
+        }
+        next.id = c->pub.id;
+        next.jumps = c->pub.jumps;
+        next.was = c->pub;
+        k->v[n++] = next; /* never past j, both are in order of ids, unless new ones came */
+    }
+    k->n = n;
+}

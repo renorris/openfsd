@@ -1,0 +1,868 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* New aircraft: `add`, streams of arrivals, departures on free stands, and
+ * the aircraft of a scenario. */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "sweatbox/internal.h"
+
+#define GEN_MAX 50           /* aircraft of one command */
+#define STAND_FT 60.0        /* that near to a stand it is on it */
+
+/* ---- callsigns ---------------------------------------------------------------------- */
+
+int callsign_ok(sbx_sim *s, const char *cs)
+{
+    size_t n = strlen(cs), i;
+    if (n < 2 || n > SBX_CALLSIGN_MAX)
+        return 0;
+    for (i = 0; i < n; i++)
+        if (!((cs[i] >= 'A' && cs[i] <= 'Z') || (cs[i] >= '0' && cs[i] <= '9') || cs[i] == '-' || cs[i] == '_'))
+            return 0;
+    if (sim_find(s, cs) != NULL)
+        return 0;
+    return s->cfg.callsign_free == NULL || s->cfg.callsign_free(s->cfg.ud, cs);
+}
+
+/* One of "AAL,ACA,DAL": 0, or -1 when there is none. */
+static int pick_airline(sbx_sim *s, const char *list, char out[4])
+{
+    size_t n = 0, i, k;
+    const char *p = list;
+    uint32_t which;
+    for (i = 0; list[i] != '\0'; i++)
+        n += list[i] == ',';
+    n = list[0] != '\0' ? n + 1u : 0;
+    if (n == 0)
+        return -1;
+    which = sim_random(s, (uint32_t)n);
+    while (which-- > 0)
+        p = strchr(p, ',') + 1;
+    while (*p == ' ')
+        p++;
+    for (k = 0; k < 3u && p[k] != '\0' && p[k] != ',' && p[k] != ' '; k++)
+        out[k] = upper(p[k]);
+    out[k] = '\0';
+    return k == 0 ? -1 : 0;
+}
+
+/* The airline an aircraft of that kind has, "" none: it has a registration. */
+static void airline_for(sbx_sim *s, char rules, char engine, char out[4])
+{
+    out[0] = '\0';
+    if (rules != 'I' || (engine != 'J' && engine != 'T'))
+        return;
+    if (s->st.airline[0] != '\0')
+        copy_str(out, 4, s->st.airline);
+    else if (pick_airline(s, engine == 'J' ? s->apt.jets : s->apt.turboprops, out) != 0)
+        out[0] = '\0';
+}
+
+static char letter(sbx_sim *s)
+{
+    static const char abc[] = "ABCDEFGHJKLMNPQRSTUVWXYZ"; /* no I, no O */
+    return abc[sim_random(s, 24)];
+}
+
+static int new_callsign(sbx_sim *s, const char *airline, char cs[SBX_CALLSIGN_MAX + 1])
+{
+    int tries;
+    for (tries = 0; tries < 200; tries++) {
+        size_t n, i;
+        if (airline[0] != '\0') {
+            static const uint32_t up_to[] = {90, 900, 900, 4000};
+            uint32_t k = sim_random(s, 4), v = k == 0 ? 10u + sim_random(s, up_to[0]) : k == 3u ? 1000u + sim_random(s, up_to[3]) : 100u + sim_random(s, up_to[k]);
+            snprintf(cs, SBX_CALLSIGN_MAX + 1, "%s%u", airline, (unsigned)v);
+        } else {
+            char reg[4];
+            copy_upper(reg, sizeof reg, s->apt.registration[0] != '\0' ? s->apt.registration : "N");
+            if (strcmp(reg, "N") == 0) {
+                snprintf(cs, SBX_CALLSIGN_MAX + 1, "N%u", 100u + (unsigned)sim_random(s, 900));
+                n = strlen(cs);
+                cs[n++] = letter(s);
+                cs[n++] = letter(s);
+                cs[n] = '\0';
+            } else {
+                copy_str(cs, SBX_CALLSIGN_MAX + 1, reg);
+                n = strlen(cs);
+                for (i = n; i < 5u; i++)
+                    cs[n++] = letter(s);
+                cs[n] = '\0';
+            }
+        }
+        if (callsign_ok(s, cs))
+            return 0;
+    }
+    return -1;
+}
+
+/* ---- types ------------------------------------------------------------------------------ */
+
+/* What a type needs of a runway to land and to take off again. */
+static double needs_ft(const sbx_type *t)
+{
+    double v = t->final_kt * KT, r = t->rotate_kt * KT * 1.06;
+    double land = v * 2.0 + v * v / (2.0 * 0.8 * t->brake * KT), off = r * r / (2.0 * t->roll_accel * KT) / 0.85;
+    return fmax(land + 400.0, off);
+}
+
+typedef struct {
+    char engine;
+    char weight;             /* 0: any */
+    double runway_ft;        /* 0: any */
+    double span_ft;          /* the widest, 0: any */
+} wish;
+
+static const sbx_type *pick_type(sbx_sim *s, const wish *w)
+{
+    size_t i, n = 0, pass;
+    uint32_t k;
+    for (pass = 0; pass < 2; pass++) { /* common ones, else any */
+        for (i = n = 0; i < sbx_type_count(); i++) {
+            const sbx_type *t = sbx_type_at(i);
+            n += t->engine == w->engine && (w->weight == 0 || t->weight == w->weight) && (pass == 1 || t->common) &&
+                 (w->runway_ft <= 0.0 || needs_ft(t) < w->runway_ft) && (w->span_ft <= 0.0 || t->span_ft <= w->span_ft);
+        }
+        if (n > 0)
+            break;
+    }
+    if (n == 0)
+        return NULL;
+    k = sim_random(s, (uint32_t)n);
+    for (i = 0; i < sbx_type_count(); i++) {
+        const sbx_type *t = sbx_type_at(i);
+        if (t->engine == w->engine && (w->weight == 0 || t->weight == w->weight) && (pass == 1 || t->common) &&
+            (w->runway_ft <= 0.0 || needs_ft(t) < w->runway_ft) && (w->span_ft <= 0.0 || t->span_ft <= w->span_ft) && k-- == 0)
+            return t;
+    }
+    return NULL;
+}
+
+/* ---- putting one there -------------------------------------------------------------------- */
+
+/* Who stands on that place, or taxis to it? */
+static const ac *stands_on(const sbx_sim *s, xy p, int park)
+{
+    size_t i;
+    for (i = 0; i < s->st.n; i++) {
+        const ac *c = &s->st.a[i];
+        if (c->dead || !c->pub.on_ground)
+            continue;
+        if (sbx_xy_dist(c->p, p) < STAND_FT || (park >= 0 && c->way != NULL && c->way->park == park))
+            return c;
+    }
+    return NULL;
+}
+
+static char weight_of(const sbx_acdef *d)
+{
+    const char *p = strchr(d->type, '/');
+    if (p == d->type + 1 && strchr("SMLH", upper(d->type[0])) != NULL && d->type[0] != '\0')
+        return upper(d->type[0]);
+    return 0;
+}
+
+static void first_line(void *ctx, const char *line)
+{
+    copy_str(ctx, 200, line);
+}
+
+int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t *id)
+{
+    char cs[SBX_CALLSIGN_MAX + 1], why[200];
+    ac *c;
+    double field = sim_field(s), hdg = to_true(s, d->heading), kt = d->speed_kt;
+    rwview rv;
+    size_t i;
+    err[0] = '\0';
+    copy_upper(cs, sizeof cs, d->callsign);
+    if (!callsign_ok(s, cs)) {
+        snprintf(err, cap, "%s: the callsign is taken, or not one.", cs);
+        return -1;
+    }
+    c = sim_new_ac(s);
+    if (c == NULL) {
+        snprintf(err, cap, "There are %u aircraft already, no more fit.", s->cfg.max_aircraft);
+        return -1;
+    }
+    *id = c->pub.id;
+    copy_str(c->pub.callsign, sizeof c->pub.callsign, cs);
+    ac_set_type(c, d->type, d->engine, weight_of(d));
+    c->pub.rules = d->rules != 0 ? upper(d->rules) : 'V';
+    copy_upper(c->pub.dep, sizeof c->pub.dep, d->dep);
+    copy_upper(c->pub.arr, sizeof c->pub.arr, d->arr);
+    c->pub.cruise_ft = d->cruise_ft;
+    copy_str(c->pub.route, sizeof c->pub.route, d->route);
+    copy_str(c->pub.remarks, sizeof c->pub.remarks, d->remarks);
+    c->pub.squawk = d->squawk;
+    c->pub.xpdr = upper(d->mode) == 'S' ? SBX_XPDR_STANDBY : SBX_XPDR_NORMAL;
+    if (!(kt >= 0.0))
+        kt = 0.0;
+    if (d->at == SBX_AT_PARKING || (d->alt_ft < field + 100.0 && kt < fmax(30.0, 0.7 * c->t->rotate_kt) && d->at == SBX_AT_POSITION)) {
+        /* on the ground */
+        c->pub.on_ground = 1;
+        ac_place(s, c, d->pos, field, hdg, 0.0);
+        c->at_park = sim_surface_at(s, c->p, STAND_FT, SBX_PARKING);
+        c->pub.st = SBX_ST_PARKED;
+        if (c->at_park >= 0) {
+            if (s->apt.s[c->at_park].have_heading)
+                c->pub.hdg = c->pub.track = sbx_norm360(s->apt.s[c->at_park].heading);
+        } else {
+            int on = sim_surface_at(s, c->p, 60.0, SBX_RUNWAY), end;
+            for (end = 0; on >= 0 && end < 2; end++)
+                if (rw_view(&s->g, on, end, &rv) == 0 && fabs(sbx_angle(c->pub.hdg, rv.course)) < 20.0 &&
+                    fabs(rw_w(&rv, c->p)) < 40.0 && rw_u(&rv, c->p) < 0.7 * rv.len) {
+                    /* on the runway, ready to go */
+                    c->surf = c->rw_surf = on;
+                    c->rw_end = end;
+                    c->pub.st = SBX_ST_POSITION;
+                }
+            if (c->pub.st == SBX_ST_PARKED && (on = sim_surface_at(s, c->p, 40.0, 0)) >= 0) {
+                c->surf = on;
+                c->pub.st = SBX_ST_HOLD;
+            }
+        }
+    } else {
+        double alt = d->alt_ft;
+        if (alt < field + 200.0 && d->at != SBX_AT_FINAL) {
+            snprintf(err, cap, "%s: %.0f ft is too low to fly, put at %.0f ft.", cs, alt, field + 500.0);
+            alt = field + 500.0;
+        }
+        kt = clampd(kt, fmax(c->t->min_kt, 1.0), sbx_type_max_kt(c->t, alt));
+        ac_place(s, c, d->pos, alt, hdg, kt);
+        c->hold_alt = alt;
+        c->pub.st = SBX_ST_FLYING;
+        fly_heading(c, hdg, 0);
+        if (d->at == SBX_AT_FINAL && rw_find(&s->g, d->at_name, &rv) == 0) {
+            /* exactly on the glide path, if it is near it */
+            double dtg = rv.thr - rw_u(&rv, c->p), h = glide_ft(dtg, aim_ft(&rv, c->t));
+            c->pub.hdg = c->pub.track = rv.course;
+            if (!d->have_speed)
+                c->pub.gs_kt = clampd(final_speed(c, dtg / NM_FT), fmax(c->t->min_kt, 1.0), sbx_type_max_kt(c->t, alt));
+            if (fabs(field + h - alt) < 150.0) {
+                c->pub.alt_ft = field + h;
+                c->pub.vs_fpm = -ac_fps(c) * 60.0 * tan(3.0 * RAD);
+            }
+            pattern_final_from(s, c, &rv);
+        }
+    }
+    ac_refresh(s, c);
+    for (i = 0; i < d->ncmd; i++) {
+        why[0] = '\0';
+        if (sbx_sim_command(s, *id, d->cmd[i], first_line, why) != 0 && err[0] == '\0')
+            snprintf(err, cap, "%s: \"%s\": %s", cs, d->cmd[i], why);
+    }
+    return 0;
+}
+
+/* The definition of a new aircraft as `add` files it. */
+static void plan_for(const sbx_sim *s, sbx_acdef *d, const sbx_type *t, char rules, int leaving)
+{
+    d->engine = t->engine;
+    d->rules = rules;
+    d->mode = 'N';
+    d->squawk = 1200;
+    copy_str(d->route, sizeof d->route, "DCT GPS");
+    copy_str(d->remarks, sizeof d->remarks, "Auto generated");
+    copy_str(leaving ? d->dep : d->arr, sizeof d->dep, s->apt.icao);
+    if (rules == 'V') {
+        copy_str(d->dep, sizeof d->dep, s->apt.icao);
+        copy_str(d->arr, sizeof d->arr, s->apt.icao);
+    }
+    d->cruise_ft = t->engine == 'J' ? 34000 : t->engine == 'T' ? 16000 : rules == 'I' ? 6000 : t->engine == 'H' ? 1500 : 3500;
+}
+
+/* The type as it is filed: "H/B763/L", as TWRTrainer does. */
+static void file_type(char *out, size_t cap, const sbx_type *t)
+{
+    snprintf(out, cap, "%s%s/%c", t->weight == 'H' ? "H/" : "", t->icao, t->equip != 0 ? t->equip : 'A');
+}
+
+/* ---- add -------------------------------------------------------------------------------------- */
+
+#define ADD_HELP1 "Missing parameters. Example: \"add i h j 4r 15\" or \"add v s p @b8\". " \
+                  "You can optionally add the type designator as the last parameter."
+#define ADD_HELP2 "Missing or too many parameters. Example: \"add i h j 4r 15\" or \"add v s p @b8\" or \"add v s p -270 10 2500\". " \
+                  "You can optionally add the type designator as the last parameter."
+
+static int add_no(char *text, size_t cap, const char *why)
+{
+    copy_str(text, cap, why);
+    return -1;
+}
+
+int gen_add(sbx_sim *s, const char *args, char *text, size_t cap)
+{
+    char w[8][32], err[200], airline[4];
+    size_t n = 0;
+    const char *p = args, *named = "";
+    char rules, weight, engine;
+    const sbx_type *t = NULL;
+    sbx_acdef d;
+    uint32_t id = 0;
+    int rc, stand = -1;
+    double nm = 0.0, bearing = 0.0, alt = 0.0;
+    wish wi;
+    enum { STAND, FINAL, RADIAL } form;
+    while (p[0] != '\0' && n < 8u)
+        p = next_word(p, w[n++], sizeof w[0]);
+    if (n < 4u)
+        return add_no(text, cap, ADD_HELP1);
+    if (n > 7u || p[0] != '\0')
+        return add_no(text, cap, ADD_HELP2);
+    rules = upper(w[0][0]);
+    weight = upper(w[1][0]);
+    engine = upper(w[2][0]);
+    if ((rules != 'V' && rules != 'I') || w[0][1] != '\0')
+        return add_no(text, cap, "Invalid flight rules. Must be V or I.");
+    if (strchr("SMLH", weight) == NULL || weight == '\0' || w[1][1] != '\0')
+        return add_no(text, cap, "Invalid weight class. Must be S, M, L or H.");
+    if (strchr("PTJH", engine) == NULL || engine == '\0' || w[2][1] != '\0')
+        return add_no(text, cap, "Invalid engine type. Must be P, T, J or H.");
+    if (!sbx_type_combination(weight, engine))
+        return add_no(text, cap, "Invalid combination of weight class and engine type.");
+    if (w[3][0] == '@') {
+        form = STAND;
+        if (n > 5u)
+            return add_no(text, cap, ADD_HELP2);
+        named = n == 5u ? w[4] : "";
+        stand = sbx_apt_find(&s->apt, SBX_PARKING, w[3] + 1, NULL);
+        if (stand < 0) {
+            snprintf(text, cap, "Parking space %s not found in airport file.", w[3] + 1);
+            return -1;
+        }
+    } else if (w[3][0] == '-') {
+        form = RADIAL;
+        if (n < 6u)
+            return add_no(text, cap, "Must be at least 6 parameters if specifying a radial. Example: \"add v s p -270 15 2500\".");
+        named = n == 7u ? w[6] : "";
+        if (word_num(w[3] + 1, 0.0, 360.0, &bearing) != 0)
+            return add_no(text, cap, "Invalid radial.");
+        if (word_num(w[4], 1.0, 500.0, &nm) != 0)
+            return add_no(text, cap, "Invalid distance. Must be between 1 and 500.");
+        if (word_num(w[5], -2000.0, 60000.0, &alt) != 0)
+            return add_no(text, cap, "Invalid altitude.");
+        if (alt < sim_field(s) + 200.0)
+            return add_no(text, cap, "Specified altitude is below field elevation.");
+    } else {
+        form = FINAL;
+        if (n == 4u)
+            return add_no(text, cap, "4th parameter must be a parking space if only specifying 4 parameters.");
+        if (n > 6u)
+            return add_no(text, cap, ADD_HELP2);
+        named = n == 6u ? w[5] : "";
+        if (sbx_apt_find(&s->apt, SBX_RUNWAY, w[3], NULL) < 0)
+            return add_no(text, cap, "Runway not found in airport file.");
+        if (word_num(w[4], 1.0, 500.0, &nm) != 0)
+            return add_no(text, cap, "Invalid distance. Must be between 1 and 500.");
+    }
+    memset(&wi, 0, sizeof wi);
+    wi.engine = engine;
+    wi.weight = weight;
+    if (named[0] != '\0') {
+        if (strlen(named) > SBX_TYPE_MAX)
+            return add_no(text, cap, "Invalid aircraft type.");
+        t = sbx_type_like(named, engine, weight);
+    } else
+        t = pick_type(s, &wi);
+    if (t == NULL)
+        return add_no(text, cap, "Invalid combination of weight class and engine type.");
+    if (stand >= 0) {
+        const ac *o = stands_on(s, s->g.p[s->g.first[stand]], stand);
+        if (o != NULL) {
+            snprintf(text, cap, "Parking space %s is taken by %s.", s->apt.s[stand].name, o->pub.callsign);
+            return -1;
+        }
+    }
+    sbx_acdef_init(&d);
+    plan_for(s, &d, t, rules, form == STAND);
+    if (named[0] != '\0')
+        copy_upper(d.type, sizeof d.type, named);
+    else
+        file_type(d.type, sizeof d.type, t);
+    if (form == STAND)
+        rc = sbx_place_parking(&d, &s->apt, w[3] + 1, err, sizeof err);
+    else if (form == FINAL)
+        rc = sbx_place_final(&d, &s->apt, w[3], nm, err, sizeof err);
+    else
+        rc = sbx_place_radial(&d, &s->apt, bearing, nm, alt, err, sizeof err);
+    airline_for(s, rules, engine, airline);
+    if (rc == 0 && new_callsign(s, airline, d.callsign) != 0) {
+        copy_str(err, sizeof err, "Too many tries to get unique callsign. Giving up.");
+        rc = -1;
+    }
+    if (rc == 0)
+        rc = gen_from_def(s, &d, err, sizeof err, &id);
+    if (rc == 0) {
+        const ac *c = sim_get(s, id);
+        snprintf(text, cap, "Aircraft added: %s, type %s%s%s", c->pub.callsign, c->pub.type, err[0] != '\0' ? ". " : "", err);
+    } else
+        copy_str(text, cap, err);
+    sbx_acdef_free(&d);
+    return rc;
+}
+
+/* ---- streams ------------------------------------------------------------------------------------- */
+
+static int mix_ok(const char *mix)
+{
+    size_t i;
+    for (i = 0; mix[i] != '\0'; i++)
+        if (strchr("JTPH", upper(mix[i])) == NULL)
+            return 0;
+    return 1;
+}
+
+/* Seconds from that far out to the threshold. */
+static double seconds_to_go(const sbx_type *t, double nm)
+{
+    ac c;
+    double x, sum = 0.0;
+    memset(&c, 0, sizeof c);
+    c.t = t;
+    for (x = 0.0; x < nm; x += 0.25)
+        sum += 0.25 * 3600.0 / fmax(final_speed(&c, x + 0.125), 30.0);
+    return sum;
+}
+
+typedef struct {
+    char list[200];
+    unsigned n;
+} names;
+
+static void add_name(names *l, const char *cs)
+{
+    size_t n = strlen(l->list);
+    if (l->n < 12u)
+        snprintf(l->list + n, sizeof l->list - n, "%s%s", l->n > 0 ? ", " : "", cs);
+    else if (l->n == 12u)
+        snprintf(l->list + n, sizeof l->list - n, ", ...");
+    l->n++;
+}
+
+int gen_arrivals(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
+{
+    char w[5][32], text[400], err[200];
+    size_t n = 0, i;
+    const char *p = args, *mix = "";
+    rwview rv;
+    int count, k, given = 0;
+    double gap = 5.0, last_nm = 0.0, last_s = 0.0, first = 0.0, len;
+    names l;
+#define SAY(t) (out != NULL ? out(ctx, (t)) : (void)0)
+    memset(&l, 0, sizeof l);
+    memset(w, 0, sizeof w);
+    while (p[0] != '\0' && n < 5u)
+        p = next_word(p, w[n++], sizeof w[0]);
+    if (n < 2u || n > 4u) {
+        SAY("Which runway, and how many? Example: \"arrivals 28r 6 5 jjt\"");
+        return -1;
+    }
+    if (rw_find(&s->g, w[0], &rv) != 0) {
+        SAY("Runway not found in airport file.");
+        return -1;
+    }
+    if (slice_to_int(slice_cstr(w[1]), 1, GEN_MAX, &count) != 0) {
+        SAY("How many? 1 to 50.");
+        return -1;
+    }
+    for (i = 2; i < n; i++) {
+        double nm;
+        if (word_num(w[i], 2.0, 50.0, &nm) == 0 && !given) {
+            gap = nm;
+            given = 1;
+        } else if (w[i][0] != '\0' && mix_ok(w[i])) {
+            mix = w[i];
+        } else {
+            SAY("Miles between them are 2 to 50, the mix is of the letters j, t, p and h.");
+            return -1;
+        }
+    }
+    len = rv.len - rv.thr;
+    if (mix[0] == '\0')
+        mix = len > 6000.0 ? "jjjt" : len > 4000.0 ? "ttp" : "p";
+    /* behind those who are on their way to it already */
+    for (i = 0; i < s->st.n; i++) {
+        const ac *c = &s->st.a[i];
+        double nm;
+        if (c->dead || c->pub.on_ground || c->rw_surf != rv.surf || c->rw_end != rv.end || !(c->nav == NAV_LEG || c->nav == NAV_PATH))
+            continue;
+        nm = (rv.thr - rw_u(&rv, c->p)) / NM_FT;
+        if (nm < 0.0)
+            continue;
+        last_nm = fmax(last_nm, nm);
+        last_s = fmax(last_s, seconds_to_go(c->t, nm));
+    }
+    for (k = 0; k < count; k++) {
+        size_t m = strlen(mix);
+        sbx_acdef d;
+        const sbx_type *t;
+        char airline[4], rules;
+        wish wi;
+        uint32_t id;
+        double nm, behind;
+        int rc;
+        memset(&wi, 0, sizeof wi);
+        wi.engine = upper(mix[sim_random(s, (uint32_t)m)]);
+        wi.runway_ft = len;
+        t = pick_type(s, &wi);
+        if (t == NULL) {
+            copy_str(err, sizeof err, "No aircraft of that kind can land on this runway.");
+            break;
+        }
+        behind = gap * 3600.0 / t->final_kt;
+        nm = fmax(t->engine == 'J' ? 6.0 : t->engine == 'T' ? 5.0 : 3.0, last_nm > 0.0 ? last_nm + gap : 0.0);
+        while (last_nm > 0.0 && nm < 200.0 && seconds_to_go(t, nm) < last_s + behind)
+            nm += 0.25;
+        if (nm >= 200.0) {
+            copy_str(err, sizeof err, "The next would be more than 200 miles away.");
+            break;
+        }
+        rules = t->engine == 'J' || t->engine == 'T' ? 'I' : 'V';
+        airline_for(s, rules, t->engine, airline);
+        sbx_acdef_init(&d);
+        plan_for(s, &d, t, rules, 0);
+        file_type(d.type, sizeof d.type, t);
+        rc = sbx_place_final(&d, &s->apt, w[0], nm, err, sizeof err);
+        if (rc == 0 && new_callsign(s, airline, d.callsign) != 0) {
+            copy_str(err, sizeof err, "Too many tries to get unique callsign. Giving up.");
+            rc = -1;
+        }
+        if (rc == 0)
+            rc = gen_from_def(s, &d, err, sizeof err, &id);
+        if (rc == 0)
+            add_name(&l, d.callsign);
+        sbx_acdef_free(&d);
+        if (rc != 0)
+            break;
+        if (first <= 0.0)
+            first = nm;
+        last_nm = nm;
+        last_s = seconds_to_go(t, nm);
+    }
+    if (l.n == 0) {
+        SAY(err);
+        return -1;
+    }
+    snprintf(text, sizeof text, "%u arrival%s for %s, %.0f to %.0f miles out: %s", l.n, l.n == 1u ? "" : "s", w[0], first, last_nm, l.list);
+    SAY(text);
+    if ((int)l.n < count)
+        SAY(err);
+    return 0;
+}
+
+/* What a stand is for: said, or guessed from its name. */
+static int stand_use(const sbx_surface *p)
+{
+    static const struct {
+        const char *in;
+        int use;
+    } hint[] = {{"CARGO", SBX_USE_CARGO}, {"FREIGHT", SBX_USE_CARGO}, {"HELI", SBX_USE_HELICOPTER}, {"FIRE", SBX_USE_HELICOPTER},
+                {"MIL", SBX_USE_MILITARY}, {"GA", SBX_USE_GA},        {"FBO", SBX_USE_GA}};
+    char up[SBX_NAME_MAX + 1];
+    size_t i;
+    if (p->use != 0)
+        return p->use;
+    copy_upper(up, sizeof up, p->name);
+    for (i = 0; i < sizeof hint / sizeof hint[0]; i++)
+        if (strncmp(up, hint[i].in, strlen(hint[i].in)) == 0)
+            return hint[i].use;
+    return 0;
+}
+
+static int has_airline(const char *list, const char *airline)
+{
+    const char *p = airline[0] != '\0' ? strstr(list, airline) : NULL;
+    return p != NULL && (p == list || p[-1] == ',' || p[-1] == ' ');
+}
+
+/* How well it suits: < 0 not at all. */
+static int stand_suits(const sbx_sim *s, int at, const sbx_type *t, const char *airline)
+{
+    const sbx_surface *p = &s->apt.s[at];
+    int use = stand_use(p), score = 10;
+    xy q = s->g.p[s->g.first[at]];
+    size_t i;
+    if (p->size != 0 && sbx_type_size(t) > upper(p->size))
+        return -1;
+    if (use == SBX_USE_HELICOPTER && t->engine != 'H')
+        return -1;
+    if (use == SBX_USE_MILITARY)
+        score -= 8;
+    if (use == SBX_USE_GA)
+        score += t->weight == 'S' && airline[0] == '\0' ? 6 : t->weight == 'S' || t->weight == 'M' ? 0 : -20;
+    if (use == SBX_USE_CARGO)
+        score -= 5;
+    if (use == SBX_USE_HELICOPTER)
+        score += 10;
+    if (use == SBX_USE_AIRLINE)
+        score += airline[0] != '\0' ? 6 : -8;
+    if (p->airlines[0] != '\0')
+        score += has_airline(p->airlines, airline) ? 12 : -6;
+    if (score < 0)
+        return -1;
+    for (i = 0; i < s->st.n; i++) { /* wing to wing with those beside it */
+        const ac *c = &s->st.a[i];
+        if (!c->dead && c->pub.on_ground && c->way == NULL &&
+            sbx_xy_dist(c->p, q) < fmax(STAND_FT, 0.5 * (c->t->span_ft + t->span_ft) + 5.0))
+            return -1;
+        if (!c->dead && c->way != NULL && c->way->park == at)
+            return -1;
+    }
+    for (i = 0; i < s->st.nw; i++) /* someone in the scenario comes here later */
+        if (s->st.w[i].def->d.at == SBX_AT_PARKING && sbx_apt_find(&s->apt, SBX_PARKING, s->st.w[i].def->d.at_name, NULL) == at)
+            return -1;
+    return score;
+}
+
+int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
+{
+    char w[3][32], text[400], err[200];
+    size_t n = 0, i;
+    const char *p = args, *mix = "";
+    int count, k, any = 0;
+    double longest = 0.0;
+    names l;
+    memset(&l, 0, sizeof l);
+    memset(w, 0, sizeof w);
+    copy_str(err, sizeof err, "There is no free stand that fits.");
+    while (p[0] != '\0' && n < 3u)
+        p = next_word(p, w[n++], sizeof w[0]);
+    if (n < 1u || n > 2u || slice_to_int(slice_cstr(w[0]), 1, GEN_MAX, &count) != 0) {
+        SAY("How many? 1 to 50. Example: \"departures 8 jjjt\"");
+        return -1;
+    }
+    if (n == 2u) {
+        mix = w[1];
+        if (!mix_ok(mix)) {
+            SAY("The mix is of the letters j, t, p and h.");
+            return -1;
+        }
+    }
+    for (i = 0; i < s->g.nrw; i++)
+        longest = fmax(longest, s->g.rw[i].len);
+    for (i = 0; i < s->apt.ns; i++)
+        any += s->apt.s[i].kind == SBX_PARKING;
+    if (any == 0) {
+        SAY("The airport has no parking spaces.");
+        return -1;
+    }
+    if (mix[0] == '\0')
+        mix = longest > 6000.0 ? "jjjt" : longest > 4000.0 ? "ttp" : "p";
+    for (k = 0; k < count; k++) {
+        int tries, done = 0, rc = 0;
+        for (tries = 0; tries < 12 && !done; tries++) {
+            wish wi;
+            const sbx_type *t;
+            char airline[4], rules;
+            int best = -1, same = 0, at = -1;
+            sbx_acdef d;
+            uint32_t id;
+            memset(&wi, 0, sizeof wi);
+            wi.engine = upper(mix[sim_random(s, (uint32_t)strlen(mix))]);
+            wi.runway_ft = longest;
+            wi.span_ft = tries > 6 ? 120.0 : 0.0; /* smaller ones, if there is little room */
+            t = pick_type(s, &wi);
+            if (t == NULL)
+                continue;
+            rules = t->engine == 'J' || t->engine == 'T' ? 'I' : 'V';
+            airline_for(s, rules, t->engine, airline);
+            for (i = 0; i < s->apt.ns; i++) {
+                int q;
+                if (s->apt.s[i].kind != SBX_PARKING)
+                    continue;
+                q = stand_suits(s, (int)i, t, airline);
+                if (q < 0 || q < best)
+                    continue;
+                same = q > best ? 1 : same + 1; /* one of the best, any of them */
+                best = q;
+                if (sim_random(s, (uint32_t)same) == 0)
+                    at = (int)i;
+            }
+            if (at < 0)
+                continue;
+            sbx_acdef_init(&d);
+            plan_for(s, &d, t, rules, 1);
+            file_type(d.type, sizeof d.type, t);
+            rc = sbx_place_parking(&d, &s->apt, s->apt.s[at].name, err, sizeof err);
+            if (rc == 0 && new_callsign(s, airline, d.callsign) != 0) {
+                copy_str(err, sizeof err, "Too many tries to get unique callsign. Giving up.");
+                rc = -1;
+            }
+            if (rc == 0)
+                rc = gen_from_def(s, &d, err, sizeof err, &id);
+            if (rc == 0) {
+                char one[48];
+                snprintf(one, sizeof one, "%s at %s", d.callsign, s->apt.s[at].name);
+                add_name(&l, one);
+                copy_str(err, sizeof err, "There is no other free stand that fits.");
+            }
+            sbx_acdef_free(&d);
+            done = 1;
+        }
+        if (!done || rc != 0)
+            break;
+    }
+    if (l.n == 0) {
+        SAY(err);
+        return -1;
+    }
+    snprintf(text, sizeof text, "%u aircraft: %s", l.n, l.list);
+    SAY(text);
+    if ((int)l.n < count)
+        SAY(err);
+    return 0;
+#undef SAY
+}
+
+/* ---- scenarios -------------------------------------------------------------------------------------- */
+
+void gen_waiting(sbx_sim *s)
+{
+    size_t i = 0, end = s->st.nw;
+    while (i < end) {
+        waiting w = s->st.w[i];
+        char err[300];
+        uint32_t id = 0;
+        const sbx_acdef *d = &w.def->d;
+        if (w.at_ms > s->st.ms) {
+            i++;
+            continue;
+        }
+        if (d->at == SBX_AT_PARKING || d->speed_kt < 1.0) {
+            const ac *o = stands_on(s, sbx_to_xy(&s->g.pl, d->pos), -1);
+            if (o != NULL) { /* later, then */
+                s->st.w[i].at_ms = s->st.ms + 10000u;
+                if (!w.told)
+                    sim_say(s, SBX_SAY_NOTICE, NULL, "%s waits: %s is on its place.", d->callsign, o->pub.callsign);
+                s->st.w[i].told = 1;
+                i++;
+                continue;
+            }
+        }
+        memmove(&s->st.w[i], &s->st.w[i + 1u], (s->st.nw - i - 1u) * sizeof *s->st.w);
+        s->st.nw--;
+        end--;
+        if (gen_from_def(s, d, err, sizeof err, &id) != 0) {
+            sim_say(s, SBX_SAY_NOTICE, NULL, "%s", err);
+        } else {
+            sim_say(s, SBX_SAY_NOTICE, sim_get(s, id), "Joined.");
+            if (err[0] != '\0')
+                sim_say(s, SBX_SAY_NOTICE, sim_get(s, id), "%s", err);
+        }
+        waitdef_drop(w.def);
+        if (end > s->st.nw)
+            end = s->st.nw;
+    }
+}
+
+int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
+{
+    sbx_air a;
+    size_t i;
+    int added = 0;
+    if (!s->have_apt) {
+        sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "No airport loaded.");
+        return 0;
+    }
+    if (sbx_air_copy(&a, air) != 0) {
+        sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "Out of memory.");
+        return 0;
+    }
+    s->st.paused = 1;
+    sbx_air_resolve(&a, &s->apt, issues);
+    s->depth++;
+    for (i = 0; i < a.n; i++) {
+        const sbx_acdef *d = &a.e[i].ac;
+        char err[300];
+        uint32_t id;
+        if (!a.e[i].is_ac || !d->resolved)
+            continue;
+        if (d->delay_s > 0) {
+            waitdef *q = calloc(1, sizeof *q);
+            if (q == NULL || sbx_acdef_copy(&q->d, d) != 0) {
+                free(q);
+                sbx_issue_add(issues, SBX_ERROR, a.e[i].line, (int)i, -1, "Out of memory.");
+                break;
+            }
+            q->refs = 1;
+            if (sim_wait_for(s, q, s->st.ms + (uint32_t)d->delay_s * 1000u) != 0) {
+                sbx_issue_add(issues, SBX_ERROR, a.e[i].line, (int)i, -1, "Too many aircraft are waiting.");
+                break;
+            }
+            added++;
+            continue;
+        }
+        if (gen_from_def(s, d, err, sizeof err, &id) != 0) {
+            sbx_issue_add(issues, SBX_ERROR, a.e[i].line, (int)i, -1, "%s", err);
+            continue;
+        }
+        if (err[0] != '\0')
+            sbx_issue_add(issues, SBX_WARN, a.e[i].line, (int)i, -1, "%s", err);
+        added++;
+    }
+    s->depth--;
+    sim_remove_dead(s);
+    sbx_air_free(&a);
+    s->st.paused = 1; /* whatever a first command said */
+    return added;
+}
+
+int sbx_sim_to_scenario(const sbx_sim *s, sbx_air *out)
+{
+    size_t i;
+    sbx_acdef d;
+    sbx_air_init(out);
+    copy_str(out->airport, sizeof out->airport, s->have_apt ? s->apt.icao : "");
+    copy_str(out->title, sizeof out->title, s->have_apt ? s->apt.icao : "");
+    for (i = 0; i < s->st.n; i++) {
+        const ac *c = &s->st.a[i];
+        int rc;
+        sbx_acdef_init(&d);
+        copy_str(d.callsign, sizeof d.callsign, c->pub.callsign);
+        copy_str(d.type, sizeof d.type, c->pub.type);
+        d.engine = c->pub.engine;
+        d.rules = c->pub.rules;
+        copy_str(d.dep, sizeof d.dep, c->pub.dep);
+        copy_str(d.arr, sizeof d.arr, c->pub.arr);
+        d.cruise_ft = c->pub.cruise_ft;
+        copy_str(d.route, sizeof d.route, c->pub.route);
+        copy_str(d.remarks, sizeof d.remarks, c->pub.remarks);
+        d.squawk = c->pub.squawk;
+        d.mode = c->pub.xpdr == SBX_XPDR_STANDBY ? 'S' : 'N';
+        d.pos = c->pub.pos;
+        d.alt_ft = floor(c->pub.alt_ft + 0.5);
+        d.speed_kt = floor(c->pub.gs_kt + 0.5);
+        d.heading = floor(to_mag(s, c->pub.hdg) + 0.5);
+        if (d.heading < 1.0 || d.heading > 360.0)
+            d.heading = 360.0;
+        d.have_alt = d.have_speed = d.resolved = 1;
+        if (c->pub.on_ground && c->at_park >= 0) {
+            d.at = SBX_AT_PARKING;
+            copy_str(d.at_name, sizeof d.at_name, s->apt.s[c->at_park].name);
+        }
+        rc = sbx_air_insert(out, out->n, &d);
+        sbx_acdef_free(&d);
+        if (rc != 0)
+            goto fail;
+    }
+    for (i = 0; i < s->st.nw; i++) {
+        int rc;
+        if (sbx_acdef_copy(&d, &s->st.w[i].def->d) != 0)
+            goto fail;
+        d.delay_s = s->st.w[i].at_ms > s->st.ms ? (int)((s->st.w[i].at_ms - s->st.ms + 999u) / 1000u) : 1;
+        rc = sbx_air_insert(out, out->n, &d);
+        sbx_acdef_free(&d);
+        if (rc != 0)
+            goto fail;
+    }
+    return 0;
+fail:
+    sbx_air_free(out);
+    sbx_air_init(out);
+    return -1;
+}
