@@ -198,7 +198,7 @@ int json_parse_at(slice in, json_tok *toks, int cap, size_t *bad)
     parser ps;
     int ok;
     ps.p = in.p;
-    ps.end = in.p + in.n;
+    ps.end = in.n > 0 ? in.p + in.n : in.p; /* p may be NULL then */
     ps.toks = toks;
     ps.cap = cap;
     ps.n = 0;
