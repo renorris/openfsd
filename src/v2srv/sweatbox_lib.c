@@ -8,7 +8,8 @@
  *   sweatbox.file.SLOT          about one file: fields between tabs; "" free
  *   sweatbox.data.SLOT.PART     its bytes, at most SB_CHUNK each
  *   sweatbox.run.EDGE.N         a session put away at a stop
- *   sweatbox.rund.EDGE.N.PART   its bytes; those of N are under N or N + RUN_SLOTS
+ *   sweatbox.rund.EDGE.N.PART   its bytes, or
+ *   sweatbox.rune.EDGE.N.PART   there: the row says where
  *
  * The table has no way to delete a row, so files are in numbered slots and not
  * under their names: a deleted one leaves empty rows that the next one takes,
@@ -37,12 +38,13 @@
 #define DATA_KEY "sweatbox.data."
 #define RUN_KEY "sweatbox.run."
 #define RUND_KEY "sweatbox.rund."
+#define RUNE_KEY "sweatbox.rune."
 #define ENABLED_KEY "sweatbox.enabled"
 #define RATING_KEY "sweatbox.min_rating"
 #define HOME_FLIGHTS 500u /* of a scenario that are looked at to find its airport */
 #define MAX_FILES_SHARE 4u   /* of the slots, one account has a quarter at most */
 #define RUN_MAX (4u * 1024u * 1024u) /* a session put away */
-#define RUN_SLOTS 50u /* rows for them: three times as many as can run, for those that cannot be brought back */
+#define RUN_SLOTS 100u /* rows for them: more than can run, for those that cannot be brought back */
 #define INDEX_AGAIN_MS 3000u
 
 enum { J_INDEX = 1, J_READ, J_CHECK, J_WRITE, J_REMOVE, J_CONFIG, J_PUT_AWAY, J_BRING_BACK, J_FORGET };
@@ -674,7 +676,7 @@ static void run_key(char *key, size_t cap, unsigned edge, unsigned slot)
 
 static void run_bytes(char *key, size_t cap, unsigned edge, unsigned slot, unsigned area)
 {
-    data_prefix(key, cap, RUND_KEY, edge, 1, slot + (area - 1u) * RUN_SLOTS);
+    data_prefix(key, cap, area == 1 ? RUND_KEY : RUNE_KEY, edge, 1, slot);
 }
 
 static void on_kept(void *ctx, const char *key, const char *value)

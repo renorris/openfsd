@@ -2102,7 +2102,7 @@ static void test_kept(void)
     w_stop(w);
     T_ASSERT(kept_row(w, 0) && kept_row(w, 1) && kept_row(w, 2) && !kept_row(w, 3));
     T_EQ_INT(store_config_get(w->db, "sweatbox.run.00001.00", was, sizeof was), 0);
-    snprintf(now, sizeof now, "sweatbox.rund.00001.%02d.0000", was[0] == '2' ? 50 : 0);
+    snprintf(now, sizeof now, "sweatbox.run%c.00001.00.0000", was[0] == '2' ? 'e' : 'd');
     T_EQ_INT(store_config_set(w->db, now, "{\"format\": 1}"), 0); /* the first is damaged */
     w->cfg.sweatbox_sessions = 1;
     w_server(w);
@@ -2124,11 +2124,24 @@ static void test_kept(void)
     T_ASSERT(!kept_row(w, 1) && kept_row(w, 0) && kept_row(w, 2));
     n = 0;
     T_EQ_INT(store_config_prefix(w->db, "sweatbox.rund.00001.01.", count_rows, &n), 0);
-    T_EQ_INT(store_config_prefix(w->db, "sweatbox.rund.00001.51.", count_rows, &n), 0);
+    T_EQ_INT(store_config_prefix(w->db, "sweatbox.rune.00001.01.", count_rows, &n), 0);
     T_EQ_INT(n, 0);
     T_EQ_INT(cmd(w, ins, "open fourth; airport EIDW Dublin"), V2_SBX_R_OK);
     restart(w);
     T_ASSERT(sessions(w, 2) && kept_row(w, 1) && !kept_row(w, 3));
+
+    T_CASE("sweatbox kept: as many as may run, and a damaged one besides");
+    w->cfg.sweatbox_sessions = V2SRV_SBX_MAX_SESSIONS;
+    restart(w);
+    adm = w_client(w, CID_ADMIN, "ADM3", V2_ROLE_ATC, 12, 1);
+    run(w, 1000);
+    for (i = 2; i < (int)V2SRV_SBX_MAX_SESSIONS; i++) {
+        T_EQ_INT(cmd(w, adm, "open; airport EIDW Dublin"), V2_SBX_R_OK);
+        run(w, 100);
+    }
+    T_EQ_INT((long long)w->v->sbx->nss, V2SRV_SBX_MAX_SESSIONS);
+    restart(w);
+    T_ASSERT(sessions(w, V2SRV_SBX_MAX_SESSIONS) && kept_row(w, 0) && kept_row(w, (int)V2SRV_SBX_MAX_SESSIONS));
     w_free(w);
 }
 
