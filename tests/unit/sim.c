@@ -177,10 +177,16 @@ void sim_transmit(sim *s, sim_node *from, const tp_addr *dst, const uint8_t *p, 
 {
     const sim_link *l = &from->out;
     uint64_t depart = s->now;
+    tp_addr src = from->addr, to = *dst;
     from->sent_pkts++;
     from->sent_bytes += n;
+    if (s->nat_out != NULL && !s->nat_out(s->nat_ud, from, dst, &src)) {
+        s->dropped++;
+        return;
+    }
+    src.via = to.via = 0;
     if (s->tap)
-        s->tap(s->tap_ud, from, &from->addr, dst, p, n, 0);
+        s->tap(s->tap_ud, from, &src, &to, p, n, 0);
     if (l->down || (l->loss > 0 && sim_uniform(s) < l->loss)) {
         s->dropped++;
         return;
@@ -197,9 +203,9 @@ void sim_transmit(sim *s, sim_node *from, const tp_addr *dst, const uint8_t *p, 
         from->link_free_at += (uint64_t)n * 1000000u / l->bw;
         depart = from->link_free_at;
     }
-    schedule(s, &from->addr, dst, p, n, depart + jitter(s, l));
+    schedule(s, &src, &to, p, n, depart + jitter(s, l));
     if (l->dup > 0 && sim_uniform(s) < l->dup)
-        schedule(s, &from->addr, dst, p, n, depart + jitter(s, l));
+        schedule(s, &src, &to, p, n, depart + jitter(s, l));
 }
 
 static sim_node *node_at(sim *s, const tp_addr *a)
@@ -273,14 +279,17 @@ int sim_run(sim *s, uint64_t t_end, int (*stop)(void *), void *ud)
         s->now = next;
         while (s->ninflight && ((sim_pkt *)s->inflight)[0].at <= s->now) {
             sim_pkt pk = heap_pop(s);
-            sim_node *dst = node_at(s, &pk.dst);
+            uint16_t via = 0;
+            sim_node *dst = s->nat_in != NULL ? s->nat_in(s->nat_ud, &pk.src, &pk.dst, pk.p, pk.len, &via)
+                                              : node_at(s, &pk.dst);
             if (dst != NULL && dst->stall_until > s->now) {
                 pk.at = dst->stall_until;
                 heap_push(s, pk);
                 continue;
             }
+            pk.src.via = via;
             if (dst != NULL && !dst->in_down && dst->ep != NULL &&
-                (s->pass == NULL || s->pass(s->pass_ud, dst, &pk.src, &pk.dst))) {
+                (s->pass == NULL || s->pass(s->pass_ud, dst, &pk.src, &pk.dst, pk.p, pk.len))) {
                 if (s->tap)
                     s->tap(s->tap_ud, dst, &pk.src, &pk.dst, pk.p, pk.len, 1);
                 dst->recv_pkts++;

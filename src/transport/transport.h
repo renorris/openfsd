@@ -53,8 +53,13 @@ typedef struct {
     uint8_t family; /* 4 or 6 */
     uint8_t ip[16]; /* IPv4 in the first 4 bytes, rest zero */
     uint16_t port;
+    uint16_t via;   /* our own socket the address is reached through: 0 the endpoint's, else one of
+                       the owner's more sockets (tp_driver_sock_add; peer to peer opens some). The
+                       same remote address through two sockets is two paths: behind a NAT each
+                       socket has a public port of its own */
 } tp_addr;
 
+/* The same remote address through the same socket. */
 int tp_addr_eq(const tp_addr *a, const tp_addr *b);
 
 /* A server a client may connect to: address and pinned static public key. */
@@ -225,6 +230,14 @@ void tp_endpoint_get_stats(const tp_endpoint *ep, tp_endpoint_stats *st);
 /* The `now` of the latest call into the endpoint (event handlers use it:
  * events carry no time of their own). */
 uint64_t tp_endpoint_now(const tp_endpoint *ep);
+/* Send a small datagram (<= TP_MAX_RAW) that belongs to no connection: one
+ * that only opens a NAT for a peer. It goes out before any packet. 0, or -1
+ * (too long, or TP_RAW_QUEUE wait already: try later). */
+#define TP_MAX_RAW 96u
+#define TP_RAW_QUEUE 64u
+int tp_endpoint_send_raw(tp_endpoint *ep, const tp_addr *to, const void *data, size_t len);
+/* How many more tp_endpoint_send_raw takes now. */
+size_t tp_endpoint_raw_room(const tp_endpoint *ep);
 
 /* Client role: open a connection to servers[0], failing over in order. The
  * hello payload (<= TP_MAX_HELLO) and resume token (<= TP_MAX_RESUME, may be
@@ -242,6 +255,10 @@ int tp_conn_set_servers(tp_conn *c, const tp_peer *servers, size_t nservers);
 /* Client role: move to the next server now, as on silence (a draining
  * server asked its clients to migrate). TP_EV_FAILOVER follows. */
 void tp_conn_migrate(tp_conn *c, uint64_t now);
+/* Client role, still in its handshake: send the INITIAL again now and start
+ * its retransmission over at the fast rate. For a caller that has just learned
+ * that the way is open (a peer's datagram came through both NATs). */
+void tp_conn_kick(tp_conn *c, uint64_t now);
 
 /* ---- connection -------------------------------------------------------------- */
 

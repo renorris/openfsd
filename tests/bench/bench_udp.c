@@ -160,7 +160,7 @@ static double thread_cpu_s(void)
 
 /* ---- in memory ------------------------------------------------------------ */
 
-static const tp_addr SRV = {4, {127, 0, 0, 1}, 1}, CLI = {4, {127, 0, 0, 2}, 2};
+static const tp_addr SRV = {4, {127, 0, 0, 1}, 1, 0}, CLI = {4, {127, 0, 0, 2}, 2, 0};
 
 static uint8_t chunk_pkt[CHUNK][V2_MAX_PACKET];
 static size_t chunk_len[CHUNK];

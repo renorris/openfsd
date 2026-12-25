@@ -1352,9 +1352,11 @@ static int cut_pair(const tp_addr *src, const tp_addr *dst, const tp_addr *a, co
     return a != NULL && ((tp_addr_eq(src, a) && tp_addr_eq(dst, b)) || (tp_addr_eq(src, b) && tp_addr_eq(dst, a)));
 }
 
-static int cut_pass(void *ud, const sim_node *to, const tp_addr *src, const tp_addr *dst)
+static int cut_pass(void *ud, const sim_node *to, const tp_addr *src, const tp_addr *dst, const uint8_t *p, size_t n)
 {
     (void)ud;
+    (void)p;
+    (void)n;
     (void)to;
     return !cut_pair(src, dst, g_cut_a, g_cut_b) && !cut_pair(src, dst, g_cut_c, g_cut_d);
 }

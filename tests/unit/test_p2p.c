@@ -236,7 +236,7 @@ struct ph {
     int ncl;
     long long unix_ms;
     int block_direct;   /* drop every packet between two clients */
-    int admit_filter;   /* apply v2c_admit at clients (what v2c_attach does) */
+    int admit_filter;   /* apply v2c_filter at clients (what v2c_attach does) */
     int dev_mode;       /* next h_client: 0 a device key, 1 none, 2 log in with it */
     tapped *tap;
     size_t ntap, captap;
@@ -310,16 +310,16 @@ static pcl *by_node(ph *h, const tp_addr *a)
     return NULL;
 }
 
-static int p_pass(void *ud, const sim_node *to, const tp_addr *src, const tp_addr *dst)
+static int p_pass(void *ud, const sim_node *to, const tp_addr *src, const tp_addr *dst, const uint8_t *p, size_t n)
 {
     ph *h = ud;
     pcl *from = by_node(h, src), *t = by_node(h, dst);
-    (void)to;
     if (from != NULL && t != NULL) {
         if (h->block_direct)
             return 0;
     }
-    if (t != NULL && h->admit_filter && t->c != NULL && !v2c_admit(t->c, src)) {
+    if (t != NULL && h->admit_filter && t->c != NULL &&
+        !v2c_filter(t->c, sim_node_now(to), src, p, n)) {
         h->admitted_drops++;
         return 0;
     }

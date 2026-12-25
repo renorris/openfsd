@@ -63,10 +63,17 @@ struct sim {
     uint64_t seq;
     sim_tap_fn tap;
     void *tap_ud;
-    /* Optional: 0 drops a packet at delivery (firewalls, NATs, a client's
-     * address filter). */
-    int (*pass)(void *ud, const sim_node *to, const tp_addr *src, const tp_addr *dst);
+    /* Optional: 0 drops a packet at delivery (firewalls, a client's address
+     * filter). */
+    int (*pass)(void *ud, const sim_node *to, const tp_addr *src, const tp_addr *dst, const uint8_t *p, size_t n);
     void *pass_ud;
+    /* Optional: NATs, and nodes with several sockets (tp_addr.via).
+     * nat_out: the address a packet of n's to dst comes from outside
+     * (dst->via: n's socket). 0 drops it.
+     * nat_in: who gets a packet for dst, and on which socket. NULL: nobody. */
+    int (*nat_out)(void *ud, sim_node *n, const tp_addr *dst, tp_addr *src);
+    sim_node *(*nat_in)(void *ud, const tp_addr *src, const tp_addr *dst, const uint8_t *p, size_t n, uint16_t *via);
+    void *nat_ud;
     uint64_t delivered, dropped;
 };
 

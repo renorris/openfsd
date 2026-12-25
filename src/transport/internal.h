@@ -285,8 +285,8 @@ struct tp_conn {
 /* ---- endpoint ------------------------------------------------------------------ */
 
 #define TP_RETIRED 4096u /* ephemerals of ended connections, for INITIAL replays */
-#define TP_STATELESS_Q 64u
-#define TP_STATELESS_MAX 96u
+#define TP_STATELESS_Q TP_RAW_QUEUE
+#define TP_STATELESS_MAX TP_MAX_RAW
 
 typedef struct {
     tp_addr to;

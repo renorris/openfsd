@@ -212,8 +212,10 @@ typedef struct {
      * (p2p_mode here, or v2c_p2p_set later). */
     uint8_t p2p_mode;             /* V2_P2P_OFF (default) / V2_P2P_GROUP / V2_P2P_NEARBY */
     const char *p2p_group;        /* group code for V2_P2P_GROUP (copied) */
-    uint64_t p2p_direct_timeout_us; /* give up on a direct path after this (5 s): relayed */
-    uint64_t p2p_retry_us;        /* then try direct again after this (30 s) */
+    uint64_t p2p_direct_timeout_us; /* no direct path after this (5 s): relayed, for now */
+    uint64_t p2p_retry_us;        /* then try direct again after this (30 s), each time later, up to
+                                     ten times this, until an address changes */
+    int p2p_no_portmap;           /* do not ask the router to forward a port (v2c_attach) */
 } v2c_config;
 
 void v2c_config_defaults(v2c_config *c);
@@ -241,6 +243,10 @@ void v2c_dispatch(void *ud, const tp_event *ev);
  * v2c_timeout_ms. 0 or -1. */
 int v2c_attach(v2c *c, loop *l);
 void v2c_service(v2c *c);
+/* After v2c_stop on a real socket: 1 while the home router is still being asked
+ * to take back the port it forwards. Go on with v2c_service until 0 (2 s at the
+ * most) before v2c_free, or some routers keep the port for hours, or for ever. */
+int v2c_finishing(const v2c *c);
 int v2c_timeout_ms(v2c *c, int max_ms);
 
 /* Online: logged in and connected. */
@@ -361,14 +367,36 @@ const char *v2c_network_name(const v2c *c);
 /* Block (on = 1) or unblock the account behind a session: the server never
  * pairs the two accounts again. 0 or -1 (offline). */
 int v2c_block(v2c *c, uint64_t session, int on);
-/* The owner's local addresses to offer peers (v2c_attach finds the LAN
- * address itself). At most 3 are kept. */
+
+/* What getting a direct connection takes from the network besides the one
+ * socket. v2c_attach provides all of it on a real network (attach.c), once the
+ * user takes part; the tests, on a simulated one. Without it peers still
+ * connect where the server's view of both addresses is enough. */
+typedef struct {
+    /* Another UDP socket, on a port of its own: its tp_addr.via, or -1. */
+    int (*open)(void *ud, uint8_t family);
+    void (*close)(void *ud, int via);
+    /* Find the addresses of some STUN servers, others than before, and give
+     * them to v2c_p2p_set_stun, at once or later. */
+    void (*stun)(void *ud);
+    void *ud;
+} v2c_sockets;
+void v2c_p2p_set_sockets(v2c *c, const v2c_sockets *s);
+/* This host's own addresses to offer peers, the best first, each with the
+ * port of the socket it belongs to and that socket's via. */
 int v2c_p2p_set_local(v2c *c, const tp_addr *addrs, size_t n);
-/* Whether a datagram from `from` may reach the own endpoint: a server, or
- * the address of a ticketed peer (any port: peers behind NAT). Everything
- * else is dropped before the transport sees it, so the client does not
- * answer strangers. v2c_attach applies it. */
-int v2c_admit(const v2c *c, const tp_addr *from);
+/* The public address a router forwards to our IPv4 socket (NULL: none). */
+int v2c_p2p_set_mapped(v2c *c, const tp_addr *ext);
+/* STUN servers to ask, IPv4. */
+int v2c_p2p_set_stun(v2c *c, const tp_addr *addrs, size_t n);
+/* This host is on another network: what is known of the NAT is void. */
+void v2c_p2p_network_changed(v2c *c);
+/* Whether a received datagram goes on to the own endpoint: only from a
+ * server or an address of a ticketed peer (any port: peers behind NAT).
+ * Everything else ends here, so the client does not answer strangers.
+ * Answers to STUN requests are taken here too. A tp_filter_fn (ud: the
+ * v2c); v2c_attach applies it. */
+int v2c_filter(void *ud, uint64_t now, const tp_addr *from, const uint8_t *data, size_t len);
 
 typedef struct {
     uint64_t ticket_id, session;

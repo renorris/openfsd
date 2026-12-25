@@ -223,11 +223,17 @@ gs *gs_new(const gs_config *cfg, gm_model *m, char *err, size_t err_cap)
 
 void gs_free(gs *s)
 {
+    uint64_t end;
     if (s == NULL)
         return;
     if (s->c != NULL) {
         v2c_stop(s->c, tp_driver_now()); /* LOGOFF */
         v2c_service(s->c);               /* and out it goes */
+        end = tp_driver_now() + 2000000u;
+        while (s->l != NULL && v2c_finishing(s->c) && tp_driver_now() < end) {
+            (void)loop_run_once(s->l, v2c_timeout_ms(s->c, 20));
+            v2c_service(s->c);
+        }
         v2c_free(s->c);
     }
     if (s->own_loop && s->l != NULL)

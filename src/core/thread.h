@@ -25,6 +25,8 @@ typedef void (*thread_fn)(void *arg);
 
 int thread_start(thread_t *t, thread_fn fn, void *arg);
 void thread_join(thread_t t);
+/* Never join it: it ends by itself, and may outlive who started it. */
+void thread_detach(thread_t t);
 
 void mutex_init(mutex_t *m);
 void mutex_destroy(mutex_t *m);

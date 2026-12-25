@@ -102,7 +102,11 @@ struct v2c {
     uint8_t own_pub[32];     /* this client's transport static key (own endpoint) */
     int have_own_pub;
     struct v2c_p2p *p2p;     /* NULL until v2c_new sets it up */
+    struct v2c_net *net;     /* attach.c: NULL without real sockets */
 };
+
+/* attach.c */
+void v2c_net_free(v2c *c);
 
 /* client.c */
 int v2c_send_msg(v2c *c, const v2_msg *m);
