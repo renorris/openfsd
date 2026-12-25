@@ -719,6 +719,8 @@ static void looks(const char *name, const char *mode, const char *password, DWOR
     for (p = out_text; *p != '\0'; p = *end != '\0' ? end + 1 : end) {
         const char *eq;
         end = p + strcspn(p, "\n");
+        if (strncmp(p, "skip.", 5) == 0)
+            printf("     SKIPPED: %.*s\n", (int)(end - p - 5), p + 5);
         if (strncmp(p, "sbx.", 4) != 0 || (eq = strchr(p, '=')) == NULL || eq > end)
             continue;
         n++;
