@@ -345,8 +345,8 @@ int sbx_name_ok(sbx_kind kind, const char *name, int apt)
                 return 0;
         return 1;
     }
-    /* a command could not name these: "taxi a hs 27" */
-    return sbxt_icmp(name, "HS") != 0 && !runway_end_ok(name);
+    /* a command could not name these: "taxi a hs 27", "taxi a 09" */
+    return sbxt_icmp(name, "HS") != 0 && !runway_end_ok(name[0] == '0' ? name + 1 : name);
 }
 
 int sbxt_free_name(const sbx_apt *a, sbx_kind kind, const char *base, int apt, char *out, size_t cap)

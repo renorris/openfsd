@@ -33,6 +33,7 @@
     X(sbx_cmd)      \
     X(sbx_files)    \
     X(sbx_native)   \
+    X(sbx_aptdat)   \
     X(v2)           \
     X(transport)    \
     X(udp)          \
