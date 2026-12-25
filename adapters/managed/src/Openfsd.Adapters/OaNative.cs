@@ -159,7 +159,7 @@ namespace Openfsd.Adapters
 
         // ---- the sweatbox ----
 
-        public const int OA_SBX_LINE_MAX = 1024, OA_SBX_NAME_MAX = 48, OA_SBX_FILE_MAX = 1024 * 1024;
+        public const int OA_SBX_LINE_MAX = 1024, OA_SBX_NAME_MAX = 48, OA_SBX_FILE_MAX = 1024 * 1024, OA_SBX_C_AIRCRAFT = 1;
 
         [StructLayout(LayoutKind.Sequential)]
         internal struct oa_sbx_status

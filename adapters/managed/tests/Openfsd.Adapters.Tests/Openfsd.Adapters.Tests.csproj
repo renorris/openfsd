@@ -19,7 +19,7 @@
   <ItemGroup>
     <Compile Include="*.cs" />
     <Compile Include="..\..\src\Openfsd.Adapters\*.cs" LinkBase="Lib" />
-    <Compile Remove="..\..\src\Openfsd.Adapters\WinUi.cs;..\..\src\Openfsd.Adapters\AccountWindows.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <Compile Remove="..\..\src\Openfsd.Adapters\WinUi.cs;..\..\src\Openfsd.Adapters\AccountWindows.cs;..\..\src\Openfsd.Adapters\Sweatbox.cs;..\..\src\Openfsd.Adapters\SweatboxControls.cs;..\..\src\Openfsd.Adapters\SweatboxWindow.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
     <Compile Remove="WinUiTests.cs;GateTests.cs;HarmonyTests.cs" Condition="'$(TargetFramework)' == 'net8.0'" />
   </ItemGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
