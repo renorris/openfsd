@@ -109,21 +109,34 @@ int keys_parse(const char *text, size_t n, const char *kind, uint8_t key[32])
 static int read_file(const char *path, char *buf, size_t cap, size_t *n)
 {
 #ifdef _WIN32
-    FILE *f = fopen(path, "rb");
-    size_t got;
-    if (f == NULL) {
-        if (errno == ENOENT)
+    /* Shared for deletion too, which fopen does not do: another process may
+     * be moving the file into place at this moment. */
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    size_t got = 0;
+    DWORD k = 0;
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
             return 1;
-        log_error("keys: cannot open %s", path);
+        log_error("keys: cannot open %s (error %lu)", path, (unsigned long)err);
         return -1;
     }
-    got = fread(buf, 1, cap, f);
-    if (ferror(f) || got == cap) {
-        fclose(f);
-        log_error("keys: cannot read %s (or it is larger than %u bytes)", path, (unsigned)cap - 1u);
+    while (got < cap) {
+        if (!ReadFile(h, buf + got, cap - got > 65536u ? 65536u : (DWORD)(cap - got), &k, NULL)) {
+            log_error("keys: cannot read %s (error %lu)", path, (unsigned long)GetLastError());
+            CloseHandle(h);
+            return -1;
+        }
+        if (k == 0)
+            break;
+        got += k;
+    }
+    CloseHandle(h);
+    if (got == cap) {
+        log_error("keys: %s is larger than %u bytes", path, (unsigned)cap - 1u);
         return -1;
     }
-    fclose(f);
     *n = got;
     return 0;
 #else
@@ -174,22 +187,30 @@ static int read_file(const char *path, char *buf, size_t cap, size_t *n)
 #endif
 }
 
-/* Write data to path only if path does not exist: 0 written, 1 path already
- * existed (nothing written), -1 error (logged). */
-static int write_new(const char *path, const char *data, size_t n)
+/* Write data to a new file beside path, flushed, and put its name in tmp. The
+ * name is this writer's alone: with one that two processes share, each could
+ * delete the other's file, or move it into place half-written. 0, or -1
+ * (logged) and no file. */
+static int write_tmp(char tmp[PATH_CAP], const char *path, const char *data, size_t n)
 {
-    char tmp[PATH_CAP];
-    size_t pn = strlen(path);
-    if (pn + 5u > sizeof tmp) {
+    uint8_t id[8];
+    size_t o = strlen(path);
+    if (o + 1u + 2u * sizeof id + sizeof ".new" > PATH_CAP) {
         log_error("keys: path too long: %s", path);
         return -1;
     }
-    memcpy(tmp, path, pn);
-    memcpy(tmp + pn, ".new", 5);
+    if (crypto_random(id, sizeof id) != 0) {
+        log_error("keys: no randomness for a temporary file's name");
+        return -1;
+    }
+    memcpy(tmp, path, o);
+    tmp[o++] = '.';
+    hex_encode(id, sizeof id, tmp + o);
+    memcpy(tmp + o + 2u * sizeof id, ".new", sizeof ".new");
 #ifdef _WIN32
     {
-        HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        DWORD wrote = 0, err;
+        HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        DWORD wrote = 0;
         BOOL ok;
         if (h == INVALID_HANDLE_VALUE) {
             log_error("keys: cannot create %s (error %lu)", tmp, (unsigned long)GetLastError());
@@ -203,23 +224,12 @@ static int write_new(const char *path, const char *data, size_t n)
             log_error("keys: cannot write %s", tmp);
             return -1;
         }
-        if (MoveFileExA(tmp, path, MOVEFILE_WRITE_THROUGH))
-            return 0;
-        err = GetLastError();
-        DeleteFileA(tmp);
-        if (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS)
-            return 1;
-        log_error("keys: cannot move %s into place (error %lu)", tmp, (unsigned long)err);
-        return -1;
+        return 0;
     }
 #else
     {
         size_t done = 0;
-        int fd, e;
-        if (unlink(tmp) != 0 && errno != ENOENT) {
-            log_error("keys: cannot remove stale %s: %s", tmp, strerror(errno));
-            return -1;
-        }
+        int fd, e, ok;
         do
             fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         while (fd < 0 && errno == EINTR);
@@ -235,19 +245,44 @@ static int write_new(const char *path, const char *data, size_t n)
                 break;
             done += (size_t)r;
         }
-        if (done != n || fsync(fd) != 0) {
+        ok = done == n && fsync(fd) == 0;
+        e = errno;
+        if (close(fd) != 0 && ok) {
             e = errno;
-            close(fd);
+            ok = 0;
+        }
+        if (!ok) {
             unlink(tmp);
             log_error("keys: cannot write %s: %s", tmp, strerror(e));
             return -1;
         }
-        if (close(fd) != 0) {
-            e = errno;
-            unlink(tmp);
-            log_error("keys: cannot write %s: %s", tmp, strerror(e));
-            return -1;
-        }
+        return 0;
+    }
+#endif
+}
+
+/* Write data to path only if path does not exist: 0 written, 1 path already
+ * existed (nothing written), -1 error (logged). */
+static int write_new(const char *path, const char *data, size_t n)
+{
+    char tmp[PATH_CAP];
+    if (write_tmp(tmp, path, data, n) != 0)
+        return -1;
+#ifdef _WIN32
+    {
+        DWORD err;
+        if (MoveFileExA(tmp, path, MOVEFILE_WRITE_THROUGH))
+            return 0;
+        err = GetLastError();
+        DeleteFileA(tmp);
+        if (err == ERROR_ALREADY_EXISTS || err == ERROR_FILE_EXISTS)
+            return 1;
+        log_error("keys: cannot move %s into place (error %lu)", tmp, (unsigned long)err);
+        return -1;
+    }
+#else
+    {
+        int e;
         /* link() never replaces an existing file, so of two processes
          * creating the key at once exactly one wins. */
         if (link(tmp, path) == 0) {
@@ -270,75 +305,27 @@ static int write_new(const char *path, const char *data, size_t n)
 #endif
 }
 
-/* Write data to path.new and move it over path (replacing it). 0 or -1. */
+/* Write data to a file beside path and move it over path (replacing it). 0 or -1. */
 static int write_replace(const char *path, const char *data, size_t n)
 {
     char tmp[PATH_CAP];
-    size_t pn = strlen(path);
-    if (pn + 5u > sizeof tmp) {
-        log_error("keys: path too long: %s", path);
+    if (write_tmp(tmp, path, data, n) != 0)
+        return -1;
+#ifdef _WIN32
+    if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        log_error("keys: cannot write %s (error %lu)", path, (unsigned long)GetLastError());
+        DeleteFileA(tmp);
         return -1;
     }
-    memcpy(tmp, path, pn);
-    memcpy(tmp + pn, ".new", 5);
-#ifdef _WIN32
-    {
-        HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-        DWORD wrote = 0;
-        BOOL ok;
-        if (h == INVALID_HANDLE_VALUE) {
-            log_error("keys: cannot create %s (error %lu)", tmp, (unsigned long)GetLastError());
-            return -1;
-        }
-        ok = n <= 0xffffffffu && WriteFile(h, data, (DWORD)n, &wrote, NULL) && wrote == (DWORD)n &&
-             FlushFileBuffers(h);
-        CloseHandle(h);
-        if (!ok || !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            log_error("keys: cannot write %s (error %lu)", path, (unsigned long)GetLastError());
-            DeleteFileA(tmp);
-            return -1;
-        }
-        return 0;
-    }
 #else
-    {
-        size_t done = 0;
-        int fd, e;
-        if (unlink(tmp) != 0 && errno != ENOENT) {
-            log_error("keys: cannot remove stale %s: %s", tmp, strerror(errno));
-            return -1;
-        }
-        do
-            fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-        while (fd < 0 && errno == EINTR);
-        if (fd < 0) {
-            log_error("keys: cannot create %s: %s", tmp, strerror(errno));
-            return -1;
-        }
-        while (done < n) {
-            ssize_t r = write(fd, data + done, n - done);
-            if (r < 0 && errno == EINTR)
-                continue;
-            if (r <= 0)
-                break;
-            done += (size_t)r;
-        }
-        if (done != n || fsync(fd) != 0) {
-            e = errno;
-            close(fd);
-            unlink(tmp);
-            log_error("keys: cannot write %s: %s", tmp, strerror(e));
-            return -1;
-        }
-        if (close(fd) != 0 || rename(tmp, path) != 0) {
-            e = errno;
-            unlink(tmp);
-            log_error("keys: cannot write %s: %s", path, strerror(e));
-            return -1;
-        }
-        return 0;
+    if (rename(tmp, path) != 0) {
+        int e = errno;
+        unlink(tmp);
+        log_error("keys: cannot write %s: %s", path, strerror(e));
+        return -1;
     }
 #endif
+    return 0;
 }
 
 int keys_private_read(const char *path, char *buf, size_t cap, size_t *n)

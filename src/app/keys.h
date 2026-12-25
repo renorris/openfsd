@@ -13,9 +13,10 @@
  *
  * Comment lines and blank lines are ignored; the public key comment is for
  * people and is not trusted (the public key is always derived). New files
- * are written to <path>.new, flushed, and then linked into place without
- * replacing an existing file, so a crash never leaves a half-written key and
- * two processes starting at once agree on one key.
+ * are written to <path>.<random>.new, flushed, and then linked into place
+ * without replacing an existing file, so a crash never leaves a half-written
+ * key and two processes starting at once agree on one key. (Killed in between,
+ * a process leaves that file behind, as private as the key. Nothing reads it.)
  *
  * POSIX: files are created 0600, and a key file that group or others can
  * access is refused (like ssh). Windows: the file inherits the directory's
@@ -47,7 +48,7 @@ int keys_parse(const char *text, size_t n, const char *kind, uint8_t key[32]);
 /* Small private files beside the keys (an adapter's resume state): the same
  * owner-only rules. read: 0 and *n, 1 if the file does not exist, -1 on
  * error (logged; also too open, or n would reach cap). write: replaces the
- * file atomically (written to <path>.new, flushed, renamed over it), 0 or
+ * file atomically (written beside it, flushed, renamed over it), 0 or
  * -1. remove: overwrites the file with zeros, flushes, deletes it; 0, also
  * when there was none, or -1. */
 int keys_private_read(const char *path, char *buf, size_t cap, size_t *n);

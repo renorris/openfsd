@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #ifndef _WIN32
+#include <dirent.h>
 #include <sys/stat.h>
 #endif
 
@@ -13,6 +14,7 @@
 #include "suites.h"
 
 #include "app/keys.h"
+#include "core/thread.h"
 #include "crypto/crypto.h"
 #include "crypto/keytext.h"
 #include "crypto/noise.h"
@@ -251,8 +253,112 @@ static void test_key_files(void)
     T_EQ_INT(keys_load_or_create_static("build/no-such-dir/x.key", &kp2, NULL), -1);
 }
 
+/* Several at once, as servers started together on one folder: each has its own
+ * temporary file, so nobody loses theirs or moves somebody else's into place. */
+enum { RACERS = 8, RACE_ROUNDS = 40, RACE_TEXT = 3000 };
+static const char RACE_KEY[] = "build/unit-keys-race.key", RACE_FILE[] = "build/unit-keys-race.state";
+
+typedef struct {
+    mutex_t mu;
+    cond_t go;
+    int waiting;
+} race_gate;
+
+typedef struct {
+    race_gate *g;
+    thread_t t;
+    char letter;
+    int created, key_rc, write_rc;
+    noise_keypair kp;
+} racer;
+
+static void race_run(void *arg)
+{
+    racer *r = arg;
+    char text[RACE_TEXT];
+    memset(text, r->letter, sizeof text);
+    mutex_lock(&r->g->mu);
+    if (++r->g->waiting == RACERS)
+        cond_broadcast(&r->g->go);
+    while (r->g->waiting < RACERS)
+        cond_wait(&r->g->go, &r->g->mu);
+    mutex_unlock(&r->g->mu);
+    r->key_rc = keys_load_or_create_static(RACE_KEY, &r->kp, &r->created);
+    r->write_rc = keys_private_write(RACE_FILE, text, sizeof text - (size_t)(r->letter - 'a'));
+}
+
+static void test_key_race(void)
+{
+    int round, i, failed = 0, other_key = 0, creators_wrong = 0, torn = 0, write_failed = 0;
+    T_CASE("key files: many at once agree on one key, and no file is torn");
+    for (round = 0; round < RACE_ROUNDS; round++) {
+        racer r[RACERS];
+        race_gate g;
+        noise_keypair disk;
+        char text[RACE_TEXT + 1];
+        size_t n = 0, k;
+        int creators = 0;
+        remove(RACE_KEY);
+        remove(RACE_FILE);
+        memset(r, 0, sizeof r);
+        g.waiting = 0;
+        mutex_init(&g.mu);
+        cond_init(&g.go);
+        for (i = 0; i < RACERS; i++) {
+            r[i].g = &g;
+            r[i].letter = (char)('a' + i);
+            T_EQ_INT(thread_start(&r[i].t, race_run, &r[i]), 0);
+        }
+        for (i = 0; i < RACERS; i++)
+            thread_join(r[i].t);
+        cond_destroy(&g.go);
+        mutex_destroy(&g.mu);
+        if (keys_load_or_create_static(RACE_KEY, &disk, NULL) != 0)
+            failed++;
+        for (i = 0; i < RACERS; i++) {
+            failed += r[i].key_rc != 0;
+            other_key += r[i].key_rc == 0 && memcmp(&r[i].kp, &disk, sizeof disk) != 0;
+            creators += r[i].created;
+            write_failed += r[i].write_rc != 0;
+        }
+        creators_wrong += creators != 1;
+        /* the whole text of one of them: its length goes with its letter */
+        if (keys_private_read(RACE_FILE, text, sizeof text, &n) != 0 || n == 0 || text[0] < 'a' ||
+            n != RACE_TEXT - (size_t)(text[0] - 'a')) {
+            torn++;
+        } else {
+            for (k = 1; k < n && text[k] == text[0]; k++)
+                ;
+            torn += k != n;
+        }
+    }
+    T_EQ_INT(failed, 0);
+    T_EQ_INT(other_key, 0); /* a server on a key that is not the one on disk has another after a restart */
+    T_EQ_INT(creators_wrong, 0);
+    T_EQ_INT(torn, 0);
+#ifndef _WIN32 /* Windows may refuse to replace a file that another is replacing */
+    T_EQ_INT(write_failed, 0);
+#endif
+    remove(RACE_KEY);
+    remove(RACE_FILE);
+#ifndef _WIN32
+    {
+        DIR *d = opendir("build");
+        struct dirent *e;
+        int left = 0;
+        T_ASSERT(d != NULL);
+        while (d != NULL && (e = readdir(d)) != NULL)
+            left += strncmp(e->d_name, "unit-keys-race", 14) == 0;
+        if (d != NULL)
+            closedir(d);
+        T_EQ_INT(left, 0); /* no temporary file stays behind */
+    }
+#endif
+}
+
 void suite_keys(void)
 {
     test_keytext();
     test_key_files();
+    test_key_race();
 }

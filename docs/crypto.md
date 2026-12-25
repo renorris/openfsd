@@ -100,9 +100,9 @@ The Ed25519 form is the same with `ed25519`, and stores the 32-byte seed. Keys a
 unpadded base64url. Comment and blank lines are ignored; the `# public:` line is for people and is
 never trusted (the public key is always derived from the private one).
 
-- A new key is written to `<path>.new`, flushed to disk, then hard-linked into place, which fails if
-  the file already exists. A crash never leaves a half-written key, and two processes creating the same
-  key at once end up using one key. On filesystems without hard links it falls back to a rename.
+- A new key is written to a file of its own (`<path>.<random>.new`), flushed to disk, then hard-linked
+  into place, which fails if the file already exists. A crash never leaves a half-written key, and two
+  processes creating the same key at once end up using one key. On filesystems without hard links it falls back to a rename.
 - On POSIX the file is created mode 0600, and a key file that group or others can read is refused,
   as ssh does (`chmod 600` it). Container secret mounts must use mode 0400 or 0600.
 - On Windows the file inherits its directory's ACL: keep the data directory private. Moving keys to
