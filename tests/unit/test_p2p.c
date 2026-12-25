@@ -516,7 +516,10 @@ static pcl *h_client(ph *h, int cid, uint8_t mode, const char *group)
     v2c_config cc;
     char label[16];
     uint8_t seed[32], pub[32], dsec[64];
-    tp_addr a = sim_addr4(10, 0, 1, (uint8_t)(h->ncl + 1), 40000);
+    /* audit() looks for these four bytes anywhere in a message. Not 10.0.1.N: a
+     * session id starts with the edge's number, 00 01, and goes on at random, so
+     * after a byte 0a it reads as one of those now and then. */
+    tp_addr a = sim_addr4(10, 83, 157, (uint8_t)(h->ncl + 1), 40000);
     int64_t off = (int64_t)(h->ncl * 1000003);
     memset(t, 0, sizeof *t);
     t->h = h;
