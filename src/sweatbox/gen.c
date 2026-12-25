@@ -981,6 +981,10 @@ int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
         def_tidy(&q->d);
         work += 1000u + s->g.np + s->apt.ns;
         if (work > ENTRIES_WORK) {
+            if (q->d.at == SBX_AT_POSITION && q->d.resolved) { /* what is given stays */
+                q->d.have_alt = !sbx_acdef_unsaid(&q->d, SBX_AC_UNSAID_ALT);
+                q->d.have_speed = !sbx_acdef_unsaid(&q->d, SBX_AC_UNSAID_SPEED);
+            }
             q->d.resolved = 0;
         } else if (resolve(s, &q->d, e->line, (int)i, issues) != 0) {
             waitdef_drop(q);
@@ -1008,7 +1012,7 @@ int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
 
 int sbx_sim_to_scenario(const sbx_sim *s, sbx_air *out)
 {
-    size_t i;
+    size_t i, k;
     sbx_acdef d;
     sbx_air_init(out);
     copy_str(out->airport, sizeof out->airport, s->have_apt ? s->apt.icao : "");
@@ -1039,6 +1043,9 @@ int sbx_sim_to_scenario(const sbx_sim *s, sbx_air *out)
             d.at = SBX_AT_PARKING;
             copy_str(d.at_name, sizeof d.at_name, s->apt.s[c->at_park].name);
         }
+        for (k = 0; k < s->st.nl; k++) /* first commands that it did not get yet */
+            if (s->st.l[k].first && s->st.l[k].id == c->pub.id)
+                (void)sbx_acdef_add_cmd(&d, s->st.l[k].line->text);
         rc = sbx_air_insert(out, out->n, &d);
         sbx_acdef_free(&d);
         if (rc != 0)
@@ -1048,7 +1055,7 @@ int sbx_sim_to_scenario(const sbx_sim *s, sbx_air *out)
         int rc;
         if (sbx_acdef_copy(&d, &s->st.w[i].def->d) != 0)
             goto fail;
-        d.delay_s = s->st.w[i].at_ms > s->st.ms ? (int)((s->st.w[i].at_ms - s->st.ms + 999u) / 1000u) : 1;
+        d.delay_s = s->st.w[i].at_ms > s->st.ms ? (int)((s->st.w[i].at_ms - s->st.ms + 999u) / 1000u) : d.delay_s > 0;
         rc = sbx_air_insert(out, out->n, &d);
         sbx_acdef_free(&d);
         if (rc != 0)

@@ -170,6 +170,142 @@ static void test_pieces(void)
     sbx_sim_free(s);
 }
 
+/* More aircraft than are worked out at once: the others come as work for the
+ * step, and are the same as if they had been first. */
+static void test_many(void)
+{
+    enum { N = 400 };
+    sbx_sim *s = play_start(5), *t;
+    sbx_issues is;
+    sbx_air air, back;
+    buf b;
+    unsigned asked = 0;
+    size_t i, late;
+    T_CASE("a scenario with many aircraft");
+    buf_init(&b, 1u << 20);
+    buf_puts(&b, "{\"format\": \"openfsd scenario\", \"version\": 1, \"airport\": \"EIDW\", \"aircraft\": [\n");
+    for (i = 0; i < N; i++) {
+        static const char *const at[] = {
+            "{\"position\": [53.5, -6.2], \"altitude\": 4321, \"heading\": 77, \"speed\": 211}",
+            "{\"position\": [53.45, -6.2], \"heading\": 77}",
+            "{\"radial\": 90, \"distance\": 12, \"altitude\": 3000}",
+            "{\"stand\": \"nowhere\"}",
+            "{\"final\": \"28L\", \"distance\": 7}"
+        };
+        char line[300];
+        snprintf(line, sizeof line, "%s{\"callsign\": \"MNY%zu\", \"type\": \"A320\", \"at\": %s, \"do\": [\"sq %04zu\"]}", i > 0 ? ",\n" : "", i,
+                 at[i % 5u], i % 8u + i / 8u % 8u * 10u + i / 64u * 100u);
+        buf_puts(&b, line);
+    }
+    buf_puts(&b, "]}\n");
+    buf_putc(&b, '\0');
+    sbx_issues_init(&is);
+    T_EQ_INT(sbx_scenario_read(slice_make(b.p, b.len - 1u), &air, &is, NULL), 0);
+    T_EQ_INT(is.errors, 0);
+    T_EQ_INT(air.n, N);
+    (void)sbx_sim_add_scenario(s, &air, &is);
+    late = sbx_sim_waiting(s, NULL);
+    T_ASSERT(late > 20 && sbx_sim_count(s) > 20);
+    T_ASSERT(strstr(play_heard, "nowhere") == NULL && is.errors > 5); /* at once: an issue */
+    sbx_issues_free(&is);
+    t = again(s);
+    SAME(s, t);
+    T_EQ_INT(sbx_sim_to_scenario(s, &back), 0);
+    T_EQ_INT(back.n, sbx_sim_count(s) + late);
+    for (i = 0; i < back.n; i++)
+        T_ASSERT(back.e[i].ac.ncmd == 1 && back.e[i].ac.delay_s == 0);
+    sbx_air_free(&back);
+    while (!sbx_sim_step_some(t, stop_now, &asked)) {}
+    sbx_sim_step(s);
+    SAME(s, t);
+    T_ASSERT(s->st.ms == 0 && sbx_sim_waiting(s, NULL) == 0);
+    T_ASSERT(strstr(play_heard, "nowhere") != NULL); /* later: a notice */
+    T_EQ_INT(sbx_sim_count(s), N / 5 * 4);
+    for (i = 0; i < sbx_sim_count(s); i++) {
+        const sbx_ac *a = sbx_sim_at(s, i);
+        int n = 0;
+        T_EQ_INT(slice_to_int(slice_cstr(a->callsign + 3), 0, N, &n), 0);
+        T_EQ_INT(a->squawk, n % 8 + n / 8 % 8 * 10 + n / 64 * 100);
+        if (n % 5 == 0)
+            T_ASSERT(a->alt_ft == 4321 && fabs(a->gs_kt - 211) < 1);
+        else if (n % 5 == 1)
+            T_ASSERT(a->on_ground && a->gs_kt == 0);
+        else if (n % 5 == 2)
+            T_ASSERT(a->alt_ft == 3000 && a->gs_kt > 100);
+        else
+            T_ASSERT(!a->on_ground && a->gs_kt > 100);
+    }
+    sbx_air_free(&air);
+    buf_free(&b);
+    sbx_sim_free(s);
+    sbx_sim_free(t);
+}
+
+/* Aircraft still to come, their places worked out or not, saved and loaded. */
+static void test_unplaced(void)
+{
+    static const char TEXT[] =
+        "{\"format\": \"openfsd scenario\", \"version\": 1, \"airport\": \"EIDW\", \"aircraft\": [\n"
+        "{\"callsign\": \"OPEN1\", \"type\": \"A320\", \"after\": 5, \"at\": {\"position\": [53.45, -6.2], \"heading\": 77}},\n"
+        "{\"callsign\": \"GIVEN1\", \"type\": \"A320\", \"after\": 5, \"at\": {\"position\": [53.5, -6.2], \"altitude\": 4321, "
+        "\"heading\": 77, \"speed\": 211}},\n"
+        "{\"callsign\": \"STAND1\", \"type\": \"A320\", \"after\": 5, \"at\": {\"stand\": \"101\"}}]}\n";
+    int placed;
+    T_CASE("aircraft still to come, saved and loaded before and after their places are worked out");
+    for (placed = 0; placed < 2; placed++) {
+        sbx_sim *s = play_start(5), *t;
+        sbx_issues is;
+        sbx_air air;
+        size_t i;
+        const sbx_ac *a;
+        sbx_issues_init(&is);
+        T_EQ_INT(sbx_scenario_read(slice_make(TEXT, sizeof TEXT - 1u), &air, &is, NULL), 0);
+        T_EQ_INT(sbx_sim_add_scenario(s, &air, &is), 3);
+        T_EQ_INT(is.n, 0);
+        sbx_issues_free(&is);
+        sbx_air_free(&air);
+        T_EQ_INT(sbx_sim_waiting(s, NULL), 3);
+        for (i = 0; i < s->st.nw && !placed; i++) { /* as when there are too many to work out at once */
+            sbx_acdef *d = &s->st.w[i].def->d;
+            if (d->at == SBX_AT_POSITION) {
+                d->have_alt = !sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT);
+                d->have_speed = !sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED);
+            }
+            d->resolved = 0;
+            d->unsaid &= ~SBX_AC_WORKED_OUT;
+        }
+        t = again(s);
+        SAME(s, t);
+        T_EQ_INT(sbx_sim_waiting(t, NULL), 3);
+        for (i = 0; i < t->st.nw; i++) {
+            const sbx_acdef *d = &t->st.w[i].def->d;
+            int open = strcmp(d->callsign, "OPEN1") == 0;
+            T_EQ_INT(d->resolved, placed);
+            T_EQ_INT((d->unsaid & SBX_AC_WORKED_OUT) != 0, placed); /* never said of a place that is not worked out */
+            T_EQ_INT(sbx_acdef_unsaid(d, SBX_AC_UNSAID_ALT) != 0, open);
+            T_EQ_INT(sbx_acdef_unsaid(d, SBX_AC_UNSAID_SPEED) != 0, open);
+        }
+        sbx_sim_set_paused(s, 0);
+        sbx_sim_set_paused(t, 0);
+        for (i = 0; i < 26; i++) {
+            sbx_sim_step(s);
+            sbx_sim_step(t);
+        }
+        SAME(s, t);
+        T_EQ_INT(sbx_sim_waiting(t, NULL), 0);
+        T_EQ_INT(sbx_sim_count(t), 3);
+        for (i = 0; i < sbx_sim_count(t); i++) {
+            a = sbx_sim_at(t, i);
+            if (strcmp(a->callsign, "GIVEN1") == 0)
+                T_ASSERT(!a->on_ground && fabs(a->alt_ft - 4321) < 50 && fabs(a->gs_kt - 211) < 15);
+            else
+                T_ASSERT(a->on_ground && a->gs_kt == 0 && a->alt_ft == t->apt.field_ft);
+        }
+        sbx_sim_free(s);
+        sbx_sim_free(t);
+    }
+}
+
 /* ---- airports that cost too much ----------------------------------------------- */
 
 /* Taxiways A and B in so many parts, all over a square of `wide` 1/100000
@@ -550,6 +686,8 @@ static void test_runway_name(void)
 void suite_sbx_due(void)
 {
     test_pieces();
+    test_many();
+    test_unplaced();
     test_airports();
     test_past();
     test_names();
