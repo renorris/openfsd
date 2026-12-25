@@ -64,7 +64,9 @@ struct ctl_core {
     uint32_t dir_serial, el_serial;
     int dir_dirty, el_dirty;
     char network[V2_NETWORK_MAX + 1]; /* its name as the edges have it */
-    long long network_ms;             /* when to look at the settings again */
+    long long network_ms;             /* when to look at the settings and the token keys again */
+    uint8_t tkeys[CTL_MAX_KEYS][32];  /* the token keys as the edges have them */
+    size_t ntkeys;
     buf subs_push;               /* pending (cell, edge, on) triples */
     unsigned npush;
     buf moved;                   /* pending (session, edge) pairs */
@@ -123,10 +125,26 @@ static int key_allowed(ctl_core *k, const uint8_t key[32])
 
 int core_is_leader(ctl_core *k) { return k->leader; }
 
+/* A group that has no token key yet can give its edges none. One of our own
+ * would be good only until the group's exists: edges that registered before
+ * and after would not take each other's tokens. */
+static int has_token_key(ctl *c)
+{
+    uint8_t keys[CTL_MAX_KEYS][32];
+    size_t n;
+    if (c->cfg.token_keys == NULL)
+        return 1;
+    n = c->cfg.token_keys(c->cfg.token_keys_ud, keys, CTL_MAX_KEYS);
+    crypto_wipe_mem(keys, sizeof keys);
+    return n > 0;
+}
+
 static void check_leader(ctl_core *k)
 {
     uint64_t term = 1;
     int lead = k->c->cfg.is_leader ? k->c->cfg.is_leader(k->c->cfg.leader_ud, &term) : 1;
+    if (lead && !k->leader && !has_token_key(k->c))
+        lead = 0; /* a group that is founding itself: its first key comes in a moment */
     if (lead && !k->leader)
         log_info("ctl: core leading (term %llu)", (unsigned long long)term);
     if (!lead && k->leader) {
@@ -432,8 +450,11 @@ size_t core_token_keys(void *ud, uint8_t (*out)[32], size_t cap)
     return n;
 }
 
-static void send_keys(ctl_core *k, buf *b, int welcome, uint16_t id)
+/* The token keys to l, in its welcome or, when they changed, on their own.
+ * The first one signs. */
+static void send_keys(ctl_core *k, ctl_link *l, int welcome, uint16_t id)
 {
+    buf *b = &k->c->mb;
     uint8_t keys[CTL_MAX_KEYS][32];
     size_t n = core_token_keys(k->c, keys, CTL_MAX_KEYS), i;
     buf_reset(b);
@@ -451,6 +472,43 @@ static void send_keys(ctl_core *k, buf *b, int welcome, uint16_t id)
     if (welcome)
         cw_u8(b, 1);
     crypto_wipe_mem(keys, sizeof keys);
+    (void)link_send_buf(l, b);
+    if (b->len > 0)
+        crypto_wipe_mem(b->p, b->len);
+}
+
+/* The token keys into k->tkeys. 1 if others were there. */
+static int keys_look(ctl_core *k)
+{
+    uint8_t now[CTL_MAX_KEYS][32];
+    size_t n;
+    int changed;
+    memset(now, 0, sizeof now);
+    n = core_token_keys(k->c, now, CTL_MAX_KEYS);
+    changed = n != k->ntkeys || !crypto_ct_equal(now, k->tkeys, sizeof now);
+    if (changed) {
+        memcpy(k->tkeys, now, sizeof now);
+        k->ntkeys = n;
+    }
+    crypto_wipe_mem(now, sizeof now);
+    return changed;
+}
+
+/* Every registered edge gets the keys as they are now. One that is away gets
+ * them when it registers. Relays neither sign nor check anything. */
+static void push_keys(ctl_core *k)
+{
+    size_t i;
+    unsigned n = 0;
+    for (i = 0; i < k->ne; i++) {
+        core_edge *e = &k->e[i];
+        if (e->used && e->alive && e->link != NULL && e->role == CTL_ROLE_EDGE) {
+            send_keys(k, e->link, 0, e->id);
+            n++;
+        }
+    }
+    if (n > 0)
+        log_info("ctl: the token keys changed: %u edges told", n);
 }
 
 /* The network's name into k->network. 1 if it changed. */
@@ -714,8 +772,7 @@ static void on_register(ctl_core *k, ctl_link *l, cr *r)
     k->dir_dirty = 1;
     k->el_serial++;
     k->el_dirty = 1;
-    send_keys(k, b, 1, id);
-    (void)link_send_buf(l, b);
+    send_keys(k, l, 1, id);
     if (k->n_core_links > 0) {
         buf_reset(b);
         cw_u8(b, CT_CORES);
@@ -1702,6 +1759,8 @@ void core_tick(ctl_core *k, uint64_t now_us)
             put_network(k, &k->c->mb2);
             send_all(k, &k->c->mb2);
         }
+        if (keys_look(k))
+            push_keys(k);
     }
     if (k->dir_dirty) {
         build_dir(k, &k->c->mb2);
@@ -1751,6 +1810,7 @@ ctl_core *core_new(ctl *c)
     }
     check_leader(k);
     (void)network_look(k);
+    (void)keys_look(k);
     return k;
 }
 
@@ -1775,6 +1835,7 @@ void core_free(ctl_core *k)
     buf_free(&k->subs_push);
     buf_free(&k->moved);
     crypto_wipe_mem(k->ed_secret, sizeof k->ed_secret);
+    crypto_wipe_mem(k->tkeys, sizeof k->tkeys);
     free(k);
 }
 

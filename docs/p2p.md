@@ -115,7 +115,7 @@ it could recognise again later.
 that sign resume tokens:
 
 - Ed25519 seed = BLAKE2b(keyed with the token key, `"openfsd p2p ticket key v1"`).
-- The newest key signs, and every current key verifies.
+- The newest key signs, from a minute after it was made, and every current key verifies.
 - In a cluster these keys are replicated (`group_token_keys`), so a ticket verifies on any node.
   This matters when the core and the edges are separate processes.
 

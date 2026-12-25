@@ -93,7 +93,11 @@ typedef struct {
     const uint8_t (*edge_keys)[32]; /* edges and relays allowed to register */
     size_t n_edge_keys;
     int allow_any_edge;          /* tests and labs: any key may register */
-    size_t (*token_keys)(void *ud, uint8_t (*out)[32], size_t cap); /* NULL: derived from key */
+    /* The network's token keys, the one that signs first; the core gives them
+     * to its edges and tells them when they change. None (0): a group that
+     * founds itself, and until it has one the core does not lead. NULL: one
+     * derived from key. */
+    size_t (*token_keys)(void *ud, uint8_t (*out)[32], size_t cap);
     void *token_keys_ud;
     /* The network's name (as v2srv_config.network), which the core hands its
      * edges: they have no settings of their own to take it from. NULL: none. */

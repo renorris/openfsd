@@ -175,9 +175,10 @@ int group_sector_release(group *g, const char *name, long long session);
 /* Linearizable. */
 int group_sector_get(group *g, const char *name, store_sector *out);
 
-/* Token-signing keys (resume tokens, peering tickets), newest first: sign
- * with out[0], accept any. The leader creates the first key; every member
- * holds the same keys, so tokens stay valid across leader changes. Local. */
+/* Token-signing keys (resume tokens, peering tickets): sign with out[0],
+ * accept any. The leader creates the first key; every member holds the same
+ * keys, so tokens stay valid across leader changes. A new key is accepted at
+ * once and signs a minute later (rsm_keys_order). Local. */
 size_t group_token_keys(group *g, rsm_key *out, size_t cap);
 /* Add a new random key (the oldest beyond RSM_MAX_KEYS is dropped). */
 int group_token_key_rotate(group *g);

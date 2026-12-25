@@ -96,7 +96,7 @@ const char *cluster_usage(void)
            "  add SPEC           add a member: id@ip:port#key/voter|witness|spare\n"
            "  remove ID          remove a member\n"
            "  transfer ID        hand leadership to member ID\n"
-           "  rotate-key         new token-signing key (old ones stay valid until rotated out)\n"
+           "  rotate-key         new token-signing key, in use a minute later (the 3 newest are valid)\n"
            "  The command uses --cluster-id, --peers and --cluster-key (or --cluster-dir) like the server.\n";
 }
 

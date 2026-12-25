@@ -191,8 +191,11 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
 - **Logins** (password or device key) and device-key registration are forwarded to the core,
   which checks them against its store and the ban list. **Resume tokens** are verified at the
   edge, with the group's replicated token keys and without the core. A client that fails over
-  therefore resumes even while the core is down. The tokens of a session that was killed are refused on every edge: the edge
-  where it was tells the core, and the core tells the others, also those that register later. An edge without its core tells it
+  therefore resumes even while the core is down. The core gives an edge the keys when it registers and again
+  when they change. A core of v2.0.0-rc.1 or older does only the first: after `openfsd cluster rotate-key` on
+  those, restart the edges one at a time. A group that has just been founded takes edges once it has made its
+  first key. The tokens of a session that was killed are refused on every edge: the edge where it was tells
+  the core, and the core tells the others, also those that register later. An edge without its core tells it
   when it is back. An edge of an older release does not know of this and still takes them.
 - **The network's name** in the core's settings goes to every edge, at registration and when it
   changes: an edge has no settings of its own to tell its clients the name from.

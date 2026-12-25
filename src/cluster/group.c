@@ -2291,7 +2291,18 @@ int group_sector_get(group *g, const char *name, store_sector *out)
 
 size_t group_token_keys(group *g, rsm_key *out, size_t cap)
 {
-    return g && g->rs ? rsm_keys(g->rs, out, cap) : 0;
+    rsm_key k[RSM_MAX_KEYS];
+    size_t n;
+    if (g == NULL || g->rs == NULL)
+        return 0;
+    n = rsm_keys(g->rs, k, RSM_MAX_KEYS);
+    rsm_keys_order(k, n, (long long)time(NULL));
+    if (n > cap)
+        n = cap;
+    if (n > 0)
+        memcpy(out, k, n * sizeof *k);
+    crypto_wipe_mem(k, sizeof k);
+    return n;
 }
 
 int group_token_key_rotate(group *g)

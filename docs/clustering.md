@@ -197,6 +197,10 @@ member that answers and follows "not leader" answers to the leader.
   `cluster.writable`). Of two members, the one that stays needs the vote of the
   one that leaves: the two stay connected until the Raft configuration has let
   it go.
+- **Rotate the key:** every member and every edge of the group's core accepts
+  the new key at once and signs with it a minute later, so nobody meets a
+  token it cannot check. The 3 newest keys count: a third rotation within
+  minutes ends sessions that move, and throws out a key that has leaked.
 - **Disk loss:** a member whose directory is gone must not rejoin under its
   old id (it could vote twice in a term). Remove the old id, give the host a
   new id and add it as above.
@@ -251,7 +255,7 @@ worker threads only):
 | `group_store` | the replicated store (`store.h`): writes through the log, authority reads linearizable, display reads local |
 | `group_leader`, `group_lease_term` | the leader and term; the fencing term while this node leads with a valid lease (0 otherwise) |
 | `group_sector_claim/hold/release/get` | sector ownership: at most one owner, the sector's `term` is its fencing token and rises on every change of owner; `hold` keeps it for a grace period after its owner disconnected |
-| `group_token_keys`, `group_token_key_rotate` | the token-signing keys (resume tokens, peering tickets), newest first: identical on every member, so tokens survive leader changes |
+| `group_token_keys`, `group_token_key_rotate` | the token-signing keys (resume tokens, peering tickets), the one that signs first (a new one signs a minute after it was made): identical on every member, so tokens survive leader changes |
 | `group_member_add/remove`, `group_transfer` | membership |
 | `group_ready`, `group_metrics`, `group_status_get` | health |
 | `group_propose`, `group_barrier` | a raw operation record; a linearizable read barrier |

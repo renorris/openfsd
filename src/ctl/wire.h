@@ -96,7 +96,8 @@ enum {
     CT_NOT_LEADER = 43,/* str link of the leader, or empty: try another core */
     CT_CORES = 44,     /* u8 n, n x str join link: every core node, for failover */
     CT_DEVKEY_R = 46,  /* u32 req, u32 V2_EC_* */
-    CT_KEYS = 45,      /* u8 nkeys, nkeys x fix32: token keys rotated */
+    CT_KEYS = 45,      /* u8 nkeys, nkeys x fix32: the token keys changed, the first one signs (v2.0.0-rc.1 and
+                          older: an edge takes it, a core never sends it) */
     CT_P2P_TICKET = 47,/* u64 ticket, u64 mine, u64 other, bytes signed PEER_TICKET */
     CT_P2P_REVOKE = 48,/* u64 ticket, u8 reason: the other party's edge ended it */
     CT_P2P_BLOCKS_R = 49, /* u32 req, i32 rc, u16 n, n x i32 cid (BLOCK: rc only) */

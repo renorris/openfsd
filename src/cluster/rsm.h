@@ -147,6 +147,11 @@ uint64_t rsm_meta_version(rsm *m);
 size_t rsm_members(rsm *m, rsm_member *out, size_t cap);
 /* Newest first. */
 size_t rsm_keys(rsm *m, rsm_key *out, size_t cap);
+/* All keys, newest first, into the order in which servers use them: the first
+ * one signs. That is the newest that every server has had time to hear of
+ * (RSM_KEY_SETTLE_S), the oldest while there is none. */
+#define RSM_KEY_SETTLE_S 60
+void rsm_keys_order(rsm_key *k, size_t n, long long now_s);
 /* Snapshot counters (saved, restored). */
 void rsm_snap_counts(rsm *m, uint64_t *saved, uint64_t *restored);
 

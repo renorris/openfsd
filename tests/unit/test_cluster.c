@@ -263,6 +263,25 @@ static void test_rsm(void)
     T_EQ_INT((int)rsm_keys(a, keys, 4), RSM_MAX_KEYS);
     T_EQ_INT(keys[0].key[0], 4); /* newest first */
 
+    T_CASE("token keys: a new one signs once every server had time to hear of it");
+    {
+        /* created 2003, 2002, 2001: keys 4, 3, 2 */
+        static const struct { long long now; int first, second, third; } o[] = {
+            {2003 + RSM_KEY_SETTLE_S, 4, 3, 2}, {2002 + RSM_KEY_SETTLE_S, 3, 4, 2},
+            {2001 + RSM_KEY_SETTLE_S, 2, 4, 3}, {2000 + RSM_KEY_SETTLE_S, 2, 4, 3}, {0, 2, 4, 3},
+        };
+        for (n = 0; n < (int)(sizeof o / sizeof o[0]); n++) {
+            rsm_key k[RSM_MAX_KEYS];
+            memcpy(k, keys, sizeof k);
+            rsm_keys_order(k, RSM_MAX_KEYS, o[n].now);
+            T_EQ_INT(k[0].key[0], o[n].first);
+            T_EQ_INT(k[1].key[0], o[n].second);
+            T_EQ_INT(k[2].key[0], o[n].third);
+        }
+        rsm_keys_order(keys, 1, 0); /* the only one signs, however new */
+        T_EQ_INT(keys[0].key[0], 4);
+    }
+
     T_CASE("rsm snapshot round trip");
     T_EQ_INT(rsm_sm.save(a, &snap), 0);
     T_EQ_INT(rsm_sm.restore(b, (const unsigned char *)snap.p, snap.len), 0);
@@ -403,7 +422,9 @@ static void test_group(void)
     T_EQ_INT((int)group_token_keys(g[2], keys, 4), 1);
     T_EQ_INT(group_token_key_rotate(g[2]), 0);
     T_EQ_INT(group_barrier(g[0]), 0);
-    T_EQ_INT((int)group_token_keys(g[0], keys, 4), 2);
+    T_EQ_INT((int)group_token_keys(g[0], &keys[1], 3), 2);
+    T_ASSERT(memcmp(keys[1].key, keys[0].key, 32) == 0); /* the first one still signs */
+    T_ASSERT(keys[2].id == keys[1].id + 1u);
 
     T_CASE("group failover");
     {

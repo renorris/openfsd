@@ -162,21 +162,32 @@ static void on_void(ctl_edge *e, cr *r)
     }
 }
 
+/* u8 n, n x fix32: the network's token keys, all of them or (-1) none. */
+static int take_keys(ctl_edge *e, cr *r)
+{
+    ctl_keys *k = e->c->cfg.keys;
+    uint8_t keys[CTL_MAX_KEYS][32];
+    unsigned i, n = cr_u8(r);
+    if (r->err || n == 0 || n > CTL_MAX_KEYS)
+        return -1;
+    memset(keys, 0, sizeof keys);
+    for (i = 0; i < n; i++)
+        cr_fix(r, keys[i], 32);
+    if (!r->err) {
+        memcpy(k->k, keys, sizeof keys);
+        k->n = n;
+    }
+    crypto_wipe_mem(keys, sizeof keys);
+    return r->err ? -1 : 0;
+}
+
 static void on_welcome(ctl_edge *e, cr *r)
 {
     uint64_t term = cr_u64(r);
-    unsigned i, n;
-    ctl_keys *k = e->c->cfg.keys;
     (void)cr_u32(r);
     (void)cr_u16(r);
-    n = cr_u8(r);
-    if (r->err || n == 0 || n > CTL_MAX_KEYS)
+    if (take_keys(e, r) != 0)
         return;
-    for (i = 0; i < n; i++)
-        cr_fix(r, k->k[i], 32);
-    if (r->err)
-        return;
-    k->n = n;
     e->term = term;
     e->registered = 1;
     if (e->core_down_since_us) {
@@ -1135,19 +1146,7 @@ void edge_on_msg(ctl_edge *e, ctl_link *l, const uint8_t *p, size_t n)
             v2srv_p2p_revoke_in(e->v, t, (uint8_t)why);
         break;
     }
-    case CT_KEYS: {
-        unsigned k = cr_u8(&r), i;
-        uint8_t keys[CTL_MAX_KEYS][32];
-        if (k == 0 || k > CTL_MAX_KEYS)
-            break;
-        for (i = 0; i < k; i++)
-            cr_fix(&r, keys[i], 32);
-        if (!r.err) {
-            memcpy(e->c->cfg.keys->k, keys, sizeof keys);
-            e->c->cfg.keys->n = k;
-        }
-        break;
-    }
+    case CT_KEYS: (void)take_keys(e, &r); break;
     case CT_AUTH_R:
     case CT_CLAIM_R:
     case CT_HELD_R:

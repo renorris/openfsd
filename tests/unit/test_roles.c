@@ -106,9 +106,20 @@ struct rn {
     long long unix_ms;
     jobgate *gate;               /* the core's password-check gate (NULL: its own) */
     const char *network;         /* its name, in the core's settings */
+    int group_keys;              /* its cores have the token keys of a group: */
+    uint8_t tkeys[CTL_MAX_KEYS][32];
+    size_t ntkeys;               /* 0: the group has none yet */
 };
 
 static const char *test_network(void *ctx) { return ((const rn *)ctx)->network; }
+
+static size_t test_token_keys(void *ud, uint8_t (*out)[32], size_t cap)
+{
+    const rn *r = ud;
+    size_t n = r->ntkeys < cap ? r->ntkeys : cap;
+    memcpy(out, r->tkeys, n * 32u);
+    return n;
+}
 
 /* ---- nodes ------------------------------------------------------------------------------ */
 
@@ -192,6 +203,10 @@ static void node_start(node *x)
         cc.allow_any_edge = 1;
         cc.network = test_network;
         cc.network_ctx = r;
+        if (r->group_keys) {
+            cc.token_keys = test_token_keys;
+            cc.token_keys_ud = r;
+        }
     } else {
         cc.edge = x->kind == NK_EDGE;
         cc.relay = x->kind == NK_RELAY;
@@ -1367,6 +1382,107 @@ static void test_network_name(void)
     rn_free(&r);
 }
 
+/* The token keys of the network, by a letter for each; the first one signs. */
+static void set_keys(rn *r, const char *k)
+{
+    r->ntkeys = strlen(k);
+    T_ASSERT(r->ntkeys <= CTL_MAX_KEYS);
+    memset(r->tkeys, 0, sizeof r->tkeys);
+    for (size_t i = 0; i < r->ntkeys; i++)
+        memset(r->tkeys[i], k[i], 32);
+}
+
+static int has_keys(const node *x, const char *k)
+{
+    size_t i, j, n = strlen(k);
+    if (x->keys.n != n)
+        return 0;
+    for (i = 0; i < CTL_MAX_KEYS; i++)
+        for (j = 0; j < 32u; j++)
+            if (x->keys.k[i][j] != (i < n ? (uint8_t)k[i] : 0u))
+                return 0;
+    return 1;
+}
+
+/* b's edge drains: its session goes on where it lands. */
+static void move_and_resume(rn *r, node *from, cl *b)
+{
+    uint64_t bs = b->session;
+    int resumed = b->resumed;
+    ctl_drain(from->c);
+    run_for(r, 5 * SEC);
+    T_ASSERT(v2c_online(b->c));
+    T_EQ_INT(b->resumed, resumed + 1);
+    T_EQ_INT((long long)b->session, (long long)bs);
+}
+
+/* The core tells its edges when the token keys change. */
+static void test_token_key(void)
+{
+    rn r;
+    node *n1, *n2, *n3, *n4;
+    cl *b;
+    T_CASE("roles: a new token key reaches the edges that are registered, and sessions still move");
+    rn_init(&r, 23);
+    r.group_keys = 1;
+    set_keys(&r, "A");
+    n1 = add_node(&r, NK_CORE, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    n4 = add_node(&r, NK_RELAY, 4, NULL);
+    run_for(&r, 2 * SEC);
+    T_ASSERT(has_keys(n2, "A") && has_keys(n3, "A"));
+    set_keys(&r, "AB"); /* B is new: known everywhere before anybody signs with it */
+    run_for(&r, 2 * SEC);
+    T_ASSERT(has_keys(n2, "AB") && has_keys(n3, "AB"));
+    b = add_client(&r, n2, 1005, "KEY1", V2_ROLE_PILOT); /* its token: signed with A */
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(b->online, 1);
+    set_keys(&r, "BA");
+    run_for(&r, 2 * SEC);
+    T_ASSERT(has_keys(n2, "BA") && has_keys(n3, "BA"));
+    move_and_resume(&r, n2, b);
+    T_EQ_INT(stats_of(n4).registered, 1); /* a relay stays, whatever it is told */
+
+    T_CASE("roles: an edge that was away when the key changed gets it when it registers");
+    node_crash(n1);
+    run_for(&r, 5 * SEC);
+    set_keys(&r, "CBA");
+    T_ASSERT(has_keys(n3, "BA"));
+    node_restart(n1);
+    run_for(&r, 6 * SEC);
+    T_ASSERT(has_keys(n3, "CBA"));
+    set_keys(&r, "D"); /* fewer: what is gone is forgotten */
+    run_for(&r, 2 * SEC);
+    T_ASSERT(has_keys(n3, "D"));
+    rn_free(&r);
+}
+
+/* A group founds itself: its first token key comes a moment after its first
+ * leader. No edge may get another one before. */
+static void test_first_key(void)
+{
+    rn r;
+    node *n2, *n3;
+    cl *b;
+    T_CASE("roles: edges that come before the group's first token key wait for it");
+    rn_init(&r, 24);
+    r.group_keys = 1;
+    (void)add_node(&r, NK_CORE, 1, NULL);
+    n2 = add_node(&r, NK_EDGE, 2, NULL);
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(stats_of(n2).registered, 0);
+    set_keys(&r, "G");
+    n3 = add_node(&r, NK_EDGE, 3, NULL);
+    run_for(&r, 5 * SEC);
+    T_ASSERT(has_keys(n2, "G") && has_keys(n3, "G"));
+    b = add_client(&r, n2, 1005, "KEY2", V2_ROLE_PILOT);
+    run_for(&r, 2 * SEC);
+    T_EQ_INT(b->online, 1);
+    move_and_resume(&r, n2, b);
+    rn_free(&r);
+}
+
 static void test_core_restart(void)
 {
     rn r;
@@ -1886,6 +2002,8 @@ void suite_roles(void)
     run_case("drain", test_drain);
     run_case("core_busy", test_core_busy);
     run_case("network_name", test_network_name);
+    run_case("token_key", test_token_key);
+    run_case("first_key", test_first_key);
     run_case("core_restart", test_core_restart);
     run_case("partition", test_partition);
     run_case("relay", test_relay);

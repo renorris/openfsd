@@ -12,6 +12,7 @@
 #include "core/compat.h"
 #include "core/log.h"
 #include "core/thread.h"
+#include "crypto/aead.h"
 #include "db/backup.h"
 #include "db/db.h"
 #include "store/backend.h"
@@ -710,6 +711,20 @@ static int apply_meta(rsm *m, int op, rsm_rd *r)
         m->meta_version++;
     mutex_unlock(&m->mu);
     return rc;
+}
+
+void rsm_keys_order(rsm_key *k, size_t n, long long now_s)
+{
+    rsm_key sign;
+    size_t i;
+    if (n < 2)
+        return;
+    for (i = 0; i + 1 < n && k[i].created > now_s - RSM_KEY_SETTLE_S; i++)
+        ;
+    sign = k[i];
+    memmove(&k[1], &k[0], i * sizeof *k);
+    k[0] = sign;
+    crypto_wipe_mem(&sign, sizeof sign);
 }
 
 static int apply_load(rsm *m, rsm_rd *r)
