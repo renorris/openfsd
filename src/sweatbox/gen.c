@@ -15,15 +15,21 @@
 
 /* ---- callsigns ---------------------------------------------------------------------- */
 
-int callsign_ok(sbx_sim *s, const char *cs)
+int callsign_form(const char *cs)
 {
+    /* v2_label_valid (v2/msg.h) has the same rule: a test compares them. */
     size_t n = strlen(cs), i;
     if (n < 2 || n > SBX_CALLSIGN_MAX)
         return 0;
     for (i = 0; i < n; i++)
         if (!((cs[i] >= 'A' && cs[i] <= 'Z') || (cs[i] >= '0' && cs[i] <= '9') || cs[i] == '-' || cs[i] == '_'))
             return 0;
-    if (sim_find(s, cs) != NULL)
+    return strcmp(cs, "SERVER") != 0 && strcmp(cs, "CLIENT") != 0 && strcmp(cs, "FP") != 0;
+}
+
+int callsign_ok(sbx_sim *s, const char *cs)
+{
+    if (!callsign_form(cs) || sim_find(s, cs) != NULL)
         return 0;
     return s->cfg.callsign_free == NULL || s->cfg.callsign_free(s->cfg.ud, cs);
 }
@@ -200,14 +206,9 @@ static char weight_of(const sbx_acdef *d)
     return 0;
 }
 
-static void first_line(void *ctx, const char *line)
-{
-    copy_str(ctx, 200, line);
-}
-
 int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t *id)
 {
-    char cs[SBX_CALLSIGN_MAX + 1], why[200];
+    char cs[SBX_CALLSIGN_MAX + 1];
     ac *c;
     double field = sim_field(s), hdg = to_true(s, d->heading), kt = d->speed_kt;
     rwview rv;
@@ -285,11 +286,9 @@ int gen_from_def(sbx_sim *s, const sbx_acdef *d, char *err, size_t cap, uint32_t
         }
     }
     ac_refresh(s, c);
-    for (i = 0; i < d->ncmd; i++) {
-        why[0] = '\0';
-        if (sbx_sim_command(s, *id, d->cmd[i], first_line, why) != 0 && err[0] == '\0')
-            snprintf(err, cap, "%s: \"%s\": %s", cs, d->cmd[i], why);
-    }
+    for (i = 0; i < d->ncmd; i++) /* they can take long: as work of their own */
+        if (sim_later(s, *id, s->st.ms, d->cmd[i], 1) != 0 && err[0] == '\0')
+            snprintf(err, cap, "%s: Out of memory.", cs);
     return 0;
 }
 
@@ -619,43 +618,85 @@ static int has_airline(const char *list, const char *airline)
     return p != NULL && (p == list || p[-1] == ',' || p[-1] == ' ');
 }
 
-/* How well it suits: < 0 not at all. */
-static int stand_suits(const sbx_sim *s, int at, const sbx_type *t, const char *airline)
+/* The parking spaces as `departures` sees them. */
+typedef struct {
+    int at;                  /* the surface */
+    int use;
+    int taken;
+    double near;             /* feet to the nearest aircraft that stands around there */
+    double room;             /* half the span of one that fits beside its neighbours */
+    size_t len;              /* of its list of airlines */
+} stand;
+
+static void stand_beside(const sbx_sim *s, stand *v, size_t n, const ac *c)
 {
-    const sbx_surface *p = &s->apt.s[at];
-    int use = stand_use(p), score = 10;
-    xy q = s->g.p[s->g.first[at]];
     size_t i;
+    if (c->dead)
+        return;
+    if (c->way != NULL && c->way->park >= 0)
+        for (i = 0; i < n; i++)
+            v[i].taken |= v[i].at == c->way->park;
+    if (!c->pub.on_ground || c->way != NULL)
+        return;
+    for (i = 0; i < n; i++) {
+        xy q = s->g.p[s->g.first[v[i].at]];
+        double d;
+        if (fabs(q.x - c->p.x) > 600.0 || fabs(q.y - c->p.y) > 600.0)
+            continue;
+        d = sbx_xy_dist(q, c->p);
+        v[i].near = fmin(v[i].near, d);
+        v[i].room = fmin(v[i].room, d - 0.5 * c->t->span_ft - 5.0);
+    }
+}
+
+static size_t stands_now(const sbx_sim *s, stand *v)
+{
+    size_t i, k, n = 0;
+    for (i = 0; i < s->apt.ns; i++)
+        if (s->apt.s[i].kind == SBX_PARKING && s->apt.s[i].npt > 0) {
+            v[n].at = (int)i;
+            v[n].use = stand_use(&s->apt.s[i]);
+            v[n].taken = 0;
+            v[n].near = v[n].room = 1e9;
+            v[n++].len = strlen(s->apt.s[i].airlines);
+        }
+    for (i = 0; i < s->st.n; i++)
+        stand_beside(s, v, n, &s->st.a[i]);
+    for (i = 0; i < s->st.nw; i++) /* someone in the scenario comes here later */
+        for (k = 0; s->st.w[i].def->stand >= 0 && k < n; k++)
+            if (v[k].at == s->st.w[i].def->stand) {
+                v[k].taken = 1;
+                break;
+            }
+    return n;
+}
+
+/* How well it suits: < 0 not at all. */
+static int stand_suits(sbx_sim *s, const stand *v, const sbx_type *t, const char *airline)
+{
+    const sbx_surface *p = &s->apt.s[v->at];
+    int score = 10;
+    if (v->taken || v->near < STAND_FT || v->room < 0.5 * t->span_ft)
+        return -1; /* wing to wing with those beside it, or nearer */
     if (p->size != 0 && sbx_type_size(t) > upper(p->size))
         return -1;
-    if (use == SBX_USE_HELICOPTER && t->engine != 'H')
+    if (v->use == SBX_USE_HELICOPTER && t->engine != 'H')
         return -1;
-    if (use == SBX_USE_MILITARY)
+    if (v->use == SBX_USE_MILITARY)
         score -= 8;
-    if (use == SBX_USE_GA)
+    if (v->use == SBX_USE_GA)
         score += t->weight == 'S' && airline[0] == '\0' ? 6 : t->weight == 'S' || t->weight == 'M' ? 0 : -20;
-    if (use == SBX_USE_CARGO)
+    if (v->use == SBX_USE_CARGO)
         score -= 5;
-    if (use == SBX_USE_HELICOPTER)
+    if (v->use == SBX_USE_HELICOPTER)
         score += 10;
-    if (use == SBX_USE_AIRLINE)
+    if (v->use == SBX_USE_AIRLINE)
         score += airline[0] != '\0' ? 6 : -8;
-    if (p->airlines[0] != '\0')
+    if (v->len > 0) {
         score += has_airline(p->airlines, airline) ? 12 : -6;
-    if (score < 0)
-        return -1;
-    for (i = 0; i < s->st.n; i++) { /* wing to wing with those beside it */
-        const ac *c = &s->st.a[i];
-        if (!c->dead && c->pub.on_ground && c->way == NULL &&
-            sbx_xy_dist(c->p, q) < fmax(STAND_FT, 0.5 * (c->t->span_ft + t->span_ft) + 5.0))
-            return -1;
-        if (!c->dead && c->way != NULL && c->way->park == at)
-            return -1;
+        s->work -= (long)(v->len / 8u);
     }
-    for (i = 0; i < s->st.nw; i++) /* someone in the scenario comes here later */
-        if (s->st.w[i].def->d.at == SBX_AT_PARKING && sbx_apt_find(&s->apt, SBX_PARKING, s->st.w[i].def->d.at_name, NULL) == at)
-            return -1;
-    return score;
+    return score < 0 ? -1 : score;
 }
 
 int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
@@ -663,8 +704,10 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
     char w[3][32], text[400], err[200];
     size_t n = 0, i;
     const char *p = args, *mix = "";
-    int count, k, any = 0;
+    int count, k;
     double longest = 0.0;
+    size_t ns;
+    stand *v;
     names l;
     memset(&l, 0, sizeof l);
     memset(w, 0, sizeof w);
@@ -684,9 +727,14 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
     }
     for (i = 0; i < s->g.nrw; i++)
         longest = fmax(longest, s->g.rw[i].len);
-    for (i = 0; i < s->apt.ns; i++)
-        any += s->apt.s[i].kind == SBX_PARKING;
-    if (any == 0) {
+    v = malloc((s->apt.ns + 1u) * sizeof *v);
+    if (v == NULL) {
+        SAY("Out of memory.");
+        return -1;
+    }
+    ns = stands_now(s, v);
+    if (ns == 0) {
+        free(v);
         SAY("The airport has no parking spaces.");
         return -1;
     }
@@ -710,20 +758,23 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
             t = pick_type(s, &wi, airline);
             if (t == NULL)
                 continue;
-            for (i = 0; i < s->apt.ns; i++) {
-                int q;
-                if (s->apt.s[i].kind != SBX_PARKING)
-                    continue;
-                q = stand_suits(s, (int)i, t, airline);
+            s->work -= (long)(3u * ns);
+            for (i = 0; i < ns; i++) {
+                int q = stand_suits(s, &v[i], t, airline);
                 if (q < 0 || q < best)
                     continue;
                 same = q > best ? 1 : same + 1; /* one of the best, any of them */
                 best = q;
                 if (sim_random(s, (uint32_t)same) == 0)
-                    at = (int)i;
+                    at = v[i].at;
+            }
+            if (s->work < 0) {
+                copy_str(err, sizeof err, "More would take too long at this airport: ask for them in another command.");
+                break;
             }
             if (at < 0)
                 continue;
+            s->work -= (long)(3u * s->g.np); /* which way does it stand? */
             sbx_acdef_init(&d);
             plan_for(s, &d, t, rules, 1);
             file_type(s, d.type, sizeof d.type, t);
@@ -736,6 +787,7 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
                 rc = gen_from_def(s, &d, err, sizeof err, &id);
             if (rc == 0) {
                 char one[48];
+                stand_beside(s, v, ns, sim_get(s, id));
                 snprintf(one, sizeof one, "%s at %s", d.callsign, s->apt.s[at].name);
                 add_name(&l, one);
                 copy_str(err, sizeof err, "There is no other free stand that fits.");
@@ -746,6 +798,7 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
         if (!done || rc != 0)
             break;
     }
+    free(v);
     if (l.n == 0) {
         SAY(err);
         return -1;
@@ -760,94 +813,196 @@ int gen_departures(sbx_sim *s, const char *args, sbx_out_fn out, void *ctx)
 
 /* ---- scenarios -------------------------------------------------------------------------------------- */
 
-void gen_waiting(sbx_sim *s)
+static double number(double v, double lo, double hi)
 {
-    size_t i = 0, end = s->st.nw;
-    while (i < end) {
+    return v >= lo ? fmin(v, hi) : lo; /* also what is not a number */
+}
+
+static void def_numbers(sbx_acdef *d)
+{
+    d->pos.lat = number(d->pos.lat, -90.0, 90.0);
+    d->pos.lon = number(d->pos.lon, -180.0, 180.0);
+    d->alt_ft = number(d->alt_ft, -2000.0, 60000.0);
+    d->speed_kt = number(d->speed_kt, 0.0, 2000.0);
+    d->heading = number(d->heading, 0.0, 360.0);
+    d->at_nm = number(d->at_nm, 0.0, 500.0);
+    d->at_bearing = number(d->at_bearing, 0.0, 360.0);
+}
+
+/* An entry of a scenario as the simulation can take it: what it holds can be
+ * saved, and loaded again. */
+static void def_tidy(sbx_acdef *d)
+{
+    size_t i, k;
+#define TIDY(field) copy_text((field), sizeof(field), (field))
+    TIDY(d->callsign);
+    TIDY(d->type);
+    TIDY(d->dep);
+    TIDY(d->arr);
+    TIDY(d->route);
+    TIDY(d->remarks);
+    TIDY(d->at_name);
+    TIDY(d->note);
+#undef TIDY
+    if (d->engine == '\0' || strchr("PTJH", d->engine) == NULL)
+        d->engine = d->engine == '\0' || strchr("PTJH", upper(d->engine)) == NULL ? 'P' : upper(d->engine);
+    d->rules = d->rules == '\0' || strchr("VIDS", upper(d->rules)) == NULL ? 'V' : upper(d->rules);
+    d->mode = upper(d->mode) == 'S' ? 'S' : 'N';
+    d->cruise_ft = d->cruise_ft < 0 ? 0 : d->cruise_ft > SBX_CRUISE_MAX ? SBX_CRUISE_MAX : d->cruise_ft;
+    if (d->squawk < 0 || d->squawk > 7777 || d->squawk % 10 > 7 || d->squawk / 10 % 10 > 7 || d->squawk / 100 % 10 > 7)
+        d->squawk = 1200;
+    if (d->delay_s < 0)
+        d->delay_s = 0;
+    if (d->at < SBX_AT_POSITION || d->at > SBX_AT_RADIAL)
+        d->at = SBX_AT_POSITION;
+    d->have_alt = d->have_alt != 0;
+    d->have_speed = d->have_speed != 0;
+    d->have_heading = d->have_heading != 0;
+    d->resolved = d->resolved != 0;
+    def_numbers(d);
+    for (i = k = 0; i < d->ncmd; i++) {
+        size_t n = strlen(d->cmd[i]);
+        copy_text(d->cmd[i], n + 1u, d->cmd[i]);
+        if (n == 0 || n > SBX_LINE_MAX)
+            free(d->cmd[i]);
+        else
+            d->cmd[k++] = d->cmd[i];
+    }
+    for (i = k; i < d->ncmd; i++)
+        d->cmd[i] = NULL;
+    d->ncmd = k;
+    for (i = 0; d->extra != NULL && d->extra[i] != '\0'; i++)
+        if (((unsigned char)d->extra[i] < 0x20u && strchr("\r\n\t", d->extra[i]) == NULL) || d->extra[i] == 0x7f)
+            d->extra[i] = ' ';
+}
+
+/* Works out where entry i is. 0, or -1 and there is an issue about it. */
+static int resolve(const sbx_sim *s, sbx_acdef *d, int line, int i, sbx_issues *issues)
+{
+    sbx_air one;
+    sbx_air_entry e;
+    size_t k = issues->n;
+    sbx_air_init(&one);
+    memset(&e, 0, sizeof e);
+    e.is_ac = 1;
+    e.line = line;
+    e.ac = *d;
+    one.e = &e;
+    one.n = 1;
+    sbx_air_resolve(&one, &s->apt, issues);
+    *d = e.ac;
+    for (; k < issues->n; k++)
+        issues->v[k].surface = i;
+    def_numbers(d);
+    return d->resolved ? 0 : -1;
+}
+
+int gen_next(sbx_sim *s)
+{
+    size_t i;
+    for (i = 0; i < s->st.nw; i++) {
         waiting w = s->st.w[i];
         char err[300];
         uint32_t id = 0;
         const sbx_acdef *d = &w.def->d;
-        if (w.at_ms > s->st.ms) {
-            i++;
+        sbx_acdef here;
+        if (w.at_ms > s->st.ms)
             continue;
+        if (!d->resolved) {
+            sbx_issues is;
+            int rc;
+            sbx_issues_init(&is);
+            here = *d;
+            rc = resolve(s, &here, 0, 0, &is);
+            if (rc != 0) {
+                memmove(&s->st.w[i], &s->st.w[i + 1u], (s->st.nw - i - 1u) * sizeof *s->st.w);
+                s->st.nw--;
+                sim_say(s, SBX_SAY_NOTICE, NULL, "%s", is.n > 0 ? is.v[0].text : d->callsign);
+                sbx_issues_free(&is);
+                waitdef_drop(w.def);
+                return 1;
+            }
+            sbx_issues_free(&is);
+            d = &here;
         }
         if (d->at == SBX_AT_PARKING || d->speed_kt < 1.0) {
             const ac *o = stands_on(s, sbx_to_xy(&s->g.pl, d->pos), -1);
-            if (o != NULL) { /* later, then */
+            if (o != NULL && w.def->d.delay_s > 0) { /* later, then */
                 s->st.w[i].at_ms = s->st.ms + 10000u;
                 if (!w.told)
                     sim_say(s, SBX_SAY_NOTICE, NULL, "%s waits: %s is on its place.", d->callsign, o->pub.callsign);
                 s->st.w[i].told = 1;
-                i++;
                 continue;
             }
         }
         memmove(&s->st.w[i], &s->st.w[i + 1u], (s->st.nw - i - 1u) * sizeof *s->st.w);
         s->st.nw--;
-        end--;
         if (gen_from_def(s, d, err, sizeof err, &id) != 0) {
             sim_say(s, SBX_SAY_NOTICE, NULL, "%s", err);
         } else {
-            sim_say(s, SBX_SAY_NOTICE, sim_get(s, id), "Joined.");
+            if (w.def->d.delay_s > 0)
+                sim_say(s, SBX_SAY_NOTICE, sim_get(s, id), "Joined.");
             if (err[0] != '\0')
                 sim_say(s, SBX_SAY_NOTICE, sim_get(s, id), "%s", err);
         }
         waitdef_drop(w.def);
-        if (end > s->st.nw)
-            end = s->st.nw;
+        return 1;
     }
+    return 0;
 }
+
+/* What an entry costs grows with the airport: that many can be there at once,
+ * the others come as work for the step. */
+#define ENTRIES_WORK 250000u
 
 int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues)
 {
-    sbx_air a;
-    size_t i;
+    size_t i, work = 0;
     int added = 0;
     if (!s->have_apt) {
         sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "No airport loaded.");
         return 0;
     }
-    if (sbx_air_copy(&a, air) != 0) {
-        sbx_issue_add(issues, SBX_ERROR, 0, -1, -1, "Out of memory.");
-        return 0;
-    }
     s->st.paused = 1;
-    sbx_air_resolve(&a, &s->apt, issues);
-    s->depth++;
-    for (i = 0; i < a.n; i++) {
-        const sbx_acdef *d = &a.e[i].ac;
+    for (i = 0; i < air->n; i++) {
+        const sbx_air_entry *e = &air->e[i];
+        waitdef *q;
         char err[300];
         uint32_t id;
-        if (!a.e[i].is_ac || !d->resolved)
+        if (!e->is_ac)
             continue;
-        if (d->delay_s > 0) {
-            waitdef *q = calloc(1, sizeof *q);
-            if (q == NULL || sbx_acdef_copy(&q->d, d) != 0) {
-                free(q);
-                sbx_issue_add(issues, SBX_ERROR, a.e[i].line, (int)i, -1, "Out of memory.");
-                break;
-            }
-            q->refs = 1;
-            if (sim_wait_for(s, q, s->st.ms + (uint32_t)d->delay_s * 1000u) != 0) {
-                sbx_issue_add(issues, SBX_ERROR, a.e[i].line, (int)i, -1, "Too many aircraft are waiting.");
+        q = calloc(1, sizeof *q);
+        if (q == NULL || sbx_acdef_copy(&q->d, &e->ac) != 0) {
+            free(q);
+            sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "Out of memory.");
+            break;
+        }
+        q->by.refs = 1;
+        def_tidy(&q->d);
+        work += 1000u + s->g.np + s->apt.ns;
+        if (work > ENTRIES_WORK) {
+            q->d.resolved = 0;
+        } else if (resolve(s, &q->d, e->line, (int)i, issues) != 0) {
+            waitdef_drop(q);
+            continue;
+        }
+        if (q->d.delay_s > 0 || !q->d.resolved) {
+            if (sim_wait_for(s, q, s->st.ms + (uint32_t)(q->d.delay_s < 1000000 ? q->d.delay_s : 1000000) * 1000u) != 0) {
+                sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "Too many aircraft are waiting.");
                 break;
             }
             added++;
             continue;
         }
-        if (gen_from_def(s, d, err, sizeof err, &id) != 0) {
-            sbx_issue_add(issues, SBX_ERROR, a.e[i].line, (int)i, -1, "%s", err);
-            continue;
+        if (gen_from_def(s, &q->d, err, sizeof err, &id) != 0) {
+            sbx_issue_add(issues, SBX_ERROR, e->line, (int)i, -1, "%s", err);
+        } else {
+            if (err[0] != '\0')
+                sbx_issue_add(issues, SBX_WARN, e->line, (int)i, -1, "%s", err);
+            added++;
         }
-        if (err[0] != '\0')
-            sbx_issue_add(issues, SBX_WARN, a.e[i].line, (int)i, -1, "%s", err);
-        added++;
+        waitdef_drop(q);
     }
-    s->depth--;
-    sim_remove_dead(s);
-    sbx_air_free(&a);
-    s->st.paused = 1; /* whatever a first command said */
     return added;
 }
 

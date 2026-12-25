@@ -25,6 +25,7 @@
 
 #define SBX_STEP_MS 200u
 #define SBX_SIM_MAX_AIRCRAFT 500u
+#define SBX_HISTORY_BYTES (32u * 1024u * 1024u)
 #define SBX_TAXI_MAX_STEPS 100u
 #define SBX_MAX_HOLDS 10u     /* hold short points of a taxi instruction, the departure runway included */
 
@@ -88,7 +89,8 @@ typedef struct {
     int landing;             /* SBX_LAND_* */
     int cleared_takeoff;
     int traffic;             /* -1 left, 1 right, 0 not in the pattern */
-    char on[SBX_NAME_MAX + 1]; /* the parking space, taxiway or runway it is on, "" */
+    char on[SBX_NAME_MAX + 1]; /* the parking space, taxiway or runway it is on, ""; a runway it uses is
+                                * "28L", one it only crosses or stands on "10R/28L" */
 } sbx_ac;
 
 /* Lines for the operators that no command asked for. */
@@ -99,6 +101,7 @@ enum { SBX_SAY_REPORT = 1, /* a pilot's: "Holding short of 27." */
 typedef struct {
     uint64_t seed;
     unsigned max_aircraft;   /* 0: SBX_SIM_MAX_AIRCRAFT */
+    size_t history_bytes;    /* what the past to go back to may take, the oldest goes first; 0: SBX_HISTORY_BYTES */
     void *ud;
     /* May the callsign be used (nobody else on the network has it)? NULL: yes. */
     int (*callsign_free)(void *ud, const char *callsign);
@@ -125,19 +128,37 @@ int sbx_sim_take_airport(sbx_sim *s, sbx_sim *from, char *err, size_t cap);
 const sbx_apt *sbx_sim_airport(const sbx_sim *s);   /* NULL: none yet */
 /* Add a scenario's aircraft to those there and pause, as TWRTrainer does.
  * Those with a delay come once it has passed. Returns how many were added
- * (waiting ones included); problems go to issues (surface = the entry). */
+ * (waiting ones included); problems go to issues (surface = the entry). What
+ * takes long comes afterwards, as work for the step, also while paused: the
+ * first commands of its aircraft, and at a large airport some of the aircraft.
+ * What goes wrong with those is said (SBX_SAY_NOTICE). */
 int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues);
 /* The aircraft now as a scenario (TWRTrainer's "Generate Aircraft File"). */
 int sbx_sim_to_scenario(const sbx_sim *s, sbx_air *out);
 
-/* SBX_STEP_MS pass. Nothing moves while paused. */
+/* SBX_STEP_MS pass. Nothing moves while paused.
+ *
+ * Before anything moves, what is due is done: commands that waited (`in`), the
+ * first commands of a scenario's aircraft (these also while paused), aircraft
+ * whose time has come. sbx_sim_step does all of it; a thousand of them can take
+ * seconds. For a thread that has other things to do there is
+ * sbx_sim_step_some: it asks `more` after each piece of work (a command: a few
+ * milliseconds at worst), and when that returns 0 it stops there and returns 0.
+ * The next call goes on with it. Meanwhile no time passes in the simulation,
+ * so that what comes out is the same, however often it was stopped. Returns 1
+ * when the step is over, or, paused, when nothing is left to do. */
 void sbx_sim_step(sbx_sim *s);
+typedef int (*sbx_more_fn)(void *ctx);
+int sbx_sim_step_some(sbx_sim *s, sbx_more_fn more, void *ctx);
+size_t sbx_sim_due(const sbx_sim *s);    /* how many pieces of work there are now */
 
 /* Obey one command (no callsign in front, no ';'). id: the aircraft it is for,
  * 0 none. Text for whoever asked goes to out, a line at a time, also when it
  * was done without a word (then none). 0, or -1: refused, and the one line
  * says why. A command that is not the simulation's (SBX_C_DESK, unknown) is
- * refused like any other. */
+ * refused like any other. First commands of a scenario that are still due for
+ * this aircraft are carried out before it; when those take too long, it is
+ * refused ("Its first commands are still being carried out..."). */
 typedef void (*sbx_out_fn)(void *ctx, const char *line);
 int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, void *ctx);
 
@@ -165,7 +186,7 @@ void sbx_sim_get_state(const sbx_sim *s, sbx_sim_state *out);
 void sbx_sim_set_paused(sbx_sim *s, int paused);
 
 /* Go back up to that many seconds (steps are kept for SBX_REWIND_S, about every
- * 10 s): everything is as it was, and paused. Returns the seconds gone back,
+ * 10 s, or for less when that is more than history_bytes): everything is as it was, and paused. Returns the seconds gone back,
  * -1 if there is nothing to go back to. (The command `back`.) */
 #define SBX_REWIND_S 900
 int sbx_sim_rewind(sbx_sim *s, int seconds);

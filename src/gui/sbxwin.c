@@ -161,6 +161,7 @@ static void write_status(sbxwin *w)
     memset(&st, 0, sizeof st);
     st.auth = w->m->st.state == GM_ONLINE || w->m->st.logins ? w->m->st.auth : -1;
     st.p2p_offered = -1;
+    st.sweatbox = w->s != NULL ? w->m->st.sweatbox : -1;
     st.state = w->s == NULL ? GMS_FAILED
                : w->m->st.state == GM_ONLINE ? GMS_ONLINE
                : w->m->st.state == GM_RECONNECTING ? GMS_RECONNECTING : GMS_CONNECTING;

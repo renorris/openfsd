@@ -15,7 +15,7 @@
 
 double sbx_norm360(double deg)
 {
-    double r = fmod(deg, 360.0);
+    double r = deg > -360.0 && deg < 360.0 ? deg : fmod(deg, 360.0);
     if (!(r == r))
         return 0.0;
     if (r < 0)

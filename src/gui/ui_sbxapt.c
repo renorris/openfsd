@@ -20,12 +20,14 @@
 #include "gui/platform.h"
 #include "gui/sbxcanvas.h"
 #include "gui/sbxeds.h"
+#include "gui/ui_sbxaptxp.h"
 #include "sweatbox/aptdat.h"
 #include "sweatbox/native.h"
 
 #define BAR 40.0f
 #define GRAB 7.0           /* units: how far off the mouse still takes something */
 #define CHECK_S 0.2        /* after the last change */
+#define BEHIND_NM 20.0     /* X-Plane's airport farther away than that is another one */
 
 enum { P_CHOSEN = 0, P_AIRPORT, P_LIST, P_PROBLEMS, PANELS };
 enum { O_MORE = 1, O_CONTEXT, O_SIZE, O_USE, O_HOLD, O_HOLD_RWY, O_SHOW, O_LIST_BAR, O_ISSUE_BAR, O_FROM, O_LIBRARY };
@@ -33,6 +35,7 @@ enum { O_MORE = 1, O_CONTEXT, O_SIZE, O_USE, O_HOLD, O_HOLD_RWY, O_SHOW, O_LIST_
 enum { F_HEAD = 1 /* + ape_field */, F_NAME = 20, F_DISP0, F_DISP1, F_WIDTH, F_NOTES, F_HEADING, F_AIRLINES, F_POINT, F_PREFIX,
        F_FIRST, F_FIND, F_NEXT, F_WAY, F_SERVER, F_APT_NOTES, F_NEW_CODE, F_NEW_PLACE, F_FREQ = 40, F_MHZ = 70, F_FREQS = 25,
        F_FREQ_NEW = 96, F_MHZ_NEW };
+enum { M_XPLANE = 100 }; /* of the File menu */
 enum { M_EXTEND0 = 1, M_EXTEND1, M_BRANCH, M_SPLIT, M_SPLIT_NEW, M_JOIN, M_REVERSE, M_STRAIGHTEN, M_SIMPLIFY, M_CONNECT, M_DUPLICATE,
        M_DELETE, M_PARTS, M_ALL, M_FIT, M_AWAY, M_NUMBER, M_TRY };
 
@@ -70,6 +73,12 @@ typedef struct {
     int freq_added;          /* the next one can be typed */
     int fitted;              /* all of the airport is shown, also when the window changes its size */
     sbv_view fit;            /* and this is how */
+    /* X-Plane's data */
+    sxp *xp;                 /* NULL until it is asked for */
+    int xp_page;             /* it is shown instead of the map */
+    unsigned long xp_rev;    /* the document when it was brought up */
+    sxb behind;
+    int behind_off;          /* the map does not show it */
 } tab;
 
 /* ---- small things ------------------------------------------------------------------------- */
@@ -188,6 +197,8 @@ static void doc_fresh(void *ud)
     t->looked = 0;
     t->shown = 0;
     t->drawing = t->follow = 0;
+    sxb_set(&t->behind, NULL, 0);
+    t->xp_page = 0;
 }
 
 static int doc_dirty(void *ud) { return ape_dirty(&((tab *)ud)->e); }
@@ -277,6 +288,11 @@ static int apply(void *ud, int id, unsigned long of, const char *text, int commi
             if (kind == SBX_RUNWAY)
                 e->numbers_auto = text[0] == '\0';
         }
+        return 0;
+    }
+    if (id == F_XP_FIND) {
+        if (commit && t->xp != NULL)
+            sxp_find(t->xp, text);
         return 0;
     }
     if (id >= F_HEAD && id < F_HEAD + (int)APE_FIELDS)
@@ -1003,6 +1019,8 @@ static void map(tab *t, struct nk_rect r)
         t->reveal = 0;
     }
     show_doc(t); /* what the mouse did is on the map in the same frame */
+    if (t->behind.there && !t->behind_off)
+        sxb_draw(&t->behind.a, t->behind.routes, t->c, &t->e.now.d, (t->show & SBC_SHOW_NAMES) != 0);
     draw_joins(t);
     if (t->e.ndraft == 0)
         draw_chosen(t);
@@ -1029,19 +1047,26 @@ static void map(tab *t, struct nk_rect r)
             unsigned bit;
         } S[] = {{"Pavement", SBC_SHOW_PAVEMENT}, {"Runways", SBC_SHOW_RUNWAYS}, {"Taxiways", SBC_SHOW_TAXIWAYS},
                  {"Stands", SBC_SHOW_STANDS}, {"Hold points", SBC_SHOW_HOLDS}, {"Names", SBC_SHOW_NAMES}, {"Coast", SBC_SHOW_COAST}};
-        edk_item it[7];
+        edk_item it[8];
         memset(it, 0, sizeof it);
         for (i = 0; i < 7; i++) {
             it[i].text = S[i].z;
             it[i].id = i + 1;
             it[i].flags = t->show & S[i].bit ? EDK_MARK : 0;
         }
-        edk_menu(k, O_SHOW, sr, it, 7, 130.0f);
+        it[7].text = "X-Plane's data";
+        it[7].id = 8;
+        it[7].flags = EDK_LINE | (!t->behind.there ? EDK_OFF : !t->behind_off ? EDK_MARK : 0);
+        it[7].note = t->behind.there ? NULL : "none behind it";
+        edk_menu(k, O_SHOW, sr, it, 8, 130.0f);
     }
     i = edk_picked(k, O_SHOW);
     if (i > 0) {
         static const unsigned bit[] = {SBC_SHOW_PAVEMENT, SBC_SHOW_RUNWAYS, SBC_SHOW_TAXIWAYS, SBC_SHOW_STANDS, SBC_SHOW_HOLDS, SBC_SHOW_NAMES, SBC_SHOW_COAST};
-        t->show ^= bit[i - 1];
+        if (i <= 7)
+            t->show ^= bit[i - 1];
+        else
+            t->behind_off = !t->behind_off;
     }
     i = edk_picked(k, O_CONTEXT);
     if (i > 0) {
@@ -1767,6 +1792,7 @@ static void begin_empty(void *ud)
     if (t->new_code[0] && ape_set(&t->e, APE_F_ICAO, t->new_code, why, sizeof why) == 0)
         gw_copy(a.icao, sizeof a.icao, t->e.now.d.icao); /* as the editor writes it */
     ape_reset(&t->e, &a, 1); /* so far there is nothing to lose, or to undo */
+    (void)sbc_airport(t->c, NULL); /* the map of the airport before ends */
     sbc_look(t->c, p, 3.0);
     t->looked = 1;
     t->fitted = 0;
@@ -1779,6 +1805,106 @@ static void ask_open(void *ud, const char *path)
 {
     if (path != NULL)
         sbw_open(((tab *)ud)->w, path);
+}
+
+/* ---- X-Plane's data ------------------------------------------------------------------------------------ */
+
+static void xplane(tab *t)
+{
+    if (t->xp == NULL)
+        t->xp = sxp_new(t->w, &t->k);
+    if (t->xp == NULL) {
+        sbw_say(t->w, SBW_ERROR, "Out of memory.");
+        return;
+    }
+    (void)edk_flush(&t->k);
+    (void)ape_cancel(&t->e); /* a line that is being drawn */
+    sxp_show(t->xp);
+    t->xp_page = 1;
+    t->xp_rev = t->e.now.rev;
+}
+
+/* The airport found takes the place of the one that is open. */
+static void xp_use(void *ud)
+{
+    tab *t = ud;
+    sbx_apt a;
+    aptdat_airport raw;
+    char z[160];
+    if (t->xp == NULL || sxp_made(t->xp) == NULL || xpd_take(sxp_data(t->xp), &a, &raw) != 0)
+        return;
+    doc_fresh(t);
+    words(z, sizeof z, a.icao[0] ? a.icao : raw.info.id, " of X-Plane's data is here to be edited. It is not saved yet.", "");
+    ape_reset(&t->e, &a, 0);
+    edd_made(&t->d);
+    sxb_set(&t->behind, &raw, 0);
+    t->behind_off = 0;
+    t->panel = P_CHOSEN;
+    sbw_say(t->w, SBW_GOOD, z);
+}
+
+static void xp_behind(tab *t)
+{
+    aptdat_airport raw;
+    char z[160];
+    if (xpd_take(sxp_data(t->xp), NULL, &raw) != 0)
+        return;
+    words(z, sizeof z, "What X-Plane has of ", raw.info.icao[0] ? raw.info.icao : raw.info.id, " is behind the airport now. \"Show\" on the map hides it.");
+    sxb_set(&t->behind, &raw, 1);
+    t->behind_off = 0;
+    t->xp_page = 0;
+    all_of_it(t);
+    sbw_say(t->w, SBW_GOOD, z);
+}
+
+/* Why the airport found cannot go behind the one that is open; "" when it can. */
+static void xp_why_not(tab *t, char *out, size_t cap)
+{
+    const xpd_result *m = sxp_made(t->xp);
+    sbx_pt lo, hi, here, there;
+    double nm;
+    gm_str s;
+    out[0] = '\0';
+    if (!t->d.open || (ape_blank(&t->e) && !t->drawing)) {
+        gw_copy(out, cap, "This is for an airport that is open already, or begun: there is none");
+        return;
+    }
+    if (m == NULL || !m->have_raw)
+        return;
+    if (ape_bounds(&t->e, 1, &lo, &hi) == 0) {
+        here.lat = (lo.lat + hi.lat) / 2.0;
+        here.lon = (lo.lon + hi.lon) / 2.0;
+    } else { /* nothing is drawn yet: where the map is */
+        sbv_xy c;
+        c.x = sbc_view(t->c)->cx;
+        c.y = sbc_view(t->c)->cy;
+        here = sbc_pt(t->c, c);
+    }
+    there.lat = (double)m->raw.info.lat;
+    there.lon = (double)m->raw.info.lon;
+    nm = sbx_dist_nm(here, there);
+    if (nm <= BEHIND_NM)
+        return;
+    gm_str_init(&s, out, cap);
+    gm_str_puts(&s, "It is ");
+    gm_str_fixed(&s, nm, 0);
+    gm_str_puts(&s, " nm from the airport that is open");
+}
+
+static void xp_page(tab *t, struct nk_rect r)
+{
+    char why[120];
+    int did;
+    xp_why_not(t, why, sizeof why);
+    did = sxp_page(t->xp, r, why[0] ? why : NULL);
+    if (did == SXP_BACK)
+        t->xp_page = 0;
+    else if (did == SXP_USE)
+        edd_then(&t->d, xp_use);
+    else if (did == SXP_BEHIND)
+        xp_behind(t);
+    if (!t->xp_page)
+        edk_focus(&t->k, 0);
 }
 
 static void begin(tab *t, struct nk_rect r)
@@ -1811,6 +1937,13 @@ static void begin(tab *t, struct nk_rect r)
     y += 104.0f;
     b = nk_rect(x, y, w, 92.0f);
     nk_fill_rect(k->cv, b, 8.0f, GW_CARD);
+    edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), "X-Plane's data", k->f.f->bold, GW_TEXT, 0);
+    edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), "An airport of the X-Plane on this computer, or of any apt.dat, with its runways, taxiways and stands.", k->f.f->small, GW_DIM, 0);
+    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Find an airport", EDK_PLAIN, 1, "Look for it by code or name, and see it before anything is changed"))
+        xplane(t);
+    y += 104.0f;
+    b = nk_rect(x, y, w, 92.0f);
+    nk_fill_rect(k->cv, b, 8.0f, GW_CARD);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 10.0f, 300.0f, 22.0f), "Nothing: draw it", k->f.f->bold, GW_TEXT, 0);
     edk_label(k, nk_rect(b.x + 16.0f, b.y + 32.0f, w - 32.0f, 18.0f), "Say where it is, and the map opens there. The coast helps to find the place.", k->f.f->small, GW_DIM, 0);
     (void)edk_field(k, F_NEW_CODE, nk_rect(b.x + 16.0f, b.y + 56.0f, 90.0f, 28.0f), t->new_code, "EIDW", 0);
@@ -1836,6 +1969,13 @@ static void keys(tab *t)
     if (!k->f.live)
         return;
     edd_keys(&t->d);
+    if (t->xp_page) {
+        if (k->f.chord == GK_ESC) {
+            t->xp_page = 0;
+            k->f.chord = 0;
+        }
+        return;
+    }
     if (beginning(t))
         return;
     if ((k->f.mods & GK_MOD_CMD) && k->f.chord == 'D') {
@@ -1898,16 +2038,23 @@ static void frame(void *p, const sbw_frame *f)
     edk *k = &t->k;
     struct nk_rect a = f->area, bar = nk_rect(a.x, a.y, a.w, BAR), rest;
     float side = a.w < 1100.0f ? 300.0f : 330.0f, off;
+    static const edk_item MORE = {.text = "From X-Plane's data", .id = M_XPLANE};
     edk_begin(k, f);
     keys(t);
     if (t->e.now.rev != t->seen) {
         t->seen = t->e.now.rev;
         t->changed_at = f->now;
     }
-    (void)edd_bar(&t->d, bar, NULL, 0);
+    (void)edd_bar(&t->d, bar, &MORE, 1);
+    if (edd_picked(&t->d) == M_XPLANE)
+        xplane(t);
+    if (t->xp_page && t->e.now.rev != t->xp_rev)
+        t->xp_page = 0; /* undone, or another one opened: that is to be seen */
     off = edd_offer(&t->d, nk_rect(a.x, a.y + BAR, a.w, a.h - BAR));
     rest = nk_rect(a.x, a.y + BAR + off, a.w, a.h - BAR - off);
-    if (beginning(t))
+    if (t->xp_page)
+        xp_page(t, rest);
+    else if (beginning(t))
         begin(t, rest);
     else {
         const char *way = edk_typing(k, F_WAY);
@@ -1939,6 +2086,10 @@ static double next(void *p, double now)
     double a = edk_next(&t->k, now), b = edd_next(&t->d), c = -1.0;
     if (t->d.open && t->e.checked != t->e.now.rev)
         c = t->changed_at + CHECK_S;
+    if (t->xp != NULL && t->xp_page) {
+        double x = sxp_next(t->xp, now);
+        c = c < 0.0 || (x >= 0.0 && x < c) ? x : c;
+    }
     a = a < 0.0 || (b >= 0.0 && b < a) ? b : a;
     return a < 0.0 || (c >= 0.0 && c < a) ? c : a;
 }
@@ -1969,6 +2120,8 @@ static void close_tab(void *p)
     tab *t = p;
     sbw_apt_set(t->w, SBW_APT_EDITOR, NULL);
     edd_free(&t->d);
+    sxp_free(t->xp);
+    sxb_set(&t->behind, NULL, 0);
     edk_free(&t->k);
     ape_free(&t->e);
     sbc_free(t->c);
@@ -1979,6 +2132,8 @@ static void close_tab(void *p)
 const ape *sbx_apt_model(const void *t) { return &((const tab *)t)->e; }
 const edk *sbx_apt_kit(const void *t) { return &((const tab *)t)->k; }
 const sbc *sbx_apt_map(const void *t) { return ((const tab *)t)->c; }
+const sxb *sbx_apt_behind(const void *t) { return &((const tab *)t)->behind; }
+sxp *sbx_apt_xplane(const void *t) { return ((const tab *)t)->xp; }
 
 static int file(void *p, const char *path, const char *name, slice text) { return edd_file(&((tab *)p)->d, path, name, text); }
 static int unsaved(void *p, char *name, size_t cap) { return edd_unsaved(&((tab *)p)->d, name, cap); }

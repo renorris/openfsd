@@ -71,7 +71,21 @@ static void airports(int n, char **file)
             }
             snprintf(z, sizeof z, "%s-%s", leaf, view[k].name);
             shot(z);
-            printf("%s: %u vertices\n", z, (unsigned)bn_vertices());
+            printf("%s: %u vertices", z, (unsigned)bn_vertices());
+            { /* moved a little every frame, as with the mouse */
+                sbx_pt mid = {0, 0};
+                double nm = 1280.0 / sbc_view(c)->ppf / SBV_FT_PER_NM;
+                clock_t from = clock();
+                int f60;
+                (void)sbx_apt_centre(&a, &mid);
+                for (f60 = 0; f60 < 60; f60++) {
+                    mid.lon += nm / 60.0 / 200.0;
+                    sbc_look(c, mid, nm);
+                    bn_canvas(c);
+                    (void)bn_vertices(); /* the triangles are made for it */
+                }
+                printf(", %.2f ms a frame while it moves\n", 1000.0 * (double)(clock() - from) / CLOCKS_PER_SEC / 60.0);
+            }
             bn_close();
             sbc_free(c);
             sbx_apt_free(&a);
@@ -987,6 +1001,30 @@ static void test_store(void)
 }
 
 /* The button in the session's bar; the chip before the command line has the same word on it. */
+/* A grey button of the file dialog: it says why when the mouse rests on it, and above the buttons when it is clicked. */
+static void grey_file(const char *label, const char *why)
+{
+    bn_text x;
+    int n = bn_count(label);
+    bn_check(n > 0, __FILE__, __LINE__, label);
+    if (n == 0)
+        return;
+    (void)bn_find(label, 1, n - 1, &x);
+    bn_move(x.r.x + x.r.w / 2.0f, x.r.y + x.r.h / 2.0f);
+    bn_wait(0.3);
+    bn_check(bn_count(why) == 0, __FILE__, __LINE__, label);
+    bn_wait(0.4);
+    bn_check(bn_count(why) == 1, __FILE__, __LINE__, label);
+    CHECK(bn_cut_text() == 0);
+    if (strcmp(label, "Up") == 0)
+        shot("grey-file");
+    bn_click(x.r.x + x.r.w / 2.0f, x.r.y + x.r.h / 2.0f);
+    bn_move(1.0f, 1.0f);
+    bn_wait(0.2);
+    bn_check(bn_count(why) == 1, __FILE__, __LINE__, label);
+    CHECK(bn_sees("Use an airport from a file")); /* still open */
+}
+
 static void open_desk(void)
 {
     bn_text x;
@@ -1072,6 +1110,13 @@ static void test_files(void)
     n = desk_sent();
     bn_chord(GK_ESC, 0);
     CHECK(desk_sent() == n);
+    /* what is grey in the dialog says why */
+    bn_click_on("From a file\xe2\x80\xa6");
+    bn_click_on("Recent files");
+    grey_file("Up", "These are the files you used last. Choose a folder on the left.");
+    grey_file("By name", "The files you used last are in that order.");
+    grey_file("Open", "Choose a file first.");
+    bn_chord(GK_ESC, 0);
     /* a file that is something else is not sent */
     bn_click_on("From a file\xe2\x80\xa6");
     here("two.scenario.json", path, sizeof path);
@@ -1485,6 +1530,54 @@ static void st_file(void)
 }
 static void st_lost(void) { bn_net(SBW_LOST, "The server does not answer."); }
 
+/* ... and what a click does there: a button can be seen and yet lie under something. */
+static int sends(const char *label, const char *line)
+{
+    int n = desk_sent();
+    return bn_click_on(label) && desk_sent() == n + 1 && strcmp(desk_last(), line) == 0;
+}
+static int do_plain(void) { return bn_click_on("BAW837") && tab()->sel == desk_find("BAW837")->session; }
+static int do_holding(void) { return sends("Line up", "EIN12A: pos"); }
+static int do_downwind(void) { return sends("Ident", "EIABC: id"); }
+static int do_flying(void) { return sends("Ident", "EIXYZ: id"); }
+static int do_taxi(void) { return sends("Send", "SAS1Q: taxi k a"); }
+static int do_add(void) { return bn_click_on("On final") && bn_sees("Miles out"); }
+static int do_add_in(void) { return sends("Add", "add i l j -360 8 2500"); }
+static int do_sessions(void) { return sends("Join", "join 2"); }
+static int do_airports(void) { return sends("Use", "airport EICK"); }
+static int do_scenarios(void) { return bn_click_on("From a file\xe2\x80\xa6") && bn_sees("Use a scenario from a file"); }
+static int do_saved(void) { return bn_click_on("Back to the map") && tab()->desk == DESK_SHUT; }
+static int do_settings(void)
+{
+    bn_text x;
+    int n = desk_sent();
+    if (!bn_find("Keep apart on the ground", 1, 0, &x))
+        return 0;
+    bn_click(x.r.x - 100.0f, x.r.y + 10.0f);
+    return desk_sent() == n + 1 && strcmp(desk_last(), "spacing off") == 0;
+}
+static int do_commands(void) { return bn_click_on("taxi PATH [hs POINTS]") && strcmp(cmd_line(), "taxi ") == 0; }
+static int do_help(void)
+{
+    bn_click(4.0f, 300.0f); /* beside it */
+    bn_wait(0.2);
+    return !bn_sees("This help");
+}
+static int do_offers(void)
+{
+    bn_text x;
+    return bn_find("cto", 0, 0, &x) && (bn_click(x.r.x + 3.0f, x.r.y + 6.0f), strncmp(cmd_line(), "cto", 3) == 0);
+}
+static int do_error(void) { return bn_click_on("Edit again") && strcmp(cmd_line(), "cto 270") == 0; }
+static int do_question(void) { return sends("Delete all", "delall"); }
+static int do_file(void) { return bn_click_on("Cancel") && !bn_sees("Use an airport from a file"); }
+static int do_lost(void)
+{
+    int n = desk_sent();
+    bn_click_on("Go on");
+    return desk_sent() == n;
+}
+
 static void test_sizes(void)
 {
     static const struct {
@@ -1494,11 +1587,26 @@ static void test_sizes(void)
     static const struct {
         const char *name;
         void (*go)(void);
-    } state[] = {{"plain", st_plain},       {"holding", st_holding},   {"downwind", st_downwind},   {"flying", st_flying}, {"taxi", st_taxi},
-                 {"add", st_add},           {"add-in", st_add_in},     {"sessions", st_sessions},   {"airports", st_airports},
-                 {"scenarios", st_scenarios}, {"saved", st_saved},     {"settings", st_settings},   {"commands", st_commands},
-                 {"help", st_help},         {"offers", st_offers},     {"error", st_error},         {"question", st_question},
-                 {"file", st_file},         {"lost", st_lost}};
+        int (*then)(void);
+    } state[] = {{"plain", st_plain, do_plain},
+                 {"holding", st_holding, do_holding},
+                 {"downwind", st_downwind, do_downwind},
+                 {"flying", st_flying, do_flying},
+                 {"taxi", st_taxi, do_taxi},
+                 {"add", st_add, do_add},
+                 {"add-in", st_add_in, do_add_in},
+                 {"sessions", st_sessions, do_sessions},
+                 {"airports", st_airports, do_airports},
+                 {"scenarios", st_scenarios, do_scenarios},
+                 {"saved", st_saved, do_saved},
+                 {"settings", st_settings, do_settings},
+                 {"commands", st_commands, do_commands},
+                 {"help", st_help, do_help},
+                 {"offers", st_offers, do_offers},
+                 {"error", st_error, do_error},
+                 {"question", st_question, do_question},
+                 {"file", st_file, do_file},
+                 {"lost", st_lost, do_lost}};
     char z[80];
     size_t i, k;
     for (i = 0; i < sizeof size / sizeof size[0]; i++)
@@ -1517,6 +1625,7 @@ static void test_sizes(void)
             CHECK(bn_crossed() == 0);
             if (state[k].go != st_offers && state[k].go != st_taxi && state[k].go != st_file && state[k].go != st_error)
                 CHECK(still()); /* the others have a cursor that blinks, or a message that goes */
+            CHECK(state[k].then());
             if (bn_fails > fails)
                 printf("  in %s\n", z);
             bn_close();
@@ -1738,6 +1847,8 @@ int main(int argc, char **argv)
             nothing_lost(shots);
         else if (strcmp(getenv("SBXUI_ONLY"), "any") == 0)
             anything();
+        else if (strcmp(getenv("SBXUI_ONLY"), "xp") == 0)
+            xplane_page(shots);
         else
             airport_tab(shots);
         printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
@@ -1769,6 +1880,7 @@ int main(int argc, char **argv)
     airport_tab(shots);
     scenario_tab(shots);
     nothing_lost(shots);
+    xplane_page(shots);
     anything();
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);
     return bn_fails != 0;

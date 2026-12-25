@@ -205,7 +205,7 @@ An aircraft:
 
 | Member | | When it is missing |
 |---|---|---|
-| `callsign` | 2 to 10 letters, digits, `-` and `_` | the aircraft is left out |
+| `callsign` | 2 to 10 letters, digits, `-` and `_`, but not `SERVER`, `CLIENT` or `FP` | the aircraft is left out |
 | `at` | [where it is](#places) | the aircraft is left out |
 | `type` | ICAO's code | `C172`, with a warning |
 | `engine` | `piston`, `turboprop`, `jet` or `helicopter` | as the type has it. Needed only for a type openfsd does not know |
@@ -215,7 +215,7 @@ An aircraft:
 | `squawk` | four digits, in quotes | `1200` |
 | `transponder` | `normal` or `standby` | `standby` on a stand and at a position without an altitude, `normal` everywhere else |
 | `after` | seconds after the scenario was added until it appears. While the session is paused they do not pass | 0: it is there at once |
-| `do` | up to 16 [commands](sweatbox-commands.md) that it gets as soon as it is there, as an instructor would type them | none |
+| `do` | up to 16 [commands](sweatbox-commands.md) that it gets as soon as it is there, as an instructor would type them, also while the session is paused. If one is refused, the instructors get a notice | none |
 | `notes` | for the instructor, one line of up to 511 characters | none |
 
 ### Places

@@ -171,7 +171,7 @@ static void form_to_settings(launcher *a)
         n->saved = 0;
     }
     if (strcmp(n->link, f->link) != 0)
-        n->signed_in = n->p2p_there = 0;
+        n->signed_in = n->p2p_there = n->sbx_there = 0;
     gset_net_set_link(n, f->link);
     if (strcmp(f->title, was) != 0) /* the user changed it, or emptied it */
         gset_net_typed(n, f->title);
@@ -449,7 +449,7 @@ static void sign_result(const launcher *a, const char *leaf, gms_status *st)
     FILE *f;
     size_t n;
     memset(st, 0, sizeof *st);
-    st->p2p_offered = -1;
+    st->p2p_offered = st->sweatbox = -1;
     if (run_path(a, leaf, path, sizeof path) != 0 || (f = plat_fopen(path, "rb")) == NULL)
         return;
     n = fread(text, 1, sizeof text, f);
@@ -459,13 +459,20 @@ static void sign_result(const launcher *a, const char *leaf, gms_status *st)
     (void)plat_remove(path);
 }
 
-/* The server of network i has said whether it offers peer to peer. */
-static void p2p_known(launcher *a, int i, int offered)
+/* The server of network i has said what it has: peer to peer, a sweatbox. */
+static void offers_known(launcher *a, int i, const gms_status *st)
 {
-    int there = offered > 0 ? 1 : -1;
-    if (offered < 0 || i < 0 || (size_t)i >= a->set.nnet || a->set.net[i].p2p_there == there)
+    gset_net *n;
+    int p2p, sbx;
+    if (i < 0 || (size_t)i >= a->set.nnet)
         return;
-    a->set.net[i].p2p_there = there;
+    n = &a->set.net[i];
+    p2p = st->p2p_offered < 0 ? n->p2p_there : st->p2p_offered ? 1 : -1;
+    sbx = st->sweatbox < 0 ? n->sbx_there : st->sweatbox ? 1 : -1;
+    if (p2p == n->p2p_there && sbx == n->sbx_there)
+        return;
+    n->p2p_there = p2p;
+    n->sbx_there = sbx;
     save_settings(a);
 }
 
@@ -523,7 +530,7 @@ static void look_poll(launcher *a)
     for (i = 0; code == 0 && i < a->set.nnet; i++)
         if (a->set.net[i].signed_in == 1 && gset_network_of(a->set.net[i].link, net) == 0 &&
             strcmp(net, a->look_key) == 0) {
-            p2p_known(a, (int)i, st.p2p_offered);
+            offers_known(a, (int)i, &st);
             server_named(a, (int)i, st.network);
         }
 }
@@ -541,7 +548,7 @@ static int sign_poll(launcher *a)
     a->sign_net = -1;
     reload_devices(a);
     sign_result(a, "signin.json", &st);
-    p2p_known(a, i, st.p2p_offered);
+    offers_known(a, i, &st);
     if (code == 0) {
         server_named(a, i, st.network);
         login_worked(a, i, a->sign_pw);
@@ -688,6 +695,10 @@ static int open_window(launcher *a, int w, char *why, size_t cap)
         argv[k++] = "--scale";
         argv[k++] = sc;
     }
+    if (w == GUI_WIN_SWEATBOX && i >= 0 && a->set.net[i].sbx_there < 0) {
+        argv[k++] = "--tab"; /* there is nothing to control: the editors need no network */
+        argv[k++] = "scenario";
+    }
     argv[k++] = "--password-stdin";
     argv[k] = NULL;
     login_password(a, pw, sizeof pw - 1u);
@@ -781,7 +792,7 @@ static void win_poll(launcher *a, double now)
             a->win[w][i].seen = state;
             l->win[w][i] = shown;
             if (state == GMS_ONLINE) {
-                p2p_known(a, (int)i, st.p2p_offered);
+                offers_known(a, (int)i, &st);
                 server_named(a, (int)i, st.network);
             }
             if ((int)i == a->set.sel) {
@@ -1113,6 +1124,7 @@ static int poll(launcher *a, double now)
     l->saved = a->set.sel >= 0 && a->set.net[a->set.sel].saved;
     win_poll(a, now);
     a->g.p2p_there = a->set.sel >= 0 ? a->set.net[a->set.sel].p2p_there : 0;
+    a->g.sbx_there = a->set.sel >= 0 ? a->set.net[a->set.sel].sbx_there : 0;
     if (a->want >= WANT_WINDOW && a->sign != NULL)
         app_copy(l->win_text[a->want - WANT_WINDOW], sizeof l->win_text[0], "Signing in\xe2\x80\xa6");
     device_ready(a);
@@ -1399,7 +1411,7 @@ int launcher_run(const gopts *o)
     double last_draw = -1.0;
     gm_pace pace = {0, 0.0};
     unsigned ev = 0; /* input since the last frame */
-    int followup = 2, rc = 0;
+    int followup = 2, rc = 0, pressed = 0;
 
     a.o = o;
     a.sign_net = a.want = -1;
@@ -1516,6 +1528,10 @@ int launcher_run(const gopts *o)
         double now = gb_time(), until;
         int wait_ms, shoot;
         until = followup > 0 || ev > 0 ? last_draw + gm_pace_gap(&pace, FRAME_S) : a.poll_next;
+        if (o->press != NULL && !pressed && now >= o->exit_after / 2.0) {
+            pressed = 1;
+            gb_press(a.b, o->press);
+        }
         if (o->exit_after > 0.0 && until > o->exit_after)
             until = o->exit_after;
         wait_ms = (int)((until - now) * 1000.0);

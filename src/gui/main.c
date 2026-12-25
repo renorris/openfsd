@@ -42,6 +42,7 @@ static void usage(void)
           "  --all-clients       show the clients that are not on this computer too\n"
           "  --launch CLIENT     press that client's button: vpilot, xpilot, swift, euroscope, vatsys, vrc,\n"
           "                      map or sweatbox\n"
+          "  --press TEXT        for tests: click on this text half way to --exit-after (2:TEXT: the second one)\n"
           "  --url LINK          a join link the user clicked; must come last\n"
           "map window (--map; --connect is the same):\n"
           "  --title TEXT        the network's name, for the window\n"
@@ -205,6 +206,8 @@ int main(int argc, char **argv)
             }
         } else if (strcmp(a, "--screenshot") == 0) {
             o.shot = v;
+        } else if (strcmp(a, "--press") == 0) {
+            o.press = v;
         } else if (strcmp(a, "--exit-after") == 0) {
             if (slice_to_double(slice_cstr(v), &o.exit_after) != 0 || o.exit_after <= 0.0) {
                 fputs("openfsd-client: --exit-after takes seconds\n", stderr);
@@ -217,8 +220,8 @@ int main(int argc, char **argv)
         }
         i += takes;
     }
-    if (o.shot != NULL && o.exit_after <= 0.0) {
-        fputs("openfsd-client: --screenshot needs --exit-after\n", stderr);
+    if ((o.shot != NULL || o.press != NULL) && o.exit_after <= 0.0) {
+        fputs("openfsd-client: --screenshot and --press need --exit-after\n", stderr);
         return 2;
     }
     if ((o.map || o.sign_in || (o.sweatbox && o.link != NULL)) && (o.link == NULL || o.cid == 0)) {

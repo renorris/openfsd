@@ -118,7 +118,8 @@ follows it as for the clients. Each network can have its own map open at the sam
 **Sweatbox.** Press *Open sweatbox*: the window from which an instructor steers simulated aircraft for
 controllers in training opens beside the launcher, connected with a callsign of its own (`SBX` and digits
 of your CID). *Show* and *Close* work as for the map, and both can be open at once. Whether you may use it
-is the network's choice; the window says so if you may not.
+is the network's choice; the window says so if you may not. Where the last login found a network without a sweatbox
+the line says that, and the button opens the window's editors. *The sweatbox window* below has the rest.
 
 **Connection.** Folded into one line with *Change*:
 
@@ -184,6 +185,7 @@ Options (`openfsd-client --help`):
 | `--size WxH`, `--scale F` | window size in screen units (launcher `920x680`, map `1280x800`); interface scale (default: the screen's, 2 on a Retina display) |
 | `--screenshot FILE --exit-after S` | after `S` seconds, write a PNG of the window to `FILE` and exit |
 | `--exit-after S` | exit after `S` seconds |
+| `--press TEXT` | for tests of the launcher: click on this text half way to `--exit-after`; `2:TEXT` is the second one on the screen |
 | `--quiet` | no log on stderr (the map's *Log* tab still shows it) |
 | `--version` | print the version and exit |
 
@@ -200,7 +202,7 @@ the launcher). The map's own options:
 
 ### Settings and keys
 
-The settings directory holds two files, both owner-only:
+The settings directory holds these files, all owner-only:
 
 - `device.key`: this computer's Ed25519 device key. It is created on first
   start.
@@ -209,7 +211,7 @@ The settings directory holds two files, both owner-only:
   registrations and its view, read afresh from the file and written back), and the launcher takes
   those lines from the file before each save of its own, so neither loses the other's. It holds the launcher's networks (`net N KEY VALUE`: `title`, `title-own on|off` for whether you typed it, `link`, `cid`, `name`,
   `label`, `p2p`, `p2p-group`, `remember on|off`, `saved on` while the key store has its password,
-  `signed on|off` for how the last login went, and `p2p-offered on|off` for what the server said then;
+  `signed on|off` for how the last login went, and `p2p-offered on|off` and `sweatbox on|off` for what the server said then;
   `net-selected N`), folders you chose for clients (`client-dir ID PATH`), where each adapter's own key
   is registered (`adapter-key ID NETWORK CID`), the map's centre and range, and the networks and accounts this device
   key is registered for, as `device <network key in hex> <cid>`. The selected network is also
@@ -217,6 +219,8 @@ The settings directory holds two files, both owner-only:
   before the launcher used; a file with only those (from such a client) becomes network 1. There is
   no line for a password. A file the client cannot read (another user's, or readable by others) is
   left as it is and nothing is saved over it.
+- `sweatbox.conf`: how you left the sweatbox window: its size, the parts of its tabs, and the files you opened last. With
+  two of them open each writes only what was changed in it.
 
 A remembered password is in the key store under the account `<network key in hex>:<cid>`: service
 `openfsd-client` in the Keychain and the Secret Service (schema `org.openfsd.Client`), target
@@ -232,7 +236,7 @@ owner-only and rewritten every second:
 `state` is `connecting`, `online`, `reconnecting`, `failed` or `closed`; `auth` is how it logged
 in (`device`, `password`, or empty before a login); `traffic` is how many sessions are in view; and
 `reason` says why it failed or is reconnecting. `p2p_offered` (true or false) is there once the server
-has said whether it offers peer to peer, and `network` is what it calls itself, if it does. The map removes the file when it closes. The
+has said whether it offers peer to peer, `sweatbox` likewise for a sweatbox, and `network` is what it calls itself, if it does. The map removes the file when it closes. The
 launcher reads it to show the map's state, and counts a file older than 4 s as a map that has gone.
 To ask a map to come to the front or close, the launcher writes `show` or `close` to the
 same name with `.cmd`; the map reads and removes it. A sweatbox window does the same with
@@ -404,6 +408,156 @@ demo network show:
 Mouse: drag to pan, scroll to zoom about the pointer, right-click to centre the map there, and click
 an aircraft or its data block to select it.
 
+## The sweatbox window
+
+*Open sweatbox* in the launcher opens the window from which an instructor steers the
+[sweatbox](sweatbox.md)'s aircraft. What the sweatbox is, and all of its commands, are described there;
+this is about the window. It has three tabs:
+
+- **Control**: a session with its aircraft, for the instructor.
+- **Scenario**: an editor for scenarios, the lists of aircraft an exercise starts with.
+- **Airport**: an editor for airports: runways, taxiways, stands.
+
+The editors work without a network too. `openfsd-client --sweatbox` opens the window with them alone, and files named
+on the command line, or dropped on the window, are opened: `.airport.json`, `.scenario.json`, `.apt` and `.air`
+([sweatbox files](sweatbox-files.md)).
+
+### Control
+
+- **The bar at the top** has *Pause* and *Go on*, the session's time, its airport and how many aircraft it has, a minute
+  back and a minute on, *Add*, and *Session*. While the session is paused the bar and the edge of the map are amber.
+- **The list** at the left has every aircraft with what it does and what it was told. What waits for you, such as
+  an aircraft holding short, is amber and has a mark at the side. A click on a column sorts, and the search field takes a
+  callsign or words such as `waiting`, `ifr` or `ground`.
+- **The map** shows the airport to scale with the aircraft on it. The wheel zooms, dragging moves the map.
+- **The right side** is about the aircraft selected, on the list or on the map: its flight plan, what it does, fields for
+  heading, altitude and speed, and buttons for what it can do now. Holding short that is *Line up* and *Take off*, on
+  downwind *Extend*, and so on.
+- **The log** has your commands, the answers and what the pilots report, all of it or one kind.
+- **The line at the bottom** takes commands. It completes them and says what comes next.
+
+The buttons show the command they stand for, and the log has it afterwards. So you can begin with the mouse
+and type what you do often. A button that is grey says why when the pointer rests on it.
+
+**To taxi**, select an aircraft, press *Taxi* and click where it is to go: a runway, a stand, or taxiways one
+after the other. The way is drawn on the map with the places where it holds short, and a right-click adds one. Nothing happens until you press
+Enter or *Send*.
+
+**To add aircraft**, press *Add*, choose what it is, and click a free stand, or choose a runway and how far out it is on
+final, or a bearing and distance. *Many at once* makes a stream of arrivals or departures.
+
+**Session** has the sessions of this server to join, the airports, scenarios and saved sessions in its library, and settings. A file from
+your computer is sent and used in one step. Administrators switch the sweatbox on and off there.
+
+| Keys | |
+|---|---|
+| just type | a command for the aircraft selected. `EIN123,` in front makes it one for another |
+| Enter, Tab, Up and Down | send, complete, and choose or bring back earlier commands |
+| Esc | close what is open, clear the line, then let go of the aircraft |
+| Ctrl+Up, Ctrl+Down | the aircraft before or after on the list |
+| F2 | the next aircraft that waits for you |
+| Ctrl+P or Pause | pause, go on |
+| Ctrl+T | taxi |
+| Ctrl+N or Insert | add aircraft |
+| Ctrl+F | search the list |
+| Ctrl+D | sessions, files and settings |
+| Ctrl+G | the map goes to the aircraft selected |
+| Ctrl+0, Ctrl+9 | show the airport, or all aircraft |
+| Ctrl+1, 2, 3 | the tabs |
+| Ctrl+O | open an airport or scenario file |
+| F1 | the keys of the tab you are in |
+
+On a Mac it is Cmd in place of Ctrl. On keyboards with other letters (Cyrillic, Greek, Hebrew, Arabic) the
+shortcuts are on the keys where these letters are on a US keyboard.
+
+When the connection breaks, the session goes on, on the server. The window shows what it knew, greyed, and takes no commands until it is
+connected again, which it does by itself. Before it closes, the window asks about files you have not saved.
+
+| Option of `--sweatbox` | Meaning |
+|---|---|
+| `--link URL`, `--cid N` and the others for an account | the network, as for a map. Without `--link` there are only the editors |
+| `--tab control\|scenario\|airport` | the tab to begin with |
+| `FILE...` | airports and scenarios to open, up to eight |
+
+## The sweatbox in a terminal
+
+`openfsd-client --sweatbox-cli` is the sweatbox without a window, for people who like a terminal and for scripts. It
+takes the same commands ([all of them](sweatbox-commands.md)). Without options it uses the network and account chosen in the launcher.
+
+```text
+$ openfsd-client --sweatbox-cli                        type commands; Tab completes, Up brings back
+$ openfsd-client --sweatbox-cli -c 'scenario EIDW morning; un'
+$ openfsd-client --sweatbox-cli exercise.txt           one command a line
+$ echo 'list' | openfsd-client --sweatbox-cli --json
+```
+
+A few words are the terminal's own:
+
+| Word | Does |
+|---|---|
+| `put FILE [as NAME]` | sends an airport or scenario to the server (also `upload` and `send`) |
+| `use FILE [as NAME]` | sends it and loads it into the session (also `load`) |
+| `get airport\|scenario\|saved NAME [as FILE]` | fetches a file from the server (also `download`). It is written as `.apt` or `.air` when `FILE` ends so |
+| `watch [WORD\|off]` | shows the aircraft live, all of them or those with this word |
+| `wait SECONDS [for WORD]` | waits, at most until an aircraft has all these words, as in `wait 90 for EIN123 holding short`. `for no WORD`: until none has |
+| `run FILE` | gives the commands in a file |
+| `quit` | ends the terminal. The session goes on |
+
+`EIN123,` alone chooses an aircraft, and what follows is for it until you choose another. `wait` counts real seconds, also
+while the session is paused.
+
+| Option | Meaning |
+|---|---|
+| `-c 'CMD; CMD'` | give these commands and end |
+| `-k` | go on after a command that was refused. Without it a script ends there |
+| `--json` | every event as one line of JSON |
+| `--network TITLE` | another of the launcher's networks |
+| `--link URL`, `--cid N` | a network and account that the launcher does not have |
+| `--label CALLSIGN` | the callsign shown to others |
+| `--password-env VAR`, `--password-stdin` | the password, needed once. This computer's key signs in from then on |
+| `--config DIR` | the settings directory |
+| `--verbose` | the log on standard error |
+
+| Exit code | |
+|---|---|
+| 0 | done |
+| 1 | a command was refused, or a file has errors |
+| 2 | the program was not called as it should be |
+| 3 | this account may not use the sweatbox, or it is off, or the server has none |
+| 4 | no connection |
+| 130 | interrupted |
+
+A server takes only so many logins a minute from one address, so give a script many commands rather than starting the
+program for each.
+
+**With `--json`** each line is an object with an `event`:
+
+| `event` | |
+|---|---|
+| `ready` | signed in, and commands are taken. In its place `off`, `forbidden` or `unsupported`, when the sweatbox cannot be used |
+| `sent` | a command as it went out, with its number in `id` |
+| `reply`, `done`, `error` | a line of its answer, its end, or why it was refused. `id` is the number of the command. In a script `source` and `line` say where that is |
+| `report`, `command`, `notice` | what a pilot reports, what another operator commands, what the server says |
+| `aircraft`, `gone` | an aircraft that is new or has changed, while `watch` is on, and one that has left |
+| `session` | the session you are in. `"id":0` is none: you have not joined one |
+| `sessions`, `files` | what there is on the server |
+| `written` | a file from `get` is on the disk |
+| `lost` | the connection broke. It is tried again |
+| `note` | which word of its own the terminal took another one for |
+
+**Without a network** it works on files:
+
+| Command | Does |
+|---|---|
+| `check FILE...` | says what is wrong in airports and scenarios, with the line. Exit code 1 when there are errors |
+| `convert IN OUT [AIRPORT]` | from openfsd's formats to TWRTrainer's and back |
+| `route AIRPORT FROM PATH` | where `taxi PATH` leads from a stand, a runway or a position, and where it holds short |
+| `airport CODE --aptdat FILE -o OUT` | makes an airport from X-Plane's `apt.dat` |
+
+**On Windows** `openfsd-client.exe` is a window program, so a Command Prompt does not wait for it: started there without commands,
+the terminal opens a console window of its own. To give commands and wait for the end, write
+`start /wait "" openfsd-client.exe --sweatbox-cli -c "list"`; then `%ERRORLEVEL%` has the exit code.
+
 ## How it works
 
 The code is in three layers under `src/gui/`. Only the window layer knows about windows or OpenGL.
@@ -437,6 +591,13 @@ password in the key store if the network says so.
 | `clients.c` | finds the clients, starts their adapters and reads what they say | `make clients-check` |
 | `adchan.c`, `fetch.c` | the release's list of adapters and the adapters on this computer; downloads with `curl` | `make clients-check`, `make adapters-check` |
 | `mapwin.c` | a map window: its session, its status file, the main loop | |
+| `sbxwin.c`, `ui_sbx.c` | the sweatbox window: the process, and what its tabs share: tab bar, status line, questions, opening files, settings | `make sbx-check` |
+| `ui_sbxctl.c`, `ui_sbxmap.c`, `ui_sbxside.c`, `ui_sbxdesk.c` | the Control tab, its map, its right side, its pages for sessions and files | `make sbx-check`, `tests/gui/live.sh` |
+| `sbxctl.c`, `sbxview.c`, `sbxroute.c` | what they and the terminal work out: the list, completion, the actions for an aircraft; the map's view; the taxi route by clicks. No I/O | `tests/unit/test_gui_sbxctl.c`, `test_gui_sbxview.c` |
+| `sbxcanvas.c` | a map of an airport to scale, for all three tabs | `make sbx-check` |
+| `ui_sbxair*.c`, `airedit.c`, `ui_sbxapt.c`, `aptedit.c`, `edkit.c`, `eddoc.c`, `edsave.c` | the editors: their screens, the documents with undo (`airedit.c`, `aptedit.c`: no I/O), and what both share | `make sbx-check`, `test_gui_airedit.c`, `test_gui_aptedit.c` |
+| `filebox.c`, `filelist.c` | the dialog to open and save files, and its lists | `make sbx-check`, `test_gui_filelist.c` |
+| `sbxcli.c`, `sbxterm.c`, `sbxfiles.c`, `lineedit.c` | the terminal: its loop, what it prints, its work on files alone, the line being typed | `tests/gui/cli.py`, `test_gui_sbxterm.c` |
 | `update.c` | updates, the pure half: version order, channels, picking the release from GitHub's list, reading and checking a signed manifest | `tests/unit/test_gui_update.c` |
 | `updater.c`, `platform.c` | updates, the rest: runs `curl` as a child process polled from the main loop (no threads), checks the download, swaps the program; `platform.c` has the processes, files and paths for POSIX and Win32 | the update drills below |
 
@@ -556,9 +717,12 @@ Windows screens. Windows can be resized, down to 760×520 (the launcher) and 800
   is cut or written over another, and that nothing is lost at a low frame rate, at several sizes and scales.
   `build/sbxui DIR` leaves the pictures in `DIR`. `tests/gui/live.sh [DIR]` does an instructor's work in the
   same window against a real server on this computer: an airport and a scenario from files, an aircraft from
-  its stand into the air, the session saved, closed and resumed. `make clients-check` runs both.
+  its stand into the air, the session saved, closed and resumed. `tests/gui/cli.py` does the same for the terminal: scripts,
+  pipes, exit codes, `--json`, and a person at a keyboard, on a terminal of its own. `make clients-check` runs all three.
+- `tests/gui/console-pack.sh DIR` makes a folder that tries the terminal on Windows's own consoles (`console.ps1`, by hand).
 - `tests/gui/launcher.sh DIR` (by hand: it opens windows) walks through the launcher against a real
-  server and leaves a screenshot of each step in `DIR/shots`.
+  server and leaves a screenshot of each step in `DIR/shots`. It presses *Show*, *Close* and *Remove this network* and checks which
+  window is in front and which processes are gone.
 - `tests/gui/windows.ps1` (by hand, on a Windows desktop, as an ordinary user) is the whole way in with
   the real mouse and keyboard: the installer, *Join this network* in a browser, signing in, the
   map, a client's button, a download that breaks off and the button pressed again, a second click on

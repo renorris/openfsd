@@ -36,6 +36,8 @@ typedef struct {
     double since, wrote;     /* the first change not written yet; the last time */
     unsigned long seen;
     int left[EDS_LEFT + 1], nleft; /* what was left, the newest first */
+    struct eds_job *job;     /* a copy that is on its way to the disk, NULL */
+    double began;            /* since when */
 } eds;
 
 /* dir: sbw_dir. Finds what was left. Writes nothing when there is nothing. */
@@ -43,13 +45,15 @@ void eds_open(eds *s, const char *dir, const char *kind);
 /* Every frame. rev: names the state of the document; dirty: it is not saved;
  * busy: not now if it can wait (a drag). write: the document into the buffer, 0
  * or -1. more: other members for the line before it (",\"hash\":1"), "" none.
- * 1: it could not be written (once). */
+ * 0, or EDS_NOT_MADE or -1: it could not be kept, said once. The disk is waited for by a thread: that can
+ * take longer than a frame. */
 int eds_poll(eds *s, double now, unsigned long rev, int dirty, int busy, int (*write)(void *ud, buf *out), void *ud,
              const char *path, const char *name, const char *more);
 /* The same at once: 0, or -1. */
 int eds_now(eds *s, unsigned long rev, int (*write)(void *ud, buf *out), void *ud, const char *path, const char *name, const char *more);
 double eds_next(const eds *s);     /* when eds_poll has something to do, < 0 never */
 void eds_clear(eds *s);            /* nothing is unsaved: the file goes */
+void eds_end(eds *s);              /* what is on its way is on the disk after this: before it goes */
 
 /* The newest thing left: 1 with what it was called and how long ago it was, or 0. */
 int eds_offer(const eds *s, char *name, size_t ncap, char *age, size_t acap);

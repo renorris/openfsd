@@ -33,6 +33,8 @@
 #define SB_MAX_QUEUED 64u         /* command lines of one client waiting */
 #define SB_CREATE_PER_TICK 25u    /* new aircraft put on the network */
 #define SB_STEP_BUDGET_US 12000   /* of a tick, for all simulations */
+#define SB_TICK_BUDGET_US 14000   /* and together with the commands before them, */
+#define SB_STEP_LEAST_US 2000     /* but this much is always theirs */
 #define SB_CMD_BUDGET_US 8000     /* of a tick, for all commands */
 #define SB_CMD_US_PER_S 60000.0   /* time an account's commands may take in the long run */
 #define SB_CMD_US_BURST 250000.0
@@ -102,6 +104,18 @@ typedef struct {             /* jobs done one after another */
     uint8_t busy;
 } sb_lane;
 
+/* What the simulation gives notice of may be the same for hundreds of aircraft,
+ * such as a first command of a scenario that none of them can do. The first
+ * is told at once, the others together. */
+#define SB_KINDS 12u              /* more at the same time are only counted */
+#define SB_KIND_NAMES 3u
+typedef struct {
+    char text[200];          /* what they have in common, "": free */
+    unsigned more;           /* not told yet */
+    char who[SB_KIND_NAMES][V2_LABEL_MAX + 1];
+    uint32_t since_ms, last_ms;
+} sb_kind;
+
 struct sb_sess {             /* a training session */
     sbox *b;                 /* NULL while a worker reads it */
     uint32_t id;
@@ -129,6 +143,7 @@ struct sb_sess {             /* a training session */
     double say_tokens;
     long long say_t;
     unsigned unsaid;
+    sb_kind like[SB_KINDS]; /* notices of the last seconds */
     uint64_t seq;            /* of its aircraft */
     sb_tombs gone;
     v2_sbx_session rec;      /* as told last, for the first operator */
@@ -263,6 +278,7 @@ struct v2s_sweatbox {
     size_t nacc, capacc;
     sb_client **cl;
     size_t ncl, capcl, turn;
+    uint32_t step_turn;      /* the session whose waiting commands come first */
     uint64_t seq;            /* of sessions and files */
     sb_tombs gone;
     uint32_t next_second, next_index;

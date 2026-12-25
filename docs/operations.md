@@ -163,6 +163,7 @@ there and scrape port 8000 directly over a private network.
 | `openfsd_v2_receive_sockets` | gauge | UDP sockets the v2 port is read from |
 | `openfsd_sweatbox_on` | gauge | 1 while the [sweatbox](sweatbox.md) is switched on |
 | `openfsd_sweatbox_sessions`, `openfsd_sweatbox_sessions_running` | gauge | training sessions, and those that are not paused |
+| `openfsd_sweatbox_due` | gauge | commands and aircraft of training sessions that wait for their turn, such as the first commands of a scenario that just came: 0 again after some seconds |
 | `openfsd_sweatbox_aircraft` | gauge | training aircraft on the network; they are not in `openfsd_v2_sessions` |
 | `openfsd_sweatbox_clients` | gauge | v2 clients of operators that follow the sweatbox |
 | `openfsd_sweatbox_files`, `openfsd_sweatbox_library_bytes` | gauge | airports, scenarios and saved sessions in the library, and their size |

@@ -743,7 +743,7 @@ static void fuzz_noise(const char *data, size_t n)
 
 static void fuzz_aead(const char *data, size_t n)
 {
-    static uint8_t buf[MAX_INPUT], out[MAX_INPUT];
+    static uint8_t work[MAX_INPUT], out[MAX_INPUT];
     const uint8_t *in = (const uint8_t *)data;
     size_t len;
     int r, in_place = (int)rnd(2);
@@ -754,17 +754,17 @@ static void fuzz_aead(const char *data, size_t n)
         return;
     }
     len = n - AEAD_TAG_LEN;
-    memcpy(buf, in, len);
+    memcpy(work, in, len);
     memset(out, 0xa5, len);
-    r = aead_open(AEAD_KEY, rnd(8) == 0 ? rnd64() : 7, AEAD_AD, sizeof AEAD_AD, buf, len, in + len,
-                  in_place ? buf : out);
+    r = aead_open(AEAD_KEY, rnd(8) == 0 ? rnd64() : 7, AEAD_AD, sizeof AEAD_AD, work, len, in + len,
+                  in_place ? work : out);
     if (r == 0) {
         g_accept[T_AEAD]++;
         CHECK(n == sizeof g_sealed && memcmp(in, g_sealed, n) == 0);
-        CHECK(memcmp(in_place ? buf : out, AEAD_PT, len) == 0);
+        CHECK(memcmp(in_place ? work : out, AEAD_PT, len) == 0);
     } else {
         CHECK(r == -1);
-        CHECK(all_bytes(in_place ? buf : out, len, 0));
+        CHECK(all_bytes(in_place ? work : out, len, 0));
     }
 }
 
@@ -1146,6 +1146,20 @@ static const char SWEATBOX_APT[] =
     "[TAXIWAY D]\n53.42 -6.25\n53.418 -6.25\n[HOLD H1]\n53.419 -6.26\n"
     "[PARKING 1]\n53.4155 -6.28\n[PARKING 2]\n53.4155 -6.26\n[PARKING 3]\n53.4155 -6.262\n";
 
+static void sweatbox_text(const char *line)
+{
+    CHECK(v2_text_valid(slice_cstr(line)));
+}
+
+static void sweatbox_said(void *ud, int kind, uint32_t id, uint32_t khz, const char *text)
+{
+    (void)ud;
+    (void)kind;
+    (void)id;
+    (void)khz;
+    sweatbox_text(text);
+}
+
 static sbx_sim *sweatbox_new(void)
 {
     sbx_sim_config cfg;
@@ -1154,6 +1168,7 @@ static sbx_sim *sweatbox_new(void)
     memset(&cfg, 0, sizeof cfg);
     cfg.seed = 7;
     cfg.max_aircraft = 40;
+    cfg.say = sweatbox_said;
     s = sbx_sim_new(&cfg);
     /* As the server does it: with the file, which a saved session then has as it is. */
     CHECK(s != NULL && sbx_sim_set_airport_file(s, slice_cstr(SWEATBOX_APT), err, sizeof err) == 0);
@@ -1162,12 +1177,11 @@ static sbx_sim *sweatbox_new(void)
 
 static void sweatbox_line(void *ctx, const char *line)
 {
-    size_t *n = ctx, i;
+    size_t *n = ctx;
     (*n)++;
     if (g_replay)
         fprintf(stderr, "    %s\n", line);
-    for (i = 0; line[i] != '\0'; i++)
-        CHECK((unsigned char)line[i] >= 0x20 && line[i] != 0x7f);
+    sweatbox_text(line);
 }
 
 static void sweatbox_sane(const sbx_sim *s)
@@ -1182,6 +1196,12 @@ static void sweatbox_sane(const sbx_sim *s)
         CHECK(a->hdg >= 0.0 && a->hdg <= 360.0 && a->track >= 0.0 && a->track <= 360.0);
         CHECK(isfinite(a->pitch) && isfinite(a->bank) && fabs(a->bank) < 91.0 && isfinite(a->turn_dps));
         CHECK(a->st > 0 && a->st < SBX_ST_COUNT && a->status[0] != '\0');
+        sweatbox_text(a->status);
+        sweatbox_text(a->todo);
+        sweatbox_text(a->on);
+        sweatbox_text(a->type);
+        sweatbox_text(a->route);
+        sweatbox_text(a->remarks);
     }
 }
 
@@ -1215,6 +1235,89 @@ static void sweatbox_same(const sbx_sim *s)
     sbx_sim_free(b);
 }
 
+/* The next part of a line, up to a '|', as a string of its own. */
+static char *sweatbox_part(char **p)
+{
+    char *q = *p, *e = strchr(q, '|');
+    *p = e != NULL ? e + 1 : q + strlen(q);
+    if (e != NULL)
+        *e = '\0';
+    return q;
+}
+
+static int sweatbox_number(char **p)
+{
+    int v = 0;
+    (void)slice_to_int(slice_cstr(sweatbox_part(p)), -2147483647, 2147483647, &v);
+    return v;
+}
+
+/* A flight plan changed on the network, and a scenario, with anything in them:
+ * nothing has looked at them before. */
+static void sweatbox_amend(sbx_sim *s, char *p)
+{
+    char *v[6];
+    int cruise = sweatbox_number(&p);
+    size_t i, n = sbx_sim_count(s);
+    for (i = 0; i < 6; i++)
+        v[i] = sweatbox_part(&p);
+    if (n > 0)
+        (void)sbx_sim_amend(s, sbx_sim_at(s, (size_t)(unsigned)cruise % n)->id, v[0], v[1], v[2], cruise, v[3][0], v[4], v[5]);
+}
+
+static void sweatbox_scenario(sbx_sim *s, char *p)
+{
+    sbx_air air;
+    sbx_air_entry e;
+    sbx_issues is;
+    size_t i;
+    sbx_air_init(&air);
+    memset(&e, 0, sizeof e);
+    e.is_ac = 1;
+    sbx_acdef_init(&e.ac);
+#define PART(field) snprintf(e.ac.field, sizeof e.ac.field, "%s", sweatbox_part(&p))
+    PART(callsign);
+    PART(at_name);
+    PART(type);
+    PART(remarks);
+    PART(route);
+#undef PART
+    e.ac.at = SBX_AT_PARKING;
+    e.ac.cruise_ft = sweatbox_number(&p);
+    e.ac.squawk = sweatbox_number(&p);
+    e.ac.delay_s = sweatbox_number(&p);
+    e.ac.engine = *p != '\0' ? *p++ : 'J';
+    e.ac.rules = *p != '\0' ? *p++ : 'I';
+    e.ac.mode = *p != '\0' ? *p++ : 'N';
+    for (i = 0; i < SBX_AIR_MAX_DO && *p != '\0'; i++)
+        e.ac.cmd[e.ac.ncmd++] = sweatbox_part(&p);
+    if (sbx_type_find(e.ac.type) == NULL)
+        snprintf(e.ac.type, sizeof e.ac.type, "A320");
+    air.e = &e;
+    air.n = 1;
+    sbx_issues_init(&is);
+    (void)sbx_sim_add_scenario(s, &air, &is);
+    for (i = 0; i < is.n; i++)
+        sweatbox_text(is.v[i].text);
+    sbx_issues_free(&is);
+}
+
+static int sweatbox_stop(void *ctx)
+{
+    (void)ctx;
+    return 0;
+}
+
+static int g_pieces; /* carry out what is due one by one */
+
+static void sweatbox_step(sbx_sim *s)
+{
+    if (!g_pieces)
+        sbx_sim_step(s);
+    else
+        while (!sbx_sim_step_some(s, sweatbox_stop, NULL)) {}
+}
+
 /* Each line is a command for one of the aircraft; "wait N" lets time pass. */
 static void sweatbox_run(sbx_sim *s, slice text, int check)
 {
@@ -1233,7 +1336,15 @@ static void sweatbox_run(sbx_sim *s, slice text, int check)
         text = slice_drop(text, n + 1u);
         if (strncmp(line, "wait ", 5) == 0 && slice_to_int(slice_cstr(line + 5), 0, 300, &secs) == 0) {
             for (i = 0; i < secs * 5; i++)
-                sbx_sim_step(s);
+                sweatbox_step(s);
+            continue;
+        }
+        if (strncmp(line, "amend ", 6) == 0) {
+            sweatbox_amend(s, line + 6);
+            continue;
+        }
+        if (strncmp(line, "scenario ", 9) == 0) {
+            sweatbox_scenario(s, line + 9);
             continue;
         }
         n = sbx_sim_count(s);
@@ -1245,7 +1356,7 @@ static void sweatbox_run(sbx_sim *s, slice text, int check)
         for (i = 0; i < 5; i++) {
             if (g_replay)
                 sweatbox_same(s);
-            sbx_sim_step(s);
+            sweatbox_step(s);
         }
         if (check)
             sweatbox_sane(s);
@@ -1254,9 +1365,8 @@ static void sweatbox_run(sbx_sim *s, slice text, int check)
         g_accept[T_SWEATBOX]++;
 }
 
-static void fuzz_sweatbox(const char *data, size_t n)
+static void sweatbox_fly(sbx_sim *s, const char *data, size_t n)
 {
-    sbx_sim *s = sweatbox_new();
     size_t lines = 0;
     int i;
     CHECK(sbx_sim_command(s, 0, "add v s p @1", sweatbox_line, &lines) == 0);
@@ -1264,9 +1374,29 @@ static void fuzz_sweatbox(const char *data, size_t n)
     CHECK(sbx_sim_command(s, 0, "add v s p -90 4 1500", sweatbox_line, &lines) == 0);
     sweatbox_run(s, slice_make(data, n), 1);
     for (i = 0; i < 300; i++)
-        sbx_sim_step(s);
+        sweatbox_step(s);
     sweatbox_sane(s);
     sweatbox_same(s);
+}
+
+static void fuzz_sweatbox(const char *data, size_t n)
+{
+    sbx_sim *s = sweatbox_new(), *t;
+    buf x, y;
+    sweatbox_fly(s, data, n);
+    if (g_replay || rnd(4) == 0) { /* in pieces it comes out the same */
+        t = sweatbox_new();
+        g_pieces = 1;
+        sweatbox_fly(t, data, n);
+        g_pieces = 0;
+        buf_init(&x, 1u << 22);
+        buf_init(&y, 1u << 22);
+        CHECK(sbx_sim_save(s, &x) == 0 && sbx_sim_save(t, &y) == 0);
+        CHECK(slice_eq(buf_slice(&x), buf_slice(&y)));
+        buf_free(&x);
+        buf_free(&y);
+        sbx_sim_free(t);
+    }
     sbx_sim_free(s);
 }
 
@@ -2138,6 +2268,9 @@ static void sweatbox_seeds(void)
         "taxi b a d 27 hs c\nadd v s p @2\nwait 60\ncto\nres\nef 09\nwait 120\nctomlt\ntg",
         "taxi b 09 19 hs a\nel c\nerd 09\nin 5 say 118.6 hello\ncross 01\nwait 100\npos\nlahso 01\nps 1.5\nwait 200\nga",
         "arrivals 27 3 5 jj\nwait 60\ndepartures 3\nwait 100\nback 60\nskip 30\ntaxi a c @3\nml3\nmls",
+        "amend 9999900|A320|EIDW|EGLL|I|DCT \xc3\xa9|caf\xc3\xa9 \xff\nwait 5\namend -7||||V||\nun",
+        "scenario EIN9|2|A320|\xe2\x82\xac \xff|DCT|9999900|9999|0|JIS|taxi c a b 09|in 3 remarks \xc3|p\nun\nwait 9\ncto",
+        "scenario EIN8|3|B738|x|y|100|1200|5|JIS|in 1 un|p|del\nscenario EIN7|1|C172|x|y|100|1200|2147483647|PVN|taxi b\nun\nwait 9",
         "add v s h @3\nadd i h j 09 10\nwait 5\nrename EINAB\norbit l\ndct @2\nctopp 90\nwait 60\nland @2\nwait 100",
     };
     size_t i;
