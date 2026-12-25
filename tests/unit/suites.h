@@ -57,6 +57,8 @@
     X(gui_input)    \
     X(gui_sbxview)  \
     X(gui_filelist) \
+    X(gui_aptedit)  \
+    X(gui_airedit)  \
     X(gui_icon)     \
     X(adapter)          \
     X(adapter_start)    \
