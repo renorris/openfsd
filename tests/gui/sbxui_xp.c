@@ -474,6 +474,15 @@ static void real_one(const char *file, const char *ids)
             bn_frames(2);
             printf("%s\n", model()->now.rev == was ? " (it did not move)" : "");
         }
+        bn_key(NK_KEY_TEXT_UNDO);
+        if (model()->now.d.ns > 0) { /* close up, with its signs */
+            bn_move(560.0f, 480.0f);
+            for (i = 0; i < 12; i++)
+                bn_wheel(1.0f);
+            bn_wait(1.0);
+            snprintf(z, sizeof z, "%s-close", one);
+            shot(z);
+        }
         to_page();
         bn_wait(0.2);
     }
