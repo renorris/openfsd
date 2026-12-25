@@ -883,7 +883,8 @@ namespace Openfsd.Adapters
             can[(int)SbxPart.SavedMore] &= ChosenFile(OaSbxKind.Saved) != null;
             SetText(SbxPart.Status, state.Status);
             SetText(SbxPart.Clock, state.Clock);
-            SetText(SbxPart.Switch, state.Button.Length > 0 ? state.Button : "Turn on");
+            if (state.Button.Length > 0) // no switch for who may not use it
+                SetText(SbxPart.Switch, state.Button);
             SetText(SbxPart.Pause, state.Paused ? "&Go on" : "&Pause");
             for (int i = 0; i < part.Length; i++)
             {
@@ -894,6 +895,7 @@ namespace Openfsd.Adapters
                     (can[(int)SbxPart.Line] && c != line ? (Control)line : onTop).Select();
                 c.Enabled = can[i];
             }
+            part[(int)SbxPart.Switch].Visible = state.Button.Length > 0; // after the focus has left it
         }
 
         private void Look()

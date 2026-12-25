@@ -1038,7 +1038,8 @@ static void show_state(void)
     W.state.can[OSW_SAVED_MORE] &= chosen_file(OSW_SAVED) != NULL;
     set_text(OSW_STATUS, W.state.status);
     set_text(OSW_CLOCK, W.state.clock);
-    set_button(OSW_SWITCH, W.state.button[0] ? W.state.button : "Turn on");
+    if (W.state.button[0]) /* no switch for who may not use it */
+        set_button(OSW_SWITCH, W.state.button);
     set_text(OSW_PAUSE, W.state.paused ? "&Go on" : "&Pause");
     for (i = 0; i < OSW_PARTS; i++) {
         int can = W.state.can[i];
@@ -1050,6 +1051,8 @@ static void show_state(void)
             (void)SetFocus(W.part[W.state.can[OSW_LINE] && i != OSW_LINE ? OSW_LINE : OSW_ON_TOP]);
         (void)EnableWindow(W.part[i], can);
     }
+    if (((GetWindowLongPtrW(W.part[OSW_SWITCH], GWL_STYLE) & WS_VISIBLE) != 0) != (W.state.button[0] != '\0'))
+        (void)ShowWindow(W.part[OSW_SWITCH], W.state.button[0] ? SW_SHOWNA : SW_HIDE); /* after the focus has left it */
 }
 
 /* How far the file is. */
