@@ -206,6 +206,12 @@ static bool command(const char *s, const char *answer = NULL, DWORD ms = 5000)
         return text(OSW_LINE).empty() && t.find(answer != NULL ? answer : s, from) != str::npos;
     }, ms);
 }
+static int resources(DWORD kind)
+{
+    if (D->settle != NULL)
+        D->settle();
+    return (int)GetGuiResources(GetCurrentProcess(), kind);
+}
 static void open_from(UINT message)
 {
     if (D->open != NULL)
@@ -686,14 +692,21 @@ static void sizes(void)
 
 static bool topmost(HWND h) { return (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
 
+// What Windows does here with any window: it refuses this to a program that is not in front, which another
+// program on the desktop can bring about at any moment. It is not the adapter's fault then.
+static bool any_on_top(void)
+{
+    HWND any = CreateWindowExW(0, L"Static", L"any", WS_POPUP | WS_VISIBLE, 0, 0, 40, 40, NULL, NULL, NULL, NULL);
+    SetWindowPos(any, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    bool is = topmost(any);
+    DestroyWindow(any);
+    return is;
+}
+
 static void again(void)
 {
     RECT was = {}, now = {};
-    // First what Windows does here with any window: it is not the adapter's fault if that is no.
-    HWND any = CreateWindowExW(0, L"Static", L"any", WS_POPUP | WS_VISIBLE, 0, 0, 40, 40, NULL, NULL, NULL, NULL);
-    BOOL done = SetWindowPos(any, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    say("Windows keeps any window on top", topmost(any), std::to_string(done) + " " + std::to_string(GetLastError()));
-    DestroyWindow(any);
+    say("Windows keeps any window on top", any_on_top());
     SendMessageW(part(OSW_ON_TOP), BM_CLICK, 0, 0);
     if (SendMessageW(part(OSW_ON_TOP), BM_GETCHECK, 0, 0) != BST_CHECKED) { // it does that only in a window that is active
         SendMessageW(part(OSW_ON_TOP), BM_SETCHECK, BST_CHECKED, 0);
@@ -708,7 +721,10 @@ static void again(void)
     say("the menu bar opens it too", until([] { return win() != NULL && part(OSW_HINT) != NULL; }));
     until([&] { return GetWindowRect(win(), &now) && EqualRect(&was, &now); }, 2000);
     say("where it was", EqualRect(&was, &now), std::to_string(now.left) + " " + std::to_string(now.top) + " " + std::to_string(now.right));
-    say("on top as before", until([] { return topmost(win()); }), std::to_string(GetWindowLongW(win(), GWL_EXSTYLE)));
+    say("on top as before", until([] { return topmost(win()); }) || !any_on_top(), std::to_string(GetWindowLongW(win(), GWL_EXSTYLE)));
+    SetWindowPos(win(), HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SendMessageW(win(), WM_ACTIVATE, WA_ACTIVE, 0);
+    say("on top again when it is used", topmost(win()) || !any_on_top(), std::to_string(GetWindowLongW(win(), GWL_EXSTYLE)));
     HWND h = win();
     open_window();
     say("a second time it is the same window", win() == h);
@@ -725,14 +741,14 @@ static void again(void)
     }
     say("opened while it closes, it is there", lost == 0, std::to_string(lost) + " of 20 were lost");
     until([] { return rows() > 0; });
-    int seen = (int)GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), users = (int)GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    int seen = resources(GR_GDIOBJECTS), users = resources(GR_USEROBJECTS);
     for (int i = 0; i < 8; i++) {
         close_window();
         Sleep(150);
         open_window();
         until([] { return rows() > 0; });
     }
-    int g = (int)GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS), u = (int)GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS);
+    int g = resources(GR_GDIOBJECTS), u = resources(GR_USEROBJECTS);
     say("nothing is left behind", g <= seen + 6 && u <= users + 6, std::to_string(seen) + ">" + std::to_string(g) + " " + std::to_string(users) + ">" + std::to_string(u));
 }
 

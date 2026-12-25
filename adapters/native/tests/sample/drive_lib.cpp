@@ -7,7 +7,7 @@
 static drive the;
 
 extern "C" __declspec(dllexport) int drive_start(HWND main, const wchar_t *out, const char *mode, const char *files, volatile int *ticks,
-                                                 void (*fail)(void), int (*entry)(void), void (*open)(void))
+                                                 void (*fail)(void), int (*entry)(void), void (*open)(void), void (*settle)(void))
 {
     static char pictures[2 * MAX_PATH], what[100], from[MAX_PATH];
     BOOL odd = FALSE;
@@ -25,6 +25,7 @@ extern "C" __declspec(dllexport) int drive_start(HWND main, const wchar_t *out, 
     the.fail = fail;
     the.entry = entry;
     the.open = open;
+    the.settle = settle;
     HANDLE t = CreateThread(NULL, 0, drive_run, &the, 0, NULL);
     if (t == NULL)
         return -1;

@@ -84,6 +84,7 @@ typedef struct {
     unsigned long ed_about;
     char *text, *was, *tried; /* EDK_TEXT each */
     char *shown;
+    char *wrapped, *as_is;    /* a field with several lines: with breaks, and without them */
     char why[EDK_WHY];
     int bad, drawn;
     double typed_at;          /* while it is being typed nothing is said against it, only after a moment */
@@ -161,9 +162,10 @@ void edk_leave(edk *k);
 void edk_drop(edk *k);  /* forget the field and refused texts: another document */
 /* What is typed and not in the document: the field in use, refused texts. fn
  * gets each of the ids that `ours` is 1 for (NULL: all). How many. */
-int edk_pending(edk *k, int (*ours)(int id), void (*fn)(void *ud, int id, unsigned long about, const char *text), void *ud);
+typedef void (*edk_each)(void *ud, int id, unsigned long about, const char *text, const char *refused); /* why, or "" */
+int edk_pending(edk *k, int (*ours)(int id), edk_each fn, void *ud);
 /* Such a text again, after a crash: into the document, or into its field if it is refused. */
-void edk_retype(edk *k, int id, unsigned long about, const char *text);
+void edk_retype(edk *k, int id, unsigned long about, const char *text, const char *refused);
 void edk_forget(edk *k, int id, unsigned long about); /* a refused text that is not needed any more */
 /* How the last field was left in this frame: EDK_*, once. 0: none was. */
 int edk_left(edk *k, int *id);
@@ -196,6 +198,10 @@ int edk_choices(edk *k, struct nk_rect r, const char *const *names, int n, int n
 /* Tabs above a panel, as wide as their names; dots: a mark on one (a == 0: none), or NULL. The one clicked, -1. */
 int edk_tabs(edk *k, struct nk_rect r, const char *const *names, const struct nk_color *dots, int n, int now);
 void edk_tip(edk *k, struct nk_rect r, const char *text);
+#define EDK_TIP_S 0.5 /* the mouse rests that long before a hint comes */
+/* The card of a hint: under r, or above it where there is no room, and all of it in area. */
+void edk_card(struct nk_command_buffer *cv, const struct nk_user_font *f, struct nk_rect area, struct nk_rect r, const char *z,
+              struct nk_color edge, int above);
 /* A reason beside something, for a few seconds. */
 void edk_say_at(edk *k, struct nk_rect r, const char *why);
 int edk_over(const edk *k, struct nk_rect r);     /* the mouse is on it, and nothing is above it */

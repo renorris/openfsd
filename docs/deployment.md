@@ -191,7 +191,9 @@ Every edge holds one connection to the core leader over the [v2 transport](proto
 - **Logins** (password or device key) and device-key registration are forwarded to the core,
   which checks them against its store and the ban list. **Resume tokens** are verified at the
   edge, with the group's replicated token keys and without the core. A client that fails over
-  therefore resumes even while the core is down.
+  therefore resumes even while the core is down. The tokens of a session that was killed are refused on every edge: the edge
+  where it was tells the core, and the core tells the others, also those that register later. An edge without its core tells it
+  when it is back. An edge of an older release does not know of this and still takes them.
 - **The network's name** in the core's settings goes to every edge, at registration and when it
   changes: an edge has no settings of its own to tell its clients the name from.
 - **Sectors** are claimed through the core, which uses the group's fenced sector store. An owner

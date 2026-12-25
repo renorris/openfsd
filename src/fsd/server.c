@@ -796,7 +796,7 @@ static void handle_add(session *s, const fsd_packet *p)
         return;
     }
     cs = fsd_source(p);
-    if (!fsd_callsign_valid(cs)) {
+    if (!fsd_callsign_valid(cs) || slice_eq_cstr(cs, FSD_DESK_CALLSIGN)) {
         sess_fail(s, FSD_ERR_CALLSIGN_INVALID, "Callsign invalid");
         return;
     }

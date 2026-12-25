@@ -284,11 +284,14 @@ static void lay_out(void)
     }
 }
 
+static int is_on_top(HWND h) { return (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; }
+
+/* Windows may refuse it to a program that is not in front: once more when the window is activated. */
 static void on_top(HWND h)
 {
     int is;
     (void)SetWindowPos(h, W.place.on_top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    is = (GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    is = is_on_top(h);
     if (is != (W.place.on_top != 0))
         oan_log("sweatbox: Windows does not %s the window on top (error %lu)", is ? "stop keeping" : "keep", GetLastError());
 }
@@ -1488,6 +1491,8 @@ static LRESULT handle(HWND h, UINT m, WPARAM w, LPARAM l, int *done)
         }
         break;
     case WM_ACTIVATE:
+        if (LOWORD(w) != WA_INACTIVE && W.place.on_top && !is_on_top(h))
+            on_top(h);
         if (LOWORD(w) == WA_INACTIVE) {
             HWND f = GetFocus();
             W.focus = f != NULL && f != W.list && IsChild(h, f) ? f : NULL;

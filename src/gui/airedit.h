@@ -177,6 +177,7 @@ int aed_search(aed *e, const char *text, int back);
 const char *aed_col_name(aed_col c);
 /* What a cell says; a heading has only its text (any column). */
 void aed_get(const aed *e, size_t row, aed_col c, char *out, size_t cap);
+int aed_fits(const aed *e, size_t row, aed_col c);           /* 0: only the beginning of it, the list is longer */
 /* Could it be that? 0, or -1 and why not. */
 int aed_test(const aed *e, size_t row, aed_col c, const char *text, char *why, size_t cap);
 int aed_set(aed *e, size_t row, aed_col c, const char *text, char *why, size_t cap);
@@ -190,13 +191,13 @@ int aed_fill_down(aed *e, aed_col c, char *why, size_t cap);
 /* ---- rows --------------------------------------------------------------------------------- */
 
 /* Below the cursor; the new row is current. 0 or -1. */
-int aed_new(aed *e);
+int aed_new(aed *e, char *why, size_t cap);
 /* One more at the end, like the last, with a cell as it was typed: one step.
  * commit 0: could it be that? */
 int aed_add(aed *e, aed_col c, const char *text, int commit, char *why, size_t cap);
-int aed_new_heading(aed *e, const char *text);
+int aed_new_heading(aed *e, const char *text, char *why, size_t cap);
 int aed_insert(aed *e, const sbx_acdef *d, const char *label);
-int aed_duplicate(aed *e);                                    /* on the next free stand; on a final behind the last one */
+int aed_duplicate(aed *e, char *why, size_t cap);             /* on the next free stand; on a final behind the last one */
 int aed_delete(aed *e);
 int aed_move(aed *e, int down);                               /* in the file: rows chosen, by one */
 int aed_move_to(aed *e, size_t row, size_t before);           /* a row dragged by its number */
@@ -221,10 +222,12 @@ int aed_place_radial(aed *e, double bearing, double nm, double alt_ft, char *why
 int aed_place_at(aed *e, sbx_pt at);                          /* one */
 int aed_place_free(aed *e, char *why, size_t cap);            /* each stays where it is now, as coordinates */
 /* Altitude, speed, heading of a free place; altitude and speed of the others,
- * where < 0 leaves them to be worked out. */
+ * where AED_AUTO leaves them to be worked out. */
+#define AED_AUTO (-1e6)
 int aed_set_alt(aed *e, double ft);
 int aed_set_speed(aed *e, double kt);
 int aed_set_heading(aed *e, double magnetic);
+int aed_parse_alt(const aed *e, const char *text, double *ft, char *why, size_t cap); /* 3000, 3,000, FL90 */
 /* Who is on a stand: a row in the view, or -1. except: a row that does not count. */
 long aed_on_stand(const aed *e, const char *stand, long except);
 /* Name the places of an imported file (sbx_scenario_name_places): how many. */
@@ -234,7 +237,7 @@ int aed_unnamed(const aed *e);                                /* how many have o
 /* What a place on the map is near to: a stand, the final of a runway, or
  * neither (freely: whatever it is). A new aircraft there, below the cursor. */
 aed_spot aed_spot_at(const aed *e, sbx_pt at, double tol_ft, int freely);
-int aed_new_at(aed *e, const aed_spot *s);
+int aed_new_at(aed *e, const aed_spot *s, char *why, size_t cap);
 
 /* When they join. The one in the row gets that time and all others chosen move
  * by as much, from where they were when it began: one step until aed_seal. */
