@@ -172,9 +172,10 @@ them at the end of the table. One Undo takes all of them away again.
 ## Into the session
 
 - *Load into session* saves the scenario in the server's library and starts it, in one step. The session is **paused** then: look
-  at it, and press *Go on* in the tab *Control*. The airport needs *Use in the session*, from its File menu.
-- The scenario names its airport, and the session takes that from the library. To be independent of it, tick *Keep the airport in the file* in the
-  panel *Scenario*.
+  at it, and press *Go on* in the tab *Control*.
+- If the server has no airport of that code, the one you see goes along with the scenario. If it has one, the session takes that. So when you
+  have changed the airport, press *Use in the session*, in the File menu of its tab, before the scenario: that puts it in the library, too. Or
+  tick *Keep the airport in the file* in the panel *Scenario*: then the scenario always has its own.
 - *Take the session's aircraft* makes a new scenario of what flies in the session now. Aircraft that have not joined yet are not in it.
 - A file may be 1 MB. That is far more than a session holds. If a scenario is larger, saving says so, and you make two of it.
 
