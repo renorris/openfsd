@@ -580,7 +580,7 @@ static void files(void)
     sbx_apt_init(&was);
     CHECK(sbx_apt_copy(&was, doc()) == 0);
     CHECK(bn_click_on("File"));
-    CHECK(bn_click_on("Export for TWRTrainer..."));
+    CHECK(bn_click_on("Export for TWRTrainer"));
     CHECK(bn_sees("Your own file stays as it is."));
     bn_wait(0.5);
     shot("export-lost");

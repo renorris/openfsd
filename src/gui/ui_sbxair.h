@@ -54,6 +54,7 @@ typedef struct {
     float wide[AED_COLS]; /* the columns */
     float tx, ty, ly;     /* scrolled away: the table, the time line */
     struct nk_rect cells; /* where the rows are, of the last frame */
+    struct nk_rect cursor; /* ... and the cursor's cell, the part that is seen: what is refused is said there */
     int reveal;           /* bring the cursor's cell into view: 1 what is needed, 2 also its row on the map */
     int at_new;           /* the cursor is in the empty row at the end */
     int back_col;         /* the column Enter returns to after Tab, -1 */

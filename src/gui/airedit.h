@@ -80,6 +80,7 @@ typedef struct {
     sbx_apt *apt;        /* the airport the places are for, or NULL */
     unsigned long apt_gen;
     unsigned next_id;
+    unsigned fresh;      /* the id of a new aircraft whose rules nobody has said: they go with its type */
     unsigned long rev, clock, saved;
     unsigned long saved_gen; /* the airport that was in the file saved */
     /* the view: which entries show, in which order */
@@ -195,7 +196,7 @@ int aed_new(aed *e);
 int aed_add(aed *e, aed_col c, const char *text, int commit, char *why, size_t cap);
 int aed_new_heading(aed *e, const char *text);
 int aed_insert(aed *e, const sbx_acdef *d, const char *label);
-int aed_duplicate(aed *e);
+int aed_duplicate(aed *e);                                    /* on the next free stand; on a final behind the last one */
 int aed_delete(aed *e);
 int aed_move(aed *e, int down);                               /* in the file: rows chosen, by one */
 int aed_move_to(aed *e, size_t row, size_t before);           /* a row dragged by its number */
@@ -263,7 +264,7 @@ typedef struct {
     int first_s, every_s;    /* departures, pattern: when they come; every_s 0: all at once */
     double first_nm, every_nm; /* arrivals: how far out, and how far apart */
     int all_there;           /* arrivals: 1 in a line on final now; 0 each at first_nm, one after another */
-    int squawk;              /* the first code, counted up in octal. 0: none at a stand, VFR's in the air */
+    int squawk;              /* the first code, counted up in octal. 0: all get the code for VFR */
     int land;                /* pattern: 0 touch and go, 1 full stop */
     int right;               /* pattern: right traffic */
     uint32_t seed;

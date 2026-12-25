@@ -750,6 +750,7 @@ static void paste(airtab *t, struct nk_rect at)
         return;
     }
     nk_textedit_init_fixed(&ed, mem, SBX_FILE_MAX);
+    ed.mode = NK_TEXT_EDIT_MODE_INSERT; /* it takes nothing as it begins */
     ctx->clip.paste(ctx->clip.userdata, &ed);
     if (ed.string.buffer.allocated == 0)
         air_refuse(t, at, "There is no text in the clipboard, or it is larger than 1 MB.");
@@ -1155,11 +1156,11 @@ static void commands(airtab *t)
         if (d == NULL || d->ncmd != n)
             break;
         if (is) {
-            if (edk_button(k, nk_rect(r.x + r.w - 74.0f, r.y, 24.0f, r.h), "^", EDK_QUIET, i > 0, "Earlier") && aed_move_command(e, subject(t), i, 0) == 0)
+            if (edk_icon_button(k, nk_rect(r.x + r.w - 74.0f, r.y, 24.0f, r.h), EDK_UP_ARROW, i > 0, "Earlier") && aed_move_command(e, subject(t), i, 0) == 0)
                 break;
-            if (edk_button(k, nk_rect(r.x + r.w - 49.0f, r.y, 24.0f, r.h), "v", EDK_QUIET, i + 1u < n, "Later") && aed_move_command(e, subject(t), i, 1) == 0)
+            if (edk_icon_button(k, nk_rect(r.x + r.w - 49.0f, r.y, 24.0f, r.h), EDK_DOWN_ARROW, i + 1u < n, "Later") && aed_move_command(e, subject(t), i, 1) == 0)
                 break;
-            if (edk_button(k, nk_rect(r.x + r.w - 24.0f, r.y, 24.0f, r.h), "x", EDK_QUIET, 1, "Remove it")) {
+            if (edk_icon_button(k, nk_rect(r.x + r.w - 24.0f, r.y, 24.0f, r.h), EDK_CROSS, 1, "Remove it")) {
                 char why[AED_WHY];
                 (void)aed_set_command(e, subject(t), i, "", why, sizeof why);
                 break;
@@ -1411,7 +1412,7 @@ static void panel_many(airtab *t)
         g->right = i >= 0 ? i : g->right;
         i = edk_choices(k, edk_line(k, 28.0f), LAND, 2, g->land);
         g->land = i >= 0 ? i : g->land;
-            gap += 34.0f;
+        gap += 34.0f;
     }
     if (g->kind == AED_G_ARRIVALS) {
         i = edk_choices(k, edk_line(k, 28.0f), HOW, 2, g->all_there ? 0 : 1);
@@ -1745,7 +1746,7 @@ static void begin(airtab *t, struct nk_rect r)
         edd_then(&t->d, begin_new);
     }
     CARD(92.0f, "A file", "openfsd's own (.scenario.json) or TWRTrainer's (.air). You can also drop it on this window.");
-    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Open a file...", EDK_PLAIN, 1, "Open a scenario (Ctrl+O)")) {
+    if (edk_button(k, nk_rect(b.x + 16.0f, b.y + 56.0f, 130.0f, 28.0f), "Open a file", EDK_PLAIN, 1, "Open a scenario (Ctrl+O)")) {
         filebox_ask f;
         memset(&f, 0, sizeof f);
         f.title = "Open a scenario";

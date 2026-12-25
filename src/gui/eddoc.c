@@ -620,7 +620,7 @@ static const char OFF_LINE[] = "This window has no connection to a server, or no
 void edd_use_button(edd *d, struct nk_rect r, const char *label)
 {
     int on = sbw_can_send(d->w);
-    if (edk_button(d->k, r, d->use || (d->up && d->use_after) ? "Loading..." : label, EDK_PRIMARY, on && !d->up && !d->use,
+    if (edk_button(d->k, r, d->use || (d->up && d->use_after) ? "Loading" : label, EDK_PRIMARY, on && !d->up && !d->use,
                    on ? "Save it there and load it into the session in one step" : OFF_LINE))
         to_server(d, 1);
 }
@@ -636,7 +636,7 @@ void edd_server(edd *d, int id)
     r = edk_row(k, "Name there");
     (void)edk_field(k, id, r, name, "", 0);
     r = edk_line(k, 28.0f);
-    if (edk_button(k, edk_part(r, 0, 2), d->up && !d->use_after ? "Saving..." : "Save there", EDK_PLAIN, on && !d->up,
+    if (edk_button(k, edk_part(r, 0, 2), d->up && !d->use_after ? "Saving" : "Save there", EDK_PLAIN, on && !d->up,
                    on ? "Into the server's library, for everyone who may use its sweatbox" : OFF_LINE))
         to_server(d, 0);
     edd_use_button(d, edk_part(r, 1, 2), "Use in session");
@@ -738,13 +738,13 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         ITEM("New", "Ctrl+N", M_NEW, 0);
         for (; nmore > 0 && n < 16u; nmore--)
             it[n++] = *more++;
-        ITEM("Open...", "Ctrl+O", M_OPEN, 0);
-        ITEM("Open from the server...", !on ? "no connection" : edd_has_library(d) ? "" : "nothing there", M_LIBRARY, edd_has_library(d) ? 0 : EDK_OFF);
+        ITEM("Open", "Ctrl+O", M_OPEN, 0);
+        ITEM("Open from the server", !on ? "no connection" : edd_has_library(d) ? "" : "nothing there", M_LIBRARY, edd_has_library(d) ? 0 : EDK_OFF);
         ITEM("Save", "Ctrl+S", M_SAVE, EDK_LINE | (d->open ? 0 : EDK_OFF));
-        ITEM("Save as a file...", "Ctrl+Shift+S", M_SAVE_AS, d->open ? 0 : EDK_OFF);
+        ITEM("Save as a file", "Ctrl+Shift+S", M_SAVE_AS, d->open ? 0 : EDK_OFF);
         ITEM("Save on the server", on ? "" : "no connection", M_SERVER, d->open && on ? EDK_LINE : EDK_LINE | EDK_OFF);
         ITEM("Use in the session", on ? "" : "no connection", M_USE, d->open && on ? 0 : EDK_OFF);
-        ITEM("Export for TWRTrainer...", d->o->old_ext, M_EXPORT, EDK_LINE | (d->open ? 0 : EDK_OFF));
+        ITEM("Export for TWRTrainer", d->o->old_ext, M_EXPORT, EDK_LINE | (d->open ? 0 : EDK_OFF));
 #undef ITEM
         edk_menu(k, OWNER_FILE, b, it, n, 240.0f);
     }
@@ -814,7 +814,7 @@ struct nk_rect edd_bar(edd *d, struct nk_rect r, const edk_item *more, size_t nm
         gw_copy(d->down_name, sizeof d->down_name, sbxc_get(sbw_box(d->w))->files[id - 1].name);
         d->down = sbw_download(d->w, d->o->kind, d->down_name);
         if (d->down)
-            say(d, SBW_NOTE, "Fetching ", d->down_name, " from the server...");
+            say(d, SBW_NOTE, "Fetching ", d->down_name, " from the server.");
     }
     return nk_rect(x, r.y, right - 8.0f - x, r.h);
 }
