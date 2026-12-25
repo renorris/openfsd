@@ -339,9 +339,11 @@ static void test_save(void)
     saved(t, &y);
     T_EQ_INT(sbx_sim_load(t, slice_make("", 0), err, sizeof err), -1);
     T_EQ_STR(err, "This is not a saved sweatbox session.");
-    T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 2\n"), err, sizeof err), -1);
+    T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 3\n"), err, sizeof err), -1);
     T_EQ_STR(err, "This session was saved by a newer version of openfsd.");
-    T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 1\nairport bytes=99999\n{}\n"), err, sizeof err), -1);
+    T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 1\n"), err, sizeof err), -1);
+    T_EQ_STR(err, "This session was saved by an old version of openfsd and cannot be used any more.");
+    T_EQ_INT(sbx_sim_load(t, slice_cstr("openfsd sweatbox session 2\nairport bytes=99999\n{}\n"), err, sizeof err), -1);
     T_EQ_STR(err, "The airport is missing in this session.");
     for (n = x.len - 2u; n > 0; n -= n > 400u ? 397u : n) /* cut off anywhere */
         if (sbx_sim_load(t, slice_make(x.p, n), err, sizeof err) == 0)

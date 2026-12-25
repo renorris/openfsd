@@ -34,7 +34,10 @@ The commands are the same everywhere. Use what you like, also several at once.
 
 **The openfsd client.** Its sweatbox window has a map of the airport, a list of the aircraft, buttons for what an aircraft
 can do now, and a line to type commands in. It also has editors for airports and scenarios. Each button shows the
-command it stands for, so you learn them on the way.
+command it stands for, so you learn them on the way. [The client's page](client.md#the-sweatbox-window) describes it.
+
+**A terminal.** `openfsd-client --sweatbox-cli` takes the commands typed, from a file or from a script, and answers in
+text or JSON ([how to use it](client.md#the-sweatbox-in-a-terminal)).
 
 **The window in a controller client.** The openfsd [adapters](adapters.md#training-aircraft-in-a-controller-client) add
 a sweatbox window to EuroScope, vatSys and VRC, so that an instructor needs no other program. *openfsd sweatbox...* in the
@@ -54,14 +57,14 @@ read along; nobody else does. The frequency works from every client connected to
 over plaintext FSD, which is [officially unsupported](v2-server.md#plaintext-fsd-officially-unsupported).
 
 If the desk is not there because the sweatbox is off, an administrator writes to `SWEATBOX` all the same: it comes, answers,
-and leaves again after ten minutes.
+and leaves again after ten minutes. With `--sweatbox off` it does not come.
 
 ## A first session
 
 This uses text from a controller client. In a window, type the same lines without the callsign of the desk.
 
 1. As an administrator, once: a private message `sweatbox on` to `SWEATBOX`.
-2. Bring an airport. The windows send files from your computer, openfsd's own and those of
+2. Bring an airport. The windows and the terminal send files from your computer, openfsd's own and those of
    TWRTrainer (`.apt`, `.air`). `files` shows what is on the server.
 3. `airport EIDW` opens a session with that airport. The answer names its runways and stands.
 4. `add i l j @101` puts a large IFR jet on stand 101. `add i l j 28l 10` puts one on a 10 mile final for runway 28L. The answer
@@ -115,17 +118,19 @@ each with a frequency of its own for commands. `airport` or `scenario` opens one
 
 - **Yours are the ones you opened**, and those whose operator let you in: `allow EIDW_I_GND` lets that person `join`. Accounts
   rated 11 (SUP) and higher may join every session.
-- An account has four sessions open at most.
+- An account has four sessions open at most, those that wait for their operators included. For accounts rated 11 and higher
+  only the server's limit counts.
 - **Everybody in it sees what the others do**: commands, reports of the pilots, and notices. In a window that is the log, as
   text it is the session's frequency.
 - **Nobody there**: when all its operators are offline, a session is paused after two minutes, and closed after an hour. If it had
   aircraft it is saved first, among its owner's files, as `NAME autosave`, or `NAME autosave 2` and so on up to 9 if there
-  is such a file already; then the owner's oldest of them gives way. A session that cannot be saved, because the library is
-  full for example, stays open and paused, and the log says so. Come back in time and you are in it again.
+  is such a file already; then the owner's oldest of them gives way. A session that cannot be saved, because the library or
+  its owner's share of it is full for example, stays open and paused, and the server's log says so. It is tried again every ten
+  minutes. Come back in time and you are in it again.
 - **The server restarts**, or the sweatbox is switched off and on: sessions are kept and there again afterwards, paused.
   After a crash they are there as they were at the last such stop, and those opened since are gone. A session you close is
   gone for good. One that cannot be brought back, because it is damaged or there are too many now, stays in the database,
-  and the server's log names it and says why.
+  and the server's log names it and says why. It is tried again at each start, and each time the sweatbox is switched on.
 
 ## Files
 
@@ -137,11 +142,13 @@ Whoever stored a file, or an administrator, can replace or delete it.
   is doubtful in it. [Sweatbox files](sweatbox-files.md) describes the formats, and how to make an airport from X-Plane's
   data.
 - The name is the file's name without the extension, up to 48 letters.
-- A **scenario** is a list of aircraft, some of which may come later. `scenario NAME` adds them and pauses. It brings its airport if none is
-  loaded. An `.air` file does not say which airport it is for: the server takes the one its name begins with (`EIDW morning`),
-  that of your session, or the one most of its flights go from or to.
+- A **scenario** is a list of aircraft, some of which may come later. `scenario NAME` adds them and pauses. It brings its
+  airport if none is loaded. Commands that its aircraft begin with follow at once, also while it is paused. If some are
+  refused, you get a notice, and one line for all others of the same kind (`39 more like it (EIN1, EIN2, EIN3, ...): ...`).
+  An `.air` file does not say which airport it is for: the server takes the one its name begins with (`EIDW morning`), that
+  of your session, or the one most of its flights go from or to.
 - A **saved session** is everything as it was: positions, clearances, the pattern of each aircraft.
-- Sending files needs a window. Everything else works as text.
+- Sending files needs a window or the terminal. Everything else works as text.
 
 ## What students see
 
@@ -170,9 +177,9 @@ The aircraft are also on the website's map and in the lists of who is online, un
 | `--sweatbox-total N` | `OPENFSD_SWEATBOX_TOTAL` | `500` | aircraft in all sessions, 1–2000 |
 | `--sweatbox-library-mb N` | `OPENFSD_SWEATBOX_LIBRARY_MB` | `64` | size of all files together, 1–1024 |
 
-A file may be 1 MB. An account may use an eighth of the library, and a quarter of its 1000 places. It may store 8 MB at
-once and 64 KB a second after that. More, and what limits a client that sends too much, is in
-[abuse limits](abuse-limits.md#sweatbox).
+A file may be 1 MB. An account may use an eighth of the library, and a quarter of its 1000 places; an administrator's may
+use all of it. An account may store 8 MB at once and 64 KB a second after that, and send 120 commands at once and 30 a second
+after that. This is for all its clients together. The other limits are in [abuse limits](abuse-limits.md#sweatbox).
 
 `sudo openfsdctl` has these settings under **Configuration**.
 
@@ -184,8 +191,10 @@ once and 64 KB a second after that. More, and what limits a client that sends to
   aircraft are not in `openfsd_v2_sessions` and do not count against the limits of sessions and logins.
 - The simulations run on the server's event loop, in steps of 200 ms, for at most 12 ms of each tick. When the server is
   too busy to keep up, the simulated time falls behind and `openfsd_sweatbox_dropped_seconds_total` counts it: the network
-  comes first. 200 flying aircraft took 0.3 % of one core of an Apple M4 Pro, with an instructor and a student watching.
-- Files are rows of the settings table, so backups, copies to another database and [clusters](clustering.md) have them. On a
-  cluster the servers share the files, and each runs its own sessions.
+  comes first. The same holds while a session has many commands to carry out at once, such as the first ones of a large
+  scenario: its time stands still until they are done, and the other sessions go on. 200 flying aircraft took 0.3 % of one
+  core of an Apple M4 Pro, with an instructor and a student watching.
+- Files are rows of the settings table, and so are the sessions kept over a restart. So backups, copies to another database
+  and [clusters](clustering.md) have them. On a cluster the servers share the files, and each runs and keeps its own sessions.
 - Kicking a training aircraft deletes it. Kicking `SWEATBOX` makes the desk leave for a minute.
   Nobody else can take that name: the server refuses it at every login, also while the sweatbox is off.

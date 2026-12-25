@@ -119,6 +119,14 @@ int ground_rolling_view(const sbx_sim *s, const ac *c, rwview *v)
     return rw_view(&s->g, c->rw_surf, c->rw_end, v);
 }
 
+static size_t ways_bytes(const sbx_sim *s)
+{
+    size_t i, sum = 0;
+    for (i = 0; i < s->st.n; i++)
+        sum += s->st.a[i].way != NULL ? way_bytes(s->st.a[i].way) : 0;
+    return sum;
+}
+
 int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char *note, size_t ncap)
 {
     wayreq r;
@@ -131,7 +139,11 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
         r.rw_surf = c->rw_surf;
         r.rw_end = c->rw_end;
     }
-    w = way_plan(&s->g, &r, err, cap);
+    if (ways_bytes(s) > WAYS_BYTES) {
+        copy_str(err, cap, "There are too many long taxi routes already.");
+        return -1;
+    }
+    w = way_plan(&s->g, &r, &s->work, err, cap);
     if (w == NULL && landed) {
         /* Not from here, but perhaps from where it will be clear: try it then. */
         wayreq q = r;
@@ -145,7 +157,7 @@ int ground_taxi(sbx_sim *s, ac *c, const char *path, char *err, size_t cap, char
             q.surf = end.surf;
             q.v = 0.0;
             q.rw_surf = q.rw_end = -1;
-            w = way_plan(&s->g, &q, e2, sizeof e2);
+            w = way_plan(&s->g, &q, &s->work, e2, sizeof e2);
             if (w == NULL) {
                 copy_str(err, cap, e2);
                 return -1;
@@ -554,7 +566,7 @@ static int take_exit(sbx_sim *s, ac *c, const rw_exit *e, int end)
     r.rw_end = end;
     r.point = e->point;
     r.step = e->step;
-    w = way_plan(&s->g, &r, err, sizeof err);
+    w = way_plan(&s->g, &r, &s->work, err, sizeof err);
     if (w == NULL)
         return -1;
     /* Too fast for it, or not on that runway at all: a damaged session can do that. */
@@ -570,8 +582,8 @@ static int take_exit(sbx_sim *s, ac *c, const rw_exit *e, int end)
  * for or the runway's own, else on the other. */
 static int choose_exit(sbx_sim *s, ac *c, const rwview *rv, double limit)
 {
-    rw_exit e[64];
-    size_t n = net_exits(&s->g, rv, e, 64), i;
+    const rw_exit *e;
+    size_t n = net_exits(&s->g, rv, &e), i;
     double u = rw_u(rv, c->p), v = ac_fps(c), br = 0.8 * c->t->brake * KT, sharp;
     int side = c->exit_side, pass;
     if (side == 0) {
@@ -584,7 +596,7 @@ static int choose_exit(sbx_sim *s, ac *c, const rwview *rv, double limit)
      * the runway: a small aircraft turns off there, an airliner rolls on. */
     sharp = 1000.0 + 30.0 * c->t->length_ft;
     for (pass = 0; pass < 4; pass++) {
-        unsigned char tried[64] = {0};
+        unsigned char tried[EXITS_MAX] = {0};
         for (;;) {
             size_t best = n;
             for (i = 0; i < n; i++) {
@@ -610,12 +622,12 @@ static int choose_exit(sbx_sim *s, ac *c, const rwview *rv, double limit)
 static int back_track(sbx_sim *s, ac *c)
 {
     rwview rv;
-    rw_exit e[64];
+    const rw_exit *e;
     size_t n, i;
     double u;
     if (rw_view(&s->g, c->rw_surf, !c->rw_end, &rv) != 0)
         return 0;
-    n = net_exits(&s->g, &rv, e, 64);
+    n = net_exits(&s->g, &rv, &e);
     u = rw_u(&rv, c->p);
     for (i = 0; i < n; i++)
         if (e[i].u > u + 4.0 * turn_radius_ft(c->t) && take_exit(s, c, &e[i], !c->rw_end) == 0)
@@ -754,7 +766,6 @@ static int sees(const ac *me, const ac *o, double look, double wide, seen *r)
 {
     double d, best = wide;
     size_t wi = me->wi;
-    waypt q;
     int hit = 0;
     double step = fmax(8.0, look / 40.0), e = sbx_xy_dist(me->p, o->p);
     if (e > look + wide + 50.0)
@@ -763,8 +774,7 @@ static int sees(const ac *me, const ac *o, double look, double wide, seen *r)
         double x;
         if (me->s + d > me->way->len)
             break;
-        way_at(me->way, me->s + d, &wi, &q);
-        x = sbx_xy_dist(q.p, o->p);
+        x = sbx_xy_dist(way_xy(me->way, me->s + d, &wi), o->p);
         if (x < best) {
             best = x;
             r->at = d;
@@ -807,17 +817,19 @@ static int ways_cross(const ac *me, const ac *o, double look, double wide, doubl
 {
     double cl = claim(o), a, b, step = 25.0;
     size_t wi = me->wi, wo;
-    waypt q, r;
+    xy p;
     if (cl < 20.0)
         return 0;
     for (a = 0.0; a <= look && me->s + a <= me->way->len; a += step) {
-        way_at(me->way, me->s + a, &wi, &q);
-        if (sbx_xy_dist(q.p, o->p) > cl + wide)
+        p = way_xy(me->way, me->s + a, &wi);
+        if (sbx_xy_dist(p, o->p) > cl + wide)
             continue;
         wo = o->wi;
         for (b = 20.0; b <= cl; b += step) {
-            way_at(o->way, o->s + b, &wo, &r);
-            if (sbx_xy_dist(q.p, r.p) < wide) {
+            if (sbx_xy_dist(p, way_xy(o->way, o->s + b, &wo)) < wide) {
+                waypt q, r;
+                way_at(me->way, me->s + a, &wi, &q);
+                way_at(o->way, o->s + b, &wo, &r);
                 if (fabs(sbx_angle(q.h, r.h)) < 30.0)
                     return 0; /* one behind the other */
                 *mine = a;
@@ -915,8 +927,8 @@ static void stuck(sbx_sim *s, ac *c, double secs)
         return;
     }
     c->wait_s += secs;
-    if (c->told_stuck || c->wait_s < 20.0)
-        return;
+    if (c->told_stuck || c->wait_s < 20.0 || (s->st.ms / SBX_STEP_MS + c->pub.id) % 5u != 0)
+        return; /* once a second: a long queue is a long walk */
     o = sim_get(s, c->behind);
     if (o == NULL)
         return;

@@ -39,8 +39,11 @@ const char *next_word(const char *p, char *out, size_t cap)
     for (; p[n] != '\0' && !blank(p[n]); n++)
         if (k + 1u < cap)
             out[k++] = p[n];
-    if (cap > 0)
+    if (cap > 0) {
         out[k] = '\0';
+        if (k < n)
+            sbxt_mend(out, cap);
+    }
     p += n;
     while (blank(*p))
         p++;
@@ -72,6 +75,7 @@ static void tell(call *k, const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
+    sbxt_mend(text, sizeof text);
     if (k->out != NULL)
         k->out(k->ctx, text);
 }
@@ -1116,7 +1120,7 @@ static int do_in(call *k)
         return -1;
     }
     id = (cmd->flags & SBX_C_AIRCRAFT) ? k->id : 0;
-    if (sim_later(k->s, id, k->s->st.ms + (uint32_t)secs * 1000u, rest) != 0)
+    if (sim_later(k->s, id, k->s->st.ms + (uint32_t)secs * 1000u, rest, 0) != 0)
         return no(k, "Too many commands are waiting.");
     return 0;
 }
@@ -1127,7 +1131,7 @@ static int do_back(call *k)
     int secs, got;
     if (seconds(k, SBX_REWIND_S, &secs, &rest) != 0)
         return -1;
-    if (k->s->depth > 1)
+    if (k->s->queued)
         return no(k, "\"back\" cannot wait.");
     got = sbx_sim_rewind(k->s, secs);
     k->c = NULL;
@@ -1144,11 +1148,11 @@ static int do_skip(call *k)
     size_t j;
     if (seconds(k, SKIP_MAX_S, &secs, &rest) != 0)
         return -1;
-    if (k->s->depth > 1)
+    if (k->s->queued)
         return no(k, "\"skip\" cannot wait.");
     k->s->depth--;
     for (i = 0; i < secs * 1000 / (int)SBX_STEP_MS; i++)
-        sim_step(k->s);
+        sim_advance(k->s, NULL, NULL, 1);
     k->s->depth++;
     k->c = NULL;
     for (j = 0; j < k->s->st.n; j++)
@@ -1363,7 +1367,7 @@ static const struct {
 int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, void *ctx)
 {
     call k;
-    char word[24], args[SBX_LINE_MAX + 1];
+    char word[24], args[SBX_LINE_MAX + 1], clean[2u * SBX_LINE_MAX];
     const char *p;
     size_t i, n;
     int rc = -1;
@@ -1372,7 +1376,8 @@ int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, v
     k.id = id;
     k.out = out;
     k.ctx = ctx;
-    p = next_word(line, word, sizeof word);
+    copy_text(clean, sizeof clean, line);
+    p = next_word(clean, word, sizeof word);
     n = strlen(p);
     while (n > 0 && blank(p[n - 1u]))
         n--;
@@ -1397,6 +1402,15 @@ int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, v
     }
     if (!s->have_apt && (k.cmd->group == SBX_G_ADD || k.c != NULL))
         return no(&k, "No airport loaded.");
+    if (s->depth == 0 && !s->queued && k.c != NULL) {
+        if (sim_first_lines(s, id) != 0)
+            return no(&k, "Its first commands are still being carried out. Try again in a moment.");
+        k.c = sim_get(s, id);
+        if (k.c == NULL)
+            return no(&k, "The aircraft is gone.");
+    }
+    if (s->depth == 0)
+        s->work = WAY_WORK_MAX;
     s->depth++;
     for (i = 0; i < sizeof todo / sizeof todo[0]; i++)
         if (strcmp(todo[i].name, k.cmd->name) == 0) {

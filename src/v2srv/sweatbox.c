@@ -531,6 +531,87 @@ static void on_say(void *ud, int kind, uint32_t id, uint32_t khz, const char *te
     sb_tell(ss, kind == SBX_SAY_REPORT ? V2_SBX_R_REPORT : V2_SBX_R_NOTICE, p, text);
 }
 
+/* The others of a kind, in one line. */
+static void kind_tell(sb_sess *ss, sb_kind *k)
+{
+    sb_text t;
+    unsigned i;
+    if (k->more > 0) {
+        sbt_init(&t);
+        sbt_num(&t, (long long)k->more);
+        sbt_cat(&t, " more like it", (const char *)NULL);
+        for (i = 0; i < SB_KIND_NAMES && k->who[i][0] != '\0'; i++)
+            sbt_cat(&t, i == 0 ? " (" : ", ", k->who[i], (const char *)NULL);
+        if (i > 0)
+            sbt_cat(&t, k->more > i ? ", ...)" : ")", (const char *)NULL);
+        sbt_cat(&t, ": ", k->text, (const char *)NULL);
+        on_say(ss, SBX_SAY_NOTICE, 0, 0, t.s);
+    }
+    memset(k, 0, sizeof *k);
+}
+
+/* Once a second: a kind of which no more comes, or for long enough. */
+static void kinds_tell(sb_sess *ss, uint32_t now)
+{
+    size_t i;
+    for (i = 0; i < SB_KINDS; i++) {
+        sb_kind *k = &ss->like[i];
+        if (k->text[0] != '\0' &&
+            (v2_time_diff(now, k->last_ms) >= 1000 || v2_time_diff(now, k->since_ms) >= 5000 ||
+             v2_time_diff(now, k->last_ms) < 0))
+            kind_tell(ss, k);
+    }
+}
+
+/* What the simulation says. on_say is for what somebody did. */
+static void on_sim_say(void *ud, int kind, uint32_t id, uint32_t khz, const char *text)
+{
+    sb_sess *ss = ud;
+    const sbx_ac *ac;
+    const char *what = strstr(text, ": "); /* "taxi q: No taxiway Q." */
+    size_t n;
+    char common[sizeof ss->like[0].text];
+    sb_kind *k, *old = NULL;
+    uint32_t now;
+    size_t i;
+    if (ss->b == NULL)
+        return;
+    if (kind != SBX_SAY_NOTICE) {
+        on_say(ud, kind, id, khz, text);
+        return;
+    }
+    now = ss->b->v->now_ms;
+    what = what != NULL && what[2] != '\0' ? what + 2 : text;
+    if ((n = strlen(what)) >= sizeof common)
+        for (n = sizeof common - 1u; n > 0 && ((unsigned char)what[n] & 0xC0u) == 0x80u; n--) { /* at a character */
+        }
+    memcpy(common, what, n);
+    common[n] = '\0';
+    for (i = 0; i < SB_KINDS; i++) {
+        k = &ss->like[i];
+        if (k->text[0] != '\0' && strcmp(k->text, common) == 0) {
+            k->more++;
+            k->last_ms = now;
+            ac = id != 0 ? sbx_sim_get(ss->sim, id) : NULL;
+            for (i = 0; ac != NULL && i < SB_KIND_NAMES && strcmp(k->who[i], ac->callsign) != 0; i++)
+                if (k->who[i][0] == '\0') {
+                    v2s_strcpy(k->who[i], sizeof k->who[i], ac->callsign);
+                    break;
+                }
+            return;
+        }
+        if (k->text[0] == '\0' && old == NULL)
+            old = k;
+    }
+    if (old == NULL) {
+        ss->unsaid++;
+        return;
+    }
+    v2s_strcpy(old->text, sizeof old->text, common);
+    old->since_ms = old->last_ms = now;
+    on_say(ud, kind, id, khz, text);
+}
+
 sb_sess *sb_sess_make(uint64_t seed, unsigned max_aircraft)
 {
     sb_sess *ss = calloc(1, sizeof *ss);
@@ -542,7 +623,7 @@ sb_sess *sb_sess_make(uint64_t seed, unsigned max_aircraft)
     sc.max_aircraft = max_aircraft;
     sc.ud = ss;
     sc.callsign_free = callsign_free;
-    sc.say = on_say;
+    sc.say = on_sim_say;
     ss->sim = sbx_sim_new(&sc);
     if (ss->sim == NULL) {
         free(ss);
@@ -1520,21 +1601,38 @@ void v2s_sbx_free(v2srv *v)
 
 /* ---- time ------------------------------------------------------------------------------------ */
 
+/* For sbx_sim_step_some: u is the time (us) to stop at. */
+static int time_left(void *u)
+{
+    return loop_now_us() < *(const long long *)u;
+}
+
 /* One session's steps that are due; until (us) is the end of this tick's
- * time for all of them. */
+ * time for all of them. Commands that are due come before a step: each session
+ * has a share of the time for them, so that one with many of them (a scenario
+ * that just came) does not hold up the others. While there are more its time
+ * stands still. A session with such commands whose turn comes when there is no
+ * time left waits for the next tick: there may be many, and none is short. */
 static void sess_run(sbox *b, sb_sess *ss, long long until)
 {
     v2srv *v = b->v;
     uint32_t now = v->now_ms;
     sbx_sim_state st;
+    long long own = loop_now_us() + SB_STEP_BUDGET_US / (long long)(b->nss > 0 ? b->nss : 1);
     int32_t late;
     size_t i;
     unsigned n = 0;
+    int stands = 0;
+    if (loop_now_us() >= until && sbx_sim_due(ss->sim) > 0)
+        return;
+    if (own > until)
+        own = until;
     sbx_sim_get_state(ss->sim, &st);
     if (ss->skip_steps > 0) {
         /* Forward in time, as fast as there is time for it. */
         while (ss->skip_steps > 0 && (n == 0 || loop_now_us() < until)) {
-            sbx_sim_step(ss->sim);
+            if (!sbx_sim_step_some(ss->sim, time_left, &own))
+                break;
             ss->skip_steps--;
             b->st.steps++;
             n++;
@@ -1556,23 +1654,29 @@ static void sess_run(sbox *b, sb_sess *ss, long long until)
         return;
     }
     if (late > MAX_LATE_MS) {
-        b->st.late_ms += (unsigned)late;
+        if (!st.paused)
+            b->st.late_ms += (unsigned)late;
         ss->due = now;
+        stands = 1;
     }
     for (n = 0; n < 3u && v2_time_diff(now, ss->due) >= 0; n++) {
+        int done;
         if (n > 0 && loop_now_us() >= until)
             break; /* the next tick catches up */
-        if (!st.paused) {
-            sbx_sim_step(ss->sim);
+        done = sbx_sim_step_some(ss->sim, time_left, &own);
+        if (done && !st.paused)
             b->st.steps++;
-        }
         sbx_sim_get_state(ss->sim, &st);
         sb_sync(ss);
+        if (!done && !stands)
+            break;
         for (i = 0; i < ss->npl; i++) {
             const sbx_ac *ac = ss->pl[i]->s != NULL ? sbx_sim_get(ss->sim, ss->pl[i]->id) : NULL;
             if (ac != NULL)
-                plane_motion(ss->pl[i], ac, ss->due, st.paused);
+                plane_motion(ss->pl[i], ac, ss->due, st.paused || !done);
         }
+        if (!done)
+            break;
         ss->due += SBX_STEP_MS;
     }
 }
@@ -1670,6 +1774,7 @@ static void each_second(sbox *b)
         sbx_sim_state st;
         next = ss->next;
         sbx_sim_get_state(ss->sim, &st);
+        kinds_tell(ss, now);
         if (ss->unsaid > 0) {
             sb_text t;
             sbt_init(&t);
@@ -1718,11 +1823,19 @@ void v2s_sbx_step(v2srv *v)
             desk_away(b);
     }
     b->desk_called = 0;
+    until = loop_now_us() + SB_TICK_BUDGET_US;
     sb_commands(b);
     if (b->ss != NULL) {
         t0 = loop_now_us();
-        until = t0 + SB_STEP_BUDGET_US;
-        for (ss = b->ss; ss; ss = ss->next)
+        if (until > t0 + SB_STEP_BUDGET_US)
+            until = t0 + SB_STEP_BUDGET_US;
+        if (until < t0 + SB_STEP_LEAST_US)
+            until = t0 + SB_STEP_LEAST_US;
+        b->step_turn = (b->step_turn + 1u) % (uint32_t)b->nss;
+        for (ss = b->ss, i = 0; ss; ss = ss->next, i++)
+            if (i >= b->step_turn)
+                sess_run(b, ss, until);
+        for (ss = b->ss, i = 0; i < b->step_turn && ss != NULL; ss = ss->next, i++)
             sess_run(b, ss, until);
         b->st.step_ms = (double)(loop_now_us() - t0) / 1000.0;
         b->st.busy_ms += b->st.step_ms;
@@ -1759,6 +1872,7 @@ void v2srv_get_sweatbox(v2srv *v, int scrape, v2srv_sweatbox_stats *out)
         sbx_sim_state st;
         sbx_sim_get_state(ss->sim, &st);
         out->running += !st.paused;
+        out->due += sbx_sim_due(ss->sim);
     }
     out->aircraft = b->planes;
     out->clients = b->ncl;

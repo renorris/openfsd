@@ -8,6 +8,7 @@
  * DIR. SBX_FLY_SEEDS=N flies more seeds, SBX_FLY_SEED=N only that one,
  * SBX_FLY_MINUTES=M for longer. */
 #include <dirent.h>
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,6 +16,7 @@
 #include "harness.h"
 #include "sbx_check.h"
 #include "suites.h"
+#include "v2/msg.h"
 
 typedef struct {
     uint64_t x;
@@ -153,6 +155,123 @@ static void add_some(sbx_sim *s, sbx_sim *twin, rnd *r, unsigned n)
     }
 }
 
+/* As much of it as there is room for, which may end in the middle of a character. */
+static void cut(char *out, size_t cap, const char *text)
+{
+    size_t n = strlen(text);
+    if (n >= cap)
+        n = cap - 1u;
+    memcpy(out, text, n);
+    out[n] = '\0';
+}
+
+/* A text that nobody has looked at yet. */
+static const char *wild(rnd *r, char *out, size_t cap)
+{
+    static const char *const bit[] = {"DCT ", "\xc3\xa9", "\xe2\x82\xac", "\xf0\x9f\x9b\xa9", "\xff", "\xc3", "\xed\xa0\x80", "\n",
+                                      "\x01", "\x7f", "%s", "\"", "\\", "=", ";", "A320", "x"};
+    size_t n = 0, len = any(r, 3) == 0 ? cap : any(r, 30);
+    out[0] = '\0';
+    while (n < len) {
+        const char *b = bit[any(r, sizeof bit / sizeof bit[0])];
+        size_t k = strlen(b);
+        if (n + k >= cap)
+            break;
+        memcpy(out + n, b, k + 1u);
+        n += k;
+    }
+    return out;
+}
+
+static int wild_number(rnd *r)
+{
+    static const int v[] = {INT_MIN, -9999900, -1, 0, 1, 35000, 99999, 100000, 100001, 9999900, INT_MAX};
+    return any(r, 3) == 0 ? (int)any(r, 60000) : v[any(r, sizeof v / sizeof v[0])];
+}
+
+/* What comes from others: a changed flight plan, remarks, and aircraft of a
+ * scenario with first commands. The same for both. */
+static void outside(sbx_sim *s, sbx_sim *twin, rnd *r)
+{
+    char a[60], b[60], c[60], route[700], rem[700], line[SBX_LINE_MAX + 1], first[300];
+    sbx_sim *to[2];
+    size_t i;
+    uint32_t id = s->st.n > 0 ? s->st.a[any(r, (uint32_t)s->st.n)].pub.id : 0;
+    to[0] = s;
+    to[1] = twin;
+    wild(r, a, sizeof a);
+    wild(r, b, sizeof b);
+    wild(r, c, sizeof c);
+    wild(r, route, sizeof route);
+    wild(r, rem, sizeof rem);
+    if (any(r, 3) != 0) {
+        int alt = wild_number(r);
+        char rules = "IVSDx\n"[any(r, 6)];
+        snprintf(line, sizeof line, "%s%.450s", any(r, 4) ? "remarks " : "say 118.6 ", rem);
+        for (i = 0; i < 2 && to[i] != NULL; i++) {
+            sbx_sim_amend(to[i], id, a, b, c, alt, rules, route, rem);
+            sbx_sim_command(to[i], id, line, NULL, NULL);
+        }
+        return;
+    }
+    {
+        sbx_air air;
+        sbx_air_entry e;
+        sbx_issues is;
+        int paused = s->st.paused;
+        sbx_air_init(&air);
+        memset(&e, 0, sizeof e);
+        e.is_ac = 1;
+        sbx_acdef_init(&e.ac);
+        snprintf(e.ac.callsign, sizeof e.ac.callsign, "SCN%u", any(r, 100));
+        snprintf(e.ac.type, sizeof e.ac.type, "%s", any(r, 3) ? "A320" : "C172");
+        cut(e.ac.route, sizeof e.ac.route, route);
+        cut(e.ac.remarks, sizeof e.ac.remarks, rem);
+        cut(e.ac.dep, sizeof e.ac.dep, b);
+        snprintf(e.ac.at_name, sizeof e.ac.at_name, "%s", surface(s, r, SBX_PARKING));
+        e.ac.at = SBX_AT_PARKING;
+        e.ac.cruise_ft = wild_number(r);
+        e.ac.squawk = wild_number(r);
+        e.ac.delay_s = any(r, 2) ? 0 : (int)any(r, 200);
+        e.ac.engine = "JPTHx"[any(r, 5)];
+        e.ac.rules = "IVSDx"[any(r, 5)];
+        snprintf(first, sizeof first, "remarks %.200s", rem);
+        snprintf(line, sizeof line, "in %u res", 1u + any(r, 9));
+        snprintf(a, sizeof a, "taxi %s %s", surface(s, r, SBX_TAXIWAY), surface(s, r, SBX_RUNWAY));
+        e.ac.cmd[0] = first;
+        e.ac.cmd[1] = line;
+        e.ac.cmd[2] = a;
+        e.ac.ncmd = 3;
+        air.e = &e;
+        air.n = 1;
+        for (i = 0; i < 2 && to[i] != NULL; i++) {
+            sbx_issues_init(&is);
+            sbx_sim_add_scenario(to[i], &air, &is);
+            sbx_issues_free(&is);
+            sbx_sim_set_paused(to[i], paused);
+        }
+    }
+}
+
+static int stop_now(void *ctx)
+{
+    (void)ctx;
+    return 0;
+}
+
+/* The server keeps no session that is not UTF-8. */
+static int all_text(slice s)
+{
+    size_t i, from = 0;
+    for (i = 0; i <= s.n; i++)
+        if (i == s.n || s.p[i] == '\n' || s.p[i] == '\r' || s.p[i] == '\t') {
+            if (!v2_text_valid(slice_make(s.p + from, i - from)))
+                return 0;
+            from = i + 1u;
+        }
+    return 1;
+}
+
 /* Saved and loaded: it has to go on as the one it was made from. */
 static sbx_sim *twin_of(const sbx_sim *s)
 {
@@ -164,6 +283,7 @@ static sbx_sim *twin_of(const sbx_sim *s)
     b = sbx_sim_new(&cfg);
     buf_init(&text, 1u << 24);
     T_EQ_INT(sbx_sim_save(s, &text), 0);
+    T_ASSERT(all_text(buf_slice(&text)));
     if (sbx_sim_load(b, buf_slice(&text), err, sizeof err) != 0)
         t_fail(__FILE__, __LINE__, "%s", err);
     T_ASSERT(b->st.paused);
@@ -216,6 +336,8 @@ static int fly(sbx_sim *s, rnd *r, tally *t, double minutes, unsigned keep, cons
     int steps = (int)(minutes * 300.0), i;
     sbx_sim *twin = NULL;
     char why[300] = "";
+    rnd others;
+    others.x = r->x ^ UINT64_C(0x5bd1e995);
     sbx_check_init(&k);
     sbx_sim_set_paused(s, 0);
     for (i = 0; i < steps; i++) {
@@ -225,7 +347,9 @@ static int fly(sbx_sim *s, rnd *r, tally *t, double minutes, unsigned keep, cons
         if (k.bad > 0)
             break;
         if (twin != NULL)
-            sbx_sim_step(twin);
+            while (!sbx_sim_step_some(twin, stop_now, NULL)) {} /* in pieces */
+        if (any(&others, 400) == 0)
+            outside(s, twin, &others);
         if (i % 1000 == 999 && twin != NULL && !alike(s, twin, why, sizeof why)) {
             t_fail(__FILE__, __LINE__, "%s, seed %llu, at %.1f s, the loaded one is another: %s", what, (unsigned long long)seed,
                    s->st.ms / 1000.0, why);

@@ -673,11 +673,14 @@ static void test_big(void)
         a.s[i].pt[0].lon = -6.3;
         a.s[i].pt[1].lon = -6.299;
     }
-    T_ASSERT(sbx_apt_join(&a, -1) >= 0);
+    T_EQ_INT(sbx_apt_join(&a, -1), SBX_TOO_LARGE); /* each of them crosses all others */
     sbx_apt_check(&a, &is);
+    T_ASSERT(find_code(&is, SBX_I_TOO_MUCH) != NULL);
     sbx_issues_free(&is);
     buf_init(&out, SBX_FILE_MAX);
-    sbx_apt_write(&a, &out, NULL);
+    T_EQ_INT(sbx_apt_write(&a, &out, &is), -1);
+    T_ASSERT(find_code(&is, SBX_I_TOO_MUCH) != NULL);
+    sbx_issues_free(&is);
     buf_free(&out);
     sbx_apt_free(&a);
 }

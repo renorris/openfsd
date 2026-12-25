@@ -349,9 +349,38 @@ static str write_file(const char *name, const char *begins, size_t n)
 
 static bool exists(const str &path) { return GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
 
-// Parts overlap, or are outside: what the layout promises, on the real window.
-static bool tidy(str *why)
+static int real_dpi(void)
 {
+    UINT(WINAPI * get)(HWND);
+    FARPROC p = GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
+    memcpy(&get, &p, sizeof get);
+    return get != NULL ? (int)get(win()) : 0;
+}
+// Of a line in the font that Windows' own messages have; 0: this Windows does not say.
+static int line_height(int dpi)
+{
+    BOOL(WINAPI * get)(UINT, UINT, PVOID, UINT, UINT);
+    FARPROC p = GetProcAddress(GetModuleHandleW(L"user32.dll"), "SystemParametersInfoForDpi");
+    NONCLIENTMETRICSW m = {};
+    TEXTMETRICW t = {};
+    m.cbSize = sizeof m;
+    memcpy(&get, &p, sizeof get);
+    if (get == NULL || dpi == 0 || !get(SPI_GETNONCLIENTMETRICS, sizeof m, &m, 0, (UINT)dpi))
+        return 0;
+    HDC dc = GetDC(NULL);
+    HFONT f = CreateFontIndirectW(&m.lfMessageFont);
+    HGDIOBJ before = SelectObject(dc, f);
+    GetTextMetricsW(dc, &t);
+    SelectObject(dc, before);
+    DeleteObject(f);
+    ReleaseDC(NULL, dc);
+    return t.tmHeight;
+}
+
+// Parts overlap, or are outside, or are lower than their text: what the layout promises, on the real window.
+static bool tidy(str *why, int dpi)
+{
+    int line = line_height(dpi);
     std::vector<RECT> r;
     std::vector<int> id;
     RECT c;
@@ -364,6 +393,10 @@ static bool tidy(str *why)
         MapWindowPoints(NULL, win(), (POINT *)&x, 2);
         if (x.left < 0 || x.top < 0 || x.right > c.right || x.bottom > c.bottom) {
             *why = "part " + std::to_string(i) + " is outside";
+            return false;
+        }
+        if (x.bottom - x.top < line) {
+            *why = "part " + std::to_string(i) + " is " + std::to_string(x.bottom - x.top) + " high, its text " + std::to_string(line);
             return false;
         }
         for (size_t k = 0; k < r.size(); k++)
@@ -544,7 +577,7 @@ static void aircraft(void)
     select(row_of("EIN123"));
     say("the one that is chosen", until([] { return has(text(OSW_CHOSEN), "EIN123") && has(text(OSW_LINE_LABEL), "EIN123"); }), text(OSW_CHOSEN));
     say("its actions are buttons", until([] { return shown(OSW_ACTION) && text(OSW_ACTION) == "Take off" && on(OSW_ACTION); }), text(OSW_ACTION));
-    say("tidy", tidy(&why), why);
+    say("tidy", tidy(&why, real_dpi()), why);
     picture("2-chosen");
     say("a button gives its command", action("Take off") && until([] { return has(text(OSW_LOG), "> EIN123, cto"); }), text(OSW_LOG));
     say("one with a gap begins the line", action("Heading") && until([] { return text(OSW_LINE) == "fh "; }), text(OSW_LINE));
@@ -624,7 +657,7 @@ static void files(void)
     GetCurrentDirectoryW(MAX_PATH, dir);
     upload(OSW_AIRPORT_UPLOAD, write_file("EIDW east.apt", "good\n", 40000), "an airport");
     say("how far it is", until([] { return shown(OSW_FILE_TEXT) && has(text(OSW_FILE_TEXT), "EIDW east"); }), text(OSW_FILE_TEXT));
-    say("tidy with a file", tidy(&why), why);
+    say("tidy with a file", tidy(&why, real_dpi()), why);
     picture("5-file");
     say("it is chosen once it is there", until([] { return chosen(OSW_AIRPORT).find("EIDW east") == 0; }), chosen(OSW_AIRPORT));
     upload(OSW_SCENARIO_UPLOAD, write_file("Bad day.air", "bad\n", 3000), "a scenario with problems");
@@ -664,20 +697,17 @@ static void sizes(void)
     str why;
     RECT was;
     GetWindowRect(win(), &was);
-    int real = 96;
-    UINT(WINAPI * get)(HWND);
-    FARPROC p = GetProcAddress(GetModuleHandleW(L"user32.dll"), "GetDpiForWindow");
-    memcpy(&get, &p, sizeof get);
-    if (get != NULL)
-        real = (int)get(win());
-    say("it has the monitor's size, not the client's", get == NULL || real == GetDeviceCaps(GetDC(NULL), LOGPIXELSX), std::to_string(real));
+    int real = real_dpi();
+    say("it has the monitor's size, not the client's", real == 0 || real == GetDeviceCaps(GetDC(NULL), LOGPIXELSX), std::to_string(real));
+    if (real == 0)
+        real = 96;
     for (int dpi : dpis) { // as if it came to a monitor with that scaling, at its smallest
         char name[40];
         RECT r = {20, 20, 20 + 100, 20 + 100};
         SendMessageW(win(), WM_DPICHANGED, MAKEWPARAM(dpi, dpi), (LPARAM)&r);
         Sleep(300);
         snprintf(name, sizeof name, "tidy at %d dpi", dpi);
-        say(name, tidy(&why), why);
+        say(name, tidy(&why, dpi), why);
         snprintf(name, sizeof name, "level at %d dpi", dpi);
         say(name, height(OSW_SESSION) == height(OSW_NEW) && height(OSW_AIRPORT) == height(OSW_AIRPORT_LOAD) && height(OSW_SAVED) == height(OSW_SAVED_LOAD),
             std::to_string(height(OSW_AIRPORT)) + " and " + std::to_string(height(OSW_AIRPORT_LOAD)));

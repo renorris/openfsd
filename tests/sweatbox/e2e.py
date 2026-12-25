@@ -9,7 +9,8 @@ usage: python3 tests/sweatbox/e2e.py ./openfsd build/adapter-probe     (make swe
 An administrator switches it on by text. An instructor on the adapter library sends an airport and a scenario,
 lets the aircraft taxi and saves. A student on a plaintext client sees them move and may not steer them. Another
 instructor has nothing but the chat of a plaintext client: each line is answered. The server stops in the middle
-and starts again: the session is still there, paused. Then the times: 1 MB sent, and 200 aircraft.
+and starts again: the session is still there, paused. Then the times: 1 MB sent, 200 aircraft, and 3200 slow
+commands at once, while the server has to go on answering others.
 """
 import json, os, queue, re, signal, socket, subprocess, sys, tempfile, threading, time, urllib.request
 
@@ -218,6 +219,34 @@ def many_aircraft(path, n):
         json.dump({"format": "openfsd scenario", "version": 1, "title": "Many", "airport": "EIDW", "aircraft": ac}, f)
 
 
+def slow_commands(apt, scenario, n):
+    """Taxiways A and B all over each other, and n aircraft that each begin with 16 long routes on them."""
+    x, a = 7, "icao=ZZZZ\nfield elevation=0\n[RUNWAY 09/27]\n1 1.1\n1 1.13\n[PARKING P]\n1.001 1.001\n"
+    for i in range(4):
+        a += f"[TAXIWAY {'AB'[i % 2]}]\n"
+        for _ in range(40):
+            x = (x * 1103515245 + 12345) & 0xFFFFFFFF
+            a += f"1.{(x >> 8) % 2500:05d} 1.{(x >> 18) % 2500:05d}\n"
+    with open(apt, "w", encoding="utf-8") as f:
+        f.write(a)
+    ac = [{"callsign": f"SLW{i}", "type": "A320", "at": {"stand": "P"}, "do": ["taxi A B A B A"] * 16} for i in range(n)]
+    with open(scenario, "w", encoding="utf-8") as f:
+        json.dump({"format": "openfsd scenario", "version": 1, "airport": "ZZZZ", "aircraft": ac}, f)
+
+
+def slowest_answer(seconds, done):
+    """The longest that /readyz took, until done() or the time is over."""
+    worst, end = 0.0, time.monotonic() + seconds
+    while time.monotonic() < end:
+        t = time.monotonic()
+        call("GET", "/readyz")
+        worst = max(worst, time.monotonic() - t)
+        if done():
+            return worst
+        time.sleep(0.02)
+    return None
+
+
 def lesson(txt, gnd):
     """An instructor who has only a chat, and a student on 121.800."""
     def same(what, got, *want):
@@ -350,6 +379,23 @@ def main():
         busy = (b["openfsd_sweatbox_busy_seconds_total"] - a["openfsd_sweatbox_busy_seconds_total"]) / t
         ok(f"{n:.0f} aircraft: the simulation takes {busy * 100:.2f} % of the loop, longest tick {b['openfsd_sweatbox_step_max_seconds'] * 1e3:.2f} ms",
            busy < 0.2 and b["openfsd_sweatbox_dropped_seconds_total"] == a["openfsd_sweatbox_dropped_seconds_total"])
+
+        # One command that brings 3200 others, each slow.
+        slow_commands(tmp + "/slow.apt", tmp + "/slow.scenario.json", 200)
+        good, say = ins.do(f"upload airport slow {tmp}/slow.apt")
+        good, say = ins.do(f"upload scenario slow {tmp}/slow.scenario.json") if good else (good, say)
+        good, say = ins.do("close") if good else (good, say)
+        good, say = ins.do("airport slow; scenario slow") if good else (good, say)
+        ok("a scenario with 3200 commands is answered at once", good and "The first commands follow" in say, say)
+        m, seen = [], metrics()["openfsd_sweatbox_due"]
+
+        def done():
+            m.append(metrics())
+            return m[-1]["openfsd_sweatbox_due"] == 0
+        worst = slowest_answer(60, done)
+        longest = max([x["openfsd_sweatbox_step_max_seconds"] for x in m] or [1])
+        ok(f"meanwhile the server answers others in {(worst or 0) * 1e3:.0f} ms at most, longest tick {longest * 1e3:.1f} ms",
+           seen > 0 and worst is not None and worst < 0.25 and longest < 0.05, (seen, worst, longest))
         ins.quit()
     finally:
         for p in people:

@@ -72,6 +72,7 @@ static void result(const signin *w, const char *leaf, int state, const char *rea
     st.state = state;
     st.auth = -1;
     st.p2p_offered = m != NULL ? m->st.p2p_offered : -1;
+    st.sweatbox = m != NULL ? m->st.sweatbox : -1;
     if (m != NULL)
         app_copy(st.network, sizeof st.network, m->st.network);
     app_copy(st.reason, sizeof st.reason, reason);
