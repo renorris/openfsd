@@ -418,7 +418,8 @@ this is about the window. It has three tabs:
 - **Scenario**: an editor for scenarios, the lists of aircraft an exercise starts with.
 - **Airport**: an editor for airports: runways, taxiways, stands.
 
-The editors work without a network too. `openfsd-client --sweatbox` opens the window with them alone, and files named
+[The airport and scenario editors](sweatbox-editors.md) has a guide to the second and third. They work without a network too:
+`openfsd-client --sweatbox` opens the window with them alone, and files named
 on the command line, or dropped on the window, are opened: `.airport.json`, `.scenario.json`, `.apt` and `.air`
 ([sweatbox files](sweatbox-files.md)).
 

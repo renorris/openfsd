@@ -33,7 +33,7 @@ It needs a server that does everything itself (an *all-in-one* server). An edge 
 The commands are the same everywhere. Use what you like, also several at once.
 
 **The openfsd client.** Its sweatbox window has a map of the airport, a list of the aircraft, buttons for what an aircraft
-can do now, and a line to type commands in. It also has editors for airports and scenarios. Each button shows the
+can do now, and a line to type commands in. It also has [editors for airports and scenarios](sweatbox-editors.md). Each button shows the
 command it stands for, so you learn them on the way. [The client's page](client.md#the-sweatbox-window) describes it.
 
 **A terminal.** `openfsd-client --sweatbox-cli` takes the commands typed, from a file or from a script, and answers in

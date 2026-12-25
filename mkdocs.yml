@@ -23,6 +23,7 @@ nav:
   - 'sweatbox.md'
   - 'sweatbox-commands.md'
   - 'sweatbox-files.md'
+  - 'sweatbox-editors.md'
   - 'client.md'
   - 'p2p.md'
   - 'adapters.md'

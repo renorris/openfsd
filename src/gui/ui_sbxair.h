@@ -89,6 +89,7 @@ typedef struct {
     char src_code[SBX_NAME_MAX + 1]; /* what the scenario said its airport was then */
     unsigned long looked_for; /* the document whose airport was looked for */
     uint32_t want;        /* a download from the library */
+    int want_it;          /* the user asked for it: what goes wrong is said */
     unsigned long shown;  /* the generation on the map */
     unsigned long marked; /* the rev whose stands are marked, and of which airport */
     unsigned long marked_gen;
