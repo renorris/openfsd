@@ -1,0 +1,53 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The command language of the sweatbox, as data: one table for the server
+ * that obeys it, the help, and what completes and explains commands in the
+ * window and the terminal. PURE.
+ *
+ * Every way in speaks this language: the frequency and private messages of a
+ * controller client, the sweatbox window (each button sends the line it
+ * shows), the terminal and the adapters' windows. The words and their meaning
+ * are TWRTrainer's; what openfsd adds is marked SBX_C_EXT.
+ *
+ *   [CALLSIGN,] command [parameters] [; command ...]
+ */
+#ifndef OPENFSD_SWEATBOX_CMD_H
+#define OPENFSD_SWEATBOX_CMD_H
+
+#include <stddef.h>
+
+enum { /* groups, for help and menus */
+    SBX_G_ADD = 1, SBX_G_GROUND, SBX_G_TAKEOFF, SBX_G_AIR, SBX_G_PATTERN, SBX_G_XPDR, SBX_G_PLAN, SBX_G_SIM,
+    SBX_G_SESSION, SBX_G_FILES, SBX_G_DEBUG, SBX_G_COUNT
+};
+enum { /* flags */
+    SBX_C_AIRCRAFT = 1,  /* needs an aircraft */
+    SBX_C_DESK = 2,      /* obeyed by the server (sessions, files, access), not by a session's simulation */
+    SBX_C_EXT = 4,       /* openfsd's, not TWRTrainer's */
+    SBX_C_ADMIN = 8      /* administrators */
+};
+
+typedef struct {
+    const char *name;     /* "taxi" */
+    const char *aliases;  /* "ph" or "ds is slow sl speed", "" */
+    const char *params;   /* "path [hs points]", "" */
+    const char *help;     /* one line */
+    const char *example;  /* "taxi k c d 27 hs 33l", "" */
+    unsigned char group, flags;
+} sbx_cmd;
+
+size_t sbx_cmd_count(void);
+const sbx_cmd *sbx_cmd_at(size_t i);
+/* By name or alias, in any case (n: length of word). NULL if there is none. */
+const sbx_cmd *sbx_cmd_find(const char *word, size_t n);
+const char *sbx_group_name(int group); /* "On the ground" */
+
+/* "CALLSIGN, rest" -> 1, cs filled and *rest set; 0: no callsign there. As
+ * controller clients send to a selected aircraft. */
+int sbx_cmd_address(const char *line, char *cs, size_t cap, const char **rest);
+/* The next of several commands separated by ';' (not inside `say`, `remarks`,
+ * `fp`, `vp`): copies it trimmed to out, returns what is left or NULL at the end. */
+const char *sbx_cmd_split(const char *line, char *out, size_t cap);
+
+#endif

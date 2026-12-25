@@ -1,0 +1,182 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* The sweatbox's simulation: one airport, its aircraft, and the commands that
+ * move them (docs/sweatbox.md).
+ *
+ * PURE and deterministic: no I/O, clock, threads or global state. The owner
+ * steps it SBX_STEP_MS at a time; randomness comes from the seed. Same seed,
+ * files, commands and steps: same scenario. The server runs one per session
+ * (src/v2srv/sweatbox.c); the editors use the same code to try a taxi route.
+ *
+ * Everything an operator can do is a command line (cmd.h, sbx_sim_command).
+ */
+#ifndef OPENFSD_SWEATBOX_SIM_H
+#define OPENFSD_SWEATBOX_SIM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "core/buf.h"
+#include "core/slice.h"
+#include "sweatbox/air.h"
+#include "sweatbox/apt.h"
+#include "sweatbox/types.h"
+
+#define SBX_STEP_MS 200u
+#define SBX_SIM_MAX_AIRCRAFT 500u
+#define SBX_TAXI_MAX_STEPS 100u
+#define SBX_MAX_HOLDS 10u     /* hold short points of a taxi instruction, the departure runway included */
+
+typedef struct sbx_sim sbx_sim;
+
+/* What an aircraft is doing. */
+typedef enum {
+    SBX_ST_PARKED = 1,
+    SBX_ST_TAXI,             /* moving on the ground */
+    SBX_ST_HOLD,             /* told to hold position, or waiting for further taxi */
+    SBX_ST_HOLD_SHORT,       /* of hold_short */
+    SBX_ST_FOLLOW,           /* stopped behind someone (spacing) */
+    SBX_ST_POSITION,         /* lined up on the runway, or on the way there to line up */
+    SBX_ST_TAKEOFF,          /* rolling until the wheels leave the ground */
+    SBX_ST_DEPARTING,        /* climbing out */
+    SBX_ST_FLYING,           /* where the instructor sent it */
+    SBX_ST_UPWIND, SBX_ST_CROSSWIND, SBX_ST_DOWNWIND, SBX_ST_BASE, SBX_ST_FINAL,
+    SBX_ST_LANDING,          /* on the runway, slowing down */
+    SBX_ST_STOPPED,          /* on the runway: stop and go, land and hold short */
+    SBX_ST_CLEARING,         /* leaving the runway */
+    SBX_ST_CLEAR,            /* off the runway, waiting for taxi instructions */
+    SBX_ST_COUNT
+} sbx_status;
+const char *sbx_status_name(int st);      /* "Holding short" */
+
+enum { SBX_XPDR_STANDBY = 0, SBX_XPDR_NORMAL = 1, SBX_XPDR_IDENT = 2 };
+enum { SBX_LAND_FULL_STOP = 0, SBX_LAND_TOUCH_GO = 1, SBX_LAND_STOP_GO = 2, SBX_LAND_LOW_APP = 3 };
+
+/* An aircraft as others see it. */
+typedef struct {
+    uint32_t id;             /* 1.., never given again in this simulation */
+    char callsign[SBX_CALLSIGN_MAX + 1];
+    char type[SBX_TYPE_MAX + 1];
+    char engine, weight, rules;
+    char dep[8], arr[8];
+    int cruise_ft;
+    char route[SBX_ROUTE_MAX + 1];
+    char remarks[SBX_REMARKS_MAX + 1];
+    uint32_t plan_rev;       /* +1 with every change of the plan's fields */
+    int squawk, xpdr;        /* 1200; SBX_XPDR_* */
+    /* where and how, now */
+    sbx_pt pos;
+    double alt_ft;
+    double hdg, track;       /* true */
+    double pitch, bank;      /* nose up, right wing down */
+    double gs_kt, vs_fpm;
+    double turn_dps;         /* change of heading, right positive */
+    int on_ground;
+    uint32_t jumps;          /* +1 whenever it was put somewhere else at once: do not glide */
+    int gear_down, flaps, lights_landing, lights_strobe, engines_on;
+    /* what it is doing, for people */
+    sbx_status st;
+    char status[64];         /* "Holding short of 27" */
+    char todo[96];           /* the instruction: "Taxi to 27 via A B, hold short 33L" */
+    char runway[SBX_NAME_MAX + 1];      /* departing from or landing on, "" */
+    char hold_short[SBX_NAME_MAX + 1];  /* waiting at it now, "" */
+    /* what it was told; < 0: nothing */
+    double want_hdg;         /* magnetic */
+    double want_alt, want_kt;
+    int landing;             /* SBX_LAND_* */
+    int cleared_takeoff;
+    int traffic;             /* -1 left, 1 right, 0 not in the pattern */
+    char on[SBX_NAME_MAX + 1]; /* the parking space, taxiway or runway it is on, "" */
+} sbx_ac;
+
+/* Lines for the operators that no command asked for. */
+enum { SBX_SAY_REPORT = 1, /* a pilot's: "Holding short of 27." */
+       SBX_SAY_NOTICE,     /* the simulation's own: "Deleted: reached parking space A1." */
+       SBX_SAY_RADIO       /* what the pilot says on the frequency given with `say` (freq_khz) */ };
+
+typedef struct {
+    uint64_t seed;
+    unsigned max_aircraft;   /* 0: SBX_SIM_MAX_AIRCRAFT */
+    void *ud;
+    /* May the callsign be used (nobody else on the network has it)? NULL: yes. */
+    int (*callsign_free)(void *ud, const char *callsign);
+    /* id 0: about no aircraft. The aircraft still exists during the call. Must not
+     * call back into the simulation. */
+    void (*say)(void *ud, int kind, uint32_t id, uint32_t freq_khz, const char *text);
+} sbx_sim_config;
+
+sbx_sim *sbx_sim_new(const sbx_sim_config *cfg);
+void sbx_sim_free(sbx_sim *s);
+
+/* Load (or replace, only while there are no aircraft) the airport: copied.
+ * 0, or -1 with a reason in err. */
+int sbx_sim_set_airport(sbx_sim *s, const sbx_apt *a, char *err, size_t cap);
+const sbx_apt *sbx_sim_airport(const sbx_sim *s);   /* NULL: none yet */
+/* Add a scenario's aircraft to those there and pause, as TWRTrainer does.
+ * Those with a delay come once it has passed. Returns how many were added
+ * (waiting ones included); problems go to issues (surface = the entry). */
+int sbx_sim_add_scenario(sbx_sim *s, const sbx_air *air, sbx_issues *issues);
+/* The aircraft now as a scenario (TWRTrainer's "Generate Aircraft File"). */
+int sbx_sim_to_scenario(const sbx_sim *s, sbx_air *out);
+
+/* SBX_STEP_MS pass. Nothing moves while paused. */
+void sbx_sim_step(sbx_sim *s);
+
+/* Obey one command (no callsign in front, no ';'). id: the aircraft it is for,
+ * 0 none. Text for whoever asked goes to out, a line at a time, also when it
+ * was done without a word (then none). 0, or -1: refused, and the one line
+ * says why. A command that is not the simulation's (SBX_C_DESK, unknown) is
+ * refused like any other. */
+typedef void (*sbx_out_fn)(void *ctx, const char *line);
+int sbx_sim_command(sbx_sim *s, uint32_t id, const char *line, sbx_out_fn out, void *ctx);
+
+size_t sbx_sim_count(const sbx_sim *s);
+const sbx_ac *sbx_sim_at(const sbx_sim *s, size_t i);  /* in order of coming; valid until the next call */
+const sbx_ac *sbx_sim_get(const sbx_sim *s, uint32_t id);
+const sbx_ac *sbx_sim_find(const sbx_sim *s, const char *callsign);
+int sbx_sim_delete(sbx_sim *s, uint32_t id);           /* 0 or -1 */
+void sbx_sim_delete_all(sbx_sim *s);                   /* waiting ones too */
+size_t sbx_sim_waiting(const sbx_sim *s, int *next_s); /* scenario aircraft still to come; seconds to the next */
+
+/* What controllers do to an aircraft on the network, not in the language. */
+int sbx_sim_amend(sbx_sim *s, uint32_t id, const char *type, const char *dep, const char *arr, int cruise_ft,
+                  char rules, const char *route, const char *remarks); /* NULL, -1, 0: as it is */
+
+typedef struct {
+    int paused;
+    uint32_t elapsed_ms;     /* unpaused time */
+    unsigned arrivals, departures; /* TWRTrainer's `ops` */
+    int delete_parked;       /* arrivals leave when they reach their parking space (1) */
+    int spacing;             /* taxiing aircraft stop behind others (1) */
+    int reports;             /* pilots report on the command frequency (1) */
+} sbx_sim_state;
+void sbx_sim_get_state(const sbx_sim *s, sbx_sim_state *out);
+void sbx_sim_set_paused(sbx_sim *s, int paused);
+
+/* Go back up to that many seconds (steps are kept for SBX_REWIND_S, about every
+ * 10 s): everything is as it was, and paused. Returns the seconds gone back,
+ * -1 if there is nothing to go back to. (The command `back`.) */
+#define SBX_REWIND_S 900
+int sbx_sim_rewind(sbx_sim *s, int seconds);
+
+/* The whole session as text, airport included, and back: a session goes on
+ * exactly where it was (paused). 0, or -1 (err: why). */
+int sbx_sim_save(const sbx_sim *s, buf *out);
+int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap);
+
+/* ---- a taxi route by itself, for the airport editor ------------------------ */
+
+typedef struct {
+    sbx_pt *pt;              /* the way, from the start */
+    size_t npt;
+    struct { size_t at; char name[SBX_NAME_MAX + 1]; } hold[SBX_MAX_HOLDS]; /* index into pt */
+    size_t nhold;
+    double length_ft;
+} sbx_route;
+/* Where "taxi PATH" would lead from a place (on or near a surface): 0, or -1
+ * with TWRTrainer's reason in err ("A and C do not intersect."). */
+int sbx_route_plan(const sbx_apt *a, sbx_pt from, const char *path, sbx_route *out, char *err, size_t cap);
+void sbx_route_free(sbx_route *r);
+
+#endif

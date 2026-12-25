@@ -1,0 +1,103 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* Aircraft (scenario) files of the sweatbox (.air, docs/sweatbox-files.md):
+ * TWRTrainer's sixteen fields a line, read, checked, edited and written.
+ *
+ * PURE module, a document like sbx_apt (apt.h): comments and blank lines stay
+ * where they are, so that a file someone keeps by hand survives the editor.
+ *
+ *   0 callsign  1 type        2 engine PTJH   3 plan VIDS    4 departure  5 destination
+ *   6 cruise ft 7 route       8 remarks       9 squawk      10 mode NS
+ *  11 latitude 12 longitude  13 altitude ft  14 speed kt    15 heading, MAGNETIC
+ *
+ * What TWRTrainer reads, this reads: also text after the heading ("360 ; gate
+ * B1", kept as the aircraft's note).
+ *
+ * openfsd's own additions are comments to TWRTrainer, so a file with them
+ * still loads there. A line that begins with ";@" is about the next aircraft:
+ *   ;@ delay=120           joins the running scenario after that many seconds
+ *   ;@ do=taxi a b 27      a command it gets once it is there; may repeat, in order
+ */
+#ifndef OPENFSD_SWEATBOX_AIR_H
+#define OPENFSD_SWEATBOX_AIR_H
+
+#include "sweatbox/apt.h"
+
+#define SBX_AIR_MAX_ENTRIES 4000u
+#define SBX_AIR_MAX_DO 16u
+#define SBX_CALLSIGN_MAX 10u
+#define SBX_TYPE_MAX 15u      /* "H/B763/L" */
+#define SBX_ROUTE_MAX 511u
+#define SBX_REMARKS_MAX 255u
+#define SBX_LINE_MAX 511u     /* a command line */
+
+typedef struct {
+    char callsign[SBX_CALLSIGN_MAX + 1];
+    char type[SBX_TYPE_MAX + 1];     /* as in the file, with prefix and equipment suffix */
+    char engine;                     /* 'P' 'T' 'J' 'H' */
+    char rules;                      /* 'V' 'I' 'D' (DVFR) 'S' (SVFR) */
+    char dep[8], arr[8];
+    int cruise_ft;
+    char route[SBX_ROUTE_MAX + 1];
+    char remarks[SBX_REMARKS_MAX + 1];
+    int squawk;                      /* the four digits as a decimal number: 1200 */
+    char mode;                       /* 'N' normal, 'S' standby */
+    sbx_pt pos;
+    double alt_ft, speed_kt;
+    double heading;                  /* magnetic, 0 < x <= 360 */
+    /* openfsd's additions */
+    int delay_s;
+    char *cmd[SBX_AIR_MAX_DO];
+    size_t ncmd;
+    char note[64];                   /* text after the heading, without the ';' */
+} sbx_acdef;
+
+typedef struct {
+    int is_ac;                       /* 1: ac. 0: text, a comment or blank line */
+    int line;                        /* in the file read, 0: new */
+    sbx_acdef ac;
+    char *text;
+} sbx_air_entry;
+
+typedef struct {
+    sbx_air_entry *e;
+    size_t n, cap;
+} sbx_air;
+
+void sbx_air_init(sbx_air *a);
+void sbx_air_free(sbx_air *a);
+int sbx_air_copy(sbx_air *dst, const sbx_air *src);
+int sbx_air_equal(const sbx_air *a, const sbx_air *b);
+void sbx_acdef_init(sbx_acdef *d);   /* a parked C172 with nothing filed */
+void sbx_acdef_free(sbx_acdef *d);   /* its commands */
+int sbx_acdef_copy(sbx_acdef *dst, const sbx_acdef *src);
+
+/* 0, perhaps with issues (lines with an error are left out, as TWRTrainer
+ * does; issue.surface is the entry's index), or -1 as sbx_apt_read. */
+int sbx_air_read(slice text, sbx_air *a, sbx_issues *issues);
+int sbx_air_write(const sbx_air *a, buf *out);       /* CRLF */
+/* One aircraft's line, without the line end and additions. */
+int sbx_acdef_write(const sbx_acdef *d, buf *out);
+/* Against each other and an airport (may be NULL): callsigns twice, two on
+ * one spot, below the field, on the ground but nowhere near a surface,
+ * impossible speeds, wrong airport, unknown commands. */
+void sbx_air_check(const sbx_air *a, const sbx_apt *apt, sbx_issues *issues);
+
+/* Editing. Entries move as they are; insert copies the definition. */
+int sbx_air_insert(sbx_air *a, size_t at, const sbx_acdef *d);
+int sbx_air_insert_text(sbx_air *a, size_t at, const char *text);
+void sbx_air_remove(sbx_air *a, size_t i);
+int sbx_air_move(sbx_air *a, size_t from, size_t to);
+size_t sbx_air_count(const sbx_air *a);              /* aircraft only */
+int sbx_acdef_add_cmd(sbx_acdef *d, const char *line);
+void sbx_acdef_remove_cmd(sbx_acdef *d, size_t i);
+
+/* Put a definition on a parking space, on final, or on a radial (magnetic
+ * bearing from the field): position, altitude, heading, speed. What `add`
+ * does and what the editor's "place" does. 0, or -1 with a reason in err. */
+int sbx_place_parking(sbx_acdef *d, const sbx_apt *a, const char *space, char *err, size_t cap);
+int sbx_place_final(sbx_acdef *d, const sbx_apt *a, const char *runway, double nm, char *err, size_t cap);
+int sbx_place_radial(sbx_acdef *d, const sbx_apt *a, double bearing, double nm, double alt_ft, char *err, size_t cap);
+
+#endif
