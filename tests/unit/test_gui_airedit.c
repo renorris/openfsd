@@ -341,6 +341,28 @@ static void rows(void)
     T_ASSERT(e.nmark == 2 && aed_marked(&e, 2) && aed_marked(&e, 3));
     there_and_back(&e, "duplicate 2 rows");
     T_EQ_INT(aed_undo(&e), 0);
+    T_CASE("the rules of a new one go with its type until somebody says them");
+    {
+        char no[AED_WHY];
+        size_t r;
+        T_EQ_INT(aed_add(&e, AED_C_CALLSIGN, "GABCD", 1, no, sizeof no), 0);
+        r = e.cur;
+        SET(&e, r, AED_C_TYPE, "C172");
+        T_EQ_STR(get(&e, r, AED_C_RULES), "VFR");
+        SET(&e, r, AED_C_TYPE, "A320");
+        T_EQ_STR(get(&e, r, AED_C_RULES), "IFR");
+        SET(&e, r, AED_C_RULES, "VFR");
+        SET(&e, r, AED_C_TYPE, "B738");
+        T_EQ_STR(get(&e, r, AED_C_RULES), "VFR");
+        T_EQ_INT(aed_add(&e, AED_C_TYPE, "AT76", 1, no, sizeof no), 0);
+        T_EQ_STR(get(&e, e.cur, AED_C_RULES), "IFR");
+        SET(&e, r, AED_C_TYPE, "C172"); /* an older one keeps what it has */
+        SET(&e, r, AED_C_RULES, "IFR");
+        SET(&e, r, AED_C_TYPE, "PA28");
+        T_EQ_STR(get(&e, r, AED_C_RULES), "IFR");
+        while (e.nview > 5)
+            T_EQ_INT(aed_undo(&e), 0);
+    }
     T_CASE("headings, moving, dragging a row");
     aed_go(&e, 1, 0, 0);
     T_EQ_INT(aed_new_heading(&e, "Second wave"), 0);
@@ -503,6 +525,26 @@ static void places(void)
     d = aed_aircraft(&e, 0);
     T_ASSERT(d->resolved && d->pos.lon > -6.27 && d->alt_ft > 1000.0 && d->alt_ft < 2500.0 && d->speed_kt > 90.0);
     T_ASSERT(fabs(d->heading - 273.0) < 1.0);
+    T_CASE("a duplicate of one on final is behind the last there, as far apart as those are");
+    {
+        size_t had = e.nview, r = e.cur;
+        SET(&e, r, AED_C_PLACE, "final 27 8");
+        T_EQ_INT(aed_duplicate(&e), 0);
+        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 13 nm");
+        SET(&e, e.cur, AED_C_PLACE, "final 27 12");
+        T_EQ_INT(aed_duplicate(&e), 0);
+        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 16 nm");
+        aed_go(&e, r, 0, 0); /* of the first one: behind all the same */
+        T_EQ_INT(aed_duplicate(&e), 0);
+        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 20 nm");
+        SET(&e, e.cur, AED_C_AFTER, "5:00"); /* at another time there is room */
+        T_EQ_INT(aed_duplicate(&e), 0);
+        T_EQ_STR(get(&e, e.cur, AED_C_PLACE), "final 27 25 nm");
+        while (e.nview > had)
+            T_EQ_INT(aed_undo(&e), 0);
+        T_EQ_INT(aed_undo(&e), 0);
+        aed_go(&e, r, 0, 0);
+    }
     T_CASE("by the controls: distance is one step while it is dragged");
     aed_go(&e, 0, AED_C_PLACE, 0);
     {

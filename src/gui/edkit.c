@@ -805,7 +805,7 @@ static void suggestions_draw(edk *k)
             q += gw_text_w(f->small, k->sg[i].note) + 20.0f;
         w = maxf(w, q);
     }
-    w = whole(minf(w, minf(420.0f, a.w - 16.0f)));
+    w = whole(minf(w, minf(680.0f, a.w - 16.0f)));
     r = nk_rect(minf(k->ed_rect.x, a.x + a.w - w - 8.0f), k->ed_rect.y + k->ed_rect.h + 2.0f, w, h);
     if (r.y + r.h > a.y + a.h - 4.0f)
         r.y = k->ed_rect.y - h - 2.0f;
@@ -822,7 +822,7 @@ static void suggestions_draw(edk *k)
         else if (nk_input_is_mouse_hovering_rect(in, q))
             nk_fill_rect(k->cv, q, 4.0f, GW_HOVER);
         if (e->note != NULL) {
-            nw = minf(gw_text_w(f->small, e->note), q.w * 0.6f);
+            nw = minf(gw_text_w(f->small, e->note), maxf(q.w * 0.6f, q.w - gw_text_w(f->ui, e->text) - 34.0f));
             edk_label(k, nk_rect(q.x + q.w - nw - 8.0f, q.y, nw + 1.0f, q.h), e->note, f->small, GW_DIM, 1);
             nw += 12.0f;
         }
@@ -953,6 +953,21 @@ double edk_next(const edk *k, double now)
 }
 
 /* ---- what is clicked ------------------------------------------------------------------------ */
+
+int edk_icon_button(edk *k, struct nk_rect r, int icon, int enabled, const char *tip)
+{
+    int hit = edk_button(k, r, "", EDK_QUIET, enabled, tip);
+    struct nk_color c = enabled ? GW_TEXT : GW_FAINT;
+    float x = whole(r.x + r.w / 2.0f), y = whole(r.y + r.h / 2.0f), a = 4.0f, up = icon == EDK_UP_ARROW ? -1.0f : 1.0f;
+    if (icon == EDK_CROSS) {
+        nk_stroke_line(k->cv, x - a, y - a, x + a, y + a, 1.5f, c);
+        nk_stroke_line(k->cv, x - a, y + a, x + a, y - a, 1.5f, c);
+    } else {
+        nk_stroke_line(k->cv, x - a, y - 2.0f * up, x, y + 2.0f * up, 1.5f, c);
+        nk_stroke_line(k->cv, x, y + 2.0f * up, x + a, y - 2.0f * up, 1.5f, c);
+    }
+    return hit;
+}
 
 int edk_button(edk *k, struct nk_rect r, const char *label, int look, int enabled, const char *tip)
 {

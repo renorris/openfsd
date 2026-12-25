@@ -278,7 +278,7 @@ void air_source_menu(airtab *t, struct nk_rect at)
     size_t n = 0, i, first;
     if (it == NULL)
         return;
-    it[n].text = "A file...", it[n].note = ".airport.json, .apt", it[n++].id = SRC_FILE;
+    it[n].text = "A file", it[n].note = ".airport.json, .apt", it[n++].id = SRC_FILE;
     it[n].text = "The one in the Airport tab", it[n].note = ed != NULL ? ed->icao : "nothing is open", it[n].flags = ed != NULL ? 0 : EDK_OFF;
     it[n++].id = SRC_EDITOR;
     it[n].text = "The one of the session", it[n].note = ss != NULL ? ss->icao : "none", it[n].flags = ss != NULL ? 0 : EDK_OFF;
@@ -418,6 +418,7 @@ static void finals(airtab *t)
 
 static void draw(airtab *t)
 {
+    int taken = 0;
     aed *e = &t->e;
     size_t i;
     int moving = e->drag == AED_D_MOVE;
@@ -465,6 +466,7 @@ static void draw(airtab *t)
             aed_put_place(d, place, sizeof place);
             if (dragged && e->spot.at == SBX_AT_PARKING && (who = aed_on_stand(e, e->spot.name, (long)i)) >= 0) {
                 air_words(two, sizeof two, "taken by ", aed_aircraft(e, (size_t)who)->callsign, "");
+                taken = 1;
                 g.line[2] = two;
                 g.col[2] = GW_WARN;
             } else if (d->delay_s && !dragged) {
@@ -479,7 +481,7 @@ static void draw(airtab *t)
         sbc_tag(t->c, &g);
     }
     if (moving && e->spot.at == SBX_AT_PARKING)
-        sbc_symbol(t->c, SBC_TOP, sbc_xy(t->c, e->spot.pos), SBC_RING, 18.0f, 2.0f, GW_OK);
+        sbc_symbol(t->c, SBC_TOP, sbc_xy(t->c, e->spot.pos), SBC_RING, 18.0f, 2.0f, taken ? GW_WARN : GW_OK);
     if (!moving && !t->at_new && e->nmark < 2 && aed_handle(e, feet(t, GRAB), &h)) { /* it is turned with this */
         const sbx_acdef *d = aed_current(e);
         sbv_xy l[2];
@@ -605,9 +607,10 @@ static void pointer(airtab *t)
             sbc_grab(t->c);
             t->at_new = 0;
         }
-    } else if (m.drag && m.moved)
+    } else if (m.drag && m.moved) {
         (void)aed_drag(e, at, tol, m.ctrl);
-    else if (m.drop) {
+        t->k.again = 1; /* the panel was drawn before */
+    } else if (m.drop) {
         (void)aed_drag(e, at, tol, m.ctrl);
         aed_release(e);
         t->reveal = 1;
