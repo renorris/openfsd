@@ -89,7 +89,7 @@ void ground_drive(sbx_sim *s, ac *c, way *w)
     c->stop = 0;
     c->at_park = -1;
     c->pause_s = 0.0;
-    c->pass = 0;
+    memset(c->pass, 0, sizeof c->pass);
     c->wait_s = 0.0;
     c->told_stuck = 0;
     if (w->req.rw_surf < 0) { /* else it is still about the runway it has landed on */
@@ -820,11 +820,13 @@ static void space_one(sbx_sim *s, ac *c)
         ac *o = &s->st.a[i];
         double wide, room, at, mine, theirs;
         seen m, t;
+        unsigned k;
         if (o == c || !o->pub.on_ground || o->dead || fabs(o->p.x - c->p.x) > look + 700.0 || fabs(o->p.y - c->p.y) > look + 700.0)
             continue;
-        if (o->pub.id == c->pass) {
+        for (k = 0; k < PASS_MAX && c->pass[k] != o->pub.id; k++) {}
+        if (k < PASS_MAX) {
             if (sbx_xy_dist(o->p, c->p) > 450.0)
-                c->pass = 0;
+                c->pass[k] = 0;
             continue;
         }
         wide = wide_of(c, o);
