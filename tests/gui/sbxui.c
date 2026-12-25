@@ -1455,7 +1455,7 @@ static void test_settings(void)
     bn_wait(0.3);
     bn_click(x.r.x - 100.0f, x.r.y + 10.0f);
     CHECK(strcmp(desk_last(), "spacing on") == 0);
-    write_in("199.997", 6.0f, "123.450");
+    write_in("136.975", 6.0f, "123.450");
     bn_key(NK_KEY_ENTER);
     CHECK(strcmp(desk_last(), "freq 123.450") == 0);
     write_in("EIDW_I_GND", 6.0f, "eick_i_twr");

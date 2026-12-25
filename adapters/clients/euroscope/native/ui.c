@@ -286,6 +286,12 @@ static const oan_ui_dialog dialogs[] = {
      .edits = connect_edits, .nedits = sizeof connect_edits / sizeof *connect_edits, .keep_gaps = 1, .opened = opened, .gate = 1},
 };
 
+/* No title bar and no menu of Windows': the sweatbox gets a cell of the bar at the top, before the three that minimise,
+ * restore and close the program. The bar is drawn in these colours and sizes, whatever the settings say. */
+static const oan_sweatbox_look bar = {.right = 74, .top = 0, .width = 84, .height = 24, .taken = 908, .face = RGB(0x0b, 0x41, 0x36),
+                                      .over = RGB(0x1a, 0x5c, 0x4e), .light = RGB(0x7d, 0x9a, 0x94), .dark = RGB(0x08, 0x30, 0x28),
+                                      .text = RGB(255, 255, 255)};
+
 /* A look that fails to change is logged, never a reason not to start. */
 void es_ui_init(void)
 {
@@ -294,8 +300,7 @@ void es_ui_init(void)
         oan_log("ui: the connect dialog stays as it is");
     if (oan_title_add("#32770", "EuroScope v", net[0] ? net : "openfsd") != 0)
         oan_log("ui: the window title stays as it is");
-    /* It has no menu bar. Its main window has the title bar's menu, also while that bar is hidden (Alt+Space). */
     oan_sweatbox_use();
-    if (oan_sweatbox_entry("#32770", "EuroScope v", OAN_MENU_SYSTEM) != 0)
+    if (oan_sweatbox_button("#32770", "EuroScope v", &bar) != 0)
         oan_log("ui: no entry for the sweatbox");
 }

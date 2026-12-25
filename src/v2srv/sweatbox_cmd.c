@@ -21,7 +21,7 @@
 #define PENDING_MAX 65536u    /* reliable bytes under way to a client: its commands wait */
 #define OWN_SESSIONS 4u       /* one account opens, unless it may steer everything */
 #define SKIP_MAX_S 1800
-#define KM "199.997"
+#define KM "136.975"
 
 enum { DONE = 0, REFUSED = -1, WAIT = 1 };
 
@@ -342,7 +342,7 @@ static int has(const char *text, const char *w)
     return n == 0;
 }
 
-/* "199.997", "99.99" is none: kHz, or 0. */
+/* "136.975", "99.99" is none: kHz, or 0. */
 static uint32_t khz_of(const char *s)
 {
     uint32_t v = 0;
@@ -769,7 +769,8 @@ static int d_files(ctx *x)
     }
     if (n == 0)
         say(b, only ? "There are none on this server."
-                    : "There are no files on this server yet. The sweatbox window uploads them.");
+                    : "There are no files on this server yet. Send some with the sweatbox window, or with put in the "
+                      "terminal.");
     return DONE;
 }
 
@@ -915,7 +916,7 @@ static int d_freq(ctx *x)
 {
     sb_text t;
     if (*x->arg) {
-        uint32_t k = khz_of(x->arg);
+        uint32_t k = sb_channel_khz(khz_of(x->arg));
         const sb_sess *s;
         if (k == 0)
             return refuse(x, "That is no frequency. Write it like this: freq " KM, "", "");
@@ -928,7 +929,9 @@ static int d_freq(ctx *x)
     sbt_init(&t);
     sbt_cat(&t, "This session takes commands on ", (const char *)NULL);
     sbt_khz(&t, x->ss->khz);
-    sbt_cat(&t, ". Students should not have it.", (const char *)NULL);
+    sbt_cat(&t, ". Students should not have it.",
+            *x->arg && (x->ss->khz < SB_FREQ_LOW_KHZ || x->ss->khz > SB_FREQ_KHZ)
+                ? " Some controller clients cannot tune it: they go from 118.000 to 136.975." : "", (const char *)NULL);
     say_text(x->b, &t);
     return DONE;
 }

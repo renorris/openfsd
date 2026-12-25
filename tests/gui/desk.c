@@ -471,7 +471,7 @@ static void obey(const asked *a)
         desk_server.enabled = 0, desk_current = 0, desk_sessions = 0, desk_nac = 0, reset_ac = 1;
     else if (begins(a->line, "open")) {
         if (begin_session(a->line[4] ? a->line + 5 : "") != NULL)
-            say(a->id, V2_SBX_R_LINE, 0, "Session 11 is open: Session. Its frequency is 199.997. Next: airport NAME");
+            say(a->id, V2_SBX_R_LINE, 0, "Session 11 is open: Session. Its frequency is 136.975. Next: airport NAME");
     } else if (begins(a->line, "join")) {
         desk_current = (uint32_t)(a->line[5] - '0') + (a->line[6] ? 0u : 0u);
         reset_ac = 1;

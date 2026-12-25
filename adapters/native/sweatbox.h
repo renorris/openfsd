@@ -37,6 +37,18 @@ void oan_sweatbox_use(void);
 int oan_sweatbox_entry(const char *cls, const char *begins, int where);
 int oan_sweatbox_entry_in(HWND window, int where);
 
+/* For a client that draws its own bars and has no menu of Windows': a button of ours over the window, in the colours
+ * and at the place that the glue names. It takes no focus, follows its window and goes with it. One in all. The
+ * strings as above; the look is copied. 0, or -1. */
+typedef struct {
+    int right, top;                      /* its upper right corner, from that of the window's client area */
+    int width, height;
+    int taken;                           /* the bar's own cells need this much from the left: in a narrower window
+                                          * the button is one row further down, so that it covers none of them */
+    COLORREF face, over, light, dark, text; /* over: under the mouse; light, dark: its left and upper, right and lower edge */
+} oan_sweatbox_look;
+int oan_sweatbox_button(const char *cls, const char *begins, const oan_sweatbox_look *look);
+
 /* on_event, OA_EV_SWEATBOX: a sentence for the client's own messages that says
  * where the entry is, once, for a user who can do something there; else NULL. */
 const char *oan_sweatbox_news(void);

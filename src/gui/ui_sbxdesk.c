@@ -522,7 +522,7 @@ static float page_settings(ctl *t, float x, float y, float w)
         gm_str_putc(&s, '.');
         gm_str_zpad(&s, t->s->freq_khz % 1000u, 3);
         gm_str_puts(&s, ".");
-        y += setting(t, x, y, w, EDIT_FREQ, t->freq, (int)sizeof t->freq, "199.997", "Set frequency", "freq", z, off);
+        y += setting(t, x, y, w, EDIT_FREQ, t->freq, (int)sizeof t->freq, "136.975", "Set frequency", "freq", z, off);
         y += setting(t, x, y, w, EDIT_ALLOW, t->allow, (int)sizeof t->allow, "EIDW_I_GND", "Let steer", "allow",
                      "Another operator may give commands here too.", off);
         gm_str_init(&s, z, sizeof z);

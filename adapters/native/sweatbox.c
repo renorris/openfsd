@@ -17,6 +17,7 @@
 #define SLOW_MS 400u
 #define KINDS 4u
 #define WINDOWS 32u
+#define ON_WINDOW 3        /* beside OAN_MENU_*: a button of our own */
 
 static const wchar_t entry_text[] = L"openfsd sweatbox...";
 static const wchar_t prop[] = L"openfsd-adapter-sweatbox"; /* the window procedure below ours */
@@ -31,7 +32,11 @@ static volatile LONG nentries;
 static struct { HWND h; int where; } windows[WINDOWS]; /* home thread */
 static size_t nwindows;
 
-static int in_bar;                       /* the entries are in menu bars */
+static int way;                          /* where the entries are: OAN_MENU_* or ON_WINDOW */
+
+static oan_sweatbox_look look_of;        /* home thread, these four */
+static HWND button, button_on;
+static int hot, down;
 
 static volatile LONG used, offered;
 static volatile LONG broken;             /* a fault in the entries: no more of them */
@@ -108,10 +113,14 @@ const char *oan_sweatbox_news(void)
     if (!(st.state == OA_SBX_READY && st.may_operate) && !(st.state >= OA_SBX_OFF && st.may_admin))
         return NULL;
     told = 1;
-    return in_bar ? "This network has a sweatbox: training aircraft that you control. Open it with \"openfsd sweatbox...\" in "
-                    "the menu bar."
-                  : "This network has a sweatbox: training aircraft that you control. To open it, right-click the title bar of "
-                    "the main window (or press Alt+Space) and choose \"openfsd sweatbox...\".";
+    if (way == ON_WINDOW)
+        return "This network has a sweatbox: training aircraft that you control. Open it with the button SWEATBOX at the top "
+               "right of the main window.";
+    if (way == OAN_MENU_BAR)
+        return "This network has a sweatbox: training aircraft that you control. Open it with \"openfsd sweatbox...\" in the "
+               "menu bar.";
+    return "This network has a sweatbox: training aircraft that you control. To open it, right-click the title bar of the main "
+           "window (or press Alt+Space) and choose \"openfsd sweatbox...\".";
 }
 
 /* ---- the thread ---------------------------------------------------------- */
@@ -273,6 +282,103 @@ void oan_sweatbox_end(void)
 
 /* ---- the entries --------------------------------------------------------- */
 
+/* A window that the client's one owns: Windows keeps it above that one, and hides and ends it with it. */
+static void place_button(void)
+{
+    RECT r;
+    POINT at;
+    if (button == NULL || IsIconic(button_on) || !GetClientRect(button_on, &r))
+        return;
+    at.x = r.right - look_of.right - look_of.width;
+    at.y = look_of.top + (at.x < look_of.taken ? look_of.height : 0);
+    (void)ClientToScreen(button_on, &at);
+    (void)SetWindowPos(button, NULL, at.x, at.y, look_of.width, look_of.height, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+}
+
+static void line(HDC dc, int x, int y, int w, int h, COLORREF c)
+{
+    RECT r;
+    r.left = x;
+    r.top = y;
+    r.right = x + w;
+    r.bottom = y + h;
+    (void)SetBkColor(dc, c);
+    (void)ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &r, NULL, 0, NULL);
+}
+
+static void draw_button(HWND h)
+{
+    PAINTSTRUCT p;
+    RECT r;
+    HDC dc = BeginPaint(h, &p);
+    HFONT f = CreateFontW(-look_of.height / 2, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, VARIABLE_PITCH | FF_SWISS, L"Arial");
+    HGDIOBJ was;
+    if (dc != NULL && GetClientRect(h, &r)) {
+        line(dc, 0, 0, r.right, r.bottom, hot ? look_of.over : look_of.face);
+        line(dc, 0, 0, r.right, 1, down ? look_of.dark : look_of.light);
+        line(dc, 0, 0, 1, r.bottom, down ? look_of.dark : look_of.light);
+        line(dc, 0, r.bottom - 1, r.right, 1, down ? look_of.light : look_of.dark);
+        line(dc, r.right - 1, 0, 1, r.bottom, down ? look_of.light : look_of.dark);
+        was = f != NULL ? SelectObject(dc, f) : NULL;
+        (void)SetBkMode(dc, TRANSPARENT);
+        (void)SetTextColor(dc, look_of.text);
+        (void)DrawTextW(dc, L"SWEATBOX", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        if (was != NULL)
+            (void)SelectObject(dc, was);
+    }
+    if (f != NULL)
+        (void)DeleteObject(f);
+    (void)EndPaint(h, &p);
+}
+
+static LRESULT CALLBACK button_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    TRACKMOUSEEVENT t;
+    int was;
+    switch (m) {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE; /* the client keeps the keyboard */
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        draw_button(h);
+        return 0;
+    case WM_MOUSEMOVE:
+        if (!hot) {
+            hot = 1;
+            t.cbSize = sizeof t;
+            t.dwFlags = TME_LEAVE;
+            t.hwndTrack = h;
+            t.dwHoverTime = 0;
+            (void)TrackMouseEvent(&t);
+            (void)InvalidateRect(h, NULL, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+        down = 1;
+        (void)InvalidateRect(h, NULL, FALSE);
+        return 0;
+    case WM_MOUSELEAVE:
+        hot = down = 0;
+        (void)InvalidateRect(h, NULL, FALSE);
+        return 0;
+    case WM_LBUTTONUP:
+        was = down;
+        down = 0;
+        (void)InvalidateRect(h, NULL, FALSE);
+        if (was)
+            oan_sweatbox_open();
+        return 0;
+    case WM_NCDESTROY:
+        button = button_on = NULL;
+        break;
+    default:
+        break;
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 static LRESULT CALLBACK entry_proc(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     HANDLE p = GetPropW(h, prop);
@@ -286,6 +392,11 @@ static LRESULT CALLBACK entry_proc(HWND h, UINT m, WPARAM w, LPARAM l)
     }
     if (m == WM_NCDESTROY)
         (void)RemovePropW(h, prop);
+    if (m == WM_WINDOWPOSCHANGED && h == button_on) {
+        LRESULT r = IsWindowUnicode(h) ? CallWindowProcW(old, h, m, w, l) : CallWindowProcA(old, h, m, w, l);
+        place_button();
+        return r;
+    }
     return IsWindowUnicode(h) ? CallWindowProcW(old, h, m, w, l) : CallWindowProcA(old, h, m, w, l);
 }
 
@@ -343,6 +454,38 @@ static void put_entry(HWND h, int where, int want)
         (void)DrawMenuBar(h);
 }
 
+static void put_button(HWND h, int want)
+{
+    static ATOM cls;
+    HMODULE self = NULL;
+    if (!want && h == button_on)
+        (void)DestroyWindow(button);
+    if (!want || button != NULL || IsIconic(h) ||
+        !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (const wchar_t *)(const void *)entries, &self))
+        return;
+    if (cls == 0) {
+        WNDCLASSEXW c;
+        memset(&c, 0, sizeof c);
+        c.cbSize = sizeof c;
+        c.lpfnWndProc = button_proc;
+        c.hInstance = self;
+        c.hCursor = LoadCursorW(NULL, (const wchar_t *)IDC_ARROW);
+        c.lpszClassName = L"openfsd-sweatbox-button";
+        cls = RegisterClassExW(&c);
+    }
+    if (cls == 0 || listen(h) != 0)
+        return;
+    hot = down = 0;
+    button = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"openfsd-sweatbox-button", entry_text, WS_POPUP, 0, 0, 0, 0, h,
+                             NULL, self, NULL);
+    if (button == NULL)
+        return;
+    button_on = h;
+    place_button();
+    (void)ShowWindow(button, SW_SHOWNOACTIVATE);
+}
+
 static BOOL CALLBACK each_window(HWND h, LPARAM l)
 {
     wchar_t cls[128], text[256];
@@ -355,7 +498,10 @@ static BOOL CALLBACK each_window(HWND h, LPARAM l)
     (void)InternalGetWindowText(h, text, 256);
     for (i = 0; i < nentries; i++)
         if (_wcsicmp(cls, entries[i].cls) == 0 && wcsncmp(text, entries[i].begins, wcslen(entries[i].begins)) == 0) {
-            put_entry(h, entries[i].where, l != 0);
+            if (entries[i].where == ON_WINDOW)
+                put_button(h, l != 0);
+            else
+                put_entry(h, entries[i].where, l != 0);
             break;
         }
     return TRUE;
@@ -393,7 +539,7 @@ int oan_sweatbox_entry(const char *cls, const char *begins, int where)
 {
     wchar_t *c = cls != NULL ? oan_wide(cls) : NULL, *b = oan_wide(begins != NULL ? begins : "");
     int r = -1;
-    in_bar = where == OAN_MENU_BAR;
+    way = where;
     if (c != NULL && b != NULL && wcslen(c) < 128u && wcslen(b) < 128u) {
         AcquireSRWLockExclusive(&one);
         if (nentries < (LONG)KINDS) {
@@ -411,10 +557,16 @@ int oan_sweatbox_entry(const char *cls, const char *begins, int where)
     return r;
 }
 
+int oan_sweatbox_button(const char *cls, const char *begins, const oan_sweatbox_look *look)
+{
+    look_of = *look;
+    return oan_sweatbox_entry(cls, begins, ON_WINDOW);
+}
+
 int oan_sweatbox_entry_in(HWND h, int where)
 {
     size_t i;
-    in_bar = where == OAN_MENU_BAR;
+    way = where;
     for (i = 0; i < nwindows; i++)
         if (windows[i].h == h)
             return 0;

@@ -796,7 +796,8 @@ namespace Openfsd.Adapters
             choices.SelectedIndex = 0;
             choices.EndUpdate();
             var b = at[(int)SbxPart.Line];
-            int rows = Math.Min(c.Length, ListLines) * choices.ItemHeight + 2;
+            // LB_GETITEMHEIGHT: ListBox itself guesses as long as it was never seen
+            int rows = Math.Min(c.Length, ListLines) * choices.Send(0x1A1) + 2;
             choices.SetBounds(b.X, b.Y - rows, b.W, rows);
             choices.Visible = true;
             choices.BringToFront();

@@ -135,7 +135,7 @@ static const sbx_cmd table[] = {
     {"close", "", "", "Close the session and delete its aircraft.", "close", SBX_G_SESSION, DESK},
     {"allow", "", "CALLSIGN", "Let another operator steer this session.", "allow EIDW_I_GND", SBX_G_SESSION, DESK},
     {"who", "", "", "The operators of this session.", "who", SBX_G_SESSION, DESK},
-    {"freq", "", "[FREQUENCY]", "The frequency on which this session takes commands.", "freq 199.997", SBX_G_SESSION, DESK},
+    {"freq", "", "[FREQUENCY]", "The frequency on which this session takes commands.", "freq 136.975", SBX_G_SESSION, DESK},
     {"sweatbox", "", "[status|on|off|rating NUMBER]", "Whether the sweatbox is on, and who may use it. Administrators change it.",
      "sweatbox on", SBX_G_SESSION, DESK},
     {"watch", "", "", "Tell this client about the sweatbox from now on.", "watch", SBX_G_SESSION, DESK | SBX_C_HIDDEN},
