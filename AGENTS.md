@@ -15,7 +15,7 @@ make asan       # unit tests under AddressSanitizer + UBSan
 make windows    # mingw-w64 cross build → openfsd.exe
 make crash-test # SIGKILL mid-write, restart, check data and time to ready
 make hygiene    # no binaries or .research/ tracked; every source file has its SPDX license header
-make hooks      # once per clone: the pre-commit hook adds those headers to staged files
+make hooks      # once per clone: pre-commit adds those headers to staged files, pre-push asks for a version when none is in progress
 make ctl-check  # install.sh (openfsdctl) against this tree: lint, helpers, what it relies on
 make adapter-lib      # the adapter library for this host; make adapter-windows: openfsd_adapter.dll, x86 and x64
 make clients-check adapters-check   # the launcher, and how a release's adapters are built and installed, with fake ones
@@ -58,7 +58,7 @@ overview page or its script).
 | `src/web/` | pages, API v1, datafeed, live stream | everything above **except** `fsd/` and `v2srv/` internals (use `fsd/control.h` and `v2srv/v2srv.h` only) |
 | `src/web/static/` | the stylesheet and browser script, embedded at build time and served by content hash | — |
 | `install.sh` | the installer and **openfsdctl** (`docs/install.md`): one bash script that installs the server, asks the setup questions, and manages it and every other server of the network over SSH (console, settings, updates and rolling updates, backups, adding and removing servers). Functions only; `main "$@"` is the last line | bash 4+, curl, jq, ssh, systemd |
-| `tools/` | build-time host tools (`embed.c`; `icon.c` draws the GUI client's icon, `.ico` and `.icns`), `dist.sh` (`make dist`: the Linux bundle `install.sh` installs), `dev-version.sh` (a development build's version), `image-tags.sh` (the container image's tags; never the two of the older release), `legacy-export.sh` for `openfsd migrate`, `ci-apt.sh` (packages on CI machines: a stalled download is tried again; use it in workflows, not `apt-get`), `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract), the GUI client's release packaging (`client-dist.sh`, `client-setup.nsi` for NSIS, `client-verify.sh`, `client-notes.sh`) and its signed manifests (`release-sign.c`), the adapters of a release (`adapters-build.sh`: builds, checks and lists them; `adapter-check.py`: what a package may hold), `naturalearth.py` (packs `third_party/naturalearth/geo.bin`; run by hand) | libc only; `motion-replay.c` also `core/` and `v2/`; `release-sign.c` also `core/slice` and `crypto/`; `naturalearth.py` and `adapter-check.py` python3 |
+| `tools/` | build-time host tools (`embed.c`; `icon.c` draws the GUI client's icon, `.ico` and `.icns`), `dist.sh` (`make dist`: the Linux bundle `install.sh` installs), `next-version.sh` (the version of the next development build or release candidate), `image-tags.sh` (the container image's tags; never the two of the older release), `legacy-export.sh` for `openfsd migrate`, `ci-apt.sh` (packages on CI machines: a stalled download is tried again; use it in workflows, not `apt-get`), `motion-replay.c` (`make motion-check`: synthetic flight corpus through the motion contract), the GUI client's release packaging (`client-dist.sh`, `client-setup.nsi` for NSIS, `client-verify.sh`, `client-notes.sh`) and its signed manifests (`release-sign.c`), the adapters of a release (`adapters-build.sh`: builds, checks and lists them; `adapter-check.py`: what a package may hold), `naturalearth.py` (packs `third_party/naturalearth/geo.bin`; run by hand) | libc only; `motion-replay.c` also `core/` and `v2/`; `release-sign.c` also `core/slice` and `crypto/`; `naturalearth.py` and `adapter-check.py` python3 |
 | `tools/macos/` | the macOS client without a Mac (`make client-macos`, on Linux; what releases have): our own declarations of the parts of Apple's frameworks in use (`include/`), which library has each symbol (`stubs.txt`, `stubs.py`), the pinned compiler and signing tool (`tools.sh`), the build (`build.sh`), a look at the result (`macho.py`) and the disk image (`dmg.py`). `check.sh` (`make macos-check`, on a Mac) compares the declarations with Apple's SDK: never copy from the SDK. New use of macOS in the client needs its declaration here | python3 |
 | `tools/wireshark/` | `openfsd.lua`, a Wireshark dissector for v2 that decrypts with an `OPENFSD_KEYLOG` key log; its message catalog is generated from `tests/fixtures/v2/gen.py` by `gen_catalog.py` (run it after a catalog change; `--check` must pass) | Lua (Wireshark 4.6+), python3 |
 | `third_party/sqlite/` | vendored SQLite amalgamation (see its README) | — |
@@ -79,7 +79,7 @@ overview page or its script).
 | `tests/web/` | `live_check.js` (`make web-check`): runs `src/web/static/live.js` without a browser; people come, move, change and go, the stream breaks and comes back | node |
 | `tests/contract/`, `tests/crash/` | `make contract` (`openapi_check.py`: a running binary against `docs/api/openapi.yaml`) and `make crash-test` (`crash_restart.py`) | python3 |
 | `tests/ops/` | `check-metrics.sh` (every metric the alert rules and dashboard use is served by a running binary) and `promtool test rules` cases for the alerts | — |
-| `deploy/` | systemd unit, launchd plist, Prometheus alert rules, Grafana dashboard, `release.conf` (`min_upgrade_from` for the release workflow) | — |
+| `deploy/` | systemd unit, launchd plist, Prometheus alert rules, Grafana dashboard, `release.conf` (the version in progress and `min_upgrade_from`, for the release workflow) | — |
 | `tests/ctl/` | `check.sh` (`make ctl-check`): lints `install.sh`, tests its helpers, and checks every setting, API path and field, log line, CLI command and bundle file it relies on against this tree | bash |
 | `tests/upgrade/` | upgrade drills with real older servers, there and back: `convert.sh` (the server on an old database), `compose.sh` (Docker Compose), `installer.sh` (install.sh, on a machine that can be thrown away: it takes the ports and `/etc/openfsd`), with `probe.py` (what users see before and after) and `screens.py` (a person at a terminal) | bash, python3, docker, the older release's programs |
 | `adapters/native/` | the generic part of adapters for native Windows clients, x86 and x64 (`make adapters-native`): the launcher (`launch.c`, `find.c`, `inject.c`), and in the client's process the target resolver (`scan.c`: pure), hooks (`hook.c` on MinHook), gates that stay closed once the adapter is off (`gate.c`), fault guard (`guard.c`), session, home thread and status (`host.c`); `wire.c` (pure): command line, settings pipe, status.json. `client.h` is the interface a client's own part implements; `build.sh` makes an adapter from the two. Windows-only outside the pure files, GNU C where marked; `tests/` has a sample client and the runner for Windows | `core/`, `crypto/crypto.h`, `adapter/adapter.h`; `third_party/minhook` from `hook.c` only |
@@ -176,11 +176,21 @@ change to `install.sh` too, in the same commit, and `make ctl-check` must pass. 
 setting goes into its catalog (`catalog()`, with a type and help, or group `-` when the Network
 screens own it). Bump `CTL_PROTO` when a node command or its output changes incompatibly.
 
-CI builds and tests every push to `dev` and `main` and every pull request. Work goes to `dev`, and `main`
-is moved up to it when it is to be published: every green build of `main` publishes a development build (`v2.1.0-dev.N`, the `dev`
-update channel). Release candidates (`v2.1.0-rc.1`) and releases (`v2.1.0`) are tags on `main`,
-made only when the owner asks for one. No Mac tests a push (GitHub often has none to give): before a
-release, `make test` and `make macos-check` on a Mac, or `gh workflow run macos-tests.yml --ref main`.
+CI builds and tests every push to `dev`, `beta` and `main` and every pull request. There are three
+branches, one for each update channel (`docs/install.md`, "Releases"):
+
+- `dev`: all work goes here. Every green push publishes a development build of the version in progress
+  (`v2.1.0-dev.N`, or `v2.1.0-rc.1.dev.N` after a candidate).
+- `beta`: every green push publishes the next release candidate (`v2.1.0-rc.N`). It is only ever moved
+  up to a commit of `dev`: `git push origin origin/dev:beta`.
+- `main`: stable releases only. It is moved up to `beta` for a release, which is a tag on it (`v2.1.0`).
+  It stays at the last version before v2 until v2.0.0 is released.
+
+Move `beta` or `main` up, or tag a release, only when the owner asks for it. The version in progress is
+`version` in `deploy/release.conf`. When it is released and no candidate of a newer version is out, ask
+the engineer for the next version number before pushing, never choose one: the pre-push hook
+(`make hooks`) stops such a push, and CI publishes nothing without it. No Mac tests a push (GitHub often has none to give): before a
+release, `make test` and `make macos-check` on a Mac.
 Keep a rolling update working (servers of the previous
 release run beside the new one; clients never have to update with the servers). A change that
 cannot sets `min_upgrade_from` in `deploy/release.conf` and says how to update in the release notes.

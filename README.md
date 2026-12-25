@@ -17,7 +17,7 @@ On a Linux server (Debian, Ubuntu, Fedora, RHEL, Rocky, Alma, Arch or openSUSE, 
 512 MB are plenty to start), run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/beta/install.sh | sudo bash
 ```
 
 A few questions follow (your server's name, how people reach it, an administrator password),
@@ -41,14 +41,14 @@ network of servers, all in one place.
 ([more](docs/install.md#on-windows)):
 
 ```powershell
-irm https://raw.githubusercontent.com/renorris/openfsd/dev/run-windows.bat -OutFile run-windows.bat; .\run-windows.bat
+irm https://raw.githubusercontent.com/renorris/openfsd/beta/run-windows.bat -OutFile run-windows.bat; .\run-windows.bat
 ```
 
 <details>
 <summary>Prefer no questions?</summary>
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh |
+curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/beta/install.sh |
   sudo bash -s -- --yes --server-name MYNET --domain fsd.example.org
 ```
 

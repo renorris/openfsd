@@ -621,7 +621,8 @@ hygiene:
 	    (echo "hygiene: banned libc call (see AGENTS.md)" && false)
 	@sh tools/license-headers.sh --check
 
-# This repository's git hooks (.githooks/pre-commit: SPDX license headers on staged source files).
+# This repository's git hooks: SPDX license headers on staged source files (.githooks/pre-commit), and the
+# version in progress before a push to dev or beta when there is none (.githooks/pre-push).
 hooks:
 	git config core.hooksPath .githooks
 

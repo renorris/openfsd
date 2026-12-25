@@ -1,10 +1,12 @@
 name: c
 
-# Every push to dev and main and every pull request is built and tested. Only
-# a push to main publishes (prerelease, at the end).
+# Every push to dev, beta and main and every pull request is built and tested.
+# A green push to dev publishes a development build, one to beta the next
+# release candidate (prerelease, at the end). Releases are tags on main
+# (release.yml).
 on:
   push:
-    branches: [dev, main]
+    branches: [dev, beta, main]
   pull_request:
 
 # Read-only token for every job; the one that publishes (prerelease, at the
@@ -175,16 +177,33 @@ jobs:
           docker build -q --build-arg BINARY=prebuilt -t openfsd:drill .
           tests/upgrade/compose.sh openfsd:drill
 
-  # Every green build of main is published as a development build (a
-  # pre-release on the dev channel: release.yml). Release candidates and
-  # releases are tags on main, made by hand.
-  prerelease:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  # What a green push to dev or beta publishes. Not when the branch has moved on
+  # meanwhile: the newer push publishes itself, and GitHub lets no workflow
+  # tag a commit that changes a workflow and is no branch's head any more.
+  newest:
+    if: github.event_name == 'push' && (github.ref_name == 'dev' || github.ref_name == 'beta')
     needs: [linux, ctl-check, api-contract, macos-cross, windows-cross, windows-native, adapters, adapter-packages, upgrade]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      publish: ${{ steps.head.outputs.publish }}
+    steps:
+      - id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/branches/$GITHUB_REF_NAME" --jq .commit.sha)
+          if [ "$head" = "$GITHUB_SHA" ]; then publish=true; else publish=false; fi
+          echo "$GITHUB_REF_NAME is at $head: publish=$publish"
+          echo "publish=$publish" >>"$GITHUB_OUTPUT"
+
+  prerelease:
+    needs: newest
+    if: needs.newest.outputs.publish == 'true'
     permissions:
       contents: write
       packages: write # the container image
     uses: ./.github/workflows/release.yml
     secrets: inherit # OPENFSD_RELEASE_SIGNING_KEY: the client's signed manifests
     with:
-      dev: true
+      kind: ${{ github.ref_name == 'beta' && 'rc' || 'dev' }}

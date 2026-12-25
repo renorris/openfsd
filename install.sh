@@ -6,7 +6,7 @@
 #
 # Install (Linux, as a user with sudo, or as root):
 #
-#   curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/beta/install.sh | sudo bash
 #
 # That address always answers. It installs the newest release; before the first one, the newest release candidate or
 # development build; and it leaves the installing to the installer inside that release (ins_hand_over).
@@ -33,8 +33,8 @@ ctl_consts() {
 
     REPO=${OPENFSD_REPO:-renorris/openfsd}
     # the source to build when no release fits: this script's own release,
-    # else the branch of the C server (main once it lands there)
-    case $CTL_VERSION in v[0-9]*) REF=${OPENFSD_REF:-$CTL_VERSION} ;; *) REF=${OPENFSD_REF:-dev} ;; esac
+    # else the branch of the release candidates (main once v2 is released)
+    case $CTL_VERSION in v[0-9]*) REF=${OPENFSD_REF:-$CTL_VERSION} ;; *) REF=${OPENFSD_REF:-beta} ;; esac
     GH_API="https://api.github.com/repos/$REPO"
     GH_DL="https://github.com/$REPO/releases/download"
 
@@ -1038,11 +1038,12 @@ resolve_host() { # the first IPv4 address of a name
 # release it can reach first, then goes on from there.
 # ----------------------------------------------------------------------------
 
-# Channels: stable takes releases (v2.1.0); beta also release candidates and
-# other pre-releases (v2.1.0-rc.1); dev also the development builds CI
-# publishes from every green build of main (v2.1.0-dev.42,
-# v2.1.0-rc.1.dev.43). A development build sorts above the release before it
-# and below the next release candidate or release.
+# Channels: stable takes releases (v2.1.0: tags on main); beta also release
+# candidates (v2.1.0-rc.1), which CI publishes from every green push to the
+# beta branch; dev also development builds (v2.1.0-dev.42,
+# v2.1.0-rc.1.dev.43), from every green push to the dev branch. A development
+# build sorts above the release before it and below the next release candidate
+# or release.
 ch_valid() { case $1 in stable | beta | dev) return 0 ;; *) return 1 ;; esac; }
 ver_is_dev() { [[ $1 =~ [.-]dev\.[0-9]+$ ]]; }
 

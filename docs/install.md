@@ -6,7 +6,7 @@ bash script; it drives the `openfsd` binary, systemd, curl and SSH, and installs
 is missing.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/beta/install.sh | sudo bash
 ```
 
 This always works, whatever has been released. It installs the newest release; while there is none
@@ -135,7 +135,7 @@ listens on `127.0.0.1:8000` and trusts Caddy's `X-Forwarded-For`. v2 clients are
 Make a folder for the server, open PowerShell in it, and run:
 
 ```powershell
-irm https://raw.githubusercontent.com/renorris/openfsd/dev/run-windows.bat -OutFile run-windows.bat; .\run-windows.bat
+irm https://raw.githubusercontent.com/renorris/openfsd/beta/run-windows.bat -OutFile run-windows.bat; .\run-windows.bat
 ```
 
 The first start gets the server program, `openfsd.exe`, from the newest release, checks it, and starts it.
@@ -167,7 +167,7 @@ who are signed in stay signed in. The old server is stopped, not deleted, and it
 On the machine the old server runs on:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/renorris/openfsd/beta/install.sh | sudo bash
 ```
 
 It looks for the old server and shows one screen: what it found, how many accounts, and the name, address and
@@ -376,8 +376,8 @@ The channel says which releases a server takes:
 | Channel | Takes |
 |---|---|
 | `stable` (default) | releases (`v2.1.0`) |
-| `beta` | also release candidates and other pre-releases (`v2.1.0-rc.1`) |
-| `dev` | also development builds, one for every green build of the main branch (`v2.1.0-dev.42`) |
+| `beta` | also release candidates, one for every green build of the `beta` branch (`v2.1.0-rc.1`) |
+| `dev` | also development builds, one for every green build of the `dev` branch (`v2.1.0-dev.42`) |
 
 A server takes the highest version its channel offers. A development build sorts above the
 release before it and below the next release candidate or release, so a server on `dev` moves on
@@ -395,18 +395,29 @@ the longest pause in deliveries 3 to 5 s per restarted server. Classic FSD clien
 
 `.github/workflows/release.yml` builds static Linux bundles for x86_64 and aarch64 (musl, in
 Alpine) and the Windows server, runs the tests, and publishes a GitHub release with the bundles,
-`install.sh` (stamped with the version), `SHA256SUMS` and `release.json`. It runs for:
+`install.sh` (stamped with the version), `SHA256SUMS` and `release.json`. A change goes through
+three branches, and each publishes for its own channel:
 
-- **Development builds**: every push to `main` whose CI passes. The version comes from
-  `tools/dev-version.sh`: the next patch after the newest release (`v2.0.0` → `v2.0.1-dev.N`),
-  or after a release candidate (`v2.1.0-rc.1` → `v2.1.0-rc.1.dev.N`), `N` being CI's run number.
-  They are pre-releases on the `dev` channel; the newest 20 are kept.
-- **Release candidates and releases**: a tag on `main`, made by hand. A tag with a hyphen
-  (`v2.1.0-rc.1`) is a pre-release on the `beta` channel; one without (`v2.1.0`) is a release.
+| Branch | Publishes | When |
+|---|---|---|
+| `dev` | a development build (`v2.1.0-dev.N`, or `v2.1.0-rc.1.dev.N` after a candidate; `N` is CI's run number). The newest 20 are kept | every push whose CI passes |
+| `beta` | the next release candidate (`v2.1.0-rc.1`, `-rc.2`, …) | every push whose CI passes |
+| `main` | a release (`v2.1.0`) | a tag on it, made by hand |
+
+A push that a newer one has overtaken by the time its CI is done publishes nothing. To make a release
+candidate of what is on `dev`, and later a release of what is on `beta`:
 
 ```sh
-git tag -s v2.1.0-rc.1 main && git push origin v2.1.0-rc.1
+git push origin origin/dev:beta
+
+git push origin origin/beta:main
+git tag -s v2.1.0 origin/beta && git push origin v2.1.0
 ```
+
+Development builds and candidates are of the version in progress, `version` in `deploy/release.conf`.
+Once that is released, nothing more is published until `version` names the next one. The pre-push hook
+(`make hooks`, once per clone) asks for it before a push to `dev` or `beta` and commits the answer.
+`tools/next-version.sh` works out the names.
 
 The bundle (`make dist`) holds `openfsd`, `install.sh`, `openfsd.service`, `legacy-export.sh`,
 `LICENSE` and `VERSION`.

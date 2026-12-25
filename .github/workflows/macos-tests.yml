@@ -6,7 +6,10 @@ name: macos-tests
 # one would mark the commit as failed. Every push builds all of it for macOS on
 # Linux (macos-cross in c.yml).
 #
-#   gh workflow run macos-tests.yml --ref main
+#   gh workflow run macos-tests.yml --ref beta
+#
+# GitHub starts a workflow by hand only when the default branch has it too: not
+# before v2 is on main. Until then, the same on a Mac: make test, make macos-check.
 
 on:
   workflow_dispatch:

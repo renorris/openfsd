@@ -1,0 +1,52 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reese Norris
+# SPDX-License-Identifier: MIT
+
+# Installed by `make hooks`, with pre-commit.
+# CI publishes what is pushed to dev and beta, under the version in progress
+# (tools/next-version.sh). When the last one is released and no candidate of a
+# newer one is out, only the engineer knows what comes next: this asks, and
+# commits the answer to deploy/release.conf. Without a terminal it stops the
+# push and says so.
+set -eu
+tools=$(cd "$(dirname "$0")/../tools" && pwd)
+conf=deploy/release.conf
+url=$2
+tty=${OPENFSD_ASK_TTY:-/dev/tty} # tests answer from a file
+
+# shellcheck disable=SC2086 # $tags is a list
+next() { NEXT=$1 sh "$tools/next-version.sh" dev 0 $tags; } # 0 when builds have a version with $1 in progress
+
+while read -r _ sha ref _; do
+    case $ref in refs/heads/dev | refs/heads/beta) ;; *) continue ;; esac
+    case $sha in *[!0]*) ;; *) continue ;; esac # the branch is deleted
+    tags=$(git ls-remote --tags --refs "$url" 'v[0-9]*' | sed 's|.*refs/tags/||')
+    version=$(git show "$sha:$conf" 2>/dev/null | sed -n 's/^version=//p')
+    if why=$(next "${version:-0.0.0}" 2>&1); then continue; fi
+
+    echo "$why" >&2
+    if ! { exec 3<"$tty"; } 2>/dev/null; then
+        echo "Ask the engineer which version comes next, set version=X.Y.Z in $conf, commit it and push again." >&2
+        exit 1
+    fi
+    if [ "$sha" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD -- "$conf"; then
+        echo "Set version=X.Y.Z in $conf on that branch, commit it and push again." >&2
+        exit 1
+    fi
+    while :; do
+        printf 'Which version comes next (X.Y.Z)? ' >&2
+        read -r want <&3 && [ -n "$want" ] || { echo "Nothing was pushed." >&2; exit 1; }
+        want=${want#v}
+        if why=$(next "$want" 2>&1); then break; fi
+        echo "$why" >&2
+    done
+    {
+        git show "HEAD:$conf" | sed '/^version=/,$d'
+        echo "version=$want"
+        git show "HEAD:$conf" | sed '1,/^version=/d'
+    } >"$conf"
+    git commit -q -m "build: v$want is in progress" -- "$conf"
+    echo "Committed that v$want is in progress. This push was put together without it: push again." >&2
+    exit 1
+done
+exit 0

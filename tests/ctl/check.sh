@@ -130,7 +130,7 @@ t_eq "$(fits "$old_inst" v2 --yes)" "" "an older installer on a machine without 
 case $(N=1 fits "$old_inst" v2 --yes) in *'(Docker containers)'*'cannot move it over safely yet'*) ;; *) fail "a move with an installer that may lose the accounts is not refused" ;; esac
 rm -f "$old_inst"
 # and the one address it is at: GitHub's "latest" is a 404 until there is a release that is no pre-release
-one_line='https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh'
+one_line='https://raw.githubusercontent.com/renorris/openfsd/beta/install.sh'
 for f in README.md docs/install.md install.sh; do need "$f" "$one_line" "the one-line command"; done
 grep -rnE 'releases/latest/download/install\.sh|githubusercontent\.com/renorris/openfsd/main/' README.md docs/*.md install.sh .github && fail "an address that does not answer before the first release"
 # the same for Windows: the file a release has, and line endings cmd.exe reads
@@ -191,7 +191,7 @@ dsn_pg_env nonsense >/dev/null && fail "something that is no database address is
 need src/main.c '"--once"' "openfsd migrate --once"
 need src/main.c '"--set"' "openfsd migrate --set"
 need src/main.c '"--json"' "openfsd migrate --json"
-# development builds (tools/dev-version.sh): between the releases around them
+# development builds (tools/next-version.sh): between the releases around them
 t_eq "$(ver_cmp v2.0.0-dev.9 v2.0.0-dev.10)" -1 "ver_cmp dev builds count up"
 t_eq "$(ver_cmp v2.0.0-dev.99 v2.0.0-rc.1)" -1 "ver_cmp dev build below rc"
 t_eq "$(ver_cmp v2.0.0-rc.1 v2.0.0-rc.1.dev.5)" -1 "ver_cmp dev build after an rc"
@@ -203,12 +203,58 @@ ver_is_dev v2.0.1-dev.6 || fail "ver_is_dev dev build"
 ver_is_dev v2.0.0-rc.1.dev.6 || fail "ver_is_dev dev build after an rc"
 ! ver_is_dev v2.0.0-rc.1 || fail "ver_is_dev rc"
 ! ver_is_dev v2.0.0 || fail "ver_is_dev release"
-dv() { sh tools/dev-version.sh "$@"; }
-t_eq "$(dv 7 v1.0-beta.9)" v2.0.0-dev.7 "dev-version before any v2 tag"
-t_eq "$(dv 8 v1.0-beta.9 v2.0.0-rc.1 v2.0.0-dev.7)" v2.0.0-rc.1.dev.8 "dev-version after an rc"
-t_eq "$(dv 9 v2.0.0-rc.1 v2.0.0 v2.0.0-rc.1.dev.8)" v2.0.1-dev.9 "dev-version after a release"
-t_eq "$(dv 10 v2.0.0 v2.1.0-rc.2 v2.1.0-rc.10 v2.0.1-dev.9)" v2.1.0-rc.10.dev.10 "dev-version highest rc"
-t_eq "$(dv 11 v2.9.0 v2.10.0)" v2.10.1-dev.11 "dev-version numeric order"
+# nv VERSION-IN-PROGRESS N TAGS...: the development build and the release candidate that come next
+nv() {
+    local next=$1 n=$2
+    shift 2
+    echo "$(NEXT=$next sh tools/next-version.sh dev "$n" "$@") $(NEXT=$next sh tools/next-version.sh rc "$@")"
+}
+t_eq "$(nv 2.0.0 7 v1.0-beta.9)" "v2.0.0-dev.7 v2.0.0-rc.1" "next version before any v2 tag"
+t_eq "$(nv 2.0.0 8 v1.0-beta.9 v2.0.0-rc.1 v2.0.0-dev.7)" "v2.0.0-rc.1.dev.8 v2.0.0-rc.2" "next version after an rc"
+t_eq "$(nv 2.0.0 9 v2.0.0-rc.1 v2.0.0 v2.0.0-rc.1.dev.8 2>/dev/null)" " " "next version after a release: the engineer's to say"
+t_eq "$(nv 2.0.9 9 v2.0.0 v2.0.10 2>/dev/null)" " " "next version, one below the newest release"
+t_eq "$(nv 2.1.0 9 v2.0.0-rc.1 v2.0.0 v2.0.1-dev.8)" "v2.1.0-dev.9 v2.1.0-rc.1" "next version, a new minor version begun"
+t_eq "$(nv 2.0.0 10 v2.0.0 v2.1.0-rc.2 v2.1.0-rc.10 v2.0.1-dev.9)" "v2.1.0-rc.10.dev.10 v2.1.0-rc.11" "next version highest rc"
+t_eq "$(nv 2.10.0 11 v2.9.0 v2.10.0-rc.9 v2.10.0-rc.10)" "v2.10.0-rc.10.dev.11 v2.10.0-rc.11" "next version numeric order"
+for v in '' 'dev' 'dev x' 'stable 1'; do
+    # shellcheck disable=SC2086 # the words of it
+    sh tools/next-version.sh $v >/dev/null 2>&1 && fail "next-version takes '$v'"
+done
+NEXT=2.1 sh tools/next-version.sh rc v2.0.0 >/dev/null 2>&1 && fail "next-version takes a version in progress that is none"
+sh tools/next-version.sh rc v1.0.0 >/dev/null || fail "version in deploy/release.conf is no version"
+# the pre-push hook, on a repository of its own: it asks when no version is in progress
+hook_try() { # BRANCH ANSWERS-FILE: the push's exit status, then version= in the clone
+    local rc=0
+    (cd "$hk/w" && OPENFSD_ASK_TTY=$2 git push -q origin "HEAD:$1") >"$hk/out" 2>&1 || rc=$?
+    echo "$rc $(git -C "$hk/w" show HEAD:deploy/release.conf | sed -n 's/^version=//p')"
+}
+hk=$(mktemp -d)
+mkdir -p "$hk/h/.githooks" "$hk/h/tools" && cp .githooks/pre-push "$hk/h/.githooks/" && cp tools/next-version.sh "$hk/h/tools/"
+git init -q --bare "$hk/r"
+git init -q "$hk/w"
+(
+    cd "$hk/w" && git config user.name t && git config user.email t@example.org && git config commit.gpgsign false
+    git config core.hooksPath "$hk/h/.githooks" && git remote add origin "$hk/r" && mkdir deploy
+    printf '# why\nversion=2.0.0\nmin_upgrade_from=\n' >deploy/release.conf
+    git add deploy && git -c core.hooksPath=/dev/null commit -q -m one && git tag v2.0.0-rc.1 && git push -q origin v2.0.0-rc.1
+)
+t_eq "$(hook_try dev "$hk/none")" "0 2.0.0" "pre-push: a candidate is out, nothing to ask"
+git -C "$hk/w" tag v2.0.0 && git -C "$hk/w" push -q origin v2.0.0
+t_eq "$(hook_try topic "$hk/none")" "0 2.0.0" "pre-push: a branch that publishes nothing"
+git -C "$hk/w" -c core.hooksPath=/dev/null commit -q --allow-empty -m two
+t_eq "$(hook_try dev "$hk/none")" "1 2.0.0" "pre-push: no version and nobody to ask"
+need "$hk/out" "Ask the engineer which version comes next" "what pre-push says without a terminal"
+: >"$hk/answers"
+t_eq "$(hook_try dev "$hk/answers")" "1 2.0.0" "pre-push: no answer"
+printf '2.0.0\nsoon\nv2.1.0\n' >"$hk/answers"
+t_eq "$(hook_try dev "$hk/answers")" "1 2.1.0" "pre-push: asks until the answer is a version above the release"
+t_eq "$(hook_try dev "$hk/none")" "0 2.1.0" "pre-push: the push after the answer"
+t_eq "$(git -C "$hk/w" show HEAD:deploy/release.conf | paste -sd'|' -)" "# why|version=2.1.0|min_upgrade_from=" "pre-push changes only the version"
+t_eq "$(git -C "$hk/r" log -1 --format=%s dev)" "build: v2.1.0 is in progress" "pre-push: what it committed"
+rm -rf "$hk"
+for v in 'branches: [dev, beta, main]' "github.ref_name == 'beta' && 'rc' || 'dev'"; do
+    need .github/workflows/c.yml "$v" "what each branch publishes"
+done
 # the container image's tags (tools/image-tags.sh): moving tags only move forward
 it() { sh tools/image-tags.sh "$@" | paste -sd' ' -; }
 t_eq "$(it v2.0.0-dev.16 v1.0-beta.9 v2.0.0-dev.15)" "2 dev" "image tags: a dev build while there is no other v2"

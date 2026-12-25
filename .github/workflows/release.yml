@@ -11,31 +11,35 @@ name: release
 # The container image for x86_64 and aarch64, ghcr.io/OWNER/openfsd, goes out
 # with it, from the same binaries; tools/image-tags.sh decides its tags.
 #
-# - A tag v* on main: a release (v2.1.0), or a release candidate or other
-#   pre-release when the tag has a hyphen (v2.1.0-rc.1: the beta channel).
+# - Every green push to dev (c.yml calls this with kind: dev): a development
+#   build (v2.1.0-dev.42), a pre-release that only the dev channel takes. The
+#   newest 20 are kept.
 #
-#     git tag -s v2.1.0 && git push origin v2.1.0
+# - Every green push to beta (kind: rc): the next release candidate
+#   (v2.1.0-rc.1), a pre-release for the beta channel.
 #
-# - Every green CI build of main (c.yml calls this with dev: true): a
-#   development build, a pre-release named by tools/dev-version.sh
-#   (v2.1.0-dev.42) that only servers on the dev channel take. The newest
-#   20 are kept.
+# - A tag vX.Y.Z on main, made by hand: a release.
+#
+#     git push origin beta:main
+#     git tag -s v2.1.0 origin/main && git push origin v2.1.0
+#
+# tools/next-version.sh names the first two.
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_call:
     inputs:
-      dev:
-        description: publish a development build of the calling commit
-        type: boolean
-        default: false
+      kind:
+        description: "what to publish of the calling commit: dev or rc"
+        type: string
+        required: true
 
 permissions:
   contents: read
 
-# one release per ref at a time: tags each have their own; development builds
-# queue behind each other (a newer one replaces one still waiting)
+# one release per ref at a time: tags each have their own; the builds of a
+# branch queue behind each other (a newer one replaces one still waiting)
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -52,26 +56,34 @@ jobs:
     timeout-minutes: 5
     outputs:
       tag: ${{ steps.v.outputs.tag }}
-      dev: ${{ steps.v.outputs.dev }}
+      kind: ${{ steps.v.outputs.kind }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0 # every tag, for tools/dev-version.sh
+          fetch-depth: 0 # every tag, for tools/next-version.sh, and main
       - id: v
         env:
-          DEV: ${{ inputs.dev && '1' || '0' }}
+          KIND: ${{ inputs.kind || 'release' }}
           REF_NAME: ${{ github.ref_name }}
           RUN: ${{ github.run_number }}
         run: |
-          if [ "$DEV" = 1 ]; then
-            tag=$(sh tools/dev-version.sh "$RUN")
-          else
-            tag=$REF_NAME
-          fi
+          case $KIND in
+            dev) tag=$(sh tools/next-version.sh dev "$RUN") ;;
+            rc)
+              had=$(git tag --points-at HEAD | grep -E -- '-rc\.[0-9]+$' | head -n1 || true)
+              [ -z "$had" ] || { echo "::error::this commit is $had already"; exit 1; }
+              tag=$(sh tools/next-version.sh rc)
+              ;;
+            release)
+              tag=$REF_NAME
+              git merge-base --is-ancestor HEAD origin/main || { echo "::error::$tag is not on main: releases are"; exit 1; }
+              ;;
+            *) echo "::error::what is a $KIND?"; exit 1 ;;
+          esac
           case $tag in v[0-9]*) ;; *) echo "not a version: $tag" >&2; exit 1 ;; esac
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
-          echo "dev=$DEV" >>"$GITHUB_OUTPUT"
+          echo "kind=$KIND" >>"$GITHUB_OUTPUT"
           echo "publishing $tag"
 
   linux:
@@ -372,7 +384,7 @@ jobs:
       - name: Checksums, release.json and notes
         env:
           TAG: ${{ needs.version.outputs.tag }}
-          DEV: ${{ needs.version.outputs.dev }}
+          KIND: ${{ needs.version.outputs.kind }}
         run: |
           for f in openfsd-linux-x86_64.tar.gz openfsd-linux-aarch64.tar.gz openfsd-windows-x86_64.exe \
             openfsd-client-setup-windows-x86_64.exe openfsd-client-windows-x86_64.exe \
@@ -396,11 +408,11 @@ jobs:
             echo "curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh | sudo bash"
             echo '```'
             echo
-            if [ "$DEV" = 1 ]; then
-              echo "A development build of main at $GITHUB_SHA: only servers on the dev channel take it (openfsdctl auto-update-config --channel dev)."
-            else
-              echo "Servers with automatic updates take this release by themselves after their wait (24 h by default), one server of a network at a time."
-            fi
+            case $KIND in
+              dev) echo "A development build of the dev branch at $GITHUB_SHA: only servers on the dev channel take it (openfsdctl auto-update-config --channel dev)." ;;
+              rc) echo "A release candidate: servers on the beta and dev channels with automatic updates take it by themselves after their wait (24 h by default), one server of a network at a time." ;;
+              *) echo "Servers with automatic updates take this release by themselves after their wait (24 h by default), one server of a network at a time." ;;
+            esac
             echo
             echo "The openfsd client, for pilots and controllers (installed ones update themselves):"
             echo
@@ -412,27 +424,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.tag }}
-          DEV: ${{ needs.version.outputs.dev }}
+          KIND: ${{ needs.version.outputs.kind }}
         run: |
-          if [ "$DEV" = 1 ]; then
-            # the tag is made here, on the commit CI built
-            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "openfsd $TAG (development build)" --notes-file notes.md
-          else
-            pre=
-            case $TAG in *-*) pre=--prerelease ;; esac
-            gh release create "$TAG" dist/* --verify-tag --title "openfsd $TAG" \
-              --notes-file notes.md --generate-notes $pre
-          fi
+          # a pre-release's tag is made here, on the commit CI built
+          case $KIND in
+            dev)
+              gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease --latest=false \
+                --title "openfsd $TAG (development build)" --notes-file notes.md
+              ;;
+            rc)
+              gh release create "$TAG" dist/* --target "$GITHUB_SHA" --prerelease --latest=false \
+                --title "openfsd $TAG" --notes-file notes.md --generate-notes
+              ;;
+            *) gh release create "$TAG" dist/* --verify-tag --title "openfsd $TAG" --notes-file notes.md --generate-notes ;;
+          esac
       # GitHub's "latest" is no address for this: it is a 404 until there is a release that is no pre-release
       - name: The one-line command in the README answers
         if: github.repository == 'renorris/openfsd'
         run: |
-          curl -fsSL --retry 5 https://raw.githubusercontent.com/renorris/openfsd/dev/install.sh >one-line.sh
+          curl -fsSL --retry 5 https://raw.githubusercontent.com/renorris/openfsd/beta/install.sh >one-line.sh
           bash -n one-line.sh
           tail -n 1 one-line.sh | grep -F 'main "$@"' # all of it arrived
       - name: Keep the newest 20 development builds
-        if: needs.version.outputs.dev == '1'
+        if: needs.version.outputs.kind == 'dev'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
