@@ -1337,7 +1337,7 @@ static const char HELP[] =
     "Commands come from -c, from the scripts (- is standard input), else from the keyboard or a pipe.\n"
     "\n"
     "  -c 'CMD; CMD'       give these commands and end\n"
-    "  -k                  go on after a command that was refused\n"
+    "  -k                  go on with the next line after a refused command\n"
     "  --json              every event as one line of JSON\n"
     "  --network TITLE     a network of the openfsd client's; without it the one chosen there\n"
     "  --link URL, --cid N another network and account\n"

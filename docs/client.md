@@ -510,7 +510,7 @@ while the session is paused.
 | Option | Meaning |
 |---|---|
 | `-c 'CMD; CMD'` | give these commands and end |
-| `-k` | go on after a command that was refused. Without it a script ends there |
+| `-k` | go on with the next line after a refused command. Without it a script ends there. The rest of the same line, after a `;`, is never done |
 | `--json` | every event as one line of JSON |
 | `--network TITLE` | another of the launcher's networks |
 | `--link URL`, `--cid N` | a network and account that the launcher does not have |

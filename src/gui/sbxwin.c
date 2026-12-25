@@ -289,7 +289,7 @@ int sbxwin_run(const gopts *o)
     struct nk_context *ctx;
     double last_draw = -1.0, next = -1.0;
     unsigned long long drawn = ~0ull, model = ~0ull;
-    int followup = 2, rc, i, ww = 1360, wh = 860;
+    int followup = 2, pressed = 0, rc, i, ww = 1360, wh = 860;
     unsigned ev = 0;
     char err[160], conf[1100], title[200], titled[200];
     float fw, fh, scale;
@@ -399,6 +399,11 @@ int sbxwin_run(const gopts *o)
         }
         if (sbw_closed(w.w))
             break;
+        if (o->press != NULL && !pressed && now >= o->exit_after / 2.0) {
+            pressed = 1;
+            gb_press(w.b, o->press);
+            followup = 2;
+        }
         shoot = o->exit_after > 0.0 && now >= o->exit_after;
         due = ev > 0 || followup > 0 || sbw_changes(w.w) != drawn || w.m->changes != model || (next >= 0.0 && now >= next);
         if (shoot || (due && now - last_draw >= gm_pace_gap(&w.pace, FRAME_S)) || now - last_draw >= IDLE_S) {
