@@ -308,6 +308,14 @@ static double free_speed(const sbx_sim *s, const ac *c)
     return c->hold_alt > c->pub.alt_ft + 300.0 ? c->t->climb_kt : c->t->cruise_kt;
 }
 
+/* Not inside the circle it would turn on. Once it turns, it does not give up for a few feet. */
+static int turn_leads_to(const ac *c, xy to, double side)
+{
+    double r = turn_radius_air(c, c->pub.gs_kt, 0.9);
+    xy mid = xy_go(c->p, c->pub.hdg + 90.0 * side, r);
+    return sbx_xy_dist(mid, to) > r * (c->pub.bank * side > 5.0 ? 0.95 : 1.1);
+}
+
 void fly_step(sbx_sim *s, ac *c)
 {
     want w;
@@ -331,10 +339,11 @@ void fly_step(sbx_sim *s, ac *c)
     }
     case NAV_DIRECT: {
         double d = sbx_xy_dist(c->p, c->aim), e = sbx_angle(c->pub.hdg, xy_bearing(c->p, c->aim));
-        /* there, or so close beside it that turning would never lead there */
-        if (d < ac_fps(c) * 1.5 || (d < 2.2 * turn_radius_air(c, c->pub.gs_kt, 0.9) && fabs(e) > 80.0)) {
+        if (d < ac_fps(c) * 1.5 || (d < ac_fps(c) * 4.0 && fabs(e) > 80.0)) {
             fly_heading(c, c->pub.hdg, 0);
             sim_report(s, c, "Passed the point, flying heading %03.0f.", to_mag(s, c->pub.hdg));
+        } else if (!turn_leads_to(c, c->aim, e < 0.0 ? -1.0 : 1.0)) {
+            e = 0.0; /* too close beside it: away from it first, then back */
         }
         w.bank = fly_to_heading(c, sbx_norm360(c->pub.hdg + e), 0, bank_limit(c, 3.0));
         break;

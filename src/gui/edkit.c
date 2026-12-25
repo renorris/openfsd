@@ -287,8 +287,14 @@ void edk_say_at(edk *k, struct nk_rect r, const char *why)
 }
 
 /* Could it be what is typed? */
+#define SAY_S 0.8 /* a text that cannot be so far may only not be finished */
+
+static int bad_now(const edk *k) { return k->bad && (k->sure || k->f.now - k->typed_at >= SAY_S); }
+
 static void test(edk *k)
 {
+    k->typed_at = k->f.now;
+    k->sure = 0;
     k->why[0] = '\0';
     k->bad = strcmp(k->text, k->was) != 0 && k->apply(k->ud, k->ed, k->ed_about, k->text, 0, k->why, sizeof k->why) != 0;
     gw_copy(k->tried, EDK_TEXT, k->text);
@@ -304,7 +310,7 @@ static int commit(edk *k, int stay)
         return 0;
     if (!same && k->apply(k->ud, id, k->ed_about, k->text, 1, why, sizeof why) != 0) {
         gw_copy(k->why, sizeof k->why, why);
-        k->bad = 1;
+        k->bad = k->sure = 1;
         if (stay)
             return -1;
         keep(k, id, k->ed_about, k->text, why);
@@ -549,7 +555,7 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
         else
             gw_fit(font, z, r.w - 2.0f * pad - 1.0f, text, EDK_TEXT);
     }
-    ctx->style.edit.border_color = (mine ? k->bad : no != NULL) ? GW_ERR : mine ? GW_ACCENT : over ? GW_FAINT : GW_LINE;
+    ctx->style.edit.border_color = (mine ? bad_now(k) : no != NULL) ? GW_ERR : mine ? GW_ACCENT : over ? GW_FAINT : GW_LINE;
     ctx->style.edit.padding.y = maxf(0.0f, (r.h - font->height) / 2.0f - 1.0f);
     if (flags & EDK_MULTI) {
         ctx->style.edit.padding.y = 6.0f;
@@ -598,7 +604,7 @@ int edk_field(edk *k, int id, struct nk_rect r, const char *value, const char *h
     k->ed_flags = flags;
     k->ed_rect = r;
     k->drawn = 1;
-    if (k->bad)
+    if (bad_now(k))
         k->bubble_now = 1;
     return 1;
 }
@@ -799,7 +805,7 @@ static void suggestions_draw(edk *k)
             q += gw_text_w(f->small, k->sg[i].note) + 20.0f;
         w = maxf(w, q);
     }
-    w = whole(minf(w, minf(420.0f, a.w - 16.0f)));
+    w = whole(minf(w, minf(680.0f, a.w - 16.0f)));
     r = nk_rect(minf(k->ed_rect.x, a.x + a.w - w - 8.0f), k->ed_rect.y + k->ed_rect.h + 2.0f, w, h);
     if (r.y + r.h > a.y + a.h - 4.0f)
         r.y = k->ed_rect.y - h - 2.0f;
@@ -816,7 +822,7 @@ static void suggestions_draw(edk *k)
         else if (nk_input_is_mouse_hovering_rect(in, q))
             nk_fill_rect(k->cv, q, 4.0f, GW_HOVER);
         if (e->note != NULL) {
-            nw = minf(gw_text_w(f->small, e->note), q.w * 0.6f);
+            nw = minf(gw_text_w(f->small, e->note), maxf(q.w * 0.6f, q.w - gw_text_w(f->ui, e->text) - 34.0f));
             edk_label(k, nk_rect(q.x + q.w - nw - 8.0f, q.y, nw + 1.0f, q.h), e->note, f->small, GW_DIM, 1);
             nw += 12.0f;
         }
@@ -939,12 +945,29 @@ double edk_next(const edk *k, double now)
         return now;
     if (k->tip[0] && now - k->tip_since < TIP_S)
         t = k->tip_since + TIP_S;
+    if (k->ed && k->bad && !bad_now(k) && (t < 0.0 || k->typed_at + SAY_S < t))
+        t = k->typed_at + SAY_S;
     if (k->bubble[0] && now < k->bubble_until && (t < 0.0 || k->bubble_until < t))
         t = k->bubble_until;
     return t;
 }
 
 /* ---- what is clicked ------------------------------------------------------------------------ */
+
+int edk_icon_button(edk *k, struct nk_rect r, int icon, int enabled, const char *tip)
+{
+    int hit = edk_button(k, r, "", EDK_QUIET, enabled, tip);
+    struct nk_color c = enabled ? GW_TEXT : GW_FAINT;
+    float x = whole(r.x + r.w / 2.0f), y = whole(r.y + r.h / 2.0f), a = 4.0f, up = icon == EDK_UP_ARROW ? -1.0f : 1.0f;
+    if (icon == EDK_CROSS) {
+        nk_stroke_line(k->cv, x - a, y - a, x + a, y + a, 1.5f, c);
+        nk_stroke_line(k->cv, x - a, y + a, x + a, y - a, 1.5f, c);
+    } else {
+        nk_stroke_line(k->cv, x - a, y - 2.0f * up, x, y + 2.0f * up, 1.5f, c);
+        nk_stroke_line(k->cv, x, y + 2.0f * up, x + a, y - 2.0f * up, 1.5f, c);
+    }
+    return hit;
+}
 
 int edk_button(edk *k, struct nk_rect r, const char *label, int look, int enabled, const char *tip)
 {

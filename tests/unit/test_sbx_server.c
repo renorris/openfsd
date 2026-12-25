@@ -17,6 +17,7 @@
 
 #include "client/client.h"
 #include "client/sweatbox.h"
+#include "app/migrate.h"
 #include "store/store.h"
 #include "v2srv/internal.h"
 #include "v2srv/sweatbox.h"
@@ -385,11 +386,81 @@ static int f_take(tclient *c, const char *prefix, char *out, size_t cap)
     return 0;
 }
 
+/* Plaintext clients are on real sockets, and a busy machine takes its time
+ * with those, while the time of these tests goes on at once. So their lines
+ * are sent with a ping behind them: when it is answered the server has read
+ * the lines, and what it wrote until then has come. */
+static struct {
+    const tclient *c;
+    char cs[16];
+} f_name[8]; /* the callsign, from the lines sent */
+
+/* Take out this line alone: what came before it stays. */
+static int f_cut(tclient *c, const char *text)
+{
+    size_t start = 0, i, n = strlen(text);
+    tc_drain(c);
+    for (i = 0; i + 1 < c->n; i++) {
+        if (c->in[i] != '\r' || c->in[i + 1] != '\n')
+            continue;
+        if (i - start == n && memcmp(c->in + start, text, n) == 0) {
+            memmove(c->in + start, c->in + i + 2, c->n - (i + 2));
+            c->n -= i + 2 - start;
+            return 1;
+        }
+        start = i + 2;
+    }
+    return 0;
+}
+
+static void f_sync(sw *w, tclient *c)
+{
+    static unsigned count;
+    long long until = loop_now_ms() + 10000;
+    char b[64];
+    size_t i;
+    int got = 0;
+    for (i = 0; i < 8 && f_name[i].c != c; i++) {
+    }
+    if (i == 8)
+        return;
+    snprintf(b, sizeof b, "$PI%s:SERVER:%u", f_name[i].cs, ++count);
+    tc_send(&w->e, c, b);
+    snprintf(b, sizeof b, "$POSERVER:%s:%u", f_name[i].cs, count);
+    while (!(got = f_cut(c, b)) && loop_now_ms() < until) {
+        loop_run_once(w->e.l, 1);
+        fsd_server_flush(w->e.srv);
+    }
+    T_ASSERT(got);
+}
+
+static void f_send(sw *w, tclient *c, const char *line)
+{
+    const char *cs = line + (line[0] == '%' ? 1 : 3);
+    size_t i;
+    for (i = 0; i < 7 && f_name[i].c != c && f_name[i].c != NULL; i++) {
+    }
+    f_name[i].c = c;
+    copy(f_name[i].cs, sizeof f_name[i].cs, slice_make(cs, strcspn(cs, ":")));
+    tc_send(&w->e, c, line);
+    f_sync(w, c);
+}
+
+static void f_close(tclient *c)
+{
+    size_t i;
+    for (i = 0; i < 8; i++)
+        if (f_name[i].c == c)
+            f_name[i].c = NULL;
+    tc_close(c);
+}
+
 /* The same, given up to two seconds of simulated time. */
 static int f_expect(sw *w, tclient *c, const char *prefix, char *out, size_t cap)
 {
     int i;
     for (i = 0; i < 40; i++) {
+        f_sync(w, c);
         if (f_take(c, prefix, out, cap))
             return 1;
         run(w, 50);
@@ -507,7 +578,7 @@ static void test_virtual(void)
     c_atc(twr, 53.4264, -6.2499, 4, 118600);
     login_atc(&w->e, &fa, "EIDW_GND", 1001, 5);
     run(w, 200);
-    tc_send(&w->e, &fa, "%EIDW_GND:21800:3:100:5:53.42640:-6.24990:0");
+    f_send(w, &fa, "%EIDW_GND:21800:3:100:5:53.42640:-6.24990:0");
     run(w, 3000);
     v2srv_get_stats(w->v, &st);
     T_EQ_INT(st.sessions, 3);
@@ -532,20 +603,20 @@ static void test_virtual(void)
     T_ASSERT(o1.messages == 1 && o1.type == V2_MSG_TEXT && o1.from == twr->session);
     T_ASSERT(strstr(twr->texts, "SIM101>echo|") != NULL);
     T_EQ_INT(o2.messages, 0);
-    tc_send(&w->e, &fa, "#TMEIDW_GND:SIM102:hello there");
+    f_send(w, &fa, "#TMEIDW_GND:SIM102:hello there");
     run(w, 200);
     T_ASSERT(o2.messages == 1);
     T_EQ_STR(o2.text, "hello there");
     /* what a radio hears, broadcasts and weather are not for them */
     c_say(twr, 0, 118600, "anyone there");
-    tc_send(&w->e, &fa, "#TMEIDW_GND:@21800:hello all");
+    f_send(w, &fa, "#TMEIDW_GND:@21800:hello all");
     run(w, 500);
     T_ASSERT(o1.messages == 1 && o2.messages == 1 && o3.messages == 0);
     /* queries of plaintext clients */
-    tc_send(&w->e, &fa, "$CQEIDW_GND:SIM101:RN");
+    f_send(w, &fa, "$CQEIDW_GND:SIM101:RN");
     run(w, 200);
     T_ASSERT(o1.messages == 2 && o1.type == V2_MSG_QUERY);
-    tc_send(&w->e, &fa, "$CQEIDW_GND:SIM101:CAPS");
+    f_send(w, &fa, "$CQEIDW_GND:SIM101:CAPS");
     T_ASSERT(f_expect(w, &fa, "$CRSIM101:EIDW_GND:CAPS:", line, sizeof line));
     T_ASSERT(strstr(line, "ACCONFIG=1") != NULL);
 
@@ -556,7 +627,7 @@ static void test_virtual(void)
     T_EQ_STR(twr->fp_cs, "SIM101");
     T_EQ_STR(twr->fp_route, "DCT LIFFY");
     T_ASSERT(f_expect(w, &fa, "$FPSIM101:*A:I:B738/L:", line, sizeof line));
-    tc_send(&w->e, &fa, "$AMEIDW_GND:SERVER:SIM101:I:B738/L:420:EIDW:0:0:24000:EGCC:1:0:2:0:EGKK:/V/:DCT NEVRI");
+    f_send(w, &fa, "$AMEIDW_GND:SERVER:SIM101:I:B738/L:420:EIDW:0:0:24000:EGCC:1:0:2:0:EGKK:/V/:DCT NEVRI");
     run(w, 300);
     T_ASSERT(o1.type == V2_MSG_FLIGHT_PLAN);
     T_EQ_STR(o1.text, "DCT NEVRI");
@@ -661,7 +732,7 @@ static void test_virtual(void)
     }
     w_stop(w);
     T_EQ_INT(o1.closed, 1);
-    tc_close(&fa);
+    f_close(&fa);
     w_free(w);
 }
 
@@ -797,7 +868,7 @@ static void test_session(void)
     c_atc(stu, 53.4264, -6.2499, 3, 121800);
     login_atc(&w->e, &fs, "EIDW_TWR", CID_STU2, 5);
     run(w, 200);
-    tc_send(&w->e, &fs, "%EIDW_TWR:18600:4:100:5:53.42640:-6.24990:0");
+    f_send(w, &fs, "%EIDW_TWR:18600:4:100:5:53.42640:-6.24990:0");
     run(w, 1000);
 
     T_CASE("sweatbox: files, and a session from them");
@@ -898,9 +969,9 @@ static void test_session(void)
         run(w, 500);
         T_EQ_INT(stu->msgs[V2_MSG_PLANE_INFO], (int)i + 1);
     }
-    tc_send(&w->e, &fs, "$CQEIDW_TWR:EIN123:RN");
+    f_send(w, &fs, "$CQEIDW_TWR:EIN123:RN");
     T_ASSERT(f_expect(w, &fs, "$CREIN123:EIDW_TWR:RN:Sweatbox", line, sizeof line));
-    tc_send(&w->e, &fs, "$AMEIDW_TWR:SERVER:EIN123:I:A21N:420:EIDW:0:0:28000:LFPG:1:0:2:0::/V/ CHANGED:DCT DVL");
+    f_send(w, &fs, "$AMEIDW_TWR:SERVER:EIN123:I:A21N:420:EIDW:0:0:28000:LFPG:1:0:2:0::/V/ CHANGED:DCT DVL");
     run(w, 1500);
     ac = sbxc_by_callsign(ins->s, "EIN123");
     T_ASSERT(strcmp(ac->type, "A21N") == 0 && strcmp(ac->arr, "LFPG") == 0 && strcmp(ac->route, "DCT DVL") == 0 &&
@@ -945,7 +1016,7 @@ static void test_session(void)
     run(w, 500);
     T_EQ_INT((long long)sbxc_get(ins->s)->nfiles, 2);
 out:
-    tc_close(&fs);
+    f_close(&fs);
     w_free(w);
 }
 
@@ -972,7 +1043,7 @@ static void f_text(sw *w, tclient *c, const char *from, const char *to, const ch
 {
     char b[1200];
     snprintf(b, sizeof b, "#TM%s:%s:%s", from, to, text);
-    tc_send(&w->e, c, b);
+    f_send(w, c, b);
 }
 
 static void test_text(void)
@@ -992,8 +1063,8 @@ static void test_text(void)
     login_atc(&w->e, &fi, "EIDW_I", CID_INS, 8);
     login_atc(&w->e, &fs, "EIDW_TWR", CID_STU2, 5);
     run(w, 200);
-    tc_send(&w->e, &fi, "%EIDW_I:99998:0:100:8:53.42640:-6.24990:0");
-    tc_send(&w->e, &fs, "%EIDW_TWR:18600:4:100:5:53.42640:-6.24990:0");
+    f_send(w, &fi, "%EIDW_I:99998:0:100:8:53.42640:-6.24990:0");
+    f_send(w, &fs, "%EIDW_TWR:18600:4:100:5:53.42640:-6.24990:0");
     run(w, 1000);
 
     T_CASE("sweatbox by text: off, an administrator calls the desk and switches it on");
@@ -1059,12 +1130,12 @@ static void test_text(void)
     T_ASSERT(f_expect(w, &fi, b, line, sizeof line));
 
     T_CASE("sweatbox by text: what is not a command goes where it always went, and students hear none of it");
-    tc_send(&w->e, &fs, "%EIDW_TWR:18600:4:100:5:53.42640:-6.24990:0");
+    f_send(w, &fs, "%EIDW_TWR:18600:4:100:5:53.42640:-6.24990:0");
     f_text(w, &fi, "EIDW_I", "@99997", "good morning everybody");
     run(w, 500);
     f_text(w, &fi, "EIDW_I", "@18600", "EIDW_TWR, are you ready");
     T_ASSERT(f_expect(w, &fs, "#TMEIDW_I:@18600:EIDW_TWR, are you ready", line, sizeof line));
-    tc_drain(&fs);
+    f_sync(w, &fs);
     T_ASSERT(strstr(fs.in, "taxi f b4") == NULL && strstr(fs.in, "nonsense") == NULL);
     T_ASSERT(strstr(stu->texts, "taxi") == NULL && strstr(stu->texts, "3401") == NULL);
     T_ASSERT(strstr(stu->texts, "good morning everybody") != NULL); /* FSD sends text on a frequency to all in range */
@@ -1119,8 +1190,8 @@ static void test_text(void)
         run(w, 50000);
     T_EQ_INT(w->v->nvirtual, 0); /* and the desk goes too */
 out:
-    tc_close(&fi);
-    tc_close(&fs);
+    f_close(&fi);
+    f_close(&fs);
     w_free(w);
 }
 
@@ -1128,13 +1199,21 @@ out:
 static int chat(sw *w, tclient *c, const char *to, const char *text)
 {
     char line[1024], pre[2][32];
+    uint64_t id = 0;
     int n = 0, i, k;
-    tc_drain(c);
+    f_sync(w, c);
     c->n = 0;
     ans[0] = '\0';
     f_text(w, c, "EIDW_I", to, text);
-    for (i = 0; i < 8; i++)
+    T_EQ_INT(fsd_id_of(w->e.srv, slice_cstr("EIDW_I"), &id), 0);
+    for (i = 0; i < 280; i++) { /* until it is obeyed */
+        const sb_client *b;
         run(w, 50);
+        b = sb_client_find(w->v->sbx, id);
+        if (i > 3 && (b == NULL || b->q == NULL))
+            break;
+    }
+    f_sync(w, c);
     snprintf(pre[0], sizeof pre[0], ":%s:", to[0] == '@' ? to : "EIDW_I");
     for (k = 0; k < 100 && f_take(c, "#TM", line, sizeof line); k++) {
         const char *p = strstr(line, pre[0]);
@@ -1177,7 +1256,7 @@ static void test_chat(void)
     ins = w_client(w, CID_ADMIN, "UP", V2_ROLE_ATC, 12, 1);
     login_atc(&w->e, &fi, "EIDW_I", CID_INS, 8);
     run(w, 200);
-    tc_send(&w->e, &fi, "%EIDW_I:99997:0:100:8:53.42640:-6.24990:0");
+    f_send(w, &fi, "%EIDW_I:99997:0:100:8:53.42640:-6.24990:0");
     run(w, 500);
     morning(w, ins);
     T_EQ_INT(cmd(w, ins, "close"), V2_SBX_R_OK);
@@ -1237,14 +1316,14 @@ static void test_chat(void)
     T_EQ_INT(chat(w, &fi, "EIN123", "say"), 1);
     login_atc(&w->e, &ft, "EIDW_TWR", CID_STU2, 5);
     run(w, 200);
-    tc_send(&w->e, &ft, "%EIDW_TWR:18600:4:100:5:53.42640:-6.24990:0");
+    f_send(w, &ft, "%EIDW_TWR:18600:4:100:5:53.42640:-6.24990:0");
     run(w, 500);
     T_EQ_INT(chat(w, &fi, "EIN123", "say hello"), 1); /* the only one */
     T_EQ_STR(ans, "EIN123>Said on 118.600|");
     T_ASSERT(f_expect(w, &ft, "#TMEIN123:@18600:hello", line, sizeof line));
     login_atc(&w->e, &fg, "EIDW_GND", CID_STU, 5);
     run(w, 200);
-    tc_send(&w->e, &fg, "%EIDW_GND:21800:3:100:5:53.42640:-6.24990:0");
+    f_send(w, &fg, "%EIDW_GND:21800:3:100:5:53.42640:-6.24990:0");
     run(w, 500);
     T_EQ_INT(chat(w, &fi, "EIN123", "say hello"), 1); /* two: which? */
     T_ASSERT(strstr(ans, "On which frequency?") != NULL);
@@ -1289,9 +1368,9 @@ static void test_chat(void)
             p += k + (p[k] == ' ');
         }
     }
-    tc_close(&fi);
-    tc_close(&ft);
-    tc_close(&fg);
+    f_close(&fi);
+    f_close(&ft);
+    f_close(&fg);
     w_free(w);
 }
 
@@ -1641,6 +1720,13 @@ static void test_files(void)
     }
     T_EQ_INT((long long)sb_lib_find(w->v->sbx, V2_SBX_F_AIRPORT, "Big")->used, 1);
 
+    T_CASE("sweatbox files: a client that only downloads gets the whole file");
+    raw->reply_bytes = 0;
+    piece(raw, V2_SBX_OP_GET, V2_SBX_F_AIRPORT, ++id, "Big", 0, 0, "", 0);
+    run(w, 20000);
+    T_EQ_INT(raw->reply_bytes, (long long)sb_lib_find(w->v->sbx, V2_SBX_F_AIRPORT, "Big")->size);
+    T_ASSERT(raw->reply_id == id && raw->reply_kind == V2_SBX_R_OK);
+
     T_CASE("sweatbox files: two at the same time");
     {
         uint32_t a1 = sbxc_upload(ins->s, ins->c, V2_SBX_F_AIRPORT, "One", big, n, w_ms(w)), a2;
@@ -1776,6 +1862,106 @@ static void test_restart(void)
     adm = w_client(w, CID_ADMIN, "ADM4", V2_ROLE_ATC, 12, 1);
     run(w, 500);
     T_EQ_INT(sbxc_get(adm->s)->state, SBXC_UNSUPPORTED);
+    w_free(w);
+}
+
+/* The scenario of the fixtures with its airport in the same file. */
+static char *own_airport(size_t *n)
+{
+    size_t na, ns;
+    char *apt = fixture("EIDW.airport.json", &na), *air = fixture("EIDW.scenario.json", &ns);
+    sbx_air s;
+    buf b;
+    T_EQ_INT(sbx_scenario_read(slice_make(air, ns), &s, NULL, NULL), 0);
+    s.own_airport = malloc(sizeof *s.own_airport);
+    T_ASSERT(s.own_airport != NULL);
+    if (s.own_airport != NULL)
+        T_EQ_INT(sbx_airport_read(slice_make(apt, na), s.own_airport, NULL, NULL), 0);
+    buf_init(&b, V2_SBX_FILE_MAX);
+    T_EQ_INT(sbx_scenario_write(&s, &b), 0);
+    sbx_air_free(&s);
+    free(apt);
+    free(air);
+    *n = b.len;
+    return b.p;
+}
+
+static void test_library(void)
+{
+    sw *w = w_new(29);
+    ucl *ins;
+    store *copy_db, *old;
+    char *p, key[64], b[256];
+    static char part[16384];
+    size_t n;
+    buf rep;
+    w->cfg.sweatbox = V2SRV_SBX_AUTO;
+    T_EQ_INT(store_config_set(w->db, "sweatbox.enabled", "1"), 0);
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+
+    T_CASE("sweatbox files: a scenario with its own airport needs none on the server");
+    p = own_airport(&n);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_SCENARIO, "Own.scenario.json", p, n), V2_SBX_R_OK);
+    free(p);
+    T_EQ_INT(cmd(w, ins, "scenario own"), V2_SBX_R_OK);
+    T_ASSERT(strstr(ans, "The airport is the one in the scenario's own file.") != NULL &&
+             strstr(ans, "EIDW: runways 10L/28R") != NULL);
+    T_ASSERT(sbxc_get(ins->s)->nac > 0 && sbxc_get(ins->s)->airport != NULL);
+    T_EQ_INT(cmd(w, ins, "EIN123, taxi f b4 28l; save on its way; close"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox files: copied to another database with everything else, and all of it there");
+    p = big_airport(&n);
+    T_EQ_INT(put_file(w, ins, V2_SBX_F_AIRPORT, "Big", p, n), V2_SBX_R_OK);
+    free(p);
+    copy_db = store_open(":memory:");
+    buf_init(&rep, 65536);
+    T_ASSERT(copy_db != NULL);
+    T_EQ_INT(migrate_copy(w->db, copy_db, &rep), 0);
+    T_EQ_INT(store_compare(w->db, copy_db, NULL), 0);
+    buf_free(&rep);
+    w_stop(w);
+    old = w->db;
+    w->db = w->cfg.db = copy_db;
+    w_server(w);
+    store_close(old);
+    ins = w_client(w, CID_INS, "EIDW_I2", V2_ROLE_ATC, 8, 1);
+    run(w, 1000);
+    T_EQ_INT((long long)sbxc_get(ins->s)->nfiles, 3);
+    T_EQ_INT(cmd(w, ins, "resume on its way"), V2_SBX_R_OK);
+    T_ASSERT(sbxc_by_callsign(ins->s, "EIN123") != NULL);
+    T_EQ_INT(cmd(w, ins, "open; airport big"), V2_SBX_R_OK);
+
+    T_CASE("sweatbox files: what another server of the group changed shows here");
+    snprintf(key, sizeof key, "sweatbox.file.%04u", (unsigned)sb_lib_find(w->v->sbx, V2_SBX_F_SCENARIO, "Own")->slot);
+    T_ASSERT(store_config_get(w->db, key, b, sizeof b) == 0 && strstr(b, "Own") != NULL);
+    T_EQ_INT(store_config_set(w->db, key, ""), 0); /* it was deleted there */
+    v2srv_config_changed(w->v, key);
+    run(w, 5000);
+    T_ASSERT(sb_lib_find(w->v->sbx, V2_SBX_F_SCENARIO, "Own") == NULL && sbxc_get(ins->s)->nfiles == 2);
+    T_EQ_INT(store_config_set(w->db, key, b), 0); /* and is there again */
+    v2srv_config_changed(w->v, NULL);
+    run(w, 5000);
+    T_EQ_INT((long long)sbxc_get(ins->s)->nfiles, 3);
+    T_EQ_INT(store_config_set(w->db, "sweatbox.min_rating", "9"), 0);
+    v2srv_config_changed(w->v, "sweatbox.min_rating");
+    run(w, 5000);
+    T_EQ_INT(sbxc_get(ins->s)->state, SBXC_FORBIDDEN);
+    T_EQ_INT(store_config_set(w->db, "sweatbox.min_rating", "8"), 0);
+    v2srv_config_changed(w->v, "sweatbox.min_rating");
+    run(w, 5000);
+    T_EQ_INT(sbxc_get(ins->s)->state, SBXC_READY);
+
+    T_CASE("sweatbox files: one that was damaged in the store is refused, and nothing else suffers");
+    snprintf(key, sizeof key, "sweatbox.data.%04u.%04u",
+             (unsigned)sb_lib_find(w->v->sbx, V2_SBX_F_AIRPORT, "Big")->slot, 3u);
+    T_ASSERT(store_config_get(w->db, key, part, sizeof part) == 0 && part[0] != 0);
+    T_EQ_INT(store_config_set(w->db, key, "{\"x\":"), 0);
+    T_EQ_INT(cmd(w, ins, "open; airport big"), V2_SBX_R_ERROR);
+    T_ASSERT(strstr(ans, "The file in the store is damaged") != NULL);
+    T_EQ_INT(answer(w, ins, sbxc_download(ins->s, ins->c, V2_SBX_F_AIRPORT, "Big", w_ms(w)), 5000), V2_SBX_R_ERROR);
+    T_EQ_INT(cmd(w, ins, "scenario own; un"), V2_SBX_R_OK);
     w_free(w);
 }
 
@@ -1921,4 +2107,5 @@ void suite_sbx_server(void)
     test_table();
     test_hostile();
     test_chat();
+    test_library();
 }

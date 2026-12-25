@@ -36,8 +36,10 @@ The commands are the same everywhere. Use what you like, also several at once.
 can do now, and a line to type commands in. It also has editors for airports and scenarios. Each button shows the
 command it stands for, so you learn them on the way.
 
-**The window in a controller client.** The openfsd [adapters](adapters.md) add a sweatbox window to controller clients,
-so that an instructor needs no other program.
+**The window in a controller client.** The openfsd [adapters](adapters.md#training-aircraft-in-a-controller-client) add
+a sweatbox window to EuroScope, vatSys and VRC, so that an instructor needs no other program. *openfsd sweatbox...* in the
+client's menu opens it. It has the sessions, files, aircraft with their buttons, and a line for commands, but no map and no
+editors.
 
 **Text, from any controller client.** Everything can be done with text alone, in three ways:
 
@@ -59,7 +61,7 @@ and leaves again after ten minutes.
 This uses text from a controller client. In a window, type the same lines without the callsign of the desk.
 
 1. As an administrator, once: a private message `sweatbox on` to `SWEATBOX`.
-2. Bring an airport. The window of the openfsd client opens and sends files, its own and those of
+2. Bring an airport. The windows send files from your computer, openfsd's own and those of
    TWRTrainer (`.apt`, `.air`). `files` shows what is on the server.
 3. `airport EIDW` opens a session with that airport. The answer names its runways and stands.
 4. `add i l j @101` puts a large IFR jet on stand 101. `add i l j 28l 10` puts one on a 10 mile final for runway 28L. The answer
@@ -75,7 +77,8 @@ The student does nothing special: they log in as `EIDW_GND` and find aircraft on
 
 ## Commands
 
-`help` says how to begin. `help GROUP` lists the commands of a group, `help COMMAND` explains one with an example.
+[All commands](sweatbox-commands.md) are on a page of their own. `help` says how to begin, `help GROUP` lists the commands of a
+group, and `help COMMAND` explains one with an example.
 
 - A callsign with a comma comes first: `EIN123, taxi b 28l`. Without one, a command is for the aircraft you wrote to, or for
   none (`un`, `list`).
@@ -176,7 +179,7 @@ once and 64 KB a second after that. More, and what limits a client that sends to
   aircraft are not in `openfsd_v2_sessions` and do not count against the limits of sessions and logins.
 - The simulations run on the server's event loop, in steps of 200 ms, for at most 12 ms of each tick. When the server is
   too busy to keep up, the simulated time falls behind and `openfsd_sweatbox_dropped_seconds_total` counts it: the network
-  comes first.
+  comes first. 200 flying aircraft took 0.3 % of one core of an Apple M4 Pro, with an instructor and a student watching.
 - Files are rows of the settings table, so backups, copies to another database and [clusters](clustering.md) have them. On a
   cluster the servers share the files, and each runs its own sessions.
 - Kicking a training aircraft deletes it. Kicking `SWEATBOX` makes the desk leave for a minute.

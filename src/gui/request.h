@@ -30,8 +30,11 @@ enum { GREQ_NONE = 0, GREQ_SHOW, GREQ_JOIN, GREQ_LAUNCH };
 typedef struct {
     int kind;                      /* GREQ_* */
     char link[JOINLINK_MAX + 1];   /* JOIN; "" for one that was not a join link */
-    char id[16];                   /* LAUNCH: an adapter's id */
+    char id[16];                   /* LAUNCH: an adapter's id, "map" or "sweatbox" */
 } greq;
+
+/* The window of ours (GUI_WIN_*, mapstat.h) that a LAUNCH names, -1: none. */
+int greq_window(const char *id);
 
 /* A link from outside into its canonical text. 0, or -1 and "". */
 int greq_link(const char *text, char out[JOINLINK_MAX + 1]);

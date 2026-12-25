@@ -22,6 +22,7 @@ void bn_check(int ok, const char *file, int line, const char *what);
 extern sbw *bn_w;                 /* the window */
 extern struct nk_context bn_ctx;
 extern double bn_now;             /* its clock, seconds */
+extern gm_model *bn_model;        /* what its session knows of the network */
 
 /* A new window of w x h units at a scale, offline; conf: its settings file or "". */
 void bn_open(int w, int h, float scale, const char *conf);
@@ -47,6 +48,9 @@ void bn_wheel(float by);
 void bn_type(const char *z);          /* characters; then bn_frames(0) */
 void bn_key(int nk_key);              /* NK_KEY_* */
 void bn_chord(int code, int mods);    /* GK_* */
+/* The clipboard: what other programs, or the window, put there. */
+void bn_clip_put(const char *z);
+const char *bn_clip(void);
 /* From here (1) on nothing is drawn between what the person does, until 0: a
  * slow machine and quick fingers. */
 void bn_rush(int on);

@@ -35,6 +35,7 @@ c_test() { # NAME SOURCE...
     "$cc" -std=gnu99 -Wall "${san[@]}" "${inc[@]}" -o "$out/$1" "${@:2}" -lm && "$out/$1"
 }
 
+run euroscope bash "$here/euroscope/tests/text_test.sh" adapters/native src
 run vrc bash "$here/vrc/tests/host_test.sh" adapters/native src
 run swift c_test swift-pure "$here"/swift/{tests/test_pure.c,native/sw_pure.c}
 run xpilot-conf c_test xpilot-conf "$here"/xpilot/{tests/conf_test.c,native/conf.c} "${core[@]}"

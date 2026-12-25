@@ -244,7 +244,10 @@ static int fly(sbx_sim *s, rnd *r, tally *t, double minutes, unsigned keep, cons
             snprintf(t->last[t->nlast++ % 8u], sizeof t->last[0], "%.1f %s %s", s->st.ms / 1000.0, c->pub.callsign, line);
             {
                 uint32_t id = c->pub.id;
-                t->done += sbx_sim_command(s, id, line, NULL, NULL) == 0;
+                if (sbx_sim_command(s, id, line, NULL, NULL) == 0) {
+                    t->done++;
+                    sbx_check_text(&k, s, id); /* before any step */
+                }
                 if (twin != NULL)
                     sbx_sim_command(twin, id, line, NULL, NULL);
             }

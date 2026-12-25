@@ -1145,7 +1145,7 @@ static int loaded_airport(ctx *x, sb_job *j)
     if (ss == NULL && (ss = open_one(x, j->name, NULL)) == NULL)
         return REFUSED;
     err[0] = '\0';
-    if (sbx_sim_set_airport(ss->sim, &j->apt, err, sizeof err) != 0) {
+    if (j->made == NULL || sbx_sim_take_airport(ss->sim, j->made->sim, err, sizeof err) != 0) {
         if (x->ss == NULL)
             sb_sess_close(x->b, ss, NULL);
         return refuse(x, err[0] ? err : "This airport cannot be used.", "", "");
@@ -1163,11 +1163,10 @@ static int loaded_scenario(ctx *x, sb_job *j)
     sb_sess *ss = x->ss;
     int have = ss != NULL && sbx_sim_airport(ss->sim) != NULL, opened = 0, added;
     size_t want = sbx_air_count(&j->air), room = sb_room(b), i, k;
-    const sbx_apt *own = j->have_apt ? &j->apt : j->air.own_airport;
     char err[200];
     sbx_issues issues;
     sb_text t;
-    if (!have && own == NULL) {
+    if (!have && j->made == NULL) {
         if (j->air.airport[0] == '\0')
             return refuse(x, "The scenario does not say which airport it is for. Load one first: airport NAME", "", "");
         if (sb_lib_read_airport(b, j, j->air.airport, err, sizeof err) == 0)
@@ -1194,16 +1193,16 @@ static int loaded_scenario(ctx *x, sb_job *j)
     x->ss = ss;
     if (!have) {
         err[0] = '\0';
-        if (sbx_sim_set_airport(ss->sim, own, err, sizeof err) != 0) {
+        if (sbx_sim_take_airport(ss->sim, j->made->sim, err, sizeof err) != 0) {
             if (opened) {
                 sb_sess_close(b, ss, NULL);
                 x->ss = NULL;
             }
             return refuse(x, err[0] ? err : "Its airport cannot be used.", "", "");
         }
-        sb_sess_airport(ss, j->have_apt ? j->apt_name : own->icao, sb_blob_take(j->apt_text, j->apt_n));
+        sb_sess_airport(ss, j->apt_name[0] ? j->apt_name : sbx_sim_airport(ss->sim)->icao, sb_blob_take(j->apt_text, j->apt_n));
         j->apt_text = NULL;
-        if (!j->have_apt)
+        if (j->apt_name[0] == '\0')
             say(b, "The airport is the one in the scenario's own file.");
         put_airport(b, ss);
     } else if (j->air.airport[0] && !sb_same(j->air.airport, sbx_sim_airport(ss->sim)->icao)) {
@@ -1635,6 +1634,8 @@ void sb_commands(sbox *b)
             one(b, c);
             t1 = loop_now_us();
             c->cmd_us -= (double)(t1 - before);
+            if (c->cmd_us < -SB_CMD_US_BURST) /* the machine stood still: not the client's doing */
+                c->cmd_us = -SB_CMD_US_BURST;
             c->cmd_n -= 1.0;
             again = 1;
             if (t1 - t0 >= SB_CMD_BUDGET_US) {

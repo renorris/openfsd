@@ -44,6 +44,8 @@
 #   make web-check  the overview page's script against a stand-in for the page and the stream (node)
 #   make crash-test SIGKILL ./openfsd mid-write, restart, check the data and time to ready
 #                   (python3, standard library only)
+#   make sweatbox-check  the sweatbox over loopback: ./openfsd, an instructor on the adapter library and a
+#                   student on a plaintext client, a restart, 200 aircraft (python3, standard library only)
 #   make clean
 #
 #   PG=1            add the PostgreSQL-wire storage backend (links libpq, found with pg_config,
@@ -150,7 +152,7 @@ TEST_OBJ = $(TEST_SRC:%.c=$(BUILD)/%.o)
 # tests; `make sim` runs long sweeps.
 SIM_OBJ  = $(BUILD)/tests/sim/sim.o $(BUILD)/tests/sim/lincheck.o
 
-.PHONY: client-macos macos-check FORCE all test sbx-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test fuzz \
+.PHONY: client-macos macos-check FORCE all test sbx-check sweatbox-check asan tsan poll bench bench-v2load sim sim-roles roles-probe windows clean format-check hygiene hooks contract schemas-check crash-test fuzz \
         client client-windows gui-demo clients-check adapters-check pixelformat-check web-check \
         adapter-lib adapter-windows adapter-probe adapter-probe-windows \
         adapters-native adapters-native-x86 adapters-native-x64 native-parts \
@@ -432,7 +434,7 @@ GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/b
               src/gui/updater.c src/gui/fetch.c src/gui/platform.c
 # the sweatbox window
 SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxmap.c src/gui/ui_sbxside.c src/gui/ui_sbxdesk.c \
-              src/gui/ui_sbxair.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c \
+              src/gui/ui_sbxair.c src/gui/ui_sbxairmap.c src/gui/ui_sbxairtab.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c src/gui/filebox.c \
               src/gui/edkit.c src/gui/eddoc.c src/gui/edsave.c
 GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
@@ -526,7 +528,7 @@ $(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUI
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # The sweatbox window's real screens, driven without a display (tests/gui/bench.h).
-SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt bench desk)
+SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui sbxui_apt sbxui_air bench desk)
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                 $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute \
@@ -535,12 +537,20 @@ $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
                          $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
 
+# ... and against a real server (tests/gui/live.sh).
+$(BUILD)/tests/gui/live.o: ALL_CFLAGS += -isystem third_party/nuklear
+$(BUILD)/sbxlive: $(BUILD)/tests/gui/live.o $(BUILD)/tests/gui/bench.o $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
+                  $(BUILD)/src/gui/widgets.o $(BUILD)/src/gui/fonts.o $(BUILD)/src/gui/platform.o \
+                  $(BUILD)/src/gui/input.o $(BUILD)/src/gui/fetch.o $(GUI_CORE_OBJ) $(CLIENT_LIB_OBJ)
+	$(CC) $(LDFLAGS) -o $@ $(sort $^) $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
+
 sbx-check: $(BUILD)/sbxui
 	$(BUILD)/sbxui
 
-clients-check: $(BUILD)/clients-test $(BUILD)/input-test $(BUILD)/sbxui
+clients-check: $(BUILD)/clients-test $(BUILD)/input-test $(BUILD)/sbxui $(BUILD)/sbxlive $(BIN)
 	$(BUILD)/input-test
 	$(BUILD)/sbxui
+	BUILD=$(abspath $(BUILD)) bash tests/gui/live.sh
 	bash tests/gui/clients.sh
 
 # The overview page's script, run by node against a stand-in for the page, the
@@ -643,6 +653,9 @@ schemas-check:
 
 crash-test: $(BIN)
 	python3 tests/crash/crash_restart.py ./$(BIN)
+
+sweatbox-check: $(BIN) $(BUILD)/adapter-probe
+	python3 tests/sweatbox/e2e.py ./$(BIN) $(BUILD)/adapter-probe
 
 # The Linux server bundle install.sh installs (the release workflow builds it
 # statically in Alpine): dist/openfsd-linux-ARCH.tar.gz.

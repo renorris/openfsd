@@ -75,6 +75,8 @@ typedef struct {
     char *shown;
     char why[EDK_WHY];
     int bad, drawn;
+    double typed_at;          /* while it is being typed nothing is said against it, only after a moment */
+    int sure;                 /* ... or at once when it was to be taken */
     struct nk_rect ed_rect;
     int left, left_id;
     edk_kept kept[EDK_KEPT];
@@ -158,6 +160,8 @@ int edk_picked(edk *k, int owner);
 
 enum { EDK_PLAIN = 0, EDK_PRIMARY, EDK_QUIET /* text only */, EDK_DANGER, EDK_ON /* a choice that is made */ };
 /* tip: what it does, and its key; for one that is off, why. */
+enum { EDK_UP_ARROW = 0, EDK_DOWN_ARROW, EDK_CROSS };
+int edk_icon_button(edk *k, struct nk_rect r, int icon, int enabled, const char *tip);
 int edk_button(edk *k, struct nk_rect r, const char *label, int look, int enabled, const char *tip);
 /* A button that opens a menu: 1 when clicked, call edk_menu then. */
 int edk_drop_button(edk *k, struct nk_rect r, const char *label, int look, int enabled, const char *tip);
