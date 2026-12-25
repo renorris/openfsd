@@ -465,6 +465,27 @@ static void test_wild_scenario(void)
     sbx_sim_free(s);
 }
 
+/* ---- where it is ------------------------------------------------------------------- */
+
+static void test_runway_name(void)
+{
+    sbx_sim *s = play_start(1);
+    uint32_t id = play_add(s, "i m j 28L 4"), other;
+    T_CASE("a runway has the name of the direction in use");
+    OK(0, "un");
+    UNTIL(id, SBX_ST_LANDING, 400);
+    T_EQ_STR(play_at(s, id)->on, "28L");
+    other = play_add(s, "i m j 10R 9");
+    OK(other, "fs");
+    sbx_sim_delete(s, id);
+    UNTIL(other, SBX_ST_LANDING, 600);
+    T_EQ_STR(play_at(s, other)->on, "10R");
+    id = play_add(s, "i s p @101");
+    OK(id, "moveto 53.42147 -6.27251");
+    T_EQ_STR(play_at(s, id)->on, "10R/28L"); /* it only stands there */
+    sbx_sim_free(s);
+}
+
 void suite_sbx_due(void)
 {
     test_pieces();
@@ -473,4 +494,5 @@ void suite_sbx_due(void)
     test_names();
     test_round_trip();
     test_wild_scenario();
+    test_runway_name();
 }
