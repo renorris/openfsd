@@ -8,7 +8,7 @@
  *   sweatbox.file.SLOT          about one file: fields between tabs; "" free
  *   sweatbox.data.SLOT.PART     its bytes, at most SB_CHUNK each
  *   sweatbox.run.EDGE.N         a session put away at a stop
- *   sweatbox.rund.EDGE.N.PART   its bytes
+ *   sweatbox.rund.EDGE.N.PART   its bytes; those of N are under N or N + RUN_SLOTS
  *
  * The table has no way to delete a row, so files are in numbered slots and not
  * under their names: a deleted one leaves empty rows that the next one takes,
@@ -17,7 +17,14 @@
  * a whole one; its digest tells if the parts do not belong together (another
  * server of the group wrote to the same slot at the same time).
  *
- * The library holds openfsd's own format only, whatever was uploaded. */
+ * The library holds openfsd's own format only, whatever was uploaded.
+ *
+ * A session put away stays in its row when it is brought back: a crash finds it
+ * there. The row goes when its session is put away again (the new bytes are
+ * written beside the old ones, then the one row that says where they are),
+ * when the session is saved in the library because nobody was there any more,
+ * and when somebody closes it. What cannot be read, or has no room now, stays
+ * where it is. */
 #include "v2srv/sweatbox.h"
 
 #include <stdlib.h>
@@ -37,9 +44,10 @@
 #define STORE_BYTES_PER_S (64.0 * 1024.0) /* an account may write in the long run, */
 #define STORE_BYTES_BURST (8.0 * 1024.0 * 1024.0)
 #define RUN_MAX (4u * 1024u * 1024u) /* a session put away */
+#define RUN_SLOTS 50u /* rows for them: three times as many as can run, for those that cannot be brought back */
 #define INDEX_AGAIN_MS 3000u
 
-enum { J_INDEX = 1, J_READ, J_CHECK, J_WRITE, J_REMOVE, J_CONFIG, J_PUT_AWAY, J_BRING_BACK };
+enum { J_INDEX = 1, J_READ, J_CHECK, J_WRITE, J_REMOVE, J_CONFIG, J_PUT_AWAY, J_BRING_BACK, J_FORGET };
 
 void sb_job_free(sb_job *j)
 {
@@ -646,38 +654,132 @@ failed:
     j->rc = -1;
 }
 
+/* The rows of sessions put away. */
+typedef struct {
+    uint8_t area[RUN_SLOTS]; /* 0 free, 1 or 2: where its bytes are, 3 something else */
+    char *head[RUN_SLOTS];   /* with want */
+    int want, bad;
+} kept;
+
+static void run_prefix(char *key, size_t cap, unsigned edge)
+{
+    v2s_strcpy(key, cap, RUN_KEY);
+    key_num(key, cap, edge, 5);
+    v2s_strcpy(key + strlen(key), cap - strlen(key), ".");
+}
+
+static void run_key(char *key, size_t cap, unsigned edge, unsigned slot)
+{
+    run_prefix(key, cap, edge);
+    key_num(key, cap, slot, 2);
+}
+
+static void run_bytes(char *key, size_t cap, unsigned edge, unsigned slot, unsigned area)
+{
+    data_prefix(key, cap, RUND_KEY, edge, 1, slot + (area - 1u) * RUN_SLOTS);
+}
+
+static void on_kept(void *ctx, const char *key, const char *value)
+{
+    kept *k = ctx;
+    size_t n = strlen(key);
+    int slot;
+    if (*value == '\0' || n != sizeof RUN_KEY - 1u + 8u || slice_to_int(slice_make(key + n - 2u, 2), 0, 99, &slot) != 0 ||
+        slot >= (int)RUN_SLOTS)
+        return;
+    k->area[slot] = value[0] >= '1' && value[0] <= '2' && value[1] == '\t' ? (uint8_t)(value[0] - '0') : 3;
+    if (!k->want)
+        return;
+    n = strlen(value) + 1u;
+    if ((k->head[slot] = malloc(n)) == NULL)
+        k->bad = 1;
+    else
+        memcpy(k->head[slot], value, n);
+}
+
+/* What rows there are; -1: the store cannot be read, which is not the same as
+ * none. The heads, if wanted, are the caller's to free, also then. */
+static int kept_read(store *db, unsigned edge, int want, kept *k)
+{
+    char key[64];
+    memset(k, 0, sizeof *k);
+    k->want = want;
+    run_prefix(key, sizeof key, edge);
+    return store_config_prefix(db, key, on_kept, k) != 0 || k->bad ? -1 : 0;
+}
+
+/* Bytes that nothing points to (any more). */
+static int run_bytes_clear(store *db, unsigned edge, unsigned slot, unsigned area, size_t from)
+{
+    char data[64];
+    rows r;
+    memset(&r, 0, sizeof r);
+    run_bytes(data, sizeof data, edge, slot, area);
+    if (store_config_prefix(db, data, count_full, &r) != 0)
+        return -1;
+    return from < r.parts ? rows_clear(db, data, from, r.parts) : 0;
+}
+
+static int put_one(store *db, unsigned edge, kept *k, struct sb_put *q)
+{
+    char key[64], data[64];
+    unsigned slot, was, area;
+    size_t parts = 0;
+    if (q->slot >= 0) {
+        slot = (unsigned)q->slot;
+    } else {
+        for (slot = 0; slot < RUN_SLOTS && k->area[slot] != 0; slot++) {
+        }
+        if (slot == RUN_SLOTS)
+            return -1;
+    }
+    was = k->area[slot];
+    area = was == 1 ? 2 : 1;
+    run_bytes(data, sizeof data, edge, slot, area);
+    run_key(key, sizeof key, edge, slot);
+    q->head[0] = (char)('0' + area);
+    if (rows_write(db, data, q->text, q->n, &parts) != 0 || run_bytes_clear(db, edge, slot, area, parts) != 0 ||
+        store_config_set(db, key, q->head) != 0)
+        return -1; /* the one before it, if any, is as it was */
+    q->slot = (int)slot;
+    k->area[slot] = (uint8_t)area;
+    if (was == 1 || was == 2)
+        (void)run_bytes_clear(db, edge, slot, was, 0);
+    return 0;
+}
+
 static void run_put_away(sb_job *j, store *db)
 {
+    kept k;
     size_t i;
-    for (i = 0; i < V2SRV_SBX_MAX_SESSIONS; i++) {
-        char head[64], data[64], was[8];
-        size_t parts = 0;
-        rows r;
-        v2s_strcpy(head, sizeof head, RUN_KEY);
-        key_num(head, sizeof head, j->edge, 5);
-        v2s_strcpy(head + strlen(head), sizeof head - strlen(head), ".");
-        key_num(head, sizeof head, i, 2);
-        data_prefix(data, sizeof data, RUND_KEY, j->edge, 1, (unsigned)i);
-        if (i >= j->nput && (store_config_get(db, head, was, sizeof was) != 0 || was[0] == '\0'))
-            continue; /* nothing was there */
-        (void)store_config_set(db, head, "");
-        memset(&r, 0, sizeof r);
-        (void)store_config_prefix(db, data, count_full, &r);
-        if (i < j->nput) {
-            if (rows_write(db, data, j->put[i].text, j->put[i].n, &parts) != 0 ||
-                rows_clear(db, data, parts, r.parts) != 0 || store_config_set(db, head, j->put[i].head) != 0)
-                j->rc = -1;
-        } else {
-            (void)rows_clear(db, data, 0, r.parts);
-        }
+    int readable = kept_read(db, j->edge, 0, &k) == 0;
+    for (i = 0; i < j->nput; i++)
+        if (!readable || put_one(db, j->edge, &k, &j->put[i]) != 0)
+            j->put[i].rc = -1;
+}
+
+/* A row that is no longer wanted. */
+static void run_forget(sb_job *j, store *db)
+{
+    char key[64];
+    kept k;
+    if (kept_read(db, j->edge, 0, &k) != 0) {
+        j->rc = -1;
+        return;
     }
+    run_key(key, sizeof key, j->edge, j->slot);
+    if (store_config_set(db, key, "") != 0)
+        j->rc = -1;
+    else if (k.area[j->slot] == 1 || k.area[j->slot] == 2)
+        (void)run_bytes_clear(db, j->edge, j->slot, k.area[j->slot], 0);
 }
 
 static int head_read(const char *head, sb_sess *ss)
 {
     slice r = slice_cstr(head);
     int khz, cid;
-    if (!slice_eq_cstr(next_field(&r), "1") || copy_field(ss->name, sizeof ss->name, next_field(&r)) != 0 ||
+    (void)next_field(&r); /* where its bytes are */
+    if (copy_field(ss->name, sizeof ss->name, next_field(&r)) != 0 ||
         copy_field(ss->owner, sizeof ss->owner, next_field(&r)) != 0 ||
         slice_to_int(next_field(&r), 0, 0x7fffffff, &ss->owner_cid) != 0 ||
         slice_to_int(next_field(&r), 100000, 199999, &khz) != 0 ||
@@ -689,47 +791,58 @@ static int head_read(const char *head, sb_sess *ss)
     return 0;
 }
 
+/* One of them read: q->made, or why not in q->err. */
+static void bring_one(sb_job *j, store *db, struct sb_put *q, unsigned area)
+{
+    char data[64];
+    sb_sess *ss = NULL;
+    if (area > 2) {
+        v2s_strcpy(q->err, sizeof q->err, "it was written by another version");
+        return;
+    }
+    run_bytes(data, sizeof data, j->edge, (unsigned)q->slot, area);
+    if (rows_read(db, data, RUN_MAX, &q->text, &q->n) != 0) {
+        v2s_strcpy(q->err, sizeof q->err, "its bytes cannot be read");
+    } else if ((ss = sb_sess_make(j->seed + (unsigned)q->slot, j->max_aircraft)) == NULL) {
+        v2s_strcpy(q->err, sizeof q->err, "there is no memory for it");
+    } else if (head_read(q->head, ss) != 0) {
+        v2s_strcpy(q->err, sizeof q->err, "it is damaged");
+    } else if (sbx_sim_load(ss->sim, slice_make(q->text, q->n), q->err, sizeof q->err) != 0) {
+        if (q->err[0] == '\0')
+            v2s_strcpy(q->err, sizeof q->err, "it is damaged");
+    } else {
+        q->made = ss;
+        sbx_sim_set_paused(ss->sim, 1);
+        apt_file(sbx_sim_airport(ss->sim), &q->apt, &q->apt_n);
+        ss = NULL;
+    }
+    sb_sess_free(ss);
+    free(q->text);
+    q->text = NULL;
+}
+
 static void run_bring_back(sb_job *j, store *db)
 {
-    size_t i;
-    j->put = calloc(V2SRV_SBX_MAX_SESSIONS, sizeof *j->put);
-    if (j->put == NULL)
+    unsigned i, made = 0;
+    kept k;
+    if (kept_read(db, j->edge, 1, &k) != 0 || (j->put = calloc(RUN_SLOTS, sizeof *j->put)) == NULL) {
+        for (i = 0; i < RUN_SLOTS; i++)
+            free(k.head[i]);
+        j->rc = -1;
         return;
-    for (i = 0; i < V2SRV_SBX_MAX_SESSIONS; i++) {
-        char head[64], data[64], v[1024];
-        v2s_strcpy(head, sizeof head, RUN_KEY);
-        key_num(head, sizeof head, j->edge, 5);
-        v2s_strcpy(head + strlen(head), sizeof head - strlen(head), ".");
-        key_num(head, sizeof head, i, 2);
-        if (store_config_get(db, head, v, sizeof v) != 0 || v[0] == '\0')
+    }
+    for (i = 0; i < RUN_SLOTS; i++) {
+        struct sb_put *q = &j->put[j->nput];
+        if (k.area[i] == 0)
             continue;
-        data_prefix(data, sizeof data, RUND_KEY, j->edge, 1, (unsigned)i);
-        if (rows_read(db, data, RUN_MAX, &j->put[j->nput].text, &j->put[j->nput].n) != 0)
-            continue;
-        j->put[j->nput].head = malloc(strlen(v) + 1u);
-        if (j->put[j->nput].head == NULL) {
-            free(j->put[j->nput].text);
-            continue;
-        }
-        memcpy(j->put[j->nput].head, v, strlen(v) + 1u);
-        {
-            struct sb_put *q = &j->put[j->nput];
-            sb_sess *ss = sb_sess_make(j->seed + i, j->max_aircraft);
-            char err[200];
-            err[0] = '\0';
-            if (ss != NULL && head_read(q->head, ss) == 0 &&
-                sbx_sim_load(ss->sim, slice_make(q->text, q->n), err, sizeof err) == 0) {
-                q->made = ss;
-                sbx_sim_set_paused(ss->sim, 1);
-                apt_file(sbx_sim_airport(ss->sim), &q->apt, &q->apt_n);
-            } else {
-                sb_sess_free(ss);
-                v2s_strcpy(j->err, sizeof j->err, err[0] ? err : "it cannot be read");
-            }
-            free(q->text);
-            q->text = NULL;
-        }
         j->nput++;
+        q->slot = (int)i;
+        q->head = k.head[i];
+        if (made >= j->max_sessions)
+            v2s_strcpy(q->err, sizeof q->err, "there is no room for more sessions");
+        else
+            bring_one(j, db, q, k.area[i]);
+        made += q->made != NULL;
     }
 }
 
@@ -756,6 +869,7 @@ static void job_run(v2s_job *vj)
         break;
     case J_PUT_AWAY: run_put_away(j, db); break;
     case J_BRING_BACK: run_bring_back(j, db); break;
+    case J_FORGET: run_forget(j, db); break;
     default: break;
     }
 }
@@ -1087,7 +1201,7 @@ static void put_away_text(const sb_sess *ss, sb_text *t)
 {
     unsigned i;
     sbt_init(t);
-    sbt_cat(t, "1\t", ss->name, "\t", ss->owner, "\t", (const char *)NULL);
+    sbt_cat(t, "-\t", ss->name, "\t", ss->owner, "\t", (const char *)NULL);
     sbt_num(t, ss->owner_cid);
     sbt_cat(t, "\t", (const char *)NULL);
     sbt_num(t, ss->khz);
@@ -1102,13 +1216,15 @@ void sb_lib_put_away(sbox *b)
 {
     sb_job *j;
     sb_sess *ss;
-    if (b->v->draining && b->stopping)
+    if (b->nss == 0)
         return;
-    if ((j = job_new(b, J_PUT_AWAY)) == NULL || (j->put = calloc(b->nss + 1u, sizeof *j->put)) == NULL) {
+    if ((j = job_new(b, J_PUT_AWAY)) == NULL || (j->put = calloc(b->nss, sizeof *j->put)) == NULL) {
         sb_job_free(j);
+        log_warn("sweatbox: no memory to keep the sessions");
         return;
     }
     for (ss = b->ss; ss; ss = ss->next) {
+        struct sb_put *q = &j->put[j->nput];
         sb_text t;
         buf out;
         if (sbx_sim_airport(ss->sim) == NULL)
@@ -1116,18 +1232,43 @@ void sb_lib_put_away(sbox *b)
         buf_init(&out, RUN_MAX);
         put_away_text(ss, &t);
         if (sbx_sim_save(ss->sim, &out) != 0 || out.err || !is_text(out.p, out.len) ||
-            (j->put[j->nput].head = malloc(t.n + 1u)) == NULL) {
+            (q->head = malloc(t.n + 1u)) == NULL) {
             log_warn("sweatbox: session %u (%s) cannot be kept", (unsigned)ss->id, ss->name);
             buf_free(&out);
             continue;
         }
-        memcpy(j->put[j->nput].head, t.s, t.n + 1u);
-        j->put[j->nput].text = out.p;
-        j->put[j->nput].n = out.len;
+        memcpy(q->head, t.s, t.n + 1u);
+        q->text = out.p;
+        q->n = out.len;
+        q->slot = ss->kept - 1;
+        v2s_strcpy(q->name, sizeof q->name, ss->name);
         j->nput++;
     }
-    if (j->nput > 0)
-        log_info("sweatbox: %lu sessions are kept", (unsigned long)j->nput);
+    submit_write(b, j);
+}
+
+static void put_away_done(sb_job *j)
+{
+    size_t i, n = 0;
+    for (i = 0; i < j->nput; i++) {
+        if (j->put[i].rc == 0)
+            n++;
+        else
+            log_warn("sweatbox: the session %s cannot be kept: the database cannot be written, or has %u already",
+                     j->put[i].name, RUN_SLOTS);
+    }
+    if (n > 0)
+        log_info("sweatbox: %lu sessions are kept", (unsigned long)n);
+}
+
+/* Its session has ended for good. */
+void sb_lib_forget(sbox *b, sb_sess *ss)
+{
+    sb_job *j;
+    if (ss->kept == 0 || (j = job_new(b, J_FORGET)) == NULL)
+        return;
+    j->slot = (unsigned)ss->kept - 1u;
+    ss->kept = 0;
     submit_write(b, j);
 }
 
@@ -1136,39 +1277,42 @@ void sb_lib_bring_back(sbox *b)
     sb_job *j = job_new(b, J_BRING_BACK);
     if (j == NULL)
         return;
+    j->on_n = ++b->on_n;
+    j->max_sessions = b->v->cfg.sweatbox_sessions;
     submit_write(b, j); /* after one that puts away */
 }
 
 static void bring_back_done(sbox *b, sb_job *j)
 {
-    size_t i;
-    if (!b->on || b->stopping) /* off again: they stay where they are */
+    size_t i, n = 0;
+    if (!b->on || b->stopping || j->on_n != b->on_n) /* off again: they stay where they are */
         return;
+    if (j->rc != 0)
+        log_warn("sweatbox: the sessions kept in the database cannot be read now");
     for (i = 0; i < j->nput; i++) {
-        sb_sess *ss = j->put[i].made;
-        char err[200], name[V2_SBX_FILENAME_MAX + 1];
-        if (ss == NULL) {
-            log_warn("sweatbox: a session cannot be brought back: %s", j->err);
-            continue;
+        struct sb_put *q = &j->put[i];
+        sb_sess *ss = q->made;
+        q->made = NULL;
+        if (ss != NULL) {
+            char name[V2_SBX_FILENAME_MAX + 1];
+            v2s_strcpy(name, sizeof name, ss->airport);
+            sb_sess_airport(ss, name, sb_blob_take(q->apt, q->apt_n));
+            q->apt = NULL;
+            ss = sb_sess_open(b, NULL, NULL, ss, q->err, sizeof q->err);
         }
-        j->put[i].made = NULL;
-        v2s_strcpy(name, sizeof name, ss->airport);
-        sb_sess_airport(ss, name, sb_blob_take(j->put[i].apt, j->put[i].apt_n));
-        j->put[i].apt = NULL;
-        if ((ss = sb_sess_open(b, NULL, NULL, ss, err, sizeof err)) == NULL) {
-            log_warn("sweatbox: a session cannot be brought back: %s", err);
-            break;
+        if (ss == NULL) {
+            char key[64];
+            run_key(key, sizeof key, j->edge, (unsigned)q->slot);
+            log_warn("sweatbox: a kept session stays in the database (setting %s) and is not running: %s", key, q->err);
+            continue;
         }
         ss->was[0] = ss->owner_cid;
         ss->more = 1; /* its aircraft go on the network over the next ticks */
+        ss->kept = q->slot + 1;
+        n++;
     }
-    if (j->nput > 0) { /* here again: what was kept is out of date from now on */
-        sb_job *clear = job_new(b, J_PUT_AWAY);
-        log_info("sweatbox: %lu sessions are back, paused", (unsigned long)j->nput);
-        if (clear != NULL) {
-            submit_write(b, clear);
-        }
-    }
+    if (n > 0)
+        log_info("sweatbox: %lu sessions are back, paused", (unsigned long)n);
 }
 
 static void job_done(v2s_job *vj)
@@ -1222,13 +1366,17 @@ static void job_done(v2s_job *vj)
         sb_job_over(b, j->client, j->rc != 0 ? j->err : NULL);
         break;
     case J_PUT_AWAY:
-        if (j->rc != 0)
-            log_warn("sweatbox: not all sessions could be kept");
+        put_away_done(j);
         next_write(b);
         break;
     case J_BRING_BACK:
         next_write(b);
         bring_back_done(b, j);
+        break;
+    case J_FORGET:
+        if (j->rc != 0)
+            log_warn("sweatbox: a session that was closed is still in the database, and will be back");
+        next_write(b);
         break;
     default: break;
     }

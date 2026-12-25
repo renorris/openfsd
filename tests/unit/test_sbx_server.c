@@ -1779,7 +1779,7 @@ static void test_restart(void)
     sw *w = w_new(25);
     ucl *ins, *adm;
     const sbxc_view *v;
-    char cs[2][16], b[64];
+    char cs[2][16];
     int32_t lat;
     int i;
     w->cfg.sweatbox = V2SRV_SBX_AUTO;
@@ -1824,8 +1824,7 @@ static void test_restart(void)
     T_EQ_INT((long long)w->v->sbx->ss->nallowed, 1);
     T_EQ_INT(cmd(w, ins, "un; EIN123, sq 1111"), V2_SBX_R_OK);
 
-    T_CASE("sweatbox: once back, what was kept is gone, and a stop without a drain keeps them too");
-    T_ASSERT(store_config_get(w->db, "sweatbox.run.00001.00", b, sizeof b) == 0 && b[0] == '\0');
+    T_CASE("sweatbox: a stop without a drain keeps them too, as they are then");
     T_EQ_INT(cmd(w, ins, "open another; airport EIDW"), V2_SBX_R_OK);
     w_stop(w);
     w_server(w);
@@ -1862,6 +1861,136 @@ static void test_restart(void)
     adm = w_client(w, CID_ADMIN, "ADM4", V2_ROLE_ATC, 12, 1);
     run(w, 500);
     T_EQ_INT(sbxc_get(adm->s)->state, SBXC_UNSUPPORTED);
+    w_free(w);
+}
+
+/* Is there a session in this row of the database? */
+static int kept_row(sw *w, int n)
+{
+    char key[64], b[1024];
+    snprintf(key, sizeof key, "sweatbox.run.00001.%02d", n);
+    return store_config_get(w->db, key, b, sizeof b) == 0 && b[0] != '\0';
+}
+
+static void restart(sw *w)
+{
+    v2srv_drain(w->v, "restarting");
+    run(w, 200);
+    w_stop(w);
+    w_server(w);
+}
+
+static void count_rows(void *ctx, const char *key, const char *value)
+{
+    (void)key;
+    *(int *)ctx += *value != '\0';
+}
+
+static void test_kept(void)
+{
+    sw *w = w_new(26);
+    ucl *ins, *adm;
+    store *copy, *db;
+    buf rep;
+    char was[1024], now[1024];
+    int i, n;
+    w->cfg.sweatbox = V2SRV_SBX_AUTO;
+    T_EQ_INT(store_config_set(w->db, "sweatbox.enabled", "1"), 0);
+    w_server(w);
+    ins = w_client(w, CID_INS, "EIDW_I1", V2_ROLE_ATC, 8, 1);
+    run(w, 500);
+    morning(w, ins);
+    run(w, 1000);
+
+    T_CASE("sweatbox kept: a server that stops while it brings them back loses none");
+    v2srv_drain(w->v, "restarting");
+    run(w, 200);
+    w_stop(w);
+    T_ASSERT(kept_row(w, 0));
+    w_server(w);
+    for (i = 0; i < 20000 && !w->v->sbx->on; i++) { /* without waiting for the workers */
+        loop_run_once(w->e.l, 0);
+        (void)sim_run(&w->sm, w->sm.now + 1000u, NULL, NULL);
+    }
+    T_ASSERT(w->v->sbx->on && w->v->sbx->nss == 0);
+    v2srv_drain(w->v, "restarting");
+    run(w, 200);
+    w_stop(w);
+    T_ASSERT(kept_row(w, 0));
+    w_server(w);
+    T_ASSERT(sessions(w, 1));
+
+    T_CASE("sweatbox kept: on and off in one breath, and on, off, on");
+    adm = w_client(w, CID_ADMIN, "ADM", V2_ROLE_ATC, 12, 1);
+    run(w, 500);
+    T_EQ_INT(cmd(w, adm, "sweatbox off"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, adm, "sweatbox on; sweatbox off"), V2_SBX_R_OK);
+    run(w, 1000);
+    T_ASSERT(kept_row(w, 0) && w->v->sbx->nss == 0);
+    T_EQ_INT(store_config_set(w->db, "sweatbox.enabled", "1"), 0); /* and at once, as the switch itself does it */
+    T_EQ_INT(sb_switch(w->v->sbx, 1), 1);
+    T_EQ_INT(sb_switch(w->v->sbx, 0), 1);
+    T_EQ_INT(sb_switch(w->v->sbx, 1), 1);
+    run(w, 1000); /* once, not twice */
+    T_EQ_INT((long long)w->v->sbx->nss, 1);
+
+    T_CASE("sweatbox kept: a crash after they are back finds them again");
+    T_ASSERT(kept_row(w, 0));
+    copy = store_open(":memory:"); /* the database as it is now */
+    buf_init(&rep, 65536);
+    T_EQ_INT(migrate_copy(w->db, copy, &rep), 0);
+    buf_free(&rep);
+    restart(w);
+    T_ASSERT(sessions(w, 1));
+    w_stop(w);
+    db = w->db;
+    w->db = w->cfg.db = copy;
+    w_server(w);
+    T_ASSERT(sessions(w, 1));
+    T_ASSERT(w->v->sbx->ss != NULL && sbx_sim_find(w->v->sbx->ss->sim, "EIN123") != NULL);
+    w_stop(w);
+    w->db = w->cfg.db = db;
+    store_close(copy);
+
+    T_CASE("sweatbox kept: one that cannot be read, or has no room, stays; the others are back");
+    w_server(w);
+    T_ASSERT(sessions(w, 1));
+    ins = w_client(w, CID_INS, "EIDW_I2", V2_ROLE_ATC, 8, 1);
+    run(w, 1000);
+    T_EQ_INT(cmd(w, ins, "open second; airport EIDW Dublin; add i l j 28l 8"), V2_SBX_R_OK);
+    T_EQ_INT(cmd(w, ins, "open third; airport EIDW Dublin"), V2_SBX_R_OK);
+    v2srv_drain(w->v, "restarting");
+    run(w, 200);
+    w_stop(w);
+    T_ASSERT(kept_row(w, 0) && kept_row(w, 1) && kept_row(w, 2) && !kept_row(w, 3));
+    T_EQ_INT(store_config_get(w->db, "sweatbox.run.00001.00", was, sizeof was), 0);
+    snprintf(now, sizeof now, "sweatbox.rund.00001.%02d.0000", was[0] == '2' ? 50 : 0);
+    T_EQ_INT(store_config_set(w->db, now, "{\"format\": 1}"), 0); /* the first is damaged */
+    w->cfg.sweatbox_sessions = 1;
+    w_server(w);
+    T_ASSERT(sessions(w, 1));
+    T_ASSERT(w->v->sbx->ss != NULL && strcmp(w->v->sbx->ss->name, "second") == 0);
+    restart(w);
+    T_ASSERT(sessions(w, 1) && kept_row(w, 0) && kept_row(w, 1) && kept_row(w, 2));
+    w->cfg.sweatbox_sessions = 16;
+    restart(w);
+    T_ASSERT(sessions(w, 2) && kept_row(w, 0));
+    T_EQ_INT(store_config_get(w->db, "sweatbox.run.00001.00", now, sizeof now), 0);
+    T_ASSERT(strcmp(was, now) == 0);
+
+    T_CASE("sweatbox kept: closed by somebody, it is gone for good; a new one takes a free row");
+    ins = w_client(w, CID_INS, "EIDW_I3", V2_ROLE_ATC, 8, 1);
+    run(w, 1000);
+    T_EQ_INT(cmd(w, ins, "join second; close"), V2_SBX_R_OK);
+    run(w, 200);
+    T_ASSERT(!kept_row(w, 1) && kept_row(w, 0) && kept_row(w, 2));
+    n = 0;
+    T_EQ_INT(store_config_prefix(w->db, "sweatbox.rund.00001.01.", count_rows, &n), 0);
+    T_EQ_INT(store_config_prefix(w->db, "sweatbox.rund.00001.51.", count_rows, &n), 0);
+    T_EQ_INT(n, 0);
+    T_EQ_INT(cmd(w, ins, "open fourth; airport EIDW Dublin"), V2_SBX_R_OK);
+    restart(w);
+    T_ASSERT(sessions(w, 2) && kept_row(w, 1) && !kept_row(w, 3));
     w_free(w);
 }
 
@@ -2130,6 +2259,7 @@ void suite_sbx_server(void)
     test_operators();
     test_files();
     test_restart();
+    test_kept();
     test_table();
     test_hostile();
     test_chat();
