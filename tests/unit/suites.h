@@ -32,6 +32,7 @@
     X(v2_sweatbox)  \
     X(sbx_cmd)      \
     X(sbx_files)    \
+    X(sbx_native)   \
     X(v2)           \
     X(transport)    \
     X(udp)          \
@@ -57,6 +58,8 @@
     X(gui_clients)  \
     X(gui_input)    \
     X(gui_sbxview)  \
+    X(gui_sbxctl)   \
+    X(gui_sbxroute) \
     X(gui_filelist) \
     X(gui_aptedit)  \
     X(gui_airedit)  \

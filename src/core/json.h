@@ -30,6 +30,8 @@ typedef struct {
 /* Parse `in` into at most `cap` tokens. Returns the token count, or -1 on
  * malformed input, too many tokens or too deep nesting. */
 int json_parse(slice in, json_tok *toks, int cap);
+/* The same; when it is malformed, *bad is where in `in` that shows (may be NULL). */
+int json_parse_at(slice in, json_tok *toks, int cap, size_t *bad);
 
 /* Index of the value for `key` in the object at toks[obj], or -1. */
 int json_get(const json_tok *toks, int obj, const char *key);
@@ -41,6 +43,8 @@ int json_at(const json_tok *toks, int arr, int i);
 int json_string(const json_tok *t, char *out, size_t cap);
 /* JSON_NUMBER token as an integer in [min, max]. */
 int json_int(const json_tok *t, int64_t min, int64_t max, int64_t *out);
+/* JSON_NUMBER token, also one with an exponent. 0, or -1 (also when it is too large for a double). */
+int json_double(const json_tok *t, double *out);
 /* JSON_TRUE/JSON_FALSE. */
 int json_bool(const json_tok *t, int *out);
 

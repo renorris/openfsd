@@ -18,6 +18,7 @@
 #include "sweatbox/air.h"
 #include "sweatbox/apt.h"
 #include "sweatbox/aptdat.h"
+#include "sweatbox/native.h"
 
 #define DIR_FIX "tests/fixtures/sweatbox/"
 
@@ -761,13 +762,12 @@ static void test_air(void)
     char *file;
     T_CASE("read an .air");
     T_EQ_INT(read_air(text, &a, &is), 0);
-    T_EQ_INT(a.n, 6);
+    T_EQ_INT(a.n, 5);
     T_EQ_INT(sbx_air_count(&a), 2);
     T_EQ_INT(is.errors, 2);
     T_ASSERT(has_text(&is, "AWE1236") && has_text(&is, "16 fields") && has_text(&is, "no aircraft after"));
     T_EQ_STR(a.e[0].text, "Morning wave\n\ntwo of them");
-    T_EQ_STR(a.e[1].text, "");
-    d = &a.e[2].ac;
+    d = &a.e[1].ac;
     T_EQ_STR(d->callsign, "EIN123");
     T_EQ_STR(d->type, "A320");
     T_ASSERT(d->engine == 'J' && d->rules == 'I' && d->cruise_ft == 24000 && d->squawk == 1200 && d->mode == 'S');
@@ -777,10 +777,10 @@ static void test_air(void)
     T_EQ_STR(d->remarks, "/V/");
     T_ASSERT(d->pos.lat == 53.42759 && d->pos.lon == -6.26784 && d->alt_ft == 242 && d->speed_kt == 0 && d->heading == 354);
     T_EQ_STR(d->note, "B1: north");
-    T_ASSERT(d->delay_s == 120 && d->ncmd == 1 && d->resolved && a.e[2].line == 8);
+    T_ASSERT(d->delay_s == 120 && d->ncmd == 1 && d->resolved && a.e[1].line == 8);
     T_EQ_STR(d->cmd[0], "taxi b a 10r");
-    T_EQ_STR(a.e[3].text, "@ colour=red");
-    d = &a.e[4].ac;
+    T_EQ_STR(a.e[2].text, "@ colour=red");
+    d = &a.e[3].ac;
     T_EQ_STR(d->callsign, "AWE1236");
     T_ASSERT(d->cruise_ft == 18000 && d->squawk == 401 && d->mode == 'N' && d->heading == 360 && d->ncmd == 0);
     sbx_issues_free(&is);
@@ -790,23 +790,23 @@ static void test_air(void)
     T_ASSERT(has_text(&is, "destination")); /* it is empty */
     sbx_issues_free(&is);
     buf_putc(&out, '\0');
-    T_EQ_STR(out.p, "; Morning wave\r\n;\r\n; two of them\r\n\r\n;@ delay=120\r\n;@ do=taxi b a 10r\r\n" PARKED
-                    " ; B1: north\r\n;@ colour=red\r\nAWE1236:H/B763/L:J:V:KTPA::18000:DCT:remarks:0401:N:53.42000:-6.27000:0:0:360\r\n"
-                    "; BAD LINE\r\n; X:C172:P:V::::::1200:S:53.42:-6.27:0:0:360\r\n");
+    T_EQ_STR(out.p, "; Morning wave\r\n;\r\n; two of them\r\n;@ delay=120\r\n;@ do=taxi b a 10r\r\n" PARKED
+                    " ; B1: north\r\n\r\n;@ colour=red\r\nAWE1236:H/B763/L:J:V:KTPA::18000:DCT:remarks:0401:N:53.42000:-6.27000:0:0:360\r\n"
+                    "\r\n; BAD LINE\r\n; X:C172:P:V::::::1200:S:53.42:-6.27:0:0:360\r\n");
     T_EQ_INT(sbx_air_read(slice_make(out.p, out.len - 1u), &b, &is), 0);
     T_EQ_INT(is.n, 0);
     T_ASSERT(sbx_air_equal(&a, &b));
     sbx_air_free(&b);
     T_EQ_INT(sbx_air_copy(&b, &a), 0);
     T_ASSERT(sbx_air_equal(&a, &b));
-    b.e[2].ac.squawk = 1;
+    b.e[1].ac.squawk = 1;
     T_ASSERT(!sbx_air_equal(&a, &b));
     sbx_air_free(&b);
 
     T_CASE("edit a scenario");
-    T_EQ_INT(sbx_air_insert(&a, 0, &a.e[2].ac), 0); /* one of its own */
+    T_EQ_INT(sbx_air_insert(&a, 0, &a.e[1].ac), 0); /* one of its own */
     T_EQ_STR(a.e[0].ac.cmd[0], "taxi b a 10r");
-    T_ASSERT(a.e[0].ac.cmd[0] != a.e[3].ac.cmd[0]);
+    T_ASSERT(a.e[0].ac.cmd[0] != a.e[2].ac.cmd[0]);
     T_EQ_INT(sbx_air_move(&a, 0, 4), 0);
     T_EQ_STR(a.e[4].ac.callsign, "EIN123");
     T_EQ_INT(sbx_air_move(&a, 4, 1), 0);
@@ -816,15 +816,15 @@ static void test_air(void)
     T_ASSERT(sbx_air_insert_text(&a, a.n + 1u, "") == -1 && sbx_air_move(&a, 0, a.n) == -1);
     sbx_air_remove(&a, 1);
     sbx_air_remove(&a, a.n - 1u);
-    T_EQ_INT(a.n, 6);
-    T_EQ_INT(sbx_acdef_add_cmd(&a.e[2].ac, "  sg "), 0);
-    T_EQ_STR(a.e[2].ac.cmd[1], "sg");
-    T_EQ_INT(sbx_acdef_add_cmd(&a.e[2].ac, " "), -1);
-    sbx_acdef_remove_cmd(&a.e[2].ac, 0);
-    T_ASSERT(a.e[2].ac.ncmd == 1 && strcmp(a.e[2].ac.cmd[0], "sg") == 0);
-    a.e[2].ac.resolved = 0;
+    T_EQ_INT(a.n, 5);
+    T_EQ_INT(sbx_acdef_add_cmd(&a.e[1].ac, "  sg "), 0);
+    T_EQ_STR(a.e[1].ac.cmd[1], "sg");
+    T_EQ_INT(sbx_acdef_add_cmd(&a.e[1].ac, " "), -1);
+    sbx_acdef_remove_cmd(&a.e[1].ac, 0);
+    T_ASSERT(a.e[1].ac.ncmd == 1 && strcmp(a.e[1].ac.cmd[0], "sg") == 0);
+    a.e[1].ac.resolved = 0;
     T_EQ_INT(sbx_air_write(&a, &out, &is), -1);
-    T_ASSERT(is.errors == 1 && is.v[0].surface == 2);
+    T_ASSERT(is.errors == 1 && is.v[0].surface == 1);
     sbx_issues_free(&is);
     sbx_air_free(&a);
 
@@ -1054,6 +1054,15 @@ static void corpus_apt(const char *path, slice text)
         T_ASSERT(sbx_apt_equal(&j, &r)); /* the same, with its intersections */
         T_EQ_INT(sbx_apt_write(&r, &two, NULL), 0);
         T_ASSERT(out.len == two.len && memcmp(out.p, two.p, out.len) == 0);
+        sbx_apt_free(&r);
+        /* through openfsd's format */
+        buf_reset(&out);
+        buf_reset(&two);
+        T_EQ_INT(sbx_airport_write(&a, &out), 0);
+        T_EQ_INT(sbx_airport_read(buf_slice(&out), &r, NULL, NULL), 0);
+        T_ASSERT(sbx_apt_equal(&j, &r));
+        T_EQ_INT(sbx_airport_write(&r, &two), 0);
+        T_ASSERT(out.len == two.len && memcmp(out.p, two.p, out.len) == 0);
         sbx_apt_free(&a);
         sbx_apt_free(&j);
         sbx_apt_free(&r);
@@ -1078,6 +1087,11 @@ static void corpus_air(const char *path, slice text)
     if (refused_air(&out) != 0)
         t_fail(__FILE__, __LINE__, "%s: line %d of what was written", path, refused_air(&out));
     T_EQ_INT(sbx_air_read(buf_slice(&out), &r, NULL), 0);
+    T_ASSERT(sbx_air_equal(&a, &r));
+    sbx_air_free(&r);
+    buf_reset(&out);
+    T_EQ_INT(sbx_scenario_write(&a, &out), 0);
+    T_EQ_INT(sbx_scenario_read(buf_slice(&out), &r, NULL, NULL), 0);
     T_ASSERT(sbx_air_equal(&a, &r));
     sbx_air_free(&a);
     sbx_air_free(&r);

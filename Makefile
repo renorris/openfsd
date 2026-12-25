@@ -94,11 +94,11 @@ GUI_CORE_SRC += src/gui/adapters.c src/gui/clistat.c src/gui/request.c
 # input between two frames, in order
 GUI_CORE_SRC += src/gui/input.c
 # the sweatbox window, the pure half: its map's geometry, file names
-GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c
-# its editors without their screens; edstub.c stands in for the sweatbox files they need that are not there yet (below)
+GUI_CORE_SRC += src/gui/sbxview.c src/gui/filelist.c src/gui/sbxctl.c src/gui/sbxroute.c
+# its editors without their screens; edstub.c stands in for the route planner while that is not there (also below)
 GUI_CORE_SRC += src/gui/aptedit.c src/gui/airedit.c src/gui/airgen.c
-ED_NEEDS = $(wildcard src/sweatbox/way.c src/sweatbox/native.c)
-ifneq ($(words $(ED_NEEDS)),2)
+ED_WAY = $(wildcard src/sweatbox/way.c)
+ifeq ($(ED_WAY),)
 GUI_CORE_SRC += src/gui/edstub.c
 endif
 GUI_CORE_OBJ = $(GUI_CORE_SRC:%.c=$(BUILD)/%.o)
@@ -424,22 +424,10 @@ GUI_UI_SRC  = src/gui/widgets.c src/gui/ui_map.c src/gui/ui_launcher.c src/gui/b
 # the sweatbox window
 SBX_UI_SRC  = src/gui/ui_sbx.c src/gui/ui_sbxctl.c src/gui/ui_sbxair.c src/gui/ui_sbxapt.c src/gui/sbxcanvas.c \
               src/gui/filebox.c
-ifeq ($(wildcard src/sweatbox/native.c),)
-SBX_UI_SRC += src/gui/sbxstub.c
-endif
 GUI_UI_SRC += src/gui/sbxwin.c $(SBX_UI_SRC)
 GUI_UI_OBJ  = $(GUI_UI_SRC:%.c=$(BUILD)/%.o)
-ifneq ($(wildcard src/sweatbox/apt.c),)
-$(BUILD)/src/gui/sbxstub.o: ALL_CFLAGS += -DSBX_HAVE_APT
-endif
-# edstub.c: only the halves that are missing, compiled again when one of them has come. Goes with sbxstub.c.
-ifneq ($(words $(ED_NEEDS)),2)
-$(BUILD)/src/gui/edstub.o: $(ED_NEEDS)
-$(BUILD)/src/gui/edstub.o: ALL_CFLAGS += $(if $(filter %/way.c,$(ED_NEEDS)),-DSBX_HAVE_WAY) \
-                                         $(if $(filter %/native.c,$(ED_NEEDS)),-DSBX_HAVE_NATIVE)
-endif
-$(BUILD)/tests/unit/test_gui_aptedit.o: $(filter %/way.c,$(ED_NEEDS))
-ifeq ($(filter %/way.c,$(ED_NEEDS)),)
+$(BUILD)/tests/unit/test_gui_aptedit.o: $(ED_WAY)
+ifeq ($(ED_WAY),)
 $(BUILD)/tests/unit/test_gui_aptedit.o: ALL_CFLAGS += -DSBX_NO_WAY
 endif
 NK_OBJ      = $(BUILD)/src/gui/nk_impl.o
@@ -535,7 +523,8 @@ $(BUILD)/input-test: $(BUILD)/tests/gui/input.o $(BUILD)/src/gui/widgets.o $(BUI
 SBXUI_OBJ = $(patsubst %,$(BUILD)/tests/gui/%.o,sbxui bench desk)
 $(SBXUI_OBJ): ALL_CFLAGS += -isystem third_party/nuklear
 $(BUILD)/sbxui: $(SBXUI_OBJ) $(SBX_UI_SRC:%.c=$(BUILD)/%.o) $(NK_OBJ) \
-                $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist) \
+                $(patsubst %,$(BUILD)/src/gui/%.o,widgets fonts platform input model geo geo_data png sbxview filelist sbxctl sbxroute) \
+                $(filter $(BUILD)/src/gui/edstub.o,$(GUI_CORE_OBJ)) \
                 $(filter $(BUILD)/src/client/sweatbox.o $(BUILD)/src/v2/%.o $(BUILD)/src/proto/%.o $(BUILD)/src/sweatbox/%.o $(BUILD)/src/core/%.o \
                          $(BUILD)/src/crypto/%.o,$(LIB_OBJ)) $(MONO_OBJ)
 	$(CC) $(LDFLAGS) -o $@ $^ $(filter-out -lGL -ldl,$(GUI_LIBS)) $(LDLIBS)
