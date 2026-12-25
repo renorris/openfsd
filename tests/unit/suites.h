@@ -56,6 +56,8 @@
     X(gui_clients)  \
     X(gui_input)    \
     X(gui_sbxview)  \
+    X(gui_sbxctl)   \
+    X(gui_sbxroute) \
     X(gui_filelist) \
     X(gui_icon)     \
     X(adapter)          \
