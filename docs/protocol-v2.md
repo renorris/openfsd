@@ -351,7 +351,7 @@ Fixture `text-radio-multi` (`messages/18-text.txt`), `#TMN7938C:@21950&@19600:Tr
 | 0x53 | [PEER_TICKET_REQUEST](#0x53-peer_ticket_request) | C→S | Ask for a peering ticket with a session in close range now (the server also issues tickets on its own). |
 | 0x54 | [PEER_TICKET](#0x54-peer_ticket) | S→C | A peering ticket, sent to both peers; re-sent with the same id and a later `not_after` to renew it. |
 | 0x55 | [PEER_TICKET_REVOKE](#0x55-peer_ticket_revoke) | S→C | A ticket ends early; peers drop the link. |
-| 0x56 | [RENDEZVOUS](#0x56-rendezvous) | both | Candidate addresses: a client reports its local ones (ticket 0), the server sends each peer the other's. |
+| 0x56 | [RENDEZVOUS](#0x56-rendezvous) | both | Candidate addresses: a client reports its own (ticket 0), the server sends each peer the other's. |
 | 0x57 | [PEER_STATUS](#0x57-peer_status) | C→S | How a ticketed peer reaches this client: lets the server stop counting a directly connected peer as an observer of this client's own aircraft. |
 | 0x58 | [PEER_SAMPLE](#0x58-peer_sample) | C→S | A state a peer sent directly, reported for the server's spot check against that peer's own uplink. |
 | 0x59 | [USER_BLOCK](#0x59-user_block) | C→S | Block (or unblock) the account behind a session for peer to peer: no ticket is ever issued between the two accounts again. |
@@ -1254,7 +1254,7 @@ hex 55 11 22 33 44 55 66 77 88 02
 
 ### 0x56 RENDEZVOUS
 
-Candidate addresses: a client reports its local ones (ticket 0), the server sends each peer the other's. Direction: both.
+Candidate addresses: a client reports its own (ticket 0), the server sends each peer the other's. Direction: both.
 
 | # | Field | Wire type | Meaning |
 |---|---|---|---|

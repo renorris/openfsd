@@ -33,6 +33,11 @@ Wire formats: [protocol-v2.md](protocol-v2.md#0x52-p2p_prefs). Transport and cry
   `P2P_PREFS` again, and the server revokes every ticket the new choice no longer allows.
 - **Nothing is sent until the user chooses.** A client set to Off, or one that never asked, sends
   nothing about P2P: no preferences, no device key, no addresses.
+- **What choosing it sends.** To be reachable, a client that takes part asks 6 public STUN servers
+  which address they see it at, and asks the home router to forward a port to it
+  ([below](#finding-the-ways-in)). So a few operators of public servers see the user's IP address, as
+  any website does. The request says nothing else. `OPENFSD_NO_PORTMAP=1` (in code
+  `v2c_config.p2p_no_portmap`) leaves the router alone.
 - **The user chooses in the [openfsd client](client.md)**, once for each network. Its map uses the
   choice, and it goes to every [adapter](adapters.md) started from there (`--p2p`, `--p2p-group`), so
   pilots in the client they already have get P2P too.
@@ -144,15 +149,15 @@ sequenceDiagram
     participant A as Client A
     participant S as Server (core + edge)
     participant B as Client B
-    A->>S: P2P_PREFS nearby, DEVICE_KEY_REGISTER (if needed), RENDEZVOUS (local candidates, ticket 0)
-    B->>S: P2P_PREFS nearby, DEVICE_KEY_REGISTER (if needed), RENDEZVOUS (local candidates, ticket 0)
+    A->>S: P2P_PREFS nearby, DEVICE_KEY_REGISTER (if needed), RENDEZVOUS (own addresses, ticket 0)
+    B->>S: P2P_PREFS nearby, DEVICE_KEY_REGISTER (if needed), RENDEZVOUS (own addresses, ticket 0)
     Note over S: interest pass: A and B close, all rules hold
     S->>A: PEER_TICKET (signed)
     S->>B: PEER_TICKET (same bytes)
-    S->>A: RENDEZVOUS (B's candidates)
-    S->>B: RENDEZVOUS (A's candidates)
-    A->>B: Noise IK handshake to every candidate (simultaneous open)
-    B->>A: Noise IK handshake / punch to every candidate
+    S->>A: RENDEZVOUS (B's addresses)
+    S->>B: RENDEZVOUS (A's addresses)
+    A->>B: Noise IK handshake and punches to every address (at the same time)
+    B->>A: Noise IK handshake and punches to every address
     A->>B: STATE (own aircraft only), up to 30 Hz
     B->>A: STATE
     A->>S: PEER_STATUS direct, PEER_SAMPLE every 10 s
@@ -165,25 +170,98 @@ sequenceDiagram
 
 - its **reflexive address**, which is the address its transport sees and follows through
   migrations;
-- up to 3 **local candidates** that the client reported (`RENDEZVOUS` with ticket 0), for peers
-  on the same LAN.
+- up to 3 **addresses that the client reported** itself (`RENDEZVOUS` with ticket 0).
 
 The edge releases a session's addresses to exactly one place: the other party of a ticket whose
-signature, validity and parties it verified itself (`p2p_edge_release`). Candidates are sent
-IPv6 first, then reflexive before local. Clients use the candidates of their own socket's address
-family.
+signature, validity and parties it verified itself (`p2p_edge_release`). They are sent IPv6 first,
+then the reflexive address before the reported ones. Every report goes on to the peers at once.
 
-**Making the connection.**
+Everything else is the client's work (`src/client/direct.c`), and the server needs no setting, port
+or service for it.
 
-- Both peers connect to **every** candidate at once, which opens the NAT mappings on both sides.
-- The transport resends the handshake from 300 ms with backoff.
-- The ticket's session a is the Noise IK initiator. The connection that a opened is canonical,
-  and every other attempt is closed.
-- The responder accepts an incoming handshake only if the hello names a ticket it holds and the
-  initiator's static key is the one in that ticket. There is no trust on first use.
-- Strangers get no answer at all. The client's socket filter (`v2c_admit`) lets in only datagrams
-  from its servers and from the candidate IPs of its ticketed peers, before the transport sees
-  them.
+### Finding the ways in
+
+A client collects its addresses once the user takes part, and again when its network changes. It also
+asks the STUN servers again after an attempt that found no way, and when a new peer comes and the last
+answer is old (10 minutes, or 1 minute when the server is reached over IPv6), at most once a minute:
+
+| Address | From | Gets through |
+|---|---|---|
+| IPv6 address | the system | no NAT, only firewalls, which open from the inside |
+| Forwarded port | the home router: PCP, NAT-PMP or UPnP, whichever answers. The client renews it while it runs and deletes it when the user turns P2P off or the client ends. A UPnP mapping it could not delete, for example after a crash, runs out within 2 hours. Some routers only take permanent ones: there it stays until someone deletes it. | any NAT of the peer's |
+| Public address and port | STUN | see [NAT kinds](#nat-kinds) |
+| Local addresses | the system | the same home network, a VPN both are in |
+
+**Public STUN servers.** The client has a list of over 250 built in (`src/client/stun_servers.c`).
+It picks some at random, asks 6 of them from the socket that peers will connect to, and asks others
+if those stay silent. `tools/stun-servers.py` checks the servers and writes the list; run
+`tools/stun-servers.py --recheck` before a release.
+
+### NAT kinds
+
+The answers of several STUN servers show how the client's NAT works:
+
+- **Easy:** all of them see the same port. The NAT keeps one public port per socket, so peers can use
+  it.
+- **Hard** (symmetric): they see different ports. The NAT gives every destination a new one, so
+  nobody can know the one a peer will see. The client reports two or more ports of its public
+  address, and a peer takes that as the sign of a hard NAT.
+
+A forwarded port makes a hard NAT easy, but only if the router's public address is the one that the
+STUN servers see. Behind a carrier's NAT it is another one, and the port does not count.
+
+One server that is wrong changes nothing: the majority counts.
+
+### Making the connection
+
+Both sides try everything at once:
+
+1. **All addresses.** A handshake to each one, resent from 300 ms with backoff, and 12 small datagrams
+   (32 bytes) to each in the first 4 s. What a side sends opens its own NAT for the other. This is
+   enough unless a hard NAT meets a NAT or firewall that lets in only the exact port it sent to.
+2. **The hunt,** from 1.2 s on, for a hard NAT on one side. That side opens 256 sockets towards
+   the peer's port, so its NAT has 256 ports open for the peer. The other side sends to one port
+   after another, 150 a second and at most 1536: first near the newest port it knows, then all over.
+   About 1 attempt in 400 misses. When no STUN server answered and nobody knows who has the hard
+   NAT, the sides take turns.
+3. **Hard on both sides,** the ports have to follow a pattern. Some NATs count up, and carriers often
+   give each customer a block of ports. Then both sides guess, with 64 sockets each. If either NAT
+   picks its ports freely, there is no hunt, as it could not work.
+4. **Unknown ports.** A datagram from a peer's address and a new port shows the port its NAT really
+   used, and a handshake goes there.
+
+**Hunts leave room for everything else.** Every datagram of a hunt can take an entry in the router's
+table, and in a carrier's NAT one of the customer's ports. So all hunts of a client together send at
+most 300 datagrams a second. Behind a NAT with a block of ports they take at most half of it within 5
+minutes, over all peers and attempts, and 64 sockets for a peer instead of 256: the other side then
+searches that block first.
+
+**Hunts at claimed addresses.** The server vouches for the IPv4 address that a peer connects from. A peer
+that connects over IPv6 names its IPv4 address itself, and could name someone else's. All hunts of a
+client together send such addresses at most 1536 datagrams at once and 10 a second after that. (The list
+looks the same when a peer connects over IPv4 and also reports an IPv6 address, so the limit holds
+there too.)
+
+The first connection that is up carries the state at once. A second later the ticket's session a
+picks the best one by round-trip time, with a bonus for the local network and IPv6, and closes the
+others.
+
+**Who may connect.** The responder accepts an incoming handshake only if the hello names a ticket it
+holds and the initiator's static key is the one in that ticket. There is no trust on first use.
+Strangers get no answer at all: the client's socket filter (`v2c_filter`) lets in only datagrams from
+its servers and from the IP addresses of its ticketed peers, before the transport sees them.
+
+**Relay fallback.** If no direct path is up within 5 s (`p2p_direct_timeout_us`), the pair is
+**relayed**: each keeps getting the other's state from the edge, as without P2P. A hunt goes on until
+13 s. The client tries again after 30 s (`p2p_retry_us`), then after 1, 2 and 5 minutes, and at once
+when one of its addresses changes, for example when the router has forwarded a port. The relay needs
+no code of its own: it is the edge's normal state path.
+
+**When a connection is lost,** both sides start again. A client whose own network changed does not
+wait for the silence. A client that gets the peer's addresses again while its connection is silent
+drops that connection after 1.5 s instead of 10 s.
+
+**Older clients** connect to newer ones as they did before. A hunt needs a newer client on both sides.
 
 **Security properties.** The peer link is an ordinary v2 transport connection:
 
@@ -192,11 +270,6 @@ family.
 - connection-id filtering before any crypto;
 - the same anti-amplification rule as with the server: the handshake request is padded to 1200
   bytes, and a reply is never larger than the request.
-
-**Relay fallback.** If no direct path is up within 5 s (`p2p_direct_timeout_us`), the pair is
-**relayed**: each keeps getting the other's state from the edge, as without P2P. The client tries
-direct again after 30 s (`p2p_retry_us`). The relay needs no code of its own: it is the edge's
-normal state path.
 
 ### Peers on different edges
 
@@ -236,23 +309,33 @@ offset between edges and corrects for it.
 
 ### NAT matrix
 
-These results come from `tests/bench/p2p_nat.sh` on one Linux VM. Each client sits in its own
-network namespace behind its own emulated NAT (nftables), and the server is on the "internet"
-side. The run added 25 ms of one-way delay on each client's WAN link, so the peer-to-peer round
-trip is 100 ms.
+These results come from `tests/bench/p2p_nat.sh` on Linux. Each client sits in its own network
+namespace behind a NAT made of the kernel's own (nftables), and the server and stand-ins for the STUN
+servers are on the "internet" side, with 15 ms of delay towards each party. Each time is the slower
+of the two peers, from the ticket to the direct path.
 
-| A \ B | full cone | address-restricted | port-restricted | symmetric |
-|---|---|---|---|---|
-| **full cone** | direct, 128 ms | direct, 127 ms | direct, 128 ms | direct, 153 ms |
-| **address-restricted** | direct, 128 ms | direct, 127 ms | direct, 128 ms | direct, 153 ms |
-| **port-restricted** | direct, 127 ms | direct, 127 ms | direct, 128 ms | relayed (5 s) |
-| **symmetric** | direct, 153 ms | direct, 153 ms | relayed (5 s) | relayed (5 s) |
+| A \ B | full cone | address-restricted | port-restricted | symmetric | symmetric, port block | symmetric, router forwards |
+|---|---|---|---|---|---|---|
+| **full cone** | 0.1 s | 0.1 s | 0.1 s | 0.1 s | 0.1 s | 0.1 s |
+| **address-restricted** | 0.1 s | 0.1 s | 0.1 s | 0.1 s | 0.1 s | 0.1 s |
+| **port-restricted** | 0.1 s | 0.1 s | 0.1 s | 1–7 s | 1.3 s | 0.1 s |
+| **symmetric** | 0.1 s | 0.1 s | 1–7 s | relayed | relayed | 0.1 s |
+| **symmetric, port block** | 0.1 s | 0.1 s | 1.4 s | relayed | relayed | 0.1 s |
+| **symmetric, router forwards** | 0.1 s | 0.1 s | 0.1 s | 0.1 s | 0.1 s | 0.1 s |
 
-Each time is the slower of the two peers, from the rendezvous to the direct path
-(`v2c_peer_info.established_us`). With no added delay, every direct pair connects in 1–4 ms.
+- **Symmetric** gives every destination a random port. Against a port-restricted NAT, 36 of 36 runs
+  got a direct path, in 2.6 s on average.
+- **Port block:** the same, but from the 512 ports of one customer. Two of these are usually relayed
+  at first. In the simulator about 1 in 5 get through in the first attempt, and about half within 15
+  minutes.
+- **Router forwards:** a symmetric NAT with `miniupnpd` on it.
+- **Two symmetric NATs** without a pattern, a forwarded port or IPv6 stay relayed. No client can
+  guess both ports.
 
-Symmetric NAT against a port-restricted or symmetric NAT cannot be punched without port
-prediction, which openfsd does not attempt. Those pairs fall back to the relay at the deadline.
+`tests/unit/test_nat.c` runs the same pairs on a simulated network, with packet loss, silent STUN
+servers and a carrier's NAT behind the home router (`NAT_MATRIX=20 build/unit-tests nat` prints the
+tables). Real NATs differ from both: these numbers say what the method can do, not how many pairs on
+the internet will be direct.
 
 Each emulated NAT drops unsolicited inbound UDP, the way a home router's firewall does. Without
 that rule, Linux conntrack can let a stale entry through and make some pairs look harder than
@@ -366,7 +449,7 @@ on for a public network. Check these points:
    user's setting or block. Check timing too: `PEER_TICKET_REQUEST` is answered at once whether it
    is granted or refused.
 6. **Amplification.** No P2P reply (handshake, retry, cookie) is larger than the request that
-   caused it. A client never answers an address that the admit filter did not allow.
+   caused it. A client never answers an address that the filter did not allow.
 7. **Spoofing and replay.**
    - A peer can only report its own aircraft.
    - Replayed datagrams are dropped by the transport's window.
@@ -381,10 +464,29 @@ on for a public network. Check these points:
    and at the next pass on range exit. A peer that ignores a revoke can keep sending until its
    peer closes the link. Receivers close on the revoke they get themselves.
 
+10. **Datagrams a peer can cause.** A ticketed peer names up to 3 of its own addresses, and nobody
+    can check them. Per attempt, a client sends each of them a handshake of 1200 bytes with resends
+    and 12 datagrams of 32 bytes. A hunt adds up to 1536 datagrams of 32 bytes to one IPv4 address:
+    the one the server sees, or, for a peer that is connected over IPv6, the first public one it
+    names. For the latter there is a limit over all peers and attempts (see *Hunts at claimed
+    addresses*). Attempts get rarer (see *Relay fallback*). From an address it hears from, a client opens at
+    most 4 more connections per peer.
+11. **What strangers can send.** The client reads answers of STUN servers (`src/client/stun.c`) and of
+    the home router (`src/net/portmap_wire.c`). An answer counts only from the address that was asked
+    and, for STUN, with the random transaction id. Of a router's URLs only the port and path are used,
+    never the host. Both parsers are fuzzed (`make fuzz`, targets `stun` and `router`).
+12. **A wrong STUN answer** can make a client report a wrong port of an address, or take its NAT for
+    another kind. That costs a direct connection, never more: the peer link needs the key in the
+    ticket.
+13. **The forwarded port** leads to the one socket that the filter guards. Nothing else on the host
+    becomes reachable.
+
 **Not done yet:**
 
 - **Signed positions for abuse reports.** Each peer state would carry its own signature, so a
   report can be proven to a third party. Today the spot check compares against the uplink
   instead.
-- **IPv6 NAT traversal on the test rig.** The code prefers IPv6 candidates, but the NAT matrix
-  was run with IPv4 only.
+- **IPv6 on the test rig.** The matrix above is IPv4 only. IPv6 through two firewalls is tested on the
+  simulated network.
+- **Two real networks.** The STUN servers were asked for real. Connections were made through
+  emulated NATs only.
