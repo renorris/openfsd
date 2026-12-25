@@ -888,6 +888,46 @@ static bool on_screen(void)
     return GetMonitorInfoW(MonitorFromWindow(win(), MONITOR_DEFAULTTONEAREST), &m) && UnionRect(&both, &r, &m.rcWork) && EqualRect(&both, &m.rcWork);
 }
 
+// A client without menus of Windows': the adapter's own button in a bar of the client's.
+static const wchar_t button_class[] = L"openfsd-sweatbox-button";
+static HWND its_button(void)
+{
+    HWND h = top(button_class, D->main);
+    return h != NULL && IsWindowVisible(h) ? h : NULL;
+}
+// How many of its heights it is below the top of the client's window; -1: there is none.
+static int button_row(void)
+{
+    RECT r = {};
+    POINT at = {0, 0};
+    HWND h = its_button();
+    if (h == NULL || !GetWindowRect(h, &r) || !ClientToScreen(D->main, &at) || r.bottom <= r.top)
+        return -1;
+    return (int)((r.top - at.y + (r.bottom - r.top) / 2) / (r.bottom - r.top));
+}
+static void by_button(void)
+{
+    RECT m = {}, b = {};
+    say("no button without a sweatbox", !until([] { return its_button() != NULL; }, 1500));
+    fake(OA_SBX_READY);
+    say("a button with one, in the first row", until([] { return button_row() == 0; }), std::to_string(button_row()));
+    picture("button", its_button());
+    SetWindowPos(D->main, NULL, 0, 0, 320, 200, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    say("in the second where the window is narrow", until([] { return button_row() == 1; }), std::to_string(button_row()));
+    SetWindowPos(D->main, NULL, 220, 160, 400, 200, SWP_NOZORDER | SWP_NOACTIVATE);
+    say("and back", until([] { return button_row() == 0; }), std::to_string(button_row()));
+    GetWindowRect(D->main, &m);
+    GetWindowRect(its_button(), &b);
+    say("it goes with its window", b.left > m.left && b.right < m.right && b.top >= m.top, std::to_string(b.left) + " " + std::to_string(b.top));
+    say("and does not take the keyboard", (GetWindowLongW(its_button(), GWL_EXSTYLE) & WS_EX_NOACTIVATE) != 0);
+    PostMessageW(its_button(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(9, 9));
+    PostMessageW(its_button(), WM_LBUTTONUP, 0, MAKELPARAM(9, 9));
+    say("a click opens the window", until([] { return win() != NULL && part(OSW_HINT) != NULL && IsWindowVisible(win()); }));
+    say("all of it is on the screen", on_screen());
+    fake(OA_SBX_UNSUPPORTED);
+    say("without a sweatbox it goes", until([] { return its_button() == NULL; }));
+}
+
 DWORD WINAPI drive_run(void *arg)
 {
     D = (drive *)arg;
@@ -905,6 +945,8 @@ DWORD WINAPI drive_run(void *arg)
         say("the client's own thread was never held up", worst_gap < 700, std::to_string(worst_gap) + " ms");
     } else if (strcmp(D->mode, "sweatbox-server") == 0) {
         server();
+    } else if (strcmp(D->mode, "sweatbox-button") == 0) {
+        by_button();
     } else { // it is open when something else happens
         fake(OA_SBX_READY);
         until(offered_now);
