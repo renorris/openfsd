@@ -309,6 +309,7 @@ sbx_sim *sbx_sim_new(const sbx_sim_config *cfg)
     s->st.delete_parked = s->st.spacing = s->st.reports = 1;
     s->next_id = 1;
     sbx_apt_init(&s->apt);
+    buf_init(&s->apt_text, SBX_FILE_MAX);
     return s;
 }
 
@@ -321,32 +322,98 @@ void sbx_sim_free(sbx_sim *s)
     if (s->have_apt)
         net_free(&s->g);
     sbx_apt_free(&s->apt);
+    buf_free(&s->apt_text);
     free(s);
+}
+
+static int no_aircraft(const sbx_sim *s, char *err, size_t cap)
+{
+    if (s->st.n == 0 && s->st.nw == 0)
+        return 0;
+    copy_str(err, cap, "There are aircraft: delete them first.");
+    return -1;
+}
+
+static void drop_airport(sbx_sim *s)
+{
+    snaps_clear(s);
+    if (s->have_apt)
+        net_free(&s->g);
+    s->have_apt = 0;
+    sbx_apt_free(&s->apt);
+    buf_free(&s->apt_text);
+    s->st.nl = 0;
+}
+
+int sim_use_airport(sbx_sim *s, sbx_apt *a, buf *text)
+{
+    drop_airport(s);
+    s->apt = *a;
+    s->apt_text = *text;
+    if (net_make(&s->g, &s->apt) != 0)
+        return -1;
+    s->have_apt = 1;
+    return 0;
 }
 
 int sbx_sim_set_airport(sbx_sim *s, const sbx_apt *a, char *err, size_t cap)
 {
     sbx_apt copy;
-    if (s->st.n > 0 || s->st.nw > 0) {
-        copy_str(err, cap, "There are aircraft: delete them first.");
+    buf none;
+    if (no_aircraft(s, err, cap) != 0)
         return -1;
-    }
-    if (sbx_apt_copy(&copy, a) != 0) {
+    buf_init(&none, SBX_FILE_MAX);
+    if (sbx_apt_copy(&copy, a) != 0 || sim_use_airport(s, &copy, &none) != 0) {
         copy_str(err, cap, "Out of memory.");
         return -1;
     }
-    snaps_clear(s);
-    if (s->have_apt)
-        net_free(&s->g);
-    sbx_apt_free(&s->apt);
-    s->apt = copy;
-    s->have_apt = 0;
-    s->st.nl = 0;
-    if (net_make(&s->g, &s->apt) != 0) {
+    return 0;
+}
+
+int sbx_sim_set_airport_file(sbx_sim *s, slice file, char *err, size_t cap)
+{
+    sbx_apt a;
+    buf text;
+    if (no_aircraft(s, err, cap) != 0)
+        return -1;
+    if (sbx_airport_read(file, &a, NULL, NULL) != 0) {
+        copy_str(err, cap, "This is not an airport file.");
+        return -1;
+    }
+    buf_init(&text, SBX_FILE_MAX);
+    buf_put_slice(&text, file);
+    if (text.err) {
+        sbx_apt_free(&a);
+        buf_free(&text);
         copy_str(err, cap, "Out of memory.");
         return -1;
     }
+    if (sim_use_airport(s, &a, &text) != 0) {
+        copy_str(err, cap, "Out of memory.");
+        return -1;
+    }
+    return 0;
+}
+
+int sbx_sim_take_airport(sbx_sim *s, sbx_sim *from, char *err, size_t cap)
+{
+    if (no_aircraft(s, err, cap) != 0)
+        return -1;
+    if (!from->have_apt || from == s) {
+        copy_str(err, cap, "No airport loaded.");
+        return -1;
+    }
+    sbx_sim_delete_all(from);
+    snaps_clear(from);
+    drop_airport(s);
+    s->apt = from->apt;
+    s->apt_text = from->apt_text;
+    s->g = from->g;
+    s->g.apt = &s->apt;
     s->have_apt = 1;
+    from->have_apt = 0;
+    sbx_apt_init(&from->apt);
+    buf_init(&from->apt_text, SBX_FILE_MAX);
     return 0;
 }
 
@@ -495,6 +562,7 @@ int sim_wait_for(sbx_sim *s, waitdef *d, uint32_t at_ms)
     }
     st->w[st->nw].at_ms = at_ms;
     st->w[st->nw].def = d;
+    st->w[st->nw].told = 0;
     st->nw++;
     return 0;
 }
@@ -1003,7 +1071,7 @@ void sim_step(sbx_sim *s)
 {
     state *st = &s->st;
     size_t i;
-    if (st->ms % SNAP_MS == 0)
+    if (st->ms % SNAP_MS == 0 || s->nsnap == 0) /* the beginning too, whenever that was */
         snap_push(s);
     st->ms += SBX_STEP_MS;
     s->depth++;

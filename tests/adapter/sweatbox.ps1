@@ -33,7 +33,7 @@ function Collect($from, $name) {
     Get-ChildItem $from -Directory | ForEach-Object {
         $to = Join-Path $out "$name-$($_.Name)"
         New-Item -ItemType Directory -Force $to | Out-Null
-        Get-ChildItem $_.FullName -File | Where-Object { $_.Extension -in ".log", ".txt", ".json" -and $_.Length -lt 200000 } | Copy-Item -Destination $to
+        Get-ChildItem $_.FullName -File | Where-Object { $_.Extension -in ".log", ".txt", ".json" -and $_.Length -gt 0 -and $_.Length -lt 1000000 } | Copy-Item -Destination $to
         Get-ChildItem $_.FullName -Filter *.bmp | ForEach-Object {
             $b = [System.Drawing.Image]::FromFile($_.FullName)
             $b.Save((Join-Path $to ($_.BaseName + ".png")), [System.Drawing.Imaging.ImageFormat]::Png)

@@ -11,8 +11,9 @@
 #define OPENFSD_TESTS_GUI_DESK_H
 
 #include "gui/sbxwin.h"
+#include "sweatbox/sim.h"
 
-#define DESK_AC 200
+#define DESK_AC 500
 
 extern v2_sbx_server desk_server;
 extern v2_sbx_session desk_session[8];
@@ -24,18 +25,26 @@ extern v2_sbx_file desk_file[32];
 extern int desk_files;
 extern int desk_retries;       /* how often the window asked to connect again */
 extern int desk_supported;     /* the server knows of sweatboxes (1) */
+extern int desk_slow;          /* after a reset the aircraft come that many frames later (0) */
 extern int desk_silent;        /* it does not answer (0) */
 
 void desk_reset(void);         /* a server that is on, with no session */
 /* A session joined at the made-up airport of desk_apt, and n aircraft in
  * every state there is. */
 void desk_scene(int n);
+/* From now on the real simulation (sweatbox/sim.h) flies the session's
+ * aircraft at EIZZ, which are none at first, and obeys their commands, `speed`
+ * times as fast as the window's clock. */
+void desk_fly(double speed);
+sbx_sim *desk_sim(void);
 v2c *desk_client(void);
 void desk_step(sbw *w, int first); /* the bench calls it each frame */
+void desk_airport(const sbx_apt *a); /* the session has this one now, NULL none: sent as a file */
 void desk_tell(void);          /* everything is sent again in the next frame, with what has changed */
 
 /* The next command (or the next that begins with `word`) is refused with this. */
 void desk_refuse(const char *word, const char *why);
+void desk_forget(uint64_t aircraft);   /* it is deleted there: the window is told */
 void desk_say(int kind, uint64_t aircraft, const char *text); /* a line nobody asked for */
 
 /* Lines the window sent, the newest last ("EIN12A: taxi a 28r"; without an
@@ -50,5 +59,8 @@ const char *desk_last(void);
 const sbx_apt *desk_apt(int rich);
 sbx_pt desk_at(double east_ft, double north_ft); /* from its middle */
 v2_sbx_aircraft *desk_find(const char *callsign);
+/* Files in its library, with what is in them. What the window sends goes there too. */
+void desk_shelve(int kind, const char *name, const char *p, size_t n);
+const char *desk_shelf(int kind, const char *name, size_t *n); /* NULL: there is none */
 
 #endif

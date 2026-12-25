@@ -38,6 +38,12 @@ static int leftover;
 static float wheel;
 
 static bn_text texts[4096];
+static unsigned char hidden[sizeof texts / sizeof texts[0]], on_canvas[sizeof texts / sizeof texts[0]];
+static struct {
+    struct nk_rect r;
+    int at;       /* over all texts before this one */
+} fill[8192];     /* what is not transparent, in the order it is drawn */
+static int nfill;
 static int ntext;
 
 void bn_check(int ok, const char *file, int line, const char *what)
@@ -222,9 +228,20 @@ void bn_canvas(struct sbc *c)
     gather();
 }
 
+static int rush;
+
+void bn_rush(int on)
+{
+    rush = on;
+    if (!on)
+        bn_frames(0);
+}
+
 void bn_frames(int n)
 {
     int i;
+    if (rush)
+        return;
     if (n > 0) {
         while (n-- > 0)
             one();
@@ -324,11 +341,28 @@ void bn_chord(int code, int mods)
 
 /* ---- what is on the screen ---- */
 
+/* Something drawn over all of a text hides it. */
+static void cover(struct nk_rect r)
+{
+    int i;
+    if (nfill < (int)(sizeof fill / sizeof fill[0])) {
+        fill[nfill].r = r;
+        fill[nfill++].at = ntext;
+    }
+    for (i = 0; i < ntext; i++) {
+        bn_text *t = &texts[i];
+        if (r.x <= t->r.x + 1.0f && r.y <= t->r.y + 1.0f && r.x + r.w >= t->r.x + t->r.w - 1.0f && r.y + r.h >= t->r.y + t->r.h - 1.0f)
+            hidden[i] = 1;
+    }
+}
+
 static void add_text(struct nk_rect r, struct nk_rect clip, const char *z, size_t n, struct nk_color col)
 {
     bn_text *t;
     if (ntext == (int)(sizeof texts / sizeof texts[0]) || n == 0)
         return;
+    hidden[ntext] = 0;
+    on_canvas[ntext] = 0;
     t = &texts[ntext++];
     t->r = r;
     t->clip = clip;
@@ -341,19 +375,33 @@ static void add_text(struct nk_rect r, struct nk_rect clip, const char *z, size_
 
 static void canvas_text(void *ud, float x, float y, float w, float h, const char *z, struct nk_color col)
 {
+    int n = ntext;
     add_text(nk_rect(x, y, w, h), *(const struct nk_rect *)ud, z, strlen(z), col);
+    if (ntext > n)
+        on_canvas[n] = 1;
 }
 
 static void gather(void)
 {
     const struct nk_command *c;
     struct nk_rect clip = nk_rect(0, 0, W, H);
-    ntext = 0;
+    ntext = nfill = 0;
     nk_foreach(c, &bn_ctx)
     {
         if (c->type == NK_COMMAND_SCISSOR) {
             const struct nk_command_scissor *s = (const struct nk_command_scissor *)c;
             clip = nk_rect(s->x, s->y, s->w, s->h);
+        } else if (c->type == NK_COMMAND_RECT_FILLED) {
+            const struct nk_command_rect_filled *q = (const struct nk_command_rect_filled *)c;
+            if (q->color.a >= 250) { /* as GW_CARD */
+                struct nk_rect r = nk_rect(q->x, q->y, q->w, q->h);
+                float x1 = r.x + r.w < clip.x + clip.w ? r.x + r.w : clip.x + clip.w, y1 = r.y + r.h < clip.y + clip.h ? r.y + r.h : clip.y + clip.h;
+                r.x = r.x > clip.x ? r.x : clip.x;
+                r.y = r.y > clip.y ? r.y : clip.y;
+                r.w = x1 - r.x;
+                r.h = y1 - r.y;
+                cover(r);
+            }
         } else if (c->type == NK_COMMAND_TEXT) {
             const struct nk_command_text *t = (const struct nk_command_text *)c;
             struct nk_rect r = nk_rect(t->x, t->y, t->font->width(t->font->userdata, t->height, t->string, t->length), t->height);
@@ -368,7 +416,43 @@ static void gather(void)
 static int visible(const bn_text *t)
 {
     float x = t->r.x + t->r.w / 2.0f, y = t->r.y + t->r.h / 2.0f;
-    return gw_in_rect(t->clip, x, y);
+    return !hidden[t - texts] && gw_in_rect(t->clip, x, y);
+}
+
+/* Is all of r painted over between the texts from and to? */
+static int painted(struct nk_rect r, int from, int to)
+{
+    int i;
+    for (i = 0; i < nfill; i++)
+        if (fill[i].at > from && fill[i].at <= to && fill[i].r.x <= r.x + 1.0f && fill[i].r.y <= r.y + 1.0f &&
+            fill[i].r.x + fill[i].r.w >= r.x + r.w - 1.0f && fill[i].r.y + fill[i].r.h >= r.y + r.h - 1.0f)
+            return 1;
+    return 0;
+}
+
+int bn_crossed(void)
+{
+    int i, k, n = 0;
+    for (i = 0; i < ntext; i++)
+        for (k = 0; k < i && visible(&texts[i]); k++) {
+            struct nk_rect a = texts[i].r, b = texts[k].r;
+            if (on_canvas[k] != on_canvas[i] || !visible(&texts[k]) || a.x + 1.0f >= b.x + b.w || b.x + 1.0f >= a.x + a.w || a.y + 3.0f >= b.y + b.h ||
+                b.y + 3.0f >= a.y + a.h)
+                continue;
+            {
+                struct nk_rect o;
+                o.x = a.x > b.x ? a.x : b.x;
+                o.y = a.y > b.y ? a.y : b.y;
+                o.w = (a.x + a.w < b.x + b.w ? a.x + a.w : b.x + b.w) - o.x;
+                o.h = (a.y + a.h < b.y + b.h ? a.y + a.h : b.y + b.h) - o.y;
+                if (painted(o, k, i))
+                    continue;
+            }
+            fprintf(stderr, "written over each other: \"%s\" and \"%s\" at %.0f,%.0f and %.0f,%.0f\n", texts[i].text, texts[k].text,
+                    (double)a.x, (double)a.y, (double)b.x, (double)b.y);
+            n++;
+        }
+    return n;
 }
 
 int bn_find(const char *z, int exact, int nth, bn_text *out)
@@ -419,6 +503,20 @@ int bn_cut_text(void)
                     (double)t->r.y, (double)t->r.w, (double)t->clip.x, (double)(t->clip.x + t->clip.w));
             n++;
         }
+    }
+    return n;
+}
+
+int bn_dots(void)
+{
+    int i, n = 0;
+    for (i = 0; i < ntext; i++) {
+        size_t len = strlen(texts[i].text);
+        if (!visible(&texts[i]) || len < 3 || strcmp(texts[i].text + len - 3u, "\xe2\x80\xa6") != 0)
+            continue;
+        fprintf(stderr, "ends in dots: \"%s\" at %.0f,%.0f in a window of %.0f x %.0f\n", texts[i].text, (double)texts[i].r.x,
+                (double)texts[i].r.y, (double)W, (double)H);
+        n++;
     }
     return n;
 }

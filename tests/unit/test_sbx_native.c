@@ -11,6 +11,7 @@
 
 #include "core/buf.h"
 #include "sweatbox/native.h"
+#include "sweatbox/sim.h"
 
 #define DIR_FIX "tests/fixtures/sweatbox/"
 
@@ -46,6 +47,131 @@ static void is_file(const buf *b, const char *name)
     if (b->len != n || memcmp(b->p, f, n) != 0)
         t_fail(__FILE__, __LINE__, "%s is not what is written now", name);
     free(f);
+}
+
+typedef struct {
+    const sbx_air *air;
+    int refused, reports;
+    char last[300];
+} listener;
+
+/* What the simulation says later about a command of the scenario: why it does not obey. */
+static void on_say(void *ud, int kind, uint32_t id, uint32_t khz, const char *text)
+{
+    listener *l = ud;
+    size_t i, k;
+    (void)id;
+    (void)khz;
+    l->reports += kind == SBX_SAY_REPORT;
+    for (i = 0; kind == SBX_SAY_NOTICE && i < l->air->n; i++) {
+        for (k = 0; k < l->air->e[i].ac.ncmd; k++) {
+            const char *cmd = l->air->e[i].ac.cmd[k];
+            size_t n = strlen(cmd);
+            if (strncmp(text, cmd, n) == 0 && text[n] == ':') {
+                l->refused++;
+                snprintf(l->last, sizeof l->last, "%s", text);
+            }
+        }
+    }
+}
+
+/* Load a scenario with its airport and let it run. Returns the commands that
+ * were refused; *there: aircraft at the end, EIDEF's and EIABC's state in st. */
+static int play(const sbx_apt *a, const sbx_air *air, int seconds, listener *l, size_t *there, int st[2])
+{
+    static const char *const watched[2] = {"EIDEF", "EIABC"};
+    sbx_sim_config cfg;
+    sbx_issues is;
+    sbx_sim *s;
+    char err[200] = "";
+    size_t i;
+    int t, k;
+    memset(l, 0, sizeof *l);
+    l->air = air;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.seed = 7;
+    cfg.ud = l;
+    cfg.say = on_say;
+    st[0] = st[1] = 0;
+    s = sbx_sim_new(&cfg);
+    T_ASSERT(s != NULL);
+    if (s == NULL)
+        return -1;
+    sbx_issues_init(&is);
+    T_EQ_INT(sbx_sim_set_airport(s, a, err, sizeof err), 0);
+    T_EQ_STR(err, "");
+    T_EQ_INT(sbx_sim_add_scenario(s, air, &is), 6);
+    for (i = 0; i < is.n; i++) { /* of those that are there at once */
+        if (is.v[i].severity >= SBX_WARN) {
+            l->refused++;
+            snprintf(l->last, sizeof l->last, "%s", is.v[i].text);
+        }
+    }
+    sbx_sim_set_paused(s, 0);
+    for (t = 0; t < seconds * 1000 / (int)SBX_STEP_MS; t++) {
+        sbx_sim_step(s);
+        for (k = 0; k < 2; k++) {
+            const sbx_ac *c = sbx_sim_find(s, watched[k]);
+            /* that it left the ground, and was on it again */
+            if (c != NULL)
+                st[k] = !c->on_ground ? st[k] | 1 : st[k] & 1 ? st[k] | 2 : st[k];
+            if (k == 0 && c != NULL && strcmp(c->hold_short, "16") == 0)
+                st[k] |= 4;
+        }
+    }
+    *there = sbx_sim_count(s);
+    T_EQ_INT(sbx_sim_waiting(s, NULL), 0);
+    sbx_issues_free(&is);
+    sbx_sim_free(s);
+    return l->refused;
+}
+
+/* The example files are in the documentation: all in them has to work. */
+static void test_example_plays(void)
+{
+    sbx_apt a;
+    sbx_air s;
+    sbx_issues is;
+    listener l;
+    size_t n, there = 0;
+    int st[2];
+    char *text;
+    T_CASE("the example scenario plays to its end, no command refused");
+    sbx_issues_init(&is);
+    text = slurp("EIDW.airport.json", &n);
+    T_EQ_INT(sbx_airport_read(slice_make(text, n), &a, &is, NULL), 0);
+    free(text);
+    text = slurp("EIDW.scenario.json", &n);
+    T_EQ_INT(sbx_scenario_read(slice_make(text, n), &s, &is, NULL), 0);
+    free(text);
+    T_EQ_INT(play(&a, &s, 900, &l, &there, st), 0);
+    T_EQ_STR(l.last, "");
+    T_ASSERT(there >= 5);     /* the arrival may have been taken off */
+    T_ASSERT(st[0] == 4);     /* waits at runway 16 */
+    T_ASSERT(st[1] == 3);     /* flew, touched down and */
+    T_CASE("and its exports");
+    sbx_air_free(&s);
+    sbx_apt_free(&a);
+    text = slurp("EIDW.apt", &n);
+    T_EQ_INT(sbx_airport_read(slice_make(text, n), &a, &is, NULL), 0);
+    free(text);
+    text = slurp("EIDW.air", &n);
+    T_EQ_INT(sbx_scenario_read(slice_make(text, n), &s, &is, NULL), 0);
+    free(text);
+    T_EQ_INT(play(&a, &s, 900, &l, &there, st), 0);
+    T_EQ_STR(l.last, "");
+    T_CASE("a command that cannot be obeyed is noticed");
+    for (n = 0; n < s.n; n++) {
+        if (strcmp(s.e[n].ac.callsign, "EIDEF") == 0) {
+            sbx_acdef_remove_cmd(&s.e[n].ac, 0);
+            T_EQ_INT(sbx_acdef_add_cmd(&s.e[n].ac, "taxi m k 16"), 0);
+        }
+    }
+    T_EQ_INT(play(&a, &s, 900, &l, &there, st), 1);
+    T_ASSERT(strstr(l.last, "M and K do not intersect") != NULL);
+    sbx_air_free(&s);
+    sbx_apt_free(&a);
+    sbx_issues_free(&is);
 }
 
 /* The files in the repository: openfsd's are the originals, TWRTrainer's their exports. */
@@ -608,6 +734,7 @@ static void test_limits(void)
 void suite_sbx_native(void)
 {
     test_fixtures();
+    test_example_plays();
     test_every();
     test_format_of();
     test_wrong();

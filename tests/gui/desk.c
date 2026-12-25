@@ -12,6 +12,8 @@
 #include "bench.h"
 #include "client/internal.h"
 #include "gui/sbxview.h"
+#include "sweatbox/cmd.h"
+#include "sweatbox/native.h"
 #include "sweatbox/sim.h"
 
 v2_sbx_server desk_server;
@@ -22,7 +24,8 @@ v2_sbx_aircraft desk_ac[DESK_AC];
 int desk_nac;
 v2_sbx_file desk_file[32];
 int desk_files;
-int desk_retries, desk_supported, desk_silent;
+int desk_retries, desk_supported, desk_silent, desk_slow;
+static int aircraft_in;       /* frames until they are sent */
 
 static struct v2c client;
 static int tell, reset_ac;
@@ -45,8 +48,27 @@ typedef struct {
 } said;
 static said outbox[256];
 static int noutbox;
+/* The library's contents, and what was asked for and has yet to be sent. */
+static struct {
+    int kind;
+    char name[V2_SBX_FILENAME_MAX + 1];
+    char *p;
+    size_t n;
+} shelf[16];
+static int nshelf;
+static struct {
+    uint32_t id;
+    int shelf;                 /* < 0: there is no such file */
+} wanted[8];
+static int nwanted;
 static uint64_t told_gone[DESK_AC];
 static int ngone;
+static buf live;               /* the airport of the session joined, as a file */
+static int tell_live;
+static sbx_sim *sim;           /* desk_fly: the real one flies */
+static double sim_at, sim_told, sim_speed;
+static uint32_t say_id;
+static int said_lines;
 
 /* ---- what client/sweatbox.c wants of the client core ---- */
 
@@ -84,6 +106,73 @@ static void note(uint64_t aircraft, const char *line)
     nsent++;
 }
 
+static int on_shelf(int kind, slice name)
+{
+    int i;
+    for (i = 0; i < nshelf; i++)
+        if (shelf[i].kind == kind && slice_eq_cstr(name, shelf[i].name))
+            return i;
+    return -1;
+}
+
+void desk_shelve(int kind, const char *name, const char *p, size_t n)
+{
+    int i = on_shelf(kind, slice_cstr(name));
+    if (i < 0) {
+        CHECK(nshelf < 16);
+        i = nshelf++;
+        shelf[i].kind = kind;
+        shelf[i].p = NULL;
+        gw_copy(shelf[i].name, sizeof shelf[i].name, name);
+    }
+    free(shelf[i].p);
+    shelf[i].p = malloc(n + 1u);
+    memcpy(shelf[i].p, p, n);
+    shelf[i].n = n;
+    for (i = 0; i < desk_files; i++)
+        if (desk_file[i].kind == kind && strcmp(desk_file[i].name, name) == 0)
+            break;
+    if (i == desk_files) {
+        memset(&desk_file[i], 0, sizeof desk_file[i]);
+        desk_file[i].kind = (uint8_t)kind;
+        gw_copy(desk_file[i].name, sizeof desk_file[i].name, name);
+        gw_copy(desk_file[i].owner, sizeof desk_file[i].owner, "SBX1");
+        desk_file[i].mine = 1;
+        desk_files++;
+    }
+    desk_file[i].size = (uint32_t)n;
+    tell = 1;
+}
+
+const char *desk_shelf(int kind, const char *name, size_t *n)
+{
+    int i = on_shelf(kind, slice_cstr(name));
+    *n = i < 0 ? 0 : shelf[i].n;
+    return i < 0 ? NULL : shelf[i].p;
+}
+
+/* A piece of a file the window sends: the first one makes room for all of it. */
+static void shelve_piece(const v2_sweatbox_file *f)
+{
+    static char *p;
+    static size_t have;
+    char name[V2_SBX_FILENAME_MAX + 1];
+    if (f->offset == 0) {
+        free(p);
+        p = malloc((size_t)f->total + 1u);
+        have = 0;
+    }
+    CHECK(p != NULL && f->offset == have && have + f->data.n <= f->total);
+    if (p == NULL || f->offset != have || have + f->data.n > f->total)
+        return;
+    memcpy(p + have, f->data.p, f->data.n);
+    have += f->data.n;
+    if (have == f->total) {
+        snprintf(name, sizeof name, "%.*s", (int)f->name.n, f->name.p);
+        desk_shelve(f->kind, name, p, have);
+    }
+}
+
 int v2c_send(v2c *c, v2_msg *m)
 {
     (void)c;
@@ -99,6 +188,18 @@ int v2c_send(v2c *c, v2_msg *m)
             note(a->aircraft, a->line);
     } else if (m->type == V2_MSG_SWEATBOX_FILE && ninbox < 64) {
         const v2_sweatbox_file *f = &m->u.sbx_file;
+        if (f->op == V2_SBX_OP_GET) {
+            char z[80];
+            if (nwanted < 8) {
+                wanted[nwanted].id = f->id;
+                wanted[nwanted++].shelf = on_shelf(f->kind, f->name);
+            }
+            snprintf(z, sizeof z, "(get) %.*s", (int)f->name.n, f->name.p);
+            note(0, z);
+            return 0;
+        }
+        if (refuse_why[0] == '\0' || strcmp(refuse_word, "(put)") != 0)
+            shelve_piece(f);
         if (f->op == V2_SBX_OP_PUT && f->offset + f->data.n == f->total) {
             asked *a = &inbox[ninbox++];
             a->id = f->id;
@@ -165,10 +266,164 @@ static void forget(uint64_t id)
         }
 }
 
+void desk_forget(uint64_t id)
+{
+    forget(id);
+    tell = 1;
+}
+
 static int begins(const char *z, const char *word)
 {
     size_t n = strlen(word);
     return strncmp(z, word, n) == 0 && (z[n] == '\0' || z[n] == ' ');
+}
+
+void desk_airport(const sbx_apt *a)
+{
+    buf_free(&live);
+    buf_init(&live, SBX_FILE_MAX);
+    if (a != NULL)
+        CHECK(sbx_airport_write(a, &live) == 0);
+    tell_live = 1;
+}
+
+static void rm(int kind, const char *name)
+{
+    int i = on_shelf(kind, slice_cstr(name));
+    if (i >= 0) {
+        free(shelf[i].p);
+        shelf[i] = shelf[--nshelf];
+    }
+    for (i = 0; i < desk_files; i++)
+        if (desk_file[i].kind == kind && strcmp(desk_file[i].name, name) == 0) {
+            memmove(&desk_file[i], &desk_file[i + 1], (size_t)(--desk_files - i) * sizeof desk_file[0]);
+            break;
+        }
+}
+
+static int kind_of_word(const char *z)
+{
+    return begins(z, "airport") ? V2_SBX_F_AIRPORT : begins(z, "scenario") ? V2_SBX_F_SCENARIO : V2_SBX_F_SAVED;
+}
+
+/* ---- the real simulation ---- */
+
+static void sim_says(void *ud, int kind, uint32_t id, uint32_t khz, const char *text)
+{
+    (void)ud, (void)khz;
+    say(0, kind == SBX_SAY_NOTICE ? V2_SBX_R_NOTICE : V2_SBX_R_REPORT, id ? 1000u + id : 0, text);
+}
+
+static void sim_line(void *ctx, const char *line)
+{
+    char *last = ctx; /* the one before is not the last */
+    if (said_lines++ > 0)
+        say(say_id, V2_SBX_R_LINE, 0, last);
+    gw_copy(last, 400, line);
+}
+
+void desk_fly(double speed)
+{
+    sbx_sim_config c;
+    char err[200] = "";
+    memset(&c, 0, sizeof c);
+    c.seed = 7;
+    c.say = sim_says;
+    sbx_sim_free(sim);
+    sim = sbx_sim_new(&c);
+    CHECK(sim != NULL && sbx_sim_set_airport(sim, desk_apt(1), err, sizeof err) == 0);
+    if (err[0])
+        printf("desk_fly: %s\n", err);
+    sim_speed = speed;
+    sim_at = sim_told = bn_now;
+    desk_nac = 0;
+    reset_ac = tell = 1;
+}
+
+sbx_sim *desk_sim(void) { return sim; }
+
+static int whole(double v) { return (int)floor(v + 0.5); }
+
+static void from_sim(void)
+{
+    v2_sbx_session *s = current();
+    sbx_sim_state st;
+    size_t i;
+    int k, next = 0;
+    if (s == NULL)
+        return;
+    sbx_sim_get_state(sim, &st);
+    s->paused = st.paused != 0;
+    s->elapsed_s = st.elapsed_ms / 1000u;
+    s->arrivals = st.arrivals;
+    s->departures = st.departures;
+    s->spacing = st.spacing != 0;
+    s->delete_parked = st.delete_parked != 0;
+    s->reports = st.reports != 0;
+    s->waiting = (uint32_t)sbx_sim_waiting(sim, &next);
+    s->next_s = (uint32_t)next;
+    s->rewind_s = s->elapsed_s > SBX_REWIND_S ? SBX_REWIND_S : s->elapsed_s;
+    for (k = desk_nac - 1; k >= 0; k--)
+        if (sbx_sim_get(sim, (uint32_t)(desk_ac[k].session - 1000u)) == NULL && ngone < DESK_AC)
+            told_gone[ngone++] = desk_ac[k].session;
+    desk_nac = 0;
+    for (i = 0; i < sbx_sim_count(sim) && desk_nac < DESK_AC; i++) {
+        const sbx_ac *a = sbx_sim_at(sim, i);
+        v2_sbx_aircraft *o = &desk_ac[desk_nac++];
+        double var = sbx_sim_airport(sim)->magvar;
+        memset(o, 0, sizeof *o);
+        o->session = 1000u + a->id;
+        gw_copy(o->callsign, sizeof o->callsign, a->callsign);
+        gw_copy(o->type, sizeof o->type, a->type);
+        o->engine = (uint8_t)a->engine;
+        o->weight = (uint8_t)a->weight;
+        o->rules = (uint8_t)a->rules;
+        gw_copy(o->dep, sizeof o->dep, a->dep);
+        gw_copy(o->arr, sizeof o->arr, a->arr);
+        o->cruise_ft = (uint32_t)a->cruise_ft;
+        gw_copy(o->route, sizeof o->route, a->route);
+        gw_copy(o->remarks, sizeof o->remarks, a->remarks);
+        o->squawk = (uint32_t)a->squawk;
+        o->xpdr = (uint8_t)a->xpdr;
+        o->lat_e7 = (int32_t)(a->pos.lat * 1e7);
+        o->lon_e7 = (int32_t)(a->pos.lon * 1e7);
+        o->alt_ft = whole(a->alt_ft);
+        o->vs_fpm = whole(a->vs_fpm);
+        o->gs_kt = (uint32_t)whole(a->gs_kt);
+        o->hdg = (uint32_t)(whole(a->hdg + var + 360.0) % 360);
+        o->track = (uint32_t)(whole(a->track + 360.0) % 360);
+        o->on_ground = a->on_ground != 0;
+        o->st = (uint8_t)a->st;
+        gw_copy(o->status, sizeof o->status, a->status);
+        gw_copy(o->todo, sizeof o->todo, a->todo);
+        gw_copy(o->runway, sizeof o->runway, a->runway);
+        gw_copy(o->hold_short, sizeof o->hold_short, a->hold_short);
+        gw_copy(o->on, sizeof o->on, a->on);
+        o->want_hdg = a->want_hdg < 0 ? -1 : whole(a->want_hdg);
+        o->want_alt = a->want_alt < 0 ? -1 : whole(a->want_alt);
+        o->want_kt = a->want_kt < 0 ? -1 : whole(a->want_kt);
+        o->landing = (uint8_t)a->landing;
+        o->cleared_takeoff = a->cleared_takeoff != 0;
+        o->traffic = a->traffic;
+        o->helo = a->engine == 'H';
+    }
+}
+
+/* What the server gives to the simulation; the rest is the desk's. */
+static int obey_sim(const asked *a)
+{
+    const sbx_cmd *c = sbx_cmd_find(a->line, strcspn(a->line, " "));
+    char last[400] = "";
+    int r;
+    if (sim == NULL || c == NULL || (c->flags & SBX_C_DESK))
+        return 0;
+    say_id = a->id;
+    said_lines = 0;
+    r = sbx_sim_command(sim, a->aircraft ? (uint32_t)(a->aircraft - 1000u) : 0, a->line, sim_line, last);
+    say(a->id, r == 0 ? V2_SBX_R_OK : V2_SBX_R_ERROR, a->aircraft, last);
+    from_sim();
+    tell = 1;
+    return 1;
 }
 
 static void obey(const asked *a)
@@ -179,9 +434,11 @@ static void obey(const asked *a)
         refuse_why[0] = '\0';
         return;
     }
+    if (obey_sim(a))
+        return;
     tell = 1;
     if (strcmp(a->line, "watch") == 0)
-        reset_ac = 1;
+        reset_ac = tell_live = 1;
     else if (strcmp(a->line, "p") == 0 && s != NULL)
         s->paused = 1;
     else if (strcmp(a->line, "un") == 0 && s != NULL)
@@ -206,11 +463,27 @@ static void obey(const asked *a)
         reset_ac = 1;
     } else if (strcmp(a->line, "leave") == 0)
         desk_current = 0, desk_nac = 0, reset_ac = 1;
-    else if (begins(a->line, "airport") && a->line[7] && s != NULL) {
+    else if (strcmp(a->line, "close") == 0 && s != NULL) {
+        *s = desk_session[--desk_sessions];
+        desk_current = 0, desk_nac = 0, reset_ac = 1;
+    } else if (begins(a->line, "airport") && a->line[7] && s != NULL) {
         gw_copy(s->airport, sizeof s->airport, a->line + 8);
         gw_copy(s->icao, sizeof s->icao, "EIZZ");
-        sbw_apt_set(bn_w, SBW_APT_SESSION, desk_apt(1));
-    } else if (strcmp(a->line, "del") == 0)
+        desk_airport(desk_apt(1));
+    } else if (begins(a->line, "rm")) {
+        const char *name = strchr(a->line + 3, ' ');
+        rm(kind_of_word(a->line + 3), name != NULL ? name + 1 : "");
+    } else if (begins(a->line, "save"))
+        desk_shelve(V2_SBX_F_SAVED, a->line + 5, "", 0);
+    else if (s != NULL && begins(a->line, "spacing"))
+        s->spacing = strcmp(a->line, "spacing on") == 0;
+    else if (s != NULL && begins(a->line, "autodel"))
+        s->delete_parked = strcmp(a->line, "autodel on") == 0;
+    else if (s != NULL && begins(a->line, "reports"))
+        s->reports = strcmp(a->line, "reports on") == 0;
+    else if (begins(a->line, "sweatbox rating"))
+        desk_server.min_rating = (uint8_t)(a->line[16] - '0');
+    else if (strcmp(a->line, "del") == 0)
         forget(a->aircraft);
     else if (strcmp(a->line, "delall") == 0)
         while (desk_nac > 0)
@@ -233,6 +506,29 @@ static void flush(sbw *w)
     e.msg = &state;
     sbw_event(w, &client, &e);
     body.len = 0;
+}
+
+static void file(sbw *w, uint32_t id, int op, int kind, const char *name, const char *p, size_t n)
+{
+    v2_msg m;
+    v2c_event e;
+    size_t at = 0;
+    memset(&e, 0, sizeof e);
+    e.type = V2C_EV_MESSAGE;
+    e.msg = &m;
+    do {
+        size_t k = n - at > V2_SBX_BODY_MAX ? V2_SBX_BODY_MAX : n - at;
+        v2_msg_init(&m, V2_MSG_SWEATBOX_FILE);
+        m.u.sbx_file.id = id;
+        m.u.sbx_file.op = (uint8_t)op;
+        m.u.sbx_file.kind = (uint8_t)kind;
+        m.u.sbx_file.name = slice_cstr(name);
+        m.u.sbx_file.total = (uint32_t)n;
+        m.u.sbx_file.offset = (uint32_t)at;
+        m.u.sbx_file.data = k > 0 ? slice_make(p + at, k) : slice_make("", 0);
+        sbw_event(w, &client, &e);
+        at += k;
+    } while (at < n);
 }
 
 static void put(sbw *w, const v2_sbx_record *r)
@@ -261,7 +557,25 @@ void desk_step(sbw *w, int first)
     for (i = 0; i < ninbox; i++)
         obey(&inbox[i]);
     ninbox = 0;
-    if (tell) {
+    if (sim != NULL) {
+        for (; sim_at + SBX_STEP_MS / 1000.0 / sim_speed <= bn_now; sim_at += SBX_STEP_MS / 1000.0 / sim_speed)
+            sbx_sim_step(sim);
+        if (bn_now - sim_told >= 1.0 / (sim_speed > 5.0 ? 5.0 : 1.0)) {
+            sim_told = bn_now;
+            from_sim();
+            tell = 1;
+        }
+    }
+    for (i = 0; i < nwanted; i++) {
+        int k = wanted[i].shelf;
+        if (k >= 0)
+            file(w, wanted[i].id, V2_SBX_OP_DATA, shelf[k].kind, shelf[k].name, shelf[k].p, shelf[k].n);
+        say(wanted[i].id, k >= 0 ? V2_SBX_R_OK : V2_SBX_R_ERROR, 0, k >= 0 ? "" : "There is no such file.");
+    }
+    nwanted = 0;
+    if (aircraft_in > 0 && --aircraft_in == 0)
+        tell = 1;
+    if (tell && desk_supported) {
         tell = 0;
         if (body.p == NULL)
             buf_init(&body, V2_SBX_BODY_MAX);
@@ -288,7 +602,9 @@ void desk_step(sbw *w, int first)
                 r.u.gone = told_gone[i];
                 put(w, &r);
             }
-            for (i = 0; i < desk_nac; i++) {
+            if (reset_ac && desk_slow)
+                aircraft_in = desk_slow;
+            for (i = 0; i < desk_nac && aircraft_in == 0; i++) {
                 r.kind = V2_SBX_K_AIRCRAFT;
                 r.u.ac = desk_ac[i];
                 put(w, &r);
@@ -302,6 +618,9 @@ void desk_step(sbw *w, int first)
         ngone = 0;
         reset_ac = 0;
         flush(w);
+        if (tell_live && desk_server.enabled && desk_server.may_operate)
+            file(w, 0, V2_SBX_OP_LIVE, V2_SBX_F_AIRPORT, "", live.p, desk_current ? live.len : 0);
+        tell_live = 0;
     }
     for (i = 0; i < noutbox; i++) {
         v2_msg_init(&m, V2_MSG_SWEATBOX_REPLY);
@@ -325,11 +644,20 @@ void desk_reset(void)
     desk_server.max_sessions = 8;
     desk_server.max_aircraft = 200;
     desk_sessions = desk_nac = desk_files = desk_retries = desk_silent = 0;
+    while (nshelf > 0) {
+        nshelf--;
+        free(shelf[nshelf].p);
+        shelf[nshelf].p = NULL;
+    }
     desk_current = 0;
     desk_supported = 1;
     ninbox = noutbox = nsent = ngone = 0;
     refuse_why[0] = '\0';
     tell = reset_ac = 1;
+    nwanted = desk_slow = aircraft_in = 0;
+    sbx_sim_free(sim);
+    sim = NULL;
+    desk_airport(NULL);
 }
 
 /* ---- the airport ---- */
@@ -623,6 +951,6 @@ void desk_scene(int n)
         desk_file[i].aircraft = i == 2 ? 6 : i == 3 ? 24 : 0;
         desk_file[i].changed = 1798000000u + 86400u * (unsigned)i;
     }
-    sbw_apt_set(bn_w, SBW_APT_SESSION, desk_apt(1));
+    desk_airport(desk_apt(1));
     reset_ac = tell = 1;
 }

@@ -37,6 +37,7 @@ wchar_t *osw_file_ask(HWND owner, int kind, const wchar_t *name)
     IShellItem *item = NULL;
     wchar_t *path = NULL;
     DWORD o = 0;
+    HRESULT r;
     FARPROC p = ole("CoCreateInstance");
     memcpy(&create, &p, sizeof create);
     if (create == NULL ||
@@ -56,7 +57,10 @@ wchar_t *osw_file_ask(HWND owner, int kind, const wchar_t *name)
         (void)IFileDialog_SetFileTypes(d, 2, types[s]);
         (void)IFileDialog_SetTitle(d, s ? L"Upload a scenario" : L"Upload an airport");
     }
-    if (SUCCEEDED(IFileDialog_Show(d, owner)) && SUCCEEDED(IFileDialog_GetResult(d, &item)) && item != NULL) {
+    osw_asking(1);
+    r = IFileDialog_Show(d, owner);
+    osw_asking(-1);
+    if (SUCCEEDED(r) && SUCCEEDED(IFileDialog_GetResult(d, &item)) && item != NULL) {
         if (FAILED(IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path)))
             path = NULL;
         (void)IShellItem_Release(item);

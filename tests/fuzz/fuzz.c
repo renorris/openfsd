@@ -9,7 +9,7 @@
  * and checks invariants. Build it with -fsanitize=address,undefined so memory
  * and UB errors abort; `make fuzz` does that.
  *
- *   fuzz [-n iterations] [-t seconds] [-s seed] [-o crash-dir] seed.tsv...
+ *   fuzz [-n iterations] [-t seconds] [-s seed] [-o crash-dir] [-f target] seed.tsv...
  *   fuzz -r <target> <file>     replay one input (as saved on a crash)
  *
  * On an invariant failure or sanitizer abort the current input is written to
@@ -30,6 +30,11 @@
  * "acconfig" reads arbitrary bytes as an aircraft configuration (the JSON of
  * FSD's ACC queries): refused ones change nothing, and what is written back,
  * whole or as a change, must read as the same configuration.
+ *
+ * "sweatbox" gives command lines, one a line, to the aircraft of a small
+ * airport with time between them; "session" reads bytes as a saved sweatbox
+ * session. Whatever is accepted has to fly on with finite numbers, and to be
+ * saved and read again as the same session.
  *
  * The v2 transport targets: "v2packet" parses headers and frames (decoded
  * fields must re-encode and decode the same) and feeds the bytes as a
@@ -59,6 +64,8 @@
 #include "crypto/noise.h"
 #include "proto/build.h"
 #include "proto/fsd.h"
+#include "sweatbox/cmd.h"
+#include "sweatbox/sim.h"
 #include "v2/acconfig.h"
 #include "v2/fsdmap.h"
 #include "v2/msg.h"
@@ -83,11 +90,11 @@ void __sanitizer_set_death_callback(void (*cb)(void));
 
 enum {
     T_FSD, T_JSON, T_NUMBER, T_CODEC, T_NOISE, T_AEAD, T_LINK, T_V2MSG, T_V2FSD, T_V2PKT, T_V2FRAMES, T_V2STATE,
-    T_V2DEMAND, T_RAFT, T_ACCONFIG, T_COUNT
+    T_V2DEMAND, T_RAFT, T_ACCONFIG, T_SWEATBOX, T_SESSION, T_COUNT
 };
 static const char *const TARGET_NAMES[T_COUNT] = {"fsd",   "json",  "number",   "codec",    "noise",   "aead",
                                                   "link",  "v2msg", "v2fsd",    "v2packet", "v2frames", "v2state",
-                                                  "v2demand", "raft", "acconfig"};
+                                                  "v2demand", "raft", "acconfig", "sweatbox", "session"};
 
 typedef struct {
     char *p;
@@ -105,6 +112,7 @@ static int g_target;
 static unsigned long long g_seed;
 static unsigned long g_iter;
 static const char *g_crash_dir = ".";
+static int g_replay; /* -r: say what happens */
 
 static void save_crash(void)
 {
@@ -1112,6 +1120,240 @@ static void add_seed(int target, const char *p, size_t n)
 
 static void add_seed_cstr(int target, const char *s) { add_seed(target, s, strlen(s)); }
 
+static size_t mutate(char *buf_, size_t n, int target);
+
+/* ---- targets: the sweatbox's commands and saved sessions ------------------- */
+
+/* Two runways that cross, a taxiway along one and one across, stands. */
+static const char SWEATBOX_APT[] =
+    "icao=EITT\nmagnetic variation=2\nfield elevation=100\npattern elevation=1100\npattern size=1\n"
+    "initial climb props=3000\ninitial climb jets=4000\njet airlines=EIN,RYR\nturboprop airlines=EAI\nregistration=E\n"
+    "[RUNWAY 09/27]\ndisplaced threshold=0/300\nturnoff=right\n53.42 -6.28\n53.42 -6.27\n53.42 -6.26\n53.42 -6.25\n"
+    "[RUNWAY 01/19]\nturnoff=none\n53.413 -6.27\n53.42 -6.27\n53.43 -6.27\n"
+    "[TAXIWAY A]\n53.418 -6.28\n53.418 -6.27\n53.418 -6.26\n53.418 -6.25\n"
+    "[TAXIWAY B]\n53.42 -6.28\n53.418 -6.28\n53.416 -6.28\n[TAXIWAY C]\n53.42 -6.26\n53.418 -6.26\n53.416 -6.26\n"
+    "[TAXIWAY D]\n53.42 -6.25\n53.418 -6.25\n[HOLD H1]\n53.419 -6.26\n"
+    "[PARKING 1]\n53.4155 -6.28\n[PARKING 2]\n53.4155 -6.26\n[PARKING 3]\n53.4155 -6.262\n";
+
+static sbx_sim *sweatbox_new(void)
+{
+    static sbx_apt apt;
+    static int have;
+    sbx_sim_config cfg;
+    sbx_sim *s;
+    char err[200];
+    if (!have)
+        CHECK(sbx_apt_read(slice_cstr(SWEATBOX_APT), &apt, NULL) == 0);
+    have = 1;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.seed = 7;
+    cfg.max_aircraft = 40;
+    s = sbx_sim_new(&cfg);
+    CHECK(s != NULL && sbx_sim_set_airport(s, &apt, err, sizeof err) == 0);
+    return s;
+}
+
+static void sweatbox_line(void *ctx, const char *line)
+{
+    size_t *n = ctx, i;
+    (*n)++;
+    if (g_replay)
+        fprintf(stderr, "    %s\n", line);
+    for (i = 0; line[i] != '\0'; i++)
+        CHECK((unsigned char)line[i] >= 0x20 && line[i] != 0x7f);
+}
+
+static void sweatbox_sane(const sbx_sim *s)
+{
+    size_t i;
+    for (i = 0; i < sbx_sim_count(s); i++) {
+        const sbx_ac *a = sbx_sim_at(s, i);
+        CHECK(a->id != 0 && sbx_sim_get(s, a->id) == a && a->callsign[0] != '\0');
+        CHECK(isfinite(a->pos.lat) && isfinite(a->pos.lon) && fabs(a->pos.lat) <= 90.0 && fabs(a->pos.lon) <= 360.0);
+        CHECK(isfinite(a->alt_ft) && a->alt_ft > -6000.0 && a->alt_ft < 110000.0);
+        CHECK(isfinite(a->gs_kt) && a->gs_kt >= 0.0 && a->gs_kt < 1100.0 && isfinite(a->vs_fpm) && fabs(a->vs_fpm) < 21000.0);
+        CHECK(a->hdg >= 0.0 && a->hdg <= 360.0 && a->track >= 0.0 && a->track <= 360.0);
+        CHECK(isfinite(a->pitch) && isfinite(a->bank) && fabs(a->bank) < 91.0 && isfinite(a->turn_dps));
+        CHECK(a->st > 0 && a->st < SBX_ST_COUNT && a->status[0] != '\0');
+    }
+}
+
+static void sweatbox_same(const sbx_sim *s)
+{
+    sbx_sim_config cfg;
+    sbx_sim *b;
+    buf x, y;
+    char err[200] = "";
+    memset(&cfg, 0, sizeof cfg);
+    b = sbx_sim_new(&cfg);
+    CHECK(b != NULL);
+    buf_init(&x, 1u << 22);
+    buf_init(&y, 1u << 22);
+    CHECK(sbx_sim_save(s, &x) == 0);
+    if (sbx_sim_load(b, buf_slice(&x), err, sizeof err) != 0) {
+        fprintf(stderr, "fuzz: %s\n", err);
+        fail("a saved session loads", __LINE__);
+    }
+    CHECK(sbx_sim_save(b, &y) == 0);
+    if (x.len != y.len || memcmp(x.p, y.p, x.len) != 0) {
+        size_t i = 0;
+        while (i < x.len && i < y.len && x.p[i] == y.p[i])
+            i++;
+        i = i > 30u ? i - 30u : 0;
+        fprintf(stderr, "fuzz: \"%.60s\" is now \"%.60s\"\n", x.p + i, y.p + i);
+        fail("a session that was read again is the same", __LINE__);
+    }
+    buf_free(&x);
+    buf_free(&y);
+    sbx_sim_free(b);
+}
+
+/* Each line is a command for one of the aircraft; "wait N" lets time pass. */
+static void sweatbox_run(sbx_sim *s, slice text, int check)
+{
+    char line[SBX_LINE_MAX + 80u];
+    uint32_t turn = 0;
+    int done = 0;
+    while (text.n > 0) {
+        size_t n = 0, k, lines = 0;
+        int rc, i, secs;
+        while (n < text.n && text.p[n] != '\n')
+            n++;
+        k = n < sizeof line - 1u ? n : sizeof line - 1u;
+        for (i = 0; (size_t)i < k; i++)
+            line[i] = (unsigned char)text.p[i] < 0x20 || text.p[i] == 0x7f ? ' ' : text.p[i]; /* the server lets no others by */
+        line[k] = '\0';
+        text = slice_drop(text, n + 1u);
+        if (strncmp(line, "wait ", 5) == 0 && slice_to_int(slice_cstr(line + 5), 0, 300, &secs) == 0) {
+            for (i = 0; i < secs * 5; i++)
+                sbx_sim_step(s);
+            continue;
+        }
+        n = sbx_sim_count(s);
+        if (g_replay)
+            fprintf(stderr, "%s: %s\n", n > 0 ? sbx_sim_at(s, turn % n)->callsign : "-", line);
+        rc = sbx_sim_command(s, n > 0 ? sbx_sim_at(s, turn++ % n)->id : 0, line, sweatbox_line, &lines);
+        CHECK(rc == 0 || (rc == -1 && lines == 1));
+        done += rc == 0;
+        for (i = 0; i < 5; i++) {
+            if (g_replay)
+                sweatbox_same(s);
+            sbx_sim_step(s);
+        }
+        if (check)
+            sweatbox_sane(s);
+    }
+    if (done > 0 && check)
+        g_accept[T_SWEATBOX]++;
+}
+
+static void fuzz_sweatbox(const char *data, size_t n)
+{
+    sbx_sim *s = sweatbox_new();
+    size_t lines = 0;
+    int i;
+    CHECK(sbx_sim_command(s, 0, "add v s p @1", sweatbox_line, &lines) == 0);
+    CHECK(sbx_sim_command(s, 0, "add i l j 27 6", sweatbox_line, &lines) == 0);
+    CHECK(sbx_sim_command(s, 0, "add v s p -90 4 1500", sweatbox_line, &lines) == 0);
+    sweatbox_run(s, slice_make(data, n), 1);
+    for (i = 0; i < 300; i++)
+        sbx_sim_step(s);
+    sweatbox_sane(s);
+    sweatbox_same(s);
+    sbx_sim_free(s);
+}
+
+static void fuzz_session(const char *data, size_t n)
+{
+    sbx_sim_config cfg;
+    sbx_sim *s;
+    char err[200] = "";
+    int i;
+    memset(&cfg, 0, sizeof cfg);
+    s = sbx_sim_new(&cfg);
+    CHECK(s != NULL);
+    if (sbx_sim_load(s, slice_make(data, n), err, sizeof err) != 0) {
+        CHECK(err[0] != '\0' && sbx_sim_count(s) == 0 && sbx_sim_airport(s) == NULL);
+        sbx_sim_free(s);
+        return;
+    }
+    g_accept[T_SESSION]++;
+    sweatbox_same(s);
+    sbx_sim_set_paused(s, 0);
+    for (i = 0; i < 200; i++)
+        sbx_sim_step(s);
+    sweatbox_sane(s);
+    sweatbox_same(s);
+    if (rnd(2)) {
+        sbx_sim_command(s, 0, "delall", NULL, NULL);
+    } else {
+        size_t k;
+        for (k = 0; k < sbx_sim_count(s); k++)
+            sbx_sim_command(s, sbx_sim_at(s, k)->id, sbx_cmd_at(rnd(sbx_cmd_count()))->example, NULL, NULL);
+        for (i = 0; i < 100; i++)
+            sbx_sim_step(s);
+        sweatbox_sane(s);
+    }
+    sbx_sim_free(s);
+}
+
+/* Some lines of other seeds one after the other. */
+static size_t mutate_lines(char *p, size_t n)
+{
+    int k = 1 + (int)rnd(8);
+    if (rnd(3) != 0)
+        n = 0;
+    while (k-- > 0) {
+        const blob *o = &g_seeds[T_SWEATBOX][rnd(g_nseeds[T_SWEATBOX])];
+        size_t from = rnd(3) ? 0 : rnd(o->n);
+        while (from > 0 && o->p[from - 1u] != '\n')
+            from--;
+        if (n + o->n - from + 10u > MAX_INPUT)
+            break;
+        memcpy(p + n, o->p + from, o->n - from);
+        n += o->n - from;
+        if (rnd(4) == 0) {
+            memcpy(p + n, "\nwait 30", 8);
+            n += 8;
+        }
+        p[n++] = '\n';
+    }
+    return rnd(3) == 0 ? mutate(p, n, T_SWEATBOX) : n;
+}
+
+/* Another value for some of the fields of a session. */
+static size_t mutate_session(char *p, size_t n)
+{
+    int rounds = 1 + (int)rnd(3);
+    while (rounds-- > 0) {
+        size_t at = rnd(n), e, len;
+        char v[40];
+        double d;
+        uint64_t bits;
+        while (at < n && p[at] != '=')
+            at++;
+        if (at++ >= n)
+            continue;
+        for (e = at; e < n && p[e] != ' ' && p[e] != '\n'; e++)
+            ;
+        if (e - at == 16 || rnd(8) == 0) { /* a double */
+            d = (double)rnd(2000000) / 100.0 - (rnd(2) ? 10000.0 : 0.0);
+            if (rnd(4) == 0)
+                d *= rnd(2) ? 1000.0 : 0.001;
+            memcpy(&bits, &d, sizeof bits);
+            snprintf(v, sizeof v, "%016llx", (unsigned long long)bits);
+        } else
+            snprintf(v, sizeof v, "%d", (int)rnd(rnd(4) == 0 ? 100000 : 20) - 2);
+        len = strlen(v);
+        if (n - (e - at) + len > MAX_INPUT)
+            continue;
+        memmove(p + at + len, p + e, n - e);
+        memcpy(p + at, v, len);
+        n = n - (e - at) + len;
+    }
+    return n;
+}
+
 static void raft_seeds(void)
 {
     static const unsigned char payload[] = "0123456789abcdef";
@@ -1561,6 +1803,35 @@ static void load_v2_bodies(const char *path)
     fclose(fp);
 }
 
+static void sweatbox_seeds(void)
+{
+    static const char *const flights[] = {
+        "taxi b a d 27 hs c\nadd v s p @2\nwait 60\ncto\nres\nef 09\nwait 120\nctomlt\ntg",
+        "taxi b 09 19 hs a\nel c\nerd 09\nin 5 say 118.6 hello\ncross 01\nwait 100\npos\nlahso 01\nps 1.5\nwait 200\nga",
+        "arrivals 27 3 5 jj\nwait 60\ndepartures 3\nwait 100\nback 60\nskip 30\ntaxi a c @3\nml3\nmls",
+        "add v s h @3\nadd i h j 09 10\nwait 5\nrename EINAB\norbit l\ndct @2\nctopp 90\nwait 60\nland @2\nwait 100",
+    };
+    size_t i;
+    buf b;
+    buf_init(&b, 1u << 20);
+    for (i = 0; i < sbx_cmd_count(); i++)
+        add_seed_cstr(T_SWEATBOX, sbx_cmd_at(i)->example);
+    for (i = 0; i < sizeof flights / sizeof flights[0]; i++) {
+        sbx_sim *s = sweatbox_new();
+        size_t lines = 0;
+        add_seed_cstr(T_SWEATBOX, flights[i]);
+        sbx_sim_command(s, 0, "add v s p @1", sweatbox_line, &lines);
+        sbx_sim_command(s, 0, "add i l j 27 6", sweatbox_line, &lines);
+        sbx_sim_command(s, 0, "add v s p -90 4 1500", sweatbox_line, &lines);
+        sweatbox_run(s, slice_cstr(flights[i]), 0);
+        buf_reset(&b);
+        CHECK(sbx_sim_save(s, &b) == 0 && b.len < MAX_INPUT);
+        add_seed(T_SESSION, b.p, b.len);
+        sbx_sim_free(s);
+    }
+    buf_free(&b);
+}
+
 static void builtin_seeds(void)
 {
     static const char *const json[] = {
@@ -1624,6 +1895,7 @@ static void builtin_seeds(void)
     add_seed_cstr(T_V2FSD, "#TMN1:N2:caf\xe9");
     v2_seeds();
     raft_seeds();
+    sweatbox_seeds();
 }
 
 static const char *const DICT[] = {
@@ -1737,6 +2009,8 @@ static void run_target(int target, const char *p, size_t n)
     case T_V2DEMAND: fuzz_v2demand(p, n); break;
     case T_RAFT: fuzz_raft(p, n); break;
     case T_ACCONFIG: fuzz_acconfig(p, n); break;
+    case T_SWEATBOX: fuzz_sweatbox(p, n); break;
+    case T_SESSION: fuzz_session(p, n); break;
     default: fuzz_codec(p, n); break;
     }
 }
@@ -1759,11 +2033,12 @@ static int replay(const char *target, const char *path)
             break;
     if (fp == NULL || t == T_COUNT) {
         fprintf(stderr, "fuzz: usage: fuzz -r fsd|json|number|codec|noise|aead|link|v2msg|v2fsd|v2packet|v2frames|"
-                        "v2state|v2demand|raft|acconfig <file>\n");
+                        "v2state|v2demand|raft|acconfig|sweatbox|session <file>\n");
         if (fp)
             fclose(fp);
         return 2;
     }
+    g_replay = 1;
     g_input_n = fread(g_input, 1, sizeof g_input, fp);
     fclose(fp);
     g_target = t;
@@ -1779,9 +2054,14 @@ int main(int argc, char **argv)
     unsigned long long max_iter = 0, seconds = 60, seed = (unsigned long long)time(NULL), v;
     unsigned long total = 0;
     time_t start = time(NULL);
-    int i, t;
+    int i, t, only = -1;
 
     for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-f") == 0 && i + 1 < argc) { /* that target alone */
+            for (only = 0, i++; only < T_COUNT - 1 && strcmp(argv[i], TARGET_NAMES[only]) != 0; only++)
+                ;
+            continue;
+        }
         if (strcmp(argv[i], "-r") == 0 && i + 2 < argc)
             return replay(argv[i + 1], argv[i + 2]);
         if (i + 1 < argc && argv[i][0] == '-' && argv[i][1] != '\0' && strchr("ntso", argv[i][1]) &&
@@ -1828,9 +2108,9 @@ int main(int argc, char **argv)
 
     for (g_iter = 0; max_iter == 0 || g_iter < max_iter; g_iter++) {
         const blob *s;
-        if ((g_iter & 4095u) == 0 && seconds && (unsigned long long)(time(NULL) - start) >= seconds)
+        if ((g_iter & (only < 0 ? 4095u : 63u)) == 0 && seconds && (unsigned long long)(time(NULL) - start) >= seconds)
             break;
-        t = (int)(g_iter % T_COUNT);
+        t = only >= 0 ? only : (int)(g_iter % T_COUNT);
         g_target = t;
         s = &g_seeds[t][rnd(g_nseeds[t])];
         memcpy(g_input, s->p, s->n);
@@ -1842,7 +2122,11 @@ int main(int argc, char **argv)
                 g_input_n += o->n;
             }
         }
-        if (rnd(16) != 0)
+        if (t == T_SESSION && rnd(4) != 0)
+            g_input_n = mutate_session(g_input, g_input_n);
+        else if (t == T_SWEATBOX && rnd(4) != 0)
+            g_input_n = mutate_lines(g_input, g_input_n);
+        else if (rnd(16) != 0)
             g_input_n = mutate(g_input, g_input_n, t);
         run_target(t, g_input, g_input_n);
         g_iter_count[t]++;

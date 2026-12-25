@@ -51,9 +51,9 @@
     {
       "callsign": "EIDEF",
       "type": "C172",
-      "at": {"position": [53.42606, -6.25883], "heading": 100},
+      "at": {"position": [53.42606, -6.25883], "heading": 280},
       "plan": {"rules": "VFR", "from": "EIDW", "to": "EIWT", "altitude": 1500},
-      "do": ["taxi m k 16"]
+      "do": ["taxi m f k 16"]
     }
   ]
 }
