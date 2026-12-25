@@ -1765,6 +1765,27 @@ static struct nk_rect squeezed_in(const sbc *c, size_t at, const sbv_rect *view)
     return best;
 }
 
+/* Tags that must be seen and found no room are put in all the same; others in their way go, rather than show half. */
+static void squeeze_in(sbc *c, const sbv_rect *view)
+{
+    sbv_label *l = c->lab.v;
+    const tag *t = c->tags.v;
+    size_t i, k;
+    for (i = 0; i < c->lab.n; i++) {
+        struct nk_rect r;
+        if (!t[i].must || l[i].slot >= 0)
+            continue;
+        r = squeezed_in(c, i, view);
+        l[i].place[0].x = r.x;
+        l[i].place[0].y = r.y;
+        l[i].slot = 0;
+        for (k = 0; k < c->lab.n; k++)
+            if (l[k].slot >= 0 && !t[k].must && !l[k].fixed && r.x < l[k].place[l[k].slot].x + l[k].w &&
+                r.x + r.w > l[k].place[l[k].slot].x && r.y < l[k].place[l[k].slot].y + l[k].h && r.y + r.h > l[k].place[l[k].slot].y)
+                l[k].slot = -1;
+    }
+}
+
 static void place_labels(sbc *c, const sbv_rect *keep, size_t nkeep)
 {
     sbv_label *l = c->lab.v;
@@ -1777,16 +1798,16 @@ static void place_labels(sbc *c, const sbv_rect *keep, size_t nkeep)
     view.w = c->area.w - 4.0f;
     view.h = c->area.h - 4.0f;
     sbv_place(&c->placer, l, c->lab.n, view, keep, nkeep);
+    squeeze_in(c, &view);
     c->shown.n = 0;
     c->stat.labels = c->lab.n;
     for (pass = 0; pass < 2; pass++) /* those that must be seen are above the others */
         for (i = 0; i < c->lab.n; i++) {
             struct nk_rect r;
             float y;
-            if ((t[i].must != 0) != pass || (l[i].slot < 0 && !t[i].must))
+            if ((t[i].must != 0) != pass || l[i].slot < 0)
                 continue;
-            r = l[i].slot < 0 ? squeezed_in(c, i, &view)
-                              : nk_rect(l[i].place[l[i].slot].x, l[i].place[l[i].slot].y, l[i].w, l[i].h);
+            r = nk_rect(l[i].place[l[i].slot].x, l[i].place[l[i].slot].y, l[i].w, l[i].h);
             r.x = snap(c, held_in(r.x, view.x, view.x + view.w - r.w));
             r.y = snap(c, held_in(r.y, view.y, view.y + view.h - r.h));
             layer = l[i].fixed ? SBC_LINES : SBC_NAMES; /* aircraft pass over the runways' numbers */

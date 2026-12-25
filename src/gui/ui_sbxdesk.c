@@ -270,6 +270,19 @@ void ctl_fetched(ctl *t, const ctl_sent *s)
     free(data);
 }
 
+/* A rating as controllers and administrators know it: "S1 (2)". */
+static void rating_put(gm_str *s, uint32_t r)
+{
+    static const char *const names[] = {"OBS", "S1", "S2", "S3", "C1", "C2", "C3", "I1", "I2", "I3", "SUP", "ADM"};
+    if (r >= 1 && r <= 12) {
+        gm_str_puts(s, names[r - 1u]);
+        gm_str_puts(s, " (");
+    }
+    gm_str_zpad(s, r, 1);
+    if (r >= 1 && r <= 12)
+        gm_str_putc(s, ')');
+}
+
 /* "2026-12-03", of a time in seconds since 1970. */
 static void date_of(char *out, size_t cap, uint64_t sec)
 {
@@ -405,7 +418,7 @@ static float page_files(ctl *t, float x, float y, float w, int k)
         }
         y += 44.0f;
     } else {
-        if (ctl_button(t, nk_rect(x, y, 148.0f, 30.0f), "From a file", "", SCT_ASK | (use_off ? LOOK_OFF : SCT_FIRST) | use_off)) {
+        if (ctl_button(t, nk_rect(x, y, 148.0f, 30.0f), "From a file", "", SCT_FIRST | LOOK_ASK | use_off)) {
             filebox_ask a;
             memset(&a, 0, sizeof a);
             t->up_kind = kind;
@@ -569,7 +582,7 @@ static float page_settings(ctl *t, float x, float y, float w)
             y += toggle(t, x, y, w, "Sweatbox", "Off: all sessions close, and nobody can open one.", "sweatbox", g->enabled, 0);
         gm_str_init(&s, z, sizeof z);
         gm_str_puts(&s, "Operators need rating ");
-        gm_str_zpad(&s, g->min_rating, 1);
+        rating_put(&s, g->min_rating);
         gm_str_puts(&s, " or higher now.");
         y += setting(t, x, y, w, EDIT_RATING, t->rating, (int)sizeof t->rating, "2", "Set rating", "sweatbox rating", z, 0);
     }
@@ -595,7 +608,8 @@ static float page_commands(ctl *t, float x, float y, float w)
         int first = 1;
         for (i = 0; i < n; i++) {
             const sbx_cmd *c = sbx_cmd_at(i);
-            struct nk_rect r = nk_rect(x, y, w, 23.0f);
+            struct nk_rect r;
+            float h, h2;
             struct nk_style_button b = t->f->ctx->style.button;
             char z[120];
             gm_str s;
@@ -604,9 +618,16 @@ static float page_commands(ctl *t, float x, float y, float w)
             if (first) {
                 gw_text(cv, x, y + 8.0f, sbx_group_name(g), f->bold, GW_ACCENT);
                 y += 30.0f;
-                r.y = y;
                 first = 0;
             }
+            gm_str_init(&s, z, sizeof z);
+            gm_str_puts(&s, c->name);
+            gm_str_putc(&s, ' ');
+            gm_str_puts(&s, c->params);
+            h = gw_lines(cv, f->mono, z, 0, 0, wide - 12.0f, GW_TEXT, 0);
+            h2 = gw_lines(cv, f->small, c->help, 0, 0, w - wide - 6.0f, GW_DIM, 0);
+            h = (h > h2 ? h : h2) + 6.0f;
+            r = nk_rect(x, y, w, h);
             b.normal = nk_style_item_color(C_NONE);
             b.hover = b.active = nk_style_item_color(GW_HOVER);
             b.border = 0.0f;
@@ -623,9 +644,9 @@ static float page_commands(ctl *t, float x, float y, float w)
             gm_str_puts(&s, c->name);
             gm_str_putc(&s, ' ');
             gm_str_puts(&s, c->params);
-            ctl_text(t, x + 6.0f, y + 4.0f, wide - 12.0f, z, f->mono, GW_TEXT);
-            ctl_text(t, x + wide, y + 4.0f, w - wide - 6.0f, c->help, f->small, GW_DIM);
-            y += 23.0f;
+            (void)gw_lines(cv, f->mono, z, x + 6.0f, y + 3.0f, wide - 12.0f, GW_TEXT, 1);
+            (void)gw_lines(cv, f->small, c->help, x + wide, y + 3.0f, w - wide - 6.0f, GW_DIM, 1);
+            y += h;
         }
     }
     return y + 10.0f - y0;
@@ -773,7 +794,7 @@ int ctl_nothing(ctl *t, struct nk_rect r)
     }
     if (state == SBXC_FORBIDDEN) {
         gm_str_puts(&s, "The sweatbox here is for accounts with rating ");
-        gm_str_zpad(&s, t->v->server.min_rating, 1);
+        rating_put(&s, t->v->server.min_rating);
         gm_str_puts(&s, " or higher. An administrator of this network can change yours, or the rating it takes.");
         (void)card(t, r, GW_WARN, "Not for this account", z, NULL, "");
         return 1;

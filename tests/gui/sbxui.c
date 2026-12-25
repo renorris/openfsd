@@ -3,9 +3,13 @@
 
 /* The sweatbox window driven like a person does, without a display (bench.h,
  * desk.h): make sbx-check. With a directory it leaves pictures there. */
+#define _POSIX_C_SOURCE 200809L /* mkdir, getcwd */
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "bench.h"
 #include "desk.h"
@@ -572,6 +576,705 @@ static void test_list(void)
     bn_close();
 }
 
+/* The aircraft selected goes while something is begun for it, and the
+ * connection is lost in the middle of a taxi instruction. */
+static void test_gone(void)
+{
+    int n;
+    bn_text x;
+    uint64_t id;
+    control(1360, 860, 1.0f, 16);
+    bn_click_on("EIN12A");
+    bn_wait(0.5);
+    bn_type("sq 43");
+    CHECK(bn_find("Delete", 1, 0, &x));
+    n = desk_sent();
+    desk_forget(desk_find("EIN12A")->session);
+    bn_wait(1.5);
+    CHECK(tab()->sel == 0);
+    CHECK(bn_sees("No aircraft selected"));
+    CHECK(strcmp(cmd_line(), "sq 43") == 0);      /* what was written is not lost */
+    bn_click(x.r.x + 2.0f, x.r.y + 5.0f);         /* where Delete was, there is nothing */
+    CHECK(desk_sent() == n);
+    bn_type("21");
+    bn_key(NK_KEY_ENTER);
+    CHECK(desk_sent() == n);                      /* not sent for nobody */
+    CHECK(bn_sees("is for an aircraft: select one"));
+    bn_chord(GK_ESC, 0);
+    /* a connection lost while clicking a way */
+    bn_click_on("SAS1Q");
+    bn_wait(0.5);
+    id = tab()->sel;
+    bn_type("taxi k");
+    click_map(-1000, 1650, 0);
+    CHECK(strncmp(cmd_line(), "taxi ", 5) == 0);
+    bn_net(SBW_LOST, "The server does not answer.");
+    bn_wait(3.0);
+    shot("lost");
+    CHECK(bn_sees("Reconnecting"));
+    CHECK(tab()->sel == id && strncmp(cmd_line(), "taxi ", 5) == 0);
+    n = desk_sent();
+    bn_key(NK_KEY_ENTER);
+    bn_click(700, 300);
+    bn_chord(GK_ESC, 0);
+    bn_type("xx");
+    CHECK(desk_sent() == n && strncmp(cmd_line(), "taxi ", 5) == 0 && strstr(cmd_line(), "xx") == NULL);
+    desk_slow = 12; /* the aircraft come a little after the rest */
+    bn_net(SBW_ONLINE, NULL);
+    bn_wait(0.1);
+    CHECK(tab()->sel == id);
+    bn_wait(1.5);
+    CHECK(tab()->sel == id && ctl_sel(tab()) != NULL);
+    CHECK(strncmp(cmd_line(), "taxi ", 5) == 0);
+    CHECK(!bn_sees("Reconnecting"));
+    if (sbw_focused(bn_w) != EDIT_CMD)
+        bn_key(NK_KEY_TAB);
+    bn_key(NK_KEY_ENTER);
+    CHECK(desk_sent() == n + 1 && strncmp(desk_last(), "SAS1Q: taxi ", 12) == 0);
+    /* two clicks where one of the waiting is chosen do not press what comes up below */
+    bn_chord(GK_ESC, 0);
+    bn_chord(GK_ESC, 0);
+    CHECK(tab()->sel == 0);
+    bn_wait(0.5);
+    n = desk_sent();
+    CHECK(bn_find("EIN45P", 1, bn_count("EIN45P") - 1, &x) && x.r.x > 1060.0f);
+    bn_click(x.r.x + 4.0f, x.r.y + 4.0f);
+    bn_click(x.r.x + 4.0f, x.r.y + 4.0f);
+    CHECK(strcmp(tab()->sel_cs, "EIN45P") == 0);
+    CHECK(desk_sent() == n);
+    bn_close();
+}
+
+/* Every way in which there is nothing to steer, and what to do about it. */
+static void test_states(void)
+{
+    int n;
+    control(1000, 640, 1.0f, 0);
+    bn_net(SBW_NO_NET, NULL);
+    bn_frames(3);
+    shot("state-none");
+    bn_close();
+    bn_open(1000, 640, 1.0f, "");
+    bn_net(SBW_CONNECTING, NULL);
+    bn_frames(3);
+    shot("state-connecting");
+    CHECK(bn_sees("Connecting") && still());
+    bn_net(SBW_FAILED, "Wrong password for account 1000001.");
+    bn_frames(3);
+    shot("state-failed");
+    CHECK(bn_sees("Wrong password"));
+    bn_click_on("Try again");
+    CHECK(desk_retries == 1);
+    bn_net(SBW_LOST, "");
+    bn_frames(3);
+    CHECK(bn_sees("Reconnecting"));
+    desk_supported = 0;
+    bn_net(SBW_ONLINE, NULL);
+    bn_frames(5);
+    shot("state-unsupported");
+    CHECK(bn_sees("This server has no sweatbox"));
+    bn_close();
+    bn_open(1000, 640, 1.0f, "");
+    desk_reset();
+    desk_server.enabled = 0;
+    desk_server.may_admin = 0;
+    bn_net(SBW_ONLINE, NULL);
+    bn_frames(5);
+    shot("state-off");
+    CHECK(bn_sees("The sweatbox is off") && !bn_sees("Switch it on"));
+    desk_server.may_admin = 1;
+    desk_tell();
+    bn_frames(5);
+    n = desk_sent();
+    bn_click_on("Switch it on");
+    CHECK(desk_sent() == n + 1 && strcmp(desk_last(), "sweatbox on") == 0);
+    bn_wait(0.5);
+    /* on: there is no session yet; one is opened, and wants an airport first */
+    CHECK(bn_sees("No session is running."));
+    shot("state-first");
+    CHECK(bn_cut_text() == 0);
+    bn_click_on("New session");
+    CHECK(strcmp(desk_last(), "open") == 0);
+    bn_wait(0.5);
+    CHECK(tab()->desk == DESK_AIRPORTS);
+    shot("state-airports");
+    bn_close();
+    bn_open(1000, 640, 1.0f, "");
+    desk_server.may_operate = desk_server.may_admin = 0;
+    bn_net(SBW_ONLINE, NULL);
+    bn_frames(5);
+    shot("state-forbidden");
+    CHECK(bn_sees("Not for this account") && bn_sees("rating I1 (8)"));
+    CHECK(bn_cut_text() == 0);
+    bn_close();
+}
+
+/* No command was refused by the simulation since line number n of the conversation. */
+static void none_refused(int n)
+{
+    const sbxc_line *l[256];
+    size_t k, i;
+    k = sbxc_lines(sbw_box(bn_w), (uint32_t)n, l, 256);
+    for (i = 0; i < k; i++) {
+        CHECK(l[i]->kind != V2_SBX_R_ERROR);
+        if (l[i]->kind == V2_SBX_R_ERROR)
+            printf("refused: %s\n", l[i]->text);
+    }
+}
+
+static void write_in(const char *label, float dy, const char *z)
+{
+    bn_text x;
+    CHECK(bn_find(label, 1, 0, &x));
+    if (!bn_find(label, 1, 0, &x))
+        return;
+    bn_click(x.r.x + 12.0f, x.r.y + dy);
+    bn_key(NK_KEY_TEXT_SELECT_ALL);
+    bn_type(z);
+}
+
+/* New aircraft, one by one and many at once; the real simulation takes every line. */
+static void test_add(void)
+{
+    int n;
+    float x, y;
+    bn_text a, b;
+    control(1360, 860, 1.0f, 0);
+    desk_fly(1.0);
+    bn_wait(0.5);
+    bn_click_on("Add");
+    /* the next free stand */
+    CHECK(bn_find("Add", 1, bn_count("Add") - 1, &a));
+    bn_click(a.r.x + 4.0f, a.r.y + 4.0f);
+    CHECK(strncmp(desk_last(), "add i ", 6) == 0 && strchr(desk_last(), '@') != NULL);
+    bn_wait(0.3);
+    CHECK(desk_nac == 1);
+    n = desk_sent();
+    bn_click(a.r.x + 4.0f, a.r.y + 4.0f); /* and the one after it: not the same one again */
+    bn_wait(0.3);
+    CHECK(desk_sent() == n + 1 && strcmp(desk_line(-1), desk_line(-2)) != 0);
+    CHECK(desk_nac == 2);
+    /* on final: with the form, then on the map; the button is where it was */
+    bn_click_on("On final");
+    CHECK(bn_find("Add", 1, bn_count("Add") - 1, &b) && a.r.y == b.r.y);
+    write_in("Miles out", 24.0f, "6");
+    bn_click(a.r.x + 4.0f, a.r.y + 4.0f);
+    CHECK(strstr(desk_last(), " 10l 6") != NULL);
+    bn_wait(0.3);
+    CHECK(desk_nac == 3);
+    shot("add-final");
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+    sbc_look(tab()->c, desk_at(0, 0), 9.0); /* further out, for a place on the final */
+    bn_frames(2);
+    n = desk_sent();
+    {
+        double px, py;
+        const sbx_surface *r = &desk_apt(1)->s[0];
+        sbv_xy from = sbc_xy(tab()->c, r->pt[r->npt - 1u]), to = sbc_xy(tab()->c, r->pt[0]), p;
+        double len = hypot(from.x - to.x, from.y - to.y), nm = 3.0;
+        p.x = from.x + (from.x - to.x) / len * nm * SBV_FT_PER_NM;
+        p.y = from.y + (from.y - to.y) / len * nm * SBV_FT_PER_NM;
+        sbv_screen(sbc_view(tab()->c), p, &px, &py);
+        x = (float)px;
+        y = (float)py;
+    }
+    CHECK(x > 330.0f && x < 1050.0f && y > 90.0f && y < 590.0f);
+    bn_move(x, y + 5.0f);
+    bn_frames(2);
+    CHECK(bn_sees("miles on final 28R"));
+    shot("add-final-map");
+    bn_click(x, y + 5.0f);
+    CHECK(desk_sent() == n + 1 && strstr(desk_last(), " 28r 3") != NULL);
+    bn_wait(0.3);
+    CHECK(desk_nac == 4);
+    /* inbound from a direction */
+    bn_click_on("Inbound");
+    write_in("From bearing", 24.0f, "200");
+    write_in("Miles out", 24.0f, "9");
+    write_in("Altitude, ft", 24.0f, "3000");
+    bn_click(a.r.x + 4.0f, a.r.y + 4.0f);
+    CHECK(strstr(desk_last(), " -200 9 3000") != NULL);
+    bn_wait(0.3);
+    CHECK(desk_nac == 5);
+    bn_click(700.0f, 180.0f);
+    CHECK(strstr(desk_last(), " -") != NULL && strstr(desk_last(), " 3000") != NULL);
+    bn_wait(0.3);
+    CHECK(desk_nac == 6);
+    shot("add-inbound");
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+    /* a type that does not go with a weight and an engine is not offered */
+    bn_click_on("Heavy");
+    bn_click_on("Piston");
+    CHECK(bn_sees("There is no type of that weight and engine."));
+    bn_click_on("Jet");
+    /* many at once */
+    write_in("Arrivals", 24.0f, "4");
+    write_in("Miles apart", 24.0f, "6");
+    CHECK(bn_click_on("Add arrivals"));
+    CHECK(strncmp(desk_last(), "arrivals 10l 4 6", 16) == 0);
+    bn_wait(0.3);
+    write_in("Departures", 24.0f, "5");
+    CHECK(bn_click_on("Add departures"));
+    CHECK(strncmp(desk_last(), "departures 5", 12) == 0);
+    bn_wait(0.3);
+    none_refused(0);
+    CHECK(desk_nac > 6);
+    shot("add-many");
+    /* all of them away: asked first, and Esc is no */
+    n = desk_sent();
+    bn_click_on("Delete all");
+    CHECK(bn_sees("Delete all aircraft?"));
+    shot("delete-all");
+    bn_chord(GK_ESC, 0);
+    CHECK(desk_sent() == n && !bn_sees("Delete all aircraft?"));
+    bn_click_on("Delete all");
+    bn_wait(0.5);
+    bn_click_on("Delete all");
+    CHECK(strcmp(desk_last(), "delall") == 0);
+    bn_wait(0.3);
+    CHECK(desk_nac == 0);
+    CHECK(bn_sees("No aircraft"));
+    bn_close();
+}
+
+/* ---- files, sessions, settings ---- */
+
+#define TMP "build/sbxui.tmp"
+static const char SCENARIO[] = "{\"format\": \"openfsd scenario\", \"version\": 1, \"title\": \"Two in the pattern\", \"airport\": \"EIZZ\",\n"
+                               " \"briefing\": \"Both ask for taxi at once.\\nThe second one reads back the wrong runway: it is to be caught.\",\n"
+                               " \"aircraft\": []}\n";
+
+static int put_file(const char *path, const char *z, size_t n)
+{
+    FILE *f = fopen(path, "wb");
+    int ok = f != NULL && fwrite(z, 1, n, f) == n;
+    if (f != NULL && fclose(f) != 0)
+        ok = 0;
+    CHECK(ok);
+    return ok;
+}
+
+static void here(const char *leaf, char *out, size_t cap)
+{
+    char d[700] = "";
+    CHECK(getcwd(d, sizeof d) != NULL);
+    snprintf(out, cap, "%s/%s/%s", d, TMP, leaf);
+}
+
+/* The button in the session's bar; the chip before the command line has the same word on it. */
+static void open_desk(void)
+{
+    bn_text x;
+    CHECK(bn_find("Session", 1, 0, &x) && x.r.y < 80.0f);
+    bn_click(x.r.x + 3.0f, x.r.y + 5.0f);
+    CHECK(tab()->desk != DESK_SHUT);
+}
+
+static int file_there(const char *name)
+{
+    int i;
+    for (i = 0; i < desk_files; i++)
+        if (strcmp(desk_file[i].name, name) == 0)
+            return 1;
+    return 0;
+}
+
+static void test_files(void)
+{
+    char path[900];
+    buf b;
+    int n;
+    (void)mkdir(TMP, 0755);
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbx_airport_write(desk_apt(0), &b) == 0);
+    here("EIZX new.airport.json", path, sizeof path);
+    (void)put_file(path, (const char *)b.p, b.len);
+    buf_free(&b);
+    here("two.scenario.json", path, sizeof path);
+    (void)put_file(path, SCENARIO, sizeof SCENARIO - 1u);
+    here("readme.json", path, sizeof path);
+    (void)put_file(path, "{}", 2);
+
+    control(1360, 860, 1.0f, 16);
+    open_desk();
+    shot("desk-sessions");
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+    CHECK(bn_sees("Ground practice"));
+    bn_click_on("Airports");
+    shot("desk-airports");
+    CHECK(bn_sees("in use") && bn_cut_text() == 0 && bn_crossed() == 0);
+    /* from a file: chosen, sent and used in one step */
+    CHECK(bn_click_on("From a file\xe2\x80\xa6"));
+    CHECK(bn_sees("Use an airport from a file"));
+    here("EIZX new.airport.json", path, sizeof path);
+    bn_type(path);
+    bn_wait(0.3);
+    shot("file-open");
+    CHECK(bn_cut_text() == 0);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    CHECK(file_there("EIZX new"));
+    CHECK(strcmp(desk_line(-2), "(put) airport EIZX new") == 0);
+    CHECK(strcmp(desk_line(-1), "airport EIZX new") == 0);
+    CHECK(strcmp(tab()->s->airport, "EIZX new") == 0);
+    /* the same again: it asks; "Keep both" gives it another name */
+    if (tab()->desk == DESK_SHUT)
+        open_desk();
+    bn_click_on("Airports");
+    bn_click_on("From a file\xe2\x80\xa6");
+    bn_type(path);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    CHECK(bn_sees("Replace it?"));
+    shot("file-replace");
+    bn_click_on("Keep both");
+    bn_wait(0.5);
+    CHECK(file_there("EIZX new 2") && strcmp(desk_last(), "airport EIZX new 2") == 0);
+    /* another operator's file cannot be replaced */
+    here("EICK.airport.json", path, sizeof path);
+    buf_init(&b, SBX_FILE_MAX);
+    CHECK(sbx_airport_write(desk_apt(0), &b) == 0);
+    (void)put_file(path, (const char *)b.p, b.len);
+    buf_free(&b);
+    if (tab()->desk == DESK_SHUT)
+        open_desk();
+    bn_click_on("Airports");
+    bn_click_on("From a file\xe2\x80\xa6");
+    bn_type(path);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.5);
+    CHECK(bn_sees("Keep both?") && !bn_sees("Replace"));
+    n = desk_sent();
+    bn_chord(GK_ESC, 0);
+    CHECK(desk_sent() == n);
+    /* a file that is something else is not sent */
+    bn_click_on("From a file\xe2\x80\xa6");
+    here("two.scenario.json", path, sizeof path);
+    bn_type(path);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.3);
+    CHECK(desk_sent() == n && bn_sees("That file is not an airport."));
+    /* a scenario; what its author wrote for the instructor is shown */
+    bn_click_on("Scenarios");
+    shot("desk-scenarios");
+    bn_click_on("From a file\xe2\x80\xa6");
+    bn_type(path);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.8);
+    CHECK(strcmp(desk_line(-2), "scenario two") == 0 || strcmp(desk_line(-1), "scenario two") == 0);
+    if (tab()->desk != DESK_SHUT)
+        bn_click_on("Back to the map");
+    bn_wait(0.3);
+    CHECK(bn_sees("Two in the pattern") && bn_sees("Both ask for taxi at once."));
+    shot("briefing");
+    CHECK(bn_cut_text() == 0);
+    {
+        bn_text x;
+        CHECK(bn_find("Two in the pattern", 1, 0, &x));
+        bn_click(ctl_briefing_at(tab(), nk_rect(320, 84, 740, 519)).x + 430.0f - 20.0f, x.r.y + 6.0f);
+        CHECK(!bn_sees("Both ask for taxi at once."));
+        bn_click_on("Briefing"); /* and again when it is wanted */
+        CHECK(bn_sees("Both ask for taxi at once."));
+        bn_click_on("Briefing");
+    }
+    /* deleting asks, and names the file */
+    open_desk();
+    bn_click_on("Scenarios");
+    n = desk_files;
+    bn_click_on("Delete");
+    CHECK(bn_sees("Delete the file?") && bn_sees("two is deleted on the server"));
+    bn_wait(0.5);
+    bn_click_on("Delete");
+    bn_wait(0.3);
+    CHECK(desk_files == n - 1 && !file_there("two"));
+    /* a session is saved under a name, and there it is */
+    bn_click_on("Saved");
+    write_in("Name for this session", 6.0f, "exam 4");
+    shot("desk-saved");
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+    bn_key(NK_KEY_ENTER);
+    bn_wait(0.3);
+    CHECK(strcmp(desk_last(), "save exam 4") == 0 && bn_sees("exam 4"));
+    bn_click_on("Settings");
+    shot("desk-settings");
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+    bn_click_on("Commands");
+    shot("desk-commands");
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+    CHECK(!bn_sees("unpause") || bn_sees("un")); /* names come from the table */
+    CHECK(bn_click_on("taxi PATH [hs POINTS]"));
+    CHECK(strcmp(cmd_line(), "taxi ") == 0);
+    bn_chord(GK_ESC, 0);
+    bn_close();
+}
+
+/* What the settings page changes, each with the command it shows. */
+static void test_settings(void)
+{
+    bn_text x;
+    control(1360, 860, 1.0f, 6);
+    open_desk();
+    bn_click_on("Settings");
+    CHECK(bn_find("Keep apart on the ground", 1, 0, &x));
+    bn_click(x.r.x - 100.0f, x.r.y + 10.0f);
+    CHECK(strcmp(desk_last(), "spacing off") == 0);
+    bn_wait(0.3);
+    bn_click(x.r.x - 100.0f, x.r.y + 10.0f);
+    CHECK(strcmp(desk_last(), "spacing on") == 0);
+    write_in("199.998", 6.0f, "123.450");
+    bn_key(NK_KEY_ENTER);
+    CHECK(strcmp(desk_last(), "freq 123.450") == 0);
+    write_in("EIDW_I_GND", 6.0f, "eick_i_twr");
+    CHECK(bn_click_on("Let steer"));
+    CHECK(strcmp(desk_last(), "allow eick_i_twr") == 0);
+    /* leaving and closing */
+    bn_click_on("Sessions");
+    bn_click_on("Close");
+    CHECK(bn_sees("Close the session?"));
+    bn_wait(0.5);
+    bn_click_on("Close it");
+    bn_wait(0.5);
+    CHECK(strcmp(desk_last(), "close") == 0);
+    CHECK(tab()->s == NULL && bn_sees("Ground practice"));
+    shot("desk-none");
+    bn_click_on("Join");
+    CHECK(strcmp(desk_last(), "join 2") == 0);
+    bn_wait(0.5);
+    CHECK(tab()->s != NULL && tab()->desk == DESK_SHUT);
+    shot("joined-others");
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+    bn_close();
+}
+
+/* ---- every state, at every size and scale ---- */
+
+static void st_plain(void) {}
+static void pick(const char *cs) { ctl_select(tab(), desk_find(cs)->session, 1); }
+static void st_holding(void) { pick("EIN12A"); }
+static void st_downwind(void) { pick("EIABC"); }
+static void st_flying(void) { pick("EIXYZ"); }
+static void st_taxi(void)
+{
+    pick("SAS1Q");
+    bn_wait(0.6);
+    bn_type("taxi k a");
+}
+static void st_add(void) { bn_click_on("Add"); }
+static void st_add_in(void)
+{
+    bn_click_on("Add");
+    bn_click_on("Inbound");
+}
+static void desk_page(int page)
+{
+    tab()->desk = page;
+    bn_frames(3);
+}
+static void st_sessions(void) { desk_page(DESK_SESSIONS); }
+static void st_airports(void) { desk_page(DESK_AIRPORTS); }
+static void st_scenarios(void) { desk_page(DESK_SCENARIOS); }
+static void st_saved(void) { desk_page(DESK_SAVED); }
+static void st_settings(void) { desk_page(DESK_SETTINGS); }
+static void st_commands(void) { desk_page(DESK_COMMANDS); }
+static void st_help(void) { bn_chord(GK_F1, 0); }
+static void st_offers(void) { bn_type("c"); }
+static void st_error(void)
+{
+    pick("EIN12A");
+    desk_refuse("cto", "No, the runway is not clear: EIN45P is lined up on it, and KLM93B is on a final of two miles behind it.");
+    bn_type("cto 270");
+    bn_key(NK_KEY_ENTER);
+}
+static void st_question(void)
+{
+    bn_click_on("Add");
+    bn_click_on("Delete all");
+}
+static void st_file(void)
+{
+    desk_page(DESK_AIRPORTS);
+    bn_click_on("From a file\xe2\x80\xa6");
+}
+static void st_lost(void) { bn_net(SBW_LOST, "The server does not answer."); }
+
+static void test_sizes(void)
+{
+    static const struct {
+        int w, h;
+        float s;
+    } size[] = {{900, 560, 1.0f}, {900, 560, 2.0f}, {1000, 620, 1.5f}, {1360, 860, 1.0f}, {1920, 1080, 1.0f}};
+    static const struct {
+        const char *name;
+        void (*go)(void);
+    } state[] = {{"plain", st_plain},       {"holding", st_holding},   {"downwind", st_downwind},   {"flying", st_flying}, {"taxi", st_taxi},
+                 {"add", st_add},           {"add-in", st_add_in},     {"sessions", st_sessions},   {"airports", st_airports},
+                 {"scenarios", st_scenarios}, {"saved", st_saved},     {"settings", st_settings},   {"commands", st_commands},
+                 {"help", st_help},         {"offers", st_offers},     {"error", st_error},         {"question", st_question},
+                 {"file", st_file},         {"lost", st_lost}};
+    char z[80];
+    size_t i, k;
+    for (i = 0; i < sizeof size / sizeof size[0]; i++)
+        for (k = 0; k < sizeof state / sizeof state[0]; k++) {
+            int fails = bn_fails;
+            control(size[i].w, size[i].h, size[i].s, 24);
+            desk_session[0].paused = 1;
+            desk_tell();
+            bn_wait(0.3);
+            state[k].go();
+            bn_move(-10.0f, -10.0f);
+            bn_wait(0.8);
+            snprintf(z, sizeof z, "%dx%d@%g-%s", size[i].w, size[i].h, (double)size[i].s, state[k].name);
+            shot(z);
+            CHECK(bn_cut_text() == 0);
+            CHECK(bn_crossed() == 0);
+            if (state[k].go != st_offers && state[k].go != st_taxi && state[k].go != st_file && state[k].go != st_error)
+                CHECK(still()); /* the others have a cursor that blinks, or a message that goes */
+            if (bn_fails > fails)
+                printf("  in %s\n", z);
+            bn_close();
+        }
+}
+
+/* Names as long as they can be, everywhere. */
+static void test_long(void)
+{
+    static const char WIDE[] = "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"
+                               "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW";
+    int i, page;
+    control(900, 560, 1.0f, 16);
+    gw_copy(desk_session[0].name, sizeof desk_session[0].name, WIDE);
+    gw_copy(desk_session[0].airport, sizeof desk_session[0].airport, WIDE);
+    gw_copy(desk_session[0].operators, sizeof desk_session[0].operators, WIDE);
+    desk_session[0].elapsed_s = 359999;
+    desk_session[0].arrivals = desk_session[0].departures = 9999;
+    for (i = 0; i < desk_nac; i++) {
+        v2_sbx_aircraft *a = &desk_ac[i];
+        gw_copy(a->callsign, sizeof a->callsign, WIDE);
+        a->callsign[8] = (char)('A' + i / 26);
+        a->callsign[9] = (char)('A' + i % 26);
+        gw_copy(a->type, sizeof a->type, WIDE);
+        gw_copy(a->status, sizeof a->status, WIDE);
+        gw_copy(a->todo, sizeof a->todo, WIDE);
+        gw_copy(a->route, sizeof a->route, WIDE);
+        gw_copy(a->remarks, sizeof a->remarks, WIDE);
+        gw_copy(a->dep, sizeof a->dep, WIDE);
+        gw_copy(a->arr, sizeof a->arr, WIDE);
+        a->alt_ft = 60000;
+        a->gs_kt = 999;
+    }
+    for (i = 0; i < desk_files; i++) {
+        gw_copy(desk_file[i].name, sizeof desk_file[i].name, WIDE);
+        desk_file[i].name[0] = (char)('A' + i);
+        gw_copy(desk_file[i].owner, sizeof desk_file[i].owner, WIDE);
+    }
+    desk_say(V2_SBX_R_REPORT, desk_ac[3].session, WIDE);
+    desk_tell();
+    bn_wait(0.5);
+    shot("long");
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+    for (i = 0; i < 4; i++) {
+        ctl_select(tab(), desk_ac[i * 4].session, 1);
+        bn_wait(0.4);
+        CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+        if (i == 1)
+            shot("long-one");
+    }
+    for (page = DESK_SESSIONS; page <= DESK_COMMANDS; page++) {
+        desk_page(page);
+        CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+        if (page == DESK_AIRPORTS)
+            shot("long-files");
+    }
+    bn_close();
+}
+
+/* As many aircraft as there can be, and a window made small while it is used. */
+static void test_many(void)
+{
+    clock_t from;
+    double ms;
+    int i, w;
+    control(1360, 860, 1.0f, DESK_AC);
+    CHECK(tab()->list.n == DESK_AC && tab()->npose == DESK_AC);
+    shot("many");
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+    from = clock();
+    for (i = 0; i < 60; i++) {
+        if (i % 20 == 0)
+            desk_tell();
+        bn_frames(1);
+    }
+    ms = 1000.0 * (double)(clock() - from) / CLOCKS_PER_SEC / 60.0;
+    printf("500 aircraft: %.2f ms of processor time a frame\n", ms);
+    CHECK(ms < 60.0); /* with room for checked builds; 16 ms is what a frame has */
+    bn_click_on("All");
+    bn_wait(0.6);
+    shot("many-all");
+    ctl_select(tab(), desk_ac[437].session, 1); /* far down the list: it is brought into view */
+    bn_wait(0.5);
+    CHECK(bn_count(desk_ac[437].callsign) >= 2);
+    for (w = 1360; w >= 300; w -= 53) { /* smaller than the window lets itself be made */
+        bn_resize(w, w * 5 / 8);
+        CHECK(tab()->sel == desk_ac[437].session);
+    }
+    shot("tiny");
+    bn_resize(1360, 860);
+    CHECK(bn_cut_text() == 0 && bn_crossed() == 0);
+    bn_close();
+}
+
+/* Four frames a second, and somebody who does not wait for them. */
+static void test_slow(void)
+{
+    int n;
+    bn_text x, y, z;
+    control(1360, 860, 1.0f, 16);
+    bn_frame_s(0.25);
+    bn_wait(1.0);
+    n = desk_sent();
+    CHECK(bn_find("EIN12A", 1, bn_count("EIN12A") - 1, &x)); /* of those that wait */
+    bn_rush(1);
+    bn_click(x.r.x + 5.0f, x.r.y + 5.0f);
+    bn_type("sq 4321");
+    bn_key(NK_KEY_ENTER);
+    bn_type("say short of the runway");
+    bn_key(NK_KEY_ENTER);
+    bn_chord('P', GK_MOD_CMD);
+    bn_type("hold");
+    bn_key(NK_KEY_BACKSPACE);
+    bn_rush(0);
+    CHECK(desk_sent() == n + 3);
+    CHECK(strcmp(desk_line(n), "EIN12A: sq 4321") == 0);
+    CHECK(strcmp(desk_line(n + 1), "EIN12A: say short of the runway") == 0);
+    CHECK(strcmp(desk_line(n + 2), "p") == 0);
+    CHECK(strcmp(cmd_line(), "hol") == 0);
+    bn_chord(GK_ESC, 0);
+    bn_chord(GK_ESC, 0);
+    if (tab()->sel == 0)
+        bn_click_on("EIN12A");
+    /* a button that begins a line, and the rest of it typed at once */
+    bn_wait(1.0);
+    CHECK(bn_find("Taxi another way\xe2\x80\xa6", 1, 0, &y));
+    bn_rush(1);
+    bn_click(y.r.x + 3.0f, y.r.y + 5.0f);
+    bn_type("k a g hs 1");
+    bn_rush(0);
+    CHECK(strcmp(cmd_line(), "taxi k a g hs 1") == 0);
+    bn_chord(GK_ESC, 0);
+    bn_chord(GK_ESC, 0);
+    CHECK(cmd_line()[0] == '\0');
+    /* two buttons one after the other, faster than a frame */
+    bn_wait(1.0);
+    n = desk_sent();
+    CHECK(bn_find("Line up", 1, 0, &y) && bn_find("Ident", 1, 0, &z));
+    bn_rush(1);
+    bn_click(y.r.x + 3.0f, y.r.y + 5.0f);
+    bn_click(z.r.x + 3.0f, z.r.y + 5.0f);
+    bn_rush(0);
+    CHECK(desk_sent() == n + 2 && strcmp(desk_line(n), "EIN12A: pos") == 0 && strcmp(desk_line(n + 1), "EIN12A: id") == 0);
+    bn_close();
+}
+
 static void nothing(void *ud, int a) { *(int *)ud = a; }
 
 /* A question with a long text: the buttons are always in view. */
@@ -638,6 +1341,15 @@ int main(int argc, char **argv)
     test_errors();
     test_keys();
     test_list();
+    test_gone();
+    test_states();
+    test_add();
+    test_files();
+    test_settings();
+    test_long();
+    test_many();
+    test_slow();
+    test_sizes();
     test_question();
     airport_tab(shots);
     printf("sbxui: %d checks, %d failures\n", bn_checks, bn_fails);

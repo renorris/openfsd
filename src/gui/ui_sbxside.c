@@ -270,16 +270,23 @@ void ctl_runway_ends(const sbx_apt *a, char names[][SBX_NAME_MAX + 1], int cap, 
 }
 
 /* A row of choices, one of them on: 1 when another was taken. */
-static int choices(ctl *t, float x, float y, float w, const char *const *name, int n, int *sel)
+/* snug: each as wide as its word wants, for little room. */
+static int pick_one(ctl *t, float x, float y, float w, const char *const *name, int n, int *sel, int snug)
 {
     struct nk_context *ctx = t->f->ctx;
     int i, hit = 0;
-    float each = (w - 3.0f * (float)(n - 1)) / (float)n;
+    const struct nk_user_font *f = t->f->f->small;
+    float each = (w - 3.0f * (float)(n - 1)) / (float)n, spare = w - 3.0f * (float)(n - 1);
+    for (i = 0; i < n && snug; i++)
+        spare -= gw_text_w(f, name[i]);
     for (i = 0; i < n; i++) {
         struct nk_style_button b = ctx->style.button;
-        struct nk_rect r = nk_rect(x + (each + 3.0f) * (float)i, y, each, 25.0f);
-        const struct nk_user_font *f = t->f->f->small;
         float tw = gw_text_w(f, name[i]);
+        struct nk_rect r;
+        if (snug)
+            each = tw + spare / (float)n;
+        r = nk_rect(x, y, each, 25.0f);
+        x += each + 3.0f;
         b.normal = nk_style_item_color(i == *sel ? GW_ACCENT_DIM : GW_FIELD);
         b.hover = b.active = nk_style_item_color(i == *sel ? GW_ACCENT_DIM : GW_HOVER);
         b.border = 1.0f;
@@ -293,6 +300,11 @@ static int choices(ctl *t, float x, float y, float w, const char *const *name, i
         ctl_text(t, r.x + (tw + 6.0f < each ? (each - tw) / 2.0f : 3.0f), y + 6.0f, each - 5.0f, name[i], f, i == *sel ? GW_TEXT : GW_DIM);
     }
     return hit;
+}
+
+static int choices(ctl *t, float x, float y, float w, const char *const *name, int n, int *sel)
+{
+    return pick_one(t, x, y, w, name, n, sel, 0);
 }
 
 /* All runway ends, six in a row: the height it takes. */
@@ -695,7 +707,7 @@ void ctl_side(ctl *t, struct nk_rect r)
         }
         y = r.y + r.h - foot;
         nk_stroke_line(cv, r.x + 1.0f, y, r.x + r.w, y, 1.0f, GW_LINE);
-        if (ctl_button(t, nk_rect(x, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), "Scenario", "", SCT_ASK | (t->can ? 0 : LOOK_OFF)))
+        if (ctl_button(t, nk_rect(x, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), "Scenario", "", LOOK_ASK | (t->can ? 0 : LOOK_OFF)))
             t->desk = DESK_SCENARIOS;
         if (ctl_button(t, nk_rect(x + (w + 6.0f) / 2.0f, y + 7.0f, (w - 6.0f) / 2.0f, 27.0f), "Delete all", "delall",
                        LOOK_DANGER | (t->can && t->v->nac + t->s->waiting > 0 ? 0 : LOOK_OFF))) {
@@ -732,8 +744,9 @@ void ctl_side(ctl *t, struct nk_rect r)
             const v2_sbx_aircraft *q = &t->v->ac[i];
             if (sct_waits(q) != 2)
                 continue;
-            if (ctl_button(t, nk_rect(x, y, w, 26.0f), q->callsign, "", SCT_PLAIN))
+            if (ctl_button(t, nk_rect(x, y, w, 26.0f), "", "", SCT_PLAIN))
                 ctl_select(t, q->session, 1);
+            ctl_text(t, x + 10.0f, y + 5.0f, 82.0f, q->callsign, f->ui, GW_TEXT);
             ctl_text(t, x + 96.0f, y + 6.0f, w - 104.0f, q->status, f->small, GW_WARN);
             y += 29.0f;
         }
@@ -779,7 +792,8 @@ void ctl_log(ctl *t, struct nk_rect r)
     float inner = r.w - ctx->style.window.scrollbar_size.x - 2.0f, text_x = 128.0f, total = 6.0f, y, width;
     struct nk_vec2 o;
     nk_fill_rect(cv, r, 0.0f, GW_BG);
-    if (choices(t, r.x + 8.0f, r.y + 3.0f, r.w - 100.0f < 330.0f ? r.w - 100.0f : 330.0f, names, LOG_FILTERS, &t->log))
+    if (pick_one(t, r.x + 8.0f, r.y + 3.0f, r.w - 98.0f < 330.0f ? r.w - 98.0f < 190.0f ? 190.0f : r.w - 98.0f : 330.0f, names, LOG_FILTERS,
+                 &t->log, r.w < 430.0f))
         t->log_follow = 1;
     for (i = 0; i < n; i++) {
         size_t k = (size_t)(l[i]->seq % SBXC_LINES);
