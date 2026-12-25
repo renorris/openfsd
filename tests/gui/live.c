@@ -199,9 +199,7 @@ int main(int argc, char **argv)
     bn_wait(0.5);
     shot("selected");
     CHECK(bn_click_on("Taxi\xe2\x80\xa6"));
-    at.lat = 53.42024; /* runway 28L, at its beginning */
-    at.lon = -6.24986;
-    click_at(at);
+    CHECK(bn_click_on("28L")); /* its number on the map */
     CHECK(strcmp(tab()->line, "taxi f b b7 28l") == 0);
     /* or a way of one's own, as in the manual: the taxiway first */
     bn_chord(GK_ESC, 0);
@@ -212,7 +210,7 @@ int main(int argc, char **argv)
     at.lat = 53.42220; /* on B4 */
     at.lon = -6.27018;
     click_at(at);
-    at.lat = 53.42024;
+    at.lat = 53.42024; /* runway 28L, at its beginning */
     at.lon = -6.24986;
     click_at(at);
     CHECK(strcmp(tab()->line, "taxi f b4 28l") == 0);

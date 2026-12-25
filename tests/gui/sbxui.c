@@ -529,9 +529,58 @@ static void test_keys(void)
     CHECK(tab()->sel != 0 && sct_waits(ctl_sel(tab())) == 2);
     bn_chord('T', GK_MOD_CMD);
     CHECK(strcmp(cmd_line(), "taxi ") == 0);
+    CHECK(bn_count("taxiway") == 0); /* the way is clicked on the map: no list hangs over it */
+    bn_key(NK_KEY_TAB);
+    CHECK(strcmp(cmd_line(), "taxi ") == 0 && bn_count("taxiway") > 3); /* unless it is asked for */
+    bn_chord(GK_ESC, 0);
+    CHECK(strcmp(cmd_line(), "taxi ") == 0 && bn_count("taxiway") == 0);
     bn_type("a");
     CHECK(strcmp(cmd_line(), "taxi a") == 0);
+    CHECK(bn_count("taxiway") > 1);  /* or something is typed */
     bn_close();
+}
+
+/* A click on a runway's number is a click on that end of it, wherever the number found room. */
+static void test_signs(void)
+{
+    static const char *const no[] = {"10L", "28R", "10R", "28L", "19", "01"};
+    static const int size[][2] = {{1360, 860}, {1000, 620}, {900, 560}};
+    size_t k, i;
+    for (k = 0; k < sizeof size / sizeof size[0]; k++) {
+        int seen = 0;
+        control(size[k][0], size[k][1], 1.0f, 16);
+        ctl_select(tab(), desk_find("RYR4CX")->session, 1);
+        bn_wait(0.5);
+        for (i = 0; i < sizeof no / sizeof no[0]; i++) {
+            const sbv_view *v = sbc_view(tab()->c);
+            char want[8];
+            size_t n, w;
+            bn_text x;
+            int nth;
+            for (nth = 0; bn_find(no[i], 1, nth, &x); nth++)
+                if (x.r.x > (float)v->x && x.r.x + x.r.w < (float)(v->x + v->w) && x.r.y > (float)v->y && x.r.y + x.r.h < (float)(v->y + v->h))
+                    break;
+            if (!bn_find(no[i], 1, nth, &x))
+                continue; /* no room for it in this window */
+            seen++;
+            bn_chord('T', GK_MOD_CMD);
+            bn_click(x.r.x + x.r.w / 2.0f, x.r.y + x.r.h / 2.0f);
+            for (w = 0; no[i][w] != '\0'; w++)
+                want[w] = (char)(no[i][w] >= 'A' ? no[i][w] - 'A' + 'a' : no[i][w]);
+            want[w] = '\0';
+            n = strlen(cmd_line());
+            CHECK(n > w && strcmp(cmd_line() + n - w, want) == 0);
+            if (n <= w || strcmp(cmd_line() + n - w, want) != 0)
+                printf("number %s in %d x %d at %.0f,%.0f (map %.0f,%.0f %.0f x %.0f): %s\n", no[i], size[k][0], size[k][1],
+                       (double)x.r.x, (double)x.r.y, (double)v->x, (double)v->y, (double)v->w, (double)v->h, cmd_line());
+            bn_chord(GK_ESC, 0);
+            bn_chord(GK_ESC, 0);
+            ctl_select(tab(), desk_find("RYR4CX")->session, 1);
+            bn_wait(0.5);
+        }
+        CHECK(seen >= 5);
+        bn_close();
+    }
 }
 
 /* Rows come, go and are sorted while the mouse is over the list. */
@@ -1870,6 +1919,7 @@ int main(int argc, char **argv)
     test_numbers();
     test_errors();
     test_keys();
+    test_signs();
     test_list();
     test_gone();
     test_states();

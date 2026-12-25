@@ -1614,6 +1614,35 @@ static void draw_airport(sbc *c)
 
 /* ---- what is under the mouse ---------------------------------------------------------- */
 
+/* A runway's number is a sign for that end of it, and covers what is under it. */
+static int pick_number(const sbc *c, float x, float y, sbc_hit *out)
+{
+    const sbv_label *l = c->lab.v;
+    size_t i;
+    for (i = c->num_at; i < c->num_at + c->num_n && i < c->lab.n; i++) {
+        uint64_t key = l[i].key & ~OWN;
+        size_t at = (size_t)(key >> 8 & 0xFFFFFFFFu);
+        const surf *s;
+        float dx, dy;
+        int e = (int)(key & 1u);
+        if (key >> 40 != 1u || l[i].nplace == 0 || l[i].slot < 0 || at >= c->s.n)
+            continue; /* the airport's name, or not there */
+        dx = x - l[i].place[l[i].slot].x;
+        dy = y - l[i].place[l[i].slot].y;
+        if (dx < 0.0f || dy < 0.0f || dx > l[i].w || dy > l[i].h)
+            continue;
+        s = &SURF(c)[at];
+        out->on = SBC_ON_RUNWAY;
+        out->surface = (int)at;
+        out->point = e ? (int)s->n - 1 : 0;
+        out->seg = e ? (int)s->n - 2 : 0;
+        out->t = e ? 1.0 : 0.0;
+        out->at = PT(c)[s->first + (size_t)out->point];
+        return 1;
+    }
+    return 0;
+}
+
 int sbc_pick(const sbc *c, float x, float y, double within, unsigned what, sbc_hit *out)
 {
     sbv_xy at = sbv_world(&c->v, (double)x, (double)y);
@@ -1622,6 +1651,8 @@ int sbc_pick(const sbc *c, float x, float y, double within, unsigned what, sbc_h
     int pass;
     memset(out, 0, sizeof *out);
     out->surface = out->point = out->seg = -1;
+    if (what & SBC_ON_RUNWAY && pick_number(c, x, y, out))
+        return 1;
     for (pass = 0; pass < 2 && best == HUGE_VAL; pass++) /* stands and holds; if none, lines */
         for (i = 0; i < c->s.n; i++) {
             const surf *s = &SURF(c)[i];

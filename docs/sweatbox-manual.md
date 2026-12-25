@@ -81,7 +81,7 @@ You can also choose the way yourself: click taxiways one after the other, and th
 
 ![Drawing the way to the runway: it is blue, and shows where the aircraft will stop](images/sweatbox/taxi.png)
 
-EIN123 taxies by itself and stops before the runway. It never enters a departure runway without being told. After a minute or two
+EIN123 taxies by itself and stops before the runway. It never enters a departure runway without being told. After about two minutes
 it turns amber: *Holding short of 28L*.
 
 *Too slow for you?* **+1 min** moves everything a minute on.
