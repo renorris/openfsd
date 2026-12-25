@@ -667,6 +667,23 @@ static void test_pattern(void)
     sbx_sim_free(s);
 }
 
+/* A slip in an airport's file: a point ten degrees away. */
+static void test_far_point(void)
+{
+    static const char far_away[] = "icao=XFAR\nfield elevation=100\n[RUNWAY 9/27]\n53.0 -6.0\n53.0 -5.97\n"
+                                   "[TAXIWAY Z]\n53.002 -5.97\n53.002 -6.0\n63.002 -6.0\n[PARKING 1]\n53.0025 -5.98\n";
+    sbx_sim *s;
+    sbx_apt a;
+    uint32_t id;
+    T_CASE("a point far away");
+    T_EQ_INT(sbx_apt_read(slice_cstr(far_away), &a, NULL), 0);
+    s = play_start_on(&a, 3);
+    id = play_add(s, "v s p @1 C172");
+    NO(id, "taxi z", "Too far to taxi.");
+    sbx_sim_free(s);
+    sbx_apt_free(&a);
+}
+
 /* The answer to a command already says what it does now, before the next step. */
 static void test_right_away(void)
 {
@@ -1055,6 +1072,7 @@ void suite_sbx_obey(void)
     test_landing();
     test_lahso();
     test_right_away();
+    test_far_point();
     test_others();
     test_none_forgotten();
     test_docs();

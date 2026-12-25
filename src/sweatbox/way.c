@@ -1219,6 +1219,8 @@ static void place_holds(const net *g, way *w, const words *k, const sbx_type *t)
     }
 }
 
+#define WAY_MAX_FT (100.0 * NM_FT) /* further: a point of the airport's file is wrong */
+
 /* ---- the whole --------------------------------------------------------------------- */
 
 way *way_keep(way *w)
@@ -1793,6 +1795,10 @@ way *way_plan(const net *g, const wayreq *r, char *err, size_t cap)
         rc = plan_exit(g, w, &m, t, err, cap);
     } else
         rc = plan_taxi(g, w, &m, t, err, cap);
+    if (rc == 0 && w->len > WAY_MAX_FT) {
+        snprintf(err, cap, "Too far to taxi.");
+        rc = -1;
+    }
     if (rc != 0) {
         way_drop(w);
         return NULL;
