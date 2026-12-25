@@ -4,7 +4,17 @@
 /* Runs the sample client with its adapter through the launcher, once per
  * case, and checks the exit code, status.json, the logs and what the client
  * wrote down. Everything it uses is beside it (tests/build.sh). Exit code 0:
- * all passed. */
+ * all passed.
+ *
+ *   run.exe                     all of that
+ *   run.exe COUNT               one client that ends, that many times
+ *   run.exe sweatbox            the sweatbox's window alone, with the stand-in library
+ *   run.exe server OPENFSD.EXE FILES
+ *                               the window with the real library (in adapter-real/) and a server that
+ *                               this starts on 127.0.0.1 and ends again; FILES has EIDW.apt and EIDW.air
+ *
+ * The sweatbox's window needs a desktop. Its pictures are in state/, beside
+ * what the client wrote down. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -74,6 +84,10 @@ static void no_text(const char *text, const char *part, const char *where)
     check(strstr(text, part) == NULL, what);
 }
 
+/* What the launcher is given; the server's case changes it. */
+static const char *adapter_dir = "adapter", *join = "openfsd://127.0.0.1:1#key", *cid = "1000001";
+static DWORD patience = 40000;
+
 static HANDLE begin(const char *client, const char *mode, const char *password, const char *more, const char *name)
 {
     char cmd[4096], path[2 * MAX_PATH];
@@ -87,10 +101,10 @@ static HANDLE begin(const char *client, const char *mode, const char *password, 
     (void)snprintf(path, sizeof path, "%s\\state\\%s", dir, name);
     CreateDirectoryA(path, NULL);
     (void)snprintf(cmd, sizeof cmd,
-                   "\"%s\\adapter\\openfsd-sample.exe\" --headless --no-dialogs --join openfsd://127.0.0.1:1#key --cid 1000001 "
+                   "\"%s\\%s\\openfsd-sample.exe\" --headless --no-dialogs --join %s --cid %s "
                    "--name \"Test Pilot\" --network \"Test\tNetwork\" --p2p off --state \"%s\" --client \"%s\\%s\" --password-stdin "
                    "%s-- --mode %s --out \"%s\\client.txt\"",
-                   dir, path, dir, client, more, mode, path);
+                   dir, adapter_dir, join, cid, path, dir, client, more, mode, path);
     memset(&sa, 0, sizeof sa);
     sa.nLength = sizeof sa;
     sa.bInheritHandle = TRUE;
@@ -118,7 +132,7 @@ static DWORD finish(HANDLE p, const char *name)
 {
     char path[2 * MAX_PATH];
     DWORD code = 999;
-    if (WaitForSingleObject(p, 40000) != WAIT_OBJECT_0) {
+    if (WaitForSingleObject(p, patience) != WAIT_OBJECT_0) {
         check(0, "did not end");
         TerminateProcess(p, 998);
         WaitForSingleObject(p, 5000);
@@ -691,13 +705,124 @@ static void refused(const char *name, const char *client, const char *mode, DWOR
     want_text(status_text, reason, "status.json");
 }
 
+/* ---- the sweatbox's window ----------------------------------------------- */
+
+/* What the user at the window found (sample/drive.cpp): every line that begins with "sbx.". */
+static void window_case(const char *name, const char *mode, const char *password, DWORD code, int least)
+{
+    char line[1200];
+    const char *p, *end;
+    int n = 0;
+    patience = 240000;
+    run_case(name, "client", mode, password, code);
+    patience = 40000;
+    for (p = out_text; *p != '\0'; p = *end != '\0' ? end + 1 : end) {
+        const char *eq;
+        end = p + strcspn(p, "\n");
+        if (strncmp(p, "sbx.", 4) != 0 || (eq = strchr(p, '=')) == NULL || eq > end)
+            continue;
+        n++;
+        (void)snprintf(line, sizeof line, "%.*s", (int)(end - p), p);
+        check(eq[1] == '1', line);
+    }
+    (void)snprintf(line, sizeof line, "only %d of %d looks at the window", n, least);
+    check(n >= least, line);
+    want_text(log_text, "sweatbox: the window is open", "adapter.log");
+    want_text(log_text, "sweatbox: the window is closed", "adapter.log");
+    no_text(log_text, "sweatbox: its window does not close", "adapter.log");
+    no_text(log_text, "that part of it is off now", "adapter.log");
+    no_text(log_text, "too long", "adapter.log");
+}
+
+static void window_cases(void)
+{
+    static const char *const ends[] = {"sweatbox-open", "sweatbox-dialog", "sweatbox-question", "sweatbox-quit"};
+    size_t i;
+    window_case("sweatbox", "sweatbox", "test-password", 0, 70);
+    window_case("sweatbox-system", "sweatbox-open --dpi system", "test-password", 0, 1);
+    window_case("sweatbox-monitor", "sweatbox-open --dpi monitor", "test-password", 0, 1);
+    window_case("sweatbox-fault", "sweatbox-fault", "test-password", 4, 3);
+    want("end", 1);
+    for (i = 0; i < sizeof ends / sizeof ends[0]; i++) { /* the client ends with the window open */
+        window_case(ends[i], ends[i], "test-password", 0, 1);
+        sealed();
+    }
+}
+
+/* After `label` in the server's log, up to a blank. */
+static int from_log(const char *text, const char *label, char *out, size_t cap)
+{
+    const char *p = strstr(text, label);
+    size_t n;
+    if (p == NULL)
+        return -1;
+    p += strlen(label);
+    n = strcspn(p, " \r\n");
+    (void)snprintf(out, cap, "%.*s", (int)n, p);
+    return n > 0 ? 0 : -1;
+}
+
+/* A server of its own on loopback, with nothing in it. */
+static int server_case(const char *exe, const char *files)
+{
+    static char text[65536], link[400], password[100], mode[2 * MAX_PATH];
+    char cmd[4 * MAX_PATH], path[2 * MAX_PATH], full[MAX_PATH], from[MAX_PATH];
+    SECURITY_ATTRIBUTES sa;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    HANDLE log;
+    int i, up = 0;
+    start_case("sweatbox-server");
+    if (GetFullPathNameA(exe, sizeof full, full, NULL) == 0 || GetFullPathNameA(files, sizeof from, from, NULL) == 0)
+        return 1;
+    (void)snprintf(path, sizeof path, "%s\\state", dir);
+    CreateDirectoryA(path, NULL);
+    (void)snprintf(path, sizeof path, "%s\\state\\server-%lu", dir, GetTickCount());
+    CreateDirectoryA(path, NULL);
+    (void)snprintf(cmd, sizeof cmd, "\"%s\" --db \"%s\\t.db\" --http 127.0.0.1:18180 --v2-listen 127.0.0.1:16810 --fsd-legacy off", full, path);
+    (void)snprintf(path + strlen(path), sizeof path - strlen(path), "\\server.log");
+    memset(&sa, 0, sizeof sa);
+    sa.nLength = sizeof sa;
+    sa.bInheritHandle = TRUE;
+    log = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, 0, NULL);
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = si.hStdError = log;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+        printf("FAIL cannot start %s (%lu)\n", full, GetLastError());
+        return 1;
+    }
+    CloseHandle(log);
+    CloseHandle(pi.hThread);
+    for (i = 0; i < 100 && !up; i++) {
+        Sleep(200);
+        read_text(path, text, sizeof text);
+        up = from_log(text, "v2 join link: ", link, sizeof link) == 0 &&
+             from_log(text, "created administrator: CID 1, password ", password, sizeof password) == 0;
+    }
+    check(up, "the server is not up: see server.log");
+    if (up) {
+        adapter_dir = "adapter-real";
+        join = link;
+        cid = "1";
+        (void)snprintf(mode, sizeof mode, "sweatbox-server --files \"%s\"", from);
+        window_case("sweatbox-server", mode, password, 0, 15);
+        want_text(log_text, "sample: news: This network has a sweatbox", "adapter.log");
+        no_text(log_text, password, "adapter.log");
+    }
+    TerminateProcess(pi.hProcess, 0);
+    WaitForSingleObject(pi.hProcess, 5000);
+    CloseHandle(pi.hProcess);
+    return 0;
+}
+
 static int summary(void)
 {
     printf("%s: %d checks, %d failures\n", failures ? "FAILED" : "passed", checks, failures);
     return failures ? 1 : 0;
 }
 
-/* run.exe [COUNT]: with a count, only one client that ends, that many times. */
 int main(int argc, char **argv)
 {
     HANDLE a, b;
@@ -707,6 +832,12 @@ int main(int argc, char **argv)
     GetModuleFileNameA(NULL, dir, sizeof dir);
     if ((s = strrchr(dir, '\\')) != NULL)
         *s = '\0';
+    if (argc == 2 && strcmp(argv[1], "sweatbox") == 0) {
+        window_cases();
+        return summary();
+    }
+    if (argc == 4 && strcmp(argv[1], "server") == 0)
+        return server_case(argv[2], argv[3]) != 0 ? 1 : summary();
 
     while (again-- > 0) {
         const char *m = again % 2 != 0 ? "fault-late" : "normal";
@@ -796,7 +927,7 @@ int main(int argc, char **argv)
     dialogs("dialog-focus", "dialog-focus");
     run_case("dialog-fault", "client", "dialog-fault", "test-password", 0); /* only the window changes stop */
     want("say", 1);
-    want_text(log_text, "changed no further", "adapter.log");
+    want_text(log_text, "that part of it is off now", "adapter.log");
 
     /* The window for connecting: open when the adapter fails, and opened again after that. */
     run_case("dialog-gate", "client", "dialog-gate", "test-password", 4);
@@ -814,6 +945,7 @@ int main(int argc, char **argv)
     want("end", 1);
     sealed();
 
+    window_cases();
     setup();
     slow_load();
     start_folder();

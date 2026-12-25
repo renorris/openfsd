@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "client.h"
+#include "sweatbox.h"
 #include "ui.h"
 
 #include "sample_gen.h" /* SIG_*: the first bytes of the functions, from the build */
@@ -60,7 +61,8 @@ static int OAN_THISCALL on_tune(void *self, int f)
             more = (int)strlen(nowhere);
         if (strcmp(mode, "fault-call") == 0)
             ((void (*)(void))(uintptr_t)nowhere)();
-        if ((strcmp(mode, "fault-race") == 0 || strcmp(mode, "dialog-gate") == 0) && f == 121500)
+        if ((strcmp(mode, "fault-race") == 0 || strcmp(mode, "dialog-gate") == 0 ||
+             strcmp(mode, "sweatbox-fault") == 0) && f == 121500)
             *(volatile int *)nowhere = 1;
         more = 5;
     } OAN_END;
@@ -340,6 +342,8 @@ static int on_loaded(void)
                    (unsigned)oan_get_settings()->cid);
     (void)oan_dialogs_adapt(dialogs, sizeof dialogs / sizeof dialogs[0]);
     (void)oan_title_add("sample", "Sample Client", oan_get_settings()->network);
+    oan_sweatbox_use();
+    (void)oan_sweatbox_entry("sample", "Sample Client", OAN_MENU_SYSTEM);
     if (strcmp(mode, "slow-load") == 0)
         Sleep(4000);
     memcpy(before_dial, oan_address("dial"), sizeof before_dial);
@@ -356,13 +360,23 @@ static int on_loaded(void)
     return add_orig == NULL && oan_address("add") != NULL ? 0 : -1;
 }
 
+static BOOL CALLBACK with_menu(HWND h, LPARAM l)
+{
+    (void)l;
+    if (GetMenu(h) != NULL)
+        (void)oan_sweatbox_entry_in(h, OAN_MENU_BAR);
+    return TRUE;
+}
+
 static void on_start(void)
 {
     oa_login l;
+    int operator_ = strcmp(mode, "sweatbox-server") == 0;
     memset(&l, 0, sizeof l);
-    l.role = OA_PILOT;
-    l.callsign = "SAMPLE1";
-    l.rating = 1;
+    l.role = operator_ ? OA_ATC : OA_PILOT;
+    l.callsign = operator_ ? "EIDW_I" : "SAMPLE1";
+    l.rating = operator_ ? 8 : 1;
+    (void)EnumThreadWindows(GetCurrentThreadId(), with_menu, 0);
     oan_log("sample: connect: %d, home %d", oan_connect(&l), oan_is_home());
 }
 
@@ -376,6 +390,12 @@ static void on_event(const oa_event *ev)
         connected(1);
         break;
     case OA_EV_OFFLINE: connected(0); break;
+    case OA_EV_SWEATBOX: {
+        const char *news = oan_sweatbox_news();
+        if (news != NULL)
+            oan_log("sample: news: %s", news);
+        break;
+    }
     case OA_EV_PEER_APPEAR: oan_log("sample: peer %s", ev->peer.callsign); break;
     case OA_EV_MESSAGE:
         if (strcmp(mode, "fault-event") == 0)

@@ -9,7 +9,9 @@
 # makes build/adapters-native/tests/ARCH/ with run.exe, the sample client in
 # client/ (and in other builds beside it), and its adapter in adapter/, made by
 # adapters/native/build.sh the way a real one is. Copy the directory to a
-# Windows computer and start run.exe there; it needs no desktop and no network.
+# Windows computer and start run.exe there. It needs no network; the sweatbox's window
+# needs a desktop. When the adapter library is built (make adapter-windows), adapter-real/
+# is the same adapter with it, for run.exe server.
 set -eu
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 here=$root/adapters/native/tests
@@ -26,7 +28,8 @@ for arch in ${1:-x86 x64}; do
         -Wl,--out-implib,"$out/libsample.a"
     $triple-windres -o "$out/sample-res.o" "$here/sample/client.rc"
     $triple-g++ -std=c++17 -O2 -Wall -Wextra -static -mwindows -Wl,--export-all-symbols,--dynamicbase \
-        -o "$out/client/sample.exe" "$here/sample/client.cpp" "$out/sample-res.o" "$out/libsample.a" -lgdi32
+        -I"$root/src" -I"$root/adapters/native" \
+        -o "$out/client/sample.exe" "$here/sample/client.cpp" "$here/sample/drive.cpp" "$out/sample-res.o" "$out/libsample.a" -lgdi32
     n=2
     for v in missing twice bytes; do # other builds: a byte more at the end
         mkdir "$out/client-$v"
@@ -45,6 +48,11 @@ for arch in ${1:-x86 x64}; do
     echo "ARCH=$arch" > "$p/adapter.conf"
     echo "CFLAGS=-Werror" >> "$p/adapter.conf"
     OPENFSD_ADAPTERS_DIR=$out/clients "$root/adapters/native/build.sh" --stub --test-faults sample "$out/adapter" test
+    lib=$root/build/adapter-win32
+    [ "$arch" = x86 ] || lib=$root/build/adapter-win64
+    if [ -f "$lib/openfsd_adapter.dll" ]; then
+        OPENFSD_ADAPTERS_DIR=$out/clients "$root/adapters/native/build.sh" --test-faults sample "$out/adapter-real" test
+    fi
     $triple-gcc -std=c99 -O2 -Wall -Wextra -Werror -static -I"$root/src" -I"$root/adapters/native" -o "$out/run.exe" \
         "$here/run.c" "$root/build/adapters-native/$arch/liblaunch.a" -ladvapi32 -lshell32 -lole32 -luuid -lbcrypt
 done
