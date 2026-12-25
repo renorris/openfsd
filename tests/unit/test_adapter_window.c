@@ -140,6 +140,11 @@ static void test_state(void)
     st.sessions = 2;
     osw_state_of(&st, NULL, 2, &o);
     T_ASSERT(o.can[OSW_JOIN] && !o.can[OSW_NEW] && !o.can[OSW_LEAVE] && !o.can[OSW_PAUSE] && o.can[OSW_LINE]);
+    T_ASSERT(!o.can[OSW_AIRPORT_LOAD] && !o.can[OSW_SCENARIO_LOAD]); /* they would open a third one */
+    st.sessions = 1;
+    osw_state_of(&st, NULL, 2, &o);
+    T_ASSERT(o.can[OSW_NEW] && o.can[OSW_AIRPORT_LOAD] && o.can[OSW_SCENARIO_LOAD]);
+    st.sessions = 2;
     s.id = 2;
     s.paused = 1;
     s.elapsed_s = 3723;
@@ -150,11 +155,12 @@ static void test_state(void)
     osw_state_of(&st, &s, 2, &o);
     T_EQ_STR(o.clock, "1:02:03 paused  \xc2\xb7  199.997  \xc2\xb7  5 aircraft, 2 to come (next in 1:05)");
     T_ASSERT(!o.can[OSW_JOIN] && o.can[OSW_LEAVE] && o.joined && o.paused && !o.steer);
-    T_ASSERT(!o.can[OSW_PAUSE] && !o.can[OSW_CLOSE] && !o.can[OSW_ACTION] && !o.can[OSW_AIRPORT_LOAD]);
+    T_ASSERT(!o.can[OSW_PAUSE] && !o.can[OSW_CLOSE] && !o.can[OSW_ACTION] && !o.can[OSW_AIRPORT_LOAD] &&
+             !o.can[OSW_SCENARIO_LOAD]);
     s.mine = 1;
     osw_state_of(&st, &s, 1, &o);
     T_ASSERT(o.can[OSW_JOIN] && o.can[OSW_PAUSE] && o.can[OSW_CLOSE] && o.can[OSW_ACTION_LAST] && o.can[OSW_AIRPORT_LOAD]);
-    T_ASSERT(!o.can[OSW_BACK] && !o.can[OSW_SCENARIO_LOAD]);
+    T_ASSERT(!o.can[OSW_BACK] && o.can[OSW_SCENARIO_LOAD]); /* a scenario brings its airport */
     name(s.icao, sizeof s.icao, "EIDW");
     s.rewind_s = 5;
     osw_state_of(&st, &s, 1, &o);

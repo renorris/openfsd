@@ -110,16 +110,21 @@ namespace Openfsd.Adapters.Tests
             st.MaxSessions = st.Sessions = 2;
             o = new SbxState(st, null, 2);
             Assert.True(Can(o, SbxPart.Join) && !Can(o, SbxPart.New) && !Can(o, SbxPart.Leave) && !Can(o, SbxPart.Pause) && Can(o, SbxPart.Line), "none joined");
+            Assert.True(!Can(o, SbxPart.AirportLoad) && !Can(o, SbxPart.ScenarioLoad), "they would open a third one");
+            st.Sessions = 1;
+            o = new SbxState(st, null, 2);
+            Assert.True(Can(o, SbxPart.New) && Can(o, SbxPart.AirportLoad) && Can(o, SbxPart.ScenarioLoad), "a file opens a session");
+            st.Sessions = 2;
             var s = new OaSbxSession { Id = 2, Paused = true, ElapsedS = 3723, Aircraft = 5, Waiting = 2, NextS = 65, FreqKhz = 199997 };
             o = new SbxState(st, s, 2);
             Assert.Equal("1:02:03 paused  \u00b7  199.997  \u00b7  5 aircraft, 2 to come (next in 1:05)", o.Clock);
             Assert.True(!Can(o, SbxPart.Join) && Can(o, SbxPart.Leave) && o.Joined && o.Paused && !o.Steer, "a guest");
-            Assert.True(!Can(o, SbxPart.Pause) && !Can(o, SbxPart.Close) && !Can(o, SbxPart.Action) && !Can(o, SbxPart.AirportLoad) && !Can(o, SbxPart.SavedLoad),
+            Assert.True(!Can(o, SbxPart.Pause) && !Can(o, SbxPart.Close) && !Can(o, SbxPart.Action) && !Can(o, SbxPart.AirportLoad) && !Can(o, SbxPart.ScenarioLoad) && !Can(o, SbxPart.SavedLoad),
                 "a guest looks on");
             s.Mine = true;
             o = new SbxState(st, s, 1);
             Assert.True(Can(o, SbxPart.Join) && Can(o, SbxPart.Pause) && Can(o, SbxPart.Close) && Can(o, SbxPart.ActionLast) && Can(o, SbxPart.AirportLoad), "one's own");
-            Assert.True(!Can(o, SbxPart.Back) && !Can(o, SbxPart.ScenarioLoad), "at the start, without an airport");
+            Assert.True(!Can(o, SbxPart.Back) && Can(o, SbxPart.ScenarioLoad), "at the start, without an airport");
             s.Icao = "EIDW";
             s.RewindS = 5;
             o = new SbxState(st, s, 1);
