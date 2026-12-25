@@ -33,7 +33,7 @@
 #define SAVE_HEAD "openfsd sweatbox session "
 #define SAVE_VERSION 2 /* 1 was never in a release */
 #define FAR_OUT 1e9 /* ft: more than all the way round. An airport's file can have a point anywhere */
-#define ID_MAX 1000000000u
+#define ID_MAX 1000000000u /* a session that is loaded goes on from half of it at most */
 
 typedef struct {
     buf *out;             /* writing; NULL: reading */
@@ -262,8 +262,8 @@ static void rec_state(io *f, state *st, uint32_t *next_id)
     f_int(f, "spacing", &st->spacing, 0, 1);
     f_int(f, "reports", &st->reports, 0, 1);
     f_str(f, "airline", st->airline, sizeof st->airline);
-    f_uns(f, "arrivals", &st->arrivals, ID_MAX);
-    f_uns(f, "departures", &st->departures, ID_MAX);
+    f_uns(f, "arrivals", &st->arrivals, UINT32_MAX);
+    f_uns(f, "departures", &st->departures, UINT32_MAX);
 }
 
 static void rec_wait(io *f, waiting *w, sbx_acdef *d)
@@ -875,6 +875,32 @@ static int read_all(sbx_sim *t, slice text, uint32_t *next, char *err, size_t ca
     return -1;
 }
 
+/* The place of the aircraft with that id, from 1; 0: none has it. */
+static uint32_t small_id(const state *st, uint32_t id)
+{
+    size_t i;
+    for (i = 0; i < st->n; i++)
+        if (st->a[i].pub.id == id)
+            return (uint32_t)i + 1u;
+    return 0;
+}
+
+/* Ids from 1 on, in the same order: an aircraft to come has to get a higher
+ * one, and that one has to fit a saved session too. */
+static void small_ids(state *st)
+{
+    size_t i, k, n = 0;
+    for (i = 0; i < st->n; i++) {
+        st->a[i].behind = small_id(st, st->a[i].behind);
+        for (k = 0; k < PASS_MAX; k++)
+            st->a[i].pass[k] = small_id(st, st->a[i].pass[k]);
+    }
+    for (i = 0; i < st->nl; i++)
+        st->l[i].id = small_id(st, st->l[i].id);
+    for (i = 0; i < st->n; i++)
+        st->a[i].pub.id = (uint32_t)++n;
+}
+
 int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
 {
     sbx_sim_config cfg = s->cfg;
@@ -900,10 +926,14 @@ int sbx_sim_load(sbx_sim *s, slice text, char *err, size_t cap)
         last = t->st.a[t->st.n - 1u].pub.id;
     if (next <= last)
         next = last + 1u;
-    if (shift > ID_MAX) {
+    if (shift > ID_MAX / 2u) {
         copy_str(err, cap, "Too many aircraft were here before.");
         sbx_sim_free(t);
         return -1;
+    }
+    if (next + shift > ID_MAX / 2u) { /* no session gets there by itself */
+        small_ids(&t->st);
+        next = (uint32_t)t->st.n + 1u;
     }
     for (i = 0; i < t->st.n; i++) {
         ac *c = &t->st.a[i];
