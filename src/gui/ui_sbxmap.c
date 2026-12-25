@@ -733,6 +733,8 @@ void ctl_map(ctl *t, struct nk_rect r)
     sbc_end(t->c);
     if (away.w > 0.0f)
         draw_away(t, r, away, away_z);
+    nk_fill_rect(nk_window_get_canvas(ctx), nk_rect(tools.x - 4.0f, tools.y - 4.0f, tools.w + 8.0f, tools.h + 8.0f), 6.0f,
+                 nk_rgba(12, 16, 22, 215));
     if (ctl_button(t, nk_rect(tools.x, tools.y, 58.0f, 26.0f), "Airport", "", SCT_PLAIN))
         sbc_fit_airport(t->c);
     if (ctl_button(t, nk_rect(tools.x + 62.0f, tools.y, 34.0f, 26.0f), "All", "", SCT_PLAIN))
