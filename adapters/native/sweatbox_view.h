@@ -39,7 +39,7 @@ typedef struct {
     int w, h;                  /* of the client area, in pixels */
     int dpi;                   /* 96: 100 % */
     int text_h;                /* of a line of the font, in pixels */
-    int file;                  /* a file is on its way, or its end is still to be seen */
+    int file;                  /* 1: a file is on its way, 2: its end is still to be seen, 0: none */
     int nactions;
     int action_w[OSW_ACTIONS]; /* the widths of the buttons' texts, in pixels */
 } osw_size;

@@ -1,0 +1,1543 @@
+/* SPDX-FileCopyrightText: 2026 Reese Norris */
+/* SPDX-License-Identifier: MIT */
+
+/* v2 server: the sweatbox (docs/sweatbox.md, sweatbox.h). This file: on and
+ * off, who may, training sessions and their time, and their aircraft on the
+ * network. Each aircraft is a virtual session (internal.h) with a sender filter
+ * like any pilot's client, so v2 and plaintext clients see it move like one. */
+#include "v2srv/sweatbox.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "core/log.h"
+#include "fsd/server.h"
+
+#define PI 3.14159265358979323846
+#define TWO32 4294967296.0
+#define KT_CMS 51.4444            /* cm/s in a knot */
+#define FPM_CMS 0.508             /* cm/s in a foot a minute */
+#define STEP_S ((double)SBX_STEP_MS / 1000.0)
+#define MAX_LATE_MS 1000          /* simulated time further behind than this is dropped */
+#define DESK_AGAIN_MS 60000u      /* a desk that was kicked comes back */
+#define DESK_CALLED_MS 600000u    /* and one an administrator called up stays this long */
+#define MIN_RATING 8              /* I1 */
+
+/* ---- a little text ------------------------------------------------------------ */
+
+void sbt_init(sb_text *t)
+{
+    t->n = 0;
+    t->s[0] = '\0';
+}
+
+void sbt_cat(sb_text *t, ...)
+{
+    va_list ap;
+    const char *s;
+    va_start(ap, t);
+    while ((s = va_arg(ap, const char *)) != NULL) {
+        size_t n = strlen(s), room = sizeof t->s - 1u - t->n;
+        if (n > room)
+            for (n = room; n > 0 && ((unsigned char)s[n] & 0xC0u) == 0x80u; n--) { /* at a character */
+            }
+        memcpy(t->s + t->n, s, n);
+        t->n += n;
+        t->s[t->n] = '\0';
+    }
+    va_end(ap);
+}
+
+void sbt_num(sb_text *t, long long v)
+{
+    char b[24];
+    size_t n = 0;
+    if (v < 0)
+        b[n++] = '-';
+    n = v2s_putu(b, sizeof b, n, v < 0 ? (unsigned long long)-v : (unsigned long long)v, 10);
+    b[n < sizeof b ? n : sizeof b - 1u] = '\0';
+    sbt_cat(t, b, (const char *)NULL);
+}
+
+void sbt_khz(sb_text *t, uint32_t khz)
+{
+    char f[4];
+    f[0] = (char)('0' + khz / 100u % 10u);
+    f[1] = (char)('0' + khz / 10u % 10u);
+    f[2] = (char)('0' + khz % 10u);
+    f[3] = '\0';
+    sbt_num(t, (long long)(khz / 1000u));
+    sbt_cat(t, ".", f, (const char *)NULL);
+}
+
+static char low(char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; }
+
+int sb_same_n(const char *a, const char *b, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (b[i] == '\0' || low(a[i]) != low(b[i]))
+            return 0;
+    return b[n] == '\0';
+}
+
+int sb_same(const char *a, const char *b) { return sb_same_n(a, b, strlen(a)); }
+
+void sb_cut(char *dst, size_t cap, slice s)
+{
+    size_t n = s.n;
+    if (n >= cap)
+        for (n = cap - 1u; n > 0 && ((unsigned char)s.p[n] & 0xC0u) == 0x80u; n--) {
+        }
+    memcpy(dst, s.p, n);
+    dst[n] = '\0';
+}
+
+sb_blob *sb_blob_take(char *p, size_t n)
+{
+    sb_blob *b = p != NULL ? malloc(sizeof *b) : NULL;
+    if (b == NULL) {
+        free(p);
+        return NULL;
+    }
+    b->refs = 1;
+    b->p = p;
+    b->n = n;
+    return b;
+}
+
+void sb_blob_drop(sb_blob *b)
+{
+    if (b == NULL || --b->refs > 0)
+        return;
+    free(b->p);
+    free(b);
+}
+
+/* ---- who may ------------------------------------------------------------------- */
+
+int sb_may_operate(const sbox *b, const sb_client *c)
+{
+    return b->on && c->cid > 0 && c->max_rating >= b->min_rating;
+}
+
+int sb_may_steer(const sbox *b, const sb_client *c, const sb_sess *ss)
+{
+    unsigned i;
+    if (!sb_may_operate(b, c))
+        return 0;
+    if (c->max_rating >= SB_SUPERVISOR || ss->owner_cid == c->cid)
+        return 1;
+    for (i = 0; i < ss->nallowed; i++)
+        if (ss->allowed[i] == c->cid)
+            return 1;
+    return 0;
+}
+
+int sb_may_close(const sb_client *c, const sb_sess *ss)
+{
+    return c->max_rating >= SB_SUPERVISOR || ss->owner_cid == c->cid;
+}
+
+/* ---- clients --------------------------------------------------------------------- */
+
+sb_client *sb_client_find(sbox *b, uint64_t id)
+{
+    size_t i;
+    for (i = 0; i < b->ncl; i++)
+        if (b->cl[i]->id == id)
+            return b->cl[i];
+    return NULL;
+}
+
+static void client_free(sbox *b, sb_client *c)
+{
+    sb_lines_free(c);
+    sb_upload_drop(b, c);
+    sb_view_free(c);
+    free(c);
+}
+
+static void client_remove(sbox *b, size_t i)
+{
+    sb_client *c = b->cl[i];
+    sb_join(b, c, NULL);
+    b->cl[i] = b->cl[--b->ncl];
+    client_free(b, c);
+}
+
+/* Who is it? 1 if online: a real client of either protocol. */
+static int identify(sbox *b, uint64_t id, sb_client *c)
+{
+    v2srv *v = b->v;
+    v2s_sess *s = v2s_find(v, id);
+    fsd_online o;
+    if (s != NULL) {
+        if (s->virt != NULL || s->state != VS_ONLINE)
+            return 0;
+        c->v2 = 1;
+        c->cid = s->cid;
+        c->max_rating = s->max_rating;
+        v2s_strcpy(c->label, sizeof c->label, s->label);
+        return 1;
+    }
+    if (!v2s_is_fsd(v, id) || fsd_find_id(v->fsd, id, &o) != 0)
+        return 0;
+    c->v2 = 0;
+    c->cid = o.cid;
+    c->max_rating = o.max_rating;
+    v2s_strcpy(c->label, sizeof c->label, o.callsign);
+    return 1;
+}
+
+sb_client *sb_client_get(sbox *b, uint64_t id)
+{
+    sb_client *c = sb_client_find(b, id);
+    sb_sess *ss;
+    size_t i;
+    if (c != NULL)
+        return identify(b, id, c) ? c : NULL;
+    if ((c = calloc(1, sizeof *c)) == NULL)
+        return NULL;
+    c->id = id;
+    c->cmd_us = SB_CMD_US_BURST;
+    c->piece_tokens = SB_PIECES_PER_S;
+    c->store_bytes = 8.0 * 1024.0 * 1024.0;
+    c->cmd_t = c->piece_t = c->store_t = v2s_wall_ms(b->v);
+    c->full = 1;
+    if (!identify(b, id, c)) {
+        free(c);
+        return NULL;
+    }
+    if (b->ncl >= SB_MAX_CLIENTS) {
+        /* An operator goes before someone who only looks. */
+        for (i = 0; i < b->ncl && sb_may_operate(b, b->cl[i]); i++) {
+        }
+        if (i == b->ncl || !sb_may_operate(b, c)) {
+            free(c);
+            return NULL;
+        }
+        client_remove(b, i);
+    }
+    if (b->ncl == b->capcl) {
+        size_t cap = b->capcl ? b->capcl * 2u : 16u;
+        sb_client **n = realloc(b->cl, cap * sizeof *n);
+        if (n == NULL) {
+            free(c);
+            return NULL;
+        }
+        b->cl = n;
+        b->capcl = cap;
+    }
+    b->cl[b->ncl++] = c;
+    /* Back after a reconnect, or another client of the same person: into the
+     * session they are in, or were in last. */
+    if (sb_may_operate(b, c)) {
+        for (i = 0; i < b->ncl; i++)
+            if (b->cl[i] != c && b->cl[i]->cid == c->cid && (ss = sb_sess_find(b, b->cl[i]->cur)) != NULL) {
+                sb_join(b, c, ss);
+                return c;
+            }
+        for (ss = b->ss; ss; ss = ss->next)
+            for (i = 0; i < sizeof ss->was / sizeof ss->was[0]; i++)
+                if (ss->was[i] == c->cid && sb_may_steer(b, c, ss)) {
+                    sb_join(b, c, ss);
+                    return c;
+                }
+    }
+    return c;
+}
+
+void v2s_sbx_left(v2srv *v, uint64_t id)
+{
+    sbox *b = v->sbx;
+    size_t i;
+    if (b == NULL)
+        return;
+    for (i = 0; i < b->ncl; i++)
+        if (b->cl[i]->id == id) {
+            client_remove(b, i);
+            return;
+        }
+}
+
+/* ---- training sessions -------------------------------------------------------------- */
+
+sb_sess *sb_sess_find(sbox *b, uint32_t id)
+{
+    sb_sess *ss;
+    for (ss = b->ss; ss && ss->id != id; ss = ss->next) {
+    }
+    return ss;
+}
+
+size_t sb_room(const sbox *b)
+{
+    const sb_sess *ss;
+    size_t n = 0;
+    for (ss = b->ss; ss; ss = ss->next)
+        n += sbx_sim_count(ss->sim) + sbx_sim_waiting(ss->sim, NULL);
+    return n < b->v->cfg.sweatbox_total ? b->v->cfg.sweatbox_total - n : 0;
+}
+
+/* The simulation asks: nobody on the network has this callsign, and there is
+ * room for one more. */
+static int callsign_free(void *ud, const char *callsign)
+{
+    const sb_sess *ss = ud;
+    const sb_sess *x;
+    size_t n = 0;
+    if (ss->b == NULL)
+        return 1; /* a worker reads it */
+    if (sb_same(callsign, SB_DESK_LABEL))
+        return 0;
+    for (x = ss->b->ss; x; x = x->next)
+        n += sbx_sim_count(x->sim);
+    if (n >= ss->b->v->cfg.sweatbox_total)
+        return 0;
+    for (x = ss->b->ss; x; x = x->next)
+        if (x != ss && sbx_sim_find(x->sim, callsign) != NULL)
+            return 0;
+    return !sb_callsign_taken(ss->b, callsign);
+}
+
+int sb_callsign_taken(const sbox *b, const char *callsign)
+{
+    const v2s_sess *s;
+    uint64_t id;
+    for (s = b->v->all; s; s = s->all_next)
+        if (s->state == VS_ONLINE && s->virt == NULL && sb_same(callsign, s->label))
+            return 1;
+    if (b->v->fsd == NULL || fsd_id_of(b->v->fsd, slice_cstr(callsign), &id) != 0)
+        return 0;
+    s = v2s_find(b->v, id);
+    return s == NULL || s->virt == NULL;
+}
+
+/* The simulation says something nobody asked for. */
+static void on_say(void *ud, int kind, uint32_t id, uint32_t khz, const char *text)
+{
+    sb_sess *ss = ud;
+    sb_plane *p;
+    long long now;
+    if (ss->b == NULL)
+        return;
+    p = id != 0 ? sb_plane_of(ss, id) : NULL;
+    if (kind == SBX_SAY_RADIO) {
+        v2_msg m;
+        if (p == NULL || p->s == NULL)
+            return;
+        v2_msg_init(&m, V2_MSG_TEXT);
+        m.u.text.from = p->s->id;
+        m.u.text.to.kind = V2_DEST_FREQUENCY;
+        m.u.text.to.nfreq = 1;
+        m.u.text.to.freq_khz[0] = khz;
+        m.u.text.text = slice_cstr(text);
+        if (v2_text_valid(m.u.text.text))
+            v2s_virtual_radio(p->s, &m);
+        return;
+    }
+    /* Many at once (skip, a large scenario) are not for reading. */
+    now = v2s_wall_ms(ss->b->v);
+    ss->say_tokens += (double)(now - ss->say_t) * 10.0 / 1000.0;
+    ss->say_t = now;
+    if (ss->say_tokens > 60.0)
+        ss->say_tokens = 60.0;
+    if (ss->say_tokens < 1.0) {
+        ss->unsaid++;
+        return;
+    }
+    ss->say_tokens -= 1.0;
+    if (p == NULL && id != 0) { /* not on the network yet, or any more */
+        const sbx_ac *ac = sbx_sim_get(ss->sim, id);
+        sb_text t;
+        sbt_init(&t);
+        if (ac != NULL)
+            sbt_cat(&t, ac->callsign, ": ", (const char *)NULL);
+        sbt_cat(&t, text, (const char *)NULL);
+        sb_tell(ss, kind == SBX_SAY_REPORT ? V2_SBX_R_REPORT : V2_SBX_R_NOTICE, NULL, t.s);
+        return;
+    }
+    sb_tell(ss, kind == SBX_SAY_REPORT ? V2_SBX_R_REPORT : V2_SBX_R_NOTICE, p, text);
+}
+
+sb_sess *sb_sess_make(uint64_t seed, unsigned max_aircraft)
+{
+    sb_sess *ss = calloc(1, sizeof *ss);
+    sbx_sim_config sc;
+    if (ss == NULL)
+        return NULL;
+    memset(&sc, 0, sizeof sc);
+    sc.seed = seed;
+    sc.max_aircraft = max_aircraft;
+    sc.ud = ss;
+    sc.callsign_free = callsign_free;
+    sc.say = on_say;
+    ss->sim = sbx_sim_new(&sc);
+    if (ss->sim == NULL) {
+        free(ss);
+        return NULL;
+    }
+    return ss;
+}
+
+void sb_sess_free(sb_sess *ss)
+{
+    if (ss == NULL)
+        return;
+    sbx_sim_free(ss->sim);
+    sb_blob_drop(ss->live);
+    free(ss->pl);
+    free(ss);
+}
+
+uint32_t sb_free_khz(const sbox *b)
+{
+    uint32_t k = SB_FREQ_KHZ;
+    const sb_sess *ss;
+    for (;;) {
+        for (ss = b->ss; ss && ss->khz != k; ss = ss->next) {
+        }
+        if (ss == NULL)
+            return k;
+        k--;
+    }
+}
+
+static void say_why(char *err, size_t cap, const char *why) { v2s_strcpy(err, cap, why); }
+
+/* Tell of a change of the session itself (its name, state, numbers). */
+void sb_sess_changed(sb_sess *ss)
+{
+    v2_sbx_session r;
+    sb_session_record(ss->b, ss, &r);
+    if (ss->chg == 0 || memcmp(&r, &ss->rec, sizeof r) != 0) {
+        ss->rec = r;
+        ss->chg = ++ss->b->seq;
+    }
+}
+
+sb_sess *sb_sess_open(sbox *b, sb_client *c, const char *name, sb_sess *made, char *err, size_t cap)
+{
+    sb_sess *ss = made, **at;
+    sb_text t;
+    if (b->nss >= b->v->cfg.sweatbox_sessions) {
+        sbt_init(&t);
+        sbt_cat(&t, "There are ", (const char *)NULL);
+        sbt_num(&t, (long long)b->nss);
+        sbt_cat(&t, " sessions already, which is all this server has room for.", (const char *)NULL);
+        say_why(err, cap, t.s);
+        sb_sess_free(made);
+        return NULL;
+    }
+    if (ss == NULL &&
+        (ss = sb_sess_make((uint64_t)v2s_unix_ms(b->v) + b->next_id, b->v->cfg.sweatbox_aircraft)) == NULL) {
+        say_why(err, cap, "The server is out of memory.");
+        return NULL;
+    }
+    ss->b = b;
+    do {
+        ss->id = ++b->next_id;
+    } while (ss->id == 0 || sb_sess_find(b, ss->id) != NULL);
+    if (c != NULL) {
+        v2s_strcpy(ss->owner, sizeof ss->owner, c->label);
+        ss->owner_cid = c->cid;
+    }
+    if (name != NULL && *name)
+        v2s_strcpy(ss->name, sizeof ss->name, name);
+    if (ss->name[0] == '\0') {
+        v2s_strcpy(ss->name, sizeof ss->name, "Session ");
+        ss->name[v2s_putu(ss->name, sizeof ss->name, strlen(ss->name), ss->id, 10)] = '\0';
+    }
+    if (ss->khz == 0)
+        ss->khz = sb_free_khz(b);
+    ss->due = b->v->now_ms + ss->id * 37u % SBX_STEP_MS; /* not all of them in the same tick */
+    ss->used_ms = b->v->now_ms;
+    ss->say_t = v2s_wall_ms(b->v);
+    ss->say_tokens = 60.0;
+    for (at = &b->ss; *at; at = &(*at)->next) {
+    }
+    *at = ss;
+    b->nss++;
+    sb_sess_changed(ss);
+    log_info("sweatbox: session %u (%s) of %s", (unsigned)ss->id, ss->name, ss->owner);
+    return ss;
+}
+
+static void plane_remove(sb_sess *ss, size_t i, uint8_t reason)
+{
+    sb_plane *p = ss->pl[i];
+    if (p->s != NULL)
+        sb_gone(&ss->gone, ++ss->seq, V2_SBX_K_GONE, p->s->id, 0, "");
+    if (p->s != NULL)
+        v2s_virtual_close(p->s, reason, "sweatbox");
+    memmove(ss->pl + i, ss->pl + i + 1u, (ss->npl - i - 1u) * sizeof *ss->pl);
+    ss->npl--;
+    ss->b->planes--;
+    free(p);
+}
+
+void sb_sess_close(sbox *b, sb_sess *ss, const char *why)
+{
+    sb_sess **at;
+    size_t i;
+    sb_skipped(b, ss);
+    if (why != NULL)
+        sb_tell(ss, V2_SBX_R_NOTICE, NULL, why);
+    for (i = 0; i < b->ncl; i++)
+        if (b->cl[i]->cur == ss->id)
+            b->cl[i]->cur = 0;
+    while (ss->npl > 0)
+        plane_remove(ss, ss->npl - 1u, V2_UNBIND_LOGOFF);
+    for (at = &b->ss; *at && *at != ss; at = &(*at)->next) {
+    }
+    if (*at)
+        *at = ss->next;
+    b->nss--;
+    sb_gone(&b->gone, ++b->seq, V2_SBX_K_SESSION_GONE, ss->id, 0, "");
+    log_info("sweatbox: session %u (%s) closed", (unsigned)ss->id, ss->name);
+    sb_sess_free(ss);
+}
+
+void sb_join(sbox *b, sb_client *c, sb_sess *ss)
+{
+    sb_sess *old = sb_sess_find(b, c->cur);
+    size_t i, n = sizeof ss->was / sizeof ss->was[0];
+    if (old == ss)
+        return;
+    c->cur = ss != NULL ? ss->id : 0;
+    c->radio_khz = 0;
+    if (ss != NULL) {
+        for (i = 0; i < n && ss->was[i] != c->cid; i++) {
+        }
+        memmove(ss->was + 1, ss->was, (i < n ? i : n - 1u) * sizeof ss->was[0]);
+        ss->was[0] = c->cid;
+        ss->used_ms = b->v->now_ms;
+        sb_sess_changed(ss);
+    }
+    if (old != NULL)
+        sb_sess_changed(old);
+}
+
+void sb_sess_airport(sb_sess *ss, const char *name, sb_blob *live)
+{
+    const sbx_apt *a = sbx_sim_airport(ss->sim);
+    v2s_strcpy(ss->airport, sizeof ss->airport, name);
+    sb_blob_drop(ss->live);
+    ss->live = live;
+    ss->live_gen++;
+    if (a == NULL || sbx_apt_centre(a, &ss->centre) != 0)
+        ss->centre.lat = ss->centre.lon = 0.0;
+    if (ss->b != NULL)
+        sb_sess_changed(ss);
+}
+
+/* ---- aircraft on the network ------------------------------------------------------------ */
+
+static void on_message(v2s_sess *s, const v2_msg *m);
+static void on_closed(v2s_sess *s, const char *why);
+static const v2s_virtual plane_ops = {on_message, on_closed};
+static void desk_message(v2s_sess *s, const v2_msg *m);
+static void desk_closed(v2s_sess *s, const char *why);
+static const v2s_virtual desk_ops = {desk_message, desk_closed};
+
+sb_plane *sb_plane_of(const sb_sess *ss, uint32_t id)
+{
+    size_t i;
+    for (i = 0; i < ss->npl; i++)
+        if (ss->pl[i]->id == id)
+            return ss->pl[i];
+    return NULL;
+}
+
+sb_plane *sb_plane_named(const sb_sess *ss, const char *callsign)
+{
+    const sbx_ac *ac = sbx_sim_find(ss->sim, callsign);
+    return ac != NULL ? sb_plane_of(ss, ac->id) : NULL;
+}
+
+sb_plane *sb_plane_find(sbox *b, uint64_t session)
+{
+    v2s_sess *s = v2s_find(b->v, session);
+    return s != NULL && s->virt == &plane_ops ? s->owner : NULL;
+}
+
+static uint32_t lat_bin(double deg)
+{
+    double x = (deg + 90.0) * (TWO32 / 360.0);
+    return x < 0.0 ? 0u : x > (double)V2_LAT_MAX ? V2_LAT_MAX : (uint32_t)x;
+}
+
+static uint32_t lon_bin(double deg)
+{
+    double d = fmod(deg + 180.0, 360.0);
+    if (d < 0.0)
+        d += 360.0;
+    return (uint32_t)((uint64_t)(int64_t)floor((d - 180.0) * (TWO32 / 360.0) + 0.5) & 0xffffffffu);
+}
+
+static uint16_t ang_bin(double deg)
+{
+    double d = fmod(deg, 360.0);
+    if (d < 0.0)
+        d += 360.0;
+    return (uint16_t)((uint32_t)(d * 65536.0 / 360.0 + 0.5) & 0xffffu);
+}
+
+static int32_t clamp(double x, double max)
+{
+    if (!(x > -max)) /* not a number too */
+        return x <= -max ? (int32_t)-max : 0;
+    return (int32_t)(x > max ? max : x);
+}
+
+static uint16_t squawk_bin(int dec)
+{
+    unsigned d = dec < 0 || dec > 7777 ? 0u : (unsigned)dec;
+    return (uint16_t)((d / 1000u % 10u & 7u) << 9 | (d / 100u % 10u & 7u) << 6 | (d / 10u % 10u & 7u) << 3 |
+                      (d % 10u & 7u));
+}
+
+/* The aircraft at network time t0, into the world if anyone should hear of
+ * it: what a pilot's client does with each frame of its simulator. */
+static void plane_motion(sb_plane *p, const sbx_ac *ac, uint32_t t0, int paused)
+{
+    v2srv *v = p->ss->b->v;
+    const sbx_apt *apt = sbx_sim_airport(p->ss->sim);
+    world_ent *e = p->s != NULL ? world_get(v->wd, p->s->slot) : NULL;
+    double trk = ac->track * PI / 180.0;
+    v2_motion m, out;
+    int low;
+    if (e == NULL)
+        return;
+    memset(&m, 0, sizeof m);
+    m.t0 = t0;
+    m.kind = V2_MODEL_FULL;
+    m.lat = lat_bin(ac->pos.lat);
+    m.lon = lon_bin(ac->pos.lon);
+    m.alt = clamp(ac->alt_ft * 30.48, (double)V2_ALT_MAX);
+    m.hdg = ang_bin(ac->hdg);
+    m.pitch = (int16_t)ang_bin(ac->pitch);
+    m.bank = (int16_t)ang_bin(ac->bank);
+    if (ac->on_ground)
+        m.flags |= V2_MF_ON_GROUND;
+    if (p->jump || ac->jumps != p->jumps)
+        m.flags |= V2_MF_TELEPORT;
+    if (paused) {
+        m.flags |= V2_MF_PAUSED;
+    } else {
+        m.vn = clamp(ac->gs_kt * KT_CMS * cos(trk), V2_VEL_H_MAX);
+        m.ve = clamp(ac->gs_kt * KT_CMS * sin(trk), V2_VEL_H_MAX);
+        m.vu = clamp(ac->vs_fpm * FPM_CMS, V2_VEL_V_MAX);
+        m.yaw_rate = clamp(ac->turn_dps * 524288.0 / 360.0, V2_RATE_MAX);
+        if (p->have_last && !(m.flags & V2_MF_TELEPORT)) {
+            m.acc_along = clamp((ac->gs_kt - p->gs_kt) * KT_CMS / STEP_S, V2_ACC_MAX);
+            m.acc_vert = clamp((ac->vs_fpm - p->vs_fpm) * FPM_CMS / STEP_S, V2_ACC_MAX);
+            m.roll_rate = clamp((ac->bank - p->bank) / STEP_S * 524288.0 / 360.0, V2_RATE_MAX);
+            m.pitch_rate = clamp((ac->pitch - p->pitch) / STEP_S * 524288.0 / 360.0, V2_RATE_MAX);
+        }
+    }
+    p->jump = 0;
+    p->jumps = ac->jumps;
+    p->gs_kt = ac->gs_kt;
+    p->vs_fpm = ac->vs_fpm;
+    p->bank = ac->bank;
+    p->pitch = ac->pitch;
+    p->have_last = 1;
+    if (ac->engines_on)
+        m.disc.lights |= V2_LIGHT_NAV | V2_LIGHT_BEACON;
+    if (ac->lights_strobe)
+        m.disc.lights |= V2_LIGHT_STROBE;
+    if (ac->lights_landing)
+        m.disc.lights |= V2_LIGHT_LANDING;
+    if (ac->on_ground && ac->engines_on && ac->gs_kt > 0.5)
+        m.disc.lights |= V2_LIGHT_TAXI;
+    m.disc.config = ac->gear_down ? V2_CFG_GEAR_DOWN : 0;
+    m.disc.flaps = (uint8_t)(ac->flaps < 0 ? 0 : ac->flaps > V2_FLAPS_MAX ? V2_FLAPS_MAX : ac->flaps);
+    m.disc.engines = !ac->engines_on ? 0 : ac->engine == 'J' || ac->engine == 'T' ? 3 : 1;
+    m.disc.xpdr_code = squawk_bin(ac->squawk);
+    m.disc.xpdr_mode = ac->xpdr == SBX_XPDR_IDENT    ? V2_XPDR_IDENT
+                       : ac->xpdr == SBX_XPDR_NORMAL ? V2_XPDR_MODE_C
+                                                     : V2_XPDR_STANDBY;
+    v2_motion_canon(&m);
+    /* What is below it is known at the airport alone, which is flat. */
+    low = apt != NULL && (ac->on_ground || (ac->alt_ft < apt->field_ft + 3000.0 &&
+                                            sbx_dist_nm(ac->pos, p->ss->centre) < 5.0));
+    v2s_ground_set(v, p->s->slot, low, low ? clamp(apt->field_ft, V2_GROUND_MAX_FT) : 0);
+    v2_filter_set_demand(&p->f, &e->demand);
+    if (v2_filter_step(&p->f, &m, &out) != 0) {
+        out.seq = ++p->seq;
+        v2_filter_commit(&p->f, &out);
+        world_update(v->wd, p->s->slot, &out);
+    }
+}
+
+/* Its flight plan as $FP fields, to every controller. Text goes through FSD's
+ * form of a plan: no ':' and no characters beyond ASCII. */
+static void put_field(buf *f, const char *s)
+{
+    for (; *s; s++)
+        if ((unsigned char)*s < 0x80)
+            buf_putc(f, *s == ':' || (unsigned char)*s < 0x20 ? ' ' : *s);
+}
+
+static void plane_plan(sb_plane *p, const sbx_ac *ac)
+{
+    const sbx_type *t = sbx_type_find(ac->type);
+    char r[2];
+    buf f;
+    p->plan_rev = ac->plan_rev;
+    if (p->s == NULL || (ac->dep[0] == '\0' && ac->arr[0] == '\0' && ac->route[0] == '\0'))
+        return; /* nothing filed */
+    buf_init(&f, 2048);
+    r[0] = ac->rules ? ac->rules : 'V';
+    r[1] = '\0';
+    buf_puts(&f, r);
+    buf_putc(&f, ':');
+    put_field(&f, ac->type);
+    buf_putc(&f, ':');
+    buf_put_i64(&f, t != NULL ? (int64_t)t->cruise_kt : 0);
+    buf_putc(&f, ':');
+    put_field(&f, ac->dep);
+    buf_puts(&f, ":0:0:");
+    buf_put_i64(&f, ac->cruise_ft);
+    buf_putc(&f, ':');
+    put_field(&f, ac->arr);
+    buf_puts(&f, ":0:0:0:0::");
+    put_field(&f, ac->remarks);
+    buf_putc(&f, ':');
+    put_field(&f, ac->route);
+    if (!f.err && v2s_fp_set_fields(p->s, slice_make(f.p, f.len), ++p->s->fp_rev) == 0) {
+        v2s_fp_changed(p->s);
+        v2s_fp_announce(p->s);
+    } else {
+        log_debug("sweatbox: the plan of %s cannot be filed", ac->callsign);
+    }
+    buf_free(&f);
+}
+
+static void plane_record(const sb_plane *p, const sbx_ac *ac, const sbx_apt *apt, v2_sbx_aircraft *r)
+{
+    double mag = sbx_norm360(ac->hdg + (apt != NULL ? apt->magvar : 0.0));
+    memset(r, 0, sizeof *r); /* compared as bytes */
+    r->session = p->s != NULL ? p->s->id : 0;
+    v2s_strcpy(r->callsign, sizeof r->callsign, ac->callsign);
+    v2s_strcpy(r->type, sizeof r->type, ac->type);
+    r->engine = (uint8_t)ac->engine;
+    r->weight = (uint8_t)ac->weight;
+    r->rules = (uint8_t)ac->rules;
+    v2s_strcpy(r->dep, sizeof r->dep, ac->dep);
+    v2s_strcpy(r->arr, sizeof r->arr, ac->arr);
+    r->cruise_ft = ac->cruise_ft > 0 ? (uint32_t)ac->cruise_ft : 0;
+    v2s_strcpy(r->route, sizeof r->route, ac->route);
+    v2s_strcpy(r->remarks, sizeof r->remarks, ac->remarks);
+    r->squawk = ac->squawk > 0 ? (uint32_t)ac->squawk : 0;
+    r->xpdr = (uint8_t)ac->xpdr;
+    r->lat_e7 = clamp(ac->pos.lat * 1e7, 900000000.0);
+    r->lon_e7 = clamp(ac->pos.lon * 1e7, 1800000000.0);
+    r->alt_ft = clamp(ac->alt_ft, 200000.0);
+    r->vs_fpm = clamp(ac->vs_fpm, 100000.0);
+    r->gs_kt = (uint32_t)clamp(ac->gs_kt < 0 ? 0 : ac->gs_kt + 0.5, 5000.0);
+    r->hdg = (uint32_t)(mag + 0.5) % 360u;
+    r->track = (uint32_t)(sbx_norm360(ac->track) + 0.5) % 360u;
+    r->on_ground = ac->on_ground != 0;
+    r->st = (uint8_t)ac->st;
+    v2s_strcpy(r->status, sizeof r->status, ac->status);
+    v2s_strcpy(r->todo, sizeof r->todo, ac->todo);
+    v2s_strcpy(r->runway, sizeof r->runway, ac->runway);
+    v2s_strcpy(r->hold_short, sizeof r->hold_short, ac->hold_short);
+    v2s_strcpy(r->on, sizeof r->on, ac->on);
+    r->want_hdg = ac->want_hdg < 0 ? -1 : clamp(ac->want_hdg + 0.5, 360.0);
+    r->want_alt = ac->want_alt < 0 ? -1 : clamp(ac->want_alt + 0.5, 200000.0);
+    r->want_kt = ac->want_kt < 0 ? -1 : clamp(ac->want_kt + 0.5, 5000.0);
+    r->landing = (uint8_t)ac->landing;
+    r->cleared_takeoff = ac->cleared_takeoff != 0;
+    r->traffic = ac->traffic;
+    r->helo = ac->engine == 'H';
+}
+
+/* What changed about it, for the operators: at once, but where it is once a
+ * second. */
+static void plane_told(sb_plane *p, const sbx_ac *ac, const sbx_apt *apt)
+{
+    sb_sess *ss = p->ss;
+    uint32_t now = ss->b->v->now_ms;
+    v2_sbx_aircraft r, q;
+    plane_record(p, ac, apt, &r);
+    if (p->chg != 0) {
+        if (memcmp(&r, &p->rec, sizeof r) == 0)
+            return;
+        q = r;
+        q.lat_e7 = p->rec.lat_e7;
+        q.lon_e7 = p->rec.lon_e7;
+        q.alt_ft = p->rec.alt_ft;
+        q.vs_fpm = p->rec.vs_fpm;
+        q.gs_kt = p->rec.gs_kt;
+        q.hdg = p->rec.hdg;
+        q.track = p->rec.track;
+        if (memcmp(&q, &p->rec, sizeof q) == 0 && v2_time_diff(now, p->told_ms) < 1000)
+            return;
+    }
+    p->rec = r;
+    p->told_ms = now;
+    p->chg = ++ss->seq;
+}
+
+static sb_plane *plane_new(sb_sess *ss, const sbx_ac *ac)
+{
+    v2_filter_params fp;
+    world_info in;
+    sb_plane *p;
+    if (ss->npl == ss->cappl) {
+        size_t cap = ss->cappl ? ss->cappl * 2u : 32u;
+        sb_plane **n = realloc(ss->pl, cap * sizeof *n);
+        if (n == NULL)
+            return NULL;
+        ss->pl = n;
+        ss->cappl = cap;
+    }
+    if ((p = calloc(1, sizeof *p)) == NULL)
+        return NULL;
+    memset(&in, 0, sizeof in);
+    in.kind = V2_ROLE_PILOT;
+    in.rating = 1;
+    v2s_strcpy(in.label, sizeof in.label, ac->callsign);
+    v2s_strcpy(in.aircraft, sizeof in.aircraft, ac->type);
+    v2s_strcpy(in.real_name, sizeof in.real_name, "Sweatbox");
+    p->ss = ss;
+    p->id = ac->id;
+    p->jumps = ac->jumps;
+    p->s = v2s_virtual_open(ss->b->v, &plane_ops, p, &in);
+    if (p->s == NULL) {
+        free(p);
+        return NULL;
+    }
+    v2_filter_params_default(&fp);
+    v2_filter_init(&p->f, &fp);
+    ss->pl[ss->npl++] = p;
+    ss->b->planes++;
+    plane_motion(p, ac, ss->b->v->now_ms, 1);
+    plane_plan(p, ac);
+    return p;
+}
+
+void sb_sync(sb_sess *ss)
+{
+    const sbx_apt *apt = sbx_sim_airport(ss->sim);
+    size_t n = sbx_sim_count(ss->sim), i;
+    unsigned made = 0;
+    uint32_t ended[16];
+    size_t nended = 0;
+    ss->mark ^= 1u;
+    ss->more = 0;
+    for (i = 0; i < n; i++) {
+        const sbx_ac *ac = sbx_sim_at(ss->sim, i);
+        sb_plane *p = i < ss->npl && ss->pl[i]->id == ac->id ? ss->pl[i] : sb_plane_of(ss, ac->id);
+        if (p == NULL) {
+            if (made == SB_CREATE_PER_TICK || (p = plane_new(ss, ac)) == NULL) {
+                ss->more = 1;
+                continue;
+            }
+            made++;
+        }
+        p->seen = ss->mark;
+        if (p->s == NULL) { /* ended by someone: out of the simulation too */
+            if (nended < sizeof ended / sizeof ended[0])
+                ended[nended++] = p->id;
+            continue;
+        }
+        if (strcmp(p->s->label, ac->callsign) != 0)
+            v2s_virtual_relabel(p->s, ac->callsign);
+        if (p->plan_rev != ac->plan_rev)
+            plane_plan(p, ac);
+        plane_told(p, ac, apt);
+    }
+    for (i = ss->npl; i > 0; i--)
+        if (ss->pl[i - 1u]->seen != ss->mark)
+            plane_remove(ss, i - 1u, V2_UNBIND_LOGOFF);
+    for (i = 0; i < nended; i++)
+        (void)sbx_sim_delete(ss->sim, ended[i]);
+    if (nended > 0)
+        ss->more = 1; /* swept the next time */
+    sb_sess_changed(ss);
+}
+
+/* ---- what the network does to them --------------------------------------------------------- */
+
+static void reply_query(v2s_sess *s, const v2_msg *q)
+{
+    v2_msg r;
+    if (q->u.query.from == 0)
+        return;
+    v2_msg_init(&r, V2_MSG_REPLY);
+    r.u.query.from = s->id;
+    r.u.query.to.kind = V2_DEST_SESSION;
+    r.u.query.to.session = q->u.query.from;
+    r.u.query.kind = q->u.query.kind;
+    switch (q->u.query.kind) {
+    case V2_Q_CAPS:
+        r.u.query.argc = 2;
+        r.u.query.argv[0] = slice_cstr("VERSION=1");
+        r.u.query.argv[1] = slice_cstr("ACCONFIG=1");
+        break;
+    case V2_Q_COM1:
+        r.u.query.argc = 1;
+        r.u.query.argv[0] = slice_cstr("122.800");
+        break;
+    case V2_Q_REALNAME:
+        r.u.query.argc = 3;
+        r.u.query.argv[0] = slice_cstr(s->real_name);
+        r.u.query.argv[1] = slice_cstr("");
+        r.u.query.argv[2] = slice_cstr("1");
+        break;
+    case V2_Q_SERVER:
+        r.u.query.argc = 1;
+        r.u.query.argv[0] = slice_cstr("openfsd");
+        break;
+    default: return;
+    }
+    if (v2s_find(s->srv, q->u.query.from) != NULL)
+        (void)v2s_deliver(s->srv, q->u.query.from, &r);
+    else
+        v2s_bridge_send(s, &r);
+}
+
+/* What a controller calls itself, for a notice. */
+static const char *label_of(sbox *b, uint64_t id, sb_client *tmp)
+{
+    memset(tmp, 0, sizeof *tmp);
+    return id != 0 && identify(b, id, tmp) ? tmp->label : "A controller";
+}
+
+static const char *field(char *dst, size_t cap, slice s)
+{
+    sb_cut(dst, cap, s);
+    return dst;
+}
+
+static void amended(sb_plane *p, const v2_flight_plan *fp)
+{
+    char type[SBX_TYPE_MAX + 1], dep[8], arr[8], route[SBX_ROUTE_MAX + 1], rem[SBX_REMARKS_MAX + 1], alt[16];
+    const v2_plan *q = &fp->plan;
+    const sbx_ac *ac;
+    int ft = -1, fl = 0;
+    const char *a = field(alt, sizeof alt, q->alt);
+    char tmp_rules = q->rules.n > 0 ? q->rules.p[0] : 0;
+    sb_client who;
+    sb_text t;
+    if (strlen(a) > 2 && low(a[0]) == 'f' && low(a[1]) == 'l') {
+        fl = 1;
+        a += 2;
+    }
+    if (slice_to_int(slice_cstr(a), 0, 99999, &ft) != 0)
+        ft = -1;
+    else if (fl || ft < 1000)
+        ft *= 100;
+    if (ft == 0)
+        ft = -1;
+    if (tmp_rules != 'V' && tmp_rules != 'I' && tmp_rules != 'D' && tmp_rules != 'S')
+        tmp_rules = 0;
+    (void)sbx_sim_amend(p->ss->sim, p->id, field(type, sizeof type, q->aircraft), field(dep, sizeof dep, q->dep),
+                        field(arr, sizeof arr, q->dest), ft, tmp_rules, field(route, sizeof route, q->route),
+                        field(rem, sizeof rem, q->remarks));
+    if ((ac = sbx_sim_get(p->ss->sim, p->id)) != NULL)
+        p->plan_rev = ac->plan_rev; /* the network has it: from there it comes */
+    sbt_init(&t);
+    sbt_cat(&t, label_of(p->ss->b, fp->from, &who), " amended the flight plan of ", p->s->label, ".",
+            (const char *)NULL);
+    sb_tell(p->ss, V2_SBX_R_NOTICE, p, t.s);
+    sb_sync(p->ss);
+}
+
+static void on_message(v2s_sess *s, const v2_msg *m)
+{
+    sb_plane *p = s->owner;
+    sb_sess *ss = p->ss;
+    sbox *b = ss->b;
+    sb_client who;
+    sb_text t;
+    sbt_init(&t);
+    switch (m->type) {
+    case V2_MSG_TEXT: {
+        sb_client *c = sb_client_find(b, m->u.text.from);
+        if (c == NULL && identify(b, m->u.text.from, memset(&who, 0, sizeof who)) && sb_may_steer(b, &who, ss))
+            c = sb_client_get(b, m->u.text.from);
+        if (c != NULL && sb_may_steer(b, c, ss)) {
+            sb_ask a;
+            memset(&a, 0, sizeof a);
+            a.way = SB_WAY_PLANE;
+            a.plane = s->id;
+            if (sb_submit(b, c, &a, m->u.text.text) != 0)
+                sb_private(b, s, c->id, "Too much at once.");
+            return;
+        }
+        if (m->u.text.from == 0)
+            return; /* the server's own */
+        /* A student's: no pilot reads it, but the instructor does. */
+        field(t.s, sizeof t.s, m->u.text.text);
+        {
+            sb_text n;
+            sbt_init(&n);
+            sbt_cat(&n, label_of(b, m->u.text.from, &who), " to ", s->label, ": ", t.s, (const char *)NULL);
+            on_say(ss, SBX_SAY_NOTICE, p->id, 0, n.s);
+        }
+        return;
+    }
+    case V2_MSG_QUERY: reply_query(s, m); return;
+    case V2_MSG_PLANE_INFO_REQUEST: {
+        v2_msg r;
+        char type[8];
+        size_t i, k = 0;
+        const char *at = s->aircraft;
+        if (m->u.pir.from == 0)
+            return;
+        if (at[0] != '\0' && at[1] == '/')
+            at += 2; /* H/B763/L */
+        for (i = 0; at[i] && at[i] != '/' && k < sizeof type - 1u; i++)
+            type[k++] = at[i];
+        type[k] = '\0';
+        if (k == 0)
+            return;
+        v2_msg_init(&r, V2_MSG_PLANE_INFO);
+        r.u.plane_info.from = s->id;
+        r.u.plane_info.to = m->u.pir.from;
+        r.u.plane_info.count = 1;
+        r.u.plane_info.p[0].key = slice_cstr("EQUIPMENT");
+        r.u.plane_info.p[0].value = slice_cstr(type);
+        i = strspn(s->label, "ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        if (i == 3 && s->label[3] >= '0' && s->label[3] <= '9') { /* EIN123 flies for EIN */
+            r.u.plane_info.count = 2;
+            r.u.plane_info.p[1].key = slice_cstr("AIRLINE");
+            r.u.plane_info.p[1].value = slice_make(s->label, 3);
+        }
+        if (v2s_find(s->srv, m->u.pir.from) != NULL)
+            (void)v2s_deliver(s->srv, m->u.pir.from, &r);
+        else
+            v2s_bridge_send(s, &r);
+        return;
+    }
+    case V2_MSG_FLIGHT_PLAN: amended(p, &m->u.fp); return;
+    case V2_MSG_SQUAWK_ASSIGN: {
+        char code[5];
+        unsigned c = m->u.squawk.code;
+        code[0] = (char)('0' + (c >> 9 & 7u));
+        code[1] = (char)('0' + (c >> 6 & 7u));
+        code[2] = (char)('0' + (c >> 3 & 7u));
+        code[3] = (char)('0' + (c & 7u));
+        code[4] = '\0';
+        sbt_cat(&t, label_of(b, m->u.squawk.from, &who), " assigned ", s->label, " squawk ", code, ".",
+                (const char *)NULL);
+        on_say(ss, SBX_SAY_NOTICE, p->id, 0, t.s);
+        return;
+    }
+    default: return; /* handoffs and pointouts are between controllers */
+    }
+}
+
+static void on_closed(v2s_sess *s, const char *why)
+{
+    sb_plane *p = s->owner;
+    log_info("sweatbox: %s was removed: %s", s->label, why ? why : "");
+    sb_gone(&p->ss->gone, ++p->ss->seq, V2_SBX_K_GONE, s->id, 0, "");
+    p->s = NULL; /* the next sync takes it out of the simulation */
+    p->ss->more = 1;
+}
+
+/* ---- the desk ------------------------------------------------------------------------------- */
+
+static void desk_open(sbox *b)
+{
+    world_info in;
+    if (b->desk != NULL)
+        return;
+    memset(&in, 0, sizeof in);
+    in.kind = V2_ROLE_OBSERVER;
+    in.rating = 1;
+    v2s_strcpy(in.label, sizeof in.label, SB_DESK_LABEL);
+    v2s_strcpy(in.real_name, sizeof in.real_name, "Sweatbox");
+    b->desk = v2s_virtual_open(b->v, &desk_ops, b, &in);
+}
+
+static void desk_close(sbox *b)
+{
+    if (b->desk != NULL)
+        v2s_virtual_close(b->desk, V2_UNBIND_LOGOFF, "sweatbox off");
+    b->desk = NULL;
+}
+
+static void desk_message(v2s_sess *s, const v2_msg *m)
+{
+    sbox *b = s->owner;
+    sb_client *c;
+    sb_ask a;
+    if (m->type == V2_MSG_QUERY) {
+        reply_query(s, m);
+        return;
+    }
+    if (m->type != V2_MSG_TEXT || m->u.text.from == 0 || (c = sb_client_get(b, m->u.text.from)) == NULL)
+        return;
+    memset(&a, 0, sizeof a);
+    a.way = SB_WAY_DESK;
+    if (sb_submit(b, c, &a, m->u.text.text) != 0)
+        sb_private(b, s, c->id, "Too much at once.");
+}
+
+static void desk_closed(v2s_sess *s, const char *why)
+{
+    sbox *b = s->owner;
+    log_info("sweatbox: %s was removed (%s); back in %u s", s->label, why ? why : "", DESK_AGAIN_MS / 1000u);
+    b->desk = NULL;
+    b->desk_again = b->v->now_ms + DESK_AGAIN_MS;
+}
+
+int v2s_sbx_call(v2srv *v, uint64_t from, slice label, slice text)
+{
+    sbox *b = v->sbx;
+    sb_client who, *c;
+    sb_ask a;
+    if (b == NULL || b->stopping || b->desk != NULL || !sb_same_n(label.p, SB_DESK_LABEL, label.n) ||
+        v->cfg.sweatbox == V2SRV_SBX_OFF)
+        return 0;
+    memset(&who, 0, sizeof who);
+    if (!identify(b, from, &who) || (who.max_rating < SB_ADMIN && !b->on))
+        return 0;
+    b->desk_called = 1;
+    b->desk_until = v->now_ms + DESK_CALLED_MS;
+    b->desk_again = v->now_ms;
+    if (text.n == 0) { /* a v2 client looks for it: it has to be there now */
+        desk_open(b);
+        return 0;
+    }
+    if ((c = sb_client_get(b, from)) == NULL)
+        return 0;
+    memset(&a, 0, sizeof a);
+    a.way = SB_WAY_DESK;
+    (void)sb_submit(b, c, &a, text);
+    return 1;
+}
+
+int v2s_sbx_radio(v2srv *v, uint64_t from, const uint32_t *khz, size_t n, slice text)
+{
+    sbox *b = v->sbx;
+    sb_sess *ss = NULL, *x;
+    sb_client who, *c;
+    char line[V2_SBX_LINE_MAX + 1], cs[V2_LABEL_MAX + 1], first[V2_SBX_LINE_MAX + 1];
+    const char *rest = line;
+    uint32_t on = 0;
+    size_t i;
+    sb_ask a;
+    int to_plane;
+    if (b == NULL || !b->on || b->ss == NULL || text.n == 0 || text.n > V2_SBX_LINE_MAX)
+        return 0;
+    for (i = 0; i < n && on == 0; i++)
+        for (x = b->ss; x; x = x->next)
+            if (x->khz == khz[i])
+                on = khz[i];
+    if (on == 0)
+        return 0;
+    memset(&who, 0, sizeof who);
+    if (!identify(b, from, &who) || !sb_may_operate(b, &who))
+        return 0;
+    c = sb_client_find(b, from);
+    field(line, sizeof line, text);
+    to_plane = sbx_cmd_address(line, cs, sizeof cs, &rest);
+    /* Which session: their own if it listens here, else the one with this
+     * aircraft, else the first they may steer. */
+    for (x = b->ss; x; x = x->next) {
+        if (x->khz != on || !sb_may_steer(b, &who, x))
+            continue;
+        if ((c != NULL && c->cur == x->id) || (to_plane && sbx_sim_find(x->sim, cs) != NULL)) {
+            ss = x;
+            break;
+        }
+        if (ss == NULL)
+            ss = x;
+    }
+    if (ss == NULL)
+        return 0;
+    (void)sbx_cmd_split(rest, first, sizeof first);
+    i = strcspn(first, " \t");
+    /* Without a callsign: a command if it begins like one, else what
+     * instructors say to each other. The same with one when it goes out on
+     * other frequencies too. */
+    if (!(to_plane && n == 1) && sbx_cmd_find(first, i) == NULL)
+        return 0;
+    if (to_plane && n > 1 && sbx_sim_find(ss->sim, cs) == NULL)
+        return 0;
+    if ((c = sb_client_get(b, from)) == NULL)
+        return 0;
+    if (c->cur != ss->id)
+        sb_join(b, c, ss);
+    memset(&a, 0, sizeof a);
+    a.way = SB_WAY_RADIO;
+    a.khz = on;
+    c->radio_khz = on;
+    (void)sb_submit(b, c, &a, text);
+    return 1;
+}
+
+int v2s_sbx_message(v2s_sess *s, const v2_msg *m)
+{
+    sbox *b = s->srv->sbx;
+    sb_client *c;
+    if (b == NULL || (m->type != V2_MSG_SWEATBOX_COMMAND && m->type != V2_MSG_SWEATBOX_FILE))
+        return 0;
+    c = b->stopping ? NULL : sb_client_get(b, s->id);
+    if (c == NULL) {
+        v2s_error(s, V2_EC_UNAVAILABLE, m->type, 0, NULL, "The sweatbox is busy");
+        return 1;
+    }
+    if (m->type == V2_MSG_SWEATBOX_COMMAND) {
+        sb_ask a;
+        memset(&a, 0, sizeof a);
+        a.way = SB_WAY_V2;
+        a.id = m->u.sbx_command.id;
+        a.plane = m->u.sbx_command.aircraft;
+        if (sb_submit(b, c, &a, m->u.sbx_command.line) != 0)
+            sb_reply(b, c, &a, V2_SBX_R_ERROR, 0, "Too many commands are waiting. Try again in a moment.");
+    } else {
+        sb_on_file(b, c, &m->u.sbx_file);
+    }
+    return 1;
+}
+
+int v2s_sbx_piece(const v2s_sess *s, const v2_msg *m)
+{
+    return s->srv->sbx != NULL && m->type == V2_MSG_SWEATBOX_FILE && m->u.sbx_file.op == V2_SBX_OP_PUT;
+}
+
+/* ---- on and off ------------------------------------------------------------------------------- */
+
+static void everything_again(sbox *b)
+{
+    size_t i;
+    for (i = 0; i < b->ncl; i++)
+        b->cl[i]->full = 1;
+}
+
+static void apply(sbox *b)
+{
+    int mode = b->v->cfg.sweatbox;
+    int want = mode == V2SRV_SBX_ON || (mode == V2SRV_SBX_AUTO && b->stored_on);
+    if (!b->ready || b->stopping || want == b->on)
+        return;
+    if (want) {
+        b->on = 1;
+        b->desk_again = b->v->now_ms;
+        log_info("sweatbox: on, for accounts rated %d and up (%u sessions, %u aircraft at most)", b->min_rating,
+                 b->v->cfg.sweatbox_sessions, b->v->cfg.sweatbox_total);
+        sb_lib_bring_back(b);
+    } else {
+        sb_lib_put_away(b);
+        while (b->ss)
+            sb_sess_close(b, b->ss, "The sweatbox was switched off. This session is kept until it is on again.");
+        b->on = 0;
+        b->desk_until = b->v->now_ms + DESK_CALLED_MS; /* whoever switched it off by text reads the answer */
+        log_info("sweatbox: off");
+    }
+    everything_again(b);
+}
+
+int sb_switch(sbox *b, int on)
+{
+    b->stored_on = on != 0;
+    apply(b);
+    return b->on == (on != 0);
+}
+
+void sb_set_rating(sbox *b, int rating)
+{
+    if (b->v->cfg.sweatbox_min_rating > 0)
+        rating = b->v->cfg.sweatbox_min_rating; /* the option wins */
+    if (rating < 1 || rating > SB_ADMIN)
+        rating = MIN_RATING;
+    if (rating == b->min_rating)
+        return;
+    b->min_rating = rating;
+    everything_again(b);
+}
+
+void sb_started(sbox *b)
+{
+    b->ready = 1;
+    apply(b);
+}
+
+int v2s_sbx_start(v2srv *v)
+{
+    sbox *b;
+    if (v->cfg.sweatbox == V2SRV_SBX_NONE)
+        return 0;
+    if (v->cfg.sweatbox_sessions == 0 || v->cfg.sweatbox_sessions > V2SRV_SBX_MAX_SESSIONS ||
+        v->cfg.sweatbox_aircraft == 0 || v->cfg.sweatbox_aircraft > V2SRV_SBX_MAX_AIRCRAFT ||
+        v->cfg.sweatbox_total == 0 || v->cfg.sweatbox_total > V2SRV_SBX_MAX_TOTAL ||
+        v->cfg.sweatbox_lib_mb > V2SRV_SBX_MAX_LIB_MB)
+        return -1;
+    b = calloc(1, sizeof *b);
+    if (b == NULL || (b->files = calloc(SB_SLOTS, sizeof *b->files)) == NULL) {
+        free(b);
+        return -1;
+    }
+    b->v = v;
+    buf_init(&b->body, V2_SBX_BODY_MAX);
+    buf_init(&b->lines, 256u * 1024u);
+    b->min_rating = v->cfg.sweatbox_min_rating > 0 ? v->cfg.sweatbox_min_rating : MIN_RATING;
+    b->next_second = v->now_ms;
+    b->seq = 1;
+    v->sbx = b;
+    sb_lib_index(b); /* then it is ready, and on if it is to be */
+    return 0;
+}
+
+void v2s_sbx_drain(v2srv *v)
+{
+    sbox *b = v->sbx;
+    sb_sess *ss;
+    if (b == NULL || b->stopping)
+        return;
+    if (b->on)
+        sb_lib_put_away(b);
+    b->stopping = 1; /* nothing moves or obeys from here on */
+    for (ss = b->ss; ss; ss = ss->next)
+        sbx_sim_set_paused(ss->sim, 1);
+}
+
+void v2s_sbx_free(v2srv *v)
+{
+    sbox *b = v->sbx;
+    sb_sess *ss;
+    if (b == NULL)
+        return;
+    while (b->ncl > 0) {
+        sb_client *c = b->cl[--b->ncl];
+        client_free(b, c);
+    }
+    while ((ss = b->ss) != NULL) {
+        while (ss->npl > 0)
+            free(ss->pl[--ss->npl]); /* their virtual sessions are closed */
+        b->ss = ss->next;
+        sb_sess_free(ss);
+    }
+    while (b->writes != NULL) { /* never begun */
+        sb_job *j = b->writes;
+        b->writes = j->next;
+        sb_job_free(j);
+    }
+    free(b->cl);
+    free(b->files);
+    buf_free(&b->body);
+    buf_free(&b->lines);
+    free(b);
+    v->sbx = NULL;
+}
+
+/* ---- time ------------------------------------------------------------------------------------ */
+
+/* One session's steps that are due; until (us) is the end of this tick's
+ * time for all of them. */
+static void sess_run(sbox *b, sb_sess *ss, long long until)
+{
+    v2srv *v = b->v;
+    uint32_t now = v->now_ms;
+    sbx_sim_state st;
+    int32_t late;
+    size_t i;
+    unsigned n = 0;
+    sbx_sim_get_state(ss->sim, &st);
+    if (ss->skip_steps > 0) {
+        /* Forward in time, as fast as there is time for it. */
+        while (ss->skip_steps > 0 && (n == 0 || loop_now_us() < until)) {
+            sbx_sim_step(ss->sim);
+            ss->skip_steps--;
+            b->st.steps++;
+            n++;
+        }
+        ss->due = now;
+        if (ss->skip_steps == 0) {
+            if (ss->skip_unpaused)
+                sbx_sim_set_paused(ss->sim, 1);
+            ss->skip_unpaused = 0;
+            sb_skipped(b, ss);
+        }
+        for (i = 0; i < ss->npl; i++)
+            ss->pl[i]->jump = 1;
+    }
+    late = v2_time_diff(now, ss->due);
+    if (late < 0) {
+        if (ss->more)
+            sb_sync(ss);
+        return;
+    }
+    if (late > MAX_LATE_MS) {
+        b->st.late_ms += (unsigned)late;
+        ss->due = now;
+    }
+    for (n = 0; n < 3u && v2_time_diff(now, ss->due) >= 0; n++) {
+        if (n > 0 && loop_now_us() >= until)
+            break; /* the next tick catches up */
+        if (!st.paused) {
+            sbx_sim_step(ss->sim);
+            b->st.steps++;
+        }
+        sbx_sim_get_state(ss->sim, &st);
+        sb_sync(ss);
+        for (i = 0; i < ss->npl; i++) {
+            const sbx_ac *ac = ss->pl[i]->s != NULL ? sbx_sim_get(ss->sim, ss->pl[i]->id) : NULL;
+            if (ac != NULL)
+                plane_motion(ss->pl[i], ac, ss->due, st.paused);
+        }
+        ss->due += SBX_STEP_MS;
+    }
+}
+
+static void each_second(sbox *b)
+{
+    v2srv *v = b->v;
+    uint32_t now = v->now_ms;
+    sb_sess *ss, *next;
+    size_t i;
+    for (i = b->ncl; i > 0; i--) {
+        sb_client *c = b->cl[i - 1u];
+        int may;
+        if (!identify(b, c->id, c)) {
+            client_remove(b, i - 1u);
+            continue;
+        }
+        may = sb_may_operate(b, c);
+        if (may != c->was_may) {
+            c->was_may = (uint8_t)may;
+            c->full = 1;
+        }
+        if (!c->watch && c->q == NULL && c->cur == 0 && !c->storing && c->up.id == 0) {
+            client_remove(b, i - 1u); /* asked something once */
+            continue;
+        }
+        if ((ss = sb_sess_find(b, c->cur)) != NULL) {
+            if (sb_may_steer(b, c, ss))
+                ss->used_ms = now;
+            else
+                sb_join(b, c, NULL); /* no longer allowed */
+        }
+    }
+    sb_uploads_expire(b);
+    for (ss = b->ss; ss; ss = next) {
+        int32_t idle = v2_time_diff(now, ss->used_ms);
+        sbx_sim_state st;
+        next = ss->next;
+        sbx_sim_get_state(ss->sim, &st);
+        if (ss->unsaid > 0) {
+            sb_text t;
+            sbt_init(&t);
+            sbt_num(&t, (long long)ss->unsaid);
+            sbt_cat(&t, " more messages were left out.", (const char *)NULL);
+            ss->unsaid = 0;
+            sb_tell(ss, V2_SBX_R_NOTICE, NULL, t.s);
+        }
+        if (idle >= SB_IDLE_CLOSE_MS) {
+            buf out;
+            char err[200];
+            buf_init(&out, V2_SBX_FILE_MAX);
+            /* Not lost: a saved session of its owner's, if there is room. */
+            if (sbx_sim_count(ss->sim) == 0) {
+                buf_free(&out);
+            } else if (sbx_sim_save(ss->sim, &out) == 0 && !out.err) {
+                char name[V2_SBX_FILENAME_MAX + 1];
+                v2s_strcpy(name, sizeof name, ss->name);
+                v2s_strcpy(name + strlen(name), sizeof name - strlen(name), " autosave");
+                if (sb_lib_save(b, NULL, name, ss, out.p, out.len, err, sizeof err) != 0)
+                    log_info("sweatbox: session %u is not kept: %s", (unsigned)ss->id, err);
+            } else {
+                log_info("sweatbox: session %u is not kept: it cannot be saved", (unsigned)ss->id);
+                buf_free(&out);
+            }
+            sb_sess_close(b, ss, "Closed: nobody was here for an hour.");
+            continue;
+        }
+        if (idle < SB_IDLE_PAUSE_MS && ss->idle_paused) {
+            ss->idle_paused = 0;
+            if (st.paused)
+                sb_tell(ss, V2_SBX_R_NOTICE, NULL, "The session was paused while nobody was here. Go on with: un");
+        }
+        if (idle >= SB_IDLE_PAUSE_MS && !st.paused) {
+            sbx_sim_set_paused(ss->sim, 1);
+            ss->idle_paused = 1;
+            log_info("sweatbox: session %u paused: no operator online", (unsigned)ss->id);
+        }
+        sb_sess_changed(ss);
+    }
+    if (b->index_again && !b->index_job && v2_time_diff(now, b->next_index) >= 0)
+        sb_lib_index(b);
+    if (!b->on && b->desk != NULL && v2_time_diff(now, b->desk_until) >= 0)
+        desk_close(b);
+}
+
+void v2s_sbx_step(v2srv *v)
+{
+    sbox *b = v->sbx;
+    long long t0, until;
+    sb_sess *ss;
+    size_t i;
+    if (b == NULL || b->stopping)
+        return;
+    if (b->desk == NULL && (b->on || b->desk_called) && v2_time_diff(v->now_ms, b->desk_again) >= 0) {
+        desk_open(b);
+        if (b->desk == NULL)
+            b->desk_again = v->now_ms + DESK_AGAIN_MS;
+    }
+    b->desk_called = 0;
+    sb_commands(b);
+    if (b->ss != NULL) {
+        t0 = loop_now_us();
+        until = t0 + SB_STEP_BUDGET_US;
+        for (ss = b->ss; ss; ss = ss->next)
+            sess_run(b, ss, until);
+        b->st.step_ms = (double)(loop_now_us() - t0) / 1000.0;
+        b->st.busy_ms += b->st.step_ms;
+        if (b->st.step_ms > b->st.step_ms_max)
+            b->st.step_ms_max = b->st.step_ms;
+    }
+    if (v2_time_diff(v->now_ms, b->next_second) >= 0) {
+        b->next_second = v->now_ms + 1000u;
+        each_second(b);
+    }
+    for (i = 0; i < b->ncl; i++)
+        if (b->cl[i]->watch || b->cl[i]->out != NULL)
+            sb_view(b, b->cl[i]);
+}
+
+/* ---- for the rest of the server ------------------------------------------------------------- */
+
+void v2srv_get_sweatbox(v2srv *v, int scrape, v2srv_sweatbox_stats *out)
+{
+    sbox *b = v != NULL ? v->sbx : NULL;
+    sb_sess *ss;
+    memset(out, 0, sizeof *out);
+    if (b == NULL)
+        return;
+    *out = b->st;
+    if (scrape)
+        b->st.step_ms_max = 0.0;
+    out->have = 1;
+    out->on = b->on;
+    out->forced = v->cfg.sweatbox != V2SRV_SBX_AUTO;
+    out->min_rating = b->min_rating;
+    out->sessions = b->nss;
+    for (ss = b->ss; ss; ss = ss->next) {
+        sbx_sim_state st;
+        sbx_sim_get_state(ss->sim, &st);
+        out->running += !st.paused;
+    }
+    out->aircraft = b->planes;
+    out->clients = b->ncl;
+    out->files = sb_lib_count(b, &out->file_bytes);
+}
+
+void v2srv_config_changed(v2srv *v, const char *key)
+{
+    sbox *b = v != NULL ? v->sbx : NULL;
+    if (b == NULL || (key != NULL && strncmp(key, "sweatbox.", 9) != 0))
+        return;
+    b->index_again = 1; /* within a few seconds: a file is many rows */
+}

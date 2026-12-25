@@ -32,6 +32,8 @@ void osw_done(void);
 void osw_run(HINSTANCE self);
 /* From osw_run: where messages go; NULL: it is about to be gone. */
 void osw_window(HWND h);
+/* A fault closed the window: there is none any more. */
+int osw_broken(void);
 
 /* ---- sweatbox_file.c ----------------------------------------------------- */
 
