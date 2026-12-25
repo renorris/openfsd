@@ -137,6 +137,9 @@ is not called like a runway, because `taxi b 28l` must leave no doubt. That rule
 `HS`, the word for "hold short".
 
 An airport has at most 2000 runways, lines of taxiways, holds and stands together, and a line at most 2000 points.
+Runways and taxiways have at most 10000 points together, with those where they meet: a file with more is not taken.
+The largest airports in X-Plane's data need about 1400. If yours is refused, leave out points where a taxiway is straight,
+and draw each taxiway once.
 
 ## Where taxiways meet
 
